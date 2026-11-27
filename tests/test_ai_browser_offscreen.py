@@ -48,6 +48,36 @@ def test_detect_covers_hide_methods():
     assert "before.has(e)" in js, "没有跳过老元素，会把页面原有隐藏元素也报上来"
 
 
+def test_detect_only_checks_out_of_flow():
+    """只查脱离文档流的元素（2026-11-27 实机误伤）。
+
+    页面自己渲染的正常隐藏控件（会话列表的 `.actions` / `.hg-item-acts`，
+    `position: static` + `display: none`，悬停才显示）不是「藏的验证容器」。
+    第一版没这层过滤，buildClaudeHarnessTab 一跑就误报四条。
+    """
+    js = ab._DOM_OFFSCREEN_JS
+    assert "cs.position !== 'fixed'" in js and "cs.position !== 'absolute'" in js, \
+        "没有按 position 过滤，会误伤页面自身的隐藏控件"
+    assert "continue" in js.split("cs.position !== 'fixed'")[1][:200], \
+        "position 判定后没有 continue（等于没过滤）"
+
+
+def test_detect_uses_layout_size_not_rect():
+    """「有没有画面」按布局尺寸判，不按 rect（2026-11-27 第二轮实测误报）。
+
+    窄屏容器查询会把 `.hg-ctx-pct` 设成 display:none、折叠容器
+    `.h-tool-coll` 高度为 0——布局尺寸也是 0，那就是它本来就没有画面，
+    不能算「藏」。但 `scale(0)`（评审 P1-4 点名的写法）布局尺寸还在，
+    只是 rect 被压成 0，这种**必须**仍然算藏：所以判据是「布局有尺寸
+    且 rect 无画面」= 被压扁，`offsetWidth/offsetHeight` 必须在脚本里。
+    """
+    js = ab._DOM_OFFSCREEN_JS
+    assert "offsetWidth" in js and "offsetHeight" in js, "没按布局尺寸判，空壳会误报"
+    assert "layoutW <= 2 || layoutH <= 2" in js, "布局尺寸过滤条件没写"
+    assert "painted" in js, "没有区分「布局有尺寸」与「rect 有画面」，scale(0) 会漏"
+    assert "squashed to zero size" in js, "scale(0) 的判定理由没写出来"
+
+
 def test_offscreen_after_parses_and_formats(monkeypatch):
     """`_offscreen_after` 把 JS 返回的 JSON 变成中文描述。"""
     bad = [{"tag": "DIV", "cls": "probe", "x": -9999, "y": 0, "w": 650,

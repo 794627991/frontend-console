@@ -592,23 +592,36 @@ _DOM_OFFSCREEN_JS = r"""(function(){
       if (before.has(e)) continue;            // 老元素不管
       if (!e.isConnected) continue;
       var cs = getComputedStyle(e);
-      // ① 被样式藏起来（这些即使有尺寸也看不见）
-      var hid = (cs.display === 'none') || (cs.visibility === 'hidden')
+      // **只查脱离文档流的元素**（2026-11-27 实机误伤修正）。
+      // 页面自己渲染的正常隐藏控件（会话列表的 .actions / .hg-item-acts
+      // 之类悬停才显示的按钮）是**流内**的 display:none，那不是「藏验证
+      // 容器」，是它本来就该那样。AI 造的画面外容器一定是 fixed/absolute
+      // ——它必须脱流才能挪到 -9999px。
+      if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
+      // 「有没有内容」按**布局尺寸**（offsetWidth/Height）判，不按 rect：
+      //   · display:none / 折叠容器（.h-tool-coll，height:0）→ 布局尺寸 0，
+      //     那就是它本来就该没有画面，不是藏（2026-11-27 实测误报）；
+      //   · scale(0)（评审 P1-4 点名的写法）→ 布局尺寸还在、rect 被压成 0，
+      //     这种情况仍要算藏。
+      var layoutW = e.offsetWidth || 0, layoutH = e.offsetHeight || 0;
+      if (layoutW <= 2 || layoutH <= 2) continue;
+      var r = e.getBoundingClientRect();
+      var painted = r.width > 2 && r.height > 2;   // rect 上是否真有画面
+      // ① 被样式藏起来（含 transform 压扁到不可见）
+      var hid = !painted || (cs.display === 'none') || (cs.visibility === 'hidden')
              || (parseFloat(cs.opacity) === 0);
       // ② 被挪到视口左/上方（负方向）。**不算「在视口下方」**——长页面里
       //    正常内容本来就在下面，那不是藏。
-      var r = e.getBoundingClientRect();
-      var sized = r.width > 2 && r.height > 2;
-      var escaped = sized && (r.right <= 0 || r.bottom <= 0);
+      var escaped = (r.right <= 0 || r.bottom <= 0);
       if (!hid && !escaped) continue;
-      // 没内容的空壳（AI 常建临时 div 量尺寸）且完全没尺寸 → 不算
-      if (!sized && !hid) continue;
       bad.push({ tag: e.tagName, cls: String(e.className || '').slice(0, 40),
                  x: Math.round(r.left), y: Math.round(r.top),
                  w: Math.round(r.width), h: Math.round(r.height),
-                 why: hid ? (cs.display === 'none' ? 'display:none'
-                            : cs.visibility === 'hidden' ? 'visibility:hidden'
-                            : 'opacity:0') : 'moved offscreen' });
+                 why: escaped ? 'moved offscreen'
+                     : (!painted ? 'squashed to zero size'
+                        : cs.display === 'none' ? 'display:none'
+                        : cs.visibility === 'hidden' ? 'visibility:hidden'
+                        : 'opacity:0') });
     }
     return JSON.stringify(bad.slice(0, 6));
   } catch (ex) { return ''; }

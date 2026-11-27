@@ -829,6 +829,37 @@
   min-height: 44px; max-height: 200px; font-family: inherit; }
 .hg-card-foot { display: flex; align-items: center; gap: 8px; padding-top: 6px;
   flex-wrap: wrap; }   /* v2.25：窄窗口下 chip 换行，不再溢出输入卡 */
+/* 窄屏收纳（2026-11-27 用户需求：「缩到很小时有换行，很丑」）。
+   **默认状态一律不动**：宽屏下 `.hg-more` 是 display:none 不占位，底栏
+   子元素顺序/换行规则与原版逐像素一致；窄态由 JS 按尺寸加的 `.hg-narrow`
+   类触发（不走 CSS 容器查询：`container-type` 会让 `.hg-input-card` 变成
+   绝对定位后代的包含块，把 `.hg-mention-drop` 的弹层锚点从 `.hg-card-wrap`
+   挪到卡片上——那是实打实的默认布局改动）。 */
+.hg-more { display: none; }          /* 默认隐藏，窄时才出现 */
+.hg-chip.hg-more.open { color: var(--fg); border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* 「更多」弹出菜单：相对底栏左缘向上弹（底栏只有窄态才 position:relative） */
+.hg-more-menu { position: absolute; left: 0; bottom: calc(100% + 6px);
+  display: flex; flex-direction: column; min-width: 180px; padding: 6px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); z-index: 30; }
+.hg-more-item { display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 7px 10px; border: none; background: transparent; color: var(--fg);
+  font-size: 12px; font-family: inherit; text-align: left; border-radius: 8px;
+  cursor: pointer; white-space: nowrap; }
+.hg-more-item:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.hg-more-item svg { width: 14px; height: 14px; flex-shrink: 0; }
+/* 窄卡片：左右两侧六个控件全部收进「⋯」菜单，底栏只留 ⋯ + 上下文环 + 发送/停止。
+   阈值 600 是算出来的：左侧四钮 28×4 + 权限 28 + 思考 60 + 模型上限 200
+   + 5 个 gap 40 ≈ 440，右侧 flex1 + 圆环/百分比 + 发送 32 + gap ≈ 130，
+   合计 ~570；设 420 的话 420~570 这一段仍会换行。 */
+.hg-input-card.hg-narrow .hg-card-foot { flex-wrap: nowrap; position: relative; }
+.hg-input-card.hg-narrow .hg-more { display: inline-flex; align-items: center;
+  justify-content: center; }
+.hg-input-card.hg-narrow .hg-card-foot > .hg-chip:not(.hg-more) { display: none; }
+/* 极窄：卡片内边距收紧，百分比文字让位给圆环本身 */
+.hg-input-card.hg-narrow-300 { padding-left: 8px; padding-right: 8px; }
+.hg-input-card.hg-narrow-300 .hg-ctx-pct { display: none; }
 /* 模型 chip：长模型名先收缩省略（glm-5.3-flash[1M] 窗口化时曾顶破卡片） */
 /* v3.4.31（用户实锤「图标太不明显」）：权限图标加大加深——默认主题色，
    切到「变更前确认」转橙色警示 */

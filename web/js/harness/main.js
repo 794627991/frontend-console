@@ -77,6 +77,9 @@ function buildClaudeHarnessTab(opts = {}) {
             </div>
             <div class="hg-mention-drop" data-hg-mention style="display:none"></div>
             <div class="hg-card-foot">
+              <!-- 窄宽度下左侧控件收进这里（2026-11-27 用户需求：「缩到很小时
+                   有换行，很丑」）。默认隐藏、不占位，宽屏布局与原来逐像素一致 -->
+              <button class="hg-chip hg-chip-ico hg-more" data-hg-more title="更多选项">⋯</button>
               <button class="hg-chip hg-chip-ico" data-hg-att title="添加附件（文档会以路径给模型读取）">${ICO.plus}</button>
               <button class="hg-chip hg-chip-ico" data-hg-snip title="截图并标注（Snipaste 式框选/箭头/马赛克/文字；确认后自动挂为附件并复制剪贴板）">${ICO.camera}</button>
               <button class="hg-chip" data-hg-perm title="工具执行权限：自动执行（点击切换每次确认）">${ICO.shield}</button>
@@ -90,6 +93,14 @@ function buildClaudeHarnessTab(opts = {}) {
                 <svg class="hg-ic-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.4 21 12 4 4.6v5.5l10.6 1.9L4 13.9z"/></svg>
                 <svg class="hg-ic-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="3"/></svg>
               </button>
+              <div class="hg-more-menu" data-hg-moremenu style="display:none">
+                <button class="hg-more-item" data-hg-more-item="att">${ICO.plus} 添加附件</button>
+                <button class="hg-more-item" data-hg-more-item="snip">${ICO.camera} 截图标注</button>
+                <button class="hg-more-item" data-hg-more-item="perm">${ICO.shield} 权限：<span data-hg-more-permval>自动执行</span></button>
+                <button class="hg-more-item" data-hg-more-item="skill">${ICO.zap} 加载技能</button>
+                <button class="hg-more-item" data-hg-more-item="think">思考深度：<span data-hg-more-thinkval>默认</span></button>
+                <button class="hg-more-item" data-hg-more-item="model">模型：<span data-hg-more-modelval>模型</span></button>
+              </div>
             </div>
           </div>
         </div>
@@ -1877,9 +1888,10 @@ function buildClaudeHarnessTab(opts = {}) {
   };
 
   // ==================== popover（技能/模型）====================
-  _hgQ('[data-hg-skill]').onclick = async (e) => {
-    if (_HG.pop === 'skill') { closePop(); return; }
-    const anchor = e.currentTarget;
+  // 弹层开着的主体抽成函数：窄屏「⋯」菜单里点同名项时要复用同一套弹层，
+  // 但定位锚点得换成「⋯」按钮（原 chip 在窄屏被隐藏，矩形为 0，
+  // 直接借它的 onclick 会把弹层定位到左上角）
+  async function skillPopOpen(anchor) {
     if (!_HG.skills) {
       try {
         const j = await (await fetch('/api/harness/skills')).json();
@@ -1892,13 +1904,15 @@ function buildClaudeHarnessTab(opts = {}) {
       ? _HG.skills.map(s => `<div class="hg-pop-item" data-skill="${esc(s.name)}"><b>/${esc(s.name)}</b><span>${esc(_skillDesc(s).slice(0, 60))}</span></div>`).join('')
       : '<div class="hg-pop-empty">未发现技能（~/.claude/skills 或项目 .claude/skills）</div>';
     openPop('skill', anchor, `<div class="hg-pop-title">技能</div>${items}`);
+  }
+  _hgQ('[data-hg-skill]').onclick = async (e) => {
+    if (_HG.pop === 'skill') { closePop(); return; }
+    await skillPopOpen(e.currentTarget);
   };
   // v2.25：每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
   // 旧实现只在 tab 存续期拉一次，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
-  _hgQ('[data-hg-model]').onclick = async (e) => {
-    if (_HG.pop === 'model') { closePop(); return; }
-    const anchor = e.currentTarget;
+  async function modelPopOpen(anchor) {
     await fetchModels();
     const cur = _HG.model || _HG.models.default;
     // v2.19：多模态模型打 👁——这类模型的会话自己读图
@@ -1910,6 +1924,10 @@ function buildClaudeHarnessTab(opts = {}) {
         : ''}${m === _HG.models.default ? '<span>默认</span>' : ''}</div>`).join('')
       || '<div class="hg-pop-empty">读取 settings.json 模型映射失败</div>';
     openPop('model', anchor, `<div class="hg-pop-title">模型（会话内切换即时生效，上下文保留）</div>${items}`);
+  }
+  _hgQ('[data-hg-model]').onclick = async (e) => {
+    if (_HG.pop === 'model') { closePop(); return; }
+    await modelPopOpen(e.currentTarget);
   };
   _hgWrap.addEventListener('click', async (e) => {
     // v2.21：命令菜单点选（内建命令直接执行，技能插入待补参）
@@ -2002,20 +2020,113 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== 权限 / 思考等级（v2.20，参考 ZCode）====
   // 权限：auto=工具直接执行（现状）；confirm=写操作前用 ask_user 卡片确认。
   // 思考等级：→ 后端 MAX_THINKING_TOKENS。都是新会话参数（同模型 chip 语义）。
-  _hgQ('[data-hg-perm]').onclick = (e) => {
-    if (_HG.pop === 'perm') { closePop(); return; }
+  function permPopOpen(anchor) {
     const items = Object.keys(_HG_PERMS).map(k =>
       `<div class="hg-pop-item${k === _HG.perm ? ' on' : ''}" data-perm="${k}"><b>${_HG_PERMS[k]}</b><span>${k === 'auto' ? '工具直接执行' : '写文件/改状态前弹卡片确认'}</span></div>`).join('');
-    openPop('perm', e.currentTarget, `<div class="hg-pop-title">权限（对新会话生效）</div>${items}`);
+    openPop('perm', anchor, `<div class="hg-pop-title">权限（对新会话生效）</div>${items}`);
+  }
+  _hgQ('[data-hg-perm]').onclick = (e) => {
+    if (_HG.pop === 'perm') { closePop(); return; }
+    permPopOpen(e.currentTarget);
   };
-  _hgQ('[data-hg-think]').onclick = (e) => {
-    if (_HG.pop === 'think') { closePop(); return; }
+  function thinkPopOpen(anchor) {
     const items = `<div class="hg-pop-item${!_HG.thinkLv ? ' on' : ''}" data-think=""><b>默认</b><span>CLI 自主决定</span></div>` +
       Object.keys(_HG_THINKS).map(k =>
         `<div class="hg-pop-item${k === _HG.thinkLv ? ' on' : ''}" data-think="${k}"><b>${_HG_THINKS[k]}</b><span>${_HG_THINK_TOK[k]} tokens</span></div>`).join('');
-    openPop('think', e.currentTarget, `<div class="hg-pop-title">思考等级（对新会话生效）</div>${items}`);
+    openPop('think', anchor, `<div class="hg-pop-title">思考等级（对新会话生效）</div>${items}`);
+  }
+  _hgQ('[data-hg-think]').onclick = (e) => {
+    if (_HG.pop === 'think') { closePop(); return; }
+    thinkPopOpen(e.currentTarget);
   };
   permChipLabel(); thinkChipLabel();
+
+  // ==================== 窄屏「⋯」收纳菜单（2026-11-27 用户需求）====
+  // 用户原话：「缩到很小时，有换行，很丑…左边的 UI 全部收起到一个列表中，
+  // 右边只保留停止，和上下文环，其他也收到左侧同一个列表中」。
+  // 用户补充令：「默认状态下，布局不应该改变，只有缩小时候按照我说的布局」。
+  // 所以**不用 CSS 容器查询**——`container-type` 会让 `.hg-input-card` 成为
+  // 绝对定位后代的包含块，把 `.hg-mention-drop` / `.hg-pop` 的锚点从
+  // `.hg-card-wrap` 挪到卡片上，那是默认状态下的真实布局改动。
+  // 改由 ResizeObserver 按卡片实际宽度加 `.hg-narrow` 类：宽屏时类不存在，
+  // 底栏结构与样式与改动前逐像素一致（`.hg-more` 是 display:none 不占位）。
+  // 交互部分：
+  //   · 点「⋯」开合菜单；
+  //   · 菜单项转发到原控件——att/snip 直接 click 原按钮；
+  //     perm/think/model 复用同一套 popover，但**锚点必须换成「⋯」按钮**：
+  //     原 chip 在窄屏被 display:none，矩形全 0，拿它当锚点弹层会飞到左上角。
+  //   · 点菜单外任意处关闭——外部监听只在菜单打开期间挂（tab 会反复重建，
+  //     常驻监听会累积叠加），见 _hgMoreOutside / _hgMoreClose。
+  const _hgMoreBtn = _hgQ('[data-hg-more]');
+  const _hgMoreMenu = _hgQ('[data-hg-moremenu]');
+  const _hgInputCard = _hgQ('.hg-input-card');
+  // 阀值 600 是算出来的：左侧四钮 28×4 + 权限 28 + 思考 60 + 模型上限 200
+  // + 5 个 gap 40 ≈ 440，右侧 flex1 + 圆环/百分比 + 发送 32 ≈ 130，合计 ~570。
+  const _HG_NARROW_W = 600, _HG_NARROW_W2 = 300;
+  function _hgNarrowSync() {
+    if (!_hgInputCard) return;
+    const w = _hgInputCard.clientWidth;
+    const narrow = w > 0 && w <= _HG_NARROW_W;
+    _hgInputCard.classList.toggle('hg-narrow', narrow);
+    _hgInputCard.classList.toggle('hg-narrow-300', w > 0 && w <= _HG_NARROW_W2);
+    // 变宽后「⋯」被藏起来，菜单若开着就成了无锚浮层
+    if (!narrow) _hgMoreClose();
+  }
+  // 外部点关闭：挂 document 但**只在菜单打开期间存在**——harness tab 会被
+  // 反复重建（buildClaudeHarnessTab），常驻监听会一次累积一个，最后点一次
+  // 触发 N 次（离屏误报就是同一种重复挂载引起的）。
+  function _hgMoreOutside(e) {
+    if (!_hgMoreMenu.contains(e.target) && !_hgMoreBtn.contains(e.target)) _hgMoreClose();
+  }
+  function _hgMoreClose() {
+    if (!_hgMoreMenu || _hgMoreMenu.style.display === 'none') return;
+    _hgMoreMenu.style.display = 'none';
+    if (_hgMoreBtn) _hgMoreBtn.classList.remove('open');
+    document.removeEventListener('click', _hgMoreOutside);
+  }
+  function _hgMoreSync() {
+    const pv = _hgQ('[data-hg-more-permval]');
+    if (pv) pv.textContent = _HG_PERMS[_HG.perm] || _HG_PERMS.auto;
+    const tv = _hgQ('[data-hg-more-thinkval]');
+    if (tv) tv.textContent = _HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认';
+    const mv = _hgQ('[data-hg-more-modelval]');
+    if (mv) mv.textContent = _HG.model || (_HG.models && _HG.models.default) || '模型';
+  }
+  function _hgMoreOpen() {
+    _hgMoreSync();
+    _hgMoreMenu.style.display = 'flex';
+    _hgMoreBtn.classList.add('open');
+    document.addEventListener('click', _hgMoreOutside);
+  }
+  if (_hgMoreBtn && _hgMoreMenu) {
+    _hgMoreBtn.onclick = (e) => {
+      e.stopPropagation();               // 别让卡片外点监听立刻关掉
+      if (_hgMoreMenu.style.display !== 'none') { _hgMoreClose(); return; }
+      _hgMoreOpen();
+    };
+    _hgMoreMenu.addEventListener('click', (e) => {
+      const it = e.target.closest('[data-hg-more-item]');
+      if (!it) return;
+      const k = it.dataset.hgMoreItem;
+      e.stopPropagation();
+      if (k === 'att') { _hgMoreClose(); _hgFileEl.click(); return; }
+      if (k === 'snip') { _hgMoreClose(); window.harnessSnipStart && window.harnessSnipStart(false); return; }
+      // 下面几个走 popover：先收起菜单，再用「⋯」按钮当锚点
+      _hgMoreClose();
+      if (k === 'skill') skillPopOpen(_hgMoreBtn);
+      else if (k === 'perm') permPopOpen(_hgMoreBtn);
+      else if (k === 'think') thinkPopOpen(_hgMoreBtn);
+      else if (k === 'model') modelPopOpen(_hgMoreBtn);
+    });
+    // 宽度观察只挂在卡片自己身上：卡片宽度跟随父容器（max-width 820），
+    // 窗口/分屏变化都会让它变宽变窄，RO 必然触发；不用 window.resize——
+    // 那是 document 级监听，tab 反复重建会累积，而观察自身元素会随旧
+    // DOM 一起消失。
+    _hgNarrowSync();
+    if (window.ResizeObserver && _hgInputCard) {
+      try { new ResizeObserver(_hgNarrowSync).observe(_hgInputCard); } catch(_) {}
+    }
+  }
 
   // ==================== 识图状态指示（v2.28.2 简化）====================
   // 识图会话退役、MCP 接管后，识图过程直接显示在对话流里（📤 转交线+秒表 →
