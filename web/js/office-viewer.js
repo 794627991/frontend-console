@@ -260,20 +260,40 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
   }
 }
 
-// pptx 主界面标签的实时页码。滚动的容器是外层 body（引擎的宿主只是普通 div），
-// 所以监听 body 的 scroll，按「离滚动视口中线最近的幻灯片」算当前页。
+// pptx 主界面标签的实时页码。
+//
+// **滚动容器不是 body**（2026-11-27 用户实测：「第 1 页 / 共 23 页 永远在第一页」）。
+// `.office-body` 是 `overflow: hidden`，`scrollHeight === clientHeight`，滚不了；
+// 真正滚动的是库插进来的宿主的父级 `.ov-engine-host`（实测 sh=16412 / ch=665）。
+// 所以这里往上/往下找**真正能滚的那个元素**，再挂 scroll 监听。
 function _ovPptBindPage(body, h, info) {
   if (!body || !info || body._ovPageBound || !h || !h.slideCount) return;
   body._ovPageBound = true;
-  let raf = 0;
-  // 引擎的幻灯片壳在 body 内的 [data-slide-index] 上（列表模式全量常驻）
+
+  // 从 body 往下找第一个真正能滚的元素（引擎会插一层 .ov-engine-host）
+  const findScroller = () => {
+    if (body.scrollHeight > body.clientHeight + 4) {
+      const c = getComputedStyle(body);
+      if (c.overflowY === 'auto' || c.overflowY === 'scroll') return body;
+    }
+    const list = body.querySelectorAll('*');
+    for (const e of list) {
+      const c = getComputedStyle(e);
+      if ((c.overflowY === 'auto' || c.overflowY === 'scroll')
+          && e.scrollHeight > e.clientHeight + 4) return e;
+    }
+    return null;
+  };
+
   const els = () => [...body.querySelectorAll('[data-slide-index]')];
   const upd = () => {
-    raf = 0;
+    const sc = body._ovPageScroller || findScroller();
+    if (!sc) return;
+    body._ovPageScroller = sc;
     const list = els();
     if (!list.length) return;
-    const br = body.getBoundingClientRect();
-    const mid = br.top + body.clientHeight / 2;
+    const br = sc.getBoundingClientRect();
+    const mid = br.top + sc.clientHeight / 2;
     let cur = 0, best = Infinity;
     for (const el of list) {
       const r = el.getBoundingClientRect();
@@ -284,11 +304,33 @@ function _ovPptBindPage(body, h, info) {
     }
     if (cur) info.textContent = '第 ' + cur + ' 页 / 共 ' + h.slideCount + ' 页';
   };
-  body.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(upd); }, { passive: true });
-  // 首帧与后续（懒挂载会补元素）各刷一次
-  upd();
-  setTimeout(upd, 400);
-  setTimeout(upd, 1500);
+
+  // 引擎的宿主是异步插进来的，监听要等它出现（轮询到能滚为止）
+  let tries = 0;
+  const attach = () => {
+    const sc = findScroller();
+    if (sc) {
+      body._ovPageScroller = sc;
+      if (!sc._ovPageHooked) {
+        sc._ovPageHooked = true;
+        let raf = 0;
+        sc.addEventListener('scroll', () => {
+          if (!raf) raf = requestAnimationFrame(() => { raf = 0; upd(); });
+        }, { passive: true });
+      }
+      upd();
+      return true;
+    }
+    return false;
+  };
+  if (attach()) return;
+  const timer = setInterval(() => {
+    tries += 1;
+    if (attach() || tries > 40) clearInterval(timer);   // 最多等 8 秒
+  }, 200);
+  // 懒挂载会持续补元素，页码要跟着刷新（引擎没有 onScroll 回调可挂）
+  setTimeout(upd, 800);
+  setTimeout(upd, 2000);
 }
 
 // 引擎文档（pptx）的 Ctrl+滚轮缩放。**xlsx 不接**（2026-11-27 用户令：

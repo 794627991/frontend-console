@@ -188,23 +188,24 @@ def test_agent_open_keeps_pane_after_turn():
 
 
 def test_docx_render_opts_page_and_tabs():
-    """docx 的分页与制表位选项组合不能回退（2026-11-27 用户实测）。
+    """docx 的分页与制表位选项组合不能回退（2026-11-27 用户实测两次）。
 
-    · `ignoreLastRenderedPageBreak: true` → 22 页的文档合成 1 页（没页码、
-      目录被挤成一整段）。
-    · `experimental: false` → 目录的制表位退化成 14px 空格，页码全部堆在行首。
-    两者互不影响，必须 false / true。
+    · `ignoreLastRenderedPageBreak: true` → 22 页的文档合成 1 页（没页码）。
+    · `experimental: true` → 制表位 span 被写内联 `word-spacing: 393pt`
+      （计算值 524px），再叠上段落的 justify，目录整行被拉开（用户图 2）。
+    两者互不影响，必须都是 false——与主界面 office-viewer 一致。
     """
     txt = _read("web/js/docview/docx.js")
     i = txt.find("const RENDER_OPTS")
     assert i > 0
-    seg = txt[i:i + 1600]
+    seg = txt[i:i + 2200]
     code = "\n".join(l for l in seg.splitlines()
                      if not l.lstrip().startswith("//"))
     assert "ignoreLastRenderedPageBreak: false" in code, \
         "docx 的 ignoreLastRenderedPageBreak 必须是 false，否则整篇合成一页"
-    assert "experimental: true" in code, \
-        "docx 的 experimental 必须是 true，否则目录制表位失效"
+    assert "experimental: false" in code, \
+        "docx 的 experimental 必须是 false，否则目录的制表位 word-spacing 会把行撑开"
+    assert "experimental: true" not in code
 
 
 def test_position_uses_scroll_viewport():
@@ -276,6 +277,25 @@ def test_xlsx_keeps_default_toolbar_for_sheet_tabs():
                      if not l.lstrip().startswith("//"))
     assert "showDefaultToolbar: false" not in code, \
         "xlsx 关了 showDefaultToolbar，sheet 选项卡会一起消失（多表无法切页）"
+
+
+def test_ppt_main_page_binds_real_scroller():
+    """主界面 PPT 页码要挂到**真正能滚的元素**上（2026-11-27 用户实测）。
+
+    `.office-body` 是 `overflow: hidden`（实测 sh === ch === 665），滚动的是
+    引擎插进来的 `.ov-engine-host`（sh=11237）。原来监听 body 收不到 scroll，
+    页码恒显示第 1 页。
+    """
+    txt = _read("web/js/office-viewer.js")
+    i = txt.find("function _ovPptBindPage")
+    assert i > 0
+    seg = txt[i:i + 3200]
+    code = "\n".join(l for l in seg.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "findScroller" in code, "没有找真正能滚的容器"
+    assert "body.addEventListener('scroll'" not in code, \
+        "仍在给 .office-body 挂 scroll（它是 overflow:hidden，收不到事件）"
+    assert "addEventListener('scroll'" in code, "没有任何 scroll 监听"
 
 
 if __name__ == "__main__":

@@ -42,16 +42,20 @@ const RENDER_OPTS = {
   // 而主界面（本来就是 false）一切正常（用户图 3）。
   // 主界面 office-viewer 的 opts 一直是 false，两条链在这里必须一致。
   ignoreLastRenderedPageBreak: false,
-  // **`experimental` 必须 true**（2026-11-27 真机实测）：它开着才有
-  // `refreshTabStops()`——Word 的目录用制表位把页码推到右边，关掉之后
-  // 每个「  + tab stop」都退化成 14px 的普通空格，整行被挤到左边
-  // （实测页码 span 的横坐标从 535px 变成 105px）。
+  // **`experimental` 必须 false**（2026-11-27 二次实测更正）。
   //
-  // 两个选项**互不影响**，别混为一谈：
+  // 上一轮我设成 true，理由是「开着才有 refreshTabStops，目录页码才能推到
+  // 右边」。**结论反了**：开着它时 docx-preview 会给制表位 span 写内联
+  // `word-spacing: 393pt`（实测计算值 524px），这层间距再叠在段落自身的
+  // `text-align: justify` 之上，把「概述与背景」撑成 554px、整行文字被拉开
+  // （用户图 2 的现象）。关掉之后 tab span 回到 14px，靠 justify 自然把页码
+  // 推到行尾，与主界面逐像素一致（主界面 office-viewer 一直是 false）。
+  //
+  // 两个选项互不影响，别混为一谈：
   //   · ignoreLastRenderedPageBreak → 页数（true：22 页合成 1 页）
-  //   · experimental                → 制表位（false：目录页码全部堆在行首）
-  // 旧码两个都是 true：页数错、制表位对；现在的组合是对的。
-  experimental: true,
+  //   · experimental                → 制表位内联 word-spacing（true：目录被拉开）
+  // 正确组合：两个都 false。
+  experimental: false,
   renderHeaders: true,
   renderFooters: true,
   renderFootnotes: true,
