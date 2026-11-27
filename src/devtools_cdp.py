@@ -50,23 +50,43 @@ ENDPOINT_FILE = os.path.join(_st.HOME_DIR, "endpoint.json")
 # tests/ 下跑在隔离 CDP 口（FC_CDP_PORT）的契约测试是唯一豁免。
 _ALLOWED_CALLERS = ("ai_browser",)
 
+# 真实壳固定的 CDP 端口。隔离豁免必须**明确指向别的端口**才算数——
+# 指向 9222 就等于在操作真实的工具本体（评审 B1）。
+_DEFAULT_CDP_PORT = 9222
+
+
+def _isolated_port_set():
+    """是否显式指定了**非默认**的 CDP 端口（隔离环境）。
+
+    2026-11-26 评审 B1：豁免原来只看「是不是在测试进程里」，与端口无关——
+    结果是任何 tests 目录下的脚本、任何 pytest 进程都能不报错地直连真实工具的
+    9222。铁律要防的正是 AI 随手写的脚本，而「放进 tests/ 或用 pytest 跑」恰恰
+    是最常见的写法。现在豁免必须**同时**满足「在测试里」+「显式指向隔离端口」。
+    """
+    raw = os.environ.get("FC_CDP_PORT")
+    if not raw:
+        return False
+    try:
+        v = int(raw)
+    except ValueError:
+        return False
+    return 0 < v <= 65535 and v != _DEFAULT_CDP_PORT
+
 
 def _caller_allowed():
-    """当前调用栈里是否有合法调用方。看 __main__ 的脚本路径与栈帧的模块名。
+    """当前调用栈里是否有合法调用方。
 
-    放行条件：
-      1. 正在跑 pytest / 测试文件（tests/ 下的隔离契约测试）；
-      2. 栈里出现 mcp_server 或 ai_browser 的函数帧——按模块名的末段认，
-         **或者**是这两个文件被当脚本运行时的 __main__ 帧（见 _frame_allowed）。
+    放行条件（三条都要满足才算豁免）：
+      1. 进程处于测试身份（PYTEST_CURRENT_TEST 或导入过 pytest，或入口脚本是
+         本仓库 tests/ 下的文件）；
+      2. **显式设了非 9222 的 FC_CDP_PORT**（见 _isolated_port_set）；
+      3. 栈里出现 ai_browser 的函数帧（或 `python src/ai_browser.py` 的
+         __main__ 帧，见 _frame_allowed）。
     都不是 → 拒绝。这条不追求密码学强度（同机同用户，真要绕总能绕），
     目的是让「随手写个脚本裸连」在**第一次尝试就报错**，把默认行为掰到
     合法通道上。
     """
-    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
-        return True
-    mainf = str(getattr(sys.modules.get("__main__"), "__file__", "") or "")
-    mf = mainf.replace("\\", "/").lower()
-    if "/tests/" in mf or mf.endswith("/tests/cdp_lib.py"):
+    if _isolated_port_set() and _is_test_process():
         return True
     allow = set()
     f = sys._getframe(1)
@@ -77,6 +97,17 @@ def _caller_allowed():
         f = f.f_back
         depth += 1
     return bool(allow)
+
+
+def _is_test_process():
+    """进程是不是在跑测试。入口脚本的判定收窄到**本仓库**的 tests/ 目录。"""
+    if os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
+        return True
+    mainf = str(getattr(sys.modules.get("__main__"), "__file__", "") or "")
+    mf = mainf.replace("\\", "/").lower()
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    repo_tests = os.path.join(root, "tests").replace("\\", "/").lower()
+    return mf.startswith(repo_tests + "/")
 
 
 # 合法调用方的文件名（__main__ 帧按它认，见 _frame_allowed）
@@ -120,8 +151,8 @@ def _resolve_debug_port(raw):
     try:
         v = int(raw or 0)
     except ValueError:
-        return 9222
-    return v if 0 < v <= 65535 else 9222
+        return _DEFAULT_CDP_PORT
+    return v if 0 < v <= 65535 else _DEFAULT_CDP_PORT
 
 
 _DEBUG_PORT = _resolve_debug_port(os.environ.get("FC_CDP_PORT"))
@@ -464,133 +495,6 @@ def eval_on(cs, js_expression, timeout=10.0, max_len=4000):
     if len(out) > max_len:
         out = out[:max_len] + "\n…（已截断，全长 %d 字符）" % len(out)
     return out
-
-
-def _app_probe_js(js_expression):
-    """把 AI 的表达式包一层，附上「我到底在哪个页面、这个页面有多旧」的自检。
-
-    **为什么必须做**（2026-11-26 用户实测后定的）：`target="app"` 的调用返回的
-    只是一个值，AI 无从判断自己是不是在正确地���面上、页面是不是已经加载了最新
-    代码。实测踩了三次同一类坑，每次都白跑好几轮工具调用：
-      · 截图浮窗 `/web/screenshot.html` 与主页面同 origin，取错 target →
-        `window.DocView` 恒 undefined，看起来像「前端没加载」
-      · AI 浏览器导航把工具页带走了 → 页面变成 about:blank，eval 全是空结果
-      · 改了源码但页面没重载 → `window` 上还是旧函数，只能靠 `String(fn)` 猜
-    现在每次都把 href / 页面加载时刻 / 源码文件的最新修改时刻一起回给 AI，
-    「页面比源码旧」这件事一眼就能看出来，不用再去绕。
-    """
-    # 后端能拿到源码文件的 mtime；页面里有 performance.timeOrigin。
-    # 两个都是毫秒时间戳，直接比。
-    newest = _newest_web_mtime()
-    return (
-        "(function(){"
-        "var fc={href:location.href,title:document.title,ready:document.readyState,"
-        "origin:Math.round(performance.timeOrigin),srcMtime:%d};"
-        "var r;try{r=(%s);}catch(e){return JSON.stringify({__fc:fc,__fcErr:String(e&&e.message||e)})}"
-        "return JSON.stringify({__fc:fc,v:r===undefined?null:r});"
-        "})()" % (newest, js_expression)
-    )
-
-
-def _newest_web_mtime():
-    """web/ 下所有 .js/.css 的最新修改时间（毫秒）。取不到返回 0。"""
-    import glob
-    import os as _os
-    base = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "web")
-    newest = 0
-    try:
-        for pat in ("**/*.js", "**/*.css"):
-            for p in glob.glob(_os.path.join(base, pat), recursive=True):
-                try:
-                    m = _os.stat(p).st_mtime
-                    if m > newest:
-                        newest = m
-                except OSError:
-                    pass
-    except Exception:
-        return 0
-    return int(round(newest * 1000))
-
-
-def evaluate_raw(js_expression, timeout=10.0, max_len=4000):
-    """执行表达式，返回 (值文本, 自检 dict)。自检 dict 见 _app_probe_js。
-
-    包一层探针会改变返回值形状（多个信封），所以需要结构化的调用方
-    （例如 devtools_dom 要自己解析 JSON）走这里，拿 `(值, meta)` 再拼自己的
-    输出——不要在外层去剥 evaluate() 的文本，那样一改格式就碎。
-    """
-    port = find_cdp()
-    info = {}
-    try:
-        with open(ENDPOINT_FILE, encoding="utf-8") as f:
-            info = json.loads(f.read())
-    except Exception:
-        pass
-    origin = "http://127.0.0.1:%s" % info.get("port", "")
-    try:
-        tid = find_page_target(port, origin)["id"]
-    except TargetNotFound:
-        port, t2 = find_webtab_target()
-        tid = t2["id"]
-    with CdpSession(port, tid) as cs:
-        raw = eval_on(cs, _app_probe_js(js_expression), timeout=timeout,
-                      max_len=max_len + 2000)   # 信封占一点余量
-    try:
-        d = json.loads(raw)
-    except Exception:
-        return raw, {}
-    if not isinstance(d, dict) or "__fc" not in d:
-        return raw, {}
-    if "__fcErr" in d:
-        raise CdpError("表达式异常: %s" % d["__fcErr"])
-    v = d.get("v")
-    if isinstance(v, str):
-        text = v
-    else:
-        text = json.dumps(v, ensure_ascii=False, default=str)
-    if len(text) > max_len:
-        text = text[:max_len] + "\n…（已截断，全长 %d 字符）" % len(text)
-    return text, (d.get("__fc") or {})
-
-
-def meta_line(fc):
-    """把自检 dict 拼成一行中文结论。空 dict 返回 ''。"""
-    if not fc:
-        return ""
-    href = fc.get("href") or ""
-    ready = fc.get("ready") or ""
-    t0 = fc.get("origin") or 0
-    src = fc.get("srcMtime") or 0
-    bits = ["页面自检: %s [%s]" % (href or "?", ready or "?")]
-    # 最坑的一种：主页面被导航走了（实测被 AI 浏览器带去 about:blank 或外部
-    # 网页），此时 eval 全返回空、看起来像「前端没加载」。必须显式喊出来。
-    low = href.lower()
-    if not href or low.startswith("about:") or low.startswith("file:"):
-        bits.append("**这不是工具主界面**（地址是 %s）——重新打开工具窗口，"
-                    "别在这个页面上继续操作" % (href or "空"))
-    if t0 and src:
-        if src > t0:
-            bits.append("**源码比页面新 %ds —— 现在这页跑的是旧代码，先 reload 再信结果**"
-                        % int((src - t0) / 1000))
-        else:
-            bits.append("页面已加载最新源码")
-    elif t0:
-        bits.append("页面加载于 %s" % time.strftime("%H:%M:%S", time.localtime(t0 / 1000)))
-    return "\n".join(bits)
-
-
-def evaluate(js_expression, timeout=10.0, max_len=4000):
-    """执行表达式，返回「自检行 + 值」的文本。供 mcp_server 五工具共用
-    （**工具自身界面**这条链；AI 浏览器走 ai_browser）。
-
-    为什么要带自检行：2026-11-26 用户实测，AI 连续三次白跑——取错 target
-    （截图浮窗与主页面同 origin）、AI 浏览器把工具页导航成 about:blank、
-    改了源码但页面没重载（window 上还是旧函数，只能靠 String(fn) 猜）。
-    现在每次都把「哪个地址 / 页面何时加载 / 源码何时改」一起回给 AI。
-    """
-    text, fc = evaluate_raw(js_expression, timeout=timeout, max_len=max_len)
-    head = meta_line(fc)
-    return (head + "\n" + (text if text is not None else "undefined")) if head else text
 
 
 def page_target_origin_probe():

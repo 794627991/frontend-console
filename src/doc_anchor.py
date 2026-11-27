@@ -254,12 +254,25 @@ def parse_locator(kind, raw):
         return {"kind": kind, "slides": r}
 
     if kind == KIND_PDF:
-        m = re.fullmatch(r"page\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)", s, re.I)
+        # a704 评审 P2 / 2026-11-27 用户令：**两种范围写法都收**。
+        # 标准形态是省略第二个前缀的 `page:2-4`（format_locator 就产出这个），
+        # 但 ZCode 有 `page:2-page:4` 的官方用例，AI 照工具名提示写出完整
+        # 两段是常见的——旧码不认，AI 定位就整条失败。
+        m = re.fullmatch(
+            r"page\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)"
+            r"(?:\s*-\s*page\s*:\s*(\d{1,7}))?",
+            s, re.I)
         if not m:
             return None
         r = _range_of(m.group(1))
         if not r:
             return None
+        if m.group(2) is not None:
+            # 第二段带了前缀：它只能是**上界**，不能自己再带范围
+            up = _num_of(m.group(2))
+            if not up or up < r["from"]:
+                return None
+            r = {"from": r["from"], "to": up}
         if r["from"] == r["to"]:
             return {"kind": kind, "page": r["from"]}
         return {"kind": kind, "pages": r}

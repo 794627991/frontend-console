@@ -782,32 +782,13 @@ def _office_convert_legacy(path, ext):
 
 _office_pdf_cache = {}
 
-@app.route("/api/office/write", methods=["POST"])
-def api_office_write():
-    """a290 全功能：Office 编辑保存写回。body=原始文件字节，path=绝对路径。
-    白名单扩展名 + 设备名校验（与 read 同源），备份 .bak 一次。"""
-    from src.app_state import reject_win_devpath
-    q = request.args.get("path", "") or request.args.get("q", "")
-    if reject_win_devpath(q):
-        return jsonify({"ok": False, "err": "路径包含 Windows 保留设备名"}), 400
-    if not os.path.isabs(q) or not os.path.isfile(q):
-        return jsonify({"ok": False, "err": "文件不存在"}), 400
-    _ext = os.path.splitext(q)[1].lower().lstrip(".")
-    if _ext not in ("xlsx", "xls", "csv", "docx"):
-        return jsonify({"ok": False, "err": f"不支持写回的类型: .{_ext}"}), 400
-    data = request.get_data()
-    if not data or len(data) > 100 * 1024 * 1024:
-        return jsonify({"ok": False, "err": "内容为空或过大"}), 400
-    try:
-        bak = q + ".bak"
-        if not os.path.isfile(bak):
-            import shutil
-            shutil.copy2(q, bak)   # 首次保存前备份一次（防编辑事故）
-        with open(q, "wb") as f:
-            f.write(data)
-        return jsonify({"ok": True, "size": len(data)})
-    except Exception as e:
-        return jsonify({"ok": False, "err": f"写回失败: {e}"}), 400
+# 2026-11-27 删除 `/api/office/write`（a704 评审 P2）。
+# 它是 a290 自研 xlsx 编辑网格的保存端点；D02 把那套网格整体退役（改用
+# 只读 wasm 引擎）、D01 定调「默认打开一律只读，唯一编辑途径是 OnlyOffice」
+# 之后，前端调用点随之消失（office-viewer.js 里只剩一行说明性注释）。
+# 留着的代价是一个**能任意覆写 xlsx/xls/csv/docx 的无鉴权 POST 端点**——
+# 只查扩展名与设备名，没有路径根校验。工具里已经没有「自己写回文档」这
+# 条产品路径了，删掉比留着安全。别再按「万一以后要用」加回来。
 
 def _office_topdf(path):
     """a290 全功能 Office：Word/PowerPoint COM 导出 PDF（保真查看的唯一靠谱链）——
@@ -3757,6 +3738,13 @@ def api_file_info():
     p = (data.get("path") or "").strip()
     if not p:
         return jsonify({"ok": False, "err": "路径为空"}), 400
+    # 2026-11-26 评审 B6 + 设计 6.3.4 补充：链接入口拒绝网络路径。
+    # AI 输出的链接被点击时（聊天流 → file_info → DocView）若路径是
+    # `\\服务器\共享\…`，os.path.isfile 会去建 SMB 连接（带凭据试探）。
+    # 放在 isdir/isfile **之前**——这两个调用本身就会触发网络访问。
+    if re.match(r"^[\\/]{2}", p) or p.lower().startswith("\\\\?\\unc\\"):
+        return jsonify({"ok": False,
+                        "err": "不支持网络路径（UNC）"}), 400
     if os.path.isdir(p):
         return jsonify({"ok": True, "is_dir": True})
     if not os.path.isfile(p):

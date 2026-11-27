@@ -4,7 +4,7 @@
 // 插表格/清单/代码块/引用，标题/分隔线，行内标记（粗体用内联 tool）。
 // .note 数据 = Editor.js JSON（{time, blocks:[...]}），图片经 /api/ed/upload_img
 // 存 files/images/，渲染走 /api/ed/img/ 静态路由。
-// 引擎 vendor 化（同 xterm 模式，离线可用）：vendor/editorjs*.umd.js
+// 引擎 vendor 化（同 xterm 模式，离线可用）：vendor/editorjs/editorjs*.umd.js
 // 设计参考（Notepad++）：tab * 脏标记、双击标题改名、关闭确认。
 // 后端：src/editor_files.py（/api/ed/*），文件存 <工具目录>/files/
 //

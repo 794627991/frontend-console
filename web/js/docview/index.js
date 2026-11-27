@@ -54,6 +54,8 @@ try {
   window._subDocOpenEnsure = pane.ensureDocOpenTab;
   // main.js 的 tab 点击分支用它在懒建前判断「这是文档面板的伪 tab」
   window._subDocOpenTids = [pane.DOCOPEN_TID];
+  // subpane._subActivate 末尾回调：只让激活的文档标签做变更轮询（评审 B4）
+  window._subDocSetActive = pane.setActiveDoc;
 } catch (e) {
   // 分屏模块还没就绪（或主界面形态下不需要）：其余接口照常可用
   if (window.console) console.warn('[docview] 分屏模块未加载', e && e.message);

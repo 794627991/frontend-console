@@ -36,6 +36,17 @@ test('pdf 锚点', () => {
   assert.equal(A.parseLocator('pdf', 'p:5'), null);   // 前缀必须是 page
 });
 
+test('pdf 锚点：两段都带前缀的范围（2026-11-27）', () => {
+  // ZCode 有 page:2-page:4 的官方用例；旧码只认省略第二段前缀的写法，
+  // AI 写全两段就整条定位失败。两种写法现在必须等价。
+  const want = { kind: 'pdf', pages: { from: 2, to: 4 } };
+  assert.deepEqual(A.parseLocator('pdf', 'page:2-page:4'), want);
+  assert.deepEqual(A.parseLocator('pdf', 'page: 2 - page: 4'), want);
+  assert.deepEqual(A.parseLocator('pdf', 'page:2-page:2'), { kind: 'pdf', page: 2 });
+  assert.equal(A.parseLocator('pdf', 'page:4-page:2'), null);
+  assert.equal(A.parseLocator('pdf', 'page:2-page:4-page:5'), null);
+});
+
 test('pptx 锚点，含形状', () => {
   assert.deepEqual(A.parseLocator('pptx', 'slide:3'), { kind: 'pptx', slide: 3 });
   assert.deepEqual(A.parseLocator('pptx', 'slide:2-4'), { kind: 'pptx', slides: { from: 2, to: 4 } });
@@ -61,6 +72,17 @@ test('xlsx 锚点：表名、单元格、区域、带空格表名', () => {
   // 引号没闭合 / 列超限
   assert.equal(A.parseLocator('xlsx', "'Q3 data!A1"), null);
   assert.equal(A.parseLocator('xlsx', 'S!XFE1'), null);    // 16385 列，超出 16384
+});
+
+test('xlsx 表名引号边界与 doc_anchor.py 逐字一致（2026-11-27）', () => {
+  // 评审 P2 的分歧：'x''!A1 里两个连续单引号 = 一个字面单引号，收尾引号被
+  // 吃光 → 表名畸形。Python 一直拒绝，旧 JS 靠「末字符是不是引号」判断闭合
+  // 恰好误判为合法并返回 x'，前后端对同一份文档的定位结果不一致。
+  // 正确写法是 'x'''!A1（开头 1 + 转义 2 + 收尾 1）。
+  assert.equal(A.parseLocator('xlsx', "'x''!A1"), null);
+  assert.equal(A.parseLocator('xlsx', "'x'''!A1").sheet, "x'");
+  assert.equal(A.parseLocator('xlsx', "'!A1"), null);
+  assert.equal(A.parseLocator('xlsx', "''!A1"), null);
 });
 
 test('formatLocator 规范化输出，范围省略第二个前缀', () => {

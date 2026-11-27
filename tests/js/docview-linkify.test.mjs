@@ -109,3 +109,54 @@ test('findBarePaths：重复调用不因正则 lastIndex 漂移', () => {
   const s = 'D:\\a\\1.docx';
   for (let i = 0; i < 3; i += 1) assert.equal(L.findBarePaths(s).length, 1, '第 ' + (i + 1) + ' 次');
 });
+
+// ---------------- 评审 B6（2026-11-26 a704 评审）----------------
+// 这四条对应报告里点名的三个具体误判，逐条钉住。
+
+test('B6：网址不被当成盘符路径（https 里的 s:/ 曾命中）', () => {
+  // 实测：旧码 findBarePaths('见 https://example.com/x.docx 那个')
+  // 返回 ["s://example.com/x.docx"]，网址被当本地文件去打开。
+  for (const s of ['见 https://example.com/x.docx 那个',
+                   '见 http://a.cn/y.pdf 哦',
+                   '看 //host/z.png 吧']) {
+    assert.deepEqual(L.findBarePaths(s).map(h => h.path), [], '不该命中：' + s);
+  }
+});
+
+test('B6：相对路径不丢目录名（docs\\report.docx 曾被截成 \\report.docx）', () => {
+  assert.deepEqual(L.findBarePaths('docs\\report.docx').map(h => h.path),
+                   ['docs\\report.docx']);
+  assert.deepEqual(L.findBarePaths('a/b/c.xlsx').map(h => h.path), ['a/b/c.xlsx']);
+});
+
+test('B6：#slide:3/shape:7 形状级锚点整体识别', () => {
+  const hits = L.findBarePaths('看 D:\\p.pptx#slide:3/shape:7 那张');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].path, 'D:\\p.pptx');
+  assert.equal(hits[0].at, 'slide:3/shape:7');
+});
+
+test('B6：全角标点旁识别且不吃进路径', () => {
+  // 旧码把左括号「（」整体吃进路径（缺左边界断言），得到 `（D:\a\b.docx`
+  const cases = [
+    ['（D:\\a\\b.docx）', 'D:\\a\\b.docx'],
+    ['「D:\\a\\c.pdf」', 'D:\\a\\c.docx'.replace('docx', 'pdf')],
+    ['《D:\\a\\d.xlsx》', 'D:\\a\\d.xlsx'],
+    ['【D:\\a\\e.pptx】', 'D:\\a\\e.pptx'],
+  ];
+  for (const [text, want] of cases) {
+    assert.deepEqual(L.findBarePaths(text).map(h => h.path), [want], text);
+  }
+});
+
+test('B6：markdown-it 百分号编码后的中文链接能识别（经 decodeURIComponent）', () => {
+  // markdown-it 把 `[报告](D:\work\报告.docx)` 渲染成
+  // href="D:%5Cwork%5C%E6%8A%A5%E5%91%8A.docx"；不解码的话 asDocPath 看到
+  // `D:%` 会按 URL 协议拒收，中文路径的 Markdown 链接全失效。
+  // 这里模拟 linkifyNode 解码后的那一跳。
+  const href = 'D:%5Cwork%5C%E6%8A%A5%E5%91%8A.docx';
+  const r = L.asDocPath(decodeURIComponent(href));
+  assert.equal(r.ok, true);
+  assert.equal(r.path, 'D:\\work\\报告.docx');
+});
+

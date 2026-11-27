@@ -117,18 +117,31 @@ export function formatSheet(name) {
   return "'" + s.replace(/'/g, "''") + "'";
 }
 
+/** 表名解析。**与 `src/doc_anchor.py` 的 `_parse_sheet_name` 逐字对齐**
+ *  （2026-11-27，a704 评审 P2 点出的分歧）。
+ *
+ *  规则：开头那个单引号起进入「引号内」；里面两个连续单引号 = 一个字面
+ *  单引号（Excel 规则）；单独一个单引号 = 收尾。**必须真的收到尾**——
+ *  `'x''` 里两个引号被当成转义对吃光，剩下的没有收尾引号，整个表名算
+ *  畸形、返回空串（上游据此判 null）。
+ *
+ *  旧 JS 版用「看最后一个字符是不是引号」来判断闭合，`'x''` 恰好以引号
+ *  结尾就误判为合法、返回 `x'`；Python 版正确拒绝。同一份文档 AI 定位
+ *  时，前端开得了、后端索引对不上。 */
 function parseSheetName(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
   if (s.charAt(0) !== "'") return s;
-  let out = '', i = 1;
+  let out = '', i = 1, closed = false;
   for (; i < s.length; i += 1) {
     if (s[i] === "'") {
-      if (s[i + 1] === "'") { out += "'"; i += 1; }   // 两个单引号 = 一个字面单引号
-      else { i += 1; break; }
-    } else out += s[i];
+      if (i + 1 < s.length && s[i + 1] === "'") { out += "'"; i += 1; continue; }
+      closed = true;      // 单独一个引号 = 收尾
+      break;
+    }
+    out += s[i];
   }
-  if (i >= s.length && s.charAt(s.length - 1) !== "'") return '';   // 引号没闭合
+  if (!closed) return '';  // 引号没闭合（含 `'x''` 这种被转义对吃光收尾的）
   return out;
 }
 
@@ -222,10 +235,18 @@ export function parseLocator(kind, raw) {
   }
 
   if (kind === KIND_PDF) {
-    const m = /^page\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)$/i.exec(s);
+    // 两种范围写法都收（2026-11-27，与 src/doc_anchor.py 对齐）：
+    // `page:2-4` 是 formatLocator 产出的标准形态；`page:2-page:4` 是 ZCode
+    // 的官方用例写法，AI 照提示写全两段很常见——旧码不认，定位整条失败。
+    const m = /^page\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)(?:\s*-\s*page\s*:\s*(\d{1,7}))?$/i.exec(s);
     if (!m) return null;
-    const r = rangeOf(m[1]);
+    let r = rangeOf(m[1]);
     if (!r) return null;
+    if (m[2] != null) {
+      const up = numOf(m[2]);
+      if (!up || up < r.from) return null;
+      r = { from: r.from, to: up };
+    }
     return r.from === r.to ? { kind, page: r.from } : { kind, pages: r };
   }
 

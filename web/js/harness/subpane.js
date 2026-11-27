@@ -368,6 +368,14 @@
     for (const k in _sub.tabs) {
       const tb = _sub.tabs[k];
       if (tb && tb.tick) { clearInterval(tb.tick); tb.tick = null; }   // v3.4：tick 挂 tab
+      // 2026-11-26 评审 B4（闲时审计 F4）：伪标签（文档面板）必须走 onDestroy。
+      // 旧码只清 tick 就直接把对象丢掉——每个开着的文档被自己的 4 秒轮询闭包
+      // 钉住，ResizeObserver、pdf.js 文档、xlsx 的 wasm 和 worker 全部存活，
+      // 还会对已脱离 DOM 的面板自动重载。panel.js:389 手动关单个标签时调它，
+      // 切会话这条路径漏了。
+      if (tb && typeof tb.onDestroy === 'function') {
+        try { tb.onDestroy(); } catch (_) {}
+      }
     }
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
     dynEl = null;   // v3.3：动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）
@@ -1117,6 +1125,9 @@
     // v3.3：动态页同豁免——状态总览主内容也在顶部（会话状态卡）
     if (!_subIsPseudo(tid)) _subScroll(tid);
     if (tid === _SUB_DIR) _subDirPaint();   // v3.2：目录激活即重绘（数据最新）
+    // 2026-11-26 评审 B4：文档标签只在激活时做变更轮询（8 个标签 = 每 4 秒
+    // 8 次 /api/doc/stat 是浪费）。docview 那边按这个钩子维护 _active。
+    try { if (window._subDocSetActive) window._subDocSetActive(tid); } catch (_) {}
   }
   function _subTabsPaint() {
     if (!_subTabsEl) return;

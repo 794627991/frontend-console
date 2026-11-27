@@ -55,6 +55,9 @@ class DocInstance {
     this._pollWarm = 0;
     this._reloadingNow = false;
     this._ro = null;
+    /** 是否当前激活的标签。非激活时不做变更轮询（评审 B4）。 */
+    this._active = true;
+    this._viewTimer = 0;
     this._renderer = null;
     this._at = '';
     this._buildShell();
@@ -301,6 +304,10 @@ class DocInstance {
   async _pollOnce() {
     if (this._destroyed || !this._pollTimer) return;
     if (this._reloadingNow) return;
+    // 非激活标签不轮询（评审 B4 / 闲时审计 F12）：开 8 个标签时旧码每 4 秒
+    // 打 8 次 /api/doc/stat。激活状态由 harness-pane 通过 setActive 维护；
+    // 未接的地方保持默认 true（主界面形态照旧）。
+    if (!this._active) return;
     // 页面不可见时跳过（6.1.8）
     if (document.visibilityState === 'hidden') return;
     const rev = await this._revisionOf();
@@ -389,6 +396,9 @@ class DocInstance {
     if (seq != null && this._dismissedSeq === seq) return { found: false, at: '' };
 
     const ranges = [];
+    // 迟到的高亮（PDF 目标页懒渲染，文字层要等页面画完才有）：
+    // 本轮的 paintLate 都往这里塞，flush 时一次性涂，避免后到的覆盖先到的。
+    this._lateRanges = ranges;
     let firstAt = '', any = false;
     for (const t of list) {
       const loc = parseLocator(this.kind, t.anchor);
@@ -420,7 +430,20 @@ class DocInstance {
       };
     }
     this._updatePos();
+    if (seq == null) this._lateRanges = null;   // 本轮结束，迟到的丢弃
     return { found: any, at: firstAt };
+  }
+
+  /** 渲染器在**本轮 reveal 之后**才拿到 Range 时调这个（PDF 懒渲染）。
+   *  往本轮的 _lateRanges 里追加并重涂——不能各自 paintRanges，后者会整体
+   *  替换 CSS.highlights 里那把 key，后到的会把先到的冲掉。 */
+  paintLate(range, name) {
+    const key = name || 'dv-reveal';
+    if (key !== 'dv-reveal') { paintRanges([range], key); return; }
+    const arr = this._lateRanges;
+    if (!arr) return;              // 本轮已结束（用户切走了）
+    arr.push(range);
+    paintRanges(arr, 'dv-reveal');
   }
 
   /** 面板内查找。返回 { found, count }（异步时是 Promise）。
@@ -494,8 +517,57 @@ class DocInstance {
 
   /** 当前视图状态（get_view / report_view 用）。 */
   viewState() {
-    return { path: this.path, kind: this.kind, at: this._at,
-             selection: { text: String(window.getSelection ? window.getSelection().toString() : '').slice(0, 4000) } };
+    // 选区来源按优先级：渲染器自己报（xlsx 网格是 canvas，没有 DOM Range
+    // 可选，只能从控制器读活动选区）→ 浏览器选中 → 空。
+    // 4.2.4 要求 xlsx 报「活动表 + 活动单元格」与 TSV 选区，这里统一收口。
+    let sel = '';
+    if (this._renderer && typeof this._renderer.selectionText === 'function') {
+      try { sel = this._renderer.selectionText() || ''; } catch (_) {}
+    }
+    if (!sel) {
+      try { sel = String(window.getSelection ? window.getSelection().toString() : ''); } catch (_) {}
+    }
+    // 位置同理：`_at` 是**最后一次定位命令**的目标，不是用户当前所在。
+    // 用户自己滚动到别处时 _at 会过期——渲染器能算就让它算（docx 的 viewAt、
+    // pdf/xlsx 的 position 都反映视口实况）。
+    let at = this._at;
+    if (this._renderer) {
+      let live = '';
+      try {
+        if (typeof this._renderer.viewAt === 'function') live = this._renderer.viewAt() || '';
+        else if (typeof this._renderer.position === 'function') live = this._liveLocator() || '';
+      } catch (_) {}
+      if (live) at = live;
+    }
+    return { path: this.path, kind: this.kind, at,
+             selection: { text: sel.slice(0, 4000) } };
+  }
+
+  /** 从 `position()` 的人类可读文案里抠出锚点（"第 3 页，共 10 页" → "page:3"）。
+   *  只用于 pdf——它的 position 文案格式固定。渲染器有更强的 `viewAt` 时优先用它。 */
+  _liveLocator() {
+    let txt = '';
+    try { txt = this._renderer.position(this.bodyEl, this) || ''; } catch (_) { return ''; }
+    if (this.kind === 'pdf') {
+      const m = /第\s*(\d+)\s*页/.exec(txt);
+      if (m) return 'page:' + m[1];
+    }
+    if (this.kind === 'pptx') {
+      const m = /第\s*(\d+)\s*张/.exec(txt);
+      if (m) return 'slide:' + m[1];
+    }
+    return '';
+  }
+
+  /** 激活状态。转成激活时立即补一次变更检查（切过去的标签可能已过期）。 */
+  setActive(v) {
+    const on = v !== false;
+    if (on === this._active) return;
+    this._active = on;
+    if (on && !this._destroyed) {
+      this._pollWarm = 0;          // 后台待久了，基线可能过期，跳过预热直接比
+      this._pollOnce().catch(() => {});
+    }
   }
 
   async reload() {
@@ -513,6 +585,7 @@ class DocInstance {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    clearTimeout(this._viewTimer);
     this._stopPoll();
     try { if (this._ro) this._ro.disconnect(); } catch (_) {}
     this._ro = null;
@@ -552,6 +625,10 @@ class DocInstance {
   // 缩放的替代方案是 Ctrl+滚轮（见 _onWheel），对文档阅读更自然。
 
   _updatePos() {
+    // 上报「用户在哪」必须**无条件**走（评审 B5 / F30）。旧实现把 _reportView()
+    // 挂在下面那行早退**之后**，docx 与图片根本走不到——`get_view` 对这两类
+    // 永远拿不到用户的真实位置。
+    this._reportView();
     if (!this.posEl) return;
     // docx 不显示位置（6.2.7）
     if (this.kind === 'docx' || this.kind === KIND_IMAGE) { this.posEl.textContent = ''; return; }
@@ -561,5 +638,27 @@ class DocInstance {
     }
     this.posEl.textContent = txt;
     this._emit('location', { at: this._at, text: txt });
+  }
+
+  /** 向后端上报「面板正显示哪份文档、在哪」。
+   *  评审 B5 / 闲时审计 F30：`get_view` 原来返回的只是 `api_doc_read` 顺手写的
+   *  view_set——即「AI 最后读到哪」，而不是用户看到的。前端从未调过
+   *  `/api/doc/report_view`（`viewState()` 全仓无调用点）。
+   *  防抖 800ms：滚动时 _updatePos 会被高频调用，不能每帧打一次网。 */
+  _reportView() {
+    if (this._destroyed) return;
+    clearTimeout(this._viewTimer);
+    this._viewTimer = setTimeout(() => {
+      if (this._destroyed) return;
+      let st;
+      try { st = this.viewState(); } catch (_) { return; }
+      if (!st || !st.path) return;
+      try {
+        fetch('/api/doc/report_view', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: st.path, kind: st.kind, at: st.at, selection: st.selection }),
+        }).catch(() => {});
+      } catch (_) {}
+    }, 800);
   }
 }

@@ -78,6 +78,23 @@ def test_validate_relative_to_base(tmp_path, docx_file):
     assert os.path.normcase(npath) == os.path.normcase(docx_file)
 
 
+# ---------------- /api/file_info 拒绝网络路径（评审 B6 + 设计 6.3.4） ----------------
+
+@pytest.mark.parametrize("unc", [
+    "\\\\server\\share\\报告.docx",
+    "//server/share/报告.docx",
+    "\\\\?\\UNC\\server\\share\\a.docx",
+])
+def test_file_info_rejects_unc_path(unc):
+    """链接入口拒绝 UNC——isdir/isfile 本身就会建 SMB 连接（带凭据试探），
+    必须在调用它们之前挡掉。聊天流里 AI 输出的链接被点击时走的就是这里。"""
+    import src.server as S
+    rv = S.app.test_client().post("/api/file_info", json={"path": unc})
+    assert rv.status_code == 400
+    j = rv.get_json()
+    assert j["ok"] is False and "网络路径" in j["err"]
+
+
 def test_validate_accepts_all_kinds(tmp_path):
     for name, kind in [("a.docx", "docx"), ("a.pdf", "pdf"), ("a.xlsx", "xlsx"),
                        ("a.pptx", "pptx"), ("a.png", "image"), ("a.SVG", "image")]:

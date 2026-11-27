@@ -25,7 +25,7 @@ from src.file_tree import _under_roots, _under_roots_real
 tree_search_bp = Blueprint("tree_search", __name__)
 
 RG_EXE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "vendor", "rg.exe")
+                      "vendor", "rg", "rg.exe")
 MAX_HITS = 1000          # 命中熔断（防巨仓刷爆前端）
 MAX_FILES = 200          # 文件数上限（同因）
 FILE_SIZE_CAP = "4M"     # 单文件参与上限（rg --max-filesize）
@@ -85,7 +85,7 @@ def _sse(obj):
 def _stream(scope, pattern, use_regex, smart_case, max_hits, whole_word=False):
     """起 rg 流式读 --json 行 → SSE。生成器被关闭（客户端断开）时 terminate。"""
     if not os.path.isfile(RG_EXE):
-        yield _sse({"type": "error", "err": "未找到 vendor/rg.exe（搜索不可用）"})
+        yield _sse({"type": "error", "err": "未找到 vendor/rg/rg.exe（搜索不可用）"})
         return
     # a239 B4 + 复审F1/F3：--crlf 让 $ 锚定命中 CRLF 文件（Windows 主流形态），
     # 但它同时禁用正则里的字面 \r（rg rc=2 硬错被 --no-messages 静默=零命中）。

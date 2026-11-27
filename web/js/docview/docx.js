@@ -226,7 +226,26 @@ export function createDocxInstance(inst) {
 
     findAll() { return []; },   // docx 的查找走 core 的 DOM 通用路径
 
-    position() { return ''; },   // 6.2.7：docx 不显示位置
+    /** 6.2.7：docx **不显示**位置提示（状态栏留空）。
+     *  但 `viewAt()` 要能报——`get_view` 问「用户在看哪段」时 docx 也得有答案
+     *  （2026-11-27：原来 position() 恒空、viewState 又不带位置，docx 的
+     *  get_view 等于什么都没说）。 */
+    position() { return ''; },
+
+    /** 当前视口中部的块锚点（p:N / t:N），给 get_view / report_view 用。
+     *  取容器可视区中线，找第一个跨越它的 `[data-at]` 元素。 */
+    viewAt() {
+      if (!scrollerEl) return '';
+      const els = [...scrollerEl.querySelectorAll('[data-at^="p:"], [data-at^="t:"]')];
+      if (!els.length) return '';
+      const cr = scrollerEl.getBoundingClientRect();
+      const mid = cr.top + cr.height / 2;
+      for (const el of els) {
+        const r = el.getBoundingClientRect();
+        if (mid >= r.top && mid < r.bottom) return el.getAttribute('data-at') || '';
+      }
+      return '';
+    },
 
     /**
      * 容器宽度变化 / 首次渲染后，把白页按可用宽度整体缩放。

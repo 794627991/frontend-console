@@ -143,6 +143,12 @@ async function _loadInto(tid, opt) {
   try {
     const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness' });
     tb.inst = inst;
+    // 非激活标签不轮询（评审 B4）：新装的实例默认 _active=true，这里按当前
+    // 激活态纠正一次。没设置过 __dvActiveTid（首开）就认它自己。
+    const act = window.__dvActiveTid;
+    if (act && act !== tid && typeof inst.setActive === 'function') {
+      try { inst.setActive(false); } catch (_) {}
+    }
     if (opt.at) { try { inst.locate(opt.at); } catch (_) {} }
     _paintTabs();
     return inst;
@@ -169,6 +175,27 @@ export function activate(tid, userIntent) {
   if (typeof window._subActivate === 'function') window._subActivate(tid);
   const r = _rec();
   r.activeTid = tid;
+}
+
+/**
+ * subpane 切到某个标签后回调（`window._subDocSetActive`）：只让激活的那个
+ * 文档标签做变更轮询（评审 B4 / 闲时审计 F12）。
+ */
+export function setActiveDoc(tid) {
+  const S = sub();
+  if (!S || !S.tabs) return;
+  for (const t of Object.keys(S.tabs)) {
+    const tb = S.tabs[t];
+    if (!tb || !tb.pseudo || !tb.path) continue;
+    const on = (t === tid);
+    if (tb.inst && typeof tb.inst.setActive === 'function') {
+      try { tb.inst.setActive(on); } catch (_) {}
+    } else if (on) {
+      // 还没加载的标签记下「该激活」，_loadInto 完再补
+      tb._wantActive = true;
+    }
+  }
+  window.__dvActiveTid = tid;
 }
 
 // ------------------------------------------------------------------

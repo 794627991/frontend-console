@@ -38,6 +38,22 @@ def test_pdf_locators():
     assert parse_locator("pdf", "p:5") is None
 
 
+def test_pdf_locator_full_prefix_range():
+    """`page:2-page:4`——两段都带前缀的范围写法（2026-11-27 用户令）。
+
+    ZCode 有这条官方用例，AI 照工具提示写全两段很常见。旧码只认省略第二段
+    前缀的 `page:2-4`，AI 写全就整条定位失败。两种写法现在必须等价。
+    """
+    want = {"kind": "pdf", "pages": {"from": 2, "to": 4}}
+    assert parse_locator("pdf", "page:2-page:4") == want
+    assert parse_locator("pdf", "page: 2 - page: 4") == want
+    # 上下界相同 → 退化成单页
+    assert parse_locator("pdf", "page:2-page:2") == {"kind": "pdf", "page": 2}
+    # 反向 / 多段 一律拒绝
+    assert parse_locator("pdf", "page:4-page:2") is None
+    assert parse_locator("pdf", "page:2-page:4-page:5") is None
+
+
 def test_pptx_locators():
     assert parse_locator("pptx", "slide:3") == {"kind": "pptx", "slide": 3}
     assert parse_locator("pptx", "slide:2-4") == {"kind": "pptx", "slides": {"from": 2, "to": 4}}
@@ -65,6 +81,23 @@ def test_xlsx_locators():
     # 引号没闭合 / 列超限
     assert parse_locator("xlsx", "'Q3 data!A1") is None
     assert parse_locator("xlsx", "S!XFE1") is None
+
+
+def test_xlsx_sheet_name_quote_edge_matches_js():
+    """畸形引号的处理必须与 `web/js/docview/anchor.js` 逐字一致（2026-11-27）。
+
+    评审 P2 点出的分歧：`'x''!A1` 这一串里，两个连续单引号按 Excel 规则是
+    一个字面单引号，于是收尾引号被吃光——整个表名畸形。Python 一直拒绝，
+    JS 旧版靠「最后一个字符是不是引号」判断闭合，恰好误判为合法并返回
+    `x'`。同一份文档 AI 定位时前端开得了、后端索引对不上。
+
+    正确写法是 `'x'''!A1`（开头 1 + 转义 2 + 收尾 1）。
+    """
+    assert parse_locator("xlsx", "'x''!A1") is None
+    assert parse_locator("xlsx", "'x'''!A1")["sheet"] == "x'"
+    # 只有开头一个引号、没有任何内容也是畸形
+    assert parse_locator("xlsx", "'!A1") is None
+    assert parse_locator("xlsx", "''!A1") is None   # 空表名 → 无意义，拒
 
 
 def test_format_locator():

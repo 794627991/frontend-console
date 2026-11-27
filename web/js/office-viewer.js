@@ -22,6 +22,7 @@ function _officeKindOf(path) {
 }
 
 // a290R：Luckysheet 方案撤回（AMD loader / 全局 $ 冲突连环坑）——内置自建编辑网格 + OnlyOffice 分层
+// 2026-11-27：自建网格也退役了（D02），vendor/luckysheet 整目录已删。别再加回来。
 
 async function openOfficeFile(path) {
   const kind = _officeKindOf(path);
@@ -1001,7 +1002,7 @@ async function _ovDocxOutline(body, container, conn, buf) {
 // 2026-11-26 用户令（D02）：xlsx 自研可编辑网格整段删除（用户评价「效果极差」）。
 // 换代：pptx / xlsx 一律走 office-engine.js 的只读渲染引擎（D01）；
 // 唯一的编辑途径是 OnlyOffice（D03 要求其接口原样保留，见 _ovOnlyOfficeEdit）。
-// 一并消失的还有 /api/office/write 的前端调用点（原 _ovXlsxWriteAoa 内的那句）。
+// 2026-11-27：随之停用的后端端点 `/api/office/write` 也已删除（a704 评审 P2）。
 
 // 模块化一期（js-modularization 分支）：转 ES module——裸顶层声明转为模块
 // 作用域，跨文件消费名补挂 window（消费者均 typeof 守卫运行时：editor.js

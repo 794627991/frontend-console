@@ -105,6 +105,22 @@ exe = EXE(
 # 卡顿数秒（同事机实锤）。onedir 依赖落盘在 exe 旁 _internal/，启动免解压、
 # 资源原地读。分发/升级形态随之变为 zip（build.py 打包即发布 zip，
 # updater 解压替换整个应用目录并保全 data/）。
+#
+# 2026-11-27（a704 评审 P2）：datas 里的 ('vendor','vendor') 会整个目录收进包。
+# **vendor/luckysheet 已于同日整目录删除**（3.1MB）——Luckysheet 方案在 a290R
+# 就撤回了（AMD loader / 全局 $ 冲突），此后一直零引用；用户令「源码树也不要
+# 了，我们有更好的」。Excel 预览走 vendor/xlsx-engine 的只读 wasm 引擎，
+# 编辑走 OnlyOffice。git 历史里还找得回来（删之前是 tracked 的）。
+#
+# 下方这条过滤保留为**防线**：将来若有人把 luckysheet 又放回 vendor/，
+# 安装包也不会带。datas 条目是 (name, path, typecode)，name 才是包内路径；
+# 分隔符统一成 '/' 再比较（Windows 上两种都可能出现）。
+def _is_luckysheet(entry):
+    name = str(entry[0] if entry else '').replace('\\', '/').lower()
+    return name == 'vendor/luckysheet' or name.startswith('vendor/luckysheet/')
+
+a.datas = [d for d in a.datas if not _is_luckysheet(d)]
+
 coll = COLLECT(
     exe,
     a.binaries,

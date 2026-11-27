@@ -123,6 +123,14 @@
     // 待答卡悬浮在 B 上、提交还带错 sid；切回 A 由 feed state.ask 重建
     _hgAskDockRestore('');
     V4Main.switch(sid, keepInput);
+    // 2026-11-26 评审 B4（闲时审计 F3）：切回会话时恢复文档标签记录。
+    // `restoreForSession` 此前全仓无调用点——beforeReset 存下的「这个会话开过
+    // 哪些文档」永远没人消费，切一圈回来文档标签全没了。放在 V4 重建之后：
+    // 它只重建 shell 记录（wants 为假时不渲染），不会和主流程抢 DOM。
+    try {
+      if (sid && window.DocView && window.DocView.restoreForSession)
+        window.DocView.restoreForSession(sid);
+    } catch (_) {}
   }
   // v3.4.52（致命双会话实锤「全部变成回放了但是实际是在工作的」）：切走时
   // 暂存的运行中子代理 live 档案回填当前会话——转写重渲只会产出回放档案

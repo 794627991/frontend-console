@@ -747,9 +747,22 @@ def _doc(url, path, body, timeout=None):
     return j.get("text") or "OK"
 
 
+def _abs_path(p):
+    """把相对路径按**本进程的 cwd** 补成绝对路径。
+
+    评审 B5：设计 6.4.2 的前提是「相对路径在每会话一个的 MCP 进程里解析」——
+    那个进程的 cwd 就是会话项目目录。原来原样透传给后端，后端用的是**工具
+    安装目录**的 cwd，安装形态下 AI 传相对路径几乎必错。
+    """
+    p = str(p or "").strip()
+    if not p or os.path.isabs(p):
+        return p
+    return os.path.normpath(os.path.join(os.getcwd(), p))
+
+
 @_dt_wrap
 def tool_open_document(url, args):
-    path = str(args.get("path") or "").strip()
+    path = _abs_path(args.get("path"))
     if not path:
         raise ValueError("缺少必填参数 'path'")
     body = {"path": path}
@@ -775,13 +788,13 @@ def tool_show_in_viewer(url, args):
         body["seq"] = seq
     path = args.get("path")
     if path:
-        body["path"] = str(path)
+        body["path"] = _abs_path(path)      # 评审 B5：顶层 path 曾被完全忽略
     return _doc(url, "show", body, timeout=15.0)
 
 
 @_dt_wrap
 def tool_search_document(url, args):
-    path = str(args.get("path") or "").strip()
+    path = _abs_path(args.get("path"))
     query = str(args.get("query") or "").strip()
     if not path:
         raise ValueError("缺少必填参数 'path'")

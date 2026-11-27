@@ -233,7 +233,8 @@ def test_disabled_reports_without_opening(env, monkeypatch):
     env.config["ai_browser_enabled"] = False
     r = env.post("/api/ai_browser/navigate", {"url": "https://example.com"})
     assert r["ok"] is False
-    assert "关闭" in r["err"] and "target=app" in r["err"]     # 指路：要操作工具界面得显式声明
+    # 2026-11-26 用户令：target=app 已删，唯一通道就是 AI 浏览器
+    assert "关闭" in r["err"] and "ai_browser_enabled" in r["err"]
     assert env.sent == [] and env.calls == []                  # 关闭时既不推展开也不连 CDP
     for path in ("click", "type", "press", "screenshot", "eval", "console", "reload"):
         assert env.post("/api/ai_browser/" + path, {})["ok"] is False
@@ -1508,109 +1509,6 @@ def test_collect_stop_and_closed(monkeypatch):
     assert r == "closed" and seen[-1]["method"] == "_cdp_disconnected"   # 断连可感知
     # 断连必须如实报「closed」：报成「done」会让监听线程在同一条死连接上空转
     assert r != "done"
-
-
-def test_evaluate_fallback_unpacks_two_values(monkeypatch):
-    # 回落分支原先按三个值解包 find_webtab_target()（只返回两个）——真走到即 ValueError
-    monkeypatch.setattr(cdp, "find_cdp", lambda timeout=1.0: 9222)
-    monkeypatch.setattr(cdp, "ENDPOINT_FILE", os.devnull)
-    monkeypatch.setattr(cdp, "find_page_target",
-                        lambda port, origin: (_ for _ in ()).throw(cdp.TargetNotFound("x")))
-    monkeypatch.setattr(cdp, "find_webtab_target", lambda timeout=3.0: (9222, {"id": "W1"}))
-
-    class Cs:
-        def __init__(self, port, tid):
-            assert (port, tid) == (9222, "W1")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def send(self, method, params=None, timeout=10):
-            return {"result": {"value": "ok"}}
-    monkeypatch.setattr(cdp, "CdpSession", Cs)
-    assert cdp.evaluate("1") == "ok"
-
-
-def test_evaluate_annotates_page_selfcheck(monkeypatch):
-    """target=app 的返回值必须自带「我在哪个页面、这页有多旧」的自检行。
-
-    2026-11-26 用户实测：AI 连续三次白跑——取错 target（截图浮窗与主页面同
-    origin）、AI 浏览器把工具页导航成 about:blank、改了源码但页面没重载
-    （window 上还是旧函数，只能靠 String(fn) 猜）。这行字就是给 AI 的硬提示。
-    """
-    monkeypatch.setattr(cdp, "find_cdp", lambda timeout=1.0: 9222)
-    monkeypatch.setattr(cdp, "ENDPOINT_FILE", os.devnull)
-    monkeypatch.setattr(cdp, "find_page_target", lambda port, origin: {"id": "T1"})
-    monkeypatch.setattr(cdp, "_newest_web_mtime", lambda: 1000_000)
-
-    class Cs:
-        def __init__(self, port, tid):
-            pass
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
-        def send(self, method, params=None, timeout=10):
-            # 页面加载于 500_000（比源码旧）→ 必须报「源码比页面新」
-            return {"result": {"value": json.dumps({
-                "__fc": {"href": "http://127.0.0.1:1/", "title": "T", "ready": "complete",
-                         "origin": 500_000, "srcMtime": 1000_000},
-                "v": 42})}}
-    monkeypatch.setattr(cdp, "CdpSession", Cs)
-    out = cdp.evaluate("1 + 41")
-    assert "页面自检: http://127.0.0.1:1/ [complete]" in out
-    assert "源码比页面新 500s" in out and "先 reload" in out
-    assert out.rstrip().endswith("42")
-
-
-def test_evaluate_warns_when_not_tool_page(monkeypatch):
-    """页面被导航成 about:blank 时必须喊出来——否则 eval 全返回空，看起来像前端没加载。"""
-    monkeypatch.setattr(cdp, "find_cdp", lambda timeout=1.0: 9222)
-    monkeypatch.setattr(cdp, "ENDPOINT_FILE", os.devnull)
-    monkeypatch.setattr(cdp, "find_page_target", lambda port, origin: {"id": "T1"})
-    monkeypatch.setattr(cdp, "_newest_web_mtime", lambda: 0)
-
-    class Cs:
-        def __init__(self, port, tid):
-            pass
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
-        def send(self, method, params=None, timeout=10):
-            return {"result": {"value": json.dumps({
-                "__fc": {"href": "about:blank", "title": "", "ready": "complete",
-                         "origin": 500_000, "srcMtime": 0}, "v": None})}}
-    monkeypatch.setattr(cdp, "CdpSession", Cs)
-    out = cdp.evaluate("window.DocView")
-    assert "这不是工具主界面" in out and "about:blank" in out
-    assert out.rstrip().endswith("null")     # 原值仍要给，别吞掉
-
-
-def test_evaluate_expression_error_is_reported(monkeypatch):
-    """探针包里抛错不能变成一句 JSON——要还原成原来的中文错误文案。"""
-    monkeypatch.setattr(cdp, "find_cdp", lambda timeout=1.0: 9222)
-    monkeypatch.setattr(cdp, "ENDPOINT_FILE", os.devnull)
-    monkeypatch.setattr(cdp, "find_page_target", lambda port, origin: {"id": "T1"})
-    monkeypatch.setattr(cdp, "_newest_web_mtime", lambda: 0)
-
-    class Cs:
-        def __init__(self, port, tid):
-            pass
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
-        def send(self, method, params=None, timeout=10):
-            return {"result": {"value": json.dumps(
-                {"__fc": {}, "__fcErr": "nope is not defined"})}}
-    monkeypatch.setattr(cdp, "CdpSession", Cs)
-    with pytest.raises(cdp.CdpError) as e:
-        cdp.evaluate("nope()")
-    assert "nope is not defined" in str(e.value)
 
 
 def test_cdp_port_resolution(monkeypatch):

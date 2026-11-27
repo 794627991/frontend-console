@@ -96,7 +96,7 @@ def main():
                                  force=True))
 
         # ---- 真实二进制样本（仓库自带）----
-        for rel in ("vendor/rg.exe", "vendor/ctags/ctags.exe"):
+        for rel in ("vendor/rg/rg.exe", "vendor/ctags/ctags.exe"):
             p = os.path.join(ROOT, rel)
             if os.path.isfile(p):
                 check("真二进制 %s" % rel, _looks_binary(p))

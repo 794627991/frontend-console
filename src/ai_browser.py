@@ -6,9 +6,11 @@ r"""AI 浏览器（Flask Blueprint 路由 /api/ai_browser/*）——AI 用 CDP �
 devtools_* 五件套，而它们一律先找「工具自己的主页面」——AI 实际操作的是
 前端控制台界面本身，用户看不到「AI 在控制网页」。本模块给 AI 一个**可见
 的、内嵌的受控浏览器**（参考 ZCode 的 Browser Use：内嵌 <webview> + 右侧
-分屏；用户拍板四项：会话右侧分屏 / devtools_* 默认目标改为 AI 浏览器、
-显式 target=app 才操作工具界面 / 光标+点击涟漪+状态条 / 自动展开且收起后
-仍可后台运行和截图）。
+分屏；用户拍板四项：会话右侧分屏 / devtools_* 默认目标改为 AI 浏览器 /
+光标+点击涟漪+状态条 / 自动展开且收起后仍可后台运行和截图）。
+**2026-11-26 用户令（最终版）**：永远不允许直接操作工具本体，任何 CDP 操作
+都必须用 AI 浏览器完成——target="app" 已从工具面删除，本模块是唯一的 CDP
+通道。工具界面本身就是 http://127.0.0.1:<port>/ 网页，导航过去即可操作。
 
 链路：
   1. AI 调 browser_*（或 devtools_* 默认目标）→ MCP 进程 HTTP 打到本模块；
@@ -103,7 +105,7 @@ def _ensure_target(timeout=None):
     """返回就绪的 targetId；未就绪则让前端展开并等壳上报。抛 AiBrowserError。"""
     timeout = ATTACH_TIMEOUT if timeout is None else timeout
     if not _enabled():
-        raise AiBrowserError("AI 浏览器已在设置里关闭（要操作工具自身界面请传 target=app）")
+        raise AiBrowserError("AI 浏览器已在设置里关闭——它是**唯一**的 CDP 通道，请到设置里打开 ai_browser_enabled")
     try:
         port = _cdp.find_cdp()
     except DevtoolsError as e:
@@ -1063,9 +1065,10 @@ def _attach():
     # 拦不住。壳凭分区名认视图，这里按同一个名字再核一遍（三处对齐的第三处）
     if str(d.get("partition") or "") != PARTITION:
         return jsonify({"ok": False, "err": "partition 不是 AI 浏览器的分区"})
-    # 还得是壳里现存的网页视图（type=webview）：防把工具自己的主页面 target 登记
-    # 进来——那样 devtools_* 的默认目标就又变回工具界面，用户拍板的「必须显式
-    # target=app 才能操作工具界面」被绕过
+    # 还得是壳里现存的网页视图（type=webview）：防把工具自己的主页面 target
+    # 登记进来。2026-11-26 用户令：所有 CDP 操作都必须用 AI 浏览器完成，
+    # 不允许直接操作工具本体——工具界面要操作也得由 AI 浏览器导航到
+    # http://127.0.0.1:<port>/ 这个网页上去做。
     try:
         port = _cdp.find_cdp()
         if not any(t.get("id") == tid and t.get("type") == "webview"

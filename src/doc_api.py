@@ -234,7 +234,26 @@ def _open(path, at=""):
 
 
 def request_base_dir():
-    """相对路径的基准目录。MCP 工具进程的 cwd 就是会话的项目目录。"""
+    """相对路径的基准目录（后端兜底用）。
+
+    评审 B5：设计 6.4.2 的前提是「校验发生在每会话一个的 MCP 进程里」——那个
+    进程的 cwd 就是会话项目目录。后端的 cwd 是**工具安装目录**，拿它解析相对
+    路径几乎必错（安装形态下尤其明显）。
+
+    所以现在是**两条路**：
+      1. MCP 侧先按自己的 cwd 把相对路径补全成绝对路径再发过来（主路，
+         见 `src/mcp_server.py` 的 `_abs_path`）；
+      2. 后端只在收到相对路径时兜底（调用方直接打 HTTP 的场景），并且**优先
+         用请求体里显式给的 `base_dir`**，没有再退回 cwd。
+    """
+    try:
+        from flask import request
+        d = request.get_json(silent=True) or {}
+        b = (d.get("base_dir") or "").strip()
+        if b and os.path.isdir(b):
+            return b
+    except Exception:
+        pass
     return os.getcwd()
 
 
@@ -274,11 +293,16 @@ def api_doc_open():
 
 @bp.route("/api/doc/show", methods=["POST"])
 def api_doc_show():
-    """定位并高亮。body: {targets: [{anchor, quote?}], note?, seq?}"""
+    """定位并高亮。body: {targets: [{anchor, quote?}], note?, seq?, path?}
+
+    `path` 是**整组定位的默认文档**——评审 B5：原来只读 targets/note/seq，
+    顶层 path 被完全忽略。纯位置锚点（p:3）加 path 时，面板开着别的文档就会
+    静默定位到错的文档。"""
     data = request.get_json(force=True, silent=True) or {}
     targets = data.get("targets") or []
     note = (data.get("note") or "").strip()
     seq = data.get("seq")
+    req_path = (data.get("path") or "").strip()
 
     if not targets:
         return _err("invalid_anchor", "至少要给一个定位目标")
@@ -298,9 +322,9 @@ def api_doc_show():
             p, at = "", anchor
             k, loc = None, None
         if not p:
-            # 位置形态：文档取第一个 target 的 path 或视图里的
+            # 位置形态：文档取 target 自带的 path、请求顶层的 path 或视图里的
             p = (targets[0].get("path") if isinstance(targets[0], dict) else "") or \
-                st.view_get().get("path") or ""
+                req_path or st.view_get().get("path") or ""
             k = kind_of_path(p)
             at = anchor
             loc = parse_locator(k, at) if k else None
@@ -315,7 +339,7 @@ def api_doc_show():
     if len(paths) > 1:
         return _err("invalid_anchor", "所有定位目标必须在同一份文档里")
 
-    path = parsed[0]["path"] or st.view_get().get("path") or ""
+    path = parsed[0]["path"] or req_path or st.view_get().get("path") or ""
     try:
         npath, kind = st.validate_path(path, request_base_dir())
     except st.DocError as e:
@@ -410,9 +434,13 @@ def api_doc_search():
     return jsonify({"ok": True, "path": npath, "kind": kind, "text": text})
 
 
-@bp.route("/api/doc/view", methods=["GET"])
+@bp.route("/api/doc/view", methods=["GET", "POST"])
 def api_doc_view():
-    """取最近一次上报的视图状态。"""
+    """取最近一次上报的视图状态。
+
+    **GET 与 POST 都收**：MCP 侧 `_doc()` 一律发 POST（评审 B5：原来只挂 GET，
+    每次 405，`get_view` 恒失败）。加 POST 比给 `_doc()` 加方法参数省事，也
+    不给别的端点开先例——这个端点本来就无副作用，两种方法等价。"""
     v = st.view_get()
     if not v.get("path"):
         return jsonify({"ok": True, "text": "No document is open in the Documents panel.",

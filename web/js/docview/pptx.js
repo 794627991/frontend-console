@@ -16,16 +16,19 @@ export function createPptxInstance(inst) {
   let viewer = null, host = null, slides = [];
   let _zoomPct = 100, _zoomTimer = 0;
 
-  /** 找到第 n 张幻灯片的 DOM 容器。库的列表模式按序渲染 .slide-frame 类节点。 */
+  /** 找到第 n 张幻灯片的 DOM 容器。
+   *  **真实标识是 `[data-slide-index]`**（vendor 源码里 `this.container.querySelector(
+   *  `[data-slide-index="${this.currentSlide}"]`)` 是库自己用的选择器）。
+   *  旧码写的 `.pptx-slide / .slide-frame` 在 vendor 里出现 **0 次**——一个都
+   *  标不上，于是锚点、大纲、文本全挂（2026-11-26 评审 B3）。
+   *  data-slide-index 从 0 开始，锚点从 1 开始。 */
   const slideEl = (n) => {
     if (!host) return null;
-    const els = host.querySelectorAll('.pptx-slide, .slide-frame, [data-slide-index]');
-    if (els.length >= n) return els[n - 1];
-    return host.querySelectorAll('.pptx-slide, .slide-frame')[n - 1] || null;
+    return host.querySelector('[data-slide-index="' + (n - 1) + '"]');
   };
 
   return {
-    async parse(bytes) {
+    async parse() {
       // PPT 的文本要解析后才拿得到；引擎渲染完在 render 里补
       slides = [];
       return { outline: [], units: [] };
@@ -46,13 +49,14 @@ export function createPptxInstance(inst) {
     /** 给每张幻灯片挂 data-at，并从中提取大纲/units。 */
     _tagSlides(i) {
       if (!host) return;
-      const els = [...host.querySelectorAll('.pptx-slide, .slide-frame, .pptx-viewer-slide')];
-      if (!els.length) {
-        // 结构不认识的版本：只给整体挂一个
-        return;
-      }
-      const list = els.map((el, n) => {
-        el.setAttribute('data-at', 'slide:' + (n + 1));
+      const els = [...host.querySelectorAll('[data-slide-index]')];
+      if (!els.length) return;      // 还没渲染出来：onDone 会再调一次
+      // 按 data-slide-index 排序，避免 DOM 顺序与页序不一致
+      els.sort((a, b) => (+a.getAttribute('data-slide-index') || 0)
+                       - (+b.getAttribute('data-slide-index') || 0));
+      const list = els.map((el) => {
+        const n = (+el.getAttribute('data-slide-index') || 0) + 1;
+        el.setAttribute('data-at', 'slide:' + n);
         const text = (el.innerText || el.textContent || '').replace(/\n{2,}/g, '\n').trim();
         return { text };
       });
@@ -80,7 +84,8 @@ export function createPptxInstance(inst) {
 
     revealTarget(loc, quote) {
       const n = loc.slide || (loc.slides && loc.slides.from);
-      if (!n) return null;
+      // 形状级锚点（#slide:3/shape:7）：库没给形状级 DOM 标识，退化为整页定位
+      // 并在返回里标明——只是不假装精确（评审 B3：probe 曾恒为真）。
       const el = slideEl(n);
       if (!el) return null;
       if (quote) {
@@ -93,7 +98,9 @@ export function createPptxInstance(inst) {
     /** 只判定锚点对应的幻灯片是否在场（不滚动、不高亮）。 */
     probe(loc) {
       const n = loc.slide || (loc.slides && loc.slides.from);
-      return !!n && !!slideEl(n);
+      if (!n) return false;
+      // 形状级锚点没有独立 DOM，只能确认幻灯片在
+      return !!slideEl(n);
     },
 
     findAll(quote) {

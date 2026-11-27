@@ -23,6 +23,11 @@ const LAZY_MARGIN = '600px 0px';
 export function createPdfInstance(inst) {
   let doc = null, pagesEl = null;
   let zoomScale = 1.0;
+  /** 占位高度是按哪个缩放算出来的。缩放时要按新旧比例改 minHeight——
+   *  直接清空会让未渲染的页塌成 0 高，滚动条与位置全跳（评审 B7）。 */
+  let appliedScale = 1.0;
+  /** 单页在 scale=1 下的高度（render 里量的第 1 页）。改缩放时按它重算占位高。 */
+  let baseH = 800;
   let pageEls = [], rendered = new Set(), textLayers = new Map();
   /** 每页纯文本（parse 时一次取好）。查找靠它定位命中页——
    *  文字层是懒建的，没渲染的页根本没有 DOM 可搜（2026-11-26 用户实测：
@@ -151,6 +156,8 @@ export function createPdfInstance(inst) {
       }
       await renderPage(1);
       this._w = w; this._h = h;
+      baseH = h;
+      appliedScale = zoomScale;
     },
 
     goTo(loc) {
@@ -160,24 +167,45 @@ export function createPdfInstance(inst) {
       return false;
     },
 
-    revealTarget(loc, quote) {
+    revealTarget(loc, quote, ctx) {
       const n = loc.page || (loc.pages && loc.pages.from);
       if (!n) return null;
       const el = pageEls[n - 1];
       if (!el) return null;
-      if (quote) {
-        // 等文字层就绪，最多 5 次（4.2.2）
-        const tryFind = (tries) => {
-          const tl = textLayers.get(n);
-          if (tl) {
-            const r = findTextRange(tl.el, quote, false);
-            return r ? { el, range: r } : { el };
+      const q = String(quote || '').trim();
+      if (!q) return { el };
+
+      // **目标页未渲染时高亮会丢**（评审 B7，闲时审计 F14）：旧码的
+      // tryFind 在文字层还没建时用 setTimeout 重试，但**返回的 {el} 是同步
+      // 的第一次调用值**——之后重试找到的 Range 没有任何人消费，外层
+      // core.reveal 早已 paintRanges 完，高亮永远不出现。
+      //
+      // 修法：先把目标页渲染出来（renderPage 会建文字层，且它内部已做并发
+      // 去重），拿到 Range 后再调 ctx.paintLate 补涂。core 新增这个钩子；
+      // 没有它（老调用方）就退化为今天的同步行为。
+      const paint = (range) => {
+        if (!range) return;
+        try {
+          if (ctx && typeof ctx.paintLate === 'function') ctx.paintLate(range, 'dv-reveal');
+          else {
+            const H = window.DocView;
+            if (H && H.paintRanges) H.paintRanges([range], 'dv-reveal');
           }
-          if (tries > 0) { setTimeout(() => tryFind(tries - 1), 200); }
-          return { el };
-        };
-        return tryFind(5);
+        } catch (_) {}
+      };
+
+      const tl = textLayers.get(n);
+      if (tl) {
+        const r = findTextRange(tl.el, q, false);
+        return r ? { el, range: r } : { el };
       }
+      // 文字层没有：渲染这一页（懒渲染时目标页往往还没画）
+      renderPage(n).then(() => {
+        const t2 = textLayers.get(n);
+        if (!t2) return;
+        const r = findTextRange(t2.el, q, false);
+        paint(r);
+      }).catch(() => {});
       return { el };
     },
 
@@ -251,10 +279,15 @@ export function createPdfInstance(inst) {
       const next = Math.min(3, Math.max(0.25, zoomScale + delta * 0.15));
       if (Math.abs(next - zoomScale) < 0.001) return zoomScale * 100;
       zoomScale = next;
-      // 清空所有页重画，旧结果丢弃（4.2.2）
+      // 重画所有页，旧结果丢弃（4.2.2）。
+      // **占位高度必须按比例改，不能清空**（评审 B7）：清掉 minHeight 后
+      // 未渲染的页高度归零，滚动条与「第 N 页」位置全被压扁，用户滚到一半
+      // 会被弹回顶部。
       rendered.clear();
       textLayers.clear();
       for (const el of pageEls) { el.innerHTML = ''; el.style.minHeight = ''; }
+      for (const el of pageEls) el.style.minHeight = Math.round(baseH * zoomScale) + 'px';
+      appliedScale = zoomScale;
       for (let n = 1; n <= pageEls.length; n += 1) {
         const visible = n <= 2;   // 立刻重画前两页，其余交给观察器
         if (visible) renderPage(n);
