@@ -24,8 +24,9 @@ from src.file_tree import _under_roots, _under_roots_real
 
 tree_search_bp = Blueprint("tree_search", __name__)
 
-RG_EXE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                      "vendor", "rg", "rg.exe")
+# rg.exe 的真源在 nav_index（2026-11-27 用户令把 vendor 散落文件收进子目录时
+# 收敛成一个常量）。这里复用，别再拼一次路径。
+from src.nav_index import RG_EXE  # noqa: E402
 MAX_HITS = 1000          # 命中熔断（防巨仓刷爆前端）
 MAX_FILES = 200          # 文件数上限（同因）
 FILE_SIZE_CAP = "4M"     # 单文件参与上限（rg --max-filesize）

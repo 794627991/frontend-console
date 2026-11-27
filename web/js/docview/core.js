@@ -58,6 +58,7 @@ class DocInstance {
     /** 是否当前激活的标签。非激活时不做变更轮询（评审 B4）。 */
     this._active = true;
     this._viewTimer = 0;
+    this._lateTimer = 0;
     this._renderer = null;
     this._at = '';
     this._buildShell();
@@ -148,7 +149,7 @@ class DocInstance {
     this._findInput = findInput;
     this._findN = root.querySelector('.dv-find-n');
 
-    // 内容区滚动 → 更新位置提示（6.2.7；docx 不显示）
+    // 内容区滚动 → 更新位置提示（6.2.7；2026-11-27 起 docx 也显示页码）
     this._onScroll = () => { if (!this._scrollRaf) this._scrollRaf = requestAnimationFrame(() => {
       this._scrollRaf = 0;
       this._updatePos();
@@ -161,10 +162,18 @@ class DocInstance {
     // 所以表现成「完全没反应」。这里自己接：按文档区缩放，不动应用界面。
     this._onWheel = (e) => {
       if (!e.ctrlKey) return;              // 普通滚轮保持滚动
+      // **xlsx 不接 Ctrl+滚轮**（2026-11-27 用户令：「excel 的 ctrl+鼠标滚轮，
+      // 导致直接显示异常，excel 可以不用加这个功能，本身就是平铺，显示很正常了，
+      // 调整大小之后反而异常了，excel 的 ctrl+鼠标滚轮去掉！」）。
+      // 它的引擎缩放会重排整张网格，缩放后行列错位。直接放行，交给引擎自己。
+      if (this.kind === 'xlsx') return;
       if (!this._renderer || typeof this._renderer.zoom !== 'function') return;
       e.preventDefault();                  // 阻止浏览器整页缩放
       // deltaY < 0 = 向上滚 = 放大
       const step = e.deltaY < 0 ? +1 : -1;
+      // **先注册重涂回调再缩放**：PDF 的 zoom() 会同步取走已注册的回调，
+      // 缩完再注册就只能等下一次（a706 评审 P2/P3）。
+      this._repaintAfterZoom();
       try {
         this._zoomPct = this._renderer.zoom(step);
       } catch (_) { return; }
@@ -418,6 +427,9 @@ class DocInstance {
       clearHighlight('dv-reveal');
       paintRanges(ranges, 'dv-reveal');
     }
+    // 记下本轮的目标，供缩放重画后重涂（a706 评审 P2/P3：PDF 缩放会清掉
+    // 文字层，已有的 quote 高亮随之失效，既不重绘也不重涂）
+    this._revealReq = { targets: list.map(t => ({ anchor: t.anchor, quote: t.quote })) };
     if (firstAt) this.locate(firstAt);
     if (note) {
       const t = this.noteEl.querySelector('.dv-note-t');
@@ -430,7 +442,14 @@ class DocInstance {
       };
     }
     this._updatePos();
-    if (seq == null) this._lateRanges = null;   // 本轮结束，迟到的丢弃
+    // **_lateRanges 不能在同步返回时清掉**（a706 评审 B7）：PDF 的补涂挂在
+    // `renderPage(n).then(...)` 上，必然晚于这里。而 `show_in_viewer` 的
+    // schema 根本没有 `seq`，AI 按 schema 调用时它是 null——原来 `seq == null`
+    // 就清空，等于把**正常路径**的迟到高亮全部丢弃，只有手动传 seq 的
+    // 非标准调用才生效（我上一轮的信测试就是这么误判通过的）。
+    // 现在只在一段时间后清（下一轮 reveal 也会重建它），且不依赖 seq。
+    clearTimeout(this._lateTimer);
+    this._lateTimer = setTimeout(() => { this._lateRanges = null; }, 15000);
     return { found: any, at: firstAt };
   }
 
@@ -460,6 +479,31 @@ class DocInstance {
     this._findQ = q;
     const token = (this._findToken = (this._findToken || 0) + 1);
     clearHighlight('dv-hit');
+    // **锚点式查找**（xlsx）：网格是 canvas，没有 DOM Range 可信手涂。
+    // 渲染器提供 `findAnchors(q)` 时走这条：结果是一串锚点字符串，
+    // 「跳转」= 逐个 goTo，**不涂高亮**。原来把字符串塞进 paintRanges，
+    // `new Highlight('Sheet1!A1')` 直接抛 TypeError（2026-11-27 实测），
+    // 整个查找功能崩掉（a706 评审 B2-4）。
+    const R0 = this._renderer;
+    if (R0 && typeof R0.findAnchors === 'function') {
+      let ats = [];
+      try { ats = R0.findAnchors(q, this) || []; } catch (_) { ats = []; }
+      if (this._destroyed || token !== this._findToken) return { found: false, count: 0 };
+      if (!ats.length) {
+        if (this._findN) this._findN.textContent = '无匹配';
+        this._findIdx = null;
+        return { found: false, count: 0 };
+      }
+      this._findAt = ats;
+      if (step && this._findIdx != null) {
+        this._findIdx = ((this._findIdx + (dir || 1)) % ats.length + ats.length) % ats.length;
+      } else {
+        this._findIdx = 0;
+      }
+      try { this.locate(ats[this._findIdx]); } catch (_) {}
+      if (this._findN) this._findN.textContent = (this._findIdx + 1) + '/' + ats.length;
+      return { found: true, count: ats.length };
+    }
     let hits = [];
     const R = this._renderer;
     if (R && typeof R.findAsync === 'function') {
@@ -469,7 +513,9 @@ class DocInstance {
     } else if (R && typeof R.findAll === 'function') {
       try {
         const rs = R.findAll(q, this) || [];
-        for (const r of rs) if (r) hits.push(r);
+        // 只收 Range（AbstractRange 判定）——渲染器若返回字符串锚点，说明
+        // 它该改用 findAnchors，这里静默丢弃而不是让 paintRanges 抛错。
+        for (const r of rs) if (r && typeof r === 'object' && r.startContainer) hits.push(r);
       } catch (_) {}
     }
     if (!hits.length) {
@@ -544,7 +590,7 @@ class DocInstance {
   }
 
   /** 从 `position()` 的人类可读文案里抠出锚点（"第 3 页，共 10 页" → "page:3"）。
-   *  只用于 pdf——它的 position 文案格式固定。渲染器有更强的 `viewAt` 时优先用它。 */
+   *  渲染器有更强的 `viewAt` 时优先用它；这条只是兜底。 */
   _liveLocator() {
     let txt = '';
     try { txt = this._renderer.position(this.bodyEl, this) || ''; } catch (_) { return ''; }
@@ -555,6 +601,13 @@ class DocInstance {
     if (this.kind === 'pptx') {
       const m = /第\s*(\d+)\s*张/.exec(txt);
       if (m) return 'slide:' + m[1];
+    }
+    // xlsx：渲染器给出的 `position()` 文案里没有工作表名（网格是 canvas，
+    // 当前表由控制器掌握）。渲染器提供 `viewAt()` 时已在 viewState 里优先
+    // 走它；这里再兜一次「名称!单元格」形态的文案。
+    if (this.kind === 'xlsx') {
+      const m = /(?:^|\s)([^\s!]+!([A-Z]+[0-9]+))/.exec(txt);
+      if (m) return m[1];
     }
     return '';
   }
@@ -567,6 +620,9 @@ class DocInstance {
     if (on && !this._destroyed) {
       this._pollWarm = 0;          // 后台待久了，基线可能过期，跳过预热直接比
       this._pollOnce().catch(() => {});
+      // 转成激活后补一次上报：后台期间视图状态归属别的标签，切回来要
+      // 立刻把「用户正在看的是我」写回后端（a706 评审 P2）。
+      this._updatePos();
     }
   }
 
@@ -586,6 +642,8 @@ class DocInstance {
     if (this._destroyed) return;
     this._destroyed = true;
     clearTimeout(this._viewTimer);
+    clearTimeout(this._lateTimer);
+    clearTimeout(this._zoomRepaintT);
     this._stopPoll();
     try { if (this._ro) this._ro.disconnect(); } catch (_) {}
     this._ro = null;
@@ -624,14 +682,45 @@ class DocInstance {
   // `display:flex` 盖掉（见 docview.css 的兜底），按钮一直显示但点了没反应。
   // 缩放的替代方案是 Ctrl+滚轮（见 _onWheel），对文档阅读更自然。
 
+  /** 缩放后重涂 dv-reveal。渲染器的 zoom 会重画页面（PDF 连文字层一起清），
+   *  上一轮 reveal 涂的 Range 指向已被移除的 DOM 节点，CSS Highlight 随之
+   *  失效。等重画完成再按保存的目标重跑一轮。
+   *  渲染器可提供 `afterZoom(cb)`（PDF）：它在重画后回调，比定时器可靠。 */
+  _repaintAfterZoom() {
+    const req = this._revealReq;
+    if (!req || !req.targets || !req.targets.length) return;
+    if (!this._renderer || typeof this._renderer.revealTarget !== 'function') return;
+    const run = () => {
+      if (this._destroyed) return;
+      const ranges = [];
+      for (const t of req.targets) {
+        const loc = parseLocator(this.kind, t.anchor);
+        if (!loc) continue;
+        try {
+          const r = this._renderer.revealTarget(loc, t.quote, this);
+          if (r && r.range) ranges.push(r.range);
+        } catch (_) {}
+      }
+      if (ranges.length) { clearHighlight('dv-reveal'); paintRanges(ranges, 'dv-reveal'); }
+    };
+    if (typeof this._renderer.afterZoom === 'function') {
+      try { this._renderer.afterZoom(run); return; } catch (_) {}
+    }
+    // 兜底：等重画（首屏 2 页）跑完再试一次
+    clearTimeout(this._zoomRepaintT);
+    this._zoomRepaintT = setTimeout(run, 600);
+  }
+
   _updatePos() {
     // 上报「用户在哪」必须**无条件**走（评审 B5 / F30）。旧实现把 _reportView()
     // 挂在下面那行早退**之后**，docx 与图片根本走不到——`get_view` 对这两类
     // 永远拿不到用户的真实位置。
     this._reportView();
     if (!this.posEl) return;
-    // docx 不显示位置（6.2.7）
-    if (this.kind === 'docx' || this.kind === KIND_IMAGE) { this.posEl.textContent = ''; return; }
+    // **docx 也显示页码**（2026-11-27 用户令，6.2.7 的「docx 不显示位置」作废：
+    // 「word 则是 AI 浏览器和主界面都没有总计多少页，已经到第多少页的显示，
+    // 是个问题需要修」）。只有图片没有位置可报。
+    if (this.kind === KIND_IMAGE) { this.posEl.textContent = ''; return; }
     let txt = '';
     if (this._renderer && typeof this._renderer.position === 'function') {
       try { txt = this._renderer.position(this.bodyEl, this) || ''; } catch (_) {}
@@ -644,12 +733,16 @@ class DocInstance {
    *  评审 B5 / 闲时审计 F30：`get_view` 原来返回的只是 `api_doc_read` 顺手写的
    *  view_set——即「AI 最后读到哪」，而不是用户看到的。前端从未调过
    *  `/api/doc/report_view`（`viewState()` 全仓无调用点）。
-   *  防抖 800ms：滚动时 _updatePos 会被高频调用，不能每帧打一次网。 */
+   *  防抖 800ms：滚动时 _updatePos 会被高频调用，不能每帧打一次网。
+   *
+   *  **只由激活标签上报**（a706 评审 P2）：多标签时非激活的那个也会跑
+   *  _updatePos（重建、大小时机），原来谁最后防抖到期谁就覆盖全局视图状态，
+   *  get_view 会随机返回用户没在看的文档。 */
   _reportView() {
-    if (this._destroyed) return;
+    if (this._destroyed || this._active === false) return;
     clearTimeout(this._viewTimer);
     this._viewTimer = setTimeout(() => {
-      if (this._destroyed) return;
+      if (this._destroyed || this._active === false) return;
       let st;
       try { st = this.viewState(); } catch (_) { return; }
       if (!st || !st.path) return;

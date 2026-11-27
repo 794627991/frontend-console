@@ -74,9 +74,15 @@
 
 /* ---------- docx ---------- */
 .dv-docx-host { background: var(--bg-panel); }
-/* docx-preview 自带的 .dv-docx-wrapper 是灰底 + 30px 内边距（它自己的预览风格）。
-   放进我们的面板里两面都要覆盖：灰底会在缩放留白处露出来，像一片死白/死灰。 */
-.dv-docx-host .dv-docx-wrapper { background: var(--bg-panel); padding: 12px 0; }
+/* **字号必须复位成 docx-preview 的默认值**（2026-11-27 用户实测：AI 浏览器
+   里 Word 的目录被整段拉开，主界面正常）。
+   根因：`.dv-root { font-size: 12px }` 会往文档里继承，而 docx-preview 自己的
+   样式表没有给未指定字号的段落设 font-size——浏览器默认 16px 的继承值被
+   12px 顶掉，宽度一变，目录里的制表位（  + tab stop）对不上，整行被
+   撑开成图 2 那个样子。给内容区显式钉回 16px，让库自己的 em/pt 换算不受面板
+   字号影响。 */
+.dv-docx-host .dv-docx-wrapper { background: var(--bg-panel); padding: 12px 0;
+  font-size: 16px; }
 .dv-docx-host .dv-docx-wrapper > section { background: #fff; margin: 0 auto 16px;
   box-shadow: 0 2px 8px rgba(0,0,0,0.15); }
 /* 窄容器（分屏）里的整页缩放。

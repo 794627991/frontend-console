@@ -56,33 +56,33 @@ _DEFAULT_CDP_PORT = 9222
 
 
 def _isolated_port_set():
-    """是否显式指定了**非默认**的 CDP 端口（隔离环境）。
+    """**实际要连的端口**是不是隔离端口。
 
-    2026-11-26 评审 B1：豁免原来只看「是不是在测试进程里」，与端口无关——
-    结果是任何 tests 目录下的脚本、任何 pytest 进程都能不报错地直连真实工具的
-    9222。铁律要防的正是 AI 随手写的脚本，而「放进 tests/ 或用 pytest 跑」恰恰
-    是最常见的写法。现在豁免必须**同时**满足「在测试里」+「显式指向隔离端口」。
+    a706 评审（2026-11-27）：原来读的是 `os.environ["FC_CDP_PORT"]`，而真正
+    连接的端口是模块导入时求值一次的 `_DEBUG_PORT`（:158）——两者脱钩。
+    pytest 进程里先 import 本模块、再设环境变量，豁免成立但连的仍是真实
+    工具的 9222（实测复现：`_isolated_port_set()` 为 True，`_DEBUG_PORT`
+    还是 9222）。
+
+    现在只看 `_DEBUG_PORT`——它就是 socket 实际会去的那个值，没有第二种可能。
     """
-    raw = os.environ.get("FC_CDP_PORT")
-    if not raw:
-        return False
     try:
-        v = int(raw)
-    except ValueError:
+        p = _DEBUG_PORT
+    except NameError:      # 模块尚未完成初始化（理论不可达）
         return False
-    return 0 < v <= 65535 and v != _DEFAULT_CDP_PORT
+    return isinstance(p, int) and 0 < p <= 65535 and p != _DEFAULT_CDP_PORT
 
 
 def _caller_allowed():
     """当前调用栈里是否有合法调用方。
 
-    放行条件（三条都要满足才算豁免）：
-      1. 进程处于测试身份（PYTEST_CURRENT_TEST 或导入过 pytest，或入口脚本是
-         本仓库 tests/ 下的文件）；
-      2. **显式设了非 9222 的 FC_CDP_PORT**（见 _isolated_port_set）；
-      3. 栈里出现 ai_browser 的函数帧（或 `python src/ai_browser.py` 的
-         __main__ 帧，见 _frame_allowed）。
-    都不是 → 拒绝。这条不追求密码学强度（同机同用户，真要绕总能绕），
+    放行条件（**两条路径，命中其一即可**）：
+      A. 测试隔离豁免：进程处于测试身份（PYTEST_CURRENT_TEST 或导入过 pytest，
+         或入口脚本是本仓库 tests/ 下的文件）**且**实际要连的端口不是 9222
+         （`_isolated_port_set()` 读 `_DEBUG_PORT`，见下）；
+      B. 调用栈里有 ai_browser 的帧（含 `python src/ai_browser.py` 的
+         __main__ 帧，按绝对路径认，见 _frame_allowed）。
+    都不命中 → 拒绝。这条不追求密码学强度（同机同用户，真要绕总能绕），
     目的是让「随手写个脚本裸连」在**第一次尝试就报错**，把默认行为掰到
     合法通道上。
     """
@@ -110,8 +110,10 @@ def _is_test_process():
     return mf.startswith(repo_tests + "/")
 
 
-# 合法调用方的文件名（__main__ 帧按它认，见 _frame_allowed）
-_ALLOWED_FILES = tuple(n + ".py" for n in _ALLOWED_CALLERS)
+# 合法调用方的**真实文件路径**（__main__ 帧按它认，见 _frame_allowed）
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_ALLOWED_PATHS = tuple(
+    os.path.normcase(os.path.join(_THIS_DIR, n + ".py")) for n in _ALLOWED_CALLERS)
 
 
 def _frame_allowed(f):
@@ -121,13 +123,16 @@ def _frame_allowed(f):
     工具页，所有 CDP 操作都走它）。**mcp_server 不再放行**——它只是把请求转给
     AI 浏览器（HTTP），自己不该碰 CDP。
 
-    __main__ 的帧：ai_browser.py 被当脚本运行时模块名是 __main__，按 __file__
-    的文件名认（同前一处修复的思路）。"""
+    __main__ 的帧：ai_browser.py 被当脚本运行时模块名是 __main__，按**绝对
+    路径**认（a706 评审 B1-3：原来只比 basename，脚本改名 `ai_browser.py`
+    放在任意目录就过闸）。"""
     g = f.f_globals
     mod = str(g.get("__name__") or "")
     if mod == "__main__":
-        base = os.path.basename(str(g.get("__file__") or "").replace("\\", "/")).lower()
-        return base in _ALLOWED_FILES
+        p = str(g.get("__file__") or "")
+        if not p:
+            return False
+        return os.path.normcase(os.path.abspath(p)) in _ALLOWED_PATHS
     return mod.split(".")[-1] in _ALLOWED_CALLERS
 
 
@@ -221,39 +226,9 @@ def find_cdp(timeout=1.0):
     raise CdpUnavailable()
 
 
-def find_webtab_target(timeout=3.0):
-    """R4 审计 D2（W4）：在网页 tab CDP 端口（9223）找第一个非空页面
-    target（网页 tab 加载的是外部 URL，无工具 origin 可匹配）。
-    返回 (port, target)；零命中抛 TargetNotFound。
-    Electron 壳形态（P3）：无 9223——网页 tab 是主窗 DOM 里的 <webview>，
-    guest 以 type=webview 挂在 9222 的 target 列表。9223 不可达时回落
-    9222 找 webview target（url 同样可连可 evaluate，实测）。"""
-    last = None
-    try:
-        targets = [t for t in list_targets(_WEBTAB_PORT, timeout)
-                   if t.get("type") == "page" and t.get("url")
-                   and str(t.get("url")) != "about:blank"]
-    except Exception as e:
-        last = e
-        targets = []
-    if not targets:
-        # 壳形态回落：9222 的 webview target
-        try:
-            wv = [t for t in list_targets(_DEBUG_PORT, timeout)
-                  if t.get("type") == "webview" and t.get("url")
-                  and str(t.get("url")) != "about:blank"]
-            if wv:
-                return _DEBUG_PORT, wv[0]
-        except Exception as e2:
-            last = e2
-    if not targets:
-        raise TargetNotFound(
-            "9223 无可达网页 tab target%s" % ("（%r）" % last if last else ""))
-    return _WEBTAB_PORT, targets[0]
-
-
-def list_targets(cdp_port, timeout=3.0):
-    """GET /json/list → 全部 target 列表（dict）。"""
+def _list_targets_raw(cdp_port, timeout=3.0):
+    """GET /json/list，**不做调用方检查**。只给本模块内部用（调用方已经
+    过了 guard）；对外一律走 `list_targets`。"""
     try:
         with urllib.request.urlopen(
                 "http://127.0.0.1:%d/json/list" % cdp_port,
@@ -261,6 +236,18 @@ def list_targets(cdp_port, timeout=3.0):
             return json.loads(r.read().decode("utf-8", "replace"))
     except Exception as e:
         raise CdpError("读取 target 列表失败: %r" % e)
+
+
+def list_targets(cdp_port, timeout=3.0):
+    """GET /json/list → 全部 target 列表（dict）。
+
+    **也要过 guard**（a706 评审 B1-2）：这是唯一一条能直接打到任意 CDP 口
+    的公开函数——`tests/regression/cdp_lib.py` 就靠它读真实工具的 9222。
+    有 guard 的只有 find_cdp / find_page_target / CdpSession，漏了这条
+    等于铁律在发现层留了正门。
+    """
+    _guard_caller("list_targets")
+    return _list_targets_raw(cdp_port, timeout)
 
 
 def find_page_target(cdp_port, backend_origin):
@@ -273,7 +260,7 @@ def find_page_target(cdp_port, backend_origin):
     fc-snip 那个空壳页，`window.DocView` 当然是 undefined，看起来像「前端没加载」。
     """
     _guard_caller("find_page_target")
-    targets = [t for t in list_targets(cdp_port)
+    targets = [t for t in _list_targets_raw(cdp_port)
                if t.get("type") == "page"]
     hits = [t for t in targets
             if str(t.get("url", "")).startswith(backend_origin)]
@@ -497,20 +484,3 @@ def eval_on(cs, js_expression, timeout=10.0, max_len=4000):
     return out
 
 
-def page_target_origin_probe():
-    """mcp_server 前置：返回 (cdp_port, target_id, origin) 或抛对应异常。
-    R4 审计 D2（W4）：origin 匹配不到（网页 tab 等）时回落 9223 的
-    非 about:blank 页面 target——AI 由此触达网页 tab 内容。"""
-    port = find_cdp()
-    info = {}
-    try:
-        with open(ENDPOINT_FILE, encoding="utf-8") as f:
-            info = json.loads(f.read())
-    except Exception:
-        pass
-    origin = "http://127.0.0.1:%s" % info.get("port", "")
-    try:
-        t = find_page_target(port, origin)
-        return port, t["id"], origin
-    except TargetNotFound:
-        return find_webtab_target() + ("",)

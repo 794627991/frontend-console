@@ -220,6 +220,15 @@ def _open(path, at=""):
     rev = st.revision_of(npath)
     entry = st.index_get(npath, rev)
     if entry:
+        # 命中缓存也要让**面板真的打开**（a706 评审 B5）：原来直接返回缓存，
+        # 工具结果说「Opened … in the Documents panel」，面板却纹丝不动、
+        # `at` 也丢了。这里推一条不等回传的 doc_open 给前端（索引已有，
+        # 前端只需建标签 + 定位，不必重新解析）。
+        try:
+            st.push_ui("doc_open", {"path": npath, "kind": kind, "at": at,
+                                    "cached": True})
+        except Exception:
+            pass
         return npath, kind, entry, None
 
     # 让前端打开并解析
@@ -398,14 +407,49 @@ def api_doc_read():
     if not entry.get("text_ok", True):
         return _err("too_large", "文档过大，无法建立文本索引")
 
-    text, nxt = render_read(npath, kind, entry.get("units") or [], cursor or 0,
+    units = entry.get("units") or []
+    # **定位到某处时，正文从那里读起**（a706 评审 B5）：原来 `loc` 只进了首行
+    # 标题，正文恒从 units[0] 开始——AI 说「读 #p:14」，返回的首行写 #p:14、
+    # 正文却是 [p:1]，等于没定位。这里把锚点换算成起始单元下标。
+    if cursor is None and loc is not None and units:
+        cursor = _unit_index_of(units, format_locator(loc))
+    text, nxt = render_read(npath, kind, units, cursor or 0,
                             format_locator(loc) if loc else None,
                             revision=entry.get("revision") or "")
-    if at:
-        st.view_set(npath, kind, format_locator(loc) if loc else at,
-                    {"text": ""})
+    # 截断如实告知（a706 评审 B5）：索引只收了前 N 条，AI 必须知道
+    if entry.get("units_truncated"):
+        text += ("\n\n[note: this document has %d text blocks; only the first %d "
+                 "were indexed. Use search_document to locate content beyond that.]"
+                 % (entry.get("units_raw_count") or 0, len(units)))
+    # **不要在这里写视图状态**（a706 评审 B5 / F30）：`view_set` 的语义是
+    # 「**用户**正在看哪里」，由前端的 `report_view` 上报。AI 读一段就把
+    # 视图改成 AI 读到的位置，会直接抵消 get_view 链路——AI 读完 #p:40 后
+    # 用户没动，get_view 一直返回 p:40。原来这里有一句 `st.view_set(...)`，
+    # 已删。
     return jsonify({"ok": True, "path": npath, "kind": kind,
                     "at": format_locator(loc) if loc else "", "next": nxt, "text": text})
+
+
+def _unit_index_of(units, at):
+    """锚点 → 起始单元下标。找不到返回 0（从头读，不比原来差）。
+
+    匹配规则按「单元 at 与目标锚点的包含关系」：
+      · 完全相等 → 命中；
+      · 目标是范围/单页（page:3），单元是 page:3 → 命中；
+      · 目标是块级（p:14），单元是 p:14 → 命中。
+    文档的 units 是逐页/逐块的，所以有 at 就能定位。
+    """
+    if not at:
+        return 0
+    for i, u in enumerate(units):
+        if str(u.get("at") or "") == at:
+            return i
+    # 退一步：单元 at 以目标为前缀（范围锚点 page:2-4 落在 page:2 起的单元）
+    base = at.split("-")[0] if "-" in at else at
+    for i, u in enumerate(units):
+        if str(u.get("at") or "") == base:
+            return i
+    return 0
 
 
 @bp.route("/api/doc/search", methods=["POST"])
@@ -505,10 +549,22 @@ def api_doc_report_view():
 
 @bp.route("/api/doc/stat", methods=["GET"])
 def api_doc_stat():
-    """给变更轮询用：{path}。返回 {ok, size, mtime, revision}。"""
+    """给变更轮询用：{path}。返回 {ok, size, mtime, revision}。
+
+    **这个端点每 4 秒被激活标签打一次**（core._pollOnce），路径来自前端
+    的上报值。a706 评审 B6 残留：原来零校验——网络路径会让 `os.stat` 去建
+    SMB 连接，设备名会卡死线程（同 /api/file_info 的老问题）。现在与
+    `/api/file_info` 同一套前置检查。
+    """
     path = (request.args.get("path") or "").strip()
     if not path:
         return _err("invalid_path", "缺少 path 参数")
+    from src.app_state import reject_win_devpath
+    if reject_win_devpath(path):
+        return _err("invalid_path", "路径包含 Windows 保留设备名")
+    # UNC：放在 os.stat 之前（stat 本身就会触发网络访问）
+    if path.startswith(("\\\\", "//")) or path.lower().startswith("\\\\?\\unc\\"):
+        return _err("invalid_path", "不支持网络路径（UNC）")
     try:
         s = os.stat(path)
     except OSError:

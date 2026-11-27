@@ -554,12 +554,71 @@ def _press(cs, d):
     return {"text": "已按键 %s%s" % (combo, _warn)}
 
 
+# ================================================================
+# 离屏造物的硬拦截（2026-11-27 用户令）
+#
+# 用户原话：「绝对禁止，AI 浏览器作用不就是你操作同时，让用户能直观感受到嘛，
+# 务必在源码内禁止掉，必须让用户看得到」。
+#
+# 起因：AI 为了「不影响用户界面」把验证容器写在 `position:fixed; left:-9999px`，
+# 结果 eval 全部成功、用户屏幕上什么也没发生。AI 浏览器存在的意义就是让用户
+# 看着 AI 操作——藏起来等于把这道保障废掉，而且让 AI 的「已验证」无法被用户
+# 复核。
+#
+# 判据是**代码里出现离屏手法**，不判断它是否真的生效（写了就是要藏）。覆盖
+# 常见的几种：负方向的巨大偏移、visibility/opacity 归零、`display:none` 的
+# 影子容器也不算——但那种一般是为了量尺寸，这里只拦「明明要给人看却藏起来」
+# 的最典型写法：负万像素级偏移 + 移出屏幕的变换。
+# ================================================================
+
+# 负偏移：left/right/top/bottom/margin 给一个 ≤ -1000 的值。
+# 要同时吃下这几种写法：`left:-9999px`、`left = "-9999px"`、`marginLeft='-2000px'`、
+# 对象字面量 `{left: -9999}`、`translateX(-9999px)`。
+_OFFSCREEN_PAT = re.compile(
+    r"(?:\b(?:left|right|top|bottom|margin[-A-Za-z]*)\s*[:=]\s*"
+    r"(?:['\"`]\s*)?-{1}\s*(?:['\"`]\s*)?(\d{3,})"
+    r"|translate[XY3d]?\(\s*(?:['\"`]\s*)?-{1}\s*(\d{4,})"
+    r"|(?:['\"`]\s*)?-{1}\s*(?:['\"`]\s*)?\d{4,}\s*px)",
+    re.I)
+# 把元素藏在屏幕外的其它写法：clip 到 1px、opacity/visibility 归零并用在容器上
+_HIDE_STYLE_PAT = re.compile(
+    r"\bvisibility\s*[:=]\s*['\"]?\s*hidden"
+    r"|\bopacity\s*[:=]\s*['\"]?\s*0(?:\.0+)?\s*(?:[;'\"]|$)",
+    re.I)
+
+
+def _offscreen_reason(expr):
+    """这段 JS 是否在把东西挪到屏幕外 / 藏起来。命中返回一句中文说明。"""
+    m = _OFFSCREEN_PAT.search(expr)
+    if m:
+        return "出现了负方向的屏幕外定位（%s）" % m.group(0).strip()
+    m2 = _HIDE_STYLE_PAT.search(expr)
+    if m2:
+        return "出现了把元素藏起来的样式（%s）" % m2.group(0).strip()
+    return ""
+
+
+def _reject_offscreen(expr):
+    """离屏就报错。**不做任何绕过开关**——用户令是「务必在源码内禁止掉」。"""
+    why = _offscreen_reason(expr)
+    if not why:
+        return
+    raise AiBrowserError(
+        "禁止把验证用的元素移到屏幕外（2026-11-27 用户令）：%s。\n"
+        "AI 浏览器的意义就是「你操作的时候用户能看见」——藏在 left:-9999px 里，"
+        "eval 会成功但用户屏幕上什么也没有，AI 的「已验证」就无法被复核。\n"
+        "改用真实可见的路径：browser_navigate 打开真实页面，或用 open_document / "
+        "页面自身的入口把文档真正打开（用户能看见的标签页），再对它操作。"
+        % why)
+
+
 @ai_browser_bp.route("/api/ai_browser/eval", methods=["POST"])
 @_op
 def _eval_api(cs, d):
     expr = str(d.get("expression") or "")
     if not expr:
         raise AiBrowserError("缺少必填参数 expression")
+    _reject_offscreen(expr)
     max_len = max(500, min(20000, int(d.get("max_len") or 4000)))
     _ui("ai_browser_op", op="eval", text=expr.lstrip().split("\n")[0][:60])
     out = _cdp.eval_on(cs, expr, max_len=max_len)

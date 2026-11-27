@@ -74,6 +74,9 @@ export async function ensureTab(tid, path, opt) {
     existing.at = opt.at || '';
     existing.sc.innerHTML = '';
     existing._loaded = false;
+    // 换内容时作废可能在途的装载（_loadInto 完成时比对代次）
+    existing._gen = (existing._gen || 0) + 1;
+    existing._loadP = null;
   } else {
     _createTabShell(tid, path, opt);
   }
@@ -126,40 +129,60 @@ function _bindPaneDrop(sc) {
   });
 }
 
-/** 把文档装进标签的容器。 */
+/** 把文档装进标签的容器。
+ *  **防重入**（a706 评审 P2）：`_loaded = true` 原来在 `await mount(...)` 之前
+ *  置位，但它防不住重入——两个调用方先后进到这里时，第二次看到 `_loaded`
+ *  为真、`tb.inst` 还是 null，直接返回 null；等到两个 mount 都跑完，谁后
+ *  完成谁覆盖 `tb.inst`，先装好的实例泄漏（监听器、ResizeObserver 长期驻留）。
+ *  改成用 `tb._loadP` 共享同一个在途 Promise。 */
 async function _loadInto(tid, opt) {
   const S = sub();
   const tb = S && S.tabs && S.tabs[tid];
   if (!tb) return null;
+  if (tb._loadP) return await tb._loadP;          // 已在装：跟同一个承诺
   if (tb._loaded && tb.inst) {
     if (opt.at) { try { tb.inst.locate(opt.at); } catch (_) {} }
     return tb.inst;
   }
-  tb._loaded = true;
-  const host = document.createElement('div');
-  host.className = 'dv-pane-host';
-  tb.sc.innerHTML = '';
-  tb.sc.appendChild(host);
-  try {
-    const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness' });
-    tb.inst = inst;
-    // 非激活标签不轮询（评审 B4）：新装的实例默认 _active=true，这里按当前
-    // 激活态纠正一次。没设置过 __dvActiveTid（首开）就认它自己。
-    const act = window.__dvActiveTid;
-    if (act && act !== tid && typeof inst.setActive === 'function') {
-      try { inst.setActive(false); } catch (_) {}
+  tb._loadP = (async () => {
+    const gen = tb._gen || 0;
+    const host = document.createElement('div');
+    host.className = 'dv-pane-host';
+    tb.sc.innerHTML = '';
+    tb.sc.appendChild(host);
+    try {
+      const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness' });
+      // 装载期间标签被换内容 / 关闭：丢弃这个实例
+      if (S.tabs[tid] !== tb || (tb._gen || 0) !== gen) {
+        try { inst.destroy(); } catch (_) {}
+        return null;
+      }
+      tb.inst = inst;
+      tb._loaded = true;
+      // 非激活标签不轮询（评审 B4）：新装的实例默认 _active=true，这里按当前
+      // 激活态纠正一次。没设置过 __dvActiveTid（首开）就认它自己。
+      const act = window.__dvActiveTid;
+      if (act && act !== tid && typeof inst.setActive === 'function') {
+        try { inst.setActive(false); } catch (_) {}
+      } else if (tb._wantActive && typeof inst.setActive === 'function') {
+        try { inst.setActive(true); } catch (_) {}
+      }
+      tb._wantActive = false;
+      if (opt.at) { try { inst.locate(opt.at); } catch (_) {} }
+      _paintTabs();
+      return inst;
+    } catch (e) {
+      tb._loaded = false;
+      const d = document.createElement('div');
+      d.className = 'office-err';
+      d.textContent = '打开失败：' + ((e && e.message) || String(e));
+      if (S.tabs[tid] === tb) tb.sc.appendChild(d);
+      return null;
+    } finally {
+      tb._loadP = null;
     }
-    if (opt.at) { try { inst.locate(opt.at); } catch (_) {} }
-    _paintTabs();
-    return inst;
-  } catch (e) {
-    tb._loaded = false;
-    const d = document.createElement('div');
-    d.className = 'office-err';
-    d.textContent = '打开失败：' + ((e && e.message) || String(e));
-    tb.sc.appendChild(d);
-    return null;
-  }
+  })();
+  return await tb._loadP;
 }
 
 function _paintTabs() {
@@ -233,6 +256,10 @@ export async function openInHarness(path, opt) {
     }
     _userSeq += 1;
     tid = DOCU_PREFIX + _userSeq + '__';
+    // **别撞号**（a706 评审 P2）：restoreForSession 按原 tid 重建后，`_userSeq`
+    // 可能落后于现有的号，直接自增会撞上一个正在用的标签（ensureTab 会当成
+    // 「同 tid 换内容」把别人的文档顶掉）。
+    while (S.tabs[tid]) { _userSeq += 1; tid = DOCU_PREFIX + _userSeq + '__'; }
   }
   const tb0 = S.tabs[tid];
   if (tb0) tb0.lastActive = Date.now();
@@ -240,7 +267,7 @@ export async function openInHarness(path, opt) {
   if (S.tabs[tid]) S.tabs[tid].lastActive = Date.now();
   // 记住：用户开过这个会话的文档
   const r = _rec();
-  if (!r.user.some(u => u.path === p)) r.user.push({ path: p, at: opt.at || '' });
+  if (!r.user.some(u => u.path === p)) r.user.push({ tid, path: p, at: opt.at || '' });
   _markUserOpen(true);
   return inst;
 }
@@ -254,10 +281,21 @@ function _markUserOpen(v) {
 /**
  * AI 的 open_document：装进 AI 文档标签（单例）。
  * 用户手动打开的同路径标签**不动**（AC-3.7）——AI 标签自己再加载一份。
+ *
+ * **打开后置 manual=true，回合结束不收回**（2026-11-26 用户拍板，见 a704
+ * 报告第七节第 1 条）：`_subEnd` 的规则是 `!_sub.manual` 就 `display:none`，
+ * AI 打开时传 `userIntent: false` 会让面板「弹出来一会又收回去」——与用户
+ * 需求「AI 生成的文档直接右边展示」相撞。a638 那条铁律管的是 **AI 浏览器**
+ * 分屏的自动展开，文档面板在此是明确例外。
+ * 收起的唯一途径是用户自己关（✕ / 切会话清场）。
  */
 export async function agentOpen(reqId, path, at) {
   _ensureHarnessTab();
   const inst = await ensureTab(DOCA, String(path || ''), { at: at || '', by: 'agent', activate: true, userIntent: false });
+  // 只改 manual，不动 userIntent（后者决定 `_subShow` 是否记「用户想让分屏
+  // 开着」，那是 a638 的范围）。
+  const S = sub();
+  if (S) S.manual = true;
   _rec().agent = { path: String(path || ''), at: at || '', reqId };
   return inst;
 }
@@ -274,6 +312,8 @@ export async function agentShow(reqId, targets, note, seq) {
   if (!tb2) return { found: false };
   if (!tb2._loaded || !tb2.inst) await _loadInto(DOCA, {});
   activate(DOCA, false);
+  // 同 agentOpen：AI 让面板展示内容后，回合结束不收走（用户拍板）。
+  if (sub()) sub().manual = true;
   try {
     return tb2.inst.reveal(targets, note, seq);
   } catch (e) {
@@ -299,13 +339,20 @@ export function beforeReset(s) {
       st.agent = { path: tb.path, at: tb.at || '' };
       if (S.active === t) st.activeTid = t;
     } else if (String(t).indexOf(DOCU_PREFIX) === 0) {
-      st.user.push({ path: tb.path, at: tb.at || '' });
+      // **带上 tid**（a706 评审 P2）：restore 要按原 tid 重建，否则编号会错位
+      st.user.push({ tid: t, path: tb.path, at: tb.at || '' });
       if (S.active === t) st.activeTid = t;
     }
   }
 }
 
-/** 切回会话后调：只重建记录，不渲染；是否展开看用户的打开意图。 */
+/** 切回会话后调：只重建记录，不渲染；是否展开看用户的打开意图。
+ *
+ *  **不能按「第 i 个用户标签 → __docu<i+1>」重建**（a706 评审 P2）：tid 的
+ *  编号是全局自增的 `_userSeq`，切走再切回来时新建的标签会拿到更大的号，
+ *  与保存时的下标不再对应。原来把 activeTid 原样拿去查 `S.tabs`，多半查不到
+ *  → 落到兜底分支，用户在看的那个文档没被还原。现在按保存时的 tid 原样
+ *  重建（保留同一个 tid），activeTid 自然对得上。 */
 export function restoreForSession(s) {
   const st = _bySid[s];
   if (!st) return;
@@ -314,19 +361,26 @@ export function restoreForSession(s) {
   const wants = (() => {
     try { return window._subUserOpenGet && window._subUserOpenGet(s) === true; } catch (_) { return false; }
   })();
-  // 重建 shell（不渲染）
+  // 重建 shell（不渲染）。**保留原 tid 与 at**
   const rebuild = (tid, item, by) => {
     if (!item || !item.path) return;
     if (S.tabs[tid]) return;
-    _createTabShell(tid, item.path, { by });
+    _createTabShell(tid, item.path, { by, at: item.at || '' });
   };
   if (st.agent) rebuild(DOCA, st.agent, 'agent');
-  st.user.forEach((u, i) => rebuild(DOCU_PREFIX + (i + 1) + '__', u, 'user'));
-  if (st.user.length > _userSeq) _userSeq = st.user.length;
+  // 保存时把每个用户标签的 tid 一起记下了（见 beforeReset）
+  (st.user || []).forEach((u) => rebuild(u.tid, u, 'user'));
+  // 还原后把自增游标推到已用的最大号之后，避免新开的标签撞号
+  for (const t of Object.keys(S.tabs)) {
+    if (String(t).indexOf(DOCU_PREFIX) !== 0) continue;
+    const m = /^__docu(\d+)__$/.exec(String(t));
+    if (m && (+m[1] || 0) > _userSeq) _userSeq = +m[1];
+  }
   _paintTabs();
   if (!wants) return;   // 用户没表达「要开着」→ 只重建记录
   const target = st.activeTid && S.tabs[st.activeTid] ? st.activeTid
-    : (st.agent && S.tabs[DOCA] ? DOCA : (S.tabs[DOCU_PREFIX + '1__'] ? DOCU_PREFIX + '1__' : ''));
+    : (st.agent && S.tabs[DOCA] ? DOCA
+      : ((st.user || [])[0] && S.tabs[(st.user || [])[0].tid] ? (st.user || [])[0].tid : ''));
   if (!target) return;
   activate(target, true);
   _loadInto(target, { at: (S.tabs[target] || {}).at || '' });

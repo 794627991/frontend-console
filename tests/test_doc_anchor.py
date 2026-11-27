@@ -7,6 +7,8 @@ JS 版跑同一批输入，结果必须相同）。改任何一边都要同步�
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.doc_anchor import (  # noqa: E402
@@ -167,3 +169,7 @@ def test_kind_of_path():
 def test_hints_present():
     for k in (KIND_DOCX, KIND_PDF, KIND_PPTX, KIND_XLSX):
         assert HINTS[k]
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

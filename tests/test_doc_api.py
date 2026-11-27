@@ -421,3 +421,90 @@ def test_api_stat(client, docx_file):
     assert j["ok"] is True
     assert j["size"] == 204
     assert j["revision"].startswith("204:")
+
+
+# ================================================================
+# a706 评审第八节：B5 / B6 的回归用例
+# ================================================================
+
+def test_validate_rejects_unc():
+    from src.doc_store import validate_path, DocError
+    for p in (r"\\server\share\a.docx", "//server/share/a.docx"):
+        with pytest.raises(DocError) as ei:
+            validate_path(p)
+        assert ei.value.code == "invalid_path"
+        assert "UNC" in ei.value.msg
+
+
+def test_api_doc_open_rejects_unc(client):
+    r = client.post("/api/doc/open", json={"path": r"\\server\share\a.docx"})
+    assert r.status_code == 400
+    assert "UNC" in r.get_json()["err"]
+
+
+def test_api_stat_rejects_unc(client):
+    r = client.get("/api/doc/stat?path=%5C%5Cserver%5Cshare%5Ca.docx")
+    assert r.status_code == 400
+    assert "UNC" in r.get_json()["err"]
+
+
+def test_read_from_anchor_starts_at_that_block(client, docx_file, monkeypatch):
+    """`read_document("#p:14")` 的首个单元必须是 [p:14]（评审 B5）。
+
+    原来的现象：首行写 `#p:14`，正文却从 units[0] 起——等于没定位。"""
+    rev = st.revision_of(docx_file)
+    units = [{"at": "p:%d" % i, "text": "块%d" % i} for i in range(1, 21)]
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                    "bytes": 200, "revision": rev}, units)
+    monkeypatch.setattr(st, "wait_for", lambda *a, **k: {"ok": True, "document": {}})
+    j = client.post("/api/doc/read",
+                    json={"anchor": docx_file + "#p:14"}).get_json()
+    assert j["ok"] is True and j["at"] == "p:14"
+    body = j["text"].split("\n\n", 1)[1]
+    assert body.startswith("[p:14] 块14"), body[:80]
+    assert "[p:1] 块1" not in j["text"]
+
+
+def test_read_does_not_touch_view_state(client, docx_file, monkeypatch):
+    """读文档不能改写「用户在看哪」（评审 B5：get_view 被 AI 读数带跑）。"""
+    rev = st.revision_of(docx_file)
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                    "bytes": 200, "revision": rev},
+                   [{"at": "p:1", "text": "x"}])
+    st.view_set("user.docx", "docx", "p:1", {"text": "用户选的"})
+    monkeypatch.setattr(st, "wait_for", lambda *a, **k: {"ok": True, "document": {}})
+    client.post("/api/doc/read", json={"anchor": docx_file + "#p:1"})
+    assert st.view_get()["path"] == "user.docx"
+
+
+def test_open_cache_hit_notifies_panel(client, docx_file, monkeypatch):
+    """缓存命中也要推 doc_open（评审 B5：只回文本，面板不动）。"""
+    rev = st.revision_of(docx_file)
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                    "bytes": 200, "revision": rev},
+                   [{"at": "p:1", "text": "x"}])
+    pushed = []
+    monkeypatch.setattr(st, "push_ui", lambda a, p: pushed.append((a, p)))
+    client.post("/api/doc/open", json={"path": docx_file, "at": "p:1"})
+    assert pushed and pushed[0][0] == "doc_open"
+    assert pushed[0][1]["path"].endswith("报告.docx")
+
+
+def test_read_reports_truncated_units(client, docx_file, monkeypatch):
+    """索引截断要告诉 AI（评审 B5：静默切掉 8000 条）。"""
+    rev = st.revision_of(docx_file)
+    e = st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                        "bytes": 200, "revision": rev},
+                       [{"at": "p:1", "text": "x"}])
+    e["units_truncated"] = True
+    e["units_raw_count"] = 9999
+    with st._INDEX_LOCK:
+        st._INDEX[st._key(docx_file)] = e
+    monkeypatch.setattr(st, "wait_for", lambda *a, **k: {"ok": True, "document": {}})
+    j = client.post("/api/doc/read",
+                    json={"anchor": docx_file + "#p:1"}).get_json()
+    assert "9999" in j["text"] and "only the first" in j["text"]
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

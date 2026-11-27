@@ -102,5 +102,181 @@ def test_all_renderers_implement_zoom():
         "xlsx 还在调不存在的 controller.setZoom"
 
 
+def test_pptx_text_comes_from_vendor_index_not_dom():
+    """pptx 的 units 必须来自 library 的文本索引，不能读 DOM（a706 评审 B3）。
+
+    列表模式只有视口附近的幻灯片挂载了内容，读 `innerText` 拿不到首屏之外的
+    文本。回退成 DOM 取文本必须变红。
+    """
+    txt = _read("web/js/docview/pptx.js")
+    assert "getTextIndex" in txt, "pptx 没有用 vendor 的 getTextIndex 取文本"
+    code = "\n".join(l for l in txt.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "innerText" not in code, \
+        "pptx 仍在读 DOM 的 innerText 取文本（首屏之外必然为空）"
+    # 形状锚点不能假报成功
+    assert "loc.shape" in txt, "pptx 的 probe 没有区分形状级锚点"
+
+
+def test_report_view_checks_active_tab():
+    """`_reportView` 必须只由激活标签上报（a706 评审 P2）。
+
+    多标签时非激活的那个也会跑 _updatePos，谁最后防抖到期谁覆盖全局视图
+    状态——get_view 会随机返回用户没在看的文档。
+    """
+    txt = _read("web/js/docview/core.js")
+    m = re.search(r"\n  _reportView\(\)\s*\{", txt)
+    assert m, "找不到 _reportView 的定义"
+    seg = txt[m.start():m.start() + 1400]
+    assert "_active === false" in seg, \
+        "_reportView 没检查 _active，非激活标签会覆盖 get_view"
+
+
+def test_load_into_guards_reentry():
+    """`_loadInto` 要防重入（a706 评审 P2）：`_loaded` 在 await 前置位
+    却防不住并发，两个调用方会 mount 两次、先完成的实例泄漏。"""
+    txt = _read("web/js/docview/harness-pane.js")
+    i = txt.find("async function _loadInto")
+    assert i > 0
+    seg = txt[i:i + 2600]
+    assert "_loadP" in seg, "_loadInto 缺少在途 Promise 去重（_loadP）"
+
+
+def test_restore_keeps_tid():
+    """切回会话恢复要按原 tid 重建（a706 评审 P2）：按 1..n 重新编号会让
+    保存的 activeTid 对不上，激活到别的标签。"""
+    txt = _read("web/js/docview/harness-pane.js")
+    i = txt.find("export function restoreForSession")
+    assert i > 0
+    seg = txt[i:i + 1800]
+    assert "u.tid" in seg, "restoreForSession 没用保存的 tid"
+    assert "DOCU_PREFIX + (i + 1) + '__'" not in seg, \
+        "restoreForSession 仍在按下标重新编号"
+
+
+def test_late_highlight_not_gated_by_seq():
+    """迟到高亮不能因 `seq == null` 被丢弃（a706 评审 B7）。
+
+    `show_in_viewer` 的 schema 没有 `seq`，AI 正常调用时它是 null。原来
+    `if (seq == null) this._lateRanges = null` 把正常路径的高亮全丢了。
+    """
+    txt = _read("web/js/docview/core.js")
+    m = re.search(r"\n  reveal\(targets, note, seq\)\s*\{", txt)
+    assert m, "找不到 reveal 的定义"
+    seg = txt[m.start():m.start() + 4000]
+    code = "\n".join(l for l in seg.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "seq == null" not in code, \
+        "reveal 仍按 seq == null 清 _lateRanges（正常路径的迟到高亮会丢）"
+    assert "_lateTimer" in code, "reveal 没有 _lateTimer 兜底清理"
+
+
+def test_agent_open_keeps_pane_after_turn():
+    """AI 打开的文档回合结束后保留（2026-11-26 用户拍板 / a706 评审 B4）。
+
+    `_subEnd` 的规则是 `!_sub.manual` 就 `display:none`。AI 打开时必须把
+    `manual` 置真，否则「弹出来一会又收回去」。"""
+    txt = _read("web/js/docview/harness-pane.js")
+    for fn in ("agentOpen", "agentShow"):
+        i = txt.find("export async function " + fn)
+        assert i > 0, "找不到 %s" % fn
+        seg = txt[i:i + 1200]
+        code = "\n".join(l for l in seg.splitlines()
+                         if not l.lstrip().startswith("//"))
+        assert "manual = true" in code, \
+            "%s 没把 _sub.manual 置真，回合结束面板会被收回" % fn
+
+
+def test_docx_render_opts_page_and_tabs():
+    """docx 的分页与制表位选项组合不能回退（2026-11-27 用户实测）。
+
+    · `ignoreLastRenderedPageBreak: true` → 22 页的文档合成 1 页（没页码、
+      目录被挤成一整段）。
+    · `experimental: false` → 目录的制表位退化成 14px 空格，页码全部堆在行首。
+    两者互不影响，必须 false / true。
+    """
+    txt = _read("web/js/docview/docx.js")
+    i = txt.find("const RENDER_OPTS")
+    assert i > 0
+    seg = txt[i:i + 1600]
+    code = "\n".join(l for l in seg.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "ignoreLastRenderedPageBreak: false" in code, \
+        "docx 的 ignoreLastRenderedPageBreak 必须是 false，否则整篇合成一页"
+    assert "experimental: true" in code, \
+        "docx 的 experimental 必须是 true，否则目录制表位失效"
+
+
+def test_position_uses_scroll_viewport():
+    """位置提示要用**滚动视口**的中线（2026-11-27 用户实测：翻页时页码不变）。
+
+    pptx 旧码用 `host.getBoundingClientRect()`——那是整个内容的高度，中线
+    恒落在全部幻灯片正中，23 张永远显示第 12 张。pdf 旧码读
+    `pagesEl.scrollTop`，而 pagesEl 自己不滚（滚的是 .dv-body），恒为 0。
+    """
+    for name in ("pptx", "pdf", "docx"):
+        txt = _read("web/js/docview/%s.js" % name)
+        assert "function scrollParent" in txt, \
+            "docview/%s.js 缺少 scrollParent（位置计算要用滚动祖先）" % name
+    pptx = _read("web/js/docview/pptx.js")
+    i = pptx.find("position() {")
+    seg = pptx[i:i + 1600]
+    code = "\n".join(l for l in seg.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "scrollParent(host)" in code, \
+        "pptx 的 position 仍用宿主矩形算中线（23 张会恒显示第 12 张）"
+
+
+def test_xlsx_no_ctrl_wheel_zoom():
+    """xlsx 不接 Ctrl+滚轮（2026-11-27 用户令）。
+
+    「excel 的 ctrl+鼠标滚轮，导致直接显示异常 … excel 的 ctrl+鼠标滚轮去掉！」
+    """
+    core = _read("web/js/docview/core.js")
+    i = core.find("this._onWheel = (e) => {")
+    assert i > 0
+    seg = core[i:i + 900]
+    assert "xlsx" in seg, "core 的 wheel 处理没有排除 xlsx"
+    ov = _read("web/js/office-viewer.js")
+    j = ov.find("function _ovEngineBindZoom")
+    assert j > 0
+    seg2 = ov[j:j + 1200]
+    assert "kind === 'excel'" in seg2, "主界面的引擎缩放没有排除 excel"
+
+
+def test_xlsx_refetches_controller_per_sheet():
+    """xlsx 每张表都要现取 controller（2026-11-27 真机实测）。
+
+    `getController()` 每次返回**不同对象**，切表后旧对象的 activeSheetIndex
+    恒为旧值、getCellDisplayValue 永远读旧表——7 张表全读到同一张的内容。
+    """
+    txt = _read("web/js/docview/xlsx.js")
+    i = txt.find("const buildUnits = async () => {")
+    assert i > 0
+    seg = txt[i:i + 3200]
+    code = "\n".join(l for l in seg.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert seg.count("ctrl()") >= 3, \
+        "buildUnits 里 ctrl() 调用次数过少——多半又只取了一次快照"
+
+
+def test_xlsx_keeps_default_toolbar_for_sheet_tabs():
+    """xlsx **不能**关 `showDefaultToolbar`（2026-11-27 用户事故）。
+
+    vendor 的 `DefaultToolbar` 里装着 sheet 选项卡（`tabs.length > 1` 时渲染
+    SegmentedControl）以及缩放/下载按钮。关掉它 = 多表工作簿无法切页，
+    主界面与 AI 面板同时失效。实测：关掉后连 BUTTON 都找不到；
+    打开后 4 个 sheet 按钮可点，点击能把 activeSheetIndex 从 0 切到 2。
+    """
+    txt = _read("web/js/office-engine.js")
+    i = txt.find("const viewer = mod.createXlsxViewer")
+    assert i > 0
+    seg = txt[i:i + 1800]
+    code = "\n".join(l for l in seg.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "showDefaultToolbar: false" not in code, \
+        "xlsx 关了 showDefaultToolbar，sheet 选项卡会一起消失（多表无法切页）"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

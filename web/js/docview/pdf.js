@@ -20,12 +20,21 @@ import { findTextRange } from './hl.js';
 
 const LAZY_MARGIN = '600px 0px';
 
+/** 最近的「能滚」祖先（overflow 非 visible 且有溢出）。 */
+function scrollParent(el) {
+  let p = el;
+  while (p && p !== document.body) {
+    let oy = '';
+    try { oy = getComputedStyle(p).overflowY; } catch (_) { oy = ''; }
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p;
+    p = p.parentElement;
+  }
+  return null;
+}
+
 export function createPdfInstance(inst) {
   let doc = null, pagesEl = null;
   let zoomScale = 1.0;
-  /** 占位高度是按哪个缩放算出来的。缩放时要按新旧比例改 minHeight——
-   *  直接清空会让未渲染的页塌成 0 高，滚动条与位置全跳（评审 B7）。 */
-  let appliedScale = 1.0;
   /** 单页在 scale=1 下的高度（render 里量的第 1 页）。改缩放时按它重算占位高。 */
   let baseH = 800;
   let pageEls = [], rendered = new Set(), textLayers = new Map();
@@ -34,6 +43,10 @@ export function createPdfInstance(inst) {
    *  「点查找也不能跳转」）。 */
   let pageTexts = [];
   let io = null, destroyed = false;
+  /** 缩放后重涂回调（core._repaintAfterZoom 注册）。zoom 清掉了页面与文字层，
+   *  要等首屏重画完再回填高亮，否则拿到的 Range 指向已移除的节点。
+   *  记在实例上（不是方法）——zoom() 是同步返回百分比的，没法 await。 */
+  let zoomCbs = [];
 
   const gotoPage = (n) => {
     const el = pageEls[n - 1];
@@ -157,7 +170,6 @@ export function createPdfInstance(inst) {
       await renderPage(1);
       this._w = w; this._h = h;
       baseH = h;
-      appliedScale = zoomScale;
     },
 
     goTo(loc) {
@@ -262,15 +274,32 @@ export function createPdfInstance(inst) {
       return out;
     },
 
+    /** 当前页。**以真正滚动的容器为准**（2026-11-27 用户实测：翻页时「第 N 页」
+     *  恒不变）。
+     *
+     *  `.dv-pdf-pages` 自己不滚动（没有 overflow），滚的是外层 `.dv-body`；
+     *  旧码读 `pagesEl.scrollTop` 恒 0，于是永远停在第 1 页。这里往上找最近的
+     *  可滚动祖先，拿它的视口中线去比各页的屏幕矩形。 */
     position() {
       if (!pagesEl || !pageEls.length) return '';
-      const mid = pagesEl.scrollTop + pagesEl.clientHeight / 2;
+      const sc = scrollParent(pagesEl) || pagesEl;
+      const scRect = sc.getBoundingClientRect();
+      const midY = scRect.top + sc.clientHeight / 2;
       for (let i = 0; i < pageEls.length; i += 1) {
-        const el = pageEls[i];
-        const top = el.offsetTop, bot = top + el.offsetHeight;
-        if (mid >= top && mid < bot) return '第 ' + (i + 1) + ' 页，共 ' + pageEls.length + ' 页';
+        const r = pageEls[i].getBoundingClientRect();
+        if (midY >= r.top && midY < r.bottom) {
+          return '第 ' + (i + 1) + ' 页，共 ' + pageEls.length + ' 页';
+        }
       }
-      return '';
+      // 中线落在页间空隙 / 内容还没铺满：取离中线最近的一页，别返回空
+      // （空会让位置提示冻结在上一次的值）。
+      let best = 1, bestD = Infinity;
+      for (let i = 0; i < pageEls.length; i += 1) {
+        const r = pageEls[i].getBoundingClientRect();
+        const d = Math.min(Math.abs(midY - r.top), Math.abs(midY - r.bottom));
+        if (d < bestD) { bestD = d; best = i + 1; }
+      }
+      return '第 ' + best + ' 页，共 ' + pageEls.length + ' 页';
     },
 
     /** 缩放。delta=0 查询。返回百分比。 */
@@ -287,13 +316,27 @@ export function createPdfInstance(inst) {
       textLayers.clear();
       for (const el of pageEls) { el.innerHTML = ''; el.style.minHeight = ''; }
       for (const el of pageEls) el.style.minHeight = Math.round(baseH * zoomScale) + 'px';
-      appliedScale = zoomScale;
+      const firstPainting = [];
       for (let n = 1; n <= pageEls.length; n += 1) {
         const visible = n <= 2;   // 立刻重画前两页，其余交给观察器
-        if (visible) renderPage(n);
+        if (visible) firstPainting.push(renderPage(n));
         else if (io) { io.unobserve(pageEls[n - 1]); io.observe(pageEls[n - 1]); }
       }
+      // **重画完再回调**（a706 评审 P2/P3）：文字层要等 renderPage 完成才建好。
+      // 多次缩放追加时只保留最后一批回调，避免叠着执行。
+      const cbs = zoomCbs; zoomCbs = [];
+      if (cbs.length) {
+        Promise.allSettled(firstPainting).then(() => {
+          if (destroyed) return;
+          for (const cb of cbs) { try { cb(); } catch (_) {} }
+        });
+      }
       return zoomScale * 100;
+    },
+
+    /** 注册「缩放重画完成后」回调（core._repaintAfterZoom 用）。 */
+    afterZoom(cb) {
+      if (typeof cb === 'function') zoomCbs.push(cb);
     },
 
     resize() { },

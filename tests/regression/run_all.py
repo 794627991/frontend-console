@@ -30,10 +30,7 @@ def _git_head():
 
 def _hg_ver():
     try:
-        import urllib.request
-        with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=2) as r:
-            targets = json.load(r)
-        # 版本从页面取
+        # 版本从页面取（a706 评审 B1-2：**不直连 9222**，走 cdp_lib 的 endpoint.json）
         from cdp_lib import Page
         pg = Page()
         try:
@@ -134,8 +131,13 @@ def main():
     # 铁律护栏：测试绝不关闭工具；跑完必须仍可达（不可达=应用被外部关闭，
     # 只报警不重启——重启由用户决定）。
     try:
-        import urllib.request as _u
-        _u.urlopen("http://127.0.0.1:9222/json/list", timeout=3)
+        # 存活判定走锚点 endpoint.json（a706 评审 B1-2：不直连工具 CDP 口）
+        from cdp_lib import _app_url, Page
+        pg = Page()
+        try:
+            pg.ev("1")
+        finally:
+            pg.close()
         print("[护栏] 应用存活 ✓")
     except Exception:
         print("[护栏][警告] 应用 CDP 不可达——可能已被外部关闭/重启（测试脚本自身"

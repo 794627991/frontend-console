@@ -48,14 +48,12 @@ except Exception:
 import json
 import time
 import urllib.request
-try:                   # 只借异常类；本进程不碰 CDP（2026-11-26 用户令）
-    from src.devtools_cdp import DevtoolsError
-except Exception:      # 独立跑（python src/mcp_server.py）兜底 src 在 path
-    try:
-        from devtools_cdp import DevtoolsError
-    except Exception:
-        class DevtoolsError(Exception):
-            pass
+class DevtoolsError(Exception):
+    """占位异常类（a706 评审 P3）：MCP 进程**不碰 CDP**（2026-11-26 用户令，
+    全部 CDP 只走 ai_browser），`_call` 也从不抛这个类型。原来这里 `from
+    src.devtools_cdp import DevtoolsError` 会把整个 CDP 模块（连同它的调用方
+    白名单校验）拖进 MCP 进程，只为接住一个不可达的分支。"""
+    pass
 import urllib.error
 import urllib.parse
 import subprocess
@@ -564,7 +562,14 @@ def tool_tftp_set_dir(url, root_dir):
 
 
 def _dt_wrap(fn):
-    """统一错误包装：DevtoolsError 族 → 中文三段式文案（类别/详情/建议）。"""
+    """统一错误包装：DevtoolsError 族 → 中文三段式文案（类别/详情/建议）。
+
+    **HTTPError 必须单独放行**（a706 评审 B5）：文档工具走 Flask 后端，
+    4xx/5xx 的中文文案（「文件不存在」「无法识别位置」「面板没有响应」）在
+    响应体的 `err` 字段里。原来 `except Exception` 先把它截住，返回
+    「失败：未知错误 HTTPError()」——AI 一个字都看不到。主循环那边
+    （:1571 附近）对 HTTPError 有自己的处理，这里保持一致。
+    """
     def wrap(url, args):
         try:
             return fn(url, args)
@@ -572,6 +577,12 @@ def _dt_wrap(fn):
             return "失败：%s" % e
         except ValueError as e:
             return "失败：%s" % e      # 参数不合法：文案直接给 AI 看
+        except urllib.error.HTTPError as e:
+            # 用主循环同一套提取逻辑（:1494 的 _httperr_msg），保持文案一致
+            try:
+                return "失败：%s" % _httperr_msg(e)
+            except Exception:
+                return "失败：HTTP %s" % (getattr(e, "code", "?"),)
         except Exception as e:
             return "失败：未知错误 %r" % e
     return wrap
@@ -760,15 +771,29 @@ def _abs_path(p):
     return os.path.normpath(os.path.join(os.getcwd(), p))
 
 
+_MAX_PATH_LEN = 4096        # Windows 长路径上限量级；再长必然是垃圾输入
+_MAX_ANCHOR_LEN = 300       # 与 doc_store.MAX_AT_LEN 同口径
+_MAX_QUOTE_LEN = 500
+
+
+def _lim(s, n, what):
+    """截断并校验字符串参数。超长直接报错而不是静默截断——静默截断会让
+    AI 以为传进去的是完整值（a706 评审 B5：参数限制原来基本没落地）。"""
+    v = str(s or "").strip()
+    if len(v) > n:
+        raise ValueError("参数 %s 过长（%d 字符，上限 %d）" % (what, len(v), n))
+    return v
+
+
 @_dt_wrap
 def tool_open_document(url, args):
-    path = _abs_path(args.get("path"))
+    path = _abs_path(_lim(args.get("path"), _MAX_PATH_LEN, "path"))
     if not path:
         raise ValueError("缺少必填参数 'path'")
     body = {"path": path}
     at = args.get("at")
     if at:
-        body["at"] = str(at)[:300]
+        body["at"] = _lim(at, _MAX_ANCHOR_LEN, "at")
     return _doc(url, "open", body, timeout=30.0)
 
 
@@ -782,25 +807,31 @@ def tool_show_in_viewer(url, args):
     body = {"targets": targets}
     note = args.get("note")
     if note:
-        body["note"] = str(note)[:500]
-    seq = args.get("seq")
-    if seq is not None:
-        body["seq"] = seq
+        body["note"] = _lim(note, 500, "note")
+    # `seq` 不在 schema 里——它是内部去重用的可选字段，AI 不该传
+    # （a706 评审 B5 提到它是「schema 没声明的暗道」）。这里**不再转发**：
+    # 传了也没有任何前端逻辑依赖它（B7 已把迟到高亮的判定与 seq 解耦）。
     path = args.get("path")
     if path:
-        body["path"] = _abs_path(path)      # 评审 B5：顶层 path 曾被完全忽略
+        body["path"] = _abs_path(_lim(path, _MAX_PATH_LEN, "path"))
+    for t in targets:
+        if isinstance(t, dict):
+            if t.get("anchor"):
+                _lim(t.get("anchor"), _MAX_ANCHOR_LEN, "anchor")
+            if t.get("quote"):
+                _lim(t.get("quote"), _MAX_QUOTE_LEN, "quote")
     return _doc(url, "show", body, timeout=15.0)
 
 
 @_dt_wrap
 def tool_search_document(url, args):
-    path = _abs_path(args.get("path"))
-    query = str(args.get("query") or "").strip()
+    path = _abs_path(_lim(args.get("path"), _MAX_PATH_LEN, "path"))
+    query = _lim(args.get("query"), 200, "query")
     if not path:
         raise ValueError("缺少必填参数 'path'")
     if not query:
         raise ValueError("缺少必填参数 'query'")
-    body = {"path": path, "query": query[:200]}
+    body = {"path": path, "query": query}
     if args.get("limit") is not None:
         body["limit"] = args.get("limit")
     return _doc(url, "search", body, timeout=30.0)
@@ -808,9 +839,18 @@ def tool_search_document(url, args):
 
 @_dt_wrap
 def tool_read_document(url, args):
-    anchor = str(args.get("anchor") or "").strip()
+    anchor = _lim(args.get("anchor"), _MAX_PATH_LEN + _MAX_ANCHOR_LEN + 1, "anchor")
     if not anchor:
         raise ValueError("缺少必填参数 'anchor'")
+    # **anchor 可能是「相对路径#锚点」**（a706 评审 B5）：`docs/a.docx#p:3`
+    # 原来原样透传，后端按工具安装目录解析 → 报文件不存在。这里只补路径
+    # 部分，`#` 与位置后缀原样保留。
+    if "#" in anchor:
+        _p, _at = anchor.split("#", 1)
+        anchor = _abs_path(_p) + "#" + _at
+    else:
+        # 纯位置锚点（p:14）：不是路径，原样传（后端按当前视图的文档解析）
+        pass
     body = {"anchor": anchor}
     if args.get("cursor") is not None:
         body["cursor"] = args.get("cursor")

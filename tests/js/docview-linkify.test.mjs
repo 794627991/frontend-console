@@ -160,3 +160,14 @@ test('B6：markdown-it 百分号编码后的中文链接能识别（经 decodeUR
   assert.equal(r.path, 'D:\\work\\报告.docx');
 });
 
+
+test('a706 P3：带行号后缀的裸路径能命中，且 path 不含行号', () => {
+  const hits = L.findBarePaths('见 docs/report.docx:12 第 12 行');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].path, 'docs/report.docx');
+  const hits2 = L.findBarePaths('错在 src/a.ts:12:5 处');
+  assert.equal(hits2.length, 0, '非白名单扩展名不该命中');
+  const hits3 = L.findBarePaths('打开 D:\\work\\b.xlsx:88 看看');
+  assert.equal(hits3.length, 1);
+  assert.equal(hits3[0].path, 'D:\\work\\b.xlsx');
+});

@@ -244,12 +244,15 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
     conn.officeHandle = h;                 // 关闭标签时 dispose
     const ms = Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0);
     const extra = [];
-    if (kind === 'ppt' && h.slideCount) extra.push(h.slideCount + ' 页');
     if (kind === 'xlsx' && h.sheetName) extra.push('工作表：' + h.sheetName);
     if (h.errors && h.errors.length) extra.push('失败 ' + h.errors.length + ' 页');
     if (info) info.textContent = [extra.join(' · '), ms + 'ms'].filter(Boolean).join(' · ');
     // Ctrl+滚轮缩放（2026-11-26 用户令，见 _ovDocxBindZoom 注释）
     _ovEngineBindZoom(body, kind, h);
+    // **pptx 的实时页码**（2026-11-27 用户令：「PPT 主界面也没有翻页显示（PDF 有，
+    // 显示也正常）」）。原来 info 里只印一次总页数，翻页时不变。改成跟着滚动
+    // 更新成「第 N 页 / 共 M 页」，与 PDF 工具条的页码同义。
+    _ovPptBindPage(body, h, info);
   } catch (e) {
     body.innerHTML = `<div class="office-err">渲染失败：${esc(String(e && e.message || e))}</div>`;
     if (info) info.textContent = '渲染失败';
@@ -257,27 +260,55 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
   }
 }
 
-// 引擎文档（pptx / xlsx）的 Ctrl+滚轮缩放。两个库各有自己的接口：
+// pptx 主界面标签的实时页码。滚动的容器是外层 body（引擎的宿主只是普通 div），
+// 所以监听 body 的 scroll，按「离滚动视口中线最近的幻灯片」算当前页。
+function _ovPptBindPage(body, h, info) {
+  if (!body || !info || body._ovPageBound || !h || !h.slideCount) return;
+  body._ovPageBound = true;
+  let raf = 0;
+  // 引擎的幻灯片壳在 body 内的 [data-slide-index] 上（列表模式全量常驻）
+  const els = () => [...body.querySelectorAll('[data-slide-index]')];
+  const upd = () => {
+    raf = 0;
+    const list = els();
+    if (!list.length) return;
+    const br = body.getBoundingClientRect();
+    const mid = br.top + body.clientHeight / 2;
+    let cur = 0, best = Infinity;
+    for (const el of list) {
+      const r = el.getBoundingClientRect();
+      const n = (+el.getAttribute('data-slide-index') || 0) + 1;
+      if (mid >= r.top && mid < r.bottom) { cur = n; best = -1; break; }
+      const d = Math.min(Math.abs(mid - r.top), Math.abs(mid - r.bottom));
+      if (d < best) { best = d; cur = n; }
+    }
+    if (cur) info.textContent = '第 ' + cur + ' 页 / 共 ' + h.slideCount + ' 页';
+  };
+  body.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(upd); }, { passive: true });
+  // 首帧与后续（懒挂载会补元素）各刷一次
+  upd();
+  setTimeout(upd, 400);
+  setTimeout(upd, 1500);
+}
+
+// 引擎文档（pptx）的 Ctrl+滚轮缩放。**xlsx 不接**（2026-11-27 用户令：
+// 「excel 的 ctrl+鼠标滚轮，导致直接显示异常 … excel 的 ctrl+鼠标滚轮去掉！」）。
 //   pptx -> viewer.setZoom(百分比)，外层已包 throttle
-//   xlsx -> controller.setZoomScale(倍率)
 // 走 OfficeEngine 返回的 handle，不直接碰库内部对象。
 function _ovEngineBindZoom(body, kind, h) {
   if (!body || body._ovZoomBound || !h) return;
   body._ovZoomBound = true;
+  if (kind === 'excel') return;          // 表格平铺显示即可，缩放会重排出错
   let pct = 100;
   let t = 0;
   body.addEventListener('wheel', (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    if (Date.now() - t < 80) return;      // 两个库的缩放都要重排/重绘
+    if (Date.now() - t < 80) return;      // 重排/重绘要节流
     t = Date.now();
     pct = Math.min(300, Math.max(50, pct + (e.deltaY < 0 ? 10 : -10)));
     try {
       if (kind === 'ppt' && typeof h.setZoom === 'function') h.setZoom(pct);
-      else if (kind === 'excel') {
-        const c = h.controller;
-        if (c && typeof c.setZoomScale === 'function') c.setZoomScale(pct / 100);
-      }
     } catch (_) {}
   }, { passive: false });
 }

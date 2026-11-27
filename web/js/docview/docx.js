@@ -18,11 +18,39 @@ import { parseBody, styleLevels, isBlankBlock } from './docx-parse.js';
 import { docxOutline, docxUnits } from './outline.js';
 import { findTextRange } from './hl.js';
 
+/** 最近的「能滚」祖先（overflow 非 visible 且有溢出）。 */
+function scrollParent(el) {
+  let p = el;
+  while (p && p !== document.body) {
+    let oy = '';
+    try { oy = getComputedStyle(p).overflowY; } catch (_) { oy = ''; }
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p;
+    p = p.parentElement;
+  }
+  return null;
+}
+
 const RENDER_OPTS = {
   className: 'dv-docx',
   inWrapper: true,
   breakPages: true,
-  ignoreLastRenderedPageBreak: true,
+  // **必须是 false**（2026-11-27 真机实测）：设成 true 时 docx-preview 会忽略
+  // 文档里的 `<w:lastRenderedPageBreak/>`，只按我们自己的分页算法切——对
+  // Word 自己写过分页标记的文档（绝大多数）结果是**整篇合成一页**。
+  // 同一份 22 页的文档实测：ignore=true → 1 个 section，ignore=false → 22 个。
+  // 后果是分屏里 Word 没有页码且目录被挤成一整段（用户图 2），
+  // 而主界面（本来就是 false）一切正常（用户图 3）。
+  // 主界面 office-viewer 的 opts 一直是 false，两条链在这里必须一致。
+  ignoreLastRenderedPageBreak: false,
+  // **`experimental` 必须 true**（2026-11-27 真机实测）：它开着才有
+  // `refreshTabStops()`——Word 的目录用制表位把页码推到右边，关掉之后
+  // 每个「  + tab stop」都退化成 14px 的普通空格，整行被挤到左边
+  // （实测页码 span 的横坐标从 535px 变成 105px）。
+  //
+  // 两个选项**互不影响**，别混为一谈：
+  //   · ignoreLastRenderedPageBreak → 页数（true：22 页合成 1 页）
+  //   · experimental                → 制表位（false：目录页码全部堆在行首）
+  // 旧码两个都是 true：页数错、制表位对；现在的组合是对的。
   experimental: true,
   renderHeaders: true,
   renderFooters: true,
@@ -226,25 +254,51 @@ export function createDocxInstance(inst) {
 
     findAll() { return []; },   // docx 的查找走 core 的 DOM 通用路径
 
-    /** 6.2.7：docx **不显示**位置提示（状态栏留空）。
-     *  但 `viewAt()` 要能报——`get_view` 问「用户在看哪段」时 docx 也得有答案
-     *  （2026-11-27：原来 position() 恒空、viewState 又不带位置，docx 的
-     *  get_view 等于什么都没说）。 */
-    position() { return ''; },
+    /** 当前页。**2026-11-27 用户令改口径**：docx 也要显示「第 X 页，共 Y 页」
+     *  （原设计的 6.2.7「docx 不显示位置」作废——用户实测：「word 则是 AI 浏览器
+     *  和主界面都没有总计多少页，已经到第多少页的显示，是个问题需要修」）。
+     *
+     *  页数取 `docx-preview` 在 `breakPages: true` 下切出的 `section` 个数。
+     *  滚动容器仍是外层 `.dv-body`，所以按屏幕矩形中线比。 */
+    position() {
+      if (!containerEl) return '';
+      const secs = [...containerEl.querySelectorAll('.dv-docx-wrapper > section')];
+      if (!secs.length) return '';
+      const sc = scrollParent(containerEl) || containerEl;
+      const box = sc.getBoundingClientRect();
+      const midY = box.top + (sc.clientHeight || box.height) / 2;
+      let best = 1, bestD = Infinity;
+      for (let i = 0; i < secs.length; i += 1) {
+        const r = secs[i].getBoundingClientRect();
+        if (midY >= r.top && midY < r.bottom) {
+          return '第 ' + (i + 1) + ' 页，共 ' + secs.length + ' 页';
+        }
+        const d = Math.min(Math.abs(midY - r.top), Math.abs(midY - r.bottom));
+        if (d < bestD) { bestD = d; best = i + 1; }
+      }
+      return '第 ' + best + ' 页，共 ' + secs.length + ' 页';
+    },
 
     /** 当前视口中部的块锚点（p:N / t:N），给 get_view / report_view 用。
-     *  取容器可视区中线，找第一个跨越它的 `[data-at]` 元素。 */
+     *  取容器可视区中线，找第一块跨越它的 `[data-at]` 元素。
+     *  **中线落空时取最近的块**（a706 评审 P2）：分页 docx 里中线常落在页间
+     *  空隙或没有 data-at 的段落上，原来直接返回空，get_view 于是回退到过期
+     *  的 `_at`（用户滚走了还说老位置）。现在取离中线最近的那块。 */
     viewAt() {
       if (!scrollerEl) return '';
       const els = [...scrollerEl.querySelectorAll('[data-at^="p:"], [data-at^="t:"]')];
       if (!els.length) return '';
       const cr = scrollerEl.getBoundingClientRect();
       const mid = cr.top + cr.height / 2;
+      let best = '', bestD = Infinity;
       for (const el of els) {
         const r = el.getBoundingClientRect();
         if (mid >= r.top && mid < r.bottom) return el.getAttribute('data-at') || '';
+        // 距离：块在视口上下界外，或中线在块的空隙里
+        const d = Math.min(Math.abs(mid - r.top), Math.abs(mid - r.bottom));
+        if (d < bestD) { bestD = d; best = el.getAttribute('data-at') || ''; }
       }
-      return '';
+      return best;
     },
 
     /**

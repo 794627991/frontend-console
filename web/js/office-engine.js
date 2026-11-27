@@ -88,6 +88,21 @@ export async function openPptx(container, buf, opts) {
     slideCount: viewer.slideCount || 0,
     mountedCount: (viewer.getMountedSlides && viewer.getMountedSlides().length) || 0,
     errors: container.__slideErrors || [],
+    // **文本索引走 library 的 getTextIndex**（a706 评审 B3）：列表模式下只有
+    // 视口附近的幻灯片挂载了内容，读 DOM 的 innerText 拿不到首屏之外的文本。
+    // 索引基于整个 presentation，与渲染状态无关。返回项形如
+    //   {slideIndex, nodeId, nodePath, nodeType, textKind, text, bounds, rowIndex?, cellIndex?}
+    // slideIndex 从 0 起；nodePath 形如 `slides/2/nodes/<id>` / `.../rows/0/cells/1`。
+    getTextIndex: (o) => {
+      try { return (viewer.getTextIndex ? viewer.getTextIndex(o || {}) : []) || []; }
+      catch (_) { return []; }
+    },
+    // 库自带的全量搜索（同样不依赖 DOM）。返回项在上述字段上再加
+    // matchStart / matchEnd / snippet。传字符串默认转义、大小写不敏感。
+    searchText: (q, o) => {
+      try { return (viewer.searchText ? viewer.searchText(q, o || {}) : []) || []; }
+      catch (_) { return []; }
+    },
     goToSlide: (i) => viewer.goToSlide(i),
     setFitMode: (m) => viewer.setFitMode(m),
     setZoom: (p) => viewer.setZoom(p),
@@ -133,6 +148,16 @@ export async function openXlsx(container, buf, opts) {
     file: new Uint8Array(buf),
     // 只读（D01 用户令：默认打开一律只读，唯一编辑途径是 OnlyOffice）
     readOnly: true,
+    // **工具栏必须保留**（2026-11-27 用户实测事故：多表 Excel 没法切表了）。
+    // vendor 的 `DefaultToolbar` 里装着 **sheet 选项卡**（`tabs.length > 1`
+    // 时渲染 SegmentedControl）以及缩放/下载按钮，`showDefaultToolbar: false`
+    // 会把它们整条一起拿掉。我上一轮为了对齐 6.1.2「关掉工具栏」加了这一行，
+    // 直接导致多页工作簿无法切页——主界面和 AI 面板都是。
+    // 现在保持 true（即默认值，这里显式写出来提醒别再关）。
+    // 只读模式下工具栏的编辑按钮本来就是禁用的，不影响 D01。
+    showDefaultToolbar: true,
+    // 右键菜单仍是纯编辑入口，留着只是干扰（读不到内容的菜单项），关掉。
+    enableContextMenu: false,
     ...(opts.extra || {}),
   });
   if (viewer && viewer.ready && typeof viewer.ready.then === 'function') {
@@ -170,42 +195,10 @@ export async function openXlsx(container, buf, opts) {
     kind: 'xlsx',
     get controller() { return C(); },
     sheetName: (sheetOf(idxNow()) || {}).name || '',
-    // 单格读：getCellDisplayValue(表索引, 行, 列) 才是稳定可用的那个
-    // （`getCellSnapshotAsync` 在运行时是 undefined，见 xlsx.js 的注释）。
-    readCell: (row, col) => {
-      const c2 = C();
-      if (!c2) return '';
-      try {
-        return typeof c2.getCellDisplayValue === 'function'
-          ? c2.getCellDisplayValue(idxNow(), row, col) : '';
-      } catch (_) { return ''; }
-    },
-    // **批量读**（units 与查找都靠它）。`getRowsBatchAsync` 运行时是 undefined，
-    // 这里退化成逐格读：返回 Array<Array<string>>，与批量接口同形。
-    // **逐格读是同步 wasm 调用**，必须限行限列——不限会把主线程卡死
-    // （2026-11-27 实测：7 表 × 数百行的表让页面 10 秒不响应）。
-    readRows: (sheetIdx, startRow, rowCount) => {
-      const c2 = C();
-      if (!c2) return null;
-      const si = sheetIdx == null ? idxNow() : sheetIdx;
-      const s = (c2.sheets || [])[si] || {};
-      const c0 = Number.isInteger(s.minUsedCol) ? s.minUsedCol : 0;
-      const c1 = Number.isInteger(s.maxUsedCol) ? s.maxUsedCol : c0;
-      const out = [];
-      const stop = startRow + Math.min(rowCount || 0, 200);
-      const cStop = Math.min(c1, c0 + 19);
-      for (let r = startRow; r < stop; r += 1) {
-        const row = [];
-        for (let k = c0; k <= cStop; k += 1) {
-          try {
-            row.push(typeof c2.getCellDisplayValue === 'function'
-              ? (c2.getCellDisplayValue(si, r, k) || '') : '');
-          } catch (_) { row.push(''); }
-        }
-        out.push(row);
-      }
-      return out;
-    },
+    // 2026-11-27 a706 评审 P3：`readCell` / `readRows` 已删——全仓无调用方，
+    // 且它们的 `getCellDisplayValue(表索引, 行, 列)` 签名是错的（vendor 真实
+    // 签名是 `({row, col})` 且只读活动表）。真正要读内容的地方在
+    // `docview/xlsx.js` 的 buildUnits，它自己切表 + 用正确签名。
     // 切表：真实接口是 setActiveSheetIndex（旧码的 setActiveSheet 不存在）
     setSheetIndex: (i) => {
       const c2 = C();

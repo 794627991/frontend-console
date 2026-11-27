@@ -61,6 +61,24 @@ def new_req_id():
     return uuid.uuid4().hex
 
 
+def push_ui(action, payload):
+    """广播一条 ui_action，**不等回传**。
+
+    用途：`open_document` 命中索引缓存时，前端仍需建标签并定位（a706 评审
+    B5：原来直接返回缓存，面板纹丝不动）。没有等待方，但 `sense.js` 的
+    分发判据是 `if (item.req_id && ...)`——空串为假会被跳过，所以给一个
+    **非空的哨兵 req_id**。前端 `_report` 拿着它回传时后端 `deliver` 找不到
+    槽位、返回 404「已超时」，前端本来就忽略这种结果（6.4.3）。
+    """
+    from src.app_state import _broadcast_to_ai
+    d = {}
+    d.update(payload or {})
+    d["kind"] = "ui_action"
+    d["action"] = action
+    d["req_id"] = "push-" + new_req_id()
+    _broadcast_to_ai(d)
+
+
 def wait_for(action, payload, timeout):
     """推一条 ui_action 给前端，等它回传。
 
@@ -125,6 +143,11 @@ def validate_path(path, base_dir=None):
         raise DocError("invalid_path", "路径为空")
     if reject_win_devpath(p):       # ① Windows 保留设备名（CON 等会永久阻塞）
         raise DocError("invalid_path", "路径包含 Windows 保留设备名")
+    # ② 网络路径拒绝（a706 评审 B6 残留：/api/doc/open|show|search|read 的
+    #    路径直接来自 AI，`os.path.isfile` 会去建 SMB 连接、带凭据试探）。
+    #    `/api/file_info` 那侧早已拒，这里补齐同一口径。
+    if p.startswith(("\\\\", "//")) or p.lower().startswith("\\\\?\\unc\\"):
+        raise DocError("invalid_path", "不支持网络路径（UNC）")
     # ② 相对路径按会话的项目目录补全（MCP 进程的当前目录就是会话目录，
     #    但工具参数里的相对路径要显式补——进程 cwd 不可靠）
     if not os.path.isabs(p):
@@ -179,12 +202,20 @@ def index_store(path, revision, info, units):
         if total > MAX_UNITS_BYTES:
             break
     text_ok = total <= MAX_UNITS_BYTES
-    if len(units) > MAX_OUTLINE_ITEMS * 40:
-        units = units[:MAX_OUTLINE_ITEMS * 40]
+    # **截断要留痕**（a706 评审 B5：原来 8000 条以上静默切掉，AI 读到的
+    # 是残缺文档却毫不知情）。记下原始条数与是否被截，read_document 据此
+    # 在文末如实提示。
+    units_raw_count = len(units)
+    _cap = MAX_OUTLINE_ITEMS * 40
+    units_truncated = units_raw_count > _cap
+    if units_truncated:
+        units = units[:_cap]
     entry = {
         "revision": revision or "",
         "info": info or {},
         "units": units if text_ok else [],
+        "units_raw_count": units_raw_count,
+        "units_truncated": units_truncated,
         "ts": time.time(),
         "text_ok": text_ok,
     }

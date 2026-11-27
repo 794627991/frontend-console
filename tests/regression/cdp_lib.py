@@ -2,7 +2,13 @@
 """模块化回归测试公共库：CDP 连接、求值、错误收集、等待、截图。
 
 依赖项目自带 src/devtools_cdp.py（无第三方向依赖）。
-前置：前端控制台应用运行中，主 UI CDP 端口 9222。
+前置：前端控制台应用运行中，`endpoint.json` 里有它的地址。
+
+**不直连工具的 CDP 口**（a706 评审 B1-2）：原来 `PORT` 默认 9222、
+`_app_url()` 第一步就是 `dc.list_targets(9222)`，既绕过调用方白名单去碰真实
+工具，又把「应用每次启动随机端口」的约束写死成 9222。现在一律从锚点
+`endpoint.json` 取后端地址；`REGRESSION_CDP_PORT` 只在**显式设置**时才用，
+且被当成独立实验实例的端口（不读 9222 默认值）。
 """
 import base64
 import json
@@ -21,7 +27,9 @@ if ROOT not in sys.path:
 
 from src import devtools_cdp as dc          # noqa: E402
 
-PORT = int(os.environ.get("REGRESSION_CDP_PORT", "9222"))
+# 只有显式给了端口才用；不给就是 None（headless 模式自己起 Chrome 时另分配）
+_raw_port = os.environ.get("REGRESSION_CDP_PORT") or ""
+PORT = int(_raw_port) if _raw_port.isdigit() else None
 MODE = os.environ.get("REGRESSION_CDP_MODE", "headless")   # headless|real
 CHROME_CANDIDATES = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -49,15 +57,16 @@ def _free_port():
 def _app_url():
     """用户窗口的地址（headless 用同一后端）。
 
-    顺序：9222 页面 target → 锚点 endpoint.json → 环境变量。
-    绝不硬编码端口（应用每次启动随机端口）。
+    **只从锚点 endpoint.json 取**（a706 评审 B1-2）：显式给的
+    `REGRESSION_CDP_PORT` 是独立实验实例；默认不去碰任何 9222。
     """
-    try:
-        for t in dc.list_targets(PORT):
-            if t.get("type") == "page" and t.get("url", "").startswith("http"):
-                return t["url"]
-    except Exception:
-        pass
+    if PORT:
+        try:
+            for t in dc.list_targets(PORT):
+                if t.get("type") == "page" and t.get("url", "").startswith("http"):
+                    return t["url"]
+        except Exception:
+            pass
     try:
         # 锚点 = 固定公式（与 app_state._anchor_dir 同步；FC_STATE_DIR 覆盖口）。
         # 2026-11-23 总审计 a686-A9：原还有「找不到就看 ~/.serialconsole_pro」
@@ -88,12 +97,14 @@ class Page(object):
     """一个常驻 CDP 页会话（测试期间复用，减少建连抖动）。"""
 
     def __init__(self, port=None, mode=None):
-        """mode: headless（默认，独立 Chrome，不碰用户窗口）| real（9222）。"""
+        """mode: headless（默认，独立 Chrome，不碰用户窗口）| real（显式端口）。"""
         self._proc = None
         self._profile = None
         m = mode or MODE
         if m == "real":
             self.port = port or PORT
+            if not self.port:
+                raise RuntimeError("real 模式需要显式 REGRESSION_CDP_PORT（不默认 9222）")
             targets = dc.list_targets(self.port)
             pages = [t for t in targets if t.get("type") == "page"]
             if not pages:
@@ -111,7 +122,7 @@ class Page(object):
             raise RuntimeError("未找到 Chrome/Edge，无法 headless")
         url = _app_url()
         if not url:
-            raise RuntimeError("无法解析应用地址（9222/endpoint.json/REGRESSION_APP_URL 均不可用）")
+            raise RuntimeError("无法解析应用地址（endpoint.json / REGRESSION_CDP_PORT / REGRESSION_APP_URL 均不可用）")
         # headless 冷启动偶发失败（新 profile 被杀软扫描/首次启动慢），
         # 重试自愈；每次用全新端口与 profile，绝不复用半死进程。
         last_err = None

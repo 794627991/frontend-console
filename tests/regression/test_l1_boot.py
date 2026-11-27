@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """L1 启动自检：挂载可达性 / 存取器读写 / 冷启动零错误 / classic↔module 交叉。
 
-M04 用 headless Chrome 冷启动（boot_probe）；其余用运行中的应用 CDP（9222）。
+M04 用 headless Chrome 冷启动（boot_probe）；其余用运行中应用的地址（锚点 endpoint.json）。
 应用未运行时，除 M04 外用 SKIP 记录。
 """
 import json
@@ -84,7 +84,7 @@ def run():
                 ("M05r", "无隐式全局泄漏", "P1"),
                 ("M06", "classic↔module 交叉调用", "P1"),
                 ("M08", "同名挂载包装链完整", "P1")]:
-            out.append(result(cid, name, "L1", pri, "SKIP", "应用未运行（CDP 9222 不可达）"))
+            out.append(result(cid, name, "L1", pri, "SKIP", "应用未运行（endpoint.json 不可达）"))
         return out
     try:
         pg.clear_errs()
