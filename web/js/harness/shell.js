@@ -221,7 +221,19 @@ function hgProxyRefreshState() {
         el.textContent = txt;
         el.className = 'hg-proxy-state' + cls;
       });
-    } catch (_) {}
+    } catch (e) {
+      // **失败不能静默**（2026-11-27 用户实测：代理一直在跑，徽标却长期显示
+      // 「未运行」）。原来这里是 `catch (_) {}`，请求超时/后端忙时徽标保持
+      // 上一次的值不变；如果上一次恰好是「未运行」，它会一直挂着。
+      // 现在：徽标标记成「状态未知」而不是假装确定，并退避重试。
+      document.querySelectorAll('[data-hg-proxy-state]').forEach(el => {
+        el.textContent = '· 状态未知';
+        el.className = 'hg-proxy-state off';
+      });
+      if (window.console) console.warn('[proxy] 状态拉取失败，2s 后重试', e);
+      clearTimeout(hgProxyRefreshState._retry);
+      hgProxyRefreshState._retry = setTimeout(hgProxyRefreshState, 2000);
+    }
   };
   fetchIt();
 }
@@ -229,19 +241,24 @@ document.addEventListener('click', ev => {
   const btn = ev.target.closest('[data-hg-proxy-btn]');
   if (btn && typeof buildProxyTab === 'function') buildProxyTab();
 });
-// 事件通知（不轮询）：后端在代理状态变化点广播 SSE 信号，前端收到即拉一次
-// status 同步显示。连接断开时 EventSource 自动重连；首屏状态由页面加载时
-// 的 hgProxyRefreshState() 拉取。
+// 事件通知 + 兜底轮询：后端在代理状态变化点广播 SSE 信号，前端收到即拉一次
+// status 同步显示。
+//
+// **两条保底**（2026-11-27 用户实测：代理一直在跑、徽标长期显示「未运行」）：
+//   ① 后端建连时发的是**命名事件** `event: hello`（src/proxy.py 的
+//      `_api_proxy_events`），而前端只挂 `onmessage`（默认事件）——那条
+//      「已连接」信号**从来没被收到过**。若首屏那次 fetch 恰好在那之前
+//      或失败，徽标就永远停在旧值。这里补 `addEventListener('hello')`。
+//   ② 兜底轮询：SSE 只在「代理被本工具启停」时推，外部因素（别处拉起、
+//      网络抖动吞掉一条）不覆盖。每 30s 拉一次，代价极小（一个 JSON）。
 try {
-  // （用户日志实锤）：启动竞速窗内 worker 未就绪 → /api/proxy/events
-  // 回 503 → EventSource 按规范置 CLOSED 且**不自动重连**——代理状态推送
-  // 整个会话期死掉（刷新页面才活）。CLOSED 态重建（3s 退避）；CONNECTING
-  // 是浏览器自带的断线重连，不干预。
   var _proxyES = null;
   var _proxyESRestart = function () {
     try {
       _proxyES = new EventSource('/api/proxy/events');
       _proxyES.onmessage = () => hgProxyRefreshState();
+      // 建连信号是命名事件，必须单独监听（①）
+      _proxyES.addEventListener('hello', () => hgProxyRefreshState());
       _proxyES.onerror = () => {
         if (_proxyES.readyState === EventSource.CLOSED) {
           try { _proxyES.close(); } catch (_) {}
@@ -253,6 +270,13 @@ try {
   _proxyESRestart();
 } catch (_) {}
 hgProxyRefreshState();
+// 兜底轮询（②）：30s 一次。页面隐藏时跳过，回来立刻补一次。
+setInterval(function () {
+  if (document.visibilityState === 'visible') hgProxyRefreshState();
+}, 30000);
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'visible') hgProxyRefreshState();
+});
 
 // v3.5.243（开发期缓存穿透坑提醒）：页面 JS 的 ?v= 由后端长驻进程注入，
 // 后端不重启则 URL 不变→浏览器命中旧缓存（用户刷新/重启页面均无效）。

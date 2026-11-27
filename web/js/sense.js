@@ -10,6 +10,10 @@ function connectAiSSE() {
   aiSse.onmessage = (e) => {
     try {
       const item = JSON.parse(e.data);
+      // 建连握手帧（2026-11-27）：后端 `/api/ai/stream` 的 `hello` 原来写成
+      // 命名事件，而这里只挂 onmessage，那条信号从来没被收到过。现在改成
+      // 普通 data 消息 + `type` 字段，这里显式吃掉，别落进下面的业务分支。
+      if (item && item.type === 'hello') return;
       if (item.kind) {
         // ui_action：MCP 后端/双击文件入口指令前端开界面
         if (item.kind === 'ui_action' && item.action === 'open_diff' && typeof buildDiffViewerTab === 'function') {

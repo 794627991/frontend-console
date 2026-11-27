@@ -4,22 +4,15 @@
 // 引擎在 office-engine.js 里已接好（Step 1，用 PptxViewer 的列表模式）。
 // 这里补 docview 需要的东西：每张幻灯片 data-at、幻灯片/形状定位、大纲。
 //
-// 6.1.6 说的是用底层接口（parseZipLazyMedia + renderSlide）以便在每张上挂
-// 覆盖层、做形状高亮。Step 1 已经用 PptxViewer 跑通了列表渲染，先把能用的
-// 那条留住；形状级高亮属于增强项，用「幻灯片级定位 + 形状文本定位」近似。
-// ============================================================
-
-// ============================================================
-// docview / pptx —— 演示文稿渲染器（包装 @aiden0z/pptx-renderer）
-//
-// 引擎在 office-engine.js 里已接好（Step 1，用 PptxViewer 的列表模式）。
-// 这里补 docview 需要的东西：每张幻灯片 data-at、幻灯片/形状定位、大纲。
-//
 // **文本一律取 library 的文本索引，不读 DOM**（a706 评审 B3）：列表模式下
 // 幻灯片是「占位壳全量常驻、内容进视口才挂载、离开即卸载」，`innerText`
 // 只能拿到首屏那几张，滚动出去的页在 units 里是空字符串、大纲标题也是空。
 // PptxViewer 的 `getTextIndex()` / `searchText()` 基于整个 presentation，
 // 与渲染状态无关，这两条才是正确来源。
+//
+// 6.1.6 说的底层接口（parseZipLazyMedia + renderSlide）能挂形状级覆盖层，
+// 但那属于增强项；形状级锚点目前**如实降级**为整页定位（probe 返回 false，
+// 不假报找到）。
 // ============================================================
 
 import { pptxOutline, pptxUnits } from './outline.js';

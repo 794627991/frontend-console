@@ -1427,7 +1427,13 @@ def _api_proxy_events():
 
     def gen():
         try:
-            yield "event: hello\ndata: {}\n\n"
+            # **建连即同步**（2026-11-27 用户实测：代理一直在跑，侧栏徽标长期
+            # 显示「未运行」）。这里原来发的是**命名事件** `event: hello`，
+            # 而前端只挂 `EventSource.onmessage`（只收默认事件）——那条
+            # 「已连接」信号从来没被收到过。若首屏那次 `hgProxyRefreshState()`
+            # 恰好失败或早于代理就绪，徽标就永远停在旧值，只能刷新页面才恢复。
+            # 现在发普通 data 消息：前端 onmessage 收到就拉一次 status。
+            yield "data: %s\n\n" % json.dumps({"type": "hello"}, ensure_ascii=False)
             while True:
                 try:
                     item = q.get(timeout=15)

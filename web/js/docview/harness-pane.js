@@ -63,6 +63,20 @@ export async function ensureTab(tid, path, opt) {
   if (!S || !S.tabs) return null;
   const existing = S.tabs[tid];
   if (existing) {
+    // **同一路径已经装好就不再重建**（2026-11-27 评审 P1-1）：AI 反复
+    // `open_document` 同一份文档（或后端推 cached 的 doc_open）时，原来一律
+    // 销毁重建，用户正看到第 79 页会被顶回第 1 页。实测复现过。
+    // 只复用**实例的 DOM 仍挂在这个标签里**的情况——否则会留下两个 dv-root
+    // （一个 0 尺寸的孤儿 + 一个真的），实测出现过。
+    const samePath = String(existing.path || '') === String(path || '');
+    const alive = existing.inst && existing.inst.root && existing.inst.root.isConnected
+      && existing.sc && existing.sc.contains(existing.inst.root);
+    if (samePath && existing._loaded && alive) {
+      if (opt.at) { try { existing.inst.locate(opt.at); } catch (_) {} }
+      existing.at = opt.at || existing.at || '';
+      if (opt.activate) activate(tid, opt.userIntent);
+      return existing.inst;
+    }
     // 同一标签换内容：销毁旧实例再装新的
     if (existing.inst) {
       try { existing.inst.destroy(); } catch (_) {}

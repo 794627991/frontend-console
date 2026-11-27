@@ -185,10 +185,17 @@ export function createXlsxInstance(inst) {
                  + body.join('\n');
         if (colOmitted) {
           text += '\n(columns ' + columnName(stopC + 2) + '–' + columnName(c1 + 1)
-                + ' omitted; read a narrower range)';
+                + ' are NOT indexed; this index covers columns A–'
+                + columnName(stopC + 1) + '.)';
         }
         if (stopR < r1) {
-          text += '\n(' + (r1 - stopR) + ' more rows; read ' + name + ' for all)';
+          // **提示必须诚实**（2026-11-27 评审 P1-3）：原来写的是
+          // `read {name} for all`，但 read_document 走的还是这个 buildUnits，
+          // 第 201 行永远拿不到——AI 照提示去读，会从头再读一遍同样的内容。
+          text += '\n(' + (r1 - stopR) + ' more rows are NOT indexed; '
+                + 'this index covers rows 1–' + (stopR + 1)
+                + '. Search this sheet by name to check whether the value you '
+                + 'need is in the covered range.)';
         }
         rows.push({ at: name + '!' + columnName(c0 + 1) + (uStart + 1),
                     text, sheet: name, rowFrom: uStart + 1, rowTo: uEnd + 1 });

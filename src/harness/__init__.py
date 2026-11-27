@@ -104,6 +104,52 @@ def _git_version_sync(root):
         return ""
 
 
+# ---------------------------------------------------------------
+# 工作区指纹（2026-11-27 用户实测：改完前端文件刷新页面没效果）
+#
+# 版本串原来只反映 **git HEAD**：改了 `web/js/*.js` 但没提交时，`?v=` 不变，
+# 浏览器继续用缓存里的旧脚本——「改了没效果」，而且没有任何提示（不像后端
+# 改动那样有「请重启生效」的横幅）。用户实测：代理徽标的修复明明写了，
+# 刷新页面仍是旧行为。
+#
+# 修法：把几个前端入口目录的**最新修改时间**拼进版本串。这样开发期改任何
+# 一个前端文件，刷新页面立刻生效，不必先提交。
+# **只算 mtime**（不哈希文件内容）：几十个文件也只要几十次 stat，毫秒级；
+# 打包形态下这些目录在 _MEIPASS 里，mtime 是构建时间，一样有效。
+# ---------------------------------------------------------------
+
+_WATCH_DIRS = ("web/js", "web/style")     # 相对仓库根
+
+
+def _worktree_sig(root):
+    """前端目录的最新 mtime（秒级整数）。目录不存在返回 0。"""
+    import os
+    newest = 0
+    for rel in _WATCH_DIRS:
+        base = os.path.join(root, *rel.split("/"))
+        if not os.path.isdir(base):
+            continue
+        for dirpath, _dirs, files in os.walk(base):
+            for fn in files:
+                if not fn.endswith((".js", ".css", ".html")):
+                    continue
+                try:
+                    m = os.stat(os.path.join(dirpath, fn)).st_mtime
+                except OSError:
+                    continue
+                if m > newest:
+                    newest = m
+    return int(newest)
+
+
+def _with_worktree_sig(ver, root):
+    """版本串后面加工作区指纹（有改动才加，没改动保持干净）。"""
+    sig = _worktree_sig(root)
+    if not sig:
+        return ver
+    return ("%s-w%d" % (ver, sig)) if ver else ("w%d" % sig)
+
+
 def _git_harness_version():
     """git 提交史取版本；无 git/无 .git/任何异常返回空（走回落）。
 
@@ -149,11 +195,14 @@ def _git_harness_version():
     if sig:
         csig, cver = _read_version_cache()
         if csig == sig and cver:
-            return cver                   # 快路径：仓库自上次启动未变
+            # 快路径：仓库自上次启动未变。**工作区指纹仍要现算**——改了
+            # 前端文件但没提交时 HEAD 不变，`?v=` 若也只跟 HEAD 走，浏览器
+            # 就会一直用缓存的旧脚本（2026-11-27 用户实测：改完刷新没效果）。
+            return _with_worktree_sig(cver, d)
     ver = _git_version_sync(d)
     if ver and sig:
-        _write_version_cache(sig, ver)
-    return ver
+        _write_version_cache(sig, ver)    # 缓存存**不带指纹**的基准串
+    return _with_worktree_sig(ver, d)
 
 
 HARNESS_VERSION = _git_harness_version() or _HARNESS_FALLBACK

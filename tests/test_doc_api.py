@@ -508,3 +508,61 @@ def test_read_reports_truncated_units(client, docx_file, monkeypatch):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# ================================================================
+# 2026-11-27 评审 P1-1 / P1-2
+# ================================================================
+
+def test_read_and_search_do_not_push_doc_open(client, docx_file, monkeypatch):
+    """read / search 命中缓存时**不能**推 doc_open（评审 P1-1）。
+
+    前端 `ensureTab` 只要标签存在就销毁重建（不比较 path），这会把用户正在
+    看的文档顶回第 1 页。实测：用户在第 79 页，AI 读一页后回到第 1 页。
+    """
+    rev = st.revision_of(docx_file)
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                    "bytes": 200, "revision": rev},
+                   [{"at": "p:1", "text": "x"}])
+    pushed = []
+    monkeypatch.setattr(st, "push_ui", lambda a, p: pushed.append(a))
+    client.post("/api/doc/read", json={"anchor": docx_file + "#p:1"})
+    client.post("/api/doc/search", json={"path": docx_file, "query": "x"})
+    assert pushed == [], "read / search 推了 %r，会把用户的面板顶走" % pushed
+
+
+def test_open_still_pushes_doc_open(client, docx_file, monkeypatch):
+    """open 仍然要推（a706 B5 的修法不能回退）。"""
+    rev = st.revision_of(docx_file)
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                    "bytes": 200, "revision": rev},
+                   [{"at": "p:1", "text": "x"}])
+    pushed = []
+    monkeypatch.setattr(st, "push_ui", lambda a, p: pushed.append(a))
+    client.post("/api/doc/open", json={"path": docx_file})
+    assert pushed == ["doc_open"]
+
+
+def test_read_accepts_bare_locator_when_view_has_doc(client, docx_file, monkeypatch):
+    """`read_document("p:14")` 要按当前视图的文档解析（评审 P1-2）。
+
+    原实现：`split_anchor("p:14")` 返回 ("p:14", "")，整串被当路径 →
+    「路径不是绝对路径：p:14」。工具描述承诺过「只写位置时读当前面板那份」。
+    """
+    rev = st.revision_of(docx_file)
+    units = [{"at": "p:%d" % i, "text": "块%d" % i} for i in range(1, 21)]
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx",
+                                    "bytes": 200, "revision": rev}, units)
+    st.view_set(docx_file, "docx", "p:1", {"text": ""})
+    j = client.post("/api/doc/read", json={"anchor": "p:14"}).get_json()
+    assert j["ok"] is True, j
+    assert j["at"] == "p:14"
+    assert "[p:14] 块14" in j["text"]
+
+
+def test_read_bare_locator_without_view_gives_clear_error(client):
+    """没有打开任何文档时，纯位置锚点要给「无法确定读哪份」而不是路径错。"""
+    r = client.post("/api/doc/read", json={"anchor": "p:14"})
+    assert r.status_code == 400
+    err = r.get_json()["err"]
+    assert "无法确定" in err, "报错仍是路径问题：%s" % err

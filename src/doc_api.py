@@ -207,11 +207,16 @@ def search_units(path, units, query, limit=20):
 # 内部：打开 / 定位
 # ================================================================
 
-def _open(path, at=""):
+def _open(path, at="", notify=True):
     """打开文档，返回 (normalized_path, kind, index_entry, err_response)。
 
     有缓存且 revision 未变 → 直接返回缓存（AC-3.9 的反面：没变就不折腾前端）。
     没有或已变 → 走前端打开流程让页面重新解析。
+
+    **`notify` 只给 open 用**（2026-11-27 评审 P1-1）：`read` / `search` 也调
+    本函数，如果它们也推 `doc_open`，前端 `ensureTab` 会把这个标签整个销毁
+    重建（它不比较 path），用户正看的文档被顶回第 1 页。实测：用户在第 79 页，
+    AI 读一页之后面板回到第 1 页。
     """
     try:
         npath, kind = st.validate_path(path, request_base_dir())
@@ -224,11 +229,15 @@ def _open(path, at=""):
         # 工具结果说「Opened … in the Documents panel」，面板却纹丝不动、
         # `at` 也丢了。这里推一条不等回传的 doc_open 给前端（索引已有，
         # 前端只需建标签 + 定位，不必重新解析）。
-        try:
-            st.push_ui("doc_open", {"path": npath, "kind": kind, "at": at,
-                                    "cached": True})
-        except Exception:
-            pass
+        #
+        # **只对 open 接口推**：read / search 的语义是「读缓存内容」，不是
+        # 「打开面板」。它们推这一条会让前端销毁重建当前标签（评审 P1-1）。
+        if notify:
+            try:
+                st.push_ui("doc_open", {"path": npath, "kind": kind, "at": at,
+                                        "cached": True})
+            except Exception:
+                pass
         return npath, kind, entry, None
 
     # 让前端打开并解析
@@ -385,6 +394,26 @@ def api_doc_read():
         return _err("invalid_path", "缺少 anchor 参数")
 
     k, path, at, loc = parse_anchor(anchor)
+    # **纯位置锚点（p:14 / page:2 / slide:5 / Sheet!A1）**
+    # `split_anchor("p:14")` 返回的是 ("p:14", "")——它没有扩展名也没有 `#`，
+    # 于是整串被当成路径，`if not path` 永远进不去，最后报「文件不存在：p:14」。
+    # 工具描述明确承诺「anchor 可以只写位置」（2026-11-27 评审 P1-2 实测：
+    # read_document("p:14") 返回 invalid_path）。
+    # 判据：整串能被**任一文档类型**的 parse_locator 认出来 → 它就是纯位置。
+    # 拿当前视图的文档优先；没有视图时按位置形态反推类型。
+    if not at and path and os.sep not in path and "/" not in path \
+            and not os.path.splitext(path)[1]:
+        cur = st.view_get()
+        cand_k = kind_of_path(cur.get("path") or "")
+        if cand_k and parse_locator(cand_k, anchor) is not None:
+            k, path, at = cand_k, cur.get("path") or "", anchor
+            loc = parse_locator(cand_k, anchor)
+        else:
+            for _k in (KIND_DOCX, KIND_PDF, KIND_PPTX, KIND_XLSX):
+                if parse_locator(_k, anchor) is not None:
+                    k, path, at = _k, cur.get("path") or "", anchor
+                    loc = parse_locator(_k, anchor)
+                    break
     if not path:
         # 只给位置时按当前视图的文档
         path = st.view_get().get("path") or ""
@@ -401,7 +430,7 @@ def api_doc_read():
         except (TypeError, ValueError):
             return _err("invalid_anchor", "cursor 必须是整数")
 
-    npath, kind, entry, err = _open(path, at)
+    npath, kind, entry, err = _open(path, at, notify=False)
     if err:
         return err
     if not entry.get("text_ok", True):
@@ -469,7 +498,7 @@ def api_doc_search():
     if len(query) > 200:
         return _err("invalid_path", "查询词最多 200 字符")
 
-    npath, kind, entry, err = _open(path)
+    npath, kind, entry, err = _open(path, notify=False)
     if err:
         return err
     if not entry.get("text_ok", True):

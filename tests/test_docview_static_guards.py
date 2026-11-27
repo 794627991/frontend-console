@@ -62,15 +62,22 @@ def test_drop_zone_predicate_has_one_definition_and_real_class_names():
     defs = [(p, t) for p, t in found if re.search(r"window\.fcDropZoneOf\s*=", t)]
     assert len(defs) == 1, "fcDropZoneOf 被定义了 %d 次：%s" % (
         len(defs), [p for p, _ in defs])
-    # 真实类名必须在判据里（写错的 .dv-open-pane 不该再出现**在代码里**；
-    # 注释里提到它是「别再写成它」的背景说明，不算）
+    # 真实类名必须在**判据用的选择器常量 / 函数体里**（a706 点过：原先断言取
+    # 整个文件，注释里提到也算数，等于什么都没钉）。真实值在 editor.js 的
+    # `DOC_DROP_SEL` 里，`_dropZoneOf` 直接用它。
     pred = defs[0][1]
-    assert "hg-docopen-msgs" in pred or "hg-docopen-pane" in pred, \
-        "fcDropZoneOf 里没有真实类名 hg-docopen-msgs / hg-docopen-pane"
-    code_only = "\n".join(line for line in pred.splitlines()
+    m = re.search(r"const DOC_DROP_SEL\s*=[\s\S]{0,600}?;", pred)
+    body = (m.group(0) if m else "") + \
+        (re.search(r"function _dropZoneOf\([\s\S]{0,1600}?\n\}", pred).group(0)
+         if re.search(r"function _dropZoneOf\([\s\S]{0,1600}?\n\}", pred) else "")
+    assert body, "找不到 DOC_DROP_SEL / _dropZoneOf"
+    code_only = "\n".join(line for line in body.splitlines()
                           if not line.lstrip().startswith("//"))
+    assert "hg-docopen-msgs" in code_only or "hg-docopen-pane" in code_only, \
+        "落点判据里没有真实类名 hg-docopen-msgs / hg-docopen-pane"
     assert ".dv-open-pane" not in code_only, \
-        "fcDropZoneOf 的代码还在用不存在的 .dv-open-pane"
+        "落点判据还在用不存在的 .dv-open-pane"
+    assert "DOC_DROP_SEL" in pred, "_dropZoneOf 没有用统一的选择器常量"
 
 
 def test_cdp_allowlist_only_ai_browser():

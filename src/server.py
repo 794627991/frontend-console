@@ -3940,7 +3940,10 @@ def stream():
     q = p.add_client()
     def gen():
         try:
-            yield "event: hello\ndata: {}\n\n"
+            # 建连握手帧用**普通 data 消息**（2026-11-27）：前端只挂
+            # `EventSource.onmessage`，枚举名事件 `event: hello` 收不到。
+            # 消费方用 `type=="hello"` 识别并丢弃。
+            yield "data: %s\n\n" % json.dumps({"type": "hello"}, ensure_ascii=False)
             while True:
                 try:
                     item = q.get(timeout=15)
@@ -4229,7 +4232,10 @@ def ai_stream():
         _ai_clients.append(q)
     def gen():
         try:
-            yield "event: hello\ndata: {}\n\n"
+            # 建连握手帧用**普通 data 消息**（2026-11-27）：前端只挂
+            # `EventSource.onmessage`，枚举名事件 `event: hello` 收不到。
+            # 消费方用 `type=="hello"` 识别并丢弃。
+            yield "data: %s\n\n" % json.dumps({"type": "hello"}, ensure_ascii=False)
             while True:
                 try:
                     item = q.get(timeout=15)

@@ -555,7 +555,7 @@ def _press(cs, d):
 
 
 # ================================================================
-# 离屏造物的硬拦截（2026-11-27 用户令）
+# 离屏造物的拦截（2026-11-27 用户令）
 #
 # 用户原话：「绝对禁止，AI 浏览器作用不就是你操作同时，让用户能直观感受到嘛，
 # 务必在源码内禁止掉，必须让用户看得到」。
@@ -565,51 +565,74 @@ def _press(cs, d):
 # 看着 AI 操作——藏起来等于把这道保障废掉，而且让 AI 的「已验证」无法被用户
 # 复核。
 #
-# 判据是**代码里出现离屏手法**，不判断它是否真的生效（写了就是要藏）。覆盖
-# 常见的几种：负方向的巨大偏移、visibility/opacity 归零、`display:none` 的
-# 影子容器也不算——但那种一般是为了量尺寸，这里只拦「明明要给人看却藏起来」
-# 的最典型写法：负万像素级偏移 + 移出屏幕的变换。
+# **判据是结果，不是写法**（2026-11-27 评审 P1-4 后改的方向）。原来用正则拦
+# 代码里的 `left:-9999px` 之类，两头都不可靠：
+#   · 拦不住刻意：`el.hidden=true`、`display:'none'`、`scale(0)`、
+#     `translateX(-200vw)`、`calc(-100vw)`、`(-9999)+'px'` 都能过；
+#   · 误伤正常代码：`marginLeft:'-200px'`（常见居中）、`chart.options.opacity=0`。
+# 现在改成：eval **之后**比对 DOM，看**本次操作新建的元素**有没有落到视口外
+# 或被藏起来。不管用什么写法，藏起来了就是藏起来了。
 # ================================================================
 
-# 负偏移：left/right/top/bottom/margin 给一个 ≤ -1000 的值。
-# 要同时吃下这几种写法：`left:-9999px`、`left = "-9999px"`、`marginLeft='-2000px'`、
-# 对象字面量 `{left: -9999}`、`translateX(-9999px)`。
-_OFFSCREEN_PAT = re.compile(
-    r"(?:\b(?:left|right|top|bottom|margin[-A-Za-z]*)\s*[:=]\s*"
-    r"(?:['\"`]\s*)?-{1}\s*(?:['\"`]\s*)?(\d{3,})"
-    r"|translate[XY3d]?\(\s*(?:['\"`]\s*)?-{1}\s*(\d{4,})"
-    r"|(?:['\"`]\s*)?-{1}\s*(?:['\"`]\s*)?\d{4,}\s*px)",
-    re.I)
-# 把元素藏在屏幕外的其它写法：clip 到 1px、opacity/visibility 归零并用在容器上
-_HIDE_STYLE_PAT = re.compile(
-    r"\bvisibility\s*[:=]\s*['\"]?\s*hidden"
-    r"|\bopacity\s*[:=]\s*['\"]?\s*0(?:\.0+)?\s*(?:[;'\"]|$)",
-    re.I)
+# 给本次 eval 打基线：记下此刻页面上所有元素（存在页面的 Set 里）
+_DOM_SNAPSHOT_JS = r"""(function(){
+  try { window.__aibrBefore = new Set(document.querySelectorAll('*')); return '1'; }
+  catch(e) { return '0'; }
+})()"""
+
+# 比对：本次新建的元素里，哪些真的看不见
+_DOM_OFFSCREEN_JS = r"""(function(){
+  try {
+    var before = window.__aibrBefore;
+    window.__aibrBefore = null;
+    if (!before) return '';
+    var now = document.querySelectorAll('*'), bad = [];
+    for (var i = 0; i < now.length; i++) {
+      var e = now[i];
+      if (before.has(e)) continue;            // 老元素不管
+      if (!e.isConnected) continue;
+      var cs = getComputedStyle(e);
+      // ① 被样式藏起来（这些即使有尺寸也看不见）
+      var hid = (cs.display === 'none') || (cs.visibility === 'hidden')
+             || (parseFloat(cs.opacity) === 0);
+      // ② 被挪到视口左/上方（负方向）。**不算「在视口下方」**——长页面里
+      //    正常内容本来就在下面，那不是藏。
+      var r = e.getBoundingClientRect();
+      var sized = r.width > 2 && r.height > 2;
+      var escaped = sized && (r.right <= 0 || r.bottom <= 0);
+      if (!hid && !escaped) continue;
+      // 没内容的空壳（AI 常建临时 div 量尺寸）且完全没尺寸 → 不算
+      if (!sized && !hid) continue;
+      bad.push({ tag: e.tagName, cls: String(e.className || '').slice(0, 40),
+                 x: Math.round(r.left), y: Math.round(r.top),
+                 w: Math.round(r.width), h: Math.round(r.height),
+                 why: hid ? (cs.display === 'none' ? 'display:none'
+                            : cs.visibility === 'hidden' ? 'visibility:hidden'
+                            : 'opacity:0') : 'moved offscreen' });
+    }
+    return JSON.stringify(bad.slice(0, 6));
+  } catch (ex) { return ''; }
+})()"""
 
 
-def _offscreen_reason(expr):
-    """这段 JS 是否在把东西挪到屏幕外 / 藏起来。命中返回一句中文说明。"""
-    m = _OFFSCREEN_PAT.search(expr)
-    if m:
-        return "出现了负方向的屏幕外定位（%s）" % m.group(0).strip()
-    m2 = _HIDE_STYLE_PAT.search(expr)
-    if m2:
-        return "出现了把元素藏起来的样式（%s）" % m2.group(0).strip()
-    return ""
-
-
-def _reject_offscreen(expr):
-    """离屏就报错。**不做任何绕过开关**——用户令是「务必在源码内禁止掉」。"""
-    why = _offscreen_reason(expr)
-    if not why:
-        return
-    raise AiBrowserError(
-        "禁止把验证用的元素移到屏幕外（2026-11-27 用户令）：%s。\n"
-        "AI 浏览器的意义就是「你操作的时候用户能看见」——藏在 left:-9999px 里，"
-        "eval 会成功但用户屏幕上什么也没有，AI 的「已验证」就无法被复核。\n"
-        "改用真实可见的路径：browser_navigate 打开真实页面，或用 open_document / "
-        "页面自身的入口把文档真正打开（用户能看见的标签页），再对它操作。"
-        % why)
+def _offscreen_after(cs):
+    """eval 之后查本次新建元素有没有被藏起来。返回问题描述（空串=没问题）。"""
+    try:
+        raw = _cdp.eval_on(cs, _DOM_OFFSCREEN_JS, max_len=8000)
+    except Exception:
+        return ""
+    try:
+        bad = json.loads(raw or "[]")
+    except Exception:
+        return ""
+    if not isinstance(bad, list) or not bad:
+        return ""
+    parts = []
+    for b in bad[:4]:
+        parts.append("<%s class=%s> %s（x=%s y=%s %sx%s）" % (
+            b.get("tag"), b.get("cls") or "-", b.get("why"),
+            b.get("x"), b.get("y"), b.get("w"), b.get("h")))
+    return "；".join(parts)
 
 
 @ai_browser_bp.route("/api/ai_browser/eval", methods=["POST"])
@@ -618,10 +641,22 @@ def _eval_api(cs, d):
     expr = str(d.get("expression") or "")
     if not expr:
         raise AiBrowserError("缺少必填参数 expression")
-    _reject_offscreen(expr)
     max_len = max(500, min(20000, int(d.get("max_len") or 4000)))
     _ui("ai_browser_op", op="eval", text=expr.lstrip().split("\n")[0][:60])
+    # 打基线 → 执行 → 比对（顺序不能反：先执行就没基线了）
+    try:
+        _cdp.eval_on(cs, _DOM_SNAPSHOT_JS, max_len=10)
+    except Exception:
+        pass
     out = _cdp.eval_on(cs, expr, max_len=max_len)
+    why = _offscreen_after(cs)
+    if why:
+        raise AiBrowserError(
+            "本次操作新建的元素用户看不见（2026-11-27 用户令）：%s。\n"
+            "AI 浏览器的意义就是「你操作的时候用户能看见」——把元素藏到屏幕外或 "
+            "display:none，eval 会成功但用户屏幕上什么也没有。\n"
+            "改用真实可见路径：browser_navigate 打开真实页面，或用 open_document "
+            "把文档真正打开（用户能看见的标签页），再对它操作。" % why)
     return {"text": out}
 
 
