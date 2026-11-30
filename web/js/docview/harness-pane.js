@@ -71,7 +71,10 @@ export async function ensureTab(tid, path, opt) {
     const samePath = String(existing.path || '') === String(path || '');
     const alive = existing.inst && existing.inst.root && existing.inst.root.isConnected
       && existing.sc && existing.sc.contains(existing.inst.root);
-    if (samePath && existing._loaded && alive) {
+    // **复用要求「装载彻底成功」**（2026-11-30 评审 P1-7）：`_loaded` 在
+    // `mount()` 返回时就置位，与装载成败无关；`_ready==='ok'` 才是「渲染器
+    // 建好、无错误」的标记。没有它，首次装载失败的标签会被永久复用、永不重试。
+    if (samePath && existing._loaded && existing._ready !== 'failed' && alive) {
       if (opt.at) { try { existing.inst.locate(opt.at); } catch (_) {} }
       existing.at = opt.at || existing.at || '';
       if (opt.activate) activate(tid, opt.userIntent);
@@ -173,6 +176,24 @@ async function _loadInto(tid, opt) {
       }
       tb.inst = inst;
       tb._loaded = true;
+      // **装载成功要等 `inst.ready`**（2026-11-30 评审 P1-7）：`mount()` 只
+      // 新建实例就返回，真正的装载 `_load` 是在途的 Promise；`_loaded=true`
+      // 那一刻渲染器可能还没建好、之后还可能失败（读文件 500 / 解析炸 /
+      // 渲染炸）。`ensureTab` 的复用条件 `samePath && _loaded && alive` 会因此
+      // 命中一个**失败**的实例并且永远不重试（`catch` 只管 `mount()` 同步抛）。
+      // 这里把它标成「装载中」，成功才置 ok；失败清掉，下次重试会重建。
+      tb._ready = 'pending';
+      inst.ready.then(() => {
+        if (S.tabs[tid] === tb) tb._ready = 'ok';
+      }, (e) => {
+        if (S.tabs[tid] !== tb) return;
+        tb._ready = 'failed';
+        tb._loaded = false;          // 复用分支不再命中 → 重试走重建
+        const d = document.createElement('div');
+        d.className = 'office-err';
+        d.textContent = '打开失败：' + ((e && e.message) || String(e));
+        try { tb.sc.appendChild(d); } catch (_) {}
+      });
       // 非激活标签不轮询（评审 B4）：新装的实例默认 _active=true，这里按当前
       // 激活态纠正一次。没设置过 __dvActiveTid（首开）就认它自己。
       const act = window.__dvActiveTid;
@@ -187,6 +208,7 @@ async function _loadInto(tid, opt) {
       return inst;
     } catch (e) {
       tb._loaded = false;
+      tb._ready = 'failed';
       const d = document.createElement('div');
       d.className = 'office-err';
       d.textContent = '打开失败：' + ((e && e.message) || String(e));
@@ -230,6 +252,12 @@ export function setActiveDoc(tid) {
     } else if (on) {
       // 还没加载的标签记下「该激活」，_loadInto 完再补
       tb._wantActive = true;
+      // **点开就装**（2026-11-30 评审 P2）：restoreForSession 只装了激活的那
+      // 一个，其它用户标签点过去是空白面板（根节点没有实例、也没人触发装载）。
+      // 切到它就装，空白窗口缩到一次异步装载。
+      if (!tb._loaded && !tb._loadP) {
+        _loadInto(t, { at: tb.at || '' }).catch(() => {});
+      }
     }
   }
   window.__dvActiveTid = tid;
@@ -678,19 +706,64 @@ function _documentOf(inst) {
 export async function onOpenRequest(req) {
   const reqId = req.req_id;
   const path = String(req.path || '');
+  // **`silent` = 这次只是后端要解析内容，不是用户/AI 要「打开面板看」**
+  // （2026-11-30 第二轮评审 P1-4）：read_document / search_document 未命中
+  // 索引时会走同一条 doc_open 通道去拿解析结果，原来一律 `agentOpen`，
+  // 于是「AI 读一段」会展开分屏、切到 AI 标签、顶掉里面已打开的文档、
+  // 回传后 report_open 还清空视图的 at/selection。
+  // silent 时只把内容装进**已存在**的实例（或后台建一个不激活的），不回传
+  // 任何会改视图状态的东西。
   let inst = null;
+  let detached = false;      // 后台实例：用完必须销毁（2026-11-30 第三轮 P1-4）
   try {
-    inst = await agentOpen(reqId, path, req.at || '');
+    if (req.silent) {
+      inst = await _silentEnsure(path);
+      detached = !!(inst && inst.container && inst.container.getAttribute
+                    && inst.container.getAttribute('data-dv-detached') === '1');
+    } else {
+      inst = await agentOpen(reqId, path, req.at || '');
+    }
     if (!inst) throw new Error('文档面板没能打开这份文件');
     if (inst.ready) await inst.ready;
   } catch (e) {
     await _report('report_open', {
-      req_id: reqId, ok: false, code: 'open_failed',
+      req_id: reqId, ok: false, code: 'open_failed', silent: !!req.silent,
       err: '打开失败：' + String((e && e.message) || e),
     });
     return;
   }
-  await _report('report_open', { req_id: reqId, ok: true, document: _documentOf(inst) });
+  const docInfo = _documentOf(inst);
+  if (detached) {
+    // 结果已经拷进 docInfo，实例可以销毁——不销毁就是每次 read 漏一个
+    // （引擎实例挂着 ResizeObserver / worker）
+    try { inst.destroy(); } catch (_) {}
+  }
+  await _report('report_open', {
+    req_id: reqId, ok: true, silent: !!req.silent, document: docInfo,
+  });
+}
+
+/**
+ * 静默取一份文档的解析结果：不切标签、不展开分屏、不动视图状态、
+ * **也不顶掉 AI 标签里已经打开的文档**（2026-11-30 第三轮评审 P1-4）。
+ *
+ * 上一版走 `ensureTab(DOCA, path, {activate:false})`，而 `ensureTab` 对已存在
+ * 的标签是「销毁旧实例、换内容」——只是没切过去而已，AI 标签里原本打开的
+ * A 照样被 B 顶掉。现在换成一份**独立的后台实例**：不在任何标签的容器里，
+ * 解析完就销毁，只留结果。
+ */
+async function _silentEnsure(path) {
+  const S = sub();
+  const tb = S && S.tabs && S.tabs[DOCA];
+  if (tb && tb.inst && String(tb.path || '') === String(path || '')
+      && tb._ready !== 'failed') {
+    return tb.inst;                      // AI 标签里正好是这份、已装好：直接读
+  }
+  if (!window.DocView || !window.DocView.mountDetached) {
+    // 没有独立解析能力时**不退回 ensureTab**——那会顶掉用户的文档。
+    throw new Error('文档模块不支持后台解析，无法在不影响面板的情况下读取');
+  }
+  return await window.DocView.mountDetached(path);
 }
 
 /**

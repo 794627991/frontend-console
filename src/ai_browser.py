@@ -574,78 +574,415 @@ def _press(cs, d):
 # 或被藏起来。不管用什么写法，藏起来了就是藏起来了。
 # ================================================================
 
-# 给本次 eval 打基线：记下此刻页面上所有元素（存在页面的 Set 里）
-_DOM_SNAPSHOT_JS = r"""(function(){
-  try { window.__aibrBefore = new Set(document.querySelectorAll('*')); return '1'; }
-  catch(e) { return '0'; }
+# ================================================================
+# 离屏检测的改造（2026-11-30 第二轮评审后的定论）
+#
+# 上一版的四类判据修好了漏检，但引入三个更严重的问题，都实测复现过：
+#   1. **命中后会删元素**，而「内联 display:none」被当成 AI 自己藏的——界面
+#      模板里 `style="display:none"` 有 45 处（会话输入卡就有 9 处）。
+#      一次 eval 触发页面重建，清理步骤把界面控件删光。
+#   2. 状态容器里 `before` / `stuck` 仍可写，一句
+#      `__AIBR.before=new Set(document.querySelectorAll('*'))` 即放行；
+#      反向还能把 `before` 钉成 null 让所有 eval 永远报违规。
+#   3. AI 的表达式自己抛异常时，检测与清理都不执行——「先造元素再 throw」照样过。
+#
+# 这一版的三条原则：
+#   · **状态放隔离世界**（`Page.createIsolatedWorld` 的 contextId）：页面里
+#     的表达式摸不到那份状态，改全局、改原型都没用。
+#   · **不删任何元素**。命中只报错，让 AI 自己改。误删用户界面的代价远大于
+#     多一次重试。防「两步法」靠**历史违规清单**（仍留在隔离世界里，页面改
+#     不掉），不再靠清理。
+#   · **表达式抛异常也要检测**：先求值、无论成败都比对，再决定抛什么。
+# ================================================================
+
+_ISO_WORLD_NAME = "__aibr_world__"
+
+
+# eval 期间在主世界包装 document.createElement，给 AI 亲手造的元素打标记
+# （2026-11-30 第四轮评审，用户选定方案 B）。
+#
+# 归因依据：本工具界面全走 `innerHTML` 模板字符串渲染，不经过 createElement；
+# AI 手写隐藏容器几乎都走 `createElement` + append。所以「带标记 + 不可见」
+# 对工具界面零误报，对 AI 手写隐藏容器高检出。
+#
+# 实现：把表达式用 JSON 编码后交给**间接 eval** `(0, eval)(...)` 执行，
+# 前后夹上武装/还原。`finally` 保证任何写法都还原。用间接 eval 而不是
+# `return (...)`，是因为后者只认单表达式，AI 常见的多语句写法会语法错误、
+# 回退后不归因（2026-11-30 第五轮评审）。已知局限：
+#   · 顶层 `await`（CDP 允许）在间接 eval 里是语法错误——调用方捕获
+#     SyntaxError 后**回退到不包装执行**，此时无标记，判定照常。
+#   · 多语句里的 `let`/`const` 不成为全局绑定（间接 eval 的作用域语义）。
+#   · 定时器 / Promise 回调里造的元素赶不上标记（还原已发生）。这类归因
+#     失准只会少拦，不会误报——没标记就不硬拦。
+#   · AI 存一份原始 createElement 的引用再调就绕开了。那是刻意绕，防呆不
+#     追求密码学强度：硬拦是给无心的写法一个明确「不行」信号，不是安全边界。
+_DOM_ARM_FMT = r"""(function(){
+  var __D = document, __orig = __D.createElement;
+  __D.createElement = function(){
+    var __el = __orig.apply(__D, arguments);
+    try { __el.setAttribute('data-fc-ai-made', ''); } catch (e) {}
+    return __el;
+  };
+  try {
+    return (0, eval)(%s);
+  } finally { __D.createElement = __orig; }
 })()"""
 
-# 比对：本次新建的元素里，哪些真的看不见
+
+def _arm(expr):
+    """把表达式包进 createElement 标记 IIFE。
+
+    **用间接 eval `(0, eval)(...)` 而不是 `return (...)`**（2026-11-30 第五轮
+    评审）：`return (...)` 只对**单表达式**成立，AI 最常见的多语句写法
+    `var d = document.createElement('div'); d.style.display='none'; 'ok'` 包进去
+    就是语法错误，回退到不包装执行、元素不带标记，`display:none` 那一档只剩
+    警告。间接 eval 能跑任意语句序列（返回值 = 最后一条语句的值），包装面
+    从「单表达式」扩大到「全部不带顶层 await 的写法」。
+
+    表达式用 `json.dumps` 编码成字符串字面量再塞进去，`%` 替换值不参与解析，
+    表达式里的反斜杠 / 引号 / `%` 都不会出事。
+
+    **顶层 `await` 仍会回退**：间接 eval 里不允许顶层 await，包装版报
+    SyntaxError，调用方回退到裸表达式（Runtime.evaluate 的 awaitPromise 那边
+    才支持）。代价是这类写法不归因，判定照常。
+    """
+    return _DOM_ARM_FMT % json.dumps(expr)
+
+
+def _iso_world_id(cs):
+    """建/取隔离世界的执行上下文 id。**取不到就抛**，不降级回主世界。
+
+    2026-11-30 第三轮评审：原来 `except: return None` 静默降级——而隔离世界
+    正是整个方案的唯一防线（状态在它里面，页面表达式改不到）。降级后上一轮
+    所有绕过（改 `__AIBR.before`、把它钉成 null）原样复活，而且没有任何日志。
+    如果它在 Electron 的 webview 里其实一直失败，生产就恒走降级路径、没人
+    会知道。宁可报错让人发现，也不要静默失效。
+    """
+    from src.devtools_cdp import CdpError, DevtoolsError
+    try:
+        r = cs.send("Page.createIsolatedWorld", {
+            "frameId": _main_frame_id(cs),
+            "worldName": _ISO_WORLD_NAME,
+        }, timeout=10.0)
+    except DevtoolsError as e:
+        raise AiBrowserError(
+            "建不了隔离执行环境（Page.createIsolatedWorld 失败：%s）。"
+            "离屏检测依赖它把状态放在页面改不到的地方——没有它就无法确认用户"
+            "看得见，这次操作没有执行。" % str(e)[:160])
+    cid = (r or {}).get("executionContextId")
+    if not cid:
+        raise AiBrowserError(
+            "建不了隔离执行环境（Page.createIsolatedWorld 没返回 contextId）。"
+            "这次操作没有执行。")
+    return int(cid)
+
+
+def _main_frame_id(cs):
+    try:
+        r = cs.send("Page.getFrameTree", {}, timeout=10.0)
+        return ((r or {}).get("frameTree") or {}).get("frame", {}).get("id") or ""
+    except Exception:
+        return ""
+
+
+# 状态容器（**在隔离世界里跑**）。不可重定义 + 字段用定义器锁死。
+#
+# 老元素「可见 → 不可见」的变化靠 MutationObserver 记进 `S.hidOld`
+# （2026-11-30 第四轮评审）：此前只查本次新建的元素，AI 用
+# `document.querySelector('.x').style.display='none'` 藏已有内容是完全零检测。
+# 观察器只挂一次，且**只记录**、不做任何拦截——真正的判定仍在比对脚本里。
+#
+# **时序说明（别把它当强保证）**：MutationObserver 回调走微任务，而
+# `Runtime.evaluate` 的返回值序列化发生在同一任务里，回调赶不上——真机实测
+# 「改 style 隐藏老元素」下一轮什么也看不到（2026-11-30）。所以比对脚本里
+# **同步** `takeRecords()` 手动取一次，不依赖微任务调度。它仍不是本方案的
+# 防线（防线是 ①硬拦 + ②历史清单），只是让最常见的老元素藏匿至少触发一次警告。
+_DOM_STATE_INIT_JS = r"""(function(){
+  try {
+    var cur = self.__AIBR;
+    if (cur && cur.__fcSealed) return '1';       // 已加固
+    var S = { gen: 0, before: null, stuck: [], hidOld: [], mo: null, __fcSealed: true };
+    try {
+      Object.defineProperty(self, '__AIBR', {
+        value: S, writable: false, configurable: false, enumerable: false });
+    } catch (e) {
+      self.__AIBR = S;
+    }
+    try {
+      S.moOn = function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var m = muts[i];
+          // 只认 style 变化：class 变化常伴随可见性改动，但也会在本工具界面的
+          // 正常重绘（tab 切换、状态类）里大量发生，全算会噪声太大
+          if (m.attributeName && m.attributeName !== 'style') continue;
+          var el = m.target;
+          if (!el || !el.isConnected) continue;
+          var nx = getComputedStyle(el);
+          var off = nx.display === 'none' || nx.visibility === 'hidden';
+          if (!off) continue;
+          // **用 oldValue 判「之前是可见的」**（2026-11-30 真机实测）：原来拿
+          // `offsetWidth > 2` 判，但回调执行时元素已经隐藏、offset 全是 0，
+          // 永远记不上。oldValue 是改动前的内联 style 串，判它不含隐藏写法。
+          var ov = String(m.oldValue || '');
+          var wasHidey = /(^|;)\s*display\s*:\s*none/i.test(ov) ||
+                         /(^|;)\s*visibility\s*:\s*hidden/i.test(ov);
+          if (!wasHidey) {
+            if (S.hidOld.indexOf(el) < 0) S.hidOld.push(el);
+          }
+        }
+      };
+      S.mo = new MutationObserver(S.moOn);
+      S.mo.observe(document.documentElement, {
+        attributes: true, attributeOldValue: true,
+        attributeFilter: ['style'], subtree: true });
+    } catch (e2) {}
+    return '1';
+  } catch (e) { return '0'; }
+})()"""
+
+_DOM_SNAPSHOT_JS = r"""(function(){
+  try {
+    var S = self.__AIBR;
+    if (!S || !S.__fcSealed) return '0';
+    S.gen = (S.gen || 0) + 1;
+    // 基线前清掉积压的观察记录：两次 eval 之间页面自己隐藏元素的记录，
+    // 不该算到本轮头上（2026-11-30 第五轮评审）。
+    try { if (S.mo) S.mo.takeRecords(); } catch (e1) {}
+    S.hidOld = [];
+    S.before = new Set(document.querySelectorAll('*'));
+    return '1';
+  } catch (e) { return '0'; }
+})()"""
+
+# 比对：本次新建的元素里，哪些用户看不见。
+#
+# **判据分两档**（2026-11-30 第二轮评审后的定论）。我原想按「谁藏的」区分
+# ——查内联还是样式表——实测两边都错：界面上 `style="display:none"` 有 45 处
+# （会话输入卡 9 处：附件区、mention 下拉、子面板、「⋯」菜单…），全按「AI
+# 自己藏的」处理会把界面控件报掉、上一版甚至把元素删了；反过来 `classList.add`
+# 或注入 `<style>` 的藏法又被漏掉。DOM 里没有「谁创建的」这个字段，这个区分
+# 做不到。
+#
+# 但 2026-11-30 第四轮评审补了一条**确实可靠的**归因：本工具界面全走
+# `innerHTML` 模板字符串渲染，不经过 `document.createElement`；AI 手写隐藏
+# 容器几乎都走 `createElement` + append。所以 eval 期间在主世界临时包装
+# `createElement`，给产物打 `data-fc-ai-made` 标记（见 `_DOM_ARM_JS`）：
+#   · 带标记 + 不可见 → **硬拦**（对工具界面零误报）
+#   · 不带标记 + 不可见 → 警告
+# 对 React / Vue 页面仍可能误报（它们也调 createElement），且 AI 存一份原始
+# createElement 的引用就能绕——那是刻意绕，防呆不追求密码学强度。
+#
+# **判据用文档坐标，不是视口坐标**（2026-11-30 第四轮评审的核心修正）。
+# 上一版用视口坐标判「脱流 + 越界」，两头都错：
+#   · `absolute` 是随文档滚动的，长下拉底部选项、虚拟列表里绝对定位的列表项
+#     全都长期在视口外，被当成「藏起来」，还进历史清单变成永久「上轮残留」；
+#   · 反过来流内 `translateX(-9999px)` / 负 margin 把元素挪到**文档**左边界外，
+#     用户根本滚不到，这是真藏，上一版却放行了。
+# 现在：`fixed` 用视口坐标四向；其它定位用**文档坐标**，且只在「左边/上边
+# 越出文档」时算藏（右边/下边越界是长内容的正常延伸）；已经被祖先
+# `overflow` 裁掉的属于正常视觉裁剪（轮播 `left:-100%`、超出容器宽度），放行。
+#
+# 三档：
+#   · **硬拦（bad）**：被压扁 / 越出文档（未被裁剪）/ 零尺寸脱流容器装内容 /
+#     AI 用 createElement 造且不可见。
+#   · **警告（warn）**：display:none / visibility:hidden / opacity:0。
+#     在页面模板里大量存在，硬拦会把「AI 点一下按钮、页面重建」也拦掉。
+#     警告随成功结果一并回给 AI，也推到用户的状态条。
+#   · 老元素「可见 → 不可见」的变化另给警告（MutationObserver，见
+#     `_DOM_STATE_INIT_JS` 里的说明；微任务时序所限是 best-effort）。
+#
+# ⚠ **不删任何元素**。上一版命中后从页面摘掉元素，误报的代价是界面功能区
+# 静默失效。防「两步法」靠历史违规清单（在隔离世界里，页面改不掉）。
 _DOM_OFFSCREEN_JS = r"""(function(){
   try {
-    var before = window.__aibrBefore;
-    window.__aibrBefore = null;
-    if (!before) return '';
-    var now = document.querySelectorAll('*'), bad = [];
+    var S = self.__AIBR;
+    if (!S || !S.__fcSealed)
+      return JSON.stringify({err: '检测状态不可用（隔离世界被重置）'});
+    var bad = [], warn = [];
+    function num(v) { return Math.round(v || 0); }
+    function mk(e, why) {
+      var r = e.getBoundingClientRect ? e.getBoundingClientRect() : {};
+      return { tag: String(e.tagName || '?'),
+               cls: String((e.className && e.className.baseVal !== undefined
+                            ? e.className.baseVal : e.className) || '').slice(0, 40),
+               x: num(r.left), y: num(r.top), w: num(r.width), h: num(r.height),
+               why: why };
+    }
+    // 元素是否被某个祖先的 overflow 裁掉（被裁掉 = 正常的视觉裁剪，
+    // 不是「藏起来」：轮播非当前页、超出容器宽度的表格列都靠这个）。
+    //
+    // **html / body 不算**（2026-11-30 真机实测）：单页应用普遍在根上写
+    // `overflow:hidden` 来禁止页面滚动，它**不裁剪**子元素。把它算进裁剪祖先，
+    // 等于给「任何越界元素」都开了豁免——实测 `margin-left:-30000px` 被放行。
+    function clipped(e, r) {
+      // **AI 亲手造的元素不享受裁剪豁免**（2026-11-30 第五轮评审）：把带标记
+      // 的隐藏容器塞进 overflow:hidden 的面板里，就能被当成「正常裁剪」放行
+      // ——那正是「藏起来」的典型写法，豁免不该覆盖它。
+      if (aiMade(e)) return false;
+      var p = e.parentElement;
+      while (p) {
+        if (p !== document.body && p !== document.documentElement) {
+          var ps = getComputedStyle(p);
+          if (ps.overflowX !== 'visible' || ps.overflowY !== 'visible') {
+            var pr = p.getBoundingClientRect();
+            if (r.right <= pr.left || r.left >= pr.right ||
+                r.bottom <= pr.top || r.top >= pr.bottom) return true;
+          }
+        }
+        p = p.parentElement;
+      }
+      return false;
+    }
+    // 返回 ['bad'|'warn'|'', 理由]
+    function judge(e) {
+      var cs = getComputedStyle(e);
+      var r = e.getBoundingClientRect();
+      var lw = e.offsetWidth || 0, lh = e.offsetHeight || 0;
+      var styleHidden = cs.display === 'none' || cs.visibility === 'hidden' ||
+                        parseFloat(cs.opacity) === 0;
+      var pos = cs.position || 'static';
+      // ① 被压扁：布局盒子还在、画出来是零（transform:scale(0)）。
+      //    display:none 的元素 offsetWidth 是 0，进不了这条。
+      if (lw > 2 && lh > 2 && !(r.width > 2 && r.height > 2))
+        return ['bad', '被压扁成零尺寸'];
+      if (r.width > 2 && r.height > 2) {
+        if (pos === 'fixed') {
+          // fixed 钉在视口上：视口坐标四向越界都是藏
+          if (r.right <= 0)   return ['bad', 'fixed 钉在视口左侧外'];
+          if (r.bottom <= 0)  return ['bad', 'fixed 钉在视口上方外'];
+          if (r.left >= self.innerWidth)  return ['bad', 'fixed 钉在视口右侧外'];
+          if (r.top >= self.innerHeight)  return ['bad', 'fixed 钉在视口下方外'];
+        } else {
+          // 其余定位随文档滚动 → 用**文档坐标**。只看左/上越界：
+          // 右侧/下方越界是长内容的正常延伸，不算藏。
+          var dx = r.left + (self.pageXOffset || 0);
+          var dy = r.top + (self.pageYOffset || 0);
+          if (dx + r.width <= -1 || dy + r.height <= -1) {
+            if (!clipped(e, r))
+              return ['bad', '定位到文档' + (dx + r.width <= -1 ? '左侧' : '上方') + '外'];
+          }
+        }
+      }
+      // ② 零尺寸脱流容器里装着内容：纯遮蔽/藏匿用的壳。
+      //    display:none 的容器也说「有子元素」，但它下面 ③ 就报 warn 了，
+      //    这里必须先排除，否则界面模板里 45 处隐藏容器全被硬拦。
+      if (!styleHidden && (pos === 'fixed' || pos === 'absolute') &&
+          lw <= 2 && lh <= 2 && (e.childElementCount || 0) > 0)
+        return ['bad', '零尺寸脱流容器里装着内容'];
+      // ③ 样式级隐藏：只警告（页面模板里大量存在，见上面的说明）。
+      if (cs.display === 'none') return ['warn', 'display:none'];
+      if (cs.visibility === 'hidden') return ['warn', 'visibility:hidden'];
+      if (parseFloat(cs.opacity) === 0) return ['warn', 'opacity:0'];
+      return ['', ''];
+    }
+    // AI 用 createElement 造的元素（eval 期间打了标记）：不可见即硬拦。
+    function aiMade(e) {
+      try { return !!(e.hasAttribute && e.hasAttribute('data-fc-ai-made')); }
+      catch (_) { return false; }
+    }
+    function klass(e) {
+      var v = judge(e);
+      if (v[0] === 'warn' && aiMade(e))
+        return ['bad', v[1] + '（AI 新建的元素）'];
+      return v;
+    }
+    // 历史违规清单（防两步法）。
+    //
+    // **必须同时满足两个条件才继续报**（2026-11-30 第三轮评审）：元素仍看不见
+    // **且** 它仍处在「只可能是 AI 造的状态」。上一版只判「仍看不见」，于是流内
+    // 的正常元素一旦被误报一次，就永远钉在清单里，之后每次 eval（哪怕只是
+    // `1+1`）都被「上轮残留」拦下，而 AI 没有办法移除页面自己的内容。
+    var keep = [];
+    var stuck = S.stuck || [];
+    for (var k = 0; k < stuck.length; k++) {
+      var se = stuck[k];
+      if (!se || !se.isConnected) continue;
+      var w2 = klass(se);
+      if (w2[0] === 'bad') {
+        bad.push(mk(se, w2[1] + '（上轮残留）'));
+        keep.push(se);
+      }
+      // warn 级不进清单：display:none 的界面控件本来就长期存在，
+      // 记下来只会让后续 eval 一直带警告。
+    }
+    // 老元素「可见 → 不可见」的变化（MutationObserver 在 _DOM_STATE_INIT_JS 里
+    // 注册，记进 S.hidOld）。回调走微任务、赶不上本轮返回值，所以**同步取一次**
+    // 待处理记录（真机实测：不 takeRecords 就永远看不到）。仍属 best-effort。
+    try {
+      if (S.mo) {
+        var recs = S.mo.takeRecords();
+        if (recs && recs.length && S.moOn) S.moOn(recs);   // 手动喂回回调
+      }
+    } catch (e3) {}
+    var hid = S.hidOld || [];
+    for (var h = 0; h < hid.length && h < 4; h++) {
+      var he = hid[h];
+      if (he && he.isConnected) warn.push(mk(he, '原本可见的元素被改成了不可见'));
+    }
+    S.hidOld = [];
+    var before = S.before;
+    S.before = null;
+    var now = document.querySelectorAll('*');
     for (var i = 0; i < now.length; i++) {
       var e = now[i];
-      if (before.has(e)) continue;            // 老元素不管
+      if (before && before.has(e)) continue;      // 本轮之前就在的元素不管
       if (!e.isConnected) continue;
-      var cs = getComputedStyle(e);
-      // **只查脱离文档流的元素**（2026-11-27 实机误伤修正）。
-      // 页面自己渲染的正常隐藏控件（会话列表的 .actions / .hg-item-acts
-      // 之类悬停才显示的按钮）是**流内**的 display:none，那不是「藏验证
-      // 容器」，是它本来就该那样。AI 造的画面外容器一定是 fixed/absolute
-      // ——它必须脱流才能挪到 -9999px。
-      if (cs.position !== 'fixed' && cs.position !== 'absolute') continue;
-      // 「有没有内容」按**布局尺寸**（offsetWidth/Height）判，不按 rect：
-      //   · display:none / 折叠容器（.h-tool-coll，height:0）→ 布局尺寸 0，
-      //     那就是它本来就该没有画面，不是藏（2026-11-27 实测误报）；
-      //   · scale(0)（评审 P1-4 点名的写法）→ 布局尺寸还在、rect 被压成 0，
-      //     这种情况仍要算藏。
-      var layoutW = e.offsetWidth || 0, layoutH = e.offsetHeight || 0;
-      if (layoutW <= 2 || layoutH <= 2) continue;
-      var r = e.getBoundingClientRect();
-      var painted = r.width > 2 && r.height > 2;   // rect 上是否真有画面
-      // ① 被样式藏起来（含 transform 压扁到不可见）
-      var hid = !painted || (cs.display === 'none') || (cs.visibility === 'hidden')
-             || (parseFloat(cs.opacity) === 0);
-      // ② 被挪到视口左/上方（负方向）。**不算「在视口下方」**——长页面里
-      //    正常内容本来就在下面，那不是藏。
-      var escaped = (r.right <= 0 || r.bottom <= 0);
-      if (!hid && !escaped) continue;
-      bad.push({ tag: e.tagName, cls: String(e.className || '').slice(0, 40),
-                 x: Math.round(r.left), y: Math.round(r.top),
-                 w: Math.round(r.width), h: Math.round(r.height),
-                 why: escaped ? 'moved offscreen'
-                     : (!painted ? 'squashed to zero size'
-                        : cs.display === 'none' ? 'display:none'
-                        : cs.visibility === 'hidden' ? 'visibility:hidden'
-                        : 'opacity:0') });
+      var v = klass(e);
+      if (!v[0]) continue;
+      (v[0] === 'bad' ? bad : warn).push(mk(e, v[1]));
+      if (v[0] === 'bad' && keep.length < 6) keep.push(e);
     }
-    return JSON.stringify(bad.slice(0, 6));
-  } catch (ex) { return ''; }
+    // 去重：同一个元素只记一次（同一个父容器重建时子元素是新的，但父容器
+    // 可能重复命中）
+    var uniq = [];
+    for (var m = 0; m < keep.length; m++) {
+      if (uniq.indexOf(keep[m]) < 0) uniq.push(keep[m]);
+    }
+    S.stuck = uniq.slice(0, 6);
+    return JSON.stringify({bad: bad.slice(0, 6), warn: warn.slice(0, 4)});
+  } catch (ex) {
+    return JSON.stringify({err: '离屏检测脚本异常：' +
+      String(ex && ex.message || ex).slice(0, 100)});
+  }
 })()"""
 
 
-def _offscreen_after(cs):
-    """eval 之后查本次新建元素有没有被藏起来。返回问题描述（空串=没问题）。"""
+def _offscreen_after(cs, ctx=None):
+    """eval 之后比对。返回 (硬拦说明, 警告说明, 检测失败说明)，三者至多一个非空。
+
+    **检测失败 ≠ 确认违规**（2026-11-30 第二轮评审）：原来两者混成一个字符串，
+    调用方一律拦下——页面一旦让脚本抛异常，eval 就永远不可用。现在分开：
+      · 硬拦：元素被挪出视口/被压扁（页面自身渲染不会有这两种状态）；
+      · 警告：display:none / visibility:hidden / opacity:0（页面模板里大量
+        存在，硬拦会误伤界面重建），随成功结果一并返回给 AI；
+      · 检测失败：状态被重置、脚本抛异常、返回不可解析——只提示，不拦。
+
+    `ctx`：隔离世界的执行上下文 id，检测状态在那边，页面表达式看不到。
+    """
     try:
-        raw = _cdp.eval_on(cs, _DOM_OFFSCREEN_JS, max_len=8000)
-    except Exception:
-        return ""
+        raw = _cdp.eval_on(cs, _DOM_OFFSCREEN_JS, max_len=8000, context_id=ctx)
+    except Exception as e:
+        return "", "", "离屏检测没能执行（%s）" % str(e)[:120]
     try:
-        bad = json.loads(raw or "[]")
+        j = json.loads(raw or "{}")
     except Exception:
-        return ""
-    if not isinstance(bad, list) or not bad:
-        return ""
-    parts = []
-    for b in bad[:4]:
-        parts.append("<%s class=%s> %s（x=%s y=%s %sx%s）" % (
-            b.get("tag"), b.get("cls") or "-", b.get("why"),
-            b.get("x"), b.get("y"), b.get("w"), b.get("h")))
-    return "；".join(parts)
+        return "", "", "离屏检测返回了无法解析的结果"
+    if not isinstance(j, dict):
+        return "", "", "离屏检测返回了无法识别的数据结构"
+    if j.get("err"):
+        return "", "", str(j["err"])
+
+    def fmt(items):
+        parts = []
+        for b in items or []:
+            if not isinstance(b, dict):
+                continue
+            parts.append("<%s class=%s> %s（x=%s y=%s %sx%s）" % (
+                b.get("tag"), b.get("cls") or "-", b.get("why"),
+                b.get("x"), b.get("y"), b.get("w"), b.get("h")))
+        return "；".join(parts)
+
+    return fmt(j.get("bad")), fmt(j.get("warn")), ""
 
 
 @ai_browser_bp.route("/api/ai_browser/eval", methods=["POST"])
@@ -656,21 +993,94 @@ def _eval_api(cs, d):
         raise AiBrowserError("缺少必填参数 expression")
     max_len = max(500, min(20000, int(d.get("max_len") or 4000)))
     _ui("ai_browser_op", op="eval", text=expr.lstrip().split("\n")[0][:60])
-    # 打基线 → 执行 → 比对（顺序不能反：先执行就没基线了）
+    # 隔离世界 → 打基线 → 执行 → 比对。
+    #
+    # **检测状态放隔离世界**（2026-11-30 第二轮评审 P0）：上一版状态挂在
+    # `window.__AIBR`，表达式一句 `__AIBR.before = new Set(...)` 就放行，
+    # 反向还能把它钉成 null 让所有 eval 永远报违规。`Page.createIsolatedWorld`
+    # 给的 global 与页面主世界隔离，页面里的表达式看不到、改不了。
+    ctx = _iso_world_id(cs)
     try:
-        _cdp.eval_on(cs, _DOM_SNAPSHOT_JS, max_len=10)
-    except Exception:
-        pass
-    out = _cdp.eval_on(cs, expr, max_len=max_len)
-    why = _offscreen_after(cs)
-    if why:
+        ini = str(_cdp.eval_on(cs, _DOM_STATE_INIT_JS, max_len=10, context_id=ctx)).strip()
+        snap = str(_cdp.eval_on(cs, _DOM_SNAPSHOT_JS, max_len=10, context_id=ctx)).strip()
+        if ini != "1" or snap != "1":
+            raise AiBrowserError(
+                "无法建立离屏检测的基线（页面拒绝了基线初始化或快照），"
+                "这次操作没有执行。连续失败请重启该标签页。")
+    except AiBrowserError:
+        raise
+    except Exception as e:
         raise AiBrowserError(
-            "本次操作新建的元素用户看不见（2026-11-27 用户令）：%s。\n"
-            "AI 浏览器的意义就是「你操作的时候用户能看见」——把元素藏到屏幕外或 "
-            "display:none，eval 会成功但用户屏幕上什么也没有。\n"
+            "无法建立离屏检测的基线（%s），这次操作没有执行——"
+            "没有基线就无法确认你能看见结果。" % str(e)[:120])
+
+    # **表达式抛异常也要检测**（2026-11-30 第二轮评审 P0）：「先造元素、再
+    # throw」原来能整条绕过——eval_on 先抛，检测与清理都不执行。现在无论成败
+    # 都比对，最后再决定抛什么。
+    #
+    # **createElement 归因**（2026-11-30 第四轮评审，方案 B）：先包一层标记
+    # IIFE 执行。包装可能破坏语法（顶层 `await`、顶层 `return`），此时才回退到
+    # 裸表达式重跑一次。
+    #
+    # **只认 SyntaxError**：语法错误发生在解析期，表达式没执行过，重跑安全。
+    # 运行时异常（表达式自己 throw）**绝不重跑**——那会让带副作用的表达式执行
+    # 两次（「先造元素再 throw」正好落在这里）。这类异常照常进下面的检测。
+    err = None
+    out = ""
+    try:
+        out = _cdp.eval_on(cs, _arm(expr), max_len=max_len)
+    except Exception as e:
+        err = e
+        if "SyntaxError" in str(e):
+            try:
+                out = _cdp.eval_on(cs, expr, max_len=max_len)
+                err = None     # 不包装才跑得动：确实只是包装破坏了语法
+            except Exception as e2:
+                err = e2      # 真错（两种写法都挂）；报真错，不是包装的
+                out = ""
+    hard, soft, det = _offscreen_after(cs, ctx)
+    if hard:
+        # **不删任何被报的元素**（2026-11-30 第二轮评审 P0 的定论）：上一版
+        # 命中后把元素从页面摘掉，而「内联 display:none」被当成 AI 自己藏的
+        # ——界面上 45 处 `style="display:none"`（会话输入卡 9 处）都会被误删。
+        # 防两步法改由隔离世界里的历史违规清单承担：元素还在，下一轮照样报。
+        #
+        # **表达式已经执行了**（2026-11-30 第三轮评审）：这是事后检测，报错时
+        # 副作用已经发生，文案必须说清——否则 AI 会以为没执行、直接重试。
+        # 原始异常也要保留：表达式自己抛错时，那条错才是真正要修的东西。
+        extra = ""
+        if err is not None:
+            extra = "\n（另外，表达式本身也抛了异常：%s）" % str(err)[:200]
+        # 状态条：硬拦也要让用户看到 AI 试过藏东西（用户令「透明比拦截更贴近精神」）
+        _ui("ai_browser_op", op="eval", offscreen=hard[:200])
+        raise AiBrowserError(
+            "本次操作把元素挪到了用户看不见的地方（2026-11-27 用户令）：%s。\n"
+            "**注意：表达式已经执行过了**，这些副作用不会自动撤销；请直接把布局"
+            "改成用户看得见的形式，不要原样重试。\n"
+            "AI 浏览器的意义就是「你操作的时候用户能看见」——把元素藏到屏幕外，"
+            "eval 会成功但用户屏幕上什么也没有。\n"
             "改用真实可见路径：browser_navigate 打开真实页面，或用 open_document "
-            "把文档真正打开（用户能看见的标签页），再对它操作。" % why)
-    return {"text": out}
+            "把文档真正打开（用户能看见的标签页），再对它操作。%s" % (hard, extra))
+    if err is not None:
+        raise err
+    res = {"text": out}
+    notes = []
+    if soft:
+        # 只警告不拦下：display:none / visibility:hidden / opacity:0 在页面模板
+        # 里大量存在（界面重建时会被当成「新建」），硬拦会把正常操作拦掉。
+        notes.append("注意：本次新建的元素中这些不可见——%s。如果那是你创建的，"
+                     "请改成用户看得见的形式。" % soft)
+    if det:
+        notes.append("（离屏检测未完成：%s。若你把元素藏到了屏幕外，请自行改成"
+                     "用户可见。）" % det)
+    if notes:
+        res["note"] = " ".join(notes)
+    # 状态条：用户必须能在界面上看到「AI 造的东西用户看不见」，否则那道保障
+    # 只是一句口号。警告级推上去（前端 _warn），检测失败不推（那是我们自己的
+    # 问题，不该算在 AI 头上吓用户）。
+    if soft:
+        _ui("ai_browser_op", op="eval", offscreen=soft[:200])
+    return res
 
 
 _DOM_JS = r"""(function(){

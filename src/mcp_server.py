@@ -634,7 +634,14 @@ def _aibr(url, path, body=None, timeout=None, http_timeout=None):
         raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
     if not j.get("ok"):
         raise _AibrFail(j.get("err") or "后端没有说明原因")
-    return j.get("text") or "OK"
+    out = j.get("text") or "OK"
+    # **`note` 不能吞**（2026-11-30 第三轮评审）：后端把离屏检测的「软警告」
+    # 放在 `note` 里（例如 AI 新建的元素是 display:none，用户看不见但不算
+    # 硬拦），原来这里只取 `text`，警告一条都到不了 AI —— 那条降级等于不拦。
+    note = j.get("note")
+    if note:
+        out = out + "\n\n【提示】" + str(note)
+    return out
 
 
 def _pick(args, *keys):
@@ -719,7 +726,14 @@ def tool_browser_downloads(url, args):
         raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
     if not j.get("ok"):
         raise _AibrFail(j.get("err") or "后端没有说明原因")
-    return j.get("text") or "OK"
+    out = j.get("text") or "OK"
+    # **`note` 不能吞**（2026-11-30 第三轮评审）：后端把离屏检测的「软警告」
+    # 放在 `note` 里（例如 AI 新建的元素是 display:none，用户看不见但不算
+    # 硬拦），原来这里只取 `text`，警告一条都到不了 AI —— 那条降级等于不拦。
+    note = j.get("note")
+    if note:
+        out = out + "\n\n【提示】" + str(note)
+    return out
 
 
 @_dt_wrap
@@ -755,7 +769,14 @@ def _doc(url, path, body, timeout=None):
         raise _DocFail("后端返回了无法识别的内容（不是 JSON 对象）")
     if not j.get("ok"):
         raise _DocFail(j.get("err") or "后端没有说明原因")
-    return j.get("text") or "OK"
+    out = j.get("text") or "OK"
+    # **`note` 不能吞**（2026-11-30 第三轮评审）：后端把离屏检测的「软警告」
+    # 放在 `note` 里（例如 AI 新建的元素是 display:none，用户看不见但不算
+    # 硬拦），原来这里只取 `text`，警告一条都到不了 AI —— 那条降级等于不拦。
+    note = j.get("note")
+    if note:
+        out = out + "\n\n【提示】" + str(note)
+    return out
 
 
 def _abs_path(p):
@@ -814,12 +835,28 @@ def tool_show_in_viewer(url, args):
     path = args.get("path")
     if path:
         body["path"] = _abs_path(_lim(path, _MAX_PATH_LEN, "path"))
+    # 每个 target 的 anchor 可能是「相对路径#锚点」，与 read_document 同一口径
+    # 补全（2026-11-30 评审 P2）：原来只 _lim 不做路径补全，`docs/a.docx#p:3`
+    # 会被后端按工具安装目录解析 → 报文件不存在；read_document 早就补了。
+    # **先补路径再限长**——限长按整串算会把补全后的长绝对路径误判为超长。
+    fixed = []
     for t in targets:
-        if isinstance(t, dict):
-            if t.get("anchor"):
-                _lim(t.get("anchor"), _MAX_ANCHOR_LEN, "anchor")
-            if t.get("quote"):
-                _lim(t.get("quote"), _MAX_QUOTE_LEN, "quote")
+        if not isinstance(t, dict):
+            fixed.append(t)
+            continue
+        nt = dict(t)
+        a = nt.get("anchor")
+        if a:
+            a = str(a).strip()
+            if "#" in a:
+                _p, _at = a.split("#", 1)
+                if _p:
+                    a = _abs_path(_p) + "#" + _at
+            nt["anchor"] = _lim(a, _MAX_PATH_LEN + _MAX_ANCHOR_LEN + 1, "anchor")
+        if nt.get("quote"):
+            nt["quote"] = _lim(nt.get("quote"), _MAX_QUOTE_LEN, "quote")
+        fixed.append(nt)
+    body["targets"] = fixed
     return _doc(url, "show", body, timeout=15.0)
 
 

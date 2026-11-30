@@ -14,6 +14,9 @@ read_document / search_document）——缩进两位乘 level-1、锚点与 labe
 
 import os
 import re
+import threading
+import time
+import urllib.parse
 
 from flask import Blueprint, jsonify, request
 
@@ -207,7 +210,7 @@ def search_units(path, units, query, limit=20):
 # 内部：打开 / 定位
 # ================================================================
 
-def _open(path, at="", notify=True):
+def _open(path, at="", notify=True, locate=False):
     """打开文档，返回 (normalized_path, kind, index_entry, err_response)。
 
     有缓存且 revision 未变 → 直接返回缓存（AC-3.9 的反面：没变就不折腾前端）。
@@ -217,6 +220,12 @@ def _open(path, at="", notify=True):
     本函数，如果它们也推 `doc_open`，前端 `ensureTab` 会把这个标签整个销毁
     重建（它不比较 path），用户正看的文档被顶回第 1 页。实测：用户在第 79 页，
     AI 读一页之后面板回到第 1 页。
+
+    **`locate=False` 时不带定位**（2026-11-30 评审 P1-4）：a709 的 `notify=False`
+    只关掉了缓存命中那条推送；未命中时 `wait_for("doc_open", {..., "at": at})`
+    照发——前端仍会 `locate(at)`、切到 AI 标签，回传后 `report_open` 把视图的
+    `at`/`selection` 清空。read / search 的语义是「读内容」，不该动用户的面板。
+    所以非 open 的调用方传 `locate=False`，载荷里不带 `at`。
     """
     try:
         npath, kind = st.validate_path(path, request_base_dir())
@@ -240,8 +249,18 @@ def _open(path, at="", notify=True):
                 pass
         return npath, kind, entry, None
 
-    # 让前端打开并解析
-    r = st.wait_for("doc_open", {"path": npath, "kind": kind, "at": at}, st.WAIT_OPEN)
+    # 让前端打开并解析。`locate=False` 时**不带 at**（评审 P1-4）。
+    #
+    # **`silent=True`：read / search 只是要内容，不是要「打开面板」**
+    # （2026-11-30 第二轮评审 P1-4 的另一半）。原来即使不带 at，前端仍会
+    # `agentOpen` → 展开分屏、切到 AI 标签、顶掉里面已开的文档、回传后
+    # `report_open` 清空视图的 at/selection——「读一段」不该动用户的界面。
+    req = {"path": npath, "kind": kind}
+    if locate and at:
+        req["at"] = at
+    if not locate:
+        req["silent"] = True
+    r = st.wait_for("doc_open", req, st.WAIT_OPEN)
     if not r.get("ok"):
         return None, None, None, _err(r.get("code") or "timeout",
                                       r.get("err") or "文档面板没有响应", 504)
@@ -263,16 +282,63 @@ def request_base_dir():
          见 `src/mcp_server.py` 的 `_abs_path`）；
       2. 后端只在收到相对路径时兜底（调用方直接打 HTTP 的场景），并且**优先
          用请求体里显式给的 `base_dir`**，没有再退回 cwd。
+
+    **`base_dir` 必须先过 UNC / 设备名检查再 `isdir`**（2026-11-30 评审 P1-5）：
+    `os.path.isdir("\\\\host\\share")` 会去建 SMB 连接、带凭据试探。MCP 不发
+    这个字段（主路已是绝对路径），但直接打 HTTP 的调用方能发。这里挡掉之后
+    退回 cwd——比 400 更宽松：只有 `base_dir` 本身不可用时才忽略它。
     """
     try:
         from flask import request
         d = request.get_json(silent=True) or {}
         b = (d.get("base_dir") or "").strip()
-        if b and os.path.isdir(b):
+        if b and not _net_path(b) and _os_isabs_safe(b) and os.path.isdir(b):
             return b
     except Exception:
         pass
     return os.getcwd()
+
+
+def _looks_like_locator(s):
+    """这个字符串看起来像**锚点**而不是路径？
+
+    判据（2026-11-30 第二轮 P1-2 后半）：有 `:` 或 `!` 却没有文档扩展名。
+    `slide:3/shape:7`、`t:2/r3c1`、`page:2-4`、`Sheet2!B30` 都命中；
+    `p:14` 也命中；而 `docs/a.docx` 有扩展名，不算。
+    """
+    t = str(s or "").strip()
+    if not t:
+        return False
+    if os.path.splitext(t)[1]:
+        return False
+    return (":" in t) or ("!" in t)
+
+
+def _net_path(p):
+    """网络路径 / 设备名 / 空串。**访问前先判**，别让 isdir 去建 SMB 连接。
+
+    **分隔符先归一**（2026-11-30 评审 P3）：`/\\host\\share` 这种混用写法
+    既不以 `\\\\` 也不以 `//` 开头，旧判据会放行、然后 `isdir` 去连网络。
+    归一成反斜杠后再判前缀，与 `server.py` 的文件链接入口同一口径。
+    """
+    s = str(p or "").strip()
+    if not s:
+        return True
+    try:
+        from src.app_state import reject_win_devpath
+        if reject_win_devpath(s):
+            return True
+    except Exception:
+        pass
+    s = s.replace("/", "\\")
+    return s.startswith("\\\\")
+
+
+def _os_isabs_safe(p):
+    """`os.path.isabs` 本身是纯字符判断，但 `base_dir` 混用分隔符时不可信——
+    `//host/share` 与 `\\\\host\\share` 都要当网络路径拒，这里统一口径。"""
+    s = str(p or "").strip().replace("/", "\\")
+    return not s.startswith("\\\\") and os.path.isabs(s)
 
 
 # ================================================================
@@ -294,7 +360,7 @@ def api_doc_open():
             return _err("invalid_anchor",
                         "无法识别位置“%s”。%s" % (at, HINTS.get(k, "")))
 
-    npath, kind, entry, err = _open(path, at)
+    npath, kind, entry, err = _open(path, at, locate=True)
     if err:
         return err
     doc = entry.get("info") or {}
@@ -399,21 +465,60 @@ def api_doc_read():
     # 于是整串被当成路径，`if not path` 永远进不去，最后报「文件不存在：p:14」。
     # 工具描述明确承诺「anchor 可以只写位置」（2026-11-27 评审 P1-2 实测：
     # read_document("p:14") 返回 invalid_path）。
-    # 判据：整串能被**任一文档类型**的 parse_locator 认出来 → 它就是纯位置。
-    # 拿当前视图的文档优先；没有视图时按位置形态反推类型。
-    if not at and path and os.sep not in path and "/" not in path \
-            and not os.path.splitext(path)[1]:
-        cur = st.view_get()
-        cand_k = kind_of_path(cur.get("path") or "")
-        if cand_k and parse_locator(cand_k, anchor) is not None:
-            k, path, at = cand_k, cur.get("path") or "", anchor
-            loc = parse_locator(cand_k, anchor)
+    #
+    # **只能按当前视图文档的类型解析**（2026-11-30 评审 P1-2）：原来的回退是
+    # 「任一类型能认出就算位置」，但 `parse_xlsx` 对**任何非空串**都返回
+    # `{"sheet": <那个串>}`，于是这条回退对任意词都成立、`path` 仍取视图文档
+    # ——用 docx 的解析器去读一份 PDF，静默成功、从第一页读起。
+    #
+    # 判据改成「**不像路径**」（2026-11-30 第二轮 P1-2 后半）：
+    # `slide:3/shape:7`、`t:2/r3c1` 含斜杠，旧守卫把它们当路径报「文件不存在」，
+    # 而工具描述明列这两个形态。
+    #
+    # **表格视图下任何不像路径的词都当表名**（2026-11-30 第三轮评审的回归）：
+    # 上一版要求锚点必须含 `:` 或 `!`，于是 `read_document("Revenue")`、
+    # `read_document("汇总")` 重新报「文件不存在」——这是 a709 修好的行为被
+    # 挡回去了。xlsx 的大纲给出的就是**裸表名**，它天然不含 `:`/`!`。
+    # 所以判据按视图类型走：
+    #   · 视图是表格 → 没有扩展名就是候选（后面 parse_locator 会验表名是否真
+    #     存在于 units 里，认不出再报错）；
+    #   · 其它类型 → 仍要求含 `:` 或 `!`（否则一个普通词会被当成锚点）。
+    _cur = st.view_get()
+    _cand_k = kind_of_path(_cur.get("path") or "")
+    _bare_locator = bool(not at and path and not os.path.splitext(path)[1]
+                         and (_looks_like_locator(anchor)
+                              or (_cand_k == KIND_XLSX and _cur.get("path"))))
+    if _bare_locator:
+        cand_k = _cand_k
+        loc0 = parse_locator(cand_k, anchor) if cand_k else None
+        if loc0 is not None:
+            k, path, at, loc = cand_k, _cur.get("path") or "", anchor, loc0
         else:
-            for _k in (KIND_DOCX, KIND_PDF, KIND_PPTX, KIND_XLSX):
-                if parse_locator(_k, anchor) is not None:
-                    k, path, at = _k, cur.get("path") or "", anchor
-                    loc = parse_locator(_k, anchor)
+            # 视图类型认不出：若别的类型认得，说明是**类型不符**（如视图是 PDF
+            # 却给 p:14）。但也可能是任意词（xlsx 的 parse_locator 认任何非空
+            # 串），所以只在**确有一个非 xlsx 类型**认得出时才给类型提示。
+            hint_k = ""
+            for _kk in (KIND_DOCX, KIND_PDF, KIND_PPTX):
+                if parse_locator(_kk, anchor) is not None:
+                    hint_k = _kk
                     break
+            if not _cur.get("path"):
+                return _err("invalid_path",
+                            "无法确定要读哪份文档：“%s”是位置锚点，但当前没有"
+                            "打开的文档，请给出完整路径" % anchor)
+            if hint_k:
+                return _err("invalid_anchor",
+                            "位置“%s”是 %s 的写法，但当前打开的文档是 %s。%s" % (
+                                anchor, hint_k, cand_k or "未知类型",
+                                HINTS.get(cand_k, "")))
+            # 视图是表格：任何词都是合法「表名」形态，认不出就是表不存在，
+            # 该报 invalid_anchor 而不是「文件不存在」。
+            if cand_k == KIND_XLSX:
+                return _err("invalid_anchor",
+                            "表格里没有名为“%s”的工作表。可用 read_document 读"
+                            "“路径#表格名”或先看文档大纲。" % anchor)
+            # 其它类型且不像一种已知位置写法 → 当路径处理（文件不存在）
+            _bare_locator = False
     if not path:
         # 只给位置时按当前视图的文档
         path = st.view_get().get("path") or ""
@@ -430,7 +535,7 @@ def api_doc_read():
         except (TypeError, ValueError):
             return _err("invalid_anchor", "cursor 必须是整数")
 
-    npath, kind, entry, err = _open(path, at, notify=False)
+    npath, kind, entry, err = _open(path, at, notify=False, locate=False)
     if err:
         return err
     if not entry.get("text_ok", True):
@@ -440,11 +545,36 @@ def api_doc_read():
     # **定位到某处时，正文从那里读起**（a706 评审 B5）：原来 `loc` 只进了首行
     # 标题，正文恒从 units[0] 开始——AI 说「读 #p:14」，返回的首行写 #p:14、
     # 正文却是 [p:1]，等于没定位。这里把锚点换算成起始单元下标。
+    #
+    # 换算不出来时**不能装作定位成功**（2026-11-30 评审 P1-3）：原来返回 0，
+    # 从开头读、首行却写着目标锚点，读到的内容与 `at` 对不上而 AI 无从察觉。
+    located = True
     if cursor is None and loc is not None and units:
-        cursor = _unit_index_of(units, format_locator(loc))
+        idx = _unit_index_of(units, format_locator(loc))
+        if idx is None:
+            located = False
+            cursor = 0
+        else:
+            cursor = idx
     text, nxt = render_read(npath, kind, units, cursor or 0,
                             format_locator(loc) if loc else None,
                             revision=entry.get("revision") or "")
+    if located and loc is not None and units:
+        # **实际读到的起点要和锚点对上**（2026-11-30 第二轮 P1-3）：xlsx 的
+        # 单元是「25 行一包」的，`Sheet2!B30` 落在 `Sheet2!A26` 那一块——正文
+        # 从第 26 行开始，而首行写着 B30，AI 会以为读到了第 30 行。真精确到行
+        # 时不必提示；从块首或最近块读起时如实说一句。
+        want = format_locator(loc)
+        got = str((units[cursor] or {}).get("at") or "") if cursor < len(units) else ""
+        if got and got != want and _sheet_of_at(got).lower() == _sheet_of_at(want).lower():
+            text = ("[note: 表格按块索引（每块 %d 行），位置「%s」从块首「%s」开始读；"
+                    "块内数据都在下面。]\n\n" % (25, want, got)) + text
+    if not located:
+        # 首行已经说了「看的是 X，但索引里没有这个位置」——绝不让 AI 以为读到了
+        first = str((units[0] or {}).get("at") or "") if units else ""
+        text = ("[note: 索引里没有位置「%s」，下面从文档开头（%s）读起；"
+                "要精确读某处请用完整路径#锚点，或先用 search_document 定位。]\n\n"
+                % (format_locator(loc), first or "起始")) + text
     # 截断如实告知（a706 评审 B5）：索引只收了前 N 条，AI 必须知道
     if entry.get("units_truncated"):
         text += ("\n\n[note: this document has %d text blocks; only the first %d "
@@ -460,25 +590,99 @@ def api_doc_read():
 
 
 def _unit_index_of(units, at):
-    """锚点 → 起始单元下标。找不到返回 0（从头读，不比原来差）。
+    """锚点 → 起始单元下标。找不到返回 None（调用方必须如实告知）。
 
-    匹配规则按「单元 at 与目标锚点的包含关系」：
+    匹配规则（2026-11-30 评审 P1-3 后重写）：
       · 完全相等 → 命中；
-      · 目标是范围/单页（page:3），单元是 page:3 → 命中；
-      · 目标是块级（p:14），单元是 p:14 → 命中。
-    文档的 units 是逐页/逐块的，所以有 at 就能定位。
+      · 单元是范围、目标是其中某页（单元 `page:2-4`，目标 `page:3`）→ 命中；
+      · 目标是范围、单元在其首项（目标 `page:2-4`，单元 `page:2`）→ 命中；
+      · **表级锚点**（`Sheet2` / `'Sheet 2'`）：文档是 xlsx 时，命中该表首行
+        单元（`Sheet2!A1`，实际取该表里第一条）——大纲给出的就是裸表名，
+        原来走字符串相等永远对不上，`read_document("book.xlsx#Sheet2")` 会
+        静默从第一张表读起（评审 P1-3）。
+
+    找不到返回 None。**原来是返回 0**，调用方据此从开头读、却把目标锚点写进
+    首行——读出来的内容和 `at` 对不上，AI 无从察觉。
     """
     if not at:
         return 0
     for i, u in enumerate(units):
         if str(u.get("at") or "") == at:
             return i
-    # 退一步：单元 at 以目标为前缀（范围锚点 page:2-4 落在 page:2 起的单元）
     base = at.split("-")[0] if "-" in at else at
     for i, u in enumerate(units):
         if str(u.get("at") or "") == base:
             return i
-    return 0
+    # 单元是范围、目标落在范围内（page:2-4 里的 page:3）
+    for i, u in enumerate(units):
+        ua = str(u.get("at") or "")
+        if "-" in ua and _range_covers(ua, at):
+            return i
+    # 表级锚点 → 该表的第一条单元
+    sheet = _sheet_of_at(at)
+    if sheet:
+        want = sheet.lower()
+        # **先按行号找块**（2026-11-30 第二轮 P1-3 后半）：`Sheet2!B30` 应该落到
+        # 含第 30 行的那一块（每块 25 行 → 第 2 块），不是该表第一块。
+        m = re.search(r"!\s*\$?[A-Za-z]{1,3}\$?(\d+)\s*$", at)
+        if m:
+            row = int(m.group(1))
+            best, best_lo = None, None
+            for i, u in enumerate(units):
+                ua = str(u.get("at") or "")
+                if _sheet_of_at(ua).lower() != want:
+                    continue
+                rng = re.search(r"!\s*\$?[A-Za-z]{1,3}\$?(\d+)\s*(?::\s*\$?[A-Za-z]{1,3}\$?(\d+))?\s*$", ua)
+                if not rng:
+                    continue
+                lo = int(rng.group(1))
+                hi = int(rng.group(2) or lo)
+                if lo <= row <= hi:
+                    return i
+                # **起点不大于目标行的最大块**（2026-11-30 第三轮评审）：
+                # 原来用「离目标行最近」判，每块最后一行会选到下一块——
+                # `B25` 离 `A26` 距离 1、离 `A1` 距离 24，结果落到 A26。
+                # 正确语义是「含这一行的那块」：块区间 [lo, hi] 若不含，就取
+                # 起点 lo 不大于 row 的最后一块（块尾行归本块，按 25 行一块
+                # 的 ch 口径 hi 本应覆盖到 lo+24，这里的 hi 是单元实际最后一行，
+                # 可能因为该行全空而提前）。
+                if lo <= row and (best is None or lo > best_lo):
+                    best, best_lo = i, lo
+            if best is not None:
+                return best
+        for i, u in enumerate(units):
+            us = _sheet_of_at(str(u.get("at") or ""))
+            if us and us.lower() == want:
+                return i
+    return None
+
+
+def _range_covers(unit_at, target):
+    """单元锚点 `page:2-4` 是否覆盖目标 `page:3`。看不懂就返回 False。"""
+    try:
+        head, tail = unit_at.split("-", 1)
+        pfx, a = head.rsplit(":", 1)
+        b = tail.strip()
+        t = target.strip()
+        if not t.startswith(pfx + ":"):
+            return False
+        n = int(t[len(pfx) + 1:])
+        return int(a) <= n <= int(b)
+    except Exception:
+        return False
+
+
+def _sheet_of_at(at):
+    """`Sheet2!A1` / `'Sheet 2'!B3` / `Sheet2` → 表名；不是表级/单元锚点返回空。"""
+    s = str(at or "").strip()
+    if not s:
+        return ""
+    if "!" in s:
+        s = s.rsplit("!", 1)[0]
+    s = s.strip()
+    if s.startswith("'") and s.endswith("'") and len(s) >= 2:
+        s = s[1:-1].replace("''", "'")
+    return s
 
 
 @bp.route("/api/doc/search", methods=["POST"])
@@ -543,10 +747,18 @@ def api_doc_report_open():
     req_id = data.get("req_id") or ""
     doc = data.get("document") or {}
     path = doc.get("path") or ""
+    # **silent 回传不改视图状态**（2026-11-30 第三轮评审 P1-4 的另一半）：
+    # read / search 未命中索引时走同一条 doc_open 通道去拿解析结果，前端会
+    # 回传（后端在等它建索引，这条不能省）。但原来这里无条件 `view_set`，
+    # 于是「AI 读一段」之后 get_view 和纯位置锚点解析都指向 AI 读的那份
+    # 文档，而不是用户正在看的那份——`at`/`selection` 也一起被清空。
+    # 前端在静默请求的回传里带 `silent: true`，这里据此跳过。
+    silent = bool(data.get("silent"))
     if data.get("ok") and path:
         st.index_store(path, doc.get("revision") or st.revision_of(path), doc,
                        doc.get("units") or [])
-        st.view_set(path, doc.get("kind") or "", "", {"text": ""})
+        if not silent:
+            st.view_set(path, doc.get("kind") or "", "", {"text": ""})
     if not req_id:
         # 手动打开的登记：没有等待方，到此为止
         return jsonify({"ok": True})
@@ -588,15 +800,18 @@ def api_doc_stat():
     path = (request.args.get("path") or "").strip()
     if not path:
         return _err("invalid_path", "缺少 path 参数")
-    from src.app_state import reject_win_devpath
-    if reject_win_devpath(path):
-        return _err("invalid_path", "路径包含 Windows 保留设备名")
-    # UNC：放在 os.stat 之前（stat 本身就会触发网络访问）
-    if path.startswith(("\\\\", "//")) or path.lower().startswith("\\\\?\\unc\\"):
-        return _err("invalid_path", "不支持网络路径（UNC）")
+    # **与 request_base_dir 共用一份口径**（2026-11-30 第三轮评审）：
+    # 原来这里是自己写的一份 `startswith(("\\\\", "//"))`，混用分隔符的
+    # `/\\host\share` 不在两个前缀里，照样走到 `os.stat` 去建 SMB 连接。
+    # `_net_path` 会先把分隔符归一，两处从此同一判据。
+    if _net_path(path):
+        return _err("invalid_path", "不支持网络路径（UNC）或保留了设备名")
     try:
         s = os.stat(path)
     except OSError:
         return jsonify({"ok": False, "err": "文件不存在"}), 400
     return jsonify({"ok": True, "size": s.st_size, "mtime": s.st_mtime,
                     "revision": "%d:%d" % (s.st_size, int(round(s.st_mtime * 1000)))})
+
+
+# ================================================================

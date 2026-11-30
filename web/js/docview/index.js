@@ -12,7 +12,7 @@
 // 分屏那部分（harness-pane.js）在 Step 2 的第二段落接。
 // ============================================================
 
-import { registerRenderer, mount } from './core.js';
+import { registerRenderer, mount, mountDetached } from './core.js';
 import { createDocxInstance } from './docx.js';
 import { createPdfInstance } from './pdf.js';
 import { createXlsxInstance } from './xlsx.js';
@@ -29,6 +29,7 @@ registerRenderer('image', createImageInstance);
 
 const DocView = {
   mount,
+  mountDetached,
   kindOfPath,
   parseAnchor,
   isDocPath,

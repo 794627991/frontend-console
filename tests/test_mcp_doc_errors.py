@@ -143,3 +143,7 @@ def test_mcp_does_not_import_devtools_cdp():
         os.path.abspath(__file__))), "src", "mcp_server.py"), encoding="utf-8").read()
     assert "from src.devtools_cdp import" not in src
     assert "from devtools_cdp import" not in src
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

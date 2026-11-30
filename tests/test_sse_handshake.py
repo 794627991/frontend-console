@@ -14,6 +14,9 @@
 import io
 import os
 import re
+import sys
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -40,11 +43,19 @@ def test_hello_frame_uses_plain_data_with_type():
         assert '"type": "hello"' in src, "%s 的握手帧没有 type 字段" % rel
 
 
-def test_frontend_listens_for_hello():
-    """前端必须显式监听 hello（后端改格式后仍要对得上）。"""
+def test_frontend_consumes_handshake_on_default_event():
+    """前端必须在**默认事件**上消费握手帧（2026-11-30 评审 P3）。
+
+    历史：a709 把后端从命名事件 `event: hello` 改成 `data: {"type":"hello"}`，
+    前端却补了一个 `addEventListener('hello')`——那条监听永远不会触发，是死
+    代码，而本用例原来的写法把它钉成了「必须存在」。现在钉的是真正生效的路径。
+    """
     txt = _read("web/js/harness/shell.js")
-    assert "addEventListener('hello'" in txt, \
-        "shell.js 没有监听 hello，徽标仍可能停在旧值"
+    assert "onmessage" in txt, "没有在默认事件上消费握手帧"
+    code = "\n".join(l for l in txt.splitlines()
+                     if not l.lstrip().startswith("//"))
+    assert "addEventListener('hello'" not in code, \
+        "后端已不发命名事件 hello，这个监听器永远不会触发（死代码）"
 
 
 def test_proxy_badge_has_fallback_poll():
@@ -72,3 +83,7 @@ def test_sense_drops_hello_frame():
     txt = _read("web/js/sense.js")
     assert "type === 'hello'" in txt or 'type === "hello"' in txt, \
         "sense.js 没丢弃 hello 帧，会落进业务分支"
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

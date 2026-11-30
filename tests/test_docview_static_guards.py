@@ -262,9 +262,11 @@ def test_xlsx_refetches_controller_per_sheet():
     i = txt.find("const buildUnits = async () => {")
     assert i > 0
     seg = txt[i:i + 3200]
+    # **按剔除注释后的代码数**（2026-11-30 评审 P3）：原来数的是含注释的
+    # `seg`，注释里写一句「ctrl()」就能让计数过关。
     code = "\n".join(l for l in seg.splitlines()
                      if not l.lstrip().startswith("//"))
-    assert seg.count("ctrl()") >= 3, \
+    assert code.count("ctrl()") >= 3, \
         "buildUnits 里 ctrl() 调用次数过少——多半又只取了一次快照"
 
 

@@ -566,3 +566,203 @@ def test_read_bare_locator_without_view_gives_clear_error(client):
     assert r.status_code == 400
     err = r.get_json()["err"]
     assert "无法确定" in err, "报错仍是路径问题：%s" % err
+
+
+# ================================================================
+# 2026-11-30 第二轮评审：P1-2 / P1-3 / P1-4 / P1-5 的修复点
+# 上一轮只修了代码，没补用例（对面复核指出）
+# ================================================================
+
+def _index(path, units, kind="docx"):
+    st.view_set(path, kind, "", "")
+    st.index_store(path, "rev1", {"path": path, "kind": kind, "revision": "rev1",
+                                  "outline": [], "units": units}, units)
+
+
+def test_read_bare_locator_wrong_kind_reports_type_mismatch(client, docx_file):
+    """视图是 docx 却给 pdf 的 `page:2` → 明确报类型不符，不是静默读错。
+
+    （2026-11-30 评审 P1-2：xlsx 的 parse_locator 认任何非空串，旧回退
+    让「任一类型认得出」恒成立，然后用错误类型的解析器读。）
+    """
+    _index(docx_file, [{"at": "p:1", "text": "第一段"}])
+    r = client.post("/api/doc/read", json={"anchor": "page:2"})
+    assert r.status_code == 400
+    err = r.get_json()["err"]
+    assert "pdf" in err and "docx" in err, err
+
+
+def test_read_bare_locator_with_slash_is_not_treated_as_path(client):
+    """`slide:3/shape:7` 含斜杠但是锚点，不能报「文件不存在」。
+
+    （2026-11-30 第二轮 P1-2 后半：旧守卫要求「不含斜杠」。）
+    """
+    r = client.post("/api/doc/read", json={"anchor": "slide:3/shape:7"})
+    assert r.status_code == 400
+    assert "文件不存在" not in r.get_json()["err"], r.get_json()["err"]
+
+
+def test_read_xlsx_sheet_by_row_lands_in_right_block():
+    """`Sheet2!B30` 要落到含第 30 行的那一块，不是该表第一块。
+
+    （2026-11-30 第二轮 P1-3 后半：单元是 25 行一包。）
+    """
+    units = [{"at": "Sheet1!A1"}, {"at": "Sheet1!A26"},
+             {"at": "Sheet2!A1"}, {"at": "Sheet2!A26"}, {"at": "Sheet2!A51"}]
+    assert api._unit_index_of(units, "Sheet2!B30") == 3      # 26~50 行那块
+    assert api._unit_index_of(units, "Sheet2!B5") == 2       # 第 1 块
+    assert api._unit_index_of(units, "Sheet2!B60") == 4
+    assert api._unit_index_of(units, "Sheet2") == 2          # 裸表名 → 首块
+    assert api._unit_index_of(units, "'Sheet2'") == 2
+
+
+def test_read_locates_block_and_says_so(monkeypatch):
+    """从块首读起时要如实说明实际起点，不能只写目标锚点。"""
+    units = [{"at": "Sheet2!A1", "text": "1-25"},
+             {"at": "Sheet2!A26", "text": "26-50"}]
+    captured = {}
+
+    def fake_open(path, at="", notify=True, locate=False):
+        captured["locate"] = locate
+        return path, "xlsx", {"units": units, "revision": "r1", "info": {}}, None
+
+    monkeypatch.setattr(api, "_open", fake_open)
+    monkeypatch.setattr(api.st, "view_get", lambda: {"path": "a.xlsx"})
+    from flask import Flask
+    app = Flask(__name__)
+    app.register_blueprint(api.bp)
+    c = app.test_client()
+    r = c.post("/api/doc/read", json={"anchor": "a.xlsx#Sheet2!B30"})
+    j = r.get_json()
+    assert j["ok"], j
+    assert "从块首" in j["text"], j["text"][:200]
+    assert captured["locate"] is False, "read 不该让前端定位"
+
+
+def test_open_payload_not_silent_and_carries_at(monkeypatch):
+    """`open` 要带 at、不带 silent；`read` 反过来（2026-11-30 P1-4）。"""
+    seen = {}
+
+    def fake_wait(action, payload, timeout, timeout_err=None):
+        seen.update(payload)
+        return {"ok": True, "document": {"units": [], "revision": "r"}}
+
+    monkeypatch.setattr(api.st, "wait_for", fake_wait)
+    monkeypatch.setattr(api.st, "revision_of", lambda p: "r")
+    monkeypatch.setattr(api.st, "index_get", lambda p, r: None)
+    monkeypatch.setattr(api.st, "validate_path", lambda p, b=None: (p, "docx"))
+    monkeypatch.setattr(api.st, "index_store", lambda *a, **k: {"units": []})
+    monkeypatch.setattr(api, "request_base_dir", lambda: "D:/x")
+
+    api._open("a.docx", "p:3", locate=True)
+    assert seen.get("at") == "p:3" and not seen.get("silent")
+
+    seen.clear()
+    api._open("a.docx", "p:3", notify=False, locate=False)
+    assert "at" not in seen and seen.get("silent") is True
+
+
+def test_net_path_normalizes_mixed_separators():
+    r"""混用分隔符的网络路径也要认出来（两处口径统一）。"""
+    assert api._net_path("/" + "\\" + "server\\share\\a.docx")
+    assert api._net_path("\\" + "\\" + "server\\share")
+    assert api._net_path("//server/share")
+    assert not api._net_path("D:/docs/a.docx")
+
+
+def test_request_base_dir_rejects_unc_without_isdir(monkeypatch, client):
+    r"""`base_dir` 是 UNC 时不能 `isdir`（会建 SMB 连接）。"""
+    calls = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(api.os.path, "isdir",
+                        lambda p: calls.append(p) or real_isdir(p))
+    r = client.post("/api/doc/open", json={"path": "a.docx",
+                                           "base_dir": "\\" + "\\" + "host\\share"})
+    assert r.status_code == 400
+    assert not any("host" in str(c) for c in calls), "isdir 被网络路径调用了"
+
+
+def test_looks_like_locator():
+    for s in ("p:14", "slide:3/shape:7", "t:2/r3c1", "page:2-4", "Sheet2!B30"):
+        assert api._looks_like_locator(s), s
+    for s in ("docs/a.docx", "report.pdf", "foo", ""):
+        assert not api._looks_like_locator(s), s
+
+
+# ================================================================
+# 2026-11-30 第三轮评审
+# ================================================================
+
+def test_api_stat_rejects_mixed_separator_unc(client):
+    r"""混用分隔符的 UNC 也必须拦住（上一版只管两个前缀，漏了 `/\\`）。"""
+    p = "/" + "\\" + "host\\share\\a.docx"
+    r = client.get("/api/doc/stat", query_string={"path": p})
+    assert r.status_code == 400, r.get_json()
+    assert "UNC" in r.get_json()["err"]
+
+
+def test_read_bare_sheet_name_in_xlsx_view(client, monkeypatch):
+    """表格视图下 `read_document("汇总")` 要能读——裸表名是大纲给出的形态。
+
+    2026-11-30 第三轮评审：上一版要求锚点必须含 `:`/`!`，把 a709 修好的
+    裸表名读取挡了回去（实测报「文件不存在」）。
+    """
+    path = "D:/x/book.xlsx"
+    units = [{"at": "Sheet1!A1", "text": "表1"},
+             {"at": "汇总!A1", "text": "汇总表"}]
+    monkeypatch.setattr(api.st, "view_get",
+                        lambda: {"path": path, "kind": "xlsx", "at": "", "selection": ""})
+    monkeypatch.setattr(api, "_open", lambda *a, **k: (
+        path, "xlsx", {"units": units, "revision": "r", "info": {}}, None))
+    r = client.post("/api/doc/read", json={"anchor": "汇总"})
+    j = r.get_json()
+    assert j["ok"], j
+    assert j["at"] in ("汇总", "'汇总'"), j["at"]
+    assert "汇总表" in j["text"], j["text"][:200]
+
+
+def test_read_unknown_sheet_name_reports_sheet_not_file(client, monkeypatch):
+    """表格视图下给了不存在的表名 → 说「索引里没有这个位置」，不是「文件不存在」。
+
+    判定点在 `_open` 拿到 units 之后（那时才知道表存不存在），所以这里放行
+    `_open`、让 units 里没有那张表。
+    """
+    path = "D:/x/book.xlsx"
+    units = [{"at": "Sheet1!A1", "text": "表1"}]
+    monkeypatch.setattr(api.st, "view_get",
+                        lambda: {"path": path, "kind": "xlsx", "at": "", "selection": ""})
+    monkeypatch.setattr(api, "_open", lambda *a, **k: (
+        path, "xlsx", {"units": units, "revision": "r", "info": {}}, None))
+    r = client.post("/api/doc/read", json={"anchor": "不存在的表"})
+    j = r.get_json()
+    # 表不存在 → 读到了内容但必须**明确说明这个位置没找到**，绝不能装作定位成功
+    assert j["ok"], j
+    assert "索引里没有" in j["text"], j["text"][:200]
+    assert "Sheet1" in j["text"], j["text"][:200]
+
+
+def test_report_open_silent_does_not_touch_view():
+    """静默回传只登记索引，不改视图状态（2026-11-30 第三轮 P1-4）。"""
+    from flask import Flask
+    app = Flask(__name__)
+    app.register_blueprint(api.bp)
+    c = app.test_client()
+    st.reset_all()
+    try:
+        doc = {"path": "D:/x/a.docx", "kind": "docx", "revision": "r1", "units": []}
+        c.post("/api/doc/report_open", json={"req_id": "", "ok": True,
+                                             "silent": True, "document": doc})
+        assert st.view_get().get("path") in ("", None), st.view_get()
+        # 非静默（用户手动打开）照旧登记视图
+        c.post("/api/doc/report_open", json={"req_id": "", "ok": True, "document": doc})
+        assert st.view_get().get("path") == "D:/x/a.docx", st.view_get()
+    finally:
+        st.reset_all()
+
+
+def test_unit_index_block_tail_stays_in_own_block():
+    """块尾行不能落到下一块（`B25` 是第 1 块最后一行）。"""
+    units = [{"at": "Sheet2!A1"}, {"at": "Sheet2!A26"}, {"at": "Sheet2!A51"}]
+    assert api._unit_index_of(units, "Sheet2!B25") == 0
+    assert api._unit_index_of(units, "Sheet2!B50") == 1
+    assert api._unit_index_of(units, "Sheet2!B26") == 1

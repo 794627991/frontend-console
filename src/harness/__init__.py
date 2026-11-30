@@ -105,49 +105,24 @@ def _git_version_sync(root):
 
 
 # ---------------------------------------------------------------
-# 工作区指纹（2026-11-27 用户实测：改完前端文件刷新页面没效果）
+# 前端资源缓存：**不需要版本指纹**（2026-11-30 第二轮评审 P2 的定论）
 #
-# 版本串原来只反映 **git HEAD**：改了 `web/js/*.js` 但没提交时，`?v=` 不变，
-# 浏览器继续用缓存里的旧脚本——「改了没效果」，而且没有任何提示（不像后端
-# 改动那样有「请重启生效」的横幅）。用户实测：代理徽标的修复明明写了，
-# 刷新页面仍是旧行为。
-#
-# 修法：把几个前端入口目录的**最新修改时间**拼进版本串。这样开发期改任何
-# 一个前端文件，刷新页面立刻生效，不必先提交。
-# **只算 mtime**（不哈希文件内容）：几十个文件也只要几十次 stat，毫秒级；
-# 打包形态下这些目录在 _MEIPASS 里，mtime 是构建时间，一样有效。
+# 这里曾加过「工作区 mtime 指纹」拼进 `?v=`，起因是用户实测「改完前端文件
+# 刷新没效果」。两轮评审查清了真因，指纹从来不起作用：
+#   · `src/server.py` 的 `_no_cache_static` 是全局 after_request，对
+#     `text/html` / `application/javascript` / `text/css` 一律下发
+#     `Cache-Control: no-cache, no-store, must-revalidate`——实测两个前端入口
+#     文件的响应头就是这一串。浏览器根本不存 JS/CSS，`?v=` 取什么值都不影响
+#     是否用旧脚本。
+#   · 源码形态前端是 `send_from_directory` 磁盘直读；`_mem_web` 只在
+#     `HARNESS_DEBUG_WEB` + 加密门户形态下生效，源码树里没有 `.enc`，也不设
+#     那个开关，所以走的仍是磁盘。
+#   · `HARNESS_VERSION` 是导入期求值一次的常量，指纹也只在后端启动时算一次
+#     ——「改一个前端文件立刻生效」这个承诺本来就不成立。
+# 真正的「改了没效果」是页面里那份旧 Element/会话缓存，靠刷新页面解决；
+# 引擎实例（xlsx/pptx）内存里的旧代码靠重开标签页解决。
+# 所以指纹整段删除，版本串回到「git HEAD + 短哈希」，语义如实。
 # ---------------------------------------------------------------
-
-_WATCH_DIRS = ("web/js", "web/style")     # 相对仓库根
-
-
-def _worktree_sig(root):
-    """前端目录的最新 mtime（秒级整数）。目录不存在返回 0。"""
-    import os
-    newest = 0
-    for rel in _WATCH_DIRS:
-        base = os.path.join(root, *rel.split("/"))
-        if not os.path.isdir(base):
-            continue
-        for dirpath, _dirs, files in os.walk(base):
-            for fn in files:
-                if not fn.endswith((".js", ".css", ".html")):
-                    continue
-                try:
-                    m = os.stat(os.path.join(dirpath, fn)).st_mtime
-                except OSError:
-                    continue
-                if m > newest:
-                    newest = m
-    return int(newest)
-
-
-def _with_worktree_sig(ver, root):
-    """版本串后面加工作区指纹（有改动才加，没改动保持干净）。"""
-    sig = _worktree_sig(root)
-    if not sig:
-        return ver
-    return ("%s-w%d" % (ver, sig)) if ver else ("w%d" % sig)
 
 
 def _git_harness_version():
@@ -195,14 +170,11 @@ def _git_harness_version():
     if sig:
         csig, cver = _read_version_cache()
         if csig == sig and cver:
-            # 快路径：仓库自上次启动未变。**工作区指纹仍要现算**——改了
-            # 前端文件但没提交时 HEAD 不变，`?v=` 若也只跟 HEAD 走，浏览器
-            # 就会一直用缓存的旧脚本（2026-11-27 用户实测：改完刷新没效果）。
-            return _with_worktree_sig(cver, d)
+            return cver                    # 仓库自上次启动未变
     ver = _git_version_sync(d)
     if ver and sig:
-        _write_version_cache(sig, ver)    # 缓存存**不带指纹**的基准串
-    return _with_worktree_sig(ver, d)
+        _write_version_cache(sig, ver)
+    return ver
 
 
 HARNESS_VERSION = _git_harness_version() or _HARNESS_FALLBACK

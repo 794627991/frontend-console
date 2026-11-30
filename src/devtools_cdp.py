@@ -55,38 +55,45 @@ _ALLOWED_CALLERS = ("ai_browser",)
 _DEFAULT_CDP_PORT = 9222
 
 
-def _isolated_port_set():
-    """**实际要连的端口**是不是隔离端口。
+def _isolated_port_set(port=None):
+    """**这次调用实际要连的端口**是不是隔离端口。
 
     a706 评审（2026-11-27）：原来读的是 `os.environ["FC_CDP_PORT"]`，而真正
-    连接的端口是模块导入时求值一次的 `_DEBUG_PORT`（:158）——两者脱钩。
-    pytest 进程里先 import 本模块、再设环境变量，豁免成立但连的仍是真实
-    工具的 9222（实测复现：`_isolated_port_set()` 为 True，`_DEBUG_PORT`
-    还是 9222）。
+    连接的端口是模块导入时求值一次的 `_DEBUG_PORT`——两者脱钩。
 
-    现在只看 `_DEBUG_PORT`——它就是 socket 实际会去的那个值，没有第二种可能。
+    a706 的修法是「只看 `_DEBUG_PORT`」，但那只对 `find_cdp()` 成立：
+    `list_targets(cdp_port)` / `CdpSession(cdp_port, ...)` 连的是**调用方
+    传进来的参数**，与 `_DEBUG_PORT` 毫无关系（2026-11-30 评审 P1-1）。后果两面：
+      · 回归套件 headless 模式连自己起的 Chrome 随机端口，被整体拒绝；
+      · 反过来，只要 `FC_CDP_PORT` 不是 9222，传 9222 也能过闸。
+
+    现在按**实际端口**判：调用方给了 `port` 就用它，没给才退回 `_DEBUG_PORT`
+    （`find_cdp` 没有端口参数，它连的就是 `_DEBUG_PORT`）。
     """
-    try:
-        p = _DEBUG_PORT
-    except NameError:      # 模块尚未完成初始化（理论不可达）
-        return False
+    if port is None:
+        try:
+            p = _DEBUG_PORT
+        except NameError:      # 模块尚未完成初始化（理论不可达）
+            return False
+    else:
+        p = port
     return isinstance(p, int) and 0 < p <= 65535 and p != _DEFAULT_CDP_PORT
 
 
-def _caller_allowed():
+def _caller_allowed(port=None):
     """当前调用栈里是否有合法调用方。
 
     放行条件（**两条路径，命中其一即可**）：
       A. 测试隔离豁免：进程处于测试身份（PYTEST_CURRENT_TEST 或导入过 pytest，
-         或入口脚本是本仓库 tests/ 下的文件）**且**实际要连的端口不是 9222
-         （`_isolated_port_set()` 读 `_DEBUG_PORT`，见下）；
+         或入口脚本是本仓库 tests/ 下的文件）**且**这次实际要连的端口不是 9222
+         （`port` 由调用方传入真实端口，见 `_isolated_port_set`）；
       B. 调用栈里有 ai_browser 的帧（含 `python src/ai_browser.py` 的
          __main__ 帧，按绝对路径认，见 _frame_allowed）。
     都不命中 → 拒绝。这条不追求密码学强度（同机同用户，真要绕总能绕），
     目的是让「随手写个脚本裸连」在**第一次尝试就报错**，把默认行为掰到
     合法通道上。
     """
-    if _isolated_port_set() and _is_test_process():
+    if _isolated_port_set(port) and _is_test_process():
         return True
     allow = set()
     f = sys._getframe(1)
@@ -125,19 +132,35 @@ def _frame_allowed(f):
 
     __main__ 的帧：ai_browser.py 被当脚本运行时模块名是 __main__，按**绝对
     路径**认（a706 评审 B1-3：原来只比 basename，脚本改名 `ai_browser.py`
-    放在任意目录就过闸）。"""
+    放在任意目录就过闸）。
+
+    **用 `f_code.co_filename` 判，不看 `__name__` / `__file__`**（2026-11-30
+    评审 P2）：那两个是模块 globals 里的可写属性，调用方一行
+    `g["__file__"] = ".../ai_browser.py"` 就能伪造。`co_filename` 是编译时
+    写进 code object 的，改它要替换整帧。
+    """
+    # 帧的代码来自哪个文件——编译期写进 code object，伪造要替换整帧
+    fn = str(getattr(f.f_code, "co_filename", "") or "")
+    if not fn:
+        return False
+    fn = os.path.normcase(os.path.abspath(fn))
+    # ① 直接来自 ai_browser.py（按包导入或当脚本跑，文件都是同一个）
+    if fn in _ALLOWED_PATHS:
+        return True
+    # ② 模块名兜底：ai_browser 内部再 import 出来的短函数（如 _cdp.eval_on
+    #    的闭包）帧文件名仍是 ai_browser.py，上面那条已覆盖；这里保留模块名
+    #    判据只为兼容 `exec(compile(...))` 形态（文件信息不可靠）。
     g = f.f_globals
     mod = str(g.get("__name__") or "")
     if mod == "__main__":
-        p = str(g.get("__file__") or "")
-        if not p:
-            return False
-        return os.path.normcase(os.path.abspath(p)) in _ALLOWED_PATHS
+        return False          # __main__ 且文件名不是 ai_browser → 假的
     return mod.split(".")[-1] in _ALLOWED_CALLERS
 
 
-def _guard_caller(what):
-    if not _caller_allowed():
+def _guard_caller(what, port=None):
+    """过了 guard 才继续。`port` 是**这次实际要连的端口**——测试隔离豁免
+    按它判（2026-11-30 评审 P1-1：原来只看 `_DEBUG_PORT`，与实际连接脱钩）。"""
+    if not _caller_allowed(port):
         raise DevtoolsError(
             "禁止裸连 CDP（2026-11-26 用户令）：%s 只能由 src.ai_browser 调用。"
             "**不允许直接操作工具本体**——工具界面就是一个 http://127.0.0.1:<port>/ "
@@ -199,13 +222,6 @@ class CdpUnavailable(DevtoolsError):
                          "9222 检查后重启工具")
 
 
-class TargetNotFound(DevtoolsError):
-    def __init__(self, targets_summary):
-        super().__init__("未找到工具页面 target。现有 targets：\n%s\n"
-                         "窗口可能刚关闭或页面未加载完，稍候重试"
-                         % (targets_summary or "（无）"))
-
-
 class CdpError(DevtoolsError):
     def __init__(self, msg, code="generic"):
         super().__init__(msg)
@@ -243,36 +259,12 @@ def list_targets(cdp_port, timeout=3.0):
 
     **也要过 guard**（a706 评审 B1-2）：这是唯一一条能直接打到任意 CDP 口
     的公开函数——`tests/regression/cdp_lib.py` 就靠它读真实工具的 9222。
-    有 guard 的只有 find_cdp / find_page_target / CdpSession，漏了这条
+    有 guard 的只有 find_cdp / CdpSession（原还有 find_page_target，2026-11-30
+    评审 P3：它零调用方，与 a707 删掉的两个死函数同类，一并删除），漏了这条
     等于铁律在发现层留了正门。
     """
-    _guard_caller("list_targets")
+    _guard_caller("list_targets", cdp_port)
     return _list_targets_raw(cdp_port, timeout)
-
-
-def find_page_target(cdp_port, backend_origin):
-    """过滤工具主页面 target（type=page 且 url 以后端 origin 开头）。
-    返回 target dict；零命中抛 TargetNotFound（带全部 targets 摘要）。
-
-    **优先取 url 正好是 origin + "/" 的那个**。原来的 `hits[0]` 在截图浮窗
-    （`/web/screenshot.html`）、其它以同一 origin 开的辅助页存在时会指错页面
-    ——实测：截图窗口开着时 `devtools_*(target="app")` 一直操作的是
-    fc-snip 那个空壳页，`window.DocView` 当然是 undefined，看起来像「前端没加载」。
-    """
-    _guard_caller("find_page_target")
-    targets = [t for t in _list_targets_raw(cdp_port)
-               if t.get("type") == "page"]
-    hits = [t for t in targets
-            if str(t.get("url", "")).startswith(backend_origin)]
-    if not hits:
-        summary = "\n".join(
-            "  - [%s] %s" % (t.get("type", "?"),
-                             (t.get("title") or t.get("url") or "?")[:60])
-            for t in targets[:8])
-        raise TargetNotFound(summary)
-    exact = [t for t in hits
-             if str(t.get("url", "")).rstrip("/") == backend_origin.rstrip("/")]
-    return (exact or hits)[0]
 
 
 class CdpSession(object):
@@ -281,7 +273,7 @@ class CdpSession(object):
     这是「事件与响应交错」的正解；collect = 订阅窗口。"""
 
     def __init__(self, cdp_port, target_id, timeout=3.0):
-        _guard_caller("CdpSession")
+        _guard_caller("CdpSession", cdp_port)
         self._ws_mod = _load_ws()
         self._url = "ws://127.0.0.1:%d/devtools/page/%s" % (cdp_port, target_id)
         self._timeout = timeout
@@ -455,14 +447,20 @@ class CdpSession(object):
                 pass
 
 
-def eval_on(cs, js_expression, timeout=10.0, max_len=4000):
+def eval_on(cs, js_expression, timeout=10.0, max_len=4000, context_id=None):
     """在已连的 CdpSession 上 Runtime.evaluate（awaitPromise+returnByValue）
-    → 结果文本（截断）。devtools_cdp.evaluate 与 ai_browser 共用这一段。"""
+    → 结果文本（截断）。devtools_cdp.evaluate 与 ai_browser 共用这一段。
+
+    `context_id`：在指定的执行上下文里求值（隔离世界）。AI 浏览器的离屏检测
+    用它把状态放进 `Page.createIsolatedWorld` 的独立 global——页面里改全局
+    变量/原型链都看不到那份状态（2026-11-30 评审 P0 第 3、4 条）。
+    """
+    params = {"expression": js_expression,
+              "returnByValue": True, "awaitPromise": True}
+    if context_id:
+        params["contextId"] = context_id
     try:
-        res = cs.send("Runtime.evaluate", {
-            "expression": js_expression,
-            "returnByValue": True, "awaitPromise": True,
-        }, timeout=timeout)
+        res = cs.send("Runtime.evaluate", params, timeout=timeout)
     except CdpError as e:
         if getattr(e, "code", "") == "expr":
             raise CdpError("表达式异常: %s" % e)

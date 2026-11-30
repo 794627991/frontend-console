@@ -1929,6 +1929,16 @@ function buildClaudeHarnessTab(opts = {}) {
     if (_HG.pop === 'model') { closePop(); return; }
     await modelPopOpen(e.currentTarget);
   };
+  // 程序化打开（/model 命令、斜杠菜单）——窄屏下 [data-hg-model] 被收进
+  // 「⋯」菜单、display:none，`.click()` 弹层会定位到 (0,0)（2026-11-30
+  // 评审 P3）。统一从可用的锚点里挑：chip 可见就用它，否则用「⋯」按钮。
+  window._hgOpenModelPop = () => {
+    const chip = _hgQ('[data-hg-model]');
+    const more = _hgQ('[data-hg-more]');
+    const anchor = (chip && chip.offsetParent) ? chip : (more || chip);
+    if (_HG.pop === 'model') { closePop(); return; }
+    modelPopOpen(anchor);
+  };
   _hgWrap.addEventListener('click', async (e) => {
     // v2.21：命令菜单点选（内建命令直接执行，技能插入待补参）
     const sit = e.target.closest('.hg-pop.slash .hg-pop-item');
@@ -2091,9 +2101,19 @@ function buildClaudeHarnessTab(opts = {}) {
     if (tv) tv.textContent = _HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认';
     const mv = _hgQ('[data-hg-more-modelval]');
     if (mv) mv.textContent = _HG.model || (_HG.models && _HG.models.default) || '模型';
+    // 窄屏下权限 chip 被藏起来，「变更前确认」的橙色警示改由「⋯」按钮承载
+    // （2026-11-30 评审 P2）。用户改权限时会走 [data-hg-perm] 的分支后
+    // 调 permChipLabel()，那条路也要刷这个类——见 chips.js 的同名同步。
+    if (_hgInputCard) {
+      _hgInputCard.classList.toggle('hg-perm-confirm', _HG.perm === 'confirm');
+    }
   }
   function _hgMoreOpen() {
     _hgMoreSync();
+    // **先关掉同类弹层**（2026-11-30 评审 P2）：`.hg-more-menu` 与 `openPop`
+    // 的 `.hg-pop` 同为 z-index 30，弹层由 `openPop` 追加到 `.hg-card-wrap`
+    // 末尾、树序在后，于是它会盖住菜单下半部分，两个浮层叠在一起。
+    try { closePop(); } catch (_) {}
     _hgMoreMenu.style.display = 'flex';
     _hgMoreBtn.classList.add('open');
     document.addEventListener('click', _hgMoreOutside);

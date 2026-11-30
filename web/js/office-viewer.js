@@ -241,12 +241,26 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
     body.appendChild(host);
     const h = await eng.openDocument(host, kind, buf, { onDone: () => {} });
     if (!h) { body.innerHTML = '<div class="office-err">不支持的文档类型</div>'; return; }
+    // **等引擎期间标签可能已经关了**（2026-11-30 评审 P1-8）：xlsx 等控制器
+    // 最长 8 秒，这段时间 `conn.officeHandle` 还没赋值，`_edCloseNow` 什么也没
+    // 可释放；如果照旧把 handle 挂上去，它就成了没人认领的孤儿——wasm 堆和
+    // worker 一直留着。判据是标签节点是否还挂在文档里（editor.js:1532 关闭时
+    // `conn.tab.remove()`）。
+    if (!conn || !conn.tab || !conn.tab.isConnected) {
+      try { h.dispose(); } catch (_) {}
+      try { host.innerHTML = ''; } catch (_) {}
+      return;
+    }
     conn.officeHandle = h;                 // 关闭标签时 dispose
     const ms = Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0);
     const extra = [];
     if (kind === 'xlsx' && h.sheetName) extra.push('工作表：' + h.sheetName);
     if (h.errors && h.errors.length) extra.push('失败 ' + h.errors.length + ' 页');
-    if (info) info.textContent = [extra.join(' · '), ms + 'ms'].filter(Boolean).join(' · ');
+    if (info) {
+      // 页码会随后由 _ovPptBindPage 追写到同一行，这里把「其余部分」单独存一份
+      info._ovRestTxt = [extra.join(' · '), ms + 'ms'].filter(Boolean).join(' · ');
+      info.textContent = info._ovRestTxt;
+    }
     // Ctrl+滚轮缩放（2026-11-26 用户令，见 _ovDocxBindZoom 注释）
     _ovEngineBindZoom(body, kind, h);
     // **pptx 的实时页码**（2026-11-27 用户令：「PPT 主界面也没有翻页显示（PDF 有，
@@ -302,7 +316,14 @@ function _ovPptBindPage(body, h, info) {
       const d = Math.min(Math.abs(mid - r.top), Math.abs(mid - r.bottom));
       if (d < best) { best = d; cur = n; }
     }
-    if (cur) info.textContent = '第 ' + cur + ' 页 / 共 ' + h.slideCount + ' 页';
+    // **页码只覆盖「页」这一段，别把 ms / 失败页数抹掉**（2026-11-30 评审 P3）：
+    // 渲染完时 info 里有「工作表：X · 失败 N 页 · 123ms」，原来这里整体
+    // `textContent =` 一覆盖，失败提示就没了。改成用 data 槽位分段写。
+    if (cur) {
+      info._ovPageTxt = '第 ' + cur + ' 页 / 共 ' + h.slideCount + ' 页';
+      const rest = info._ovRestTxt || '';
+      info.textContent = rest ? (info._ovPageTxt + ' · ' + rest) : info._ovPageTxt;
+    }
   };
 
   // 引擎的宿主是异步插进来的，监听要等它出现（轮询到能滚为止）

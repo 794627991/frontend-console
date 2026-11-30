@@ -38,6 +38,7 @@ export function createPdfInstance(inst) {
   /** 单页在 scale=1 下的高度（render 里量的第 1 页）。改缩放时按它重算占位高。 */
   let baseH = 800;
   let pageEls = [], rendered = new Set(), textLayers = new Map();
+  const rendering = new Map();       // 页号 → 在途渲染 promise（见 renderPage）
   /** 每页纯文本（parse 时一次取好）。查找靠它定位命中页——
    *  文字层是懒建的，没渲染的页根本没有 DOM 可搜（2026-11-26 用户实测：
    *  「点查找也不能跳转」）。 */
@@ -58,7 +59,22 @@ export function createPdfInstance(inst) {
   };
 
   const renderPage = async (n) => {
-    if (destroyed || rendered.has(n) || !doc) return;
+    if (destroyed || !doc) return;
+    // **渲染中的页要能被等**（2026-11-30 评审 P2）：原来用 `rendered.has(n)`
+    // 直接 return，调用方 `renderPage(n).then(...)` 会在这一页还在画的时候
+    // 就继续往下走——那时文字层还没建，同页第 2 个查找目标就丢了高亮。
+    // 现在把在途的渲染挂成 promise，后到的调用 await 同一份。
+    if (rendered.has(n)) {
+      const p = rendering.get(n);
+      if (p) { try { await p; } catch (_) {} }
+      return;
+    }
+    const task = _renderPageOnce(n);
+    rendering.set(n, task);
+    try { await task; } finally { rendering.delete(n); }
+  };
+
+  const _renderPageOnce = async (n) => {
     rendered.add(n);
     const el = pageEls[n - 1];
     if (!el) return;
@@ -349,6 +365,7 @@ export function createPdfInstance(inst) {
       io = null;
       try { if (doc && doc.destroy) doc.destroy(); } catch (_) {}
       doc = null; pagesEl = null; pageEls = []; rendered.clear(); textLayers.clear();
+      rendering.clear();
     },
   };
 }

@@ -44,6 +44,11 @@
         : (window.ICO ? ICO.shield : '');
       b.classList.toggle('perm-confirm', _HG.perm === 'confirm');   // v3.4.31：确认态橙色醒目
     }   // v3.4.27（用户定调）：权限 chip 图标模式——默认态不显字，非默认显字提醒
+    // 窄屏 chip 被收进「⋯」菜单，橙色提醒转由卡片/菜单承载（2026-11-30 评审 P2）
+    const card = _hgQ('.hg-input-card');
+    if (card) card.classList.toggle('hg-perm-confirm', _HG.perm === 'confirm');
+    const pv = _hgQ('[data-hg-more-permval]');
+    if (pv) pv.textContent = _HG_PERMS[_HG.perm] || _HG_PERMS.auto;
   }
   function thinkChipLabel() {
     const b = _hgQ('[data-hg-think]'); if (b) b.textContent = (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + ' ▾';   // v3.4.33：只显档位值（ZCode 同款）

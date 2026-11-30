@@ -133,6 +133,10 @@ export async function openPptx(container, buf, opts) {
 //   · `readOnly` 默认 false 且带工具栏——D01 要求默认全只读，必须显式传 true。
 //   · 控制器**有批量读**：`getRowsBatchAsync(工作表索引, 起始行, 行数)`
 //     （V04 说「只有单格接口」是误判，那才是 units 文本全空的原因）。
+//     **但它由 `isWorkerBacked` 门控**（a706 评审 B2-2）：未启用时这些字段是
+//     undefined，真正逐格读的是 `getCellDisplayValue`（同步 wasm）。所以
+//     `docview/xlsx.js` 的 buildUnits 走的是同步逐格路径——这里别再把
+//     「有批量接口」当成「一定走批量」。
 // ---------------------------------------------------------------
 export async function openXlsx(container, buf, opts) {
   opts = opts || {};
@@ -194,7 +198,9 @@ export async function openXlsx(container, buf, opts) {
   return {
     kind: 'xlsx',
     get controller() { return C(); },
-    sheetName: (sheetOf(idxNow()) || {}).name || '',
+    // **getter，不是快照**（2026-11-30 评审 P3）：原来这里是 `sheetName: ...` 的
+    // 普通属性，打开时求值一次，用户切表后永远显示第一张表的名字。
+    get sheetName() { return (sheetOf(idxNow()) || {}).name || ''; },
     // 2026-11-27 a706 评审 P3：`readCell` / `readRows` 已删——全仓无调用方，
     // 且它们的 `getCellDisplayValue(表索引, 行, 列)` 签名是错的（vendor 真实
     // 签名是 `({row, col})` 且只读活动表）。真正要读内容的地方在

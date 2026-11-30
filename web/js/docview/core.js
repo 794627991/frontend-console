@@ -40,6 +40,24 @@ export async function mount(container, opts) {
   return new DocInstance(container, { ...opts, path, kind });
 }
 
+/**
+ * **后台解析一份文档**：装进一个不在页面上的容器，解析完交出去，调用方读完
+ * `info` 必须自己 `destroy()`。
+ *
+ * 用途（2026-11-30 第三轮评审 P1-4）：`read_document` / `search_document`
+ * 未命中索引时后端要一份解析结果，而这件事**不该动用户正在看的面板**——
+ * 既不切标签、不展开分屏，也不顶掉 AI 标签里已经打开的文档。
+ *
+ * 容器**故意不挂进 document**：`display:none` 的离屏容器会被 canvas 类渲染
+ * 器判成不可见（xlsx 的 wasm 初始化对尺寸敏感），挂在文档外则只是不布局。
+ */
+export function mountDetached(path) {
+  const host = document.createElement('div');
+  host.className = 'dv-pane-host';
+  host.setAttribute('data-dv-detached', '1');
+  return mount(host, { path: String(path || ''), kind: kindOfPath(path), host: 'detached' });
+}
+
 class DocInstance {
   constructor(container, opts) {
     this.container = container;
@@ -243,8 +261,25 @@ class DocInstance {
 
       this._status('');
       if (typeof renderer.render === 'function') await renderer.render(this.bodyEl, this);
-      if (this._destroyed) return this;
+      // **渲染途中被销毁要二次释放**（2026-11-30 评审 P1-8）：`destroy()` 在
+      // 等待渲染期间已经跑过一次，那时 `render` 还没建好资源（pptx 的
+      // ResizeObserver、xlsx 的 worker），事后再建出来的那份没人释放。
+      if (this._destroyed) { try { renderer.destroy(); } catch (_) {} return this; }
 
+      // **装载完成后重放建实例期间记下的锚点**（2026-11-30 评审 P1-6）。
+      // 调用方（ensureTab / _loadInto / openInHarness）在 `mount()` 返回时就
+      // 调 `locate(at)`，那一刻 `_renderer` 还是 null，`locate` 只记下 `_at`
+      // 不定位；不在这里重放，`open_document(path, at)` / 点锚点链接 /
+      // 恢复会话带 at 全都「记了但没去」。`_autoReload`（:340）一直有重放，
+      // 首装路径漏了。
+      if (this._at && typeof renderer.goTo === 'function') {
+        const loc0 = parseLocator(this.kind, this._at);
+        if (loc0) {
+          try { renderer.goTo(loc0, this); } catch (e) {
+            console.warn('[docview] 装载后重放锚点失败', e);
+          }
+        }
+      }
       this._startPoll();
       this._emit('ready', this);
       this._updatePos();

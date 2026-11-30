@@ -137,7 +137,12 @@ def env(monkeypatch):
     e.sent = []            # (时刻, _broadcast_to_ai 收到的帧)
     e.calls = []           # CdpSession.send 的 (method, params, 时刻)
     e.wait_timeouts = []   # CdpSession.wait_event 收到的 timeout
-    e.replies = {}         # method → result / 异常 / callable(params)
+    e.replies = {          # method → result / 异常 / callable(params)
+        # 离屏检测走隔离世界（2026-11-30）：拿主框架 id + 建隔离上下文，
+        # 默认桩让不关心这层的用例不必逐个登记
+        "Page.getFrameTree": {"frameTree": {"frame": {"id": "MAIN", "loaderId": "L"}}},
+        "Page.createIsolatedWorld": {"executionContextId": 99},
+    }
     e.targets = [{"id": "T1", "type": "webview"}]       # /json/list 桩
     e.load_ok = [True]     # wait_event("Page.loadEventFired") 是否等到
     e.clock = FakeTime()
@@ -203,9 +208,22 @@ def env(monkeypatch):
 
 
 def _js(e, mapping):
-    """Runtime.evaluate 桩：按表达式回值（没登记的表达式回 None）。"""
+    """Runtime.evaluate 桩：按表达式回值（没登记的表达式回 None）。
+
+    离屏检测的三段脚本（init / 快照 / 比对）在这里统一回「成功 + 无问题」，
+    免得每个用例都要自己登记（2026-11-30 评审 P0 之后 eval 前多了基线两步）。
+    """
+    m = dict(mapping)
+    # eval 现在会把表达式包进 createElement 标记 IIFE（2026-11-30 方案 B）：
+    # 桩按包装后的形态也登记一份，用例照旧按裸表达式写
+    for k, v in list(mapping.items()):
+        if k not in (ab._DOM_STATE_INIT_JS, ab._DOM_SNAPSHOT_JS, ab._DOM_OFFSCREEN_JS):
+            m.setdefault(ab._arm(k), v)
+    m.setdefault(ab._DOM_STATE_INIT_JS, "1")
+    m.setdefault(ab._DOM_SNAPSHOT_JS, "1")
+    m.setdefault(ab._DOM_OFFSCREEN_JS, json.dumps({"bad": [], "warn": []}))
     e.replies["Runtime.evaluate"] = lambda p: {
-        "result": {"value": mapping.get(p["expression"])}} if p["expression"] in mapping \
+        "result": {"value": m.get(p["expression"])}} if p["expression"] in m \
         else {"result": {"value": None}}
 
 
@@ -318,7 +336,16 @@ def test_operation_queue_is_bounded(env, monkeypatch):
     # 超时里——等太久会变成「调用方先放弃报失败、后端拿到锁后照做」。
     # 等锁有上限，超了快速失败让 AI 稍后重试
     monkeypatch.setattr(ab, "_OP_QUEUE_WAIT", 0.05)
-    env.replies["Runtime.evaluate"] = lambda p: {"result": {"value": "T"}}
+
+    def _reply(p):
+        # 基线两步必须回 "1"（离屏检测要求），比对回空列表
+        e = p["expression"]
+        if e in (ab._DOM_STATE_INIT_JS, ab._DOM_SNAPSHOT_JS):
+            return {"result": {"value": "1"}}
+        if e == ab._DOM_OFFSCREEN_JS:
+            return {"result": {"value": "[]"}}
+        return {"result": {"value": "T"}}
+    env.replies["Runtime.evaluate"] = _reply
     env.attach()
     assert env.post("/api/ai_browser/eval", {"expression": "1"})["ok"] is True   # 正常不排队
     assert ab._op_lock.acquire(timeout=1)                                     # 模拟另一个操作正占着锁
@@ -2736,7 +2763,6 @@ def probe(label, fn):
 
 if MODE == "temp":
     probe("find_cdp", dc.find_cdp)
-    probe("find_page_target", lambda: dc.find_page_target(1, "http://127.0.0.1:1"))
     probe("CdpSession", lambda: dc.CdpSession(1, "T"))
 elif MODE == "package":
     from src import mcp_server as m
@@ -2785,7 +2811,7 @@ def test_cdp_guard_lets_the_registered_entry_through_and_rejects_stray_scripts()
 
     stray = run("temp")
     assert stray["ISO"] == "ok", stray                      # 隔离由子进程自己证明
-    for name in ("find_cdp", "find_page_target", "CdpSession"):
+    for name in ("find_cdp", "CdpSession"):     # find_page_target 已删（零调用方）
         assert stray[name] == "REJECTED", (name, stray)     # 随手写的脚本裸连：第一次就报错
     for mode, second in (("script", "devtools_screenshot"), ("package", "devtools_dom")):
         got = run(mode)

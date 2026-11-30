@@ -857,6 +857,14 @@
 .hg-input-card.hg-narrow .hg-more { display: inline-flex; align-items: center;
   justify-content: center; }
 .hg-input-card.hg-narrow .hg-card-foot > .hg-chip:not(.hg-more) { display: none; }
+/* 窄屏「变更前确认」的状态提示（2026-11-30 评审 P2）：宽态靠权限 chip 自身
+   变橙提醒，窄态 chip 收进菜单后整条提示消失，危险默认值会被静默忽略。
+   改由「⋯」按钮承载同一警示。 */
+.hg-input-card.hg-narrow.hg-perm-confirm .hg-more {
+  color: var(--h-warn, #d97706); border-color: var(--h-warn, #d97706); }
+/* 菜单项里的权限值：确认态也要醒目（与「⋯」按钮同一警示色） */
+.hg-input-card.hg-perm-confirm .hg-more-item [data-hg-more-permval] {
+  color: var(--h-warn, #d97706); font-weight: 600; }
 /* 极窄：卡片内边距收紧，百分比文字让位给圆环本身 */
 .hg-input-card.hg-narrow-300 { padding-left: 8px; padding-right: 8px; }
 .hg-input-card.hg-narrow-300 .hg-ctx-pct { display: none; }
@@ -2572,6 +2580,10 @@
 .hg-aibr-pane.busy .hg-aibr-dot { background: var(--accent);
   animation: hgAibrPulse 1s ease-in-out infinite; }
 .hg-aibr-pane.busy .hg-aibr-status { color: var(--fg); }
+/* 离屏检测警告（2026-11-30 用户令「透明比拦截更贴近精神」）：警告不随空闲
+   淡掉，等下一步操作覆盖。用警示色，让用户在状态条上一眼看到。 */
+.hg-aibr-status.warn { color: var(--h-warn, #d97706); }
+.hg-aibr-status.warn .hg-aibr-dot { background: var(--h-warn, #d97706); }
 @keyframes hgAibrPulse { 50% { opacity: .25; } }
 
 /* 舞台：挂 body、固定定位。层级 8——高于面板内容（harness 内不超过 6），低于一切

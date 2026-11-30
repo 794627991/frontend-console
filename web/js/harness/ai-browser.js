@@ -336,7 +336,12 @@ function _shortUrl(u) {
 }
 
 function _status(text, busy) {
-  if (_S.statusEl) _S.statusEl.textContent = text;
+  if (_S.statusEl) {
+    _S.statusEl.textContent = text;
+    // 新一步操作开始就把上一步的警告标记清掉，免得旧警告挂在状态条上误导用户。
+    // 后端紧跟着的 _warn 会重新加上（op 里先 _status 再 _warn）。
+    _S.statusEl.classList.remove('warn');
+  }
   if (_S.pane) _S.pane.classList.toggle('busy', !!busy);
   if (_S.busyT) clearTimeout(_S.busyT);
   _S.busyT = 0;
@@ -348,6 +353,17 @@ function _status(text, busy) {
       if (_S.cursor) _S.cursor.classList.remove('on');
     }, AIBR_IDLE_MS);
   }
+}
+
+// 离屏检测的判定结果推到状态条（2026-11-30 用户令「透明比拦截更贴近精神」）。
+// 后端在 eval 成功时把警告放进 note（d.note），失败时在 errors[0] 里。
+// 用户必须能在界面上看到「AI 造的东西用户看不见」，否则那道保障只是一句口号。
+function _warn(text) {
+  if (!_S.statusEl || !text) return;
+  _S.statusEl.textContent = '离屏检测：' + text;
+  _S.statusEl.classList.add('warn');
+  if (_S.busyT) { clearTimeout(_S.busyT); _S.busyT = 0; }
+  // 警告不自己消失：等下一步操作覆盖（_status 会清掉 warn 标记）
 }
 
 function _url(u) {
@@ -396,6 +412,9 @@ function op(d) {
   else if (d.op === 'network') msg = '查看网络请求' + (text ? '：' + text : '');
   else if (d.op === 'download') msg = text;   // 下载：后端给的是整句（开始 / 完成 / 取消 / 失败）
   _status(msg || '操作中…', true);
+  // 后端把离屏检测的警告放在 d.note（eval 成功但元素不可见）或 d.offscreen
+  // （失败时的简短判定）。这里不管成功失败都要让用户看到。
+  if (d.offscreen) _warn(String(d.offscreen));
   _queueSync();          // 面板可能是刚重建的：立刻对齐一次，不等观察器报
   _touchReap();
 }

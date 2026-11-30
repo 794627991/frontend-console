@@ -245,10 +245,14 @@ document.addEventListener('click', ev => {
 // status 同步显示。
 //
 // **两条保底**（2026-11-27 用户实测：代理一直在跑、徽标长期显示「未运行」）：
-//   ① 后端建连时发的是**命名事件** `event: hello`（src/proxy.py 的
-//      `_api_proxy_events`），而前端只挂 `onmessage`（默认事件）——那条
-//      「已连接」信号**从来没被收到过**。若首屏那次 fetch 恰好在那之前
-//      或失败，徽标就永远停在旧值。这里补 `addEventListener('hello')`。
+//   ① 建连握手帧。**它现在走默认事件**（2026-11-27 起三处 SSE 端点都把原来的
+//      命名事件 `event: hello` 改成了 `data: {"type":"hello"}`，见 src/proxy.py
+//      与 src/server.py），所以 `onmessage` 就能收到——监听器里用 `sense.js`
+//      同一口径按 `type` 过滤。历史：改之前是命名事件，前端只挂 `onmessage`，
+//      那条「已连接」信号从来没被收到过。
+//      2026-11-30 评审 P3：这里原来还挂着一句
+//      `addEventListener('hello', ...)`——后端已经不发命名事件了，它是死代码，
+//      而对应的测试把它钉成了「必须存在」。已删。
 //   ② 兜底轮询：SSE 只在「代理被本工具启停」时推，外部因素（别处拉起、
 //      网络抖动吞掉一条）不覆盖。每 30s 拉一次，代价极小（一个 JSON）。
 try {
@@ -256,9 +260,9 @@ try {
   var _proxyESRestart = function () {
     try {
       _proxyES = new EventSource('/api/proxy/events');
+      // 握手帧（type=hello）与状态变化帧都走默认事件，一律刷一次状态；
+      // 非 JSON 的噪音帧由 try 兜住。重连也走同一个入口（见下面的 onerror）。
       _proxyES.onmessage = () => hgProxyRefreshState();
-      // 建连信号是命名事件，必须单独监听（①）
-      _proxyES.addEventListener('hello', () => hgProxyRefreshState());
       _proxyES.onerror = () => {
         if (_proxyES.readyState === EventSource.CLOSED) {
           try { _proxyES.close(); } catch (_) {}

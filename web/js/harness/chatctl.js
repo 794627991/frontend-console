@@ -330,7 +330,10 @@
       newChat();
       showBanner('已新建会话', 2000);
     } else if (cmd === 'model') {
-      if (!arg) { _hgQ('[data-hg-model]').click(); return true; }
+      // 窄屏下模型 chip 被收进「⋯」菜单（display:none），直接 .click() 会把
+      // 弹层锚定到 (0,0)。统一走 _hgOpenModelPop，它自己挑可见锚点
+      // （2026-11-30 评审 P3）。
+      if (!arg) { if (window._hgOpenModelPop) window._hgOpenModelPop(); return true; }
       await fetchModels();      // v2.25：每次重新拉（配置方案切换后模型映射变了）
       const kw = arg.toLowerCase();
       const hits = (_HG.models.models || []).filter(x => x.toLowerCase().includes(kw));
@@ -575,7 +578,10 @@
     closePop();
     _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
     if (x.slash) {
-      if (x.slash === 'model') _hgQ('[data-hg-model]').click();
+      if (x.slash === 'model') {
+        if (window._hgOpenModelPop) window._hgOpenModelPop();
+        else _hgQ('[data-hg-model]').click();
+      }
       else execSlash('/' + x.slash);
     } else {
       _hgInput.value = '/' + x.skill + ' ';           // 技能：插入待补参（同⚡按钮行为）

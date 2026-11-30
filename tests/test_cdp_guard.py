@@ -117,3 +117,71 @@ def test_cdp_lib_reads_endpoint_json_not_9222():
     assert 'list_targets(9222' not in code
     assert '"9222"' not in code, "cdp_lib 仍在代码里硬编码 9222（评审 B1-2）"
     assert 'get("REGRESSION_CDP_PORT", "9222")' not in code
+
+
+# ---- 2026-11-30 评审 P1-1：豁免必须按**实际要连的端口**判 ----------------
+
+def test_guard_uses_actual_port_not_module_constant():
+    """隔离端口指向 19999，但调用方传 9222 → 必须拒绝。
+
+    旧实现 `_guard_caller(what)` 不看参数，豁免只看 `_DEBUG_PORT`；于是
+    「测试身份 + FC_CDP_PORT=19999」之后 `list_targets(9222)` 照样放行。
+    """
+    code = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from src import devtools_cdp as cdp\n"
+        "print('port', cdp._DEBUG_PORT)\n"
+        "print('allowed_19999', cdp._caller_allowed(19999))\n"
+        "print('allowed_9222', cdp._caller_allowed(cdp._DEFAULT_CDP_PORT))\n")
+    code = code % ROOT
+    out = _run(code, {"FC_CDP_PORT": "19999"}).splitlines()
+    assert out[0] == "port 19999"
+    assert out[1] == "allowed_19999 True"
+    assert out[2] == "allowed_9222 False", "传 9222 时豁免必须不成立"
+
+
+def test_guard_blocks_real_port_even_if_isolated_set():
+    """同样条件下 `list_targets(9222)` 必须真报错（端到端，不只是谓词）。"""
+    code = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from src import devtools_cdp as cdp\n"
+        "try:\n"
+        "    cdp.list_targets(9222)\n"
+        "except cdp.DevtoolsError as e:\n"
+        "    print('BLOCKED', '裸连' in str(e))\n"
+        "else:\n"
+        "    print('NOT-BLOCKED')\n")
+    code = code % ROOT
+    assert _run(code, {"FC_CDP_PORT": "19999"}) == "BLOCKED True"
+
+
+def test_guard_allows_isolated_port_when_isolated_set():
+    """隔离端口本身仍要放行——否则回归套件连自家 Chrome 都被拒。"""
+    code = (
+        "import sys; sys.path.insert(0, %r)\n"
+        "from src import devtools_cdp as cdp\n"
+        "print(cdp._caller_allowed(19999))\n"
+        "print(cdp._caller_allowed(29999))\n")
+    code = code % ROOT
+    out = _run(code, {"FC_CDP_PORT": "19999"}).splitlines()
+    assert out == ["True", "True"], out
+
+
+def test_regression_lib_passes_its_real_port():
+    """回归库每个 CDP 调用点都要把**自己的实际端口**传进去。
+
+    否则 guard 只能看到 `_DEBUG_PORT`（可能还是 9222），headless 自起的
+    Chrome 会被整体拒绝（评审 P1-1 的第二面）。
+    """
+    p = os.path.join(ROOT, "tests", "regression", "cdp_lib.py")
+    src = open(p, encoding="utf-8").read()
+    code = "\n".join(l for l in src.splitlines()
+                     if not l.lstrip().startswith("#"))
+    body = code.split('"""')
+    code = "".join(s for i, s in enumerate(body) if i % 2 == 0)
+    assert "dc.list_targets(self.port)" in code, "list_targets 没传实际端口"
+    assert "dc.CdpSession(self.port" in code, "CdpSession 没传实际端口"
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

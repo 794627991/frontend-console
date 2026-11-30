@@ -96,10 +96,14 @@ def main():
                                  force=True))
 
         # ---- 真实二进制样本（仓库自带）----
+        # **文件不存在必须失败**（2026-11-30 评审 P3）：原来 `if isfile` 包住整条
+        # 断言，vendor 里这两个文件被挪走/改名时用例静默通过，守不住路径。
+        # vendor 布局：rg 在 vendor/rg/，ctags 在 vendor/ctags/（2026-11-27 用户令
+        # 「按功能都归纳到文件夹中」，这三处路径是 AGENTS.md 点名的同步点之一）。
         for rel in ("vendor/rg/rg.exe", "vendor/ctags/ctags.exe"):
             p = os.path.join(ROOT, rel)
-            if os.path.isfile(p):
-                check("真二进制 %s" % rel, _looks_binary(p))
+            assert os.path.isfile(p), "真实二进制样本不见了（vendor 布局被改动？）：%s" % rel
+            check("真二进制 %s" % rel, _looks_binary(p))
 
         # ---- 用户实锤场景的完整复现（a356R）----
         # 121KB 启动日志、661 个 NUL（0.54%）、其余为带时间戳的可读行。
