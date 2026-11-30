@@ -902,25 +902,85 @@ def tool_get_view(url, args):
 
 @_dt_wrap
 def tool_doc_tools_status(url, args):
-    """文档工具链的就绪状态（给技能做环境检查用，一行一项）。"""
+    """文档工具链的就绪状态（给技能做环境检查用；D09、D11，设计 6.10.4）。
+
+    一行一项：名称、状态、缺了影响什么、怎么补。末尾列出没同步成功的内置
+    技能（未能同步 / 冲突 / 被本地修改 / 被禁用），以及 Node 运行时在不在。
+    技能的环境检查先调这个工具；缺工具时在回复里说明原因并指向「设置 →
+    外部依赖安装」，**不自行联网安装**（A12）。
+    """
     try:
-        j = _post(url, "/api/resources/status", {}, timeout=20.0)
+        # 这个路由只挂了 GET（res_api.res_status），用 POST 是 405。
+        # 等得久一点：缓存过期后它会在请求里同步跑完五个探测，冷启动的
+        # LibreOffice 一项就要十几秒（2026-11-30 自审 R-9：原来 20 秒不够）
+        j = _get(url, "/api/resources/status", timeout=45.0)
     except Exception as e:
-        return "失败：无法读取资源状态（%s）" % e
+        return ("失败：无法读取资源状态（%s）。后端可能正忙或刚启动，稍后重试一次；"
+                "仍不行就告诉用户到「设置 → 外部依赖安装」查看。" % e)
+    if not isinstance(j, dict):
+        return "失败：资源状态返回了无法识别的内容"
     items = []
-    for it in (j.get("items") or []) if isinstance(j, dict) else []:
+    node_state = "unknown"
+    for it in (j.get("items") or []):
+        if it.get("kind") == "node":
+            node_state = it.get("state") or "unknown"
         if it.get("group") != "doc":
             continue
-        stt = it.get("state") or it.get("status") or "unknown"
-        name = it.get("name") or it.get("id") or "?"
-        effect = it.get("effect") or ""
-        line = "%s：%s" % (name, stt)
-        if effect:
-            line += "（缺了影响：%s）" % effect
+        stt = it.get("state") or "unknown"
+        name = it.get("name") or "?"
+        if stt == "ok":
+            items.append("%s：已就绪%s" % (name, ("（%s）" % it["ver"]) if it.get("ver") else ""))
+            continue
+        if stt == "unknown":
+            items.append("%s：探测没有结论（可能已装，稍后复查）%s"
+                         % (name, ("。%s" % it["detail"]) if it.get("detail") else ""))
+            continue
+        line = "%s：缺失" % name
+        if it.get("effect"):
+            line += "。缺了影响：%s" % it["effect"]
+        if it.get("fix"):
+            # 怎么补按这一项有哪些安装通道说（offline / online 由后端逐项给出，
+            # 2026-11-30 自审 D-1、F-17）：两条通道都没有的（文档运行时、qpdf 随
+            # 安装包自带）设置页装不了，别把 AI 往那里引——那是死路
+            offline, online = bool(it.get("offline")), bool(it.get("online"))
+            if not offline and not online:
+                line += ("。怎么补：它随前端控制台的安装包提供，设置页装不了。缺了说明"
+                         "安装包不完整——请用户重新安装前端控制台（源码形态运行的话，"
+                         "由用户本人运行 tools/build_docenv.py 制作）")
+            elif offline and online:
+                line += "。怎么补：%s（设置 → 外部依赖安装）" % it["fix"]
+            elif offline:
+                line += "。怎么补：%s（设置 → 外部依赖安装，用离线资源包）" % it["fix"]
+            else:
+                line += "。怎么补：%s（设置 → 外部依赖安装，用在线安装）" % it["fix"]
         items.append(line)
+
+    ds = j.get("doc_skills") or {}
+    if isinstance(ds, dict):
+        errs = ds.get("errors") or {}
+        if isinstance(errs, dict) and errs:
+            items.append("未能同步的内置技能：%s" % "、".join(
+                "%s（%s）" % (k, str(v)[:80]) for k, v in errs.items()))
+        for label, key in (("被本地修改、未更新的内置技能", "local_modified"),
+                           ("与自己安装的同名技能冲突、未覆盖", "conflicts"),
+                           ("已禁用的内置技能", "disabled")):
+            arr = ds.get(key) or []
+            if arr:
+                items.append("%s：%s" % (label, "、".join(str(x) for x in arr)))
+    # Node 运行时不随 docenv（用户裁定 2026-11-30）：三个渲染脚本和 docx-js /
+    # pptxgenjs 都靠它，缺了要如实说
+    if node_state not in ("ok", "unknown"):
+        items.append("Node.js 运行时：缺失。缺了影响：网页转 PDF 的渲染脚本和 docx-js / "
+                     "pptxgenjs 都用不了。怎么补：设置 → 外部依赖安装（Node.js）")
     if not items:
-        return "文档工具分组没有登记任何组件。若需要生成文档，请到「设置 → 外部依赖安装」查看。"
-    return "\n".join(items)
+        return ("文档工具分组没有登记任何组件。若需要生成文档，请到"
+                "「设置 → 外部依赖安装」查看。")
+    missing = sum(1 for x in items if "：缺失" in x)
+    tail = ""
+    if missing:
+        tail = ("\n\n缺的工具请告诉用户到「设置 → 外部依赖安装」安装（离线包或"
+                "在线安装都行）。不要自行联网安装。")
+    return "\n".join(items) + tail
 
 
 @_dt_wrap

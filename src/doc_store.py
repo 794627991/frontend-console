@@ -18,6 +18,7 @@
 """
 
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -79,12 +80,13 @@ def push_ui(action, payload):
     _broadcast_to_ai(d)
 
 
-def wait_for(action, payload, timeout):
+def wait_for(action, payload, timeout, timeout_err=None):
     """推一条 ui_action 给前端，等它回传。
 
     返回前端回传的 dict；超时返回 {"ok": False, "code": "timeout", ...}。
     **无论成功还是超时都清掉 _pending**——泄漏的条目会让下一次同名请求
     收不到自己的结果（前端回传的 req_id 对不上已超时的条目时就忽略）。
+    timeout_err：超时文案，默认是文档面板的那句；网页转 PDF 传自己的。
     """
     from src.app_state import _broadcast_to_ai   # 延迟导入：避免循环依赖
 
@@ -104,25 +106,122 @@ def wait_for(action, payload, timeout):
         d["action"] = action
         d["req_id"] = req_id
         _broadcast_to_ai(d)
-        if not ev.wait(timeout):
-            return {"ok": False, "code": "timeout", "req_id": req_id,
-                    "err": "文档面板没有响应。请确认 AI 会话页处于打开状态"}
-        res = slot.get("res") or {}
-        return res
+        if ev.wait(timeout):
+            return slot.get("res") or {}
+        # 等满超时了：在锁里再确认一次。deliver 取 slot、写结果、set 现在都在
+        # 锁内完成，这里和它互斥——回传恰好赶在这一瞬间的话能拿到结果，以成功
+        # 为准（2026-11-30 自审 B-9：原来两边各判各的，后端判超时而前端与壳
+        # 认为成功，init / pdf 的副作用已经发生）
+        with _PENDING_LOCK:
+            late = _PENDING.pop(req_id, None)
+        if late and late.get("res") is not None:
+            return late["res"]
+        return {"ok": False, "code": "timeout", "req_id": req_id,
+                "err": timeout_err or
+                "文档面板没有响应。请确认 AI 会话页处于打开状态"}
     finally:
         with _PENDING_LOCK:
             _PENDING.pop(req_id, None)
 
 
 def deliver(req_id, result):
-    """前端回传时调。req_id 对不上（已超时被清理）返回 False。"""
+    """前端回传时调。req_id 对不上（已超时被清理）返回 False。
+
+    取 slot、写结果、唤醒，三步都在锁内：与 wait_for 超时路径的清理互斥，
+    两边不会同时对同一个槽位各做各的（2026-11-30 自审 B-9）。"""
     with _PENDING_LOCK:
         slot = _PENDING.get(req_id)
-    if not slot:
+        if not slot:
+            return False
+        slot["res"] = result
+        slot["ev"].set()
+        return True
+
+
+# ================================================================
+# 网页转 PDF 的令牌（设计 6.7.6）
+# ================================================================
+# /api/doc/page/* 是给本机的技能脚本调的。别的进程不该能借壳开隐藏窗口跑
+# 脚本，所以要求请求头 X-FC-Token 带上会话启动时发的令牌。
+
+_DOC_TOKENS = {}             # token -> {"sid": ..., "ts": ...}
+_DOC_TOKEN_LOCK = threading.Lock()
+
+
+def register_doc_token(sid):
+    """给一个 AI 会话发一枚令牌（注入它子进程的 FC_DOC_TOKEN），返回令牌。
+
+    同一会话再次启动进程会换新令牌，旧的当场失效。"""
+    tok = secrets.token_hex(32)
+    with _DOC_TOKEN_LOCK:
+        for t in [t for t, v in _DOC_TOKENS.items() if v.get("sid") == sid]:
+            _DOC_TOKENS.pop(t, None)
+        _DOC_TOKENS[tok] = {"sid": sid, "ts": time.time()}
+    return tok
+
+
+def revoke_doc_token(sid):
+    """会话关闭时作废它的令牌。"""
+    with _DOC_TOKEN_LOCK:
+        for t in [t for t, v in _DOC_TOKENS.items() if v.get("sid") == sid]:
+            _DOC_TOKENS.pop(t, None)
+
+
+def check_doc_token(token):
+    """令牌对不对。对得上返回所属会话 id，否则 None。"""
+    if not token or not isinstance(token, str):
+        return None
+    with _DOC_TOKEN_LOCK:
+        v = _DOC_TOKENS.get(token)
+    return (v.get("sid") or "") if v else None
+
+
+# ---------------------------------------------------------------------
+# worker → 主进程的内部通道（2026-11-30 自审 R-0）
+# ---------------------------------------------------------------------
+# 后端默认是双进程：登记令牌的 harness（AI 会话）在 worker，校验令牌的
+# /api/doc/page/* 在主进程，而上面那张令牌表是进程内的。真源放在主进程：
+# worker 经 /api/doc/page/bridge 把「登记 / 撤销令牌、技能同步状态」送过来。
+# 鉴权用主进程拉起 worker 时注入的随机密钥（worker_app._spawn_cmd），
+# 主进程自己只留在这一个变量里，不进环境变量。
+
+_INTERNAL_SECRET = ""
+
+
+def set_internal_secret(secret):
+    """主进程拉起 worker 之前调一次。"""
+    global _INTERNAL_SECRET
+    _INTERNAL_SECRET = str(secret or "")
+
+
+def check_internal_secret(given):
+    """worker 侧通道的鉴权。没设密钥（没有 worker）时一律拒。"""
+    if not _INTERNAL_SECRET or not isinstance(given, str):
         return False
-    slot["res"] = result
-    slot["ev"].set()
-    return True
+    import hmac
+    try:
+        return hmac.compare_digest(_INTERNAL_SECRET.encode("utf-8"), given.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+
+
+# 内置技能的同步状态（本地修改 / 冲突 / 禁用 / 未能同步）。同步在 worker 里
+# 跑，读它的是主进程的 /api/resources/status，所以同样经 bridge 送过来。
+
+_DOC_SKILLS_STATUS = {}
+_DOC_SKILLS_LOCK = threading.Lock()
+
+
+def set_doc_skills_status(status):
+    global _DOC_SKILLS_STATUS
+    clean = dict(status) if isinstance(status, dict) else {}
+    with _DOC_SKILLS_LOCK:
+        _DOC_SKILLS_STATUS = clean
+
+
+def get_doc_skills_status():
+    with _DOC_SKILLS_LOCK:
+        return dict(_DOC_SKILLS_STATUS)
 
 
 def pending_count():
@@ -146,7 +245,10 @@ def validate_path(path, base_dir=None):
     # ② 网络路径拒绝（a706 评审 B6 残留：/api/doc/open|show|search|read 的
     #    路径直接来自 AI，`os.path.isfile` 会去建 SMB 连接、带凭据试探）。
     #    `/api/file_info` 那侧早已拒，这里补齐同一口径。
-    if p.startswith(("\\\\", "//")) or p.lower().startswith("\\\\?\\unc\\"):
+    # 分隔符先归一再判：`/\server\share` 这种混用写法要到 normpath 之后才
+    # 显出是 UNC，等到那时已经过了这道检查（2026-11-30 自审 B-2）
+    q = p.replace("/", "\\")
+    if q.startswith("\\\\") or q.lower().startswith("\\\\?\\"):
         raise DocError("invalid_path", "不支持网络路径（UNC）")
     # ② 相对路径按会话的项目目录补全（MCP 进程的当前目录就是会话目录，
     #    但工具参数里的相对路径要显式补——进程 cwd 不可靠）
@@ -154,6 +256,8 @@ def validate_path(path, base_dir=None):
         base = base_dir or os.getcwd()
         p = os.path.join(base, p)
     p = os.path.normpath(p)
+    if p.startswith("\\\\"):       # 补全、规范化之后再判一次
+        raise DocError("invalid_path", "不支持网络路径（UNC）")
     # ③ 绝对 + 是文件
     if not os.path.isabs(p):
         raise DocError("invalid_path", "路径不是绝对路径：%s" % path)
@@ -273,10 +377,16 @@ def view_set(path, kind, at, selection):
 
 
 def reset_all():
-    """测试用：清空三份状态。"""
+    """测试用：清空全部进程内状态（等待表、索引、视图、令牌、内部密钥、同步状态）。"""
+    global _INTERNAL_SECRET
     with _PENDING_LOCK:
         _PENDING.clear()
     with _INDEX_LOCK:
         _INDEX.clear()
     with _VIEW_LOCK:
         _VIEW.update({"path": "", "kind": "", "at": "", "selection": {"text": ""}})
+    with _DOC_TOKEN_LOCK:
+        _DOC_TOKENS.clear()
+    with _DOC_SKILLS_LOCK:
+        _DOC_SKILLS_STATUS.clear()
+    _INTERNAL_SECRET = ""

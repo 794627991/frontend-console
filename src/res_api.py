@@ -53,13 +53,32 @@ def _log(msg):
 
 @res_bp.route("/api/resources/status")
 def res_status():
-    """统一资源检测（60s 缓存，不会每次轮询都起子进程）。"""
+    """统一资源检测（60s 缓存，不会每次轮询都起子进程）。
+
+    ?fresh=1：跳过缓存重探一遍，并把结果写回缓存。设置页的「重新检测」用它
+    （2026-11-30 自审 D-5：原先它也走缓存，探测超时留下的「?」要等缓存到期
+    才会变，点重新检测没有反应）。"""
     from src.res_boot import probe_all, MANIFEST, _read_state
-    d = probe_all(use_cache=True)
+    d = probe_all(use_cache=True, refresh=request.args.get("fresh") in ("1", "true"))
     st = _read_state()
     d["ignored"] = st.get("res_ignore") or []
     d["installed_at"] = st.get("installed_at") or ""
     d["manifest"] = MANIFEST
+    # 内置技能的同步状态（D12；设计 6.11.4）：冲突、被本地修改、被禁用的技能
+    # 各占一档，设置页的「文档工具」小标题下面各列一行。
+    # 同步在 worker 进程里跑，三档状态是它经内部通道送来的那一份（2026-11-30 自审
+    # R-2：原来直接调 doc_tools.sync_status()，默认的双进程形态下那是另一个进程的
+    # 表，永远读到空的）。后端启动后第一次 AI 会话之前还没有人送过，此时三档是空的。
+    # builtin 与 src 不依赖同步结果，主进程自己算得出来——设置页要靠它们知道
+    # 「内置技能有哪些、装在哪」（之前跟着一起读空表，这里也丢了）
+    try:
+        from src import doc_store as _ds
+        from src import doc_tools as _dt
+        merged = {"builtin": list(_dt.BUILTIN_SKILLS), "src": _dt.skills_src_dir()}
+        merged.update(_ds.get_doc_skills_status())
+        d["doc_skills"] = merged
+    except Exception:
+        d["doc_skills"] = {}
     return jsonify({"ok": True, **d})
 
 

@@ -12,6 +12,45 @@ function _ddFmtSize(n) {
   return n + ' B';
 }
 
+// <res-pick-rules>
+// 外部依赖页的勾选规则（纯函数，不碰 DOM；tests/js/res-pick-rules.test.mjs 按标记
+// 切出这一段直接测行为——2026-11-30 自审第 8 节：前端断言原先全是读源码字符串，
+// 勾错项这类行为问题一个都抓不到）。
+// 每一项有两条安装通道——离线资源包、在线——后端逐项给出 offline / online。
+// 自审 D-1、D-11：文档运行时与 qpdf 随安装包自带，两条通道都没有，缺失时原先
+// 被默认勾上，两个安装按钮一点就报「未知资源」；Pandoc 等三项在不含它们的
+// 资源包里复选框被禁用，连在线安装也用不了。
+const RES_PICK_RULES = (() => {
+  // inPkg(kind)：当前选的资源包里有没有这一项（没选包时视为有）
+  function canOffline(it, inPkg) { return !!it.offline && !!inPkg(it.kind); }
+  function canOnline(it) { return !!it.online; }
+  // 能不能勾：至少有一条通道走得到。已就绪的项同理（勾上再点「强制重装」才会动它）
+  function pickable(it, inPkg) { return canOffline(it, inPkg) || canOnline(it); }
+  // 打开页面、「全选缺项」时的默认勾选：缺失、没被忽略、有通道能装
+  function defaultPicks(items, ignored, inPkg) {
+    const ign = ignored || [];
+    return (items || []).filter(function (it) {
+      return !it.ok && ign.indexOf(it.kind) < 0 && pickable(it, inPkg);
+    }).map(function (it) { return it.kind; });
+  }
+  // 点安装按钮时真正发出去的 kind：按模式剔掉这条通道装不了的。
+  // 返回 { kinds, dropped }——dropped 是被剔掉的，界面要如实告诉用户
+  function kindsFor(picked, items, mode, inPkg) {
+    const online = mode === 'online';
+    const byKind = {};
+    (items || []).forEach(function (it) { byKind[it.kind] = it; });
+    const kinds = [], dropped = [];
+    (picked || []).forEach(function (k) {
+      const it = byKind[k] || {};
+      const ok = online ? canOnline(it) : canOffline(it, inPkg);
+      (ok ? kinds : dropped).push(k);
+    });
+    return { kinds, dropped };
+  }
+  return { canOffline, canOnline, pickable, defaultPicks, kindsFor };
+})();
+// </res-pick-rules>
+
 // ---- 设置弹窗骨架：左导航 + 右内容区（分区懒渲染）----
 const _SET_SECTIONS = [
   { id: 'term',  icon: ICO16.keyboard, name: '终端设置', desc: '字号 / 快捷键映射 / 自动复制' },
@@ -909,16 +948,23 @@ async function _stRenderResourcesPane(pane) {
   // ---- 依赖清单 ----
   function inPkg(kind) {
     if (!_pkg) return true;                 // 没选包时不置灰（点安装会提示）
-    return !!( _pkg.kinds && _pkg.kinds[kind]);
+    return !!(_pkg.kinds && _pkg.kinds[kind]);
+  }
+
+  // 这一项能不能勾：规则在 RES_PICK_RULES（文件顶部），这里把「包里有没有」接上
+  function pickable(it) { return RES_PICK_RULES.pickable(it, inPkg); }
+  function itemOf(kind) {
+    return ((_st && _st.items) || []).filter(function (x) { return x.kind === kind; })[0];
   }
 
   function paintList() {
     const el = $q('#rsList');
     if (!_st) { el.textContent = '检测中…'; return; }
     const items = _st.items || [];
-    el.innerHTML = items.map(function (it) {
+    const row = function (it) {
       const ok = inPkg(it.kind);
       const chk = _picked.has(it.kind) ? ' checked' : '';
+      const may = pickable(it);
       // a455（第三轮审计 P2）：unknown=探测没跑出结论，不等于缺失——慢盘/
       // 杀毒首扫时 --version 会超时。原来一律渲染「✗ 缺失」并引导重装。
       const unk = !it.ok && it.state === 'unknown';
@@ -926,23 +972,54 @@ async function _stRenderResourcesPane(pane) {
         ? '<span style="color:var(--accent)">✓ 已就绪</span>' +
           (it.ver ? ' <span style="color:var(--muted)">' + esc(it.ver) + '</span>' : '')
         : unk
-        ? '<span style="color:var(--muted)">? 探测超时（已装，稍后复查）</span>'
+        ? '<span style="color:var(--muted)">? 探测没有结论（稍后点「重新检测」）</span>'
         : '<span style="color:var(--neon-red)">✗ ' +
           esc(it.state === 'outdated' ? '版本过低' : '缺失') + '</span>';
-      const detail = (it.ok || unk) ? '' :
+      // unknown 的 detail 对文档工具照常显示（自审 D-16：探测为什么没出结论
+      // ——起不来、超时——要看得见，别只给一个问号）
+      const detail = (it.ok || (unk && it.group !== 'doc')) ? '' :
         ' <span style="color:var(--muted);font-size:11px;">' + esc(it.detail || it.fix || '') + '</span>';
       const hard = it.hard
         ? ' <span style="font-size:10px;border:1px solid var(--muted);padding:0 3px;' +
           'border-radius:3px;color:var(--muted);">必需</span>' : '';
+      // 包内不含的三项：能在线装，复选框照常可用，标一句；两条通道都没有的
+      // 标明「随安装包自带」，不可勾
       const nosrc = ok ? '' :
-        ' <span style="color:var(--warn,#c90);font-size:11px;">包内不含</span>';
+        ' <span style="color:var(--warn,#c90);font-size:11px;">' +
+        (it.online ? '包内不含（可在线安装）' : '包内不含') + '</span>';
+      const bundled = (it.offline || it.online) ? '' :
+        ' <span style="color:var(--muted);font-size:11px;">随安装包自带，不在这里安装</span>';
       return '<label style="display:flex;gap:8px;align-items:flex-start;' +
-        (ok ? 'cursor:pointer;' : 'opacity:.5;cursor:not-allowed;') + '">' +
+        (may ? 'cursor:pointer;' : 'opacity:.5;cursor:not-allowed;') + '">' +
         '<input type="checkbox" data-kind="' + esc(it.kind) + '"' + chk +
-        (ok ? '' : ' disabled') + ' style="margin-top:6px;flex-shrink:0;">' +
-        '<span>' + esc(it.name) + hard + ' — ' + badge + detail + nosrc +
+        (may ? '' : ' disabled') + ' style="margin-top:6px;flex-shrink:0;">' +
+        '<span>' + esc(it.name) + hard + ' — ' + badge + detail + nosrc + bundled +
         '</span></label>';
-    }).join('');
+    };
+    // D09：文档工具（后端条目上的 group === 'doc'）归到一个小标题下，说清
+    // 装不装的影响。每一项「缺了影响什么」是后端并进 detail 的
+    // （res_boot.probe_all），行里照旧显示 detail || fix
+    const doc = items.filter(function (it) { return it.group === 'doc'; });
+    let html = items.filter(function (it) { return it.group !== 'doc'; })
+      .map(row).join('');
+    if (doc.length) {
+      html += '<div style="margin-top:10px;font-weight:600;">文档工具</div>' +
+        '<div style="color:var(--muted);font-size:11px;margin-bottom:4px;">' +
+        'AI 的文档技能使用，不装不影响其它功能</div>';
+      // 内置技能的同步状态（D12；设计 6.11.4）：冲突、被本地修改、被禁用
+      // 各占一行——这三种情况工具都不覆盖，要告诉用户是哪些
+      const ds = _st.doc_skills || {};
+      const note = function (label, arr) {
+        if (!arr || !arr.length) return '';
+        return '<div style="font-size:11px;color:var(--warn,#c90);">' +
+          esc(label + arr.join('、')) + '</div>';
+      };
+      html += note('技能被本地修改，未更新：', ds.local_modified) +
+        note('与自己安装的同名技能冲突，未覆盖：', ds.conflicts) +
+        note('技能已禁用，未更新：', ds.disabled);
+      html += doc.map(row).join('');
+    }
+    el.innerHTML = html;
     el.querySelectorAll('input[data-kind]').forEach(function (cb) {
       cb.onchange = function () {
         if (cb.checked) _picked.add(cb.dataset.kind);
@@ -967,21 +1044,26 @@ async function _stRenderResourcesPane(pane) {
   }
 
   // ---- 检测 ----
-  async function loadStatus(pickDefaults) {
+  async function loadStatus(pickDefaults, fresh) {
+    // fresh=true：让后端跳过缓存重探一遍（「重新检测」按钮）。探测没出结论的项
+    // 只缓存 15 秒，但点下去要立刻有反应（自审 D-5）
     try {
-      const j = await (await fetch('/api/resources/status')).json();
+      const j = await (await fetch('/api/resources/status' + (fresh ? '?fresh=1' : ''))).json();
       _st = j;
       if (pickDefaults) {
-        _picked.clear();
         // a336R（第7轮 P2-4）：用户点过「忽略」的软资源不该被默认勾上——
-        // 否则每次打开设置页都提示安装他明确不需要的东西
-        const ign = j.ignored || [];
-        (j.items || []).forEach(function (it) {
-          if (!it.ok && ign.indexOf(it.kind) < 0) _picked.add(it.kind);
+        // 否则每次打开设置页都提示安装他明确不需要的东西。
+        // 只勾有通道能装的（D-1）
+        _picked.clear();
+        RES_PICK_RULES.defaultPicks(j.items, j.ignored, inPkg).forEach(function (k) {
+          _picked.add(k);
         });
       } else {
-        // 保留已有勾选，但剔除已不再可用的（换包后包内没有的）
-        Array.from(_picked).forEach(function (k) { if (!inPkg(k)) _picked.delete(k); });
+        // 保留已有勾选，但剔除已经没法装的（换包后包内没有、也没有在线通道的）
+        Array.from(_picked).forEach(function (k) {
+          const it = itemOf(k);
+          if (!it || !pickable(it)) _picked.delete(k);
+        });
       }
       paintList();
     } catch (e) {
@@ -1075,8 +1157,21 @@ async function _stRenderResourcesPane(pane) {
     const online = mode === 'online';
     const path = pathBox.value.trim();
     if (!online && !path) { showBanner('请先选择 .fcpk 资源包', 4000, true); return; }
-    const kinds = Array.from(_picked);
-    if (!kinds.length) return;
+    // 按模式剔掉这条通道装不了的（自审 D-11：包内不含的三项用离线包装不了，
+    // 但可以在线装——同一个复选框管两个按钮，所以到这里才分）
+    const picked = Array.from(_picked);
+    if (!picked.length) return;
+    const sel = RES_PICK_RULES.kindsFor(picked, (_st && _st.items) || [], mode, inPkg);
+    const kinds = sel.kinds;
+    if (!kinds.length) {
+      showBanner(online ? '勾选的项都没有在线安装通道'
+                        : '勾选的项包内都不含：换一个资源包，或点「在线安装所选」', 5000, true);
+      return;
+    }
+    if (sel.dropped.length) {
+      showBanner('已跳过包内不含的：' + sel.dropped.join('、') +
+                 '（它们可以点「在线安装所选」）', 6000, true);
+    }
     if (online) {
       const off = kinds.filter(function (k) { return !netOk(k); });
       const un = kinds.filter(function (k) { return k === 'bili' || k === 'onlyoffice'; });
@@ -1200,16 +1295,14 @@ async function _stRenderResourcesPane(pane) {
   };
   pathBox.onchange = loadPkg;
   $q('#rsRefresh').onclick = async function () {
-    await loadStatus(false);
+    await loadStatus(false, true);          // 重新检测：跳过后端的探测缓存
     if (pathBox.value.trim()) loadPkg();
   };
   $q('#rsPickMiss').onclick = function () {
     _picked.clear();
-    const ign = (_st && _st.ignored) || [];
-    ((_st && _st.items) || []).forEach(function (it) {
-      // a336R（第7轮 P2-4）：已忽略的软资源不参与「全选缺项」
-      if (!it.ok && ign.indexOf(it.kind) < 0 && inPkg(it.kind)) _picked.add(it.kind);
-    });
+    // a336R（第7轮 P2-4）：已忽略的软资源不参与「全选缺项」；有通道能装的才勾
+    RES_PICK_RULES.defaultPicks((_st && _st.items) || [], (_st && _st.ignored) || [], inPkg)
+      .forEach(function (k) { _picked.add(k); });
     paintList();
   };
   $q('#rsPickNone').onclick = function () { _picked.clear(); paintList(); };

@@ -69,6 +69,33 @@ def build():
             if os.path.exists(_p):
                 raise SystemExit("[发布守卫] 已退役依赖被打进包：%s ——"
                                  "检查 spec hiddenimports / 遗留 import" % _p)
+        # 3) 文档运行时（2026-11-30 自审 G-0）：docenv 里的 exe / pyd / dll 若被
+        #    PyInstaller 当成二进制做依赖分析，python312.dll 与各 DLL 会被平铺到
+        #    _internal\ 顶层，和主程序自己的运行库（3.14）相撞。spec 现在是分析完
+        #    再追加，这里反向校验：顶层不许出现 docenv 的东西
+        _int = os.path.join(app_dir, "_internal")
+        _has_src = os.path.isdir(os.path.join(BASE, "docenv"))
+        _has_pkg = os.path.isdir(os.path.join(_int, "docenv"))
+        if _has_src != _has_pkg:
+            raise SystemExit("[发布守卫] 工程里的 docenv %s，包里却%s ——检查 spec 的 "
+                             "SPECPATH 判断，禁止发布"
+                             % ("存在" if _has_src else "不存在", "存在" if _has_pkg else "没有"))
+        _leak = [n for n in ("python312.dll", "python312.zip", "python312._pth", "fc-python.exe")
+                 if os.path.exists(os.path.join(_int, n))]
+        if _leak:
+            raise SystemExit("[发布守卫] docenv 的文件被平铺到了 _internal\\ 顶层：%s ——"
+                             "spec 里 docenv 不能放进 Analysis(datas=…)，禁止发布" % "、".join(_leak))
+        if _has_pkg and not os.path.isfile(os.path.join(_int, "docenv", "python", "fc-python.exe")):
+            raise SystemExit("[发布守卫] 包里的 docenv 不完整（缺 python\\fc-python.exe），禁止发布")
+        # 运行时入口只能有 fc-python（2026-11-30 用户裁定）：docenv\python 排在 PATH
+        # 最前，里面只要还有 python.exe / python3.exe，裸 python 就会被嵌入式解释器
+        # 劫持（没有 pip、不读 PYTHONPATH）。早先的制作脚本复制过 python3.exe；更早
+        # 的版本连 python.exe 本体都留着。包里还有它们，说明 docenv 是旧脚本做的
+        for _n in ("python.exe", "python3.exe", "pythonw.exe"):
+            if os.path.exists(os.path.join(_int, "docenv", "python", _n)):
+                raise SystemExit("[发布守卫] 包里的 docenv 带 %s（旧版制作脚本的产物），"
+                                 "会劫持裸 python ——请重跑 tools/build_docenv.py 后重新打包，"
+                                 "禁止发布" % _n)
         print("[发布守卫] web 在场；webview/pythonnet/clr_loader 均未混入")
         sz = sum(os.path.getsize(os.path.join(r, f))
                  for r, _, fs in os.walk(app_dir) for f in fs) / 1024 / 1024
@@ -117,7 +144,12 @@ def build():
             import compileall
             _int_dir = os.path.join(app_dir, "_internal")
             for _r, _ds, _fs in os.walk(_int_dir):
-                _ds[:] = [d for d in _ds if d != "__pycache__"]
+                # docenv 不在这里预编译：它的字节码是给嵌入式的 3.12 用的，拿打包
+                # 解释器（3.14）编出来的是无用文件，装进包还会把有用的那一份挤掉
+                # （2026-11-30 自审 G-7）。它自己的 pyc 由制作脚本按不受时间戳
+                # 影响的方式预编译（tools/build_docenv.py）
+                _ds[:] = [d for d in _ds if d != "__pycache__"
+                          and not (_r == _int_dir and d == "docenv")]
                 for _f in _fs:
                     if _f.endswith(".py"):
                         _p = os.path.join(_r, _f)
@@ -597,6 +629,35 @@ def _offline_sources(kinds=None):
                 if f.lower().endswith(".zip"):
                     out.append((os.path.join(el, f), "electron/" + f,
                                 "electron", "raw", None))
+    # 文档工具的三项（D07；设计 6.9.3）：offline_assets/<kind>/ 整树，解到
+    # staging/<kind>/，安装器按同一个目录名落位（res_install._DOC_TOOLS）。
+    # 资源本体由用户跑 tools/fetch_doc_tools.py 恢复，不入库。
+    # 跳过 junction / 符号链接目录（同 codegraph 的做法）：镜像解出来的
+    # LibreOffice 树里如果有，跟着走会收进包外的内容
+    for kind in ("pandoc", "poppler", "libreoffice"):
+        d = os.path.join(src, kind)
+        if not os.path.isdir(d) or not _take(kind):
+            continue
+        # 已压缩过的格式原样存，其余（exe / dll / py / xcu / 文本）都值得压
+        # （2026-11-30 自审 G-13：原来只有 exe / dll 压，LibreOffice 的 .py、
+        # 注册表 .xcd、帮助文档都按原样进包，包白白大了一圈）
+        _raw = (".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".7z", ".cab", ".msi",
+                ".whl", ".jar", ".woff", ".woff2", ".ttf", ".otf", ".ttc", ".pdf", ".rdb")
+
+        def _walk_error(err):
+            # 读不了的子目录不能静默跳过：包里缺了文件没人知道
+            raise SystemExit("[离线包] %s 读不了，打出来的包会缺文件：%s" % (kind, err))
+        for r, ds, fs in os.walk(d, onerror=_walk_error):
+            ds.sort()
+            ds[:] = [x for x in ds
+                     if not (os.stat(os.path.join(r, x)).st_file_attributes or 0) & 0x400]
+            for f in sorted(fs):
+                p2 = os.path.join(r, f)
+                if (os.stat(p2).st_file_attributes or 0) & 0x400:
+                    continue          # 连接点 / 符号链接的文件：不跟着读
+                arc = kind + "/" + os.path.relpath(p2, d).replace("\\", "/")
+                mode = "raw" if f.lower().endswith(_raw) else "deflate"
+                out.append((p2, arc, kind, mode, None))
     return out
 
 
@@ -678,11 +739,27 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
     print("资源包: 打包 %d 个文件 / %.0f MB（加密 + 压缩，需数分钟）…"
           % (len(files), total_bytes / 1024 / 1024))
     resources = []
+    # 三项（Pandoc / Poppler / LibreOffice）的版本号跟着进包（设计 6.9.2：已装且
+    # 版本一致才跳过，安装侧 res_install.install_from 读它）。来源是取包脚本的
+    # 完成记录 offline_assets/.doc_tools.json——记的是**实际解出来**的那个包；
+    # 记录缺失或旧记录没记版本时不带这个字段，安装侧按旧规矩「已装就跳过」
+    try:
+        with open(os.path.join(BASE, "offline_assets", ".doc_tools.json"),
+                  encoding="utf-8") as f:
+            _doc_rec = json.load(f) or {}
+    except Exception:
+        _doc_rec = {}
+    _doc_ver = {str(k): str(v.get("version") or "")
+                for k, v in _doc_rec.items() if isinstance(v, dict)}
     for kind in ("node", "git", "claude", "codegraph",
-                 "onlyoffice", "pydeps", "electron"):
+                 "onlyoffice", "pydeps", "electron",
+                 "pandoc", "poppler", "libreoffice"):   # 后三项：文档工具（D07）
         n = sum(1 for x in files if x[2] == kind)
         if n:
-            resources.append({"kind": kind, "files": n})
+            rec = {"kind": kind, "files": n}
+            if _doc_ver.get(kind):
+                rec["version"] = _doc_ver[kind]
+            resources.append(rec)
     w = fcpk.FcpkWriter(dst, resources=resources)
     try:
         # 进度条：按已写字节/总字节单行刷新（706MB~1.6GB 数分钟，只有首尾
@@ -847,6 +924,25 @@ def _write_offline_manifest():
                           "size": sz, "wheels": wheels,
                           "url": "pip download（requirements 见 wheel 名）",
                           "note": "离线 wheel 池，在线安装走 pip"})
+    # 文档工具的三项（D07；设计 6.9）：整树目录。版本与在线地址同
+    # res_install.ONLINE_DOC 一份，这里不另抄
+    try:
+        from src.res_install import ONLINE_DOC as _odo
+    except Exception:
+        _odo = {}
+    for kind in ("pandoc", "poppler", "libreoffice"):
+        d = os.path.join(A, kind)
+        if not os.path.isdir(d):
+            continue
+        n, sz = _dirstat(d)
+        spec = _odo.get(kind) or {}
+        items.append({
+            "kind": kind, "dir": kind + "/", "files": n, "size": sz,
+            "package": spec.get("file") or "",
+            "url": spec.get("url") or "",
+            "note": "文档工具（D07）。跑 tools/fetch_doc_tools.py 恢复；"
+                    "在线安装与这里同一个包",
+        })
     # a419：丢项告警——新清单比旧清单少的 kind 且本体仍在盘上=扫描器没认出
     # （codegraph 静默丢失实锤），必须大声报出来而不是静默写盘等提交。
     # 有意移出的资源允许从清单消失：bili→代理面板联网装；webview2/dotnet
@@ -878,11 +974,12 @@ def offline_main(argv):
     """只打离线资源包，不跑 PyInstaller（用户拍板：命令行 + bat 入口）。
 
     用法：
-      python src/build.py --offline                    打全量（六项）
+      python src/build.py --offline                    打全量
       python src/build.py --offline --preset claude    claude 包
       python src/build.py --offline --preset ext       额外拓展包
       python src/build.py --offline --kinds claude     自定义只打某几项
       python src/build.py --offline --kinds claude,node --out D:\\交付
+      python src/build.py --offline --manifest         只刷新 offline_assets/MANIFEST.json
 
     为什么单独一个入口：完整打包要跑 PyInstaller（几分钟）+ 资源加密 +
     发布 zip，只想补一个资源包时没必要全跑；而且这东西是给「已经发出去的
@@ -895,7 +992,7 @@ def offline_main(argv):
     #   要调整分组改这里即可（安装端按 kind 装包，与分组无关）。
     presets = {
         "full":   {"label": "",       "kinds": None,
-                   "desc": "全量（六项全含）"},
+                   "desc": "全量（含文档工具的三项）"},
         "claude": {"label": "claude", "kinds": ["claude", "node", "git"],
                    "desc": "claude 包（Claude CLI + Node + Git）"},
         "ext":    {"label": "拓展",    "kinds": ["onlyoffice"],
@@ -910,7 +1007,8 @@ def offline_main(argv):
                     help="三档预设：full 全量 / claude / ext 额外拓展")
     ap.add_argument("--kinds", default="",
                     help="自定义只打这些资源，逗号分隔：node,git,claude,"
-                         "codegraph,onlyoffice,pydeps；--preset 优先")
+                         "codegraph,onlyoffice,pydeps,electron,"
+                         "pandoc,poppler,libreoffice；--preset 优先")
     ap.add_argument("--manifest", action="store_true",
                     help="只刷新 offline_assets/MANIFEST.json（资源清单入库用）")
     ap.add_argument("--out", default="",
@@ -927,11 +1025,13 @@ def offline_main(argv):
         tag = pr["label"]
         title = pr["desc"]
     elif args.preset == "full":
-        kinds, tag, title = None, "", "全量（六项全含）"
+        kinds, tag, title = None, "", "全量（含文档工具的三项）"
     else:
         kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]
         valid = {"node", "git", "claude", "codegraph",
-                 "onlyoffice", "pydeps", "electron"}
+                 "onlyoffice", "pydeps", "electron",
+                 # D07：文档工具的三项（offline_assets/<kind>/ 是解好的目录树）
+                 "pandoc", "poppler", "libreoffice"}
         bad = [k for k in kinds if k not in valid]
         if bad:
             print("未知资源：%s（可选：%s）" % (",".join(bad), ",".join(sorted(valid))))

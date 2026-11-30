@@ -28,3 +28,110 @@ os.environ.pop("FC_APP_BOOT", None)
 # 数据目录、并把指针写进真实的 %APPDATA%。app_state 侧也加了按 argv[0]
 # 认 pytest 入口的判定，这里是第二道（不依赖 app_state 那条判定对不对）。
 os.environ.setdefault("FC_TEST_CHILD", "1")
+
+
+# ---------------------------------------------------------------------
+# 写盘类测试的隔离闸门（非 autouse：需要的测试文件自己以 autouse 引用）
+#
+#   @pytest.fixture(autouse=True)
+#   def _gate(isolation_gate): pass
+#
+# AGENTS.md 权限铁律：未证明隔离生效，不得运行会写盘的验证。app_state 的测试
+# 自隔离在**导入期**才把 tempfile 与 FC_STATE_DIR 钉进工程内的 .temp，而 conftest
+# 只设了标记不去触发它——所以这里显式导入一次，再让被测环境自己报告它的临时目录
+# 和状态目录，不在允许的根之内就中止。
+# ---------------------------------------------------------------------
+import os as _os
+import sys as _sys
+import tempfile as _tempfile
+
+import pytest as _pytest
+
+_ROOT = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+if _ROOT not in _sys.path:
+    _sys.path.insert(0, _ROOT)
+import src.app_state as _app_state  # noqa: E402,F401
+
+
+def _under(root, p):
+    """p 是 root 本身或在 root 之下。两边都先解析，大小写按本平台归一。"""
+    root = _os.path.normcase(_os.path.realpath(root))
+    p = _os.path.normcase(_os.path.realpath(p))
+    return p == root or p.startswith(root + _os.sep)
+
+
+def allowed_temp_roots():
+    """测试可以落盘的根：工程内的 .temp，或显式指定的 FC_TEST_TMP。"""
+    roots = [_os.path.join(_ROOT, ".temp")]
+    t = (_os.environ.get("FC_TEST_TMP") or "").strip()
+    if t:
+        roots.append(_os.path.abspath(t))
+    return roots
+
+
+@_pytest.fixture(scope="session")
+def isolation_gate():
+    """先自检比对函数，再让被测环境自己报告它的临时目录和状态目录。"""
+    # 自检：拿已知在内 / 已知在外的各比一次。「在外」要挑同前缀的兄弟目录
+    # （`<工程>-evil`、`<工程>.temp-x`）——少了分隔符、只比字符串前缀的写法
+    # 会把它们判成「在内」，拿工程根本身去比是测不出来的（2026-11-30 自审 G-15）
+    inside = _os.path.join(_ROOT, "x", "y")
+    assert _under(_ROOT, inside)
+    for outside in (_os.path.abspath(_ROOT) + "-evil",
+                    _os.path.join(_ROOT + ".temp-sibling", "x"),
+                    _os.path.join(_ROOT, "..", "elsewhere")):
+        assert not _under(_ROOT, outside), outside
+    tmp = _tempfile.gettempdir()            # 被测进程自己报告的临时目录
+    st = _os.environ.get("FC_STATE_DIR") or ""
+    bad = []
+    if not any(_under(r, tmp) for r in allowed_temp_roots()):
+        bad.append("tempfile.gettempdir() = %s" % tmp)
+    if not st or not any(_under(r, st) for r in allowed_temp_roots()):
+        bad.append("FC_STATE_DIR = %r" % st)
+    if bad:
+        _pytest.fail("测试隔离没有生效，拒绝写盘：" + "；".join(bad))
+    yield
+
+
+# ---------------------------------------------------------------------
+# 用户真实的 ~/.claude/skills 的指纹
+# ---------------------------------------------------------------------
+# 内置技能同步（src/doc_tools.py）的落点走 expanduser，不受测试隔离机制管。
+# 这是整个测试会话里唯一可能被写到 C 盘的真实位置，所以对它做运行前后的
+# 指纹比对（AGENTS.md：运行前后对真实用户目录做指纹，出现差异必须查清来源）。
+# 放在 conftest 里做成会话级：不只护着某一个测试文件。
+
+def _real_skills_fingerprint():
+    """用户真实的 ~/.claude/skills：根目录与每个顶层条目的修改时间。
+    目录不存在返回 None（这时前后都应是 None——测试不该凭空把它建出来）。"""
+    d = _os.path.join(_os.path.expanduser("~"), ".claude", "skills")
+    if not _os.path.isdir(d):
+        return None
+    out = [(".", _os.stat(d).st_mtime_ns)]
+    for name in sorted(_os.listdir(d)):
+        try:
+            out.append((name, _os.stat(_os.path.join(d, name)).st_mtime_ns))
+        except OSError:
+            out.append((name, -1))
+    return out
+
+
+@_pytest.fixture(scope="session", autouse=True)
+def real_skills_untouched():
+    """测试会话前后，用户真实的 ~/.claude/skills 必须一模一样。
+
+    比对函数先自检（AGENTS.md：「数据没变」的结论必须来自先自检过的比对
+    函数）：条目改了时间、多了、少了、整个目录被建出来，四种都要报「变了」。"""
+    fp = _real_skills_fingerprint
+    changed = lambda a, b: a != b                       # noqa: E731
+    a = [("a", 1), ("b", 2)]
+    assert changed(a, [("a", 1), ("b", 3)])             # 改了时间
+    assert changed(a, [("a", 1), ("b", 2), ("c", 4)])   # 多了
+    assert changed(a, [("a", 1)]) and changed(a, [])    # 少了
+    assert changed(None, [("x", 1)])                    # 被建出来
+    assert not changed(a, [("a", 1), ("b", 2)])         # 原样
+    before = fp()
+    yield
+    after = fp()
+    assert not changed(before, after), (
+        "用户真实的 ~/.claude/skills 在测试期间变了：%r → %r" % (before, after))

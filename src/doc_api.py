@@ -815,3 +815,451 @@ def api_doc_stat():
 
 
 # ================================================================
+# 网页转 PDF（设计 6.7；D14 不带独立的 Chromium，复用壳的）
+# ================================================================
+# 这几个路由是给本机的技能脚本调的（skills/_shared/fc-page.js），不走 MCP。
+# 后端没法直接调壳：推一条 ui_action: html2pdf 给前端，前端转给壳
+# （fcShell.htmlToPdfCall），结果 POST /api/doc/page/report 回来。
+#
+# 鉴权（6.7.6）：请求头 X-FC-Token 带会话启动时发的令牌
+# （doc_store.register_doc_token）。别的进程没有令牌，不能借壳开隐藏窗口跑脚本。
+#
+# 串行（6.7.3）：后端一把锁，同一时刻只有一个会话。
+#
+# 进程拓扑（2026-11-30 自审 R-0）：后端默认是双进程——登记令牌的 harness
+# （AI 会话）在 worker 进程，本文件的路由在主进程，而令牌表和页面会话表
+# 都是进程内状态。所以真源只能放在主进程：worker 经 /api/doc/page/bridge
+# 把「登记 / 撤销令牌、技能同步状态」送过来，用拉起 worker 时注入的内部
+# 密钥鉴权（worker_app._spawn_cmd → doc_store.set_internal_secret）。
+# CLAUDE_INLINE=1 的单进程形态下两边是同一个进程，bridge 照常可用。
+#
+# 谁取走会话记录，谁负责关窗放锁（自审 B-3）：空闲回收、close 路由、AI
+# 会话结束时的清理都可能针对同一个会话。取记录在 _PAGE_META 里做成原子的，
+# 只有一方取得到；取不到的一方什么都不做。否则两方各发一条 close、各放
+# 一次锁，第二次放掉的是别的会话刚拿到的锁，两个会话从此串线。
+
+import json
+import math
+
+_PAGE_LOCK = threading.Lock()     # 网页转 PDF 的会话锁：同一时刻只有一个会话
+_PAGE_META = threading.Lock()     # 保护 _PAGE_SESSIONS 的增删与「谁能取走一条记录」
+_PAGE_SESSIONS = {}               # session_id -> {"sid": ..., "ts": ..., "until": ...}
+_PAGE_LOCK_SINCE = [0.0]          # 上一次拿到会话锁的时刻（兜底「有锁没会话」）
+_PAGE_IDLE_S = 120                # 这么久没有新调用、也没有调用在进行，就主动关窗
+_PAGE_MAX_FN = 256 * 1024         # 函数源码长度上限
+_PAGE_MAX_ARGS = 16 * 1024 * 1024  # args 序列化后的大小上限（它要经 SSE 广播、IPC 一路传到壳）
+_PAGE_NO_UI = ("主界面没有响应（界面可能刚重载过、窗口被关闭了，或当前不是 Electron 壳形态）。"
+               "请确认前端控制台的窗口开着，再重试一次")
+_PAGE_BAD_TOKEN = ("令牌无效：令牌随每次启动技能脚本注入，后端或 AI 会话重启后旧令牌就失效了，"
+                   "请重新运行脚本。网页转 PDF 只能在工具的 AI 会话里用")
+_PAGE_BUSY = ("已有一个网页转 PDF 会话在进行，同一时刻只能有一个。"
+              "它 120 秒没有新调用会自动关闭；若是本会话先前遗留的，可以调 "
+              "/api/doc/page/close 释放后再试")
+_PAGE_CLOSED = "会话不存在或已关闭（%d 秒没有调用会自动关闭），请重新打开页面"
+# method -> 后端等前端回传的上限（秒）。这张表同时是 call 认可的 method 名单，
+# 漏了谁谁就到不了壳（自审时它漏了 waitForFunction，所有 page.waitForFunction
+# 都被当成不认识的方法拒掉）。
+#
+# 每项都比壳里对应的守卫多 5 秒：两层用同一个数的话，后端比壳早几毫秒开始
+# 计时，总是后端先超时——壳写的那句具体原因（「执行超时（上限 10 秒）」
+# 「页面加载超时」）永远传不回来，脚本拿到的只剩「主界面没有响应」。
+# waitForFunction = 参数里的 timeout + 15 秒：壳的总超时在每一轮执行之后才
+# 判断，一轮条件函数最长 10 秒（自审 B-16）；不给 timeout 时按 30 秒算。
+# tests/test_doc_page.py 从两边的源码里读出数值来比，以后谁改了一边都会红。
+_PAGE_TIMEOUT = {"init": 25.0, "goto": 35.0, "evaluate": 15.0, "pdf": 65.0,
+                 "waitForFunction": 45.0,
+                 "addScriptTag": 25.0, "addStyleTag": 25.0,
+                 "setViewportSize": 15.0, "close": 15.0}
+_PAGE_REAPER = {"thread": None, "stop": None}
+
+
+def _page_auth():
+    """校验令牌。返回 (sid, 出错响应)；出错响应为 None 表示通过。"""
+    tok = (request.headers.get("X-FC-Token") or "").strip()
+    sid = st.check_doc_token(tok)
+    if not sid:
+        return None, (jsonify({"ok": False, "code": "bad_token", "err": _PAGE_BAD_TOKEN}),
+                      401)
+    return sid, None
+
+
+def _page_local(p, exts):
+    """本地路径校验（6.7.7）：设备名、网络路径、绝对、后缀。返回 (规范路径, 错误文案)。"""
+    from src.app_state import reject_win_devpath
+    p = str(p or "").strip()
+    if not p:
+        return "", "路径为空"
+    if "\x00" in p:
+        return "", "路径包含 NUL"
+    # 分隔符先归一：`/\server\share` 这种混用写法要到 normpath 之后才变成 UNC。
+    # 在这里不拦，下面的 isfile / isdir 就会去建 SMB 连接（自审 B-2 实证）
+    p = p.replace("/", "\\")
+    if reject_win_devpath(p):
+        return "", "路径包含 Windows 保留设备名"
+    # UNC 与 \\?\、\\.\ 设备命名空间一并拒（与 app_state.export_target_err 同口径）。
+    # 放在 isfile / isdir 之前——那两个调用本身就会去建 SMB 连接、打开设备
+    if p.startswith("\\\\"):
+        return "", "不支持网络路径（UNC）或设备命名空间路径"
+    if not os.path.isabs(p):
+        return "", "必须是绝对路径：%s" % p
+    p = os.path.normpath(p)
+    # 规范化之后再判一次：`..` 与 `.` 会拼出新的形状；路径里任何一段是设备名
+    # 也不要（中间段不做设备解析，但没必要去访问它）
+    if p.startswith("\\\\") or any(reject_win_devpath(seg + ".x") for seg in p.split("\\") if seg):
+        return "", "路径包含 Windows 保留设备名或网络路径"
+    if not p.lower().endswith(exts):
+        return "", "文件扩展名不对，需要 %s" % (" 或 ".join(exts))
+    return p, ""
+
+
+def _page_num(v, lo, hi, what):
+    """整数校验：布尔值不算整数。返回 (数, 错误文案)。"""
+    if isinstance(v, bool) or not isinstance(v, int) or not (lo <= v <= hi):
+        return None, "%s 必须是 %d 到 %d 的整数" % (what, lo, hi)
+    return v, ""
+
+
+def _finite(v):
+    """args 里不许有 NaN / Infinity：SSE 用 json.dumps 会输出不是合法 JSON 的
+    NaN，前端解析失败后把整帧丢掉，等待方只会等到超时（自审 B-18）。"""
+    if isinstance(v, bool) or v is None or isinstance(v, (str, int)):
+        return True
+    if isinstance(v, float):
+        return math.isfinite(v)
+    if isinstance(v, dict):
+        return all(_finite(k) and _finite(x) for k, x in v.items())
+    if isinstance(v, (list, tuple)):
+        return all(_finite(x) for x in v)
+    return False
+
+
+def _page_take(pred):
+    """原子地取走满足 pred(session_id, rec) 的会话记录，返回 [(session_id, rec)]。
+
+    取到的调用方负责关窗、放锁；没取到的一方什么都不做（见文件头的说明）。"""
+    with _PAGE_META:
+        mine = [(k, v) for k, v in list(_PAGE_SESSIONS.items()) if pred(k, v)]
+        return [(k, v) for k, v in mine if _PAGE_SESSIONS.pop(k, None) is v]
+
+
+def _page_drop(session_id):
+    with _PAGE_META:
+        _PAGE_SESSIONS.pop(session_id, None)
+
+
+def _release_lock():
+    if _PAGE_LOCK.locked():
+        _PAGE_LOCK.release()
+
+
+def _page_close_and_release():
+    """发一条 close 给前端，然后放锁。无论 close 有没有回传都放。"""
+    try:
+        st.wait_for("html2pdf", {"method": "close", "args": []},
+                    _PAGE_TIMEOUT["close"], timeout_err=_PAGE_NO_UI)
+    finally:
+        _release_lock()
+
+
+def release_pages_of(sid):
+    """关掉某个 AI 会话名下的全部页面会话并放锁（AI 会话结束、令牌撤销时）。
+    幂等：名下没有页面就什么都不做。"""
+    if sid and _page_take(lambda _k, v: v.get("sid") == sid):
+        _page_close_and_release()
+
+
+def _page_reap_once():
+    """空闲回收：太久没有新调用、也没有调用在进行的会话，替它把窗关了、锁放了。"""
+    now = time.time()
+    taken = _page_take(lambda _k, v: now - v["ts"] > _PAGE_IDLE_S and now > v.get("until", 0.0))
+    if taken:
+        _page_close_and_release()
+        return
+    # 有锁没会话：open 拿到锁之后、登记之前就异常退出，又没走到放锁。给它足够
+    # 走完 init 的时间再收（自审 B-8）
+    if _PAGE_LOCK.locked() and not _PAGE_SESSIONS \
+            and now - _PAGE_LOCK_SINCE[0] > _PAGE_TIMEOUT["init"] + 30:
+        _release_lock()
+
+
+def _page_reap_start():
+    """空闲回收线程：整个进程只起一次（守护线程）。"""
+    if _PAGE_REAPER["thread"] and _PAGE_REAPER["thread"].is_alive():
+        return
+    stop = threading.Event()
+    _PAGE_REAPER["stop"] = stop
+
+    def _loop():
+        while not stop.wait(30):
+            try:
+                _page_reap_once()
+            except Exception:
+                pass
+    t = threading.Thread(target=_loop, name="doc-page-reaper", daemon=True)
+    _PAGE_REAPER["thread"] = t
+    t.start()
+
+
+def reset_page_state():
+    """测试用：关掉回收线程、清空会话与锁。"""
+    if _PAGE_REAPER["stop"]:
+        _PAGE_REAPER["stop"].set()
+    th = _PAGE_REAPER["thread"]
+    if th and th.is_alive() and th is not threading.current_thread():
+        th.join(5)                       # 等它从 wait_for 里出来，免得它的 release 落到下一个用例上
+    _PAGE_REAPER.update(thread=None, stop=None)
+    _PAGE_SESSIONS.clear()
+    _PAGE_LOCK_SINCE[0] = 0.0
+    _release_lock()
+
+
+@bp.route("/api/doc/page/open", methods=["POST"])
+def api_doc_page_open():
+    """建会话。body: { input, viewport? }，带令牌 → { ok, session_id }"""
+    sid, bad = _page_auth()
+    if bad:
+        return bad
+    d = request.get_json(silent=True) or {}
+    inp, e = _page_local(d.get("input"), (".html", ".htm"))
+    if e:
+        return _err("invalid_path", e)
+    if not os.path.isfile(inp):
+        return _err("not_found", "文件不存在：%s" % inp)
+    vp = d.get("viewport")
+    if vp is not None:
+        if not isinstance(vp, dict) or set(vp) - {"width", "height"}:
+            return _err("bad_args", "viewport 只接受 width 与 height")
+        for k in ("width", "height"):
+            if k in vp:
+                n, e = _page_num(vp[k], 50, 20000, "viewport." + k)
+                if e:
+                    return _err("bad_args", e)
+        if ("width" in vp) != ("height" in vp):
+            return _err("bad_args", "viewport 的 width 与 height 要一起给")
+    if not _PAGE_LOCK.acquire(blocking=False):
+        return _err("busy", _PAGE_BUSY, 409)
+    _PAGE_LOCK_SINCE[0] = time.time()
+    session_id = st.new_req_id()
+    try:
+        r = st.wait_for("html2pdf", {"method": "init",
+                                     "args": [{"input": inp, "viewport": vp or {}}]},
+                        _PAGE_TIMEOUT["init"], timeout_err=_PAGE_NO_UI)
+        if not r.get("ok"):
+            # 超时（前端没回 / 壳的加载守卫到点了）与壳报的错分开：前者 504，
+            # 后者是脚本能处理的业务结果，502
+            return _err(r.get("code") if r.get("code") == "timeout" else "open_failed",
+                        r.get("err") or "页面打不开",
+                        504 if r.get("code") == "timeout" else 502)
+        with _PAGE_META:
+            _PAGE_SESSIONS[session_id] = {"sid": sid, "ts": time.time(), "until": 0.0}
+        try:
+            _page_reap_start()
+        except Exception:
+            pass                # 线程起不来：锁与会话记录一致，脚本自己 close 或走 close 路由都能收干净
+        return jsonify({"ok": True, "session_id": session_id})
+    finally:
+        # 只有会话登记成功才继续持锁；其余情况（壳报错、超时、中途异常）一律放
+        with _PAGE_META:
+            registered = session_id in _PAGE_SESSIONS
+        if not registered:
+            _release_lock()
+
+
+def _page_check_args(method, args):
+    """按方法校验入参。返回 (整理后的 args, 超时秒数, 错误响应)。"""
+    timeout = _PAGE_TIMEOUT[method]
+    if not _finite(args):
+        return None, 0, _err("bad_args", "args 里不许有 NaN 或 Infinity")
+    try:
+        size = len(json.dumps(args, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+    except (TypeError, ValueError):
+        return None, 0, _err("bad_args", "args 无法序列化")
+    if size > _PAGE_MAX_ARGS:
+        return None, 0, _err("too_large", "args 太大（超过 16MiB）")
+    if method in ("evaluate", "waitForFunction"):
+        fn = args[0] if args else None
+        if not isinstance(fn, str) or not fn:
+            return None, 0, _err("bad_args", "%s 的第一个参数必须是函数源码字符串" % method)
+        try:
+            n = len(fn.encode("utf-8"))
+        except UnicodeEncodeError:
+            return None, 0, _err("bad_args", "函数源码里有无法编码的字符（孤立的代理项）")
+        if n > _PAGE_MAX_FN:
+            return None, 0, _err("too_large", "函数源码超过 256KB 上限")
+        if method == "waitForFunction":
+            opt = args[1] if len(args) >= 2 else {}
+            if opt is not None and not isinstance(opt, dict):
+                return None, 0, _err("bad_args", "waitForFunction 的第二个参数必须是对象")
+            t = (opt or {}).get("timeout", 30000)
+            # 0 不收：壳把它当「用了默认的 30 秒」，两边对不上（自审 B-6）。
+            # 这个工具里没有「不限时」，要等多久就明说
+            if isinstance(t, bool) or not isinstance(t, (int, float)) \
+                    or not (math.isfinite(t) and 1 <= t <= 120000):
+                return None, 0, _err("bad_args", "timeout 必须是 1 到 120000 的毫秒数")
+            timeout = t / 1000.0 + 15.0
+    elif method == "pdf":
+        o = args[0] if args else None
+        if not isinstance(o, dict):
+            return None, 0, _err("bad_args", "pdf 的参数必须是对象")
+        out, e = _page_local(o.get("path"), (".pdf",))
+        if e:
+            return None, 0, _err("invalid_path", e)
+        if not os.path.isdir(os.path.dirname(out)):
+            return None, 0, _err("not_found", "输出的父目录不存在：%s" % os.path.dirname(out))
+        # 已存在的目标不许覆盖工具自身的文件（config / 凭据 / 数据目录里的东西）：
+        # 与导出类接口同一条防线（自审 B-10）
+        from src.app_state import export_target_err
+        why = export_target_err(out)
+        if why:
+            return None, 0, _err("invalid_path", "输出路径不能用：%s" % why)
+        o = dict(o)
+        o["path"] = out          # 用规范路径覆盖，壳那边拿到的就是校验过的
+        args = [o]
+    elif method == "goto":
+        u = args[0] if args else ""
+        if not isinstance(u, str) or not u.startswith("file://"):
+            return None, 0, _err("bad_args", "goto 只接受本地的 file:// 地址")
+        # 主机名不是本机就是网络地址（file://别的机器/共享/a.html）：在到壳之前
+        # 就拒掉，给的是中文原因而不是壳里那句英文错误码。扩展名和文件在不在
+        # 仍由壳再校验一遍——壳才是执行点，那部分判断以它为准，这里不重复一份
+        try:
+            parts = urllib.parse.urlsplit(u)
+            host = (parts.hostname or "").lower()
+        except ValueError:          # 畸形地址
+            return None, 0, _err("bad_args", "goto 的地址解析不了")
+        if parts.path.startswith("//"):
+            return None, 0, _err("bad_args", "goto 只接受本地的 file:// 地址，不支持网络路径")
+        if host and host != "localhost":
+            if len(host) == 1:     # file://C:/a.html 这种少一个斜杠的写法
+                return None, 0, _err("bad_args", "goto 的盘符路径要写成 file:///C:/… 的形式")
+            return None, 0, _err("bad_args", "goto 只接受本地的 file:// 地址，不支持网络主机：%s"
+                                        % host)
+    elif method in ("addScriptTag", "addStyleTag"):
+        a = args[0] if args else None
+        if a is not None and not isinstance(a, dict):
+            return None, 0, _err("bad_args", "%s 的参数必须是对象" % method)
+        u = str((a or {}).get("url") or "")
+        if u and not re.match(r"^https?://", u, re.I):
+            return None, 0, _err("bad_args", "%s 只接受 http(s) 地址" % method)
+    elif method == "setViewportSize":
+        a = args[0] if args else None
+        if not isinstance(a, dict) or set(a) != {"width", "height"}:
+            return None, 0, _err("bad_args", "setViewportSize 需要 width 与 height")
+        for k in ("width", "height"):
+            n, e = _page_num(a[k], 50, 20000, k)
+            if e:
+                return None, 0, _err("bad_args", e)
+    return args, timeout, None
+
+
+@bp.route("/api/doc/page/call", methods=["POST"])
+def api_doc_page_call():
+    """执行一步。body: { session_id, method, args }，带令牌 → { ok, value }"""
+    sid, bad = _page_auth()
+    if bad:
+        return bad
+    d = request.get_json(silent=True) or {}
+    method = str(d.get("method") or "")
+    args = d.get("args")
+    if args is None:
+        args = []
+    if not isinstance(args, list) or len(args) > 8:
+        return _err("bad_args", "args 必须是数组（最多 8 项）")
+    # init 只能走 open（会话归属在那里登记）；close 只能走 close 路由（那里会清
+    # 会话、放锁）。放进来调的话窗是关了，后端却还留着会话、占着锁，直到空闲回收
+    if method in ("init", "close") or method not in _PAGE_TIMEOUT:
+        return _err("bad_method", "不认识的 method：%s" % method[:40])
+    with _PAGE_META:
+        rec = _PAGE_SESSIONS.get(str(d.get("session_id") or ""))
+    # 不属于自己的 session_id 也当「不存在」，不泄露这个会话在不在
+    if not rec or rec.get("sid") != sid:
+        return _err("no_session", _PAGE_CLOSED % _PAGE_IDLE_S, 404)
+    args, timeout, bad = _page_check_args(method, args)
+    if bad:
+        return bad
+    rec["ts"] = time.time()
+    rec["until"] = time.time() + timeout        # 这段时间里不算空闲（自审 B-7）
+    try:
+        r = st.wait_for("html2pdf", {"method": method, "args": args},
+                        timeout, timeout_err=_PAGE_NO_UI)
+    finally:
+        rec["until"] = 0.0
+        rec["ts"] = time.time()
+    if not r.get("ok"):
+        # 只认 wait_for 自己报的超时（report 路由会把回传里的 code 剥掉）；
+        # 其余都是壳报的错，是脚本能处理的业务结果
+        if r.get("code") == "timeout":
+            return _err("timeout", r.get("err") or _PAGE_NO_UI, 504)
+        return _err("call_failed", r.get("err") or "执行失败", 400)
+    out = {"ok": True, "value": r.get("value")}
+    if isinstance(r.get("ignored"), list) and r["ignored"]:
+        out["ignored"] = [str(x)[:40] for x in r["ignored"][:12]]   # 壳没映射的导出选项
+    return jsonify(out)
+
+
+@bp.route("/api/doc/page/close", methods=["POST"])
+def api_doc_page_close():
+    """关窗并释放。body: { session_id? }，带令牌。关不成也不让脚本失败。"""
+    sid, bad = _page_auth()
+    if bad:
+        return bad
+    d = request.get_json(silent=True) or {}
+    session_id = str(d.get("session_id") or "")
+    if session_id:
+        with _PAGE_META:
+            rec = _PAGE_SESSIONS.get(session_id)
+        if rec and rec.get("sid") != sid:
+            return _err("no_session", "会话不存在或不属于当前 AI 会话", 404)
+    taken = _page_take(lambda _k, v: v.get("sid") == sid)
+    if not taken:
+        # 这个会话名下没有打开的页面。锁在别人手里就不能动
+        if _PAGE_LOCK.locked():
+            return _err("busy", "网页转 PDF 会话属于另一个 AI 会话，或本会话正在建会话；"
+                                "120 秒没有调用会自动关闭", 403)
+        return jsonify({"ok": True})
+    _page_close_and_release()
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/doc/page/report", methods=["POST"])
+def api_doc_page_report():
+    """前端把壳的执行结果回传，唤醒等待中的 page/open、page/call。"""
+    d = request.get_json(force=True, silent=True)
+    if not isinstance(d, dict):
+        d = {}
+    # 等待方只认 wait_for 自己报的超时；回传里带了 code 也不认（自审 B-15）：
+    # 知道 req_id 的本机进程不能借此给脚本塞一个假的 timeout / busy
+    d.pop("code", None)
+    if not st.deliver(str(d.get("req_id") or ""), d):
+        # 已超时被清理：前端忽略即可（同 6.4.3）
+        return jsonify({"ok": False, "code": "gone", "err": "请求已超时"}), 404
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/doc/page/bridge", methods=["POST"])
+def api_doc_page_bridge():
+    """worker → 主进程的内部通道（见文件头的进程拓扑说明）。
+
+    用主进程拉起 worker 时注入的随机密钥鉴权（请求头 X-FC-Internal）。
+    op=register：给一个 AI 会话登记令牌，返回令牌；
+    op=revoke：撤销该会话的令牌，并关掉它名下的页面会话；
+    op=sync_status：把 worker 里算出的内置技能同步状态送过来。"""
+    if not st.check_internal_secret(request.headers.get("X-FC-Internal") or ""):
+        return jsonify({"ok": False, "err": "内部通道拒绝"}), 403
+    d = request.get_json(silent=True) or {}
+    op = str(d.get("op") or "")
+    sid = str(d.get("sid") or "")
+    if op == "register":
+        if not sid:
+            return _err("bad_args", "缺 sid")
+        return jsonify({"ok": True, "token": st.register_doc_token(sid)})
+    if op == "revoke":
+        if not sid:
+            return _err("bad_args", "缺 sid")
+        st.revoke_doc_token(sid)
+        release_pages_of(sid)
+        return jsonify({"ok": True})
+    if op == "sync_status":
+        st.set_doc_skills_status(d.get("status"))
+        return jsonify({"ok": True})
+    return _err("bad_method", "不认识的 op：%s" % op[:40])

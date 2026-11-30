@@ -22,8 +22,11 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE_MODULES = os.path.join(ROOT, "tools", "js-tooling", "node_modules")
-HAS_NODE_TOOLING = os.path.isdir(NODE_MODULES) and bool(
-    shutil.which("node"))
+HAS_NODE = bool(shutil.which("node"))
+# ESLint 要 node_modules（由用户 npm install，AI 不装）；下面的 node 单元测试只依赖
+# Node 内置模块——原先整条用例也被 node_modules 挡着，没装 eslint 的机器上这些
+# 行为测试一个都不跑（2026-11-30 自审 G-16）
+HAS_NODE_TOOLING = os.path.isdir(NODE_MODULES) and HAS_NODE
 
 
 def test_globals_collector_handles_indented_declarations():
@@ -105,18 +108,35 @@ def test_eslint_clean_against_baseline():
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-@pytest.mark.skipif(not HAS_NODE_TOOLING,
-                    reason="未跑 npm install（node_modules 不存在）")
+@pytest.mark.skipif(not HAS_NODE, reason="本机没有 node")
 def test_node_unit_tests_pass():
-    """node 单元测试（纯函数）必须全绿。"""
+    """node 单元测试（纯函数）必须全绿。只依赖 Node 内置模块，不需要 node_modules。"""
     files = [
         "tests/js/log-viewer-scroll.test.mjs",
         # 2026-11-26 Step 2：docview 的纯函数层
         "tests/js/docview-anchor.test.mjs",
         "tests/js/docview-docx-parse.test.mjs",
         "tests/js/docview-linkify.test.mjs",
+        # Step 4（设计 6.7）：网页转 PDF——壳的隐藏窗口代码段、前端中继、
+        # 页面对象。只依赖 Node 内置模块
+        "tests/js/html2pdf-shell.test.mjs",
+        # 2026-11-30 自审：外部依赖页的勾选规则、红条文案
+        "tests/js/res-pick-rules.test.mjs",
     ]
-    proc = subprocess.run(
-        ["node", "--test"] + files,
-        cwd=ROOT, capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-2000:]
+    # 一个文件一次：Node 24 的 TAP 输出是扁平的（每条用例一行，不带文件名），
+    # 几个文件一起跑分不清哪个文件跑了、哪个没跑
+    for f in files:
+        proc = subprocess.run(
+            ["node", "--test", "--test-reporter=tap", f],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=300)
+        out = proc.stdout + proc.stderr
+        assert proc.returncode == 0, f + "\n" + out[-3000:]
+        # 只看退出码不够：Node 24 的 --test 不把超时的用例计入 fail，汇总里会是
+        # fail 0。每个文件都得真的跑出「全部通过」，没有失败、取消或跳过
+        def count(key, lines=out.splitlines()):
+            return next((int(l.split(key)[1]) for l in lines
+                         if l.startswith("# %s " % key)), -1)
+        assert count("tests") >= 1 and count("pass") == count("tests"), f
+        for key in ("fail", "cancelled", "skipped", "todo"):
+            assert count(key) == 0, "%s：Node 测试汇总里 %s 不是 0" % (f, key)

@@ -18,6 +18,7 @@
 """
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -38,7 +39,9 @@ import time
 # 唯一入口=代理面板联网下载（proxy.py /api/proxy/bili_install）。旧资源包
 # 里的 bili/ 段随 ORDER 摘除而自然跳过（不解包不报错）
 # D（2026-11-23 用户拍板）：electron 入列——内网源码/调试形态离线起壳
-ORDER = ["node", "electron", "git", "claude", "codegraph", "onlyoffice", "pydeps"]
+ORDER = ["node", "electron", "git", "claude", "codegraph", "onlyoffice", "pydeps",
+         # D07：文档工具的三项走离线资源包（设计 6.9.2），排在 pydeps 之后
+         "pandoc", "poppler", "libreoffice"]
 
 
 class InstallError(Exception):
@@ -194,6 +197,11 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
                                progress=_rest_prog,
                                should_cancel=should_cancel)
         total = sub_total or 1
+        # 包里声明的各项版本（三项才有，打包侧从取包记录里带进来）：安装器据此
+        # 判断「已装且版本一致」才跳过（设计 6.9.2，自审 D-9）。旧包没有这个字段
+        pkg_ver = {str(x.get("kind")): str(x.get("version") or "")
+                   for x in (reader.table.get("resources") or [])
+                   if isinstance(x, dict) and x.get("kind")}
         for k in rest:
             _ck()
             fn = _INSTALLERS.get(k)
@@ -206,7 +214,11 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
                 # 形同卡死。这里先推一条「不确定进度」（done=None），装完再
                 # 回到字节口径。只有支持回调的安装器才传，其余保持原签名。
                 if fn in _PROGRESSIVE:
-                    ok = fn(staging, say, force, prog=prog)
+                    if k in _DOC_TOOLS:
+                        ok = fn(staging, say, force, prog=prog,
+                                pkg_ver=pkg_ver.get(k, ""))
+                    else:
+                        ok = fn(staging, say, force, prog=prog)
                 else:
                     _beat = _Heartbeat(prog, k)
                     _beat.start()
@@ -617,21 +629,238 @@ def _merge_state(d):
     res_boot._write_state(d)
 
 
+# ------------------------------------------------- 文档工具（D07，设计 6.9）
+# 资源包里的三项：Pandoc、Poppler、LibreOffice。包内是 offline_assets/<kind>/
+# 的整树镜像，解到 staging/<kind>/。安装 = 整棵目录落位到
+# offline_runtime/<kind>/，入口文件在才算装好，然后写 .<kind>_ok 标记。
+# 落位的路径与 res_boot 的探测、doc_tools 的 PATH 注入是同一份
+# （doc_tools.tool_paths），三处不会漂。
+
+# kind -> (相对 runtime_root/<kind>/ 的入口文件, 中文名)
+_DOC_TOOLS = {
+    "pandoc": ("pandoc.exe", "Pandoc"),
+    # poppler-windows 的目录是 Library\bin（大写 L）；Windows 不分大小写
+    "poppler": (os.path.join("library", "bin", "pdftoppm.exe"), "Poppler"),
+    "libreoffice": (os.path.join("program", "soffice.exe"), "LibreOffice"),
+}
+
+
+def _doc_tool_marker(kind):
+    return os.path.join(runtime_root(), "." + kind + "_ok")
+
+
+def doc_tool_installed(kind):
+    """入口文件与标记都在才算已装（删掉标记可触发重装，同 electron）。"""
+    entry = _DOC_TOOLS.get(kind)
+    if not entry:
+        return False
+    return (os.path.isfile(os.path.join(runtime_root(), kind, entry[0]))
+            and os.path.isfile(_doc_tool_marker(kind)))
+
+
+def _doc_tool_version(kind):
+    """已装的版本：装完探测到的版本号写在标记文件里。没装、或当时没探到版本，返回空串。"""
+    if not doc_tool_installed(kind):
+        return ""
+    try:
+        with open(_doc_tool_marker(kind), "r", encoding="utf-8") as f:
+            v = f.read().strip()
+    except OSError:
+        return ""
+    return "" if v == "ok" else v
+
+
+def _doc_tool_skip(kind, label, pkg_ver, say):
+    """已装的前提下，这次要不要跳过（设计 6.9.2：已装且**版本一致**才跳过）。
+
+    pkg_ver 是资源包 / 在线规格里这一项的版本。任一边没有版本号就当「不知道」，
+    按原来的规矩跳过——不凭一个空字符串去覆盖一份能用的安装。
+    返回 True 表示跳过。"""
+    have = _doc_tool_version(kind)
+    if pkg_ver and have and have != pkg_ver:
+        say("· %s 已装 %s，这次的是 %s——换过去" % (label, have, pkg_ver))
+        return False
+    say("· %s 已安装（%s），跳过（删 offline_runtime/.%s_ok 可重装）"
+        % (label, have or "版本号没记到", kind))
+    return True
+
+
+def _link_or_copy_tree(src, dst, progress=None):
+    """整棵目录落位：同一卷上用硬链接（秒级完成，也不占双倍空间——
+    LibreOffice 1.6GB、上万个文件），跨卷退化为复制。staging 随后被删掉时
+    只减链接数，落位的文件不受影响。progress(n, total) 按文件数推进。"""
+    os.makedirs(dst, exist_ok=True)
+    total = _count_files(src)
+    done = 0
+    for r, ds, fs in os.walk(src):
+        rel = os.path.relpath(r, src)
+        out_dir = dst if rel == "." else os.path.join(dst, rel)
+        os.makedirs(out_dir, exist_ok=True)
+        for f in sorted(fs):
+            sp = os.path.join(r, f)
+            dp = os.path.join(out_dir, f)
+            done += 1
+            try:
+                os.link(sp, dp)
+            except OSError:
+                shutil.copy2(sp, dp)
+            if progress:
+                progress(done, total)
+
+
+def _sweep_doc_tool_leftovers(kind, say):
+    """清掉 <kind>.new-* / <kind>.old-* 残骸（2026-11-30 自审 D-14）。
+
+    正常路径上它们在 place_doc_tool 里当场清；进程被杀、或回滚失败后才会留下。
+    LibreOffice 一份 1.6GB，不清的话 offline_runtime\\ 每中断一次多一份。
+      · .new-* 是没落位的新内容，半截的，任何时候都清；
+      · .old-* 而**正式位置空着**：上次安装走到一半被打断（旧的挪开了、新的
+        没就位），它就是用户唯一还能用的旧安装——先搬回去，不清；
+      · .old-* 而正式位置有东西：上一次安装其实成功了，它只是没来得及清。
+    删不掉的（正被占用）留着并说一声。"""
+    root = runtime_root()
+    dst = os.path.join(root, kind)
+    if not os.path.isdir(root):
+        return
+    for name in sorted(os.listdir(root)):
+        p = os.path.join(root, name)
+        if not (name.startswith(kind + ".new-") or name.startswith(kind + ".old-")):
+            continue
+        if name.startswith(kind + ".old-") and not os.path.isdir(dst):
+            try:
+                os.rename(p, dst)
+                say("· 上次安装中断了，先把原来的 %s 放回 %s" % (kind, dst))
+            except OSError:
+                pass                      # 搬不回去就留着，下面的安装照常进行
+            continue
+        shutil.rmtree(p, ignore_errors=True)
+        if os.path.exists(p):
+            say("· 上次安装留下的 %s 没删掉（可能正被占用），不影响本次安装" % name)
+
+
+def place_doc_tool(kind, tree_root, say, prog=None):
+    """把一棵已经摆好的工具目录落位到 offline_runtime/<kind>/。
+
+    先落到旁边的 .new- 临时目录并验入口，再换到正式位置；旧的先改名备份，
+    换不上就搬回去——任何一步失败都不留半截目录，也不会把能用的旧安装
+    弄没（LibreOffice 正在运行时目录被占用，就会走到回滚）。
+    「已装」的标记最后才写：替换失败、旧的搬回去之后安装是完好的，标记
+    不能先没了（自审 D-3：原来在替换之前就删，回滚成功后下一次被当成没装）。
+    离线包安装与在线安装共用这一段。"""
+    entry, label = _DOC_TOOLS[kind]
+    dst = os.path.join(runtime_root(), kind)
+    marker = _doc_tool_marker(kind)
+    os.makedirs(runtime_root(), exist_ok=True)
+    # 名字里带上毫秒：线程号会被系统回收再用，只按「进程号-线程号」起名的话，
+    # 这次的备份名可能和上次失败留下的那个相同
+    tag = "%d-%d-%d" % (os.getpid(), threading.get_ident(),
+                        int(time.time() * 1000) % 1000000)
+    staging_dir = "%s.new-%s" % (dst, tag)
+    old = "%s.old-%s" % (dst, tag)
+    # 先清残骸——上一次没搬回去的旧版本在这一步放回正式位置，然后才开始这次的事
+    _sweep_doc_tool_leftovers(kind, say)
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    try:
+        say("落位 %s → %s …" % (label, dst))
+        # 进度按文件数报，并且走「不确定进度」（done=None），文件数写在文案里
+        # （自审 D-15：原来把文件数灌进字节口径，设置页显示成「2 / 2 MB」——
+        # 实际是两个文件，解包阶段的字节数还接着被它覆盖）。每 5% 报一次：
+        # LibreOffice 上万个文件，每个都推一次进度条没必要
+        last = [-1]
+
+        def _prog(n, t):
+            step = (n * 20 // t) if t else 20
+            if step == last[0] and n != t:
+                return
+            last[0] = step
+            prog(None, 0, "落位 %s（%d / %d 个文件）" % (label, n, t))
+        _link_or_copy_tree(tree_root, staging_dir, progress=_prog if prog else None)
+        if not os.path.isfile(os.path.join(staging_dir, entry)):
+            raise InstallError("%s 解出来缺 %s（包不完整或版本不认识）"
+                               % (label, entry))
+        if os.path.isdir(dst):
+            try:
+                os.replace(dst, old)
+            except OSError as e:
+                raise InstallError("无法替换现有的 %s（可能正在运行）：%s"
+                                   % (label, e))
+        os.replace(staging_dir, dst)
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        if os.path.isdir(old) and not os.path.isdir(dst):
+            try:
+                os.rename(old, dst)      # 搬回去了就当没发生过
+            except OSError as e:
+                say("✗ 回滚失败：原来的 %s 留在 %s，正式位置现在是空的。"
+                    "关掉正在用它的程序后，把 %s 改名成 %s 就能恢复（%s）"
+                    % (label, old, old, dst, e))
+        raise
+    # 到这里正式位置上已经是新内容：备份没用了，清掉
+    shutil.rmtree(old, ignore_errors=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write("ok")
+
+
+def _verify_doc_tool(kind, label, say):
+    """装完用探测确认「装上 ≠ 能跑」，并把探到的版本记进标记。探测不是 ok 就报失败。"""
+    from src import res_boot
+    res_boot._pop_state("last_probe")
+    st, ver, detail = res_boot._PROBES[kind]()
+    if st == "ok":
+        say("✓ %s 完成（%s）" % (label, ver or "版本号没取到"))
+        with open(_doc_tool_marker(kind), "w", encoding="utf-8") as f:
+            f.write(ver or "ok")        # 版本记下来，下次装的时候才比得了
+        return True
+    if st == "unknown":
+        # 与 claude 同口径：装上了只是 --version 没出结论（杀毒首扫、冷启动慢），
+        # 不判失败
+        say("· %s 已落位，--version 暂时没出结论（%s），稍后可在资源状态里复查"
+            % (label, detail))
+        return True
+    raise InstallError("%s 装完探测未通过：%s" % (label, detail or st))
+
+
+def _make_doc_installer(kind):
+    def _install(staging, say, force=False, prog=None, pkg_ver=""):
+        entry, label = _DOC_TOOLS[kind]
+        if doc_tool_installed(kind) and not force:
+            if _doc_tool_skip(kind, label, pkg_ver, say):
+                return False
+        src = os.path.join(staging, kind)
+        if not os.path.isdir(src):
+            raise InstallError("包内无 %s 目录" % label)
+        place_doc_tool(kind, src, say, prog)
+        return _verify_doc_tool(kind, label, say)
+    return _install
+
+
+_install_pandoc = _make_doc_installer("pandoc")
+_install_poppler = _make_doc_installer("poppler")
+_install_libreoffice = _make_doc_installer("libreoffice")
+
+
 _INSTALLERS = {"node": _install_node, "electron": _install_electron,
                "git": _install_git, "claude": _install_claude,
                "codegraph": _install_codegraph,
                "onlyoffice": _install_onlyoffice,
-               "pydeps": _install_pydeps}
+               "pydeps": _install_pydeps,
+               "pandoc": _install_pandoc, "poppler": _install_poppler,
+               "libreoffice": _install_libreoffice}
 # a355R（第21轮）：支持进度回调的安装器（claude 是逐文件复制，能报真实
 # 文件数；其余是跑外部安装器或 pip，只能报「不确定进度」+ 心跳）。
-_PROGRESSIVE = {_install_claude}
+# 文档工具的三项是逐文件落位，同样能报真实进度。
+_PROGRESSIVE = {_install_claude, _install_pandoc, _install_poppler,
+                _install_libreoffice}
 
 # 安装器名称（前端「不确定进度」提示用）
 _INSTALL_LABEL = {"node": "Node.js", "electron": "Electron 运行时",
                   "git": "Git",
                   "codegraph": "Claude 代码图引擎（codegraph）",
                   "onlyoffice": "OnlyOffice（约 10 分钟，请留意 UAC 弹窗）",
-                  "pydeps": "Python 依赖"}
+                  "pydeps": "Python 依赖",
+                  "pandoc": "Pandoc", "poppler": "Poppler",
+                  "libreoffice": "LibreOffice"}
 
 
 class _Heartbeat:
@@ -674,8 +903,288 @@ ONLINE_URLS = {
     "git": ("https://github.com/git-for-windows/git/releases/download/"
             "v2.55.0.windows.5/Git-2.55.0.5-64-bit.exe"),
 }
+
+# 文档工具三项的在线安装规格（D07；设计 6.9.4、6.10.3）。
+# **版本以官方渠道当前拿得到的为准**：2026-11-30 逐个核对过发布页——设计
+# 文档写的 Poppler 26.10.0 与 LibreOffice 26.8.1 在官方发布处已经不存在
+# （前者 tag 不是这个名，后者 stable 目录已被补丁版取代），以这里为准。
+# 官方页面换了文件就得同步改这里和 sha256。
+ONLINE_DOC = {
+    "pandoc": {
+        "url": ("https://github.com/jgm/pandoc/releases/download/3.13/"
+                "pandoc-3.13-windows-x86_64.zip"),
+        "file": "pandoc-3.13-windows-x86_64.zip", "unpack": "zip",
+        # 这个包的版本，写法与装完探测得到的版本号一致（设计 6.9.2：已装且
+        # 版本一致就跳过；资源包里换了新版，不勾强制重装也会换过去）
+        "version": "3.13",
+        # 发布页给出的校验值（读自 releases/expanded_assets/3.13，两次独立
+        # 读取一致）。登记了就强制比对
+        "sha256": "23e1f2e978a3df80db8bf65c9c59534f41a23140480cfb4f783a882ab7dc6a4e",
+        "min_size": 20 << 20,
+    },
+    "poppler": {
+        "url": ("https://github.com/oschwartz10612/poppler-windows/releases/"
+                "download/v26.09.0-0/Release-26.09.0-0.zip"),
+        "file": "Release-26.09.0-0.zip", "unpack": "zip",
+        "version": "26.09.0",        # pdftoppm -v 打印的版本号
+        # 官方发布页没有给校验值（2026-11-30 用户裁定）：首次下载后由发布者把
+        # sha256 回填到这里，之后下载都强制比对。没回填时只看大小与解压自检
+        "sha256": None,
+        "min_size": 20 << 20,
+    },
+    "libreoffice": {
+        "url": ("https://download.documentfoundation.org/libreoffice/stable/"
+                "26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi"),
+        "file": "LibreOffice_26.8.3_Win_x86-64.msi", "unpack": "msi",
+        "version": "26.8.3",        # soffice --version 打印的版本号
+        # 同上：官方没给校验值，待回填。MSI 自身的完整性检查只管包没被改坏，
+        # 不等于来源可信。没回填时靠 msiexec 解包成功 + 入口文件确认
+        "sha256": None,
+        "min_size": 100 << 20,
+    },
+}
+ONLINE_URLS.update({k: v["url"] for k, v in ONLINE_DOC.items()})
 # 无稳定官方直链的 kind（在线通道明确跳过并指路离线包）
 ONLINE_UNSUPPORTED = {"bili", "onlyoffice"}
+
+# msiexec 管理镜像解包的常见退出码（自审 D-13：原先只给一个裸退出码）
+_MSIEXEC_RC = {
+    1603: "安装过程中出错（常有另一个 msiexec 在跑，或目标目录不可写）",
+    1618: "另一个安装正在进行，等它结束再试",
+    1619: "安装包打不开（文件不完整）",
+    1625: "被系统的安装策略拦下",
+    1639: "安装包与系统位数不符",
+}
+
+
+def _sha256_file(p):
+    import hashlib
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _rm(p):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def _kill_tree(proc):
+    """结束一个进程连同它的子进程。taskkill 依赖根进程还活着，所以先 /T 再兜底 kill。"""
+    try:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       capture_output=True, timeout=15,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def unpack_doc_tool(kind, archive, work, say, should_cancel=None):
+    """把下载（或离线资源目录里）的安装包解开，返回**工具根目录**。
+
+    根目录的判定不靠猜压缩包的顶层目录名：按入口文件在解压树里的位置往上
+    数——pandoc.exe 就在根下，pdftoppm.exe 在根下的 library/bin，
+    soffice.exe 在根下的 program。三种包的顶层目录名各不相同，这样最稳。
+    找不到入口返回空串。
+
+    should_cancel：解包期间每半秒查一次，用户点了取消就结束 msiexec 并抛
+    InstallCancelled（自审 D-7：原先这里一阻塞最长 30 分钟，进度条上的
+    「取消」点了没反应，只能关工具——关掉又留下半截文件，正是 D-2 的诱因）。
+    """
+    spec = ONLINE_DOC[kind]
+    entry = _DOC_TOOLS[kind][0]
+    if spec["unpack"] == "zip":
+        import zipfile
+        say("解压 %s …" % spec["file"])
+        try:
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(work)
+        except zipfile.BadZipFile as e:
+            err = InstallError("%s 不是完整的 zip（%s）：文件没下完或被改动过"
+                               % (spec["file"], e))
+            err.bad_package = True
+            raise err from e
+        if should_cancel and should_cancel():
+            raise InstallCancelled("用户取消安装")
+    else:
+        # LibreOffice：管理镜像方式解包，不装进系统、不写注册表（设计 6.9.4）
+        target = os.path.abspath(work).rstrip("\\")
+        say("解包 %s（管理镜像方式，几分钟）…" % spec["file"])
+        p = subprocess.Popen(["msiexec", "/a", os.path.abspath(archive), "/qn",
+                              "TARGETDIR=" + target],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            t0 = time.time()
+            while p.poll() is None:
+                if should_cancel and should_cancel():
+                    raise InstallCancelled("用户取消安装")
+                if time.time() - t0 > 1800:
+                    raise InstallError("msiexec 解包超过 30 分钟还没结束，已终止——"
+                                       "请重试，或改用离线资源包")
+                time.sleep(0.5)
+        except BaseException:
+            # 取消或超时：结束 msiexec。只结束客户端进程时，安装服务那边可能
+            # 还在往 work 里写一小会儿，调用方随后清 work 时会留下残片
+            _kill_tree(p)
+            raise
+        if p.returncode != 0:
+            err = InstallError("msiexec 解包失败（退出码 %s）%s" % (
+                p.returncode,
+                "：" + _MSIEXEC_RC[p.returncode] if p.returncode in _MSIEXEC_RC else ""))
+            if p.returncode == 1619:            # 包打不开：文件本身的问题
+                err.bad_package = True
+            raise err
+    # 入口文件在解压树里的位置往上数 up 层就是根；同名的文件可能不止一个
+    # （包里别处也带一份 pdftoppm.exe），只认「根下确实有这个相对路径」的
+    # 候选，并取最浅的一棵。
+    want = os.path.normcase(os.path.basename(entry))
+    in_dir = os.path.normcase(os.path.basename(os.path.dirname(entry)))
+    up = len(os.path.normpath(entry).split(os.sep)) - 1
+    best = None
+    for r, _ds, fs in os.walk(work):
+        if up and os.path.normcase(os.path.basename(r)) != in_dir:
+            continue        # 入口不在根下：只看它该在的那个目录
+        for f in fs:
+            if os.path.normcase(f) != want:
+                continue
+            d = r
+            for _i in range(up):
+                d = os.path.dirname(d)
+            if not os.path.isfile(os.path.join(d, entry)):
+                continue
+            if best is None or len(d) < len(best):
+                best = d
+    return best or ""
+
+
+def _download_doc_package(url, part, should_cancel=None, say=None):
+    """流式下载到 .part：边下边查取消，每 10MB 在日志里报一次。
+
+    下完核对 Content-Length，对不上就当没下完（抛错，.part 由调用方删）。
+    与 claude_setup._download_one 分开写：那边的调用方（node/git）不需要
+    中途取消，而 LibreOffice 的包 350MB，内网里下十分钟是常事。"""
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    got, last = 0, -1
+    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
+        total = int(resp.headers.get("Content-Length") or 0)
+        while True:
+            if should_cancel and should_cancel():
+                raise InstallCancelled("用户取消安装")
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            got += len(chunk)
+            step = got // (10 << 20)
+            if say and total and step != last:
+                last = step
+                say("  已下载 %d / %d MB" % (got >> 20, total >> 20))
+    if total and got != total:
+        raise InstallError("下载不完整（%d / %d 字节）：连接中途断了，请重试"
+                           % (got, total))
+    return got
+
+
+def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
+    """在线安装一项文档工具：下载 → 校验 → 解到临时目录 → 落位 → 探测确认。
+
+    与 node/git 同口径：不要求提权，失败给人话并指路离线包。任何一步失败
+    都不会留下半截的正式目录（落位走 place_doc_tool 的事务）。
+
+    下载的包先落在 .part，大小够、（登记了就）校验值对得上才改成正式文件名
+    （2026-11-30 自审 D-2：原来直接写正式文件名，下次只看「存在且不小于
+    min_size」——下载到一半关掉工具，之后每次重试都把这半截当好包，解包
+    必失败，Poppler / LibreOffice 从此装不上，只能手工清临时目录）。"""
+    spec = ONLINE_DOC[kind]
+    label = _DOC_TOOLS[kind][1]
+    if doc_tool_installed(kind) and not force:
+        # 在线拿到的就是当前规格里的版本：与已装的不一致就升级（设计 6.9.2）
+        if _doc_tool_skip(kind, label, spec.get("version") or "", say):
+            return False
+    if should_cancel and should_cancel():
+        raise InstallCancelled("用户取消安装")     # 取消了就别开始下载
+    dst_file = os.path.join(dl_dir, spec["file"])
+    part = dst_file + ".part"
+    done = dst_file + ".ok"           # 下载完成标记，里面是当时算出的 sha256
+    want = (spec.get("sha256") or "").lower()
+
+    def _whole(p):
+        """已经是完整的包。登记了校验值的必须对得上；没登记的认下载完成标记
+        （.ok 里的 sha256 与文件一致）。来历不明的文件不算——它可能是旧版本
+        直接写正式文件名时中断留下的半截，大小过了 min_size 也一样。"""
+        if not (os.path.isfile(p) and os.path.getsize(p) >= spec["min_size"]):
+            return False
+        got = _sha256_file(p).lower()
+        if want:
+            return got == want
+        try:
+            with open(done, "r", encoding="utf-8") as f:
+                rec = f.read().strip()
+        except OSError:
+            return False
+        return rec == got
+
+    if _whole(dst_file):
+        say("· 已有下载好的 %s，直接用" % spec["file"])
+    else:
+        _rm(dst_file)
+        _rm(done)
+        say("下载 %s（%s）…" % (label, spec["url"]))
+        try:
+            _download_doc_package(spec["url"], part, should_cancel, say)
+            size = os.path.getsize(part) if os.path.isfile(part) else 0
+            if size < spec["min_size"]:
+                raise InstallError("%s 的下载文件太小（%d 字节），不是完整的安装包——"
+                                   "网络被劫持或下载中断，请重试或改用离线包"
+                                   % (label, size))
+            got = _sha256_file(part).lower()
+            if want and got != want:
+                raise InstallError("%s 的校验值不对（期望 %s…，实得 %s…）——"
+                                   "文件已丢弃，请重试或改用离线包"
+                                   % (label, want[:12], got[:12]))
+            with open(done + ".tmp", "w", encoding="utf-8") as f:
+                f.write(got)
+            os.replace(part, dst_file)      # 到这里才算一份完整的包
+            os.replace(done + ".tmp", done)
+        except BaseException:
+            for p in (part, done + ".tmp"):
+                _rm(p)                      # 没下完 / 没校验过的不留
+            raise
+    if not want:
+        # 没登记校验值的包下载后没有比对来源（用户裁定：由发布者首次下载后回填）。
+        # 把值打出来，回填时照着抄
+        say("· 这个包没登记校验值，下载后没有比对来源。发布者可把 sha256=%s 回填到"
+            " res_install.ONLINE_DOC「%s」" % (_sha256_file(dst_file), kind))
+    if should_cancel and should_cancel():
+        raise InstallCancelled("用户取消安装")
+    work = tempfile.mkdtemp(prefix="doc_%s_" % kind, dir=dl_dir)
+    try:
+        root = unpack_doc_tool(kind, dst_file, work, say, should_cancel=should_cancel)
+        if not root:
+            # 包是完整的，只是结构不认识（上游换了布局）：留着也无妨，下次还是不认识
+            raise InstallError("%s 解出来找不到 %s——包的版本不认识，请改用"
+                               "离线资源包" % (label, _DOC_TOOLS[kind][0]))
+        if should_cancel and should_cancel():
+            raise InstallCancelled("用户取消安装")
+        place_doc_tool(kind, root, say)
+    except InstallError as e:
+        if getattr(e, "bad_package", False):
+            # 包本身坏了（半截的 zip、打不开的 msi）：留着它下次还是解不开，删掉重下。
+            # 环境性的失败（另一个 msiexec 在跑、被策略拦下）不动包——350MB 不白下
+            _rm(dst_file)
+            _rm(dst_file + ".ok")            # 完成标记指着的是刚才那个坏包
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return _verify_doc_tool(kind, label, say)
 
 
 def net_check(kinds=None):
@@ -686,19 +1195,25 @@ def net_check(kinds=None):
     达」。npm/pip 作为独立键返回（claude/codegraph/pydeps 的真实网络面，
     前端 netOk 据此映射）。缓存 60s，改镜像档时由 mirror 端点清缓存。
     返回 {kind: {"ok": bool, "code": int, "err": str, "via": url}}。
-    """
-    import urllib.request
-    want = list(kinds) if kinds else ["node", "git", "npm", "pip"]
-    out = {}
+
+    各项并行探（2026-11-30 自审 D-6）：原来串行，内网里每项 HEAD、GET 各等
+    8 秒超时，七项排下来最坏 48 秒——/api/resources/net_check 等满 25 秒就先回
+    pending，node、git、npm、pip 明明早探完了也被排在后面的三项拖住。"""
+    # 文档工具三项也要探（D07）：设置页勾了它们之后，「在线安装所选」才知道
+    # 源通不通。内网里这三项探不通，按钮会提示源不可达，只能走离线包
+    want = list(kinds) if kinds else ["node", "git", "npm", "pip",
+                                      "pandoc", "poppler", "libreoffice"]
+    # 先把每个 kind 的候选源列出来（不联网），再一起探
+    tasks, alias, direct, order = {}, {}, {}, []
     for k in want:
+        order.append(k)
         if k in ONLINE_UNSUPPORTED:
-            out[k] = {"ok": False, "code": 0, "via": "",
-                      "err": "无官方稳定直链——请用离线包安装"}
+            direct[k] = {"ok": False, "code": 0, "via": "",
+                         "err": "无官方稳定直链——请用离线包安装"}
             continue
         if k == "claude":   # npm registry（走 install 时的 node/npm）
-            sub = out.get("npm") or net_check(["npm"]).get("npm", {})
-            out[k] = dict(sub)
-            continue
+            alias[k] = "npm"
+            k = "npm"
         if k == "npm":
             regs = _mirrors().npm_registry_list()
             urls = _dedup([regs[0], regs[-1]])   # 首选源 + 官方兜底
@@ -713,34 +1228,51 @@ def net_check(kinds=None):
             urls = _dedup([c[0], c[-1]])
         else:
             url = ONLINE_URLS.get(k)
-            urls = [url] if url else []
             if not url:
-                out[k] = {"ok": False, "code": 0, "via": "",
-                          "err": "未知资源"}
+                direct[k] = {"ok": False, "code": 0, "via": "", "err": "未知资源"}
                 continue
-        ok, code, err, via = False, 0, "", ""
-        for u in urls:
-            code, err = 0, ""
+            urls = [url]
+        tasks.setdefault(k, urls)
+    got = {}
+    if tasks:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=8, thread_name_prefix="fcnet") as ex:
+            for key, res in zip(tasks, ex.map(_net_one, tasks.values())):
+                got[key] = res
+    out = {}
+    for k in order:
+        if k in direct:
+            out[k] = direct[k]
+        else:
+            out[k] = dict(got[alias.get(k, k)])
+    return out
+
+
+def _net_one(urls):
+    """探一组候选源：先 HEAD，被拒就换 Range 小 GET；任一可达即返回。"""
+    import urllib.request
+    ok, code, err, via = False, 0, "", ""
+    for u in urls:
+        code, err = 0, ""
+        try:
+            req = urllib.request.Request(
+                u, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                code = resp.status
+        except Exception:
+            # 有些 CDN 拒 HEAD（400/405）——range 小 GET 再判
             try:
                 req = urllib.request.Request(
-                    u, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+                    u, headers={"Range": "bytes=0-0",
+                                "User-Agent": "Mozilla/5.0"})
                 with urllib.request.urlopen(req, timeout=8) as resp:
                     code = resp.status
-            except Exception as e:
-                # 有些 CDN 拒 HEAD（400/405）——range 小 GET 再判
-                try:
-                    req = urllib.request.Request(
-                        u, headers={"Range": "bytes=0-0",
-                                    "User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=8) as resp:
-                        code = resp.status
-                except Exception as e2:
-                    err = str(getattr(e2, "reason", e2) or e2)[:120]
-            if code in (200, 206, 302, 301):
-                ok, via = True, u
-                break
-        out[k] = {"ok": ok, "code": code, "err": err, "via": via}
-    return out
+            except Exception as e2:
+                err = str(getattr(e2, "reason", e2) or e2)[:120]
+        if code in (200, 206, 302, 301):
+            ok, via = True, u
+            break
+    return {"ok": ok, "code": code, "err": err, "via": via}
 
 
 def _dedup(seq):
@@ -801,8 +1333,34 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
     # a332R（P3-2）：与 install_from 保持同一返回结构（含 absent），
     # 否则调用方要做两套判定。在线通道不存在"包内缺资源"，恒为空。
     res = {"installed": [], "skipped": [], "errors": {}, "absent": []}
-    dl_dir = os.path.join(tempfile.gettempdir(), "fc_online_install")
-    os.makedirs(dl_dir, exist_ok=True)
+
+    def _writable(d):
+        # 探针用 TemporaryFile：关掉即删，这个函数里没有任何删除调用。原先的写法是
+        # 建一个文件再 os.remove——会触发「涉及下载目录且调用删除」的静态守卫
+        # （tests/test_ai_browser.py），那条守卫守的是用户的下载目录，宽口径是对的，
+        # 该改的是这里
+        try:
+            with tempfile.TemporaryFile(prefix="w_", dir=d):
+                return True
+        except OSError:
+            return False
+
+    # 下载目录放工具目录下，与 offline_runtime 同卷（2026-11-30 自审 D-12）：
+    # 原先在 %TEMP%，工具装在非系统盘时落位要跨卷——硬链接用不上，LibreOffice
+    # 1.6GB 走复制且没有进度，TEMP 前缀长也更容易撞长路径上限。目录不可写时
+    # 回退 %TEMP%（降级不阻断，与 install_from 的 staging 同一处理）
+    dl_dir = None
+    try:
+        from src.res_boot import app_dir as _ad
+        cand = os.path.join(_ad(), ".fc_download")
+        os.makedirs(cand, exist_ok=True)
+        if _writable(cand):
+            dl_dir = cand
+    except OSError:
+        dl_dir = None
+    if not dl_dir:
+        dl_dir = os.path.join(tempfile.gettempdir(), "fc_online_install")
+        os.makedirs(dl_dir, exist_ok=True)
 
     # claude_setup 的日志/下载进度接到本次 say（monkeypatch，finally 还原）
     orig_log = cs._log
@@ -883,6 +1441,20 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                         ok = bool(cs._git_ok())
                     else:
                         ok = bool(cs._install_git_if_missing(dl_dir))
+                elif k in _DOC_TOOLS:
+                    # D07：Pandoc / Poppler / LibreOffice 的在线安装（设计 6.10.3）。
+                    # 没有可报的百分比（下载的字节、落位的文件数是两种口径），用
+                    # 心跳表示「还在跑」：LibreOffice 下载加解包十几分钟，进度条
+                    # 停在「0 / n 项」看着像死了（自审 D-8）。下载进度在日志里
+                    say("在线安装 %s …" % _DOC_TOOLS[k][1])
+                    _beat = _Heartbeat(prog, k)
+                    _beat.start()
+                    try:
+                        ok = _online_doc_tool(k, dl_dir, say,
+                                              should_cancel=should_cancel,
+                                              force=force)
+                    finally:
+                        _beat.stop()
                 elif k == "claude":
                     # a450：已装则走 npm update（只拉版本差异），不再每次全量
                     # install -g；强制重装才走 install。
@@ -968,7 +1540,12 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                 raise
             except Exception as e:
                 res["errors"][k] = str(e)[:300]
-                say("✗ %s 失败：%s（无网/被代理拦请改用离线包安装）" % (k, e))
+                # InstallError 的文案自己带了下一步（重试 / 改用离线包 / 等另一个
+                # 安装结束）；一律再追加「无网/被代理拦」会把 msiexec 的退出码
+                # 指到网络上去（自审 D-13）。只有下载层抛的 RuntimeError 才补这句
+                say("✗ %s 失败：%s%s" % (
+                    k, e, "" if isinstance(e, InstallError)
+                    else "（无网/被代理拦请改用离线包安装）"))
             prog(min(cur[0] + 1, total), total, k)
         prog(total, total, "完成")
         _merge_state({"installed_at": _now(), "package": "在线安装",
@@ -978,5 +1555,7 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
         return res
     finally:
         cs._log = orig_log
-        # 下载目录留给后续增量安装复用（几 MB~百 MB 级，TEMP 自清理范畴）
+        # 下载目录留给后续安装复用：node/git 的安装器几十 MB，LibreOffice 的 MSI
+        # 350MB。它在工具目录下（见上），卸载时随工具目录一起清；工具不自动删——
+        # 在线装过一次 LibreOffice 的机器，重装时不必再下 350MB
 

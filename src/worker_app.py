@@ -474,6 +474,18 @@ def _spawn_cmd(prefer_port):
     # a117：主页面真实来源随拉起注入（主进程端口动态随机，硬编码必死）
     if _MAIN_PORT:
         env["CLAUDE_WORKER_MAIN_ORIGIN"] = "http://127.0.0.1:%d" % _MAIN_PORT
+    # 网页转 PDF 的令牌、内置技能的同步状态：真源在主进程，worker 经内部通道
+    # 送过来（/api/doc/page/bridge）。每次拉起换一把随机密钥，主进程只留在
+    # 自己的内存里（doc_store），不进环境变量；worker 那边构造 AI 子进程的
+    # 环境时必须把它剔掉（harness/session.py）。见 src/doc_api.py 文件头
+    # 「进程拓扑」
+    import secrets as _secrets
+    env["FC_INTERNAL_SECRET"] = _secrets.token_hex(32)
+    try:
+        from src import doc_store as _ds
+        _ds.set_internal_secret(env["FC_INTERNAL_SECRET"])
+    except Exception:
+        pass
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--claude-worker"]
         cwd = None

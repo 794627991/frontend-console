@@ -1,0 +1,37 @@
+# 文档运行时的 Python 依赖约束（设计文档附录 A.2）
+#
+# 这是「直接导入」的 26 个库，由 tools/build_docenv.py 安装进 docenv/python/Lib/site-packages。
+# 传递依赖（matplotlib 的 kiwisolver、cycler、fonttools、contourpy，等等）由 pip 自己解析。
+#
+# 只有 PyMuPDF 钉了版本（A02：2.x 的 Windows 包 60.1MB，1.28.2 是 18.9MB，技能只用老接口）。
+# 其余不钉，首次制作时由 pip 解析；装了哪些版本由制作脚本记进 requirements-doc.lock.txt
+# （放在 docenv/ 下，复制到这里入库）。之后重做一律按 lock 精确安装，每台发布机
+# 做出来的 docenv 才一致。
+#
+# 这里只写依赖约束。安装命令在 tools/build_docenv.py 里，由用户本人运行。
+PyMuPDF==1.28.2
+numpy
+pandas
+matplotlib
+pdfminer.six
+pillow
+pypdfium2
+lxml
+pikepdf
+reportlab
+python-pptx
+pytz
+pypdf
+tzdata
+python-docx
+openpyxl
+XlsxWriter
+pdfplumber
+python-dateutil
+packaging
+defusedxml
+pdf2image
+et-xmlfile
+typing_extensions
+deprecation
+six

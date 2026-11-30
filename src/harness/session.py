@@ -358,7 +358,7 @@ class HarnessSession:
             # 剥离先例 routes.py:2549）；self.model 保留全名——上下文窗口账本
             # （session.py:2502 族）仍读后缀定 1M 档
             argv += ["--model", re.sub(r"\[[^\]]+\]$", "", self.model)]
-        env = dict(os.environ)
+        env = self._doc_env(dict(os.environ))
         env.setdefault("TERM", "dumb")
         # v2.20：思考等级 → CLI 的 MAX_THINKING_TOKENS（透传到网关/模型侧
         # 的 thinking budget；不支持时被忽略，无害）
@@ -425,6 +425,14 @@ class HarnessSession:
         持锁会在间隙漏进并发 start（proc.kill/wait ≤2s 有界 IO，可入锁）。"""
         with self._start_lock:
             self.alive = False
+            # 进程没了，网页转 PDF 的令牌跟着作废（2026-11-30 自审 R-P3：原来
+            # 只在 close() 里撤，闲置回收、切模型杀进程之后旧令牌继续有效）
+            try:
+                from src import doc_tools as _dt
+                _dt.revoke_token(self.sid, urgent=True)
+                self._doc_token = None
+            except Exception:
+                pass
             with self._busy_lock:      # 锁序 _start_lock > _busy_lock（单向）
                 self.busy = False
             self.bg_in_flight_clear()   # v3.5.123：kill=子代理全灭，保活状态同步清
@@ -450,7 +458,55 @@ class HarnessSession:
                 if pid or self.session_id:
                     _cleanup_peer_reg(pid, self.session_id)
 
+    def _doc_env(self, env):
+        """给 AI 子进程的环境加上文档运行时与内置技能（D08、D11、D12；设计
+        6.8.3、6.11.4）：PATH 前置 docenv 与资源包里的工具、NODE_PATH、共享脚本
+        的位置，以及网页转 PDF 要用的后端地址与本会话的令牌。只注入到这个
+        子进程，不改系统 PATH。任何一步失败都不能挡会话启动。
+
+        分成互相独立的三段，各自兜住（2026-11-30 自审 R-3：原来捆在一个 try
+        里，同步一抛异常，令牌和环境就整体跳过了，AI 拿到的会话里 PATH、
+        NODE_PATH、FC_DOC_ENV 全没有，却没人知道为什么）：
+          同步   测试身份下没给落点会主动拒绝（doc_tools.SyncRefused），是预期的
+          令牌   经主进程登记——harness 在 worker 进程，校验令牌的路由在主进程
+          环境   哪怕前两步都没成也照常注入
+        抽成方法是为了能直接测（tests/test_doc_tools.py），不必真的拉起子进程。"""
+        try:
+            from src import doc_tools as _dt
+        except Exception:
+            _dt = None
+        if _dt is not None:
+            try:
+                _dt.sync_skills()
+            except _dt.SyncRefused:
+                pass                    # 测试身份：不写用户真实的技能目录
+            except Exception as e:
+                log.warning("内置技能同步失败：%s", e)
+            try:
+                _dt.push_sync_status(_dt.sync_status())
+            except Exception:
+                pass
+            try:
+                self._doc_token = _dt.register_token(self.sid) or None
+            except Exception as e:
+                log.warning("网页转 PDF 的令牌登记失败：%s", e)
+                self._doc_token = None
+            try:
+                env.update(_dt.build_env(token=self._doc_token, base_env=env))
+            except Exception as e:
+                log.warning("文档运行时的环境注入失败：%s", e)
+            # 主进程给的内部密钥只能留在 worker 自己手里，不能传给 AI 的脚本
+            env.pop(_dt.SECRET_ENV, None)
+        return env
+
     def close(self):
+        # 会话关了，网页转 PDF 的令牌跟着作废，它名下的页面一并关掉（设计 6.7.6）
+        try:
+            from src import doc_tools as _dt
+            _dt.revoke_token(self.sid)
+            self._doc_token = None
+        except Exception:
+            pass
         # v3.4.76R（复核问题四）：先取消泵重试链——close 后 3s 链到点会把
         # 已删会话的 inbox 回插+sync_meta 复活进账本（窗口 0.8s→3.8s 被重试
         # 机制放大）。cancel 后链即断，_run 到点也见 timer 被换不复活

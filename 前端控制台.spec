@@ -23,7 +23,12 @@ a = Analysis(
             # HikLink 机器人登录/注册的 marshal 字节码资产（hiklink_bot._his()
             # 按 __file__ 同目录读）——漏打包时同事的 exe 一登录注册就
             # FileNotFoundError，机器人永不启动（2026-09-16 实锤）
-            ('src/_hiklink_his.blob', 'src')],
+            ('src/_hiklink_his.blob', 'src')]
+           # 内置技能（D12；设计 6.12）：入库，随包。落在 _internal\ 下，升级时
+           # 随 backend 整体替换，不碰 data\。用 SPECPATH 而不是相对路径：datas 的
+           # 相对路径按 spec 所在目录解析，os.path.isdir 却按当前工作目录——换目录
+           # 调 PyInstaller 时会被静默漏掉
+           + ([('skills', 'skills')] if os.path.isdir(os.path.join(SPECPATH, 'skills')) else []),
     hiddenimports=[
         # ---- v2.3.4 关键修正：excludes 'src' 后 src.* 不在模块图里，原先经
         # src.* 传递引入的第三方库会整批从打包图消失 → 冻结环境 import flask/
@@ -120,6 +125,27 @@ def _is_luckysheet(entry):
     return name == 'vendor/luckysheet' or name.startswith('vendor/luckysheet/')
 
 a.datas = [d for d in a.datas if not _is_luckysheet(d)]
+
+# 文档运行时（D08；设计 6.8.1）：由用户跑 tools/build_docenv.py 制作、不入库——
+# 没做就不收，那份安装包里就没有文档运行时，页面顶部的红条会提示（D09）。
+#
+# **不放进上面的 Analysis(datas=…)，分析完之后再追加**（2026-11-30 自审 G-0）：
+# datas 里带 MZ 头的文件（python.exe、*.pyd、*.dll）会被 PyInstaller 改判成二进制
+# 并做依赖分析，依赖按文件名平铺到 _internal\ 顶层；docenv 的条目排在主程序自己
+# 的运行库之前，python312.dll、libssl-3.dll、sqlite3.dll 这几份很可能是
+# 3.12.10 的而不是主程序的，最坏情况安装版里 HTTPS、sqlite、ctypes 起不来。
+# 追加到 a.datas 只是原样拷贝到 docenv\ 下，不做依赖分析。
+# 跳过连接点与符号链接（不跟着链接去收别处的东西），也不收字节码缓存。
+_docenv = os.path.join(SPECPATH, 'docenv')
+if os.path.isdir(_docenv):
+    for _root, _dirs, _files in os.walk(_docenv):
+        _dirs[:] = sorted(d for d in _dirs
+                          if not (os.stat(os.path.join(_root, d)).st_file_attributes & 0x400))
+        for _name in sorted(_files):
+            _full = os.path.join(_root, _name)
+            if os.stat(_full).st_file_attributes & 0x400 or _name.endswith(('.pyc', '.pyo')):
+                continue
+            a.datas.append((os.path.join('docenv', os.path.relpath(_full, _docenv)), _full, 'DATA'))
 
 coll = COLLECT(
     exe,

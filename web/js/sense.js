@@ -54,6 +54,7 @@ function connectAiSSE() {
         // **判据不带 kind 前缀**：信封的 kind 曾被子载荷里的文档类型覆盖成
         // "docx"（已修），但这里靠 req_id + action 双判更稳——这类请求的
         // 唯一来源就是文档服务，不会与别的 ui_action 混淆。
+        if (item.req_id && item.action === 'html2pdf') { relayHtml2Pdf(item); return; }
         if (item.req_id && window.DocView) {
           if (item.action === 'doc_open') { window.DocView.onOpenRequest(item); return; }
           if (item.action === 'doc_show') { window.DocView.onShowRequest(item); return; }
@@ -69,6 +70,38 @@ function connectAiSSE() {
     aiSse.close();
     setTimeout(connectAiSSE, 2000);
   };
+}
+
+// 网页转 PDF（D14；设计 6.7.6）：后端 /api/doc/page/call 推来一条调用，主界面
+// 只把 method 与 args 转给壳执行，结果回传给 /api/doc/page/report，唤醒等着的
+// 技能脚本。壳报错如实回传——脚本那边才不会白等到超时。后端已超时清理的话，
+// 回传会得到 404，那是预期内的。
+//
+// **只有带壳的主界面才执行**（2026-11-30 自审 B-4）：AI 浏览器、网页标签里打开的
+// 工具界面连的是同一条 SSE，也会收到这帧，但它们没有 fcShell。原来它们也回传
+// 一句「不支持」，比壳快（壳的 init 至少 500 毫秒），先到先得，open 必败、call
+// 随机失败。纯浏览器形态本来就不支持这个功能，脚本等后端超时即可。
+function relayHtml2Pdf(item) {
+  const sh = window.fcShell;
+  if (!sh || typeof sh.htmlToPdfCall !== 'function') return;
+  const body = { req_id: item.req_id };
+  const done = (r) => {
+    if (r && r.ok) {
+      body.ok = true; body.value = r.value;
+      if (Array.isArray(r.ignored)) body.ignored = r.ignored;   // 壳没映射的导出选项
+    } else { body.ok = false; body.err = (r && r.err) || '壳没有返回结果'; }
+    fetch('/api/doc/page/report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    }).catch((e) => {
+      // 留一条痕迹：排查时脚本那边只有「主界面没有响应」，看不出是回传没送到
+      console.warn('[html2pdf] 结果没能回传给后端：', e);
+    });
+  };
+  try {
+    Promise.resolve(sh.htmlToPdfCall({ method: item.method, args: item.args }))
+      .then(done, (e) => done({ ok: false, err: String((e && e.message) || e) }));
+  } catch (e) { done({ ok: false, err: String((e && e.message) || e) }); }
 }
 
 // ---- MCP 状态标签：后端地址 + 已注册工具 + 最近调用 ----

@@ -885,7 +885,12 @@ function openWindow(url) {
       quitApp();
     }
   });
-  win.on('closed', () => { win = null; });
+  // 主界面关了，网页转 PDF 的隐藏窗跟着销毁（托盘常驻时窗口不退出，
+  // 不显式关它会留一个渲染进程）
+  win.on('closed', () => {
+    win = null;
+    try { html2pdf.close(); } catch (_) {}
+  });
   win.loadURL(url);
   setupTray();
   // 截图常驻窗预热（旧 snip.prewarm 同款）：避开主窗创建高峰，3s 后拉起
@@ -1196,6 +1201,351 @@ ipcMain.handle('fc:aibr-attach', (e, wcId) => {
   }
   return aibrAttach(wcId);
 });
+
+// <fc-html2pdf>
+// ---- 网页转 PDF 的隐藏窗口（D14；设计 6.7）----
+// pdf 技能的三个脚本要「打开本地 HTML、执行函数、导出 PDF」。不随包带
+// Playwright 的 Chromium（压缩后 114MB、装后 272MB），复用壳自己的。
+//
+// 这个窗口是壳自己建的隐藏窗，永远不显示，和主窗口、网页标签、AI 浏览器
+// 都没有关系：
+//   · sandbox: true、contextIsolation: true、nodeIntegration: false，不带
+//     preload——页面里的脚本只在沙箱渲染进程里跑，拿不到 Node
+//   · 独立的内存 session（分区名不以 persist: 开头）：不落盘，不和用户的
+//     数据混；任何权限请求一律拒绝
+//   · 导航只放行 file://，window.open 一律拒绝
+//   · backgroundThrottling: false——隐藏窗口里页面被节流的话，定时器和
+//     requestAnimationFrame 会停摆（同 _snipCreate）
+//   · focusable: false、show: false——不抢焦点、不上屏，用户的窗口不受影响
+//
+// 【待验证 V01】主窗口最小化时 printToPDF 会不会挂起：上面 993-1018 的
+// 实验记录说的是**截图**（显示合成器不出帧），打印走的是另一条路径，
+// 没在这台机器上验过。挂了再处理，别先入为主地去动窗口状态。
+//
+// 写成工厂是为了能测：tests 用 Node 把 <fc-html2pdf> 两个标记之间的代码
+// 从 main.js 里切出来执行，注入假的 BrowserWindow（做法同 test_ai_browser
+// 对壳三段代码的处理）。依赖全部从 deps 进来，这段代码自己不 require。
+function _fcHtml2PdfMake(deps) {
+  const { BrowserWindow, path, fs, url, log, setTimeout: setT, clearTimeout: clearT } = deps;
+  const MAX_FN = 256 * 1024;        // 函数源码长度上限（6.7.7）
+  const MAX_VAL = 1024 * 1024;      // 返回值上限
+  const IDLE_MS = 180 * 1000;       // 壳侧保险：这么久没有新调用就关窗
+  //                                   （后端 120 秒就会先关，这里兜底）
+  const PARTITION = 'fc-html2pdf';  // 不以 persist: 开头 = 内存 session
+  let win = null;
+  let idleTimer = null;
+  const sleep = (ms) => new Promise((res) => setT(res, ms));
+
+  function _withTimeout(p, ms, msg) {
+    let t = null;
+    const guard = new Promise((_res, rej) => {
+      t = setT(() => rej(new Error(msg)), ms);
+    });
+    return Promise.race([p, guard]).finally(() => clearT(t));
+  }
+
+  /** 本地绝对路径；网络路径（UNC，会去建 SMB 连接）与相对路径一律不收 */
+  function _localAbs(p) {
+    if (typeof p !== 'string' || !p || /^[\\/]{2}/.test(p)) return null;
+    return path.isAbsolute(p) ? path.normalize(p) : null;
+  }
+
+  function _isFile(p) {
+    try { return fs.statSync(p).isFile(); } catch (_) { return false; }
+  }
+
+  function close() {
+    clearT(idleTimer);
+    idleTimer = null;
+    const w = win;
+    win = null;
+    if (w && !w.isDestroyed()) { try { w.destroy(); } catch (_) {} }
+    return { ok: true };
+  }
+
+  function touch() {
+    clearT(idleTimer);
+    idleTimer = setT(() => { try { close(); } catch (_) {} }, IDLE_MS);
+  }
+
+  /** 加载一份本地 HTML：等 did-finish-load、静默 500ms（networkidle 的近似）、
+   *  等字体（上限 5 秒）。失败抛错，由调用方关窗。 */
+  async function _load(w, file) {
+    await w.loadFile(file);
+    await sleep(500);
+    await Promise.race([
+      w.webContents.executeJavaScript('document.fonts.ready.then(() => true)')
+        .catch(() => false),
+      sleep(5000),
+    ]);
+  }
+
+  /** 把长度换算成英寸。纯数字按 defUnit（宽高是 px，Puppeteer 的页边距是
+   *  英寸）；认 px / pt / in / cm / mm。不合法返回 null。
+   *  【待验证 V06】Electron 的 pageSize.width 文档写的是英寸；这里不赌它接
+   *  不接受带单位的字符串，自己先算成数值。 */
+  function _toInches(v, defUnit) {
+    const m = /^\s*(\d+(?:\.\d+)?)\s*(px|pt|in|cm|mm)?\s*$/i.exec(String(v == null ? '' : v));
+    if (!m) return null;
+    const k = { px: 1 / 96, pt: 1 / 72, 'in': 1, cm: 1 / 2.54, mm: 1 / 25.4 }[(m[2] || defUnit).toLowerCase()];
+    return parseFloat(m[1]) * k;
+  }
+
+  /** 脚本里 page.pdf(opts) 的选项 → Electron printToPDF 的选项（6.7.4）。
+   *  只映射用到的那些；path 由调用方处理，不进这里。 */
+  function _pdfOptions(o) {
+    const out = {};
+    if (typeof o.printBackground === 'boolean') out.printBackground = o.printBackground;
+    if (typeof o.preferCSSPageSize === 'boolean') out.preferCSSPageSize = o.preferCSSPageSize;
+    if (o.tagged === true) out.generateTaggedPDF = true;
+    if (typeof o.landscape === 'boolean') out.landscape = o.landscape;
+    if (o.width != null || o.height != null) {
+      // 只给一边时另一边用 Chromium 的默认纸型（8.5 × 11 英寸）——原渲染器就是
+      // 这样，脚本把这两个选项当各自可选（自审 S-2）
+      const w = o.width != null ? _toInches(o.width, 'px') : 8.5;
+      const h = o.height != null ? _toInches(o.height, 'px') : 11;
+      if (!(w > 0) || !(h > 0)) return null;
+      out.pageSize = { width: w, height: h };
+    } else if (o.format) {
+      out.pageSize = String(o.format);
+    }
+    if (o.margin && typeof o.margin === 'object') {
+      const mg = {};
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        const n = o.margin[side] == null ? 0 : _toInches(o.margin[side], 'in');
+        if (n == null || !(n >= 0)) return null;
+        mg[side] = n;
+      }
+      out.margins = mg;
+    }
+    return out;
+  }
+
+  // 页面对象这边认得的导出选项。其余的（scale、pageRanges、headerTemplate……）
+  // 壳不映射；静默丢弃会让人以为生效了——把它们报回去，由页面对象提示（自审 B-24）
+  const PDF_KNOWN = ['path', 'printBackground', 'preferCSSPageSize', 'tagged', 'landscape',
+                     'width', 'height', 'format', 'margin'];
+  function _pdfIgnored(o) {
+    return Object.keys(o).filter((k) => PDF_KNOWN.indexOf(k) < 0);
+  }
+
+  /** 往页面里挂一个外链 script / 样式并等它加载。加载不上返回 false，不抛错
+   *  （这两处是注入 KaTeX 的 CDN 资源，内网不可达只是告警）。 */
+  async function _addTag(w, tag, a) {
+    const u = String((a && a.url) || '');
+    if (!/^https?:\/\//i.test(u)) return false;
+    const js = tag === 'script'
+      ? ('new Promise((res) => { const s = document.createElement("script"); s.src = ' + JSON.stringify(u) + ';' +
+         's.onload = () => res(true); s.onerror = () => res(false);' +
+         'setTimeout(() => res(false), 15000); document.head.appendChild(s); })')
+      : ('new Promise((res) => { const s = document.createElement("link"); s.rel = "stylesheet"; s.href = ' + JSON.stringify(u) + ';' +
+         's.onload = () => res(true); s.onerror = () => res(false);' +
+         'setTimeout(() => res(false), 15000); document.head.appendChild(s); })');
+    try { return (await _withTimeout(w.webContents.executeJavaScript(js), 20000, '')) === true; }
+    catch (_) { return false; }
+  }
+
+  async function init(req) {
+    const r = req || {};
+    const input = _localAbs(r.input);
+    if (!input) return { ok: false, err: 'input 必须是本地的绝对路径' };
+    if (!/\.(html?|htm)$/i.test(input)) return { ok: false, err: 'input 必须是 .html 或 .htm 文件' };
+    if (!_isFile(input)) return { ok: false, err: 'input 文件不存在：' + input };
+    const vp = r.viewport || {};
+    const vw = Number(vp.width), vh = Number(vp.height);
+    if (Object.keys(vp).length
+        && (!(vw >= 50 && vw <= 20000) || !(vh >= 50 && vh <= 20000))) {
+      return { ok: false, err: 'viewport 不合法（宽高都要在 50 到 20000 之间）' };
+    }
+    close();      // 同一时刻只有一个会话：旧窗口先销毁，不留渲染进程
+    const w = new BrowserWindow({
+      show: false, width: vw || 794, height: vh || 1123, useContentSize: true,
+      frame: false, resizable: false, movable: false, focusable: false,
+      skipTaskbar: true, minimizable: false, maximizable: false,
+      webPreferences: {
+        sandbox: true, contextIsolation: true, nodeIntegration: false,
+        backgroundThrottling: false, partition: PARTITION,
+      },
+    });
+    win = w;
+    // 空闲关窗的计时从建窗那一刻就开始（2026-11-30 自审 S-1：原来排在加载之后，
+    // 加载挂住的话这个窗口没有任何定时器来收）
+    touch();
+    try { w.setMenu(null); } catch (_) {}
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    w.webContents.on('will-navigate', (e, u) => {
+      // 带主机名的 file://（file://host/share/x）在 Windows 上是一条 UNC 路径，
+      // 会去连 SMB——只放行主机名为空或 localhost 的（自审 S-14）。不能靠
+      // fileURLToPath 抛错来判：Windows 上它不抛，直接给出 \\host\share\x
+      let ok = false;
+      try {
+        const s = String(u);
+        if (s.startsWith('file://')) {
+          const host = new URL(s).hostname.toLowerCase();
+          ok = host === '' || host === 'localhost';
+        }
+      } catch (_) {}
+      if (!ok) e.preventDefault();
+    });
+    // 权限：请求与检查都要拦。只拦请求的话，走「只检查」路径的权限按默认放行
+    // （自审 S-5；electron.d.ts 写明两者要同时实现）
+    try {
+      w.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
+      w.webContents.session.setPermissionCheckHandler(() => false);
+    } catch (_) {}
+    // 页面能触发的原生对话框（alert / confirm / prompt / beforeunload）一律自动关掉：
+    // 父窗口隐藏不等于对话框不显示，弹出来会抢焦点、卡住页面脚本（自审 S-4）
+    w.webContents.on('dialog', (e, _type, cb) => { e.preventDefault(); cb(false); });
+    // 这个 session 里页面触发的下载一律取消：它不是用户的下载，不进下载中心
+    try { w.webContents.session.on('will-download', (_e, item) => { try { item.cancel(); } catch (_) {} }); } catch (_) {}
+    // 窗口没了就忘掉它。写成具名回调：tests/test_shell_audit_20261124.py 拿截图
+    // 窗口那一行 closed 回调的原文当锚点切代码段，要求它在全文只出现一次——
+    // 这里连注释里都不能原样再写一遍
+    const onHiddenClosed = () => { if (win === w) win = null; };
+    w.on('closed', onHiddenClosed);
+    try {
+      // 建会话的守卫（自审 S-1）：没有它，页面引用了连不上的外部资源时后端先超时，
+      // 脚本拿到的是「主界面没有响应」，而壳这边加载完还留一个没人认领的窗口
+      await _withTimeout(_load(w, input), 20000,
+                         '页面加载超过 20 秒（页面可能引用了连不上的外部资源）');
+    } catch (e) {
+      // 只关自己建的这个窗口（自审 S-8）：旧 init 的加载在新 init 换窗之后才
+      // 失败时，不能把新窗口一并关掉
+      if (win === w) win = null;
+      try { w.destroy(); } catch (_) {}
+      return { ok: false, err: '页面加载失败：' + ((e && e.message) || e) };
+    }
+    return { ok: true };
+  }
+
+  async function call(req) {
+    const r = req || {};
+    const m = String(r.method || '');
+    const args = Array.isArray(r.args) ? r.args : [];
+    if (m === 'init') return init(r.args && r.args[0]);
+    if (m === 'close') return close();
+    if (!win || win.isDestroyed()) return { ok: false, err: '没有打开的页面（会话已关闭或已超时）' };
+    touch();
+    const w = win;
+    const wc = w.webContents;
+    try {
+      if (m === 'goto') {
+        const u = String(args[0] || '');
+        if (!u.startsWith('file://')) return { ok: false, err: 'goto 只允许打开本地 file:// 地址' };
+        const f = _localAbs(url.fileURLToPath(u));
+        if (!f || !/\.(html?|htm)$/i.test(f)) return { ok: false, err: 'goto 只允许打开本地 .html / .htm 文件' };
+        if (!_isFile(f)) return { ok: false, err: '文件不存在：' + f };
+        await _withTimeout(_load(w, f), 30000, '页面加载超时（上限 30 秒）');
+        return { ok: true, value: null };
+      }
+      if (m === 'evaluate') {
+        const fnSrc = String(args[0] || '');
+        if (!fnSrc || fnSrc.length > MAX_FN) return { ok: false, err: '函数源码为空或超过 256KB 上限' };
+        // 页面内统一 JSON 化：函数可以是 async 的，返回值必须能转成 JSON
+        const a = args.length >= 2 ? JSON.stringify(args[1] === undefined ? null : args[1]) : 'undefined';
+        const js = '(async () => { const __r = await (' + fnSrc + ')(' + a + ');' +
+                   'return JSON.stringify(__r === undefined ? null : __r); })()';
+        // 返回值上限按 UTF-8 字节算，与后端同口径（自审 S-10）。守卫只结束等待，
+        // 页面里的代码仍在运行——文案里说出来（自审 S-11）
+        const raw = await _withTimeout(wc.executeJavaScript(js), 10000,
+                                       '执行超时（上限 10 秒）——页面里的代码仍在运行');
+        if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_VAL) {
+          return { ok: false, err: '返回值无法转成 JSON，或超过 1MiB 上限' };
+        }
+        return { ok: true, value: JSON.parse(raw) };
+      }
+      if (m === 'waitForFunction') {
+        const fnSrc = String(args[0] || '');
+        if (!fnSrc || fnSrc.length > MAX_FN) return { ok: false, err: '函数源码为空或超过 256KB 上限' };
+        const opt = (args[1] && typeof args[1] === 'object') ? args[1] : {};
+        // timeout 要给就给 1 到 120000 的毫秒数，不给按 30 秒。0 在这里没有「不限时」
+        // 的含义——后端不收 0，两边不能各说各的（自审 S-3）
+        const rawT = Number(opt.timeout);
+        const tmo = (isFinite(rawT) && rawT >= 1) ? Math.min(rawT, 120000) : 30000;
+        const t0 = Date.now();
+        for (;;) {
+          // 每一轮开始前先看时间：总超时不能拖到「到点之后再跑完一整轮」（自审 S-3）
+          if (Date.now() - t0 >= tmo) return { ok: false, err: '等待条件超时（' + tmo + ' 毫秒）' };
+          let ok = false;
+          try {
+            ok = (await _withTimeout(
+              wc.executeJavaScript('(async () => Boolean(await (' + fnSrc + ')()))()'),
+              10000, '')) === true;
+          } catch (_) { ok = false; }      // 条件函数抛错（元素还没出现）= 还没满足
+          if (ok) return { ok: true, value: true };
+          if (Date.now() - t0 >= tmo) return { ok: false, err: '等待条件超时（' + tmo + ' 毫秒）' };
+          await sleep(200);                // 壳内轮询，不和后端来回往返
+        }
+      }
+      if (m === 'pdf') {
+        const o = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+        const output = _localAbs(o.path);
+        if (!output) return { ok: false, err: '输出路径必须是本地的绝对路径' };
+        if (!/\.pdf$/i.test(output)) return { ok: false, err: '输出文件必须以 .pdf 结尾' };
+        if (!path.dirname(output) || !fs.existsSync(path.dirname(output))) {
+          return { ok: false, err: '输出的父目录不存在：' + path.dirname(output) };
+        }
+        const po = _pdfOptions(o);
+        if (!po) return { ok: false, err: '导出选项里有认不出的尺寸' };
+        const buf = await _withTimeout(wc.printToPDF(po), 60000, '导出超时（上限 60 秒）');
+        // 先写 .tmp 再改名：不会留下半截的 PDF。任何一步失败都把 .tmp 收走；
+        // 目标被别的程序占用时说人话（自审 S-6）
+        const tmp = output + '.tmp';
+        try {
+          fs.writeFileSync(tmp, Buffer.from(buf));
+          fs.renameSync(tmp, output);
+        } catch (e) {
+          try { fs.unlinkSync(tmp); } catch (_) {}
+          const code = (e && e.code) || '';
+          if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+            return { ok: false, err: '输出文件正被别的程序占用，关掉它再试：' + output };
+          }
+          throw e;
+        }
+        const ignored = _pdfIgnored(o);
+        return ignored.length ? { ok: true, value: output, ignored } : { ok: true, value: output };
+      }
+      if (m === 'addScriptTag') return { ok: true, value: await _addTag(w, 'script', args[0]) };
+      if (m === 'addStyleTag') return { ok: true, value: await _addTag(w, 'style', args[0]) };
+      if (m === 'setViewportSize') {
+        const a = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+        const vw = Number(a.width), vh = Number(a.height);
+        if (!(vw >= 50 && vw <= 20000) || !(vh >= 50 && vh <= 20000)) {
+          return { ok: false, err: 'viewport 不合法' };
+        }
+        w.setContentSize(vw, vh);
+        // 等一帧再返回：紧接着的 evaluate / pdf 才看得到新视口（自审 S-17）
+        try {
+          await _withTimeout(wc.executeJavaScript(
+            'new Promise((res) => requestAnimationFrame(() => res(1)))'), 2000, '');
+        } catch (_) {}
+        return { ok: true, value: null };
+      }
+      return { ok: false, err: '不认识的 method：' + m.slice(0, 40) };
+    } catch (e) {
+      return { ok: false, err: ((e && e.message) || String(e)) };
+    }
+  }
+
+  return { init, call, close };
+}
+const html2pdf = _fcHtml2PdfMake({
+  BrowserWindow, path, fs, log,
+  url: require('url'),
+  setTimeout: (...a) => setTimeout(...a), clearTimeout: (...a) => clearTimeout(...a),
+});
+
+// 壳只开一个通道：method 取 init / goto / evaluate / waitForFunction / pdf /
+// addScriptTag / addStyleTag / setViewportSize / close（设计 8.3 写的是三个
+// 通道 init / call / close，这里并成一个——暴露给页面的能力面越小越好，
+// 功能等价）。只认主界面发来的。
+ipcMain.handle('fc:html2pdf-call', (e, req) => {
+  if (!win || win.isDestroyed() || e.sender !== win.webContents) {
+    return { ok: false, err: '只允许主界面调用' };
+  }
+  return html2pdf.call(req || {});
+});
+// </fc-html2pdf>
 
 // guest 网页右键菜单（模块级：context-menu 回调异步取态后调用）
 function popupGuestMenu(contents, p, canBack, canFwd) {

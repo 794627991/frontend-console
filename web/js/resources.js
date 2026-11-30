@@ -64,6 +64,38 @@
     });
   }
 
+  // <res-bar-rules>
+  // 红条说什么、给不给「去安装」（纯函数；tests/js/res-pick-rules.test.mjs 按标记
+  // 切出这一段直接测行为）。miss 是缺失项的列表（已排除 unknown 与被忽略的）。
+  // 每项的 offline / online 是它的安装通道。两条通道都没有的（文档运行时、qpdf
+  // 随安装包自带）单独说，并且不给「去安装」——那个页面装不了它们，按钮把人
+  // 引过去只会看到「未知资源」（2026-11-30 自审 D-1、F-17）
+  function _resBarModel(miss) {
+    var all = miss || [];
+    var fixable = function (m) { return !!m.offline || !!m.online; };
+    var bundled = all.filter(function (m) { return !fixable(m); });
+    var etc = all.filter(function (m) { return m.group !== 'doc' && fixable(m); });
+    var doc = all.filter(function (m) { return m.group === 'doc' && fixable(m); });
+    var hard = all.filter(function (m) { return m.hard; });
+    var names = function (xs) {
+      return xs.map(function (m) { return m.name; }).join(' / ');
+    };
+    var parts = [];
+    if (etc.length) {
+      parts.push('缺少 ' + names(etc) +
+        (hard.length ? ' —— 工具无法正常运行' : ' —— 相关功能不可用'));
+    }
+    if (doc.length) {
+      parts.push('缺少文档工具：' + names(doc) +
+        ' —— 只影响 AI 的文档技能，其它功能照常');
+    }
+    if (bundled.length) {
+      parts.push(names(bundled) + ' 随安装包自带却缺失：安装包不完整，请重新安装前端控制台');
+    }
+    return { text: parts.join('　'), showInstall: !!(etc.length || doc.length) };
+  }
+  // </res-bar-rules>
+
   // ---- 常驻红条 ----
 
   function resPaint() {
@@ -75,10 +107,10 @@
       document.body.style.paddingTop = '';
       return;
     }
-    var hard = miss.filter(function (m) { return m.hard; });
-    var names = miss.map(function (m) { return m.name; }).join(' / ');
-    var text = (miss.length === 1 ? '缺少 ' : '缺少 ') + names +
-      (hard.length ? ' —— 工具无法正常运行' : ' —— 相关功能不可用');
+    // D09、D10：文档工具（group === 'doc'）单独成句——它们只服务 AI 的文档
+    // 技能，是可以不装的（LibreOffice 装后 1.6GB），和别的缺失项分开说
+    var model = _resBarModel(miss);
+    var text = model.text;
     if (!bar) {
       bar = document.createElement('div');
       bar.id = _resBarId;
@@ -92,13 +124,27 @@
     }
     bar.innerHTML =
       '<span style="flex:1">' + _resEsc(text) + '</span>' +
-      '<button class="btn sm" data-res-install style="background:#fff;' +
-      'color:#8a1f1f;border:none;padding:3px 12px;border-radius:4px;' +
-      'cursor:pointer;font-size:12px;">安装资源包</button>' +
+      (model.showInstall ?
+        '<button class="btn sm" data-res-install style="background:#fff;' +
+        'color:#8a1f1f;border:none;padding:3px 12px;border-radius:4px;' +
+        'cursor:pointer;font-size:12px;">去安装</button>' : '') +
       '<button class="btn sm" data-res-ignore style="background:transparent;' +
       'color:#fdd;border:1px solid #fdd;padding:3px 10px;border-radius:4px;' +
       'cursor:pointer;font-size:12px;">忽略</button>';
-    bar.querySelector('[data-res-install]').onclick = resOpenPanel;
+    // D10（用户原话：「这个红条可以复用的，引导用户使用离线包或者在线安装，
+    // 引导用户进入外部依赖安装界面~」）：按钮打开设置页的外部依赖安装分区，
+    // 那里离线包和在线安装都有。原来的弹窗里只有离线包安装。
+    // 设置页打不开才退回弹窗。
+    var goBtn = bar.querySelector('[data-res-install]');
+    if (goBtn) {
+      goBtn.onclick = function () {
+        if (typeof window.openSettingsPanel === 'function') {
+          window.openSettingsPanel('resources');
+        } else {
+          resOpenPanel();
+        }
+      };
+    }
     bar.querySelector('[data-res-ignore]').onclick = function () {
       var kinds = miss.map(function (m) { return m.kind; });
       _resFetch('/api/resources/ignore', {
@@ -263,10 +309,19 @@
     resRefresh().then(function (st) { renderList(m, st); });
   }
 
+  // D09：文档工具（后端条目上的 group === 'doc'）归到一个小标题下，说清
+  // 装不装的影响。「缺了影响什么」是后端并进 detail 的（res_boot.probe_all），
+  // 每一行照旧显示 detail || fix，这里不用另外渲染
+  function _resDocHead() {
+    return '<div style="margin-top:8px;font-weight:600;">文档工具</div>' +
+      '<div style="color:var(--muted);font-size:11px;">' +
+      'AI 的文档技能使用，不装不影响其它功能</div>';
+  }
+
   function renderList(root, st) {
     var el = root.querySelector('[data-res-list]');
     if (!st) { el.textContent = '检测中…'; return; }
-    var rows = (st.items || []).map(function (it) {
+    var row = function (it) {
       var icon = it.ok ? '<span style="color:var(--accent)">✓</span>'
         : '<span style="color:var(--neon-red)">✗</span>';
       var extra = it.ok
@@ -277,7 +332,12 @@
         (it.hard ? ' <u style="font-style:normal;font-size:10px;' +
           'border:1px solid var(--muted);padding:0 3px;border-radius:3px;' +
           'color:var(--muted)">必需</u>' : '') + extra + '</div>';
-    }).join('');
+    };
+    var items = st.items || [];
+    var doc = items.filter(function (it) { return it.group === 'doc'; });
+    var rows = items.filter(function (it) { return it.group !== 'doc'; })
+      .map(row).join('');
+    if (doc.length) rows += _resDocHead() + doc.map(row).join('');
     el.innerHTML = rows ||
       '<span style="color:var(--muted)">（无资源清单）</span>';
   }

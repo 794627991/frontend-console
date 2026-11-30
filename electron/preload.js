@@ -46,6 +46,10 @@ contextBridge.exposeInMainWorld('fcShell', {
   aiBrowserAttach: (wcId) => ipcRenderer.invoke('fc:aibr-attach', wcId),
   // 它的弹窗（window.open / target=_blank）改道回它自己
   onAiBrowserOpenUrl: (cb) => ipcRenderer.on('fc:aibr-open-url', (_e, url) => cb(url)),
+  // 网页转 PDF（D14）：后端经 SSE 把一条调用推给主界面，主界面原样转给壳，
+  // 壳在自己的隐藏窗口里执行。页面拿不到别的入口去开这个窗口。
+  // req 形如 { method, args }，返回 { ok, value? } 或 { ok:false, err }
+  htmlToPdfCall: (req) => ipcRenderer.invoke('fc:html2pdf-call', req),
   // 下载中心（2026-11-24 用户令）：取消一个进行中的下载（返回是否已发出取消）；
   // 设置里改了下载目录后让壳立刻重新取（否则最长要等 30 秒的兜底轮询）
   dlCancel: (id) => ipcRenderer.invoke('fc:dl-cancel', id),

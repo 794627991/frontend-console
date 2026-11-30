@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 from src import app_state as _st
 
@@ -43,7 +44,33 @@ MANIFEST = [
     {"kind": "electron", "name": "Electron 运行时（源码/调试形态）",
      "hard": False,
      "fix": "安装离线资源包（解到 offline_runtime/electron，run.bat 免 npm 直起）"},
+    # ---- 文档工具（D07、D09、D10）----
+    # 五项直接进这张清单，不另起一套（P4）。group="doc" 让前端的清单把它们
+    # 归到「文档工具」小标题下，MCP 的 doc_tools_status 也按它筛。effect 写清
+    # 缺了影响什么——探测缺失时 probe_all 把它并进 detail，安装弹窗与设置页
+    # 显示的都是 detail，不用改渲染。
+    {"kind": "docenv", "name": "文档运行时（Python、依赖库、文档生成库）",
+     "hard": False, "group": "doc", "ttl": 300,
+     "fix": "随安装包自带",
+     "effect": "所有文档技能都不可用"},
+    {"kind": "qpdf", "name": "qpdf", "hard": False, "group": "doc",
+     "fix": "随安装包自带",
+     "effect": "PDF 的拆分、合并、加密、修复不可用"},
+    {"kind": "pandoc", "name": "Pandoc", "hard": False, "group": "doc",
+     "fix": "离线资源包，或在线安装",
+     "effect": "Word 内容提取的 Pandoc 路线不可用；面板的 read_document 不受影响"},
+    {"kind": "poppler", "name": "Poppler", "hard": False, "group": "doc",
+     "fix": "离线资源包，或在线安装",
+     # 如实写缺了影响什么（2026-11-30 自审后更正）：预置的 PyMuPDF 本来就能把 PDF 页
+     # 渲染成图片，缺 Poppler 只是 pdf2image / pdftoppm 这一条路线不可用
+     "effect": "pdf2image、pdftoppm 这条路线不可用（预置的 PyMuPDF 仍能把 PDF 页转成图片）"},
+    {"kind": "libreoffice", "name": "LibreOffice", "hard": False, "group": "doc",
+     "ttl": 600,
+     "fix": "离线资源包，或在线安装",
+     "effect": "表格公式重算、文档转 PDF、旧格式转换不可用"},
 ]
+# 资源包里的三项（6.9.1 的落点）；docenv 与 qpdf 随安装包，不在这里
+DOC_PKG_KINDS = ("pandoc", "poppler", "libreoffice")
 
 
 def app_dir():
@@ -211,18 +238,21 @@ def _probe_codegraph():
 _PROBES["codegraph"] = _probe_codegraph   # S37-6：三元组 (state, fix, detail)
 
 
-def _run_ver(argv, timeout=8, strict=False):
+def _run_ver(argv, timeout=8, strict=False, use_stderr=False):
     """跑一次 --version 取版本串。超时/失败返回空（探测失败≠缺失）。
 
     strict=True 时，超时/进程起不来抛 _VerUnknown（「没跑出结论」），
     而「跑通了但没输出」仍返回 ""（那是确定异常）。install 侧靠这个区分
     避免把慢机上的好安装误报成失败。
+    use_stderr=True 时标准输出为空就改读标准错误（pdftoppm -v 写在 stderr）。
     """
     try:
         r = subprocess.run(argv, capture_output=True, text=True,
                            timeout=timeout, encoding="utf-8", errors="replace",
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = (r.stdout or "").strip().splitlines()
+        if not out and use_stderr:
+            out = (r.stderr or "").strip().splitlines()
         if not out:
             return ""
         # "git version 2.55.0" → 2.55.0；"v24.19.0" → 24.19.0
@@ -245,36 +275,294 @@ class _VerUnknown(Exception):
     """
 
 
-def probe_all(use_cache=True, kinds=None):
+# --------------------------------------------------------------------- 文档工具
+# D09：没装齐时用户必须能知道哪些功能用不了。路径全部取自 doc_tools.tool_paths
+# （同一份），环境注入（build_env）也用它——探测说「在」的东西，AI 的 PATH
+# 里就一定有。
+
+# docenv 探针：一个子进程把 26 个库全部导入一遍，输出 JSON。
+# importlib.import_module 而不是 import：模块名是数据，不能拼进源码。
+# 只 import matplotlib 本体、不 import pyplot：pyplot 会建字体缓存（写用户
+# 目录），探测不该有副作用。
+# bad 的每一项记 [模块名, 异常类名, 异常消息]（2026-11-30 自审 D-16）：原来只记
+# 模块名，缺库、DLL 加载失败、被安全软件拦掉在设置页上全写成「缺 Python 库」，
+# 用户照着去重装也没用。
+_DOCENV_PROBE = (
+    "import importlib, json, sys\n"
+    "bad = []\n"
+    "for m in %r:\n"
+    "    try:\n"
+    "        importlib.import_module(m)\n"
+    "    except Exception as e:\n"
+    "        bad.append([m, type(e).__name__, ' '.join(str(e).split())[:80]])\n"
+    "print(json.dumps({'py': sys.version.split()[0], 'bad': bad}))\n")
+
+
+def _doc_tool_exe(key, missing_msg):
+    """取工具入口路径；不在就报缺失。返回 (exe, 缺失时的三元组或 None)。"""
+    from src import doc_tools as _dt
+    exe = _dt.tool_paths()[key]
+    if not os.path.isfile(exe):
+        return exe, ("missing", "", missing_msg)
+    return exe, None
+
+
+def _docenv_bad_text(bad):
+    """把探针报的缺项写成人话。「没装」和「装了但导不进来」是两回事，后者要点名异常。"""
+    parts = []
+    for item in bad:
+        if isinstance(item, str):            # 旧探针的格式：只有模块名
+            parts.append(item)
+            continue
+        m, cls, msg = (list(item) + ["", ""])[:3]
+        if not cls:
+            parts.append(m)
+        elif cls == "ModuleNotFoundError" and "No module named" in msg:
+            parts.append("%s（没装）" % m)
+        else:
+            parts.append("%s（%s%s）" % (m, cls, "：" + msg if msg else ""))
+    return "、".join(parts)
+
+
+def probe_docenv():
+    """文档运行时：fc-python 把 26 个库导入一遍，再查三个 Node 库的目录。
+
+    起不来或导入超时算 unknown（探测没跑出结论 ≠ 缺失，a452 的口径）；
+    跑通了但有缺的才算 missing，detail 里写清缺哪一部分、为什么。
+    导入超时给 40 秒（原来是 120）：正常几秒，首次建 matplotlib 字体缓存也就
+    十几秒；MCP 的 doc_tools_status 只等 45 秒，等更久 AI 那边先超时。"""
+    from src import doc_tools as _dt
+    p = _dt.tool_paths()["fc_python"]
+    if not os.path.isfile(p):
+        return "missing", "", "缺 fc-python.exe（文档运行时没做好）"
+    code = _DOCENV_PROBE % (_dt.probe_imports(),)
+    env = dict(os.environ)
+    env["MPLBACKEND"] = "Agg"      # 嵌入式 Python 没有 tkinter（6.8.2）
+    try:
+        # -E：忽略 PYTHON* 环境变量，免得外部的 PYTHONPATH 把缺的库补上
+        r = subprocess.run([p, "-E", "-c", code], capture_output=True,
+                           text=True, timeout=40, encoding="utf-8",
+                           errors="replace", env=env,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:
+        return "unknown", "", "fc-python 起不来或导入超时（%s）" % type(e).__name__
+    if r.returncode != 0:
+        err = (r.stderr or "").strip().splitlines()
+        return "missing", "", "fc-python 异常退出：%s" % (
+            err[-1][:80] if err else ("退出码 %s" % r.returncode))
+    try:
+        j = json.loads((r.stdout or "").strip().splitlines()[-1])
+    except Exception:
+        return "unknown", "", "fc-python 的探测输出无法解析"
+    miss = []
+    bad = j.get("bad") or []
+    if bad:
+        miss.append("缺 Python 库：" + _docenv_bad_text(bad))
+    nm = _dt.tool_paths()["node_modules"]
+    nb = [n for n in _dt.NODE_LIBS
+          if not os.path.isfile(os.path.join(nm, n, "package.json"))]
+    if nb:
+        miss.append("缺 Node 库：" + "、".join(nb))
+    if miss:
+        return "missing", str(j.get("py") or ""), "；".join(miss)
+    return "ok", str(j.get("py") or ""), ""
+
+
+def _cli_ver(argv, name, use_stderr=False, rc0=True):
+    """命令行工具的 --version：把「坏了」和「没跑出结论」分开（自审 D-4）。
+
+    起不来、超时 → unknown（探测没跑出结论，不是缺失：杀毒首扫、慢盘）。
+    跑通了却非零退出、或一个字都不输出 → missing（缺 DLL 时退出码是
+    0xC0000135，被安全软件抽走一个文件也是这个样子）。此前这两种都归成
+    空串再判 unknown：坏掉的安装在设置页显示「? 探测超时」，不进红条，
+    装完的验证还报成功。
+    rc0=False 的工具不看退出码：pdftoppm -v 打印版本后正常就返回 99。
+    """
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=8,
+                           encoding="utf-8", errors="replace",
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:
+        return "unknown", "", "%s 起不来或 --version 超时（%s）" % (name, type(e).__name__)
+    out = (r.stdout or "").strip().splitlines()
+    if not out and use_stderr:
+        out = (r.stderr or "").strip().splitlines()
+    if not out:
+        return ("missing", "",
+                "%s 的 --version 没有输出（退出码 %s）%s，文件可能损坏或被安全软件改过"
+                % (name, r.returncode, _exe_broken_hint(r.returncode)))
+    if rc0 and r.returncode != 0:
+        return ("missing", "",
+                "%s 的 --version 退出码 %s，文件可能损坏或被安全软件改过"
+                % (name, r.returncode))
+    import re
+    m = re.search(r"\d+\.\d+(?:\.\d+)?", out[0])
+    return "ok", (m.group(0) if m else out[0][:40]), ""
+
+
+def _exe_broken_hint(rc):
+    """Windows 上进程起不来的几个常见状态码，翻成用户看得懂的话。"""
+    n = rc & 0xFFFFFFFF if isinstance(rc, int) else 0
+    hints = {0xC0000135: "（缺运行库 DLL）", 0xC0000139: "（运行库版本不对）",
+             0xC0000005: "（程序自己崩了）", 0xC000007B: "（文件位数不对，32/64 位混了）"}
+    return hints.get(n, "")
+
+
+def probe_qpdf():
+    exe, miss = _doc_tool_exe("qpdf", "缺 qpdf.exe（文档运行时没做好）")
+    if miss:
+        return miss
+    return _cli_ver([exe, "--version"], "qpdf")
+
+
+def probe_pandoc():
+    exe, miss = _doc_tool_exe("pandoc", "pandoc.exe 不在")
+    if miss:
+        return miss
+    return _cli_ver([exe, "--version"], "pandoc")
+
+
+def probe_poppler():
+    exe, miss = _doc_tool_exe("poppler", "pdftoppm.exe 不在")
+    if miss:
+        return miss
+    # pdftoppm -v 的输出在标准错误里；它打印完版本正常就返回 99，不能按退出码判坏
+    return _cli_ver([exe, "-v"], "pdftoppm", use_stderr=True, rc0=False)
+
+
+def probe_libreoffice():
+    """LibreOffice：冷启动可能十几秒，超时给 30 秒。
+
+    Windows 上 soffice.exe 是 GUI 子系统，--version 的输出经管道不一定拿得到
+    （soffice.com 才是控制台入口）——有 .com 就优先用它。版本拿不到但进程正常
+    退出也算就绪：装完要靠这条确认，不能因为没输出把好安装判成失败。
+    探测带私有的配置目录（-env:UserInstallation）：不带的话，--version 会在
+    用户的 %APPDATA%\\LibreOffice 下建 profile，一次「看看装没装」的探测不该动
+    用户自己的 LibreOffice 配置。【待验证】个别版本对 --version 与 -env 同给
+    的反应没实测过；探不出结论只会落成 unknown（稍后复查），不会误判缺失。
+    【待验证 V07】镜像方式解出来的包这样探的结果，要等用户制作后确认。"""
+    exe, miss = _doc_tool_exe("libreoffice", "soffice.exe 不在")
+    if miss:
+        return miss
+    com = os.path.splitext(exe)[0] + ".com"
+    if os.path.isfile(com):
+        exe = com
+    prof = tempfile.mkdtemp(prefix="fc_lo_probe_")
+    try:
+        r = subprocess.run([exe, "-env:UserInstallation=" + _dir_uri(prof), "--version"],
+                           capture_output=True, text=True, timeout=30,
+                           encoding="utf-8", errors="replace",
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:
+        return "unknown", "", "soffice 起不来或 --version 超时（%s）" % type(e).__name__
+    finally:
+        shutil.rmtree(prof, ignore_errors=True)
+    out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip().splitlines()
+    import re
+    ver = ""
+    if out:
+        m = re.search(r"\d+\.\d+(?:\.\d+)?", out[0])
+        ver = m.group(0) if m else out[0][:40]
+    if r.returncode == 0:
+        return ("ok", ver, "" if ver else "已安装（版本号没取到）")
+    return "unknown", "", "soffice --version 退出码 %s" % r.returncode
+
+
+def _dir_uri(path):
+    """本地目录 → file:/// URI（LibreOffice 的 -env:UserInstallation 要这个格式）。"""
+    url = os.path.abspath(path).replace("\\", "/")
+    from urllib.parse import quote
+    return "file:///" + quote(url, safe="/:")       # 盘符里的冒号不能编码
+
+
+def install_channels(kind):
+    """这一项能从哪条通道装：(离线资源包, 在线)。两条都不是的只能随安装包
+    自带（docenv、qpdf）——它们缺失时设置页不该把它们勾进安装请求（D-1）。"""
+    from src import res_install as _ri
+    offline = kind in _ri.ORDER
+    online = (kind in _ri.ONLINE_URLS or kind in ("claude", "codegraph", "pydeps")
+              ) and kind not in _ri.ONLINE_UNSUPPORTED
+    return offline, online
+
+
+_PROBES.update({"docenv": probe_docenv, "qpdf": probe_qpdf,
+                "pandoc": probe_pandoc, "poppler": probe_poppler,
+                "libreoffice": probe_libreoffice})
+
+
+def probe_all(use_cache=True, kinds=None, refresh=False):
     """统一检测入口。返回
         {"ok": bool, "items": [...], "hard_missing": [...], "soft_missing": [...]}
-    每项：{kind, name, hard, ok, state, ver, detail, fix}
+    每项：{kind, name, hard, ok, state, ver, detail, fix, group, effect, offline, online}
+
+    use_cache=False：这一轮不读缓存也不写。refresh=True：不读缓存，但把结果
+    写进去（设置页「重新检测」用的是它——原先走缓存，点了一样不变）。
 
     kinds：只探指定子集（None=全部）。全部为软项探测（含 HTTP/子进程，
     onlyoffice 实测 4s）——只在设置页/状态轮询里用，不进启动关键路径。
+    带.effect 的条目缺失时，effect 并进 detail：两个前端列表显示的都是
+    detail || fix，这样「缺了影响什么」不用改渲染就会出现（D09）。
+
+    过期的探测并行跑（2026-11-30 自审 D-17）：串行时最坏耗时是各项超时之和
+    （docenv 40 秒 + LibreOffice 30 秒 + …），设置页要等那么久才出结果。
+    unknown 的结论不进长缓存（D-5）：LibreOffice 刚装完首扫超时一次，原先
+    按清单的 10 分钟缓存，期间点「重新检测」也不变；现在 15 秒后就重探。
     """
     state_file = _state_file()
     cache = _read_state() if use_cache else {}
-    cached = (cache.get("last_probe") or {}) if use_cache else {}
+    cached = ({} if refresh else (cache.get("last_probe") or {})) if use_cache else {}
     items, hard_miss, soft_miss = [], [], []
+    # 第一遍：挑出缓存过期、要真探的
+    todo, fresh = [], {}
     for m in MANIFEST:
         k = m["kind"]
         if kinds is not None and k not in kinds:
             continue
         c = cached.get(k)
-        if c and time_ok(c.get("ts")):
-            st, ver, detail = c["state"], c.get("ver", ""), c.get("detail", "")
+        if c and time_ok(c.get("ts"), c.get("ttl", m.get("ttl"))):
+            fresh[k] = (c["state"], c.get("ver", ""), c.get("detail", ""))
         else:
-            try:
-                st, ver, detail = _PROBES[k]()
-            except Exception as e:
-                st, ver, detail = "unknown", "", str(e)[:80]
+            todo.append(k)
+    # 第二遍：并行探，结果按清单顺序收集
+    def _one(k):
+        try:
+            return _PROBES[k]()
+        except Exception as e:
+            return "unknown", "", str(e)[:80]
+    if todo:
+        from concurrent.futures import ThreadPoolExecutor
+        # 最多 4 个一起：再多的话慢机上子进程互相抢，反而把好安装探成超时
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="fcprobe") as ex:
+            for k, res in zip(todo, ex.map(_one, todo)):
+                fresh[k] = res
+    for m in MANIFEST:
+        k = m["kind"]
+        if k not in fresh:
+            continue
+        st, ver, detail = fresh[k]
+        if use_cache:
+            ttl = m.get("ttl")
+            if st == "unknown":
+                ttl = min(ttl or _PROBE_TTL, 15)
             cached[k] = {"state": st, "ver": ver, "detail": detail,
-                         "ts": _now()}
+                         "ts": _now(), "ttl": ttl}
         ok = st == "ok"
-        items.append({"kind": k, "name": m["name"], "hard": m["hard"],
-                      "ok": ok, "state": st, "ver": ver, "detail": detail,
-                      "fix": m["fix"]})
+        effect = m.get("effect") or ""
+        if effect and not ok and st != "unknown":
+            # 探测函数只写「具体缺什么」，「缺了影响什么」在这里统一并进去
+            detail = (detail + "；" if detail else "") + effect
+        item = {"kind": k, "name": m["name"], "hard": m["hard"],
+                "ok": ok, "state": st, "ver": ver, "detail": detail,
+                "fix": m["fix"]}
+        # 能从哪条通道装（D-1 / D-11）：前端据此决定一项能不能勾——两条通道
+        # 都没有的（docenv、qpdf 随安装包自带）勾了也装不了，原先默认勾上它们，
+        # 两个安装按钮一点就报「未知资源」
+        item["offline"], item["online"] = install_channels(k)
+        if m.get("group"):
+            item["group"] = m["group"]
+        if effect:
+            item["effect"] = effect
+        items.append(item)
         # a455（第三轮审计 P2）：unknown=探测没跑出结论，不是缺失。原来把它
         # 也塞进 hard/soft_missing，导致顶层 ok 变 false——慢机上「装了但
         # --version 超时」会让整包自检报不通过。
@@ -289,11 +577,12 @@ def probe_all(use_cache=True, kinds=None):
 _PROBE_TTL = 60     # 探测结果缓存 60s——前端轮询不重复起子进程
 
 
-def time_ok(ts):
+def time_ok(ts, ttl=None):
+    """缓存还在不在有效期内。ttl 不给用 _PROBE_TTL（60s）。"""
     import datetime
     try:
         t = datetime.datetime.fromisoformat(ts)
-        return (datetime.datetime.now() - t).total_seconds() < _PROBE_TTL
+        return (datetime.datetime.now() - t).total_seconds() < (ttl or _PROBE_TTL)
     except Exception:
         return False
 
