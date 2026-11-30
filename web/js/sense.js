@@ -55,7 +55,14 @@ function connectAiSSE() {
         // "docx"（已修），但这里靠 req_id + action 双判更稳——这类请求的
         // 唯一来源就是文档服务，不会与别的 ui_action 混淆。
         if (item.req_id && item.action === 'html2pdf') { relayHtml2Pdf(item); return; }
-        if (item.req_id && window.DocView) {
+        // **文档面板的请求也只有带壳的主界面处理**（2026-11-30 工具内 AI 实测）。
+        // 和上面 html2pdf 是同一个病根：这条 SSE 是广播，AI 浏览器、网页标签里
+        // 打开的工具界面也连着它，也会收到这一帧。原来它们也各打开一遍、各回传
+        // 一次：先到的配上后端的等待、后到的被 404 拒收（日志里每次 open 都有
+        // 一条 report_open 404）。更糟的是先到的可能是副本里那份没解析完的
+        // 结果——open_document 的摘要写「0 blocks」，read_document 却读到全文。
+        // 文档面板只属于主窗口（带 preload 桥的那一个），别的页面不碰。
+        if (item.req_id && window.fcShell && window.DocView) {
           if (item.action === 'doc_open') { window.DocView.onOpenRequest(item); return; }
           if (item.action === 'doc_show') { window.DocView.onShowRequest(item); return; }
         }

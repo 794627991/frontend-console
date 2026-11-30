@@ -24,6 +24,13 @@
   var fcShell = window.fcShell || null;
   var _HG_HEADLESS = !!fcShell;
   if (_HG_HEADLESS) document.body.classList.add('hg-shell');
+  // 下面的背景上报 / 窗态拉取调的是旧 pywebview 形态的后端窗控路由
+  // （/api/window/bg、/api/window/state），那些路由已随后端窗体一起摘除。
+  // **既没有壳桥、也没有 pywebview 桥的页面**（AI 浏览器、网页标签里打开的
+  // 工具界面）原来会被当成 pywebview 形态，启动时对这两条路由各打一次、
+  // 之后 resize / focus 还会再打——日志里全是 405 / 404（2026-11-30 工具内
+  // AI 实测）。没有 pywebview 桥就是没有后端窗控，这两段整段不跑。
+  var _legacyWinCtl = !fcShell && !!window.pywebview;
 
   // 窗控是 fire-and-forget：窗口本体即反馈，失败静默——apiPost 的义务化
   // banner（util.js v3.5.109）在这里只会刷屏（teardown 期拖拽失败弹红条
@@ -151,7 +158,7 @@
     // 非客户区后亮暗主题都不露黑边）
     var _lastBg = '';
     function _syncBg() {
-      if (_HG_HEADLESS) return;
+      if (!_legacyWinCtl) return;
       try {
         // 取侧栏渲染色（--bg-panel，与顶栏/侧栏同色）——边缘带贴着顶栏/侧栏，
         // 用它们同色才无缝；body 底色（--bg-deep）比面板色深会显细框
@@ -179,7 +186,7 @@
     // 可能永远等不到（主题没变），边缘带就停在默认色。
     _syncBg();
     (function _bgRetry(n) {
-      if (n > 10 || _lastBg) return;
+      if (n > 10 || _lastBg || !_legacyWinCtl) return;
       setTimeout(function () { _syncBg(); _bgRetry(n + 1); }, 200);
     })(0);
     try {
@@ -197,7 +204,7 @@
     // 堆积）：前端 resize 防抖拉 /api/window/state，snap/移动等无事件场景兜底
     var _pullT = null;
     function _pullState() {
-      if (_HG_HEADLESS) return;
+      if (!_legacyWinCtl) return;
       try {
         fetch('/api/window/state').then(function (r) { return r.ok ? r.json() : null; })
           .then(function (j) { if (j && j.ok) _apply(j.max, j.overhang); })
@@ -255,7 +262,7 @@
         fcShell.getState().then(function (st) { if (st) _apply(st.max, 0); })
           .catch(function () {});
       } catch (_) {}
-    } else {
+    } else if (_legacyWinCtl) {
       try {
         fetch('/api/window/state').then(function (r) { return r.ok ? r.json() : null; })
           .then(function (j) { if (j && j.ok) _apply(j.max, j.overhang); })

@@ -252,6 +252,50 @@ def push_sync_status(status):
 # 环境注入
 # ---------------------------------------------------------------------
 
+# 不许经 PATH 进入 AI 会话的裸 Python 入口。用户裁定「入口只留 fc-python.exe」
+# 就是为了不劫持 AI 会话里的裸 `python`（a712）。
+_BARE_PYTHON = ("python.exe", "python3.exe", "pythonw.exe")
+
+
+def _bare_python_in(d):
+    """目录里有没有裸 Python 入口；有就返回文件名。列不出来当没有（注入前还有 isdir）。"""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return ""
+    low = {n.lower() for n in names}
+    for n in _BARE_PYTHON:
+        if n in low:
+            return n
+    return ""
+
+
+def path_dirs():
+    """要前置到 AI 子进程 PATH 的工具目录（设计 6.8.3）。
+
+    **LibreOffice 的 program 目录故意不进**（2026-11-30 工具内 AI 实测）：
+    那个目录里有 28 个 exe，除了 soffice 还自带一个 `python.exe`（LibreOffice
+    自己的 Python 3.13）。把它整个前置到 PATH，AI 会话里裸 `python` 就被劫持
+    过去——a712「入口只留 fc-python.exe」的裁定被这一步绕开了。技能调受管的
+    LibreOffice 全走 `FC_LIBREOFFICE` 给的绝对路径（`skills/_shared/
+    fc_libreoffice.py`），PATH 上有它没有收益；系统版本的兜底查找反而更干净
+    （不再把资源包里那份误认成系统装的）。
+
+    其余目录里混进裸 Python 入口时**整个目录跳过**并告警，不让它进会话。"""
+    p = tool_paths()
+    out = []
+    for d in (os.path.dirname(p["fc_python"]), os.path.dirname(p["qpdf"]),
+              os.path.dirname(p["pandoc"]), os.path.dirname(p["poppler"])):
+        if not os.path.isdir(d):
+            continue
+        bare = _bare_python_in(d)
+        if bare:
+            log.warning("目录 %s 里有 %s，不把它放进 AI 会话的 PATH（会劫持裸 python）", d, bare)
+            continue
+        out.append(d)
+    return out
+
+
 def build_env(token=None, backend=None, base_env=None):
     """返回要合并进 AI 会话子进程环境的字典（设计 6.8.3）。
 
@@ -262,12 +306,7 @@ def build_env(token=None, backend=None, base_env=None):
     """
     base = os.environ if base_env is None else base_env
     p = tool_paths()
-    pre = []
-    for d in (os.path.dirname(p["fc_python"]), os.path.dirname(p["qpdf"]),
-              os.path.dirname(p["pandoc"]), os.path.dirname(p["poppler"]),
-              os.path.dirname(p["libreoffice"])):
-        if os.path.isdir(d):
-            pre.append(d)
+    pre = path_dirs()
     out = {}
     if pre:
         # 原来的 PATH 为空时不要在尾巴上多留一个分隔符（自审 R-P3）
@@ -549,7 +588,7 @@ def sync_skills(target_root=None, src_root=None):
         res = {"target": target, "src": src, "synced": [], "updated": [],
                "skipped": [], "disabled": [], "local_modified": [],
                "conflicts": [], "errors": {}, "paths": {},
-               "short_circuited": False}
+               "relinked": [], "short_circuited": False}
         if not os.path.isdir(src):
             res["errors"]["*"] = "内置技能目录不存在：%s" % src
             _record(res)
@@ -576,7 +615,19 @@ def sync_skills(target_root=None, src_root=None):
             s = os.path.join(src, name)
             dst = _safe_skill_dir(name, target)
             if not dst:
-                res["errors"][name] = "技能名不合法"
+                # 落点解析到了技能根之外。若那是因为落点上有个**悬空**的连接点
+                # （指向的位置早已不存在，2026-11-30 用户机器实锤：四个内置技能
+                # 被这种链接卡住、同步不出去），摘掉链接本身再按「不存在」重装。
+                # 只对干净的技能名动手；链接的目标还在的，_drop_dangling_link 不碰
+                from src import skills_repo as _sr
+                if _sr._plain_skill_name(name) and _sr._drop_dangling_link(os.path.join(target, name)):
+                    res["relinked"].append(name)
+                    log.info("内置技能 %s 的落点原来是个失效的连接点，已摘掉换成内置技能（落点 %s）",
+                             name, os.path.join(target, name))
+                    dst = _safe_skill_dir(name, target)
+            if not dst:
+                from src import skills_repo as _sr
+                res["errors"][name] = _sr._why_skill_name_rejected(name, target)
                 continue
             res["paths"][name] = dst
             if not os.path.isdir(s):

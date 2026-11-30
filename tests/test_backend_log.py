@@ -234,6 +234,71 @@ def test_api_skip_prefixes():
     assert "/api/status" in S._LOGGED_PREFIX_SKIP
 
 
+# ---- 前端 JS 异常上报 /api/frontend_log（a624 盲区#3）----
+#
+# a683 换壳时删 main.py 的窗体路由堆，这条路由写在里面被连带删掉；前端两处
+# 上报（index.html 的 console 钩子、Monaco worker 的 onerror）从此对着 405 报，
+# JS 崩溃在后端日志面板里零痕迹——正是 a624 要补的那个盲区又盲了。
+# 2026-11-30 工具内 AI 实测「POST /api/frontend_log -> 405」后恢复。
+
+def _post_frontend_log(payload):
+    from src import server as S
+    kw = {"json": payload} if payload is not None else {}
+    with S.app.test_request_context("/api/frontend_log", method="POST", **kw):
+        resp = S.api_frontend_log()
+    return resp, [x for x in BL.snapshot(since=0, limit=0)["lines"]
+                  if x["tag"] == "frontend"]
+
+
+def test_frontend_log_route_is_registered_as_post():
+    from src import server as S
+    rules = {r.rule: r.methods for r in S.app.url_map.iter_rules()}
+    assert "/api/frontend_log" in rules, "前端在上报，后端没有这条路由"
+    assert "POST" in rules["/api/frontend_log"]
+
+
+def test_frontend_log_records_error_under_frontend_tag():
+    _install()
+    resp, hits = _post_frontend_log(
+        {"text": "Uncaught TypeError: x is undefined @ /js/a.js:1:2"})
+    assert resp.status_code == 200 and resp.get_json() == {"ok": True}
+    assert len(hits) == 1, hits
+    assert hits[0]["level"] == "error"
+    assert "TypeError: x is undefined" in hits[0]["text"]
+
+
+@pytest.mark.parametrize("payload", [
+    {"text": ""},
+    {"text": "   \n "},
+    {},
+    {"text": None},
+    None,                       # 没有 JSON 体
+])
+def test_frontend_log_ignores_empty_reports(payload):
+    """前端 1 秒最多报 5 条，空壳不该占缓冲；畸形请求也不能让日志路由抛出。"""
+    _install()
+    resp, hits = _post_frontend_log(payload)
+    assert resp.status_code == 200
+    assert hits == []
+
+
+def test_frontend_log_truncates_and_redacts():
+    _install()
+    resp, hits = _post_frontend_log({"text": "E" * 5000})
+    assert resp.status_code == 200
+    assert len(hits) == 1 and len(hits[0]["text"]) == 1200
+    resp, hits = _post_frontend_log({"text": "login failed password=hunter2 from frontend"})
+    assert "hunter2" not in hits[-1]["text"], "前端上报带口令时必须脱敏"
+
+
+def test_frontend_log_success_is_not_logged_twice():
+    """上报本身已经在缓冲里记了那条 error，成功的 POST 不再记一行访问结果；
+    上报失败（>=400）照记。"""
+    from src import server as S
+    assert S._is_skip_logged("/api/frontend_log") is True
+    assert S._is_skip_logged("/api/frontend_logx") is False
+
+
 def test_unhandled_exception_handler_registered():
     """未捕获异常要有全局兜底（GUI 没控制台，否则永远看不到）。"""
     from src import server as S

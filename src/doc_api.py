@@ -94,6 +94,12 @@ def describe_document(path, doc):
     hint = _LOC_HINT.get(kind)
     if hint:
         lines.append(hint)
+    if not units:
+        # 只写「0 blocks」会让 AI 以为文档是空的（2026-11-30 工具内 AI 实测：
+        # 摘要说 0 blocks、read_document 却读到了全文）。说清这是什么、下一步做什么。
+        lines.append("No text units are indexed for this document yet. If it was just "
+                     "written or converted, wait for that to finish and open it again; "
+                     "otherwise call read_document to fetch the content directly.")
     return "\n".join(lines)
 
 
@@ -210,11 +216,12 @@ def search_units(path, units, query, limit=20):
 # 内部：打开 / 定位
 # ================================================================
 
-def _open(path, at="", notify=True, locate=False):
+def _open(path, at="", notify=True, locate=False, wait=None):
     """打开文档，返回 (normalized_path, kind, index_entry, err_response)。
 
     有缓存且 revision 未变 → 直接返回缓存（AC-3.9 的反面：没变就不折腾前端）。
-    没有或已变 → 走前端打开流程让页面重新解析。
+    没有或已变 → 走前端打开流程让页面重新解析。`wait` 覆盖等前端回传的时限
+    （默认 WAIT_OPEN）。
 
     **`notify` 只给 open 用**（2026-11-27 评审 P1-1）：`read` / `search` 也调
     本函数，如果它们也推 `doc_open`，前端 `ensureTab` 会把这个标签整个销毁
@@ -260,13 +267,50 @@ def _open(path, at="", notify=True, locate=False):
         req["at"] = at
     if not locate:
         req["silent"] = True
-    r = st.wait_for("doc_open", req, st.WAIT_OPEN)
+    r = st.wait_for("doc_open", req, st.WAIT_OPEN if wait is None else wait)
     if not r.get("ok"):
         return None, None, None, _err(r.get("code") or "timeout",
                                       r.get("err") or "文档面板没有响应", 504)
     doc = r.get("document") or {}
     units = doc.get("units") or []
     entry = st.index_store(npath, doc.get("revision") or rev, doc, units)
+    return npath, kind, entry, None
+
+
+# open 拿到的索引里一个文本单元都没有时，再向面板要一次的时限。面板里的实例
+# 这时多半已经装好，回传是一次很快的往返；真在途就等这么久为止，不拖累调用方
+_REFETCH_WAIT = 3.0
+
+
+def _open_or_refetch(path, at):
+    """`open_document` 用的打开：索引里一个文本单元都没有时再向面板要一次。
+
+    起因（2026-11-30 工具内 AI 实测）：`open_document` 的摘要写「0 blocks」，
+    紧接着 `read_document` 却读到全文。**来路已经查到，是前端的事**：
+    /api/ai/stream 是广播，同一条 doc_open 被不止一个页面各处理了一次，副本里
+    没解析完的结果先到（见 api_doc_report_open 与 sense.js），已经在前端堵住。
+
+    这一条留下来当**单客户端下的兜底**——后端这一侧原来的行为是回传里没有
+    单元就直接认了，既不重取也不解释。现在：
+
+      · 再取一次（短超时）拿到了内容 → 用新的；
+      · 仍为空 / 超时 / 出错 → 沿用第一次的结果，摘要如实说明（见
+        `describe_document`），并且**不把空条目留在索引里**——之后的
+        read / search 会重新向面板要，那时面板多半已经解析完。
+
+    超预算的文档（`text_ok` 为假）不在此列：那是真的太大，不是没取到。
+    """
+    npath, kind, entry, err = _open(path, at, locate=True)
+    if err:
+        return npath, kind, entry, err
+    if (entry.get("units") or []) or not entry.get("text_ok", True):
+        return npath, kind, entry, None
+    st.index_drop(npath)
+    p2, k2, e2, err2 = _open(path, at, locate=True, wait=_REFETCH_WAIT)
+    if not err2 and (e2.get("units") or []):
+        return p2, k2, e2, None
+    if not err2:
+        st.index_drop(p2)
     return npath, kind, entry, None
 
 
@@ -360,7 +404,7 @@ def api_doc_open():
             return _err("invalid_anchor",
                         "无法识别位置“%s”。%s" % (at, HINTS.get(k, "")))
 
-    npath, kind, entry, err = _open(path, at, locate=True)
+    npath, kind, entry, err = _open_or_refetch(path, at)
     if err:
         return err
     doc = entry.get("info") or {}
@@ -754,6 +798,14 @@ def api_doc_report_open():
     # 文档，而不是用户正在看的那份——`at`/`selection` 也一起被清空。
     # 前端在静默请求的回传里带 `silent: true`，这里据此跳过。
     silent = bool(data.get("silent"))
+    # **先登记索引、再唤醒等待方，这个顺序不能反**。带 req_id 而唤醒不了
+    # （槽位已不在）有两种来路：等待已超时后的迟到回执——登记它有益，之后
+    # 的 read 直接命中；重复回执——同一条 doc_open 被不止一个页面各处理了
+    # 一次。后者是前端的事，已经在前端堵住（2026-11-30 工具内 AI 实测：
+    # /api/ai/stream 是广播，AI 浏览器、网页标签里打开的工具界面也收得到
+    # doc_open，各打开一遍、各回传一次，先到的配上等待、后到的 404，先到的
+    # 还可能是副本里没解析完的那份——open 摘要「0 blocks」而 read 有全文。
+    # sense.js 现在只让带壳桥的主界面处理）。这里不靠后端猜「哪份回执可信」。
     if data.get("ok") and path:
         st.index_store(path, doc.get("revision") or st.revision_of(path), doc,
                        doc.get("units") or [])

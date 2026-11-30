@@ -1145,8 +1145,10 @@ class QuietAccessHandler(_WSGIRequestHandler):
 #   · 所有 POST 写操作（连接/发送/断开/升级等，行为可追溯）
 # 不记 2xx 的 GET（轮询/状态查询每秒都有，会把缓冲刷满）。werkzeug 的逐
 # 请求访问日志本来就不进缓冲，这里补的是「结果 + 耗时 + 失败原因」。
+# `/api/frontend_log` 也跳过（2026-11-30 恢复这条路由时加）：上报本身已经在
+# 缓冲里记了那条 error，再记一行「POST -> 200」是重复的；上报失败照记。
 _LOGGED_PREFIX_SKIP = ("/api/backend_log", "/api/status", "/api/busy",
-                       "/api/page_heartbeat")
+                       "/api/page_heartbeat", "/api/frontend_log")
 
 
 def _is_skip_logged(path):
@@ -2431,6 +2433,23 @@ def _page_hb_watch():
 
 
 _threading.Thread(target=_page_hb_watch, daemon=True).start()
+
+
+# ---- 前端 JS 异常上报（a624 日志审计盲区#3；a683 换壳时被连带删掉，
+# 2026-11-30 工具内 AI 实测「POST /api/frontend_log -> 405」后恢复）----
+# 前端两处在报：index.html 的 console 钩子（error / unhandledrejection，
+# 1 秒最多 5 条）和 Monaco worker 的 onerror（5 秒节流）。原来这条路由写在
+# main.py 的窗体路由堆里，换壳删窗体路由时一起没了，前端从此对着 405 上报——
+# JS 崩溃在后端日志面板里零痕迹，正是 a624 要补的那个盲区。
+# 现在放在日志路由这一族：脱敏、截断、不可抛出都由 backend_log 负责。
+@app.route("/api/frontend_log", methods=["POST"])
+def api_frontend_log():
+    from src import backend_log as _bl
+    d = request.get_json(force=True, silent=True) or {}
+    text = str(d.get("text") or "").strip()[:1200]
+    if text:
+        _bl.error("frontend", text)
+    return jsonify({"ok": True})
 
 
 # ---- 升级功能（v2.1.0）：客户端检查/应用 + 发布端分发服务控制 ----

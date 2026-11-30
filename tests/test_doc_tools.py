@@ -79,7 +79,11 @@ def env(tmp_path, monkeypatch):
     _touch(str(skills / "_shared" / "fc-page.js"), "// shared\n")
     _touch(str(rt / "pandoc" / "pandoc.exe"))
     _touch(str(rt / "poppler" / "library" / "bin" / "pdftoppm.exe"))
+    # LibreOffice 的 program 目录照真实的资源包造：除了 soffice，还自带一个
+    # python.exe（LibreOffice 自己的 Python 3.13）。2026-11-30 工具内 AI 实测：
+    # 这个目录进 PATH 就会劫持 AI 会话里的裸 `python`。
     _touch(str(rt / "libreoffice" / "program" / "soffice.exe"))
+    _touch(str(rt / "libreoffice" / "program" / "python.exe"))
     monkeypatch.setattr(dt, "_st", types.SimpleNamespace(BASE_DIR=str(base), HOME_DIR=str(base)))
     monkeypatch.setattr(dt, "runtime_root", lambda: str(rt))
     monkeypatch.setenv("FC_SKILLS_TARGET", str(target))
@@ -116,10 +120,46 @@ def test_path_prepends_in_documented_order(runtime):
     want = _split_path(os.pathsep.join([
         str(runtime.base / "docenv" / "python"), str(runtime.base / "docenv" / "qpdf"),
         str(runtime.rt / "pandoc"), str(runtime.rt / "poppler" / "library" / "bin"),
-        str(runtime.rt / "libreoffice" / "program"),
     ]))
-    assert parts[:5] == want, parts
-    assert parts[5:] == ["c:\\windows", "c:\\tools"]      # 原来的 PATH 原样接在后面
+    assert parts[:4] == want, parts
+    assert parts[4:] == ["c:\\windows", "c:\\tools"]      # 原来的 PATH 原样接在后面
+    # LibreOffice 的 program 目录不在这份清单里（见下一个用例）
+    lo = os.path.normcase(str(runtime.rt / "libreoffice" / "program"))
+    assert lo not in parts, parts
+
+
+def test_libreoffice_dir_with_its_own_python_never_enters_path(runtime):
+    """LibreOffice 自带 python.exe：它的目录进 PATH 就会劫持 AI 会话里的裸 `python`
+    （2026-11-30 工具内 AI 实测：`python -c` 跑的是 LibreOffice 的 Python 3.13.18）。
+    a712「入口只留 fc-python.exe」的裁定靠这一条才成立。受管版本照旧经
+    `FC_LIBREOFFICE` 的绝对路径调用，不受影响。"""
+    e = dt.build_env(base_env={"PATH": "C:\\windows"})
+    lo_dir = os.path.normcase(str(runtime.rt / "libreoffice" / "program"))
+    assert lo_dir not in _split_path(e["PATH"])
+    # 按注入后的 PATH 解析裸 python，绝不能落到 LibreOffice 那份上
+    hit = shutil.which("python", path=e["PATH"])
+    assert not hit or not os.path.normcase(hit).startswith(lo_dir), hit
+    # 受管 LibreOffice 的入口照旧给绝对路径
+    assert e["FC_LIBREOFFICE"] == str(runtime.rt / "libreoffice" / "program" / "soffice.exe")
+
+
+def test_dir_with_bare_python_entry_is_skipped_with_a_warning(runtime, caplog):
+    """其余目录里混进裸 Python 入口：整个目录不进 PATH，并留下告警。"""
+    qpdf = runtime.base / "docenv" / "qpdf"
+    _touch(str(qpdf / "pythonw.exe"))
+    with caplog.at_level("WARNING", logger="src.doc_tools"):
+        e = dt.build_env(base_env={"PATH": "X"})
+    parts = _split_path(e["PATH"])
+    assert os.path.normcase(str(qpdf)) not in parts, parts
+    assert os.path.normcase(str(runtime.base / "docenv" / "python")) in parts   # 别的目录照常
+    assert any("pythonw.exe" in r.getMessage() for r in caplog.records)
+
+
+def test_injected_dirs_never_carry_a_bare_python_entry(runtime):
+    """不变量：凡是要前置进 AI 会话 PATH 的目录，里面都不能有裸 Python 入口。"""
+    for d in dt.path_dirs():
+        assert dt._bare_python_in(d) == "", d
+    assert dt.path_dirs(), "夹具没造出任何可注入的目录，这条断言就是空的"
 
 
 def test_missing_dirs_are_not_added_to_path(runtime):
@@ -886,15 +926,64 @@ def test_target_that_is_a_junction_to_elsewhere_is_not_written_through(env):
         pytest.skip("这台机器上建不了连接点")
     try:
         assert os.path.isdir(str(link))              # 看起来就是个普通目录
+        assert skills_repo._drop_dangling_link(str(link)) is False   # 目标还在：不是悬空，不拆
         res = dt.sync_skills()
-        assert "docx" not in res["synced"] + res["updated"]
+        assert "docx" not in res["synced"] + res["updated"] and "docx" not in res["relinked"]
         assert ("docx" in res["conflicts"]) or ("docx" in res["errors"])
+        assert os.path.isdir(str(link))              # 连接点还在：可能是有意建的，没被拆
         assert sorted(p.name for p in outside.iterdir()) == ["SKILL.md"]
         with open(os.path.join(str(outside), "SKILL.md"), encoding="utf-8") as f:
             assert f.read() == "keep\n"              # 没有被内置的版本覆盖
         assert set(res["synced"]) == set(ALL) - {"docx"}
     finally:
         os.rmdir(str(link))                          # 只摘掉连接点本身，不碰它指向的目录
+
+
+def _mklink_junction(link, target):
+    """建一个目录连接点（mklink /J 不需要特权）。建不了返回 False。"""
+    import subprocess
+    r = subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)],
+                       capture_output=True)
+    return r.returncode == 0
+
+
+def test_dangling_link_at_the_slot_is_replaced_by_the_builtin_skill(env):
+    """落点上是个**悬空**的连接点（指向的位置已经不存在）：摘掉链接本身，换成内置
+    技能。2026-11-30 用户机器实锤：~/.claude/skills/ 下的 docx、pdf、pptx、xlsx 是
+    8 月别的工具建的连接点，指向早已不存在的 ~/.agents/skills/ 下同名位置。四个内置
+    技能因此同步不出去，AI 会话发现不了它们；报出来的还是句不相干的「技能名不合法」。"""
+    gone = env.tmp / "早已不存在"
+    gone.mkdir()
+    env.target.mkdir(parents=True, exist_ok=True)
+    link = env.target / "docx"
+    if not _mklink_junction(link, gone):
+        pytest.skip("这台机器上建不了连接点")
+    shutil.rmtree(str(gone))                        # 目标没了 → 连接点悬空
+    assert not os.path.exists(str(link)) and os.path.lexists(str(link))
+    res = dt.sync_skills()
+    assert "docx" in res["relinked"] and "docx" in res["synced"] and res["errors"] == {}
+    assert not os.path.islink(str(link)) and not os.path.isjunction(str(link))   # 现在是个真目录
+    assert os.path.isfile(os.path.join(res["paths"]["docx"], ".fc-builtin"))
+    assert set(res["synced"]) == set(ALL)          # 被卡住的那个连同其余的都同步了
+
+
+def test_rejected_skill_name_says_the_real_reason(env):
+    """名字不合法，与「落点是指向别处的连接点」是两回事，报错不能都叫「技能名不合法」。"""
+    for bad in ("", "a/b", "a\\b", ".", ".."):
+        assert skills_repo._safe_skill_dir(bad, str(env.target)) is None
+        assert skills_repo._why_skill_name_rejected(bad, str(env.target)) == "技能名不合法"
+    outside = env.tmp / "别处"
+    _touch(str(outside / "SKILL.md"), "keep\n")
+    env.target.mkdir(parents=True, exist_ok=True)
+    link = env.target / "pdf"
+    if not _mklink_junction(link, outside):
+        pytest.skip("这台机器上建不了连接点")
+    try:
+        assert skills_repo._safe_skill_dir("pdf", str(env.target)) is None
+        why = skills_repo._why_skill_name_rejected("pdf", str(env.target))
+        assert "连接点" in why and str(outside) in why and "技能名不合法" not in why
+    finally:
+        os.rmdir(str(link))
 
 
 def test_empty_original_path_gets_no_empty_entry(runtime):

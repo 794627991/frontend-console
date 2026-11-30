@@ -122,6 +122,9 @@ def test_node_unit_tests_pass():
         "tests/js/html2pdf-shell.test.mjs",
         # 2026-11-30 自审：外部依赖页的勾选规则、红条文案
         "tests/js/res-pick-rules.test.mjs",
+        # 2026-11-30 工具内 AI 实测：文档面板请求的分发（只有带壳的主界面
+        # 处理）、缓存命中的打开不回传、无窗控桥的页面不发旧窗控路由
+        "tests/js/doc-dispatch.test.mjs",
     ]
     # 一个文件一次：Node 24 的 TAP 输出是扁平的（每条用例一行，不带文件名），
     # 几个文件一起跑分不清哪个文件跑了、哪个没跑

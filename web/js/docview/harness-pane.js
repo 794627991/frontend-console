@@ -706,6 +706,21 @@ function _documentOf(inst) {
 export async function onOpenRequest(req) {
   const reqId = req.req_id;
   const path = String(req.path || '');
+  // **缓存命中的打开没有等待方**（后端 doc_store.push_ui，带 `cached: true`）：
+  // 索引里已经有了，后端推这一条只是为了让面板真的打开并定位，不等回传。
+  // 原来照常回传，后端找不到等待的槽位、回一句 404「请求已超时」——每次命中
+  // 缓存的 open 都在日志里留一条。而且那条回传不是无害的：report_open 会拿
+  // 当前实例覆盖索引，还把视图状态的位置和选择清空（用户正看的那一页）。
+  // 所以只打开、不回传；打不开也没人可报，留一条 warn。
+  if (req.cached) {
+    try {
+      const inst0 = await agentOpen(reqId, path, req.at || '');
+      if (inst0 && inst0.ready) await inst0.ready;
+    } catch (e) {
+      console.warn('[docview] 缓存命中的打开没能完成：', (e && e.message) || e);
+    }
+    return;
+  }
   // **`silent` = 这次只是后端要解析内容，不是用户/AI 要「打开面板看」**
   // （2026-11-30 第二轮评审 P1-4）：read_document / search_document 未命中
   // 索引时会走同一条 doc_open 通道去拿解析结果，原来一律 `agentOpen`，

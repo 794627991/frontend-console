@@ -377,6 +377,105 @@ def test_api_open_timeout_returns_504(client, docx_file, monkeypatch):
     assert "文档面板没有响应" in r.get_json()["err"]
 
 
+# ---- 回传里一个文本单元都没有：再取一次（2026-11-30 工具内 AI 实测）----
+
+def _report(docx_file, rev, units):
+    return {"ok": True, "document": {
+        "path": docx_file, "kind": "docx", "bytes": 200, "revision": rev,
+        "outline": [{"at": "p:1", "label": "季度报告", "level": 1}] if units else [],
+        "units": units,
+    }}
+
+
+def test_api_open_refetches_when_first_report_has_no_units(client, docx_file, monkeypatch):
+    """第一次回传是空的、再取一次有了：摘要按新的算，索引里也是完整的。"""
+    rev = st.revision_of(docx_file)
+    full = [{"at": "p:1", "text": "季度报告"}]
+    calls = []
+
+    def fake_wait(action, payload, timeout):
+        calls.append(timeout)
+        assert action == "doc_open"
+        return _report(docx_file, rev, [] if len(calls) == 1 else full)
+    monkeypatch.setattr(st, "wait_for", fake_wait)
+    r = client.post("/api/doc/open", json={"path": docx_file})
+    j = r.get_json()
+    assert j["ok"] is True
+    assert "1 blocks" in j["text"] and "季度报告" in j["text"]
+    assert "No text units" not in j["text"]
+    assert len(calls) == 2
+    assert calls[1] == api._REFETCH_WAIT and calls[1] < st.WAIT_OPEN   # 重取用短超时
+    assert st.index_get(docx_file, rev)["units"] == full
+
+
+def test_api_open_keeps_first_result_when_refetch_is_still_empty(client, docx_file, monkeypatch):
+    """再取还是空的：仍返回成功、摘要如实说明，并且不把空条目留在索引里
+    （之后的 read 会重新向面板要）。"""
+    rev = st.revision_of(docx_file)
+    calls = []
+
+    def fake_wait(action, payload, timeout):
+        calls.append(timeout)
+        return _report(docx_file, rev, [])
+    monkeypatch.setattr(st, "wait_for", fake_wait)
+    r = client.post("/api/doc/open", json={"path": docx_file})
+    j = r.get_json()
+    assert r.status_code == 200 and j["ok"] is True
+    assert "0 blocks" in j["text"] and "No text units" in j["text"]
+    assert len(calls) == 2
+    assert st.index_get(docx_file) is None
+
+
+def test_api_open_refetch_timeout_is_not_an_error(client, docx_file, monkeypatch):
+    """再取超时：沿用第一次的结果，不能把本来能返回的打开变成 504。"""
+    rev = st.revision_of(docx_file)
+    n = []
+
+    def fake_wait(action, payload, timeout):
+        n.append(timeout)
+        if len(n) == 1:
+            return _report(docx_file, rev, [])
+        return {"ok": False, "code": "timeout", "err": "文档面板没有响应"}
+    monkeypatch.setattr(st, "wait_for", fake_wait)
+    r = client.post("/api/doc/open", json={"path": docx_file})
+    assert r.status_code == 200
+    assert "No text units" in r.get_json()["text"]
+    assert st.index_get(docx_file) is None
+
+
+def test_api_open_refetches_an_empty_cached_entry(client, docx_file, monkeypatch):
+    """空条目是之前（比如 read 的静默解析）存进缓存的：open 命中它也要重取，
+    不能直接回一句 0 blocks。"""
+    rev = st.revision_of(docx_file)
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx"}, [])
+    full = [{"at": "p:1", "text": "季度报告"}]
+    monkeypatch.setattr(st, "wait_for", lambda *a, **k: _report(docx_file, rev, full))
+    r = client.post("/api/doc/open", json={"path": docx_file})
+    assert "1 blocks" in r.get_json()["text"]
+    assert st.index_get(docx_file, rev)["units"] == full
+
+
+def test_api_open_does_not_refetch_an_oversized_document(client, docx_file, monkeypatch):
+    """超预算的文档单元被丢弃是正常的（too large），不是没取到——不再折腾面板。"""
+    rev = st.revision_of(docx_file)
+    st.index_store(docx_file, rev, {"path": docx_file, "kind": "docx"},
+                   [{"at": "p:1", "text": "x" * (st.MAX_UNITS_BYTES + 1)}])
+    called = []
+    monkeypatch.setattr(st, "wait_for", lambda *a, **k: called.append(1) or {"ok": False})
+    r = client.post("/api/doc/open", json={"path": docx_file})
+    assert r.status_code == 200 and not called
+
+
+def test_describe_document_explains_when_no_units(tmp_path):
+    text = api.describe_document(str(tmp_path / "a.docx"), {"kind": "docx", "units": []})
+    assert "0 blocks" in text
+    assert "No text units are indexed" in text and "read_document" in text
+    # 有单元时不出现这句
+    text2 = api.describe_document(str(tmp_path / "a.docx"),
+                                  {"kind": "docx", "units": [{"at": "p:1", "text": "x"}]})
+    assert "No text units" not in text2
+
+
 def test_api_show_rejects_too_many_targets(client, docx_file):
     r = client.post("/api/doc/show", json={"targets": [{"anchor": "p:1"}] * 21})
     assert r.status_code == 400

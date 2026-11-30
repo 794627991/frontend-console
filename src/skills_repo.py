@@ -19,6 +19,7 @@ import json
 import glob
 import time
 import shutil
+import stat
 import hashlib
 import zipfile
 import threading
@@ -664,6 +665,60 @@ def _safe_skill_dir(name, parent=None):
     except (OSError, ValueError):
         return None
     return p
+
+
+def _plain_skill_name(name):
+    """技能名是不是一个干净的目录名（不含路径分隔、不是 . 或 ..）。"""
+    name = (name or "").strip()
+    return bool(name) and "/" not in name and "\\" not in name \
+        and name not in (".", "..") and name == os.path.basename(name)
+
+
+def _drop_dangling_link(p):
+    """落点上是个**悬空**的连接点或符号链接（指向的位置已经不存在）：摘掉链接本身，
+    返回 True。只动链接这个目录项——它指向的位置本来就没有东西，没有任何数据会丢。
+
+    不是链接、或者链接的目标还在，一律不动，返回 False：目标还在的连接点可能是
+    用户特意建的（比如把技能目录指到别的盘），不能穿过去写，也不能擅自拆——
+    见 test_target_that_is_a_junction_to_elsewhere_is_not_written_through。
+
+    起因（2026-11-30 用户机器实锤）：~/.claude/skills/ 下的 docx、pdf、pptx、xlsx
+    是 8 月别的工具建的连接点，指向早已不存在的 ~/.agents/skills/ 下同名位置。
+    四个内置技能因此同步不出去，AI 会话发现不了它们；而报出来的是句不相干的
+    「技能名不合法」（_safe_skill_dir 一解析，落点跑到了技能根之外）。"""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False                                  # 落点上是空的
+    is_link = os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
+    if not is_link or os.path.exists(p):
+        return False                                  # 不是链接，或者链接的目标还在
+    is_dir_link = bool(getattr(st, "st_file_attributes", 0)
+                       & getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0))
+    try:
+        if is_dir_link:
+            os.rmdir(p)                              # 目录型：rmdir 只摘链接本身
+        else:
+            os.unlink(p)
+        return True
+    except OSError:
+        return False
+
+
+def _why_skill_name_rejected(name, parent=None):
+    """_safe_skill_dir 拒绝了一个技能名时，说清真实原因（给界面与日志用）。
+    名字本身不合法，与「名字合法、只是落点是个指向别处的连接点」是两回事——
+    后者原先也报「技能名不合法」，把人引去查名字（2026-11-30 实锤）。"""
+    if not _plain_skill_name(name):
+        return "技能名不合法"
+    p = os.path.join(parent or _SKILLS_DIR, name.strip())
+    if os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p)):
+        try:
+            to = os.readlink(p)
+        except OSError:
+            to = "？"
+        return "落点是个连接点，指向技能目录之外的 %s；不穿过去写，免得改动别处的文件" % to
+    return "落点不在技能目录之内"
 
 
 # a636（对抗审计 P0-4）：每技能一把安装锁——Flask threaded=True，两次点击/
