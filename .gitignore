@@ -67,8 +67,10 @@ png/
 # v4.1：离线资源包解包落点（WebView2 Fixed Version 等，运行时生成，几百 MB 不入库）
 /offline_runtime/
 
-# 文档运行时（D08；设计 6.8.1）：嵌入式 Python、依赖库、qpdf、Node 库，约 100MB。
-# 由用户跑 tools/build_docenv.py 制作，本体不入库（同 offline_assets/ 的惯例）。
+# 文档运行时（D08；设计 6.8.1）：嵌入式 Python、26 个依赖库、qpdf、Node 库。
+# 2026-11-30 实测做成后 399MB（numpy/pandas/matplotlib/PyMuPDF 解压后都不小；
+# 早先写的「约 100MB」是只算了下载量）。源码形态下打开工具时自动准备，打包前
+# 自动备好（用户令 D29），本体不入库（同 offline_assets/ 的惯例）。
 # 制作中途的暂存与备份目录也要盖住：进程被杀、回滚失败时会留下它们
 # （2026-11-30 自审 G-3：/docenv/ 这一条盖不住 docenv.new-<进程号>/）
 /docenv/
@@ -113,3 +115,8 @@ tests/regression/__pycache__/
 # 文件、pytest 的 tmp_path、门禁日志都落这里，见 app_state._fc_test_isolation。
 # 可随时整个删除。
 /.temp/
+
+# 在线安装的下载缓存（res_install.install_online 的下载目录，与 offline_runtime
+# 同卷）。2026-11-30 装完文档工具五项后留下约 440MB 的安装包：重装、强制重装时
+# 免下载。运行时产物，可随时整个删除。
+/.fc_download/

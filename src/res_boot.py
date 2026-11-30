@@ -476,12 +476,16 @@ def _dir_uri(path):
 
 
 def install_channels(kind):
-    """这一项能从哪条通道装：(离线资源包, 在线)。两条都不是的只能随安装包
-    自带（docenv、qpdf）——它们缺失时设置页不该把它们勾进安装请求（D-1）。"""
+    """这一项能从哪条通道装：(离线资源包, 在线)。
+
+    两条都不是的只能随安装包自带，缺失时设置页不该把它们勾进安装请求（D-1）。
+    文档运行时与 qpdf 按形态分（D29，2026-11-30 用户令「调试机是一切资源的源头」）：
+    源码形态有「制作」通道——安装包里的它们就是从这台机器出的；安装包形态没有。"""
     from src import res_install as _ri
     offline = kind in _ri.ORDER
-    online = (kind in _ri.ONLINE_URLS or kind in ("claude", "codegraph", "pydeps")
-              ) and kind not in _ri.ONLINE_UNSUPPORTED
+    online = ((kind in _ri.ONLINE_URLS or kind in ("claude", "codegraph", "pydeps")
+               or (kind in _ri.DOCENV_KINDS and _ri.docenv_buildable()))
+              and kind not in _ri.ONLINE_UNSUPPORTED)
     return offline, online
 
 
@@ -551,13 +555,18 @@ def probe_all(use_cache=True, kinds=None, refresh=False):
         if effect and not ok and st != "unknown":
             # 探测函数只写「具体缺什么」，「缺了影响什么」在这里统一并进去
             detail = (detail + "；" if detail else "") + effect
+        # 能从哪条通道装（D-1 / D-11）：前端据此决定一项能不能勾——两条通道
+        # 都没有的勾了也装不了，原先默认勾上它们，两个安装按钮一点就报「未知资源」。
+        # docenv、qpdf 只在源码形态有通道（安装包形态随包自带，D29）
+        item_offline, item_online = install_channels(k)
+        fix = m["fix"]
+        if item_online and k in ("docenv", "qpdf"):
+            # 「随安装包自带」是给安装包用户看的；源码形态下 AI 工具 doc_tools_status
+            # 按它拼「怎么补」，得说成这里能做
+            fix = "在线制作"
         item = {"kind": k, "name": m["name"], "hard": m["hard"],
                 "ok": ok, "state": st, "ver": ver, "detail": detail,
-                "fix": m["fix"]}
-        # 能从哪条通道装（D-1 / D-11）：前端据此决定一项能不能勾——两条通道
-        # 都没有的（docenv、qpdf 随安装包自带）勾了也装不了，原先默认勾上它们，
-        # 两个安装按钮一点就报「未知资源」
-        item["offline"], item["online"] = install_channels(k)
+                "fix": fix, "offline": item_offline, "online": item_online}
         if m.get("group"):
             item["group"] = m["group"]
         if effect:

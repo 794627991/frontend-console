@@ -66,6 +66,8 @@ PY_EMBED = {
     # 是那次下载算出来的，之后一律按它比对（比 MD5 牢靠）
     "md5": "fe8ef205f2e9c3ba44d0cf9954e1abd3",
     "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
+    "urls_env": "FC_DOCENV_PY_URLS",   # 候选地址由这个环境变量传进来，见 _download_candidates
+    "mirror_key": "python",
     "pth": "python312._pth",
 }
 
@@ -73,6 +75,8 @@ QPDF = {
     "version": "12.4.2",
     "url": "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip",
     "file": "qpdf-12.4.2-msvc64.zip",
+    "urls_env": "FC_DOCENV_QPDF_URLS",  # 候选地址由这个环境变量传进来，见 _download_candidates
+    "mirror_key": "qpdf",
     # 发布页的 qpdf-12.4.2.sha256 里登记的值；大小是 2026-11-30 下载到的
     "sha256": "db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d",
     "size": 28183147,
@@ -168,8 +172,40 @@ def _clean_env(extra=None):
 # 注意：落点一律在函数体里取模块变量，不要写成默认参数——默认参数在定义时就
 # 定死了，测试把模块变量指到别处时它不会跟着走，文件会落到真实的位置上去
 # （2026-11-30 写测试时真的发生过一次）。
+# 单独运行本脚本、没人经环境变量传候选时用的内置镜像兜底（2026-11-30 实测可达且大小
+# 与官方一致；与 src/mirrors.py 同源——正式运行时候选由那边按设置页的镜像档位生成）
+_OFFICIAL_BASE = {"python": "https://www.python.org/ftp/python/",
+                  "qpdf": "https://github.com/"}
+_BUILTIN_MIRRORS = {"python": "https://registry.npmmirror.com/-/binary/python/",
+                    "qpdf": "https://gh-proxy.com/https://github.com/"}
+_RETRY_WAIT = 3          # 第一轮全败后、第二轮之前的等待秒数
+
+
+def _download_candidates(spec):
+    """按顺序要试的下载地址。
+
+    1. spec["urls_env"] 指的环境变量（分号分隔）：src/res_install.py 按设置页的
+       镜像档位生成后传给本脚本，用户也可以自己设；
+    2. 没设：官方在前、内置镜像兜底（单独运行本脚本的人没有档位上下文，保守些）。"""
+    cands = [u.strip() for u in (os.environ.get(spec.get("urls_env") or "") or "").split(";")
+             if u.strip()]
+    if cands:
+        return cands
+    urls = [spec["url"]]
+    key, base, mirror = spec.get("mirror_key"), _OFFICIAL_BASE.get(spec.get("mirror_key")), \
+        _BUILTIN_MIRRORS.get(spec.get("mirror_key"))
+    if mirror and base and spec["url"].startswith(base):
+        urls.append(mirror + spec["url"][len(base):])
+    return urls
+
+
 def download(spec, cache_dir=None):
-    """按 spec 里的 url 下载到缓存目录，核对大小与 sha256。返回本地路径。"""
+    """下载到缓存目录，核对大小与 sha256。返回本地路径。
+
+    候选地址见 _download_candidates：一个不行换下一个；一轮全败就隔几秒把所有
+    地址再来一轮（境外直连时通时断——2026-11-30 实测同一个地址连续 5 次全败、
+    过一会儿全通）。大小或 sha256 对不上**不换源**、直接报错：换哪个源都该是
+    同一个文件。"""
     cache_dir = CACHE if cache_dir is None else cache_dir
     dst = os.path.join(cache_dir, spec["file"])
     if os.path.isfile(dst) and os.path.getsize(dst) == spec["size"] \
@@ -178,17 +214,31 @@ def download(spec, cache_dir=None):
         return dst
     os.makedirs(cache_dir, exist_ok=True)
     part = dst + ".part"
-    say("下载 %s …" % spec["url"])
     import urllib.request
-    req = urllib.request.Request(spec["url"], headers={"User-Agent": "fc-build-docenv/1"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
-            shutil.copyfileobj(resp, f, 1 << 20)
-    except BaseException as e:            # Ctrl+C 也走这里：半截的 .part 不留在缓存目录
-        _rm(part)
-        if not isinstance(e, Exception):
-            raise
-        raise Fail("下载失败：%s（%s）" % (spec["url"], e))
+    urls, tried, done = _download_candidates(spec), [], False
+    for rnd in (1, 2):
+        for url in urls:
+            say("下载 %s …" % url)
+            req = urllib.request.Request(url, headers={"User-Agent": "fc-build-docenv/1"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
+                    shutil.copyfileobj(resp, f, 1 << 20)
+                done = True
+                break
+            except BaseException as e:        # Ctrl+C 也走这里：半截的 .part 不留在缓存目录
+                _rm(part)
+                if not isinstance(e, Exception):
+                    raise
+                tried.append("%s（%s）" % (url, e))
+                say("没下下来：%s" % e)
+        if done:
+            break
+        if rnd == 1:
+            say("这些地址一轮都没下下来，隔 %d 秒再试一轮…" % _RETRY_WAIT)
+            time.sleep(_RETRY_WAIT)
+    if not done:
+        raise Fail("下载失败：%s 的 %d 个地址都没下下来——%s。网络需要代理的话，开代理后重试"
+                   % (spec["file"], len(urls), "；".join(tried)))
     size = os.path.getsize(part)
     if size != spec["size"]:
         os.remove(part)

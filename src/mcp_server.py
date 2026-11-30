@@ -944,9 +944,10 @@ def tool_doc_tools_status(url, args):
             # 安装包自带）设置页装不了，别把 AI 往那里引——那是死路
             offline, online = bool(it.get("offline")), bool(it.get("online"))
             if not offline and not online:
+                # 走到这里的只剩安装包形态（源码形态下文档运行时与 qpdf 有制作
+                # 通道，2026-11-30 用户令 D29）——别再让安装包用户去跑制作脚本
                 line += ("。怎么补：它随前端控制台的安装包提供，设置页装不了。缺了说明"
-                         "安装包不完整——请用户重新安装前端控制台（源码形态运行的话，"
-                         "由用户本人运行 tools/build_docenv.py 制作）")
+                         "安装包不完整——请用户重新安装前端控制台")
             elif offline and online:
                 line += "。怎么补：%s（设置 → 外部依赖安装）" % it["fix"]
             elif offline:

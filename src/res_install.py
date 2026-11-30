@@ -42,6 +42,21 @@ import time
 ORDER = ["node", "electron", "git", "claude", "codegraph", "onlyoffice", "pydeps",
          # D07：文档工具的三项走离线资源包（设计 6.9.2），排在 pydeps 之后
          "pandoc", "poppler", "libreoffice"]
+# 文档运行时与 qpdf（2026-11-30 用户令 D29「调试机是一切资源的源头，不允许要手动
+# 跑脚本」）：这两项随安装包自带，不在资源包里；可安装包里的它们就是从调试机的
+# docenv\ 出的——调试机上装不上，打出来的包就不带。所以源码形态下给一条「制作」
+# 通道：安装器就是调 tools/build_docenv.py（它幂等、事务化）。安装包形态没有这条
+# 通道：终端用户本来就该在包里，缺了是安装包不完整。
+DOCENV_KINDS = ("docenv", "qpdf")
+# 在线安装的可装集合与顺序（install_online 按它排）：文档运行时排最前——它是所有
+# 文档技能的前提，而且小；LibreOffice 最慢，留在最后
+_ONLINE_ORDER = ["docenv", "qpdf"] + ORDER
+# 文档运行时的两个下载项在哪（与 tools/build_docenv.py 的 PY_EMBED / QPDF 同源，改一处
+# 要同步；tests/test_doc_probes.py 有用例比对候选里的官方地址）。值是相对官方站点的路径
+DOCENV_DL = {
+    "docenv": "3.12.10/python-3.12.10-embed-amd64.zip",                       # 相对 python.org/ftp/python
+    "qpdf": "qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip",     # 相对 github.com
+}
 
 
 class InstallError(Exception):
@@ -738,6 +753,38 @@ def _sweep_doc_tool_leftovers(kind, say):
             say("· 上次安装留下的 %s 没删掉（可能正被占用），不影响本次安装" % name)
 
 
+_SLEEP = time.sleep
+_RENAME_WAIT_NEW = 90.0     # 新内容就位：安全软件扫一个大 exe 可能要几十秒
+_RENAME_WAIT_OLD = 8.0      # 旧内容挪开：真在运行的话等多久都没用，只等短暂占用
+
+
+def _rename_wait(src, dst, budget, say=None, op=None):
+    """把一个目录改名到另一个位置，撞上安全软件或索引器扫描新文件时等它扫完。
+
+    Windows 上目录里有文件正被别的进程打开时，改名整个目录报 WinError 5。刚落位
+    的大文件 exe 火绒要扫好几秒——裸调 os.replace 一次失败就把刚解压好的东西
+    全删了（2026-11-30 用户机器实锤：Pandoc 下载、解压都成功，落位报「拒绝
+    访问」；同一流程的 Poppler 文件小、没撞上，就成功了）。预算内一直失败才
+    把最后的错误抛出去。op 默认 os.replace；回滚搬回旧版本时传 os.rename——
+    正式位置若被占了就得失败，不能盖上去。"""
+    op = op or os.replace
+    t0, delay, last_note_at = time.time(), 0.2, 0.0
+    while True:
+        try:
+            op(src, dst)
+            return
+        except OSError:
+            waited = time.time() - t0
+            if waited >= budget:
+                raise
+            if say and time.time() - last_note_at >= 5:
+                last_note_at = time.time()
+                say("  改名被占用（多半是安全软件在扫描刚落位的文件），已等 %.0f 秒，继续等…"
+                    % waited)
+            _SLEEP(delay)
+            delay = min(delay * 1.5, 2.0)
+
+
 def place_doc_tool(kind, tree_root, say, prog=None):
     """把一棵已经摆好的工具目录落位到 offline_runtime/<kind>/。
 
@@ -781,16 +828,16 @@ def place_doc_tool(kind, tree_root, say, prog=None):
                                % (label, entry))
         if os.path.isdir(dst):
             try:
-                os.replace(dst, old)
+                _rename_wait(dst, old, _RENAME_WAIT_OLD, say)
             except OSError as e:
                 raise InstallError("无法替换现有的 %s（可能正在运行）：%s"
                                    % (label, e))
-        os.replace(staging_dir, dst)
+        _rename_wait(staging_dir, dst, _RENAME_WAIT_NEW, say)
     except Exception:
         shutil.rmtree(staging_dir, ignore_errors=True)
         if os.path.isdir(old) and not os.path.isdir(dst):
             try:
-                os.rename(old, dst)      # 搬回去了就当没发生过
+                _rename_wait(old, dst, _RENAME_WAIT_OLD, say, op=os.rename)   # 搬回去了就当没发生过
             except OSError as e:
                 say("✗ 回滚失败：原来的 %s 留在 %s，正式位置现在是空的。"
                     "关掉正在用它的程序后，把 %s 改名成 %s 就能恢复（%s）"
@@ -860,7 +907,147 @@ _INSTALL_LABEL = {"node": "Node.js", "electron": "Electron 运行时",
                   "onlyoffice": "OnlyOffice（约 10 分钟，请留意 UAC 弹窗）",
                   "pydeps": "Python 依赖",
                   "pandoc": "Pandoc", "poppler": "Poppler",
-                  "libreoffice": "LibreOffice"}
+                  "libreoffice": "LibreOffice",
+                  "docenv": "文档运行时"}
+
+
+def doc_online_urls(kind):
+    """一项文档工具的下载候选地址（有序；官方恒在列兜底），按设置页的镜像档位排。
+    预检与真实下载都从这一个函数拿——别让「预检说通、下载走另一条」。
+
+    没登记校验值的包**只走官方直连**：GitHub 加速站是第三方中转，没有哈希把关
+    不放心（poppler 官方发布页没给校验值；回填之后自动纳入镜像）。"""
+    from src import mirrors
+    if kind in DOCENV_DL:
+        if kind == "docenv":
+            ver, fname = DOCENV_DL[kind].split("/")
+            return mirrors.docenv_python_urls(ver, fname)
+        return mirrors.github_release_urls(DOCENV_DL[kind])
+    spec = ONLINE_DOC.get(kind)
+    url = spec["url"] if spec else ONLINE_URLS.get(kind)
+    if not url:
+        return []
+    if spec is not None and not spec.get("sha256"):
+        return [url]
+    for channel, fn in (("github_rel", mirrors.github_release_urls),
+                        ("libreoffice", mirrors.libreoffice_urls)):
+        base = mirrors._OFFICIAL[channel]
+        if url.startswith(base + "/"):
+            return fn(url[len(base) + 1:])
+    return [url]
+
+
+def docenv_buildable():
+    """文档运行时与 qpdf 能不能在**这台机器上**做（D29）。只在源码形态、且制作
+    脚本在，才为真。安装包形态恒为 False——那边的终端用户只该走设置页或离线包，
+    缺了是安装包不完整。"""
+    import sys
+    if getattr(sys, "frozen", False):
+        return False
+    from src.res_boot import app_dir
+    return os.path.isfile(os.path.join(app_dir(), "tools", "build_docenv.py"))
+
+
+def _build_docenv(say, should_cancel=None, force=False, prog=None):
+    """制作文档运行时（源码形态的「制作」通道，D29）。整个制作交给
+    tools/build_docenv.py：它幂等（做好且输入没变就跳过）、事务化（先做在
+    docenv.new-<进程号>/，自检通过才换位）、失败有退出码——这里不重复那套，
+    只负责把它接进安装面板：脚本的每一行输出转成安装日志与进度文案。
+
+    **制作中不打断**（should_cancel 只为签名一致）：与 install_from 的取消同一
+    语义，只做到 kind 边界。半路杀掉会留下几十 MB 的暂存目录，而脚本自己能干净
+    收尾。设置页点了「取消」，这一项做完才停。
+
+    下载源：pip 与 npm 走当前镜像档位（设置页能改的那个；脚本刻意不用
+    --isolated，就是为了认这两个环境变量）。嵌入式 Python 与 qpdf 的直连地址
+    可以用 FC_DOCENV_PY_URL / FC_DOCENV_QPDF_URL 换（见脚本的 download）。
+
+    测试身份下不会走到这里——闸门在触发点；脚本自己也拒绝测试身份。"""
+    import queue
+    import sys
+    import threading
+    from src.res_boot import app_dir as _ad
+    root = _ad()
+    script = os.path.join(root, "tools", "build_docenv.py")
+    if not os.path.isfile(script):
+        raise InstallError("找不到 tools/build_docenv.py——只有源码形态才有")
+    env = dict(os.environ)
+
+    def _set_env(name, value, keep_existing=False):
+        """按名字**不分大小写**地设环境变量，设完只留一份大写的。
+        Windows 的环境变量不分大小写，而 dict(os.environ) 的键是大写——拿小写名
+        去 setdefault 会判断落空，同一个变量出现大小写两份传给子进程（测试抓到）。"""
+        had = [k for k in env if k.upper() == name]
+        if keep_existing and had:
+            value = env[had[0]]              # 用户自己设过的优先
+        for k in had:
+            del env[k]
+        if value:
+            env[name] = value
+    _set_env("PYTHONIOENCODING", "utf-8")    # 脚本逐行打印中文进度，这里按 UTF-8 读
+    try:
+        m = _mirrors()
+        _set_env("PIP_INDEX_URL", m.pip_index_list()[0], keep_existing=True)
+        _set_env("NPM_CONFIG_REGISTRY", m.npm_registry_list()[0], keep_existing=True)
+        # 两个直连下载的候选也按同一个档位传给脚本（分号分隔、有序）
+        _set_env("FC_DOCENV_PY_URLS", ";".join(doc_online_urls("docenv")), keep_existing=True)
+        _set_env("FC_DOCENV_QPDF_URLS", ";".join(doc_online_urls("qpdf")), keep_existing=True)
+    except Exception:
+        pass                                 # 取不到镜像档位就用官方源，不是错
+    argv = [sys.executable, script] + (["--force"] if force else [])
+    say("制作文档运行时（嵌入式 Python 3.12、26 个依赖库、qpdf、3 个 Node 库；"
+        "首次要下载、跑 pip 和 npm，几分钟到十几分钟）…")
+    if force:
+        say("  强制重做")
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1)
+    except OSError as e:
+        raise InstallError("制作脚本起不来：%s" % e)
+    lines = queue.Queue()
+
+    def _pump():
+        try:
+            for line in proc.stdout:
+                lines.put(line.rstrip())
+        finally:
+            lines.put(None)                  # 结束标记
+    threading.Thread(target=_pump, daemon=True, name="fc-docenv-out").start()
+    # 首次制作慢网下可能十几分钟；40 分钟还没完就是卡住了（源不通、pip 在等）
+    limit, t0, last = 40 * 60, time.time(), 0.0
+    while True:
+        try:
+            line = lines.get(timeout=2.0)
+        except queue.Empty:
+            line = ""                        # 这两秒没输出：只看超时
+        if line is None:
+            break
+        if time.time() - t0 > limit:
+            _kill_tree(proc)
+            raise InstallError("制作文档运行时超过 %d 分钟还没结束，已停下——"
+                               "上面最后几行输出是卡住的那一步" % (limit // 60))
+        if not line:
+            continue
+        say("  " + line)
+        if prog and time.time() - last > 1.0:
+            prog(None, 0, "文档运行时 · " + line[:50])   # 脚本的输出就是真实进度
+            last = time.time()
+    rc = proc.wait()
+    if rc != 0:
+        raise InstallError("制作文档运行时失败（脚本退出码 %s）——上面几行是它说的原因。"
+                           "多半是某个下载源不通：脚本会自动换源重试；网络需要代理的话，"
+                           "开代理后再试" % rc)
+    # 不以脚本的退出码为准：用运行时同一个探针确认
+    from src.res_boot import probe_docenv, probe_qpdf
+    st, _v, msg = probe_docenv()
+    if st != "ok":
+        raise InstallError("文档运行时做完，探测没通过：%s" % (msg or st))
+    st, _v, msg = probe_qpdf()
+    if st != "ok":
+        raise InstallError("qpdf 做完，探测没通过：%s" % (msg or st))
+    return True
 
 
 class _Heartbeat:
@@ -927,9 +1114,10 @@ ONLINE_DOC = {
                 "download/v26.09.0-0/Release-26.09.0-0.zip"),
         "file": "Release-26.09.0-0.zip", "unpack": "zip",
         "version": "26.09.0",        # pdftoppm -v 打印的版本号
-        # 官方发布页没有给校验值（2026-11-30 用户裁定）：首次下载后由发布者把
-        # sha256 回填到这里，之后下载都强制比对。没回填时只看大小与解压自检
-        "sha256": None,
+        # 官方发布页没有给校验值。这个值是 2026-11-30 从 GitHub 官方地址直连下载后
+        # 算出来的（43,709,956 字节；与加速站上同一个文件的大小一致）。有了它，经
+        # GitHub 加速站下载的包也强制比对——没登记校验值的包不走第三方中转
+        "sha256": "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0",
         "min_size": 20 << 20,
     },
     "libreoffice": {
@@ -937,9 +1125,10 @@ ONLINE_DOC = {
                 "26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi"),
         "file": "LibreOffice_26.8.3_Win_x86-64.msi", "unpack": "msi",
         "version": "26.8.3",        # soffice --version 打印的版本号
-        # 同上：官方没给校验值，待回填。MSI 自身的完整性检查只管包没被改坏，
-        # 不等于来源可信。没回填时靠 msiexec 解包成功 + 入口文件确认
-        "sha256": None,
+        # 官方发布的校验值文件（…msi.sha256，2026-11-30 取自
+        # download.documentfoundation.org，100 字节的文本）。有了它，从清华镜像下载的包
+        # 也强制比对。MSI 自身的完整性检查只管包没被改坏，不等于来源可信
+        "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
         "min_size": 100 << 20,
     },
 }
@@ -1093,6 +1282,41 @@ def _download_doc_package(url, part, should_cancel=None, say=None):
     return got
 
 
+_DL_RETRY_WAIT = 3      # 逐源下载第一轮全败后、第二轮之前的等待秒数
+
+
+def _download_from_sources(urls, part, label, should_cancel, say):
+    """按候选顺序下载，一个源不行换下一个；一轮全败就隔几秒把所有源再来一轮
+    （境外直连时通时断，2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通）。
+
+    校验不归这里管——下完之后由调用方核对大小与校验值，不对就直接报错、不换源
+    （换哪个源都该是同一个文件，对不上说明上游换了东西）。全都不行时把每个源的
+    失败原因都列出来，别只说「请重试」。"""
+    import time as _t
+    urls = [u for u in (urls or []) if u]
+    tried = []
+    for rnd in (1, 2):
+        for i, u in enumerate(urls):
+            if should_cancel and should_cancel():
+                raise InstallCancelled("用户取消安装")
+            try:
+                say("  源 %d/%d：%s" % (i + 1, len(urls), u))
+                _download_doc_package(u, part, should_cancel, say)
+                return u
+            except InstallCancelled:
+                raise
+            except Exception as e:
+                _rm(part)
+                why = str(getattr(e, "reason", e) or e)[:120]
+                tried.append("%s（%s）" % (u, why))
+                say("  这个源没下下来：%s" % why)
+        if rnd == 1 and urls:
+            say("  一轮都没下下来，隔 %d 秒把所有源再试一遍…" % _DL_RETRY_WAIT)
+            _t.sleep(_DL_RETRY_WAIT)
+    raise InstallError("下载失败：%s 的 %d 个源都没下下来——%s。网络需要代理的话，开代理后"
+                       "再试；或改用离线资源包" % (label, len(urls), "；".join(tried)))
+
+
 def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
     """在线安装一项文档工具：下载 → 校验 → 解到临时目录 → 落位 → 探测确认。
 
@@ -1137,9 +1361,10 @@ def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
     else:
         _rm(dst_file)
         _rm(done)
-        say("下载 %s（%s）…" % (label, spec["url"]))
+        urls = doc_online_urls(kind)
+        say("下载 %s…" % label)
         try:
-            _download_doc_package(spec["url"], part, should_cancel, say)
+            _download_from_sources(urls, part, label, should_cancel, say)
             size = os.path.getsize(part) if os.path.isfile(part) else 0
             if size < spec["min_size"]:
                 raise InstallError("%s 的下载文件太小（%d 字节），不是完整的安装包——"
@@ -1203,6 +1428,10 @@ def net_check(kinds=None):
     # 源通不通。内网里这三项探不通，按钮会提示源不可达，只能走离线包
     want = list(kinds) if kinds else ["node", "git", "npm", "pip",
                                       "pandoc", "poppler", "libreoffice"]
+    if kinds is None and docenv_buildable():
+        # 源码形态默认也探文档运行时的两个直连下载（D29）：自动准备与设置页的
+        # 「在线安装」据它判断。安装包形态没有这项，不探
+        want += list(DOCENV_KINDS)
     # 先把每个 kind 的候选源列出来（不联网），再一起探
     tasks, alias, direct, order = {}, {}, {}, []
     for k in want:
@@ -1225,6 +1454,16 @@ def net_check(kinds=None):
             urls = _dedup([c[0], c[-1]])
         elif k == "git":
             c = cs_git_candidates()
+            urls = _dedup([c[0], c[-1]])
+        elif k in DOCENV_KINDS and not docenv_buildable():
+            # 安装包形态没有这条通道：按「未知资源」答（探了也装不了）
+            direct[k] = {"ok": False, "code": 0, "via": "", "err": "未知资源"}
+            continue
+        elif k in DOCENV_KINDS or k in _DOC_TOOLS:
+            # 文档工具：探「首选源 + 官方兜底」，任一可达就算能装。境外直连时通时断
+            # （2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通），只探官方会把
+            # 能装的报成不可达
+            c = doc_online_urls(k)
             urls = _dedup([c[0], c[-1]])
         else:
             url = ONLINE_URLS.get(k)
@@ -1321,7 +1560,11 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
     cur = [0]
 
     def prog(done, total, label=""):
-        cur[0] = done
+        if done is not None:
+            # 不确定进度（done=None）只换标签，不动「装到第几项」的计数。原先无条件
+            # 覆盖：循环末尾的 cur[0] + 1 就会炸成 TypeError，把真实的失败原因盖住
+            # （2026-11-30 制作文档运行时失败时实锤；三项的心跳也有同款的偶发竞态）
+            cur[0] = done
         if progress:
             progress(done, total, label)
 
@@ -1329,7 +1572,13 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
         if should_cancel and should_cancel():
             raise InstallCancelled("用户取消安装")
 
-    want = [k for k in ORDER if k in set(kinds)]
+    want = [k for k in _ONLINE_ORDER if k in set(kinds)]
+    # 文档运行时与 qpdf 是同一次制作的产物（docenv\python 与 docenv\qpdf）：两个
+    # 都要时只做一次，做完两个都算装上（D29）
+    _docenv = [k for k in DOCENV_KINDS if k in want]
+    want = [k for k in want if k not in DOCENV_KINDS]
+    if _docenv:
+        want.insert(0, "docenv")
     # a332R（P3-2）：与 install_from 保持同一返回结构（含 absent），
     # 否则调用方要做两套判定。在线通道不存在"包内缺资源"，恒为空。
     res = {"installed": [], "skipped": [], "errors": {}, "absent": []}
@@ -1441,6 +1690,18 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                         ok = bool(cs._git_ok())
                     else:
                         ok = bool(cs._install_git_if_missing(dl_dir))
+                elif k == "docenv":
+                    # D29：源码形态的制作通道。安装包形态没有这条通道（接口层已挡），
+                    # 这里再挡一次——函数自己要自洽，别靠调用方。只看是不是安装包
+                    # 形态：制作脚本不在的话，交给 _build_docenv 报它自己的原因
+                    if getattr(__import__("sys"), "frozen", False):
+                        raise InstallError("文档运行时随安装包自带，这里做不了——缺了说明"
+                                           "安装包不完整，请重新安装前端控制台")
+                    ok = _build_docenv(say, should_cancel=should_cancel, force=force,
+                                       prog=prog)
+                    if ok and "qpdf" in _docenv:
+                        res["installed"].append("qpdf")
+                        say("✓ qpdf 完成（随文档运行时一起做好）")
                 elif k in _DOC_TOOLS:
                     # D07：Pandoc / Poppler / LibreOffice 的在线安装（设计 6.10.3）。
                     # 没有可报的百分比（下载的字节、落位的文件数是两种口径），用

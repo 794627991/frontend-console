@@ -129,10 +129,11 @@ def fetch_archive(kind, dry=False):
         say("· %s 需要下载：%s" % (kind, spec["url"]))
         return dst, ""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    say("· 下载 %s：%s" % (kind, spec["url"]))
+    say("· 下载 %s" % kind)
     try:
-        # 与在线安装同一个下载函数：边下边报进度，下完核对字节数
-        ri._download_doc_package(spec["url"], part, None, say)
+        # 与在线安装同一套：候选地址逐个试（按设置页的镜像档位排，官方恒在列兜底），
+        # 边下边报进度，下完核对字节数
+        ri._download_from_sources(ri.doc_online_urls(kind), part, kind, None, say)
         size = os.path.getsize(part)
         if size < spec["min_size"]:
             raise Fail("%s 的安装包太小（%d 字节，不足 %d）：下载中断或被劫持，请重试"

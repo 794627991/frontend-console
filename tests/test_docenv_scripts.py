@@ -1121,7 +1121,8 @@ def test_fetch_archive_verifies_and_reuses(home, monkeypatch):
         ri.ONLINE_DOC["pandoc"], min_size=100,
         sha256=hashlib.sha256(body).hexdigest()))
     assert ft.fetch_archive("pandoc") == (path, hashlib.sha256(body).hexdigest())
-    assert len(installs) == 1 and installs[0] == ri.ONLINE_DOC["pandoc"]["url"]
+    # 从候选地址里的某一个下的（按镜像档位排，官方恒在列）
+    assert len(installs) == 1 and installs[0] in ri.doc_online_urls("pandoc")
     inst = os.path.dirname(path)
     assert sorted(os.listdir(inst)) == sorted([name, name + ".ok"])   # 没有 .part 留着
     assert ft.fetch_archive("pandoc") == (path, hashlib.sha256(body).hexdigest())
@@ -1153,7 +1154,9 @@ def test_fetch_archive_redownloads_a_half_downloaded_file(home, monkeypatch, cap
         calls.append(url)
         with open(part, "wb") as f:
             f.write(good)
-    monkeypatch.setitem(ri.ONLINE_DOC, "poppler", dict(ri.ONLINE_DOC["poppler"], min_size=100))
+    # poppler 现在登记了校验值；这条用例测的是「没登记」时的完成标记，显式拿掉
+    monkeypatch.setitem(ri.ONLINE_DOC, "poppler",
+                        dict(ri.ONLINE_DOC["poppler"], min_size=100, sha256=None))
     monkeypatch.setattr(ri, "_download_doc_package", fake_download)
     name = ri.ONLINE_DOC["poppler"]["file"]
     path = os.path.join(ft.ASSETS, "install", name)
@@ -1198,8 +1201,13 @@ def test_print_hashes_reads_the_record_and_says_what_to_backfill(home, monkeypat
     before = _tree(str(home))
     assert ft.main(["--print-hashes"]) == 0
     out = capsys.readouterr().out
-    assert ri.ONLINE_DOC["pandoc"]["sha256"] in out and "已登记" in out
-    assert "poppler" in out and "还没登记，也还没下载过" in out and "libreoffice" in out
+    for k in ("pandoc", "poppler", "libreoffice"):           # 三项现在都登记了（各有官方来源）
+        assert ri.ONLINE_DOC[k]["sha256"] in out, k
+    assert out.count("已登记") == 3 and "还没登记" not in out
+    # 没登记的那种情形：把 poppler 的校验值临时拿掉
+    monkeypatch.setitem(ri.ONLINE_DOC, "poppler", dict(ri.ONLINE_DOC["poppler"], sha256=None))
+    assert ft.main(["--print-hashes", "poppler"]) == 0
+    assert "还没登记，也还没下载过" in capsys.readouterr().out
     assert _tree(str(home)) == before                        # 只读：没写任何东西
     ft.save_state({"poppler": {"package": ri.ONLINE_DOC["poppler"]["file"], "sha256": "ab" * 32}})
     try:
@@ -1229,7 +1237,9 @@ def test_do_one_records_the_real_fingerprint_and_skips_next_time(home, monkeypat
     rec = ft.load_state()["poppler"]
     assert rec["package"] == ri.ONLINE_DOC["poppler"]["file"]
     assert rec["version"] == ri.ONLINE_DOC["poppler"]["version"]     # 打包时跟着进包（设计 6.9.2）
-    assert rec["sha256"] == "a" * 64 and rec["spec_sha256"] == ""     # 官方没给校验值：记下实际的
+    # 这份包实际的指纹，与官方登记的那个分开记
+    assert rec["sha256"] == "a" * 64
+    assert rec["spec_sha256"] == ri.ONLINE_DOC["poppler"]["sha256"]
     assert rec["files"] == 1 and rec["entry"] == "library\\bin\\pdftoppm.exe"
     assert os.path.isfile(os.path.join(ft.ASSETS, "poppler", "library", "bin", "pdftoppm.exe"))
     assert not [p for p in os.listdir(ft.ASSETS) if p.startswith("fetch_")]      # 解包的临时目录清掉了

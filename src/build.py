@@ -24,7 +24,66 @@ DEBUG = os.environ.get("HG_NO_ENCRYPT") == "1"
 MAIN = os.path.join(BASE, "src", "main.py")
 ICON = os.path.join(BASE, "ico", "app.ico")
 
+def _test_identity():
+    """打包脚本自己的闸门（2026-11-30 用户令 D29）：测试身份下不自动制作任何东西。"""
+    return bool(os.environ.get("FC_TEST_CHILD") or os.environ.get("FC_STATE_DIR"))
+
+
+def _ensure_docenv_for_packaging():
+    """打包前把文档运行时备好（2026-11-30 用户令 D29：调试机是一切资源的源头，
+    不允许「要手动跑脚本」）。安装包里的文档运行时就是工程里的 docenv/——原先
+    打包前什么都不查，工程里没有它时照样打出不带它的正式安装包。
+
+    先自检（tools/build_docenv.py --check，不写盘）；没做好或过期就自动做一次
+    （脚本幂等、事务化）；做完还不行就停——不出残缺的包。调试包同样走这里：
+    它是安装包形态，装它的机器同样不该缺。测试身份下只跳过，不制作。"""
+    if _test_identity():
+        return
+    script = os.path.join(BASE, "tools", "build_docenv.py")
+    if not os.path.isfile(script):
+        raise SystemExit("[发布守卫] 找不到 tools/build_docenv.py，确认不了文档运行时，"
+                         "禁止发布")
+    if subprocess.run([sys.executable, script, "--check"], cwd=BASE).returncode == 0:
+        return
+    print("[文档运行时] 没做好或已过期，自动制作"
+          "（联网下载约 40 MB，跑 pip 与 npm，几分钟到十几分钟）…")
+    rc = subprocess.run([sys.executable, script], cwd=BASE).returncode
+    if rc == 0:
+        return
+    raise SystemExit("[发布守卫] 文档运行时没能自动做好（退出码 %s）——原因见上面的"
+                     "输出；联网后重跑即可，禁止发布" % rc)
+
+
+def _ensure_doc_tools_cached(kinds):
+    """要打进离线资源包的文档工具三项，offline_assets/ 里没解好的自动补（D29）。
+    kinds 为 None 或空 = 全量。只补这次要打的。"""
+    if _test_identity():
+        return
+    want = [k for k in ("pandoc", "poppler", "libreoffice")
+            if not kinds or k in kinds]
+    if not want:
+        return
+    script = os.path.join(BASE, "tools", "fetch_doc_tools.py")
+    if not os.path.isfile(script):
+        raise SystemExit("[发布守卫] 找不到 tools/fetch_doc_tools.py，确认不了文档工具，"
+                         "禁止发布")
+    miss = [k for k in want
+            if subprocess.run([sys.executable, script, "--check", k], cwd=BASE,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                              ).returncode != 0]
+    if not miss:
+        return
+    print("[文档工具] offline_assets/ 里还没有 %s，自动下载并解好"
+          "（共约 0.4 GB，解出来约 2 GB，LibreOffice 要几分钟）…" % "、".join(miss))
+    rc = subprocess.run([sys.executable, script] + miss, cwd=BASE).returncode
+    if rc != 0:
+        raise SystemExit("[发布守卫] 文档工具没能自动准备好（退出码 %s）——原因见上面的"
+                         "输出；联网后重跑即可，禁止发布" % rc)
+
+
 def build():
+    # 文档运行时随安装包自带，包里必须有（D29）：缺了或过期就在这里自动备好
+    _ensure_docenv_for_packaging()
     # 对抗审 P1-2：密钥必须在 encrypt_pkg（cython 收编 src/*.py）之前就绪
     # ——否则首发包的 exe 里没有密钥模块，用户机读不了同批产出的 .fcpk
     _ensure_fcpk_key()
@@ -76,10 +135,17 @@ def build():
         _int = os.path.join(app_dir, "_internal")
         _has_src = os.path.isdir(os.path.join(BASE, "docenv"))
         _has_pkg = os.path.isdir(os.path.join(_int, "docenv"))
-        if _has_src != _has_pkg:
-            raise SystemExit("[发布守卫] 工程里的 docenv %s，包里却%s ——检查 spec 的 "
-                             "SPECPATH 判断，禁止发布"
-                             % ("存在" if _has_src else "不存在", "存在" if _has_pkg else "没有"))
+        # 文档运行时随安装包自带（D07、D08），包里必须有（2026-11-30 用户令 D29）。
+        # 原先只比较「工程里有没有」和「包里有没有」是否一致——两边都没有就放行，
+        # 打得出一个不带文档运行时的正式安装包，同事装上后红条提示「安装包不完整，
+        # 请重新安装」，重装多少次都一样。build() 开头已经自动备好它，这里到不了
+        # 「工程里没有」那一步；真到了就是制作失败，不放行
+        if not _has_src:
+            raise SystemExit("[发布守卫] 工程里没有 docenv（文档运行时）——上面的自动"
+                             "制作没有成功，原因见输出；联网后重跑即可，禁止发布")
+        if not _has_pkg:
+            raise SystemExit("[发布守卫] 工程里有 docenv，包里却没有 ——检查 spec 的 "
+                             "SPECPATH 判断，禁止发布")
         _leak = [n for n in ("python312.dll", "python312.zip", "python312._pth", "fc-python.exe")
                  if os.path.exists(os.path.join(_int, n))]
         if _leak:
@@ -1039,6 +1105,8 @@ def offline_main(argv):
         tag = "-".join(kinds)
         title = ",".join(kinds) if kinds else "全量"
 
+    # 全量包与含文档工具三项的包：offline_assets/ 里没解好的自动补（D29）
+    _ensure_doc_tools_cached(kinds)
     print("=" * 46)
     print("  离线资源包（%s）" % title)
     print("=" * 46)

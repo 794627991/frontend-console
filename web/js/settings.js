@@ -835,12 +835,17 @@ function _stNoGpuCard(pane) {
   sync();
 }
 
+// 外部依赖分区的界面代际计数：设置页每显示一次这个分区，界面就整体重建一次
+let _rsGen = 0;
+
 // ---- 外部依赖安装（v4.1）：运行时依赖检测 + 离线资源包一键装 ----
 // 数据源只有 /api/resources/status（manifest 由后端 MANIFEST 注入，前端
 // 不硬编码项名——res_boot.MANIFEST 是唯一真源）。
 // 勾选语义 = 「这一项本次要处理」，不是「跳过」：默认勾选的只有没装好的，
 // 免得一次点击把全部项覆盖（.NET 要 UAC，Claude 是 270MB 拷贝）。
 async function _stRenderResourcesPane(pane) {
+  // 界面代际：分区每重建一次 +1。安装的界面回调只认自己这一代（见 _installUi）
+  _rsGen += 1;
   pane.innerHTML = `
     <div class="dd-body">
       <div class="dd-label">外部依赖安装</div>
@@ -898,14 +903,6 @@ async function _stRenderResourcesPane(pane) {
         <div class="dd-sub" id="rsErr" style="display:none;margin-top:6px;color:var(--neon-red);"></div>
         <div class="cs-log" id="rsLog" style="display:none;max-height:170px;overflow:auto;
              font-size:11px;margin-top:8px;"></div>
-      </div>
-
-      <div class="dd-cur" style="margin-top:14px;">
-        <div class="dd-label">Claude 专项修复</div>
-        <div class="dd-actions" style="margin-top:6px;">
-          <button class="btn ghost" id="rsFixStatusline">↺ 重配 statusLine</button>
-        </div>
-        <div class="dd-sub" style="margin-top:4px;">状态栏不显示（如 command 指向了无效解释器）时点此：清除坏配置并按本机实际 python 重配；本机无 python 则不配置（无害）。</div>
       </div>
 
       <div class="dd-note" id="rsNote"></div>
@@ -1213,15 +1210,29 @@ async function _stRenderResourcesPane(pane) {
       prog.style.display = 'none';
       return;
     }
-    // 全审 N2 实锤（严重）：安装中切到别的设置分区时，#stPane 被整体替换，
-    // 这些元素消失 → 回调里 $q('#rsProgBar').style 抛 TypeError → 该轮 .then
-    // 中断、`if (!s.done) return` 与 onDone 全被跳过 → 轮询继续跑但永不收尾，
-    // 切回来时按钮永久禁用。每个回调先探活，DOM 更新一律可选。
-    const alive = () => !!$q('#rsGo');
-    window.ResPanel.install({
-      path: online ? '' : path, kinds: kinds, force: force, mode: online ? 'online' : 'offline',
+    // 回调只认自己这一代界面（分区每重建一次，代际 +1）。旧代的回调一律静默：
+    // 原先只探「#rsGo 在不在」，重开设置页后新界面里也有 #rsGo——旧安装的回调
+    // 照样跑，往已经不在页面上的旧节点里写日志，结束时还再弹一次横幅
+    // （2026-11-30 用户报：安装中关掉设置页再打开，进度和日志都没了）
+    window.ResPanel.install(Object.assign(
+      { path: online ? '' : path, kinds: kinds, force: force,
+        mode: online ? 'online' : 'offline' },
+      _installUi(online)));
+  }
+
+  // 一个安装任务的界面回调。doInstall 发起时用，_rsAttach 接回进行中的任务时也用
+  // ——同一套，所以重开后看到的进度、日志、结束提示与不关页面时一模一样。
+  function _installUi(online) {
+    // 记下自己属于哪一代界面：分区每重建一次 _rsGen 就 +1，旧代的回调从此静默
+    const myGen = _rsGen;
+    const alive = () => myGen === _rsGen && !!$q('#rsGo');
+    // DOM 更新一律「现查 + 判空」：安装中切到别的设置分区时 #stPane 被整体替换
+    // （全审 N2 实锤：回调里 .style 抛 TypeError，该轮 .then 中断，轮询空转不收尾）
+    return {
       onLog: function (msg) {
         if (!alive()) return;
+        const logEl = $q('#rsLog');
+        if (!logEl) return;
         const d = document.createElement('div');
         d.textContent = msg;
         logEl.appendChild(d);
@@ -1229,11 +1240,10 @@ async function _stRenderResourcesPane(pane) {
       },
       onTick: function (s) {
         if (!alive()) return;
-        const bar = $q('#rsProgBar'), txt = $q('#rsProgTxt');
-        const wrap = $q('#rsProgWrap');
-        // a355R（第21轮）：不确定进度（跑外部安装器/复制上万小文件）——
-        // 百分比无意义，改成流动条纹 + 文案里的等待秒数。否则用户看到
-        // 一条不动的 0% 进度条，以为卡死（实测 OnlyOffice 静默安装 10 分钟）。
+        const bar = $q('#rsProgBar'), txt = $q('#rsProgTxt'), wrap = $q('#rsProgWrap');
+        // a355R（第21轮）：不确定进度（跑外部安装器/复制上万小文件）——百分比
+        // 无意义，改成流动条纹 + 文案里的等待秒数。否则用户看到一条不动的 0%
+        // 进度条，以为卡死（实测 OnlyOffice 静默安装 10 分钟）。
         if (s.indeterminate) {
           if (wrap) wrap.classList.add('indeterminate');
           if (bar) bar.style.width = '100%';
@@ -1255,28 +1265,75 @@ async function _stRenderResourcesPane(pane) {
           (s.cancelling ? ' · 正在取消…' : '');
       },
       onDone: function (r) {
-        // 结算先做（不管 DOM 还在不在），再尽力更新界面
-        if (alive()) {
-          $q('#rsGo').dataset.busy = '';
-          $q('#rsCancel').style.display = 'none';
-          syncGo();
-          prog.style.display = 'none';
-          if (!r.ok) {
-            errEl.style.display = '';
-            errEl.textContent = r.err || '安装失败';
-          }
+        if (!alive()) return;           // 旧代的回调静默：横幅与刷新由接管它的那一代做
+        $q('#rsGo').dataset.busy = '';
+        const cancelBtn = $q('#rsCancel');
+        if (cancelBtn) cancelBtn.style.display = 'none';
+        syncGo();
+        const prog = $q('#rsProg'), errEl = $q('#rsErr');
+        if (prog) prog.style.display = 'none';
+        if (!r.ok && errEl) {
+          errEl.style.display = '';
+          errEl.textContent = r.err || '安装失败';
         }
         if (r.ok) {
           // a333R：软项缺失不判失败，但必须如实告知（原来说"完成"盖过去了）
           showBanner(r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成',
                      r.note ? 9000 : 4500);
-          if (alive()) loadStatus(false);
-        } else {
-          if (r.cancelled) showBanner('已取消安装', 4000);
-          if (alive()) loadStatus(false);
+        } else if (r.cancelled) {
+          showBanner('已取消安装', 4000);
         }
+        loadStatus(false);
       }
-    });
+    };
+  }
+
+  // 分区每次重建都来接一次「当前那一个」安装任务（2026-11-30 用户报）。任务在
+  // 后端后台跑，关掉设置页不会停它：还在跑就把进度条和已有的日志从头接上，继续
+  // 跟随到结束；刚跑完的那一次把结果和日志摆出来——别让人关一次页面就再也查不
+  // 到「刚才为什么失败」。自动准备发起的安装也是任务，同样在这里接上。
+  async function _rsAttach() {
+    if (typeof window.ResPanel === 'undefined' || !window.ResPanel.follow) return;
+    const myGen = _rsGen;
+    let s;
+    try { s = await (await fetch('/api/resources/poll')).json(); } catch (_) { return; }
+    // 没跑过任务；或者等接口的这会儿分区又重建了——那一代自己会再接
+    if (!s || !s.ts || myGen !== _rsGen || !$q('#rsLog')) return;
+    const logEl = $q('#rsLog'), errEl = $q('#rsErr'), prog = $q('#rsProg');
+    logEl.style.display = ''; logEl.innerHTML = '';
+    errEl.style.display = 'none';
+    const mode = s.mode === 'online' ? 'online' : 'offline';
+    if (s.running) {
+      prog.style.display = '';
+      $q('#rsProgWrap').classList.add('indeterminate');
+      $q('#rsProgBar').style.width = '100%';
+      $q('#rsProgTxt').textContent = '安装进行中，已接上进度…';
+      $q('#rsGo').dataset.busy = '1'; syncGo();
+      const cancelBtn = $q('#rsCancel');
+      if (cancelBtn) cancelBtn.style.display = '';
+      window.ResPanel.follow(_installUi(mode));
+      return;
+    }
+    prog.style.display = 'none';
+    // 结束超过半小时的不再翻旧账：日志最多 400 条，早先的那次多半已被后来的覆盖
+    const age = Date.now() / 1000 - (s.ended_at || 0);
+    if (!s.ended_at || age > 1800) { logEl.style.display = 'none'; return; }
+    const head = document.createElement('div');
+    head.style.color = s.ok_done ? 'var(--accent)' : 'var(--neon-red)';
+    head.textContent = '上一次安装（' + new Date(s.ended_at * 1000).toLocaleTimeString() + '）'
+      + (s.cancelled ? '已取消' : s.ok_done ? '完成' : '没有成功');
+    logEl.appendChild(head);
+    for (const l of (s.log || [])) {
+      if (!l) continue;
+      const d = document.createElement('div');
+      d.textContent = l.msg || '';
+      logEl.appendChild(d);
+    }
+    logEl.scrollTop = logEl.scrollHeight;
+    if (!s.ok_done && s.err) {
+      errEl.style.display = '';
+      errEl.textContent = s.err;
+    }
   }
 
   // ---- 事件 ----
@@ -1313,24 +1370,14 @@ async function _stRenderResourcesPane(pane) {
     $q('#rsProgTxt').textContent = '正在取消…';
   };
 
-  $q('#rsFixStatusline').onclick = async () => {
-    const ok = await _ddConfirm('重配 statusLine',
-      '清除 settings.json 中现有 statusLine 配置并按本机 python 重配？找不到 python 时不配置（状态栏不显示，无害）。\n\n（顺带补全其它缺省项与自带 MCP 注册/授权）');
-    if (!ok) return;
-    try {
-      const r = await fetch('/api/claude/provision', {method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({force_statusline: true, reset_statusline: true})});
-      const j = await r.json();
-      showBanner(j.ok ? ('已完成：' + (j.notes || []).join('、')) : '重配失败', 6000, !j.ok);
-    } catch(e) { showBanner('重配失败: ' + e, 4000, true); }
-  };
   // 首次：检测 + 按默认规则勾选；有已保存的包路径则顺带预检 + 在线源连通性
   await loadStatus(true);
   if (pathBox.value.trim()) loadPkg();
   loadNet();
   loadMirror();
   loadClaudeLatest();
+  // 接回「当前那一个」安装任务：还在跑就续上进度与日志，刚跑完的把结果摆出来
+  _rsAttach();
 
   // ---- claude 在线升级（a322 批3）：已装 vs npm registry 最新 ----
   async function loadClaudeLatest() {
@@ -1778,11 +1825,11 @@ async function _stRenderApiPane(pane) {
   };
   pane.querySelector('#apiProvision').onclick = async () => {
     const ok = await _ddConfirm('恢复 Claude 默认配置',
-      '补全 settings.json 缺省项（已有配置不动）+ 重铺 statusline.py + 把工具自带的 MCP（serial-console-pro）注册进 ~/.claude.json 并授权？\n\n同事机器装完工具后 Claude Code 里用不了自带 MCP，点这个即可修好。');
+      '补全 settings.json 缺省项（已有配置不动）+ statusline.py 缺了就铺上 + 把工具自带的 MCP（serial-console-pro）注册进 ~/.claude.json 并授权？\n\n同事机器装完工具后 Claude Code 里用不了自带 MCP，点这个即可修好。');
     if (!ok) return;
     try {
       const r = await fetch('/api/claude/provision', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({force_statusline: true})});
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({})});
       const j = await r.json();
       showBanner(j.ok ? ('已完成：' + (j.notes || []).join('、')) : '恢复失败', 5000, !j.ok);
     } catch(e) { showBanner('恢复失败: ' + e, 4000, true); }

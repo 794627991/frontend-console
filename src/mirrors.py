@@ -22,44 +22,72 @@ _PROVIDERS = {
                   "pip": None,
                   "npm": "https://registry.npmmirror.com",
                   "node_bin": "https://registry.npmmirror.com/-/binary/node",
-                  "git_bin": "https://registry.npmmirror.com/-/binary/git-for-windows"},
+                  "git_bin": "https://registry.npmmirror.com/-/binary/git-for-windows",
+                  "python_embed": "https://registry.npmmirror.com/-/binary/python"},
     "tencent":   {"name": "腾讯云",
                   "pip": "https://mirrors.cloud.tencent.com/pypi/simple/",
                   "npm": "https://mirrors.cloud.tencent.com/npm/",
                   "node_bin": "https://mirrors.cloud.tencent.com/nodejs-release",
-                  "git_bin": None},
+                  "git_bin": None,
+                  "libreoffice": "https://mirrors.cloud.tencent.com/libreoffice/libreoffice"},
     "huawei":    {"name": "华为云",
                   "pip": "https://mirrors.huaweicloud.com/repository/pypi/simple",
                   "npm": "https://mirrors.huaweicloud.com/repository/npm/",
                   "node_bin": "https://mirrors.huaweicloud.com/nodejs",
-                  "git_bin": None},
+                  "git_bin": None,
+                  "python_embed": "https://mirrors.huaweicloud.com/python"},
     "aliyun":    {"name": "阿里云",
                   "pip": "https://mirrors.aliyun.com/pypi/simple/",
                   "npm": None,
                   "node_bin": "https://mirrors.aliyun.com/nodejs-release",
                   "git_bin": None},
-    "tuna":      {"name": "清华 TUNA",
-                  "pip": "https://pypi.tuna.tsinghua.edu.cn/simple",
-                  "npm": None, "node_bin": None, "git_bin": None},
+      "tuna":      {"name": "清华 TUNA",
+                    "pip": "https://pypi.tuna.tsinghua.edu.cn/simple",
+                    "npm": None, "node_bin": None, "git_bin": None},
     "ustc":      {"name": "中国科大",
-                  "pip": "https://mirrors.ustc.edu.cn/pypi/simple/",
-                  "npm": None, "node_bin": None, "git_bin": None},
+                    "pip": "https://mirrors.ustc.edu.cn/pypi/simple/",
+                    "npm": None, "node_bin": None, "git_bin": None},
     "bfsu":      {"name": "北京外国语",
-                  "pip": "https://mirrors.bfsu.edu.cn/pypi/web/simple/",
-                  "npm": None, "node_bin": None, "git_bin": None},
+                    "pip": "https://mirrors.bfsu.edu.cn/pypi/web/simple/",
+                    "npm": None, "node_bin": None, "git_bin": None},
+    # GitHub Releases 文件的加速中转（2026-11-30 加入，用户令 D29）。qpdf / pandoc /
+    # poppler 只有 GitHub 一个来源，国内直连时通时断（2026-11-30 实测：同一个地址
+    # 连续 5 次全败，过一会儿 5 次全通；npmmirror 等正规镜像站不收录它们）。
+    # 中转站是第三方，内容可信度靠校验值把关：**只有登记了 sha256 的下载才走它**
+    # （见 res_install.doc_online_urls）。同日实测可达且大小与官方一致；
+    # ghproxy.net / ghfast.top / kkgithub 在同一网络下不通，没有采用。
+    "ghproxy":  {"name": "GitHub 加速 gh-proxy",
+                 "pip": None, "npm": None, "node_bin": None, "git_bin": None,
+                 "github_rel": "https://gh-proxy.com/https://github.com"},
 }
+# LibreOffice 通道只登记腾讯云（2026-11-30 真实下载实测）：清华、中科大、北外的
+# 高校镜像站对真实下载请求一律返回 403（只对探测请求头放行，光发 HEAD 会误判成
+# 可用——当初就是凭探测把它们当成首选的），华为云那条返回的是网页，阿里云、网易
+# 没有这个文件。腾讯云走代理和不经代理都是 0.3 秒左右，文件大小与官方一致。
+# 后来加的通道（python_embed / github_rel / libreoffice）：老服务商的条目里没有这几个
+# 键，统一补成 None——describe() 与各 *_urls 都是按通道名直接索引的
+for _p in _PROVIDERS.values():
+    for _ch in ("python_embed", "github_rel", "libreoffice"):
+        _p.setdefault(_ch, None)
 
 # auto 档每通道的首选镜像（国内实测最稳的组合）
 _PREFERRED = {"pip": "tuna", "npm": "npmmirror",
-              "node_bin": "npmmirror", "git_bin": "npmmirror"}
+                "node_bin": "npmmirror", "git_bin": "npmmirror",
+                "python_embed": "npmmirror", "github_rel": "ghproxy", "libreoffice": "tencent"}
 
 _CHANNEL_NAMES = {"pip": "pip 依赖", "npm": "npm 包",
-                  "node_bin": "Node 安装器", "git_bin": "Git 安装器"}
+                  "node_bin": "Node 安装器", "git_bin": "Git 安装器",
+                  "python_embed": "嵌入式 Python", "github_rel": "GitHub Releases 文件",
+                  "libreoffice": "LibreOffice 安装包"}
 
 _OFFICIAL = {"pip": "https://pypi.org/simple",
              "npm": "https://registry.npmjs.org",
              "node_bin": "https://nodejs.org/dist",
-             "git_bin": "https://github.com/git-for-windows/git/releases/download"}
+             "git_bin": "https://github.com/git-for-windows/git/releases/download",
+             # 文档工具的三个通道（2026-11-30，用户令 D29）
+             "python_embed": "https://www.python.org/ftp/python",
+             "github_rel": "https://github.com",
+             "libreoffice": "https://download.documentfoundation.org/libreoffice"}
 
 MODES = ("auto", "official", "off")
 
@@ -137,6 +165,30 @@ def git_bin_urls(tag, fname):
     provs = {pid: "%s/%s/%s" % (p["git_bin"], tag, fname)
              for pid, p in _PROVIDERS.items() if p["git_bin"]}
     return _order("git_bin", official, provs)
+
+
+def docenv_python_urls(ver, fname):
+    """嵌入式 Python 安装包候选（有序）：ver 如 3.12.10，fname 如 python-3.12.10-embed-amd64.zip。"""
+    official = "%s/%s/%s" % (_OFFICIAL["python_embed"], ver, fname)
+    provs = {pid: "%s/%s/%s" % (p["python_embed"], ver, fname)
+             for pid, p in _PROVIDERS.items() if p["python_embed"]}
+    return _order("python_embed", official, provs)
+
+
+def github_release_urls(repo_path):
+    """GitHub Releases 文件候选（有序）：repo_path 如 qpdf/qpdf/releases/download/v12.4.2/x.zip。"""
+    official = "%s/%s" % (_OFFICIAL["github_rel"], repo_path)
+    provs = {pid: "%s/%s" % (p["github_rel"], repo_path)
+             for pid, p in _PROVIDERS.items() if p["github_rel"]}
+    return _order("github_rel", official, provs)
+
+
+def libreoffice_urls(rel_path):
+    """LibreOffice 安装包候选（有序）：rel_path 如 stable/26.8.3/win/x86_64/LibreOffice_x.msi。"""
+    official = "%s/%s" % (_OFFICIAL["libreoffice"], rel_path)
+    provs = {pid: "%s/%s" % (p["libreoffice"], rel_path)
+             for pid, p in _PROVIDERS.items() if p["libreoffice"]}
+    return _order("libreoffice", official, provs)
 
 
 def describe():

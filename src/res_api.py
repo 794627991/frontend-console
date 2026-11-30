@@ -20,7 +20,10 @@ _lock = threading.Lock()
 _state = {"running": False, "phase": "", "log": [], "done": False,
           "ok": False, "err": "", "ts": 0.0, "result": None,
           "cancel": False, "total": 0, "done_bytes": 0, "cur": "",
-          "cancelled": False, "log_seq": 0}
+          "cancelled": False, "log_seq": 0,
+          # 给「重开设置页时接回任务」用的（2026-11-30）：模式决定进度怎么显示，
+          # 结束时刻决定刚跑完的那次还值不值得翻出来给人看
+          "mode": "", "ended_at": 0.0}
 
 # 包预检缓存：FcpkReader 要跑 PBKDF2 30 万轮（0.1~0.3s），设置页每次
 # 选包/重检测都会问一次，按 (path, mtime, size) 缓存
@@ -64,6 +67,13 @@ def res_status():
     d["ignored"] = st.get("res_ignore") or []
     d["installed_at"] = st.get("installed_at") or ""
     d["manifest"] = MANIFEST
+    # 源码形态才自动准备文档工具（2026-11-30 用户令 D29）：前端 resources.js 的
+    # autoInstallDoc 据它决定要不要发起；安装包形态为假
+    try:
+        from src.res_install import docenv_buildable as _docenv_buildable
+        d["doc_auto"] = bool(_docenv_buildable())
+    except Exception:
+        d["doc_auto"] = False
     # 内置技能的同步状态（D12；设计 6.11.4）：冲突、被本地修改、被禁用的技能
     # 各占一档，设置页的「文档工具」小标题下面各列一行。
     # 同步在 worker 进程里跑，三档状态是它经内部通道送来的那一份（2026-11-30 自审
@@ -193,11 +203,14 @@ def res_install_api():
     # 用 in 判定会把这条并列主路径整个打成 400（复审实打复现）。
     kinds = d.get("kinds")
     if kinds is not None:
-        from src.res_install import ORDER as _ORDER
+        from src.res_install import ORDER as _ORDER, _ONLINE_ORDER
         if not isinstance(kinds, list) or not kinds:
             return jsonify({"ok": False, "err": "未选择任何资源"}), 400
+        # 在线模式多认文档运行时与 qpdf（源码形态的制作通道，2026-11-30 用户令
+        # D29）；离线包里没有它们，照旧不认。install_online 自己还会再按形态挡一次
+        _known = set(_ORDER) | (set(_ONLINE_ORDER) if online else set())
         # 未知 kind 安静滤掉会让用户「点了安装、日志说完成、什么都没装」
-        bad = [k for k in kinds if k not in _ORDER]
+        bad = [k for k in kinds if k not in _known]
         if bad:
             return jsonify({"ok": False,
                             "err": "未知资源：%s" % ",".join(map(str, bad))}), 400
@@ -221,7 +234,8 @@ def res_install_api():
                       err="", ts=time.time(), result=None, cancel=False,
                       total=total0, done_bytes=0, cur="",
                       indeterminate=False,
-                      cancelled=False, log_seq=0, note="")
+                      cancelled=False, log_seq=0, note="",
+                      mode="online" if online else "offline", ended_at=0.0)
 
     def should_cancel():
         return bool(_state.get("cancel"))
@@ -303,6 +317,7 @@ def res_install_api():
         finally:
             _state["running"] = False
             _state["cancel"] = False
+            _state["ended_at"] = time.time()
             # 装完清探测缓存——下一次 status 立刻反映真实状态。
             # 对抗审 P2：早前绕过 _write_state 整写文件，与并发 /status 的
             # read-modify-write 互相覆盖（陈旧 last_probe 复活、红条多挂 60s）
@@ -460,4 +475,7 @@ def res_poll():
                     "cur": _state["cur"], "cancelling": _state["cancel"],
                     "cancelled": _state["cancelled"],
                     "log_seq": _state.get("log_seq", 0),
-                    "note": _state.get("note", "")})
+                    "note": _state.get("note", ""),
+                    "mode": _state.get("mode", ""),
+                    "ended_at": _state.get("ended_at", 0.0),
+                    "ts": _state.get("ts", 0.0)})

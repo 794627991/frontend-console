@@ -218,9 +218,9 @@ def _write_settings(d):
     os.replace(tmp, p)
 
 
-def provision_defaults(force_statusline=False, reset_statusline=False):
+def provision_defaults():
     """安装完成后铺设默认环境（幂等，可重复调）：
-    1. statusline.py 复制到 ~/.claude/（已存在跳过，除非 force）
+    1. statusline.py 复制到 ~/.claude/（已存在跳过）
     2. settings.json 补缺的键（已有键不动——铁律4）：
        env 模型映射/上下文窗口、statusLine 指向本机 python+statusline
     3. 默认授权（用户要求：别的用户不该每次手动选接受）：
@@ -228,13 +228,11 @@ def provision_defaults(force_statusline=False, reset_statusline=False):
        - ~/.claude.json onboarding 位 + 全局 bypass 权限确认
     返回 (ok, 铺了什么/告警列表)。
     AUTH_TOKEN 不在铺设范围——留给 API 配置界面（首次打开 claude 前必填）。
-    reset_statusline：先删 statusLine 键再按现状重配——修历史写坏
-    （exe 机器无 python 时 command 曾被写成工具 exe 自身路径）。
     """
     notes = []
     # 1. statusline.py （首次安装时 ~/.claude 可能还不存在——先建目录再写）
     sl = _statusline_path()
-    if force_statusline or not os.path.isfile(sl):
+    if not os.path.isfile(sl):
         os.makedirs(os.path.dirname(sl), exist_ok=True)
         with open(sl, "w", encoding="utf-8", newline="\n") as f:
             f.write(STATUSLINE_SRC)
@@ -277,13 +275,6 @@ def provision_defaults(force_statusline=False, reset_statusline=False):
     # （baoziyi 机器实测翻车）。找不到真 python 就不配 statusLine
     # （claude 无此键不显示状态栏，无害）。
     sl_cmd = cur.get("statusLine", {})
-    if reset_statusline:
-        # 强制重配：清掉历史写坏的 command（含把工具 exe 当 python 的）
-        if isinstance(sl_cmd, dict) and sl_cmd.get("command"):
-            cur.pop("statusLine", None)
-            sl_cmd = {}
-            changed = True
-            notes.append("旧 statusLine 已清除（重配）")
     if not isinstance(sl_cmd, dict) or not sl_cmd.get("command"):
         py = shutil.which("python.exe") or shutil.which("python")
         if py:
@@ -1246,12 +1237,10 @@ def subprocess_open_select(path):
 @claude_default_bp.route("/api/claude/provision", methods=["POST"])
 def claude_provision():
     """手动触发铺设（设置界面「恢复默认配置」用）。
-    body: {force_statusline?, reset_statusline?}"""
-    data = request.get_json(force=True, silent=True) or {}
+    不接受参数：只补缺，不覆盖、不重铺已有的（2026-11-30 用户令：强制重铺
+    statusline 的两个开关都没用了，连同「重配 statusLine」按钮一起删掉）。"""
     try:
-        ok, notes = provision_defaults(
-            force_statusline=bool(data.get("force_statusline")),
-            reset_statusline=bool(data.get("reset_statusline")))
+        ok, notes = provision_defaults()
     except _CfgUnreadable as e:
         # 配置文件读不出来：什么都没改。如实告诉用户原因，别报成「铺设完成」
         return jsonify({"ok": False, "err": str(e), "notes": []})
