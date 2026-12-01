@@ -57,6 +57,14 @@ Var fcT0               ; 安装开始的 GetTickCount（毫秒），各阶段据
 ; ②③ 在 SetDetailsPrint none 之后执行，打印前要自己 SetDetailsPrint listonly。
 ; 最耗时的解压那一两分钟只剩进度条，这是上游设计；要逐文件信息得整套替换
 ; 上游脚本（nsis.script），不值当。
+;
+; 【必须包在 !ifndef BUILD_UNINSTALLER 里】electron-builder 26.18 对安装包
+; 先跑一趟 `-DBUILD_UNINSTALLER` 编译（同一个 sharedHeader，含本文件）。
+; 该趟 `Var fcT0` 不声明（见文件头的 !else 分支），而 Section/Function 是
+; **立即解析**的——引用未声明变量会让 makensis 直接中止（2026-12-01 实锤：
+; `StrCpy $fcT0 $0` 报「Usage: StrCpy …」、Error in script installer.nsh
+; on line 64，正式 Setup 与调试 Setup 都出不来）。以下两个顶层块只供安装器趟。
+!ifndef BUILD_UNINSTALLER
 Section "-fcShowDetails"
   SetDetailsView show
   SetDetailsPrint listonly
@@ -88,6 +96,7 @@ Function fcElapsedSec
     IntOp $0 $0 + 4294967
   ${EndIf}
 FunctionEnd
+!endif   ; !ifndef BUILD_UNINSTALLER（只供安装器趟的两个顶层块到此为止）
 
 ; FC_STAGE <事实> <用时前缀>：在 ②③ 两处打印一行真实进度 + 实际用时
 !macro FC_STAGE TEXT LABEL
@@ -115,21 +124,45 @@ FunctionEnd
 !macroend
 
 ; ---- 默认安装位置（2026-12-01 用户建议：D:\App\frontend-console-shell）----
-; 上游默认是 %LOCALAPPDATA%\Programs\<产品名>（C 盘）。只换「默认值」本身：
-; $INSTDIR 还等于上游默认值时才换——有旧安装、/D= 指定、--updated 时 $INSTDIR
-; 已经不是上游默认值，原样不动（目录页会显示旧安装目录，不改即原地覆盖）。
-; D 盘不存在或不是本地固定硬盘（光盘/U 盘/网络盘）也保持上游默认。
-; customInit 是模板 .onInit 里 initMultiUser 之后的官方插入点（installer.nsi:79），
-; 那时 $INSTDIR 已按「注册表 / 默认 / /D=」定好。实验时可用 -DFC_DEFAULT_DRIVE=Q:
-; 模拟「盘不存在」。
+; 上游默认是 %LOCALAPPDATA%\Programs\<产品名>（C 盘）。只换「全新安装的默认值」：
+; 由 customInit 宏先排除「有旧安装（注册表 InstallLocation 非空）」与「/D= 指定」，
+; 才调到这里；函数内再确认 $INSTDIR 恰是上游默认串（双保险）且 D 盘是本地固定硬盘
+; （光盘/U 盘/网络盘保持上游默认）。旧安装的升级/静默安装一律原地不动——否则旧
+; 卸载器在旧目录保留 data、新装到 D 盘空配置起步，数据成孤儿（审计 P1 实锤）。
+; 实验时可用 -DFC_DEFAULT_DRIVE=Q: 模拟「盘不存在」。
 !ifndef FC_DEFAULT_DRIVE
   !define FC_DEFAULT_DRIVE "D:"
 !endif
 
+; 【2026-12-01 对抗审计 P1 修复】改默认目录前必须先排除三类「有旧安装/ 显式指定」
+; 的场景——否则旧数据成孤儿（实锤推演：旧版默认装在 C 盘的用户升级/静默安装时，
+; initMultiUser 已把 $INSTDIR 设成旧路径（恰等于 C 默认串），fcDefaultInstDir 只看
+; 「$INSTDIR == 上游默认」就改成 D 盘，旧卸载器按注册表在 C 卸载并保留 data，新装
+; 却在 D 盘空配置起步——用户从界面看就是数据丢了，文件还留在 C 盘原处）：
+;   ① 注册表 InstallLocation 非空 = 有旧安装 → 原地不动（--updated 升级也走这条）；
+;   ② 命令行带 /D= → 尊重显式指定；
+;   ③ 两条都不碰 → Call fcDefaultInstDir 做「全新安装的默认值」替换。
+; 注：${INSTALL_REGISTRY_KEY} / GetDParameter 由模板在 .onInit 展开时才就绪，所以
+; 必须写在 customInit 宏体里（本文件先于模板解析，放顶层函数会引用未定义宏）。
+; 另：向导形态下安装模式页的 LEAVE 会按模板重算默认目录（multiUser.nsh 的
+; setInstallModePerUser），全新安装的目录页默认显示 C 盘——这是上游行为，本文件
+; 无法在「模式页 LEAVE 之后、目录页显示之前」插入；归档说明见 AGENTS。
 !macro customInit
-  Call fcDefaultInstDir
+  Push $R0
+  Push $R1
+  ReadRegStr $R0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  !insertmacro GetDParameter $R1
+  ${If} $R0 == ""
+  ${AndIf} $R1 == ""
+    Call fcDefaultInstDir
+  ${EndIf}
+  Pop $R1
+  Pop $R0
 !macroend
 
+; 同前：卸载器趟不调用它（宏 customInit 只在安装器趟展开），函数若仍被定义
+; 会触发 warning 6010（install function not referenced），-WX 下构建失败。
+!ifndef BUILD_UNINSTALLER
 Function fcDefaultInstDir
   ; System 插件的变量名只认 r0~r9（对应 $0~$9）——写成 .r1 期望落到 $R1 是不生效的，
   ; 返回值不会写进去（makensis 实跑踩过：$R1 一直是哨兵值）
@@ -145,6 +178,7 @@ Function fcDefaultInstDir
   Pop $1
   Pop $0
 FunctionEnd
+!endif   ; !ifndef BUILD_UNINSTALLER（fcDefaultInstDir 到此为止）
 
 
 ; ---- 安装目录规则（2026-12-01 用户拍板）----

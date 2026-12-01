@@ -536,6 +536,24 @@ function runInstallerAndQuit(setup) {
   // 同一套校验（暂存目录里、名字像安装包、文件存在）
   const pkg = parseInstallUpdateArg([UPDATE_FLAG, String(setup || '')]);
   if (!pkg) { fail('升级请求不合法：安装包不在暂存目录里，或文件名不对'); return; }
+  // **版本单调性**（对抗审计 P2）：第二实例的入口任何本地进程都能调，壳原来只校验
+  // 「位置 + 文件名形状」——可以拿一个旧版/被替换的同名包让运行中的应用退出并执行，
+  // 绕过后端「只升不降」。文件名里的版本必须 >= 当前版本；哈希仍由后端 run_update
+  // 在起第二实例如前完成（这里不重复算几百 MB）。
+  const fm = /^前端控制台-Setup-([\d.]+)\.exe$/.exec(path.basename(pkg));
+  const _verCmp = (a, b) => {
+    const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const x = pa[i] || 0, y = pb[i] || 0;
+      if (x !== y) return x > y;
+    }
+    return false;
+  };
+  if (!fm || !_verCmp(fm[1], app.getVersion())) {
+    fail('升级包版本不高于当前版本，拒绝执行（包=%s 当前=%s）'
+      .replace('%s', fm ? fm[1] : '?').replace('%s', app.getVersion()));
+    return;
+  }
   reallyQuitting = true;
   log('[update] 收到升级请求，先等后端收尾：' + pkg);
   backendQuitGraceful().finally(() => {
@@ -547,21 +565,37 @@ function runInstallerAndQuit(setup) {
     //    安装过程用户看不到像话吗）**：升级时打开可见的安装向导，解包进度与完成页
     //    用户都看得到，完成页「运行前端控制台」默认勾选、点「完成」即启动新版；
     //    旧卸载器仍静默跑（保数据、无界面）。不传 /allusers（会触发提权）
+    // **spawn 的失败是异步 'error' 事件**（EACCES/ENOENT/被安全软件锁住），
+    // try/catch 只能兜同步段——2026-12-01 对抗审计实锤：原实现同步 catch 兜底
+    // 永不执行，失败时壳已退出、安装器没起来，用户手里既没应用也没安装向导。
+    // 顺序：等 'spawn' 事件（进程真的起来了）再退出壳；'error' 或 5 秒超时
+    // 都按失败处理——重新拉起旧版应用，安装包留在暂存目录里可重试。
+    let settled = false;
+    const failSpawn = (why) => {
+      if (settled) return;
+      settled = true;
+      // 壳已经收尾了，回不到原样：把应用重新拉起来（还是旧版），安装包留在
+      // 暂存目录里，用户可以再点一次或手动运行（ZCode 的同款处理）
+      log('[update] 安装器拉起失败，重新启动应用：' + why);
+      app.relaunch();
+      app.exit(1);
+    };
     try {
       const c = spawn(pkg, ['--updated'],
         { detached: true, stdio: 'ignore', windowsHide: false });
+      c.on('error', (e) => failSpawn(e));
+      c.on('spawn', () => {
+        if (settled) return;
+        settled = true;
+        // ② 壳退出：will-quit 的树杀只按后端 pid，不会波及安装器
+        log('[update] 安装器已拉起，壳退出');
+        app.quit();
+      });
+      setTimeout(() => failSpawn('5 秒内没有等到 spawn 事件'), 5000);
       c.unref();
-      log('[update] 安装器已拉起，壳退出');
     } catch (e) {
-      // 安装器起不来：壳已经收尾了，回不到原样。把应用重新拉起来（还是旧版），
-      // 安装包留在暂存目录里，用户可以再点一次或手动运行（ZCode 的同款处理）
-      log('[update] 安装器拉起失败，重新启动应用：' + e);
-      app.relaunch();
-      app.exit(1);
-      return;
+      failSpawn(e);
     }
-    // ② 壳退出：will-quit 的树杀只按后端 pid，不会波及安装器
-    app.quit();
   });
 }
 

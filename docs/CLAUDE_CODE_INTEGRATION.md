@@ -291,3 +291,37 @@ claude -p --input-format stream-json --output-format stream-json --verbose --per
 **明确不抄**（调研结论）：多 provider 抽象、WebSocket 网关、Draft DB、Scheduled messages、权限 Banner（auto 模式用不上）、文件树编辑器、i18n、Radix/react-syntax-highlighter/remark 全家桶。
 
 **验证**：node --check + py_compile；13 条既有路由回归零失败；/files 三态（正常/过滤/400）实测；真实对话全链路冒烟 PASS（init→assistant text→result success→transcript 闭环）；缓存快照恢复后按 data-tid 重建 rowById（busy 会话切回不丢挂接）。
+
+### 8.8 内嵌终端打开方式退役（2026-12-01）
+
+用户令：「CLI 方式的 Claude 完全退役，彻底不需要了，这个选项也不要了」，并限定「只是去掉这种方式，不能影响现有 harness 功能」。
+
+- **去掉的**：设置页「终端设置」里的「Claude 打开方式」（界面化对话 / 内嵌终端二选一）整块——8.5 加的那一项；顶栏 Claude 按钮固定开 harness 界面化对话，`claudeButtonAction` 不再按 `claude_ui_mode` 分派；`/api/theme` 不再读写 `claude_ui_mode`。老 config 里残留的值（哪怕是 `cli`）没有代码再看，不做迁移。
+- **没动的**：`connectClaude`（`/api/connect kind=claude`）与 `ClaudeConnection` 本身。8.5 写的「CLI 方式完整保留」里，仍有两条路径不经顶栏按钮在用它：Claude 面板「恢复会话」点卡片（`claude.js` 的 `_claudeBindCards`）、侧栏「最近」里的遗留 claude 条目。它们是否随这次一起退役，待用户定。harness 底层照样要拉起 claude 可执行文件，查找与环境准备不受影响。
+- 守卫：`tests/test_claude_entry_mode.py`。
+
+### 8.9 CLI 终端与 Claude 面板整体退役（2026-12-01，同日第二轮）
+
+用户令四条：「看看有没有死代码？关于 CLI 的。去掉」「侧栏『最近』里的遗留 Claude 条目 -> 去掉」「MCP 部分看看怎么合并到 harness 中？整个终端助手中的 claude 部分去掉」「看下其他 claude 相关面板还有遗留吗」。MCP 的落点用户选定「技能旁边加 MCP」。
+
+8.8 里「没动的、待用户定」的两条走终端的路径，这轮一并退役。这份文档 §1~§4 描述的「内嵌终端跑真实 CLI + 旁路状态面板」至此全部退役，只剩 §8.5 起的 harness。
+
+- **删掉的前端**：`web/js/claude.js` 整个文件（CLI 连接 `connectClaude` + 面板的活跃 / 历史 / 技能子页 + 会话备注）；终端助手的「Claude」页签（只剩命令 / 感知 / 分析）；侧栏「最近」里 claude 条目的显示名替换与点击分支（存量旧条目读到就丢，`_recentDropClaude`）；换主题时通知 CLI 终端的 `/api/claude_theme` 调用；终端核心里一批「claude 或 shell」并列的分支收窄成只剩 shell，CLI 专用的滚轮翻页整段删；拖文件到 CLI 终端 tab 的分支（`editor.js` / `log-viewer.js`，拖到 harness 对话 tab 加为附件的那条留着）；面板样式（`.claude-*`，星形图标 `.claude-ico` 留着给顶栏按钮与 harness 欢迎页）。
+- **删掉的后端**：`/api/connect` 的 `kind == "claude"` 分支与 `ClaudeConnection`、`_bg_sessions_running`；`/api/claude/sessions|skills|note|status|transcript` 与 `/api/claude_theme` 六个路由；`claude_sessions.py` 里只服务面板的那一簇（`list_sessions`、`set_session_note` 及其解析辅助）。
+- **必须留的**（都有现役调用方，清理时别当成死代码）：`claude_conn` 的 `_resolve_claude_exe` / `ClaudeNotFoundError` / `_exe_cache`（资源探测、安装、顶栏悬浮版本、harness 会话启动）、`_get_pty`（shell 终端）、`_trust_workspace`（`harness/session.py`）、`_humanize_claude_error`（`harness/routes.py` 新建会话失败时）；`claude_sessions` 的 `list_skills`（harness 技能列表、技能仓库）与 `export_session_transcript`（harness 会话导出）；`/api/resize`（所有终端）、`/api/claude/version`、`/api/claude/api_config|profiles|…`（harness 的 API 配置）；`web-panel.js` 的「发给 Claude」（填进 harness 输入框）。
+- **MCP 迁移**：harness 输入卡「技能」钮旁加「MCP」钮（`data-hg-mcp`），点开与技能 / 模型同款的弹层（`openPop('mcp', …)`）：后端状态、后端地址、「工具 / 最近调用」两个子页签。数据源不变（`/api/ai/mcp_info`）。弹层开着每 5 秒拉一次，关掉下一拍自己停表；钮上的图标在「插头 / 断开」之间切，30 秒刷一次（`init.js` 的轮询区）。窄窗口下与其它钮一起收进「⋯」菜单。
+- **其它面板的遗留排查**：终端助手之外没有 CLI 时代的遗留。仍标着「Claude」的几处都是现役的——代理面板、设置页「Claude API 配置」（harness 的模型端点配置）、网页面板「发给 Claude」、harness 左栏的技能仓库与代理按钮。
+- **实施中的两次险情，记下来免得再犯**：① 删路由的脚本把「下一个路由的声明」也算进了函数体，一次多删了两百多行核心接口（`/api/send`、`/api/send_raw`、worker 转发等）——文件从仓库版本重建后，改成每处先断言「删除的行数恰好等于预期」、整体过语法检查再写盘。② 查 `_humanize_claude_error` 的引用方时只搜了后端顶层目录（`src/*.py`），漏了 `src/harness/`，差点把 harness 在用的函数删掉——靠「测试身份下把后端全部模块真实导入一遍」抓回来。**删后端代码前的两道保险：递归搜全目录；真实导入全部模块。**
+- 守卫：`tests/test_claude_entry_mode.py`（含 harness 模块的真实导入与「仍在使用」的依赖关系）、`tests/js/claude-entry.test.mjs`（顶栏按钮、「最近」的过滤）、`tests/js/mcp-pop.test.mjs`（MCP 弹层）。
+
+#### 8.9.1 MCP 弹层上线当天的三个问题（2026-12-01，用户实测 + 我的真机复测）
+
+用户实测「MCP 根本点不开」，后端日志里两条未捕获错误：`mcpStateRefresh is not defined`（init.js）、`window.mcpPopOpen is not a function`（harness/main.js）。修掉之后我用 ZCode 自带浏览器打开工具页面（第二个客户端，连同一个后端）把宽屏、窄屏各走了几遍，又测出两个。三个都只有真实页面才暴露，单测全绿：
+
+1. **新函数没挂 window**。`sense.js` 是 ES module，顶层函数不会自动成为全局；原来的 `refreshMcpInfo` 能用是因为文件末尾有 `window.refreshMcpInfo = refreshMcpInfo`，新加的两个漏了。当时的两道检查都管不到：L0 的 M01 只查 `window[expr]` 这种**动态**取用；我的单测把函数从源码里切出来放进 vm 执行，绕过了模块作用域。→ 补上挂载；新增守卫 `tests/test_module_exports.py`（模块里的顶层函数只要被别的文件引用就必须挂出来；调用和回调位两种形态都认；现有代码零命中，反向验证正好抓住这两个名字）。
+2. **关掉再打开，工具列表是空的**。脏检查的 key 是模块级的，弹层却是每次 `openPop` 新建的空壳 DOM；数据没变就被当成「不用填」。第一次打开正常只是因为 key 从空变成有内容。→ 每次打开清掉 key；单测补「关掉再打开」。
+3. **窄窗口下弹层溢出视口**（视口 520 时左缘 285、宽 504）。通用 `openPop` 按 `.hg-card-wrap` 的矩形算 left，窄模式下 card-wrap 只有 175 宽，弹层比它宽就被推到右边。→ 只给这个弹层加一道以视口为界的位置修正，不动通用定位；宽度定成 `min(560px, 100vw - 12px)`（原来内容撑到 746，长描述不换行）。
+
+实测的局限如实记：浏览器自动化的鼠标点击在这个嵌入面板里没送达（面板不在前台），改用页面内的点击事件驱动——走的是和用户点击相同的处理函数，页面里挂的错误收集器全程为空；后端日志在那之后没有再出现这两条错误。**真实鼠标点击和用户窗口里的观感要用户自己确认。**
+
+**教训**：前端新加跨文件调用的函数，(a) 先看它所在文件是不是 ES module，是就必须挂 window；(b) 「把函数切出来单测」证明不了它在页面上能被调到——新界面功能要在真实页面点一遍，至少「打开、关掉、再打开」和「宽、窄」两种尺寸。

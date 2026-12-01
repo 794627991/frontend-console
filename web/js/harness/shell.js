@@ -131,23 +131,17 @@ function _harnessClose(portId) {
   refreshSidebar();
 }
 
-// ---- 顶栏 Claude 按钮分派 ----
-let _claudeUiMode = null;
-async function _getClaudeUiMode() {
-  if (_claudeUiMode === null) {
-    try {
-      const j = await (await fetch('/api/theme')).json();
-      _claudeUiMode = (j.ok && j.claude_ui_mode) ? j.claude_ui_mode : 'harness';
-    } catch(_) { _claudeUiMode = 'harness'; }
-  }
-  return _claudeUiMode;
-}
-function setClaudeUiMode(m) { _claudeUiMode = m; }
-
-async function claudeButtonAction() {
-  const mode = await _getClaudeUiMode();
-  if (mode === 'cli') connectClaude();
-  else buildClaudeHarnessTab({});
+// ---- 顶栏 Claude 按钮：开 harness 界面化对话 ----
+// 2026-12-01 用户令：内嵌终端（xterm 保真跑真实 CLI）这种**打开方式**退役，
+// 设置里的「Claude 打开方式」选项一并去掉。原来这里按 config 的
+// claude_ui_mode 分派（cli → connectClaude() / harness → buildClaudeHarnessTab），
+// 现在固定走 harness。
+// **只去掉这一种打开方式**（用户令：不能影响现有 harness 功能）。第二轮
+// （2026-12-01，docs 8.9）已把 connectClaude、/api/connect kind=claude 与
+// 「Claude 面板/恢复会话」一并退役；harness 底层仍要拉起 claude 可执行文件，
+// 那套查找与环境准备（claude_conn 的共享能力）没有动。
+function claudeButtonAction() {
+  buildClaudeHarnessTab({});
 }
 
 // ---- 侧栏「机器人 / 登录」按钮：只做状态显示 + 打开 Lanzi 专栏 ----
@@ -305,4 +299,3 @@ window._harnessClose = _harnessClose;
 window.claudeButtonAction = claudeButtonAction;
 window.hgLoginRefresh = hgLoginRefresh;
 window.hgProxyRefreshState = hgProxyRefreshState;
-window.setClaudeUiMode = setClaudeUiMode;

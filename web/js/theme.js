@@ -118,16 +118,8 @@ function applyTheme(id, persist) {
         } catch(_) {}
       }
     }
-    // 活跃 claude 会话跟随换肤：改写其 --settings 临时文件，Claude 热重载立即重绘
-    if (typeof connections !== 'undefined') {
-      const hasClaude = Object.values(connections).some(c => c && c.meta && c.meta.kind === 'claude');
-      if (hasClaude) {
-        try {
-          fetch('/api/claude_theme', {method:'POST', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({light: _isLight(id)})}).catch(() => {});
-        } catch(_) {}
-      }
-    }
+    // （这里原有「活跃 claude 会话跟随换肤」一段：CLI 终端退役后没有那种连接了，
+    //   /api/claude_theme 随之删掉。2026-12-01）
     // Monaco 编辑器同步换深浅主题（未加载时静默，monaco-bridge 自行跳过）
     if (typeof monacoSyncTheme === 'function') monacoSyncTheme();
   }, 150);

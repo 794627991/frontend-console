@@ -455,15 +455,15 @@ def _publish_setup():
     rel = os.path.join(BASE, "dist", "releases")
     os.makedirs(rel, exist_ok=True)
     dst = os.path.join(rel, name)
-    shutil.copy2(src, dst)
-    # 旧的升级 zip 不再产出；留在发布目录里会让门户和老客户端继续去拿——清掉
-    for n in os.listdir(rel):
-        if n.startswith(APP_NAME + "-v") and n.endswith(".zip"):
-            try:
-                os.remove(os.path.join(rel, n))
-                print("  已清掉旧的升级 zip：%s" % n)
-            except OSError:
-                pass
+    # **发布必须原子**（对抗审计 P2）：原来直接 copy2 到最终名——同版本重打时
+    # 会把正在被客户端下载的安装包原地截断重写（拿到半截包），复制中途失败还会
+    # 在 releases 留下同名半成品。改为先落 .part、大小校验后 os.replace。
+    part = dst + ".part"
+    shutil.copy2(src, part)
+    if os.path.getsize(part) != os.path.getsize(src):
+        os.remove(part)
+        raise SystemExit("[发布] 安装包复制不完整：%s" % part)
+    os.replace(part, dst)
     h256, h1 = hashlib.sha256(), hashlib.sha1()
     with open(dst, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -500,8 +500,22 @@ def _publish_setup():
         "date": datetime.date.today().isoformat(),
         "notes": notes,
     }
-    with open(os.path.join(rel, "manifest.json"), "w", encoding="utf-8") as f:
+    # manifest 也走「临时文件 + replace」：写到一半被客户端读到就是非法 JSON
+    mpath = os.path.join(rel, "manifest.json")
+    mtmp = mpath + ".tmp"
+    with open(mtmp, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
+    os.replace(mtmp, mpath)
+    # 旧的升级 zip 不再产出；留在发布目录里会让门户和老客户端继续去拿——清掉。
+    # **必须放在 manifest 成功落盘之后**（审计 P2）：原来先删 zip——后续任一步
+    # 失败时旧 manifest 会指向已被删除的 zip，老客户端拿到死链。
+    for n in os.listdir(rel):
+        if n.startswith(APP_NAME + "-v") and n.endswith(".zip"):
+            try:
+                os.remove(os.path.join(rel, n))
+                print("  已清掉旧的升级 zip：%s" % n)
+            except OSError:
+                pass
     try:
         from src.update_server import _lan_ip, PORT
         addr = "http://%s:%s/" % (_lan_ip(), PORT)
@@ -962,9 +976,15 @@ def _write_offline_manifest():
                     "onlyoffice" if "onlyoffice" in low else None)
             if not kind:
                 continue
+            url = urls.get(kind, "")
+            if kind == "node" and low.endswith(".zip"):
+                # urls 表只列了 msi 直链；zip 按文件名推自己的官方地址
+                # （node-v24.19.0-win-x64.zip → dist/v24.19.0/ 同目录）
+                _v = name.split("-win-")[0] if "-win-" in name else ""
+                url = ("https://nodejs.org/dist/%s/%s" % (_v, name)) if _v else ""
             items.append({"kind": kind, "file": "install/" + name,
                           "size": os.path.getsize(p), "sha256": _sha256(p),
-                          "url": urls.get(kind, ""),
+                          "url": url,
                           "note": "官方直链，在线安装同源" if urls.get(kind)
                                   else "官网下载页获取"})
     oo = os.path.join(A, "onlyoffice", "onlyoffice-documentserver.exe")

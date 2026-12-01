@@ -438,39 +438,13 @@ def _drop_connecting(port_id):
 # hook 到 BaseConnection.append_line：AI 全局流挂载点（猴子补丁，import 各连接类后执行）
 # 挂基类而非 SerialPort——SSHConnection 继承基类方法，挂串口类会让 SSH 输出永远不进 /api/ai/stream
 _orig_append = BaseConnection.append_line
-def _claude_sense_ok(clean):
-    """claude 连接行进感知流的准入：TUI 重绘流切出的碎片行剔除，保留有语义的文本。
-    剔除规则（按实测 buf 特征）：
-    - 空行 / 纯符号(点线框/spinner 字符)
-    - 状态栏拆行（Model:/Context:/auto mode/agent 组合）
-    - 单字符或 2 字符以下的残片
-    - 纯分隔线(─╌▔ 构成)"""
-    s = clean.strip()
-    if len(s) < 4:
-        return False
-    if not re.search(r"[一-鿿 a-zA-Z0-9]", s):
-        return False   # 纯符号(点线/spinner)
-    if re.fullmatch(r"[─╌▔━┄┈═\s]+", s):
-        return False
-    if "Model:" in s and "Context:" in s:
-        return False   # 状态栏整行
-    if s.startswith("⏵") or "auto mode on" in s or "Effort:" in s:
-        return False
-    return True
-
 def _patched_append(self, raw_line, local_echo=False):
+    # **先执行原逻辑**（写日志文件/缓冲、行数统计——日志落盘与搜索全依赖它）。
+    # （这里原有 claude 连接的 TUI 碎片行过滤 `_claude_sense_ok`：kind='claude' 的
+    #   连接已随 CLI 终端退役整体删除，该分支永远不执行，函数一并清掉——
+    #   2026-12-01 对抗审计 P2。删它时误删过下面这行 _orig_append 调用，
+    #   全量测试 test_log_flush 四个用例当场变红——删除死代码别连带原逻辑。）
     _orig_append(self, raw_line, local_echo)
-    # claude 连接过滤后进感知流：整行排除会让感知面板在纯 claude 会话期完全空白
-    # （用户依赖它看会话动态）；但 TUI 重绘碎片（状态栏拆行/单字符/分隔线）全量
-    # 灌入无语义且误导——尤其恢复会话启动重绘一次灌 8000+ 行，须过滤
-    if getattr(self, "kind", "") == "claude":
-        clean0 = strip_ansi(raw_line)
-        if not _claude_sense_ok(clean0):
-            return
-        ts_ms = int(time.time() * 1000)
-        _broadcast_to_ai({"ts": ts_ms, "text": clean0, "port": self.port_id,
-                          "tag": classify_line(clean0)})
-        return
     ts_ms = int(time.time() * 1000)
     clean = strip_ansi(raw_line)
     _broadcast_to_ai({"ts": ts_ms, "text": clean, "port": self.port_id, "tag": classify_line(clean)})
@@ -1471,70 +1445,11 @@ def api_connect():
         return jsonify({"ok": True, "port_id": port_id, "kind": "shell",
                         "shell": shell, "cwd": p.cwd,
                         "msg": "已打开终端（%s）" % p.shell_name})
-    elif kind == "claude":
-        # Claude Code 本地终端（ConPTY 跑真实 CLI，设计见 docs/CLAUDE_CODE_INTEGRATION.md）
-        from .claude_conn import (ClaudeConnection, ClaudeNotFoundError,
-                                  _humanize_claude_error, _bg_sessions_running)
-        cwd = (data.get("cwd") or "").strip() or os.path.expanduser("~")
-        resume = (data.get("resume") or "").strip() or None
-        agents = bool(data.get("agents"))   # 显式打开 agents TUI（接管后台会话本体）
-        light_theme = bool(data.get("light_theme"))   # 前端壳体为亮色主题时注入 light 主题
-        # resume 的会话正以后台 agent 运行时，--resume 会被 claude 拒绝（红字）。
-        # 官方 attach 路径只有 agents TUI（无 CLI flag）——自动转 agents 视图，
-        # 用户在列表里回车即接管该会话本体。
-        if resume and not agents and resume in _bg_sessions_running():
-            agents = True
-            resume = None
-        if resume and not os.path.isdir(cwd):
-            return jsonify({"ok": False, "err": f"会话原目录不存在：{cwd}"}), 400
-        with _ports_lock:
-            # port_id 分配：resume 会话带 id 前缀（同会话重复打开去重）；新会话自增
-            if resume:
-                port_id = f"claude:r-{resume[:8]}"
-                if port_id in _ports:
-                    return jsonify({"ok": False, "err": "该会话已在工具内打开，请切换到对应标签页"}), 400
-            else:
-                n = 1
-                while f"claude:{n}" in _ports:
-                    n += 1
-                port_id = f"claude:{n}"
-        # a239（第5轮A3-P3-8）：ConPTY spawn 在杀软实时扫描下可达秒级，构造
-        # 移出全局 _ports_lock（SSH/串口/telnet 已同款移出——锁内 spawn 期间
-        # /api/status、/api/send、全部 _ports 读写排队，正是 210 行注释的事故
-        # 形态）。占位防同目标重入，锁内复查登记
-        if not _acquire_connecting(port_id):
-            return jsonify({"ok": False, "err": "该会话正在打开中，请稍候"}), 400
-        try:
-            with _ports_lock:
-                if port_id in _ports:
-                    return jsonify({"ok": False, "err": "该会话已在工具内打开"}), 400
-            p = None   # 预置防 NameError（同 SSH 分支）
-            try:
-                p = ClaudeConnection(cwd=cwd, resume=resume, port_id=port_id,
-                                     light_theme=light_theme, agents=agents)
-                # a267：close 移出 _ports_lock（同串口分支——锁内关卡全局 API）
-                _dup = None
-                with _ports_lock:
-                    if port_id in _ports:   # 双检：占位期间被并发抢先（理论上占位已挡）
-                        _dup = p
-                    else:
-                        _ports[port_id] = p
-                if _dup is not None:
-                    try: _dup.close()
-                    except Exception: pass
-                    return jsonify({"ok": False, "err": "该会话已在工具内打开"}), 400
-            except Exception as e:
-                # 构造内 start() 已 spawn PTY+读线程，异常必须 close 兜底（同 SSH/串口模式）
-                _ports.pop(port_id, None)
-                if p is not None:
-                    try: p.close()
-                    except Exception: pass
-                return jsonify({"ok": False, "err": _humanize_claude_error(e)}), 500
-        finally:
-            _drop_connecting(port_id)
-        return jsonify({"ok": True, "port_id": port_id, "kind": "claude",
-                        "cwd": cwd, "resume": resume,
-                        "msg": f"claude 已启动（{'恢复会话 ' + resume[:8] if resume else '新会话'}）"})
+    # 这里原有 kind == "claude" 分支：起一个 ConPTY 跑真实 claude CLI 的终端连接
+    # （ClaudeConnection，含 resume / agents TUI / 亮色主题注入）。2026-12-01 用户令，
+    # CLI 终端那种打开方式整个退役，分支一并去掉。harness 走的是 worker 的会话
+    # 进程，不经 /api/connect；claude_conn 里它还依赖的查找可执行文件与信任工作区
+    # 都还在。
     else:
         # 串口连接（默认）
         port = data.get("port")
@@ -1679,24 +1594,6 @@ def api_resize():
     except Exception as e:
         return jsonify({"ok": False, "err": str(e)}), 500
 
-@app.route("/api/claude_theme", methods=["POST"])
-def api_claude_theme():
-    """工具壳体换主题时同步所有活跃 claude 会话（settings 临时文件热重载）。
-    body: {light: true/false}——对全部 kind='claude' 连接调用 set_light_theme。"""
-    data = request.get_json(force=True)
-    light = bool(data.get("light"))
-    applied, skipped = 0, 0
-    with _ports_lock:
-        conns = [p for p in _ports.values() if getattr(p, "kind", "") == "claude"]
-    for p in conns:
-        try:
-            if p.set_light_theme(light):
-                applied += 1
-            else:
-                skipped += 1
-        except Exception:
-            skipped += 1
-    return jsonify({"ok": True, "applied": applied, "skipped": skipped})
 
 @app.route("/api/send", methods=["POST"])
 def api_send():
@@ -1920,6 +1817,27 @@ def _is_remote_session():
 # 各字段读改写整段进锁（nav_keys 同款思路，兑现其注释宣称的保护范围）
 _theme_fields_lock = threading.Lock()
 
+# AI 浏览器视口偏好的合法范围。前端 web/js/harness/ai-browser.js 的 AIBR_VIEW_LIMITS
+# 是同一组数（tests/test_ai_browser.py 钉住两边一致）；数值与 ZCode 的
+# BROWSER_VIEWPORT_LIMITS 相同
+_AIBR_VIEW_LIMITS = {"min": 320, "max": 3840, "zoomMin": 50, "zoomMax": 300}
+
+
+def _aibr_view_ok(v):
+    """AI 浏览器视口偏好的形状校验：{mode, w, h}。
+
+    mode："fit"（适应窗口）/ "fill"（平铺）/ 50~300 的整数（百分比）；w、h：320~3840
+    的整数。bool 是 int 的子类，要单独挡。"""
+    if not isinstance(v, dict):
+        return False
+    m, w, h = v.get("mode"), v.get("w"), v.get("h")
+    L = _AIBR_VIEW_LIMITS
+    if m not in ("fit", "fill"):
+        if isinstance(m, bool) or not isinstance(m, int) or not L["zoomMin"] <= m <= L["zoomMax"]:
+            return False
+    return all(isinstance(x, int) and not isinstance(x, bool) and L["min"] <= x <= L["max"]
+               for x in (w, h))
+
 
 @app.route("/api/theme", methods=["GET", "POST"])
 def api_theme():
@@ -1937,6 +1855,7 @@ def api_theme():
     if request.method == "GET":
         cfg = _load_config()
         tk = cfg.get("term_keys", {})
+        _aibr_v = cfg.get("aibr_view")
         return jsonify({"ok": True, "theme": cfg.get("theme", "deepblue"),
                         "style": cfg.get("style", "default"),
                         "sidebar_w": int(cfg.get("sidebar_w") or 0),
@@ -1960,7 +1879,10 @@ def api_theme():
                         # Claude 对话右侧分屏；关闭后 browser_* 与 devtools_* 默认目标不可用
                         "ai_browser_enabled": bool(cfg.get("ai_browser_enabled", True)),
                         "tray_prompt_shown": bool(cfg.get("tray_prompt_shown", False)),
-                        "claude_ui_mode": cfg.get("claude_ui_mode", "harness"),
+                        # 这里原有 claude_ui_mode（顶栏 Claude 按钮按它分派：harness /
+                        # cli=内嵌终端）。2026-12-01 用户令：内嵌终端这种打开方式退役，
+                        # 按钮固定开 harness，这个键不再读也不再写。老 config 里残留的
+                        # 值（哪怕是 "cli"）没有任何代码再看，留着无害，不做迁移。
                         "custom_theme": cfg.get("custom_theme", {}),
                         "term_keys": {
                             "right_action": tk.get("right_action", "ctrl_menu"),
@@ -1997,6 +1919,9 @@ def api_theme():
                                                          "fwd": "alt+arrowright"}),
                         # a286: Tab 栏模式——flat=Chrome 平铺收缩 / drawer=分组抽屉
                         "tab_mode": cfg.get("tab_mode", "flat"),
+                        # AI 浏览器的视口预设与显示缩放（2026-12-01）：形状不对的
+                        # 旧配置回 None，前端按默认处理
+                        "aibr_view": _aibr_v if _aibr_v and _aibr_view_ok(_aibr_v) else None,
                         # a357：CPU 优先提升（perf_boost）——level: normal/above_normal/high
                         "boost": {"level": (cfg.get("boost") or {}).get("level", "normal"),
                                   "power_plan": bool((cfg.get("boost") or {}).get("power_plan"))}})
@@ -2013,6 +1938,14 @@ def api_theme():
         # 白名单：只认 flat/drawer，防脏配置
         if str(data["tab_mode"]).strip() in ("flat", "drawer"):
             _save_config({**_load_config(), "tab_mode": str(data["tab_mode"]).strip()})
+    if "aibr_view" in data:
+        # AI 浏览器的视口预设与显示缩放（2026-12-01）：{mode: "fit" | "fill" | 百分比,
+        # w, h}。形状不对的不落盘（防脏配置）；前端读到后还会再校验一次
+        v = data["aibr_view"]
+        if _aibr_view_ok(v):
+            with _theme_fields_lock:       # 读改写整段进锁（见上方 _theme_fields_lock）
+                _save_config({**_load_config(), "aibr_view": {
+                    "mode": v["mode"], "w": int(v["w"]), "h": int(v["h"])}})
     if "md_preview_theme" in data:
         v = str(data["md_preview_theme"]).strip()
         if v in ("auto", "dark", "light", "paper", "github", "dracula",
@@ -2073,13 +2006,9 @@ def api_theme():
         _tk["ai_browser_enabled"] = bool(data["ai_browser_enabled"])
     if "tray_prompt_shown" in data:
         _tk["tray_prompt_shown"] = bool(data["tray_prompt_shown"])
-    if "claude_ui_mode" in data:
-        # 顶栏 Claude 按钮分派：harness=界面化聊天 tab / cli=内嵌终端（默认 harness）
-        m = str(data["claude_ui_mode"]).strip()
-        if m in ("harness", "cli"):
-            _tk["claude_ui_mode"] = m
-        else:
-            return jsonify({"ok": False, "err": "claude_ui_mode 只认 harness/cli"}), 400
+    # 这里原有一段按 claude_ui_mode（harness / cli）落盘并校验取值的分支，
+    # 2026-12-01 随「内嵌终端」打开方式一起退役（见本路由 GET 分支的说明）。
+    # 还在发这个键的旧页面（缓存未刷新）发过来也只是被忽略。
     if _tk:
         _save_config({**_load_config(), **_tk})
     # 截图全局热键（v2.3.12 设置页配置项）：值形如 'f1'/'ctrl+alt+a'/''（禁用）。
@@ -2289,7 +2218,7 @@ def api_recent():
         keep = []
         for it in data["replace"]:
             t = (it.get("type") or "").strip()
-            if t not in ("ssh", "serial", "file", "claude", "telnet", "shell") or not (it.get("key") or "").strip():
+            if t not in ("ssh", "serial", "file", "telnet", "shell") or not (it.get("key") or "").strip():
                 continue
             _e = {"type": t, "key": it["key"], "label": (it.get("label") or "").strip(),
                   "ts": it.get("ts") or 0, "data": it.get("data") or {}}
@@ -2307,9 +2236,10 @@ def api_recent():
     t = (data.get("type") or "").strip()
     # a581：补 shell（本地终端）与 telnet——设计核实实测两者原来都被 400 拒，
     # 即「最近打开」对它们从未生效（telnet 是既有缺陷，顺带修）。
-    if t not in ("ssh", "serial", "file", "claude", "telnet", "shell"):
+    # claude 条目随 CLI 终端退役（2026-12-01）：不再接受，旧数据由前端过滤
+    if t not in ("ssh", "serial", "file", "telnet", "shell"):
         return jsonify({"ok": False,
-                        "err": "type 须为 ssh/serial/file/claude/telnet/shell"}), 400
+                        "err": "type 须为 ssh/serial/file/telnet/shell"}), 400
     item = {"type": t, "key": (data.get("key") or "").strip(),
             "label": (data.get("label") or "").strip(), "data": data.get("data") or {}}
     if not item["key"]:
@@ -2869,6 +2799,11 @@ def _migrate_root_files(root):
             if n == ".wprobe" or n.endswith(".lock"):
                 continue
             if ".tmp." in n or ".fcnew." in n:
+                continue
+            # worker 运行期心跳**不随迁移走**（2026-12-01 对抗审计 P2）：它每 10 秒
+            # 重写一次，会拖慢尾差阶段（固定点跑满 3 轮）、在迁移预览里被当用户
+            # 数据展示；新 worker 重拉后会自己写。tmp 名一起排除。
+            if n == "claude_worker.heartbeat" or n.startswith("claude_worker.heartbeat."):
                 continue
             # config.json 及其备份**不随数据迁移走**（用户令 2026-11-23：config
             # 永远在 工具目录\data，它是「数据迁到了哪」的唯一记录者）。
@@ -4404,21 +4339,8 @@ def ai_mcp_info():
     })
 
 
-# ---- Claude 会话/技能发现（设计见 docs/CLAUDE_CODE_INTEGRATION.md §3.2） ----
-@app.route("/api/claude/sessions")
-def claude_sessions_list():
-    """历史会话列表（~/.claude/projects 扫描），供「最近」claude 组与 Claude 面板。"""
-    from .claude_sessions import list_sessions
-    limit = request.args.get("limit", 50, type=int)
-    return jsonify({"ok": True, "sessions": list_sessions(limit=min(max(limit, 1), 200))})
 
 
-@app.route("/api/claude/skills")
-def claude_skills_list():
-    """技能三来源列出（user/project/plugin）。"""
-    from .claude_sessions import list_skills
-    cwd = request.args.get("cwd") or None
-    return jsonify({"ok": True, "skills": list_skills(cwd)})
 
 
 # ---- 技能仓库（skills.sh 网页适配 + 安装/离线包/汉化，见 src/skills_repo.py）----
@@ -4649,6 +4571,12 @@ def skills_status():
 
 
 # ---- Claude 实时版本（v2.27：Claude 按钮 hover 显示当前 CLI 版本）----
+# 这里原有 /api/claude/sessions、/api/claude/skills、/api/claude/transcript、
+# /api/claude/note、/api/claude/status 与 /api/claude_theme 六个路由：都是 CLI 终端
+# 连接与终端助手「Claude」页签专用的（会话列表、备注、状态聚合、换肤通知）。2026-12-01
+# 用户令，那一整套退役，路由一并去掉。会话记录的扫描与导出本身还在
+# （claude_sessions.py）——harness 的技能列表与会话导出在用；顶栏悬浮版本的
+# /api/claude/version 也留着。
 _claude_ver_cache = {"ver": None, "at": 0.0}
 
 @app.route("/api/claude/version")
@@ -4672,85 +4600,10 @@ def claude_version():
                     "version": _claude_ver_cache["ver"] or ""})
 
 
-@app.route("/api/claude/transcript")
-def claude_transcript():
-    """会话转写导出（历史回看覆盖层数据源）：jsonl → 干净对话行数组。
-    一次性全量返回，前端缓存渲染——滚轮路径零网络往返（不卡顿的硬前提）。
-    查找顺序：session_id 直查；否则按 port_id 从连接对象取 resume（新会话
-    无 resume 时再从 ~/.claude/projects 取该 cwd 下 mtime 最新的 jsonl）。"""
-    from .claude_sessions import export_session_transcript
-    sid = (request.args.get("session_id") or "").strip()
-    if not sid:
-        pid = (request.args.get("port_id") or "").strip()
-        with _ports_lock:
-            p = _ports.get(pid)
-            resume = getattr(p, "resume", None) if p else None
-            cwd = getattr(p, "cwd", None) if p else None
-        if resume:
-            sid = resume
-        elif cwd:
-            # 新会话：无 resume id。取该 cwd 项目目录下 mtime 最新的 jsonl
-            # （会话开聊即落盘；用户翻的就是当前正在用的这份转写）
-            import glob as _g
-            from .claude_sessions import _projects_dir
-            proj = cwd.replace(":", "-").replace("\\", "/").replace("/", "-").replace(" ", "-")
-            cands = []
-            for f in _g.glob(os.path.join(_projects_dir(), "*", "*.jsonl")):
-                try:
-                    if os.path.basename(os.path.dirname(f)) == proj:
-                        cands.append(f)
-                except Exception:
-                    continue
-            if cands:
-                newest = max(cands, key=os.path.getmtime)
-                sid = os.path.splitext(os.path.basename(newest))[0]
-    if not sid:
-        return jsonify({"ok": False, "err": "session_id 不能为空"}), 400
-    lines, cwd = export_session_transcript(sid)
-    if lines is None:
-        return jsonify({"ok": False, "err": "找不到该会话的转写文件"}), 404
-    return jsonify({"ok": True, "session_id": sid, "cwd": cwd or "",
-                    "lines": lines, "count": len(lines)})
 
 
-@app.route("/api/claude/note", methods=["POST"])
-def claude_session_note():
-    """会话备注：{session_id, note}——note 空串清除。备注优先于 aiTitle 显示。"""
-    from .claude_sessions import set_session_note
-    data = request.get_json(force=True, silent=True) or {}
-    sid = (data.get("session_id") or "").strip()
-    if not sid:
-        return jsonify({"ok": False, "err": "session_id 不能为空"}), 400
-    notes = set_session_note(sid, data.get("note") or "")
-    return jsonify({"ok": True, "note": notes.get(sid, ""), "notes": notes})
 
 
-@app.route("/api/claude/status")
-def claude_status():
-    """聚合状态：本工具打开的 claude 连接 + 外部活跃会话数。
-    mine 行带 label：resume 会话去 sessions 列表按 session_id 匹配会话名
-    （aiTitle 优先）；新会话没名字，回退 cwd 尾段。"""
-    from .claude_sessions import list_sessions
-    with _ports_lock:
-        mine = [{"port_id": pid, "cwd": getattr(p, "cwd", ""),
-                 "resume": getattr(p, "resume", None), "alive": p.alive}
-                for pid, p in _ports.items() if getattr(p, "kind", "") == "claude"]
-    sessions = list_sessions(limit=100)
-    by_id = {s["session_id"]: s for s in sessions}
-    for m in mine:
-        s = by_id.get(m.get("resume") or "")
-        m["label"] = (s and (s.get("title") or s.get("summary"))) or \
-                     ((m.get("cwd") or "").split("\\")[-1].split("/")[-1] or m["port_id"])
-        # 带上 summary/session_id：前端运行中卡片渲染成完整会话卡（含摘要/备注入口）
-        if s:
-            m["summary"] = s.get("summary") or ""
-            m["note"] = s.get("note") or ""
-            m["active"] = s.get("active", False)
-    # 外部活跃计数排除本工具已打开的（否则同一会话被数两次：
-    # 状态行「运行中 1 + 外部活跃 1」其实是同一个，徽章虚高）
-    mine_ids = {m.get("resume") for m in mine if m.get("resume")}
-    external = [s for s in sessions if s.get("active") and s["session_id"] not in mine_ids]
-    return jsonify({"ok": True, "mine": mine, "external_active": len(external)})
 
 
 @app.route("/api/ai/mcp_report", methods=["POST"])

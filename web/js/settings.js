@@ -522,11 +522,14 @@ const _TK_OPTIONS = [
   { v: 'right_menu', n: '右键 → 直接弹菜单', d: '不需按 Ctrl，单右键即出菜单' },
   { v: 'right_paste', n: '右键 → 直接粘贴', d: '单右键立即粘贴剪贴板（PuTTY 默认风格）' },
 ];
+// 这一页原来还有一块「Claude 打开方式」（界面化对话 / 内嵌终端二选一），2026-12-01
+// 按用户令整块去掉：内嵌终端跑 CLI 这种打开方式退役，顶栏 Claude 按钮固定开
+// harness 界面化对话（harness/shell.js 的 claudeButtonAction）。只剩一个选项的
+// 单选没有意义，所以不留「界面化对话」那一项。
 async function _stRenderTermKeysPane(pane) {
   let tk = { right_action: 'ctrl_menu', auto_copy: false, term_font_size: 13, ui_zoom: 100 };
   let closeToTray = true;
   let aiBrowserOn = true;   // 2026-11-24 AI 浏览器总开关（缺省=开）
-  let claudeUiMode = 'harness';
   let snipHk = 'ctrl+alt+a';
   // v3.5.310 可配置搜索快捷键（页面内 keydown，非系统热键）
   let docHk = 'ctrl+f';
@@ -542,7 +545,6 @@ async function _stRenderTermKeysPane(pane) {
     if (j.ok && j.term_keys) tk = j.term_keys;
     if (j.ok) closeToTray = j.close_to_tray !== false;   // 缺省=开（config 旧版无此键）
     if (j.ok) aiBrowserOn = j.ai_browser_enabled !== false;   // 缺省=开（同上）
-    if (j.ok && j.claude_ui_mode) claudeUiMode = j.claude_ui_mode;   // Claude 入口分派：harness=界面化 / cli=终端
     if (j.ok && typeof j.snip_hotkey === 'string') snipHk = j.snip_hotkey || '';
     if (j.ok && typeof j.doc_search_hotkey === 'string') docHk = j.doc_search_hotkey || 'ctrl+f';
     if (j.ok && typeof j.notes_search_hotkey === 'string') notesHk = j.notes_search_hotkey || 'ctrl+alt+f';
@@ -635,20 +637,6 @@ async function _stRenderTermKeysPane(pane) {
         <div class="dd-sub">转到定义 / 查找引用 / 符号搜索（跨文件找函数）。点输入框按新键即生效。</div>
       </div>
       <div class="dd-cur" style="margin-top:8px;">
-        <div class="dd-label">Claude 打开方式</div>
-        <div class="dd-row" style="margin-top:6px;display:flex;gap:16px;flex-wrap:wrap;">
-          <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
-            <input type="radio" name="cuMode" value="harness" ${claudeUiMode === 'harness' ? 'checked' : ''} style="margin-top:3px;">
-            <span><span style="font-weight:600;">界面化对话</span><br><span style="color:var(--muted);font-size:12px;">点顶栏 Claude 开聊天界面：消息流 + 工具调用可视化（推荐）</span></span>
-          </label>
-          <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
-            <input type="radio" name="cuMode" value="cli" ${claudeUiMode === 'cli' ? 'checked' : ''} style="margin-top:3px;">
-            <span><span style="font-weight:600;">内嵌终端</span><br><span style="color:var(--muted);font-size:12px;">原方式：xterm 保真跑真实 CLI（Claude 面板恢复会话仍走终端）</span></span>
-          </label>
-        </div>
-        <div class="dd-sub" style="margin-top:4px;">两种方式可随时切换；Claude 面板「恢复会话」始终走内嵌终端。</div>
-      </div>
-      <div class="dd-cur" style="margin-top:8px;">
         <div class="dd-label">AI 浏览器</div>
         <label style="display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer;">
           <input type="checkbox" id="tkAiBrowser" ${aiBrowserOn ? 'checked' : ''}>
@@ -685,16 +673,13 @@ async function _stRenderTermKeysPane(pane) {
     const ac = pane.querySelector('#tkAutoCopy').checked;
     const ct = pane.querySelector('#tkCloseToTray').checked;
     const ab = pane.querySelector('#tkAiBrowser').checked;
-    const cu = pane.querySelector('input[name="cuMode"]:checked');
     try {
       const body = {term_keys: {right_action: ra ? ra.value : 'ctrl_menu', auto_copy: ac,
                                 term_font_size: termFontSize, ui_zoom: uiZoom},
                     close_to_tray: ct,
                     ai_browser_enabled: ab};   // AI 浏览器总开关（后端每次操作现读，保存即生效）
-      if (cu) body.claude_ui_mode = cu.value;   // Claude 入口分派（harness/cli）
       await fetch('/api/theme', {method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify(body)});
-      if (cu && typeof setClaudeUiMode === 'function') setClaudeUiMode(cu.value);   // 内存缓存同步，立即生效
       // 已开终端连接的配置热更新（下次 contextmenu 读 conn.termKeys）
       Object.values(connections).forEach(c => {
         if (c.termKeys) {
@@ -1912,10 +1897,12 @@ async function _stRenderUpdatePane(pane) {
       } else if (mode === 'dev') {
         $p('upCheck').disabled = true;
         $p('upResult').innerHTML = '<span style="color:var(--neon-orange);">源码形态不支持在线升级</span>';
-      } else if (j.dl && j.dl.kind === 'update-downloaded') {
-        // 上次下好了没装：直接给「重启以更新」
+      } else if (j.dl && (j.dl.kind === 'update-downloaded' || j.dl.kind === 'download-progress')) {
+        // 上次下好了没装 / **正在下载**（审计 P2：原来下载中打开设置页看不到进度
+        // 与取消入口）——mount 会自己对齐后端状态（进度条 / 取消 / 重启按钮）
         window.FC_UPDATE.mount($p('upResult'),
-          {has_update: true, latest: j.dl.version, current: j.current, size: j.dl.size, notes: '', downloaded: true});
+          {has_update: true, latest: j.dl.version || '', current: j.current,
+           size: j.dl.size, notes: '', downloaded: j.dl.kind === 'update-downloaded'});
       }
     }
     // v2.3.4：打包版（同事机）隐藏分发服务区块（用户定调：发布版本不能有

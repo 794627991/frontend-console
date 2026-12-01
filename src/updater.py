@@ -106,12 +106,25 @@ def _staging_dir():
 
 
 def _fetch_manifest(base, timeout=5):
-    """拉清单并校验：安装包形态、file 是纯文件名且以 .exe 结尾、带 sha256。"""
+    """拉清单并校验：安装包形态、file 是纯文件名且以 .exe 结尾、带 sha256。
+
+    对抗审计 P2（2026-12-01）：响应体限长；size/notes/version 统一强制类型——
+    畸形清单（size="abc"、notes 是对象）不再让 check_update / run_update 抛
+    500 HTML，前端只看到「JSON 解析失败」。"""
     url = base + "manifest.json"
     req = urllib.request.Request(url, headers={"User-Agent": "frontend-console-updater"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = r.read()
+        data = r.read(1 << 20)          # 清单不可能超过 1MB
     m = json.loads(data.decode("utf-8"))
+    if not isinstance(m, dict):
+        raise ValueError("manifest 不是对象")
+    try:
+        m["size"] = max(0, int(m.get("size") or 0))
+    except (TypeError, ValueError):
+        m["size"] = 0
+    if not isinstance(m.get("notes"), str):
+        m["notes"] = ""
+    m["version"] = str(m.get("version") or "")
     for k in ("version", "file", "sha256"):
         if not m.get(k):
             raise ValueError("manifest 缺字段 %s" % k)
@@ -225,18 +238,30 @@ def check_update():
     downloaded = False
     with _LOCK:
         busy = _STATE["kind"] == "download-progress"
-    if has and not busy:
-        # 顺手清理：与这次待装包无关的旧包（上次没装成的、换了版本的）
-        _cleanup_staging(staging, keep=m["file"])
-        downloaded = _staged_ok(m, staging)
-        _set(kind="update-downloaded" if downloaded else "update-available",
-             version=latest, sha256=str(m.get("sha256") or ""), file=m["file"],
-             size=int(m.get("size") or 0), got=0, total=0, err="")
-    elif not has and not busy:
-        _cleanup_staging(staging, keep=None)
-        _set(kind="idle", version="", sha256="", file="", size=0, got=0, total=0, err="")
+        if not busy:
+            try:
+                # **判定 + 清理 + 落状态必须在同一临界区**（对抗审计 P2）：
+                # 原来出锁后才清理/写状态，并发的 start_download 可在这两步之间
+                # 把状态置 download-progress 并开线程写 .part，随后被这里删掉
+                # 并覆盖状态（两个线程写同一个 .part）。
+                if has:
+                    _cleanup_staging(staging, keep=m["file"])
+                    downloaded = _staged_ok(m, staging)
+                    _STATE.update(kind="update-downloaded" if downloaded else "update-available",
+                                  version=latest, sha256=str(m.get("sha256") or ""),
+                                  file=m["file"], size=int(m.get("size") or 0),
+                                  got=0, total=0, err="")
+                else:
+                    _cleanup_staging(staging, keep=None)
+                    _STATE.update(kind="idle", version="", sha256="", file="",
+                                  size=0, got=0, total=0, err="")
+            except OSError as e:
+                # 暂存目录被占用/权限问题时不再 500：如实报告，状态保持原样
+                return {"ok": True, "current": cur, "configured": True, "mode": mode,
+                        "latest": latest, "has_update": has, "downloading": False,
+                        "err": "暂存目录不可用：%s" % str(e)[:150]}
     return {"ok": True, "current": cur, "configured": True, "mode": mode,
-            "latest": latest, "has_update": has,
+            "latest": latest, "has_update": has, "downloading": busy,
             "notes": (m.get("notes") or "")[:4000],
             "size": m.get("size") or 0, "date": m.get("date") or "",
             "file": m.get("file") or "", "downloaded": downloaded}
@@ -299,9 +324,13 @@ def _download(base, m):
             except Exception:
                 got = 0
                 _rm(dst + ".part")
-                if attempt == 2:
+                if attempt == 2 or _CANCEL.is_set():
                     raise
                 time.sleep(1)
+                if _CANCEL.is_set():      # 重试等待期间点了取消：立刻生效
+                    raise KeyboardInterrupt
+        if _CANCEL.is_set():              # 大包哈希可能几十秒，之前不查取消
+            raise KeyboardInterrupt
         if m.get("size") and os.path.getsize(dst + ".part") != int(m["size"]):
             raise ValueError("下载不完整（%d 字节，应为 %d）" % (os.path.getsize(dst + ".part"), int(m["size"])))
         if _sha256(dst + ".part").lower() != str(m["sha256"]).lower():
@@ -338,12 +367,27 @@ def run_update():
     try:
         m = _fetch_manifest(base)
     except Exception as e:
-        return False, "获取升级信息失败：%s" % str(e)[:150]
+        # 发布机不在线是常态（代码里其他注释自己说的）——「已下载」的包本地就能
+        # 校验：update-info.json 记了文件名 / sha256 / 版本。清单拿不到时退回本地
+        # 记录继续（对抗审计 P2：原来已下载也装不了），校验口径不放松。
+        m = None
+        staging0 = _staging_dir()
+        info = _read_info(staging0) if staging0 else None
+        if info and info.get("fileName") and info.get("sha256")                 and _ver_tuple(info.get("version")) > _ver_tuple(APP_VERSION):
+            p0 = os.path.join(staging0, str(info["fileName"]))
+            if os.path.isfile(p0) and                     _sha256(p0).lower() == str(info["sha256"]).lower():
+                m = {"file": str(info["fileName"]), "sha256": str(info["sha256"]),
+                     "version": str(info.get("version") or ""),
+                     "size": os.path.getsize(p0)}
+        if m is None:
+            return False, "获取升级信息失败：%s" % str(e)[:150]
     if _ver_tuple(m.get("version")) <= _ver_tuple(APP_VERSION):
         return False, "已是最新版本（v%s）" % APP_VERSION
     staging = _staging_dir()
     p = os.path.join(staging, m["file"])
     if not os.path.isfile(p):
+        # 状态必须回退：卡在 update-downloaded 时前端两个按钮互相顶死（审计 P2）
+        _set(kind="update-available", err="")
         return False, "安装包还没下载——先点「下载更新」"
     if not _staged_ok(m, staging) or _sha256(p).lower() != str(m["sha256"]).lower():
         # 安装前的最终校验：宁可重下，不装一个来路不明的可执行文件
@@ -357,8 +401,12 @@ def run_update():
     # 起壳的第二实例：单实例锁把它转给正在运行的那一个（second-instance），由它校验
     # 路径后「先优雅收尾、再拉起安装器」。本进程不自己拉安装器：那样壳还开着，
     # 安装器会去结束它、后端的清理链也会被截断
-    subprocess.Popen([shell, _INSTALL_FLAG, p], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                     creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
-                     | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    try:
+        subprocess.Popen([shell, _INSTALL_FLAG, p], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
+                         | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    except Exception as e:
+        # Popen 失败（壳 exe 被锁等）不能 500 HTML——前端只看到 JSON 解析错误
+        return False, "拉起安装器失败：%s" % str(e)[:150]
     return True, None

@@ -49,6 +49,7 @@ function mk(t) {
       quit: () => { rec.quit += 1; },
       relaunch: () => { rec.relaunch += 1; },
       exit: (c) => { rec.exit = c; },
+      getVersion: () => '2.4.4',          // 版本单调性校验（审计 P2）依赖它
     },
     path, fs,
     // 后端的优雅收尾：由测试决定它什么时候完成（受控的 Promise）
@@ -56,7 +57,21 @@ function mk(t) {
     _snipDestroy: () => { rec.snip += 1; },
     win: { isDestroyed: () => false, destroy: () => { rec.destroyed += 1; },
            webContents: { send: (ch, msg) => rec.ipc.push([ch, msg]) } },
-    spawn: (exe, args, opts) => { rec.spawn.push([exe, args, opts]); return { unref() {} }; },
+    // spawn 的失败在真实 Electron 里是**异步 'error' 事件**（try/catch 抓不到）：
+    // 桩必须带 on/emit，成功路径默认异步发 'spawn'（2026-12-01 审计修复配套）
+    spawn: (exe, args, opts) => {
+      rec.spawn.push([exe, args, opts]);
+      const ls = {};
+      const child = {
+        on(ev, fn) { (ls[ev] = ls[ev] || []).push(fn); return child; },
+        unref() {},
+        emit(ev, arg) { for (const fn of (ls[ev] || [])) fn(arg); },
+      };
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    },
+    // 主进程的 5 秒 spawn 兜底计时器：unref 掉，别拖住测试进程
+    setTimeout: (fn, ms) => { const h = setTimeout(fn, ms); if (h.unref) h.unref(); return h; },
     log: (m) => rec.logs.push(String(m)),
     reallyQuitting: false,
   };
@@ -142,6 +157,27 @@ test('校验不过：壳不退出，把原因告诉前端', (t) => {
   }
 });
 
+test('降级包被拒：文件名版本不高于当前版本时拒绝执行、壳不退出', (t) => {
+  // 对抗审计 P2：第二实例入口谁都能调，只校验位置+文件名形状时，旧版/被替换的
+  // 同名包可以绕过后端「只升不降」让运行中的应用退出并执行它
+  const { ctx, rec, staging, inst } = mk(t);
+  const oldPkg = path.join(staging, '前端控制台-Setup-2.4.3.exe');
+  fs.writeFileSync(oldPkg, 'setup-old');
+  const n = rec.ipc.length;
+  ctx.run(oldPkg);
+  assert.equal(rec.quitChain, 0, '不进入退出链');
+  assert.equal(rec.quit, 0);
+  assert.equal(rec.relaunch, 0);
+  assert.equal(rec.ipc.length, n + 1);
+  assert.match(rec.ipc[n][1], /版本不高于当前版本/);
+  // 同版本重装也拒（只认更高的）
+  const same = path.join(staging, '前端控制台-Setup-2.4.4.exe');
+  fs.writeFileSync(same, 'setup-same');
+  ctx.run(same);
+  assert.equal(rec.quitChain, 0);
+  assert.match(rec.ipc[n + 1][1], /版本不高于当前版本/);
+});
+
 test('开发形态（没打包）不装；已在退出中不重复走', (t) => {
   const { ctx, rec, pkg } = mk(t);
   ctx.app.isPackaged = false;
@@ -154,9 +190,37 @@ test('开发形态（没打包）不装；已在退出中不重复走', (t) => {
   assert.equal(rec.quitChain, 0);
 });
 
-test('安装器拉起失败：壳已经收尾了，把应用重新拉起来而不是死掉', async (t) => {
+test('安装器拉起失败（异步 error 事件）：壳已经收尾了，把应用重新拉起来而不是死掉', async (t) => {
   const { ctx, rec, pkg, release } = mk(t);
-  ctx.spawn = () => { throw new Error('EACCES'); };
+  // 真实失败形态：spawn 不抛同步异常，而是在 ChildProcess 上异步发 'error'
+  // （EACCES/ENOENT/被安全软件锁住）。旧的同步 try/catch 抓不到这一种——
+  // 2026-12-01 对抗审计实锤：那种实现下壳会直接退出、安装器没起来。
+  let child = null;
+  ctx.spawn = (exe, args, opts) => {
+    rec.spawn.push([exe, args, opts]);
+    const ls = {};
+    child = {
+      on(ev, fn) { (ls[ev] = ls[ev] || []).push(fn); return child; },
+      unref() {},
+      emit(ev, arg) { for (const fn of (ls[ev] || [])) fn(arg); },
+    };
+    return child;
+  };
+  ctx.run(pkg);
+  release();
+  await new Promise((r2) => setImmediate(r2));
+  assert.ok(child, '安装器没被 spawn');
+  child.emit('error', new Error('EACCES'));      // 异步失败事件
+  await new Promise((r2) => setImmediate(r2));
+  assert.equal(rec.relaunch, 1, '失败后把应用拉回来');
+  assert.equal(rec.exit, 1);
+  assert.equal(rec.quit, 0, '安装器没起来时壳不能正常退出');
+  assert.ok(rec.logs.some((l) => /拉起失败/.test(l)));
+});
+
+test('安装器拉起抛同步异常（参数非法等）：同样走「重新拉起应用」兜底', async (t) => {
+  const { ctx, rec, pkg, release } = mk(t);
+  ctx.spawn = () => { throw new Error('EINVAL'); };
   ctx.run(pkg);
   release();
   await new Promise((r2) => setImmediate(r2));

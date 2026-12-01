@@ -2688,26 +2688,14 @@ async function openDroppedFile(path, fromRecent, forceTool) {
     connections[activePortId].hashFile(path);
     return;
   }
-  // 拖到 claude 终端 tab 上的文件：claude 输入框不吃原生拖拽，直接把路径
-  // 当文本"打字"进终端（termSendRaw 走 /api/send_raw，claude 收到路径字符串
-  // 就能读文件——图片也能识图）。用户正对着 claude tab 拖，意图明确，不该弹打开方式。
-  // fromRecent=true（「最近」快捷打开）时跳过：点快捷项的意图是打开文件本身，
-  // 若当前活动 tab 恰好是 claude 会话，路径会被灌进对话输入框（"被 claude 拦截"）。
-  if (!fromRecent && !forceTool && activePortId && connections[activePortId] &&
-      connections[activePortId].meta && connections[activePortId].meta.kind === 'claude') {
-    const safe = path.replace(/\\/g, '/');
-    for (let i = 0; i < safe.length; i++) {
-      const code = safe.charCodeAt(i);
-      if (code < 128) termSendRaw(activePortId, [code]);
-      else { for (const b of new TextEncoder().encode(safe[i])) termSendRaw(activePortId, [b]); }
-    }
-    showBanner('已把路径发给 Claude（回车确认发送）', 3000);
-    return;
-  }
   // v2.2.1：拖到 Claude 对话 tab（界面化 harness）上的文件 → 直接作为对话
-  // 附件（发送时随消息带上，Claude Read 原路径）。此前只有 CLI 终端 tab 有
-  // 分支，harness tab 拖文件掉到 openFileSmart 变"打开文件"（用户实锤回归：
-  // 最开始拖进对话就是给 claude 的）。fromRecent=true 同上跳过。
+  // 附件（发送时随消息带上，Claude Read 原路径）。没有这个分支时 harness tab
+  // 拖文件会掉到 openFileSmart 变"打开文件"（用户实锤回归：最开始拖进对话
+  // 就是给 claude 的）。
+  // fromRecent=true（「最近」快捷打开）时跳过：点快捷项的意图是打开文件本身，
+  // 不该被当前恰好活动的对话 tab 截走。
+  // （它上面原有「拖到 CLI 终端 tab → 把路径当文本打进终端」的分支，2026-12-01
+  //   随 CLI 终端那种方式一起退役。）
   if (!fromRecent && activePortId && connections[activePortId] &&
       connections[activePortId].meta && connections[activePortId].meta.kind === 'harness' &&
       !forceTool && typeof window.harnessAddFilesByPath === 'function') {

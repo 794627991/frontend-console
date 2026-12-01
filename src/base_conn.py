@@ -288,7 +288,7 @@ class BaseConnection:
         返回 True 表示已触发（alive 且允许重连）。"""
         if not self.alive:
             return False
-        # 子类无重连语义（claude_conn 返回 False）时也允许试——统一走 _io_reconnect
+        # 子类声明不重连（_io_reconnect 返回 False）时也允许试——统一走 _io_reconnect
         self._reconn_kick.set()
         threading.Thread(target=self._reconnect_once, daemon=True).start()
         return True

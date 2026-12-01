@@ -85,8 +85,6 @@
 
   /* 终端内联输入行（v0.3.0 已弃用，xterm 自带输入；保留样式以防残留引用） */
   .term-input-line { display: none; }
-  /* 备注弹窗输入框：SSH 连接弹窗同款（.conn-form input）——背景/边框/圆角/聚焦光环一致 */
-  #claudeNoteModal input.note-input { width: 100%; background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-size: 13px; outline: none; }  /* 底部留白 1 行高，与终端一致 */
   .vlist-inner { position: relative; width: 100%; }
 
   /* 全屏覆盖容器（top 等）—— v0.3.0：xterm 自身处理全屏序列，此 overlay 仅作"全屏模式"提示条 */

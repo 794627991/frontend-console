@@ -71,7 +71,7 @@ function buildTerminal(portId, meta) {
   // 第4轮盲测实锤（高）：label 裸 span 无 .label 类（无 overflow/min-width:0 约束）——
   // tab 压缩时文本不收缩把 ✕ 顶出 tab 被 overflow:hidden 裁掉（6 tab 时 5/6 的 ✕ 不可见
   // 不可点）。补 .label 类与全站其他 tab（editor/hex/log/...）对齐，省略号生效 ✕ 保位
-  tab.innerHTML = `<span class="led"></span><span class="label">${esc(meta.label || portId)}</span><span class="baud" style="color:var(--muted);font-size:10px;">${meta.kind === 'ssh' || meta.kind === 'claude' || meta.kind === 'telnet' || meta.kind === 'shell' ? '' : '@'+meta.baud}</span> <span class="close" title="关闭">✕</span>`;
+  tab.innerHTML = `<span class="led"></span><span class="label">${esc(meta.label || portId)}</span><span class="baud" style="color:var(--muted);font-size:10px;">${meta.kind === 'ssh' || meta.kind === 'telnet' || meta.kind === 'shell' ? '' : '@'+meta.baud}</span> <span class="close" title="关闭">✕</span>`;
   tab.onclick = (e) => {
     if (e.target.classList.contains('close')) { e.stopPropagation(); closeConnection(portId); return; }
     window.switchTab(portId);
@@ -82,7 +82,7 @@ function buildTerminal(portId, meta) {
   wrap.dataset.portId = portId;
   wrap.style.display = 'none';
   wrap.innerHTML = `
-    ${(meta.kind === 'claude' || meta.kind === 'shell') ? '' : `
+    ${meta.kind === 'shell' ? '' : `
     <div class="term-toolbar">
       <button class="lv-btn term-tb-pause" title="暂停/恢复滚屏"><span>${ICO16.pause}</span> 暂停</button>
       <button class="lv-btn term-tb-clear" title="清屏（只清显示，缓冲历史不丢）">⊘ 清屏</button>
@@ -110,9 +110,10 @@ function buildTerminal(portId, meta) {
 
   // 终端工具栏（仿日志 tab 的 log-viewer-toolbar）：串口/SSH 专属功能按钮
   // 放连接区内，tab 栏保持整洁——按钮只作用于本连接
-  // claude 终端不渲染工具栏（上面的 innerHTML 已跳过）：串口专属功能（清屏/时间戳/
-  // 暂停滚屏/新日志）对 claude 无意义，^C/^D/跳底也不再要——按需求整栏去掉。
-  const _noTb = (meta.kind === 'claude' || meta.kind === 'shell');
+  // shell 终端不渲染工具栏（上面的 innerHTML 已跳过）：串口专属功能（清屏/时间戳/
+  // 暂停滚屏/新日志）对它无意义，^C/^D/跳底也不再要——按需求整栏去掉。
+  // （原来并列的还有 claude 终端；2026-12-01 那种连接随 CLI 终端退役。）
+  const _noTb = (meta.kind === 'shell');
   const tb = _noTb ? {} : {
     pause: wrap.querySelector('.term-tb-pause'),
     clear: wrap.querySelector('.term-tb-clear'),
@@ -202,7 +203,7 @@ function buildTerminal(portId, meta) {
     // CLI 终端（子代理输出容器，20 轮审查滚到 5.5 万节点/台实测）限 1 万行
     //（输出在会话流/histcache 另有一份，可回看）；串口终端保留 10 万长
     // 回滚（用户拍板），两者互不影响
-    scrollback: (meta.kind === 'claude' || meta.kind === 'shell') ? 10000 : 100000,
+    scrollback: meta.kind === 'shell' ? 10000 : 100000,
     allowProposedApi: true,
     convertEol: false,        // 保留原始 \r\n，设备输出原样
     theme: _termThemeFor(document.documentElement.getAttribute('data-theme') || 'deepblue'),
@@ -264,8 +265,7 @@ function buildTerminal(portId, meta) {
   conn.term.onResize(({cols, rows}) => {
     // a581：shell 是标准 PTY 应用，比 ssh 更需要尺寸同步（长命令回显按列宽
     // 回绕，不同步必错位）
-    if (!conn.meta || !(conn.meta.kind === 'claude' || conn.meta.kind === 'ssh'
-        || conn.meta.kind === 'shell')) return;
+    if (!conn.meta || !(conn.meta.kind === 'ssh' || conn.meta.kind === 'shell')) return;
     clearTimeout(conn._resizeTimer);
     conn._resizeTimer = setTimeout(() => {
       if (connections[portId] !== conn) return;
@@ -382,28 +382,8 @@ function buildTerminal(portId, meta) {
     showCtxMenu(e.clientX, e.clientY, conn);
   });
 
-  // ---- claude TUI 滚轮 → PgUp/PgDn（最初方案，唯一模式）----
-  // claude TUI 只在流式生成中响应 PgUp/PgDn（打开 transcript 滚动视图，只翻内容
-  // 不动输入框），生成结束视图自动关闭；空闲时穷举实测无任何键能开滚动视图。
-  // 滚轮一律转 PgUp/PgDn：生成中即翻即响应；空闲时按键被 TUI 吃掉、无副作用。
-  // （此前几轮的双模式分流/_rawVol 判据方案全部回退——生成中/空闲判据误判导致
-  //  "滚轮不响应"反复翻车，宁可空闲滚轮无效也不牺牲生成中翻阅的可靠性。）
-  conn._wheelAcc = 0;
-  conn.xtermWrap.addEventListener('wheel', e => {
-    if (!(conn.meta && conn.meta.kind === 'claude')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const dir = e.deltaY > 0 ? 1 : -1;
-    if (Math.sign(conn._wheelAcc) !== dir) conn._wheelAcc = 0;   // 反向时丢半截累积，防抖
-    conn._wheelAcc += e.deltaY;
-    const lines = Math.trunc(conn._wheelAcc / 40);   // 40 Δ/行
-    if (!lines) return;
-    conn._wheelAcc -= lines * 40;
-    const seq = lines > 0 ? '\x1b[6~' : '\x1b[5~';   // PgDn / PgUp（实测有效）
-    const bytes = [];
-    for (let i = 0; i < seq.length; i++) bytes.push(seq.charCodeAt(i));
-    termSendRaw(portId, bytes);
-  }, {capture: true, passive: false});
+  // （这里原有「claude TUI 滚轮 → PgUp/PgDn」一段：给 CLI 终端连接挂一个滚轮
+  //   监听，把滚动换算成翻页键发给 TUI。2026-12-01 那种连接退役，整段删掉。）
 
   // ---- xterm 输入 → 串口 ----
   // v2.27.16：拦掉 xterm 的原生 paste 事件——Ctrl+V 已由 attachCustomKeyEventHandler
@@ -414,12 +394,6 @@ function buildTerminal(portId, meta) {
   conn.xtermWrap.addEventListener('paste', e => { e.preventDefault(); e.stopImmediatePropagation(); }, { capture: true });
   conn.term.onData(data => {
     if (conn.paused) return;
-    // claude 空闲翻页中开始打字：立刻跳回底部——全翻模式下输入框画在缓冲区
-    // 底部（claude 不切备用屏），翻上去后不可见，不跳回用户会以为输入丢了
-    if (conn.meta && conn.meta.kind === 'claude' && !conn.autoScroll) {
-      conn.autoScroll = true;
-      try { conn.term.scrollToBottom(); } catch(e){}
-    }
     // data 是字符串（已按字符拆分），编码为字节发送
     const bytes = [];
     for (let i = 0; i < data.length; i++) {
@@ -444,7 +418,7 @@ function buildTerminal(portId, meta) {
   // （提示条「top/htop」对 claude 完全不适用且遮挡界面）；串口/SSH 场景保持不变
   // a581：shell 也不建——cmd 的 `cls`/PowerShell 的 `Clear-Host` 发 \x1b[2J，
   // 命中 ansi_utils 的全屏强判据，一开终端就误报「全屏模式」黄条遮界面。
-  if (meta.kind !== 'claude' && meta.kind !== 'shell') {
+  if (meta.kind !== 'shell') {
     const overlay = document.createElement('div');
     overlay.className = 'screen-overlay';
     overlay.dataset.screen = portId;

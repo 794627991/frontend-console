@@ -84,6 +84,7 @@ function buildClaudeHarnessTab(opts = {}) {
               <button class="hg-chip hg-chip-ico" data-hg-snip title="截图并标注（Snipaste 式框选/箭头/马赛克/文字；确认后自动挂为附件并复制剪贴板）">${ICO.camera}</button>
               <button class="hg-chip" data-hg-perm title="工具执行权限：自动执行（点击切换每次确认）">${ICO.shield}</button>
               <button class="hg-chip hg-chip-ico" data-hg-skill title="加载技能（插入 /技能名）">${ICO.zap}</button>
+              <button class="hg-chip hg-chip-ico" data-hg-mcp title="MCP：后端地址 / 已注册工具 / 最近调用">${ICO.plug}</button>
               <span class="hg-flex1"></span>
               <span class="hg-activity" data-hg-activity style="display:none"></span>
               <span class="hg-cost" data-hg-cost></span>
@@ -98,6 +99,7 @@ function buildClaudeHarnessTab(opts = {}) {
                 <button class="hg-more-item" data-hg-more-item="snip">${ICO.camera} 截图标注</button>
                 <button class="hg-more-item" data-hg-more-item="perm">${ICO.shield} 权限：<span data-hg-more-permval>自动执行</span></button>
                 <button class="hg-more-item" data-hg-more-item="skill">${ICO.zap} 加载技能</button>
+                <button class="hg-more-item" data-hg-more-item="mcp">${ICO.plug} MCP</button>
                 <button class="hg-more-item" data-hg-more-item="think">思考深度：<span data-hg-more-thinkval>默认</span></button>
                 <button class="hg-more-item" data-hg-more-item="model">模型：<span data-hg-more-modelval>模型</span></button>
               </div>
@@ -1909,6 +1911,15 @@ function buildClaudeHarnessTab(opts = {}) {
     if (_HG.pop === 'skill') { closePop(); return; }
     await skillPopOpen(e.currentTarget);
   };
+  // MCP（2026-12-01 用户令）：终端助手的 Claude 页签整个退役，原来的 MCP 子页
+  // （后端地址 / 已注册工具 / 最近调用）挪到输入卡「技能」旁边，与技能、模型
+  // 走同一套弹层。拉取与填充在 sense.js（mcpPopOpen / refreshMcpInfo），这里只管
+  // 开关与锚点；按钮上的运行状态由 sense.js 低频刷新，建 tab 时先刷一次。
+  _hgQ('[data-hg-mcp]').onclick = (e) => {
+    if (_HG.pop === 'mcp') { closePop(); return; }
+    window.mcpPopOpen(e.currentTarget);
+  };
+  try { window.mcpStateRefresh(); } catch (_) {}
   // v2.25：每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
   // 旧实现只在 tab 存续期拉一次，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
@@ -2070,8 +2081,10 @@ function buildClaudeHarnessTab(opts = {}) {
   const _hgMoreBtn = _hgQ('[data-hg-more]');
   const _hgMoreMenu = _hgQ('[data-hg-moremenu]');
   const _hgInputCard = _hgQ('.hg-input-card');
-  // 阀值 600 是算出来的：左侧四钮 28×4 + 权限 28 + 思考 60 + 模型上限 200
-  // + 5 个 gap 40 ≈ 440，右侧 flex1 + 圆环/百分比 + 发送 32 ≈ 130，合计 ~570。
+  // 阀值 600 是算出来的：左侧五个 28 宽的钮（附件、截图、权限、技能、MCP；
+  // 「⋯」默认不占位）+ 思考 60 + 模型上限 200 + 6 个 gap 48 ≈ 448，右侧 flex1
+  // + 圆环/百分比 + 发送 32 ≈ 130，合计 ~578，在 600 以内。（2026-12-01 底栏
+  // 多了「MCP」一钮：28 + 8，算下来仍有余量，阀值不动。）
   const _HG_NARROW_W = 600, _HG_NARROW_W2 = 300;
   function _hgNarrowSync() {
     if (!_hgInputCard) return;
@@ -2134,6 +2147,7 @@ function buildClaudeHarnessTab(opts = {}) {
       // 下面几个走 popover：先收起菜单，再用「⋯」按钮当锚点
       _hgMoreClose();
       if (k === 'skill') skillPopOpen(_hgMoreBtn);
+      else if (k === 'mcp') window.mcpPopOpen(_hgMoreBtn);
       else if (k === 'perm') permPopOpen(_hgMoreBtn);
       else if (k === 'think') thinkPopOpen(_hgMoreBtn);
       else if (k === 'model') modelPopOpen(_hgMoreBtn);

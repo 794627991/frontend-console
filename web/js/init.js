@@ -15,7 +15,6 @@ function _reportPerf() {
 loadPorts();
 refreshGlobalStatus();
 connectAiSSE();
-refreshMcpInfo();
 loadRecentList();  // 最近打开列表（SSH/串口/文件 快捷重开）
 // 渐隐滚动条已全站自动托管（util.js MutationObserver,含工具面板全部容器）
 if (typeof monacoWarmup === 'function') monacoWarmup();  // v2.2.2：空闲预热编辑器引擎，首开文件不再数秒白屏
@@ -38,11 +37,8 @@ if (typeof monacoWarmup === 'function') monacoWarmup();  // v2.2.2：空闲预�
   } catch(_) {}
 })();
 
-if (typeof refreshClaudePanel === 'function') refreshClaudePanel();
-// ↑ 启动即拉一次会话数据：_claudeTitleMap（session_id→备注/aiTitle）建好后
-// renderRecentList 才能把「最近」claude 条目显示成备注名——否则启动时 map 为空，
-// 全部回退固化 label「Claude · 目录名」，分不清开的是哪个会话（面板可见时的
-// 5s 轮询只在面板开着时兜底刷新）
+// （这里原有启动时拉一次 Claude 面板数据的两行——为了给「最近」里的 claude 条目
+//   换显示名。2026-12-01 面板与 claude 条目一起退役。）
 renderCmdPane();  // 命令 tab 是默认激活面板，启动即渲染（否则空面板要切走再切回才刷新）
 // v2.2.0（v3.5.9R 用户纠偏回退）：页头版本徽标/页面标题动态取自工具版本
 // 单一源（src/version.py）——harness 迭代号只归 ⓘ 双行显示，前端控制台
@@ -136,8 +132,14 @@ $('btnNewFile').onclick = (e) => newFileMenuShow(e.currentTarget);  // v2.27「�
                <div style="height:100%;width:${p}%;background:var(--accent,#5b9cff);transition:width .2s;"></div></div>
              <span style="font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);min-width:120px;">${mb(d.got)}${d.total ? ' / ' + mb(d.total) : ''}</span>
              <button class="btn ghost" data-fc-cancel>取消</button></div>`;
-        container.querySelector('[data-fc-cancel]').onclick = () => {
-          stopPoll(); getJson('/api/update/cancel', {method: 'POST'}).catch(() => {});
+        container.querySelector('[data-fc-cancel]').onclick = (e) => {
+          // **不 stopPoll**（审计 P2）：后端在连接/重试等待/哈希阶段不能立刻响应
+          // 取消，点完就停轮询会让进度条永久冻结在最后一帧、看不到「已取消」。
+          // 按钮先改成「正在取消…」，轮询继续，由后端状态落定后切界面。
+          const b = e.currentTarget;
+          b.disabled = true;
+          b.textContent = '正在取消…';
+          getJson('/api/update/cancel', {method: 'POST'}).catch(() => {});
         };
         return;
       }
@@ -167,6 +169,11 @@ $('btnNewFile').onclick = (e) => newFileMenuShow(e.currentTarget);  // v2.27「�
         if (!r.ok) { m.fail(r.err || '下载没能开始'); return; }
       } catch (e) { m.fail(String(e)); return; }
       draw();
+      startPoll();
+    }
+
+    // 下载进度轮询（启动弹窗与设置页共用；mount 时若发现「正在下载」也走它）
+    function startPoll() {
       stopPoll();
       m.timer = setInterval(async () => {
         try {
@@ -195,10 +202,33 @@ $('btnNewFile').onclick = (e) => newFileMenuShow(e.currentTarget);  // v2.27「�
         const r = await getJson('/api/update/run', {method: 'POST'});
         if (!r.ok) { m.fail(r.err || '升级没能开始'); return; }
         // 成功：壳开始收尾，本界面随进程退出
+        // 但壳受理后没有 ack——第二实例被杀、单实例 IPC 异常或被安全软件拦截时，
+        // 界面会永久停在「正在关闭工具」。40 秒没有进展就回落到可重试的界面
+        // （保留「重启以更新」按钮，审计 P2）。
+        if (m._closeT) clearTimeout(m._closeT);
+        m._closeT = setTimeout(() => {
+          if (m.dead) return;
+          m.dl = {kind: 'update-downloaded', version: m.j.latest, size: m.j.size,
+                  err: '升级没有响应（可能被安全软件拦截或进程被杀）——可以再试一次'};
+          draw();
+        }, 40000);
       } catch (e) { m.fail(String(e)); }
     }
 
-    draw();
+    // 挂载时先对齐后端的进行中状态（审计 P2）：用户在启动弹窗开始下载后关掉它，
+    // 再打开设置页——原来只认 j.downloaded，看不到任何进度/取消入口。
+    (async () => {
+      try {
+        const st = await state();
+        if (st.ok && st.dl && st.dl.kind === 'download-progress') {
+          m.dl = { ...st.dl };
+        } else if (j && j.downloading && !m.dl) {
+          m.dl = {kind: 'download-progress', got: 0, total: m.j.size || 0};
+        }
+      } catch (_) {}
+      draw();
+      if (m.dl.kind === 'download-progress') startPoll();
+    })();
     return m;
   }
 
@@ -239,7 +269,7 @@ $('btnDiff').onclick = openDiffPicker;  // 文件对比（原生选两份 → Di
 $('btnBitCalc').onclick = buildBitCalcTab;  // 程序员计算器（寄存器位编辑+位运算+表达式）
 $('btnVcs').onclick = buildVcsPanelTab;    // 版本控制（git/svn 工作副本，a434 独立于 Claude）
 $('btnFiles').onclick = showFilesModal;  // 文件列表弹窗（打开已有文件）
-$('btnClaude').onclick = claudeButtonAction;  // Claude 入口：按设置分派——默认界面化 harness tab（claude-harness.js），设置可切回 CLI 终端
+$('btnClaude').onclick = claudeButtonAction;  // Claude 入口：开界面化 harness tab（claude-harness.js）；内嵌终端那种打开方式已退役（2026-12-01）
 // v2.27：Claude 按钮 hover 显示实时 CLI 版本（用户要求）——后端真跑
 // claude --version（60s 缓存），拿到就替换 index.html 里的静态描述
 fetch('/api/claude/version').then(r => r.json()).then(j => {
@@ -304,12 +334,11 @@ try { window.dispatchEvent(new Event('fc-ui-ready')); } catch (_) {}
 // 轮询降载：连接增删时 refreshSidebar/refreshGlobalStatus 已被事件调用处触发，
 // 周期轮询只作兜底，全部放宽（3s→15s / 5s→30s），减少常态 HTTP + 重排叠加（输入卡顿 Contributor）
 setInterval(refreshGlobalStatus, 15000);
-setInterval(refreshMcpInfo, 30000);  // MCP 后端地址/工具/最近调用（已并入 Claude 面板子 sheet，仍独立降载轮询）
+// harness 输入卡「MCP」钮的运行状态（弹层打开期间由 mcpPopOpen 自己每 5 秒拉）
+setInterval(mcpStateRefresh, 30000);
 setInterval(() => { if (activePortId) refreshSidebar(); }, 30000);
 setInterval(() => {
   // 感知面板可见时刷新分析（用户停在分析标签）
   const activePane = document.querySelector('.panel-tab.active');
   if (activePane && activePane.dataset.pane === 'analyze') renderAnalyze();
-  // Claude 面板可见时刷新（运行中/历史会话/技能 + MCP 子 sheet，照 analyze 模式降载）
-  if (activePane && activePane.dataset.pane === 'claude') { refreshClaudePanel(); refreshMcpInfo(); }
 }, 5000);

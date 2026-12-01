@@ -37,7 +37,7 @@ let activePortId = null;
     // a452（第二轮审计）：claude 与 harness 原来都叫「Claude」，抽屉里同时
     // 出现两个同名同图标的胶囊，✕ 确认文案也一模一样，用户分不清关的是
     // 会话组还是对话面板组。harness 按它自己的 tab 标签「Claude 对话」命名。
-    claude: 'Claude', harness: 'Claude 对话',
+    harness: 'Claude 对话',   // claude 键随 CLI 终端退役（2026-12-01 审计 P2）
     editor: '编辑器', hex: 'Hex', diff: '对比', bindiff: 'Bin对比',
     log: '日志', office: '文件', proxy: '代理', bitcalc: '计算器', vcs: '版本',
     lanzi: 'Lanzi',   // a672：机器人/登录/额度专栏
@@ -47,7 +47,7 @@ let activePortId = null;
   const _GROUP_ICON = {
     serial: ICO16.plug, ssh: ICO16.terminal, telnet: ICO16.terminal,
     shell: ICO16.terminal,
-    claude: ICO16.zap, harness: ICO16.robot,
+    harness: ICO16.robot,
     editor: ICO16.file, hex: ICO16.hex, diff: ICO16.compare, bindiff: ICO16.compare,
     log: ICO16.log, office: ICO16.folderOpen, proxy: ICO16.gear, bitcalc: ICO16.calc,
     vcs: ICO16.branch, web: ICO16.link,
@@ -57,7 +57,7 @@ let activePortId = null;
   // 第7轮盲测P5：列表/抽屉组序对齐标签栏的 sortKey 类型序（串口→SSH→日志→
   // 编辑器类→Claude→…），原来跟 connections 插入序导致"Claude 在日志前"不一致
   const _GROUP_ORDER = { serial: 0, ssh: 1, telnet: 1, shell: 1, log: 2, diff: 3, editor: 3,
-    hex: 3, bindiff: 3, office: 3, bitcalc: 3, vcs: 3, note: 3, claude: 4, harness: 5, proxy: 6,
+    hex: 3, bindiff: 3, office: 3, bitcalc: 3, vcs: 3, note: 3, harness: 5, proxy: 6,
     lanzi: 6, web: 7 };
   // 用户需求：同类只开一个时不收进抽屉（平铺直达，一点即达），开第二个才收。
   // _SINGLE_KINDS = 设计上不会多开的类型（兜底：即便数量判定放宽也不收）
@@ -832,7 +832,7 @@ function _notifyStack() {
 }
 // claude 用自绘星形图标（.claude-ico 内联 SVG，与顶栏按钮/tab 同款），不用 emoji——
 // emoji 在不同系统字体下渲染不一致（Win10 是黑白轮廓），自绘 SVG 才能保品牌色 D97757。
-const _NOTIFY_ICON = { ssh: ICO16.link, serial: ICO16.plug, telnet: ICO16.monitor, shell: ICO16.terminal, file: ICO16.file, diff: ICO16.compare, hex: ICO16.hex, log: ICO16.log, claude: '<span class="claude-ico"></span>', generic: ICO16.gear };
+const _NOTIFY_ICON = { ssh: ICO16.link, serial: ICO16.plug, telnet: ICO16.monitor, shell: ICO16.terminal, file: ICO16.file, diff: ICO16.compare, hex: ICO16.hex, log: ICO16.log, generic: ICO16.gear };
 
 function _notifyBuild(o) {
   const d = document.createElement('div');
@@ -1375,7 +1375,6 @@ function sortKeyFn(pid) {
   if (pid.startsWith('log:')) return [2, pid];  // 日志：字典序
   if (pid.startsWith('diff:')) return [3, 'd' + pid];  // 对比：编辑器组，字典序排最前（log/编辑器都是数字段后缀）
   if (pid.startsWith('edit:')) return [3, pid];  // 编辑器：字典序（排在日志后）
-  if (pid.startsWith('claude:')) return [4, pid];  // claude 终端：字典序（排在编辑器后）
   if (pid.startsWith('harness:')) return [5, pid];  // claude harness 对话：字典序（排在 claude 终端后）
   // 第8轮盲测缺陷2：bitcalc/proxy 原落默认桶（SSH 前）与 ⋮ 列表组序
   // （编辑器类/代理）矛盾——补齐桶位对齐 _GROUP_ORDER

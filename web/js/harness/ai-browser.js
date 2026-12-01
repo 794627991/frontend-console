@@ -34,13 +34,62 @@ const AIBR_IDLE_MS = 5000;      // 这么久没有新操作：状态条回空闲
 // 音频、定时器都会继续跑），而用户既没在看、AI 也没在用。前台态（用户正看着）
 // 不拆。数值挂在 window.AI_BR.reapMs 上，隔离验证时可调小
 const AIBR_REAP_MS = 10 * 60 * 1000;
+// 视口预设与显示缩放（2026-12-01 用户需求：「zcode 的 AI 浏览器是自动缩放的，但是
+// 我们的 AI 浏览器是整个铺开了」；用户定：默认 1280×720，缩放有「适应窗口 / 平铺 /
+// 百分比」，地址栏下加「预设」「缩放」两个下拉，选择会记住）。
+//
+// 对齐的是 ZCode 的 Browser Viewport，它有两套口径：AI 打开的页面固定 1280×720 +
+// 适应窗口（不可调）；用户手动打开的页面默认「桌面 1440×900」+ 适应窗口，工具栏可改
+// 预设 / 宽高 / 缩放并记住。共同点是**视口固定、整体缩放**。两套的模式：
+//   · 平铺（fill）  —— 网页视图 = 占位框，1:1（2026-11-24 起的原行为）；
+//   · 适应窗口（fit）—— 视口固定为预设尺寸，缩到刚好放进占位框（四周留 AIBR_PAD，
+//                       只缩不放），居中；
+//   · 百分比        —— 视口固定为预设尺寸，按固定倍数显示（超出占位框时贴左上角，
+//                       多出来的部分被舞台裁掉），放得下时居中。
+//
+// 缩放的做法是给 <webview> 加 CSS transform: translate(dx,dy) scale(k)。2026-12-01
+// 在隔离的 Electron 45.4.1 上实测三件事都成立：网页的视口 = webview 的布局尺寸
+// （不随缩放变）；缩放后截图完整清晰（按缩放后的尺寸重绘，不是把位图缩小）；在缩小
+// 后的视图上点击，网页收到的坐标是逆变换后的原坐标（点 (94,70) → 收到 (200,150)）。
+// 后端的 CDP 操作用的是网页视口坐标，与显示缩放无关——不用改。
+const AIBR_PRESETS = [
+  { w: 1280, h: 720, name: '桌面' },
+  { w: 390, h: 844, name: '手机' },
+  { w: 834, h: 1112, name: '平板' },
+  { w: 1440, h: 900, name: '大桌面' },
+  { w: 1920, h: 1080, name: '宽屏' },
+];
+const AIBR_ZOOMS = [50, 75, 100, 125, 150, 200];     // 百分比档位
+const AIBR_PAD = 16;        // 适应窗口时视口框四周的留白（ZCode 同款）
+const AIBR_VIEW_MIN = 0.05; // 缩放系数下限：占位框极窄时也别缩成 0
+// 偏好的合法范围（与后端 _aibr_view_ok、ZCode 的 BROWSER_VIEWPORT_LIMITS 一致）
+const AIBR_VIEW_LIMITS = { min: 320, max: 3840, zoomMin: 50, zoomMax: 300 };
+const AIBR_VIEW_DEFAULT = { mode: 'fit', w: 1280, h: 720 };
 
 const _S = {
   pane: null, slot: null, stage: null, wv: null, fx: null, cursor: null,
   urlEl: null, badgeEl: null, statusEl: null, busyT: 0, reapT: 0,
   front: false, attached: false, attBusy: false, crashed: false,
-  ro: null, roObs: null, queued: false,
+  ro: null, roObs: null, queued: false, scale: 1,
+  // 视口预设 + 缩放方式：{mode: 'fit' | 'fill' | 百分比数字, w, h}
+  view: { ...AIBR_VIEW_DEFAULT }, viewLoaded: false, presetEl: null, zoomEl: null,
+  // 下拉选项是静态的，只建一次（每次 AI 操作重建会打断用户正在操作的原生下拉，
+  // 审计 P2）；用户改过偏好后，迟到的 GET 响应不再覆盖（viewTouched）
+  viewbarBuilt: false, viewTouched: false,
 };
+
+// 偏好的形状校验：后端回传的、要保存的都过这一道（坏值一律回默认，不写进 config）。
+// 与后端 server._aibr_view_ok 同口径：百分比必须是整数——这里要是放宽了（比如收下
+// 75.5），后端会拒收，用户以为记住了其实没有
+function _validView(v) {
+  if (!v || typeof v !== 'object') return false;
+  const m = v.mode, w = v.w, h = v.h, L = AIBR_VIEW_LIMITS;
+  const sizeOk = Number.isInteger(w) && Number.isInteger(h)
+    && w >= L.min && w <= L.max && h >= L.min && h <= L.max;
+  const modeOk = m === 'fit' || m === 'fill'
+    || (Number.isInteger(m) && m >= L.zoomMin && m <= L.zoomMax);
+  return sizeOk && modeOk;
+}
 
 function _ico(name) { return (typeof ICO16 !== 'undefined' && ICO16[name]) || ''; }
 
@@ -161,7 +210,11 @@ function _ensurePane() {
     _S.urlEl = old.sc.querySelector('[data-aibr-url]');
     _S.badgeEl = old.sc.querySelector('[data-aibr-badge]');
     _S.statusEl = old.sc.querySelector('[data-aibr-status]');
+    _S.presetEl = old.sc.querySelector('[data-aibr-preset]');
+    _S.zoomEl = old.sc.querySelector('[data-aibr-zoom]');
     _paintBadge();
+    _paintViewbar();
+    _loadView();
     _observeSlot();          // 面板没重建，但舞台可能被回收后换过了
     return true;
   }
@@ -177,6 +230,12 @@ function _ensurePane() {
       '<span class="hg-aibr-url" data-aibr-url>about:blank</span>' +
       '<span class="hg-aibr-badge" data-aibr-badge title="前端控制台壳是否已把这个网页视图登记给后端">AI 未连接</span>' +
     '</div>' +
+    // 视口预设 + 显示缩放（2026-12-01，对齐 ZCode 的 Browser Viewport 工具栏；选项由
+    // _paintViewbar 填）。单独一行：挤进地址栏会把地址压没
+    '<div class="hg-aibr-viewbar">' +
+      '<select class="hg-aibr-sel" data-aibr-preset title="视口尺寸：网页按这个宽高排版"></select>' +
+      '<select class="hg-aibr-sel" data-aibr-zoom title="显示缩放：适应窗口（缩到刚好放进分屏）/ 平铺（跟随分屏、1:1）/ 固定百分比"></select>' +
+    '</div>' +
     '<div class="hg-aibr-slot" data-aibr-slot></div>' +
     '<div class="hg-aibr-status"><span class="hg-aibr-dot"></span><span data-aibr-status>' + AIBR_IDLE + '</span></div>';
   sub.tabs[AIBR_TID] = { label: 'AI 浏览器', type: '__aibr__', desc: 'AI 正在操作的网页（可直接接管点击输入）',
@@ -191,11 +250,26 @@ function _ensurePane() {
   _S.urlEl = sc.querySelector('[data-aibr-url]');
   _S.badgeEl = sc.querySelector('[data-aibr-badge]');
   _S.statusEl = sc.querySelector('[data-aibr-status]');
+  _S.presetEl = sc.querySelector('[data-aibr-preset]');
+  _S.zoomEl = sc.querySelector('[data-aibr-zoom]');
   sc.querySelector('[data-aibr="back"]').onclick = () => { try { _S.wv.goBack(); } catch (_) {} };
   sc.querySelector('[data-aibr="fwd"]').onclick = () => { try { _S.wv.goForward(); } catch (_) {} };
   sc.querySelector('[data-aibr="reload"]').onclick = () => { try { _S.wv.reload(); } catch (_) {} };
+  _S.presetEl.onchange = () => {
+    const m = /^(\d+)x(\d+)$/.exec(_S.presetEl.value);
+    if (!m) return;
+    _S.view = { ..._S.view, w: +m[1], h: +m[2] };
+    _afterViewChange();
+  };
+  _S.zoomEl.onchange = () => {
+    const z = _S.zoomEl.value;
+    _S.view = { ..._S.view, mode: (z === 'fit' || z === 'fill') ? z : +z };
+    _afterViewChange();
+  };
   _paintBadge();
   _url(_wvUrl());
+  _paintViewbar();
+  _loadView();
   try { window._subTabsPaint(); } catch (_) {}
   _observeSlot();
   // 面板可能被别人整个移除（用户点 tab 上的 ✕、切会话清场、被逐出）：占位框
@@ -207,6 +281,75 @@ function _ensurePane() {
     body._aibrMo.observe(body, { childList: true });
   }
   return true;
+}
+
+// ---- 视口预设 / 显示缩放：面板上两个下拉的绘制，与偏好的读、存 ----
+function _ensureOption(sel, value, label) {
+  // 后端允许的合法值（手改配置/未来档位）UI 里没有对应 option 时补一个——
+  // 否则 select 的 value 置空、显示与真实缩放不一致（审计 P2）
+  try {
+    if (!sel || sel.querySelector('option[value="' + String(value).replace(/"/g, '') + '"]')) return;
+    const o = document.createElement('option');
+    o.value = String(value);
+    o.textContent = label;
+    sel.insertBefore(o, sel.firstChild || null);
+  } catch (_) {}
+}
+function _paintViewbar() {
+  const v = _S.view, pe = _S.presetEl, ze = _S.zoomEl;
+  // **选项内容只建一次**（审计 P2）：AI 操作每次都会走 _ensurePane → 这里，
+  // 原来每次都重写 innerHTML 会把用户正展开的原生下拉关掉
+  if (!_S.viewbarBuilt) {
+    if (pe) {
+      pe.innerHTML = AIBR_PRESETS.map((p) =>
+        '<option value="' + p.w + 'x' + p.h + '">' + p.name + ' ' + p.w + '×' + p.h + '</option>').join('');
+    }
+    if (ze) {
+      ze.innerHTML = '<option value="fit">适应窗口</option><option value="fill">平铺</option>' +
+        AIBR_ZOOMS.map((z) => '<option value="' + z + '">' + z + '%</option>').join('');
+    }
+    _S.viewbarBuilt = true;
+  }
+  if (pe) {
+    _ensureOption(pe, v.w + 'x' + v.h, v.w + '×' + v.h);
+    pe.value = v.w + 'x' + v.h;
+    pe.disabled = v.mode === 'fill';     // 平铺时视口跟随分屏，预设不起作用
+  }
+  if (ze) {
+    if (typeof v.mode === 'number') _ensureOption(ze, v.mode, v.mode + '%');
+    ze.value = String(v.mode);
+  }
+}
+
+function _afterViewChange() {
+  _S.viewTouched = true;   // 用户改过：迟到的 _loadView 响应不许覆盖（审计 P2）
+  _paintViewbar();
+  _queueSync();
+  _saveView();
+}
+
+// 偏好记在 config 里（/api/theme 兼职通道），跨启动跟着走。后端还没重启到带这个键的
+// 版本时读不到，就用默认——不影响使用，只是这次的选择不被记住
+function _loadView() {
+  if (_S.viewLoaded) return;
+  _S.viewLoaded = true;
+  fetch('/api/theme').then((r) => r.json()).then((j) => {
+    if (_S.viewTouched) return;   // 响应回来前用户已经改过：以用户为准（审计 P2）
+    const v = j && j.aibr_view;
+    if (!_validView(v)) return;
+    // 宽高只能是预设之一（没有手填）；不是就回到默认预设，缩放方式保留
+    const known = AIBR_PRESETS.some((p) => p.w === v.w && p.h === v.h);
+    _S.view = known ? { mode: v.mode, w: v.w, h: v.h } : { ...AIBR_VIEW_DEFAULT, mode: v.mode };
+    _paintViewbar();
+    _queueSync();
+  }).catch(() => {});
+}
+
+function _saveView() {
+  const v = { ..._S.view };
+  if (!_validView(v)) return;
+  fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ aibr_view: v }) }).catch(() => {});
 }
 
 function open() {
@@ -261,11 +404,24 @@ function _sync() {
     stage.style.top = Math.round(r.top) + 'px';
     stage.style.width = w + 'px';
     stage.style.height = h + 'px';
-    if (_S.wv) { _S.wv.style.width = w + 'px'; _S.wv.style.height = h + 'px'; }
+    _fit(w, h);
   } else if (_S.front) {
     stage.className = 'hg-aibr-stage hg-aibr-bg';
     stage.style.left = stage.style.top = stage.style.width = stage.style.height = '';
-    if (_S.wv) { _S.wv.style.width = ''; _S.wv.style.height = ''; }
+    if (_S.wv) {
+      // **后台态视口仍必须是预设尺寸**（2026-12-01 对抗审计 P1）：原来清回样式表
+      // 的固定 1280×800，而「视口固定为预设」只在面板前台成立——用户选了
+      // 「手机 390×844」后收起分屏，AI 的 click / screenshot 照常工作，却跑在
+      // 用户从未见过的桌面布局上，再展开又变回去。后台不显示给用户、不需要缩放，
+      // 只把网页视图的布局尺寸钉在预设上（fill 模式的预设同样退回 v.w/v.h）。
+      const v = _S.view, ws = _S.wv.style, fs = _S.fx.style;
+      ws.width = fs.width = (v.w || 1280) + 'px';
+      ws.height = fs.height = (v.h || 720) + 'px';
+      ws.transform = fs.transform = '';
+      fs.right = fs.bottom = 'auto';
+      fs.setProperty('--aibr-ik', '1');
+    }
+    _S.scale = 1;
     _S.front = false;
     // 网页里的输入框可能还握着键盘焦点：收起后按键不该继续打进网页
     try { _S.wv.blur(); } catch (_) {}
@@ -274,6 +430,41 @@ function _sync() {
     // 等于应用在用就永远不回收（对抗复审实锤）
     _touchReap();
   }
+}
+// 前台态的尺寸：舞台 = 占位框（上面已对齐），网页视图 = 视口预设的尺寸 + 缩放
+// （三种缩放方式的含义见 AIBR_PRESETS 上面的说明）
+function _fit(w, h) {
+  if (!_S.wv || !_S.fx) return;
+  const v = _S.view;
+  const ws = _S.wv.style, fs = _S.fx.style;
+  fs.right = fs.bottom = 'auto';       // 样式表里 fx 是四边贴死；这里改成按宽高定位
+  if (v.mode === 'fill') {
+    // 平铺：网页视图 = 占位框，1:1
+    ws.width = fs.width = w + 'px';
+    ws.height = fs.height = h + 'px';
+    ws.transform = fs.transform = '';
+    fs.setProperty('--aibr-ik', '1');
+    _S.scale = 1;
+    return;
+  }
+  const vw = v.w, vh = v.h;
+  // 适应窗口：缩到刚好放进占位框（四周留白、只缩不放）；百分比：固定倍数
+  let k = v.mode === 'fit'
+    ? Math.min(1, (w - AIBR_PAD * 2) / vw, (h - AIBR_PAD * 2) / vh)
+    : v.mode / 100;
+  if (!isFinite(k)) k = 1;
+  k = Math.max(AIBR_VIEW_MIN, k);
+  // 居中。显示尺寸超过占位框时（放大）改为贴左上角：放大是为了看细节，左上角是
+  // 内容的起点，居中裁切会把它挤出可视区（2026-12-01 隔离 Electron 实测：150% 下
+  // 左边被裁掉 660px，页面左上角的按钮点不到）
+  const dx = Math.max(0, (w - vw * k) / 2), dy = Math.max(0, (h - vh * k) / 2);
+  ws.width = fs.width = vw + 'px';
+  ws.height = fs.height = vh + 'px';
+  const tf = 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')';
+  ws.transform = fs.transform = tf;
+  // 光标 / 涟漪跟着网页层一起缩放，自身大小用倒数补回来（否则 6px 的箭头缩成 3px）
+  fs.setProperty('--aibr-ik', String(1 / k));
+  _S.scale = k;
 }
 window.addEventListener('resize', _queueSync);
 // 窗口从最小化 / 被遮挡恢复可见时重新对齐：不可见期间 requestAnimationFrame
@@ -308,6 +499,8 @@ function _teardownStage(statusText) {
   _S.stage = _S.wv = _S.fx = _S.cursor = null;
   _S.attached = false;
   _S.front = false;
+  _S.scale = 1;          // 审计 P2：回收/崩溃重建后 state() 不再报旧缩放
+  _S.viewbarBuilt = false;   // 新面板的下拉要重建选项
   if (st && st.parentNode) st.parentNode.removeChild(st);
   // guest 销毁 → 壳通知后端清登记；下次 AI 操作 open() 重建（网页回到空白页）
   _paintBadge();
@@ -392,7 +585,9 @@ function op(d) {
   const x = Number(d.x), y = Number(d.y);
   if (d.x != null && d.y != null && isFinite(x) && isFinite(y)) {
     // 光标先平滑移过去：后端发完这条 0.3s 后才发真实鼠标事件（看得见「移过去、再点」）
-    _S.cursor.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    // 坐标是网页视口坐标（与 fx 层同一坐标系，缩放由 fx 的 transform 统一处理）；
+    // scale(--aibr-ik) 把被 fx 缩小掉的箭头大小补回来
+    _S.cursor.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(var(--aibr-ik, 1))';
     _S.cursor.classList.add('on');
     if (d.op === 'click') _ripple(x, y);
   }
@@ -429,6 +624,11 @@ function state() {
     pane: !!(_S.pane && _S.pane.isConnected),
     active: (window._sub && window._sub.active) || null,
     slot: r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null,
+    // 前台态的显示缩放与网页视图的布局尺寸（_fit 的结果；后台态 1 / 样式表的 1280×800）
+    scale: _S.scale,
+    view: _S.wv ? [_S.wv.offsetWidth, _S.wv.offsetHeight] : null,
+    // 视口预设与缩放方式（调试 / 验证用）
+    mode: _S.view.mode, preset: _S.view.w + 'x' + _S.view.h,
     url: _wvUrl(),
   };
 }

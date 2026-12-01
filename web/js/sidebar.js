@@ -37,7 +37,7 @@ async function _recentAdd(item) {
   try {
     const r = await fetch('/api/recent', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(item)});
     const j = await r.json();
-    if (j.ok && Array.isArray(j.recent)) _recentList = j.recent.filter(it => it.type !== 'claude');
+    if (j.ok && Array.isArray(j.recent)) _recentList = _recentDropClaude(j.recent);
     renderRecentList();
   } catch(e) {}
 }
@@ -176,7 +176,7 @@ async function connectShell(shell, cwd, quiet) {
       refreshGlobalStatus();
       _recentAdd({type:'shell', key:`shell:${shell}:${cwd || ''}`, label:_name + (cwd ? ' · ' + cwd : ''),
                   data:{shell, cwd: cwd || ''}});
-      // 焦点抢到 xterm（照 claude tab 的做法），打开即可敲
+      // 焦点落到 xterm 上，打开即可敲
       setTimeout(() => { try { conn.term && conn.term.focus(); } catch(e) {} }, 200);
     } else {
       if (nid) notifyTaskDone(nid, {ok:false, title:'打开终端失败', detail:j.err || '未知错误', ms:8000});
@@ -210,7 +210,7 @@ function closeConnection(portId) {  // D-3（P3）附带防御：直调 closeCon
     // 移除串口搜索分栏的 document 级监听器，避免泄漏
     if (conn.termSplitMove) document.removeEventListener('mousemove', conn.termSplitMove);
     if (conn.termSplitUp) document.removeEventListener('mouseup', conn.termSplitUp);
-    // a237 P1（第5轮A4）：面板类 tab（proxy/claude 等）从侧栏 ✕ 关闭落本函数，
+    // a237 P1（第5轮A4）：面板类 tab（proxy 等）从侧栏 ✕ 关闭落本函数，
     // 此前不清轮询定时器——proxy 的 pollTimer（3s /api/proxy/status）+
     // tickTimer（1s）空转到退出，脱离 DOM 的 display 残留让面板自停条件
     // 永不成立。对齐 _edCloseNow 的清理面
@@ -283,7 +283,6 @@ function refreshSidebar() {
       const isTelnet = conn.meta.kind === 'telnet';
       const isLog = conn.meta.kind === 'log';
       const isEdit = conn.meta.kind === 'editor' || conn.meta.kind === 'hex' || conn.meta.kind === 'diff' || conn.meta.kind === 'bindiff';
-      const isClaude = conn.meta.kind === 'claude';
       const isShell = conn.meta.kind === 'shell';
       const isHarness = conn.meta.kind === 'harness';
       // a434：版本面板（独立主区 tab）无连接语义，关闭走 closeEditorTab
@@ -313,7 +312,7 @@ function refreshSidebar() {
             ? String(conn.extPath).slice(_treeRootOf(conn.extPath).length + 1)
             : String(conn.extPath))
         : '';
-      const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(_pathTail) : edIcon) : isVcs ? 'git / svn 工作副本' : isClaude ? `<span class="claude-ico"></span> Claude · ${(conn.meta.cwd || '').split(/[\\\\/]/).pop() || ''}` : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${(conn.meta.cwd || '').split(/[\\\\/]/).pop() || ''}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
+      const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(_pathTail) : edIcon) : isVcs ? 'git / svn 工作副本' : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${(conn.meta.cwd || '').split(/[\\\\/]/).pop() || ''}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
       const rowCount = conn.term ? conn.term.buffer.active.length : (conn.logState ? conn.logState.total : (isEdit ? _edStatText(conn) : 0));
       // 编辑器类 tab：未保存时名字带 * + dirty 类（led 橙色，与 _edMarkTab 同步）
       const isDirty = isEdit && conn.dirty;
@@ -321,7 +320,7 @@ function refreshSidebar() {
         <span class="led"></span>
         <div class="info">
           <div class="name">${(isDirty ? '*' : '') + esc(conn.meta.label || pid)}</div>
-          <div class="desc" title="${conn.extPath ? esc(conn.extPath) : ''}">${(isEdit || isLog || isClaude || isHarness || isVcs) ? descText : esc(descText)}${isWeb ? '' : ' · <span class="baud" data-rows>' + (isEdit ? rowCount : rowCount + ' 行') + '</span>'}</div>
+          <div class="desc" title="${conn.extPath ? esc(conn.extPath) : ''}">${(isEdit || isLog || isHarness || isVcs) ? descText : esc(descText)}${isWeb ? '' : ' · <span class="baud" data-rows>' + (isEdit ? rowCount : rowCount + ' 行') + '</span>'}</div>
         </div>
         <div class="actions"><button data-close="${pid}" title="${isLog ? '关闭' : '断开'}">✕</button></div>
       `;
@@ -583,16 +582,21 @@ if (_shPick) _shPick.onclick = async () => {
 // ============================================================
 // 最近打开（SSH/串口/文件 快捷重开，后端 config.json 持久化 + 自动去重）
 // ============================================================
-const RECENT_ICON = { claude: '<span class="claude-ico"></span>', ssh: '<span>' + ICO16.link + '</span>', serial: '<span>' + ICO16.plug + '</span>', telnet: '<span>' + ICO16.monitor + '</span>', shell: '<span>' + ICO16.terminal + '</span>' };  // 类型区分图标（claude 用官方星形标志；file 按后缀动态生成 fileIconHtml）
-const RECENT_TYPE_NAME = { claude: 'Claude 会话', ssh: 'SSH', serial: '串口', telnet: 'Telnet', file: '文件', shell: '终端' };
+const RECENT_ICON = { ssh: '<span>' + ICO16.link + '</span>', serial: '<span>' + ICO16.plug + '</span>', telnet: '<span>' + ICO16.monitor + '</span>', shell: '<span>' + ICO16.terminal + '</span>' };  // 类型区分图标（file 按后缀动态生成 fileIconHtml）
+const RECENT_TYPE_NAME = { ssh: 'SSH', serial: '串口', telnet: 'Telnet', file: '文件', shell: '终端' };
 let _recentList = [];
+// 「最近」里不再有 claude 条目：2026-12-01 用户令，CLI 终端那种方式整个退役。
+// 用户 config 的 recent 存量里可能还留着旧条目，读到就丢——三处给 _recentList
+// 赋值的地方都过这一道，界面上不会再出现、也没有点击分支。
+function _recentDropClaude(list) {
+  return (Array.isArray(list) ? list : []).filter(it => it && it.type !== 'claude');
+}
 
 async function loadRecentList() {
   try {
     const r = await fetch('/api/recent');
     const j = await r.json();
-    // claude 会话条目不进「最近」（功能已移除）——历史遗留数据直接过滤掉
-    if (j.ok) { _recentList = (j.recent || []).filter(it => it.type !== 'claude'); renderRecentList(); }
+    if (j.ok) { _recentList = _recentDropClaude(j.recent); renderRecentList(); }
   } catch(e) {}
 }
 
@@ -615,8 +619,7 @@ function renderRecentList() {
     el.appendChild(ph);
     pinned.forEach(({it, i}) => el.appendChild(_recentItemEl(it, i, true)));
   }
-  // 按类型分组，组内保持原新→旧顺序（claude 分组已移除——会话恢复改走
-  // claude 自带 /resume 选择界面，不再在工具侧直连）
+  // 按类型分组，组内保持原新→旧顺序
   const groups = [
     { type: 'serial', name: '串口' },
     { type: 'file',   name: '文件' },
@@ -639,20 +642,15 @@ function renderRecentList() {
 function _recentItemEl(it, i, pinned) {
   const d = document.createElement('div');
   d.className = 'recent-item t-' + it.type + (pinned ? ' pinned' : '');
-  // claude 条目 label 动态替换：记入时固化的「Claude · 目录名」会重名且不随备注更新，
-  // 按 session_id 从会话数据取当前显示名（备注 > aiTitle > 摘要，_claudeTitleMap）
-  const showLabel = (it.type === 'claude' && it.data && it.data.resume &&
-                    typeof _claudeTitleMap !== 'undefined' &&
-                    _claudeTitleMap[it.data.resume]) || it.label;
-  d.title = `${RECENT_TYPE_NAME[it.type]} · ${showLabel}（点击快速打开）`;
-  // file 类型按后缀出专属 SVG 图标（file-icons.js），其余用类型 emoji
+  d.title = `${RECENT_TYPE_NAME[it.type]} · ${it.label}（点击快速打开）`;
+  // file 类型按后缀出专属 SVG 图标（file-icons.js），其余用类型图标
   const ico = it.type === 'file' ? fileIconHtml(it.label || it.data?.name || '', 14)
                                  : (RECENT_ICON[it.type] || '·');
   // a430：固定项显示形态=「类型前缀 label」（如 串口 COM1 @115200），
   // 不再依赖分组头
   const nameHtml = pinned
-    ? `<span class="pin-type">${esc(RECENT_TYPE_NAME[it.type] || it.type)}</span> ${esc(showLabel)}`
-    : esc(showLabel);
+    ? `<span class="pin-type">${esc(RECENT_TYPE_NAME[it.type] || it.type)}</span> ${esc(it.label)}`
+    : esc(it.label);
   d.innerHTML = `
     <span class="ric">${ico}</span>
     <div class="info">
@@ -685,7 +683,7 @@ async function toggleRecentPin(it) {
       body: JSON.stringify({ pin_toggle: it.key }) });
     const j = await r.json();
     if (j.ok && Array.isArray(j.recent)) {
-      _recentList = j.recent.filter(x => x.type !== 'claude');
+      _recentList = _recentDropClaude(j.recent);
       renderRecentList();
     } else if (j.err) showBanner('固定失败：' + j.err, 2500, true);
   } catch (e) { showBanner('固定失败: ' + e, 2500, true); }
@@ -702,16 +700,8 @@ async function removeRecentItem(i) {
 }
 
 function openRecentItem(it) {
-  if (it.type === 'claude') {
-    // claude 最近会话功能已移除（按用户要求）：不再按会话 id 直连恢复。
-    // 兼容期处理——列表里若有历史遗留的 claude 条目，点击改为发 /resume 让
-    // claude 自己弹会话选择界面，用户手动挑（宁可多一步，不直连会话）
-    const d = it.data || {};
-    if (typeof connectClaude === 'function') {
-      connectClaude({cwd: d.cwd || '', resume: '__picker__'});
-    }
-    return;
-  }
+  // （这里原有 claude 条目的点击分支：开 CLI 终端并发 /resume。2026-12-01 随
+  //   CLI 终端那种方式一起退役；旧条目在给 _recentList 赋值时就已丢弃。）
   if (it.type === 'serial') {
     const d = it.data || {};
     connectPort(d.port, d.baud || 115200);
@@ -733,7 +723,7 @@ function openRecentItem(it) {
     if ((d.kind === 'diff' || d.kind === 'bindiff') && d.a && d.b) buildDiffViewerTab(d.a, d.b);   // 文件对比（文本/二进制）：A/B 两份快速重开
     else if (d.kind === 'office' && d.path) openOfficeFile(d.path);   // a302：word/excel/ppt 快速重开（office viewer tab）
     else if (d.kind === 'hex' && d.path) buildHexViewerTab(d.path, d.name || it.label);   // bin/二进制：hex 模式快速重开
-    else if (d.extPath && typeof openDroppedFile === 'function') openDroppedFile(d.extPath, true);   // true=快捷打开：跳过"活动 tab 是 claude 就灌路径进终端"分支
+    else if (d.extPath && typeof openDroppedFile === 'function') openDroppedFile(d.extPath, true);   // true=快捷打开：跳过「拖到对话 tab 就加为附件」等按当前活动 tab 分发的分支
     else if (d.kind === 'log') buildLogViewer(d.name || d.path);
     else if (typeof openEditorFile === 'function') openEditorFile(d.name || d.path);
   }

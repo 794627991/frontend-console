@@ -46,8 +46,12 @@ if (task === 'lint') {
     console.log('基线快照 →', path.relative(ROOT, outPath));
   });
 } else if (task === 'test') {
-  const code = await run(process.execPath,
-    ['--test', 'tests/js/log-viewer-scroll.test.mjs'], {});
+  // 2026-12-01 对抗审计 P2：原来硬编码只跑 1 个文件——新加的 11 个永远不跑。
+  // 跑磁盘上全部 *.test.mjs（与 tests/test_js_tooling.py 的名单互相兜底）。
+  const dir = path.join(ROOT, 'tests', 'js');
+  const files = fs.readdirSync(dir).filter((n) => n.endsWith('.test.mjs')).sort()
+    .map((n) => path.relative(ROOT, path.join(dir, n)));
+  const code = await run(process.execPath, ['--test', ...files], {});
   process.exit(code);
 } else {
   console.error('未知任务：' + task + '（可用：lint / lint:baseline / test）');

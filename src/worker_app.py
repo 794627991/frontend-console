@@ -426,6 +426,9 @@ def main():
                          name="stdin-bond").start()
     threading.Thread(target=_parent_watchdog, args=(parent_pid,),
                      daemon=True, name="parent-watchdog").start()
+    # 心跳文件（2026-12-01）：给主进程区分「真挂死」与「探活客户端坏了」
+    threading.Thread(target=_heartbeat_loop, daemon=True,
+                     name="worker-heartbeat").start()
 
     # 就绪协议必须走**原始** stdout——install() 已把它包成 _TeeStream
     # （TeeStream 会透传给原流，但显式取原始引用更稳，避免将来 TeeStream
@@ -456,6 +459,7 @@ _LOCAL_HOST_RE = re.compile(
 _MAIN_PORT = 0            # a117：主进程服务端口（CORS 白名单注入用；manage_start 传入）
 _last_port = 0            # 最近一次实际端口（respawn 期望值跟随 fallback）
 _hung = 0                 # 连续 health 探活失败计数（挂死检测）
+_hb_episodes = 0          # 「6 连败但心跳新鲜」已发生几轮（审计 P1：心跳只做有限宽限）
 _lock = threading.Lock()
 # a668：首次拉起改为后台线程——主线程原来 join 等 READY 握手（实测 1140ms）
 # 才继续开窗，这段时间用户盯着空白桌面。异步后主线程立即往下走开窗。
@@ -591,19 +595,173 @@ def _spawn_once(prefer_port, ready_timeout=25):
     return p, port
 
 
+def _http_quick(method, base, path, timeout, body=None):
+    """用 http.client 直连打 worker（不经 urllib 的全局 opener / 代理环境层）。
+
+    2026-12-01 对抗审计 P2：探活修成直连后，退出链（manage_stop / manage_restart）
+    仍走 urllib——若 2026-12-01 那次的根因确实在环境层，退出链会以同一方式坏掉：
+    /worker_shutdown 收不到就硬杀（跳过 base_url 回滚与会话收尾）、收尾阶段的
+    /health 分流也会反向选择。三处统一走这里。返回响应体（截断），异常向上抛。"""
+    from urllib.parse import urlsplit
+    import http.client
+    u = urlsplit(base + path)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+    try:
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        conn.request(method, path, body=body, headers=headers)
+        return conn.getresponse().read(65536)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def _health_ok():
-    """worker /health 探活（挂死检测：GIL 死锁但进程活着时 poll() 恒活）。"""
+    """worker /health 探活（挂死检测：GIL 死锁但进程活着时 poll() 恒活）。
+
+    2026-12-01 用户机器实锤（探活误报连环杀）：连续 6 次探活失败、每 90 秒把
+    健康的 worker 杀一遍重启（会话反复中断、ask 卡片成孤儿），而**同一时刻**
+    从其他进程 curl / urllib 请求同一个 `/health` 都是 1~20ms 返回 200。
+    原实现用 urllib.request.urlopen：异常被静默吞掉，看不到为什么失败；
+    且 urlopen 会经过全局 opener / 代理等环境层。改成 http.client 直连
+    （只要 host:port 的裸 TCP+HTTP，不经任何环境层），失败时**记一行异常
+    与耗时**——下一步排查靠它取证。
+
+    a663：2s 太激进——会话生成/压缩重活时 worker 偶发 2s 内无响应，
+    曾被误判挂死连杀重启，直接切断正在输出的回复（用户实锤）。保持 5s。
+    """
     b = _base
     if not b:
         return True
+    import time as _time
+    t0 = _time.time()
+    conn = None
     try:
-        import urllib.request
-        # a663：2s 太激进——会话生成/压缩重活时 worker 偶发 2s 内无响应，
-        # 曾被误判挂死连杀重启，直接切断正在输出的回复（用户实锤）。
-        urllib.request.urlopen(b + "/health", timeout=5).read()
+        from urllib.parse import urlsplit
+        u = urlsplit(b + "/health")
+        import http.client
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=5)
+        conn.request("GET", "/health")
+        r = conn.getresponse()
+        body = r.read(4096)
+        if r.status != 200:
+            # 「连上了、有响应、但不是 200」也是失败——原来这条分支无任何记录
+            logging.getLogger("claude_worker").warning(
+                "worker health 非 200（%.1fs，%s）：status=%s body=%r",
+                _time.time() - t0, b, r.status, body[:120])
+            return False
         return True
+    except Exception as e:
+        logging.getLogger("claude_worker").warning(
+            "worker health 请求异常（%.1fs，%s）：%s: %s",
+            _time.time() - t0, b, type(e).__name__, e)
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _heartbeat_path():
+    """worker 心跳文件（主进程与 worker 共享 DATA_DIR；同一模块两进程共用）。"""
+    try:
+        from src.app_state import DATA_DIR
+        return os.path.join(DATA_DIR, "claude_worker.heartbeat")
+    except Exception:
+        return ""
+
+
+_HEARTBEAT_EVERY = 10.0      # worker 写心跳的间隔（秒）
+_HEARTBEAT_MAX_AGE = 35.0    # 主进程认定心跳「新鲜」的上限：10s × 3 + 余量
+
+
+def _heartbeat_loop():
+    """worker 侧的守护线程：每 10 秒原子写一次心跳文件。
+
+    2026-12-01 用户机器实锤（探活误报连环杀）：主进程的探活请求连续失败，
+    而同一 worker 对其他客户端（浏览器、curl、其他 Python 进程）完全正常，
+    90 秒后健康 worker 被反复杀掉重启、会话连环中断。心跳由 **worker 自己
+    的线程写文件**——GIL 死锁时连它一起停，所以主进程能据此区分「worker 真
+    挂死」与「探活客户端自己坏了」。"""
+    p = _heartbeat_path()
+    if not p:
+        logging.getLogger("claude_worker").warning(
+            "worker 心跳：拿不到 DATA_DIR——心跳保护将静默失效（退回纯探活判据）")
+        return
+    fails = 0
+    last_warn = 0.0
+    while True:
+        try:
+            tmp = p + ".tmp%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"ts": time.time(), "pid": os.getpid()}, f)
+            os.replace(tmp, p)
+            if fails:
+                logging.getLogger("claude_worker").info(
+                    "worker 心跳恢复写入（此前连续失败 %d 次）", fails)
+                fails = 0
+        except Exception as e:
+            fails += 1
+            now = time.time()
+            # 失败必须可见（审计 P2）：磁盘满/被杀软锁/目录只读时心跳静默失效，
+            # 主进程会把「读不到心跳」当成挂死嫌疑。限频 60 秒最多一条。
+            if now - last_warn >= 60:
+                last_warn = now
+                logging.getLogger("claude_worker").warning(
+                    "worker 心跳写入失败（连续 %d 次，%s）：%s: %s",
+                    fails, p, type(e).__name__, e)
+        time.sleep(_HEARTBEAT_EVERY)
+
+
+def _heartbeat_fresh(max_age=_HEARTBEAT_MAX_AGE):
+    """主进程侧：worker 心跳是否新鲜且属于当前 worker 进程。
+
+    心跳过期（或读不到 / 解析失败）才说明 worker 可能真挂死；心跳新鲜而探活
+    失败，说明问题在探活客户端，**不要重启 worker**。pid 校验防残留旧文件的
+    误判（每次重启都是新进程写新心跳）。"""
+    p = _heartbeat_path()
+    if not p:
+        return False
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            hb = json.load(f)
+        ts = float(hb.get("ts") or 0)
+        pid = int(hb.get("pid") or 0)
     except Exception:
         return False
+    if pid:
+        with _lock:
+            p0 = _proc
+        if p0 is not None and pid != p0.pid:
+            return False        # 残留的旧 worker 心跳
+    return (time.time() - ts) <= max_age
+
+
+def _heartbeat_fresh_retry():
+    """判死前复核心跳：2-3 次小重试（Windows 共享模式/杀软瞬时锁会导致单次读失败，
+    单次采样会把健康 worker 杀掉——审计 P2）。任一成功即视为新鲜。"""
+    for i in range(3):
+        if _heartbeat_fresh():
+            return True
+        if i < 2:
+            time.sleep(0.2)
+    return False
+
+
+def _hung_should_restart(hung, hb_fresh, episodes=0):
+    """探活连续失败到阈值后是否重启 worker（纯函数，测试直接测行为）。
+
+    **心跳新鲜 = worker 活着 → 暂不重启**（哪怕探活 6 连败）。真正的 GIL
+    挂死会让心跳一起停，恢复重启语义。
+    **但只宽限有限轮次**（对抗审计 P1，2026-12-01）：心跳线程证明的是
+    「解释器调度没冻死」，/health 还要经过 WSGI accept/线程创建/分发——
+    「HTTP 层挂死、心跳照写」的坏状态若无上限就永不自愈。同一进程连续
+    第 3 次「6 连败 + 心跳新鲜」照常重启（episodes 由调用方累计，重启/恢复
+    正常时清零）。"""
+    return hung >= 6 and (not hb_fresh or episodes >= 2)
 
 
 def _supervisor(prefer_port):
@@ -613,7 +771,7 @@ def _supervisor(prefer_port):
     manage_stop/退出链——实测风险：关工具卡半分钟）；spawn 完成后锁内
     复查 _stop，已停则就地处决新子进程（不留「停止后又复活」的孤儿）。
     期望端口跟随最近实际端口（fallback 换过口后续 respawn 不再死磕旧口）。"""
-    global _proc, _last_port, _hung
+    global _proc, _last_port, _hung, _hb_episodes
     backoff = 2.0
     tick = 0
     while not _stop.is_set():
@@ -634,17 +792,37 @@ def _supervisor(prefer_port):
                 if not _health_ok():
                     _hung += 1
                     logging.getLogger("claude_worker").warning(
-                        "worker health 探活失败 %d/6（90s 内全无响应才判挂死）", _hung)
+                        "worker health 探活失败 %d/6（连续失败进入心跳复核；心跳也停才重启）", _hung)
                     # a664：失败代价是掐断所有会话，必须保守——6 连败≈90s
                     # 完全不响应才重启；繁忙/压缩/长流导致的短时无响应只告警。
-                    if _hung >= 6:
+                    # 2026-12-01：6 连败也不再直接杀——先看 worker 心跳文件
+                    # （由 worker 自己的线程写；GIL 死锁时会一起停）。心跳新鲜
+                    # = worker 活着、是探活客户端坏了，重启只会连环误杀健康
+                    # 会话。心跳过期/读不到才按挂死处理。
+                    # 审计 P1（同日）：心跳只当**有限宽限**，不是永久否决——
+                    # 「解释器活、HTTP 服务已不可用」（accept/分发层卡死、线程
+                    # 资源耗尽）时心跳照写而 /health 全超时，若无上限就永远
+                    # 不自愈了。前 2 次心跳新鲜 → 不重启（30 分钟前的误杀形态
+                    # 留足观察）；同一进程连续第 3 次 → 照常重启并记录两种信号。
+                    hb = _heartbeat_fresh_retry()
+                    if _hung_should_restart(_hung, hb, _hb_episodes):
                         try:
                             p.kill()
                         except Exception:
                             pass
                         restart = True
+                        _hb_episodes = 0
+                    elif _hung >= 6:
+                        _hb_episodes += 1
+                        logging.getLogger("claude_worker").warning(
+                            "探活已连续失败 %d 次，但 worker 心跳新鲜（%s）——"
+                            "按「探活客户端异常」处理，暂不重启（第 %d/3 次结论；"
+                            "第 3 次起仍会重启，防 HTTP 层挂死永不自愈）",
+                            _hung, _heartbeat_path(), _hb_episodes)
+                        _hung = 0     # 重新累计，避免每 15s 重复刷同一条
                 else:
                     _hung = 0
+                    _hb_episodes = 0   # 探活恢复正常：宽限计数一并复位
             if not restart:
                 backoff = 2.0
                 continue
@@ -725,7 +903,7 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
                                  name="claude-worker-supervisor").start()
             except Exception as e:
                 logging.getLogger("claude_worker").warning(
-                    "worker 拉起失败（Claude 面板将不可用，串口不受影响）: %s", e)
+                    "worker 拉起失败（Claude 对话功能将不可用，串口不受影响）: %s", e)
             finally:
                 _initial_done.set()
 
@@ -774,13 +952,10 @@ def manage_restart():
     _log = logging.getLogger("claude_worker")
     try:
         if base:
-            import urllib.request
             # 同 manage_stop：POST（不是 GET）才触发 /worker_shutdown 的
-            # 优雅收尾——base_url 回滚、逐会话 kill、停 bot
-            _req = urllib.request.Request(
-                base + "/worker_shutdown", data=b"{}",
-                headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(_req, timeout=3).read()
+            # 优雅收尾——base_url 回滚、逐会话 kill、停 bot。走 _http_quick
+            # 直连（审计 P2：与探活同款，不经 urllib 环境层）
+            _http_quick("POST", base, "/worker_shutdown", 3, body=b"{}")
         try:
             p.wait(timeout=3)       # 收尾并行、2.5s 封顶；给 3s 余量
         except Exception:
@@ -810,18 +985,14 @@ def manage_stop():
         # 2s 不退再硬杀 terminate
         try:
             if base:
-                import urllib.request
                 # P1-2 修复（a116）：原用无 body 的 urlopen（=GET）打
                 # POST-only 的 /worker_shutdown → 405，优雅收尾整段不执行：
                 # proxy_shutdown（停额度/bili/重试代理 + **base_url 回滚
                 # 直连**）、逐会话 kill_proc、hiklink_bot 全被跳过，紧接着
                 # stdin 关闭让 worker 0.05s 内 os._exit → base_url 长期指向
                 # 已死端口，下次开 Claude Code 直接连不上；claude CLI 成孤儿。
-                _req = urllib.request.Request(
-                    base + "/worker_shutdown", data=b"{}",
-                    headers={"Content-Type": "application/json"},
-                    method="POST")
-                urllib.request.urlopen(_req, timeout=3).read()
+                # 2026-12-01 审计 P2：改 _http_quick 直连（同探活，不经 urllib 层）
+                _http_quick("POST", base, "/worker_shutdown", 3, body=b"{}")
                 # a681：worker 收尾（base_url 回滚/杀会话/停 bot）在
                 # os._exit 调用点之前已全部完成（/worker_shutdown 后台
                 # 线程实测 0.2s 内到 os._exit）。实测 p.wait 仍要 2s+：
@@ -840,9 +1011,7 @@ def manage_stop():
             # 走完；无响应=进程已进 ExitProcess 的 detach 阶段（收尾必已
             # 完成，os._exit 已调），直接 terminate 无数据风险。
             try:
-                import urllib.request
-                _h = urllib.request.Request(base + "/health")
-                urllib.request.urlopen(_h, timeout=0.5).read()
+                _http_quick("GET", base, "/health", 0.5)
                 p.wait(timeout=2)   # 有响应：收尾中，让 _fin 跑完
             except Exception:
                 pass

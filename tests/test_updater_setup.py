@@ -286,6 +286,65 @@ def test_run_update_refuses_when_the_package_is_missing_or_tampered(installed, m
     assert up.download_state()["kind"] == "update-available"
 
 
+def test_run_update_missing_package_resets_a_stuck_downloaded_state(installed, monkeypatch):
+    """审计 P2：包没了（被安全软件隔离/手动删除）但状态卡在 update-downloaded 时，
+    点「下载更新」被拒、点「重启以更新」报「还没下载」——两个按钮互相顶死。
+    修复：缺包分支把状态回退成 update-available，用户能重新下载。"""
+    m = _manifest()
+    _serve(monkeypatch, m)
+    monkeypatch.setattr(up.subprocess, "Popen", lambda *a, **k: pytest.fail("不该起壳"))
+    up._set(kind="update-downloaded", version="2.4.5", sha256=m["sha256"],
+            file=m["file"], size=m["size"], got=0, total=0, err="")
+    ok, err = up.run_update()
+    assert ok is False and "还没下载" in err
+    assert up.download_state()["kind"] == "update-available", "状态没回退——按钮互相顶死"
+
+
+def test_run_update_falls_back_to_local_info_when_server_unreachable(installed, monkeypatch):
+    """审计 P2：发布机不在线（常态）时，已下载的包也必须能装。
+    清单拿不到 → 退回 update-info.json 的本地记录，校验口径不放松（sha256 必对）。"""
+    m = _manifest()
+    _serve(monkeypatch, m)
+    up.check_update()
+    up.start_download()
+    assert _wait_settled()["kind"] == "update-downloaded"
+
+    def boom(req, timeout=None):
+        raise OSError("refused")
+    monkeypatch.setattr(up.urllib.request, "urlopen", boom)
+    calls = []
+    monkeypatch.setattr(up.subprocess, "Popen",
+                        lambda argv, **kw: calls.append(list(argv)))
+    assert up.run_update() == (True, None), "清单不可达时没退回本地记录"
+    assert calls and calls[0][1] == "--fc-install-update"
+
+
+def test_run_update_local_fallback_still_rejects_a_tampered_package(installed, monkeypatch):
+    """本地兜底不放松校验：文件与 update-info 记录的 sha256 对不上就拒绝。"""
+    m = _manifest()
+    _serve(monkeypatch, m)
+    up.check_update()
+    up.start_download()
+    assert _wait_settled()["kind"] == "update-downloaded"
+    pkg = installed.staging / m["file"]
+    pkg.write_bytes(pkg.read_bytes() + b"tampered")
+
+    def boom(req, timeout=None):
+        raise OSError("refused")
+    monkeypatch.setattr(up.urllib.request, "urlopen", boom)
+    monkeypatch.setattr(up.subprocess, "Popen", lambda *a, **k: pytest.fail("不该起壳"))
+    ok, err = up.run_update()
+    assert ok is False and "升级信息" in err
+
+
+def test_fetch_manifest_tolerates_bad_size_and_notes(installed, monkeypatch):
+    """审计 P2：畸形清单（size 非数字、notes 是对象）不能让 check_update 抛 500。"""
+    m = _manifest(size="abc", notes={"x": 1})
+    _serve(monkeypatch, m)
+    j = up.check_update()
+    assert j["ok"] and j["has_update"] and j["size"] == 0 and j["notes"] == ""
+
+
 def test_run_update_refuses_for_debug_and_dev(installed, monkeypatch):
     monkeypatch.setattr(up.subprocess, "Popen", lambda *a, **k: pytest.fail("不该起壳"))
     monkeypatch.setattr(sys, "frozen", False, raising=False)

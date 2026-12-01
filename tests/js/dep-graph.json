@@ -13,15 +13,8 @@
     "t"
    ],
    "is_module": true,
-   "load_index": 42,
-   "referenced_by": {
-    "js/resources.js": [
-     "fix"
-    ],
-    "js/settings.js": [
-     "fix"
-    ]
-   },
+   "load_index": 41,
+   "referenced_by": {},
    "references": {
     "js/downloads.js": [
      "speed"
@@ -142,6 +135,7 @@
      "empty"
     ],
     "js/editor.js": [
+     "fail",
      "json"
     ],
     "js/harness/ai-browser.js": [
@@ -290,12 +284,9 @@
     "y"
    ],
    "is_module": true,
-   "load_index": 78,
+   "load_index": 77,
    "referenced_by": {
     "js/bit-calc.js": [
-     "toggle"
-    ],
-    "js/claude.js": [
      "toggle"
     ],
     "js/cmd-lib.js": [
@@ -306,6 +297,7 @@
     ],
     "js/editor.js": [
      "fallback",
+     "opt",
      "toggle"
     ],
     "js/file-tree.js": [
@@ -391,8 +383,7 @@
      "toggle"
     ],
     "js/nav.js": [
-     "toggle",
-     "vw"
+     "toggle"
     ],
     "js/notes-nav.js": [
      "incoming",
@@ -418,7 +409,11 @@
      "autoScroll",
      "toggle"
     ],
+    "js/sense.js": [
+     "toggle"
+    ],
     "js/settings.js": [
+     "fresh",
      "toggle"
     ],
     "js/sidebar-resize.js": [
@@ -464,8 +459,7 @@
      "scroll"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/chatctl.js": [
      "value"
@@ -489,6 +483,7 @@
      "filter"
     ],
     "js/settings.js": [
+     "lost",
      "save"
     ],
     "js/skin.js": [
@@ -629,10 +624,16 @@
     "wrap"
    ],
    "is_module": true,
-   "load_index": 34,
+   "load_index": 33,
    "referenced_by": {
     "js/editor.js": [
      "hashBox"
+    ],
+    "js/harness/panel.js": [
+     "shn"
+    ],
+    "js/harness/subpane.js": [
+     "shn"
     ],
     "js/init.js": [
      "buildBitCalcTab"
@@ -656,8 +657,7 @@
      "openDroppedFile"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/chatctl.js": [
      "pop",
@@ -675,6 +675,7 @@
      "word"
     ],
     "js/office-engine.js": [
+     "C",
      "viewer"
     ],
     "js/sense.js": [
@@ -691,9 +692,6 @@
     ],
     "js/theme.js": [
      "theme"
-    ],
-    "js/tree-fileops.js": [
-     "T"
     ],
     "js/util.js": [
      "$",
@@ -721,226 +719,6 @@
    },
    "top_level_exec": [
     "window.buildBitCalcTab = buildBitCalcTab;"
-   ]
-  },
-  "js/claude.js": {
-   "defines": [
-    "_claudeBindCards",
-    "_claudeEditNote",
-    "_claudeMarkDupNames",
-    "_claudeRelTime",
-    "_claudeSessionCard",
-    "_claudeSessionsKey",
-    "_claudeSetCount",
-    "_claudeTitleMap",
-    "_claudeUpdateTitleMap",
-    "activeExt",
-    "body",
-    "byName",
-    "bytes",
-    "c",
-    "card",
-    "conn",
-    "connectClaude",
-    "curClaude",
-    "curTheme",
-    "diff",
-    "dirName",
-    "dot",
-    "el",
-    "exist",
-    "extRows",
-    "finish",
-    "hasNote",
-    "history",
-    "ico",
-    "j",
-    "label",
-    "lightTheme",
-    "m",
-    "marked",
-    "mineRows",
-    "nMine",
-    "nid",
-    "note",
-    "pickerMode",
-    "portId",
-    "r",
-    "refreshClaudePanel",
-    "rs",
-    "runKey",
-    "runningEl",
-    "sessEl",
-    "sessKey",
-    "sessions",
-    "sheetsRow",
-    "sk",
-    "skills",
-    "skillsEl",
-    "skillsKey",
-    "ss",
-    "t"
-   ],
-   "is_module": true,
-   "load_index": 26,
-   "referenced_by": {
-    "js/harness/ask-md.js": [
-     "sessions"
-    ],
-    "js/harness/base.js": [
-     "connectClaude",
-     "sessions",
-     "skills"
-    ],
-    "js/harness/chatctl.js": [
-     "sessions",
-     "skills"
-    ],
-    "js/harness/fx.js": [
-     "sessions"
-    ],
-    "js/harness/hist.js": [
-     "sessions"
-    ],
-    "js/harness/histcache.js": [
-     "sessions"
-    ],
-    "js/harness/main.js": [
-     "sessions",
-     "skills"
-    ],
-    "js/harness/panel.js": [
-     "sessions"
-    ],
-    "js/harness/readonly.js": [
-     "sessions"
-    ],
-    "js/harness/sessions.js": [
-     "sessions"
-    ],
-    "js/harness/shell.js": [
-     "connectClaude",
-     "skills"
-    ],
-    "js/harness/skills.js": [
-     "skills"
-    ],
-    "js/harness/state.js": [
-     "sessions"
-    ],
-    "js/harness/tools.js": [
-     "sessions"
-    ],
-    "js/harness/v4bridge.js": [
-     "sessions"
-    ],
-    "js/harness/v4main.js": [
-     "sessions"
-    ],
-    "js/init.js": [
-     "_claudeTitleMap",
-     "refreshClaudePanel"
-    ],
-    "js/proxy-panel.js": [
-     "sessions"
-    ],
-    "js/replay.js": [
-     "refreshClaudePanel"
-    ],
-    "js/sidebar.js": [
-     "_claudeTitleMap",
-     "connectClaude"
-    ],
-    "js/vcs-panel.js": [
-     "sessions"
-    ],
-    "js/workerbase.js": [
-     "sessions"
-    ]
-   },
-   "references": {
-    "js/backend-log.js": [
-     "toggle"
-    ],
-    "js/cmd-lib.js": [
-     "sheet"
-    ],
-    "js/diff-viewer.js": [
-     "empty"
-    ],
-    "js/editor.js": [
-     "actions",
-     "json",
-     "modal"
-    ],
-    "js/harness/chatctl.js": [
-     "pop",
-     "value"
-    ],
-    "js/harness/main.js": [
-     "of"
-    ],
-    "js/icons.js": [
-     "ICO"
-    ],
-    "js/nav.js": [
-     "mine"
-    ],
-    "js/office-viewer.js": [
-     "container",
-     "zip"
-    ],
-    "js/sense.js": [
-     "filter",
-     "refreshMcpInfo"
-    ],
-    "js/settings.js": [
-     "openSettingsPanel"
-    ],
-    "js/sidebar.js": [
-     "_recentAdd",
-     "port",
-     "port_id",
-     "refreshGlobalStatus",
-     "refreshSidebar",
-     "renderRecentList"
-    ],
-    "js/skin.js": [
-     "style"
-    ],
-    "js/terminal-core.js": [
-     "buildTerminal",
-     "termSendRaw"
-    ],
-    "js/theme.js": [
-     "LIGHT_THEMES",
-     "theme"
-    ],
-    "js/util.js": [
-     "$",
-     "connections",
-     "notifyTask",
-     "notifyTaskDone",
-     "showBanner"
-    ],
-    "js/web-panel.js": [
-     "api",
-     "headers",
-     "no",
-     "push",
-     "user"
-    ],
-    "js/win-controls.js": [
-     "init"
-    ],
-    "js/workerbase.js": [
-     "fetch"
-    ]
-   },
-   "top_level_exec": [
-    "document.querySelectorAll('.claude-sheet-tab').forEach(tab => {",
-    "window.connectClaude = connectClaude;",
-    "window.refreshClaudePanel = refreshClaudePanel;"
    ]
   },
   "js/cmd-lib.js": {
@@ -987,14 +765,13 @@
     "js/bit-calc.js": [
      "sheet"
     ],
-    "js/claude.js": [
-     "sheet"
-    ],
     "js/file-tree.js": [
      "sheet"
     ],
     "js/init.js": [
-     "renderCmdPane",
+     "renderCmdPane"
+    ],
+    "js/office-engine.js": [
      "sheet"
     ],
     "js/replay.js": [
@@ -1025,6 +802,7 @@
      "cursor"
     ],
     "js/harness/chatctl.js": [
+     "history",
      "send",
      "value"
     ],
@@ -1076,7 +854,7 @@
     "mw"
    ],
    "is_module": true,
-   "load_index": 29,
+   "load_index": 28,
    "referenced_by": {
     "js/sidebar.js": [
      "buildCtxMenu"
@@ -1091,6 +869,9 @@
    "references": {
     "js/nav.js": [
      "search"
+    ],
+    "js/office-engine.js": [
+     "C"
     ],
     "js/search.js": [
      "hideCtxMenu",
@@ -1197,9 +978,6 @@
      "bin",
      "empty"
     ],
-    "js/claude.js": [
-     "empty"
-    ],
     "js/cmd-lib.js": [
      "empty"
     ],
@@ -1230,7 +1008,6 @@
      "empty"
     ],
     "js/harness/managers.js": [
-     "check",
      "empty"
     ],
     "js/harness/readonly.js": [
@@ -1248,9 +1025,6 @@
     "js/harness/subpane.js": [
      "empty"
     ],
-    "js/harness/tools.js": [
-     "check"
-    ],
     "js/hex-diff.js": [
      "bin",
      "buildDiffViewerTab",
@@ -1259,11 +1033,7 @@
     "js/hex-viewer.js": [
      "empty"
     ],
-    "js/icons.js": [
-     "check"
-    ],
     "js/init.js": [
-     "check",
      "openDiffPicker"
     ],
     "js/lanzi/panel.js": [
@@ -1289,7 +1059,6 @@
      "empty"
     ],
     "js/settings.js": [
-     "check",
      "empty"
     ],
     "js/sidebar.js": [
@@ -1326,7 +1095,6 @@
      "empty"
     ],
     "js/web-panel.js": [
-     "check",
      "empty"
     ]
    },
@@ -1345,10 +1113,8 @@
      "inline",
      "json",
      "modal",
-     "openDroppedFile"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
+     "openDroppedFile",
+     "zone"
     ],
     "js/harness/chatctl.js": [
      "pop",
@@ -1393,6 +1159,7 @@
      "rect"
     ],
     "js/office-engine.js": [
+     "get",
      "viewer"
     ],
     "js/search.js": [
@@ -1448,10 +1215,11 @@
     "DocView",
     "_subDocOpenEnsure",
     "_subDocOpenTids",
+    "_subDocSetActive",
     "pane"
    ],
    "is_module": true,
-   "load_index": 44,
+   "load_index": 43,
    "referenced_by": {
     "js/harness/ask-md.js": [
      "DocView"
@@ -1461,9 +1229,13 @@
      "_subDocOpenEnsure",
      "_subDocOpenTids"
     ],
+    "js/harness/sessions.js": [
+     "DocView"
+    ],
     "js/harness/subpane.js": [
      "DocView",
-     "_subDocOpenEnsure"
+     "_subDocOpenEnsure",
+     "_subDocSetActive"
     ],
     "js/sense.js": [
      "DocView"
@@ -1472,6 +1244,15 @@
    "references": {
     "js/editor.js": [
      "index"
+    ],
+    "js/harness/readonly.js": [
+     "subpane"
+    ],
+    "js/harness/subpane.js": [
+     "_subActivate"
+    ],
+    "js/init.js": [
+     "mount"
     ],
     "js/notes-nav.js": [
      "targets"
@@ -1537,12 +1318,15 @@
     "where"
    ],
    "is_module": true,
-   "load_index": 81,
+   "load_index": 80,
    "referenced_by": {
     "js/a11y.js": [
      "speed"
     ],
     "js/nav.js": [
+     "units"
+    ],
+    "js/office-engine.js": [
      "units"
     ],
     "js/sense.js": [
@@ -1564,8 +1348,8 @@
      "MB",
      "json"
     ],
-    "js/harness/ai-browser.js": [
-     "state"
+    "js/office-engine.js": [
+     "get"
     ],
     "js/skin.js": [
      "style"
@@ -1594,6 +1378,7 @@
   },
   "js/editor.js": {
    "defines": [
+    "DOC_DROP_SEL",
     "MB",
     "_CODE_OUTLINE",
     "_CODE_OUTLINE_EXT",
@@ -1610,6 +1395,7 @@
     "_c",
     "_d",
     "_def",
+    "_dropZoneOf",
     "_edBaseName",
     "_edBindLangSel",
     "_edBindLightbox",
@@ -1673,6 +1459,7 @@
     "_op",
     "_outlineCodeEntries",
     "_ov",
+    "_savedMode",
     "_showOpenModeDialog",
     "_sig",
     "_st",
@@ -1702,7 +1489,6 @@
     "close",
     "closeEditorTab",
     "cntEl",
-    "code",
     "col",
     "collapse",
     "commitCustom",
@@ -1719,6 +1505,7 @@
     "dirty",
     "dm",
     "doEdSearch",
+    "done",
     "dot",
     "dotI",
     "dq",
@@ -1742,6 +1529,8 @@
     "exPats",
     "exRaw",
     "ext",
+    "fail",
+    "fcDropZoneOf",
     "fd",
     "file",
     "files",
@@ -1754,6 +1543,7 @@
     "h",
     "hCount",
     "harnessActive",
+    "has",
     "hidden",
     "hit",
     "hits",
@@ -1855,8 +1645,9 @@
     "remaining",
     "renderEntries",
     "resEl",
+    "rt",
     "rules",
-    "safe",
+    "sb",
     "sc",
     "scroll",
     "sel",
@@ -1880,6 +1671,7 @@
     "startX",
     "t",
     "t0",
+    "ta",
     "tab",
     "text",
     "tg",
@@ -1898,7 +1690,8 @@
     "want",
     "wrap",
     "x",
-    "y"
+    "y",
+    "zone"
    ],
    "is_module": true,
    "load_index": 23,
@@ -1908,6 +1701,7 @@
      "index"
     ],
     "js/analyze.js": [
+     "fail",
      "json"
     ],
     "js/backend-log.js": [
@@ -1924,11 +1718,6 @@
      "json",
      "openDroppedFile"
     ],
-    "js/claude.js": [
-     "actions",
-     "json",
-     "modal"
-    ],
     "js/cmd-lib.js": [
      "json",
      "moved"
@@ -1941,7 +1730,8 @@
      "inline",
      "json",
      "modal",
-     "openDroppedFile"
+     "openDroppedFile",
+     "zone"
     ],
     "js/docview/index.js": [
      "index"
@@ -1962,6 +1752,11 @@
      "openDroppedFile",
      "openFileSmart",
      "scroll"
+    ],
+    "js/harness/ai-browser.js": [
+     "fail",
+     "fit",
+     "json"
     ],
     "js/harness/ask-md.js": [
      "json"
@@ -2022,6 +1817,7 @@
      "modal"
     ],
     "js/harness/panel.js": [
+     "fail",
      "index",
      "json",
      "jump",
@@ -2094,11 +1890,13 @@
      "_edCloseNow",
      "actions",
      "dirty",
+     "fail",
      "json",
      "modal",
      "scroll"
     ],
     "js/highlight.js": [
+     "fail",
      "index"
     ],
     "js/history.js": [
@@ -2107,6 +1905,7 @@
     "js/init.js": [
      "MB",
      "actions",
+     "fail",
      "index",
      "json",
      "modal",
@@ -2121,9 +1920,11 @@
     ],
     "js/log-viewer.js": [
      "MB",
+     "_dropZoneOf",
      "_edCloseNow",
      "actions",
      "collapse",
+     "fcDropZoneOf",
      "isNote",
      "json",
      "jump",
@@ -2138,6 +1939,7 @@
     "js/monaco-bridge.js": [
      "MB",
      "create",
+     "fail",
      "json"
     ],
     "js/nav.js": [
@@ -2162,7 +1964,6 @@
      "json",
      "modal",
      "openEditorFile",
-     "pv",
      "scroll"
     ],
     "js/office-engine.js": [
@@ -2171,6 +1972,7 @@
     ],
     "js/office-viewer.js": [
      "MB",
+     "_edCloseNow",
      "actions",
      "dirty",
      "fit",
@@ -2183,6 +1985,7 @@
      "actions",
      "json",
      "modal",
+     "rt",
      "tokens"
     ],
     "js/proxy-usage.js": [
@@ -2208,6 +2011,7 @@
      "scroll"
     ],
     "js/sense.js": [
+     "fail",
      "json",
      "openFileSmart"
     ],
@@ -2332,6 +2136,7 @@
     ],
     "js/backend-log.js": [
      "fallback",
+     "opt",
      "toggle"
     ],
     "js/bit-calc.js": [
@@ -2354,7 +2159,7 @@
     ],
     "js/harness/ai-browser.js": [
      "cursor",
-     "state"
+     "tf"
     ],
     "js/harness/ask-md.js": [
      "ignore"
@@ -2378,7 +2183,8 @@
      "reg"
     ],
     "js/harness/panel.js": [
-     "P"
+     "P",
+     "S"
     ],
     "js/harness/readonly.js": [
      "fc"
@@ -2389,6 +2195,9 @@
     ],
     "js/harness/subpane.js": [
      "_folded"
+    ],
+    "js/harness/v4bridge.js": [
+     "dv"
     ],
     "js/hex-diff.js": [
      "isDiff"
@@ -2432,6 +2241,7 @@
      "word"
     ],
     "js/notes-nav.js": [
+     "cc",
      "nnBindWikiClick",
      "nnExportMd",
      "nnHlSchedule",
@@ -2444,6 +2254,8 @@
      "targets"
     ],
     "js/office-engine.js": [
+     "C",
+     "get",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -2456,16 +2268,22 @@
      "tc",
      "xml"
     ],
+    "js/resources.js": [
+     "undo"
+    ],
     "js/sense.js": [
+     "chips",
      "tools"
     ],
     "js/settings.js": [
      "force",
+     "lost",
      "pending",
      "save"
     ],
     "js/sidebar.js": [
      "_recentAdd",
+     "fcSidebarShow",
      "port",
      "refreshSidebar",
      "shell"
@@ -2475,9 +2293,6 @@
     ],
     "js/tab-drag.js": [
      "_initTabDrag"
-    ],
-    "js/terminal-core.js": [
-     "termSendRaw"
     ],
     "js/tftp.js": [
      "_fmtSize"
@@ -2592,7 +2407,11 @@
      "cx"
     ],
     "js/notes-nav.js": [
+     "cc",
      "rect"
+    ],
+    "js/office-engine.js": [
+     "C"
     ],
     "js/sidebar.js": [
      "shell"
@@ -2728,7 +2547,7 @@
     "y"
    ],
    "is_module": true,
-   "load_index": 30,
+   "load_index": 29,
    "referenced_by": {
     "js/editor.js": [
      "addTreeRoot",
@@ -2811,6 +2630,9 @@
      "modelFilePath",
      "search"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/office-viewer.js": [
      "outline"
     ],
@@ -2830,9 +2652,6 @@
      "fileops",
      "joinPath",
      "svg"
-    ],
-    "js/tree-search.js": [
-     "more"
     ],
     "js/util.js": [
      "$",
@@ -2859,37 +2678,55 @@
    "defines": [
     "AIBR_IDLE",
     "AIBR_IDLE_MS",
+    "AIBR_PAD",
     "AIBR_PARTITION",
+    "AIBR_PRESETS",
     "AIBR_REAP_MS",
     "AIBR_TID",
+    "AIBR_VIEW_DEFAULT",
+    "AIBR_VIEW_LIMITS",
+    "AIBR_VIEW_MIN",
+    "AIBR_ZOOMS",
     "AI_BR",
     "_S",
+    "_afterViewChange",
     "_attach",
     "_dragShieldOff",
     "_ensurePane",
     "_ensureStage",
+    "_fit",
     "_ico",
+    "_loadView",
     "_observeSlot",
     "_paintBadge",
+    "_paintViewbar",
     "_queueSync",
     "_reapStage",
     "_ripple",
+    "_saveView",
     "_shortUrl",
     "_status",
     "_sync",
     "_teardownStage",
     "_touchReap",
     "_url",
+    "_validView",
+    "_warn",
     "_wire",
     "_wvUrl",
     "bare",
     "body",
     "cursor",
+    "dx",
     "el",
     "front",
     "fx",
     "hasPane",
+    "k",
+    "known",
     "label",
+    "m",
+    "modeOk",
     "ms",
     "msg",
     "old",
@@ -2898,116 +2735,69 @@
     "r",
     "s",
     "sc",
+    "sizeOk",
     "slot",
     "st",
     "stage",
     "state",
     "sub",
+    "tf",
+    "v",
+    "vw",
     "w",
+    "ws",
     "wv",
-    "x"
+    "x",
+    "z"
    ],
    "is_module": true,
-   "load_index": 80,
+   "load_index": 79,
    "referenced_by": {
     "js/analyze.js": [
      "cursor"
     ],
     "js/backend-log.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/bit-calc.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/cmd-lib.js": [
      "cursor"
     ],
-    "js/diff-viewer.js": [
-     "state"
-    ],
-    "js/downloads.js": [
-     "state"
-    ],
     "js/editor.js": [
      "cursor",
-     "state"
+     "tf"
     ],
     "js/harness/groups.js": [
      "cursor"
     ],
-    "js/harness/hgstate.js": [
-     "state"
-    ],
-    "js/harness/hist.js": [
-     "state"
-    ],
     "js/harness/histcache.js": [
      "cursor"
-    ],
-    "js/harness/main.js": [
-     "state"
-    ],
-    "js/harness/managers.js": [
-     "state"
-    ],
-    "js/harness/relay.js": [
-     "state"
-    ],
-    "js/harness/sessions.js": [
-     "state"
-    ],
-    "js/harness/shell.js": [
-     "state"
     ],
     "js/harness/skills.js": [
      "cursor"
     ],
-    "js/harness/subpane.js": [
-     "state"
-    ],
-    "js/harness/tools.js": [
-     "state"
-    ],
-    "js/harness/v4bridge.js": [
-     "state"
-    ],
-    "js/harness/v4proto.js": [
-     "state"
-    ],
-    "js/hex-diff.js": [
-     "state"
-    ],
     "js/hex-viewer.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/init.js": [
-     "cursor",
-     "state"
-    ],
-    "js/lanzi/panel.js": [
-     "state"
+     "cursor"
     ],
     "js/log-viewer.js": [
-     "cursor",
-     "state"
+     "cursor"
+    ],
+    "js/monaco-bridge.js": [
+     "tf"
     ],
     "js/nav.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/office-viewer.js": [
-     "stage",
-     "state"
-    ],
-    "js/proxy-panel.js": [
-     "state"
+     "stage"
     ],
     "js/resources.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/search.js": [
      "cursor"
@@ -3017,14 +2807,7 @@
     ],
     "js/settings.js": [
      "cursor",
-     "stage",
-     "state"
-    ],
-    "js/sidebar.js": [
-     "state"
-    ],
-    "js/terminal-core.js": [
-     "state"
+     "stage"
     ],
     "js/tftp.js": [
      "cursor"
@@ -3033,36 +2816,40 @@
      "cursor"
     ],
     "js/util.js": [
-     "front",
-     "state"
+     "front"
     ],
     "js/vcs-git-ops.js": [
      "_status"
     ],
     "js/vcs-panel.js": [
-     "cursor",
-     "state"
-    ],
-    "js/web-panel.js": [
-     "state"
-    ],
-    "js/win-controls.js": [
-     "state"
+     "cursor"
     ]
    },
    "references": {
     "js/backend-log.js": [
      "toggle"
     ],
+    "js/editor.js": [
+     "fail",
+     "fit",
+     "json"
+    ],
+    "js/harness/chatctl.js": [
+     "value"
+    ],
     "js/harness/hist.js": [
      "gone"
     ],
     "js/harness/main.js": [
-     "buildClaudeHarnessTab"
+     "buildClaudeHarnessTab",
+     "pe"
     ],
     "js/harness/readonly.js": [
      "fc",
      "subpane"
+    ],
+    "js/harness/relay.js": [
+     "scale"
     ],
     "js/harness/subpane.js": [
      "_sub",
@@ -3072,6 +2859,9 @@
      "_subShow",
      "_subTabsPaint"
     ],
+    "js/harness/v4bridge.js": [
+     "L"
+    ],
     "js/hex-viewer.js": [
      "ai"
     ],
@@ -3079,15 +2869,18 @@
      "ICO16"
     ],
     "js/office-viewer.js": [
+     "attach",
      "page",
-     "ro"
+     "ro",
+     "zoomEl"
     ],
     "js/proxy-panel.js": [
      "badgeEl",
      "urlEl"
     ],
     "js/resources.js": [
-     "manual"
+     "manual",
+     "stop"
     ],
     "js/settings.js": [
      "force",
@@ -3097,17 +2890,23 @@
      "style"
     ],
     "js/theme.js": [
-     "bg"
+     "bg",
+     "theme"
     ],
     "js/util.js": [
      "$"
     ],
     "js/web-panel.js": [
+     "api",
+     "headers",
      "push",
      "wcId"
     ],
     "js/win-controls.js": [
      "fcShell"
+    ],
+    "js/workerbase.js": [
+     "fetch"
     ]
    },
    "top_level_exec": [
@@ -3211,7 +3010,7 @@
     "tip"
    ],
    "is_module": true,
-   "load_index": 49,
+   "load_index": 48,
    "referenced_by": {
     "js/editor.js": [
      "ignore"
@@ -3285,6 +3084,9 @@
     "js/harness/v4main.js": [
      "_hgAskDockRestore"
     ],
+    "js/monaco-bridge.js": [
+     "ignore"
+    ],
     "js/office-engine.js": [
      "ignore"
     ],
@@ -3305,9 +3107,6 @@
     "js/backend-log.js": [
      "opt",
      "toggle"
-    ],
-    "js/claude.js": [
-     "sessions"
     ],
     "js/docview/index.js": [
      "DocView"
@@ -3335,6 +3134,9 @@
     ],
     "js/harness/main.js": [
      "buildClaudeHarnessTab"
+    ],
+    "js/harness/panel.js": [
+     "S"
     ],
     "js/harness/relay.js": [
      "renderRaw"
@@ -3365,6 +3167,10 @@
     ],
     "js/notes-nav.js": [
      "im"
+    ],
+    "js/office-engine.js": [
+     "C",
+     "get"
     ],
     "js/office-viewer.js": [
      "container",
@@ -3435,7 +3241,7 @@
     "todos"
    ],
    "is_module": true,
-   "load_index": 48,
+   "load_index": 47,
    "referenced_by": {
     "js/harness/ask-md.js": [
      "_HG",
@@ -3545,11 +3351,6 @@
     ]
    },
    "references": {
-    "js/claude.js": [
-     "connectClaude",
-     "sessions",
-     "skills"
-    ],
     "js/editor.js": [
      "dirty",
      "index",
@@ -3559,6 +3360,7 @@
     ],
     "js/harness/chatctl.js": [
      "draft",
+     "history",
      "images",
      "pop",
      "proj"
@@ -3618,6 +3420,9 @@
      "A",
      "search"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/office-viewer.js": [
      "task"
     ],
@@ -3639,9 +3444,6 @@
     ],
     "js/tree-fileops.js": [
      "svg"
-    ],
-    "js/tree-search.js": [
-     "one"
     ],
     "js/util.js": [
      "$",
@@ -3761,7 +3563,7 @@
     "value"
    ],
    "is_module": true,
-   "load_index": 64,
+   "load_index": 63,
    "referenced_by": {
     "js/analyze.js": [
      "value"
@@ -3773,11 +3575,8 @@
      "pop",
      "value"
     ],
-    "js/claude.js": [
-     "pop",
-     "value"
-    ],
     "js/cmd-lib.js": [
+     "history",
      "send",
      "value"
     ],
@@ -3797,6 +3596,9 @@
      "proj",
      "value"
     ],
+    "js/harness/ai-browser.js": [
+     "value"
+    ],
     "js/harness/ask-md.js": [
      "images",
      "pop",
@@ -3804,6 +3606,7 @@
     ],
     "js/harness/base.js": [
      "draft",
+     "history",
      "images",
      "pop",
      "proj"
@@ -3816,6 +3619,7 @@
      "newChat"
     ],
     "js/harness/groups.js": [
+     "history",
      "images",
      "pop"
     ],
@@ -3842,6 +3646,7 @@
      "draft",
      "handleHistoryKey",
      "handleSlashKey",
+     "history",
      "images",
      "newChat",
      "pop",
@@ -3880,6 +3685,7 @@
      "send"
     ],
     "js/harness/skills.js": [
+     "sk",
      "value"
     ],
     "js/harness/state.js": [
@@ -3921,6 +3727,7 @@
      "send"
     ],
     "js/init.js": [
+     "dead",
      "dispatch"
     ],
     "js/lanzi/panel.js": [
@@ -3959,11 +3766,17 @@
     "js/search.js": [
      "value"
     ],
-    "js/settings.js": [
+    "js/sense.js": [
      "pop",
      "value"
     ],
+    "js/settings.js": [
+     "pop",
+     "sk",
+     "value"
+    ],
     "js/sidebar.js": [
+     "history",
      "pop",
      "value"
     ],
@@ -4003,10 +3816,6 @@
     ],
     "js/backend-log.js": [
      "toggle"
-    ],
-    "js/claude.js": [
-     "sessions",
-     "skills"
     ],
     "js/diff-viewer.js": [
      "empty"
@@ -4061,12 +3870,14 @@
      "renderOverlay"
     ],
     "js/harness/main.js": [
+     "_hgOpenModelPop",
      "atts",
      "buildClaudeHarnessTab",
      "isImg",
      "of"
     ],
     "js/harness/panel.js": [
+     "S",
      "_hgAgentsSweep",
      "_hgTurnEnd",
      "perm",
@@ -4119,12 +3930,20 @@
     "js/icons.js": [
      "ICO"
     ],
+    "js/init.js": [
+     "install"
+    ],
     "js/logs-modal.js": [
      "sort"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/office-viewer.js": [
-     "doc",
      "pdf"
+    ],
+    "js/resources.js": [
+     "stop"
     ],
     "js/sense.js": [
      "filter"
@@ -4169,16 +3988,18 @@
     "_hgCwdPush",
     "_hgSaveCwd",
     "b",
+    "card",
     "el",
     "fetchModels",
     "h",
     "permChipLabel",
     "projChipLabel",
+    "pv",
     "setProj",
     "thinkChipLabel"
    ],
    "is_module": true,
-   "load_index": 66,
+   "load_index": 65,
    "referenced_by": {
     "js/harness/chatctl.js": [
      "_HG_PERMS",
@@ -4237,6 +4058,7 @@
      "ICO"
     ],
     "js/sense.js": [
+     "chips",
      "filter"
     ],
     "js/util.js": [
@@ -4335,7 +4157,7 @@
     "win"
    ],
    "is_module": true,
-   "load_index": 55,
+   "load_index": 54,
    "referenced_by": {
     "js/harness/base.js": [
      "actStart",
@@ -4398,9 +4220,6 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/editor.js": [
      "inline",
      "json"
@@ -4449,6 +4268,12 @@
     "js/nav.js": [
      "A",
      "word"
+    ],
+    "js/office-engine.js": [
+     "C"
+    ],
+    "js/resources.js": [
+     "stop"
     ],
     "js/settings.js": [
      "pending"
@@ -4608,7 +4433,7 @@
     "yst"
    ],
    "is_module": true,
-   "load_index": 50,
+   "load_index": 49,
    "referenced_by": {
     "js/harness/ask-md.js": [
      "_turnHeadSubPaint",
@@ -4752,6 +4577,7 @@
      "_hDrawerName"
     ],
     "js/harness/chatctl.js": [
+     "history",
      "images",
      "pop"
     ],
@@ -4813,10 +4639,15 @@
     "js/nav.js": [
      "word"
     ],
+    "js/office-engine.js": [
+     "C",
+     "get"
+    ],
     "js/office-viewer.js": [
      "ro"
     ],
     "js/sense.js": [
+     "chips",
      "filter",
      "tools"
     ],
@@ -4867,7 +4698,7 @@
     "subs"
    ],
    "is_module": true,
-   "load_index": 46,
+   "load_index": 45,
    "referenced_by": {
     "js/harness/groups.js": [
      "HgState"
@@ -4886,8 +4717,8 @@
     ]
    },
    "references": {
-    "js/harness/ai-browser.js": [
-     "state"
+    "js/office-engine.js": [
+     "get"
     ],
     "js/web-panel.js": [
      "del"
@@ -4976,7 +4807,7 @@
     "v"
    ],
    "is_module": true,
-   "load_index": 53,
+   "load_index": 52,
    "referenced_by": {
     "js/harness/ai-browser.js": [
      "gone"
@@ -5069,14 +4900,8 @@
     "js/analyze.js": [
      "match"
     ],
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/diff-viewer.js": [
      "empty"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/ask-md.js": [
      "_codeLazyEnhance",
@@ -5171,6 +4996,10 @@
     "js/nav.js": [
      "A"
     ],
+    "js/office-engine.js": [
+     "C",
+     "get"
+    ],
     "js/sense.js": [
      "filter"
     ],
@@ -5258,7 +5087,7 @@
     "totalTurns"
    ],
    "is_module": true,
-   "load_index": 60,
+   "load_index": 59,
    "referenced_by": {
     "js/harness/groups.js": [
      "_histRender"
@@ -5297,9 +5126,6 @@
     ],
     "js/backend-log.js": [
      "opt"
-    ],
-    "js/claude.js": [
-     "sessions"
     ],
     "js/editor.js": [
      "inline",
@@ -5376,9 +5202,6 @@
     ],
     "js/icons.js": [
      "ICO16"
-    ],
-    "js/lanzi/panel.js": [
-     "poll"
     ],
     "js/nav.js": [
      "A"
@@ -5467,7 +5290,7 @@
     "wrEl"
    ],
    "is_module": true,
-   "load_index": 65,
+   "load_index": 64,
    "referenced_by": {
     "js/harness/base.js": [
      "query"
@@ -5507,6 +5330,10 @@
     ],
     "js/nav.js": [
      "fr"
+    ],
+    "js/sense.js": [
+     "closePop",
+     "openPop"
     ],
     "js/settings.js": [
      "fr"
@@ -5592,6 +5419,7 @@
    "defines": [
     "DV",
     "_APP_VER",
+    "_HG_NARROW_W",
     "_HG_VER",
     "_aDone",
     "_actWordIdx",
@@ -5610,7 +5438,16 @@
     "_hgFlowClick",
     "_hgFlowClick2",
     "_hgHeavySkip",
+    "_hgInputCard",
     "_hgListEl",
+    "_hgMoreBtn",
+    "_hgMoreClose",
+    "_hgMoreMenu",
+    "_hgMoreOpen",
+    "_hgMoreOutside",
+    "_hgMoreSync",
+    "_hgNarrowSync",
+    "_hgOpenModelPop",
     "_hgRailActive",
     "_hgRailActiveRaf",
     "_hgRailBind",
@@ -5654,6 +5491,7 @@
     "c",
     "card",
     "cb",
+    "chip",
     "close",
     "closed",
     "code",
@@ -5696,6 +5534,7 @@
     "items",
     "j",
     "jr",
+    "k",
     "key",
     "last",
     "lo",
@@ -5705,8 +5544,12 @@
     "mi",
     "mid",
     "mmSet",
+    "modelPopOpen",
+    "more",
     "move",
+    "mv",
     "name",
+    "narrow",
     "nd",
     "ntRow",
     "ocRow",
@@ -5719,11 +5562,13 @@
     "path",
     "pct",
     "pe",
+    "permPopOpen",
     "pid",
     "portId",
     "prev",
     "proc",
     "prompts",
+    "pv",
     "r",
     "rail",
     "ratio",
@@ -5748,6 +5593,7 @@
     "si",
     "sid",
     "sit",
+    "skillPopOpen",
     "sm",
     "src",
     "st",
@@ -5762,6 +5608,7 @@
     "target",
     "text",
     "thHead",
+    "thinkPopOpen",
     "tid",
     "tk",
     "tl",
@@ -5769,12 +5616,14 @@
     "tops",
     "trow",
     "ts",
+    "tv",
     "txt",
     "uc",
     "up",
     "upd",
     "ut",
     "vs",
+    "w",
     "want",
     "wasRun",
     "who",
@@ -5783,7 +5632,7 @@
     "xc"
    ],
    "is_module": true,
-   "load_index": 69,
+   "load_index": 68,
    "referenced_by": {
     "js/a11y.js": [
      "of"
@@ -5792,9 +5641,6 @@
      "of"
     ],
     "js/backend-log.js": [
-     "of"
-    ],
-    "js/claude.js": [
      "of"
     ],
     "js/diff-viewer.js": [
@@ -5811,7 +5657,8 @@
      "of"
     ],
     "js/harness/ai-browser.js": [
-     "buildClaudeHarnessTab"
+     "buildClaudeHarnessTab",
+     "pe"
     ],
     "js/harness/ask-md.js": [
      "buildClaudeHarnessTab"
@@ -5822,6 +5669,7 @@
      "vs"
     ],
     "js/harness/chatctl.js": [
+     "_hgOpenModelPop",
      "atts",
      "buildClaudeHarnessTab",
      "isImg",
@@ -5864,6 +5712,7 @@
      "of"
     ],
     "js/harness/panel.js": [
+     "_hgDynTick",
      "buildClaudeHarnessTab",
      "of",
      "vs"
@@ -5908,11 +5757,13 @@
     ],
     "js/harness/subpane.js": [
      "buildClaudeHarnessTab",
+     "narrow",
      "of",
      "vs"
     ],
     "js/harness/tools.js": [
      "buildClaudeHarnessTab",
+     "mv",
      "of"
     ],
     "js/harness/v4bridge.js": [
@@ -5954,6 +5805,9 @@
     ],
     "js/replay.js": [
      "of"
+    ],
+    "js/resources.js": [
+     "e2"
     ],
     "js/sense.js": [
      "harnessAddFilesByPath"
@@ -5997,10 +5851,6 @@
      "opt",
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions",
-     "skills"
-    ],
     "js/diff-viewer.js": [
      "empty"
     ],
@@ -6020,9 +5870,6 @@
      "modal",
      "scroll",
      "tokens"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/ask-md.js": [
      "_codeLazyEnhance",
@@ -6054,6 +5901,7 @@
      "draft",
      "handleHistoryKey",
      "handleSlashKey",
+     "history",
      "images",
      "newChat",
      "pop",
@@ -6248,8 +6096,7 @@
      "renderToolUse"
     ],
     "js/harness/v4bridge.js": [
-     "agent",
-     "quiet"
+     "agent"
     ],
     "js/hex-diff.js": [
      "vis"
@@ -6279,18 +6126,28 @@
     "js/notes-nav.js": [
      "rect"
     ],
+    "js/office-engine.js": [
+     "C",
+     "get"
+    ],
     "js/office-viewer.js": [
-     "doc",
+     "attach",
+     "container",
      "ro"
     ],
     "js/replay.js": [
      "fire"
     ],
     "js/resources.js": [
-     "manual"
+     "manual",
+     "stop"
     ],
     "js/sense.js": [
-     "filter"
+     "chips",
+     "filter",
+     "mcpPopOpen",
+     "mcpStateRefresh",
+     "refreshMcpInfo"
     ],
     "js/settings.js": [
      "force",
@@ -6316,9 +6173,6 @@
     ],
     "js/tree-fileops.js": [
      "svg"
-    ],
-    "js/tree-search.js": [
-     "one"
     ],
     "js/util.js": [
      "$",
@@ -6426,7 +6280,7 @@
     "ta"
    ],
    "is_module": true,
-   "load_index": 67,
+   "load_index": 66,
    "referenced_by": {
     "js/diff-viewer.js": [
      "_inline"
@@ -6482,16 +6336,12 @@
      "toggle"
     ],
     "js/diff-viewer.js": [
-     "check",
      "empty"
     ],
     "js/editor.js": [
      "inline",
      "json",
      "modal"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/base.js": [
      "_HG",
@@ -6533,9 +6383,6 @@
     ],
     "js/skin.js": [
      "style"
-    ],
-    "js/tree-search.js": [
-     "more"
     ],
     "js/util.js": [
      "$",
@@ -6593,7 +6440,7 @@
     "wrapped"
    ],
    "is_module": true,
-   "load_index": 68,
+   "load_index": 67,
    "referenced_by": {
     "js/a11y.js": [
      "hgModal"
@@ -6681,6 +6528,7 @@
   "js/harness/panel.js": {
    "defines": [
     "P",
+    "S",
     "_FILE_TOOLS",
     "_ROLE_AGENTS",
     "_THINK_TXT",
@@ -6688,6 +6536,7 @@
     "_desc",
     "_dynActs",
     "_dynFiles",
+    "_dynShells",
     "_dynStat",
     "_dynTodos",
     "_dynTurns",
@@ -6699,6 +6548,8 @@
     "_hgAgentModelsFetch",
     "_hgAgentsRunning",
     "_hgAgentsSweep",
+    "_hgBgShells",
+    "_hgBgShellsLive",
     "_hgCapsuleEl",
     "_hgCopyText",
     "_hgDyn",
@@ -6741,7 +6592,9 @@
     "at",
     "base",
     "best",
+    "bgSh",
     "bits",
+    "box",
     "c",
     "cid",
     "cls",
@@ -6771,6 +6624,9 @@
     "mx",
     "mx0",
     "mySeq",
+    "nEl",
+    "nm",
+    "one",
     "out",
     "p",
     "paneOpen",
@@ -6797,10 +6653,12 @@
     "stTxt",
     "sum",
     "swept",
+    "t",
     "t0",
     "target",
     "tb",
     "think",
+    "title",
     "todos",
     "ts",
     "tt",
@@ -6811,16 +6669,20 @@
     "v"
    ],
    "is_module": true,
-   "load_index": 62,
+   "load_index": 61,
    "referenced_by": {
     "js/editor.js": [
-     "P"
+     "P",
+     "S"
     ],
     "js/file-icons.js": [
      "cx"
     ],
     "js/file-tree.js": [
      "cx"
+    ],
+    "js/harness/ask-md.js": [
+     "S"
     ],
     "js/harness/base.js": [
      "_hgDyn",
@@ -6830,6 +6692,7 @@
      "turns"
     ],
     "js/harness/chatctl.js": [
+     "S",
      "_hgAgentsSweep",
      "_hgTurnEnd",
      "perm",
@@ -6879,11 +6742,13 @@
      "renderSideStatus"
     ],
     "js/harness/registry.js": [
+     "S",
      "_hgAgentsSweep",
      "_hgRunChains",
      "renderSideStatus"
     ],
     "js/harness/relay.js": [
+     "S",
      "_hgLocalResendPeer",
      "_hgPeerLines",
      "peerWait",
@@ -6891,6 +6756,7 @@
     ],
     "js/harness/sessions.js": [
      "_hgRolesFetch",
+     "renderSideStatus",
      "think"
     ],
     "js/harness/shell.js": [
@@ -6918,11 +6784,13 @@
      "turns"
     ],
     "js/harness/tools.js": [
+     "S",
      "_hgActDone",
      "_hgActPush",
      "think"
     ],
     "js/harness/v4bridge.js": [
+     "S",
      "_hgAgentModelPre",
      "_hgAgentsRunning",
      "_hgAgentsSweep",
@@ -6937,14 +6805,19 @@
      "perm",
      "think"
     ],
+    "js/hex-viewer.js": [
+     "S"
+    ],
     "js/icons.js": [
      "cx"
     ],
     "js/nav.js": [
      "P",
+     "S",
      "db"
     ],
     "js/settings.js": [
+     "S",
      "cx"
     ],
     "js/tree-fileops.js": [
@@ -6958,10 +6831,11 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions"
+    "js/bit-calc.js": [
+     "shn"
     ],
     "js/editor.js": [
+     "fail",
      "index",
      "json",
      "jump",
@@ -6990,6 +6864,7 @@
      "_hgFmtDur"
     ],
     "js/harness/main.js": [
+     "_hgDynTick",
      "buildClaudeHarnessTab",
      "of",
      "vs"
@@ -7009,6 +6884,7 @@
     "js/harness/sessions.js": [
      "_AGENT_LABEL",
      "_peerDesc",
+     "refreshSessions",
      "switchTo"
     ],
     "js/harness/state.js": [
@@ -7044,8 +6920,7 @@
      "renderOneToolResult"
     ],
     "js/harness/v4bridge.js": [
-     "agent",
-     "quiet"
+     "agent"
     ],
     "js/harness/v4proto.js": [
      "s2"
@@ -7059,6 +6934,10 @@
     "js/nav.js": [
      "A",
      "stt"
+    ],
+    "js/office-engine.js": [
+     "C",
+     "get"
     ],
     "js/office-viewer.js": [
      "task"
@@ -7143,8 +7022,11 @@
     "tb"
    ],
    "is_module": true,
-   "load_index": 71,
+   "load_index": 70,
    "referenced_by": {
+    "js/docview/index.js": [
+     "subpane"
+    ],
     "js/editor.js": [
      "fc"
     ],
@@ -7199,6 +7081,9 @@
     "js/monaco-bridge.js": [
      "fc"
     ],
+    "js/settings.js": [
+     "fc"
+    ],
     "js/sidebar-resize.js": [
      "fc"
     ],
@@ -7212,9 +7097,6 @@
    "references": {
     "js/backend-log.js": [
      "toggle"
-    ],
-    "js/claude.js": [
-     "sessions"
     ],
     "js/diff-viewer.js": [
      "empty"
@@ -7363,7 +7245,7 @@
     "t"
    ],
    "is_module": true,
-   "load_index": 72,
+   "load_index": 71,
    "referenced_by": {
     "js/harness/fx.js": [
      "_hgSpinShow"
@@ -7527,7 +7409,7 @@
     "tm"
    ],
    "is_module": true,
-   "load_index": 73,
+   "load_index": 72,
    "referenced_by": {
     "js/harness/base.js": [
      "agents"
@@ -7596,6 +7478,7 @@
      "reg"
     ],
     "js/harness/panel.js": [
+     "S",
      "_hgAgentsSweep",
      "_hgRunChains",
      "renderSideStatus"
@@ -7613,9 +7496,6 @@
     "js/harness/tools.js": [
      "_hgAgentRowBindAid",
      "tids"
-    ],
-    "js/harness/v4bridge.js": [
-     "quiet"
     ],
     "js/hex-diff.js": [
      "lookup"
@@ -7723,8 +7603,11 @@
     "waiting"
    ],
    "is_module": true,
-   "load_index": 52,
+   "load_index": 51,
    "referenced_by": {
+    "js/harness/ai-browser.js": [
+     "scale"
+    ],
     "js/harness/ask-md.js": [
      "renderRaw"
     ],
@@ -7801,9 +7684,6 @@
     "js/editor.js": [
      "tokens"
     ],
-    "js/harness/ai-browser.js": [
-     "state"
-    ],
     "js/harness/ask-md.js": [
      "renderMd"
     ],
@@ -7835,6 +7715,7 @@
      "of"
     ],
     "js/harness/panel.js": [
+     "S",
      "_hgLocalResendPeer",
      "_hgPeerLines",
      "peerWait",
@@ -7859,8 +7740,10 @@
     "js/nav.js": [
      "A"
     ],
+    "js/office-engine.js": [
+     "C"
+    ],
     "js/office-viewer.js": [
-     "doc",
      "task"
     ],
     "js/sense.js": [
@@ -7955,7 +7838,7 @@
     "to"
    ],
    "is_module": true,
-   "load_index": 61,
+   "load_index": 60,
    "referenced_by": {
     "js/diff-viewer.js": [
      "same"
@@ -8014,6 +7897,7 @@
     "js/harness/panel.js": [
      "_AGENT_LABEL",
      "_peerDesc",
+     "refreshSessions",
      "switchTo"
     ],
     "js/harness/readonly.js": [
@@ -8064,15 +7948,12 @@
     "js/backend-log.js": [
      "fresh"
     ],
-    "js/claude.js": [
-     "sessions"
+    "js/docview/index.js": [
+     "DocView"
     ],
     "js/editor.js": [
      "dirty",
      "json"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/ask-md.js": [
      "_hgAskDockRestore"
@@ -8119,6 +8000,7 @@
     ],
     "js/harness/panel.js": [
      "_hgRolesFetch",
+     "renderSideStatus",
      "think"
     ],
     "js/harness/reducer.js": [
@@ -8177,6 +8059,9 @@
      "A",
      "commit"
     ],
+    "js/office-engine.js": [
+     "C"
+    ],
     "js/office-viewer.js": [
      "task"
     ],
@@ -8185,6 +8070,9 @@
     ],
     "js/settings.js": [
      "pending"
+    ],
+    "js/sidebar.js": [
+     "shell"
     ],
     "js/skin.js": [
      "style"
@@ -8218,8 +8106,6 @@
   "js/harness/shell.js": {
    "defines": [
     "_ac",
-    "_claudeUiMode",
-    "_getClaudeUiMode",
     "_harnessClose",
     "_hgConn",
     "_hgPanelMode",
@@ -8241,19 +8127,17 @@
     "j",
     "ka",
     "live",
-    "mode",
     "p",
     "pageVer",
     "r",
     "remaining",
     "retrying",
-    "setClaudeUiMode",
     "tid",
     "txt",
     "wasHg"
    ],
    "is_module": true,
-   "load_index": 70,
+   "load_index": 69,
    "referenced_by": {
     "js/harness/main.js": [
      "_harnessClose",
@@ -8267,7 +8151,7 @@
      "claudeButtonAction"
     ],
     "js/settings.js": [
-     "setClaudeUiMode"
+     "claudeButtonAction"
     ],
     "js/sidebar.js": [
      "_harnessClose"
@@ -8283,10 +8167,6 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "connectClaude",
-     "skills"
-    ],
     "js/diff-viewer.js": [
      "empty"
     ],
@@ -8297,9 +8177,6 @@
      "json",
      "modal",
      "scroll"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -8362,9 +8239,6 @@
     "js/sidebar.js": [
      "refreshSidebar",
      "username"
-    ],
-    "js/theme.js": [
-     "theme"
     ],
     "js/tree-fileops.js": [
      "svg"
@@ -8481,7 +8355,7 @@
     "zh"
    ],
    "is_module": true,
-   "load_index": 75,
+   "load_index": 74,
    "referenced_by": {
     "js/backend-log.js": [
      "zh"
@@ -8554,9 +8428,6 @@
     ]
    },
    "references": {
-    "js/claude.js": [
-     "skills"
-    ],
     "js/diff-viewer.js": [
      "empty"
     ],
@@ -8568,6 +8439,7 @@
      "cursor"
     ],
     "js/harness/chatctl.js": [
+     "sk",
      "value"
     ],
     "js/harness/main.js": [
@@ -8588,6 +8460,9 @@
     "js/icons.js": [
      "ICO16"
     ],
+    "js/init.js": [
+     "install"
+    ],
     "js/log-viewer.js": [
      "scrollTop"
     ],
@@ -8600,6 +8475,7 @@
      "zip"
     ],
     "js/sense.js": [
+     "chips",
      "filter"
     ],
     "js/skin.js": [
@@ -8688,7 +8564,7 @@
     "warm"
    ],
    "is_module": true,
-   "load_index": 47,
+   "load_index": 46,
    "referenced_by": {
     "js/harness/ask-md.js": [
      "_codeIO",
@@ -8874,9 +8750,6 @@
     ]
    },
    "references": {
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/editor.js": [
      "MB"
     ],
@@ -8926,6 +8799,9 @@
     "js/nav.js": [
      "A"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/settings.js": [
      "pending",
      "reset"
@@ -8963,7 +8839,7 @@
     "p"
    ],
    "is_module": true,
-   "load_index": 74,
+   "load_index": 73,
    "referenced_by": {
     "js/harness/hist.js": [
      "_hgDispatch",
@@ -9081,7 +8957,7 @@
     "title"
    ],
    "is_module": true,
-   "load_index": 51,
+   "load_index": 50,
    "referenced_by": {
     "js/harness/hist.js": [
      "_toolInputBodyHtml"
@@ -9325,8 +9201,11 @@
     "ws"
    ],
    "is_module": true,
-   "load_index": 63,
+   "load_index": 62,
    "referenced_by": {
+    "js/docview/index.js": [
+     "_subActivate"
+    ],
     "js/editor.js": [
      "_folded"
     ],
@@ -9463,21 +9342,22 @@
      "opt",
      "toggle"
     ],
+    "js/bit-calc.js": [
+     "shn"
+    ],
     "js/diff-viewer.js": [
      "empty"
     ],
     "js/docview/index.js": [
      "DocView",
-     "_subDocOpenEnsure"
+     "_subDocOpenEnsure",
+     "_subDocSetActive"
     ],
     "js/editor.js": [
      "foldable",
      "index",
      "json",
      "tokens"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/ask-md.js": [
      "mdBubble"
@@ -9515,6 +9395,7 @@
     ],
     "js/harness/main.js": [
      "buildClaudeHarnessTab",
+     "narrow",
      "of",
      "vs"
     ],
@@ -9590,15 +9471,19 @@
      "stt",
      "t1"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/office-viewer.js": [
-     "doc",
+     "pdf",
      "task"
     ],
     "js/replay.js": [
      "elapsed"
     ],
     "js/resources.js": [
-     "manual"
+     "manual",
+     "stop"
     ],
     "js/sense.js": [
      "filter",
@@ -9621,9 +9506,6 @@
     "js/theme.js": [
      "bg",
      "kv"
-    ],
-    "js/tree-search.js": [
-     "more"
     ],
     "js/util.js": [
      "$",
@@ -9803,7 +9685,7 @@
     "v"
    ],
    "is_module": true,
-   "load_index": 54,
+   "load_index": 53,
    "referenced_by": {
     "js/harness/base.js": [
      "_hgAgentRowBuild",
@@ -9932,18 +9814,9 @@
      "opt",
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions"
-    ],
-    "js/diff-viewer.js": [
-     "check"
-    ],
     "js/editor.js": [
      "create",
      "json"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/ask-md.js": [
      "ans"
@@ -9981,12 +9854,14 @@
     ],
     "js/harness/main.js": [
      "buildClaudeHarnessTab",
+     "mv",
      "of"
     ],
     "js/harness/managers.js": [
      "dln"
     ],
     "js/harness/panel.js": [
+     "S",
      "_hgActDone",
      "_hgActPush",
      "think"
@@ -10043,8 +9918,15 @@
     "js/notes-nav.js": [
      "node"
     ],
+    "js/office-engine.js": [
+     "C",
+     "get"
+    ],
     "js/office-viewer.js": [
      "task"
+    ],
+    "js/resources.js": [
+     "stop"
     ],
     "js/sense.js": [
      "filter",
@@ -10067,9 +9949,6 @@
     ],
     "js/theme.js": [
      "bg"
-    ],
-    "js/tree-search.js": [
-     "one"
     ],
     "js/util.js": [
      "$",
@@ -10365,10 +10244,16 @@
     "ws"
    ],
    "is_module": true,
-   "load_index": 58,
+   "load_index": 57,
    "referenced_by": {
     "js/diff-viewer.js": [
      "_fin"
+    ],
+    "js/editor.js": [
+     "dv"
+    ],
+    "js/harness/ai-browser.js": [
+     "L"
     ],
     "js/harness/base.js": [
      "agent"
@@ -10386,21 +10271,16 @@
      "_sq"
     ],
     "js/harness/main.js": [
-     "agent",
-     "quiet"
+     "agent"
     ],
     "js/harness/panel.js": [
-     "agent",
-     "quiet"
+     "agent"
     ],
     "js/harness/readonly.js": [
      "el2"
     ],
     "js/harness/reducer.js": [
      "prevTs"
-    ],
-    "js/harness/registry.js": [
-     "quiet"
     ],
     "js/harness/store.js": [
      "prevTs"
@@ -10426,8 +10306,7 @@
      "_tot"
     ],
     "js/sidebar.js": [
-     "L",
-     "quiet"
+     "L"
     ],
     "js/tree-search.js": [
      "L"
@@ -10445,16 +10324,10 @@
      "opt",
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/editor.js": [
      "dirty",
      "json",
      "scroll"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/ask-md.js": [
      "_hgAskDismiss",
@@ -10515,6 +10388,7 @@
      "dln"
     ],
     "js/harness/panel.js": [
+     "S",
      "_hgAgentModelPre",
      "_hgAgentsRunning",
      "_hgAgentsSweep",
@@ -10611,9 +10485,6 @@
     "js/icons.js": [
      "ICO16"
     ],
-    "js/lanzi/panel.js": [
-     "poll"
-    ],
     "js/log-viewer.js": [
      "scrollTop"
     ],
@@ -10623,8 +10494,14 @@
     "js/notes-nav.js": [
      "node"
     ],
+    "js/office-engine.js": [
+     "C"
+    ],
     "js/office-viewer.js": [
      "task"
+    ],
+    "js/settings.js": [
+     "lost"
     ],
     "js/sidebar.js": [
      "shell"
@@ -10690,7 +10567,7 @@
     "v4Switch"
    ],
    "is_module": true,
-   "load_index": 59,
+   "load_index": 58,
    "referenced_by": {
     "js/harness/chatctl.js": [
      "v4PaintHeader"
@@ -10702,9 +10579,6 @@
    "references": {
     "js/backend-log.js": [
      "opt"
-    ],
-    "js/claude.js": [
-     "sessions"
     ],
     "js/harness/ask-md.js": [
      "_hgAskDockRestore"
@@ -10813,7 +10687,7 @@
     "want"
    ],
    "is_module": true,
-   "load_index": 56,
+   "load_index": 55,
    "referenced_by": {
     "js/file-tree.js": [
      "s2"
@@ -10847,9 +10721,6 @@
    "references": {
     "js/editor.js": [
      "json"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/fx.js": [
      "rc"
@@ -10896,7 +10767,7 @@
     "still"
    ],
    "is_module": true,
-   "load_index": 57,
+   "load_index": 56,
    "referenced_by": {
     "js/harness/v4main.js": [
      "V4Store"
@@ -10907,6 +10778,9 @@
      "V4P",
      "applyDeltas",
      "newSnapshot"
+    ],
+    "js/office-engine.js": [
+     "C"
     ],
     "js/sense.js": [
      "filter"
@@ -11064,9 +10938,6 @@
      "json",
      "scroll"
     ],
-    "js/harness/ai-browser.js": [
-     "state"
-    ],
     "js/harness/chatctl.js": [
      "pop"
     ],
@@ -11099,6 +10970,7 @@
      "rect"
     ],
     "js/office-engine.js": [
+     "get",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -11116,9 +10988,6 @@
     ],
     "js/tree-fileops.js": [
      "svg"
-    ],
-    "js/tree-search.js": [
-     "one"
     ],
     "js/ts-outline.js": [
      "keyOf"
@@ -11379,6 +11248,7 @@
      "_edCloseNow",
      "actions",
      "dirty",
+     "fail",
      "json",
      "modal",
      "scroll"
@@ -11387,14 +11257,16 @@
      "fileIconHtml"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/chatctl.js": [
      "value"
     ],
     "js/harness/main.js": [
      "of"
+    ],
+    "js/harness/panel.js": [
+     "S"
     ],
     "js/harness/tools.js": [
      "bs"
@@ -11507,6 +11379,7 @@
    },
    "references": {
     "js/editor.js": [
+     "fail",
      "index"
     ],
     "js/harness/main.js": [
@@ -11645,9 +11518,6 @@
     "js/bit-calc.js": [
      "ICO16"
     ],
-    "js/claude.js": [
-     "ICO"
-    ],
     "js/cmd-lib.js": [
      "ICO"
     ],
@@ -11755,6 +11625,9 @@
     "js/search.js": [
      "ICO16"
     ],
+    "js/sense.js": [
+     "ICO16"
+    ],
     "js/settings.js": [
      "ICO16"
     ],
@@ -11781,9 +11654,6 @@
     ]
    },
    "references": {
-    "js/diff-viewer.js": [
-     "check"
-    ],
     "js/file-icons.js": [
      "sz"
     ],
@@ -11812,6 +11682,9 @@
     "js/proxy-usage.js": [
      "palette"
     ],
+    "js/resources.js": [
+     "stop"
+    ],
     "js/settings.js": [
      "save"
     ],
@@ -11821,9 +11694,6 @@
     "js/util.js": [
      "pin",
      "restore"
-    ],
-    "js/web-panel.js": [
-     "c2"
     ]
    },
    "top_level_exec": [
@@ -11833,28 +11703,70 @@
   },
   "js/init.js": {
    "defines": [
+    "FC_UPDATE",
+    "POLL_MS",
+    "T",
     "_fcUpdateModal",
     "_perf",
     "_reportPerf",
     "_trayNotice",
     "a",
     "activePane",
+    "autoCheck",
+    "b",
+    "check",
     "close",
-    "go",
+    "d",
+    "draw",
+    "getJson",
+    "head",
     "href",
+    "i",
+    "install",
     "j",
     "lines",
+    "listen",
+    "listening",
     "m",
     "mb",
     "missing",
+    "mount",
+    "mounts",
     "ok",
+    "p",
+    "pct",
     "r",
-    "r2",
+    "snoozed",
+    "st",
+    "startDownload",
+    "state",
+    "stopPoll",
     "v"
    ],
    "is_module": true,
-   "load_index": 79,
-   "referenced_by": {},
+   "load_index": 78,
+   "referenced_by": {
+    "js/docview/index.js": [
+     "mount"
+    ],
+    "js/harness/chatctl.js": [
+     "install"
+    ],
+    "js/harness/skills.js": [
+     "install"
+    ],
+    "js/proxy-panel.js": [
+     "install"
+    ],
+    "js/resources.js": [
+     "install"
+    ],
+    "js/settings.js": [
+     "FC_UPDATE",
+     "install",
+     "mount"
+    ]
+   },
    "references": {
     "js/analyze.js": [
      "match",
@@ -11863,21 +11775,16 @@
     "js/bit-calc.js": [
      "buildBitCalcTab"
     ],
-    "js/claude.js": [
-     "_claudeTitleMap",
-     "refreshClaudePanel"
-    ],
     "js/cmd-lib.js": [
-     "renderCmdPane",
-     "sheet"
+     "renderCmdPane"
     ],
     "js/diff-viewer.js": [
-     "check",
      "openDiffPicker"
     ],
     "js/editor.js": [
      "MB",
      "actions",
+     "fail",
      "index",
      "json",
      "modal",
@@ -11885,10 +11792,10 @@
      "showFilesModal"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/chatctl.js": [
+     "dead",
      "dispatch"
     ],
     "js/harness/readonly.js": [
@@ -11910,12 +11817,17 @@
     "js/monaco-bridge.js": [
      "monacoWarmup"
     ],
+    "js/office-viewer.js": [
+     "container",
+     "zip"
+    ],
     "js/proxy-panel.js": [
      "buildProxyTab"
     ],
     "js/sense.js": [
      "connectAiSSE",
-     "refreshMcpInfo"
+     "mcpPopOpen",
+     "mcpStateRefresh"
     ],
     "js/settings.js": [
      "_ddConfirm",
@@ -11927,8 +11839,7 @@
      "loadPorts",
      "loadRecentList",
      "refreshGlobalStatus",
-     "refreshSidebar",
-     "renderRecentList"
+     "refreshSidebar"
     ],
     "js/skin.js": [
      "style"
@@ -11939,7 +11850,8 @@
     ],
     "js/util.js": [
      "$",
-     "activePortId"
+     "activePortId",
+     "notifyPop"
     ],
     "js/vcs-panel.js": [
      "buildVcsPanelTab",
@@ -11948,7 +11860,8 @@
     "js/web-panel.js": [
      "__newWindow",
      "api",
-     "headers"
+     "headers",
+     "push"
     ],
     "js/win-controls.js": [
      "fcShell",
@@ -11994,25 +11907,13 @@
     "wrap"
    ],
    "is_module": true,
-   "load_index": 39,
+   "load_index": 38,
    "referenced_by": {
     "js/editor.js": [
      "_lzTeardown"
     ],
-    "js/harness/histcache.js": [
-     "poll"
-    ],
-    "js/harness/v4bridge.js": [
-     "poll"
-    ],
-    "js/nav.js": [
-     "poll"
-    ],
     "js/proxy-panel.js": [
      "startPoll"
-    ],
-    "js/resources.js": [
-     "poll"
     ]
    },
    "references": {
@@ -12027,9 +11928,6 @@
      "actions",
      "dirty",
      "json"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/chatctl.js": [
      "value"
@@ -12093,15 +11991,18 @@
     "RES_MAX_H",
     "RES_ROW_H",
     "RES_WIN",
-    "_dragCounter",
     "_dragOverlay",
     "_dragOverlayText",
+    "_dragZone",
     "_gotoLine",
+    "_hasFiles",
     "_hgTabBack",
+    "_hideOverlay",
     "_ln",
     "_np",
     "_origShowDragOverlay",
     "_re",
+    "_zoneOf",
     "act",
     "back",
     "buildLogViewer",
@@ -12124,6 +12025,7 @@
     "es",
     "ex",
     "fetches",
+    "fileIco",
     "gotoLogLine",
     "h",
     "hi",
@@ -12215,7 +12117,8 @@
     "waitResHitThenJump",
     "wantEnd",
     "wantStart",
-    "wrap"
+    "wrap",
+    "z"
    ],
    "is_module": true,
    "load_index": 18,
@@ -12369,9 +12272,11 @@
     ],
     "js/editor.js": [
      "MB",
+     "_dropZoneOf",
      "_edCloseNow",
      "actions",
      "collapse",
+     "fcDropZoneOf",
      "isNote",
      "json",
      "jump",
@@ -12383,8 +12288,7 @@
      "fileIconHtml"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/chatctl.js": [
      "pop",
@@ -12413,6 +12317,7 @@
      "search"
     ],
     "js/office-engine.js": [
+     "get",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -12459,9 +12364,9 @@
     ]
    },
    "top_level_exec": [
-    "document.body.addEventListener('dragenter', e => {",
-    "document.body.addEventListener('dragover', e => { e.preventDefault(); });",
-    "document.body.addEventListener('dragleave', e => {"
+    "window.addEventListener('dragover', (e) => {",
+    "window.addEventListener('drop', _hideOverlay, true);",
+    "window.addEventListener('dragend', _hideOverlay, true);"
    ]
   },
   "js/logs-modal.js": {
@@ -12587,8 +12492,10 @@
     "MONACO_LIGHT_THEMES",
     "MonacoEnvironment",
     "WORKER_BOOT",
+    "_jsonCfgDone",
     "_last",
     "_monacoApplyTheme",
+    "_monacoConfigureJson",
     "_monacoDefinePlusThemes",
     "_monacoReady",
     "_monacoThemeName",
@@ -12599,6 +12506,7 @@
     "first",
     "i",
     "idle",
+    "j",
     "model",
     "monaco",
     "monacoCreate",
@@ -12644,7 +12552,14 @@
     "js/editor.js": [
      "MB",
      "create",
+     "fail",
      "json"
+    ],
+    "js/harness/ai-browser.js": [
+     "tf"
+    ],
+    "js/harness/ask-md.js": [
+     "ignore"
     ],
     "js/harness/chatctl.js": [
      "value"
@@ -12665,9 +12580,11 @@
      "other"
     ],
     "js/notes-nav.js": [
+     "cc",
      "targets"
     ],
     "js/office-engine.js": [
+     "C",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -12708,8 +12625,8 @@
    },
    "top_level_exec": [
     "window.detectLangByShebang = detectLangByShebang;",
-    "window.monacoInit = monacoInit;",
-    "window.monacoCreate = monacoCreate;"
+    "window._monacoConfigureJson = _monacoConfigureJson;",
+    "window.monacoInit = monacoInit;"
    ]
   },
   "js/nav.js": {
@@ -13076,7 +12993,7 @@
     "wrap"
    ],
    "is_module": true,
-   "load_index": 32,
+   "load_index": 31,
    "referenced_by": {
     "js/a11y.js": [
      "A",
@@ -13086,9 +13003,6 @@
      "A",
      "clock",
      "word"
-    ],
-    "js/claude.js": [
-     "mine"
     ],
     "js/ctx-menu.js": [
      "search"
@@ -13202,6 +13116,9 @@
      "search",
      "sn"
     ],
+    "js/office-engine.js": [
+     "nodes"
+    ],
     "js/office-viewer.js": [
      "search",
      "word"
@@ -13209,6 +13126,9 @@
     "js/proxy-panel.js": [
      "A",
      "d2"
+    ],
+    "js/replay.js": [
+     "ss"
     ],
     "js/resources.js": [
      "A"
@@ -13273,8 +13193,7 @@
    },
    "references": {
     "js/backend-log.js": [
-     "toggle",
-     "vw"
+     "toggle"
     ],
     "js/downloads.js": [
      "units"
@@ -13291,8 +13210,7 @@
      "_key"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/chatctl.js": [
      "pop",
@@ -13316,6 +13234,7 @@
     ],
     "js/harness/panel.js": [
      "P",
+     "S",
      "db"
     ],
     "js/hex-viewer.js": [
@@ -13323,9 +13242,6 @@
     ],
     "js/icons.js": [
      "ICO16"
-    ],
-    "js/lanzi/panel.js": [
-     "poll"
     ],
     "js/log-viewer.js": [
      "center",
@@ -13337,6 +13253,10 @@
     "js/monaco-bridge.js": [
      "monacoInit",
      "uri"
+    ],
+    "js/office-engine.js": [
+     "C",
+     "get"
     ],
     "js/replay.js": [
      "elapsed",
@@ -13360,7 +13280,6 @@
      "theme"
     ],
     "js/tree-fileops.js": [
-     "T",
      "fileops"
     ],
     "js/ts-outline.js": [
@@ -13523,6 +13442,7 @@
      "targets"
     ],
     "js/editor.js": [
+     "cc",
      "nnBindWikiClick",
      "nnExportMd",
      "nnHlSchedule",
@@ -13535,6 +13455,7 @@
      "targets"
     ],
     "js/file-icons.js": [
+     "cc",
      "rect"
     ],
     "js/harness/ask-md.js": [
@@ -13559,6 +13480,7 @@
      "rect"
     ],
     "js/monaco-bridge.js": [
+     "cc",
      "targets"
     ],
     "js/office-viewer.js": [
@@ -13575,6 +13497,7 @@
      "rect"
     ],
     "js/ts-outline.js": [
+     "cc",
      "node"
     ],
     "js/util.js": [
@@ -13613,7 +13536,6 @@
      "json",
      "modal",
      "openEditorFile",
-     "pv",
      "scroll"
     ],
     "js/harness/chatctl.js": [
@@ -13642,10 +13564,14 @@
      "search",
      "sn"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/office-viewer.js": [
      "canvas"
     ],
     "js/sense.js": [
+     "chips",
      "filter"
     ],
     "js/settings.js": [
@@ -13689,6 +13615,7 @@
   },
   "js/office-engine.js": {
    "defines": [
+    "C",
     "OfficeEngine",
     "Viewer",
     "_PPTX_URL",
@@ -13697,28 +13624,106 @@
     "_loadPptx",
     "_loadXlsx",
     "_pptxMod",
+    "_waitController",
     "c",
+    "c2",
     "el",
+    "get",
+    "idxNow",
+    "list",
     "m",
     "mod",
+    "sheetOf",
+    "t0",
     "viewer"
    ],
    "is_module": true,
-   "load_index": 43,
+   "load_index": 42,
    "referenced_by": {
     "js/a11y.js": [
      "viewer"
     ],
     "js/bit-calc.js": [
+     "C",
      "viewer"
+    ],
+    "js/ctx-menu.js": [
+     "C"
     ],
     "js/diff-viewer.js": [
+     "get",
      "viewer"
+    ],
+    "js/downloads.js": [
+     "get"
     ],
     "js/editor.js": [
+     "C",
+     "get",
      "viewer"
     ],
+    "js/file-icons.js": [
+     "C"
+    ],
+    "js/file-tree.js": [
+     "get"
+    ],
+    "js/harness/ask-md.js": [
+     "C",
+     "get"
+    ],
+    "js/harness/base.js": [
+     "get"
+    ],
+    "js/harness/chatctl.js": [
+     "get"
+    ],
+    "js/harness/fx.js": [
+     "C"
+    ],
+    "js/harness/groups.js": [
+     "C",
+     "get"
+    ],
+    "js/harness/hgstate.js": [
+     "get"
+    ],
+    "js/harness/hist.js": [
+     "C",
+     "get"
+    ],
+    "js/harness/main.js": [
+     "C",
+     "get"
+    ],
+    "js/harness/panel.js": [
+     "C",
+     "get"
+    ],
+    "js/harness/relay.js": [
+     "C"
+    ],
+    "js/harness/sessions.js": [
+     "C"
+    ],
+    "js/harness/state.js": [
+     "get"
+    ],
+    "js/harness/subpane.js": [
+     "get"
+    ],
+    "js/harness/tools.js": [
+     "C",
+     "get"
+    ],
+    "js/harness/v4bridge.js": [
+     "C"
+    ],
+    "js/harness/v4store.js": [
+     "C"
+    ],
     "js/hex-diff.js": [
+     "get",
      "viewer"
     ],
     "js/hex-viewer.js": [
@@ -13728,32 +13733,72 @@
      "viewer"
     ],
     "js/log-viewer.js": [
+     "get",
      "viewer"
     ],
     "js/monaco-bridge.js": [
+     "C",
      "viewer"
+    ],
+    "js/nav.js": [
+     "C",
+     "get"
+    ],
+    "js/notes-nav.js": [
+     "get"
     ],
     "js/office-viewer.js": [
      "OfficeEngine",
+     "get",
      "viewer"
     ],
     "js/proxy-panel.js": [
+     "get",
      "viewer"
     ],
+    "js/resources.js": [
+     "get"
+    ],
+    "js/settings.js": [
+     "C",
+     "get"
+    ],
     "js/sidebar.js": [
+     "C",
      "viewer"
     ],
     "js/terminal-core.js": [
+     "C",
      "viewer"
     ],
+    "js/tftp.js": [
+     "get"
+    ],
     "js/tree-fileops.js": [
+     "get",
      "viewer"
+    ],
+    "js/tree-search.js": [
+     "C"
+    ],
+    "js/ts-outline.js": [
+     "C"
     ],
     "js/util.js": [
      "viewer"
+    ],
+    "js/vcs-panel.js": [
+     "C",
+     "get"
     ]
    },
    "references": {
+    "js/cmd-lib.js": [
+     "sheet"
+    ],
+    "js/downloads.js": [
+     "units"
+    ],
     "js/editor.js": [
      "MB",
      "index"
@@ -13764,8 +13809,12 @@
     "js/hex-viewer.js": [
      "ai"
     ],
+    "js/nav.js": [
+     "nodes"
+    ],
     "js/office-viewer.js": [
      "container",
+     "outline",
      "pdf",
      "setZoom"
     ],
@@ -13801,11 +13850,13 @@
     "_dsApiReady",
     "_mb",
     "_officeKindOf",
+    "_ovDocxBindZoom",
     "_ovDocxHeadsBySize",
     "_ovDocxHeadsByStyle",
     "_ovDocxHeadsByToc",
     "_ovDocxOutline",
     "_ovDocxStyleLevels",
+    "_ovEngineBindZoom",
     "_ovOnlyOfficeEdit",
     "_ovPdfBindControls",
     "_ovPdfBuildUI",
@@ -13813,13 +13864,18 @@
     "_ovPdfInit",
     "_ovPdfOutlineRender",
     "_ovPdfRenderPage",
+    "_ovPptBindPage",
     "_ovRenderDocx",
     "_ovRenderEngine",
     "_ovRenderSimple",
     "_ovRevokeBlobs",
     "_timeout",
+    "_zwT",
+    "apply",
+    "attach",
     "bar",
     "body",
+    "br",
     "br2",
     "buf",
     "c",
@@ -13837,12 +13893,14 @@
     "dsBtn",
     "dsBtn2",
     "el",
+    "els",
     "eng",
     "err",
     "es",
     "extra",
     "f",
     "fi",
+    "findScroller",
     "fj",
     "fs",
     "fsOf",
@@ -13870,7 +13928,9 @@
     "mode",
     "ms",
     "mx",
+    "n",
     "name",
+    "now",
     "obBtn",
     "ol",
     "onScroll",
@@ -13884,6 +13944,7 @@
     "pagesEl",
     "panel",
     "path",
+    "pct",
     "pdf",
     "pg",
     "pid",
@@ -13895,6 +13956,7 @@
     "raf",
     "remap",
     "resp",
+    "rest",
     "ro",
     "rows",
     "sc",
@@ -13909,6 +13971,7 @@
     "sid",
     "sizes",
     "st",
+    "t",
     "t0",
     "tab",
     "target",
@@ -13916,9 +13979,12 @@
     "tc",
     "text",
     "thr",
+    "timer",
     "top",
     "total",
+    "tries",
     "txt",
+    "upd",
     "used",
     "v",
     "viewport",
@@ -13930,17 +13996,13 @@
     "zoomEl"
    ],
    "is_module": true,
-   "load_index": 45,
+   "load_index": 44,
    "referenced_by": {
     "js/a11y.js": [
      "page"
     ],
     "js/analyze.js": [
      "page"
-    ],
-    "js/claude.js": [
-     "container",
-     "zip"
     ],
     "js/cmd-lib.js": [
      "viewport"
@@ -13963,8 +14025,10 @@
      "outline"
     ],
     "js/harness/ai-browser.js": [
+     "attach",
      "page",
-     "ro"
+     "ro",
+     "zoomEl"
     ],
     "js/harness/ask-md.js": [
      "container",
@@ -13974,7 +14038,6 @@
      "task"
     ],
     "js/harness/chatctl.js": [
-     "doc",
      "pdf"
     ],
     "js/harness/groups.js": [
@@ -13984,7 +14047,8 @@
      "ro"
     ],
     "js/harness/main.js": [
-     "doc",
+     "attach",
+     "container",
      "ro"
     ],
     "js/harness/panel.js": [
@@ -13994,7 +14058,6 @@
      "ro"
     ],
     "js/harness/relay.js": [
-     "doc",
      "task"
     ],
     "js/harness/sessions.js": [
@@ -14005,7 +14068,7 @@
      "zip"
     ],
     "js/harness/subpane.js": [
-     "doc",
+     "pdf",
      "task"
     ],
     "js/harness/tools.js": [
@@ -14030,6 +14093,10 @@
     "js/history.js": [
      "viewport"
     ],
+    "js/init.js": [
+     "container",
+     "zip"
+    ],
     "js/log-viewer.js": [
      "searchInput",
      "searchResults",
@@ -14043,11 +14110,15 @@
     ],
     "js/office-engine.js": [
      "container",
+     "outline",
      "pdf",
      "setZoom"
     ],
     "js/proxy-panel.js": [
      "page"
+    ],
+    "js/resources.js": [
+     "task"
     ],
     "js/search.js": [
      "canvas",
@@ -14056,7 +14127,7 @@
      "viewport"
     ],
     "js/sense.js": [
-     "doc"
+     "page"
     ],
     "js/sidebar.js": [
      "openOfficeFile",
@@ -14079,6 +14150,7 @@
      "page"
     ],
     "js/web-panel.js": [
+     "attach",
      "page"
     ]
    },
@@ -14094,6 +14166,7 @@
     ],
     "js/editor.js": [
      "MB",
+     "_edCloseNow",
      "actions",
      "dirty",
      "fit",
@@ -14103,8 +14176,7 @@
      "scroll"
     ],
     "js/harness/ai-browser.js": [
-     "stage",
-     "state"
+     "stage"
     ],
     "js/harness/chatctl.js": [
      "pop",
@@ -14139,6 +14211,7 @@
     ],
     "js/office-engine.js": [
      "OfficeEngine",
+     "get",
      "viewer"
     ],
     "js/resources.js": [
@@ -14177,6 +14250,7 @@
     "js/web-panel.js": [
      "api",
      "headers",
+     "origin",
      "push"
     ],
     "js/workerbase.js": [
@@ -14280,7 +14354,7 @@
     "wrap"
    ],
    "is_module": true,
-   "load_index": 38,
+   "load_index": 37,
    "referenced_by": {
     "js/harness/ai-browser.js": [
      "badgeEl",
@@ -14304,9 +14378,6 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/diff-viewer.js": [
      "empty"
     ],
@@ -14314,10 +14385,8 @@
      "actions",
      "json",
      "modal",
+     "rt",
      "tokens"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/chatctl.js": [
      "value"
@@ -14328,6 +14397,9 @@
     "js/harness/skills.js": [
      "dis",
      "zh"
+    ],
+    "js/init.js": [
+     "install"
     ],
     "js/lanzi/panel.js": [
      "startPoll"
@@ -14341,6 +14413,7 @@
      "d2"
     ],
     "js/office-engine.js": [
+     "get",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -14351,6 +14424,9 @@
     ],
     "js/replay.js": [
      "elapsed"
+    ],
+    "js/resources.js": [
+     "stop"
     ],
     "js/settings.js": [
      "npm",
@@ -14433,7 +14509,7 @@
     "wrap"
    ],
    "is_module": true,
-   "load_index": 40,
+   "load_index": 39,
    "referenced_by": {
     "js/icons.js": [
      "palette"
@@ -14566,9 +14642,6 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "refreshClaudePanel"
-    ],
     "js/cmd-lib.js": [
      "renderCmdPane"
     ],
@@ -14587,6 +14660,9 @@
     ],
     "js/log-viewer.js": [
      "scrollTop"
+    ],
+    "js/nav.js": [
+     "ss"
     ],
     "js/sense.js": [
      "filter"
@@ -14615,34 +14691,60 @@
   "js/resources.js": {
    "defines": [
     "AUTO_KINDS",
+    "DOC_AUTO_KINDS",
     "ResPanel",
     "_panel",
+    "_resAdoptRunning",
+    "_resAutoChain",
+    "_resAutoCore",
     "_resBarId",
+    "_resBarModel",
+    "_resDocBusy",
+    "_resDocHead",
     "_resEsc",
     "_resFetch",
+    "_resFollow",
     "_resMissing",
+    "_resNone",
     "_resPickFile",
+    "_resPollStop",
     "_resPollTimer",
     "_resRun",
     "_resState",
+    "_resTaskEnded",
     "_safe",
+    "all",
+    "armed",
     "autoInstall",
+    "autoInstallDoc",
     "bar",
     "boot",
+    "bundled",
+    "busyParts",
     "close",
     "ct",
     "d",
+    "doc",
     "el",
     "errEl",
+    "etc",
     "extra",
     "face",
+    "fix",
+    "fixable",
     "go",
+    "goBtn",
     "hard",
+    "hardRest",
+    "hasUi",
     "icon",
     "id",
+    "ignBtn",
     "ignored",
     "inp",
     "it",
+    "items",
+    "k",
     "kinds",
     "lg",
     "logEl",
@@ -14650,43 +14752,62 @@
     "manual",
     "manualPath",
     "miss",
-    "myTimer",
+    "model",
     "names",
     "net",
     "o",
+    "ok",
     "old",
     "onDone",
     "onLog",
     "onTick",
     "paint",
+    "parts",
     "pct",
     "pipOk",
+    "poll",
     "prev",
     "progEl",
+    "quiet",
     "renderList",
+    "repaint",
     "resCancel",
     "resOpenPanel",
     "resPaint",
     "resRefresh",
+    "rest",
     "row",
     "rows",
     "seenSeq",
     "sq",
     "startInstall",
+    "stop",
     "t2",
     "text",
     "tot",
+    "undo",
     "useSeq",
     "v"
    ],
    "is_module": true,
-   "load_index": 76,
+   "load_index": 75,
    "referenced_by": {
+    "js/editor.js": [
+     "undo"
+    ],
     "js/harness/ai-browser.js": [
-     "manual"
+     "manual",
+     "stop"
+    ],
+    "js/harness/chatctl.js": [
+     "stop"
+    ],
+    "js/harness/fx.js": [
+     "stop"
     ],
     "js/harness/main.js": [
-     "manual"
+     "manual",
+     "stop"
     ],
     "js/harness/panel.js": [
      "manual"
@@ -14695,7 +14816,14 @@
      "manual"
     ],
     "js/harness/subpane.js": [
-     "manual"
+     "manual",
+     "stop"
+    ],
+    "js/harness/tools.js": [
+     "stop"
+    ],
+    "js/icons.js": [
+     "stop"
     ],
     "js/lanzi/panel.js": [
      "manual"
@@ -14709,23 +14837,34 @@
     "js/office-viewer.js": [
      "onDone"
     ],
+    "js/proxy-panel.js": [
+     "stop"
+    ],
+    "js/sense.js": [
+     "ignored"
+    ],
     "js/settings.js": [
      "ResPanel",
      "ignored",
      "net",
      "onDone",
      "onLog",
-     "onTick"
+     "onTick",
+     "stop"
+    ],
+    "js/tftp.js": [
+     "stop"
+    ],
+    "js/util.js": [
+     "stop"
     ],
     "js/web-panel.js": [
      "net",
-     "sq"
+     "sq",
+     "stop"
     ]
    },
    "references": {
-    "js/a11y.js": [
-     "fix"
-    ],
     "js/backend-log.js": [
      "opt"
     ],
@@ -14737,14 +14876,16 @@
      "modal"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/ask-md.js": [
      "ignore"
     ],
     "js/harness/chatctl.js": [
      "value"
+    ],
+    "js/harness/main.js": [
+     "e2"
     ],
     "js/harness/tools.js": [
      "arg"
@@ -14755,8 +14896,8 @@
     "js/icons.js": [
      "ICO16"
     ],
-    "js/lanzi/panel.js": [
-     "poll"
+    "js/init.js": [
+     "install"
     ],
     "js/log-viewer.js": [
      "center",
@@ -14768,18 +14909,28 @@
     "js/notes-nav.js": [
      "node"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
+    "js/office-viewer.js": [
+     "task"
+    ],
     "js/sense.js": [
      "filter"
     ],
     "js/settings.js": [
      "force",
+     "lost",
      "npm",
-     "online"
+     "online",
+     "openSettingsPanel",
+     "pending"
     ],
     "js/skin.js": [
      "style"
     ],
     "js/util.js": [
+     "_notifyDismiss",
      "banner",
      "notifyPop",
      "showBanner"
@@ -14790,7 +14941,6 @@
      "push"
     ],
     "js/workerbase.js": [
-     "B",
      "fetch"
     ]
    },
@@ -14936,35 +15086,50 @@
   },
   "js/sense.js": {
    "defines": [
+    "_mcpPopTimer",
+    "_mcpText",
     "_mcpToolsKey",
+    "body",
     "calls",
     "callsEl",
     "callsKey",
-    "cc",
+    "chips",
     "connectAiSSE",
     "d",
+    "done",
     "dot",
+    "el",
     "filter",
     "filterEl",
     "item",
     "j",
     "kc",
+    "known",
     "kwClassOf",
     "last",
     "list",
-    "mc",
+    "mcpPopHtml",
+    "mcpPopOpen",
+    "mcpStateRefresh",
+    "on",
+    "p",
     "pid",
     "ports",
     "r",
     "recent",
     "refreshMcpInfo",
+    "relayHtml2Pdf",
     "renderSense",
     "senseState",
+    "sh",
     "shown",
     "t",
     "tools",
     "toolsKey",
-    "ts"
+    "ts",
+    "wr",
+    "wrLeft",
+    "x"
    ],
    "is_module": true,
    "load_index": 15,
@@ -14975,11 +15140,8 @@
     "js/bit-calc.js": [
      "filter"
     ],
-    "js/claude.js": [
-     "filter",
-     "refreshMcpInfo"
-    ],
     "js/editor.js": [
+     "chips",
      "tools"
     ],
     "js/file-tree.js": [
@@ -14996,9 +15158,11 @@
      "filter"
     ],
     "js/harness/chips.js": [
+     "chips",
      "filter"
     ],
     "js/harness/groups.js": [
+     "chips",
      "filter",
      "tools"
     ],
@@ -15009,7 +15173,11 @@
      "filter"
     ],
     "js/harness/main.js": [
-     "filter"
+     "chips",
+     "filter",
+     "mcpPopOpen",
+     "mcpStateRefresh",
+     "refreshMcpInfo"
     ],
     "js/harness/managers.js": [
      "filter"
@@ -15031,6 +15199,7 @@
      "filter"
     ],
     "js/harness/skills.js": [
+     "chips",
      "filter"
     ],
     "js/harness/subblk.js": [
@@ -15055,12 +15224,14 @@
     ],
     "js/init.js": [
      "connectAiSSE",
-     "refreshMcpInfo"
+     "mcpPopOpen",
+     "mcpStateRefresh"
     ],
     "js/nav.js": [
      "filter"
     ],
     "js/notes-nav.js": [
+     "chips",
      "filter"
     ],
     "js/office-viewer.js": [
@@ -15095,6 +15266,7 @@
      "filter"
     ],
     "js/vcs-panel.js": [
+     "chips",
      "filter"
     ],
     "js/web-panel.js": [
@@ -15102,6 +15274,9 @@
     ]
    },
    "references": {
+    "js/backend-log.js": [
+     "toggle"
+    ],
     "js/cmd-lib.js": [
      "sheet"
     ],
@@ -15116,11 +15291,20 @@
      "DL"
     ],
     "js/editor.js": [
+     "fail",
      "json",
      "openFileSmart"
     ],
     "js/harness/ai-browser.js": [
      "AI_BR"
+    ],
+    "js/harness/chatctl.js": [
+     "pop",
+     "value"
+    ],
+    "js/harness/input-fx.js": [
+     "closePop",
+     "openPop"
     ],
     "js/harness/main.js": [
      "harnessAddFilesByPath"
@@ -15128,11 +15312,17 @@
     "js/hex-viewer.js": [
      "ai"
     ],
+    "js/icons.js": [
+     "ICO16"
+    ],
     "js/log-viewer.js": [
      "scrollTop"
     ],
     "js/office-viewer.js": [
-     "doc"
+     "page"
+    ],
+    "js/resources.js": [
+     "ignored"
     ],
     "js/settings.js": [
      "ready"
@@ -15140,26 +15330,36 @@
     "js/sidebar.js": [
      "port"
     ],
+    "js/skin.js": [
+     "style"
+    ],
     "js/util.js": [
      "$",
      "aiSse",
      "connections"
     ],
+    "js/vcs-git-ops.js": [
+     "message"
+    ],
     "js/web-panel.js": [
      "api",
+     "headers",
      "push"
     ],
     "js/win-controls.js": [
-     "fcShell"
+     "fcShell",
+     "init"
     ],
     "js/workerbase.js": [
+     "B",
      "EventSource",
      "fetch"
     ]
    },
    "top_level_exec": [
     "window.connectAiSSE = connectAiSSE;",
-    "window.refreshMcpInfo = refreshMcpInfo;"
+    "window.refreshMcpInfo = refreshMcpInfo;",
+    "window.mcpPopOpen = mcpPopOpen;"
    ]
   },
   "js/settings.js": {
@@ -15177,6 +15377,7 @@
     "NO_POLICY",
     "OPTS",
     "POLICY",
+    "RES_PICK_RULES",
     "_ARROW",
     "_ORDER",
     "_SET_SECTIONS",
@@ -15198,6 +15399,7 @@
     "_hkApply",
     "_hkClear",
     "_hkInput",
+    "_installUi",
     "_mirrorBusy",
     "_mods",
     "_mySec",
@@ -15206,6 +15408,8 @@
     "_picked",
     "_pkg",
     "_rec",
+    "_rsAttach",
+    "_rsGen",
     "_setRec",
     "_showSave",
     "_srvRefresh",
@@ -15213,7 +15417,6 @@
     "_stApiModels",
     "_stApiNewMode",
     "_stBoostCard",
-    "_stDoApply",
     "_stModal",
     "_stNavKeysCard",
     "_stNoGpuCard",
@@ -15230,6 +15433,7 @@
     "_statEl",
     "ab",
     "ac",
+    "age",
     "aiBrowserOn",
     "alive",
     "anyOn",
@@ -15241,29 +15445,35 @@
     "box",
     "btn",
     "btns",
+    "bundled",
     "busy",
+    "byKind",
+    "canOffline",
+    "canOnline",
+    "cancelBtn",
     "cfg",
     "chk",
     "clash",
-    "claudeUiMode",
     "closeMdlPop",
     "closeToTray",
     "colIdx",
     "cols",
     "combo",
     "ct",
-    "cu",
     "cur",
     "curStyle",
     "customRow",
     "d",
     "daysSel",
+    "defaultPicks",
     "detail",
     "dir",
     "doFont",
     "doInstall",
     "doZoom",
+    "doc",
     "docHk",
+    "ds",
     "el",
     "el0",
     "esc",
@@ -15281,6 +15491,7 @@
     "has",
     "head",
     "host",
+    "html",
     "ign",
     "inPkg",
     "info",
@@ -15292,6 +15503,7 @@
     "isFn",
     "it",
     "item",
+    "itemOf",
     "items",
     "j",
     "j2",
@@ -15301,6 +15513,7 @@
     "keyBtn0",
     "keys",
     "kinds",
+    "kindsFor",
     "lab",
     "lbl",
     "list",
@@ -15311,21 +15524,27 @@
     "loadStatus",
     "logEl",
     "logoIcon",
+    "lost",
+    "lostMsg",
     "lt",
     "m",
     "main",
     "masked",
-    "mb",
+    "may",
     "mdPvRow",
     "mdlPop",
     "mod",
+    "mode",
     "models",
     "msgEl",
+    "myGen",
     "n",
     "name",
     "nav",
     "netOk",
+    "nm",
     "nosrc",
+    "note",
     "notesHk",
     "npm",
     "off",
@@ -15351,6 +15570,8 @@
     "pendingDays",
     "perfBtn",
     "ph",
+    "pickable",
+    "picked",
     "prev",
     "probeBtn",
     "profListEl",
@@ -15376,6 +15597,7 @@
     "setTokFull",
     "setTokMasked",
     "showing",
+    "shown",
     "si",
     "sizeTxt",
     "snipHk",
@@ -15417,23 +15639,22 @@
     "zoomVal"
    ],
    "is_module": true,
-   "load_index": 27,
+   "load_index": 26,
    "referenced_by": {
     "js/analyze.js": [
      "ready",
      "reset"
     ],
     "js/backend-log.js": [
+     "lost",
      "save"
-    ],
-    "js/claude.js": [
-     "openSettingsPanel"
     ],
     "js/diff-viewer.js": [
      "force"
     ],
     "js/editor.js": [
      "force",
+     "lost",
      "pending",
      "save"
     ],
@@ -15505,6 +15726,9 @@
      "pending",
      "reset"
     ],
+    "js/harness/v4bridge.js": [
+     "lost"
+    ],
     "js/harness/v4proto.js": [
      "fields"
     ],
@@ -15553,8 +15777,11 @@
     ],
     "js/resources.js": [
      "force",
+     "lost",
      "npm",
-     "online"
+     "online",
+     "openSettingsPanel",
+     "pending"
     ],
     "js/sense.js": [
      "ready"
@@ -15591,14 +15818,11 @@
     ]
    },
    "references": {
-    "js/a11y.js": [
-     "fix"
-    ],
     "js/backend-log.js": [
+     "fresh",
      "toggle"
     ],
     "js/diff-viewer.js": [
-     "check",
      "empty"
     ],
     "js/downloads.js": [
@@ -15618,14 +15842,14 @@
     ],
     "js/harness/ai-browser.js": [
      "cursor",
-     "stage",
-     "state"
+     "stage"
     ],
     "js/harness/ask-md.js": [
      "legacy"
     ],
     "js/harness/chatctl.js": [
      "pop",
+     "sk",
      "value"
     ],
     "js/harness/groups.js": [
@@ -15642,10 +15866,14 @@
      "def"
     ],
     "js/harness/panel.js": [
+     "S",
      "cx"
     ],
+    "js/harness/readonly.js": [
+     "fc"
+    ],
     "js/harness/shell.js": [
-     "setClaudeUiMode"
+     "claudeButtonAction"
     ],
     "js/harness/skills.js": [
      "ask"
@@ -15663,6 +15891,11 @@
     "js/icons.js": [
      "ICO16"
     ],
+    "js/init.js": [
+     "FC_UPDATE",
+     "install",
+     "mount"
+    ],
     "js/log-viewer.js": [
      "center",
      "logs",
@@ -15679,6 +15912,10 @@
      "node",
      "targets"
     ],
+    "js/office-engine.js": [
+     "C",
+     "get"
+    ],
     "js/proxy-usage.js": [
      "palette"
     ],
@@ -15688,13 +15925,15 @@
      "net",
      "onDone",
      "onLog",
-     "onTick"
+     "onTick",
+     "stop"
     ],
     "js/sense.js": [
      "filter"
     ],
     "js/sidebar.js": [
-     "password"
+     "password",
+     "shell"
     ],
     "js/skin.js": [
      "STYLES",
@@ -15750,9 +15989,9 @@
     ]
    },
    "top_level_exec": [
-    "(function initSettingsButton() {",
     "})();",
-    "(async function initDataDirGuide() {"
+    "(function initSettingsButton() {",
+    "})();"
    ]
   },
   "js/sidebar-resize.js": {
@@ -15827,6 +16066,7 @@
     "_passSyncEye",
     "_pathTail",
     "_recentAdd",
+    "_recentDropClaude",
     "_recentItemEl",
     "_recentList",
     "_shPick",
@@ -15853,13 +16093,13 @@
     "el",
     "errEl",
     "exp",
+    "fcSidebarShow",
     "gh",
     "groups",
     "gs",
     "host",
     "ico",
     "ids",
-    "isClaude",
     "isDirty",
     "isEdit",
     "isHarness",
@@ -15904,7 +16144,6 @@
     "s",
     "sb",
     "shell",
-    "showLabel",
     "showing",
     "syncRail",
     "t",
@@ -15924,14 +16163,6 @@
     "js/bit-calc.js": [
      "refreshSidebar"
     ],
-    "js/claude.js": [
-     "_recentAdd",
-     "port",
-     "port_id",
-     "refreshGlobalStatus",
-     "refreshSidebar",
-     "renderRecentList"
-    ],
     "js/cmd-lib.js": [
      "port_id"
     ],
@@ -15943,6 +16174,7 @@
     ],
     "js/editor.js": [
      "_recentAdd",
+     "fcSidebarShow",
      "port",
      "refreshSidebar",
      "shell"
@@ -15966,6 +16198,9 @@
      "shell"
     ],
     "js/harness/readonly.js": [
+     "shell"
+    ],
+    "js/harness/sessions.js": [
      "shell"
     ],
     "js/harness/shell.js": [
@@ -16004,8 +16239,7 @@
      "loadPorts",
      "loadRecentList",
      "refreshGlobalStatus",
-     "refreshSidebar",
-     "renderRecentList"
+     "refreshSidebar"
     ],
     "js/lanzi/panel.js": [
      "password",
@@ -16036,7 +16270,8 @@
      "port"
     ],
     "js/settings.js": [
-     "password"
+     "password",
+     "shell"
     ],
     "js/tab-drag.js": [
      "refreshSidebar"
@@ -16076,10 +16311,6 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "_claudeTitleMap",
-     "connectClaude"
-    ],
     "js/cmd-lib.js": [
      "sheet"
     ],
@@ -16105,10 +16336,8 @@
     "js/file-icons.js": [
      "fileIconHtml"
     ],
-    "js/harness/ai-browser.js": [
-     "state"
-    ],
     "js/harness/chatctl.js": [
+     "history",
      "pop",
      "value"
     ],
@@ -16122,8 +16351,7 @@
      "_harnessClose"
     ],
     "js/harness/v4bridge.js": [
-     "L",
-     "quiet"
+     "L"
     ],
     "js/hex-viewer.js": [
      "buildHexViewerTab"
@@ -16148,6 +16376,7 @@
      "word"
     ],
     "js/office-engine.js": [
+     "C",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -16249,9 +16478,6 @@
      "style"
     ],
     "js/bit-calc.js": [
-     "style"
-    ],
-    "js/claude.js": [
      "style"
     ],
     "js/cmd-lib.js": [
@@ -16377,6 +16603,9 @@
     "js/search.js": [
      "style"
     ],
+    "js/sense.js": [
+     "style"
+    ],
     "js/settings.js": [
      "STYLES",
      "applyStyle",
@@ -16459,7 +16688,7 @@
     "j"
    ],
    "is_module": true,
-   "load_index": 41,
+   "load_index": 40,
    "referenced_by": {
     "js/harness/main.js": [
      "harnessSnipStart"
@@ -16628,7 +16857,6 @@
     "d",
     "data",
     "detail",
-    "dir",
     "disc",
     "div",
     "el",
@@ -16642,7 +16870,6 @@
     "isShown",
     "item",
     "j",
-    "lines",
     "ls",
     "maxTop",
     "move",
@@ -16657,7 +16884,6 @@
     "sb",
     "seg",
     "sel",
-    "seq",
     "sh",
     "st",
     "startY",
@@ -16682,13 +16908,6 @@
    "is_module": true,
    "load_index": 7,
    "referenced_by": {
-    "js/claude.js": [
-     "buildTerminal",
-     "termSendRaw"
-    ],
-    "js/editor.js": [
-     "termSendRaw"
-    ],
     "js/harness/base.js": [
      "overlay"
     ],
@@ -16776,9 +16995,6 @@
      "jump",
      "scroll"
     ],
-    "js/harness/ai-browser.js": [
-     "state"
-    ],
     "js/harness/main.js": [
      "of"
     ],
@@ -16808,6 +17024,7 @@
      "search"
     ],
     "js/office-engine.js": [
+     "C",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -16979,7 +17196,7 @@
     "viaTag"
    ],
    "is_module": true,
-   "load_index": 28,
+   "load_index": 27,
    "referenced_by": {
     "js/editor.js": [
      "_fmtSize"
@@ -17028,8 +17245,14 @@
     "js/log-viewer.js": [
      "innerH"
     ],
+    "js/office-engine.js": [
+     "get"
+    ],
     "js/office-viewer.js": [
      "outline"
+    ],
+    "js/resources.js": [
+     "stop"
     ],
     "js/settings.js": [
      "force",
@@ -17098,7 +17321,6 @@
     "fill",
     "fs",
     "hLight",
-    "hasClaude",
     "iniBox",
     "j",
     "kv",
@@ -17134,10 +17356,6 @@
     "js/bit-calc.js": [
      "theme"
     ],
-    "js/claude.js": [
-     "LIGHT_THEMES",
-     "theme"
-    ],
     "js/diff-viewer.js": [
      "theme"
     ],
@@ -17151,7 +17369,8 @@
      "bg"
     ],
     "js/harness/ai-browser.js": [
-     "bg"
+     "bg",
+     "theme"
     ],
     "js/harness/panel.js": [
      "bg",
@@ -17162,9 +17381,6 @@
     ],
     "js/harness/registry.js": [
      "bg"
-    ],
-    "js/harness/shell.js": [
-     "theme"
     ],
     "js/harness/skills.js": [
      "bg",
@@ -17396,13 +17612,10 @@
     "yes"
    ],
    "is_module": true,
-   "load_index": 31,
+   "load_index": 30,
    "referenced_by": {
     "js/analyze.js": [
      "down"
-    ],
-    "js/bit-calc.js": [
-     "T"
     ],
     "js/diff-viewer.js": [
      "svg"
@@ -17450,7 +17663,6 @@
      "svg"
     ],
     "js/nav.js": [
-     "T",
      "fileops"
     ],
     "js/office-viewer.js": [
@@ -17542,6 +17754,7 @@
      "rect"
     ],
     "js/office-engine.js": [
+     "get",
      "viewer"
     ],
     "js/office-viewer.js": [
@@ -17557,7 +17770,6 @@
      "bg"
     ],
     "js/tree-search.js": [
-     "more",
      "tsSearchIn"
     ],
     "js/util.js": [
@@ -17640,38 +17852,13 @@
     "wordEl"
    ],
    "is_module": true,
-   "load_index": 33,
+   "load_index": 32,
    "referenced_by": {
-    "js/file-tree.js": [
-     "more"
-    ],
-    "js/harness/base.js": [
-     "one"
-    ],
     "js/harness/histcache.js": [
      "pump"
     ],
-    "js/harness/main.js": [
-     "one"
-    ],
-    "js/harness/managers.js": [
-     "more"
-    ],
-    "js/harness/subpane.js": [
-     "more"
-    ],
-    "js/harness/tools.js": [
-     "one"
-    ],
-    "js/hex-diff.js": [
-     "one"
-    ],
     "js/tree-fileops.js": [
-     "more",
      "tsSearchIn"
-    ],
-    "js/vcs-panel.js": [
-     "more"
     ],
     "js/web-panel.js": [
      "reader"
@@ -17715,6 +17902,9 @@
      "A",
      "search",
      "word"
+    ],
+    "js/office-engine.js": [
+     "C"
     ],
     "js/skin.js": [
      "style"
@@ -17810,7 +18000,11 @@
      "word"
     ],
     "js/notes-nav.js": [
+     "cc",
      "node"
+    ],
+    "js/office-engine.js": [
+     "C"
     ],
     "js/sense.js": [
      "filter"
@@ -18047,13 +18241,6 @@
      "restore",
      "showBanner"
     ],
-    "js/claude.js": [
-     "$",
-     "connections",
-     "notifyTask",
-     "notifyTaskDone",
-     "showBanner"
-    ],
     "js/cmd-lib.js": [
      "$",
      "activePortId",
@@ -18238,7 +18425,8 @@
     ],
     "js/init.js": [
      "$",
-     "activePortId"
+     "activePortId",
+     "notifyPop"
     ],
     "js/lanzi/panel.js": [
      "$",
@@ -18290,6 +18478,7 @@
      "fmtTs"
     ],
     "js/resources.js": [
+     "_notifyDismiss",
      "banner",
      "notifyPop",
      "showBanner"
@@ -18428,8 +18617,7 @@
      "scroll"
     ],
     "js/harness/ai-browser.js": [
-     "front",
-     "state"
+     "front"
     ],
     "js/harness/main.js": [
      "nd",
@@ -18475,6 +18663,9 @@
     ],
     "js/office-viewer.js": [
      "viewport"
+    ],
+    "js/resources.js": [
+     "stop"
     ],
     "js/sense.js": [
      "filter"
@@ -18571,7 +18762,7 @@
     "ui"
    ],
    "is_module": false,
-   "load_index": 36,
+   "load_index": 35,
    "referenced_by": {
     "js/bit-calc.js": [
      "local",
@@ -18632,6 +18823,9 @@
      "message"
     ],
     "js/office-viewer.js": [
+     "message"
+    ],
+    "js/sense.js": [
      "message"
     ],
     "js/ts-outline.js": [
@@ -18927,7 +19121,7 @@
     "wrap"
    ],
    "is_module": false,
-   "load_index": 35,
+   "load_index": 34,
    "referenced_by": {
     "js/bit-calc.js": [
      "rev"
@@ -19016,9 +19210,6 @@
     "js/backend-log.js": [
      "toggle"
     ],
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/diff-viewer.js": [
      "buildDiffViewerTab",
      "changes",
@@ -19034,8 +19225,7 @@
      "deco"
     ],
     "js/harness/ai-browser.js": [
-     "cursor",
-     "state"
+     "cursor"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -19084,6 +19274,10 @@
      "commit",
      "word"
     ],
+    "js/office-engine.js": [
+     "C",
+     "get"
+    ],
     "js/office-viewer.js": [
      "page"
     ],
@@ -19091,6 +19285,7 @@
      "until"
     ],
     "js/sense.js": [
+     "chips",
      "filter"
     ],
     "js/settings.js": [
@@ -19114,9 +19309,6 @@
     ],
     "js/tree-fileops.js": [
      "svg"
-    ],
-    "js/tree-search.js": [
-     "more"
     ],
     "js/util.js": [
      "$",
@@ -19384,7 +19576,7 @@
     "z"
    ],
    "is_module": true,
-   "load_index": 37,
+   "load_index": 36,
    "referenced_by": {
     "js/analyze.js": [
      "no",
@@ -19400,13 +19592,6 @@
      "headers",
      "no",
      "origin"
-    ],
-    "js/claude.js": [
-     "api",
-     "headers",
-     "no",
-     "push",
-     "user"
     ],
     "js/cmd-lib.js": [
      "api",
@@ -19445,6 +19630,8 @@
      "push"
     ],
     "js/harness/ai-browser.js": [
+     "api",
+     "headers",
      "push",
      "wcId"
     ],
@@ -19613,13 +19800,11 @@
      "no",
      "push"
     ],
-    "js/icons.js": [
-     "c2"
-    ],
     "js/init.js": [
      "__newWindow",
      "api",
-     "headers"
+     "headers",
+     "push"
     ],
     "js/lanzi/panel.js": [
      "api",
@@ -19660,6 +19845,7 @@
     "js/office-viewer.js": [
      "api",
      "headers",
+     "origin",
      "push"
     ],
     "js/proxy-panel.js": [
@@ -19687,6 +19873,7 @@
     ],
     "js/sense.js": [
      "api",
+     "headers",
      "push"
     ],
     "js/settings.js": [
@@ -19796,7 +19983,6 @@
      "toggle"
     ],
     "js/diff-viewer.js": [
-     "check",
      "empty"
     ],
     "js/downloads.js": [
@@ -19810,9 +19996,6 @@
      "inline",
      "json",
      "modal"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -19847,11 +20030,13 @@
      "rect"
     ],
     "js/office-viewer.js": [
+     "attach",
      "page"
     ],
     "js/resources.js": [
      "net",
-     "sq"
+     "sq",
+     "stop"
     ],
     "js/sense.js": [
      "filter"
@@ -19916,6 +20101,7 @@
     "_apply",
     "_hgWinState",
     "_lastBg",
+    "_legacyWinCtl",
     "_post",
     "_pullState",
     "_pullT",
@@ -19943,16 +20129,13 @@
     "t"
    ],
    "is_module": true,
-   "load_index": 77,
+   "load_index": 76,
    "referenced_by": {
     "js/analyze.js": [
      "init"
     ],
     "js/backend-log.js": [
      "fcShell",
-     "init"
-    ],
-    "js/claude.js": [
      "init"
     ],
     "js/downloads.js": [
@@ -20004,7 +20187,8 @@
      "init"
     ],
     "js/sense.js": [
-     "fcShell"
+     "fcShell",
+     "init"
     ],
     "js/settings.js": [
      "fcShell"
@@ -20039,9 +20223,6 @@
      "index",
      "json",
      "moved"
-    ],
-    "js/harness/ai-browser.js": [
-     "state"
     ],
     "js/hex-viewer.js": [
      "rgba"
@@ -20110,9 +20291,6 @@
      "B",
      "fetch"
     ],
-    "js/claude.js": [
-     "fetch"
-    ],
     "js/cmd-lib.js": [
      "fetch"
     ],
@@ -20129,6 +20307,9 @@
      "fetch"
     ],
     "js/file-tree.js": [
+     "fetch"
+    ],
+    "js/harness/ai-browser.js": [
      "fetch"
     ],
     "js/harness/ask-md.js": [
@@ -20271,10 +20452,10 @@
      "fetch"
     ],
     "js/resources.js": [
-     "B",
      "fetch"
     ],
     "js/sense.js": [
+     "B",
      "EventSource",
      "fetch"
     ],
@@ -20331,9 +20512,6 @@
     ]
    },
    "references": {
-    "js/claude.js": [
-     "sessions"
-    ],
     "js/editor.js": [
      "index",
      "json"

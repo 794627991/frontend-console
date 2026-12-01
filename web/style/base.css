@@ -1476,8 +1476,7 @@
   .sense-line.kw-warning { color: var(--neon-orange); }
   .sense-line.kw-info { color: var(--accent); }
 
-  /* MCP 状态标签 */
-  .mcp-pane { padding: 10px 14px; overflow-y: auto; }
+  /* MCP 状态标签（弹层用；.mcp-pane 是旧面板容器，随 Claude 面板退役删除） */
   .mcp-head { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; margin-bottom: 12px; }
   .mcp-head .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
   .mcp-head .dot.on { background: var(--neon-green); box-shadow: 0 0 6px var(--neon-green); }
@@ -1496,7 +1495,6 @@
   .mcp-call .ctool { color: var(--accent); font-weight: 600; }
   .mcp-call .cargs { color: var(--text); opacity: 0.8; }
   .mcp-empty { color: var(--muted); font-size: 11px; font-style: italic; }
-  #claudeNoteModal input.note-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-glow); }
   .cs-log::-webkit-scrollbar-corner { background: transparent; }
 
   /* 分析标签 */
@@ -2404,18 +2402,16 @@ html[data-nogpu] *, html[data-nogpu] *::before, html[data-nogpu] *::after {
 /* 长列表：视口外行跳过绘制（content-visibility 不碰 DOM/布局/滚动定位——
    innerHTML 重建、querySelectorAll、checkbox 状态全不受影响；只跳 paint，
    重绘面积恒等于视口）。只挂**纯展示行**（对抗审计 A 轮实锤：首版把会话
-   行写成 .hg-srow——全仓根本没有这个类，真实类是 .claude-sess）：
-   .claude-sess（会话列表两行卡，claude.js:154）与 .hg-vcs-frow（版本
-   改动列表，vcs-panel.js:1008）均无任何 offsetHeight/getBoundingClientRect
-   测量与拖拽；log-viewer 自带虚拟化、终端是 canvas、Monaco 在 iframe，
-   均不需要。contain-intrinsic-size 的 auto 让 Chromium 记住各行首渲尺寸，
-   估高仅影响首滚的滚动条微漂（frow 实高 ~32px、会话卡 ~53px；审计 B 轮：
-   估高 56px 贴实高，两条规则分列——frow 靠源序后置覆盖自己的估高） */
-html[data-nogpu] .claude-sess, html[data-nogpu] .hg-vcs-frow {
+   行写成了一个根本不存在的类）：
+   .hg-vcs-frow（版本改动列表，vcs-panel.js:1008）无任何 offsetHeight/
+   getBoundingClientRect 测量与拖拽；log-viewer 自带虚拟化、终端是 canvas、
+   Monaco 在 iframe，均不需要。contain-intrinsic-size 的 auto 让 Chromium
+   记住各行首渲尺寸，估高仅影响首滚的滚动条微漂（frow 实高 ~32px）。
+   （原来这里还挂着 Claude 面板的会话卡 .claude-sess，2026-12-01 面板退役后去掉。） */
+html[data-nogpu] .hg-vcs-frow {
   content-visibility: auto;
-  contain-intrinsic-size: auto 56px;
+  contain-intrinsic-size: auto 32px;
 }
-html[data-nogpu] .hg-vcs-frow { contain-intrinsic-size: auto 32px; }
 
 /* ===== a451：性能模式全局化（用户实锤：虚机里鼠标划过带动画的区域帧率
    爆降卡成 PPT）——data-perf 原先只在极光皮肤下有规则（a278），默认科技

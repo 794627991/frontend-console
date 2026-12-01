@@ -59,7 +59,6 @@ function _dragOverlayText() {
   }
   const c = activePortId && connections[activePortId];
   const kind = c && c.meta && c.meta.kind;
-  if (kind === 'claude') return '<span class="claude-ico"></span> 松开把路径发给 Claude';
   // v2.2.1：对话 tab 拖入 → 加为对话附件（与 openDroppedFile 分发同步）
   if (kind === 'harness') return '<span class="claude-ico"></span> 松开添加为 Claude 对话附件';
   // a261：水印图标 SVG 化（引 icons.js note/file 字形，20px 配 22px 文案）；

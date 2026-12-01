@@ -38,6 +38,13 @@ import src.devtools_cdp as cdp
 import src.downloads as dl
 import src.mcp_server as mcp
 
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolation_gate(isolation_gate):
+    """本文件有写盘用例（配置/AI 浏览器状态的读写）——走 conftest 的隔离闸门
+    自证（审计 P2：2026-11-23 规则要求被测环境自报 FC_STATE_DIR 在 .temp 内）。"""
+    yield
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -2972,3 +2979,95 @@ def test_cdp_guard_lets_the_registered_entry_through_and_rejects_stray_scripts()
         got = run(mode)
         assert got["ISO"] == "ok", got
         assert got["devtools_eval"] == "PASSED" and got[second] == "PASSED", (mode, got)
+
+
+# ---------- 15. 视口预设与显示缩放的偏好（2026-12-01）----------
+#
+# AI 浏览器地址栏下加了「预设」「缩放」两个下拉（对齐 ZCode 的 Browser Viewport）。
+# 偏好经 /api/theme 兼职通道存进 config.json 的 aibr_view 键：{mode, w, h}，mode 是
+# "fit"（适应窗口）/ "fill"（平铺）/ 百分比整数。前后端各有一份形状校验，这里钉住
+# 后端这一份，以及两份的口径一致。
+
+def _theme_call(method, payload=None):
+    from src import server as S
+    kw = {"json": payload} if payload is not None else {}
+    with S.app.test_request_context("/api/theme", method=method, **kw):
+        return S.api_theme()
+
+
+@pytest.fixture
+def _theme_cfg():
+    """用例会往沙箱 config 里写 aibr_view，结束时原样写回。"""
+    from src import server as S
+    before = S._load_config()
+    yield S
+    S._save_config(before)
+
+
+@pytest.mark.parametrize("v,ok", [
+    ({"mode": "fit", "w": 1280, "h": 720}, True),
+    ({"mode": "fill", "w": 390, "h": 844}, True),
+    ({"mode": 50, "w": 320, "h": 3840}, True),       # 边界
+    ({"mode": 300, "w": 1920, "h": 1080}, True),
+    (None, False), ("fit", False), ([], False), ({}, False),
+    ({"mode": "fit", "w": 1280}, False),             # 缺字段
+    ({"mode": "75", "w": 1280, "h": 720}, False),    # 字符串的百分比
+    ({"mode": 75.5, "w": 1280, "h": 720}, False),    # 非整数
+    ({"mode": True, "w": 1280, "h": 720}, False),    # bool 是 int 的子类
+    ({"mode": 49, "w": 1280, "h": 720}, False),
+    ({"mode": 301, "w": 1280, "h": 720}, False),
+    ({"mode": "fit", "w": 319, "h": 720}, False),
+    ({"mode": "fit", "w": 3841, "h": 720}, False),
+    ({"mode": "fit", "w": "1280", "h": 720}, False),
+    ({"mode": "fit", "w": 1280.0, "h": 720}, False),
+    ({"mode": "fit", "w": 1280, "h": True}, False),
+    ({"mode": "fit", "w": 1280, "h": 720, "extra": 1}, True),   # 多余的键不挡，落盘时只留三个
+])
+def test_aibr_view_shape_validation(v, ok):
+    from src import server as S
+    assert S._aibr_view_ok(v) is ok, v
+
+
+def test_theme_api_roundtrips_aibr_view(_theme_cfg):
+    S = _theme_cfg
+    v = {"mode": 75, "w": 1440, "h": 900, "extra": "不落盘"}
+    assert _theme_call("POST", {"aibr_view": v}).status_code == 200
+    assert S._load_config()["aibr_view"] == {"mode": 75, "w": 1440, "h": 900}
+    got = _theme_call("GET").get_json()
+    assert got["ok"] is True and got["aibr_view"] == {"mode": 75, "w": 1440, "h": 900}
+
+
+def test_theme_api_rejects_bad_aibr_view(_theme_cfg):
+    S = _theme_cfg
+    for bad in ({"mode": "乱写", "w": 1280, "h": 720}, {"mode": 75.5, "w": 1280, "h": 720},
+                {"mode": "fit", "w": 99999, "h": 720}, "fit", None):
+        assert _theme_call("POST", {"aibr_view": bad}).status_code == 200
+        assert "aibr_view" not in S._load_config(), bad        # 不落盘、也不报错
+
+
+def test_theme_api_returns_none_for_corrupt_saved_aibr_view(_theme_cfg):
+    """config.json 被手改坏了：GET 回 None，前端按默认处理。"""
+    S = _theme_cfg
+    S._save_config({**S._load_config(), "aibr_view": {"mode": "whatever", "w": 0, "h": -1}})
+    assert _theme_call("GET").get_json()["aibr_view"] is None
+
+
+def test_aibr_view_limits_match_the_frontend():
+    """前后端各写了一份范围数字和预设清单，必须一致——否则前端以为存上了、后端拒收。"""
+    from src import server as S
+    js = open(os.path.join(ROOT, "web", "js", "harness", "ai-browser.js"), encoding="utf-8").read()
+    m = re.search(r"const AIBR_VIEW_LIMITS = (\{[^\n]+?\});", js)
+    assert m, "ai-browser.js 里找不到 AIBR_VIEW_LIMITS"
+    front = {k: int(v) for k, v in re.findall(r"(\w+): (\d+)", m.group(1))}
+    assert front == S._AIBR_VIEW_LIMITS
+    presets = [(int(a), int(b)) for a, b in
+               re.findall(r"\{ w: (\d+), h: (\d+), name: '", js[js.index("const AIBR_PRESETS = ["):])]
+    assert len(presets) == 5 and presets[0] == (1280, 720), presets     # 默认 1280×720（用户定）
+    for w, h in presets:
+        assert S._aibr_view_ok({"mode": "fit", "w": w, "h": h}), (w, h)
+    zooms = [int(z) for z in re.search(r"const AIBR_ZOOMS = \[([^\]]+)\]", js).group(1).split(",")]
+    assert zooms, "百分比档位是空的"
+    for z in zooms:
+        assert S._aibr_view_ok({"mode": z, "w": 1280, "h": 720}), z
+    # 默认偏好：适应窗口 + 1280×720
+    assert re.search(r"const AIBR_VIEW_DEFAULT = \{ mode: 'fit', w: 1280, h: 720 \};", js)

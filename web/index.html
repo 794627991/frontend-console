@@ -350,7 +350,6 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
       <div class="panel-tab active" data-pane="cmd">⌘ 命令</div>
       <div class="panel-tab" data-pane="sense">● 感知</div>
       <div class="panel-tab" data-pane="analyze"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2.5px;"><path d="M2.5 13.5h11"/><path d="M5.2 13.5V9.8M8 13.5V6.5M10.8 13.5V4"/></svg> 分析</div>
-      <div class="panel-tab" data-pane="claude"><span class="claude-ico"></span> Claude</div>
     </div>
     <div class="panel-body" id="panelBody">
       <!-- 命令 -->
@@ -393,49 +392,9 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
           </div>
         </div>
       </div>  
-      <!-- Claude 会话/技能（第 2 期：旁路状态面板，设计 docs/CLAUDE_CODE_INTEGRATION.md §3）
-           三个子 sheet（活跃/历史/技能）——单栏塞三段要翻半天，拆开点选 -->
-      <div class="panel-tab-pane" data-pane="claude">
-        <div class="claude-pane" id="claudePane">
-          <div class="claude-head"><span class="dot" id="claudeStatusDot"></span><span id="claudeStatusText">检测中…</span></div>
-          <div class="claude-sheets">
-            <div class="claude-sheet-tab active" data-sheet="active">活跃 <span class="count" id="claudeActiveCount">0</span></div>
-            <div class="claude-sheet-tab" data-sheet="history">历史 <span class="count" id="claudeHistoryCount">0</span></div>
-            <div class="claude-sheet-tab" data-sheet="skills">技能 <span class="count" id="claudeSkillCount">0</span></div>
-            <div class="claude-sheet-tab" data-sheet="mcp">MCP <span class="count" id="claudeMcpCount">0</span></div>
-          </div>
-          <div class="claude-sheet-pane active" data-sheet="active">
-            <div id="claudeRunning" class="claude-sessions">—</div>
-          </div>
-          <div class="claude-sheet-pane" data-sheet="history">
-            <div id="claudeSessions" class="claude-sessions">—</div>
-          </div>
-          <div class="claude-sheet-pane" data-sheet="skills">
-            <div id="claudeSkills" class="claude-skills">—</div>
-          </div>
-          <!-- MCP 子 sheet（与技能同级）内再分两级子页签：工具 / 最近调用 -->
-          <div class="claude-sheet-pane" data-sheet="mcp">
-            <div class="mcp-head"><span id="mcpStatusDot" class="dot"></span><span id="mcpStatusText">检测中…</span></div>
-            <div class="claude-sheets mcp-sub-sheets">
-              <div class="claude-sheet-tab active" data-sheet="mcp-tools">工具 <span class="count" id="claudeCallCount" style="display:none">0</span></div>
-              <div class="claude-sheet-tab" data-sheet="mcp-calls">最近调用 <span class="count" id="claudeMcpCalls">0</span></div>
-            </div>
-            <div class="claude-sheet-pane active" data-sheet="mcp-tools">
-              <div class="mcp-section">
-                <div class="title">后端地址</div>
-                <div id="mcpBackendUrl" class="mcp-mono">—</div>
-              </div>
-              <div class="mcp-section">
-                <div class="title">已注册工具</div>
-                <div id="mcpTools" class="mcp-tools">—</div>
-              </div>
-            </div>
-            <div class="claude-sheet-pane" data-sheet="mcp-calls">
-              <div id="mcpCalls" class="mcp-calls">—</div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <!-- 这里原有「Claude」页签（活跃 / 历史 / 技能 / MCP 四个子页，claude.js）。
+           2026-12-01 用户令：CLI 终端那种方式整个退役，页签一并去掉；其中 MCP 子页
+           （后端地址 / 已注册工具 / 最近调用）迁到 harness 输入卡「技能」旁的弹层。 -->
     </div>
   </div>
 </div>
@@ -697,7 +656,6 @@ window.process = window.process || { env: { NODE_ENV: 'production' } };
 <script type="module" src="web/js/editor.js"></script>
 <script type="module" src="web/js/notes-nav.js"></script>
 <script type="module" src="web/js/tab-drag.js"></script>
-<script type="module" src="web/js/claude.js"></script>
 <script type="module" src="web/js/settings.js?v=__HG_VER__"></script>
 <script type="module" src="web/js/tftp.js"></script>
 <script type="module" src="web/js/ctx-menu.js?v=__HG_VER__"></script>

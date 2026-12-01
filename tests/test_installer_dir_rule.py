@@ -91,6 +91,12 @@ _SCRIPT_HEAD = r"""Unicode true
 OutFile "probe.exe"
 RequestExecutionLevel user
 
+; 真实打包由模板 multiUser.nsh 提供 GetDParameter 宏（本 probe 不加载完整
+; 多用户脚本，按同一签名给桩：把输出变量置空 = 没有 /D= 参数）
+!macro GetDParameter outVar
+  StrCpy ${outVar} ""
+!macroend
+
 !include "installer_real.nsh"
 """
 
@@ -243,6 +249,44 @@ def _compile(mk, cwd, script, with_dir_page, preproc_only=False):
     return r
 
 
+def test_installer_nsh_compiles_in_uninstaller_pass(tmp_path):
+    """-DBUILD_UNINSTALLER 趟也必须能编过。
+
+    2026-12-01 实锤（用户真跑打包）：electron-builder 26.18 先跑一趟
+    `-DBUILD_UNINSTALLER` 编译（同一个 sharedHeader，含本文件），该趟
+    `Var fcT0` 不声明；而 `Section "-fcShowDetails"` / `Function fcElapsedSec`
+    是立即解析的，引用未声明变量 → makensis 报 StrCpy 用法错误、Error in
+    script installer.nsh line 64，正式 Setup 与调试 Setup 都出不来。
+    守卫方式：只编自定义文件的最小脚本（模板宏不展开 → 6001/6020 类
+    warning 属预期，这里不带 -WX、只钉「没有 Error」——尤其不能出现
+    unknown variable / 用法错误）。
+    """
+    mk = _makensis()
+    if mk is None:
+        pytest.skip("本机没有 makensis（未装 electron 依赖）")
+    temp_root = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+    here = os.path.normcase(os.path.realpath(str(tmp_path)))
+    assert here == temp_root or here.startswith(temp_root + os.sep), (
+        "tmp_path 不在测试临时目录里：%s（tempfile.gettempdir=%s）" % (here, temp_root))
+    tmp = str(tmp_path)
+    shutil.copy(NSH, os.path.join(tmp, "installer_real.nsh"))
+    script = os.path.join(tmp, "probe_uninst.nsi")
+    with open(script, "w", encoding="utf-8", newline="\n") as f:
+        f.write("!define BUILD_UNINSTALLER\n")
+        f.write('!addincludedir "%s"\n' % tmp)
+        f.write('!include "installer_real.nsh"\n')
+        f.write('OutFile "%s"\n' % os.path.join(tmp, "probe_uninst.exe"))
+        f.write('Section "probe"\nSectionEnd\n')
+    r = subprocess.run(
+        [mk, "-V1", "-INPUTCHARSET", "UTF8", script],
+        cwd=tmp, capture_output=True, timeout=180)
+    out = (r.stdout + r.stderr).decode("mbcs", errors="replace")
+    assert r.returncode == 0, "卸载器趟编译失败：\n%s" % out
+    assert "error" not in out.lower(), out
+    assert os.path.isfile(os.path.join(tmp, "probe_uninst.exe"))
+    os.remove(os.path.join(tmp, "probe_uninst.exe"))
+
+
 @pytest.mark.parametrize("with_dir_page", [True, False])
 def test_installer_nsh_compiles_under_wx(tmp_path, with_dir_page):
     mk = _makensis()
@@ -276,6 +320,9 @@ def test_installer_nsh_compiles_under_wx(tmp_path, with_dir_page):
     assert r.returncode == 0, out
     # 三处过程信息钩子都真的被展开了（引用模板变量的那种展开，编译过才算数）
     assert "Call fcDefaultInstDir" in out, ".onInit 里的 customInit 没展开"
+    # 2026-12-01 对抗审计 P1：改默认目录前必须先查注册表（有旧安装不动）——
+    # 这条守卫没了，旧版默认装在 C 盘的用户升级时会被搬到 D 盘、数据成孤儿
+    assert "ReadRegStr $R0 HKCU" in out, "customInit 的旧安装检查被删了（数据孤儿风险）"
     assert out.count("Call fcElapsedSec") == 5, (
         "应报 5 次用时：解压到位 1 次 + 收尾 4 次（卸载信息、两个快捷方式、安装完成）")
     assert "安装完成" in out and "程序文件已解压到位" in out

@@ -108,10 +108,9 @@ def test_eslint_clean_against_baseline():
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-@pytest.mark.skipif(not HAS_NODE, reason="本机没有 node")
-def test_node_unit_tests_pass():
-    """node 单元测试（纯函数）必须全绿。只依赖 Node 内置模块，不需要 node_modules。"""
-    files = [
+# node 单元测试文件清单（一个文件一次跑；tests/js/ 磁盘清单必须与它一致——
+# 新增文件忘了登记会永久不跑，见 test_node_test_files_match_disk）
+NODE_TEST_FILES = [
         "tests/js/log-viewer-scroll.test.mjs",
         # 2026-11-26 Step 2：docview 的纯函数层
         "tests/js/docview-anchor.test.mjs",
@@ -131,7 +130,30 @@ def test_node_unit_tests_pass():
         # 2026-12-01：壳的在线升级代码段——识别升级请求、「先收尾再拉起安装器」
         # 的顺序、失败不退出
         "tests/js/shell-update.test.mjs",
-    ]
+        # 2026-12-01 用户令：内嵌终端那种打开方式退役，顶栏 Claude 固定开 harness；
+        # 「最近」里的遗留 claude 条目丢掉
+        "tests/js/claude-entry.test.mjs",
+        # 2026-12-01：MCP 子页从终端助手的 Claude 页签迁到 harness 输入卡的弹层
+        "tests/js/mcp-pop.test.mjs",
+        # 2026-12-01 用户需求：AI 浏览器前台态自动缩放（占位框比 1280 窄时）
+        "tests/js/ai-browser-scale.test.mjs",
+]
+
+
+def test_node_test_files_match_disk():
+    """磁盘上 tests/js/*.test.mjs 必须全部登记进 NODE_TEST_FILES（审计 P2）。"""
+    import glob
+    disk = sorted(os.path.basename(p) for p in
+                  glob.glob(os.path.join(ROOT, "tests", "js", "*.test.mjs")))
+    listed = sorted(os.path.basename(f) for f in NODE_TEST_FILES)
+    assert listed == disk, "磁盘清单与登记名单不一致：多出 %r，缺少 %r" % (
+        set(disk) - set(listed), set(listed) - set(disk))
+
+
+@pytest.mark.skipif(not HAS_NODE, reason="本机没有 node")
+def test_node_unit_tests_pass():
+    """node 单元测试（纯函数）必须全绿。只依赖 Node 内置模块，不需要 node_modules。"""
+    files = NODE_TEST_FILES
     # 一个文件一次：Node 24 的 TAP 输出是扁平的（每条用例一行，不带文件名），
     # 几个文件一起跑分不清哪个文件跑了、哪个没跑
     for f in files:

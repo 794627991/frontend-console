@@ -2,7 +2,6 @@ js/a11y.js
 js/analyze.js
 js/backend-log.js
 js/bit-calc.js
-js/claude.js
 js/cmd-lib.js
 js/ctx-menu.js
 js/diff-viewer.js

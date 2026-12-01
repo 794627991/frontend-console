@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """本地终端连接（ConPTY 跑真实 shell：cmd / PowerShell / Git Bash）。
 
-与 claude_conn.ClaudeConnection 同源（都用 pywinpty 的 ConPTY），差别只在
-spawn 的命令行：那类是固定 claude CLI，这里是用户可选的 shell。kind='shell'。
+ConPTY 的获取走 claude_conn._get_pty（pywinpty 的懒加载在那边）。这种连接原来
+有一个同源的兄弟——内嵌终端跑 claude CLI 的 ClaudeConnection；2026-12-01 那种
+打开方式退役，这里是唯一还用 ConPTY 的连接。kind='shell'。
 
 设计取舍：
-- 不落盘日志（与 claude 一致——本地交互终端无回看价值，用户要看的是真终端）
+- 不落盘日志（本地交互终端无回看价值，用户要看的是真终端）
 - EOF 不重连（用户敲 exit 是正常结束，重连会把已关的窗口又弹出来）
 - resize 走 /api/resize 同一个端点（setwinsize）
 - shell 退出时**不**自动关闭 tab（与设备断连不同，这里有退出码可看）
