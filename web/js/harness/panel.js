@@ -38,7 +38,8 @@
     if (!c || !c.isConnected) return;
     const agRun = _hgAgentsRunning();
     const peerWait = !agRun && _hgPeerPending();
-    const run = !!_HG.busy || agRun || peerWait;
+    const bgSh = _hgBgShellsLive();        // 2026-12-01：在飞的后台命令
+    const run = !!_HG.busy || agRun || peerWait || !!bgSh;
     c.classList.toggle('run', run && !peerWait);
     c.classList.toggle('wait', peerWait && !_HG.busy);
     // 状态词+计时（与面板 A 区同口径派生）
@@ -48,6 +49,7 @@
     else if (_HG.busy && agRun) stTxt = '子代理执行中';
     else if (_HG.busy) stTxt = '回复中';
     else if (agRun) stTxt = '子代理后台执行中';
+    else if (bgSh) stTxt = bgSh.n + ' 个后台命令';
     else if (peerWait) stTxt = '等待协作回传';
     else if (!_HG.sid) stTxt = '新会话';
     else if (_HG.alive) stTxt = '就绪';
@@ -68,6 +70,9 @@
       } else if (agRun) {
         const t0 = Math.min(...Object.values(_HG.agents || {}).filter(a => !a.done).map(a => a.t0 || Date.now()));
         dur = _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000)));
+      } else if (bgSh) {
+        // 2026-12-01：后台命令计时=最早那条（用户要的两个信息之一）
+        dur = _hgFmtDur(Math.max(1, Math.round((Date.now() - bgSh.t0) / 1000)));
       } else if (peerWait) {
         // v3.2.31R（复审3）：与 _hgPeerPending 同口径——unknown/stale 线不计
         // 入计时（否则面板已排除的残留线把胶囊等待秒表虚高）
@@ -111,6 +116,19 @@
           '· ' + (_AGENT_LABEL[a.type] || a.type || '子代理') +
           (a.desc ? '：' + String(a.desc).replace(/\s+/g, ' ').trim().slice(0, 60) : ''))
           .join('\n') + '\n点击打开实况分屏';
+      } else if (bgSh) {
+        // 2026-12-01（后台任务可视化）：无子代理但有后台命令——摘要槽让给
+        // 后台命令（条数在状态词里，这里给最新一条的描述，悬浮列全量+时长）
+        const list = bgSh.list;
+        const one = list[list.length - 1] || {};
+        const nm = String(one.desc || one.cmd || '').replace(/\s+/g, ' ').trim();
+        agEl.textContent = nm ? '· ' + nm.slice(0, 26) : '';
+        agEl.title = list.map(x => {
+          const d = String(x.desc || x.cmd || '')
+            .replace(/\s+/g, ' ').trim().slice(0, 60) || '（无描述）';
+          return '· ' + d + '（已运行 ' +
+            _hgFmtDur(Math.max(1, Math.round((Date.now() - (+x.t0 || 0)) / 1000))) + '）';
+        }).join('\n');
       } else agEl.textContent = '';
     }
     // 上下文%（hg-ctx localStorage 是数据总线——_hgDrawCtxRing 触发 renderSideStatus）
@@ -158,7 +176,9 @@
     // v3.3 展开态视觉改派生（旧 _hgDynCapsApply 直控已废）：分屏开着且激活的
     // 是动态页=胶囊 accent 染边（提示「再点收起」）；他 tab 激活时不染
     c.classList.toggle('open', paneOpen && _sub.active === _SUB_DYN);
-    c.classList.toggle('attn', agRun && !paneOpen);
+    // 2026-12-01：后台命令在跑同样不该静默（用户原话「有后台在执行，但是
+    // 前端看不到」）——与子代理同档给兜底脉冲
+    c.classList.toggle('attn', (agRun || !!bgSh) && !paneOpen);
   }
   const _ROLE_AGENTS = new Set(['executor', 'coder', 'dev', 'reviewer', 'designer']);
   function _isCollabWrap(type, bg) {
@@ -166,6 +186,33 @@
   }
   function _hgAgentsRunning() {          // 运行中子代理（Task 已起、未收到完成信号）
     return _hgRunChains().length > 0;
+  }
+  // 2026-12-01（用户需求「有后台在执行，但是前端看不到。至少得知道有几个
+  // 后台在执行、运行多久了」）：在飞的后台 Bash（run_in_background）。
+  // 真源=后端 _bg_shells，随 /api/harness/sessions 轮询下发到
+  // _HG.sessions[i].bg_shells（多会话可见）。
+  // 刷新节拍：只有 main.js 的 10s refreshSessions 这一条路（每秒走字由
+  // _hgDynTick 负责，见下）。启动/结束最坏迟 10s 才落到 UI。
+  // 不走 v4 事件投影：那要给 feed 加一种新行类型，而这里只是「胶囊上几个
+  // 数字」，内存真源自带 F5/切会话恢复，代价小得多。
+  // （注：后端仍会 emit bg_shell_started/done，但当前没有消费者——留着给
+  //  将来需要实时推送时用，别误以为前端靠它刷新。）
+  function _hgBgShells(sid) {
+    const S = _HG.sessions || [];
+    const s = S.find(x => x.sid === (sid || _HG.sid));
+    return (s && Array.isArray(s.bg_shells)) ? s.bg_shells : [];
+  }
+  // 当前会话在飞后台命令：最早 t0 + 条数 + 一份摘要清单（胶囊用）
+  function _hgBgShellsLive() {
+    const list = _hgBgShells(_HG.sid);
+    if (!list.length) return null;
+    let t0 = Infinity;
+    for (const x of list) {
+      const t = +(x.t0 || 0) || 0;
+      if (t > 0 && t < t0) t0 = t;
+    }
+    if (!isFinite(t0)) t0 = Date.now();
+    return { n: list.length, t0, list };
   }
   // a92S（用户实锤「胶囊又显示 8 个」）：运行链去重——同一代理的派发键与
   // 续派键（SendMessage 包装 tid）是两份档案，直数=4 代理算 8。按
@@ -507,7 +554,7 @@
   // 回放」。子代理一律从目录进入（_subDirOpen），不再有这条坏路径。
   function _hgDynRender() {
     if (!dynEl) return;
-    for (const fn of [_dynStat, _dynTodos, _dynActs, _dynTurns, _dynFiles]) {
+    for (const fn of [_dynStat, _dynShells, _dynTodos, _dynActs, _dynTurns, _dynFiles]) {
       try { fn(); }
       catch (e) {
         // v2.37R6（C 区整栏消失②）：渲染失败降级为可见占位（区分无数据/
@@ -524,6 +571,34 @@
     // 时也要执行——原挂这里会被动态页未建短路）
   }
   function _sec(z) { return dynEl.querySelector(`[data-hg-sec="${z}"]`); }
+  // 2026-12-01（用户需求「有后台在执行，但是前端看不到。至少得知道有几个
+  // 后台在执行、运行多久了」）：后台命令分栏。数据=后端 _bg_shells 随
+  // /api/harness/sessions 轮询下发（多会话都在，这里只显示当前会话）。
+  // 计时由 _hgDynTick 的 [data-t0] 每秒走字，与其它运行态元素同款。
+  function _dynShells() {
+    let sec = null;
+    try { sec = _sec('shells'); } catch (_) {}
+    if (!sec) return;
+    const list = _hgBgShells(_HG.sid);
+    sec.hidden = !list.length;
+    if (!list.length) return;
+    const nEl = sec.querySelector('[data-hg-d-shn]');
+    if (nEl) nEl.textContent = String(list.length);
+    const box = sec.querySelector('[data-hg-d-shlist]');
+    if (!box) return;
+    box.innerHTML = list.map(x => {
+      const d = String(x.desc || '').replace(/\s+/g, ' ').trim();
+      const c = String(x.cmd || '').replace(/\s+/g, ' ').trim();
+      const title = d ? ('命令：' + c) : c;
+      const t0 = +(x.t0 || 0) || 0;
+      return `<div class="hg-dyn-sh" title="${esc(title || '')}">` +
+        `<span class="hg-dyn-adot"></span>` +
+        `<span class="hg-dyn-shd">${esc((d || c || '（无描述）').slice(0, 70))}</span>` +
+        `<b class="hg-dyn-el" data-t0="${t0}">` +
+        (t0 ? _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000))) : '') +
+        `</b></div>`;
+    }).join('');
+  }
   const _THINK_TXT = { low: '低', medium: '中', high: '高', max: '最高' };
   const _TURN_ICO = { ok: '✓', error: '✗', interrupt: '⏹', exit: '⏻' };
   const _FILE_TOOLS = ['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
@@ -536,7 +611,8 @@
     // v2.35（P0-1②③）：非 busy 的「等待类」状态也算运行态——面板徽章与
     // 输入框提示同源派生（后台子代理在跑 / 协作回传未到，用户不再误判空闲）
     const agRun = _hgAgentsRunning(), peerWait = !agRun && _hgPeerPending();
-    sec.classList.toggle('run', !!_HG.busy || agRun || peerWait);
+    const bgSh = _hgBgShellsLive();        // 2026-12-01：在飞后台命令
+    sec.classList.toggle('run', !!_HG.busy || agRun || peerWait || !!bgSh);
     // v2.36：纯等待态（非 busy/无子代理、仅协作回传未到）状态点/秒表转「等待蓝」
     // ——与 C 区协作行/输入框提示同语义（仅类名调整，渲染逻辑零变化）
     sec.classList.toggle('wait', peerWait && !_HG.busy);
@@ -546,6 +622,7 @@
     else if (_HG.busy && agRun) stTxt = '子代理执行中';
     else if (_HG.busy) stTxt = '回复中';
     else if (agRun) stTxt = '子代理后台执行中';
+    else if (bgSh) stTxt = bgSh.n + ' 个后台命令';
     else if (peerWait) stTxt = '等待协作回传';
     else if (!_HG.sid) stTxt = '新会话';
     else if (_HG.alive) stTxt = '就绪';
@@ -559,6 +636,9 @@
       const t0 = Math.min(...Object.values(_HG.agents || {}).filter(a => !a.done).map(a => a.t0 || Date.now()));
       ttEl.dataset.t0 = t0;
       ttEl.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000)));
+    } else if (bgSh) {
+      ttEl.dataset.t0 = bgSh.t0;
+      ttEl.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - bgSh.t0) / 1000)));
     } else if (peerWait) {
       const t0 = Math.min(..._hgPeerLines().filter(el => !el.dataset.done)
         .map(el => +(el.dataset.t0 || 0) || Date.now()));
@@ -812,6 +892,7 @@ window._hgActPush = _hgActPush;
 window._hgAgentModelPre = _hgAgentModelPre;
 window._hgAgentModelsFetch = _hgAgentModelsFetch;
 window._hgAgentsRunning = _hgAgentsRunning;
+window._hgBgShellsLive = _hgBgShellsLive;   // 2026-12-01：后台命令可视化
 window._hgAgentsSweep = _hgAgentsSweep;
 window._hgDyn = _hgDyn;
 window._hgDynCapsulePaint = _hgDynCapsulePaint;

@@ -1206,6 +1206,17 @@ def harness_sessions():
     with _sessions_lock:
         live = {sid: (s.alive, s.busy, s.busy_since,
                       getattr(s, "last_active", 0)) for sid, s in _sessions.items()}
+        # 2026-12-01（用户需求「后台任务执行时，我得知道有几个后台在执行、
+        # 运行多久了」）：在飞的后台 Bash 清单随会话列表下发。走这条轮询路
+        # 而不是 v4 事件投影，是因为它自带 F5/切会话后的恢复（活对象内存即
+        # 真源），且不用给投影加一种新行类型。
+        # 对抗审 P2：_bg_shells 的增删发生在 reader 线程、不持本锁，
+        # list(...values()) 迭代期间若恰好增删 key 会抛
+        # RuntimeError: dictionary changed size during iteration，整个
+        # /sessions 500 一次（前端 catch 吞掉、下轮自愈，故不易察觉）。
+        # 先 dict() 快照——拷贝是 C 层单次操作，不会与增删交错。
+        bgshells = {sid: [dict(x) for x in list(dict(getattr(s, "_bg_shells", {})).values())[:20]]
+                    for sid, s in _sessions.items()}
         # a676：各会话是否有「待回答的提问」——用户在 B 会话时也能看到 A 在等。
         # 判据取 s.ask 的未答状态（ask_open 登记、ask_answer/ask_cancel 收尾），
         # 与 ask_snapshot 同源，前端不必再逐会话轮询 /ask/poll。
@@ -1230,6 +1241,7 @@ def harness_sessions():
                       "created": m.get("created", 0), "last_active": last_active,
                       "alive": alive, "busy": busy, "busy_since": busy_since,
                       "ask_pending": pending.get(sid, ""),
+                      "bg_shells": bgshells.get(sid) or [],
                       "scheme": m.get("scheme") or ""})   # 会话**最近一次运行**的方案名（前端标注用；v4.1.0-a590 起非拦截依据）
     items.sort(key=lambda x: -x["last_active"])
     _cur_scheme = ""

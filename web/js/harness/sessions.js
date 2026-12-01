@@ -274,7 +274,10 @@
       const j = await (await fetch('/api/harness/sessions')).json();
       if (seq !== _sessSeq) return;   // 已有更新请求在途/完成——本次作废
       if (j.ok) { _HG.sessions = j.sessions || []; _HG.scheme = j.scheme || '';
-                  _HG.schemeWindow = j.schemeWindow || 0; renderList(); }
+                  _HG.schemeWindow = j.schemeWindow || 0; renderList();
+                  // 2026-12-01：会话条目里带了在本飞的后台命令（bg_shells），
+                  // 轮询刷新后让胶囊/A 区一并跟上（后台命令开始/结束都靠它落到 UI）
+                  try { renderSideStatus(); } catch (_) {} }
     } catch(_) {}
   }
   function setQuote(_hgQ) {

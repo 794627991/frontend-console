@@ -138,6 +138,93 @@ def test_bg_shell_not_registered():
     print("bg shell excluded PASS")
 
 
+def test_bg_shell_registered_for_ui():
+    """2026-12-01（用户需求「后台任务执行时，我得知道有几个后台在执行、
+    运行多久了」）：后台 Bash 要**另外**登记一份给前端胶囊看——
+    subagent_type 空 + is_backgrounded = 后台命令，进 _bg_shells 并发
+    bg_shell_started/done；真子代理不进 _bg_shells。
+    命门：这东西只喂 UI，**不得**复活 _bg_tasks 的保活语义（上面那条已钉）。"""
+    s = _mk_session()
+    s._bg_shells = {}
+    s._bg_tool_desc = {}
+    events = []
+    s.emit = lambda o: events.append(o)
+    s._bg_monitor_ensure = lambda: None
+    # tool_use 先到（真源：description/command 在这里，task_started 帧没有）
+    s._audit_tally({"message": {"content": [
+        {"type": "tool_use", "id": "bs1", "name": "Bash",
+         "input": {"command": "ping 1.2.3.4", "description": "盯网络",
+                   "run_in_background": True}}]}})
+    s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "bs1",
+                         "subagent_type": "", "is_backgrounded": True})
+    assert "bs1" in s._bg_shells, "后台命令应登记给 UI"
+    assert s._bg_shells["bs1"]["desc"] == "盯网络", "描述应从 tool_use 补"
+    assert s._bg_shells["bs1"]["cmd"] == "ping 1.2.3.4"
+    assert s._bg_shells["bs1"]["t0"] > 0
+    assert s._bg_tasks == {}, "登记 UI 不得顺带锁大回合"
+    starts = [e for e in events if e.get("kind") == "bg_shell_started"]
+    assert len(starts) == 1 and starts[0]["tid"] == "bs1"
+    assert starts[0]["desc"] == "盯网络"
+    # 结束通知：出表 + 发 bg_shell_done，动作为止、不进子代理收口
+    before = len(events)
+    s._emit_task_mirror({"subtype": "task_notification", "tool_use_id": "bs1",
+                         "status": "completed", "summary": "done"})
+    assert "bs1" not in s._bg_shells
+    dones = [e for e in events[before:] if e.get("kind") == "bg_shell_done"]
+    assert len(dones) == 1 and dones[0]["ok"] is True
+    assert dones[0]["dur_ms"] >= 0
+    # 真子代理（subagent_type 非空）不得进 _bg_shells
+    s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "ag1",
+                         "subagent_type": "designer", "is_backgrounded": True,
+                         "description": "设计"})
+    assert "ag1" not in s._bg_shells, "子代理不该混进后台命令清单"
+    assert "ag1" in s._bg_tasks, "子代理保活语义照旧"
+    print("bg shell registry PASS")
+
+
+def test_bg_shells_cleared_when_process_dies():
+    """2026-12-01（对抗审 P1）：_bg_shells 必须随进程死亡/kill 清空。
+
+    它的唯一正常出表点是 task_notification，而中断、切模型重启、闲置回收、
+    CLI 崩溃这四条路径**都等不到**通知（进程已死）。不清就会永久显示
+    「N 个后台命令 · 已运行 1h」并压住「就绪」，与需求本意相反。
+    bg_in_flight_clear 是 kill_proc 与 reader 自然死亡共用的清理点。"""
+    s = _mk_session()
+    s._bg_shells = {"bs1": {"t0": 1700000000000, "desc": "盯网络",
+                            "cmd": "ping 1.2.3.4"}}
+    s._bg_tool_desc = {"bs1": {"desc": "盯网络", "cmd": "ping 1.2.3.4"}}
+    s.sync_meta = lambda: None
+    s._audit_settle = lambda reason: None
+    s.bg_in_flight_clear()
+    assert s._bg_shells == {}, "进程死了后台命令还挂着 = 谎报在跑"
+    assert s._bg_tool_desc == {}, "摘要缓存也应一并清（防跨进程残留）"
+    assert s._bg_tasks == {} and s._held is False, "原有保活清理不受影响"
+    print("bg shells cleared on death PASS")
+
+
+def test_bg_shell_desc_backfilled_when_tool_use_arrives_late():
+    """2026-12-01（对抗审 P2）：task_started 先到、tool_use 后到时，
+    描述必须能补上。原实现只在 task_started 那一刻取一次 desc，
+    倒序到达就永远空着（用户看到「后台命令 #bs1」而不是真实描述）。"""
+    s = _mk_session()
+    s._bg_shells = {}
+    s._bg_tool_desc = {}
+    s.emit = lambda o: None
+    s._bg_monitor_ensure = lambda: None
+    # 倒序：先 task_started（此时没有 tool_use 信息可选）
+    s._emit_task_mirror({"subtype": "task_started", "tool_use_id": "bs9",
+                         "subagent_type": "", "is_backgrounded": True})
+    assert s._bg_shells["bs9"]["desc"] == ""
+    # tool_use 迟到 —— 应回填
+    s._audit_tally({"message": {"content": [
+        {"type": "tool_use", "id": "bs9", "name": "Bash",
+         "input": {"command": "rsync -a x y", "description": "同步目录",
+                   "run_in_background": True}}]}})
+    assert s._bg_shells["bs9"]["desc"] == "同步目录", "迟到描述没回填"
+    assert s._bg_shells["bs9"]["cmd"] == "rsync -a x y"
+    print("bg shell desc backfill PASS")
+
+
 def test_stale_hold_repair():
     """v3.5.154：跨进程残留 hold 对账——持久真源在 meta.held（store 纯内存
     跨进程无证据，轻审问题1）。覆盖：restore 重建形态（store 空+meta.held）
@@ -214,6 +301,9 @@ if __name__ == "__main__":
               test_kill_settles_exit_when_held,
               test_monitor_thread_persistent,
               test_bg_shell_not_registered,
+              test_bg_shell_registered_for_ui,
+              test_bg_shells_cleared_when_process_dies,
+              test_bg_shell_desc_backfilled_when_tool_use_arrives_late,
               test_stale_hold_repair):
         f()
         print(f.__name__, "PASS")

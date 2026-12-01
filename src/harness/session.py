@@ -167,6 +167,16 @@ class HarnessSession:
         # task_notification 也走同一分支，靠它区分，防止把 Bash 工具行当
         # 子代理收口（会误标工具行终态）。
         self._sub_tids = set()
+        # 2026-12-01（用户需求「后台任务执行时，我得知道有几个后台在执行、
+        # 运行多久了」）：后台 Bash（run_in_background）在飞登记表。
+        # CLI 对后台 Bash 也发 task_started/task_notification，但
+        # subagent_type 为空——与真子代理靠这一个字段天然分开，所以它一直
+        # 被 _emit_task_mirror 刻意排除（见注释：fire-and-forget shell 不该
+        # 锁大回合）。这里只**另外**登记一份给前端看，不碰 _bg_tasks/
+        # _sub_tids 那套保活语义。desc 从 tool_use 输入补（实测 task_started
+        # 帧不带 description，tool_use 里有）。
+        self._bg_shells = {}      # tid → {"t0","desc","cmd"}
+        self._bg_tool_desc = {}   # tool_use_id → {"desc","cmd"}（tool_use 到达时记）
         self._held = False
         self._bg_mon_started = False
         self.last_result = None
@@ -581,6 +591,27 @@ class HarnessSession:
                 continue
             n = str(b.get("name") or "")
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+            # 2026-12-01：后台 Bash 的命令摘要真源就是 tool_use 输入——实测
+            # task_started 帧不含 description，而这里的 input.description
+            # 一直接着。按 tool_use id 记下，等 task_started 帧到了按 tid 补。
+            if n == "Bash" and inp.get("run_in_background") and b.get("id"):
+                _tid_tu = str(b.get("id") or "")
+                _desc_tu = str(inp.get("description") or "")[:120]
+                _cmd_tu = str(inp.get("command") or "")[:200]
+                # 旧实例/测试构造（__new__ 不跑 __init__）缺属性时惰性补——
+                # 与 _emit_task_mirror 里的处理一致（对抗审 P3）
+                if getattr(self, "_bg_tool_desc", None) is None:
+                    self._bg_tool_desc = {}
+                self._bg_tool_desc[_tid_tu] = {"desc": _desc_tu, "cmd": _cmd_tu}
+                if len(self._bg_tool_desc) > 256:   # 防无界增长
+                    self._bg_tool_desc.pop(next(iter(self._bg_tool_desc)))
+                # 对抗审 P2：若 task_started **先于** tool_use 到达，登记那一刻
+                # 取不到描述（_bg_tool_desc 还是空，条目 desc 恒空、此后再无
+                # 回填路径）。这里反查一次在飞的登记，命中就补上。
+                _shell = (getattr(self, "_bg_shells", None) or {}).get(_tid_tu)
+                if _shell is not None and not _shell.get("desc"):
+                    _shell["desc"] = _desc_tu
+                    _shell["cmd"] = _shell.get("cmd") or _cmd_tu
             if n in _AUDIT_EDIT_TOOLS:
                 # v3.5.41（用户实锤「审计线没生效」严查）：口径从「单次最大」
                 # 改「回合累计」——旧口径下 AI 把大改拆成多次小 Edit（每次
@@ -1432,6 +1463,24 @@ class HarnessSession:
             # 切回按 proj 真源补种会把后台命令混进子代理目录/胶囊（live 路
             # 径 _shBg 早有此过滤，投影路径补齐同口径）
             if not str(o.get("subagent_type") or "").strip():
+                # 2026-12-01（用户需求：后台任务可视化）：subagent_type 空 +
+                # is_backgrounded = 后台 Bash。不进子代理镜像（上面那条铁律不变），
+                # 单独登记并发 bg_shell_started 给胶囊用。
+                if o.get("is_backgrounded") and tid:
+                    # 旧实例/测试构造缺属性时惰性补（同 _sub_tids 的处理）
+                    if getattr(self, "_bg_shells", None) is None:
+                        self._bg_shells = {}
+                    if getattr(self, "_bg_tool_desc", None) is None:
+                        self._bg_tool_desc = {}
+                    _bd = self._bg_tool_desc.pop(tid, None) or {}
+                    self._bg_shells[tid] = {
+                        "t0": int(time.time() * 1000),
+                        "desc": _bd.get("desc") or "",
+                        "cmd": _bd.get("cmd") or ""}
+                    self.emit({"kind": "bg_shell_started", "tid": tid,
+                               "desc": _bd.get("desc") or "",
+                               "cmd": _bd.get("cmd") or "",
+                               "t0": self._bg_shells[tid]["t0"]})
                 return
             if getattr(self, "_sub_tids", None) is None:
                 self._sub_tids = set()   # 旧实例/测试构造缺属性时惰性补
@@ -1469,6 +1518,24 @@ class HarnessSession:
             #   ② tid 在 readmodel 的 tidMap 里（跨进程重启仍有效）
             #   ③ 通知自带 subagent_type
             # task_id 单独出现**不再**作为放行依据（它就是 Bash 也有的）。
+            #
+            # 2026-12-01（后台任务可视化）：后台 Bash 的结束通知先在这里摘登记。
+            # 它不该走下面的子代理收口（_known_sub 判据保持原样），只是让胶囊
+            # 知道「N 个后台命令」少了一个、并把命令行状态说清楚。
+            if tid and tid in (getattr(self, "_bg_shells", None) or {}):
+                _bs = self._bg_shells.pop(tid)
+                _bst = str(o.get("status") or "").strip().lower()
+                self.emit({"kind": "bg_shell_done", "tid": tid,
+                           "desc": _bs.get("desc") or "",
+                           "cmd": _bs.get("cmd") or "",
+                           "t0": _bs.get("t0") or 0,
+                           "dur_ms": max(0, int(time.time() * 1000)
+                                         - int(_bs.get("t0") or 0)),
+                           "ok": _bst in ("", "completed", "success"),
+                           "stopped": _bst in ("stopped", "cancelled",
+                                               "canceled", "interrupted", "killed"),
+                           "brief": str(o.get("summary") or "")[:200]})
+                return
             _aid_notify = self._rm_aid(tid)
             _known_sub = bool(tid) and (
                 tid in getattr(self, "_sub_tids", ())
@@ -1656,6 +1723,14 @@ class HarnessSession:
         held = self._held
         self._bg_tasks = {}
         self._held = False
+        # 2026-12-01（对抗审 P1）：后台命令清单也必须清。它的唯一正常出表
+        # 点是收到 task_notification，而中断（_interrupt_async → kill_proc）、
+        # 切模型重启、闲置 15 分钟回收、CLI 进程崩溃这四条路径**都不会**再
+        # 等到 notification——进程/子进程已经死了，通知永远不会来。不在这里
+        # 一并清掉，胶囊就会永久显示「N 个后台命令 · 已运行 1h」并把「就绪」
+        # 一直压住，正好与用户「我得知道有几个后台在跑」的诉求相反（谎报在跑）。
+        self._bg_shells = {}
+        self._bg_tool_desc = {}
         if held:
             # v3.5.158（轻审 R1 对偶）：kill 路径也同步清 meta.held（否则
             # 重启后 repair 注入一条冗余 turn_complete——前端幂等消化无害，

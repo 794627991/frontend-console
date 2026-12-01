@@ -7,6 +7,9 @@
 
   1. commit-msg 钩子：标题的 aNNN 一律改写为「全仓库已用最大号 + 1」。
      写对了不动；写错/写旧/跳号/和别人撞，都由钩子纠正。
+     **例外（2026-12-01 用户令）**：标题号 == HEAD 当前的号时视为
+     `git commit --amend`（改写同一条提交，不是新增），保持原号不动——
+     否则 amend 会把 a716 顶成 a717，凭空吃掉一个号、编号与提交数脱节。
   2. pre-commit 钩子：新增行里的**未来号**（aNNN > 本次号）必然是笔误，
      自动改成本次号并重新 add；比本次号小的视为历史引用，只提示不改
      （"a629 曾把…" 这类跨提交引用必须保留原号）。
@@ -210,7 +213,16 @@ def hook_commit_msg(path, repo=None):
     except OSError:
         return 2
     ver, num = _ver_for_commit(repo)
-    head = head_version(repo)[1]
+    head_ver, head = head_version(repo)
+    # 2026-12-01（用户令「--amend 在原先提交中追加可以不用提升版本号」）：
+    # `git commit --amend` 是**改写同一条提交**，不是新增一条——拿「全仓库
+    # 最大号+1」去纠正它必然把 a716 顶成 a717，与 amend 的语义相反（那等于
+    # 凭空吃掉一个号，还让编号与实际提交数对不上）。
+    # 判据：消息里写的号 == HEAD 当前的号，且版本段也一致 → 视为 amend，
+    # 保持原号不动。其余情况（写错号/写旧号/撞号）照旧纠正。
+    m = TITLE_RE.match(msg.lstrip("\n").split("\n", 1)[0]) if msg.strip() else None
+    if m and int(m.group(2)) == head and head > 0 and m.group(1) == head_ver:
+        return 0        # amend 保留 HEAD 的号，不提示不改写
     new, old = _retitle(msg, ver, num)
     if old is None:
         # 没有版本前缀的提交（merge/revert 等）只提示，不改写

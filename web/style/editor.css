@@ -9,13 +9,36 @@
   .ed-toolbar .ed-mdtheme-sel, .ed-toolbar .ed-enc-sel { display: inline-flex; align-items: center; }
   .log-viewer-toolbar .lv-btn { background: var(--bg-input); border: 1px solid var(--border); color: var(--fg); border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
   .log-viewer-toolbar .lv-btn:hover { border-color: var(--accent); color: var(--accent); }
-  /* a222：编辑器工具栏路径显示（右缘，完整路径 hover 同值；在 lv-info 前
-     抢占 margin-left:auto 的右推位） */
+  /* 2026-12-01（用户实锤「换行严重，需要修复」；对抗审 + 实测三轮后定稿）
+     问题：状态文字「行 1，列 1 · 3093 字符 · 已保存」被压成三行。
+     走过的弯路（都实测否掉，别再试）：
+       ① .lv-info flex:none + .ed-path min-width:90px
+          → 全项不可压缩，溢出被 html,body{overflow:hidden} 裁掉且无滚动条。
+       ② 再加 flex-wrap: wrap
+          → margin-left:auto 在 wrap 容器里独占整行余量，恒两行。
+     定稿：两个右缘项都**允许收缩 + 省略号**，谁都不换行。
+     900 宽（窗口最小值）下工具栏按钮本身就要占掉约 900，这是既有事实——
+     之前靠状态文字换行把宽度让出来，代价就是用户看到的三行。现在改为：
+     状态文字保持单行、可用宽度不足时显示「…」；路径条也随之下限归零
+     （悬停仍有完整 title，点击复制不受宽度影响）。这样既不换行、也不会
+     比改动前更溢出。 */
   .log-viewer-toolbar .ed-path { margin-left: auto; font: 10px var(--font-mono);
     color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    max-width: 46%; direction: rtl; }
+    max-width: 46%; min-width: 0; flex: 1 1 0; direction: rtl; }
   .log-viewer-toolbar .ed-path:hover { color: var(--fg); }
-  .log-viewer-toolbar .lv-info { color: var(--muted); font-size: 11px; margin-left: auto; }
+  /* 2026-12-01（用户需求「文件树打开的文件路径，点击就可以复制」）：
+     路径条是可点复制目标，hover 给显式反馈（颜色 + 淡底） */
+  .log-viewer-toolbar .ed-path[title]:not([title=""]) { cursor: pointer; }
+  .log-viewer-toolbar .ed-path[title]:not([title=""]):hover {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border-radius: 4px; }
+  /* 与 .ed-path 同策略：单行 + 省略号，永不换行（详见路径条上方注释）。
+     min-width:0 是关键——否则 flex 项按内容宽（约 149px）不让步，
+     可用宽度不足时要么把别的项挤出去、要么自己换行。 */
+  .log-viewer-toolbar .lv-info { color: var(--muted); font-size: 11px;
+    margin-left: auto; flex: 0 1 auto; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* 滚动状态指示（右下角）：放大加对比——之前 10px+muted 在深色背景上几乎不可见 */
   .log-viewer-status { position: absolute; bottom: 6px; right: 10px; font-size: 12px;
     color: var(--fg); font-family: var(--font-mono); pointer-events: none;

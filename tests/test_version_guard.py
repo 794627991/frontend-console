@@ -77,6 +77,49 @@ def test_retitle_ignores_unversioned_message():
     assert new == msg and old is None
 
 
+def _run_msg_hook(repo, msg):
+    """跑一次 commit-msg 钩子，返回改写后的消息。"""
+    p = os.path.join(repo, ".git", "MSG")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(msg)
+    rc = V.hook_commit_msg(p, repo)
+    with open(p, encoding="utf-8") as f:
+        return rc, f.read()
+
+
+def test_amend_keeps_head_number(repo):
+    """2026-12-01 用户令：--amend 是改写同一条提交，**不**提升版本号。
+
+    原实现一律取「全仓库最大号 + 1」，导致 amend 的 a12 被顶成 a13，
+    凭空吃掉一个号（实测 a716 → a717）。标题号等于 HEAD 当前号时应原样保留。
+    """
+    rc, out = _run_msg_hook(repo, "v4.1.0-a12 追加一点东西\n\n正文\n")
+    assert rc == 0
+    assert out.startswith("v4.1.0-a12 "), out
+
+
+def test_amend_keeps_head_number_when_body_mentions_it(repo):
+    """amend 保留原号时，正文里对同号的引用也一并保持。"""
+    rc, out = _run_msg_hook(
+        repo, "v4.1.0-a12 追加\n\n这次把 a12 的 P1 修掉了\n")
+    assert rc == 0
+    assert "把 a12 的" in out, out
+
+
+def test_new_commit_still_bumps(repo):
+    """非 amend（标题号 ≠ HEAD 号）仍照旧纠正——别把守卫改废了。"""
+    rc, out = _run_msg_hook(repo, "v4.1.0-a5 写了个旧号\n\n正文\n")
+    assert rc == 0
+    assert out.startswith("v4.1.0-a13 "), out
+
+
+def test_amend_with_wrong_version_still_bumps(repo):
+    """版本段不一致（HEAD 是 v4.1.0，消息写 v4.2.0）不算 amend，仍纠正。"""
+    rc, out = _run_msg_hook(repo, "v4.2.0-a12 想改大版本\n")
+    assert rc == 0
+    assert out.startswith("v4.1.0-a13 "), out
+
+
 def test_pre_commit_bumps_future_num_only(repo):
     """暂存的新增行里出现未来号 → 改成本次号并重新 add；小号引用不动。
 

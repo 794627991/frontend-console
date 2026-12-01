@@ -115,6 +115,16 @@ function monacoInit() {
         // 就是真实路径，其内置 loader 按 '../../../' 自推导 baseUrl =
         // /vendor/monaco/min/ ✓（无需 blob 中转、无 importScripts 跨源问题）。
         // 三形态实测（活实例）：blob+绝对路径间歇 FAIL / 直连 OK / blob+相对 FAIL。
+        // 2026-12-01（用户需求「json 里带 /**/ 注释的也要解析和语法检查」）：
+        // 这里**不做语言分派**——Monaco 的 workerMain.js 本身就是通用 worker
+        // 加载器：createWebWorker 建 worker 时把模块名（如
+        // vs/language/json/jsonWorker）作为第一条 postMessage 发过去，
+        // workerMain 收到后自己 require 它。所以 json 语言服务一直是走这个
+        // worker 的；此前没有语法检查的原因不在这里，而是
+        // setDiagnosticsOptions 从没被调用过（见 _monacoConfigureJson）。
+        // 反面教训：曾试图让 json 直接指向 jsonWorker.js——那文件只有
+        // AMD define、不带自举，worker 起来后什么都不做（实测发协议消息
+        // 零回应），诊断照样全空。
         window.MonacoEnvironment = {
           getWorkerUrl: function() {
             return location.origin + '/vendor/monaco/min/vs/base/worker/workerMain.js';
@@ -124,6 +134,7 @@ function monacoInit() {
           const monaco = window.monaco;
           _monacoDefinePlusThemes(monaco);   // a364：增强主题（函数/宏/类型配色）
           _monacoApplyTheme(monaco);
+          _monacoConfigureJson(monaco);      // 2026-12-01：JSONC 容忍 + 诊断
           resolve(monaco);
         }, err => reject(err));
       } catch (e) { reject(e); }
@@ -184,6 +195,34 @@ function _monacoDefinePlusThemes(monaco) {
 function _monacoApplyTheme(monaco) {
   monaco.editor.setTheme(_monacoThemeName());
 }
+// 2026-12-01（用户需求「我需要 json 里带 /**/ 这种注释的，这才是我们常用的，
+// 要有这种的解析和语法检查」）：把 JSON 语言服务配成 JSONC 口径——
+//   allowComments：容忍 // 与 /* */ 注释（VSCode 的 settings.json 同款，
+//     这正是用户说的「常用的那种 json with 注释」）
+//   trailingCommas：容忍尾逗号（配置文件的既有习惯，报错反而扰民）
+// 其余诊断保持默认（语法错、重复键、未闭合括号照常红波浪线 + Problems 面板）。
+let _jsonCfgDone = false;
+function _monacoConfigureJson(monaco) {
+  if (_jsonCfgDone) return;
+  try {
+    const j = monaco.languages.json;
+    if (j && j.jsonDefaults && j.jsonDefaults.setDiagnosticsOptions) {
+      j.jsonDefaults.setDiagnosticsOptions({
+        validate: true,
+        allowComments: true,
+        trailingCommas: 'ignore',
+        comments: 'ignore',
+        schemaValidation: 'warning',
+        enableSchemaRequest: false,   // 离线：不去拉 $schema 的远程文件
+      });
+      _jsonCfgDone = true;
+    }
+  } catch (_) {}
+  // 注：jsonMode.js 注册语言时已自带 comments/autoClosingPairs（实测含
+  // lineComment "//"、blockComment 与自动闭合），**不要**再
+  // setLanguageConfiguration —— 那会整体覆盖掉自动闭合配置。
+}
+window._monacoConfigureJson = _monacoConfigureJson;
 // 换肤钩子（theme.js applyTheme 后调用；Monaco 未加载时静默跳过，下次 init 再同步）
 function monacoSyncTheme() {
   if (window.monaco) _monacoApplyTheme(window.monaco);

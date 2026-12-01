@@ -77,6 +77,12 @@
       `<div class="hg-dyn-bar"><i data-hg-d-tbar></i></div>` +
       `<div class="hg-dyn-todos" data-hg-d-tlist></div>` +
     `</section>` +
+    // 2026-12-01（用户需求）：后台命令区——有 run_in_background 的 Bash 在飞
+    // 才显示，每条给摘要+已运行时长
+    `<section class="hg-dyn-sec" data-hg-sec="shells" hidden>` +
+      `<div class="hg-dyn-sec-head">后台命令<span class="hg-dyn-pill" data-hg-d-shn>0</span></div>` +
+      `<div class="hg-dyn-shells" data-hg-d-shlist></div>` +
+    `</section>` +
     // a641（用户定调「也删了吧，只保留胶囊点击打开一个途径，有点丑了」）：
     // a640 留下的这条「子代理 · 子代理目录 ›」区整块移除。子代理的唯一入口
     // = 胶囊（点了开目录/动态）。

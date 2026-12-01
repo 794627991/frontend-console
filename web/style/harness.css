@@ -1760,6 +1760,19 @@
 .hg-dyn-todo.pending .hg-dyn-ck { color: var(--muted); }
 /* v2.36：任务文本 flex:1——时间戳贴右缘对齐成列（原随文本长度漂移） */
 .hg-dyn-tt { flex: 1; min-width: 0; color: var(--fg); word-break: break-all; }
+/* 2026-12-01（用户需求「至少得知道有几个后台在执行、运行多久了」）：
+   动态页「后台命令」区——每行一个在飞的 run_in_background Bash：
+   状态点 + 命令摘要（省略）+ 已运行时长（右侧等宽字体） */
+.hg-dyn-shells { display: flex; flex-direction: column; gap: 1px; max-height: 180px; overflow-y: auto; }
+.hg-dyn-sh { display: flex; gap: 7px; align-items: baseline;
+  font-size: var(--fs-cap); line-height: 1.45; padding: 2px 5px; border-radius: 5px; }
+.hg-dyn-sh .hg-dyn-adot { flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--hgd-run); align-self: center;
+  animation: hg-proc-pulse 1.2s ease-in-out infinite; }
+.hg-dyn-shd { flex: 1; min-width: 0; color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-dyn-sh .hg-dyn-el { flex: none; margin-left: 4px; font-size: var(--fs-2xs);
+  color: var(--hgd-run); font-family: var(--font-mono); }
 
 /* ---- v3.1 进程面板（B 区 ZCode 式重做）：✓/→/○ 三态分组清单 ----
    视觉对照 ZCode 截图：状态图标列 16px + 悬挂缩进文本（两行内省略）；

@@ -243,9 +243,18 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       '<option value="src">☐ 只显示原文</option>' +
       '<option value="pv">☐ 只显示预览</option>';
     wrap.querySelector('[data-ed-action="search"]').after(pvSel);
-    conn._mdMode = 'both';
+    // 2026-12-01（用户需求「md 预览方式要求有记忆」）：上次选的布局落到
+    // localStorage，新开 .md 沿用。key 全局一个——用户要的是「我的习惯」，
+    // 不是按文件记（每篇文档各用一套反而乱）。取值非法时回落 both。
+    let _savedMode = 'both';
+    try { _savedMode = localStorage.getItem('ed-md-mode') || 'both'; } catch (_) {}
+    if (!['both', 'src', 'pv'].includes(_savedMode)) _savedMode = 'both';
+    pvSel.value = _savedMode;
+    conn._mdMode = _savedMode;
     pvSel.onchange = () => _mdApplyMode(conn, pvSel.value);
     _mdBindSplitter(wrap);
+    // 立即套用（否则首帧仍是 both 的形态，下拉却显示 src/pv，自相矛盾）
+    if (_savedMode !== 'both') _mdApplyMode(conn, _savedMode);
   }
   connections[portId] = conn;
   // 编码下拉（仅外部文件——站内 files/ 永远 UTF-8）：切换 = 脏检查后
@@ -745,10 +754,42 @@ function _edUpdateInfo(conn) {
   if (conn.pathEl) {
     const p = conn.extPath || '';
     conn.pathEl.textContent = p;
-    conn.pathEl.title = p;
     // a229 自检 E1：站内文件无路径——空 span 仍吃 margin-left:auto 会抢
     // lv-info 的右贴位（统计信息错位左移）。无路径即隐（display 收放）
     conn.pathEl.style.display = p ? '' : 'none';
+    // 2026-12-01（用户需求「文件树打开的文件路径，点击就可以复制」）：
+    // 路径条就是一个完整路径（如 D:\AI\前端控制台\docs\README.md），点一下
+    // 复制比手动划选（还被 ellipsis 截断）方便。title 同时说明可点。
+    if (p && !conn.pathEl.dataset.copyBound) {
+      conn.pathEl.dataset.copyBound = '1';
+      conn.pathEl.style.cursor = 'pointer';
+      conn.pathEl.onclick = () => {
+        const cur = conn.extPath || '';
+        if (!cur) return;
+        // 2026-12-01（对抗审 P1）：原来 .then(done, done) 成功失败都弹
+        // 「已复制路径」——写入被拒/无权限时是谎报。项目既有约定
+        // （vcs-panel.js / harness/panel.js / backend-log.js）都区分成败，
+        // 照办。降级分支也走 execCommand 兜底，不是直接报成功。
+        const ok = () => showBanner('已复制路径：' + cur, 2200);
+        const fail = () => showBanner('复制失败——请手动选中路径复制', 3000, true);
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(cur).then(ok, fail);
+            return;
+          }
+          // 无 clipboard API（非安全上下文/旧内核）：execCommand 兜底
+          const ta = document.createElement('textarea');
+          ta.value = cur;
+          ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+          document.body.appendChild(ta);
+          ta.select();
+          const done = document.execCommand('copy');
+          ta.remove();
+          done ? ok() : fail();
+        } catch (_) { fail(); }
+      };
+    }
+    if (p) conn.pathEl.title = p + '（点击复制）';
   }
   _edRenderOutline(conn);   // 大纲面板开着时同步刷新（内容/块变化即更新）
 }
@@ -1874,6 +1915,9 @@ let _mdPvTheme = '';
 // both=同步分栏（默认）。编辑器列 ed-scroll 与预览列 ed-md-preview 显隐切换
 function _mdApplyMode(conn, mode) {
   conn._mdMode = mode;
+  // 2026-12-01（用户需求「md 预览方式要求有记忆」）：与配色同理，布局选择
+  // 全局持久化，下次开 .md 沿用（见 buildEditorTab 的 ed-md-mode 读取）。
+  try { localStorage.setItem('ed-md-mode', mode); } catch (_) {}
   const wrap = conn.wrap;
   const pv = wrap.querySelector('.ed-md-preview');
   const sp = wrap.querySelector('.ed-md-splitter');
