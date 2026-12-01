@@ -140,10 +140,17 @@ _docenv = os.path.join(SPECPATH, 'docenv')
 if os.path.isdir(_docenv):
     for _root, _dirs, _files in os.walk(_docenv):
         _dirs[:] = sorted(d for d in _dirs
-                          if not (os.stat(os.path.join(_root, d)).st_file_attributes & 0x400))
+                          if not (os.stat(os.path.join(_root, d)).st_file_attributes & 0x400)
+                          # 瘦身（2026-12-01）：库自带的测试套件（numpy/pandas/matplotlib
+                          # 的 tests 合计 ~64M）运行时从不 import，删掉零风险。__pycache__
+                          # 本就不该进包（写盘时已排除，这里再兜一层）。
+                          and d not in ('tests', '__pycache__'))
         for _name in sorted(_files):
             _full = os.path.join(_root, _name)
             if os.stat(_full).st_file_attributes & 0x400 or _name.endswith(('.pyc', '.pyo')):
+                continue
+            # 类型存根（*.pyi，3.5M）：只给编辑器和类型检查用，运行时不需要
+            if _name.endswith('.pyi'):
                 continue
             a.datas.append((os.path.join('docenv', os.path.relpath(_full, _docenv)), _full, 'DATA'))
 

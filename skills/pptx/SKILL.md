@@ -3,14 +3,14 @@ name: pptx
 metadata:
   author: Z.AI
   version: "1.1"
-description: "Use this skill any time a presentation file is the primary input or output: creating new .pptx decks from scratch or from an outline/document (pptxgenjs / python-pptx); editing an existing .pptx; reading a deck's text and structure; rendering a deck to PDF (LibreOffice) or per-slide PNGs (PyMuPDF). Trigger when the user names a .pptx file, says 'make/build a deck, slides, presentation, PPT, 幻灯片, 演示文稿, 汇报/路演材料', or asks to convert, export, render or preview slides as PDF or images (e.g. 'PPT转PDF', 'ppt导出图片', 'turn these slides into a PDF')."
+description: "Use this skill any time a presentation file is the primary input or output: creating new .pptx decks from scratch or from an outline/document (pptxgenjs / python-pptx); editing an existing .pptx; reading a deck's text and structure; rendering a deck to PDF (LibreOffice) or per-slide PNGs (PyMuPDF). Trigger when the user names a .pptx file, says 'make/build a deck, slides, presentation, PPT, 幻灯片, 演示文稿, 汇报/路演材料', or asks to convert, export, render or preview slides as PDF or images (e.g. 'PPT转PDF', 'ppt导出图片', 'turn these slides into a PDF'). 优先用本工具内置版本（fc-pptx），它已预置文档运行时与共享脚本。"
 license: Proprietary. LICENSE.txt has complete terms
 ---
 # Part 1 · Slide Design Best Practices
 
 ## 运行环境（动手前先查）
 
-先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺了哪项，就在回复里告诉用户，并按来源分两种说法：**文档运行时和 qpdf 随安装包自带，设置页装不了**——缺了说明安装包不完整，请用户重新安装前端控制台；**Pandoc、Poppler、LibreOffice 是可选资源包**——请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
+先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺了哪项，就在回复里告诉用户，并按来源分两种说法：**文档运行时和 qpdf 随安装包自带，源码形态下可在设置页制作，安装包形态装不了**——缺了说明安装包不完整，请用户重新安装前端控制台；**Pandoc、Poppler、LibreOffice 是可选资源包**——请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
 
 启动 AI 会话时，工具已经把运行时的目录放到 PATH 最前面，并注入了下面这些环境变量，直接用：
 
@@ -670,7 +670,7 @@ Skip `word_wrap = False`: it makes text overflow the box invisibly in PowerPoint
 
 ## Dependencies
 
-不用自己装。开工前用 AI 工具 `doc_tools_status` 确认，缺了按来源告诉用户：文档运行时随安装包自带，设置页装不了——缺了说明安装包不完整，请用户重新安装前端控制台；`node`、LibreOffice、Poppler 可以请用户到「设置 → 外部依赖安装」装。
+不用自己装。开工前用 AI 工具 `doc_tools_status` 确认，缺了按来源告诉用户：文档运行时随安装包提供（源码形态下可在设置页制作；安装包形态下缺了说明安装包不完整，请用户重新安装前端控制台）；`node`、LibreOffice、Poppler 可以请用户到「设置 → 外部依赖安装」装。
 
 | 依赖 | 怎么来的 | 用途 |
 |---|---|---|

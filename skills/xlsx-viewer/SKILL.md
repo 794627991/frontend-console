@@ -5,7 +5,7 @@ description: 和用户一起看 Excel 工作簿（.xlsx）时用。用户想打�
 
 # 表格文档分屏
 
-把工作簿显示在 AI 会话右侧的文档分屏里给用户看；你通过工具读同一份文件，并把用户的视线带到具体位置。**分屏是只读的**：不要声称通过它改了文件。要创建、修改或分析表格，或者要提取数据另作他用，用 `xlsx` 技能。
+把工作簿显示在 AI 会话右侧的文档分屏里给用户看；你通过工具读同一份文件，并把用户的视线带到具体位置。**分屏是只读的**：不要声称通过它改了文件。要创建、修改或分析表格，或者要提取数据另作他用，用 `fc-xlsx` 技能。
 
 ## 位置（锚点）
 
@@ -26,7 +26,7 @@ description: 和用户一起看 Excel 工作簿（.xlsx）时用。用户想打�
 4. `show_in_viewer(targets, note?)`：切到那张工作表，并把范围高亮出来。只要回答涉及具体单元格就用它，比如指出合计是由哪几格算出来的。表格是画在画布上的，没有 `quote` 高亮，要指到具体位置就给单元格或范围。`note` 写一句短话，显示在旁边。所有目标必须在同一份工作簿里。
 5. `get_view()`：用户选中了哪些单元格、里面显示的值是什么。用户说「这里」「这几格」「选中的这块」而没有给出位置时，调它。
 
-用 `xlsx` 技能生成或修改了工作簿之后，用 `open_document` 打开，让用户能和你一起看结果。
+用 `fc-xlsx` 技能生成或修改了工作簿之后，用 `open_document` 打开，让用户能和你一起看结果。
 
 ## 值
 
@@ -34,6 +34,6 @@ description: 和用户一起看 Excel 工作簿（.xlsx）时用。用户想打�
 
 ## 注意
 
-- 只支持 .xlsx。.xlsm、.csv、.tsv 不能在分屏里打开，但可以用 `xlsx` 技能读（预置的 openpyxl、pandas 就能读）。.xls 是旧格式，本工具没有预置读它的库：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .xlsx——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to xlsx --outdir out 文件.xls`；没装就请用户在 Excel 里另存为 .xlsx。
+- 只支持 .xlsx。.xlsm、.csv、.tsv 不能在分屏里打开，但可以用 `fc-xlsx` 技能读（预置的 openpyxl、pandas 就能读）。.xls 是旧格式，本工具没有预置读它的库：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .xlsx——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to xlsx --outdir out 文件.xls`；没装就请用户在 Excel 里另存为 .xlsx。
 - 不要把整张表贴进对话；只引用要讨论的那几格，用 `show_in_viewer` 指过去。
 - 工具报「文档面板没有响应」时如实告诉用户（AI 会话页需要开着），不要反复重试。

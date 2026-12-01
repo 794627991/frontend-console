@@ -3,7 +3,7 @@ name: xlsx
 metadata:
   author: Z.AI
   version: "1.1"
-description: "Use this skill whenever a spreadsheet file is the primary input or output (.xlsx, .xlsm, .csv, .tsv): open, read, edit, or fix an existing file; create a spreadsheet from scratch; analyze data and output an Excel file with charts; convert tabular file formats (CSV/TSV/JSON/PDF-table → XLSX, XLSX → CSV/JSON); clean, merge, pivot, or transform tabular data. Trigger when the user names a spreadsheet file, says 'make a table/report/model', mentions Excel/CSV/数据分析/报表/汇总, asks to convert or export one (e.g. 'csv转excel', 'json转表格', 'export as CSV'), or wants charts inside a spreadsheet."
+description: "Use this skill whenever a spreadsheet file is the primary input or output (.xlsx, .xlsm, .csv, .tsv): open, read, edit, or fix an existing file; create a spreadsheet from scratch; analyze data and output an Excel file with charts; convert tabular file formats (CSV/TSV/JSON/PDF-table → XLSX, XLSX → CSV/JSON); clean, merge, pivot, or transform tabular data. Trigger when the user names a spreadsheet file, says 'make a table/report/model', mentions Excel/CSV/数据分析/报表/汇总, asks to convert or export one (e.g. 'csv转excel', 'json转表格', 'export as CSV'), or wants charts inside a spreadsheet. 优先用本工具内置版本（fc-xlsx），它已预置文档运行时与共享脚本。"
 license: Proprietary. LICENSE.txt has complete terms
 ---
 
@@ -11,7 +11,7 @@ license: Proprietary. LICENSE.txt has complete terms
 
 ## 运行环境（动手前先查）
 
-先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺了哪项，就在回复里告诉用户，并按来源分两种说法：**文档运行时和 qpdf 随安装包自带，设置页装不了**——缺了说明安装包不完整，请用户重新安装前端控制台；**Pandoc、Poppler、LibreOffice 是可选资源包**——请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
+先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺了哪项，就在回复里告诉用户，并按来源分两种说法：**文档运行时和 qpdf 随安装包自带，源码形态下可在设置页制作，安装包形态装不了**——缺了说明安装包不完整，请用户重新安装前端控制台；**Pandoc、Poppler、LibreOffice 是可选资源包**——请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
 
 启动 AI 会话时，工具已经把运行时的目录放到 PATH 最前面，并注入了下面这些环境变量，直接用：
 
@@ -32,7 +32,7 @@ license: Proprietary. LICENSE.txt has complete terms
 source "${FC_SKILLS_DIR}/xlsx/env_setup/env_check.sh"
 ```
 
-它只检查、不安装，并导出 `FONT_DIR`。检查不过时，把缺的项告诉用户，并按来源说清楚：`fc-python` 和它带的库随安装包自带，设置页装不了——缺了说明安装包不完整，请用户重新安装前端控制台；中文字体是 Windows 系统自带的（见下表 `FONT_DIR`），缺了请用户自己补装，不要替用户装；LibreOffice 是可选项，请用户到「设置 → 外部依赖安装」安装。
+它只检查、不安装，并导出 `FONT_DIR`。检查不过时，把缺的项告诉用户，并按来源说清楚：`fc-python` 和它带的库随安装包自带，源码形态下可在设置页制作，安装包形态装不了——缺了说明安装包不完整，请用户重新安装前端控制台；中文字体是 Windows 系统自带的（见下表 `FONT_DIR`），缺了请用户自己补装，不要替用户装；LibreOffice 是可选项，请用户到「设置 → 外部依赖安装」安装。
 
 > **LibreOffice:** 需要重算公式或 Office 格式转换时，一律走启动器。受管版本失败时报告原因，并用可用的系统版本；都没有时告诉用户，由用户决定装不装。装好之后继续走启动器，并完成要求的校验。
 
@@ -49,9 +49,9 @@ source "${FC_SKILLS_DIR}/xlsx/env_setup/env_check.sh"
 
 Before touching any code, confirm the user actually needs a spreadsheet:
 
-- Report / analysis summary (述职, 调研报告) → **docx skill**
-- Presentation (汇报, 演示, pitch deck) → **pptx skill**
-- Formal print document (合同, 证书, "PDF") → **pdf skill**
+- Report / analysis summary (述职, 调研报告) → **fc-docx skill**
+- Presentation (汇报, 演示, pitch deck) → **fc-pptx skill**
+- Formal print document (合同, 证书, "PDF") → **fc-pdf skill**
 - Charts only, no data table needed → a standalone chart image with the preinstalled matplotlib (see "Matplotlib Charts" in `engines/chart-templates.md`); there is no separate charts skill
 - User explicitly says a format → respect it
 
@@ -66,7 +66,7 @@ If confirmed xlsx → proceed to Scene Router below.
 
 ```
 "Create a financial model with charts and export a PDF summary"
- → scenes/finance.md + engines/chart.md + (hand off PDF to pdf skill)
+ → scenes/finance.md + engines/chart.md + (hand off PDF to the fc-pdf skill)
 
 "Analyze this CSV, build a dashboard, and make it look professional"
  → scenes/analyze.md + engines/chart.md + engines/design.md

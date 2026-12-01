@@ -2939,9 +2939,11 @@ def api_data_dir_get():
 @app.route("/api/data_dir/clean", methods=["POST"])
 def api_data_dir_clean():
     """手动清理（v3.5.93 设置→数据目录→存储占用）。body: {target, mode, days?}。
-    target ∈ uploads|logs|idx|ask|nav|downloads；mode ∈ policy|all|older。目标只含
-    衍生数据（附件/日志/索引/提问状态），笔记/命令库/配置不可触达；downloads
-    （AI 浏览器下载）是 2026-11-24 用户令指定的唯一删除入口——工具不自动删。
+    target ∈ uploads|logs|idx|ask|nav|downloads|dlcache；mode ∈ policy|all|older。
+    目标只含衍生数据（附件/日志/索引/提问状态），笔记/命令库/配置不可触达；
+    downloads（AI 浏览器下载）是 2026-11-24 用户令指定的唯一删除入口——工具不
+    自动删；dlcache（在线安装留下的安装包，2026-12-01）只认 all，安装进行中
+    返回 ok:false。
     v3.5.95（轻审R2-5）：非对象 body 显式 400；非法 target/mode 返回
     ok:false——不再「假成功 0 项」。
     older（2026-11-23 / 2026-11-24 用户令，仅串口日志与 AI 浏览器下载）：删除超过

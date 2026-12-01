@@ -51,8 +51,8 @@ export FONT_DIR
 PY="$(command -v fc-python 2>/dev/null)" || PY=""
 if [ -z "$PY" ]; then
     echo "MISSING: 文档运行时（fc-python）不在 PATH 上。"
-    echo "        它随前端控制台的安装包提供，设置页装不了——缺了说明安装包不完整，"
-    echo "        请用户重新安装前端控制台"
+    echo "        它随前端控制台提供：源码形态下到「设置 → 外部依赖安装」制作；"
+    echo "        安装包形态下缺了说明安装包不完整，请用户重新安装前端控制台"
     return 1 2>/dev/null || exit 1
 fi
 
@@ -79,8 +79,8 @@ $QUIET || echo "FONT_DIR=$FONT_DIR"
 if [ "$FAIL" -ne 0 ] && ! $QUIET; then
     echo
     echo "本工具不自行联网安装。请把上面缺的项告诉用户："
-    echo "  · 文档运行时（fc-python）和它带的库随前端控制台的安装包提供，设置页装不了——"
-    echo "    缺了请用户重新安装前端控制台"
+    echo "  · 文档运行时（fc-python）和它带的库随前端控制台提供：源码形态下到「设置 → 外部依赖安装」制作；"
+    echo "    安装包形态下缺了说明安装包不完整，请用户重新安装前端控制台"
     echo "  · LibreOffice、Node.js 是可选项，请用户到「设置 → 外部依赖安装」查看后安装"
 fi
 return $FAIL 2>/dev/null || exit $FAIL

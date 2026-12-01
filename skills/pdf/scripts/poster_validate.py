@@ -862,7 +862,7 @@ def check_pdf(pdf_path: str, *, source_html: str | None = None, poster: bool = F
         errors.append(_issue(
             "DEPENDENCY_MISSING",
             "pdfplumber is not installed. Cannot perform PDF text checks. "
-            "它随前端控制台安装包自带，设置页装不了：缺少时告诉用户安装包不完整、请重新安装前端控制台；不要自行安装",
+            "它随前端控制台安装包自带，源码形态下可在设置页制作，安装包形态装不了：缺少时告诉用户安装包不完整、请重新安装前端控制台；不要自行安装",
         ))
         return {"pass": False, "source": pdf_path, "check_type": "pdf",
                 "errors": errors, "warnings": warnings, "info": info}

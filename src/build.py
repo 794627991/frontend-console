@@ -4,8 +4,9 @@
 产物 = dist/前端控制台/（exe + _internal/ 依赖），发布形态 = zip。"""
 import os, re, sys, subprocess, shutil
 
-# v3.4.96：输出编码兜底——打包.bat 设 PYTHONIOENCODING=gbk，⚠/✓ 等
-# 字符在重定向（>file / CI）下 gbk 不可编码直接 UnicodeEncodeError 崩掉
+# v3.4.96：输出编码兜底——打包窗口的代码页是 936、打包_debug.bat 还设了
+# PYTHONIOENCODING=gbk，⚠/✓ 等字符在重定向（>file / CI）下 gbk 不可编码直接
+# UnicodeEncodeError 崩掉
 # 尾段（实测崩在 _publish 最后一行 ⚠ 提示；交互式控制台无恙故此前未现）。
 # replace：坏字符落 ? 不致命
 for _s in (sys.stdout, sys.stderr):
@@ -34,23 +35,43 @@ def _ensure_docenv_for_packaging():
     不允许「要手动跑脚本」）。安装包里的文档运行时就是工程里的 docenv/——原先
     打包前什么都不查，工程里没有它时照样打出不带它的正式安装包。
 
-    先自检（tools/build_docenv.py --check，不写盘）；没做好或过期就自动做一次
-    （脚本幂等、事务化）；做完还不行就停——不出残缺的包。调试包同样走这里：
-    它是安装包形态，装它的机器同样不该缺。测试身份下只跳过，不制作。"""
+    直接跑 tools/build_docenv.py（不带参数）：它自己会判断——没做过、制作输入变了
+    （依赖清单、制作方式版本号）、或者做过但自检不过，就做一遍；都没变且自检通过
+    就跳过。做完还不行就停——不出残缺的包。调试包同样走这里：它是安装包形态，
+    装它的机器同样不该缺。测试身份下只跳过，不制作。
+
+    不先跑 --check 再决定（2026-12-01 评审更正）：--check 只跑探针、不比对制作输入，
+    过期但还能跑的旧运行时会被它放行——比如入口改名之前做的那份，随后被下面的发布
+    守卫拦下，提示「请重跑 tools/build_docenv.py」，正是 D29 要消灭的那种提示。
+
+    环境变量按镜像档位传（2026-12-01 用户令「一定优先国内镜像」）：与设置页的
+    「制作」同一份（res_install.docenv_build_env）。原先这里什么都不传——脚本
+    单独运行时官方在前、内置镜像兜底，pip 与 npm 用它们自己的默认配置，嵌入式
+    Python、qpdf、pip、npm 四个下载都没优先国内镜像（三项的 fetch_doc_tools.py
+    一直是按档位取候选的，只有这条路径漏了）。
+
+    测试身份跳过时要说出来（2026-12-01 对抗审）：用户自己的终端里若残留着
+    FC_STATE_DIR / FC_TEST_CHILD，静默跳过之后下面的发布守卫只查 docenv 在不在，
+    过期的运行时就原样打进包里。"""
     if _test_identity():
+        print("[文档运行时] 检测到测试身份（设了 FC_TEST_CHILD 或 FC_STATE_DIR）：跳过打包前的"
+              "自动备齐。如果你是在自己的终端里正式打包，请先清掉这两个环境变量再打包——"
+              "否则过期的文档运行时会原样进包。")
         return
     script = os.path.join(BASE, "tools", "build_docenv.py")
     if not os.path.isfile(script):
         raise SystemExit("[发布守卫] 找不到 tools/build_docenv.py，确认不了文档运行时，"
                          "禁止发布")
-    if subprocess.run([sys.executable, script, "--check"], cwd=BASE).returncode == 0:
-        return
-    print("[文档运行时] 没做好或已过期，自动制作"
-          "（联网下载约 40 MB，跑 pip 与 npm，几分钟到十几分钟）…")
-    rc = subprocess.run([sys.executable, script], cwd=BASE).returncode
+    from src.res_install import docenv_build_env   # 惰性导入：测试身份下到不了这里
+    rc = subprocess.run([sys.executable, script], cwd=BASE,
+                        env=docenv_build_env()).returncode
     if rc == 0:
         return
-    raise SystemExit("[发布守卫] 文档运行时没能自动做好（退出码 %s）——原因见上面的"
+    if rc == 3:
+        # 重做完了自检仍不过：脚本已经把话说到安全软件上了，这里只负责停下
+        raise SystemExit("[发布守卫] 文档运行时重做之后自检仍不过（退出码 3）——多半是"
+                         "安全软件在隔离刚落位的文件，见上面的提示；排除之后重跑，禁止发布")
+    raise SystemExit("[发布守卫] 文档运行时没能自动备好（退出码 %s）——原因见上面的"
                      "输出；联网后重跑即可，禁止发布" % rc)
 
 
@@ -765,6 +786,7 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
     """
     _ensure_fcpk_key()          # N6：必须在 docstring 之后，否则文档串失效
     import hashlib
+    import json                 # 下面读三项的完成记录要用；原先漏了，NameError 被 except 吞掉
     sys.path.insert(0, BASE)
     from src import fcpk
     files = _offline_sources(kinds)

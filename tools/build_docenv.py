@@ -1,15 +1,22 @@
 # -*- coding: utf-8 -*-
 """制作文档运行时 docenv/（设计 6.8；用户决策 D08：依赖全部离线预置）。
 
-**由用户本人在发布机上执行。实施 AI 只写不跑**——它会联网下载、跑 pip 与
-npm，属于安装链（AGENTS.md 权限铁律）。
+平时不用任何人手动跑它（2026-11-30 用户令 D29）：源码形态打开工具时会自动
+备好（设置页的「制作」通道，src/res_install._build_docenv），打包前也会自动
+备好（src/build._ensure_docenv_for_packaging）。**实施 AI 只写不跑**——它会
+联网下载、跑 pip 与 npm，属于安装链（AGENTS.md 权限铁律）。
 
 用法：
-  py tools/build_docenv.py                 制作。已经做好且输入没变就跳过
-  py tools/build_docenv.py --force         重做
+  py tools/build_docenv.py                 制作。已经做好、输入没变、自检通过才跳过；
+                                           输入变了或自检不过都会重做（幂等）
+  py tools/build_docenv.py --force         重做（手工排查时用）
   py tools/build_docenv.py --check         只自检现有的 docenv，不写盘
   py tools/build_docenv.py --dry-run       只打印计划：不下载、不安装、不写盘
   py tools/build_docenv.py --python 路径   指定借来的完整 Python（默认自己找 3.12）
+
+退出码：0 = 做好了，或本来就不用做；1 = 没做成；3 = 因为自检不过重做了一遍，
+做完自检仍不过（多半是安全软件在隔离刚落位的文件，见 main 末尾的提示）；
+130 = 被中断。
 
 做什么（设计 6.8.4 的五步）。全部先做在旁边的 docenv.new-<进程号>/ 里，自检
 通过才换到正式位置；任何一步失败即停，原来的 docenv 原封不动：
@@ -172,30 +179,46 @@ def _clean_env(extra=None):
 # 注意：落点一律在函数体里取模块变量，不要写成默认参数——默认参数在定义时就
 # 定死了，测试把模块变量指到别处时它不会跟着走，文件会落到真实的位置上去
 # （2026-11-30 写测试时真的发生过一次）。
-# 单独运行本脚本、没人经环境变量传候选时用的内置镜像兜底（2026-11-30 实测可达且大小
-# 与官方一致；与 src/mirrors.py 同源——正式运行时候选由那边按设置页的镜像档位生成）
+# 单独运行本脚本、没人经环境变量传候选时用的内置国内镜像（与 src/mirrors.py 同源——
+# 正式运行时候选由那边按设置页的镜像档位生成，设置页的「制作」与打包前那次都传）。
+# qpdf 那条 2026-12-01 换成 ghproxy.net：原先的 gh-proxy.com 在用户的网络里被上网
+# 行为管理设备做了 HTTPS 解密，Python 校验不过（见 src/mirrors.py 的说明）
 _OFFICIAL_BASE = {"python": "https://www.python.org/ftp/python/",
                   "qpdf": "https://github.com/"}
 _BUILTIN_MIRRORS = {"python": "https://registry.npmmirror.com/-/binary/python/",
-                    "qpdf": "https://gh-proxy.com/https://github.com/"}
+                    "qpdf": "https://ghproxy.net/https://github.com/"}
 _RETRY_WAIT = 3          # 第一轮全败后、第二轮之前的等待秒数
+
+
+def _dl_err(e):
+    """下载异常的人话。证书校验没过单列：多半是网络里的上网行为管理设备对这个
+    域名做了 HTTPS 解密（2026-12-01 实测：SANGFOR-AC 签发的证书缺 AKI，OpenSSL 3.5
+    拒绝），不是网络不通——这个源在本网络下换几次都一样。不能靠关证书校验解决。"""
+    s = str(getattr(e, "reason", e) or e)
+    if "CERTIFICATE_VERIFY_FAILED" in s:
+        return "证书校验没过（%s）——多半是本网络的上网行为管理设备对这个域名做了" \
+               "HTTPS 解密，这个源在本网络下用不了" % s[:70]
+    return s[:120]
 
 
 def _download_candidates(spec):
     """按顺序要试的下载地址。
 
     1. spec["urls_env"] 指的环境变量（分号分隔）：src/res_install.py 按设置页的
-       镜像档位生成后传给本脚本，用户也可以自己设；
-    2. 没设：官方在前、内置镜像兜底（单独运行本脚本的人没有档位上下文，保守些）。"""
+       镜像档位生成后传给本脚本（见 res_install.docenv_build_env），用户也可以自己设；
+    2. 没设：内置的国内镜像在前、官方兜底。单独运行本脚本时没有档位上下文，按
+       「一定优先国内镜像」走（2026-12-01 用户令；原来是官方在前）；镜像下到的文件
+       同样要过大小与 sha256，官方恒在列兜底。"""
     cands = [u.strip() for u in (os.environ.get(spec.get("urls_env") or "") or "").split(";")
              if u.strip()]
     if cands:
         return cands
-    urls = [spec["url"]]
     key, base, mirror = spec.get("mirror_key"), _OFFICIAL_BASE.get(spec.get("mirror_key")), \
         _BUILTIN_MIRRORS.get(spec.get("mirror_key"))
+    urls = []
     if mirror and base and spec["url"].startswith(base):
         urls.append(mirror + spec["url"][len(base):])
+    urls.append(spec["url"])
     return urls
 
 
@@ -229,8 +252,8 @@ def download(spec, cache_dir=None):
                 _rm(part)
                 if not isinstance(e, Exception):
                     raise
-                tried.append("%s（%s）" % (url, e))
-                say("没下下来：%s" % e)
+                tried.append("%s（%s）" % (url, _dl_err(e)))
+                say("没下下来：%s" % _dl_err(e))
         if done:
             break
         if rnd == 1:
@@ -461,14 +484,27 @@ def dist_versions(site_packages):
     return out
 
 
+def _source_of(env, name, default):
+    """子进程环境里某个「源」变量的值，不分大小写地取（Windows 的环境变量不分
+    大小写，dict(os.environ) 的键却是大写的）。"""
+    for k, v in env.items():
+        if k.upper() == name and v:
+            return v
+    return default
+
+
 def step_pip(stage, py_exe, py_ver):
     """第 2 步：装 26 个库。返回 (lock 文本, {包名: 版本})。"""
     req, is_lock = requirements_file()
     site_packages = os.path.join(stage, "python", "Lib", "site-packages")
     os.makedirs(site_packages)            # pip 的 --target 把库直接装进这个目录
+    env = _clean_env()
     say("· 装 Python 库（借 %s，%d.%d）%s …" % (py_exe, py_ver[0], py_ver[1],
                                              "" if is_lock else "，没有 lock，按约束解析"))
-    _run(pip_argv(py_exe, py_ver, site_packages, req), env=_clean_env(),
+    # 实际用的是哪个源要让人看得见（2026-12-01 用户令「一定优先国内镜像」）：镜像档位
+    # 经 PIP_INDEX_URL 传进来，这里没有 --isolated、也没有显式 -i，之前日志里看不出
+    say("  pip 源：%s" % _source_of(env, "PIP_INDEX_URL", "pip 自己的默认配置（没有指定镜像）"))
+    _run(pip_argv(py_exe, py_ver, site_packages, req), env=env,
          timeout=3600, label="pip")
     # 嵌入式解释器把字节码编好：首次运行不用现编（安装目录只读时也编不了）
     fc = os.path.join(stage, "python", "fc-python.exe")
@@ -549,8 +585,11 @@ def step_node(stage):
         json.dump({"name": "fc-docenv", "version": "1.0.0", "private": True,
                    "description": "前端控制台的文档运行时。由 tools/build_docenv.py 生成，不要手改",
                    "dependencies": NODE_PKGS}, f, ensure_ascii=False, indent=2)
+    env = _clean_env()
     say("· 装 Node 库（%s）…" % "、".join("%s@%s" % kv for kv in NODE_PKGS.items()))
-    _run(npm_argv(stage), env=_clean_env(), cwd=stage, timeout=1800, label="npm")
+    say("  npm 源：%s" % _source_of(env, "NPM_CONFIG_REGISTRY",
+                                    "npm 自己的默认配置（没有指定镜像）"))
+    _run(npm_argv(stage), env=env, cwd=stage, timeout=1800, label="npm")
     got = node_versions(os.path.join(stage, "node_modules"))
     bad = [n for n, v in got.items() if not v["version"]]
     if bad:
@@ -588,6 +627,13 @@ def probe(env_dir):
     if not os.path.isfile(fc) or not os.path.isfile(qpdf) or not os.path.isdir(nm):
         out["bad"] = ["docenv 不完整：缺 fc-python.exe、qpdf.exe 或 node_modules"]
         return out
+    # 入口目录里不该有裸 Python 入口（入口只留 fc-python.exe，2026-11-30 用户裁定）：
+    # 工具运行时会把这种目录整个挡在 AI 会话的 PATH 外。自检判它不过，main() 才会
+    # 重做，而不是「输入没变、自检通过」地跳过——那台机器上的 fc-python 永远进不了 PATH
+    for _n in ("python.exe", "python3.exe", "pythonw.exe"):
+        if os.path.lexists(os.path.join(py, _n)):      # 同名目录也算：与发布守卫、运行时探针同一判据
+            out["bad"] = ["入口目录里有多余的 %s（旧版制作脚本留下的），要重做" % _n]
+            return out
     code = probe_code([imp for _n, imp in PY_LIBS] + list(PY_ALIASES))
     env = _clean_env({"MPLBACKEND": "Agg"})
     try:
@@ -840,9 +886,21 @@ def main(argv=None):
             raise Fail("测试身份下不能制作 docenv（它会真的联网下载、跑 pip 和 npm）。"
                        "请在普通的命令行里运行，不要设 FC_TEST_CHILD / FC_STATE_DIR")
         mf = read_manifest(TARGET)
+        redo_for_check = False       # 这次是因为「输入没变、自检却不过」才重做的
         if mf and not a.force and up_to_date(mf, _hash(req, "sha256")):
-            say("docenv 已经做好，输入没变（做于 %s）。要重做加 --force" % mf.get("made_at"))
-            return 0 if check() else 1
+            say("docenv 已经做好，输入没变（做于 %s）。" % mf.get("made_at"))
+            if check():
+                return 0
+            # 输入没变、自检却不过（文件被安全软件隔离、磁盘上坏了一块）：它就是坏的，
+            # 重做一遍才是幂等（2026-12-01 评审更正——原先直接返回 1，要人加 --force）
+            say("输入没变，但自检没过——重做一遍")
+            redo_for_check = True
+        elif mf:
+            # 带 --force 或输入变了才提示一句（没做过的时候 read_manifest 是 None，不说这句）
+            if up_to_date(mf, _hash(req, "sha256")):
+                say("制作输入没变，但带了 --force：重做")
+            else:
+                say("docenv 已经过期（制作输入变了%s），重做" % ("，且带了 --force" if a.force else ""))
         # 用户自己的 docenv/（没有本脚本的来历标记）在这里就拒绝（自审 G-4：原来
         # 要等下载、pip、npm 全做完才在 replace 里拒绝，白跑十几分钟几百 MB）
         assert_replaceable()
@@ -870,6 +928,14 @@ def main(argv=None):
         say("完成：%s" % TARGET)
         for p in leftovers():
             say("上次中断留下的 %s 可以手动删除" % p)
+        if redo_for_check and not check():
+            # 因为自检不过才重做的，做完再验一次。仍然不过，多半是安全软件在隔离刚落位
+            # 的文件（2026-12-01 对抗审）：那样每回打包都先白跑十几分钟、最后还是出不了
+            # 包，却没有一句提示往那边查。独立退出码，让调用方与「没做成」区分开
+            say("")
+            say("重做完了，自检仍然不过（退出码 3）。多半是安全软件在隔离刚落位的文件：")
+            say("  请把工程目录（含 docenv 目录）加入安全软件的排除项，再重跑一次。")
+            return 3
         return 0
     except Fail as e:
         say("没做成：" + str(e))

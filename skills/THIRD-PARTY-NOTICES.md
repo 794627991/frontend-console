@@ -74,7 +74,7 @@ shim 找受管的 LibreOffice；本工具没有对应物，受管版本直接读
 
 | 文件 | 改动 |
 |---|---|
-| `{docx,pdf,xlsx}/env_check.sh` | 由 `tools/adapt_zcode_skills.py` 的模板生成。解释器只认 `fc-python`；不定义、不导出各技能自己的 `*_SKILL_DIR`；字体目录按平台取（Windows 没有 `fc-list`，改看系统字体目录里有没有常见的中文字体文件）；`fc-python` 缺失时提示它随安装包提供、请用户重新安装前端控制台（设置页装不了它）；结尾把其余缺的项指向「设置 → 外部依赖安装」 |
+| `{docx,pdf,xlsx}/env_check.sh` | 由 `tools/adapt_zcode_skills.py` 的模板生成。解释器只认 `fc-python`；不定义、不导出各技能自己的 `*_SKILL_DIR`；字体目录按平台取（Windows 没有 `fc-list`，改看系统字体目录里有没有常见的中文字体文件）；`fc-python` 缺失时提示它随安装包提供、请用户重新安装前端控制台（源码形态下可在设置页制作，安装包形态装不了它）；结尾把其余缺的项指向「设置 → 外部依赖安装」 |
 | `pdf/scripts/pdf.py` 的 `env.check` | 删掉 Tectonic 与浏览器引擎的探测；输出末尾改成「缺了怎么补」 |
 | `pdf/scripts/pdf.py` 的 `env.fix` | 不再自动 `pip install`，只列出缺什么 |
 | 各脚本里「缺某个库时提示 pip install」的报错文案 | 改成指向外部依赖安装 |
@@ -180,7 +180,7 @@ Poppler；`slide:N/shape:M` 是合法的位置写法，但分屏只高亮到幻�
   的 `.tmp.html` 成功失败都清理；`html2poster.js` 补齐视口宽度单位换算；`cover_render.py` 的字体目录取
   `%WINDIR%`、封面文本先转义；删掉无人调用的旧检查函数。
 - **缺项的指引**：随安装包自带的（`fc-python` 运行时与它带的库、qpdf）缺失时提示安装包不完整、请用户重新安装
-  前端控制台——设置页装不了它们；LibreOffice、Node.js、Pandoc、Poppler 是可选项，请用户到设置页。
+  前端控制台——源码形态下可在设置页制作，安装包形态装不了它们；LibreOffice、Node.js、Pandoc、Poppler 是可选项，请用户到设置页。
   `FC_LIBREOFFICE` 的说明与实际注入的 `soffice.com` 对齐。
 - **各 `SKILL.md` 的 description** 压到 600 字符以内（工具列表会截断），顺带补了中文触发词；
   LaTeX 路线删除后的悬空引用、孤立代码围栏、重复行、与示例不符的注释一并清理。

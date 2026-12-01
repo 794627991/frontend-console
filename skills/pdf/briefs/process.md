@@ -2,7 +2,7 @@
 
 Work with existing PDFs: extract, merge, split, fill forms, convert formats, or **reformat** with a new design. Usually a Light triage path — except reformat, which escalates to Standard.
 
-> 🟡 **HTML→PDF 的渲染引擎随工具自带**（`convert.html`，以及 xlsx/pptx→HTML 的回退路线），不用另装浏览器；要用的只有系统 PATH 上的 `node`（**Node 运行时不随安装包**）和随包自带的 Node 库。缺 `node` 就告诉用户，并请用户到「设置 → 外部依赖安装」装 Node；缺随包自带的库说明安装包不完整，请用户重新安装前端控制台。见 `briefs/creative.md` 开头。
+> 🟡 **HTML→PDF 的渲染引擎随工具自带**（`convert.html`，以及 xlsx/pptx→HTML 的回退路线），不用另装浏览器；要用的只有系统 PATH 上的 `node`（**Node 运行时不随安装包**）和随包自带的 Node 库。缺 `node` 就告诉用户，并请用户到「设置 → 外部依赖安装」装 Node；缺随包自带的库，按 AI 工具 doc_tools_status 给出的「怎么补」说（源码形态：在设置页制作；安装包形态：安装包不完整，请用户重新安装前端控制台）。见 `briefs/creative.md` 开头。
 >
 > **LibreOffice:** always go through the unified launcher — its contract is in `${FC_SKILLS_DIR}/_shared/LIBREOFFICE-README.md`. The launcher prefers the resource-pack LibreOffice, then any installed system version, and reports the fallback reason. If neither is available, retain existing files and follow [env_setup/libreoffice-unmanaged.md](../env_setup/libreoffice-unmanaged.md): tell the user which steps cannot run and ask the user to install it from 设置 → 外部依赖安装 — never install it yourself. After installation, keep using the unified launcher so the resource-pack version takes priority.
 

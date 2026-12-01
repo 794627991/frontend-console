@@ -37,6 +37,12 @@ from src import skills_repo  # noqa: E402
 ALL = list(dt.BUILTIN_SKILLS)
 
 
+def inst(name):
+    """内置技能 name 在用户技能目录里的落点名（2026-12-01 用户令：生产技能带
+    fc- 前缀，与用户同名技能并存）。测试断言落点路径时统一走它。"""
+    return dt.install_name(name)
+
+
 # ---------------------------------------------------------------------
 # 隔离闸门
 # ---------------------------------------------------------------------
@@ -262,9 +268,271 @@ def test_marker_records_tool_hash_and_files(env):
         m = json.load(f)
     assert m["tool"] == "前端控制台" and m["skill"] == "docx" and m["synced_at"]
     assert set(m["files"]) == {"SKILL.md", "LICENSE.txt", "routes/edit.md"}
+    # 落点 SKILL.md 的 frontmatter name 被改成了带前缀的 fc-docx（见 _rewrite_skill_name）
     assert m["files"]["SKILL.md"] == hashlib.sha256(
-        (b"---\nname: docx\n---\n# docx\n")).hexdigest()
-    assert m["hash"] == dt._tree_digest(str(env.skills / "docx"))[0]
+        (b"---\nname: fc-docx\n---\n# docx\n")).hexdigest()
+    # src_hash 记的是**源**摘要（未改写），据此下次判「源有没有更新」
+    assert m["src_hash"] == dt._tree_digest(str(env.skills / "docx"))[0]
+    assert m["hash"] != m["src_hash"]        # 落点改写过，两者不同
+    # 落点实际内容摘要应等于 fc-docx 改写后的整树（不是源）
+    assert m["hash"] == dt._tree_digest(r["paths"]["docx"])[0]
+
+
+def test_production_skills_install_with_prefix_and_renamed_frontmatter(env):
+    """四个生产技能装成 fc- 前缀名（与用户同名技能并存），frontmatter name 也随之
+    改名；四个面板说明（viewer）不冲突、保持原名（2026-12-01 用户令：内置优先）。"""
+    r = dt.sync_skills()
+    # 落点目录名：生产技能带 fc- 前缀，viewer 原名
+    for name in ("docx", "pdf", "xlsx", "pptx"):
+        assert dt.install_name(name) == "fc-" + name
+        assert os.path.dirname(r["paths"][name]).endswith("claude_skills")
+        assert os.path.basename(r["paths"][name]) == "fc-" + name
+        with open(os.path.join(r["paths"][name], "SKILL.md"), encoding="utf-8") as f:
+            first = f.readline()
+        assert first.strip() == "---"
+        body = open(os.path.join(r["paths"][name], "SKILL.md"), encoding="utf-8").read()
+        assert "\nname: fc-%s\n" % name in body, "frontmatter 没改成 fc- 前缀"
+    for name in ("docx-viewer", "pdf-viewer", "xlsx-viewer", "pptx-viewer"):
+        assert dt.install_name(name) == name
+        assert os.path.basename(r["paths"][name]) == name
+        body = open(os.path.join(r["paths"][name], "SKILL.md"), encoding="utf-8").read()
+        assert "\nname: %s\n" % name in body
+
+
+def test_user_own_skill_coexists_with_prefixed_builtin(env):
+    """用户自己的 docx 技能与内置 fc-docx 并存：用户的原样不动，内置装到 fc-docx。"""
+    own = env.target / "docx"
+    os.makedirs(str(own))
+    with open(str(own / "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write("---\nname: docx\n---\nuser's own\n")
+    r = dt.sync_skills()
+    # 用户的不被碰、不被记冲突（因为内置装了另一个名字）
+    assert r["conflicts"] == []
+    with open(str(own / "SKILL.md"), encoding="utf-8") as f:
+        assert f.read() == "---\nname: docx\n---\nuser's own\n"
+    assert "docx" in r["synced"]
+    assert os.path.isdir(str(env.target / "fc-docx"))
+
+
+# ---- 升级迁移（2026-12-01 对抗审）----
+# 改名之前本工具把内置技能装在 docx 这样的名字下。改名后同步只看 fc-docx，旧目录
+# 会变成不再更新的孤儿；用户之前对它点的「禁用」也不再被认出来。
+
+def _old_marker(d, name, tool="前端控制台"):
+    """给目录 d 写一份「改名之前」格式的本工具标记（没有 src_hash）。files 用落点
+    实际摘要——这样它就是「本工具装的、没被用户改过」的。"""
+    files = dt._tree_digest(d)[1]
+    with open(os.path.join(d, ".fc-builtin"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"tool": tool, "skill": name, "hash": "0" * 64, "files": files,
+                   "synced_at": "2026-11-30 08:00:00"}, f)
+
+
+def _old_slot(env, name="docx", suffix="", tool="前端控制台"):
+    """造一个「改名之前本工具装在无前缀名字下」的落点：旧内容 + 旧格式的标记。
+    tool=None 时不写标记（用户自己的技能）。返回落点目录。"""
+    d = str(env.target / (name + suffix))
+    _touch(os.path.join(d, "SKILL.md"), "---\nname: %s\n---\nold v1\n" % name)
+    _touch(os.path.join(d, "routes", "edit.md"), "old edit\n")
+    if tool:
+        _old_marker(d, name, tool)
+    return d
+
+
+def _read(p):
+    # 不做换行规范化：断言的是文件里的原始行尾
+    with open(p, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def test_upgrade_adopts_the_old_unprefixed_slot(env):
+    """旧目录是本工具装的、没被改过 → 在装新落点之前先把它改名成 fc-docx，随后照常
+    同步（内容更新成新版、frontmatter 的 name 改写、标记换成新格式）。不留孤儿。"""
+    old = _old_slot(env, "docx")
+    r = dt.sync_skills()
+    assert r["adopted"] == ["docx"] and r["orphans"] == []
+    assert not os.path.exists(old), "旧落点被改名走了"
+    new = r["paths"]["docx"]
+    assert os.path.basename(new) == "fc-docx"
+    assert "\nname: fc-docx\n" in _read(os.path.join(new, "SKILL.md"))
+    assert "docx" in r["updated"], "旧内容换成新内容，算更新而不是首装"
+    assert json.loads(_read(os.path.join(new, ".fc-builtin")))["src_hash"]
+    # 状态里带落点名的映射，以及这次迁移的记录（状态说的是「最近一次」同步）
+    st = dt.sync_status()
+    assert st["names"] == {n: dt.install_name(n) for n in ALL}
+    assert st["adopted"] == ["docx"] and st["orphans"] == []
+    # 之后就稳定了：不再报迁移，一切跳过
+    dt.reset_sync_cache()
+    r2 = dt.sync_skills()
+    assert r2["adopted"] == [] and r2["orphans"] == [] and "docx" in r2["skipped"]
+
+
+def test_upgrade_keeps_the_old_slot_when_the_user_changed_it(env):
+    """用户在旧目录上改过（多了一个文件）：不碰，但要在状态里说出来——不然用户看到
+    技能目录里同时有 docx 和 fc-docx，不知道哪个是哪。"""
+    old = _old_slot(env, "docx")
+    _touch(os.path.join(old, "mine.md"), "我在旧版上加的\n")
+    r = dt.sync_skills()
+    assert r["orphans"] == ["docx"] and r["adopted"] == []
+    assert _read(os.path.join(old, "mine.md")) == "我在旧版上加的\n"
+    assert _read(os.path.join(old, "SKILL.md")).endswith("old v1\n")   # 旧目录原样不动
+    assert os.path.basename(r["paths"]["docx"]) == "fc-docx" and "docx" in r["synced"]
+    assert dt.sync_status()["orphans"] == ["docx"]
+
+
+def test_upgrade_adopts_the_old_disabled_slot_and_keeps_it_disabled(env):
+    """用户禁用过旧版的 pdf（目录被改成了 pdf.disabled）：改名后这个状态要跟过去，
+    不能悄悄给人家重新启用（docstring 写着「用户禁用过的技能不会被重新启用」）。"""
+    old = _old_slot(env, "pdf", suffix=".disabled")
+    r = dt.sync_skills()
+    assert r["adopted"] == ["pdf"] and r["disabled"] == ["pdf"] and "pdf" not in r["synced"]
+    assert not os.path.exists(old)
+    assert os.path.isdir(str(env.target / "fc-pdf.disabled"))
+    assert not os.path.exists(str(env.target / "fc-pdf"))
+    # 用户解除禁用（把目录名改回去）之后：同步把它更新成新版
+    os.rename(str(env.target / "fc-pdf.disabled"), str(env.target / "fc-pdf"))
+    dt.reset_sync_cache()
+    r2 = dt.sync_skills()
+    assert "pdf" in r2["updated"] and "pdf" not in r2["disabled"]
+    assert "\nname: fc-pdf\n" in _read(os.path.join(r2["paths"]["pdf"], "SKILL.md"))
+
+
+def test_upgrade_never_touches_slots_that_are_not_ours(env):
+    """没有本工具标记的（用户自己的）、标记是别的工具写的、是连接点的：一概不碰——
+    那正是改名要解决的场景（用户机器实锤：四个名字是指向别处的 junction）。"""
+    own = _old_slot(env, "docx", tool=None)             # 没有标记：用户自己的
+    other = _old_slot(env, "pdf", tool="别的工具")       # 标记不是本工具的
+    outside = env.tmp / "别处"
+    _touch(str(outside / "SKILL.md"), "keep\n")
+    link = env.target / "xlsx"
+    has_link = _mklink_junction(link, outside)           # 指向别处的 junction
+    r = dt.sync_skills()
+    assert r["adopted"] == [] and r["orphans"] == [] and r["conflicts"] == []
+    assert _read(os.path.join(own, "SKILL.md")).endswith("old v1\n")
+    assert _read(os.path.join(other, "SKILL.md")).endswith("old v1\n")
+    for name in ("docx", "pdf", "xlsx"):
+        assert os.path.basename(r["paths"][name]) == "fc-" + name and name in r["synced"]
+    if has_link:
+        assert os.path.isdir(str(link)) and _read(os.path.join(str(link), "SKILL.md")) == "keep\n"
+    # 再一种：连接点指向一份**带着本工具标记**的目录。指向技能根之外的，_safe_skill_dir
+    # 那一步就拒了（解析后跑出技能根）；指向技能根之内的，os.walk 不进 junction、摘要对不上
+    # 会被判成「改过」；_ours_unmodified 里还有一道写明的「连接点一律不算」。三道防线
+    # 一起保证它不被认领——后两道在当前运行时下分不出是谁起的作用，这里只钉行为：
+    # 连接点本身、目标里的东西、新落点，三样都不动
+    elsewhere = env.target / "_别处那份"
+    _touch(str(elsewhere / "SKILL.md"), "---\nname: pptx\n---\nold v1\n")
+    _old_marker(str(elsewhere), "pptx")
+    link2 = env.target / "pptx"
+    if _mklink_junction(link2, elsewhere):
+        dt.reset_sync_cache()
+        r = dt.sync_skills()
+        assert r["adopted"] == [] and r["orphans"] == []
+        assert os.path.isdir(str(link2)), "连接点本身没被改名"
+        assert _read(str(elsewhere / "SKILL.md")).endswith("old v1\n"), "目标里的东西原样"
+        # 新落点 fc-pptx 第一次同步就装好了：这次照常跳过，连接点不影响它
+        assert os.path.basename(r["paths"]["pptx"]) == "fc-pptx" and "pptx" in r["skipped"]
+        assert os.path.isdir(str(env.target / "fc-pptx"))
+
+
+def test_upgrade_removes_the_old_slot_when_the_new_one_already_exists(env):
+    """新落点已经有了（上次同步装好的），旧目录是更早留下的孤儿：本工具装的、没被
+    改过 → 清掉；被用户改过的照样留着。"""
+    dt.sync_skills()                                     # fc-docx、fc-pdf 都装好了
+    dt.reset_sync_cache()
+    plain = _old_slot(env, "docx")
+    edited = _old_slot(env, "pdf")
+    _touch(os.path.join(edited, "mine.md"), "改过\n")
+    r = dt.sync_skills()
+    assert not os.path.exists(plain) and r["adopted"] == []
+    assert os.path.isfile(os.path.join(edited, "mine.md")) and r["orphans"] == ["pdf"]
+
+
+def test_upgrade_clears_leftovers_named_with_the_old_prefix_and_they_are_not_skills(env):
+    """改名之前中断留下的残留用的是无前缀的名字（docx.fc-old-…）：也要清；清不掉的
+    那一轮，技能仓库页不能把它列成一个叫「docx.fc-old-1-1」的技能。"""
+    dt.sync_skills()
+    dt.reset_sync_cache()
+    t = env.target
+    _touch(str(t / "docx.fc-old-1-1" / "SKILL.md"))          # 正式位置 fc-docx 在：可清
+    _touch(str(t / "fc-pdf.fc-old-2-2" / "SKILL.md"))        # 正式位置 fc-pdf 在：可清
+    _touch(str(t / "pptx.fc-tmp-3-3" / "SKILL.md"))          # 写到一半的：一律清
+    kept = t / (inst("xlsx") + ".fc-old-4-4")                # 带前缀的旧副本：正式位置没了就先留着
+    _touch(str(kept / "SKILL.md"))
+    shutil.rmtree(str(t / inst("xlsx")))
+    monkey = pytest.MonkeyPatch()
+    try:
+        monkey.setattr(skills_repo, "_SKILLS_DIR", str(t))
+        listed = sorted(s["name"] for s in skills_repo.installed())
+    finally:
+        monkey.undo()
+    assert "docx.fc-old-1-1" not in listed and "fc-xlsx.fc-old-4-4" not in listed
+    assert "fc-docx" in listed                                   # 正式落点照常列出来
+    dt.sync_skills()
+    assert not (t / "docx.fc-old-1-1").exists()
+    assert not (t / "fc-pdf.fc-old-2-2").exists() and not (t / "pptx.fc-tmp-3-3").exists()
+    assert kept.exists()                                         # 这一轮还留着（与带前缀的规则一致）
+
+
+def test_rewrite_skill_name_warns_when_it_cannot_rewrite(env, caplog):
+    """frontmatter 的 name 改不了的时候要出声（对抗审：原来悄悄返回 None）——落点的
+    逻辑名还是旧的，会与用户的同名技能撞名。"""
+    import logging
+    d = str(env.tmp / "x")
+    for body in ("no frontmatter here\n", "---\ndescription: x\n---\n",
+                 "---\r\nname: docx\r\n---\r\n"):          # 没有 name 行 / CRLF
+        _touch(os.path.join(d, "SKILL.md"), body)
+        with caplog.at_level(logging.WARNING, logger="src.doc_tools"):
+            got = dt._rewrite_skill_name(d, "fc-x")
+        if "name:" not in body:
+            assert got is None
+            assert any("没改成 fc-x" in rec.getMessage() for rec in caplog.records), body
+            assert _read(os.path.join(d, "SKILL.md")) == body   # 文件原样不动
+            caplog.clear()
+        else:
+            # CRLF 的也认得：只改 name 那一行，别的行的行尾不动
+            assert got == hashlib.sha256(body.replace("name: docx", "name: fc-x").encode()).hexdigest()
+            assert _read(os.path.join(d, "SKILL.md")) == body.replace("name: docx", "name: fc-x")
+    # BOM 开头的 frontmatter 也认得
+    _touch(os.path.join(d, "SKILL.md"), "\ufeff---\nname: docx\n---\n")
+    assert dt._rewrite_skill_name(d, "fc-x") == hashlib.sha256("\ufeff---\nname: fc-x\n---\n".encode()).hexdigest()
+
+
+def test_source_name_line_change_flows_through_the_prefixed_target(env):
+    """源 SKILL.md 的 name 行变了（updated 路径）：落点的内容跟上，name 仍是带前缀的，
+    摘要对得上（自审缺口：这条路径原先没有用例）。"""
+    dt.sync_skills()
+    dt.reset_sync_cache()
+    with open(str(env.skills / "docx" / "SKILL.md"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("---\nname: docx\ndescription: 改过了\n---\n# docx\n")
+    r = dt.sync_skills()
+    assert r["updated"] == ["docx"]
+    p = r["paths"]["docx"]
+    assert "\nname: fc-docx\n" in _read(os.path.join(p, "SKILL.md"))
+    m = json.loads(_read(os.path.join(p, ".fc-builtin")))
+    assert m["files"]["SKILL.md"] == hashlib.sha256(_read(os.path.join(p, "SKILL.md")).encode()).hexdigest()
+    assert not dt._user_changed(p, m)                  # 改写后的摘要与落点一致：不算用户改的
+    dt.reset_sync_cache()
+    assert "docx" in dt.sync_skills()["skipped"]
+
+
+def test_skill_docs_point_at_prefixed_skills_by_their_install_name():
+    """技能文档里指路用的名字（「用 `fc-docx` 技能」、description 里的「优先用本工具
+    内置版本（fc-docx）」）是写死的文本，与 BUILTIN_PREFIX 是两份。改前缀时必须一起
+    改——这里钉住。另外 viewer 技能不许把 AI 引向无前缀的名字：在用户机器上那是用户
+    自己的那份（对抗审：四个 viewer 里原有 9 处「用 `docx` 技能」）。"""
+    import glob
+    import re
+    for n in dt.PREFIXED_SKILLS:
+        head = _read(os.path.join(ROOT, "skills", n, "SKILL.md"))[:6000]
+        assert "（%s）" % dt.install_name(n) in head, n       # description 里的自述跟常量一致
+    bad = []
+    for p in glob.glob(os.path.join(ROOT, "skills", "**", "*.md"), recursive=True):
+        txt = _read(p)
+        for m in re.finditer(r"fc-(docx|pdf|xlsx|pptx)(?![\w-])", txt):
+            if dt.install_name(m.group(1)) != m.group(0):
+                bad.append("%s：%s 与 install_name 不一致" % (p, m.group(0)))
+        for m in re.finditer(r"`(docx|pdf|xlsx|pptx)` 技能", txt):
+            bad.append("%s：把 AI 引向无前缀的 %s" % (p, m.group(1)))
+    assert not bad, "\n".join(bad)
 
 
 def test_second_sync_short_circuits_with_same_report(env):
@@ -321,15 +589,15 @@ def test_edited_file_in_target_counts_as_modified(env):
 
 
 def test_user_owned_skill_with_same_name_is_a_conflict(env):
-    os.makedirs(str(env.target / "docx"))
-    with open(str(env.target / "docx" / "SKILL.md"), "w", encoding="utf-8") as f:
+    os.makedirs(str(env.target / inst("docx")))
+    with open(str(env.target / inst("docx") / "SKILL.md"), "w", encoding="utf-8") as f:
         f.write("user's own docx skill\n")
     r = dt.sync_skills()
     assert r["conflicts"] == ["docx"]
     assert "docx" not in r["synced"]
-    with open(str(env.target / "docx" / "SKILL.md"), encoding="utf-8") as f:
+    with open(str(env.target / inst("docx") / "SKILL.md"), encoding="utf-8") as f:
         assert f.read() == "user's own docx skill\n"
-    assert not os.path.exists(str(env.target / "docx" / ".fc-builtin"))
+    assert not os.path.exists(str(env.target / inst("docx") / ".fc-builtin"))
 
 
 def test_disabled_skill_is_not_reenabled(env):
@@ -350,7 +618,7 @@ def test_failed_sync_leaves_no_half_directory(env, monkeypatch):
     monkeypatch.setattr(shutil, "copytree", boom)
     r = dt.sync_skills()
     assert r["synced"] == [] and len(r["errors"]) == len(ALL)
-    assert not os.path.exists(str(env.target / "docx"))
+    assert not os.path.exists(str(env.target / inst("docx")))
     assert [n for n in os.listdir(str(env.target)) if ".fc-tmp-" in n] == []
 
 
@@ -455,8 +723,8 @@ def test_skills_root_matches_skills_repo_outside_tests(monkeypatch):
 
 
 def test_sync_status_lists_outcomes(env):
-    os.makedirs(str(env.target / "docx"))
-    with open(str(env.target / "docx" / "SKILL.md"), "w", encoding="utf-8") as f:
+    os.makedirs(str(env.target / inst("docx")))
+    with open(str(env.target / inst("docx") / "SKILL.md"), "w", encoding="utf-8") as f:
         f.write("mine\n")
     dt.sync_skills()
     s = dt.sync_status()
@@ -623,7 +891,7 @@ def test_session_injects_doc_env_into_the_child_environment(env, runtime, monkey
     assert out["FC_DOC_TOKEN"] == "t-from-main" and s._doc_token == "t-from-main"
     assert dt.SECRET_ENV not in out                            # 密钥不传给 AI 的脚本
     assert "FC_INTERNAL_SECRET" not in out
-    assert sorted(os.listdir(str(env.target))) == sorted(ALL)   # 八个技能都同步过去了
+    assert sorted(os.listdir(str(env.target))) == sorted(inst(n) for n in ALL)   # 八个技能都同步过去了
     assert ("register", {"sid": "sid-inject-0001"}) in seen
     assert any(op == "sync_status" for op, _p in seen)
     assert "orig" in out["PATH"] and out["PATH"].count("orig") == 1
@@ -702,8 +970,8 @@ def test_source_bytecode_is_not_content_and_is_not_copied(env):
     _touch(str(env.skills / "docx" / "scripts" / "__pycache__" / "b.pyc"))
     r = dt.sync_skills()
     assert "docx" in r["synced"]
-    assert not (env.target / "docx" / "__pycache__").exists()
-    assert not (env.target / "docx" / "scripts" / "__pycache__").exists()
+    assert not (env.target / inst("docx") / "__pycache__").exists()
+    assert not (env.target / inst("docx") / "scripts" / "__pycache__").exists()
     assert "scripts/__pycache__/b.pyc" not in dt._read_marker(str(r["paths"]["docx"]))["files"]
 
 
@@ -729,21 +997,22 @@ def test_sweep_leftovers(env):
     内容时才清；名字不是内置技能的、不是目录的，一概不碰。"""
     r = dt.sync_skills()
     target = env.target
-    _touch(str(target / "docx.fc-tmp-1-1" / "SKILL.md"))        # 写到一半的新内容
-    _touch(str(target / "pdf.fc-old-2-2" / "SKILL.md"))         # 正式位置还在：旧副本可清
+    dx, pd, xl = inst("docx"), inst("pdf"), inst("xlsx")
+    _touch(str(target / (dx + ".fc-tmp-1-1") / "SKILL.md"))     # 写到一半的新内容
+    _touch(str(target / (pd + ".fc-old-2-2") / "SKILL.md"))     # 正式位置还在：旧副本可清
     _touch(str(target / "notours.fc-tmp-1-1" / "x"))            # 不认识的名字
-    _touch(str(target / "xlsx.fc-old-3-3" / "SKILL.md"))
-    shutil.rmtree(str(target / "xlsx"))                          # 正式位置没了：旧副本是仅存的一份
+    _touch(str(target / (xl + ".fc-old-3-3") / "SKILL.md"))
+    shutil.rmtree(str(target / xl))                              # 正式位置没了：旧副本是仅存的一份
     dt.reset_sync_cache()
     dt.sync_skills()
-    assert not (target / "docx.fc-tmp-1-1").exists()
-    assert not (target / "pdf.fc-old-2-2").exists()
+    assert not (target / (dx + ".fc-tmp-1-1")).exists()
+    assert not (target / (pd + ".fc-old-2-2")).exists()
     assert (target / "notours.fc-tmp-1-1").exists()
-    assert (target / "xlsx.fc-old-3-3").exists()                 # 这一轮还留着
-    assert (target / "xlsx" / ".fc-builtin").exists()            # 正式位置补回来了
+    assert (target / (xl + ".fc-old-3-3")).exists()             # 这一轮还留着
+    assert (target / xl / ".fc-builtin").exists()               # 正式位置补回来了
     dt.reset_sync_cache()
     dt.sync_skills()                                            # 下一轮才清
-    assert not (target / "xlsx.fc-old-3-3").exists()
+    assert not (target / (xl + ".fc-old-3-3")).exists()
 
 
 def test_vanished_files_after_install_roll_the_update_back(env, monkeypatch):
@@ -781,7 +1050,7 @@ def test_first_install_that_loses_files_leaves_nothing(env, monkeypatch):
 
     def vanish(root):
         digest, files = real(root)
-        if os.path.normcase(root) == os.path.normcase(str(env.target / "docx")) and files and not gone:
+        if os.path.normcase(root) == os.path.normcase(str(env.target / inst("docx"))) and files and not gone:
             gone.append(1)
             files = dict(files)
             files.pop(next(k for k in files if k != "SKILL.md"))
@@ -789,7 +1058,7 @@ def test_first_install_that_loses_files_leaves_nothing(env, monkeypatch):
     monkeypatch.setattr(dt, "_tree_digest", vanish)
     r = dt.sync_skills()
     assert gone and "docx" in r["errors"]
-    assert not (env.target / "docx").exists()                    # 半截的目录不留
+    assert not (env.target / inst("docx")).exists()                    # 半截的目录不留
 
 
 def test_rollback_retries_then_restores(env, monkeypatch):
@@ -856,7 +1125,7 @@ def test_marker_that_is_broken_or_foreign_is_not_ours(env, body):
     """目标里的 .fc-builtin 坏了、为空、不是字典、或是别的工具写的：说不清是谁的，
     都不覆盖。坏的当作用户自己的同名技能（conflicts）；别的工具写的算被改过
     （local_modified）。"""
-    mine = env.target / "docx"
+    mine = env.target / inst("docx")
     _touch(str(mine / "SKILL.md"), "someone's copy\n")
     _touch(str(mine / ".fc-builtin"), body)
     r = dt.sync_skills()
@@ -908,7 +1177,7 @@ def test_concurrent_syncs_agree(env):
     for name in ALL:
         assert os.path.isfile(os.path.join(out[0]["paths"][name], "SKILL.md"))
         assert os.path.isfile(os.path.join(out[0]["paths"][name], ".fc-builtin"))
-    assert sorted(os.listdir(str(env.target))) == sorted(ALL)
+    assert sorted(os.listdir(str(env.target))) == sorted(inst(n) for n in ALL)
     assert _leftovers(env.target) == []
 
 
@@ -919,7 +1188,7 @@ def test_target_that_is_a_junction_to_elsewhere_is_not_written_through(env):
     outside = env.tmp / "别处"
     _touch(str(outside / "SKILL.md"), "keep\n")
     env.target.mkdir(parents=True, exist_ok=True)
-    link = env.target / "docx"
+    link = env.target / inst("docx")
     r = subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(outside)],
                        capture_output=True)
     if r.returncode != 0:
@@ -955,7 +1224,7 @@ def test_dangling_link_at_the_slot_is_replaced_by_the_builtin_skill(env):
     gone = env.tmp / "早已不存在"
     gone.mkdir()
     env.target.mkdir(parents=True, exist_ok=True)
-    link = env.target / "docx"
+    link = env.target / inst("docx")
     if not _mklink_junction(link, gone):
         pytest.skip("这台机器上建不了连接点")
     shutil.rmtree(str(gone))                        # 目标没了 → 连接点悬空
@@ -975,12 +1244,12 @@ def test_rejected_skill_name_says_the_real_reason(env):
     outside = env.tmp / "别处"
     _touch(str(outside / "SKILL.md"), "keep\n")
     env.target.mkdir(parents=True, exist_ok=True)
-    link = env.target / "pdf"
+    link = env.target / inst("pdf")
     if not _mklink_junction(link, outside):
         pytest.skip("这台机器上建不了连接点")
     try:
-        assert skills_repo._safe_skill_dir("pdf", str(env.target)) is None
-        why = skills_repo._why_skill_name_rejected("pdf", str(env.target))
+        assert skills_repo._safe_skill_dir(inst("pdf"), str(env.target)) is None
+        why = skills_repo._why_skill_name_rejected(inst("pdf"), str(env.target))
         assert "连接点" in why and str(outside) in why and "技能名不合法" not in why
     finally:
         os.rmdir(str(link))

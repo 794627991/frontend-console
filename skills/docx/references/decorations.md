@@ -5,7 +5,7 @@
 Uses only docx-js native capabilities for visual decoration — no external tools. Suitable for covers, chapter separators, page background enhancement.
 
 **When to fall back to images?**
-Only when gradients, complex illustrations, or brand visuals are needed that pure OOXML cannot express. To turn an HTML design into an image, export it as a single-page PDF with the pdf skill's `html2poster.js` (`${FC_SKILLS_DIR}/pdf/scripts/html2poster.js`) and rasterize with PyMuPDF — both ship with the tool; there is no screenshot interface. Default: prefer native solutions below.
+Only when gradients, complex illustrations, or brand visuals are needed that pure OOXML cannot express. To turn an HTML design into an image, export it as a single-page PDF with the `fc-pdf` skill's `html2poster.js` (`${FC_SKILLS_DIR}/pdf/scripts/html2poster.js`) and rasterize with PyMuPDF — both ship with the tool; there is no screenshot interface. Default: prefer native solutions below.
 
 ### Decoration Element Library
 

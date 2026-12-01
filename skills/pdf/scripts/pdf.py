@@ -372,7 +372,7 @@ def env_check(argv: list):
 
     print("\n=== 缺了怎么补 ===")
     print("  本工具不自行联网安装。缺上面任何一项时，告诉用户缺哪项、影响什么：")
-    print("    · reportlab / pypdf / PyMuPDF / pikepdf / pdfplumber 随安装包自带，设置页装不了——")
+    print("    · reportlab / pypdf / PyMuPDF / pikepdf / pdfplumber 随安装包自带，源码形态下可在设置页制作，安装包形态装不了——")
     print("      缺了说明安装包不完整，请用户重新安装前端控制台")
     print("    · node 不随安装包（用的是系统 PATH 上的）：请用户到「设置 → 外部依赖安装」安装 Node")
     print("    · libreoffice 是可选资源包：请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装）")
@@ -404,7 +404,7 @@ def env_fix(argv: list):
         print("All Python dependencies are already installed.")
         raise SystemExit(0)
     print("Missing Python packages: " + ", ".join(missing))
-    print("本工具不自行联网安装。这些库随前端控制台安装包自带，设置页装不了：")
+    print("本工具不自行联网安装。这些库随前端控制台安装包自带，源码形态下可在设置页制作，安装包形态装不了：")
     print("缺了说明安装包不完整，请告诉用户重新安装前端控制台。")
     raise SystemExit(2)
 
@@ -726,7 +726,7 @@ def pages_clean(argv: list):
     try:
         import pdfplumber
     except ImportError:
-        Output.error("DependencyMissing", "pdfplumber required: 它随前端控制台安装包自带，设置页装不了——缺少时告诉用户安装包不完整、请重新安装前端控制台；不要自行安装")
+        Output.error("DependencyMissing", "pdfplumber required: 它随前端控制台提供，不要自行安装——告诉用户用 AI 工具 doc_tools_status 查怎么补（源码形态：在「设置 → 外部依赖安装」里制作；安装包形态：安装包不完整，请重新安装前端控制台）")
 
     blank_indices = []  # 0-indexed
     total_pages = 0
@@ -757,7 +757,7 @@ def pages_clean(argv: list):
     try:
         import pikepdf
     except ImportError:
-        Output.error("DependencyMissing", "pikepdf required: 它随前端控制台安装包自带，设置页装不了——缺少时告诉用户安装包不完整、请重新安装前端控制台；不要自行安装")
+        Output.error("DependencyMissing", "pikepdf required: 它随前端控制台提供，不要自行安装——告诉用户用 AI 工具 doc_tools_status 查怎么补（源码形态：在「设置 → 外部依赖安装」里制作；安装包形态：安装包不完整，请重新安装前端控制台）")
 
     try:
         doc = pikepdf.open(str(src))

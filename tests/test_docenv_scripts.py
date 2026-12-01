@@ -294,10 +294,13 @@ def test_download_fetches_then_verifies(home, monkeypatch):
         def __exit__(self, *_a):
             return False
     import urllib.request
+    monkeypatch.delenv("FC_DOCENV_PY_URLS", raising=False)     # 没人传候选
     monkeypatch.setattr(urllib.request, "urlopen",
                         lambda req, timeout: calls.append(req.full_url) or Resp(body))
     got = bde.download(spec, bde.CACHE)
-    assert got == os.path.join(bde.CACHE, spec["file"]) and calls == [spec["url"]]
+    # 先试内置的国内镜像（2026-12-01 用户令「一定优先国内镜像」；原先是官方在前），一次成
+    mirror = bde._BUILTIN_MIRRORS["python"] + "3.12.10/python-3.12.10-embed-amd64.zip"
+    assert got == os.path.join(bde.CACHE, spec["file"]) and calls == [mirror]
     with open(got, "rb") as f:
         assert f.read() == body
     assert not os.path.exists(got + ".part")       # 不留半截文件
@@ -514,6 +517,62 @@ def test_step_pip_installs_straight_into_site_packages(home, monkeypatch, tmp_pa
     assert seen[1][:2] == [os.path.join(stage, "python", "fc-python.exe"), "-m"]   # 然后预编译
 
 
+def test_pip_and_node_steps_say_which_source_they_use(home, monkeypatch, tmp_path, capsys):
+    """实际用的是哪个源要让人看得见（2026-12-01 用户令「一定优先国内镜像」）：镜像档位
+    经 PIP_INDEX_URL / NPM_CONFIG_REGISTRY 传进来，日志里原先看不出——用户看到三个
+    GitHub 文件回退了官方直连，以为整条链根本没走镜像。没指定时如实说「自己的默认
+    配置」，不谎称走了镜像。
+
+    打印的必须是**真正传给子进程的那份**（对抗审：桩原先不看 env，实现改成从
+    os.environ 打印也测不出来）。"""
+    monkeypatch.setenv("PIP_INDEX_URL", "https://tuna/simple")
+    monkeypatch.setenv("npm_config_registry", "https://npmmirror")   # 小写也算：环境变量不分大小写
+    got = {}                                    # 真正传给子进程的环境里的源
+
+    def fake_run(argv, cwd=None, env=None, timeout=None, label=""):
+        got[label] = (env or {}).get("PIP_INDEX_URL"), (env or {}).get("NPM_CONFIG_REGISTRY")
+        if label == "pip":
+            sp = argv[argv.index("--target") + 1]
+            for n, _i in bde.PY_LIBS:
+                _write(os.path.join(sp, "%s-1.0.dist-info" % n.replace("-", "_"), "METADATA"),
+                       "Name: %s\nVersion: 1.0\n" % n)
+        elif label == "npm":
+            for n, v in bde.NODE_PKGS.items():
+                _write(os.path.join(cwd, "node_modules", n, "package.json"),
+                       json.dumps({"version": v, "license": "MIT"}))
+        return ""
+    monkeypatch.setattr(bde, "_run", fake_run)
+
+    def both(sub):
+        got.clear()
+        stage = os.path.join(str(tmp_path), sub)       # 每轮一个新的暂存目录
+        os.makedirs(os.path.join(stage, "python", "Lib"))
+        bde.step_pip(stage, "py.exe", (3, 12))
+        bde.step_node(stage)
+        return capsys.readouterr().out
+    out = both("a")
+    assert "  pip 源：https://tuna/simple" in out
+    assert "  npm 源：https://npmmirror" in out
+    assert got["pip"] == ("https://tuna/simple", "https://npmmirror")   # 打印的就是子进程拿到的
+    assert got["npm"] == ("https://tuna/simple", "https://npmmirror")
+    # 没指定：如实说没走镜像，子进程的环境里也确实没有
+    monkeypatch.delenv("PIP_INDEX_URL")
+    monkeypatch.delenv("npm_config_registry")
+    out = both("b")
+    assert "  pip 源：pip 自己的默认配置（没有指定镜像）" in out
+    assert "  npm 源：npm 自己的默认配置（没有指定镜像）" in out
+    assert got["pip"] == (None, None) and got["npm"] == (None, None)
+    # 上面几轮里子进程的环境与 os.environ 恰好一样，「打印的是哪一份」其实分不出来。
+    # 把两者故意弄成不一样：打印的必须是子进程拿到的那份
+    real_clean = bde._clean_env
+    monkeypatch.setenv("PIP_INDEX_URL", "https://parent/has/this")
+    monkeypatch.setattr(bde, "_clean_env",
+                        lambda extra=None: dict(real_clean(extra), PIP_INDEX_URL="https://child/gets/this"))
+    out = both("c")
+    assert "  pip 源：https://child/gets/this" in out and "parent" not in out
+    assert got["pip"][0] == "https://child/gets/this"
+
+
 def test_dist_versions_reads_the_package_name_from_metadata(tmp_path):
     """发行版名字里的版本号什么形态都有（自审 G-2）：`python_dateutil-2.9.0.post0`
     原先剥不掉版本号，被误判成缺库、制作失败。包名以 METADATA 的 Name: 为准。"""
@@ -657,6 +716,21 @@ def test_probe_reports_incomplete_docenv(home, monkeypatch):
     for have in (("fc",), ("fc", "qpdf"), ("qpdf", "nm")):
         shutil.rmtree(os.path.join(str(home), "docenv"), ignore_errors=True)     # 每轮只放这一份
         assert bde.probe(_fake_docenv(home, have=have))["bad"] == [incomplete]
+
+
+def test_probe_says_redo_when_a_bare_python_entry_is_there(home, monkeypatch):
+    """入口目录里混进了裸 python.exe（旧版制作脚本留下的；入口只留 fc-python.exe，
+    2026-11-30 用户裁定）：自检判它不过，main() 才会重做——否则「输入没变、自检通过」
+    地跳过，而运行时为了不劫持裸 python，把这个目录整个挡在 AI 会话的 PATH 外，那台
+    机器上的 fc-python 永远进不了 PATH。不起子进程就下结论。"""
+    def never(*a, **k):
+        raise AssertionError("入口目录里有裸 Python 时不该去执行任何东西")
+    monkeypatch.setattr(bde.subprocess, "run", never)
+    d = _fake_docenv(home)
+    for bare in ("python.exe", "python3.exe", "pythonw.exe"):
+        _write(os.path.join(d, "python", bare), "")
+        assert bde.probe(d)["bad"] == ["入口目录里有多余的 %s（旧版制作脚本留下的），要重做" % bare]
+        os.remove(os.path.join(d, "python", bare))
 
 
 @pytest.mark.parametrize("stdout,rc,want_bad,goes_on", [
@@ -971,6 +1045,58 @@ def test_main_skips_when_up_to_date(home, monkeypatch, capsys):
     before = _tree(str(home))
     assert bde.main([]) == 0
     assert seen and _tree(str(home)) == before and "输入没变" in capsys.readouterr().out
+
+
+def test_main_rebuilds_when_inputs_are_unchanged_but_self_check_fails(home, monkeypatch, capsys):
+    """输入没变、自检却不过（文件被安全软件隔离、磁盘坏了一块，或者入口目录里混进了
+    旧版制作脚本留下的 python.exe）：重做一遍才是幂等。原先直接返回 1，要人加
+    --force——而打包前那次调用不带参数，等于每回打包都停在「请重跑脚本」
+    （2026-12-01 评审更正）。这条用例同样去掉了测试身份，开做之外的全部堵死。"""
+    monkeypatch.delenv("FC_TEST_CHILD", raising=False)
+    monkeypatch.delenv("FC_STATE_DIR", raising=False)
+    _patch_planning(monkeypatch)
+    _no_network(monkeypatch)
+    monkeypatch.setattr(bde, "download", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该下载")))
+    _ours(bde.TARGET, bde.current_inputs(bde._hash(bde.requirements_file()[0], "sha256")))
+    monkeypatch.setattr(bde, "check", lambda target=None: False)        # 自检不过
+    built = []
+
+    def fake_build(stage, py_exe, py_ver):
+        built.append(stage)
+        raise bde.Fail("重做时下载失败")                # 走到开做就够：后面不做了
+    monkeypatch.setattr(bde, "build", fake_build)
+    assert bde.main([]) == 1                           # 开做了（这里故意让它失败）
+    out = capsys.readouterr().out
+    assert built and "输入没变，但自检没过——重做一遍" in out and "没做成：重做时下载失败" in out
+    # 没做成：原来的 docenv 没动，暂存目录清掉了
+    assert os.path.isdir(bde.TARGET) and os.path.isfile(os.path.join(bde.TARGET, "a.txt"))
+    assert not [p for p in os.listdir(str(home)) if p.startswith("docenv.new-")]
+
+
+def test_main_checks_again_after_a_redo_and_says_so_when_it_still_fails(home, monkeypatch, capsys):
+    """因为自检不过才重做的，做完要再验一次。仍然不过（多半是安全软件在隔离刚落位的
+    文件）：独立退出码 3 + 一句往安全软件上查的提示——不然每回打包都先白跑十几分钟、
+    最后还是出不了包，却没有一句提示往那边查（2026-12-01 对抗审）。开做与换位都是桩。"""
+    monkeypatch.delenv("FC_TEST_CHILD", raising=False)
+    monkeypatch.delenv("FC_STATE_DIR", raising=False)
+    _patch_planning(monkeypatch)
+    _no_network(monkeypatch)
+    monkeypatch.setattr(bde, "download", lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该下载")))
+    _ours(bde.TARGET, bde.current_inputs(bde._hash(bde.requirements_file()[0], "sha256")))
+    monkeypatch.setattr(bde, "build", lambda *a: None)
+    monkeypatch.setattr(bde, "replace", lambda *a: None)
+    for checks, want, hint in (((False, True), 0, ""),                 # 重做后好了
+                               ((False, False), 3, "安全软件")):       # 重做后仍不过
+        monkeypatch.setattr(bde, "check", lambda target=None, it=iter(checks): next(it))
+        assert bde.main([]) == want, checks
+        out = capsys.readouterr().out
+        assert "完成：" in out and "输入没变，但自检没过——重做一遍" in out
+        assert ("安全软件" in out) == bool(hint), out
+    # 不是因为自检不过才重做的（输入变了），做完不再多验一遍
+    monkeypatch.setattr(bde, "check", lambda target=None: (_ for _ in ()).throw(AssertionError("不该再自检")))
+    _ours(bde.TARGET, bde.current_inputs("0" * 64))                    # 记录里的输入与现在不同
+    assert bde.main([]) == 0
+    assert "docenv 已经过期（制作输入变了），重做" in capsys.readouterr().out
 
 
 def test_inputs_cover_the_library_list(home):

@@ -674,13 +674,65 @@ def _plain_skill_name(name):
         and name not in (".", "..") and name == os.path.basename(name)
 
 
+def _target_root_reachable(p):
+    """链接的目标所在的盘够不够得着——用来区分「真的不存在」和「只是暂时够不着」。
+
+    调用它的前提是目标已经访问不到（os.path.exists(p) 为假）。这时：
+      · 本地盘符在、目标路径不在 → 真悬空，返回 True（可以放心摘）；
+      · 盘符本身不在（U 盘没插）→ 够不着，返回 False。那种链接不是悬空，
+        盘一接回来就又有效了——摘掉它、换成内置技能，等于擅自拆了用户特意
+        建的链接（2026-12-01 评审）；
+      · UNC（\\\\主机\\共享\\…）→ 连不上和不存在分不清，探一下还可能卡住，
+        一律返回 False；
+      · 没有盘符的卷（\\\\?\\Volume{…}\\…，部分 U 盘、BitLocker To Go 是这种挂载
+        形态）→ 同理，返回 False。对抗审更正：它剥掉扩展前缀之后不是「盘符:」形态，
+        原先会按相对路径拼到链接所在的本地目录下，算出一个在的盘符，于是被判成
+        「真悬空」——盘没插的时候链接就被摘掉了，正是这个函数承诺不做的事；
+      · 相对目标的符号链接（创建时给的就是相对路径，不带扩展前缀）按链接所在
+        目录解析后再判。"""
+    try:
+        to = os.readlink(p)
+    except OSError:
+        return False
+    # 连接点的 readlink 带扩展路径前缀（\\?\D:\…）。UNC（\\?\UNC\主机\共享\…）和无盘符
+    # 的卷（\\?\Volume{…}\…）剥掉前缀之后都不是「盘符:」形态——下面那条 had_prefix
+    # 规则把它们和「相对目标」区分开：相对目标只可能不带前缀（符号链接创建时给的就是
+    # 相对路径）。剥了前缀再当相对路径解析是错的：会拼到链接自己所在的本地目录下
+    had_prefix = to.startswith("\\\\?\\")
+    if had_prefix:
+        to = to[4:]
+    if not to or to.startswith("\\\\"):
+        return False
+    if not os.path.isabs(to):
+        if had_prefix:
+            return False                  # 前缀后面不是盘符路径：UNC、\\?\Volume{…}，分不清在不在
+        to = os.path.join(os.path.dirname(p), to)
+    to = os.path.normpath(to)
+    root, _rest = os.path.splitdrive(to)
+    if not root or root.startswith("\\\\") or len(root) != 2 or root[1] != ":":
+        return False
+    if os.name != "nt":
+        return os.path.exists(root + os.sep)
+    # 盘符在不在、是什么盘，问系统，不去访问盘本身（2026-12-01 对抗审）：os.path.exists
+    # 对够不着的网络映射盘会等 SMB 超时，对空的光驱可能弹窗。远程盘、光驱一律算
+    # 「够不着」——它们在不在随时会变，不该据此判悬空（与 data_hygiene._dl_recyclable
+    # 同一个判法）。可移动盘（U 盘）盘符在就是插着：这时目标不在，是真的不在
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    bit = ord(root[0].upper()) - ord("A")
+    if not 0 <= bit <= 25 or not (k32.GetLogicalDrives() >> bit) & 1:
+        return False                        # 盘符本身不在：U 盘没插、临时盘符撤了
+    return k32.GetDriveTypeW(root + "\\") in (2, 3)   # DRIVE_REMOVABLE=2、DRIVE_FIXED=3
+
+
 def _drop_dangling_link(p):
     """落点上是个**悬空**的连接点或符号链接（指向的位置已经不存在）：摘掉链接本身，
     返回 True。只动链接这个目录项——它指向的位置本来就没有东西，没有任何数据会丢。
 
-    不是链接、或者链接的目标还在，一律不动，返回 False：目标还在的连接点可能是
-    用户特意建的（比如把技能目录指到别的盘），不能穿过去写，也不能擅自拆——
-    见 test_target_that_is_a_junction_to_elsewhere_is_not_written_through。
+    不是链接、或者链接的目标还在、或者只是暂时够不着（见 _target_root_reachable），
+    一律不动，返回 False：目标还在的连接点可能是用户特意建的（比如把技能目录
+    指到别的盘），不能穿过去写，也不能擅自拆——见
+    test_target_that_is_a_junction_to_elsewhere_is_not_written_through。
 
     起因（2026-11-30 用户机器实锤）：~/.claude/skills/ 下的 docx、pdf、pptx、xlsx
     是 8 月别的工具建的连接点，指向早已不存在的 ~/.agents/skills/ 下同名位置。
@@ -693,6 +745,14 @@ def _drop_dangling_link(p):
     is_link = os.path.islink(p) or (hasattr(os.path, "isjunction") and os.path.isjunction(p))
     if not is_link or os.path.exists(p):
         return False                                  # 不是链接，或者链接的目标还在
+    try:
+        os.stat(p)
+    except PermissionError:
+        return False                                  # 目标在，只是没权限看：不是悬空
+    except OSError:
+        pass                                          # 真的访问不到：接着往下判
+    if not _target_root_reachable(p):
+        return False                                  # 目标暂时够不着：不是悬空，留着
     is_dir_link = bool(getattr(st, "st_file_attributes", 0)
                        & getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0))
     try:
@@ -1075,6 +1135,11 @@ def installed(cwd=None):
         for nm in sorted(os.listdir(_SKILLS_DIR)):
             disabled = nm.endswith(".disabled")
             base = nm[:-len(".disabled")] if disabled else nm
+            # 内置技能同步的暂存目录与旧副本备份（doc_tools._install_tree 的命名：
+            # <名字>.fc-tmp-… / <名字>.fc-old-…）不是技能。同步被中断时会留下来，
+            # 列出来就成了一个叫「docx.fc-old-1234」的怪技能（2026-12-01 对抗审）
+            if ".fc-tmp-" in base or ".fc-old-" in base:
+                continue
             d = _safe_skill_dir(nm)
             if not d or not os.path.isdir(d) or base in have:
                 continue

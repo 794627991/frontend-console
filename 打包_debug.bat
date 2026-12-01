@@ -134,7 +134,9 @@ del "%TEMP%\fc_asar_dbg.txt" >nul 2>nul
 popd
 
 rem ---- 源码明文守卫：debug 的立身之本，缺了就不是 debug 包 ----
-if not exist "dist\前端控制台_debug\前端控制台\_internal\src\main.py" (
+rem ---- 源码明文守卫（2026-12-01：Python 搜文件，判据不出现中文、内层用单引号，绕开 GBK 与引号冲突）----
+"%PY%" -c "import os,sys; hit=any('main.py' in fs and os.path.basename(r)=='src' and os.path.basename(os.path.dirname(r))=='_internal' for r,_,fs in os.walk('dist')); sys.exit(0 if hit else 1)"
+if errorlevel 1 (
   echo [失败] 后端 _internal\src\main.py 不在场，源码明文丢失，禁止出包
   pause
   exit /b 1

@@ -141,6 +141,30 @@ def _download_files():
     return out
 
 
+def _dlcache_files():
+    """在线安装留下的安装包缓存 [(mtime, size, path)]：res_install 的两个候选
+    目录各自**第一层**的普通文件（安装包、下载中的 .part、完成标记 .ok）。
+    占用统计与手动清理共用这一份口径。子文件夹、reparse point 不统计、不删。
+    （2026-12-01 评审：装完留下约 440MB 的安装包，原先没有任何清理入口。）"""
+    from src import res_install as _ri
+    out = []
+    for root in _ri.download_cache_dirs():
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue                     # 目录还没有（从没在线装过）
+        for fn in names:
+            p = os.path.join(root, fn)
+            try:
+                s = os.stat(p, follow_symlinks=False)
+            except OSError:
+                continue
+            if not stat.S_ISREG(s.st_mode) or (getattr(s, "st_file_attributes", 0) & 0x400):
+                continue
+            out.append((s.st_mtime, s.st_size, p))
+    return out
+
+
 def _serial_log_bytes_older(files, days):
     """「删除超过 days 天」这个挡位能释放的字节数。"""
     cutoff = time.time() - int(days) * 86400
@@ -254,7 +278,7 @@ def usage_stats(force=False):
     targets.update({
         "uploads": {"path": up, "bytes": _dir_size(up), "name": "会话附件"},
         # 占用只算**可被清理的那些**（serial_*.log）：此前数的是整个日志目录，
-        # 而「全部清空」只删 serial_ 前缀——目录里有外来 .log 时清空后数字
+        # 而「全部清空」只删 serial 前缀——目录里有外来 .log 时清空后数字
         # 不归零。by_age = 各挡位「删除超过 N 天」能释放的字节数，供界面在
         # 用户点之前就说明会删多少。
         "logs": {"path": log_dir, "bytes": sum(sz for _mt, sz, _p in _serial_logs),
@@ -271,6 +295,22 @@ def usage_stats(force=False):
                 "bytes": _dir_size(os.path.join(st.DATA_DIR, "nav")),
                 "name": "代码索引"},
     })
+    # 在线安装留下的安装包缓存（2026-12-01 评审）：目录里有东西才列出来。
+    # trash：删这里的文件能不能进回收站——界面据此如实警告
+    _dlc = _dlcache_files()
+    if _dlc:
+        # 两个候选目录（工具目录下、不可写时回退到 %TEMP%）可能都有文件：路径都给出来，
+        # 「能不能进回收站」取两者的「与」——有一个不在本地硬盘上，就不能对用户说
+        # 「能找回」（2026-12-01 对抗审：原来只按第一个目录算，提示的方向可能反）
+        _dlc_roots = []
+        for _mt, _sz, _p in _dlc:
+            _r = os.path.dirname(_p)
+            if _r not in _dlc_roots:
+                _dlc_roots.append(_r)
+        targets["dlcache"] = {
+            "path": "\n".join(_dlc_roots), "bytes": sum(sz for _mt, sz, _p in _dlc),
+            "name": "在线安装缓存",
+            "trash": all(_dl_recyclable(_r) for _r in _dlc_roots)}
     data = {
         "user": {"path": st.DATA_DIR, "bytes": _dir_size(st.DATA_DIR)},
         # 下载目录现状（给设置页）：custom=true 表示用户手动指定——不进可清理项
@@ -299,7 +339,7 @@ def invalidate_usage_cache():
 # 例外（2026-11-24 用户令）：AI 浏览器下载（downloads）——它是用户令指定的
 # **唯一**删除入口；工具不自动删、policy 不删，只认用户在这里的手动点击
 
-_CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads")
+_CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads", "dlcache")
 
 
 def _files_in(root, suffix=None):
@@ -334,12 +374,13 @@ def _try_rm(p):
 
 
 def manual_clean(target, mode, days=None):
-    """手动清理入口。target ∈ uploads|logs|idx|ask|nav|downloads；mode ∈ policy|all|older。
-    返回 (removed, freed)。policy=按各自保留策略；all=清空该类；
+    """手动清理入口。target ∈ uploads|logs|idx|ask|nav|downloads|dlcache；
+    mode ∈ policy|all|older。policy=按各自保留策略；all=清空该类；
     older=仅串口日志与 AI 浏览器下载：删除修改时间早于 days 天前的
     （2026-11-23 / 2026-11-24 用户令新增的手动挡位；days 必须是对应的白名单
     LOG_AGE_OPTIONS / DOWNLOAD_AGE_OPTIONS 之一，否则抛 ValueError——不接受
-    任意天数，也不「假成功 0 项」）。
+    任意天数，也不「假成功 0 项」）。dlcache（在线安装缓存）只认 all，
+    且安装进行中抛 ValueError。
     （2026-11-23 用户令：原 cache 目标——旧 WebView 缓存——已随旧窗口体退役，
     连同 _CACHE_SUBS 清单一并移除；Electron 壳的缓存在它自己的 userData 里。）"""
     from src import app_state as st
@@ -436,6 +477,26 @@ def manual_clean(target, mode, days=None):
             for mt, sz, p in _download_files():
                 if cutoff is not None and mt >= cutoff:
                     continue
+                if _dl_recycle(p):
+                    removed += 1
+                    freed += sz
+
+    elif target == "dlcache":
+        # 在线安装留下的安装包缓存（2026-12-01 评审：装完留下约 440MB，原先没有任何
+        # 清理入口）。工具不自动删**装好的包**——重装、强制重装时免下载；下载失败、
+        # 校验不符的坏包由安装器当场清掉再重下（_online_doc_tool），不算在内。只认
+        # 用户在这里的「全部清空」，按策略、按天数都不删。安装正在进行时不删：换源
+        # 重试、下一项可能正要用它。删法同下载文件：移入回收站，回收站不可用就不删
+        if mode == "all":
+            try:
+                from src import res_api as _ra
+            except ImportError:
+                _ra = None          # 服务进程启动时就会导入它，正常到不了这里；真到了也不拦
+            if _ra is not None and _ra._state.get("running"):
+                # 只把 ImportError 留给导入：原先 raise 与 import 写在同一个 try 里，
+                # 读起来像是 ImportError 会把「正在安装」也吞掉（对抗审）
+                raise ValueError("正在安装：安装包缓存要等安装结束再清")
+            for _mt, sz, p in _dlcache_files():
                 if _dl_recycle(p):
                     removed += 1
                     freed += sz

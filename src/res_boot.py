@@ -335,6 +335,20 @@ def probe_docenv():
     p = _dt.tool_paths()["fc_python"]
     if not os.path.isfile(p):
         return "missing", "", "缺 fc-python.exe（文档运行时没做好）"
+    # 入口目录里混进了裸 Python 入口（旧版制作脚本留下的 python.exe / python3.exe）：
+    # doc_tools.path_dirs 会把整个目录挡在 AI 会话的 PATH 外，免得劫持裸 python——
+    # 那样 fc-python 也就不在 PATH 上，技能脚本全找不到它。这里若还报「已就绪」，
+    # 就没人去重做（2026-12-01 评审：保护是对的，但探测得把这种运行时判成过期）
+    bare = _dt._bare_python_in(os.path.dirname(p))
+    if bare:
+        # 怎么补按形态说（2026-12-01 对抗审）：源码形态有制作通道，到设置页重做即可；
+        # 安装包形态没有——那是旧版安装包自带的过期运行时，只能重装
+        from src.res_install import docenv_buildable
+        how = ("到「设置 → 外部依赖安装」重做一次即可" if docenv_buildable()
+               else "请用户重新安装前端控制台")
+        return ("missing", "",
+                "运行时过期：入口目录里有 %s（旧版制作脚本留下的），为免劫持 AI 会话里的"
+                "裸 python，它所在的目录没被放进 PATH——%s" % (bare, how))
     code = _DOCENV_PROBE % (_dt.probe_imports(),)
     env = dict(os.environ)
     env["MPLBACKEND"] = "Agg"      # 嵌入式 Python 没有 tkinter（6.8.2）

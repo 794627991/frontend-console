@@ -273,15 +273,23 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
 
 # ------------------------------------------------------------------ 各资源
 
-def _install_electron(reader, staging, cur, say, prog, res,
-                       should_cancel=None, total=None):
+def _install_electron(staging, say, force=False, prog=None):
     """D（2026-11-23 用户拍板）：Electron 运行时离线落位。
 
-    资源包内是官方 dist zip（electron-v<ver>-win32-x64.zip，~150MB）。
-    落点 runtime_root()/electron/：先把 zip 解到该目录，再原地解包出
-    electron.exe（run.bat 识别 offline_runtime/electron/electron.exe
-    直接起壳，免 npm/网络）。已装（electron.exe 在）默认跳过；force 重解。
-    纯文件操作，无需提权。"""
+    资源包内是官方 dist zip（electron-v<ver>-win32-x64.zip，~150MB），install_from
+    已经把它解到 staging 里。落点 runtime_root()/electron/：解包出 electron.exe
+    （run.bat 识别 offline_runtime/electron/electron.exe 直接起壳，免 npm/网络）。
+    已装（electron.exe 在、且写了完成标记）默认跳过；force 重解。纯文件操作，无需提权。
+
+    签名对齐安装器的约定 (staging, say, force=False, prog=None)、结果由调用方记
+    （2026-12-01 修）：a683 换壳重构把它改了一半——函数体用上了 force，签名却还是
+    老约定的 reader/staging/cur/…，还自己再解一遍包、自己写结果。Cython 编译期直接
+    报「未声明的名字 force」，release 打包从此出不了包；Python 运行时走到「已装」
+    那一行也会 NameError。它一直没有测试，所以此前没被发现。
+
+    落位是事务化的：先解到旁边的 <落点>.new-<进程号>/，验过 electron.exe 才换位；
+    换不上把旧的搬回去。原先是先删掉现有的再解包——解出来是坏包时，用户现有的
+    运行时就没了。"""
     import zipfile
     root = runtime_root()
     dst = os.path.join(root, "electron")
@@ -290,44 +298,40 @@ def _install_electron(reader, staging, cur, say, prog, res,
         if not force:
             say("· Electron 运行时已安装，跳过（删 offline_runtime/.electron_ok 可重装）")
             return False
-        shutil.rmtree(dst, ignore_errors=True)
-    os.makedirs(dst, exist_ok=True)
+    zp = _find(staging, "electron-v", ".zip")
+    if not zp:
+        raise InstallError("包内无 Electron 运行时 zip")
+    say("解出 Electron 运行时 → %s …" % dst)
+    os.makedirs(root, exist_ok=True)
+    tmp = dst + ".new-%d" % os.getpid()
+    shutil.rmtree(tmp, ignore_errors=True)
+    bak = ""
+    try:
+        with zipfile.ZipFile(zp) as z:
+            z.extractall(tmp)
+        if not os.path.isfile(os.path.join(tmp, "electron.exe")):
+            raise InstallError("Electron 解包校验失败（缺 electron.exe）")
+        if os.path.isdir(dst):
+            # 先把旧的改名让位，而不是删：改不了名（壳正在运行、文件被占用）就停在
+            # 这一步，旧的原样；换位失败还能搬回去
+            bak = dst + ".old-%d" % os.getpid()
+            os.replace(dst, bak)
+        try:
+            os.replace(tmp, dst)
+        except OSError:
+            if bak:
+                os.replace(bak, dst)
+            raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if bak:
+        shutil.rmtree(bak, ignore_errors=True)
     try:
         os.remove(marker)
     except OSError:
         pass
-    say("解出 Electron 运行时 → %s …" % dst)
-    base = cur[0]
-    pct = [-1]
-
-    def _prog(d, t, p):
-        prog(base + d, total or t, p)
-        if t > 0:
-            _p = int(d * 10 // t) * 10
-            if _p > pct[0] and _p < 100:
-                pct[0] = _p
-                prog(base + d, total or t, "解包 Electron %d%%" % _p)
-
-    got = reader.extract_all(root, kinds=["electron"], progress=_prog,
-                             should_cancel=should_cancel)
-    zips = [p for p in got if p.lower().endswith(".zip")]
-    if not zips:
-        raise InstallError("包内无 Electron 运行时 zip")
-    zp = os.path.join(root, zips[0])
-    try:
-        with zipfile.ZipFile(zp) as z:
-            z.extractall(dst)
-    finally:
-        try:
-            os.remove(zp)   # zip 落位后即弃（重装走资源包重解）
-        except OSError:
-            pass
-    if not os.path.isfile(os.path.join(dst, "electron.exe")):
-        raise InstallError("Electron 解包校验失败（缺 electron.exe）")
     with open(marker, "w", encoding="utf-8") as f:
         f.write("ok")
-    res["installed"].append("electron")
-    say("✓ electron 完成（源码形态 run.bat 将直接使用该运行时）")
     return True
 
 
@@ -948,6 +952,62 @@ def docenv_buildable():
     return os.path.isfile(os.path.join(app_dir(), "tools", "build_docenv.py"))
 
 
+def download_cache_dirs():
+    """在线安装的下载缓存目录：(主目录, 回退目录)。
+
+    主目录在工具目录下、与 offline_runtime 同卷（自审 D-12）；不可写时回退
+    %TEMP%\\fc_online_install。只算路径、不建目录——install_online 负责建，
+    设置页「可清理项」只读它（data_hygiene）：装完的安装包留在这里，重装、
+    强制重装时免下载，LibreOffice 一个就 350MB。"""
+    from src.res_boot import app_dir
+    return (os.path.join(app_dir(), ".fc_download"),
+            os.path.join(tempfile.gettempdir(), "fc_online_install"))
+
+
+def docenv_build_env(base=None, capture=False):
+    """跑 tools/build_docenv.py 要带的环境变量——镜像档位怎么设，制作就怎么下。
+
+    两个调用方共用这一份（2026-12-01 用户令「一定优先国内镜像」）：设置页的
+    「制作」（_build_docenv）与打包前的那次自动备齐（build._ensure_docenv_for_
+    packaging）。原先只有前者按档位传——打包直接起脚本、什么都没传，嵌入式
+    Python 和 qpdf 先走 python.org / github.com（国内直连时通时断），pip 和 npm
+    用它们自己的默认配置，四个下载全没优先国内镜像。
+
+    脚本刻意不导入 src（零副作用），所以档位只能这样经环境变量交给它；用户
+    自己设过的一律优先（keep_existing），取不到档位就用脚本内置的兜底，不是错。
+
+    capture：调用方按 UTF-8 读它的管道（设置页）时为真——强制 PYTHONIOENCODING=
+    utf-8。否则不动这个变量：输出直接进调用方的窗口，编码跟调用方走（打包窗口的
+    代码页是 936，打包_debug.bat 还设了 PYTHONIOENCODING=gbk；强行改成 utf-8 会让
+    那个窗口里的中文变成乱码）。"""
+    env = dict(os.environ if base is None else base)
+
+    def _set_env(name, value, keep_existing=False):
+        """按名字**不分大小写**地设环境变量，设完只留一份大写的。
+        Windows 的环境变量不分大小写，而 dict(os.environ) 的键是大写——拿小写名
+        去 setdefault 会判断落空，同一个变量出现大小写两份传给子进程（测试抓到）。"""
+        had = [k for k in env if k.upper() == name]
+        if keep_existing and had and env[had[0]]:
+            value = env[had[0]]              # 用户自己设过的优先；空串不算设过（按档位给，
+                                             # 否则纯官方档位下脚本会走内置的国内镜像）
+        for k in had:
+            del env[k]
+        if value:
+            env[name] = value
+    if capture:
+        _set_env("PYTHONIOENCODING", "utf-8")   # 脚本逐行打印中文进度，按 UTF-8 读
+    try:
+        m = _mirrors()
+        _set_env("PIP_INDEX_URL", m.pip_index_list()[0], keep_existing=True)
+        _set_env("NPM_CONFIG_REGISTRY", m.npm_registry_list()[0], keep_existing=True)
+        # 两个直连下载的候选也按同一个档位传给脚本（分号分隔、有序）
+        _set_env("FC_DOCENV_PY_URLS", ";".join(doc_online_urls("docenv")), keep_existing=True)
+        _set_env("FC_DOCENV_QPDF_URLS", ";".join(doc_online_urls("qpdf")), keep_existing=True)
+    except Exception:
+        pass                                 # 取不到镜像档位就用脚本内置的兜底，不是错
+    return env
+
+
 def _build_docenv(say, should_cancel=None, force=False, prog=None):
     """制作文档运行时（源码形态的「制作」通道，D29）。整个制作交给
     tools/build_docenv.py：它幂等（做好且输入没变就跳过）、事务化（先做在
@@ -958,9 +1018,8 @@ def _build_docenv(say, should_cancel=None, force=False, prog=None):
     语义，只做到 kind 边界。半路杀掉会留下几十 MB 的暂存目录，而脚本自己能干净
     收尾。设置页点了「取消」，这一项做完才停。
 
-    下载源：pip 与 npm 走当前镜像档位（设置页能改的那个；脚本刻意不用
-    --isolated，就是为了认这两个环境变量）。嵌入式 Python 与 qpdf 的直连地址
-    可以用 FC_DOCENV_PY_URL / FC_DOCENV_QPDF_URL 换（见脚本的 download）。
+    下载源：pip、npm、嵌入式 Python、qpdf 四个下载都走当前镜像档位（设置页能改的
+    那个），环境变量见 docenv_build_env。
 
     测试身份下不会走到这里——闸门在触发点；脚本自己也拒绝测试身份。"""
     import queue
@@ -971,34 +1030,17 @@ def _build_docenv(say, should_cancel=None, force=False, prog=None):
     script = os.path.join(root, "tools", "build_docenv.py")
     if not os.path.isfile(script):
         raise InstallError("找不到 tools/build_docenv.py——只有源码形态才有")
-    env = dict(os.environ)
-
-    def _set_env(name, value, keep_existing=False):
-        """按名字**不分大小写**地设环境变量，设完只留一份大写的。
-        Windows 的环境变量不分大小写，而 dict(os.environ) 的键是大写——拿小写名
-        去 setdefault 会判断落空，同一个变量出现大小写两份传给子进程（测试抓到）。"""
-        had = [k for k in env if k.upper() == name]
-        if keep_existing and had:
-            value = env[had[0]]              # 用户自己设过的优先
-        for k in had:
-            del env[k]
-        if value:
-            env[name] = value
-    _set_env("PYTHONIOENCODING", "utf-8")    # 脚本逐行打印中文进度，这里按 UTF-8 读
-    try:
-        m = _mirrors()
-        _set_env("PIP_INDEX_URL", m.pip_index_list()[0], keep_existing=True)
-        _set_env("NPM_CONFIG_REGISTRY", m.npm_registry_list()[0], keep_existing=True)
-        # 两个直连下载的候选也按同一个档位传给脚本（分号分隔、有序）
-        _set_env("FC_DOCENV_PY_URLS", ";".join(doc_online_urls("docenv")), keep_existing=True)
-        _set_env("FC_DOCENV_QPDF_URLS", ";".join(doc_online_urls("qpdf")), keep_existing=True)
-    except Exception:
-        pass                                 # 取不到镜像档位就用官方源，不是错
+    # pip、npm 与两个直连下载都按当前镜像档位（与打包前那次调用同一份，见 docenv_build_env）
+    env = docenv_build_env(capture=True)
     argv = [sys.executable, script] + (["--force"] if force else [])
     say("制作文档运行时（嵌入式 Python 3.12、26 个依赖库、qpdf、3 个 Node 库；"
         "首次要下载、跑 pip 和 npm，几分钟到十几分钟）…")
     if force:
         say("  强制重做")
+    # 「制作中不打断」要让用户看见（2026-12-01 评审）：点「取消」后界面会显示「正在取消…」，
+    # 但这一项其实要做到完才停——之前只写在函数注释里，用户看着像取消没反应
+    say("  制作中途不能打断（半路杀掉会留下几十 MB 的暂存目录）：现在点「取消」，"
+        "这一项做完才停")
     try:
         proc = subprocess.Popen(
             argv, cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -1126,8 +1168,8 @@ ONLINE_DOC = {
         "file": "LibreOffice_26.8.3_Win_x86-64.msi", "unpack": "msi",
         "version": "26.8.3",        # soffice --version 打印的版本号
         # 官方发布的校验值文件（…msi.sha256，2026-11-30 取自
-        # download.documentfoundation.org，100 字节的文本）。有了它，从清华镜像下载的包
-        # 也强制比对。MSI 自身的完整性检查只管包没被改坏，不等于来源可信
+        # download.documentfoundation.org，100 字节的文本）。有了它，从腾讯云镜像
+        # 下载的包也强制比对。MSI 自身的完整性检查只管包没被改坏，不等于来源可信
         "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
         "min_size": 100 << 20,
     },
@@ -1285,18 +1327,41 @@ def _download_doc_package(url, part, should_cancel=None, say=None):
 _DL_RETRY_WAIT = 3      # 逐源下载第一轮全败后、第二轮之前的等待秒数
 
 
+def _dl_err(e):
+    """下载异常的人话，以及它是不是「证书校验没过」。
+
+    证书没过的单列（2026-12-01 实测）：用户网络里的深信服上网行为管理对一批
+    GitHub 加速站做了 HTTPS 解密，重签的证书（签发者 SANGFOR-AC）没有 AKI 扩展，
+    Python 自带的 OpenSSL 3.5 严格校验直接拒绝。这不是网络不通——同一个源在本
+    网络下换几次都一样，所以调用方第二轮不再试它。更不能靠关证书校验解决。
+    同一个错误码也出自证书过期、系统时间不对、域名不配，所以文案只说「多半」
+    （对抗审）。"""
+    import urllib.error
+    if isinstance(e, urllib.error.HTTPError):
+        return "HTTP %s %s" % (e.code, e.reason), False   # 带上状态码，别只说「Not Found」
+    s = str(getattr(e, "reason", e) or e)
+    if "CERTIFICATE_VERIFY_FAILED" in s:
+        return ("证书校验没过——多半是本网络的上网行为管理设备对这个域名做了 HTTPS 解密"
+                "（证书过期、系统时间不对也会报这个），这个源多半用不了（%s）" % s[:60]), True
+    return s[:120], False
+
+
 def _download_from_sources(urls, part, label, should_cancel, say):
-    """按候选顺序下载，一个源不行换下一个；一轮全败就隔几秒把所有源再来一轮
+    """按候选顺序下载，一个源不行换下一个；一轮全败就隔几秒把其余的源再来一轮
     （境外直连时通时断，2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通）。
 
     校验不归这里管——下完之后由调用方核对大小与校验值，不对就直接报错、不换源
     （换哪个源都该是同一个文件，对不上说明上游换了东西）。全都不行时把每个源的
-    失败原因都列出来，别只说「请重试」。"""
+    失败原因都列出来，别只说「请重试」；指路的那句放在最前面——调用方会把这条
+    消息截到 300 字存进结果，原因多了会把结尾的指引切掉（对抗审）。证书校验没过的
+    源第二轮不再试（见 _dl_err）。"""
     import time as _t
     urls = [u for u in (urls or []) if u]
-    tried = []
+    tried, cert_bad = [], set()
     for rnd in (1, 2):
         for i, u in enumerate(urls):
+            if u in cert_bad:
+                continue
             if should_cancel and should_cancel():
                 raise InstallCancelled("用户取消安装")
             try:
@@ -1307,14 +1372,16 @@ def _download_from_sources(urls, part, label, should_cancel, say):
                 raise
             except Exception as e:
                 _rm(part)
-                why = str(getattr(e, "reason", e) or e)[:120]
+                why, bad_cert = _dl_err(e)
+                if bad_cert:
+                    cert_bad.add(u)
                 tried.append("%s（%s）" % (u, why))
                 say("  这个源没下下来：%s" % why)
-        if rnd == 1 and urls:
-            say("  一轮都没下下来，隔 %d 秒把所有源再试一遍…" % _DL_RETRY_WAIT)
+        if rnd == 1 and urls and not cert_bad >= set(urls):
+            say("  一轮都没下下来，隔 %d 秒把其余的源再试一遍…" % _DL_RETRY_WAIT)
             _t.sleep(_DL_RETRY_WAIT)
-    raise InstallError("下载失败：%s 的 %d 个源都没下下来——%s。网络需要代理的话，开代理后"
-                       "再试；或改用离线资源包" % (label, len(urls), "；".join(tried)))
+    raise InstallError("下载失败：%s 的 %d 个源都没下下来，网络需要代理的话开代理后再试，或改用"
+                       "离线资源包。各源的原因：%s" % (label, len(urls), "；".join(tried)))
 
 
 def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
@@ -1460,11 +1527,11 @@ def net_check(kinds=None):
             direct[k] = {"ok": False, "code": 0, "via": "", "err": "未知资源"}
             continue
         elif k in DOCENV_KINDS or k in _DOC_TOOLS:
-            # 文档工具：探「首选源 + 官方兜底」，任一可达就算能装。境外直连时通时断
+            # 文档工具：候选逐个都探，任一可达就算能装。境外直连时通时断
             # （2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通），只探官方会把
-            # 能装的报成不可达
-            c = doc_online_urls(k)
-            urls = _dedup([c[0], c[-1]])
+            # 能装的报成不可达。对抗审：原来只探首尾两个，主加速站与官方都不通、
+            # 只有备用前缀通时，预检说不可达而真实下载其实能成。候选最多三个，并行探
+            urls = _dedup(doc_online_urls(k))
         else:
             url = ONLINE_URLS.get(k)
             if not url:
@@ -1598,17 +1665,16 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
     # 原先在 %TEMP%，工具装在非系统盘时落位要跨卷——硬链接用不上，LibreOffice
     # 1.6GB 走复制且没有进度，TEMP 前缀长也更容易撞长路径上限。目录不可写时
     # 回退 %TEMP%（降级不阻断，与 install_from 的 staging 同一处理）
+    primary, fallback = download_cache_dirs()
     dl_dir = None
     try:
-        from src.res_boot import app_dir as _ad
-        cand = os.path.join(_ad(), ".fc_download")
-        os.makedirs(cand, exist_ok=True)
-        if _writable(cand):
-            dl_dir = cand
+        os.makedirs(primary, exist_ok=True)
+        if _writable(primary):
+            dl_dir = primary
     except OSError:
         dl_dir = None
     if not dl_dir:
-        dl_dir = os.path.join(tempfile.gettempdir(), "fc_online_install")
+        dl_dir = fallback
         os.makedirs(dl_dir, exist_ok=True)
 
     # claude_setup 的日志/下载进度接到本次 say（monkeypatch，finally 还原）

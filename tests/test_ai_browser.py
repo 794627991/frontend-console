@@ -1806,15 +1806,16 @@ def test_cross_component_contract_literals():
     assert "row('AI 浏览器下载'" not in settings
     assert "Object.entries(j.targets || {}).map(([k, u]) =>" in settings
     assert "downloads: '工具不会自动删除下载的文件" in _object(settings, "const POLICY = {")
-    assert "const NO_POLICY = { logs: true, downloads: true };" in settings
+    assert "const NO_POLICY = { logs: true, downloads: true, dlcache: true };" in settings
     assert "pending === 'logs' ? '删除旧日志' : '删除旧文件'" in settings
-    # 下载走回收站；警告与成功提示按实际位置如实切换（本地硬盘能找回 / 网络位置、U 盘不能）
-    assert "const _danger = (k) => k === 'downloads'" in settings
+    # 下载与在线安装的安装包缓存都走回收站；警告与成功提示按实际位置如实切换
+    # （本地硬盘能找回 / 网络位置、U 盘不能）
+    assert "const _danger = (k) => (k === 'downloads' || k === 'dlcache')" in settings
     assert "删除的文件会移入回收站，可以找回" in settings
     assert "不进回收站，删除后无法恢复" in settings
     assert "项移入回收站（" in settings and "downloads: '全部清空" not in settings
     hygiene = _read("src", "data_hygiene.py")
-    assert '_CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads")' in hygiene
+    assert '_CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads", "dlcache")' in hygiene
     assert "if dl_default:" in hygiene and '"trash": _dl_recyclable(dl_dir),' in hygiene
     # 用户手动指定的目录：不进可清理项，清理入口也不认（那里面可能有用户自己的文件）
     clean_fn = hygiene[hygiene.index("def manual_clean("):hygiene.index("def cleanup_throttled(")]
@@ -2288,6 +2289,79 @@ def test_downloads_are_deleted_only_from_the_settings_cleanup(env, tmp_path, mon
     assert dh._usage_cache["ts"] == 0.0 and dh._dir_total_cache["ts"] == 0.0
 
 
+def test_online_install_cache_is_cleaned_only_by_manual_empty(env, tmp_path, monkeypatch):
+    """在线安装留下的安装包缓存（.fc_download/，装完约 440MB）：2026-12-01 评审补的
+    清理入口，只在 设置→数据目录→「可清理项」。与下载文件同款——按策略、按天数都
+    不删（重装、强制重装时免下载），只认「全部清空」；安装进行中拒绝（换源重试、
+    下一项可能正要用它）；删法是移入回收站，回收站不可用就不删。只碰两个缓存目录
+    各自第一层的普通文件。"""
+    from src import data_hygiene as dh
+    from src import res_api as ra
+    from src import res_install as ri
+    trash = tmp_path / "trash"
+    calls, fail = _fake_trash(monkeypatch, trash)
+    # 两个候选目录都指到测试目录里；从没建过的那个（回退目录）不该报错
+    main_dir = os.path.join(str(tmp_path), "下载缓存")
+    alt_dir = os.path.join(str(tmp_path), "从没用过的回退目录")
+    monkeypatch.setattr(ri, "download_cache_dirs", lambda: (main_dir, alt_dir))
+    os.makedirs(main_dir)
+
+    def put(name, size):
+        p = os.path.join(main_dir, name)
+        with open(p, "wb") as f:
+            f.write(b"x" * size)
+        return p
+    msi, msi2 = put("LibreOffice_x.msi", 350), put("node-x64.msi", 90)
+    sub = os.path.join(main_dir, "子文件夹")               # 不在缓存口径里的东西不动
+    os.mkdir(sub)
+    keep = os.path.join(sub, "keep.txt")
+    with open(keep, "wb") as f:
+        f.write(b"k")
+
+    # 占用：列在可清理项里，口径 = 能删的（第一层普通文件之和）
+    t = dh.usage_stats(force=True)["targets"]["dlcache"]
+    assert (t["path"], t["bytes"], t["name"]) == (main_dir, 440, "在线安装缓存")
+    assert "dlcache" in dh._CLEANABLE
+    # 按策略、按天数：都不删
+    assert dh.manual_clean("dlcache", "policy") == (0, 0)
+    assert dh.manual_clean("dlcache", "older", days=30) == (0, 0)
+    assert calls == [] and os.path.isfile(msi) and os.path.isfile(msi2)
+    # 安装进行中：拒绝，不删
+    monkeypatch.setitem(ra._state, "running", True)
+    with pytest.raises(ValueError, match="正在安装"):
+        dh.manual_clean("dlcache", "all")
+    monkeypatch.setitem(ra._state, "running", False)
+    assert calls == [] and os.path.isfile(msi)
+    # 回收站不可用：不删、不计成绩，绝不退回永久删除
+    fail[0] = True
+    assert dh.manual_clean("dlcache", "all") == (0, 0)
+    assert os.path.isfile(msi) and os.path.isfile(msi2)
+    fail[0] = False
+    # 全部清空：两个安装包进回收站，子文件夹与目录本身留着
+    assert dh.manual_clean("dlcache", "all") == (2, 440)
+    assert os.listdir(main_dir) == ["子文件夹"] and os.path.isfile(keep)
+    assert sorted(p.name for p in trash.iterdir()) == ["LibreOffice_x.msi", "node-x64.msi"]
+    assert not os.path.exists(alt_dir)                     # 只读它，不建
+    # 回退目录（%TEMP%）里也有包：两个路径都给出来（换行分开），字节数是两边之和
+    with open(os.path.join(main_dir, "pandoc.zip"), "wb") as f:
+        f.write(b"p" * 30)                               # 主目录里放回一个
+    os.makedirs(alt_dir)
+    with open(os.path.join(alt_dir, "git-x64.exe"), "wb") as f:
+        f.write(b"y" * 70)
+    t = dh.usage_stats(force=True)["targets"]["dlcache"]
+    assert t["path"].split("\n") == [main_dir, alt_dir] and t["bytes"] == 100
+    assert t["trash"] is True                              # 两个都在本地硬盘上
+    # 有一个不在本地硬盘上（比如回退目录在网络位置）：不能对用户说「能找回」
+    real = dh._dlcache_files
+    monkeypatch.setattr(dh, "_dlcache_files",
+                        lambda: real() + [(0, 5, "\\\\server\\share\\x\\y.msi")])
+    t = dh.usage_stats(force=True)["targets"]["dlcache"]
+    assert t["trash"] is False and t["path"].split("\n")[-1] == "\\\\server\\share\\x"
+    assert t["bytes"] == 105
+    monkeypatch.setattr(dh, "_dlcache_files", real)
+    assert dh.manual_clean("dlcache", "all") == (2, 100)  # 两个目录里的都清得掉
+
+
 def test_dl_recyclable_tells_the_truth_about_the_location(monkeypatch):
     # 只有本地固定硬盘才有回收站；网络位置 / U 盘上删了就是删了——界面据此如实警告
     import ctypes
@@ -2354,7 +2428,9 @@ def test_clean_route_accepts_downloads_only_with_whitelisted_days(env, tmp_path,
 
 
 _DL_DELETERS = {"os.remove", "os.unlink", "_try_rm", "shutil.rmtree",
-                "remove", "unlink", "rmtree",
+                "remove", "unlink", "rmtree", "os.rmdir",
+                # 安装器自己的删除函数（清半截的 .part、校验不符的坏包）——也是删除
+                "_rm",
                 # 「移入回收站」也是删除——守卫必须认得它
                 "_dl_recycle", "_recycle_to_trash", "SHFileOperationW"}
 
@@ -2377,7 +2453,13 @@ def _calls_in(node):
 
 
 def _branch_calls(fn_node, target_name):
-    """manual_clean 里 `if/elif target == "<target_name>":` 那个分支（含嵌套）调用的函数名。"""
+    """manual_clean 里 `if/elif target == "<target_name>":` 那个分支**自己**（含它里面的
+    嵌套）调用的函数名。
+
+    只看 body、不看 orelse：Python 的 elif 在语法树里是嵌套的——这个节点的 orelse
+    里装着它后面的所有分支，整节点扫会把别的分支的调用也算进来（给安装包缓存加
+    守卫时实测：dlcache 的「分支」里冒出了后面分支的删除调用，原先下载那条守卫
+    也是这样多扫的，只是碰巧没踩到）。"""
     for n in ast.walk(fn_node):
         if not isinstance(n, ast.If) or not isinstance(n.test, ast.Compare):
             continue
@@ -2385,7 +2467,10 @@ def _branch_calls(fn_node, target_name):
         if (isinstance(left, ast.Name) and left.id == "target" and len(ops) == 1
                 and isinstance(ops[0], ast.Eq) and len(right) == 1
                 and isinstance(right[0], ast.Constant) and right[0].value == target_name):
-            return _calls_in(n)
+            out = set()
+            for stmt in n.body:
+                out |= _calls_in(stmt)
+            return out
     return None
 
 
@@ -2430,6 +2515,71 @@ def test_no_code_deletes_downloads_outside_manual_clean():
     assert dl_branch is not None and "_dl_recycle" in dl_branch and not (dl_branch & {"_try_rm", "os.remove"}), \
         sorted(dl_branch or [])
     assert _branch_calls(mc, "logs") & {"_try_rm"}            # 自检：取分支的函数确实取到了东西
+
+
+def test_no_code_deletes_install_cache_outside_manual_clean():
+    """同款静态守卫，对象换成在线安装的安装包缓存（.fc_download/、
+    %TEMP%\\fc_online_install，2026-12-01 评审补的清理入口）：工具不自动删——重装、
+    强制重装时免下载；只认用户在可清理项里的「全部清空」。「涉及」取宽：调了
+    _dlcache_files / download_cache_dirs，或函数里的字符串提到这两个目录名。
+    （install_online 调 download_cache_dirs 选目录，但删除都在它调用的安装器里，
+    自己不删——所以它不被误报。）"""
+    offenders = []
+    for r, _ds, fs in os.walk(os.path.join(ROOT, "src")):
+        for f in fs:
+            if not f.endswith(".py"):
+                continue
+            p = os.path.join(r, f)
+            with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                try:
+                    tree = ast.parse(fh.read(), p)
+                except SyntaxError:
+                    continue
+            mod = os.path.splitext(os.path.basename(p))[0]
+            for n in ast.walk(tree):
+                if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                strings = [s.value for s in ast.walk(n)
+                           if isinstance(s, ast.Constant) and isinstance(s.value, str)]
+                touches = bool(_calls_in(n) & {"_dlcache_files", "download_cache_dirs"}) \
+                    or any(".fc_download" in s or "fc_online_install" in s for s in strings)
+                if not touches or not (_calls_in(n) & _DL_DELETERS):
+                    continue
+                if (mod, n.name) == ("data_hygiene", "manual_clean"):
+                    continue
+                offenders.append("%s:%d %s()" % (os.path.relpath(p, ROOT), n.lineno, n.name))
+    assert not offenders, "这些函数会删安装包缓存，却不在唯一的手动清理入口里：\n" + "\n".join(offenders)
+    # 那个分支只能走回收站，不许用直接删除；它确实是「涉及缓存且会删」的——否则扫描是空转
+    mc = next(n for n in ast.parse(_read("src", "data_hygiene.py")).body
+              if isinstance(n, ast.FunctionDef) and n.name == "manual_clean")
+    cache_branch = _branch_calls(mc, "dlcache")
+    assert "_dlcache_files" in cache_branch and "_dl_recycle" in cache_branch
+    assert not (cache_branch & {"_try_rm", "os.remove", "os.unlink", "rmtree"}), sorted(cache_branch)
+
+
+def test_settings_install_banner_comes_before_the_panel_check():
+    """设置页手动安装的收尾（2026-12-01 评审；同日对抗审更正）：页面已经不在（切到
+    别的分区；或分区重建过、新实例还没接管）时，原先第一行就 return——装完、取消、
+    失败都没有任何提示。现在先弹横幅再 return。
+
+    对抗审的更正：中间曾加过「分区重建过就 return」，理由是防横幅弹两次——但轮询器
+    一被接管旧回调就不再触发，能走到这里的都是没人接管的，那行恰好堵住了唯一需要
+    横幅的窗口。行为由 tests/js/res-follow.test.mjs 测，这里只钉顺序和那行不许回来。"""
+    s = _read("web", "js", "settings.js")
+    body = s[s.index("// 先弹横幅，再管界面"):][:3000]
+    a = body.index("if (!alive()) {")              # 先判「页面还在不在」
+    c = body.index("showBanner(")                  # 弹横幅
+    d = body.index("loadStatus(false);")           # 最后才更新界面
+    assert a < c < d
+    assert "if (myGen !== _rsGen) return;" not in s, "「代变了就直接 return」不许回来（见 docstring）"
+    for want in ("'资源安装完成'", "'已取消安装'", "'安装失败：'", "r.lost"):
+        assert want in body[:d], want
+    # 连接断了不说成安装失败：resources.js 给 onDone 带 lost 标记，设置页据此改口——
+    # 页面不在、页面在这两条路各一处（这段只有字符串守卫，没有行为测试：_installUi
+    # 是设置页大函数里的闭包，依赖太多，切不出来单测）
+    r = _read("web", "js", "resources.js")
+    assert "_safe(onDone, { ok: false, err: '轮询失败：' + e, lost: true });" in r
+    assert body[:d].count("showBanner(lostMsg") == 2 and "errEl.textContent = lost ? lostMsg" in body
 
 
 def test_mcp_downloads_wait_is_clamped_and_zero_is_sent(monkeypatch):

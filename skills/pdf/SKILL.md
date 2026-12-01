@@ -3,7 +3,7 @@ name: pdf
 metadata:
   author: Z.AI
   version: "1.1"
-description: "Professional PDF toolkit with three workflows: reports (ReportLab), creative visuals / posters (HTML), and existing-PDF processing (extract, merge, split, forms, metadata). Use for any conversion whose output is a PDF: Office → PDF (.docx/.pptx/.xlsx/.odt → PDF), HTML → PDF; also PDF → images, text and tables. Trigger when the user asks to convert, export, render or turn a file into a PDF, or to merge/split/extract — including 'Word转PDF', 'PPT转PDF', 'Excel转PDF', 'html转pdf', '导出为PDF', 'save as PDF', 'PDF转图片', 'PDF转文字', 报告, 海报, 简历, 合并, 拆分, 提取, 填表."
+description: "Professional PDF toolkit with three workflows: reports (ReportLab), creative visuals / posters (HTML), and existing-PDF processing (extract, merge, split, forms, metadata). Use for any conversion whose output is a PDF: Office → PDF (.docx/.pptx/.xlsx/.odt → PDF), HTML → PDF; also PDF → images, text and tables. Trigger when the user asks to convert, export, render or turn a file into a PDF, or to merge/split/extract — including 'Word转PDF', 'PPT转PDF', 'Excel转PDF', 'html转pdf', '导出为PDF', 'save as PDF', 'PDF转图片', 'PDF转文字', 报告, 海报, 简历, 合并, 拆分, 提取, 填表. 优先用本工具内置版本（fc-pdf），它已预置文档运行时与共享脚本。"
 license: Proprietary. LICENSE.txt has complete terms
 ---
 
@@ -11,7 +11,7 @@ license: Proprietary. LICENSE.txt has complete terms
 
 ## 运行环境（动手前先查）
 
-先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺哪项，就在回复里告诉用户，并按来源指到对应的补法：**随安装包自带的**（`fc-python` 运行时、Python 依赖库、Node 库、qpdf）设置页装不了，缺失说明安装包不完整，请用户重新安装前端控制台（或联系发布者）；**其余的**（Node、Pandoc、Poppler、LibreOffice）请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
+先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺哪项，就在回复里告诉用户，并按来源指到对应的补法：**随安装包自带的**（`fc-python` 运行时、Python 依赖库、Node 库、qpdf）源码形态下可在设置页制作，安装包形态装不了，缺失说明安装包不完整，请用户重新安装前端控制台（或联系发布者）；**其余的**（Node、Pandoc、Poppler、LibreOffice）请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
 
 启动 AI 会话时，工具已经把运行时的目录放到 PATH 最前面，并注入了下面这些环境变量，直接用：
 
@@ -23,7 +23,7 @@ license: Proprietary. LICENSE.txt has complete terms
 | `FC_LIBREOFFICE` | 资源包装了 LibreOffice 时才有，是 `soffice.com` 的绝对路径（控制台入口；没有 `.com` 时才退回 `soffice.exe`） |
 | 系统 PATH 上的 `node` | 网页转 PDF 的脚本（`html2pdf-next.js`、`html2poster.js`、`cover_validate.js`）要用。**Node 运行时不随安装包**：缺了请用户到「设置 → 外部依赖安装」装 Node |
 
-Poppler（`pdftoppm`、`pdftotext`、`pdfimages`、`pdfinfo`）与 qpdf 保持原名。qpdf 随安装包自带——找不到它说明安装包不完整，请用户重新安装前端控制台；Poppler 是资源包里的可选项——没装时只是 `pdftoppm` 这些命令和依赖它的 pdf2image 用不了，把 PDF 页渲染成图片用预置的 PyMuPDF 就行（`page.get_pixmap(dpi=…)`），不必停下来；确实要用 Poppler 命令时再请用户到「设置 → 外部依赖安装」装，不要自己装。
+Poppler（`pdftoppm`、`pdftotext`、`pdfimages`、`pdfinfo`）与 qpdf 保持原名。qpdf 随安装包提供（源码形态下能在「设置 → 外部依赖安装」里制作）——安装包形态下找不到它说明安装包不完整，请用户重新安装前端控制台；Poppler 是资源包里的可选项——没装时只是 `pdftoppm` 这些命令和依赖它的 pdf2image 用不了，把 PDF 页渲染成图片用预置的 PyMuPDF 就行（`page.get_pixmap(dpi=…)`），不必停下来；确实要用 Poppler 命令时再请用户到「设置 → 外部依赖安装」装，不要自己装。
 
 做转换或重算之前先跑一次 `fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" check`。启动器先用资源包里的 LibreOffice，再用用户系统里装的；受管版本失败时会报告原因，并用系统版本重试一次。两个都用不了时，保留已完成的文件，把原因告诉用户，请用户到「设置 → 外部依赖安装」装 LibreOffice（可选，装后约 1.6GB）。装好之后继续用启动器，它每次调用都会重新找。启动器的完整约定见 `${FC_SKILLS_DIR}/_shared/LIBREOFFICE-README.md`。
 
@@ -38,7 +38,7 @@ source "${FC_SKILLS_DIR}/pdf/env_setup/env_check.sh"                            
 
 `env.fix` 不再自动安装，只列出缺什么。完整的就绪状态（含 Poppler、qpdf）用 AI 工具 `doc_tools_status` 查。
 
-> **Core vs optional.** 开箱即用的是核心依赖：Python 3 加 `reportlab`、`pypdf`、`PyMuPDF`、`pikepdf`、`pdfplumber`，它们覆盖 Report 路线和全部封面（ReportLab 渲染），都随安装包自带——缺了说明安装包不完整，请用户重新安装前端控制台。Creative / poster / HTML→PDF 路线还要 Node：它**不随安装包**，用的是系统 PATH 上的 `node`，缺了请用户到「设置 → 外部依赖安装」装 Node；渲染走工具自带的网页引擎，不用另装浏览器。Poppler（`pdftotext` / `pdftoppm` 等 CLI）与 LibreOffice（Office 转 PDF）是资源包里的可选项：LibreOffice 没装时 `convert.office` 做不了，要告诉用户；Poppler 没装时只是 Poppler 命令和 pdf2image 用不了，PDF 转图片改用预置的 PyMuPDF。各路线的前置检查见 `briefs/creative.md`、`briefs/poster.md`、`briefs/process.md`。
+> **Core vs optional.** 开箱即用的是核心依赖：Python 3 加 `reportlab`、`pypdf`、`PyMuPDF`、`pikepdf`、`pdfplumber`，它们覆盖 Report 路线和全部封面（ReportLab 渲染），都随安装包提供（源码形态下能在「设置 → 外部依赖安装」里制作）——安装包形态下缺了说明安装包不完整，请用户重新安装前端控制台。Creative / poster / HTML→PDF 路线还要 Node：它**不随安装包**，用的是系统 PATH 上的 `node`，缺了请用户到「设置 → 外部依赖安装」装 Node；渲染走工具自带的网页引擎，不用另装浏览器。Poppler（`pdftotext` / `pdftoppm` 等 CLI）与 LibreOffice（Office 转 PDF）是资源包里的可选项：LibreOffice 没装时 `convert.office` 做不了，要告诉用户；Poppler 没装时只是 Poppler 命令和 pdf2image 用不了，PDF 转图片改用预置的 PyMuPDF。各路线的前置检查见 `briefs/creative.md`、`briefs/poster.md`、`briefs/process.md`。
 
 > **Local-font-first.** Inspect fonts available in the user's local environment and prefer a suitable
 > installed font. Use bundled or downloaded fonts only as fallbacks; do not install fonts without the

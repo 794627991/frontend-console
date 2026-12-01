@@ -1006,14 +1006,21 @@ async function _stRenderResourcesPane(pane) {
       // 内置技能的同步状态（D12；设计 6.11.4）：冲突、被本地修改、被禁用
       // 各占一行——这三种情况工具都不覆盖，要告诉用户是哪些
       const ds = _st.doc_skills || {};
-      const note = function (label, arr) {
+      // 状态里是源名（docx）；给用户看落点名（fc-docx）——技能列表里看到的是它。
+      // 老后端不给 names 映射时原样显示（2026-12-01 对抗审）
+      const nm = ds.names || {};
+      const shown = arr => (arr || []).map(x => nm[x] || x);
+      const note = function (label, arr, color) {
         if (!arr || !arr.length) return '';
-        return '<div style="font-size:11px;color:var(--warn,#c90);">' +
+        return '<div style="font-size:11px;color:' + (color || 'var(--warn,#c90)') + ';">' +
           esc(label + arr.join('、')) + '</div>';
       };
-      html += note('技能被本地修改，未更新：', ds.local_modified) +
-        note('与自己安装的同名技能冲突，未覆盖：', ds.conflicts) +
-        note('技能已禁用，未更新：', ds.disabled);
+      html += note('技能被本地修改，未更新：', shown(ds.local_modified)) +
+        note('与自己安装的同名技能冲突，未覆盖：', shown(ds.conflicts)) +
+        note('技能已禁用，未更新：', shown(ds.disabled)) +
+        // 升级迁移：改名之前装在无前缀名字下的那份，被用户改过所以没动
+        note('旧版的内置技能还在、被改过所以没动（新版是带 fc- 前缀的那个）：', ds.orphans) +
+        note('旧版的内置技能已迁到带 fc- 前缀的落点：', shown(ds.adopted), 'var(--muted)');
       html += doc.map(row).join('');
     }
     el.innerHTML = html;
@@ -1264,26 +1271,48 @@ async function _stRenderResourcesPane(pane) {
           (tot ? ' · ' + sizeTxt + ' (' + pct + '%)' : '') +
           (s.cancelling ? ' · 正在取消…' : '');
       },
-      onDone: function (r) {
-        if (!alive()) return;           // 旧代的回调静默：横幅与刷新由接管它的那一代做
-        $q('#rsGo').dataset.busy = '';
-        const cancelBtn = $q('#rsCancel');
-        if (cancelBtn) cancelBtn.style.display = 'none';
-        syncGo();
-        const prog = $q('#rsProg'), errEl = $q('#rsErr');
-        if (prog) prog.style.display = 'none';
-        if (!r.ok && errEl) {
-          errEl.style.display = '';
-          errEl.textContent = r.err || '安装失败';
-        }
-        if (r.ok) {
-          // a333R：软项缺失不判失败，但必须如实告知（原来说"完成"盖过去了）
-          showBanner(r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成',
-                     r.note ? 9000 : 4500);
-        } else if (r.cancelled) {
-          showBanner('已取消安装', 4000);
-        }
-        loadStatus(false);
+        onDone: function (r) {
+          // 先弹横幅，再管界面（2026-12-01 评审；同日对抗审更正）。这个回调只在
+          // 「没人接管」时才会触发——轮询器一被接管就 stop，迟到的回应作废。页面不
+          // 在了（切到别的分区；或分区重建过、新实例还没接管——它正在读状态，或
+          // 读取失败）就只弹横幅，不碰界面。
+          // 原先第一行就 return，装完、取消、失败都没有任何提示；中间曾改成按
+          // 「代变了」直接 return，而那正是没人接管的窗口（alive 本来就含「代没变」）
+          // lost：与任务的连接断了（后端重启、一次非 JSON 响应），不是任务失败——
+          // 任务多半还在后台跑，不能说成「安装失败」
+          const lost = !!r.lost;
+          const lostMsg = '与安装任务的连接中断了，任务可能仍在后台进行（稍后重开设置页可接回进度）';
+          if (!alive()) {
+            if (r.ok)
+              showBanner(r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成',
+                         r.note ? 9000 : 4500);
+            else if (lost)
+              showBanner(lostMsg, 8000, true);
+            else
+              showBanner(r.cancelled ? '已取消安装' : ('安装失败：' + (r.err || '')),
+                         r.cancelled ? 4000 : 6000, !r.cancelled);
+            return;
+          }
+          $q('#rsGo').dataset.busy = '';
+          const cancelBtn = $q('#rsCancel');
+          if (cancelBtn) cancelBtn.style.display = 'none';
+          syncGo();
+          const prog = $q('#rsProg'), errEl = $q('#rsErr');
+          if (prog) prog.style.display = 'none';
+          if (!r.ok && errEl) {
+            errEl.style.display = '';
+            errEl.textContent = lost ? lostMsg : (r.err || '安装失败');
+          }
+          if (r.ok) {
+            // a333R：软项缺失不判失败，但必须如实告知（原来说"完成"盖过去了）
+            showBanner(r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成',
+                       r.note ? 9000 : 4500);
+          } else if (lost) {
+            showBanner(lostMsg, 8000, true);
+          } else if (r.cancelled) {
+            showBanner('已取消安装', 4000);
+          }
+          loadStatus(false);
       }
     };
   }
@@ -2194,18 +2223,28 @@ async function _ddRefreshUsage(pane) {
       // 不自动删、AI 不删；想删别的只能自己去文件夹）。与串口日志同款：按天数
       // 删旧文件 / 全部清空，没有「按策略清理」
       downloads: '工具不会自动删除下载的文件；可按天数删除旧文件，或全部清空',
+      // 2026-12-01：在线安装留下的安装包（重装时免下载）。只认「全部清空」，安装进行中
+      // 不能清；清了下次安装要重新下载。「不自动删」说的是装好的包——下载失败、校验
+      // 不符的坏包，安装器会当场清掉再重下（对抗审：原话说得太满）
+      dlcache: '装好的安装包工具不会自动删（重装时免下载；下载失败、校验不符的坏包会被清掉重下）；只能全部清空，正在安装时不能清',
     };
     const DANGER = {
       uploads: '全部清空后，历史会话里引用的图片将失效',
       logs: '全部清空：该目录下所有串口日志都会被删除，无法恢复',
       idx: '', ask: '',
+      dlcache: '清空后重装、强制重装要重新下载（LibreOffice 一个就约 350 MB）',
     };
     // AI 浏览器下载的警告按实际位置如实说（后端 targets.downloads.trash）：本地硬盘上
     // 删的文件进回收站、能找回；网络位置 / U 盘上没有回收站，删了就是删了
-    const _danger = (k) => k === 'downloads'
-      ? (((j.targets.downloads || {}).trash)
-        ? '删除的文件会移入回收站，可以找回；清空回收站后才真正腾出空间'
-        : '这个位置不在本地硬盘上，删除的文件不进回收站，删除后无法恢复')
+    // （在线安装缓存同理）
+    const _danger = (k) => (k === 'downloads' || k === 'dlcache')
+      ? (((j.targets[k] || {}).trash)
+        ? (k === 'dlcache'
+          ? '安装包会移入回收站，可以找回；清空回收站后才真正腾出空间。' + (DANGER.dlcache || '')
+          : '删除的文件会移入回收站，可以找回；清空回收站后才真正腾出空间')
+        : (k === 'dlcache'
+          ? '这个位置不在本地硬盘上，删除后无法恢复。' + (DANGER.dlcache || '')
+          : '这个位置不在本地硬盘上，删除的文件不进回收站，删除后无法恢复'))
       : DANGER[k];
     const trows = Object.entries(j.targets || {}).map(([k, u]) =>
       `<div style="padding:8px 0;border-bottom:1px solid var(--border);">` +
@@ -2215,7 +2254,8 @@ async function _ddRefreshUsage(pane) {
       `<span style="font-variant-numeric:tabular-nums;color:var(--fg);flex-shrink:0;">${_ddFmtSize(u.bytes)}</span>` +
       `<button class="btn ghost icon-btn" data-ddclean="${k}" title="手动清理 ${esc(u.name || k)}" style="font-size:12px;flex-shrink:0;">${ICO16.trash}</button>` +
       `</div>` +
-      `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-top:3px;word-break:break-all;">${esc(u.path)}</div>` +
+      // 一个目标可能有两个目录（在线安装缓存：工具目录下与回退的 %TEMP%），后端用换行分开
+      `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-top:3px;word-break:break-all;white-space:pre-line;">${esc(u.path)}</div>` +
       `</div>`).join('');
     el.innerHTML =
       row('用户数据空间（可迁移）', j.user || {}, '日志 / 笔记 / 附件 / 缓存——随上方迁移走') +
@@ -2223,7 +2263,7 @@ async function _ddRefreshUsage(pane) {
       // 已废弃、config 已搬去工具目录 data，锚点里只剩 endpoint.json 与崩溃日志
       // （几百字节），列出来既没用、描述也不对。
       // 2026-11-24：下载文件并进这一栏后措辞跟上——下载的是用户的文件，不是衍生数据
-      `<div class="dd-label" style="margin-top:14px;">可清理项（衍生数据与下载文件 · 笔记/命令库/配置不可触达）</div>` +
+      `<div class="dd-label" style="margin-top:14px;">可清理项（衍生数据、下载文件与安装包缓存 · 笔记/命令库/配置不可触达）</div>` +
       trows +
       `<div id="ddCleanBar" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;` +
         `margin-top:8px;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;">` +
@@ -2238,8 +2278,9 @@ async function _ddRefreshUsage(pane) {
     const bar = el.querySelector('#ddCleanBar');
     // 没有「按策略」动作的目标（串口日志、AI 浏览器下载——工具不替用户判断，
     // 只在用户主动按天数删 / 全部清空时才删）：确认条上不显示「按策略清理」
-    // 按钮，免得点了没反应
-    const NO_POLICY = { logs: true, downloads: true };
+    // 按钮，免得点了没反应。在线安装的安装包缓存（2026-12-01 评审补的清理入口）
+    // 也在其列，而且连按天数都没有——只认「全部清空」，装着的包重装时免下载
+    const NO_POLICY = { logs: true, downloads: true, dlcache: true };
     // 按天数挡位（2026-11-23 用户令：串口日志只能手动删，给 7/30/90 天可选；
     // 2026-11-24 用户令：AI 浏览器下载同一套）。挡位与「可释放多少」都来自后端
     // targets[k].age_options / by_age——用户点之前就看到会删多少；天数是后端
@@ -2286,7 +2327,7 @@ async function _ddRefreshUsage(pane) {
         const j2 = await r.json();
         if (!j2.ok) { showBanner('清理失败: ' + (j2.err || ''), 3000, true); }
         // 下载进的是回收站：没腾出空间，但能找回——不说成「释放」
-        else if (pending === 'downloads' && (j.targets.downloads || {}).trash) {
+        else if ((pending === 'downloads' || pending === 'dlcache') && (j.targets[pending] || {}).trash) {
           showBanner(`已把 ${j2.removed} 项移入回收站（${_ddFmtSize(j2.freed || 0)}），可以找回`, 3600);
         } else showBanner(`已清理 ${j2.removed} 项，释放 ${_ddFmtSize(j2.freed || 0)}`, 3200);
       } catch(e) { showBanner('清理失败: ' + e, 3000, true); }

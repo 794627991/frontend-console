@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -93,6 +94,28 @@ def probe_imports():
 BUILTIN_SKILLS = ("docx", "pdf", "xlsx", "pptx",
                   "docx-viewer", "pdf-viewer", "xlsx-viewer", "pptx-viewer")
 
+# 内置技能装进用户技能目录时的**落点名前缀**（2026-12-01 用户令）。
+#
+# 起因：用户的 ~/.claude/skills/ 里常有同名技能——自己的、或别的工具建的
+# junction（指向别处另一套 docx/pdf/xlsx/pptx）。工程师说「内置的技能要优先」，
+# 又不想覆盖/改动用户原有的东西（junction 目标还在，工具设计也不穿透写）。
+#
+# 做法：内置技能装成带前缀的独立名字（fc-docx、fc-pdf…），与用户的并存，
+# AI 会话里两个技能都能发现。SKILL.md 的 description 里点名「优先用本工具
+# 内置版本」，由模型据此选择；名字本身也带 fc- 标识，用户一眼能认出哪个是
+# 本工具装的。**不改用户原有的任何文件**（不覆盖、不改名、不删）。
+#
+# 只对「有同名冲突风险」的四个生产技能加前缀；面板说明（docx-viewer 等）
+# 名字本来就不冲突，保持原名，免得文档里所有「用 docx-viewer」的引用都要改。
+BUILTIN_PREFIX = "fc-"
+PREFIXED_SKILLS = ("docx", "pdf", "xlsx", "pptx")
+
+
+def install_name(name):
+    """内置技能在用户技能目录里的落点名（带前缀的那四个，其余保持原名）。"""
+    return (BUILTIN_PREFIX + name) if name in PREFIXED_SKILLS else name
+
+
 DOC_GROUP = "doc"     # res_boot.MANIFEST 里文档工具的分组标记
 
 
@@ -148,9 +171,15 @@ def node_libs_ready():
 def docenv_ready():
     """docenv 做好了没有。以专用入口、Python 库目录、三个 Node 库都在为准——
     目录建了一半不能对外宣称可用，否则技能一跑就报缺模块（2026-11-30 自审
-    R-8：原来只看一个 exe 和一个空目录）。"""
+    R-8：原来只看一个 exe 和一个空目录）。
+
+    入口目录里混进了裸 Python 入口（旧版制作脚本留下的）也算没做好：path_dirs 会把
+    整个目录挡在 AI 会话的 PATH 外，技能脚本找不到 fc-python。与运行时探针
+    （res_boot.probe_docenv）同一判据（2026-12-01 对抗审：探针判了过期，这里没跟上，
+    技能仍被告知运行时在）。"""
     p = tool_paths()
     return (os.path.isfile(p["fc_python"])
+            and not _bare_python_in(os.path.dirname(p["fc_python"]))
             and os.path.isdir(os.path.join(docenv_dir(), "python", "Lib", "site-packages"))
             and node_libs_ready())
 
@@ -258,14 +287,12 @@ _BARE_PYTHON = ("python.exe", "python3.exe", "pythonw.exe")
 
 
 def _bare_python_in(d):
-    """目录里有没有裸 Python 入口；有就返回文件名。列不出来当没有（注入前还有 isdir）。"""
-    try:
-        names = os.listdir(d)
-    except OSError:
-        return ""
-    low = {n.lower() for n in names}
+    """目录里有没有裸 Python 入口（文件，或同名的目录）；有就返回名字。
+    判据与发布守卫（build.py 用 exists）、制作脚本的自检一致——2026-12-01 对抗审：
+    原来按 listdir 的文件名匹配，目录叫 python.exe 时这里判「有」、那边判「无」，
+    设置页永远说过期而打包那边永远放行。"""
     for n in _BARE_PYTHON:
-        if n in low:
+        if os.path.lexists(os.path.join(d, n)):
             return n
     return ""
 
@@ -353,7 +380,10 @@ _SHORT_CIRCUIT_S = 600
 _LAST = {"src_sig": None, "target": None, "at": 0.0}
 # 最近一次同步的状态，给 doc_tools_status 与设置页看
 _STATUS = {"ts": 0.0, "target": "", "synced": [], "updated": [], "skipped": [],
-           "disabled": [], "local_modified": [], "conflicts": [], "errors": {}}
+           "disabled": [], "local_modified": [], "conflicts": [], "errors": {},
+           # 升级迁移（见 _adopt_old_slot）：adopted = 旧的无前缀落点被认领到带前缀的
+           # 落点；orphans = 旧落点被用户改过，留着没动
+           "adopted": [], "orphans": []}
 
 
 class SyncRefused(Exception):
@@ -477,13 +507,66 @@ def _user_changed(dst, marker):
     return got != want
 
 
-def _install_tree(src, dst, marker_obj, files=None):
+def _rewrite_skill_name(root, new_name):
+    """把 root/SKILL.md 的 frontmatter `name:` 改成 new_name，返回新内容的 sha256。
+
+    Claude Code **同时按目录名和 frontmatter 的 name 注册技能**（2026-12-01 实测：
+    目录 zzz-probe、name=docx-viewer 时，两个名字都能被发现）。所以内置技能装成
+    fc-docx 时，SKILL.md 的 name 也要改成 fc-docx，否则 AI 会话里会留一个旧的
+    `docx` 名字指向内置版，和用户自己的 docx 撞名，反而不「优先」。
+
+    没找到 name 行（或 SKILL.md 不存在）就原样不动，返回 None——调用方据此
+    决定 files 摘要里这一项要不要换。这种情况下落点的逻辑名还是旧的（与用户的
+    同名技能撞名），不能悄悄过去：打一条警告（对抗审：原来一声不出）。"""
+    p = os.path.join(root, "SKILL.md")
+    try:
+        # 不做换行规范化（newline=""）：落点文件是源文件的拷贝，这里只改一行，别把
+        # CRLF 文件整个改写成 LF（对抗审：原来文本模式读进来就已经是 LF 了）
+        with open(p, encoding="utf-8", newline="") as f:
+            txt = f.read()
+    except OSError as e:
+        log.warning("内置技能 %s 的 SKILL.md 读不了，frontmatter 的 name 没改成 %s（%s）", root, new_name, e)
+        return None
+    # 只改第一个 frontmatter 里的 name 行（文件头）。没有 frontmatter 就当无。
+    lines = txt.split("\n")
+    if not lines or lines[0].lstrip("\ufeff").strip() != "---":
+        log.warning("内置技能 %s 的 SKILL.md 没有 frontmatter，name 没改成 %s", root, new_name)
+        return None
+    changed = False
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            break
+        # 只认顶格的 name（^name 要求行首无缩进）：frontmatter 里顶格的行只可能是键，
+        # 块标量的续行在合法 YAML 里必须缩进，不会被当成键
+        if re.match(r"^name\s*:", lines[i]):
+            # 保留这一行行尾的空白（CRLF 文件的 \r）：换成整行重写会把它丢掉，
+            # 一个文件里就出现了混合行尾
+            lines[i] = "name: " + new_name + lines[i][len(lines[i].rstrip()):]
+            changed = True
+            break
+    if not changed:
+        log.warning("内置技能 %s 的 SKILL.md 的 frontmatter 里没有 name 行，没改成 %s", root, new_name)
+        return None
+    new_txt = "\n".join(lines)
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(new_txt)
+    h = hashlib.sha256()
+    h.update(new_txt.encode("utf-8"))
+    return h.hexdigest()
+
+
+def _install_tree(src, dst, marker_obj, files=None, frontmatter_name=None):
     """事务化落位：先写到临时目录，全部成功后再换到正式位置。
 
     旧目录先改名备份；换不上就把旧的搬回去。参照 skills_repo._install_locked。
     给了 files（源目录的逐文件摘要）时，换完再复核一遍：刚写进去的文件少了
     就撤回这次替换（2026-11-30 自审 R-7——文件被杀毒软件隔离时，原来的做法
-    是照记成功，下一次同步发现少文件就判成「用户改过」，从此不再修复）。"""
+    是照记成功，下一次同步发现少文件就判成「用户改过」，从此不再修复）。
+
+    frontmatter_name：非空时把落点 SKILL.md 的 frontmatter `name` 改成它
+    （内置技能装成 fc-docx 这类带前缀的名字时用，见 _rewrite_skill_name）。
+    改写后的 SKILL.md 摘要要同步进 files 与 marker，否则复核会判「少了/不一致」。
+    """
     from src.skills_repo import _replace_retry
     tmp = "%s.fc-tmp-%d-%d" % (dst, os.getpid(), threading.get_ident())
     shutil.rmtree(tmp, ignore_errors=True)
@@ -495,6 +578,26 @@ def _install_tree(src, dst, marker_obj, files=None):
         # 替换复制函数（模拟「复制到一半失败」）只能从这里进去
         shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
                         copy_function=shutil.copy2)
+        if frontmatter_name:
+            new_sha = _rewrite_skill_name(tmp, frontmatter_name)
+            if new_sha and isinstance(files, dict) and "SKILL.md" in files:
+                # files/marker.files 都改成**落点实际内容**（改写后的），供
+                # _user_changed 复核对得上；但 marker.src_hash 保留**源摘要**，
+                # sync 循环据此判「源有没有更新」。两者分开，否则改写后永远不等，
+                # 每次同步都当成源变了重装一遍（2026-12-01 实测）。
+                files = dict(files)
+                files["SKILL.md"] = new_sha
+                if isinstance(marker_obj, dict):
+                    marker_obj = dict(marker_obj)
+                    marker_obj["files"] = dict(marker_obj.get("files") or files)
+                    marker_obj["files"]["SKILL.md"] = new_sha
+                    # marker.hash 是落点内容的整树摘要（_user_changed 用不到它，
+                    # 但保留语义一致）：按落点 files 重算
+                    h = hashlib.sha256()
+                    for rel in sorted(files):
+                        h.update(rel.encode("utf-8") + b"\0" +
+                                 files[rel].encode("ascii") + b"\n")
+                    marker_obj["hash"] = h.hexdigest()
         with open(os.path.join(tmp, ".fc-builtin"), "w",
                   encoding="utf-8", newline="\n") as f:
             json.dump(marker_obj, f, ensure_ascii=False, indent=2)
@@ -546,19 +649,80 @@ def sweep_leftovers(target):
     except OSError:
         return removed
     for name in BUILTIN_SKILLS:
-        for kind in (".fc-tmp-", ".fc-old-"):
-            for entry in names:
-                if not entry.startswith(name + kind):
-                    continue
-                p = _safe_skill_dir(entry, target)
-                if not p or os.path.islink(p) or not os.path.isdir(p):
-                    continue
-                if kind == ".fc-old-" and not os.path.isdir(
-                        _safe_skill_dir(name, target) or ""):
-                    continue            # 正式位置是空的：旧副本是仅存的一份，留着
-                shutil.rmtree(p, ignore_errors=True)
-                removed.append(entry)
+        iname = install_name(name)
+        # 改名之前留下的残留用的是无前缀的名字（docx.fc-old-…）：一起清。对抗审：原来
+        # 只认带前缀的，上一版中断留下的目录从此没人管，还会被技能仓库页列成一个
+        # 叫「docx.fc-old-1234」的技能。「正式位置」一律看带前缀的新落点
+        for prefix in sorted({iname, name}):
+            for kind in (".fc-tmp-", ".fc-old-"):
+                for entry in names:
+                    if not entry.startswith(prefix + kind):
+                        continue
+                    p = _safe_skill_dir(entry, target)
+                    if not p or os.path.islink(p) or not os.path.isdir(p):
+                        continue
+                    if kind == ".fc-old-" and not os.path.isdir(
+                            _safe_skill_dir(iname, target) or ""):
+                        continue        # 正式位置是空的：旧副本是仅存的一份，留着
+                    shutil.rmtree(p, ignore_errors=True)
+                    removed.append(entry)
     return removed
+
+
+def _ours_unmodified(d, name):
+    """目录 d 是不是「本工具给技能 name 装的、而且没被用户改过」的落点。
+
+    连接点、符号链接一律不算——那是用户建的东西，哪怕它指向的正是本工具装的一份。
+    返回 (是不是, 不是的原因)。"""
+    if os.path.islink(d) or (hasattr(os.path, "isjunction") and os.path.isjunction(d)):
+        return False, "link"
+    marker = _read_marker(d)
+    if not marker or marker.get("tool") != "前端控制台" or marker.get("skill") != name:
+        return False, "foreign"       # 没有本工具的标记：用户自己的，或别的工具装的
+    if _user_changed(d, marker):
+        return False, "modified"      # 用户在它上面改过
+    return True, ""
+
+
+def _adopt_old_slot(name, iname, target, res):
+    """升级迁移：把改名之前装在无前缀名字下的内置技能认领到带前缀的落点。
+
+    2026-12-01 内置技能改成带 fc- 前缀落位（见 install_name）。在那之前本工具把它们装在
+    docx、pdf… 这样的名字下——那些目录带着本工具的标记，是本工具装的，不是用户的。
+    改名之后同步只看新落点，旧目录从此不再更新，成了孤儿：AI 会话里同时有旧的 docx
+    和新的 fc-docx，旧的还是过时内容；用户之前对它点的「禁用」（<名字>.disabled）也
+    不再被认出来（对抗审）。这里在安装新落点**之前**先处理旧目录，只动本工具装的、
+    没被用户改过的：
+      · 新落点还没有  → 旧目录（或它的 .disabled）改名成新落点，随后照常同步：内容
+        旧就更新，是 .disabled 就保持禁用。记 adopted
+      · 新落点已经有了 → 旧目录是上次留下的孤儿，清掉
+      · 用户自己的（没有本工具的标记）、被用户改过的、是连接点的 → 一概不碰；改过的
+        记进 orphans，让状态里看得到
+    """
+    old = _safe_skill_dir(name, target)
+    new = _safe_skill_dir(iname, target)
+    if not old or not new or os.path.normcase(old) == os.path.normcase(new):
+        return
+    for suffix in ("", ".disabled"):
+        o, n = old + suffix, new + suffix
+        if not os.path.isdir(o):
+            continue                    # 没有旧的（目标已经没了的连接点也算没有）
+        ok, why = _ours_unmodified(o, name)
+        if not ok:
+            if why == "modified":
+                res["orphans"].append(name)    # 用户改过旧目录：留着不动，但要说出来
+            continue
+        if os.path.lexists(n):
+            shutil.rmtree(o, ignore_errors=True)
+            log.info("内置技能 %s 的旧落点 %s 是本工具装的、没被改过，新落点已有，已清掉", name, o)
+            continue
+        try:
+            os.rename(o, n)
+        except OSError as e:
+            res["errors"][name] = "旧落点改不到 %s：%s" % (n, e)
+            continue
+        res["adopted"].append(name)
+        log.info("内置技能 %s 的旧落点已认领到 %s", name, n)
 
 
 def sync_skills(target_root=None, src_root=None):
@@ -572,6 +736,10 @@ def sync_skills(target_root=None, src_root=None):
       没有标记（用户自己的同名技能）          不覆盖，记 conflicts
     另有一种：用户禁用过（目录被改成了 <名字>.disabled）——不重新建一份，
     记 disabled。用户禁用过的技能不会被重新启用。
+
+    落点名：四个生产技能带 fc- 前缀（见 install_name），上表的「目标目录」说的是
+    带前缀的新落点。改名之前本工具装在无前缀名字下的那份，在装新落点之前先由
+    _adopt_old_slot 处理（只认领本工具装的、没被用户改过的），结果记 adopted / orphans。
 
     **返回值里带实际写入的路径**（target 与每个技能的 dst）。测试据此断言
     落点在临时目录下，而不是看测试脚本里设的环境变量。
@@ -588,7 +756,8 @@ def sync_skills(target_root=None, src_root=None):
         res = {"target": target, "src": src, "synced": [], "updated": [],
                "skipped": [], "disabled": [], "local_modified": [],
                "conflicts": [], "errors": {}, "paths": {},
-               "relinked": [], "short_circuited": False}
+               "relinked": [], "short_circuited": False,
+               "adopted": [], "orphans": []}
         if not os.path.isdir(src):
             res["errors"]["*"] = "内置技能目录不存在：%s" % src
             _record(res)
@@ -602,7 +771,7 @@ def sync_skills(target_root=None, src_root=None):
             # 短路也要把「写到了哪、上次是什么结果」原样带回，返回值的形状和
             # 真同步时一致——调用方（测试、设置页的状态）不能因为短路就拿不到路径
             for k in ("synced", "updated", "skipped", "disabled", "local_modified",
-                      "conflicts"):
+                      "conflicts", "adopted", "orphans"):
                 res[k] = list(_LAST.get(k) or [])
             res["paths"] = dict(_LAST.get("paths") or {})
             res["short_circuited"] = True
@@ -613,26 +782,35 @@ def sync_skills(target_root=None, src_root=None):
             log.info("清掉上次同步被中断留下的目录：%s", "、".join(swept))
         for name in BUILTIN_SKILLS:
             s = os.path.join(src, name)
-            dst = _safe_skill_dir(name, target)
+            # 落点名带前缀（fc-docx），与用户同名技能并存、不冲突（见 install_name）。
+            iname = install_name(name)
+            if iname != name:
+                # 改名之前本工具装在无前缀的名字下：先认领到新落点，再往下同步
+                # （见 _adopt_old_slot）。只动本工具装的、没被用户改过的
+                _adopt_old_slot(name, iname, target, res)
+            dst = _safe_skill_dir(iname, target)
             if not dst:
                 # 落点解析到了技能根之外。若那是因为落点上有个**悬空**的连接点
                 # （指向的位置早已不存在，2026-11-30 用户机器实锤：四个内置技能
                 # 被这种链接卡住、同步不出去），摘掉链接本身再按「不存在」重装。
                 # 只对干净的技能名动手；链接的目标还在的，_drop_dangling_link 不碰
                 from src import skills_repo as _sr
-                if _sr._plain_skill_name(name) and _sr._drop_dangling_link(os.path.join(target, name)):
+                if _sr._plain_skill_name(iname) and _sr._drop_dangling_link(os.path.join(target, iname)):
                     res["relinked"].append(name)
                     log.info("内置技能 %s 的落点原来是个失效的连接点，已摘掉换成内置技能（落点 %s）",
-                             name, os.path.join(target, name))
-                    dst = _safe_skill_dir(name, target)
+                             name, os.path.join(target, iname))
+                    dst = _safe_skill_dir(iname, target)
             if not dst:
                 from src import skills_repo as _sr
-                res["errors"][name] = _sr._why_skill_name_rejected(name, target)
+                res["errors"][name] = _sr._why_skill_name_rejected(iname, target)
                 continue
             res["paths"][name] = dst
             if not os.path.isdir(s):
                 res["errors"][name] = "源目录缺 %s" % name
                 continue
+            # frontmatter name 也跟着改：Claude Code 同时按目录名和 name 注册，
+            # 只改目录名会留一个旧的逻辑名指向内置版（见 _rewrite_skill_name）。
+            fm_name = iname if iname != name else None
             if os.path.isdir(dst):
                 marker = _read_marker(dst)
                 if marker is None:
@@ -640,8 +818,10 @@ def sync_skills(target_root=None, src_root=None):
                     continue
                 sig_src, files = _tree_digest(s)
                 changed = _user_changed(dst, marker)
-                if marker.get("hash") == sig_src and marker.get("files") == files \
-                        and not changed:
+                # marker.src_hash 是**源摘要**（不含落点改名影响），据此判源更新；
+                # 老 marker 没有 src_hash 时退回比 hash（保持向后兼容）
+                src_same = (marker.get("src_hash") or marker.get("hash")) == sig_src
+                if src_same and not changed:
                     res["skipped"].append(name)
                     continue
                 if changed:
@@ -649,7 +829,7 @@ def sync_skills(target_root=None, src_root=None):
                     continue
                 action = "updated"
             else:
-                dis = _safe_skill_dir(name + ".disabled", target)
+                dis = _safe_skill_dir(iname + ".disabled", target)
                 if dis and os.path.isdir(dis):
                     res["disabled"].append(name)        # 用户禁用过
                     continue
@@ -658,9 +838,10 @@ def sync_skills(target_root=None, src_root=None):
             try:
                 _install_tree(s, dst, {
                     "tool": "前端控制台", "skill": name, "hash": sig_src,
+                    "src_hash": sig_src,          # 源摘要：判「源更新没」用它
                     "files": files,
                     "synced_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                }, files)
+                }, files, frontmatter_name=fm_name)
                 res[action].append(name)
             except Exception as e:
                 res["errors"][name] = "%s: %s" % (type(e).__name__, e)
@@ -668,7 +849,8 @@ def sync_skills(target_root=None, src_root=None):
                      errors=res["errors"], synced=res["synced"],
                      updated=res["updated"], skipped=res["skipped"],
                      disabled=res["disabled"], local_modified=res["local_modified"],
-                     conflicts=res["conflicts"], paths=dict(res["paths"]))
+                     conflicts=res["conflicts"], paths=dict(res["paths"]),
+                     adopted=res["adopted"], orphans=res["orphans"])
         _record(res)
         return res
 
@@ -680,14 +862,21 @@ def _record(res):
                    disabled=res.get("disabled") or [],
                    local_modified=res.get("local_modified") or [],
                    conflicts=res.get("conflicts") or [],
+                   adopted=res.get("adopted") or [], orphans=res.get("orphans") or [],
                    errors=dict(res.get("errors") or {}))
 
 
 def sync_status():
-    """最近一次同步的状态（给 doc_tools_status 与设置页用）。"""
+    """最近一次同步的状态（给 doc_tools_status 与设置页用）。
+
+    各列表里的名字是**源名**（docx）；names 给出它在用户技能目录里的落点名
+    （fc-docx）——对 AI 和用户说话要用落点名，那是他们在技能列表里看得到的名字
+    （对抗审：原来状态文案说「内置技能 docx 被本地修改」，AI 去 ~/.claude/skills/
+    找 docx，找到的是用户自己的那份）。"""
     with _LOCK:
         d = dict(_STATUS)
     d["builtin"] = list(BUILTIN_SKILLS)
+    d["names"] = {n: install_name(n) for n in BUILTIN_SKILLS}
     d["src"] = skills_src_dir()
     return d
 

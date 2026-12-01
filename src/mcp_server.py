@@ -958,16 +958,27 @@ def tool_doc_tools_status(url, args):
 
     ds = j.get("doc_skills") or {}
     if isinstance(ds, dict):
+        # 各列表里是源名（docx）；对 AI 说落点名（fc-docx）——那是技能列表里看得到的
+        # 名字。老后端不给 names 映射时原样显示（2026-12-01 对抗审）
+        names = ds.get("names") if isinstance(ds.get("names"), dict) else {}
+
+        def shown(x):
+            return str(names.get(str(x), x))
         errs = ds.get("errors") or {}
         if isinstance(errs, dict) and errs:
             items.append("未能同步的内置技能：%s" % "、".join(
-                "%s（%s）" % (k, str(v)[:80]) for k, v in errs.items()))
+                "%s（%s）" % (shown(k), str(v)[:80]) for k, v in errs.items()))
         for label, key in (("被本地修改、未更新的内置技能", "local_modified"),
                            ("与自己安装的同名技能冲突、未覆盖", "conflicts"),
                            ("已禁用的内置技能", "disabled")):
             arr = ds.get(key) or []
             if arr:
-                items.append("%s：%s" % (label, "、".join(str(x) for x in arr)))
+                items.append("%s：%s" % (label, "、".join(shown(x) for x in arr)))
+        if ds.get("orphans"):
+            # 改名之前本工具装在无前缀名字下的那份，被用户改过所以没动；新版在带前缀的
+            # 落点。这里说的是旧目录，用源名（不映射）
+            items.append("旧版的内置技能还在、被改过所以没动（新版是带 fc- 前缀的那个）：%s"
+                         % "、".join(str(x) for x in ds["orphans"]))
     # Node 运行时不随 docenv（用户裁定 2026-11-30）：三个渲染脚本和 docx-js /
     # pptxgenjs 都靠它，缺了要如实说
     if node_state not in ("ok", "unknown"):

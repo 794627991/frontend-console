@@ -12,8 +12,10 @@
   off       纯官方直连（镜像完全不参与）
   <pid>     指定服务商优先；该家没覆盖的通道回退 auto 行为
 
-所有镜像 URL 均 2026-11-16 curl 实测 200/302（含 node msi/zip 与 git exe 的
-完整路径拼接）；换 URL 前必须重测——仓库铁律（_GIT_URL 曾 404 的教训）。
+pip / npm / node_bin / git_bin 四个通道的镜像 URL 均 2026-11-16 curl 实测 200/302（含
+node msi/zip 与 git exe 的完整路径拼接）；后加的三个通道（python_embed / github_rel /
+libreoffice，2026-11-30 起）见各自条目的注释。换 URL 前必须重测——仓库铁律
+（_GIT_URL 曾 404 的教训）。
 """
 
 # 服务商 → 各通道镜像基址（None = 该家不镜像此通道）
@@ -41,24 +43,37 @@ _PROVIDERS = {
                   "npm": None,
                   "node_bin": "https://mirrors.aliyun.com/nodejs-release",
                   "git_bin": None},
-      "tuna":      {"name": "清华 TUNA",
-                    "pip": "https://pypi.tuna.tsinghua.edu.cn/simple",
-                    "npm": None, "node_bin": None, "git_bin": None},
+    "tuna":      {"name": "清华 TUNA",
+                  "pip": "https://pypi.tuna.tsinghua.edu.cn/simple",
+                  "npm": None, "node_bin": None, "git_bin": None},
     "ustc":      {"name": "中国科大",
-                    "pip": "https://mirrors.ustc.edu.cn/pypi/simple/",
-                    "npm": None, "node_bin": None, "git_bin": None},
+                  "pip": "https://mirrors.ustc.edu.cn/pypi/simple/",
+                  "npm": None, "node_bin": None, "git_bin": None},
     "bfsu":      {"name": "北京外国语",
-                    "pip": "https://mirrors.bfsu.edu.cn/pypi/web/simple/",
-                    "npm": None, "node_bin": None, "git_bin": None},
+                  "pip": "https://mirrors.bfsu.edu.cn/pypi/web/simple/",
+                  "npm": None, "node_bin": None, "git_bin": None},
     # GitHub Releases 文件的加速中转（2026-11-30 加入，用户令 D29）。qpdf / pandoc /
     # poppler 只有 GitHub 一个来源，国内直连时通时断（2026-11-30 实测：同一个地址
     # 连续 5 次全败，过一会儿 5 次全通；npmmirror 等正规镜像站不收录它们）。
     # 中转站是第三方，内容可信度靠校验值把关：**只有登记了 sha256 的下载才走它**
-    # （见 res_install.doc_online_urls）。同日实测可达且大小与官方一致；
-    # ghproxy.net / ghfast.top / kkgithub 在同一网络下不通，没有采用。
-    "ghproxy":  {"name": "GitHub 加速 gh-proxy",
+    # （见 res_install.doc_online_urls）。
+    #
+    # 首选与备选（2026-12-01 用与产品相同的 Python 栈实测，用户令「一定优先国内
+    # 镜像」）：原先首选的 gh-proxy.com 在用户的网络里每次都报
+    # CERTIFICATE_VERIFY_FAILED: Missing Authority Key Identifier——查实是网络里的
+    # 深信服上网行为管理（证书签发者 SANGFOR-AC）对这个域名做了 HTTPS 解密，重签
+    # 的证书没有 AKI 扩展，Python 自带的 OpenSSL 3.5 严格校验直接拒绝；ghfast.top、
+    # gh.ddlc.top、gh.con.sh、ghps.cc、ghproxy.cc 同样被解密。三个 GitHub 文件因此
+    # 全部回退官方直连，「优先国内镜像」落空。ghproxy.net 证书正常、可达，三个
+    # 文件都在，总字节数与官方一致（qpdf 28,183,147、poppler 43,709,956）。
+    # 它在 11-30 的探测里是不通的——这类站随时间、随网络变，所以两个都登记、
+    # 逐个试，而不是只留一个。清华 / 华为云 / 中科大的 github-release 镜像目录、
+    # 淘宝的二进制镜像都不收录这三个项目（华为云返回的是网页，不是文件）。
+    "ghproxy":  {"name": "GitHub 加速 ghproxy.net",
                  "pip": None, "npm": None, "node_bin": None, "git_bin": None,
-                 "github_rel": "https://gh-proxy.com/https://github.com"},
+                 "github_rel": "https://ghproxy.net/https://github.com",
+                 # 同一通道的备用前缀：紧跟在主前缀之后、官方之前（见 github_release_urls）
+                 "github_rel_alt": ["https://gh-proxy.com/https://github.com"]},
 }
 # LibreOffice 通道只登记腾讯云（2026-11-30 真实下载实测）：清华、中科大、北外的
 # 高校镜像站对真实下载请求一律返回 403（只对探测请求头放行，光发 HEAD 会误判成
@@ -176,11 +191,22 @@ def docenv_python_urls(ver, fname):
 
 
 def github_release_urls(repo_path):
-    """GitHub Releases 文件候选（有序）：repo_path 如 qpdf/qpdf/releases/download/v12.4.2/x.zip。"""
+    """GitHub Releases 文件候选（有序）：repo_path 如 qpdf/qpdf/releases/download/v12.4.2/x.zip。
+
+    每个服务商的备用前缀（github_rel_alt）紧跟在它的主前缀之后——主前缀不通或
+    被解密时马上换下一个。官方排在哪由档位决定：智能档在最后兜底，官方优先档在
+    首位（后面才是主前缀、备用前缀）。"""
     official = "%s/%s" % (_OFFICIAL["github_rel"], repo_path)
     provs = {pid: "%s/%s" % (p["github_rel"], repo_path)
              for pid, p in _PROVIDERS.items() if p["github_rel"]}
-    return _order("github_rel", official, provs)
+    out = []
+    for u in _order("github_rel", official, provs):
+        out.append(u)
+        for pid, main in provs.items():
+            if u == main:
+                out += ["%s/%s" % (alt, repo_path)
+                        for alt in (_PROVIDERS[pid].get("github_rel_alt") or ())]
+    return out
 
 
 def libreoffice_urls(rel_path):

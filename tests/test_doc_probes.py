@@ -233,6 +233,42 @@ def test_docenv_timeout_is_unknown_not_missing(env, monkeypatch):
     assert st == "unknown" and "TimeoutExpired" in detail
 
 
+def test_docenv_with_a_bare_python_entry_is_stale_not_ok(env, monkeypatch):
+    """入口目录里混进了裸 python.exe（旧版制作脚本留下的）：探测必须判成过期（missing），
+    不能报「已就绪」。doc_tools.path_dirs 会把这个目录整个挡在 AI 会话的 PATH 外（免得
+    劫持裸 python），fc-python 也就跟着不在 PATH 上——技能脚本全找不到它；探测若还报
+    ok，没人会去重做（2026-12-01 评审）。不起子进程就下结论。
+
+    docenv_ready() 同一判据（2026-12-01 对抗审：探针判了过期，它没跟上——技能仍被告知
+    运行时在，注入了环境变量，脚本却找不到 fc-python）。"""
+    d = os.path.dirname(env.paths["fc_python"])
+    os.makedirs(d)
+    _touch(env.paths["fc_python"])
+    _docenv_with_node_libs(env)
+    os.makedirs(os.path.join(dt.docenv_dir(), "python", "Lib", "site-packages"))
+    calls = []
+    monkeypatch.setattr(res_boot.subprocess, "run",
+                        _fake_run(calls, _Run(out='{"py": "3.12.10", "bad": []}')))
+    assert dt.docenv_ready() is True
+    # 怎么补按形态说：源码形态有制作通道；安装包形态只能重装
+    for buildable, how in ((True, "到「设置 → 外部依赖安装」重做一次即可"),
+                           (False, "请用户重新安装前端控制台")):
+        monkeypatch.setattr(ri, "docenv_buildable", lambda b=buildable: b)
+        for bare in ("python.exe", "python3.exe", "pythonw.exe"):
+            _touch(os.path.join(d, bare))
+            st, ver, detail = res_boot.probe_docenv()
+            assert (st, ver) == ("missing", "") and bare in detail and how in detail, (bare, detail)
+            assert dt.docenv_ready() is False, bare
+            os.remove(os.path.join(d, bare))
+    # 同名目录也算（与发布守卫、制作脚本自检同一判据）
+    os.mkdir(os.path.join(d, "python.exe"))
+    assert res_boot.probe_docenv()[0] == "missing" and dt.docenv_ready() is False
+    os.rmdir(os.path.join(d, "python.exe"))
+    assert calls == []                                    # 判过期不需要起子进程
+    assert res_boot.probe_docenv() == ("ok", "3.12.10", "")   # 删掉之后回到正常探测
+    assert dt.docenv_ready() is True
+
+
 # ---- qpdf / pandoc / poppler ----
 
 @pytest.mark.parametrize("kind, flag", [("qpdf", "--version"), ("pandoc", "--version")])
@@ -653,13 +689,30 @@ def test_status_uses_get_on_the_status_route(monkeypatch):
 
 def test_status_reports_unsynced_skills(monkeypatch):
     import src.mcp_server as m
-    monkeypatch.setattr(m, "_get", lambda *a, **kw: {"ok": True, "items": [], "doc_skills": {
-        "local_modified": ["docx"], "conflicts": ["xlsx"], "disabled": ["pptx"]}})
+    base = {"ok": True, "items": [], "doc_skills": {
+        "local_modified": ["docx"], "conflicts": ["docx-viewer"], "disabled": ["pptx"],
+        "errors": {"pdf": "落点不在技能目录之内"}}}
+    monkeypatch.setattr(m, "_get", lambda *a, **kw: dict(base))
     out = m.tool_doc_tools_status("http://x", {})
+    # 老后端不给 names 映射：原样显示
     assert "被本地修改、未更新的内置技能：docx" in out
-    assert "与自己安装的同名技能冲突、未覆盖：xlsx" in out
     assert "已禁用的内置技能：pptx" in out
     assert "不要自行联网安装" not in out              # 没缺工具就不给安装指引
+    # 新后端给了 names：说落点名——AI 在技能列表里看到的是 fc-docx，去 ~/.claude/skills/
+    # 找 docx 找到的是用户自己的那份（2026-12-01 对抗审）
+    ds = dict(base["doc_skills"], names={"docx": "fc-docx", "pdf": "fc-pdf", "pptx": "fc-pptx",
+                                        "docx-viewer": "docx-viewer"},
+              orphans=["docx"], adopted=["pptx"])
+    monkeypatch.setattr(m, "_get", lambda *a, **kw: dict(base, doc_skills=ds))
+    out = m.tool_doc_tools_status("http://x", {})
+    assert "被本地修改、未更新的内置技能：fc-docx" in out
+    assert "未覆盖：docx-viewer" in out                  # viewer 不带前缀：映射前后一样
+    assert "已禁用的内置技能：fc-pptx" in out
+    assert "未能同步的内置技能：fc-pdf（落点不在技能目录之内）" in out
+    assert "旧版的内置技能还在、被改过所以没动（新版是带 fc- 前缀的那个）：docx" in out
+    assert "被本地修改、未更新的内置技能：docx\n" not in out
+    for line in out.split("\n"):
+        assert not line.endswith("：docx") or "旧版" in line, line   # 只有用来说旧目录的那句不带前缀
 
 
 def test_status_when_nothing_registered_or_unreadable(monkeypatch):
@@ -840,6 +893,59 @@ def test_installer_fails_cleanly_when_package_is_bad(tmp_path, env, monkeypatch,
     assert _read(str(env.rt / kind / "data" / "x.bin")) == b"payload"  # 旧版本的内容还在
     assert os.path.isfile(str(env.rt / kind / LAYOUT[kind][0]))
     assert ri.doc_tool_installed(kind) is True                        # 仍然算已装
+    assert [n for n in os.listdir(str(env.rt)) if ".new-" in n or ".old-" in n] == []
+
+
+def _stage_electron(tmp_path, sub="stage", name="electron-v45.4.1-win32-x64.zip", files=None):
+    """staging/electron/ 下放一个假的 Electron dist zip（install_from 已经把资源解到这里）。"""
+    d = tmp_path / sub / "electron"
+    d.mkdir(parents=True, exist_ok=True)
+    zp = d / name
+    with zipfile.ZipFile(str(zp), "w") as z:
+        for rel, body in (files or {"electron.exe": b"exe", "resources/default_app.asar": b"asar",
+                                    "chrome_100_percent.pak": b"pak"}).items():
+            z.writestr(rel, body)
+    return str(tmp_path / sub), zp
+
+
+def test_electron_installs_from_staging_then_skips_then_forces(tmp_path, env):
+    """Electron 运行时的离线安装器按安装器的约定写：(staging, say, force)，资源已经在
+    staging 里，结果由调用方记。它从 a683 换壳重构起就是半成品、也没有测试——函数体
+    用着签名里没有的 force，release 打包在 Cython 编译期就被拦下（2026-12-01 修）。"""
+    quiet = lambda m: None                             # noqa: E731
+    dst = env.rt / "electron"
+    stage, _zp = _stage_electron(tmp_path)
+    assert ri._INSTALLERS["electron"] is ri._install_electron
+    assert ri._install_electron(stage, quiet, False) is True
+    assert _read(str(dst / "electron.exe")) == b"exe" and (dst / "resources" / "default_app.asar").is_file()
+    assert (env.rt / ".electron_ok").is_file()
+    # 已装：跳过，现有的不动
+    _touch(str(dst / "mine.txt"), "keep")
+    log = []
+    assert ri._install_electron(stage, log.append, False) is False
+    assert any("已安装，跳过" in m for m in log) and (dst / "mine.txt").is_file()
+    # 强制重装：整个目录换掉，不留 .new- / .old-
+    assert ri._install_electron(stage, quiet, True) is True
+    assert not (dst / "mine.txt").exists() and _read(str(dst / "electron.exe")) == b"exe"
+    assert [n for n in os.listdir(str(env.rt)) if ".new-" in n or ".old-" in n] == []
+
+
+def test_electron_installer_fails_cleanly_and_keeps_the_working_copy(tmp_path, env):
+    """包里没有 zip、或者解出来是坏的：报错，不留半截，原先能用的那一版不动。"""
+    quiet = lambda m: None                             # noqa: E731
+    with pytest.raises(ri.InstallError, match="包内无 Electron"):
+        ri._install_electron(str(tmp_path / "nothing"), quiet, False)   # staging 里没有 zip
+    assert not (env.rt / "electron").exists()
+    stage, _zp = _stage_electron(tmp_path)
+    ri._install_electron(stage, quiet, False)                           # 先装好一版
+    bad, _ = _stage_electron(tmp_path, sub="bad", name="electron-v0.0.1-win32-x64.zip",
+                             files={"readme.txt": b"not an electron"})
+    # 原先的写法是先删掉现有的再解包——解出来是坏的，用户能用的运行时就没了。
+    # 现在先解到旁边、验过 electron.exe 才换位
+    with pytest.raises(ri.InstallError, match="缺 electron.exe"):
+        ri._install_electron(bad, quiet, True)
+    assert _read(str(env.rt / "electron" / "electron.exe")) == b"exe"
+    assert (env.rt / ".electron_ok").is_file()
     assert [n for n in os.listdir(str(env.rt)) if ".new-" in n or ".old-" in n] == []
 
 
@@ -1570,6 +1676,7 @@ def test_build_docenv_runs_the_script_and_streams_its_lines(env, monkeypatch):
                         lambda: (probed.append("qpdf") or ("ok", "12.4.2", "")))
     monkeypatch.delenv("PIP_INDEX_URL", raising=False)
     monkeypatch.setenv("npm_config_registry", "https://mine")    # 用户自己设过的不动
+    monkeypatch.setenv("PYTHONIOENCODING", "gbk")                # 调用方的是 gbk：读管道这边必须强制成 utf-8
     seen = _fake_docenv_proc(monkeypatch, out=["docenv 做于 x", "Python 3.12.10：库都能导入",
                                                "完成：D:/x/docenv"])
     assert ri._build_docenv(log.append, prog=lambda *a: progs.append(a)) is True
@@ -1587,8 +1694,11 @@ def test_build_docenv_runs_the_script_and_streams_its_lines(env, monkeypatch):
         "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip")
     assert kw["env"]["FC_DOCENV_QPDF_URLS"].split(";")[-1] == (
         "https://github.com/qpdf/qpdf/releases/download/v12.4.2/qpdf-12.4.2-msvc64.zip")
+    # 发起前先说明「制作中途不能打断」（2026-12-01 评审）：点「取消」后界面显示
+    # 「正在取消…」，但这一项其实要做到完才停——只写在函数注释里用户看不见
     # 脚本的每一行都进了安装日志；进度是「不确定进度」，标签跟着脚本的最新一行
     assert [l.strip() for l in log if l.startswith("  ")] == [
+        "制作中途不能打断（半路杀掉会留下几十 MB 的暂存目录）：现在点「取消」，这一项做完才停",
         "docenv 做于 x", "Python 3.12.10：库都能导入", "完成：D:/x/docenv"]
     assert progs and all(p[:2] == (None, 0) for p in progs)
     assert progs[0][2].startswith("文档运行时 · docenv 做于 x")
@@ -1597,6 +1707,33 @@ def test_build_docenv_runs_the_script_and_streams_its_lines(env, monkeypatch):
     seen = _fake_docenv_proc(monkeypatch, out=["完成"])
     ri._build_docenv(lambda m: None, force=True)
     assert seen[0][0][-1] == "--force"
+
+
+def test_docenv_build_env_keeps_what_the_user_set_under_any_case(monkeypatch):
+    """用户自己设过的（pip 源、npm 源、下载候选）一律优先，而且不管写成什么大小写，
+    传给脚本的只有一份大写的——Windows 的环境变量不分大小写，大小写两份传给子进程
+    会让脚本读到哪份看运气。设成空串的当没设：按档位给（下载候选）或不给（编码）。"""
+    monkeypatch.setattr(ri, "_mirrors", _mirrors_stub)
+    base = {"pip_index_url": "https://mine-pip", "Npm_Config_Registry": "https://mine-npm",
+            "Fc_Docenv_Qpdf_Urls": "https://mine/q.zip", "FC_DOCENV_PY_URLS": "",
+            "PYTHONIOENCODING": "gbk", "PATH": "x"}
+    env = ri.docenv_build_env(base=base, capture=True)
+    assert env["PIP_INDEX_URL"] == "https://mine-pip"          # 用户设过的优先，只留一份
+    assert env["NPM_CONFIG_REGISTRY"] == "https://mine-npm"
+    assert env["FC_DOCENV_QPDF_URLS"] == "https://mine/q.zip"
+    py = env["FC_DOCENV_PY_URLS"].split(";")                    # 空串当没设：按档位给
+    assert py[0].startswith("https://registry.npmmirror.com/-/binary/python/")
+    assert py[-1].startswith("https://www.python.org/ftp/python/")
+    assert env["PYTHONIOENCODING"] == "utf-8"                   # 读管道的一方强制成 utf-8
+    assert env["PATH"] == "x"                                   # 不相干的原样带过去
+    names = [k.upper() for k in env]
+    assert len(names) == len(set(names)), "同一个变量出现了大小写两份：%s" % sorted(env)
+    # 取不到档位：四个键都不设，脚本用内置的国内镜像在前（对抗审核对过，这里钉住）
+    def boom():
+        raise RuntimeError("config 读不了")
+    monkeypatch.setattr(ri, "_mirrors", boom)
+    env = ri.docenv_build_env(base={"PATH": "x"}, capture=False)
+    assert env == {"PATH": "x"}
 
 
 def test_build_docenv_failures_name_the_reason(env, monkeypatch):
@@ -1674,19 +1811,23 @@ def test_net_check_probes_the_docenv_downloads_in_source_form(monkeypatch):
     monkeypatch.setattr(ri, "docenv_buildable", lambda: True)
     out = ri.net_check()
     assert out["docenv"]["ok"] and out["qpdf"]["ok"]
-    for k in ri.DOCENV_KINDS:                           # 先探首选源，通了就不必再探官方
+    for k in ri.DOCENV_KINDS:                           # 候选逐个都探，任一可达就算能装
         assert ri.doc_online_urls(k)[0] in seen, k
-    # 首选源不通时官方兜底——只探官方会把能装的报成不可达，只探首选则镜像一挂就全瘫
-    seen.clear()
+    # 首选源不通时换下一个候选——只探官方会把能装的报成不可达，只探首选则镜像一挂就全瘫。
+    # 对抗审：原来只探首尾两个，主加速站与官方都不通、只有备用前缀通时，预检说不可达
+    # 而真实下载其实能成
+    for dead, via in (("https://ghproxy.net/", "https://gh-proxy.com/"),
+                      ("https://gh", "https://github.com/qpdf/")):
+        seen.clear()
 
-    def open_(req, timeout=None):
-        seen.append(req.full_url)
-        if req.full_url.startswith("https://gh-proxy.com/"):
-            raise OSError("timed out")                  # 加速站今天不通
-        return _OkResp()
-    monkeypatch.setattr(urllib.request, "urlopen", open_)
-    out = ri.net_check(["qpdf"])
-    assert out["qpdf"]["ok"] and out["qpdf"]["via"].startswith("https://github.com/qpdf/")
+        def open_(req, timeout=None, dead=dead):
+            seen.append(req.full_url)
+            if req.full_url.startswith(dead):
+                raise OSError("timed out")                  # 这些站今天不通
+            return _OkResp()
+        monkeypatch.setattr(urllib.request, "urlopen", open_)
+        out = ri.net_check(["qpdf"])
+        assert out["qpdf"]["ok"] and out["qpdf"]["via"].startswith(via), (dead, out["qpdf"])
     # 安装包形态：不探（没有这条通道，探了也装不了）
     monkeypatch.setattr(ri, "docenv_buildable", lambda: False)
     assert not (set(ri.DOCENV_KINDS) & set(ri.net_check()))
@@ -1702,19 +1843,38 @@ def _load_script(name):
     return mod
 
 
-def test_docenv_download_candidates_end_with_the_official_urls():
+def test_docenv_download_candidates_end_with_the_official_urls(monkeypatch):
     """候选里的官方地址就是制作脚本真去下的那两个（两处同源），官方恒在最后兜底；
-    制作脚本认的环境变量名与 _build_docenv 传的对得上。"""
+    docenv_build_env 传给脚本的候选与产品按档位排出来的一致，脚本认的环境变量名
+    对得上；没收到候选时脚本自己的内置顺序也是国内镜像在前。"""
     bde = _load_script("build_docenv")
+    monkeypatch.setattr(ri, "_mirrors", _mirrors_stub)
+    for name in ("FC_DOCENV_PY_URLS", "FC_DOCENV_QPDF_URLS"):
+        monkeypatch.delenv(name, raising=False)
     assert ri.doc_online_urls("docenv")[-1] == bde.PY_EMBED["url"]
     assert ri.doc_online_urls("qpdf")[-1] == bde.QPDF["url"]
     assert bde.PY_EMBED["urls_env"] == "FC_DOCENV_PY_URLS"
     assert bde.QPDF["urls_env"] == "FC_DOCENV_QPDF_URLS"
-    # 脚本单独运行时的内置镜像兜底，指向的也是同一个文件
+    # 脚本单独运行时的内置国内镜像，指向的也是同一个文件；没收到候选时它排在官方前面
     assert bde._BUILTIN_MIRRORS["python"] + "3.12.10/python-3.12.10-embed-amd64.zip" \
         == ri.doc_online_urls("docenv")[0]
     assert bde._BUILTIN_MIRRORS["qpdf"] + ri.DOCENV_DL["qpdf"] \
         == ri.doc_online_urls("qpdf")[0]
+    assert bde._download_candidates(bde.PY_EMBED) == [
+        bde._BUILTIN_MIRRORS["python"] + "3.12.10/python-3.12.10-embed-amd64.zip", bde.PY_EMBED["url"]]
+    assert bde._download_candidates(bde.QPDF) == [
+        bde._BUILTIN_MIRRORS["qpdf"] + ri.DOCENV_DL["qpdf"], bde.QPDF["url"]]
+    # 传进去的候选（设置页「制作」与打包前那次都经 docenv_build_env）：首位是国内
+    # 镜像、官方在最后，与预检和在线安装用的是同一份；脚本读到它就只试这些
+    env = ri.docenv_build_env()
+    assert env["FC_DOCENV_PY_URLS"].split(";") == ri.doc_online_urls("docenv")
+    assert env["FC_DOCENV_QPDF_URLS"].split(";") == ri.doc_online_urls("qpdf")
+    assert env["FC_DOCENV_QPDF_URLS"].split(";")[0].startswith("https://ghproxy.net/")
+    monkeypatch.setenv("FC_DOCENV_QPDF_URLS", env["FC_DOCENV_QPDF_URLS"])
+    assert bde._download_candidates(bde.QPDF) == ri.doc_online_urls("qpdf")
+    # 用户自己设过的优先，不被档位覆盖
+    monkeypatch.setenv("FC_DOCENV_QPDF_URLS", "https://mine/q.zip")
+    assert ri.docenv_build_env()["FC_DOCENV_QPDF_URLS"] == "https://mine/q.zip"
 
 
 def test_doc_download_candidates_follow_the_mirror_mode(monkeypatch):
@@ -1723,11 +1883,22 @@ def test_doc_download_candidates_follow_the_mirror_mode(monkeypatch):
     real_mode, auto = mirrors.mode, None
     monkeypatch.setattr(mirrors, "mode", lambda: "auto")
     auto = ri.doc_online_urls("qpdf")
-    assert auto[0].startswith("https://gh-proxy.com/") and len(auto) == 2
+    # 首选 ghproxy.net、备用 gh-proxy.com（同一通道的主备前缀），官方恒在最后
+    # （2026-12-01 实测：gh-proxy.com 在用户的网络里被深信服解密、证书校验必败。
+    # 原先它排在首位，三个 GitHub 文件全回退了官方直连，「优先国内镜像」落空）
+    GH = mirrors._OFFICIAL["github_rel"] + "/"              # DOCENV_DL 里已是「仓库/…/文件」
+    path = ri.DOCENV_DL["qpdf"]
+    official = GH + path
+    assert auto == ["https://ghproxy.net/" + GH + path,
+                    "https://gh-proxy.com/" + GH + path,
+                    official]
     monkeypatch.setattr(mirrors, "mode", lambda: "official")      # 官方优先、加速兜底
-    assert ri.doc_online_urls("qpdf") == list(reversed(auto))
+    # 官方优先时镜像之间的主备次序不变（不是把整个列表倒过来）
+    assert ri.doc_online_urls("qpdf") == [auto[-1]] + auto[:-1]
     monkeypatch.setattr(mirrors, "mode", lambda: "off")           # 纯官方
     assert ri.doc_online_urls("qpdf") == [auto[-1]]
+    monkeypatch.setattr(mirrors, "mode", lambda: "ghproxy")       # 指定服务商：主备次序不变
+    assert ri.doc_online_urls("qpdf") == auto
     monkeypatch.setattr(mirrors, "mode", lambda: "auto")
     for k in THREE:                                    # 三项也按档位；官方在最后
         c = ri.doc_online_urls(k)
@@ -1786,6 +1957,60 @@ def test_download_from_sources_switches_then_retries_and_lists_reasons(online, m
     assert not (online.tmp / "r.part").exists()        # 半截的 .part 不留
 
 
+def test_source_that_fails_certificate_check_is_not_retried(online, monkeypatch):
+    """证书校验没过的源第二轮不再试（2026-12-01 实测：用户网络里的深信服上网行为
+    管理对一批 GitHub 加速站做了 HTTPS 解密，重签的证书缺 AKI，OpenSSL 3.5 直接拒绝——
+    这不是网络不通，同一个源换几次都一样）。别的源照旧再试一轮；全是证书失败时不白等
+    那几秒。报错里说的是「证书校验没过」的人话，原始原因也带着。"""
+    import ssl
+    import time
+    import urllib.error
+    waits, calls, logs = [], [], []
+    online.mp.setattr(ri, "_DL_RETRY_WAIT", 7)
+    monkeypatch.setattr(time, "sleep", waits.append)
+    cert = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Missing Authority " \
+           "Key Identifier (_ssl.c:1082)"
+    a, b = "https://gh-proxy.com/x.zip", "https://github.com/x.zip"
+
+    def dl(url, part, should_cancel=None, say=None):
+        calls.append(url)
+        if url == a:                                    # 被解密的那个
+            raise urllib.error.URLError(ssl.SSLCertVerificationError(1, cert))
+        raise OSError("timed out")                      # 官方直连时通时断
+    monkeypatch.setattr(ri, "_download_doc_package", dl)
+    with pytest.raises(ri.InstallError, match="下载失败.*证书校验没过.*timed out"):
+        ri._download_from_sources([a, b], str(online.tmp / "p.part"), "X", None, logs.append)
+    assert calls == [a, b, b]                 # 证书失败的 a 第二轮不再试，超时的 b 照旧
+    assert waits == [7]                       # 等一轮再试的几秒还在（给 b）
+    assert any("证书校验没过" in m and "上网行为管理" in m and "CERTIFICATE_VERIFY_FAILED" in m
+               for m in logs)
+    # 全是证书失败：不等那几秒，直接报，每个源只试一次
+    calls.clear()
+    waits.clear()
+
+    def all_cert(url, part, should_cancel=None, say=None):
+        calls.append(url)
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, cert))
+    monkeypatch.setattr(ri, "_download_doc_package", all_cert)
+    with pytest.raises(ri.InstallError, match="下载失败.*2 个源.*证书校验没过.*证书校验没过") as info:
+        ri._download_from_sources([a, b], str(online.tmp / "q.part"), "X", None, logs.append)
+    assert calls == [a, b] and waits == []
+    # 指路的那句放在最前面：调用方会把这条消息截到 300 字存进结果，原因多了会把结尾的
+    # 指引切掉（对抗审）
+    assert info.value.args[0].index("离线资源包") < info.value.args[0].index("各源的原因")
+    assert "离线资源包" in str(info.value)[:300]
+    # 不是证书问题的异常：原样给出一截，不当成证书失败
+    why, bad = ri._dl_err(OSError("[SSL: CERTIFICATE_VERIFY_FAILED] look-alike"))
+    assert bad is True                                # 只认这个标记，不管异常是什么类
+    assert "多半" in why and "证书过期" in why         # 同一个码也出自证书过期、时间不对：不说死
+    why, bad = ri._dl_err(OSError("Connection reset by peer"))
+    assert bad is False and why == "Connection reset by peer"
+    why, bad = ri._dl_err(urllib.error.URLError(OSError("timed out")))
+    assert bad is False and why == "timed out"        # 取 reason 的，不带 <urlopen error …>
+    why, bad = ri._dl_err(urllib.error.HTTPError("https://x/y.zip", 404, "Not Found", {}, None))
+    assert bad is False and why == "HTTP 404 Not Found"   # 带上状态码，别只说「Not Found」
+
+
 def test_docenv_download_tries_candidates_then_a_second_round(tmp_path, monkeypatch):
     """制作脚本的下载：一个地址不行换下一个；一轮全败隔一会儿再来一轮；校验不过
     不换源；候选可以经环境变量传进来（换哪个源下到的都该是同一个文件）。"""
@@ -1817,26 +2042,27 @@ def test_docenv_download_tries_candidates_then_a_second_round(tmp_path, monkeypa
 
     def get(sub):
         return bde.download(spec, str(tmp_path / sub))
-    # 没人传候选：官方在前、内置镜像兜底；官方不通就换镜像，一次成
+    # 没人传候选：内置的国内镜像在前、官方兜底（2026-12-01 用户令「一定优先国内
+    # 镜像」，原先是官方在前）；镜像不通就换官方，一次成
     box["left"] = 1
-    assert get("a").endswith(spec["file"]) and seen == [official, mirror]
+    assert get("a").endswith(spec["file"]) and seen == [mirror, official]
     # 境外直连时通时断：第一轮全败，再来一轮就成
     seen.clear()
     box["left"] = 2
-    assert get("b").endswith(spec["file"]) and seen == [official, mirror, official]
+    assert get("b").endswith(spec["file"]) and seen == [mirror, official, mirror]
     # 都不通：报错里把每个地址和原因都列出来，半截文件不留
     seen.clear()
     box["left"] = 99
-    with pytest.raises(bde.Fail, match="下载失败.*python.org.*timed out.*npmmirror.*timed out"):
+    with pytest.raises(bde.Fail, match="下载失败.*npmmirror.*timed out.*python.org.*timed out"):
         get("c")
-    assert seen == [official, mirror, official, mirror]
+    assert seen == [mirror, official, mirror, official]
     assert os.listdir(str(tmp_path / "c")) == []
-    # 校验不过不换源：官方下到的内容不对，直接报错
+    # 校验不过不换源：镜像下到的内容不对，直接报错
     seen.clear()
     box["left"], box["payload"] = 0, body + b"x"
     with pytest.raises(bde.Fail, match="大小不对"):
         get("d")
-    assert seen == [official]
+    assert seen == [mirror]
     # 候选经环境变量传进来（分号分隔；首尾空白不算），就只试这些
     monkeypatch.setenv("FC_DOCENV_PY_URLS", " https://a/x.zip ; https://b/x.zip ")
     seen.clear()
@@ -1847,7 +2073,7 @@ def test_docenv_download_tries_candidates_then_a_second_round(tmp_path, monkeypa
     monkeypatch.setenv("FC_DOCENV_PY_URLS", "")
     seen.clear()
     box["left"] = 0
-    assert get("f").endswith(spec["file"]) and seen == [official]
+    assert get("f").endswith(spec["file"]) and seen == [mirror]
 
 
 def test_status_route_says_whether_to_auto_prepare(client_res, monkeypatch):
@@ -1896,18 +2122,41 @@ def _fake_build_run(monkeypatch, codes):
 def test_packaging_prepares_docenv_and_never_ships_without_it(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "_test_identity", lambda: False)
     script = os.path.join(build.BASE, "tools", "build_docenv.py")
-    # 已经做好：只自检一次，不制作
+    # 只跑一次、不带参数：没做过、制作输入变了、自检不过都由脚本自己判断
+    # （原先先跑 --check 再决定：它只跑探针、不比对制作输入，过期但还能跑的旧运行时
+    # 会被放行——2026-12-01 评审）
+    calls = _fake_build_run(monkeypatch, [0])
+    monkeypatch.setattr(ri, "_mirrors", _mirrors_stub)
+    for name in ("PIP_INDEX_URL", "NPM_CONFIG_REGISTRY", "FC_DOCENV_PY_URLS", "FC_DOCENV_QPDF_URLS"):
+        monkeypatch.delenv(name, raising=False)
+    build._ensure_docenv_for_packaging()
+    assert [c[0] for c in calls] == [[sys.executable, script]]
+    assert calls[0][1]["cwd"] == build.BASE
+    # 环境变量按镜像档位传，与设置页的「制作」同一份（2026-12-01 用户令「一定优先
+    # 国内镜像」）：原先这里什么都不传，脚本官方在前、pip/npm 用默认配置，四个下载
+    # 都没优先国内镜像
+    env = calls[0][1]["env"]
+    assert env["PIP_INDEX_URL"] == "https://p0" and env["NPM_CONFIG_REGISTRY"] == "https://r0"
+    q = env["FC_DOCENV_QPDF_URLS"].split(";")
+    assert q[0].startswith("https://ghproxy.net/") and q[-1].startswith("https://github.com/qpdf/")
+    assert env["FC_DOCENV_PY_URLS"].split(";")[-1].startswith("https://www.python.org/ftp/python/")
+    # 打包路径不强制 PYTHONIOENCODING：输出直接进打包窗口，编码跟调用方走。调用方设了
+    # 什么就保留什么，没设就不凭空加（对抗审：环境里本来就是 utf-8 时「等于环境值」恒真）
+    monkeypatch.setenv("PYTHONIOENCODING", "gbk")
     calls = _fake_build_run(monkeypatch, [0])
     build._ensure_docenv_for_packaging()
-    assert [c[0] for c in calls] == [[sys.executable, script, "--check"]]
-    assert calls[0][1]["cwd"] == build.BASE
-    # 没做好或过期：自动做一次（脚本幂等、事务化），做完就过
-    calls = _fake_build_run(monkeypatch, [1, 0])
+    assert calls[0][1]["env"].get("PYTHONIOENCODING") == "gbk"
+    monkeypatch.delenv("PYTHONIOENCODING")
+    calls = _fake_build_run(monkeypatch, [0])
     build._ensure_docenv_for_packaging()
-    assert [c[0] for c in calls] == [[sys.executable, script, "--check"], [sys.executable, script]]
-    # 做不成：停，不出残缺的包
-    _fake_build_run(monkeypatch, [1, 1])
+    assert "PYTHONIOENCODING" not in calls[0][1]["env"]
+    # 做不成：停，不出残缺的包，也不再跑第二遍
+    _fake_build_run(monkeypatch, [1])
     with pytest.raises(SystemExit, match="禁止发布"):
+        build._ensure_docenv_for_packaging()
+    # 重做之后自检仍不过（退出码 3）：话要说到安全软件上，不能还是「联网后重跑」
+    _fake_build_run(monkeypatch, [3])
+    with pytest.raises(SystemExit, match="安全软件"):
         build._ensure_docenv_for_packaging()
     # 连制作脚本都没有
     monkeypatch.setattr(build, "BASE", str(tmp_path))
@@ -1939,18 +2188,23 @@ def test_offline_package_fills_in_missing_doc_tools(tmp_path, monkeypatch):
         build._ensure_doc_tools_cached(None)
 
 
-def test_packaging_scripts_do_nothing_under_test_identity(monkeypatch):
-    """闸门：测试身份下打包脚本的自检不调制作脚本（它真的会联网）。"""
+def test_packaging_scripts_do_nothing_under_test_identity(monkeypatch, capsys):
+    """闸门：测试身份下打包脚本的自检不调制作脚本（它真的会联网）。跳过要说出来
+    （2026-12-01 对抗审）：用户自己的终端里若残留着这两个变量，静默跳过之后下面的
+    发布守卫只查 docenv 在不在，过期的运行时就原样打进包里。"""
     monkeypatch.setenv("FC_TEST_CHILD", "1")
     calls = _fake_build_run(monkeypatch, [1, 1])
     build._ensure_docenv_for_packaging()
     build._ensure_doc_tools_cached(None)
     assert calls == []
+    out = capsys.readouterr().out
+    assert "测试身份" in out and "FC_STATE_DIR" in out and "过期的文档运行时会原样进包" in out
     monkeypatch.delenv("FC_TEST_CHILD")
     monkeypatch.setenv("FC_STATE_DIR", "x")
     build._ensure_docenv_for_packaging()
     build._ensure_doc_tools_cached(None)
     assert calls == []
+    assert "测试身份" in capsys.readouterr().out
 
 
 def test_build_guard_requires_docenv_and_offline_entry_fills_in_the_three():
@@ -1965,15 +2219,18 @@ def test_build_guard_requires_docenv_and_offline_entry_fills_in_the_three():
 def test_frontend_auto_prepares_doc_tools_only_in_source_form():
     r = _web("resources.js")
     assert "var DOC_AUTO_KINDS = ['docenv', 'qpdf', 'pandoc', 'poppler', 'libreoffice']" in r
-    assert "if (!st || !st.doc_auto) return;" in r                 # 安装包形态不触发
-    assert "autoInstallDoc(st);" in r                              # 打开工具时发起
-    # 任何任务结束后接着看文档工具还缺不缺（_resTaskEnded）；不靠发起者的 onDone
-    assert "resRefresh().then(function (st) { autoInstallDoc(st); });" in r
+    body = r[r.index("function autoInstallDoc(st)"):][:900]
+    assert "if (!st || !st.doc_auto) return _resNone();" in body  # 安装包形态不触发
+    # 用户点过「忽略」的不自动装（与四项同一规则）
+    assert "ignored.indexOf(it.kind) < 0" in body
     assert "var model = _resBarModel(miss, _resDocBusy);" in r
     assert "正在自动准备文档工具" in r
-    # 用户点过「忽略」的不自动装（与四项同一规则）
-    i = r.index("function autoInstallDoc(st)")
-    assert "ignored.indexOf(it.kind) < 0" in r[i:i + 900]
+    # 打开工具时与每次任务结束都经同一个串行入口（四项优先，四项没有可装的才轮到
+    # 文档工具）。行为由 tests/js/res-follow.test.mjs 测，这里只钉两个调用点都在
+    assert "return _resAutoChain(st);" in r[r.index("function boot()"):][:600]
+    ended = r[r.index("function _resTaskEnded(s, o)"):]
+    # 收尾先刷新状态、读不到就补画红条，然后经同一个串行入口接着看（对抗审后改的写法）
+    assert "resRefresh().then(function (st) { if (!st) repaint(); return _resAutoChain(st); })" in ended
 
 
 # =====================================================================

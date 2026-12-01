@@ -51,7 +51,8 @@ function loadLaunchPage() {
 function loadPdfLib() {
   try { return require('pdf-lib'); } catch (_) {}
   throw new Error(
-    '找不到 pdf-lib。它是随前端控制台安装包自带的 Node 库，设置页装不了它：'
+    '找不到 pdf-lib。它是随前端控制台安装包自带的 Node 库'
+    + '（源码形态下可在设置页制作，安装包形态装不了）：'
     + '缺失说明安装包不完整，请用户重新安装前端控制台');
 }
 

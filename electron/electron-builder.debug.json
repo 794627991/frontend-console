@@ -46,5 +46,9 @@
     "shortcutName": "前端控制台",
     "artifactName": "前端控制台调试版-Setup-${version}.exe",
     "deleteAppDataOnUninstall": false
-  }
+  },
+  "electronLanguages": [
+    "zh-CN",
+    "en-US"
+  ]
 }

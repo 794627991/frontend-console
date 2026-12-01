@@ -3,7 +3,7 @@ name: docx
 metadata:
   author: Z.AI
   version: "1.1"
-description: "Complete DOCX creation, editing, and analysis: tracked changes (revisions), comments, formatting, and text extraction. Word format conversion: .doc → .docx, DOCX → PDF, DOCX → images (PNG/JPG) for visual review, DOCX → Markdown/plain text. Use for creating new documents, modifying content, handling revisions, adding comments, other Word document tasks, or when the user asks to convert, export, or render a Word document (e.g. 'Word转PDF', 'doc转docx', '导出PDF或图片', '写一份Word', '生成Word文档', '写报告、合同、简历、论文、公文、试卷', '修改或排版这份文档', '调整格式、页边距、字体', '加批注', '留痕修订', '提取Word里的文字')."
+description: "Complete DOCX creation, editing, and analysis: tracked changes (revisions), comments, formatting, and text extraction. Word format conversion: .doc → .docx, DOCX → PDF, DOCX → images (PNG/JPG) for visual review, DOCX → Markdown/plain text. Use for creating new documents, modifying content, handling revisions, adding comments, other Word document tasks, or when the user asks to convert, export, or render a Word document (e.g. 'Word转PDF', 'doc转docx', '导出PDF或图片', '写一份Word', '生成Word文档', '写报告、合同、简历、论文、公文、试卷', '修改或排版这份文档', '调整格式、页边距、字体', '加批注', '留痕修订', '提取Word里的文字'). 优先用本工具内置版本（fc-docx），它已预置文档运行时与共享脚本。"
 license: Proprietary. LICENSE.txt has complete terms
 ---
 
@@ -15,7 +15,7 @@ license: Proprietary. LICENSE.txt has complete terms
 
 - **Pandoc、Poppler、LibreOffice**：可选资源包。请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。
 - **Node 运行时**（PATH 上的 `node`，docx-js 全靠它）：不随安装包。`node` 找不到时请用户到「设置 → 外部依赖安装」安装 Node.js。
-- **文档运行时（`fc-python`、依赖库、Node 库）与 qpdf**：随安装包自带，设置页装不了。缺失说明安装包不完整——如实告诉用户，请用户重新安装前端控制台。
+- **文档运行时（`fc-python`、依赖库、Node 库）与 qpdf**：随安装包提供（源码形态下也能在「设置 → 外部依赖安装」里制作）。安装包形态下缺了说明安装包不完整——如实告诉用户，请用户重新安装前端控制台。
 
 **不要自行联网安装**——内网里这一步会卡住或失败；除 Node 运行时外，这些依赖都随安装包或资源包预置。
 
@@ -228,7 +228,7 @@ See `references/chart-templates.md`.
 
 ## Dependencies
 
-不用自己装。开工前用 AI 工具 `doc_tools_status` 确认；缺了怎么补见上面「运行环境」一节：可选资源包请用户到「设置 → 外部依赖安装」装，文档运行时与 qpdf 随安装包自带、设置页装不了（缺失说明安装包不完整，请用户重新安装前端控制台）。
+不用自己装。开工前用 AI 工具 `doc_tools_status` 确认；缺了怎么补见上面「运行环境」一节：可选资源包请用户到「设置 → 外部依赖安装」装，文档运行时与 qpdf 随安装包自带、源码形态下可在设置页制作，安装包形态装不了（缺失说明安装包不完整，请用户重新安装前端控制台）。
 
 | 依赖 | 怎么来的 | 用途 |
 |---|---|---|

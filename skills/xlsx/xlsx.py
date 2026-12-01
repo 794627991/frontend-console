@@ -51,7 +51,7 @@ try:
     from openpyxl.utils import get_column_letter, column_index_from_string
     from openpyxl.utils.cell import coordinate_from_string
 except ImportError:
-    print("Error: openpyxl required: 它属于随安装包自带的文档运行时，缺了说明安装不完整——请告诉用户重新安装前端控制台；不要自行安装", file=sys.stderr)
+    print("Error: openpyxl required: 它属于随安装包自带的文档运行时，不要自行安装——源码形态下可在「设置 → 外部依赖安装」里制作，安装包形态下缺了说明安装不完整、请告诉用户重新安装前端控制台", file=sys.stderr)
     sys.exit(1)
 
 

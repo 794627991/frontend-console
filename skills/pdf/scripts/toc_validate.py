@@ -698,7 +698,7 @@ def check_pdf(pdf_path: str) -> dict[str, Any]:
     except ImportError:
         return make_result(source, "pdf-toc",
                            [make_item("DEPENDENCY_MISSING",
-                                      "pdfplumber is not installed: 它随前端控制台安装包自带，设置页装不了——缺少时告诉用户安装包不完整、请重新安装前端控制台；不要自行安装",
+                                      "pdfplumber is not installed: 它随前端控制台提供，不要自行安装——告诉用户用 AI 工具 doc_tools_status 查怎么补（源码形态：在「设置 → 外部依赖安装」里制作；安装包形态：安装包不完整，请重新安装前端控制台）",
                                       "error")],
                            [], [])
 
