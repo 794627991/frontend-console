@@ -133,6 +133,53 @@ def test_debug_packaging_kept():
     assert '_publish_debug' not in build
 
 
+def test_release_publishes_setup_only():
+    """2026-12-01 用户令：升级 zip 这个不要，发布完全用安装包。
+
+    正式版的 _publish()（把后端目录打成 <名字>-v<版本>.zip + 清单）已删：那套 zip
+    升级器在安装包形态下会把 resources\\backend\\ 当成整个应用去替换——壳不换、
+    起不来。发布函数改为 _publish_setup()（由 打包.bat 第 3 步 build.py --publish 调），
+    清单登记安装包 + sha256；客户端升级器不再有解压、写 update.bat 的那套。"""
+    build = _read("src/build.py")
+    assert "def _publish_setup():" in build and '"--publish" in sys.argv' in build
+    assert "def _publish(app_dir):" not in build and "_publish(app_dir)" not in build
+    assert '%s-v%s.zip" % (APP_NAME, APP_VERSION)' not in build      # 旧 zip 名的拼法
+    assert '"format": "zip"' not in build and "import zipfile" not in build
+    with open(os.path.join(ROOT, "打包.bat"), "rb") as f:
+        bat = f.read().decode("gbk")
+    assert 'src\\build.py --publish' in bat and "[3/3]" in bat
+    assert "升级 zip +" not in bat and "一键三产物" not in bat
+    up = _read("src/updater.py")
+    for gone in ("_safe_unzip", "_write_bat", "_locate_app_root", "_request_quit"):
+        assert gone not in up, gone
+    assert '"--fc-install-update"' in up and '!= "setup"' in up
+
+
+def test_setup_update_wiring_is_consistent_across_shell_and_frontend():
+    """在线升级链的三处契约：后端起的开关名、壳认的开关名与安装器参数、preload 的
+    失败通知通道。任何一处改了名，这条链就静默断掉。"""
+    def rd(*parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+            return f.read()
+    main = rd("electron", "main.js")
+    pre = rd("electron", "preload.js")
+    up = rd("src", "updater.py")
+    assert '"--fc-install-update"' in up and "'--fc-install-update'" in main
+    assert "fc:update-failed" in main and "fc:update-failed" in pre
+    assert "onUpdateFailed" in pre and "onUpdateFailed" in rd("web", "js", "init.js")
+    # 顺序是关键：安装器必须在后端优雅收尾之后才拉起（见 AGENTS.md）
+    i = main.index("function runInstallerAndQuit(setup) {")
+    body = main[i:main.index("\n}\n", i)]
+    assert body.index("backendQuitGraceful()") < body.index("spawn(pkg") < body.index("app.quit()")
+    # 只传 --updated：可见安装向导（2026-12-01 用户令：不要静默安装——安装过程
+    # 用户看不到像话吗）。参数里不许再出现静默开关
+    assert "spawn(pkg, ['--updated']," in body
+    assert "'/S'" not in body, "升级的安装器不许静默"
+    assert "/allusers" not in body.split("spawn(pkg")[1].split(")")[0]   # 会触发提权
+    # run 自己把路径重新过一遍校验——它是「把一个可执行文件跑起来」的最后一道关
+    assert "parseInstallUpdateArg([UPDATE_FLAG, String(setup || '')])" in body
+
+
 def test_debug_builder_config_flat_and_pointed_at_debug_backend():
     """debug 的 electron-builder 配置必须是**顶层扁平**结构（单独指定
     --config 时 electron-builder 只读这个文件，不读 package.json 的 build

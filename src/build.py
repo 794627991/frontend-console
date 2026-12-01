@@ -1,7 +1,14 @@
 # -*- coding: utf-8 -*-
 """PyInstaller 打包脚本：前端控制台 → onedir 应用目录（v2.3.0 起）。
-源码整理后入口在 src/main.py，资源（web/、ico/、vendor、spec）在项目根。
-产物 = dist/前端控制台/（exe + _internal/ 依赖），发布形态 = zip。"""
+源码整理后入口在 src/main.py，资源（web/、ico、vendor、spec）在项目根。
+产物 = dist/前端控制台/（exe + _internal/ 依赖），供 electron-builder 打成安装包。
+
+安装包是唯一发布物（2026-12-01 用户令：升级 zip 已退役，发布与在线升级都走安装包）。
+用法：
+  build.py             正式打包的第 1 步：后端正包 + 离线资源包（打包.bat 调）
+  build.py --offline   只做离线资源包
+  build.py --publish   打包.bat 的第 3 步：把 electron-builder 出的安装包发布到
+                       dist/releases/（清单 + 说明），供同事端在线升级"""
 import os, re, sys, subprocess, shutil
 
 # v3.4.96：输出编码兜底——打包窗口的代码页是 936、打包_debug.bat 还设了
@@ -19,8 +26,8 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 项目根
 if BASE not in sys.path:
     sys.path.insert(0, BASE)   # v2.3.1：tools.encrypt_pkg 在项目根下（py src/build.py 时 path[0]=src/）
 APP_NAME = "前端控制台"
-# v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——独立目录、源码明文、
-# 仍打 zip（放 dist 根）；正包流（offline 同步/加密/releases 发布）全跳过
+# v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——独立目录、源码明文；
+# 不发布、不出离线资源包（调试包不进 releases 分发流），由 打包_debug.bat 自己出安装包
 DEBUG = os.environ.get("HG_NO_ENCRYPT") == "1"
 MAIN = os.path.join(BASE, "src", "main.py")
 ICON = os.path.join(BASE, "ico", "app.ico")
@@ -338,7 +345,9 @@ def build():
                              % (_npyd, _has_ver))
         print("[发布守卫] src pyd 校验通过（%d 个）" % _npyd)
         _stamp_harness_version(app_dir)
-        _publish(app_dir)
+        # 这里不再打升级 zip（2026-12-01 用户令：发布与在线升级全部走安装包）。安装包
+        # 由 打包.bat 的第 2 步（electron-builder）出，第 3 步 build.py --publish 发布到
+        # dist/releases/——那时安装包才存在，所以发布不能放在这里
         _build_offline_fcpk()    # v4.1：统一加密离线资源包（.fcpk）
         return dist
     else:
@@ -420,46 +429,52 @@ def _stamp_harness_version(app_dir):
     print("harness 版本盖章:", v)
 
 
-def _publish(app_dir):
-    """打包即发布（v2.3.0 zip 形态）：应用目录打成版本化 zip 放 dist/releases/
-    + 生成 manifest.json（版本/sha1/大小/日期/说明）。发布机开「升级分发服务」
-    （设置页）后同事端「检查更新」即见此版。说明取版本说明文件，没有就留空。
-    zip 只含应用本体——data/.update/update.bat 等运行时产物、offline_pkg
-    （几百 MB 离线安装资源）都不进包。"""
-    import hashlib, datetime, zipfile
+def _publish_setup():
+    """把安装包发布到 dist/releases/（供「升级分发服务」与同事端的在线升级）。
+
+    2026-12-01 用户令：升级 zip 这个不要，发布完全用安装包。原先的 _publish() 把后端
+    应用目录打成 <名字>-v<版本>.zip + 清单——那是 v2.3.0 的 PyInstaller 单体形态；换壳
+    P4 之后主程序是 Electron 壳，zip 升级器在安装包形态下会把 resources\\backend\\
+    当成整个应用去替换（壳不换、起不来）。现在清单里登记的是 electron-builder 出的
+    安装包，同事端由 updater.py 下载后交给壳去装（见那边的说明）。
+
+    由 打包.bat 在第 2 步（electron-builder 出安装包）之后调：build.py --publish。
+    安装包此时才存在，所以发布不能放在 build() 里。做法：dist/electron_setup/ 的
+    安装包复制一份到 dist/releases/，算 sha256（同事端校验用）与 sha1（门户沿用），
+    写 manifest.json，归档 notes-v<版本>.md；顺手清掉 releases 里旧的升级 zip。"""
+    import datetime
+    import hashlib
+    import json
     sys.path.insert(0, BASE)
     from src.version import APP_VERSION
-    rel = os.path.join(os.path.dirname(app_dir), "releases")
+    name = "%s-Setup-%s.exe" % (APP_NAME, APP_VERSION)
+    src = os.path.join(BASE, "dist", "electron_setup", name)
+    if not os.path.isfile(src):
+        raise SystemExit("[发布] 找不到安装包 %s——先跑 打包.bat 的前两步（后端正包 + "
+                         "electron-builder）" % src)
+    rel = os.path.join(BASE, "dist", "releases")
     os.makedirs(rel, exist_ok=True)
-    ver_name = "%s-v%s.zip" % (APP_NAME, APP_VERSION)
-    dst = os.path.join(rel, ver_name)
-    # 压缩应用目录（顶层带「前端控制台/」壳——同事解压即得同名目录，
-    # updater 解压后按唯一壳目录定位应用根）
-    # skip_top 只对应用目录**顶层**生效（旧实现用裸目录名对任意深度匹配，
-    # 曾把 _internal/pythonnet/runtime/ 误剔 → 发布死包）。换壳 P4 后
-    # pythonnet/webview 已不在包内；runtime/ 仅兼容旧构建残留。
-    skip_top = {".update", "data", "runtime", "offline_runtime"}
-    skip_files = {"update.bat"}
-    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for r, ds, fs in os.walk(app_dir):
-            if os.path.normpath(r) == os.path.normpath(app_dir):
-                ds[:] = [d for d in ds if d not in skip_top]
-            for f in fs:
-                if f in skip_files:
-                    continue
-                p = os.path.join(r, f)
-                z.write(p, os.path.join(APP_NAME, os.path.relpath(p, app_dir)))
-    h = hashlib.sha1()
+    dst = os.path.join(rel, name)
+    shutil.copy2(src, dst)
+    # 旧的升级 zip 不再产出；留在发布目录里会让门户和老客户端继续去拿——清掉
+    for n in os.listdir(rel):
+        if n.startswith(APP_NAME + "-v") and n.endswith(".zip"):
+            try:
+                os.remove(os.path.join(rel, n))
+                print("  已清掉旧的升级 zip：%s" % n)
+            except OSError:
+                pass
+    h256, h1 = hashlib.sha256(), hashlib.sha1()
     with open(dst, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    # 说明唯一来源（用户定调「自动提取不要了，由我找AI手动处理」——流水账
-    # 两犯后整条路拆除）：只认打包前写好的 RELEASE_NOTES.md；没写就留空，
-    # 发布页该版显示「未写更新说明」。归档 notes-v<ver>.md 供门户更新日志
-    # 逐版展示。
-    # v4.0.1：截断线 500→4000——新画的发布说明 1305 字，500 会在第一条
-    # 主线中间切断（用户实锤发布页说明被拦腰截断）。发布页/更新弹窗两侧
-    # 本来就是 max-height+滚动区，放宽上限只是少丢内容，不会撑破版面。
+            h256.update(chunk)
+            h1.update(chunk)
+    # 说明唯一来源（用户定调「自动提取不要了，由我找AI手动处理」——流水账两犯后
+    # 整条路拆除）：只认打包前写好的 RELEASE_NOTES.md；没写就留空，发布页该版显示
+    # 「未写更新说明」。归档 notes-v<ver>.md 供门户更新日志逐版展示。
+    # v4.0.1：截断线 500→4000——新画的发布说明 1305 字，500 会在第一条主线中间
+    # 切断（用户实锤发布页说明被拦腰截断）。发布页/更新弹窗两侧本来就是
+    # max-height+滚动区，放宽上限只是少丢内容，不会撑破版面。
     notes = ""
     notes_path = os.path.join(BASE, "RELEASE_NOTES.md")
     if os.path.exists(notes_path):
@@ -477,27 +492,28 @@ def _publish(app_dir):
             pass
     manifest = {
         "version": APP_VERSION,
-        "file": ver_name,
-        "format": "zip",
-        "sha1": h.hexdigest(),
+        "file": name,
+        "format": "setup",
+        "sha256": h256.hexdigest(),
+        "sha1": h1.hexdigest(),
         "size": os.path.getsize(dst),
         "date": datetime.date.today().isoformat(),
         "notes": notes,
     }
-    mpath = os.path.join(rel, "manifest.json")
-    with open(mpath, "w", encoding="utf-8") as f:
-        import json
+    with open(os.path.join(rel, "manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
-    from src.update_server import _lan_ip, PORT
-    print(f"\n[已发布] v{APP_VERSION} → {dst} ({manifest['size']//1024//1024} MB)")
-    print(f"  sha1: {manifest['sha1']}")
-    print(f"  同事升级地址: http://{_lan_ip()}:{PORT}/"
-          f"（需在设置里开启「升级分发服务」）")
-    print(f"  说明文件: RELEASE_NOTES.md（本次 {'已带' if notes else '未写——发布页该版将无更新说明，发布前找AI写好放项目根'}）")
-    print("  ⚠ v2.2.x 及更早的 onefile 旧版无法自动升级到 zip 形态——"
-          "需把 zip 发给同事手动解压换装一次（2.3.0 起全程自动）")
-
-
+    try:
+        from src.update_server import _lan_ip, PORT
+        addr = "http://%s:%s/" % (_lan_ip(), PORT)
+    except Exception:
+        addr = ""
+    print("\n[已发布] v%s → %s (%d MB)" % (APP_VERSION, dst, manifest["size"] // 1048576))
+    print("  sha256: %s" % manifest["sha256"])
+    if addr:
+        print("  同事升级地址: %s（需在设置里开启「升级分发服务」）" % addr)
+    print("  说明文件: RELEASE_NOTES.md（本次 %s）" % (
+        "已带" if notes else "未写——发布页该版将无更新说明，发布前找AI写好放项目根"))
+    print("  装着旧版（zip 升级器）的同事：请在发布页手动下载安装包安装一次，之后可在工具里在线升级")
 
 def _refresh_offline_codegraph():
     """a360（用户实锤「说好的工具内置呢」）：codegraph 本体从 npm 全局刷到
@@ -1034,8 +1050,10 @@ def _write_offline_manifest():
     # a419：丢项告警——新清单比旧清单少的 kind 且本体仍在盘上=扫描器没认出
     # （codegraph 静默丢失实锤），必须大声报出来而不是静默写盘等提交。
     # 有意移出的资源允许从清单消失：bili→代理面板联网装；webview2/dotnet
-    # →换壳 P4 后不再是工具依赖（Electron 自带 Chromium，无 pythonnet）
-    _RETIRED = {"bili", "webview2", "dotnet"}
+    # →换壳 P4 后不再是工具依赖（Electron 自带 Chromium，无 pythonnet）；
+    # electron→2026-12-01 用户令「electron 是不需要的，壳打包方案自带了」：
+    # 正式/调试安装包都自带 Electron 运行时，资源包里再放一份纯属重复。
+    _RETIRED = {"bili", "webview2", "dotnet", "electron"}
     _mf_path = os.path.join(A, "MANIFEST.json")
     try:
         _old = json.load(open(_mf_path, encoding="utf-8"))
@@ -1106,7 +1124,6 @@ def offline_main(argv):
     if getattr(args, "manifest", False):
         _write_offline_manifest()
         return 0
-        return
     if args.preset and args.preset != "full":
         pr = presets[args.preset]
         kinds = pr["kinds"]
@@ -1151,4 +1168,8 @@ def offline_main(argv):
 if __name__ == "__main__":
     if "--offline" in sys.argv:
         sys.exit(offline_main(sys.argv[1:]))
+    if "--publish" in sys.argv:
+        # 打包.bat 的第 3 步：发布安装包。不联网、不碰用户目录，只写 dist/releases/
+        _publish_setup()
+        sys.exit(0)
     build()

@@ -488,6 +488,83 @@ function notifyOpenFile(p) {
   win.webContents.send('fc:open-file', p);
 }
 
+// ---- 在线升级（2026-12-01，参照 ZCode 的做法）----
+// 发布与在线升级全部走 electron-builder 的安装包（升级 zip 已退役）。后端下载并
+// 校验好安装包后（src/updater.py），起壳的第二实例并带 --fc-install-update <安装包>；
+// 单实例锁把它转给正在运行的那一个（second-instance），由它去装。
+//
+// 装的顺序是关键：先走完正常退出的那条链（等后端跑完清理链自灭——关串口、停
+// worker，Job Object 收割全部子进程），**然后**才拉起安装器，最后壳退出。安装器
+// 启动后约 1.3 秒就会结束还在跑的实例（electron-builder 的 NSIS 模板），先拉起
+// 就会把后端的清理链截在半路。
+//
+// 安装包只认暂存目录（<安装目录> 同级的 <安装目录名>.update\，与后端
+// updater._staging_dir 同一个规则）里、文件名像 前端控制台-Setup-<版本>.exe 的：
+// 这是「把一个可执行文件跑起来」的入口，参数谁都能传，范围必须卡死。路径同样到
+// 位置参数里找——Chromium 会重排第二实例的参数（见上面 parseOpenFileArg 的说明）。
+const UPDATE_FLAG = '--fc-install-update';
+function updateStagingDir() {
+  const exe = app.getPath('exe');
+  const dir = path.dirname(exe);
+  return path.join(path.dirname(dir), path.basename(dir) + '.update');
+}
+function parseInstallUpdateArg(argv) {
+  const a = argv || [];
+  if (a.indexOf(UPDATE_FLAG) < 0) return null;
+  const staging = updateStagingDir().toLowerCase();
+  for (let i = a.length - 1; i >= 1; i--) {
+    const s = a[i];
+    if (!s || s.startsWith('--')) continue;
+    const p = path.resolve(s);
+    if (path.dirname(p).toLowerCase() !== staging) continue;
+    if (!/^前端控制台-Setup-[\d.]+\.exe$/.test(path.basename(p))) continue;
+    try {
+      if (fs.statSync(p).isFile()) return p;
+    } catch (_) { /* 不存在：继续往前找 */ }
+  }
+  return null;
+}
+function runInstallerAndQuit(setup) {
+  if (reallyQuitting) return;
+  const fail = (msg) => {
+    log('[update] ' + msg);
+    // 工具不退出，照常可用；前端把「正在升级」的提示换成失败原因
+    if (win && !win.isDestroyed()) win.webContents.send('fc:update-failed', msg);
+  };
+  if (!app.isPackaged) { fail('开发形态（源码运行）不能在线升级'); return; }
+  // 不信调用方：这是「把一个可执行文件跑起来」的最后一道关，路径必须重新过一遍
+  // 同一套校验（暂存目录里、名字像安装包、文件存在）
+  const pkg = parseInstallUpdateArg([UPDATE_FLAG, String(setup || '')]);
+  if (!pkg) { fail('升级请求不合法：安装包不在暂存目录里，或文件名不对'); return; }
+  reallyQuitting = true;
+  log('[update] 收到升级请求，先等后端收尾：' + pkg);
+  backendQuitGraceful().finally(() => {
+    if (win) { try { win.destroy(); } catch (_) {} }
+    try { _snipDestroy(); } catch (_) {}   // 常驻截图窗一并收掉
+    // ① 后端清理完、窗口关掉之后才拉起安装器。--updated：升级——沿用注册表里的原
+    //    目录、跳过许可/目录页、保留用户数据（installer.nsh 留
+    //    resources\backend\data）。**不传 /S（2026-12-01 用户令：不要静默安装——
+    //    安装过程用户看不到像话吗）**：升级时打开可见的安装向导，解包进度与完成页
+    //    用户都看得到，完成页「运行前端控制台」默认勾选、点「完成」即启动新版；
+    //    旧卸载器仍静默跑（保数据、无界面）。不传 /allusers（会触发提权）
+    try {
+      const c = spawn(pkg, ['--updated'],
+        { detached: true, stdio: 'ignore', windowsHide: false });
+      c.unref();
+      log('[update] 安装器已拉起，壳退出');
+    } catch (e) {
+      // 安装器起不来：壳已经收尾了，回不到原样。把应用重新拉起来（还是旧版），
+      // 安装包留在暂存目录里，用户可以再点一次或手动运行（ZCode 的同款处理）
+      log('[update] 安装器拉起失败，重新启动应用：' + e);
+      app.relaunch();
+      app.exit(1);
+      return;
+    }
+    // ② 壳退出：will-quit 的树杀只按后端 pid，不会波及安装器
+    app.quit();
+  });
+}
+
 function backendQuitGraceful() {
   // 通知后端跑清理链（串口/SSH 落盘收口 → worker 优雅停 → base_url 回滚
   // → os._exit）。后端**秒回 200、清理在后台线程**（a680 设计）——收到
@@ -2136,6 +2213,12 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv) => {
+    // 升级请求（后端起第二实例带来的）：不把窗口拉到前面，直接去装。带了开关却
+    // 找不到合法的安装包也要走这条——否则前端会一直等在「正在升级」
+    if ((argv || []).indexOf(UPDATE_FLAG) >= 0) {
+      runInstallerAndQuit(parseInstallUpdateArg(argv));
+      return;
+    }
     showWindowFromTray();
     const p = parseOpenFileArg(argv);
     if (p) notifyOpenFile(p);

@@ -1901,7 +1901,23 @@ async function _stRenderUpdatePane(pane) {
   // 当前版本 + 地址预填
   try {
     const j = await (await fetch('/api/update/state')).json();
-    if (j.ok) { $p('upCur').textContent = 'v' + j.current; $p('upUrl').value = j.url || ''; }
+    if (j.ok) {
+      $p('upCur').textContent = 'v' + j.current; $p('upUrl').value = j.url || '';
+      const mode = j.mode || 'setup';
+      // 在线升级只对正式安装包开放（2026-12-01）：调试版与正式版安装身份相同，升级会被
+      // 正式版原地覆盖；源码形态没有「安装」这回事
+      if (mode === 'debug') {
+        $p('upCheck').disabled = true;
+        $p('upResult').innerHTML = '<span style="color:var(--neon-orange);">调试版不支持在线升级（会被正式版覆盖）——请用 打包_debug.bat 重新打包</span>';
+      } else if (mode === 'dev') {
+        $p('upCheck').disabled = true;
+        $p('upResult').innerHTML = '<span style="color:var(--neon-orange);">源码形态不支持在线升级</span>';
+      } else if (j.dl && j.dl.kind === 'update-downloaded') {
+        // 上次下好了没装：直接给「重启以更新」
+        window.FC_UPDATE.mount($p('upResult'),
+          {has_update: true, latest: j.dl.version, current: j.current, size: j.dl.size, notes: '', downloaded: true});
+      }
+    }
     // v2.3.4：打包版（同事机）隐藏分发服务区块（用户定调：发布版本不能有
     // 这部分 UI）——发布者跑源码版才显示
     if (j.frozen) {
@@ -1909,7 +1925,7 @@ async function _stRenderUpdatePane(pane) {
       if (srv) srv.style.display = 'none';
     }
   } catch(_) {}
-  $p('upSrvState').textContent = '版本号单一来源 src/version.py；升级包经 sha1 校验后自动替换，旧版备份为 .bak 可手动回退。';
+  $p('upSrvState').textContent = '版本号单一来源 src/version.py；在线升级走安装包（下载后校验 sha256，重启时装回原目录、保留用户数据）。';
 
   $p('upSaveUrl').onclick = async () => {
     try {
@@ -1931,11 +1947,8 @@ async function _stRenderUpdatePane(pane) {
       if (j.unreachable) {
         res.innerHTML = '<span style="color:var(--neon-orange);">连不上升级服务器（发布者机器可能没开机）</span>';
       } else if (j.has_update) {
-        const mb = j.size ? ' · ' + (j.size / 1048576).toFixed(1) + ' MB' : '';
-        res.innerHTML = `<div style="margin-bottom:6px;">发现新版本 <b>v${esc(j.latest)}</b>${mb}${j.date ? ' · ' + esc(j.date) : ''}</div>` +
-          (j.notes ? `<div class="dd-sub" style="max-height:120px;overflow:auto;white-space:pre-wrap;">${esc(j.notes)}</div>` : '') +
-          `<button class="btn primary" id="upApply" style="margin-top:8px;"><span>${ICO16.upload}</span> 立即升级</button>`;
-        res.querySelector('#upApply').onclick = () => _stDoApply(res);
+        // 两段式（2026-12-01，参照 ZCode）：「下载更新」→「重启以更新」，与启动弹窗共用一套
+        window.FC_UPDATE.mount(res, j);
       } else if (j.configured) {
         res.innerHTML = `已是最新版本（v${esc(j.current)}${j.latest ? '，服务器最新 v' + esc(j.latest) : ''}）`;
       } else {
@@ -1944,19 +1957,6 @@ async function _stRenderUpdatePane(pane) {
     } catch(e) { res.textContent = '检查失败: ' + e; }
     btn.disabled = false; btn.textContent = '检查更新';
   };
-
-  async function _stDoApply(res) {
-    const ok = await _ddConfirm('升级确认', '下载并校验通过后，工具将自动重启完成升级（黑窗一闪属正常）。\n继续？');
-    if (!ok) return;
-    res.innerHTML = '<div class="dd-sub">下载并校验中…（内网一般几秒，完成后自动重启）</div>';
-    try {
-      const j = await (await fetch('/api/update/apply', {method: 'POST'})).json();
-      if (!j.ok) { res.innerHTML = '<span style="color:var(--neon-red,var(--neon-orange));">' + esc(j.err || '升级准备失败') + '</span>'; return; }
-      const j2 = await (await fetch('/api/update/run', {method: 'POST'})).json();
-      if (!j2.ok) res.innerHTML = '<span style="color:var(--neon-red,var(--neon-orange));">' + esc(j2.err || '启动升级失败') + '</span>';
-      // 成功：本进程即将退出，无需再渲染
-    } catch(e) { res.textContent = '升级失败: ' + e; }
-  }
 
   // 发布机分发服务状态 + 开关
   async function _srvRefresh() {

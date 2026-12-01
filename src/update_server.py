@@ -135,19 +135,17 @@ def _versions():
             or str(m.get("notes") or "")
     except Exception:
         pass
+    # 只认安装包 前端控制台-Setup-<版本>.exe（2026-12-01 用户令：升级 zip 退役，安装包
+    # 是唯一发布物）。原先是按「.zip/.exe 且文件名含 -v」筛、再从 -v 后截版本号——
+    # Setup-<版本>.exe 这种命名根本进不了列表。大小写不敏感（a333R：Windows 上
+    # .EXE 同样可下载）。离线资源包不是应用版本（用户定调「离线包和实际包分开」）：
+    # 它的命名不匹配这里的正则，自然不进来，由 _offline_pkg() 单独通道出去
+    setup_re = re.compile(re.escape(APP_NAME) + r"-Setup-(.+)\.exe$", re.I)
     for n in names:
-        # v2.3.0：发布形态 zip（onedir 应用目录打包）；旧 .exe 历史包也列出（可下载）
-        # a333R（第4轮 P1）：大小写不敏感——Windows 上 .ZIP/.EXE 同样可下载
-        _ln2 = n.lower()
-        if not ((_ln2.endswith(".zip") or _ln2.endswith(".exe")) and "-v" in _ln2):
+        m = setup_re.match(n)
+        if not m:
             continue
-        # 离线资源包不是应用版本（用户定调「离线包和实际包分开」）：留着会与
-        # 整包同版本号并列、按文件名序抢 hero 卡位还错挂整包 sha1——主清单
-        # 剔除，_offline_pkg() 单独通道出去各显各的（新名不带版本号，检测串
-        # 不带尾连字符）
-        if "-offline-pkg" in n:
-            continue
-        ver = n.rsplit("-v", 1)[-1][:-4]
+        ver = m.group(1)
         p = os.path.join(root, n)
         try:
             st = os.stat(p)
@@ -778,9 +776,10 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
   </div>
   <!-- v2.3.2 使用说明提到最前（用户定调：一眼看到），原在页尾被日志顶到看不见 -->
   <div class="tip">
-    <b>整包安装</b>：下载最新版 zip 解压即用。<br>
-    <b>工具内热更新</b>：把地址 <b>__URL__</b> 填到工具「设置 → 关于与升级 → 升级服务器地址」，
-    以后有新版工具会自动检查、一键升级（旧版自动备份为 .bak 可回退）。
+    <b>安装</b>：下载最新版安装包，运行即安装；已经装过的机器运行它就是升级（装回原目录，用户数据保留）。<br>
+    <b>工具内在线升级</b>：把地址 <b>__URL__</b> 填到工具「设置 → 关于与升级 → 升级服务器地址」，
+    以后有新版会自动提醒，点「下载更新」再点「重启以更新」即可（自动装回原目录并重启）。
+    <br><b>装着旧版（v2.4.4 及更早）的同事</b>：旧版的升级器只认已退役的 zip，请先在这里手动下载安装包安装一次，之后就能在工具里在线升级。
   </div>
   <div class="pgtabs">
     <button class="pgtab on" data-pg="dl" onclick="pgSwitch('dl')">版本下载</button>
@@ -999,11 +998,11 @@ async function load(){
       +'<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><h2>v'+esc(top.version)+'</h2>'
       +'<span class="badge">LATEST</span></div>'
       +'<div class="meta"><span>'+fmtTs(top.mtime)+'</span><span>'+fmtSize(top.size)+'</span>'
-      +(top.sha1?'<span class="sha" title="'+esc(top.sha1)+'">sha1 '+esc(top.sha1.slice(0,12))+'…</span>':'')+'</div>'
+      +((top.sha256||top.sha1)?'<span class="sha" title="'+esc(top.sha256||top.sha1)+'">'+(top.sha256?'sha256 ':'sha1 ')+esc((top.sha256||top.sha1).slice(0,12))+'…</span>':'')+'</div>'
       +(top.notes?mdRender(top.notes,'notes')
         :'<div class="notes plain" style="color:var(--muted)">（本版未写更新说明——发布者在项目根 RELEASE_NOTES.md 写好后重新打包，说明会随版本带上）</div>')
-      +'<div class="row"><button class="btn" data-dl="'+top.url+'" data-n="'+esc(top.file)+'">下载整包</button>'
-      +'<span data-dlst style="font-size:12px;color:var(--muted)">下载后解压即完成安装</span></div></div>';
+      +'<div class="row"><button class="btn" data-dl="'+top.url+'" data-n="'+esc(top.file)+'">下载安装包</button>'
+      +'<span data-dlst style="font-size:12px;color:var(--muted)">运行即安装；已经装过的机器运行它就是升级</span></div></div>';
     // 离线资源包独立卡片（用户定调「离线包和实际包分开」）：不是应用版本，
     // 不占 hero、不进更新日志；包名不带版本号——内容与工具版本无关
     if(j.offline&&j.offline.url){
@@ -1226,12 +1225,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._json(401, {"ok": False, "err": "未登录"})
                 return
             items = _versions()
-            # sha1 只在 manifest（最新版）——历史版没有，不现算（发布目录可能几十个包）
+            # sha256 / sha1 只在 manifest（最新版）——历史版没有，不现算（发布目录可能
+            # 几十个包）。sha256 是同事端在线升级校验用的那个
             try:
                 with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
                     m = json.load(f)
                 for it in items:
                     if it["version"] == str(m.get("version")):
+                        it["sha256"] = str(m.get("sha256") or "")
                         it["sha1"] = str(m.get("sha1") or "")
             except Exception:
                 pass

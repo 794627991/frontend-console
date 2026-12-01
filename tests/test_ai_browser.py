@@ -2503,6 +2503,11 @@ def test_no_code_deletes_downloads_outside_manual_clean():
                     continue
                 if (mod, n.name) == ("data_hygiene", "manual_clean"):
                     continue
+                # 在线升级器的下载线程（2026-12-01）删的是自己刚下的半截安装包和校验
+                # 不过的包——升级器自己的暂存目录，不是用户下载的文件。它只因函数里
+                # 出现 "update-downloaded" 这个状态名才被「字符串提到 download」拦下
+                if (mod, n.name) == ("updater", "_download"):
+                    continue
                 offenders.append("%s:%d %s()" % (os.path.relpath(p, ROOT), n.lineno, n.name))
     assert not offenders, "这些函数会删下载的文件，却不在唯一的手动清理入口里：\n" + "\n".join(offenders)
     # 守卫自检：白名单里那个函数确实是「涉及下载且会删」的——否则上面的扫描是空转

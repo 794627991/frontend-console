@@ -168,7 +168,89 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   （正式版是 Cython pyd）。data 保全、安装/升级/卸载行为与正式版逐字节一致。
   旧 `dist\前端控制台_debug\electron-shell`+`ico`+`前端控制台_debug-v*.zip`
   构建时自动清理（残留会让后端直启分支误拉旧壳）。调试包不进 releases。
-- 正式发布：Setup.exe（electron-builder）；调试包不进 releases 分发流
+- **正式发布与在线升级都走安装包（2026-12-01 用户令：升级 zip 这个不要，需要
+  完全被安装包替换掉）**：`打包.bat` 三步——①后端正包 + 离线资源包 → ②electron-builder
+  出 `dist\electron_setup\前端控制台-Setup-<版本>.exe` → ③`build.py --publish` 把安装包
+  发布到 `dist\releases\`（清单 `manifest.json` 登记 `format:"setup"` + `sha256`，分版
+  说明照旧；顺手清掉旧的升级 zip）。安装包是唯一发布物；`_publish()` 打 zip 已删，
+  `tests/test_debug_caps.py` 钉着不许回潮。调试包不进 releases 分发流。
+- **客户端在线升级（`src/updater.py`，参照 ZCode 的两段式）**：检查 → 只提示有新版
+  → 用户点「下载更新」（进度、可取消；下到安装目录**同级**的 `<安装目录名>.update\`，
+  sha256 校验，写 `update-info.json`，重启后仍认「已下载」）→ 用户点「重启以更新」：
+  后端最终校验后起壳的**第二实例**并带 `--fc-install-update <安装包>`；壳在
+  `second-instance` 里认出它（只认暂存目录里、名字像 `前端控制台-Setup-<版本>.exe`），
+  **先走完优雅退出链（后端关串口、停 worker，Job Object 收割全部子进程），再拉起
+  安装器（`--updated`：沿用注册表原目录、跳过许可/目录页；旧卸载器仍静默跑并保留
+  data），然后壳退出**。顺序是关键：安装器约 1.3 秒后就会结束还在跑的实例，
+  先拉起会截断清理链。**安装向导必须用户可见（2026-12-01 用户令：不要静默安装——
+  安装过程用户看不到像话吗）：不传静默开关，解包进度与完成页都看得到，完成页
+  「运行前端控制台」默认勾选、点「完成」即启动新版。** 只对正式安装包开放
+  （`install_mode()`：调试版与正式版安装身份相同、升级会被正式版覆盖，禁用；
+  源码形态无意义）。前端两处界面（`init.js` 的启动
+  弹窗 + 30 分钟轮询、`settings.js` 的面板）共用 `window.FC_UPDATE`。装着旧版（zip
+  升级器）的同事读新清单会报「连不上升级服务器」——按门户提示手动装一次即可。
+  **实测硬约束**：安装器 `$INSTDIR` 取自注册表 `InstallLocation`（装在非默认目录也会
+  装回去）；不要传 `/allusers`（触发提权）；`/D=` 必须最后且不加引号；安装器会把自己
+  复制到 `%LOCALAPPDATA%\frontend-console-shell-updater\installer.exe`，下载的包别放那。
+  **安装目录约定（2026-12-01 用户拍板）**：所选目录下永远建产品名子目录，数据一直在
+  那里——同一个输入永远得到同一个安装位置：
+  · 全新安装选 `D:\AI\test` → 装到 `D:\AI\test\frontend-console-shell`
+  · 升级 → 在 `D:\AI\test\frontend-console-shell` 中覆盖资源
+  · 卸载后重装、选回 `D:\AI\test` → 在 `D:\AI\test\frontend-console-shell` 中覆盖资源
+  这三条 electron-builder 模板原生行为就满足（`assistedInstaller.nsh:22-39` 的
+  `instFilesPre`：目录页之后、安装页之前，所选目录不含产品名就追加一层），只要安装
+  全程走向导。`electron/build/installer.nsh` 的 `customPageAfterChangeDir`（模板自己
+  的官方插入点）只补一条：**升级 / 覆盖安装必须原地覆盖，哪怕旧安装目录不带产品名**
+  （所选目录就是注册表 `InstallLocation` → 改回模板追加之前的原值）。规则一句话：
+  **升级原地覆盖，其余一律进产品名子目录。**
+  **默认安装位置 = `D:\App\frontend-console-shell`**（2026-12-01 用户建议；上游默认在
+  C 盘 `%LOCALAPPDATA%\Programs\<产品名>`）。`customInit`（模板 `.onInit` 里
+  `initMultiUser` 之后的官方插入点）里只换「默认值」本身：`$INSTDIR` 还等于上游默认值
+  才换，有旧安装、`/D=` 指定、`--updated` 时不动；D 盘不存在或不是本地固定硬盘
+  （`GetDriveType == DRIVE_FIXED`）也保持上游默认。盘符来自 `FC_DEFAULT_DRIVE`（默认 `D:`）。
+  **安装过程信息**（用户两次指出固定文案是废话）：能给出真实过程信息的位置只有三处
+  钩子——解压前的隐藏 section（安装位置、覆盖还是全新、解压后大小 `APP_64_UNPACKED_SIZE`）、
+  `customFiles_x64`（解压到位）、`customInstall`（卸载信息、快捷方式、完成）；每处带
+  实际用时（`GetTickCount`，起点记在 `$fcT0`）。最耗时的解压那一两分钟只剩进度条——
+  这是上游设计，见下面的实测事实。
+  **别再踩的实测事实**：
+  - **2026-12-01 那次「重装被挪进子目录、旧数据成孤儿」是 AI 实测造成的**：AI 用静默
+    `/S /D=D:\AI\test` 把程序装到了裸目录，造出正常流程不会出现的安装形态；之后的
+    向导升级才把它追加进子目录。AI 当时还把它定性成「安装器不分场景的 bug」，并给
+    用户列了「先静默装到裸目录」的自测清单——是在让人重走自己制造的人造场景。
+    **实测安装器要用向导形态，别用静默 `/D=` 制造用户到不了的状态。**
+  - **静默安装（`/S`）不跑页面回调**（makensis 对照组实跑）——所以每轮静默实测落点
+    都精确，一换成可见向导才不一样；排查安装落点问题要用向导模式复现。
+  - **模板把详情打印关死了**：`installSection.nsh:5-7` 非静默安装一进主 section 就
+    `SetDetailsPrint none`。解包也没有逐文件输出：`extractAppPackage.nsh:92-108` 是
+    「`Nsis7z::Extract` 解到 `$PLUGINSDIR\7z-out` → `CopyFiles` 整体复制到 `$INSTDIR`」
+    两次插件调用（**先落系统临时目录再复制：C 盘临时目录要腾得出解压后的大小，耗时
+    也翻倍**）。想逐文件显示得整套替换上游脚本（`nsis.script`），不值当。钩子里打印前
+    要自己 `SetDetailsPrint listonly`。
+  - **System 插件的变量名只认 `r0`~`r9`（对应 `$0`~`$9`）**：写成 `i .r1` 却期望落到
+    `$R1` 是不生效的，返回值不会写进去、也不报错（2026-12-01 实跑踩过：D 盘判定永远
+    失败）。要保存寄存器就 `Push $0`/`Push $1`。
+  - **NSIS 给 `$INSTDIR` 赋值时自动去掉末尾的反斜杠**（实跑：`StrCpy $INSTDIR "…\"` 之后
+    就是 `…`）。所以「带尾斜杠的 `$INSTDIR`」这种输入在 NSIS 里不存在。
+  - **打包期间不要改源码**：makensis 要等整条链（Cython、Electron）跑完才读
+    `installer.nsh`，中途改它会让构建读到半截版本（2026-12-01 实锤：改到一半的三处
+    多余 `}` 让一次打包失败）。所有改动做完、验证完再启动 `打包.bat`。
+  - **不许再加「目录里留着旧数据就不追加」之类的回退**：那会让「卸载后重装选
+    `D:\AI\test`」在两种历史下结果不同（第一版犯过，已去掉，有守卫钉着）。
+  - **模板的 `instFilesPre` 必须仍被调用**：直接绕开它 = `warning 6010: install function
+    "instFilesPre" not referenced`，`-WX` 下构建直接失败。
+  - **目录选择页不许砍**（`allowToChangeInstallationDirectory`，a682 起就有）。
+    2026-12-01 AI 为了让追加行为消失把它删了，被用户否决（「全新安装装到系统默认
+    位置 凭什么？」）——修 bug 不能顺手砍功能。
+  - MUI2 的回调绑定是「逐页读取、用完即清」（`Pages.nsh:105-112`），模板给目录页绑
+    `skipPageIfUpdated`、安装页绑 `instFilesPre` 用的是同一机制，在插入点再绑一次即接管。
+  - 规则函数只能定义在 `!macro customPageAfterChangeDir` 体内（本文件先于模板解析，
+    `instFilesPre` 那时还不存在），且整段包在 `!ifdef allowToChangeInstallationDirectory` 里。
+    变量声明要按趟分开：`Var fcKeepUserData` 只在 `BUILD_UNINSTALLER` 趟、`Var fcT0` 只在
+    安装器趟——另一趟声明会报 `warning 6001`（未引用变量），`-WX` 下失败。
+  - 守卫 `tests/test_installer_dir_rule.py`：静态接线 + 有 makensis 时 `-WX` 编译一遍
+    （几秒，省得等整条打包链跑到最后的 NSIS 阶段才发现编不过；夹具照模板的方式展开
+    四处钩子，对模板变量的引用也一并检查）。
 - **重打包前必须先关掉运行中的调试包实例**（PyInstaller 要删重建 dist 目录）
 - **安装包数据保障 + 过程显示（2026-11-23 用户令，经对抗审计修订）**：
   `electron/build/installer.nsh` 定制 NSIS——升级/卸载一律保留真实数据目录

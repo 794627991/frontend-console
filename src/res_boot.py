@@ -211,6 +211,17 @@ def probe_electron():
     return "missing", "", "源码形态离线起壳需要（发布版 Setup 不需要）"
 
 
+def _electron_needed():
+    """Electron 运行时这一项要不要列（2026-12-01 用户实测：发布版 Setup 里它被
+    列成缺失、拉响红条，用户问「发布版不需要的话为啥显示」——它的 fix 文案
+    自己都写着「发布版 Setup 不需要」，却照列）。只有源码形态（run.bat 用它
+    起壳）与调试包形态需要；发布版 Setup 自带壳，这项不存在。"""
+    if not getattr(sys, "frozen", False):
+        return True                              # 源码形态
+    from src.updater import install_mode         # 惰性导入：避开模块加载顺序牵连
+    return install_mode() == "debug"
+
+
 _PROBES = {"electron": probe_electron,
            "node": probe_node, "git": probe_git, "claude": probe_claude,
            "onlyoffice": probe_onlyoffice,
@@ -536,6 +547,8 @@ def probe_all(use_cache=True, kinds=None, refresh=False):
         k = m["kind"]
         if kinds is not None and k not in kinds:
             continue
+        if k == "electron" and not _electron_needed():
+            continue        # 发布版 Setup 自带壳：这项不探、不进列表、不进红条
         c = cached.get(k)
         if c and time_ok(c.get("ts"), c.get("ttl", m.get("ttl"))):
             fresh[k] = (c["state"], c.get("ver", ""), c.get("detail", ""))

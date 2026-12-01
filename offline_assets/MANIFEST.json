@@ -1,32 +1,6 @@
 {
-  "updated": "2026-11-23 00:57:31",
+  "updated": "2026-12-01 17:32:54",
   "items": [
-    {
-      "kind": "electron",
-      "file": "electron/electron-v45.4.1-win32-x64.zip",
-      "size": 158296013,
-      "sha256": "2ba6223afa9121f42831fefe92c434334907540165294fc56697449d12e7cfe9",
-      "url": "https://npmmirror.com/mirrors/electron/45.4.1/electron-v45.4.1-win32-x64.zip",
-      "note": "Electron 运行时（devDependency ^45.4.1）——源码/调试形态离线起壳；正常发布走 Setup.exe 自带"
-    },
-    {
-      "kind": "claude",
-      "dir": "claude-code/",
-      "files": 11,
-      "size": 745132278,
-      "version": "2.1.325",
-      "url": "https://www.npmjs.com/package/@anthropic-ai/claude-code",
-      "note": "npm 包整树镜像"
-    },
-    {
-      "kind": "codegraph",
-      "dir": "codegraph/",
-      "files": 941,
-      "size": 261470246,
-      "version": "1.6.0",
-      "url": "https://www.npmjs.com/package/@colbymchenry/codegraph",
-      "note": "发布机 npm i -g @colbymchenry/codegraph 后跑 src/build.py _refresh_offline_codegraph 恢复（平台 bundle win32-x64：node.exe+lib 自带运行时）"
-    },
     {
       "kind": "git",
       "file": "install/Git-2.55.0.4-64-bit.exe",
@@ -44,6 +18,14 @@
       "note": "官方直链，在线安装同源"
     },
     {
+      "kind": "node",
+      "file": "install/node-v24.19.0-x64.msi",
+      "size": 32972800,
+      "sha256": "f0f66c2a80c08a30a5ab5179ee9ea9e45f9b46289436a8cc87ff833b852db351",
+      "url": "https://nodejs.org/dist/v24.19.0/node-v24.19.0-x64.msi",
+      "note": "官方直链，在线安装同源"
+    },
+    {
       "kind": "onlyoffice",
       "file": "onlyoffice/onlyoffice-documentserver.exe",
       "size": 916210008,
@@ -52,10 +34,28 @@
       "note": "DS 安装器；在线安装用官方 download.aspx 直链"
     },
     {
+      "kind": "claude",
+      "dir": "claude-code/",
+      "files": 11,
+      "size": 775719668,
+      "version": "2.1.330",
+      "url": "https://www.npmjs.com/package/@anthropic-ai/claude-code",
+      "note": "npm 包整树镜像"
+    },
+    {
+      "kind": "codegraph",
+      "dir": "codegraph/",
+      "files": 941,
+      "size": 261470246,
+      "version": "1.6.0",
+      "url": "https://www.npmjs.com/package/@colbymchenry/codegraph",
+      "note": "发布机 npm i -g @colbymchenry/codegraph 后跑 src/build.py _refresh_offline_codegraph 恢复（平台 bundle win32-x64：node.exe+lib 自带运行时）"
+    },
+    {
       "kind": "pydeps",
       "dir": "pydeps/",
       "files": 20,
-      "size": 8001360,
+      "size": 8004338,
       "wheels": [
         "bcrypt-5.0.0-cp39-abi3-win_amd64.whl",
         "blinker-1.9.0-py3-none-any.whl",
@@ -79,6 +79,33 @@
       ],
       "url": "pip download（requirements 见 wheel 名）",
       "note": "离线 wheel 池，在线安装走 pip"
+    },
+    {
+      "kind": "pandoc",
+      "dir": "pandoc/",
+      "files": 4,
+      "size": 239630854,
+      "package": "pandoc-3.13-windows-x86_64.zip",
+      "url": "https://github.com/jgm/pandoc/releases/download/3.13/pandoc-3.13-windows-x86_64.zip",
+      "note": "文档工具（D07）。跑 tools/fetch_doc_tools.py 恢复；在线安装与这里同一个包"
+    },
+    {
+      "kind": "poppler",
+      "dir": "poppler/",
+      "files": 561,
+      "size": 126544679,
+      "package": "Release-26.09.0-0.zip",
+      "url": "https://github.com/oschwartz10612/poppler-windows/releases/download/v26.09.0-0/Release-26.09.0-0.zip",
+      "note": "文档工具（D07）。跑 tools/fetch_doc_tools.py 恢复；在线安装与这里同一个包"
+    },
+    {
+      "kind": "libreoffice",
+      "dir": "libreoffice/",
+      "files": 19424,
+      "size": 1603968965,
+      "package": "LibreOffice_26.8.3_Win_x86-64.msi",
+      "url": "https://download.documentfoundation.org/libreoffice/stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
+      "note": "文档工具（D07）。跑 tools/fetch_doc_tools.py 恢复；在线安装与这里同一个包"
     }
   ],
   "note": "资源本体不入 git；本清单入库。新检出机器按各 item 的 url/note 恢复 offline_assets/ 后才能打离线包。"

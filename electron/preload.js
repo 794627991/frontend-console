@@ -25,6 +25,9 @@ contextBridge.exposeInMainWorld('fcShell', {
   pathForFile: (f) => webUtils.getPathForFile(f),
   // 文件关联双击（--open-file）：壳解析 argv 后推给前端智能分发
   onOpenFile: (cb) => ipcRenderer.on('fc:open-file', (_e, p) => cb(p)),
+  // 在线升级（2026-12-01）：后端下载好安装包后请壳去装；壳校验不过就没法装，
+  // 把原因推给前端（工具不退出，照常可用）
+  onUpdateFailed: (cb) => ipcRenderer.on('fc:update-failed', (_e, msg) => cb(msg)),
   // 截图覆盖窗（P4）：主窗收到后端 SSE snip_open / 📷 按钮后打开
   openSnip: () => ipcRenderer.invoke('fc:snip-open'),
   // 截图页 ↔ 壳握手：hello=listener 就绪（此后 arm 可达）；ready=底图已

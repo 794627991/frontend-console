@@ -25,6 +25,9 @@
 ; Var 只在卸载器趟被引用——安装器趟不展开本文件的宏，无条件声明会触发
 ; warning 6001（未引用变量），-WX 下直接构建失败（对抗审计实证）
 Var fcKeepUserData     ; ""=未问（静默/升级，视为保留） "1"=保留 "0"=彻底清除
+!else
+; 同理反过来：安装阶段的计时起点只在安装器趟被引用，卸载器趟不声明
+Var fcT0               ; 安装开始的 GetTickCount（毫秒），各阶段据此报用时
 !endif
 
 ; ---- LogicLib 必须在此显式引入（第五轮 K1 阻断，实测）----
@@ -35,12 +38,189 @@ Var fcKeepUserData     ; ""=未问（静默/升级，视为保留） "1"=保留 
 ; 全挂。LogicLib.nsh 自带 include guard，与模板重复包含无害。
 !include LogicLib.nsh
 
-; ---- 过程显示：隐藏 section（"-"前缀不进组件页），section 按定义顺序执行，
-; 本文件先于模板解析 → 此处第一个跑，InstFiles 页一开即展开详情 ----
+; ---- 过程显示 ----
+; 官方模板 ShowInstDetails nevershow（common.nsh）且其解析在自定义 include
+; 之后——属性后写覆盖先写（makensis 双 OutFile 实验实证）。改用运行时指令
+; SetDetailsView show（NSIS 文档 4.8.1.39 背书）。
+;
+; 【模板把详情打印关死了】installSection.nsh:5-7——非静默安装一进主 section 就
+; SetDetailsPrint none；之后它做的事（检查进程、卸旧版、解包、注册表、快捷方式）
+; 一行都不往详情里写。解包本身也没有逐文件输出：extractAppPackage.nsh:92-108
+; 是「Nsis7z::Extract 解到 $PLUGINSDIR\7z-out → CopyFiles 整体复制到 $INSTDIR」
+; 两步插件调用，中间插不进任何指令。所以能给出真实过程信息的位置只有三处：
+;   ① 下面的隐藏 section（"-"前缀不进组件页；本文件先于模板解析 → 它是第 0 个
+;      section，InstFiles 页一开就执行，抢在解包之前）：安装位置、覆盖还是全新、
+;      解压后多大。2026-12-01 用户两次指出固定文案是废话——这里只放随机器和
+;      安装形态变化的事实。
+;   ② customFiles_x64（模板解压并复制到安装目录之后）
+;   ③ customInstall（模板写完注册表、建完快捷方式之后）
+; ②③ 在 SetDetailsPrint none 之后执行，打印前要自己 SetDetailsPrint listonly。
+; 最耗时的解压那一两分钟只剩进度条，这是上游设计；要逐文件信息得整套替换
+; 上游脚本（nsis.script），不值当。
 Section "-fcShowDetails"
   SetDetailsView show
-  DetailPrint "［前端控制台］安装过程详情已开启"
+  SetDetailsPrint listonly
+  System::Call 'kernel32::GetTickCount()i.r0'
+  StrCpy $fcT0 $0
+  DetailPrint "安装位置：$INSTDIR"
+  ; 此 section 最先跑，旧 exe 还在——用 ${FileExists} 在运行时判覆盖/全新。
+  ; 不用 ${isUpdated}：那是生成器加的编译期宏，在本文件（先于模板解析）里
+  ; 直接展开有宏定义顺序的风险
+  ${if} ${FileExists} "$INSTDIR\前端控制台.exe"
+    DetailPrint "检测到旧版本：原地覆盖，用户数据与设置将原样保留"
+  ${endif}
+  ; 解压后大小取自生成器的 APP_64_UNPACKED_SIZE（KB，NsisTarget.js 算的）
+  !ifdef APP_64_UNPACKED_SIZE
+    IntOp $0 ${APP_64_UNPACKED_SIZE} / 1024
+    DetailPrint "开始解压程序文件到安装目录（解压后约 $0 MB；先落到临时目录再复制到位，这一步最耗时，请等进度条走完）"
+  !else
+    DetailPrint "开始解压程序文件到安装目录（先落到临时目录再复制到位，这一步最耗时，请等进度条走完）"
+  !endif
 SectionEnd
+
+; 调用后 $0 = 自安装开始起经过的秒数。GetTickCount 是 32 位毫秒、49.7 天回绕，
+; NSIS 把它读成有符号数——安装期间正好跨过回绕点时差值为负，补一圈即可
+Function fcElapsedSec
+  System::Call 'kernel32::GetTickCount()i.r1'
+  IntOp $0 $1 - $fcT0
+  IntOp $0 $0 / 1000
+  ${If} $0 < 0
+    IntOp $0 $0 + 4294967
+  ${EndIf}
+FunctionEnd
+
+; FC_STAGE <事实> <用时前缀>：在 ②③ 两处打印一行真实进度 + 实际用时
+!macro FC_STAGE TEXT LABEL
+  SetDetailsPrint listonly
+  Call fcElapsedSec
+  DetailPrint "${TEXT}（${LABEL} $0 秒）"
+!macroend
+
+; 模板解压并复制到安装目录之后（extractAppPackage.nsh:16 的 custom_files_post_decompression）
+!macro customFiles_x64
+  !insertmacro FC_STAGE "程序文件已解压到位" "第"
+!macroend
+
+; 模板写完注册表、建完快捷方式之后（installSection.nsh:81）。快捷方式按磁盘上
+; 是否真有 .lnk 说——模板会按配置和 keep-shortcuts 决定建不建
+!macro customInstall
+  !insertmacro FC_STAGE "已登记卸载信息（可在「设置 → 应用」里卸载）" "第"
+  ${if} ${FileExists} "$newStartMenuLink"
+    !insertmacro FC_STAGE "开始菜单快捷方式：$newStartMenuLink" "第"
+  ${endif}
+  ${if} ${FileExists} "$newDesktopLink"
+    !insertmacro FC_STAGE "桌面快捷方式：$newDesktopLink" "第"
+  ${endif}
+  !insertmacro FC_STAGE "安装完成" "总用时"
+!macroend
+
+; ---- 默认安装位置（2026-12-01 用户建议：D:\App\frontend-console-shell）----
+; 上游默认是 %LOCALAPPDATA%\Programs\<产品名>（C 盘）。只换「默认值」本身：
+; $INSTDIR 还等于上游默认值时才换——有旧安装、/D= 指定、--updated 时 $INSTDIR
+; 已经不是上游默认值，原样不动（目录页会显示旧安装目录，不改即原地覆盖）。
+; D 盘不存在或不是本地固定硬盘（光盘/U 盘/网络盘）也保持上游默认。
+; customInit 是模板 .onInit 里 initMultiUser 之后的官方插入点（installer.nsi:79），
+; 那时 $INSTDIR 已按「注册表 / 默认 / /D=」定好。实验时可用 -DFC_DEFAULT_DRIVE=Q:
+; 模拟「盘不存在」。
+!ifndef FC_DEFAULT_DRIVE
+  !define FC_DEFAULT_DRIVE "D:"
+!endif
+
+!macro customInit
+  Call fcDefaultInstDir
+!macroend
+
+Function fcDefaultInstDir
+  ; System 插件的变量名只认 r0~r9（对应 $0~$9）——写成 .r1 期望落到 $R1 是不生效的，
+  ; 返回值不会写进去（makensis 实跑踩过：$R1 一直是哨兵值）
+  Push $0
+  Push $1
+  ${If} $INSTDIR == "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+    StrCpy $0 "${FC_DEFAULT_DRIVE}\"
+    System::Call 'kernel32::GetDriveTypeW(w r0) i .r1'
+    ${If} $1 == 3             ; DRIVE_FIXED
+      StrCpy $INSTDIR "${FC_DEFAULT_DRIVE}\App\${APP_FILENAME}"
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+
+; ---- 安装目录规则（2026-12-01 用户拍板）----
+; 约定：所选目录下永远建产品名子目录（选 D:\AI\test → 装到
+; D:\AI\test\frontend-console-shell），数据也一直在那里。用户的原话：
+;   全新安装选 D:\AI\test      → 装到 D:\AI\test\frontend-console-shell
+;   升级                       → 在 D:\AI\test\frontend-console-shell 中覆盖资源
+;   卸载后重装、选回 D:\AI\test → 在 D:\AI\test\frontend-console-shell 中覆盖资源
+; 这三条 electron-builder 模板原生行为就满足（assistedInstaller.nsh:22-39 的
+; instFilesPre：目录页之后、安装页之前，所选目录不含产品名就追加一层）——
+; 只要安装全程走向导。本文件只补一条模板漏掉的情形：
+;   升级 / 覆盖安装必须原地覆盖，哪怕旧安装目录不带产品名。
+; 否则：旧安装在裸目录（如 D:\AI\test）的机器一点「重启以更新」，$INSTDIR
+; （--updated 时目录页被跳过，取自注册表）就被追加成子目录——程序进了子目录，
+; 裸目录里的用户数据成了孤儿。2026-12-01 实锤过一次：那次是 AI 实测时用静默
+; /S /D=D:\AI\test 把程序装到了裸目录（静默不跑页面回调，所以不追加），造出了
+; 正常流程不会出现的安装形态；但用 /S /D= 批量部署的机器同样会落在裸目录。
+; 规则一句话：**升级原地覆盖，其余一律进产品名子目录。**
+; 【不要再加「目录里留着旧数据就不追加」之类的回退】那会让「卸载后重装选
+; D:\AI\test」在两种历史下结果不同，违背上面的一致性（2026-12-01 第一版犯过，
+; 已去掉。留着这段是提醒：同一个输入必须永远得到同一个安装位置。
+; 修法：借模板自己的官方插入点 customPageAfterChangeDir（目录页之后、安装页
+; 之前）把安装页的 PRE 重新绑到 fcInstFilesPre。MUI2 的回调绑定是「逐页读取、
+; 用完即清」（Pages.nsh:105-112），模板给目录页绑 skipPageIfUpdated、给安装页
+; 绑 instFilesPre 用的正是这个机制，这里再绑一次即接管。
+; fcInstFilesPre 先照常 Call 模板的 instFilesPre，再按上面那一条决定要不要改回。
+; 【模板的 instFilesPre 必须仍被调用】直接绕开它会报
+;   warning 6010: install function "instFilesPre" not referenced
+; -WX 下构建直接失败（makensis 实跑实锤）。
+; 【函数体必须定义在本宏内】本文件先于模板解析，instFilesPre（模板定义、内部
+; 用 StrContains.nsh）在这里的顶层还不存在；放进宏体、由模板展开时才就绪。
+; 整个宏体包在 allowToChangeInstallationDirectory 里：没有目录页时模板既不
+; 定义 instFilesPre 也不会追加，无需接管。
+; 读的是 HKCU：本工程 perMachine=false、allowElevation=false，只有「当前用户」
+; 一种安装身份（与 multiUser.nsh 的 setInstallModePerUser 同一个键）。
+!macro customPageAfterChangeDir
+  !ifdef allowToChangeInstallationDirectory
+    !ifdef MUI_PAGE_CUSTOMFUNCTION_PRE
+      !undef MUI_PAGE_CUSTOMFUNCTION_PRE
+    !endif
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE fcInstFilesPre
+
+    Function fcInstFilesPre
+      Push $R1
+      ReadRegStr $R1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      Call fcApplyInstDirRule
+      Pop $R1
+    FunctionEnd
+
+    ; $R1 = 旧安装目录（"" = 没有旧安装），只读；原地改写 $INSTDIR；$R0 $R2 进出恢复。
+    ; 注意模板的 instFilesPre 自己用 $0 且不恢复——那是模板原有行为，这里不替它管
+    Function fcApplyInstDirRule
+      Push $R0
+      Push $R2
+      ; 先去掉末尾的反斜杠（盘符根 D:\ 除外），否则模板会拼出
+      ; D:\AI\test\\frontend-console-shell 这种双斜杠路径；$R2 记下这个原值
+      StrCpy $R2 $INSTDIR
+      StrLen $R0 $INSTDIR
+      ${If} $R0 > 3
+        StrCpy $R0 "$INSTDIR" 1 -1
+        ${If} $R0 == "\"
+          StrCpy $INSTDIR "$INSTDIR" -1
+          StrCpy $R2 $INSTDIR
+        ${EndIf}
+      ${EndIf}
+      Call instFilesPre
+      ; 升级（--updated）或覆盖安装（目录页没改）：所选目录就是旧安装目录 → 原地覆盖
+      ${If} $R1 != ""
+      ${AndIf} $R2 == $R1
+        StrCpy $INSTDIR $R2
+      ${EndIf}
+      Pop $R2
+      Pop $R0
+    FunctionEnd
+  !endif
+!macroend
 
 ; ---- junction 守卫（第四轮 J1 高危，makensis 实跑实证）----
 ; NSIS 的 RMDir /r 会**穿透**目录联接/符号链接，把链接指向的安装目录外的

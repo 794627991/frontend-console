@@ -2658,14 +2658,17 @@ def api_backend_log_clear():
 
 @app.route("/api/update/state")
 def api_update_state():
-    """当前版本 + 升级服务器地址（设置页显示与预填）。
+    """当前版本 + 升级服务器地址 + 形态 + 下载状态（设置页显示与预填；前端轮询下载进度）。
     frozen=True = 打包版（同事机）——前端据此隐藏「升级分发服务」区块
-    （发布机专用，用户定调：发布版不能有这部分 UI）。"""
-    from src.updater import _cfg_url
+    （发布机专用，用户定调：发布版不能有这部分 UI）。
+    mode（2026-12-01，安装包形态的在线升级）：setup=正式安装包，可在线升级；
+    debug=调试版（与正式版安装身份相同，升级会被正式版覆盖，不开放）；dev=源码运行。"""
+    from src.updater import _cfg_url, download_state, install_mode
     from src.version import APP_VERSION
     return jsonify({"ok": True, "current": APP_VERSION,
                     "url": _cfg_url() or "",
-                    "frozen": bool(getattr(sys, "frozen", False))})
+                    "frozen": bool(getattr(sys, "frozen", False)),
+                    "mode": install_mode(), "dl": download_state()})
 
 
 @app.route("/api/update/url", methods=["POST"])
@@ -2686,15 +2689,24 @@ def api_update_check():
 
 @app.route("/api/update/apply", methods=["POST"])
 def api_update_apply():
-    """下载+校验+写替换脚本（耗时几秒到几十秒——内网直连，同步等待可接受；
-    进度条是后话，先把闭环跑通）。"""
-    from src.updater import apply_update
-    ok, err = apply_update()
+    """开始下载安装包（后台线程，立即返回；进度看 /api/update/state 的 dl）。
+    2026-12-01：安装包形态的两段式——先「下载更新」，下完再「重启以更新」。
+    接口名沿用 apply，老界面调它也不会错。"""
+    from src.updater import start_download
+    ok, err = start_download()
     return jsonify({"ok": ok, "err": err})
+
+
+@app.route("/api/update/cancel", methods=["POST"])
+def api_update_cancel():
+    from src.updater import cancel_download
+    return jsonify({"ok": cancel_download()})
 
 
 @app.route("/api/update/run", methods=["POST"])
 def api_update_run():
+    """「重启以更新」：最终校验安装包，起壳的第二实例，由它收尾后拉起安装器。
+    成功后本进程随壳的优雅退出链结束，前端不必等回应之外的东西。"""
     from src.updater import run_update
     ok, err = run_update()
     return jsonify({"ok": ok, "err": err})
