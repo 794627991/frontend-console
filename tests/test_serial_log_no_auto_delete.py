@@ -70,6 +70,14 @@ def _strings(node):
             if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+def test_scan_is_not_empty():
+    """空转自检（2026-12-02 全盘模块化前置）：src 扫不到文件时下面的删除守卫恒绿。"""
+    n = 0
+    for _r, _ds, fs in os.walk(os.path.join(ROOT, "src")):
+        n += sum(1 for f in fs if f.endswith(".py"))
+    assert n >= 20, "src/ 下只扫到 %d 个 .py —— 路径可能搬走了，删除守卫会空转" % n
+
+
 def test_no_background_code_deletes_serial_logs():
     """静态守卫：除白名单外，任何函数不得「提到 serial_ 且调用删除」。"""
     offenders = []

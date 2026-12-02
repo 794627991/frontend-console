@@ -29,14 +29,27 @@ import subprocess
 import threading
 import time
 
-_CTAGS_EXE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                          "vendor", "ctags", "ctags.exe")
-# ripgrep 可执行文件。**别再从 _CTAGS_EXE 往上推**（原来是
-# `dirname(_CTAGS_EXE)/../rg.exe`，靠 ctags/ 与 rg.exe 同级的布局）——
-# 2026-11-27 用户令把 vendor 根下的散落文件按功能收进子目录，
-# rg.exe 移到了 vendor/rg/。第三处再拼一次就会又错一次，这里只留一个真源。
-_VENDOR_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-RG_EXE = os.path.join(_VENDOR_DIR, "vendor", "rg", "rg.exe")
+def _vendor_dir():
+    """vendor 根（唯一真源 app_state.VENDOR_DIR，2026-12-02 阶段 1）。
+
+    **副作用（如实记）**：模块顶层就要算出 `_CTAGS_EXE` / `RG_EXE`（有
+    `from src.nav_index import RG_EXE` 的顶层导入者），所以第一次取 vendor
+    根就会把 `src.app_state` 整个导入进来——它会建数据目录、读 config、
+    建锚点。在 server 启动路径上 app_state 本来就要加载，无额外代价；但在
+    「只 import nav_index 做纯索引分析」的场景里，这是一次多余的导入期写盘。
+    没改成取用时才解析，是因为 `RG_EXE` 必须作为模块属性存在（PEP 562 的
+    模块级 `__getattr__` 会让它在取用时报错更难诊断）。
+    **别再从 _CTAGS_EXE 往上推**（原来是 `dirname(_CTAGS_EXE)/../rg.exe`，靠
+    ctags/ 与 rg.exe 同级的布局）——2026-11-27 用户令把 vendor 根下的散落
+    文件按功能收进子目录，rg.exe 移到了 vendor/rg/。第三处再拼一次就会又错
+    一次。
+    """
+    from src.app_state import VENDOR_DIR
+    return VENDOR_DIR
+
+
+_CTAGS_EXE = os.path.join(_vendor_dir(), "ctags", "ctags.exe")
+RG_EXE = os.path.join(_vendor_dir(), "rg", "rg.exe")
 # 可索引语言（与 ctags --languages 一致；探测用 CODE_EXTS 对应后缀）
 # a398 P0-4（内网报告实测：不含 Asm 时 850 个 .S 零 tag——entry.S/head.S
 # 启动与异常处理代码全丢；加 Asm 仅 +3s，缺失 850→0）

@@ -298,6 +298,21 @@ def _app_dir():
 
 APP_DIR = _app_dir()
 
+# ---- 工程内资源目录常量（2026-12-02 阶段 1：全盘模块化的路径收拢）----
+# 为什么集中在这里：搬运源码前把「谁去哪找资源」先钉成常量。之前各处各写
+# `os.path.join(BASE_DIR, "vendor")` / `dirname(__file__)` 上溯，搬家时漏改一处
+# 就是**静默失效**（AGENTS.md 记着 nav_index 的 RG_EXE 就这么栽过）。
+# 口径：源码形态是项目根下的目录；打包形态是 `_internal`（PyInstaller 的
+# `_MEIPASS`）下的目录——两者恰好都是 RES_DIR 指向的那一层。
+# **别用 APP_DIR**：那是 exe 所在目录，装的是用户数据（a594），打包形态下
+# `web/ico/vendor/skills/docenv` 不在那儿，在 `_internal` 里。
+WEB_DIR = os.path.join(RES_DIR, "web")
+ICO_DIR = os.path.join(RES_DIR, "ico")
+VENDOR_DIR = os.path.join(RES_DIR, "vendor")
+SKILLS_DIR = os.path.join(RES_DIR, "skills")
+DOCENV_DIR = os.path.join(RES_DIR, "docenv")
+OFFLINE_DIR = os.path.join(RES_DIR, "offline_assets")
+
 
 def _looks_like_user_data(p):
     """判断目录里是否有**有价值的**用户数据（凭据/命令库/笔记）。

@@ -34,8 +34,9 @@ def _cg_argv():
         _cands.append(os.path.join(_nm, "codegraph-win32-x64"))
         _cands.append(os.path.join(_nm, "codegraph", "node_modules",
                                    "@colbymchenry", "codegraph-win32-x64"))
-    _cands.append(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "offline_assets", "codegraph"))
+    # 2026-12-02 阶段 1：offline_assets 根收敛到 app_state.OFFLINE_DIR
+    from src.app_state import OFFLINE_DIR
+    _cands.append(os.path.join(OFFLINE_DIR, "codegraph"))
     for root in _cands:
         node = os.path.join(root, "node.exe")
         js = os.path.join(root, "lib", "dist", "bin", "codegraph.js")

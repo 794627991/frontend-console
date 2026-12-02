@@ -34,6 +34,12 @@ def _run_lint():
     if not raw:
         return {}
     data = json.loads(raw)
+    # 空转自检（2026-12-02 全盘模块化前置）：web/js 搬走后 eslint 报 0 个文件，
+    # current={} → 「通过：无新增 error」——防线静默消失。钉文件数下限。
+    if len(data) < 20:
+        raise SystemExit(
+            "eslint 只扫到 %d 个文件（应 >=20）——web/js 路径可能搬走了，"
+            "基线门禁会空转" % len(data))
     result = {}
     for item in data:
         rel = os.path.relpath(item["filePath"], ROOT).replace(os.sep, "/")

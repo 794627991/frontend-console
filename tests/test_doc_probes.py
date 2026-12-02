@@ -56,7 +56,10 @@ def env(tmp_path, monkeypatch):
     base = tmp_path / "base"          # BASE_DIR：docenv 在这下面
     rt = app / "offline_runtime"
     monkeypatch.setattr(res_boot, "app_dir", lambda: str(app))
-    monkeypatch.setattr(dt, "_st", types.SimpleNamespace(BASE_DIR=str(base), HOME_DIR=str(base)))
+    # 2026-12-02 阶段 1：skills/docenv 基址改走 app_state 的常量，mock 要齐
+    monkeypatch.setattr(dt, "_st", types.SimpleNamespace(
+        BASE_DIR=str(base), HOME_DIR=str(base),
+        SKILLS_DIR=str(base / "skills"), DOCENV_DIR=str(base / "docenv")))
     return types.SimpleNamespace(tmp=tmp_path, app=app, base=base, rt=rt, paths=dt.tool_paths())
 
 

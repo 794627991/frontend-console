@@ -412,10 +412,10 @@ def _icon_png():
         import io
         from PIL import Image
         # a672：本模块自 src/ 迁到 src/lanzi/，按 __file__ 上溯两级会落到
-        # src/ 而非项目根（frozen 下落到 _internal/src）。用 app_state.RES_DIR
-        # （源码=项目根，frozen=_MEIPASS）才是两种形态都正确的资源根。
-        from src.app_state import RES_DIR
-        ico_dir = os.path.join(RES_DIR, "ico")
+        # src/ 而非项目根（frozen 下落到 _internal/src）。用 app_state 的
+        # ICO_DIR（源码=项目根/ico，frozen=_MEIPASS/ico）才是两种形态都正确。
+        # 2026-12-02 阶段 1：再收敛一层，走 ICO_DIR 常量。
+        from src.app_state import ICO_DIR as ico_dir
         for name in ("app.png", "app.ico"):   # png 免转换最快；ico 兜底
             p = os.path.join(ico_dir, name)
             if not os.path.isfile(p):

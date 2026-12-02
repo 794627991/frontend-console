@@ -235,15 +235,31 @@ def test_checker_is_quiet_on_legitimate_code():
         assert _scan(src, "ok%d.py" % i) == [], (i, _scan(src, "ok%d.py" % i))
 
 
-def test_no_undefined_names_anywhere_in_src():
-    found = []
+def _src_py_files():
+    out = []
     for r, ds, fs in os.walk(os.path.join(ROOT, "src")):
         ds[:] = [d for d in ds if d != "__pycache__"]
         for f in sorted(fs):
-            if not f.endswith(".py"):
-                continue
-            p = os.path.join(r, f)
-            found += _scan(io.open(p, encoding="utf-8-sig").read(), p)
+            if f.endswith(".py"):
+                out.append(os.path.join(r, f))
+    return out
+
+
+def test_scan_is_not_empty():
+    """空转自检（2026-12-02 全盘模块化前置）。
+
+    `os.walk(src)` 一旦因为目录搬走/改名扫不到文件，下面的守卫会「零命中=通过」，
+    防线静默消失——测试全绿但什么都没检查。这里钉死文件数下限（当前 92 个，
+    取 20 留足余量）。**改 src 布局后先跑这一条，红了说明路径要同步。**"""
+    files = _src_py_files()
+    assert len(files) >= 20, (
+        "src/ 下只扫到 %d 个 .py —— 路径可能搬走了，未声明名字守卫会空转" % len(files))
+
+
+def test_no_undefined_names_anywhere_in_src():
+    found = []
+    for p in _src_py_files():
+        found += _scan(io.open(p, encoding="utf-8-sig").read(), p)
     assert not found, ("这些名字在函数里用了，却不是参数、局部变量、模块级名字或内建——"
                        "运行时走到就是 NameError，进包的模块还会在 Cython 编译期被拦下"
                        "（release 打包失败）：\n" + "\n".join(found))

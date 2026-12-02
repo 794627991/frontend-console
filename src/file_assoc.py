@@ -177,8 +177,9 @@ def _stable_icon_path(design):
     源码运行：项目根 ico/ext/。打包 exe：_MEIPASS 是 onefile 每次启动变的
     临时解压目录不能进注册表——首用到 %LOCALAPPDATA% 固定落盘。"""
     if not getattr(sys, "frozen", False):
-        return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "ico", "ext", design + ".ico")
+        # 2026-12-02 阶段 1：收敛到 app_state.ICO_DIR
+        from src.app_state import ICO_DIR
+        return os.path.join(ICO_DIR, "ext", design + ".ico")
     base = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SerialConsolePro", "ico", "ext")
     dst = os.path.join(base, design + ".ico")
     if not os.path.exists(dst):

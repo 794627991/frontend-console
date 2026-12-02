@@ -87,6 +87,15 @@ def run():
     fail = []
     warn = []
 
+    # 0) 空转自检（2026-12-02 全盘模块化前置）：web/js 搬走 → files 为空 →
+    # 下面所有规则零命中 → PASS。这不是「没问题」，是「没检查」。直接判失败。
+    if len(files) < 20:
+        return {"ok": False,
+                "fail": [{"kind": "empty-scan",
+                          "detail": "web/js 只生成 %d 个文件节点（应 >=20）——"
+                                    "路径可能搬走了，依赖图门禁会空转" % len(files)}],
+                "warn": warn, "files": len(files), "fanout": {}, "fanin": {}}
+
     # 1) 悬挂引用（目标文件不存在）
     for f, info in files.items():
         for target in (info.get("references") or {}):

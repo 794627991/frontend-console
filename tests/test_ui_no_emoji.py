@@ -119,7 +119,11 @@ def test_no_banned_emoji_in_frontend_ui_text():
 
 def test_no_banned_emoji_in_backend_ui_messages():
     bad = []
-    for p in sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True)):
+    files = sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True))
+    # 空转自检（2026-12-02 对抗审计 P1-2）：src 扫空 → bad=[] → 恒绿。
+    # 前端那条已有 len>50 兜底，后端这条原先没有。
+    assert len(files) >= 20, "src 下只扫到 %d 个 .py —— 路径可能搬走了，emoji 守卫会空转" % len(files)
+    for p in files:
         with io.open(p, encoding="utf-8-sig") as f:
             try:
                 tree = ast.parse(f.read())

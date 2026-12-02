@@ -62,6 +62,11 @@ def m01_mount_matrix():
     """M01 静态：动态取用名 ⊆ window 挂载名。"""
     _files, mounts, dyn, _decls, _pf = _scan()
     missing = sorted(dyn - mounts)
+    n = len(_files)
+    # 空转自检（2026-12-02 全盘模块化前置）：web/js 搬走后 files=0 → missing=[] → PASS
+    if n < 20:
+        return result("M01", "动态取用 ⊆ window 挂载", "L0", "P0", "FAIL",
+                      "web/js 只扫到 %d 个 .js —— 路径可能搬走了，本门禁会空转" % n)
     return result("M01", "动态取用 ⊆ window 挂载", "L0", "P0",
                   "PASS" if not missing else "FAIL",
                   "动态取用 %d 名，缺失 %d：%s" % (len(dyn), len(missing), missing[:10]))
@@ -84,7 +89,8 @@ def m02_dynamic_refs_source():
 def m03_accessor_matrix():
     """M03 静态：defineProperty 存取器成对且带 configurable。"""
     pairs = {"get": 0, "set": 0, "configurable": 0, "bad": []}
-    for p in _js_files():
+    files = _js_files()
+    for p in files:
         with open(p, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
         for i, ln in enumerate(lines):
@@ -99,6 +105,10 @@ def m03_accessor_matrix():
                 else:
                     pairs["bad"].append("%s:%d" % (os.path.basename(p), i + 1))
     ok = pairs["get"] == pairs["set"] == pairs["configurable"] and not pairs["bad"]
+    # 空转自检：files 扫空时 pairs 全 0，等式成立 → 会假 PASS
+    if len(files) < 20:
+        ok = False
+        pairs["bad"].append("web/js 只扫到 %d 个 .js（路径可能搬走了，本门禁会空转）" % len(files))
     return result("M03s", "存取器成对 + configurable", "L0", "P0",
                   "PASS" if ok else "FAIL",
                   "get=%d set=%d configurable=%d bad=%s" %

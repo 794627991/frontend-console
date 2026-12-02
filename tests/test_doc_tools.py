@@ -90,7 +90,10 @@ def env(tmp_path, monkeypatch):
     # 这个目录进 PATH 就会劫持 AI 会话里的裸 `python`。
     _touch(str(rt / "libreoffice" / "program" / "soffice.exe"))
     _touch(str(rt / "libreoffice" / "program" / "python.exe"))
-    monkeypatch.setattr(dt, "_st", types.SimpleNamespace(BASE_DIR=str(base), HOME_DIR=str(base)))
+    # 2026-12-02 阶段 1：skills/docenv 基址改走 app_state 的常量，mock 要齐
+    monkeypatch.setattr(dt, "_st", types.SimpleNamespace(
+        BASE_DIR=str(base), HOME_DIR=str(base),
+        SKILLS_DIR=str(skills), DOCENV_DIR=str(base / "docenv")))
     monkeypatch.setattr(dt, "runtime_root", lambda: str(rt))
     monkeypatch.setenv("FC_SKILLS_TARGET", str(target))
     dt.reset_sync_cache()

@@ -129,6 +129,16 @@ def unmounted_module_functions():
     return findings
 
 
+def test_scan_is_not_empty():
+    """空转自检（2026-12-02 全盘模块化前置）。
+
+    `_all_js()` 扫 `web/js` 扫不到文件时，`unmounted_module_functions()` 返回空
+    → 主守卫「零命中=通过」。这里钉文件数下限（当前 99 个，取 20 留余量）。
+    前端搬目录后先跑这一条。"""
+    n = len(_all_js())
+    assert n >= 20, "web/js 下只扫到 %d 个 .js —— 路径可能搬走了，漏挂守卫会空转" % n
+
+
 def test_module_functions_used_across_files_are_mounted():
     bad = unmounted_module_functions()
     assert bad == [], "\n".join(

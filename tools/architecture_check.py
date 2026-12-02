@@ -148,6 +148,11 @@ def main():
 
     # 模块归属表（file -> module id），含 managed 与否
     owner = {}
+    # 空转自检（2026-12-02 全盘模块化前置）：src 扫不到文件 → 零违规 → 退出码 0。
+    # 这不是「没违规」，是「没检查」。直接以违规形式报出（有人看得到）。
+    if len(all_py) < 20:
+        violations.append(("empty-scan", "src",
+                           "只扫到 %d 个 .py（应 >=20）——路径可能搬走了" % len(all_py)))
     for p in all_py:
         mod, _ = module_of(p, mods)
         if mod:

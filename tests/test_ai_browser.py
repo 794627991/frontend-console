@@ -2481,6 +2481,15 @@ def _branch_calls(fn_node, target_name):
     return None
 
 
+def test_src_walk_scan_is_not_empty():
+    """空转自检（2026-12-02 全盘模块化前置）：下面两条删除类守卫都靠
+    `os.walk(ROOT/src)`，目录搬走后扫不到文件 → 零 offenders → 恒绿。"""
+    n = 0
+    for r, _ds, fs in os.walk(os.path.join(ROOT, "src")):
+        n += sum(1 for f in fs if f.endswith(".py"))
+    assert n >= 20, "src/ 下只扫到 %d 个 .py —— 路径可能搬走了，删除类守卫会空转" % n
+
+
 def test_no_code_deletes_downloads_outside_manual_clean():
     """静态守卫（2026-11-24 用户令：下载**只在**设置→数据目录→可清理项里删）：
     除 data_hygiene.manual_clean 外，src 下任何函数都不得「涉及下载目录且调用删除」。

@@ -94,7 +94,14 @@ def main():
                 on_disk.add(p.replace(os.sep, "/"))
 
     os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "loaded.txt"), "w", encoding="utf-8") as f:
+    # 空转自检（2026-12-02 对抗审计 P1-2）：web/js 扫空时 on_disk 为空，
+    # modules.txt 被写成空清单、orphans 正常空 → 仍 return 0。这是 m07 与
+    # eslint sourceType 的单一真源，扫空必须报错而不是产出空清单。
+    if len(on_disk) < 20:
+        raise SystemExit(
+            "web/js 只扫到 %d 个 .js（应 >=20）——路径可能搬走了，"
+            "不生成清单" % len(on_disk))
+    with open(os.path.join(OUT, "loaded.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(loaded) + "\n")
     # ESM 子模块：type="module" 的入口可以 import 同级/子目录的 js，这些
     # 文件不会出现在 index.html 的 <script src> 里，但确实是活的。不把它们
@@ -102,12 +109,12 @@ def main():
     esm_reached = _scan_esm_imports(loaded, on_disk)
     loaded_effective = list(loaded) + sorted(esm_reached - set(loaded))
     orphans = sorted(on_disk - set(loaded_effective))
-    with open(os.path.join(OUT, "orphans.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(OUT, "orphans.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(orphans) + "\n")
     # a673：ESM 子模块也是按 ESM 解析的，eslint 的 sourceType 必须覆盖它们
     # （js_collect_globals 同理：内部声明不进全局清单）
     modules = sorted(set(modules) | esm_reached)
-    with open(os.path.join(OUT, "modules.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(OUT, "modules.txt"), "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(modules) + "\n")
 
     print("index.html 引用 %d 个脚本（module %d）；磁盘 %d 个 js；未引用 %d 个"

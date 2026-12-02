@@ -29,14 +29,20 @@ FIXED_24 = [
 def _dynamic_names():
     """从源码提取全部 _g('x') / window['x'] 动态取用名。"""
     names = set()
+    nfiles = 0
     for base, _d, files in os.walk(os.path.join(ROOT, "web", "js")):
         for f in files:
             if not f.endswith(".js"):
                 continue
+            nfiles += 1
             with open(os.path.join(base, f), encoding="utf-8", errors="replace") as fh:
                 src = fh.read()
             names |= set(re.findall(r"_g\(\s*['\"]([A-Za-z_$][\w$]*)['\"]\s*\)", src))
             names |= set(re.findall(r"(?:window|root|self|globalThis)\[\s*['\"]([A-Za-z_$][\w$]*)['\"]\s*\]", src))
+    # 空转自检（2026-12-02 全盘模块化前置）：web/js 搬走 → names 空 → M02r 假绿
+    if nfiles < 20:
+        raise RuntimeError(
+            "web/js 只扫到 %d 个 .js —— 路径可能搬走了，动态取用扫描会空转" % nfiles)
     return sorted(names)
 
 

@@ -23,6 +23,12 @@ def _iter_py():
                 yield os.path.join(r, f)
 
 
+def test_scan_is_not_empty():
+    """空转自检（2026-12-02 全盘模块化前置）：src 扫不到文件时下面几条恒绿。"""
+    n = sum(1 for _ in _iter_py())
+    assert n >= 20, "src/ 下只扫到 %d 个 .py —— 路径可能搬走了，P4 防线会空转" % n
+
+
 def test_no_retired_imports():
     bad = []
     for p in _iter_py():

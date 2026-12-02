@@ -656,7 +656,7 @@ def index():
         # 校验（304 语义），内容几 KB 零成本；子资源照旧吃 ?v= 长缓存
         return Response(_inject(r.get_data()), mimetype="text/html",
                         headers={"Cache-Control": "no-cache"})
-    with open(os.path.join(RES_DIR, "web", "index.html"), "rb") as f:
+    with open(os.path.join(_st.WEB_DIR, "index.html"), "rb") as f:
         return Response(_inject(f.read()), mimetype="text/html")
 
 @app.route("/web/<path:fn>")
@@ -674,7 +674,7 @@ def web_files(fn):
         r = None
     if r is not None:
         return r
-    return send_from_directory(os.path.join(RES_DIR, "web"), fn)
+    return send_from_directory(_st.WEB_DIR, fn)
 
 @app.route("/<path:fn>")
 def static_files(fn):
@@ -683,13 +683,15 @@ def static_files(fn):
     return send_from_directory(RES_DIR, fn)
 
 # 第三方库本地托管（Monaco Editor / markdown-it，离线可用，不走 CDN）
-VENDOR_DIR = os.path.join(BASE_DIR, "vendor")
+# 2026-12-02 阶段 1：路径常量收拢到 app_state.VENDOR_DIR（唯一真源）
+VENDOR_DIR = _st.VENDOR_DIR
 @app.route("/vendor/<path:fn>")
 def vendor_files(fn):
     return send_from_directory(VENDOR_DIR, fn)
 
 # 应用图标（顶栏 logo 用，打包后 ico/ 在 _MEIPASS 下）
-ICO_DIR = os.path.join(RES_DIR, "ico")
+# 2026-12-02 阶段 1：收敛到 app_state.ICO_DIR
+ICO_DIR = _st.ICO_DIR
 @app.route("/ico/<path:fn>")
 def ico_files(fn):
     return send_from_directory(ICO_DIR, fn)

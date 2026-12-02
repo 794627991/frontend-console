@@ -126,16 +126,18 @@ DOC_GROUP = "doc"     # res_boot.MANIFEST 里文档工具的分组标记
 def skills_src_dir():
     """内置技能的源目录（入库的 skills/；打包后在 _internal\\skills）。
 
-    基址与 src/server.py 的 VENDOR_DIR 是同一个变量（设计 6.8.1）。
-    共享脚本（_shared/）只放在这里，不同步进用户的技能目录。"""
-    return os.path.join(_st.BASE_DIR, "skills")
+    2026-12-02 阶段 1：基址收敛到 app_state.SKILLS_DIR（与 server 的
+    VENDOR_DIR 同口径）。共享脚本（_shared/）只放在这里，不同步进用户的
+    技能目录。"""
+    return _st.SKILLS_DIR
 
 
 def docenv_dir():
     """文档运行时目录。打包后在 _internal\\docenv，升级时随 backend 整体替换。
 
-    不能放到 data\\ 下面（用户数据升级时保留，运行时要被替换）。"""
-    return os.path.join(_st.BASE_DIR, "docenv")
+    不能放到 data\\ 下面（用户数据升级时保留，运行时要被替换）。
+    2026-12-02 阶段 1：收敛到 app_state.DOCENV_DIR。"""
+    return _st.DOCENV_DIR
 
 
 def runtime_root():

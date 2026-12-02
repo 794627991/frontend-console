@@ -1,0 +1,44 @@
+{
+ "generated_note": "阶段 0.4 循环依赖基线；--update-baseline 生成",
+ "cycles": [
+  [
+   "app_state",
+   "backend_log",
+   "log_index"
+  ],
+  [
+   "claude_sessions",
+   "skills_repo"
+  ],
+  [
+   "claude_default",
+   "data_hygiene",
+   "doc_tools",
+   "file_tree",
+   "harness",
+   "harness.lifecycle",
+   "harness.routes",
+   "harness.session",
+   "harness.subagent_watch",
+   "harness.v4feed",
+   "harness.v4hub",
+   "lanzi.api",
+   "lanzi.bot",
+   "lanzi.state",
+   "lanzi.worker",
+   "proxy",
+   "res_api",
+   "res_boot",
+   "res_install"
+  ],
+  [
+   "vcs",
+   "vcs_remote"
+  ],
+  [
+   "server",
+   "worker_app"
+  ]
+ ],
+ "top_level_cycles": []
+}
