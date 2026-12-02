@@ -49,6 +49,20 @@ def _releases_dir():
     return os.path.join(base, "dist", "releases")
 
 
+def _notes_dir():
+    """docs/release-notes 绝对路径——发布说明的**唯一归档地**（2026-12-02 用户令：
+    发布说明全部移到 docs/release-notes/，门户也从这里读）。
+
+    与 _releases_dir() 分开：安装包（含 sha256 等要下载的大文件）仍在
+    dist/releases/，属于构建产物；说明是文档，归 docs。源码形态两者都在项目根
+    下；frozen 形态下 docs/ 与 dist/ 都在 exe 旁（发布机实际只跑源码形态）。"""
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, "docs", "release-notes")
+
+
 def _lan_ip():
     """本机内网 IP（UDP connect 让路由选源地址；失败回退 hostname 解析）。"""
     try:
@@ -119,15 +133,26 @@ def _versions():
     except Exception:
         pass
     notes = {}
-    # v2.2.1：每版独立说明文件 notes-v<ver>.md（build.py 发布时随包落盘），
-    # manifest 的 notes 只保最新版——历史版的说明也能显示（用户需求）
-    for n in names:
-        if n.startswith("notes-v") and n.endswith(".md"):
-            try:
-                with open(os.path.join(root, n), encoding="utf-8") as f:
-                    notes[n[7:-3]] = f.read().strip()[:4000]
-            except OSError:
-                pass
+    # v2.2.1：每版独立说明文件 notes-v<ver>.md；manifest 的 notes 只保最新版——
+    # 历史版的说明也能显示（用户需求）。
+    # 2026-12-02 用户令：说明归档从 dist/releases/ 移到 docs/release-notes/，
+    # 门户也从那里读。旧位置若还有残留（迁移前的构建产物）也读一份兜底，
+    # 但新写的都以 docs/release-notes/ 为准。
+    for d in (_notes_dir(), root):
+        try:
+            dn = os.listdir(d)
+        except OSError:
+            continue
+        for n in dn:
+            if n.startswith("notes-v") and n.endswith(".md"):
+                ver = n[7:-3]
+                if ver in notes:      # docs/ 优先（先读），旧位置不覆盖
+                    continue
+                try:
+                    with open(os.path.join(d, n), encoding="utf-8") as f:
+                        notes[ver] = f.read().strip()[:4000]
+                except OSError:
+                    pass
     try:
         with open(os.path.join(root, "manifest.json"), encoding="utf-8") as f:
             m = json.load(f)
@@ -164,11 +189,15 @@ def _versions():
     for ver, note in notes.items():
         if ver in have or not note:
             continue
-        nf = os.path.join(root, "notes-v%s.md" % ver)
-        try:
-            mtime = int(os.path.getmtime(nf) * 1000)
-        except OSError:
-            mtime = 0
+        # 2026-12-02：说明在 docs/release-notes/，mtime 也从那里取（旧位置兜底）
+        mtime = 0
+        for d in (_notes_dir(), root):
+            nf = os.path.join(d, "notes-v%s.md" % ver)
+            try:
+                mtime = int(os.path.getmtime(nf) * 1000)
+                break
+            except OSError:
+                continue
         items.append({"file": "", "version": ver, "size": 0, "mtime": mtime,
                       "url": "", "latest": False, "notes": note})
     items.sort(key=lambda x: _ver_tuple(x["version"]), reverse=True)
@@ -1000,7 +1029,7 @@ async function load(){
       +'<div class="meta"><span>'+fmtTs(top.mtime)+'</span><span>'+fmtSize(top.size)+'</span>'
       +((top.sha256||top.sha1)?'<span class="sha" title="'+esc(top.sha256||top.sha1)+'">'+(top.sha256?'sha256 ':'sha1 ')+esc((top.sha256||top.sha1).slice(0,12))+'…</span>':'')+'</div>'
       +(top.notes?mdRender(top.notes,'notes')
-        :'<div class="notes plain" style="color:var(--muted)">（本版未写更新说明——发布者在项目根 RELEASE_NOTES.md 写好后重新打包，说明会随版本带上）</div>')
+        :'<div class="notes plain" style="color:var(--muted)">（本版未写更新说明——发布者在 docs/release-notes/notes-v&lt;版本&gt;.md 写好后再发布，说明会随版本带上）</div>')
       +'<div class="row"><button class="btn" data-dl="'+top.url+'" data-n="'+esc(top.file)+'">下载安装包</button>'
       +'<span data-dlst style="font-size:12px;color:var(--muted)">运行即安装；已经装过的机器运行它就是升级</span></div></div>';
     // 离线资源包独立卡片（用户定调「离线包和实际包分开」）：不是应用版本，

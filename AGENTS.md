@@ -5,7 +5,7 @@
 ## 权限铁律
 
 ### 绝对禁止
-- **打包/构建**：不执行 `打包.bat` / `打包_debug.bat` / `python src/build.py` /
+- **打包/构建**：不执行 `打包.bat` / `python src/build.py` /
   PyInstaller / electron-builder / `npm install` 等任何构建、安装链。
   AI 只改代码；构建验证一律由用户本人执行，有问题用户会反馈。
 - **git push**：任何形式的推送一律禁止，也不碰 remote 配置。
@@ -161,7 +161,15 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   （见 `tests/test_harness_version.py`）。隔离是否成立不能靠机制推定，
   要由子进程自报路径来验证。
 - 源码开发：根目录 `run.bat`（唯一启动入口；Electron 运行时三级兜底）
-- 调试包（2026-11-24 用户令，旧 zip 形态退役）：`打包_debug.bat` 出
+- **打包入口只有一个（2026-12-02 用户令：两脚本合并，开工选打哪种包）**：
+  根目录 `打包.bat` 开头让用户选 `1=正式包 / 2=调试包`（也可 `/release`
+  或 `/debug` 参数直接指定，便于无人值守）。两份原脚本已删（`打包_debug.bat`
+  退役），逻辑合并进同一份，靠 `goto body_release` / `goto body_debug` 分叉；
+  公共前置（找 Python、行尾守卫、npm/Node 检查、electron 首次安装）只写一份。
+  `ELECTRON_MIRROR` 在 electron-builder 调用前**无条件**设（原来只在「首次装
+  dist」分支里 set，dist 已在时走 GitHub 官方、与镜像下载落在不同缓存键
+  ——@electron/get 按下载 URL 目录算 sha256——每换一种形态就重下一份 158MB）。
+- 调试包（2026-11-24 用户令，旧 zip 形态退役）：`打包.bat` 选 2 出
   **安装包** `dist\electron_setup_debug\前端控制台调试版-Setup-*.exe`，
   与正式版同一 electron-builder NSIS 流程（配置 `electron/electron-builder.debug.json`，
   顶层扁平无 `build` 包裹）；唯一区别=后端 `_internal\src\` 是明文 .py
@@ -173,6 +181,10 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   出 `dist\electron_setup\前端控制台-Setup-<版本>.exe` → ③`build.py --publish` 把安装包
   发布到 `dist\releases\`（清单 `manifest.json` 登记 `format:"setup"` + `sha256`，分版
   说明照旧；顺手清掉旧的升级 zip）。安装包是唯一发布物；`_publish()` 打 zip 已删，
+  `tests/test_debug_caps.py` 钉着不许回潮。**发布说明放 `docs/release-notes/notes-v<版本>.md`**
+  （2026-12-02 用户令：从 `dist/releases/` 与根目录 `RELEASE_NOTES.md` 一起迁到 docs；
+  `build.py --publish` 读对应版本的这份写进 manifest，`update_server` 的门户更新日志
+  也从这里读。打包只读取、不覆盖——用户手动维护归档）。调试包不进 releases 分发流。
   `tests/test_debug_caps.py` 钉着不许回潮。调试包不进 releases 分发流。
 - **客户端在线升级（`src/updater.py`，参照 ZCode 的两段式）**：检查 → 只提示有新版
   → 用户点「下载更新」（进度、可取消；下到安装目录**同级**的 `<安装目录名>.update\`，

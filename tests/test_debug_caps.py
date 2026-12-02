@@ -120,13 +120,22 @@ def test_run_debug_bat_retired():
 
 
 def test_debug_packaging_kept():
-    """打包_debug.bat 必须保留——它是独立的「源码明文调试包」，与运行期的
-    run_debug.bat 是两回事，不能一起退役。
+    """调试包能力必须保留——但它已并入唯一的 打包.bat（2026-12-02 用户令：
+    两个脚本合并成一个，开工选打哪种包）。
 
     2026-11-24 用户令：debug 也出安装包（与 release 同一 electron-builder
     NSIS 流程），唯一区别=后端源码明文；zip + electron-shell 目录形态退役。
+    合并后要保住的是**能力**不是文件名：`打包.bat` 必须同时含
+    `body_release` 与 `body_debug` 两个分支、调试分支设 HG_NO_ENCRYPT、
+    走 electron-builder.debug.json。
     """
-    assert os.path.exists(os.path.join(ROOT, "打包_debug.bat"))
+    assert not os.path.exists(os.path.join(ROOT, "打包_debug.bat")), (
+        "打包_debug.bat 应已并入 打包.bat（2026-12-02 用户令），不该残留")
+    with open(os.path.join(ROOT, "打包.bat"), "rb") as f:
+        bat = f.read().decode("gbk")
+    for need in (":body_release", ":body_debug", "HG_NO_ENCRYPT",
+                 "electron-builder.debug.json", "electron_setup_debug"):
+        assert need in bat, "合并后的 打包.bat 缺调试包必需项：%s" % need
     build = _read("src/build.py")
     assert 'HG_NO_ENCRYPT' in build
     # 退役形态防回潮：_publish_debug（打 zip）不许再回来

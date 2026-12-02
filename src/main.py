@@ -928,7 +928,7 @@ def _selftest():
                 "Crypto.Cipher.AES", "Crypto.Cipher.PKCS1_v1_5",
                 "Crypto.PublicKey.RSA", "PIL.Image"):
         _t("import " + mod, lambda n=mod: _imp(n))
-    # v3.5.250b：debug 包（打包_debug.bat，HG_NO_ENCRYPT=1）无 .fcenc 清单=
+    # v3.5.250b：debug 包（打包.bat 选 2，HG_NO_ENCRYPT=1）无 .fcenc 清单=
     # web 明文磁盘 serve（[debug-web] 直读 _internal/web），FC_MEM_WEB 恒空
     # 是预期——改抽查磁盘 web 存在性；加密包维持内存 serve 抽查
     # v3.5.267（全审）：三态判据（.fcdebug 哨兵区分 debug 与「正包加密失败

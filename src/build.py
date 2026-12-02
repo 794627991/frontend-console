@@ -27,7 +27,7 @@ if BASE not in sys.path:
     sys.path.insert(0, BASE)   # v2.3.1：tools.encrypt_pkg 在项目根下（py src/build.py 时 path[0]=src/）
 APP_NAME = "前端控制台"
 # v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——独立目录、源码明文；
-# 不发布、不出离线资源包（调试包不进 releases 分发流），由 打包_debug.bat 自己出安装包
+# 不发布、不出离线资源包（调试包不进 releases 分发流），由 打包.bat 选 2 自己出安装包
 DEBUG = os.environ.get("HG_NO_ENCRYPT") == "1"
 MAIN = os.path.join(BASE, "src", "main.py")
 ICON = os.path.join(BASE, "ico", "app.ico")
@@ -291,7 +291,7 @@ def build():
                     print("[警告] 旧 zip 未删除：%s（%s）" % (_z, _e))
             _stamp_harness_version(app_dir)
             print("调试包后端就绪（源码明文）：%s" % app_dir)
-            print("下一步由 打包_debug.bat 调 electron-builder 出安装包")
+            print("下一步由 打包.bat 调 electron-builder 出安装包")
             return dist
         _refresh_offline_claude()   # v3.4.95：离线 claude-code 版本有变即刷新
         _refresh_offline_codegraph()   # a360：codegraph 同款（用户令工具内置——工作机无 npm 实锤）
@@ -469,25 +469,19 @@ def _publish_setup():
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h256.update(chunk)
             h1.update(chunk)
-    # 说明唯一来源（用户定调「自动提取不要了，由我找AI手动处理」——流水账两犯后
-    # 整条路拆除）：只认打包前写好的 RELEASE_NOTES.md；没写就留空，发布页该版显示
-    # 「未写更新说明」。归档 notes-v<ver>.md 供门户更新日志逐版展示。
-    # v4.0.1：截断线 500→4000——新画的发布说明 1305 字，500 会在第一条主线中间
-    # 切断（用户实锤发布页说明被拦腰截断）。发布页/更新弹窗两侧本来就是
-    # max-height+滚动区，放宽上限只是少丢内容，不会撑破版面。
+    # 说明唯一来源（2026-12-02 用户令：发布说明全部移到 docs/release-notes/，
+    # 门户也从那里读）：认 docs/release-notes/notes-v<APP_VERSION>.md；没有就留空，
+    # 发布页该版显示「未写更新说明」。**不再由打包生成归档**——那份文件由用户
+    # 手动维护（写好放 docs/release-notes/ 即可），打包只读取、不覆盖。
+    # 截断线 4000（v4.0.1）：发布页/更新弹窗两侧都是 max-height+滚动区，放宽上限
+    # 只是少丢内容，不会撑破版面。
     notes = ""
-    notes_path = os.path.join(BASE, "RELEASE_NOTES.md")
-    if os.path.exists(notes_path):
+    notes_file = os.path.join(BASE, "docs", "release-notes",
+                              "notes-v%s.md" % APP_VERSION)
+    if os.path.exists(notes_file):
         try:
-            with open(notes_path, encoding="utf-8") as f:
+            with open(notes_file, encoding="utf-8") as f:
                 notes = f.read().strip()[:4000]
-        except OSError:
-            pass
-    if notes:
-        try:
-            with open(os.path.join(rel, "notes-v%s.md" % APP_VERSION),
-                      "w", encoding="utf-8") as f:
-                f.write(notes)
         except OSError:
             pass
     manifest = {
@@ -525,8 +519,9 @@ def _publish_setup():
     print("  sha256: %s" % manifest["sha256"])
     if addr:
         print("  同事升级地址: %s（需在设置里开启「升级分发服务」）" % addr)
-    print("  说明文件: RELEASE_NOTES.md（本次 %s）" % (
-        "已带" if notes else "未写——发布页该版将无更新说明，发布前找AI写好放项目根"))
+    print("  说明文件: docs/release-notes/notes-v%s.md（本次 %s）" % (
+        APP_VERSION, "已带" if notes else
+        "未写——发布页该版将无更新说明，发布前写好放 docs/release-notes/"))
     print("  装着旧版（zip 升级器）的同事：请在发布页手动下载安装包安装一次，之后可在工具里在线升级")
 
 def _refresh_offline_codegraph():
@@ -1013,8 +1008,8 @@ def _write_offline_manifest():
                                      + (f.split("-")[1].lstrip("v")
                                         if "-v" in f else "") + "/" + f,
                               "note": "Electron 运行时（devDependency %s）——"
-                                      "源码/调试形态离线起壳；正常发布走 "
-                                      "Setup.exe 自带" % _ev})
+                                      "源码形态离线起壳用；正式包与调试包都是 "
+                                      "安装包，壳自带，不需要这一项" % _ev})
     # a407：bili 不再入清单（移出默认包）
     for kind, sub in (("claude", "claude-code"),
                       ("codegraph", "codegraph")):

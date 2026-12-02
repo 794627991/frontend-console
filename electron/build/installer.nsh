@@ -11,20 +11,33 @@
 ; 数据保障（Setup 形态真实数据目录 = $INSTDIR\resources\backend\data——
 ; 后端 frozen 的 _app_dir()=exe 旁=resources\backend，对抗审计实锤）：
 ;   customRemoveFiles 接管内置「删光 $INSTDIR」：顶层全清但跳过 resources；
-;   resources\backend 下除 data\ 外全清——升级链路与卸载一律幸存用户数据。
-;   customUnInstall   交互卸载弹「是否保留用户数据？」；静默（/S，升级/
-;                      自动化）默认保留（/SD IDYES）。选「否」=彻底清除：
-;                      data\ 与两处 userData（锚点 frontend-console-shell +
-;                      壳 userData 前端控制台）一并删除。
+;   resources\backend 下只保 data\ 与 offline_runtime\——升级链路与卸载一律
+;   幸存用户数据与已下载的离线资源包。
+;   offline_runtime\ 是 res_install.runtime_root()（app_dir()/offline_runtime）
+;   ——Pandoc / Poppler / LibreOffice / Electron 运行时 / bili 等资源包都解在
+;   这里，是用户花时间下载的资产，与程序版本无关（2026-12-02 用户问「升级后
+;   这些资源包是什么状态」——当时被当程序文件连带删掉，用户毫不知情）。
+;   只有「卸载不保留数据」才连它一起清。
+;   customUnWelcomePage 取代卸载欢迎页：两个勾选项（默认都不勾=全保留）——
+;                      「□ 删除用户数据」「□ 删除离线资源包」。用户令 2026-12-02：
+;                      卸载不许用弹窗问，改成勾选项（勾选=删除）。
+;                      静默（/S）/升级（--updated）不出现该页，等价于两项都保留。
+; customUnInstall   只兜底：某条路径没经过勾选页时（旧卸载器 / 非向导形态）
+;                      把两路开关都填「保留」，绝不默认清数据。
 ; 配套：package.json nsis.deleteAppDataOnUninstall=false（默认不动 APPDATA——
-; 只在用户明确选「不保留」时由本文件清除）。
+; 只在用户勾选「删除用户数据」时由本文件清除）。
 ; 本文件必须保持 UTF-8 带 BOM（手工 makensis 对无 BOM 的中文 .nsh 报
 ; Bad text encoding，实测；electron-builder 流程两者皆可，BOM 防手工踩坑）。
 
 !ifdef BUILD_UNINSTALLER
 ; Var 只在卸载器趟被引用——安装器趟不展开本文件的宏，无条件声明会触发
 ; warning 6001（未引用变量），-WX 下直接构建失败（对抗审计实证）
-Var fcKeepUserData     ; ""=未问（静默/升级，视为保留） "1"=保留 "0"=彻底清除
+Var fcKeepUserData     ; "1"=保留（缺省/静默/升级/没勾） "0"=用户勾选了删除
+Var fcKeepOffline      ; 同上，只管离线资源包 offline_runtime 目录
+Var fcPageCheckData    ; 勾选框句柄（卸载勾选页）——注意：注释别以反斜杠结尾，
+                       ; NSIS 会把下一行也续成注释（实测吞掉一条 Var 声明）
+Var fcPageCheckOffline
+Var fcPageDialog
 !else
 ; 同理反过来：安装阶段的计时起点只在安装器趟被引用，卸载器趟不声明
 Var fcT0               ; 安装开始的 GetTickCount（毫秒），各阶段据此报用时
@@ -358,37 +371,72 @@ FunctionEnd
   Pop $3
 !macroend
 
-!macro customUnInstall
-  ; 升级链路（--updated）与静默卸载绝不询问、默认保留；仅交互卸载才问
-  ${ifNot} ${isUpdated}
-  ${andIfNot} ${Silent}
-    ; 复审 N6:YESNOCANCEL——X/取消绝不能落入最破坏性的「清除」分支
-    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "是否保留用户数据？$\n$\n\
-      保留：工具目录里的数据与配置、本工具在 %APPDATA% 下的设置（含已存$\n\
-      密码、网页登录态）留在原处；重装到同一目录即可继续使用。$\n\
-      不保留：以上内容将被清除。若你把数据目录迁到了别处（如 D 盘），$\n\
-      那里的数据不会被删除，但「数据在哪」的记录会一起清掉，$\n\
-      重装后需在设置里重新指定该目录。$\n$\n\
-      （无论选哪个，程序文件都会被正常卸载；「取消」= 放弃本次卸载）" \
-      /SD IDYES IDYES fcKeep IDNO fcWipe
-    ; NSIS MessageBox 至多两对分支跳转（usage 实证）——取消/X 不占名额：
-    ; YES/NO 都跳走，落到下一行即取消路径 → 终止卸载（复审 N6）
-    Goto fcCancel
-    fcCancel:
-      Abort                            ; 复审 N6:用户点 X/取消=反悔,终止卸载
-    fcKeep:
-      StrCpy $fcKeepUserData "1"
-      Goto fcAsked
-    fcWipe:
+; ---- 卸载数据去留：勾选页（2026-12-02 用户令：不许弹窗，改成两个勾选项）----
+; 插入点 assistedInstaller.nsh:67 的 customUnWelcomePage —— 有它就不再插
+; MUI_UNPAGE_WELCOME，卸载向导第一页即本页。逐页回调由宏内 PageEx 自绑
+; （对齐模板 multiUserUi.nsh 的 PAGE_INSTALL_MODE 写法）。
+; 静默（/S，升级链路走它）不渲染任何页 → 开关保持缺省的「全部保留」。
+;
+; 【两个回调函数必须定义在宏体内】本文件在 installer.nsi:9 的 MUI2.nsh
+; **之前**解析，顶层的 Function 是立即解析的——这时 MUI_HEADER_TEXT /
+; nsDialogs 的 ${NSD_*} 都还没定义（实测：`macro named "MUI_HEADER_TEXT"
+; not found`）。宏体在页面声明区展开，那时 MUI2 已就绪（多轮踩坑同款）。
+;
+; 【字符串不能跨行】NSIS 的续行只在字符串内部有效，**参数位置的 `\` 不续行**
+; ——`${NSD_CreateLabel} 0u 0u 300u 56u \` 会把 `\` 当第 7 个参数、下一行
+; 字符串变成野命令（实测报 `Usage: Pop $(user_var: output)`，误导性极强）。
+; 所以控件文本一律写成单行字符串（中文长句用空串拼接可读性太差，直接长行）。
+!macro customUnWelcomePage
+  Function un.fcOptsShow
+    !insertmacro MUI_HEADER_TEXT "卸载选项" "程序文件会被移除；下面的内容可以选择保留"
+    nsDialogs::Create 1018
+    Pop $fcPageDialog
+    ${if} $fcPageDialog == error
+      Abort                          ; 建不出对话框就跳过本页（开关保持保留）
+    ${endif}
+    ${NSD_CreateLabel} 0u 0u 300u 56u "默认全部保留：重装到同一目录后，数据、配置、已下载的资源包都还在。$\n勾选表示删除，删除后无法恢复。"
+    Pop $0
+    ${NSD_CreateCheckBox} 6u 60u 290u 30u "删除用户数据：配置、会话记录、串口日志、登录态与已存密码、文件关联图标缓存，以及旧版本遗留的数据目录"
+    Pop $fcPageCheckData              ; 默认不勾 = 保留（勾选才删）
+    ${NSD_CreateCheckBox} 6u 96u 290u 30u "删除离线资源包（Pandoc、Poppler、LibreOffice、Electron 运行时等，重新安装需重新下载）"
+    Pop $fcPageCheckOffline           ; 同上，默认不勾
+    ${NSD_CreateLabel} 6u 134u 290u 40u "提示：若你把数据目录迁到了别处（如 D 盘），那里的数据不会被删除，但「数据在哪」的记录会随用户数据一起清掉，重装后需在设置里重新指定。"
+    Pop $0
+    nsDialogs::Show
+  FunctionEnd
+
+  Function un.fcOptsLeave
+    ; 只有「显式勾选」才置 0（删除）；任何意外（句柄失效）都退回保留
+    StrCpy $fcKeepUserData "1"
+    StrCpy $fcKeepOffline "1"
+    ${NSD_GetState} $fcPageCheckData $0
+    ${if} $0 == ${BST_CHECKED}
       StrCpy $fcKeepUserData "0"
-    fcAsked:
-  ${endif}
+    ${endif}
+    ${NSD_GetState} $fcPageCheckOffline $0
+    ${if} $0 == ${BST_CHECKED}
+      StrCpy $fcKeepOffline "0"
+    ${endif}
+  FunctionEnd
+
+  UninstPage custom un.fcOptsShow un.fcOptsLeave
+!macroend
+
+!macro customUnInstall
+  ; 2026-12-02 用户令：卸载不再弹窗问，去留由卸载向导第一页的两个勾选项决定
+  ; （见 customUnWelcomePage）。这里只做兜底：任何没经过勾选页的路径（旧卸载器
+  ; 残留、非向导调用）一律当「全部保留」，绝不让缺省值落到删除分支。
+  ; 用 StrCmp 而非 ${if}：空串比较在 LogicLib 下不可靠（缺省值就是空串）
+  StrCmp $fcKeepUserData "" 0 +2
+    StrCpy $fcKeepUserData "1"
+  StrCmp $fcKeepOffline "" 0 +2
+    StrCpy $fcKeepOffline "1"
 !macroend
 
 !macro customRemoveFiles
   ; ---- 卸载过程显示 ----
   SetDetailsView show
-  DetailPrint "［前端控制台］正在移除程序文件（保留用户数据目录 resources\backend\data）"
+  DetailPrint "［前端控制台］正在移除程序文件（保留用户数据 resources\backend\data 与离线资源包 offline_runtime）"
 
   ; ---- 替换内置 RMDir /r $INSTDIR：顶层除 resources 外全清 ----
   ; 寄存器约定：$R1/$R2 = resources 层的 FindFirst 句柄与枚举变量；
@@ -423,21 +471,23 @@ FunctionEnd
   fcRmDone:
     FindClose $R1
 
-  ; ---- resources\：backend\（后端 extraResources）下除 data\ 外全清，
-  ;      其余（app.asar / 前端控制台.exe 等）照删 ----
+  ; ---- resources\：backend\（后端 extraResources）下只保 data\ 与
+  ;      offline_runtime\，其余照删；resources\ 其他项（app.asar / exe 等）照删 ----
   FindFirst $R1 $R2 "$INSTDIR\resources\*.*"
   fcResLoop:
     StrCmp $R2 "" fcResDone
     StrCmp $R2 "." fcResNext
     StrCmp $R2 ".." fcResNext
     StrCmp $R2 "backend" 0 fcResRm
-      ; backend\ 下仅保 data\（Setup 形态默认数据目录）
+      ; backend\ 下仅保 data\（Setup 形态默认数据目录）与 offline_runtime 目录
+      ; （离线资源包，2026-12-02 用户令：升级不得删用户下载的资源包）
       FindFirst $R3 $R4 "$INSTDIR\resources\backend\*.*"
       fcBeLoop:
         StrCmp $R4 "" fcBeDone
         StrCmp $R4 "." fcBeNext
         StrCmp $R4 ".." fcBeNext
         StrCmp $R4 "data" fcBeNext      ; 用户数据目录：无条件保留
+        StrCmp $R4 "offline_runtime" fcBeNext  ; 离线资源包：无条件保留
         !insertmacro _FC_RMTREE "$INSTDIR\resources\backend\$R4"
         fcBeNext:
           FindNext $R3 $R4
@@ -464,13 +514,13 @@ FunctionEnd
   Pop $R2
   Pop $R1
 
-  ; 用户明确选了「不保留」→ 彻底清除：数据目录 + 两处 userData。
+  ; 两个数据目录一律无条件保（见上）；这里按勾选结果分别清除。
   ; per-machine 安装时卸载段运行在 all 语境——$APPDATA 会指向公共目录，
   ; 切到 current 删完再切回（对齐官方模板 uninstaller.nsh:232-248）
   ; 这几处同样走 _FC_RMTREE：data\ 若是指向外部的链接，只摘链接，
   ; 不去删链接指向的真实数据（范围不超出用户明确同意的"本工具数据"）
   ${if} $fcKeepUserData == "0"
-    DetailPrint "［前端控制台］按用户选择彻底清除用户数据与配置……"
+    DetailPrint "［前端控制台］按勾选清除用户数据与配置……"
     ${if} $installMode == "all"
       SetShellVarContext current
     ${endif}
@@ -482,17 +532,26 @@ FunctionEnd
     ${if} $installMode == "all"
       SetShellVarContext all
     ${endif}
-    ; 复审②:用户明确选了「不保留」→ 顶层 legacy data\(旧 zip 布局)也清,
+    ; 复审②:用户勾了删除 → 顶层 legacy data\(旧 zip 布局)也清,
     ; 文案承诺才成立(保留分支仍无条件保它——升级/保留场景的安全侧)
     !insertmacro _FC_RMTREE "$INSTDIR\data"
-    ; 复审 N7+①:回收空目录壳(非递归 RMDir 仅空目录生效)。SetOutPath
-    ; 先移出 $INSTDIR——un.onInit 把进程 CWD 设在了那里,不挪走 RMDir
-    ; $INSTDIR 会被自己锁死(官方模板同款处理)
+  ${else}
+    DetailPrint "［前端控制台］用户数据已保留：resources\backend\data"
+  ${endif}
+  ${if} $fcKeepOffline == "0"
+    DetailPrint "［前端控制台］按勾选清除离线资源包 offline_runtime……"
+    !insertmacro _FC_RMTREE "$INSTDIR\resources\backend\offline_runtime"
+  ${else}
+    DetailPrint "［前端控制台］离线资源包已保留：resources\backend\offline_runtime"
+  ${endif}
+  ; 复审 N7+①:两个目录都没留东西时回收空壳(非递归 RMDir 仅空目录生效)。
+  ; SetOutPath 先移出 $INSTDIR——un.onInit 把进程 CWD 设在了那里,不挪走
+  ; RMDir $INSTDIR 会被自己锁死(官方模板同款处理)
+  ${if} $fcKeepUserData == "0"
+  ${andIf} $fcKeepOffline == "0"
     SetOutPath $TEMP
     RMDir "$INSTDIR\resources\backend"
     RMDir "$INSTDIR\resources"
     RMDir "$INSTDIR"
-  ${else}
-    DetailPrint "［前端控制台］用户数据目录已保留：$INSTDIR\resources\backend\data"
   ${endif}
 !macroend

@@ -41,13 +41,17 @@ def _read(rel):
 
 @pytest.fixture
 def base(tmp_path, monkeypatch, capsys):
-    """假的工程根：只有一个安装包与一份说明。返回 (根, releases 目录, 安装包字节)。"""
+    """假的工程根：安装包在 dist/electron_setup，发布说明在 docs/release-notes。
+    返回 (根, releases 目录, 安装包字节)。"""
     b = tmp_path / "工程"
     (b / "dist" / "electron_setup").mkdir(parents=True)
     (b / "dist" / "releases").mkdir()
+    (b / "docs" / "release-notes").mkdir(parents=True)
     body = b"MZ" + bytes(range(256)) * 40
     (b / "dist" / "electron_setup" / SETUP).write_bytes(body)
-    (b / "RELEASE_NOTES.md").write_text("## v%s 说明\n\n修了东西\n" % APP_VERSION, encoding="utf-8")
+    # 2026-12-02 用户令：说明统一放 docs/release-notes/notes-v<版本>.md
+    (b / "docs" / "release-notes" / ("notes-v%s.md" % APP_VERSION)).write_text(
+        "## v%s 说明\n\n修了东西\n" % APP_VERSION, encoding="utf-8")
     monkeypatch.setattr(build, "BASE", str(b))
     return b, b / "dist" / "releases", body
 
@@ -61,7 +65,8 @@ def test_publish_copies_the_setup_and_writes_the_manifest(base, capsys):
     assert m["version"] == APP_VERSION and m["file"] == SETUP and m["format"] == "setup"
     assert m["sha256"] == hashlib.sha256(body).hexdigest() and m["sha1"] == hashlib.sha1(body).hexdigest()
     assert m["size"] == len(body) and m["notes"].startswith("## v")
-    assert (rel / ("notes-v%s.md" % APP_VERSION)).read_text(encoding="utf-8") == m["notes"]
+    # 说明不再由打包落盘到 releases（用户手动维护归档，打包只读取）
+    assert not (rel / ("notes-v%s.md" % APP_VERSION)).exists()
     out = capsys.readouterr().out
     assert "[已发布] v%s" % APP_VERSION in out and m["sha256"] in out
     assert "同事升级地址: http://" in out and ":%d/" % us.PORT in out
@@ -74,10 +79,9 @@ def test_publish_removes_the_old_upgrade_zip(base):
     old = rel / (APP + "-v2.4.3.zip")
     old.write_bytes(b"PK\x03\x04old")
     (rel / (APP + "-资源包.fcpk")).write_bytes(b"fcpk")            # 资源包不是升级 zip：不动
-    (rel / "notes-v2.4.3.md").write_text("历史说明", encoding="utf-8")
     build._publish_setup()
     assert not old.exists()                                        # 升级 zip 已退役：清掉
-    assert (rel / (APP + "-资源包.fcpk")).exists() and (rel / "notes-v2.4.3.md").exists()
+    assert (rel / (APP + "-资源包.fcpk")).exists()
 
 
 def test_publish_refuses_without_a_matching_setup(base):
@@ -104,16 +108,20 @@ def test_publish_is_reachable_from_the_command_line():
 def test_portal_lists_only_setups_newest_first(tmp_path, monkeypatch):
     rel = tmp_path / "releases"
     rel.mkdir()
+    notes_dir = tmp_path / "release-notes"
+    notes_dir.mkdir()
     for n in (APP + "-Setup-2.4.5.exe", APP + "-Setup-2.4.4.exe", APP + "-Setup-2.3.9.exe"):
         (rel / n).write_bytes(b"MZ" * 10)
     (rel / (APP + "-v2.4.5.zip")).write_bytes(b"PK")               # 退役的升级 zip
     (rel / (APP + "-资源包.fcpk")).write_bytes(b"f")               # 资源包走它自己的通道
     (rel / (APP + "-Setup-2.4.5.exe.blockmap")).write_bytes(b"b")
-    (rel / "notes-v2.4.4.md").write_text("2.4.4 的说明", encoding="utf-8")
+    # 2026-12-02 用户令：说明归档在 docs/release-notes/，门户从那里读
+    (notes_dir / "notes-v2.4.4.md").write_text("2.4.4 的说明", encoding="utf-8")
     (rel / "manifest.json").write_text(json.dumps(
         {"version": "2.4.5", "file": APP + "-Setup-2.4.5.exe", "format": "setup",
          "sha256": "ab" * 32, "sha1": "cd" * 20}), encoding="utf-8")
     monkeypatch.setattr(us, "_releases_dir", lambda: str(rel))
+    monkeypatch.setattr(us, "_notes_dir", lambda: str(notes_dir))
     items = us._versions()
     assert [it["version"] for it in items] == ["2.4.5", "2.4.4", "2.3.9"]   # 降序，只认安装包
     top = items[0]

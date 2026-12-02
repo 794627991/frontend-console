@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import pytest
@@ -179,8 +180,33 @@ def test_installer_nsh_takes_over_the_instfiles_page_pre():
     assert full.count("Function fcApplyInstDirRule") == 1
 
 
-def test_default_install_dir_is_d_app():
-    # 2026-12-01 用户建议：默认装到 D:\App\frontend-console-shell（上游默认在 C 盘的
+def test_offline_runtime_survives_upgrade():
+    """离线资源包目录必须在升级/保留卸载里幸存（2026-12-02 用户令）。
+
+    资源包解包落点 = res_install.runtime_root() = app_dir()/offline_runtime，
+    Setup 形态下就是 $INSTDIR\\resources\\backend\\offline_runtime。Pandoc /
+    Poppler / LibreOffice / Electron 运行时 / bili 都在这里，是用户花时间下载
+    的资产、与程序版本无关。customRemoveFiles 曾经的 backend 子循环「只保
+    data\\，其余全删」会把它们连带清掉，且用户毫不知情（2026-12-02 用户发现）。
+    """
+    s = _text("electron/build/installer.nsh")
+    rm = s[s.index("!macro customRemoveFiles"):s.index("!macroend", s.index("!macro customRemoveFiles"))]
+    # 保留分支（升级与「保留」卸载）：backend 子循环里必须放过 offline_runtime
+    be = rm[rm.index('FindFirst $R3 $R4 "$INSTDIR\\resources\\backend\\*.*"'):]
+    be = be[:be.index("FindClose $R3")]
+    assert 'StrCmp $R4 "offline_runtime" fcBeNext' in be, (
+        "customRemoveFiles 的 backend 子循环又只保 data\\ 了——升级会删掉用户下载的离线资源包")
+    # 但「彻底清除」分支必须连它一起删，否则「不保留」的承诺不成立
+    wipe = rm[rm.index('$fcKeepUserData == "0"'):]
+    assert '!insertmacro _FC_RMTREE "$INSTDIR\\resources\\backend\\offline_runtime"' in wipe
+    # 落点口径与后端一致：runtime_root() 就是 app_dir()/offline_runtime
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from src import res_install
+    assert res_install.runtime_root().endswith(os.path.join("offline_runtime"))
+
+
+def test_default_install_dir_is_d_app():    # 2026-12-01 用户建议：默认装到 D:\App\frontend-console-shell（上游默认在 C 盘的
     # %LOCALAPPDATA%\Programs\）。只换「默认值」本身——有旧安装、/D= 指定、升级时不动
     s = _text("electron/build/installer.nsh")
     assert '!define FC_DEFAULT_DRIVE "D:"' in s
@@ -285,6 +311,70 @@ def test_installer_nsh_compiles_in_uninstaller_pass(tmp_path):
     assert "error" not in out.lower(), out
     assert os.path.isfile(os.path.join(tmp, "probe_uninst.exe"))
     os.remove(os.path.join(tmp, "probe_uninst.exe"))
+
+
+def test_uninstall_options_page_compiles(tmp_path):
+    """卸载勾选页必须真的展开编译过一遍（2026-12-02 用户令：卸载不弹窗，改勾选项）。
+
+    上面那条只 include 宏定义、不展开宏体——宏体里的错（MUI_HEADER_TEXT 未定义、
+    ${NSD_*} 拼错、变量未声明）它一条都发现不了。这里按模板 assistedInstaller.nsh
+    卸载分支的真实位置展开 customUnWelcomePage 与 customRemoveFiles，-WX 编译：
+    顶层 Function 引用 MUI2 宏会报 `macro named "MUI_HEADER_TEXT" not found`
+    （实测踩过，所以两个回调必须定义在宏体内）。
+    """
+    mk = _makensis()
+    if mk is None:
+        pytest.skip("本机没有 makensis（未装 electron 依赖）")
+    temp_root = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+    here = os.path.normcase(os.path.realpath(str(tmp_path)))
+    assert here == temp_root or here.startswith(temp_root + os.sep)
+    tmp = str(tmp_path)
+    shutil.copy(NSH, os.path.join(tmp, "installer_real.nsh"))
+    script = os.path.join(tmp, "probe_unopts.nsi")
+    with open(script, "w", encoding="utf-8", newline="\n") as f:
+        f.write(r"""Unicode true
+!define BUILD_UNINSTALLER
+!define PRODUCT_NAME "fc_probe"
+!define PRODUCT_FILENAME "fc_probe"
+!define VERSION "1.0.0"
+!define APP_FILENAME "frontend-console-shell"
+!define INSTALL_REGISTRY_KEY "Software\fc_probe_not_exist"
+; 真实构建由模板 multiUser.nsh 声明 $installMode（customRemoveFiles 里要用）。
+; 这里给桩，不引入整套多用户脚本——那套内部还 include UAC.nsh / FileFunc.nsh，
+; 且裸名 `multiUser.nsh` 会先命中 NSIS 自带的同名库（另一个库，无此变量）。
+Var installMode
+!addincludedir "%s"
+!include "installer_real.nsh"
+!include "MUI2.nsh"
+OutFile "%s"
+InstType "full"
+!insertmacro MUI_UNPAGE_INIT
+!ifmacrodef customUnWelcomePage
+  !insertmacro customUnWelcomePage
+!endif
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "SimpChinese"
+Section "install"
+  StrCpy $installMode "CurrentUser"     ; 桩变量的赋值（见上面的 Var 说明）
+  WriteUninstaller "$TEMP\probe_unopts_uninst.exe"
+SectionEnd
+Section "un.probe"
+  SectionIn RO
+  !ifmacrodef customUnInstall
+    !insertmacro customUnInstall
+  !endif
+  !ifmacrodef customRemoveFiles
+    !insertmacro customRemoveFiles
+  !endif
+SectionEnd
+""" % (tmp, os.path.join(tmp, "probe_unopts.exe")))
+    r = subprocess.run([mk, "-V2", "-WX", "-INPUTCHARSET", "UTF8", script],
+                       cwd=tmp, capture_output=True, timeout=180)
+    out = (r.stdout + r.stderr).decode("mbcs", errors="replace")
+    assert r.returncode == 0, "卸载勾选页 -WX 编译失败：\n%s" % out
+    assert "warning" not in out.lower(), out
+    assert os.path.isfile(os.path.join(tmp, "probe_unopts.exe"))
+    os.remove(os.path.join(tmp, "probe_unopts.exe"))
 
 
 @pytest.mark.parametrize("with_dir_page", [True, False])

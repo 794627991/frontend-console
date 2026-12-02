@@ -40,8 +40,9 @@ MANIFEST = [
     {"kind": "codegraph", "name": "Claude 代码图引擎（codegraph）",
      "hard": False,
      "fix": "安装离线资源包（或设置→外部依赖安装单装）"},
-    # D（2026-11-23 用户拍板）：源码/调试形态离线起壳；正常发布 Setup 自带
-    {"kind": "electron", "name": "Electron 运行时（源码/调试形态）",
+    # D（2026-11-23 用户拍板）：**源码形态**离线起壳用；正式包与调试包都是
+    # electron-builder 安装包，壳自带，不需要这一项（2026-12-02 用户更正）
+    {"kind": "electron", "name": "Electron 运行时（源码形态）",
      "hard": False,
      "fix": "安装离线资源包（解到 offline_runtime/electron，run.bat 免 npm 直起）"},
     # ---- 文档工具（D07、D09、D10）----
@@ -208,18 +209,21 @@ def probe_electron():
     ):
         if os.path.isfile(p):
             return "ok", "", ""
-    return "missing", "", "源码形态离线起壳需要（发布版 Setup 不需要）"
+    return "missing", "", "源码形态离线起壳需要（正式包与调试包都由安装包自带壳，不需要）"
 
 
 def _electron_needed():
     """Electron 运行时这一项要不要列（2026-12-01 用户实测：发布版 Setup 里它被
     列成缺失、拉响红条，用户问「发布版不需要的话为啥显示」——它的 fix 文案
-    自己都写着「发布版 Setup 不需要」，却照列）。只有源码形态（run.bat 用它
-    起壳）与调试包形态需要；发布版 Setup 自带壳，这项不存在。"""
-    if not getattr(sys, "frozen", False):
-        return True                              # 源码形态
+    自己都写着「发布版 Setup 不需要」，却照列）。
+
+    **只有源码形态需要**（2026-12-02 用户更正）：调试包与正式包是同一个
+    electron-builder 安装包，壳（Electron 运行时）由安装包自带——debug 只是
+    后端 `_internal\\src\\` 换成明文源码，壳一模一样。所以 `install_mode()`
+    是 "debug" 或 "setup" 都不需要这项；只有 "dev"（源码 run.bat 起壳，
+    要 electron\\node_modules\\electron\\dist）需要。"""
     from src.updater import install_mode         # 惰性导入：避开模块加载顺序牵连
-    return install_mode() == "debug"
+    return install_mode() == "dev"
 
 
 _PROBES = {"electron": probe_electron,

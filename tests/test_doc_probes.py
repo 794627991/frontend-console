@@ -112,10 +112,12 @@ def test_doc_kinds_are_in_manifest_with_group_and_effect():
 
 
 def test_electron_item_is_hidden_in_setup_form(env, monkeypatch):
-    """发布版 Setup 自带壳：Electron 运行时这项不探、不进列表、不进红条
-    （2026-12-01 用户实测：发布版里它被列成缺失还拉响红条，用户问「发布版
-    不需要的话为啥显示」——它的 fix 文案自己都写着「发布版 Setup 不需要」）。
-    源码/调试形态照旧列出（run.bat 离线起壳靠它）。"""
+    """安装包形态（正式包 **与调试包**）自带壳：Electron 运行时这项不探、不进
+    列表、不进红条（2026-12-01 用户实测：发布版里它被列成缺失还拉响红条，用户问
+    「发布版不需要的话为啥显示」——它的 fix 文案自己都写着「发布版 Setup 不需要」）。
+    **2026-12-02 用户更正**：调试包也是同一个 electron-builder 安装包（只是后端
+    `_internal\\src\\` 换明文源码），壳一模一样自带——所以 debug 形态同样不列。
+    只有源码形态（run.bat 起壳）列出。"""
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable",
                         str(env.tmp / "Programs" / "前端控制台" / "前端控制台.exe"))
@@ -125,15 +127,16 @@ def test_electron_item_is_hidden_in_setup_form(env, monkeypatch):
     items = res_boot.probe_all(kinds=["electron"], use_cache=False)["items"]
     assert [it["kind"] for it in items] == ["electron"]
     assert items[0]["state"] == "missing"                 # env 下四种落位都不在
-    # 调试包形态（后端 exe 旁的 _internal\src\main.py 随包）也列
+    # 调试包形态（后端 exe 旁的 _internal\src\main.py 随包）——同样是安装包形态，
+    # 壳自带，不列（2026-12-02 用户更正：debug 其它与 release 完全一致）
     backend_dir = env.tmp / "Programs" / "前端控制台" / "resources" / "backend"
     dbg = backend_dir / "_internal" / "src"
-    dbg.mkdir(parents=True)
+    dbg.mkdir(parents=True, exist_ok=True)
     (dbg / "main.py").write_text("# 明文源码随包", encoding="utf-8")
     monkeypatch.setattr(sys, "executable", str(backend_dir / "前端控制台.exe"))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     items = res_boot.probe_all(kinds=["electron"], use_cache=False)["items"]
-    assert [it["kind"] for it in items] == ["electron"]
+    assert items == [], "调试包也是安装包形态，壳自带，不该列 Electron 运行时缺失"
 
 
 # ---- docenv ----

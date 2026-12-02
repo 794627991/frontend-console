@@ -38,7 +38,8 @@ import time
 # a407（用户令）：billion-context 移出安装库——内网装不上是常态，
 # 唯一入口=代理面板联网下载（proxy.py /api/proxy/bili_install）。旧资源包
 # 里的 bili/ 段随 ORDER 摘除而自然跳过（不解包不报错）
-# D（2026-11-23 用户拍板）：electron 入列——内网源码/调试形态离线起壳
+# D（2026-11-23 用户拍板）：electron 入列——**源码形态**离线起壳
+# （正式包与调试包都是安装包、壳自带；2026-12-02 用户更正）
 ORDER = ["node", "electron", "git", "claude", "codegraph", "onlyoffice", "pydeps",
          # D07：文档工具的三项走离线资源包（设计 6.9.2），排在 pydeps 之后
          "pandoc", "poppler", "libreoffice"]
@@ -978,7 +979,7 @@ def docenv_build_env(base=None, capture=False):
 
     capture：调用方按 UTF-8 读它的管道（设置页）时为真——强制 PYTHONIOENCODING=
     utf-8。否则不动这个变量：输出直接进调用方的窗口，编码跟调用方走（打包窗口的
-    代码页是 936，打包_debug.bat 还设了 PYTHONIOENCODING=gbk；强行改成 utf-8 会让
+    代码页是 936，打包.bat 调试分支还设了 PYTHONIOENCODING=gbk；强行改成 utf-8 会让
     那个窗口里的中文变成乱码）。"""
     env = dict(os.environ if base is None else base)
 

@@ -100,7 +100,7 @@ except Exception:
 #
 # 两个概念必须分开，此前混在一个开关里：
 #   HARNESS_DEBUG_WEB=1  前端资源**直读源码目录 web/**（源码跑才有意义）。
-#                        注意：调试**打包**（打包_debug.bat / HG_NO_ENCRYPT=1）
+#                        注意：调试**打包**（打包.bat 选 2 / HG_NO_ENCRYPT=1）
 #                        只把 src/*.py 明文外置，web 仍是 .enc 加密资源 →
 #                        该判据必须落到明文文件上，否则 `_internal/web`
 #                        目录存在会被误判。
