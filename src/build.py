@@ -69,7 +69,7 @@ def _ensure_docenv_for_packaging():
     if not os.path.isfile(script):
         raise SystemExit("[发布守卫] 找不到 tools/build_docenv.py，确认不了文档运行时，"
                          "禁止发布")
-    from src.res_install import docenv_build_env   # 惰性导入：测试身份下到不了这里
+    from src.res.res_install import docenv_build_env   # 惰性导入：测试身份下到不了这里
     rc = subprocess.run([sys.executable, script], cwd=BASE,
                         env=docenv_build_env()).returncode
     if rc == 0:
@@ -224,7 +224,7 @@ def build():
                     shutil.copy2(_sp, _dp)
                     _n += 1
             # 密钥外发问题用户拍板（2026-11-23）：调试包只自用、绝不对外发布，
-            # 完整性优先——**必须带全部源码**（含 _fcpk_key.py），不做排除。
+            # 完整性优先——**必须带全部源码**（含 res/_fcpk_key.py），不做排除。
             print(f"调试包: src 源码明文外置 {_n} 个 .py → _internal/src/")
             # 2026-11-23 内网实锤「启动巨慢」：frozen 环境不写 __pycache__，
             # 每次启动全量重编几百个明文 .py（内网再叠杀软逐文件实时扫描，
@@ -328,22 +328,20 @@ def build():
             open(os.path.join(app_dir, "_internal", ".fcdebug"), "w").close()
         except OSError:
             pass
-        # a635：pyd 外置在 encrypt_pkg 里做，这里复核确实落了盘——空 src/
-        # 的包启动就 ModuleNotFoundError，绝不能进分发流。
+        # a635 + 2026-12-02 模块化审查加固：逐文件核对 _internal/src/ 的 pyd
+        # 集合与 _py_sources() 一一对应——既拦「缺 pyd（空包/漏编）」，也拦
+        # 「多出旧 pyd（搬家后缓存残留，会掩盖旧路径引用 bug）」。
+        from tools.cythonize_build import verify_staged
         _src_dir = os.path.join(app_dir, "_internal", "src")
-        _npyd = 0
-        _has_ver = False
-        for _r, _ds, _fs in os.walk(_src_dir):
-            for _f in _fs:
-                if _f.endswith(".pyd"):
-                    _npyd += 1
-                    if _f.startswith("version."):
-                        _has_ver = True
-        if _npyd < 1 or not _has_ver:
-            raise SystemExit("[发布守卫] _internal/src/ 缺少 Cython pyd"
-                             "（找到 %d 个，version.pyd=%s）——禁止发布"
-                             % (_npyd, _has_ver))
-        print("[发布守卫] src pyd 校验通过（%d 个）" % _npyd)
+        _probs = verify_staged(_src_dir)
+        if _probs:
+            _head = "\n  ".join(_probs[:8])
+            _more = ("\n  ... 共 %d 处" % len(_probs)) if len(_probs) > 8 else ""
+            raise SystemExit(
+                "[发布守卫] _internal/src/ 的 pyd 与源码不一致——禁止发布"
+                "（如为缓存残留可清理 build/_cython/src/ 后重打）：\n  %s%s"
+                % (_head, _more))
+        print("[发布守卫] src pyd 逐文件校验通过（%d 个，与源码一致）" % _n)
         _stamp_harness_version(app_dir)
         # 这里不再打升级 zip（2026-12-01 用户令：发布与在线升级全部走安装包）。安装包
         # 由 打包.bat 的第 2 步（electron-builder）出，第 3 步 build.py --publish 发布到
@@ -356,7 +354,7 @@ def build():
 
 
 def _sync_electron_version():
-    """把 src/version.py 的 APP_VERSION 同步进 electron/package.json。
+    """把 src/core/version.py 的 APP_VERSION 同步进 electron/package.json。
 
     2026-11-24 用户实锤：安装包叫「调试版-Setup-0.1.0」，而工具版本是
     2.4.4。根因是 electron-builder 的产品版本只认 electron/package.json 的
@@ -365,7 +363,7 @@ def _sync_electron_version():
     semver 原样写入；只有不同才改文件，避免每次打包都碰 git 工作区。
     """
     sys.path.insert(0, BASE)
-    from src.version import APP_VERSION
+    from src.core.version import APP_VERSION
     path = os.path.join(BASE, "electron", "package.json")
     lock = os.path.join(BASE, "electron", "package-lock.json")
     with open(path, encoding="utf-8") as f:
@@ -402,7 +400,7 @@ def _sync_electron_version():
     except (OSError, ValueError) as e:
         print("[警告] package-lock.json 版本同步跳过：%s" % e)
     print(("壳版本已同步：" if changed else "壳版本已对齐：")
-          + "electron/package.json -> %s（源自 src/version.py）" % APP_VERSION)
+          + "electron/package.json -> %s（源自 src/core/version.py）" % APP_VERSION)
 
 
 def _stamp_harness_version(app_dir):
@@ -412,7 +410,7 @@ def _stamp_harness_version(app_dir):
     源码 git 推导同源同格式（4.1.0-aNNN-<hash>）。"""
     sys.path.insert(0, BASE)
     try:
-        from src.harness import _git_version_sync
+        from src.harness.version import _git_version_sync
     except Exception as e:
         raise SystemExit("[发布守卫] harness 版本盖章导入失败（%r）"
                          "——检查 src/harness 可导入性" % e)
@@ -446,7 +444,7 @@ def _publish_setup():
     import hashlib
     import json
     sys.path.insert(0, BASE)
-    from src.version import APP_VERSION
+    from src.core.version import APP_VERSION
     name = "%s-Setup-%s.exe" % (APP_NAME, APP_VERSION)
     src = os.path.join(BASE, "dist", "electron_setup", name)
     if not os.path.isfile(src):
@@ -511,7 +509,7 @@ def _publish_setup():
             except OSError:
                 pass
     try:
-        from src.update_server import _lan_ip, PORT
+        from src.sys.update_server import _lan_ip, PORT
         addr = "http://%s:%s/" % (_lan_ip(), PORT)
     except Exception:
         addr = ""
@@ -633,7 +631,7 @@ def _refresh_offline_claude():
 # ---------------------------------------------------------------------------
 
 # ---- a201→a407：billion-context 移出默认打包链（用户令：内网装不上，
-# 默认包不背 200MB；唯一安装入口=代理面板联网 npm 装——见 src/proxy.py
+# 默认包不背 200MB；唯一安装入口=代理面板联网 npm 装——见 src/net/proxy.py
 # 的 /api/proxy/bili_install）。原 _prep_bili_dir 组装器随之退役。 ----
 
 
@@ -775,24 +773,32 @@ def _offline_sources(kinds=None):
 
 def _ensure_fcpk_key():
     """对抗审计修正：仓库不再携带口令——首次 --offline 生成随机密钥到
-    gitignored 的 src/_fcpk_key.py，之后复用（旧包可读）。"""
+    gitignored 的 src/res/_fcpk_key.py，之后复用（旧包可读）。
+    若构建机仍留有搬家前的旧路径 src/_fcpk_key.py 而新路径缺失，自动迁移复用。"""
     import secrets
-    kp = os.path.join(BASE, "src", "_fcpk_key.py")
+    import shutil
+    kp = os.path.join(BASE, "src", "res", "_fcpk_key.py")
     if os.path.isfile(kp):
+        return kp
+    legacy = os.path.join(BASE, "src", "_fcpk_key.py")
+    if os.path.isfile(legacy):
+        os.makedirs(os.path.dirname(kp), exist_ok=True)
+        shutil.copy2(legacy, kp)
+        print("[fcpk] 已从旧位置 src/_fcpk_key.py 迁移复用资源包密钥到 src/res/_fcpk_key.py")
         return kp
     pw = secrets.token_hex(16)
     with open(kp, "w", encoding="utf-8") as f:
         f.write("# -*- coding: utf-8 -*-\n"
                 "# build.py 自动生成（勿提交勿手改）\n"
                 "BUILD_KEY = %r\n" % pw)
-    print("[fcpk] 已生成资源包密钥 src/_fcpk_key.py（gitignored）")
+    print("[fcpk] 已生成资源包密钥 src/res/_fcpk_key.py（gitignored）")
     return kp
 
 
 def _password_fingerprint():
     """口令指纹（进资源包指纹——口令换了必须重打，旧包新 exe 读不了）。"""
     import hashlib as _hl
-    from src.fcpk import _password
+    from src.res.fcpk import _password
     try:
         return _hl.sha256(_password().encode("utf-8")).hexdigest()[:12]
     except Exception:
@@ -813,7 +819,7 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
     import hashlib
     import json                 # 下面读三项的完成记录要用；原先漏了，NameError 被 except 吞掉
     sys.path.insert(0, BASE)
-    from src import fcpk
+    from src.res import fcpk
     files = _offline_sources(kinds)
     if not files:
         print("资源包: 无可用资源（offline_assets/ 不在或为空——新检出仓库按"
@@ -1046,7 +1052,7 @@ def _write_offline_manifest():
     # 文档工具的三项（D07；设计 6.9）：整树目录。版本与在线地址同
     # res_install.ONLINE_DOC 一份，这里不另抄
     try:
-        from src.res_install import ONLINE_DOC as _odo
+        from src.res.res_install import ONLINE_DOC as _odo
     except Exception:
         _odo = {}
     for kind in ("pandoc", "poppler", "libreoffice"):

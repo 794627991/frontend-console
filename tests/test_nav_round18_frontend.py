@@ -49,7 +49,7 @@ def test_409_takeover_skips_dead_runs():
 
 def test_backend_409_exposes_run_id():
     import inspect
-    from src import nav_api
+    from src.editor import nav_api
     src = inspect.getsource(nav_api.nav_scope_recommend)
     i = src.find('"busy": True')
     assert i > 0
@@ -80,7 +80,7 @@ def test_export_goes_through_shell_save_dialog():
     永远找不到，导出静默落桌面。现在保存框由前端经 Electron 壳的
     fc:save-as 弹出，路径回传后端并经 export_target_err 校验。）"""
     import inspect
-    from src import nav_api
+    from src.editor import nav_api
     src = inspect.getsource(nav_api.nav_scope_export)
     assert "_picker" not in src, "不得再按旧约定查找 _save_file_dialog"
     assert '"__main__"' not in src

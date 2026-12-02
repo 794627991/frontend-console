@@ -1,0 +1,13 @@
+# -*- coding: utf-8 -*-
+"""版本控制域对核心的声明（纯声明、零域内导入——原因见 src/core/plugin.py）。"""
+from src.core.plugin import Plugin
+
+# 域外公开子模块清单：vcs 完全自封闭，不对外暴露内部模块
+EXPORTS = ()
+
+PLUGIN = Plugin(
+    name="vcs",
+    title="版本控制",
+    blueprints=("src.vcs.api:vcs_bp",),   # 路由 /api/vcs/*
+    process="main",
+)

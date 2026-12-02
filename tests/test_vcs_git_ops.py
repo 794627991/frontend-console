@@ -18,7 +18,7 @@ _st.HOME_DIR = _TMP
 _st.DATA_DIR = os.path.join(_TMP, "data")
 _st._HOME_CFG = {"data_dir": _st.DATA_DIR}
 
-from src import vcs
+from src.vcs import api as vcs
 
 _PASS, _FAIL = [], []
 

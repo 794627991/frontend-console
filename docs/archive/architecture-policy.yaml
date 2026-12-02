@@ -14,7 +14,10 @@ modules:
     roots: [src/eventlog]
     managed: true
     requires: []                    # 不得依赖工程内其他模块（契约层零耦合）
-    publicEntrypoints: [src/eventlog/__init__.py]
+    # 公开入口=四个子模块（2026-12-02 接入积木框架：出口统一由各域 plugin.py 的
+    # EXPORTS 登记、tests/test_no_deep_import.py 强制；__init__.py 只放说明，否则
+    # registry.discover 无法在不拖进本域全部模块的前提下发现插件）
+    publicEntrypoints: [src/eventlog/types.py, src/eventlog/store.py, src/eventlog/truncate.py, src/eventlog/log.py]
     layers: {}                      # 单层包：types/store/bus/truncate/reducer/log 平铺
     owner: harness
 

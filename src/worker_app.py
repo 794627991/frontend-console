@@ -92,7 +92,7 @@ def _suicide_with_rollback(reason):
     一切清理，settings.json 的 ANTHROPIC_BASE_URL 仍指向死端口，外部终端跑
     claude 全部打死端口且无人提示。回滚是毫秒级文件写，失败也不挡自杀。"""
     try:
-        from src.proxy import proxy_shutdown
+        from src.net.proxy import proxy_shutdown
         proxy_shutdown(force_rollback=True)
     except Exception:
         pass
@@ -139,28 +139,21 @@ def _parent_watchdog(pid):
 def build_app():
     from flask import Flask, jsonify, request
 
-    from src.harness.routes import harness_bp
-    from src.lanzi import bot
-    from src.lanzi.routes import lanzi_bp
-    from src.proxy import proxy_bp
-    from src.proxy_usage import usage_bp
-    from src.claude_default import claude_default_bp
+    from src.core.registry import load_errors, mount_all
 
     app = Flask(__name__)
-    app.register_blueprint(harness_bp)
     # 二期（用户拍板「proxy 搬 worker 做掉，配置不常动」）：Claude proxy
     # 数据面+面板 API+用量统计+默认环境/凭据配置蓝图随迁——claude 流量的
     # json 解析/转发烧 worker 的 GIL，主进程只剩串口终端与轻量路由。
-    # claude_default 的 re-point 队列与 proxy 同进程反而更顺（原来跨在
-    # 主进程）；claude_setup 的模块级安装原语被 res_install 复用，但无端点
-    # 无状态，留在哪个进程都无所谓（a32x 起旧 zip 安装引导通道已退役）
-    app.register_blueprint(proxy_bp)
-    app.register_blueprint(usage_bp)
-    app.register_blueprint(claude_default_bp)
-    # a672：Lanzi 专栏（机器人/登录/额度）统一蓝图
-    app.register_blueprint(lanzi_bp)
-
-    # a672：/api/hiklink/* 与额度端点已并入 lanzi_bp（见上）
+    # 全部功能域都走插件挂载（worker 角色）：src/harness/plugin.py 的 harness
+    # （order=0，最先）、src/net/plugin.py 的 claude-proxy = proxy_bp + usage_bp、
+    # src/harness/plugin.py 的 harness-config = claude_default_bp、src/lanzi/plugin.py
+    # 的 lanzi（requires harness）。注册顺序与改造前逐项一致。
+    mount_all(app, process="worker")
+    # 坏掉的域（发现期或挂载期）被隔离跳过（其余照常）。worker 的日志走 stderr
+    # 回传主进程进面板，所以 report_load_error 的 stderr 这一条在 worker 里就是用户可见的。
+    for msg in load_errors():
+        app.logger.error(msg)
 
     @app.route("/health")
     def health():
@@ -181,8 +174,9 @@ def build_app():
         砍掉）。父进程 p.wait 等到本进程死 = base_url 回滚等收尾已完成，
         保序语义不变。"""
         def _fin():
+            from src.lanzi import bot   # HikLink 机器人（worker 进程侧；见 lanzi/plugin.py）
             try:
-                from src.proxy import proxy_shutdown
+                from src.net.proxy import proxy_shutdown
                 proxy_shutdown()   # base_url 回滚=可靠性关键，保持最前串行
             except Exception:
                 pass
@@ -353,7 +347,7 @@ def main():
     # 注意顺序：basicConfig(filename=...) 之上再加 stderr handler 已在本函数
     # 前半段完成；install() 只包 sys.stdout/sys.stderr，不影响文件日志。
     try:
-        from src import backend_log as _bl
+        from src.core import backend_log as _bl
         _bl.install()
         _bl.install_logging_bridge(logging.INFO)
         _bl.install_excepthooks()
@@ -362,7 +356,7 @@ def main():
         # 终审 P2-5：harness 版本落 config（主进程 boot 行不 import harness，
         # 读此缓存）
         try:
-            from src.harness import HARNESS_VERSION as _HV
+            from src.harness.version import HARNESS_VERSION as _HV
             from src.app_state import _load_config as _lc, _save_config as _sc
             _cfg = _lc()
             if _cfg.get("harness_version") != _HV:
@@ -378,7 +372,7 @@ def main():
     os.environ["CLAUDE_WORKER"] = "1"
     # Claude Proxy 模块初始化（额度 worker/bili stats；不自动启动代理）
     try:
-        from src.proxy import proxy_module_init
+        from src.net.proxy import proxy_module_init
         proxy_module_init()
     except Exception as e:
         log.warning("proxy_module_init 失败: %s", e)
@@ -389,7 +383,7 @@ def main():
     # 升级恢复出来的是旧 app_secret）。两进程写同一 home 目录靠唯一 tmp 名
     # + 内容校验兜住，不会互相踩。
     try:
-        from src.cred_mirror import start as _cm_start
+        from src.sys.cred_mirror import start as _cm_start
         _cm_start()
     except Exception as e:
         log.warning("凭据镜像启动失败: %s", e)
@@ -434,7 +428,7 @@ def main():
     # （TeeStream 会透传给原流，但显式取原始引用更稳，避免将来 TeeStream
     # 做缓冲导致握手行被延迟）。
     try:
-        from src import backend_log as _blrdy
+        from src.core import backend_log as _blrdy
         _rdy_out = _blrdy._orig_stdout or sys.stdout
     except Exception:
         _rdy_out = sys.stdout
@@ -486,7 +480,7 @@ def _spawn_cmd(prefer_port):
     import secrets as _secrets
     env["FC_INTERNAL_SECRET"] = _secrets.token_hex(32)
     try:
-        from src import doc_store as _ds
+        from src.doc import doc_store as _ds
         _ds.set_internal_secret(env["FC_INTERNAL_SECRET"])
     except Exception:
         pass
@@ -698,7 +692,11 @@ def _heartbeat_loop():
             tmp = p + ".tmp%d" % os.getpid()
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"ts": time.time(), "pid": os.getpid()}, f)
-            os.replace(tmp, p)
+            try:
+                from src import app_state as _st
+                _st.replace_retry(tmp, p)
+            except Exception:
+                os.replace(tmp, p)
             if fails:
                 logging.getLogger("claude_worker").info(
                     "worker 心跳恢复写入（此前连续失败 %d 次）", fails)
@@ -732,11 +730,12 @@ def _heartbeat_fresh(max_age=_HEARTBEAT_MAX_AGE):
         pid = int(hb.get("pid") or 0)
     except Exception:
         return False
-    if pid:
-        with _lock:
-            p0 = _proc
-        if p0 is not None and pid != p0.pid:
-            return False        # 残留的旧 worker 心跳
+    if ts <= 0:
+        return False
+    with _lock:
+        p0 = _proc
+    if p0 is not None and pid != p0.pid:
+        return False        # 残留的旧 worker 心跳或缺少 pid
     return (time.time() - ts) <= max_age
 
 
@@ -792,7 +791,8 @@ def _supervisor(prefer_port):
                 if not _health_ok():
                     _hung += 1
                     logging.getLogger("claude_worker").warning(
-                        "worker health 探活失败 %d/6（连续失败进入心跳复核；心跳也停才重启）", _hung)
+                        "worker health 探活失败 %d/6（6 连败后核对心跳；心跳新鲜先宽限 2 轮，第 3 轮仍会重启）",
+                        _hung)
                     # a664：失败代价是掐断所有会话，必须保守——6 连败≈90s
                     # 完全不响应才重启；繁忙/压缩/长流导致的短时无响应只告警。
                     # 2026-12-01：6 连败也不再直接杀——先看 worker 心跳文件
@@ -804,14 +804,17 @@ def _supervisor(prefer_port):
                     # 资源耗尽）时心跳照写而 /health 全超时，若无上限就永远
                     # 不自愈了。前 2 次心跳新鲜 → 不重启（30 分钟前的误杀形态
                     # 留足观察）；同一进程连续第 3 次 → 照常重启并记录两种信号。
-                    hb = _heartbeat_fresh_retry()
+                    hb = _heartbeat_fresh_retry() if _hung >= 6 else True
                     if _hung_should_restart(_hung, hb, _hb_episodes):
+                        logging.getLogger("claude_worker").warning(
+                            "worker 探活连续失败 %d 次，准备重启（heartbeat=%s, episodes=%d/2, pid=%s）",
+                            _hung, "新鲜但宽限用尽" if hb else "过期或不可读",
+                            _hb_episodes, getattr(p, "pid", None))
                         try:
                             p.kill()
                         except Exception:
                             pass
                         restart = True
-                        _hb_episodes = 0
                     elif _hung >= 6:
                         _hb_episodes += 1
                         logging.getLogger("claude_worker").warning(
@@ -826,8 +829,11 @@ def _supervisor(prefer_port):
             if not restart:
                 backoff = 2.0
                 continue
-            _hung = 0
-        # 进程死(poll)或挂死(health 两连败)→ 退避等待后锁外重启
+        # 进程死(poll)或挂死(health 连败)→ 新一代 worker 一律以零计数起步，
+        # 防止上一代的自然死亡把 _hung / _hb_episodes 遗留给健康的新进程
+        _hung = 0
+        _hb_episodes = 0
+        # 退避等待后锁外重启
         _stop.wait(backoff)
         if _stop.is_set():
             return

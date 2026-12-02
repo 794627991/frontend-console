@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import shell_conn as S          # noqa: E402
+from src.term import shell_conn as S          # noqa: E402
 
 
 # ---- 1/2. 代码页与编码变量 -------------------------------------------

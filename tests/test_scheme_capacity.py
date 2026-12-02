@@ -348,6 +348,6 @@ def test_badge_criteria_contract_with_js():
 
 def test_profile_ctx_window_reads_snapshot():
     """profile_ctx_window 从方案快照读窗口键，未知方案返回 0。"""
-    from src.claude_default import profile_ctx_window
+    from src.harness.claude_default import profile_ctx_window
     assert profile_ctx_window("__no_such_profile__") == 0
     assert isinstance(profile_ctx_window(""), int)

@@ -7,14 +7,25 @@
 - AI 接入层：/api/ai/* 系列，AI 可查询任意串口实时数据、发送命令、订阅流
 - 完全继承 web 版的 \r/\x08/ANSI 处理逻辑
 
-功能模块拆分到 src/ 包：
-- src/app_state.py：共享状态 + 路径常量 + 配置/命令库/seq 工具
-- src/ansi_utils.py：ANSI 处理 + 行分类 + 全屏检测正则
-- src/base_conn.py：连接基类（环形 buf/SSE/日志/读循环）
-- src/serial_conn.py：串口连接（pyserial）+ list_ports
-- src/ssh_conn.py：SSH 连接（paramiko 延迟导入）
-- src/log_index.py：日志行偏移索引（G 级文件随机访问）
-- src/tftp.py：TFTP 服务器 + Blueprint 路由
+功能模块按域拆在 src/ 包（2026-12-02 后端全部模块化完成）：
+- src/app_state.py：共享状态 + 路径常量 + 配置/命令库/seq 工具（底座，留在 src 根：
+  路径公式按 __file__ 两层上溯，tests/test_app_state_path_formula.py 钉着）
+- src/core/：底座——version / pkgname / perf_boost / watchdog / backend_log /
+  log_index + 积木框架（plugin / registry）
+- src/term/：终端连接域（ansi_utils / base_conn / serial_conn / ssh_conn /
+  telnet_conn / shell_conn）
+- src/net/：网络域（tftp / httpfile / web_proxy / web_tabs / downloads + worker 侧的
+  proxy 三件套）
+- src/vcs/ doc/ editor/ res/ sys/ claude/：版本控制 / 文档 / 编辑器与代码导航 /
+  资源与依赖 / 系统升级与关联 / Claude 接入
+- src/harness/ lanzi/ eventlog/：Claude 会话（含技能仓库与截图）/ Lanzi 专栏与
+  HikLink 机器人 / 会话事件溯源
+
+本文件与 main.py、worker_app.py 是组装根：依赖全部域、自己不属于任何域；
+各域的出口清单见 src/<域>/plugin.py 的 EXPORTS（tests/test_no_deep_import.py 强制）。
+
+蓝图挂载：**全部**功能域的蓝图都走插件挂载（src/core/registry.py，见下方
+「功能域插件挂载」），本文件不再手写 register_blueprint。
 """
 import os, sys, time, threading, json, glob, re, base64, subprocess, collections
 import mimetypes
@@ -63,6 +74,8 @@ _pin_mimes()
 _nav_keys_lock = _threading.Lock()
 
 import src.app_state as _st
+from src.core.registry import mount_all as _plugins_mount
+from src.core.registry import load_errors as _plugin_load_errors
 from src.app_state import (
     BASE_DIR, RES_DIR, STATE_DIR, HOME_DIR, DATA_DIR, CONFIG_FILE, LOG_DIR, DEFAULT_LOG_DIR, CMD_LIB_FILE,
     COMMON_BAUDS, _load_config, _save_config, _load_cmd_lib, _save_cmd_lib,
@@ -70,27 +83,25 @@ from src.app_state import (
     _open_logs, _open_logs_lock, _mcp_calls, _mcp_calls_lock, _MCP_CALLS_MAX,
     _log_index_cache, _log_index_lock, _get_log_index, _broadcast_to_ai,
 )
-from src.ansi_utils import (
+from src.term.ansi_utils import (
     strip_ansi, ansi_to_html, classify_line,
     _ANSI_COLOR, _ANSI_BG, _ANSI_RE, _CSI_RE, _color256,
     _SCREEN_STRONG_RE, _SCREEN_ANY_RE,
 )
-from src.base_conn import BaseConnection
-from src.serial_conn import SerialPort, list_ports
-from src.ssh_conn import SSHConnection, _get_paramiko
-from src.tftp import tftp_bp, _tftp
-from src.httpfile import httpfile_bp, _hfs, _Handler as _hfs_handler
-from src.editor_files import edit_bp
-from src.hex_files import hex_bp
-from src.file_tree import tree_bp
-from src.tree_search import tree_search_bp
+from src.term.base_conn import BaseConnection
+from src.term.serial_conn import SerialPort, list_ports
+from src.term.ssh_conn import SSHConnection, _get_paramiko
+# (edit_bp 已随 src/editor/plugin.py 经 registry 自动挂载)
+# (hex_bp 已随 src/editor/plugin.py 经 registry 自动挂载)
+# (tree_bp 已随 src/editor/plugin.py 经 registry 自动挂载)
+# (tree_search_bp 已随 src/editor/plugin.py 经 registry 自动挂载)
 
 
 app = Flask(__name__)
 # v3.5.223 请求看门狗：在途请求 >2s 自动转储全部线程栈（复现 SSH 卡死类
 # 后端阻塞的取证基建，dump 落 数据目录/watchdog_dump.log）
 try:
-    from src.watchdog import install_watchdog
+    from src.core.watchdog import install_watchdog
     install_watchdog(app)
 except Exception:
     pass
@@ -176,104 +187,69 @@ if not app.logger.handlers:
     except Exception:
         pass
 
-# 注册 TFTP Blueprint（路由 /api/tftp/*）
-app.register_blueprint(tftp_bp)
+# ---- 功能域插件挂载（2026-12-02 全盘模块化·积木框架，src/core/registry.py）----
+# 全部功能域的蓝图都从这里挂（11 个域、13 个插件），本文件不再手写注册。
+# process 过滤对应 CLAUDE_OFFLOAD 双进程：offload 形态主进程只挂 main 角色
+# （harness / lanzi / proxy 系驻 worker，见 src/worker_app.py）；CLAUDE_INLINE=1
+# 时全部挂。单例注入、自带 register(app) 的模块都在各域 plugin 的 setup 里。
+_plugins = _plugins_mount(app, process="main" if CLAUDE_OFFLOAD else None)
+# 某个域的 plugin 坏了（发现期或挂载期）都会被隔离跳过（其余域照常挂载），
+# 界面表现为少一块功能。把错误落进 app.logger（上面的 FileHandler → 数据目录
+# server_errors.log）——stderr 在 GUI 形态下是 None，backend_log 也可能还没
+# install，不能只靠它们。
+for _msg in _plugin_load_errors():
+    app.logger.error(_msg)
 
-# 注册 HTTP 文件下载 Blueprint（路由 /api/httpfile/*，端口 8081，与 TFTP 同目录联动）
-_hfs_handler.tftp = _tftp  # Handler 注入 TFTP 单例——HTTP 共享 TFTP 的 root_dir
-app.register_blueprint(httpfile_bp)
-
-# 注册二进制 hex 查看/编辑 Blueprint（路由 /api/hex/*）
-app.register_blueprint(hex_bp)
-
-# 注册文本编辑器 Blueprint（路由 /api/ed/*）
-app.register_blueprint(edit_bp)
-
-# 注册笔记库索引 Blueprint（路由 /api/notes/*——搜索/双链/标签/导出，只读扫描 files/）
-from src.notes_index import notes_bp
-app.register_blueprint(notes_bp)
+# （hex 查看/编辑、文本编辑器 /api/ed/*、文件树工作区 /api/tree/* 三个蓝图
+#   已随 src/editor/plugin.py 经 registry 自动挂载）
 
 # 注册文件关联接管/还原 Blueprint（路由 /api/assoc/*，注册表只动 HKCU）
-from src.file_assoc import assoc_bp
-app.register_blueprint(assoc_bp)
+# （文件关联蓝图 /api/assoc/* 已随 src/sys/plugin.py 经 registry 自动挂载）
 
-# 注册文件树工作区 Blueprint（路由 /api/tree/*，根目录登记制安全模型）
-app.register_blueprint(tree_bp)
-app.register_blueprint(tree_search_bp)
-
-# 注册版本控制 Blueprint（路由 /api/vcs/*，git/svn 查看+常用写；沿文件树登记根安全模型）
-from src.vcs import vcs_bp
-app.register_blueprint(vcs_bp)
+# （版本控制 Blueprint /api/vcs/* 已随 vcs 域走插件挂载——src/vcs/plugin.py）
 
 # 注册 AI 浏览器 Blueprint（路由 /api/ai_browser/*，2026-11-24 用户需求：AI 用
 # CDP 操作网页时页面显示在会话右侧分屏，用户看着 AI 操作）。mcp_server 的
 # browser_* 与 devtools_*（默认目标）都打到这里
-from src.ai_browser import ai_browser_bp
-app.register_blueprint(ai_browser_bp)
+# （AI 浏览器蓝图 /api/ai_browser/* 已随 src/harness/plugin.py 经 registry 自动挂载）
 
-# 注册文档服务 Blueprint（路由 /api/doc/*，2026-11-26 Step 3）：MCP 的六个
-# 文档工具打到这里——open / show / search / read / view 等前端回传；
-# 前端解析完回传 report_open / report_show / report_view。状态在 doc_store.py
-from src.doc_api import bp as doc_bp
-app.register_blueprint(doc_bp)
+# （/api/doc/* 文档服务蓝图已随 src/doc/plugin.py 经 registry 自动挂载）
 # 注册下载中心 Blueprint（路由 /api/downloads/*，2026-11-24 用户令）：AI 浏览器与
 # 普通网页标签页的下载统一走它——壳上报、界面拉列表 / 改下载目录 / 打开文件；
 # mcp_server 的 browser_downloads 也打到这里
-from src.downloads import downloads_bp
-app.register_blueprint(downloads_bp)
+# （下载中心蓝图 /api/downloads/* 已随 src/net/plugin.py 经 registry 自动挂载）
 
 # 注册 Claude 安装引导 Blueprint：a32x 起该蓝图已无任何端点（旧 zip 安装
 # 通道彻底退役，用户令「这个通道彻底退役，不要了」）——保留注册仅为兼容，
 # 实际依赖安装走下方 res_bp（.fcpk 资源包）。
-from src.claude_setup import claude_setup_bp
-app.register_blueprint(claude_setup_bp)
 
 # v4.1（用户拍板）：离线资源状态/安装（统一 .fcpk 资源包的软提示与一键装）
-from src.res_api import res_bp
-app.register_blueprint(res_bp)
+# （离线资源蓝图 /api/resources/* 已随 src/res/plugin.py 经 registry 自动挂载）
 
 # a333：代码跳转索引（ctags + 编译白名单 + ELF 符号表；手动建库）
-from src.nav_api import nav_bp
-app.register_blueprint(nav_bp)
+# (nav_bp 已随 src/editor/plugin.py 经 registry 自动挂载)
 
 # ——以下三个 Claude 系蓝图随 proxy 二期（用户拍板）移驻 worker 进程：
 #   usage_bp（/api/usage/*，monkeypatch proxy_core 采集——数据面在哪统计
 #   就必须在哪）、claude_default_bp（/api/claude/api_config|profiles|…，
 #   其 re-point 队列与 proxy 同进程才通）、proxy_bp（/api/proxy/*，面板
-#   与数据面同体）。CLAUDE_INLINE=1 恢复原位注册。
+#   与数据面同体）。三个都已走插件挂载（src/net/plugin.py 的 claude-proxy、
+#   src/harness/plugin.py 的 harness-config），offload 形态主进程按 process 过滤掉；
+#   CLAUDE_INLINE=1 时由上面的 load_all(None) 原位挂上。
 if not CLAUDE_OFFLOAD:
-    # 注册代理用量统计积木（路由 /api/usage/*）
-    from src.proxy_usage import usage_bp
-    app.register_blueprint(usage_bp)
-
-    # 注册 Claude 默认环境/ API 配置 Blueprint（settings.json 铺设与 token 读写）
-    from src.claude_default import claude_default_bp
-    app.register_blueprint(claude_default_bp)
-
-    # 注册 Claude Proxy Blueprint（重试代理+headroom 压缩+Lanz 额度，/api/proxy/*）
-    from src.proxy import proxy_bp, proxy_module_init as _proxy_module_init
-    app.register_blueprint(proxy_bp)
+    from src.net.proxy import proxy_module_init as _proxy_module_init
 else:
     _proxy_module_init = None   # start_background 用（offload 时不在本进程初始化）
 
 # HikLink 机器人积木（独立端口 8766 独立 app；POST /hiklink/robot，宿主零侵入）
 # （进程隔离时不在本进程导入——导入链会拖进 claude_harness 全家；worker 侧承载）
 
-# 注册 Claude Harness Blueprint（stream-json 界面化会话，/api/harness/*）
-# 与 claude 终端（ConPTY TUI）平行的另一条通道，互不影响（铁律4）
-# ——进程隔离（CLAUDE_OFFLOAD，v4.0.0 串口卡顿根治）：harness 与 HikLink
-# 机器人移驻 worker 独立进程（src/worker_app.py），本进程只挂 307 兜底
-# 重定向（见文件尾 claude_worker_relay）+ 前端 workerbase.js 直连；
-# CLAUDE_INLINE=1 时恢复原位注册（排障通道）
-if CLAUDE_OFFLOAD:
-    pass   # /api/harness|/api/lanzi 族路由不注册（worker 承载，文件尾 307 兜底）
-else:
-    from src.harness.routes import harness_bp
-    app.register_blueprint(harness_bp)
-    # a672：Lanzi 专栏（机器人/登录/额度）统一蓝图，与代理彻底分家
-    from src.lanzi.routes import lanzi_bp
-    app.register_blueprint(lanzi_bp)
-
+# Claude Harness Blueprint（stream-json 界面化会话，/api/harness/*）与 Lanzi 专栏
+# 蓝图（/api/lanzi/*）已随 src/harness/plugin.py、src/lanzi/plugin.py 走插件挂载
+# （process="worker"）：进程隔离（CLAUDE_OFFLOAD，v4.0.0 串口卡顿根治）下 harness
+# 与 HikLink 机器人移驻 worker 独立进程（src/worker_app.py），本进程按 process
+# 过滤掉、只挂 307 兜底重定向（见文件尾 claude_worker_relay）+ 前端 workerbase.js
+# 直连；CLAUDE_INLINE=1 时上面的 load_all(None) 原位挂上（排障通道）。
 # R3 审计 B6（D6，用户拍板）：/api/* 的 404/405 全局 JSON 化——错误方法/
 # 未知 API 路径原先返回 Werkzeug HTML（AI 与脚本消费方解析困难），与全局
 # JSON 错误口径不一致。非 /api/ 路径维持默认 HTML。必须在首请求前注册。
@@ -296,7 +272,7 @@ def _api_unhandled(e):
         # 正常的分支信号（404/405/400 等）不记 error，交给上面的 handler
         return e
     try:
-        from src import backend_log
+        from src.core import backend_log
         backend_log.exception("server",
                               "未捕获异常 %s %s" % (request.method, request.path))
     except Exception:
@@ -455,7 +431,7 @@ def start_background():
     # v3.5.92：附件目录自动清理（半年过期 + 1GB 上限删至 80%；挂在这里=
     # main.py 导入启动与 server.py 直跑两条路径都覆盖）
     try:
-        from src.data_hygiene import start as _dh_start
+        from src.res.data_hygiene import start as _dh_start
         _dh_start()
     except Exception:
         pass
@@ -464,7 +440,7 @@ def start_background():
     # FC_APP_BOOT 门：测试/临时实例（pytest、python -c）不得写用户 home。
     if os.environ.get("FC_APP_BOOT") == "1":
         try:
-            from src.cred_mirror import start as _cm_start
+            from src.sys.cred_mirror import start as _cm_start
             _cm_start()
         except Exception:
             pass
@@ -601,11 +577,11 @@ def _mem_web(rel):
 @app.route("/")
 def index():
     """入口页（v3.5.1+ 版本注入）：index.html 源里的 __HG_VER__ 占位符在此
-    统一替换为 HARNESS_VERSION（单一源 src/harness/__init__.py，全链唯一
+    统一替换为 HARNESS_VERSION（单一源 src/harness/version.py，全链唯一
     版本修改点）——boot 脚本与静态资源缓存参数三路（DEBUG/内存/磁盘）
     一致注入。"""
     try:
-        from src.harness import HARNESS_VERSION as _HV
+        from src.harness.version import HARNESS_VERSION as _HV
     except Exception:
         _HV = "0"
     def _inject(data):
@@ -1014,7 +990,7 @@ def api_shell_log():
         lines = [str(lines)] if lines else []
     got = 0
     try:
-        from src import backend_log as _bl
+        from src.core import backend_log as _bl
         lvl = str(d.get("level") or "info")
         for ln in lines[:20]:
             _bl.log("shell", str(ln)[:500], lvl)
@@ -1165,7 +1141,7 @@ def _fc_empty_sourcemap(_p):
 @app.after_request
 def _log_api_outcome(resp):
     try:
-        from src import backend_log
+        from src.core import backend_log
         if not backend_log.installed():
             return resp
         path = request.path or ""
@@ -1375,7 +1351,7 @@ def api_connect():
         try:
             p = None   # 预置防 NameError（同 SSH 分支）
             try:
-                from .telnet_conn import TelnetConnection
+                from src.term.telnet_conn import TelnetConnection
                 p = TelnetConnection(host, port, port_id=port_id)
             except Exception as e:
                 if p is not None:
@@ -1402,8 +1378,8 @@ def api_connect():
                         "msg": f"已连接 {host}:{port}"})
     elif kind == "shell":
         # a581（用户需求）：本地终端——起来就是可敲命令的 shell 窗口。
-        # 引擎见 src/shell_conn.py（ConPTY，与 ClaudeConnection 同源）。
-        from .shell_conn import ShellConnection, SHELLS, validate_cwd
+        # 引擎见 src/term/shell_conn.py（ConPTY，与 ClaudeConnection 同源）。
+        from src.term.shell_conn import ShellConnection, SHELLS, validate_cwd
         shell = (data.get("shell") or "cmd").strip().lower()
         # 白名单必须校验：shell 名直接进 argv[0]，任意值等于任意可执行注入
         if shell not in SHELLS:
@@ -2003,7 +1979,7 @@ def api_theme():
     _tk = {}
     if "close_to_tray" in data:
         _tk["close_to_tray"] = bool(data["close_to_tray"])
-    # 2026-11-24 AI 浏览器总开关（src/ai_browser.py 每次操作现读，保存即生效）
+    # 2026-11-24 AI 浏览器总开关（src/harness/ai_browser.py 每次操作现读，保存即生效）
     if "ai_browser_enabled" in data:
         _tk["ai_browser_enabled"] = bool(data["ai_browser_enabled"])
     if "tray_prompt_shown" in data:
@@ -2016,7 +1992,7 @@ def api_theme():
     # 截图全局热键（v2.3.12 设置页配置项）：值形如 'f1'/'ctrl+alt+a'/''（禁用）。
     # 先热替换注册（同步探测占用给前端即时反馈），成功才落 config。
     if "snip_hotkey" in data:
-        import src.snip as _snip
+        import src.harness.snip as _snip
         val = str(data["snip_hotkey"] or "").strip().lower()
         ok, err = _snip.set_hotkey(val)
         if not ok:
@@ -2083,7 +2059,7 @@ def api_theme():
             _save_config({**_load_config(), "nav_keys": _nk_out})
     # a357：CPU 优先提升——白名单档位 + 即时应用（含电源计划还原语义）
     if "boost" in data and isinstance(data["boost"], dict):
-        from src import perf_boost as _pb
+        from src.core import perf_boost as _pb
         lv = str(data["boost"].get("level") or "normal")
         if lv not in ("normal", "above_normal", "high"):
             return jsonify({"ok": False, "err": "boost.level 只认 normal/above_normal/high"}), 400
@@ -2310,14 +2286,9 @@ def api_open_url():
         return jsonify({"ok": False, "err": str(e)}), 400
 
 
-# ---- a507：Web 代理拆分至 src/web_proxy.py（解耦：server.py 不再承载
-# 网页 tab 逻辑；蓝图路由路径不变，404 兜底需 app 级注册故走 register）----
-from src.web_proxy import register as _web_proxy_register
-_web_proxy_register(app)
-# a544：网页 tab 的 WebView2 控件命令通道（终局形态：真浏览器控件，
-# 非 iframe）。装配在 main._patched_ready（需 UI 线程的 Form）。
-from src import web_tabs as _wt
-_wt.register(app)
+# ---- a507：Web 代理拆分至独立模块、a544：网页 tab 的注入脚本后端——二者
+# 已随 net 域走插件挂载（src/net/plugin.py：web_proxy 的蓝图 + _setup 里的
+# web_tabs.register(app)）。蓝图路由路径不变。----
 
 
 # ---- a662 WebView2 页面心跳（日志 P0 盲区②：渲染进程崩溃/卡死）----
@@ -2335,7 +2306,7 @@ def api_page_heartbeat():
         if _page_hb.get("warned"):
             _page_hb["warned"] = False
             try:
-                from src import backend_log as _bl
+                from src.core import backend_log as _bl
                 _bl.log("ui", "[webview] 页面心跳恢复")
             except Exception:
                 pass
@@ -2358,7 +2329,7 @@ def _page_hb_watch():
                     gap = _t.monotonic() - last
                     _page_hb["warned"] = True
             if gap:
-                from src import backend_log as _bl
+                from src.core import backend_log as _bl
                 _bl.error("ui", "[webview] 页面心跳丢失 %.0f 秒（渲染进程可能崩溃/卡死）" % gap)
         except Exception:
             pass
@@ -2376,7 +2347,7 @@ _threading.Thread(target=_page_hb_watch, daemon=True).start()
 # 现在放在日志路由这一族：脱敏、截断、不可抛出都由 backend_log 负责。
 @app.route("/api/frontend_log", methods=["POST"])
 def api_frontend_log():
-    from src import backend_log as _bl
+    from src.core import backend_log as _bl
     d = request.get_json(force=True, silent=True) or {}
     text = str(d.get("text") or "").strip()[:1200]
     if text:
@@ -2393,7 +2364,7 @@ def api_backend_log():
     读的都是本进程启动至今的输出。since/limit 支持前端增量拉取（轮询时
     只拿新行），首次打开传 since=0 即取最近的若干行。
     """
-    from src import backend_log
+    from src.core import backend_log
     # a601 对抗审计 D3：since 与 limit **分开**解析。原来共用一个 try，
     # 传错 limit（如 `limit=abc`/`1.5`/`0x10`）会把合法的 since 也重置成 0，
     # 于是游标跳到最新、中间整段永久丢失（实测 6100→7100 丢 500 行，且
@@ -2424,8 +2395,8 @@ def api_backend_log():
 def _backend_log_export_text():
     """拼装导出正文（导出下载与「保存到文件」共用同一份内容）。"""
     import platform
-    from src import backend_log
-    from src.version import APP_VERSION
+    from src.core import backend_log
+    from src.core.version import APP_VERSION
     # 导出必须取**全部**条目。原来写死 limit=50000，而 10MB 缓冲在短行场景
     # 下能装更多条，超出的部分会被静默截断——用户导出一份残缺日志却看不出
     # 少了什么。a601：改用流式迭代器（iter_entries），不再把全部条目转成
@@ -2486,7 +2457,7 @@ def api_backend_log_export():
     路径**走不通**。前端因此改走 /api/backend_log/save（壳的保存框 +
     后端写盘）。此接口保留给浏览器/自动化直连使用。
     """
-    from src.version import APP_VERSION
+    from src.core.version import APP_VERSION
     # a601 对抗审计 D9：文件名净化（版本号含中文/特殊字符时 CD 头会非法）
     fn = _safe_filename("backend-log-v%s-%s.txt" % (
         APP_VERSION, time.strftime("%Y%m%d-%H%M%S")))
@@ -2509,7 +2480,7 @@ def api_backend_log_save():
     **真的落盘**了才返回 ok，前端据此提示。
     """
     import os
-    from src.version import APP_VERSION
+    from src.core.version import APP_VERSION
     body = _backend_log_export_text()
     picked = str((request.get_json(force=True, silent=True) or {}).get("path")
                  or "").strip()
@@ -2583,7 +2554,7 @@ def _write_unique(path, body, tries=200):
 @app.route("/api/backend_log/clear", methods=["POST"])
 def api_backend_log_clear():
     """清空日志缓冲（只影响内存，不影响任何磁盘文件）。"""
-    from src import backend_log
+    from src.core import backend_log
     backend_log.clear()
     return jsonify({"ok": True})
 
@@ -2595,8 +2566,8 @@ def api_update_state():
     （发布机专用，用户定调：发布版不能有这部分 UI）。
     mode（2026-12-01，安装包形态的在线升级）：setup=正式安装包，可在线升级；
     debug=调试版（与正式版安装身份相同，升级会被正式版覆盖，不开放）；dev=源码运行。"""
-    from src.updater import _cfg_url, download_state, install_mode
-    from src.version import APP_VERSION
+    from src.sys.updater import _cfg_url, download_state, install_mode
+    from src.core.version import APP_VERSION
     return jsonify({"ok": True, "current": APP_VERSION,
                     "url": _cfg_url() or "",
                     "frozen": bool(getattr(sys, "frozen", False)),
@@ -2609,13 +2580,13 @@ def api_update_url():
     u = str(data.get("url") or "").strip()   # a238 P3：同 open_url 的非字符串防崩
     if u and not u.startswith("http://") and not u.startswith("https://"):
         return jsonify({"ok": False, "err": "地址需以 http(s):// 开头"}), 400
-    from src.updater import _cfg_url
+    from src.sys.updater import _cfg_url
     return jsonify({"ok": True, "url": _cfg_url(u)})
 
 
 @app.route("/api/update/check", methods=["POST"])
 def api_update_check():
-    from src.updater import check_update
+    from src.sys.updater import check_update
     return jsonify(check_update())
 
 
@@ -2624,14 +2595,14 @@ def api_update_apply():
     """开始下载安装包（后台线程，立即返回；进度看 /api/update/state 的 dl）。
     2026-12-01：安装包形态的两段式——先「下载更新」，下完再「重启以更新」。
     接口名沿用 apply，老界面调它也不会错。"""
-    from src.updater import start_download
+    from src.sys.updater import start_download
     ok, err = start_download()
     return jsonify({"ok": ok, "err": err})
 
 
 @app.route("/api/update/cancel", methods=["POST"])
 def api_update_cancel():
-    from src.updater import cancel_download
+    from src.sys.updater import cancel_download
     return jsonify({"ok": cancel_download()})
 
 
@@ -2639,14 +2610,14 @@ def api_update_cancel():
 def api_update_run():
     """「重启以更新」：最终校验安装包，起壳的第二实例，由它收尾后拉起安装器。
     成功后本进程随壳的优雅退出链结束，前端不必等回应之外的东西。"""
-    from src.updater import run_update
+    from src.sys.updater import run_update
     ok, err = run_update()
     return jsonify({"ok": ok, "err": err})
 
 
 @app.route("/api/update_server/status")
 def api_update_server_status():
-    from src import update_server
+    from src.sys import update_server
     return jsonify({"ok": True, **update_server.status()})
 
 
@@ -2657,7 +2628,7 @@ def api_update_server_password():
     pwd = str(data.get("password") or "").strip()
     if len(pwd) > 32:
         return jsonify({"ok": False, "err": "密码过长（≤32 字符）"}), 400
-    from src.update_server import _set_portal_password
+    from src.sys.update_server import _set_portal_password
     _set_portal_password(pwd)
     return jsonify({"ok": True})
 
@@ -2674,14 +2645,14 @@ def api_update_server_toggle():
     enable = bool(data.get("enabled"))
     import importlib, sys
     try:
-        us_old = sys.modules.get("src.update_server")
+        us_old = sys.modules.get("src.sys.update_server")
         if us_old is not None:
             us_old.stop()               # 先停旧实例（同步收尾，端口干净）
             us_old._server = None       # 半途炸时兜底：状态至少是「已停」
         # 依赖方先重载（version → updater → update_server）；未导入过的
         # 首次导入也走同一路径（坏代码在 import 阶段就能报出来）
-        for mod in ("src.pkgname", "src.version", "src.updater",
-                    "src.update_server"):
+        for mod in ("src.core.pkgname", "src.core.version", "src.sys.updater",
+                    "src.sys.update_server"):
             m = sys.modules.get(mod)
             if m is not None:
                 importlib.reload(m)
@@ -2690,7 +2661,7 @@ def api_update_server_toggle():
     except Exception as e:
         return jsonify({"ok": False,
                         "err": "热加载失败（新代码有语法错误？修复后再开）：%s" % e})
-    from src import update_server as us2   # reload 就地刷新，重取引用
+    from src.sys import update_server as us2   # reload 就地刷新，重取引用
     if enable:
         ok, msg = us2.start()
         if not ok:
@@ -2875,7 +2846,7 @@ def api_data_dir_get():
     # 60s 缓存（data_hygiene.data_dir_total）；统计不出来回 None——前端显示
     # 「无法统计」，不再把读失败显示成「共 0 B」。
     try:
-        from src.data_hygiene import data_dir_total as _ddt
+        from src.res.data_hygiene import data_dir_total as _ddt
         dir_total = _ddt()
     except Exception:
         dir_total = None
@@ -2903,7 +2874,7 @@ def api_data_dir_clean():
         return jsonify({"ok": False, "err": "参数必须是 JSON 对象"}), 400
     target = str(data.get("target") or "").strip()
     mode = str(data.get("mode") or "").strip()
-    from src.data_hygiene import (DOWNLOAD_AGE_OPTIONS, LOG_AGE_OPTIONS, _CLEANABLE,
+    from src.res.data_hygiene import (DOWNLOAD_AGE_OPTIONS, LOG_AGE_OPTIONS, _CLEANABLE,
                                   manual_clean)
     days = None
     if mode == "older":
@@ -2933,7 +2904,7 @@ def api_data_dir_usage():
     工具数据空间（固定 HOME_DIR）/ 附件目录占用与清理策略。目录大的话
     首扫可能秒级，前端按需拉（进设置页才调）。"""
     try:
-        from src.data_hygiene import usage_stats
+        from src.res.data_hygiene import usage_stats
         return jsonify({"ok": True, **usage_stats()})
     except Exception as e:
         return jsonify({"ok": False, "err": str(e)}), 500
@@ -3364,7 +3335,7 @@ def _do_data_dir_migrate(target):
     CMD_LIB_FILE = os.path.join(target, "cmdlib.json")
     LOG_DIR = new_log_dir
     try:
-        import src.editor_files as _ef
+        import src.editor.editor_files as _ef
         _ef.FILES_DIR = os.path.join(target, "files")
         _ef.IMAGES_DIR = os.path.join(_ef.FILES_DIR, "images")
     except Exception:
@@ -3372,7 +3343,7 @@ def _do_data_dir_migrate(target):
     # a238 P1-4：其余按值缓存 DATA_DIR 的模块一并 patch（skills_repo/proxy/
     # hiklink_bot/proxy_usage——此前迁移后写回复活的旧目录，数据精神分裂）
     try:
-        import src.skills_repo as _sr
+        import src.harness.skills_repo as _sr
         _sr.DATA_DIR = target
         _sr._CACHE_DIR = os.path.join(target, "skill_cache")
         _sr._ZH_DIR = os.path.join(target, "skill_zh")
@@ -3384,7 +3355,7 @@ def _do_data_dir_migrate(target):
     except Exception:
         pass
     try:
-        import src.proxy as _px
+        import src.net.proxy as _px
         _px.DATA_DIR = target
         _px.PROXY_STATE_PATH = os.path.join(target, "proxy_state.json")
     except Exception:
@@ -3407,7 +3378,7 @@ def _do_data_dir_migrate(target):
     except Exception:
         pass
     try:
-        import src.proxy_usage as _pu
+        import src.net.proxy_usage as _pu
         _pu.DATA_DIR = target
         _pu.USAGE_PATH = os.path.join(target, "proxy_usage.json")
     except Exception:
@@ -3440,7 +3411,7 @@ def _do_data_dir_migrate(target):
     except Exception as _e:
         _lg.getLogger("server").warning("数据目录迁移:store._WSEQ_DIR 补绑失败: %r", _e)
     try:
-        import src.cred_mirror as _cm
+        import src.sys.cred_mirror as _cm
         _cm.BACKUP_DIR = os.path.join(target, "data_backup")
     except Exception as _e:
         _lg.getLogger("server").warning("数据目录迁移:cred_mirror 补绑失败: %r", _e)
@@ -3719,7 +3690,7 @@ def api_file_info():
         return jsonify({"ok": True, "is_dir": True})
     if not os.path.isfile(p):
         return jsonify({"ok": False, "err": "文件不存在"}), 400
-    from src.editor_files import _EXT_TEXT, _ext_of, _text_kind
+    from src.editor.editor_files import _EXT_TEXT, _ext_of, _text_kind
     # a357R：把内容分级透给前端——'text' 直接进编辑器；'mixed' 弹打开方式
     # 对话框让用户自己选（用户定调：至少能选，不能强制只给一种）；'binary'
     # 默认十六进制，但对话框仍给阅读器/编辑器选项（除 _EXT_BIN 结构文件）。
@@ -3971,7 +3942,7 @@ def snip_img():
     全屏黑罩），BMP 免压缩仅像素拷贝，localhost 传输差量可忽略。
     no-store：每次截图都是新图，绝不能吃缓存。
     """
-    import src.snip as _snip
+    import src.harness.snip as _snip
     import time as _t
     for _ in range(15):
         if os.path.isfile(_snip._TMP_BMP):
@@ -4007,7 +3978,7 @@ def snip_img():
 @app.route("/api/snip/geo")
 def snip_geo():
     """抓屏子进程落盘的虚拟桌面物理矩形（Electron 裁剪换算用）。"""
-    import src.snip as _snip
+    import src.harness.snip as _snip
     g = _snip.read_geo()
     return jsonify({"ok": bool(g), "geo": g})
 
@@ -4020,7 +3991,7 @@ def snip_hittest():
     命中即画高亮框；点击由前端合成拖拽选区。skip=覆盖窗句柄（逗号分隔，
     壳经 preload 提供）——不排除则永远命中盖全屏的自己。
     """
-    import src.snip as _snip
+    import src.harness.snip as _snip
     try:
         x = int(request.args.get("x", ""))
         y = int(request.args.get("y", ""))
@@ -4034,7 +4005,7 @@ def snip_hittest():
 def snip_grab():
     """抓屏（v2.3.12）：DPI 子进程全屏截图落 TEMP（/api/snip/img 的数据源，
     独立截图窗页面加载用）。"""
-    import src.snip as _snip
+    import src.harness.snip as _snip
     return jsonify({"ok": bool(_snip.grab())})
 
 
@@ -4042,7 +4013,7 @@ def snip_grab():
 def snip_start():
     """触发截图：抓屏 → SSE snip_open → Electron 壳建覆盖窗（P4 迁移）。
     完成/另存走壳 IPC，保存结果经 /api/snip/save + SSE snip_done 回前端。"""
-    import src.snip as _snip
+    import src.harness.snip as _snip
     try:
         port = int((request.host or "").rsplit(":", 1)[-1])
     except Exception:
@@ -4055,7 +4026,7 @@ def snip_start():
 def snip_save():
     """标注完成：{data_url} → 落 harness_uploads + 复制剪贴板 → SSE
     snip_done 让主窗挂附件（Electron 覆盖窗完成/另存路径共用）。"""
-    import src.snip as _snip
+    import src.harness.snip as _snip
     data = request.get_json(force=True, silent=True) or {}
     ok, r = _snip.save_png(data.get("data_url") or "")
     if ok:
@@ -4294,7 +4265,7 @@ def ai_mcp_info():
     工具列表动态读 mcp_server._TOOLS（单一数据源，加工具不再两边漏同步），调用记录由 mcp_server 上报。"""
     try:
         # 懒 import：mcp_server 顶层只有标准库，但保持与 main.py --mcp 相同的延迟习惯
-        from src.mcp_server import _TOOLS
+        from src.harness.mcp_server import _TOOLS
         tools = [{"name": t["name"], "desc": t["description"].split("。")[0]} for t in _TOOLS]
     except Exception:
         # 兜底：mcp_server 不可导入时退回静态列表（老版行为）
@@ -4364,7 +4335,7 @@ def skills_registry():
     """榜单卡片（tab=top/trending/hot；q 内存过滤搜索）。
     顺手后台补齐英文 description（首屏卡片即时出，描述几秒后渐进可见）。
     a634：skills.sh 不可达自动切官方精选兜底，响应带 source 字段。"""
-    from .skills_repo import registry, _desc_backfill
+    from src.harness.skills_repo import registry, _desc_backfill
     rows, source = registry(request.args.get("tab", "top"),
                             request.args.get("q", ""))
     if rows is None:
@@ -4379,7 +4350,7 @@ def skills_registry():
 @app.route("/api/skills/detail")
 def skills_detail():
     """技能详情（raw 原文 + 汉化缓存命中）。"""
-    from .skills_repo import detail
+    from src.harness.skills_repo import detail
     p = _sk_parts(request.args)
     if not p:
         return jsonify({"ok": False, "err": "非法 owner/repo/skill"}), 400
@@ -4389,7 +4360,7 @@ def skills_detail():
 @app.route("/api/skills/installed")
 def skills_installed():
     """本地已安装（user 级目录名身份 + disabled + sha + origin）。"""
-    from .skills_repo import installed
+    from src.harness.skills_repo import installed
     return jsonify({"ok": True, "skills": installed(request.args.get("cwd") or None)})
 
 
@@ -4397,7 +4368,7 @@ def skills_installed():
 def skills_install():
     """安装技能到 ~/.claude/skills/。a634：源间哈希不一致默认拒装
     （integrity_conflict），用户确认后带 confirm_integrity=1 强制装。"""
-    from .skills_repo import install
+    from src.harness.skills_repo import install
     d = request.get_json(force=True, silent=True) or {}
     p = _sk_parts(d)
     if not p:
@@ -4420,7 +4391,7 @@ def skills_install():
 def skills_source():
     """技能下载源档位（a634）：auto=智能（探测可达排序）/ official=官方
     直连优先 / jsdelivr=镜像优先。GET 返回档位+选项；POST 保存即时生效。"""
-    from . import skills_repo as sr
+    from src.harness import skills_repo as sr
     if request.method == "GET":
         return jsonify({"ok": True, "mode": sr.source_mode(),
                         "options": [
@@ -4445,7 +4416,7 @@ def skills_source():
 @app.route("/api/skills/uninstall", methods=["POST"])
 def skills_uninstall():
     """卸载 user 级技能。"""
-    from .skills_repo import uninstall
+    from src.harness.skills_repo import uninstall
     d = request.get_json(force=True, silent=True) or {}
     return jsonify(uninstall(str(d.get("skill") or "")))
 
@@ -4453,7 +4424,7 @@ def skills_uninstall():
 @app.route("/api/skills/disable", methods=["POST"])
 def skills_disable():
     """禁用/启用（目录改名 .disabled）。body: {skill, off}"""
-    from .skills_repo import disable
+    from src.harness.skills_repo import disable
     d = request.get_json(force=True, silent=True) or {}
     return jsonify(disable(str(d.get("skill") or ""), bool(d.get("off"))))
 
@@ -4461,14 +4432,14 @@ def skills_disable():
 @app.route("/api/skills/check_updates", methods=["POST"])
 def skills_check_updates():
     """更新检测：本工具装的 user 级技能逐个比对上游 SKILL.md sha。"""
-    from .skills_repo import check_updates
+    from src.harness.skills_repo import check_updates
     return jsonify({"ok": True, "updates": check_updates()})
 
 
 @app.route("/api/skills/local_detail")
 def skills_local_detail():
     """本地已安装技能详情（读本地 SKILL.md，不出网）。"""
-    from .skills_repo import local_detail
+    from src.harness.skills_repo import local_detail
     name = request.args.get("name", "").strip()
     if not name:
         return jsonify({"ok": False, "err": "name 为空"}), 400
@@ -4479,7 +4450,7 @@ def skills_local_detail():
 @app.route("/api/skills/pack/export", methods=["POST"])
 def skills_pack_export():
     """勾选技能导出离线包 zip（返回文件路径）。"""
-    from .skills_repo import export_pack
+    from src.harness.skills_repo import export_pack
     d = request.get_json(force=True, silent=True) or {}
     names = [str(n) for n in (d.get("names") or []) if str(n).strip()]
     if not names:
@@ -4491,7 +4462,7 @@ def skills_pack_export():
 @app.route("/api/skills/pack/inspect", methods=["POST"])
 def skills_pack_inspect():
     """导入第一步：上传 zip → 暂存 + 清单预览 + 冲突检测。"""
-    from .skills_repo import pack_inspect
+    from src.harness.skills_repo import pack_inspect
     r, err = pack_inspect(request.files.get("file"))
     if err:
         return jsonify({"ok": False, "err": err}), 400
@@ -4501,7 +4472,7 @@ def skills_pack_inspect():
 @app.route("/api/skills/pack/apply", methods=["POST"])
 def skills_pack_apply():
     """导入第二步：按 token 从暂存包落盘。body: {token, names, overwrite}"""
-    from .skills_repo import pack_apply
+    from src.harness.skills_repo import pack_apply
     d = request.get_json(force=True, silent=True) or {}
     return jsonify(pack_apply(str(d.get("token") or ""),
                               [str(n) for n in (d.get("names") or [])],
@@ -4512,7 +4483,7 @@ def skills_pack_apply():
 def skills_translate():
     """汉化：kind=meta 批量元数据 / kind=body 单篇正文 / kind=search 中文搜索词
     →英文关键词（缓存优先，轻主力模型）。"""
-    from .skills_repo import (translate_meta, translate_body, _raw_skill_md,
+    from src.harness.skills_repo import (translate_meta, translate_body, _raw_skill_md,
                               _llm, _zh_key, _zh_load, _zh_save, light_model)
     d = request.get_json(force=True, silent=True) or {}
     kind = d.get("kind")
@@ -4544,7 +4515,7 @@ def skills_translate():
         # 不出网；缓存键与远端同构（内容 hash），skills.sh 装的技能两路共享译文
         local_name = str(d.get("local") or "").strip()
         if local_name:
-            from .skills_repo import local_detail as _ld
+            from src.harness.skills_repo import local_detail as _ld
             md = (_ld(local_name) or {}).get("md")
             if not md:
                 return jsonify({"ok": False, "err": "本地 SKILL.md 读取失败"}), 404
@@ -4568,7 +4539,7 @@ def skills_translate():
 @app.route("/api/skills/status")
 def skills_status():
     """状态条：轻主力模型名 + 数据源可达性。"""
-    from .skills_repo import status
+    from src.harness.skills_repo import status
     return jsonify({"ok": True, **status()})
 
 
@@ -4586,7 +4557,7 @@ def claude_version():
     """真跑 `claude --version` 取当前 CLI 版本。缓存 60s——版本不会秒变，
     但升级/换渠道后最多一分钟内 hover 即见新版本（实时性够且不狂拉子进程）。"""
     import time as _t
-    from .claude_conn import _resolve_claude_exe
+    from src.harness.claude_conn import _resolve_claude_exe
     if _t.time() - _claude_ver_cache["at"] > 60 or not _claude_ver_cache["ver"]:
         exe, is_shim = _resolve_claude_exe()
         argv = (["cmd.exe", "/c", exe] if is_shim else [exe]) + ["--version"]
@@ -4747,7 +4718,7 @@ else:
 if __name__ == "__main__":
     # 启动清理：idx/ 下超过 3 天未使用的索引文件（atime 由 _touch_idx 维护）
     try:
-        from src.log_index import cleanup_stale_idx
+        from src.core.log_index import cleanup_stale_idx
         n = cleanup_stale_idx(3)
         if n:
             print(f"[idx] 已清理 {n} 个过期索引文件（3 天未使用）")

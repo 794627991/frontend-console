@@ -320,18 +320,18 @@ def test_mutation_adding_a_top_level_cycle_turns_red():
         src = os.path.join(d, "src")
         shutil.copytree(SRC, src,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyd"))
-        # 前提自检：真实代码里 updater 顶层导 version、version 不导 updater
-        t, _l = _imports(os.path.join(src, "updater.py"), "updater")
-        assert "version" in t, "前提不成立：updater.py 没顶层导入 version：%r" % t
-        t, _l = _imports(os.path.join(src, "version.py"), "version")
-        assert "updater" not in t, "前提不成立：version.py 本来就导入 updater"
-        with open(os.path.join(src, "version.py"), "a", encoding="utf-8") as f:
-            f.write("\nfrom src import updater  # 变异：注入顶层环\n")
+        # 前提自检：真实代码里 updater 顶层导 core.version、core.version 不导 updater
+        t, _l = _imports(os.path.join(src, "sys", "updater.py"), "sys.updater")
+        assert "core.version" in t, "前提不成立：updater.py 没顶层导入 core.version：%r" % t
+        t, _l = _imports(os.path.join(src, "core", "version.py"), "core.version")
+        assert "updater" not in t, "前提不成立：core.version 本来就导入 updater"
+        with open(os.path.join(src, "core", "version.py"), "a", encoding="utf-8") as f:
+            f.write("\nfrom src.sys import updater  # 变异：注入顶层环\n")
         top, lazy = build_graph(src)
         tl, _ = _cycles(top, lazy)
         assert tl, ("注入了顶层环却仍然报无环——环守卫对真实代码无效"
-                    "（这正是不许出现的『样子工程』）：top[version]=%r top[updater]=%r"
-                    % (top.get("version"), top.get("updater")))
+                    "（这正是不许出现的『样子工程』）：top[core.version]=%r top[sys.updater]=%r"
+                    % (top.get("core.version"), top.get("sys.updater")))
 
 
 def main():
@@ -344,7 +344,9 @@ def main():
             "top_level_cycles": [list(c) for c in tl],
         }
         os.makedirs(os.path.dirname(BASELINE), exist_ok=True)
-        with open(BASELINE, "w", encoding="utf-8") as f:
+        # newline="\n"：仓库 .gitattributes 是 eol=lf，Windows 文本模式默认写出 CRLF，
+        # 每次 --update-baseline 都会制造一次纯行尾的脏 diff
+        with open(BASELINE, "w", encoding="utf-8", newline="\n") as f:
             json.dump(payload, f, ensure_ascii=False, indent=1)
         print("基线已更新：%d 条延迟边环，%d 条顶层环"
               % (len(lz), len(tl)))

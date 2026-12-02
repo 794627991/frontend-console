@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """模块化回归测试公共库：CDP 连接、求值、错误收集、等待、截图。
 
-依赖项目自带 src/devtools_cdp.py（无第三方向依赖）。
+依赖项目自带 src/harness/devtools_cdp.py（无第三方向依赖）。
 前置：前端控制台应用运行中，`endpoint.json` 里有它的地址。
 
 **不直连工具的 CDP 口**（a706 评审 B1-2）：原来 `PORT` 默认 9222、
@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(_HERE))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from src import devtools_cdp as dc          # noqa: E402
+from src.harness import devtools_cdp as dc          # noqa: E402
 
 # 只有显式给了端口才用；不给就是 None（headless 模式自己起 Chrome 时另分配）
 _raw_port = os.environ.get("REGRESSION_CDP_PORT") or ""

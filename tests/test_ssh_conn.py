@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import ssh_conn  # noqa: E402
-from src.ssh_conn import _tcp_probe  # noqa: E402
+from src.term import ssh_conn  # noqa: E402
+from src.term.ssh_conn import _tcp_probe  # noqa: E402
 
 
 def test_tcp_probe_reports_timeout_as_connection_error(monkeypatch):

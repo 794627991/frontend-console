@@ -21,9 +21,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from src import file_assoc as fa   # noqa: E402
+from src.sys import file_assoc as fa   # noqa: E402
 
-PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(fa.__file__)))
+# file_assoc.py 在 src/sys/ 子包里：上溯三层才是项目根（实现 _app_exe 同口径）
+PROJECT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(fa.__file__))))
 ELECTRON_DIR = os.path.join(PROJECT, "electron")
 LOCAL = os.path.join(ELECTRON_DIR, "node_modules", "electron", "dist",
                      "electron.exe")

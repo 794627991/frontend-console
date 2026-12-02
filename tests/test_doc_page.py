@@ -33,8 +33,8 @@ os.environ.setdefault("FC_TEST_CHILD", "1")
 # 必须是本文件的第一处 src 导入：app_state 的测试自隔离在导入期把临时目录钉进
 # 工程内的 .temp（conftest.py 只设了标记，不触发它）
 import src.app_state as _app_state  # noqa: E402,F401
-from src import doc_store as st     # noqa: E402
-import src.doc_api as api           # noqa: E402
+from src.doc import doc_store as st     # noqa: E402
+import src.doc.doc_api as api           # noqa: E402
 
 OPEN, CALL, CLOSE, REPORT = ("/api/doc/page/open", "/api/doc/page/call",
                              "/api/doc/page/close", "/api/doc/page/report")
@@ -898,8 +898,8 @@ def test_status_api_reads_the_copy_in_the_main_process():
     """设置页读的是主进程里那一份（经通道送来的），不是 worker 进程的表——
     原来直接调 doc_tools.sync_status()，默认的双进程形态下永远是空的。"""
     from flask import Flask
-    import src.res_api as ra
-    from src import doc_tools as _dt
+    import src.res.res_api as ra
+    from src.doc import doc_tools as _dt
     app = Flask(__name__)
     app.register_blueprint(ra.res_bp)
     c = app.test_client()
@@ -1104,7 +1104,7 @@ def test_report_strips_code_and_tolerates_non_objects(client, ui, html):
     seen = []
     real = st.deliver
     monkey = None
-    import src.doc_store as _st
+    import src.doc.doc_store as _st
     orig = _st.deliver
 
     def spy(req_id, result):

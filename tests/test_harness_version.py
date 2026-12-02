@@ -33,7 +33,7 @@ os.environ["FC_TEST_CHILD"] = "1"
 NL = chr(10)
 BASE = ("import sys" + NL +
         "sys.path.insert(0, %(root)r)" + NL +
-        "from src.harness import _git_harness_version as g" + NL +
+        "from src.harness.version import _git_harness_version as g" + NL +
         "print('GOT', repr(g()))" + NL)
 
 
@@ -106,7 +106,7 @@ def main():
             f.write("4.1.0-a686-cafe" + NL)
         code = ("import sys" + NL + "sys._MEIPASS = %r" % T + NL +
                 "sys.path.insert(0, %r)" % os.path.dirname(src_dst) + NL +
-                "from src.harness import _git_harness_version as g" + NL +
+                "from src.harness.version import _git_harness_version as g" + NL +
                 "print('GOT', repr(g()))" + NL)
         got = _run(code, cwd=T)
         assert got == "GOT '4.1.0-a686-cafe'", got

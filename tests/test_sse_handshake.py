@@ -28,7 +28,7 @@ def _read(rel):
 
 def test_no_named_hello_event_in_sse_endpoints():
     """三条 SSE 端点都不能再用 `event: hello`（命名事件，onmessage 收不到）。"""
-    for rel in ("src/proxy.py", "src/server.py"):
+    for rel in ("src/net/proxy.py", "src/server.py"):
         src = _read(rel)
         code = "\n".join(l for l in src.splitlines()
                          if not l.lstrip().startswith("#"))
@@ -38,7 +38,7 @@ def test_no_named_hello_event_in_sse_endpoints():
 
 def test_hello_frame_uses_plain_data_with_type():
     """握手帧必须是普通 data 消息，且带 type=hello 供消费方识别。"""
-    for rel in ("src/proxy.py", "src/server.py"):
+    for rel in ("src/net/proxy.py", "src/server.py"):
         src = _read(rel)
         assert '"type": "hello"' in src, "%s 的握手帧没有 type 字段" % rel
 

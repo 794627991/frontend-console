@@ -27,7 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from src import nav_api, nav_index as ni    # noqa: E402
+from src.editor import nav_api, nav_index as ni    # noqa: E402
 
 
 # 没带 confirmed 键的用户配置——a697 之前面板存下来的都是这个样子

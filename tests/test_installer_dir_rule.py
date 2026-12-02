@@ -202,7 +202,7 @@ def test_offline_runtime_survives_upgrade():
     # 落点口径与后端一致：runtime_root() 就是 app_dir()/offline_runtime
     if ROOT not in sys.path:
         sys.path.insert(0, ROOT)
-    from src import res_install
+    from src.res import res_install
     assert res_install.runtime_root().endswith(os.path.join("offline_runtime"))
 
 

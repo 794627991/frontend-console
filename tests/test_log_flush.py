@@ -18,7 +18,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import src.app_state as _st  # noqa: E402
-from src import base_conn as B  # noqa: E402
+from src.term import base_conn as B  # noqa: E402
 
 
 class _Fake(B.BaseConnection):

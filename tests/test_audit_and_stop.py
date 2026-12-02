@@ -107,7 +107,7 @@ class TestTestScriptsExempt(unittest.TestCase):
     def test_product_code_still_counted(self):
         """**防矫枉过正**：产品代码必须照常计入，否则等于取消审计线。"""
         for p in ("src/harness/audit.py", "web/js/harness/main.js",
-                  "src/proxy.py", "specs/foo.py"):   # specs/ 不是 tests/
+                  "src/net/proxy.py", "specs/foo.py"):   # specs/ 不是 tests/
             self.assertGreater(_audit_lines("Write", _write_inp(p)), 0,
                                "%s 是产品代码，不得豁免" % p)
 

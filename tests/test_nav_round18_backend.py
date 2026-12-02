@@ -9,8 +9,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import nav_index as ni    # noqa: E402
-from src import nav_api            # noqa: E402
+from src.editor import nav_index as ni    # noqa: E402
+from src.editor import nav_api            # noqa: E402
 
 
 def _mk(root, rel_dir="", files=()):
@@ -79,7 +79,7 @@ def test_artifact_area_still_opens_for_explicit_live(tmp_path):
 # ---- P1-2：scope_tier 覆盖也走完整指纹备份 ----------------------------
 
 def test_tier_overwrite_backs_up_artifact_only_config(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:
@@ -144,7 +144,7 @@ def test_collapse_wl_writes_root_key(tmp_path):
 # ---- P2：面板不展示 tmp（与 walk 硬剪同口径）-------------------------
 
 def test_scope_tree_hides_tmp(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     _mk(root, "src", ["a.c"])
     _mk(root, "tmp", ["t.c"])
@@ -167,7 +167,7 @@ def test_export_respects_picked_overwrite(tmp_path, monkeypatch):
     用例把它挂到 sys.modules["src.main"] 上取路径，那个机制已不存在。保存框
     现在由前端经 Electron 壳的 fc:save-as 弹出，选定路径随 body.path 回传；
     本用例直接给 path，验证的是同一个意图。）"""
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     with open(os.path.join(root, ni.SCOPE_FILE), "w", encoding="utf-8") as f:
         json.dump({"version": 2, "mode": "manual", "dirs": {"a": "off"}}, f)
@@ -190,7 +190,7 @@ def test_export_respects_picked_overwrite(tmp_path, monkeypatch):
 # ---- P2：arch 随 meta 落地 -------------------------------------------
 
 def test_arch_persists_through_api(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     _mk(root, "src", ["a.c"])
 

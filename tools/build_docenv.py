@@ -179,10 +179,10 @@ def _clean_env(extra=None):
 # 注意：落点一律在函数体里取模块变量，不要写成默认参数——默认参数在定义时就
 # 定死了，测试把模块变量指到别处时它不会跟着走，文件会落到真实的位置上去
 # （2026-11-30 写测试时真的发生过一次）。
-# 单独运行本脚本、没人经环境变量传候选时用的内置国内镜像（与 src/mirrors.py 同源——
+# 单独运行本脚本、没人经环境变量传候选时用的内置国内镜像（与 src/res/mirrors.py 同源——
 # 正式运行时候选由那边按设置页的镜像档位生成，设置页的「制作」与打包前那次都传）。
 # qpdf 那条 2026-12-01 换成 ghproxy.net：原先的 gh-proxy.com 在用户的网络里被上网
-# 行为管理设备做了 HTTPS 解密，Python 校验不过（见 src/mirrors.py 的说明）
+# 行为管理设备做了 HTTPS 解密，Python 校验不过（见 src/res/mirrors.py 的说明）
 _OFFICIAL_BASE = {"python": "https://www.python.org/ftp/python/",
                   "qpdf": "https://github.com/"}
 _BUILTIN_MIRRORS = {"python": "https://registry.npmmirror.com/-/binary/python/",
@@ -204,7 +204,7 @@ def _dl_err(e):
 def _download_candidates(spec):
     """按顺序要试的下载地址。
 
-    1. spec["urls_env"] 指的环境变量（分号分隔）：src/res_install.py 按设置页的
+    1. spec["urls_env"] 指的环境变量（分号分隔）：src/res/res_install.py 按设置页的
        镜像档位生成后传给本脚本（见 res_install.docenv_build_env），用户也可以自己设；
     2. 没设：内置的国内镜像在前、官方兜底。单独运行本脚本时没有档位上下文，按
        「一定优先国内镜像」走（2026-12-01 用户令；原来是官方在前）；镜像下到的文件

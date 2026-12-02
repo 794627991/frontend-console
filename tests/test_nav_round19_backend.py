@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import nav_index as ni    # noqa: E402
-from src import nav_api            # noqa: E402
+from src.editor import nav_index as ni    # noqa: E402
+from src.editor import nav_api            # noqa: E402
 
 
 def _mk(root, rel_dir="", files=()):
@@ -142,7 +142,7 @@ def test_root_full_dir_marks_in_build(tmp_path):
 # ---- P2：任务占用时不许有任何写操作 -----------------------------------
 
 def test_clear_rejected_when_busy_does_not_delete(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:
@@ -163,7 +163,7 @@ def test_clear_rejected_when_busy_does_not_delete(tmp_path, monkeypatch):
 
 
 def test_backup_rejected_when_busy(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:
@@ -188,7 +188,7 @@ def test_backup_rejected_when_busy(tmp_path, monkeypatch):
 # ---- P2：scope_tree 的 sub 与 tmp 同口径 ------------------------------
 
 def test_scope_tree_sub_ignores_tmp(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     _mk(root, "onlysub/tmp", ["t.c"])
     monkeypatch.setattr(nav_api, "_guard", lambda p: True)

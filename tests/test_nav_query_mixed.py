@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import nav_index as ni   # noqa: E402
+from src.editor import nav_index as ni   # noqa: E402
 
 
 # ---- _under_any --------------------------------------------------------

@@ -8,7 +8,7 @@ import threading
 import logging
 log = logging.getLogger(__name__)
 from .. import app_state as _st
-from ..claude_conn import _resolve_claude_exe
+from src.harness.claude_conn import _resolve_claude_exe
 
 
 # ---- from claude_harness.py:52 (_VISION_KEY) ----

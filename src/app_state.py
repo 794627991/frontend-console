@@ -1084,7 +1084,7 @@ def cfg_read():
         return {}
     if state == "io_error":
         # 读不到 ≠ 空。返回上次成功读到的内容（初始为空，但至少不会主动清盘）
-        import src.backend_log as _bl
+        import src.core.backend_log as _bl
         try:
             _bl.warn("config", "读取 config.json 暂时失败（占用/权限），"
                                "本次按上次成功读取的内容处理")
@@ -1097,7 +1097,7 @@ def cfg_read():
     except OSError:
         pass
     try:
-        import src.backend_log as _bl
+        import src.core.backend_log as _bl
         _bl.error("config", "config.json 内容损坏（JSON 解析失败），已隔离为 "
                             "config.json.bad")
     except Exception:
@@ -1148,7 +1148,7 @@ def cfg_commit(mutator):
                     lost = len(set(old) - set(d))
                     if lost >= 5 and lost * 10 >= len(old) * 4:
                         try:
-                            import src.backend_log as _bl
+                            import src.core.backend_log as _bl
                             _bl.error(
                                 "config", "拒绝写入：新配置比现有少 %d 个键"
                                           "（%d → %d），疑似内存配置被清空。"
@@ -1336,7 +1336,7 @@ _mcp_calls_lock = threading.Lock()
 _MCP_CALLS_MAX = 50
 
 # ---- 日志索引缓存 ----
-from .log_index import LogIndex
+from src.core.log_index import LogIndex
 _log_index_cache = {}  # path -> LogIndex
 _log_index_lock = threading.Lock()
 

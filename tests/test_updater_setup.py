@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault("FC_TEST_CHILD", "1")
 import src.app_state as _app_state  # noqa: F401  触发测试自隔离（必须是第一处 src 导入）
-from src import updater as up  # noqa: E402
+from src.sys import updater as up  # noqa: E402
 
 APP = "前端控制台"
 

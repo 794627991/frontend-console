@@ -14,11 +14,11 @@
 
 Poppler 与 LibreOffice 的官方发布页没有给校验值（2026-11-30 用户裁定）：第一次
 下载成功后，脚本会把实际算出的 sha256 打出来，由发布者核对来源后回填到
-src/res_install.py 的 ONLINE_DOC；回填之后每次下载都强制比对。
+src/res/res_install.py 的 ONLINE_DOC；回填之后每次下载都强制比对。
 
 做什么（每项）：
   1. 下载安装包到 offline_assets/install/<包名>（已经下过且校验一致就不再下载）
-  2. 核对大小与 sha256（规格与在线安装是同一份：src/res_install.py 的 ONLINE_DOC）
+  2. 核对大小与 sha256（规格与在线安装是同一份：src/res/res_install.py 的 ONLINE_DOC）
   3. 解开、摆成 offline_assets/<kind>/ 目录树——离线安装器与打包脚本认的就是
      这个布局（目录下直接是入口文件：pandoc.exe、library/bin/pdftoppm.exe、
      program/soffice.exe）。解包用安装器自己的 unpack_doc_tool，按入口文件定位
@@ -69,10 +69,10 @@ def _count_files(d):
 def spec_of(kind):
     """这一项的规格与入口。只有安装器认识的三项。
 
-    规格的唯一来源是 src/res_install.py 的 ONLINE_DOC——离线包、在线安装、
+    规格的唯一来源是 src/res/res_install.py 的 ONLINE_DOC——离线包、在线安装、
     这里的下载用的是同一个包、同一组校验值。导入它会走 app_state 的启动期
     逻辑，所以放到现在才导入：--help 之类的只读路径碰不到它。"""
-    from src import res_install as ri
+    from src.res import res_install as ri
     if kind not in ri._DOC_TOOLS:
         raise Fail("不认识的一项：%s（只有 %s）" % (kind, "、".join(ri._DOC_TOOLS)))
     return ri, ri.ONLINE_DOC[kind], ri._DOC_TOOLS[kind][0]
@@ -99,7 +99,7 @@ def fetch_archive(kind, dry=False):
     下载先落到 .part：字节数与 Content-Length 一致、大小够、校验值对得上，才
     改成正式文件名。原来直接写正式文件名，下次只看「存在且不小于 min_size」
     ——中断留下的半截会被当成好包，之后怎么重试都解不开（2026-11-30 自审 G-5）。"""
-    from src import res_install as ri
+    from src.res import res_install as ri
     spec = ri.ONLINE_DOC[kind]
     want = (spec.get("sha256") or "").lower()
     dst = os.path.join(ASSETS, "install", spec["file"])
@@ -141,7 +141,7 @@ def fetch_archive(kind, dry=False):
         got = _sha256(part)
         if want and got != want:
             raise Fail("%s 的 sha256 不对（期望 %s…，实得 %s…）。上游换了文件就得同步改 "
-                       "src/res_install.py 的 ONLINE_DOC" % (kind, want[:12], got[:12]))
+                       "src/res/res_install.py 的 ONLINE_DOC" % (kind, want[:12], got[:12]))
         with open(done + ".tmp", "w", encoding="utf-8") as f:
             f.write(got)
         os.replace(part, dst)            # 到这里才算一份完整的包
@@ -178,14 +178,14 @@ def _say_hash(kind, size, got, want):
 
 def _backfill_lines(kind, got):
     """没登记校验值时给用户的回填提示：先说填到哪，再给可以照抄的那一行。"""
-    return ['核对来源无误后，把这一行填进 src/res_install.py 的 ONLINE_DOC["%s"]：'
+    return ['核对来源无误后，把这一行填进 src/res/res_install.py 的 ONLINE_DOC["%s"]：'
             % kind,
             '    "sha256": "%s",' % got]
 
 
 def print_hashes(kinds):
     """打印三项的 sha256：已登记的照抄，没登记的给完成记录里实际算出的那个。"""
-    from src import res_install as ri
+    from src.res import res_install as ri
     state = load_state()
     for kind in kinds:
         spec = ri.ONLINE_DOC[kind]
@@ -262,7 +262,7 @@ def done_one(kind):
 
 
 def do_one(kind, force=False, dry=False):
-    from src import res_install as ri
+    from src.res import res_install as ri
     if not force and done_one(kind):
         say("· %s 已经解好，跳过（要重做加 --force）" % kind)
         return True

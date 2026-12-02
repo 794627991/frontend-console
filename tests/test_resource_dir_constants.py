@@ -122,11 +122,11 @@ _EXEMPT = {
     "src/app_state.py",       # 常量的家
     "src/build.py",           # 构建脚本
     "src/main.py",            # 启动期解密 / 自检，按源码布局走
-    "src/deps_bootstrap.py",  # 引导期，早于 app_state
-    "src/mcp_server.py",      # 独立 stdio 子进程，按源码树定位
-    "src/snip.py",            # 独立子进程入口
+    "src/res/deps_bootstrap.py",  # 引导期，早于 app_state
+    "src/harness/mcp_server.py",      # 独立 stdio 子进程，按源码树定位
+    "src/harness/snip.py",            # 独立子进程入口
     "src/worker_app.py",      # worker 子进程入口
-    "src/update_server.py",   # 独立发布门户进程，按源码树定位（两处都是 fallback 候选）
+    "src/sys/update_server.py",   # 独立发布门户进程，按源码树定位（两处都是 fallback 候选）
 }
 
 
@@ -258,7 +258,7 @@ def test_mutation_each_join_form_is_caught():
 # mock 里。漏一个 = 该测试文件整体 AttributeError（2026-12-02 实测：doc_tools /
 # doc_probes 各 58/90 条，全量回归从 1784 掉到 1701+90 errors）。
 _UNIT_ATTR = {
-    "src/doc_tools.py": ["BASE_DIR", "HOME_DIR", "SKILLS_DIR", "DOCENV_DIR"],
+    "src/doc/doc_tools.py": ["BASE_DIR", "HOME_DIR", "SKILLS_DIR", "DOCENV_DIR"],
 }
 
 

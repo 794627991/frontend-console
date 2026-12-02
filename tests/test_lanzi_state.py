@@ -26,7 +26,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import src              # noqa: E402
+from src import net as src_net   # noqa: E402
 from src.lanzi import state as st   # noqa: E402
 
 LANZ_URL = "http://lanz.hikvision.com/v3/anthropic/model"
@@ -34,7 +34,7 @@ PROXY_PREFIXES = ("http://127.0.0.1:37349", "http://127.0.0.1:18788")
 
 
 def _fake_proxy(base_url, running, upstream_host):
-    """造一个 src.proxy 替身，只暴露判定所需的四个接口。
+    """造一个 src.net.proxy 替身，只暴露判定所需的四个接口。
 
     口径与真实实现对齐：
       · _is_own_proxy_url：base_url 是否指向自家 37349/18788 入口
@@ -60,13 +60,14 @@ def _judge(base_url, running, upstream_host):
     """在替身 proxy 下求值 is_lanz_upstream()。
 
     用 sys.modules 替换而不是 patch.object：state.py 里是
-    `from src import proxy as _px`（函数内 import），它查的是
-    sys.modules['src.proxy'] / src 包的属性。直接塞 sys.modules 最稳，
+    `from src.net import proxy as _px`（函数内 import），它查的是
+    sys.modules['src.net.proxy'] / src.net 包的属性（2026-12-02 全盘模块化
+    把 proxy 搬进 src/net/，两处一起换）。直接塞 sys.modules 最稳，
     也不依赖测试进程里是否已经真实导入过 proxy。
     """
     fake = _fake_proxy(base_url, running, upstream_host)
-    with mock.patch.dict(sys.modules, {"src.proxy": fake}), \
-            mock.patch.object(src, "proxy", fake, create=True):
+    with mock.patch.dict(sys.modules, {"src.net.proxy": fake}), \
+            mock.patch.object(src_net, "proxy", fake, create=True):
         return st.is_lanz_upstream()
 
 
@@ -148,5 +149,5 @@ def test_unavailable_proxy_module_yields_false():
     抛错等于面板冻结。state.py 里所有 proxy 访问都有 except 兜底，
     这里钉住兜底后的保守取值。
     """
-    with mock.patch.object(src, "proxy", None, create=True):
+    with mock.patch.object(src_net, "proxy", None, create=True):
         assert st.is_lanz_upstream() is False

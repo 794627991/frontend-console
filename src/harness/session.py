@@ -10,13 +10,14 @@ import time
 import logging
 from collections import deque
 log = logging.getLogger(__name__)
-from ..claude_conn import _resolve_claude_exe, _trust_workspace
+from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
 from .roles import design_limit, install_roles_agents, roles_bridge_text
 from .askmcp import _ask_mcp_cfg_path
 from .audit import _AUDIT_EDIT_TOOLS, _AUDIT_MSG_PREFIX, _audit_dispatch_role, _audit_hook_settings_path, _audit_lines, _audit_log_append
 from .bridges import TOKEN_RULES, _bridge_fp, ask_bridge_text, confirm_bridge_text, vision_bridge_text
 from .consts import _sessions, _sessions_lock
-from ..eventlog import SessionEventLog, new_turn_id
+from ..eventlog.log import SessionEventLog
+from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
 from .prompts import _collect_system_prompt
@@ -244,7 +245,7 @@ class HarnessSession:
         # 起进程前自愈：base_url 若指向自家代理但代理没在跑（上次强杀残留），
         # claude 读到死端口会全部请求失败——先恢复直连再 Popen（幂等，直连零开销）
         try:
-            from src.proxy import ensure_direct_if_proxy_down
+            from src.net.proxy import ensure_direct_if_proxy_down
             ensure_direct_if_proxy_down("claude_start")
         except Exception:
             pass
@@ -438,7 +439,7 @@ class HarnessSession:
             # 进程没了，网页转 PDF 的令牌跟着作废（2026-11-30 自审 R-P3：原来
             # 只在 close() 里撤，闲置回收、切模型杀进程之后旧令牌继续有效）
             try:
-                from src import doc_tools as _dt
+                from src.doc import doc_tools as _dt
                 _dt.revoke_token(self.sid, urgent=True)
                 self._doc_token = None
             except Exception:
@@ -482,7 +483,7 @@ class HarnessSession:
           环境   哪怕前两步都没成也照常注入
         抽成方法是为了能直接测（tests/test_doc_tools.py），不必真的拉起子进程。"""
         try:
-            from src import doc_tools as _dt
+            from src.doc import doc_tools as _dt
         except Exception:
             _dt = None
         if _dt is not None:
@@ -512,7 +513,7 @@ class HarnessSession:
     def close(self):
         # 会话关了，网页转 PDF 的令牌跟着作废，它名下的页面一并关掉（设计 6.7.6）
         try:
-            from src import doc_tools as _dt
+            from src.doc import doc_tools as _dt
             _dt.revoke_token(self.sid)
             self._doc_token = None
         except Exception:
@@ -841,7 +842,7 @@ class HarnessSession:
         if getattr(self, "is_vision", False):
             return False   # 识图配角会话不续命
         try:
-            from src.claude_sessions import export_session_transcript
+            from src.harness.claude_sessions import export_session_transcript
             lines, _cwd = export_session_transcript(self.session_id)
         except Exception:
             return False
@@ -976,7 +977,7 @@ class HarnessSession:
         # 就重启进程换新配置（有 session_id 则复活续上下文，本条照常发）。
         if self.alive and not self.busy:
             try:
-                from src.proxy import ensure_direct_if_proxy_down
+                from src.net.proxy import ensure_direct_if_proxy_down
                 if ensure_direct_if_proxy_down("claude_send"):
                     with self._start_lock:      # kill+revive 原子对（重入子调用同锁）
                         self.kill_proc(quiet=True)
@@ -1029,7 +1030,7 @@ class HarnessSession:
                         # 就不是用户手选时才强切模型——同方案内改窗口键也会
                         # 让指纹变化，此时不该把手选模型静默改回
                         try:
-                            from src.claude_default import active_scheme_name
+                            from src.harness.claude_default import active_scheme_name
                             _cur_scheme = active_scheme_name() or None
                         except Exception:
                             _cur_scheme = None
@@ -2465,7 +2466,7 @@ def _scheme_capacity_block(s, used, cur_win, text=""):
     if used < int(cur_win * 0.97):
         return None
     try:
-        from src.claude_default import active_scheme_name
+        from src.harness.claude_default import active_scheme_name
         cur = active_scheme_name() or "当前"
     except Exception:
         cur = "当前"

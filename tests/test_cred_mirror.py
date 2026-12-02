@@ -15,7 +15,7 @@ import tempfile
 sys.path.insert(0, '.')
 
 import src.app_state as st
-import src.cred_mirror as cm
+import src.sys.cred_mirror as cm
 
 
 def _write(p, obj):

@@ -12,7 +12,7 @@
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import vcs_remote as vr   # noqa: E402
+from src.vcs import remote as vr   # noqa: E402
 
 
 def test_allowed_legit():

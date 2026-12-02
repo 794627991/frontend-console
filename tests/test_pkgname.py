@@ -15,8 +15,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src import pkgname
-from src.pkgname import pkg_class, pkg_rank, pkg_derived, is_res_pkg
+from src.core import pkgname
+from src.core.pkgname import pkg_class, pkg_rank, pkg_derived, is_res_pkg
 
 _PASS, _FAIL = [], []
 _APP = pkgname.APP_NAME
@@ -209,7 +209,7 @@ def _e2e(cases):
 
     a333（第19轮）：三元组的 size 用于验证同档决胜——副本/备份与原件
     字节相同，按 mtime 会被它们的"下载时间更新"顶掉；按大小决胜则赢不了。"""
-    from src import update_server
+    from src.sys import update_server
 
     for label, files, want in cases:
         d = tempfile.mkdtemp(prefix="pkgname_e2e_")
@@ -235,7 +235,7 @@ def _e2e(cases):
 
 def _test_offline_fields():
     """第17轮 P3-1：`subset`/`derived` 字段此前零断言。"""
-    import src.update_server as us
+    import src.sys.update_server as us
     P = "前端控制台-资源包.fcpk"
     cases = [
         ([P], False, False),
@@ -359,7 +359,7 @@ def _test_pref():
     claude(3) > 基础/pydeps(2) > 拓展(1) > 其它(0.5)；webview2/dotnet
     历史包只保留子集分类，不再有语义优先级（0.5）。
     """
-    from src.pkgname import pkg_pref, pkg_backup
+    from src.core.pkgname import pkg_pref, pkg_backup
     order = [
         ("前端控制台-资源包-claude.fcpk", 3.0),
         ("前端控制台-资源包-bili.fcpk", 3.0),

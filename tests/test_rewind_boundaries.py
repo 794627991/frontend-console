@@ -175,7 +175,7 @@ def test_turn_start_predicate():
 
 def test_harness_version_parse():
     """a467：版本号自动解析——首个 v4.1.0-aNNN 命中、跨版本前缀不误取。"""
-    from src.harness import _parse_harness_version as P
+    from src.harness.version import _parse_harness_version as P
     assert P(["v4.1.0-a464 复审", "v4.1.0-a400 x"]) == "4.1.0-a464"
     assert P(["v3.5.99 老", "v4.1.0-a12 y"]) == "4.1.0-a12"
     assert P(["v3.5.99 老", "无关"]) == ""

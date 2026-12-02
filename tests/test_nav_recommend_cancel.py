@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from src import nav_api, nav_index
+from src.editor import nav_api, nav_index
 
 PROJ = os.path.join(os.path.abspath(os.sep), "no-such-project")   # 任意绝对路径
 

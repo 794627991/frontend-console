@@ -22,8 +22,8 @@ sys.path.insert(0, ROOT)
 os.environ.setdefault("FC_TEST_CHILD", "1")
 import src.app_state as _app_state  # noqa: F401  触发测试自隔离（必须是第一处 src 导入）
 from src import build  # noqa: E402
-from src import update_server as us  # noqa: E402
-from src.version import APP_VERSION  # noqa: E402
+from src.sys import update_server as us  # noqa: E402
+from src.core.version import APP_VERSION  # noqa: E402
 
 APP = "前端控制台"
 SETUP = "%s-Setup-%s.exe" % (APP, APP_VERSION)
@@ -139,7 +139,7 @@ def test_portal_lists_only_setups_newest_first(tmp_path, monkeypatch):
 def test_portal_api_adds_sha256_to_the_latest(monkeypatch):
     # /api/versions 给最新版补校验值的那段：处理器要整个 HTTP 服务器才跑得起来，
     # 这里钉它读的字段（行为部分由上面的 _versions 用例覆盖）
-    src = _read("src/update_server.py")
+    src = _read("src/sys/update_server.py")
     i = src.index('if name == "api/versions":')
     block = src[i:src.index('if name == "manifest.json":', i)]
     assert 'it["sha256"] = str(m.get("sha256") or "")' in block
@@ -154,7 +154,7 @@ def test_portal_text_speaks_installer_not_zip():
         assert want in html, want
     assert "下载后解压即完成安装" not in html and "运行它就是升级" in html
     # 下载路由对 .exe 放行（安装包进了发布目录就能下）
-    assert '.exe", ".fcpk"))' in _read("src/update_server.py")
+    assert '.exe", ".fcpk"))' in _read("src/sys/update_server.py")
 
 
 def test_frontend_update_ui_matches_the_backend():

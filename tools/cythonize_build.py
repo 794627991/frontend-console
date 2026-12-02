@@ -24,7 +24,7 @@ _TAG = "cp%d%d-win_amd64" % sys.version_info[:2]
 #   build——打包脚本，只在发布机跑。
 #   secure_boot——加密器（tools/encrypt_pkg）在 dev 引用；exe 的自举解密
 #     逻辑已内联在 main.py 顶部，同事包不需要它。
-_EXCLUDE = {"update_server.py", "build.py", "secure_boot.py"}
+_EXCLUDE = {"update_server.py", "build.py", "secure_boot.py"}   # 按纯文件名：src/sys/ 下的同名文件同样命中
 
 
 def _find_vcvars():
@@ -95,10 +95,109 @@ def _py_sources():
             if not f.endswith(".py"):
                 continue
             rel = os.path.relpath(os.path.join(r, f), SRC)
-            if f == "main.py" or f in _EXCLUDE:
+            if rel.replace("\\", "/") == "main.py" or f in _EXCLUDE:
                 continue
             mods.append(rel)
     return sorted(mods)
+
+
+def expected_outputs(mods=None):
+    """每个应编译源对应的产物（.pyd 与 .c），相对 OUT、正斜杠的集合。
+    源文件被删/改名/搬走后，它的旧产物就不再出现在这里。"""
+    out = set()
+    for f in (_py_sources() if mods is None else mods):
+        stem = os.path.splitext(os.path.basename(f))[0]
+        d = os.path.dirname(f).replace("\\", "/")
+        for name in ("%s.%s.pyd" % (stem, _TAG), stem + ".c"):
+            out.add(d + "/" + name if d else name)
+    return out
+
+
+def stale_outputs(out_dir=None, expected=None):
+    """OUT 里不再对应任何源的产物（.pyd 与 .c）：源被删/改名/搬走，或 Python
+    升级换了 ABI 标签（_TAG）。返回绝对路径列表。
+
+    为什么要有它（2026-12-02 全盘模块化审查实锤）：build_all 只增量编译、从不
+    清理，模块搬进子包后旧位置的 19 个 pyd 留在缓存里，被 _stage_src_pyd 整树
+    拷进正式包。旧 pyd 进包真正的危险是**掩盖**——源码里写了旧路径，源码形态
+    立刻 ImportError，打包形态却因旧 pyd 还在而「能跑」，跑的是旧代码。
+    """
+    out_dir = os.path.abspath(out_dir or OUT)
+    if not os.path.isdir(out_dir):
+        return []
+    keep = {os.path.normcase(e) for e in (expected_outputs() if expected is None else expected)}
+    stale = []
+    for r, _ds, fs in os.walk(out_dir):
+        for f in fs:
+            if not f.endswith((".pyd", ".c")):
+                continue
+            rel = os.path.relpath(r, out_dir)
+            key = f if rel == "." else rel.replace("\\", "/") + "/" + f
+            if os.path.normcase(key) not in keep:
+                stale.append(os.path.join(r, f))
+    return sorted(stale)
+
+
+def clean_stale(out_dir=None, expected=None):
+    """删掉陈旧产物与随之变空的子目录，返回删掉的文件数。
+
+    只碰 OUT（build/_cython/src，纯构建缓存）下的 .pyd 与 .c；别的一概不动。
+    单个文件删不掉不挡编译——verify_staged 还会把它拦在发布之前。
+    """
+    out_dir = os.path.abspath(out_dir or OUT)
+    if not os.path.isdir(out_dir):
+        return 0
+    stale = stale_outputs(out_dir, expected)
+    for p in stale:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    for r, _ds, _fs in os.walk(out_dir, topdown=False):
+        # 空的包目录进包会被 import 当成命名空间包
+        if os.path.normcase(r) != os.path.normcase(out_dir) and not os.listdir(r):
+            os.rmdir(r)
+    return len(stale)
+
+
+def verify_staged(staged_root, mods=None):
+    """发布守卫：核对 _internal/src/ 的 pyd 集合与应编译源码逐文件一致。
+    返回问题列表（空 = 通过）。
+
+    ① 缺 pyd：每个 _py_sources() 源都必须有 <stem>.<_TAG>.pyd。空 src/ 的包
+       启动就 ModuleNotFoundError（a635）；原守卫只看「≥1 个 pyd 且有
+       version.pyd」，搬家后旧位置的 version.pyd 留在缓存里就会假阳性放行。
+    ② 多出 pyd：_internal/src/ 里出现任何不在应编译集合里的 pyd——源被搬走/
+       删除/改名、本该排除的模块（_EXCLUDE）、或旧 Python ABI 标签残留。
+    """
+    mods = _py_sources() if mods is None else mods
+    staged_root = os.path.abspath(staged_root)
+    if not os.path.isdir(staged_root):
+        return ["目录不存在：%s" % staged_root]
+    want_map = {}
+    for f in mods:
+        stem = os.path.splitext(os.path.basename(f))[0]
+        d = os.path.dirname(f).replace("\\", "/")
+        name = "%s.%s.pyd" % (stem, _TAG)
+        rel = (d + "/" + name) if d else name
+        want_map[os.path.normcase(rel)] = (f.replace("\\", "/"), rel)
+    have_map = {}
+    for r, _ds, fs in os.walk(staged_root):
+        for f in fs:
+            if not f.endswith(".pyd"):
+                continue
+            d = os.path.relpath(r, staged_root)
+            rel = f if d == "." else (d.replace("\\", "/") + "/" + f)
+            have_map[os.path.normcase(rel)] = rel
+    problems = []
+    for key in sorted(want_map):
+        if key not in have_map:
+            src_rel, pyd_rel = want_map[key]
+            problems.append("缺 pyd（源 %s 没有编译产物）：%s" % (src_rel, pyd_rel))
+    for key in sorted(have_map):
+        if key not in want_map:
+            problems.append("多出 pyd（源码里已没有对应应编译模块，疑为陈旧产物）：%s" % have_map[key])
+    return problems
 
 
 def build_all(force=False):
@@ -109,6 +208,10 @@ def build_all(force=False):
     py_inc = sysconfig_include()
     os.makedirs(OUT, exist_ok=True)
     mods = _py_sources()
+    # 先清陈旧产物（源已删/改名/搬走）：不清的话它们会被整树拷进包
+    _stale = clean_stale(OUT, expected_outputs(mods))
+    if _stale:
+        print("  清理陈旧产物 %d 个（源已删/改名/搬走，或 Python 换了 ABI 标签）" % _stale)
     ok, fails = 0, []
     for i, f in enumerate(mods):
         stem = os.path.splitext(os.path.basename(f))[0]

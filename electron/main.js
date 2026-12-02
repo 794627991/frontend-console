@@ -1060,7 +1060,7 @@ app.on('web-contents-created', (_e, contents) => {
 // <webview partition="persist:fc-ai-browser">；本进程三件事：
 //   ① will-attach-webview 凭分区名认出它，不挂密码填充 guest-preload（见 openWindow）；
 //   ② 前端 dom-ready 后交来 webContentsId → 用 webContents.debugger 取该
-//      guest 的 CDP targetId，POST 给后端登记（后端 src/ai_browser.py 按它
+//      guest 的 CDP targetId，POST 给后端登记（后端 src/harness/ai_browser.py 按它
 //      直连发导航/点击/输入）。不走「/json/list 取第一个 webview」——多个
 //      网页视图时有歧义；主进程映射法实测与列表一一对应。取完即 detach；
 //   ③ 它的弹窗改道回它自己（见 web-contents-created），guest 销毁时通知

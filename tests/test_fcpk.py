@@ -11,7 +11,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src import fcpk
+from src.res import fcpk
 
 _PASS, _FAIL = [], []
 

@@ -62,7 +62,7 @@ def test_no_retired_imports():
 
 
 def test_manifest_has_no_hard_resources():
-    from src import res_boot
+    from src.res import res_boot
     assert res_boot._HARD == ()
     assert not [m for m in res_boot.MANIFEST if m.get("hard")]
     kinds = {m["kind"] for m in res_boot.MANIFEST}
@@ -85,14 +85,15 @@ def test_shell_log_no_disk_write_except_dump():
 
 
 def test_deps_bootstrap_does_not_require_pywebview():
-    from src.deps_bootstrap import DEPS
+    from src.res.deps_bootstrap import DEPS
     assert "pywebview" not in {p for p, _ in DEPS}
 
 
 def test_no_retired_pip_names_in_dep_lists():
     """对抗审 B：AST import 扫描扫不到依赖表字符串——退役包名不得出现在
     任何 pip 依赖清单里（装了=白下/离线包失败）。"""
-    from src import claude_setup, deps_bootstrap
+    from src.harness import claude_setup
+    from src.res import deps_bootstrap
     retired = {"pywebview", "pythonnet", "clr_loader", "pystray"}
     lists = {
         "deps_bootstrap.DEPS": [p for p, _ in deps_bootstrap.DEPS],
@@ -134,7 +135,7 @@ def test_shell_flush_single_flight_and_batch():
 
 def test_web_tabs_only_keeps_inject_route():
     from flask import Flask
-    from src import web_tabs
+    from src.net import web_tabs
     app = Flask(__name__)
     web_tabs.register(app)
     c = app.test_client()

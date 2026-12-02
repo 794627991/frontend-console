@@ -1912,7 +1912,7 @@ async function _stRenderUpdatePane(pane) {
       if (srv) srv.style.display = 'none';
     }
   } catch(_) {}
-  $p('upSrvState').textContent = '版本号单一来源 src/version.py；在线升级走安装包（下载后校验 sha256，重启时装回原目录、保留用户数据）。';
+  $p('upSrvState').textContent = '版本号单一来源 src/core/version.py；在线升级走安装包（下载后校验 sha256，重启时装回原目录、保留用户数据）。';
 
   $p('upSaveUrl').onclick = async () => {
     try {

@@ -85,7 +85,7 @@ def test_cdp_allowlist_only_ai_browser():
 
     加回 mcp_server 就等于把「AI 直接操作工具本体」的口子开回来。
     """
-    src = _read("src/devtools_cdp.py")
+    src = _read("src/harness/devtools_cdp.py")
     m = re.search(r"_ALLOWED_CALLERS\s*=\s*\(([^)]*)\)", src)
     assert m, "找不到 _ALLOWED_CALLERS"
     names = re.findall(r"['\"]([^'\"]+)['\"]", m.group(1))

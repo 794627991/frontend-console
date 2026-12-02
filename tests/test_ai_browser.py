@@ -33,10 +33,10 @@ sys.path.insert(0, '.')
 import flask
 import pytest
 
-import src.ai_browser as ab
-import src.devtools_cdp as cdp
-import src.downloads as dl
-import src.mcp_server as mcp
+import src.harness.ai_browser as ab
+import src.harness.devtools_cdp as cdp
+import src.net.downloads as dl
+import src.harness.mcp_server as mcp
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -155,7 +155,7 @@ def env(monkeypatch):
     e.clock = FakeTime()
     monkeypatch.setattr(ab, "time", e.clock)
     monkeypatch.setattr(ab, "_broadcast_to_ai", lambda item: e.sent.append((e.clock.time(), item)))
-    # 下载中心（src/downloads.py）与 AI 浏览器共用同一套桩：假时钟（否则「等下载结束」
+    # 下载中心（src/net/downloads.py）与 AI 浏览器共用同一套桩：假时钟（否则「等下载结束」
     # 的用例会真等满 60 秒）与同一个帧收集器
     monkeypatch.setattr(dl, "time", e.clock)
     monkeypatch.setattr(dl, "_broadcast_to_ai", lambda item: e.sent.append((e.clock.time(), item)))
@@ -1327,7 +1327,7 @@ def test_mcp_browser_tools_delegate_to_backend(monkeypatch):
     assert posted[-1][1] == {"key": "Control+a"} and posted[-1][2] == 100
     mcp.tool_browser_dom(u, {"selector": "a", "limit": 3})
     assert posted[-1][1] == {"selector": "a", "limit": 3}
-    # 下载记录打的是下载中心（src/downloads.py），不在 /api/ai_browser/* 之下
+    # 下载记录打的是下载中心（src/net/downloads.py），不在 /api/ai_browser/* 之下
     assert mcp.tool_browser_downloads(u, {"wait": 30}) == "T:list"
     assert posted[-1][0] == "/api/downloads/list"
     assert posted[-1][1] == {"wait": 30.0} and posted[-1][2] == 100
@@ -1645,12 +1645,12 @@ def test_cross_component_contract_literals():
     """三端必须对齐的字面量：分区名 / IPC 通道 / SSE 帧 / 路由 / 伪 tab 名。
     没有编译器帮忙，只能靠测试钉住（对抗审计：此前「三处对齐」只是口头约定，
     后端的 PARTITION 常量在它自己的文件里零引用）。"""
-    py = _read("src", "ai_browser.py")
+    py = _read("src", "harness", "ai_browser.py")
     sh = _read("electron", "main.js")
     pre = _read("electron", "preload.js")
     fe = _read("web", "js", "harness", "ai-browser.js")
     sense = _read("web", "js", "sense.js")
-    mcp_py = _read("src", "mcp_server.py")
+    mcp_py = _read("src", "harness", "mcp_server.py")
     part = "persist:fc-ai-browser"
     # 分区名：前端建 webview 用；壳凭它认视图（will-attach）并登记时上报；
     # 后端 attach 时核对；壳认领 guest 时比对其 session
@@ -1697,12 +1697,20 @@ def test_cross_component_contract_literals():
     routes_py = set(re.findall(r'@ai_browser_bp.route\("/api/ai_browser/([a-z]+)"', py))
     routes_mcp = set(re.findall(r'_aibr\(url, "([a-z]+)"', mcp_py))
     assert routes_mcp <= routes_py and len(routes_mcp) == 13
-    # ---- 下载中心（2026-11-24 用户令）：独立成 src/downloads.py，AI 浏览器与普通
+    # ---- 下载中心（2026-11-24 用户令）：独立成 src/net/downloads.py，AI 浏览器与普通
     # 网页标签页的下载共用。下面这些字面量把各端钉在一起 ----
-    dls = _read("src", "downloads.py")
+    dls = _read("src", "net", "downloads.py")
     assert set(re.findall(r'@downloads_bp.route\("/api/downloads/([a-z]+)"', dls)) == {
         "report", "list", "config", "forget", "open"}
-    assert "app.register_blueprint(downloads_bp)" in _read("src", "server.py")
+    # 蓝图经 net 域的插件声明挂载（2026-12-02 后端全部模块化：server.py 不再手写任何
+    # register_blueprint，全部走 registry）。挂载事实由 test_plugin_contract 钉，这里
+    # 钉的是声明本身：main 角色、指向下载中心的蓝图
+    net_plugin = _read("src", "net", "plugin.py")
+    assert '"src.net.downloads:downloads_bp"' in net_plugin
+    from src.net.plugin import PLUGINS as _net_plugins
+    assert any("src.net.downloads:downloads_bp" in p.blueprints and p.process == "main"
+               for p in _net_plugins)
+    assert "register_blueprint(downloads_bp)" not in _read("src", "server.py")
     # AI 浏览器模块不再有下载路由，只订阅下载中心（状态条显示）；状态条只认 AI 浏览器
     # 来源的下载——普通网页的下载若推 ai_browser_op，会把分屏给展开
     assert "/api/ai_browser/download" not in py and "_downloads.subscribe(_dl_status)" in py
@@ -1821,7 +1829,7 @@ def test_cross_component_contract_literals():
     assert "删除的文件会移入回收站，可以找回" in settings
     assert "不进回收站，删除后无法恢复" in settings
     assert "项移入回收站（" in settings and "downloads: '全部清空" not in settings
-    hygiene = _read("src", "data_hygiene.py")
+    hygiene = _read("src", "res", "data_hygiene.py")
     assert '_CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads", "dlcache")' in hygiene
     assert "if dl_default:" in hygiene and '"trash": _dl_recyclable(dl_dir),' in hygiene
     # 用户手动指定的目录：不进可清理项，清理入口也不认（那里面可能有用户自己的文件）
@@ -1829,7 +1837,7 @@ def test_cross_component_contract_literals():
     assert "if not st.download_dir_is_default():\n            return 0, 0" in clean_fn
     assert '"download_dir": {"path": dl_dir, "custom": not dl_default,' in hygiene
     assert "手动指定（工具不提供清理，要删请自己去文件夹）" in settings
-    assert "from src.file_tree import _recycle_to_trash" in hygiene
+    assert "from src.editor.file_tree import _recycle_to_trash" in hygiene
     assert "DOWNLOAD_AGE_OPTIONS = LOG_AGE_OPTIONS" in hygiene
     assert '"downloads": DOWNLOAD_AGE_OPTIONS}.get(target)' in _read("src", "server.py")
     # 前端伪 tab 名 == 分屏模块的常量
@@ -2143,7 +2151,7 @@ def test_download_records_are_capped(env):
 
 
 def test_download_done_invalidates_usage_cache(env, monkeypatch):
-    from src import data_hygiene as dh
+    from src.res import data_hygiene as dh
     calls = []
     monkeypatch.setattr(dh, "invalidate_usage_cache", lambda: calls.append(1))
     env.attach()
@@ -2221,7 +2229,7 @@ def _fake_trash(monkeypatch, where):
     """回收站替身：真调系统回收站会往用户的回收站里塞测试文件。替身把文件挪进一个
     临时目录并记下调用——要验证的是「走的是回收站这条路、失败就不删」。
     返回 (记录到的调用, 切换失败的开关)。"""
-    from src import data_hygiene as dh
+    from src.res import data_hygiene as dh
     where.mkdir(parents=True, exist_ok=True)
     calls, switch = [], [False]
 
@@ -2239,7 +2247,7 @@ def test_downloads_are_deleted_only_from_the_settings_cleanup(env, tmp_path, mon
     # 2026-11-24 用户令：下载的删除入口统一在 设置→数据目录→「可清理项」，且**只在
     # 这里**删。与串口日志同款：按策略不删、后台不删、AI 不删；只认用户的手动点击。
     # 删法是移入回收站（下载的是用户的文件，删错能找回）
-    from src import data_hygiene as dh
+    from src.res import data_hygiene as dh
     trash = tmp_path / "trash"
     calls, fail = _fake_trash(monkeypatch, trash)
     ddir = _dl_wipe()
@@ -2302,9 +2310,9 @@ def test_online_install_cache_is_cleaned_only_by_manual_empty(env, tmp_path, mon
     不删（重装、强制重装时免下载），只认「全部清空」；安装进行中拒绝（换源重试、
     下一项可能正要用它）；删法是移入回收站，回收站不可用就不删。只碰两个缓存目录
     各自第一层的普通文件。"""
-    from src import data_hygiene as dh
-    from src import res_api as ra
-    from src import res_install as ri
+    from src.res import data_hygiene as dh
+    from src.res import res_api as ra
+    from src.res import res_install as ri
     trash = tmp_path / "trash"
     calls, fail = _fake_trash(monkeypatch, trash)
     # 两个候选目录都指到测试目录里；从没建过的那个（回退目录）不该报错
@@ -2375,7 +2383,7 @@ def test_dl_recyclable_tells_the_truth_about_the_location(monkeypatch):
     if not hasattr(ctypes, "windll"):
         pytest.skip("非 Windows：盘类型判断只在 Windows 上有意义")
     k32 = ctypes.windll.kernel32
-    from src import data_hygiene as dh
+    from src.res import data_hygiene as dh
     rec = dh._dl_recyclable
     assert rec(None) is False and rec("") is False
     assert rec(r"\\nas\share\download") is False               # UNC 路径
@@ -2394,14 +2402,14 @@ def test_dl_recyclable_tells_the_truth_about_the_location(monkeypatch):
 def test_dl_recycle_never_falls_back_to_permanent_delete(monkeypatch):
     # 真实的回收站调用沿用文件树删除的实现；这里只钉「失败就不删、不退回 os.remove」
     import types
-    from src import data_hygiene as dh
+    from src.res import data_hygiene as dh
     for answer, want in (((False, "系统回收站操作失败"), False), ((True, ""), True),
                          (OSError("boom"), False)):
         def _trash(p, a=answer):
             if isinstance(a, Exception):
                 raise a
             return a
-        monkeypatch.setitem(sys.modules, "src.file_tree",
+        monkeypatch.setitem(sys.modules, "src.editor.file_tree",
                             types.SimpleNamespace(_recycle_to_trash=_trash))
         assert dh._dl_recycle(r"D:\ nowhere\a.bin") is want
 
@@ -2527,7 +2535,7 @@ def test_no_code_deletes_downloads_outside_manual_clean():
                 offenders.append("%s:%d %s()" % (os.path.relpath(p, ROOT), n.lineno, n.name))
     assert not offenders, "这些函数会删下载的文件，却不在唯一的手动清理入口里：\n" + "\n".join(offenders)
     # 守卫自检：白名单里那个函数确实是「涉及下载且会删」的——否则上面的扫描是空转
-    hygiene = ast.parse(_read("src", "data_hygiene.py"))
+    hygiene = ast.parse(_read("src", "res", "data_hygiene.py"))
     mc = next(n for n in hygiene.body if isinstance(n, ast.FunctionDef) and n.name == "manual_clean")
     assert _calls_in(mc) & {"_download_files", "_try_rm"} == {"_download_files", "_try_rm"}
     # 下载那个分支只能走回收站（_dl_recycle），不许用直接删除（_try_rm）：下载的是
@@ -2571,7 +2579,7 @@ def test_no_code_deletes_install_cache_outside_manual_clean():
                 offenders.append("%s:%d %s()" % (os.path.relpath(p, ROOT), n.lineno, n.name))
     assert not offenders, "这些函数会删安装包缓存，却不在唯一的手动清理入口里：\n" + "\n".join(offenders)
     # 那个分支只能走回收站，不许用直接删除；它确实是「涉及缓存且会删」的——否则扫描是空转
-    mc = next(n for n in ast.parse(_read("src", "data_hygiene.py")).body
+    mc = next(n for n in ast.parse(_read("src", "res", "data_hygiene.py")).body
               if isinstance(n, ast.FunctionDef) and n.name == "manual_clean")
     cache_branch = _branch_calls(mc, "dlcache")
     assert "_dlcache_files" in cache_branch and "_dl_recycle" in cache_branch
@@ -2661,7 +2669,7 @@ def test_shell_download_helpers_run_in_node():
 def test_custom_download_dir_redirects_downloads_and_is_never_cleaned(env, monkeypatch, tmp_path):
     # 用户令：下载目录默认跟随数据目录，可手动另行指定。手动指定的目录工具只往里
     # 存、不提供清理——那里面可能有用户自己的文件
-    from src import data_hygiene as dh
+    from src.res import data_hygiene as dh
     _dl_wipe()
     custom = os.path.join(os.environ["FC_STATE_DIR"], "my-downloads")     # 仍在沙箱里
     r = env.post("/api/downloads/config", {"dir": custom})
@@ -2910,7 +2918,7 @@ ok = here.startswith(iso + os.sep)
 print("ISO " + ("ok" if ok else "LEAK " + here))
 if not ok:
     sys.exit(3)
-from src import devtools_cdp as dc
+from src.harness import devtools_cdp as dc
 
 
 def probe(label, fn):
@@ -2936,14 +2944,14 @@ if MODE == "temp":
     probe("find_cdp", dc.find_cdp)
     probe("CdpSession", lambda: dc.CdpSession(1, "T"))
 elif MODE == "package":
-    from src import mcp_server as m
+    from src.harness import mcp_server as m
     u = "http://127.0.0.1:9"
     probe("devtools_eval", lambda: m.tool_devtools_eval(u, {"expression": "1"}))
     probe("devtools_dom", lambda: m.tool_devtools_dom(u, {"selector": "body"}))
 else:
     # mcp_server.py 当**脚本**跑：函数所在的模块就是 __main__——Claude Code 登记的
     # 启动方式正是 `python …\src\mcp_server.py`（安装版才是按包导入的 exe --mcp）
-    path = os.path.join(ROOT, "src", "mcp_server.py")
+    path = os.path.join(ROOT, "src", "harness", "mcp_server.py")
     src = open(path, encoding="utf-8").read()
     tail = 'if __name__ == "__main__":\n    main()\n'
     assert src.endswith(tail), "入口守卫的写法变了"

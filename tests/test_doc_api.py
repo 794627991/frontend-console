@@ -13,9 +13,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import doc_store as st          # noqa: E402
-import src.doc_api as api                # noqa: E402
-from src.doc_anchor import format_locator, parse_locator   # noqa: E402
+from src.doc import doc_store as st          # noqa: E402
+import src.doc.doc_api as api                # noqa: E402
+from src.doc.doc_anchor import format_locator, parse_locator   # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -527,7 +527,7 @@ def test_api_stat(client, docx_file):
 # ================================================================
 
 def test_validate_rejects_unc():
-    from src.doc_store import validate_path, DocError
+    from src.doc.doc_store import validate_path, DocError
     for p in (r"\\server\share\a.docx", "//server/share/a.docx"):
         with pytest.raises(DocError) as ei:
             validate_path(p)

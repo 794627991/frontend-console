@@ -273,7 +273,7 @@ def test_boot_timeout_comment_no_longer_cites_pip_autoload():
     # 注释理由变了，数值不动（源码形态慢启动宁慢勿误杀）
     assert "const BOOT_TIMEOUT_DEV_MS = 180 * 1000;" in seg
     # 理由必须属实：deps_bootstrap 不自动 pip
-    with open(os.path.join(ROOT, "src", "deps_bootstrap.py"), encoding="utf-8") as fh:
+    with open(os.path.join(ROOT, "src", "res", "deps_bootstrap.py"), encoding="utf-8") as fh:
         py = fh.read()
     assert "pip_cmd = \"pip install \"" in py          # 只是打印指引
     for needle in ("subprocess.run", "check_call", "Popen"):

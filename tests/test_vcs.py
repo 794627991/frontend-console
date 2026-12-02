@@ -21,8 +21,8 @@ _st.DATA_DIR = os.path.join(_TMP, "data")
 _st._HOME_CFG = {"data_dir": _st.DATA_DIR}
 
 import time as _time
-from src import vcs
-from src import file_tree as _ft
+from src.vcs import api as vcs
+from src.editor import file_tree as _ft
 
 _PASS, _FAIL = [], []
 

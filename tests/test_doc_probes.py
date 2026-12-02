@@ -29,9 +29,9 @@ sys.path.insert(0, ROOT)
 os.environ.setdefault("FC_TEST_CHILD", "1")
 import src.app_state as _app_state  # noqa: E402,F401  触发测试自隔离
 from src import build  # noqa: E402
-from src import doc_tools as dt  # noqa: E402
-from src import res_boot  # noqa: E402
-from src import res_install as ri  # noqa: E402
+from src.doc import doc_tools as dt  # noqa: E402
+from src.res import res_boot  # noqa: E402
+from src.res import res_install as ri  # noqa: E402
 
 DOC_KINDS = ("docenv", "qpdf", "pandoc", "poppler", "libreoffice")
 THREE = ("pandoc", "poppler", "libreoffice")
@@ -658,7 +658,7 @@ _ITEMS = [
 def test_status_how_to_fix_follows_the_install_channels(monkeypatch):
     """怎么补按这一项的安装通道说（自审 D-1、F-17）：随安装包自带的项设置页装不了，
     缺了是安装包不完整——别把 AI 引到设置页去点一个必然报「未知资源」的按钮。"""
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     bundled = dict(_ITEMS[0], ok=False, state="missing")          # 文档运行时缺失
     pkg_only = {"kind": "onlyoffice", "name": "OnlyOffice", "ok": False, "state": "missing",
                 "group": "doc", "fix": "离线资源包", "offline": True, "online": False}
@@ -676,7 +676,7 @@ def test_status_how_to_fix_follows_the_install_channels(monkeypatch):
 
 def test_status_points_at_online_make_when_the_source_form_can_make_it(monkeypatch):
     """源码形态：文档运行时有制作通道，「怎么补」说的是这里能做，不再让人重装。"""
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     can_make = {"kind": "docenv", "name": "文档运行时", "ok": False, "state": "missing",
                 "group": "doc", "fix": "在线制作", "offline": False, "online": True,
                 "effect": "所有文档技能都不可用"}
@@ -687,7 +687,7 @@ def test_status_points_at_online_make_when_the_source_form_can_make_it(monkeypat
 
 
 def test_status_lists_doc_items_one_per_line(monkeypatch):
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     monkeypatch.setattr(m, "_get", lambda url, path, **kw: {"ok": True, "items": _ITEMS})
     lines = m.tool_doc_tools_status("http://x", {}).split("\n")
     assert lines[0] == "文档运行时（Python、依赖库、文档生成库）：已就绪（3.12.10）"
@@ -702,7 +702,7 @@ def test_status_lists_doc_items_one_per_line(monkeypatch):
 
 
 def test_status_no_trailing_hint_when_everything_ready(monkeypatch):
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     items = [it for it in _ITEMS if it.get("group") == "doc" and it["ok"]]
     monkeypatch.setattr(m, "_get", lambda *a, **kw: {"ok": True, "items": items})
     assert "\n\n" not in m.tool_doc_tools_status("http://x", {})
@@ -710,7 +710,7 @@ def test_status_no_trailing_hint_when_everything_ready(monkeypatch):
 
 def test_status_uses_get_on_the_status_route(monkeypatch):
     """/api/resources/status 只挂了 GET：用 POST 是 405，AI 永远拿不到状态。"""
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     seen = []
     monkeypatch.setattr(m, "_get", lambda *a, **kw: seen.append(("GET", a)) or {"ok": True, "items": []})
     monkeypatch.setattr(m, "_post", lambda *a, **kw: seen.append(("POST", a)) or {"ok": True, "items": []})
@@ -719,7 +719,7 @@ def test_status_uses_get_on_the_status_route(monkeypatch):
 
 
 def test_status_reports_unsynced_skills(monkeypatch):
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     base = {"ok": True, "items": [], "doc_skills": {
         "local_modified": ["docx"], "conflicts": ["docx-viewer"], "disabled": ["pptx"],
         "errors": {"pdf": "落点不在技能目录之内"}}}
@@ -747,7 +747,7 @@ def test_status_reports_unsynced_skills(monkeypatch):
 
 
 def test_status_when_nothing_registered_or_unreadable(monkeypatch):
-    import src.mcp_server as m
+    import src.harness.mcp_server as m
     monkeypatch.setattr(m, "_get", lambda *a, **kw: {"ok": True, "items": [{"kind": "node"}]})
     assert "没有登记任何组件" in m.tool_doc_tools_status("http://x", {})
 
@@ -761,7 +761,7 @@ def test_status_when_nothing_registered_or_unreadable(monkeypatch):
 def client_res(monkeypatch, env):
     """只挂资源蓝图的最小应用，探测换成桩。"""
     from flask import Flask
-    from src import res_api
+    from src.res import res_api
     app = Flask(__name__)
     app.register_blueprint(res_api.res_bp)
     app.config["TESTING"] = True
@@ -1604,7 +1604,7 @@ def test_build_declares_the_three_kinds_and_spec_includes_skills():
         b = f.read()
     for needle in ('"onlyoffice", "pydeps", "electron",\n                 "pandoc", "poppler", "libreoffice"):',  # 资源包声明
                    'for kind in ("pandoc", "poppler", "libreoffice"):',   # 清单条目
-                   'from src.res_install import ONLINE_DOC as _odo',     # 与在线安装同源
+                   'from src.res.res_install import ONLINE_DOC as _odo',     # 与在线安装同源
                    'rec["version"] = _doc_ver[kind]',                    # 三项的版本号进包（设计 6.9.2）
                    '"offline_assets", ".doc_tools.json"'):              # 来源是取包脚本的完成记录
         assert needle in b, needle
@@ -1910,7 +1910,7 @@ def test_docenv_download_candidates_end_with_the_official_urls(monkeypatch):
 
 def test_doc_download_candidates_follow_the_mirror_mode(monkeypatch):
     """候选按设置页的镜像档位排，官方恒在列兜底；没登记校验值的包只走官方直连。"""
-    from src import mirrors
+    from src.res import mirrors
     real_mode, auto = mirrors.mode, None
     monkeypatch.setattr(mirrors, "mode", lambda: "auto")
     auto = ri.doc_online_urls("qpdf")
@@ -2124,7 +2124,7 @@ def _wait_install_slot(res_api, timeout=10.0):
 
 def test_install_route_takes_docenv_online_only(client_res, monkeypatch):
     """离线包里没有文档运行时：照旧「未知资源」。在线：接受它与 qpdf。"""
-    from src import res_api
+    from src.res import res_api
     calls = []
     monkeypatch.setattr(ri, "install_online", lambda kinds, **kw: calls.append(list(kinds)) or
                         {"installed": list(kinds), "skipped": [], "errors": {}, "absent": []})
@@ -2326,7 +2326,7 @@ def test_place_tool_gives_up_when_the_dir_stays_held(tmp_path, env, monkeypatch)
 def test_poll_says_whether_a_task_ever_ran_and_how_it_went(client_res, monkeypatch):
     """设置页重开时靠这几个字段决定要不要接回任务：从没跑过（开始时刻为 0）就
     什么都不显示；跑过就说得出是在线还是离线、什么时候结束的。"""
-    from src import res_api
+    from src.res import res_api
     # 任务状态是后端进程里的单例：别的用例已经跑过任务。先把与「跑没跑过」有关的
     # 字段复位，测完原样放回去
     keys = ("ts", "mode", "ended_at", "running", "done", "ok", "err", "log", "log_seq",

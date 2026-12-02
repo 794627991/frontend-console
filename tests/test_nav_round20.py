@@ -8,8 +8,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import nav_index as ni    # noqa: E402
-from src import nav_api            # noqa: E402
+from src.editor import nav_index as ni    # noqa: E402
+from src.editor import nav_api            # noqa: E402
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -139,7 +139,7 @@ def test_tmp_keys_dropped_not_invalidated(tmp_path):
 
 @pytest.mark.parametrize("endpoint", ["/api/nav/build"])
 def test_thread_start_failure_rolls_back(tmp_path, monkeypatch, endpoint):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     _mk(root, "src", ["a.c"])
 
@@ -165,7 +165,7 @@ def test_thread_start_failure_rolls_back(tmp_path, monkeypatch, endpoint):
 # ---- P2：scope_clear 与并发 build 互斥 -------------------------------
 
 def test_scope_clear_takes_slot(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:

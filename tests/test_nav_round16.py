@@ -29,7 +29,7 @@ def _js():
 def client():
     os.environ.setdefault("CLAUDE_INLINE", "1")
     import flask
-    from src import nav_api
+    from src.editor import nav_api
     app = flask.Flask(__name__)
     app.register_blueprint(nav_api.nav_bp)
     return app.test_client()
@@ -39,8 +39,8 @@ def client():
 
 def test_scope_payload_overwrite_makes_prev_bak(tmp_path):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:
@@ -57,8 +57,8 @@ def test_scope_payload_overwrite_makes_prev_bak(tmp_path):
 
 def test_scope_payload_backup_not_overwritten_again(tmp_path):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:
@@ -75,8 +75,8 @@ def test_scope_payload_backup_not_overwritten_again(tmp_path):
 
 def test_scope_payload_no_backup_when_identical(tmp_path):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     cfg = {"version": 2, "mode": "manual", "dirs": {"a": "off"}}
@@ -89,7 +89,7 @@ def test_scope_payload_no_backup_when_identical(tmp_path):
 # ---- 后端 P2：force / run_id ------------------------------------------
 
 def test_recommend_force_rejects_other_project(client, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     # _guard 依赖文件树登记根，测试里放行
     monkeypatch.setattr(nav_api, "_guard", lambda p: True)
     with nav_api._rec_lock:
@@ -112,7 +112,7 @@ def test_recommend_force_rejects_other_project(client, monkeypatch):
 
 def test_recommend_force_same_project_cancels_old(client, monkeypatch):
     """force + 同工程：旧任务被取消，等它退出后返回 200。"""
-    from src import nav_api
+    from src.editor import nav_api
     monkeypatch.setattr(nav_api, "_guard", lambda p: True)
     import threading as _th
     _REAL_THREAD = _th.Thread
@@ -147,7 +147,7 @@ def test_recommend_force_same_project_cancels_old(client, monkeypatch):
 
 
 def test_cancel_with_stale_run_id_is_rejected(client):
-    from src import nav_api
+    from src.editor import nav_api
     with nav_api._rec_lock:
         nav_api._rec_state.update(
             running=True, root="C:/projA",
@@ -172,7 +172,7 @@ def test_cancel_with_stale_run_id_is_rejected(client):
 
 
 def test_poll_exposes_run_id(client):
-    from src import nav_api
+    from src.editor import nav_api
     with nav_api._rec_lock:
         nav_api._rec_state.update(
             running=True, root="C:/projA", run_id="rid-1",

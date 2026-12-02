@@ -42,7 +42,7 @@
 
 ### 需用户明确指示才做
 - git commit（走下方 aNNN 提交协议）
-- 版本号变更（`src/version.py` 等版本语义文件）
+- 版本号变更（`src/core/version.py` 等版本语义文件）
 - 删除 / 整体重写既有文件（常规改代码除外）
 
 ### 可自主做
@@ -186,7 +186,7 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   `build.py --publish` 读对应版本的这份写进 manifest，`update_server` 的门户更新日志
   也从这里读。打包只读取、不覆盖——用户手动维护归档）。调试包不进 releases 分发流。
   `tests/test_debug_caps.py` 钉着不许回潮。调试包不进 releases 分发流。
-- **客户端在线升级（`src/updater.py`，参照 ZCode 的两段式）**：检查 → 只提示有新版
+- **客户端在线升级（`src/sys/updater.py`，参照 ZCode 的两段式）**：检查 → 只提示有新版
   → 用户点「下载更新」（进度、可取消；下到安装目录**同级**的 `<安装目录名>.update\`，
   sha256 校验，写 `update-info.json`，重启后仍认「已下载」）→ 用户点「重启以更新」：
   后端最终校验后起壳的**第二实例**并带 `--fc-install-update <安装包>`；壳在
@@ -287,7 +287,7 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   warning 6001 × -WX 构建失败）。
 - **AI 浏览器（2026-11-24 用户需求 + 四项拍板）**：AI 用 CDP 操作网页时，页面
   显示在 AI 会话右侧分屏，用户看着 AI 操作（此前 `devtools_*` 默认操作的是
-  工具自己的界面）。实现三处：后端 `src/ai_browser.py`（路由 `/api/ai_browser/*`；
+  工具自己的界面）。实现三处：后端 `src/harness/ai_browser.py`（路由 `/api/ai_browser/*`；
   MCP 的 `browser_*` 与 `devtools_*` 默认目标）、前端 `web/js/harness/ai-browser.js`
   （分屏伪 tab + 挂 body 的常驻舞台）、壳 `electron/main.js` 的「AI 浏览器」段
   （视图标识交接）。拍板：会话右侧分屏 / `devtools_*` 默认=AI 浏览器、显式
@@ -413,7 +413,7 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
     分屏开着」（a638：否则用户亲手关掉的分屏切回会话时会自己弹出来）。
   - **下载中心（2026-11-24 用户令；起因：工具内 AI 点「下载资源包」后照页面文案
     说「浏览器下载列表可见」，而壳里根本没有下载列表；用户自己在网页标签页里下载
-    更是点了保存就没下文）**——独立模块 `src/downloads.py`（蓝图
+    更是点了保存就没下文）**——独立模块 `src/net/downloads.py`（蓝图
     `/api/downloads/{report,list,config,forget,open}`），**AI 浏览器与普通网页
     标签页的下载共用**：
     · 不弹保存框，直接存进下载目录；顶栏右侧「下载」钮（`web/js/downloads.js`）
@@ -469,8 +469,8 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
     **永远不允许直接操作工具本体。任何 CDP 操作都必须用 AI 浏览器完成。**
 
     **不得裸连 CDP**：禁止 `find_page_target` / `find_cdp` / `CdpSession` /
-    `Runtime.evaluate` 等一切直连 9222 的脚本手段。`src/devtools_cdp.py` 的
-    调用方白名单**只放行 `src.ai_browser`**，随手写的脚本第一次调用就报
+    `Runtime.evaluate` 等一切直连 9222 的脚本手段。`src/harness/devtools_cdp.py` 的
+    调用方白名单**只放行同目录的 `ai_browser`（`src.harness.ai_browser`）**，随手写的脚本第一次调用就报
     「禁止裸连 CDP」。唯一例外是 `tests/` 里跑在隔离 CDP 口（`FC_CDP_PORT`）
     上的契约测试——那是契约测试，不是拿 CDP 当遥控器操作真实工具。
 
@@ -506,8 +506,43 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   `vendor/<库名>/`。服务端 `/vendor/<path:fn>` 直通该目录，加子目录无需改后端。
   改已有库的路径时，必须同步这五处（漏一处就是静默失效）：
   `web/index.html` 的 script/link、`web/screenshot.html`、
-  `src/nav_index.py` 的 `RG_EXE`、`src/tree_search.py` 的 `RG_EXE`、
+  `src/editor/nav_index.py` 的 `RG_EXE`、`src/editor/tree_search.py` 的 `RG_EXE`、
   `tests/test_editor_binary.py`。
-  **特别当心 `nav_index.py`**：它曾用「`ctags/` 的上一级就是 vendor」这个隐式
+  **特别当心 `editor/nav_index.py`**：它曾用「`ctags/` 的上一级就是 vendor」这个隐式
   布局假设拼 rg 路径（三处），挪目录后不报错、只静默返回空结果。
+- **后端模块化布局（2026-12-02 全部完成；归属由用户拍板，清单与理由见
+  `docs/计划_全盘模块化与功能分目录_2026-12-02.md` 的 3.1）**：`src/` 根只剩
+  组装根 `app_state.py`（底座，路径公式按 `__file__` 两层上溯、测试钉死，不许挪）、
+  `main.py` / `server.py` / `worker_app.py`（入口）、`build.py`；其余全在 11 个域
+  子包里：`core` `term` `net` `vcs` `doc` `editor` `res` `sys` `harness`
+  `lanzi` `eventlog`（**不设 `claude/` 域**，原 Claude 接入 7 个模块并入 `harness`）。
+  每域三件套：`__init__.py` **只放说明**（registry.discover 在
+  每个进程里都会执行它）、`plugin.py`（纯声明：`Plugin` + `EXPORTS`）、域内模块。
+  **硬规矩**：
+  - 新代码一律写绝对导入 `from src.<域>.<模块> import X`；域内互引可用相对导入。
+    **指向 src 根的 `from . import X` / `from ..X import` 搬进子包后会错位**——
+    历史上 `claude_setup` / `harness` / `skills_repo` 都栽过。
+  - 跨域只能导入目标域 `plugin.py` 的 `EXPORTS` 里列出的子模块；
+    `src/core/` 不得依赖任何业务域（`backend_log` 因此在 core 而不是 sys）。
+    守卫：`tests/test_no_deep_import.py`（含变异自检）。
+  - 蓝图**只能**经 `src/core/registry.py` 挂载（在域的 `plugin.py` 里声明
+    `"模块路径:属性名"` 字符串，不要 import 蓝图对象——discover 会把它拖进每个
+    进程）。`server.py` / `worker_app.py` 里不许手写 `register_blueprint`。
+    `plugin.py` 顶层零域内导入；新接入一个域要同步 `registry.KNOWN_PLUGINS`。
+  - 一个域混多个进程角色就按角色拆插件（`net` 拆 `net` / `claude-proxy`；
+    `harness` 拆 `harness` / `harness-browser` / `harness-config`），
+    靠 `process="main"|"worker"|"both"` 过滤；挂载先后有真实依赖用 `requires`，
+    无依赖但历史上先后固定用 `order`（harness 是 0，其余默认 100）。
+  - `harness/` 里有 9 个**主进程侧**模块（`ai_browser`、`devtools_cdp`、
+    `claude_setup`、`claude_conn`、`claude_sessions`、`mcp_server`、`skills_repo`、
+    `snip`、`version`，以 `tests/helpers/import_all_child.py` 的 `HOST_SIDE` 为准）；
+    其余 harness / lanzi 模块只在 worker。
+  - `lanzi` 与 `harness` 互相延迟依赖：`lanzi/bot.py` 对 harness 的导入**必须留在
+    函数内**（顶层导入会把两个域焊成强连通分量）。
+  - `_EXCLUDE`（`tools/cythonize_build.py`）按**纯文件名**排除：子包里别新建
+    `main.py` / `update_server.py` / `build.py` / `secure_boot.py`。
+  - 四个常驻守卫：`test_core_plugin`（机制）/ `test_plugin_contract`（契约+接线+
+    路由顺序）/ `test_backend_import_all`（子进程真实导入全部模块 + 进程隔离）/
+    `test_import_targets_exist`（静态：引用目标必须存在，延迟导入写错会被 try 吞）。
+    改动导入路径后四个都要绿。
 - 惯例：用户拍板/用户令的历史一律写进对应代码的注释；提交号 aNNN 递增

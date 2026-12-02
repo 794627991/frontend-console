@@ -36,7 +36,7 @@ def _seg(start, end):
 def client():
     os.environ.setdefault("CLAUDE_INLINE", "1")
     import flask
-    from src import nav_api
+    from src.editor import nav_api
     app = flask.Flask(__name__)
     app.register_blueprint(nav_api.nav_bp)
     return app.test_client()
@@ -46,8 +46,8 @@ def client():
 
 def test_export_goes_through_backend(tmp_path, monkeypatch):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     with open(os.path.join(root, ni.SCOPE_FILE), "w", encoding="utf-8") as f:
@@ -88,7 +88,7 @@ def test_export_goes_through_backend(tmp_path, monkeypatch):
 
 def test_export_without_scope_is_error(tmp_path, monkeypatch):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     monkeypatch.setattr(nav_api, "_guard", lambda p: True)
     import flask
@@ -143,7 +143,7 @@ def test_poll_checks_epoch_after_await():
 # ---- P2：空 run_id 不许取消 -------------------------------------------
 
 def test_cancel_without_run_id_rejected(client):
-    from src import nav_api
+    from src.editor import nav_api
     with nav_api._rec_lock:
         nav_api._rec_state.update(
             running=True, root="C:/projA", run_id="r2", cancel=False,
@@ -226,7 +226,7 @@ def _fe_check(cfg):
 
 
 def _be_check(tmp_path, cfg):
-    from src import nav_index as ni
+    from src.editor import nav_index as ni
     ok, _ = ni._norm_scope(cfg, str(tmp_path))
     return ok
 
@@ -267,8 +267,8 @@ def test_import_check_matches_backend(tmp_path, cfg, expect):
 # ---- 后端：备份判据覆盖全部语义字段 -----------------------------------
 
 def test_backup_fingerprint_covers_all_fields(tmp_path):
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     base = {"version": 2, "mode": "manual", "arch": "auto",
@@ -290,8 +290,8 @@ def test_backup_fingerprint_covers_all_fields(tmp_path):
 # ---- 后端：409 之前不写备份 -------------------------------------------
 
 def test_build_409_does_not_write_backup(tmp_path, monkeypatch):
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     with open(os.path.join(root, ni.SCOPE_FILE), "w", encoding="utf-8") as f:
         json.dump({"version": 2, "mode": "manual",
@@ -316,8 +316,8 @@ def test_build_409_does_not_write_backup(tmp_path, monkeypatch):
 # ---- 后端：scope_clear 也留备份 ---------------------------------------
 
 def test_scope_clear_writes_backup(tmp_path, monkeypatch):
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     sp = os.path.join(root, ni.SCOPE_FILE)
     with open(sp, "w", encoding="utf-8") as f:

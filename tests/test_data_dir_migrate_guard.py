@@ -82,19 +82,19 @@ def mig(tmp_path, monkeypatch):
             (st, "CONFIG_BACKUP_FILE", str(tool / "data_backup" / "config.json"))):
         monkeypatch.setattr(mod, name, val)
     # 迁移函数会补绑的模块（值不变，只为用例后复原）
-    _pin_mod(monkeypatch, "src.editor_files", "FILES_DIR", "IMAGES_DIR")
-    _pin_mod(monkeypatch, "src.skills_repo", "DATA_DIR", "_CACHE_DIR", "_ZH_DIR",
+    _pin_mod(monkeypatch, "src.editor.editor_files", "FILES_DIR", "IMAGES_DIR")
+    _pin_mod(monkeypatch, "src.harness.skills_repo", "DATA_DIR", "_CACHE_DIR", "_ZH_DIR",
              "_EXPORT_DIR", "_META_FILE")
-    _pin_mod(monkeypatch, "src.proxy", "DATA_DIR", "PROXY_STATE_PATH")
+    _pin_mod(monkeypatch, "src.net.proxy", "DATA_DIR", "PROXY_STATE_PATH")
     _pin_mod(monkeypatch, "src.lanzi.state", "CRED_PATH", "MARKS_PATH")
     _pin_mod(monkeypatch, "src.lanzi.bot", "DATA_DIR", "SESSION_PATH")
-    _pin_mod(monkeypatch, "src.proxy_usage", "DATA_DIR", "USAGE_PATH")
+    _pin_mod(monkeypatch, "src.net.proxy_usage", "DATA_DIR", "USAGE_PATH")
     _pin_mod(monkeypatch, "src.harness.meta", "_META_FILE")
     _pin_mod(monkeypatch, "src.harness.routes", "_UPLOAD_DIR", "_SKILL_ZH_FILE")
     _pin_mod(monkeypatch, "src.harness.consts", "_META_FILE", "_UPLOAD_DIR",
              "_SKILL_ZH_FILE")
     _pin_mod(monkeypatch, "src.eventlog.store", "_WSEQ_DIR")
-    _pin_mod(monkeypatch, "src.cred_mirror", "BACKUP_DIR")
+    _pin_mod(monkeypatch, "src.sys.cred_mirror", "BACKUP_DIR")
 
     # worker 重启探针：记录调用时刻的三件事，不碰真实进程
     calls = []
@@ -215,7 +215,7 @@ def test_pin_mod_fails_loudly_instead_of_skipping(monkeypatch):
     with pytest.raises(BaseException, match="导入 src.no_such_module_xyz 失败"):
         _pin_mod(monkeypatch, "src.no_such_module_xyz", "DATA_DIR")
     with pytest.raises(BaseException, match="里没有属性 NO_SUCH_ATTR"):
-        _pin_mod(monkeypatch, "src.proxy", "NO_SUCH_ATTR")
+        _pin_mod(monkeypatch, "src.net.proxy", "NO_SUCH_ATTR")
 
 
 if __name__ == "__main__":

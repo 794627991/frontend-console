@@ -12,7 +12,7 @@ from flask import Blueprint, Response, jsonify, request, send_file, send_from_di
 import logging
 log = logging.getLogger(__name__)
 from .. import app_state as _st
-from ..claude_conn import _humanize_claude_error, _resolve_claude_exe
+from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe
 from .lifecycle import _ensure_gc, _get_or_create
 from .roles import audit_gate_check
 # v3.4.94：补漏 _PROMPTS_KEY——1165 行旧版提示词迁移用到但未导入
@@ -66,7 +66,7 @@ def harness_connect():
                        think=(data.get("think") or "").strip() or None)
     # v3.5.98：新会话打上当前 API 方案名（跨方案发消息拦截的档案依据）
     try:
-        from src.claude_default import active_scheme_name
+        from src.harness.claude_default import active_scheme_name
         s.scheme = active_scheme_name() or None
     except Exception:
         pass
@@ -1247,7 +1247,7 @@ def harness_sessions():
     _cur_scheme = ""
     _cur_win = 0
     try:
-        from src.claude_default import active_scheme_name, profile_ctx_window
+        from src.harness.claude_default import active_scheme_name, profile_ctx_window
         _cur_scheme = active_scheme_name()
         _cur_win = profile_ctx_window(_cur_scheme)
     except Exception:
@@ -1259,7 +1259,7 @@ def harness_sessions():
     # 优先级：活对象内存窗口（读当前 settings，随切方案实时变）→ 该会话
     # 上次运行方案的快照窗口 → 当前方案窗口。
     try:
-        from src.claude_default import profile_ctx_window as _pw
+        from src.harness.claude_default import profile_ctx_window as _pw
         from .session import _session_ctx_window as _sw
         with _sessions_lock:
             objs = dict(_sessions)
@@ -2310,7 +2310,7 @@ def harness_set_vision():
     # 的 roles 同步——面板保存只写 config，快照不跟的话来回切方案时 apply
     # 用旧值写回，改动被打回）。失败不阻断保存——sync_err 带回前端告警。
     try:
-        from ..claude_default import sync_active_profile_vision
+        from src.harness.claude_default import sync_active_profile_vision
         _vn = sync_active_profile_vision()
         if _vn:
             cfg["synced"] = _vn
@@ -2325,12 +2325,12 @@ def harness_set_vision():
 
 @harness_bp.route("/version")
 def harness_version():
-    """harness 版本下发（v3.5.0+ 与工具版本分离）：单一源 src.harness.
+    """harness 版本下发（v3.5.0+ 与工具版本分离）：单一源 src.harness.version.
     HARNESS_VERSION；同时带工具发版版本（APP_VERSION）供前端一并显示，
     两条版本线互不牵连。"""
-    from . import HARNESS_VERSION
+    from .version import HARNESS_VERSION
     try:
-        from src.version import APP_VERSION
+        from src.core.version import APP_VERSION
     except Exception:
         APP_VERSION = ""
     return jsonify({"ok": True, "harness": HARNESS_VERSION,
@@ -2482,7 +2482,7 @@ def harness_set_roles():
     # 被打回（与设置页「保存配置」同病同修）。失败不阻断保存——sync_err
     # 带回前端告警。
     try:
-        from ..claude_default import sync_active_profile_roles
+        from src.harness.claude_default import sync_active_profile_roles
         _rn = sync_active_profile_roles()
         if _rn:
             resp["synced"] = _rn
@@ -2498,7 +2498,7 @@ def harness_skills():
     """技能列表（复用 claude_sessions 发现层，harness 上下文 cwd）。
     v2.27：附带中文描述缓存（skill_zh_cache.json），前端「技能需要翻译」
     的持久层——静态映射未命中的英文 desc，由 /skill_zh/translate 落缓存。"""
-    from ..claude_sessions import list_skills
+    from src.harness.claude_sessions import list_skills
     cwd = request.args.get("cwd") or None
     return jsonify({"ok": True, "skills": list_skills(cwd),
                     "zh": _skill_zh_load()})
@@ -2703,7 +2703,7 @@ def harness_upload():
     # v3.5.92：附件落盘成功后节流触发目录清理（半年过期 + 1GB 上限，见
     # src/data_hygiene.py；10 分钟节流 + 异步，不阻塞上传响应）
     try:
-        from src.data_hygiene import cleanup_throttled
+        from src.res.data_hygiene import cleanup_throttled
         cleanup_throttled()
     except Exception:
         pass

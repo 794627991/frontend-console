@@ -19,7 +19,7 @@
         "**/*",
         "!data/**",
         "!selftest_result.txt",
-        "!_fc_debug.txt",
+        "!**/_fc_debug.txt",
         "!**/__pycache__/**"
       ]
     }

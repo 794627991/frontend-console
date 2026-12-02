@@ -3,41 +3,38 @@
  "cycles": [
   [
    "app_state",
-   "backend_log",
-   "log_index"
+   "core.backend_log",
+   "core.log_index"
   ],
   [
-   "claude_sessions",
-   "skills_repo"
+   "harness.claude_sessions",
+   "harness.skills_repo"
   ],
   [
-   "claude_default",
-   "data_hygiene",
-   "doc_tools",
-   "file_tree",
-   "harness",
+   "doc.doc_tools",
+   "harness.claude_default",
    "harness.lifecycle",
    "harness.routes",
    "harness.session",
    "harness.subagent_watch",
-   "harness.v4feed",
    "harness.v4hub",
    "lanzi.api",
    "lanzi.bot",
    "lanzi.state",
    "lanzi.worker",
-   "proxy",
-   "res_api",
-   "res_boot",
-   "res_install"
-  ],
-  [
-   "vcs",
-   "vcs_remote"
+   "net.proxy",
+   "res.data_hygiene",
+   "res.res_api",
+   "res.res_boot",
+   "res.res_install"
   ],
   [
    "server",
    "worker_app"
+  ],
+  [
+   "vcs.api",
+   "vcs.remote"
   ]
  ],
  "top_level_cycles": []

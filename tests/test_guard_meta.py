@@ -199,3 +199,42 @@ def test_js_script_manifest_empty_scan_goes_red():
     assert "len(on_disk) < 20" in src, (
         "js_script_manifest 缺少 on_disk 空转自检")
     assert "SystemExit" in src
+
+
+def test_core_plugin_discover_empty_goes_red():
+    """积木发现机制空转（一个 plugin 模块都没找到）必须红。
+
+    等价物是 has_plugin_module 恒 False——打包形态下文件名判错就是这个表现
+    （第一版 isfile("plugin.py") 对 plugin.<ABI标签>.pyd 恰好返回 False）。
+    """
+    mod = importlib.import_module("tests.test_core_plugin")
+    reg = importlib.import_module("src.core.registry")
+    old = reg.has_plugin_module
+    n_err = len(reg.LOAD_ERRORS)          # 这条会真的触发一次「未发现任何插件」的报错
+    try:
+        reg.has_plugin_module = lambda d: False
+        _expect_red("test_core_plugin.test_real_src_discovers_the_adopted_domains",
+                    mod.test_real_src_discovers_the_adopted_domains)
+    finally:
+        reg.has_plugin_module = old
+        del reg.LOAD_ERRORS[n_err:]       # 进程级列表：测完还原，别留给别的断言
+
+
+def test_import_targets_scan_empty_goes_red():
+    mod = importlib.import_module("tests.test_import_targets_exist")
+    old = mod.ROOT
+    try:
+        mod.ROOT = BAD_ROOT
+        _expect_red("test_import_targets_exist", mod.test_scan_is_not_empty)
+    finally:
+        mod.ROOT = old
+
+
+def test_no_deep_import_scan_empty_goes_red():
+    mod = importlib.import_module("tests.test_no_deep_import")
+    old = mod.SRC
+    try:
+        mod.SRC = BAD_ROOT
+        _expect_red("test_no_deep_import", mod.test_scan_is_not_empty)
+    finally:
+        mod.SRC = old

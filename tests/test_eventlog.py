@@ -25,7 +25,9 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src.eventlog import (SessionEventLog, SessionEventType, PROTOCOL_LIMITS)
+from src.eventlog.log import SessionEventLog
+from src.eventlog.types import SessionEventType
+from src.eventlog.truncate import PROTOCOL_LIMITS
 
 _PASS, _FAIL = [], []
 

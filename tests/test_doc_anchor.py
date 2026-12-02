@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.doc_anchor import (  # noqa: E402
+from src.doc.doc_anchor import (  # noqa: E402
     parse_locator, format_locator, parse_anchor, split_anchor, kind_of_path,
     column_name, parse_cell, format_cell, format_sheet, parse_xlsx,
     HINTS, KIND_DOCX, KIND_PDF, KIND_PPTX, KIND_XLSX,

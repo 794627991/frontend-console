@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault("FC_TEST_CHILD", "1")
 import src.app_state as _app_state  # noqa: F401  触发测试自隔离（临时目录钉进工程内 .temp）
-from src import skills_repo as sr  # noqa: E402
+from src.harness import skills_repo as sr  # noqa: E402
 
 
 def _junction(link, target):

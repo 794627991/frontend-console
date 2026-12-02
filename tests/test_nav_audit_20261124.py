@@ -34,7 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from src import nav_api, nav_index as ni   # noqa: E402
+from src.editor import nav_api, nav_index as ni   # noqa: E402
 
 NAV_JS = os.path.join(ROOT, "web", "js", "nav.js")
 NODE = shutil.which("node")

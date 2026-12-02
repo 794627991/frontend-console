@@ -12,7 +12,7 @@
 //   ② 窗格 display:none / harness wrap 隐藏时 guest 不可见，实测这种状态下
 //      Page.captureScreenshot 挂死不返回；近乎透明的后台态截图正常（ZCode 同款手法）。
 //
-// 数据流（对端：后端 src/ai_browser.py、壳 electron/main.js 的 AI 浏览器段）：
+// 数据流（对端：后端 src/harness/ai_browser.py、壳 electron/main.js 的 AI 浏览器段）：
 //   后端 ─ui_action: ai_browser_open→ open()：切到 AI 会话页、展开分屏、建舞台；
 //   webview dom-ready → fcShell.aiBrowserAttach(wcId) → 壳取 CDP targetId 报后端登记；
 //   后端每步操作 ─ui_action: ai_browser_op→ op()：光标 / 涟漪 / 状态条。
@@ -26,7 +26,7 @@
 //   · 后台态下长时间没有 AI 操作就拆掉舞台（释放网页渲染进程）。
 
 const AIBR_TID = '__aibr__';
-// 与 electron/main.js（AIBR_PARTITION）、src/ai_browser.py（PARTITION）三处对齐
+// 与 electron/main.js（AIBR_PARTITION）、src/harness/ai_browser.py（PARTITION）三处对齐
 const AIBR_PARTITION = 'persist:fc-ai-browser';
 const AIBR_IDLE = '等待 AI 操作';
 const AIBR_IDLE_MS = 5000;      // 这么久没有新操作：状态条回空闲、光标淡出

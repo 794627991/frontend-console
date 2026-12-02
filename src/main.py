@@ -149,7 +149,7 @@ def _fc_decrypt():
 # 磁盘永远密文）。挂 sys 而非模块属性——frozen 下入口脚本模块名是 main
 # 不是 src.main，server 里 import src.main 必 ImportError（实测白屏）
 sys.FC_MEM_WEB = _fc_decrypt()
-from src.version import APP_VERSION
+from src.core.version import APP_VERSION
 
 import ctypes
 
@@ -170,7 +170,7 @@ STATE_DIR = _st_anchor.HOME_DIR
 # ---- a663 退出原因审计已合并进 backend_log（单一真源，避免两套审计）----
 def _exit_reason(why):
     try:
-        from src import backend_log as _bl
+        from src.core import backend_log as _bl
         _bl.set_exit_reason(why)
     except Exception:
         pass
@@ -178,7 +178,7 @@ def _exit_reason(why):
 
 def _audit_exit():
     try:
-        from src import backend_log as _bl
+        from src.core import backend_log as _bl
         _bl.audit_exit()
     except Exception:
         pass
@@ -237,7 +237,7 @@ def _run_mcp_mode():
         try: sys.stdout = open(1, 'w', encoding='utf-8')
         except Exception: pass
     # 延迟 import，避免主路径加载 mcp_server 的依赖
-    from src import mcp_server
+    from src.harness import mcp_server
     mcp_server.main()
 
 
@@ -415,7 +415,7 @@ def _boot_flush():
     """把 install 前缓存的打点补进内存日志；未 install 则不动（下次再补）。"""
     global _BOOT_FLUSHED
     try:
-        from src import backend_log
+        from src.core import backend_log
         if not backend_log.installed():
             return
         while _BOOT_FLUSHED < len(_BOOT_MARKS):
@@ -542,7 +542,7 @@ def main():
             '--claude-worker', '--mcp-ask', '--mcp-vision', '--audit-hook',
             '--snip-grab', '--selftest')):
         try:
-            from src import backend_log
+            from src.core import backend_log
             backend_log.install()
             # 用户定调「任何报错/警告/有用信息都往这里放，后续就是指定的
             # 调试手段」——三道收口全开：流接管 + logging 桥 + 未捕获异常钩子
@@ -551,7 +551,7 @@ def main():
             # 用户令（2.4.4）：「启动时必须带上版本号」——日志本身要带版本，
             # 导出的日志才有追溯价值（否则拿到一份日志不知道是哪个版本出的）。
             # 第一条就写版本，且做成醒目的横幅，导出后一眼能看到。
-            from src.version import APP_VERSION as _av
+            from src.core.version import APP_VERSION as _av
             backend_log.log("main", "=" * 60, "info")
             backend_log.log("main", "前端控制台 v%s 启动" % _av, "info")
             backend_log.log("main", "=" * 60, "info")
@@ -593,7 +593,7 @@ def main():
             # 日志面板可见性：backend_log 若已可用（部分失败场景），把异常
             # 写进内存日志（[boot] 行）；完全装不上时只能 stderr。
             try:
-                from src import backend_log as _bl
+                from src.core import backend_log as _bl
                 if _bl.installed():
                     _bl.error("boot", "日志/异常钩子安装失败: " + repr(_e))
             except Exception:
@@ -612,7 +612,7 @@ def main():
             _be = ""
         if _os.path.exists(_be):
             try:
-                from src import backend_log as _bl3
+                from src.core import backend_log as _bl3
                 if _bl3.installed():
                     _bl3.warn("boot", "上次启动日志初始化失败，详见 " + _be)
             except Exception:
@@ -655,7 +655,7 @@ def main():
     # --snip-grab 模式：截图子进程（v2.3.12 内置截图）。独立进程开 DPI 感知后
     # ImageGrab 全屏——主进程不动 DPI 设置（动了主窗尺寸回归），详见 src/snip.py
     if '--snip-grab' in sys.argv:
-        from src import snip
+        from src.harness import snip
         snip._dpi_aware()
         snip._grab_only()
         return
@@ -685,7 +685,7 @@ def main():
     # ---- 首次启动依赖自检（源码分发场景）----
     # 缺 pip 库时弹引导窗自动安装（同款 UI + 进度动画），装完 execv 重启进程。
     # exe 分发时全部库已打进 exe，自检恒通过、零开销（import 探测 <50ms）。
-    from src.deps_bootstrap import bootstrap_if_needed, selftest_once
+    from src.res.deps_bootstrap import bootstrap_if_needed, selftest_once
     _boot_mark("依赖自检 开始")
     if not bootstrap_if_needed():
         return
@@ -717,7 +717,7 @@ def main():
     # 本机旧条目指向早不存在的 D:\AI\串口控制台Pro，MCP 全程 CONNECTION_CLOSED）
     def _self_register_mcp_boot():
         try:
-            from src.claude_default import _register_self_mcp
+            from src.harness.claude_default import _register_self_mcp
             wrote = _register_self_mcp()
             if wrote:
                 print("[MCP] 启动自愈：已更新 %s" % "，".join(wrote),
@@ -738,7 +738,7 @@ def main():
         # 副作用。注意：旧 pywebview 形态主进程有窗、不能设（会改窗体尺
         # 寸——历史回归点，勿再踩）；本形态无窗链路才安全。
         try:
-            from src import snip as _snip_dpi
+            from src.harness import snip as _snip_dpi
             _snip_dpi._dpi_aware()
         except Exception:
             pass
@@ -830,10 +830,10 @@ def main():
             _snip_hk = "ctrl+alt+a"
 
         def _on_snip_hotkey_hd():
-            from src import snip as _snip_h
+            from src.harness import snip as _snip_h
             _snip_h.launch_window(port)
         try:
-            from src import snip as _snip_hm
+            from src.harness import snip as _snip_hm
             _snip_hm.start_hotkey(_snip_hk, _on_snip_hotkey_hd)
         except Exception:
             pass   # 热键被占用等：静默（📷 按钮仍可用）
@@ -851,12 +851,12 @@ def main():
             from src.app_state import CONFIG_FILE
             with open(CONFIG_FILE, encoding="utf-8-sig") as _f:
                 if (_json2.load(_f) or {}).get("update_server_enabled"):
-                    from src import update_server
+                    from src.sys import update_server
                     update_server.start()
         except Exception:
             pass
         try:
-            from src import backend_log as _bl
+            from src.core import backend_log as _bl
             _bl.log("main", "[headless] 服务就绪 port=%d pid=%d（Electron "
                     "壳形态，无窗口；退出由壳树杀 + Job Object 内核兜底）"
                     % (port, os.getpid()), "info")
@@ -922,12 +922,31 @@ def _selftest():
     def _imp(name):
         import importlib
         importlib.import_module(name)
-    for mod in ("src.version", "src.app_state", "src.server", "src.serial_conn",
-                "src.tftp", "flask", "serial",
+    for mod in ("src.core.version", "src.app_state", "src.server", "src.term.serial_conn",
+                "src.net.tftp", "flask", "serial",
                 "serial.tools.list_ports", "websocket",
                 "Crypto.Cipher.AES", "Crypto.Cipher.PKCS1_v1_5",
                 "Crypto.PublicKey.RSA", "PIL.Image"):
         _t("import " + mod, lambda n=mod: _imp(n))
+    # 2026-12-02 积木框架：打包形态下插件必须发现得了。正包里插件模块的文件名是
+    # plugin.<ABI标签>.pyd 而不是 plugin.py——源码形态的测试永远测不到这一步；
+    # 发现不了 = 所有功能域的蓝图静默消失（界面能开、功能全 404）。
+    def _plugins_ok():
+        from src.core.plugin import resolve_ref
+        from src.core.registry import KNOWN_PLUGINS, load_all, load_errors
+        found = load_all(strict=True)            # 任一域的 plugin 坏了或零发现直接抛
+        names = {p.name for p in found}
+        expected = set(KNOWN_PLUGINS)
+        missing = sorted(expected - names)
+        extra = sorted(names - expected)
+        assert not missing and not extra, (
+            "插件清单不一致：缺=%s 多=%s（实际=%s）" % (missing, extra, sorted(names)))
+        errs = load_errors()
+        assert not errs, "插件加载有错误：%s" % errs
+        for p in found:
+            for ref in p.refs():
+                resolve_ref(ref)                  # 每条「模块:属性」引用都能解析
+    _t("插件发现（src/<域>/plugin，已接入的都在）", _plugins_ok)
     # v3.5.250b：debug 包（打包.bat 选 2，HG_NO_ENCRYPT=1）无 .fcenc 清单=
     # web 明文磁盘 serve（[debug-web] 直读 _internal/web），FC_MEM_WEB 恒空
     # 是预期——改抽查磁盘 web 存在性；加密包维持内存 serve 抽查

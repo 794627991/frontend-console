@@ -30,7 +30,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import src.app_state as st
-import src.data_hygiene as dh
+import src.res.data_hygiene as dh
 import src.server as S
 
 DAY = 86400

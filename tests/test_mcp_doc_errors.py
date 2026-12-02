@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import src.mcp_server as m        # noqa: E402
+import src.harness.mcp_server as m        # noqa: E402
 
 
 class _FakeResp(object):
@@ -140,8 +140,8 @@ def test_read_document_keeps_bare_anchor(monkeypatch):
 def test_mcp_does_not_import_devtools_cdp():
     """MCP 进程不碰 CDP（a706 评审 P3）：`DevtoolsError` 是本地占位类。"""
     src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "src", "mcp_server.py"), encoding="utf-8").read()
-    assert "from src.devtools_cdp import" not in src
+        os.path.abspath(__file__))), "src", "harness", "mcp_server.py"), encoding="utf-8").read()
+    assert "from src.harness.devtools_cdp import" not in src
     assert "from devtools_cdp import" not in src
 
 

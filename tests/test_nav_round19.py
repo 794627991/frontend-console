@@ -47,8 +47,8 @@ def test_frontend_import_root_key_exempt_from_mode_conflict():
 def test_export_import_roundtrip(tmp_path):
     """真跑后端导出 → 前端校验必须接受（P1 的直接断言）。"""
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_api
-    from src import nav_index as ni
+    from src.editor import nav_api
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     with open(os.path.join(root, ni.SCOPE_FILE), "w", encoding="utf-8") as f:

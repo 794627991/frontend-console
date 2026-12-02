@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import backend_log as BL  # noqa: E402
+from src.core import backend_log as BL  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

@@ -6,7 +6,7 @@
 
 **本文件的测法**：用 `node` + `vm` 把源码里的 `_DOM_STATE_INIT_JS` /
 `_DOM_SNAPSHOT_JS` / `_DOM_OFFSCREEN_JS` **原样执行**，喂真实形状的元素，
-断言判定结果。脚本从 `src/ai_browser.py` 里取，不做改写——测的就是线上跑的
+断言判定结果。脚本从 `src/harness/ai_browser.py` 里取，不做改写——测的就是线上跑的
 那一份。上一版测试只做子串断言，a710 的净回退因此没被发现。
 
 判据分两档（2026-11-30 第二轮）：
@@ -26,7 +26,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("FC_TEST_CHILD", "1")
 
-import src.ai_browser as ab      # noqa: E402
+import src.harness.ai_browser as ab      # noqa: E402
 
 
 _HARNESS = r'''"use strict";
@@ -453,7 +453,7 @@ def test_detect_failure_does_not_block(monkeypatch):
 def test_no_purge_script_remains():
     """清理脚本必须删掉——它会误删界面控件（2026-11-30 第二轮定论）。"""
     src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "src", "ai_browser.py"), encoding="utf-8").read()
+        os.path.abspath(__file__))), "src", "harness", "ai_browser.py"), encoding="utf-8").read()
     assert "_DOM_PURGE_JS" not in src, "清理脚本还在（会删用户界面元素）"
     assert "removeChild" not in src, "代码里仍有删除 DOM 的操作"
 
@@ -461,7 +461,7 @@ def test_no_purge_script_remains():
 def test_iso_world_uses_createIsolatedWorld():
     """检测上下文必须建在隔离世界（Page.createIsolatedWorld）。"""
     src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "src", "ai_browser.py"), encoding="utf-8").read()
+        os.path.abspath(__file__))), "src", "harness", "ai_browser.py"), encoding="utf-8").read()
     assert "Page.createIsolatedWorld" in src
     assert "_iso_world_id" in src
 
@@ -469,7 +469,7 @@ def test_iso_world_uses_createIsolatedWorld():
 def test_no_regex_blacklist_remains():
     """旧的「拦写法」正则不能回来（评审 P1-4 已证明两头都不可靠）。"""
     src = open(os.path.join(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__))), "src", "ai_browser.py"), encoding="utf-8").read()
+        os.path.abspath(__file__))), "src", "harness", "ai_browser.py"), encoding="utf-8").read()
     assert "_OFFSCREEN_PAT" not in src
     assert "_reject_offscreen" not in src
 

@@ -12,8 +12,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import nav_index as ni    # noqa: E402
-from src import nav_api            # noqa: E402
+from src.editor import nav_index as ni    # noqa: E402
+from src.editor import nav_api            # noqa: E402
 
 
 def _mk(root, rel_dir="", files=()):
@@ -100,7 +100,7 @@ def test_hard_skip_not_unlocked_by_user_exclude(tmp_path):
 
 def test_on_prog_ignores_stale_run_id(tmp_path, monkeypatch):
     """旧任务被守护线程释放后，on_prog 不得改写新任务进度。"""
-    from src import nav_api
+    from src.editor import nav_api
 
     def _fake_recommend(r, progress=None, should_cancel=None):
         # 模拟：先让守护线程把槽释放（换 run_id），再继续报进度
@@ -166,7 +166,7 @@ def test_strip_suffix_covers_all_downgrade_names(tmp_path):
 # ---- P1：「被调整」判据两边归一 ---------------------------------------
 
 def test_scope_change_detection_normalizes_both_sides(tmp_path, monkeypatch):
-    from src import nav_api
+    from src.editor import nav_api
     root = str(tmp_path)
     _mk(root, "Kernel", ["a.c"])
     req = _scope({"Kernel": "manual" and "full"})

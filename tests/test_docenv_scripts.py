@@ -155,7 +155,7 @@ def _tree(root):
 
 def test_py_libs_match_the_runtime_probe():
     """制作脚本装的、自检导入的、运行时探针探测的，必须是同一份清单。"""
-    from src import doc_tools as dt
+    from src.doc import doc_tools as dt
     assert bde.PY_LIBS == tuple(dt.PY_LIBS)
     assert bde.PY_ALIASES == tuple(dt.PY_IMPORT_ALIASES)
     assert len(bde.PY_LIBS) == 26
@@ -195,7 +195,7 @@ def test_pinned_sources_are_consistent():
         assert len(spec["sha256"]) == 64 and spec["sha256"] == spec["sha256"].lower()
         assert spec["size"] > 0
     assert len(bde.PY_EMBED["md5"]) == 32
-    from src import doc_tools as dt
+    from src.doc import doc_tools as dt
     assert set(bde.NODE_PKGS) == set(dt.NODE_LIBS)
 
 
@@ -1124,7 +1124,7 @@ def test_main_reports_failure_as_one_line(home, monkeypatch, capsys):
 # =====================================================================
 
 def test_spec_comes_from_the_installer():
-    from src import res_install as ri
+    from src.res import res_install as ri
     for kind in ("pandoc", "poppler", "libreoffice"):
         mod, spec, entry = ft.spec_of(kind)
         assert mod is ri and spec is ri.ONLINE_DOC[kind] and entry == ri._DOC_TOOLS[kind][0]
@@ -1143,7 +1143,7 @@ def test_state_round_trip(home):
 
 
 def _mark_done(kind, package=None, spec_sha=None):
-    from src import res_install as ri
+    from src.res import res_install as ri
     spec = ri.ONLINE_DOC[kind]
     _write(os.path.join(ft.ASSETS, kind, ri._DOC_TOOLS[kind][0]), "")
     st_ = ft.load_state()
@@ -1232,7 +1232,7 @@ def test_fetch_archive_verifies_and_reuses(home, monkeypatch):
     """下载分支：太小或与官方校验值不符就报错；下好了算出实际指纹；已经下过且对得上
     就不再下载。下载先落 .part，校验过了才改成正式文件名（自审 G-5）。"""
     import hashlib
-    from src import res_install as ri
+    from src.res import res_install as ri
     installs = []
     body = b"PK" + b"w" * 200
 
@@ -1272,7 +1272,7 @@ def test_fetch_archive_verifies_and_reuses(home, monkeypatch):
 def test_fetch_archive_redownloads_a_half_downloaded_file(home, monkeypatch, capsys):
     """没登记校验值的项：大小过了下限、却是中断留下的半截，也得重下。下载完整后
     写下完成标记，下一次才复用；并把回填要用的那一行打出来（用户裁定 D-10）。"""
-    from src import res_install as ri
+    from src.res import res_install as ri
     calls = []
     good = b"PK" + b"g" * 300
 
@@ -1307,7 +1307,7 @@ def _hash(b):
 
 def test_fetch_download_failure_is_a_fail_and_leaves_nothing(home, monkeypatch):
     """网络层的异常、下载器的 InstallError 都翻成脚本自己的 Fail（自审 G-6）。"""
-    from src import res_install as ri
+    from src.res import res_install as ri
     monkeypatch.setattr(ri, "_download_doc_package",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("timed out")))
     with pytest.raises(ft.Fail, match="下载失败"):
@@ -1322,7 +1322,7 @@ def test_fetch_download_failure_is_a_fail_and_leaves_nothing(home, monkeypatch):
 def test_print_hashes_reads_the_record_and_says_what_to_backfill(home, monkeypatch, capsys):
     """--print-hashes：登记了的照抄，没登记的给完成记录里实际算出的那个（D-10）。
     只读：不联网、不写盘。"""
-    from src import res_install as ri
+    from src.res import res_install as ri
     _no_network(monkeypatch)
     before = _tree(str(home))
     assert ft.main(["--print-hashes"]) == 0
@@ -1347,7 +1347,7 @@ def test_print_hashes_reads_the_record_and_says_what_to_backfill(home, monkeypat
 
 
 def test_do_one_records_the_real_fingerprint_and_skips_next_time(home, monkeypatch, tmp_path):
-    from src import res_install as ri
+    from src.res import res_install as ri
     fetched = []
 
     def fake_archive(kind, dry=False):
@@ -1376,7 +1376,7 @@ def test_do_one_records_the_real_fingerprint_and_skips_next_time(home, monkeypat
 
 
 def test_do_one_fails_when_the_archive_has_no_entry(home, monkeypatch, tmp_path):
-    from src import res_install as ri
+    from src.res import res_install as ri
     monkeypatch.setattr(ft, "fetch_archive", lambda kind, dry=False: ("x.zip", "a" * 64))
     monkeypatch.setattr(ri, "unpack_doc_tool", lambda *a, **k: "")
     with pytest.raises(ft.Fail, match="找不到入口"):

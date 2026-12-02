@@ -139,13 +139,13 @@ def test_connect_source_has_no_cli_branch():
 
 def test_harness_modules_import_for_real():
     """把 harness 的模块真实导入一遍：被删名字若还有人在导入，这里当场 ImportError。"""
-    for name in ("src.harness.session", "src.harness.routes", "src.shell_conn",
-                 "src.res_boot", "src.res_install", "src.skills_repo"):
+    for name in ("src.harness.session", "src.harness.routes", "src.term.shell_conn",
+                 "src.res.res_boot", "src.res.res_install", "src.harness.skills_repo"):
         assert importlib.import_module(name) is not None
 
 
 def test_shared_helpers_survive():
-    from src import claude_conn as cc, claude_sessions as cs
+    from src.harness import claude_conn as cc, claude_sessions as cs
     assert callable(cc._resolve_claude_exe)
     assert callable(cc._get_pty)
     assert callable(cc._trust_workspace)          # harness/session.py 启动会话前调
@@ -162,12 +162,13 @@ def test_shared_helpers_survive():
 
 def test_harness_still_uses_those_helpers():
     """钉住依赖关系本身——将来有人清理「死代码」时，这两行 import 就是它在用的证据。"""
-    assert "from ..claude_conn import _resolve_claude_exe, _trust_workspace" in _read("src/harness/session.py")
+    assert "from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace" in _read("src/harness/session.py")
     assert "_trust_workspace(self.cwd)" in _read("src/harness/session.py")
     routes = _read("src/harness/routes.py")
-    assert "from ..claude_conn import _humanize_claude_error, _resolve_claude_exe" in routes
+    assert "from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe" in routes
     assert "_humanize_claude_error(e)" in routes
-    assert "from .claude_conn import _get_pty" in _read("src/shell_conn.py")   # shell 终端的 ConPTY
+    # shell 终端的 ConPTY（阶段 2.3 搬进 src/term/，相对导入随之改绝对）
+    assert "from src.harness.claude_conn import _get_pty" in _read("src/term/shell_conn.py")
 
 
 # ---------------- 前端：面板、页签、脚本都没了 ----------------

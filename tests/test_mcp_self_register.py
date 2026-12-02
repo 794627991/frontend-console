@@ -58,14 +58,17 @@ def _read_cfg(sb):
 
 
 def main():
+    _PASS.clear()
+    _FAIL.clear()
+    _BOXES.clear()
     old_home = os.environ.get("USERPROFILE")
     old_home2 = os.environ.get("HOME")
     try:
         # 模块在 import 时就定了路径常量，所以每次换沙箱都重新加载
         import importlib
-        from src import claude_default as cd
+        from src.harness import claude_default as cd
 
-        expect_args = [os.path.join(ROOT, "src", "mcp_server.py")]
+        expect_args = [os.path.join(ROOT, "src", "harness", "mcp_server.py")]
 
         print("== 1. 指向已删除目录的死条目 → 校正 ==")
         sb = _sandbox()
@@ -82,6 +85,9 @@ def main():
         check("args 指向当前工程的 mcp_server.py",
               [os.path.normcase(os.path.normpath(x)) for x in got["args"]]
               == [os.path.normcase(os.path.normpath(x)) for x in expect_args],
+              str(got["args"]))
+        check("args[0] 指向磁盘上真实存在的 mcp_server.py",
+              bool(got["args"]) and os.path.isfile(got["args"][0]),
               str(got["args"]))
 
         print("== 2. 已正确 → 不重复写盘（幂等）==")
@@ -161,7 +167,7 @@ def main():
         HALF = b'{"mcpServers": {"rea": {"type":"stdio","comm'      # 别的进程写到一半
         BOM = b"\xef\xbb\xbf"                                       # PowerShell 5.1 存 UTF8 就带
         ready = {"type": "stdio", "command": sys.executable,
-                 "args": [os.path.join(ROOT, "src", "mcp_server.py")],
+                 "args": [os.path.join(ROOT, "src", "harness", "mcp_server.py")],
                  "env": {"PYTHONIOENCODING": "utf-8"}}
 
         def _rich_cj(entry):
@@ -261,7 +267,7 @@ def main():
         # 「抛了别的异常」
         _guarded("首次确认位预置：claude.json 是半截的", HALF, _rich_st(),
                  lambda: cd._preaccept_onboarding())
-        from src import nav_codegraph as _ncg
+        from src.editor import nav_codegraph as _ncg
         _real_argv = _ncg._cg_argv
         _ncg._cg_argv = lambda: ["node", "D:/x/codegraph.js"]     # 装没装 codegraph 都走到读取那一步
         try:
@@ -271,7 +277,7 @@ def main():
             _ncg._cg_argv = _real_argv
 
         print("== 8. 带 BOM 的合法文件：读得出来，只补该补的 ==")
-        stale = dict(ready, command="python", args=["D:/nope/src/mcp_server.py"],
+        stale = dict(ready, command="python", args=["D:/nope/src/harness/mcp_server.py"],
                      env={"PYTHONIOENCODING": "utf-8", "MY_CUSTOM": "keep-me"})
 
         def _load(path):
@@ -347,6 +353,11 @@ def main():
     for x in _FAIL:
         print("  -", x)
     return 1 if _FAIL else 0
+
+
+def test_mcp_self_register_suite():
+    """纳入 pytest 收集（2026-12-02 审计修补：防止只跑 pytest 时整份守卫空跑）。"""
+    assert main() == 0, "MCP 自注册测试失败：" + ", ".join(_FAIL)
 
 
 if __name__ == "__main__":

@@ -47,7 +47,7 @@ def _run_node(code, timeout=20):
 def client():
     os.environ.setdefault("CLAUDE_INLINE", "1")
     import flask
-    from src import nav_api
+    from src.editor import nav_api
     app = flask.Flask(__name__)
     app.register_blueprint(nav_api.nav_bp)
     return app.test_client()
@@ -72,7 +72,7 @@ def test_tier_endpoint_accepts_four_choices(client):
 
 def test_recommend_cancel_honours_root(client):
     """cancel 带 root 且与运行中任务不符时必须拒绝（跨工程误杀防护）。"""
-    from src import nav_api
+    from src.editor import nav_api
     with nav_api._rec_lock:
         nav_api._rec_state.update(running=True, root="C:/projA",
                                   root_key=os.path.normcase(os.path.abspath(
@@ -94,7 +94,7 @@ def test_recommend_cancel_honours_root(client):
 
 
 def test_recommend_poll_requires_matching_root(client):
-    from src import nav_api
+    from src.editor import nav_api
     with nav_api._rec_lock:
         nav_api._rec_state.update(
             running=True, done=True, ok=True, root="C:/projA",
@@ -192,7 +192,7 @@ def test_frontend_import_rejects_non_object_dirs():
 
 def test_status_exposes_v2_scope_shape(tmp_path):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_index as ni
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     with open(os.path.join(root, "src", "a.c"), "w") as f:
@@ -209,7 +209,7 @@ def test_status_exposes_v2_scope_shape(tmp_path):
 
 def test_status_reports_v1_deprecated(tmp_path):
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_index as ni
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     with open(os.path.join(root, "src", "a.c"), "w") as f:
@@ -223,7 +223,7 @@ def test_status_reports_v1_deprecated(tmp_path):
 def test_status_reports_corrupt_config(tmp_path):
     """配置损坏必须明确回报（不是伪装成「未配置」，否则用户看不到问题）。"""
     os.environ.setdefault("CLAUDE_INLINE", "1")
-    from src import nav_index as ni
+    from src.editor import nav_index as ni
     root = str(tmp_path)
     os.makedirs(os.path.join(root, "src"), exist_ok=True)
     with open(os.path.join(root, "src", "a.c"), "w") as f:

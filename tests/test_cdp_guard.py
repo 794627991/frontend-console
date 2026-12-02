@@ -40,7 +40,7 @@ def _run(code, env_extra=None):
 
 PROBE = (
     "import sys; sys.path.insert(0, %r)\n"
-    "from src import devtools_cdp as cdp\n"
+    "from src.harness import devtools_cdp as cdp\n"
     "print(cdp._DEBUG_PORT)\n"
     "print(cdp._isolated_port_set())\n"
     "print(cdp._caller_allowed())\n"
@@ -71,7 +71,7 @@ def test_port_set_after_import_still_rejects():
     """
     code = (
         "import sys, os; sys.path.insert(0, %r)\n"
-        "from src import devtools_cdp as cdp\n"
+        "from src.harness import devtools_cdp as cdp\n"
         "port_before = cdp._DEBUG_PORT\n"
         "os.environ['FC_CDP_PORT'] = '19999'\n"
         "print(port_before)\n"
@@ -92,7 +92,7 @@ def test_list_targets_requires_guard():
     就是这么在没设端口的情况下访问了真实 9222。"""
     code = (
         "import sys; sys.path.insert(0, %r)\n"
-        "from src import devtools_cdp as cdp\n"
+        "from src.harness import devtools_cdp as cdp\n"
         "try:\n"
         "    cdp.list_targets(9222)\n"
         "except cdp.DevtoolsError as e:\n"
@@ -129,7 +129,7 @@ def test_guard_uses_actual_port_not_module_constant():
     """
     code = (
         "import sys; sys.path.insert(0, %r)\n"
-        "from src import devtools_cdp as cdp\n"
+        "from src.harness import devtools_cdp as cdp\n"
         "print('port', cdp._DEBUG_PORT)\n"
         "print('allowed_19999', cdp._caller_allowed(19999))\n"
         "print('allowed_9222', cdp._caller_allowed(cdp._DEFAULT_CDP_PORT))\n")
@@ -144,7 +144,7 @@ def test_guard_blocks_real_port_even_if_isolated_set():
     """同样条件下 `list_targets(9222)` 必须真报错（端到端，不只是谓词）。"""
     code = (
         "import sys; sys.path.insert(0, %r)\n"
-        "from src import devtools_cdp as cdp\n"
+        "from src.harness import devtools_cdp as cdp\n"
         "try:\n"
         "    cdp.list_targets(9222)\n"
         "except cdp.DevtoolsError as e:\n"
@@ -159,7 +159,7 @@ def test_guard_allows_isolated_port_when_isolated_set():
     """隔离端口本身仍要放行——否则回归套件连自家 Chrome 都被拒。"""
     code = (
         "import sys; sys.path.insert(0, %r)\n"
-        "from src import devtools_cdp as cdp\n"
+        "from src.harness import devtools_cdp as cdp\n"
         "print(cdp._caller_allowed(19999))\n"
         "print(cdp._caller_allowed(29999))\n")
     code = code % ROOT

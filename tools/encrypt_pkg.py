@@ -10,7 +10,7 @@
 import os, sys, json
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from src.secure_boot import _MAGIC, _VER, _derive_key   # noqa: E402
+from src.sys.secure_boot import _MAGIC, _VER, _derive_key   # noqa: E402
 
 _TARGET_DIRS = ("web", "src")       # _internal 下要加密的自有目录
 # 模块化一期：补 .mjs——web/ 当前无 .mjs，纯未来保险（模块文件保持 .js 后缀，
@@ -67,10 +67,12 @@ def encrypt_pkg(app_dir, project_root=None):
     # manifest 可能由更早的成功轮次残留 → 重打时跳过外置，死包照发。
     # 判据改看 pyd 实际在不在（version.pyd 是必备锚点；PyInstaller 产物
     # 是有限集，先按全后缀扫一遍比钉死 cpXXX 稳）。
+    # 2026-12-02：version.py 搬进 src/core/ 子包——按非递归 listdir 只看顶层会
+    # 恒判「没有 pyd」，改成递归找（与 build.py 的发布守卫同口径）。
     _src_dir = os.path.join(internal, "src")
     _has_pyd = os.path.isdir(_src_dir) and any(
         f.startswith("version.") and f.endswith(".pyd")
-        for f in os.listdir(_src_dir))
+        for _r, _ds, _fs in os.walk(_src_dir) for f in _fs)
     if not os.path.isfile(manifest) or not _has_pyd:
         _stage_src_pyd(app_dir, project_root)
     enc_files = []

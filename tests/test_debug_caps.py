@@ -158,7 +158,7 @@ def test_release_publishes_setup_only():
         bat = f.read().decode("gbk")
     assert 'src\\build.py --publish' in bat and "[3/3]" in bat
     assert "升级 zip +" not in bat and "一键三产物" not in bat
-    up = _read("src/updater.py")
+    up = _read("src/sys/updater.py")
     for gone in ("_safe_unzip", "_write_bat", "_locate_app_root", "_request_quit"):
         assert gone not in up, gone
     assert '"--fc-install-update"' in up and '!= "setup"' in up
@@ -172,7 +172,7 @@ def test_setup_update_wiring_is_consistent_across_shell_and_frontend():
             return f.read()
     main = rd("electron", "main.js")
     pre = rd("electron", "preload.js")
-    up = rd("src", "updater.py")
+    up = rd("src", "sys", "updater.py")
     assert '"--fc-install-update"' in up and "'--fc-install-update'" in main
     assert "fc:update-failed" in main and "fc:update-failed" in pre
     assert "onUpdateFailed" in pre and "onUpdateFailed" in rd("web", "js", "init.js")
@@ -214,14 +214,14 @@ def test_electron_version_follows_app_version():
     """2026-11-24 用户实锤：安装包名是「调试版-Setup-0.1.0」，而工具是
     2.4.4。electron-builder 的产品版本只认 electron/package.json 的
     `version`（配置文件 schema 里没有 version 键），而那份是壳的占位号。
-    build.py 必须在打包前把它对齐 src/version.py 的 APP_VERSION。"""
+    build.py 必须在打包前把它对齐 src/core/version.py 的 APP_VERSION。"""
     import json, re as _re
     build = _read("src/build.py")
     assert "_sync_electron_version()" in build, "build() 里没调用版本同步"
     with open(os.path.join(ROOT, "electron", "package.json"),
               encoding="utf-8") as f:
         pkg = json.load(f)
-    # 只断言是合法 semver：真正对齐发生在打包期（改完 src/version.py 还没
+    # 只断言是合法 semver：真正对齐发生在打包期（改完 src/core/version.py 还没
     # 打包时两者必然不同，那是正常窗口，不该报红）。
     assert _re.fullmatch(r"\d+\.\d+\.\d+", pkg["version"]), (
         "electron/package.json version=%r 不是合法 semver" % pkg["version"])

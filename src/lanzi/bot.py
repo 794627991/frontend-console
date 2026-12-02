@@ -42,9 +42,6 @@ from platform import architecture, node, system
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener, HTTPSHandler
 
-from src.harness.lifecycle import _get_or_create
-from src.harness.session import HarnessSession
-from src.harness.consts import _sessions, _sessions_lock
 from src.app_state import DATA_DIR
 import src.app_state as _st   # a559审计P0：锁路径动态取当前 DATA_DIR（迁移后不分裂）
 
@@ -890,10 +887,12 @@ def _his():
     if _HIS is None:
         import marshal
         import types
-        # a672：本模块自 src/hiklink_bot.py 迁到 src/lanzi/bot.py，blob
-        # 仍放在 src/ 下（打包 datas 指向不变）——按**上一级**目录找。
+        # a672：本模块自 src/hiklink_bot.py 迁到 src/lanzi/bot.py。
+        # 2026-12-02 用户定：blob 与机器人强相关，自 src/ 根搬进 src/lanzi/
+        # ——按**同目录**找（打包形态 bot 的 pyd 与 blob 都在 _internal/src/lanzi/，
+        # spec 的 datas 与 encrypt_pkg 的资源外置都按同一相对布局落盘）。
         blob = open(os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            os.path.dirname(os.path.abspath(__file__)),
             "_hiklink_his.blob"), "rb").read()
         code = marshal.loads(zlib.decompress(blob))
         _HIS = types.ModuleType("his_hiklink_bot")
@@ -1036,6 +1035,14 @@ class HikLinkBotController:
         """取/复用小助理专属会话。跨进程也能复用：测试进程/工具重启后内存
         会话表是空的——_get_or_create 会从磁盘元数据重建（--resume 续上下文），
         之前每条消息新建一个会话（用户实锤列表十几个小助理）就是缺了这步。"""
+        # harness 的会话原语按需导入（2026-12-02 拆环）：lanzi 与 harness 互相
+        # 延迟依赖（harness 的 routes / session 反过来延迟导入本模块）。这四行
+        # 原是顶层导入，把两个域焊成同一个强连通分量（module_graph 的顶层环
+        # 守卫因此永远亮着）——任何一方都无法独立加载。每次现取，语义与加载时
+        # 取一次一致（会话表是可变字典，原地增删不受影响）。
+        from src.harness.lifecycle import _get_or_create
+        from src.harness.session import HarnessSession
+        from src.harness.consts import _sessions, _sessions_lock
         s = None
         if self._sid:
             s = _get_or_create(self._sid)

@@ -205,7 +205,7 @@ test('三端契约：IPC 通道名、SSE 动作名、中继函数在各端的代
   const sense = read('web/js/sense.js');
   assert.ok(sense.includes("item.action === 'html2pdf'") && sense.includes('function relayHtml2Pdf('));
   assert.ok(sense.includes("fetch('/api/doc/page/report'"));
-  const api = read('src/doc_api.py');
+  const api = read('src/doc/doc_api.py');
   for (const m of ['init', 'goto', 'evaluate', 'waitForFunction', 'pdf', 'addScriptTag',
                    'addStyleTag', 'setViewportSize', 'close']) {
     assert.ok(api.includes(`"${m}"`), '后端认识 method ' + m);

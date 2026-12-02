@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import web_proxy as W  # noqa: E402
+from src.net import web_proxy as W  # noqa: E402
 
 
 def test_charset_quoted_header():

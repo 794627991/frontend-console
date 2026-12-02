@@ -182,7 +182,7 @@ def test_checker_is_quiet_on_legitimate_code():
     """合法的写法不许误报——每一条都是写这个检查时真踩过的误报。"""
     ok = [
         "import os\n"                                        # 模块级 import
-        "from src import fcpk as _f\n"
+        "from src.res import fcpk as _f\n"
         "MOD = 1\n"
         "make = print\n"
         "class Base:\n"

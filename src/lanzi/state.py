@@ -177,7 +177,7 @@ def current_upstream_host():
     用户把 base_url 改成智谱」会误判为 lanz_active=true。
     """
     try:
-        from src import proxy as _px
+        from src.net import proxy as _px
     except Exception:
         return ""
     try:

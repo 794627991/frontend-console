@@ -128,6 +128,37 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+if not exist "dist\前端控制台\前端控制台.exe" (
+  echo [失败] 未找到正式包后端 exe，安装包不出
+  pause
+  exit /b 1
+)
+rem ---- 正包自检：真 exe 导入全链路 + pyd 形态下的插件发现 ----
+"dist\前端控制台\前端控制台.exe" --selftest
+if errorlevel 1 (
+  echo [失败] 正式包 selftest 非零退出，安装包不出
+  pause
+  exit /b 1
+)
+if not exist "dist\前端控制台\selftest_result.txt" (
+  echo [失败] 正式包 selftest 未写出 selftest_result.txt，安装包不出
+  pause
+  exit /b 1
+)
+"%PY%" -c "import io,sys; sys.stdout.reconfigure(errors='replace'); print(io.open(r'dist\前端控制台\selftest_result.txt', encoding='utf-8', errors='replace').read(), end='')"
+findstr /C:"selftest FAIL" "dist\前端控制台\selftest_result.txt" >nul
+if not errorlevel 1 (
+  echo [失败] 正式包 selftest 报 FAIL，安装包不出
+  pause
+  exit /b 1
+)
+findstr /C:"selftest PASS" "dist\前端控制台\selftest_result.txt" >nul
+if errorlevel 1 (
+  echo [失败] 正式包 selftest_result.txt 未见 selftest PASS，安装包不出
+  pause
+  exit /b 1
+)
+del /q "dist\前端控制台\selftest_result.txt" >nul 2>&1
 
 echo ===== [2/3] electron-builder NSIS（约 2~3 分钟）=====
 call :build_setup electron_setup ""

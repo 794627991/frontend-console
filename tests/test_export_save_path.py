@@ -22,8 +22,8 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import src.app_state as st
-import src.backend_log as BL
-import src.nav_api as NA
+import src.core.backend_log as BL
+import src.editor.nav_api as NA
 import src.server as S
 
 
@@ -201,7 +201,7 @@ def test_log_export_refuses_relative_path(homes):
 def scope(homes, monkeypatch):
     # 登记根校验与范围配置读取各有自己的测试；这里只验「写到你选的路径」
     monkeypatch.setattr(NA, "_guard", lambda _p: True)
-    import src.nav_index as NI
+    import src.editor.nav_index as NI
     monkeypatch.setattr(NI, "load_scope",
                         lambda _r: ({"version": 1, "name": "demo",
                                      "dirs": ["src"], "exclude_names": []}, "ok"))

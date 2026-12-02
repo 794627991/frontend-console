@@ -30,9 +30,9 @@ os.environ.setdefault("FC_TEST_CHILD", "1")
 # 必须是本文件的第一处 src 导入：app_state 的测试自隔离在**导入期**把 tempfile 与
 # FC_STATE_DIR 钉进工程内的 .temp（conftest.py 只设了标记，不触发它）。
 import src.app_state as _app_state  # noqa: E402,F401
-from src import doc_store as ds  # noqa: E402
-from src import doc_tools as dt  # noqa: E402
-from src import skills_repo  # noqa: E402
+from src.doc import doc_store as ds  # noqa: E402
+from src.doc import doc_tools as dt  # noqa: E402
+from src.harness import skills_repo  # noqa: E402
 
 ALL = list(dt.BUILTIN_SKILLS)
 
@@ -156,7 +156,7 @@ def test_dir_with_bare_python_entry_is_skipped_with_a_warning(runtime, caplog):
     """其余目录里混进裸 Python 入口：整个目录不进 PATH，并留下告警。"""
     qpdf = runtime.base / "docenv" / "qpdf"
     _touch(str(qpdf / "pythonw.exe"))
-    with caplog.at_level("WARNING", logger="src.doc_tools"):
+    with caplog.at_level("WARNING", logger="src.doc.doc_tools"):
         e = dt.build_env(base_env={"PATH": "X"})
     parts = _split_path(e["PATH"])
     assert os.path.normcase(str(qpdf)) not in parts, parts
@@ -483,7 +483,7 @@ def test_rewrite_skill_name_warns_when_it_cannot_rewrite(env, caplog):
     for body in ("no frontmatter here\n", "---\ndescription: x\n---\n",
                  "---\r\nname: docx\r\n---\r\n"):          # 没有 name 行 / CRLF
         _touch(os.path.join(d, "SKILL.md"), body)
-        with caplog.at_level(logging.WARNING, logger="src.doc_tools"):
+        with caplog.at_level(logging.WARNING, logger="src.doc.doc_tools"):
             got = dt._rewrite_skill_name(d, "fc-x")
         if "name:" not in body:
             assert got is None
@@ -778,7 +778,7 @@ def test_doc_tokens_are_unpredictable():
 def test_token_helpers_in_single_process_mode(env, monkeypatch):
     """单进程形态（CLAUDE_INLINE=1，没有内部密钥）：令牌直接记在本进程的表里，
     撤销时顺带关掉名下的页面会话。"""
-    from src import doc_api as api
+    from src.doc import doc_api as api
     ds.reset_all()
     api.reset_page_state()
     monkeypatch.delenv(dt.SECRET_ENV, raising=False)
@@ -842,13 +842,22 @@ def test_process_topology_contract():
     server, worker = read("src/server.py"), read("src/worker_app.py")
     session, conftest = read("src/harness/session.py"), read("tests/conftest.py")
     assert 'CLAUDE_OFFLOAD = os.environ.get("CLAUDE_INLINE") != "1"' in server
-    assert "app.register_blueprint(doc_bp)" in server        # 主进程无条件注册 page 路由
+    # 主进程经积木框架挂载 doc_api（process="main"），worker 挂载 harness（process="worker"）：
+    # 直接按行为验证双进程拓扑，不再脆弱地钉内部挂载别名
+    from src.core.registry import load_all
+    from src.doc.plugin import PLUGIN as _doc_plugin
+    assert _doc_plugin.process == "main" and "src.doc.doc_api:bp" in _doc_plugin.refs()
+    main_names = {p.name for p in load_all(process="main", strict=True)}
+    worker_names = {p.name for p in load_all(process="worker", strict=True)}
+    assert "doc" in main_names and "doc" not in worker_names
+    assert "harness" in worker_names and "harness" not in main_names
+    assert "mount_all" in server and "mount_all" in worker
     assert 'env["FC_INTERNAL_SECRET"]' in worker and "set_internal_secret" in worker
     assert "register_token(self.sid)" in session and "_ds.register_doc_token" not in session
     assert "env.pop(_dt.SECRET_ENV, None)" in session
     assert "_dt.revoke_token(self.sid" in session            # close() 与 kill_proc() 里都有
     assert 'os.environ.setdefault("CLAUDE_INLINE", "1")' in conftest
-    assert "_ds.get_doc_skills_status()" in read("src/res_api.py")   # 设置页读主进程那一份
+    assert "_ds.get_doc_skills_status()" in read("src/res/res_api.py")   # 设置页读主进程那一份
 
 
 def test_is_test_process_detector(monkeypatch):

@@ -23,7 +23,7 @@ a = Analysis(
             # HikLink 机器人登录/注册的 marshal 字节码资产（hiklink_bot._his()
             # 按 __file__ 同目录读）——漏打包时同事的 exe 一登录注册就
             # FileNotFoundError，机器人永不启动（2026-09-16 实锤）
-            ('src/_hiklink_his.blob', 'src')]
+            ('src/lanzi/_hiklink_his.blob', 'src/lanzi')]
            # 内置技能（D12；设计 6.12）：入库，随包。落在 _internal\ 下，升级时
            # 随 backend 整体替换，不碰 data\。用 SPECPATH 而不是相对路径：datas 的
            # 相对路径按 spec 所在目录解析，os.path.isdir 却按当前工作目录——换目录

@@ -19,7 +19,7 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src.editor_files import _looks_binary, _safe_ext_path, _text_kind
+from src.editor.editor_files import _looks_binary, _safe_ext_path, _text_kind
 
 _PASS, _FAIL = [], []
 
@@ -128,7 +128,7 @@ def main():
         check("实锤样本是文本", not _looks_binary(real),
               "size=%d" % size)
         check("实锤样本能被打开", bool(_safe_ext_path(real)))
-        from src.editor_files import _read_text
+        from src.editor.editor_files import _read_text
         txt, err, used, _bom = _read_text(real)
         check("实锤样本可解码", err is None and bool(txt), err)
         check("实锤样本保留原文（NUL 不被吞）",

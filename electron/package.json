@@ -30,7 +30,14 @@
     "extraResources": [
       {
         "from": "../dist/前端控制台",
-        "to": "backend"
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!data/**",
+          "!selftest_result.txt",
+          "!**/_fc_debug.txt",
+          "!**/__pycache__/**"
+        ]
       }
     ],
     "asar": true,

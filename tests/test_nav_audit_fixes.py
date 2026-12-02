@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import nav_index as ni   # noqa: E402
+from src.editor import nav_index as ni   # noqa: E402
 
 
 def _mk(root, rel_dir="", files=()):
@@ -298,8 +298,8 @@ def test_tier_whitelist_keeps_sbuilder_off_dirs(tmp_path, monkeypatch):
         f.write("int x;\n")
 
     import flask
-    from src import nav_api
-    from src import file_tree
+    from src.editor import nav_api
+    from src.editor import file_tree
     monkeypatch.setattr(file_tree, "_under_roots", lambda _p: True)
     monkeypatch.setattr(file_tree, "_under_roots_real", lambda _p: True)
     app = flask.Flask(__name__)
@@ -337,7 +337,7 @@ def test_build_endpoint_does_not_deadlock_on_tier(tmp_path, monkeypatch):
                    "dirs": {"src": "whitelist"}}, f)
 
     import flask
-    from src import nav_api, file_tree
+    from src.editor import nav_api, file_tree
     monkeypatch.setattr(file_tree, "_under_roots", lambda _p: True)
     monkeypatch.setattr(file_tree, "_under_roots_real", lambda _p: True)
     app = flask.Flask(__name__)
