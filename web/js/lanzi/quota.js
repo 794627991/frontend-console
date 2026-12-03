@@ -4,6 +4,7 @@
 // 不持有轮询。宿主 panel.js 每次 /api/lanzi/status 回来调一次 renderQuota。
 //
 // 依赖 window.esc（util.js 经典脚本导出）；数字缩写走 lanzi/util.js。
+import { esc } from '../core/util.js';
 import { lzFnum, lzTok } from './util.js';
 
 /**

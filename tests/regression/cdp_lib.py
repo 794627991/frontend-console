@@ -9,6 +9,12 @@
 工具，又把「应用每次启动随机端口」的约束写死成 9222。现在一律从锚点
 `endpoint.json` 取后端地址；`REGRESSION_CDP_PORT` 只在**显式设置**时才用，
 且被当成独立实验实例的端口（不读 9222 默认值）。
+
+**回归取用名**（全盘模块化阶段 3）：模块导出不再上 window。默认的 headless 模式
+以 `?regression=1` 打开页面，入口据此加载 web/js/regress.js，把回归脚本取用的
+名字挂回 window（名单见该文件）；就绪判据是 boot_probe.READY（入口求值完成 +
+回归入口挂好）。`real` 模式（显式端口）连的是用户正在用的窗口——它没带回归
+参数，回归名字不可用，只适合纯 DOM 的只读检查。
 """
 import base64
 import json
@@ -26,6 +32,17 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from src.harness import devtools_cdp as dc          # noqa: E402
+import boot_probe as _bp                             # noqa: E402
+
+# 页面就绪判据与冷启动探针是同一个字符串：探针（静态服务 + headless）跑得通，
+# 即证明它在真实页面上可达。原来是 `typeof connections==='object'`——那是
+# classic 时代的全局词法绑定，现在 connections 是 core/util.js 的模块导出、
+# 不是全局，照原样判永远不就绪。
+READY = _bp.READY
+regress_names = _bp.regress_names
+regress_lazy = _bp.regress_lazy
+types_expr = _bp.types_expr
+unreachable = _bp.unreachable
 
 # 只有显式给了端口才用；不给就是 None（headless 模式自己起 Chrome 时另分配）
 _raw_port = os.environ.get("REGRESSION_CDP_PORT") or ""
@@ -107,10 +124,14 @@ def artifact_dir():
 class Page(object):
     """一个常驻 CDP 页会话（测试期间复用，减少建连抖动）。"""
 
-    def __init__(self, port=None, mode=None):
-        """mode: headless（默认，独立 Chrome，不碰用户窗口）| real（显式端口）。"""
+    def __init__(self, port=None, mode=None, regression=True):
+        """mode: headless（默认，独立 Chrome，不碰用户窗口）| real（显式端口）。
+        regression: headless 页是否带 ?regression=1（默认带——回归取用名只在回归页
+        可达）。False 时是正常使用形态的页面：模块导出不在 window 上，用于 L1 的
+        「不上 window」运行期验证。"""
         self._proc = None
         self._profile = None
+        self.regression = bool(regression)
         m = mode or MODE
         if m == "real":
             self.port = port or PORT
@@ -152,10 +173,14 @@ class Page(object):
         raise RuntimeError("headless 启动失败（3 次）：%r" % last_err)
 
     def _start_headless_once(self, chrome, url):
-        # 测试模式标记：页面据此禁用 pagehide 断开真实连接、禁用 recent 落盘
-        url += ("&" if "?" in url else "?") + "regression=1"
+        # 测试模式标记：页面据此禁用 pagehide 断开真实连接、禁用 recent 落盘；
+        # 全盘模块化阶段 3 起它还决定入口是否加载回归受控入口（web/js/regress.js）
+        if self.regression:
+            url += ("&" if "?" in url else "?") + "regression=1"
+        ready = READY if self.regression else _bp.BOOTED
         self.port = _free_port()
-        self._profile = tempfile.mkdtemp(prefix="reg-hl-")
+        # profile 落工程内（与 boot_probe.tmp_base 同口径，不进 C 盘系统临时目录）
+        self._profile = tempfile.mkdtemp(prefix="reg-hl-", dir=_bp.tmp_base())
         try:
             self._proc = subprocess.Popen(
                 [chrome, "--headless=new", "--remote-debugging-port=%d" % self.port,
@@ -178,9 +203,11 @@ class Page(object):
         except Exception:
             self._cleanup_proc()
             raise
-        # 等待页面就绪：_HG_VER 只是 inline 标记，模块/经典脚本仍可能未执行完
-        # （实测整套 L2 连跑时偶发 connections/_HG 未定义——就绪判定过宽）。
-        # 要求真正的全局入口就绪：base.js 的 window._HG + util.js 的 connections。
+        # 等待页面就绪（全盘模块化阶段 3）：入口模块图求值完成（回归页还要等回归
+        # 入口挂好）——判据是 boot_probe.READY / BOOTED（见文件头）。原来要求
+        # `typeof window._HG==='object' && typeof connections==='object'`：后者是
+        # classic 时代的全局词法绑定，现在 connections 是模块导出、不是全局，
+        # 照原样判永远不就绪。
         end = time.time() + 25
         while time.time() < end:
             try:
@@ -188,13 +215,12 @@ class Page(object):
                 cs.__enter__()
                 try:
                     r = cs.send("Runtime.evaluate", {
-                        # connections 是经典脚本顶层 let（全局词法绑定，非 window 属性）
-                        "expression": "document.readyState==='complete' && !!window._HG_VER"
-                                      " && typeof window._HG==='object'"
-                                      " && typeof connections==='object'",
+                        "expression": ready,
                         "returnByValue": True}, timeout=5)
-                    if (r.get("result") or {}).get("value"):
+                    if (r.get("result") or {}).get("value") is True:
                         cs.__exit__(None, None, None)
+                        # 就绪后留一拍：首屏异步回调与 regress.js 之后的微任务跑完
+                        time.sleep(1.0)
                         return
                 finally:
                     try:
@@ -205,6 +231,29 @@ class Page(object):
                 pass
             time.sleep(0.5)
         raise RuntimeError("headless 页面未就绪（%s）" % url)
+
+    # ---- 回归取用名（只在回归页有意义）----
+    def regress_types(self):
+        """回归名单里每个名字在 window 上的状态（boot_probe.types_expr 的结果）。"""
+        return json.loads(self.ev(types_expr(regress_names(), regress_lazy())) or "{}")
+
+    def regress_unreachable(self):
+        return unreachable(self.regress_types())
+
+    def regress_writable_roundtrip(self):
+        """回归名单里的可写名字（regress.js 的 WRITABLE）读出来再写回去不抛。
+        返回 [(name, 错误描述)]，空表全部正常。"""
+        bad = []
+        for n in sorted(regress_lazy()):
+            try:
+                r = self.ev(
+                    "(function(){var v=window[%s];try{window[%s]=v;}catch(e){return 'set:'+e.message;}"
+                    "return 'ok';})()" % (json.dumps(n), json.dumps(n)))
+                if r != "ok":
+                    bad.append((n, r))
+            except Exception as e:
+                bad.append((n, repr(e)))
+        return bad
 
     # ---- 求值 ----
     def ev(self, expr, timeout=30.0, await_promise=False):
@@ -277,16 +326,9 @@ class Page(object):
             return "截图失败: %r" % (e,)
 
     def _cleanup_proc(self):
-        if self._proc is not None:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=5)
-            except Exception:
-                try:
-                    self._proc.kill()
-                except Exception:
-                    pass
-            self._proc = None
+        # 整棵进程树一起收（启动器先退时子进程会留着，见 boot_probe.kill_tree）
+        _bp.kill_tree(self._proc)
+        self._proc = None
         if self._profile:
             try:
                 shutil.rmtree(self._profile, ignore_errors=True)

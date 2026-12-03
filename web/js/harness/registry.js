@@ -15,6 +15,10 @@
   // registry Sync 与 v4bridge._agentsColdSync 共用本判据（后者经 _g 取），
   // 否则两条链拉同一接口、谁后到谁赢：Sync 无闸会把 5 分钟长思考直接落
   // done（a91「后台在跑无条件同步」被破）。
+import { _HG } from './base.js';
+import { _hgAgentRowBindAid } from './tools.js';
+import { _hgAgentRowFindByDesc, _hgAgentRowTimerRestart } from './sessions.js';
+import { renderSideStatus } from './panel.js';
   var _REG_STALE_MS = 30 * 60 * 1000;
   // sAt（可选）= 本轮续派发出的时刻。给了就带轮次栅栏：服务端时间早于它
   // = 看到的是**上一轮**的终态（续派新轮刚起、投影没追上），不得落定。
@@ -362,9 +366,5 @@
     }, 2000);
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgAg = _hgAg;
-window._regInterruptedStale = _regInterruptedStale;
-window._hgRegSync = _hgRegSync;
-window._hgRegSyncSoon = _hgRegSyncSoon;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgAg, _regInterruptedStale, _hgRegSync, _hgRegSyncSoon };

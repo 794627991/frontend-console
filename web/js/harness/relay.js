@@ -1,4 +1,14 @@
 // harness relay.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { _hgFlow, _hgScrollBottom } from './state.js';
+import { _HG } from './base.js';
+import { renderMd } from './ask-md.js';
+import { _turnHeadSubPaint, addRow, grpEnsure } from './groups.js';
+import { _hgFmtDur, endThinking } from './hist.js';
+import { _tlExpFlush, _tlPlace, closeRun } from './tools.js';
+import { actWord } from './fx.js';
+import { _hgLocalResendPeer, _hgPeerLines, renderSideStatus } from './panel.js';
   function _hgGrantRewind() {
     // v3.5.78（用户需求「所有回合的结论都可回滚」）：逐组授予——每回合组的
     // 根区最后一条正文=该回合结论（中间正文定稿时已折进 tl 或被组内收回，
@@ -525,25 +535,7 @@
     actWord(null);
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgCompactionEnd = _hgCompactionEnd;
-window._hgGrantRewind = _hgGrantRewind;
-window._hgPeerLineStop = _hgPeerLineStop;
-window._hgPeerStaleSweep = _hgPeerStaleSweep;
-window._hgPeerTimerStart = _hgPeerTimerStart;
-window._hgPeerWaitStop = _hgPeerWaitStop;
-window._hgVisionCardBuild = _hgVisionCardBuild;
-window._hgVisionFillBody = _hgVisionFillBody;
-window._hgVisionResult = _hgVisionResult;
-window._hgVisionSweep = _hgVisionSweep;
-window.renderAudit = renderAudit;
-window.renderCompaction = renderCompaction;
-window.renderExit = renderExit;
-window.renderPeer = renderPeer;
-window.renderPeerRelay = renderPeerRelay;
-window.renderRaw = renderRaw;
-window.renderRenew = renderRenew;
-window.renderSwitch = renderSwitch;
-window.renderSysNote = renderSysNote;
-window.renderVisionRelayHist = renderVisionRelayHist;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgCompactionEnd, _hgGrantRewind, _hgPeerLineStop, _hgPeerStaleSweep, _hgPeerTimerStart, _hgPeerWaitStop, _hgVisionCardBuild, _hgVisionFillBody };
+export { _hgVisionResult, _hgVisionSweep, renderAudit, renderCompaction, renderExit, renderPeer, renderPeerRelay, renderRaw };
+export { renderRenew, renderSwitch, renderSysNote, renderVisionRelayHist };

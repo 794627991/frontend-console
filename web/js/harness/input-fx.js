@@ -1,4 +1,9 @@
 // harness input-fx.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO16 } from '../core/icons.js';
+import { esc, showBanner } from '../core/util.js';
+import { _hgAttsEl, _hgConn, _hgInput, _hgMentionEl, _hgOverlayEl, _hgWrap } from './state.js';
+import { _HARNESS_IMG_EXT, _HG } from './base.js';
+import { openLightbox } from './ask-md.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
   function _hgMentionReset() { _HG_MENTION_FILES.length = 0; }
   function closeMention() {
@@ -153,16 +158,6 @@
     return p;
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgMentionReset = _hgMentionReset;
-window.clearAtts = clearAtts;
-window.closeMention = closeMention;
-window.closePop = closePop;
-window.handleMentionKey = handleMentionKey;
-window.openPop = openPop;
-window.renderAtts = renderAtts;
-window.renderOverlay = renderOverlay;
-window.selectMention = selectMention;
-window.updateMention = updateMention;
-window.uploadFiles = uploadFiles;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgMentionReset, clearAtts, closeMention, closePop, handleMentionKey, openPop, renderAtts, renderOverlay };
+export { selectMention, updateMention, uploadFiles };

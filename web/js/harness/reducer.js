@@ -3,6 +3,10 @@
   // 纪律与后端 src/eventlog/reducer.py 同款：_HG.proj 只由事件信封归约得到，
   // SSE live 流与 /events proj 种子走同一入口；本文件不碰 DOM 状态机（面板
   // 渲染仍归 13-panel 的 rAF 合并器，这里只管状态+触发 renderSideStatus）。
+import { esc } from '../core/util.js';
+import { _hgFlow, _hgScrollBottom } from './state.js';
+import { _HG } from './base.js';
+import { _hgQueueKey, renderQueue } from './sessions.js';
   function _hgEmptyTools() {
     return { calls: 0, reads: 0, searches: 0, edits: 0, bash: 0, agents: 0 };
   }
@@ -287,10 +291,5 @@
     return out.join('');
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgProjInit = _hgProjInit;
-window._hgQueueSeed = _hgQueueSeed;
-window._hgReduce = _hgReduce;
-window._hgSpinShow = _hgSpinShow;
-window._hgToolBadges = _hgToolBadges;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgProjInit, _hgQueueSeed, _hgReduce, _hgSpinShow, _hgToolBadges };

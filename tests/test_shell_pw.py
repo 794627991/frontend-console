@@ -90,7 +90,7 @@ def test_store_uses_safe_storage_only():
 
 
 def test_ui_auto_flow_no_manager_no_keePass():
-    ui = _read('web/js/web-panel.js')
+    ui = _read('web/js/net/web-panel.js')
     assert 'data-web="pw"' in ui
     # 🔑 保留：当前站点菜单（填充/显示/删除），不再有全站内置库/建库卡
     assert "pwBtn.style.display = 'none'" not in ui

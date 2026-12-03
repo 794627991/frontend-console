@@ -5,6 +5,19 @@
   // 全部是 effect，不进 reducer）。订阅回调 rAF 合并（13-panel renderSideStatus
   // 同款先例）。live 与冷读（coldAdapter 产同一 FEV）共用 dispatch——
   // 「流式和重渲完全统一」的落点。
+import { apiPost, showBanner } from '../core/util.js';
+import { _hgFlow } from './state.js';
+import { _HG } from './base.js';
+import { askDone, askRender } from './ask-md.js';
+import { grpEnsure, grpFinalize, phResume, renderAsst, renderUser } from './groups.js';
+import { _hgVisionResult, renderAudit, renderExit, renderPeer, renderRaw, renderRenew,
+  renderSwitch, renderSysNote } from './relay.js';
+import { appendThinking, endThinking, startThinking } from './hist.js';
+import { closeRun } from './tools.js';
+import { setBusy } from './fx.js';
+import { renderQueue } from './sessions.js';
+import { renderSideStatus } from './panel.js';
+import { _hgProjInit, _hgReduce } from './reducer.js';
   const _HG_STORE = {
     subs: [],            // 订阅回调列表 fn(dirtyKeys[])
     _raf: 0,
@@ -184,7 +197,5 @@
     if (fx.length) _HG_STORE.mark('proj');
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgDispatch = _hgDispatch;
-window._hgEntryCursorReset = _hgEntryCursorReset;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgDispatch, _hgEntryCursorReset };

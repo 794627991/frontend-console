@@ -13,7 +13,7 @@
 链路：壳在 AI 浏览器分区与网页标签页分区的 session 上监听 will-download →
 setSavePath 到下载目录（同名加序号、不覆盖；文件名清洗）→ 每个阶段 POST
 /api/downloads/report → 这里登记，并经 SSE（kind="download"）推给顶栏的下载
-面板（web/js/downloads.js：进度条、完成提示、打开 / 取消）。AI 用
+面板（web/js/net/downloads.js：进度条、完成提示、打开 / 取消）。AI 用
 browser_downloads 拿真实路径与状态。
 
 边界：

@@ -2,7 +2,10 @@
 // 数据源：后端 /api/skills/*（src/skills_repo.py，skills.sh 网页适配）。
 // 交互约定：卡片渐进汉化（前 24 条批量元数据翻译）、中文搜索自动英译、
 // 已安装区勾选导出离线包；详情页 markdown-it 渲染 + 中英切换。
-'use strict';
+import { ICO16 } from '../core/icons.js';
+import { esc, showBanner } from '../core/util.js';
+import { _hgWrap } from './state.js';
+import { hgModal } from './modal.js';
 
 const SK = {
   root: null, view: 'home', tab: 'top', topic: '全部', q: '', qEn: '',
@@ -618,6 +621,5 @@ function skDetailZh() {
     });
 }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window.skRepoOpen = skRepoOpen;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { skRepoOpen };

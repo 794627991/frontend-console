@@ -18,8 +18,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "tests", "js", "eslint-baseline.json")
 
 
-def _run_lint():
-    """跑 eslint，返回 {file: [(line, rule, msg), ...]}（只收 error）。"""
+def _run_lint(target_root=None):
+    """跑 eslint，返回 {file: [(line, rule, msg), ...]}（只收 error）。
+
+    target_root：要 lint 的工程根（默认本工程）。变异自检传沙箱副本——eslint 的
+    入口与配置永远用本工程的，只有 cwd 与被扫的 web/js 指向那个根；结果里的路径
+    相对该根，与基线的键同口径。"""
+    root = os.path.abspath(target_root or ROOT)
     # Windows 上 npx 是 .cmd，subprocess 不认 shell=False 直调 → 用 node 直跑
     # eslint 入口（node_modules/.bin/eslint 是 shell 脚本，同样不行）。
     entry = os.path.join(ROOT, "tools", "js-tooling", "node_modules",
@@ -29,7 +34,7 @@ def _run_lint():
         raise SystemExit("找不到 eslint：先跑 npm install")
     out = subprocess.run(["node", entry, "--config", config,
                           "web/js", "-f", "json"],
-                         cwd=ROOT, capture_output=True)
+                         cwd=root, capture_output=True)
     raw = out.stdout.decode("utf-8", "replace").strip()
     if not raw:
         return {}
@@ -42,7 +47,7 @@ def _run_lint():
             "基线门禁会空转" % len(data))
     result = {}
     for item in data:
-        rel = os.path.relpath(item["filePath"], ROOT).replace(os.sep, "/")
+        rel = os.path.relpath(item["filePath"], root).replace(os.sep, "/")
         errs = [(m["line"], m.get("ruleId"), m["message"])
                 for m in item["messages"] if m["severity"] == 2]
         if errs:
@@ -58,6 +63,21 @@ def _load_baseline():
         return {}
 
 
+def new_errors(target_root=None):
+    """返回 (基线未覆盖的新增 error [(文件, 行, 规则, 消息)], 当前全部 error 的统计)。
+    只读，不写任何文件——守卫与变异自检都调它（tests/test_js_tooling.py 在沙箱副本上
+    验证门禁拦得住，不再就地改真实源码）。"""
+    current = _run_lint(target_root)
+    base = _load_baseline()
+    base_keys = {(f, ln, r) for f, errs in base.items() for ln, r, _ in errs}
+    new = []
+    for fname, errs in current.items():
+        for line, rule, msg in errs:
+            if (fname, line, rule) not in base_keys:
+                new.append((fname, line, rule, msg))
+    return new, {"base": sum(len(v) for v in base.values()), "current": sum(len(v) for v in current.values())}
+
+
 def main():
     update = "--update" in sys.argv
     current = _run_lint()
@@ -71,17 +91,11 @@ def main():
               % (total, len(current)))
         return 0
 
-    base = _load_baseline()
-    base_keys = {(f, ln, r) for f, errs in base.items() for ln, r, _ in errs}
-    new = []
-    for fname, errs in current.items():
-        for line, rule, msg in errs:
-            if (fname, line, rule) not in base_keys:
-                new.append((fname, line, rule, msg))
+    new, stat = new_errors()
 
     if not new:
         print("通过：无新增 error（基线 %d 条，当前 %d 条）"
-              % (sum(len(v) for v in base.values()), total))
+              % (stat["base"], total))
         return 0
 
     print("新增 %d 个 error（基线未覆盖）：" % len(new))

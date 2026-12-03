@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""文档锚点语法的 Python 版（与 web/js/docview/anchor.js 同语义）。
+"""文档锚点语法的 Python 版（与 web/js/doc/view/anchor.js 同语义）。
 
 为什么后端也要一份：`read_document` 分页、`search_document` 定位都要在
 **不等前端**的情况下算锚点，MCP 工具进程里没有浏览器。两份实现必须行为

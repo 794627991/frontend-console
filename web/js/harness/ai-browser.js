@@ -25,6 +25,11 @@
 //   · 转后台态时让网页视图失焦；网页渲染进程崩溃时自动重载并回到「未连接」；
 //   · 后台态下长时间没有 AI 操作就拆掉舞台（释放网页渲染进程）。
 
+import { shell } from '../core/shell.js';
+import { ICO16 } from '../core/icons.js';
+import { onUiAction } from '../core/sense.js';
+import { _sub, _subActivate, _subShow, _subTabsPaint } from './subpane.js';
+import { buildClaudeHarnessTab } from './main.js';
 const AIBR_TID = '__aibr__';
 // 与 electron/main.js（AIBR_PARTITION）、src/harness/ai_browser.py（PARTITION）三处对齐
 const AIBR_PARTITION = 'persist:fc-ai-browser';
@@ -32,7 +37,8 @@ const AIBR_IDLE = '等待 AI 操作';
 const AIBR_IDLE_MS = 5000;      // 这么久没有新操作：状态条回空闲、光标淡出
 // 后台态下这么久没有 AI 操作就拆舞台：网页渲染进程常驻不便宜（页面里的视频、
 // 音频、定时器都会继续跑），而用户既没在看、AI 也没在用。前台态（用户正看着）
-// 不拆。数值挂在 window.AI_BR.reapMs 上，隔离验证时可调小
+// 不拆。数值在本模块导出的 AI_BR.reapMs 上（全盘模块化阶段 3：原挂
+// window.AI_BR），隔离验证时可调小
 const AIBR_REAP_MS = 10 * 60 * 1000;
 // 视口预设与显示缩放（2026-12-01 用户需求：「zcode 的 AI 浏览器是自动缩放的，但是
 // 我们的 AI 浏览器是整个铺开了」；用户定：默认 1280×720，缩放有「适应窗口 / 平铺 /
@@ -152,17 +158,17 @@ function _wire(wv) {
     _S.crashed = true;
     setTimeout(() => { try { wv.reload(); } catch (_) {} }, 300);
   });
-  if (window.fcShell && typeof window.fcShell.onAiBrowserOpenUrl === 'function') {
-    window.fcShell.onAiBrowserOpenUrl((u) => { try { wv.loadURL(u); } catch (_) {} });
+  if (shell.available && shell.has('onAiBrowserOpenUrl')) {
+    shell.onAiBrowserOpenUrl((u) => { try { wv.loadURL(u); } catch (_) {} });
   }
 }
 
 async function _attach(force) {
   if (_S.attBusy || (_S.attached && !force)) return;
-  if (!(window.fcShell && typeof window.fcShell.aiBrowserAttach === 'function')) return;
+  if (!(shell.available && shell.has('aiBrowserAttach'))) return;
   _S.attBusy = true;
   try {
-    const r = await window.fcShell.aiBrowserAttach(_S.wv.getWebContentsId());
+    const r = await shell.aiBrowserAttach(_S.wv.getWebContentsId());
     // 只认壳明确回的 ok：壳在后端没确认登记时也会回失败，这里不能再默认成功
     _S.attached = !!(r && r.ok === true);
     if (!_S.attached) console.warn('[ai-browser] 视图登记失败：', (r && r.err) || r);
@@ -200,7 +206,7 @@ function _observeSlot() {
 
 // ---- 面板：分屏里的伪 tab（占位框 + 工具栏 + 状态条）----
 function _ensurePane() {
-  const sub = window._sub;
+  const sub = _sub;
   const body = document.querySelector('[data-hg-subbody]');
   if (!sub || !body) return false;                  // AI 会话页不在
   const old = sub.tabs[AIBR_TID];
@@ -270,7 +276,7 @@ function _ensurePane() {
   _url(_wvUrl());
   _paintViewbar();
   _loadView();
-  try { window._subTabsPaint(); } catch (_) {}
+  try { _subTabsPaint(); } catch (_) {}
   _observeSlot();
   // 面板可能被别人整个移除（用户点 tab 上的 ✕、切会话清场、被逐出）：占位框
   // 一脱离 DOM，ResizeObserver 就不再报告——舞台会以不透明、吃鼠标的前台态
@@ -353,27 +359,27 @@ function _saveView() {
 }
 
 function open() {
-  if (!(window.fcShell && typeof window.fcShell.aiBrowserAttach === 'function')) return;   // 非壳形态
+  if (!(shell.available && shell.has('aiBrowserAttach'))) return;   // 非壳形态
   // 上次网页视图崩溃后自动重载没能救回来（crashed 没被 dom-ready 复位）：节点还在
   // 但已是死的，_ensureStage 见节点在就不重建——先拆掉，给 AI 一个新视图
   if (_S.stage && _S.crashed) _teardownStage();
   _ensureStage();
   // 用户拍板：AI 一开始操作就自动展开。没停在 AI 会话页就切过去（没有就建）
-  if (typeof window.buildClaudeHarnessTab === 'function') {
-    try { window.buildClaudeHarnessTab({}); } catch (_) {}
+  if (typeof buildClaudeHarnessTab === 'function') {
+    try { buildClaudeHarnessTab({}); } catch (_) {}
   }
   // 逐步兜底：面板创建失败不能连累后面的展开与同步（调用方 sense.js 的 SSE
   // 回调有总兜底的 try/catch，这里抛出去只会被静默吞掉，什么都看不见）
   let hasPane = false;
   try { hasPane = _ensurePane(); } catch (e) { console.warn('[ai-browser] 面板创建失败', e); }
-  if (!hasPane && !(window._sub && window._sub.tabs)) return;
+  if (!hasPane && !(_sub && _sub.tabs)) return;
   try {
     // 第二个参数是「用户动作」标记：AI 自动展开不是用户动作，不能把会话记成
     // 「想让分屏开着」——那会让用户亲手关掉的分屏在切回会话时自己弹出来
     // （subpane._subShow 的 userIntent / a638 的用户关闭意图优先）
-    window._subShow(AIBR_TID, false);
-    window._sub.manual = true;      // AI 在用：回合终结不自动收起（subpane._subEnd）
-    window._subActivate(AIBR_TID);
+    _subShow(AIBR_TID, false);
+    _sub.manual = true;      // AI 在用：回合终结不自动收起（subpane._subEnd）
+    _subActivate(AIBR_TID);
   } catch (e) { console.warn('[ai-browser] 展开分屏失败', e); }
   _attach(true);                    // 后端重启过登记表时会再要一次：重新登记是幂等的
   _queueSync();
@@ -480,7 +486,7 @@ document.addEventListener('transitionend', _queueSync, true);
 function _touchReap() {
   if (_S.reapT) { clearTimeout(_S.reapT); _S.reapT = 0; }
   if (!_S.stage || _S.front) return;         // 前台态：用户正看着，不回收
-  const ms = (window.AI_BR && window.AI_BR.reapMs) || AIBR_REAP_MS;
+  const ms = (AI_BR && AI_BR.reapMs) || AIBR_REAP_MS;
   _S.reapT = setTimeout(_reapStage, ms);
 }
 
@@ -622,7 +628,7 @@ function state() {
     front: _S.front, attached: _S.attached, crashed: _S.crashed,
     ro: !!(_S.ro && _S.roObs === _S.slot),     // 尺寸观察器在盯着占位框（舞台跟随的前提）
     pane: !!(_S.pane && _S.pane.isConnected),
-    active: (window._sub && window._sub.active) || null,
+    active: (_sub && _sub.active) || null,
     slot: r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null,
     // 前台态的显示缩放与网页视图的布局尺寸（_fit 的结果；后台态 1 / 样式表的 1280×800）
     scale: _S.scale,
@@ -633,4 +639,13 @@ function state() {
   };
 }
 
-window.AI_BR = { open, op, state, reapMs: AIBR_REAP_MS };
+const AI_BR = { open, op, state, reapMs: AIBR_REAP_MS };
+
+// 全盘模块化阶段 3（M2）：后端 src/harness/ai_browser.py 推来的两条指令——
+// 展开分屏 / 操作指示（光标、点击涟漪、状态条）——登记到指令总线
+// （core/sense.js）。AI_BR 是本模块的导出，经 import 取用（不再挂 window）
+onUiAction('ai_browser_open', () => { if (AI_BR) AI_BR.open(); });
+onUiAction('ai_browser_op', (it) => { if (AI_BR) AI_BR.op(it); });
+
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { AI_BR };

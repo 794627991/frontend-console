@@ -10,7 +10,12 @@
 //   node tools/js-tooling/run.mjs lint
 //   node tools/js-tooling/run.mjs lint:baseline
 //   node tools/js-tooling/run.mjs test
+//   node tools/js-tooling/run.mjs analyze [--json]    前端模块图体检（守卫与依赖图工具共用它）
+//   node tools/js-tooling/run.mjs regress [--check]   生成回归受控入口 web/js/regress.js
+//   node tools/js-tooling/run.mjs shell               壳桥两侧对照（preload fcShell ↔ core/shell.js）
+//   node tools/js-tooling/run.mjs guards [--all]     列出恒真的 import 守卫（不阻断）
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';   // 顶层导入：test 任务也要用（原先只在 lint:baseline 分支里块级导入，test 必报 fs is not defined）
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -35,7 +40,6 @@ if (task === 'lint') {
   const code = await run(process.execPath, [eslint, '--config', config, 'web/js'], {});
   process.exit(code);
 } else if (task === 'lint:baseline') {
-  const fs = await import('node:fs');
   const outPath = path.join(ROOT, 'tests', 'js', 'eslint-raw.json');
   const p = spawn(process.execPath, [eslint, '--config', config, 'web/js', '-f', 'json'],
                   { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -53,7 +57,32 @@ if (task === 'lint') {
     .map((n) => path.relative(ROOT, path.join(dir, n)));
   const code = await run(process.execPath, ['--test', ...files], {});
   process.exit(code);
+} else if (task === 'analyze') {
+  // 前端模块图体检（全盘模块化阶段 3.4）。守卫（tests/test_module_exports.py、
+  // L0）与依赖图工具经 --json 消费同一份输出，不在各处各写一套解析
+  const { default: r } = await import('./analyze-modules.mjs');
+  if (process.argv.includes('--json')) {
+    process.stdout.write(JSON.stringify(r));
+  } else {
+    console.log(`模块 ${r.files} 个（入口 ${r.entry.join(', ')}；可达 ${r.reachable}）；域间环 ${r.domainCycles.length}；文件级环 ${r.fileCycles.length} 个`);
+    for (const [k, v] of Object.entries(r.problems)) console.log(`  ${k}：${v.length}`), v.slice(0, 6).forEach((x) => console.log('     ' + JSON.stringify(x)));
+    if (r.externalUnused && r.externalUnused.length) console.log('  外部名单里没被引用的条目（死条目，不拦）：' + r.externalUnused.join(' '));
+    console.log('结论:', r.ok ? 'PASS' : 'FAIL');
+  }
+  process.exit(r.ok ? 0 : 1);
+} else if (task === 'regress') {
+  // 生成回归受控入口 web/js/regress.js（--check：只比对，守卫用）
+  await import('./gen-regress.mjs');
+} else if (task === 'shell') {
+  // 壳桥两侧对照：electron/preload.js 的 fcShell ↔ web/js/core/shell.js
+  const { fileURLToPath } = await import('node:url');
+  const code = await run(process.execPath, [path.join(HERE, 'shell-bridge.mjs')], {});
+  process.exit(code);
+} else if (task === 'guards') {
+  // 列出恒真的 import 守卫（classic 时代的加载顺序防御，ESM 下恒真）。只列出，不阻断
+  const { fileURLToPath } = await import('node:url');
+  await run(process.execPath, [path.join(HERE, 'dead-guards.mjs'), ...process.argv.slice(3)], {});
 } else {
-  console.error('未知任务：' + task + '（可用：lint / lint:baseline / test）');
+  console.error('未知任务：' + task + '（可用：lint / lint:baseline / test / analyze / regress / shell / guards）');
   process.exit(2);
 }

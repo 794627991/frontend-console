@@ -17,7 +17,19 @@
 // 跨会话跳转（抽屉点其他会话）= RO_view：同场重渲（不回主视图）。
 // 变更类操作（回滚/重发/编辑重发）在主层 handler 内被 readonly 守卫拦截。
 // ============================================================
-'use strict';
+import { ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { _hgFlow, _hgScrollBottom, _hgSseResetLocal, set__hgFlow } from './state.js';
+import { _HG } from './base.js';
+import { grpFinalize, phResume } from './groups.js';
+import { _hgPeerWaitStop } from './relay.js';
+import { actStop } from './fx.js';
+import { V4Main } from './v4main.js';
+import { _hgRplRebuild, _histFetch, _histRender } from './histcache.js';
+import { _hgLiveAgentsRestore } from './sessions.js';
+import { renderSideStatus } from './panel.js';
+import { _subDirOpen } from './subpane.js';
+import { _hgRailActiveRaf, _hgRailSync } from './main.js';
 
 let _ro = null;   // {sid, gen, root, drawer, drawerList, fw, flow, rail, busyTimer, fc, fc2, snapPeerSent}
 
@@ -103,7 +115,7 @@ function RO_enter(sid, deps) {
     rail.classList.add('show');   // .hg-rail 默认 display:none，需 .show 才可见
   }
   // _hgFlow 指向 RO 容器 + 清目标会话态（主会话态退出时 _hgSseRebuild 全量重建）
-  _hgFlow = _ro.flow;
+  set__hgFlow(_ro.flow);
   if (typeof _hgSseResetLocal === 'function') _hgSseResetLocal();
   _HG.histAll = null; _HG.histLive = false; _HG.histStart = 0; _HG.histCursor = 0;
   // v3.5.69（用户 v3.5.65 拍板「默认打开」恢复）：进只读即开会话列表抽屉
@@ -132,7 +144,7 @@ function RO_view(sid) {
     .then(j => {
       // 守卫：readonly 已退 / 已切别的会话（gen 变）——迟到渲染弃
       if (!j || !j.ok || _HG.readonly !== sid || !_ro || _ro.sid !== sid || _ro.gen !== gen) return;
-      _hgFlow = _ro.flow;
+      set__hgFlow(_ro.flow);
       if (typeof _hgSseResetLocal === 'function') _hgSseResetLocal();
       _HG.histAll = null; _HG.histLive = false; _HG.histStart = 0; _HG.histCursor = 0;
       if (!j.lines.length) {
@@ -230,7 +242,7 @@ function RO_exit(force) {
   if (cardwrap) cardwrap.style.display = '';
   if (roSub) roSub.style.display = roSubDisp;
   // _hgFlow 指回主 flow（rebuild 的 resetLocal 清的是它）
-  _hgFlow = document.querySelector('[data-hg-flow]');
+  set__hgFlow(document.querySelector('[data-hg-flow]'));
   // v3.5.215（用户实锤「退出只读也有白屏过程」）：退出不做清场重放——
   // 主 flow 旧 DOM 本就完整（RO 只隐藏未清空），先直接显示（无白屏），
   // 后台拉转写有增长→窗口重渲一次做对（keepDom 原子换入；busy 传
@@ -285,4 +297,7 @@ document.addEventListener('click', (e) => {
 });
 
 // 全局暴露（20-main 入口传 deps 调用）
-window.HgRO = { enter: RO_enter, exit: RO_exit };
+const HgRO = { enter: RO_enter, exit: RO_exit };
+
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { HgRO };

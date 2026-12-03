@@ -1,4 +1,57 @@
 // harness main(v3.0):buildClaudeHarnessTab 语句体+壳——DOM 拼装/事件绑定/散落赋值。
+import { ICO, ICO16 } from '../core/icons.js';
+import { apiPost, connections, esc, showBanner, tabs, termArea } from '../core/util.js';
+import { _initTabDrag, registerTabKind, switchTab } from '../core/tabs.js';
+import { onUiAction } from '../core/sense.js';
+import { harnessSnipStart } from './snip.js';
+import { DocView, _subDocOpenTids } from '../doc/view/index.js';
+import { HgState } from './hgstate.js';
+import { _hgActEl, _hgAskDockEl, _hgAttsEl, _hgConn, _hgFileEl, _hgFlow, _hgInput,
+  _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
+  _hgScrollBottom, _hgSearchEl, _hgSendBtn, _hgTitleEl, _hgWrap, _histBusy, _railRaf,
+  _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl,
+  set__codeIO, set__dynRaf, set__hgActEl, set__hgAskDockEl, set__hgAttsEl, set__hgConn,
+  set__hgCostEl, set__hgCtxInFlight, set__hgCwdEl, set__hgFileEl, set__hgFlow,
+  set__hgInput, set__hgJumpBtm, set__hgLeftNearBottom, set__hgListEl, set__hgMentionEl,
+  set__hgOverlayEl, set__hgQ, set__hgRailEl, set__hgScrollBottom, set__hgSearchEl,
+  set__hgSendBtn, set__hgStateEl, set__hgTitleEl, set__hgWrap, set__histBusy,
+  set__railRaf, set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
+  set_dynEl, set_qDrag, set_queueEl, set_quoteBodyEl, set_quoteEl, set_visBtnEl,
+  set_visIndEl, visIndEl } from './state.js';
+import { _HARNESS_IMG_EXT, _HG, _HG_EYE, _harnessRelTime } from './base.js';
+import { askCheckDone, askPage, askPick, askSubmit, copyText, openLightbox } from './ask-md.js';
+import { _hgGrantRewind, _hgPeerStaleSweep, _hgPeerTimerStart, _hgVisionFillBody } from './relay.js';
+import { _hgFmtDur, _histLazyDrop, _histLazyFill, isNearBottom } from './hist.js';
+import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
+import { _hgPinIntrinsicHeights } from './histcache.js';
+import { _hgQueueKey, _peerDesc, qEndDrag, queuePush, refreshSessions, renderQueue,
+  setQuote, showWelcome, switchTo } from './sessions.js';
+import { _hgDynCapsulePaint, _hgRolesFetch, _subDrop, _subReopen, renderSideStatus } from './panel.js';
+import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _hgSubPctApply, _hgSubRegion, _sub,
+  _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirRowClick,
+  _subDynEnsure, _subDynOpen, _subIsPseudo, _subPanePctKey, _subReplay,
+  _subThinkPollTick, _subUserOpenMark } from './subpane.js';
+import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
+  handleSlashKey, newChat, renderList, send, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
+import { closePop, handleMentionKey, openPop, renderAtts, renderOverlay,
+  selectMention, updateMention, uploadFiles } from './input-fx.js';
+import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels, permChipLabel,
+  projChipLabel, setProj, thinkChipLabel } from './chips.js';
+import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
+import { hgPromptManager, hgVisionManager, openRolesCfg, paintVisionBtn } from './managers.js';
+import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
+import { _harnessClose, hgLoginRefresh, hgProxyRefreshState } from './shell.js';
+import { HgRO } from './readonly.js';
+import { skRepoOpen } from './skills.js';
+
+// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
+// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+let _APP_VER;
+let _hgDiag;
+let _hgDynTick;
+let _hgOpenModelPop;
+let _hgSubTailTick;
+let harnessAddFilesByPath;
 function buildClaudeHarnessTab(opts = {}) {
   for (const pid in connections) {
     const c = connections[pid];
@@ -11,7 +64,7 @@ function buildClaudeHarnessTab(opts = {}) {
   tab.innerHTML = `<span class="led"></span><span class="tab-ico claude-ico"></span><span class="label">Claude 对话</span><span class="baud"></span><span class="close" title="关闭">✕</span>`;
   tab.onclick = (e) => { if (e.target.classList.contains('close')) { e.stopPropagation(); _harnessClose(portId); return; } switchTab(portId); };
 
-  _hgWrap = document.createElement('div');
+  set__hgWrap(document.createElement('div'));
   _hgWrap.className = 'term-area';
   _hgWrap.dataset.portId = portId;
   _hgWrap.style.display = 'none';
@@ -136,14 +189,14 @@ function buildClaudeHarnessTab(opts = {}) {
   // 侧栏「机器人」按钮的指示灯/用户名在 shell.js 里 30s 轮询一次，且模块
   // 加载时的首拉发生在 harness DOM 存在之前（扑空）。这里 tab 建好后补拉
   // 一次，否则冷启打开对话要等最多 30s 才纠正成真实状态。
-  if (typeof window.hgLoginRefresh === 'function') setTimeout(window.hgLoginRefresh, 150);
+  if (typeof hgLoginRefresh === 'function') setTimeout(hgLoginRefresh, 150);
 
-  _hgConn = {
+  set__hgConn({
     portId,
     meta: { kind: 'harness', label: 'Claude 对话', cwd: '' },
     tab, wrap: _hgWrap,
     sse: null, onResumePoll: null,
-  };
+  });
   connections[portId] = _hgConn;
   _HG.conn = _hgConn;
   _HG.cache = {};
@@ -154,16 +207,16 @@ function buildClaudeHarnessTab(opts = {}) {
   _HG.think = null; _HG.grp = null; _HG.histNav = null; _HG.mention = null;
   switchTab(portId);
 
-  _hgQ = (s) => _hgWrap.querySelector(s);
-  _hgFlow = _hgQ('[data-hg-flow]'), _hgInput = _hgQ('[data-hg-input]'),
-        _hgAskDockEl = _hgQ('[data-hg-askdock]'),   // v3.4.61：ask 面板 dock（输入卡上方）
-        _hgJumpBtm = _hgQ('[data-hg-jumpbtm]'), _hgRailEl = _hgQ('[data-hg-rail]'),
-        _hgStateEl = _hgQ('[data-hg-state]'), _hgCostEl = _hgQ('[data-hg-cost]'),
-        _hgSendBtn = _hgQ('[data-hg-send]'), _hgTitleEl = _hgQ('[data-hg-title]'),
-        _hgCwdEl = _hgQ('[data-hg-cwd]'), _hgAttsEl = _hgQ('[data-hg-atts]'),
-        _hgListEl = _hgQ('[data-hg-sessions]'), _hgSearchEl = _hgQ('[data-hg-search]'),
-        _hgFileEl = _hgQ('[data-hg-file]'), _hgOverlayEl = _hgQ('[data-hg-overlay]'),
-        _hgMentionEl = _hgQ('[data-hg-mention]'), _hgActEl = _hgQ('[data-hg-activity]');
+  set__hgQ((s) => _hgWrap.querySelector(s));
+  set__hgFlow(_hgQ('[data-hg-flow]')), set__hgInput(_hgQ('[data-hg-input]')),
+        set__hgAskDockEl(_hgQ('[data-hg-askdock]')),   // v3.4.61：ask 面板 dock（输入卡上方）
+        set__hgJumpBtm(_hgQ('[data-hg-jumpbtm]')), set__hgRailEl(_hgQ('[data-hg-rail]')),
+        set__hgStateEl(_hgQ('[data-hg-state]')), set__hgCostEl(_hgQ('[data-hg-cost]')),
+        set__hgSendBtn(_hgQ('[data-hg-send]')), set__hgTitleEl(_hgQ('[data-hg-title]')),
+        set__hgCwdEl(_hgQ('[data-hg-cwd]')), set__hgAttsEl(_hgQ('[data-hg-atts]')),
+        set__hgListEl(_hgQ('[data-hg-sessions]')), set__hgSearchEl(_hgQ('[data-hg-search]')),
+        set__hgFileEl(_hgQ('[data-hg-file]')), set__hgOverlayEl(_hgQ('[data-hg-overlay]')),
+        set__hgMentionEl(_hgQ('[data-hg-mention]')), set__hgActEl(_hgQ('[data-hg-activity]'));
   _hgRailBind();   // v3.2.10：轨道点击绑定（builder 内元素就绪后）
   // v3.5.296（用户实锤「两个会话都在活跃，但看不出来该会话活跃」）：会话行
   // busy ● 只在 SSE 特定时机随 refreshSessions 重渲——非当前会话的 busy
@@ -188,7 +241,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 系统。全局环形日志（最近 60 条，时间+标签+消息），顶栏 ⓘ 钮点击弹出。
   // 重建/重渲/审计/自愈全路径埋点，替代控制台排查切回丢失问题
   _HG.diag = [];
-  window._hgDiag = function(tag, msg) {
+  _hgDiag = function(tag, msg) {
     try {
       var t = new Date();
       var ts = ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2) + ':' + ('0' + t.getSeconds()).slice(-2);
@@ -203,7 +256,7 @@ function buildClaudeHarnessTab(opts = {}) {
   fetch('/api/harness/version').then(r => r.json()).then(j => {
     if (!j || !j.ok || !j.harness) return;
     window._HG_VER = 'v' + j.harness;
-    window._APP_VER = j.app || '';
+    _APP_VER = j.app || '';
   }).catch(() => {});
   // a628（用户令「harness 的这个完全由 log 系统取代，ⓘ 标记可以删了」）：
   // 顶栏 ⓘ 诊断按钮删除——职能由后端 log 系统取代（启动行打 harness+工具
@@ -233,7 +286,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 原来只补 1 帧，够不上物化周期。改为高度还在变就继续钉，最多 8 帧
   //（约 130ms，用户来不及手动滚动）；高度稳定即停，零额外开销。
   let _hgSbRaf = 0, _hgSbN = 0, _hgSbH = -1;
-  _hgScrollBottom = (force) => {
+  set__hgScrollBottom((force) => {
     if (_HG.noScroll) return;   // v2.16：历史重建期间不滚（几百行逐行 append 会反复重排）
     // v2.20：用户翻上去看历史时不抢滚动条（用户实测「看之前思考时 AI 一回复
     // 就被拉到最下面」）。force=true（自己发消息、切会话回底）不受限。
@@ -258,7 +311,7 @@ function buildClaudeHarnessTab(opts = {}) {
       if (++_hgSbN < 8) _hgSbRaf = requestAnimationFrame(step);
     };
     _hgSbRaf = requestAnimationFrame(step);
-  };
+  });
 
   // ==================== 交互式提问卡片（v2.17）====================
   // 模型调 mcp__harness__ask_user → 后端 emit kind:'ask' → 这里渲染成可点选项。
@@ -278,7 +331,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== markdown / 代码块 ====================
   // v2.24 懒高亮：代码块进视口才增强+高亮（IntersectionObserver 单例，滚到
   // 哪亮到哪；懒抽屉点开时其内容也经此通道——挂在视口内的即刻触发）
-  _codeIO = null;
+  set__codeIO(null);
 
   // ==================== 附件 chip / 图片预览 ====================
 
@@ -381,7 +434,7 @@ function buildClaudeHarnessTab(opts = {}) {
       const cwd = (_HG && _HG.cwd) || '';
       if (cwd) path = cwd.replace(/[\\/]$/, '') + '\\' + path.replace(/^[\\/]+/, '');
     }
-    const DV = window.DocView;
+    const DV = DocView;
     if (!DV || !DV.openInHarness) { showBanner('文档预览模块未加载', 3000); return; }
     try {
       const r = await fetch('/api/file_info', {
@@ -950,12 +1003,12 @@ function buildClaudeHarnessTab(opts = {}) {
   // MutationObserver 盯容器 style（正是 switchTab 翻 display 的位置），
   // 离开时记下是否贴底，切回时若贴底强制回底一次（双 rAF 等 display:flex
   // 生效、布局回填后再滚，否则又算出 0 尺寸）。翻历史中切走的不拽底。
-  _hgLeftNearBottom = false;
+  set__hgLeftNearBottom(false);
   new MutationObserver(() => {
     if (_hgWrap.style.display === 'none') {
-      _hgLeftNearBottom = isNearBottom();
+      set__hgLeftNearBottom(isNearBottom());
     } else if (_hgLeftNearBottom) {
-      _hgLeftNearBottom = false;
+      set__hgLeftNearBottom(false);
       requestAnimationFrame(() => requestAnimationFrame(() => _hgScrollBottom(true)));
     }
     // a272（用户实锤「打开终端再切回 claude 导轨立即异常」）：claude 容器
@@ -1008,7 +1061,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // v2.21：改为 5s 定时轮询（用户要求实时刷新）——后端 /ctx 是 jsonl 尾部
   // 1MB 倒扫，单次几毫秒，5s 一次无性能感；生成中 jsonl 也在流式落盘，
   // 能看到上下文实时增长。页面隐藏时跳过、上一请求未回时不再叠加。
-  _hgCtxInFlight = false;
+  set__hgCtxInFlight(false);
   setInterval(() => { if (!document.hidden) _hgCtxPoll(); }, 5000);
 
   // busy 自愈（a142 复装·v4 版）：事件丢失/竞态让 _HG.busy 与后端脱节时
@@ -1050,7 +1103,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 由 _histLazyLineOk 懒填点校验兜底（填错之前拦下）；降级态下的懒填走
   // 同款指纹/stale 校验，绝不喂错位账目。
 
-  _histBusy = false;   // 重渲期间防 scroll 重入
+  set__histBusy(false);   // 重渲期间防 scroll 重入
   // v2.37R4（DOM 收缩）：增量摘头——目标保留尾部 HIST_PAGE 行。按行尾戳
   // （dataset.hEnd，_histRender 逐行落）划组：无戳孩子属于下一个带戳孩子
   // （同一条线的先导元素），整组同进退。无任何戳（旧快照 DOM）=安全放弃。
@@ -1157,7 +1210,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // ——唯一入口=归档提示点击（04-groups 经全局事件转发，fc/fc2 闭包内私有）
   document.addEventListener('hg-ro-enter', () => {
     if (_HG.readonly || !_HG.sid) return;
-    window.HgRO && HgRO.enter(_HG.sid, { fc: _hgFlowClick, fc2: _hgFlowClick2 });
+    HgRO && HgRO.enter(_HG.sid, { fc: _hgFlowClick, fc2: _hgFlowClick2 });
   });
 
   // ==================== v2.3.11 只读模式（独立积木 harness-readonly.js）====================
@@ -1190,13 +1243,13 @@ function buildClaudeHarnessTab(opts = {}) {
   // 输入卡上方出现排队条（⠿ 草稿缩略 + ↑立即 / ✎编辑 / 🗑删除），当前
   // 回复结束（result/interrupted → setBusy(false)）自动依序发送。
   // 队列按 sid 隔离，切会话各看各的。
-  queueEl = _hgQ('[data-hg-queue]');
+  set_queueEl(_hgQ('[data-hg-queue]'));
   // ==================== 引用消息（v2.27，微信同款）====================
   // 右键消息气泡 → 「引用」→ 输入卡上方出引用条（只读，✕ 取消）→ 发送时
   // 拼成「[引用 xx 的消息]…[我的问题]…」——引用内容随消息落转写，AI 能
   // 同时看到被引原文和用户新表达，历史回看也完整。
-  quoteEl = _hgQ('[data-hg-quote]');
-  quoteBodyEl = _hgQ('[data-hg-quote-body]');
+  set_quoteEl(_hgQ('[data-hg-quote]'));
+  set_quoteBodyEl(_hgQ('[data-hg-quote-body]'));
   _hgQ('[data-hg-quote-x]').onclick = () => setQuote(null);
   // 右键消息气泡 → 迷你菜单（贴鼠标）。只做引用一项，克制。
   _hgFlow.addEventListener('contextmenu', (e) => {
@@ -1254,7 +1307,7 @@ function buildClaudeHarnessTab(opts = {}) {
   });
   // v2.25：拖动排序状态。拖拽中挂起 renderQueue 重建——重建会把被抓住的
   // 元素从文档摘下，pointer capture 随之失效，拖到一半掉链子。
-  qDrag = null;               // {from, i, after, item}
+  set_qDrag(null);               // {from, i, after, item}
   // v2.25：排队条拖动排序。用 pointer 事件而非 HTML5 dnd——dnd 在 WebView2
   // 里要额外处理 drop 目标判定，pointer 直接按行中线算落点更稳。
   // 抓手是唯一拖动入口（data-i 标在抓手上，不靠 closest 反查，避免点到
@@ -1265,7 +1318,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const item = grip.closest('.hg-q-item');
     if (!item) return;
     e.preventDefault();
-    qDrag = { i: +grip.dataset.i, target: null, item };
+    set_qDrag({ i: +grip.dataset.i, target: null, item });
     item.classList.add('dragging');
     grip.setPointerCapture(e.pointerId);
   });
@@ -1354,7 +1407,7 @@ function buildClaudeHarnessTab(opts = {}) {
   HgState.set('rolesCache', null);   // 最近一次 /roles 响应（动态页三角色行与左侧按钮同源）
 
   // ---- 派生态与入口 ----
-  _dynRaf = 0;
+  set__dynRaf(0);
 
   // ==================== v2.35 运行派生态（P0-1②③ / P1-4 / P1-5）====================
   // 输入框/面板的「等待类」状态全部派生自已有事实（agents 档案 + 转交线
@@ -1388,8 +1441,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // 形态）；异常落 console 带 [hg-dyn] 标记供现场取证
   // 秒级计时：全局单例 interval（闭包随 tab 重开重执行，直接 setInterval 会
   // 叠加）；仅分屏展开且动态页激活时可见才动（v3.3：旧 hg-mode 守卫随换装废止），且只改 textContent 不重建 DOM。
-  if (!window._hgDynTick) {
-    window._hgDynTick = setInterval(() => {
+  if (!_hgDynTick) {
+    _hgDynTick = setInterval(() => {
       // v2.37（P0-B/F③）：自愈先于可见性守卫（v3.3 改分屏口径）——①动态页
       // sc 被重建后 dynEl 失联（ detached 节点真值仍为真，渲染进死节点=动态
       // 页只见初始态）→ 重联重渲；②消息流里未定格转交线的秒表计时器丢失
@@ -1398,7 +1451,7 @@ function buildClaudeHarnessTab(opts = {}) {
       try {
         if (!dynEl || !dynEl.isConnected) {
           const nd = document.querySelector('[data-hg-dyn]');
-          if (nd && nd !== dynEl) { dynEl = nd; renderSideStatus(); }
+          if (nd && nd !== dynEl) { set_dynEl(nd); renderSideStatus(); }
         }
       } catch(_) {}
       try {
@@ -1434,9 +1487,9 @@ function buildClaudeHarnessTab(opts = {}) {
   // 按 parent_tool_use_id 精确分流显示各子代理的实时文本/工具调用（并行多开
   // 分 tab）。定位：临时实时镜像视图——主 flow 的灰色 sub 行照旧保留（历史
   // 完整性不动），回合终结窗格收起（主 flow 是唯一持久记录处）。
-  _subPaneEl = _hgQ('[data-hg-subpane]');
-  _subTabsEl = _hgQ('[data-hg-subtabs]');
-  _subBodyEl = _hgQ('[data-hg-subbody]');
+  set__subPaneEl(_hgQ('[data-hg-subpane]'));
+  set__subTabsEl(_hgQ('[data-hg-subtabs]'));
+  set__subBodyEl(_hgQ('[data-hg-subbody]'));
   // a93（用户实锤「tab 多时只能手动拖滚动条」）：子窗格 tab 条滚轮横向
   // 滚动——滚动容器是父级 .hg-sub-head（overflow-x:auto）。无溢出/已到
   // 边时不吞滚轮（放行页面滚动）
@@ -1539,8 +1592,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // v2.46R（P5）：单例防护——关-开 tab 重建会叠加 interval（N 倍请求+并发
   // 同 offset 双份插入，_hgDynTick 同款教训先例）；重建时先清旧的再挂当前
   // 闭包的（只保最新的，防旧闭包 flow 引用已脱离 DOM 的元素）
-  if (window._hgSubTailTick) clearInterval(window._hgSubTailTick);
-  window._hgSubTailTick = setInterval(_subThinkPollTick, 2000);
+  if (_hgSubTailTick) clearInterval(_hgSubTailTick);
+  _hgSubTailTick = setInterval(_subThinkPollTick, 2000);
   if (_subTabsEl) _subTabsEl.onclick = (e) => {
     // 窗格重设计 P1-1/P1-2：单-tab ✕——✕ 在 [data-hg-subtab] 容器内部，
     // 分支必须放在激活分支之前并 return（否则点 ✕ 变切 tab）。运行态要在
@@ -1562,16 +1615,16 @@ function buildClaudeHarnessTab(opts = {}) {
       // （manual=false），用户点 tab 条切过来阅读，回合终结不该把整个分屏收走
       // a704（6.2.3）：判据改成 _subIsPseudo，不再逐个点名
       const _tidClicked = t.dataset.hgSubtab;
-      const _isPseuClicked = typeof window._subIsPseudo === 'function'
-        ? window._subIsPseudo(_tidClicked)
+      const _isPseuClicked = typeof _subIsPseudo === 'function'
+        ? _subIsPseudo(_tidClicked)
         : (_tidClicked === _SUB_DIR || _tidClicked === _SUB_DYN || _tidClicked === _SUB_AIBR);
       if (_isPseuClicked) _sub.manual = true;
       // 2026-11-26 用户令：文档面板的伪 tab 由 docview 懒建——_subActivate
       // 对未注册的 tid 静默早退。注册表里没有就先让模块建出来。
-      if (window._subDocOpenTids && window._subDocOpenTids.indexOf(_tidClicked) >= 0
+      if (_subDocOpenTids && _subDocOpenTids.indexOf(_tidClicked) >= 0
           && !_sub.tabs[_tidClicked]) {
         try {
-          if (typeof window.DocView.openDocOpenTab === 'function') window.DocView.openDocOpenTab();
+          if (typeof DocView.openDocOpenTab === 'function') DocView.openDocOpenTab();
         } catch (_) {}
         return;
       }
@@ -1652,7 +1705,7 @@ function buildClaudeHarnessTab(opts = {}) {
       return;
     }
   };
-  _subRes = _hgQ('[data-hg-subres]');
+  set__subRes(_hgQ('[data-hg-subres]'));
   if (_subRes) _subRes.addEventListener('mousedown', (e) => {
     e.preventDefault();
     const right = _subPaneEl.getBoundingClientRect().right;
@@ -1669,7 +1722,7 @@ function buildClaudeHarnessTab(opts = {}) {
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
   });
-  _subX = _hgQ('[data-hg-subx]');
+  set__subX(_hgQ('[data-hg-subx]'));
   if (_subX) _subX.onclick = () => {
     if (_subPaneEl) _subPaneEl.style.display = 'none';
     _sub.manual = false;   // v2.35（P0-3）：手动关即退出「回合终结不自动收起」模式
@@ -1718,7 +1771,7 @@ function buildClaudeHarnessTab(opts = {}) {
   } catch(_) {}
 
   // 2026-11-26（用户令）：胶囊展开后的「打开文件」是一个**伪 tab**
-  // （__docopen__，与动态/目录同级），面板内容在 web/js/docview/harness-pane.js
+  // （__docopen__，与动态/目录同级），面板内容在 web/js/doc/view/harness-pane.js
   // 的 _subDocOpenEnsure。胶囊的展开链由 subpane.js 的 _subDynOpen 负责补建它。
 
   // v2.3.9 组头点击：折叠/展开（localStorage 记忆），不影响选会话
@@ -1853,9 +1906,9 @@ function buildClaudeHarnessTab(opts = {}) {
   });
   _hgQ('[data-hg-att]').onclick = () => _hgFileEl.click();
   // v2.3.12 内置截图：公共入口 window.harnessSnipStart 已升级为工具级模块
-  // web/js/snip.js（用户定调：截图不局限 Claude——确认后复制剪贴板必有，
+  // web/js/harness/snip.js（用户定调：截图不局限 Claude——确认后复制剪贴板必有，
   // Claude 对话在场才顺带挂附件）。📷 按钮走等比适配路径（不切窗口）。
-  _hgQ('[data-hg-snip]').onclick = () => window.harnessSnipStart && window.harnessSnipStart(false);
+  _hgQ('[data-hg-snip]').onclick = () => harnessSnipStart && harnessSnipStart(false);
   _hgFileEl.addEventListener('change', () => { uploadFiles([..._hgFileEl.files]); _hgFileEl.value = ''; });
   _hgInput.addEventListener('paste', (e) => {
     const fs = [...(e.clipboardData?.files || [])].filter(f => f && f.size);
@@ -1864,7 +1917,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // v2.2.1：按磁盘路径直接加附件（拖拽进对话 tab 的文件走这——文件已在盘上，
   // 无需上传复制，Claude 直接 Read 原路径）。图片限 20MB（防撑爆上下文），
   // 其他类型不限（大日志让 Claude 自己 Read 更合理）。
-  window.harnessAddFilesByPath = async (paths) => {
+  harnessAddFilesByPath = async (paths) => {
     let added = 0;
     for (const p of (paths || [])) {
       const name = String(p).split(/[\\/]/).pop() || 'file';
@@ -1917,9 +1970,9 @@ function buildClaudeHarnessTab(opts = {}) {
   // 开关与锚点；按钮上的运行状态由 sense.js 低频刷新，建 tab 时先刷一次。
   _hgQ('[data-hg-mcp]').onclick = (e) => {
     if (_HG.pop === 'mcp') { closePop(); return; }
-    window.mcpPopOpen(e.currentTarget);
+    mcpPopOpen(e.currentTarget);
   };
-  try { window.mcpStateRefresh(); } catch (_) {}
+  try { mcpStateRefresh(); } catch (_) {}
   // v2.25：每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
   // 旧实现只在 tab 存续期拉一次，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
@@ -1943,7 +1996,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 程序化打开（/model 命令、斜杠菜单）——窄屏下 [data-hg-model] 被收进
   // 「⋯」菜单、display:none，`.click()` 弹层会定位到 (0,0)（2026-11-30
   // 评审 P3）。统一从可用的锚点里挑：chip 可见就用它，否则用「⋯」按钮。
-  window._hgOpenModelPop = () => {
+  _hgOpenModelPop = () => {
     const chip = _hgQ('[data-hg-model]');
     const more = _hgQ('[data-hg-more]');
     const anchor = (chip && chip.offsetParent) ? chip : (more || chip);
@@ -2143,11 +2196,11 @@ function buildClaudeHarnessTab(opts = {}) {
       const k = it.dataset.hgMoreItem;
       e.stopPropagation();
       if (k === 'att') { _hgMoreClose(); _hgFileEl.click(); return; }
-      if (k === 'snip') { _hgMoreClose(); window.harnessSnipStart && window.harnessSnipStart(false); return; }
+      if (k === 'snip') { _hgMoreClose(); harnessSnipStart && harnessSnipStart(false); return; }
       // 下面几个走 popover：先收起菜单，再用「⋯」按钮当锚点
       _hgMoreClose();
       if (k === 'skill') skillPopOpen(_hgMoreBtn);
-      else if (k === 'mcp') window.mcpPopOpen(_hgMoreBtn);
+      else if (k === 'mcp') mcpPopOpen(_hgMoreBtn);
       else if (k === 'perm') permPopOpen(_hgMoreBtn);
       else if (k === 'think') thinkPopOpen(_hgMoreBtn);
       else if (k === 'model') modelPopOpen(_hgMoreBtn);
@@ -2165,8 +2218,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== 识图状态指示（v2.28.2 简化）====================
   // 识图会话退役、MCP 接管后，识图过程直接显示在对话流里（📤 转交线+秒表 →
   // 📥 回传气泡），无需 3s 轮询/冒泡/状态机——按钮只静态反映开关态。
-  visIndEl = _hgQ('[data-hg-visind]');
-  visBtnEl = _hgQ('[data-hg-vision]');
+  set_visIndEl(_hgQ('[data-hg-visind]'));
+  set_visBtnEl(_hgQ('[data-hg-vision]'));
   if (visIndEl) visIndEl.style.display = 'none';   // 顶栏指示器退役
   paintVisionBtn();
   // 保存/开关变化后由面板流程刷新——简单起见每 30s 兜底刷一次
@@ -2463,7 +2516,7 @@ function buildClaudeHarnessTab(opts = {}) {
   }
   function _hgRailActiveRaf() {
     if (_railRaf) return;
-    _railRaf = requestAnimationFrame(() => { _railRaf = 0; _hgRailActive(); });
+    set__railRaf(requestAnimationFrame(() => { set__railRaf(0); _hgRailActive(); }));
   }
   function _hgRailBind() {
   if (_hgRailEl) _hgRailEl.addEventListener('click', (e) => {
@@ -2512,8 +2565,26 @@ function buildClaudeHarnessTab(opts = {}) {
   });
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgRailActiveRaf = _hgRailActiveRaf;
-window._hgRailSync = _hgRailSync;
-window.buildClaudeHarnessTab = buildClaudeHarnessTab;
+
+// 全盘模块化阶段 3（M2）：后端广播的「截图完成」指令登记到指令总线
+// （core/sense.js）——挂为当前会话附件。harnessAddFilesByPath 是 buildClaudeHarnessTab
+// 里生成的闭包（捕获该会话的 portId），harness tab 没开过时还不存在：保持原来的
+// typeof 守卫，不在就空转
+onUiAction('snip_done', (it) => {
+  if (typeof harnessAddFilesByPath === 'function') harnessAddFilesByPath([it.path]);
+});
+
+// 全盘模块化阶段 3（M3）：文件拖到 Claude 对话 tab 上 → 作为对话附件（v2.2.1，
+// Claude 直接 Read 原路径）。登记到 tab 注册表（onDropFiles）——原来是
+// editor.js 的拖放分发里写死 `kind === 'harness'` 调 window.harnessAddFilesByPath，
+// 编辑器因此依赖对话域。闭包不在（对话 tab 没开过）时同步返回 false：调用方
+// 按原来的 typeof 守卫语义继续走通用打开，不是把文件吞掉
+registerTabKind('harness', {
+  onDropFiles(conn, paths) {
+    if (typeof harnessAddFilesByPath !== 'function') return false;
+    return harnessAddFilesByPath(paths);
+  },
+});
+
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgRailActiveRaf, _hgRailSync, buildClaudeHarnessTab, _hgOpenModelPop, _hgDiag };

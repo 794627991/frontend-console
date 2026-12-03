@@ -1,4 +1,18 @@
 // harness panel.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { esc, showBanner } from '../core/util.js';
+import { HgState } from './hgstate.js';
+import { _dynRaf, _hgFlow, _hgInput, _hgWrap, _subPaneEl, dynEl, set__dynRaf, set_dynEl } from './state.js';
+import { _HG } from './base.js';
+import { _hgFmtDur } from './hist.js';
+import { _hgAgentRowState } from './tools.js';
+import { _hgCtxDenomOk } from './fx.js';
+import { V4Main } from './v4main.js';
+import { _AGENT_LABEL, _peerDesc } from './sessions.js';
+import { _SUB_DIR, _SUB_DYN, _sub, _subActivate, _subDirOpen, _subDirPaint,
+  _subDirTickStop, _subOpen, _subReplay, _subShow, _subTabsPaint, _subTid,
+  _subTlFinalize, _subUserOpenMark } from './subpane.js';
+import { openRolesCfg } from './managers.js';
+import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
   function _hgDyn() {
     return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, turnTools: 0,
       todoSeen: {}, todoRowId: null, agentsRpl: [] });
@@ -9,8 +23,8 @@
     // 输入框占位/胶囊刷新必须照跑：动态页全程不开时它们是唯一活着的刷新面
     //（旧写法 !dynEl 早退会把占位文案冻结、胶囊事件级刷新退化成 1s tick）。
     if (_dynRaf) return;
-    _dynRaf = requestAnimationFrame(() => {
-      _dynRaf = 0;
+    set__dynRaf(requestAnimationFrame(() => {
+      set__dynRaf(0);
       if (dynEl) _hgDynRender();
       // v3.2R1(P2)：目录重绘并入同一 rAF——原先每个事件同步全量重建目录
       // innerHTML，事件密集时 mousedown/mouseup 之间行按钮被替换、点击落空；
@@ -18,7 +32,7 @@
       try { _subDirPaint(); } catch (e) { console.error('[hg-sub-dir] 目录刷新异常', e); }
       try { _hgInputState(); } catch(_) {}       // v2.35：派生态变化连带输入框提示（v3.3 自 _hgDynRender 尾部上移：无条件执行）
       try { _hgDynCapsulePaint(); } catch(_) {}  // v3.2.31：胶囊与视图同源刷新（同上）
-    });
+    }));
   }
   function _hgDynDirty() { renderSideStatus(); }   // 别名（setBusy/_hgDrawCtxRing 调；function 声明无 TDZ）
   // ==================== v3.3：会话动态胶囊（分屏化）====================
@@ -429,7 +443,7 @@
     if (tb.tick) { clearInterval(tb.tick); tb.tick = null; }   // v3.4：tick 挂 tab
     // v3.4R2：伪 tab 关闭清账——动态页断 dynEl（tick 自愈不复活，重开重建）、
     // 目录停 1s 秒表
-    if (tid === _SUB_DYN) dynEl = null;
+    if (tid === _SUB_DYN) set_dynEl(null);
     if (tid === _SUB_DIR) _subDirTickStop();
     // a704（6.2.3）：文档标签的实例必须在这里销毁——sc 一 remove 就没人能
     // 再按它找到实例，渲染器的 ResizeObserver / 变更轮询会永久泄漏。
@@ -885,26 +899,7 @@
     if (e.target.closest('[data-hg-d-roles]')) { openRolesCfg(); return; }
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgActDone = _hgActDone;
-window._hgActPush = _hgActPush;
-window._hgAgentModelPre = _hgAgentModelPre;
-window._hgAgentModelsFetch = _hgAgentModelsFetch;
-window._hgAgentsRunning = _hgAgentsRunning;
-window._hgBgShellsLive = _hgBgShellsLive;   // 2026-12-01：后台命令可视化
-window._hgAgentsSweep = _hgAgentsSweep;
-window._hgDyn = _hgDyn;
-window._hgDynCapsulePaint = _hgDynCapsulePaint;
-window._hgDynClick = _hgDynClick;
-window._hgDynDirty = _hgDynDirty;
-window._hgInputState = _hgInputState;
-window._hgLocalResendPeer = _hgLocalResendPeer;
-window._hgPeerLines = _hgPeerLines;
-window._hgRolesFetch = _hgRolesFetch;
-window._hgTurnEnd = _hgTurnEnd;
-window._hgTurnMend = _hgTurnMend;
-window._subDrop = _subDrop;
-window._subReopen = _subReopen;
-window._subResolveOpen = _subResolveOpen;
-window.renderSideStatus = renderSideStatus;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgActDone, _hgActPush, _hgAgentModelPre, _hgAgentModelsFetch, _hgAgentsRunning, _hgBgShellsLive, _hgAgentsSweep, _hgDyn };
+export { _hgDynCapsulePaint, _hgDynClick, _hgDynDirty, _hgInputState, _hgLocalResendPeer, _hgPeerLines, _hgRolesFetch, _hgTurnEnd };
+export { _hgTurnMend, _subDrop, _subReopen, _subResolveOpen, renderSideStatus };

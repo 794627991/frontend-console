@@ -36,7 +36,7 @@ if ROOT not in sys.path:
 
 from src.editor import nav_api, nav_index as ni   # noqa: E402
 
-NAV_JS = os.path.join(ROOT, "web", "js", "nav.js")
+NAV_JS = os.path.join(ROOT, "web", "js", "editor", "nav.js")
 NODE = shutil.which("node")
 
 

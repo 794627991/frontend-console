@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """按后缀生成桌面文件图标 .ico（临时生成脚本，可重复运行覆盖）。
-设计对齐 web/js/file-icons.js：圆角纸形 + 折角 + 后缀专属内容 + 左下角像素
+设计对齐 web/js/editor/file-icons.js：圆角纸形 + 折角 + 后缀专属内容 + 左下角像素
 机器人角标（呼应工具 logo）。输出 ico/ext/<design>.ico，注册表按 design 映射。
 """
 import os

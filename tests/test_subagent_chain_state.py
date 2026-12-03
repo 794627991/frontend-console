@@ -511,7 +511,7 @@ console.log(JSON.stringify(out));
         script = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const i = src.indexOf('var _iStaleFn = _g(');
+const i = src.indexOf('var _iStaleFn = _regInterruptedStale;');
 const j = src.indexOf('} else if (!a.err && ent.status === ', i);
 if (i < 0 || j < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
 const block = src.slice(i, j);
@@ -521,9 +521,9 @@ for (const n in cases) {
   const c = cases[n];
   const a = Object.assign({ taskId: 'A' }, c.a);
   const staleFn = (e) => !!c.__stale;
-  new Function('a', 'ent', '_g', '_HG', block)(
-    a, c.ent, (n2) => (n2 === '_regInterruptedStale' ? staleFn : null),
-    { sid: 'S' });
+  // 全盘模块化阶段 3：判据函数经 import 直接取用（原 _g('_regInterruptedStale')）
+  new Function('a', 'ent', '_regInterruptedStale', '_HG', block)(
+    a, c.ent, staleFn, { sid: 'S' });
   out[n] = [!!a.done, !!a.interrupted, a.doneAt || 0];
 }
 console.log(JSON.stringify(out));
@@ -709,14 +709,15 @@ class TestRoleBadgeNoFabrication(unittest.TestCase):
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 // 抽出徽章判定那段（if (rj && rj.ok ... 到 meta.innerHTML 之前）
-const i = src.indexOf("const rj = (window.HgState && HgState.get('rolesCache')) || null;");
+// 全盘模块化阶段 3：HgState 经 import 取用（原 (window.HgState && HgState.get(...))）
+const i = src.indexOf("const rj = (HgState && HgState.get('rolesCache')) || null;");
 const j = src.indexOf("meta.innerHTML =", i);
 if (i < 0 || j < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
 const block = src.slice(i, j);
 const c = JSON.parse(process.argv[2]);
-const fn = new Function('HgState', 'window', 'bare', block + '\nreturn roleB;');
+const fn = new Function('HgState', 'bare', block + '\nreturn roleB;');
 const out = {};
-for (const n in c) out[n] = fn({get: () => c[n].rj}, {HgState: {get: () => c[n].rj}}, c[n].bare);
+for (const n in c) out[n] = fn({get: () => c[n].rj}, c[n].bare);
 console.log(JSON.stringify(out));
 """
         rj = {"ok": True, "mode": "heavy",

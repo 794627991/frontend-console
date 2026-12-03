@@ -18,7 +18,16 @@
 //
 // 接口：/api/lanzi/*（status|login|logout|refresh|relogin|auto|auto_relogin
 //       |sso_probe|bot_status|bot_activate|bot_credentials）
-'use strict';
+import { ICO16 } from '../core/icons.js';
+import { connections } from '../core/util.js';
+import { _initTabDrag, addTabDisposed, switchTab, tabClose } from '../core/tabs.js';
+import { _ddConfirm } from '../core/dialog.js';
+import { refreshSidebar } from '../term/sidebar.js';
+
+// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
+// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+let _lzConn;
+let _lzTeardown;
 
 import { mkMsgArea } from './util.js';
 import { renderQuota } from './quota.js';
@@ -44,7 +53,7 @@ export function buildLanziTab() {
     '<span class="label">Lanzi</span><span class="baud"></span>' +
     '<span class="close" title="关闭">✕</span>';
   tab.onclick = (e) => {
-    if (e.target.classList.contains('close')) { e.stopPropagation(); closeEditorTab(LANZI_ID); return; }
+    if (e.target.classList.contains('close')) { e.stopPropagation(); tabClose(LANZI_ID); return; }
     switchTab(LANZI_ID);
   };
 
@@ -70,7 +79,7 @@ export function buildLanziTab() {
             <input autocomplete="off" name="lz_user" data-lz-user placeholder="内网 SSO 用户名" spellcheck="false" style="width:150px;">
             <span class="px-eye-wrap">
               <input autocomplete="off" name="lz_pwd" data-lz-pwd type="password" placeholder="密码" spellcheck="false" style="width:200px;">
-              <button class="px-eye" data-lz-eye title="显示/隐藏密码" tabindex="-1" aria-label="显示或隐藏密码">${window.ICO16 ? ICO16.eye : ''}</button>
+              <button class="px-eye" data-lz-eye title="显示/隐藏密码" tabindex="-1" aria-label="显示或隐藏密码">${ICO16 ? ICO16.eye : ''}</button>
             </span>
             <button class="lv-btn" data-lz-save>登录</button>
             <button class="lv-btn" data-lz-relogin title="登录失效时的自救：丢弃旧会话强制重新登录">强制重登</button>
@@ -97,7 +106,7 @@ export function buildLanziTab() {
             <input class="lz-inp" data-lz-bot-id placeholder="App ID" spellcheck="false" autocomplete="off" name="lz_bot_id" style="width:240px;">
             <span class="px-eye-wrap">
               <input class="lz-inp" data-lz-bot-secret type="password" placeholder="App Secret" autocomplete="new-password" name="lz_bot_secret" style="width:240px;">
-              <button class="px-eye" data-lz-bot-eye title="显示/隐藏密钥" tabindex="-1" aria-label="显示或隐藏密钥">${window.ICO16 ? ICO16.eye : ''}</button>
+              <button class="px-eye" data-lz-bot-eye title="显示/隐藏密钥" tabindex="-1" aria-label="显示或隐藏密钥">${ICO16 ? ICO16.eye : ''}</button>
             </span>
             <button class="lv-btn" data-lz-bot-save title="保存后立即用该机器人重连">保存机器人</button>
           </div>
@@ -156,7 +165,7 @@ export function buildLanziTab() {
     quotaTs: 0,
   };
   connections[LANZI_ID] = conn;
-  window._lzConn = conn;   // 侧栏按钮跳转复用
+  _lzConn = conn;   // 侧栏按钮跳转复用
 
   const { msg, msgKeep, msgHeld } = mkMsgArea(msgEl);
 
@@ -292,10 +301,10 @@ export function buildLanziTab() {
   };
 
   // ---- 收尾钩子（editor.js 的 _edCloseNow 按 kind==='lanzi' 调用）----
-  window._lzTeardown = function () {
+  _lzTeardown = function () {
     try { stopPoll(); } catch (_) {}
     try { hideLoadsTip(); } catch (_) {}
-    if (window._lzConn === conn) window._lzConn = null;
+    if (_lzConn === conn) _lzConn = null;
   };
 
   startPoll();
@@ -315,7 +324,7 @@ document.addEventListener('click', (ev) => {
   if (!tg) return;
   ev.preventDefault();
   ev.stopPropagation();
-  if (window._lzConn && document.contains(window._lzConn.wrap)) {
+  if (_lzConn && document.contains(_lzConn.wrap)) {
     switchTab(LANZI_ID);
   } else {
     buildLanziTab();
@@ -324,4 +333,13 @@ document.addEventListener('click', (ev) => {
 
 // 经典脚本/其他模块按 window.buildLanziTab 调用（panel.js 自身解析时尚未
 // 走 export，故两处都挂）
-window.buildLanziTab = buildLanziTab;
+
+// 全盘模块化阶段 3（M3）：Lanzi 专栏收尾（停 3s 轮询 + 收起模型负载悬浮卡并停
+// 其 20s tick）——原来是 editor.js 的 _edCloseNow 按 kind 直接调 window._lzTeardown；
+// 改为在 tab 注册表登记关闭通知。_lzTeardown 是 buildLanziTab 里生成的闭包，
+// 没 Lanzi tab 时不在线，保持原来的 typeof 守卫
+addTabDisposed((conn) => {
+  if (conn.meta && conn.meta.kind === 'lanzi') {
+    try { if (typeof _lzTeardown === 'function') _lzTeardown(); } catch(e){}
+  }
+});

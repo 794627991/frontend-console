@@ -1,4 +1,12 @@
 // harness fx.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { _hgActEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgSendBtn,
+  _hgStateEl, set__hgCtxInFlight, set__hgCtxPollPending } from './state.js';
+import { _HG } from './base.js';
+import { _hgFmtDur } from './hist.js';
+import { _hgPatchMissingCmds } from './tools.js';
+import { _hgQueueSync, queuePump } from './sessions.js';
+import { _hgDynDirty, _hgInputState } from './panel.js';
+import { _hgSpinShow } from './reducer.js';
   const _ACT_WORDS = ['思考中', '处理中', '分析中', '执行中', '检索中', '推理中'];
   function actStart(sinceMs) {
     if (_HG.activity) {
@@ -321,9 +329,9 @@
     if (!_HG.sid) return;
     // 在途时不丢请求，记 pending，完成后补跑一次——applyModel 作废旧分母
     // 后靠这次立即拉取恢复，撞上定时轮询就会白等满 5s
-    if (_hgCtxInFlight) { _hgCtxPollPending = true; return; }
+    if (_hgCtxInFlight) { set__hgCtxPollPending(true); return; }
     const sid = _HG.sid;
-    _hgCtxInFlight = true;
+    set__hgCtxInFlight(true);
     fetch('/api/harness/ctx?sid=' + encodeURIComponent(sid))
       .then(r => r.json())
       .then(j => {
@@ -410,8 +418,8 @@
                         modelUsage: win ? { _w: { contextWindow: win } } : null });
       }).catch(() => {})
       .finally(() => {
-        _hgCtxInFlight = false;
-        if (_hgCtxPollPending) { _hgCtxPollPending = false; _hgCtxPoll(); }
+        set__hgCtxInFlight(false);
+        if (_hgCtxPollPending) { set__hgCtxPollPending(false); _hgCtxPoll(); }
       });
   }
   // ---- a154：上下文容量卡（仿 ZCode，用户需求）----------------------------
@@ -538,13 +546,6 @@
 
 let _actWordIdx = 0;   // 模块化二期：原 sloppy 隐式全局（main.js:953 的同名 let 是
                       // builder 函数局部、互不相干），strict 模块下补正经声明
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgCtxDenomOk = _hgCtxDenomOk;
-window._hgCtxKey = _hgCtxKey;
-window._hgCtxPoll = _hgCtxPoll;
-window._hgCtxRestore = _hgCtxRestore;
-window._hgDrawCtxRing = _hgDrawCtxRing;
-window.actStop = actStop;
-window.actWord = actWord;
-window.setBusy = setBusy;
+
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, actStop, actWord, setBusy };

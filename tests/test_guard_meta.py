@@ -15,7 +15,9 @@
 """
 import importlib
 import os
+import shutil
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -116,13 +118,19 @@ def test_ui_no_emoji_backend_scan_is_empty_goes_red():
         mod.ROOT = old
 
 
-def test_l0_static_m01_and_m03_go_red_on_empty_scan():
+def _load_l0():
     import importlib.util
     p = os.path.join(ROOT, "tests", "regression", "test_l0_static.py")
     spec = importlib.util.spec_from_file_location("_l0_meta", p)
     mod = importlib.util.module_from_spec(spec)
     sys.path.insert(0, os.path.dirname(p))
     spec.loader.exec_module(mod)
+    return mod
+
+
+def test_l0_static_m01_and_m03_go_red_on_empty_scan():
+    """L0 的两条纯正则门禁：扫描根指空必须 FAIL。"""
+    mod = _load_l0()
     old = mod.JS_DIR
     try:
         mod.JS_DIR = BAD_ROOT
@@ -135,19 +143,52 @@ def test_l0_static_m01_and_m03_go_red_on_empty_scan():
         mod.JS_DIR = old
 
 
-def test_l1_dynamic_names_goes_red_on_empty_scan():
+def test_l0_static_graph_backed_gates_go_red_on_empty_graph():
+    """L0 里靠分析器下结论的六条（M05 / M07 / M10 / M11 / M12 + M09 经 check_graph）：
+    图是空的时候必须 FAIL 或 SKIP，不许 PASS。
+
+    全盘模块化阶段 3 之后这些门禁的数据源是模块图——web/js 搬走时分析器照样
+    返回一份「零问题」的空图，不设防就是假绿。"""
+    mod = _load_l0()
+    real = mod._graph
+    for empty in ({"files": 0, "problems": {}, "domainCycles": [], "fileCycles": []},
+                  None):                                   # None = 本机没有 node
+        mod._graph = lambda e=empty: e
+        try:
+            for fn_name in ("m05_strict_no_implicit", "m07_module_list_sync",
+                            "m10_cycles_baseline", "m11_core_pure_and_shell_bridge",
+                            "m12_tab_kind_extension_pairing"):
+                r = getattr(mod, fn_name)()
+                assert r["status"] in ("FAIL", "SKIP"), (
+                    "%s 对空图 %r 仍为 %r" % (fn_name, empty, r["status"]))
+        finally:
+            mod._graph = real
+
+
+def test_regress_names_parser_goes_red_when_entry_missing():
+    """回归名单（web/js/regress.js 的 LIVE 数组）是 L1/L2/L3 与冷启动探针的共同
+    前提：文件读不到必须抛，不许静默返回空名单（空名单 = 「全部可达」的假绿）。"""
     import importlib.util
-    p = os.path.join(ROOT, "tests", "regression", "test_l1_boot.py")
-    spec = importlib.util.spec_from_file_location("_l1_meta", p)
+    p = os.path.join(ROOT, "tests", "regression", "boot_probe.py")
+    spec = importlib.util.spec_from_file_location("_bp_meta", p)
     mod = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, os.path.dirname(p))
     spec.loader.exec_module(mod)
-    old = mod.ROOT
+    old = mod.REGRESS_JS
     try:
-        mod.ROOT = BAD_ROOT
-        _expect_red("test_l1_boot._dynamic_names", mod._dynamic_names)
+        mod.REGRESS_JS = os.path.join(BAD_ROOT, "regress.js")
+        _expect_red("boot_probe.regress_names", mod.regress_names)
     finally:
-        mod.ROOT = old
+        mod.REGRESS_JS = old
+    # 名单太短同样算坏（正常 20+ 个；LIVE 块被截断时只剩几个）
+    d = tempfile.mkdtemp(prefix="regress-meta-")
+    try:
+        with open(os.path.join(d, "regress.js"), "w", encoding="utf-8") as f:
+            f.write("const LIVE = [\n  'a',\n  'b',\n];\nconst WRITABLE = {\n};\n")
+        mod.REGRESS_JS = os.path.join(d, "regress.js")
+        _expect_red("boot_probe.regress_names(太短)", mod.regress_names)
+    finally:
+        mod.REGRESS_JS = old
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_check_graph_empty_scan_goes_red():
@@ -191,14 +232,35 @@ def test_eslint_gate_empty_scan_goes_red():
 
 
 def test_js_script_manifest_empty_scan_goes_red():
+    """清单工具的扫空自检：读不到 index.html / web/js 下文件太少时 collect() 必须
+    抛 SystemExit，不许产出空清单后正常返回。
+
+    2026-12-03 对抗审计 D（B22）：原来这里是 `assert hasattr(mod, "main") or True`
+    外加两条源码字符串存在性——把工具改成「扫空也照常返回」全绿。"""
     mod = importlib.import_module("tools.js_script_manifest")
-    assert hasattr(mod, "main") or True   # 主函数体里有 on_disk 上限，走 subprocess 更稳
-    # 直接验证源码里有 SystemExit 守卫（结构性断言，避免真跑改文件）
-    src = open(os.path.join(ROOT, "tools", "js_script_manifest.py"),
-               encoding="utf-8").read()
-    assert "len(on_disk) < 20" in src, (
-        "js_script_manifest 缺少 on_disk 空转自检")
-    assert "SystemExit" in src
+    old_web, old_out = mod.WEB, mod.OUT
+    try:
+        mod.WEB = os.path.join(BAD_ROOT, "web")              # 根本不存在
+        mod.OUT = os.path.join(BAD_ROOT, "tests", "js")
+        _expect_red("js_script_manifest.collect（读不到 index.html）", mod.collect)
+        # 目录在、index.html 在，但 web/js 下只有两个文件（搬家搬了一半）
+        d = tempfile.mkdtemp(prefix="manifest-meta-")
+        try:
+            os.makedirs(os.path.join(d, "web", "js"))
+            with open(os.path.join(d, "web", "index.html"), "w", encoding="utf-8") as f:
+                f.write('<script type="module" src="web/js/main.js"></script>')
+            for n in ("main.js", "a.js"):
+                with open(os.path.join(d, "web", "js", n), "w", encoding="utf-8") as f:
+                    f.write("export const x = 1;\n")
+            mod.WEB = os.path.join(d, "web")
+            _expect_red("js_script_manifest.collect（只扫到 2 个 .js）", mod.collect)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    finally:
+        mod.WEB, mod.OUT = old_web, old_out
+    # 对照：真实工程上 collect() 正常返回三份非空清单（上面变红确实是因为扫空）
+    data = mod.collect()
+    assert len(data["modules"]) >= 80 and data["loaded"] == ["js/workerbase.js", "js/main.js"], data["loaded"]
 
 
 def test_core_plugin_discover_empty_goes_red():

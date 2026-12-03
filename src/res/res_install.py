@@ -316,12 +316,16 @@ def _install_electron(staging, say, force=False, prog=None):
             # 先把旧的改名让位，而不是删：改不了名（壳正在运行、文件被占用）就停在
             # 这一步，旧的原样；换位失败还能搬回去
             bak = dst + ".old-%d" % os.getpid()
-            os.replace(dst, bak)
+            _rename_wait(dst, bak, _RENAME_WAIT_OLD, say)
         try:
-            os.replace(tmp, dst)
+            # 换位走 _rename_wait：刚解出的运行时里是大 exe，安全软件要扫好几秒，
+            # 这期间改整个目录的名字报 WinError 5（2026-12-03 对抗审计 D 实测到偶发
+            # 的 PermissionError，位置正是 electron.new-<pid> 这一步）。Pandoc 那次
+            # 同病根的事故修在别的安装器上，这里当时漏了——裸调 os.replace
+            _rename_wait(tmp, dst, _RENAME_WAIT_NEW, say)
         except OSError:
             if bak:
-                os.replace(bak, dst)
+                _rename_wait(bak, dst, _RENAME_WAIT_OLD, say, op=os.rename)
             raise
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

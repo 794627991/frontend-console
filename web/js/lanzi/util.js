@@ -5,7 +5,8 @@
 
 // HTML 转义：复用经典脚本 util.js 挂在 window 上的实现（单一真源），
 // 在 ES module 里显式包一层，避免 no-undef 并让依赖关系可读。
-export const esc = (s) => window.esc(s);
+import { esc as _imp_esc } from '../core/util.js';
+export const esc = (s) => _imp_esc(s);
 
 // 数字缩写（与后端 lanzi.api.fnum / 代理 _pxFnum 同口径）
 export function lzFnum(n) {

@@ -1,6 +1,7 @@
 // MCP 弹层（harness 输入卡「MCP」钮）：2026-12-01 从终端助手的 Claude 页签迁来
 //
-// 做法同 doc-dispatch.test.mjs：从**真实的** sense.js 里切出弹层这几个函数，放进
+// 做法同 doc-dispatch.test.mjs：从**真实的** harness/mcp-pop.js 里切出弹层这几个函数，放进
+// （全盘模块化阶段 3 M2：自 sense.js 拆出），
 // vm 上下文真的执行，配一个最小的假页面（够 querySelector / innerHTML 用）。
 // 只依赖 Node 内置模块，不需要 node_modules，不落盘。
 //
@@ -20,12 +21,12 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
-const SRC = read('web/js/sense.js');
+const SRC = read('web/js/harness/mcp-pop.js');
 
 /** 从源码里切出一个顶层函数（到行首的右花括号为止）。 */
 function cutFn(sig) {
   const a = SRC.indexOf(sig);
-  assert.ok(a >= 0, 'sense.js 里找不到 ' + sig);
+  assert.ok(a >= 0, 'harness/mcp-pop.js 里找不到 ' + sig);
   return SRC.slice(a, SRC.indexOf('\n}\n', a) + 3);
 }
 
@@ -33,7 +34,7 @@ function cutFn(sig) {
 // 这些声明时测试仍然全绿——切出来执行才能跟生产保持一致
 const _declStart = SRC.indexOf('let _mcpToolsKey');
 const _declEnd = SRC.indexOf(';', SRC.indexOf('let _mcpPopTimer')) + 1;
-assert.ok(_declStart >= 0 && _declEnd > _declStart, 'sense.js 里找不到模块级状态声明');
+assert.ok(_declStart >= 0 && _declEnd > _declStart, 'harness/mcp-pop.js 里找不到模块级状态声明');
 const DECL = SRC.slice(_declStart, _declEnd);
 
 const CODE = [

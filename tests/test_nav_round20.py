@@ -13,7 +13,7 @@ from src.editor import nav_api            # noqa: E402
 
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NAV_JS = os.path.join(ROOT, "web", "js", "nav.js")
+NAV_JS = os.path.join(ROOT, "web", "js", "editor", "nav.js")
 
 
 def _mk(root, rel_dir="", files=()):

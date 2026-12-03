@@ -1,6 +1,26 @@
 // harness sessions.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
   // （_hgCoverageAudit/_hgBusyResync 已随批G 退役——v4 下渲染覆盖度由
   //  store snapshot 整建构造性保证，V3 重渲自愈链不复存在）
+import { ICO, ICO16 } from '../core/icons.js';
+import { apiPost, esc, showBanner } from '../core/util.js';
+import { DocView } from '../doc/view/index.js';
+import { _hgCostEl, _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, _hgSyncAudit,
+  qDrag, queueEl, quoteBodyEl, quoteEl, saveCache, set_qDrag } from './state.js';
+import { _HG } from './base.js';
+import { _hgAskDockRestore } from './ask-md.js';
+import { _turnHeadStop, phStopTimer } from './groups.js';
+import { _hgPeerLineStop, _hgPeerWaitStop } from './relay.js';
+import { endThinking, isNearBottom } from './hist.js';
+import { _hgAgentSlotPaint, _taskStop, closeRun } from './tools.js';
+import { _hgCtxRestore, setBusy } from './fx.js';
+import { V4Main } from './v4main.js';
+import { _hgRolesFetch, renderSideStatus } from './panel.js';
+import { _subReset } from './subpane.js';
+import { renderList } from './chatctl.js';
+import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.js';
+import { paintVisionBtn } from './managers.js';
+import { _hgQueueSeed } from './reducer.js';
+import { _hgRegSync } from './registry.js';
   async function switchTo(sid, keepInput) {
     // v3.5.224（诊断报告「重渲风暴」）：切回静默窗起点——5s 内兜底类全量
     // 重渲（resync/审计自愈）全跳，只留快照命中路的那一次（切回全显已满足）
@@ -128,8 +148,8 @@
     // 哪些文档」永远没人消费，切一圈回来文档标签全没了。放在 V4 重建之后：
     // 它只重建 shell 记录（wants 为假时不渲染），不会和主流程抢 DOM。
     try {
-      if (sid && window.DocView && window.DocView.restoreForSession)
-        window.DocView.restoreForSession(sid);
+      if (sid && DocView && DocView.restoreForSession)
+        DocView.restoreForSession(sid);
     } catch (_) {}
   }
   // v3.4.52（致命双会话实锤「全部变成回放了但是实际是在工作的」）：切走时
@@ -384,7 +404,7 @@
   function qEndDrag(commit) {
     if (!qDrag) return;
     const d = qDrag;
-    qDrag = null;
+    set_qDrag(null);
     d.item.classList.remove('dragging');
     queueEl.querySelectorAll('.drop-before,.drop-after')
       .forEach(x => x.classList.remove('drop-before', 'drop-after'));
@@ -446,23 +466,7 @@
     return _peerLabel(to);
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._AGENT_LABEL = _AGENT_LABEL;
-window._hgAgentRowFindByDesc = _hgAgentRowFindByDesc;
-window._hgAgentRowTimerRestart = _hgAgentRowTimerRestart;
-window._hgLiveAgentRunning = _hgLiveAgentRunning;
-window._hgLiveAgentsRestore = _hgLiveAgentsRestore;
-window._hgMm = _hgMm;
-window._hgQueueKey = _hgQueueKey;
-window._hgQueueSync = _hgQueueSync;
-window._hgSchemeBadge = _hgSchemeBadge;
-window._peerDesc = _peerDesc;
-window.qEndDrag = qEndDrag;
-window.queuePump = queuePump;
-window.queuePush = queuePush;
-window.refreshSessions = refreshSessions;
-window.renderQueue = renderQueue;
-window.setQuote = setQuote;
-window.showWelcome = showWelcome;
-window.switchTo = switchTo;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _AGENT_LABEL, _hgAgentRowFindByDesc, _hgAgentRowTimerRestart, _hgLiveAgentRunning, _hgLiveAgentsRestore, _hgMm, _hgQueueKey, _hgQueueSync };
+export { _hgSchemeBadge, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, setQuote };
+export { showWelcome, switchTo };

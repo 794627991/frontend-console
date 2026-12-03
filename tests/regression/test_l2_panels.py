@@ -49,12 +49,14 @@ def run():
         wins = pg.ev("document.querySelectorAll('.win-controls button, .win-controls .wc-btn').length")
         out.append(result("O1-9", "窗口控制按钮存在", "L2", "P2",
                           "PASS" if wins > 0 else "CHECK", "按钮=%s" % wins))
-        # ---- O1-11 笔记/导航/技能关键挂载 ----
+        # ---- O1-11 笔记/导航关键挂载 ----
+        # （原来还查 window.HgSkills / _hgSkills：那两个名字已随 CLI 版 Claude 退役
+        #   删除，查询恒为 undefined，不参与断言——去掉。回归取用名只在回归页由
+        #   web/js/regress.js 挂回，全盘模块化阶段 3）
         mounts = pg.ev_obj(
             "JSON.stringify({nnExportMd: typeof window.nnExportMd,"
             " nnBindWikiClick: typeof window.nnBindWikiClick,"
-            " NavJump: typeof window.NavJump,"
-            " skills: typeof (window.HgSkills||window._hgSkills)})")
+            " NavJump: typeof window.NavJump})")
         ok = mounts.get("nnExportMd") in ("function", "object")
         out.append(result("O1-11", "笔记/导航挂载可达", "L2", "P2",
                           "PASS" if ok else "CHECK", json.dumps(mounts, ensure_ascii=False)))
@@ -72,7 +74,7 @@ def run():
         pg.ev("(function(){try{window.buildProxyTab&&window.buildProxyTab();}catch(e){}return 1;})()")
         time.sleep(1.0)
         proxy = json.loads(pg.ev(
-            "JSON.stringify(Object.values(connections).filter(c=>c.meta&&c.meta.kind==='proxy')"
+            "JSON.stringify(Object.values(window.connections).filter(c=>c.meta&&c.meta.kind==='proxy')"
             ".map(c=>({pid:c.portId,dom:(c.wrap||document).querySelectorAll('*').length})))") or "[]")
         for c in proxy:
             try:
@@ -93,7 +95,7 @@ def run():
             end = time.time() + 15
             while time.time() < end:
                 lv = json.loads(pg.ev(
-                    "JSON.stringify(Object.values(connections).filter(c=>c.meta&&c.meta.kind==='log')"
+                    "JSON.stringify(Object.values(window.connections).filter(c=>c.meta&&c.meta.kind==='log')"
                     ".map(c=>({pid:c.portId,dom:(c.wrap||document).querySelectorAll('*').length})))") or "[]")
                 if lv:
                     break

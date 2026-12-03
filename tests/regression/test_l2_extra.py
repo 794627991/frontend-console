@@ -50,14 +50,14 @@ def run():
         pg.clear_errs()
         # ---- E1-5 编辑器保存（Ctrl+S 链路） ----
         try:
-            expr_monaco = ("Object.values(connections).some("
+            expr_monaco = ("Object.values(window.connections).some("
                            "c=>c.meta&&c.meta.label==='sample.txt'&&!!c.monaco)")
             pg.ev("(async()=>{await window.openFileSmart(%s,'auto');return 1;})()"
                   % json.dumps(FIX + "/sample.txt"), await_promise=True, timeout=60)
             # headless 首次加载 Monaco 偶发失败：关 tab 重开一次再等（45s 仅为加载窗口）
             ok_monaco = pg.wait_until(expr_monaco, timeout=45, interval=0.5)
             if not ok_monaco:
-                pg.ev("(function(){var c=Object.values(connections).find("
+                pg.ev("(function(){var c=Object.values(window.connections).find("
                       "x=>x.meta&&x.meta.label==='sample.txt');"
                       "if(c)window.closeEditorTab(c.portId);return 1;})()")
                 time.sleep(0.5)
@@ -67,7 +67,7 @@ def run():
             marker = "回归保存验证-" + str(int(time.time()))
             # Ctrl+S 只对当前活动 tab 生效（editor.js: activePortId!==portId 直接返回），
             # 全量回归时前序用例可能留下别的活动 tab——必须显式激活本文件 tab。
-            pg.ev("(function(){var c=Object.values(connections).find(x=>x.meta&&x.meta.label==='sample.txt');"
+            pg.ev("(function(){var c=Object.values(window.connections).find(x=>x.meta&&x.meta.label==='sample.txt');"
                   "if(!c)return 'no-conn';switchTab(c.portId);c.monaco.setValue(c.monaco.getValue()+'\\n%s');"
                   "return 'set';})()" % marker)
             time.sleep(0.5)
@@ -78,7 +78,7 @@ def run():
                               "PASS" if ok_monaco and saved else "FAIL",
                               "monaco=%s saved=%s" % (ok_monaco, saved)))
             # 关闭 tab
-            pg.ev("(function(){var c=Object.values(connections).find(x=>x.meta&&x.meta.label==='sample.txt');"
+            pg.ev("(function(){var c=Object.values(window.connections).find(x=>x.meta&&x.meta.label==='sample.txt');"
                   "if(c)window.closeEditorTab(c.portId);return 1;})()")
             time.sleep(0.5)
         except Exception as e:

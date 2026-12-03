@@ -72,7 +72,7 @@ def test_accelerator_keys_disabled_main_ui_only():
 
 def test_backend_log_has_two_icon_buttons():
     """日志窗头部有两个纯图标按钮（无文字），悬浮有说明。"""
-    js = _read("web/js/backend-log.js")
+    js = _read("web/js/core/backend-log.js")
     assert 'data-bl="reload"' in js
     assert 'data-bl="devtools"' in js
     assert "ICO16.refresh" in js
@@ -85,7 +85,7 @@ def test_backend_log_has_two_icon_buttons():
 
 def test_devtools_icon_exists():
     """图标库里有 devtools 图标，风格与其他图标一致（16x16 画布）。"""
-    ico = _read("web/js/icons.js")
+    ico = _read("web/js/core/icons.js")
     m = re.search(r"\n  devtools: '(.+)'", ico)
     assert m, "icons.js 缺 devtools 图标"
     d = m.group(1)
@@ -175,7 +175,8 @@ def test_setup_update_wiring_is_consistent_across_shell_and_frontend():
     up = rd("src", "sys", "updater.py")
     assert '"--fc-install-update"' in up and "'--fc-install-update'" in main
     assert "fc:update-failed" in main and "fc:update-failed" in pre
-    assert "onUpdateFailed" in pre and "onUpdateFailed" in rd("web", "js", "init.js")
+    # 全盘模块化阶段 3（M3）：升级界面在 sys/updater-ui.js，经壳桥（core/shell.js）订阅
+    assert "onUpdateFailed" in pre and "shell.onUpdateFailed(" in rd("web", "js", "sys", "updater-ui.js")
     # 顺序是关键：安装器必须在后端优雅收尾之后才拉起（见 AGENTS.md）
     i = main.index("function runInstallerAndQuit(setup) {")
     body = main[i:main.index("\n}\n", i)]

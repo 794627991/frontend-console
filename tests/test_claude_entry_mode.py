@@ -188,11 +188,14 @@ def test_claude_panel_is_gone():
 
 
 @pytest.mark.parametrize("rel", [
-    "web/js/harness/shell.js", "web/js/settings.js", "web/js/init.js", "web/js/replay.js",
-    "web/js/sidebar.js", "web/js/theme.js", "web/js/sense.js",
+    "web/js/harness/shell.js", "web/js/sys/settings.js", "web/js/init.js", "web/js/term/replay.js",
+    "web/js/term/sidebar.js", "web/js/core/theme.js",
+    # 原 web/js/sense.js 在全盘模块化阶段 3 拆成两处：MCP 弹层（harness/mcp-pop.js）
+    # 与指令总线（core/sense.js）——两处后继都要盯
+    "web/js/harness/mcp-pop.js", "web/js/core/sense.js",
     # 2026-12-01 对抗审计 P2：补后端与其余高风险文件（退役名字重新出现要能抓到）
-    "src/server.py", "web/js/util.js", "web/js/harness/main.js",
-    "web/js/harness/base.js", "web/js/terminal-core.js",
+    "src/server.py", "web/js/core/util.js", "web/js/harness/main.js",
+    "web/js/harness/base.js", "web/js/term/terminal-core.js",
 ])
 def test_no_live_reference_to_retired_names(rel):
     names = ("claude_ui_mode", "claudeUiMode", "cuMode", "ClaudeUiMode",
@@ -203,7 +206,7 @@ def test_no_live_reference_to_retired_names(rel):
 
 
 def test_settings_page_has_no_entry_mode_ui():
-    hits = [ln.strip() for ln in _code_lines("web/js/settings.js")
+    hits = [ln.strip() for ln in _code_lines("web/js/sys/settings.js")
             if "Claude 打开方式" in ln or "内嵌终端" in ln]
     assert hits == [], hits
 
@@ -220,9 +223,9 @@ def test_top_bar_button_opens_harness_only():
 
 def test_terminal_core_only_treats_shell_as_tui():
     """终端核心里原来一批「claude 或 shell」并列的分支收窄成只剩 shell；shell 的处理没丢。"""
-    assert _live("web/js/terminal-core.js", "kind === 'claude'") == []
-    assert _live("web/js/terminal-core.js", "kind !== 'claude'") == []
-    src = _read("web/js/terminal-core.js")
+    assert _live("web/js/term/terminal-core.js", "kind === 'claude'") == []
+    assert _live("web/js/term/terminal-core.js", "kind !== 'claude'") == []
+    src = _read("web/js/term/terminal-core.js")
     assert "const _noTb = (meta.kind === 'shell');" in src          # 不渲染工具栏
     assert "scrollback: meta.kind === 'shell' ? 10000 : 100000," in src
     assert "if (meta.kind !== 'shell') {" in src                     # 不建全屏遮罩
@@ -230,12 +233,21 @@ def test_terminal_core_only_treats_shell_as_tui():
 
 
 def test_dropped_file_no_longer_feeds_a_cli_terminal():
-    """拖文件到终端 tab：CLI 分支删了，harness 对话 tab 的「加为附件」留着。"""
-    ed = _read("web/js/editor.js")
+    """拖文件到终端 tab：CLI 分支删了，harness 对话 tab 的「加为附件」留着。
+
+    全盘模块化阶段 3 起拖放按 tab 类型分发：editor.js 只认 tab 注册表里的
+    onDropFiles 钩子，「加为附件」由 harness/main.js 自己登记（editor 不再认识 harness）。"""
+    ed = _read("web/js/editor/editor.js")
     assert "meta.kind === 'claude'" not in ed
-    assert "connections[activePortId].meta.kind === 'harness' &&" in ed
-    assert "window.harnessAddFilesByPath([path]);" in ed
-    lv = _read("web/js/log-viewer.js")
+    assert "connections[activePortId].meta.kind === 'harness'" not in ed     # 不再写死 harness
+    assert "spec.onDropFiles(ac, [path]) !== false" in ed                    # 单文件：钩子接住就不再往下分
+    assert "await _dropSpec.onDropFiles(_dropConn, paths) !== false" in ed   # 多文件
+    hm = _read("web/js/harness/main.js")
+    assert "registerTabKind('harness', {" in hm and "return harnessAddFilesByPath(paths);" in hm
+    # 不再挂 window（注释里提到历史写法的不算）
+    assert not any("window.harnessAddFilesByPath" in ln for ln in _code_lines("web/js/editor/editor.js"))
+    assert not any("window.harnessAddFilesByPath" in ln for ln in _code_lines("web/js/harness/main.js"))
+    lv = _read("web/js/editor/log-viewer.js")
     assert "if (kind === 'claude')" not in lv
     assert "松开添加为 Claude 对话附件" in lv
 
@@ -245,9 +257,9 @@ def test_dropped_file_no_longer_feeds_a_cli_terminal():
 def test_recent_list_drops_legacy_items_at_every_assignment():
     """存量 recent 里可能还有旧的 claude 条目：三处给 _recentList 赋值的地方都过
     _recentDropClaude；点击处理里没有 claude 分支。"""
-    src = _read("web/js/sidebar.js")
+    src = _read("web/js/term/sidebar.js")
     # 赋值处不算声明（let _recentList = []）
-    assigns = [ln for ln in _code_lines("web/js/sidebar.js")
+    assigns = [ln for ln in _code_lines("web/js/term/sidebar.js")
                if "_recentList = " in ln and not ln.strip().startswith("let ")]
     assert len(assigns) == 4, assigns
     # removeRecentItem 的 kept 来自已经过滤过的 _recentList，其余三处都显式过滤
@@ -270,12 +282,16 @@ def test_mcp_button_sits_next_to_the_skill_button():
     assert sk < mc < main.index('<span class="hg-flex1"></span>', sk)
     # 窄窗口下左侧控件收进「⋯」菜单——MCP 也在里面
     assert 'data-hg-more-item="mcp"' in main
-    assert "window.mcpPopOpen(e.currentTarget);" in main
-    assert "else if (k === 'mcp') window.mcpPopOpen(_hgMoreBtn);" in main
+    # 全盘模块化阶段 3 起 mcpPopOpen 是 harness/mcp-pop.js 的导出，经 import 调用（不再挂 window）
+    assert "import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';" in main
+    assert "mcpPopOpen(e.currentTarget);" in main
+    assert "else if (k === 'mcp') mcpPopOpen(_hgMoreBtn);" in main
+    assert "window.mcpPopOpen" not in main
 
 
 def test_mcp_popup_renders_from_the_same_source():
-    sense = _code_lines("web/js/sense.js")
+    # 全盘模块化阶段 3（M2）：MCP 弹层自 sense.js 拆到 harness/mcp-pop.js
+    sense = _code_lines("web/js/harness/mcp-pop.js")
     joined = "\n".join(sense)
     assert "fetch('/api/ai/mcp_info')" in joined          # 数据源没变
     for fn in ("function mcpPopHtml()", "function mcpPopOpen(anchor)",

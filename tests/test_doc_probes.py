@@ -815,14 +815,22 @@ def test_online_specs_point_at_official_sources():
 
 
 def _web(name):
-    with io.open(os.path.join(ROOT, "web", "js", name), encoding="utf-8") as f:
+    # 全盘模块化阶段 4：前端按功能域分目录，name 带域前缀（如 "res/resources.js"）
+    with io.open(os.path.join(ROOT, "web", "js", *name.split("/")), encoding="utf-8") as f:
         return f.read()
 
 
 def test_red_bar_button_opens_settings_and_lists_doc_group_separately():
     """D10：红条的按钮引导到设置页的外部依赖安装；文档工具单独成句（D09）。"""
-    src = _web("resources.js")
-    assert "window.openSettingsPanel('resources')" in src
+    src = _web("res/resources.js")
+    # 全盘模块化阶段 3（M3）：经指令总线发 open_settings（设置页自己登记处理者），
+    # 没人登记才退回弹窗——「有人登记才发」与原来的 typeof 守卫同义
+    assert "dispatchUi({ action: 'open_settings', section: 'resources' });" in src
+    assert "if (hasUiAction('open_settings')) {" in src and "resOpenPanel();" in src
+    assert "onUiAction('open_settings', (it) => openSettingsPanel(it && it.section));" in _web("sys/settings.js")
+    # 不再挂 window（注释里提到历史写法的不算）
+    assert "window.openSettingsPanel" not in "\n".join(
+        l for l in src.splitlines() if not l.lstrip().startswith("//"))
     assert ">去安装</button>" in src and ">安装资源包</button>" not in src
     assert "缺少文档工具：" in src and "m.group === 'doc'" in src
     line = [l for l in src.splitlines() if "var AUTO_KINDS" in l][0]
@@ -831,10 +839,10 @@ def test_red_bar_button_opens_settings_and_lists_doc_group_separately():
 
 
 def test_settings_and_dialog_group_doc_items_under_a_heading():
-    s = _web("settings.js")
+    s = _web("sys/settings.js")
     assert "it.group === 'doc'" in s and "文档工具" in s
     assert "ds.local_modified" in s and "ds.conflicts" in s and "ds.disabled" in s
-    assert "it.group === 'doc'" in _web("resources.js")
+    assert "it.group === 'doc'" in _web("res/resources.js")
 
 
 # =====================================================================
@@ -2248,7 +2256,7 @@ def test_build_guard_requires_docenv_and_offline_entry_fills_in_the_three():
 
 
 def test_frontend_auto_prepares_doc_tools_only_in_source_form():
-    r = _web("resources.js")
+    r = _web("res/resources.js")
     assert "var DOC_AUTO_KINDS = ['docenv', 'qpdf', 'pandoc', 'poppler', 'libreoffice']" in r
     body = r[r.index("function autoInstallDoc(st)"):][:900]
     assert "if (!st || !st.doc_auto) return _resNone();" in body  # 安装包形态不触发
@@ -2319,6 +2327,35 @@ def test_place_tool_gives_up_when_the_dir_stays_held(tmp_path, env, monkeypatch)
     with pytest.raises(OSError, match="拒绝访问"):
         ri.place_doc_tool("pandoc", str(root), lambda m: None)
     assert not os.path.exists(str(env.rt / "pandoc"))
+
+
+def test_electron_landing_waits_out_a_scanner_then_lands(tmp_path, env, monkeypatch):
+    """Electron 运行时落位撞上安全软件扫描：同样等它扫完再改名。
+
+    2026-12-03 对抗审计 D：机器负载高时「强制重装」那条用例偶发 WinError 5，位置
+    正是 electron.new-<进程号> 这一步——这一处原来是裸调 os.replace。Pandoc 那次
+    同病根的事故（2026-11-30）修在别的安装器上，这里漏了：用户机器上首次落位
+    150MB 的运行时，恰好赶上安全软件扫刚解出的 electron.exe 就会报「拒绝访问」。"""
+    monkeypatch.setattr(ri, "_RENAME_WAIT_NEW", 30)
+    real = os.replace
+    state = {"held": 0, "tries": 0}
+
+    def rep(src, dst):
+        if os.path.basename(str(src)).startswith("electron.new-") \
+                and os.path.basename(str(dst)) == "electron":
+            state["tries"] += 1
+            if state["held"] < 3:
+                state["held"] += 1
+                raise PermissionError(5, "拒绝访问", src)
+        return real(src, dst)
+    monkeypatch.setattr(os, "replace", rep)
+    stage, _zp = _stage_electron(tmp_path)
+    said = []
+    assert ri._install_electron(stage, said.append, False) is True
+    assert state == {"held": 3, "tries": 4}, state       # 三次被占，第四次成
+    assert (env.rt / "electron" / "electron.exe").is_file() and (env.rt / ".electron_ok").is_file()
+    assert any("改名被占用" in m for m in said)
+    assert [n for n in os.listdir(str(env.rt)) if ".new-" in n or ".old-" in n] == []
     assert not [n for n in os.listdir(str(env.rt)) if n.startswith("pandoc.")]
     assert ri.doc_tool_installed("pandoc") is False
 

@@ -4,9 +4,10 @@
 // 条时滚动条高度会被浏览器钳制，代码用比例映射绕开。这是纯数学，改错了
 // 表现是「跳转落错位 / 尾部滚不到」，而且日志一大才复现，人工测极难覆盖。
 //
-// 抽函数的方式：log-viewer.js 是传统 script，直接 import 会执行 DOM 代码。
-// 这里用 vm 在隔离上下文里只求值这两个函数定义——不改生产代码，也不引入
-// 打包/模块化改造。
+// 抽函数的方式：log-viewer.js 现在是 ES module（全盘模块化阶段 3），直接 import
+// 会执行 DOM 代码。这里用 vm 在隔离上下文里只求值这两个函数定义——不改生产
+// 代码。文件头的 import 语句在 script 模式下跑不了，先剥掉（这两个纯函数不依赖
+// 任何导入名；它们要用到的常量 RES_ROW_H / RES_MAX_H 在常量段里）。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SRC = path.join(HERE, '..', '..', 'web', 'js', 'log-viewer.js');
+const SRC = path.join(HERE, '..', '..', 'web', 'js', 'editor', 'log-viewer.js');
 
 /** 从源文件里抠出指定函数的源码（顶层函数，靠配对花括号截取）。 */
 function extractFn(source, name) {
@@ -35,7 +36,10 @@ function extractFn(source, name) {
 }
 
 const src = fs.readFileSync(SRC, 'utf8');
-const consts = src.slice(0, src.indexOf('function resScrollToHit'));
+// 常量段里的 import 语句（可跨行）剥掉；剥完还留 import 的话说明写法变了，明说
+const consts = src.slice(0, src.indexOf('function resScrollToHit'))
+  .replace(/^import[\s\S]*?;[ \t]*$/gm, '');
+assert.equal(/^\s*import\b/m.test(consts), false, 'log-viewer.js 头部的 import 语句没剥干净');
 const sandbox = {};
 const code = consts
   + extractFn(src, 'resScrollToHit')

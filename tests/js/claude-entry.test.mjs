@@ -55,7 +55,7 @@ test('就算配置里还留着「内嵌终端」，顶栏按钮也不分派过�
 // 用户 config 的 recent 存量里可能还留着旧的 claude 条目（更早就没有产生点了）。
 // 读到就丢，点到一个漏网的也不该有任何动作。
 
-const SIDEBAR = read('web/js/sidebar.js');
+const SIDEBAR = read('web/js/term/sidebar.js');
 
 function cutFrom(src, sig) {
   const a = src.indexOf(sig);

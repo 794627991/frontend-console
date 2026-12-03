@@ -1,4 +1,22 @@
 // harness chatctl.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO } from '../core/icons.js';
+import { esc, showBanner } from '../core/util.js';
+import { dispatchUi } from '../core/sense.js';
+import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
+  _hgSearchEl, _hgTitleEl, _hgWrap, saveCache } from './state.js';
+import { _HG, _HG_EYE, _harnessRelTime, _hgHistAppend, _hgHistRead } from './base.js';
+import { _hgAskDismiss } from './ask-md.js';
+import { _hgRollbackTurn, _hgTailAdopt, addRow, grpFinalize } from './groups.js';
+import { renderExit } from './relay.js';
+import { endThinking } from './hist.js';
+import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
+import { V4Main } from './v4main.js';
+import { _hgMm, _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
+import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
+import { _subEnd } from './subpane.js';
+import { clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
+import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
+import { _hgOpenModelPop } from './main.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
     const items = _HG.sessions.filter(s => !kw || (s.title || '').toLowerCase().includes(kw)
@@ -103,7 +121,11 @@
         _HG.cwd = null; _hgSaveCwd(null); projChipLabel();
         return ensureSession();
       }
-      if (j.err && j.err.includes('未检测到 claude')) { openSettingsPanel('resources'); }
+      // 全盘模块化阶段 3（M3）：经指令总线发 open_settings（settings.js 登记处理者）
+      // ——原来直接调 openSettingsPanel，对话域因此依赖设置页
+      if (j.err && j.err.includes('未检测到 claude')) {
+        dispatchUi({ action: 'open_settings', section: 'resources' });
+      }
       showBanner(j.err || '会话创建失败', 3500, true);
       return null;
     }
@@ -333,7 +355,7 @@
       // 窄屏下模型 chip 被收进「⋯」菜单（display:none），直接 .click() 会把
       // 弹层锚定到 (0,0)。统一走 _hgOpenModelPop，它自己挑可见锚点
       // （2026-11-30 评审 P3）。
-      if (!arg) { if (window._hgOpenModelPop) window._hgOpenModelPop(); return true; }
+      if (!arg) { if (_hgOpenModelPop) _hgOpenModelPop(); return true; }
       await fetchModels();      // v2.25：每次重新拉（配置方案切换后模型映射变了）
       const kw = arg.toLowerCase();
       const hits = (_HG.models.models || []).filter(x => x.toLowerCase().includes(kw));
@@ -579,7 +601,7 @@
     _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
     if (x.slash) {
       if (x.slash === 'model') {
-        if (window._hgOpenModelPop) window._hgOpenModelPop();
+        if (_hgOpenModelPop) _hgOpenModelPop();
         else _hgQ('[data-hg-model]').click();
       }
       else execSlash('/' + x.slash);
@@ -710,17 +732,6 @@
     return true;
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._skillDesc = _skillDesc;
-window._skillZhSync = _skillZhSync;
-window.applyModel = applyModel;
-window.dispatch = dispatch;
-window.handleHistoryKey = handleHistoryKey;
-window.handleSlashKey = handleSlashKey;
-window.newChat = newChat;
-window.renderList = renderList;
-window.send = send;
-window.slashMenuUpdate = slashMenuUpdate;
-window.slashPick = slashPick;
-window.stopGen = stopGen;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, renderList };
+export { send, slashMenuUpdate, slashPick, stopGen };

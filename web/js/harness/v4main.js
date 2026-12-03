@@ -11,10 +11,17 @@
  * 开关：a138（用户拍板「V4 唯一基准，不允许存在开关」）起 v4On 恒 true——
  * ?v4=0 / localStorage hg_v4 / 服务端 __HG_V4__ 注入等回退通道已全量退役。
  */
-// 模块化一期：已转 ES module——IIFE 壳换成 const root = window。
-// root.V4Store/V4Bridge 运行时查找，文档序保证先挂载。
-const root = window;
-  'use strict';
+import { esc } from '../core/util.js';
+import { refreshSidebar } from '../term/sidebar.js';
+import { _hgConn, _hgCwdEl, _hgFlow, _hgInput, _hgQ, _hgRailEl, _hgTitleEl } from './state.js';
+import { _HG } from './base.js';
+import { _hgAskDockRestore } from './ask-md.js';
+import { V4Store } from './v4store.js';
+import { V4Bridge } from './v4bridge.js';
+import { renderQueue, showWelcome } from './sessions.js';
+import { renderList } from './chatctl.js';
+import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chips.js';
+import { _hgRailSync } from './main.js';
 
   function v4On() {
     // a138：V4 唯一基准。函数保留只为兼容存量调用点的 typeof 守卫，恒真。
@@ -55,8 +62,8 @@ const root = window;
       _hgRailEl.classList.remove('show');
       _hgRailEl.innerHTML = '';
     }
-    var store = new root.V4Store(sid, 'main');
-    var render = new root.V4Bridge(store, flow, { live: true });
+    var store = new V4Store(sid, 'main');
+    var render = new V4Bridge(store, flow, { live: true });
     _cur = { sid: sid, store: store, render: render };
     _HG.v4Cur = _cur;
     store.connect();
@@ -195,8 +202,8 @@ const root = window;
     if (!sid) return false;
     // a65：渲染走 bridge 子引擎（V3 subpane kit，只落窗格容器）；opt 带
     // tid/type/desc 供脚手架与档案联动。空快照兜底在 bridge 内闭环
-    var store = new root.V4Store(sid, 'sub:' + agentKey);
-    var render = new root.V4Bridge(store, el, {
+    var store = new V4Store(sid, 'sub:' + agentKey);
+    var render = new V4Bridge(store, el, {
       live: true, sub: true,
       tid: opt.tid || '', agent: agentKey,
       type: opt.type || 'Task', desc: opt.desc || '',
@@ -237,7 +244,7 @@ const root = window;
     }
   }
 
-  root.V4Main = {
+  const V4Main = {
     on: v4On,
     switch: v4Switch,
     close: v4Close,
@@ -249,3 +256,6 @@ const root = window;
     subNotify: v4SubNotify,
     subFocus: v4SubFocus
   };
+
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { V4Main };

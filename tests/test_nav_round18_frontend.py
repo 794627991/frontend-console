@@ -11,7 +11,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-NAV_JS = os.path.join(ROOT, "web", "js", "nav.js")
+NAV_JS = os.path.join(ROOT, "web", "js", "editor", "nav.js")
 NODE = shutil.which("node")
 
 
@@ -87,5 +87,6 @@ def test_export_goes_through_shell_save_dialog():
     assert "export_target_err" in src, "用户自选路径必须过校验（防覆盖工具自身的文件）"
     assert 'd.get("path")' in src, "选定路径由 body.path 回传"
     seg = _seg("bExp.onclick", "row.appendChild(bExp)")
-    assert "fcShell.saveAs" in seg, "壳形态必须先弹保存框"
+    # 全盘模块化阶段 3：壳对象经 core/shell.js 的桥取用（不再直取 window.fcShell）
+    assert "shell.saveAs(" in seg, "壳形态必须先弹保存框"
     assert "path: savePath" in seg, "选定路径必须回传后端"

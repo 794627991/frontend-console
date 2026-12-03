@@ -26,7 +26,6 @@ window.__fcHardReload = function () {
 };
 </script>
 <script src="web/js/workerbase.js?v=__HG_VER__"></script>
-<script src="web/js/icons.js?v=__HG_VER__"></script>   <!-- a261：全站 SVG 图标库（先于一切 UI 脚本） -->
 <script>
 /* v3.5.187 DevTools console 环形缓冲 hook（designer 方案 5.3）：
    供 MCP devtools_console 读取历史 console/error——head 内联早于一切
@@ -135,7 +134,7 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
      任何外部 CSS/JS——HTML 解析到这里立刻绘制，把「页面在解析、脚本在跑」
      这段时间盖住，用户看到的是 logo 而不是半截界面。
      退场条件（见文件尾脚本）：DOM 就绪 + init.js 派发 fc-ui-ready，双条件
-     齐了淡出；另有 3s 兜底强制退场（init.js 报错也不会死在壳上）。
+     齐了淡出；另有兜底强制退场（load 后 3 秒——入口模块图失败也不会死在壳上）。
      不显示进度条——用户定调「就只 logo，简单简约」。
      回归测试页（?regression=1）不显示：测试要立刻操作 DOM 控件，壳会挡路。 -->
 <div id="startupSplash" class="startup-splash" role="status" aria-busy="true" aria-label="正在启动">
@@ -618,7 +617,7 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
           （chunk-XUHSQ3GF.js 的 virtualizer），浏览器没有 process → ReferenceError。
        2. importmap —— xlsx-engine 的 dist 有裸模块引用（fflate 等），浏览器只认
           带 / ./ ../ 的说明符。Step 0 的 V02 实测：不补这两条必失败。
-     位置：必须早于本文件第 657 行起的第一个 type="module"。 -->
+     位置：必须早于本文件第一个 type="module"（入口 web/js/main.js）。 -->
 <script>
 window.process = window.process || { env: { NODE_ENV: 'production' } };
 </script>
@@ -632,115 +631,61 @@ window.process = window.process || { env: { NODE_ENV: 'production' } };
 <!-- 2026-11-27：Luckysheet 的 vendor 目录已整目录删除（a290R 就撤回了方案，
      一直零引用）。Excel 预览走 vendor/xlsx-engine 的只读 wasm 引擎，
      编辑走 OnlyOffice。别再把 luckysheet 加回来。 -->
-<script type="module" src="web/js/monaco-bridge.js"></script>
-<script src="web/js/util.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/file-icons.js"></script>
-<script src="web/js/theme.js"></script>
-<script type="module" src="web/js/skin.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/terminal-core.js"></script>
-<script type="module" src="web/js/highlight.js"></script>
-<script type="module" src="web/js/history.js"></script>
-<script type="module" src="web/js/sidebar.js"></script>
-<script type="module" src="web/js/sidebar-resize.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/logs-modal.js"></script>
-<script type="module" src="web/js/replay.js"></script>
-<script type="module" src="web/js/search.js"></script>
-<script type="module" src="web/js/sense.js"></script>
-<script type="module" src="web/js/analyze.js"></script>
-<script type="module" src="web/js/cmd-lib.js"></script>
-<script type="module" src="web/js/log-viewer.js"></script>
-<script src="web/js/ts-outline.js"></script>
-<script type="module" src="web/js/hex-viewer.js"></script>
-<script type="module" src="web/js/hex-diff.js"></script>
-<script type="module" src="web/js/diff-viewer.js"></script>
-<script type="module" src="web/js/editor.js"></script>
-<script type="module" src="web/js/notes-nav.js"></script>
-<script type="module" src="web/js/tab-drag.js"></script>
-<script type="module" src="web/js/settings.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/tftp.js"></script>
-<script type="module" src="web/js/ctx-menu.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/file-tree.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/tree-fileops.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/nav.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/tree-search.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/bit-calc.js"></script>
-<script src="web/js/vcs-panel.js?v=__HG_VER__"></script>
-<script src="web/js/vcs-git-ops.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/web-panel.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/proxy-panel.js"></script>
-<script type="module" src="web/js/lanzi/panel.js"></script>
-<script type="module" src="web/js/proxy-usage.js"></script>
-<script type="module" src="web/js/snip.js"></script>
-<!-- 模块化一期（js-modularization 分支）：type="module" 的脚本为 defer 语义
-     （解析完成后按文档序执行）。首批叶片只收零表面/纯运行时表面文件——
-     a11y 零挂载；win-controls 仅 window._hgWinState（Python 推送，晚于加载）；
-     backend-log 仅 window.__backendLogToggle（排障直调）。经典脚本对它们的
-     依赖为零（tools/js_dep_graph.py + 逐名 grep 核实）。 -->
-<script type="module" src="web/js/a11y.js?v=__HG_VER__"></script>
-<!-- 2026-11-26 文档渲染引擎（用户令 D01/D02/D04）：pptx 用 @aiden0z/pptx-renderer、
-     xlsx 用 @extend-ai/react-xlsx wasm 引擎。渲染由 office-viewer.js 分发过来。
-     放在 office-viewer.js 之前：后者分发时按 window.OfficeEngine 取用 -->
-<script type="module" src="web/js/office-engine.js?v=__HG_VER__"></script>
-<!-- 2026-11-26 文档预览引擎（Step 2）：DocView.mount / 分屏文档标签 / 路径可点。
-     必须在 harness/* 之前加载——ask-md 的 renderMd 与 main 的点击委托都要用
-     window.DocView，而 harness 的脚本是按序号立即执行的 -->
-<script type="module" src="web/js/docview/index.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/office-viewer.js?v=__HG_VER__"></script>
-<!-- v3.0:claude-harness.js 拆分为 harness/ 21 文件(编号锁加载顺序,不得调换;
-     state/base 提供共享状态与基础表,main 最后组装 builder,shell 挂顶层外壳) -->
-<script type="module" src="web/js/harness/hgstate.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/state.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/base.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/ask-md.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/groups.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/subblk.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/relay.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/hist.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/tools.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/fx.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/v4proto.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/v4store.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/v4bridge.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/v4main.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/histcache.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/sessions.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/panel.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/subpane.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/chatctl.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/input-fx.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/chips.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/managers.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/modal.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/main.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/shell.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/readonly.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/reducer.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/registry.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/store.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/harness/skills.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/resources.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/win-controls.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/backend-log.js?v=__HG_VER__"></script>
-<script type="module" src="web/js/init.js?v=__HG_VER__"></script>
-<!-- 2026-11-24 AI 浏览器：AI 用 CDP 操作网页时显示在 AI 会话右侧分屏。只挂
-     window.AI_BR（sense.js 收到后端 ui_action 后调用），不依赖上方模块的初始化 -->
-<script type="module" src="web/js/harness/ai-browser.js?v=__HG_VER__"></script>
-<!-- 下载中心面板（2026-11-24 用户令）：sense.js 把下载帧转给 window.DL。放在最后：
-     只依赖顶栏按钮与全局的 showBanner / esc，不需要早于别的模块 -->
-<script type="module" src="web/js/downloads.js?v=__HG_VER__"></script>
+<!-- 全盘模块化阶段 3：前端只有这一个入口——web/js/** 全部是真 ES module，由
+     main.js 按原标签序 import（加载清单与各段顺序的理由见该文件）。
+     ?v=__HG_VER__ 只留在这个入口上：server 对 JS 一律 no-store，模块内部的相对
+     import 不带查询串——同一文件带上不同的查询串会被当成两个模块实例。
+     workerbase.js 不在其中：fetch 重写基座要保持 head 里的同步 classic。 -->
+<script type="module" src="web/js/main.js?v=__HG_VER__"></script>
 <script>
 /* a664：启动自检自愈——资源请求偶发失败（并发/瞬时网络）会让 util.js 半执行，
    后续全部 module 连锁 ReferenceError（ICO16→$→各功能未初始化），页面卡死只能
-   手动刷新。load 后确认关键全局就绪；缺失则带 cache-bust 整页重载一次。
-   sessionStorage 防循环；回归测试页不自动重载（由测试失败暴露真实问题）。 */
+   手动刷新。load 后确认入口模块图求值完成（window.__FC_BOOTED__，由 web/js/main.js
+   末尾置位——全盘模块化后导出不再上 window，原判据 ICO16 / $ 已不存在）；
+   没走到那里则带 cache-bust 整页重载一次。
+   sessionStorage 防循环；回归测试页不自动重载（由测试失败暴露真实问题）。
+   全盘模块化阶段 3 之后这条自愈更要紧：入口只有一个模块图，任一模块加载失败或
+   求值期抛错，后面的模块（含 init.js）都不会执行，整页不可操作——原来 81 个
+   标签各自独立，同样的故障只坏一个功能。重载一次仍失败时原先什么都不做，页面
+   就静默死在那里；现在给出可见的提示与「再试一次」（2026-12-03 对抗审计 B 实锤：
+   往 harness/fx.js 顶层注入一个 throw，重载后点 Claude 毫无反应、没有任何提示）。 */
 (function () {
+  var RELOAD_KEY = '__fc_boot_reload';
+  function reloadWithBust() { location.replace(location.pathname + '?v=' + Date.now()); }
+  // 全套内联 style，不依赖任何外部 CSS / JS（此刻它们可能就是没加载成功的那些）；
+  // 层级与启动壳相同、后插入，所以盖在壳上面
+  function showBootError() {
+    if (document.getElementById('fcBootError')) return;
+    var box = document.createElement('div');
+    box.id = 'fcBootError';
+    box.setAttribute('role', 'alert');
+    box.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;box-sizing:border-box;'
+      + 'padding:12px 16px;background:#7a1f1f;color:#fff;text-align:center;'
+      + 'font:13px/1.7 system-ui,"Microsoft YaHei",sans-serif;';
+    box.appendChild(document.createTextNode(
+      '界面脚本未能启动（已自动重试一次）。请点「再试一次」；仍然失败时，'
+      + '检查程序文件是否完整、是否被安全软件隔离。'));
+    var retry = document.createElement('button');
+    retry.type = 'button';
+    retry.id = 'fcBootRetry';
+    retry.textContent = '再试一次';
+    retry.style.cssText = 'margin-left:12px;padding:3px 14px;border:0;border-radius:3px;'
+      + 'background:#fff;color:#7a1f1f;font:inherit;cursor:pointer;';
+    retry.onclick = function () {
+      try { sessionStorage.removeItem(RELOAD_KEY); } catch (e) {}
+      reloadWithBust();
+    };
+    box.appendChild(retry);
+    (document.body || document.documentElement).appendChild(box);
+  }
   window.addEventListener('load', function () {
     setTimeout(function () {
       try {
-        if (window.ICO16 && window.$) { sessionStorage.removeItem('__fc_boot_reload'); return; }
-        if (window.__FC_REGRESSION || sessionStorage.getItem('__fc_boot_reload')) return;
-        sessionStorage.setItem('__fc_boot_reload', '1');
-        location.replace(location.pathname + '?v=' + Date.now());
+        if (window.__FC_BOOTED__) { sessionStorage.removeItem(RELOAD_KEY); return; }
+        if (window.__FC_REGRESSION) return;
+        if (sessionStorage.getItem(RELOAD_KEY)) { showBootError(); return; }
+        sessionStorage.setItem(RELOAD_KEY, '1');
+        reloadWithBust();
       } catch (e) {}
     }, 0);
   });
@@ -765,11 +710,17 @@ window.process = window.process || { env: { NODE_ENV: 'production' } };
    用户定调（a669 实测）：只等①②时壳一闪而过，界面看着能点但 Claude 面板
    还在 503（worker 后台握手通常比前端初始化晚 1s 左右）。③ 把这段等齐。
    超时各自兜底，绝不能永久盖住界面：
-     · ② 3s        init.js 抛异常也要放行
+     · ② load 后 3s  入口模块图失败、fc-ui-ready 永远不来也要放行
      · ③ 8s        单飞锁拦截/worker 崩溃时不至于让用户干等
    CLAUDE_INLINE=1（未分离）时 base 恒空 —— 由后端 offload 字段识别，
    直接视为就绪，不白等。
-   回归测试页直接摘掉：测试要立刻操作控件，壳会挡点击区域。 */
+   回归测试页直接摘掉：测试要立刻操作控件，壳会挡点击区域。
+   ② 的兜底从 load 起算、不从 t0（2026-12-03 对抗审计 B）：全盘模块化后入口
+   不阻塞解析，本脚本在 HTML 解析到 body 尾就开始计时，比界面真正可用早
+   1.3~1.8 秒（每请求 150ms 时离 3 秒线只剩 21~102ms），慢机器 / 满载下壳会
+   先于界面可用而退场，用户面对一段按钮无响应的静态界面。module 脚本会推迟
+   load：load 时入口模块图一定已求值完——成功则 fc-ui-ready 已派发，失败则
+   永远不会来，兜底只在这种时候才真正起作用。 */
 (function () {
   var el = document.getElementById('startupSplash');
   if (!el) return;
@@ -796,7 +747,10 @@ window.process = window.process || { env: { NODE_ENV: 'production' } };
     }, rest);
   }
   window.addEventListener('fc-ui-ready', function () { uiOk = true; tryExit(); });
-  setTimeout(function () { uiOk = true; tryExit(); }, 3000);
+  // ② 的兜底：load 之后 3s（见文件头注释——不从 t0 起算，否则会抢在界面可用之前）
+  window.addEventListener('load', function () {
+    setTimeout(function () { uiOk = true; tryExit(); }, 3000);
+  });
 
   // ③ worker 就绪：轮询后端，拿到非空 base 即放行
   var tries = 0;

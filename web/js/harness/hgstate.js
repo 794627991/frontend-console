@@ -36,4 +36,5 @@ const HgState = {
   keys() { return Array.from(_m.keys()); }
 };
 
-window.HgState = HgState;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { HgState };

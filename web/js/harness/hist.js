@@ -1,4 +1,17 @@
 // harness hist.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { _hgFlow, _hgScrollBottom } from './state.js';
+import { _HARNESS_IMG_EXT, _HG, _H_TOOL_CFG, _hCfg } from './base.js';
+import { _codeLazyEnhance, codeBlockEnhance, renderMd } from './ask-md.js';
+import { _hgTurnDurTxt, _turnHeadShow, _turnHeadSubPaint, drawerCount, grpEnsure,
+  thinkSegCount, thinkSegCountSet } from './groups.js';
+import { _toolInputBodyHtml } from './subblk.js';
+import { renderPeerRelay, renderVisionRelayHist } from './relay.js';
+import { _hgIsExplore, _hgPatchMissingCmds, _tlExpFlush, _tlPlace, closeRun, hgToolCard } from './tools.js';
+import { _histFetch, _histRender } from './histcache.js';
+import { _hgLiveAgentRunning } from './sessions.js';
+import { _hgDispatch } from './store.js';
   function renderHistTool(l, hi) {
     // v3.5.246（用户实锤「运行中正常，刷新又没了」）：hist 路径（刷新/重渲）
     // ask 行同样计数 counts.askN
@@ -43,8 +56,8 @@
         try {
           clearTimeout(_HG.noInputPatchT);
           _HG.noInputPatchT = setTimeout(function () {
-            if (typeof window._hgPatchMissingCmds === 'function')
-              window._hgPatchMissingCmds();
+            if (typeof _hgPatchMissingCmds === 'function')
+              _hgPatchMissingCmds();
           }, 260);
         } catch (_) {}
       }
@@ -653,14 +666,6 @@
     }
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgFmtDur = _hgFmtDur;
-window._hgHistWinStart = _hgHistWinStart;
-window._histLazyDrop = _histLazyDrop;
-window._histLazyFill = _histLazyFill;
-window.appendThinking = appendThinking;
-window.endThinking = endThinking;
-window.isNearBottom = isNearBottom;
-window.renderHistLine = renderHistLine;
-window.startThinking = startThinking;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgFmtDur, _hgHistWinStart, _histLazyDrop, _histLazyFill, appendThinking, endThinking, isNearBottom, renderHistLine };
+export { startThinking };

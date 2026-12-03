@@ -1,4 +1,20 @@
 // harness subpane.js (v3.0 自 buildClaudeHarnessTab 拆出;v3.2.6 窗格时间线重写——ZCode 子智能体模式)
+import { ICO16 } from '../core/icons.js';
+import { esc, showBanner } from '../core/util.js';
+import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.js';
+import { _hgWrap, _subBodyEl, _subPaneEl, _subTabsEl, set_dynEl } from './state.js';
+import { _HG, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hToolLabel, _harnessRelTime } from './base.js';
+import { mdBubble } from './ask-md.js';
+import { _hgAvaCls, _hgTurnDurTxt, _histCollapseOffscreen } from './groups.js';
+import { _subToolHeadHtml, _toolInputBodyHtml } from './subblk.js';
+import { _hgFmtDur } from './hist.js';
+import { _hgBriefDupDesc, _hgDiffLineMemo, _hgExpBucket, _hgExpKey, _hgExpLiveTxt,
+  _hgExpSumTxt, _hgIsExplore, _subLivePaint } from './tools.js';
+import { V4Main } from './v4main.js';
+import { _AGENT_LABEL } from './sessions.js';
+import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynClick, _hgRolesFetch, _subDrop,
+  _subReopen, _subResolveOpen, renderSideStatus } from './panel.js';
+import { _hgAg } from './registry.js';
   const _sub = { tabs: {}, order: [], active: null, manual: false };
   // a605：sid → 上次激活的子代理 tab。切会话会 _subReset 清空 tabs，用户
   // 要求「切回来保持上次打开的那个子代理」，重建时按它认领而非从头轮换。
@@ -27,7 +43,6 @@
     try { delete _subActiveBySid[sid]; } catch (_) {}
     try { delete (_subUserOpenBySid || {})[sid]; } catch (_) {}
   }
-  window._sub = _sub;   // a65：v4bridge 子引擎按 tid 查 tab——const 不上 window，显式挂
   const _subTailBusy = {};   // 复审#1：转写喂数防重入锁（批1 重写时随 _subTailDead 声明块误删致通道整体 ReferenceError）
   // ==================== v3.2：子智能体目录（ZCode SubagentDirectorySidePane 移植）====================
   // 目录是一个常驻伪 tab（__dir__）：正在运行/已结束两组列表，行卡=状态图标+
@@ -109,7 +124,7 @@
     _sub.order.push(_SUB_DYN);
     _subBodyEl.appendChild(sc);
     sc.onclick = _hgDynClick;          // 覆盖式绑定（伪 tab 重建不叠加）；先绑 dynEl 再渲（首帧不扑空）
-    dynEl = sc;
+    set_dynEl(sc);
     // 轻审P1 同款（_subDirEnsure 口径）：不夺焦的 tab 必须显式隐藏——漏设会
     // 与激活 tab 平分 body 高度（空白下半屏）
     if (_sub.active !== _SUB_DYN) sc.style.display = 'none';
@@ -127,7 +142,7 @@
     try { if (typeof _subDirEnsure === 'function') _subDirEnsure(); } catch (_) {}
     _subDynEnsure();
     // 2026-11-26 用户令：胶囊展开后还要有「打开文件」——与动态/目录同级
-    try { if (typeof window._subDocOpenEnsure === 'function') window._subDocOpenEnsure(); } catch (_) {}
+    try { if (typeof _subDocOpenEnsure === 'function') _subDocOpenEnsure(); } catch (_) {}
     _subShow(_SUB_DYN, true); _subTabsPaint(); _subActivate(_SUB_DYN);
     renderSideStatus();
     _hgRolesFetch(); _hgAgentModelsFetch();   // 原 _hgPanelEnterHook 职责随开随拉（点击天然节流）
@@ -354,8 +369,8 @@
     // a704（6.2.5）：文档标签要自己记一份「本会话有哪些文档、哪个是激活的」。
     // 必须在清空之前调——_sub.tabs 一清就什么都读不到了。
     try {
-      if (_HG.sid && window.DocView && window.DocView.beforeReset)
-        window.DocView.beforeReset(_HG.sid);
+      if (_HG.sid && DocView && DocView.beforeReset)
+        DocView.beforeReset(_HG.sid);
     } catch (_) {}
     // a605（用户要求「切会话保持上次打开的子代理界面」）：先把本会话的
     // active tab 记下来，重建后自愈补建时优先认领它，不要从头轮换。
@@ -384,7 +399,7 @@
       }
     }
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
-    dynEl = null;   // v3.3：动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）
+    set_dynEl(null);   // v3.3：动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）
     if (_subPaneEl) { _subPaneEl.style.display = 'none'; _subTabsEl.innerHTML = ''; _subBodyEl.innerHTML = ''; }
   }
   // ==================== v3.2.31：子代理窗格真分屏（需求2）====================
@@ -1133,7 +1148,7 @@
     if (tid === _SUB_DIR) _subDirPaint();   // v3.2：目录激活即重绘（数据最新）
     // 2026-11-26 评审 B4：文档标签只在激活时做变更轮询（8 个标签 = 每 4 秒
     // 8 次 /api/doc/stat 是浪费）。docview 那边按这个钩子维护 _active。
-    try { if (window._subDocSetActive) window._subDocSetActive(tid); } catch (_) {}
+    try { if (_subDocSetActive) _subDocSetActive(tid); } catch (_) {}
   }
   function _subTabsPaint() {
     if (!_subTabsEl) return;
@@ -1345,47 +1360,10 @@
     try { if (typeof _histCollapseOffscreen === 'function') _histCollapseOffscreen(); } catch (_) {}
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._SUB_DIR = _SUB_DIR;
-window._SUB_DYN = _SUB_DYN;
-window._SUB_AIBR = _SUB_AIBR;
-window._SUB_DOCA = _SUB_DOCA;
-window._SUB_DOCU_PREFIX = _SUB_DOCU_PREFIX;
-window._SUB_DOCOPEN = _SUB_DOCOPEN;
-window._subIsPseudo = _subIsPseudo;
-window._hgSubPctApply = _hgSubPctApply;
-window._hgSubRegion = _hgSubRegion;
-window._subActivate = _subActivate;
-window._subActiveBySidForget = _subActiveBySidForget;
-window._subDirEnsure = _subDirEnsure;
-window._subDirOpen = _subDirOpen;
-window._subDirPaint = _subDirPaint;
-window._subDirRowClick = _subDirRowClick;
-window._subDirTickStop = _subDirTickStop;
-window._subDynEnsure = _subDynEnsure;
-window._subDynOpen = _subDynOpen;
-window._subEnd = _subEnd;
-window._subEnsure = _subEnsure;
-window._subOpen = _subOpen;
-window._subPanePctKey = _subPanePctKey;
-window._subPaneScaffold = _subPaneScaffold;
-window._subPaneStick = _subPaneStick;
-window._subReplay = _subReplay;
-window._subReset = _subReset;
-window._subShow = _subShow;
-window._subTabsPaint = _subTabsPaint;
-window._subThinkPollTick = _subThinkPollTick;
-window._subTid = _subTid;
-window._subTlAppendRow = _subTlAppendRow;
-window._subTlAppendTool = _subTlAppendTool;
-window._subTlFinalize = _subTlFinalize;
-window._subTlFinalizeT = _subTlFinalizeT;
-window._subTlHeadPaint = _subTlHeadPaint;
-window._subTlSegFreeze = _subTlSegFreeze;
-window._subTlTextRow = _subTlTextRow;
-window._subTlThinkRow = _subTlThinkRow;
-window._subTurnNew = _subTurnNew;
-window._subUserOpenMark = _subUserOpenMark;
-window._subUserOpenGet = _subUserOpenGet;
-window._subUserQueue = _subUserQueue;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _subIsPseudo };
+export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };
+export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subOpen, _subPanePctKey, _subPaneScaffold };
+export { _subPaneStick, _subReplay, _subReset, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };
+export { _subTlAppendTool, _subTlFinalize, _subTlFinalizeT, _subTlHeadPaint, _subTlSegFreeze, _subTlTextRow, _subTlThinkRow, _subTurnNew };
+export { _subUserOpenMark, _subUserOpenGet, _subUserQueue };

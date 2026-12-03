@@ -1,4 +1,13 @@
 // harness groups.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO, ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { HgState } from './hgstate.js';
+import { _hgAskDockEl, _hgFlow, _hgScrollBottom, _hgWrap } from './state.js';
+import { _HG, _hDrawerName } from './base.js';
+import { attChipsHtml, mdBubble, plainBubble } from './ask-md.js';
+import { _hgFmtDur, _histLazyDrop, endThinking, isNearBottom } from './hist.js';
+import { _tlExpFlush, closeRun } from './tools.js';
+import { _hgRailSync } from './main.js';
   function grpFromDom(root, thinkBox, execBox) {
     // v3.2：ZCode 式回合结构——.h-grp-proc{ .h-turn-head(已工作 Ns › 折叠头) +
     // .h-turn-body{ .h-drawer.think + .h-tl(内联工具时间线) } }。execBox 仅
@@ -912,7 +921,7 @@
     // 消息全烙旧形态章；且切会话时 hist 渲染与 roles 拉取竞态（渲染先完成）
     // 用的是旧缓存。每条消息自带实跑模型，按它映射才是正确归属；映射不中
     // （旧模型已不在任何槽）回退会话级形态
-    const rj = (window.HgState && HgState.get('rolesCache')) || null;
+    const rj = (HgState && HgState.get('rolesCache')) || null;
     let roleB = '';
     if (rj && rj.ok && rj.roles && rj.roles.enabled) {
       const _n = m => String(m || '').split('[')[0].trim().toLowerCase();
@@ -979,26 +988,7 @@
     _hgScrollBottom();
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgAvaCls = _hgAvaCls;
-window._hgRollbackTurn = _hgRollbackTurn;
-window._hgTailAdopt = _hgTailAdopt;
-window._hgTurnDurTxt = _hgTurnDurTxt;
-window._hgTurnReopen = _hgTurnReopen;
-window._histCollapseOffscreen = _histCollapseOffscreen;
-window._trimOldTurns = _trimOldTurns;
-window._turnHeadShow = _turnHeadShow;
-window._turnHeadStop = _turnHeadStop;
-window._turnHeadSubPaint = _turnHeadSubPaint;
-window.addRow = addRow;
-window.drawerAppend = drawerAppend;
-window.drawerCount = drawerCount;
-window.grpEnsure = grpEnsure;
-window.grpFinalize = grpFinalize;
-window.phResume = phResume;
-window.phStopTimer = phStopTimer;
-window.renderAsst = renderAsst;
-window.renderUser = renderUser;
-window.thinkSegCount = thinkSegCount;
-window.thinkSegCountSet = thinkSegCountSet;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgAvaCls, _hgRollbackTurn, _hgTailAdopt, _hgTurnDurTxt, _hgTurnReopen, _histCollapseOffscreen, _trimOldTurns, _turnHeadShow };
+export { _turnHeadStop, _turnHeadSubPaint, addRow, drawerAppend, drawerCount, grpEnsure, grpFinalize, phResume };
+export { phStopTimer, renderAsst, renderUser, thinkSegCount, thinkSegCountSet };

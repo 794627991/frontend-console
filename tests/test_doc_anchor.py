@@ -86,7 +86,7 @@ def test_xlsx_locators():
 
 
 def test_xlsx_sheet_name_quote_edge_matches_js():
-    """畸形引号的处理必须与 `web/js/docview/anchor.js` 逐字一致（2026-11-27）。
+    """畸形引号的处理必须与 `web/js/doc/view/anchor.js` 逐字一致（2026-11-27）。
 
     评审 P2 点出的分歧：`'x''!A1` 这一串里，两个连续单引号按 Excel 规则是
     一个字面单引号，于是收尾引号被吃光——整个表名畸形。Python 一直拒绝，

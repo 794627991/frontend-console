@@ -26,11 +26,11 @@ function cut(src, tag) {
 }
 
 const ctx = {};
-vm.runInNewContext(cut(read('web/js/settings.js'), 'res-pick-rules') +
+vm.runInNewContext(cut(read('web/js/sys/settings.js'), 'res-pick-rules') +
                    '\nthis.R = RES_PICK_RULES;', ctx);
 const R = ctx.R;
 const barCtx = {};
-vm.runInNewContext(cut(read('web/js/resources.js'), 'res-bar-rules') +
+vm.runInNewContext(cut(read('web/js/res/resources.js'), 'res-bar-rules') +
                    '\nthis.bar = _resBarModel;', barCtx);
 const bar = barCtx.bar;
 // vm 上下文里造出来的对象，原型与本上下文的不同，严格 deepEqual 会因此失败：
@@ -154,12 +154,12 @@ test('红条：空列表不出文案、不出按钮', () => {
 });
 
 test('设置页确实在用这份规则（不是另写一套）', () => {
-  const s = read('web/js/settings.js');
+  const s = read('web/js/sys/settings.js');
   assert.ok(s.indexOf('RES_PICK_RULES.defaultPicks(j.items, j.ignored, inPkg)') >= 0);   // 默认勾选
   assert.ok(s.indexOf('RES_PICK_RULES.kindsFor(picked, (_st && _st.items) || [], mode, inPkg)') >= 0);
   assert.ok(s.indexOf('RES_PICK_RULES.pickable(it, inPkg)') >= 0);
   assert.ok(s.indexOf("/api/resources/status' + (fresh ? '?fresh=1' : ''") >= 0);        // 重新检测
-  const r = read('web/js/resources.js');
+  const r = read('web/js/res/resources.js');
   assert.ok(r.indexOf('var model = _resBarModel(miss, _resDocBusy);') >= 0);
   assert.ok(r.indexOf('model.showInstall ?') >= 0);
 });

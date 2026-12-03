@@ -1,4 +1,10 @@
 // harness chips.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO } from '../core/icons.js';
+import { showBanner } from '../core/util.js';
+import { _hgQ, _hgWrap } from './state.js';
+import { _HG } from './base.js';
+import { switchTo } from './sessions.js';
+import { renderList } from './chatctl.js';
   function fetchModels() {
     return fetch('/api/harness/models').then(r => r.json())
       .then(j => { if (j && j.ok) { _HG.models = j; renderList(); } return _HG.models; })
@@ -40,8 +46,8 @@
         if (b) {
       // a261：SVG 图标（ICO.shield）；确认态显字提醒（v3.4.27 语义不变）
       b.innerHTML = _HG.perm === 'confirm'
-        ? (window.ICO ? ICO.shield : '') + ' 变更前确认 ▾'
-        : (window.ICO ? ICO.shield : '');
+        ? (ICO ? ICO.shield : '') + ' 变更前确认 ▾'
+        : (ICO ? ICO.shield : '');
       b.classList.toggle('perm-confirm', _HG.perm === 'confirm');   // v3.4.31：确认态橙色醒目
     }   // v3.4.27（用户定调）：权限 chip 图标模式——默认态不显字，非默认显字提醒
     // 窄屏 chip 被收进「⋯」菜单，橙色提醒转由卡片/菜单承载（2026-11-30 评审 P2）
@@ -54,15 +60,6 @@
     const b = _hgQ('[data-hg-think]'); if (b) b.textContent = (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + ' ▾';   // v3.4.33：只显档位值（ZCode 同款）
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._HG_PERMS = _HG_PERMS;
-window._HG_THINKS = _HG_THINKS;
-window._HG_THINK_TOK = _HG_THINK_TOK;
-window._hgCwdHist = _hgCwdHist;
-window._hgSaveCwd = _hgSaveCwd;
-window.fetchModels = fetchModels;
-window.permChipLabel = permChipLabel;
-window.projChipLabel = projChipLabel;
-window.setProj = setProj;
-window.thinkChipLabel = thinkChipLabel;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, _hgSaveCwd, fetchModels, permChipLabel, projChipLabel };
+export { setProj, thinkChipLabel };

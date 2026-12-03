@@ -758,10 +758,14 @@ def test_frame_shape_matches_frontend_shell_and_page_object(client):
     def read(rel):
         with open(os.path.join(root, rel), encoding="utf-8") as f:
             return f.read()
-    sense, preload, main = read("web/js/sense.js"), read("electron/preload.js"), read("electron/main.js")
+    sense, preload, main = read("web/js/core/sense.js"), read("electron/preload.js"), read("electron/main.js")
     page = read("skills/_shared/fc-page.js")
-    # 前端按 action 分发、按 req_id 回传到 report
-    assert "item.action === 'html2pdf'" in sense and "req_id: item.req_id" in sense
+    # 前端按 action 登记、按 req_id 回传到 report（全盘模块化阶段 3：if 链改指令总线，
+    # 这条中继只依赖壳桥，就地登记在总线文件里）。它是文档服务的请求类指令——
+    # 登记到 onUiRequest（判据 req_id），不在 ui_action 的 action 表里
+    # （2026-12-03 对抗审计 C）
+    assert "onUiRequest('html2pdf', relayHtml2Pdf);" in sense and "req_id: item.req_id" in sense
+    assert "onUiAction('html2pdf'" not in sense
     assert "fetch('/api/doc/page/report'" in sense
     # 壳只有一个通道；前端只转 method 与 args
     assert preload.count("htmlToPdfCall") == 1 and "fc:html2pdf-call" in preload

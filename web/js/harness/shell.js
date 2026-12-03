@@ -8,13 +8,24 @@
 // （数千条消息/数万节点，display:none 仍占内存并拖累渲染进程 GC）。
 // 修复：切走 harness tab 时把 flow innerHTML 快照到内存并清空 DOM，切回
 // 恢复。busy 时不卸载（后台流式 append 依赖 flow 在场，快照覆盖会丢消息）。
+import { activePortId, connections, set_activePortId, showBanner, sortKeyFn, termArea } from '../core/util.js';
+import { addSwitchGuard, registerTabKind, switchTab } from '../core/tabs.js';
+import { refreshSidebar } from '../term/sidebar.js';
+import { _aiPanelSyncBtn } from '../term/replay.js';
+import { buildProxyTab } from '../net/proxy-panel.js';
+import { _HG } from './base.js';
+import { V4Main } from './v4main.js';
+import { _subReset } from './subpane.js';
+import { _hgModalReg } from './modal.js';
+import { buildClaudeHarnessTab } from './main.js';
+import { HgRO } from './readonly.js';
 ;(function _hgFlowUnloadInit() {
-  const _orig = switchTab;
-  // a453（第二轮审计 P1）：必须转发第二个参数 auto。a452 给自动回切加了
-  // 「不计 MRU」语义，但包装器签名只有 (portId)，`switchTab(rest, true)` 的
-  // true 被这里吞掉，terminal-core 收到的 auto 是 undefined → 自动回切照样
-  // 把无关 tab 顶到 MRU 最前，a452 的原现象一字未改。
-  switchTab = function(portId, auto) {
+  // 全盘模块化阶段 3（M1）：原来是「读走 switchTab 再覆盖」的包装（外面还套着
+  // web-panel.js 的包装，靠加载顺序定内外层；a453 曾因包装器签名吞掉 auto
+  // 参数出过回归）。改为在 tab 注册表登记切换守卫——在 switchTab 核心之前
+  // 调用，此刻 activePortId 仍是旧值，语义与原包装的前置段一致；auto 参数
+  // 由核心函数自己持有，不再经包装器转手。
+  addSwitchGuard(function (portId) {
     // isHg/wasHg 必须在 try 块外声明（const 块级作用域——曾定义在 try 内、
     // 块外引用，每次切 tab 必抛 ReferenceError 且真正的切换动作永远不执行，
     // v2.31 未浏览器实测漏网：用户实锤「Claude 对话没反应/打开 settings 失败」）
@@ -37,9 +48,8 @@
     // v2.31：harness tab 激活时右侧「终端助手」面板整体隐藏（v3.3 起会话
     // 动态在 harness 内部分屏——旧换装形态废止，面板对 harness 零用处）
     if (isHg !== wasHg) _hgPanelMode(isHg);
-    return _orig(portId, auto);
-  };
-})();
+  });
+})()
 
 // ---- v3.3 右侧面板隐藏开关（顶层定义：switchTab 包装器与 _harnessClose
 // 都在闭包外调用它；只依赖 index.html 静态节点 #aiPanel，无闭包状态）----
@@ -51,7 +61,7 @@ function _hgPanelMode(on) {
   if (!p) return;
   p.classList.toggle('hg-hide', !!on);
   // a444：折叠态展开按钮（标签栏右上角）跟着一起藏/显
-  if (typeof window._aiPanelSyncBtn === 'function') window._aiPanelSyncBtn();
+  if (typeof _aiPanelSyncBtn === 'function') _aiPanelSyncBtn();
 }
 
 function _harnessClose(portId) {
@@ -61,7 +71,7 @@ function _harnessClose(portId) {
   //（否则重开 tab 后 setBusy 守卫永久早退）+ 拆 RO 层（force=濒死不 rebuild）
   if (_HG.readonly) {
     _HG.readonly = null; _HG.roViewSid = null;
-    try { window.HgRO && window.HgRO.exit(true); } catch(_) {}
+    try { HgRO && HgRO.exit(true); } catch(_) {}
   }
   // 二轮 P1-1：主 v4 store 随 tab 销毁关闭（EventSource/silentTimer 泄漏 +
   // RO force 路径曾给垂死 tab 反向新开流——readonly.exit 已加 !force 门）
@@ -76,7 +86,7 @@ function _harnessClose(portId) {
   // 无条件 closeAll 会把版本面板（挂 body）正在用的确认框一起关掉，用户
   // 操作被打断。所有者由 modal.js 在创建时按「当时的活动 tab」打标。
   try {
-    if (window._hgModalReg) window._hgModalReg.closeAll('harness:gui');
+    if (_hgModalReg) _hgModalReg.closeAll('harness:gui');
   } catch (_) {}
   // a672：负载悬浮卡已迁 Lanzi 专栏，harness tab 关闭不再需要清理它
   _HG.tps = null;
@@ -125,7 +135,7 @@ function _harnessClose(portId) {
   } else if (!remaining.length) {
     // 一个都不剩 → 空态。关的是非活动 tab 且仍有剩余时无需任何动作：
     // activePortId 仍指向一个存在的 tab（被上面的 gate 排除的正是这种情况）。
-    activePortId = null;
+    set_activePortId(null);
     termArea.innerHTML = '<div class="empty-state"><div class="big-icon"><svg width="30" height="30" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="12.2" r="1.1"/><path d="M5 9.2a4.2 4.2 0 0 1 6 0"/><path d="M2.7 6.9a7.5 7.5 0 0 1 10.6 0"/></svg></div><div class="title">暂无连接</div><div class="desc">点击顶部「新建连接」选择串口或 SSH，支持同时监控多个连接。每个连接独立标签页，互不干扰。</div></div>';   // a261：信号 path 同库 signal 字形（30px 空态大图标）
   }
   refreshSidebar();
@@ -240,7 +250,7 @@ document.addEventListener('click', ev => {
 //
 // **两条保底**（2026-11-27 用户实测：代理一直在跑、徽标长期显示「未运行」）：
 //   ① 建连握手帧。**它现在走默认事件**（2026-11-27 起三处 SSE 端点都把原来的
-//      命名事件 `event: hello` 改成了 `data: {"type":"hello"}`，见 src/proxy.py
+//      命名事件 `event: hello` 改成了 `data: {"type":"hello"}`，见 src/net/proxy.py
 //      与 src/server.py），所以 `onmessage` 就能收到——监听器里用 `sense.js`
 //      同一口径按 `type` 过滤。历史：改之前是命名事件，前端只挂 `onmessage`，
 //      那条「已连接」信号从来没被收到过。
@@ -293,9 +303,16 @@ document.addEventListener('visibilitychange', function () {
   } catch (_) {}
 })();
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._harnessClose = _harnessClose;
-window.claudeButtonAction = claudeButtonAction;
-window.hgLoginRefresh = hgLoginRefresh;
-window.hgProxyRefreshState = hgProxyRefreshState;
+
+// 全盘模块化阶段 3（M3）：harness 类型在 tab 注册表上登记自己的两条关闭链。
+// 分组「全部关闭」走 _harnessClose（M1 接线时漏登了这一条，抽屉里关
+// Claude 对话组会落到通用清理；这里补上）；侧栏 ✕ 经通用入口 tabClose 也走它。
+// harness 的 SSE 清理 + 后端 /api/harness/disconnect 都在 _harnessClose 里，
+// 落 closeConnection 的通用清理是另一套，不等价
+registerTabKind('harness', {
+  closeForGroup(pid) { _harnessClose(pid); },
+  close(pid) { _harnessClose(pid); },
+});
+
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _harnessClose, claudeButtonAction, hgLoginRefresh, hgProxyRefreshState };

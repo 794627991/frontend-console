@@ -276,7 +276,7 @@ def test_cancelled_recommendation_builds_nothing(tmp_path):
 # ---- 前端：确认弹窗的文案据实 ------------------------------------------
 
 def test_scope_dialog_text_is_truthful_about_existing_config():
-    js = open(os.path.join(ROOT, "web", "js", "nav.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "web", "js", "editor", "nav.js"), encoding="utf-8").read()
     assert "rec && rec.had_auto_cfg" in js
     assert "工程根已有一份工具自动生成、从未经确认的收录范围" in js
     assert "该工程尚无收录范围配置" in js        # 真的没有配置时仍是这句

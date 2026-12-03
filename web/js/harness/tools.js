@@ -1,5 +1,17 @@
 // harness tools.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
   // 动画批D：徽章状态翻动（ZCode FlipMetricValue 对位——状态翻转时纵向翻入）
+import { ICO, ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { _hgScrollBottom } from './state.js';
+import { _HG, _H_DENIAL, _H_KIND_COLOR, _hCfg, _hToolIco, _hToolLabel } from './base.js';
+import { drawerAppend, drawerCount, grpEnsure } from './groups.js';
+import { _toolInputBodyHtml } from './subblk.js';
+import { _hgFmtDur, isNearBottom } from './hist.js';
+import { _AGENT_LABEL } from './sessions.js';
+import { _hgActDone, _hgActPush } from './panel.js';
+import { _subDirPaint, _subTid, _subUserQueue } from './subpane.js';
+import { _hgToolBadges } from './reducer.js';
+import { _hgAg } from './registry.js';
   function _hgBadgeFlip(el) {
     if (!el || !el.classList) return;
     el.classList.remove('hg-flip');
@@ -228,8 +240,8 @@
         if (_HG.noInputTids && _HG.noInputTids.size) {
           clearTimeout(_HG.noInputPatchT);
           _HG.noInputPatchT = setTimeout(function () {
-            if (typeof window._hgPatchMissingCmds === 'function')
-              window._hgPatchMissingCmds();
+            if (typeof _hgPatchMissingCmds === 'function')
+              _hgPatchMissingCmds();
           }, 800);
         }
       } catch (_) {}
@@ -1099,27 +1111,7 @@ function _taskFinish(tid, state, summary) {
   _subDirPaint && _HG.active === '__dir__' && _subDirPaint();
 }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgAgentRowBindAid = _hgAgentRowBindAid;
-window._hgAgentRowState = _hgAgentRowState;
-window._hgAgentSlotPaint = _hgAgentSlotPaint;
-window._hgBriefDupDesc = _hgBriefDupDesc;
-window._hgDiffLineMemo = _hgDiffLineMemo;
-window._hgExpBucket = _hgExpBucket;
-window._hgExpKey = _hgExpKey;
-window._hgExpLiveTxt = _hgExpLiveTxt;
-window._hgExpSumTxt = _hgExpSumTxt;
-window._hgIsExplore = _hgIsExplore;
-window._hgPatchMissingCmds = _hgPatchMissingCmds;
-window._subLivePaint = _subLivePaint;
-window._taskStop = _taskStop;
-window._tlExpFlush = _tlExpFlush;
-window._tlPlace = _tlPlace;
-window.closeRun = closeRun;
-window.diffHtml = diffHtml;
-window.hgToolCard = hgToolCard;
-window.renderOneToolResult = renderOneToolResult;
-window.renderToolUse = renderToolUse;
-window.statusBadge = statusBadge;
-window.todoHtml = todoHtml;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgAgentRowBindAid, _hgAgentRowState, _hgAgentSlotPaint, _hgBriefDupDesc, _hgDiffLineMemo, _hgExpBucket, _hgExpKey, _hgExpLiveTxt };
+export { _hgExpSumTxt, _hgIsExplore, _hgPatchMissingCmds, _subLivePaint, _taskStop, _tlExpFlush, _tlPlace, closeRun };
+export { diffHtml, hgToolCard, renderOneToolResult, renderToolUse, statusBadge, todoHtml };

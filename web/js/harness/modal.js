@@ -2,7 +2,9 @@
   // a438（审计 P1）：挂 body 的弹窗没有宿主容器可跟随销毁。登记一张收口表，
   // 由宿主模块（版本面板）teardown 时调 closeAll() 统一 close——close 会走
   // 正常 resolve(null)，调用方的 .then 拿到「取消」，不会误发写请求。
-  window._hgModalReg = (function () {
+import { activePortId, esc } from '../core/util.js';
+import { _hgWrap } from './state.js';
+  const _hgModalReg = (function () {
     const m = new Map();   // ov -> {close, host}
     return {
       add(ov, close, host) { m.set(ov, { close, host: host || null }); },
@@ -121,9 +123,9 @@
       // `await hgModal(...)` 的调用链（如技能卸载确认）永久挂起，闭包与
       // 调用方状态都不释放。
       try {
-        if (window._hgModalReg
-            && typeof window._hgModalReg.add === 'function') {
-          reg = window._hgModalReg;
+        if (_hgModalReg
+            && typeof _hgModalReg.add === 'function') {
+          reg = _hgModalReg;
           reg.add(ov, close, _hgModalOwner());
         }
       } catch (_) {}
@@ -144,12 +146,12 @@
   // 整棵 detached DOM 到 tab 销毁才清）。返回包好的 close 让调用方绑定。
   function hgModalTrack(ov, closeFn) {
     try {
-      if (window._hgModalReg && typeof window._hgModalReg.add === 'function') {
+      if (_hgModalReg && typeof _hgModalReg.add === 'function') {
         const wrapped = (v) => {
-          try { window._hgModalReg.del(ov); } catch (_) {}
+          try { _hgModalReg.del(ov); } catch (_) {}
           try { closeFn(v); } catch (_) {}
         };
-        window._hgModalReg.add(ov, wrapped, _hgModalOwner());
+        _hgModalReg.add(ov, wrapped, _hgModalOwner());
         return wrapped;
       }
     } catch (_) {}
@@ -164,9 +166,5 @@
       [{label: '取消', value: null}, {label: '保存', primary: true, value: (inp) => (inp ? inp.value.trim() : '')}]);
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window.hgConfirm = hgConfirm;
-window.hgModal = hgModal;
-window.hgModalTrack = hgModalTrack;
-window.hgPrompt = hgPrompt;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgModalReg, hgConfirm, hgModal, hgModalTrack, hgPrompt };

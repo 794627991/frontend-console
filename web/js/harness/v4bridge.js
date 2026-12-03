@@ -19,10 +19,35 @@
  * 机之外的旁路状态。V3 账本（histAll/histCursor）即渲染账本，v4 不另设。
  */
 // 模块化一期：已转 ES module——IIFE 壳换成 const root = window。
-const root = window;
-  'use strict';
+import { ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { _hgAskDockEl, _hgQ, _hgScrollBottom, _hgSyncAudit } from './state.js';
+import { _HG, _hToolLabel } from './base.js';
+import { _hgAskDismiss, askDone, askRender, mdBubble } from './ask-md.js';
+import { _hgTurnDurTxt, _hgTurnReopen, _turnHeadSubPaint, grpFinalize, phResume } from './groups.js';
+import { _hgCompactionEnd, _hgPeerTimerStart, _hgVisionCardBuild, _hgVisionResult,
+  _hgVisionSweep, renderCompaction, renderExit, renderSwitch, renderVisionRelayHist } from './relay.js';
+import { _hgHistWinStart, appendThinking, endThinking } from './hist.js';
+import { _hgAgentRowBindAid, _hgAgentRowState, _hgIsExplore, _subLivePaint, _tlPlace,
+  closeRun, renderOneToolResult, renderToolUse, statusBadge } from './tools.js';
+import { _hgCtxKey, _hgDrawCtxRing, setBusy } from './fx.js';
+import { V4Main } from './v4main.js';
+import { _hgRowAdd, _histRender } from './histcache.js';
+import { _hgAgentRowTimerRestart, _hgQueueKey, renderQueue } from './sessions.js';
+import { _hgAgentModelPre, _hgAgentsSweep, _hgDynCapsulePaint, _hgTurnEnd, _hgTurnMend,
+  renderSideStatus } from './panel.js';
+import { _sub, _subEnsure, _subPaneScaffold, _subPaneStick, _subTabsPaint,
+  _subTlAppendRow, _subTlAppendTool, _subTlFinalizeT, _subTlHeadPaint,
+  _subTlSegFreeze, _subTlTextRow, _subTlThinkRow, _subTurnNew, _subUserQueue } from './subpane.js';
+import { _hgRailSync } from './main.js';
+import { _hgAg, _hgRegSync, _regInterruptedStale } from './registry.js';
+import { _hgDispatch } from './store.js';
 
-  function _g(name) { return typeof root[name] !== 'undefined' ? root[name] : null; }
+// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
+// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+let __v4dbg;
+const root = window;
+
 
   function _iso(at) {
     try { return at ? new Date(at).toISOString() : ''; } catch (e) { return ''; }
@@ -164,7 +189,7 @@ const root = window;
     if (_railSoonT) return;
     _railSoonT = setTimeout(function () {
       _railSoonT = 0;
-      var f = _g('_hgRailSync');
+      var f = _hgRailSync;
       if (f) { try { f(); } catch (e) {} }
     }, 250);
   }
@@ -259,7 +284,7 @@ const root = window;
       // 顺序（查阅组→思考→下个真工具）与时长（到下个非查阅行的 ts 差）
       // 都自然正确
       if (L.role === 'thinking' && lines.length) {
-        var _exp = _g('_hgIsExplore');
+        var _exp = _hgIsExplore;
         var _j = lines.length - 1;
         while (_j >= 0 && lines[_j].role === 'tool'
                && _exp && _exp(lines[_j].text, lines[_j].input)) _j--;
@@ -288,15 +313,19 @@ const root = window;
       // 误删分支。快照有行=会话有内容是数据到达时刻的铁证，就地补置
       if (lines.length) _HG.dirty = true;
     }
-    // a62 诊断埋点：复现「主窗消失」时可读 window.__v4dbg 定位空/异常快照
+    // a62 诊断埋点：复现「主窗消失」时可读 __v4dbg 定位空/异常快照。它是本模块的
+    // 导出、不挂 window（全盘模块化阶段 3）——在工具界面 console 里读：
+    //   import('./web/js/harness/v4bridge.js').then(m => m.__v4dbg)
+    // （同一个 URL 只有一个模块实例，读到的是现场那份；2026-12-03 对抗审计 A：
+    // 原注释让人读 window.__v4dbg，那上面什么都没有）
     try {
-      root.__v4dbg = root.__v4dbg || [];
-      root.__v4dbg.push({ t: Date.now(), sub: !!this.opt.sub,
+      __v4dbg = __v4dbg || [];
+      __v4dbg.push({ t: Date.now(), sub: !!this.opt.sub,
                           rows: rows.length, lines: lines.length,
                           turns: (snap && snap.turnsTotal) || 0 });
-      if (root.__v4dbg.length > 30) root.__v4dbg.shift();
+      if (__v4dbg.length > 30) __v4dbg.shift();
     } catch (e) {}
-    var win = _g('_hgHistWinStart');        // V3 20 回合窗口起点
+    var win = _hgHistWinStart;        // V3 20 回合窗口起点
     var start = win ? win(lines, 0) : 0;
     var busy = !!(snap && snap.state && snap.state.busy);
     // a82 前端对位防御：state.busy 丢失（存量快照/竞态）时，尾组头 running
@@ -311,7 +340,7 @@ const root = window;
         }
       }
     }
-    var render = _g('_histRender');
+    var render = _histRender;
     if (render) {
       // busy 会话切回：noFinalize 留活组（对齐 V3 sessions.js:534）——写死
       // false 会把进行中的尾组定稿，后续 live delta 落入幽灵新组（用户实测
@@ -335,7 +364,7 @@ const root = window;
     }
     if (busy) {
       // V3 快照路同款恢复（sessions.js:362）：占位气泡+组头秒表认回接续
-      var pr = _g('phResume');
+      var pr = phResume;
       if (pr) { try { pr(true); } catch (e) {} }
     }
     // 打开会话强制贴底（用户实测「打开会话不置底」）：渲染后布局仍会变
@@ -345,8 +374,8 @@ const root = window;
     // 停在估高底部。子 bridge 容器不同（.hg-sub-sc），仍走自己的路径。
     if (this.opt.sub) {
       this._subScrollBottom(null, true);
-    } else if (typeof root._hgScrollBottom === 'function') {
-      try { root._hgScrollBottom(true); } catch (e) {}
+    } else if (typeof _hgScrollBottom === 'function') {
+      try { _hgScrollBottom(true); } catch (e) {}
     } else if (this.flow) {
       var _f = this.flow;
       try { _f.scrollTop = _f.scrollHeight; } catch (e) {}
@@ -366,7 +395,7 @@ const root = window;
     // 失联）,真实根因=某未定位的漏同步路径（DOM 被换而 sync 未跟）。
     // 本调用 + delta 收尾 debounce + main.js 点击兜底重同步（P1）三层
     // 防线覆盖该未知路径：漏了这里,点击时也会被重同步救活
-    var _rs = _g('_hgRailSync');
+    var _rs = _hgRailSync;
     if (_rs) { try { _rs(); } catch (e) {} }
   };
 
@@ -442,7 +471,7 @@ const root = window;
             // 另加 sendAt 栅栏：续派后后端还报 interrupted（新轮刚起、
             // 投影没追上），此时链是真在跑，不得落定（实测 resumed_1m
             // 被误杀）。
-            var _iStaleFn = _g('_regInterruptedStale');
+            var _iStaleFn = _regInterruptedStale;
             // a397：interrupted 采纳落定必须带 deadEvi（确定性死证：进程死/
             // 前代残影/回合越界/CLI 自报）。本代进程活的静默代理（守望/长
             // 静默工具型）后端已不判死；此处 !false 兜底：老链路无字段时
@@ -498,7 +527,7 @@ const root = window;
             // 真 done/err（事件终态）不受影响
             if (!a.done) {
               if (row.dataset.final === '1') delete row.dataset.final;
-              var _cTr = _g('_hgAgentRowTimerRestart');
+              var _cTr = _hgAgentRowTimerRestart;
               if (_cTr) { try { _cTr(row, a.t0); } catch (e) {} }
             }
           }
@@ -580,7 +609,7 @@ const root = window;
           ? _rowA.querySelector('.h-ag-live') : null;
         if (_lvR && !String(_lvR.textContent || '').trim())
           _lvR.textContent = _memo[aid];
-        var _tr = _g('_hgAgentRowTimerRestart');
+        var _tr = _hgAgentRowTimerRestart;
         // a88：只传档案 t0（上方已 memo），fresh now 兜底撤——重启链
         // 每次事件携 now 重置秒表的根因；无 t0 时由 restart 侧行上 memo
         if (_tr) { try { _tr(_rowA, a.t0); } catch (e) {} }
@@ -588,14 +617,14 @@ const root = window;
       // a75（用户要求「主窗口显示子代理实况」对齐 V3）：agentId 到手即开
       // 实况窗格——sse.js:186 同款（V3 语义：派发后窗格自动呈现思考/工具
       // 过程，不等用户点胶囊）；_subEnsure 幂等（rpN/3s 节流）
-      var _se = _g('_subEnsure');
+      var _se = _subEnsure;
       if (_se) { try { _se(tid); } catch (e) {} }
     }
-    var rss = _g('renderSideStatus');
+    var rss = renderSideStatus;
     if (rss) { try { rss(); } catch (e) {} }
     // a75：胶囊事件级刷新（panel 有 tick 兜底，事件级让「派出→亮、结束→
     // 灭」即时同步主窗）
-    var _cap = _g('_hgDynCapsulePaint');
+    var _cap = _hgDynCapsulePaint;
     if (_cap) { try { _cap(); } catch (e) {} }
   };
 
@@ -627,7 +656,7 @@ const root = window;
         if (_parts.length) _sg.dataset.raw = _parts.join('\n\n');
       }
     }
-    var eT = _g('endThinking'), cR = _g('closeRun');
+    var eT = endThinking, cR = closeRun;
     if (eT) { try { eT(); } catch (e) {} }
     if (cR) { try { cR(); } catch (e) {} }
     this._lastRole = null;
@@ -684,7 +713,7 @@ const root = window;
       // peer 通知行退役（a17 用户拍板），不进消息流
       if (row.kind === 'peer_notify') {
         if (String(row.name || '').indexOf('识图') !== -1) {
-          var _dp = _g('_hgDispatch');
+          var _dp = _hgDispatch;
           if (_dp) {
             try { _dp({ t: 'peer_return', name: row.name || '识图',
                         text: row.text || '', tid: '' }); } catch (e) {}
@@ -696,7 +725,7 @@ const root = window;
       // 未回传卡需复活 run 态+续表（histBusy 前置——live 期它是上次 rebuild
       // 的旧值恒 false，不置则「历史未完成」死案=秒表消失）
       if (row.kind === 'vision') {
-        var _rvh = _g('renderVisionRelayHist');
+        var _rvh = renderVisionRelayHist;
         if (_rvh) {
           if (typeof _HG !== 'undefined' && !row.dur) _HG.histBusy = true;
           var _vl = rowToLine(row);
@@ -729,11 +758,11 @@ const root = window;
             }
           } catch (e) {}
         }
-        var _fin = _g('endThinking');
+        var _fin = endThinking;
         if (_fin) { try { _fin(); } catch (e) {} }
-        var _vs = _g('_hgVisionSweep');
+        var _vs = _hgVisionSweep;
         if (_vs) { try { _vs(true); } catch (e) {} }
-        var _re = _g('renderExit');
+        var _re = renderExit;
         // a665：stopGen 已本地立即收尾并渲染过 exit 行——同一次停止的迟到
         // interrupted marker 不得再加一条（15s 窗、同会话、时间对齐）。
         var _skipExit = false;
@@ -744,7 +773,7 @@ const root = window;
         } catch (e) {}
         if (_re && !_skipExit) { try { _re(row.text || ''); } catch (e) {} }
         // 无活组早退（grpFinalize 语义）——绝不 grpEnsure 建组
-        var _gf = _g('grpFinalize');
+        var _gf = grpFinalize;
         if (_gf) {
           // a668：marker 常是停止回合的**第一帧**（终态后到时 _HG.grp 可能
           // 已清空）——先把本组根记为身份，供后续终态/本地收尾的回退定格
@@ -757,16 +786,16 @@ const root = window;
                             turnEnd: true,
                             targetRoot: this._lastFinRoot }); } catch (e) {}
         }
-        var _ad = _g('_hgAskDismiss');
+        var _ad = _hgAskDismiss;
         if (_ad) {
           var _dk = (typeof _hgAskDockEl !== 'undefined') ? _hgAskDockEl : null;
           var _op = _dk && _dk.querySelector('.h-ask:not(.done)');
           if (_op) { try { _ad(_op, row.mkind === 'interrupted'
                             ? '已随会话中断失效' : '已随会话结束失效'); } catch (e) {} }
         }
-        var _sw = _g('_hgAgentsSweep');
+        var _sw = _hgAgentsSweep;
         if (_sw) { try { _sw(true); } catch (e) {} }
-        var _sb2 = _g('setBusy');
+        var _sb2 = setBusy;
         if (_sb2) { try { _sb2(false); } catch (e) {} }
         // 对抗审 P1-2（a141）：interrupted marker 到达即通知 stopGen「事件到了」
         // ——旧 sse.js:1227 的派发点随批G 迁移至此，缺失则每次 ■ 停止 2.3s 后
@@ -781,7 +810,7 @@ const root = window;
       // 分支（V3 live 专有渲染，转写回放不画），走 _hgRowAdd 白入账不显示
       //（用户实测「切换模型没有在前端显示」）——live 到达直接调 renderSwitch
       if (row.kind === 'marker' && row.mkind === 'model_switched') {
-        var _rsw = _g('renderSwitch');
+        var _rsw = renderSwitch;
         if (_rsw) { try { _rsw(row.text || ''); } catch (e) {} }
         this._lastRole = null;
         return;
@@ -805,7 +834,7 @@ const root = window;
       if (row.kind === 'tool_call' && row.status === 'running') {
         // a85b：查阅类工具不收思考段——它们被吸收进「🔍 查阅」组不渲染可
         // 见行，收段会把「思考→查阅→思考」切成一排裸条（对齐重建路合并语义）
-        var _expK = _g('_hgIsExplore');
+        var _expK = _hgIsExplore;
         if (!(_expK && _expK(row.tool || '', row.input || {})))
           this._closeThink();   // V3 sse.js:339：tool_use 前收思考段
         // a46：ask_user 不再特判——已在 V3 配置表注册（base.js _H_TOOL_CFG，
@@ -816,7 +845,7 @@ const root = window;
         var _vn = row.tool || '';
         if (_vn === 'mcp__vision__analyze_image'
             || _vn === 'mcp__4_5v_mcp__analyze_image') {
-          var _cb = _g('_hgVisionCardBuild');
+          var _cb = _hgVisionCardBuild;
           if (_cb) {
             var _inp = {};
             var _src = row.input || {};
@@ -826,7 +855,7 @@ const root = window;
                            ? '兜底' : '主');
             try {
               var _card = _cb(_inp);
-              var _tp = _g('_tlPlace');
+              var _tp = _tlPlace;
               if (_tp) _tp(_card, _vn, _src);
               if (typeof _HG !== 'undefined' && row.tid) {
                 _HG.visionCalls = _HG.visionCalls || {};
@@ -835,11 +864,11 @@ const root = window;
                 if (_gg) {
                   _gg.counts = _gg.counts || {};
                   _gg.counts.visionN = (_gg.counts.visionN || 0) + 1;
-                  var _ths = _g('_turnHeadSubPaint');
+                  var _ths = _turnHeadSubPaint;
                   if (_ths) { try { _ths(_gg); } catch (e) {} }
                 }
               }
-              var _pt = _g('_hgPeerTimerStart');
+              var _pt = _hgPeerTimerStart;
               if (_pt) _pt(_card, Date.now());
             } catch (e) {}
           }
@@ -864,7 +893,7 @@ const root = window;
             // 起即建）+taskId 直查。曾直查 agents[_to]（agentId 键），重启后
             // 冷同步档案键是 call tid → 必 miss → 每个续派新建一份档案=
             // 胶囊「✦8」（4 代理 × 派发/续派两键）的重复档案根源
-            var _hgAgr = _g('_hgAg');
+            var _hgAgr = _hgAg;
             var _orig = _hgAgr ? _hgAgr(_to) : ((_HG.agents || {})[_to] || null);
             if (!_orig) {
               for (var _k in (_HG.agents || {})) {
@@ -901,11 +930,11 @@ const root = window;
                 type: 'SendMessage', desc: _m1, t0: Date.now(),
                 done: false, doneAt: 0, collab: true, bg: true, taskId: _to };
             }
-            var _sq = _g('_subUserQueue');
+            var _sq = _subUserQueue;
             if (_sq) { try { _sq(_to, String(row.input.message || '')); } catch (e) {} }
           }
         }
-        var rT = _g('renderToolUse');
+        var rT = renderToolUse;
         if (rT) { try { rT({ id: row.tid || '', name: row.tool || '',
                              input: row.input || {} }, false); } catch (e) {} }
         // a84：SendMessage 行=agentline 卡——tidMap 已写，即刻回绑行卡
@@ -940,13 +969,13 @@ const root = window;
       // 思考段收口对齐 V3 sse（:335）：正文行到达前收段；a85b：查阅类工具
       // 行同样不收（吸收进查阅组不显行，收段=连续思考被切碎）
       if (L.role !== 'thinking') {
-        var _expG = _g('_hgIsExplore');
+        var _expG = _hgIsExplore;
         if (L.role !== 'tool'
             || !(_expG && _expG(L.text, L.input)))
           this._closeThink();
       }
       this._lastRole = L.role;
-      var add = _g('_hgRowAdd');
+      var add = _hgRowAdd;
       if (add) { try { add(L); } catch (e) {} }
     } else if (op === 'row.upserted') {
       // a54：subagent 行 upsert 且仍 running=aid 后到补绑（feed 2s Sync 重发
@@ -960,7 +989,7 @@ const root = window;
       // 启用流式（CLI 开 partial）会把工具流/正文流画进思考抽屉。
       // 当前 src 内无 d_row_delta 发点，故为潜在缺陷的提前封堵。
       if (d.path === 'text') {
-        var aT = _g('appendThinking');
+        var aT = appendThinking;
         if (aT && d.append) { try { aT(d.append); } catch (e) {} }
       } else {
         // inputText/summary：按 rowId 就地更新账本并重绘该行
@@ -993,14 +1022,14 @@ const root = window;
           && _HG.visionCalls[row.tid]) {
         var _vc = _HG.visionCalls[row.tid];
         delete _HG.visionCalls[row.tid];
-        var _vr2 = _g('_hgVisionResult');
+        var _vr2 = _hgVisionResult;
         if (_vr2) { try { _vr2(_vc, row.output || '',
                                row.status === 'error'); } catch (e) {} }
         return;
       }
       // a90：投影侧已根修（v4feed 后台回执不再终结 Agent 行）——前端消费
       // 终态帧即真终态，无需再对回执做甄别（DOM 永远是投影的纯函数）
-      var r1 = _g('renderOneToolResult');
+      var r1 = renderOneToolResult;
       if (r1 && row.tid) {
         try { r1({ tool_use_id: row.tid, content: row.output || '',
                    is_error: row.status === 'error' }); } catch (e) {}
@@ -1013,7 +1042,7 @@ const root = window;
         var sl2 = el2 && el2.querySelector('.h-tslots');
         var run = sl2 && sl2.querySelector('.hg-tdur-run');
         if (run) {
-          var sb2 = _g('statusBadge');
+          var sb2 = statusBadge;
           var _ms = (row.endedAt && row.startedAt && row.endedAt > row.startedAt)
             ? row.endedAt - row.startedAt : 0;
           var _dur = _ms ? (_ms < 10000 ? (_ms / 1000).toFixed(1) + 's'
@@ -1063,7 +1092,7 @@ const root = window;
           _dl = _gs2.length ? _gs2[_gs2.length - 1] : null;
         } catch (e) {}
         if (row.reopened && (_fr ? _dl === _fr : true)) {
-          var _ro = _g('_hgTurnReopen');
+          var _ro = _hgTurnReopen;
           if (_ro) { try { _ro(true); } catch (e) {} }
           this._mergedRid = row.rowId;   // 并回回合二次收口不双记（P2-4）
         }
@@ -1075,7 +1104,7 @@ const root = window;
         var hasWork = !!(g && ((g.counts && (g.counts.think || g.counts.tool
           || g.counts.sub)) || (g.root
           && g.root.querySelector('.h-msg.asst:not(.ph), .h-tl > *'))));
-        var fin = _g('grpFinalize');
+        var fin = grpFinalize;
         // a668（审计回归）：首 token 前停止的「空回合」也必须定格「已停止」，
         // 不能当幽灵组摘掉——否则 marker 到达时无组可定格，头停在「已工作」。
         // 判定必须先做**回合身份匹配**（中断时间落在本回合 [startedAt, end]
@@ -1119,15 +1148,15 @@ const root = window;
           // 不再整体跳过（回合史只记首段+turnTools 顺延污染）——改为修正
           // ring 末条的全量工时并清段尾工具数
           if (row.rowId === this._mergedRid) {
-            var _tm = _g('_hgTurnMend');
+            var _tm = _hgTurnMend;
             if (_tm) { try { _tm(row.activeMs || 0); } catch (e) {} }
           } else {
-            var _te = _g('_hgTurnEnd');
+            var _te = _hgTurnEnd;
             if (_te) { try { _te(_wasStopped ? 'interrupt'
                               : (row.state === 'error' ? 'error' : 'ok'),
                                 row.activeMs || 0); } catch (e) {} }
           }
-          var _vs2 = _g('_hgVisionSweep');
+          var _vs2 = _hgVisionSweep;
           if (_vs2) { try { _vs2(true); } catch (e) {} }
         }
       }
@@ -1185,9 +1214,9 @@ const root = window;
             // a68（用户实测「子代理永远不结束」）：终态直达 v4 子 pane——
             // feed 尾段丢失/转写无 result 行时 store 永静默，pane 秒表永跑；
             // 子 pane 定稿+结论兜底（brief=真结论）
-            if (root.V4Main && root.V4Main.subNotify) {
+            if (V4Main && V4Main.subNotify) {
               try {
-                root.V4Main.subNotify(_aid2, row.status === 'failed',
+                V4Main.subNotify(_aid2, row.status === 'failed',
                                       String(row.summary || '').slice(0, 400));
               } catch (e) {}
             }
@@ -1195,7 +1224,7 @@ const root = window;
           // a68/a76：tab 停转（v4 下 V3 的 _subClose 完成链不跑，tb.run
           // 无人清=tab 永挂运行态绿点）——就地清+重绘。tab 键是归一后
           // agentId（row.tid 是 call tid——a74 的 _agEntry 同款双键解析）
-          var _subG = _g('_sub');
+          var _subG = _sub;
           var _aidTab = (typeof _HG !== 'undefined' && _HG.tidMap)
             ? _HG.tidMap[row.tid] : null;
           var _tbN = _subG && _subG.tabs
@@ -1204,7 +1233,7 @@ const root = window;
           if (_tbN && _tbN.run) {
             _tbN.run = false;
             _tbN.err = row.status === 'failed';
-            var _tp = _g('_subTabsPaint');
+            var _tp = _subTabsPaint;
             if (_tp) { try { _tp(); } catch (e) {} }
           }
         }
@@ -1213,17 +1242,17 @@ const root = window;
       // v4.0.5（复审实锤）：这是 v4 下 SUB 行**唯一**的终态行卡收口点，
       // 原只传 err → 停止的 SUB 行（status=cancelled / row.stopped=true）
       // 被画成绿「完成」，与目录的「已中断」自相矛盾。第四参补 stopped。
-      var ars = _g('_hgAgentRowState');
+      var ars = _hgAgentRowState;
       if (ars && row.tid) {
         try {
           ars(row.tid, row.status === 'failed', row.summary || '',
               !!row.stopped || row.status === 'cancelled');
         } catch (e) {}
       }
-      var rss2 = _g('renderSideStatus');
+      var rss2 = renderSideStatus;
       if (rss2) { try { rss2(); } catch (e) {} }
       // a75：终态胶囊即时熄灭（与派出时点亮对偶——主窗与子代理同步结束）
-      var _cap2 = _g('_hgDynCapsulePaint');
+      var _cap2 = _hgDynCapsulePaint;
       if (_cap2) { try { _cap2(); } catch (e) {} }
       return;
     }
@@ -1234,7 +1263,7 @@ const root = window;
                     && row.tid) ? _HG.visionCalls[row.tid] : null;
       if (_vcard) {
         delete _HG.visionCalls[row.tid];
-        var vr = _g('_hgVisionResult');
+        var vr = _hgVisionResult;
         if (vr) { try { vr(_vcard, row.output || row.text || '',
                            row.status === 'error'); } catch (e) {} }
       }
@@ -1284,7 +1313,7 @@ const root = window;
         live = 0;
         t.ctxLive = 0;
       }
-      var _rr = _g('_hgDrawCtxRing');
+      var _rr = _hgDrawCtxRing;
       if (_rr && _HG.ctxRing) {
         // a154R（对抗审 P0）：真值锚先于 _rr 取——_hgDrawCtxRing 会把入参
         // used 无条件写回 _HG.ctxRing，故先取真值再画，备忘只记真值。
@@ -1313,7 +1342,7 @@ const root = window;
       if (_ce && !this.conclDone && _sd && _sf) {
         this.conclDone = true;
         _ce.innerHTML = '';
-        var _md = _g('mdBubble');
+        var _md = mdBubble;
         var _dv = document.createElement('div');
         _dv.className = 'h-msg asst';
         if (_md) { try { _dv.appendChild(_md(_sf)); } catch (e) { _dv.textContent = _sf; } }
@@ -1326,16 +1355,16 @@ const root = window;
       var b = typeof patch.busy === 'boolean' ? patch.busy : !!st.busy;
       if (b !== this._lastBusy) {
         this._lastBusy = b;
-        var sb = _g('setBusy');
+        var sb = setBusy;
         if (sb) { try { sb(b); } catch (e) {} }
       }
     }
     if (patch.ask !== undefined) {
-      var ar = _g('askRender');
+      var ar = askRender;
       if (ar && patch.ask) { try { ar(patch.ask); } catch (e) {} }
     }
     if (patch.ask_done) {
-      var ad = _g('askDone');
+      var ad = askDone;
       if (ad) { try { ad(patch.ask_done); } catch (e) {} }
     }
     if (Array.isArray(patch.queue)) {
@@ -1346,7 +1375,7 @@ const root = window;
           : (_HG.sid || '_new');
         _HG.queues[qk] = patch.queue;
       }
-      var rq = _g('renderQueue');
+      var rq = renderQueue;
       if (rq) { try { rq(); } catch (e) {} }
     }
     if (patch.model && typeof _HG !== 'undefined') {
@@ -1364,7 +1393,7 @@ const root = window;
     // （renderCompaction 读 _HG.compactT0/compactSid——per-sid 投影天然
     // 隔离，他会话压缩不串台；compactUsed 沿用 V3 localStorage 口径）
     if (typeof patch.compacting === 'boolean' && typeof _HG !== 'undefined') {
-      var _rc = _g('renderCompaction');
+      var _rc = renderCompaction;
       if (patch.compacting) {
         _HG.compacting = true;
         _HG.compactSid = _HG.sid;
@@ -1397,7 +1426,7 @@ const root = window;
       } else if (_HG.compacting) {
         // 对抗审 P3-4（a142）：统一走 _hgCompactionEnd——原内联清理漏了
         // compactResume 归属传递与 actWord 退出；该函数自带幂等门
-        var _ce = _g('_hgCompactionEnd');
+        var _ce = _hgCompactionEnd;
         if (_ce) { try { _ce(); } catch (e) {} }
       }
     }
@@ -1409,7 +1438,7 @@ const root = window;
       if (done && txt) {
         this.conclDone = true;
         _cce.innerHTML = '';
-        var md = _g('mdBubble');
+        var md = mdBubble;
         var dv = document.createElement('div');
         dv.className = 'h-msg asst';
         if (md) { try { dv.appendChild(md(txt)); } catch (e) { dv.textContent = txt; } }
@@ -1507,7 +1536,7 @@ const root = window;
   }
 
   V4Bridge.prototype._subTab = function () {
-    var g = _g('_sub');
+    var g = _sub;
     if (!g || !g.tabs || !this.opt.tid) return null;
     return g.tabs[this.opt.tid] || null;
   };
@@ -1538,7 +1567,7 @@ const root = window;
   V4Bridge.prototype._subWatchStart = function () {
     var self = this;
     if (this._subTick) return;
-    var hp = _g('_subTlHeadPaint');
+    var hp = _subTlHeadPaint;
     this._subTick = setInterval(function () {
       if (self._closed || !self._t) {
         if (self._subTick) { clearInterval(self._subTick); self._subTick = null; }
@@ -1585,7 +1614,7 @@ const root = window;
   // thinking 与 tool_use 同 ts，挂自身 ts 恒 0 秒）
   V4Bridge.prototype._flushPend = function (tsTo) {
     if (!this._pend || !this._pend.length) return;
-    var dt = _g('_hgTurnDurTxt');
+    var dt = _hgTurnDurTxt;
     for (var i = 0; i < this._pend.length; i++) {
       var p = this._pend[i];
       var te = p.seg.isConnected ? p.seg.querySelector('.h-think-seg-t') : null;
@@ -1606,8 +1635,8 @@ const root = window;
   // 尾部自有一份收口）；重复行到达时回贴是幂等空操作
   V4Bridge.prototype._subAppend = function (n) {
     var t0 = this._t;
-    var stick0 = (!this._hydrating && t0 && t0.sc && _g('_subPaneStick'))
-      ? _g('_subPaneStick')(t0.sc) : false;
+    var stick0 = (!this._hydrating && t0 && t0.sc && _subPaneStick)
+      ? _subPaneStick(t0.sc) : false;
     this._subAppendRow(n);
     if (stick0) this._subScrollBottom();
   };
@@ -1622,14 +1651,14 @@ const root = window;
     // 一旦错过（offset 直达文件尾、无新字节不再重画）live 永不点亮。窗格
     // 增量/回放水合到达即摘要同步：与窗格内容同源同时刻，天然无条件
     if (n.r === 'think' || n.r === 'text' || n.r === 'tool') {
-      var _slp = _g('_subLivePaint');
+      var _slp = _subLivePaint;
       if (_slp) {
         var _sum = null;
         if (n.r === 'think') _sum = '思考中…';
         else if (n.r === 'text') _sum = '正文 · ' +
           String(n.text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
         else {
-          var _hl = _g('_hToolLabel');
+          var _hl = _hToolLabel;
           _sum = (_hl ? _hl(n.name) : (n.name || '工具')) + ' · ' +
             String(n.hint || '').slice(0, 64);
         }
@@ -1640,7 +1669,7 @@ const root = window;
     // 行——零正文纯思考+工具的代理（审计类常态）只靠 text 行永远等不到；
     // 服务端 reasoning 行已随 model（v4feed a93R）
     if (n.model) {
-      var _agM = _g('_hgAg') ? _hgAg(this.opt.agent) : null;
+      var _agM = _hgAg ? _hgAg(this.opt.agent) : null;
       if (_agM && _agM.model !== n.model) {
         _agM.model = n.model;
         var _mm = t.sc ? t.sc.querySelector('.h-mmodel') : null;
@@ -1711,24 +1740,24 @@ const root = window;
       if (_rp && headRaw) _rp.u['u:' + headRaw] = 1;
       // 多轮：当前轮有内容则定格开新轮（V3 回放 D6 同款）
       if (t.tl.children.length) {
-        var finT = _g('_subTlFinalizeT'), tb0 = this._subTab();
+        var finT = _subTlFinalizeT, tb0 = this._subTab();
         if (finT && tb0) {
           try { finT(tb0, t, { durMs: (this._lastAt && t.t0)
                                ? Math.max(0, this._lastAt - t.t0) : 0 }); } catch (e) {}
         }
-        var nt = _g('_subTurnNew');
+        var nt = _subTurnNew;
         if (nt && tb0) { t = this._t = nt(tb0, { t0: this._lastAt || 0 }); t.v4 = true; }
         if (!t || !t.tl) return;
       }
       var u = document.createElement('div');
       u.className = 'h-msg user hg-sub-u';
-      var mdU = _g('mdBubble');
+      var mdU = mdBubble;
       if (mdU) { try { u.appendChild(mdU(String(n.text || '').slice(0, 1200))); } catch (e) { u.textContent = n.text; } }
       else u.textContent = n.text;
       u.dataset.hgRp = '1';
       var ws = t.tl.closest('.h-grp');
       if (ws && ws.parentElement) ws.parentElement.insertBefore(u, ws);
-      else { var sfr = _g('_subTlSegFreeze'); if (sfr) sfr(t); t.tl.appendChild(u); }
+      else { var sfr = _subTlSegFreeze; if (sfr) sfr(t); t.tl.appendChild(u); }
       return;
     }
     if (n.r === 'text') {
@@ -1744,7 +1773,7 @@ const root = window;
       }
       if (dupT) return;
       if (this._rp && want) this._rp.t[want] = 1;
-      var tr = _g('_subTlTextRow');
+      var tr = _subTlTextRow;
       el = tr ? tr(n.text, true) : null;
       if (!el) return;
       var anchor = el.querySelector('.hg-sub-fold-body') || el;
@@ -1752,7 +1781,7 @@ const root = window;
       anchor.dataset.raw = String(n.text || '');
       el.dataset.raw = String(n.text || '').slice(0, 8000);
       t._lastAsst = el;
-      var ar2 = _g('_subTlAppendRow');
+      var ar2 = _subTlAppendRow;
       if (ar2) { try { ar2(t, el); } catch (e) {} }
       return;
     }
@@ -1769,11 +1798,11 @@ const root = window;
       }
       if (dupK) return;
       if (this._rp && wantK) this._rp.k[wantK] = 1;
-      var tk = _g('_subTlThinkRow');
+      var tk = _subTlThinkRow;
       if (!tk) return;
       var seg = tk(n.text || '', '');
       seg.dataset.hgRp = '1';
-      var ar3 = _g('_subTlAppendRow');
+      var ar3 = _subTlAppendRow;
       if (ar3) { try { ar3(t, seg); } catch (e) { t.tl.appendChild(seg); } }
       else t.tl.appendChild(seg);
       t.stats.think++;
@@ -1790,7 +1819,7 @@ const root = window;
       d.className = 'hg-sub-replay-note';
       d.textContent = n.text || '';
       d.dataset.hgRp = '1';
-      var ar4 = _g('_subTlAppendRow');
+      var ar4 = _subTlAppendRow;
       if (ar4) { try { ar4(t, d); } catch (e) { t.tl.appendChild(d); } }
       else t.tl.appendChild(d);
       return;
@@ -1808,10 +1837,10 @@ const root = window;
         } catch (e) {}
         if (this._rp) this._rp.tool[n.tid] = 1;
       }
-      var at2 = _g('_subTlAppendTool');
+      var at2 = _subTlAppendTool;
       if (!at2) return;
       var stickEl = t.sc;
-      var stick = stickEl ? _g('_subPaneStick') && _g('_subPaneStick')(stickEl) : true;
+      var stick = stickEl ? _subPaneStick && _subPaneStick(stickEl) : true;
       try { at2(t, n.name, n.hint, n.tid, n.input); } catch (e) {}
       this._openTools.push(n);
       if (n.done) this._subToolDone(n.tid, n.out, n.err, n.stopped);
@@ -1844,7 +1873,7 @@ const root = window;
     row.dataset.done = '1';
     row.classList.toggle('err', !!err);
     var slots = row.querySelector('.h-tslots');
-    var sb = _g('statusBadge');
+    var sb = statusBadge;
     // v4.0.6（复审实锤）：子窗格工具行原恒画 completed——被停的工具
     // （status=cancelled）显示绿「完成」。stopped 优先于完成、低于出错。
     if (slots && sb) {
@@ -1883,7 +1912,7 @@ const root = window;
     var dv = document.createElement('div');
     dv.className = 'h-msg asst';
     dv.dataset.raw = String(txt).slice(0, 8000);
-    var md = _g('mdBubble');
+    var md = mdBubble;
     if (md) { try { dv.appendChild(md(txt)); } catch (e) { dv.textContent = txt; } }
     else dv.textContent = txt;
     t.concl.appendChild(dv);
@@ -1911,7 +1940,7 @@ const root = window;
     }
     if (!running) {
       this._flushPend(this._lastAt || Date.now());   // a70：末段思考时长回填
-      var fin = _g('_subTlFinalizeT');
+      var fin = _subTlFinalizeT;
       var durMs = (this._lastAt && t.t0 && this._lastAt > t.t0)
         ? this._lastAt - t.t0 : 0;
       // a74：定稿前留住末条正文——finalize 会把它上移结论区；有真结论
@@ -1935,20 +1964,20 @@ const root = window;
       // 此处向主窗回传——档案收口+行卡定格+胶囊刷新。此前完成信号只有
       // 主 feed 的 notification 镜像单通道，续派包装 tid 映射断链时主窗
       // 永远收不到（胶囊多计、tab 恒 run）
-      var _mf = _g('_hgAg') ? _hgAg(this.opt.agent) : null;
+      var _mf = _hgAg ? _hgAg(this.opt.agent) : null;
       if (_mf && !_mf.done) {
         _mf.done = true; _mf.doneAt = Date.now();
         _mf.err = !!st.err;
         if (finTxt) _mf.result = String(finTxt).trim().slice(0, 400);
-        var _cap = _g('_hgDynCapsulePaint');
+        var _cap = _hgDynCapsulePaint;
         if (_cap) { try { _cap(); } catch (e) {} }
-        var _srs = _g('renderSideStatus');
+        var _srs = renderSideStatus;
         if (_srs) { try { _srs(); } catch (e) {} }
       }
       var _tidM = (typeof _HG !== 'undefined' && _HG.tidMap) ? _HG.tidMap[this.opt.agent] : null;
       var _rowSt = (typeof _HG !== 'undefined' && _HG.rowById)
         ? (_HG.rowById[this.opt.agent] || _HG.rowById[_tidM]) : null;
-      var _ars2 = _g('_hgAgentRowState');
+      var _ars2 = _hgAgentRowState;
       if (_ars2 && _rowSt) {
         // v4.0.6（复审实锤）：子窗格终态收口原不传 stopped——而 _subFinish
         // 的 st.err 对被停恒 false，2.5s 后重画会把主 feed 刚画好的「已停止」
@@ -1964,7 +1993,7 @@ const root = window;
     } else {
       t.done = false;
       t.t0 = t.t0 || this._firstAt || Date.now();
-      var hp = _g('_subTlHeadPaint');
+      var hp = _subTlHeadPaint;
       if (hp) { try { hp(t); } catch (e) {} }
       this._subWatchStart();
     }
@@ -1996,7 +2025,7 @@ const root = window;
     var tb = this._subTab();
     if (!tb) return;
     var sc = this.flow;
-    var stick = _g('_subPaneStick') ? _g('_subPaneStick')(sc) : true;
+    var stick = _subPaneStick ? _subPaneStick(sc) : true;
     sc.innerHTML = '';
     // P2 修复（a116）：清掉 V3 tick——_subOpen 在 run 态启动的秒表 interval
     // 每秒执行「档案未 done 则把 t.done 翻回 false」，与子 feed 的定稿
@@ -2007,13 +2036,13 @@ const root = window;
     this._firstAt = 0; this._lastAt = 0; this._pend = [];
     this._conclLocked = false; this._t0Note = false;
     this._emptyAt = 0; this._lastRowAt = Date.now();
-    var scaffold = _g('_subPaneScaffold');
+    var scaffold = _subPaneScaffold;
     // a93/a93R：头部模型两段式——初值=该代理类型的**预显配置模型**（V3
     // sse.js:371 同语义，_hgAgentModelPre 读 ~/.claude/agents frontmatter；
     // 曾恒传空串=零正文纯思考代理头部模型永远空白）；实跑模型由 _subAppend
     // 增量覆盖（a95R 起 think 行即带，重启后端后纯思考代理也秒得实值）
-    var _ag0 = _g('_hgAg') ? _hgAg(this.opt.agent) : null;
-    var _preM = _g('_hgAgentModelPre');
+    var _ag0 = _hgAg ? _hgAg(this.opt.agent) : null;
+    var _preM = _hgAgentModelPre;
     var t = scaffold ? scaffold(tb, this.opt.type || 'Task',
                                 (_ag0 && _ag0.model)
                                   || (_preM ? _preM(this.opt.type || 'Agent') : ''),
@@ -2207,7 +2236,7 @@ const root = window;
     // 整窗重建，滚动位置与已展开思考段反复丢失。
     this._lastRowAt = Date.now();
     var stickEl = t.sc;
-    var stick = stickEl && _g('_subPaneStick') ? _g('_subPaneStick')(stickEl) : true;
+    var stick = stickEl && _subPaneStick ? _subPaneStick(stickEl) : true;
     if (d.op === 'row.appended') {
       var n = _subNorm(d.row, false);
       if (n) this._subAppend(n);   // ts 记账在 append 内统一
@@ -2227,4 +2256,6 @@ const root = window;
     if (stick) this._subScrollBottom();
   };
 
-  root.V4Bridge = V4Bridge;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出。
+// __v4dbg 是 a62 诊断埋点（没人跨文件用），导出只为排障时在 console 里读得到
+export { V4Bridge, __v4dbg };

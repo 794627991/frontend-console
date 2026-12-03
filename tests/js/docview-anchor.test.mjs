@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const load = rel => import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'docview', rel)).href);
+const load = rel => import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'doc', 'view', rel)).href);
 
 const A = await load('anchor.js');
 const T = await load('text.js');

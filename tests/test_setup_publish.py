@@ -158,18 +158,24 @@ def test_portal_text_speaks_installer_not_zip():
 
 
 def test_frontend_update_ui_matches_the_backend():
-    init = _read("web/js/init.js")
-    settings = _read("web/js/settings.js")
-    for src, name in ((init, "init.js"), (settings, "settings.js")):
+    # 全盘模块化阶段 3（M3）：升级界面自入口 init.js 拆到 sys/updater-ui.js（入口零导出），
+    # FC_UPDATE 是该模块的导出，设置页经 import 取用（不再挂 window）
+    init = _read("web/js/sys/updater-ui.js")
+    settings = _read("web/js/sys/settings.js")
+    for src, name in ((init, "updater-ui.js"), (settings, "settings.js")):
         for gone in ("黑窗", ".bak", "立即升级", "apply_update"):
             assert gone not in src, (name, gone)
     # 两段式的四个接口都对得上后端的路由
     for route in ("/api/update/state", "/api/update/check", "/api/update/apply",
                   "/api/update/cancel", "/api/update/run"):
         assert route in init, route
-    assert "window.FC_UPDATE = {" in init
+    assert "FC_UPDATE = {" in init and "export { FC_UPDATE };" in init
+    # 不再挂 window（注释里提到历史写法的不算）
+    assert "window.FC_UPDATE" not in "\n".join(
+        l for l in init.splitlines() if not l.lstrip().startswith("//"))
     # 设置页有两处挂载点：检查更新之后、打开面板时已下载——哪一处被改坏都要红
-    assert settings.count("window.FC_UPDATE.mount(") == 2
+    assert "import { FC_UPDATE } from './updater-ui.js';" in settings
+    assert settings.count("FC_UPDATE.mount(") == 2 and "window.FC_UPDATE" not in settings
     assert "下载更新" in init and "重启以更新" in init
     assert "调试版不支持在线升级" in settings and "源码形态不支持在线升级" in settings
     assert "st.mode !== 'setup'" in init                           # 非正式安装包不自动弹
@@ -177,8 +183,8 @@ def test_frontend_update_ui_matches_the_backend():
     # 清单里的字段（版本、日期、说明、错误）过转义再进 innerHTML——原先 latest/current/
     # date 裸插。钉实质：升级段里不许出现「整个插值就是这些字段」的写法（包在 T() 里、
     # 或经 mb() 格式化的数字才算数）
-    end = init.index("window.FC_UPDATE = {")
-    seg = init[init.rindex("(function () {", 0, end):end]        # 升级模块那个 IIFE
+    end = init.index("FC_UPDATE = {")
+    seg = init[init.index("(function () {"):end]        # 升级模块那个 IIFE
     assert "${T(" in seg
     import re
     bare = re.findall(r"\$\{\s*(?:m\.j\.\w+|d\.(?:version|err|file|size|got|total))\s*\}", seg)

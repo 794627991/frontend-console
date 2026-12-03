@@ -19,7 +19,7 @@ FIX = os.path.join(ROOT, "tests", "regression", "fixtures").replace(os.sep, "/")
 
 def _conns(pg):
     return json.loads(pg.ev(
-        "JSON.stringify(Object.values(connections).map(c=>({"
+        "JSON.stringify(Object.values(window.connections).map(c=>({"
         "pid:c.portId,kind:(c.meta&&c.meta.kind)||'',label:(c.meta&&c.meta.label)||'',"
         "monaco:!!c.monaco})))") or "[]")
 
@@ -58,7 +58,7 @@ def run():
         monaco_ok = False
         if c:
             monaco_ok = pg.wait_until(
-                "Object.values(connections).some(c=>c.meta&&c.meta.label==='sample.txt'&&!!c.monaco)",
+                "Object.values(window.connections).some(c=>c.meta&&c.meta.label==='sample.txt'&&!!c.monaco)",
                 timeout=15, interval=0.5)
         tab_txt = pg.ev("(document.querySelector('#tabs')||{}).textContent||''")
         out.append(result("E1-1", "Monaco 懒加载打开 txt", "L2", "P1",
@@ -88,7 +88,7 @@ def run():
         c = _wait_conn(pg, lambda x: "sample.md" in x["label"])
         if c:
             pg.wait_until(
-                "Object.values(connections).some(c=>c.meta&&c.meta.label==='sample.md'&&!!c.monaco)",
+                "Object.values(window.connections).some(c=>c.meta&&c.meta.label==='sample.md'&&!!c.monaco)",
                 timeout=15, interval=0.5)
             time.sleep(0.5)
             _close(pg, c["pid"])
@@ -149,7 +149,7 @@ def run():
             for _ in range(3):
                 pg.ev("(async()=>{await window.openFileSmart(%s,'auto');return 1;})()"
                       % json.dumps(FIX + "/sample.txt"), await_promise=True, timeout=60)
-                pg.ev("(function(){var c=Object.values(connections).find(c=>c.meta&&c.meta.label==='sample.txt');"
+                pg.ev("(function(){var c=Object.values(window.connections).find(c=>c.meta&&c.meta.label==='sample.txt');"
                       "if(c) window.closeEditorTab(c.portId);return 1;})()")
                 time.sleep(0.4)
             left = [c for c in _conns(pg) if c["label"] == "sample.txt"]

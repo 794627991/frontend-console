@@ -4,6 +4,18 @@
   //（renderHistLine→dispatch→renderEntries，与 hist 同一管线 R1 成果）。
   // DOM=账的 [histStart, cursor) 呈现；fetch 重建账后 pump 只渲染差量
   //（前缀一致性：后端落盘序=事件序，live 行被 fetch 版同位吸收）
+import { ICO16 } from '../core/icons.js';
+import { _hgFlow, set__hgFlow } from './state.js';
+import { _HG } from './base.js';
+import { _hgLoadOpen } from './ask-md.js';
+import { _trimOldTurns, grpFinalize } from './groups.js';
+import { _hgFmtDur, renderHistLine } from './hist.js';
+import { _peerDesc } from './sessions.js';
+import { _hgDyn, renderSideStatus } from './panel.js';
+import { _subDirPaint } from './subpane.js';
+import { _hgRailSync } from './main.js';
+import { _hgSpinShow } from './reducer.js';
+import { _hgEntryCursorReset } from './store.js';
   function _hgRowAdd(row) {
     if (!row || !row.role) return;
     if (!Array.isArray(_HG.histAll)) _HG.histAll = [];
@@ -129,7 +141,7 @@
     // _hgFlow 引用；isNearBottom 在游离容器上恒 false（=回放收起语义，正确）
     const _realFlow = _hgFlow;
     const _buf = document.createElement('div');
-    _hgFlow = _buf;
+    set__hgFlow(_buf);
     // v3.2.13（用户实锤「没修复好」的根因）：游离缓冲期 grpEnsure 的
     // isConnected 快路径恒 false → 每行都重认回新 wrapper → g.exp 丢失 →
     // 每个 explore 工具各开一个单子行查阅组（碎片墙）。histBuilding 让
@@ -144,7 +156,7 @@
       // v3.2.11：游离缓冲期早退必须先归还 _hgFlow 引用（否则全后续渲染
       // 都写进游离容器——主界面消失级事故）
       _HG.histCursor = 0;   // 399-加固（审 N1 备注）：空账早退游标归零（残留值>账长=下次 rowAdd 行不渲）
-      _hgFlow = _realFlow;
+      set__hgFlow(_realFlow);
       _HG.histBuilding = false;   // v3.2.13：连接性判据还原（见顶部注释）
       // v3.1h(F4)：此处 innerHTML 已清空、恒无组，收起/清壳兜底无对象——
       // 唯一活版本在主回放 finally（replaceChildren 换入之后）
@@ -269,7 +281,7 @@ if (l && l.live) l.live = 0;   // 398-P5b：重放归一（live 动画/流式语
       const _frag = document.createDocumentFragment();
       while (_buf.firstChild) _frag.appendChild(_buf.firstChild);
       _realFlow.replaceChildren(_frag);
-      _hgFlow = _realFlow;
+      set__hgFlow(_realFlow);
       // v3.1h（用户实锤「结束不收起+头部下空白壳」）：回放逐组定稿时 _HG.grp
       // 指针前移会漏收旧组；占位空壳随快照/重建残留。换入后统一兜底——
       // 非尾组 turn-body 全部收起 + 清占位残壳；busy 会话尾组是活组照常展开
@@ -426,10 +438,5 @@ _hgRailSync(); } catch (_) {}
   // 到 HIST_CAP 硬顶后提示条指向左侧会话列表。22-readonly.js 模块保留在盘
   // （window.HgReadonly）但无任何入口，成为不可达代码
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._hgPinIntrinsicHeights = _hgPinIntrinsicHeights;
-window._hgRplRebuild = _hgRplRebuild;
-window._hgRowAdd = _hgRowAdd;
-window._histFetch = _histFetch;
-window._histRender = _histRender;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _hgPinIntrinsicHeights, _hgRplRebuild, _hgRowAdd, _histFetch, _histRender };

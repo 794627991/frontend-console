@@ -202,9 +202,16 @@ test('三端契约：IPC 通道名、SSE 动作名、中继函数在各端的代
   assert.ok(preload.includes("ipcRenderer.invoke('fc:html2pdf-call'"));
   assert.equal((main.match(/ipcMain\.handle\('fc:html2pdf-/g) || []).length, 1);   // 只开一个通道
   assert.equal((preload.match(/htmlToPdf\w+/g) || []).join(','), 'htmlToPdfCall');
-  const sense = read('web/js/sense.js');
-  assert.ok(sense.includes("item.action === 'html2pdf'") && sense.includes('function relayHtml2Pdf('));
+  const sense = read('web/js/core/sense.js');
+  // 请求类指令（判据 req_id）：登记在 onUiRequest，不在 ui_action 的 action 表里
+  assert.ok(sense.includes("onUiRequest('html2pdf', relayHtml2Pdf)") && sense.includes('function relayHtml2Pdf('));
   assert.ok(sense.includes("fetch('/api/doc/page/report'"));
+  // 中继取壳对象只经壳桥（core/shell.js）：raw() 读的就是 preload 注入的 window.fcShell。
+  // 下面 relay() 的桩按这一条写，这里钉住真实实现，免得桩与实现各说各话
+  const shellJs = read('web/js/core/shell.js');
+  assert.ok(shellJs.includes('const raw = () => window.fcShell || null;'));
+  assert.ok(shellJs.includes('get raw() { return raw(); }'));
+  assert.ok(sense.includes('const sh = shell.raw;'));
   const api = read('src/doc/doc_api.py');
   for (const m of ['init', 'goto', 'evaluate', 'waitForFunction', 'pdf', 'addScriptTag',
                    'addStyleTag', 'setViewportSize', 'close']) {
@@ -553,17 +560,20 @@ test('空闲太久自动关窗（壳侧的保险）', async () => {
 });
 
 // ---------------------------------------------------------------------
-// 前端中继（sense.js）
+// 前端中继（core/sense.js；全盘模块化阶段 3 M2 自 sense.js 迁入）
 // ---------------------------------------------------------------------
 
 function relay(fcShell) {
-  const src = read('web/js/sense.js');
+  const src = read('web/js/core/sense.js');
   const a = src.indexOf('function relayHtml2Pdf(item) {');
   const body = src.slice(a, src.indexOf('\n}\n', a) + 3);
   const log = [];
   let wake = null;
-  // 中继函数自己不返回 promise：等它把结果回传给后端（也就是 fetch 被调用）才算完
-  const ctx = { window: { fcShell }, Promise, String,
+  // 中继函数自己不返回 promise：等它把结果回传给后端（也就是 fetch 被调用）才算完。
+  // 壳桥桩与 core/shell.js 同义：`get raw()` 返回 window.fcShell || null（三端契约
+  // 那条用例钉着真实实现就是这个写法，桩不另立口径）
+  const ctx = { Promise, String,
+                shell: { get raw() { return fcShell || null; } },
                 fetch: async (url, opt) => {
                   log.push([url, JSON.parse(opt.body)]);
                   if (wake) wake();

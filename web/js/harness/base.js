@@ -17,6 +17,7 @@
 // 设计文档：docs/CLAUDE_CODE_INTEGRATION.md §8.6
 // ============================================================
 
+import { ICO16 } from '../core/icons.js';
 let _harnessMd = null;
 function _harnessMdInstance() {
   if (_harnessMd === null)
@@ -301,21 +302,6 @@ function _hgHistAppend(scope, text) {
   } catch(_) {}
 }
 
-
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._HARNESS_IMG_EXT = _HARNESS_IMG_EXT;
-window._HG = _HG;
-window._HG_EYE = _HG_EYE;
-window._H_DENIAL = _H_DENIAL;
-window._H_KIND_COLOR = _H_KIND_COLOR;
-window._H_TOOL_CFG = _H_TOOL_CFG;
-window._hCfg = _hCfg;
-window._hDrawerName = _hDrawerName;
-window._hToolIco = _hToolIco;
-window._hToolLabel = _hToolLabel;
-window._harnessMdInstance = _harnessMdInstance;
-window._harnessRelTime = _harnessRelTime;
-window._hgHistAppend = _hgHistAppend;
-window._hgHistRead = _hgHistRead;
-window._hgNormalizeFences = _hgNormalizeFences;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _HARNESS_IMG_EXT, _HG, _HG_EYE, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName };
+export { _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgNormalizeFences };

@@ -53,7 +53,7 @@ def run():
         note = pg.ev_obj(
             "JSON.stringify({oldFlowRows: (window._HG.flowEl?window._HG.flowEl.children.length:-1),"
             " emptyNote: !!document.querySelector('.h-v4empty,.h-sysnote')})")
-        flow_ok = bool(pg.ev("!!(window._HG&&_HG.flowEl)"))
+        flow_ok = bool(pg.ev("!!(window._HG&&window._HG.flowEl)"))
         out.append(result("H5-4", "新建空会话清空旧 DOM", "L2", "P1",
                           "PASS" if (n_empty == 0 and panel_ok and flow_ok) else "FAIL",
                           "组数=%d panel=%s flow=%s %s" % (

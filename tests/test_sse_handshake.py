@@ -80,7 +80,8 @@ def test_proxy_status_failure_not_silent():
 
 def test_sense_drops_hello_frame():
     """`/api/ai/stream` 的握手帧不能被当成业务事件分发。"""
-    txt = _read("web/js/sense.js")
+    # 全盘模块化阶段 3（M2）：sense.js 的分派在 core/sense.js（指令总线）
+    txt = _read("web/js/core/sense.js")
     assert "type === 'hello'" in txt or 'type === "hello"' in txt, \
         "sense.js 没丢弃 hello 帧，会落进业务分支"
 

@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const load = rel => import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'docview', rel)).href);
+const load = rel => import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'doc', 'view', rel)).href);
 
 // ---- 极简 XML 树：够跑 docx-parse 的规则，行为对齐 DOMParser 的关键面 ----
 // 必须实现 firstChild/nextSibling 链——生产代码按标准 DOM 用这两个属性遍历，

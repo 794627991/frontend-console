@@ -2,6 +2,11 @@
 
   // ==================== 共用工具行工厂（段退役幸存）====================
 
+import { ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { _hToolIco, _hToolLabel } from './base.js';
+import { renderMd } from './ask-md.js';
+import { diffHtml, todoHtml } from './tools.js';
   function _subToolHeadHtml(name, summary, slotsHtml, opts) {
     // v2.44R（复审3）：opts.sec（Grep/Glob 的 in path 等次级信息）并入 title
     // 悬浮——头行保持单行摘要不被挤爆；opts.copy（Bash/PowerShell）产出复制
@@ -31,7 +36,5 @@
     return `<div class="h-tool-body">${renderMd(String(v))}</div>`;
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._subToolHeadHtml = _subToolHeadHtml;
-window._toolInputBodyHtml = _toolInputBodyHtml;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _subToolHeadHtml, _toolInputBodyHtml };

@@ -1,138 +1,108 @@
 # -*- coding: utf-8 -*-
-"""收集前端所有顶层声明，生成 ESLint 的 globals 清单。
+"""window 上合法的工程属性清单 → tests/js/app-globals.json（提交入库）。
 
-为什么需要：web/index.html 用 100 个传统 <script> 标签按顺序加载（零
-ES module），每个文件的顶层 `function foo(){}` / `const BAR` 都自动成为
-window 上的全局。跨文件互相调用就靠这个共享命名空间。
+全盘模块化阶段 3.4（2026-12-03）之前，本工具收集全部顶层声明喂给 ESLint 的
+globals（classic script 的顶层声明自动成为全局，不喂就满屏假 no-undef）。
+模块导出不再上 window 之后那份清单没有消费者了：ESLint 直接对全部模块开
+no-undef，工程名一律走 import。
 
-ESLint 的 no-undef 如果不认识这些名字，会把每一处跨文件调用都报成
-「未定义」，噪音淹没真问题。所以先把所有顶层声明喂给它。
+现在它回答另一个问题：**正常运行时，window 上属于本工程的属性有哪些**——
+只有两类：
+  · index.html 经典内联脚本**顶层**声明的名字与它挂到 window 上的属性（页面级全局）；
+  · 模块里有意写全局对象的几处（启动标志、壳托盘入口、MonacoEnvironment、
+    harness 版本号、V4P），与分析器的 windowWrites 白名单是同一份。
+外加一份 regress_only：只在回归页（?regression=1）由 web/js/regress.js 挂回去的
+回归取用名（含它的就绪标志）——正常运行时它们**不在** window 上。
 
-局限（重要）：ESLint 无法校验**加载顺序**——A 里声明的函数，只有 A 在
-B 之前加载，B 才能用。这类顺序错误本条清单拦不住，需要靠生成
-loaded.txt 的实际顺序 + 人工判断。
+两类名字都取自模块图分析器的输出（pageGlobals / allowedWindowWrites），这里不再
+自己解析源码。2026-12-03 对抗审计 D：原来模块侧的名单是手抄的三个名字（漏了
+_HG_VER 与 V4P），页面级全局用宽正则连内联脚本 IIFE 里的局部变量（now / el /
+wkOk / uiOk）都收了进来。
+
+清单是分析器结果的文本快照；「模块导出不许上 window」的机械门禁在
+tests/test_module_exports.py（分析器的 windowWrites）。用它的地方：排查
+「某个名字怎么在 window 上」，以及 tests/test_js_tooling.py 钉着它与分析器一致。
+
+用法：python tools/js_collect_globals.py
 """
+import json
 import os
 import re
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-JS_DIR = os.path.join(ROOT, "web", "js")
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+if TOOLS not in sys.path:
+    sys.path.insert(0, TOOLS)
+
+import js_graph  # noqa: E402
+
+ROOT = js_graph.ROOT
 OUT = os.path.join(ROOT, "tests", "js", "app-globals.json")
-# 模块化一期：modules.txt 由 js_script_manifest.py 从 index.html 派生
-# （单一真源）。模块文件（type="module"）的内部声明是模块作用域、不再
-# 是全局——继续收进清单只会让 no-undef 的全局面虚胖；但其 window.xxx =
-# 显式挂载仍是真全局（Python 推送/经典脚本都靠它），照收。
-MODULES_FILE = os.path.join(ROOT, "tests", "js", "modules.txt")
+REGRESS_JS = os.path.join(ROOT, "web", "js", "regress.js")
+REGRESS_KEY = "js/regress.js"          # 分析器里回归入口的键（相对 web/）
+REGRESS_READY = "__FC_REGRESS_READY__"  # 回归入口的就绪标志：回归页上有，正常运行没有
 
 
-def _module_files():
-    try:
-        with open(MODULES_FILE, encoding="utf-8") as f:
-            return {ln.strip().replace("\\", "/")
-                    for ln in f if ln.strip()}
-    except OSError:
-        return set()
-
-# a644：不能只匹配行首无缩进的声明。大量模块写在 IIFE 里：
-#     (function () {
-#       function hgModal(...) {...}        <- 缩进两格，但外面是函数作用域
-#       ...
-#     })();
-# 这些名字并不会成为 window 属性，但**同项目其它文件确实在调它们**
-# （harness 系列之间就是这么互调的，靠脚本共享作用域被调用）。ESLint 的
-# no-undef 若不认识它们，会把每一处真实调用报成「未定义」，噪音淹没真问题。
-# 所以收集器放宽到「任意缩进层级的 function/const/let/var/class 声明」，
-# 代价是会多收一些真的函数局部变量（无害：只会让 no-undef 少报，不会漏
-# 掉真实拼写错误——真拼错的名字依然不在清单里）。
-DECL_RE = re.compile(
-    r"^\s*(?:"
-    r"(?:async\s+)?function\s*\*?\s*(?P<fn>[A-Za-z_$][\w$]*)"
-    r"|(?:const|let|var|class)\s+(?P<vn>[A-Za-z_$][\w$]*)"
-    r")")
-
-# window.xxx = ... 显式挂载
-WIN_RE = re.compile(r"^\s*window\.([A-Za-z_$][\w$]*)\s*=")
-# 模块化二期：存取器挂载形态（跨文件重赋值的 let 走 getter/setter，
-# 运行时同样是 window 属性，lint 全局清单必须认）
-DEFINE_WIN_RE = re.compile(
-    r"^\s*Object\.defineProperty\(window,\s*['\"]([A-Za-z_$][\w$]*)['\"]")
-
-# 第三方库运行时注入的全局名（vendor/ 下的 UMD 包），源码不在本项目里，
-# ESLint 静态看不到，必须显式声明。清单来源：web/index.html 的 vendor 引用
-# + 各 .js 里的实际用法（grep 核对过）。
-EXTERNAL_GLOBALS = {
-    # pywebview 注入的 JS 桥
-    "pywebview",
-    # harness v4 运行时组装对象
-    "V4Main",
-    # xterm 及其 addon（terminal-core.js）
-    "Terminal", "FitAddon", "SearchAddon", "WebLinksAddon", "WebglAddon",
-    # highlight.js
-    "hljs",
-    # Monaco Editor
-    "monaco",
-    # EditorJS 及插件（editor.js）
-    "EditorJS", "Header", "EditorjsList", "Checklist", "Table", "ImageTool",
-    "CodeTool", "Delimiter", "Marker", "InlineCode", "Quote",
-    # 文档预览（office-viewer.js）
-    "DocsAPI", "pdfjsLib", "docx", "JSZip", "XLSX",
-    # intel hex 解析（hex-viewer.js）
-    "intelHexParse",
-    # markdown-it
-    "markdownit",
-    # 误报的 node 环境残留
-    "process", "module", "require", "exports", "__dirname", "__filename",
-}
-
-# 有意的函数解包（monkey-patch）：`const _orig = fn; fn = function(){}`
-# 形式是刻意做的行为包装，不是手误。按文件+名字精确豁免，不做全局放宽。
-FUNC_PATCH_ALLOW = {
-    ("web/js/log-viewer.js", "showDragOverlay"),
-}
+def regress_names():
+    """web/js/regress.js 的回归名单（它的 LIVE 数组）——独立于分析器的第二份口径。"""
+    with open(REGRESS_JS, encoding="utf-8") as f:
+        src = f.read()
+    a = src.index("const LIVE = [")
+    return set(re.findall(r"'([^']+)'", src[a:src.index("];", a)]))
 
 
-def scan(path, collect_decls=True):
-    names = set()
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                if collect_decls:
-                    m = DECL_RE.match(line)
-                    if m:
-                        names.add(m.group("fn") or m.group("vn"))
-                        continue
-                m = WIN_RE.match(line)
-                if m:
-                    names.add(m.group(1))
-                    continue
-                m = DEFINE_WIN_RE.match(line)
-                if m:
-                    names.add(m.group(1))
-    except OSError:
-        pass
-    return names
+def build():
+    """返回要写入的清单；本机没有 node 返回 None。"""
+    r = js_graph.analyze()
+    if not r:
+        return None
+    page = set(r.get("pageGlobals") or ())
+    allowed = r.get("allowedWindowWrites") or {}
+    if not page or REGRESS_KEY not in allowed:
+        raise SystemExit("分析器输出里没有页面级全局名单 / 回归入口的放行写入"
+                         "（pageGlobals=%r，allowedWindowWrites 的键=%r）" % (sorted(page)[:5], sorted(allowed)))
+    module_names = {n for f, names in allowed.items() if f != REGRESS_KEY for n in names}
+    # 交叉校验：分析器展开循环清单得出的回归名单，与 regress.js 源码的 LIVE 数组必须一致
+    # ——两边各算各的，谁错了这里都会红（分析器那边是沿作用域找 `for (const name of LIVE)`）
+    live = regress_names()
+    extra = set(allowed[REGRESS_KEY]) - live
+    if live - set(allowed[REGRESS_KEY]) or extra != {REGRESS_READY}:
+        raise SystemExit("回归入口写到全局对象的名字与分析器展开出的不一致：只在 LIVE 里=%s，"
+                         "只在分析器里=%s" % (sorted(live - set(allowed[REGRESS_KEY])), sorted(extra)))
+    exports = set()
+    for info in r["graph"].values():
+        exports.update(info["exports"])
+    window_names = page | module_names
+    return {
+        "generated_note": "tools/js_collect_globals.py 生成，提交入库；正常运行时 window 上"
+                          "属于本工程的属性（页面级全局 + 模块里有意写全局对象的几处），"
+                          "名单取自模块图分析器",
+        # index.html 经典内联脚本的顶层声明与它挂到 window 的属性
+        "page_globals": sorted(page),
+        # 模块里有意写全局对象的名字（分析器白名单放行的全部写入，regress.js 除外）
+        "module_window_names": sorted(module_names),
+        "window_names": sorted(window_names),
+        # 只在回归页由 web/js/regress.js 写到全局对象上的名字（回归取用名 + 就绪标志）
+        "regress_only": sorted(live | {REGRESS_READY}),
+        # 自检：window 上不许有任何模块导出名（regress_only 除外——那是受控入口）
+        "exports_leaked_to_window": sorted(exports & window_names - live),
+    }
 
 
 def main():
-    all_names = set(EXTERNAL_GLOBALS)
-    modules = _module_files()
-    count = 0
-    for root, _dirs, files in os.walk(JS_DIR):
-        for fn in files:
-            if fn.endswith(".js"):
-                p = os.path.join(root, fn)
-                rel = os.path.relpath(p, os.path.join(ROOT, "web"))
-                rel = rel.replace(os.sep, "/")
-                # 模块文件：只收 window 挂载，内部声明不再进全局清单
-                all_names |= scan(p, collect_decls=(rel not in modules))
-                count += 1
+    data = build()
+    if not data:
+        print("本机没有 node：分析器跑不了，不生成（保留现有清单）")
+        return 2
+    if data["exports_leaked_to_window"]:
+        raise SystemExit("模块导出出现在 window 上（不走 regress.js）：%s"
+                         % data["exports_leaked_to_window"])
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    import json
-    with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(sorted(all_names), f, ensure_ascii=False, indent=1)
-    print("扫描 %d 个文件，收集 %d 个全局名 → %s"
-          % (count, len(all_names), os.path.relpath(OUT, ROOT)))
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    print("window 上属于本工程的属性 %d 个；只在回归页挂回的 %d 个 → %s"
+          % (len(data["window_names"]), len(data["regress_only"]),
+             os.path.relpath(OUT, ROOT)))
     return 0
 
 

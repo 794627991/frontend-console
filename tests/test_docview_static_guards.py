@@ -43,10 +43,12 @@ def test_hidden_attribute_baseline_still_exists():
 
 
 def test_drop_zone_predicate_has_one_definition_and_real_class_names():
-    """落点判据收敛成 `window.fcDropZoneOf` 一份。
+    """落点判据收敛成一份（editor 与日志查看器共用同一个 `_dropZoneOf`）。
 
     旧实现三处各写一套选择器，其中一处写成不存在的 `.dv-open-pane`，
     于是「拖入右边打开文件区」仍被 claude 抢成附件。
+    全盘模块化阶段 3：判据迁入 core/util.js，以 `_dropZoneOf`（别名导出
+    `fcDropZoneOf`）供各处 import，不再挂 window。
     """
     found = []
     for base in ("web/js",):
@@ -55,13 +57,15 @@ def test_drop_zone_predicate_has_one_definition_and_real_class_names():
                 if not f.endswith(".js"):
                     continue
                 txt = _read(os.path.relpath(os.path.join(r, f), ROOT))
-                if "fcDropZoneOf" in txt:
+                if "fcDropZoneOf" in txt or "_dropZoneOf" in txt:
                     found.append((os.path.relpath(os.path.join(r, f), ROOT), txt))
-    assert found, "找不到 fcDropZoneOf——判据被拆回各处了"
-    # 定义必须唯一（`window.fcDropZoneOf =` 只出现一次）
-    defs = [(p, t) for p, t in found if re.search(r"window\.fcDropZoneOf\s*=", t)]
-    assert len(defs) == 1, "fcDropZoneOf 被定义了 %d 次：%s" % (
+    assert found, "找不到 _dropZoneOf——判据被拆回各处了"
+    # 定义必须唯一：函数声明只出现在一个文件；且不再挂 window
+    defs = [(p, t) for p, t in found if re.search(r"^\s*function _dropZoneOf\s*\(", t, re.M)]
+    assert len(defs) == 1, "_dropZoneOf 被定义了 %d 次：%s" % (
         len(defs), [p for p, _ in defs])
+    assert not [(p, t) for p, t in found if re.search(r"window\.(fcDropZoneOf|_dropZoneOf)\s*=", t)], \
+        "落点判据不许再挂 window（经 import 取用）"
     # 真实类名必须在**判据用的选择器常量 / 函数体里**（a706 点过：原先断言取
     # 整个文件，注释里提到也算数，等于什么都没钉）。真实值在 editor.js 的
     # `DOC_DROP_SEL` 里，`_dropZoneOf` 直接用它。
@@ -100,10 +104,10 @@ def test_all_renderers_implement_zoom():
     xlsx 调的是不存在的 controller.setZoom。
     """
     for name, kind in (("docx", "docx"), ("pdf", "pdf"), ("xlsx", "xlsx"), ("pptx", "pptx")):
-        txt = _read("web/js/docview/%s.js" % name)
+        txt = _read("web/js/doc/view/%s.js" % name)
         assert re.search(r"^\s{4}zoom\s*\(", txt, re.M), \
-            "docview/%s.js 缺少 zoom()" % name
-    xlsx = _read("web/js/docview/xlsx.js")
+            "doc/view/%s.js 缺少 zoom()" % name
+    xlsx = _read("web/js/doc/view/xlsx.js")
     assert "setZoomScale" in xlsx, "xlsx 的缩放要用真实接口 setZoomScale"
     assert not re.search(r"\bc\.setZoom\s*\(", xlsx), \
         "xlsx 还在调不存在的 controller.setZoom"
@@ -115,7 +119,7 @@ def test_pptx_text_comes_from_vendor_index_not_dom():
     列表模式只有视口附近的幻灯片挂载了内容，读 `innerText` 拿不到首屏之外的
     文本。回退成 DOM 取文本必须变红。
     """
-    txt = _read("web/js/docview/pptx.js")
+    txt = _read("web/js/doc/view/pptx.js")
     assert "getTextIndex" in txt, "pptx 没有用 vendor 的 getTextIndex 取文本"
     code = "\n".join(l for l in txt.splitlines()
                      if not l.lstrip().startswith("//"))
@@ -131,7 +135,7 @@ def test_report_view_checks_active_tab():
     多标签时非激活的那个也会跑 _updatePos，谁最后防抖到期谁覆盖全局视图
     状态——get_view 会随机返回用户没在看的文档。
     """
-    txt = _read("web/js/docview/core.js")
+    txt = _read("web/js/doc/view/core.js")
     m = re.search(r"\n  _reportView\(\)\s*\{", txt)
     assert m, "找不到 _reportView 的定义"
     seg = txt[m.start():m.start() + 1400]
@@ -142,7 +146,7 @@ def test_report_view_checks_active_tab():
 def test_load_into_guards_reentry():
     """`_loadInto` 要防重入（a706 评审 P2）：`_loaded` 在 await 前置位
     却防不住并发，两个调用方会 mount 两次、先完成的实例泄漏。"""
-    txt = _read("web/js/docview/harness-pane.js")
+    txt = _read("web/js/doc/view/harness-pane.js")
     i = txt.find("async function _loadInto")
     assert i > 0
     seg = txt[i:i + 2600]
@@ -152,7 +156,7 @@ def test_load_into_guards_reentry():
 def test_restore_keeps_tid():
     """切回会话恢复要按原 tid 重建（a706 评审 P2）：按 1..n 重新编号会让
     保存的 activeTid 对不上，激活到别的标签。"""
-    txt = _read("web/js/docview/harness-pane.js")
+    txt = _read("web/js/doc/view/harness-pane.js")
     i = txt.find("export function restoreForSession")
     assert i > 0
     seg = txt[i:i + 1800]
@@ -167,7 +171,7 @@ def test_late_highlight_not_gated_by_seq():
     `show_in_viewer` 的 schema 没有 `seq`，AI 正常调用时它是 null。原来
     `if (seq == null) this._lateRanges = null` 把正常路径的高亮全丢了。
     """
-    txt = _read("web/js/docview/core.js")
+    txt = _read("web/js/doc/view/core.js")
     m = re.search(r"\n  reveal\(targets, note, seq\)\s*\{", txt)
     assert m, "找不到 reveal 的定义"
     seg = txt[m.start():m.start() + 4000]
@@ -183,7 +187,7 @@ def test_agent_open_keeps_pane_after_turn():
 
     `_subEnd` 的规则是 `!_sub.manual` 就 `display:none`。AI 打开时必须把
     `manual` 置真，否则「弹出来一会又收回去」。"""
-    txt = _read("web/js/docview/harness-pane.js")
+    txt = _read("web/js/doc/view/harness-pane.js")
     for fn in ("agentOpen", "agentShow"):
         i = txt.find("export async function " + fn)
         assert i > 0, "找不到 %s" % fn
@@ -202,7 +206,7 @@ def test_docx_render_opts_page_and_tabs():
       （计算值 524px），再叠上段落的 justify，目录整行被拉开（用户图 2）。
     两者互不影响，必须都是 false——与主界面 office-viewer 一致。
     """
-    txt = _read("web/js/docview/docx.js")
+    txt = _read("web/js/doc/view/docx.js")
     i = txt.find("const RENDER_OPTS")
     assert i > 0
     seg = txt[i:i + 2200]
@@ -223,10 +227,10 @@ def test_position_uses_scroll_viewport():
     `pagesEl.scrollTop`，而 pagesEl 自己不滚（滚的是 .dv-body），恒为 0。
     """
     for name in ("pptx", "pdf", "docx"):
-        txt = _read("web/js/docview/%s.js" % name)
+        txt = _read("web/js/doc/view/%s.js" % name)
         assert "function scrollParent" in txt, \
-            "docview/%s.js 缺少 scrollParent（位置计算要用滚动祖先）" % name
-    pptx = _read("web/js/docview/pptx.js")
+            "doc/view/%s.js 缺少 scrollParent（位置计算要用滚动祖先）" % name
+    pptx = _read("web/js/doc/view/pptx.js")
     i = pptx.find("position() {")
     seg = pptx[i:i + 1600]
     code = "\n".join(l for l in seg.splitlines()
@@ -240,12 +244,12 @@ def test_xlsx_no_ctrl_wheel_zoom():
 
     「excel 的 ctrl+鼠标滚轮，导致直接显示异常 … excel 的 ctrl+鼠标滚轮去掉！」
     """
-    core = _read("web/js/docview/core.js")
+    core = _read("web/js/doc/view/core.js")
     i = core.find("this._onWheel = (e) => {")
     assert i > 0
     seg = core[i:i + 900]
     assert "xlsx" in seg, "core 的 wheel 处理没有排除 xlsx"
-    ov = _read("web/js/office-viewer.js")
+    ov = _read("web/js/doc/office-viewer.js")
     j = ov.find("function _ovEngineBindZoom")
     assert j > 0
     seg2 = ov[j:j + 1200]
@@ -258,7 +262,7 @@ def test_xlsx_refetches_controller_per_sheet():
     `getController()` 每次返回**不同对象**，切表后旧对象的 activeSheetIndex
     恒为旧值、getCellDisplayValue 永远读旧表——7 张表全读到同一张的内容。
     """
-    txt = _read("web/js/docview/xlsx.js")
+    txt = _read("web/js/doc/view/xlsx.js")
     i = txt.find("const buildUnits = async () => {")
     assert i > 0
     seg = txt[i:i + 3200]
@@ -278,7 +282,7 @@ def test_xlsx_keeps_default_toolbar_for_sheet_tabs():
     主界面与 AI 面板同时失效。实测：关掉后连 BUTTON 都找不到；
     打开后 4 个 sheet 按钮可点，点击能把 activeSheetIndex 从 0 切到 2。
     """
-    txt = _read("web/js/office-engine.js")
+    txt = _read("web/js/doc/office-engine.js")
     i = txt.find("const viewer = mod.createXlsxViewer")
     assert i > 0
     seg = txt[i:i + 1800]
@@ -295,7 +299,7 @@ def test_ppt_main_page_binds_real_scroller():
     引擎插进来的 `.ov-engine-host`（sh=11237）。原来监听 body 收不到 scroll，
     页码恒显示第 1 页。
     """
-    txt = _read("web/js/office-viewer.js")
+    txt = _read("web/js/doc/office-viewer.js")
     i = txt.find("function _ovPptBindPage")
     assert i > 0
     seg = txt[i:i + 3200]

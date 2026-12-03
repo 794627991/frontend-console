@@ -1,12 +1,20 @@
 # -*- coding: utf-8 -*-
 """渲染路径测绘（3.1）：只打点、不改产品代码。
 
-通过 CDP 在运行中的应用里包装渲染入口（window 属性赋值会被 v4bridge 的
-`_g` / 跨模块裸引用实时解析到），跑一段真实会话，统计每类行实际调用的
-渲染原语、次数与耗时。产出 docs/render-path-audit.md（数据表）。
+**已失效，待重做**（全盘模块化阶段 3，2026-12-03）。它的原理是在运行中的应用里
+给 `window.renderAsst` 这类 window 属性赋值来包装渲染入口——classic script 共享
+全局时，模块内部对它们的调用会在运行期解析到 window 上的新值，所以包得上。
+现在前端是真 ES module：模块内部对渲染函数的调用是直接的模块绑定（经 import），
+从页面外部**替换不了**，`window[name] = wrapped` 什么也拦不到，统计恒为空。
+本文件运行时直接报错退出（不再白耗 1-2 条额度）。
 
-⚠ 消耗 1-2 条 Claude CLI 额度；用户要求时手动执行：
-    python tests/regression/render_audit.py
+要重做需要产品侧配合：把待测绘的渲染入口改成可替换的写入口（类似 regress.js
+对惰性状态的 setter），或在回归受控入口里提供打点钩子。改之前先确认这件事还
+要不要做——当年的结论是「没有数据不重写渲染层」，数据也可以用 DevTools 的
+性能面板对一次真实会话手工采。
+
+下面的注入脚本与测绘流程原样留作参考（它引用 window.renderAsst 等 10 个渲染
+入口）；本文件 docstring 声明了「已失效」，回归入口生成器不再把它的取用算进名单。
 """
 import json
 import os
@@ -57,7 +65,13 @@ def _stats(pg):
 
 
 def main():
-    pg = Page()
+    # 全盘模块化后包装 window 属性拦不到模块内部的调用（见文件头）：直接退出，
+    # 不起 headless 浏览器、不耗额度
+    raise SystemExit(
+        "render_audit 已失效：前端是真 ES module，给 window.renderAsst 赋值包不到"
+        "模块内部的调用，统计恒为空。要重做需产品侧提供可替换的渲染入口"
+        "（见文件头说明）。")
+    pg = Page()   # noqa: unreachable——保留原流程作参考
     orig = None
     try:
         orig = pg.ev("(window._HG&&window._HG.sid)||null")

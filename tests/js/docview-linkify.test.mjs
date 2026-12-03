@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const L = await import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'docview', 'linkify.js')).href);
+const L = await import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'doc', 'view', 'linkify.js')).href);
 
 test('asDocPath：带目录的路径才算，裸文件名不算', () => {
   assert.equal(L.asDocPath('D:\\docs\\报告.docx').ok, true);

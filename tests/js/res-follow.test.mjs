@@ -20,7 +20,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const src = fs.readFileSync(path.join(ROOT, 'web/js/resources.js'), 'utf8');
+const src = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.js'), 'utf8');
 const between = (from, to, name) => {
   const i = src.indexOf(from), j = src.indexOf(to, i + 1);
   assert.ok(i >= 0 && j > i, '源码里找不到标记段 ' + name);
@@ -492,8 +492,11 @@ test('没有自动任务在跑时结束：不弹任何通知，也不崩', async
 test('resources.js 确实把这个轮询器导出给设置页、发起安装走它', () => {
   assert.ok(src.includes('follow: _resFollow'));
   assert.ok(src.includes('      _resFollow(o);'));          // _resRun 启动成功后跟随
-  const s = fs.readFileSync(path.join(ROOT, 'web/js/settings.js'), 'utf8');
-  assert.ok(s.includes('window.ResPanel.follow(_installUi(mode));'));   // 分区重建时接回
+  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
+  // 全盘模块化阶段 3：ResPanel 是 resources.js 的导出，设置页经 import 取用
+  assert.ok(s.includes("import { ResPanel } from '../res/resources.js';"));
+  assert.ok(s.includes('ResPanel.follow(_installUi(mode));'));   // 分区重建时接回
+  assert.ok(!s.includes('window.ResPanel'));
   assert.ok(s.includes('_rsAttach();'));
   assert.ok(s.includes('const alive = () => myGen === _rsGen'));        // 旧代的回调静默
   // 「代变了就直接 return」那个写法不许回来：轮询器一被接管旧回调就不触发，能走到

@@ -254,10 +254,12 @@ def test_save_as_rejects_non_main_ui_by_throwing():
     assert "return ''" not in seg.split("if (!_isMainUi(event))")[1].splitlines()[0]
     # 两处调用方都要能接住（否则非主窗拒绝变成未处理的 rejection）：
     # 调用点之前最近的开启块是 try（而不是已经闭合的旧 try），之后有 catch
-    for f in ("web/js/backend-log.js", "web/js/nav.js"):
+    # （全盘模块化阶段 3：壳对象经 core/shell.js 的桥取用）
+    for f in ("web/js/core/backend-log.js", "web/js/editor/nav.js"):
         with open(os.path.join(ROOT, f), encoding="utf-8") as fh:
             src = fh.read()
-        i = src.index("fcShell.saveAs({")
+        i = src.index("shell.saveAs({")
+        assert src.count("shell.saveAs({") == 1, "%s 的 saveAs 调用点变了（%d 处）" % (f, src.count("shell.saveAs({"))
         before = src[:i]
         assert before.rfind("try {") > before.rfind("} catch"), \
             "%s 的 saveAs 调用必须在 try 内" % f

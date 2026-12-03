@@ -1,4 +1,10 @@
 // harness managers.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+import { ICO, ICO16 } from '../core/icons.js';
+import { esc, showBanner } from '../core/util.js';
+import { _hgWrap, visBtnEl } from './state.js';
+import { _HG, _HG_EYE } from './base.js';
+import { _hgRolesFetch } from './panel.js';
+import { hgModalTrack } from './modal.js';
   async function paintVisionBtn() {
     let j = null;
     try { j = await (await fetch('/api/harness/vision_status' +
@@ -405,9 +411,5 @@
     });
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window.hgPromptManager = hgPromptManager;
-window.hgVisionManager = hgVisionManager;
-window.openRolesCfg = openRolesCfg;
-window.paintVisionBtn = paintVisionBtn;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { hgPromptManager, hgVisionManager, openRolesCfg, paintVisionBtn };

@@ -1,14 +1,24 @@
 # -*- coding: utf-8 -*-
-"""前端 JS 工具链的自检（a644）。
+"""前端 JS 工具链的自检（a644；全盘模块化阶段 3.4 重写）。
 
-这套工具链是新增的：ESLint 静态检查 + node 单元测试 + 全局名清单生成。
-本测保证「工具本身没坏」，而不是去测前端业务逻辑（那在 tests/js/*.test.mjs）。
+这套工具链管前端的静态质量：ESLint 门禁 + 模块图分析器 + 清单生成器 + node
+单元测试。本测保证「工具本身没坏」，而不是去测前端业务逻辑（那在 tests/js/*.test.mjs）。
+
+全盘模块化之后（2026-12-03）工具链的分工：
+  analyze-modules.mjs      模块图分析器（AST 级），守卫与下面各工具的数据源
+  gen-regress.mjs          回归受控入口 web/js/regress.js 的生成器
+  js_script_manifest.py    loaded / modules / orphans 三份清单（分析器结果的快照）
+  js_dep_graph.py          tests/js/dep-graph.json（import 图快照）
+  js_collect_globals.py    tests/js/app-globals.json（window 上合法的工程属性）
+  check_graph.py           依赖图门禁（L0 的 M09）
+  eslint_gate.py           ESLint 基线门禁
 
 钉住：
-1. globals 收集器能覆盖 IIFE 内的缩进声明（曾因只认行首漏掉 hgModal 等，
-   导致 800+ 条假 no-undef）
-2. index.html 与实际 js 文件一致（无孤儿脚本、无引用不存在的文件）
-3. eslint 配置能真的拦住未定义引用（用临时注入验证门禁）
+1. 清单与磁盘一致（快照过期 = 有人在源码改了结构却没重跑工具）
+2. ESLint 配置能真的拦住未定义引用与给 import 绑定赋值（变异验证，不是空跑）
+3. 回归入口 regress.js 与回归名单一致；名单里没有失效脚本的取用；回归脚本对界面
+   函数的裸名取用（classic 时代的写法）一个都不漏——没导出的会被点名报错（沙箱变异）
+4. node 单元测试全绿，且 tests/js/*.test.mjs 磁盘清单与登记名单一致
 """
 import json
 import os
@@ -27,75 +37,166 @@ HAS_NODE = bool(shutil.which("node"))
 # Node 内置模块——原先整条用例也被 node_modules 挡着，没装 eslint 的机器上这些
 # 行为测试一个都不跑（2026-11-30 自审 G-16）
 HAS_NODE_TOOLING = os.path.isdir(NODE_MODULES) and HAS_NODE
+needs_node = pytest.mark.skipif(not HAS_NODE, reason="本机没有 node")
 
 
-def test_globals_collector_handles_indented_declarations():
-    """IIFE 里的缩进声明也要收——否则跨文件调用全被误报未定义。"""
+def _tools(name):
+    """按文件加载 tools/<name>.py（tools 不是包）。"""
     import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "jc", os.path.join(ROOT, "tools", "js_collect_globals.py"))
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "tools", name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-
-    names = mod.scan(os.path.join(ROOT, "web", "js", "harness", "modal.js"))
-    assert "hgModal" in names, "IIFE 内缩进两格的 hgModal 未被收集"
-    # async 前缀也要认
-    harness_sessions = mod.scan(
-        os.path.join(ROOT, "web", "js", "harness", "sessions.js"))
-    assert "refreshSessions" in harness_sessions
-    assert "switchTo" in harness_sessions
+    return mod
 
 
-def test_globals_file_covers_known_cross_file_calls():
-    """生成好的 app-globals.json 必须包含真实存在的跨文件函数名。"""
-    p = os.path.join(ROOT, "tests", "js", "app-globals.json")
-    assert os.path.isfile(p), "先跑 python tools/js_collect_globals.py"
-    with open(p, encoding="utf-8") as f:
-        names = set(json.load(f))
-    for must in ("closeEditorTab", "openFileSmart", "apiPost",
-                 "hgModal", "refreshSessions"):
-        assert must in names, "%s 不在全局清单里（no-undef 会误报）" % must
+def _node(args, env=None):
+    e = dict(os.environ)
+    e.pop("FC_FE_ROOT", None)
+    e.pop("FC_FE_EXTRA_GLOBALS", None)
+    if env:
+        e.update(env)
+    return subprocess.run(["node"] + args, cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=300, env=e)
 
 
-def test_no_orphan_scripts():
-    """index.html 引用的脚本必须都存在，磁盘上的 js 也必须都被引用。"""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "jm", os.path.join(ROOT, "tools", "js_script_manifest.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+# ---------------------------------------------------------------------
+# 1. 清单与磁盘一致
+# ---------------------------------------------------------------------
 
-    loaded = os.path.join(ROOT, "tests", "js", "loaded.txt")
-    orphans = os.path.join(ROOT, "tests", "js", "orphans.txt")
-    assert mod.main() == 0
-    with open(loaded, encoding="utf-8") as f:
-        names = [x for x in f.read().split("\n") if x]
-    assert names, "index.html 没引用任何脚本？"
-    for n in names:
-        assert os.path.isfile(os.path.join(ROOT, "web", n)), \
-            "index.html 引用了不存在的 %s" % n
-    with open(orphans, encoding="utf-8") as f:
-        assert [x for x in f.read().split("\n") if x] == [], \
-            "磁盘上有 js 没被 index.html 引用（确认是否死文件）"
+@needs_node
+def test_script_manifest_lists_match_disk():
+    """入库的清单是分析器结果的快照——与重新算出的逐字节一致（有人改了结构没重跑
+    工具就会红）；index.html 的引用与孤儿情况用算出的数据断言。
+
+    用工具的 --check（只比对、不写文件）。原来直接调 main() 重新生成再比较：清单
+    过期时测试是红了，但磁盘上的清单同时被悄悄改成新内容，下次跑就绿——过期只红
+    一次（2026-12-03 对抗审计 D）。
+
+    只读入库的清单（modules.txt）。loaded / orphans 不入库（.gitignore 忽略）——改成
+    --check 后这里一度还在直接读 tests/js/loaded.txt，本机一直有那份产物所以全绿，
+    干净检出上必红（2026-12-03 提交前核对忽略项时发现）。"""
+    jsm = _tools("js_script_manifest")
+    out = os.path.join(ROOT, "tests", "js")
+    assert "modules.txt" in jsm.TRACKED, "入库的 modules.txt 没被比对"
+    before = {n: open(os.path.join(out, n), "rb").read() for n in jsm.TRACKED}
+    stale, data = jsm.check()
+    assert stale == [], "tests/js/%s 过期了，重新生成：python tools/js_script_manifest.py" % " ".join(stale)
+    assert {n: open(os.path.join(out, n), "rb").read() for n in before} == before, "check() 改写了清单"
+    loaded = data["loaded"]
+    assert loaded == ["js/workerbase.js", "js/main.js"], loaded       # 单入口 + 一个同步 classic
+    for n in loaded:                                                  # 引用的脚本必须都存在
+        assert os.path.isfile(os.path.join(ROOT, "web", n)), "index.html 引用了不存在的 %s" % n
+    modules = before["modules.txt"].decode("utf-8").split()
+    assert len(modules) >= 80 and "js/main.js" in modules
+    assert "js/workerbase.js" not in modules                          # classic 不按 ESM 解析
+    assert data["orphans"] == [], "磁盘上有谁都不引的 js"
+    # 退役的 CLI 版 Claude 文件不许回来（2026-12-01 用户令）
+    assert "js/claude.js" not in modules and not os.path.isfile(os.path.join(ROOT, "web", "js", "claude.js"))
+
+
+@needs_node
+def test_script_manifest_check_holds_on_a_clean_checkout(tmp_path):
+    """清单守卫在干净检出上必须成立：那里没有 tests/js/loaded.txt 与 orphans.txt
+    （.gitignore 忽略的本地产物），只有入库的 modules.txt。
+
+    2026-12-03 提交前核对忽略项时发现：--check 改成不写文件之后，它仍把那两份不入库
+    的产物当快照比对，测试也直接读——本机一直有，全量全绿；干净检出必红。
+    对照：同一个目录里把 modules.txt 改旧，check 必须点名它（证明上面不是空转）。"""
+    jsm = _tools("js_script_manifest")
+    # TRACKED 里的每一份都得真的入库，否则干净检出上就没有它
+    if shutil.which("git"):
+        p = subprocess.run(["git", "ls-files", "--", "tests/js"], cwd=ROOT,
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        on_git = {os.path.basename(x) for x in p.stdout.split() if x.endswith(".txt")}
+        assert set(jsm.TRACKED) <= on_git, \
+            "TRACKED 里有没入库的清单（干净检出上不存在，check 必红）：%s" % \
+            sorted(set(jsm.TRACKED) - on_git)
+    good = {n: open(os.path.join(ROOT, "tests", "js", n), "rb").read() for n in jsm.TRACKED}
+    old_out = jsm.OUT
+    try:
+        for n in jsm.TRACKED:                 # 只带入库的清单：另两份产物不存在
+            (tmp_path / n).write_bytes(good[n])
+        jsm.OUT = str(tmp_path)
+        stale, _data = jsm.check()
+        assert stale == [], stale
+        for n in jsm.TRACKED:                 # 对照：入库的清单改旧
+            (tmp_path / n).write_bytes(b"js/not-there.js\n")
+        stale, _data = jsm.check()
+        assert stale == list(jsm.TRACKED), stale
+    finally:
+        jsm.OUT = old_out
+
+
+@needs_node
+def test_dep_graph_snapshot_matches_disk():
+    """tests/js/dep-graph.json 是 import 图的快照，与重新生成的结果一致。"""
+    jdg = _tools("js_dep_graph")
+    with open(jdg.OUT, encoding="utf-8") as f:
+        disk = json.load(f)
+    assert jdg.build() == disk, "tests/js/dep-graph.json 过期了：python tools/js_dep_graph.py"
+    assert len(disk["files"]) >= 80 and disk["entry"] == ["js/main.js"]
+    # 图是精确的 import 关系：扇出 = 静态 import 的目标数（含副作用 import），
+    # imports 只列具名 import 的名字，所以 imports 的键集 ⊆ 扇出
+    for f, info in disk["files"].items():
+        assert len(info["imports"]) <= disk["fanout"][f], f
+        for target, names in info["imports"].items():
+            assert names and all(n == "default" or n in disk["files"][target]["exports"]
+                                 for n in names), (f, target, names)
+    # 单入口形态的实质：入口直接 import 了 80+ 个模块（按原 index.html 的标签序）
+    assert disk["fanout"]["js/main.js"] >= 80 and disk["fanin"].get("js/main.js", 0) == 0
+
+
+@needs_node
+def test_window_mount_list_is_minimal():
+    """app-globals.json：正常运行时 window 上属于本工程的属性只有页面级全局与
+    几处有名有姓的例外；没有任何模块导出经别的方式上 window。"""
+    jcg = _tools("js_collect_globals")
+    with open(jcg.OUT, encoding="utf-8") as f:
+        disk = json.load(f)
+    built = jcg.build()
+    assert built == disk, "tests/js/app-globals.json 过期了：python tools/js_collect_globals.py"
+    assert built["exports_leaked_to_window"] == []
+    for name in ("__FC_BOOTED__", "MonacoEnvironment", "openSettingsPanel"):
+        assert name in built["window_names"], "%s 是有意保留在 window 上的" % name
+    # 原守卫点过名的跨文件函数：现在是模块导出，不在 window 上（只经回归入口挂回）
+    for name in ("closeEditorTab", "openFileSmart", "apiPost", "refreshSessions"):
+        assert name not in built["window_names"], "%s 不该再挂在 window 上" % name
+    assert "closeEditorTab" in built["regress_only"] or "openFileSmart" in built["regress_only"]
+
+
+# ---------------------------------------------------------------------
+# 2. ESLint 门禁（变异验证）
+# ---------------------------------------------------------------------
+
+def _with_mutation(tmp_path, target_rel, extra):
+    """在**沙箱副本**上往目标文件尾追加一段代码，跑 ESLint 门禁，返回新增的 error。
+    不就地改真实源码（原来备份到同目录再还原）：并行会话、构建、同一时刻的另一个
+    工具调用都可能读到改坏的那份。eslint 入口与配置用本工程的，被扫的 web/js 指向副本。"""
+    sb = tmp_path / "sb"
+    shutil.copytree(os.path.join(ROOT, "web", "js"), sb / "web" / "js")
+    with open(sb / target_rel, "a", encoding="utf-8") as f:
+        f.write("\n" + extra + "\n")
+    return _tools("eslint_gate").new_errors(str(sb))[0]
 
 
 @pytest.mark.skipif(not HAS_NODE_TOOLING,
                     reason="未跑 npm install（node_modules 不存在）")
-def test_eslint_gate_blocks_undefined_reference():
+def test_eslint_gate_blocks_undefined_reference(tmp_path):
     """门禁必须真的能拦住新增的未定义引用（不是空跑）。"""
-    target = os.path.join(ROOT, "web", "js", "util.js")
-    backup = target + ".gatetest"
-    shutil.copy2(target, backup)
-    try:
-        with open(target, "a", encoding="utf-8") as f:
-            f.write("\nfunction _gateProbe(){ return _definitelyNotDefined(1); }\n")
-        proc = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "tools", "eslint_gate.py")],
-            cwd=ROOT, capture_output=True, text=True)
-        assert proc.returncode == 1, "门禁没拦住新增的 no-undef"
-        assert "_definitelyNotDefined" in proc.stdout
-    finally:
-        shutil.move(backup, target)
+    new = _with_mutation(tmp_path, "web/js/core/util.js",
+                         "function _gateProbe(){ return _definitelyNotDefined(1); }")
+    assert [r for _f, _l, r, _m in new] == ["no-undef"] and "_definitelyNotDefined" in new[0][3], new[:5]
+
+
+@pytest.mark.skipif(not HAS_NODE_TOOLING,
+                    reason="未跑 npm install（node_modules 不存在）")
+def test_eslint_gate_blocks_import_assign(tmp_path):
+    """给 import 绑定赋值运行期抛 TypeError（ESM 的 import 绑定只读）——门禁要拦。
+    变异用已导出的名字与未使用的形参名，保证命中的只会是 no-import-assign。"""
+    new = _with_mutation(tmp_path, "web/js/core/a11y.js",
+                         "import { esc as __gateProbe } from './util.js';\n"
+                         "function _gateProbeFn(){ __gateProbe = 1; return __gateProbe; }")
+    assert [r for _f, _l, r, _m in new] == ["no-import-assign"], new[:5]
 
 
 @pytest.mark.skipif(not HAS_NODE_TOOLING,
@@ -108,35 +209,229 @@ def test_eslint_clean_against_baseline():
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
+# ---------------------------------------------------------------------
+# 3. 回归受控入口
+# ---------------------------------------------------------------------
+
+@needs_node
+def test_regress_entry_matches_names():
+    """web/js/regress.js 是生成物：与「回归脚本取用 ∩ 模块导出名」一致。"""
+    r = _node(["tools/js-tooling/run.mjs", "regress", "--check"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "与名单一致" in r.stdout
+
+
+@needs_node
+def test_regress_entry_check_goes_red_when_stale(tmp_path):
+    """regress.js 被手改 / 过期时 --check 必须退出 1（否则上面那条是空转）。
+
+    在沙箱副本上做，不就地改真实的 web/js/regress.js——并行会话与构建随时在读它
+    （原来备份到同目录再还原，进程被强杀就留下改坏的那份）。"""
+    sb = _regress_sandbox(tmp_path)
+    assert _regress(sb).returncode == 0, "对照：没改坏的副本 --check 应通过"
+    with open(sb / "web" / "js" / "regress.js", "a", encoding="utf-8") as f:
+        f.write("\n// 手改痕迹\n")
+    r = _regress(sb)
+    assert r.returncode == 1, r.stdout
+    assert "不一致" in r.stderr + r.stdout
+    with open(sb / "web" / "js" / "regress.js", encoding="utf-8") as f:
+        assert "手改痕迹" in f.read(), "--check 改写了 regress.js（它应当只比对）"
+
+
+@needs_node
+def test_regress_entry_excludes_retired_tools_and_keeps_the_essentials():
+    """名单里有 L2/L3 真正取用的名字；已失效脚本（docstring 声明「已失效」）的
+    取用不进名单——它们运行即退出，挂上去只是噪音。"""
+    sys.path.insert(0, os.path.join(ROOT, "tests", "regression"))
+    import boot_probe
+    names = set(boot_probe.regress_names())
+    for must in ("switchTab", "switchTo", "newChat", "closeEditorTab", "openFileSmart",
+                 "VCS", "_HG", "_hgFlow", "connections",
+                 # 裸名取用的那几个（2026-12-03 对抗审计 C：第一版名单只扫 `window.X` 字面，
+                 # 它们漏在外面——回归页上是 undefined，VCS-4/5/6/7 从没打开过弹窗）
+                 "_vcsHistOpen", "_vcsHistClose", "_vcsActivate",
+                 "_vcsBranchDialog", "_vcsStashDialog", "_vcsTagsDialog"):
+        assert must in names, "%s 不在回归名单里（L2/L3 取用它）" % must
+    assert "renderAsst" not in names, "已失效的 render_audit 的取用不该进名单"
+    assert boot_probe.regress_lazy() == {"_hgFlow", "_hgInput"}
+    # Python 字典键 / 文件路径撞上的全小写短名不是取用，不许混进名单
+    assert "shell" not in names and "esc" not in names
+
+
+def _regress_sandbox(tmp_path):
+    """回归名单生成器的全部输入的副本：web/js、web/index.html、tests/regression/*.py。
+    pytest 身份下 tmp_path 落在工程内的 .temp（app_state 的测试自隔离钉的）。"""
+    shutil.copytree(os.path.join(ROOT, "web", "js"), tmp_path / "web" / "js")
+    shutil.copy2(os.path.join(ROOT, "web", "index.html"), tmp_path / "web" / "index.html")
+    reg = tmp_path / "tests" / "regression"
+    os.makedirs(reg)
+    for f in os.listdir(os.path.join(ROOT, "tests", "regression")):
+        if f.endswith(".py"):
+            shutil.copy2(os.path.join(ROOT, "tests", "regression", f), reg / f)
+    return tmp_path
+
+
+def _regress(sb, check=True):
+    """在沙箱根上跑生成器（FC_FE_ROOT 与分析器同一个变量）。"""
+    return _node(["tools/js-tooling/run.mjs", "regress"] + (["--check"] if check else []),
+                 env={"FC_FE_ROOT": str(sb)})
+
+
+def _append_py(sb, name, code):
+    with open(sb / "tests" / "regression" / name, "a", encoding="utf-8") as f:
+        f.write("\n" + code + "\n")
+
+
+@needs_node
+def test_regress_bare_name_scan_goes_red_on_unexported_use(tmp_path):
+    """回归脚本裸名取用了一个**没导出**的模块内函数——生成器必须点名报错。
+
+    2026-12-03 对抗审计 C：第一版只扫 `window.X` 字面，test_l2_vcs.py 里
+    `if(typeof _vcsHistOpen==='function')_vcsHistOpen()` 这种 classic 时代的裸名调用
+    全漏了，回归页上它们是 undefined，VCS-7 的「快速开关历史弹窗 ×3 无残留」
+    从没打开过弹窗却恒报 PASS。两种形态各验一次：直接写出的、经 Python 变量
+    拼接进去的（VCS-4/5/6 的写法）。"""
+    sb = _regress_sandbox(tmp_path)
+    base = _regress(sb)
+    assert base.returncode == 0, "沙箱基线不该红：" + base.stdout + base.stderr
+    # 直接写出：typeof + 调用
+    _append_py(sb, "test_l2_vcs.py",
+               'pg.ev("(function(){if(typeof _vcsDlgClose===\'function\')_vcsDlgClose();return 1;})()")')
+    r = _regress(sb)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "_vcsDlgClose" in r.stderr and "vcs-git-ops.js" in r.stderr, r.stderr
+    assert "没导出" in r.stderr, r.stderr
+    # 拼接：函数名是一个纯名字字符串，经 %s 进 JS
+    _append_py(sb, "test_l2_vcs.py",
+               'for cid, fn in [("X", "_vcsDiscardSelected", "x")]:\n'
+               '    pg.ev("(function(){if(typeof %s===\'function\')%s();return 1;})()" % (fn, fn))')
+    r = _regress(sb)
+    assert r.returncode == 1 and "_vcsDiscardSelected" in r.stderr, r.stderr
+    assert "_vcsDlgClose" in r.stderr, "两处漏报要一起列出"
+
+
+@needs_node
+def test_regress_bare_name_of_exported_enters_the_list(tmp_path):
+    """裸名取用的是已导出的名字——它必须进名单（regress.js 跟着变，--check 报不一致）。"""
+    sb = _regress_sandbox(tmp_path)
+    assert _regress(sb).returncode == 0
+    # typeof 形态
+    _append_py(sb, "test_l2_extra.py",
+               'pg.ev("(function(){if(typeof _vcsReloadLog===\'function\')_vcsReloadLog();return 1;})()")')
+    r = _regress(sb)
+    assert r.returncode == 1 and "不一致" in r.stderr and "_vcsReloadLog" in r.stderr, r.stderr
+    # 属性访问形态（对象型导出）
+    _append_py(sb, "test_l2_extra.py", 'pg.ev("VCS_OPS.branchDialog && 1")')
+    r = _regress(sb)
+    assert r.returncode == 1 and "VCS_OPS" in r.stderr, r.stderr
+    # 重新生成后名单带上这两个，--check 复绿
+    gen = _regress(sb, check=False)
+    assert gen.returncode == 0, gen.stdout + gen.stderr
+    text = (sb / "web" / "js" / "regress.js").read_text(encoding="utf-8")
+    assert "'_vcsReloadLog'," in text and "'VCS_OPS'," in text
+    assert _regress(sb).returncode == 0
+
+
+@needs_node
+def test_regress_docstring_is_not_a_use(tmp_path):
+    """说明文字（docstring）里写到函数名不算取用——2026-12-03 给 L0 的一条门禁写了
+    「extendTabKind('x', …) 的 x 都有 registerTabKind('x', …)」，两个注册表函数就
+    混进了回归名单。作为表达式的三引号字符串（pg.ev(r\"\"\"…\"\"\")）照扫。"""
+    sb = _regress_sandbox(tmp_path)
+    assert _regress(sb).returncode == 0
+    # 函数 docstring 里写一句带调用的说明
+    p = sb / "tests" / "regression" / "test_l2_extra.py"
+    src = p.read_text(encoding="utf-8")
+    p.write_text(src + (
+        '\n\ndef _probe():\n'
+        '    """调用 extendTabKind(\'x\', \'viewer\', {}) 之前先 registerTabKind(\'x\', {})。"""\n'
+        '    return 1\n'), encoding="utf-8")
+    r = _regress(sb)
+    assert r.returncode == 0, "docstring 里的函数名被当成了取用：" + r.stderr
+    # 对照：同样的话作为表达式传给 pg.ev（r 三引号）——是真取用，要进名单
+    _append_py(sb, "test_l2_extra.py",
+               'pg.ev(r"""(function(){return typeof extendTabKind===\'function\';})()""")')
+    r = _regress(sb)
+    assert r.returncode == 1 and "不一致" in r.stderr and "extendTabKind" in r.stderr, r.stderr
+    assert "registerTabKind" not in r.stderr, r.stderr
+
+
+@needs_node
+def test_regress_window_literal_in_docstring_is_not_a_use(tmp_path):
+    """`window.X` 字面同样只在字符串字面量里找。2026-12-03 实锤：给冷启动探针的函数
+    docstring 写了一句「`window.tabs` 就是带 id 的元素」，tabs（core/util.js 的导出）
+    混进了回归名单——这一形态原来是对整份源码做正则，docstring 与 # 注释都算。"""
+    sb = _regress_sandbox(tmp_path)
+    assert _regress(sb).returncode == 0
+    _append_py(sb, "test_l2_extra.py",
+               '\n\ndef _probe():\n'
+               '    """说明：带 id 的元素会自动成为 window.tabs 这种命名属性。"""\n'
+               '    # 注释里的 window.tabs 同理\n'
+               '    return 1\n')
+    r = _regress(sb)
+    assert r.returncode == 0, "docstring / 注释里的 window.X 被当成了取用：" + r.stderr
+    # 对照：同样的写法放进真正发给页面的表达式里——是真取用，要进名单
+    _append_py(sb, "test_l2_extra.py", 'pg.ev("typeof window.tabs")')
+    r = _regress(sb)
+    assert r.returncode == 1 and "不一致" in r.stderr and " tabs " in r.stderr, r.stderr
+
+
+@needs_node
+def test_regress_lowercase_weak_hit_only_warns(tmp_path):
+    """全小写短名的弱形态命中（纯名字字符串）只提示、不进名单——回归脚本把页面
+    求值结果按键名取值（x.get("esc")）不是取用界面函数；强形态（真调用）照样进名单。"""
+    sb = _regress_sandbox(tmp_path)
+    assert _regress(sb).returncode == 0
+    _append_py(sb, "test_l2_extra.py", 'KIND = "esc"')
+    r = _regress(sb)
+    assert r.returncode == 0, "纯名字字符串的全小写命中不该阻断：" + r.stderr
+    assert "esc" in r.stderr, "新出现的弱命中要在 stderr 提示（确认是误撞后登记 BARE_IGNORE）"
+    _append_py(sb, "test_l2_extra.py", 'pg.ev("esc(\'<\')")')
+    r = _regress(sb, check=False)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "'esc'," in (sb / "web" / "js" / "regress.js").read_text(encoding="utf-8"), \
+        "全小写导出名的真调用没进名单"
+
+
+# ---------------------------------------------------------------------
+# 4. node 单元测试
+# ---------------------------------------------------------------------
+
 # node 单元测试文件清单（一个文件一次跑；tests/js/ 磁盘清单必须与它一致——
 # 新增文件忘了登记会永久不跑，见 test_node_test_files_match_disk）
 NODE_TEST_FILES = [
-        "tests/js/log-viewer-scroll.test.mjs",
-        # 2026-11-26 Step 2：docview 的纯函数层
-        "tests/js/docview-anchor.test.mjs",
-        "tests/js/docview-docx-parse.test.mjs",
-        "tests/js/docview-linkify.test.mjs",
-        # Step 4（设计 6.7）：网页转 PDF——壳的隐藏窗口代码段、前端中继、
-        # 页面对象。只依赖 Node 内置模块
-        "tests/js/html2pdf-shell.test.mjs",
-        # 2026-11-30 自审：外部依赖页的勾选规则、红条文案
-        "tests/js/res-pick-rules.test.mjs",
-        # 2026-11-30 工具内 AI 实测：文档面板请求的分发（只有带壳的主界面
-        # 处理）、缓存命中的打开不回传、无窗控桥的页面不发旧窗控路由
-        "tests/js/doc-dispatch.test.mjs",
-        # 2026-11-30 评审：安装任务的跟随轮询器、两个自动安装串行（一直没登记进
-        # 这份清单——2026-12-01 补上）
-        "tests/js/res-follow.test.mjs",
-        # 2026-12-01：壳的在线升级代码段——识别升级请求、「先收尾再拉起安装器」
-        # 的顺序、失败不退出
-        "tests/js/shell-update.test.mjs",
-        # 2026-12-01 用户令：内嵌终端那种打开方式退役，顶栏 Claude 固定开 harness；
-        # 「最近」里的遗留 claude 条目丢掉
-        "tests/js/claude-entry.test.mjs",
-        # 2026-12-01：MCP 子页从终端助手的 Claude 页签迁到 harness 输入卡的弹层
-        "tests/js/mcp-pop.test.mjs",
-        # 2026-12-01 用户需求：AI 浏览器前台态自动缩放（占位框比 1280 窄时）
-        "tests/js/ai-browser-scale.test.mjs",
+    "tests/js/log-viewer-scroll.test.mjs",
+    # 2026-11-26 Step 2：docview 的纯函数层
+    "tests/js/docview-anchor.test.mjs",
+    "tests/js/docview-docx-parse.test.mjs",
+    "tests/js/docview-linkify.test.mjs",
+    # Step 4（设计 6.7）：网页转 PDF——壳的隐藏窗口代码段、前端中继、
+    # 页面对象。只依赖 Node 内置模块
+    "tests/js/html2pdf-shell.test.mjs",
+    # 2026-11-30 自审：外部依赖页的勾选规则、红条文案
+    "tests/js/res-pick-rules.test.mjs",
+    # 2026-11-30 工具内 AI 实测：文档面板请求的分发（只有带壳的主界面
+    # 处理）、指令总线的分派顺序、缓存命中的打开不回传、无窗控桥的页面不发旧窗控路由
+    "tests/js/doc-dispatch.test.mjs",
+    # 2026-11-30 评审：安装任务的跟随轮询器、两个自动安装串行（一直没登记进
+    # 这份清单——2026-12-01 补上）
+    "tests/js/res-follow.test.mjs",
+    # 2026-12-01：壳的在线升级代码段——识别升级请求、「先收尾再拉起安装器」
+    # 的顺序、失败不退出
+    "tests/js/shell-update.test.mjs",
+    # 2026-12-01 用户令：内嵌终端那种打开方式退役，顶栏 Claude 固定开 harness；
+    # 「最近」里的遗留 claude 条目丢掉
+    "tests/js/claude-entry.test.mjs",
+    # 2026-12-01：MCP 子页从终端助手的 Claude 页签迁到 harness 输入卡的弹层
+    "tests/js/mcp-pop.test.mjs",
+    # 2026-12-01 用户需求：AI 浏览器前台态自动缩放（占位框比 1280 窄时）
+    "tests/js/ai-browser-scale.test.mjs",
+    # 2026-12-03 全盘模块化阶段 3：壳桥（web/js/core/shell.js）在无壳 / 有壳 /
+    # preload 版本不匹配下的行为，与不吞错
+    "tests/js/shell-bridge.test.mjs",
+    # 2026-12-03 对抗审计 A：tab 类型注册表的运行期语义（求值先后无关、同 key
+    # 合并、配对失败时扩展滞留——静态一侧由分析器的 tabKindExt 钉着）
+    "tests/js/tab-registry.test.mjs",
 ]
 
 
@@ -150,7 +445,7 @@ def test_node_test_files_match_disk():
         set(disk) - set(listed), set(listed) - set(disk))
 
 
-@pytest.mark.skipif(not HAS_NODE, reason="本机没有 node")
+@needs_node
 def test_node_unit_tests_pass():
     """node 单元测试（纯函数）必须全绿。只依赖 Node 内置模块，不需要 node_modules。"""
     files = NODE_TEST_FILES

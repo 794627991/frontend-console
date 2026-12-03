@@ -88,7 +88,7 @@ TOPMOST + 最大化，事后有的撤销了、有的没撤——用户被置顶�
 
 ## UI 禁 emoji 铁律
 - 前端控制台**渲染到界面的文本**绝对禁止彩色 emoji（⚠❌✅🟢 等）。
-- 图标一律用 ICO16 SVG 图标库（`web/js/icons.js`，如 ICO16.robot/search/trash）；
+- 图标一律用 ICO16 SVG 图标库（`web/js/core/icons.js`，如 ICO16.robot/search/trash）；
   不适合图标的用纯文字。
 - 边界：✓ ✗ ⟳ ▾ 等单色文本字形是工程既有风格，允许；代码注释不受限。
 
@@ -198,8 +198,9 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
   安装过程用户看不到像话吗）：不传静默开关，解包进度与完成页都看得到，完成页
   「运行前端控制台」默认勾选、点「完成」即启动新版。** 只对正式安装包开放
   （`install_mode()`：调试版与正式版安装身份相同、升级会被正式版覆盖，禁用；
-  源码形态无意义）。前端两处界面（`init.js` 的启动
-  弹窗 + 30 分钟轮询、`settings.js` 的面板）共用 `window.FC_UPDATE`。装着旧版（zip
+  源码形态无意义）。前端两处界面（`web/js/sys/updater-ui.js` 的启动
+  弹窗 + 30 分钟轮询、`web/js/sys/settings.js` 的面板）共用该模块的导出
+  `FC_UPDATE`（全盘模块化阶段 3 起不再挂 window）。装着旧版（zip
   升级器）的同事读新清单会报「连不上升级服务器」——按门户提示手动装一次即可。
   **实测硬约束**：安装器 `$INSTDIR` 取自注册表 `InstallLocation`（装在非默认目录也会
   装回去）；不要传 `/allusers`（触发提权）；`/D=` 必须最后且不加引号；安装器会把自己
@@ -416,7 +417,8 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
     更是点了保存就没下文）**——独立模块 `src/net/downloads.py`（蓝图
     `/api/downloads/{report,list,config,forget,open}`），**AI 浏览器与普通网页
     标签页的下载共用**：
-    · 不弹保存框，直接存进下载目录；顶栏右侧「下载」钮（`web/js/downloads.js`）
+    · 不弹保存框，直接存进下载目录；网页标签页工具栏的「下载」钮
+      （`web/js/net/downloads.js`，密码钥匙右边；2026-11-25 起顶栏钮已删）
       是浮层面板：进度条 / 完成 / 打开 / 所在文件夹 / 取消 / 移除记录；面板没开着
       时下载结束弹横幅。AI 用 `browser_downloads` 拿真实路径。
     · 下载目录（用户令：默认跟随数据目录，可手动另行指定）= `st.download_dir()`：
@@ -442,7 +444,8 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
     · 硬约束：**「完成」后端必须自己到磁盘核实**文件在下载目录里才给路径（AI 会
       照着它去读文件）；只有 AI 浏览器来源的下载才推 `ai_browser_op`（状态条）——
       普通网页的下载若推，`op()` 开头会把分屏给展开。SSE `kind="download"` 由
-      `sense.js` 转给 `window.DL`，不进感知流。`open` 只认下载目录本身与它第一层
+      指令总线（`web/js/core/sense.js`）转给 `net/downloads.js` 用 `onStreamKind`
+      登记的处理者，不进感知流。`open` 只认下载目录本身与它第一层
       现存的条目。记录只在内存。HTTP 头里的文件名优先于 `<a download>`（写测试页
       别两个都给）。下载落盘后调 `data_hygiene.invalidate_usage_cache()`。
     **删除入口（2026-11-24 用户令）**：统一在 设置→数据目录→「可清理项」里，且
@@ -545,4 +548,151 @@ AI 浏览器**；工具界面本身就是 `http://127.0.0.1:<port>/` 网页，�
     路由顺序）/ `test_backend_import_all`（子进程真实导入全部模块 + 进程隔离）/
     `test_import_targets_exist`（静态：引用目标必须存在，延迟导入写错会被 try 吞）。
     改动导入路径后四个都要绿。
+- **前端模块化布局（2026-12-03 全部完成；计划与拍板记录见
+  `docs/计划_全盘模块化与功能分目录_2026-12-02.md`）**：`web/js` 全部是真 ES
+  module、**单入口** `web/js/main.js`（index.html 只剩两个 web/js 标签：head 里
+  同步 classic 的 `workerbase.js` + `main.js`），**模块导出不上 window**，跨文件
+  引用一律静态 import / export。目录：根只剩 `init.js main.js regress.js
+  workerbase.js`，其余按功能域（与后端同名同义）——`core`（util icons theme
+  skin a11y win-controls tabs dialog file-open backend-log ctx-menu sense shell）、
+  `editor`、`vcs`、`net`（含 downloads）、`term`（含 replay history search analyze
+  sidebar）、`doc`（office-engine office-viewer + `view/`）、`res`、`sys`
+  （settings updater-ui）、`tools`（bit-calc）、`harness`、`lanzi`。四项归属经
+  用户拍板：replay/history/search/analyze 归 term、downloads 归 net、sense.js
+  （指令总线）留 core、bit-calc 单设 tools。
+  **新代码硬规矩**：
+  - 跨文件用的名字必须真 export、真 import。**不许** `window.X =`、
+    `window['X']`、`_g('X')`——这些形态在 ESM 下取不到模块里的东西，分析器
+    （`dynRefs` / `windowWrites`）直接拦。共享的可变状态写入经定义方导出的
+    `set_xxx(v)`（import 绑定只读，赋值运行期抛 TypeError；ESLint
+    `no-import-assign` + 分析器 `importWrites` 都拦）。
+  - 后端 SSE 指令的分派在 `core/sense.js`（指令总线）：各域在自己模块里
+    `onUiAction('action', handler)` / `onStreamKind('kind', handler)` 登记，
+    不在总线里写 if 链（总线零业务依赖；它是 core，core 不得依赖业务域）。
+    **判据不许放宽**（2026-12-03 对抗审计 C）：带 `kind` 的帧才是指令，无 kind
+    的帧（哪怕带 `action` 键）是输出汇总、进感知流；只有 `kind==='ui_action'`
+    才按 action 查表。要回传的请求类指令（`doc_open` / `doc_show` / `html2pdf`）
+    登记到 `onUiRequest`（判据 `req_id`——信封的 kind 曾被文档类型名覆盖）。
+    前端自己发的请求走 `dispatchUi({action, …})`（自动补 ui_action 信封）。
+    `tests/js/doc-dispatch.test.mjs` 钉着。
+  - 壳能力只经 `core/shell.js`：`shell.available`（形态分支）/ `shell.has(name)`
+    （preload 版本不匹配的防御）/ `shell.xxx(...)`（无壳安全空转：同步返回
+    undefined、Promise 类返回已解决的 undefined）。**不裸摸 `window.fcShell`**
+    （分析器 `fcShellRefs`）。方法清单与 `electron/preload.js` 两侧一致由
+    `tests/test_shell_bridge.py` 钉着（`node tools/js-tooling/run.mjs shell`）。
+  - tab 类型注册表（`core/tabs.js`）是「按 tab 类型分派」的唯一出口：
+    `registerTabKind(kind, hooks)` 由宿主登记；查看器 / 笔记这类扩展用
+    `extendTabKind(kind, key, api)` 挂到宿主类型上，宿主用 `tabKindApi(kind, key)`
+    取。**扩展的 kind 必须有宿主登记**——没有就永远滞留、取到 null、打开那类
+    文件时抛 TypeError，此前没有任何测试会报。分析器 `tabKindExt` 钉着（循环
+    变量登记的清单会展开，L0 的 M12），运行期语义在
+    `tests/js/tab-registry.test.mjs`（2026-12-03 对抗审计 A）。
+  - **排障入口也不上 window**：`__v4dbg`、`__fcDiag`、`__backendLogToggle`、
+    `__dragDbg` / `__dragProbe` 都是模块导出。要在工具界面 console 里读，用动态
+    import：`import('./web/js/harness/v4bridge.js').then(m => m.__v4dbg)`（同一个
+    URL 只有一个模块实例，读到的是现场那份）。
+  - **不许顶层 await**：被静态 import 的模块顶层 await 会让「等它的」与「它等的」
+    互相等待，整张图不再有模块体被执行、**没有任何异常**（docview 懒加载
+    harness-pane 那次：冷启动探针的启动标志永不置位才看出来）。懒加载写
+    `import('./x.js').then(...)`，调用方判方法存在（`doc/view/index.js`）。
+  - 模块顶层（求值期）不要取用别的模块的 const/let 导出：环上被依赖方先求值时
+    它还在 TDZ（`typeof` 也是抛、不是 undefined）。顶层只做登记与 DOM 布线，
+    取值放进函数。域间环基线 2 组（editor↔term、doc↔harness↔net）只许缩小；
+    文件级环只许 harness 内部那一簇（`tools/js_graph.py` 的基线）——判定看**整个
+    环**的域集合（`js_graph.cycle_domains`），不是排序后首文件的域。
+  - **单入口的容错面**（2026-12-03 对抗审计 B）：入口只有一个模块图，任一模块
+    加载失败或求值期抛错，后面的模块（含 `init.js`）都不执行，整页不可操作——
+    全盘模块化之前 index.html 的 81 个 web/js 标签（7 个同步 classic + 74 个
+    module）各自是独立的根，同样的故障只坏一个功能。`index.html` 的自愈脚本
+    （a664）带 cache-bust 重载一次，仍失败时给出 `#fcBootError` 与「再试一次」
+    （原来是静默死页，重载后点什么都毫无反应）。`tests/regression/test_l1_boot.py`
+    的 M04c 钉着（探针让一个模块返回坏脚本）。**没做的**：把业务域改成各自
+    `import()` 并隔离失败——那是架构取舍，待用户定。
+  - **启动壳的 uiOk 兜底从 load 起算 3 秒**（同上审计）：入口不阻塞解析，壳脚本
+    在 HTML 解析到 body 尾就开始计时；按 t0+3s 退场会抢在界面可用之前（每请求
+    150ms 时余量只剩 21~102ms），慢机器 / 满载下用户面对一段按钮无响应的静态
+    界面。module 脚本推迟 load，load 时模块图一定已求值完——兜底只在其失败时
+    才真正起作用。M04d 钉着（每个静态请求延迟 300ms，比较两个时刻）。
+  - 探针的就绪等待上限 30 秒：空载实测就绪最大 3.3 秒，满载 / 两个沙箱并行时观测过
+    22 秒才就绪——别把它当性能断言。
+  **工具与守卫**（结构变了都要重跑，否则快照守卫会红）：
+  `node tools/js-tooling/run.mjs analyze`（模块图体检，AST 级；`--json` 给工具
+  消费）/ `lint` / `test` / `regress`（生成回归受控入口）/ `shell` / `guards`
+  （列出恒真的 import 守卫，不阻断）；`python tools/js_dep_graph.py`、
+  `js_script_manifest.py`、`js_collect_globals.py`、`check_graph.py
+  --update-baseline` 刷新 `tests/js/` 下的快照（`js_script_manifest.py --check`
+  只比对不写）。常驻守卫：`test_module_exports`
+  （依赖图 + **变异自检**：把 web/ 拷进工程内沙箱改坏一处，分析器必须报）、
+  `test_js_tooling`（快照与磁盘一致、ESLint 门禁变异、回归入口一致、node 测试
+  全绿）、`test_shell_bridge`（两侧 + 调用点）、`test_ui_action_contract`
+  （后端推送 ↔ 前端登记）、`test_guard_meta`（各门禁的空转自检）。
+  **对抗审计 D 之后的守卫口径**（2026-12-03，子代理用 90 多个变异实测「守卫拦不
+  拦得住」；下面每条都是它实测全绿过的洞，修完各自有变异用例）：
+  - **模块导出不上 window**：静态（分析器 `windowWrites`）认全部写法——`window` /
+    `globalThis` / 一层别名（`const root = window`）/ `Object.assign` /
+    `defineProperty(ies)` / `Reflect.set` / 变量键 / 解构 / `for…of` 目标 / 逻辑与
+    复合赋值；**读** `window.<导出名>` 也报（`windowExportRef`，读到的是
+    undefined）。运行期（L1 的 M04b / M05r）查**全部导出名**、与写法无关：基线取
+    一个 about:blank 的隐藏 iframe，出现在 window 上、干净全局上没有的才算。带
+    `id` 的元素自动成为 window 的命名属性（`window.tabs` 就是 `<div id="tabs">`）
+    ——`tabs` / `portList` / `termArea` 三个导出与元素 id 同名，值是该元素的算
+    命名访问。L0 的 M01 是 node 不可用时的正则兜底，名单在
+    `js_graph.WINDOW_WRITE_NAMES`（不许写进 tests/regression/ 下：回归名单生成器
+    会把那里的字符串字面量当成取用）。
+  - **壳桥对照覆盖调用点**：`shell.X` 的 X 必须是壳桥成员、`shell.has('X')` 的 X
+    必须是 preload 的方法、桥对象一层别名（`const sh = shell.raw`）上的成员名同样
+    要存在、`web/screenshot.html` 内联脚本里的 `fcShell.X` 也是。按作用域解析
+    （`term/sidebar.js` 的形参 `shell` 不算）。约定的访问形态只有 `shell.xxx`，
+    解构 / 传参 / 起别名本身就报。
+  - **跨语言指令契约**（`tests/test_ui_action_contract.py`）：后端
+    `_broadcast_to_ai` 推给 `/api/ai/stream` 的 action / kind 必须有前端登记
+    （`onUiAction` / `onUiRequest` / `onStreamKind`），前端登记的也必须有来源
+    （后端推送或前端自己 `dispatchUi`）——两边都是 AST，信封函数（`push_ui` /
+    `wait_for` / `_ui`）自动识别。判不了的推送（action 运行期拼、`x.push_ui(…)`
+    解析不出 x）**不许有**，唯一例外是 `dict(rec, kind="download", …)` 这种已知
+    键是字面量的流式广播。新增 / 改名一个 action 而另一边没跟上，这里是唯一会
+    报的地方（总线查不到表是静默丢弃）。
+  - **导出对象的方法名**：形状已知的导出对象（对象字面量、键全静态、只有一处
+    整体赋值、全工程没人往上面挂成员）上 `X.foo` 的 foo 必须存在（分析器
+    `memberRefs`：`ResPanel.installX` 这类拼错）。定义后再补成员的对象
+    （`DocView` 的分屏方法）静态看不出最终形状，不查——有残余盲区，所以只报不进
+    `ok`，由守卫测试钉住当前为零。
+  - **变异自检一律在沙箱副本上做**（web/、src/ 的 .py 拷进工程内 .temp，工具经
+    `FC_FE_ROOT` 指过去）：不就地改真实源码再还原——并行会话与构建随时在读它。
+    **守卫不改它看守的对象**：比快照用工具的 `--check`，不调 `main()` 重新生成
+    （过期时磁盘上的清单会被悄悄改成新内容，下次跑就绿）。
+  - **回归名单生成器**的取用（含 `window.X` 字面）只在字符串字面量里找：
+    docstring、`#` 注释里写到 `window.tabs` 不算（在 tests/regression/ 的 docstring
+    里举例要注意）。
+  - **踩过的坑**（写分析器时）：espree 把 `import('x')` 解析成 `ImportExpression`
+    （节点本身就是那次调用，没有 callee）；espree 的 AST 节点上**没有** `parent`
+    （要自己建映射）；eslint-scope 需要 `range: true`，形参是定义不是引用
+    （`Parameter` 定义的 `node` 是函数、`name` 才是形参）；AST 里同一标识符的两处
+    出现是两个节点，不能用节点对象比相等；跨文件的形状要先扫完全部模块再查
+    （使用方排在定义方之前会漏）；`in` 运算符对 Set 查的是键不是值。这些每一条
+    都是「检查恒不命中、全绿」被变异自检抓出来的。
+  **回归脚本怎么取界面函数**：`tests/regression` 的 L1/L2/L3 经 CDP 取用的名字
+  由 `web/js/regress.js` 挂回 window（**只在 `?regression=1` 的回归页加载**，
+  名单 = 回归脚本对界面函数的取用 ∩ 模块导出名，`run.mjs regress` 生成）。取用
+  两种形态都扫：`window.X` 字面，与 classic 时代留下的裸名调用
+  （`if(typeof _vcsHistOpen==='function')_vcsHistOpen()`，含经 Python 变量 `%s`
+  拼进 JS 的）——裸名取用了**没导出**的模块内函数时生成器直接点名报错（2026-12-03
+  对抗审计 C：第一版只扫字面，`test_l2_vcs.py` 的 6 个函数漏在外面，回归页上是
+  undefined，VCS-4/5/6/7 从没打开过弹窗却报 PASS）。
+  页面就绪判据 `boot_probe.READY`（`__FC_BOOTED__ && __FC_REGRESS_READY__`）。
+  L1/L2/L3 会连**正在运行的应用后端**，只由用户发起；AI 会话能跑的是冷启动探针
+  `python tests/regression/boot_probe.py`（静态服务 + headless，不依赖应用）与 L0。
+  **踩过的坑**：import 写入检测遍历错作用域恒报 0（从此「空结果必须变异自检」）；
+  classic 时代的全局词法绑定（`connections`）不是 window 属性，ESM 下不存在，
+    cdp_lib 的就绪判据照原样写会永远不就绪；
+  渲染器回依赖入口会成环（pdf.js 一条从未生效的兜底分支，已删）；
+  Bash 工具每次调用都是新 shell——备份/还原必须在**同一条命令**里用工程内绝对
+    路径（2026-12-03 一次变异验证把备份写进了系统 TEMP，已清理）。
+  **打包形态**：web/ 由 spec datas 明文整目录随包（资源加密已随换壳退役），ESM
+  的 import 不走 `window.fetch`、也不需要；后端 `/web/<path:fn>` 任意深度、
+    `.js` 钉死 `text/javascript`——真包上的加载仍待用户打包验证。
+  **Electron 运行时的离线落位**（`res_install._install_electron`）换位走
+  `_rename_wait`：刚解出的 150MB 里是大 exe，安全软件扫描期间改目录名报
+  WinError 5——Pandoc 那次同病根的事故修在别的安装器上，这一处当时漏了
+  （2026-12-03 对抗审计 D 在负载下实测到偶发的 PermissionError）。
 - 惯例：用户拍板/用户令的历史一律写进对应代码的注释；提交号 aNNN 递增

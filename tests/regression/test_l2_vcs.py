@@ -18,7 +18,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(_HERE)).replace(os.sep, "/")
 
 def _vcs_conn(pg):
     return json.loads(pg.ev(
-        "JSON.stringify(Object.values(connections)"
+        "JSON.stringify(Object.values(window.connections)"
         ".filter(c=>c.meta&&c.meta.kind==='vcs').map(c=>({pid:c.portId})))") or "[]")
 
 
@@ -50,11 +50,11 @@ def run():
         time.sleep(1.0)
         c1 = _vcs_conn(pg)
         conns_before = len(json.loads(pg.ev(
-            "JSON.stringify(Object.keys(connections))") or "[]"))
+            "JSON.stringify(Object.keys(window.connections))") or "[]"))
         pg.ev("document.querySelector('#btnVcs').click()")
         time.sleep(0.5)
         conns_after = len(json.loads(pg.ev(
-            "JSON.stringify(Object.keys(connections))") or "[]"))
+            "JSON.stringify(Object.keys(window.connections))") or "[]"))
         pane = pg.ev("document.querySelectorAll('[data-vcs-root] *').length")
         out.append(result("VCS-1", "面板打开/单例/骨架渲染", "L2", "P0",
                           "PASS" if c1 and conns_before == conns_after and pane > 0 else "FAIL",
@@ -93,7 +93,7 @@ def run():
         pg.wait_until("!!(window.VCS&&VCS.data&&VCS.data.vcs)", timeout=10, interval=0.5)
         if not pg.ev("!!(window.VCS&&VCS.data&&VCS.data.vcs)"):
             pg.ev("(function(){try{if(typeof _vcsActivate==='function')_vcsActivate(true);"
-                  "else if(typeof _vcsReload==='function')_vcsReload();}catch(e){}return 1;})()")
+                  "else if(typeof window._vcsReload==='function')window._vcsReload();}catch(e){}return 1;})()")
             pg.wait_until("!!(window.VCS&&VCS.data&&VCS.data.vcs)", timeout=15, interval=0.5)
 
         # ---- VCS-10 主缓存刷新 + 图形模式不污染 VCS.log ----
@@ -145,7 +145,7 @@ def run():
         # ---- VCS-3 提交历史弹窗（列表/搜索/图形/详情） ----
         if not pg.ev("!!(window.VCS&&VCS.data&&VCS.data.vcs)"):
             pg.ev("(function(){try{if(typeof _vcsActivate==='function')_vcsActivate(true);"
-                  "else if(typeof _vcsReload==='function')_vcsReload();}catch(e){}return 1;})()")
+                  "else if(typeof window._vcsReload==='function')window._vcsReload();}catch(e){}return 1;})()")
             pg.wait_until("!!(window.VCS&&VCS.data&&VCS.data.vcs)", timeout=15, interval=0.5)
         pg.ev("(function(){if(typeof _vcsHistOpen==='function')_vcsHistOpen();return 1;})()")
         time.sleep(1.0)

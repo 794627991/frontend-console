@@ -3,6 +3,17 @@
 // v3.5.241（用户实测实锤「工作区没显示askuser的」）：副位非高频重绘——
 // 秒表 interval 只更新时长文本不重画 headSub，askRender/askDone/Dismiss
 // 后必须主动刷一次，否则「待答」永不出现（v3.5.240 的查询式跟随推断错误）
+import { shell } from '../core/shell.js';
+import { ICO16 } from '../core/icons.js';
+import { esc } from '../core/util.js';
+import { __newWindow } from '../net/web-panel.js';
+import { DocView } from '../doc/view/index.js';
+import { _codeIO, _hgAskDockEl, _hgFlow, _hgScrollBottom, _hgWrap, set__codeIO } from './state.js';
+import { _HG, _harnessMdInstance, _hgNormalizeFences } from './base.js';
+import { _turnHeadSubPaint, grpEnsure } from './groups.js';
+import { renderRaw } from './relay.js';
+import { isNearBottom } from './hist.js';
+import { refreshSessions } from './sessions.js';
 function _hgAskHeadSync() {
   try {
     if (typeof _turnHeadSubPaint === 'function' && _HG.grp) _turnHeadSubPaint(_HG.grp);
@@ -413,7 +424,7 @@ function askRender(it) {
       // 链接之前做——改写后的 <a> 已经没有 href，不会被那条规则误伤。
       // **就地改 DOM**（linkifyNode），不往返 innerHTML——往返会丢掉已绑的监听。
       try {
-        if (window.DocView && window.DocView.linkifyNode) window.DocView.linkifyNode(t);
+        if (DocView && DocView.linkifyNode) DocView.linkifyNode(t);
       } catch (_) {}
       // v2.27.22：一律拦截就地导航——http(s) 链接转系统浏览器打开（后端
       // /api/open_url），其余（相对路径/伪协议）只提示。WebView 一旦离开
@@ -424,7 +435,7 @@ function askRender(it) {
           e.preventDefault();
           if (/^https?:/i.test(href)) {
             // P1 口径：壳形态开网页 tab（init.js 全局拦截同款分支）
-            if (window.fcShell && window.__newWindow) { window.__newWindow(href); return; }
+            if (shell.available && __newWindow) { __newWindow(href); return; }
             fetch('/api/open_url', {method: 'POST',
               headers: {'Content-Type': 'application/json'},
               body: JSON.stringify({url: href})}).catch(() => {});
@@ -481,14 +492,14 @@ function askRender(it) {
     if (!codes.length) return;
     if (typeof IntersectionObserver === 'undefined') { codeBlockEnhance(container); return; }
     if (!_codeIO) {
-      _codeIO = new IntersectionObserver((ents) => {
+      set__codeIO(new IntersectionObserver((ents) => {
         ents.forEach(en => {
           if (!en.isIntersecting) return;
           _codeIO.unobserve(en.target);
           const pre = en.target.parentElement;
           if (pre && pre.isConnected) codeBlockEnhance(pre.parentElement || pre);
         });
-      }, { rootMargin: '200px' });   // 视口外 200px 提前量，滚动时亮得无感
+      }, { rootMargin: '200px' }));   // 视口外 200px 提前量，滚动时亮得无感
     }
     codes.forEach(c => _codeIO.observe(c));
   }
@@ -541,22 +552,7 @@ function askRender(it) {
     try { return JSON.parse(localStorage.getItem('hg-open:' + sid) || '{}') || {}; } catch(_) { return {}; }
   }
 
-// 模块化二期：转 ES module——跨文件消费名挂 window（AST Program 级声明归属）。
-// let/var 走存取器（跨文件重赋值保语义）；const/function/class 普通挂载。
-window._codeLazyEnhance = _codeLazyEnhance;
-window._hgAskDismiss = _hgAskDismiss;
-window._hgAskDockRestore = _hgAskDockRestore;
-window._hgLoadOpen = _hgLoadOpen;
-window.askCheckDone = askCheckDone;
-window.askDone = askDone;
-window.askPage = askPage;
-window.askPick = askPick;
-window.askRender = askRender;
-window.askSubmit = askSubmit;
-window.attChipsHtml = attChipsHtml;
-window.codeBlockEnhance = codeBlockEnhance;
-window.copyText = copyText;
-window.mdBubble = mdBubble;
-window.openLightbox = openLightbox;
-window.plainBubble = plainBubble;
-window.renderMd = renderMd;
+// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+export { _codeLazyEnhance, _hgAskDismiss, _hgAskDockRestore, _hgLoadOpen, askCheckDone, askDone, askPage, askPick };
+export { askRender, askSubmit, attChipsHtml, codeBlockEnhance, copyText, mdBubble, openLightbox, plainBubble };
+export { renderMd };

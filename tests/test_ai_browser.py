@@ -1649,7 +1649,9 @@ def test_cross_component_contract_literals():
     sh = _read("electron", "main.js")
     pre = _read("electron", "preload.js")
     fe = _read("web", "js", "harness", "ai-browser.js")
-    sense = _read("web", "js", "sense.js")
+    # 全盘模块化阶段 3（M2）：sense.js 的 if 链改为指令总线（core/sense.js）+
+    # 各域登记处理者；AI 浏览器的两个 action 登记在 ai-browser.js 自己的文件尾
+    sense = _read("web", "js", "core", "sense.js")
     mcp_py = _read("src", "harness", "mcp_server.py")
     part = "persist:fc-ai-browser"
     # 分区名：前端建 webview 用；壳凭它认视图（will-attach）并登记时上报；
@@ -1677,11 +1679,21 @@ def test_cross_component_contract_literals():
     # attach 只认登记过的视图；登记失败不报成功
     assert "!aibrIds.has(n)" in sh
     assert "if (!r || r.ok !== true)" in sh and "r.ok === false) return" not in sh
-    # SSE：后端推的 action，sense.js 都接；sense.js 接到的都转给 AI_BR
+    # SSE：后端推的 action，sense.js 都接；接到的都转给 AI_BR。现在钉的是登记
+    # 形态——AI_BR 自己登记这两个 action（不再挂 window）；总线只对 ui_action
+    # 信封按 action 查表（2026-12-03 对抗审计 C：第一版是「带 action 就查表、
+    # 不看 kind」，比原 if 链宽，已改回；无 kind 的帧进感知流、不派发）
     for act in ("ai_browser_open", "ai_browser_op"):
         assert '_ui("%s"' % act in py or act in py
-        assert "item.action === '%s'" % act in sense
-    assert "window.AI_BR.open()" in sense and "window.AI_BR.op(item)" in sense
+        assert "onUiAction('%s'" % act in fe
+    assert "if (item.kind === 'ui_action') {" in sense
+    assert "const h = item.action && _actions.get(item.action);" in sense and "if (h) h(item);" in sense
+    assert "if (!item.kind) {" in sense, "无 kind 的帧必须先落感知流，不许再按 action 派发"
+    assert "onUiAction('ai_browser_open', () => { if (AI_BR) AI_BR.open(); });" in fe
+    assert "onUiAction('ai_browser_op', (it) => { if (AI_BR) AI_BR.op(it); });" in fe
+    # 不再挂 window（注释里提到历史写法的不算）
+    fe_code = "\n".join(l for l in fe.splitlines() if not l.lstrip().startswith("//"))
+    assert "window.AI_BR" not in fe_code
     # SSE op 取值：后端推的每一种 op，前端都有文案分支（不能推了没人画）
     ops_py = set(re.findall(r'_ui\("ai_browser_op", op="([a-z]+)"', py))
     ops_fe = set(re.findall(r"d\.op === '([a-z]+)'", fe))
@@ -1724,7 +1736,7 @@ def test_cross_component_contract_literals():
     assert "eSession.fromPartition(part).on('will-download'" in setup
     assert "DL_SOURCES[AIBR_PARTITION] = 'ai_browser';" in sh
     assert "DL_SOURCES['persist:webtabs'] = 'webtab';" in sh
-    assert _read("web", "js", "web-panel.js").count("setAttribute('partition', 'persist:webtabs')") == 1
+    assert _read("web", "js", "net", "web-panel.js").count("setAttribute('partition', 'persist:webtabs')") == 1
     take = _function_body(sh, "function dlTakeOver(item, source) {")
     assert re.search(r"if \(!dlDir\) return;", take), "下载中心没给出可用目录必须不接管"
     assert "item.setSavePath(target)" in take                  # 设了保存路径 = 不弹保存框
@@ -1760,25 +1772,36 @@ def test_cross_component_contract_literals():
     assert "_AIBR_WAIT_MAX = 60.0" in mcp_py and "WAIT_MAX = 60.0" in dls
     # MCP 的下载记录打的是下载中心
     assert '_post(url, "/api/downloads/list", {"wait": wait_s}' in mcp_py
-    # SSE：下载中心每个阶段都推 kind="download"；sense.js 转给下载面板且不进感知流
+    # SSE：下载中心每个阶段都推 kind="download"；转给下载面板且不进感知流。
+    # 全盘模块化阶段 3（M2）：sense.js 的 if 链改指令总线（core/sense.js）——下载
+    # 中心自己登记 kind="download"，总线查表分派；「有 kind 但无人处理」不进感知流
     assert '_broadcast_to_ai(dict(rec, kind="download", event=event))' in dls
-    assert re.search(r"if \(item\.kind === 'download' && window\.DL\) \{\s*window\.DL\.onEvent\(item\);", sense)
-    # 下载面板（web/js/downloads.js）：入口在**网页标签页工具栏** + 浮层。
+    dljs = _read("web", "js", "net", "downloads.js")
+    assert "onStreamKind('download', (it) => { if (DL) DL.onEvent(it); });" in dljs
+    assert "onStreamKind" in sense and "const k = _kinds.get(item.kind);" in sense
+    assert "if (k) k(item);" in sense
+    # 「有 kind 但无人处理」不进感知流：只有无 kind 的帧才落感知流
+    assert "if (!item.kind) {" in sense and "if (item.kind) return;" not in sense
+    # 下载面板（web/js/net/downloads.js）：入口在**网页标签页工具栏** + 浮层。
     # 它只「看」和打开 / 取消 / 移除记录——删文件只能在设置的「可清理项」里
-    dljs = _read("web", "js", "downloads.js")
     html = _read("web", "index.html")
     # 2026-11-25 用户令：入口移进网页工具栏（密码钥匙右边），顶栏钮已删
-    assert 'window.DL = { onEvent, refresh, toggleFrom };' in dljs
+    # 全盘模块化阶段 3：DL 是模块导出（经 import 取用，不再挂 window）
+    assert "DL = { onEvent, refresh, toggleFrom };" in dljs and "export { DL };" in dljs
     assert "document.getElementById('btnDownloads')" not in dljs, "顶栏入口已退役"
     assert html.count('id="btnDownloads"') == 0, "顶栏下载钮必须已删除"
-    webtab = _read("web", "js", "web-panel.js")
+    webtab = _read("web", "js", "net", "web-panel.js")
     assert 'data-web="dl"' in webtab, "下载入口必须在网页标签页工具栏"
     # 位置校验：dl 紧跟在 pw（密码钥匙）之后、read（阅读）之前
     assert re.search(r'data-web="pw".*?data-web="dl".*?data-web="read"',
                      webtab, re.S), "下载钮必须在密码钥匙右边、阅读左边"
-    assert '<script type="module" src="web/js/downloads.js' in html
+    # 单入口形态：index.html 只有 main.js 一个 module 标签（注释里提到的不算），
+    # 下载中心经它进模块图
+    tags = re.findall(r'<script\b[^>]*type="module"[^>]*>', html)
+    assert tags == ['<script type="module" src="web/js/main.js?v=__HG_VER__">'], tags
+    assert "import './net/downloads.js';" in _read("web", "js", "main.js")
     for call in ("post('/api/downloads/list'", "post('/api/downloads/open'",
-                 "post('/api/downloads/forget'", "window.fcShell.dlCancel(id)"):
+                 "post('/api/downloads/forget'", "shell.dlCancel(id)"):
         assert call in dljs, call
     assert "/api/data_dir/clean" not in dljs and "mode: 'all'" not in dljs, "面板不许删文件"
     # 2026-11-25 用户实锤「下载时没有弹出下载进度」：started 就自动弹面板
@@ -1806,14 +1829,17 @@ def test_cross_component_contract_literals():
     assert "#btnDownloads {" not in css, "顶栏钮的样式必须一起删"
     # 下载目录的配置（用户令：默认跟随数据目录，可手动指定）：设置页有入口，
     # 保存后让壳立刻重取
-    settings = _read("web", "js", "settings.js")
-    assert "fetch('/api/downloads/config'" in settings and "window.fcShell.dlRefresh()" in settings
-    assert "if (window.DL) window.DL.refresh();" in settings      # 开着的面板头部目录跟着换
+    settings = _read("web", "js", "sys", "settings.js")
+    assert "import { DL } from '../net/downloads.js';" in settings
+    assert "fetch('/api/downloads/config'" in settings and "shell.dlRefresh()" in settings
+    assert "if (DL) DL.refresh();" in settings      # 开着的面板头部目录跟着换
+    assert "window.DL" not in "\n".join(
+        l for l in settings.splitlines() if not l.lstrip().startswith("//"))
     assert 'id="ddDlPath"' in settings and 'id="ddDlApply"' in settings
     # 下载的删除入口（2026-11-24 用户令）：统一在 设置→数据目录→「可清理项」里，
     # 且只在那里。后端把下载列进可清理目标；前端确认条对它不显示「按策略清理」
     # （工具不替用户判断），按天数按钮的文案跟着目标走；不再有单独的「只显示」行
-    settings = _read("web", "js", "settings.js")
+    settings = _read("web", "js", "sys", "settings.js")
 
     def _object(src, head):
         a = src.index(head)
@@ -1843,12 +1869,17 @@ def test_cross_component_contract_literals():
     # 前端伪 tab 名 == 分屏模块的常量
     assert "const AIBR_TID = '__aibr__';" in fe and "type: '__aibr__'" in fe
     sub = _read("web", "js", "harness", "subpane.js")
-    assert "const _SUB_AIBR = '__aibr__';" in sub and "window._SUB_AIBR = _SUB_AIBR;" in sub
+    # 全盘模块化阶段 3：伪 tab 名与判据函数是 subpane.js 的 ES module 导出
+    # （不再挂 window；harness/main.js 经 import 取用）
+    assert "const _SUB_AIBR = '__aibr__';" in sub
+    assert re.search(r"export \{ _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, [^}]*\b_subIsPseudo\b[^}]*\};", sub), \
+        "subpane.js 的导出里必须有 _SUB_AIBR 与 _subIsPseudo"
+    assert "window._SUB_AIBR" not in sub and "window._subIsPseudo" not in sub
     # 分屏的上限计数 / 逐出 / 残留清理 / 恢复认领 / 贴底滚动 都豁免它。
     # a704（文档 6.2.3）把这些逐个点名的判据收敛成 _subIsPseudo 一处：
     # 再加一类伪标签（文档标签）不必再去六个地方各补一个 !==。所以这里改钉
     # **新契约**——判据函数存在、内置三类在里面、其余各点都改调它。
-    assert "function _subIsPseudo(t)" in sub and "window._subIsPseudo = _subIsPseudo;" in sub
+    assert "function _subIsPseudo(t)" in sub
     pseudo_fn = sub[sub.index("function _subIsPseudo(t)"):]
     pseudo_fn = pseudo_fn[:pseudo_fn.index("\n  }")]
     for k in ("_SUB_DIR", "_SUB_DYN", "_SUB_AIBR"):
@@ -1867,7 +1898,7 @@ def test_cross_component_contract_literals():
         assert dead not in sub, "旧的硬编码判据残留：" + dead
     # 总开关的键名：后端读写、设置页——同一个
     assert '"ai_browser_enabled"' in _read("src", "server.py") and "ai_browser_enabled" in py
-    assert "ai_browser_enabled" in _read("web", "js", "settings.js")
+    assert "ai_browser_enabled" in _read("web", "js", "sys", "settings.js")
     # MCP 的等待上限夹限 == 后端的夹限（两头各自夹，数字必须一致）
     assert "min(_AIBR_WAIT_MAX, max(1.0, v))" in mcp_py and "min(60.0, max(1.0, wait_s))" in py
 
@@ -2594,7 +2625,7 @@ def test_settings_install_banner_comes_before_the_panel_check():
     对抗审的更正：中间曾加过「分区重建过就 return」，理由是防横幅弹两次——但轮询器
     一被接管旧回调就不再触发，能走到这里的都是没人接管的，那行恰好堵住了唯一需要
     横幅的窗口。行为由 tests/js/res-follow.test.mjs 测，这里只钉顺序和那行不许回来。"""
-    s = _read("web", "js", "settings.js")
+    s = _read("web", "js", "sys", "settings.js")
     body = s[s.index("// 先弹横幅，再管界面"):][:3000]
     a = body.index("if (!alive()) {")              # 先判「页面还在不在」
     c = body.index("showBanner(")                  # 弹横幅
@@ -2606,7 +2637,7 @@ def test_settings_install_banner_comes_before_the_panel_check():
     # 连接断了不说成安装失败：resources.js 给 onDone 带 lost 标记，设置页据此改口——
     # 页面不在、页面在这两条路各一处（这段只有字符串守卫，没有行为测试：_installUi
     # 是设置页大函数里的闭包，依赖太多，切不出来单测）
-    r = _read("web", "js", "resources.js")
+    r = _read("web", "js", "res", "resources.js")
     assert "_safe(onDone, { ok: false, err: '轮询失败：' + e, lost: true });" in r
     assert body[:d].count("showBanner(lostMsg") == 2 and "errEl.textContent = lost ? lostMsg" in body
 
