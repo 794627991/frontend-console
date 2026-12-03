@@ -38,9 +38,24 @@ Var fcPageCheckData    ; 勾选框句柄（卸载勾选页）——注意：注�
                        ; NSIS 会把下一行也续成注释（实测吞掉一条 Var 声明）
 Var fcPageCheckOffline
 Var fcPageDialog
+; 卸载器把「正在删什么」写进这份日志；新安装器升级时读回来打进详情窗口。
+; 跨进程回放是 ZCode 的做法（2026-12-03 用户要求照做）：旧卸载器是另一个
+; 进程，它的 DetailPrint 到不了新安装器的窗口，只能落文件再读回。
+Var fcUnconsoleLogUnavailable
 !else
-; 同理反过来：安装阶段的计时起点只在安装器趟被引用，卸载器趟不声明
+; 反过来：这两个只在安装器趟用——卸载器趟的日志**写方**在下面（带 un. 前缀），
+; 它自己那份 fcUnconsoleLogUnavailable 在上面那个 BUILD_UNINSTALLER 分支里。
 Var fcT0               ; 安装开始的 GetTickCount（毫秒），各阶段据此报用时
+Var fcUnconsoleLogShown ; 旧卸载器明细是否已回放过（两处调用点只打一次）
+!endif
+
+; ---- 旧卸载器日志规约（两趟共用；2026-12-03 参照 ZCode）----
+; 升级链路里旧卸载器是**另一个进程**（installUtil.nsh 的 uninstallOldVersion 用
+; ExecWait 起它）。它的 DetailPrint 到不了新安装器的详情窗口，所以它把进度落进
+; 这个文件，新安装器清理阶段结束后逐行读回来重打。路径放 $TEMP（两进程共享），
+; 文件名带产品名避免与别的安装器打架。
+!ifndef FC_UNCONSOLE_LOG
+  !define FC_UNCONSOLE_LOG "$TEMP\frontend-console-uninstaller.log"
 !endif
 
 ; ---- LogicLib 必须在此显式引入（第五轮 K1 阻断，实测）----
@@ -111,12 +126,99 @@ Function fcElapsedSec
 FunctionEnd
 !endif   ; !ifndef BUILD_UNINSTALLER（只供安装器趟的两个顶层块到此为止）
 
+; 下面的 FC_STAGE / 安装阶段标记 / 日志回放全只在安装器趟有意义（引用
+; fcElapsedSec、customInstall 等安装器侧符号）。必须整段包在 !ifndef
+; BUILD_UNINSTALLER 里——卸载器趟展开它们会得到「引用未定义函数」的
+; warning 6010，-WX 下直接构建失败（2026-12-03 实测踩过）。
+!ifndef BUILD_UNINSTALLER
 ; FC_STAGE <事实> <用时前缀>：在 ②③ 两处打印一行真实进度 + 实际用时
 !macro FC_STAGE TEXT LABEL
   SetDetailsPrint listonly
   Call fcElapsedSec
   DetailPrint "${TEXT}（${LABEL} $0 秒）"
 !macroend
+
+; ---- 安装阶段标记（2026-12-03 参照 ZCode）----
+; 由 electron/scripts/patch-nsis-install-section.js 在打包前打补丁，
+; 插进模板 installSection.nsh 的四个结构位置。模板一进安装段就把详情打印关死
+; （SetDetailsPrint none），解包又是两次插件调用、中间插不进指令——能做的只有
+; 在**阶段边界**打标记，让漫长的解压前后有真实时间感。
+; 补丁脚本用 !ifmacrodef 守卫，所以这里的宏在没打补丁时也无害。
+!macro customInstallSectionStarted
+  !insertmacro FC_STAGE "开始安装" "第"
+!macroend
+
+!macro customInstallCleanupStarted
+  ; 清空上一轮留下的旧卸载器日志（升级链路：旧卸载器马上要往里写）
+  ClearErrors
+  FileOpen $R0 "${FC_UNCONSOLE_LOG}" w
+  IfErrors fcInitLogDone
+    FileClose $R0
+  fcInitLogDone:
+  ; 有旧安装才会真的走到清理（全新安装这一步瞬间返回）
+  ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    !insertmacro FC_STAGE "正在移除旧版本程序文件（旧卸载器逐个删除，明细稍后显示）" "第"
+  ${endif}
+  SetDetailsPrint listonly
+  DetailPrint "［前端控制台］旧版本清理开始（若为全新安装则此步瞬间完成）"
+!macroend
+
+!macro customInstallCleanupCompleted
+  !insertmacro FC_STAGE "旧版本清理完成" "第"
+  Call fcShowUnconsoleLog
+!macroend
+
+!macro customInstallExtractStarted
+  SetDetailsPrint listonly
+  DetailPrint "［前端控制台］开始解压程序文件（7z 解到临时目录再复制到位；这一步最耗时，期间只有进度条）"
+!macroend
+
+!macro customInstallExtractCompleted
+  !insertmacro FC_STAGE "程序文件解压完成" "第"
+!macroend
+
+!macro customInstallShortcutsStarted
+  SetDetailsPrint listonly
+  DetailPrint "［前端控制台］正在写注册表信息、创建快捷方式"
+!macroend
+
+!macro customInstallShortcutsCompleted
+  !insertmacro FC_STAGE "快捷方式与卸载信息已就绪" "第"
+!macroend
+
+; 把旧卸载器写的日志逐行读回来打进详情窗口（跨进程回放）。
+; 读不到不报错：全新安装没有旧卸载器，静静跳过即可。
+;
+; 只回放一次：两处调用点（customInstallCleanupCompleted 与模板原生的
+; customInstall）都会走到这里——不加这个标志，明细会完整打印两遍
+; （2026-12-03 对抗审计实测确认）。
+Function fcShowUnconsoleLog
+  Push $R0
+  Push $R1
+  StrCmp $fcUnconsoleLogShown "1" fcShowLogDone
+  StrCpy $fcUnconsoleLogShown "1"
+  ClearErrors
+  FileOpen $R0 "${FC_UNCONSOLE_LOG}" r
+  IfErrors fcShowLogDone
+  fcShowLogLoop:
+    ClearErrors
+    FileRead $R0 $R1
+    IfErrors fcShowLogClose
+    StrCmp $R1 "" fcShowLogLoop
+    ; FileRead 读回的行自带结尾 $\r$\n，直接 DetailPrint 会多出空行
+    StrCpy $R1 $R1 -2
+    StrCmp $R1 "" fcShowLogLoop
+    SetDetailsPrint listonly
+    DetailPrint "［旧卸载器］$R1"
+    Goto fcShowLogLoop
+  fcShowLogClose:
+    FileClose $R0
+  fcShowLogDone:
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+!endif   ; !ifndef BUILD_UNINSTALLER（安装阶段标记 / 日志回放）
 
 ; 模板解压并复制到安装目录之后（extractAppPackage.nsh:16 的 custom_files_post_decompression）
 !macro customFiles_x64
@@ -126,6 +228,11 @@ FunctionEnd
 ; 模板写完注册表、建完快捷方式之后（installSection.nsh:81）。快捷方式按磁盘上
 ; 是否真有 .lnk 说——模板会按配置和 keep-shortcuts 决定建不建
 !macro customInstall
+  ; 旧卸载器日志回放挂在这里（customFiles_x64 之后、收尾阶段）——这是模板原生
+  ; 钩子，不依赖 installSection 补丁是否打上；补丁版的 customInstallCleanupCompleted
+  ; 里还有一处更早的回放，两处都读同一个文件，先到的那次把内容打出来，
+  ; 后到的那次读到的也是同一份（FileOpen 从头读），不丢信息。
+  Call fcShowUnconsoleLog
   !insertmacro FC_STAGE "已登记卸载信息（可在「设置 → 应用」里卸载）" "第"
   ${if} ${FileExists} "$newStartMenuLink"
     !insertmacro FC_STAGE "开始菜单快捷方式：$newStartMenuLink" "第"
@@ -357,6 +464,41 @@ Function un.fcRmTree
   Pop $R7
   Push ""
 FunctionEnd
+
+; ---- 卸载器进度日志（跨进程回放给新安装器，2026-12-03 参照 ZCode）----
+; 升级链路：新安装器 ExecWait 起**旧版卸载器**（另一个进程）。旧卸载器的
+; DetailPrint 只到它自己的窗口（还是静默的，根本看不见），所以把「删了什么」
+; 追加进 $TEMP 下的日志文件；新安装器在清理阶段结束后读回并重打进详情窗口，
+; 用户面前就是一片真实明细，而不是一句静态文案。
+;
+; 写失败绝不能影响卸载结果：置位 fcUnconsoleLogUnavailable 之后所有写入变空操作
+; （磁盘满 / 权限 / 被杀毒锁住时才走这条）。
+!macro FC_UNCON_LOG MESSAGE
+  Push "${MESSAGE}"
+  Call un.fcWriteUnconsoleLog
+!macroend
+
+Function un.fcWriteUnconsoleLog
+  Exch $R9
+  Push $R0
+  Push $R1
+  StrCmp $fcUnconsoleLogUnavailable "1" fcUnconsoleLogDone
+  ClearErrors
+  FileOpen $R1 "${FC_UNCONSOLE_LOG}" a
+  IfErrors fcUnconsoleLogFailed
+    FileSeek $R1 0 END
+    System::Call 'kernel32::GetCurrentProcessId() i .R0'
+    FileWrite $R1 "[pid=$R0] $R9$\r$\n"
+    FileClose $R1
+    Goto fcUnconsoleLogDone
+  fcUnconsoleLogFailed:
+    StrCpy $fcUnconsoleLogUnavailable "1"
+    ClearErrors
+  fcUnconsoleLogDone:
+  Pop $R1
+  Pop $R0
+  Pop $R9
+FunctionEnd
 !endif
 
 ; _FC_RMTREE <路径>：对外统一入口（链接/目录/文件/不存在 四种都处理）
@@ -436,6 +578,8 @@ FunctionEnd
 !macro customRemoveFiles
   ; ---- 卸载过程显示 ----
   SetDetailsView show
+  SetDetailsPrint listonly
+  !insertmacro FC_UNCON_LOG "cleanup-started dir=$INSTDIR"
   DetailPrint "［前端控制台］正在移除程序文件（保留用户数据 resources\backend\data 与离线资源包 offline_runtime）"
 
   ; ---- 替换内置 RMDir /r $INSTDIR：顶层除 resources 外全清 ----
@@ -464,6 +608,7 @@ FunctionEnd
     StrCmp $R2 ".." fcRmNext
     StrCmp $R2 "data" fcRmNext        ; 复审 N5:旧 zip 布局的顶层 data\ 也保
     StrCmp $R2 "resources" fcRmNext   ; ↓ 下一循环单独处理（内含用户数据目录）
+    !insertmacro FC_UNCON_LOG "cleanup-item $INSTDIR\$R2"
     !insertmacro _FC_RMTREE "$INSTDIR\$R2"
     fcRmNext:
       FindNext $R1 $R2
@@ -488,6 +633,7 @@ FunctionEnd
         StrCmp $R4 ".." fcBeNext
         StrCmp $R4 "data" fcBeNext      ; 用户数据目录：无条件保留
         StrCmp $R4 "offline_runtime" fcBeNext  ; 离线资源包：无条件保留
+        !insertmacro FC_UNCON_LOG "cleanup-item $INSTDIR\resources\backend\$R4"
         !insertmacro _FC_RMTREE "$INSTDIR\resources\backend\$R4"
         fcBeNext:
           FindNext $R3 $R4
@@ -496,6 +642,7 @@ FunctionEnd
         FindClose $R3
       Goto fcResNext
     fcResRm:
+      !insertmacro FC_UNCON_LOG "cleanup-item $INSTDIR\resources\$R2"
       !insertmacro _FC_RMTREE "$INSTDIR\resources\$R2"
     fcResNext:
       FindNext $R1 $R2
@@ -521,6 +668,7 @@ FunctionEnd
   ; 不去删链接指向的真实数据（范围不超出用户明确同意的"本工具数据"）
   ${if} $fcKeepUserData == "0"
     DetailPrint "［前端控制台］按勾选清除用户数据与配置……"
+    !insertmacro FC_UNCON_LOG "delete-user-data"
     ${if} $installMode == "all"
       SetShellVarContext current
     ${endif}
@@ -540,6 +688,7 @@ FunctionEnd
   ${endif}
   ${if} $fcKeepOffline == "0"
     DetailPrint "［前端控制台］按勾选清除离线资源包 offline_runtime……"
+    !insertmacro FC_UNCON_LOG "delete-offline-runtime"
     !insertmacro _FC_RMTREE "$INSTDIR\resources\backend\offline_runtime"
   ${else}
     DetailPrint "［前端控制台］离线资源包已保留：resources\backend\offline_runtime"
@@ -554,4 +703,5 @@ FunctionEnd
     RMDir "$INSTDIR\resources"
     RMDir "$INSTDIR"
   ${endif}
+  !insertmacro FC_UNCON_LOG "cleanup-completed"
 !macroend

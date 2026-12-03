@@ -262,7 +262,19 @@ set "ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-bui
 rem 2026-12-02 用户反馈乱码：electron-builder 是 Node 程序，输出 UTF-8；本窗口是
 rem chcp 936（bat 文件是 GBK，必须留 936 否则本脚本自己的中文全乱）。只把 npx 这一
 rem 行的代码页临时切成 65001（UTF-8），调用完立刻切回 936——两边都正确显示。
+rem 2026-12-03：先给 electron-builder 的 installSection.nsh 打补丁（详情区常开 +
+rem 七个安装阶段标记），参照 ZCode 的做法。脚本幂等、锚点变了会直接失败。
 chcp 65001 >nul
+call node scripts\patch-nsis-install-section.js patch
+set "FC_PATCH_RC=%errorlevel%"
+if not "%FC_PATCH_RC%"=="0" (
+  chcp 936 >nul
+  echo.
+  echo [失败] NSIS 模板补丁未通过（模板结构可能随 electron-builder 升级变了）。
+  pause
+  popd
+  exit /b 1
+)
 if "%~2"=="" (
   call npx electron-builder --win nsis
 ) else (

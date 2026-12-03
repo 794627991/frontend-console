@@ -109,6 +109,9 @@ _SCRIPT_TAIL = r"""
 Var newStartMenuLink
 Var newDesktopLink
 
+; 真实构建由 common.nsh 定义（APP_EXECUTABLE_FILENAME = PRODUCT_FILENAME + .exe）
+!define APP_EXECUTABLE_FILENAME "frontend-console-shell.exe"
+
 Function .onInit
   !ifmacrodef customInit
     !insertmacro customInit
@@ -118,8 +121,32 @@ FunctionEnd
 Section "install"
   StrCpy $newStartMenuLink "$TEMP\fc_probe_start.lnk"
   StrCpy $newDesktopLink "$TEMP\fc_probe_desktop.lnk"
+  ; 照真实模板打补丁后的形态展开七个阶段标记（2026-12-03 参照 ZCode）。
+  ; 不展开它们的话，`fcShowUnconsoleLog` 之类只在补丁宏里被调用的函数
+  ; 会触发 warning 6010（not referenced），-WX 下直接失败。
+  !ifmacrodef customInstallSectionStarted
+    !insertmacro customInstallSectionStarted
+  !endif
+  !ifmacrodef customInstallCleanupStarted
+    !insertmacro customInstallCleanupStarted
+  !endif
+  !ifmacrodef customInstallCleanupCompleted
+    !insertmacro customInstallCleanupCompleted
+  !endif
+  !ifmacrodef customInstallExtractStarted
+    !insertmacro customInstallExtractStarted
+  !endif
+  !ifmacrodef customInstallExtractCompleted
+    !insertmacro customInstallExtractCompleted
+  !endif
   !ifmacrodef customFiles_x64
     !insertmacro customFiles_x64
+  !endif
+  !ifmacrodef customInstallShortcutsStarted
+    !insertmacro customInstallShortcutsStarted
+  !endif
+  !ifmacrodef customInstallShortcutsCompleted
+    !insertmacro customInstallShortcutsCompleted
   !endif
   !ifmacrodef customInstall
     !insertmacro customInstall
@@ -233,9 +260,11 @@ def test_progress_info_is_real_not_fixed_text():
     assert "GetTickCount" in sec and "StrCpy $fcT0 $0" in sec, "解压前记下计时起点"
     assert "${APP_64_UNPACKED_SIZE}" in sec and "解压后约 $0 MB" in sec, "解压后大小取自生成器的宏"
     assert "正在安装 前端控制台" not in sec, "固定文案对用户没有信息量"
-    for hook in ("!macro customFiles_x64", "!macro customInstall", "!macro FC_STAGE"):
+    for hook in ("!macro customFiles_x64", "\n!macro customInstall\n", "!macro FC_STAGE"):
         assert hook in s, hook
-    start = s.index("!macro customInstall")
+    # 用 "\n!macro customInstall\n" 定位：`!macro customInstall` 前缀还会命中
+    # customInstallSectionStarted / customInstallExtractStarted 等 7 个阶段宏
+    start = s.index("\n!macro customInstall\n")
     ci = s[start:s.index("!macroend", start)]
     assert "安装完成" in ci and "总用时" in ci
     # 快捷方式按磁盘上是否真有 .lnk 说——模板会按配置和 keep-shortcuts 决定建不建
@@ -413,9 +442,23 @@ def test_installer_nsh_compiles_under_wx(tmp_path, with_dir_page):
     # 2026-12-01 对抗审计 P1：改默认目录前必须先查注册表（有旧安装不动）——
     # 这条守卫没了，旧版默认装在 C 盘的用户升级时会被搬到 D 盘、数据成孤儿
     assert "ReadRegStr $R0 HKCU" in out, "customInit 的旧安装检查被删了（数据孤儿风险）"
-    assert out.count("Call fcElapsedSec") == 5, (
-        "应报 5 次用时：解压到位 1 次 + 收尾 4 次（卸载信息、两个快捷方式、安装完成）")
+    # 用时行：原 5 处（解压到位 + 卸载信息/两个快捷方式/安装完成）＋ 2026-12-03
+    # 照 ZCode 新增的 5 个阶段标记（开始安装 / 旧版本清理前后 / 解压完成 /
+    # 快捷方式就绪）。数量写死是刻意的——少一个说明某段宏没被模板展开。
+    assert out.count("Call fcElapsedSec") == 10, (
+        "用时行数变了：7 个安装阶段标记里有宏没被展开。当前 %d 次"
+        % out.count("Call fcElapsedSec"))
+    for stage in ("开始安装", "旧版本清理完成", "程序文件解压完成", "快捷方式与卸载信息已就绪"):
+        assert stage in out, "阶段标记没被展开：" + stage
     assert "安装完成" in out and "程序文件已解压到位" in out
+    # 旧卸载器回放：函数必须被真正调用（模板原生 customInstall 里那次，
+    # 不依赖 installSection 补丁），且必须有「只回放一次」的守卫——
+    # 没有它，明细会在升级时完整打印两遍（2026-12-03 对抗审计实测确认）。
+    # 注意：不要写「某串不在 out 里」这类靠注释词判断的断言——-PPO 会剥离
+    # 注释，那种断言恒真（本文件曾有一条，已按审计意见删除）。
+    assert "Call fcShowUnconsoleLog" in out, "旧卸载器回放没接进 customInstall"
+    assert "fcUnconsoleLogShown" in out, "回放缺少一次性守卫，明细会重复打印"
+    assert "［旧卸载器］" in out, "回放行的固定前缀变了"
     if with_dir_page:
         assert 'Call "fcInstFilesPre"' in out, "安装页的 PRE 没有绑到 fcInstFilesPre"
         assert re.search(r'Call\s+"?instFilesPre"?', out), (
