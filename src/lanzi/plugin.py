@@ -22,5 +22,8 @@ PLUGIN = Plugin(
     title="Lanzi 专栏与 HikLink 机器人",
     blueprints=("src.lanzi.routes:lanzi_bp",),
     requires=("harness",),
+    # 积木 2.0：harness / net 经能力表取机器人与门面（harness ⇄ lanzi 互相延迟依赖，
+    # 那一侧对 lanzi 是可选的：查不到就当机器人没在跑）
+    provides=("api", "bot"),
     process="worker",
 )

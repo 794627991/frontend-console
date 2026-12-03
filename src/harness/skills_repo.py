@@ -796,21 +796,15 @@ def _install_lock(skill):
 _BAD_NAME_CHARS = set('<>:"|?*')
 
 
-def _replace_retry(src, dst, tries=5):
-    """os.replace 带短重试（a636）：Windows 上目录被 AV/索引器/句柄短暂占用
-    时抛 WinError 5/32，实测重装偶发失败。5 次 × 40ms 足够越过扫描窗口。"""
-    last = None
-    for i in range(tries):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as e:
-            last = e
-            if i == tries - 1:
-                raise
-            time.sleep(0.04 * (i + 1))
-    if last:
-        raise last
+def _replace_retry(src, dst, tries=5, budget=None, op=None):
+    """换名带重试（a636）：Windows 上目录或文件被安全软件 / 索引器 / 句柄短暂占用
+    时抛 WinError 5/32，实测重装偶发失败。原先自带「5 次 × 递增 40ms」（合计不到
+    半秒），刚写完的文件被安全软件扫上好几秒时等不到——现在委托
+    app_state.replace_retry 的带上界模式（默认 REPLACE_WAIT）。tries 只为兼容老
+    调用方的签名保留，不再起作用。"""
+    import src.app_state as _st
+    return _st.replace_retry(src, dst,
+                             budget=_st.REPLACE_WAIT if budget is None else budget, op=op)
 
 
 def _safe_file_name(name):
@@ -987,7 +981,9 @@ def disable(skill, off):
     if not src or not dst or not os.path.isdir(src):
         return {"ok": False, "err": "目录不存在"}
     try:
-        os.rename(src, dst)
+        # 目录换名：索引器 / 安全软件正开着里面的文件时会短暂报 WinError 5，带上界等
+        # （目标已存在时 os.rename 抛 FileExistsError，不在重试之列）
+        _replace_retry(src, dst, op=os.rename)
         return {"ok": True}
     except OSError as e:
         return {"ok": False, "err": str(e)[:150]}
@@ -1015,7 +1011,7 @@ def _meta_set(skill, info):
             tmp = _META_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, _META_FILE)
+            _replace_retry(tmp, _META_FILE)      # 刚写完的文件可能正被扫描：带上界等
         except OSError:
             pass
 
@@ -1395,7 +1391,7 @@ def _zh_save(key, d):
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False)
-        os.replace(tmp, p)
+        _replace_retry(tmp, p)                   # 同 _meta_set：带上界等
     except OSError:
         pass
 

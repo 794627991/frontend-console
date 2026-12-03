@@ -110,7 +110,8 @@ def _write_atomic(dst, data):
         with os.fdopen(fd, "wb") as f:
             fd = None
             f.write(data)
-        os.replace(tmp, dst)
+        # 刚写完的 tmp 可能正被安全软件扫描：带上界等（镜像写失败 = 这份凭据没有备份）
+        _st.replace_retry(tmp, dst, budget=_st.REPLACE_WAIT)
         tmp = None
     finally:
         if fd is not None:

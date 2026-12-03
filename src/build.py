@@ -433,6 +433,27 @@ def _stamp_harness_version(app_dir):
     print("harness 版本盖章:", v)
 
 
+_PUBLISH_WAIT = 90.0     # 刚复制完的安装包（一百多 MB）就位：安全软件扫它可能要几十秒
+
+
+def _replace_wait(src, dst, budget=None):
+    """os.replace：刚写完的文件（安装包、清单）可能正被安全软件扫描，报 WinError 5
+    时按上界等它扫完再换名。裸调一次失败就放弃 = 发布做到一半失败、releases 里还
+    留着 .part。同类等待在 res_install / build_docenv / app_state.replace_retry 各有
+    一份；打包脚本不引用 app_state（导入它会走启动期逻辑），所以这里自带一份。"""
+    import time
+    budget = _PUBLISH_WAIT if budget is None else budget
+    t0, delay = time.time(), 0.2
+    while True:
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if time.time() - t0 >= budget:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 1.5, 2.0)
+
+
 def _publish_setup():
     """把安装包发布到 dist/releases/（供「升级分发服务」与同事端的在线升级）。
 
@@ -467,7 +488,7 @@ def _publish_setup():
     if os.path.getsize(part) != os.path.getsize(src):
         os.remove(part)
         raise SystemExit("[发布] 安装包复制不完整：%s" % part)
-    os.replace(part, dst)
+    _replace_wait(part, dst)       # 刚复制完的大文件多半正被扫描：带上界等
     h256, h1 = hashlib.sha256(), hashlib.sha1()
     with open(dst, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -503,7 +524,7 @@ def _publish_setup():
     mtmp = mpath + ".tmp"
     with open(mtmp, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
-    os.replace(mtmp, mpath)
+    _replace_wait(mtmp, mpath, 8.0)     # 小文件：只等短暂占用
     # 旧的升级 zip 不再产出；留在发布目录里会让门户和老客户端继续去拿——清掉。
     # **必须放在 manifest 成功落盘之后**（审计 P2）：原来先删 zip——后续任一步
     # 失败时旧 manifest 会指向已被删除的 zip，老客户端拿到死链。

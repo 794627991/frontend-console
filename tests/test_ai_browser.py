@@ -161,7 +161,7 @@ def env(monkeypatch):
     monkeypatch.setattr(dl, "_broadcast_to_ai", lambda item: e.sent.append((e.clock.time(), item)))
     monkeypatch.setattr(ab, "_listener_start", lambda: None)       # 不起真线程
     monkeypatch.setattr(ab, "_wait_listen", lambda timeout=3.0: True)   # 同上：不等监听就绪
-    e.config = {"ai_browser_enabled": True}
+    e.config = {}     # 空配置起步（AI 浏览器的总开关 2026-12-03 退役，不再往里放键）
     monkeypatch.setattr(ab._st, "_load_config", lambda: dict(e.config))
     # 配置的保存也走内存：下载目录配置（config 的 download_dir）的用例读写闭环，
     # 不碰磁盘上的 config.json
@@ -252,17 +252,21 @@ def _sent_methods(env):
     return [m for m, _p, _t in env.calls]
 
 
-# ---------- 1. 开关 / 就绪 ----------
+# ---------- 1. 就绪 ----------
 
-def test_disabled_reports_without_opening(env, monkeypatch):
+def test_stale_switch_value_in_config_does_not_disable(env, monkeypatch):
+    """2026-12-03 用户令：AI 浏览器是常驻功能，不需要额外配置和控制——总开关退役。
+
+    老配置里残留的 ai_browser_enabled=false 不再有任何代码看。以前这里是「关了就
+    拒绝、文案点名这个键」的用例，现在钉相反的行为：操作照常往下走并成功。"""
     env.config["ai_browser_enabled"] = False
-    r = env.post("/api/ai_browser/navigate", {"url": "https://example.com"})
-    assert r["ok"] is False
-    # 2026-11-26 用户令：target=app 已删，唯一通道就是 AI 浏览器
-    assert "关闭" in r["err"] and "ai_browser_enabled" in r["err"]
-    assert env.sent == [] and env.calls == []                  # 关闭时既不推展开也不连 CDP
-    for path in ("click", "type", "press", "screenshot", "eval", "console", "reload"):
-        assert env.post("/api/ai_browser/" + path, {})["ok"] is False
+    def _late(*a, **k):
+        env.clock.sleep(0.2)
+        assert env.attach()["ok"]
+        return 0
+    monkeypatch.setattr(ab, "_ui", lambda action, **kw: _late())
+    assert env.post("/api/ai_browser/navigate", {"url": "https://example.com"})["ok"]
+    assert "enabled" not in env.get("/api/ai_browser/state")     # 状态接口不再有开关字段
 
 
 def test_not_ready_opens_then_times_out(env, monkeypatch):
@@ -301,7 +305,7 @@ def test_attach_detach_and_stale_notice(env):
     assert env.post("/api/ai_browser/attach", {"wc_id": 7})["ok"] is False      # 缺 target_id
     assert env.attach()["ok"] is True
     st = env.get("/api/ai_browser/state")
-    assert st == {"ok": True, "enabled": True, "attached": True}
+    assert st == {"ok": True, "attached": True}
     assert env.post("/api/ai_browser/detach", {"wc_id": 6})["stale"] is True    # 旧视图的迟到通知
     assert env.get("/api/ai_browser/state")["attached"] is True
     env.post("/api/ai_browser/detach", {"wc_id": 7})
@@ -1863,7 +1867,9 @@ def test_cross_component_contract_literals():
     assert "if not st.download_dir_is_default():\n            return 0, 0" in clean_fn
     assert '"download_dir": {"path": dl_dir, "custom": not dl_default,' in hygiene
     assert "手动指定（工具不提供清理，要删请自己去文件夹）" in settings
-    assert "from src.editor.file_tree import _recycle_to_trash" in hygiene
+    # 回收站实现沿用文件树的；积木 2.0 起经能力表取（editor 域登记 file_tree），
+    # editor 域不在时查到 None → 不删、更不退回永久删除（_dl_recycle 的 except 接住）
+    assert '_recycle_to_trash = _cap.lookup("editor", "file_tree")._recycle_to_trash' in hygiene
     assert "DOWNLOAD_AGE_OPTIONS = LOG_AGE_OPTIONS" in hygiene
     assert '"downloads": DOWNLOAD_AGE_OPTIONS}.get(target)' in _read("src", "server.py")
     # 前端伪 tab 名 == 分屏模块的常量
@@ -1898,9 +1904,14 @@ def test_cross_component_contract_literals():
     for dead in ("x !== _SUB_DIR && x !== _SUB_DYN && x !== _SUB_AIBR",
                  "tid !== _SUB_DYN && tid !== _SUB_AIBR) _subScroll(tid);"):
         assert dead not in sub, "旧的硬编码判据残留：" + dead
-    # 总开关的键名：后端读写、设置页——同一个
-    assert '"ai_browser_enabled"' in _read("src", "server.py") and "ai_browser_enabled" in py
-    assert "ai_browser_enabled" in _read("web", "js", "sys", "settings.js")
+    # AI 浏览器的总开关已退役（2026-12-03 用户令：常驻功能，不需要额外配置和控制）
+    # ——后端的读写与操作前拦截、设置页那一块一起删。三处都不许回潮。按裸子串查
+    # （j.xxx / xxx: v 两种 JS 形态才都拦得住），所以源码注释里也别写这个键名
+    for name, text in (("server.py", _read("src", "server.py")), ("ai_browser.py", py),
+                       ("settings.js", _read("web", "js", "sys", "settings.js"))):
+        assert "ai_browser_enabled" not in text, "AI 浏览器总开关回潮：" + name
+    assert "tkAiBrowser" not in _read("web", "js", "sys", "settings.js")
+    assert not hasattr(ab, "_enabled")
     # MCP 的等待上限夹限 == 后端的夹限（两头各自夹，数字必须一致）
     assert "min(_AIBR_WAIT_MAX, max(1.0, v))" in mcp_py and "min(60.0, max(1.0, wait_s))" in py
 
@@ -2433,16 +2444,20 @@ def test_dl_recyclable_tells_the_truth_about_the_location(monkeypatch):
 
 
 def test_dl_recycle_never_falls_back_to_permanent_delete(monkeypatch):
-    # 真实的回收站调用沿用文件树删除的实现；这里只钉「失败就不删、不退回 os.remove」
+    # 真实的回收站调用沿用文件树删除的实现；这里只钉「失败就不删、不退回 os.remove」。
+    # 替身换的是能力表里的那一项（data_hygiene 取回收站实现走能力表，查表拿到的
+    # 是登记时的模块对象——塞 sys.modules 不生效）
     import types
+    from src.core import capability as _cap
     from src.res import data_hygiene as dh
+    assert _cap.lookup("editor", "file_tree") is not None, "真实能力没登记（见 conftest）"
     for answer, want in (((False, "系统回收站操作失败"), False), ((True, ""), True),
                          (OSError("boom"), False)):
         def _trash(p, a=answer):
             if isinstance(a, Exception):
                 raise a
             return a
-        monkeypatch.setitem(sys.modules, "src.editor.file_tree",
+        monkeypatch.setitem(_cap._IMPL, "editor/file_tree",
                             types.SimpleNamespace(_recycle_to_trash=_trash))
         assert dh._dl_recycle(r"D:\ nowhere\a.bin") is want
 
@@ -3121,3 +3136,105 @@ def test_aibr_view_limits_match_the_frontend():
         assert S._aibr_view_ok({"mode": z, "w": 1280, "h": 720}), z
     # 默认偏好：适应窗口 + 1280×720
     assert re.search(r"const AIBR_VIEW_DEFAULT = \{ mode: 'fit', w: 1280, h: 720 \};", js)
+
+
+# ---------- 16. 用法说明随工具走（2026-12-03 用户令）----------
+# AI 浏览器的用法不写在 AGENTS.md 里，跟着工具走：每条会话的系统提示带一段简介
+# （bridges.ai_browser_bridge_text），完整用法是内置技能 fc-ai-browser。两份文本与
+# 真实的工具清单是三处手写，这里钉住它们互相对得上。
+
+
+def _browser_tools():
+    """MCP 里真实的 AI 浏览器工具：{短名: 工具定义}（短名 = 去掉 browser_ 前缀）。"""
+    return {t["name"][len("browser_"):]: t for t in mcp._TOOLS
+            if t["name"].startswith("browser_")}
+
+
+def _skill_text():
+    with open(os.path.join(ROOT, "skills", "ai-browser", "SKILL.md"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_ai_browser_brief_is_injected_into_every_session():
+    """拼装点：HarnessSession.start 组系统提示的那张表里必须有它，且无条件
+    （常驻功能、没有开关）。有人把它从 parts 里拿掉，这条就红。"""
+    import inspect
+    from src.harness import bridges, session
+    start_src = inspect.getsource(session.HarnessSession.start)
+    assert "parts = [" in start_src, "start() 的结构变了：找不到系统提示的拼装表"
+    assert "ai_browser_bridge_text()" in start_src
+    txt = bridges.ai_browser_bridge_text()
+    assert txt.startswith("【AI 浏览器】")
+    # 工具内 AI 最常撞的两条必须在：改完前端代码必须重载；截图卡住 = 窗口最小化
+    assert "FC_BACKEND_URL" in txt and "reload" in txt
+    assert "最小化" in txt and "点到前面" in txt
+    assert "fc-ai-browser" in txt          # 指向详细用法
+
+
+def test_brief_and_skill_name_the_real_mcp_server():
+    """两份文本写的工具名前缀，必须就是自注册进 ~/.claude.json 的那个 server 名。"""
+    from src.harness import bridges, claude_default
+    prefix = "mcp__%s__browser_" % claude_default.MCP_SERVER_NAME
+    assert prefix in bridges.ai_browser_bridge_text()
+    assert prefix in _skill_text()
+
+
+def test_brief_and_skill_cover_every_browser_tool():
+    """工具清单 ↔ 两份文本互相对得上：加了工具没更新说明、说明里点名了不存在的
+    工具、漏了必填参数，都在这里报。"""
+    from src.harness import bridges
+    brief = bridges.ai_browser_bridge_text()
+    skill = _skill_text()
+    tools = _browser_tools()
+    names = sorted(tools)
+    assert len(names) >= 14, names          # 清单不是空的（否则下面的循环空转）
+    # 系统提示：每个短名都点到
+    for short in names:
+        assert re.search(r"(?<![\w])%s(?![\w])" % re.escape(short), brief), ("系统提示漏了", short)
+    # 技能速查表第一列点名的短名集合 == 真实工具集合（不多不少）
+    listed = set()
+    for cell in re.findall(r"^\| ((?:`\w+`(?: / )?)+) \|", skill, re.M):
+        listed |= set(re.findall(r"`(\w+)`", cell))
+    assert listed, "技能速查表一行都没解析出来（表格格式变了？）"
+    assert listed == set(names), (sorted(listed - set(names)), sorted(set(names) - listed))
+    # 每个工具的必填参数，速查表对应行里必须写到
+    for short, t in tools.items():
+        for req in t["inputSchema"].get("required", []):
+            rows = [ln for ln in skill.splitlines() if ln.startswith("| `%s`" % short)]
+            assert rows and ("`%s`" % req) in rows[0], (short, req)
+
+
+def test_ai_browser_skill_is_a_builtin_installed_with_prefix():
+    """登记在内置技能里、落位带 fc- 前缀，description 的自述与落点名一致。"""
+    import src.doc.doc_tools as dt
+    assert "ai-browser" in dt.BUILTIN_SKILLS
+    assert dt.install_name("ai-browser") == "fc-ai-browser"
+    txt = _skill_text()
+    m = re.match(r"^---\nname: ai-browser\ndescription: (.+)\n---\n", txt)
+    assert m, "SKILL.md 的 frontmatter 不合规"
+    assert "网页" in m.group(1) and "（fc-ai-browser）" in txt[:6000]
+
+
+def test_real_ai_browser_skill_syncs_under_its_prefixed_name(tmp_path):
+    """拿仓库里真实的技能源目录同步一遍：落点目录名与 frontmatter name 都是
+    fc-ai-browser（Claude Code 两处都认）。落点自报在临时目录下。"""
+    import src.doc.doc_tools as dt
+    try:
+        r = dt.sync_skills(target_root=str(tmp_path))
+        p = r.get("paths", {}).get("ai-browser")
+        assert p, r.get("errors")
+        assert os.path.abspath(p).startswith(os.path.abspath(str(tmp_path)) + os.sep)
+        assert os.path.basename(p) == "fc-ai-browser"
+        with open(os.path.join(p, "SKILL.md"), encoding="utf-8") as f:
+            assert "\nname: fc-ai-browser\n" in f.read()
+    finally:
+        dt.reset_sync_cache()
+
+
+def test_usage_notes_live_with_the_tool_not_in_agents_md():
+    """AGENTS.md 是必读文档，只留规范并指出用法在哪；工具的用法细节（工具全名
+    前缀之类）不许再搬回去——写在 AGENTS.md 里的用法，工具内的会话看不到。"""
+    with open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8") as f:
+        agents = f.read()
+    assert "mcp__serial-console-pro__browser_" not in agents
+    assert "fc-ai-browser" in agents

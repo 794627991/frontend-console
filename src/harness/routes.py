@@ -25,6 +25,7 @@ from .prompts import _prompt_matches_project, _prompts_load, _prompts_save
 from .session import HarnessSession, _session_ctx_used, _session_ctx_window
 from .transcript import _subagent_rows_for, _subagent_transcript_candidates, transcript_for
 from .vision import _MM_PROBE_LOCK, _VISION_KEY, _mm_probe_key, _mm_probe_model, _mm_probed_load, _model_is_multimodal, _vision_load, _vision_save
+from src.core import capability as _cap
 
 
 # ---- from claude_harness.py:2560 (harness_bp) ----
@@ -390,7 +391,8 @@ def _rewind_write(p, lines, keep, brief):
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.writelines(keep)
-    os.replace(tmp, p)
+    # 刚写完的 tmp 可能正被安全软件扫描：带上界等，别让一次占用把回滚弄失败
+    _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
     return True, ("%s（丢弃 %d 行；全量备份 %s）"
                   % (brief, len(lines) - len(keep), os.path.basename(bak)))
 
@@ -1198,7 +1200,7 @@ def harness_sessions():
     # 运行时从列表隐藏（登录后自动回来；只是不展示，历史元数据不删）。
     _bot_running = False
     try:
-        from src.lanzi import bot as _hb
+        _hb = _cap.lookup("lanzi", "bot")
         _ctl = getattr(_hb, "_controller", None)
         _bot_running = bool(_ctl and _ctl.status().get("running"))
     except Exception:
@@ -2522,7 +2524,7 @@ def _skill_zh_save(d):
         tmp = _SKILL_ZH_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, _SKILL_ZH_FILE)
+        _st.replace_retry(tmp, _SKILL_ZH_FILE, budget=_st.REPLACE_WAIT)
     except OSError:
         pass
 

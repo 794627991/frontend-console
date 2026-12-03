@@ -31,6 +31,7 @@ from flask import Blueprint, jsonify, request, Response
 
 from . import proxy_core as core
 from src.app_state import BASE_DIR, DATA_DIR
+from src.core import capability as _cap
 
 log = logging.getLogger("claude_proxy")
 
@@ -45,13 +46,12 @@ def _notify_mirror(name):
 
 
 def _replace_retry(src, dst):
-    """os.replace 带短重试（a602）：备份镜像读文件时 Windows 会短暂占用，
-    不能让备份把正常写盘打挂。"""
-    try:
-        import src.app_state as _st
-        _st.replace_retry(src, dst)
-    except Exception:
-        os.replace(src, dst)
+    """换名带重试（a602 起就有；原先失败后还会裸调 os.replace 再试一次）。备份镜像
+    读文件、安全软件扫描刚写完的 tmp，都会让 os.replace 短暂报 WinError 5——委托
+    app_state.replace_retry 的带上界模式。写的是 settings.json 这类配置，丢一次就是
+    旧配置 / 半截文件。"""
+    import src.app_state as _st
+    _st.replace_retry(src, dst, budget=_st.REPLACE_WAIT)
 
 # ---- 常量（GUI:73-233 平移）----
 # v2.26 去写死：直连地址/转发上游不再是常量——真源是用户 API 配置的 BASE_URL
@@ -179,7 +179,7 @@ class BaseUrlManager:
                                 with open(tmp, "w", encoding="utf-8") as f:
                                     json.dump(d, f, indent=2, ensure_ascii=False)
                                     f.write(chr(10))
-                                os.replace(tmp, path)
+                                _replace_retry(tmp, path)
                             except OSError:
                                 pass
                     skipped.append(os.path.basename(path))
@@ -209,7 +209,7 @@ class BaseUrlManager:
                         with open(tmp, "w", encoding="utf-8") as f:
                             json.dump(d, f, indent=2, ensure_ascii=False)
                             f.write("\n")
-                        os.replace(tmp, path)
+                        _replace_retry(tmp, path)
                         changed.append("%s: %s -> %s" % (os.path.basename(path), old, target))
                         break
                     except OSError:
@@ -489,7 +489,12 @@ def set_proxy_autostart(on):
 # runtime_root 同源）——原写 DATA_DIR/../ 在 frozen 布局下错位，内置检测
 # 永远落空。延迟 import 防循环（res_boot 仅标准库）
 def _bili_runtime_dir():
-    from src.res.res_boot import app_dir
+    # 跨进程按需导入：res 是主进程域，worker 这边直接 import（两张能力表按进程隔离，
+    # 查不到）。res 域不在时内置 bili 无从定位，返回空串 = 「没有内置运行时」
+    try:
+        from src.res.res_boot import app_dir
+    except ImportError:
+        return ""
     return os.path.join(app_dir(), "offline_runtime", "bili")
 BILI_RUNTIME = _bili_runtime_dir()
 
@@ -497,11 +502,14 @@ def _detect_bili_cmd():
     import shutil, subprocess
     # 1. 内置运行时（.biliok 标记 + 关键文件齐全才算数——半装不认）
     # a336R（第7轮 P1-4）：判据抽到 res_boot.bili_ok，三处共用一份
-    from src.res.res_boot import bili_ok
+    try:
+        from src.res.res_boot import bili_ok
+    except ImportError:
+        bili_ok = None          # res 域不在：内置运行时整段跳过，走下面的系统 node 兜底
     node_exe = os.path.join(BILI_RUNTIME, "node.exe")
     entry = os.path.join(BILI_RUNTIME, "node_modules", "billion-context",
                          "dist", "index.js")
-    if bili_ok():
+    if bili_ok and bili_ok():
         return node_exe, entry, None
     # 2. 系统 node ≥22 + npm 全局 billion-context（开发机兜底）
     try:
@@ -1311,7 +1319,7 @@ def proxy_module_init():
     if os.environ.get("FC_APP_BOOT") == "1":
         # 额度 worker（有凭据自动登录；无凭据建了等 POST 唤醒）
         try:
-            from src.lanzi import api as _lanzi
+            _lanzi = _cap.lookup("lanzi", "api")
             _lanzi.ensure_worker()
         except Exception:
             pass
@@ -1356,7 +1364,7 @@ def proxy_shutdown(force_rollback=False):
     _shutdown_done = True
     _tip_stop.set()
     try:
-        from src.lanzi import api as _lanzi
+        _lanzi = _cap.lookup("lanzi", "api")
         _lanzi.shutdown()
     except Exception:
         pass
@@ -1525,7 +1533,7 @@ def _status_payload():
     }
     # a672：额度/登录/负载字段全部由 lanzi 门面提供（与代理职责分离）
     try:
-        from src.lanzi import api as _lanzi
+        _lanzi = _cap.lookup("lanzi", "api")
         data.update(_lanzi.status_payload())
     except Exception:
         # 额度模块异常不能拖死代理 status（面板命脉）：给最小兜底字段，

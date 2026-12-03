@@ -208,6 +208,50 @@ def test_ordinary_file_copy_failure_in_subdir_is_tolerated(mig, monkeypatch):
     assert any(c.get("name") == "misc" and c.get("skipped") for c in body["copied"])
 
 
+def test_migration_copy_waits_out_a_scanner(mig, monkeypatch, tmp_path):
+    """拷完的文件正被安全软件扫描（WinError 5）：等它扫完再换名，迁移照常成功、不留
+    半截。迁移是成千上万个刚写完的文件逐个换名，被扫中的概率是累积的——而换名一
+    失败，_mig_copy_atomic 的 finally 就把拷好的 tmp 删掉。
+    对照（函数级）：恒被占用 + 预算为 0（= 原来的裸调）→ 文件迁不过去、tmp 被清。"""
+    import time
+    tool, new = mig["tool"], mig["new"]
+    (tool / "misc").mkdir()
+    (tool / "misc" / "scanned.bin").write_text("s", encoding="utf-8")
+    real_replace, blocked = os.replace, []
+
+    def scanning_replace(src, dst):
+        # tmp 名形如 scanned.bin.migtmp.<pid>.<ns>
+        if (os.path.basename(str(src)).startswith("scanned.bin.migtmp.")
+                and len(blocked) < 2):
+            blocked.append(1)
+            raise PermissionError(13, "拒绝访问", str(src), 5)       # winerror=5
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", scanning_replace)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True, body
+    assert blocked == [1, 1]                        # 拦了两次，第三次放行
+    with open(os.path.join(str(new), "misc", "scanned.bin"), encoding="utf-8") as f:
+        assert f.read() == "s"
+    assert not [p for p in os.listdir(os.path.join(str(new), "misc")) if ".migtmp." in p]
+    # ---- 对照：恒被占用 + 不等（裸调的行为）----
+    monkeypatch.setattr(st, "REPLACE_WAIT", 0)
+
+    def locked(src, dst):
+        if os.path.basename(str(src)).startswith("d.txt.migtmp."):   # tmp 按目标名起
+            raise PermissionError(13, "拒绝访问", str(src), 5)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", locked)
+    sf, df = tmp_path / "s.txt", tmp_path / "d.txt"
+    sf.write_text("s", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        S._mig_copy_atomic(str(sf), str(df))
+    assert not df.exists()                          # 没迁过去
+    assert not [p for p in tmp_path.iterdir() if ".migtmp." in p.name]   # tmp 被 finally 清掉，不留半截
+
+
 def test_pin_mod_fails_loudly_instead_of_skipping(monkeypatch):
     """W-9 守卫自检：模块名/属性名写错必须当场失败，不能静默跳过。
     （pytest.fail 抛的 Failed 不是 BaseException 的 Exception 子类公开名，

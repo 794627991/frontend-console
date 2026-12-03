@@ -144,8 +144,9 @@ def fetch_archive(kind, dry=False):
                        "src/res/res_install.py 的 ONLINE_DOC" % (kind, want[:12], got[:12]))
         with open(done + ".tmp", "w", encoding="utf-8") as f:
             f.write(got)
-        os.replace(part, dst)            # 到这里才算一份完整的包
-        os.replace(done + ".tmp", done)
+        # 刚下载完的包就位：安全软件可能正扫它，带上界等待（同 build_docenv.download）
+        ri._rename_wait(part, dst, ri._RENAME_WAIT_NEW, say)      # 到这里才算一份完整的包
+        ri._rename_wait(done + ".tmp", done, ri._RENAME_WAIT_OLD)
     except (Fail, KeyboardInterrupt, SystemExit):
         _rm(part)
         _rm(done + ".tmp")
@@ -213,12 +214,19 @@ def assert_ours(kind, dst):
                    "请先把它移走或改名，再跑本脚本" % kind)
 
 
+# 目录换位撞上安全软件扫描（刚解压的树、刚写完的文件）时最多等这么久（秒）。
+# 2026-12-03 全量测试在「旧的挪开」那一步撞过一次：裸调 os.rename 直接报
+# WinError 5，换不上还把刚下好校验过的树当没就位的清掉。
+_PLACE_WAIT = 8.0
+
+
 def place(kind, tree_root):
     """把解出来的一棵目录树换到 offline_assets/<kind>/。
 
     先放到旁边的 <kind>.new-<进程号>/ 并验入口文件，再换到正式位置；换不上就
     把旧的搬回去——任何一步失败都不留半截目录，也不弄丢能用的旧副本。
-    现有的目录先确认是这个脚本放的（assert_ours），用户的目录不动。"""
+    现有的目录先确认是这个脚本放的（assert_ours），用户的目录不动。
+    三步换名都走 _rename_wait（撞上扫描时等），收场语义不变。"""
     _ri, _spec, entry = spec_of(kind)
     stage = os.path.join(ASSETS, "%s.new-%d" % (kind, os.getpid()))
     old = os.path.join(ASSETS, "%s.old-%d" % (kind, os.getpid()))
@@ -228,16 +236,17 @@ def place(kind, tree_root):
     shutil.rmtree(old, ignore_errors=True)
     assert_ours(kind, dst)
     try:
-        shutil.move(tree_root, stage)      # 解包用的临时目录随后整个删掉，先挪出来
+        # 解包用的临时目录随后整个删掉，先挪出来（move：与来源不在同一卷时也能挪）
+        _ri._rename_wait(tree_root, stage, _PLACE_WAIT, say, op=shutil.move)
         if not os.path.isfile(os.path.join(stage, entry)):
             raise Fail("%s 解出来缺 %s（包不完整或版本不认识）" % (kind, entry))
         if os.path.isdir(dst):
-            os.rename(dst, old)
-        os.rename(stage, dst)
+            _ri._rename_wait(dst, old, _PLACE_WAIT, say, op=os.rename)
+        _ri._rename_wait(stage, dst, _PLACE_WAIT, say, op=os.rename)
     except BaseException as e:
         if os.path.isdir(old) and not os.path.isdir(dst):
             try:
-                os.rename(old, dst)
+                _ri._rename_wait(old, dst, _PLACE_WAIT, say, op=os.rename)
             except OSError:
                 pass                        # 搬不回去就留着 .old-* 当取证
         shutil.rmtree(stage, ignore_errors=True)     # 没就位的新内容不留

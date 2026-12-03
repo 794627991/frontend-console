@@ -1,0 +1,52 @@
+{
+ "_notes": {
+  "src/app_state.py": "_move_no_overwrite 的目录改名：被占用而失败时，下面逐项搬运的降级结果等价（同样不覆盖），故意不接等待",
+  "src/build.py": "_replace_wait 自身的实现点——不引用 app_state 的脚本自带等待",
+  "src/core/backend_log.py": "exit_reason.log 超 64KB 轮转成 .1：失败就继续追加写，无害；日志路径不等待",
+  "src/core/watchdog.py": "卡死转储超 10MB 截半：跑在卡死恢复路径上，这条路径上不许等待；失败无害",
+  "src/editor/nav_index.py": "导航索引：三处落盘自带 3×50ms 短重试（防并发读者窗口），索引可重建、在后台构建线程里；os.replace(ld, new_ld) 是换根时的索引目录改名，失败报错可重试。不为可重建的缓存等 8 秒",
+  "src/harness/v4feed.py": "v4 boot 序号落盘：失败退化为墙钟秒并记日志，可接受",
+  "src/harness/version.py": "harness 版本探测缓存：写失败下次重算，无害",
+  "src/harness/vision_mcp.py": "识图日志超 512KB 截半：失败无害，日志写入路径不等待",
+  "src/main.py": "boot_error.log 轮转 ×2（超 64KB 转 .1，失败继续追加）与上次启动日志标记 .seen（失败无害）——都是启动早期 / 异常路径，不等待",
+  "src/net/proxy_core.py": "retry_config.json 从旧位置一次性迁入数据目录：失败只警告，下次启动再试",
+  "src/res/fcpk.py": "_replace_wait 自身的实现点——本模块会在没有 app_state 的上下文里跑（打包脚本）"
+ },
+ "src/app_state.py": {
+  "os.rename(src, dst)": 1
+ },
+ "src/build.py": {
+  "os.replace(src, dst)": 1
+ },
+ "src/core/backend_log.py": {
+  "os.replace(path, path + \".1\")": 1
+ },
+ "src/core/watchdog.py": {
+  "os.replace(_DUMP + \".tmp\", _DUMP)": 1
+ },
+ "src/editor/nav_index.py": {
+  "os.replace(ld, new_ld)": 1,
+  "os.replace(tags_tmp, tags)": 1,
+  "os.replace(tmp, db_path)": 1,
+  "os.replace(tmp, p)": 1
+ },
+ "src/harness/v4feed.py": {
+  "os.replace(tmp, path)": 1
+ },
+ "src/harness/version.py": {
+  "os.replace(tmp, p)": 1
+ },
+ "src/harness/vision_mcp.py": {
+  "os.replace(tmp, LOG_FILE)": 1
+ },
+ "src/main.py": {
+  "_os.replace(_be, _be + \".seen\")": 1,
+  "os.replace(p, p + \".1\")": 2
+ },
+ "src/net/proxy_core.py": {
+  "os.replace(chosen, data_path)": 1
+ },
+ "src/res/fcpk.py": {
+  "os.replace(src, dst)": 1
+ }
+}

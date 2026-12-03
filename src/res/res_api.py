@@ -13,6 +13,7 @@ import threading
 import time
 
 from flask import Blueprint, jsonify, request
+from src.core import capability as _cap
 
 res_bp = Blueprint("resources", __name__)
 
@@ -82,8 +83,8 @@ def res_status():
     # builtin 与 src 不依赖同步结果，主进程自己算得出来——设置页要靠它们知道
     # 「内置技能有哪些、装在哪」（之前跟着一起读空表，这里也丢了）
     try:
-        from src.doc import doc_store as _ds
-        from src.doc import doc_tools as _dt
+        _ds = _cap.lookup("doc", "doc_store")
+        _dt = _cap.lookup("doc", "doc_tools")
         merged = {"builtin": list(_dt.BUILTIN_SKILLS), "src": _dt.skills_src_dir()}
         merged.update(_ds.get_doc_skills_status())
         d["doc_skills"] = merged
@@ -414,7 +415,8 @@ def res_latest():
     kind = request.args.get("kind", "claude")
     if kind != "claude":
         return jsonify({"ok": False, "err": "暂只支持 claude 的在线升级检查"}), 400
-    from src.harness.claude_setup import _pkg_version, _claude_pkg_dir
+    _capm = _cap.require("harness", "claude_setup")
+    _pkg_version, _claude_pkg_dir = _capm._pkg_version, _capm._claude_pkg_dir
     import os as _os
     import subprocess as _sp
     # R8-3（实锤：current 读到打包镜像）：_claude_pkg_dir 优先 offline_assets

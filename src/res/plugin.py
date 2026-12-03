@@ -18,5 +18,10 @@ PLUGIN = Plugin(
     name="res",
     title="资源与依赖",
     blueprints=("src.res.res_api:res_bp",),
+    # 积木 2.0：别的域经能力表取用的子模块——capability.require("res", "<名>")。
+    # 挂载成功后才登记，res 目录不在时消费方查不到、走各自的降级（不是 ImportError）。
+    # **不含 fcpk**：它顶层 import pycryptodome，缺这个依赖时会让整个 res 插件挂载
+    # 失败（原来是资源包功能 503、其余照常）；vcs/remote 因此保留直接 import + try
+    provides=("res_boot", "mirrors", "deps_bootstrap", "data_hygiene"),
     process="main",
 )

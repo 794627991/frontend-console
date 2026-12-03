@@ -21,6 +21,9 @@ from src.app_state import _load_config, _save_config
 tree_bp = Blueprint("filetree", __name__)
 
 LIST_CAP = 2000   # 单层条目上限（防万级目录卡前端；超限截断并告知）
+# 改名撞上安全软件扫描（刚动过的条目正被扫）时的等待上界（秒）。刻意短：目标可能
+# 被用户用别的程序开着，等多久都改不了名，请求线程里应尽快报错（同 editor_files._SAVE_WAIT）
+_RENAME_WAIT = 2.0
 
 
 def _tree_roots():
@@ -352,7 +355,8 @@ def tree_fileops():
             tp = os.path.join(os.path.dirname(fp), name)
             if os.path.exists(tp):
                 return jsonify({"ok": False, "err": "目标名已存在"}), 400
-            os.rename(fp, tp)
+            from src.app_state import replace_retry
+            replace_retry(fp, tp, budget=_RENAME_WAIT, op=os.rename)   # 目标已存在时抛 FileExistsError，不重试
             return jsonify({"ok": True, "parent": os.path.dirname(fp),
                             "old": fp, "new": tp})
         if op == "copy":

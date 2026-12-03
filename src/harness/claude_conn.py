@@ -121,7 +121,7 @@ def _trust_workspace(cwd):
         return
     try:
         import json
-        from threading import Lock
+        from threading import Lock, get_ident
         if not hasattr(_trust_workspace, "_lock"):
             _trust_workspace._lock = Lock()
         with _trust_workspace._lock:
@@ -133,9 +133,13 @@ def _trust_workspace(cwd):
             ent = projs.setdefault(key, {})
             if not ent.get("hasTrustDialogAccepted"):
                 ent["hasTrustDialogAccepted"] = True
-                tmp = path + ".tmp"
+                # tmp 名带 pid / tid：主进程的启动自注册也写 ~/.claude.json，
+                # 固定名会互相踩（同 claude_default._write_settings 的 P1-7）
+                tmp = "%s.%d.%d.tmp" % (path, os.getpid(), get_ident())
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(d, f, ensure_ascii=False)
-                os.replace(tmp, path)
+                # 换名撞上安全软件扫描时等它放开（同 claude_default._replace_config）
+                from src import app_state as _st
+                _st.replace_retry(tmp, path, budget=_st.REPLACE_WAIT)
     except Exception:
         pass   # 预信任失败不阻塞启动——大不了弹一次确认，用户手动点 Yes

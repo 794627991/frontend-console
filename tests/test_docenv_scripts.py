@@ -281,6 +281,50 @@ def test_download_refetches_when_the_cached_file_is_corrupt(home, monkeypatch):
         assert not os.path.exists(cached + ".part")
 
 
+def test_download_waits_out_a_scanner_before_renaming(home, monkeypatch):
+    """下载完的 .part 改名撞上安全软件扫描（Windows 上文件被扫时改名报 WinError 5）：
+    等它扫完再改名，不能一次失败就把校验已经通过的包删掉（2026-12-03 全量测试偶发红
+    实锤——上面那条用例刚写完的 .part 正被扫，裸调 os.replace 直接抛）。"""
+    body = b"PK" + b"w" * 98
+    import hashlib
+    spec = dict(bde.PY_EMBED, size=len(body), sha256=hashlib.sha256(body).hexdigest())
+    os.makedirs(bde.CACHE)
+    cached = os.path.join(bde.CACHE, spec["file"])
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout: Resp(body))
+    real_replace, calls, slept = os.replace, [], []
+    monkeypatch.setattr(bde, "_SLEEP", lambda s: slept.append(s))
+
+    def scanned_then_free(src, dst):        # 第一次撞上扫描，再试就放行了
+        calls.append(src)
+        if len(calls) == 1:
+            raise PermissionError(5, "拒绝访问", dst)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(bde.os, "replace", scanned_then_free)
+    assert bde.download(spec, bde.CACHE) == cached
+    assert len(calls) == 2 and slept                   # 等过、再试成功
+    with open(cached, "rb") as f:
+        assert f.read() == body
+    assert not os.path.exists(cached + ".part")
+    # 预算用尽才放弃：错误照常抛出（对照——把预算调成 0，让它第一次失败就到头）。
+    # 先删掉缓存里的成品，否则 download 直接用缓存、根本不走改名
+    def always_denied(src, dst):
+        raise PermissionError(5, "拒绝访问", dst)
+    monkeypatch.setattr(bde.os, "replace", always_denied)
+    monkeypatch.setattr(bde, "_REPLACE_WAIT_BUDGET", 0.0)
+    os.remove(cached)
+    with pytest.raises(PermissionError):
+        bde.download(spec, bde.CACHE)
+
+
 def test_download_fetches_then_verifies(home, monkeypatch):
     body = b"PK" + b"y" * 98
     import hashlib
@@ -898,6 +942,8 @@ def test_replace_puts_the_old_one_back_when_the_new_one_cannot_land(home, monkey
             raise OSError("locked")
         return real(a, b)
     monkeypatch.setattr(bde.os, "rename", rename)
+    # 这两条测的是收场语义：换位带等待（撞上扫描要等），这里不等
+    monkeypatch.setattr(bde, "_RENAME_WAIT_BUDGET", 0)
     with pytest.raises(bde.Fail, match="原来的没动") as ei:
         bde.replace(stage, bde.TARGET)
     assert not getattr(ei.value, "keep_stage", False)   # 旧的搬回去了：暂存可以照常清
@@ -905,6 +951,45 @@ def test_replace_puts_the_old_one_back_when_the_new_one_cannot_land(home, monkey
         assert f.read() == "old"                  # 旧的搬回去了
     assert os.path.isdir(stage)                   # 新的还在暂存目录里（main 会清掉）
     assert [p for p in bde.leftovers(bde.TARGET) if ".old-" in p] == []   # 没留下备份
+
+
+def test_replace_waits_out_a_scanner_before_moving_the_old_one(home, monkeypatch):
+    """「旧的挪开」撞上安全软件扫描（WinError 5）：等它扫完再换，不白白报「挪不开」
+    （同类裸调在取数脚本那边真撞过，见 test_place_waits_out_a_scanner…）。
+    对照：预算为 0（= 原来的裸调）时同样的扫描直接报「挪不开」，原位的没动。"""
+    _ours(bde.TARGET)
+    with open(os.path.join(bde.TARGET, "a.txt"), "w") as f:
+        f.write("old")
+    stage = os.path.join(str(home), "docenv.new-1")
+    _write(os.path.join(stage, "a.txt"), "new")
+    real_rename = os.rename
+    state = {"blocked": 0, "always": False}
+
+    def scanning_rename(a, b):
+        first = os.path.basename(str(a)) == os.path.basename(bde.TARGET)   # target → .old-*
+        if first and (state["always"] or state["blocked"] < 2):
+            state["blocked"] += 1
+            raise PermissionError(13, "拒绝访问", str(a), 5)              # winerror=5
+        return real_rename(a, b)
+
+    monkeypatch.setattr(bde.os, "rename", scanning_rename)
+    monkeypatch.setattr(bde, "_SLEEP", lambda s: None)
+    bde.replace(stage, bde.TARGET)
+    assert state["blocked"] == 2                 # 拦了两次，第三次放行
+    with open(os.path.join(bde.TARGET, "a.txt")) as f:
+        assert f.read() == "new"
+    assert not os.path.exists(stage) and bde.leftovers(bde.TARGET) == []
+    # ---- 对照：恒被占用 + 不等（裸调的行为）----
+    stage2 = os.path.join(str(home), "docenv.new-2")
+    _write(os.path.join(stage2, "a.txt"), "newer")
+    _ours(bde.TARGET)
+    state.update(blocked=0, always=True)
+    monkeypatch.setattr(bde, "_RENAME_WAIT_BUDGET", 0)
+    with pytest.raises(bde.Fail, match="挪不开"):
+        bde.replace(stage2, bde.TARGET)
+    with open(os.path.join(bde.TARGET, "a.txt")) as f:
+        assert f.read() == "new"                 # 原位的没动
+    assert os.path.isdir(stage2)                 # 暂存还在
 
 
 def test_replace_keeps_the_stage_when_even_the_rollback_fails(home, monkeypatch, capsys):
@@ -925,6 +1010,7 @@ def test_replace_keeps_the_stage_when_even_the_rollback_fails(home, monkeypatch,
             raise OSError("locked")
         return real(a, b)
     monkeypatch.setattr(bde.os, "rename", rename)
+    monkeypatch.setattr(bde, "_RENAME_WAIT_BUDGET", 0)     # 同上：测收场，不等
     with pytest.raises(bde.Fail) as ei:
         bde.replace(stage, bde.TARGET)
     assert getattr(ei.value, "keep_stage", False) is True
@@ -1223,8 +1309,50 @@ def test_place_turns_unexpected_errors_into_fail(home, tmp_path, monkeypatch):
     tree = os.path.join(str(tmp_path), "work", "top")
     _write(os.path.join(tree, "pandoc.exe"), "")
     monkeypatch.setattr(ft.shutil, "move", lambda *a, **k: (_ for _ in ()).throw(OSError("in use")))
+    monkeypatch.setattr(ft, "_PLACE_WAIT", 0)      # 不等：这条测的是收场语义
     with pytest.raises(ft.Fail, match="in use"):
         ft.place("pandoc", tree)
+    assert not [p for p in os.listdir(ft.ASSETS) if ".new-" in p or ".old-" in p]
+
+
+def test_place_waits_out_a_scanner_before_giving_up(home, tmp_path, monkeypatch):
+    """「旧的挪开」撞上安全软件扫描（刚下好校验过的树正被扫，WinError 5）：等它
+    扫完再换，不把校验过的树当没就位的清掉（2026-12-03 全量测试在这一步撞过）。
+    对照：预算为 0（= 原来的裸调）时同样的扫描必然失败、旧目录原样留着。"""
+    from src.res import res_install as ri
+    tree = os.path.join(str(tmp_path), "work", "top")
+    _write(os.path.join(tree, "pandoc.exe"), "")
+    dst_dir = os.path.join(ft.ASSETS, "pandoc")
+    mine = os.path.join(dst_dir, "pandoc.exe")
+    _write(mine, "old build")
+    _mark_done("pandoc")                         # 现有的目录是这个脚本放的，可以换
+    real_rename = os.rename
+    state = {"blocked": 0, "always": False}
+
+    def scanning_rename(src, dst):
+        old_one = (os.path.basename(str(src)) == "pandoc"
+                   and os.path.basename(str(dst)).startswith("pandoc.old-"))
+        if old_one and (state["always"] or state["blocked"] < 2):
+            state["blocked"] += 1
+            raise PermissionError(13, "拒绝访问", str(src), 5)       # winerror=5
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", scanning_rename)
+    monkeypatch.setattr(ri, "_SLEEP", lambda s: None)
+    assert ft.place("pandoc", tree) == dst_dir
+    assert state["blocked"] == 2                 # 拦了两次，第三次放行
+    with open(mine, "rb") as f:
+        assert f.read() == b""                   # 换上了新的（新树里入口文件是空的）
+    assert not [p for p in os.listdir(ft.ASSETS) if ".new-" in p or ".old-" in p]
+    # ---- 对照：恒被占用 + 不等（裸调的行为）----
+    _write(os.path.join(tree, "pandoc.exe"), "")
+    _write(mine, "current build")                # 记下此刻原位上的内容
+    state.update(blocked=0, always=True)
+    monkeypatch.setattr(ft, "_PLACE_WAIT", 0)
+    with pytest.raises(ft.Fail, match="拒绝访问"):
+        ft.place("pandoc", tree)
+    with open(mine, "rb") as f:
+        assert f.read() == b"current build"      # 原位的没动
     assert not [p for p in os.listdir(ft.ASSETS) if ".new-" in p or ".old-" in p]
 
 

@@ -42,6 +42,7 @@ from src.core.version import APP_VERSION
 _DL_SUFFIX = ".update"             # 暂存目录 = 安装目录同级的 <安装目录名>.update
 _INFO = "update-info.json"         # 下载完成后的记录：重启后据此认「已下载」
 _INSTALL_FLAG = "--fc-install-update"   # 起壳的第二实例时带的开关（见 electron/main.js）
+_DL_REPLACE_WAIT = 90.0             # 下载好的包就位：安全软件扫一个大 exe 可能要几十秒
 
 _LOCK = threading.Lock()
 # 状态机：idle → update-available → download-progress → update-downloaded
@@ -335,7 +336,10 @@ def _download(base, m):
             raise ValueError("下载不完整（%d 字节，应为 %d）" % (os.path.getsize(dst + ".part"), int(m["size"])))
         if _sha256(dst + ".part").lower() != str(m["sha256"]).lower():
             raise ValueError("校验失败（sha256 不符）")
-        os.replace(dst + ".part", dst)
+        # 刚下载完的安装包（一百多 MB）多半正被安全软件扫描：带上界等。裸调一次失败会
+        # 落进下面的清理分支，把大小、校验都过了的包删掉，让用户重下一遍
+        from src.app_state import replace_retry
+        replace_retry(dst + ".part", dst, budget=_DL_REPLACE_WAIT)
         _write_info(staging, m)
         _set(kind="update-downloaded", got=int(m["size"] or 0), total=int(m["size"] or 0), err="")
     except KeyboardInterrupt:

@@ -1074,6 +1074,52 @@ def test_leftover_backup_with_empty_slot_is_restored_first(tmp_path, env, monkey
     assert _read(str(env.rt / "pandoc" / "pandoc.exe")) == b"the one that works"   # 正式位置的不动
 
 
+def test_restoring_the_leftover_backup_waits_out_a_scanner(tmp_path, env, monkeypatch):
+    """把备份搬回正式位置也要带上界重试（2026-12-03 全量测试偶发红实锤：用例刚建的
+    pandoc.exe 正被安全软件扫，裸调 os.rename 报 WinError 5，被 `except OSError: pass`
+    静默吞掉——用户唯一还能用的旧版本就留在了备份里，谁也不知道）。"""
+    monkeypatch.setattr(ri, "_SLEEP", lambda s: None)
+    old = env.rt / "pandoc.old-111-222"
+    _touch(str(old / "pandoc.exe"), "the one that works")
+    real_rename, calls = os.rename, []
+
+    def scanned_then_free(src, dst):            # 第一次撞上扫描，再试就放行了
+        calls.append(src)
+        if len(calls) == 1:
+            raise PermissionError(5, "拒绝访问", dst)
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(ri.os, "rename", scanned_then_free)
+    said = []
+    # 反向自检：同一个场景在旧实现（裸调 os.rename、失败即 pass）下就是搬不回去——
+    # 这条用例盯的正是那个缺陷，不是恒绿
+    stale = env.rt / "git.old-111-222"
+    _touch(str(stale / "git.exe"), "still here")
+    calls.clear()
+    try:
+        os.rename(str(stale), str(env.rt / "git"))       # 旧实现的做法：失败即放弃
+    except OSError:
+        pass
+    assert stale.exists() and not (env.rt / "git").exists()
+    calls.clear()
+    ri._sweep_doc_tool_leftovers("pandoc", said.append)
+    assert _read(str(env.rt / "pandoc" / "pandoc.exe")) == b"the one that works"
+    assert len(calls) == 2 and not old.exists()
+    assert any("先把原来的 pandoc 放回" in m for m in said)
+    # 预算内一直失败：备份原样留着（不能清），并且要说一声，不再静默
+    old2 = env.rt / "poppler.old-111-222"
+    _touch(str(old2 / "pdftoppm.exe"), "still the only one that works")
+    monkeypatch.setattr(ri, "_RENAME_WAIT_OLD", 0.05)
+    monkeypatch.setattr(ri.os, "rename", _always_denied)
+    said = []
+    ri._sweep_doc_tool_leftovers("poppler", said.append)
+    assert old2.exists() and any("没能放回" in m and "poppler" in m for m in said), said
+
+
+def _always_denied(src, dst):
+    raise PermissionError(5, "拒绝访问", dst)
+
+
 def test_doc_tool_installed_needs_both_entry_and_marker(env):
     assert ri.doc_tool_installed("pandoc") is False
     assert ri.doc_tool_installed("nosuch") is False
@@ -1266,6 +1312,31 @@ def test_online_redownloads_a_half_downloaded_file(online):
     (online.dl / (name + ".ok")).write_text("0" * 64, encoding="utf-8")
     assert ri._online_doc_tool("poppler", str(online.dl), lambda m: None, force=True) is True
     assert len(online.downloads) == 2
+    assert not [n for n in os.listdir(str(online.dl)) if n.endswith(".part")]
+
+
+def test_online_rename_that_hits_a_scanner_waits_instead_of_discarding(online, monkeypatch):
+    """下载完的 .part 改名撞上安全软件扫描（Windows 上文件被扫时替换报 WinError 5）：
+    等它扫完再改名。原来裸调 os.replace，一次失败就落进清理、把校验通过的包删掉——
+    用户看到「下载失败」，重下几十上百 MB（2026-12-03 全量测试在制作脚本的同款代码上
+    偶发撞上；这里的落位是同一个动作，同病同修）。"""
+    _small(online, "poppler")
+    online.payload = lambda dst: dst.write_bytes(_poppler_zip())
+    monkeypatch.setattr(ri, "_SLEEP", lambda s: None)
+    real_replace, calls = os.replace, []
+
+    def scanned_then_free(src, dst):            # 第一次撞上扫描，再试就放行了
+        calls.append(os.path.basename(str(src)))
+        if len(calls) == 1:
+            raise PermissionError(5, "拒绝访问", str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ri.os, "replace", scanned_then_free)
+    assert ri._online_doc_tool("poppler", str(online.dl), lambda m: None) is True
+    part = ri.ONLINE_DOC["poppler"]["file"] + ".part"
+    assert calls[:2] == [part, part]            # 同一个 .part 等过一次再改名成功
+    assert len(online.downloads) == 1           # 只下了一次：不是靠重下蒙混过去的
+    assert (online.dl / ri.ONLINE_DOC["poppler"]["file"]).exists()
     assert not [n for n in os.listdir(str(online.dl)) if n.endswith(".part")]
 
 

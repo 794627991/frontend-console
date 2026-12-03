@@ -37,6 +37,30 @@ from . import doc_store as _ds
 
 log = logging.getLogger(__name__)
 
+
+# res_boot 与 skills_repo 故意走直接 import、**不走能力表**（2026-12-03 审计 P1）。
+# 本模块属于 doc 域（主进程侧插件），但 harness/session.py 的 _doc_env()（worker
+# 每条会话必经）会导入并调用本模块的 sync_skills / build_env。能力表按进程隔离
+# ——worker 里查不到主进程侧插件提供的 res/res_boot 与 harness/skills_repo，查表
+# 必然落空（用户机器上实锤：每条新会话「文档运行时的环境注入失败」、内置技能
+# 一个都不落位）。跨进程的按需依赖一律直接 import 并接住 ImportError。
+def _res_boot():
+    """离线资源落点的口径在 res_boot 里；res 域不在时返回 None。"""
+    try:
+        from src.res import res_boot
+    except ImportError:
+        return None
+    return res_boot
+
+
+def _skills_repo():
+    """技能落位的白名单校验与原子替换在 skills_repo 里；harness 域不在时返回 None。"""
+    try:
+        from src.harness import skills_repo
+    except ImportError:
+        return None
+    return skills_repo
+
 # 拉起 worker 时主进程注入的内部密钥（worker_app._spawn_cmd）。它只能留在
 # worker 自己手里：构造 AI 子进程的环境时必须把它剔掉（SECRET_ENV），
 # 否则 AI 的脚本就能拿它给自己发令牌
@@ -90,9 +114,12 @@ def probe_imports():
     """docenv 探针逐个导入的模块名：26 个库的导入名，加上技能脚本用到的别名。"""
     return [imp for _n, imp in PY_LIBS] + list(PY_IMPORT_ALIASES)
 
-# 内置技能：四个生产 skill 加四个面板说明（A03）
+# 内置技能：四个生产 skill 加四个面板说明（A03），加一份 AI 浏览器用法说明
+# （2026-12-03 用户令：用法跟着工具走，工具内每条会话都知道）。前八个是文档
+# 技能、靠文档运行时；ai-browser 不依赖运行时，只是使用说明。
 BUILTIN_SKILLS = ("docx", "pdf", "xlsx", "pptx",
-                  "docx-viewer", "pdf-viewer", "xlsx-viewer", "pptx-viewer")
+                  "docx-viewer", "pdf-viewer", "xlsx-viewer", "pptx-viewer",
+                  "ai-browser")
 
 # 内置技能装进用户技能目录时的**落点名前缀**（2026-12-01 用户令）。
 #
@@ -105,14 +132,16 @@ BUILTIN_SKILLS = ("docx", "pdf", "xlsx", "pptx",
 # 内置版本」，由模型据此选择；名字本身也带 fc- 标识，用户一眼能认出哪个是
 # 本工具装的。**不改用户原有的任何文件**（不覆盖、不改名、不删）。
 #
-# 只对「有同名冲突风险」的四个生产技能加前缀；面板说明（docx-viewer 等）
-# 名字本来就不冲突，保持原名，免得文档里所有「用 docx-viewer」的引用都要改。
+# 只对「有同名冲突风险」的加前缀：四个生产技能，加上 AI 浏览器用法说明
+# （「ai-browser」这类通用名字，用户自己装一个的可能性不小）。面板说明
+# （docx-viewer 等）名字本来就不冲突，保持原名，免得文档里所有「用
+# docx-viewer」的引用都要改。
 BUILTIN_PREFIX = "fc-"
-PREFIXED_SKILLS = ("docx", "pdf", "xlsx", "pptx")
+PREFIXED_SKILLS = ("docx", "pdf", "xlsx", "pptx", "ai-browser")
 
 
 def install_name(name):
-    """内置技能在用户技能目录里的落点名（带前缀的那四个，其余保持原名）。"""
+    """内置技能在用户技能目录里的落点名（带前缀的那些，其余保持原名）。"""
     return (BUILTIN_PREFIX + name) if name in PREFIXED_SKILLS else name
 
 
@@ -146,8 +175,10 @@ def runtime_root():
     这里惰性取 res_boot.app_dir()：frozen 下它是 exe 所在目录，和
     BASE_DIR（_internal）不是同一个地方。res_boot 的探测函数反过来也会
     惰性 import 本模块，两边都不在模块顶层互相引用。"""
-    from src.res import res_boot
-    return os.path.join(res_boot.app_dir(), "offline_runtime")
+    rb = _res_boot()        # 直接 import，不走能力表——见 _res_boot 上方
+    if rb is None:
+        raise RuntimeError("离线资源的落点算不出来：res 域（res_boot）不可用")
+    return os.path.join(rb.app_dir(), "offline_runtime")
 
 
 def tool_paths():
@@ -476,7 +507,9 @@ def _tree_digest(root):
 
 def _safe_skill_dir(name, parent):
     """技能目录名的白名单校验，复用 skills_repo 的那份（防路径逃逸）。"""
-    from src.harness import skills_repo
+    skills_repo = _skills_repo()  # 直接 import，不走能力表——见 _skills_repo 上方
+    if skills_repo is None:        # 技能仓库域不在：没有可复用的校验，按「不安全」处理
+        return None
     return skills_repo._safe_skill_dir(name, parent)
 
 
@@ -569,7 +602,10 @@ def _install_tree(src, dst, marker_obj, files=None, frontmatter_name=None):
     （内置技能装成 fc-docx 这类带前缀的名字时用，见 _rewrite_skill_name）。
     改写后的 SKILL.md 摘要要同步进 files 与 marker，否则复核会判「少了/不一致」。
     """
-    from src.harness.skills_repo import _replace_retry
+    sr = _skills_repo()      # 直接 import，不走能力表——见 _skills_repo 上方
+    if sr is None:
+        raise RuntimeError("内置技能落不了位：harness 域（skills_repo）不可用")
+    _replace_retry = sr._replace_retry
     tmp = "%s.fc-tmp-%d-%d" % (dst, os.getpid(), threading.get_ident())
     shutil.rmtree(tmp, ignore_errors=True)
     old = None
@@ -718,8 +754,13 @@ def _adopt_old_slot(name, iname, target, res):
             shutil.rmtree(o, ignore_errors=True)
             log.info("内置技能 %s 的旧落点 %s 是本工具装的、没被改过，新落点已有，已清掉", name, o)
             continue
+        # 换名撞上索引器 / 安全软件短暂占用时带上界等（同 _install_tree，经 skills_repo）
+        _sr = _skills_repo()
+        if not _sr:
+            res["errors"][name] = "旧落点认领不了：harness 域（skills_repo）不可用"
+            continue
         try:
-            os.rename(o, n)
+            _sr._replace_retry(o, n, op=os.rename)
         except OSError as e:
             res["errors"][name] = "旧落点改不到 %s：%s" % (n, e)
             continue
@@ -739,9 +780,10 @@ def sync_skills(target_root=None, src_root=None):
     另有一种：用户禁用过（目录被改成了 <名字>.disabled）——不重新建一份，
     记 disabled。用户禁用过的技能不会被重新启用。
 
-    落点名：四个生产技能带 fc- 前缀（见 install_name），上表的「目标目录」说的是
-    带前缀的新落点。改名之前本工具装在无前缀名字下的那份，在装新落点之前先由
-    _adopt_old_slot 处理（只认领本工具装的、没被用户改过的），结果记 adopted / orphans。
+    落点名：生产技能与 AI 浏览器说明带 fc- 前缀（见 install_name），上表的「目标
+    目录」说的是带前缀的新落点。改名之前本工具装在无前缀名字下的那份，在装新落点
+    之前先由 _adopt_old_slot 处理（只认领本工具装的、没被用户改过的），结果记
+    adopted / orphans。
 
     **返回值里带实际写入的路径**（target 与每个技能的 dst）。测试据此断言
     落点在临时目录下，而不是看测试脚本里设的环境变量。
@@ -796,15 +838,16 @@ def sync_skills(target_root=None, src_root=None):
                 # （指向的位置早已不存在，2026-11-30 用户机器实锤：四个内置技能
                 # 被这种链接卡住、同步不出去），摘掉链接本身再按「不存在」重装。
                 # 只对干净的技能名动手；链接的目标还在的，_drop_dangling_link 不碰
-                from src.harness import skills_repo as _sr
-                if _sr._plain_skill_name(iname) and _sr._drop_dangling_link(os.path.join(target, iname)):
+                _sr = _skills_repo()     # 直接 import，不走能力表——见 _skills_repo 上方
+                if _sr and _sr._plain_skill_name(iname) and _sr._drop_dangling_link(os.path.join(target, iname)):
                     res["relinked"].append(name)
                     log.info("内置技能 %s 的落点原来是个失效的连接点，已摘掉换成内置技能（落点 %s）",
                              name, os.path.join(target, iname))
                     dst = _safe_skill_dir(iname, target)
             if not dst:
-                from src.harness import skills_repo as _sr
-                res["errors"][name] = _sr._why_skill_name_rejected(iname, target)
+                _sr = _skills_repo()     # 直接 import，不走能力表——见 _skills_repo 上方
+                res["errors"][name] = (_sr._why_skill_name_rejected(iname, target) if _sr
+                                       else "技能仓库不可用（harness 域未安装），无处落技能")
                 continue
             res["paths"][name] = dst
             if not os.path.isdir(s):

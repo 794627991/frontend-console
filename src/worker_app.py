@@ -692,11 +692,10 @@ def _heartbeat_loop():
             tmp = p + ".tmp%d" % os.getpid()
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"ts": time.time(), "pid": os.getpid()}, f)
-            try:
-                from src import app_state as _st
-                _st.replace_retry(tmp, p)
-            except Exception:
-                os.replace(tmp, p)
+            # 高频小文件：沿用 replace_retry 的默认短重试（不给 budget）。原来失败后
+            # 还会裸调 os.replace 再试一次——重试都失败时它必然也失败，删掉
+            from src import app_state as _st
+            _st.replace_retry(tmp, p)
             if fails:
                 logging.getLogger("claude_worker").info(
                     "worker 心跳恢复写入（此前连续失败 %d 次）", fails)

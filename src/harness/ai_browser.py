@@ -74,14 +74,6 @@ class AiBrowserError(Exception):
     """message 即给 AI 看的中文文案。"""
 
 
-def _enabled():
-    """总开关（config.json ai_browser_enabled，缺省开；设置面板可关）。"""
-    try:
-        return bool(_st._load_config().get("ai_browser_enabled", True))
-    except Exception:
-        return True
-
-
 def _ui(action, **kw):
     """推一条 ui_action 给前端（/api/ai/stream，sense.js 分发）。"""
     d = {"kind": "ui_action", "action": action}
@@ -104,8 +96,9 @@ def _target_alive(tid, port=None):
 def _ensure_target(timeout=None):
     """返回就绪的 targetId；未就绪则让前端展开并等壳上报。抛 AiBrowserError。"""
     timeout = ATTACH_TIMEOUT if timeout is None else timeout
-    if not _enabled():
-        raise AiBrowserError("AI 浏览器已在设置里关闭——它是**唯一**的 CDP 通道，请到设置里打开 ai_browser_enabled")
+    # 这里原有「设置里关了就拒绝」的一步（config 里的总开关键）。2026-12-03
+    # 用户令：AI 浏览器是常驻功能，不需要额外配置和控制——总开关连同设置页的
+    # 那一块一起退役，这里不再看任何配置
     try:
         port = _cdp.find_cdp()
     except DevtoolsError as e:
@@ -213,7 +206,7 @@ def _wake_visible(cs, force=False):
     _try("focusEmu", lambda: cs.send("Emulation.setFocusEmulationEnabled",
                                      {"enabled": True}))
     # 2. 生命周期叫醒：被冻结的标签页回到 active（**这两步是把截图从「挂死 20s」
-    #    变成「86ms 出图」的关键**——WebView guest 实测，见 AGENTS.md）
+    #    变成「86ms 出图」的关键**——WebView guest 实测，数据见 _screenshot 里的注释）
     _try("lifecycle", lambda: cs.send("Page.setWebLifecycleState",
                                       {"state": "active"}))
     # 3. 强制视口：给出尺寸，截图/布局有依据
@@ -1625,9 +1618,11 @@ def _detach():
 
 @ai_browser_bp.route("/api/ai_browser/state", methods=["GET"])
 def _state_api():
+    # 原来还回一个 enabled（总开关）。2026-12-03 用户令：AI 浏览器常驻、没有开关，
+    # 字段随开关一起退役（前端与壳都没读过它）
     with _lock:
         on = bool(_state["target_id"])
-    return jsonify({"ok": True, "enabled": _enabled(), "attached": on})
+    return jsonify({"ok": True, "attached": on})
 
 
 # ---- 下载的状态条显示 ----

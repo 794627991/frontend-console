@@ -388,16 +388,20 @@ def test_scan_catches_bad_refs_and_spares_good_ones(tmp_path):
 def test_scan_catches_a_real_mutation_on_the_real_source(monkeypatch):
     """变异测试（阶段 0 的教训）：合成小树只证明算法对，证明不了对真实源码有效。
 
-    把 lanzi/state.py 里那处真实的「函数内 + try/except 包裹」延迟导入改坏一个
-    字母——运行期它会被 except 吞掉（is_lanz_upstream 恒返回空），只有这条静态
+    把 editor/file_tree.py 里那处真实的「函数内 + try/except 包裹」延迟导入改坏一个
+    字母——运行期它会被 except 吞掉（项目根列表恒少了历史 cwd），只有这条静态
     守卫能抓到。做法是在**读文件的那一步**替换内容：不复制仓库、不落任何副本
     （.temp 里出现过 src\\server.py 的副本会被火绒隔离），真实文件一个字节不动。
+
+    样本 2026-12-03 换过一次：原用的是 lanzi/state.py 对 net.proxy 的延迟导入，积木
+    2.0 把它改成了能力表查询（那一处不再是 import 语句）。这处是跨进程按需导入、
+    保留直接 import（见 tests/test_capability.py 的保留清单），形态与原来那处相同。
     """
     import ast
     import importlib
     mod = importlib.import_module("tests.test_import_targets_exist")
-    victim = os.path.normcase(os.path.join(ROOT, "src", "lanzi", "state.py"))
-    old, bad = "from src.net import proxy as _px", "from src.net import prox as _px"
+    victim = os.path.normcase(os.path.join(ROOT, "src", "editor", "file_tree.py"))
+    old, bad = "from src.harness import meta as _m", "from src.harness import metb as _m"
     real_parse = mod._parse
     seen = []
 
@@ -415,7 +419,7 @@ def test_scan_catches_a_real_mutation_on_the_real_source(monkeypatch):
     problems = mod.scan(ROOT)["problems"]
     assert seen, "变异点没有被读到——scan 不是经 _parse 取源的？"
     assert len(problems) == 1, problems
-    assert "src/lanzi/state.py" in problems[0] and "import prox" in problems[0], problems
+    assert "src/editor/file_tree.py" in problems[0] and "import metb" in problems[0], problems
     with open(victim, encoding="utf-8-sig") as f:   # 真实文件一个字节没动
         assert old in f.read() and bad not in f.read()
 

@@ -132,6 +132,38 @@ def _rm(p):
         pass
 
 
+_SLEEP = time.sleep
+_REPLACE_WAIT_BUDGET = 90.0     # 刚下载完的包就位：安全软件扫它可能要几十秒
+_RENAME_WAIT_BUDGET = 8.0       # 目录换位（刚解压 / 刚做好的运行时挪开、就位）：只等短暂占用
+
+
+def _replace_wait(src, dst, budget=None, op=None):
+    """把 src 换名到 dst（默认 os.replace；目录换位传 op=os.rename），撞上安全软件
+    扫描刚写完 / 刚解压的东西时等它扫完再改名。
+
+    Windows 上文件或目录里的文件正被别的进程打开时，改名 / 替换报 WinError 5；刚下载
+    完的包、刚解压好的运行时火绒要扫一会儿。裸调一次失败就放弃的话，校验都已经通过的
+    几十 MB 白下了（2026-12-03 全量测试在这一步偶发撞上：测试刚写完的 .part 正被扫）；
+    目录换位同样撞过（offline_assets\\pandoc 挪不开，直接报「挪不开」）。预算内一直
+    失败才把错误抛出去。"""
+    fn = os.replace if op is None else op
+    budget = _REPLACE_WAIT_BUDGET if budget is None else budget
+    t0, delay, noted_at = time.time(), 0.2, 0.0
+    while True:
+        try:
+            return fn(src, dst)
+        except OSError:
+            waited = time.time() - t0
+            if waited >= budget:
+                raise
+            if time.time() - noted_at >= 5:
+                noted_at = time.time()
+                say("  改名被占用（多半是安全软件在扫描刚写好的文件），已等 %.0f 秒，继续等…"
+                    % waited)
+            _SLEEP(delay)
+            delay = min(delay * 1.5, 2.0)
+
+
 # ---------------------------------------------------------------------
 # 小工具
 # ---------------------------------------------------------------------
@@ -272,7 +304,7 @@ def download(spec, cache_dir=None):
         os.remove(part)
         raise Fail("%s 的 sha256 不对（期望 %s…，实得 %s…）。文件已删，请重试；"
                    "上游换了文件就得同步改本脚本" % (spec["file"], spec["sha256"][:12], got[:12]))
-    os.replace(part, dst)
+    _replace_wait(part, dst)       # 刚写完的文件可能正被扫描：带上界重试，别白下
     say("校验通过：%s（%d 字节）" % (spec["file"], size))
     return dst
 
@@ -349,7 +381,7 @@ def step_python(stage):
     for old, new in (("python.exe", "fc-python.exe"), ("pythonw.exe", "fc-pythonw.exe")):
         src = os.path.join(py, old)
         if os.path.isfile(src):
-            os.replace(src, os.path.join(py, new))
+            _replace_wait(src, os.path.join(py, new), _RENAME_WAIT_BUDGET)   # 刚解出来的，可能正被扫
     if not os.path.isfile(os.path.join(py, "fc-python.exe")):
         raise Fail("嵌入式包里没有 python.exe，做不出 fc-python.exe")
     say("· 嵌入式 Python %s 就位（入口只有 fc-python.exe），已启用 site 与 Lib\\site-packages"
@@ -744,18 +776,21 @@ def replace(stage, target=None):
     assert_replaceable(target)
     old = target + ".old-%d" % os.getpid()
     had_old = os.path.lexists(target)
+    # 三处换名都走 _replace_wait：刚做好的暂存目录、正被扫描的旧目录都可能被安全
+    # 软件短暂占用（裸调一次失败就落到下面的收场，等一等就能过）。等满预算还失败
+    # 才收场——三种收场的语义不变。
     try:
         if had_old:
-            os.rename(target, old)
+            _replace_wait(target, old, _RENAME_WAIT_BUDGET, op=os.rename)
     except OSError as e:
         raise Fail("原来的 docenv 挪不开（%s）：多半正被占用。关掉前端控制台再试；"
                    "什么都没变" % e)
     try:
-        os.rename(stage, target)
+        _replace_wait(stage, target, _RENAME_WAIT_BUDGET, op=os.rename)
     except OSError as e:
         try:
             if had_old:
-                os.rename(old, target)
+                _replace_wait(old, target, _RENAME_WAIT_BUDGET, op=os.rename)
         except OSError as e2:
             err = Fail("新的运行时就不了位（%s），原来的也搬不回来（%s）。\n"
                        "  原来的运行时留在 %s\n  新做的留在 %s\n"

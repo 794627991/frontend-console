@@ -15,6 +15,7 @@ hex_bp = Blueprint("hexfiles", __name__)
 
 # 十六进制查看常用二进制后缀（不在文本白名单的都允许——is_text 探测已分流）
 READ_CHUNK = 512 * 1024   # 单次读取上限 512KB（大文件分块窗口加载）
+_SAVE_WAIT = 2.0          # 写回换名撞上安全软件扫描时的等待上界（秒）；同 editor_files._SAVE_WAIT
 
 def _real_path(path):
     from src.app_state import reject_win_devpath
@@ -88,7 +89,9 @@ def hex_save():
     try:
         with open(tmp, "wb") as f:
             f.write(raw)
-        os.replace(tmp, p)
+        # 刚写完的 tmp 可能正被安全软件扫描：短预算等一下（目标被别的程序开着时尽快报错）
+        from src.app_state import replace_retry
+        replace_retry(tmp, p, budget=_SAVE_WAIT)
     except OSError as e:
         try: os.remove(tmp)
         except OSError: pass

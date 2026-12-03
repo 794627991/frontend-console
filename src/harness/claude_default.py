@@ -18,6 +18,7 @@ import urllib.error
 import urllib.request
 
 from flask import Blueprint, jsonify, request
+from src.core import capability as _cap
 
 claude_default_bp = Blueprint("claude_default", __name__)
 
@@ -203,6 +204,15 @@ def _load_json_for_update(path, what):
     return d
 
 
+def _replace_config(tmp, dst):
+    """配置写回的换名。tmp+replace 的最后一步会撞上安全软件扫描（刚写完的文件
+    被扫上好几秒，WinError 5）——带上界等待，不把一次等得过去的占用当成写失败
+    （全量测试里 ~/.claude.json 的写回就这样失败过一次：启动自注册的条目没更新）。
+    预算用尽才抛，由调用方决定怎么报。"""
+    from src import app_state as _st
+    _st.replace_retry(tmp, dst, budget=_st.REPLACE_WAIT)
+
+
 def _write_settings(d):
     os.makedirs(_claude_dir(), exist_ok=True)
     # 原子写（tmp+replace）：裸 open("w") 与后台代理联动的字段级写并发时，
@@ -215,7 +225,7 @@ def _write_settings(d):
     tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+    _replace_config(tmp, p)
 
 
 def provision_defaults():
@@ -431,7 +441,10 @@ def _register_codegraph_mcp():
     （R34-2 自愈：现有条目 command/args 与当前探测不一致即覆盖更新——
     用户对该条目的自定义（env/args）会在每次 provision 被重置）。未装时
     静默跳过（资源包安装后首次 provision 自动补）。"""
-    from src.editor import nav_codegraph as _ncg
+    try:
+        from src.editor import nav_codegraph as _ncg    # 跨进程按需导入：editor 是主进程域
+    except ImportError:
+        return []   # editor 域不在：codegraph 跟着不可用，与「未装」同款静默跳过
     _argv = _ncg._cg_argv()
     if not _argv:
         return []   # 未装（同事设备装资源包后首次 provision 自动补）
@@ -478,7 +491,7 @@ def _atomic_json(path, obj):
     tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    _replace_config(tmp, path)
 
 
 def _preaccept_onboarding():
@@ -510,7 +523,7 @@ def _preaccept_onboarding():
             tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False)
-            os.replace(tmp, path)
+            _replace_config(tmp, path)
 
 
 def sys_python():
@@ -706,7 +719,7 @@ def _write_profiles(d):
     tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, p)
+    _replace_config(tmp, p)
 
 
 def _mask_token(t):
@@ -747,7 +760,7 @@ def _sync_active_profile_snapshot():
     还原。返回同步的方案名；无激活方案/方案不在列表返回 None（不算错）。
     内部拿 switch_lock（与 apply 的 profiles 读-改-写互斥；毫秒级文件
     操作，锁不伤体感）。"""
-    from src.net import proxy as _proxy
+    _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
         d = _read_profiles()
         name = str(d.get("active") or "").strip()
@@ -776,7 +789,7 @@ def sync_active_profile_roles():
     apply 用旧节写回，改动被打回）。旧快照无节也补上：用户主动改了配置，
     就该随方案走（与 v3.5.98「旧快照不带节不动」的区别——那管的是 apply
     时点，这里用户刚显式保存）。返回同步的方案名 / None。"""
-    from src.net import proxy as _proxy
+    _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
         d = _read_profiles()
         name = str(d.get("active") or "").strip()
@@ -884,7 +897,7 @@ def sync_active_profile_vision():
     config.json 现值（v3.5.101，对称 sync_active_profile_roles——面板保存
     只写 config，快照不跟的话来回切方案时 apply 用旧值写回/清空回落，
     改动被打回或错乱）。返回同步的方案名 / None。"""
-    from src.net import proxy as _proxy
+    _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
         d = _read_profiles()
         name = str(d.get("active") or "").strip()
@@ -959,7 +972,7 @@ def claude_profiles_get():
                     "base_url": env.get("ANTHROPIC_BASE_URL", "")})
     switching = False
     try:
-        from src.net import proxy as _proxy
+        _proxy = _cap.lookup("net", "proxy")
         switching = _proxy.profile_switch_in_flight()
     except Exception:
         pass
@@ -990,7 +1003,7 @@ def claude_profiles_save():
         prof["harness_vision"] = vcfg
     # v3.5.102（轻审低3）：读-改-写段包 switch_lock——sync/apply 等持锁
     # 写方已增到 4 个，本路由裸写交错时会整份覆盖丢一侧更新（RLock 可重入）
-    from src.net import proxy as _proxy
+    _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
         d = _read_profiles()
         for i, p in enumerate(d["profiles"]):
@@ -1027,7 +1040,7 @@ def claude_profiles_apply():
         return jsonify({"ok": False, "err": "方案不存在"}), 404
     if _last_applied_profile["name"] == name:
         return jsonify({"ok": True, "msg": "已是当前方案"})   # 幂等短路
-    from src.net import proxy as _proxy
+    _proxy = _cap.require("net", "proxy")
     # 未稳定保护（用户定调）：上一方案的后台联动（上游热切/base_url 回代理
     # 入口/headroom 重拉）没收尾前，禁止切下一方案——快速连点的竞态窗口
     # 整个关掉（曾出「新 token+旧上游」错配 → Claude 打错网关卡死）
@@ -1149,7 +1162,7 @@ def _renew_bot_after_switch():
     """切 API 方案收尾：小助手 harness 进程 kill+resume 换新 token。
     任何一步失败静默——续不上的会话在下次发送时由超窗拒发/自愈兜底。"""
     try:
-        from src.lanzi import bot as hb
+        hb = _cap.lookup("lanzi", "bot")      # lanzi 域不在 / 插件没起来：机器人本来就不存在
         ctl = hb._controller
         s = ctl._session() if ctl else None
         if s and s.alive and not s.busy:
@@ -1168,7 +1181,7 @@ def _sanitize_prev_profile(d):
     if not active:
         return
     try:
-        from src.net import proxy as _proxy
+        _proxy = _cap.lookup("net", "proxy")
         real = _proxy.saved_direct_url()
     except Exception:
         return
@@ -1196,7 +1209,7 @@ def _sync_proxy_upstream(prof_base, was_proxy=None):
             ("http://127.0.0.1:37349", "http://127.0.0.1:18788", "http://127.0.0.1:8787")):
         return   # 旧格式方案没存 base_url 或已净化：拿不到新网关，不联动
     try:
-        from src.net import proxy as _proxy
+        _proxy = _cap.lookup("net", "proxy")
         _proxy.queue_re_point(str(prof_base), was_proxy=was_proxy)
     except Exception as e:
         import logging
@@ -1208,7 +1221,7 @@ def claude_profiles_del():
     """删除方案（不动 settings.json）。body: {name}"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
-    from src.net import proxy as _proxy
+    _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():   # v3.5.102（轻审低3）：与其它 profiles 写方互斥
         d = _read_profiles()
         d["profiles"] = [p for p in d["profiles"] if p.get("name") != name]

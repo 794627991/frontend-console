@@ -26,6 +26,7 @@ import time
 import zipfile
 
 from flask import Blueprint
+from src.core import capability as _cap
 
 claude_setup_bp = Blueprint("claude_setup", __name__)
 
@@ -163,7 +164,7 @@ def _node_ok():
 def _mirrors():
     """src/mirrors 注册表访问（惰性导入——本模块被 res_install 引用，
     镜像档位每次调用实时读 config，改档即时生效）。"""
-    from src.res import mirrors
+    mirrors = _cap.require("res", "mirrors")
     return mirrors
 
 
@@ -202,17 +203,17 @@ _GIT_URL = f"https://github.com/git-for-windows/git/releases/download/{_GIT_TAG}
 
 def _node_msi_candidates():
     """Node msi 下载候选（有序，按用户镜像档位）。"""
-    from src.res.mirrors import node_bin_urls
+    node_bin_urls = _cap.require("res", "mirrors").node_bin_urls
     return node_bin_urls(_NODE_VER_DIR, _NODE_MSI_F)
 
 
 def _node_zip_candidates():
-    from src.res.mirrors import node_bin_urls
+    node_bin_urls = _cap.require("res", "mirrors").node_bin_urls
     return node_bin_urls(_NODE_VER_DIR, _NODE_ZIP_F)
 
 
 def _git_exe_candidates():
-    from src.res.mirrors import git_bin_urls
+    git_bin_urls = _cap.require("res", "mirrors").git_bin_urls
     return git_bin_urls(_GIT_TAG, _GIT_EXE_F)
 
 
@@ -656,7 +657,7 @@ def _install_pydeps(pydeps_dir):
     if ok:
         # 补装成功：写自检通过标记——后续启动不再测/不再弹提醒（用户要求）
         try:
-            from src.res.deps_bootstrap import mark_selftest_ok
+            mark_selftest_ok = _cap.lookup("res", "deps_bootstrap").mark_selftest_ok
             mark_selftest_ok()
             _log("自检标记已写（后续启动不再检测依赖）")
         except Exception:

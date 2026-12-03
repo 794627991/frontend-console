@@ -14,6 +14,14 @@
 - order：同层内的挂载先后（小的先；默认 100）。只在「没有依赖关系、但历史
   上有固定先后」时才用——例如 worker 进程里 harness 蓝图一直排在 proxy 系
   蓝图之前。有真实依赖请用 requires，别拿 order 代替依赖声明。
+- provides：本插件挂载成功后，对外登记为「能力」的本域子模块名（积木 2.0）。
+  域间调用不再直接 import 对方，而是 ``capability.require("<域>", "<子模块>")``
+  查表——提供方目录不存在 / 插件没起来时查不到，而不是 ImportError（机制与
+  取舍见 src/core/capability.py；2026-12-03 用户拍板：粒度 = 子模块）。必须是
+  该域 ``EXPORTS`` 的子集；子模块在 register() 动 app 之前就解析，挂载全部成功
+  后才登记——「插件起来了，能力才在」。
+- domain：本插件所在的域包路径（如 ``src.harness``），由 registry.discover 填；
+  手工 registry.add() 的插件要声明 provides 时自己写。
 
 **声明式：蓝图与 setup 一律写 ``"模块路径:属性名"`` 字符串，plugin.py 顶层
 不 import 本域模块。** 这是实施时相对设计稿（``Plugin(blueprint=vcs_bp)``
@@ -39,7 +47,7 @@ from typing import Any, Callable, Tuple
 
 # core 底座对外公开的子模块清单（同 module-info 约定）
 EXPORTS = ("version", "pkgname", "perf_boost", "watchdog", "plugin", "registry", "backend_log",
-           "log_index")
+           "log_index", "capability")
 
 
 VALID_PROCESSES = ("main", "worker", "both")
@@ -92,6 +100,8 @@ class Plugin:
     process: str = "main"
     setup: Callable[[Any], None] = None
     order: int = 100
+    provides: Tuple[str, ...] = ()
+    domain: str = ""
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name.strip():
@@ -105,13 +115,24 @@ class Plugin:
         # 容忍传入 list，统一归一为 tuple（frozen 数据类，经 object.__setattr__）。
         # 传成 str 多半是漏了逗号（blueprints="a:b"）——tuple(str) 会拆成单个字符，
         # 报出来的错没法看，这里直接说清楚
-        for field in ("blueprints", "actions", "requires"):
+        for field in ("blueprints", "actions", "requires", "provides"):
             val = getattr(self, field)
             if isinstance(val, str):
                 raise ValueError(
                     "Plugin(%s).%s 须为元组/列表；单个蓝图请用 blueprint=" % (self.name, field))
             if not isinstance(val, tuple):
                 object.__setattr__(self, field, tuple(val))
+        for name in self.provides:
+            # 能力名是「本域 EXPORTS 里的子模块名」：不带点（不能是别域的）、不是
+            # plugin / __init__（那不是业务子模块）
+            if not isinstance(name, str) or not name.isidentifier() or name in ("plugin", "__init__"):
+                raise ValueError(
+                    "Plugin(%s).provides 含非法子模块名 %r（须是本域 EXPORTS 里的子模块名）"
+                    % (self.name, name))
+        if self.domain and (not isinstance(self.domain, str) or not all(
+                seg.isidentifier() for seg in self.domain.split("."))):
+            raise ValueError("Plugin(%s).domain=%r 须是包路径，如 'src.harness'"
+                             % (self.name, self.domain))
         # 声明期就校验字符串引用的格式：写错在 import plugin.py 时即暴露，
         # 不等到 register()
         for ref in ((self.blueprint,) if self.blueprint is not None else ()) + self.blueprints:
@@ -140,6 +161,39 @@ class Plugin:
             out.append(bp)
         return tuple(out)
 
+    def capability_domain(self) -> str:
+        """能力名里的域短名：domain 包路径的最后一段（src.harness → harness）。"""
+        return self.domain.rsplit(".", 1)[-1]
+
+    def provided_modules(self) -> Tuple[Tuple[str, str, Any], ...]:
+        """解析 provides：逐个 import 本域子模块，返回 ((域短名, 子模块名, 模块对象), …)。
+
+        三种声明错误都在这里抛，调用方保证此时 app 还没动：不知道自己属于哪个域、
+        provides 里有不在 EXPORTS 的名字、子模块不存在。
+        """
+        if not self.provides:
+            return ()
+        if not self.domain:
+            raise ValueError(
+                "插件 %s 声明了 provides=%r，但不知道自己属于哪个域——domain 由 "
+                "registry.discover 填；手工 registry.add() 的插件请写 domain='src.<域>'"
+                % (self.name, self.provides))
+        plugin_pkg = importlib.import_module(self.domain + ".plugin")
+        exports = getattr(plugin_pkg, "EXPORTS", None)
+        if exports is None:
+            raise ValueError(
+                "插件 %s 声明了 provides，但 %s/plugin.py 没有顶层 EXPORTS"
+                "——能力必须是该域导出的子模块" % (self.name, self.domain))
+        out = []
+        for name in self.provides:
+            if name not in exports:
+                raise ValueError(
+                    "插件 %s 的 provides 含 %r，但 %s/plugin.py 的 EXPORTS 没有导出它"
+                    "——先加进 EXPORTS" % (self.name, name, self.domain))
+            out.append((self.capability_domain(), name,
+                        importlib.import_module(self.domain + "." + name)))
+        return tuple(out)
+
 
 def mounted_names(app: Any) -> set:
     """某个 app 上已挂载的插件名集合（挂在 app.extensions["fc_plugins"]）。"""
@@ -153,16 +207,22 @@ def mounted_names(app: Any) -> set:
 def register(app: Any, plugin: Plugin) -> bool:
     """核心唯一的插件挂载入口。首次挂载返回 True，重复调用返回 False。
 
-    顺序：解析全部引用（蓝图对象 + setup 函数）→ setup(app) → 逐个挂蓝图。
-    解析失败时 app 尚未被改动，不会留下「装了一半」的状态。
+    顺序：解析全部引用（蓝图对象 + setup 函数 + provides 的能力模块）→ setup(app)
+    → 逐个挂蓝图 → 登记能力。解析失败时 app 尚未被改动，不会留下「装了一半」
+    的状态；能力放在最后登记——插件全部起来之前，别的域查不到它。
     """
     if not isinstance(plugin, Plugin):
         raise TypeError("register() 需要 Plugin 实例，收到 %r" % (type(plugin).__name__,))
+    # 函数内导入：plugin.py 顶层保持零域内导入（test_plugin_contract 对每个域的
+    # plugin.py 一视同仁——它们会在每个进程里被执行）
+    from src.core import capability
+
     mounted = mounted_names(app)
     if plugin.name in mounted:
         return False
     setup_fn = resolve_ref(plugin.setup) if plugin.setup is not None else None
     bps = plugin.all_blueprints()          # 引用解析失败在这里抛，app 未动
+    caps = plugin.provided_modules()       # 能力模块解析失败同样在 app 未动时抛
     if setup_fn is not None:
         setup_fn(app)
     have = getattr(app, "blueprints", {})
@@ -176,5 +236,7 @@ def register(app: Any, plugin: Plugin) -> bool:
                         plugin.name, bp.name))
             continue
         app.register_blueprint(bp)
+    if caps:
+        capability.provide_all(caps, owner=plugin.name)   # 挂载全部成功之后才对外可见
     mounted.add(plugin.name)
     return True

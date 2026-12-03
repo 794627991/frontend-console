@@ -44,6 +44,7 @@ from urllib.request import ProxyHandler, build_opener, HTTPSHandler
 
 from src.app_state import DATA_DIR
 import src.app_state as _st   # a559审计P0：锁路径动态取当前 DATA_DIR（迁移后不分裂）
+from src.core import capability as _cap
 
 log = logging.getLogger("lanzi.bot")
 # 文件日志：机器人链路排查全靠它（pythonw 无窗口，stdout 黑洞）
@@ -1040,9 +1041,10 @@ class HikLinkBotController:
         # 原是顶层导入，把两个域焊成同一个强连通分量（module_graph 的顶层环
         # 守卫因此永远亮着）——任何一方都无法独立加载。每次现取，语义与加载时
         # 取一次一致（会话表是可变字典，原地增删不受影响）。
-        from src.harness.lifecycle import _get_or_create
-        from src.harness.session import HarnessSession
-        from src.harness.consts import _sessions, _sessions_lock
+        _get_or_create = _cap.require("harness", "lifecycle")._get_or_create
+        HarnessSession = _cap.require("harness", "session").HarnessSession
+        _capm = _cap.require("harness", "consts")
+        _sessions, _sessions_lock = _capm._sessions, _capm._sessions_lock
         s = None
         if self._sid:
             s = _get_or_create(self._sid)

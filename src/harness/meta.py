@@ -47,9 +47,11 @@ def _meta_load():
     except Exception:
         # 坏文件（写入撕裂/被截断）不能静默当空表——否则下一次 _meta_save
         # 会用空表全量覆盖，整张会话列表蒸发（2026-09 实测丢过一批）。
-        # 先留档 .bad 供人工找回，再当空表起步。
+        # 先留档 .bad 供人工找回，再当空表起步。（坏件多半是刚写坏的，可能正被安全
+        # 软件扫描——带上界等，同 app_state.cfg_read 对坏 config 的隔离）
         try:
-            os.replace(_META_FILE, _META_FILE + ".bad")
+            from src import app_state as _st
+            _st.replace_retry(_META_FILE, _META_FILE + ".bad", budget=_st.REPLACE_WAIT)
         except OSError:
             pass
         _meta.clear()
@@ -69,9 +71,8 @@ def _meta_save():
     v3.4.54：tmp 写盘从锁外移入——固定 tmp 名在锁外时，双线程并发保存互
     踩 tmp（Windows 下另一线程持句柄会使本线程 replace 抛 PermissionError
     被静默吞掉=丢保存无感知）。tmp 名带 pid/tid 唯一化（跨进程多开也不
-    撞），replace 失败重试一次，仍失败 log.warning，绝不静默。
+    撞），replace 失败按上界重试，仍失败 log.warning，绝不静默。
     """
-    import time
     with _meta_lock:
         _meta_load()
         try:
@@ -90,10 +91,8 @@ def _meta_save():
             tmp = "%s.tmp.%d.%d" % (_META_FILE, os.getpid(), threading.get_ident())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=1)
-            try:
-                os.replace(tmp, _META_FILE)
-            except PermissionError:
-                time.sleep(0.08)     # 目标被读句柄/杀软短暂持有：重试一次
-                os.replace(tmp, _META_FILE)
+            # 换名撞上读句柄 / 安全软件扫描时带上界等待（见 app_state.replace_retry）
+            from src import app_state as _st
+            _st.replace_retry(tmp, _META_FILE, budget=_st.REPLACE_WAIT)
         except Exception as e:
             log.warning("meta 落盘失败（该次保存丢失）：%s", e)

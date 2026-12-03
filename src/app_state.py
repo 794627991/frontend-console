@@ -734,6 +734,8 @@ def _move_no_overwrite(src, dst):
     import shutil
     if os.path.isdir(src):
         try:
+            # 不接 replace_retry：被安全软件占着而失败时，下面「逐项搬运」的降级结果
+            # 等价（同样不覆盖），没必要在这儿等
             os.rename(src, dst)      # 目标存在 → 抛错，由调用方按「已有」处理
             return
         except FileExistsError:
@@ -988,21 +990,47 @@ def _migrate_legacy_user_data():
 
 _migrate_legacy_user_data()
 
-def replace_retry(src, dst, tries=6, wait=0.02):
-    """os.replace 带短重试。a602：备份镜像会短暂读同一文件（Windows 下
-    默认 open() 不带 FILE_SHARE_DELETE），替换可能吃 PermissionError；
-    而这绝不能让**业务落盘**失败——重试几次一般就过去了。
-    其它 OSError（磁盘满、路径非法）不重试，直接抛给调用方如实报错。"""
+# os.replace 撞上「刚写完就被安全软件扫描」时的等待上界（秒）。配置 / 状态文件的
+# tmp 一写完就可能被扫上好几秒，a602 那套「6 次 × 20ms」等不到那一下——全量测试里
+# ~/.claude.json、config.json 的写回各这样失败过一次（单条复跑即过）。
+REPLACE_WAIT = 8.0
+
+
+def replace_retry(src, dst, tries=6, wait=0.02, budget=None, op=None):
+    """os.replace 带重试。
+
+    PermissionError（Windows 下目标正被读句柄 / 安全软件扫描短暂持有——默认
+    open() 不带 FILE_SHARE_DELETE）时重试；其它 OSError（磁盘满、路径非法）不
+    重试，直接抛给调用方如实报错。业务落盘绝不能因为一次占用就失败。
+
+    budget：总等待上界（秒）。给了就按 wait 起步翻倍退避（封顶 0.5 秒），等到
+    预算用尽才抛——配置 / 状态文件的写回用这个。不给是老行为（tries 次、每次
+    等 wait）：worker 心跳这类高频小文件沿用，别让目标被长期占用时把线程拖住。
+    op：换名用的操作，默认 os.replace；目录换位（目标不存在时的改名）传
+    os.rename——目标已存在时它抛 FileExistsError，不在重试之列，正好。"""
+    fn = os.replace if op is None else op
     last = None
-    for i in range(tries):
+    slept = 0.0
+    delay = wait
+    tries_left = tries
+    while True:
         try:
-            os.replace(src, dst)
+            fn(src, dst)
             return
         except PermissionError as e:
             last = e
-            if i + 1 < tries:
-                import time
-                time.sleep(wait)
+        if budget is None:
+            tries_left -= 1
+            if tries_left <= 0:
+                break
+            t = wait
+        else:
+            if slept + delay > budget:    # 再等就超预算：当真被占用，抛
+                break
+            t = delay
+            delay = min(delay * 2, 0.5)
+        time.sleep(t)
+        slept += t
     raise last
 
 
@@ -1091,9 +1119,10 @@ def cfg_read():
         except Exception:
             pass
         return dict(_CFG_LAST["d"] or {})
-    # state == "corrupt"：内容确实解析不了，隔离留档
+    # state == "corrupt"：内容确实解析不了，隔离留档（坏件多半是刚被外部程序写坏的，
+    # 可能正被扫描——带上界等，隔离不出去的话后面的恢复就落不到原位）
     try:
-        os.replace(CONFIG_FILE, CONFIG_FILE + ".bad")
+        replace_retry(CONFIG_FILE, CONFIG_FILE + ".bad", budget=REPLACE_WAIT)
     except OSError:
         pass
     try:
@@ -1179,11 +1208,8 @@ def cfg_commit(mutator):
             tmp = "%s.tmp.%d.%d" % (CONFIG_FILE, os.getpid(), threading.get_ident())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False, indent=1)
-            try:
-                os.replace(tmp, CONFIG_FILE)
-            except PermissionError:
-                _time.sleep(0.08)   # 目标被读句柄/杀软短暂持有：重试一次
-                os.replace(tmp, CONFIG_FILE)
+            # 目标被读句柄 / 安全软件扫描短暂持有时等它放开（见 replace_retry）
+            replace_retry(tmp, CONFIG_FILE, budget=REPLACE_WAIT)
             if _prev:
                 try:
                     with open(CONFIG_FILE + ".bak", "wb") as f:

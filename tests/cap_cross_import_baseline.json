@@ -1,0 +1,39 @@
+{
+ "doc/doc_tools.py": {
+  "src.harness.skills_repo": 1,
+  "src.res.res_boot": 1
+ },
+ "editor/file_tree.py": {
+  "src.harness.meta": 1
+ },
+ "harness/ai_browser.py": {
+  "src.net.downloads": 1
+ },
+ "harness/claude_default.py": {
+  "src.editor.nav_codegraph": 1
+ },
+ "harness/routes.py": {
+  "src.eventlog.store": 1,
+  "src.res.data_hygiene": 1
+ },
+ "harness/session.py": {
+  "src.doc.doc_tools": 3,
+  "src.eventlog.log": 1,
+  "src.eventlog.types": 1
+ },
+ "net/proxy.py": {
+  "src.res.res_boot": 2
+ },
+ "res/data_hygiene.py": {
+  "src.harness.consts": 1
+ },
+ "res/res_install.py": {
+  "src.net.proxy": 1
+ },
+ "vcs/api.py": {
+  "src.editor.file_tree": 1
+ },
+ "vcs/remote.py": {
+  "src.res.fcpk": 1
+ }
+}

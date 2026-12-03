@@ -84,7 +84,7 @@ def test_theme_api_does_not_expose_the_entry_mode(restore_config):
     assert j["ok"] is True
     assert "claude_ui_mode" not in j
     # 别的键照常给（去掉一项不该连坐整页设置）
-    assert "close_to_tray" in j and "ai_browser_enabled" in j
+    assert "close_to_tray" in j
 
 
 def test_theme_api_ignores_the_retired_key_on_save(restore_config):
@@ -95,6 +95,30 @@ def test_theme_api_ignores_the_retired_key_on_save(restore_config):
     assert resp.status_code == 200, resp.get_data(as_text=True)[:300]
     cfg = S._load_config()
     assert "claude_ui_mode" not in cfg
+    assert cfg.get("close_to_tray") is False
+
+
+def test_theme_api_drops_the_retired_ai_browser_switch(restore_config):
+    """同款退役（2026-12-03 用户令：AI 浏览器是常驻功能，不需要额外配置和控制）。
+
+    关过它的用户：config 里留着 ai_browser_enabled=false，接口同样不该再吐出来
+    ——残留的 false 没有任何代码再看，功能自动回到常驻。"""
+    S = restore_config
+    S._save_config({**S._load_config(), "ai_browser_enabled": False})
+    j = _theme(S, "GET").get_json()
+    assert j["ok"] is True
+    assert "ai_browser_enabled" not in j
+    assert "close_to_tray" in j and "term_keys" in j          # 整页设置照常
+
+
+def test_theme_api_ignores_the_retired_ai_browser_switch_on_save(restore_config):
+    """旧设置页（缓存未刷新）保存时还会带上这个键：不 400、不落盘、不连坐别的键。"""
+    S = restore_config
+    S._save_config({k: v for k, v in S._load_config().items() if k != "ai_browser_enabled"})
+    resp = _theme(S, "POST", {"close_to_tray": False, "ai_browser_enabled": False})
+    assert resp.status_code == 200, resp.get_data(as_text=True)[:300]
+    cfg = S._load_config()
+    assert "ai_browser_enabled" not in cfg
     assert cfg.get("close_to_tray") is False
 
 
@@ -167,8 +191,12 @@ def test_harness_still_uses_those_helpers():
     routes = _read("src/harness/routes.py")
     assert "from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe" in routes
     assert "_humanize_claude_error(e)" in routes
-    # shell 终端的 ConPTY（阶段 2.3 搬进 src/term/，相对导入随之改绝对）
-    assert "from src.harness.claude_conn import _get_pty" in _read("src/term/shell_conn.py")
+    # shell 终端的 ConPTY（阶段 2.3 搬进 src/term/）。积木 2.0 起经能力表取——
+    # claude_conn 由 harness-browser 插件登记；查不到时抛一句人话（本地终端
+    # 需要 harness 域的 ConPTY 支持），不是裸 None
+    shell = _read("src/term/shell_conn.py")
+    assert 'cc = _cap.lookup("harness", "claude_conn")' in shell and "cc._get_pty()" in shell
+    assert "本地 shell 终端需要 harness 域的 ConPTY 支持" in shell
 
 
 # ---------------- 前端：面板、页签、脚本都没了 ----------------

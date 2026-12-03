@@ -946,6 +946,9 @@ def _selftest():
         for p in found:
             for ref in p.refs():
                 resolve_ref(ref)                  # 每条「模块:属性」引用都能解析
+            # 积木 2.0：声明的每个能力子模块在包里都真实存在、且在该域 EXPORTS 里
+            # （provides 为空的插件是空操作）。解析失败 = 别的域查不到这个能力
+            p.provided_modules()
     _t("插件发现（src/<域>/plugin，已接入的都在）", _plugins_ok)
     # v3.5.250b：debug 包（打包.bat 选 2，HG_NO_ENCRYPT=1）无 .fcenc 清单=
     # web 明文磁盘 serve（[debug-web] 直读 _internal/web），FC_MEM_WEB 恒空

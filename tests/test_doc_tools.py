@@ -16,6 +16,7 @@
 """
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sys
@@ -912,6 +913,77 @@ def test_session_injects_doc_env_into_the_child_environment(env, runtime, monkey
     assert ("revoke", {"sid": "sid-inject-0001"}) in seen and s._doc_token is None
 
 
+# ---- worker 形态的能力表（2026-12-03 审计 P1 的行为级验收）----
+# 能力表按进程隔离：worker 里只有 harness 的 consts / lifecycle / session、lanzi、net/proxy。
+# 积木 2.0 批 2 把 doc_tools 对 res_boot / skills_repo 的依赖改成查表——doc_tools 属于 doc
+# 域（主进程侧插件），按「文件归属」看是同进程；实际它被 harness/session.py 的 _doc_env()
+# （worker 每条会话必经）导入执行，查表全部落空：真实 worker 日志里每条新会话一条
+# 「文档运行时的环境注入失败」，8 个内置技能一个不落位。上面的用例全绿是因为 conftest 给
+# 测试进程登记了全量能力、env 夹具又把 runtime_root 换成了假的。下面把表换成 worker 的
+# 那张、runtime_root 用真的（只算路径，不写盘），落点仍然隔离在 tmp 里。
+
+@pytest.fixture
+def worker_shape(tmp_path, monkeypatch, capability_table):
+    """能力表 = 真实 worker 会有的那一张；文档环境注入的落点都在 tmp 里。"""
+    from src import app_state as st
+    from src.core import capability as cap, registry
+    cap.reset()                                   # capability_table 给的是副本，用例后还原
+    for p in registry.load_all(process="worker"):
+        cap.provide_all(p.provided_modules(), owner=p.name)
+    assert not ({"res/res_boot", "harness/skills_repo"} & set(cap.provided()))   # 前提：worker 里查不到
+    target = tmp_path / "claude_skills"
+    docenv = tmp_path / "docenv"                # 把 docenv 做好（同 runtime 夹具）：
+    py = docenv / "python"                      # 没做好时 build_env 本来就不注入 FC_DOC_ENV
+    _touch(str(py / "fc-python.exe"))
+    os.makedirs(str(py / "Lib" / "site-packages"))
+    _touch(str(docenv / "qpdf" / "qpdf.exe"))
+    for name in dt.NODE_LIBS:
+        _touch(str(docenv / "node_modules" / name / "package.json"))
+    monkeypatch.setattr(dt, "_st", types.SimpleNamespace(
+        BASE_DIR=st.BASE_DIR, HOME_DIR=st.HOME_DIR,
+        SKILLS_DIR=st.SKILLS_DIR, DOCENV_DIR=str(docenv)))
+    monkeypatch.setenv("FC_SKILLS_TARGET", str(target))
+    # 内部密钥在环境里才算 worker（in_worker）：令牌经通道到主进程登记，不出本进程落盘
+    monkeypatch.setenv(dt.SECRET_ENV, "leak-me-if-you-can")
+    monkeypatch.setattr(dt, "_bridge",
+                        lambda op, timeout=10.0, **payload: {"ok": True, "token": "t-from-main"})
+    dt.reset_sync_cache()
+    return types.SimpleNamespace(target=target, docenv=docenv)
+
+
+def _run_doc_env(caplog, sid):
+    from src.harness.session import HarnessSession
+    with caplog.at_level(logging.WARNING, logger="src.harness.session"):
+        s = HarnessSession(sid)
+        out = s._doc_env({"PATH": "orig"})
+        s.close()
+    return out
+
+
+def test_session_doc_env_works_with_only_the_worker_capabilities(worker_shape, caplog):
+    """worker 形态下会话的文档环境注入必须成功：静态守卫（test_capability）管代码形态，
+    这条管真实行为——conftest 的全量能力盖不住进程错配。"""
+    out = _run_doc_env(caplog, "sid-worker-shape-0001")
+    assert not [r for r in caplog.records if "失败" in r.getMessage()], caplog.text
+    assert out["FC_DOC_ENV"] == "1" and out["FC_DOC_TOKEN"] == "t-from-main"
+    assert dt.SECRET_ENV not in out                 # 密钥只留在 worker 自己手里
+    assert out["PATH"].startswith(str(worker_shape.docenv / "python") + os.pathsep)
+    assert out["NODE_PATH"] == str(worker_shape.docenv / "node_modules")
+    assert sorted(os.listdir(str(worker_shape.target))) == sorted(inst(n) for n in ALL)   # 八个技能都落位
+
+
+def test_worker_shape_check_catches_lookup_against_main_side_capabilities(worker_shape, caplog, monkeypatch):
+    """对照（证明上一条不是恒绿）：把 doc_tools 的两个取法换回「查表」——批 2 的写法——
+    上一条用例的断言必须红。"""
+    from src.core import capability as cap
+    monkeypatch.setattr(dt, "_res_boot", lambda: cap.require("res", "res_boot"))
+    monkeypatch.setattr(dt, "_skills_repo", lambda: cap.lookup("harness", "skills_repo"))
+    out = _run_doc_env(caplog, "sid-worker-shape-0002")
+    assert any("文档运行时的环境注入失败" in r.getMessage() for r in caplog.records), caplog.text
+    assert "FC_DOC_ENV" not in out
+    assert not os.path.exists(str(worker_shape.target)) or not os.listdir(str(worker_shape.target))
+
+
 def test_session_env_survives_a_failing_sync(runtime, monkeypatch):
     """同步抛异常（落点建不出来）：令牌与环境照样注入，失败有日志（自审 R-3）。"""
     from src.harness.session import HarnessSession
@@ -1086,7 +1158,9 @@ def test_rollback_retries_then_restores(env, monkeypatch):
     def flaky(src, dst):
         if ".fc-old-" in str(src) and len(blocked) < 2:
             blocked.append(1)
-            raise OSError("locked")
+            # 被占用在 Windows 上的真实形态是 PermissionError（WinError 5 / 32）；
+            # 底座只对它重试——一般的 OSError（磁盘满之类）不该白等
+            raise PermissionError(13, "locked", str(src), 5)
         return real_replace(src, dst)
     monkeypatch.setattr(os, "replace", flaky)
     real_retry = skills_repo._replace_retry

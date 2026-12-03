@@ -21,6 +21,7 @@ import time
 from urllib.parse import urlsplit
 
 from src.app_state import DATA_DIR
+from src.core import capability as _cap
 
 LANZ_HOST_MARK = "lanz.hikvision.com"
 CRED_PATH = os.path.join(DATA_DIR, "lanz_credentials.json")
@@ -176,9 +177,8 @@ def current_upstream_host():
     `/api/claude/api_config` 改 base_url 时并不重指上游，于是「代理在跑 →
     用户把 base_url 改成智谱」会误判为 lanz_active=true。
     """
-    try:
-        from src.net import proxy as _px
-    except Exception:
+    _px = _cap.lookup("net", "proxy")     # 代理域不在：无从判断，按「没走自家代理」处理
+    if _px is None:
         return ""
     try:
         cur = _px._bmgr.read_current_url()

@@ -486,7 +486,10 @@ class TftpServer:
                     if len(resp) - 4 < blksize:  # 最后一块（短块/空块即终止）
                         break
                     block = (block + 1) & 0xFFFF
-            os.replace(tmp, path)  # 原子替换，避免半截文件
+            # 刚收完的文件可能正被安全软件扫描：带上界等。这一步一失败，整个传输白做
+            # （tmp 还会被下面的清理删掉），用户得从设备重传
+            from src.app_state import replace_retry, REPLACE_WAIT
+            replace_retry(tmp, path, budget=REPLACE_WAIT)   # 原子替换，避免半截文件
             t.status = "done"
         except Exception as e:
             t.status = "error"; t.err = str(e)

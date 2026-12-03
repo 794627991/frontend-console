@@ -78,7 +78,12 @@ def test_no_tracked_file_points_into_retired_doc_dirs():
     files = _tracked_files()
     if files is None:
         pytest.skip("本机没有 git，取不到入库文件清单")
-    bad = broken_refs(ROOT, files)
+    # 排除本文件：下面对照用例里必须写完整的坏链字面量才能自检，而本守卫扫的恰好是
+    # 入库文件。a725 提交前本文件还未跟踪、扫不到自己，入库后立刻自扫必红
+    # （2026-12-03 提交后的第一次全量抓到）——扫入库文件的守卫，写的时候就要想到
+    # 自己也会入库
+    SELF = "tests/test_doc_paths.py"
+    bad = broken_refs(ROOT, [f for f in files if f != SELF])
     assert bad == [], "以下引用指向已取消目录下不存在的文件（文件搬家了，引用没跟）：\n  " + \
         "\n  ".join("%s:%d → %s" % x for x in bad)
 

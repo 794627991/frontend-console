@@ -7,26 +7,20 @@
    "core.log_index"
   ],
   [
+   "net.proxy",
+   "res.res_boot",
+   "res.res_install"
+  ],
+  [
    "harness.claude_sessions",
    "harness.skills_repo"
   ],
   [
-   "doc.doc_tools",
-   "harness.claude_default",
    "harness.lifecycle",
    "harness.routes",
    "harness.session",
    "harness.subagent_watch",
-   "harness.v4hub",
-   "lanzi.api",
-   "lanzi.bot",
-   "lanzi.state",
-   "lanzi.worker",
-   "net.proxy",
-   "res.data_hygiene",
-   "res.res_api",
-   "res.res_boot",
-   "res.res_install"
+   "harness.v4hub"
   ],
   [
    "server",

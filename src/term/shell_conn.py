@@ -15,7 +15,20 @@ import os
 import threading
 
 from .base_conn import BaseConnection
-from src.harness.claude_conn import _get_pty
+from src.core import capability as _cap
+
+
+def _get_pty():
+    """ConPTY 工厂（pywinpty 的懒加载在 harness 域的 claude_conn 里）。
+
+    走能力表而不是顶层 import：顶层 import 等于「删掉 harness 域，本地 shell 终端
+    整个导入失败」（积木 2.0）。域不在时在连接建立那一刻明确报错，而不是在
+    server.py 按需导入本模块时抛一个莫名的 ImportError。"""
+    cc = _cap.lookup("harness", "claude_conn")
+    if cc is None:
+        raise RuntimeError("本地 shell 终端需要 harness 域的 ConPTY 支持"
+                           "（claude_conn），该域未安装")
+    return cc._get_pty()
 
 
 # 可选 shell：值 → (显示名, 命令行构造)。cmd 用 /K 保持窗口不退（用户要的是

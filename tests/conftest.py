@@ -94,6 +94,51 @@ def isolation_gate():
 
 
 # ---------------------------------------------------------------------
+# 能力表：单元测试进程默认「全部域都已挂载」
+# ---------------------------------------------------------------------
+# 积木 2.0 起域间的按需依赖改走能力表（src/core/capability.py）：消费方
+# `_cap.require("res", "res_boot")` 拿到的模块，由提供方的插件在**挂载成功后**
+# 登记。真实进程走 registry.mount_all；pytest 进程不走启动入口、一个插件都不挂
+# ——表是空的，于是凡是直接调消费函数的用例（res_boot.probe_*、
+# doc_tools.sync_skills……）全红在 CapabilityMissing（第 2 批实测 131 条）。
+# 改能力表之前这些用例默认「所有域都在」（直接 import）；这里恢复同一个前提。
+#
+# 不按进程角色过滤（load_all(process=None)）：单测进程既不是 main 也不是 worker，
+# 哪一侧的代码都可能被直接调到。
+#
+# **它盖不住进程错配**：真实进程以 mount_all 为准，能力表按进程隔离。一个模块被另一个
+# 进程的代码导入执行时，它里面的查表点在真实形态下可能全部落空，而在这里永远查得到
+# （2026-12-03 审计 P1：doc_tools 被 worker 的 session.py 调用，查主进程侧的
+# res_boot / skills_repo，真实 worker 里文档环境注入失败、内置技能不落位，单测全绿）。
+# 那一类由 tests/test_capability.py 的静态守卫（进程沿调用链传播）与
+# tests/test_doc_tools.py 的 worker 形态用例管，别指望这个夹具。
+#
+# 要测「提供方缺席」「换个进程形态」或想换替身的用例自己动手：
+#   · 换掉一项：monkeypatch.setitem(capability._IMPL, "域/子模块", 替身)
+#     ——替身不要再塞 sys.modules：查表拿到的是登记时的那个模块对象，塞了不生效
+#   · 整张表随便动：以 autouse 引用下面的 capability_table（用例后原样恢复），
+#     会 reset 表的测试文件必须引用它，否则排在后面的测试文件拿不到真实能力；
+#     要 worker 形态的表就 reset 后只登记 registry.load_all(process="worker")
+
+@_pytest.fixture(scope="session", autouse=True)
+def real_capabilities():
+    from src.core import capability, registry
+
+    for p in registry.load_all(process=None):
+        capability.provide_all(p.provided_modules(), owner=p.name)
+    yield
+
+
+@_pytest.fixture
+def capability_table(monkeypatch):
+    """用例里对能力表的任何改动（含 reset）都不外泄：换上副本，用例后还原。"""
+    from src.core import capability
+
+    monkeypatch.setattr(capability, "_IMPL", dict(capability._IMPL))
+    monkeypatch.setattr(capability, "_OWNER", dict(capability._OWNER))
+
+
+# ---------------------------------------------------------------------
 # 用户真实的 ~/.claude/skills 的指纹
 # ---------------------------------------------------------------------
 # 内置技能同步（src/doc_tools.py）的落点走 expanduser，不受测试隔离机制管。

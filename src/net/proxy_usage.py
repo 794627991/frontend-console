@@ -26,6 +26,7 @@ log = logging.getLogger("proxy_usage")
 
 USAGE_PATH = os.path.join(DATA_DIR, "proxy_usage.json")
 USAGE_KEEP_DAYS = 180
+_SAVE_WAIT = 2.0      # 落盘换名撞上安全软件扫描时的等待上界（秒）。见 _save
 
 usage_bp = Blueprint("proxy_usage", __name__)
 
@@ -86,7 +87,10 @@ class UsageRecorder:
             json.dump({"days": {d: {str(h): m for h, m in hh.items()}
                                 for d, hh in self._days.items()}},
                       f, ensure_ascii=False)
-        os.replace(tmp, USAGE_PATH)
+        # 刚写完的 tmp 可能正被安全软件扫描：带上界等。预算给得很短——这一步在锁内，
+        # 代理请求路径上的 record() 也要拿这把锁；失败时 _dirty 仍是 True，下一轮再存
+        from src.app_state import replace_retry
+        replace_retry(tmp, USAGE_PATH, budget=_SAVE_WAIT)
         self._dirty = False
 
     def _loop(self):

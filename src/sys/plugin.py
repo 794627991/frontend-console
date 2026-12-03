@@ -14,5 +14,6 @@ PLUGIN = Plugin(
     name="sys",
     title="系统（升级与关联）",
     blueprints=("src.sys.file_assoc:assoc_bp",),
+    provides=("updater",),                  # 积木 2.0：res 域经能力表取用
     process="main",
 )

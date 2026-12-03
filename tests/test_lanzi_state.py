@@ -26,7 +26,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src import net as src_net   # noqa: E402
 from src.lanzi import state as st   # noqa: E402
 
 LANZ_URL = "http://lanz.hikvision.com/v3/anthropic/model"
@@ -59,15 +58,17 @@ def _fake_proxy(base_url, running, upstream_host):
 def _judge(base_url, running, upstream_host):
     """在替身 proxy 下求值 is_lanz_upstream()。
 
-    用 sys.modules 替换而不是 patch.object：state.py 里是
-    `from src.net import proxy as _px`（函数内 import），它查的是
-    sys.modules['src.net.proxy'] / src.net 包的属性（2026-12-02 全盘模块化
-    把 proxy 搬进 src/net/，两处一起换）。直接塞 sys.modules 最稳，
-    也不依赖测试进程里是否已经真实导入过 proxy。
+    替身换的是**能力表里的那一项**：state.py 取 proxy 走能力表（积木 2.0：
+    `_cap.lookup("net", "proxy")`；pytest 进程里由 conftest 的 real_capabilities
+    夹具登记真实模块），查表拿到的是登记时的那个模块对象——所以往 sys.modules
+    里塞替身已经不灵了（2026-12-02 全盘模块化到积木 2.0 之前 state.py 是函数内
+    `from src.net import proxy as _px`，那时才需要同时换 sys.modules 与 src.net
+    包的属性）。mock.patch.dict 退出时原样恢复这一项。
     """
+    from src.core import capability as _cap
+
     fake = _fake_proxy(base_url, running, upstream_host)
-    with mock.patch.dict(sys.modules, {"src.net.proxy": fake}), \
-            mock.patch.object(src_net, "proxy", fake, create=True):
+    with mock.patch.dict(_cap._IMPL, {"net/proxy": fake}):
         return st.is_lanz_upstream()
 
 
@@ -142,12 +143,26 @@ def test_host_of_url_never_raises():
         assert isinstance(st.host_of_url(bad), str)
 
 
-def test_unavailable_proxy_module_yields_false():
-    """proxy 模块不可用（None / 属性访问抛错）时判 False。
+class _Exploding:
+    """「有模块、但属性访问抛错」的替身。"""
+
+    def __getattr__(self, name):
+        raise OSError("boom:" + name)
+
+
+def test_unavailable_proxy_module_yields_false(monkeypatch):
+    """proxy 模块不可用（不在能力表里 / 属性访问抛错）时判 False。
 
     宁可额度区显示「不可用」，也不能把 status 路由炸掉——它 3s 一轮，
     抛错等于面板冻结。state.py 里所有 proxy 访问都有 except 兜底，
     这里钉住兜底后的保守取值。
+
+    「不可用」现在是能力表里没有这一项（net 域目录不存在、或它的插件挂载失败
+    ——积木 2.0 的验收场景），不再是 src.net 包上少了属性。
     """
-    with mock.patch.object(src_net, "proxy", None, create=True):
-        assert st.is_lanz_upstream() is False
+    from src.core import capability as _cap
+
+    monkeypatch.delitem(_cap._IMPL, "net/proxy")        # 查表得 None → 无从判断
+    assert st.is_lanz_upstream() is False
+    monkeypatch.setitem(_cap._IMPL, "net/proxy", _Exploding())
+    assert st.is_lanz_upstream() is False               # 每一处属性访问都抛 → 兜底

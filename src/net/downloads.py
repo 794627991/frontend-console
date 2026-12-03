@@ -34,6 +34,7 @@ from flask import Blueprint, jsonify, request
 
 from src import app_state as _st
 from src.app_state import _broadcast_to_ai
+from src.core import capability as _cap
 
 log = logging.getLogger(__name__)
 
@@ -180,7 +181,7 @@ def report():
     _emit(out, ev)
     if ev == "done":
         try:
-            from src.res import data_hygiene as _dh
+            _dh = _cap.lookup("res", "data_hygiene")
             _dh.invalidate_usage_cache()     # 设置页的「存储占用」要跟上
         except Exception:
             pass
@@ -316,7 +317,7 @@ def _save_dir(p):
     cfg["download_dir"] = p
     _st._save_config(cfg)
     try:
-        from src.res import data_hygiene as _dh
+        _dh = _cap.lookup("res", "data_hygiene")
         _dh.invalidate_usage_cache()     # 设置页的占用要按新目录重算
     except Exception:
         pass

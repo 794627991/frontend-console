@@ -495,7 +495,10 @@ def notes_export_md():
             # newline=""：禁 Windows 换行翻译，与 /api/ed/save 落盘口径一致（全审 L3）
             with open(tmp, "w", encoding="utf-8", newline="") as f:
                 f.write(md)
-            os.replace(tmp, out)
+            # 刚写完的 tmp 可能正被安全软件扫描：短预算等一下（同 editor_files._write_text_atomic）
+            from src.app_state import replace_retry
+            from .editor_files import _SAVE_WAIT
+            replace_retry(tmp, out, budget=_SAVE_WAIT)
         except OSError:
             if os.path.exists(tmp):
                 try: os.remove(tmp)   # 全审 L3：失败不留 .tmp 残骸

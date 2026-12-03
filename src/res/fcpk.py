@@ -230,6 +230,22 @@ def inspect(path):
 
 # --------------------------------------------------------------------- 写
 
+def _replace_wait(src, dst, budget):
+    """os.replace：刚写完的文件（做好的包、解出来的 entry）可能正被安全软件扫描，报
+    WinError 5 时按上界等它扫完再换名。本模块会在没有 app_state 的上下文里跑（打包
+    脚本），所以自带一份，不走 app_state.replace_retry（同 build_docenv._replace_wait）。"""
+    import time
+    t0, delay = time.time(), 0.2
+    while True:
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if time.time() - t0 >= budget:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 1.5, 2.0)
+
+
 def _sha256_file(path, chunk=1 << 20):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -359,7 +375,7 @@ class FcpkWriter:
                                          self._total, len(self._entries)),
                             self._k_hdr))
         self._f.close()
-        os.replace(self._tmp, self.path)
+        _replace_wait(self._tmp, self.path, 90.0)     # 刚做好的包可能很大、正被扫：多等一会儿
         return self.path
 
 
@@ -571,7 +587,7 @@ class FcpkReader:
             with open(tmp, "wb") as f:
                 self._read_entry(e, f, progress, done_ref,
                                  should_cancel=should_cancel)
-            os.replace(tmp, dst_path)
+            _replace_wait(tmp, dst_path, 8.0)   # 解出来的 entry 可能正被扫；目标真被占用就尽快报
         except BaseException:
             try:
                 os.remove(tmp)

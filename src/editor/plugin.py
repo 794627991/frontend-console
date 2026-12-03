@@ -21,5 +21,6 @@ PLUGIN = Plugin(
         "src.editor.notes_index:notes_bp",
         "src.editor.nav_api:nav_bp",
     ),
+    provides=("file_tree", "nav_index", "nav_codegraph"),   # 积木 2.0：res 域经能力表取用
     process="main",
 )

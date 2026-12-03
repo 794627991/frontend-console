@@ -570,14 +570,11 @@ def _notify_mirror(name):
 
 
 def _replace_retry(src, dst):
-    """os.replace 带短重试（a602）：备份镜像读文件时 Windows 会短暂占用，
-    不能让备份把正常凭据保存打挂。"""
-    try:
-        import src.app_state as _st
-        _st.replace_retry(src, dst)
-    except Exception:
-        import os as _os
-        _os.replace(src, dst)
+    """换名带重试（a602 起就有；原先失败后还会裸调 os.replace 再试一次）。备份镜像
+    读文件、安全软件扫描刚写完的 tmp 都会让 os.replace 短暂报 WinError 5——委托
+    app_state.replace_retry 的带上界模式。写的是凭据 / 配额标记，丢一次就没有备份。"""
+    import src.app_state as _st
+    _st.replace_retry(src, dst, budget=_st.REPLACE_WAIT)
 
 
 # ---- CLI 单跑（无 UI，便于调试）-------------------------------------

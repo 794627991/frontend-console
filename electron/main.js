@@ -37,7 +37,7 @@ app.commandLine.appendSwitch('remote-debugging-port', '9222');
 // 最小化更彻底——AI 的点击/输入被丢弃、截图挂死。两个开关：
 //   disable-backgrounding-occluded-windows  被其他窗口完全遮挡时不降优先级
 //   disable-renderer-backgrounding           渲染进程转后台时不被降级
-// **故意不开 disable-background-timer-throttling**（受控实验，见 AGENTS.md）：
+// **故意不开 disable-background-timer-throttling**（受控实验，数据见下）：
 // 它是全局的，会把工具自己主界面的 2s/5s/10s/30s 轮询在窗口最小化时也全速
 // 跑起来（白烧 CPU）。而 AI 浏览器视图在 will-attach-webview 里单独设了
 // backgroundThrottling=false——只这一条就够：实测「只关 guest 节流」时最小化
@@ -887,7 +887,7 @@ function openWindow(url) {
     // **只给 AI 浏览器视图设**，普通网页标签页（persist:webtabs）保持默认。
     // 官方类型声明（electron.d.ts 的 backgroundThrottling）说的是「同窗口里只要有
     // 一个 webContents 关了这个，**整窗的帧合成**都不再节流」——但受控实验实测
-    // （见 AGENTS.md）：定时器**不**跟着传播，主界面 setInterval 仍只有 3 次/3s、
+    // （数据见下）：定时器**不**跟着传播，主界面 setInterval 仍只有 3 次/3s、
     // rAF 0 次，只有 AI 浏览器 guest 自己是 30 次/3s。所以这个设置不会让主界面和
     // 普通网页标签在后台全速烧 CPU；反过来，它换来的是 guest 最小化后
     // visibilityState 仍为 visible（输入与截图都不需要额外唤醒，实测 25 秒深
@@ -1132,6 +1132,12 @@ function aibrRegister(gwc) {
 // 代价（实测，被控页 570x342、以约 62 帧/秒动画时各进程的单核占用）：主进程 +2~4%、GPU 与
 // 渲染进程 +1~3%（噪声量级）；静止页面不出帧、不花 CPU。全高清窗格按像素量大约放大十倍。
 // 只给 **AI 浏览器 guest**（aibrIds 里的）挂，普通网页标签页不动。
+// 做这类实验的纪律（都是踩出来的）：① 窗口被真人还原会污染结论——下结论前
+// 先核对「截图前窗口仍是 hidden」；② 以产品截图（Page.captureScreenshot）的耗时
+// 为准，别拿「订阅收到几帧」当活 / 死判据；③ 实验窗口被遮挡会整批出环境性失败
+// ——先看编排打印的「宿主可见性」观察行再下结论；④ 同名文件残留会让下载带
+// 序号，涉及下载的场景开头先清。实验只许在隔离环境里做（独立 CDP 口
+// FC_CDP_PORT + 独立 userData + FC_STATE_DIR），不得连真实壳的 9222。
 
 function aibrPost(path, body) {
   // 与后端 AI 浏览器登记表通信。失败返回 null（下次 attach 会重新登记）

@@ -20,6 +20,10 @@ edit_bp = Blueprint("editor", __name__)
 FILES_DIR = os.path.join(DATA_DIR, "files")
 # 图片目录：files/images（.note 粘贴/上传的图片落这里，笔记里存相对路径 images/xxx.png）
 IMAGES_DIR = os.path.join(FILES_DIR, "images")
+# 保存 / 改名换名撞上安全软件扫描（刚写完的 tmp 正被扫）时的等待上界（秒）。刻意比
+# 配置写回的 8 秒短：目标文件被用户用别的程序长期打开时，等多久都存不上，请求线程
+# 里应该尽快报错，而不是让界面卡住
+_SAVE_WAIT = 2.0
 
 # 文件名合法规则：禁路径分隔符与控制字符（目录切换交给未来的文件夹功能）
 _NAME_RE = re.compile(r'^[^\\/:*?"<>|\x00-\x1f]{1,120}$')
@@ -372,7 +376,10 @@ def _write_text_atomic(p, text, enc=None, bom=False):
     try:
         with open(tmp, "w", encoding=out_enc, newline="") as f:
             f.write(text)
-        os.replace(tmp, p)
+        # 刚写完的 tmp 可能正被安全软件扫描：短预算等一下。不给长预算——目标文件
+        # 被用户用别的程序开着时，等多久都存不上，应该尽快告诉他
+        from src.app_state import replace_retry
+        replace_retry(tmp, p, budget=_SAVE_WAIT)
     except Exception as e:
         try:
             if os.path.exists(tmp):
@@ -469,7 +476,8 @@ def ed_rename():
     if os.path.exists(pn):
         return jsonify({"ok": False, "err": "同名文件已存在"}), 409
     try:
-        os.replace(po, pn)
+        from src.app_state import replace_retry
+        replace_retry(po, pn, budget=_SAVE_WAIT)       # 同 _write_text_atomic：只等短暂占用
     except Exception as e:
         return jsonify({"ok": False, "err": str(e)}), 500
     return jsonify({"ok": True, "name": data.get("new").strip()})

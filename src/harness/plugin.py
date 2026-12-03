@@ -16,6 +16,16 @@ devtools_cdp / mcp_server）并入本域。本域因此横跨两个进程，按�
 
 CLAUDE_INLINE=1 时主进程用 load_all(None) 全部挂上（排障通道）。
 mcp_server / devtools_cdp / claude_conn / claude_sessions 是能力模块，没有 HTTP 面。
+
+积木 2.0（2026-12-03，能力按子模块登记——用户拍板）：别的域不再直接 import 本域，
+改走能力表 ``capability.require("harness", "<子模块>")``；本域挂载成功后才登记，
+harness 目录不在时消费方查不到、各自降级。两张能力表按进程隔离，所以——
+- 主进程侧的能力模块（claude_conn / claude_setup / skills_repo）由 harness-browser
+  登记（它是本域唯一的主进程插件；名字沿用的是 a721 的拆分，不另起插件）；
+- worker 侧的（consts / lifecycle / session）由 harness 登记，lanzi 机器人在同进程取用。
+requires 是「缺了本域就无法工作」的依赖，失败发生在挂载期：harness 的 session.py
+顶层 import eventlog（会话日志），harness-browser 的 ai_browser.py 顶层 import
+net.downloads（下载中心）。对代理 / lanzi 只是可选依赖，不写 requires。
 """
 from src.core.plugin import Plugin
 
@@ -54,6 +64,11 @@ PLUGINS = [
         name="harness",
         title="Claude Harness 会话",
         blueprints=("src.harness.routes:harness_bp",),
+        # session.py 顶层 import eventlog：会话日志是会话引擎的基座，缺了它本插件
+        # 整个导入不了。声明出来，eventlog 目录不在时由 registry 记「依赖缺失」并
+        # 级联跳过 lanzi（它 requires harness），而不是裸 ImportError
+        requires=("eventlog",),
+        provides=("consts", "lifecycle", "session"),   # lanzi 机器人取用（同在 worker）
         order=0,
         process="worker",
     ),
@@ -63,6 +78,11 @@ PLUGINS = [
         # 顺序沿用改造前 server.py 的手写注册：ai_browser → claude_setup
         blueprints=("src.harness.ai_browser:ai_browser_bp",
                     "src.harness.claude_setup:claude_setup_bp"),
+        # ai_browser.py 顶层 import net.downloads（AI 浏览器与网页标签页共用下载中心）
+        requires=("net",),
+        # 本域主进程侧的能力模块由这里登记：res 安装器（claude_setup / claude_conn）、
+        # 内置技能落位与 term 的本地 shell（skills_repo / claude_conn）经能力表取用
+        provides=("claude_conn", "claude_setup", "skills_repo"),
         process="main",
     ),
     Plugin(

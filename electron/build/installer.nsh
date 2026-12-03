@@ -28,6 +28,10 @@
 ; 只在用户勾选「删除用户数据」时由本文件清除）。
 ; 本文件必须保持 UTF-8 带 BOM（手工 makensis 对无 BOM 的中文 .nsh 报
 ; Bad text encoding，实测；electron-builder 流程两者皆可，BOM 防手工踩坑）。
+;
+; 改本文件前先通读各段注释——数据保障（上）、默认安装位置与两道守卫、安装目录
+; 规则、-WX 下的 warning 6001 / 6010、过程显示与各处实测事实都写在对应代码旁。
+; 两条总纪律：安装过程只给真实信息，不写固定文案；修 bug 不能顺手砍功能。
 
 !ifdef BUILD_UNINSTALLER
 ; Var 只在卸载器趟被引用——安装器趟不展开本文件的宏，无条件声明会触发
@@ -266,7 +270,7 @@ FunctionEnd
 ; 必须写在 customInit 宏体里（本文件先于模板解析，放顶层函数会引用未定义宏）。
 ; 另：向导形态下安装模式页的 LEAVE 会按模板重算默认目录（multiUser.nsh 的
 ; setInstallModePerUser），全新安装的目录页默认显示 C 盘——这是上游行为，本文件
-; 无法在「模式页 LEAVE 之后、目录页显示之前」插入；归档说明见 AGENTS。
+; 无法在「模式页 LEAVE 之后、目录页显示之前」插入。这是上游行为不是 bug，别修。
 !macro customInit
   Push $R0
   Push $R1
@@ -332,6 +336,9 @@ FunctionEnd
 ; 用 StrContains.nsh）在这里的顶层还不存在；放进宏体、由模板展开时才就绪。
 ; 整个宏体包在 allowToChangeInstallationDirectory 里：没有目录页时模板既不
 ; 定义 instFilesPre 也不会追加，无需接管。
+; 【目录选择页不许砍】package.json 的 allowToChangeInstallationDirectory 不许
+; 关——修 bug 不能顺手砍功能。上面的目录规则、默认位置与两道守卫由
+; tests/test_installer_dir_rule.py 静态钉着，改这几处的接线前先看它。
 ; 读的是 HKCU：本工程 perMachine=false、allowElevation=false，只有「当前用户」
 ; 一种安装身份（与 multiUser.nsh 的 setInstallModePerUser 同一个键）。
 !macro customPageAfterChangeDir
@@ -354,7 +361,8 @@ FunctionEnd
       Push $R0
       Push $R2
       ; 先去掉末尾的反斜杠（盘符根 D:\ 除外），否则模板会拼出
-      ; D:\AI\test\\frontend-console-shell 这种双斜杠路径；$R2 记下这个原值
+      ; D:\AI\test\\frontend-console-shell 这种双斜杠路径；$R2 记下这个原值。
+      ; 另：NSIS 给 $INSTDIR 赋值时会自动去掉末尾反斜杠。
       StrCpy $R2 $INSTDIR
       StrLen $R0 $INSTDIR
       ${If} $R0 > 3

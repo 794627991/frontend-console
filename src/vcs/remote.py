@@ -77,6 +77,8 @@ def _secret_key():
     明文」，不是抗有动机的离线破解（本机同目录本就有源码）。"""
     seed = ""
     try:
+        # 同进程但保留直接 import：fcpk 顶层依赖 pycryptodome，不让 res 插件 provides
+        # 它（缺依赖时会让整个资源域挂载失败）；这里拿不到就用下面的本机默认种子
         from src.res.fcpk import _password
         seed = _password()
     except Exception:
@@ -247,7 +249,9 @@ def _save(d):
     with _TXN_LOCK:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, p)
+        # 刚写完的 tmp 可能正被安全软件扫描：带上界等。上面那段历史说的「转正后
+        # JSON 损坏 → load() 按未配置处理整体清空」就是这份文件，换名不能再靠运气
+        _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
     with _CFG_LOCK:
         _CFG_CACHE.update(path=None, mtime=None, data=None)
 

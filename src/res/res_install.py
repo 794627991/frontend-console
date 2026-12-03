@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from src.core import capability as _cap
 
 # a595：fcpk 不再顶层导入——它带 pycryptodome（Crypto）依赖，顶层 import
 # 会让「缺 Crypto 的源码机器」连在线安装都起不来（在线安装根本不碰 .fcpk，
@@ -117,7 +118,7 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
     # 通道退役删除，但 _install_node_from/_install_git_from/_install_pydeps/
     # _download 里 27 处排障日志仍在走 _log。把 say 灌进它的 sink，这些
     # "msiexec 退出码 1603""改用免安装 zip""pip 尾部输出"才会显示在安装面板
-    from src.harness import claude_setup as _cs
+    _cs = _cap.require("harness", "claude_setup")
     # a325R（第2轮对抗审 P1）：保存旧值并在 finally 恢复。原来无条件置 None，
     # 且注入点在同 try 之外——inspect 失败 / FcpkReader 构造抛错时 finally 根本
     # 不执行，sink 永久残留指向已结束任务的 say，后续日志全灌进死回调。
@@ -341,7 +342,7 @@ def _install_electron(staging, say, force=False, prog=None):
 
 
 def _install_node(staging, say, force=False):
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     if not force and (shutil.which("node.exe") or shutil.which("node")):
         say("· Node 已存在，跳过")
         return False
@@ -357,7 +358,7 @@ def _install_node(staging, say, force=False):
 
 
 def _install_git(staging, say, force=False):
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     if not force and cs._git_ok():
         say("· Git 已存在，跳过")
         return False
@@ -403,7 +404,7 @@ def _install_codegraph(staging, say, force=False, prog=None):
     if os.path.isdir(dst):
         bak = dst + ".old-%d" % int(time.time())
         try:
-            os.replace(dst, bak)
+            _rename_wait(dst, bak, _RENAME_WAIT_OLD, say)    # 挪开撞上扫描时等；真在运行等多久都没用
         except OSError as e:
             raise InstallError("无法替换现有 codegraph（可能正在运行）：%s" % e)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -424,7 +425,7 @@ def _install_codegraph(staging, say, force=False, prog=None):
             if os.path.isdir(dst):
                 _sh2.rmtree(dst, ignore_errors=True)
             if bak and os.path.isdir(bak):
-                os.replace(bak, dst)   # 失败自动搬回（claude B4 同款）
+                _rename_wait(bak, dst, _RENAME_WAIT_OLD, say, op=os.rename)   # 失败自动搬回（claude B4 同款）
                 say("  安装失败，已还原原有 codegraph")
             else:
                 say("  安装失败，已清除残缺副本")
@@ -452,7 +453,7 @@ def _install_claude(staging, say, force=False, prog=None):
       link 语义在同卷用 os.link（跨卷自动退化 copy2）。
     - 补 _verify_claude_runs 硬验证：装上≠能跑，装坏的必须报错而不是报成功。
     """
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     src = os.path.join(staging, "claude-code")
     if not os.path.isdir(os.path.join(src, "bin")):
         raise InstallError("包内无 claude-code 目录（或含 bin 子目录）")
@@ -473,7 +474,7 @@ def _install_claude(staging, say, force=False, prog=None):
         bak = dst + ".old-%d" % int(time.time())
         say("  现有安装已备份 → %s" % os.path.basename(bak))
         try:
-            os.replace(dst, bak)
+            _rename_wait(dst, bak, _RENAME_WAIT_OLD, say)    # 挪开撞上扫描时等；真在运行等多久都没用
         except OSError as e:
             raise InstallError("无法替换现有 claude-code（可能正在运行）：%s" % e)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -491,7 +492,7 @@ def _install_claude(staging, say, force=False, prog=None):
         cs._make_npm_shims(dst)
         cs._ensure_npm_path()
         try:
-            import src.harness.claude_conn as cc
+            cc = _cap.lookup("harness", "claude_conn")
             cc._exe_cache = None
         except Exception:
             pass
@@ -506,8 +507,9 @@ def _install_claude(staging, say, force=False, prog=None):
             try:
                 if os.path.isdir(dst):
                     import time as _t
-                    os.replace(dst, dst + ".broken-%d" % int(_t.time()))
-                os.replace(bak, dst)
+                    _rename_wait(dst, dst + ".broken-%d" % int(_t.time()),
+                                 _RENAME_WAIT_OLD, say)
+                _rename_wait(bak, dst, _RENAME_WAIT_OLD, say, op=os.rename)   # 正式位置被占就得失败，不盖
                 say("  已回滚到原有安装")
             except OSError as e:
                 say("  回滚失败：%s（原备份仍在 %s）" % (e, bak))
@@ -578,7 +580,7 @@ def _copy_tree_with_links(src, dst, progress=None):
 
 
 def _install_pydeps(staging, say, force=False):
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     d = os.path.join(staging, "pydeps")
     if not os.path.isdir(d):
         return False
@@ -752,10 +754,15 @@ def _sweep_doc_tool_leftovers(kind, say):
             continue
         if name.startswith(kind + ".old-") and not os.path.isdir(dst):
             try:
-                os.rename(p, dst)
+                # 带上界重试，不能裸调：目录里有文件正被安全软件扫（刚落盘的 exe 要扫
+                # 好几秒）时改名整个目录报 WinError 5，一次失败就把用户唯一还能用的旧
+                # 版本留在了备份里（2026-12-03 全量测试偶发红实锤：刚建的 pandoc.exe
+                # 正被扫，rename 失败被静默吞掉）
+                _rename_wait(p, dst, _RENAME_WAIT_OLD, say, op=os.rename)
                 say("· 上次安装中断了，先把原来的 %s 放回 %s" % (kind, dst))
             except OSError:
-                pass                      # 搬不回去就留着，下面的安装照常进行
+                say("· 上次安装中断了，原来的 %s 没能放回 %s（可能正被占用）——"
+                    "它还在 %s 里，本次安装照常放进新的" % (kind, dst, p))
             continue
         shutil.rmtree(p, ignore_errors=True)
         if os.path.exists(p):
@@ -1449,8 +1456,10 @@ def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
                                    % (label, want[:12], got[:12]))
             with open(done + ".tmp", "w", encoding="utf-8") as f:
                 f.write(got)
-            os.replace(part, dst_file)      # 到这里才算一份完整的包
-            os.replace(done + ".tmp", done)
+            # 带上界重试：刚写完的包可能正被安全软件扫描，裸调 os.replace 报 WinError 5
+            # 会落进下面的清理、把校验已经通过的包删掉——用户看到「下载失败」，重下几十上百 MB
+            _rename_wait(part, dst_file, _RENAME_WAIT_NEW, say)
+            _rename_wait(done + ".tmp", done, _RENAME_WAIT_OLD)
         except BaseException:
             for p in (part, done + ".tmp"):
                 _rm(p)                      # 没下完 / 没校验过的不留
@@ -1597,12 +1606,12 @@ def _dedup(seq):
 
 def cs_node_candidates():
     """node 安装器候选 URL（镜像档位序）——claude_setup 单一真源。"""
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     return cs._node_msi_candidates()
 
 
 def cs_git_candidates():
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     return cs._git_exe_candidates()
 
 
@@ -1624,7 +1633,7 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
     - pydeps：源码形态 pip 逐源装；exe 形态不支持（引导离线包）
     - bili/onlyoffice：无稳定直链，skipped 指路离线包
     """
-    from src.harness import claude_setup as cs
+    cs = _cap.require("harness", "claude_setup")
     say = log or (lambda _m: None)
     # 镜像计划先说清楚（用户定调「优先镜像加速，给出提示」）——安装面板
     # 日志首行即当前下载源策略，改档后这里跟着变
@@ -1801,7 +1810,7 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                     # （server 状态接口、前端打开 Claude 会话）解析一次就把
                     # 旧路径重新填回缓存，装后 probe 复用的还是它。
                     try:
-                        import src.harness.claude_conn as _cc
+                        _cc = _cap.lookup("harness", "claude_conn")
                         _cc._exe_cache = None
                     except Exception:
                         pass

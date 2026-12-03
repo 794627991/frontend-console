@@ -175,6 +175,11 @@ def _extract_plugins(mod, mod_name: str) -> List[Plugin]:
         if not isinstance(p, Plugin):
             raise TypeError("%s 的 PLUGIN/PLUGINS 元素须为 Plugin 实例，收到 %r"
                             % (mod_name, type(p).__name__))
+        # 记下「属于哪个域包」（src.harness.plugin → src.harness）：provides 要靠它
+        # 把子模块名拼成可导入的路径、并取该域的 EXPORTS 核对。同一个 Plugin 实例
+        # 可能被 discover 多次（测试），重复赋同值无妨
+        object.__setattr__(p, "domain", mod_name[: -len(".plugin")]
+                           if mod_name.endswith(".plugin") else mod_name)
         out.append(p)
     if not out:
         raise ValueError("%s 必须定义 PLUGIN 或 PLUGINS" % mod_name)

@@ -909,7 +909,9 @@ def api_office_ds_callback():
                 bak = q + ".bak"
                 if not os.path.isfile(bak):
                     shutil.copy2(q, bak)
-                os.replace(tmp, q)
+                # 刚拉下来的文件可能正被安全软件扫描：带上界等。这里一失败用户在
+                # OnlyOffice 里的编辑就没写回本地文件（那边有、这边没有）
+                _st.replace_retry(tmp, q, budget=_st.REPLACE_WAIT)
         return jsonify({"error": 0})
     except Exception:
         return jsonify({"error": 1})
@@ -1853,10 +1855,11 @@ def api_theme():
                         # ——localStorage 跨启动（端口必变）必丢，恢复从未生效
                         "web_session": _web_session_clean(cfg.get("web_session")),
                         "close_to_tray": bool(cfg.get("close_to_tray", True)),
-                        # 2026-11-24 AI 浏览器总开关（缺省开）：AI 操作网页时显示在
-                        # Claude 对话右侧分屏；关闭后 browser_* 与 devtools_* 默认目标不可用
-                        "ai_browser_enabled": bool(cfg.get("ai_browser_enabled", True)),
                         "tray_prompt_shown": bool(cfg.get("tray_prompt_shown", False)),
+                        # 这里原有 AI 浏览器的总开关键（设置页「AI 浏览器」开关）。2026-12-03
+                        # 用户令：AI 浏览器是常驻功能，不需要额外配置和控制——那个键
+                        # 不再读也不再写。老 config 里残留的值（哪怕是 false）没有任何
+                        # 代码再看，留着无害，不做迁移。
                         # 这里原有 claude_ui_mode（顶栏 Claude 按钮按它分派：harness /
                         # cli=内嵌终端）。2026-12-01 用户令：内嵌终端这种打开方式退役，
                         # 按钮固定开 harness，这个键不再读也不再写。老 config 里残留的
@@ -1979,9 +1982,7 @@ def api_theme():
     _tk = {}
     if "close_to_tray" in data:
         _tk["close_to_tray"] = bool(data["close_to_tray"])
-    # 2026-11-24 AI 浏览器总开关（src/harness/ai_browser.py 每次操作现读，保存即生效）
-    if "ai_browser_enabled" in data:
-        _tk["ai_browser_enabled"] = bool(data["ai_browser_enabled"])
+    # AI 浏览器的总开关键 2026-12-03 随设置页那一块一起退役，见 GET 分支
     if "tray_prompt_shown" in data:
         _tk["tray_prompt_shown"] = bool(data["tray_prompt_shown"])
     # 这里原有一段按 claude_ui_mode（harness / cli）落盘并校验取值的分支，
@@ -3029,7 +3030,10 @@ def _mig_copy_atomic(sf, df):
     tmp = "%s.migtmp.%d.%d" % (df, os.getpid(), time.time_ns() % 10**9)
     try:
         shutil.copy2(sf, tmp)
-        os.replace(tmp, df)
+        # 刚拷完的文件可能正被安全软件扫描：带上界等。迁移是成千上万个刚写完的
+        # 文件逐个换名，被扫中的概率是累积的；换名一失败，finally 就把拷好的 tmp
+        # 删掉——这个文件没迁过去，整个迁移也中断
+        _st.replace_retry(tmp, df, budget=_st.REPLACE_WAIT)
     finally:
         try:
             if os.path.exists(tmp):

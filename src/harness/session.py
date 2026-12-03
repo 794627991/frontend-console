@@ -14,7 +14,8 @@ from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
 from .roles import design_limit, install_roles_agents, roles_bridge_text
 from .askmcp import _ask_mcp_cfg_path
 from .audit import _AUDIT_EDIT_TOOLS, _AUDIT_MSG_PREFIX, _audit_dispatch_role, _audit_hook_settings_path, _audit_lines, _audit_log_append
-from .bridges import TOKEN_RULES, _bridge_fp, ask_bridge_text, confirm_bridge_text, vision_bridge_text
+from .bridges import (TOKEN_RULES, _bridge_fp, ai_browser_bridge_text, ask_bridge_text,
+                      confirm_bridge_text, vision_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
@@ -23,6 +24,7 @@ from .models import available_models
 from .prompts import _collect_system_prompt
 from .transcript import re_title, _trace_append
 from .vision import _cleanup_peer_reg, _model_vision_mode_dual, _vision_load
+from src.core import capability as _capability
 
 
 # ---- from claude_harness.py:1036 (HarnessSession) ----
@@ -245,7 +247,7 @@ class HarnessSession:
         # 起进程前自愈：base_url 若指向自家代理但代理没在跑（上次强杀残留），
         # claude 读到死端口会全部请求失败——先恢复直连再 Popen（幂等，直连零开销）
         try:
-            from src.net.proxy import ensure_direct_if_proxy_down
+            ensure_direct_if_proxy_down = _capability.lookup("net", "proxy").ensure_direct_if_proxy_down
             ensure_direct_if_proxy_down("claude_start")
         except Exception:
             pass
@@ -308,7 +310,8 @@ class HarnessSession:
                      TOKEN_RULES,
                      roles_txt,
                      vision_bridge_text(eff_model, self.model),
-                     ask_bridge_text()]
+                     ask_bridge_text(),
+                     ai_browser_bridge_text()]   # 常驻功能：每条会话都带（无开关）
             if self.permission == "confirm":
                 parts.append(confirm_bridge_text())
             sys_prompt = "\n\n".join(p for p in parts if p)
@@ -557,7 +560,7 @@ class HarnessSession:
         判定：hiklink 单例记着的 harness sid 就是本会话（controller 在但
         sid 对不上=GUI 会话，不能静默换会话）。"""
         try:
-            from src.lanzi import bot as hb
+            hb = _capability.lookup("lanzi", "bot")
             ctl = hb._controller
             return bool(ctl and ctl._sid and ctl._sid == self.sid)
         except Exception:
@@ -977,7 +980,7 @@ class HarnessSession:
         # 就重启进程换新配置（有 session_id 则复活续上下文，本条照常发）。
         if self.alive and not self.busy:
             try:
-                from src.net.proxy import ensure_direct_if_proxy_down
+                ensure_direct_if_proxy_down = _capability.lookup("net", "proxy").ensure_direct_if_proxy_down
                 if ensure_direct_if_proxy_down("claude_send"):
                     with self._start_lock:      # kill+revive 原子对（重入子调用同锁）
                         self.kill_proc(quiet=True)

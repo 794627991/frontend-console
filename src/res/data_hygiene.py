@@ -16,6 +16,7 @@ import os
 import stat
 import threading
 import time
+from src.core import capability as _cap
 
 UPLOADS_MAX_AGE_S = 180 * 24 * 3600      # 半年
 UPLOADS_MAX_BYTES = 1 << 30              # 1GB
@@ -32,7 +33,13 @@ DOWNLOAD_AGE_OPTIONS = LOG_AGE_OPTIONS
 def uploads_dir():
     # v3.5.94（轻审R1-1）：复用 harness/consts._UPLOAD_DIR 单一源——此前两处
     # 独立拼 STATE_DIR/harness_uploads，任一侧改址即清理与上传目标分家
-    from src.harness.consts import _UPLOAD_DIR
+    # 跨进程按需导入：consts 是 worker 侧模块，主进程这边直接 import（两张能力表
+    # 按进程隔离，查不到）。harness 域不在时按它的现值拼同一个路径，清理照样能定位
+    try:
+        from src.harness.consts import _UPLOAD_DIR
+    except ImportError:
+        from src import app_state as st
+        return os.path.join(st.STATE_DIR, "harness_uploads")
     return _UPLOAD_DIR
 
 
@@ -193,7 +200,7 @@ def _dl_recycle(p):
     回收站不可用或操作失败时**不删**：下载的是用户的文件，宁可这一项清不掉，
     也不退回永久删除。返回是否成功。"""
     try:
-        from src.editor.file_tree import _recycle_to_trash
+        _recycle_to_trash = _cap.lookup("editor", "file_tree")._recycle_to_trash
         ok, _err = _recycle_to_trash(p)
         return bool(ok)
     except Exception:
@@ -506,7 +513,7 @@ def manual_clean(target, mode, days=None):
         # policy 与 all 等价（整库删除，没有"部分保留"语义）；清后让查询
         # 缓存失效，跳转自动回到 no-index 态
         import shutil as _sh2
-        from src.editor import nav_index as _ni
+        _ni = _cap.lookup("editor", "nav_index")
         root = os.path.join(st.DATA_DIR, "nav")
         if os.path.isdir(root):
             before = _dir_size(root)

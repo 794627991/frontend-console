@@ -18,6 +18,7 @@ import sys
 import tempfile
 
 from src import app_state as _st
+from src.core import capability as _cap
 
 # 统一资源清单（唯一真源：后端探测、前端呈现、离线包表三者同口径）
 MANIFEST = [
@@ -105,9 +106,11 @@ def probe_git():
 
 
 def probe_claude():
+    cc = _cap.lookup("harness", "claude_conn")     # harness 域不在 = 没装 Claude CLI
+    if cc is None:
+        return "missing", "", ""
     try:
-        from src.harness.claude_conn import _resolve_claude_exe, ClaudeNotFoundError
-        exe, _shim = _resolve_claude_exe()
+        exe, _shim = cc._resolve_claude_exe()
         # a452（审计 P1）：能解析到路径 ≠ 能跑。npm update 中途失败会把包写成
         # 半成品（入口被删/替换中），此时 _resolve 仍能命中缓存里的旧路径，
         # 装完照报成功、CLI 实际不可用。要求 --version 真有输出才算 ok。
@@ -222,8 +225,13 @@ def _electron_needed():
     后端 `_internal\\src\\` 换成明文源码，壳一模一样。所以 `install_mode()`
     是 "debug" 或 "setup" 都不需要这项；只有 "dev"（源码 run.bat 起壳，
     要 electron\\node_modules\\electron\\dist）需要。"""
-    from src.sys.updater import install_mode         # 惰性导入：避开模块加载顺序牵连
-    return install_mode() == "dev"
+    # lookup 而不是 require：本函数在 probe_all 的主循环里、不在单项探测的 try 内，
+    # require 会让 sys 域缺席时的整轮探测直接抛错。判不出安装形态时按「需要」列
+    # 出来——宁可多列一项，不能漏掉源码形态的真实缺失
+    upd = _cap.lookup("sys", "updater")
+    if upd is None:
+        return True
+    return upd.install_mode() == "dev"
 
 
 _PROBES = {"electron": probe_electron,
@@ -232,8 +240,8 @@ _PROBES = {"electron": probe_electron,
            "pydeps": probe_pydeps, "bili": probe_bili}
 
 def _probe_codegraph():
-    from src.editor import nav_codegraph as _ncg
-    if _ncg.available():
+    _ncg = _cap.lookup("editor", "nav_codegraph")
+    if _ncg and _ncg.available():       # editor 域不在：codegraph 的探测与注册都归它，按未装报
         _v = ""
         try:
             # 版本路径抄 res_install._ver 惯例：dirname(exe)/lib/package.json
@@ -315,7 +323,7 @@ _DOCENV_PROBE = (
 
 def _doc_tool_exe(key, missing_msg):
     """取工具入口路径；不在就报缺失。返回 (exe, 缺失时的三元组或 None)。"""
-    from src.doc import doc_tools as _dt
+    _dt = _cap.require("doc", "doc_tools")
     exe = _dt.tool_paths()[key]
     if not os.path.isfile(exe):
         return exe, ("missing", "", missing_msg)
@@ -346,7 +354,9 @@ def probe_docenv():
     跑通了但有缺的才算 missing，detail 里写清缺哪一部分、为什么。
     导入超时给 40 秒（原来是 120）：正常几秒，首次建 matplotlib 字体缓存也就
     十几秒；MCP 的 doc_tools_status 只等 45 秒，等更久 AI 那边先超时。"""
-    from src.doc import doc_tools as _dt
+    _dt = _cap.lookup("doc", "doc_tools")
+    if _dt is None:                     # doc 域不在：文档运行时归它管，按缺失报
+        return "missing", "", "doc 域未安装，文档工具不可用"
     p = _dt.tool_paths()["fc_python"]
     if not os.path.isfile(p):
         return "missing", "", "缺 fc-python.exe（文档运行时没做好）"
@@ -660,7 +670,7 @@ def _pop_state(key):
             tmp = p + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(cur, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, p)
+            _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)   # 刚写完的 tmp 可能正被扫：带上界等
         except OSError:
             pass
 
@@ -677,7 +687,7 @@ def _write_state(d):
             tmp = p + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(cur, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, p)
+            _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)   # 同 _pop_state
         except OSError:
             pass
 

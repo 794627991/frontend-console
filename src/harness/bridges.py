@@ -53,6 +53,38 @@ def confirm_bridge_text():
         "用户拒绝或取消时不要绕过：改用只读方式继续，或说明无法继续的原因。"
     )
 
+
+# ---- AI 浏览器引导段（2026-12-03 用户令：用法跟着工具走）----
+
+
+def ai_browser_bridge_text():
+    """「AI 浏览器」引导段：每个会话都注入。
+
+    模型默认不知道本工具自带浏览器——它是一组 MCP 工具，名字里看不出来头；
+    不显式告知，模型要么不去看页面，要么为此另装 Playwright / 拉起 Chrome。
+    与 ask_bridge_text 同一个理由。这里只放「有这个东西、什么时候用、怎么
+    起步」；完整用法是内置技能 fc-ai-browser（skills/ai-browser/SKILL.md，每条
+    会话启动同步到用户技能目录）。工具清单变了要两边一起改：
+    tests/test_ai_browser.py 第 16 节拿 mcp_server._TOOLS 对照这里和技能正文。
+    """
+    return (
+        "【AI 浏览器】\n"
+        "本工具自带浏览器：页面显示在 AI 会话右侧的分屏里，用户能看着你操作，"
+        "窗口最小化时也能用。要看网页、操作网页、验证自己改的页面，都用它，"
+        "不要为此另装 Playwright 或拉起 Chrome。它是一组 MCP 工具，全名前缀是 "
+        "mcp__serial-console-pro__browser_，下面的短名拼在它后面：navigate 打开"
+        "网址、dom 按选择器列出元素、click / type / press 操作、screenshot 截图"
+        "（返回路径，用 Read 看）、console / network 看报错与请求、eval 执行 JS、"
+        "wait 等待、back / forward / reload 导航、downloads 取下载结果。\n"
+        "- 典型顺序：navigate → dom 定位 → click / type → screenshot 或 console 验证。\n"
+        "- 验证前端控制台自己的界面：打开环境变量 FC_BACKEND_URL（端口每次启动都会"
+        "变，不要记忆）；改完前端代码必须 reload 再看——不重载时页面跑的还是旧"
+        "代码，看到什么都不能当结论。\n"
+        "- 截图迟迟不返回：多半是用户把工具窗口最小化了，如实告诉用户「请把工具"
+        "窗口点到前面」，不要反复重试。\n"
+        "- 各工具的参数、完整流程与已知限制见技能 fc-ai-browser，第一次用之前先读它。"
+    )
+
 # ---- from claude_harness.py:387 (TOKEN_RULES) ----
 
 
