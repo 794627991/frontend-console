@@ -33,7 +33,7 @@ function mcpPopHtml() {
 
 /** 打开 MCP 弹层。anchor 是输入卡上的「MCP」钮，窄屏下是「⋯」钮。 */
 function mcpPopOpen(anchor) {
-  if (!anchor || typeof openPop !== 'function') return;
+  if (!anchor) return;
   const p = openPop('mcp', anchor, mcpPopHtml());
   p.querySelectorAll('[data-mcp-sheet]').forEach(t => {
     t.onclick = () => {

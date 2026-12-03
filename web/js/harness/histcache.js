@@ -90,7 +90,7 @@ import { _hgEntryCursorReset } from './store.js';
     // 行走 dispatch 进 entries，游标重置后随渲染循环重画（不清=F5 后游标
     // 已在尾、杂项行全部消失）
     if (_HG.proj) { _HG.proj.entries = []; }
-    if (typeof _hgEntryCursorReset === 'function') _hgEntryCursorReset();
+    _hgEntryCursorReset();
     // v3.5.193（用户定调「主窗口本身就限制 20 回合，至于全量渲染吗；重渲染
     // 效果比流式好」）：渲染窗口=最近 TURN_N=20 回合（从尾回扫数 user 行，
     // 第 21 个 user 行=窗口起点天然对齐回合头；不足 20 回合全渲）——与
@@ -239,7 +239,7 @@ if (l && l.live) l.live = 0;   // 398-P5b：重放归一（live 动画/流式语
             if (!d.agentsRpl.some(x => x.agentId === _ra)) {
               const _msg = String((l.input || {}).message || '').trim().slice(0, 40);
               d.agentsRpl.push({
-                type: 'SendMessage', desc: (typeof _peerDesc === 'function' ? _peerDesc((l.input || {}).to, _msg) : (_msg || '')),
+                type: 'SendMessage', desc: _peerDesc((l.input || {}).to, _msg),
                 t0: 0, done: true, doneAt: l.ts ? (Date.parse(l.ts) || 0) : 0,
                 replay: true, agentId: _ra });
               if (d.agentsRpl.length > 50) d.agentsRpl.shift();
@@ -345,7 +345,7 @@ if (l && l.live) l.live = 0;   // 398-P5b：重放归一（live 动画/流式语
         // v4（a24）：尾窗重放时 lines 缺头部——totalTurns 优先读服务端全量
         // 真源（v4bridge 从 snapshot.turnsTotal 挂 _HG.histArchiveTurns），
         // 否则「前 N 轮已归档」永远数出窗内裁剪量（实测恒「前 1 轮」）
-        const _srcTotal = (typeof _HG !== 'undefined' && _HG.histArchiveTurns > 0)
+        const _srcTotal = _HG.histArchiveTurns > 0
           ? _HG.histArchiveTurns : null;
         for (const l of lines)
           if (l && l.role === 'user' && String(l.text || '').trim()) totalTurns++;
@@ -372,7 +372,7 @@ _hgRailSync(); } catch (_) {}
       // 409：整窗换入把 .hg-spin-row（flow 直子）清掉了——重渲后幂等恢复
       // 「正在执行…」转圈（用户实锤「正在执行的转圈图标没有了」；此前只有
       // 快照路径 sessions:412 补，主渲染路径漏；幂等：busy=false 时为 no-op）
-      try { if (typeof _hgSpinShow === 'function') _hgSpinShow(!!_HG.busy); } catch (_) {}
+      try { _hgSpinShow(!!_HG.busy); } catch (_) {}
     }
   }
   // v3.2.22（用户实锤「切走再切回，子代理目录点不开」）：快照恢复路径不跑
@@ -402,7 +402,7 @@ _hgRailSync(); } catch (_) {}
         if (_ra && !d.agentsRpl.some(x => x.agentId === _ra)) {
           const _msg = String((l.input || {}).message || '').trim().slice(0, 40);
           d.agentsRpl.push({
-            type: 'SendMessage', desc: (typeof _peerDesc === 'function' ? _peerDesc((l.input || {}).to, _msg) : (_msg || '')),
+            type: 'SendMessage', desc: _peerDesc((l.input || {}).to, _msg),
             t0: 0, done: true, doneAt: l.ts ? (Date.parse(l.ts) || 0) : 0,
             replay: true, agentId: _ra });
           if (d.agentsRpl.length > 50) d.agentsRpl.shift();
@@ -416,7 +416,7 @@ _hgRailSync(); } catch (_) {}
     // v4（a23）：投影模式 histAll 只由 v4bridge 写——V3 fetch 链覆盖 histAll
     // 会把 transcript 语义（images=计数数字）混进投影语义（images=路径数组），
     // 两套语义打架产「📄 1」假文件 chip（用户实测 a22）
-    if (typeof _HG !== 'undefined' && _HG.v4Cur) return null;
+    if (_HG.v4Cur) return null;
     try {
       const r = await fetch(`/api/harness/transcript?sid=${encodeURIComponent(sidAt)}`);
       const j = await r.json();

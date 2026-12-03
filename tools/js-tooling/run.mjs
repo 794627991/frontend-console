@@ -13,7 +13,7 @@
 //   node tools/js-tooling/run.mjs analyze [--json]    前端模块图体检（守卫与依赖图工具共用它）
 //   node tools/js-tooling/run.mjs regress [--check]   生成回归受控入口 web/js/regress.js
 //   node tools/js-tooling/run.mjs shell               壳桥两侧对照（preload fcShell ↔ core/shell.js）
-//   node tools/js-tooling/run.mjs guards [--all]     列出恒真的 import 守卫（不阻断）
+//   node tools/js-tooling/run.mjs guards [--all|--check|--json]  恒真 import 守卫检测（--check 阻断）
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';   // 顶层导入：test 任务也要用（原先只在 lint:baseline 分支里块级导入，test 必报 fs is not defined）
 import path from 'node:path';
@@ -79,9 +79,9 @@ if (task === 'lint') {
   const code = await run(process.execPath, [path.join(HERE, 'shell-bridge.mjs')], {});
   process.exit(code);
 } else if (task === 'guards') {
-  // 列出恒真的 import 守卫（classic 时代的加载顺序防御，ESM 下恒真）。只列出，不阻断
-  const { fileURLToPath } = await import('node:url');
-  await run(process.execPath, [path.join(HERE, 'dead-guards.mjs'), ...process.argv.slice(3)], {});
+  // 恒真的 import 守卫（classic 时代的加载顺序防御，ESM 下恒真）。--check 阻断回潮
+  const code = await run(process.execPath, [path.join(HERE, 'dead-guards.mjs'), ...process.argv.slice(3)], {});
+  process.exit(code);
 } else {
   console.error('未知任务：' + task + '（可用：lint / lint:baseline / test / analyze / regress / shell / guards）');
   process.exit(2);

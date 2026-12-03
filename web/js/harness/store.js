@@ -131,7 +131,7 @@ import { _hgProjInit, _hgReduce } from './reducer.js';
           // 先到，此处认组不重建；排队发时此处是唯一建立点。hist 重放
           // （live=false）不触发
           if (e.live) {
-            try { if (typeof phResume === 'function') phResume(true); } catch (_) {}
+            try { phResume(true); } catch (_) {}
             try { setBusy(true); } catch (_) {}
           }
           break;

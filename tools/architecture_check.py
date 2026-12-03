@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-POLICY = os.path.join(ROOT, "docs", "archive", "architecture-policy.yaml")  # a130 根目录归档后随迁
+POLICY = os.path.join(ROOT, "docs", "规范", "architecture-policy.yaml")  # 2026-12-03 文档归档整理：自 docs/archive/ 迁入 docs/规范/
 BASELINE = os.path.join(ROOT, ".architecture-baseline.json")
 
 

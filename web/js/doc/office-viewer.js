@@ -77,10 +77,8 @@ async function openOfficeFile(path) {
   // a302：Office 文件也记入最近打开（用户实锤：word/excel/ppt 打开后最近列表
   // 不显示——_recentAdd 只在编辑器/拖拽文本路径调用，office 分发早于它们）。
   // kind:'office' 交给 openRecentItem → openDroppedFile → 再回 openOfficeFile（闭环）
-  if (typeof _recentAdd === 'function') {
-    _recentAdd({ type: 'file', key: 'file:' + path, label: name,
-      data: { kind: 'office', name, path, extPath: path } });
-  }
+  _recentAdd({ type: 'file', key: 'file:' + path, label: name,
+    data: { kind: 'office', name, path, extPath: path } });
 
   if (kind === 'pdf') {
     // PDF Pro：专用 UI（工具栏+侧栏+虚拟化页面区）。A01：pdf 链保持现有库不动。
@@ -144,7 +142,7 @@ async function openOfficeFile(path) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
   termArea.appendChild(wrap);
   switchTab(portId);
 
@@ -411,7 +409,6 @@ function _ovDocxBindZoom(body, container, conn) {
       else s.style.marginBottom = Math.round(16 - (s.offsetHeight || 1123) * (1 - pct / 100) / 2) + 'px';
     });
     if (conn) conn._docxZoom = pct;
-    if (typeof showBanner === 'function') { /* 不打横幅，避免刷屏 */ }
   };
   let t = 0;
   body.addEventListener('wheel', (e) => {

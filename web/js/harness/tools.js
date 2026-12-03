@@ -545,7 +545,7 @@ import { _hgAg } from './registry.js';
     const _rb = _HG.rowById || {};
     let row = _rb[pid];
     if (!row) {
-      const a = typeof _hgAg === 'function' ? _hgAg(pid) : null;
+      const a = _hgAg(pid);
       if (a) row = _rb[a.taskId] || _rb[a.agentId];
       // a91：aidKey 反查补腿——刷新/切回后 rowById 只有 call tid 键（aid
       // 键靠镜像事件写，冷启动窗口缺），档案解析出的 taskId 是 agentId
@@ -578,8 +578,8 @@ import { _hgAg } from './registry.js';
   // 归一（与 _subBlkGet 认段同源思路，不依赖窗格 tab 存活）
   function _hgAgCnt(pid, think, tool) {
     // 冷查询批2：单点解析（旧 agentId/taskId 双向扫描退役）
-    const a = (typeof _hgAg === 'function' ? _hgAg(pid) : null)
-           || (typeof _subTid === 'function' ? (_HG.agents || {})[_subTid(pid)] : null);
+    const a = _hgAg(pid)
+           || (_HG.agents || {})[_subTid(pid)];
     if (a) { a.thinkN = (a.thinkN || 0) + (think || 0); a.toolN = (a.toolN || 0) + (tool || 0); }
   }
   // v3.5.142（用户实锤「派出去就完成」）：后台子代理派发 ack 守卫——

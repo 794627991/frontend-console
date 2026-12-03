@@ -58,7 +58,7 @@ import { tsSearchIn } from './tree-search.js';
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const j = await r.json();
       if (!j.ok) { showBanner(j.err || '操作失败', 4000, true); return null; }
-      if (j.parent && typeof treeInvalidate === 'function') treeInvalidate(j.parent);
+      if (j.parent) treeInvalidate(j.parent);
       if (okMsg) showBanner(okMsg, 2400);
       return j;
     } catch (e) { showBanner('操作失败: ' + e, 4000, true); return null; }
@@ -85,7 +85,7 @@ import { tsSearchIn } from './tree-search.js';
         if (c.tab) c.tab.title = c.extPath;
       }
     }
-    if (typeof treeDecoRefresh === 'function') treeDecoRefresh();
+    treeDecoRefresh();
   }
   function tabsAfterDelete(delP) {
 
@@ -96,7 +96,7 @@ import { tsSearchIn } from './tree-search.js';
         try { tabClose(pid); } catch (_) {}
       }
     }
-    if (typeof treeDecoRefresh === 'function') treeDecoRefresh();
+    treeDecoRefresh();
   }
 
   // ---- 删除（统一入口：确认弹窗 + 回收站 + tab 联动）----
@@ -184,7 +184,7 @@ import { tsSearchIn } from './tree-search.js';
     const IH = 20;   // 输入框高（行 22 内嵌）
     const top = overlay ? rowTop + Math.max(1, Math.round((rowH - IH) / 2))
                         : rowTop + rowH + 1;
-    const pad = (typeof _tvPad === 'function' ? _tvPad(overlay ? r.depth : r.depth + 1) : 6 + r.depth * 14);
+    const pad = _tvPad(overlay ? r.depth : r.depth + 1);
     const inp = document.createElement('input');
     inp.value = initial || '';
     inp.placeholder = overlay ? '' : '输入名称，Enter 确认';
@@ -203,7 +203,7 @@ import { tsSearchIn } from './tree-search.js';
       const v = inp.value.trim();
       inp.remove();
       if (ok && v) onOk(v);
-      if (typeof _tvPaint === 'function') _tvPaint();
+      _tvPaint();
     };
     inp.addEventListener('keydown', e => {
       e.stopPropagation();
@@ -237,7 +237,7 @@ import { tsSearchIn } from './tree-search.js';
       const v = inp.value.trim();
       inp.remove();
       if (ok && v) onOk(v);
-      if (typeof _tvPaint === 'function') _tvPaint();
+      _tvPaint();
     };
     inp.addEventListener('keydown', e => {
       e.stopPropagation();
@@ -253,7 +253,7 @@ import { tsSearchIn } from './tree-search.js';
   async function prepDirForCreate(dir) {
     const T = _TV;
     if (!T) return;
-    if (!T.open.has(dir) && typeof _tvExpand === 'function') _tvExpand(dir);
+    if (!T.open.has(dir)) _tvExpand(dir);
     for (let i = 0; i < 25 && !T.cache.has(dir); i++)
       await new Promise(r => setTimeout(r, 100));
     await new Promise(r => setTimeout(r, 60));
@@ -302,18 +302,16 @@ import { tsSearchIn } from './tree-search.js';
         smartOpen && smartOpen(path, 'auto') });
       // a260（用户实锤：树右键对比）——与 tab 右键共享 A 状态（diff-viewer.js
       // 的 _diffCtxA），树上选 A、tab 上比（或反过来）互通
-      if (typeof diffPickSetA === 'function') {
-        const a = typeof diffPickA === 'function' ? diffPickA() : null;
-        const isA = a === path;
-        const aName = a && typeof _diffCtxNameOf === 'function' ? _diffCtxNameOf(a) : '';
-        items.push(
-          { sep: true },
-          { icon: CI.compare, label: '选择以进行对比' + (isA ? '（当前 A）' : ''),
-            disabled: isA, action: () => diffPickSetA(path) },
-          { icon: CI.compare,
-            label: a && !isA ? '与选对比（A：' + aName + '）' : '与选进行对比' + (!a ? '（未选 A）' : ''),
-            disabled: !a || isA, action: () => diffPickCompare(path) });
-      }
+      const a = diffPickA();
+      const isA = a === path;
+      const aName = a ? _diffCtxNameOf(a) : '';
+      items.push(
+        { sep: true },
+        { icon: CI.compare, label: '选择以进行对比' + (isA ? '（当前 A）' : ''),
+          disabled: isA, action: () => diffPickSetA(path) },
+        { icon: CI.compare,
+          label: a && !isA ? '与选对比（A：' + aName + '）' : '与选进行对比' + (!a ? '（未选 A）' : ''),
+          disabled: !a || isA, action: () => diffPickCompare(path) });
     }
     items.push({ icon: CI.reveal, label: '在资源管理器中' + (isDir ? '打开' : '显示'), action: async () => {
       try {
@@ -349,7 +347,7 @@ import { tsSearchIn } from './tree-search.js';
     }
     // a401（用户令）：根目录的移除入口只留根行 ✕（file-tree.js root-x，
     // 同一 /api/tree/remove_root）——右键「移除根」重复入口删除
-    if (typeof buildCtxMenu === 'function') buildCtxMenu(e.clientX, e.clientY, items);
+    buildCtxMenu(e.clientX, e.clientY, items);
   });
 
   // ---- 快捷键（树聚焦时；作用于 active 行——点击/右键即设）----
@@ -386,7 +384,7 @@ import { tsSearchIn } from './tree-search.js';
             e.preventDefault();
             const p = T.rows[j].path;
             T.active = p; T.rendered = [-1, -1];
-            if (typeof _tvPaint === 'function') _tvPaint();
+            _tvPaint();
             break;
           }
         }
@@ -406,7 +404,7 @@ import { tsSearchIn } from './tree-search.js';
     if (r) {
       T.active = r.path;
       T.rendered = [-1, -1];
-      if (typeof _tvPaint === 'function') _tvPaint();
+      _tvPaint();
     }
     return true;
   }
@@ -458,7 +456,7 @@ import { tsSearchIn } from './tree-search.js';
     const T = _TV;
     if (!T || T.open.has(dir)) return;
     const row = T.idx && T.idx.get(dir) !== undefined ? T.rows[T.idx.get(dir)] : null;
-    if (row && row.dir && typeof _tvExpand === 'function') _tvExpand(dir);
+    if (row && row.dir) _tvExpand(dir);
   }
   const joinPath = (d, n) => d.replace(/[\\/]+$/, '') + '/' + n;
   function doNewFile() {
@@ -493,7 +491,7 @@ import { tsSearchIn } from './tree-search.js';
       T.open.clear();
       T.cache.clear();
       T.rendered = [-1, -1];
-      if (typeof _tvRebuild === 'function') _tvRebuild();
+      _tvRebuild();
       const host = $('treeRoots');
       if (host) host.scrollTop = 0;
       return;
@@ -501,15 +499,15 @@ import { tsSearchIn } from './tree-search.js';
     if (T._lastOpen && T._lastOpen.size) {
       T.open = new Set(T._lastOpen);
       T.rendered = [-1, -1];
-      if (typeof _tvRebuild === 'function') _tvRebuild();
+      _tvRebuild();
       // 恢复时被清掉的缓存逐目录补拉（_tvExpand 幂等：已在 open 只触发拉取）
       for (const p of T.open) {
-        if (!T.cache.has(p) && typeof _tvExpand === 'function') _tvExpand(p);
+        if (!T.cache.has(p)) _tvExpand(p);
       }
       return;
     }
     for (const r of T.roots) {
-      if (typeof _tvExpand === 'function') _tvExpand(r.path);
+      _tvExpand(r.path);
     }
   }
   // 图标/提示态同步：包一层 _tvRebuild（所有结构变更必经）——有展开项显

@@ -25,16 +25,14 @@ async function saveCmdLib(lib) {
     // （正是命令库被洗那次的前端表现：乐观更新 + 静默失败）。
     if (!r.ok || j.ok === false) {
       _cmdLibCache = prev;
-      if (typeof showBanner === 'function') {
-        showBanner(j.err || '命令库保存失败', 5000, true);
-      }
+      showBanner(j.err || '命令库保存失败', 5000, true);
       return false;
     }
     if (Array.isArray(j.lib)) _cmdLibCache = j.lib;
     return true;
   } catch (e) {
     _cmdLibCache = prev;
-    if (typeof showBanner === 'function') showBanner('命令库保存失败（网络）', 4000, true);
+    showBanner('命令库保存失败（网络）', 4000, true);
     return false;
   }
 }

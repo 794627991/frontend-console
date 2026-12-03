@@ -404,9 +404,7 @@ async function refreshGlobalStatus() {
 document.addEventListener('keydown', (e) => {
   // 文档内搜索（v3.5.310 可配置，默认 Ctrl+F；loose=宽松保持原不排 Shift 行为）：
   // 日志 tab → 激活底部查找分栏
-  const _docHit = (typeof hkMatch === 'function')
-    ? hkMatch(e, _HK && _HK.docSearch, true)
-    : (e.ctrlKey && (e.key === 'f' || e.key === 'F'));
+  const _docHit = hkMatch(e, _HK && _HK.docSearch, true);
   if (_docHit && activePortId) {
     const conn = connections[activePortId];
     // 全盘模块化阶段 3（M3）：按类型的处理由各类型在 tab 注册表登记
@@ -684,7 +682,6 @@ function _recentItemEl(it, i, pinned) {
   // a430（用户令）：右键菜单——固定/取消固定（无条件保存+置顶）
   d.oncontextmenu = (e) => {
     e.preventDefault();
-    if (typeof buildCtxMenu !== 'function') return;
     buildCtxMenu(e.clientX, e.clientY, [
       { label: it.pin ? '取消固定' : '固定到置顶', action: () => toggleRecentPin(it) },
       { sep: true },

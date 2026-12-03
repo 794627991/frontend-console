@@ -1890,7 +1890,9 @@ def test_cross_component_contract_literals():
                   "!_subIsPseudo(t) && _sub.tabs[t])",
                   "if (_subIsPseudo(t)) return false;",
                   "if (!_subIsPseudo(tid)) _subScroll(tid);",
-                  "t === _SUB_AIBR ? ((typeof ICO16"):
+                  # AI 浏览器伪 tab 的图标取 ICO16.globe（2026-12-03 恒真 import 守卫
+                  # 清理后不再 typeof 探测；取法与意图不变）
+                  "t === _SUB_AIBR ? (ICO16.globe || '◈')"):
         assert guard in sub, guard
     # 旧的三处硬编码判据必须已经绝迹（回归护栏：谁加回去就红）
     for dead in ("x !== _SUB_DIR && x !== _SUB_DYN && x !== _SUB_AIBR",

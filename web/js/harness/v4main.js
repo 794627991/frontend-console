@@ -42,14 +42,14 @@ import { _hgRailSync } from './main.js';
       // 补齐（函数为跨 script 顶层声明，typeof 守卫沿全局链可达）
       if (typeof _hgFlow !== 'undefined' && _hgFlow) {
         try { _hgFlow.innerHTML = ''; } catch (e) {}
-        if (typeof _hgAskDockRestore === 'function') { try { _hgAskDockRestore(''); } catch (e) {} }
-        if (typeof showWelcome === 'function') { try { showWelcome(); } catch (e) {} }
+        try { _hgAskDockRestore(''); } catch (e) {}
+        try { showWelcome(); } catch (e) {}
       }
       if (typeof _hgTitleEl !== 'undefined' && _hgTitleEl) _hgTitleEl.textContent = '新会话';
       if (typeof _hgCwdEl !== 'undefined' && _hgCwdEl) _hgCwdEl.textContent = '';
-      if (typeof renderList === 'function') { try { renderList(); } catch (e) {} }
-      if (typeof renderQueue === 'function') { try { renderQueue(); } catch (e) {} }
-      if (typeof _hgRailSync === 'function') { try { _hgRailSync(); } catch (e) {} }
+      try { renderList(); } catch (e) {}
+      try { renderQueue(); } catch (e) {}
+      try { _hgRailSync(); } catch (e) {}
       if (typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
       return;
     }
@@ -91,7 +91,7 @@ import { _hgRailSync } from './main.js';
         _HG.model = sm;
         if (typeof _hgQ !== 'undefined' && _hgQ) {
           var mEl = _hgQ('[data-hg-model]');
-          if (mEl) mEl.innerHTML = (typeof esc === 'function' ? esc(sm) : sm) + ' ▾';
+          if (mEl) mEl.innerHTML = esc(sm) + ' ▾';
         }
       }
       // a132（用户实锤「会话首条，不切会话的话工程路径显示不出来」）：
@@ -105,25 +105,25 @@ import { _hgRailSync } from './main.js';
       // 该会话目录；v4 分流短路了冷开路此段，chip 停在默认项目）
       if (mcwd) {
         _HG.cwd = mcwd;
-        if (typeof _hgSaveCwd === 'function') { try { _hgSaveCwd(mcwd); } catch (e) {} }
-        if (typeof projChipLabel === 'function') { try { projChipLabel(); } catch (e) {} }
+        try { _hgSaveCwd(mcwd); } catch (e) {}
+        try { projChipLabel(); } catch (e) {}
       }
       // 对抗审 P2-4（a142）：权限/思考档芯片随会话恢复（对齐 V3 尾段
       // sessions.js:600-604，v4 分流曾丢——显示上一会话的档位值）
       if (meta) {
         if (meta.permission && meta.permission !== _HG.perm) {
           _HG.perm = meta.permission;
-          if (typeof permChipLabel === 'function') { try { permChipLabel(); } catch (e) {} }
+          try { permChipLabel(); } catch (e) {}
         }
         var _st = meta.think || null;
         if (_st !== _HG.thinkLv) {
           _HG.thinkLv = _st;
-          if (typeof thinkChipLabel === 'function') { try { thinkChipLabel(); } catch (e) {} }
+          try { thinkChipLabel(); } catch (e) {}
         }
       }
-      if (typeof renderList === 'function') renderList();
-      if (typeof renderQueue === 'function') renderQueue();
-      if (typeof refreshSidebar === 'function') refreshSidebar();
+      renderList();
+      renderQueue();
+      refreshSidebar();
       if (!keepInput && typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
     } catch (e) { /* 头部装饰失败不伤管线 */ }
   }
@@ -134,21 +134,19 @@ import { _hgRailSync } from './main.js';
       try { _cur.store.close(); } catch (e) {}
     }
     _cur = null;
-    if (typeof _HG !== 'undefined') {
-      _HG.v4Cur = null;
-      // a123（审计）：v4 不连旧流 → store.js 的 _hgCompactionEnd 兜底
-      // （压缩结束事件丢失时收口）在此路不可达。切会话/关库时若仍在压缩态，
-      // 1s 秒表会跨会话常驻自转，且回原会话恒显「正在压缩上下文 · 已 Nm」。
-      // 这里直接复位三字段+清表——**不调** _hgCompactionEnd：它会置
-      // compactResume（「压缩完回该会话要 reopen 回合组」的标记），而此刻
-      // 压缩并未结束，置了会让回原会话时误 reopen。
-      if (_HG.compactTimer) {
-        try { clearInterval(_HG.compactTimer); } catch (e) {}
-        _HG.compactTimer = null;
-      }
-      _HG.compacting = false;
-      _HG.compactSid = null;
+    _HG.v4Cur = null;
+    // a123（审计）：v4 不连旧流 → store.js 的 _hgCompactionEnd 兜底
+    // （压缩结束事件丢失时收口）在此路不可达。切会话/关库时若仍在压缩态，
+    // 1s 秒表会跨会话常驻自转，且回原会话恒显「正在压缩上下文 · 已 Nm」。
+    // 这里直接复位三字段+清表——**不调** _hgCompactionEnd：它会置
+    // compactResume（「压缩完回该会话要 reopen 回合组」的标记），而此刻
+    // 压缩并未结束，置了会让回原会话时误 reopen。
+    if (_HG.compactTimer) {
+      try { clearInterval(_HG.compactTimer); } catch (e) {}
+      _HG.compactTimer = null;
     }
+    _HG.compacting = false;
+    _HG.compactSid = null;
   }
 
   // ---- 发送对账（overlay：不含文本、不渲染，只喂 watchdog） -----------------

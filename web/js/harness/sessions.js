@@ -105,8 +105,8 @@ import { _hgRegSync } from './registry.js';
     // 默认判定的形态，新消息徽章随之错档；切会话补拉（带 sid 实跑判定）
     // v3.5.43：识图徽章同款——旧码只启动+30s 兜底刷，重启后首刷不带 sid
     // 恒显「已启用（MCP）」，等半个轮询周期才变「多模态直读」；切会话即刻刷
-    if (typeof _hgRolesFetch === 'function') _hgRolesFetch();
-    if (typeof paintVisionBtn === 'function') paintVisionBtn();
+    _hgRolesFetch();
+    paintVisionBtn();
     // v2.15：dirty 语义修正。旧实现只在「发送成功」置 true、只在
     // switchTo(null) 置 false —— 冷启动自动进的是历史会话（has_history），
     // dirty 仍是 false，于是点一下模型/项目 chip 就会走 `if (!_HG.dirty)`
@@ -164,7 +164,7 @@ import { _hgRegSync } from './registry.js';
     // 冷查询批5：主路=regSync（/agents 权威，行回绑在其 95-106 行同职责；
     // agentsRpl 去重在 _subDirRows 产出侧 _runDescs 同职责）。桶仅做
     // Sync 在途/失败的降级显示：缺键并置，Sync 到达后收编覆盖
-    if (typeof _hgRegSync === 'function') _hgRegSync(sid);
+    _hgRegSync(sid);
     const lv = (_HG.liveAgentsBy || {})[sid];
     if (!lv) return;
     for (const t in lv) {
@@ -173,10 +173,9 @@ import { _hgRegSync } from './registry.js';
       // sendAt（轮次栅栏）随之丢失的入口。零行为变化，记 ⓘ 诊断日志
       const _cur = (_HG.agents || {})[t];
       if (!a.done && _cur && (_cur.done || _cur.err || _cur.stopped)) {
-        if (typeof _hgSyncAudit === 'function')
-          _hgSyncAudit('切回覆盖', t, '桶档running sendAt=' + (a.sendAt || 0)
-            + ' ← 冷查终态 doneAt=' + (_cur.doneAt || 0)
-            + ' err=' + !!_cur.err + ' stopped=' + !!_cur.stopped);
+        _hgSyncAudit('切回覆盖', t, '桶档running sendAt=' + (a.sendAt || 0)
+          + ' ← 冷查终态 doneAt=' + (_cur.doneAt || 0)
+          + ' err=' + !!_cur.err + ' stopped=' + !!_cur.stopped);
       }
       if (a.done || (_HG.agents || {})[t]) { delete lv[t]; continue; }
       _HG.agents = _HG.agents || {};
@@ -350,7 +349,7 @@ import { _hgRegSync } from './registry.js';
     queueEl._lastLen = list.length;
     // v2.25：排队条顶高/收起会改变消息流视口高——原本在底部跟读时自动回底，
     // 不用用户手动翻页（用户需求）。翻阅历史中（不在底部）不打扰。
-    if (lenChanged && typeof isNearBottom === 'function' && isNearBottom()) {
+    if (lenChanged && isNearBottom()) {
       requestAnimationFrame(() => _hgScrollBottom());
     }
     queueEl.innerHTML = list.map((it, i) => {

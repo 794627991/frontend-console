@@ -134,7 +134,7 @@ class DocInstance {
       } catch (_) {}
     };
     root.querySelector('.dv-open-tab').onclick = () => {
-      if (typeof openOfficeFile === 'function') openOfficeFile(this.path);
+      openOfficeFile(this.path);
     };
     root.querySelector('.dv-note-x').onclick = () => { this.noteEl.hidden = true; };
 

@@ -220,7 +220,7 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
   termArea.appendChild(wrap);
 
   const conn = {
@@ -358,7 +358,7 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
   switchTab(portId);
   refreshSidebar();
   // 记入最近打开
-  if (typeof _recentAdd === 'function') _recentAdd({
+  _recentAdd({
     type: 'file', key: 'diff:' + aPath + '|' + bPath, label,
     data: { kind: 'diff', a: aPath, b: bPath },
   });

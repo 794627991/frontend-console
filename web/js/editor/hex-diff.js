@@ -247,7 +247,7 @@ async function buildHexDiffTab(aPath, bPath) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
   termArea.appendChild(wrap);
 
   const conn = {
@@ -469,7 +469,7 @@ async function buildHexDiffTab(aPath, bPath) {
   notifyTaskDone(nid, {ok:true, title:'二进制对比已打开', detail:label});
   switchTab(portId);
   refreshSidebar();
-  if (typeof _recentAdd === 'function') _recentAdd({
+  _recentAdd({
     type: 'file', key: 'bindiff:' + aPath + '|' + bPath, label,
     data: { kind: 'bindiff', a: aPath, b: bPath },
   });

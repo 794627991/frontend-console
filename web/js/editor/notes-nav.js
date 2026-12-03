@@ -164,9 +164,7 @@ function nnJumpLine(conn, line) {
 // 组合，本监听（页面捕获层）先于冒泡层命中=全库搜索优先——设置页帮助文如实
 // 提示勿设同键，无自动撞键检测。
 document.addEventListener('keydown', e => {
-  if (typeof hkMatch === 'function'
-      ? hkMatch(e, _HK && _HK.notesSearch)
-      : (e.ctrlKey && e.altKey && !e.shiftKey && (e.key === 'f' || e.key === 'F'))) {
+  if (hkMatch(e, _HK && _HK.notesSearch)) {
     e.preventDefault(); e.stopPropagation();
     nnSearchShow();
   }

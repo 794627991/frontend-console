@@ -75,20 +75,39 @@ def _run(tmp_path, cmd):
 
 
 def test_repo_template_is_still_patchable():
-    """仓库里那份真实模板必须还能命中全部锚点——上游一升级就红。"""
+    """仓库里那份真实模板必须还能命中全部锚点——上游一升级就红。
+
+    2026-12-03 修：这条原先拿磁盘上的模板原文直接判「补丁有没有生效」，而模板平时
+    就带着补丁——打包.bat 在 electron-builder 之前打、打完不还原（脚本注释写明是
+    有意的：模板不入库，重装依赖即恢复）。带补丁时 patchSource 幂等返回原文，
+    「打完 == 打之前」恒成立 → 跑过一次打包这条就永远红。现在先还原成干净的再验，
+    并把只在真实模板上才验得出的事情一起验：重复打不叠加、还原回原样、
+    锚点坏了必须报。全程只读，不写 node_modules。"""
     if not os.path.isfile(TEMPLATE):
         pytest.skip("未装 electron 依赖")
+    js = "\n".join([
+        "const m=require(%s);" % json.dumps(SCRIPT),
+        "const fs=require('fs');",
+        "const raw=fs.readFileSync(%s,'utf8');" % json.dumps(TEMPLATE),
+        "try {",
+        "  const clean=raw.includes(m.MARKER)?m.restoreSource(raw):raw;",
+        "  const patched=m.patchSource(clean);",
+        "  if(patched===clean){console.error('补丁没生效：干净模板上打完与打之前相同');process.exit(1);}",
+        "  if(m.patchSource(patched)!==patched){console.error('补丁不幂等：再打一次结果变了');process.exit(2);}",
+        "  if(m.restoreSource(patched)!==clean){console.error('还原不回原样：restoreSource(patch(clean)) !== clean');process.exit(3);}",
+        "  let threw=false;",
+        "  try { m.patchSource(clean.replace('!insertmacro installApplicationFiles','!insertmacro somethingElse')); }",
+        "  catch(e){ threw=true; }",
+        "  if(!threw){console.error('对照失败：锚点被改坏却不报错');process.exit(4);}",
+        "  console.log(raw.includes(m.MARKER)?'模板当前带补丁（已先还原再验）':'模板当前是干净的');",
+        "} catch(e){console.error(String((e&&e.message)||e));process.exit(1);}",
+    ])
     # 用脚本自己的校验逻辑（不落盘）
-    out = subprocess.run([_node(), "-e",
-                          "const m=require(%s);"
-                          "const fs=require('fs');"
-                          "const s=fs.readFileSync(%s,'utf8');"
-                          "process.exit(m.patchSource(s)===s?1:0);"
-                          % (json.dumps(SCRIPT), json.dumps(TEMPLATE))],
-                         capture_output=True, timeout=120)
+    out = subprocess.run([_node(), "-e", js], capture_output=True, timeout=120)
     assert out.returncode == 0, (
-        "真实模板上补丁没生效（锚点变了或已打过）:\n"
+        "真实模板上补丁没生效（锚点变了）/ 不幂等 / 还原不回原样 / 锚点坏了却不报:\n"
         + (out.stdout + out.stderr).decode("utf-8", "replace"))
+    assert "模板当前" in out.stdout.decode("utf-8", "replace"), out.stdout
 
 
 def test_patch_inserts_all_stage_markers(tmp_path):

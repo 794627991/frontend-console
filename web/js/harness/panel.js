@@ -350,10 +350,9 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     // v4.0.1：定位途中**不**切到目录 tab——成功即直接开窗格，切了会先
     // 闪一下目录再跳回（用户看到「点了跳到目录又弹走」）。失败才开目录。
     showBanner('正在定位该子代理…', 2500);
-    Promise.resolve(typeof _hgRegSync === 'function'
-      ? _hgRegSync(_HG.sid, { quiet: true }) : null)
+    Promise.resolve(_hgRegSync(_HG.sid, { quiet: true }))
       .then(() => {
-        const a2 = (typeof _hgAg === 'function' ? _hgAg(tid) : null);
+        const a2 = _hgAg(tid);
         if (a2 && (a2.agentId || a2.taskId)) {
           _subReplay(tid, a2.type || _type || 'Task', a2.desc || _desc || '子代理',
                      a2.agentId || a2.taskId, true, !a2.done);
@@ -412,7 +411,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
       // 反查友好名（peerNames），查不到落 id 尾缀
       let _desc = a.desc || '';
       if ((a.type || '') === 'SendMessage' && !_desc) {
-        _desc = (typeof _peerDesc === 'function' ? _peerDesc(aid, '') : '')
+        _desc = _peerDesc(aid, '')
           || ((_HG.peerNames || {})[aid] || String(aid).slice(-6));
       }
       // 实测修复（用户实锤「结论不对板」）：done 路径也 force 重铺——tab 已在
@@ -436,7 +435,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     // 同步关 v4 子 store——EventSource 不关就永久占一条同域连接（6 条上限），
     // 开关几个来回 POST/SSE 全排队。el 即将脱离 DOM，靠它匹配的唯一机会在此
     try {
-      if (typeof V4Main !== 'undefined' && V4Main.on() && tb.sc)
+      if (V4Main.on() && tb.sc)
         V4Main.subClose(tb.sc);
     } catch (_) {}
     // v3.2.6：停窗格秒表（tab 档案拆了 tick 闭包的自愈判据就没了——先停）
@@ -504,7 +503,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     // 冷查询批5：sweep 是同步视觉收口（interrupted/exit/result/turn_complete
     // 四路即刻定格），冷查询是异步权威——fire-and-forget 一次 Sync 让权威态
     // 2s 内纠偏（bg 真跑被误收的场景由此翻正，A5 净改善；幂等拉取无副作用）
-    if (swept && typeof _hgRegSyncSoon === 'function') _hgRegSyncSoon(_HG.sid);
+    if (swept) _hgRegSyncSoon(_HG.sid);
   }
   function _hgTurnMend(durMs) {         // a147：并回回合二次收口——ring 末条改全量工时
     const d = _hgDyn();

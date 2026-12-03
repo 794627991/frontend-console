@@ -276,7 +276,7 @@ function buildWebPanelTab(url, opts) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
 
   const wrap = document.createElement('div');
   wrap.className = 'term-area';
@@ -918,7 +918,7 @@ function _webSetLabel(c, text) {
   const el = c.tab.querySelector('.label');
   if (el) el.textContent = t;
   // 侧栏/抽屉有渲染缓存（key 含 meta.label）——仅在真变化时去抖刷新
-  if (changed && typeof refreshSidebar === 'function') {
+  if (changed) {
     clearTimeout(_webSetLabel._rsT);
     _webSetLabel._rsT = setTimeout(() => {
       try { refreshSidebar(); } catch (_) {}
@@ -1167,7 +1167,7 @@ function _webAct(act, wrap) {
         btn.disabled = false; btn.textContent = old;
         if (!j || !j.ok) { showBanner('取页失败：' + ((j && j.err) || '未知'), 3000, true); return; }
         const hg = document.querySelector('[data-hg-input]');
-        if (!hg || typeof _HG === 'undefined') {
+        if (!hg) {
           showBanner('先打开 Claude 会话（顶栏 Claude 按钮）再取页', 3000, true);
           return;
         }

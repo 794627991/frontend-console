@@ -50,8 +50,8 @@ function RO_enter(sid, deps) {
   // v4：投影 store 同步断开（否则 delta 持续画进 RO 视图）；RO_exit 由
   // V4Main.switch 重建
   try { V4Main.close(); } catch (_) {}
-  if (typeof _hgPeerWaitStop === 'function') _hgPeerWaitStop();
-  if (typeof actStop === 'function') actStop();
+  _hgPeerWaitStop();
+  actStop();
   // 隐藏主视图三件：左栏 / flowwrap（flow+rail+jumpbtm+capsule）/ 输入区
   const side = document.querySelector('.hg-side');
   const flowwrap = document.querySelector('.hg-flowwrap');
@@ -100,7 +100,7 @@ function RO_enter(sid, deps) {
     subpaneEl: subpane, subpaneDisp: subOrigDisplay,   // 退出时恢复分屏显示
   });
   _ro.flow.addEventListener('scroll', () => {
-    if (typeof _hgRailActiveRaf === 'function') _hgRailActiveRaf();
+    _hgRailActiveRaf();
   }, { passive: true });
   // 交互同款：主层命名 handler（deps 传入）绑 RO flow
   _ro.flow.addEventListener('click', fc);
@@ -116,7 +116,7 @@ function RO_enter(sid, deps) {
   }
   // _hgFlow 指向 RO 容器 + 清目标会话态（主会话态退出时 _hgSseRebuild 全量重建）
   set__hgFlow(_ro.flow);
-  if (typeof _hgSseResetLocal === 'function') _hgSseResetLocal();
+  _hgSseResetLocal();
   _HG.histAll = null; _HG.histLive = false; _HG.histStart = 0; _HG.histCursor = 0;
   // v3.5.69（用户 v3.5.65 拍板「默认打开」恢复）：进只读即开会话列表抽屉
   _ro.drawer.style.display = 'flex';
@@ -145,7 +145,7 @@ function RO_view(sid) {
       // 守卫：readonly 已退 / 已切别的会话（gen 变）——迟到渲染弃
       if (!j || !j.ok || _HG.readonly !== sid || !_ro || _ro.sid !== sid || _ro.gen !== gen) return;
       set__hgFlow(_ro.flow);
-      if (typeof _hgSseResetLocal === 'function') _hgSseResetLocal();
+      _hgSseResetLocal();
       _HG.histAll = null; _HG.histLive = false; _HG.histStart = 0; _HG.histCursor = 0;
       if (!j.lines.length) {
         _ro.flow.innerHTML = '<div class="hg-list-empty" style="padding:40px;text-align:center;color:var(--muted)">该会话暂无历史内容</div>';
@@ -156,14 +156,14 @@ function RO_view(sid) {
       // 窗口化起点（_hgHistWinStart）是主窗口 DOM 控制手段，只读要的就是全量；
       // 配套：_trimOldTurns 已加 readonly 守卫（renderUser 路径不再裁 20 轮）
       _histRender(j.lines, 0, { noFinalize: !!j.busy });
-      if (j.busy) { if (typeof phResume === 'function') phResume(true); }
+      if (j.busy) phResume(true);
       else grpFinalize(true, { hist: true, turnEnd: true });
-      if (typeof _hgRailSync === 'function') _hgRailSync();
+      _hgRailSync();
       // v3.5.60（用户实锤「直接归底不展开工作区」）：撤 _hgScrollBottom——
       // RO 渲染后保持在顶部（看历史从上往下），不跳到底部
       _ro.flow.scrollTop = 0;
       // 默认展开子代理目录（方便查看过往子代理状态）
-      if (typeof _subDirOpen === 'function') { try { _subDirOpen(); } catch (_) {} }
+      try { _subDirOpen(); } catch (_) {}
     })
     .catch(() => {});
 }
@@ -250,31 +250,29 @@ function RO_exit(force) {
   // （旧 _hgSseRebuild/openSSE 断点续传已随批G 退役）。force=true 仅供
   // 关 tab 濒死路径
   if (!force && anchor && _HG.sid === anchor) {
-    if (typeof _histFetch === 'function') {
-      _histFetch(anchor).then((ok) => {
-        if (!ok || _HG.sid !== anchor || _HG.readonly) return;
-        let hEnd = 0;
-        try {
-          _hgFlow.querySelectorAll('[data-h-end]').forEach(el => {
-            hEnd = Math.max(hEnd, +(el.dataset.hEnd || 0)); });
-        } catch (_) {}
-        if (_HG.histAll && _HG.histAll.length - 1 > hEnd) {
-          // C组G4：busy 用 fetchedBusy（_histFetch 刚刷新的后端真值）——
-          // RO 期间 SSE 断，_HG.busy 冻结陈旧：true→幻影工作中头空转；
-          // false→活组被定稿后新帧另起组=分裂
-          const _b = (_HG.fetchedBusy != null) ? _HG.fetchedBusy : !!_HG.busy;
-          _histRender(_HG.histAll, _HG.histStart | 0, { noFinalize: _b });
-          if (_b && typeof phResume === 'function') phResume(true);
-          // 410：spin 恢复内聚于 _histRender 尾部（409），调用方散补退役
-          try { _hgScrollBottom(true); } catch (_) {}
-        }
-        // A组G1：RO_enter resetLocal 清掉的 dyn/todos/agents 重建（无增长
-        // 分支不跑渲染循环=无人重建，侧栏/目录空）+agents restore
-        try { _hgRplRebuild && _hgRplRebuild(); } catch (_) {}
-        if (typeof _hgLiveAgentsRestore === 'function') { try { _hgLiveAgentsRestore(anchor); } catch (_) {} }
-        try { renderSideStatus(); } catch (_) {}
-      });
-    }
+    _histFetch(anchor).then((ok) => {
+      if (!ok || _HG.sid !== anchor || _HG.readonly) return;
+      let hEnd = 0;
+      try {
+        _hgFlow.querySelectorAll('[data-h-end]').forEach(el => {
+          hEnd = Math.max(hEnd, +(el.dataset.hEnd || 0)); });
+      } catch (_) {}
+      if (_HG.histAll && _HG.histAll.length - 1 > hEnd) {
+        // C组G4：busy 用 fetchedBusy（_histFetch 刚刷新的后端真值）——
+        // RO 期间 SSE 断，_HG.busy 冻结陈旧：true→幻影工作中头空转；
+        // false→活组被定稿后新帧另起组=分裂
+        const _b = (_HG.fetchedBusy != null) ? _HG.fetchedBusy : !!_HG.busy;
+        _histRender(_HG.histAll, _HG.histStart | 0, { noFinalize: _b });
+        if (_b) phResume(true);
+        // 410：spin 恢复内聚于 _histRender 尾部（409），调用方散补退役
+        try { _hgScrollBottom(true); } catch (_) {}
+      }
+      // A组G1：RO_enter resetLocal 清掉的 dyn/todos/agents 重建（无增长
+      // 分支不跑渲染循环=无人重建，侧栏/目录空）+agents restore
+      try { _hgRplRebuild && _hgRplRebuild(); } catch (_) {}
+      try { _hgLiveAgentsRestore(anchor); } catch (_) {}
+      try { renderSideStatus(); } catch (_) {}
+    });
     // B组P1 历史注：openSSE 时代用 transcript 回带的真 seq 重开流；v4 起
     // 投影 store 接管恢复（snapshot 重建为权威形态，覆盖上方过渡渲染）
     { const _tgt = anchor || _HG.sid;

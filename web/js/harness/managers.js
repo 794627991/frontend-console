@@ -61,7 +61,7 @@ import { hgModalTrack } from './modal.js';
       // hgPromptManager()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
-        if (typeof hgModalTrack === 'function') close = hgModalTrack(ov, close);
+        close = hgModalTrack(ov, close);
       } catch (_) {}
       const ta = ov.querySelector('[data-hg-v-prompt]');
       const modelEl = ov.querySelector('[data-hg-v-model]');
@@ -285,7 +285,7 @@ import { hgModalTrack } from './modal.js';
       // hgPromptManager()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
-        if (typeof hgModalTrack === 'function') close = hgModalTrack(ov, close);
+        close = hgModalTrack(ov, close);
       } catch (_) {}
       const mkBtn = (label, primary, fn) => {
         const b = document.createElement('button');
@@ -344,7 +344,7 @@ import { hgModalTrack } from './modal.js';
       // hgPromptManager()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
-        if (typeof hgModalTrack === 'function') close = hgModalTrack(ov, close);
+        close = hgModalTrack(ov, close);
       } catch (_) {}
 
       function render() {

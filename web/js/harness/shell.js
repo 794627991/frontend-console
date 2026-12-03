@@ -61,7 +61,7 @@ function _hgPanelMode(on) {
   if (!p) return;
   p.classList.toggle('hg-hide', !!on);
   // a444：折叠态展开按钮（标签栏右上角）跟着一起藏/显
-  if (typeof _aiPanelSyncBtn === 'function') _aiPanelSyncBtn();
+  _aiPanelSyncBtn();
 }
 
 function _harnessClose(portId) {
@@ -75,7 +75,7 @@ function _harnessClose(portId) {
   }
   // 二轮 P1-1：主 v4 store 随 tab 销毁关闭（EventSource/silentTimer 泄漏 +
   // RO force 路径曾给垂死 tab 反向新开流——readonly.exit 已加 !force 门）
-  if (typeof V4Main !== 'undefined' && V4Main.close) {
+  if (V4Main.close) {
     try { V4Main.close(); } catch(_) {}
   }
   _HG.conn = null; _HG.sid = null; _HG.cache = {};
@@ -243,7 +243,7 @@ function hgProxyRefreshState() {
 }
 document.addEventListener('click', ev => {
   const btn = ev.target.closest('[data-hg-proxy-btn]');
-  if (btn && typeof buildProxyTab === 'function') buildProxyTab();
+  if (btn) buildProxyTab();
 });
 // 事件通知 + 兜底轮询：后端在代理状态变化点广播 SSE 信号，前端收到即拉一次
 // status 同步显示。

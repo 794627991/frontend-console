@@ -279,11 +279,11 @@ import { _hgLocalResendPeer, _hgPeerLines, renderSideStatus } from './panel.js';
     // v3.5.237 只挂了 live 路径（10-sse 建档处），重渲后组 counts 重建
     // 时识图归零（转写 vision_relay=62 行实证 hist 是重渲后唯一来源）
     try {
-      const _gv = _HG.grp || (typeof grpEnsure === 'function' && grpEnsure(true));
+      const _gv = _HG.grp || grpEnsure(true);
       if (_gv) {
         _gv.counts = _gv.counts || {};
         _gv.counts.visionN = (_gv.counts.visionN || 0) + 1;
-        if (typeof _turnHeadSubPaint === 'function') _turnHeadSubPaint(_gv);
+        _turnHeadSubPaint(_gv);
       }
     } catch (_) {}
     // v3.4.88：回放同构卡（v2.28 线退役）——dur 在手直接定格；tid 注册进

@@ -175,7 +175,7 @@ function buildClaudeHarnessTab(opts = {}) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
   termArea.appendChild(_hgWrap);
   // 机器人凭据输入的 dirty 监听必须在 DOM 就位后立刻挂上——它由本模板
   // 动态注入，shell.js 模块级那轮 querySelectorAll 扑空；晚到的话首屏
@@ -185,11 +185,11 @@ function buildClaudeHarnessTab(opts = {}) {
   fetch('/api/proxy/ensure', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{"for_claude":true}' }).catch(() => {});
-  if (typeof hgProxyRefreshState === 'function') setTimeout(hgProxyRefreshState, 300);
+  setTimeout(hgProxyRefreshState, 300);
   // 侧栏「机器人」按钮的指示灯/用户名在 shell.js 里 30s 轮询一次，且模块
   // 加载时的首拉发生在 harness DOM 存在之前（扑空）。这里 tab 建好后补拉
   // 一次，否则冷启打开对话要等最多 30s 才纠正成真实状态。
-  if (typeof hgLoginRefresh === 'function') setTimeout(hgLoginRefresh, 150);
+  setTimeout(hgLoginRefresh, 150);
 
   set__hgConn({
     portId,
@@ -494,7 +494,7 @@ function buildClaudeHarnessTab(opts = {}) {
       const _peer = swp.dataset.peer || '';
       if (/^[0-9a-zA-Z_-]{8,64}$/.test(_peer)) {
         _subReplay('peer:' + _peer, 'SendMessage',
-          (typeof _peerDesc === 'function' ? _peerDesc(_peer, '') : '')
+          _peerDesc(_peer, '')
             || ((_HG.peerNames || {})[_peer] || _peer.slice(-6)), _peer, true);
         return;
       }
@@ -639,7 +639,7 @@ function buildClaudeHarnessTab(opts = {}) {
         // 过渡 300ms）落地后重钉该组 CV 估高种子，防下次反物化→物化时按
         // 旧种子再修一帧（滚动条跳变）
         const _gp = proc && proc.closest('.h-grp');
-        if (_gp && typeof _hgPinIntrinsicHeights === 'function')
+        if (_gp)
           setTimeout(() => _hgPinIntrinsicHeights(_gp), 420);
       }
       return;
@@ -1615,9 +1615,7 @@ function buildClaudeHarnessTab(opts = {}) {
       // （manual=false），用户点 tab 条切过来阅读，回合终结不该把整个分屏收走
       // a704（6.2.3）：判据改成 _subIsPseudo，不再逐个点名
       const _tidClicked = t.dataset.hgSubtab;
-      const _isPseuClicked = typeof _subIsPseudo === 'function'
-        ? _subIsPseudo(_tidClicked)
-        : (_tidClicked === _SUB_DIR || _tidClicked === _SUB_DYN || _tidClicked === _SUB_AIBR);
+      const _isPseuClicked = _subIsPseudo(_tidClicked);
       if (_isPseuClicked) _sub.manual = true;
       // 2026-11-26 用户令：文档面板的伪 tab 由 docview 懒建——_subActivate
       // 对未注册的 tid 静默早退。注册表里没有就先让模块建出来。
@@ -1748,7 +1746,7 @@ function buildClaudeHarnessTab(opts = {}) {
         // 运行中的全部逐个 _subReopen（每个全量铺底+续流），最终激活最新
         // 派发的（循环内逐次 activate，最后一个胜出）；tab 上限 6 逐出旧照旧
         // a93T：状态（动态页）也要在场——此前此分支只建目录/版本漏状态
-        if (_runTids.length) { for (const t of _runTids) _subReopen(t); _subDirEnsure(); if (typeof _subDynEnsure === 'function') _subDynEnsure(); return; }
+        if (_runTids.length) { for (const t of _runTids) _subReopen(t); _subDirEnsure(); _subDynEnsure(); return; }
         const _open = _subPaneEl && _subPaneEl.style.display === 'flex';
         if (!_open) { _subDynOpen(); _subDirEnsure(); return; }
         if (_sub.active === _SUB_DYN) {
@@ -2337,10 +2335,10 @@ function buildClaudeHarnessTab(opts = {}) {
     document.body.appendChild(ov);
     // a452（审计 P1）：自建弹窗也要进收口表——关 Claude tab 时统一关掉，
     // 否则弹窗盖在全窗上，点\"恢复\"还会对已销毁面板发 /api/harness/recover
-    try { if (typeof hgModalTrack === 'function') {
+    try {
       const _tc = hgModalTrack(ov, close);
       if (_tc) ov.querySelector('[data-hg-r-close]').onclick = _tc;
-    } } catch (_) {}
+    } catch (_) {}
   };
   // 备注/作用域/开关/编辑/删除，整表保存。
   _hgQ('[data-hg-skills-btn]').onclick = () => skRepoOpen();

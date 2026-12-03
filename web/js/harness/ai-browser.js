@@ -97,7 +97,7 @@ function _validView(v) {
   return sizeOk && modeOk;
 }
 
-function _ico(name) { return (typeof ICO16 !== 'undefined' && ICO16[name]) || ''; }
+function _ico(name) { return ICO16[name] || ''; }
 
 // ---- 舞台：常驻 body 的 <webview>（只建一次，不在 DOM 里搬家）----
 function _ensureStage() {
@@ -365,9 +365,7 @@ function open() {
   if (_S.stage && _S.crashed) _teardownStage();
   _ensureStage();
   // 用户拍板：AI 一开始操作就自动展开。没停在 AI 会话页就切过去（没有就建）
-  if (typeof buildClaudeHarnessTab === 'function') {
-    try { buildClaudeHarnessTab({}); } catch (_) {}
-  }
+  try { buildClaudeHarnessTab({}); } catch (_) {}
   // 逐步兜底：面板创建失败不能连累后面的展开与同步（调用方 sense.js 的 SSE
   // 回调有总兜底的 try/catch，这里抛出去只会被静默吞掉，什么都看不见）
   let hasPane = false;

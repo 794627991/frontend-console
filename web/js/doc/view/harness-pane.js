@@ -57,9 +57,7 @@ function _rec() {
 
 /** 有没有 AI 会话页；没有就建一个（照 ai-browser 的做法）。 */
 function _ensureHarnessTab() {
-  if (typeof buildClaudeHarnessTab === 'function') {
-    try { buildClaudeHarnessTab({}); } catch (_) {}
-  }
+  try { buildClaudeHarnessTab({}); } catch (_) {}
 }
 
 /**
@@ -233,16 +231,16 @@ async function _loadInto(tid, opt) {
 }
 
 function _paintTabs() {
-  try { if (typeof _subTabsPaint === 'function') _subTabsPaint(); } catch (_) {}
+  try { _subTabsPaint(); } catch (_) {}
 }
 
 /** 激活某个标签（含展开窗格）。 */
 export function activate(tid, userIntent) {
   const S = sub();
   if (!S || !S.tabs || !S.tabs[tid]) return;
-  if (typeof _subShow === 'function') _subShow(tid, !!userIntent);
+  _subShow(tid, !!userIntent);
   S.manual = !!userIntent || S.manual;
-  if (typeof _subActivate === 'function') _subActivate(tid);
+  _subActivate(tid);
   const r = _rec();
   r.activeTid = tid;
 }
@@ -327,7 +325,7 @@ export async function openInHarness(path, opt) {
 
 function _markUserOpen(v) {
   try {
-    if (typeof _subUserOpenMark === 'function') _subUserOpenMark(sid(), !!v);
+    _subUserOpenMark(sid(), !!v);
   } catch (_) {}
 }
 
@@ -634,7 +632,7 @@ async function _openDocPath(path) {
     if (sc) _flash(sc, '不支持的文件类型：' + String(path).split('.').pop());
     return;
   }
-  if (!DocView || !DocView.openInHarness) {
+  if (!DocView.openInHarness) {
     if (sc) _flash(sc, '文档模块未加载');
     return;
   }
@@ -785,7 +783,7 @@ async function _silentEnsure(path) {
       && tb._ready !== 'failed') {
     return tb.inst;                      // AI 标签里正好是这份、已装好：直接读
   }
-  if (!DocView || !DocView.mountDetached) {
+  if (!DocView.mountDetached) {
     // 没有独立解析能力时**不退回 ensureTab**——那会顶掉用户的文档。
     throw new Error('文档模块不支持后台解析，无法在不影响面板的情况下读取');
   }

@@ -9,7 +9,7 @@ pywinpty/ConPTY）。2026-12-01 用户令，那种打开方式整个退役，连
   · _humanize_claude_error —— harness 新建会话失败时的错误翻译；
   · _get_pty —— shell 终端连接（shell_conn）从这里拿 ConPTY；
   · _trust_workspace —— harness 启动会话前把 cwd 的信任位写上（harness/session.py）。
-设计文档：docs/CLAUDE_CODE_INTEGRATION.md（8.8、8.9 记退役）。
+设计文档：docs/规范/CLAUDE_CODE_INTEGRATION.md（8.8、8.9 记退役）。
 """
 import os, shutil
 

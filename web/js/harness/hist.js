@@ -17,11 +17,11 @@ import { _hgDispatch } from './store.js';
     // ask 行同样计数 counts.askN
     if (l.text === 'AskUserQuestion' || l.text === 'mcp__harness__ask_user') {
       try {
-        const _ga = _HG.grp || (typeof grpEnsure === 'function' && grpEnsure(true));
+        const _ga = _HG.grp || grpEnsure(true);
         if (_ga) {
           _ga.counts = _ga.counts || {};
           _ga.counts.askN = (_ga.counts.askN || 0) + 1;
-          if (typeof _turnHeadSubPaint === 'function') _turnHeadSubPaint(_ga);
+          _turnHeadSubPaint(_ga);
         }
       } catch (_) {}
     }
@@ -56,8 +56,7 @@ import { _hgDispatch } from './store.js';
         try {
           clearTimeout(_HG.noInputPatchT);
           _HG.noInputPatchT = setTimeout(function () {
-            if (typeof _hgPatchMissingCmds === 'function')
-              _hgPatchMissingCmds();
+            _hgPatchMissingCmds();
           }, 260);
         } catch (_) {}
       }
@@ -87,7 +86,7 @@ import { _hgDispatch } from './store.js';
     // 并成一个抽屉；查阅行若结算 pend，时长会被截到首段查阅前（严重短报）。
     // 让位后时长=段前真实行 → 段后首个非查阅行，覆盖整段
     if (_HG.thinkPend && _ts > 0 && _ts >= _HG.thinkPend.t0
-        && !(l.role === 'tool' && typeof _hgIsExplore === 'function'
+        && !(l.role === 'tool'
              && _hgIsExplore(l.text, l.input))) {
       const _tp = _HG.thinkPend;
       // v3.4.46 真因（用户实锤「思考持续时间全没了」）：回放期 seg 挂游离

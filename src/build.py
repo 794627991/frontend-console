@@ -112,6 +112,12 @@ def _ensure_doc_tools_cached(kinds):
 def build():
     # 文档运行时随安装包自带，包里必须有（D29）：缺了或过期就在这里自动备好
     _ensure_docenv_for_packaging()
+    # 离线资源包里的文档工具三项同理（D29）。2026-12-03 用户实锤「打完了，资源包
+    # 还是这么小」：本函数下方直接 _build_offline_fcpk() 打全量包，而自动备齐原先
+    # 只接在 `build.py --offline` 那条路（offline_main）——打包.bat 出的「全量包」
+    # 因此没有 pandoc / poppler / libreoffice，输出里还一字不提。放在 PyInstaller
+    # 之前：缺了就地停，不白跑几分钟的后端打包
+    _ensure_doc_tools_cached(None)
     # 对抗审 P1-2：密钥必须在 encrypt_pkg（cython 收编 src/*.py）之前就绪
     # ——否则首发包的 exe 里没有密钥模块，用户机读不了同批产出的 .fcpk
     _ensure_fcpk_key()
@@ -805,6 +811,33 @@ def _password_fingerprint():
         return "nokey"
 
 
+# 资源包有意不再收的 kind：bili→代理面板联网装；webview2/dotnet→换壳 P4 后不再是
+# 工具依赖（Electron 自带 Chromium，无 pythonnet）；electron→2026-12-01 用户令
+# 「electron 是不需要的，壳打包方案自带了」（正式/调试安装包都自带 Electron 运行时，
+# 资源包里再放一份纯属重复；本机有 zip 时照收，缺了不算缺）。
+# _write_offline_manifest 的防丢保留与「全量包缺项」告警共用这一份口径
+_OFFLINE_RETIRED = {"bili", "webview2", "dotnet", "electron"}
+
+
+def _offline_missing_kinds(have, manifest_path=None):
+    """全量资源包应当包含、这次却没进包的 kind（按 offline_assets/MANIFEST.json 登记）。
+
+    MANIFEST 的条目 = 本机扫出来的 + 防丢保留的历史条目（a419），所以它是「全量包
+    应有哪几项」的口径，而不是本机实况——本体不在盘上的项不进包（_offline_sources
+    只收磁盘上有的）。有意退役的 kind（_OFFLINE_RETIRED）不算缺；读不到清单（新检出
+    仓库连 MANIFEST 都没有）返回空，不凭空报缺。"""
+    import json
+    p = manifest_path or os.path.join(BASE, "offline_assets", "MANIFEST.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            items = (json.load(f) or {}).get("items") or []
+    except (OSError, ValueError):
+        return []
+    want = {str(it.get("kind") or "") for it in items if isinstance(it, dict)}
+    want.discard("")
+    return sorted(want - set(have) - _OFFLINE_RETIRED)
+
+
 def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
     """产出 dist/releases/<应用名>-资源包.fcpk（或 -资源包-<tag>.fcpk）。
 
@@ -826,6 +859,20 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
               " offline_assets/MANIFEST.json 恢复资源本体"
               + ("，或不含 %s" % ",".join(kinds) if kinds else "") + "），跳过")
         return None
+    # 全量包缺项必须说出来（2026-12-03 用户实锤「打完了，资源包还是这么小」）：
+    # 本机 offline_assets/ 里没有本体的项不进包，而这里的输出原先一字不提——
+    # 「953 个文件 / 1111 MB」看着是全量，其实只有 claude-code、codegraph、electron
+    # 三项，MANIFEST 登记的另外 7 项静默缺席。文档工具三项由 _ensure_doc_tools_cached
+    # 在打包前自动补；其余没有自动来源，只能按 MANIFEST 的 url 手动恢复——这里
+    # 至少点名，别让人对着一个小的「全量包」猜。沿用旧包的分支同样要提示，所以
+    # 放在指纹判断之前
+    if not kinds:
+        _miss = _offline_missing_kinds({x[2] for x in files})
+        if _miss:
+            print("[资源包] 注意：本机 offline_assets/ 缺 %d 项，这个包里不含：%s"
+                  % (len(_miss), "、".join(_miss)))
+            print("[资源包]       按 offline_assets/MANIFEST.json 各项的 url 恢复后"
+                  "重打，才是完整的全量包")
     rel = os.path.join(BASE, "dist", "releases")
     os.makedirs(rel, exist_ok=True)
     suffix = ("-" + tag) if tag else ""
@@ -1070,11 +1117,8 @@ def _write_offline_manifest():
         })
     # a419：丢项告警——新清单比旧清单少的 kind 且本体仍在盘上=扫描器没认出
     # （codegraph 静默丢失实锤），必须大声报出来而不是静默写盘等提交。
-    # 有意移出的资源允许从清单消失：bili→代理面板联网装；webview2/dotnet
-    # →换壳 P4 后不再是工具依赖（Electron 自带 Chromium，无 pythonnet）；
-    # electron→2026-12-01 用户令「electron 是不需要的，壳打包方案自带了」：
-    # 正式/调试安装包都自带 Electron 运行时，资源包里再放一份纯属重复。
-    _RETIRED = {"bili", "webview2", "dotnet", "electron"}
+    # 有意移出的资源允许从清单消失，名单与理由见 _OFFLINE_RETIRED
+    _RETIRED = _OFFLINE_RETIRED
     _mf_path = os.path.join(A, "MANIFEST.json")
     try:
         _old = json.load(open(_mf_path, encoding="utf-8"))

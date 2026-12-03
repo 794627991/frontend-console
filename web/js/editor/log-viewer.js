@@ -166,10 +166,8 @@ function buildLogViewer(path, gotoLine) {   // R28-5：gotoLine 行定位（大�
   // 记入最近打开（文件类型，快捷重开走日志查看器；key 用文件名归一——
   // 日志库打开传 name、其他入口可能传完整路径，同文件只记一条。
   // 带 extPath：外部路径时「最近」重开可智能分发到编辑器）
-  if (typeof _recentAdd === 'function') {
-    const isExt = /^[a-zA-Z]:[\\/]|\\\\/.test(path);
-    _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'log', name:name, path:path, extPath: isExt ? path : ''}});
-  }
+  const isExt = /^[a-zA-Z]:[\\/]|\\\\/.test(path);
+  _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'log', name:name, path:path, extPath: isExt ? path : ''}});
   // 若已打开同名日志，切过去（a342：gotoLine 一并透传——原 return 丢弃，
   // 跳转已打开的大文件时定位静默失效）
   // a374：路径归一化比较——正/反斜杠形态差异会击穿去重偷开双胞胎 tab
@@ -227,7 +225,7 @@ function buildLogViewer(path, gotoLine) {   // R28-5：gotoLine 行定位（大�
   if (es) es.remove();
   // tab 插到 .tab-bar-actions 之前（按钮组左侧）——appendChild 会跑到按钮右边
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
+  _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
   termArea.appendChild(wrap);
   // conn 对象
   const conn = {

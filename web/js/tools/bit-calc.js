@@ -277,7 +277,7 @@ function buildBitCalcTab() {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
   termArea.appendChild(wrap);
 
   const conn = {

@@ -224,3 +224,52 @@ def test_ensure_fcpk_key_migrates_legacy_key_and_gitignore_keeps_both(tmp_path, 
 
     gi = open(os.path.join(ROOT, ".gitignore"), encoding="utf-8-sig").read().splitlines()
     assert "src/res/_fcpk_key.py" in gi and "src/_fcpk_key.py" in gi
+
+
+# ---------------- 5. 离线资源包的完整性（2026-12-03 用户实锤「打完了，资源包还是这么小」） ----------------
+
+def test_release_build_prepares_doc_tools_and_names_missing_kinds():
+    """正式打包（打包.bat → build()）也会打全量离线资源包，所以两件事都得在这条路上：
+
+    ① 打包前自动备好文档工具三项。`_ensure_doc_tools_cached` 原先只接在
+       `build.py --offline`（offline_main），正式打包直接 `_build_offline_fcpk()`——
+       出的「全量包」里没有 pandoc / poppler / libreoffice。且要在 PyInstaller 之前：
+       缺了就地停，不白跑几分钟的后端打包。
+    ② 全量包缺项要点名。本机 offline_assets/ 里没有本体的项不进包，输出原先一字
+       不提——「953 个文件 / 1111 MB」看着是全量，其实只有三项。沿用旧包的分支
+       也要提示，所以检查放在指纹判断之前。"""
+    b = open(os.path.join(ROOT, "src", "build.py"), encoding="utf-8").read()
+    body = b[b.index("\ndef build():"):b.index("\ndef _sync_electron_version(")]
+    i_prep = body.index("_ensure_doc_tools_cached(None)")
+    # 找真正的调用行（不是注释里提到的字样）
+    assert i_prep < body.index('"-m", "PyInstaller"'), "文档工具三项必须在后端打包之前备好"
+    assert i_prep < body.index("\n        _build_offline_fcpk()")
+    pkg = b[b.index("\ndef _build_offline_fcpk("):b.index("\ndef _write_offline_manifest(")]
+    i_miss = pkg.index("_offline_missing_kinds(")
+    assert i_miss < pkg.index("fp_file = os.path.join("), "缺项检查必须在指纹判断之前（沿用旧包也要提示）"
+    assert i_miss < pkg.index('资源包: 打包 %d 个文件')
+    # 文档头登记的用法要与实现一致（有人只看 build.py 开头那几行）
+    assert "build.py             正式打包的第 1 步：后端正包 + 离线资源包（打包.bat 调）" in b
+
+
+def test_offline_missing_kinds_follows_manifest_and_skips_retired(tmp_path, monkeypatch):
+    """缺项口径 = MANIFEST 登记的 kind − 这次进包的 − 有意退役的（沙箱清单，
+    不碰真实 offline_assets/）。"""
+    import src.build as b
+    kinds = ["electron", "claude", "codegraph", "git", "libreoffice", "node",
+             "onlyoffice", "pandoc", "poppler", "pydeps"]
+    mf = tmp_path / "offline_assets" / "MANIFEST.json"
+    mf.parent.mkdir(parents=True)
+    mf.write_text(json.dumps({"items": [{"kind": k} for k in kinds] + [{"kind": "bili"}]}),
+                  encoding="utf-8")
+    monkeypatch.setattr(b, "BASE", str(tmp_path))
+    # 2026-12-03 实况：本机只有三项 → 缺 7 项；electron / bili 退役，不算缺
+    got = b._offline_missing_kinds({"claude", "codegraph", "electron"})
+    assert got == ["git", "libreoffice", "node", "onlyoffice", "pandoc", "poppler", "pydeps"]
+    # 对照：全都在 → 不报（证明上面不是「永远报 7 项」的空转）
+    assert b._offline_missing_kinds(set(kinds)) == []
+    # 读不到清单（新检出仓库）→ 不凭空报缺；坏 JSON 同理
+    mf.unlink()
+    assert b._offline_missing_kinds(set()) == []
+    mf.write_text("{not json", encoding="utf-8")
+    assert b._offline_missing_kinds(set()) == []

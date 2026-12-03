@@ -298,8 +298,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
             if (progEl.parentNode) progEl.remove();
             go.disabled = manual.disabled = false;
             if (st.ok_done) {
-              if (typeof notifyPop === 'function')
-                notifyPop(st.note ? ('资源包安装完成 · ' + st.note) : '资源包安装完成', 5000);
+              notifyPop(st.note ? ('资源包安装完成 · ' + st.note) : '资源包安装完成', 5000);
             } else if (st.err) {
               if (errEl) { errEl.style.display = ''; errEl.textContent = st.err; }
             }
@@ -403,7 +402,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     _resDocBusy = false;
     _resAutoCore = null;
     if (!s.ok_done) resPaint();       // 没装成：红条照旧说「缺少」；装成了 resRefresh 会重画
-    if (!o.ui && typeof notifyPop === 'function') {
+    if (!o.ui) {
       if (o.lost) {
         // 轮询失败 ≠ 任务失败（后端重启、一次非 JSON 响应都会走到这）：任务多半还在
         // 后台跑，不能说成「没有全部成功」（对抗审 E9）
@@ -564,8 +563,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       onDone: function (r) {
         go.disabled = manual.disabled = false;
         if (r.ok) {
-          if (typeof notifyPop === 'function')
-            notifyPop(r.note ? ('资源包安装完成 · ' + r.note) : '资源包安装完成',
+          notifyPop(r.note ? ('资源包安装完成 · ' + r.note) : '资源包安装完成',
                       r.note ? 8000 : 3000);
           resRefresh().then(function (st) { renderList(root, st); });
         } else {
@@ -637,7 +635,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       try { sessionStorage.removeItem('fc_auto_res_install'); } catch (e) { /* 存储不可用：没标记可撤 */ }
       _resAutoCore = null;
       armed = false;
-      if (tip && typeof _notifyDismiss === 'function') {
+      if (tip) {
         try { _notifyDismiss(tip); } catch (e2) { /* 已经关了 */ }
       }
       tip = null;
@@ -680,8 +678,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
           sessionStorage.setItem('fc_auto_res_install', '1');
           armed = true;
           _resAutoCore = kinds;
-          if (typeof notifyPop === 'function')
-            tip = notifyPop('检测到缺少 ' + kinds.join('/') +
+          tip = notifyPop('检测到缺少 ' + kinds.join('/') +
               '，已开始自动在线安装…（设置 → 外部依赖安装可查看进度）', 6000);
           // 结束时的通知在 _resTaskEnded（跟随任务的轮询结束时都会走）：这里不传
           // onDone——设置页重开会接管轮询，传了也不会触发
@@ -713,7 +710,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       try { sessionStorage.removeItem('fc_auto_res_doc'); } catch (e) { /* 存储不可用 */ }
       _resDocBusy = false;
       armed = false;
-      if (tip && typeof _notifyDismiss === 'function') {
+      if (tip) {
         try { _notifyDismiss(tip); } catch (e2) { /* 已经关了 */ }
       }
       tip = null;
@@ -756,8 +753,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
           armed = true;
           _resDocBusy = true;
           resPaint();
-          if (typeof notifyPop === 'function')
-            tip = notifyPop('正在自动准备文档工具：' + kinds.join('/') +
+          tip = notifyPop('正在自动准备文档工具：' + kinds.join('/') +
               '（首次下载量较大，LibreOffice 占大头）…（设置 → 外部依赖安装可查看进度或取消）', 8000);
           // 结束时的收尾在 _resTaskEnded（跟随任务的轮询结束时都会走）：这里不传
           // onDone——设置页重开会接管轮询，传了也不会触发

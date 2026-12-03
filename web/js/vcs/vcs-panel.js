@@ -87,7 +87,7 @@ function buildVcsPanelTab() {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
 
   const wrap = document.createElement('div');
   wrap.className = 'term-area';
@@ -747,11 +747,11 @@ function _vcsReload(lite) {
     const roots = (jr && jr.ok) ? (jr.roots || []) : [];
     // v3.5.251（用户定调）：当前 Claude 会话工程目录并入（去重——文件树
     // 已含时不再列）；AI 正在操作的工程不看文件树也能直接看它的 git/svn
-    const hgCwd = (typeof _HG !== 'undefined' && _HG.cwd) || null;
+    const hgCwd = _HG.cwd || null;
     if (hgCwd && !roots.includes(hgCwd)) roots.push(hgCwd);
     // v4.0.1（用户拍板「已打开的工程，不用必须在文件树打开就能看 git」）：
     // 所有会话的工程目录都进候选——后端 _project_roots 同口径放行
-    for (const s of ((typeof _HG !== 'undefined' && _HG.sessions) || [])) {
+    for (const s of (_HG.sessions || [])) {
       if (s && s.cwd && !roots.includes(s.cwd)) roots.push(s.cwd);
     }
     if (!VCS.root) {
@@ -1230,9 +1230,9 @@ function _vcsBind(paintRoots) {
         const roots = (j && j.ok) ? (j.roots || []) : [];
         // v4.0.1：会话工程目录同样并入（后端 _project_roots 同口径放行
         // ——已打开的工程不必先在文件树登记）
-        const hgCwd = (typeof _HG !== 'undefined' && _HG.cwd) || null;
+        const hgCwd = _HG.cwd || null;
     if (hgCwd && !roots.includes(hgCwd)) roots.push(hgCwd);
-        for (const s of ((typeof _HG !== 'undefined' && _HG.sessions) || []))
+        for (const s of (_HG.sessions || []))
           if (s && s.cwd && !roots.includes(s.cwd)) roots.push(s.cwd);
         if (!roots.includes(VCS.root) && roots.length) VCS.root = roots[0];
         sel.innerHTML = roots.map(r0 =>
@@ -1415,7 +1415,7 @@ function _vcsCommitModal() {
   // 保留的 VCS.root 照发真实 /api/vcs/commit。正是 a438-P1 要堵的写请求。
   // 必须在绑按钮之前替换成 wrapped：按钮闭包拿到的才是带退册的那一版。
   try {
-    if (typeof hgModalTrack === 'function') close = hgModalTrack(ov, close);
+    close = hgModalTrack(ov, close);
   } catch (_) {}
   const doCommit = () => {
     const msg = ta.value.trim();

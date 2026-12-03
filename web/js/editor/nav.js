@@ -821,7 +821,6 @@ import { smartOpen } from '../core/file-open.js';
   function boot() {
     bindGlobalKeys();
     loadNavKeys();   // a346：配置键位（加载后热应用）
-    if (typeof monacoInit !== 'function') return;
     monacoInit().then(registerAll).catch(function () {});
   }
 
@@ -2276,7 +2275,7 @@ import { smartOpen } from '../core/file-open.js';
     const bkSel = _bkSel(_curBk, _sqlOk, false);
     bkSel.onchange = async () => {
       const v = bkSel.value;
-      if (typeof _ddConfirm === 'function' &&
+      if (
           !(await _ddConfirm('切换查询模式', v === 'sqlite'
             ? '构建 sqlite 快查索引（大库约 1 分钟，一次性；查询 0~4ms/内存 ~50MB）？'
             : `切到 ${v} 模式（删除 tags.db 立即生效）？`))) {
@@ -2306,7 +2305,7 @@ import { smartOpen } from '../core/file-open.js';
     bDel.className = 'btn ghost';
     bDel.style.color = '#e5484d';
     bDel.onclick = async () => {
-      if (typeof _ddConfirm === 'function' && !(await _ddConfirm('删除索引', '删除该目录的跳转索引（' + fmtSize(m.size || 0) + '）？工程文件不受影响。'))) return;
+      if (!(await _ddConfirm('删除索引', '删除该目录的跳转索引（' + fmtSize(m.size || 0) + '）？工程文件不受影响。'))) return;
       try {
         const r = await fetch('/api/nav/delete', { method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2383,7 +2382,7 @@ import { smartOpen } from '../core/file-open.js';
     bDel.style.cssText += 'color:#e5484d;';
     bDel.style.display = j.installed ? '' : 'none';
     bDel.onclick = async () => {
-      if (typeof _ddConfirm === 'function' &&
+      if (
           !(await _ddConfirm('删除代码图索引', '删除 <工程>/.codegraph/（claude 查询能力随之消失，可重建）？'))) return;
       try {
         const d = await (await fetch('/api/nav/cg_delete', { method: 'POST',

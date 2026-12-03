@@ -215,7 +215,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
+  _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
   termArea.appendChild(wrap);
   const conn = {
     portId,
@@ -310,7 +310,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
           conn.usedEnc = j.used_enc;
           _edLastUsedEnc = j.used_enc;
           conn.dirty = false;
-    if (typeof treeDecoRefresh === 'function') treeDecoRefresh();
+    treeDecoRefresh();
           if (conn.monaco) {
             const pos = conn.monaco.getPosition();
             conn.monaco.setValue(j.text);
@@ -360,8 +360,8 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     if (conn.extPath) {
       try { _ov = (JSON.parse(localStorage.getItem('hg-ed-lang-override') || '{}') || {})[_edNormPath(conn.extPath)] || null; } catch (_) {}   // R31-1：记忆键归一（斜杠形态免疫）
     }
-    if (!_ov && typeof content === 'string' && typeof detectLangByShebang === 'function'
-        && typeof monacoLangFor === 'function' && monacoLangFor(conn.meta.label) === 'plaintext') {
+    if (!_ov && typeof content === 'string'
+        && monacoLangFor(conn.meta.label) === 'plaintext') {
       _ov = detectLangByShebang(content);
     }
     conn.langOverride = _ov || null;
@@ -423,9 +423,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       return;
     }
     // 文档内搜索（v3.5.310 可配置，默认 Ctrl+F；loose 保持原宽松）：编辑器全局搜索分栏
-    if (typeof hkMatch === 'function'
-        ? hkMatch(e, _HK && _HK.docSearch, true)
-        : ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f')) {
+    if (hkMatch(e, _HK && _HK.docSearch, true)) {
       e.preventDefault();
       edToggleSearchPane(conn, true);
       return;
@@ -457,7 +455,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   document.addEventListener('keydown', conn._docKey);
   switchTab(portId);
   refreshSidebar();
-  if (typeof treeDecoRefresh === 'function') treeDecoRefresh();   // a213 P2：打开即着色
+  treeDecoRefresh();   // a213 P2：打开即着色
   return conn;
 }
 
@@ -597,7 +595,7 @@ async function _edInitContent(conn, content) {
   }
   if (!conn.isNote) {
     const isMd = (conn.meta.label || '').toLowerCase().endsWith('.md');
-    if (typeof monacoCreate === 'function' && !isMd) {
+    if (!isMd) {
       // Monaco（VSCode 同款内核）：语法高亮/内置查找替换/行号/minimap
       // 失败自动降级 textarea（vendor 缺失/异常时保可用）
       try {
@@ -610,7 +608,7 @@ async function _edInitContent(conn, content) {
         showBanner('Monaco 加载失败，已降级纯文本：' + e, 6000, true);
         conn.monaco = null;
       }
-    } else if (typeof monacoCreate === 'function' && isMd) {
+    } else if (isMd) {
       // .md：Monaco 源码编辑 + markdown-it 实时预览分栏
       try {
         // 分栏容器：预览列插到 ed-scroll 之后（HTML 已在 buildEditorTab 预置 ed-md-preview）
@@ -691,7 +689,7 @@ function _edMarkDirty(conn) {
     const dirty = _edNormEol(cur) !== conn.savedData;
     if (dirty !== conn.dirty) {
       conn.dirty = dirty; _edMarkTab(conn);
-      if (typeof treeDecoRefresh === 'function') treeDecoRefresh();   // a231 去重（原相邻双调）   // a213 审计 P2：.note 分支联动
+      treeDecoRefresh();   // a231 去重（原相邻双调）   // a213 审计 P2：.note 分支联动
     }
     _edUpdateInfo(conn);
     return;
@@ -715,7 +713,7 @@ function _edMarkDirty(conn) {
       _edUpdateInfo(conn);
     } catch (_) {
       if (!conn.dirty) { conn.dirty = true; _edMarkTab(conn);
-        if (typeof treeDecoRefresh === 'function') treeDecoRefresh(); }   // a213 P2
+        treeDecoRefresh(); }   // a213 P2
       _edUpdateInfo(conn);
     }
   }, 300);
@@ -986,7 +984,7 @@ function _edRenderOutline(conn) {
       }
     };
     // tree-sitter 支持 4 类语言（c/sh/py/json 系）：异步解析，结果回来再渲染
-    if (typeof tsOutline === 'function' && typeof TS_LANG_EXT_HAS === 'function' && TS_LANG_EXT_HAS(ext)) {
+    if (TS_LANG_EXT_HAS(ext)) {
       tsOutline(src, ext).then(entries => {
         if (entries && entries.err) {
           // 语法树失败：面板显示原因（不再无声回落——上次 Language 导出写错就无声了）
@@ -1128,7 +1126,7 @@ async function openEditorFile(nameOrPath) {
     let content = j.text;
     if (isNote) { try { content = JSON.parse(j.text); } catch(e) { content = { blocks: [] }; } }
     // 记入最近打开（文件类型，快捷重开走编辑器）
-    if (typeof _recentAdd === 'function') _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'edit', name:name, path:nameOrPath, extPath: isExtPath ? nameOrPath : ''}});
+    _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'edit', name:name, path:nameOrPath, extPath: isExtPath ? nameOrPath : ''}});
     _edLastUsedEnc = isExtPath ? (j.used_enc || null) : null;
     const _c = buildEditorTab(name, content, isExtPath ? nameOrPath : null, j.mtime || null);
     if (_c) { _c.usedEnc = j.used_enc || null; _c.hasBom = !!j.has_bom; }   // a238：BOM 状态随打开结果记录（保存回补依据）
@@ -1174,7 +1172,7 @@ async function edSave(conn, _forceOverwrite) {
     // a238 P2-3：不再硬写 dirty=false——保存往返期间的新击键会被误标干净，
     // 关 tab 时 dirty=false 不弹确认直接丢字。以刚保存内容为基线重比对
     _edMarkDirty(conn);
-    if (typeof treeDecoRefresh === 'function') treeDecoRefresh(); _edMarkTab(conn); _edUpdateInfo(conn);
+    treeDecoRefresh(); _edMarkTab(conn); _edUpdateInfo(conn);
     // a238 P3-1：保存响应直接带新 mtime（原二次异步 stat 失败会让下轮轮询
     // 把自己的保存误判为外部改动）
     if (j.mtime) { conn.fileMtime = j.mtime; conn.diskWatchAsked = null; conn._fileGoneWarned = false; }
@@ -1182,7 +1180,7 @@ async function edSave(conn, _forceOverwrite) {
     // v3.5.297：保存后反链面板自动刷新（链入/链出与磁盘内容保持一致）
     const _nnRefresh = nnHook('nnRefreshLinksIfOpen'); if (_nnRefresh) { try { _nnRefresh(conn); } catch (_) {} }
     // 保存成功即入最近列表（草稿定名/已有文件覆盖保存都会走到这）
-    if (typeof _recentAdd === 'function') _recentAdd({type:'file', key:'file:'+conn.meta.label, label:conn.meta.label, data:{kind:'edit', name:conn.meta.label, path:conn.meta.label, extPath: conn.extPath || ''}});
+    _recentAdd({type:'file', key:'file:'+conn.meta.label, label:conn.meta.label, data:{kind:'edit', name:conn.meta.label, path:conn.meta.label, extPath: conn.extPath || ''}});
   } catch(e) { showBanner('保存失败: ' + e, 4000, true); }
 }
 
@@ -1259,7 +1257,7 @@ async function _edCheckDiskChanged(conn) {
       // 保留内存版：标记 dirty（有改动状态），用户之后自行覆盖保存（写回时
       // mtime 基准更新）或另存为。不动 savedData——脏检测基准仍是打开时内容。
       conn.dirty = true; _edMarkTab(conn); _edUpdateInfo(conn);
-      if (typeof treeDecoRefresh === 'function') treeDecoRefresh();   // a213 P2：保留内存版
+      treeDecoRefresh();   // a213 P2：保留内存版
       showBanner('已保留内存版并标记改动——可「保存」覆盖磁盘或「另存为」保留两版', 4000);
     }
     // ignore：什么都不动，diskWatchAsked 已记录本次 mtime，同一改动不再弹
@@ -1291,7 +1289,7 @@ async function _edReloadFromDisk(conn) {
     _edSetBase(conn, content);
     conn.hasBom = !!j2.has_bom;
     conn.dirty = false;
-    if (typeof treeDecoRefresh === 'function') treeDecoRefresh(); _edMarkTab(conn); _edUpdateInfo(conn);
+    treeDecoRefresh(); _edMarkTab(conn); _edUpdateInfo(conn);
     conn.fileMtime = j2.mtime;
     conn._fileGoneWarned = false;
     showBanner('已重新加载 ' + conn.meta.label, 2000);
@@ -1348,7 +1346,7 @@ function _edOnSwitchEditor(conn) {
   // 根下的独立文件直接返回 false，不会去动树（用户明确要求：单独打开的
   // 文件不需要这个动作）。.note 草稿与站内 files/ 文件 extPath 为 null，天然跳过。
   const _xp = conn.extPath;
-  if (_xp && typeof treeReveal === 'function') {
+  if (_xp) {
     try { treeReveal(_xp, { scroll: true }); } catch (_) {}
   }
 }
@@ -1413,7 +1411,7 @@ function edRenamePrompt(conn) {
         _edSetBase(conn, content);   // a238：EOL 基线（新名落盘沿用当前 EOL/编码状态）
         conn.onDisk = true;
         conn.dirty = false;
-    if (typeof treeDecoRefresh === 'function') treeDecoRefresh();
+    treeDecoRefresh();
         showBanner('已保存 ' + j.name, 1500);
       } catch(e) { showBanner('保存失败: ' + e, 4000, true); }
     } else {
@@ -1559,7 +1557,7 @@ function _edCloseNow(conn) {
   }
   conn.tab.remove(); conn.wrap.remove();
   delete connections[conn.portId];
-  if (typeof treeDecoRefresh === 'function') treeDecoRefresh();   // a209批1：树 open/dirty 装饰联动
+  treeDecoRefresh();   // a209批1：树 open/dirty 装饰联动
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
     if (ka[0] !== kb[0]) return ka[0] - kb[0];
@@ -2472,7 +2470,7 @@ async function openFileSmart(path, mode, opts) {
     const j = await r.json();
     if (j.ok) {
       _edLastUsedEnc = j.used_enc || null;
-      if (typeof _recentAdd === 'function') _recentAdd({type:'file', key:'file:'+j.name, label:j.name, data:{kind:'edit', name:j.name, path:path, extPath: path}});
+      _recentAdd({type:'file', key:'file:'+j.name, label:j.name, data:{kind:'edit', name:j.name, path:path, extPath: path}});
       const _c = buildEditorTab(j.name, j.text, path, j.mtime || null);
       if (_c) {
         _c.usedEnc = j.used_enc || null;
@@ -2550,7 +2548,7 @@ window.addEventListener('keydown', (e) => {
     try { localStorage.setItem('hg-dbg', __dragDbg ? '0' : '1'); } catch (_) {}
     __dragDbg = !__dragDbg;
     __dragProbeSync();
-    if (typeof showBanner === 'function') showBanner(__dragDbg ? '拖拽计时探针：已开启' : '拖拽计时探针：已关闭', 2000);
+    showBanner(__dragDbg ? '拖拽计时探针：已开启' : '拖拽计时探针：已关闭', 2000);
   }
 });
 window.addEventListener('drop', (e) => { __dragT0 = Date.now(); __dragProbe && __dragProbe('html-drop'); }, true);
@@ -2685,7 +2683,7 @@ async function openDroppedFile(path, fromRecent, forceTool) {
     const r = await fetch('/api/file_info', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({path})});
     const j = await r.json();
-    if (j.ok && j.is_dir && typeof addTreeRoot === 'function') {
+    if (j.ok && j.is_dir) {
       if (await addTreeRoot(path)) showBanner('已添加到文件树: ' + path, 3000);
       return;
     }

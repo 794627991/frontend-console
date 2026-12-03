@@ -390,7 +390,7 @@ function _stRenderAppearancePane(pane) {
   const grid = pane.querySelector('#stThemeGrid');
   // 风格行（v4.1 桥接层 skin.js）：逐个胶囊，点选即切（联动配套配色）
   const styleRow = pane.querySelector('#stStyleRow');
-  if (styleRow && typeof STYLES !== 'undefined') {
+  if (styleRow) {
     const curStyle = document.documentElement.getAttribute('data-style') || 'default';
     STYLES.forEach(s => {
       const b = document.createElement('button');
@@ -398,7 +398,6 @@ function _stRenderAppearancePane(pane) {
       b.textContent = s.name;
       b.title = s.desc;
       b.onclick = () => {
-        if (typeof applyStyle !== 'function') return;
         applyStyle(s.id, true);
         showBanner(s.id === 'default' ? '已切回默认风格' : '已切换风格：' + s.name);
         _stRenderAppearancePane(pane);   // 重渲染刷新选中态与配套配色高亮
@@ -437,7 +436,7 @@ function _stRenderAppearancePane(pane) {
   // 同款先例）；外观页只留毛玻璃特效向的性能模式
   // a278 性能模式开关（极光玻璃 GPU 合成优化）
   const perfBtn = pane.querySelector('#apPerfToggle');
-  if (perfBtn && typeof togglePerfMode === 'function') {
+  if (perfBtn) {
     const syncPerf = () => {
       const on = document.documentElement.hasAttribute('data-perf');
       perfBtn.innerHTML = (ICO16 ? (on ? ICO16.zap : ICO16.eyeOff) + ' ' : '')
@@ -475,10 +474,6 @@ function _stRenderAppearancePane(pane) {
   pane.querySelector('#apZoomOut').onclick = () => doZoom(-5);
   pane.querySelector('#apZoomIn').onclick = () => doZoom(5);
   pane.querySelector('#apZoomReset').onclick = () => { applyFontSettings(13, 100, true); syncZoom(); };
-  if (typeof THEMES === 'undefined') {
-    grid.innerHTML = '<div class="dd-sub">主题模块未加载</div>';
-    return;
-  }
   // v2.25：两系并列 + 逐行对齐（grid 显式行定位，与换肤弹层同布局）
   const cols = document.createElement('div');
   cols.className = 'set-theme-cols';
@@ -502,7 +497,7 @@ function _stRenderAppearancePane(pane) {
     // active 判定：custom 家族按 light 标志归列（与换肤弹层同逻辑）
     const isCur = (t) => {
       if (cur === 'custom') {
-        const lt = typeof _isLight === 'function' && _isLight('custom');
+        const lt = _isLight('custom');
         return t.id === 'custom' ? !lt : t.id === 'custom-light' && lt;
       }
       return t.id === cur;
@@ -517,7 +512,7 @@ function _stRenderAppearancePane(pane) {
       item.onclick = () => {
         if (isCustomEntry) {
           applyTheme('custom', true);
-          if (typeof _openCustomPanel === 'function') _openCustomPanel(t.id === 'custom-light');
+          _openCustomPanel(t.id === 'custom-light');
           _stRenderAppearancePane(pane);
           return;
         }
@@ -822,7 +817,7 @@ async function _stRenderTermKeysPane(pane) {
 // 分居终端/外观两页，每次进页都整页重渲染、状态实时读取
 function _stNoGpuCard(pane) {
   const btn = pane.querySelector('#tkNoGpuToggle');
-  if (!btn || typeof toggleNoGpuMode !== 'function') return;
+  if (!btn) return;
   const sync = () => {
     const on = document.documentElement.hasAttribute('data-nogpu');
     // a570：外观性能模式已收窄为「只关毛玻璃」，不再覆盖本档动画行为
@@ -1207,7 +1202,7 @@ async function _stRenderResourcesPane(pane) {
     $q('#rsProgTxt').textContent = online ? '在线安装准备…' : '准备…';
     $q('#rsGo').dataset.busy = '1'; syncGo();
     $q('#rsCancel').style.display = '';
-    if (typeof ResPanel === 'undefined' || !ResPanel.install) {
+    if (!ResPanel.install) {
       errEl.style.display = ''; errEl.textContent = '前端未加载 resources.js';
       // a328（第5轮 P3-2）：这条路径不走 onDone，busy 必须在这里清——
       // 否则 #rsGo/#rsOnlineGo 永久灰，用户只能刷新整页。
@@ -1321,7 +1316,7 @@ async function _stRenderResourcesPane(pane) {
   // 跟随到结束；刚跑完的那一次把结果和日志摆出来——别让人关一次页面就再也查不
   // 到「刚才为什么失败」。自动准备发起的安装也是任务，同样在这里接上。
   async function _rsAttach() {
-    if (typeof ResPanel === 'undefined' || !ResPanel.follow) return;
+    if (!ResPanel.follow) return;
     const myGen = _rsGen;
     let s;
     try { s = await (await fetch('/api/resources/poll')).json(); } catch (_) { return; }

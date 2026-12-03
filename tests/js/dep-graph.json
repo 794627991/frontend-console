@@ -2920,8 +2920,7 @@
      "ICO16"
     ],
     "js/core/util.js": [
-     "esc",
-     "showBanner"
+     "esc"
     ],
     "js/doc/view/index.js": [
      "DocView",

@@ -1,6 +1,6 @@
 // harness subpane.js (v3.0 自 buildClaudeHarnessTab 拆出;v3.2.6 窗格时间线重写——ZCode 子智能体模式)
 import { ICO16 } from '../core/icons.js';
-import { esc, showBanner } from '../core/util.js';
+import { esc } from '../core/util.js';
 import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.js';
 import { _hgWrap, _subBodyEl, _subPaneEl, _subTabsEl, set_dynEl } from './state.js';
 import { _HG, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hToolLabel, _harnessRelTime } from './base.js';
@@ -381,7 +381,7 @@ import { _hgAg } from './registry.js';
     // a64：v4 子 store 全量随清场关闭（切会话/删会话路径）——EventSource 不
     // 关=同域连接永久泄漏（6 条上限），几次切换后全前端请求排队发不出去
     try {
-      if (typeof V4Main !== 'undefined' && V4Main.subCloseAll)
+      if (V4Main.subCloseAll)
         V4Main.subCloseAll();
     } catch (_) {}
     // v3.2.6：先停全部窗格秒表/目录秒表再拆档（防孤儿 interval）
@@ -887,7 +887,7 @@ import { _hgAg } from './registry.js';
           // a64：被逐出 tab 的 v4 子 store 同步关（el 随 sc.remove 脱离 DOM，
           // 此后无人能按 el 匹配到它——不关=EventSource 永久泄漏连接）
           try {
-            if (otb && typeof V4Main !== 'undefined' && V4Main.on() && otb.sc)
+            if (otb && V4Main.on() && otb.sc)
               V4Main.subClose(otb.sc);
           } catch (_) {}
           if (otb && otb.tick) { clearInterval(otb.tick); otb.tick = null; }
@@ -1010,7 +1010,7 @@ import { _hgAg } from './registry.js';
   function _subEnsure(tid) {
     if (!tid) return null;
     const k = _subTid(tid);
-    const a = (typeof _hgAg === 'function' ? _hgAg(tid) : null) || (_HG.agents || {})[k] || (_HG.agents || {})[tid];
+    const a = _hgAg(tid) || (_HG.agents || {})[k] || (_HG.agents || {})[tid];
     let tb = _sub.tabs[k];
     if (!tb) {
       // a638（用户要求「已完成的子代理切会话回来应该自动关掉对应 tab，
@@ -1077,8 +1077,7 @@ import { _hgAg } from './registry.js';
     // 弹 banner 了事——所有调用方（行卡/目录/胶囊）最后都汇到这里，是
     // 「点了必有反应」的最后一道关。交回解析漏斗按 tid 挖真实 agentId。
     if (!agentId) {
-      if (typeof _subResolveOpen === 'function') { _subResolveOpen(tid, type, desc); return; }
-      showBanner('该子代理没有 agentId 记录，无法回放', 2600); return;
+      _subResolveOpen(tid, type, desc); return;
     }
     // v3.5.189（用户实锤「SendMessage 明明活着却显示成了回放」）：tab 态按
     // 档案生死分——活代理=实况 tab（原名+绿点+秒表，镜像续流跟随当前环节），
@@ -1126,7 +1125,7 @@ import { _hgAg } from './registry.js';
     _subBodyEl.querySelectorAll('.hg-sub-msgs').forEach(x =>
       x.style.display = x.dataset.tid === tid ? '' : 'none');
     _hgSubPctApply(_hgSubPctGet());
-    if (typeof V4Main !== 'undefined' && V4Main.on && V4Main.on()
+    if (V4Main.on && V4Main.on()
         && V4Main.subFocus) { try { V4Main.subFocus(tid); } catch (_) {} }
   }
 
@@ -1176,8 +1175,8 @@ import { _hgAg } from './registry.js';
       return `<div class="hg-sub-tab${t === _sub.active ? ' active' : ''}${tb.run ? ' run' : tb.err ? ' err' : ''}${tb.replay ? ' replay' : ''}${t === _SUB_DIR ? ' dir' : t === _SUB_DYN ? ' dyn' : t === _SUB_AIBR ? ' aibr' : ''}"` +
         ` data-hg-subtab="${esc(t)}" title="${esc(ttip)}">` +
         (_pseu ? `<span class="hg-sub-dir-tabico">${t === _SUB_DYN ? '◉'
-          : t === _SUB_AIBR ? ((typeof ICO16 !== 'undefined' && ICO16.globe) || '◈')
-          : t === _SUB_DOCOPEN ? ((typeof ICO16 !== 'undefined' && ICO16.folderOpen) || '＋')
+          : t === _SUB_AIBR ? (ICO16.globe || '◈')
+          : t === _SUB_DOCOPEN ? (ICO16.folderOpen || '＋')
           : '☰'}</span>` : '<span class="hg-sub-dot"></span>') + esc(tb.label) +
         (tb.replay ? `<span class="hg-sub-rp">回放</span>` : '') +
         // 窗格重设计 P1-1：单-tab ✕——hover 才浮现（CSS 控制），运行中的 tab
@@ -1357,7 +1356,7 @@ import { _hgAg } from './registry.js';
     if (_subPaneEl && !_sub.manual) _subPaneEl.style.display = 'none';
     // 内存治理（10.7GB 事故）：回合终结=离屏历史块自动收起（丢体保壳，
     // 与用户手动折叠同机制；histAll 账无损，点开回填）
-    try { if (typeof _histCollapseOffscreen === 'function') _histCollapseOffscreen(); } catch (_) {}
+    try { _histCollapseOffscreen(); } catch (_) {}
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出

@@ -256,7 +256,9 @@ class TestStoppedSubagentCloses(unittest.TestCase):
         """终态帧收口不得只直查 agents[tid]（Sync 后键是 agentId）。"""
         src = open(os.path.join(ROOT, "web/js/harness/v4bridge.js"),
                    encoding="utf-8").read()
-        i = src.index("var a = (typeof _hgAg === 'function'")
+        # 2026-12-03 恒真 import 守卫清理：`(typeof _hgAg === 'function' ? … : null)`
+        # 折成直接调用（_hgAg 是静态导入的函数，恒有定义）；单点解析的意图不变
+        i = src.index("var a = _hgAg(row.tid)")
         seg = src[i:i + 800]
         self.assertIn("childTopic", seg, "缺 agentId 直配兜底")
 

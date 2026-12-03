@@ -628,7 +628,7 @@ def test_redact_does_not_mangle_ordinary_text(raw):
     ("--password hunter2 user=admin", "hunter2"),
     ("--token abc123456", "abc123456"),
     ("--api-key sk-1234567890", "sk-1234567890"),
-    ("mysql -u root -p secret99 --database x", None),   # -p 紧凑形态：见下
+    ("mysql -uroot -pSecret99 --database x", "Secret99"),   # 紧凑 -p<密码>，详见下方那组
     ("password mypass123", "mypass123"),
     ("passwd rootpass", "rootpass"),
     ("pwd abcdefgh", "abcdefgh"),
@@ -638,11 +638,48 @@ def test_redact_does_not_mangle_ordinary_text(raw):
 ])
 def test_secrets_redacted_space_and_flag_forms(raw, secret):
     """空格/旗标分隔的凭据同样不能入库（审计实测原实现整行穿透）。"""
-    if secret is None:
-        pytest.skip("紧凑 -p 形态暂不覆盖（-p 与端口/路径歧义大）")
     out = BL._redact(raw)
     assert secret not in out, out
     assert "***" in out
+
+
+# ---- 紧凑密码参数 `-p<值>`（2026-12-03，用户令「每次都跳过的两条一起修了」）----
+# 原先这里是参数表里一条 skip 的占位用例（「-p 与端口/路径歧义大」）：
+# mysql -uroot -pSecret99 / mysqldump -pP@ssw0rd / 7z -pSecret123 整行原样入库。
+# 歧义靠收窄判据解决（见 backend_log._SHORT_P_RE 的注释），下面两组把判据的每一条
+# 都钉住：改宽任何一条，对照组就红。
+@pytest.mark.parametrize("raw,secret", [
+    ("mysql -uroot -pSecret99 --database x", "Secret99"),
+    ("mysqldump -u root -pP@ssw0rd --single-transaction db > dump.sql", "P@ssw0rd"),
+    ("7z a -pSecret123 -mhe=on backup.7z ./files", "Secret123"),
+    ("mysql -p123456 -e \"select 1\"", "123456"),            # 纯数字口令（端口到不了 6 位）
+    ("mysql -u root -pHunter2x -e 'show databases'", "Hunter2x"),
+    ("\"-pSecret99\"", "Secret99"),                           # 参数整体带引号
+])
+def test_compact_password_flag_is_redacted(raw, secret):
+    out = BL._redact(raw)
+    assert secret not in out, out
+    assert "-p***" in out, out
+
+
+@pytest.mark.parametrize("raw", [
+    "ssh -p2222 host",                       # 端口：最长 5 位，够不着 6
+    "ssh -p22 git@github.com",
+    "docker run -p127.0.0.1:8080:80 -p8080:80 nginx",   # 端口映射：到 ':' 为止，不许回溯成 127.0.0.
+    "dotnet build -p:Version=1.2.3",         # MSBuild 属性
+    "msbuild -p:TreatWarningsAsErrors=true sln.sln",
+    "ffmpeg -i in.mp4 -pix_fmt yuv420p out.mp4",    # 纯字母的长选项名
+    "node -pprocess.version",                # 同上
+    "node -p2**10",                          # 长度不够
+    "mkdir -p /d/x",                         # -p 后面是空格
+    "git add -p",                            # 行尾
+    "get-childitem -path c:\\x -pattern *.log -pipelinevariable pv",
+    "zip -P hunter2 secret.zip",             # 大写 -P 不是这回事
+    "ssh -p 2222 host",                      # 带空格的端口
+])
+def test_compact_p_flag_is_not_mangled_when_it_is_not_a_password(raw):
+    """-p 也是端口 / 路径 / 属性 / 长选项的参数——这些一律不许碰（碰了日志就毁了）。"""
+    assert BL._redact(raw) == raw
 
 
 # ---- a623R（对抗审计 #1 实锤穿透形态）-----------------------------------

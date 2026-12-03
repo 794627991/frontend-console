@@ -303,17 +303,15 @@ function buildTerminal(portId, meta) {
     // 必须在 xterm 的自定义处理里接管，否则"终端内快捷键调字号不生效"）
     if (e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (e.key === '+' || e.key === '=') {
-        if (typeof applyFontSettings === 'function')
-          applyFontSettings(Math.max(10, Math.min(24, termFontSize + 1)), uiZoom, true);
+        applyFontSettings(Math.max(10, Math.min(24, termFontSize + 1)), uiZoom, true);
         return false;
       }
       if (e.key === '-' || e.key === '_') {
-        if (typeof applyFontSettings === 'function')
-          applyFontSettings(Math.max(10, Math.min(24, termFontSize - 1)), uiZoom, true);
+        applyFontSettings(Math.max(10, Math.min(24, termFontSize - 1)), uiZoom, true);
         return false;
       }
       if (e.key === '0') {
-        if (typeof applyFontSettings === 'function') applyFontSettings(13, 100, true);
+        applyFontSettings(13, 100, true);
         return false;
       }
     }
@@ -444,7 +442,7 @@ function buildTerminal(portId, meta) {
   if (!inserted) tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
   termArea.appendChild(wrap);
   // 拖拽排序（所有 tab 类型通用，见 core/tabs.js）
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);
+  _initTabDrag(tab);
 
   // SSE
   connectSSE(portId, conn);

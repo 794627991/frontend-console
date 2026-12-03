@@ -14,7 +14,7 @@
 //   - 图片内联预览 + Lightbox
 //   - 活动指示（v2.19：行内胶囊，动词轮换 + 计时，与上下文环并排）
 //   - 单行 ```x``` 折叠成 `x`（normalizeInlineCodeFences）
-// 设计文档：docs/CLAUDE_CODE_INTEGRATION.md §8.6
+// 设计文档：docs/规范/CLAUDE_CODE_INTEGRATION.md §8.6
 // ============================================================
 
 import { ICO16 } from '../core/icons.js';

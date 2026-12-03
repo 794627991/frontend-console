@@ -16,7 +16,7 @@ import { isNearBottom } from './hist.js';
 import { refreshSessions } from './sessions.js';
 function _hgAskHeadSync() {
   try {
-    if (typeof _turnHeadSubPaint === 'function' && _HG.grp) _turnHeadSubPaint(_HG.grp);
+    if (_HG.grp) _turnHeadSubPaint(_HG.grp);
   } catch (_) {}
 }
 function askRender(it) {
@@ -117,7 +117,7 @@ function askRender(it) {
     // v3.5.246：live 提问即计入组 counts.askN（与 hist 路径同源——重渲后
     // hist 建档重建 counts，两路互斥不叠加）
     try {
-      const _ga = _HG.grp || (typeof grpEnsure === 'function' && grpEnsure(true));
+      const _ga = _HG.grp || grpEnsure(true);
       if (_ga) {
         _ga.counts = _ga.counts || {};
         _ga.counts.askN = (_ga.counts.askN || 0) + 1;
@@ -126,7 +126,7 @@ function askRender(it) {
     _hgAskHeadSync();   // v3.5.241：ask 到达刷副位「待答」
     // a676：侧栏「待答」徽章数据源在 /sessions，本会话来了提问要立即可见
     // （否则要等 10s 轮询那一拍）。只刷数据不重画 flow。
-    try { if (typeof refreshSessions === 'function') refreshSessions(); } catch (_) {}
+    try { refreshSessions(); } catch (_) {}
     _hgScrollBottom();
   }
   // v3.4.60：多题分页翻页（ZCode ‹ 1/2 ›）——只切 cur 类不重建 DOM（草稿/选中
@@ -238,7 +238,7 @@ function askRender(it) {
   function askDone(it) {
     _hgAskHeadSync();   // v3.5.241：作答→刷副位去「待答」
     // a676：答完徽章要立刻消失（同上，不等 10s 轮询）
-    try { if (typeof refreshSessions === 'function') refreshSessions(); } catch (_) {}
+    try { refreshSessions(); } catch (_) {}
     const card = _hgWrap.querySelector(`[data-hg-ask="${CSS.escape(it.req_id || '')}"]`);   // v3.4.61：查重域扩到 dock
     // v3.4.61（ZCode 形态）：card 不在场（ask_done 迟到 / 他窗已答面板已收缩 /
     // SSE snapshot 重放）也继续——结果行按 req_id 幂等，数据走 it.answer
@@ -338,7 +338,7 @@ function askRender(it) {
     setTimeout(() => {
       panel.remove();
       if (_hgAskDockEl && !_hgAskDockEl.children.length) _hgAskDockEl.classList.remove('on');
-      if (typeof isNearBottom === 'function' && isNearBottom()) _hgScrollBottom();
+      if (isNearBottom()) _hgScrollBottom();
     }, 240);
   }
   // v3.4.61：快照恢复 dock——面板 outerHTML 回填 + 老代迁移（flow 里恢复出的

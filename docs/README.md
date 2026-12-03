@@ -4,44 +4,51 @@
 
 > 2026-11-25 整理：顶层只留活跃文档；历史文档按类别移入子目录，文件名未改，全文搜文件名仍可达。
 > 2026-12-02 整理：待办与报告（含已了结的）统一移入 `待办与报告/`，顶层只剩「长期有效」的参考文档与在设计中的计划。
+> 2026-12-03 整理：全盘模块化前后端均已实施完成（a721 后端 / a722 前端），实施过程记录（阶段 0/0 重做/1、四路实测）移入 `archive/`；顶层只剩现行规范、现行设计与活跃计划。
+> 2026-12-03 二次整理（用户令「规范也归档到一个目录里去」）：四份规范移入 `规范/` 子目录；顶层只剩索引、活跃计划与在设计中的方案。
+> 2026-12-03 三次整理（用户令）：`闲时审计/` + `审计历史/` 合并为 **`审计/`**；`archive/` 取消——`releases/` 删除（升级门户 2026-12-02 起改读 `release-notes/`，该目录已无代码引用）、活规则 `architecture-policy.yaml` 并入 `规范/`（`architecture_check.py` 加载路径已同步）、其余按内容分流至 设计历史/ 待办与报告/ release-notes/。
 
 ## 活跃文档（顶层）
 
-顶层只放**长期有效**的文档——规范、接入说明、现行设计。一次性产物（待办、
-修复报告、评审记录）一律进子目录。
+顶层只放**在设计中的计划与方案**。规范、接入说明、历史材料一律进子目录。
 
 | 文档 | 说明 |
 |------|------|
-| [CLAUDE_CODE_INTEGRATION.md](CLAUDE_CODE_INTEGRATION.md) | Claude Code 接入与配置落盘细节（src 多处注释引用的设计文档，**被 17 处引用，勿改名**） |
-| [MCP_INTEGRATION.md](MCP_INTEGRATION.md) | Claude Code MCP 集成：stdio server 桥接后端、工具清单、配置方法 |
-| [SSO认证与连接机制.md](SSO认证与连接机制.md) | SSO 两条链路（Lanz CAS / HikLink PC）源码级说明、加密细节、WS 协议、故障排查表 |
-| [提交版本号规则.md](提交版本号规则.md) | 版本号与提交信息规范（`tools/version_guard.py` 的行为说明在此） |
-| [文档预览与AI文档工具链_需求与设计_2026-11-25.md](文档预览与AI文档工具链_需求与设计_2026-11-25.md) | 文档预览分屏 + AI 文档工具链对齐 ZCode 的需求与设计（实施与评审依据） |
-| [计划_全盘模块化与功能分目录_2026-12-02.md](计划_全盘模块化与功能分目录_2026-12-02.md) | **进行中**：全盘模块化 + 按功能分目录的探查结论与五阶段计划（A 方案已拍板） |
-| [梳理_全盘模块化四路实测_2026-12-02.md](梳理_全盘模块化四路实测_2026-12-02.md) | **进行中**：四路子代理只读梳理的实测口径（后端 92 文件 / 前端 459 挂载 / 五接入点精确清单 / 测试构建链耦合面）——**数字以本文为准**，含铁律级隐患 |
-| [设计_积木框架与插件接口_2026-12-02.md](设计_积木框架与插件接口_2026-12-02.md) | **进行中**：积木/插件平台的框架设计——四个标准接口（后端 register / 指令总线 / tab 注册表 / 壳桥）、目录终态、三档插件与守卫 |
+| [计划_全盘模块化与功能分目录_2026-12-02.md](计划_全盘模块化与功能分目录_2026-12-02.md) | **阶段 0~4 已完成（a719/a721/a722），仍活跃**：阶段 5 收尾未完（打包验证清单在 §7.1）；§7.2 已知未修项、§7.4 积木 2.0（后端零耦合热插拔，用户拍板后续一定要做成）是未来待办 |
+| [设计_AgentTeams替换三角色_2026-12-03.md](设计_AgentTeams替换三角色_2026-12-03.md) | **设计中（未实施）**：把 harness 三角色（主会话/子代理/视觉）彻底替换成 DSH 式 Agent Teams 的设计稿（a723；用户令：只设计、不写代码） |
+| [设计_积木框架与插件接口_2026-12-02.md](设计_积木框架与插件接口_2026-12-02.md) | **已实施（a721 后端 / a722 前端）**：积木/插件平台的框架设计——四个标准接口（后端 register / 指令总线 / tab 注册表 / 壳桥）、目录终态、三档插件与守卫；积木 2.0 实施时的参考依据（留顶层待 §7.4 完成后归档） |
+| [调研_DSH_AgentTeams_原版深度解读_2026-12-03.md](调研_DSH_AgentTeams_原版深度解读_2026-12-03.md) | DSH agent-teams 参考实现（vendor/dsh-agent-teams/）的源码级解读（a723，AgentTeams 设计的依据） |
+| [调研_DSH与积木2.0差距分析_2026-12-03.md](调研_DSH与积木2.0差距分析_2026-12-03.md) | DSH 机制与本工程积木框架（后端 registry / 前端总线+tab 注册表）的逐项差距分析（a723） |
+
+## 规范与接入（子目录）
+
+| 目录 | 内容 |
+|------|------|
+| 规范/ | 长期有效的规范与接入说明：四份文档 + 一份活规则。CLAUDE_CODE_INTEGRATION.md（Claude Code 接入与配置落盘细节，src 注释引用其路径）、MCP_INTEGRATION.md（MCP 集成：stdio server 桥接、工具清单、配置方法）、SSO认证与连接机制.md（Lanz CAS / HikLink PC 两条链路源码级说明）、提交版本号规则.md（版本号与提交信息规范，`tools/version_guard.py` 的行为说明）；另有 **architecture-policy.yaml**（活规则，`tools/architecture_check.py:26` 加载，2026-12-03 自 `archive/` 迁入，勿删勿改名） |
 
 ## 发布说明（子目录）
 
 | 目录 | 内容 |
 |------|------|
-| release-notes/ | 每版一份 `notes-v<版本>.md`——**发布说明的唯一归档地**（2026-12-02 用户令，原在 `dist/releases/`）。`build.py --publish` 发布时读对应版本的这份写进 manifest，分发门户的更新日志也从这里读。写新版说明：直接在 `release-notes/` 建 `notes-v<版本>.md` 即可，打包只读取、不覆盖。根目录原来的 `RELEASE_NOTES.md` 已并入 `notes-v2.4.4.md`。 |
+| release-notes/ | 每版一份 `notes-v<版本>.md`——**发布说明的唯一归档地**（2026-12-02 用户令，原在 `dist/releases/`）。`build.py --publish` 发布时读对应版本的这份写进 manifest，分发门户的更新日志也从这里读。写新版说明：直接在 `release-notes/` 建 `notes-v<版本>.md` 即可，打包只读取、不覆盖。根目录原来的 `RELEASE_NOTES.md` 已并入 `notes-v2.4.4.md`。v3.5.337 旧 master 的发布说明也在此（2026-12-03 自 `archive/` 并入）。 |
 
 ## 待办与报告（子目录）
 
 | 目录 | 内容 |
 |------|------|
-| 待办与报告/ | 一次性产物：待办（含已完成的）、修复报告、问题定位。**已了结的也留在这里**，作为决策依据与踩坑记录；靠文件名里的日期分辨新旧。当前含：待办_两个新需求_2026-12-01（JSONC + 后台命令可视化，a716 已落地）、报告_修复_install_electron签名_2026-12-01（a715 已修）、待办_SSO密码填充_公司验收_2026-11-20（**仍未完成**，等公司环境实测） |
+| 待办与报告/ | 一次性产物：待办（含已完成的）、修复报告、问题定位、**历史交接**（交接_a65 / 交接_v4.0.0 / 交接_v4归一重构、子代理重构-周一验收清单，2026-12-03 自 `archive/` 分流）。**已了结的也留在这里**，作为决策依据与踩坑记录；靠文件名里的日期分辨新旧。当前含：待办_两个新需求_2026-12-01（JSONC + 后台命令可视化，a716 已落地）、报告_修复_install_electron签名_2026-12-01（a715 已修）、待办_SSO密码填充_公司验收_2026-11-20（**仍未完成**，等公司环境实测） |
 
 ## 历史归档（子目录）
 
+> 2026-12-03 三次整理（用户令）：`闲时审计/` 与 `审计历史/` 合并为 `审计/`；
+> `archive/` 清空取消——releases/（升级门户已改读 `release-notes/`，死数据）删除，
+> 活规则与历史稿按内容分流到 规范/、设计历史/、待办与报告/、release-notes/（各自条目里注明了来源）。
+
 | 目录 | 内容 |
 |------|------|
-| 审计历史/ | 全部已完结审计：散件七份（harness 0914、性能优化、v4.0.0 系列四件、技能多源安全批）+ 审计补丁台账_2026-11-06、审计补丁台账_2026-11-13（过程评审稿，66 个 md，无补丁本体；终局结论已沉淀在同期 git 提交信息）+ 审计报告_2026-11-07 |
-| 设计历史/ | 已实施/已回退的设计稿（右侧会话动态面板、v4 归一重构、识图双通道、子代理窗格 UI、三角色测试、v4view 差距清单、electron 迁移方案——electron/main.js 注释引用）；代码索引三档重构_归档_20261120/（**设计已锁定、未实施**的完整评审档案，INDEX.md 是入口——将来实施该重构前必读，勿删） |
+| 审计/ | **全部审计与评审报告**（2026-12-03 由 闲时审计/ + 审计历史/ 合并）：闲时审计九件（命名 `<hash>_aNNN_审计报告_或_评审报告_<日期>.md`，约定见记忆/AGENTS 相关工作流）+ 早期审计散件七份（harness 0914、性能优化、v4.0.0 系列四件、技能多源安全批）+ 审计报告_2026-11-07 + 审计补丁台账×2（过程评审稿，66 个 md；终局结论已沉淀在同期 git 提交信息） |
+| 设计历史/ | 已实施/已回退的设计稿（右侧会话动态面板、v4 归一重构、识图双通道、子代理窗格 UI、三角色测试、v4view 差距清单、electron 迁移方案——electron/main.js 注释引用）；代码索引三档重构_归档_20261120/（**设计已锁定、未实施**的完整评审档案，INDEX.md 是入口——将来实施该重构前必读，勿删）；**文档预览与AI文档工具链_需求与设计_2026-11-25**（实施已随 a704 落地、a706~a714 修复批收尾）；**全盘模块化的设计与实施记录七件**（梳理_四路实测——含「src/ 不能下沉一层」的铁律结论、REBUILD 两件、.hg-unify-plan、阶段0 两件、阶段1 记录——2026-12-03 自 archive/ 分流至此） |
 | 调研与取证/ | ZCode 机制取证四件、同类工具调研、zcode 参考架构笔记、arch 落地 v1、v318 摘要组移植备档 |
-| archive/ | 三份早期交接；**architecture-policy.yaml 是活规则**（tools/architecture_check.py:26 加载，勿删）；**releases/ 是活数据**（升级门户的历史版本说明，update_server.py 读取，勿删）；其余为重建计划等历史稿 |
-| 闲时审计/ | 闲时审计报告（命名 `<hash>_aNNN_审计报告_<日期>.md`，约定见记忆/AGENTS 相关工作流） |
 
 > 注：模块化回归的测试材料不在 docs——说明书在 `tests/regression/docs/`，运行产物在 `tests/regression/artifacts/`（run_all.py 与 render_audit.py 写入）。
 
@@ -49,28 +56,30 @@
 
 ```
 ├── web/                             前端（index.html + style.css + skins.css + js/，原生 JS 无框架）
-│   ├── js/harness/                  Claude 对话界面（v4 管线：store/bridge/render）
-│   └── vendor 由仓库根 vendor/ 提供   Monaco / tree-sitter / markdown-it 等
+│   └── js/                          全部真 ES module（a722）：单入口 main.js，按功能域分目录
+│                                    core/editor/vcs/net/term/doc/res/sys/tools/harness/lanzi——与后端域名同名同义；
+│                                    指令总线 core/sense.js、tab 注册表 core/tabs.js、壳桥 core/shell.js
 ├── vendor/                          第三方库本地托管
-├── src/                             全部 Python 源码
-│   ├── main.py                      桌面应用入口（pywebview + Flask）
-│   ├── server.py                    HTTP 后端（串口/SSH/Telnet/文件/日志/设置）
-│   ├── worker_app.py                Claude 后端独立进程（harness / proxy / hiklink）
-│   ├── mcp_server.py                MCP stdio server（Claude Code 集成）
-│   ├── harness/                     Claude 会话管线（session / routes / v4feed / lifecycle）
-│   ├── proxy.py / proxy_core.py     Claude Proxy（重试代理，纯转发职责）
-│   ├── lanzi/                       Lanzi 专栏（a672）：机器人 / SSO 登录 / 额度 / 负载
-│   ├── app_state.py                 共享状态 + 路径常量
-│   ├── base_conn.py / serial_conn.py / ssh_conn.py / telnet_conn.py   连接层
-│   ├── log_index.py                 G 级日志行偏移索引
-│   ├── tftp.py / httpfile.py        TFTP/HFS 传输
-│   ├── editor_files.py / hex_files.py / file_tree.py / notes_index.py   文件能力
-│   ├── vcs.py / vcs_remote.py       版本控制（git/svn + SSH 加速）
-│   ├── skills_repo.py / claude_default.py / claude_setup.py             Claude 配置与技能
-│   └── build.py                     PyInstaller 打包脚本
+├── src/                             全部 Python 源码（模块化终态 a721：11 个域子包 + 组装根）
+│   ├── app_state.py                 底座：共享状态 + 路径公式（__file__ 两层上溯，测试钉死不许挪）
+│   ├── main.py                      桌面应用入口（Electron sidecar，--headless / --selftest）
+│   ├── server.py                    主进程 Flask（组装根：蓝图全部经 core/registry 自动挂载，零手写注册）
+│   ├── worker_app.py                worker 进程（harness / proxy / lanzi；CLAUDE_OFFLOAD 进程隔离）
+│   ├── build.py                     PyInstaller 打包脚本
+│   ├── core/                        底座域：路径/版本/性能/看门狗/日志 + 积木框架（plugin + registry）
+│   ├── term/                        连接层：serial / ssh / telnet / shell + ANSI 工具
+│   ├── net/                         网络：proxy(+core+usage) / web_proxy / web_tabs / tftp / httpfile / downloads
+│   ├── vcs/                         版本控制（git/svn + SSH 加速）
+│   ├── doc/                         文档预览与 AI 文档工具链（锚点/存储/工具）
+│   ├── editor/                      文件/十六进制/文件树/笔记/导航/代码搜索
+│   ├── res/                         资源面板/安装/离线包 fcpk/镜像/依赖引导/数据清理
+│   ├── sys/                         在线升级/发布门户/包内自举/文件关联/凭据镜像
+│   ├── harness/                     Claude 会话管线 + AI 浏览器 + MCP + 技能仓库 + 截图 + 默认环境
+│   ├── lanzi/                       Lanzi 专栏与 HikLink 机器人
+│   └── eventlog/                    会话事件溯源
 ├── ico/                             应用图标
 ├── docs/                            技术文档（本目录）
 ├── data/                            默认数据目录（日志/笔记/缓存/凭据）
-├── run.bat                          源码启动
+├── run.bat                          源码启动（唯一入口）
 └── 前端控制台.spec                  PyInstaller 打包配置
 ```

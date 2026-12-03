@@ -258,14 +258,16 @@ test('子页签「工具 / 最近调用」切换', () => {
   assert.ok(paneTools.classList.contains('active') && !paneCalls.classList.contains('active'));
 });
 
-test('没有锚点或弹层机制时什么都不做', () => {
+test('没有锚点时什么都不做；弹层机制是静态导入的契约，不再运行时探测', () => {
   const h = setup({ hasPop: false, reply: () => DATA });
   h.run('mcpPopOpen(null)');
   assert.equal(h.calls.fetch.length, 0);
-  h.ctx.openPop = undefined;
-  h.ctx.__anchor = {};
-  h.run('mcpPopOpen(__anchor)');
-  assert.equal(h.calls.fetch.length, 0);
+  // 2026-12-03（恒真 import 守卫清理）：原来这里把 ctx.openPop 设成 undefined、
+  // 断言「弹层机制不在就静默不做」——那是 classic 脚本时代的场景（模块可能没加载）。
+  // ES module 下 openPop 是 import 绑定，恒有定义；模块图加载失败是整页失败，
+  // 不存在「某个函数悄悄变 undefined」。所以这里改验契约：openPop 必须是静态导入。
+  assert.match(read('web/js/harness/mcp-pop.js'), /import \{ openPop \} from '\.\/input-fx\.js';/);
+  assert.doesNotMatch(read('web/js/harness/mcp-pop.js'), /typeof openPop/);
 });
 
 test('窄窗口：弹层比输入卡宽时以视口为界，不被推到右边溢出', () => {

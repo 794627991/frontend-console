@@ -554,7 +554,6 @@ function pathTail(p) {
     if (!conn) return;
     const lbl = conn && conn.meta ? conn.meta.label || pid : pid;
     const isPinned = _pinned.has(pid);
-    if (typeof buildCtxMenu !== 'function') return;
     // 各类型的贡献项（文件类 tab 的对比项由 diff-viewer.js 登记）。全盘模块化
     // 阶段 3（M1）：tab 注册表统一收集——原来这里 typeof 逐个摸 diff-viewer
     // 的四个函数，底层枢纽因此反向依赖业务模块

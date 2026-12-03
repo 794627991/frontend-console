@@ -198,6 +198,27 @@ _BARE_TOKEN_RE = re.compile(
 # a623R（审计 #1）：用户名允许为空——`redis://:Sup3rSecret@host`（空用户
 # 形态）原实现要求用户名 ≥1 字符，整行穿透。
 _URL_PASS_RE = re.compile(r"(://[^:/\s@]*:)([^@\s/]+)(@)")
+# 紧凑密码参数：`-p<值>`（-p 后面直接跟值，中间没有空格）——mysql / mysqldump /
+# mariadb / 7z / rar 的密码参数都是这个形态。2026-12-03 之前整行原样入库，只有一条
+# skip 的占位用例，理由「-p 与端口/路径歧义大」（用户令：每次都跳过的两条一起修了）。
+# 歧义是真的，所以判据收得很窄，只抹「像密码」的值（宁漏勿误伤，沿用本文件口径）：
+#   · 值长 ≥6 —— 端口最长 5 位，ssh -p2222 / docker -p8080 都够不着
+#   · 值里至少有一个数字 —— 纯字母的长选项名一律不碰（ffmpeg -pix_fmt、
+#     node -pprocess.version、PowerShell 的 -pattern / -pipelinevariable）
+#   · 值到路径/赋值结构为止：后面紧跟 : = / \ 的不算（docker -p127.0.0.1:8080:80、
+#     dotnet build -p:Version=1.2.3、-p/path/to/x）。原子分组 (?>…) 不许回溯——
+#     否则 `127.0.0.1` 会回退成 `127.0.0.` 照样抹掉半截（Python 3.11+ 才有）
+#   · -p 前面不能是词字符或横线：--password、x-pxxx 不算；-P（大写）是 mysql 的端口
+# 结构：前瞻只负责「值里有数字」这一条判断，值本身由原子分组**消费掉**——第一版把
+# 值也写进前瞻，sub 只换了 `-p`、值原样留在后面（-p***Secret99），测试当场抓到。
+# 已知不抹：纯字母 / 纯符号的密码；带引号的 `-p'xxx'`；`-p 空格 值`（mysql 把它当
+# 库名、mongo 系当密码，语义相反，分不清）；密码里含 ( ) [ ] , ; 空格的只抹前半截。
+# 已知会误伤：紧凑写法里恰好含数字的值（cargo build -pcrate2）——只丢一个参数值。
+_SHORT_P_VAL = r"[A-Za-z0-9!@#$%^&*_.~+-]"
+_SHORT_P_RE = re.compile(
+    r"(?<![\w.-])-p"
+    r"(?=" + _SHORT_P_VAL + r"*[0-9])"
+    r"(?>" + _SHORT_P_VAL + r"{6,})(?![:=/\\])")
 
 
 def _redact(text):
@@ -303,7 +324,9 @@ def _redact_line(text):
         if m.group(1).lower() in _BARE_SECRET_KEYS:
             return _out(True)
         return _out(False)
-    return _SECRET_SPACE_RE.sub(_space_sub, text)
+    text = _SECRET_SPACE_RE.sub(_space_sub, text)
+    # 紧凑密码参数放最后：前面几条都会改写行里的值，它只认 `-p` 后面那一截
+    return _SHORT_P_RE.sub("-p***", text)
 
 
 def _has_secret_hint(text):
@@ -312,13 +335,18 @@ def _has_secret_hint(text):
     性能（每行都跑）：实测 `lower()+any(in)` 1.52µs/行，与无副本的
     `any(in)` 1.49µs/行几乎相同——`str.lower()` 在 C 层复制极快，不值得
     为省它引入大小写判断的复杂度。这里只做一次副本 + 一次线性扫描。
-    另加一条结构判断：连接串 `://user:pass@host` 没有关键字。
+    另加两条结构判断，都没有关键字：连接串 `://user:pass@host`；紧凑密码
+    参数 `-p<值>`——后者行里有 ` -p`（或以 -p 开头）才值得跑一次正则确认，
+    `-path` / `-pattern` 这类长选项在正则那关就被挡掉，不进脱敏链。
     """
     low = text.lower()
     for h in _SECRET_HINTS:
         if h in low:
             return True
-    return "://" in low and "@" in low
+    if "://" in low and "@" in low:
+        return True
+    return ("-p" in low and (low.startswith("-p") or " -p" in low)
+            and _SHORT_P_RE.search(text) is not None)
 
 
 def _classify(line):

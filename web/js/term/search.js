@@ -379,9 +379,7 @@ addTermKeyHook(function (e, conn) {
     _pasteToConn(conn);
     return true;
   }
-  if ((typeof hkMatch === 'function')
-      ? hkMatch(e, _HK && _HK.docSearch, true)
-      : (e.ctrlKey && (e.key === 'f' || e.key === 'F'))) {
+  if (hkMatch(e, _HK && _HK.docSearch, true)) {
     toggleTermSearchPane(conn, true);
     conn.termSearchInput.focus(); conn.termSearchInput.select();
     return true;

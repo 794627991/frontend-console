@@ -64,15 +64,23 @@ class TestNoDeadEndClick(unittest.TestCase):
                                 "panel 侧入口未全部收敛到漏斗")
         self.assertGreaterEqual(s.count("_subResolveOpen("), 3,
                                 "subpane 侧入口未全部收敛到漏斗")
-        # 回放内部（所有路径的最后一道关）也必须兜
-        self.assertIn("if (typeof _subResolveOpen === 'function')",
-                      s, "_subReplay 无 id 时仍可能只弹 banner")
+        # 回放内部（所有路径的最后一道关）也必须兜：_subReplay 无 id 时直接交漏斗。
+        # 原断言钉的是 classic 时代的 `if (typeof _subResolveOpen === 'function')`
+        # 守卫——2026-12-03 恒真 import 守卫清理后，漏斗是静态导入的契约，不再
+        # 运行时探测（原先「探测不到就只弹 banner」的那条死路已一并删除）
+        self.assertRegex(
+            s, r"if \(!agentId\) \{\s*_subResolveOpen\(tid, type, desc\); return;\s*\}",
+            "_subReplay 无 id 时必须交解析漏斗，不许只弹 banner")
+        self.assertNotIn("typeof _subResolveOpen", s,
+                         "漏斗是静态导入的契约，不许再对它做运行时探测")
 
     def test_no_banner_only_return_in_agent_entries(self):
-        """残留的「没有 agentId 记录…return」必须由漏斗守卫兜住。
+        """残留的「没有 agentId 记录…return」必须紧挨对漏斗的调用。
 
-        允许的**唯一**形态：紧邻上一行是 `if (typeof _subResolveOpen ===
-        'function') { ... }` 的兜底（漏斗万一不可用时的最后话术）。
+        原允许形态是 `if (typeof _subResolveOpen === 'function') { ... }` 的运行时
+        探测（classic 时代脚本可能没加载）。2026-12-03 恒真 import 守卫清理后，
+        subpane.js 里那条恒走不到的 banner 已删——ES module 下漏斗是静态导入的
+        契约，不存在「不可用」；再出现这种行，上一行仍必须是对漏斗的调用。
         """
         for rel in ENTRY_FILES:
             lines = _read(rel).splitlines()

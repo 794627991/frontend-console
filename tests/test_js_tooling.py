@@ -466,3 +466,58 @@ def test_node_unit_tests_pass():
         assert count("tests") >= 1 and count("pass") == count("tests"), f
         for key in ("fail", "cancelled", "skipped", "todo"):
             assert count(key) == 0, "%s：Node 测试汇总里 %s 不是 0" % (f, key)
+
+
+# ---------------------------------------------------------------------
+# 5. 恒真 import 守卫阻断（2026-12-03 分三批清零后防回潮）
+# ---------------------------------------------------------------------
+
+# 跳过条件是 HAS_NODE_TOOLING 而不是 needs_node（2026-12-03 审计 P3）：guards 跟
+# analyze / regress 一样要跑分析器，分析器依赖 tools/js-tooling 的 node_modules
+# （espree / eslint-scope / globals）。沙箱实证——把工具链拷到没有 node_modules 的
+# 目录里跑 `guards --check`，退出码 1（Cannot find package 'globals'），按
+# needs_node 写会在没装依赖的机器上红。
+
+@pytest.mark.skipif(not HAS_NODE_TOOLING,
+                    reason="未跑 npm install（node_modules 不存在）")
+def test_dead_guards_zero_and_check_passes():
+    """全仓恒真 import 守卫已清零，--check 必须退出 0。"""
+    r = _node(["tools/js-tooling/run.mjs", "guards", "--check"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PASS" in r.stdout
+    j = _node(["tools/js-tooling/run.mjs", "guards", "--json"])
+    assert j.returncode == 0 and json.loads(j.stdout) == [], j.stdout
+
+
+@pytest.mark.skipif(not HAS_NODE_TOOLING,
+                    reason="未跑 npm install（node_modules 不存在）")
+def test_dead_guards_check_blocks_regression_and_spares_let(tmp_path):
+    """变异自检（沙箱副本，不碰真实源码）：
+    1. 对 function / const 导出写 typeof / ! 守卫 → --check 必须退出 1 并列出两处
+    2. 对 let 导出（如 state.js 的 _hgFlow）写 ! / typeof 判空 → 属于真判空，不误报"""
+    sb = tmp_path / "sb"
+    shutil.copytree(os.path.join(ROOT, "web", "js"), sb / "web" / "js")
+    shutil.copy2(os.path.join(ROOT, "web", "index.html"), sb / "web" / "index.html")
+    env = {"FC_FE_ROOT": str(sb)}
+    base = _node(["tools/js-tooling/run.mjs", "guards", "--check"], env=env)
+    assert base.returncode == 0, "沙箱基线不该红：" + base.stdout + base.stderr
+
+    # 1) 注入两条死守卫：esc（function）+ ICO16（const）
+    target = sb / "web" / "js" / "harness" / "readonly.js"
+    orig = target.read_text(encoding="utf-8")
+    target.write_text(
+        orig + "\nfunction _dgProbeDead() { return (typeof esc === 'function') && !ICO16; }\n",
+        encoding="utf-8")
+    r_chk = _node(["tools/js-tooling/run.mjs", "guards", "--check"], env=env)
+    assert r_chk.returncode == 1, "死守卫回潮未被 --check 拦下：" + r_chk.stdout
+    r_json = _node(["tools/js-tooling/run.mjs", "guards", "--json"], env=env)
+    hits = {(o["name"], o["form"]) for o in json.loads(r_json.stdout)}
+    assert ("esc", "typeof === function") in hits and ("ICO16", "!X") in hits, hits
+
+    # 2) 对照：还原后给 let 导出 _hgFlow 写判空——必须放行（2026-12-03 识别器修正回归）
+    target.write_text(
+        orig + "\nfunction _dgProbeLet() { return !_hgFlow || typeof _hgFlow === 'undefined'; }\n",
+        encoding="utf-8")
+    r_let = _node(["tools/js-tooling/run.mjs", "guards", "--check"], env=env)
+    assert r_let.returncode == 0, "let 真判空被误报成死守卫：" + r_let.stdout + r_let.stderr
+

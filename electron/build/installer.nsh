@@ -528,6 +528,14 @@ FunctionEnd
 ; ——`${NSD_CreateLabel} 0u 0u 300u 56u \` 会把 `\` 当第 7 个参数、下一行
 ; 字符串变成野命令（实测报 `Usage: Pop $(user_var: output)`，误导性极强）。
 ; 所以控件文本一律写成单行字符串（中文长句用空串拼接可读性太差，直接长行）。
+;
+; 【控件必须排在 300u × 140u 以内】nsDialogs::Create 1018 建出的内层对话框就是
+; 这么大（2026-12-03 自安装包的界面模板实读：NSIS 3.0.4 默认界面，简体中文·宋体
+; 9pt，内层对话框 300×140 对话单位；主框架里它的占位在 (15,45)、下边界 185，再往
+; 下就是分隔线与左下角版本文字）。用户实锤「太靠下了」——第一版说明标签占 56u 高、
+; 文字只有两行，中间空出一大块，提示标签排到 134u+40u=174u：最后一行被裁掉，还和
+; 版本文字叠在一起。坐标是写死的，动之前先数 y+cy ≤ 140
+; （tests/test_uninstall_options_layout.py 钉着）。
 !macro customUnWelcomePage
   Function un.fcOptsShow
     !insertmacro MUI_HEADER_TEXT "卸载选项" "程序文件会被移除；下面的内容可以选择保留"
@@ -536,13 +544,13 @@ FunctionEnd
     ${if} $fcPageDialog == error
       Abort                          ; 建不出对话框就跳过本页（开关保持保留）
     ${endif}
-    ${NSD_CreateLabel} 0u 0u 300u 56u "默认全部保留：重装到同一目录后，数据、配置、已下载的资源包都还在。$\n勾选表示删除，删除后无法恢复。"
+    ${NSD_CreateLabel} 0u 0u 300u 26u "默认全部保留：重装到同一目录后，数据、配置、已下载的资源包都还在。$\n勾选表示删除，删除后无法恢复。"
     Pop $0
-    ${NSD_CreateCheckBox} 6u 60u 290u 30u "删除用户数据：配置、会话记录、串口日志、登录态与已存密码、文件关联图标缓存，以及旧版本遗留的数据目录"
+    ${NSD_CreateCheckBox} 6u 32u 290u 26u "删除用户数据：配置、会话记录、串口日志、登录态与已存密码、文件关联图标缓存，以及旧版本遗留的数据目录"
     Pop $fcPageCheckData              ; 默认不勾 = 保留（勾选才删）
-    ${NSD_CreateCheckBox} 6u 96u 290u 30u "删除离线资源包（Pandoc、Poppler、LibreOffice、Electron 运行时等，重新安装需重新下载）"
+    ${NSD_CreateCheckBox} 6u 62u 290u 26u "删除离线资源包（Pandoc、Poppler、LibreOffice、Electron 运行时等，重新安装需重新下载）"
     Pop $fcPageCheckOffline           ; 同上，默认不勾
-    ${NSD_CreateLabel} 6u 134u 290u 40u "提示：若你把数据目录迁到了别处（如 D 盘），那里的数据不会被删除，但「数据在哪」的记录会随用户数据一起清掉，重装后需在设置里重新指定。"
+    ${NSD_CreateLabel} 6u 96u 290u 40u "提示：若你把数据目录迁到了别处（如 D 盘），那里的数据不会被删除，但「数据在哪」的记录会随用户数据一起清掉，重装后需在设置里重新指定。"
     Pop $0
     nsDialogs::Show
   FunctionEnd

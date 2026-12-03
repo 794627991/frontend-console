@@ -90,8 +90,7 @@ function applyStyle(id, persist) {
       try {
         if (!localStorage.getItem('hg-nogpu-suggest-done')) {
           localStorage.setItem('hg-nogpu-suggest-done', '1');
-          if (typeof showBanner === 'function')
-            showBanner('检测到远程桌面会话——若界面卡顿，建议开启 设置→终端设置→无GPU加速（动画降帧：补间 100ms/循环 16 帧，观感保留）', 8000);
+          showBanner('检测到远程桌面会话——若界面卡顿，建议开启 设置→终端设置→无GPU加速（动画降帧：补间 100ms/循环 16 帧，观感保留）', 8000);
         }
       } catch (_) {}
     }

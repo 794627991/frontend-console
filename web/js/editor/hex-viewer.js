@@ -100,7 +100,7 @@ async function buildHexViewerTab(path, name) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  if (typeof _initTabDrag === 'function') _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
+  _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
   termArea.appendChild(wrap);
 
   const conn = {
@@ -353,9 +353,7 @@ async function buildHexViewerTab(path, name) {
   wrap.addEventListener('keydown', e => {
     // 此点刻意保持 strict（不传 loose）：hex 原条件大小写敏感、Ctrl+Shift+F
     // 原本不命中——loose 反而新增命中改变原行为（复审 R1 已声明）
-    if (typeof hkMatch === 'function'
-        ? hkMatch(e, _HK && _HK.docSearch)
-        : ((e.ctrlKey || e.metaKey) && e.key === 'f')) { e.preventDefault(); conn.findBar.style.display = 'flex'; conn.findInput.focus(); }
+    if (hkMatch(e, _HK && _HK.docSearch)) { e.preventDefault(); conn.findBar.style.display = 'flex'; conn.findInput.focus(); }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); _hxSave(conn); }
   });
   // 关 tab 脏确认（closeEditorTab 调）：应用风格弹窗
@@ -365,7 +363,7 @@ async function buildHexViewerTab(path, name) {
   notifyTaskDone(nid, {ok:true, title:'hex 已打开', detail:name});
   switchTab(portId);
   conn.render();
-  if (typeof _recentAdd === 'function') _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'hex', name, path}});
+  _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'hex', name, path}});
 }
 
 // ---- 列头：随查看方式重建（HxD 同款，分组位宽对齐数据列） ----

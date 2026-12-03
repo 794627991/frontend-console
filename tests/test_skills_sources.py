@@ -620,19 +620,35 @@ def test_install_rejects_path_traversal_in_aux(monkeypatch, tmp_path):
 
 
 def test_safe_skill_dir_allows_junction_root(monkeypatch, tmp_path):
-    """P2-18 回归：技能根源头是 junction/符号链接时不能整页报「未安装」。"""
+    """P2-18 回归：技能根源头是 junction/符号链接时不能整页报「未安装」。
+
+    2026-12-03 修（用户令「每次都有两个跳过，看看怎么一起修了」）：这条原先用
+    os.symlink 建目录符号链接——那需要开发者模式或管理员特权，普通权限下报
+    WinError 1314，于是全量里永远有一条跳过。a636 的事故背景本来就是连接点
+    （`mklink /J skills D:\\D_skills`，用户给 C 盘省空间的常见做法），而
+    _winapi.CreateJunction 不需要任何特权。被测函数只用 os.path.realpath 判逃逸，
+    两种链接的解析结果相同，换成连接点不损失覆盖。"""
+    if os.name != "nt":
+        pytest.skip("连接点是 Windows 的东西")
+    import _winapi
     real = tmp_path / "real_skills"
     real.mkdir()
     link = tmp_path / "skills"
+    _winapi.CreateJunction(str(real), str(link))
     try:
-        os.symlink(str(real), str(link), target_is_directory=True)
-    except (OSError, NotImplementedError, AttributeError):
-        pytest.skip("当前环境不支持创建目录符号链接")
-    monkeypatch.setattr(sr, "_SKILLS_DIR", str(link))
-    p = sr._safe_skill_dir("foo")
-    assert p is not None, "根源头是链接时技能名仍应合法"
-    # 反例：解析后跑出根外仍然要拒
-    assert sr._safe_skill_dir("..") is None
+        assert os.path.isdir(str(link)) and os.path.isjunction(str(link))
+        monkeypatch.setattr(sr, "_SKILLS_DIR", str(link))
+        p = sr._safe_skill_dir("foo")
+        assert p is not None, "根源头是连接点时技能名仍应合法"
+        # 不只是「看着合法」：解析后确实落在真实目录里
+        rp, rr = os.path.realpath(p), os.path.realpath(str(real))
+        assert os.path.commonpath([rr, rp]) == rr and rp != rr, (rp, rr)
+        # 反例：解析后跑出根外仍然要拒
+        assert sr._safe_skill_dir("..") is None
+        assert sr._safe_skill_dir("../" + tmp_path.name + "/real_skills") is None
+    finally:
+        os.rmdir(str(link))          # 只摘连接点本身，real_skills 原样留给 tmp_path 回收
+    assert real.is_dir()
 
 
 def test_raw_skill_md_rejects_error_page_and_negative_caches(monkeypatch):
