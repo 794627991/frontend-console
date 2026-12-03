@@ -1,0 +1,925 @@
+<!DOCTYPE html>
+<!--
+  Agent Teams 面板 —— 效果原型（静态，无后端）
+
+  用途：给用户看「做完长什么样」，用于拍板视觉与信息密度。
+  不是生产代码，不进 web/js/。
+
+  对照：DeepSeek Harness 的「任务管理」右侧面板（用户 2026-12-03 截图）。
+  差异说明见页面顶部提示条。
+
+  打开方式：浏览器直接打开本文件（file:// 即可，无依赖无网络）。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Agent Teams 面板 · 效果原型</title>
+<style>
+  /* 用本工程的主题变量（web/style/base.css :root 默认深空蓝皮肤） */
+  :root {
+    --hg-dur: .3s; --hg-ease: cubic-bezier(.4, 0, .2, 1);
+    --bg-deep: #070b14;
+    --bg: #101724;
+    --bg-panel: #141c2e;
+    --bg-card: #182238;
+    --bg-input: #121a2c;
+    --border: #243654;
+    --border-glow: #2a4a7a;
+    --fg: #c8d6e8;
+    --fg-bright: #e8f1ff;
+    --muted: #6d7f9d;
+    --accent: #00d4ff;
+    --accent-2: #0099cc;
+    --neon-green: #00ff9d;
+    --neon-purple: #b366ff;
+    --neon-orange: #ff9d00;
+    --neon-red: #ff4060;
+    /* 成员树连线：比 border-glow 亮，比 accent 柔 */
+    --line: rgba(0, 212, 255, 0.38);
+  }
+  * { box-sizing: border-box; }
+  html { height: 100%; }
+  body {
+    min-height: 100%;
+    margin: 0;
+    background: var(--bg-deep);
+    color: var(--fg);
+    font: 13px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    padding: 24px;
+  }
+
+  /* ── 页面外壳：只为了并排展示「主界面 + 面板」的上下文 ───────── */
+  .stage {
+    display: grid;
+    grid-template-columns: 1fr 420px;
+    gap: 14px;
+    width: 1420px;
+    max-width: 100%;
+    margin: 0 auto;
+  }
+  .ghost {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 2;
+    min-height: 720px;
+    position: relative;
+    overflow: hidden;
+  }
+  .ghost::before {
+    content: "（左侧：对话区，示意用，不在本次设计范围）";
+    position: absolute; top: 12px; left: 20px;
+    color: var(--muted); opacity: .7; font-size: 11px;
+  }
+  .ghost p { margin: 2px 0; }
+  .ghost .bub {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: var(--fg);
+    margin: 28px 0 12px;
+    max-width: 78%;
+  }
+
+  /* ══════════════════════════════════════════════════════════
+     一、面板外壳
+     ══════════════════════════════════════════════════════════ */
+  .panel {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    align-self: start;   /* 原型展示：面板随内容长高，不内部滚动 */
+    overflow: hidden;
+  }
+
+  /* ── 标题条 ─────────────────────────────────────────────── */
+  .phead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
+    flex: none;
+  }
+  .phead .ico { width: 15px; height: 15px; flex: none; color: var(--accent); }
+  .phead .ttl { font-size: 13px; color: var(--fg-bright); font-weight: 600; }
+  .phead .sub { color: var(--muted); font-size: 11.5px; }
+  .phead .sp { flex: 1; }
+  .phead .live {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; color: var(--neon-green);
+  }
+  .phead .live i {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--neon-green);
+    box-shadow: 0 0 6px var(--neon-green);
+    animation: pulse 1.8s infinite;
+  }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.35} }
+  .phead button {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    border-radius: 5px; width: 24px; height: 22px; cursor: pointer;
+    display: grid; place-items: center; padding: 0;
+  }
+  .phead button:hover { color: var(--fg-bright); border-color: var(--border-glow); }
+  .phead button svg { width: 13px; height: 13px; }
+
+  .pbody { flex: 1; overflow-y: auto; display: flex; flex-direction: column; }
+  .pbody::-webkit-scrollbar { width: 8px; }
+  .pbody::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  /* ══════════════════════════════════════════════════════════
+     二、区一：成员树（Agent 层级图）
+     ══════════════════════════════════════════════════════════ */
+  .sec { border-bottom: 1px solid var(--border); flex: none; }
+  .sec-head {
+    display: flex; align-items: center; gap: 7px;
+    padding: 8px 12px 6px;
+    font-size: 11.5px; color: var(--muted);
+    letter-spacing: .02em;
+  }
+  .sec-head svg { width: 13px; height: 13px; opacity: .8; }
+  .sec-head .sp { flex: 1; }
+  .sec-head .cnt {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 8px;
+    background: var(--bg-input); border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .sec-head .tool {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 10.5px; color: var(--muted); cursor: pointer;
+    border: 1px solid var(--border); border-radius: 5px;
+    padding: 2px 7px; background: var(--bg-input);
+  }
+  .sec-head .tool:hover { color: var(--fg-bright); border-color: var(--border-glow); }
+  .sec-head .tool svg { width: 11px; height: 11px; }
+
+  /* 缩放条 */
+  .treebar {
+    display: flex; align-items: center; gap: 4px;
+    padding: 0 12px 6px;
+    font-size: 10.5px; color: var(--muted);
+  }
+  .treebar .sp { flex: 1; }
+  .treebar .tb-hint { opacity: .65; }
+  .tb-btn {
+    width: 20px; height: 18px; padding: 0;
+    background: var(--bg-input); border: 1px solid var(--border);
+    color: var(--muted); border-radius: 4px; cursor: pointer;
+    font-size: 12px; line-height: 1; display: grid; place-items: center;
+  }
+  .tb-btn:hover { color: var(--fg-bright); border-color: var(--border-glow); }
+  .tb-pct { font-variant-numeric: tabular-nums; min-width: 34px; text-align: center; }
+
+  /* 视口：固定高、可拖拽平移（成员多时按需滚动/放大） */
+  .treeview {
+    height: 400px;
+    overflow: hidden;          /* 平移由脚本改 translate，不靠滚动条 */
+    margin: 0 12px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    position: relative;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(36,54,84,.55) 1px, transparent 0)
+      0 0 / 16px 16px;
+    cursor: grab;
+  }
+  .treeview.dragging { cursor: grabbing; }
+  .treeview .tree {
+    position: absolute; inset: 0;
+    padding: 10px 12px;
+    transform-origin: 0 0;      /* 左上角为缩放原点（与 AI 浏览器同一口径） */
+    background: none;
+    width: 100%;                /* 卡片按视口宽自适应，缩放只改 transform */
+  }
+
+  /* ══════ 嵌套树：纯 CSS 连线（无测量，天然对齐） ══════
+     每个子项自己画「竖线段 + 横线段」：
+       · 非末项：竖线从上一张卡底 → 贯穿自己 → 接到下一项
+       · 末项：竖线止于自己中心，不留尾巴
+     ul 的 padding-top 提供父卡下沿到第一项的距离，竖线用负 top 补齐。 */
+  .tnode, .tnode ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .tnode > li { padding-left: 0; }
+
+  .tnode ul {
+    position: relative;
+    margin-left: 26px;          /* 主干 x 相对父 li 内容框的位置 */
+    padding-left: 26px;         /* 卡片距主干的距离 */
+    padding-top: 12px;          /* 父卡下沿 → 第一张子卡 */
+  }
+  .tnode ul > li {
+    position: relative;
+    /* 用 margin 而不是 padding 做项间距：li 高度 = 卡片高度，
+       ::before/::after 的 50% 才等于卡片垂直中心 */
+    margin-bottom: 10px;
+  }
+  .tnode ul > li:last-child { margin-bottom: 0; }
+
+  /* 竖线：整条 ul 一根；起点上提到父卡下沿（负 top） */
+  .tnode ul::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: -2px;                  /* 从父卡底部外侧起笔，不钻进卡片里 */
+    width: 2px;
+    height: var(--trunk-h, 0px);
+    border-radius: 1px;
+    background: var(--line);
+  }
+
+  /* 横线：挂在卡片自己身上，相对卡片定位 → 永远落在卡片垂直中心，
+     不受 li 的 margin / 嵌套子 ul 影响。 */
+  .tnode ul > li > .node {
+    position: relative;
+  }
+  .tnode ul > li > .node::before {
+    content: "";
+    position: absolute;
+    left: -26px;
+    top: 50%;
+    width: 26px;
+    height: 2px;
+    margin-top: -1px;
+    border-radius: 1px;
+    background: var(--line);
+  }
+  /* 平铺布局：全部连线隐藏，卡片流式排布 */
+  .treeview .tree.flat .tnode ul {
+    margin-left: 0; padding-left: 0; padding-top: 0;
+  }
+  .treeview .tree.flat .tnode ul::before,
+  .treeview .tree.flat .tnode ul > li > .node::before { display: none; }
+  .treeview .tree.flat .tnode,
+  .treeview .tree.flat .tnode ul,
+  .treeview .tree.flat .tnode li { display: inline-block; vertical-align: top; }
+  .treeview .tree.flat .node {
+    width: 176px;
+    margin: 0 8px 9px 0;
+  }
+  .treeview .tree.flat .n-title { font-size: 11.5px; -webkit-line-clamp: 2; }
+  .treeview .tree.flat .tnode ul > li { margin-bottom: 0; }
+
+  .node {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-left: 2px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+    transition: border-color var(--hg-dur) var(--hg-ease),
+                box-shadow var(--hg-dur) var(--hg-ease);
+  }
+  .node.running { border-color: var(--accent); border-left-color: var(--accent); }
+  .node.running {
+    box-shadow: 0 0 0 1px rgba(0,212,255,.22), 0 0 16px -4px rgba(0,212,255,.5);
+  }
+  .node.done { border-left-color: var(--neon-green); opacity: .82; }
+  .node.failed { border-left-color: var(--neon-red); }
+
+  .n-role {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 10px; letter-spacing: .04em;
+    color: var(--muted); margin-bottom: 4px;
+  }
+  .n-role svg { width: 11px; height: 11px; }
+  .n-role .tag {
+    padding: 0 5px; border-radius: 3px;
+    background: var(--bg-input); border: 1px solid var(--border);
+    font-size: 9.5px;
+  }
+  .node.running .n-role .tag { color: var(--accent); border-color: rgba(0,212,255,.4); }
+  .n-title {
+    font-size: 12.5px; color: var(--fg-bright); font-weight: 600;
+    line-height: 1.4; margin-bottom: 6px;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .n-act {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11px; color: var(--accent);
+    padding-top: 7px;
+    margin-top: 7px;
+  }
+  .n-act.dim { color: var(--muted); }
+  .n-act .spin {
+    width: 9px; height: 9px; border-radius: 50%; flex: none;
+    border: 1.5px solid rgba(0,212,255,.28);
+    border-top-color: var(--accent);
+    animation: spin .9s linear infinite;
+  }
+  .n-act .ok { color: var(--neon-green); flex: none; }
+  .n-act .ok svg { width: 11px; height: 11px; display: block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .n-act .el { margin-left: auto; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .node.pending { border-left-color: var(--muted); opacity: .72; }
+
+  /* ══════════════════════════════════════════════════════════
+     三、区二：共享任务板
+     ══════════════════════════════════════════════════════════ */
+  .board { padding: 0 0 8px; }
+  .filters {
+    display: flex; align-items: center; gap: 6px;
+    padding: 0 12px 8px;
+  }
+  .chip {
+    font-size: 11px; padding: 2px 9px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--bg-input);
+    color: var(--muted); cursor: pointer;
+  }
+  .chip.on { color: var(--accent); border-color: rgba(0,212,255,.45); background: rgba(0,212,255,.08); }
+  .filters .sp { flex: 1; }
+
+  .task {
+    margin: 0 12px 6px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 8px 10px;
+    cursor: pointer;
+    transition: border-color var(--hg-dur) var(--hg-ease);
+  }
+  .task:hover { border-color: var(--border-glow); }
+  .task.open { border-color: var(--border-glow); background: #1b2740; }
+  .t-row { display: flex; align-items: center; gap: 8px; }
+  .t-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .t-dot.pending { background: var(--muted); }
+  .t-dot.blocked { background: var(--neon-orange); box-shadow: 0 0 5px rgba(255,157,0,.6); }
+  .t-dot.running { background: var(--accent); box-shadow: 0 0 6px var(--accent-glow, rgba(0,212,255,.5)); animation: pulse 1.6s infinite; }
+  .t-dot.done   { background: var(--neon-green); }
+  .t-subject {
+    font-size: 12.5px; color: var(--fg-bright); flex: 1;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .t-owner {
+    font-size: 10.5px; color: var(--muted);
+    background: var(--bg-input); border: 1px solid var(--border);
+    border-radius: 9px; padding: 0 6px; flex: none;
+  }
+  .t-chev { color: var(--muted); flex: none; display: grid; place-items: center; }
+  .t-chev svg { width: 11px; height: 11px; transition: transform var(--hg-dur); }
+  .task.open .t-chev svg { transform: rotate(180deg); }
+  .t-detail {
+    display: none;
+    margin-top: 8px; padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    font-size: 11.5px; color: var(--fg); line-height: 1.65;
+  }
+  .task.open .t-detail { display: block; }
+  .t-detail .meta {
+    display: flex; gap: 12px; margin-top: 7px;
+    font-size: 10.5px; color: var(--muted);
+  }
+  .t-detail .meta b { color: var(--fg); font-weight: 500; }
+
+  /* ══════════════════════════════════════════════════════════
+     四、区三：后台任务
+     ══════════════════════════════════════════════════════════ */
+  .jobs { padding: 0 12px 12px; }
+  .job {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 8px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    margin-bottom: 5px;
+    font-size: 11.5px;
+  }
+  .job .kind {
+    font-size: 9.5px; color: var(--muted); flex: none;
+    border: 1px solid var(--border); border-radius: 3px;
+    padding: 0 4px; background: var(--bg-input);
+    font-family: Consolas, monospace;
+  }
+  .job code {
+    flex: 1; color: var(--fg); font-size: 11px;
+    font-family: Consolas, monospace;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .job .st {
+    flex: none; font-size: 10.5px;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .job .st.ok { color: var(--neon-green); }
+  .job .st.dead { color: var(--neon-orange); }
+  .job .st.run { color: var(--accent); }
+  .job .st svg { width: 10px; height: 10px; }
+
+  /* ══════════════════════════════════════════════════════════
+     五、说明条（原型专用，不是产品的部分）
+     ══════════════════════════════════════════════════════════ */
+  .note {
+    max-width: 1420px; width: 100%;
+    background: rgba(0,212,255,.06);
+    border: 1px solid rgba(0,212,255,.25);
+    border-radius: 8px;
+    padding: 11px 14px;
+    margin-bottom: 14px;
+    font-size: 12px; color: var(--fg); line-height: 1.75;
+  }
+  .note b { color: var(--accent); }
+  .note ul { margin: 6px 0 0; padding-left: 20px; }
+  .note li { margin: 2px 0; }
+  .wrap { display: flex; flex-direction: column; width: 1420px; max-width: 100%; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <div class="note">
+    <b>效果原型 · Agent Teams 面板</b> —— 目标是与 DSH 的「任务管理」面板对齐，替换现有三角色。
+    <ul>
+      <li><b>区一 成员树</b>：层级图，每个成员一张卡，显示角色 + 当前在干什么。运行中有脉冲边框。</li>
+      <li><b>区二 共享任务板</b>：任务 + 状态点 + 负责人；点开看完整描述。只读（模型通过工具改）。</li>
+      <li><b>区三 后台任务</b>：<code>run_in_background</code> 的命令，每条摘要 + 终态。</li>
+      <li>与 DSH 的差异：<b>不设「+ 新建任务」按钮</b>（用户直接在对话框说）；<b>不用画布拖拽/缩放</b>（先做缩进/绝对定位的轻量树，需要再升级）。</li>
+    </ul>
+  </div>
+
+  <div class="stage">
+    <!-- 左侧对话区示意 -->
+    <div class="ghost">
+      <div class="bub">
+        帮我把 U-Boot 短接调试模式的方案查清楚，寄存器手册在
+        <code>MargsG2s_Register_Definition_V0.8.2_量产.pdf</code>。
+        需要：读取初始化代码、判断短接时的电平、设计检测流程、给出 mod 位置，
+        最后给一份可直接评审的方案。
+      </div>
+      <p>派发中：1 个子代理（子代理 · 可连接）</p>
+      <p>正在分析请求…</p>
+    </div>
+
+    <!-- ══════════ 面板本体 ══════════ -->
+    <div class="panel">
+
+      <!-- 标题条 -->
+      <div class="phead">
+        <span class="ico" title="智能体团队">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+               stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6.3" cy="5.7" r="2.4"/>
+            <path d="M2.4 13.2c.6-2.3 2.1-3.5 3.9-3.5s3.3 1.2 3.9 3.5"/>
+            <path d="M10.8 3.5a2.4 2.4 0 0 1 0 4.4M11.6 9.9c1.5.5 2.4 1.6 2.9 3.3"/>
+          </svg>
+        </span>
+        <span class="ttl">任务管理</span>
+        <span class="sub">· 团队 2 成员 · 4 任务</span>
+        <span class="sp"></span>
+        <span class="live"><i></i>1 个子代理运行中</span>
+        <button title="刷新" onclick="alert('原型：刷新按钮')">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.9-4.2"/><path d="M13.6 2.6V6h-3.4"/>
+          </svg>
+        </button>
+        <button title="收起" onclick="alert('原型：收起面板')">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 4l-4 4 4 4"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="pbody">
+
+        <!-- ═══ 区一：成员树 ═══ -->
+        <div class="sec">
+          <div class="sec-head">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="6.3" cy="5.7" r="2.4"/>
+              <path d="M2.4 13.2c.6-2.3 2.1-3.5 3.9-3.5s3.3 1.2 3.9 3.5"/>
+              <path d="M10.8 3.5a2.4 2.4 0 0 1 0 4.4M11.6 9.9c1.5.5 2.4 1.6 2.9 3.3"/>
+            </svg>
+            团队成员
+            <span class="cnt">12</span>
+            <span class="sp"></span>
+            <span class="tool" id="btnLayout" title="切换布局">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                   stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.5" y="2.5" width="4.5" height="4" rx="1"/>
+                <rect x="9" y="2.5" width="4.5" height="4" rx="1"/>
+                <rect x="2.5" y="9.5" width="4.5" height="4" rx="1"/>
+                <rect x="9" y="9.5" width="4.5" height="4" rx="1"/>
+              </svg>
+              <span id="layoutLabel">树状图</span>
+            </span>
+          </div>
+
+          <!-- 缩放条（成员的多少决定要不要看细节） -->
+          <div class="treebar">
+            <span class="tb-hint">拖拽平移</span>
+            <span class="sp"></span>
+            <button class="tb-btn" id="zoomOut" title="缩小">−</button>
+            <span class="tb-pct" id="zoomPct">100%</span>
+            <button class="tb-btn" id="zoomIn" title="放大">+</button>
+            <button class="tb-btn" id="zoomReset" title="复位">⟲</button>
+          </div>
+
+          <!-- 可拖拽 / 可缩放的视口；内容层 scale -->
+          <div class="treeview" id="treeview">
+            <div class="tree" id="tree">
+              <!-- 嵌套树：父子关系由 DOM 层级表达；连线由上面的 SVG 按实测位置画 -->
+              <ul class="tnode">
+                <li>
+                  <div class="node running">
+                    <div class="n-role">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"
+                           stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3.5" y="5.5" width="9" height="7" rx="1.4"/>
+                        <path d="M8 2.5v3"/><circle cx="8" cy="2" r=".8"/>
+                        <circle cx="6.2" cy="9" r=".7"/><circle cx="9.8" cy="9" r=".7"/>
+                        <path d="M6.5 11.5h3"/>
+                      </svg>
+                      <span class="tag">主代理</span><span>Lead</span>
+                    </div>
+                    <div class="n-title">无按键产品 U-Boot 短接调试模式方案</div>
+                    <div class="n-act"><span class="spin"></span>正在分析请求<span class="el">12:43</span></div>
+                  </div>
+
+                  <ul>
+                    <li>
+                      <div class="node running">
+                        <div class="n-role">
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"
+                               stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="3.5" y="5.5" width="9" height="7" rx="1.4"/>
+                            <path d="M8 2.5v3"/><circle cx="8" cy="2" r=".8"/>
+                            <circle cx="6.2" cy="9" r=".7"/><circle cx="9.8" cy="9" r=".7"/>
+                            <path d="M6.5 11.5h3"/>
+                          </svg>
+                          <span class="tag">子代理</span><span>可连接</span>
+                        </div>
+                        <div class="n-title">Extract UART/pinmux registers from PDF</div>
+                        <div class="n-act"><span class="spin"></span>正在分析请求<span class="el">3:07</span></div>
+                      </div>
+                      <ul>
+                        <li>
+                          <div class="node running">
+                            <div class="n-role"><span class="tag">子代理</span><span>可连接</span></div>
+                            <div class="n-title">提取 IO 章节的 GPIO 配置表</div>
+                            <div class="n-act"><span class="spin"></span>正在分析请求<span class="el">1:12</span></div>
+                          </div>
+                        </li>
+                        <li>
+                          <div class="node done">
+                            <div class="n-role"><span class="tag">子代理</span><span>已完成</span></div>
+                            <div class="n-title">校验 UART TX 引脚复用冲突</div>
+                            <div class="n-act dim"><span class="ok">
+                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9"
+                                   stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+                            </span>已交付结论<span class="el">2:20</span></div>
+                          </div>
+                        </li>
+                      </ul>
+                    </li>
+
+                    <li>
+                      <div class="node done">
+                        <div class="n-role">
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"
+                               stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="3.5" y="5.5" width="9" height="7" rx="1.4"/>
+                            <path d="M8 2.5v3"/><circle cx="8" cy="2" r=".8"/>
+                            <circle cx="6.2" cy="9" r=".7"/><circle cx="9.8" cy="9" r=".7"/>
+                            <path d="M6.5 11.5h3"/>
+                          </svg>
+                          <span class="tag">子代理</span><span>已完成</span>
+                        </div>
+                        <div class="n-title">查 GPIO 上下拉与 TX 驱动保护</div>
+                        <div class="n-act dim"><span class="ok">
+                          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9"
+                               stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+                        </span>已交付结论<span class="el">1:52</span></div>
+                      </div>
+                    </li>
+
+                    <li>
+                      <div class="node running">
+                        <div class="n-role"><span class="tag">子代理</span><span>探查</span></div>
+                        <div class="n-title">定位 board_init 的早期 UART 初始化</div>
+                        <div class="n-act"><span class="spin"></span>正在执行 Bash<span class="el">0:41</span></div>
+                      </div>
+                    </li>
+
+                    <li>
+                      <div class="node running">
+                        <div class="n-role"><span class="tag">子代理</span><span>探查</span></div>
+                        <div class="n-title">核对 pinmux 寄存器默认值</div>
+                        <div class="n-act"><span class="spin"></span>正在读取文档<span class="el">0:58</span></div>
+                      </div>
+                      <ul>
+                        <li>
+                          <div class="node failed">
+                            <div class="n-role"><span class="tag">子代理</span><span>已中断</span></div>
+                            <div class="n-title">比对三版 SDK 的 UART 初始化差异</div>
+                            <div class="n-act dim"><span class="ok" style="color:var(--neon-red)">
+                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                                   stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                            </span>用户终止<span class="el">4:05</span></div>
+                          </div>
+                        </li>
+                      </ul>
+                    </li>
+
+                    <li>
+                      <div class="node running">
+                        <div class="n-role"><span class="tag">子代理</span><span>审核</span></div>
+                        <div class="n-title">审核方案边界与失败模式</div>
+                        <div class="n-act"><span class="spin"></span>正在分析请求<span class="el">0:22</span></div>
+                      </div>
+                    </li>
+
+                    <li>
+                      <div class="node running">
+                        <div class="n-role"><span class="tag">子代理</span><span>文档</span></div>
+                        <div class="n-title">写 docs/uboot-debug-plan.md 初稿</div>
+                        <div class="n-act"><span class="spin"></span>正在写入文件<span class="el">1:33</span></div>
+                      </div>
+                      <ul>
+                        <li>
+                          <div class="node pending">
+                            <div class="n-role"><span class="tag">子代理</span><span>待派发</span></div>
+                            <div class="n-title">整理最终交付清单</div>
+                            <div class="n-act dim">等待依赖完成<span class="el">—</span></div>
+                          </div>
+                        </li>
+                      </ul>
+                    </li>
+                  </ul>
+                </li>
+              </ul>
+            </div>
+        </div>
+        <div class="sec">
+          <div class="sec-head">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3.5h10M3 8h10M3 12.5h6"/>
+            </svg>
+            共享任务
+            <span class="cnt" id="taskCnt">4</span>
+            <span class="sp"></span>
+          </div>
+
+          <div class="board">
+            <div class="filters" id="filters">
+              <span class="chip on" data-f="all">全部</span>
+              <span class="chip" data-f="lead">lead</span>
+              <span class="chip" data-f="scout">scout</span>
+              <span class="sp"></span>
+            </div>
+
+            <div class="task" onclick="toggleTask(this)">
+              <div class="t-row">
+                <span class="t-dot running"></span>
+                <span class="t-subject">提取 U-Boot UART 初始化与 pinmux 寄存器</span>
+                <span class="t-owner">scout</span>
+                <span class="t-chev">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                       stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+                </span>
+              </div>
+              <div class="t-detail">
+                从 MargsG2s_Register_Definition_V0.8.2_量产.pdf 的 10 章提取 UART 复用、
+                GPIO 方向/上下拉、早期 UART 引脚配置。要求给出页码与寄存器位定义。
+                <div class="meta">
+                  <span>依赖 <b>无</b></span>
+                  <span>写入范围 <b>docs/uboot-uart.md</b></span>
+                  <span>revision <b>2</b></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="task" onclick="toggleTask(this)">
+              <div class="t-row">
+                <span class="t-dot blocked"></span>
+                <span class="t-subject">给出 U-Boot UART 短接检测的代码修改点</span>
+                <span class="t-owner">—</span>
+                <span class="t-chev">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                       stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+                </span>
+              </div>
+              <div class="t-detail">
+                基于 task-1 的提取结果，定位 board_init / early_uart 中的初始化位置，
+                给出引脚切换时序，并说明与 pinmux 的冲突点。
+                <div class="meta">
+                  <span>依赖 <b>task-1</b></span>
+                  <span>写入范围 <b>u-boot/board/…/board.c</b></span>
+                  <span>revision <b>1</b></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="task" onclick="toggleTask(this)">
+              <div class="t-row">
+                <span class="t-dot pending"></span>
+                <span class="t-subject">写出可直接评审的调试方案文档</span>
+                <span class="t-owner">—</span>
+                <span class="t-chev">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                       stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+                </span>
+              </div>
+              <div class="t-detail">
+                汇总 task-1 / task-2 的结论，包含：检测原理、等待窗口、风险、
+                自测步骤。不写代码，只写方案。
+                <div class="meta">
+                  <span>依赖 <b>task-1、task-2</b></span>
+                  <span>写入范围 <b>docs/uboot-debug-plan.md</b></span>
+                  <span>revision <b>1</b></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="task" onclick="toggleTask(this)">
+              <div class="t-row">
+                <span class="t-dot pending"></span>
+                <span class="t-subject">审核：方案是否覆盖边界与失败模式</span>
+                <span class="t-owner">—</span>
+                <span class="t-chev">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                       stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+                </span>
+              </div>
+              <div class="t-detail">
+                审 task-3 的方案：GPIO 误判、按键抖动、量产一致性、安全合规、
+                误触发防护、调试模式退出机制。PASS / FAIL 二选一，FAIL 要列具体缺项。
+                <div class="meta">
+                  <span>依赖 <b>task-3</b></span>
+                  <span>写入范围 <b>无</b></span>
+                  <span>revision <b>1</b></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ═══ 区三：后台任务 ═══ -->
+        <div class="sec" style="border-bottom:none;">
+          <div class="sec-head">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 4.5l5 3.5-5 3.5z"/><path d="M10.5 4.5v7"/>
+            </svg>
+            后台任务
+            <span class="cnt">4</span>
+            <span class="sp"></span>
+          </div>
+          <div class="jobs">
+            <div class="job">
+              <span class="kind">bash</span>
+              <code>find . -name "*.pdf" | head -20</code>
+              <span class="st run">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+                     stroke-linecap="round"><circle cx="8" cy="8" r="5.4"/><path d="M8 5v3.2l2.2 1.4"/></svg>
+                运行中
+              </span>
+            </div>
+            <div class="job">
+              <span class="kind">bash</span>
+              <code>pdftotext -f 1 -l 40 MargsG2s_Register_Definition_V0.8.2_量产.pdf -</code>
+              <span class="st ok">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9"
+                     stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+                已完成
+              </span>
+            </div>
+            <div class="job">
+              <span class="kind">bash</span>
+              <code>grep -rn "early_uart\|board_init" u-boot/board/ | head -50</code>
+              <span class="st ok">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9"
+                     stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 5"/></svg>
+                已完成
+              </span>
+            </div>
+            <div class="job">
+              <span class="kind">bash</span>
+              <code>python -c "import re,sys; ..."</code>
+              <span class="st dead">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                已终止
+              </span>
+            </div>
+          </div>
+        </div>
+
+      </div><!-- /pbody -->
+    </div><!-- /panel -->
+  </div><!-- /stage -->
+</div><!-- /wrap -->
+
+<script>
+  // ── 任务展开/收起（一次只开一个，同 DSH） ──
+  function toggleTask(el) {
+    const open = el.classList.contains('open');
+    document.querySelectorAll('.task.open').forEach(t => t.classList.remove('open'));
+    if (!open) el.classList.add('open');
+  }
+
+  // ── 筛选 chip（纯视觉，原型） ──
+  document.getElementById('filters').addEventListener('click', (e) => {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    document.querySelectorAll('#filters .chip').forEach(c => c.classList.remove('on'));
+    chip.classList.add('on');
+  });
+
+  // ══════════ 成员树：拖拽平移 + 缩放 + SVG 连线 ══════════
+  (function () {
+    const view = document.getElementById('treeview');
+    const tree = document.getElementById('tree');
+    const pctEl = document.getElementById('zoomPct');
+    let scale = 1, tx = 0, ty = 0;
+    let drag = null;
+
+    // 主干长度：每个 ul 的竖线要止于「最后一张子卡的中心」
+    function layoutTrunks() {
+      document.querySelectorAll('#tree .tnode ul').forEach((ul) => {
+        const lis = [...ul.children].filter(li => li.querySelector(':scope > .node'));
+        if (!lis.length) return;
+        const lastNode = lis[lis.length - 1].querySelector(':scope > .node');
+        const ur = ul.getBoundingClientRect();
+        const nr = lastNode.getBoundingClientRect();
+        // getBoundingClientRect 含 transform 缩放 → 除以 scale 还原布局尺寸
+        const h = ((nr.top + nr.height / 2) - ur.top) / scale;
+        ul.style.setProperty('--trunk-h', (h + 2).toFixed(1) + 'px');   // +2 = 与 top:-2px 对齐
+      });
+    }
+
+    function apply() {
+      tree.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+      pctEl.textContent = Math.round(scale * 100) + '%';
+      layoutTrunks();
+    }
+
+    function zoomAt(delta, cx, cy) {
+      const next = Math.min(2, Math.max(0.5, scale + delta));
+      if (next === scale) return;
+      const r = view.getBoundingClientRect();
+      const px = cx === undefined ? r.width / 2 : cx - r.left;
+      const py = cy === undefined ? r.height / 2 : cy - r.top;
+      tx = px - (px - tx) * (next / scale);
+      ty = py - (py - ty) * (next / scale);
+      scale = next;
+      apply();
+    }
+
+    view.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoomAt(e.deltaY > 0 ? -0.1 : 0.1, e.clientX, e.clientY);
+    }, { passive: false });
+
+    view.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('button, a')) return;
+      drag = { x0: e.clientX, y0: e.clientY, tx0: tx, ty0: ty };
+      view.classList.add('dragging');
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      tx = drag.tx0 + (e.clientX - drag.x0);
+      ty = drag.ty0 + (e.clientY - drag.y0);
+      apply();
+    });
+    window.addEventListener('mouseup', () => {
+      if (!drag) return;
+      drag = null;
+      view.classList.remove('dragging');
+    });
+
+    document.getElementById('zoomIn').onclick = () => zoomAt(0.15);
+    document.getElementById('zoomOut').onclick = () => zoomAt(-0.15);
+    document.getElementById('zoomReset').onclick = () => {
+      scale = 1; tx = 0; ty = 0; apply();
+    };
+
+    let layout = 'tree';
+    document.getElementById('btnLayout').onclick = () => {
+      layout = layout === 'tree' ? 'flat' : 'tree';
+      document.getElementById('layoutLabel').textContent =
+        layout === 'tree' ? '树状图' : '平铺';
+      tree.classList.toggle('flat', layout === 'flat');
+      scale = 1; tx = 0; ty = 0;
+      apply();
+    };
+
+    window.addEventListener('resize', apply);
+    apply();
+  })();
+</script>
+</body>
+</html>
