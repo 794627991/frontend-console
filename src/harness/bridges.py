@@ -108,6 +108,15 @@ TOKEN_RULES = (
     "4. 不重读：上下文已有的信息（自己刚写/刚读）不重新 Read。"
 )
 
+# 2026-12-04 用户令：中文这条内置进工具，凡是工具内打开的会话都遵守——
+# 与用户自定义提示词（已删）无关，代码写死、不经配置。用户是中文母语者，
+# 英文回复/思考等于没回。代码、命令、专有名词保留原文即可。
+LANGUAGE_RULES = (
+    "【语言铁律】\n"
+    "思考过程和回复一律用简体中文。代码、命令、专有名词（如 API 名）可以保留英文原文，"
+    "但解释说明必须用中文——用户看不懂英文，英文的思考等于没思考，英文的回复等于没回复。"
+)
+
 # ---- from claude_harness.py:407 (_bridge_fp) ----
 
 
@@ -115,8 +124,11 @@ def _bridge_fp(model, configured=None):
     """识图引导词指纹（send 前热更检测用）：内容含三态判定结果，代码升级
     / mm_mcp 名单调整 / vision 开关都会改变指纹。未启用时空串（有→无也
     构成变化，同样触发重启换新）。v2.29：三角色引导词并入指纹——角色
-    开关/词改动同样触发活会话热更换词。"""
-    return hashlib.md5((vision_bridge_text(model, configured) + "\x00"
+    开关/词改动同样触发活会话热更换词。
+    2026-12-04：LANGUAGE_RULES 也并入——否则升级后本版之前已启动的活会话
+    指纹不变、不触发热更，用户会看到「升级了但老会话还不说中文」。"""
+    return hashlib.md5((LANGUAGE_RULES + "\x00"
+                        + vision_bridge_text(model, configured) + "\x00"
                         + roles_bridge_text(model)).encode("utf-8")).hexdigest()
 
 # ---- from claude_harness.py:416 (vision_bridge_text) ----

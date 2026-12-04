@@ -50,7 +50,7 @@ from src.core.plugin import Plugin
 #   mcp_server        - main.py 的 --mcp 入口、server 的工具清单
 # devtools_cdp 不对外导出：调用方白名单只放 ai_browser（铁律：禁止裸连 CDP），
 # 两者必须留在同一目录（闸门按同目录文件 + 模块名末段判）。
-# 其余（askmcp / audit / bridges / models / prompts / transcript / vision / v4feed /
+# 其余（askmcp / audit / bridges / models / transcript / vision / v4feed /
 # v4hub / v4proto / subagent_projection / subagent_readmodel）为域内私有实现。
 EXPORTS = (
     "ai_browser", "ask_mcp", "audit_hook", "claude_conn", "claude_default",

@@ -209,7 +209,7 @@ function showBanner(msg, ms=4000, isErr=false) {
 // 不吃 transition,渐隐只能自绘 DOM 才能做）。面板需 position:relative
 // （CSS 已给六容器配好）。内容不溢出自动隐藏；拖拽锁 sb-drag 防拖出面板
 // 时条闪没；400ms 周期兜底（列表增删不触发 scroll 事件）。返回清理函数
-const _HG_FADE_SB_VER = 11;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
+const _HG_FADE_SB_VER = 12;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
                              // v7：补横向条（用户实锤「文件树横向滚动条没有」）
                              // v8：修鼠标上条抽搐（宿主/条互相触发 enter/leave 死循环）
                              // v9：修 v8 引入的「渐隐消失」——lastPt 陈旧坐标致条永不隐藏
@@ -221,6 +221,13 @@ const _HG_FADE_SB_VER = 11;  // 挂载实例版本：行为变更时递增——
                              //   输入卡右缘、跟下拉隔了个卡头）。且条 z-index:5 <
                              //   下拉 z-index:35（不透明背景），位置修对也会被盖没
                              //   ——两处必须同改才见效果
+                             // v12：条的水平定位也放开下限（v11 放的是纵坐标）。
+                             //   宿主比锚点**宽**时（.hg-pop.mcp/.skill 窄窗口下
+                             //   560px，锚点 .hg-card-wrap 只有一百多像素），
+                             //   ar.right - er.right 与 er.left - ar.left 为负，
+                             //   原来 Math.max(0,…) 钳成 0 → 条贴在锚点边缘、
+                             //   落在弹层旁边的空白里（用户实锤「技能和MCP在变窄
+                             //   显示的情况下滚动条显示异常」）
 function _hgFadeSb(el) {
   if (el && el._hgFadeSb && el._hgFadeSb.ver !== _HG_FADE_SB_VER) {
     // 旧版本实例在位（页面 JS 缓存半新半旧的第三层：函数实例本身——服务端
@@ -295,7 +302,12 @@ function _hgFadeSb(el) {
       // 到锚点边上。典型：@ 提及下拉（.hg-mention-drop，300px）挂在整张
       // 输入卡宽的 .hg-input-stack 里，条跑到了输入卡最右侧，跟下拉隔了
       // 几百 px。横向条一直是显式按 er 算的，纵向此前漏了。
-      sb.style.right = Math.max(0, ar.right - er.right + 2) + 'px';
+      // 2026-12-04（用户实锤「技能和MCP在变窄显示的情况下滚动条显示异常」）：
+      // 宿主比锚点**宽**时（.hg-pop.mcp 窄窗口下宽 560 > card-wrap 的一百多
+      // 像素），ar.right - er.right 为负，原来 Math.max(0, …) 把它钳成 0 →
+      // 条贴锚点右缘，落在弹层右侧的空白里，看上去像飘在弹层中间。下限按
+      // 宿主自身宽度给（算出的负值绝不会超过它），负值方向照常生效。
+      sb.style.right = Math.max(-er.width, ar.right - er.right + 2) + 'px';
       sb.style.left = 'auto';
       const thH = Math.max(32, Math.round(ch / sh * trackH));
       const maxTop = trackH - thH;
@@ -306,7 +318,9 @@ function _hgFadeSb(el) {
     const sw = el.scrollWidth, cw = el.clientWidth;
     if (sw <= cw + 4) { sbh.style.display = 'none'; return; }
     sbh.style.display = '';
-    const left = Math.max(0, er.left - ar.left + 2);
+    // 2026-12-04：同一处钳位问题（宿主比锚点宽时 er.left - ar.left 为负，
+    // 原来被钳成 0 → 横向条贴在锚点左缘、落在弹层左边界外的空白里）。
+    const left = Math.max(-er.width, er.left - ar.left + 2);
     // 有纵向条时右缘让开它，两条不打架
     const trackW = Math.max(40, er.width - 4 - (sb.style.display === 'none' ? 0 : 8));
     sbh.style.left = left + 'px';

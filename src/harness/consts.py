@@ -26,23 +26,7 @@ _UPLOAD_DIR = os.path.join(_st.STATE_DIR, "harness_uploads")
 # ---- from claude_harness.py:37 (_UPLOAD_MAX) ----
 _UPLOAD_MAX = 20 * 1024 * 1024
 
-# ---- from claude_harness.py:38 (_PROMPTS_KEY) ----
 
-
-# ---------------------------------------------------------------------------
-# 用户自定义提示词（v2.8：多条目体系）
-#   harness_prompts = [ {id, scope, project, note, text, enabled} ]
-#   scope ∈ {"global","project"}；global 对所有会话生效；project 只对
-#   cwd 匹配 project 的会话生效（末段目录名精确匹配，如 "串口控制台Pro"
-#   匹配 D:\AI\串口控制台Pro——比全路径匹配好写好认）。
-#   start() 时收集 启用的 global 条目 + cwd 匹配的启用 project 条目，
-#   按 note 头 / text 体 拼接注入 --append-system-prompt。
-# 旧单条 harness_system_prompt（v2.4）自动迁移为一条 global 条目（一次性）。
-# ---------------------------------------------------------------------------
-_PROMPTS_KEY = "harness_prompts"
-
-# ---- from claude_harness.py:51 (_PROMPTS_LEGACY_KEY) ----
-_PROMPTS_LEGACY_KEY = "harness_system_prompt"
 
 # ---- from claude_harness.py:799 (_SRC_DIR) ----
 

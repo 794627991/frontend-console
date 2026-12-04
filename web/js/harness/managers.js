@@ -57,8 +57,8 @@ import { hgModalTrack } from './modal.js';
         <div class="hg-modal-acts"></div></div>`;
       const acts = ov.querySelector('.hg-modal-acts');
       // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
-      // 移除，但 Promise 永不 resolve——`await hgVisionManager()/hgRolesManager()/
-      // hgPromptManager()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
+      // 移除，但 Promise 永不 resolve——`await hgVisionManager()` /
+      // `openRolesCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
         close = hgModalTrack(ov, close);
@@ -281,8 +281,8 @@ import { hgModalTrack } from './modal.js';
         <div class="hg-modal-acts"></div></div>`;
       const acts = ov.querySelector('.hg-modal-acts');
       // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
-      // 移除，但 Promise 永不 resolve——`await hgVisionManager()/hgRolesManager()/
-      // hgPromptManager()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
+      // 移除，但 Promise 永不 resolve——`await hgVisionManager()` /
+      // `openRolesCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
         close = hgModalTrack(ov, close);
@@ -328,88 +328,6 @@ import { hgModalTrack } from './modal.js';
       ov.querySelector('[data-hg-r-light]').focus();
     });
   }
-  function hgPromptManager(items, cwd) {
-    return new Promise((resolve) => {
-      const ov = document.createElement('div');
-      ov.className = 'hg-modal-ov';
-      const list = items.map(it => ({ ...it }));   // 工作副本，保存才落库
-      ov.innerHTML = `<div class="hg-modal hg-modal-prompt"><div class="hg-modal-title"><span style="vertical-align:-2.5px">${ICO16.log}</span> 自定义提示词</div>
-        <div class="hg-modal-body hg-prompt-hint">会话启动时注入（新建/复活）。「全局」对所有会话生效；「项目」只对目录名匹配的会话生效（填目录名如「串口控制台Pro」）。备注是给自己看的标签。</div>
-        <div class="hg-prompt-list"></div>
-        <div class="hg-modal-acts"></div></div>`;
-      const _hgListEl = ov.querySelector('.hg-prompt-list');
-      const acts = ov.querySelector('.hg-modal-acts');
-      // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
-      // 移除，但 Promise 永不 resolve——`await hgVisionManager()/hgRolesManager()/
-      // hgPromptManager()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
-      let close = (v) => { ov.remove(); resolve(v); };
-      try {
-        close = hgModalTrack(ov, close);
-      } catch (_) {}
-
-      function render() {
-        _hgListEl.innerHTML = '';
-        list.forEach((it, idx) => {
-          const card = document.createElement('div');
-          card.className = 'hg-prompt-item' + (it.enabled ? '' : ' off');
-          card.innerHTML =
-            `<div class="hg-prompt-item-head">` +
-            `<input autocomplete="off" class="hg-prompt-note" placeholder="备注（如：中文注释规范）" value="${esc(it.note || '')}" name="hg_prompt_note">` +
-            `<select name="hg_prompt_scope" class="hg-prompt-scope">` +
-            `<option value="global"${it.scope !== 'project' ? ' selected' : ''}>全局（所有会话）</option>` +
-            `<option value="project"${it.scope === 'project' ? ' selected' : ''}>项目（按目录名匹配）</option>` +
-            `</select>` +
-            `<input autocomplete="off" class="hg-prompt-proj" placeholder="目录名" value="${esc(it.project || '')}"${it.scope === 'project' ? '' : ' style="display:none"'}${it.active === false ? ' title="当前项目不匹配（不会注入本会话）"' : ''} name="hg_prompt_proj">` +
-            `<button class="hg-prompt-onoff" title="启用/停用">${it.enabled ? '<span style="color:var(--neon-green);display:inline-flex;vertical-align:-2px">' + ICO.dotOn + '</span>' : ICO.dotOff}</button>` +
-            `<button class="hg-prompt-del" title="删除">✕</button></div>` +
-            `<textarea name="hg_prompt_ta" class="hg-prompt-ta" spellcheck="false" placeholder="提示词正文…"></textarea>`;
-          const ta = card.querySelector('.hg-prompt-ta');
-          ta.value = it.text || '';
-          ta.oninput = (e) => { it.text = e.target.value; };
-          card.querySelector('.hg-prompt-note').oninput = (e) => { it.note = e.target.value; };
-          card.querySelector('.hg-prompt-scope').onchange = (e) => {
-            it.scope = e.target.value;
-            card.querySelector('.hg-prompt-proj').style.display = it.scope === 'project' ? '' : 'none';
-          };
-          card.querySelector('.hg-prompt-proj').oninput = (e) => { it.project = e.target.value.trim(); };
-          card.querySelector('.hg-prompt-onoff').onclick = () => { it.enabled = !it.enabled; render(); };
-          card.querySelector('.hg-prompt-del').onclick = () => { list.splice(idx, 1); render(); };
-          _hgListEl.appendChild(card);
-        });
-        if (!list.length)
-          _hgListEl.innerHTML = '<div class="hg-prompt-empty">还没有提示词条目。点下方「＋ 新增」创建。</div>';
-      }
-
-      const mkBtn = (label, primary, fn) => {
-        const b = document.createElement('button');
-        b.className = 'btn' + (primary ? ' primary' : '');
-        b.textContent = label; b.onclick = fn;
-        acts.appendChild(b);
-        return b;
-      };
-      mkBtn('取消', false, () => close(null));
-      mkBtn('＋ 新增', false, () => {
-        list.push({ id: '', scope: 'global', project: '', note: '', text: '', enabled: true, active: undefined });
-        render();
-        _hgListEl.lastElementChild && _hgListEl.lastElementChild.querySelector('.hg-prompt-ta').focus();
-      });
-      mkBtn('保存', true, () => {
-        // 空正文条目丢弃；scope=project 但目录名为空 → 提示防误伤
-        if (list.some(it => it.scope === 'project' && !it.project)) {
-          showBanner('项目条目必须填目录名（或改回全局）', 3000, true);
-          return;
-        }
-        close(list.filter(it => (it.text || '').trim()));
-      });
-      ov.addEventListener('click', (e) => { if (e.target === ov) close(null); });
-      ov.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') close(null);
-        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) close(list.filter(it => (it.text || '').trim()));
-      });
-      _hgWrap.appendChild(ov);
-      render();
-    });
-  }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { hgPromptManager, hgVisionManager, openRolesCfg, paintVisionBtn };
+export { hgVisionManager, openRolesCfg, paintVisionBtn };

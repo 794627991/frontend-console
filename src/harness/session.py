@@ -14,14 +14,13 @@ from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
 from .roles import design_limit, install_roles_agents, roles_bridge_text
 from .askmcp import _ask_mcp_cfg_path
 from .audit import _AUDIT_EDIT_TOOLS, _AUDIT_MSG_PREFIX, _audit_dispatch_role, _audit_hook_settings_path, _audit_lines, _audit_log_append
-from .bridges import (TOKEN_RULES, _bridge_fp, ai_browser_bridge_text, ask_bridge_text,
+from .bridges import (TOKEN_RULES, LANGUAGE_RULES, _bridge_fp, ai_browser_bridge_text, ask_bridge_text,
                       confirm_bridge_text, vision_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
-from .prompts import _collect_system_prompt
 from .transcript import re_title, _trace_append
 from .vision import _cleanup_peer_reg, _model_vision_mode_dual, _vision_load
 from src.core import capability as _capability
@@ -306,7 +305,7 @@ class HarnessSession:
                 # ~/.claude/agents/（幂等，light/heavy → designer+reviewer
                 # 双装；mid → 只 reviewer 审计兜底；退役角色残留顺带清理）
                 install_roles_agents(eff_model)
-            parts = [_collect_system_prompt(self.cwd),
+            parts = [LANGUAGE_RULES,
                      TOKEN_RULES,
                      roles_txt,
                      vision_bridge_text(eff_model, self.model),

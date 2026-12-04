@@ -38,7 +38,7 @@ import { closePop, handleMentionKey, openPop, renderAtts, renderOverlay,
 import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels, permChipLabel,
   projChipLabel, setProj, thinkChipLabel } from './chips.js';
 import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
-import { hgPromptManager, hgVisionManager, openRolesCfg, paintVisionBtn } from './managers.js';
+import { hgVisionManager, openRolesCfg, paintVisionBtn } from './managers.js';
 import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
 import { _harnessClose, hgLoginRefresh, hgProxyRefreshState } from './shell.js';
 import { HgRO } from './readonly.js';
@@ -79,7 +79,6 @@ function buildClaudeHarnessTab(opts = {}) {
         <div class="hg-sessions" data-hg-sessions></div>
         <button class="hg-prompt-btn" data-hg-vision title="识图配置（MCP 识图模型/端点映射/提示词）">${ICO16.eye} 识图配置</button>
         <button class="hg-prompt-btn" data-hg-roles-cfg title="三角色配置：开关/三槽模型（主会话/设计/审核）/端点角色映射/审核模式与分级线（保存后下条消息热更生效）。双形态：轻主力=主会话直干所有活+设计+审核两个代理；重主力=直干+审核兜底">${ICO16.users} 三角色</button>
-        <button class="hg-prompt-btn" data-hg-prompt title="管理自定义提示词（全局/项目，会话启动时注入）">${ICO16.book} 提示词</button>
         <button class="hg-prompt-btn" data-hg-skills-btn title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">${ICO16.puzzle} 技能仓库</button>
         <button class="hg-prompt-btn" data-hg-proxy-btn title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
           <img src="/ico/proxy.png" alt="proxy" style="width:14px;height:14px;vertical-align:-2px;"> Proxy
@@ -2342,20 +2341,6 @@ function buildClaudeHarnessTab(opts = {}) {
   };
   // 备注/作用域/开关/编辑/删除，整表保存。
   _hgQ('[data-hg-skills-btn]').onclick = () => skRepoOpen();
-  _hgQ('[data-hg-prompt]').onclick = async () => {
-    let prompts = [];
-    try { prompts = (await (await fetch('/api/harness/system_prompt?cwd=' + encodeURIComponent(_HG.cwd || ''))).json()).prompts || []; }
-    catch(_) {}
-    const saved = await hgPromptManager(prompts, _HG.cwd || '');
-    if (saved === null) return;   // 取消不动
-    try {
-      const r = await fetch('/api/harness/system_prompt', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompts: saved})});
-      const j = await r.json();
-      if (!j.ok) { showBanner(j.err || '保存失败', 3000, true); return; }
-      showBanner(saved.length ? `已保存 ${saved.length} 条提示词，新会话/复活后生效` : '提示词已清空', 2400);
-    } catch(e) { showBanner('保存失败：' + e, 3000, true); }
-  };
   // 提示词管理界面：条目卡片列表（备注入卡片头，正文 textarea 编辑）。
   // 返回新数组=保存；null=取消。卡片上的状态即时反映到返回值。
 

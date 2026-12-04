@@ -15,13 +15,9 @@ from .. import app_state as _st
 from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe
 from .lifecycle import _ensure_gc, _get_or_create
 from .roles import audit_gate_check
-# v3.4.94：补漏 _PROMPTS_KEY——1165 行旧版提示词迁移用到但未导入
-#（Cython 静态检查实锤→资源加密失败；运行时该路径 NameError 被 except
-#  吞掉=v2.4 旧机的单条提示词一直迁移不上去）
-from .consts import _PROMPTS_KEY, _PROMPTS_LEGACY_KEY, _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessions_lock
+from .consts import _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessions_lock
 from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
 from .models import available_models
-from .prompts import _prompt_matches_project, _prompts_load, _prompts_save
 from .session import HarnessSession, _session_ctx_used, _session_ctx_window
 from .transcript import _subagent_rows_for, _subagent_transcript_candidates, transcript_for
 from .vision import _MM_PROBE_LOCK, _VISION_KEY, _mm_probe_key, _mm_probe_model, _mm_probed_load, _model_is_multimodal, _vision_load, _vision_save
@@ -2133,71 +2129,7 @@ def harness_vision_status():
                     "sid": "", "last_seq": 0, "recent": [], "busy_since": None,
                     "last_done": 0, "last_brief": ""})
 
-# ---- from claude_harness.py:3786 (harness_get_prompt) ----
 
-
-@harness_bp.route("/system_prompt", methods=["GET"])
-def harness_get_prompt():
-    """读用户自定义提示词条目列表（v2.8 多条目；?cwd= 时附带每条 active 计算）。
-    旧单条 harness_system_prompt 自动迁移成一条 global 条目（一次性）。"""
-    items = _prompts_load()
-    if not items:
-        # 旧版单条迁移（一次性）：写过 v2.4 单条提示词的机器升级后无缝接续。
-        # v3.4.54：先前是 _prompts_save 再整写一遍（自身双写竞态），合并为
-        # 一次 cfg_commit 事务
-        try:
-            def _migrate(d):
-                legacy = d.get(_PROMPTS_LEGACY_KEY)
-                if not (isinstance(legacy, str) and legacy.strip()):
-                    return
-                d[_PROMPTS_KEY] = [{"id": "migrated-legacy", "scope": "global",
-                                    "project": "", "note": "（v2.4 迁移）",
-                                    "text": legacy.strip(), "enabled": True}]
-                d.pop(_PROMPTS_LEGACY_KEY, None)
-            _st.cfg_commit(_migrate)
-            items = _prompts_load()
-        except Exception:
-            pass
-    cwd = (request.args.get("cwd") or "").strip()
-    out = []
-    for it in items:
-        o = dict(it)
-        if cwd:
-            o["active"] = bool(it.get("enabled", True)) and (
-                it.get("scope") != "project"
-                or _prompt_matches_project(it, cwd))
-        out.append(o)
-    return jsonify({"ok": True, "prompts": out})
-
-# ---- from claude_harness.py:3821 (harness_set_prompt) ----
-
-
-@harness_bp.route("/system_prompt", methods=["POST"])
-def harness_set_prompt():
-    """写用户自定义提示词（v2.8 多条目整表保存）。
-    body: {prompts: [{id, scope, project, note, text, enabled}]}。
-    整表覆盖（前端管理界面即真相源）；id 缺失的条目自动补 uuid。
-    只影响之后启动/复活的会话进程（系统提示词是进程启动参数）。"""
-    data = request.get_json(force=True, silent=True) or {}
-    raw = data.get("prompts")
-    if not isinstance(raw, list):
-        return jsonify({"ok": False, "err": "prompts 必须是数组"}), 400
-    items = []
-    for it in raw:
-        if not isinstance(it, dict) or not str(it.get("text") or "").strip():
-            continue   # 空文本条目直接丢弃
-        items.append({
-            "id": str(it.get("id") or ("p-" + uuid.uuid4().hex[:8])),
-            "scope": it.get("scope") if it.get("scope") in ("global", "project") else "global",
-            "project": str(it.get("project") or "").strip(),
-            "note": str(it.get("note") or "").strip(),
-            "text": str(it.get("text") or "").strip(),
-            "enabled": bool(it.get("enabled", True)),
-        })
-    ok, err = _prompts_save(items)
-    if not ok:
-        return jsonify({"ok": False, "err": err or "写入失败"}), 500
-    return jsonify({"ok": True, "count": len(items)})
 
 # ---- from claude_harness.py:3849 (harness_mm_probe) ----
 
