@@ -79,31 +79,14 @@ IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyd", "*.c", "_fcpk_k
 # 路由下沉到各域的插件之后，移走域 → 404，D1 / D5 报「登记过期」。
 #
 # D1：{(域, 角色): (原因, 异常类型, 异常文本里必须点到的模块)}
-KNOWN_D1_CRASH = {
-    ("term", "main"): (
-        "src/server.py 顶层 `from src.term.ansi_utils import (…)` 等四处：组装根在导入期直接"
-        "引用业务域。拆 server.py 的行为验收判据之一（设计稿第六节），拆完必须转绿",
-        "ModuleNotFoundError", "src.term"),
-}
+# 批 3（2026-12-04）拆完 server.py：原登记的 ("term", "main")「组装根导入期直接引用
+# 业务域」已随路由下沉转绿（这正是设计稿第六节的验收判据），登记清空。
+KNOWN_D1_CRASH = {}
 # D5：{(域, 角色): {接口: 原因}}——现状是 500
-KNOWN_D5_500 = {
-    ("harness", "main"): {
-        "/api/skills/installed": "server.py 的 skills_installed()：函数体内 import src.harness.skills_repo",
-        "/api/skills/detail": "server.py 的 skills_detail()：函数体内 import src.harness.skills_repo",
-        "/api/skills/local_detail": "server.py 的 skills_local_detail()：函数体内 import src.harness.skills_repo",
-        "/api/snip/geo": "server.py 的 snip_geo()：用 src.harness.snip",
-        "/api/snip/hittest": "server.py 的 snip_hittest()：用 src.harness.snip",
-    },
-    ("res", "main"): {
-        "/api/data_dir/usage": "server.py 的 api_data_dir_usage()：函数体内 import src.res.data_hygiene",
-    },
-    ("sys", "main"): {
-        "/api/update/state": "server.py 的 api_update_state()：函数体内 import src.sys.updater",
-        # /api/update_server/status 同样是「函数体内 import src.sys.update_server」，但
-        # 它不在探活清单里（会对 8.8.8.8:80 做一次 connect，登记为不探）——验不到的
-        # 不登记：D5 要求登记的每一条都在探活清单里，登记过期即红
-    },
-}
+# 批 3（2026-12-04）拆完 server.py：原登记的三组「handler 函数体内直接 import 被移走
+# 域的接口（现状 500）」全部过期——skills/snip/mcp 路由归 harness-browser、data_dir
+# 归 res、update 归 sys，路由跟域走：挪走域时它们是 404（不在探活清单，不需要登记）。
+KNOWN_D5_500 = {}
 
 
 # ---------------------------------------------------------------------
@@ -505,6 +488,30 @@ def _j_state_dir_fallback(o, ctx):
     return [] if same else ["应当自己拼出 STATE_DIR/harness_uploads（%s），实际 %r" % (want, r)]
 
 
+def _j_migrate_rebind_lack(o, ctx):
+    """真实调用（ctx 带依赖点 key）：**被挪走域的那条补绑**不得发生（模块不在，逐条
+    try 跳过），其余域还在的补绑照常发生，迁移成功——先复制后切换的主链不受影响。
+    LACK_BAD 自检（ctx 无 key）退化成「任何补绑发生都算坏」。"""
+    target = ((ctx.get("key") or ("", "", ""))[2] if ctx else "")
+    rebind = o.get("rebind") or []
+    bad = []
+    if o.get("code") != 200 or o.get("ok") is not True:
+        bad.append("迁移应当照常成功（补绑是逐条 try 跳过的，不该打断主链），实际 code=%r ok=%r"
+                   % (o.get("code"), o.get("ok")))
+    if target:
+        hit = [r for r in rebind if r.startswith(target + ".")]
+        if hit:
+            bad.append("目标域 %s 已被挪走，它的补绑不应发生，实际 %r" % (target, hit))
+        # 登记文案的另一半：其余域还在的补绑必须照常发生——rebind 若一个非目标域
+        # 条目都没有，说明补绑批整体没跑（也被坏样本挡住）却只有 7 条里的 0 条，红
+        others = [r for r in rebind if not r.startswith(target + ".")]
+        if not others:
+            bad.append("其余域的补绑一条都没发生（rebind=%r）——补绑批整体未生效" % (rebind,))
+    elif rebind:
+        bad.append("不应有任何补绑发生，实际 %r" % (rebind,))
+    return bad
+
+
 def _j_says_refresh_failed(o, ctx):
     msgs = o.get("msgs")
     if (isinstance(msgs, list) and len(msgs) == 1 and isinstance(msgs[0], str)
@@ -538,6 +545,7 @@ LACK_JUDGES = collections.OrderedDict((
     ("state_dir_fallback", _j_state_dir_fallback),
     ("says_refresh_failed", _j_says_refresh_failed),
     ("panel_hook_off", _j_panel_hook_off),
+    ("migrate_rebind", _j_migrate_rebind_lack),
 ))
 
 # 每个判别名对应「已知该报的坏样本」——都是差一点的那一种（见 test_d6_judges_go_red）
@@ -567,6 +575,9 @@ LACK_BAD = collections.OrderedDict((
                         {"exts": [], "images": [], "opener": False,
                          "enabled": False, "queued": 1, "thread": True},      # 关了却排了队
                         {"exts": [], "images": [], "opener": False}]),        # 没报监视的状态
+    ("migrate_rebind", [{"code": 500, "ok": False, "rebind": []},              # 迁移没成功：主链被打断
+                        {"code": 200, "ok": True,
+                         "rebind": ["src.harness.meta._META_FILE"]}]),        # 域不在却有补绑
 ))
 
 # 「域都在时降级预期也成立」的依赖点：{(文件, 函数): 为什么}。D6 的反向自检要把同一批调用放到
@@ -629,7 +640,10 @@ def check_d6(report, items, ctx):
         elif r.get("raised"):
             bad.append(("D6", "%s：目标域不在时抛了：%s——没有降级" % (where, r["raised"])))
         else:
-            bad += [("D6", "%s：%s" % (where, t)) for t in LACK_JUDGES[it["judge"]](r.get("obs") or {}, ctx)]
+            # 判别要按依赖点的目标域分条判（迁移补绑：被挪走域的那条不发生、其余照常）
+            ictx = dict(ctx, key=(it["file"], it["func"], it["target"]))
+            bad += [("D6", "%s：%s" % (where, t))
+                    for t in LACK_JUDGES[it["judge"]](r.get("obs") or {}, ictx)]
     return bad
 
 
@@ -850,7 +864,28 @@ def test_d1_goes_red(degraded, base):
     r = copy.deepcopy(good)
     r["_returncode"] = 3                                           # 崩了但没记下异常
     assert _kinds(check_degrade(r, domain, role, base[role])) == {"D1"}
-    assert KNOWN_D1_CRASH, "空转：没有登记任何「入口崩溃」的已知例外"
+    # 批 3 拆完 server.py：KNOWN_D1_CRASH 清空（组装根导入期引用业务域的形态已消失）。
+    # check_d1 的三个「登记」分支查的是模块级字典、不是入参——用合成登记直接驱动它，
+    # 判别逻辑坏了仍然有人报（不能因为真实登记为空就不验）。
+    _fake_d1 = {("nowhere", "main"): ("合成登记", "ModuleNotFoundError", "nowhere 域")}
+    _real_d1 = globals()["KNOWN_D1_CRASH"]
+    globals()["KNOWN_D1_CRASH"] = _fake_d1
+    try:
+        # check_d1 只读报告字典（crashed / _returncode）——手造最小现场，不真起子进程
+        real = {"crashed": ["ModuleNotFoundError", "nowhere 域不存在"],
+                "_returncode": 1}
+        assert check_d1(real, "nowhere", "main") == []               # 对照：登记的那一条不报
+        r = copy.deepcopy(real)
+        r.pop("crashed", None)
+        r["_returncode"] = 0
+        bad = check_d1(r, "nowhere", "main")                          # 不崩了：登记过期
+        assert _kinds(bad) == {"D1"} and "登记过期" in bad[0][1], _fmt(bad)
+        r = copy.deepcopy(real)
+        r["crashed"] = ["ModuleNotFoundError", "No module named 'src.somewhere_else'"]
+        bad = check_d1(r, "nowhere", "main")                          # 崩在别处
+        assert _kinds(bad) == {"D1"} and "不是登记的那一处" in bad[0][1], _fmt(bad)
+    finally:
+        globals()["KNOWN_D1_CRASH"] = _real_d1
     for (d, ro), (_why, exc, name) in KNOWN_D1_CRASH.items():
         real = degraded(d, ro)
         assert check_degrade(real, d, ro, base[ro]) == []            # 对照：登记的那一条不报
@@ -964,22 +999,31 @@ def test_d4_d5_go_red(degraded, base):
     del r["probes"][kept_p]
     assert "D5" in _kinds(check_degrade(r, domain, role, base[role]))
 
-    # D5 的登记：已知例外不再 500 / 登记的接口不在探活清单里
-    (kd, kr), items = sorted(KNOWN_D5_500.items())[0]
-    reg = degraded(kd, kr)
-    assert check_degrade(reg, kd, kr, base[kr]) == []                 # 对照：登记的那一条不报
-    kp = sorted(items)[0]
-    for status in (404, 200, 307):
-        r = copy.deepcopy(reg)
-        r["probes"][kp] = status                                   # 路由下沉了：不再是 500
-        bad = check_degrade(r, kd, kr, base[kr])
-        assert "D5" in _kinds(bad) and any("登记过期" in t and kp in t for _, t in bad), (status, _fmt(bad))
+    # （批 3 拆完 server.py 后 KNOWN_D5_500 为空：原「handler 函数体内 import 被移走
+    # 域 → 500」的形态随路由下沉消失——路由跟域走、挪走即 404、不在探活清单。）
+    # check_d5 的「登记」两个分支用合成样本验（registered 是入参，判别坏了仍有人报）：
+    reg = copy.deepcopy(good)
+    fake_reg = {kept_p: "合成登记：这条已知会 500"}
+    # 对照：登记的那条照常 200（登记是「预期 500」，200 = 过期）——所以「不报」的
+    # 对照不能拿 200 构造，改拿 500 构造「登记仍成立」：registered 的本义是
+    # 「这条在域移走后会 500」，探到 500 就是登记的样子，不报
     r = copy.deepcopy(reg)
-    r["probes"][kp] = 500
-    fake = dict(items, **{"/api/nowhere": "早就不存在的接口"})
-    bad = check_d5(r, kd, kr, base[kr]["url_map"], base[kr]["probes"],
-                   gone_plugins(kd, kr), fake)
-    assert any("登记过期" in t and "/api/nowhere" in t for _, t in bad), _fmt(bad)
+    r["probes"][kept_p] = 500
+    assert check_d5(r, domain, role, base[role]["url_map"], base[role]["probes"],
+                    gone_plugins(domain, role), fake_reg) == [], "对照：登记的样子（500）不报"
+    # 不再 500（探到 200）：登记过期，必须红
+    r = copy.deepcopy(reg)
+    r["probes"][kept_p] = 200
+    bad = check_d5(r, domain, role, base[role]["url_map"], base[role]["probes"],
+                   gone_plugins(domain, role), fake_reg)
+    assert any("登记过期" in tt and kept_p in tt for _, tt in bad), _fmt(bad)
+    # 登记里塞一条早就不存在的接口（不在基线探活清单）→ 末尾 stale 分支必报
+    r = copy.deepcopy(reg)
+    fake = dict(fake_reg, **{"/api/nowhere": "早就不存在的接口"})
+    bad = check_d5(r, domain, role, base[role]["url_map"], base[role]["probes"],
+                   gone_plugins(domain, role), fake)
+    assert any("登记过期" in tt and "/api/nowhere" in tt for _, tt in bad), _fmt(bad)
+
     # 未登记的组合冒出一条 500：必须红（新增的手写路由硬依赖）
     r = copy.deepcopy(good)
     r["probes"][kept_p] = 500
@@ -1054,6 +1098,17 @@ def test_d6_judges_go_red(degraded, base):
     for name, judge in LACK_JUDGES.items():
         for bad in LACK_BAD[name]:
             assert judge(bad, ctx) != [], (name, bad)             # 坏样本必须报
+    # migrate_rebind 的「其余域补绑照常发生」分支只在带依赖点 key 的 ctx 里走到
+    # （check_d6 传 key；上面的统一循环喂的 ctx 没有）——单独给带键坏样本。
+    # 三条各管一段：前两条同时也会命中别的分支；只有第三条（迁移成功、目标域的
+    # 补绑没发生、其余域也一条没有）是「其余域补绑照常发生」那半句独力报出来的
+    # ——删掉那个分支，前两条照样红，只有第三条会漏
+    _mk = [{"code": 200, "ok": True, "rebind": ["src.harness.consts._UPLOAD_DIR"]},  # 被挪走域的补绑发生了
+           {"code": 400, "ok": False, "rebind": []},                                 # 迁移本身失败
+           {"code": 200, "ok": True, "rebind": []}]                                  # 其余域的补绑一条都没发生
+    _ictx = dict(ctx, key=("res/data_routes.py", "_do_data_dir_migrate", "src.harness.consts"))
+    for bad in _mk:
+        assert LACK_JUDGES["migrate_rebind"](bad, _ictx) != [], bad
     seen, first = set(), None
     for domain, role in combos():
         items = d6_items(domain, role)

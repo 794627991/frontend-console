@@ -68,8 +68,8 @@ def _code_tokens(rel):
 
 def test_declarations_are_valid_and_every_ref_resolves():
     plugins = _plugins()
-    # 2026-12-02 后端全部模块化完成：11 个域、13 个插件（harness 拆三个进程角色、
-    # net 拆两个；用户令「没有 claude」）
+    # 2026-12-02 后端全部模块化完成：11 个域、13 个插件；批 3 起 eventlog-ui 共 14 个
+    # （harness 拆三个进程角色、net 拆两个；用户令「没有 claude」）
     assert sorted(p.name for p in plugins) == sorted(registry.KNOWN_PLUGINS), [
         p.name for p in plugins]
     names = [p.name for p in plugins]

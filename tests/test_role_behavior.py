@@ -115,6 +115,25 @@ def _j_sentinel_dir(obs, ctx):
         "只是碰巧同值" % (obs.get("dir"),)]
 
 
+def _j_migrate_rebind(obs, ctx):
+    """迁移补绑（域都在的进程里）：迁移照常成功，且七个 worker 侧模块的补绑全部发生
+    ——哨兵串被迁移的赋值覆盖成新目录下的对应文件名，读回即证据。"""
+    if obs.get("code") != 200 or obs.get("ok") is not True:
+        bad = ["迁移应当照常成功，实际 code=%r ok=%r err=%r"
+               % (obs.get("code"), obs.get("ok"), obs.get("err", "<没报>"))]
+    else:
+        bad = []
+    want = {"src.harness.meta._META_FILE", "src.harness.consts._UPLOAD_DIR",
+            "src.harness.routes._UPLOAD_DIR", "src.lanzi.state.CRED_PATH",
+            "src.lanzi.bot.DATA_DIR", "src.net.proxy.DATA_DIR",
+            "src.net.proxy_usage.DATA_DIR"}
+    got = set(obs.get("rebind") or [])
+    miss = sorted(want - got)
+    if miss:
+        bad.append("补绑没生效：%s（obs=%r）" % (miss, obs.get("rebind", "<没报>")))
+    return bad
+
+
 def _j_reprobe(obs, ctx):
     msgs = obs.get("msgs") or []
     if any("已刷新" in m for m in msgs) and not any("失败" in m for m in msgs):
@@ -157,6 +176,7 @@ JUDGES = collections.OrderedDict((
     ("roots_have_probe", _j_roots),
     ("sentinel_dir", _j_sentinel_dir),
     ("reprobe_refreshed", _j_reprobe),
+    ("migrate_rebind", _j_migrate_rebind),
 ))
 
 
@@ -665,7 +685,10 @@ def _p1_regression(src, site):
     tree = ast.parse(body)
     lines = body.split(nl)
     dom, sub = site.target.split(".")[1:3]
-    stmts = [n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+    # 两种 import 形态都认：保留的直接导入既有 `from X import Y`，也有迁移重绑的
+    # `import src.harness.meta as _hm`（ast.Import）——只筛 ImportFrom 会让后者
+    # 「对不上」（批 3 下沉 data_routes 时实锤）
+    stmts = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
              and any(n.lineno == s.lineno and n.end_lineno == s.end_lineno for s in site.stmts)]
     assert len(stmts) == len(site.stmts), "沙箱副本里的 import 语句与真实源码对不上（%s）" % (site.key,)
     guard = _called_at_top_level(tree, site.func)

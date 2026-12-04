@@ -141,16 +141,17 @@ def test_retired_routes_are_gone():
 def test_connect_no_longer_starts_a_cli_terminal():
     """kind=claude 落到默认的串口分支：没有 port/baud 当场 400，不会去起 CLI。"""
     from src import server as S
+    from src.term import routes as TR   # 积木 2.0 批 3：connect 下沉 term 域
     with S.app.test_request_context("/api/connect", method="POST", json={"kind": "claude"}):
-        ret = S.api_connect()
+        ret = TR.api_connect()
     resp, code = ret if isinstance(ret, tuple) else (ret, ret.status_code)
     assert int(code) == 400
     assert "port" in resp.get_json()["err"]
 
 
 def test_connect_source_has_no_cli_branch():
-    assert _live("src/server.py", 'kind == "claude"') == []
-    assert _live("src/server.py", "ClaudeConnection") == []
+    assert _live("src/term/routes.py", 'kind == "claude"') == []
+    assert _live("src/term/routes.py", "ClaudeConnection") == []
     assert _live("src/server.py", "claude_ui_mode") == []
     # 2026-12-01 对抗审计 P2：`getattr(self, "kind", "") == "claude"` 这类形态躲过了
     # 上面的字面量断言——放宽成「同一行里 kind 与 "claude" 同时出现的活代码」。

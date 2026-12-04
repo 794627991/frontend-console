@@ -243,9 +243,10 @@ def test_api_skip_prefixes():
 
 def _post_frontend_log(payload):
     from src import server as S
+    import src.eventlog.ui_routes as UR
     kw = {"json": payload} if payload is not None else {}
     with S.app.test_request_context("/api/frontend_log", method="POST", **kw):
-        resp = S.api_frontend_log()
+        resp = UR.api_frontend_log()
     return resp, [x for x in BL.snapshot(since=0, limit=0)["lines"]
                   if x["tag"] == "frontend"]
 
@@ -312,11 +313,12 @@ def test_export_includes_version():
     """用户令「启动时必须带上版本号」= 日志本身带版本，导出才能追溯。"""
     import inspect
     from src import server as S
+    import src.eventlog.ui_routes as UR
     # 正文拼装已抽到 _backend_log_export_text（导出/保存共用）
-    src = inspect.getsource(S._backend_log_export_text)
+    src = inspect.getsource(UR._backend_log_export_text)
     assert "APP_VERSION" in src, "导出必须带版本号"
     assert "程序版本" in src
-    exp = inspect.getsource(S.api_backend_log_export)
+    exp = inspect.getsource(UR.api_backend_log_export)
     assert "Content-Disposition" in exp, "要能当附件下载"
     assert "_backend_log_export_text" in exp
 
@@ -1018,7 +1020,7 @@ def test_redirects_and_head_options_not_logged():
 
 def test_export_escapes_control_chars():
     """导出的日志是发给同事的证据——控制字符可伪造行/清屏，必须转义。"""
-    from src.server import _backend_log_export_text
+    from src.eventlog.ui_routes import _backend_log_export_text
     BL.install()
     BL.clear()
     BL.log("x", "AAA\rFAKE 2026-01-01 [INF] 伪造行")
@@ -1034,7 +1036,7 @@ def test_export_escapes_control_chars():
 
 def test_export_filename_sanitized():
     """版本号含中文/特殊字符时，文件名不能带非法字符。"""
-    from src.server import _safe_filename
+    from src.eventlog.ui_routes import _safe_filename
     assert _safe_filename("backend-log-v2.4.4-x.txt") == "backend-log-v2.4.4-x.txt"
     out = _safe_filename("backend-log-v2.4.4 测试版-x.txt")
     assert not any(c in out for c in r'\/:*?"<>|')

@@ -47,7 +47,7 @@ DATA_DIR  = config.data_dir 或 <工具目录>\data          # 默认：源码=�
 | `DATA_DIR\hiklink_bot.log` | 机器人链路日志（pythonw 无控制台，排查全靠它） |
 | `src/_hiklink_his.blob` | 同事生产实现（zlib + marshal 字节码），仅 `_his()` 兜底加载 |
 
-路径定义见 `src/app_state.py:20-74`；数据目录迁移时会同步 patch `hiklink_bot.SESSION_PATH` 等（`src/server.py:2274-2277`）。
+路径定义见 `src/app_state.py:20-74`；数据目录迁移时会同步 patch `hiklink_bot.SESSION_PATH` 等（`src/res/data_routes.py` 的 `_do_data_dir_migrate` 补绑段）。
 
 ### 1.2 Lanz（链路 A）常量 —— `src/lanz_quota.py:47-65`
 
@@ -316,11 +316,11 @@ return base64.b64encode(out).decode()
 
 | 接入点 | 说明 |
 |---|---|
-| `src/worker_app.py:151-181` | `/api/hiklink/status`、`/activate`、`/credentials`（进程隔离形态，正常形态） |
-| `src/server.py:3417-3447` | 同三路由的 inline 形态（`CLAUDE_INLINE=1` 排障用） |
-| `src/server.py:3461-3477` | `CLAUDE_OFFLOAD` 下的 307 兜底重定向到 worker |
-| `src/harness/session.py:463` | 判断「hiklink 单例占用的 sid 是否就是本会话」 |
-| `src/claude_default.py:1043` | 登出/切账号时的机器人处理 |
+| `src/lanzi/routes.py`（`lanzi_bp`：`/api/lanzi/bot_status`、`/api/lanzi/bot_activate`、`/api/lanzi/bot_credentials`） | HikLink 机器人的状态 / 激活 / 凭据三端点（原 `/api/hiklink/*` 三条已并入这里） |
+| `src/lanzi/plugin.py`（`process="worker"`） | 进程隔离形态下 `lanzi_bp` 由 `src/worker_app.py` 的 `mount_all(app, process="worker")` 挂载；`CLAUDE_INLINE=1` 时 `src/server.py` 挂全部插件，同一张蓝图在本进程 |
+| `src/server.py` 文件尾 `claude_worker_relay` | `CLAUDE_OFFLOAD` 下的 307 兜底重定向到 worker |
+| `src/harness/session.py` 的 `_is_remote_bot_session()` | 判断「hiklink 单例记着的 harness sid 是否就是本会话」 |
+| `src/harness/claude_default.py` 的 `_renew_bot_after_switch()` | 切 API 方案收尾：机器人的 harness 会话 kill + resume 换新 token |
 
 前端：`web/js/harness/shell.js:287-380`（登录胶囊、保存机器人、登出）。
 

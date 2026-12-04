@@ -7,13 +7,13 @@
    "core.log_index"
   ],
   [
+   "harness.claude_sessions",
+   "harness.skills_repo"
+  ],
+  [
    "net.proxy",
    "res.res_boot",
    "res.res_install"
-  ],
-  [
-   "harness.claude_sessions",
-   "harness.skills_repo"
   ],
   [
    "harness.lifecycle",
@@ -21,10 +21,6 @@
    "harness.session",
    "harness.subagent_watch",
    "harness.v4hub"
-  ],
-  [
-   "server",
-   "worker_app"
   ],
   [
    "vcs.api",

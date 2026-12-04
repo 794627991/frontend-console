@@ -50,6 +50,8 @@ HOST_SIDE = frozenset({
     "src.harness.claude_setup",
     "src.harness.claude_conn", "src.harness.claude_sessions", "src.harness.mcp_server",
     "src.harness.skills_repo", "src.harness.snip", "src.harness.version",
+    # 积木 2.0 批 3：server.py 下沉进 harness-browser 的三个路由模块
+    "src.harness.skills_routes", "src.harness.snip_routes", "src.harness.mcp_routes",
 })
 
 

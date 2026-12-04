@@ -768,7 +768,8 @@ def main():
             def _quit_chain():
                 _exit_reason("shell_quit")
                 try:
-                    from src.server import close_all_ports
+                    # 积木 2.0 批 3：close_all_ports 下沉 src/term/routes.py（原 src.server）
+                    from src.term.routes import close_all_ports
                     close_all_ports()
                 except Exception:
                     pass

@@ -9,7 +9,8 @@ EXPORTS = ("doc_store", "doc_tools")
 PLUGIN = Plugin(
     name="doc",
     title="文档预览与工具链",
-    blueprints=("src.doc.doc_api:bp",),   # 路由 /api/doc/*
+    blueprints=("src.doc.doc_api:bp",             # 路由 /api/doc/*
+                "src.doc.office_routes:office_bp"),   # 积木 2.0 批 3：/api/office/* 下沉
     provides=("doc_store", "doc_tools"),   # 积木 2.0：res 域经能力表取用
     process="main",
 )

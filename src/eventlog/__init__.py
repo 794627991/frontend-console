@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """eventlog —— 会话事件溯源层（v3.0，方案对照 ZCode 事件溯源架构）。
 
-契约层、零耦合（architecture-policy.yaml：requires 为空，不依赖其它受管模块；
-只用 app_state 的数据目录）。
+契约层、零耦合（architecture-policy.yaml：requires 为空，只用 app_state 的数据目录）。
+积木 2.0 批 3 起 ui_routes（日志查看族路由）经能力表取 term/routes 与
+editor/editor_files（可选依赖，域不在时降级）。
 
 公开子模块（2026-12-02 接入积木框架后由 src/eventlog/plugin.py 的 EXPORTS
 统一登记，tests/test_no_deep_import.py 强制）：

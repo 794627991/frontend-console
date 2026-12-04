@@ -34,11 +34,12 @@ _registry: Dict[str, Plugin] = {}
 
 # 已接入的插件名（打包自检 main._selftest 与契约测试共用这份清单）。新增域接入后
 # 要同步——test_plugin_contract 钉着「清单与实际发现的必须一致」，忘了会红。
-# 2026-12-02 后端全部模块化完成：11 个域、13 个插件——harness 按进程角色拆三个
+# 2026-12-02 后端全部模块化完成：11 个域、13 个插件；积木 2.0 批 3 起 eventlog
+# 按角色拆出 eventlog-ui（14 个）——harness 按进程角色拆三个
 # （harness / harness-browser / harness-config），net 拆两个（net / claude-proxy）。
 # 用户令「没有 claude」：不存在 claude 域，Claude 接入的模块全在 harness 下。
-KNOWN_PLUGINS = ("claude-proxy", "doc", "editor", "eventlog", "harness", "harness-browser",
-                 "harness-config", "lanzi", "net", "res", "sys", "term", "vcs")
+KNOWN_PLUGINS = ("claude-proxy", "doc", "editor", "eventlog", "eventlog-ui", "harness",
+                 "harness-browser", "harness-config", "lanzi", "net", "res", "sys", "term", "vcs")
 
 # 本进程至今的插件加载错误。report_load_error 写 stderr + backend_log，但 stderr
 # 在 GUI 形态下是 None、backend_log 要 main 先 install 才生效——这份列表不依赖

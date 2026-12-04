@@ -267,6 +267,76 @@ def t_uploads_dir(st, app, client):
     return {"dir": dh.uploads_dir()}
 
 
+# 迁移补绑的读回：(模块, 属性名) → 该属性在迁移后应指向的新文件/目录名。
+# （文件名来自 data_routes.py 各条补绑的赋值；DATA_DIR 类直接指向 new 本身。）
+_MIGRATE_REBIND = (
+    ("src.harness.meta", "_META_FILE", "claude_harness.json"),
+    ("src.harness.consts", "_UPLOAD_DIR", "harness_uploads"),
+    ("src.harness.routes", "_UPLOAD_DIR", "harness_uploads"),
+    ("src.lanzi.state", "CRED_PATH", "lanz_credentials.json"),
+    ("src.lanzi.bot", "DATA_DIR", ""),
+    ("src.net.proxy", "DATA_DIR", ""),
+    ("src.net.proxy_usage", "DATA_DIR", ""),
+)
+
+
+def _resp_json(resp):
+    """迁移的返回：成功是 Response，失败分支是 (Response, 状态码) 的 tuple。统一解出来。"""
+    if isinstance(resp, tuple):
+        code = resp[1] if len(resp) > 1 else 200
+        raw = resp[0].get_data(as_text=True) if hasattr(resp[0], "get_data") else ""
+    else:
+        code = getattr(resp, "status_code", 200)
+        raw = resp.get_data(as_text=True)
+    import json as _json
+    try:
+        return code, _json.loads(raw or "{}")
+    except Exception as _e:
+        return code, {"_raw": str(raw)[:200], "_parse_err": "%s: %s" % (type(_e).__name__, str(_e)[:120])}
+
+
+def _rebound_names(new):
+    """迁移跑完后读回：哪些 (模块.属性) 已指向 new（= 那条补绑发生了）。
+    目标域被挪走时模块都不在 sys.modules，rebind 为空。"""
+    out = []
+    for mod, attr, fname in _MIGRATE_REBIND:
+        m = sys.modules.get(mod)
+        if m is None:
+            continue
+        want = os.path.join(new, fname) if fname else new
+        if getattr(m, attr, None) == want:
+            out.append("%s.%s" % (mod, attr))
+    return out
+
+
+def t_data_migrate_rebind(st, app, client):
+    """res/data_routes.py::_do_data_dir_migrate（主进程里）。搭一个最小迁移现场
+    （沙箱里的旧数据目录 → 新目录），把 worker 重拉的钩子换成记录桩（子进程即弃），
+    报迁移结果 + 每个目标模块的补绑读回值——哨兵串被迁移的赋值覆盖 = 该条补绑发生了。"""
+    import importlib, json, os
+    from src import app_state as _st
+    from src import worker_app as wa
+    from src.res import data_routes as DR
+    wa.manage_restart = lambda: "restarted"      # 子进程即弃：不真碰 worker
+    tool = _st.DATA_DIR
+    os.makedirs(os.path.join(tool, "files"), exist_ok=True)
+    with open(os.path.join(tool, "cmdlib.json"), "w", encoding="utf-8") as f:
+        json.dump([{"name": "a", "cmd": "ls"}], f)
+    with open(os.path.join(tool, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"theme": "dark"}, f)
+    import time as _tm
+    new = os.path.join(os.path.dirname(tool), "migrated-%d-%d" % (os.getpid(), int(_tm.time() * 1000)))
+    # 迁移函数返回 jsonify(...)——构造响应需要应用上下文；成功是 Response、
+    # 失败分支是 (Response, 状态码) 的 tuple，统一经 _resp_json 解出来
+    with app.app_context():
+        code, body = _resp_json(DR._do_data_dir_migrate(new))
+    # 读回补绑的证据：迁移把「哨兵串」覆盖成了新目录下的对应路径——哪个模块的
+    # 属性指向 new 了，哪条补绑就发生了（目标域被挪走时模块都不在，rebind 为空）。
+    rebind = _rebound_names(new)
+    return {"code": code, "ok": body.get("ok"), "err": str(body.get("err") or "")[:150],
+            "rebind": rebind}
+
+
 TRIGGERS = {
     "t_doc_deps": t_doc_deps,
     "t_session_doc_chain": t_session_doc_chain,
@@ -277,6 +347,7 @@ TRIGGERS = {
     "t_codegraph_mcp": t_codegraph_mcp,
     "t_project_roots": t_project_roots,
     "t_uploads_dir": t_uploads_dir,
+    "t_data_migrate_rebind": t_data_migrate_rebind,
 }
 
 
@@ -471,6 +542,31 @@ def _x_project_roots(st, app, client):
         st._fc_test_rmtree(d)
 
 
+def _x_data_migrate(st, app, client):
+    """域被挪走时调数据目录迁移：报迁移结果 + 各目标模块的补绑读回值
+    （模块不在 = 那条补绑被逐条 try 跳过，rebind 为空；迁移本身照常成功）。"""
+    import json, os
+    from src import app_state as _st
+    from src.res import data_routes as DR
+    from src import worker_app as wa
+    wa.manage_restart = lambda: "restarted"      # 沙箱进程即弃：不真碰 worker
+    tool = _st.DATA_DIR
+    os.makedirs(os.path.join(tool, "files"), exist_ok=True)
+    with open(os.path.join(tool, "cmdlib.json"), "w", encoding="utf-8") as f:
+        json.dump([{"name": "a", "cmd": "ls"}], f)
+    with open(os.path.join(tool, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"theme": "dark"}, f)
+    # 同一个子进程里多个 D6 组合会连续触发：目录名带上毫秒，不然第二次的组合
+    # 造出的目标与上一轮迁移改写过的 DATA_DIR 同名，预检报「目标与当前目录相同」
+    import time as _tm
+    new = os.path.join(os.path.dirname(tool), "migrated-d6-%d-%d" % (os.getpid(), int(_tm.time() * 1000)))
+    with app.app_context():
+        code, body = _resp_json(DR._do_data_dir_migrate(new))
+    rebind = _rebound_names(new)
+    return {"code": code, "ok": body.get("ok"), "err": str(body.get("err") or "")[:200],
+            "rebind": rebind, "tool": tool, "new": new}
+
+
 def _x_uploads_dir(st, app, client):
     """域都在时先把 consts._UPLOAD_DIR 换成哨兵串：降级分支拼出的路径与它同值，不换分不出。"""
     try:
@@ -504,6 +600,7 @@ CALLERS = {
     ("editor/file_tree.py", "_project_roots"): _x_project_roots,
     ("res/data_hygiene.py", "uploads_dir"): _x_uploads_dir,
     ("res/res_install.py", "_bili_reprobe"): _x_reprobe,
+    ("res/data_routes.py", "_do_data_dir_migrate"): _x_data_migrate,
 }
 
 

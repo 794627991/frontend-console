@@ -125,7 +125,7 @@
   `工具目录\data\data_backup\config.json`（cred_mirror 镜像）。坏了按 `.bak` →
   镜像 的顺序自动恢复并落盘；都救不了就以空配置起步，坏件留证
   （`.bad-<时间>`）。
-- **数据迁移**（设置里改数据目录，`server._do_data_dir_migrate`）：用户数据全量
+- **数据迁移**（设置里改数据目录，`res/data_routes.py 的 _do_data_dir_migrate`）：用户数据全量
   拷到新目录，config 的 `data_dir` 改成新目录；config 本体与备份**不随迁**。旧
   目录就是工具目录 data 时（第一次迁移）**逐项删、config 相关一律留着**，绝不
   整个 rmtree。
@@ -273,7 +273,7 @@
   拆 `harness` / `harness-browser` / `harness-config`），靠
   `process="main"|"worker"|"both"` 过滤；挂载先后有真实依赖用 `requires`，无依赖
   但先后固定用 `order`（harness 是 0，其余默认 100）。
-- `harness/` 里有 9 个**主进程侧**模块（以 `tests/helpers/import_all_child.py` 的
+- `harness/` 里有 13 个**主进程侧**模块（以 `tests/helpers/import_all_child.py` 的
   `HOST_SIDE` 为准）；其余 harness / lanzi 模块只在 worker。
 - `lanzi` 与 `harness` 互相延迟依赖：`lanzi/bot.py` 对 harness 的导入**必须留在
   函数内**（顶层导入会把两个域焊成强连通分量）。

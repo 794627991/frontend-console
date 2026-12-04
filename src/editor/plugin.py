@@ -21,6 +21,8 @@ PLUGIN = Plugin(
         "src.editor.notes_index:notes_bp",
         "src.editor.nav_api:nav_bp",
     ),
-    provides=("file_tree", "nav_index", "nav_codegraph"),   # 积木 2.0：res 域经能力表取用
+    provides=("editor_files", "file_tree", "nav_index", "nav_codegraph"),
+    # 积木 2.0：res 域经能力表取用；editor_files 批 3 起还有 eventlog 的日志
+    # 查看族（文件类型判定 _text_kind / _EXT_TEXT / _ext_of）
     process="main",
 )

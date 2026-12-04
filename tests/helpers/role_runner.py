@@ -102,7 +102,8 @@ def probe_list(role, every=None):
 # 缓存互相串（全量里父进程沙箱先有了版本缓存，子进程读到就不再去算版本串）。剥掉之后
 # 子进程自己分到 fc_test_state_<自己的进程号>，退出时由 role_child 清；是不是真的
 # 各用各的，由 check_self_report 拿它自报的 pid 钉住。
-STRIP_ENV = ("CLAUDE_INLINE", "FC_APP_BOOT", "FC_INTERNAL_SECRET", "CLAUDE_WORKER_PORT",
+STRIP_ENV = ("CLAUDE_INLINE", "FC_APP_BOOT", "FC_INTERNAL_SECRET", "HARNESS_AGENTS_DIR",
+             "HARNESS_TIER_SETTINGS", "CLAUDE_WORKER_PORT",
              "CLAUDE_WORKER_PARENT_PID", "CLAUDE_WORKER_MAIN_ORIGIN", "CLAUDE_WORKER",
              "FC_SKILLS_TARGET", "FC_ENDPOINT_FILE", "FC_STATE_DIR", "FC_ROLE_NO_W5",
              # 壳 spawn 后端时注入的实例身份（electron/main.js）：启动亲和令牌、壳的进程号

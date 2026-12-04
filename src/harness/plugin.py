@@ -75,9 +75,14 @@ PLUGINS = [
     Plugin(
         name="harness-browser",
         title="AI 浏览器",
-        # 顺序沿用改造前 server.py 的手写注册：ai_browser → claude_setup
+        # 顺序沿用改造前 server.py 的手写注册：ai_browser → claude_setup；
+        # 积木 2.0 批 3 又把 server.py 的 skills / snip 路由组下沉进本插件
+        # （skills_routes / snip_routes，路由原文在各自模块的 docstring）
         blueprints=("src.harness.ai_browser:ai_browser_bp",
-                    "src.harness.claude_setup:claude_setup_bp"),
+                    "src.harness.claude_setup:claude_setup_bp",
+                    "src.harness.skills_routes:skills_bp",
+                    "src.harness.snip_routes:snip_bp",
+                    "src.harness.mcp_routes:mcp_bp"),
         # ai_browser.py 顶层 import net.downloads（AI 浏览器与网页标签页共用下载中心）
         requires=("net",),
         # 本域主进程侧的能力模块由这里登记：res 安装器（claude_setup / claude_conn）、

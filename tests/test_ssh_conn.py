@@ -104,19 +104,21 @@ def test_ssh_connect_allows_slow_banner(monkeypatch):
 def test_cancel_uses_conn_token():
     """取消按 conn_token 打标记，不再按 port_id（避免误杀同目标其它实例）。"""
     from src import server as S
+    from src.term import routes as TR
     tok = "ct-test-1"
     try:
         j = S.app.test_client().post(
             "/api/connect/cancel", json={"conn_token": tok}).get_json()
         assert j["ok"] is True
-        assert S._was_cancelled(tok) is True
+        assert TR._was_cancelled(tok) is True
     finally:
-        S._clear_cancelled(tok)
-    assert S._was_cancelled(tok) is False
+        TR._clear_cancelled(tok)
+    assert TR._was_cancelled(tok) is False
 
 
 def test_connect_cancel_requires_token():
     from src import server as S
+    from src.term import routes as TR
     r = S.app.test_client().post("/api/connect/cancel", json={})
     assert r.status_code == 400
 
@@ -124,6 +126,7 @@ def test_connect_cancel_requires_token():
 def test_cancelled_connect_closes_session(monkeypatch):
     """取消后连接才成功 —— 必须立刻关掉，不能给设备留残会话。"""
     from src import server as S
+    from src.term import routes as TR
     created = []
 
     class FakeConn:
@@ -135,42 +138,43 @@ def test_cancelled_connect_closes_session(monkeypatch):
             self.closed = True
 
     tok = "ct-test-2"
-    monkeypatch.setattr(S, "SSHConnection", FakeConn)
-    monkeypatch.setattr(S, "_get_paramiko", lambda: object())
-    monkeypatch.setattr(S, "_ssh_disc_patch", lambda: None)
-    S._mark_cancelled(tok)
+    monkeypatch.setattr(TR, "SSHConnection", FakeConn)
+    monkeypatch.setattr(TR, "_get_paramiko", lambda: object())
+    monkeypatch.setattr(TR, "_ssh_disc_patch", lambda: None)
+    TR._mark_cancelled(tok)
     try:
         r = S.app.test_client().post("/api/connect", json={
             "kind": "ssh", "host": "9.9.9.9", "port": 22,
             "username": "u", "password": "p", "conn_token": tok})
         assert r.status_code == 499
         assert created and created[0].closed is True
-        assert S._was_cancelled(tok) is False     # 标记已消费
+        assert TR._was_cancelled(tok) is False     # 标记已消费
     finally:
-        S._clear_cancelled(tok)
+        TR._clear_cancelled(tok)
 
 
 def test_cancel_mark_cleared_even_when_connect_fails(monkeypatch):
     """审计缺陷 1（P0）：取消 + 连接失败，标记必须被清，否则下次连接受累。"""
     from src import server as S
+    from src.term import routes as TR
     tok = "ct-fail"
 
     class Boom:
         def __init__(self, *a, **k):
             raise RuntimeError("auth fail")
 
-    monkeypatch.setattr(S, "SSHConnection", Boom)
-    monkeypatch.setattr(S, "_get_paramiko", lambda: object())
-    monkeypatch.setattr(S, "_ssh_disc_patch", lambda: None)
-    S._mark_cancelled(tok)
+    monkeypatch.setattr(TR, "SSHConnection", Boom)
+    monkeypatch.setattr(TR, "_get_paramiko", lambda: object())
+    monkeypatch.setattr(TR, "_ssh_disc_patch", lambda: None)
+    TR._mark_cancelled(tok)
     try:
         r = S.app.test_client().post("/api/connect", json={
             "kind": "ssh", "host": "7.7.7.7", "port": 22,
             "username": "u", "password": "p", "conn_token": tok})
         assert r.status_code == 500
-        assert S._was_cancelled(tok) is False
+        assert TR._was_cancelled(tok) is False
     finally:
-        S._clear_cancelled(tok)
+        TR._clear_cancelled(tok)
 
 
 def test_cancel_does_not_kill_other_sessions():
@@ -182,6 +186,7 @@ def test_cancel_does_not_kill_other_sessions():
     a607 会返回 400，本用例即 FAIL；a610 返回 200 才继续验证不误杀。
     """
     from src import server as S
+    from src.term import routes as TR
 
     class FakeConn:
         def __init__(self, *a, **k):
@@ -192,8 +197,8 @@ def test_cancel_does_not_kill_other_sessions():
 
     pid = "ssh:7.7.7.7:22"
     p = FakeConn()
-    with S._ports_lock:
-        S._ports[pid] = p
+    with TR._ports_lock:
+        TR._ports[pid] = p
     try:
         r = S.app.test_client().post("/api/connect/cancel",
                                      json={"conn_token": "ct-other"})
@@ -201,11 +206,11 @@ def test_cancel_does_not_kill_other_sessions():
         assert r.get_json()["ok"] is True
         # 已建立的会话不受影响
         assert p.closed is False
-        with S._ports_lock:
-            assert pid in S._ports
+        with TR._ports_lock:
+            assert pid in TR._ports
     finally:
-        with S._ports_lock:
-            S._ports.pop(pid, None)
+        with TR._ports_lock:
+            TR._ports.pop(pid, None)
 
 
 def test_late_cancel_closes_registered_session():
@@ -219,6 +224,7 @@ def test_late_cancel_closes_registered_session():
     本用例模拟「注册已完成、连接线程还没走到 finally」的状态。
     """
     from src import server as S
+    from src.term import routes as TR
 
     class FakeConn:
         def __init__(self, *a, **k):
@@ -230,19 +236,19 @@ def test_late_cancel_closes_registered_session():
     pid = "ssh:8.8.8.8:22"
     tok = "ct-late"
     p = FakeConn()
-    with S._ports_lock:
-        S._ports[pid] = p
-        S._bind_token_port(tok, pid)
+    with TR._ports_lock:
+        TR._ports[pid] = p
+        TR._bind_token_port(tok, pid)
     try:
         r = S.app.test_client().post("/api/connect/cancel",
                                      json={"conn_token": tok})
         assert r.status_code == 200
         assert p.closed is True, "迟到取消必须关闭已注册会话"
-        with S._ports_lock:
-            assert pid not in S._ports, "已关闭的会话必须从 _ports 摘掉"
+        with TR._ports_lock:
+            assert pid not in TR._ports, "已关闭的会话必须从 _ports 摘掉"
         # 映射保留到连接线程 finally 自清；此处手工清，保证用例独立
     finally:
-        with S._ports_lock:
-            S._ports.pop(pid, None)
-        S._unbind_token_port(tok)
-        S._clear_cancelled(tok)
+        with TR._ports_lock:
+            TR._ports.pop(pid, None)
+        TR._unbind_token_port(tok)
+        TR._clear_cancelled(tok)

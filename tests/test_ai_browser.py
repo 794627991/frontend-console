@@ -1871,7 +1871,8 @@ def test_cross_component_contract_literals():
     # editor 域不在时查到 None → 不删、更不退回永久删除（_dl_recycle 的 except 接住）
     assert '_recycle_to_trash = _cap.lookup("editor", "file_tree")._recycle_to_trash' in hygiene
     assert "DOWNLOAD_AGE_OPTIONS = LOG_AGE_OPTIONS" in hygiene
-    assert '"downloads": DOWNLOAD_AGE_OPTIONS}.get(target)' in _read("src", "server.py")
+    # 批 3：数据目录收纳的档位表下沉 res/data_routes.py（原 server.py）
+    assert '"downloads": DOWNLOAD_AGE_OPTIONS}.get(target)' in _read("src", "res", "data_routes.py")
     # 前端伪 tab 名 == 分屏模块的常量
     assert "const AIBR_TID = '__aibr__';" in fe and "type: '__aibr__'" in fe
     sub = _read("web", "js", "harness", "subpane.js")

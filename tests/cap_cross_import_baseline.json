@@ -35,5 +35,16 @@
  },
  "vcs/remote.py": {
   "src.res.fcpk": 1
+ },
+ "res/data_routes.py": {
+  "src.sys.cred_mirror": 1,
+  "src.eventlog.store": 1,
+  "src.harness.consts": 1,
+  "src.harness.routes": 1,
+  "src.harness.meta": 1,
+  "src.net.proxy_usage": 1,
+  "src.lanzi.bot": 1,
+  "src.lanzi.state": 1,
+  "src.net.proxy": 1
  }
 }

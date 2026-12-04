@@ -220,6 +220,38 @@ REG = collections.OrderedDict((
         trigger="t_bili_reprobe", item=None, judge="reprobe_refreshed", block={"bili_reprobe": False},
         lack=dict(judge="says_refresh_failed", why="except Exception → say 一句「压缩引擎检测刷新失败」"),
         why="资源安装器在主进程侧、被重探的 proxy 在 worker；bili_reprobe 截断，不重探")),
+    # 积木 2.0 批 3：数据目录迁移的模块补绑从 server.py 下沉进 data_routes.py。
+    # 7 个目标全是 worker 侧模块（main 进程默认不加载），迁移函数逐条 try/except
+    # ImportError——域不在时该条补绑跳过、迁移照常成功（worker 靠 manage_restart
+    # 重拉的新进程自己读新 config）。七个点共用一次触发（t_data_migrate_rebind）。
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.harness.consts"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="except ImportError → 该条补绑跳过；迁移照常成功"),
+        why="consts 是 _UPLOAD_DIR 的源头；补绑失败 = 上传目录写回旧位置（数据精神分裂）")),
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.harness.meta"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="同上：会话元数据按值固化，漏绑 = 记账写旧目录"),
+        why="meta._META_FILE 漏绑时更新检测/卸载对账失效（a636 P2-14 同款）")),
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.harness.routes"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="同上：routes 的本地绑定在 consts 源头 patch 之外"),
+        why="routes._UPLOAD_DIR / _SKILL_ZH_FILE 是按值导入的真正写端（复审 N1）")),
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.lanzi.state"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="同上：凭据/登录标记路径按值固化"),
+        why="a672：lanzi 凭据路径必须随迁移同步，inline 形态靠它")),
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.lanzi.bot"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="同上"),
+        why="a672：机器人会话路径随迁移同步")),
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.net.proxy"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="同上：代理状态文件按值固化"),
+        why="a238 P1-4：迁移后写回复活的旧目录 = 数据精神分裂")),
+    (("res/data_routes.py", "_do_data_dir_migrate", "src.net.proxy_usage"), dict(
+        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
+        lack=dict(judge="migrate_rebind", why="同上"),
+        why="a238 P1-4 同款：额度账本路径随迁移同步")),
 ))
 
 

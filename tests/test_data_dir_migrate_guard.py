@@ -30,6 +30,9 @@ if ROOT not in sys.path:
 
 import src.app_state as st
 import src.server as S
+# 积木 2.0 批 3：数据目录迁移族下沉 src/res/data_routes.py（S.app 仍由组装根提供，
+# 蓝图经插件挂上去；迁移的实现函数直接从新模块取，不再经由 server）
+import src.res.data_routes as DR
 
 
 def _pin_mod(monkeypatch, dotted, *names):
@@ -69,11 +72,10 @@ def mig(tmp_path, monkeypatch):
                                                       encoding="utf-8")
     (tool / "data_backup" / "cred.json").write_text('{"c": 1}', encoding="utf-8")
 
-    # 迁移函数读写的入口全局
+    # 迁移函数读写的入口全局（积木 2.0 批 3 起迁移族在 DR：入口全局也要平移过去）
     for mod, name, val in (
-            (S, "DATA_DIR", str(tool)), (S, "STATE_DIR", str(tool)),
-            (S, "CMD_LIB_FILE", str(tool / "cmdlib.json")),
-            (S, "LOG_DIR", str(tool / "logs")),
+            (DR, "DATA_DIR", str(tool)),
+            (S, "STATE_DIR", str(tool)),   # server.py 已不再按值引用 DATA_DIR/LOG_DIR（批 3 下沉）
             (st, "DATA_DIR", str(tool)), (st, "STATE_DIR", str(tool)),
             (st, "LOG_DIR", str(tool / "logs")),
             (st, "CMD_LIB_FILE", str(tool / "cmdlib.json")),
@@ -126,8 +128,9 @@ def test_save_failure_aborts_before_touching_anything(mig, monkeypatch):
     code, body = _migrate(new)
     assert code == 500
     assert body["ok"] is False and "设置保存失败" in body["err"]
-    # 未切换、旧目录原封不动、没碰 worker
-    assert st.DATA_DIR == str(tool) and S.DATA_DIR == str(tool)
+    # 未切换、旧目录原封不动、没碰 worker（批 3 起 server 不再按值引用 DATA_DIR，
+    # 迁移的运行时切换读 DR.DATA_DIR——mig 夹具已钉住它）
+    assert st.DATA_DIR == str(tool) and DR.DATA_DIR == str(tool)
     assert (tool / "harness_uploads" / "a.png").exists()
     assert (tool / "files" / "n.md").exists()
     assert json.loads((tool / "config.json").read_text(encoding="utf-8")) \
@@ -176,14 +179,14 @@ def test_keystore_copy_failure_in_subdir_aborts_migration(mig, monkeypatch):
     (tool / "certs").mkdir()
     (tool / "certs" / "web_h2_key.pem").write_text("KEY", encoding="utf-8")
     (tool / "certs" / "notes.txt").write_text("x", encoding="utf-8")     # 对照：普通文件
-    real_copy = S._mig_copy_atomic
+    real_copy = DR._mig_copy_atomic
 
     def flaky_copy(sf, df):
         if str(sf).endswith(".pem"):
             raise PermissionError("模拟：杀软占用")
         return real_copy(sf, df)
 
-    monkeypatch.setattr(S, "_mig_copy_atomic", flaky_copy)
+    monkeypatch.setattr(DR, "_mig_copy_atomic", flaky_copy)
     code, body = _migrate(new)
     assert code == 500 and body["ok"] is False
     assert (tool / "certs" / "web_h2_key.pem").read_text(encoding="utf-8") == "KEY"
@@ -195,14 +198,14 @@ def test_ordinary_file_copy_failure_in_subdir_is_tolerated(mig, monkeypatch):
     tool, new = mig["tool"], mig["new"]
     (tool / "misc").mkdir()
     (tool / "misc" / "cache.bin").write_text("c", encoding="utf-8")
-    real_copy = S._mig_copy_atomic
+    real_copy = DR._mig_copy_atomic
 
     def flaky_copy(sf, df):
         if str(sf).endswith(".bin"):
             raise PermissionError("模拟：占用")
         return real_copy(sf, df)
 
-    monkeypatch.setattr(S, "_mig_copy_atomic", flaky_copy)
+    monkeypatch.setattr(DR, "_mig_copy_atomic", flaky_copy)
     code, body = _migrate(new)
     assert code == 200 and body["ok"] is True, body
     assert any(c.get("name") == "misc" and c.get("skipped") for c in body["copied"])
@@ -247,7 +250,7 @@ def test_migration_copy_waits_out_a_scanner(mig, monkeypatch, tmp_path):
     sf, df = tmp_path / "s.txt", tmp_path / "d.txt"
     sf.write_text("s", encoding="utf-8")
     with pytest.raises(PermissionError):
-        S._mig_copy_atomic(str(sf), str(df))
+        DR._mig_copy_atomic(str(sf), str(df))
     assert not df.exists()                          # 没迁过去
     assert not [p for p in tmp_path.iterdir() if ".migtmp." in p.name]   # tmp 被 finally 清掉，不留半截
 
@@ -265,3 +268,88 @@ def test_pin_mod_fails_loudly_instead_of_skipping(monkeypatch):
 if __name__ == "__main__":
     import pytest as _pt
     sys.exit(_pt.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------------
+# P1-1 回归钉（批 3 审计）：LOG_DIR 的读端必须走 _st 属性访问，不得按值 import
+# ——值拷贝曾让「改日志目录 / 数据目录迁移」后 term 侧日志族整体读旧目录。
+# ---------------------------------------------------------------------
+
+def _log_dir_importers_by_value(src_root):
+    """扫 src_root 下全部 .py，返回按值 `from src.app_state import … LOG_DIR …` 的
+    「相对路径:行号」清单（定义者 src/app_state.py 自己除外）。按 AST 认 ImportFrom：
+    多行括号、反斜杠续行、别名导入都算，DEFAULT_LOG_DIR 不会被误当 LOG_DIR。
+    解析失败直接抛——不许静默跳过，跳过等于那个文件完全不设防。"""
+    import ast
+    root = os.path.dirname(os.path.abspath(src_root.rstrip("/\\")))
+    bad = []
+    for dp, _dn, fn in os.walk(src_root):
+        for f in fn:
+            if not f.endswith(".py"):
+                continue
+            full = os.path.join(dp, f)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            if rel == "src/app_state.py":
+                continue                              # 定义者自己除外
+            with open(full, encoding="utf-8-sig") as fh:
+                tree = ast.parse(fh.read(), filename=full)
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.ImportFrom) and node.module == "src.app_state"
+                        and any(alias.name == "LOG_DIR" for alias in node.names)):
+                    bad.append("%s:%d" % (rel, node.lineno))
+    return sorted(bad)
+
+
+def test_no_module_imports_log_dir_by_value():
+    """静态：src 下业务模块不得 `from src.app_state import (… LOG_DIR …)`——
+    改日志目录 / 迁移只同步 _st.LOG_DIR 属性，按值拷贝的读端会停在旧目录
+    （用户可见回归：日志列表/状态/路径解析全部读旧目录直到重启）。"""
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+    bad = _log_dir_importers_by_value(src)
+    assert bad == [], ("以下模块按值 import 了 LOG_DIR（读端会停在旧目录），"
+                       "改走 _st.LOG_DIR：\n  " + "\n  ".join(bad))
+
+
+def test_log_dir_import_guard_catches_every_spelling(tmp_path):
+    """对照：守卫自己得先证明会报。坏样本覆盖全部 import 写法（单行 / 函数内 /
+    多行括号——LOG_DIR 单独成行或在续行 / 反斜杠续行 / 别名），每个都要点名到；
+    合法写法（只导入 DEFAULT_LOG_DIR、属性访问、定义者自己）一个都不许误报。"""
+    root = tmp_path / "repo"
+    bad = {
+        "a_single.py":     "from src.app_state import COMMON_BAUDS, LOG_DIR, _ports" + chr(10),
+        "b_func.py":       "def f():" + chr(10) + "    from src.app_state import LOG_DIR" + chr(10),
+        "c_paren_own.py":  "from src.app_state import (" + chr(10) + "    RES_DIR, STATE_DIR," + chr(10)
+                           + "    LOG_DIR," + chr(10) + ")" + chr(10),
+        "d_paren_tail.py": "from src.app_state import (" + chr(10) + "    DATA_DIR, LOG_DIR, _x," + chr(10) + ")" + chr(10),
+        "e_backslash.py":  "from src.app_state import DATA_DIR, " + chr(92) + chr(10) + "    LOG_DIR" + chr(10),
+        "f_alias.py":      "from src.app_state import LOG_DIR as _LD" + chr(10),
+    }
+    good = {
+        "g_default_single.py": "from src.app_state import DEFAULT_LOG_DIR, _save_config" + chr(10),
+        "h_attr.py":           "from src import app_state as _st" + chr(10) + "x = _st.LOG_DIR" + chr(10),
+        "i_default_paren.py":  "from src.app_state import (" + chr(10) + "    DEFAULT_LOG_DIR, _x," + chr(10) + ")" + chr(10),
+    }
+    (root / "src").mkdir(parents=True)
+    for name, text in {**bad, **good}.items():
+        (root / "src" / name).write_text(text, encoding="utf-8")
+    (root / "src" / "app_state.py").write_text("LOG_DIR = 'defined here'" + chr(10), encoding="utf-8")
+    hits = _log_dir_importers_by_value(str(root / "src"))
+    # 多行 import 报的是语句首行（ast.ImportFrom.lineno），不是 LOG_DIR 那个名字所在行
+    assert hits == ["src/a_single.py:1", "src/b_func.py:2", "src/c_paren_own.py:1",
+                    "src/d_paren_tail.py:1", "src/e_backslash.py:1", "src/f_alias.py:1"], hits
+
+
+def test_log_dir_runtime_switch_reaches_term_reader(tmp_path, monkeypatch):
+    """运行时：改 _st.LOG_DIR 后，term 侧的路径解析与日志库列表立即按新目录走
+    （属性访问）。两个读端都钉——只钉路径解析的话，列表读端改回值拷贝不会红。"""
+    import src.app_state as st
+    from src.term import routes as TR
+    new_log = tmp_path / "logs-switched"
+    new_log.mkdir()
+    (new_log / "serial_switch.log").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(st, "LOG_DIR", str(new_log))
+    assert TR._resolve_log_path("serial_switch.log") == str(new_log / "serial_switch.log")
+    assert TR._resolve_log_path("serial_missing.log") is None
+    body = S.app.test_client().get("/api/logs").get_json()
+    assert body["dir"] == str(new_log)
+    assert [f["name"] for f in body["logs"]] == ["serial_switch.log"]

@@ -17,7 +17,8 @@ EXPORTS = ("res_api", "res_boot", "res_install", "fcpk", "mirrors",
 PLUGIN = Plugin(
     name="res",
     title="资源与依赖",
-    blueprints=("src.res.res_api:res_bp",),
+    blueprints=("src.res.res_api:res_bp",
+                "src.res.data_routes:data_bp"),   # 积木 2.0 批 3：数据目录迁移下沉
     # 积木 2.0：别的域经能力表取用的子模块——capability.require("res", "<名>")。
     # 挂载成功后才登记，res 目录不在时消费方查不到、走各自的降级（不是 ImportError）。
     # **不含 fcpk**：它顶层 import pycryptodome，缺这个依赖时会让整个 res 插件挂载
