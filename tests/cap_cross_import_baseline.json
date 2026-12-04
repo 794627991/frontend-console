@@ -17,7 +17,7 @@
   "src.res.data_hygiene": 1
  },
  "harness/session.py": {
-  "src.doc.doc_tools": 3,
+  "src.doc.doc_tools": 4,
   "src.eventlog.log": 1,
   "src.eventlog.types": 1
  },

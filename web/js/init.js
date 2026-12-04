@@ -71,10 +71,18 @@ fetch('/api/update/state').then(r => r.json()).then(j => {
 // 消息流里 linkify 出的 http://proxy.py 一点就 ERR_NAME_NOT_RESOLVED 占满
 // 窗口）。无论链接来自哪个模块的渲染，document 捕获阶段一律拦截：
 // http(s) → 后端 /api/open_url 调系统默认浏览器；其余 → 只吞点击。
+//
+// **纯锚点（href="#xxx"）放行**（2026-12-04 用户实锤「word 的目录点击不跳转」）：
+// Word 的目录条目是 `<a href="#_Toc123">`，书签由 docx-preview 渲染成
+// `<span id="_Toc123">`——不出网、不会把工具导航到别处，浏览器原生就会滚过去。
+// 原来这里一律 preventDefault + stopPropagation，目录条目全成了死链（面板和
+// 主界面两份 docx 都用同一个库渲染，两处同时坏）。hashed 导航只在同一文档内，
+// 没有「错误页替换工具」的风险，放行即可。
 document.addEventListener('click', (e) => {
   const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
   if (!a) return;
   const href = a.getAttribute('href') || '';
+  if (href.charAt(0) === '#' && href.length > 1) return;   // 文档内锚点：交给浏览器
   e.preventDefault();
   e.stopPropagation();
   if (/^https?:/i.test(href)) {

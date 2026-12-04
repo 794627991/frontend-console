@@ -380,6 +380,10 @@ class DocInstance {
     try {
       await this.reload();
       if (this._destroyed) return;
+      // 传进来的版本可能已经过期：装载的是磁盘上「当时」的字节，装载途中文件又被
+      // 改过的话，内容比这个版本新。_matchesRevision 会拿实际装载到的字节数对出来
+      // （对不上就判「不是这一版」；新旧大小恰好相同的除外），下一次轮询或推送会
+      // 再重载一次把它对齐——这里是已知的自愈窗口，不是标记错了就算完
       this.info.revision = newRev || await this._revisionOf();
       // 还原位置：优先锚点（精确），退回滚动比例（近似）
       let restored = false;
@@ -396,6 +400,38 @@ class DocInstance {
     } finally {
       this._reloadingNow = false;
     }
+  }
+
+  /** 面板里这一份是不是 rev 那一版：版本号要对上，取到的字节数也要对上版本号里
+   *  的那个（装载途中文件又被改过时，版本号是改完之后的、内容是改完之前的——
+   *  只比版本号看不出来）。 */
+  _matchesRevision(rev) {
+    if (String(this.info.revision || '') !== String(rev || '')) return false;
+    return String(this.info.bytes || '') === String(rev).split(':')[0];
+  }
+
+  /**
+   * 把面板里这一份带到后端认定的那一版（rev = `大小:修改时间毫秒`），返回是否重载了。
+   *
+   * 「边做边看」的必经之路：文档监视在 AI 每次落盘后都推一次 doc_open，而
+   * harness-pane 的 `ensureTab` 对同一路径**只复用实例**（那是为了让 AI 反复
+   * open_document 同一份时不把用户顶回第 1 页）。没有这一步，改了版的文档在面板里
+   * 还是第一次打开的那一版，onOpenRequest 回传给后端的也是旧内容——后端再拿它
+   * 当这一版的索引存起来，AI 的 read_document 读到的就是旧的。
+   * 轮询（_pollOnce）指望不上：有两轮预热会吞掉刚打开那几秒的新版，图片压根不重载，
+   * 标签不在前台时也不跑。
+   */
+  async syncTo(rev) {
+    rev = String(rev || '');
+    if (!rev || this._destroyed) return false;
+    if (this._matchesRevision(rev)) return false;
+    // 轮询触发的重载可能正在路上：等它落地再判断，别两路同时重载
+    for (let i = 0; i < 400 && this._reloadingNow && !this._destroyed; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (this._destroyed || this._matchesRevision(rev)) return false;
+    await this._autoReload(rev);
+    return true;
   }
 
   // ---------- 对外接口 ----------
@@ -676,6 +712,13 @@ class DocInstance {
 
   destroy() {
     if (this._destroyed) return;
+    // 分屏面板里正激活的那一份被销毁 = 用户把它从面板里关掉了。后端那份「面板正
+    // 显示什么」全靠前端上报（_reportView / report_open），关标签没有别的上报——
+    // 不说一声，它就一直以为这份文档还在面板里，文档监视据此判「已经是这一份、
+    // 不推」，之后要把它切回面板时被这句过期的「已经在」挡掉（2026-12-04 对抗
+    // 审计）。只认分屏面板里的实例：主界面文档标签与后台解析用的离屏实例不是
+    // 自动打开的对象，它们被销毁不代表面板空了
+    const wasShown = this.host === 'harness' && this._active !== false;
     this._destroyed = true;
     clearTimeout(this._viewTimer);
     clearTimeout(this._lateTimer);
@@ -690,6 +733,18 @@ class DocInstance {
     clearHighlight('dv-hit');
     if (this.root && this.root.parentNode) this.root.parentNode.removeChild(this.root);
     this.root = null;
+    if (wasShown) this._reportViewClosed();
+  }
+
+  /** 面板里不再显示这一份：把后端的视图状态清掉（空 path）。不走 _reportView 的
+   *  防抖——那个定时器刚被 destroy 清掉，而且它见 _destroyed 就不发。 */
+  _reportViewClosed() {
+    try {
+      fetch('/api/doc/report_view', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: '', kind: '', at: '', selection: { text: '' } }),
+      }).catch(() => {});
+    } catch (_) {}
   }
 
   // ---------- 内部 ----------
@@ -775,6 +830,11 @@ class DocInstance {
    *  _updatePos（重建、大小时机），原来谁最后防抖到期谁就覆盖全局视图状态，
    *  get_view 会随机返回用户没在看的文档。 */
   _reportView() {
+    // 后台解析用的离屏实例（mountDetached）不是「用户在哪」：它不在页面上，却会在
+    // 装载流程里走到这里。让它上报，后端那份全局视图状态就被标成一份面板里根本没
+    // 打开的文档——之后要自动打开它时，后端判「面板里已经是这一份、不推」，这份
+    // 文档就真的开不了（2026-12-04 对抗审计）
+    if (this.host === 'detached') return;
     if (this._destroyed || this._active === false) return;
     clearTimeout(this._viewTimer);
     this._viewTimer = setTimeout(() => {

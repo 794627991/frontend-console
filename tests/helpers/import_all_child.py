@@ -14,6 +14,7 @@ pytest 进程里的 src.server 永远是 inline 形态。
 （offload 形态下应当一个都没有），再导入其余全部模块。
 """
 import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -98,7 +99,10 @@ def _cleanup_own_sandboxes(st):
                 pass
 
 
-def main(out_path):
+def main(out_path, gates=None):
+    """gates：role_child.py 的模块对象（真实子进程里由 __main__ 按路径加载并装上闸门之后
+    传进来）。它带着外部命令闸门、网络闸门与自检的结果；没有它（单测直接调 main）就
+    不自报那几项。"""
     res = {"pid": os.getpid(), "argv0": sys.argv[0], "ok": [], "failed": [],
            "compiled_only": {}, "skipped": {}}
     code = 1
@@ -108,7 +112,8 @@ def main(out_path):
         res.update(isolated=bool(st.FC_TEST_ISOLATED),
                    state_dir=os.environ.get("FC_STATE_DIR"),
                    tmpdir=tempfile.gettempdir(),
-                   data_dir=st.DATA_DIR, home_dir=st.HOME_DIR)
+                   data_dir=st.DATA_DIR, home_dir=st.HOME_DIR, config_file=st.CONFIG_FILE,
+                   user_home=os.path.expanduser("~"))
         if not res["isolated"]:
             res["aborted"] = "非测试身份——未导入任何业务模块"
         else:
@@ -145,6 +150,16 @@ def main(out_path):
     except BaseException as e:
         res["crashed"] = [type(e).__name__, str(e)[:400]]
     finally:
+        if gates is not None:
+            # 行为之后再自检一次（同 role_child）：被拦的清单与自检结果一并自报，父测试核对
+            try:
+                gates.SELFTEST["after"] = gates._gate_selftest()
+            except BaseException as e:
+                gates.SELFTEST["after"] = ["自检没跑完：%s: %s" % (type(e).__name__, e)]
+            res["gate_selftest"] = {k: (list(v) if v is not None else ["没有执行到"])
+                                    for k, v in gates.SELFTEST.items()}
+            res["blocked"] = [list(x) for x in gates.BLOCKED]
+            res["net_blocked"] = [list(x) for x in gates.NET_BLOCKED]
         try:
             with open(out_path, "w", encoding="utf-8") as f:
                 json.dump(res, f, ensure_ascii=False, indent=1)
@@ -156,8 +171,23 @@ def main(out_path):
             os._exit(code)          # 强制退出：不让某个模块留下的非 daemon 线程挂住测试
 
 
+def _load_gates():
+    """按路径取同目录 role_child.py 的闸门（那个文件的模块顶层没有副作用）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location("_role_child_gates", os.path.join(here, "role_child.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         print("用法：python tests/helpers/import_all_child.py <结果文件路径>", file=sys.stderr)
         sys.exit(2)
-    main(sys.argv[1])
+    # 导入全部后端模块会连带触发模块顶层的外部命令与网络探测（harness/version.py 的
+    # git log、proxy 的 node 探测、update_server 的本机地址探测……）。这个子进程与
+    # role_child 一样不许拉起用户机器上的命令、不许联网——装同一套闸门
+    gates = _load_gates()
+    gates._install_gates()
+    gates.SELFTEST["before"] = gates._gate_selftest()
+    main(sys.argv[1], gates)

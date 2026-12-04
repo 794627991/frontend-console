@@ -313,3 +313,27 @@ def test_ppt_main_page_binds_real_scroller():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+def test_in_page_anchor_clicks_are_not_swallowed():
+    """文档内锚点（`href="#_Toc…"`）的点击必须放给浏览器（2026-12-04 用户实锤）。
+
+    Word 目录条目就是这种链接，书签由 docx-preview 渲染成 `<span id="_Toc…">`。
+    全局链接拦截（init.js，捕获阶段）原来一律 preventDefault + stopPropagation
+    → 目录条目全成死链，面板和主界面两份 docx 用的是同一个库、同时坏。
+    纯锚点不出网、只在本文档内滚动，没有「把工具导航到错误页」的风险。
+    """
+    txt = _read("web/js/init.js")
+    i = txt.find("全局链接导航拦截")
+    assert i > 0, "init.js 的全局链接拦截段没了"
+    seg = txt[i:i + 1800]
+    code = "\n".join(l for l in seg.splitlines() if not l.lstrip().startswith("//"))
+    m = re.search(r"if\s*\(\s*href\.charAt\(0\)\s*===\s*'#'[^\n]*\)\s*return;", code)
+    assert m, ("全局链接拦截没有放行纯锚点——Word 目录点不动了。"
+               "它必须出现在 preventDefault 之前")
+    assert m.start() < code.find("preventDefault"), (
+        "放行锚点的 if 写在 preventDefault 之后：那时点击已经被吞掉了")
+
+    # 佐证锚点确实存在：docx-preview 把 bookmarkStart 渲染成带 id 的 span
+    # （库的 renderBookmarkStart 实现），主界面靠它解析 TOC 跳转目标。
+    lib = _read("vendor/docx-preview/docx-preview.min.js")
+    assert "renderBookmarkStart" in lib, "docx-preview 换库了：先复测目录跳转"

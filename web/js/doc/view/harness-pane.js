@@ -715,6 +715,18 @@ function _documentOf(inst) {
 export async function onOpenRequest(req) {
   const reqId = req.req_id;
   const path = String(req.path || '');
+  // **不是当前显示的会话**（文档监视的自动打开带 sid，见后端 doc_api._open）：
+  // doc_open 走的是广播，原来一律装进**当前会话**的 AI 文档标签——后台会话、
+  // 机器人会话落了一份文件，用户正看着的这一页就被顶掉，切到那个会话时反倒
+  // 什么都没留下。现在只记到它自己那个会话名下（切过去时 restoreForSession
+  // 恢复出来），当前面板不动；内容用后台实例解析后照常回传（后端在等它建索引），
+  // 回传带 silent——不动当前会话的视图状态。AI 主动 open_document 的请求不带
+  // sid，行为不变。
+  const other = !!(req.sid && req.sid !== sid());
+  if (other) {
+    const st = _bySid[req.sid] || (_bySid[req.sid] = { agent: null, user: [], activeTid: '' });
+    st.agent = { path, at: req.at || '', reqId };
+  }
   // **缓存命中的打开没有等待方**（后端 doc_store.push_ui，带 `cached: true`）：
   // 索引里已经有了，后端推这一条只是为了让面板真的打开并定位，不等回传。
   // 原来照常回传，后端找不到等待的槽位、回一句 404「请求已超时」——每次命中
@@ -722,9 +734,13 @@ export async function onOpenRequest(req) {
   // 当前实例覆盖索引，还把视图状态的位置和选择清空（用户正看的那一页）。
   // 所以只打开、不回传；打不开也没人可报，留一条 warn。
   if (req.cached) {
+    if (other) return;        // 别的会话的：没人等，索引里已有，记下就够了
     try {
       const inst0 = await agentOpen(reqId, path, req.at || '');
       if (inst0 && inst0.ready) await inst0.ready;
+      // 缓存命中只说明索引是这一版，面板里的实例未必是（别处静默解析过一次就会
+      // 这样）：版本对不上照样重新装载
+      if (inst0 && req.revision && typeof inst0.syncTo === 'function') await inst0.syncTo(req.revision);
     } catch (e) {
       console.warn('[docview] 缓存命中的打开没能完成：', (e && e.message) || e);
     }
@@ -736,11 +752,12 @@ export async function onOpenRequest(req) {
   // 于是「AI 读一段」会展开分屏、切到 AI 标签、顶掉里面已打开的文档、
   // 回传后 report_open 还清空视图的 at/selection。
   // silent 时只把内容装进**已存在**的实例（或后台建一个不激活的），不回传
-  // 任何会改视图状态的东西。
+  // 任何会改视图状态的东西。别的会话的那份同理。
+  const quiet = !!req.silent || other;
   let inst = null;
   let detached = false;      // 后台实例：用完必须销毁（2026-11-30 第三轮 P1-4）
   try {
-    if (req.silent) {
+    if (quiet) {
       inst = await _silentEnsure(path);
       detached = !!(inst && inst.container && inst.container.getAttribute
                     && inst.container.getAttribute('data-dv-detached') === '1');
@@ -749,9 +766,18 @@ export async function onOpenRequest(req) {
     }
     if (!inst) throw new Error('文档面板没能打开这份文件');
     if (inst.ready) await inst.ready;
+    // 后端认定的是 rev 那一版、面板里这份实例还是别的版（文件改过了）：先重新装载
+    // 再回传。ensureTab 对同一路径只复用实例——不这么做，回传的是旧内容，后端拿它
+    // 当这一版的索引存起来，面板也停在旧版上（「边做边看」每次落盘都走这里）。
+    // 新装的后台实例本来就是磁盘上那一版，这一步对它是空操作；别的会话的那份若
+    // 正好就是当前标签里的这一份（_silentEnsure 直接复用），落后了照样重载——
+    // 那是同一份文件的新版。
+    if (req.revision && inst && typeof inst.syncTo === 'function') {
+      await inst.syncTo(req.revision);
+    }
   } catch (e) {
     await _report('report_open', {
-      req_id: reqId, ok: false, code: 'open_failed', silent: !!req.silent,
+      req_id: reqId, ok: false, code: 'open_failed', silent: quiet,
       err: '打开失败：' + String((e && e.message) || e),
     });
     return;
@@ -763,7 +789,7 @@ export async function onOpenRequest(req) {
     try { inst.destroy(); } catch (_) {}
   }
   await _report('report_open', {
-    req_id: reqId, ok: true, silent: !!req.silent, document: docInfo,
+    req_id: reqId, ok: true, silent: quiet, document: docInfo,
   });
 }
 

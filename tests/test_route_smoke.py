@@ -94,6 +94,29 @@ def _stub_session():
 
 SAFE_POST = {'/queue_act': ({"sid": "smoke", "act": "order", "ids": []}, 200)}
 
+# 2026-12-04（全量后对真实用户目录做指纹时实锤）：/mcp_list 的处理函数会真的找到
+# 本机的 claude 并执行 `claude mcp list`。本文件的逻辑写在模块顶层，pytest **收集
+# 阶段**导入它时就跑完了——于是每跑一次全量都会：真实启动一次用户的 claude、拉起
+# 用户配置的 MCP 服务器、往用户真实的 ~/.claude/telemetry 留一个文件。冒烟要验的
+# 只是「路由在、不 500、回 JSON」，不需要真跑外部命令——这一条换成桩。
+#
+# 按 url_map 反查 endpoint（蓝图名.函数名），不写死；查不到必须红——蓝图改名后
+# 静默不打桩，就又回去碰用户环境了。
+_MCP_LIST = [r.endpoint for r in app.url_map.iter_rules()
+             if str(r) == '/api/harness/mcp_list']
+assert _MCP_LIST, ('url_map 里找不到 /api/harness/mcp_list——蓝图改名了？桩要跟着改，'
+                   '不能静默不打')
+_orig_mcp_list = {ep: app.view_functions[ep] for ep in _MCP_LIST}
+
+
+def _stub_mcp_list():
+    from flask import jsonify
+    return jsonify({'ok': True, 'output': '(smoke stub：不执行 claude mcp list)'})
+
+
+for _ep in _MCP_LIST:
+    app.view_functions[_ep] = _stub_mcp_list
+
 bad = []
 n = 0
 for path, ms in rules:
@@ -135,6 +158,15 @@ for path, ms in rules:
         ct = r.content_type or ''
         if r.status_code >= 500 or 'html' in ct:
             bad.append((m, path, r.status_code, ct[:24]))
+# 桩确实接住了 /mcp_list（不是「以为打了桩」）；然后恢复，不改别的测试看到的行为。
+# 恢复放 finally：那句断言红了桩也得撤下去——app 是本进程里共享的那一个，桩留着，
+# 同进程后面谁再调 /api/harness/mcp_list 拿到的就是假响应
+try:
+    _stubbed = (c.get('/api/harness/mcp_list').get_json() or {}).get('output') or ''
+    assert _stubbed.startswith('(smoke stub'), '/mcp_list 的桩没有生效：%r' % _stubbed[:80]
+finally:
+    for _ep, _fn in _orig_mcp_list.items():
+        app.view_functions[_ep] = _fn
 print('总路由:', len(rules), '总方法:', n)
 print('BAD:', bad if bad else '无 — 全部健康(JSON/4xx)')
 # P1-6 修复（a116）：原脚本只 print 不置退出码——offload 形态下 10 条 BAD

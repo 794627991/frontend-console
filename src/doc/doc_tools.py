@@ -30,10 +30,12 @@ import shutil
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from src import app_state as _st
 from . import doc_store as _ds
+from .doc_anchor import EXT_KIND, KIND_IMAGE
 
 log = logging.getLogger(__name__)
 
@@ -308,6 +310,89 @@ def push_sync_status(status):
             _ds.set_doc_skills_status(status)
     except Exception as e:
         log.warning("技能同步状态没能送到主进程：%s", e)
+
+
+# ---------------------------------------------------------------------
+# 文档面板的自动打开（2026-12-04 用户令：「边做边看」）
+# ---------------------------------------------------------------------
+# 用户原话：「只要是在工具内生成任何相关文档，必须侧边栏打开，给用户看！……不可能让
+# 用户每次手动开吧？」提示词管不住这件事——系统提示与内置技能都写了，AI 做一份 18 页
+# PPT 仍然全部做完才回复。所以「必须」落在工具身上：harness 的文档监视
+# （src/harness/doc_watch.py）看见 AI 刚生成 / 改了一份文档就调 open_in_panel。
+# 常驻、没有开关。
+
+# EXT_KIND 里面板**渲染不了**的那几种。doc / xls / csv / ppt 进 EXT_KIND 是给锚点
+# 归类、read_document、聊天流里的链接用的；面板的渲染引擎只认各自的原生格式
+# （web/js/doc/office-engine.js 的 openDocument 把字节流直接喂给 pptx 渲染器 /
+# react-xlsx，没有格式嗅探；.doc 走 docx-preview），查看技能也写着「.ppt 不能直接
+# 打开」「.csv 不能在分屏里打开」。自动打开不认它们——打开一个渲染不了的，面板停在
+# 一片错误上，还把后面真能看的交付物挡在外面：数据分析先落一个中间 CSV 再出图，
+# 面板就永远停在那个 CSV 上。面板哪天真支持了一种，从这里拿掉即可。
+PANEL_UNRENDERED = frozenset(("doc", "xls", "csv", "ppt"))
+
+# 面板能显示的扩展名；其中图片的那部分单独给出（监视用「办公文档优先于图片」）。
+# 底表是 doc_anchor.EXT_KIND，减去面板渲染不了的那几种（PANEL_UNRENDERED）。
+PANEL_EXTS = tuple(sorted(e for e in EXT_KIND if e not in PANEL_UNRENDERED))
+PANEL_IMAGE_EXTS = tuple(sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE))
+
+
+def open_in_panel(path, sid, timeout=None):
+    """在 AI 会话页右侧的文档面板打开一份文档。
+
+    走的是与 open_document 同一条通道：面板展开、AI 文档标签换成这一份、索引登记。
+    worker 里经内部通道请主进程做（面板与索引都在主进程）；单进程形态下本进程就是
+    主进程。``sid`` 是发起它的会话：随打开请求一路带到前端（doc_open 帧的 ``sid``），
+    不是当前显示的会话时前端只把这份文档记到那个会话名下、不动当前面板——后台会话、
+    机器人会话落的文件不顶掉用户正看着的这一页。两条分流都要带上它：单进程形态下
+    所有会话都在本进程里，漏了它就没有任何分流（2026-12-04 对抗审计）。
+
+    返回 (打开没有, 说明)。说明非空的一种：主进程判定面板里已经是这一份且没变、没有
+    推打开请求（``shown``）——调用方据实记日志，别记成「打开了」。打不开只返回 False
+    ——自动打开不许打断会话。**别在会话的事件线程里调**：前端解析大文件时这里会等到
+    回传（默认 WAIT_OPEN）。
+
+    ``path`` 要给绝对路径（监视给的就是）：单进程形态下本函数跑在监视线程里、不在
+    请求上下文内，没有「这次请求的基准目录」可用。也是因为这个，失败说明不取自
+    _open_or_refetch 返回的错误响应——那是 jsonify 构造的，在应用上下文之外会抛，
+    真实原因（文件不存在 / 面板没响应）就被一句「Working outside of application
+    context」遮掉了。"""
+    wait = _ds.WAIT_OPEN if timeout is None else timeout
+    try:
+        if in_worker():
+            try:
+                r = _bridge("open", timeout=wait + 10.0, sid=sid, path=path)
+            except urllib.error.HTTPError as e:
+                return False, _http_detail(e)
+            if isinstance(r, dict) and r.get("shown"):
+                return True, "面板里已经是这一份且没变，没有动"
+            return True, ""
+        try:
+            _ds.validate_path(path)
+        except _ds.DocError as e:
+            return False, e.msg                   # 路径校验不依赖应用上下文：先给出干净的说明
+        from . import doc_api                     # 域内相对导入：doc_api 不对外导出
+        try:
+            _p, _kind, _entry, err = doc_api._open_or_refetch(path, "", sid=sid)
+        except RuntimeError as e:
+            if "application context" in str(e):
+                return False, "文档面板没有响应"  # 等前端回传失败 / 超时：_open 构造错误响应时才抛
+            raise
+        if err:
+            why = err[0].get_json().get("err") if hasattr(err[0], "get_json") else "打开失败"
+            return False, str(why or "打开失败")
+        return True, ""
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
+
+
+def _http_detail(e):
+    """内部通道 4xx 的正文是 {"ok": false, "err": "…"}——把主进程给的文案带出来，
+    别只剩一句「HTTP Error 400」。"""
+    try:
+        j = json.loads(e.read().decode("utf-8"))
+        return str((j or {}).get("err") or e)
+    except Exception:
+        return str(e)
 
 
 # ---------------------------------------------------------------------

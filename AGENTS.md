@@ -149,6 +149,51 @@
   不出测试身份，会碰真实的 `%APPDATA%`——这类测试必须在文件顶部显式
   `os.environ["FC_TEST_CHILD"] = "1"`（见 `tests/test_harness_version.py`）。
   **隔离是否成立不能靠机制推定，要由子进程自报路径来验证。**
+- **隔离管不到的路径，测试自己兜住**：经 `expanduser` 找用户目录的，把 `USERPROFILE`
+  指进沙箱；会拉起用户本机外部命令的（`claude --version`、`claude mcp list` 会启动
+  用户的 claude 与 MCP 服务器）、会联网的、会敲本机固定端口的（ping 到用户真实运行
+  中的代理），冒烟与**收集期**一律对处理函数打桩、不真跑（见 `tests/test_route_smoke.py`
+  的 `/mcp_list`）；探活类清单对这类接口登记「不探」并写明原因，登记过期必须报
+  （见 `tests/helpers/role_runner.py` 的 `PROBE_SKIP`）。按环境变量直拼的用户目录
+  （`APPDATA` / `LOCALAPPDATA`，测试隔离不改它们）同理：顺着它去读用户机器的探测链，
+  触发 / 对照前截断——结果不许取决于这台机器装了什么，更不许顺着它去写配置（见
+  `tests/helpers/role_triggers.py` 的 `_x_codegraph`）。
+- **角色子进程不拉起任何外部命令、不联网**（入口导入期、探活、行为触发都不行）：
+  `tests/helpers/role_child.py` 装着两道闸门（外部命令：`Popen` / `os.system` /
+  `os.spawn*` / `os.startfile` / `_winapi.CreateProcess`；网络：`connect` / `sendto` /
+  `create_connection` / `getaddrinfo` / `gethost*`）——拦下即红并报出调用现场，**闸门
+  自检不通过时「清单为空」不算结论**；自检要把每个入口都试一遍，不在自检清单里的入口
+  等于不设防。导入全部模块的子进程（`tests/helpers/import_all_child.py`）装同一套。
+  「只读接口」不等于不执行外部命令、不等于不联网：`/api/resources/status` 只读，却真跑
+  `git --version` 与 `claude.exe --version`；`/api/update_server/status` 只读，却对外网
+  地址做一次 connect。所以往 `PROBES` 或触发器里加东西之前，先把它调用链上的外部命令
+  与网络调用过一遍；要么打桩，要么登记（`NO_EXEC` / `KNOWN_EXTERNAL`；后者在入口期
+  无条件发生，不许过期）。被测进程里的空结果（「没出事」「清单为空」）先问一句：报它
+  的那个机制，自己证明过会报吗？
+- **探活先审后探**：默认只探基线 `tests/route_probe_baseline.json` 里已有的只读接口
+  （= 登记时审过调用链的）。新出现的只读接口由 `tests/test_role_routes.py` 的 R8 报出来、
+  **不探**——闸门只拦「起新进程」与网络连接，拦不住写注册表、按 `%APPDATA%` 铺文件。
+  审过调用链之后设 `FC_UPDATE_ROUTE_PROBES=1` 跑一轮探它并把状态码写进基线；不过就
+  登记 `PROBE_SKIP` 并写明原因。
+- **起角色子进程用 `tests/helpers/role_runner.py`，不要自带启动器**：它剥掉
+  `FC_STATE_DIR` 与壳注入的实例身份变量。`app_state` 的测试隔离对「已设的
+  `FC_STATE_DIR`」尊重不改，子进程一继承就与 pytest 父进程、与彼此共用数据目录，而
+  自报检查（在沙箱内、不在 C 盘）照样通过、不报错——每个子进程必须分到自己的
+  `fc_test_state_<进程号>`。它还把 `USERPROFILE` / `HOME` 指进沙箱（`expanduser` 不受
+  测试隔离管）、不弹控制台窗口。
+- **子进程自报的路径要齐**：状态目录、临时目录、数据目录、锚点、`config.json`、
+  `expanduser("~")` 六项缺一不可（`role_runner.SELF_REPORTED`），每一项都落在沙箱内、
+  不在 C 盘；「在沙箱内」两边先 realpath 再比。
+- **沙箱变异的改写与还原走 `role_runner.write_back`**，不裸写：刚写完的文件可能正被
+  安全软件扫描。还原写不回去的记进 `POISONED`，之后 `run(src_root=…)` 一见这份副本就
+  拒绝出结论——留在坏状态的自变异，会让后面的用例全在跑改坏的代码。
+- **行为登记表（`tests/helpers/role_behavior.py` 的 `REG`）的 `caller`** 只能是依赖点
+  函数里嵌套定义的函数（依赖点返回闭包时用）：静态核对，不许拿它放水。
+- **让子进程从沙箱副本导入 app_state 时，副本不能放在父进程的 `tmp_<进程号>`
+  之下**：子进程继承的 TMPDIR 正指向那里，副本里的 `_fc_test_scratch_root()` 把
+  「此刻的 `tempfile.gettempdir()`」当系统临时目录做比对，副本工程自己的 `.temp`
+  落在其下就被判成「测试落盘目录在系统临时目录里」而拒绝启动。放到与它平级的
+  位置（见 `tests/helpers/role_runner.py` 的 `make_workdir`）。
 
 ### 发布与安装包
 - 安装包是**唯一发布物**：升级 zip 已退役，`_publish()` 打 zip 已删，
@@ -235,7 +280,20 @@
 - `_EXCLUDE`（`tools/cythonize_build.py`）按**纯文件名**排除：子包里别新建
   `main.py` / `update_server.py` / `build.py` / `secure_boot.py`。
 - 常驻守卫：`test_core_plugin` / `test_plugin_contract` / `test_backend_import_all`
-  / `test_import_targets_exist` / `test_capability`。改动导入路径后五个都要绿。
+  / `test_import_targets_exist` / `test_capability` / `test_role_smoke`（在真实进程
+  角色里走真实入口：插件 / 能力表 / 蓝图恰好等于声明——pytest 进程是全集形态，
+  盖不住进程错配）/ `test_role_routes`（一条 URL 恰好由哪个进程提供：main / worker /
+  inline 的规则集合、前端改写清单 ↔ 后端重定向清单、路由清单快照与只读接口探活
+  基线）/ `test_role_behavior`（查表点在它可能执行的每个进程里查得到且调得动；跨进程
+  直接依赖点逐处在真实进程里触发——登记表在 `tests/helpers/role_behavior.py` 的 `REG`，
+  与扫描结果双向对上）/ `test_role_degrade`（移走一个域：入口、插件 / 能力 / 蓝图、
+  加载错误、规则、探活恰好等于声明减去该域与级联；登记的降级预期在目标域缺失的真实
+  进程里成立——入口崩溃与手写路由 500 两类登记转绿即报过期）。改动导入路径、插件声明
+  （`process` / `provides` / 蓝图）、两个入口、任何路由、**或任何函数内的域间直接
+  import / 查表点**后九个都要绿；路由是有意
+  增删 / 改名时快照与基线要显式更新（环境变量入口，见 `tests/test_role_routes.py`）；
+  新增一处跨进程直接依赖时在 `REG` 补一条触发方式与降级预期（`lack`），否则
+  `test_role_behavior` / `test_role_degrade` 报未登记。
 
 ### 前端模块化布局
 `web/js` 全部是真 ES module、**单入口** `web/js/main.js`（index.html 只剩两个
@@ -283,7 +341,8 @@ updater-ui）、`tools`（bit-calc）、`harness`、`lanzi`。
   - **变异自检一律在沙箱副本上做**（把 web/、src/ 的 .py 拷进工程内 `.temp`，工具
     经 `FC_FE_ROOT` 指过去）——不就地改真实源码再还原。
   - **守卫不改它看守的对象**：比快照用工具的 `--check`，不调 `main()` 重新生成。
-  - 空结果必须变异自检：守卫要拿一个已知该报的坏样本证明它会报。
+  - 空结果必须变异自检：守卫要拿一个已知该报的坏样本证明它会报——「没抛、没有
+    错误项」也是空结果。
   - 扫源码的守卫：读文件用 `utf-8-sig`（仓库里有带 BOM 的 .py），**解析失败必须
     报、不许静默跳过**——跳过等于那个文件完全不设防。
 - **分析器的口径**（写前端代码或改分析器前必知）：
@@ -332,6 +391,31 @@ AI 用 CDP 操作网页时，页面显示在 AI 会话右侧分屏（光标 + �
   （`bridges.ai_browser_bridge_text`），完整用法是内置技能 `skills/ai-browser/`
   （落位 `fc-ai-browser`）。两份文本与 `mcp_server` 的工具清单由
   `tests/test_ai_browser.py` 对照。
+
+### 文档面板自动打开
+- **AI 在工具内生成或修改了文档，右侧文档面板必须自动打开**——由工具自己做：
+  harness 的文档监视（`src/harness/doc_watch.py`）看会话的工具调用、工具返回与最终回复，
+  文件一落盘就经 `doc_tools.open_in_panel` 打开。**不靠提示词、常驻、没有开关**；doc 域
+  不在时静默关闭。一个回合出了多份只留最新一份（用户令：一个会话通常只改一份文档、
+  出一版、接着改）；最终回复点名的文档一定在面板里；回合里出过办公文档的，图片
+  （质检图）不顶走它。
+- 引导词（`bridges.doc_bridge_text` 与内置技能）只管工具管不了的那一半——文件什么时候
+  写出来。**不许改回「请 AI 记得打开」的措辞，不许把铁律收窄成「多页 / 多轮才适用」**：
+  `tests/test_doc_watch.py`、`tests/test_doc_live_view.py` 钉着。
+- 认的类型以 `doc_tools.PANEL_EXTS` 为准 = `doc_anchor.EXT_KIND` 减去面板渲染不了的
+  `PANEL_UNRENDERED`（旧版 doc / xls / ppt 与 csv：锚点归类认它们，面板显示不了），
+  含图片。办公文档优先于图片（质检图不顶走文档）、同一版不重开、只留最新一份
+  （前端 AI 文档标签是单例）。动了 `EXT_KIND` 或面板渲染器，两份清单要一起核。
+- **打开请求带版本号与会话号**（`doc_store.revision_of` 的 `大小:修改时间毫秒`、`sid`）：
+  面板里那一份落后了先重载再回传；不是当前会话的只记到那个会话名下，不动当前面板。
+  worker 经内部通道、单进程形态在本进程——**两条分流都要带上会话号**。
+- **用户主目录及其上级不做目录扫描**：会话目录落在那里时只认工具调用里点名的路径
+  （取不到用户主目录时同样不扫）。扫了会把用户自己的文件当产物打开。
+- 面板里已是这一份且没变时自动打开不动它（AI 定位过的页面不许被打回第 1 页）。这条
+  判定的依据是 `doc_store` 里那份「面板正显示哪份、哪一版」的视图状态，**它全靠前端
+  上报**：分屏面板里激活的那一份被关掉时要上报空视图，不在页面上的实例（后台解析用的
+  离屏实例）不上报。动了上报点先想这条判定——状态过期，「已经是这一份」就会把该开的
+  挡掉。
 
 ### 惯例
 - 用户拍板 / 用户令的历史一律写进对应代码的注释；提交号 aNNN 递增。

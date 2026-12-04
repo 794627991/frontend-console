@@ -12,6 +12,7 @@ read_document / search_document）——缩进两位乘 level-1、锚点与 labe
 两个空格、`[more: …]` 续读提示。模型对格式敏感，别自己发明写法。
 """
 
+import logging
 import os
 import re
 import threading
@@ -25,6 +26,7 @@ from .doc_anchor import (KIND_DOCX, KIND_PPTX, KIND_PDF, KIND_XLSX, KIND_IMAGE,
                          HINTS, format_locator, parse_locator, parse_anchor,
                          kind_of_path, format_cell)
 
+log = logging.getLogger(__name__)
 bp = Blueprint("doc_api", __name__)
 
 # 24KiB 的读取预算（4.2.7 的 cursor 说明）
@@ -216,7 +218,7 @@ def search_units(path, units, query, limit=20):
 # 内部：打开 / 定位
 # ================================================================
 
-def _open(path, at="", notify=True, locate=False, wait=None):
+def _open(path, at="", notify=True, locate=False, wait=None, sid=None):
     """打开文档，返回 (normalized_path, kind, index_entry, err_response)。
 
     有缓存且 revision 未变 → 直接返回缓存（AC-3.9 的反面：没变就不折腾前端）。
@@ -233,6 +235,11 @@ def _open(path, at="", notify=True, locate=False, wait=None):
     照发——前端仍会 `locate(at)`、切到 AI 标签，回传后 `report_open` 把视图的
     `at`/`selection` 清空。read / search 的语义是「读内容」，不该动用户的面板。
     所以非 open 的调用方传 `locate=False`，载荷里不带 `at`。
+
+    **`sid`：这份文档是哪个会话的**（文档监视的自动打开才传；AI 主动
+    open_document 不传、行为不变）。doc_open 走的是广播，前端原来把它装进
+    **当前显示的那个会话**的文档标签——后台会话、机器人会话生成的文档会顶掉
+    用户正在看的这一份。带上 sid，前端发现不是当前会话就只记到那个会话名下。
     """
     try:
         npath, kind = st.validate_path(path, request_base_dir())
@@ -250,8 +257,8 @@ def _open(path, at="", notify=True, locate=False, wait=None):
         # 「打开面板」。它们推这一条会让前端销毁重建当前标签（评审 P1-1）。
         if notify:
             try:
-                st.push_ui("doc_open", {"path": npath, "kind": kind, "at": at,
-                                        "cached": True})
+                st.push_ui("doc_open", _with_sid({"path": npath, "kind": kind, "at": at,
+                                                  "cached": True, "revision": rev}, sid))
             except Exception:
                 pass
         return npath, kind, entry, None
@@ -262,7 +269,11 @@ def _open(path, at="", notify=True, locate=False, wait=None):
     # （2026-11-30 第二轮评审 P1-4 的另一半）。原来即使不带 at，前端仍会
     # `agentOpen` → 展开分屏、切到 AI 标签、顶掉里面已开的文档、回传后
     # `report_open` 清空视图的 at/selection——「读一段」不该动用户的界面。
-    req = {"path": npath, "kind": kind}
+    #
+    # **带 `revision`（这里认定的那一版）**：前端对同一路径只复用已装好的实例，
+    # 面板里那份若是别的版（文件改过了），它据此先重新装载再回传——否则回传的是
+    # 旧内容，下面按 rev 存进索引的就是错的，面板也停在旧版上。
+    req = _with_sid({"path": npath, "kind": kind, "revision": rev}, sid)
     if locate and at:
         req["at"] = at
     if not locate:
@@ -277,12 +288,18 @@ def _open(path, at="", notify=True, locate=False, wait=None):
     return npath, kind, entry, None
 
 
+def _with_sid(payload, sid):
+    """doc_open 的载荷带上发起它的会话号（没有就不带——AI 主动 open_document 的
+    那些请求与从前一样）。"""
+    return dict(payload, sid=sid) if sid else payload
+
+
 # open 拿到的索引里一个文本单元都没有时，再向面板要一次的时限。面板里的实例
 # 这时多半已经装好，回传是一次很快的往返；真在途就等这么久为止，不拖累调用方
 _REFETCH_WAIT = 3.0
 
 
-def _open_or_refetch(path, at):
+def _open_or_refetch(path, at, sid=None):
     """`open_document` 用的打开：索引里一个文本单元都没有时再向面板要一次。
 
     起因（2026-11-30 工具内 AI 实测）：`open_document` 的摘要写「0 blocks」，
@@ -299,14 +316,16 @@ def _open_or_refetch(path, at):
         read / search 会重新向面板要，那时面板多半已经解析完。
 
     超预算的文档（`text_ok` 为假）不在此列：那是真的太大，不是没取到。
+
+    `sid` 透传给两次 `_open`（文档监视的自动打开才带，见 `_open`）。
     """
-    npath, kind, entry, err = _open(path, at, locate=True)
+    npath, kind, entry, err = _open(path, at, locate=True, sid=sid)
     if err:
         return npath, kind, entry, err
     if (entry.get("units") or []) or not entry.get("text_ok", True):
         return npath, kind, entry, None
     st.index_drop(npath)
-    p2, k2, e2, err2 = _open(path, at, locate=True, wait=_REFETCH_WAIT)
+    p2, k2, e2, err2 = _open(path, at, locate=True, wait=_REFETCH_WAIT, sid=sid)
     if not err2 and (e2.get("units") or []):
         return p2, k2, e2, None
     if not err2:
@@ -1295,7 +1314,11 @@ def api_doc_page_bridge():
     用主进程拉起 worker 时注入的随机密钥鉴权（请求头 X-FC-Internal）。
     op=register：给一个 AI 会话登记令牌，返回令牌；
     op=revoke：撤销该会话的令牌，并关掉它名下的页面会话；
-    op=sync_status：把 worker 里算出的内置技能同步状态送过来。"""
+    op=sync_status：把 worker 里算出的内置技能同步状态送过来；
+    op=open：在文档面板打开一份文档（harness 的文档监视发现 AI 刚生成 / 改了一份
+    文档——「边做边看」，见 src/harness/doc_watch.py）。路径由 worker 按会话目录
+    补成绝对路径。**面板里显示的已经是这一份、且文件没变**时不动它：AI 主动
+    open_document / show_in_viewer 打开并定位过的文档，不该被自动打开打回第 1 页。"""
     if not st.check_internal_secret(request.headers.get("X-FC-Internal") or ""):
         return jsonify({"ok": False, "err": "内部通道拒绝"}), 403
     d = request.get_json(silent=True) or {}
@@ -1314,4 +1337,33 @@ def api_doc_page_bridge():
     if op == "sync_status":
         st.set_doc_skills_status(d.get("status"))
         return jsonify({"ok": True})
+    if op == "open":
+        path = str(d.get("path") or "").strip()
+        if not path:
+            return _err("bad_args", "缺 path")
+        try:
+            npath, kind = st.validate_path(path, request_base_dir())
+        except st.DocError as e:
+            return jsonify({"ok": False, "code": e.code, "err": e.msg}), 400
+        # 「面板里已经是这一份且没变就不推」依据的是 view 状态——前端上报攒出来的
+        # 「面板正显示哪份、哪一版」（report_open / report_view）。AI 反复 open_document
+        # 同一份同一版时，推过去只是把用户顶回第 1 页。这份状态曾经只在打开时被写、
+        # 从不清：用户把 AI 文档标签关掉后它还停在旧值，这里的「已经在」就成了过期
+        # 判断——之后要把它切回面板时被自己挡掉（2026-12-04 对抗审计）。现在前端在
+        # 激活的文档实例被销毁时上报一次空视图（core.js 的 destroy），离屏解析用的
+        # 实例不再上报（它不是「用户在哪」）。
+        # 边界：view 状态不分会话。后台会话要开的恰好是当前面板里那一份的同一版时，
+        # 这里判「不动」、前端就没把它记到那个会话名下——切过去时面板里没有它。
+        shown = st.view_get().get("path") or ""
+        entry = st.index_get(npath) if shown else None
+        if (entry and os.path.normcase(shown) == os.path.normcase(npath)
+                and entry.get("revision") == st.revision_of(npath)):
+            log.info("文档面板自动打开：面板里已经是这一份且没变，不动（%s 会话）%s",
+                     sid[:12], npath)
+            return jsonify({"ok": True, "path": npath, "kind": kind, "shown": True})
+        npath, kind, _entry, err = _open_or_refetch(npath, "", sid=sid)
+        if err:
+            return err
+        log.info("文档面板自动打开（%s 会话）：%s", sid[:12], npath)
+        return jsonify({"ok": True, "path": npath, "kind": kind})
     return _err("bad_method", "不认识的 op：%s" % op[:40])

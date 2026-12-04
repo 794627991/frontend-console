@@ -60,11 +60,25 @@ def _under(root, p):
     return p == root or p.startswith(root + _os.sep)
 
 
+def check_temp_root(root):
+    """一个允许落盘的根要满足的硬条件：不在 C 盘；不是盘根、也不是工程根本身。
+    不满足直接抛——带着这种根跑下去，写在 C 盘上 / 写得工程里到处都是的正是测试。"""
+    real = _os.path.normcase(_os.path.realpath(_os.path.abspath(root)))
+    drive = _os.path.splitdrive(real)[0]
+    assert drive and drive != "c:", (
+        "测试落盘根在 C 盘（用户令：不允许在 C 盘跑任何测试）：%s" % root)
+    project = _os.path.normcase(_os.path.realpath(_ROOT))
+    assert real != project and real.rstrip(_os.sep) != drive, (
+        "测试落盘根不该是盘根或工程根本身：%s" % root)
+    return real
+
+
 def allowed_temp_roots():
-    """测试可以落盘的根：工程内的 .temp，或显式指定的 FC_TEST_TMP。"""
+    """测试可以落盘的根：工程内的 .temp，或显式指定的 FC_TEST_TMP（先过 check_temp_root）。"""
     roots = [_os.path.join(_ROOT, ".temp")]
     t = (_os.environ.get("FC_TEST_TMP") or "").strip()
     if t:
+        check_temp_root(t)
         roots.append(_os.path.abspath(t))
     return roots
 
@@ -141,23 +155,51 @@ def capability_table(monkeypatch):
 # ---------------------------------------------------------------------
 # 用户真实的 ~/.claude/skills 的指纹
 # ---------------------------------------------------------------------
-# 内置技能同步（src/doc_tools.py）的落点走 expanduser，不受测试隔离机制管。
-# 这是整个测试会话里唯一可能被写到 C 盘的真实位置，所以对它做运行前后的
-# 指纹比对（AGENTS.md：运行前后对真实用户目录做指纹，出现差异必须查清来源）。
+# 内置技能同步（src/doc/doc_tools.py）的落点走 expanduser，不受测试隔离机制管。
+# 这是整个测试会话里最可能被写到 C 盘的真实位置，所以对它做运行前后的指纹比对
+# （AGENTS.md：运行前后对真实用户目录做指纹，出现差异必须查清来源）。
 # 放在 conftest 里做成会话级：不只护着某一个测试文件。
+#
+# 看三层：根目录、每个顶层条目、每个顶层目录的**直接子项**。前两层只看得到「多了 /
+# 少了 / 改名」；同步落位改写的是 <技能名>/SKILL.md 与 <技能名>/.fc-builtin 这一层，
+# 覆盖已有的文件不改目录的修改时间——只看前两层，一次覆盖式改写是指纹里看不见的
+# （2026-12-04 对抗审计）。只再往下走一层：同步的落点就在这一层；再深的话，目录大的
+# 机器上每次会话首尾都要多扫成千上万个文件。
+
+_MAX_SKILLS_ENTRIES = 5000       # 指纹条目数的硬上限：真实的目录远到不了，到了说明跟进了链接
+
+
+def _is_link(p):
+    """符号链接或目录联结点（联结点在 Python 3.12+ 有 isjunction；更早的版本只认得出
+    符号链接）。"""
+    if _os.path.islink(p):
+        return True
+    isj = getattr(_os.path, "isjunction", None)
+    return bool(isj and isj(p))
+
 
 def _real_skills_fingerprint():
-    """用户真实的 ~/.claude/skills：根目录与每个顶层条目的修改时间。
-    目录不存在返回 None（这时前后都应是 None——测试不该凭空把它建出来）。"""
+    """用户真实的 ~/.claude/skills：根目录、顶层条目、每个顶层目录的直接子项的修改时间。
+    目录不存在返回 None（这时前后都应是 None——测试不该凭空把它建出来）。
+    读不了的条目记 -1：条目在而读不了，也是一种要看见的状态。"""
     d = _os.path.join(_os.path.expanduser("~"), ".claude", "skills")
     if not _os.path.isdir(d):
         return None
-    out = [(".", _os.stat(d).st_mtime_ns)]
-    for name in sorted(_os.listdir(d)):
+
+    def mtime(p):
         try:
-            out.append((name, _os.stat(_os.path.join(d, name)).st_mtime_ns))
+            return _os.stat(p).st_mtime_ns
         except OSError:
-            out.append((name, -1))
+            return -1
+
+    out = [(".", mtime(d))]
+    for name in sorted(_os.listdir(d)):
+        p = _os.path.join(d, name)
+        out.append((name, mtime(p)))
+        # 顶层目录再往下一层；链接与联结点不跟进（它们指向哪里不由这里决定）
+        if len(out) < _MAX_SKILLS_ENTRIES and _os.path.isdir(p) and not _is_link(p):
+            for sub in sorted(_os.listdir(p)):
+                out.append((name + "/" + sub, mtime(_os.path.join(p, sub))))
     return out
 
 
@@ -165,8 +207,8 @@ def _real_skills_fingerprint():
 def real_skills_untouched():
     """测试会话前后，用户真实的 ~/.claude/skills 必须一模一样。
 
-    比对函数先自检（AGENTS.md：「数据没变」的结论必须来自先自检过的比对
-    函数）：条目改了时间、多了、少了、整个目录被建出来，四种都要报「变了」。"""
+    比对函数先自检（AGENTS.md：「数据没变」的结论必须来自先自检过的比对函数）：
+    条目改了时间、多了、少了、整个目录被建出来、深层文件被改写，五种都要报「变了」。"""
     fp = _real_skills_fingerprint
     changed = lambda a, b: a != b                       # noqa: E731
     a = [("a", 1), ("b", 2)]
@@ -175,8 +217,57 @@ def real_skills_untouched():
     assert changed(a, [("a", 1)]) and changed(a, [])    # 少了
     assert changed(None, [("x", 1)])                    # 被建出来
     assert not changed(a, [("a", 1), ("b", 2)])         # 原样
+    deep = [(".", 1), ("fc-docx", 5), ("fc-docx/.fc-builtin", 7), ("fc-docx/SKILL.md", 9)]
+    assert changed(deep, deep[:-1] + [("fc-docx/SKILL.md", 11)])     # 深层文件被改写
+    assert not changed(deep, list(deep))
+    # 指纹真的走到了那一层：真实目录里至少有一个顶层目录带着条目（没有的话那一层是空转）
+    real = fp()
+    assert real is None or any("/" in rel for rel, _m in real), "指纹没有走到第二层——深层改写又看不见了"
     before = fp()
     yield
     after = fp()
     assert not changed(before, after), (
         "用户真实的 ~/.claude/skills 在测试期间变了：%r → %r" % (before, after))
+
+
+# ---------------------------------------------------------------------
+# 角色化测试共用：三个角色的子进程报告，整次 pytest 只起一次
+# ---------------------------------------------------------------------
+# 设计：docs/设计_角色化测试_2026-12-04.md。main / worker / inline 各起一个子进程走真实
+# 入口、自报隔离（tests/helpers/role_child.py + role_runner.py）。结构不变式
+# （test_role_smoke.py）、URL 归属（test_role_routes.py）……读的是同一份报告，不各自
+# 起进程。做成会话级的前提：会话期间真实源码不变（变异自检一律在沙箱副本上做）。
+
+_ROLE_RUNNER = None
+
+
+def role_runner():
+    """按路径加载 tests/helpers/role_runner.py（不依赖 pytest 的 import 模式）。"""
+    global _ROLE_RUNNER
+    if _ROLE_RUNNER is None:
+        import importlib.util as _iu
+        spec = _iu.spec_from_file_location(
+            "_role_runner", _os.path.join(_ROOT, "tests", "helpers", "role_runner.py"))
+        mod = _iu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ROLE_RUNNER = mod
+    return _ROLE_RUNNER
+
+
+@_pytest.fixture(scope="session")
+def role_workdir():
+    """角色子进程的落盘根（沙箱内、与 tmp_<进程号> 平级，见 role_runner.make_workdir）。"""
+    rr = role_runner()
+    d = rr.make_workdir()
+    yield d
+    rr.remove_workdir(d)
+
+
+@_pytest.fixture(scope="session")
+def role_results(role_workdir):
+    """{角色: 子进程报上来的事实}；任何一个角色的自报不通过，依赖它的用例直接失败。
+
+    子进程顺带走一遍行为阶段（第 3 层：查表 + 触发，清单由 role_behavior.py 算出）——
+    结构、URL 归属、行为链三层读同一批子进程的报告，不各自起进程。"""
+    rr = role_runner()
+    return rr.run_all(role_workdir, behavior=rr.behavior_plan())
