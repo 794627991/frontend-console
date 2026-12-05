@@ -1,0 +1,119 @@
+/* ============================================================
+   lanzi 域（内网功能面板：登录 / 额度 / 机器人）的样式
+   ------------------------------------------------------------
+   不进 index.html 的基础样式表清单：由 web/js/lanzi/style.js 求值时补 <link>
+   （版本号跟基础样式表的 ?v= 走）。对外发布版本把本域整个裁掉，本文件随域
+   一起裁（tools/editions.py 的 trim_files）——所以本域的规则只写在这里，
+   不要并回 base.css / harness.css。
+   加载顺序在两张基础样式表之后：同优先级的规则以本文件为准。
+   ============================================================ */
+
+/* ---- 面板里的状态灯与输入框（panel.js / robot.js）---- */
+.lz-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+.lz-dot.off { background: var(--muted); opacity: .5; }
+.lz-dot.idle { background: var(--muted); opacity: .75; }
+.lz-dot.wait { background: #d99b2b; }
+.lz-dot.err { background: #e5484d; }
+.lz-dot.on { background: #34c77b; box-shadow: 0 0 6px rgba(52,199,123,.55); }
+.lz-inp { box-sizing: border-box; padding: 5px 9px; font-size: 13px;
+  background: var(--bg-input, var(--bg-card)); border: 1px solid var(--border);
+  border-radius: 6px; color: var(--fg); }
+.lz-inp:focus { outline: none; border-color: var(--accent); }
+.px-quota-login .lz-inp + .px-eye-wrap .lz-inp,
+.px-eye-wrap .lz-inp { padding-right: 26px; }
+
+/* ---- 面板的额度 / 登录 / 模型负载区（quota.js / robot.js；自 base.css 的代理面板段挪来，
+   那一段只有本域在用）---- */
+.px-quota-login { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.px-quota-login input { background: var(--bg-input, var(--bg-card)); border: 1px solid var(--border);
+  border-radius: 6px; padding: 5px 8px; color: var(--fg); font-size: 12px; }
+.px-q-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.px-q-k { color: var(--muted); font-size: 11px; }
+.px-q-tile { font-family: var(--font-mono); font-weight: 700; color: var(--fg-bright); }
+.px-q-hot { color: var(--neon-red, #ff4060); }
+.px-q-models { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.px-q-model { display: flex; gap: 10px; align-items: baseline; background: var(--bg-card);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+  font-family: var(--font-mono); font-size: 11px; }
+.px-q-mk { font-weight: 700; color: var(--accent); }
+.px-rank-title { font-weight: 600; font-size: 12px; margin: 10px 0 6px; color: var(--fg-bright);
+  display: flex; align-items: baseline; gap: 10px; }
+.px-rank { display: flex; flex-direction: column; font-family: var(--font-mono); font-size: 11px; }
+.px-rank-h, .px-rank-r { display: grid;
+  grid-template-columns: minmax(140px, 1.6fr) 1fr .7fr .7fr .9fr; gap: 8px;
+  padding: 4px 8px; align-items: baseline; }
+.px-rank-h { color: var(--muted); border-bottom: 1px solid var(--border); }
+.px-rank-r:nth-child(even) { background: var(--bg-card); border-radius: 4px; }
+.px-rank-m { color: var(--fg-bright); word-break: break-all; }
+/* a442：模型实时负载（口径同模型平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
+.px-loads { display: flex; flex-direction: column; gap: 4px; margin-top: 4px;
+  font-family: var(--font-mono); font-size: 11px; }
+.px-load-row { display: grid; grid-template-columns: 96px 1fr 82px 62px;
+  gap: 8px; align-items: center; padding: 3px 0; }
+.px-load-name { color: var(--fg-bright); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.px-load-bar { position: relative; height: 6px; border-radius: 3px;
+  background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+.px-load-bar i { position: absolute; inset: 0 auto 0 0; display: block;
+  border-radius: 3px; background: #67c23a; transition: width .25s; }
+.px-load-bar.px-load--normal i { background: #409eff; }
+.px-load-bar.px-load--busy i { background: #e6a23c; }
+.px-load-bar.px-load--jam i { background: #f56c6c; }
+.px-load-pct { color: var(--muted); }
+.px-load-pct.px-load--busy { color: #e6a23c; }
+.px-load-pct.px-load--jam { color: #f56c6c; }
+.px-load-num { color: var(--muted); text-align: right; }
+
+/* ---- Proxy 额度区：密码眼睛 / 状态行 / 按钮启停（老 GUI 对齐）---- */
+.px-eye-wrap { position: relative; display: inline-flex; }
+.px-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  border: none; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 2px; display: inline-flex; align-items: center; line-height: 1; }
+.px-eye:hover { color: var(--fg-bright, var(--fg)); }
+.px-eye-on { color: var(--accent); }
+.px-q-statrow { display: flex; align-items: center; gap: 16px; margin: 0 0 10px 0; min-height: 22px; }
+.px-q-last { font-family: var(--font-mono, monospace); font-size: 12px; color: var(--muted); }
+.px-quota-login .lv-btn:disabled { opacity: .45; cursor: not-allowed; }
+.px-q-auto { display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
+  color: var(--muted); cursor: pointer; user-select: none; }
+.px-q-auto input { accent-color: var(--accent); }
+
+/* ---- harness 侧栏的「机器人 / 登录」入口按钮（bot-button.js）----
+   a672：登录/机器人浮层已删——配置整体迁到本域的面板（web/js/lanzi/panel.js），
+   原 .hg-login-pop 系列样式随之移除。胶囊内两段：固定前缀「机器人」+ 用户名
+   （颜色表达登录态）；指示灯表达机器人状态 */
+.hg-login-side { display: inline-flex; align-items: center; gap: 6px;
+  justify-content: center; text-align: center; }
+.hg-login-side [data-hg-login-text] { overflow: hidden;
+  text-overflow: ellipsis; }
+.hg-login-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.hg-login-dot.off { background: var(--muted); opacity: .5; }
+.hg-login-dot.idle { background: var(--muted); opacity: .75; }
+.hg-login-dot.wait { background: #d99b2b; }
+.hg-login-dot.err { background: #e5484d; }
+.hg-login-dot.on { background: #34c77b; box-shadow: 0 0 6px rgba(52,199,123,.55); }
+.hg-login-side .hg-login-botlabel { color: var(--muted); font-size: var(--fs-sm); }
+.hg-login-side .hg-login-userlabel { font-size: var(--fs-sm); }
+.hg-login-userlabel.off { color: var(--muted); }
+.hg-login-userlabel.on { color: #34c77b; }
+
+/* ---- 模型负载悬浮卡（loads-tip.js）：Lanzi 标签与侧栏入口按钮两处悬停 ----
+   a442：模型实时负载（口径同内网模型平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
+.hg-loads-tip { position: fixed; z-index: 12000; min-width: 260px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 36px rgba(0,0,0,.55); padding: 9px 11px;
+  font-family: var(--font-mono); font-size: 11px; pointer-events: none; }
+.hg-loads-row { display: grid; grid-template-columns: 92px 1fr 44px;
+  gap: 8px; align-items: center; padding: 3px 0; }
+.hg-loads-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.hg-loads-bar { position: relative; height: 5px; border-radius: 3px;
+  background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
+.hg-loads-bar i { position: absolute; inset: 0 auto 0 0; display: block;
+  border-radius: 3px; background: #67c23a; }
+.hg-loads-bar.px-load--normal i { background: #409eff; }
+.hg-loads-bar.px-load--busy i { background: #e6a23c; }
+.hg-loads-bar.px-load--jam i { background: #f56c6c; }
+.hg-loads-pct { color: var(--muted); text-align: right; }
+.hg-loads-pct.px-load--busy { color: #e6a23c; }
+.hg-loads-pct.px-load--jam { color: #f56c6c; }

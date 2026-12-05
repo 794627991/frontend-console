@@ -23,9 +23,15 @@
 //   addEditorCloseGuard(fn) closeEditorTab 入口处调 fn(portId)——在脏确认
 //                          **之前**（原 web-panel 包装就是这个位置：先
 //                          dispose 控件再走关闭流程）。
-//   registerTabKind(kind, { closeForGroup(pid, conn) })
-//                          抽屉分组「全部关闭」时的分派：缺省走注册表的
-//                          defaultGroupClose，再缺省点 tab 自己的 ✕。
+  //   registerTabKind(kind, { closeForGroup(pid, conn) })
+  //                          抽屉分组「全部关闭」时的分派：缺省走注册表的
+  //                          defaultGroupClose，再缺省点 tab 自己的 ✕。
+  //   registerTabGroup(kind, { label, icon, order, single })
+  //                          页签分组的元数据：抽屉 / ⋮ 列表里的标题与图标、组序、
+  //                          是否单例。内置类型写在本文件的四张表里；可选功能模块
+  //                          （发行版可裁剪的）在模块求值时自己登记——核心不认识
+  //                          具体的可选类型。order 同时登记成 pid 前缀 `<kind>:` 的
+  //                          排序桶（util.js sortKeyFn），标签栏与列表组序同源。
 //   addTabMenuItems(fn)    tab 右键菜单的贡献项：fn(pid, conn) => items[]
 //                          （原 util.js 直接调 diff-viewer 的对比选择函数）。
 //   onPinChanged(fn)       pin 状态变化（原 util.js 直接调 tab-drag 的
@@ -35,8 +41,8 @@
 // ============================================================
 
 import { ICO16 } from './icons.js';
-import { activePortId, connections, esc, portList, set_activePortId, showBanner, tabs,
-  termArea } from './util.js';
+  import { activePortId, connections, esc, portList, registerSortBucket, set_activePortId, showBanner, tabs,
+    termArea } from './util.js';
 import { buildCtxMenu } from './ctx-menu.js';
 
 // ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
@@ -69,6 +75,20 @@ function registerTabKind(kind, spec) {
   }
   _kinds.set(kind, merged);
   return merged;
+}
+
+// 可选功能模块的页签分组元数据（模块顶层，导出的登记函数要用）：kind →
+// { label, icon, order, single }。发行版可裁剪的模块在模块求值时自己登记——核心不认识
+// 具体的可选类型，对外发行版不带那个模块时核心里就没有它的任何痕迹。查表处在下方
+// 「配置」段（_groupLabel / _groupIcon / _groupOrder / _isFlat）。
+const _groupMeta = new Map();
+function registerTabGroup(kind, meta) {
+  if (typeof kind !== 'string' || !kind) throw new Error('[tabs] registerTabGroup: kind 非法');
+  const m = Object.assign({}, meta || {});
+  _groupMeta.set(kind, m);
+  // pid 前缀 `<kind>:` 的排序桶一并登记：⋮ 列表、抽屉、标签栏三处组序同源
+  registerSortBucket(kind + ':', m.order);
+  return m;
 }
 
 function tabKindSpec(kind) {
@@ -151,7 +171,7 @@ function setDefaultGroupClose(fn) { _defaultGroupClose = fn; }
 
 // ---- 通用关闭入口（全盘模块化阶段 3，M3）----
 // 「关掉 pid 这个 tab」的规范入口。原来 11 个模块的 tab ✕ 都直接调 editor.js 的
-// closeEditorTab（hex / diff / office / web / vcs / proxy / bitcalc / lanzi 的
+// closeEditorTab（hex / diff / office / web / vcs / proxy / bitcalc 的
 // tab 都复用编辑器 tab 框架），于是它们全部依赖编辑器，而编辑器又要在
 // _edCloseNow 里反向调它们的收尾函数——域间回路大半从这里来。
 // 查表顺序：该类型自己登记了 close 就用它（log / harness 各有专属关闭链）；
@@ -249,8 +269,7 @@ function pathTail(p) {
     harness: 'Claude 对话',   // claude 键随 CLI 终端退役（2026-12-01 审计 P2）
     editor: '编辑器', hex: 'Hex', diff: '对比', bindiff: 'Bin对比',
     log: '日志', office: '文件', proxy: '代理', bitcalc: '计算器', vcs: '版本',
-    lanzi: 'Lanzi',   // a672：机器人/登录/额度专栏
-    web: '网页',   // a473：内网页面浏览 tab（iframe，SSO 走应用档 cookie）
+    web: '网页',   // a473：网页浏览 tab（iframe）
     shell: '终端',   // a581：本地 shell（cmd/PowerShell/Git Bash），可多开
   };
   const _GROUP_ICON = {
@@ -260,14 +279,13 @@ function pathTail(p) {
     editor: ICO16.file, hex: ICO16.hex, diff: ICO16.compare, bindiff: ICO16.compare,
     log: ICO16.log, office: ICO16.folderOpen, proxy: ICO16.gear, bitcalc: ICO16.calc,
     vcs: ICO16.branch, web: ICO16.link,
-    lanzi: '<img src="/ico/lanz.png" alt="" style="width:12px;height:12px;vertical-align:-2px;">',
   };
   const _groupOf = c => (c.meta && c.meta.kind) || 'other';
   // 第7轮盲测P5：列表/抽屉组序对齐标签栏的 sortKey 类型序（串口→SSH→日志→
   // 编辑器类→Claude→…），原来跟 connections 插入序导致"Claude 在日志前"不一致
   const _GROUP_ORDER = { serial: 0, ssh: 1, telnet: 1, shell: 1, log: 2, diff: 3, editor: 3,
     hex: 3, bindiff: 3, office: 3, bitcalc: 3, vcs: 3, note: 3, harness: 5, proxy: 6,
-    lanzi: 6, web: 7 };
+    web: 7 };
   // 用户需求：同类只开一个时不收进抽屉（平铺直达，一点即达），开第二个才收。
   // _SINGLE_KINDS = 设计上不会多开的类型（兜底：即便数量判定放宽也不收）
   // a452（审计 P1）：claude **不在**此列——后端 server.py 允许 `claude:{n}`
@@ -275,7 +293,7 @@ function pathTail(p) {
   // 多个 claude tab 永不进抽屉，tab 栏被平铺占满压成图标态。
   // R1 审计 W9：a554 起网页 tab 支持多开（buildWebPanelTab newTab），
   // 'web' 留在此集合会让多开的网页 tab 永不进抽屉（claude 同款事故）。
-  const _SINGLE_KINDS = new Set(['harness', 'bitcalc', 'proxy', 'vcs', 'lanzi']);
+  const _SINGLE_KINDS = new Set(['harness', 'bitcalc', 'proxy', 'vcs']);
   // 按当前打开的 tab 统计各 kind 数量（判定「是否独苗」）
   function _kindCount() {
     const cnt = {};
@@ -290,12 +308,16 @@ function pathTail(p) {
     }
     return cnt;
   }
-  // 平铺（不进抽屉）：独苗 kind 或单例类型
-  const _isFlat = (kind, cnt) => _SINGLE_KINDS.has(kind) || (cnt[kind] || 0) < 2;
+  // 可选功能模块的页签分组元数据经 registerTabGroup 登记（定义在本文件顶部、随 _groupMeta
+  // 一起）；下面四处查表都是「内置表优先，其次登记的元数据，最后兜底」
+  const _groupOrder = k => _GROUP_ORDER[k] ?? ((_groupMeta.get(k) || {}).order ?? 9);
+  // 平铺（不进抽屉）：独苗 kind 或单例类型（内置名单或模块自己登记 single）
+  const _isFlat = (kind, cnt) => _SINGLE_KINDS.has(kind)
+    || !!(_groupMeta.get(kind) || {}).single || (cnt[kind] || 0) < 2;
   // 用户拖过的胶囊组序（位置不变量：拖过的组永远按用户序渲染，新组按默认序附后）
   const _userGroupOrder = [];
-  const _groupLabel = k => _GROUP_LABEL[k] || '其他';
-  const _groupIcon = k => _GROUP_ICON[k] || ICO16.file;
+  const _groupLabel = k => _GROUP_LABEL[k] || (_groupMeta.get(k) || {}).label || '其他';
+  const _groupIcon = k => _GROUP_ICON[k] || (_groupMeta.get(k) || {}).icon || ICO16.file;
 
   // 用户需求：抽屉内同类 tab 排序 =「最近访问优先，其余保持打开序倒序」。
   // 打开 1..9（未访问）→ 987654321（最新打开的在前）；访问 5 → 598764321
@@ -617,7 +639,7 @@ function pathTail(p) {
       if (!groups[g]) { groups[g] = []; order.push(g); }
       groups[g].push({ pid, c });
     }
-    order.sort((a, b) => (_GROUP_ORDER[a] ?? 9) - (_GROUP_ORDER[b] ?? 9));
+    order.sort((a, b) => _groupOrder(a) - _groupOrder(b));
     let html = '';
     order.forEach(g => {
       html += `<div class="tab-overflow-group">${esc(_groupLabel(g))} · ${groups[g].length}</div>`;
@@ -778,7 +800,7 @@ function pathTail(p) {
       if (ia !== -1 && ib !== -1) return ia - ib;
       if (ia !== -1) return -1;
       if (ib !== -1) return 1;
-      return (_GROUP_ORDER[a] ?? 9) - (_GROUP_ORDER[b] ?? 9);
+      return _groupOrder(a) - _groupOrder(b);
     });
     order.forEach(g => {
       const pids = groups[g];
@@ -1043,11 +1065,11 @@ function switchTab(portId, auto) {
     // harness tab：无 xterm（纯 DOM 聊天流），切回时聚焦输入框（claude-harness.js 注入 onResumePoll）
     if (conn.meta.kind === 'harness' && typeof conn.onResumePoll === 'function')
       conn.onResumePoll();
-    // proxy / lanzi tab：切回时恢复轮询（切走时面板自己停；onResumePoll 由
-    // 各自面板注入）。a672：lanzi 是新面板，漏登记会导致切走再切回后
-    // 额度/机器人状态永久冻结。
-    if ((conn.meta.kind === 'proxy' || conn.meta.kind === 'lanzi')
-        && typeof conn.onResumePoll === 'function')
+    // 带轮询的面板（proxy / 可选模块的面板）：切回时恢复轮询（切走时面板自己停；
+    // onResumePoll 由各自面板注入）。不按类型点名——登记了 onResumePoll 的就调：
+    // a672 实锤过漏登记一种类型会让它切走再切回后状态永久冻结。harness 上面
+    // 已经调过，不重复。
+    if (conn.meta.kind !== 'harness' && typeof conn.onResumePoll === 'function')
       conn.onResumePoll();
   }
   runSwitchFollows(portId, auto, frame);
@@ -1245,7 +1267,7 @@ function _maybeResetTabOrder() {
 onPinChanged(_tabManualOrder);
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { registerTabKind, switchTab, _initTabDrag, _tabManualOrder, tabKindSpec, addSwitchGuard, addSwitchFollow, addEditorCloseGuard };
+  export { registerTabKind, registerTabGroup, switchTab, _initTabDrag, _tabManualOrder, tabKindSpec, addSwitchGuard, addSwitchFollow, addEditorCloseGuard };
 export { addTabMenuItems, onPinChanged as onTabPinChanged, runSwitchGuards, runSwitchFollows, runEditorCloseGuards, runPinListeners as runTabPinListeners, groupClose as tabGroupClose, tabMenuItems };
 export { setDefaultGroupClose as setDefaultTabGroupClose, setEditorClose, tabClose, addTabDisposed, runTabDisposed, setTabBack, takeTabBack, setEditorStatText };
 export { editorStatText, setPathTail, pathTail, extendTabKind, tabKindApi, tabDispose, _tabSetMode, _tabGetMode };

@@ -18,8 +18,8 @@
   proxy 三件套）
 - src/vcs/ doc/ editor/ res/ sys/ claude/：版本控制 / 文档 / 编辑器与代码导航 /
   资源与依赖 / 系统升级与关联 / Claude 接入
-- src/harness/ lanzi/ eventlog/：Claude 会话（含技能仓库与截图）/ Lanzi 专栏与
-  HikLink 机器人 / 会话事件溯源
+- src/harness/ eventlog/：Claude 会话（含技能仓库与截图）/ 会话事件溯源（可裁剪的
+  功能域按发行版裁剪，不在此列）
 
 本文件与 main.py、worker_app.py 是组装根：依赖全部域、自己不属于任何域；
 各域的出口清单见 src/<域>/plugin.py 的 EXPORTS（tests/test_no_deep_import.py 强制）。
@@ -76,6 +76,7 @@ _nav_keys_lock = _threading.Lock()
 import src.app_state as _st
 from src.core.registry import mount_all as _plugins_mount
 from src.core.registry import load_errors as _plugin_load_errors
+from src.core import capability as _cap   # 组装根取业务域的东西只走它（不直接 import）
 from src.app_state import (
     RES_DIR, STATE_DIR,
     _load_config, _save_config,
@@ -137,10 +138,10 @@ DEBUG_WEB_PAGE = DEBUG_CAPS
 # （v4 归一管线 a137 起唯一基准：HARNESS_V4 / __HG_V4__ 注入与 v4=0 回退
 #  通道已随批G 全量退役，前端 v4main 不再有开关）
 # Claude 子系统进程隔离（v4.0.0 串口卡顿根治，用户定调「Claude 随便占，
-# 串口不能卡」）：harness/hiklink 重负载移驻 src/worker_app.py 独立进程，
+# 串口不能卡」）：harness 等重负载移驻 src/worker_app.py 独立进程，
 # 本进程只留串口终端与轻量路由。CLAUDE_INLINE=1 回落旧单进程形态（排障）。
 # WORKER_BASE 由 main.py 拉起 worker 后回填（""=未就绪），index 注入 +
-# /api/harness、/api/lanzi 的 307 兜底重定向都在请求时读它。
+# worker 承载的接口（下方 307 兜底重定向的规则）在请求时读它。
 CLAUDE_OFFLOAD = os.environ.get("CLAUDE_INLINE") != "1"
 WORKER_BASE = ""
 # Electron 壳形态（main.py --headless 启动时置 True）：index 注入
@@ -150,9 +151,9 @@ HEADLESS_FORM = False
 # a558（SSO 锁号实锤）：真应用实例判定——main.py 入口（含打包 exe，frozen）
 # 或 worker 进程（worker_app 以 __main__ 运行时自设）。测试/临时实例
 #（python -c 起 server、pytest、python -m src.server）不带此标记 →
-# 不自启 HikLink 机器人、不自动登录 Lanz：每个临时实例原先都会带来一次
+# 不自启机器人、不自动登录内网平台：每个临时实例原先都会带来一次
 # SSO 登录 + 与常驻实例互踢（11-12 日志实锤：230 次实例自启、479 次 WS
-# 认证、43+ 次 Lanz 真实登录 → SSO 风控锁号）
+# 认证、43+ 次真实登录 → SSO 风控锁号）
 if (os.path.basename(sys.argv[0] or "") == "main.py"
         or getattr(sys, "frozen", False)
         or os.environ.get("FC_APP_BOOT") == "1"):
@@ -179,7 +180,7 @@ if not app.logger.handlers:
 # ---- 功能域插件挂载（2026-12-02 全盘模块化·积木框架，src/core/registry.py）----
 # 全部功能域的蓝图都从这里挂（11 个域、14 个插件），本文件不再手写注册。
 # process 过滤对应 CLAUDE_OFFLOAD 双进程：offload 形态主进程只挂 main 角色
-# （harness / lanzi / proxy 系驻 worker，见 src/worker_app.py）；CLAUDE_INLINE=1
+# （harness / proxy 系与可选域驻 worker，见 src/worker_app.py）；CLAUDE_INLINE=1
 # 时全部挂。单例注入、自带 register(app) 的模块都在各域 plugin 的 setup 里。
 _plugins = _plugins_mount(app, process="main" if CLAUDE_OFFLOAD else None)
 # 某个域的 plugin 坏了（发现期或挂载期）都会被隔离跳过（其余域照常挂载），
@@ -230,13 +231,11 @@ if not CLAUDE_OFFLOAD:
 else:
     _proxy_module_init = None   # start_background 用（offload 时不在本进程初始化）
 
-# HikLink 机器人积木（独立端口 8766 独立 app；POST /hiklink/robot，宿主零侵入）
-# （进程隔离时不在本进程导入——导入链会拖进 claude_harness 全家；worker 侧承载）
 
-# Claude Harness Blueprint（stream-json 界面化会话，/api/harness/*）与 Lanzi 专栏
-# 蓝图（/api/lanzi/*）已随 src/harness/plugin.py、src/lanzi/plugin.py 走插件挂载
+# Claude Harness Blueprint（stream-json 界面化会话，/api/harness/*）与其后的
+# worker 侧蓝图已随各域 plugin.py 走插件挂载
 # （process="worker"）：进程隔离（CLAUDE_OFFLOAD，v4.0.0 串口卡顿根治）下 harness
-# 与 HikLink 机器人移驻 worker 独立进程（src/worker_app.py），本进程按 process
+# 等重负载移驻 worker 独立进程（src/worker_app.py），本进程按 process
 # 过滤掉、只挂 307 兜底重定向（见文件尾 claude_worker_relay）+ 前端 workerbase.js
 # 直连；CLAUDE_INLINE=1 时上面的 load_all(None) 原位挂上（排障通道）。
 # R3 审计 B6（D6，用户拍板）：/api/* 的 404/405 全局 JSON 化——错误方法/
@@ -327,9 +326,13 @@ def start_background():
     """启动后台维护线程。"""
     # v3.5.92：附件目录自动清理（半年过期 + 1GB 上限删至 80%；挂在这里=
     # main.py 导入启动与 server.py 直跑两条路径都覆盖）
+    # 积木 2.0：组装根不直接 import 业务域，经能力表取——res 域不在、或它的插件没
+    # 起来就是查不到，跳过（留着的直接 import 逐条登记在
+    # tests/test_server_is_pure_assembly.py 的基线里）
     try:
-        from src.res.data_hygiene import start as _dh_start
-        _dh_start()
+        _dh = _cap.lookup("res", "data_hygiene")
+        if _dh is not None:
+            _dh.start()
     except Exception:
         pass
     # a602：凭据小文件镜像到 home（防「先删旧包再解压」把 data/ 连同凭据删掉）。
@@ -337,8 +340,9 @@ def start_background():
     # FC_APP_BOOT 门：测试/临时实例（pytest、python -c）不得写用户 home。
     if os.environ.get("FC_APP_BOOT") == "1":
         try:
-            from src.sys.cred_mirror import start as _cm_start
-            _cm_start()
+            _cm = _cap.lookup("sys", "cred_mirror")
+            if _cm is not None:
+                _cm.start()
         except Exception:
             pass
 
@@ -358,31 +362,14 @@ def start_background():
         except Exception as e:
             import logging
             logging.getLogger("claude_proxy").warning("proxy_module_init 失败: %s", e)
-    # v2.2.2：机器人重启自恢复——登录凭据持久在 session 文件，重启后状态
-    # 接口照报「已登录」，但 ensure_started 只在登录那一刻被调，bot 不会跟
-    # 着复活（同事机实锤：登录成功机器人注册出来，重启工具后「未运行」且
-    # 平台侧永远离线）。有凭据就后台拉起，幂等且失败只记日志不弹窗。
-    # （进程隔离时 bot 在 worker——自恢复随迁 worker_app.main，本进程不起）
-    # a558：再加 FC_APP_BOOT 门——测试/临时实例导入 server（CLAUDE_INLINE=1
-    # 场景常见）不得拉起 bot，与常驻实例互踢（SSO 锁号防线）
+    # 启动后置钩子：各域在模块导入时向 registry 登记「进程起来一段时间后要做的
+    # 事」（延迟自恢复之类），本进程不点名任何域——域不在就没有登记。
+    # 【只在单进程形态（CLAUDE_INLINE=1）跑】进程隔离时那些域活在 worker，钩子
+    # 由 worker_app.main 起。FC_APP_BOOT 门：测试 / 临时实例导入 server（inline
+    # 场景常见）不起钩子——a558 实锤过临时实例的自恢复会与常驻实例互踢
     if not CLAUDE_OFFLOAD and os.environ.get("FC_APP_BOOT") == "1":
-        def _bot_restore():
-            time.sleep(8)   # 让端口/网络就绪，避开启动高峰
-            try:
-                from src.lanzi import bot as hb
-                # 机器人只认凭证登录（SSO 自动注册已退役）：没凭证就别调
-                # ensure_started，否则每次开机刷一行「启动自恢复失败」
-                if hb.is_manual_mode():
-                    ok, msg = hb.ensure_started()
-                    import logging
-                    logging.getLogger("lanzi.bot").info(
-                        "启动自恢复机器人: %s (%s)", "成功" if ok else "失败", msg)
-            except Exception as e:
-                import logging
-                logging.getLogger("lanzi.bot").warning(
-                    "启动自恢复机器人异常: %s", e)
-        threading.Thread(target=_bot_restore, daemon=True,
-                         name="hiklink-bot-restore").start()
+        from src.core import registry as _reg
+        _reg.start_boot_hooks()
 
 
 @app.before_request
@@ -470,7 +457,7 @@ def index():
         # 进程可能还是旧代码——新 workerbase 若把 proxy 族改写到旧 worker
         # （只带 harness）就是全 404（用户实锤「API配置全不显示/代理一直
         # 检测中」）。旧后端不认此占位符→字面量残留→workerbase 只改写
-        # harness/hiklink，与旧后端实际承载精确对齐。占位符与变量名
+        # harness 与可选域，与旧后端实际承载精确对齐。占位符与变量名
         # __HG_WFAM__ 刻意不同名——同名 replace 会连变量名一起吃掉
         # （__HG_V4FLAG__ 同款坑，a99F 实测再踩一次）
         # __HG_DBGF__：debug 页标志（DEBUG_WEB=1 注入 '1'，正式版空串）——
@@ -623,7 +610,7 @@ def _is_skip_logged(path):
 
 
 # ---- 主进程 werkzeug 访问日志降噪（2026-11-24 设计书）：只吞 307+轮询族 ----
-# 前端/壳对 worker 族的轮询（lanzi/proxy/harness 版本）每 30s 一对，每条
+# 前端/壳对 worker 族的轮询（proxy/harness 等）每 30s 一对，每条
 # 307 转发都刷一行 werkzeug 访问日志（实测 800 条日志里 240 条是它）。
 # 判据必须**带状态码**：只跳过 code==307 且路径命中轮询族的行——请求照常
 # 转发，404/500/503 一条不少（同路径将来出错必须能看见）。不走
@@ -1048,8 +1035,12 @@ def api_theme():
     # 截图全局热键（v2.3.12 设置页配置项）：值形如 'f1'/'ctrl+alt+a'/''（禁用）。
     # 先热替换注册（同步探测占用给前端即时反馈），成功才落 config。
     if "snip_hotkey" in data:
-        import src.harness.snip as _snip
         val = str(data["snip_hotkey"] or "").strip().lower()
+        # 截图模块经能力表取（积木 2.0：组装根不直接 import 业务域）：harness 域不在、
+        # 或它的主进程插件没起来，就改不了热键
+        _snip = _cap.lookup("harness", "snip")
+        if _snip is None:
+            return jsonify({"ok": False, "err": "截图模块没有加载，改不了热键"}), 400
         ok, err = _snip.set_hotkey(val)
         if not ok:
             return jsonify({"ok": False, "err": err}), 400
@@ -1251,7 +1242,7 @@ def ai_perf():
 
 
 if not CLAUDE_OFFLOAD:
-    pass   # a672：HikLink/额度端点已并入 lanzi 蓝图（上方已注册）
+    pass   # a672：内网域的端点已并入它自己的蓝图（上方经插件挂载）
 else:
     # ---- Claude worker 兜底重定向（307 保方法保 body）----
     # 前端已由 workerbase.js 直连 worker，这里只兜本机子进程（audit-hook /

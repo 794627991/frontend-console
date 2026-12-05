@@ -1,14 +1,14 @@
 ﻿# -*- coding: utf-8 -*-
 """Claude Proxy 合入模块（原 D:/AI/proxy 独立工具，tkinter 版去 GUI 平移）。
 
-链路：Claude Code → 18788(billion-context 压缩，/bili/ URL 前缀代理) → 37349(重试代理) → lanz.hikvision.com
+链路：Claude Code → 18788(billion-context 压缩，/bili/ URL 前缀代理) → 37349(重试代理) → 上游网关
 （a201 前：8787 headroom 压缩，已退役——用户拍板"headroom 实际根本不用了，直接顶掉"）
 
 组件（全部从 claude_proxy_gui_headroom.pyw 平移，去 tkinter）：
 - BaseUrlManager     读写 ~/.claude/settings*.json 的 ANTHROPIC_BASE_URL（原子写原样保留）
 - ProxyController    重试代理生命周期（core.create_server + daemon 线程）
 - BiliController billion-context 压缩层子进程托管（18788；a201 前为 headroom 8787）
-- （额度/登录/机器人已迁 src/lanzi/，本模块只管重试代理与压缩层）
+- （本模块只管重试代理与压缩层）
 - proxy_bp           Flask 蓝图：/api/proxy/* 给前端面板
 - 状态/操作供 Electron 托盘菜单直接 fetch（旧自绘托盘菜单已随 P4 退役）
 
@@ -58,21 +58,31 @@ def _replace_retry(src, dst):
 # （settings.json env.ANTHROPIC_BASE_URL 的非代理值）。切代理前记忆并持久化到
 # proxy_state.json，停止/退出/启动自愈恢复记忆值；代理入口 = 本地端口 + 直连
 # 地址的路径（转发路径原样透传，只换 host:port，两边天然对齐）。
-# DEFAULT_DIRECT_URL 仅在记忆与当前值都拿不到时兜底。
+# _default_direct_url() 仅在记忆与当前值都拿不到时兜底。
 # v4.0.0-a201：压缩层换代——headroom（headroom-ai，8787）退役，换
 # billion-context（bili，模型驱动分层压缩，https://github.com/ranxianglei/
 # billion-context，MIT+署名条款：产品须可见标注）。链路不变思路：
-# Claude Code → bili(18788，/bili/ URL 前缀代理) → 37349(重试代理) → lanz。
+# Claude Code → bili(18788，/bili/ URL 前缀代理) → 37349(重试代理) → 上游网关。
 # base_url = PROXY_URL（bili 入口+/bili/+retry 绝对 URL——bili 是 URL 前缀
 # 模式，上游编在地址里，不经环境变量）
 def _bili_url():
     """bili 入口 base_url：/bili/ 前缀 + 重试代理【完整地址含网关路径】。
     对抗审 a206A P0 实锤（echo 探针实证）：bili 对 /bili/<upstream> 之后
     的路径逐字透传不补前缀——原常量裸写 37349 丢了 /v3/anthropic/model，
-    CC 请求会打到 lanz 的 HTML 页（API 全量不可用）。且上游随方案切换可
+    CC 请求会打到网关的 HTML 页（API 全量不可用）。且上游随方案切换可
     变，必须函数化（_retry_url 运行时求值），不能是模块级常量"""
     return "http://127.0.0.1:%d/bili/%s" % (BILI_PORT, _retry_url())
-DEFAULT_DIRECT_URL = "http://lanz.hikvision.com/v3/anthropic/model"
+
+
+def _default_direct_url():
+    """直连的兜底 base_url（_direct_url 的第 ④ 级）：模型网关（可裁剪域的 gateway
+    模块）在就是它；不在（对外发行版）时是 Claude 官方端点——与 harness 的
+    claude_default.default_base_url 同一口径。网关地址不写死在本模块：它是发行版
+    开关要裁掉的东西。本模块跑在 worker，查表在函数内。"""
+    gw = _cap.lookup("lanzi", "gateway")
+    return gw.BASE_URL if gw else core.PUBLIC_BASE_URL
+
+
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 37349
 
@@ -291,7 +301,7 @@ def _direct_url():
     ① settings 当前非代理值（最新——覆盖「代理运行中用户改了 BASE_URL」）
     ② proxy_state.json 记忆（切代理前落盘）
     ③ active 配置方案快照的 base_url（①② 都断时的真源，旧版残留场景）
-    ④ DEFAULT 兜底（连方案都没有——首次使用）"""
+    ④ _default_direct_url() 兜底（连方案都没有——首次使用）"""
     cur = _bmgr.read_current_url()
     if cur and not _is_own_proxy_url(cur):
         return cur
@@ -301,7 +311,7 @@ def _direct_url():
     u = _profile_direct_url()
     if u and not _is_own_proxy_url(u):
         return u
-    return DEFAULT_DIRECT_URL
+    return _default_direct_url()
 
 
 def _retry_url():
@@ -316,7 +326,7 @@ def _upstream_of(url):
     sp = urlsplit(url)
     scheme = (sp.scheme or "http").lower()
     port = sp.port or (443 if scheme == "https" else 80)
-    return sp.hostname or urlsplit(DEFAULT_DIRECT_URL).hostname, port, scheme
+    return sp.hostname or urlsplit(_default_direct_url()).hostname, port, scheme
 
 
 # ---- ProxyController（GUI:400-464 平移，本来就纯线程零 tkinter）---------
@@ -542,7 +552,7 @@ def _detect_bili_cmd():
         why = "node 检测失败: %s" % e
     return None, None, (
         "billion-context 不可用（%s）。内置方案：用 .fcpk 资源包安装"
-        "（含 Node 运行时+依赖全量，内网零外联）；或自装 Node ≥22 后 "
+        "（含 Node 运行时+依赖全量，离线可用）；或自装 Node ≥22 后 "
         "npm install -g billion-context" % why)
 
 BILI_NODE, BILI_ENTRY, BILI_ERR = _detect_bili_cmd()
@@ -754,7 +764,7 @@ class BiliController:
 _bmgr = BaseUrlManager()
 _ctl = ProxyController()
 _bili = BiliController()
-# a672：额度/登录/负载状态全部迁到 src.lanzi.state（与代理转发零耦合）
+# 额度/登录/负载状态不在本模块（a672 迁出，与代理转发零耦合）
 
 _autoswitched = False    # 工具自动改过 base_url → 退出时回滚直连
 _bili_switching = False
@@ -1047,7 +1057,7 @@ def _bump_repoint_epoch():
 
 # ---- 方案切换 in-flight 保护（用户定调：后台没稳定前禁止再切方案）----
 # 快速连点切方案时多个 worker 竞态，曾出现「新 token + 旧上游」错配终态
-# （lanz token 打智谱网关 → Claude 卡死）。保护：apply 前查 in-flight，
+# （一家网关的 token 打另一家网关 → Claude 卡死）。保护：apply 前查 in-flight，
 # 未稳定一律 409 拒绝；worker 全部收尾（含 headroom 重拉）才放行。
 _switch_busy = {"n": 0, "ts": 0.0}
 _switch_busy_lock = threading.Lock()
@@ -1302,7 +1312,7 @@ def ensure_direct_if_proxy_down(origin="startup"):
 
 def proxy_module_init():
     """server.py start_background 时调（不自动启动代理——按需启动）：
-    读记忆的压缩模式/CCR；启动自愈；建额度 worker。"""
+    读记忆的压缩模式/CCR；唤醒可裁剪域的常驻 worker（域不在时跳过）。"""
     global _bili_mode, _ccr
     # 对抗审 a206A P0 实锤：a201 机械替换时删了赋值行没换新——load 结果
     # 成死存储，_bili_mode 恒 None：记忆 off 被静默反转、CCR 开关失灵、
@@ -1312,15 +1322,15 @@ def proxy_module_init():
     # v2.26：启动自愈已移除（用户定）——自愈只发生在「启动 claude 会话前」
     # （HarnessSession.start → ensure_direct_if_proxy_down），且以代理实际
     # ping 不通为前提；工具启动不代劳，避免误判用户刻意的 base_url 状态。
-    # a558（SSO 锁号实锤）：额度 worker 自动登录与代理自启只发生在真应用
+    # a558（SSO 锁号实锤）：内网域的 worker 自动登录与代理自启只发生在真应用
     # 实例（FC_APP_BOOT）。测试/临时实例（python -c 起 server、pytest
-    # 导入）原先每次都自动登 Lanz——11-12 一天 43+ 次真实 SSO 登录触发
+    # 导入）原先每次都自动登内网平台——11-12 一天 43+ 次真实 SSO 登录触发
     # 风控锁号。无凭据唤醒路径不受影响（首次 POST /credentials 才建）
     if os.environ.get("FC_APP_BOOT") == "1":
-        # 额度 worker（有凭据自动登录；无凭据建了等 POST 唤醒）
+        # 内网域的常驻 worker（有凭据自动登录；无凭据建了等 POST 唤醒）；域不在时跳过
         try:
-            _lanzi = _cap.lookup("lanzi", "api")
-            _lanzi.ensure_worker()
+            _facade = _cap.lookup("lanzi", "api")
+            _facade.ensure_worker()
         except Exception:
             pass
         # headroom /stats 缓存线程（代理运行时 5s 拉，status 只读缓存）
@@ -1356,7 +1366,7 @@ def _atexit_rollback():
 
 def proxy_shutdown(force_rollback=False):
     """真退出链（main.py _do_real_cleanup 调，幂等）：
-    停额度 worker → 停统计线程 → headroom → 重试代理 → base_url 回滚。
+    停可裁剪域的 worker → 停统计线程 → 压缩层 → 重试代理 → base_url 回滚。
     （托盘归 Electron 主进程，后端不再管 tooltip/菜单。）"""
     global _shutdown_done, _autoswitched
     if _shutdown_done:
@@ -1364,8 +1374,8 @@ def proxy_shutdown(force_rollback=False):
     _shutdown_done = True
     _tip_stop.set()
     try:
-        _lanzi = _cap.lookup("lanzi", "api")
-        _lanzi.shutdown()
+        _facade = _cap.lookup("lanzi", "api")
+        _facade.shutdown()
     except Exception:
         pass
     # 对抗审 a206A P2：回滚先行——原顺序先停 bili（proc.wait 可达 5s）再回
@@ -1531,15 +1541,15 @@ def _status_payload():
                          "log": _bili_inst["log"][-12:]},
         "bili_stats": _bili_stats_cache,
     }
-    # a672：额度/登录/负载字段全部由 lanzi 门面提供（与代理职责分离）
-    try:
-        _lanzi = _cap.lookup("lanzi", "api")
-        data.update(_lanzi.status_payload())
-    except Exception:
-        # 额度模块异常不能拖死代理 status（面板命脉）：给最小兜底字段，
-        # 前端据此显示「额度不可用」而不是报错
-        data.update({"has_credentials": False, "model_loads_supported": False,
-                     "lanz_active": False})
+    # a672：额度/登录/负载字段全部由内网域的门面提供（与代理职责分离）。域不在时
+    # 没有这些字段（也没有谁读它们）；域在但它的 status 抛错时不能拖死代理 status
+    # （面板命脉）——给它自己声明的最小兜底字段（FALLBACK_STATUS），字段名不写在本模块
+    _facade = _cap.lookup("lanzi", "api")
+    if _facade is not None:
+        try:
+            data.update(_facade.status_payload())
+        except Exception:
+            data.update(getattr(_facade, "FALLBACK_STATUS", None) or {})
     return data
 
 
@@ -1650,6 +1660,6 @@ def _api_ccr():
     return jsonify({"ok": ok, "msg": msg})
 
 
-# a672：额度/凭据端点已迁到 /api/lanzi/*（src/lanzi/routes.py）
+# a672：额度/凭据端点已迁到内网域自己的蓝图
 
 

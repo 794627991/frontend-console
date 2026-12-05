@@ -274,10 +274,18 @@ _MIGRATE_REBIND = (
     ("src.harness.meta", "_META_FILE", "claude_harness.json"),
     ("src.harness.consts", "_UPLOAD_DIR", "harness_uploads"),
     ("src.harness.routes", "_UPLOAD_DIR", "harness_uploads"),
-    ("src.lanzi.state", "CRED_PATH", "lanz_credentials.json"),
-    ("src.lanzi.bot", "DATA_DIR", ""),
     ("src.net.proxy", "DATA_DIR", ""),
     ("src.net.proxy_usage", "DATA_DIR", ""),
+)
+# 可裁剪域（lanzi）的补绑不由迁移函数直接 import，走 app_state.register_data_dir_rebind
+# 登记：该域的模块**已在本进程加载**（= 导入时已登记）才会发生、也才要求发生。
+# 模块在不在由触发器如实上报（optional_loaded），判定两头都查（该发生没发生 /
+# 没加载却凭空出现）。
+_MIGRATE_REBIND_OPTIONAL = (
+    ("src.lanzi.state", "CRED_PATH", "lanz_credentials.json"),
+    ("src.lanzi.state", "MARKS_PATH", "lanz_login_marks.json"),
+    ("src.lanzi.bot", "DATA_DIR", ""),
+    ("src.lanzi.bot", "SESSION_PATH", "hiklink_session.json"),
 )
 
 
@@ -296,11 +304,11 @@ def _resp_json(resp):
         return code, {"_raw": str(raw)[:200], "_parse_err": "%s: %s" % (type(_e).__name__, str(_e)[:120])}
 
 
-def _rebound_names(new):
+def _rebound_names(new, table=_MIGRATE_REBIND):
     """迁移跑完后读回：哪些 (模块.属性) 已指向 new（= 那条补绑发生了）。
     目标域被挪走时模块都不在 sys.modules，rebind 为空。"""
     out = []
-    for mod, attr, fname in _MIGRATE_REBIND:
+    for mod, attr, fname in table:
         m = sys.modules.get(mod)
         if m is None:
             continue
@@ -334,8 +342,14 @@ def t_data_migrate_rebind(st, app, client):
     # 读回补绑的证据：迁移把「哨兵串」覆盖成了新目录下的对应路径——哪个模块的
     # 属性指向 new 了，哪条补绑就发生了（目标域被挪走时模块都不在，rebind 为空）。
     rebind = _rebound_names(new)
+    # 可裁剪域：只读回「已在本进程加载」的模块（加载 = 导入时已向 app_state 登记补绑）；
+    # 域被挪走时模块不在，两项都为空
+    optional_rebind = _rebound_names(new, _MIGRATE_REBIND_OPTIONAL)
+    optional_loaded = sorted({mod for mod, _a, _f in _MIGRATE_REBIND_OPTIONAL
+                              if sys.modules.get(mod) is not None})
     return {"code": code, "ok": body.get("ok"), "err": str(body.get("err") or "")[:150],
-            "rebind": rebind}
+            "rebind": rebind, "optional_rebind": optional_rebind,
+            "optional_loaded": optional_loaded}
 
 
 TRIGGERS = {

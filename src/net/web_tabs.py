@@ -15,7 +15,7 @@ from flask import Blueprint, jsonify, request
 # （pointerdown/keydown）则拦截。浏览器 auto sign-in 无手势必被拦；
 # 用户真实点击/回车天然带手势不受影响。
 _ANTI_AUTOSIGNIN_JS = (
-    "// a582（内网方案·根因3）：原 var g=0 使 Date.now()-0 恒>3000 →"
+    "// a582（根因 3）：原 var g=0 使 Date.now()-0 恒>3000 →"
     "// 所有提交（含 cookie 自动登录）全被拦 = 登录态记忆失效。"
     "// 语义=最近 3 秒内无手势才拦（自动签到防护不变）"
     "(function(){var g=Date.now();"

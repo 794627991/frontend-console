@@ -172,6 +172,39 @@ def test_worker_restart_is_ordered_after_save_before_delete(mig):
     assert seen["runtime_switched"] is False            # 运行时尚未切换
 
 
+def _same(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def test_migrate_rebinds_the_trimmed_domain_through_the_registry(mig):
+    """可裁剪域（lanzi）的路径补绑走 app_state 的登记（迁移函数不再直接 import 它——
+    对外版零残留，2026-12-05）：inline 形态里真走一遍迁移路由，域模块里按值固化的
+    路径必须跟着指到新目录——凭据 / 登录标记 / 机器人数据目录与会话文件。"""
+    import src.lanzi.state as lz
+    import src.lanzi.bot as bot
+    new = mig["new"]
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True, body
+    assert _same(lz.CRED_PATH, str(new / "lanz_credentials.json")), lz.CRED_PATH
+    assert _same(lz.MARKS_PATH, str(new / "lanz_login_marks.json")), lz.MARKS_PATH
+    assert _same(bot.DATA_DIR, str(new)), bot.DATA_DIR
+    assert _same(bot.SESSION_PATH, str(new / "hiklink_session.json")), bot.SESSION_PATH
+
+
+def test_migrate_rebind_of_trimmed_domain_comes_only_from_the_registry(mig, monkeypatch):
+    """对照：把补绑登记清空再迁移，域模块的路径原地不动——证明上一条是登记在起作用，
+    不是迁移函数或别处顺手改的。"""
+    import src.lanzi.state as lz
+    import src.lanzi.bot as bot
+    new = mig["new"]
+    before = (lz.CRED_PATH, lz.MARKS_PATH, bot.DATA_DIR, bot.SESSION_PATH)
+    monkeypatch.setattr(st, "_DATA_DIR_REBINDS", [])
+    code, body = _migrate(new)
+    assert code == 200 and body["ok"] is True, body
+    assert (lz.CRED_PATH, lz.MARKS_PATH, bot.DATA_DIR, bot.SESSION_PATH) == before
+    assert st.DATA_DIR == str(new), "迁移本身照常生效（只少了那条补绑）"
+
+
 def test_keystore_copy_failure_in_subdir_aborts_migration(mig, monkeypatch):
     """子目录里的证书/私钥拷失败不能当「尽力复制」跳过——旧目录随后会被删，
     那等于私钥静默丢失。（2026-11-23 总审计 F3：根级补了严格校验，子目录没补）"""

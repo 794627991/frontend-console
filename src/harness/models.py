@@ -9,7 +9,7 @@ log = logging.getLogger(__name__)
 # ---- from claude_harness.py:759 (_models_cache) ----
 
 
-# ---- 可选模型列表（读 ~/.claude/settings.json env 的 LANZ 映射）----
+# ---- 可选模型列表（读 ~/.claude/settings.json env 的 ANTHROPIC_* 模型键）----
 # 按文件 mtime 失效缓存：配置方案切换（/api/claude/profiles/apply 整份
 # 写回 settings.json）后必须能立刻看到新模型映射——旧实现进程生命周期内
 # 只读一次，用户实测「切了配置方案模型下拉不刷新，重启工具才生效」。

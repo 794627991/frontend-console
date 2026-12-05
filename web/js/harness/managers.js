@@ -51,7 +51,7 @@ import { hgModalTrack } from './modal.js';
         <label class="hg-vision-prompt-lab">多模态模型名单（逗号分隔，模型下拉的识图标记以此为准；名单外的模型一律走 MCP 识图通道）
           <input autocomplete="off" name="hg_v_mm" class="hg-vision-mm" data-hg-v-mm spellcheck="false"
                  value="${esc((cfg.mm_extra || []).join(', '))}"
-                 placeholder="如：glm-5.3 flash, Lanz-Medium-V（前缀匹配，填一个即可覆盖其 [1M] 变体）" name="hg_v_mm"></label>
+                 placeholder="如：glm-4.6, claude-sonnet-4-5（前缀匹配，填一个即可覆盖其 [1M] 变体）" name="hg_v_mm"></label>
         <label class="hg-vision-prompt-lab">识图提示词（作为识图请求的 system）
           <textarea name="hg_v_prompt" class="hg-vision-prompt" data-hg-v-prompt spellcheck="false"></textarea></label>
         <div class="hg-modal-acts"></div></div>`;

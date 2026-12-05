@@ -17,11 +17,11 @@ import { smartOpen } from '../core/file-open.js';
   const _deadRuns = new Set();
   // a571：首次建库「确认弹窗 → 调整范围…」时带过去的一次性推荐结果，
   // 由 _scopeRow 消费（免一次 20~60 秒重扫）。
-  // a572（内网评审 F1）：必须绑定工程根——原来是裸对象，任何失败路径
+  // a572（评审 F1）：必须绑定工程根——原来是裸对象，任何失败路径
   // （409 / 探测失败 / 切目录）都会让它常驻，并在**下一个任意工程**被消费，
   // 把 A 的推荐灌进 B 的树、甚至覆盖 B 已落盘的配置。现在存 {path, rec}。
   let _pendingRec = null;
-  // a572（内网评审 F6）：`ask_tier` 选「重新配置」后，面板建好要自动开树。
+  // a572（评审 F6）：`ask_tier` 选「重新配置」后，面板建好要自动开树。
   // a573（第 2 轮审计 #2）：与 `_pendingRec` 同类，必须绑定工程根——原为裸
   // 布尔，置位后若 `_renderState` 早退（探测失败/无代码/面板已关）就常驻，
   // 会在**下一个任意工程**的面板上自动跑一次 20~60 秒推荐并弹树。
@@ -30,7 +30,7 @@ import { smartOpen } from '../core/file-open.js';
   // 原实现写入端取 `#navIdxPanel`（外层 ov）、读取端用 `card`（内层 .dd-cur），
   // 两个不同对象 -> 恒为 0，3 秒保留从未生效。改模块级统一读写。
   let _txtHoldUntil = 0;
-  // a572（内网评审 F4）：弹窗「已弹过」标志——模块级、按后端 started 判轮次。
+  // a572（评审 F4）：弹窗「已弹过」标志——模块级、按后端 started 判轮次。
   // 原为 `_renderProgress` 的闭包局部，同目录重开面板会重置 -> 叠出多个同 id
   // 弹窗，清理只删第一个，剩余成为全屏孤儿遮罩。
   const _navAskSeen = { started: 0, tier: false, scope: false };
@@ -55,7 +55,7 @@ import { smartOpen } from '../core/file-open.js';
   }
   function _sameRoot(a, b) { return _normRoot(a) === _normRoot(b); }
 
-  // a572（内网评审 F1）：`_pendingRec` 的所有失败/早退路径统一清理。
+  // a572（评审 F1）：`_pendingRec` 的所有失败/早退路径统一清理。
   // 只有工程根匹配的才真正丢弃（别的工程的挂起项不能因本工程失败而被清）。
   function _dropPendingRec(path) {
     if (_pendingRec && _sameRoot(_pendingRec.path, path)) {
@@ -274,7 +274,7 @@ import { smartOpen } from '../core/file-open.js';
       return;
     }
     const cands = j.candidates;
-    // a428（内网报告 问题5）：局部变量降级提示——ctags 不索引函数内局部
+    // a428（评审 问题5）：局部变量降级提示——ctags 不索引函数内局部
     // 变量，全是同名 struct member 时不自动跳（原跳到无关头文件误导）
     if (j.mode === 'ambiguous-local') {
       showBanner((j.err || '可能为函数内局部变量') + '——已弹候选列表', 3500);
@@ -880,7 +880,7 @@ import { smartOpen } from '../core/file-open.js';
   function _closePanel(cancelIfAsking, closingPath, dropPending) {
     if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
     if (_navClockTimer) { clearInterval(_navClockTimer); _navClockTimer = null; }
-    // a572（内网评审 F2）：只有「弹窗的所属工程 === 正在关的工程」时才允许
+    // a572（评审 F2）：只有「弹窗的所属工程 === 正在关的工程」时才允许
     // 摘除并取消任务。原来只判 cancelIfAsking——用户关 B 的面板会把 A 正在
     // 等作答的 tier 弹窗删掉、并替 A 发 /api/nav/cancel，A 的建库被静默终止。
     // a576（第 1 轮审计·低-2）：closingPath 缺失时**不再**兜底放行。原来
@@ -1006,10 +1006,10 @@ import { smartOpen } from '../core/file-open.js';
     return sel;
   }
 
-  // a398（内网报告档B + 用户令：手动指定目录多选 UI 要做好、支持子目录）：
+  // a398（评审档B + 用户令：手动指定目录多选 UI 要做好、支持子目录）：
   // 收录范围行——检测到的配置展示 + 档位下拉 + 导入 JSON + 目录树多选。
   // 返回 div；当前选择经 card._scopeSel 闭包交给 _startBuild
-  // a398（内网报告档B + 用户令：手动指定目录多选 UI 要做好、支持子目录）：
+  // a398（评审档B + 用户令：手动指定目录多选 UI 要做好、支持子目录）：
   // 收录范围行——检测到的配置展示 + 档位下拉 + 导入 JSON + 目录树多选 +
   // 清除已存。a398 审计#1（P0 XSS）：配置名一律 textContent，绝不拼
   // innerHTML；#9：下拉活性——载荷每次按下拉现值组装，导入/手选挂
@@ -2446,7 +2446,7 @@ import { smartOpen } from '../core/file-open.js';
   // a431：白名单覆盖率偏低时的建库方式选择弹窗——把实际数据显示给用户，
   // 由用户决定「只收白名单」还是「全量收源码」，不再由代码写死阈值行为。
   function _askTierDialog(info, txt, path, rid) {
-    // a572（内网评审 F4）：单实例守卫——重开面板会新建一份 _renderProgress
+    // a572（评审 F4）：单实例守卫——重开面板会新建一份 _renderProgress
     // （原 `_tierAsked` 是它的闭包局部），同一个 id 会叠出多个元素，而清理用
     // getElementById 只删文档序第一个，其余成为 z=10050 的全屏孤儿遮罩。
     const _prev = document.getElementById('navTierDialog');
@@ -2553,7 +2553,7 @@ import { smartOpen } from '../core/file-open.js';
   // 用户可直接「按推荐建库」，或「调整范围…」——后者走 reconfigure 取消路径，
   // 直接打开已有的三态树（_scopePick），用户在树上改完再点「建立索引」。
   function _askScopeDialog(rec, txt, path, rid) {
-    // a572（内网评审 F4）：单实例守卫，同上。
+    // a572（评审 F4）：单实例守卫，同上。
     const _prev = document.getElementById('navScopeConfirm');
     if (_prev && _prev.parentNode) _prev.parentNode.removeChild(_prev);
     const ov = document.createElement('div');
@@ -2786,7 +2786,7 @@ import { smartOpen } from '../core/file-open.js';
     card.appendChild(btns);
     let _rowByKey = {};   // a424：进度行 key -> DOM 节点（同类日志原地刷新）
     let _lastSeq = 0;     // a424：按 seq 增量拉取（后端裁剪后下标不再错位）
-    // a572（内网评审 F4）：`_tierAsked` 原为**闭包局部**——同一目录重开面板
+    // a572（评审 F4）：`_tierAsked` 原为**闭包局部**——同一目录重开面板
     // 会新建一份 `_renderProgress`，标志重置为 false，于是同一个 id 又弹一个。
     // 改用模块级 `_navAskSeen`，按后端下发的 `started`（任务启动时刻）判定
     // 是否换了一轮任务：换了才重置，同一任务内重开面板不再重复弹。

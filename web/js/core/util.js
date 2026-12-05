@@ -597,6 +597,16 @@ async function apiPost(path, body, opt) {
     return { ok: false, j: null };
   }
 }
+// 可选功能模块的排序桶登记：pid 前缀（含冒号）→ 桶号。核心不认识的可选类型（发行版
+// 可裁剪的模块）经 tabs.js 的 registerTabGroup 一并登记，标签栏排序与 ⋮ 列表 /
+// 抽屉的组序同源。同前缀重复登记 = 覆盖；桶号不是有限数字按 9（排最后）。
+const _sortBuckets = new Map();
+function registerSortBucket(prefix, bucket) {
+  if (typeof prefix !== 'string' || !prefix.endsWith(':'))
+    throw new Error('[util] registerSortBucket: 前缀要以冒号结尾（页签类型名加冒号）');
+  const b = Number(bucket);
+  _sortBuckets.set(prefix, Number.isFinite(b) ? b : 9);
+}
 // 连接排序：串口[0] < SSH[1] < 日志[2] < 编辑器[3] < claude[4]，同类内按自然序
 function sortKeyFn(pid) {
   const m = /^COM(\d+)$/i.exec(pid);
@@ -611,7 +621,12 @@ function sortKeyFn(pid) {
   if (pid.startsWith('vcs:')) return [3, pid];      // 版本控制：编辑器类桶（a435）
   if (pid.startsWith('web:')) return [8, pid];      // 网页：独立桶（a473 审计修，与抽屉分组序对齐）
   if (pid.startsWith('proxy:')) return [6, pid];    // 代理面板：最后
-  if (pid.startsWith('lanzi:')) return [6, pid];    // Lanzi 专栏：与代理同桶（a672）
+  // 可选功能模块登记过的前缀（内置类型都排在前面的显式分支里）
+  const ci = pid.indexOf(':');
+  if (ci > 0) {
+    const b = _sortBuckets.get(pid.slice(0, ci + 1));
+    if (b !== undefined) return [b, pid];
+  }
   return [1, pid];  // SSH：字典序
 }
 
@@ -723,4 +738,4 @@ export function set_aiSse(v) { aiSse = v; return v; }
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { $, _HK, _fmtSize, _pxFnum, _pxTok, _dropZoneOf as fcDropZoneOf, activePortId, connections };
 export { esc, showBanner, termArea, tabs, aiSse, portList, notifyTask, notifyTaskDone };
-export { hkMatch, sortKeyFn, _dropZoneOf, apiPost, fmtTs, notifyPop, _notifyDismiss };
+export { hkMatch, sortKeyFn, registerSortBucket, _dropZoneOf, apiPost, fmtTs, notifyPop, _notifyDismiss };

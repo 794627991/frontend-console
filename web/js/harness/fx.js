@@ -118,7 +118,7 @@ import { _hgSpinShow } from './reducer.js';
     const mname = _hgCtxMname(sid);
     // v2.27.16：记忆窗口带模型归属校验（renderCtxRing 同款）——旧记录无
     // model 字段或与当前模型不符 → 丢弃窗口值，按模型名重推，防 [1M] 会话
-    // 残留的 1M 分母跟着小窗口模型走（Lanz-Auto 虚报 /1000.0K）。
+    // 残留的 1M 分母跟着小窗口模型走（某些网关模型虚报 /1000.0K）。
     // a430：只有「双方都有名字且不相等」才算不符。mname 为空是常态
     // （settings.json 没配模型映射 + 会话 meta.model 为 null，纯默认 CLI
     // 环境即如此），此时归属**未知**，不能当不符——否则合法读数被判坏

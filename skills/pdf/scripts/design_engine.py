@@ -1501,7 +1501,7 @@ import re
 # 字体栈（2026-11-30 自审 E-3）：默认只用本机字体、不联网。Windows 上中文落在微软雅黑 /
 # 黑体、西文落在 Segoe UI / Times New Roman，宋体做衬线；排在前面的名字（Inter、Noto、
 # Playfair…）本机装了就会直接用，没装就顺延。只有 --web-fonts 才换回上游那套并从
-# Google Fonts 加载——那是渲染阻塞资源，内网里首次打开会超时。
+# Google Fonts 加载——那是渲染阻塞资源，离线时首次打开会超时。
 FONT_STACKS_LOCAL = {
     "sans": "'Segoe UI', 'Microsoft YaHei', 'SimHei', 'PingFang SC', 'Hiragino Sans GB', "
             "'Noto Sans SC', 'Helvetica Neue', Arial, 'Apple Color Emoji', 'Segoe UI Emoji', "
@@ -2587,7 +2587,7 @@ def render_component(comp):
 def compile_blueprint(json_path, output_html_path, web_fonts=False):
     """Reads the LLM JSON blueprint and generates the final poster.html.
 
-    web_fonts=False（默认）：只用本机字体，HTML 里不引任何外链字体，内网也能渲染。
+    web_fonts=False（默认）：只用本机字体，HTML 里不引任何外链字体，离线也能渲染。
     web_fonts=True：换回上游那套字体栈，并从 Google Fonts 加载（要能联网；用户明确要
     网络字体时才用，见自审 E-3）。
     """

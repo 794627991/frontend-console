@@ -47,12 +47,12 @@ _DL_REPLACE_WAIT = 90.0             # 下载好的包就位：安全软件扫一
 _LOCK = threading.Lock()
 # 状态机：idle → update-available → download-progress → update-downloaded
 _STATE = {"kind": "idle", "version": "", "sha256": "", "file": "", "size": 0,
-          "got": 0, "total": 0, "err": ""}
+          "got": 0, "total": 0, "err": "", "edition": ""}   # edition：待装包属于哪个发行版
 _CANCEL = threading.Event()
 
 
 def _cfg_url(new_url=None):
-    """读写升级服务器地址（config.update_url，形如 http://10.33.x.x:8765/）。"""
+    """读写升级服务器地址（config.update_url，形如 http://192.0.2.10:8765/）。"""
     from src.app_state import _load_config, _save_config
     cfg = _load_config()
     if new_url is not None:
@@ -144,6 +144,36 @@ def _fetch_manifest(base, timeout=5):
     return m
 
 
+# ---- 发行版闸 ----
+# 内部版与对外发布版本安装身份相同（同机互斥、会原地互相覆盖）。对外版的机器要是把升级
+# 地址指到了内部版的发布端，一路点下去内网功能就被装回来；反过来内部版也会被换成对外版。
+# 所以清单记着自己是哪个发行版（打包脚本发布时写），客户端检查 / 下载 / 安装三步都比对。
+
+_EDITION_NAMES = {"internal": "内部版", "public": "对外发布版本"}
+
+
+def _self_edition():
+    """本安装是哪个发行版（与 tools/editions.py 的键同名）：包里还带着可裁剪的域 =
+    "internal"，一个都不在 = "public"。运行时不读 FC_EDITION——那是打包时的事。"""
+    from src.core import registry
+    return "internal" if registry.any_trimmable_present() else "public"
+
+
+def _manifest_edition(m):
+    """清单属于哪个发行版。老清单没有 edition 字段：此前只有内部版走过发布流，当内部版。"""
+    return str((m or {}).get("edition") or "internal")
+
+
+def _edition_mismatch(m):
+    """清单与本安装不是同一个发行版时，返回给用户看的说明；一致返回空串。"""
+    me, it = _self_edition(), _manifest_edition(m)
+    if me == it:
+        return ""
+    return ("发布端提供的是%s的安装包，本安装是%s——两个发行版本不能互相覆盖安装，"
+            "请把升级服务器地址改成本发行版的发布端"
+            % (_EDITION_NAMES.get(it, it), _EDITION_NAMES.get(me, me)))
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -168,7 +198,8 @@ def _read_info(staging):
 def _write_info(staging, m):
     with open(_info_path(staging), "w", encoding="utf-8") as f:
         json.dump({"fileName": m["file"], "sha256": str(m["sha256"]).lower(),
-                   "version": str(m.get("version") or "")}, f)
+                   "version": str(m.get("version") or ""),
+                   "edition": _manifest_edition(m)}, f)     # 发布端不可达时安装前还要比发行版
 
 
 def _staged_ok(m, staging):
@@ -234,6 +265,16 @@ def check_update():
         # 前端区分「服务器不在」和「接口炸了」
         return {"ok": True, "current": cur, "configured": True, "mode": mode,
                 "unreachable": True, "err": str(e)[:200]}
+    wrong = _edition_mismatch(m)
+    if wrong:
+        # 状态与暂存一并收回：留着「有新版本」的话，下载 / 安装两步会拿旧状态去打
+        # 另一个发行版的发布端
+        with _LOCK:
+            _cleanup_staging(staging, keep=None)
+            _STATE.update(kind="idle", version="", sha256="", file="", size=0,
+                          got=0, total=0, err="", edition="")
+        return {"ok": True, "current": cur, "configured": True, "mode": mode,
+                "edition_mismatch": True, "err": wrong}
     latest = str(m.get("version") or "")
     has = _ver_tuple(latest) > _ver_tuple(cur)
     downloaded = False
@@ -251,11 +292,11 @@ def check_update():
                     _STATE.update(kind="update-downloaded" if downloaded else "update-available",
                                   version=latest, sha256=str(m.get("sha256") or ""),
                                   file=m["file"], size=int(m.get("size") or 0),
-                                  got=0, total=0, err="")
+                                  got=0, total=0, err="", edition=_manifest_edition(m))
                 else:
                     _cleanup_staging(staging, keep=None)
                     _STATE.update(kind="idle", version="", sha256="", file="",
-                                  size=0, got=0, total=0, err="")
+                                  size=0, got=0, total=0, err="", edition="")
             except OSError as e:
                 # 暂存目录被占用/权限问题时不再 500：如实报告，状态保持原样
                 return {"ok": True, "current": cur, "configured": True, "mode": mode,
@@ -283,10 +324,25 @@ def start_download():
             return False, "安装包已下载好了，直接重启安装即可"
         if kind != "update-available":
             return False, "没有可下载的更新（先检查更新）"
-        m = {"version": _STATE["version"], "sha256": _STATE["sha256"],
-             "file": _STATE["file"], "size": _STATE["size"]}
-        _CANCEL.clear()
-        _STATE.update(kind="download-progress", got=0, total=int(m["size"] or 0), err="")
+    # 下载前把清单再拉一次核对（发行版、文件名、校验值）：检查之后用户可能把升级地址
+    # 改成了另一个发布端——不核对就会拿旧状态去新地址下载，下回来的包与状态记的对不上
+    try:
+        m = _fetch_manifest(base)
+    except Exception as e:
+        return False, "拿不到发布端的清单，无法开始下载：%s" % str(e)[:150]
+    wrong = _edition_mismatch(m)
+    changed = (not wrong) and (m.get("file") != _STATE["file"]
+                               or str(m.get("sha256") or "") != _STATE["sha256"])
+    if wrong or changed:
+        with _LOCK:
+            _cleanup_staging(_staging_dir(), keep=None)
+            _STATE.update(kind="idle", version="", sha256="", file="", size=0,
+                          got=0, total=0, err="", edition="")
+        return False, wrong or "发布端的清单变了（升级地址或版本变过）——请重新检查更新"
+    m = {"version": _STATE["version"], "sha256": _STATE["sha256"],
+         "file": _STATE["file"], "size": _STATE["size"], "edition": _manifest_edition(m)}
+    _CANCEL.clear()
+    _STATE.update(kind="download-progress", got=0, total=int(m["size"] or 0), err="")
     t = threading.Thread(target=_download, args=(base, m), daemon=True, name="fc-update-dl")
     t.start()
     return True, None
@@ -382,9 +438,19 @@ def run_update():
             if os.path.isfile(p0) and                     _sha256(p0).lower() == str(info["sha256"]).lower():
                 m = {"file": str(info["fileName"]), "sha256": str(info["sha256"]),
                      "version": str(info.get("version") or ""),
+                     "edition": _manifest_edition(info),     # 下载时记下的发行版
                      "size": os.path.getsize(p0)}
         if m is None:
             return False, "获取升级信息失败：%s" % str(e)[:150]
+    wrong = _edition_mismatch(m)
+    if wrong:
+        # 暂存里的包属于另一个发行版（换过发布端之后下的）：不装，一并丢弃
+        staging0 = _staging_dir()
+        if staging0:
+            _rm(os.path.join(staging0, m["file"]))
+            _rm(_info_path(staging0))
+        _set(kind="idle", err="", edition="")
+        return False, wrong
     if _ver_tuple(m.get("version")) <= _ver_tuple(APP_VERSION):
         return False, "已是最新版本（v%s）" % APP_VERSION
     staging = _staging_dir()

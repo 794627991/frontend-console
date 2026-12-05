@@ -13,17 +13,18 @@ from src.core.plugin import Plugin
 #   api      - 对外稳定门面：net/proxy 取上游判定 / 额度状态一律走它
 #   bot      - HikLink 机器人（harness / claude / worker_app / 主进程自恢复）
 #   routes   - lanzi_bp
-#   state    - 凭据与登录态（主进程数据目录迁移时补绑）
+#   state    - 凭据与登录态（数据目录迁移时经 app_state 的补绑登记改指新目录）
+#   gateway  - 内网模型网关的缺省值（纯常量：harness 的方案体系、net 的代理兜底取它）
 # config / menu / quota / sso / worker 为域内私有实现。
-EXPORTS = ("api", "bot", "routes", "state")
+EXPORTS = ("api", "bot", "routes", "state", "gateway")
 
 PLUGIN = Plugin(
     name="lanzi",
     title="Lanzi 专栏与 HikLink 机器人",
     blueprints=("src.lanzi.routes:lanzi_bp",),
     requires=("harness",),
-    # 积木 2.0：harness / net 经能力表取机器人与门面（harness ⇄ lanzi 互相延迟依赖，
-    # 那一侧对 lanzi 是可选的：查不到就当机器人没在跑）
-    provides=("api", "bot"),
+    # 积木 2.0：harness / net 经能力表取机器人、门面与网关缺省值（harness ⇄ lanzi 互相
+    # 延迟依赖，那一侧对 lanzi 是可选的：查不到就当机器人没在跑、缺省端点用通用值）
+    provides=("api", "bot", "gateway"),
     process="worker",
 )

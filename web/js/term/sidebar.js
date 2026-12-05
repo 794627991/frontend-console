@@ -80,7 +80,7 @@ async function connectPort(port, baud, quiet) {
 
 async function connectSSH(host, port, username, password, key_path, quiet) {
   // a606/a607：嵌入式设备的 dropbear 可能 15~20 秒才发 SSH banner（实测
-  // 10.20.115.193 要 20.2s）。上限 120s，等待过程做成倒计时 + 取消。
+  // 某台 dropbear 设备要 20.2s）。上限 120s，等待过程做成倒计时 + 取消。
   // a610：取消改用**逐次令牌**——后端按 token 打标记，本次连接结束即作废。
   // 原来按 port_id 打裸标记，审计实测导致「旧标记杀新连接」「误杀双开的
   // 另一条会话」。
@@ -626,7 +626,7 @@ function renderRecentList() {
   }
   el.innerHTML = '';
   // a430（用户令）：固定项置顶区——不按 SSH/串口分类，一行 = 类型前缀 +
-  // label（例：串口 COM1 @115200 / SSH gaoyi13@ip / 文件 xxx.c）；
+  // label（例：串口 COM1 @115200 / SSH user@ip / 文件 xxx.c）；
   // 下方为非固定的原状分组列表
   const pinned = _recentList.map((it, i) => ({it, i})).filter(x => x.it.pin);
   if (pinned.length) {

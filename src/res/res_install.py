@@ -1312,7 +1312,7 @@ def _download_doc_package(url, part, should_cancel=None, say=None):
 
     下完核对 Content-Length，对不上就当没下完（抛错，.part 由调用方删）。
     与 claude_setup._download_one 分开写：那边的调用方（node/git）不需要
-    中途取消，而 LibreOffice 的包 350MB，内网里下十分钟是常事。"""
+    中途取消，而 LibreOffice 的包 350MB，慢速网络里下十分钟是常事。"""
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     got, last = 0, -1
@@ -1502,7 +1502,7 @@ def net_check(kinds=None):
     前端 netOk 据此映射）。缓存 60s，改镜像档时由 mirror 端点清缓存。
     返回 {kind: {"ok": bool, "code": int, "err": str, "via": url}}。
 
-    各项并行探（2026-11-30 自审 D-6）：原来串行，内网里每项 HEAD、GET 各等
+    各项并行探（2026-11-30 自审 D-6）：原来串行，慢速网络里每项 HEAD、GET 各等
     8 秒超时，七项排下来最坏 48 秒——/api/resources/net_check 等满 25 秒就先回
     pending，node、git、npm、pip 明明早探完了也被排在后面的三项拖住。"""
     # 文档工具三项也要探（D07）：设置页勾了它们之后，「在线安装所选」才知道

@@ -1089,14 +1089,16 @@ def test_mutation_retained_import_guard_catches_bare_and_undeclared():
     stripped["harness"] = dataclasses.replace(real["harness"], requires=())
     probs, _n = retained_import_violations(plugins=stripped)
     assert any("src.eventlog" in p and "'harness'" in p for p in probs), probs
-    # 对照（不误报）：真实的保留项各就各位 → 零问题。28 = 基线里各处出现次数之和
+    # 对照（不误报）：真实的保留项各就各位 → 零问题。26 = 基线里各处出现次数之和
     # （2026-12-04 加了 session._doc_panel_hook → doc_tools：worker 的文档监视取面板
     # 类型与打开入口，跨进程按需依赖，包在 try/except ImportError 里；同日批 3 又把
     # server.py 的迁移重绑批下沉进 res/data_routes.py——main 侧没有那些模块的能力
     # 登记的 7 处按「try 接住 ImportError」保留；对 main 侧能力表现成有的
-    # editor/editor_files 与 harness/skills_repo 走查表，基线 19 → 28）
+    # editor/editor_files 与 harness/skills_repo 走查表，基线 19 → 28。2026-12-05
+    # 对外版零残留：迁移函数不再直接 import lanzi（改走 app_state 的补绑登记），
+    # 28 → 26——基线只许缩小）
     probs, checked = retained_import_violations()
-    assert not probs and checked == 28, (probs, checked)
+    assert not probs and checked == 26, (probs, checked)
 
 
 def test_mutation_process_guard_follows_the_real_call_chain(monkeypatch):

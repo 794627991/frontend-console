@@ -13,7 +13,7 @@
    打包版一个插件都发现不了、所有蓝图静默消失。
 2. **只对确实有 plugin 模块的域才 import**。不能用「试一下 import，报
    ModuleNotFoundError 就当没有」——import 子模块会先执行该域的 ``__init__``，
-   对尚未接入的 harness/lanzi 等于把它们拖进主进程，破坏进程隔离。
+   对尚未接入的 harness 等域等于把它们拖进主进程，破坏进程隔离。
 3. 有 plugin 模块却 import 失败 = 坏了，**大声报错**（strict 时抛出），不存在
    「正常跳过」；一个插件都没发现同样报错。
 
@@ -32,14 +32,21 @@ from src.core.plugin import Plugin, VALID_PROCESSES
 
 _registry: Dict[str, Plugin] = {}
 
-# 已接入的插件名（打包自检 main._selftest 与契约测试共用这份清单）。新增域接入后
+# 每个发行版都必须在的插件名（打包自检 main._selftest 与契约测试共用）。新增域接入后
 # 要同步——test_plugin_contract 钉着「清单与实际发现的必须一致」，忘了会红。
 # 2026-12-02 后端全部模块化完成：11 个域、13 个插件；积木 2.0 批 3 起 eventlog
 # 按角色拆出 eventlog-ui（14 个）——harness 按进程角色拆三个
 # （harness / harness-browser / harness-config），net 拆两个（net / claude-proxy）。
 # 用户令「没有 claude」：不存在 claude 域，Claude 接入的模块全在 harness 下。
 KNOWN_PLUGINS = ("claude-proxy", "doc", "editor", "eventlog", "eventlog-ui", "harness",
-                 "harness-browser", "harness-config", "lanzi", "net", "res", "sys", "term", "vcs")
+                 "harness-browser", "harness-config", "net", "res", "sys", "term", "vcs")
+
+# 发行版可裁剪的功能域：域名 → 它的插件名。对外发行版把纯内网功能的域整个裁掉
+# （2026-12-05 用户拍板；裁哪些的唯一声明在 tools/editions.py，这里是它在注册表里的
+# 对应物——两边的域名集合由 tests/test_trim_internal_features.py 钉着一致，registry
+# 不 import tools）。这些域的插件「目录在就该有、不在就不该有」，所以不进
+# KNOWN_PLUGINS，由 expected_plugins() 按目录在不在现算。
+TRIMMABLE_PLUGINS = {"lanzi": "lanzi"}
 
 # 本进程至今的插件加载错误。report_load_error 写 stderr + backend_log，但 stderr
 # 在 GUI 形态下是 None、backend_log 要 main 先 install 才生效——这份列表不依赖
@@ -241,6 +248,32 @@ def discover(package: str = "src",
     return found
 
 
+def expected_plugins() -> set:
+    """这份源码（这个包）里应当发现的插件名 = 必有的 ∪ 目录确实在的可裁剪域的。
+
+    内部版（域目录在）与对外版（域目录被裁掉）用的是同一条自检：清单按目录在不在
+    算，两种包都必须恰好对上。只看目录、不 import 任何东西（与 discover 同一判据）。"""
+    names = set(KNOWN_PLUGINS)
+    pkg = importlib.import_module("src")
+    for root in (getattr(pkg, "__path__", None) or []):
+        for domain, name in TRIMMABLE_PLUGINS.items():
+            if has_plugin_module(os.path.join(root, domain)):
+                names.add(name)
+    return names
+
+
+def any_trimmable_present() -> bool:
+    """这个包里是否还带着可裁剪的域（目录在）：带着 = 内部版那样的全量包，一个都不在 =
+    对外版。只看目录、不 import（与 expected_plugins 同一判据）。运行时要判「本安装是
+    哪个发行版」只认它——FC_EDITION 是打包时的事，运行时不读。"""
+    pkg = importlib.import_module("src")
+    for root in (getattr(pkg, "__path__", None) or []):
+        for domain in TRIMMABLE_PLUGINS:
+            if has_plugin_module(os.path.join(root, domain)):
+                return True
+    return False
+
+
 def _safe_ordered(cands: List[Plugin], other_names: set) -> List[Plugin]:
     """非 strict 容错排序：过滤掉悬空依赖与成环插件并记错，保留健康子集。
 
@@ -385,3 +418,64 @@ def mount_all(app,
             continue
         mounted.append(p)
     return mounted
+
+
+# ---- 启动后置钩子 ----
+# 有些功能要等「进程起来、端口/网络就绪」之后才做自己的事（重连、自恢复）。各域在
+# 模块导入时把回调登记到这里，组装根在启动序列的固定位置调 start_boot_hooks()：
+# 每个钩子一条守护线程、带自己的延迟；单个钩子抛错只记日志，不影响其余。
+# 组装根因此不认识任何具体的域——域不在（发行版裁掉）就没有登记，不必写
+# 「按域名点名、查得到就调」的那种启动代码。钩子自己负责「该不该在当前进程跑」
+# （测试 / 临时实例不跑），登记时别指望调用方替你挡。
+_BOOT_HOOKS: List[tuple] = []
+# 已经起过线程的钩子名：start_boot_hooks 对它们只起一次
+_BOOT_HOOKS_RUN: set = set()
+
+
+def register_boot_hook(name: str, fn, delay: float = 0.0) -> None:
+    """登记一个启动后置钩子：fn() 在 start_boot_hooks() 之后约 delay 秒被调
+    （守护线程）。同名重复登记 = 覆盖（模块重载 / 测试里换桩）。"""
+    if not callable(fn):
+        raise TypeError("register_boot_hook 要一个可调用对象")
+    _BOOT_HOOKS[:] = [h for h in _BOOT_HOOKS if h[0] != name]
+    _BOOT_HOOKS.append((name, fn, max(0.0, float(delay))))
+    _BOOT_HOOKS_RUN.discard(name)      # 重新登记 = 允许再起一次
+
+
+def boot_hooks() -> List[tuple]:
+    """已登记的钩子快照：[(名字, 回调, 延迟秒)]（登记顺序）。"""
+    return list(_BOOT_HOOKS)
+
+
+def clear_boot_hooks() -> None:
+    _BOOT_HOOKS.clear()
+    _BOOT_HOOKS_RUN.clear()
+
+
+def start_boot_hooks() -> List[str]:
+    """给每个已登记的钩子起一条守护线程（线程名 boot-<名字>）后立刻返回；
+    返回本次起了线程的钩子名（登记顺序）。每个钩子在一个进程里只起一次：已经
+    起过的再调不重起（返回里没有它）——组装根被重复调用时同一批钩子会起两遍，
+    带副作用的（拉起外部进程、登录）不幂等。同名重新登记 / clear_boot_hooks()
+    之后才解除。"""
+    import logging
+    import threading
+    import time
+    started = []
+    for name, fn, delay in list(_BOOT_HOOKS):
+        if name in _BOOT_HOOKS_RUN:
+            logging.getLogger("registry").warning(
+                "启动后置钩子 %s 已经起过，不重复起", name)
+            continue
+        def _run(fn=fn, delay=delay, name=name):
+            try:
+                if delay > 0:
+                    time.sleep(delay)
+                fn()
+            except Exception as e:
+                logging.getLogger("registry").warning(
+                    "启动后置钩子 %s 失败：%r", name, e)
+        threading.Thread(target=_run, daemon=True, name="boot-" + name).start()
+        _BOOT_HOOKS_RUN.add(name)
+        started.append(name)
+    return started

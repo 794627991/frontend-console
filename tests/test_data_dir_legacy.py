@@ -74,7 +74,11 @@ def test_default_data_dir_source_mode_unchanged(monkeypatch, _no_test_isolation)
 
 
 def test_legacy_sources_find_internal_and_backup(monkeypatch):
-    """能枚举 _internal/data 与升级备份 .bak-*/_internal/data。"""
+    """能枚举 _internal/data 与升级备份 .bak-*/_internal/data。
+
+    旧目录里「哪些文件名算有价值的用户数据」，内网凭据那几个由域自己的清单声明
+    （包内 _internal/src/<域>/data_files.json，底座不写死文件名）——沙箱安装目录里
+    也照真实布局铺一份。"""
     root = tempfile.mkdtemp(prefix="fc_ls_")
     try:
         app = _mk_install(root)
@@ -85,6 +89,9 @@ def test_legacy_sources_find_internal_and_backup(monkeypatch):
         bak_data = os.path.join(bak, "_internal", "data")
         _write(os.path.join(bak_data, "lanz_credentials.json"),
                {"username": "u", "password": "p"})
+        creds = ["hiklink_session.json", "lanz_credentials.json"]
+        _write(os.path.join(app, "_internal", "src", "somedomain", "data_files.json"),
+               {"user_data": creds, "mirror": creds, "credentials": creds})
 
         monkeypatch.setattr(st, "BASE_DIR", os.path.join(app, "_internal"))
         monkeypatch.setattr(st, "APP_DIR", app)
@@ -95,6 +102,28 @@ def test_legacy_sources_find_internal_and_backup(monkeypatch):
         norm = {os.path.normpath(x) for x in srcs}
         assert os.path.normpath(internal_data) in norm
         assert os.path.normpath(bak_data) in norm
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def test_legacy_sources_ignore_credentials_of_a_trimmed_domain(monkeypatch):
+    """对外发行版的情形：包里没有那个域（它的数据文件名清单一并不在），旧目录里只剩
+    该域的凭据文件时不算数据源——那些文件名底座不认识。对照：换成通用文件名就算，
+    证明判定不是恒 False。"""
+    root = tempfile.mkdtemp(prefix="fc_ts_")
+    try:
+        app = _mk_install(root)
+        legacy = os.path.join(app, "_internal", "data")
+        _write(os.path.join(legacy, "hiklink_session.json"), {"app_id": "OLD"})
+        _write(os.path.join(legacy, "lanz_credentials.json"), {"username": "u"})
+
+        monkeypatch.setattr(st, "BASE_DIR", os.path.join(app, "_internal"))
+        monkeypatch.setattr(st, "APP_DIR", app)
+        monkeypatch.setattr(st, "DATA_DIR", os.path.join(app, "data"))
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        assert st._legacy_data_sources() == []            # 先证明：只有内网凭据时它报空
+        _write(os.path.join(legacy, "cmdlib.json"), [{"a": 1}])
+        assert [os.path.normpath(x) for x in st._legacy_data_sources()] == [os.path.normpath(legacy)]
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

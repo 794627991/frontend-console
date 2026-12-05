@@ -198,7 +198,7 @@ def probe_electron():
     ① offline_runtime/electron/electron.exe（资源包装出）
     ② electron/node_modules/electron/dist/electron.exe（npm install 装出）
     ③ electron-shell/dist/electron.exe（调试包 zip 扁平整：_publish_debug
-       按 relpath(app_dir) 剥掉内层目录，exe 与壳同级 = 内网实机形态）
+       按 relpath(app_dir) 剥掉内层目录，exe 与壳同级 = 安装形态）
     ④ ../electron-shell/dist/electron.exe（dist 树嵌套形）。
     ③④ 漏哪个都会让对应形态误报「缺少 Electron 运行时」。
     正常发布（Setup.exe）自带，恒不需要本项。"""

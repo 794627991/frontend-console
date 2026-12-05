@@ -470,25 +470,21 @@ import { _hgOpenModelPop } from './main.js';
     }
     return true;
   }
+  // 技能的中文说明表（键 = 技能名小写连字符）。这里只放通用技能；只在某个环境里才
+  // 有的技能（只在特定环境里才有的技能仓库）的说明由对应模块经
+  // registerSkillZh 并进来，对外发行版不带那个模块时表里就没有它们。
   const SKILL_ZH = {
     'data-analysis': '数据分析与可视化：查库、报表、表格自动化',
     'database-operations': '数据库设计/迁移/SQL优化/索引/N+1 治理',
     'doc-coauthoring': '结构化文档协作撰写（方案/规格/决策文档）',
     'find-skills': '发现并安装新技能',
-    'hiklink-claw-cli': 'HikLink 企业通讯 CLI：发消息/云文档/日程/会议',
-    'hiklink-cloud-doc-toolkit': '在线云文档（表格编辑器）单元格自动化 CLI',
-    'hikvision-enc-query': '查海康产品加密配置（按物料代码）',
-    'hikvision-spec-query': '查海康产品 SPEC 规格说明书/产品参数',
     'kernel-weekly': '抓 LWN 周刊生成中文内核周报档案',
     'log-analyzer': '日志解析/检索/错误模式/堆栈分析',
-    'maas-kb-management': 'MaaS 知识库与文档一站式管理',
     'mermaid-diagram': '生成 Mermaid 图（流程/架构/时序/脑图）',
     'office': 'Excel/Word/PPT/Google 文档处理与自动化',
     'pdf-text-extractor': 'PDF 文本提取（支持 OCR）',
     'playwright-scraper-skill': 'Playwright 网页抓取（带反爬处理）',
     'self-improving-agent': '沉淀纠错与经验，持续自我改进',
-    'software-platform-ops': '海康软件平台组件配置表/换包/构建打包',
-    'sso-login': '自动化 SSO 登录，取可复用的会话 cookie',
     'stop-slop-zh': '去除中文 AI 腔，让文字更自然',
     'windows-ui-automation': 'Windows GUI 自动化（鼠标/键盘/窗口）',
     'dataviz': '图表/仪表盘设计系统（配色/可访问性）',
@@ -501,6 +497,8 @@ import { _hgOpenModelPop } from './main.js';
     'run': '启动项目应用并驱动验证改动',
     'loop': '按周期重复运行某个提示词/命令',
   };
+  // 并入一批技能中文说明（可选功能模块在模块求值时调；同名覆盖）
+  function registerSkillZh(map) { Object.assign(SKILL_ZH, map || {}); }
   function _skillDesc(s) {
     // 键归一化：技能 name 可能是「Data Analysis」（大写+空格）而映射键是
     // data-analysis（小写连字符）——统一 lower+空格/下划线转连字符再查
@@ -733,5 +731,5 @@ import { _hgOpenModelPop } from './main.js';
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, renderList };
+export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh, renderList };
 export { send, slashMenuUpdate, slashPick, stopGen };

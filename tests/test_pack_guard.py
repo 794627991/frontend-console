@@ -13,6 +13,7 @@
 """
 import json
 import os
+import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -129,7 +130,9 @@ def test_verify_staged_rejects_missing_dir(tmp_path):
 def test_build_py_and_encrypt_pkg_wired_to_new_guards():
     build_src = open(os.path.join(ROOT, "src", "build.py"), encoding="utf-8").read()
     assert "from tools.cythonize_build import verify_staged" in build_src
-    assert "verify_staged(_src_dir)" in build_src
+    # 按本发行版应进包的源核对（edition_py_sources：全量减去裁掉的域）——对外发布版本
+    # 的接线由 tests/test_trim_internal_features.py 钉着
+    assert "verify_staged(_src_dir, edition_py_sources())" in build_src
 
     enc_src = open(os.path.join(ROOT, "tools", "encrypt_pkg.py"), encoding="utf-8").read()
     assert "os.walk(_src_dir)" in enc_src, "encrypt_pkg 的 _has_pyd 必须递归找子包里的 version.pyd"
@@ -162,7 +165,8 @@ def test_pack_bat_release_runs_selftest_and_stays_gbk_crlf():
 
 
 def test_release_electron_extra_resources_filters_runtime_artifacts():
-    for rel in ("electron/package.json", "electron/electron-builder.debug.json"):
+    for rel in ("electron/package.json", "electron/electron-builder.debug.json",
+                "electron/electron-builder.public.json"):
         raw = json.load(open(os.path.join(ROOT, rel), encoding="utf-8"))
         extras = (raw.get("build") or raw)["extraResources"]
         assert len(extras) == 1
@@ -241,9 +245,13 @@ def test_release_build_prepares_doc_tools_and_names_missing_kinds():
     b = open(os.path.join(ROOT, "src", "build.py"), encoding="utf-8").read()
     body = b[b.index("\ndef build():"):b.index("\ndef _sync_electron_version(")]
     i_prep = body.index("_ensure_doc_tools_cached(None)")
+    # 找真正的调用行（不是注释里提到的字样）。_build_offline_fcpk() 现在在 else 分支里
+    # （对外发布版本不出资源包，不进那个分支），缩进会变——按行首找调用
+    m_fcpk = re.search(r"(?m)^\s+_build_offline_fcpk\(\)", body)
+    assert m_fcpk, "build() 里找不到 _build_offline_fcpk() 的调用"
     # 找真正的调用行（不是注释里提到的字样）
     assert i_prep < body.index('"-m", "PyInstaller"'), "文档工具三项必须在后端打包之前备好"
-    assert i_prep < body.index("\n        _build_offline_fcpk()")
+    assert i_prep < m_fcpk.start()
     pkg = b[b.index("\ndef _build_offline_fcpk("):b.index("\ndef _write_offline_manifest(")]
     i_miss = pkg.index("_offline_missing_kinds(")
     assert i_miss < pkg.index("fp_file = os.path.join("), "缺项检查必须在指纹判断之前（沿用旧包也要提示）"

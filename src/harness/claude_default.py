@@ -2,13 +2,15 @@
 """Claude 默认环境铺设 + API 配置（settings.json 的 AUTH_TOKEN 读写）。
 
 首次安装完 claude 后铺设默认 ~/.claude/settings.json（基于用户当前
-配置模板，BASE_URL 写死内网 lanz 网关）与 statusline.py（模型/思考等级/
-上下文百分比状态栏）。API 配置界面只允许改 ANTHROPIC_AUTH_TOKEN。
+配置模板；BASE_URL 的缺省值取模型网关——带网关模块的发行版是网关的地址，不带的是 Claude
+官方端点）与 statusline.py（模型/思考等级/上下文百分比状态栏）。API 配置界面
+只允许改 ANTHROPIC_AUTH_TOKEN。
 
 设计约束：
 - settings.json 已存在则只补缺的键（铁律4：不动用户已有配置）
 - BASE_URL 写死只读（前端只显示不可改）
 """
+import copy
 import json
 import os
 import re
@@ -22,8 +24,21 @@ from src.core import capability as _cap
 
 claude_default_bp = Blueprint("claude_default", __name__)
 
-# 内网模型网关（写死——API 配置界面只显示不可改）
-DEFAULT_BASE_URL = "http://lanz.hikvision.com/v3/anthropic/model"
+# 缺省网关不写死在本模块：内网网关（地址 + 模型名映射）由内网域的 gateway 模块
+# 提供，对外发行版不带那个域——那时缺省端点是 Claude 官方端点、不指定模型名。
+# 本模块跑在 worker，能力表按进程隔离，查表点都在函数内（模块顶层不许查表）。
+PUBLIC_BASE_URL = "https://api.anthropic.com"
+
+
+def _gateway():
+    """模型网关模块（可裁剪域的 gateway，纯常量）；那个域不在时 None。"""
+    return _cap.lookup("lanzi", "gateway")
+
+
+def default_base_url():
+    """缺省 base_url：模型网关模块在就是它的地址，否则 Claude 官方端点。"""
+    gw = _gateway()
+    return gw.BASE_URL if gw else PUBLIC_BASE_URL
 
 # 本工具在 Claude Code 里的 MCP server 名（settings 授权与 .claude.json 条目
 # 都用它，改名必须同步 src/harness/mcp_server.py 的 serverInfo.name）
@@ -42,21 +57,9 @@ def _statusline_path():
     return os.path.join(_claude_dir(), "statusline.py")
 
 
-# 默认 settings 模板（来自用户实机配置 2026-09；除 AUTH_TOKEN 外全部照搬。
-# BASE_URL 写死内网网关——AUTH_TOKEN 由 API 配置界面填入）
-DEFAULT_SETTINGS = {
-    "env": {
-        "ANTHROPIC_AUTH_TOKEN": "",   # 用户在 API 配置界面填
-        "ANTHROPIC_BASE_URL": DEFAULT_BASE_URL,
-        "ANTHROPIC_DEFAULT_FLASH_MODEL": "Lanz-Flash",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "Lanz-Flash",
-        "ANTHROPIC_DEFAULT_OPUS_MODEL": "Lanz-Auto",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": "Lanz-Medium",
-        "ANTHROPIC_MODEL": "Lanz-Auto",
-        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "90",
-        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "256000",
-        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "256000",
-    },
+# 默认 settings 模板的通用部分（来自用户实机配置 2026-09，全部照搬）。env 那一块
+# 随网关走，见 _default_settings()
+_SETTINGS_TEMPLATE = {
     "statusLine": {
         "type": "command",
         # python 路径安装时替换为本机解释器（statusline.py 依赖 python 运行）
@@ -76,6 +79,27 @@ DEFAULT_SETTINGS = {
     "verbose": True,
     "autoCompactEnabled": True,
 }
+
+
+def _default_settings():
+    """默认 settings 模板（每次调用给新对象，子字典不与模块级常量共享）。
+
+    env：AUTH_TOKEN 留给用户在 API 配置界面填；BASE_URL 与模型名映射随网关——
+    模型网关（可裁剪域的 gateway 模块）在就是它的；不在（对外发行版）时端点是
+    Claude 官方端点、不写模型名（Claude Code 用它自己的缺省）。"""
+    env = {
+        "ANTHROPIC_AUTH_TOKEN": "",   # 用户在 API 配置界面填
+        "ANTHROPIC_BASE_URL": default_base_url(),
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "90",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "256000",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "256000",
+    }
+    gw = _gateway()
+    if gw:
+        env.update(gw.MODELS)
+    settings = {"env": env}
+    settings.update(copy.deepcopy(_SETTINGS_TEMPLATE))   # 子字典 / 列表不与模块级模板共享
+    return settings
 
 # statusline.py 内容（与用户实机 ~/.claude/statusline.py 一致）：
 # 模型名 + 思考等级 + 上下文 tokens（按 256K 算百分比——本机模型实窗）
@@ -259,20 +283,22 @@ def provision_defaults():
     env = cur.setdefault("env", {})
     if not isinstance(env, dict):
         env = cur["env"] = {}
-    for k, v in DEFAULT_SETTINGS["env"].items():
+    defaults = _default_settings()
+    for k, v in defaults["env"].items():
         if k == "ANTHROPIC_AUTH_TOKEN":
             continue   # token 留给用户填
         if k not in env:
             env[k] = v
             changed = True
-    # BASE_URL 强制写死 lanz 内网网关（用户定：别人机器没有本机代理，
-    # 默认值必须是 lanz 网关才可用——只补缺不覆盖本机自定义值，
-    # 全新机器首装必然拿到 lanz 网关）
+    # BASE_URL 的缺省值必须是网关才可用（用户定：别人机器没有本机代理）——只补缺
+    # 不覆盖本机自定义值，全新机器首装必然拿到网关（内网版 = 内网网关，对外版 =
+    # Claude 官方端点）。上面的循环已经补过；这里留显式的一笔，模板怎么改都不会
+    # 悄悄漏掉它
     if "ANTHROPIC_BASE_URL" not in env:
-        env["ANTHROPIC_BASE_URL"] = DEFAULT_BASE_URL
+        env["ANTHROPIC_BASE_URL"] = default_base_url()
         changed = True
     # 顶层非 env 键
-    for k, v in DEFAULT_SETTINGS.items():
+    for k, v in defaults.items():
         if k in ("env", "statusLine"):
             continue
         if k not in cur:
@@ -569,7 +595,7 @@ def claude_api_config_get():
         "token": token,
         "has_token": bool(token),
         "base_url": env.get("ANTHROPIC_BASE_URL", ""),
-        "default_base_url": DEFAULT_BASE_URL,
+        "default_base_url": default_base_url(),
         "models": _env_models(env),
         "ctx_window": env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", ""),
         "max_ctx": env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS", ""),
@@ -601,7 +627,7 @@ def claude_api_config_set():
         env["ANTHROPIC_AUTH_TOKEN"] = token
     base_url = (data.get("base_url") or "").strip()
     if base_url:
-        env["ANTHROPIC_BASE_URL"] = base_url      # v2.22：网关可改（智谱/lanzi 多网关）
+        env["ANTHROPIC_BASE_URL"] = base_url      # v2.22：网关可改（智谱等多个网关）
     models = data.get("models") or {}
     if isinstance(models, dict):
         for slot, val in models.items():
@@ -741,7 +767,7 @@ def _harness_roles_read():
 
 def _harness_roles_write(roles):
     """把方案携带的 harness_roles 写回 config.json（v3.5.98 用户实锤
-    「切 lanzi 方案三角色还留智谱配置」——三角色模型必须随方案走）。
+    「切网关方案三角色还留智谱配置」——三角色模型必须随方案走）。
     v3.5.98R：cfg_commit 单事务（轻审 B1 严重——_load_config+_save_config
     两段式读-改间隙会被其它 config 写方插入后整量覆盖，丢更新）；写失败
     上抛给调用方显式报错（轻审 B2——静默吞会让「切了方案三角色没跟」
@@ -925,7 +951,7 @@ def profile_ctx_window(name):
     """按方案名取该方案快照里的上下文窗口（tokens），取不到返回 0。
 
     v4.1.0-a608：会话卡上的「异方案」标注改为按**窗口大小**判定——两个方案窗口
-    一样大时（如 lanzi / lanzi-qiu 都是 500K）切换不影响任何东西，标红纯属
+    一样大时（如两个网关方案都是 500K）切换不影响任何东西，标红纯属
     噪音（用户实锤）。窗口取值链与 harness.live_ctx_window 一致：
     MAX_CONTEXT_TOKENS / AUTO_COMPACT_WINDOW → 模型名 [1M] → 0（未知）。"""
     name = str(name or "").strip()
@@ -988,7 +1014,7 @@ def claude_profiles_save():
     （ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL）也随网关变，
     只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。
     v3.5.98：快照增挂 harness_roles 节——三角色配置（轻中重档/代理
-    模型/分级线）同样随方案变（用户实锤「切 lanzi 还留智谱 glm 配置」），
+    模型/分级线）同样随方案变（用户实锤「切网关方案还留智谱 glm 配置」），
     存方案时一并带上。body: {name}"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
@@ -1072,8 +1098,9 @@ def claude_profiles_apply():
             prof_base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
             if prof_base and str(prof_base).startswith(
                     ("http://127.0.0.1:37349", "http://127.0.0.1:18788", "http://127.0.0.1:8787")):
-                env["ANTHROPIC_BASE_URL"] = DEFAULT_BASE_URL   # 脏快照回默认网关
-                prof_base = DEFAULT_BASE_URL
+                _dflt = default_base_url()
+                env["ANTHROPIC_BASE_URL"] = _dflt   # 脏快照回默认网关
+                prof_base = _dflt
             _write_settings(snap)                     # v2.22：整份替换
         else:
             # 旧格式：只并入 env 两键。模型映射等不会跟着切（旧方案里没存过），
@@ -1100,7 +1127,7 @@ def claude_profiles_apply():
                             "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name})
         # v3.5.98：三角色配置随方案切换——方案快照带 harness_roles 节即写回
         # config.json 热生效。v3.5.100 语义修正（推翻 v3.5.98「不带节不动」
-        # 的兜底）：用户实锤「从智谱切 lanzi，只有默认档变了，之前指定过的
+        # 的兜底）：用户实锤「从智谱切网关方案，只有默认档变了，之前指定过的
         # 档没变」——无节 = 本方案从没保存过三角色（v3.5.99 起保存即同步
         # 快照，有保存必有节），残留的显式模型档全是上一方案的，不清就
         # 一直顶着旧网关的模型名。清模型档键回落「联动 API 三槽（此刻已随
@@ -1159,10 +1186,10 @@ def claude_profiles_apply():
 
 
 def _renew_bot_after_switch():
-    """切 API 方案收尾：小助手 harness 进程 kill+resume 换新 token。
+    """切 API 方案收尾：机器人的 harness 进程 kill+resume 换新 token。
     任何一步失败静默——续不上的会话在下次发送时由超窗拒发/自愈兜底。"""
     try:
-        hb = _cap.lookup("lanzi", "bot")      # lanzi 域不在 / 插件没起来：机器人本来就不存在
+        hb = _cap.lookup("lanzi", "bot")      # 机器人所在的域不在 / 插件没起来：机器人本来就不存在
         ctl = hb._controller
         s = ctl._session() if ctl else None
         if s and s.alive and not s.busy:

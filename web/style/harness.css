@@ -59,25 +59,6 @@
    Claude Proxy 面板（proxy-panel.js；原独立工具合入）
    ============================================================ */
 .px-body { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; font-size: 12px; }
-/* 悬浮卡（Claude 输入卡上方 Proxy 按钮 hover） */
-.hg-loads-tip { position: fixed; z-index: 12000; min-width: 260px;
-  background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
-  box-shadow: 0 10px 36px rgba(0,0,0,.55); padding: 9px 11px;
-  font-family: var(--font-mono); font-size: 11px; pointer-events: none; }
-.hg-loads-row { display: grid; grid-template-columns: 92px 1fr 44px;
-  gap: 8px; align-items: center; padding: 3px 0; }
-.hg-loads-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-.hg-loads-bar { position: relative; height: 5px; border-radius: 3px;
-  background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
-.hg-loads-bar i { position: absolute; inset: 0 auto 0 0; display: block;
-  border-radius: 3px; background: #67c23a; }
-.hg-loads-bar.px-load--normal i { background: #409eff; }
-.hg-loads-bar.px-load--busy i { background: #e6a23c; }
-.hg-loads-bar.px-load--jam i { background: #f56c6c; }
-.hg-loads-pct { color: var(--muted); text-align: right; }
-.hg-loads-pct.px-load--busy { color: #e6a23c; }
-.hg-loads-pct.px-load--jam { color: #f56c6c; }
 
 /* ---- Claude Harness 界面化对话 v2（claude-harness.js）：微信式多会话 ---- */
 /* 布局：左会话栏 + 右会话区（顶栏 / 气泡流 / 输入卡） */
@@ -86,6 +67,10 @@
 .hg-side { width: 232px; min-width: 232px; display: flex; flex-direction: column;
   border-right: 1px solid var(--border); background: var(--bg-card);
   position: relative; }   /* 登录冒泡弹窗的定位锚点 */
+/* 侧栏底部入口按钮的扩展槽位（harness/shell.js 的 addSideExtras）：可选功能模块
+   往里放自己的按钮。display:contents——放进去的按钮就是 .hg-side 的直接子项，
+   布局与内置按钮完全一致；没有模块登记时它是个空节点，不占位 */
+.hg-side-extras { display: contents; }
 .hg-side-head { padding: 10px; }
 .hg-new-btn { width: 100%; padding: 8px 10px; border: 1px solid var(--accent);
   background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
@@ -1436,23 +1421,6 @@
   color: var(--muted); }
 .hg-proxy-state.on { color: #34c77b; }
 .hg-proxy-state.err { color: #e5484d; }
-.hg-login-side { display: inline-flex; align-items: center; gap: 6px;
-  justify-content: center; text-align: center; }
-.hg-login-side [data-hg-login-text] { overflow: hidden;
-  text-overflow: ellipsis; }
-.hg-login-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.hg-login-dot.off { background: var(--muted); opacity: .5; }
-.hg-login-dot.idle { background: var(--muted); opacity: .75; }
-.hg-login-dot.wait { background: #d99b2b; }
-.hg-login-dot.err { background: #e5484d; }
-.hg-login-dot.on { background: #34c77b; box-shadow: 0 0 6px rgba(52,199,123,.55); }
-/* a672：登录/机器人浮层已删——配置整体迁到 Lanzi 专栏（web/js/lanzi/panel.js）。
-   原 .hg-login-pop 系列样式随之移除。 */
-/* 胶囊内两段：固定前缀「机器人」+ 用户名（颜色表达登录态） */
-.hg-login-side .hg-login-botlabel { color: var(--muted); font-size: var(--fs-sm); }
-.hg-login-side .hg-login-userlabel { font-size: var(--fs-sm); }
-.hg-login-userlabel.off { color: var(--muted); }
-.hg-login-userlabel.on { color: #34c77b; }
 /* v2.3.9 会话列表项目分组：组头 + 缩进子项 */
 .hg-grp { display: flex; align-items: center; gap: 7px; padding: 7px 10px 5px;
   border-radius: 8px; cursor: pointer; user-select: none; margin-top: 6px; }

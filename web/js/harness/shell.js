@@ -88,7 +88,7 @@ function _harnessClose(portId) {
   try {
     if (_hgModalReg) _hgModalReg.closeAll('harness:gui');
   } catch (_) {}
-  // a672：负载悬浮卡已迁 Lanzi 专栏，harness tab 关闭不再需要清理它
+  // a672：负载悬浮卡已迁可选模块的面板，harness tab 关闭不再需要清理它
   _HG.tps = null;
   _HG.ctxRing = null;   // a456：上下文圆环同属会话口径，随 tab 一起清
   _HG.rowById = {}; _HG.run = null;   // 批4：subRows/subBlk 段档随段退役删除
@@ -154,54 +154,29 @@ function claudeButtonAction() {
   buildClaudeHarnessTab({});
 }
 
-// ---- 侧栏「机器人 / 登录」按钮：只做状态显示 + 打开 Lanzi 专栏 ----
-// a672（用户定调）：机器人凭据与内网登录已整体迁到 Lanzi 专栏
-// （web/js/lanzi/panel.js）。这里只保留侧栏按钮的指示灯与用户名显示——
-// 点击行为由 panel.js 的捕获监听接管（直接切/开 Lanzi tab）。
-// 数据源仍是 /api/lanzi/bot_status（后端 status_snapshot 原样）。
-function hgBotOnline(st) { return !!(st.running && st.connected); }
-function hgBotRemote(st) { return !!st.remote_running; }
-function hgBotLed(st) {
-  if (!st.manual) return 'hg-login-dot off';
-  if (hgBotOnline(st) || hgBotRemote(st)) return 'hg-login-dot on';
-  if (st.auth_failed) return 'hg-login-dot err';
-  if (!st.running) return 'hg-login-dot idle';
-  return 'hg-login-dot wait';
+// ---- harness 侧栏的扩展槽位 ----
+// 侧栏底部那几个入口按钮里，属于可选功能模块的（发行版可裁剪的）由模块自己经这里
+// 登记后注入：fn(slot, wrap) 往 slot 里放自己的东西；wrap 是整个 harness 面板根节点
+// （要找卡片上别的元素时用）。
+// harness 不认识具体的模块，也不靠「接口 404 就把按钮藏起来」那类探测——模块
+// 不在 = 没有登记 = 侧栏里没有它。每建一个 harness 面板调一次 mountSideExtras
+// （对话面板可以关了再开；模块晚于面板加载的，自己往已有的槽位里补）。
+const _sideExtras = [];
+function addSideExtras(fn) {
+  if (typeof fn !== 'function') throw new Error('[harness] addSideExtras: 要一个函数');
+  _sideExtras.push(fn);
 }
-
-async function hgLoginRefresh() {
-  try {
-    // 带超时：worker 半死时裸 fetch 永不 settle，30s 定时器会累积 pending
-    const ctl = new AbortController();
-    const tid = setTimeout(() => ctl.abort(), 4000);
-    let j;
-    try {
-      const r = await fetch('/api/lanzi/bot_status', { signal: ctl.signal });
-      j = await r.json();
-    } finally { clearTimeout(tid); }
-    if (!j || !j.ok) return;
-    document.querySelectorAll('[data-hg-login-toggle]').forEach(tg => {
-      const dot = tg.querySelector('[data-hg-login-dot]');
-      const txt = tg.querySelector('[data-hg-login-text]');
-      if (dot) dot.className = hgBotLed(j);
-      if (!txt) return;
-      // 指示灯只表达机器人状态；用户名用颜色表达登录状态
-      if (j.username) {
-        txt.textContent = j.username;
-        txt.className = 'hg-login-userlabel on';
-      } else {
-        txt.textContent = '未登录';
-        txt.className = 'hg-login-userlabel off';
-      }
-    });
-  } catch (_) {}
+function mountSideExtras(wrap) {
+  const slot = wrap && wrap.querySelector('[data-hg-side-extras]');
+  if (!slot) return;
+  for (const fn of _sideExtras) {
+    try { fn(slot, wrap); } catch (e) { if (window.console) console.warn('[harness] 侧栏扩展注入失败', e); }
+  }
 }
-setInterval(hgLoginRefresh, 30000);   // 低频保活（机器人/登录态显示）
-hgLoginRefresh();
 
 // ---- Proxy 状态按钮：只显示代理运行态 + 点开代理面板 ----
-// a672：模型负载悬浮卡已迁到 Lanzi 专栏（web/js/lanzi/panel.js，挂在
-// Lanzi tab 上）——负载是 lanzi 网关的数据，不是代理转发的数据。
+// a672：模型负载悬浮卡已迁到可选模块的面板（挂在它自己的 tab 上）——负载是
+// 模型网关的数据，不是代理转发的数据。
 
 function hgProxyRefreshState() {
   const fetchIt = async () => {
@@ -315,4 +290,4 @@ registerTabKind('harness', {
 });
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { _harnessClose, claudeButtonAction, hgLoginRefresh, hgProxyRefreshState };
+export { _harnessClose, addSideExtras, mountSideExtras, claudeButtonAction, hgProxyRefreshState };

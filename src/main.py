@@ -291,7 +291,7 @@ def _run_audit_hook_mode():
 def _run_claude_worker_mode():
     """--claude-worker 模式：Claude 子系统独立进程（v4.0.0 串口卡顿根治）。
 
-    harness 会话/v4 feed/子代理 watcher/HikLink 机器人在此进程承载，
+    harness 会话/v4 feed/子代理 watcher/机器人（可裁剪域）在此进程承载，
     与主进程（串口终端）分 GIL 域——Claude 后端随便烧，串口零影响
     （用户铁律：流畅第一）。拉起/监护/退出回收在 src.worker_app 的
     manage_* 侧；本模式必须在单实例锁之前返回（worker 是主实例派生的
@@ -382,7 +382,7 @@ def _setup_job_object():
 
 
 def _kill_child_processes():
-    """显式杀全部子进程（_do_real_cleanup 调）。a382 教训（用户内网实锤
+    """显式杀全部子进程（_do_real_cleanup 调）。a382 教训（用户实锤
     进程残留+rg.exe 占用）：防 Job Object 设置失败/子进程逃逸——taskkill
     /T /F 树杀保留为 **Job 不可用时的兜底**。a681（退出 6s 实测优化）：
     Job 在（_job_handle 非 None=启动时 Assign 成功）时直接返回——
@@ -934,10 +934,12 @@ def _selftest():
     # 发现不了 = 所有功能域的蓝图静默消失（界面能开、功能全 404）。
     def _plugins_ok():
         from src.core.plugin import resolve_ref
-        from src.core.registry import KNOWN_PLUGINS, load_all, load_errors
+        from src.core.registry import expected_plugins, load_all, load_errors
         found = load_all(strict=True)            # 任一域的 plugin 坏了或零发现直接抛
         names = {p.name for p in found}
-        expected = set(KNOWN_PLUGINS)
+        # 应有清单 = 每个发行版都必有的（KNOWN_PLUGINS）∪ 目录确实在的可裁剪域的：
+        # 对外发行版把内网域整个裁掉，这里同样必须恰好对上
+        expected = expected_plugins()
         missing = sorted(expected - names)
         extra = sorted(names - expected)
         assert not missing and not extra, (

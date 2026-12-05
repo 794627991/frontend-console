@@ -207,6 +207,12 @@ def get_model_loads():
 
 
 # ---- status 组装 ----------------------------------------------------
+# status_payload() 抛错时给代理 status 的最小兜底字段（前端据此显示「额度不可用」而不是
+# 报错）。由本域声明：字段名是本域的面板认的，net/proxy.py 只管并入、不写这些名字
+FALLBACK_STATUS = {"has_credentials": False, "model_loads_supported": False,
+                   "lanz_active": False}
+
+
 def status_payload():
     """额度相关字段（proxy status 与 /api/lanzi/status 共用）。"""
     snap = state.snapshot()

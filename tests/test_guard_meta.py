@@ -300,3 +300,24 @@ def test_no_deep_import_scan_empty_goes_red():
         _expect_red("test_no_deep_import", mod.test_scan_is_not_empty)
     finally:
         mod.SRC = old
+
+
+def test_server_is_pure_assembly_scan_empty_goes_red():
+    """组装根守卫（积木 2.0 的 B3）的扫空自检：组装根读不到任何一个都必须抛，不许产出
+    「零例外」的假绿——那等于组装根重新开始直接 import 业务域也没人报。"""
+    mod = importlib.import_module("tests.test_server_is_pure_assembly")
+    old = mod.ROOT
+    try:
+        mod.ROOT = BAD_ROOT
+        _expect_red("test_server_is_pure_assembly", mod.test_scan_is_not_empty)
+    finally:
+        mod.ROOT = old
+    # 清单被清空同样是空转：三个组装根的名字必须写死在清单里
+    old_roots = mod.ASSEMBLY_ROOTS
+    try:
+        mod.ASSEMBLY_ROOTS = ()
+        _expect_red("test_server_is_pure_assembly（清单被清空）", mod.test_scan_is_not_empty)
+    finally:
+        mod.ASSEMBLY_ROOTS = old_roots
+    # 对照：真实工程上三个组装根都被扫到（上面变红确实是因为读不到）
+    assert sorted(mod.scan(mod.ROOT)["files"]) == sorted(mod.ASSEMBLY_ROOTS)

@@ -408,7 +408,7 @@ def _walk_files(root, subs=None, should_cancel=None, say=None,
     a398：①subs=收录范围（scope.include 的 rel 目录列表；None=全 root）
     ②excl_names/excl_paths=scope 排除（名字任意层级/路径前缀，posix rel）
     ③P0-1 环防护：SMB 把 sysfs 自链符号链接展成无 reparse 标记的实体目录
-    （内网报告 §2.1 实测单链 56 层多分叉组合爆炸，深度截断只砍最深分支、
+    （评审实测单链 56 层多分叉组合爆炸，深度截断只砍最深分支、
     同层宽度照爆）——同名目录在一条路径上重复 >6 次即判环剪枝（报告 §8.1
     原方：depth>6 才启用计数，正常嵌套名不重复不误伤）
     ④点目录：a570 起按目录状态区分——`whitelist` 下保留（`.libs`/`.pio`
@@ -1323,7 +1323,7 @@ def _parse_cmd_file(p, src_roots=()):
     """Kbuild .cmd：`cmd_xxx.o := <cc> ... -c ... src.c`——命令行自带源文件
     路径（多 .c 合一 .o 的成员文件各有自己的 .cmd，天然正确）。返回源文件
     绝对路径或 None。
-    a398 P0-2（内网报告 §2.2）：基准顺序——
+    a398 P0-2（评审）：基准顺序——
     ① .cmd 所在目录（旧行为）
     ③ 候选源码根 src_roots（显式配置最优先；sbuilder/output 外挂形态，
       报告 §3.3）
@@ -1645,12 +1645,12 @@ _AUTO_SCOPE_NAMES = ("sbuilder 方案（自动检测）", "源码树内产物（
 def _cfg_unconfirmed(cfg):
     """这份收录范围算不算「从未经用户确认」。返回 bool。
 
-    a697（内网 a571）只认 `confirmed is True`：没有这个键的一律当未确认。但 a697 之前
+    a697 只认 `confirmed is True`：没有这个键的一律当未确认。但 a697 之前
     存下的配置**都没有这个键**——用户亲手配好、面板存下的也一样。于是升级后每个已有
     工程的收录范围都被弃用、改走推荐器（2026-11-25 审查 a697 时实测：用户手写的
     `src:off / libs:full` 被日志说成「工具自动生成」，建库后磁盘上的配置被推荐结果
     覆盖成全不勾并标上 confirmed:true）。所以没有这个键时按名字分：
-      · 名字是工具自动写的那几种 → 未确认（内网的 G10 正是这种残缺骨架，意图不变）；
+      · 名字是工具自动写的那几种 → 未确认（某个大型工程正是这种残缺骨架，意图不变）；
       · 其余 → 当作用户确认过的旧配置，照旧生效（不弃用、不弹窗、不覆盖）。
     显式写了 `confirmed` 的以它为准：False / 非布尔都算未确认——手改成字符串
     "false" 不能被 bool() 放过（a576）。
@@ -1901,8 +1901,8 @@ def load_scope(root, store=None, dropped_out=None):
 def save_scope(root, sc):
     """把生效的 v2 配置写到工程根 `.fcpk-scope.json`。
 
-    只在**建库成功后**调用（内网定稿 §16.1：索引落盘之后）。旧 v1 配置
-    覆盖前先备份为 `.v1.bak`（内网定稿 §16.3）。
+    只在**建库成功后**调用（设计定稿：索引落盘之后）。旧 v1 配置
+    覆盖前先备份为 `.v1.bak`（设计定稿）。
 
     写失败**不抛**——工程根只读（只读挂载/权限不足）时不能因此让建库算失败。
     **但 v1 备份失败时必须中止覆盖**（对抗审计）：否则用户唯一一份旧配置
@@ -2353,7 +2353,7 @@ def _resolve_includes(units_abs, inc_dirs, max_depth=32,
 
 
 def detect_scope(root, say=None):
-    """a400→a418（内网报告·用户重申设计）：原实现只认 sbuilder 布局，
+    """a400→a418（评审·用户重申设计）：原实现只认 sbuilder 布局，
     产物在源码树内、无 sbuilder/output/build 的工程直接返回 None——
     build() 里 `if sc:` 整段白名单判档被跳过，明明扫到大量 .cmd 仍
     全量索引（实测 tags 达数百 MB）。

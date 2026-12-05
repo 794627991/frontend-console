@@ -21,11 +21,26 @@ import time
 from urllib.parse import urlsplit
 
 from src.app_state import DATA_DIR
+from src import app_state as _st
 from src.core import capability as _cap
 
 LANZ_HOST_MARK = "lanz.hikvision.com"
 CRED_PATH = os.path.join(DATA_DIR, "lanz_credentials.json")
 MARKS_PATH = os.path.join(DATA_DIR, "lanz_login_marks.json")
+
+
+def _rebind_data_dir(target):
+    """数据目录迁移后，把按值固化的凭据 / 登录标记路径改指新目录。
+
+    经 app_state.register_data_dir_rebind 登记（导入期、定义之后立刻登记）；迁移实现
+    （res/data_routes）只调登记过的回调，不再逐个 import 本域——对外发行版没有
+    lanzi 目录，就没有这条登记。"""
+    global CRED_PATH, MARKS_PATH
+    CRED_PATH = os.path.join(target, "lanz_credentials.json")
+    MARKS_PATH = os.path.join(target, "lanz_login_marks.json")
+
+
+_st.register_data_dir_rebind(_rebind_data_dir)
 
 _loads_lock = threading.Lock()
 _quota_lock = threading.Lock()

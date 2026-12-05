@@ -27,7 +27,7 @@
 不 import 本域模块。** 这是实施时相对设计稿（``Plugin(blueprint=vcs_bp)``
 对象引用）的修正，原因是进程隔离：registry.discover() 会 import 每个域的
 plugin.py——若 plugin.py 顶层就拿蓝图对象，主进程 discover 时会把 worker
-专属的 proxy、乃至 harness/lanzi 全家拖进来，正好破坏 v4.0.0 的进程隔离
+专属的 proxy、乃至 harness 全家拖进来，正好破坏 v4.0.0 的进程隔离
 （CLAUDE_OFFLOAD，串口卡顿根治）。字符串引用在 register() 确认「该插件属于
 本进程」之后才解析、才导入；不属于本进程的插件永远不碰它的模块。
 

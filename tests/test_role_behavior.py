@@ -116,22 +116,55 @@ def _j_sentinel_dir(obs, ctx):
 
 
 def _j_migrate_rebind(obs, ctx):
-    """迁移补绑（域都在的进程里）：迁移照常成功，且七个 worker 侧模块的补绑全部发生
-    ——哨兵串被迁移的赋值覆盖成新目录下的对应文件名，读回即证据。"""
+    """迁移补绑（域都在的进程里）：迁移照常成功，且五个 worker 侧模块的补绑全部发生
+    ——哨兵串被迁移的赋值覆盖成新目录下的对应文件名，读回即证据。
+
+    可裁剪域（lanzi）的补绑走 app_state 的登记，不在这里直接 import：模块**已加载**
+    （触发器报 optional_loaded）时它的补绑必须发生；没加载时不得凭空出现。两头都查——
+    只查一头的话，「永远报未加载」就能恒绿。"""
     if obs.get("code") != 200 or obs.get("ok") is not True:
         bad = ["迁移应当照常成功，实际 code=%r ok=%r err=%r"
                % (obs.get("code"), obs.get("ok"), obs.get("err", "<没报>"))]
     else:
         bad = []
     want = {"src.harness.meta._META_FILE", "src.harness.consts._UPLOAD_DIR",
-            "src.harness.routes._UPLOAD_DIR", "src.lanzi.state.CRED_PATH",
-            "src.lanzi.bot.DATA_DIR", "src.net.proxy.DATA_DIR",
+            "src.harness.routes._UPLOAD_DIR", "src.net.proxy.DATA_DIR",
             "src.net.proxy_usage.DATA_DIR"}
     got = set(obs.get("rebind") or [])
     miss = sorted(want - got)
     if miss:
         bad.append("补绑没生效：%s（obs=%r）" % (miss, obs.get("rebind", "<没报>")))
+    if "optional_loaded" not in obs:
+        bad.append("触发器没有报 optional_loaded（可裁剪域的模块在不在）——这一项没被检查")
+        return bad
+    loaded, got_opt = set(obs.get("optional_loaded") or []), set(obs.get("optional_rebind") or [])
+    for mod, attr, _fname in TRIG._MIGRATE_REBIND_OPTIONAL:
+        name = "%s.%s" % (mod, attr)
+        if mod in loaded and name not in got_opt:
+            bad.append("可裁剪域的模块 %s 已加载，迁移后它的补绑没发生：%s（obs=%r）"
+                       % (mod, name, obs.get("optional_rebind", "<没报>")))
+        if mod not in loaded and name in got_opt:
+            bad.append("模块 %s 没加载却报了它的补绑 %s——读回与自报对不上" % (mod, name))
     return bad
+
+
+def test_migrate_rebind_judge_checks_the_optional_domain_both_ways():
+    """判定函数自检（空结果必须证明会报）：可裁剪域「已加载却没补绑」与「没加载却报了
+    补绑」都要红；对得上才绿；触发器漏报 optional_loaded 也要红。"""
+    good = {"code": 200, "ok": True, "rebind": [
+        "src.harness.meta._META_FILE", "src.harness.consts._UPLOAD_DIR",
+        "src.harness.routes._UPLOAD_DIR", "src.net.proxy.DATA_DIR", "src.net.proxy_usage.DATA_DIR"],
+        "optional_loaded": [], "optional_rebind": []}
+    assert _j_migrate_rebind(good, None) == []
+    names = ["%s.%s" % (m, a) for m, a, _f in TRIG._MIGRATE_REBIND_OPTIONAL]
+    loaded = dict(good, optional_loaded=[m for m, _a, _f in TRIG._MIGRATE_REBIND_OPTIONAL],
+                  optional_rebind=names)
+    assert _j_migrate_rebind(loaded, None) == []                     # 已加载且补绑发生：绿
+    for bad_obs, word in ((dict(loaded, optional_rebind=[]), "已加载"),
+                          (dict(good, optional_rebind=names), "没加载却报了"),
+                          ({k: v for k, v in good.items() if k != "optional_loaded"}, "optional_loaded")):
+        got = _j_migrate_rebind(bad_obs, None)
+        assert got and word in got[-1], (bad_obs, got)
 
 
 def _j_reprobe(obs, ctx):

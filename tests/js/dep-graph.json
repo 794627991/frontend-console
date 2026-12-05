@@ -31,6 +31,9 @@
   },
   "lanzi": {
    "core": 6,
+   "editor": 1,
+   "harness": 2,
+   "sys": 1,
    "term": 1
   },
   "net": {
@@ -42,11 +45,10 @@
    "core": 3
   },
   "root": {
-   "core": 19,
+   "core": 18,
    "doc": 3,
    "editor": 24,
    "harness": 39,
-   "lanzi": 1,
    "net": 7,
    "res": 1,
    "sys": 4,
@@ -90,7 +92,7 @@
   "js/core/skin.js": 2,
   "js/core/tabs.js": 22,
   "js/core/theme.js": 6,
-  "js/core/util.js": 69,
+  "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -111,7 +113,7 @@
   "js/doc/view/text.js": 7,
   "js/doc/view/xlsx.js": 1,
   "js/editor/diff-viewer.js": 5,
-  "js/editor/editor.js": 5,
+  "js/editor/editor.js": 6,
   "js/editor/file-icons.js": 6,
   "js/editor/file-tree.js": 4,
   "js/editor/hex-diff.js": 1,
@@ -128,7 +130,7 @@
   "js/harness/ai-browser.js": 1,
   "js/harness/ask-md.js": 14,
   "js/harness/base.js": 29,
-  "js/harness/chatctl.js": 6,
+  "js/harness/chatctl.js": 7,
   "js/harness/chips.js": 4,
   "js/harness/fx.js": 9,
   "js/harness/groups.js": 13,
@@ -146,7 +148,7 @@
   "js/harness/registry.js": 6,
   "js/harness/relay.js": 10,
   "js/harness/sessions.js": 18,
-  "js/harness/shell.js": 3,
+  "js/harness/shell.js": 4,
   "js/harness/skills.js": 2,
   "js/harness/snip.js": 2,
   "js/harness/state.js": 24,
@@ -159,10 +161,11 @@
   "js/harness/v4proto.js": 2,
   "js/harness/v4store.js": 2,
   "js/init.js": 1,
+  "js/lanzi/bot-button.js": 1,
   "js/lanzi/loads-tip.js": 1,
-  "js/lanzi/panel.js": 1,
   "js/lanzi/quota.js": 1,
-  "js/lanzi/robot.js": 1,
+  "js/lanzi/robot.js": 2,
+  "js/lanzi/style.js": 2,
   "js/lanzi/util.js": 4,
   "js/net/downloads.js": 3,
   "js/net/proxy-panel.js": 3,
@@ -170,7 +173,7 @@
   "js/net/tftp.js": 1,
   "js/net/web-panel.js": 4,
   "js/res/resources.js": 2,
-  "js/sys/settings.js": 3,
+  "js/sys/settings.js": 4,
   "js/sys/updater-ui.js": 2,
   "js/term/analyze.js": 3,
   "js/term/cmd-lib.js": 3,
@@ -267,12 +270,14 @@
   "js/harness/v4proto.js": 0,
   "js/harness/v4store.js": 1,
   "js/init.js": 16,
+  "js/lanzi/bot-button.js": 3,
   "js/lanzi/loads-tip.js": 1,
-  "js/lanzi/panel.js": 9,
+  "js/lanzi/panel.js": 14,
   "js/lanzi/quota.js": 2,
   "js/lanzi/robot.js": 1,
+  "js/lanzi/style.js": 0,
   "js/lanzi/util.js": 1,
-  "js/main.js": 86,
+  "js/main.js": 84,
   "js/net/downloads.js": 3,
   "js/net/proxy-panel.js": 4,
   "js/net/proxy-usage.js": 1,
@@ -459,6 +464,7 @@
     "groupClose",
     "onTabPinChanged",
     "pathTail",
+    "registerTabGroup",
     "registerTabKind",
     "runEditorCloseGuards",
     "runSwitchFollows",
@@ -491,6 +497,7 @@
      "connections",
      "esc",
      "portList",
+     "registerSortBucket",
      "set_activePortId",
      "showBanner",
      "tabs",
@@ -543,6 +550,7 @@
     "notifyTask",
     "notifyTaskDone",
     "portList",
+    "registerSortBucket",
     "set_activePortId",
     "set_aiSse",
     "showBanner",
@@ -1595,6 +1603,7 @@
     "handleHistoryKey",
     "handleSlashKey",
     "newChat",
+    "registerSkillZh",
     "renderList",
     "send",
     "slashMenuUpdate",
@@ -2141,8 +2150,8 @@
     ],
     "js/harness/shell.js": [
      "_harnessClose",
-     "hgLoginRefresh",
-     "hgProxyRefreshState"
+     "hgProxyRefreshState",
+     "mountSideExtras"
     ],
     "js/harness/skills.js": [
      "skRepoOpen"
@@ -2670,9 +2679,10 @@
   "js/harness/shell.js": {
    "exports": [
     "_harnessClose",
+    "addSideExtras",
     "claudeButtonAction",
-    "hgLoginRefresh",
-    "hgProxyRefreshState"
+    "hgProxyRefreshState",
+    "mountSideExtras"
    ],
    "imports": {
     "js/core/tabs.js": [
@@ -3382,6 +3392,20 @@
     ]
    }
   },
+  "js/lanzi/bot-button.js": {
+   "exports": [],
+   "imports": {
+    "js/harness/shell.js": [
+     "addSideExtras"
+    ],
+    "js/lanzi/robot.js": [
+     "botLed"
+    ],
+    "js/lanzi/style.js": [
+     "styleReady"
+    ]
+   }
+  },
   "js/lanzi/loads-tip.js": {
    "exports": [
     "bindHover",
@@ -3407,11 +3431,19 @@
     "js/core/tabs.js": [
      "_initTabDrag",
      "addTabDisposed",
+     "registerTabGroup",
+     "registerTabKind",
      "switchTab",
      "tabClose"
     ],
     "js/core/util.js": [
      "connections"
+    ],
+    "js/editor/editor.js": [
+     "_edCloseNow"
+    ],
+    "js/harness/chatctl.js": [
+     "registerSkillZh"
     ],
     "js/lanzi/loads-tip.js": [
      "bindHover",
@@ -3423,8 +3455,14 @@
     "js/lanzi/robot.js": [
      "createRobotUI"
     ],
+    "js/lanzi/style.js": [
+     "styleReady"
+    ],
     "js/lanzi/util.js": [
      "mkMsgArea"
+    ],
+    "js/sys/settings.js": [
+     "addFaqItem"
     ],
     "js/term/sidebar.js": [
      "refreshSidebar"
@@ -3458,6 +3496,12 @@
      "mkMsgArea"
     ]
    }
+  },
+  "js/lanzi/style.js": {
+   "exports": [
+    "styleReady"
+   ],
+   "imports": {}
   },
   "js/lanzi/util.js": {
    "exports": [
@@ -3686,6 +3730,7 @@
   },
   "js/sys/settings.js": {
    "exports": [
+    "addFaqItem",
     "openSettingsPanel"
    ],
    "imports": {

@@ -78,6 +78,21 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "name:HiClawPc;platform:win32;arch:x64;user:%s;")
 
 SESSION_PATH = os.path.join(DATA_DIR, "hiklink_session.json")
+
+
+def _rebind_data_dir(target):
+    """数据目录迁移后，把本模块按值固化的目录 / 会话文件路径改指新目录。
+
+    经 app_state.register_data_dir_rebind 登记（导入期、定义之后立刻登记）；迁移实现
+    （res/data_routes）只调登记过的回调，不再逐个 import 本域——对外发行版没有
+    lanzi 目录，就没有这条登记。"""
+    global DATA_DIR, SESSION_PATH
+    DATA_DIR = target
+    SESSION_PATH = os.path.join(target, "hiklink_session.json")
+
+
+_st.register_data_dir_rebind(_rebind_data_dir)
+
 WELCOME_TEXT = ("✦ 前端小助手已上线！直接发消息即可下达指令，"
                 "回复会自动推回。/stop 停止当前任务。")
 _SESSION_LOCK = threading.Lock()
@@ -304,6 +319,9 @@ def _notify_session_bak():
 
 
 BOT_NAME = "前端小助手"   # 改名即新建机器人（旧机器人头像定死无法更新）
+# 机器人专属会话的标题（写进会话元数据）。harness 的会话列表拿它判定「这条是机器人的
+# 会话」——标题是本域起的，判定用的字面量也只能由本域给（harness 经能力表取）
+SESSION_TITLE = "前端小助手（HikLink）"
 # 手填机器人凭据模式：设置页填 app_id/app_secret 后跳过 SSO 登录+在线注册
 # 直连 WS（用户拍板：每人填自己的机器人，互不影响）。会话文件缺归属 uid 时
 # 用它当机主标识（让 ensure_started 的登录门控放行）。注意：它只是中性标识，
@@ -1054,8 +1072,7 @@ class HikLinkBotController:
             if s.alive:
                 return s
         new_sid = uuid.uuid4().hex
-        s = HarnessSession(new_sid, cwd=os.path.expanduser("~"),
-                              title="前端小助手（HikLink）")
+        s = HarnessSession(new_sid, cwd=os.path.expanduser("~"), title=SESSION_TITLE)
         try:
             s.start()
         except Exception as e:
@@ -1755,4 +1772,33 @@ def status_snapshot():
             "app_secret": d.get("app_secret") or ""}
 
 
+def _boot_restore():
+    """启动后置钩子（向 registry 登记，延迟 8 秒——让端口/网络就绪，避开启动高峰）。
+
+    v2.2.2：机器人重启自恢复——凭据持久在 session 文件，重启后状态接口照报
+    「已登录」，但 ensure_started 只在登录那一刻被调，机器人不会跟着复活（同事机
+    实锤：登录成功机器人注册出来，重启工具后「未运行」且平台侧永远离线）。有凭据
+    就后台拉起，幂等且失败只记日志不弹窗。
+
+    该不该在当前进程跑由本函数自己判（与 _autostart 同一道门）：只在 worker 进程
+    （CLAUDE_WORKER_PORT 由 _spawn_cmd 注入）或单进程排障形态且 FC_APP_BOOT=1 时
+    跑；测试 / 临时实例不起，免得与常驻实例互踢（a558）——手动裸起 worker（环境里
+    没有 CLAUDE_WORKER_PORT）同样不起。组装根只管起钩子，
+    不认识本域——原先写在 server.py / worker_app.py 里的那两段随迁到此。"""
+    inline = os.environ.get("CLAUDE_INLINE") == "1"
+    if not os.environ.get("CLAUDE_WORKER_PORT") and \
+            not (inline and os.environ.get("FC_APP_BOOT") == "1"):
+        return
+    try:
+        # 机器人只认凭证登录：没有 app_id/app_secret 就不要去调 ensure_started，
+        # 否则每次开机刷一行「启动自恢复失败」
+        if is_manual_mode():
+            ok, msg = ensure_started()
+            log.info("启动自恢复: %s (%s)", "成功" if ok else "失败", msg)
+    except Exception as e:
+        log.warning("启动自恢复异常: %s", e)
+
+
+from src.core import registry as _reg
+_reg.register_boot_hook("lanzi-bot-restore", _boot_restore, delay=8.0)
 _autostart()

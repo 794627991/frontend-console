@@ -47,7 +47,7 @@ def _vision_default_cfg():
     # v2.28.1：mm_mcp 名单退役——分类只剩两态（真多模态 inline / 其余全部
     # MCP），非 inline 即 MCP，无需名单。旧 config 里的 mm_mcp 键自然闲置。
     # v2.28.2：model_map 端点模型映射 + mcp_prompt——识图配置（MCP 后端）
-    # 多方案适配：lanz 端点配 Lanz 系、bigmodel 端点配 glm 系。
+    # 多方案适配：网关端点配网关自己的模型系、bigmodel 端点配 glm 系。
     return {"enabled": False, "model": "", "prompt": "", "name": "",
             "mm_extra": [], "model_map": {}, "mcp_prompt": "",
             "base_url": "", "api_key": ""}
@@ -98,9 +98,9 @@ def _vision_load():
 _MM_RE = re.compile(
     r"vl|vision|omni|multimodal|gpt-4o|gpt-4\.5|gemini"
     r"|[\d.]v(?:$|[-_.])|^claude"
-    # v2.25：独立单字母 V 段（Lanz-Medium-V / Qwen-V 这类「-V」后缀写法）。
+    # v2.25：独立单字母 V 段（Model-V / Qwen-V 这类「-V」后缀写法）。
     # 旧式只看「数字或点 + v」的 `[\d.]v`，把 V 前面是连字符的漏判成非多模态
-    # ——用户实测 Lanz-Medium-V 无 👁，且会话仍被引导去转交识图会话。
+    # ——用户实测带「-V」后缀的网关模型无 👁，且会话仍被引导去转交识图会话。
     r"|[-_]v(?:$|[-_.])",
     re.I)
 
@@ -109,7 +109,7 @@ _MM_RE = re.compile(
 
 def _mm_probe_key(model):
     """探测缓存的签名键：base_url|model。同一模型名在不同配置方案（智谱直连
-    vs lanz 网关 vs 本地代理）下多模态能力不同——只按名字缓存会把旧方案的
+    vs 模型网关 vs 本地代理）下多模态能力不同——只按名字缓存会把旧方案的
     结论带到新方案（2026-09-16 实测：glm-5.3-flash[1M] 在旧方案探测通过，
     切方案后主会话仍被注入「自己读图」，实际读不了，图片也不转交识图会话，
     两头落空）。旧格式的裸模型名键自然失配，等价于自动失效重探。
@@ -141,11 +141,11 @@ def _model_is_multimodal(name):
         it = (item or "").strip().lower()
         if it and (lname == it or lname.startswith(it + "[")):
             return bool(val)
-    # v3.5.91（用户实锤内网机 Lanz-Medium-V 显示 MCP）：**用户显式配置全面
+    # v3.5.91（用户实锤内网机的 -V 模型显示 MCP）：**用户显式配置全面
     # 提到探测缓存之前**——识图配置的「识图模型」与「多模态名单」都是用户
     # 亲手选/填的，延续 v3.5.31「用户判断永远优先于缓存」的定调。旧顺序
     # （缓存→正则→名单）里，一次环境坏掉的探测（如旧版端点落智谱连接拒绝）
-    # 会缓存 False 且永久压制名单——名单填了 Lanz-Medium-V 照样显示 MCP
+    # 会缓存 False 且永久压制名单——名单里填了它照样显示 MCP
     # v2.27.5：全部比较用小写——CLI 切模型后上报 [1m] 小写，配置里是 [1M]，
     # 严格相等永远 False → 多模态模型被误判走转交（用户实锤）
     if lname == (cfg["model"] or "").strip().lower():
@@ -275,9 +275,9 @@ def _mm_probed_load():
 # ---- v3.5.126 双名判定（内网实锤缺陷1）----
 
 def _model_vision_mode_dual(live, configured):
-    """lanzi 网关的配置名是**动态路由别名**：配置选 Lanz-Medium-V，实报名
+    """模型网关（可裁剪域）的配置名是**动态路由别名**：配置选网关的某个别名，实报名
     （live_model）可能轮转为 DeepSeek-V4.1-Flash / Qwen3.8-Flash-Next 等
-    （内网实锤，多会话实报名各不相同）——只按实报名查 mm_user/名单/正则
+    （实锤，多会话实报名各不相同）——只按实报名查 mm_user/名单/正则
     会随网关路由漂移误判走 MCP。双名判定：实报名与配置名（用户亲手选的，
     恒在场）任一判 inline 即 inline。"""
     if _model_vision_mode(live) == "inline":

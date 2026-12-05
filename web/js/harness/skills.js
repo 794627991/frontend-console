@@ -47,7 +47,7 @@ function skRepoOpen() {
         '<span class="sk-status" id="skStatus"></span>' +
         '<select autocomplete="off" id="skSource" title="技能下载源：失败自动换下一源；源间内容不一致默认拒装" style="background:var(--bg-input);border:1px solid var(--border);color:var(--fg);border-radius:6px;padding:6px 8px;font-size:12px;max-width:150px;"></select>' +
         '<input autocomplete="off" class="sk-search" id="skSearch" placeholder="搜索技能（支持中文，自动英译）…">' +
-        '<button class="sk-btn" data-sk-import title="导入离线包（内网一键安装）"><span style="vertical-align:-2.5px">' + ICO16.package + '</span> 导入离线包</button>' +
+        '<button class="sk-btn" data-sk-import title="导入离线包（离线安装）"><span style="vertical-align:-2.5px">' + ICO16.package + '</span> 导入离线包</button>' +
         '<input type="file" id="skFile" accept=".zip" style="display:none">' +
       '</div>' +
       '<div class="sk-body" id="skBody"></div>';

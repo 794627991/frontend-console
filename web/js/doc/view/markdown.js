@@ -24,7 +24,7 @@
 //   #标题             全局拦截器放行，onClick 收得到：滚到那个标题
 //   其余带 href 的     **归 web/js/init.js 的全局链接拦截器**（document 捕获阶段，对一切
 //     http(s)://       a[href] 一律 preventDefault + stopPropagation）：http(s) 在壳形态开
-//     mailto: ftp: …   工具内网页标签、无壳时走 /api/open_url；其它协议与本地路径只吞掉。
+//     mailto: ftp: …   工具里的网页标签、无壳时走 /api/open_url；其它协议与本地路径只吞掉。
 //     那一步 stopPropagation 之后事件到不了本容器的监听——在这里给这些链接写点击处理
 //     是死代码（2026-12-05 浏览器实测：点 mailto: 链接，本容器的监听一次都没被调）。
 //     被吞掉的那几种悬浮时给一句提示（title），做法与聊天流（harness/ask-md.js）相同

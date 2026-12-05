@@ -1191,16 +1191,21 @@ def harness_sessions():
     不切模型）时 meta 停在上次落盘时刻，列表时间冻结（用户实锤「一直在
     对话却显示 1 小时前」）。"""
     _meta_load()
-    # a650（用户实锤「没登录怎么蹦出小助手」）：HikLink 专属会话是此前登录
+    # a650（用户实锤「没登录怎么蹦出小助手」）：机器人专属会话是此前登录
     # 期收到消息时创建并持久化的——登出/重启不清记录，列表恒挂。机器人未
     # 运行时从列表隐藏（登录后自动回来；只是不展示，历史元数据不删）。
+    # 哪条是机器人的会话由起它的那个域说了算（它起的标题，SESSION_TITLE 也
+    # 由它给）——本模块不写死那个标题；那个域不在时没有这种会话。
     _bot_running = False
+    _bot_title = None
     try:
         _hb = _cap.lookup("lanzi", "bot")
         _ctl = getattr(_hb, "_controller", None)
         _bot_running = bool(_ctl and _ctl.status().get("running"))
+        _bot_title = getattr(_hb, "SESSION_TITLE", None)
     except Exception:
         _bot_running = False
+        _bot_title = None
     with _sessions_lock:
         live = {sid: (s.alive, s.busy, s.busy_since,
                       getattr(s, "last_active", 0)) for sid, s in _sessions.items()}
@@ -1225,7 +1230,7 @@ def harness_sessions():
                 pending[sid] = a.get("req_id") or ""
     items = []
     for sid, m in _meta.items():
-        if not _bot_running and (m.get("title") or "") == "前端小助手（HikLink）":
+        if _bot_title and not _bot_running and (m.get("title") or "") == _bot_title:
             continue
         alive, busy, busy_since, live_la = live.get(sid, (False, False, None, 0))
         if not busy:
@@ -2216,7 +2221,7 @@ def harness_set_vision():
         "enabled": bool(data.get("enabled", False)),
         "model": str(data.get("model") or "").strip(),
         "mcp_prompt": str(data.get("mcp_prompt") or "").strip(),
-        # v3.5.86：识图专用端点/密钥（内网/自建网关——用户实锤内网 lanzi
+        # v3.5.86：识图专用端点/密钥（内网/自建网关——用户实锤内网网关的识图
         # 机器落不到 settings.json，主端点恒为智谱兜底=连接拒绝）
         "base_url": str(data.get("base_url") or "").strip(),
         "api_key": str(data.get("api_key") or "").strip(),

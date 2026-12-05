@@ -170,7 +170,7 @@ function _monacoDefinePlusThemes(monaco) {
         { token: 'entity.name.type', foreground: '4EC9B0' },              // VSCode Dark+ 类型青绿
         { token: 'constant.other', foreground: 'C586C0' },                // ALL_CAPS 宏/枚举常量品红
         { token: 'variable.identifier', foreground: '9CDCFE' },            // VSCode Dark+ 变量浅蓝
-        { token: 'variable.parameter', foreground: '9CDCFE' },             // a428（内网报告 建议１）：
+        { token: 'variable.parameter', foreground: '9CDCFE' },             // a428（评审建议 1）：
         { token: 'variable', foreground: '9CDCFE' },                       // 前缀兜底——tokenizer 产
       ],                                                                      // variable/variable.parameter 也有色
 

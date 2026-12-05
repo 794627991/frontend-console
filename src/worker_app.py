@@ -10,7 +10,7 @@ WebResourceRequested 拦截（页面每个请求都要过 WinForms UI 线程的 
 
 本进程承载全部 Claude 系重负载——同进程内随便烧，烧不到主进程的串口：
 - harness 蓝图（会话 / v4 feed / 子代理 watcher，from src.harness.routes）
-- HikLink 机器人（bot 依赖 harness 会话，随迁 /api/hiklink/* 状态/激活
+- 机器人（可裁剪域；bot 依赖 harness 会话，随迁它的状态/激活
   路由 + 重启自恢复；8766 webhook app 跟 bot 走）
 
 主进程侧配合（src/server.py + src/main.py）：
@@ -18,7 +18,7 @@ WebResourceRequested 拦截（页面每个请求都要过 WinForms UI 线程的 
 - 主进程不注册上述路由，留 307 兜底重定向（audit-hook 等本机子进程沿
   用原地址无感跟随）；
 - 前端 web/js/workerbase.js 按 __HG_WORKER__ 基址把 /api/harness、
-  /api/hiklink 的 fetch/EventSource 直连本进程（绕开主进程转发开销）。
+  与可裁剪域接口的 fetch/EventSource 直连本进程（绕开主进程转发开销）。
 
 生命周期（防孤儿三保险）：
 - 父进程 atexit/退出链 terminate + 关 stdin；
@@ -100,6 +100,53 @@ def _suicide_with_rollback(reason):
     os._exit(0)
 
 
+def _shutdown_fin(exit=os._exit):
+    """worker 的优雅收尾（/worker_shutdown 起的后台线程跑的就是它）：先停代理
+    （base_url 回滚），并行杀会话进程、停机器人，最后 exit(0)。
+
+    机器人经能力表取（bot 由机器人所在域的插件登记，同在 worker）：那个域不在
+    （发行版裁掉它时）查不到、跳过。原先是收尾线程第一行的裸
+    import——域不在时第一行就抛，代理回滚与退出都不执行（2026-12-05 盘点可裁剪域
+    能不能干净去掉时发现）。写成模块级函数、exit 做成参数，只为能在「那个域不在」
+    的进程里直接验证整条链走完（tests/test_trim_internal_features.py）——os._exit
+    会连 pytest 一起带走。"""
+    from src.core import capability as _cap
+    bot = _cap.lookup("lanzi", "bot")
+    try:
+        from src.net.proxy import proxy_shutdown
+        proxy_shutdown()   # base_url 回滚=可靠性关键，保持最前串行
+    except Exception:
+        pass
+    snaps = []
+    try:
+        from src.harness.consts import _sessions, _sessions_lock
+        with _sessions_lock:
+            snaps = list(_sessions.values())
+    except Exception:
+        pass
+    ths = []
+    for s in snaps:
+        def _k(s=s):
+            try:
+                s.kill_proc()
+            except Exception:
+                pass
+        t = threading.Thread(target=_k, daemon=True)
+        t.start()
+        ths.append(t)
+    if bot is not None:
+        try:
+            t = threading.Thread(
+                target=lambda: bot.ensure_stopped(), daemon=True)
+            t.start()
+            ths.append(t)
+        except Exception:
+            pass
+    for t in ths:
+        t.join(timeout=2.5)
+    exit(0)
+
+
 def _stdin_bond():
     """父进程亲缘带：stdin 管道写端在父进程手里，父亡（含被强杀）写端
     关闭 → 读到 EOF → 自杀。与 PID 探活互补：PID 复用骗不过 EOF。手动
@@ -147,8 +194,8 @@ def build_app():
     # json 解析/转发烧 worker 的 GIL，主进程只剩串口终端与轻量路由。
     # 全部功能域都走插件挂载（worker 角色）：src/harness/plugin.py 的 harness
     # （order=0，最先）、src/net/plugin.py 的 claude-proxy = proxy_bp + usage_bp、
-    # src/harness/plugin.py 的 harness-config = claude_default_bp、src/lanzi/plugin.py
-    # 的 lanzi（requires harness）。注册顺序与改造前逐项一致。
+    # src/harness/plugin.py 的 harness-config = claude_default_bp（其后是声明了
+    # requires harness 的可选域）。注册顺序与改造前逐项一致。
     mount_all(app, process="worker")
     # 坏掉的域（发现期或挂载期）被隔离跳过（其余照常）。worker 的日志走 stderr
     # 回传主进程进面板，所以 report_load_error 的 stderr 这一条在 worker 里就是用户可见的。
@@ -162,7 +209,7 @@ def build_app():
     @app.route("/worker_shutdown", methods=["POST"])
     def worker_shutdown():
         """父进程退出链调用（manage_stop）：优雅收尾后自杀——先停 Claude
-        proxy（停额度 worker/bili 压缩/重试代理+base_url 回滚直连，否则
+        proxy（停可裁剪域的 worker/bili 压缩/重试代理+base_url 回滚直连，否则
         claude CLI 会连着一个死端口），再逐会话 kill_proc（杀 claude 进程
         + 清 peer 注册，防幽灵会话/孤儿 CLI）、停机器人，然后 os._exit。
         硬 terminate 是兜底不是首选（硬杀路径 base_url 不回滚，靠会话侧
@@ -172,42 +219,9 @@ def build_app():
         2N 秒，并行后总窗 2.5s 封顶；各会话 proc/peer 独立，快照后无共享
         写）、bot 停止并入同一窗口、收尾完直接 os._exit（原 Timer(0.5)
         砍掉）。父进程 p.wait 等到本进程死 = base_url 回滚等收尾已完成，
-        保序语义不变。"""
-        def _fin():
-            from src.lanzi import bot   # HikLink 机器人（worker 进程侧；见 lanzi/plugin.py）
-            try:
-                from src.net.proxy import proxy_shutdown
-                proxy_shutdown()   # base_url 回滚=可靠性关键，保持最前串行
-            except Exception:
-                pass
-            snaps = []
-            try:
-                from src.harness.consts import _sessions, _sessions_lock
-                with _sessions_lock:
-                    snaps = list(_sessions.values())
-            except Exception:
-                pass
-            ths = []
-            for s in snaps:
-                def _k(s=s):
-                    try:
-                        s.kill_proc()
-                    except Exception:
-                        pass
-                t = threading.Thread(target=_k, daemon=True)
-                t.start()
-                ths.append(t)
-            try:
-                t = threading.Thread(
-                    target=lambda: bot.ensure_stopped(), daemon=True)
-                t.start()
-                ths.append(t)
-            except Exception:
-                pass
-            for t in ths:
-                t.join(timeout=2.5)
-            os._exit(0)
-        threading.Thread(target=_fin, daemon=True).start()
+        保序语义不变。收尾本体在模块级的 _shutdown_fin（机器人经能力表取：
+        那个域不在时也能走完整条链）。"""
+        threading.Thread(target=_shutdown_fin, daemon=True).start()
         return jsonify({"ok": True})
 
     # ---- CORS：只放行主进程页面来源（父进程注入的真实端口）+ 本 worker 自身 ----
@@ -262,8 +276,8 @@ def build_app():
     def _guard_host():
         """全站 Host 收口（对齐主进程 server.py 的 _guard_local_origin）。
 
-        此前只有 /api/hiklink/credentials 自己校验，其余端点在 worker 形态下
-        没有防线：/api/hiklink/status 现在回传明文 App Secret，DNS rebinding
+        此前只有可裁剪域的凭据端点自己校验，其余端点在 worker 形态下
+        没有防线：可裁剪域的状态端点现在回传明文密钥，DNS rebinding
         （evil.com 重绑到 127.0.0.1:worker端口）后同源 GET 即可读出密钥。
 
         写操作另校 Origin，**只放行精确来源**：主页面来源、worker 自身、
@@ -294,20 +308,6 @@ def build_app():
         return resp
 
     return app
-
-
-def _bot_restore():
-    """机器人重启自恢复（自 server.py start_background 随迁，逻辑同款）。"""
-    time.sleep(8)   # 让端口/网络就绪，避开启动高峰
-    try:
-        from src.lanzi import bot as hb
-        # 机器人只认凭证登录（SSO 自动注册已退役）：没有 app_id/app_secret
-        # 就不要去调 ensure_started，否则每次开机刷一行「启动自恢复失败」
-        if hb.is_manual_mode():
-            ok, msg = hb.ensure_started()
-            log.info("启动自恢复机器人: %s (%s)", "成功" if ok else "失败", msg)
-    except Exception as e:
-        log.warning("启动自恢复机器人异常: %s", e)
 
 
 def main():
@@ -376,9 +376,11 @@ def main():
         proxy_module_init()
     except Exception as e:
         log.warning("proxy_module_init 失败: %s", e)
-    threading.Thread(target=_bot_restore, daemon=True,
-                     name="hiklink-bot-restore").start()
-    # a602：凭据镜像也必须在本进程启动——bot / lanz 凭据 / 代理状态都由
+    # 启动后置钩子（各域在模块导入时向 registry 登记：延迟自恢复之类的事）。
+    # 本进程不点名任何域——域不在就没有登记
+    from src.core import registry as _reg
+    _reg.start_boot_hooks()
+    # a602：凭据镜像也必须在本进程启动——各域的凭据 / 代理状态都由
     # worker 写，主进程的钩子表看不到这里的写入（此前镜像永远停在启动快照，
     # 升级恢复出来的是旧 app_secret）。两进程写同一 home 目录靠唯一 tmp 名
     # + 内容校验兜住，不会互相踩。
@@ -865,7 +867,7 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
 
     a668（启动优化）：默认**异步**拉起——Popen + READY 握手（实测 1140ms）
     跑在后台线程，主线程立即返回去开窗，用户不用盯着空白桌面等 worker。
-    握手完成前 /api/harness、/api/hiklink 族由 server.py 的 307 兜底转发
+    握手完成前 /api/harness 与可裁剪域的接口由 server.py 的 307 兜底转发
     （WORKER_BASE 为空时返回 503，前端 workerbase.js 早已按「未就绪」处理）。
     blocking=True 保留同步语义（诊断/测试用）。
     """
@@ -887,7 +889,7 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
             # a668 修复：这三个名字必须显式 global——嵌套函数里裸赋值只会
             # 创建局部变量，模块级 _proc 永远是 None。supervisor 第一轮
             # （5s 后）读到 _proc is None 就判「进程死了」，又拉起第二个
-            # worker：13344 与 19792 同时活着，后者被机器人单飞锁拦下，
+            # worker：13344 与 19792 同时活着，后者被单飞锁拦下，
             # 端口/代理/会话状态全部分裂。
             global _proc, _last_port
             try:
@@ -927,7 +929,7 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
 def manage_restart():
     """数据目录迁移后让 worker 重新绑定路径（2026-11-23 评审修复 A）。
 
-    背景：harness / lanzi / proxy / claude_default 的蓝图和凭据写端都在本
+    背景：harness / proxy / claude_default 与可选域的蓝图和凭据写端都在本
     worker 进程，路径常量是按值导入的——主进程迁移函数里的补绑够不到这里。
     迁移前 worker 一直读写旧数据目录，而旧目录迁移完就被删：迁移后到重启
     之间新写入落回（被删后重建的）旧路径，重启后读到的是新目录里迁移时刻
@@ -941,7 +943,7 @@ def manage_restart():
     双拉」的风险（a668 修过的事故形态）。
 
     代价（调用方需告知用户）：进行中的 AI 会话被收尾、代理短暂中断后按
-    autostart 记忆恢复、机器人重连；重拉最坏约 8s（supervisor 5s 巡检 +
+    autostart 记忆恢复、各域的重连；重拉最坏约 8s（supervisor 5s 巡检 +
     2s 退避 + 握手），期间 harness 请求走既有的 503「未就绪」。
 
     返回 "restarted"（已退出，等 supervisor 重拉）/ "inline"（单进程形态，
@@ -992,8 +994,8 @@ def manage_stop():
             if base:
                 # P1-2 修复（a116）：原用无 body 的 urlopen（=GET）打
                 # POST-only 的 /worker_shutdown → 405，优雅收尾整段不执行：
-                # proxy_shutdown（停额度/bili/重试代理 + **base_url 回滚
-                # 直连**）、逐会话 kill_proc、hiklink_bot 全被跳过，紧接着
+                # proxy_shutdown（停可裁剪域的 worker/bili/重试代理 + **base_url 回滚
+                # 直连**）、逐会话 kill_proc、机器人全被跳过，紧接着
                 # stdin 关闭让 worker 0.05s 内 os._exit → base_url 长期指向
                 # 已死端口，下次开 Claude Code 直接连不上；claude CLI 成孤儿。
                 # 2026-12-01 审计 P2：改 _http_quick 直连（同探活，不经 urllib 层）

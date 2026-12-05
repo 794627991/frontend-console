@@ -32,7 +32,7 @@ from src.app_state import DATA_DIR
 _log = logging.getLogger("skills_repo")
 
 UA = "frontend-console-skills/1.0"
-# v4.0.1：内网 lanzi 网关按 UA 白名单放行 Anthropic 协议（仅 claude-cli/*，
+# v4.0.1：内网网关按 UA 白名单放行 Anthropic 协议（仅 claude-cli/*，
 # 其余一律 403 "Anthropic protocol is restricted to Claude clients"——
 # 这是技能仓库翻译恒失败的真因）；vision_mcp._API_UA 同源同因。
 _API_UA = "claude-cli/2.0.0 (external, cli)"
@@ -1030,7 +1030,7 @@ def _meta_del(skill):
 def _fm_desc(head):
     """frontmatter description 提取（v3.5.310）：单行直取；YAML 块标量
     （description: | / > 多行折叠）抓缩进续行拼接——单行正则只会抓到
-    「|」一个字符（HikLink-claw-cli 实锤，英文原文形同没翻）。"""
+    「|」一个字符（某个 CLI 技能的 frontmatter 实锤，英文原文形同没翻）。"""
     m = re.search(r'^description:\s*(.*)$', head, re.M)
     if not m:
         return ""

@@ -21,7 +21,7 @@ def _web_detect_charset(headers_ct, raw):
 
     ① Content-Type 的 charset=（RFC 9110 允许带引号 charset="GBK"——
     审计实证带引号形态原正则失配回落 utf-8 全页乱码）
-    ② body 前 2KB 的 <meta charset=…>（老内网页只写 meta 不写 header）
+    ② body 前 2KB 的 <meta charset=…>（老的内部站点页面只写 meta 不写 header）
     ③ 兜底 utf-8"""
     import re as _re
     m = _re.search(r'charset=["\']?([\w-]+)', (headers_ct or "").lower())
@@ -90,7 +90,7 @@ def api_web_fetch_text():
     """a473：取页转纯文本（阅读模式 / 收藏命名 / 「发给 Claude」）。
 
     轻量 HTML→文本：去 script/style/注释/标签 + 实体解码，不引依赖。
-    上限：响应体 5MB、正文 40K 字符。内网 https 自签不校验（本地单用户
+    上限：响应体 5MB、正文 40K 字符。内部站点的 https 自签不校验（本地单用户
     工具语境，与浏览器「继续访问」同权）。"""
     import ssl as _ssl
     import urllib.request

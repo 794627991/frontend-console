@@ -818,7 +818,7 @@ async function _ovRenderSimple(kind, buf, body, wrap, conn) {
   body.innerHTML = '<div class="office-err">不支持的文件类型</div>';
 }
 
-// a449（内网包）：blob URL 回收——useBase64URL:false 后 docx-preview 以
+// a449：blob URL 回收——useBase64URL:false 后 docx-preview 以
 // URL.createObjectURL 挂图，不自动 revoke；tab 关闭与同 tab 重渲染前调用，
 // 否则反复开关大图文档会累积泄漏整批 blob
 function _ovRevokeBlobs(scope) {
@@ -830,7 +830,7 @@ function _ovRevokeBlobs(scope) {
 
 async function _ovRenderDocx(buf, body, wrap, conn) {
   if (typeof docx === 'undefined') { body.innerHTML = '<div class="office-err">docx-preview 库未加载</div>'; return; }
-  // a449（内网包）：同一 tab 重渲染前回收上一轮 blob URL（docx-preview 不
+  // a449：同一 tab 重渲染前回收上一轮 blob URL（docx-preview 不
   // 自动 revoke，重开/重渲同文档会累积泄漏）；渲染期显示体量进度（原为空白，
   // 用户无法区分「在跑」和「卡死」）
   try { _ovRevokeBlobs(body); } catch (_) {}

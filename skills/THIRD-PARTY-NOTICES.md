@@ -172,7 +172,7 @@ Poppler；`slide:N/shape:M` 是合法的位置写法，但分屏只高亮到幻�
   四个 `SKILL.md` frontmatter 的 `author: Z.AI` 与各 `LICENSE.txt` 的版权声明是来源署名，保留。
 - **截图**：页面对象没有截图接口。仍教 AI 截图的地方改成「导出 PDF 后用 PyMuPDF 渲染成图」或用 `evaluate` 读布局数据。
 - **网络资源**：默认用本机字体栈，不引 Google Fonts（`compile --web-fonts` 才加载）；海报路线只用用户提供的图片或
-  纯 CSS/SVG，不搜图不下载；Mermaid / KaTeX 靠外网 CDN，文档写明内网下退回原文显示，不再列为必备步骤。
+  纯 CSS/SVG，不搜图不下载；Mermaid / KaTeX 靠外网 CDN，文档写明离线时退回原文显示，不再列为必备步骤。
   KaTeX 注入失败后把标签摘掉。
 - **脚本的行为**：`xlsx.py` 的 `pivot` 把自己的目录加进 `sys.path`，导入失败明确报错而不是静默降级；`audit` 与
   `chart-verify` 只重算临时目录里的副本，不再就地改写用户的工作簿；重算与探测的超时放宽到 120 / 30 秒；

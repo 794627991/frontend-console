@@ -29,18 +29,17 @@ import src.app_state as _st
 # 有价值的凭据/配置小文件（全部实测 <2KB）
 # a631（用户定调）：skill_meta.json 移出——技能装了哪些丢了顶重重装，不是
 # 凭据也不在用户要备份的范围内（此前以「重装后可对账」纳入，撤销）
+# 各域自己的数据文件（机器人凭据之类）不在本模块写死：读各域 data_files.json 的
+# mirror 栏（app_state.domain_data_files——只读文件、不 import 域，所以主进程也
+# 备份得了 worker 写的域凭据；域被裁掉时那一栏为空）
 _MIRROR_FILES = (
     "config.json",                # 全部设置（含 data_dir）——2026-11-23 事故后纳入：
                                   # 它原先住 %APPDATA%，卸载即删、又不在任何备份里
-    "hiklink_session.json",       # 机器人 app_id/app_secret/robot_uid（最重要）
-    "hiklink_session.json.bak",   # 上一版，session 损坏时可回滚
-    "lanz_credentials.json",      # lanz 账号密码（机器人也复用它登录）
-    "lanz_login_marks.json",      # 各账号登录状态标记
     "cmdlib.json",                # 命令库
     "retry_config.json",          # 代理重试配置
     "proxy_state.json",           # 代理开关状态
     "pw_pending_del.json",        # 网页密码删除/修改挂起队列（加密 blob）
-)
+) + _st.domain_data_files("mirror")
 
 BACKUP_DIR = os.path.join(_st.STATE_DIR, "data_backup")
 _MAX_BYTES = 256 * 1024          # 单文件上限：白名单里的都远小于此
@@ -420,11 +419,10 @@ def notify(name):
 # （如代理 autostart 一开就写 proxy_state.json），把它们算「在用」会让
 # 删包重装后的凭据恢复整体静默跳过。用户删除凭据的防线是墓碑（notify
 # 已同步落盘），不依赖这个粗判据。
-_CRED_FILES = (
-    "hiklink_session.json",
-    "hiklink_session.json.bak",
-    "lanz_credentials.json",
-)
+# 全部来自各域 data_files.json 的 credentials 栏（底座不写死域的文件名）。对外发布
+# 版本不带任何登记凭据的域 → 这里是空的，「目录在用」（_any_cred_present）恒 False：
+# restore_missing 按全新目录处理，与内部版没有任何凭据的用户同一条路，不丢数据
+_CRED_FILES = _st.domain_data_files("credentials")
 
 
 def _any_cred_present(d):

@@ -20,10 +20,14 @@ _TARGET_EXT = (".html", ".js", ".mjs", ".css", ".json", ".blob", ".md", ".txt")
 _SKIP_NAMES = {"_internal"}         # 目录级排除（src/ 下无子目录场景无此问题）
 
 
-def _stage_src_pyd(app_dir, project_root):
+def _stage_src_pyd(app_dir, project_root, skip_dirs=()):
     """v2.3.2：自有模块以 Cython .pyd 外置（用户定调治本：pyd 是机器码，
     磁盘不存在可反编译形态，无需加密）。tools/cythonize_build 产物 → 镜像
-    目录拷到 _internal/src/（v3.0 支持 src/harness/ 子包）。返回拷入的 pyd 数。"""
+    目录拷到 _internal/src/（v3.0 支持 src/harness/ 子包）。返回拷入的 pyd 数。
+
+    skip_dirs：相对 src/ 的顶层目录名——本发行版裁掉的功能域（tools/editions.py）。
+    编译缓存里仍有它们的 pyd（全量编译、增量留着给内部版用），只是不进这个包；
+    域里的资源文件同理。"""
     import shutil
     from tools.cythonize_build import build_all, OUT
     ok, fails = build_all()          # 增量编译（改动过的才重编）
@@ -31,26 +35,35 @@ def _stage_src_pyd(app_dir, project_root):
         raise RuntimeError("Cython 编译失败：%s" % fails[:3])
     dst_root = os.path.join(app_dir, "_internal", "src")
     os.makedirs(dst_root, exist_ok=True)
+
+    def _cut(rel_dir, subdirs):
+        """裁剪域在根下一层：剪掉它的整棵子树（rel_dir 为空 = 根）。"""
+        if not rel_dir:
+            subdirs[:] = [d for d in subdirs if d not in skip_dirs]
     n = 0
     for r, _ds, fs in os.walk(OUT):
+        rel = os.path.relpath(r, OUT)
+        rel = "" if rel == "." else rel
+        _cut(rel, _ds)
         for f in fs:
             if not f.endswith(".pyd"):
                 continue
             src_p = os.path.join(r, f)
-            rel = os.path.relpath(r, OUT)
-            dst_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+            dst_dir = dst_root if not rel else os.path.join(dst_root, rel)
             os.makedirs(dst_dir, exist_ok=True)
             shutil.copy2(src_p, os.path.join(dst_dir, f))
             n += 1
     # 资源文件（blob 等）随包外置（走加密）——递归含子包目录
     src_root = os.path.join(project_root, "src")
     for r, _ds, fs in os.walk(src_root):
+        rel = os.path.relpath(r, src_root)
+        rel = "" if rel == "." else rel
+        _cut(rel, _ds)
         for f in fs:
             if os.path.splitext(f)[1].lower() not in _TARGET_EXT or f == "main.py":
                 continue
             src_p = os.path.join(r, f)
-            rel = os.path.relpath(r, src_root)
-            dst_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+            dst_dir = dst_root if not rel else os.path.join(dst_root, rel)
             os.makedirs(dst_dir, exist_ok=True)
             shutil.copy2(src_p, os.path.join(dst_dir, f))
     return n

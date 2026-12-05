@@ -2,13 +2,13 @@
  *
  * 背景：harness v4 feed 投影/子代理 watcher/会话 ingest 与串口终端同进程
  * 抢 GIL + pywebview 全 URL 拦截走 UI 线程——Claude 一跑，串口敲键回显
- * 实测冻结 10~20s（trace/串口日志双实锤）。已把 harness 与 HikLink 移驻
- * 独立 worker 进程（src/worker_app.py），本脚本把这两族 API 直连 worker：
+ * 实测冻结 10~20s（trace/串口日志双实锤）。已把 harness 与可选域移驻
+ * 独立 worker 进程（src/worker_app.py），本脚本把这些族的 API 直连 worker：
  * Claude 后端再忙也烧不到主进程（用户铁律：流畅第一）。
  *
  * 行为：index.html 头部先置 window.__HG_WORKER__（服务端注入 worker 基址；
  * 空串=未分离[CLAUDE_INLINE]或 worker 未就绪→本层完全透明零改动）。
- * 只改写「相对路径」且前缀命中 /api/harness、/api/lanzi 的 fetch 与
+ * 只改写「相对路径」且前缀命中 worker 所承载接口（见下方 PRE）的 fetch 与
  * EventSource；其余请求（串口 send_raw/终端 SSE/静态资源）原样走主进程。
  * 必须在任何业务脚本之前加载（index.html 头部第二个 script）。*/
 (function () {
@@ -42,7 +42,7 @@
   // 能力门（对抗版本错位）：proxy/usage/claude_default 族只在新后端
   // （__HG_WFAM__ 注入 'proxy'）才改写。dev 模式前端从磁盘直读、后端可能
   // 还是旧进程——旧后端不替换此占位符（残留字面量）≠'proxy'，自动退回
-  // 只改写 harness/hiklink（与旧后端 worker 实际承载精确对齐，不会 404）
+  // 只改写 worker 承载的那几个域的接口（与旧后端 worker 实际承载精确对齐，不会 404）
   var FULL = window.__HG_WFAM__ === 'proxy';
   // 整段命名空间直连 worker；/api/claude/* 因与 claude_setup（主进程）共享
   // 前缀，只能精确枚举 claude_default 的端点（与 server.py 的 _CW_CLAUDE_PATHS

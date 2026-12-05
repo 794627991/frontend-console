@@ -14,7 +14,8 @@ Claude Code 重试代理核心（无 curses，Windows/Linux 通吃）。版本�
     - create_server() 工厂默认 host=127.0.0.1（live.py 是 0.0.0.0，桌面机无需 LAN 暴露）
 
 架构：
-    Claude Code -> 127.0.0.1:37349 (本代理) -> lanz.hikvision.com:80 -> 内部模型
+    Claude Code -> 127.0.0.1:37349 (本代理) -> 上游网关 -> 模型
+（上游由调用方给：GUI 形态随用户 API 配置的 base_url 推导，命令行 --upstream 必填）
 
 退避策略（阶梯式，封顶 10s，带 [0.8,1.2] 随机抖动）：
     attempt 1-10   -> 1.0s
@@ -1139,14 +1140,23 @@ def parse_upstream(s):
     return s, 80
 
 
-def create_server(host="127.0.0.1", port=37349, upstream="lanz.hikvision.com:80"):
+# 不带内网网关时的直连兜底（对外发行版）：Claude 官方端点。与 harness/claude_default.py
+# 的 PUBLIC_BASE_URL 同值（tests/test_trim_internal_features.py 钉着两处一致）
+PUBLIC_BASE_URL = "https://api.anthropic.com"
+
+
+def create_server(host="127.0.0.1", port=37349, upstream=None):
     """组装一个带好上游/stats/stop_event 的代理 server。
 
     upstream 传 "host:port" 字符串（http）或 (host, port, scheme) 三元组
-    （v2.26：上游随用户配置的直连 base_url 动态推导，支持 https）。
+    （v2.26：上游随用户配置的直连 base_url 动态推导，支持 https）——**必给**：
+    本核心不内置任何上游（缺省上游归可裁剪域的 gateway 模块，
+    对外发行版不带），不传直接 ValueError。
     返回 (server, stats, stop_event)。默认 host=127.0.0.1（桌面机无需 LAN 暴露）。
     调用方拿到后用 server_thread_start() 起线程，stop() 时 stop_event.set() + shutdown。
     """
+    if not upstream:
+        raise ValueError("create_server 必须指定上游：\"host:port\" 或 (host, port, scheme)")
     if isinstance(upstream, str):
         upstream = (*parse_upstream(upstream), "http")
     upstream_host, upstream_port, upstream_scheme = upstream
@@ -1202,8 +1212,8 @@ def main():
     parser = argparse.ArgumentParser(description="Claude Code 重试代理核心（无仪表盘）")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址 (默认 127.0.0.1)")
     parser.add_argument("--port", type=int, default=37349, help="监听端口 (默认 37349)")
-    parser.add_argument("--upstream", default="lanz.hikvision.com:80",
-                        help="上游 host:port (默认 lanz.hikvision.com:80)")
+    parser.add_argument("--upstream", required=True,
+                        help="上游 host:port（必填；命令行入口只走 http，如 api.example.com:80）")
     args = parser.parse_args()
 
     server, stats, stop_event = create_server(args.host, args.port, args.upstream)

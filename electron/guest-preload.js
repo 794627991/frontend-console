@@ -97,7 +97,7 @@ if (isTop() && isWeb()) {
   // 不会下发到页面。
 
   // 凭据捕获：表单 submit / 无 form 的登录按钮点击 / 密码框回车，三条入口。
-  // 内网发布中心就是「单密码框 + 进入按钮、无 form、fetch 登录」——只监听
+  // 有些内部站点的登录页就是「单密码框 + 进入按钮、无 form、fetch 登录」——只监听
   // submit 会完全不触发（用户实测）。capture 阶段只读不拦；必须有近期用户
   // 手势，防页面自动触发弹保存框；单密码框、非 new-password、密码非空。
   const LOGIN_RE = /登录|登入|进入|提交|确定|下一步|继续|login|sign\s*in|submit|continue|next/i;

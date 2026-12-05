@@ -21,7 +21,7 @@ const util = require('util');
 
 // 后端冷启动超时：packaged=60s（exe 解压+Flask+worker 余量）；源码形态
 // 放宽到 180s。2026-11-23 总审计 a683-A8：原注释理由是「首启先跑 pip 补装
-// （内网镜像慢）」——deps_bootstrap 早已改为只打印 pip 指引并让后端退出、
+// （镜像慢）」——deps_bootstrap 早已改为只打印 pip 指引并让后端退出、
 // 不自动装，该理由失效。数值保留：源码形态是纯 .py 导入（无 pyd）+ 首次
 // .pyc 编译 + 杀软扫描源码树，比打包形态慢得多；超时的代价是误杀一个
 // 其实能起来的后端，多等的代价只是慢机器上弹框晚一点——宁慢勿误杀。
@@ -651,10 +651,18 @@ function showWindowFromTray() {
 
 // ---- 托盘菜单（原 pywebview 自绘菜单内容全量平移，Electron 原生呈现）----
 // 原实现 src/tray.py _make_menu_provider：Proxy 段（状态/启停/模式/压缩
-// 子菜单）+ Lanzi 段（额度行/立即刷新，未登录整段隐藏）+ 打开设置/关于/
+// 子菜单）+ 内部功能模块的那一段（trayExtra，按目录在不在加载）+ 打开设置/关于/
 // 退出。数据面在 worker（headless 恒 offload），经主后端 307 中继，fetch
 // 自动跟随。状态 2s 缓存同原实现；右键用缓存瞬时弹出，后台刷新下次生效
-const trayCache = { proxy: null, proxyTs: 0, lanzi: null, lanziTs: 0, ver: null };
+const trayCache = { proxy: null, proxyTs: 0, ver: null };
+
+// 托盘的内部功能扩展：electron/internal/ 目录在才加载（接口见 internal/tray-extra.js
+// 顶部的注释：jobs / tooltip / menu）。对外发布版本的打包清单不带那个目录
+// （electron-builder.public.json 的 files），那边的包里连那份源码都没有——本文件
+// 不认识任何具体的内部功能。先判存在再 require：文件在却加载失败（语法错）要
+// 当场抛出来，不能被「目录不在」的静默分支吞掉
+const trayExtra = fs.existsSync(path.join(__dirname, 'internal', 'tray-extra.js'))
+  ? require('./internal/tray-extra.js') : null;
 
 function fetchJson(url, timeoutMs) {
   const ctl = new AbortController();
@@ -684,10 +692,8 @@ async function trayFetch(refresh) {
       .then((d) => { trayCache.proxy = d || {}; trayCache.proxyTs = now; })
       .catch(() => { trayCache.proxy = trayCache.proxy || {}; }));
   }
-  if (refresh || !trayCache.lanzi || now - trayCache.lanziTs > 2000) {
-    jobs.push(fetchJson(endpointUrl + '/api/lanzi/status', 1500)
-      .then((d) => { trayCache.lanzi = d || {}; trayCache.lanziTs = now; })
-      .catch(() => { trayCache.lanzi = trayCache.lanzi || {}; }));
+  if (trayExtra) {
+    jobs.push(...trayExtra.jobs({ cache: trayCache, endpointUrl, fetchJson, refresh, now }));
   }
   if (!trayCache.ver) {
     jobs.push(fetchJson(endpointUrl + '/api/harness/version', 1500)
@@ -698,29 +704,11 @@ async function trayFetch(refresh) {
   updateTrayTip();
 }
 
-function fnum(n) {
-  // 与 src/lanzi/api.py fnum 同口径（W/k 缩写），勿改格式
-  n = Number(n) || 0;
-  if (n >= 1e8) return String(Math.round(n));
-  if (n >= 1e4) return (n / 1e4).toFixed(1) + 'W';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k';
-  return Number.isInteger(n) ? String(n) : String(n);
-}
-
-function lanziQuotaRow(L) {
-  const ov = L.quota_overview, u = L.quota_user;
-  if (!ov) return '额度: ' + (u ? ('已登录 ' + u) : '未登录/暂无数据');
-  return '今日 外 ' + fnum(ov.externalDailyUsed || 0) + '/' +
-         fnum(ov.externalDailyLimit || 0) + '  内 ' +
-         fnum(ov.internalDailyUsed || 0) + '/' + fnum(ov.internalDailyLimit || 0);
-}
-
 function updateTrayTip() {
   if (!tray) return;
   try {
-    const L = trayCache.lanzi || {};
-    tray.setToolTip(L.quota_overview
-      ? ('前端控制台 · ' + lanziQuotaRow(L)) : '前端控制台');
+    const extra = trayExtra ? trayExtra.tooltip(trayCache) : null;
+    tray.setToolTip(extra ? ('前端控制台 · ' + extra) : '前端控制台');
   } catch (_) { /* tooltip 失败无害 */ }
 }
 
@@ -759,15 +747,8 @@ function buildTrayTemplate() {
           click: () => fetchTextPost(endpointUrl + '/api/proxy/compression',
                                      { mode: 'off' }, 3000) },
       ] });
-    // Lanzi 段：未登录/无数据整段隐藏（用户定调，不打扰非内网用户）
-    const L = trayCache.lanzi || {};
-    if (L.quota_overview || L.quota_user) {
-      t.push({ type: 'separator' },
-        { label: 'Lanzi', enabled: false },
-        { label: lanziQuotaRow(L), enabled: false },
-        { label: '额度立即刷新',
-          click: () => fetchTextPost(endpointUrl + '/api/lanzi/refresh', {}, 3000) });
-    }
+    // 内部功能模块的那一段（没带 internal/ 目录时 trayExtra 为 null，什么都不加）
+    if (trayExtra) t.push(...trayExtra.menu({ cache: trayCache, endpointUrl, post: fetchTextPost }));
   }
   const v = trayCache.ver;
   const hv = v && v.harness ? (String(v.harness).match(/a\d+/) || [v.harness])[0] : '?';
@@ -788,7 +769,7 @@ function setupTray() {
     tray = new Tray(nativeImage.createFromPath(iconPath));
     tray.setToolTip('前端控制台');
     // 左键 = 显示/隐藏（点开记忆窗格大小）；右键 = 菜单（不用 setContextMenu
-    // ——每次右键现建模板，动态段（Proxy 状态/额度）天然新鲜）
+    // ——每次右键现建模板，动态段（Proxy 状态等）天然新鲜）
     tray.on('click', () => {
       if (win && win.isVisible() && !win.isMinimized()) win.hide();
       else showWindowFromTray();
@@ -798,7 +779,7 @@ function setupTray() {
       catch (e) { log('托盘菜单弹出失败：', e.message); }
       trayFetch();   // 后台刷新缓存+tooltip，下次右键见新态
     });
-    // 周期刷新（tooltip 额度行新鲜度；原实现有 5s tooltip daemon，壳侧 30s
+    // 周期刷新（tooltip 新鲜度；原实现有 5s tooltip daemon，壳侧 30s
     // 足够——菜单打开时还有 2s 缓存兜着）
     setInterval(() => { trayFetch().catch(() => {}); }, 30 * 1000);
   } catch (e) {
@@ -1447,7 +1428,7 @@ function _fcHtml2PdfMake(deps) {
   }
 
   /** 往页面里挂一个外链 script / 样式并等它加载。加载不上返回 false，不抛错
-   *  （这两处是注入 KaTeX 的 CDN 资源，内网不可达只是告警）。 */
+   *  （这两处是注入 KaTeX 的 CDN 资源，离线时不可达只是告警）。 */
   async function _addTag(w, tag, a) {
     const u = String((a && a.url) || '');
     if (!/^https?:\/\//i.test(u)) return false;

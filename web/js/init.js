@@ -111,7 +111,7 @@ fetch('/api/claude/version').then(r => r.json()).then(j => {
     $('btnClaude').title = `Claude Code v${v}`;
   }
 }).catch(() => {});
-// Claude 代理面板（原 D:\AI\proxy 独立工具合入：重试代理+headroom 压缩+额度监控）
+// Claude 代理面板（原独立工具合入：重试代理+压缩层）
 // 帮助已挪设置面板最底部分区（settings.js _stRenderHelpPane）
 // Proxy 顶部按钮已移入 Claude 对话页输入卡上方（hg-proxy-btn，带运行状态）；
 // buildProxyTab 由 claude-harness.js 的事件委托触发，此处不再绑定。

@@ -22,7 +22,6 @@ import './core/shell.js';
 // a261：全站 SVG 图标库（原在 head 里同步加载，「先于一切 UI 脚本」）
 import './core/icons.js';
 import './editor/monaco-bridge.js';
-import './core/util.js';
 import './core/tabs.js';
 // 通用确认弹窗（_ddConfirm / _edConfirm 自 settings.js / editor.js 迁入），只依赖 util 的 $
 import './core/dialog.js';
@@ -65,12 +64,11 @@ import './editor/nav.js';
 import './editor/tree-search.js';
 import './tools/bit-calc.js';
 
-// ---- 版本控制 / 网页 / 代理 / 蓝子 ----
+// ---- 版本控制 / 网页 / 代理 ----
 import './vcs/vcs-panel.js';
 import './vcs/vcs-git-ops.js';
 import './net/web-panel.js';
 import './net/proxy-panel.js';
-import './lanzi/panel.js';
 import './net/proxy-usage.js';
 import './harness/snip.js';
 
@@ -153,4 +151,24 @@ window.__FC_BOOTED__ = true;
 // 正常使用的页面不加载它——这是模块导出回到 window 的唯一出口。
 if (window.__FC_REGRESSION) {
   import('./regress.js').catch((e) => { console.error('[fc] regress.js 加载失败', e); });
+}
+
+// ---- 可选功能模块（发行版可裁剪）----
+// 不静态 import：静态 import 一条，目录不在（发行版不带它）时整张
+// 模块图都不求值、页面不可操作。这些模块的顶层只做登记（往核心的登记接口里登记
+// 自己的按钮 / 页签元数据 / 文案），对加载时机没有同步要求；核心不认识具体的模块，
+// 界面上属于某个可选模块的东西都由它自己登记进来，模块不在就没有。
+// 目录在就加载、不在就跳过：源码形态与裁剪后的发行版用的是同一份入口。
+// tests/test_trim_internal_features.py 钉着「静态 import 够不到这些目录」。
+const OPTIONAL_MODULES = [
+  { id: 'lanzi', load: () => import('./lanzi/panel.js') },
+];
+for (const m of OPTIONAL_MODULES) {
+  m.load().catch((e) => {
+    // 目录不在（发行版不带它）时浏览器只报「取不到模块」，是正常情形，记 info；
+    // 模块在却加载 / 求值失败才是要查的，记 error
+    const msg = (e && e.message) || String(e);
+    if (/dynamically imported module/i.test(msg)) console.info('[main] 可选模块未带：' + m.id, msg);
+    else console.error('[main] 可选模块加载失败：' + m.id, msg);
+  });
 }

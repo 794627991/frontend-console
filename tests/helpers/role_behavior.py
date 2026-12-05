@@ -221,9 +221,11 @@ REG = collections.OrderedDict((
         lack=dict(judge="says_refresh_failed", why="except Exception → say 一句「压缩引擎检测刷新失败」"),
         why="资源安装器在主进程侧、被重探的 proxy 在 worker；bili_reprobe 截断，不重探")),
     # 积木 2.0 批 3：数据目录迁移的模块补绑从 server.py 下沉进 data_routes.py。
-    # 7 个目标全是 worker 侧模块（main 进程默认不加载），迁移函数逐条 try/except
+    # 5 个目标全是 worker 侧模块（main 进程默认不加载），迁移函数逐条 try/except
     # ImportError——域不在时该条补绑跳过、迁移照常成功（worker 靠 manage_restart
-    # 重拉的新进程自己读新 config）。七个点共用一次触发（t_data_migrate_rebind）。
+    # 重拉的新进程自己读新 config）。五个点共用一次触发（t_data_migrate_rebind）。
+    # （lanzi 的两处补绑不在此列：发行版可裁剪的域走 app_state.register_data_dir_rebind
+    # 登记，迁移函数不直接 import 它——由 test_data_dir_migrate_guard 在 inline 形态里验）
     (("res/data_routes.py", "_do_data_dir_migrate", "src.harness.consts"), dict(
         trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
         lack=dict(judge="migrate_rebind", why="except ImportError → 该条补绑跳过；迁移照常成功"),
@@ -236,14 +238,6 @@ REG = collections.OrderedDict((
         trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
         lack=dict(judge="migrate_rebind", why="同上：routes 的本地绑定在 consts 源头 patch 之外"),
         why="routes._UPLOAD_DIR / _SKILL_ZH_FILE 是按值导入的真正写端（复审 N1）")),
-    (("res/data_routes.py", "_do_data_dir_migrate", "src.lanzi.state"), dict(
-        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
-        lack=dict(judge="migrate_rebind", why="同上：凭据/登录标记路径按值固化"),
-        why="a672：lanzi 凭据路径必须随迁移同步，inline 形态靠它")),
-    (("res/data_routes.py", "_do_data_dir_migrate", "src.lanzi.bot"), dict(
-        trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
-        lack=dict(judge="migrate_rebind", why="同上"),
-        why="a672：机器人会话路径随迁移同步")),
     (("res/data_routes.py", "_do_data_dir_migrate", "src.net.proxy"), dict(
         trigger="t_data_migrate_rebind", item=None, judge="migrate_rebind",
         lack=dict(judge="migrate_rebind", why="同上：代理状态文件按值固化"),

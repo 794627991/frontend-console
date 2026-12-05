@@ -131,6 +131,15 @@ function _stShowSection(m, sec) {
 }
 
 // ---- 帮助子页（顶栏 ？ 按钮挪来；最底部分区）----
+// 常见问题速查的扩展条目：可选功能模块（发行版可裁剪）在模块求值时把只在自己
+// 在时才有意义的那几条登记进来（"• …"），帮助子页渲染时并进列表（插在「代理」那条
+// 之前——沿用它们在内部版里的位置）——本模块不写它们的文案，也不按模块名点名；
+// 模块不在就没有那几条
+const _faqItems = [];
+export function addFaqItem(text) {
+  if (typeof text !== 'string' || !text.trim()) throw new Error('[settings] addFaqItem: 要一条非空的文本');
+  _faqItems.push(text);
+}
 function _stRenderHelpPane(pane) {
   pane.innerHTML = `
     <div class="dd-body">
@@ -149,7 +158,7 @@ function _stRenderHelpPane(pane) {
           • 日志在哪？——数据目录 serial_logs/（设置→数据目录可查/迁移）<br>
           • 上下文显示 96% 但没压缩？——百分比只算已进入上下文的 token；容量卡里「生成中 +X」是估值，不计入<br>
           • 会话列表丢了？——Claude 对话左栏「⟲ 恢复会话」从磁盘转写找回<br>
-          • 机器人离线？——检查 App ID/Secret、指示灯状态，且不要多开实例（会互踢）<br>
+          ${_faqItems.map(t => t + '<br>').join('')}
           • 代理切了不生效？——需重启 Claude Code 或开新会话
         </div>
       </div>
@@ -185,13 +194,13 @@ function _stBoostCard(pane) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ boost: { level: cur, power_plan: chk.checked } }) });
         // a391（实锤：应用失败 SyntaxError '<!doctype'）：响应不是 JSON
-        // 时先报 HTTP 状态——旧版 exe 接口缺失（404/405）或内网安全软件/
+        // 时先报 HTTP 状态——旧版 exe 接口缺失（404/405）或安全软件 /
         // 代理拦截（200+HTML），天书 SyntaxError 换成可定位的提示
         const ct = (r.headers.get('content-type') || '');
         if (!ct.includes('json')) {
           const t = await r.text();
           throw new Error('HTTP ' + r.status + (r.ok
-            ? '，返回的是网页而非接口数据（内网代理/安全软件拦截？）'
+            ? '，返回的是网页而非接口数据（代理 / 安全软件拦截？）'
             : '，接口不可用（exe 版本过旧？升级后再试）')
             + '：' + t.slice(0, 60));
         }
@@ -1863,7 +1872,7 @@ async function _stRenderUpdatePane(pane) {
       <div class="dd-form">
         <div class="dd-label">升级服务器地址（发布者提供）</div>
         <div class="dd-row">
-          <input autocomplete="off" type="text" id="upUrl" class="dd-input" spellcheck="false" placeholder="http://发布者内网IP:8765/">
+          <input autocomplete="off" type="text" id="upUrl" class="dd-input" spellcheck="false" placeholder="http://发布者IP:8765/">
           <button class="btn ghost" id="upSaveUrl">保存</button>
           <button class="btn primary" id="upCheck">检查更新</button>
         </div>
@@ -1934,6 +1943,9 @@ async function _stRenderUpdatePane(pane) {
       const j = await (await fetch('/api/update/check', {method: 'POST'})).json();
       if (j.unreachable) {
         res.innerHTML = '<span style="color:var(--neon-orange);">连不上升级服务器（发布者机器可能没开机）</span>';
+      } else if (j.edition_mismatch) {
+        // 发布端是另一个发行版的（内部版 / 对外发布版本不能互相覆盖安装）：把后端的说明原样给用户
+        res.innerHTML = '<span style="color:var(--neon-orange);">' + esc(j.err || '发布端不是本发行版的') + '</span>';
       } else if (j.has_update) {
         // 两段式（2026-12-01，参照 ZCode）：「下载更新」→「重启以更新」，与启动弹窗共用一套
         FC_UPDATE.mount(res, j);
@@ -2111,7 +2123,7 @@ function _stRenderDataPane(pane) {
       if (j.ok) {
         $('settingsModal').classList.remove('show');
         const parts = (j.copied || []).map(c => `${c.name}×${c.files}${c.skipped ? `（跳过${c.skipped}）` : ''}`).join('、');
-        // worker_restart（后端 manage_restart 的回执）：AI/机器人/代理的数据面
+        // worker_restart（后端 manage_restart 的回执）：AI/可选域/代理的数据面
         // 在 worker 进程，它要重启才认新目录——没重启成功必须让用户重启工具，
         // 否则迁移后到重启之间的写入会落回旧目录。
         const wr = j.worker_restart;
@@ -2450,7 +2462,7 @@ function _ddProgress() {
 }
 
 // _ddConfirm 已归位到 core/dialog.js（全盘模块化阶段 3 M3）——入口 / 导航 /
-// Lanzi / 升级界面都要用它，留在设置模块里会让它们反向依赖设置页
+// 可选模块 / 升级界面都要用它，留在设置模块里会让它们反向依赖设置页
 // ---- 顶栏机器人 logo 即按钮：点击开设置弹窗 ----
 (function initSettingsButton() {
   const logoIcon = document.querySelector('.logo .icon');

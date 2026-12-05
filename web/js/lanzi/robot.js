@@ -6,7 +6,7 @@
 // 不自己发轮询请求——宿主 panel.js 每拍拉到 bot_status 后调 renderRobot。
 import { mkMsgArea } from './util.js';
 
-// 状态灯（与 shell.js 的 hgBotLed 同语义；改一处必须改另一处）
+// 状态灯（harness 侧栏的入口按钮用的也是这一个函数——bot-button.js；语义只在这里定义一份）
 export function botLed(j) {
   if (!j.manual) return 'lz-dot off';
   if (j.running && j.connected) return 'lz-dot on';

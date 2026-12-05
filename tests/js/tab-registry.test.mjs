@@ -167,3 +167,71 @@ test('注册表：非法入参抛错（不静默吞成一个永远查不到的�
   assert.doesNotThrow(() => r.ext('diff', 'viewer', null));
   assert.deepEqual(Object.keys(r.api('diff', 'viewer')), []);
 });
+
+// ---- 页签分组元数据登记（registerTabGroup）与排序桶登记（registerSortBucket）----
+// 发行版可裁剪的模块自己登记标题 / 图标 / 组序 / 是否单例，核心不再认识具体的可选
+// 类型（对外版零残留）。这里钉运行期语义：登记进表、重复登记覆盖、非法入参抛、
+// 排序桶随组序一并登记；以及 util.js 的真身 sortKeyFn 认登记过的前缀、内置类型不受影响。
+
+/** 切出分组元数据登记那一段；排序桶登记（util.js 的）换成记录桩。 */
+function groups() {
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/core/tabs.js'), 'utf8');
+  const a = src.indexOf('// 可选功能模块的页签分组元数据（模块顶层');
+  const k = src.indexOf('function registerTabGroup(');
+  const b = src.indexOf('\n}\n', k);
+  assert.ok(a >= 0 && k > a && b > k, 'core/tabs.js 里找不到页签分组元数据登记');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(src.slice(a, b + 3)
+    + '\nconst buckets = {}; function registerSortBucket(p, b) { buckets[p] = b; }'
+    + '\nthis.__g = { reg: registerTabGroup, meta: _groupMeta, buckets };', ctx);
+  return ctx.__g;
+}
+
+test('页签分组元数据：可选模块自己登记——存进登记表、重复登记覆盖、非法入参抛、排序桶一并登记', () => {
+  const g = groups();
+  assert.equal(g.meta.size, 0, '核心不预置任何可选类型（内置类型在它自己的四张表里）');
+  const m = g.reg('opt', { label: '可选', icon: '<i></i>', order: 6, single: true });
+  assert.equal(g.meta.get('opt').label, '可选');
+  assert.equal(g.meta.get('opt').single, true);
+  assert.equal(g.buckets['opt:'], 6, 'pid 前缀的排序桶要跟着组序一起登记');
+  assert.equal(m, g.meta.get('opt'), '登记的元数据与表里存的是同一份（调用方改它 = 改表）');
+  // 重复登记 = 整份覆盖（不是逐字段合并——模块重载后不该留着上一版的字段）
+  g.reg('opt', { label: '改名', order: 7 });
+  assert.equal(g.meta.get('opt').label, '改名');
+  assert.equal(g.meta.get('opt').single, undefined);
+  assert.equal(g.buckets['opt:'], 7);
+  assert.equal(g.meta.size, 1);
+  assert.throws(() => g.reg('', {}), /kind 非法/);
+  assert.throws(() => g.reg(null, {}), /kind 非法/);
+  assert.doesNotThrow(() => g.reg('bare'), '不带元数据不算错：只占一个类型名');
+  assert.deepEqual({ ...g.meta.get('bare') }, {});
+});
+
+/** 切出 util.js 的排序桶登记与 sortKeyFn 真身。 */
+function sorter() {
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/core/util.js'), 'utf8');
+  const a = src.indexOf('const _sortBuckets = new Map();');
+  const k = src.indexOf('function sortKeyFn(pid) {');
+  const b = src.indexOf('\n}\n', k);
+  assert.ok(a >= 0 && k > a && b > k, 'core/util.js 里找不到排序桶登记 / sortKeyFn');
+  const ctx = {};
+  vm.createContext(ctx);
+  vm.runInContext(src.slice(a, b + 3)
+    + '\nthis.__s = { sortKeyFn, registerSortBucket };', ctx);
+  return ctx.__s;
+}
+
+test('排序桶：登记过的前缀落进自己的桶，内置类型不受影响，桶号不是数字按 9，前缀不带冒号抛', () => {
+  const s = sorter();
+  assert.deepEqual([...s.sortKeyFn('harness:gui')], [5, 'harness:gui']);
+  assert.deepEqual([...s.sortKeyFn('proxy:main')], [6, 'proxy:main']);
+  assert.deepEqual([...s.sortKeyFn('opt:main')], [1, 'opt:main'], '没登记过的前缀落默认桶');
+  s.registerSortBucket('opt:', 6);
+  assert.deepEqual([...s.sortKeyFn('opt:main')], [6, 'opt:main']);
+  assert.deepEqual([...s.sortKeyFn('harness:gui')], [5, 'harness:gui'], '内置类型的桶不受登记影响');
+  assert.deepEqual([...s.sortKeyFn('ssh:x')], [1, 'ssh:x']);
+  assert.throws(() => s.registerSortBucket('opt', 3), /冒号结尾/);
+  s.registerSortBucket('n:', NaN);
+  assert.deepEqual([...s.sortKeyFn('n:1')], [9, 'n:1'], '桶号不是有限数字：排最后');
+});

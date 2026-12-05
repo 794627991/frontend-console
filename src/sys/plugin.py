@@ -15,6 +15,8 @@ PLUGIN = Plugin(
     title="系统（升级与关联）",
     blueprints=("src.sys.file_assoc:assoc_bp",
                 "src.sys.update_routes:update_bp"),   # 积木 2.0 批 3：升级路由组下沉
-    provides=("updater",),                  # 积木 2.0：res 域经能力表取用
+    # updater：res 域经能力表取用；cred_mirror：主进程组装根启动期拉起镜像
+    # （server.start_background，积木 2.0 的 B3：组装根不直接 import 业务域）
+    provides=("updater", "cred_mirror"),
     process="main",
 )

@@ -664,7 +664,7 @@ def _do_data_dir_migrate(target):
                         "err": "设置保存失败，迁移已中止（未切换，数据仍在原处）：%s"
                                % _err,
                         "dir": target, "copied": copied, "old_dir": old_data_dir}), 500
-    # 【worker 重新绑定】（2026-11-23 评审 A）harness / lanzi / proxy /
+    # 【worker 重新绑定】（2026-11-23 评审 A）harness / 内网域 / proxy /
     # claude_default 的蓝图与凭据写端都在 worker 进程，路径常量按值导入，
     # 下方的补绑够不到它——不重启的话，迁移后到下次重启之间它一直读写
     # 旧目录（旧目录已删 → 从零重建），重启后读到的是新目录里迁移时刻的
@@ -699,7 +699,7 @@ def _do_data_dir_migrate(target):
     except Exception:
         pass
     # a238 P1-4：其余按值缓存 DATA_DIR 的模块一并 patch（skills_repo/proxy/
-    # hiklink_bot/proxy_usage——此前迁移后写回复活的旧目录，数据精神分裂）
+    # proxy_usage——此前迁移后写回复活的旧目录，数据精神分裂）
     try:
         # main 侧能力表现成有 harness/skills_repo（harness-browser provides）：改查表
         _sr = _cap.lookup("harness", "skills_repo")   # 同上：可降级，用 lookup
@@ -720,23 +720,13 @@ def _do_data_dir_migrate(target):
         _px.PROXY_STATE_PATH = os.path.join(target, "proxy_state.json")
     except Exception:
         pass
-    # a672：lanzi 的凭据/登录标记路径是模块级按值固化的，迁移目录必须同步。
-    # 【形态说明】offload 形态下 lanzi.state / lanzi.bot 实际活在 worker 进程，
-    # 这里 patch 的是主进程的模块副本；worker 那份靠上方 manage_restart
-    # 重拉新进程解决（新进程启动即读新 config）。这段补绑仍保留：inline
-    # 形态靠它，offload 形态是 worker 重拉前的过渡。
-    try:
-        import src.lanzi.state as _lz
-        _lz.CRED_PATH = os.path.join(target, "lanz_credentials.json")
-        _lz.MARKS_PATH = os.path.join(target, "lanz_login_marks.json")
-    except Exception:
-        pass
-    try:
-        import src.lanzi.bot as _hk
-        _hk.DATA_DIR = target
-        _hk.SESSION_PATH = os.path.join(target, "hiklink_session.json")
-    except Exception:
-        pass
+    # 可裁剪域的补绑走登记：各域模块（现为内网域的凭据 / 登录标记 / 机器人会话
+    # 文件）导入时向 app_state 登记自己的改绑回调，这里只调登记过的——不逐个
+    # import 域（那是编译期绑定，删得掉目录删不掉 import；域不在就没有登记）。
+    # 【形态说明】offload 形态下那些模块实际活在 worker 进程，这里改的是本进程里
+    # 已加载的副本；worker 那份靠上方 manage_restart 重拉新进程解决（新进程启动
+    # 即读新 config）。inline 形态全在一个进程里，靠它。
+    _st.run_data_dir_rebinds(target)
     try:
         import src.net.proxy_usage as _pu
         _pu.DATA_DIR = target

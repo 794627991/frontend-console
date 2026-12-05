@@ -1525,11 +1525,11 @@ function _vcsRemoteRender(ov, root, p) {
     '<div class="hg-vcs-rdlg-row"><label>名称</label>' +
       '<input data-rm-f="name" placeholder="构建机（可留空）" value=""></div>' +
     '<div class="hg-vcs-rdlg-row"><label>主机</label>' +
-      '<input data-rm-f="host" placeholder="10.1.74.239" value="' + esc(curProf.host || '') + '"></div>' +
+      '<input data-rm-f="host" placeholder="192.0.2.10" value="' + esc(curProf.host || '') + '"></div>' +
     '<div class="hg-vcs-rdlg-row"><label>端口</label>' +
       '<input data-rm-f="port" value="' + esc(String(curProf.port || 22)) + '"></div>' +
     '<div class="hg-vcs-rdlg-row"><label>用户名</label>' +
-      '<input data-rm-f="user" placeholder="gaoyi13" value="' + esc(curProf.user || '') + '"></div>' +
+      '<input data-rm-f="user" placeholder="用户名" value="' + esc(curProf.user || '') + '"></div>' +
     '<div class="hg-vcs-rdlg-row"><label>认证方式</label>' +
       '<select data-rm-f="auth">' +
         '<option value="password"' + (auth === 'password' ? ' selected' : '') + '>密码登录</option>' +

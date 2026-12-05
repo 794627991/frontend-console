@@ -11,7 +11,7 @@ license: Proprietary. LICENSE.txt has complete terms
 
 ## 运行环境（动手前先查）
 
-先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺哪项，就在回复里告诉用户，并按来源指到对应的补法：**随安装包自带的**（`fc-python` 运行时、Python 依赖库、Node 库、qpdf）源码形态下可在设置页制作，安装包形态装不了，缺失说明安装包不完整，请用户重新安装前端控制台（或联系发布者）；**其余的**（Node、Pandoc、Poppler、LibreOffice）请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——内网里这一步会卡住或失败。
+先调 AI 工具 `doc_tools_status`：它列出文档运行时（Python、依赖库、Node 库）、qpdf、Pandoc、Poppler、LibreOffice 的就绪状态，以及每一项缺了影响什么。缺哪项，就在回复里告诉用户，并按来源指到对应的补法：**随安装包自带的**（`fc-python` 运行时、Python 依赖库、Node 库、qpdf）源码形态下可在设置页制作，安装包形态装不了，缺失说明安装包不完整，请用户重新安装前端控制台（或联系发布者）；**其余的**（Node、Pandoc、Poppler、LibreOffice）请用户到「设置 → 外部依赖安装」安装（离线资源包或在线安装都行）。**不要自行联网安装**——离线 / 受限网络里这一步会卡住或失败。
 
 启动 AI 会话时，工具已经把运行时的目录放到 PATH 最前面，并注入了下面这些环境变量，直接用：
 

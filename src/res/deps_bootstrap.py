@@ -7,7 +7,7 @@ stdout/stderr 进 electron-shell.log）。不再有 pywebview 安装引导窗—
 pywebview/pythonnet/WebView2 已随换壳 P4 整体退役。
 
 a356 铁律：只有**必需库**缺失才阻断；可选库（paramiko/pywinpty）缺失只
-提示，绝不阻断启动（pyelftools 内网事故的根因就是可选库算进引导页）。
+提示，绝不阻断启动（pyelftools 事故的根因就是可选库算进引导页）。
 """
 import os
 import sys

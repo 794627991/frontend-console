@@ -3,7 +3,7 @@
 // 职责边界：只负责把后端 status 的额度字段画进给定的 DOM 槽，不自己发请求、
 // 不持有轮询。宿主 panel.js 每次 /api/lanzi/status 回来调一次 renderQuota。
 //
-// 依赖 window.esc（util.js 经典脚本导出）；数字缩写走 lanzi/util.js。
+// 依赖 esc（core/util.js 的导出）；数字缩写走 lanzi/util.js。
 import { esc } from '../core/util.js';
 import { lzFnum, lzTok } from './util.js';
 

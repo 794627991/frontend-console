@@ -160,7 +160,8 @@ def test_check_update_reports_available_then_downloaded_after_restart(installed,
     pkg = installed.staging / m["file"]
     assert pkg.read_bytes() == body
     info = json.loads((installed.staging / "update-info.json").read_text(encoding="utf-8"))
-    assert info == {"fileName": m["file"], "sha256": m["sha256"], "version": "2.4.5"}
+    assert info == {"fileName": m["file"], "sha256": m["sha256"], "version": "2.4.5",
+                    "edition": "internal"}                # 内部版的发布端写的清单
     assert sorted(p.name for p in installed.staging.iterdir()) == ["update-info.json", m["file"]]
     # 重启之后（状态清零）再检查：暂存包与清单一致 → 直接报「已下载」
     monkeypatch.setattr(up, "_STATE", dict(up._STATE, kind="idle"))
@@ -368,6 +369,96 @@ def test_run_update_refuses_without_the_shell_exe(installed, monkeypatch):
     assert ok is False and "找不到壳程序" in err and str(installed.staging / m["file"]) in err
 
 
+# ---- 发行版闸：内部版与对外发布版本安装身份相同，不能互相覆盖安装 ----
+
+def test_self_edition_follows_the_package_not_the_env(monkeypatch):
+    """本安装是哪个发行版只看包里还带不带可裁剪的域，不看环境变量（FC_EDITION 是打包时的事）。"""
+    from src.core import registry
+    assert registry.any_trimmable_present() is True, "真实源码树里可裁剪域的目录在"
+    monkeypatch.setenv("FC_EDITION", "public")
+    monkeypatch.setattr(registry, "any_trimmable_present", lambda: True)
+    assert up._self_edition() == "internal"
+    monkeypatch.setattr(registry, "any_trimmable_present", lambda: False)
+    assert up._self_edition() == "public"
+    monkeypatch.delenv("FC_EDITION", raising=False)
+    assert up._self_edition() == "public"
+
+
+def test_check_update_refuses_a_manifest_of_another_edition(installed, monkeypatch):
+    """发布端是另一个发行版：检查这一步就拦下（不进「有新版本」，状态与暂存收回），
+    前端拿 edition_mismatch + err 给用户看。对照：同发行版、老清单（没有字段）照常。"""
+    installed.staging.mkdir()
+    (installed.staging / "old.exe").write_bytes(b"old")
+    monkeypatch.setattr(up, "_STATE", dict(up._STATE, kind="update-available", file="old.exe"))
+    _serve(monkeypatch, _manifest(edition="public"))
+    j = up.check_update()
+    assert j["ok"] and j["edition_mismatch"] is True and not j.get("has_update")
+    assert "对外发布版本" in j["err"] and "内部版" in j["err"]
+    assert up.download_state()["kind"] == "idle" and not (installed.staging / "old.exe").exists()
+    for same in (_manifest(edition="internal"), _manifest()):
+        _serve(monkeypatch, same)
+        j = up.check_update()
+        assert j["has_update"] and not j.get("edition_mismatch"), same
+        assert up.download_state()["kind"] == "update-available"
+
+
+def test_public_install_refuses_an_internal_manifest(installed, monkeypatch):
+    """反方向：对外版的安装指到了内部版的发布端——清单标着内部版、或老清单没有字段
+    （此前只有内部版走过发布流），都拦。"""
+    from src.core import registry
+    monkeypatch.setattr(registry, "any_trimmable_present", lambda: False)
+    monkeypatch.setattr(up.subprocess, "Popen", lambda *a, **k: pytest.fail("不该起壳"))
+    for m in (_manifest(edition="internal"), _manifest()):
+        _serve(monkeypatch, m)
+        assert up.check_update()["edition_mismatch"] is True
+        ok, err = up.run_update()
+        assert ok is False and "内部版" in err
+
+
+def test_download_and_install_refuse_when_the_publisher_changed_edition(installed, monkeypatch):
+    """检查通过之后升级地址被指到另一个发行版的发布端：下载前重新核对清单拦下；直接点
+    安装（清单指向另一个发行版）也拦下；本地兜底路径（发布端不可达、暂存记录写着另一个
+    发行版）不装，连包带记录丢弃。"""
+    m = _manifest()
+    _serve(monkeypatch, m)
+    assert up.check_update()["has_update"]
+    other = dict(m, edition="public")                 # 同版本、同文件名：只有发行版不同
+    _serve(monkeypatch, other)
+    monkeypatch.setattr(up.subprocess, "Popen", lambda *a, **k: pytest.fail("不该起壳"))
+    ok, err = up.start_download()
+    assert ok is False and "对外发布版本" in err
+    assert up.download_state()["kind"] == "idle"
+    ok, err = up.run_update()
+    assert ok is False and "对外发布版本" in err
+    installed.staging.mkdir()
+    (installed.staging / m["file"]).write_bytes(b"PK" + b"s" * 3000)
+    (installed.staging / "update-info.json").write_text(json.dumps(
+        {"fileName": m["file"], "sha256": m["sha256"], "version": "2.4.5", "edition": "public"}),
+        encoding="utf-8")
+
+    def boom(req, timeout=None):
+        raise OSError("refused")
+    monkeypatch.setattr(up.urllib.request, "urlopen", boom)
+    ok, err = up.run_update()
+    assert ok is False and "对外发布版本" in err
+    assert not (installed.staging / m["file"]).exists()
+    assert not (installed.staging / "update-info.json").exists()
+
+
+def test_download_rechecks_the_manifest_before_starting(installed, monkeypatch):
+    """同发行版但发布端的清单变了（检查之后发布端换过版本）：不拿旧状态去下载，
+    提示重新检查；清单没变才下。"""
+    m = _manifest()
+    _serve(monkeypatch, m)
+    assert up.check_update()["has_update"]
+    _serve(monkeypatch, _manifest(version="2.4.6"))
+    ok, err = up.start_download()
+    assert ok is False and "清单变了" in err and up.download_state()["kind"] == "idle"
+    assert up.check_update()["latest"] == "2.4.6"
+    assert up.start_download() == (True, None)
+    assert _wait_settled()["kind"] == "update-downloaded"
+
+
 # ---- 路由 ----
 
 def _client():
@@ -381,16 +472,17 @@ def test_update_routes_expose_mode_and_download_state(installed, monkeypatch):
     j = c.get("/api/update/state").get_json()
     assert j["ok"] and j["mode"] == "setup" and j["url"] == "http://pub:8765/"
     assert j["dl"]["kind"] == "idle" and j["current"] == "2.4.4"
-    _serve(monkeypatch, _manifest())
+    # 包太小的话取消到达前就下完了——让假服务器在吐第一块数据之前先等取消信号到达，
+    # 确保测的是取消路径。检查与下载必须是同一份清单（下载前会重新核对：校验值变了就拒）
+    big = _manifest(body=b"PK" + b"x" * 200000)
+    _serve(monkeypatch, big)
     j = c.post("/api/update/check").get_json()
     assert j["has_update"] and j["mode"] == "setup"
-    # 「开始下载后立刻取消」：包太小的话取消到达前就下完了——让假服务器在吐第一块
-    # 数据之前先等取消信号到达，确保测的是取消路径
     def wait_cancel():
         t0 = time.time()
         while not up._CANCEL.is_set() and time.time() - t0 < 5:
             time.sleep(0.01)
-    _serve(monkeypatch, _manifest(body=b"PK" + b"x" * 200000), on_read=wait_cancel)
+    _serve(monkeypatch, big, on_read=wait_cancel)
     j = c.post("/api/update/apply").get_json()
     assert j == {"ok": True, "err": None}                       # 立即返回，不等下完
     assert c.post("/api/update/cancel").get_json() == {"ok": True}

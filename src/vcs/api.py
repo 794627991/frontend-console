@@ -279,7 +279,7 @@ def _tmp_materialize(data, name_hint):
 
 def _is_git_wc(d):
     """有效 git 工作副本判定（vcs-report 问题1：空 .git 残留目录曾被
-    exists() 误判成 git 仓库——.svn 检查永远轮不到，g10_trunk 实锤）。
+    exists() 误判成 git 仓库——.svn 检查永远轮不到，xxx_trunk 实锤）。
     .git 是文件（worktree/submodule）看 gitdir: 前缀；是目录看 HEAD+objects"""
     g = os.path.join(d, ".git")
     if os.path.isfile(g):

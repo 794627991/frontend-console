@@ -34,7 +34,7 @@ _pkg_cache = {}
 def _deps_err():
     """源码模式缺 pycryptodome（Crypto）时的人话降级。fcpk/res_install 靠它
     做包解密；exe 版 PyInstaller 已打包永不进这里。源码分发按 deps_bootstrap
-    a356 定调不进自举表（非命脉库——内网无外网机不能卡首启页），缺了在调用
+    a356 定调不进自举表（非命脉库——无外网的机器不能卡首启页），缺了在调用
     点给人话，而不是裸 500 让前端 r.json() 炸天书 SyntaxError（用户实锤）。"""
     return jsonify({"ok": False,
                     "err": "本机 Python 缺 pycryptodome 模块，资源包功能不可用。"

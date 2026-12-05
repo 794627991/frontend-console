@@ -2,9 +2,9 @@
 // Claude Proxy 面板（原 D:\AI\proxy 独立工具合入主窗口）
 // - tab 骨架同 bit-calc（模式 A：单例 + connections 表 + tab/wrap DOM）
 // - 后端 src/net/proxy.py：/api/proxy/status|start|stop|mode|compression|ccr|retry
-// - Lanzi 额度/登录已迁出：web/js/lanzi/panel.js + /api/lanzi/*（a672）
+// - 额度/登录不在本面板（a672 迁出）
 // - 轮询：tab 激活时 1s（面板可见才轮询，切走停止——流畅守则）
-// - 链路：Claude Code → 18788(billion-context 压缩) → 37349(重试代理) → lanz 内网网关
+// - 链路：Claude Code → 18788(billion-context 压缩) → 37349(重试代理) → 上游网关
 // ============================================================
 
 // （这里原有 _pxFnum / _pxTok 两个数字缩写函数：代理用量积木 proxy-usage.js
@@ -39,7 +39,7 @@ function buildProxyTab() {
         <span style="flex:1"></span>
         <button class="lv-btn" data-px-toggle>▶ 启动代理</button>
         <button class="lv-btn" data-px-mode="proxy" title="base_url 切到代理入口（8787/37349，重启 Claude Code 后生效）">切换为代理模式</button>
-        <button class="lv-btn" data-px-mode="direct" title="base_url 切回内网网关直连">切换为直连模式</button>
+        <button class="lv-btn" data-px-mode="direct" title="base_url 切回不经代理的直连地址">切换为直连模式</button>
       </div>
       <div class="px-body" data-px-page="main">
         <div class="px-msg" data-px-msg></div>
@@ -242,7 +242,7 @@ function buildProxyTab() {
       btn.className = 'btn primary';
       btn.style.cssText = 'padding:2px 10px;font-size:11px;margin-right:8px;';
       btn.textContent = '联网下载安装压缩引擎';
-      btn.title = 'npm install -g billion-context（机器需 Node ≥22 + 可达外网；内网无外联时装不上属预期）';
+      btn.title = 'npm install -g billion-context（机器需 Node ≥22 + 可达外网；离线时装不上属预期）';
       btn.onclick = () => {
         btn.disabled = true;
         fetch('/api/proxy/bili_install', { method: 'POST' })
@@ -322,7 +322,7 @@ function buildProxyTab() {
       badgeEl.textContent = j.status;
       badgeEl.className = 'px-badge ' + (ST_CLS[j.status] || 'px-stopped');
       urlEl.textContent = 'base_url: ' + (j.base_url || '(未设置)');
-      // 链路说明尾段动态显示真实上游（不再写死 lanz）
+      // 链路说明尾段动态显示真实上游（不写死）
       const chain = wrap.querySelector('[data-px-chain]');
       if (chain && j.upstream) chain.textContent = chain.textContent.replace(/→ .*。退出/, '→ ' + j.upstream + '。退出');
       // 原 base_url：当前方案的真实直连网关（切方案后应跟随变化，验证 405 修复的肉眼依据）
@@ -366,7 +366,7 @@ function buildProxyTab() {
   // tab 激活/切走控制轮询（流畅守则：看不见不轮询）。
   // switchTab 靠 wrap.style.display 切换，无回调可挂——tick 开头检测：
   // 隐藏即停 interval（下次 switchTab 回来时 startPoll 重建）。
-  // a672：额度「上次刷新 Ns 前」倒计时随额度区一起迁到 Lanzi 专栏，
+  // a672：额度「上次刷新 Ns 前」倒计时随额度区一起迁到可选模块的面板，
   // 代理面板这里不再需要 1s tick。
   function _startPoll() {
     if (!conn.pollTimer) { conn.pollTimer = setInterval(_tickPoll, 3000)   /* v3.5.288: 1s→3s——代理状态无需秒级刷新（卡死报告 §6.4） */; _poll(); }

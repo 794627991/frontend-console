@@ -1923,60 +1923,8 @@
 .px-hr-ccr { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 12px; }
 .px-hr-ccr input { accent-color: var(--accent); }
 .px-hr-ccr span { font-size: 11px; }
-.px-quota-login { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.px-quota-login input { background: var(--bg-input, var(--bg-card)); border: 1px solid var(--border);
-  border-radius: 6px; padding: 5px 8px; color: var(--fg); font-size: 12px; }
-.px-q-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.px-q-k { color: var(--muted); font-size: 11px; }
-.px-q-tile { font-family: var(--font-mono); font-weight: 700; color: var(--fg-bright); }
-.px-q-hot { color: var(--neon-red, #ff4060); }
-.px-q-models { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
-.px-q-model { display: flex; gap: 10px; align-items: baseline; background: var(--bg-card);
-  border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
-  font-family: var(--font-mono); font-size: 11px; }
-.px-q-mk { font-weight: 700; color: var(--accent); }
-.px-rank-title { font-weight: 600; font-size: 12px; margin: 10px 0 6px; color: var(--fg-bright);
-  display: flex; align-items: baseline; gap: 10px; }
+/* 排名行标题里的「多久前」（代理面板的用量排名在用） */
 .px-rank-ago { font-weight: 400; color: var(--muted); font-size: 11px; }
-.px-rank { display: flex; flex-direction: column; font-family: var(--font-mono); font-size: 11px; }
-.px-rank-h, .px-rank-r { display: grid;
-  grid-template-columns: minmax(140px, 1.6fr) 1fr .7fr .7fr .9fr; gap: 8px;
-  padding: 4px 8px; align-items: baseline; }
-.px-rank-h { color: var(--muted); border-bottom: 1px solid var(--border); }
-.px-rank-r:nth-child(even) { background: var(--bg-card); border-radius: 4px; }
-.px-rank-m { color: var(--fg-bright); word-break: break-all; }
-/* a442：模型实时负载（口径同 lanz 平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
-.px-loads { display: flex; flex-direction: column; gap: 4px; margin-top: 4px;
-  font-family: var(--font-mono); font-size: 11px; }
-.px-load-row { display: grid; grid-template-columns: 96px 1fr 82px 62px;
-  gap: 8px; align-items: center; padding: 3px 0; }
-.px-load-name { color: var(--fg-bright); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-.px-load-bar { position: relative; height: 6px; border-radius: 3px;
-  background: color-mix(in srgb, var(--border) 70%, transparent); overflow: hidden; }
-.px-load-bar i { position: absolute; inset: 0 auto 0 0; display: block;
-  border-radius: 3px; background: #67c23a; transition: width .25s; }
-.px-load-bar.px-load--normal i { background: #409eff; }
-.px-load-bar.px-load--busy i { background: #e6a23c; }
-.px-load-bar.px-load--jam i { background: #f56c6c; }
-.px-load-pct { color: var(--muted); }
-.px-load-pct.px-load--busy { color: #e6a23c; }
-.px-load-pct.px-load--jam { color: #f56c6c; }
-.px-load-num { color: var(--muted); text-align: right; }
-
-/* ---- Proxy 额度区：密码眼睛 / 状态行 / 按钮启停（老 GUI 对齐）---- */
-.px-eye-wrap { position: relative; display: inline-flex; }
-.px-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
-  border: none; background: transparent; color: var(--muted); cursor: pointer;
-  padding: 2px; display: inline-flex; align-items: center; line-height: 1; }
-.px-eye:hover { color: var(--fg-bright, var(--fg)); }
-.px-eye-on { color: var(--accent); }
-.px-q-statrow { display: flex; align-items: center; gap: 16px; margin: 0 0 10px 0; min-height: 22px; }
-.px-q-last { font-family: var(--font-mono, monospace); font-size: 12px; color: var(--muted); }
-.px-quota-login .lv-btn:disabled { opacity: .45; cursor: not-allowed; }
-.px-q-auto { display: inline-flex; align-items: center; gap: 4px; font-size: 12px;
-  color: var(--muted); cursor: pointer; user-select: none; }
-.px-q-auto input { accent-color: var(--accent); }
 
 /* ---- harness 语义色（v2.26 亮色适配）----
    工具行类型色/状态徽章/diff 增删/mention 高亮的调色板。此前这些颜色
@@ -2374,7 +2322,7 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
    强引用拖住整棵子树无法 GC（ZCode 实测 23.5 万节点泄漏） */
 [data-document-hidden] * { transition: none !important; animation: none !important; }
 
-/* ===== a468：无GPU加速模式（虚机/远程桌面主战场，用户令「内网也要有
+/* ===== a468：无GPU加速模式（虚机/远程桌面主战场，用户令「低配机器也要有
    动画但不卡」）——动画降帧而非禁用，与 a451 的 data-perf（全禁大锤）
    分层共存。本块声明在 data-perf 之前：两档同开时后写的 perf 覆盖取胜。
 
@@ -2726,20 +2674,6 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .dl-btn.warn { color: var(--neon-red, #e5484d); }
 .dl-foot { padding: 5px 10px; border-top: 1px solid var(--border);
   font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
-
-/* ---- Lanzi 专栏（a672，web/js/lanzi/panel.js）---- */
-.lz-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
-.lz-dot.off { background: var(--muted); opacity: .5; }
-.lz-dot.idle { background: var(--muted); opacity: .75; }
-.lz-dot.wait { background: #d99b2b; }
-.lz-dot.err { background: #e5484d; }
-.lz-dot.on { background: #34c77b; box-shadow: 0 0 6px rgba(52,199,123,.55); }
-.lz-inp { box-sizing: border-box; padding: 5px 9px; font-size: 13px;
-  background: var(--bg-input, var(--bg-card)); border: 1px solid var(--border);
-  border-radius: 6px; color: var(--fg); }
-.lz-inp:focus { outline: none; border-color: var(--accent); }
-.px-quota-login .lz-inp + .px-eye-wrap .lz-inp,
-.px-eye-wrap .lz-inp { padding-right: 26px; }
 
 /* ===== Electron 壳形态（P2，body.hg-shell）=====
  * 无边框窗的顶栏拖拽区：整条 topbar 交给 -webkit-app-region: drag（原生

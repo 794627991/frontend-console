@@ -43,8 +43,6 @@
   "src.harness.routes": 1,
   "src.harness.meta": 1,
   "src.net.proxy_usage": 1,
-  "src.lanzi.bot": 1,
-  "src.lanzi.state": 1,
   "src.net.proxy": 1
  }
 }

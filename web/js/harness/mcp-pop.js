@@ -108,7 +108,7 @@ async function refreshMcpInfo() {
 }
 
 // 输入卡「MCP」钮上的运行状态：图标在「插头 / 断开」之间切。harness tab 不在就
-// 不发请求；周期由 init.js 的轮询区驱动（30 秒一次，与左栏机器人指示灯同频），
+// 不发请求；周期由 init.js 的轮询区驱动（30 秒一次），
 // harness 建 tab 时也调一次。没取到状态时标成弱化态并在悬浮提示里写「状态未知」
 // ——不冒充「未运行」。
 async function mcpStateRefresh() {

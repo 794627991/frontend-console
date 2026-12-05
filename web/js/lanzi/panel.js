@@ -20,9 +20,43 @@
 //       |sso_probe|bot_status|bot_activate|bot_credentials）
 import { ICO16 } from '../core/icons.js';
 import { connections } from '../core/util.js';
-import { _initTabDrag, addTabDisposed, switchTab, tabClose } from '../core/tabs.js';
+import { _initTabDrag, addTabDisposed, registerTabGroup, registerTabKind, switchTab, tabClose } from '../core/tabs.js';
 import { _ddConfirm } from '../core/dialog.js';
 import { refreshSidebar } from '../term/sidebar.js';
+import { _edCloseNow } from '../editor/editor.js';
+import { registerSkillZh } from '../harness/chatctl.js';
+import { addFaqItem } from '../sys/settings.js';
+
+// 本域在核心各处留下的东西都由本文件求值时登记（core / harness 不认识本域，对外
+// 发行版不带本目录时那些地方就没有本域的任何痕迹）：
+//   · 样式（web/style/lanzi.css，随域裁掉）
+//   · 页签分组元数据：组序 6 = 与代理同组位；单例 = 不收进抽屉、平铺直达
+//   · 抽屉分组「全部关闭」的分派：本域的页签是编辑器系的通用页签，出册走 _edCloseNow
+//     （portId 必填——它用 delete connections[conn.portId] 出册）
+//   · harness 侧栏的「机器人 / 登录」入口按钮（bot-button.js）
+//   · 公司内部技能的中文说明（harness 的技能列表用）
+//   · 设置里常见问题速查的一条
+import './style.js';
+import { styleReady } from './style.js';
+import './bot-button.js';
+styleReady();
+registerTabGroup('lanzi', {
+  label: 'Lanzi',
+  icon: '<img src="/ico/lanz.png" alt="" style="width:12px;height:12px;vertical-align:-2px;">',
+  order: 6,
+  single: true,
+});
+registerTabKind('lanzi', { closeForGroup(pid, conn) { _edCloseNow(conn); } });
+addFaqItem('• 机器人离线？——检查 App ID/Secret、指示灯状态，且不要多开实例（会互踢）');
+registerSkillZh({
+  'hiklink-claw-cli': 'HikLink 企业通讯 CLI：发消息/云文档/日程/会议',
+  'hiklink-cloud-doc-toolkit': '在线云文档（表格编辑器）单元格自动化 CLI',
+  'hikvision-enc-query': '查海康产品加密配置（按物料代码）',
+  'hikvision-spec-query': '查海康产品 SPEC 规格说明书/产品参数',
+  'maas-kb-management': 'MaaS 知识库与文档一站式管理',
+  'software-platform-ops': '海康软件平台组件配置表/换包/构建打包',
+  'sso-login': '自动化 SSO 登录，取可复用的会话 cookie',
+});
 
 // ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
 // window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
@@ -197,7 +231,7 @@ export function buildLanziTab() {
   function stopPoll() {
     if (conn.pollTimer) { clearInterval(conn.pollTimer); conn.pollTimer = null; }
   }
-  // switchTab 切回时由 terminal-core 调（kind==='lanzi' 分支）
+  // switchTab 切回时由 core/tabs.js 调（不按类型点名：登记了 onResumePoll 的面板都调）
   conn.onResumePoll = startPoll;
 
   // ---- 机器人（状态灯 + 凭据表单）----
@@ -330,9 +364,6 @@ document.addEventListener('click', (ev) => {
     buildLanziTab();
   }
 }, true);
-
-// 经典脚本/其他模块按 window.buildLanziTab 调用（panel.js 自身解析时尚未
-// 走 export，故两处都挂）
 
 // 全盘模块化阶段 3（M3）：Lanzi 专栏收尾（停 3s 轮询 + 收起模型负载悬浮卡并停
 // 其 20s tick）——原来是 editor.js 的 _edCloseNow 按 kind 直接调 window._lzTeardown；

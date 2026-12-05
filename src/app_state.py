@@ -137,7 +137,7 @@ def _fc_close_files_under(path):
 
 def _fc_test_rmtree(path):
     """测试沙箱退出即清（atexit）。删不掉的原因有三类，少一手就堆残骸——
-    系统临时目录里那 31 个旧沙箱清一色只剩 server_errors.log / hiklink_bot.log，
+    系统临时目录里那 31 个旧沙箱清一色只剩 server_errors.log / 机器人日志，
     就是 ① 没处理留下的（2026-11-26 实锤）：
       ① 日志句柄还开着（logging 的 FileHandler）；② 常开的文件描述符
          （os.open 的 .wseq）；③ 只读文件（git 的松散对象落盘即只读，Windows
@@ -280,7 +280,7 @@ HOME_DIR = _anchor_dir()        # 锚点：endpoint.json 与取证日志，不�
 def _app_dir():
     """应用目录（exe 所在目录 / 源码项目根）——**用户数据必须落这里**。
 
-    a594（真实事故：同事升完级机器人凭据全没了）：打包形态下
+    a594（真实事故：用户升完级凭据全没了）：打包形态下
     `__file__` 是 `<app>/_internal/src/app_state.pyd`，BASE_DIR 上溯两层得到
     `<app>/_internal` —— 于是默认数据目录变成 `<app>/_internal/data`。
     updater 的升级 bat 只把 `<app>/data` 从备份搬回（那一层根本没有用户数据），
@@ -314,6 +314,92 @@ DOCENV_DIR = os.path.join(RES_DIR, "docenv")
 OFFLINE_DIR = os.path.join(RES_DIR, "offline_assets")
 
 
+# ---- 各域落在数据目录根级的小文件（声明式清单）----
+# 底座有三处要知道「哪些文件名算某个域的数据」：旧数据目录里有没有有价值的数据
+# （本模块导入期就用）、凭据镜像备份哪些、哪些算真凭据（sys/cred_mirror）。文件名属于
+# 各域——内网凭据的文件名更是发行版开关要裁掉的东西，不能写死在底座。约定：域在
+# 自己目录下放 data_files.json：
+#     {"user_data": [...], "mirror": [...], "credentials": [...]}
+# 三栏都是数据目录根级的文件名（纯文件名，不带目录）。底座**只读这个文件、不 import
+# 任何域**——所以导入期与两个进程里都取得到；域目录不在（对外发行版裁掉）时为空。
+# 进包：与 _hiklink_his.blob 同一条路（spec 的 datas，「源文件在才带」）。
+_DOMAIN_MANIFEST = "data_files.json"
+_MANIFEST_KINDS = ("user_data", "mirror", "credentials")
+
+
+def domain_data_files(kind):
+    """全部域的 data_files.json 里 kind 那一栏的文件名并集（排序后的元组）。
+
+    每次调用都重新读（文件很小，调用点都在启动期）——不缓存，域目录在不在
+    以调用那一刻为准。清单读不出来 / 格式不对：告警并跳过那一份，不拖垮启动；
+    栏目名不认识是调用方写错了，直接抛。"""
+    if kind not in _MANIFEST_KINDS:
+        raise ValueError("domain_data_files 不认识栏目 %r（只能是 %s）" % (kind, _MANIFEST_KINDS))
+    out = set()
+    # 各域目录的父目录 = 项目根下的 src（app_state.py 自己就躺在那里；不在这里另写一层
+    # dirname(__file__)——tests/test_app_state_path_formula.py 钉着本文件的「由 __file__
+    # 推目录」只许两层）
+    src_dir = os.path.join(BASE_DIR, "src")
+    try:
+        doms = sorted(os.listdir(src_dir))
+    except OSError:
+        return ()
+    for dom in doms:
+        p = os.path.join(src_dir, dom, _DOMAIN_MANIFEST)
+        if not os.path.isfile(p):
+            continue
+        try:
+            with open(p, encoding="utf-8-sig") as f:
+                names = json.load(f)[kind]
+            ok = isinstance(names, list) and all(
+                isinstance(n, str) and n and n not in (".", "..")
+                and "/" not in n and "\\" not in n and ":" not in n for n in names)
+            if not ok:
+                raise ValueError("%r 栏不是一列纯文件名" % kind)
+        except Exception as e:
+            import logging
+            logging.getLogger("app_state").warning(
+                "域 %s 的 %s 读不出来，它的数据文件名按没有处理：%r", dom, _DOMAIN_MANIFEST, e)
+            continue
+        out.update(names)
+    return tuple(sorted(out))
+
+
+# ---- 数据目录迁移的补绑登记 ----
+# 迁移（res/data_routes._do_data_dir_migrate）之后，各模块里按值固化的路径要改指新
+# 目录。这些模块分属各个域，其中有的域是发行版可裁剪的——迁移实现不逐个 import
+# 它们（那是编译期绑定，删得掉目录删不掉 import），改由各域在模块导入时登记自己的
+# 回调。域不在就没有登记；回调抛异常只告警，不打断迁移。
+_DATA_DIR_REBINDS = []
+
+
+def register_data_dir_rebind(fn):
+    """登记「数据目录迁移后改绑路径」的回调：fn(新数据目录)。各域模块导入时调用，
+    返回 fn 本身（可直接当装饰器）。"""
+    if not callable(fn):
+        raise TypeError("register_data_dir_rebind 要一个可调用对象")
+    _DATA_DIR_REBINDS.append(fn)
+    return fn
+
+
+def run_data_dir_rebinds(target):
+    """逐个执行已登记的补绑，返回 (成功数, [(函数名, 异常)])。一个失败不影响其余。"""
+    done, failed = 0, []
+    for fn in list(_DATA_DIR_REBINDS):
+        try:
+            fn(target)
+        except Exception as e:
+            failed.append((getattr(fn, "__name__", repr(fn)), e))
+        else:
+            done += 1
+    if failed:
+        import logging
+        for name, e in failed:
+            logging.getLogger("app_state").warning(
+                "数据目录迁移后的补绑失败 %s：%r（该模块仍指着旧目录）", name, e)
+    return done, failed
+
+
 def _looks_like_user_data(p):
     """判断目录里是否有**有价值的**用户数据（凭据/命令库/笔记）。
 
@@ -323,11 +409,13 @@ def _looks_like_user_data(p):
     再生。a602 审计：旧版 _internal/data/logs 曾经足以让归位逻辑在导入期
     同步搬 797MB，直接违反「不许拖慢启动」。
 
+    域自己的数据文件（各域 data_files.json 的 user_data 栏）也算——底座不写死
+    它们的文件名。
+
     定义必须早于 DATA_DIR 的顶层判定（a594 兼容兜底要调用它）——Python
     顶层按执行顺序解析名字，放后面会被 try/except 静默吞成 no-op。"""
-    for name in ("hiklink_session.json", "lanz_credentials.json",
-                 "lanz_login_marks.json", "cmdlib.json", "proxy_state.json",
-                 "retry_config.json", "skill_meta.json", "pw_pending_del.json"):
+    for name in ("cmdlib.json", "proxy_state.json", "retry_config.json",
+                 "skill_meta.json", "pw_pending_del.json") + domain_data_files("user_data"):
         if os.path.exists(os.path.join(p, name)):
             return True
     # 笔记目录：空目录不算（用户可能只是打开过工具没写过笔记）

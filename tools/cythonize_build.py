@@ -101,6 +101,29 @@ def _py_sources():
     return sorted(mods)
 
 
+def _edition_spec():
+    """发行版声明（tools/editions.py）。本模块被当包用（from tools.cythonize_build import …）
+    或当脚本直接跑（sys.path[0] 是 tools/）两种形态都要能导入。"""
+    try:
+        from tools import editions
+    except ImportError:
+        import editions
+    return editions.spec()
+
+
+def edition_py_sources():
+    """本发行版**应进包**的源：全量减去裁剪域目录下的（对外发布版本把纯内网功能域整个
+    裁掉，2026-12-05 用户拍板）。
+
+    只管「进不进包」。编译缓存始终按全量维护（build_all / clean_stale / expected_outputs
+    用 _py_sources()）——对外版打包不许清掉内网域的 pyd，下一次内部版打包还要用。"""
+    doms = set(_edition_spec()["trim_domains"])
+    if not doms:
+        return _py_sources()
+    return [f for f in _py_sources()
+            if f.replace("\\", "/").split("/")[0] not in doms]
+
+
 def expected_outputs(mods=None):
     """每个应编译源对应的产物（.pyd 与 .c），相对 OUT、正斜杠的集合。
     源文件被删/改名/搬走后，它的旧产物就不再出现在这里。"""
@@ -164,7 +187,8 @@ def verify_staged(staged_root, mods=None):
     """发布守卫：核对 _internal/src/ 的 pyd 集合与应编译源码逐文件一致。
     返回问题列表（空 = 通过）。
 
-    ① 缺 pyd：每个 _py_sources() 源都必须有 <stem>.<_TAG>.pyd。空 src/ 的包
+    ① 缺 pyd：每个应编译源（mods；打包时传 edition_py_sources()——对外版是
+       全量减去裁掉的域）都必须有 <stem>.<_TAG>.pyd。空 src/ 的包
        启动就 ModuleNotFoundError（a635）；原守卫只看「≥1 个 pyd 且有
        version.pyd」，搬家后旧位置的 version.pyd 留在缓存里就会假阳性放行。
     ② 多出 pyd：_internal/src/ 里出现任何不在应编译集合里的 pyd——源被搬走/

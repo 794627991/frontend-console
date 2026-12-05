@@ -17,7 +17,7 @@
   fcpk 打包密钥派生；纯标准库实现——打包版 cryptography 的 Python 层被
   剥，import 不可靠），配置文件读出来不含明文。
 - 主机键采用首次信任（AutoAddPolicy），与现有 SSH 终端一致——本工具面向
-  内网固定构建机，不做 TOFU 告警（会挡住正常使用）。
+  固定构建机，不做 TOFU 告警（会挡住正常使用）。
 - 只执行白名单内的子命令（svn/git 本身），argv 一律 list，不经 shell。
 """
 import base64
@@ -106,7 +106,7 @@ def _xor(a, b):
 def _enc(plain):
     """加密单个字段（空值原样返回空串）。
 
-    为什么不用 AES：内网早期打包形态曾把 cryptography 的 Python 层剥掉
+    为什么不用 AES：早期打包形态曾把 cryptography 的 Python 层剥掉
     （import 必失败，包内 report 自述）；现 spec 虽已把 cryptography 列入
     hiddenimports，但纯标准库构造在明文调试包/正式包/裸源码三种形态下
     行为恒定，不赌打包形态。SHA-256 CTR 密钥流异或 + HMAC-SHA256 加密后
@@ -149,20 +149,20 @@ def load():
 
       {
         "profiles": [   # 连接档案：主机/账号/认证，全局复用一份
-          {"id": 1, "name": "构建机", "host": "10.1.74.239", "port": 22,
-           "user": "gaoyi13", "auth": "password", "secret_enc": "...",
+          {"id": 1, "name": "构建机", "host": "192.0.2.10", "port": 22,
+           "user": "user", "auth": "password", "secret_enc": "...",
            "key_path": "", "last_ok": 1700000000}
         ],
         "remotes": [    # 工程 → 远端目录映射，只引用 profile
-          {"local_root": "W:\\work\\...\\g10_trunk",
+          {"local_root": "W:\\work\\...\\proj_trunk",
            "profile_id": 1,
-           "remote_root": "/data1/gaoyi13/work/.../g10_trunk",
+           "remote_root": "/data1/user/work/.../proj_trunk",
            "enabled": True}
         ]
       }
 
     为什么分两层（用户实锤：换个 svn 就要重填一遍密码，太怪）：
-    主机、账号、口令在同一个内网构建机上是**共用**的，只有「本地目录 ↔
+    主机、账号、口令在同一个构建机上是**共用**的，只有「本地目录 ↔
     远端目录」的映射是逐工程的。旧格式（entry 里直接带 host/user/secret）
     读取时自动迁移到 profiles，见 _migrate。"""
     p = _store_path()
@@ -364,7 +364,7 @@ def detect_project_path(prof, local_root, timeout=25):
     用户只提供主机+账号（一次），其余全自动：
 
     ① 按工程名全盘找：`find <候选根> -maxdepth 6 -type d -name <工程名>`
-       ——工程名（trunk / g10_trunk / P_SD_STORE）几乎总唯一。
+       ——工程名（trunk / proj_trunk / SOME_PROJECT）几乎总唯一。
     ② 用本地目录的内容指纹校验候选（顶层文件名集合比较），排除同名不同
        工程的情况。
     ③ 校验通过且唯一 → 直接返回该绝对路径。
@@ -540,8 +540,8 @@ def detect_project_path(prof, local_root, timeout=25):
 def guess_remote_root(local_root, prof):
     """由本地路径推导远端路径。网络盘 Z:/W: 之类映射的是构建机共享根。
 
-    例：W:\\work\\linux\\g10\\g10_trunk  +  共享根 /data1/gaoyi13
-        → /data1/gaoyi13/work/linux/g10/g10_trunk
+    例：W:\\work\\linux\\proj\\proj_trunk  +  共享根 /data1/user
+        → /data1/user/work/linux/proj/proj_trunk
 
     共享根取该档案上一次成功使用的映射（saved_share）或用户填的默认。
     仅做「去掉盘符 + 拼前缀」，不猜其他。"""
@@ -576,7 +576,7 @@ def add_mapping(local_root, profile_id, remote_root=None):
     rr = _norm_remote(remote_root) if remote_root else guess_remote_root(local_root, prof)
     if not rr.startswith("/"):
         raise ValueError("无法确定远端路径：请填写远端根路径，"
-                         "或先在连接档案里设置「共享根」（如 /data1/gaoyi13）")
+                         "或先在连接档案里设置「共享根」（如 /data1/user）")
     d = load()
     lr = _norm(local_root)
     for e in d.get("remotes") or []:

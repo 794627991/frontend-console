@@ -43,7 +43,7 @@ PLUGINS = [
         # 自己的导入期 monkeypatch proxy_core 的统计入口，数据面须先就位）
         blueprints=("src.net.proxy:proxy_bp",
                     "src.net.proxy_usage:usage_bp"),
-        # 积木 2.0：harness / lanzi 经能力表取代理（切换方案的上锁、代理没起时恢复直连、
+        # 积木 2.0：harness 与内网域经能力表取代理（切换方案的上锁、代理没起时恢复直连、
         # 读上游）。不给 harness 插件写 requires——worker 的蓝图顺序钉死 harness 最先，
         # 代理对 harness 是可选的（查不到就走直连）
         provides=("proxy",),

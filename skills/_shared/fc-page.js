@@ -203,7 +203,7 @@ function makePage(viewport) {
     },
 
     /** 插入外链脚本 / 样式并等它加载。加载不上返回 false，不抛错
-     *  （这两处是注入 KaTeX 的 CDN 资源，内网不可达只是告警）。 */
+     *  （这两处是注入 KaTeX 的 CDN 资源，离线时不可达只是告警）。 */
     async addScriptTag(a) {
       return (await call('addScriptTag', [a || {}])).value === true ? undefined : false;
     },

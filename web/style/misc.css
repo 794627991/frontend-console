@@ -5,7 +5,7 @@
     background: rgba(0, 212, 255, 0.12); box-shadow: 0 0 12px rgba(0, 212, 255, 0.35); }
   /* lv-btn 全局基础暗色样式：此前暗色定义全是容器作用域
      （.log-viewer-toolbar/.bc-body/.term-toolbar .lv-btn），面板区
-     （Proxy 额度按钮、压缩模式按钮等）裸用 .lv-btn 回落成浏览器
+     （Proxy 面板的按钮等）裸用 .lv-btn 回落成浏览器
      默认白底——白底黑字落在暗色主题上（用户实锤 UI 风格不一致，铁律②）。
      容器级规则选择器更具体会覆盖本条，现有各区外观不变。 */
   .lv-btn { background: var(--bg-input); border: 1px solid var(--border); color: var(--fg);

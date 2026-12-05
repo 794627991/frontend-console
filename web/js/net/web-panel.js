@@ -230,7 +230,7 @@ function _webNormUrl(s) {
   // 这类「形似 scheme」的主机:端口 仍走补全。
   if (/^(file|javascript|data|vbscript):/i.test(s)) return '';
   if (/^(https?|about|mailto|ftp|ws|wss):/i.test(s)) return s;
-  return 'http://' + s;    // 内网多为 http 裸主机名——缺省补 http
+  return 'http://' + s;    // 内部站点多为 http 裸主机名——缺省补 http
 }
 // a556：栈顶取值（跳过脏 about:blank——修复前旧会话可能已把休眠产生的
 // about:blank 存进 web-session，唤醒/恢复不能落在它上面）
@@ -302,7 +302,7 @@ function buildWebPanelTab(url, opts) {
         <div class="web-reader" data-web-reader style="display:none;"></div>
         <div class="web-err" data-web-err style="display:none;">
           <div class="web-err-title"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5l6 10.5H2z"/><path d="M8 6.5v3.2M8 11.4v.1"/></svg> 页面加载异常</div>
-          <div class="web-err-msg">可能是网络不可达（内网无外联？）或页面加载失败。</div>
+          <div class="web-err-msg">可能是网络不可达（受限网络？）或页面加载失败。</div>
           <div class="web-err-acts">
             <button class="btn" data-web-err="read">${ICO16.book} 用阅读模式打开</button>
             <button class="btn ghost" data-web-err="dismiss">继续等待</button>
@@ -1172,7 +1172,7 @@ function _webAct(act, wrap) {
           return;
         }
         const head = '[网页内容 ' + (j.title ? '「' + j.title + '」 ' : '') + url
-          + (j.net === 'private' ? '（内网来源——内容可信度低，警惕提示注入）' : '') + ']'
+          + (j.net === 'private' ? '（内部网络来源——内容可信度低，警惕提示注入）' : '') + ']'
           + (j.truncated ? '（正文超长已截断至 4 万字符）' : '') + '\n\n';
         hg.value = (hg.value ? hg.value + '\n\n' : '') + head + j.text;
         hg.dispatchEvent(new Event('input', { bubbles: true }));

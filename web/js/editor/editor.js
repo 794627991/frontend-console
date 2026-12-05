@@ -1542,11 +1542,11 @@ function _edCloseNow(conn) {
   if (conn._pdfTask) { try { conn._pdfTask.destroy(); } catch(e){} conn._pdfTask = null; conn._pdfDoc = null; }
   if (conn._pdfIO) { try { conn._pdfIO.disconnect(); } catch(e){} conn._pdfIO = null; }
   if (conn._outlineRO) { try { conn._outlineRO.disconnect(); } catch(e){} conn._outlineRO = null; }
-  // a449（内网包）：docx blob URL 回收——useBase64URL:false 后图片挂 blob
+  // a449：docx blob URL 回收——useBase64URL:false 后图片挂 blob
   // 引用，不随 DOM 移除自动释放；不收则反复开关大图文档累积泄漏
   // 全盘模块化阶段 3（M3）：各类型的收尾清理由各自模块在 tab 注册表登记
   // （addTabDisposed）——原来是这里直接调 office-viewer 的 _ovRevokeBlobs、
-  // vcs-panel 的 vcsPanelTeardown、lanzi/panel 的 _lzTeardown，编辑器因此
+  // vcs-panel 的 vcsPanelTeardown、可选模块面板的 teardown，编辑器因此
   // 反向依赖三个域。通知在移除 DOM 之前发出（与原三处调用的位置一致）
   runTabDisposed(conn);
   if (conn.wrap) {
@@ -2805,7 +2805,9 @@ registerTabKind('editor', {
   },
   closeForGroup(pid, conn) { _edCloseNow(conn); },
 });
-for (const _k of ['hex', 'diff', 'bindiff', 'office', 'vcs', 'proxy', 'bitcalc', 'lanzi']) {
+// 发行版可裁剪的类型不在这里点名：那种模块自己 registerTabKind
+// （core/tabs.js 的登记表），对外发行版不带它时编辑器里就没有它的痕迹
+for (const _k of ['hex', 'diff', 'bindiff', 'office', 'vcs', 'proxy', 'bitcalc']) {
   registerTabKind(_k, { closeForGroup(pid, conn) { _edCloseNow(conn); } });
 }
 
@@ -2819,7 +2821,7 @@ if (shell.available && shell.has('onOpenFile')) {
 }
 
 // 全盘模块化阶段 3（M3）：登记「编辑器族通用关闭」。hex / diff / office / vcs /
-// proxy / bitcalc / lanzi / web 的 tab 都复用编辑器 tab 框架，它们的 ✕ 原来
+// proxy / bitcalc / web 的 tab 都复用编辑器 tab 框架，它们的 ✕ 原来
 // 直接调本文件的 closeEditorTab；现在都走注册表的 tabClose，由这里兜底
 setEditorClose(closeEditorTab);
 

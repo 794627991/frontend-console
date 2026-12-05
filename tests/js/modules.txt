@@ -79,10 +79,12 @@ js/harness/v4main.js
 js/harness/v4proto.js
 js/harness/v4store.js
 js/init.js
+js/lanzi/bot-button.js
 js/lanzi/loads-tip.js
 js/lanzi/panel.js
 js/lanzi/quota.js
 js/lanzi/robot.js
+js/lanzi/style.js
 js/lanzi/util.js
 js/main.js
 js/net/downloads.js

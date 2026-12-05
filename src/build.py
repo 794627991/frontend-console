@@ -4,7 +4,9 @@
 产物 = dist/前端控制台/（exe + _internal/ 依赖），供 electron-builder 打成安装包。
 
 安装包是唯一发布物（2026-12-01 用户令：升级 zip 已退役，发布与在线升级都走安装包）。
-用法：
+发行版由环境变量 FC_EDITION 选（tools/editions.py 是唯一声明；不设 = 内部版，打包.bat
+选 3 = 对外发布版本 public：裁掉纯内网功能，输出到 dist/前端控制台_public，不出资源包、
+不进 releases）。用法：
   build.py             正式打包的第 1 步：后端正包 + 离线资源包（打包.bat 调）
   build.py --offline   只做离线资源包
   build.py --publish   打包.bat 的第 3 步：把 electron-builder 出的安装包发布到
@@ -25,6 +27,7 @@ for _s in (sys.stdout, sys.stderr):
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 项目根
 if BASE not in sys.path:
     sys.path.insert(0, BASE)   # v2.3.1：tools.encrypt_pkg 在项目根下（py src/build.py 时 path[0]=src/）
+from tools import editions   # noqa: E402  发行版声明：裁哪些域、对外版守卫查什么
 APP_NAME = "前端控制台"
 # v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——独立目录、源码明文；
 # 不发布、不出离线资源包（调试包不进 releases 分发流），由 打包.bat 选 2 自己出安装包
@@ -112,12 +115,24 @@ def _ensure_doc_tools_cached(kinds):
 def build():
     # 文档运行时随安装包自带，包里必须有（D29）：缺了或过期就在这里自动备好
     _ensure_docenv_for_packaging()
+    # 发行版（tools/editions.py）：不设 FC_EDITION = 内部版；打包.bat 选 3 设 public。
+    # 拼错的值在这里就停——静默当成内部版，打出来的「对外版」就带着内网功能。
+    # （test_doc_probes 钉着上一句必须是 build() 的第一件事，所以排在它后面）
+    try:
+        _ed = editions.current()
+    except ValueError as e:
+        raise SystemExit("[发布守卫] %s" % e)
+    public = _ed == "public"
+    if public and DEBUG:
+        raise SystemExit("[发布守卫] 对外发布版本只有正式包形态（打包.bat 选 3），"
+                         "不能与调试包开关 HG_NO_ENCRYPT=1 同用")
     # 离线资源包里的文档工具三项同理（D29）。2026-12-03 用户实锤「打完了，资源包
     # 还是这么小」：本函数下方直接 _build_offline_fcpk() 打全量包，而自动备齐原先
     # 只接在 `build.py --offline` 那条路（offline_main）——打包.bat 出的「全量包」
     # 因此没有 pandoc / poppler / libreoffice，输出里还一字不提。放在 PyInstaller
-    # 之前：缺了就地停，不白跑几分钟的后端打包
-    _ensure_doc_tools_cached(None)
+    # 之前：缺了就地停，不白跑几分钟的后端打包。对外发布版本不出资源包，不用备
+    if not public:
+        _ensure_doc_tools_cached(None)
     # 对抗审 P1-2：密钥必须在 encrypt_pkg（cython 收编 src/*.py）之前就绪
     # ——否则首发包的 exe 里没有密钥模块，用户机读不了同批产出的 .fcpk
     _ensure_fcpk_key()
@@ -131,20 +146,22 @@ def build():
     # 用 spec 文件打包（spec 里配置了 excludes 排除 cryptography 等重依赖以加速启动）
     spec = os.path.join(BASE, APP_NAME + ".spec")
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm"]
-    # v3.5.248：调试包独立目录 dist/前端控制台_debug/——与正包互不覆盖
-    if DEBUG:
-        cmd += ["--distpath", os.path.join("dist", APP_NAME + "_debug")]
+    # v3.5.248：调试包独立目录 dist/前端控制台_debug/——与正包互不覆盖；对外发布
+    # 版本同理 dist/前端控制台_public/（三种包各在各的目录）
+    _suffix = "_debug" if DEBUG else ("_public" if public else "")
+    if _suffix:
+        cmd += ["--distpath", os.path.join("dist", APP_NAME + _suffix)]
     cmd.append(spec)
 
     print("打包命令:", " ".join(cmd))
     subprocess.check_call(cmd, cwd=BASE)
 
     # v2.3.0 onedir：产物是应用目录（exe + _internal），exe 在目录内
-    app_dir = os.path.join(BASE, "dist", APP_NAME + ("_debug" if DEBUG else ""))
+    app_dir = os.path.join(BASE, "dist", APP_NAME + _suffix)
     # v3.5.248b（用户实锤 debug 打包「未找到 exe」）：PyInstaller onedir 产物
     # 恒在 distpath 下再套一层 name 目录（distpath\name\name.exe）
     # distpath 是 dist/前端控制台_debug，真身在其下 前端控制台/ 内
-    if DEBUG:
+    if _suffix:
         app_dir = os.path.join(app_dir, APP_NAME)
     dist = os.path.join(app_dir, APP_NAME + ".exe")
     if os.path.exists(dist):
@@ -200,6 +217,10 @@ def build():
         sz = sum(os.path.getsize(os.path.join(r, f))
                  for r, _, fs in os.walk(app_dir) for f in fs) / 1024 / 1024
         print(f"\n打包成功: {app_dir} ({sz:.1f} MB)")
+        # 对外发布版本：spec 把 web/、ico/ 整目录收了进来，裁掉的功能域目录与随域
+        # 文件在这里清掉（后端 src/<域> 不经 PyInstaller，摆 pyd 时就不拷）
+        if public:
+            _trim_edition_paths(app_dir)
         # v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——web 源码明文
         # （可直接查看/改），zip 照打（v3.5.248 用户定调「打包压缩还是要的」）
         # 但放 dist 根、不进 releases——升级分发流绝不收录调试包
@@ -303,10 +324,20 @@ def build():
         _refresh_offline_codegraph()   # a360：codegraph 同款（用户令工具内置——工作机无 npm 实锤）
         # a322：offline_pkg 三处分散资源已统一迁入 offline_assets/（MANIFEST
         # 入库、本体 gitignore），旧 _sync_offline_pkg 双目录同步随之退役；
-        # 其尾部的 README 随包复制挪到这里
+        # 其尾部的 README 随包复制挪到这里。帮助手册随包两份——spec datas 带进
+        # _internal（设置→帮助打开的是这份）与这里的 应用目录根。对外发布版本两份
+        # 都换成按标记剔除了内网章节的（tools/editions.py 的 trim_readme）
+        _readme_src = os.path.join(BASE, "README.md")
         try:
-            shutil.copy2(os.path.join(BASE, "README.md"),
-                         os.path.join(BASE, "dist", APP_NAME, "README.md"))
+            if public:
+                with open(_readme_src, encoding="utf-8-sig") as _f:
+                    _readme = editions.trim_readme(_f.read())
+                for _dst in (os.path.join(app_dir, "_internal", "README.md"),
+                             os.path.join(app_dir, "README.md")):
+                    with open(_dst, "w", encoding="utf-8", newline="\n") as _f:
+                        _f.write(_readme)
+            else:
+                shutil.copy2(_readme_src, os.path.join(app_dir, "README.md"))
         except OSError:
             pass
         # v4.1（用户拍板）：WebView2 不再随包（换壳 P4 后 Electron 自带
@@ -322,7 +353,9 @@ def build():
         # 本形态（pyd src + 明文 web），省一个第三态
         try:
             from tools.encrypt_pkg import _stage_src_pyd
-            _n = _stage_src_pyd(app_dir, BASE)
+            # 裁掉的功能域不进包（编译缓存照旧全量，留给内部版）
+            _n = _stage_src_pyd(app_dir, BASE,
+                                skip_dirs=tuple(editions.spec()["trim_domains"]))
             print("pyd 外置: %d 个（web 明文直带——资源加密已随换壳退役）" % _n)
         except Exception as e:
             # a635（用户实锤 v2.4.4 死包启动 ModuleNotFoundError: src.version）：
@@ -336,27 +369,77 @@ def build():
             pass
         # a635 + 2026-12-02 模块化审查加固：逐文件核对 _internal/src/ 的 pyd
         # 集合与 _py_sources() 一一对应——既拦「缺 pyd（空包/漏编）」，也拦
-        # 「多出旧 pyd（搬家后缓存残留，会掩盖旧路径引用 bug）」。
-        from tools.cythonize_build import verify_staged
+        # 「多出旧 pyd（搬家后缓存残留，会掩盖旧路径引用 bug）」。对外发布版本按
+        # 本版应进包的源核对（edition_py_sources：全量减去裁掉的域）——裁掉的域
+        # 若有 pyd 混进来，在这里按「多出 pyd」拦下
+        from tools.cythonize_build import verify_staged, edition_py_sources
         _src_dir = os.path.join(app_dir, "_internal", "src")
-        _probs = verify_staged(_src_dir)
+        _probs = verify_staged(_src_dir, edition_py_sources())
         if _probs:
             _head = "\n  ".join(_probs[:8])
             _more = ("\n  ... 共 %d 处" % len(_probs)) if len(_probs) > 8 else ""
             raise SystemExit(
                 "[发布守卫] _internal/src/ 的 pyd 与源码不一致——禁止发布"
                 "（如为缓存残留可清理 build/_cython/src/ 后重打）：\n  %s%s"
-                % (_head, _more))
+                  % (_head, _more))
         print("[发布守卫] src pyd 逐文件校验通过（%d 个，与源码一致）" % _n)
+        if public:
+            # 包的内容到这里齐了（web / src pyd / 帮助手册）：对外发布版本的守卫——
+            # 工程自己的文件里不许有未登记的内网标识
+            _check_internal_markers(app_dir)
         _stamp_harness_version(app_dir)
         # 这里不再打升级 zip（2026-12-01 用户令：发布与在线升级全部走安装包）。安装包
         # 由 打包.bat 的第 2 步（electron-builder）出，第 3 步 build.py --publish 发布到
         # dist/releases/——那时安装包才存在，所以发布不能放在这里
-        _build_offline_fcpk()    # v4.1：统一加密离线资源包（.fcpk）
+        if public:
+            # 对外发布版本不出离线资源包：包的内容（claude-code / codegraph / node /
+            # git / 文档工具…）与发行版无关，内部版发布流出的那一份照常可用；它写在
+            # dist/releases/，对外版不进那个目录
+            print("[对外发布版本] 不出离线资源包（与发行版无关，内部版的那一份照常可用）")
+        else:
+            _build_offline_fcpk()    # v4.1：统一加密离线资源包（.fcpk）
         return dist
     else:
         print("打包失败：未找到 exe")
         return None
+
+
+def _trim_edition_paths(app_dir):
+    """对外发布版本：PyInstaller 把 web/、ico/ 整目录收了进来，裁掉的功能域目录与
+    随域文件（tools/editions.py 的 trimmed_rel_paths）在这里清掉。清不掉就地停——
+    带着内网功能的包不许往下走。"""
+    intdir = os.path.join(app_dir, "_internal")
+    for rel in editions.trimmed_rel_paths():
+        p = os.path.join(intdir, *rel.split("/"))
+        if os.path.isdir(p):
+            shutil.rmtree(p)
+        elif os.path.exists(p):
+            os.remove(p)
+        else:
+            continue             # 没进包（后端 src/<域> 摆 pyd 时就不拷）
+        if os.path.exists(p):
+            raise SystemExit("[发布守卫] 对外发布版本裁不掉 %s（被别的程序占用？）——"
+                             "带着内网功能的包禁止发布" % p)
+        print("[对外发布版本] 已裁掉 %s" % rel)
+
+
+def _check_internal_markers(app_dir):
+    """对外发布版本的发布守卫：包里工程自己的文件（_internal 下的 src / web / ico /
+    帮助手册 / skills）不许有内网标识——**零容忍**，命中一处就禁止发布，没有登记
+    放行的口子（2026-12-05 用户令）。标识清单在 tools/editions.py。
+
+    壳的源码不在这个包里（它在 electron-builder 出的 app.asar，那时才存在）：由
+    源码树预演守卫（全量测试里的 tests/test_trim_internal_features.py，按打包配置
+    的 files 清单连壳一起扫）与 打包.bat 的 asar 守卫（internal 目录必须在内部版、
+    必须不在对外版）把关。"""
+    hits = editions.marker_hits(editions.package_items(app_dir))
+    if hits:
+        _head = "\n  ".join("%s：%s" % h for h in hits[:20])
+        _more = ("\n  ... 共 %d 处" % len(hits)) if len(hits) > 20 else ""
+        raise SystemExit(
+            "[发布守卫] 对外发布版本的包里还有内网标识——禁止发布：\n  %s%s\n"
+            "  处理：是内网功能的就裁掉，或挪进被裁的域 / 由域在运行时登记；缺省值换成"
+            "对外的通用写法（见 tools/editions.py 的说明）" % (_head, _more))
 
 
 def _sync_electron_version():
@@ -467,6 +550,12 @@ def _publish_setup():
     安装包此时才存在，所以发布不能放在 build() 里。做法：dist/electron_setup/ 的
     安装包复制一份到 dist/releases/，算 sha256（同事端校验用）与 sha1（门户沿用），
     写 manifest.json，归档 notes-v<版本>.md；顺手清掉 releases 里旧的升级 zip。"""
+    # 对外发布版本不进发布流（打包.bat 选 3 不走 --publish）：它的安装包在另一个目录，
+    # 而这里的清单是给内部版的在线升级用的——两个发行版安装身份相同，不能互相覆盖安装。
+    # 环境里残留着 FC_EDITION=public 时在这里拦下
+    if editions.is_public():
+        raise SystemExit("[发布] 对外发布版本不进发布流（不发布、不出资源包）——"
+                         "确认是不是环境里残留了 FC_EDITION=public")
     import datetime
     import hashlib
     import json
@@ -513,6 +602,9 @@ def _publish_setup():
         "version": APP_VERSION,
         "file": name,
         "format": "setup",
+        # 清单属于哪个发行版：客户端检查 / 下载 / 安装前都拿它和自己比（src/sys/updater.py
+        # 的发行版闸）——两个发行版本不能互相覆盖安装。老客户端不认这个字段，无影响
+        "edition": editions.current(),
         "sha256": h256.hexdigest(),
         "sha1": h1.hexdigest(),
         "size": os.path.getsize(dst),

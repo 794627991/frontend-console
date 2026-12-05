@@ -19,16 +19,27 @@ a = Analysis(
     pathex=[],
     binaries=_winpty_bins,
     datas=[('web', 'web'), ('ico', 'ico'), ('vendor', 'vendor'),
-            ('README.md', '.'),
-            # HikLink 机器人登录/注册的 marshal 字节码资产（hiklink_bot._his()
-            # 按 __file__ 同目录读）——漏打包时同事的 exe 一登录注册就
-            # FileNotFoundError，机器人永不启动（2026-09-16 实锤）
-            ('src/lanzi/_hiklink_his.blob', 'src/lanzi')]
+            ('README.md', '.')]
            # 内置技能（D12；设计 6.12）：入库，随包。落在 _internal\ 下，升级时
            # 随 backend 整体替换，不碰 data\。用 SPECPATH 而不是相对路径：datas 的
            # 相对路径按 spec 所在目录解析，os.path.isdir 却按当前工作目录——换目录
            # 调 PyInstaller 时会被静默漏掉
-           + ([('skills', 'skills')] if os.path.isdir(os.path.join(SPECPATH, 'skills')) else []),
+           + ([('skills', 'skills')] if os.path.isdir(os.path.join(SPECPATH, 'skills')) else [])
+           # HikLink 机器人登录/注册的 marshal 字节码资产（hiklink_bot._his()
+           # 按 __file__ 同目录读）——漏打包时同事的 exe 一登录注册就
+           # FileNotFoundError，机器人永不启动（2026-09-16 实锤）。
+           # 「源文件在才带」：datas 点名的文件不在时 PyInstaller 直接报错、整条
+           # 打包链失败。对外发布版本打包时源文件还在（裁的是包：build.py 的
+           # _trim_edition_paths 清掉 _internal/src/lanzi）；这里防的是源码树里
+           # 没有它的时候 spec 还能用
+           + ([('src/lanzi/_hiklink_his.blob', 'src/lanzi')]
+              if os.path.isfile(os.path.join(SPECPATH, 'src', 'lanzi', '_hiklink_his.blob')) else [])
+           # lanzi 域的数据文件清单（data_files.json：本域落在数据目录根级的小文件名）。
+           # 底座 app_state.domain_data_files 导入期按「app_state 同级的 src/<域名>/」读它
+           # （sys/cred_mirror 据此定备份名单）——漏打包不报错，只是那些文件名按没有
+           # 处理：凭据不进备份、旧数据目录不被认出。同样「源文件在才带」
+           + ([('src/lanzi/data_files.json', 'src/lanzi')]
+              if os.path.isfile(os.path.join(SPECPATH, 'src', 'lanzi', 'data_files.json')) else []),
     hiddenimports=[
         # ---- v2.3.4 关键修正：excludes 'src' 后 src.* 不在模块图里，原先经
         # src.* 传递引入的第三方库会整批从打包图消失 → 冻结环境 import flask/
@@ -45,7 +56,8 @@ a = Analysis(
         'flask', 'serial', 'serial.tools', 'serial.tools.list_ports',
         'websocket',                      # websocket-client（HikLink 机器人 WS；
                                           # hiklink_bot try/except 静默吞缺失，
-                                          # 表现=机器人永不运行，用户实锤）
+                                          # 表现=机器人永不运行，用户实锤）。
+                                          # harness/devtools_cdp 的 CDP 也用它——对外版同样要带
         'paramiko', 'cryptography', 'nacl',   # SSH 链
         'winpty',                        # 内嵌 Claude 终端（ConPTY）
         'Crypto', 'Crypto.Cipher', 'Crypto.PublicKey', 'Crypto.Util.Padding',

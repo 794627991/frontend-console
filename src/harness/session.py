@@ -569,8 +569,8 @@ class HarnessSession:
 
     # ---- 输入 ----
     def _is_remote_bot_session(self):
-        """本会话是否 HikLink 小助手专属会话（远程通道，无人在场）。
-        判定：hiklink 单例记着的 harness sid 就是本会话（controller 在但
+        """本会话是否机器人专属会话（远程通道，无人在场）。
+        判定：机器人单例（可裁剪域）记着的 harness sid 就是本会话（controller 在但
         sid 对不上=GUI 会话，不能静默换会话）。"""
         try:
             hb = _capability.lookup("lanzi", "bot")
@@ -950,7 +950,7 @@ class HarnessSession:
 
     def _autorenew_on_overflow(self, text, image_paths, file_paths,
                                used, mwin, eff_model):
-        """超窗自动续命（v2.27.15，仅小助手这类远程无人在场会话）。
+        """超窗自动续命（v2.27.15，仅机器人这类远程无人在场会话）。
         旧会话上下文已超当前模型窗口（切 API 方案模型变小所致）——拒发的话
         手机侧永远收不到回复。做法：导出旧对话主干注入新会话首条消息，
         self 改指新 claude session_id（对外 sid 不变，用户无感），
@@ -1035,7 +1035,7 @@ class HarnessSession:
         # 3% 余量：prompt 除历史外还有 system/工具定义等固定开销。
         # /compact 后 _session_ctx_used 撞压缩边界归零，即可继续发。
         # v4.1.0-a590（用户拍板推翻 v3.5.98 的方案名硬拦）：跨方案不再无条件拒发，
-        # 改为**只按上下文容量判定**——智谱/lanzi 之间模型映射不兼容，但
+        # 改为**只按上下文容量判定**——智谱与内网网关之间模型映射不兼容，但
         # 「能不能继续」的物理依据只有一条：本会话已用 tokens 放不放得进
         # **当前方案**的窗口。规则：
         #   · 小窗会话 → 切大窗方案：永远放行（容量只增不减）；
@@ -1749,7 +1749,7 @@ class HarnessSession:
         return proc_alive, recent, stall_min
 
     def bg_in_flight(self):
-        """只读：后台子代理是否在飞（HikLink 等待判定用）。"""
+        """只读：后台子代理是否在飞（机器人等待判定用）。"""
         return bool(self._bg_tasks)
 
     def _bg_monitor_ensure(self):
@@ -2567,8 +2567,8 @@ def _capacity_verdict(used, lwin, text, is_remote_bot, renew_ok):
     P1 skip_capacity 两条最要害的路径一条测试都没有。抽成纯函数后测试
     直接喂值验行为，不需要起进程。
 
-    次序（v4.1.0-a590 审计 P0）：超窗时**远程小助手先续命**，续命成功即放行；
-    续命失败/非小助手才落容量拦截（v4.1.0-a590 P1 的 skip_capacity 在调用方
+    次序（v4.1.0-a590 审计 P0）：超窗时**远程机器人先续命**，续命成功即放行；
+    续命失败/非机器人会话才落容量拦截（v4.1.0-a590 P1 的 skip_capacity 在调用方
     短路，不进本函数）。/compact 永远放行——它是超窗唯一出口。
     """
     try:
@@ -2604,7 +2604,7 @@ def _should_inject_switch_note(text, note):
 def _scheme_capacity_block(s, used, cur_win, text=""):
     """跨方案发送的**唯一**拦截依据：已用上下文放不进当前窗口才拦。
 
-    v4.1.0-a590（用户拍板）：智谱 / lanzi 模型映射不兼容是事实，但"能不能继续"
+    v4.1.0-a590（用户拍板）：智谱与某些网关的模型映射不兼容是事实，但"能不能继续"
     的物理判据只有容量——旧规则按方案名硬拒导致"小窗切大窗也被拦"。
     规则：
       · used <=0（读不到用量）→ 放行（fail-open，不能因探测失败锁死会话）；
@@ -2663,7 +2663,7 @@ def _vision_note_for(model):
 def _reconcile_model_with_live(s, force=True):
     """切方案后把会话模型对齐到**当前方案**的模型映射。
 
-    模型名是各网关私有的（智谱 glm-* / lanzi DeepSeek-*），切方案后旧名
+    模型名是各网关私有的（智谱 glm-* / 自建网关 DeepSeek-*），切方案后旧名
     新网关不认（400 model not found），与容量无关——名字对不上就会失败。
     规则：
       · 当前方案有模型列表，且 self.model 不在其中 → 换成本方案默认模型；

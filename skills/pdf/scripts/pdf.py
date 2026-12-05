@@ -289,7 +289,7 @@ def _probe_libreoffice() -> tuple[str, str]:
 def env_check(argv: list):
     """Check environment dependencies.
 
-    只检查、不安装（用户决策 A12：内网里不自行联网装）。缺什么在输出里说清，
+    只检查、不安装（用户决策 A12：离线 / 受限网络里不自行联网装）。缺什么在输出里说清，
     并指到对应的补法：随安装包自带的让用户重装前端控制台，node / 资源包让用户到
     「设置 → 外部依赖安装」装。
     """
@@ -384,7 +384,7 @@ def env_check(argv: list):
 def env_fix(argv: list):
     """不再自动安装（用户决策 A12）：只列出缺什么、怎么补。
 
-    原实现会对缺的 Python 库直接联网安装。内网里这一步会卡住或失败，
+    原实现会对缺的 Python 库直接联网安装。离线 / 受限网络里这一步会卡住或失败，
     而且工具的依赖是随安装包预置的（D08），不该在用户机器上临时联网装。"""
     modules = {
         "reportlab": "reportlab",

@@ -149,7 +149,7 @@ async function preRenderHooks(page) {
   }));
 
   // KaTeX / Mermaid 都不随包：Mermaid 得由页面自己引入，KaTeX 只在「页面没带库、又检出了
-  // 公式原文」时才从 jsdelivr（外网 CDN）自动注入。内网里加载不上时页面对象返回 false，
+  // 公式原文」时才从 jsdelivr（外网 CDN）自动注入。离线时加载不上页面对象返回 false，
   // 但壳插进 <head> 的 <link>/<script> 还留着、处于 pending——挂起的样式表会挡住后面的
   // 布局读取和导出（2026-11-30 自审 E-4）。所以失败后要把它们摘掉，并说明公式按原文显示。
   const KATEX_CDN = 'https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/';

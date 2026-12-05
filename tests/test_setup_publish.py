@@ -63,6 +63,7 @@ def test_publish_copies_the_setup_and_writes_the_manifest(base, capsys):
     assert pkg.read_bytes() == body                                # 复制到发布目录
     m = json.loads((rel / "manifest.json").read_text(encoding="utf-8"))
     assert m["version"] == APP_VERSION and m["file"] == SETUP and m["format"] == "setup"
+    assert m["edition"] == "internal"        # 清单记着发行版：客户端的发行版闸拿它比对
     assert m["sha256"] == hashlib.sha256(body).hexdigest() and m["sha1"] == hashlib.sha1(body).hexdigest()
     assert m["size"] == len(body) and m["notes"].startswith("## v")
     # 说明不再由打包落盘到 releases（用户手动维护归档，打包只读取）
@@ -95,6 +96,19 @@ def test_publish_refuses_without_a_matching_setup(base):
     with pytest.raises(SystemExit, match="找不到安装包"):
         build._publish_setup()
     assert not (rel / "manifest.json").exists()
+
+
+def test_publish_refuses_the_public_edition(base, monkeypatch):
+    """对外发布版本不进发布流：环境里残留 FC_EDITION=public 时不发布、不写清单——
+    发布端的清单只给内部版的在线升级用，两个发行版本不能互相覆盖安装。"""
+    b, rel, _ = base
+    monkeypatch.setenv("FC_EDITION", "public")
+    with pytest.raises(SystemExit, match="对外发布版本不进发布流"):
+        build._publish_setup()
+    assert not (rel / "manifest.json").exists() and not (rel / SETUP).exists()
+    monkeypatch.setenv("FC_EDITION", "internal")
+    build._publish_setup()
+    assert json.loads((rel / "manifest.json").read_text(encoding="utf-8"))["edition"] == "internal"
 
 
 def test_publish_is_reachable_from_the_command_line():

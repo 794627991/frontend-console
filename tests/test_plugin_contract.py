@@ -70,7 +70,8 @@ def test_declarations_are_valid_and_every_ref_resolves():
     plugins = _plugins()
     # 2026-12-02 后端全部模块化完成：11 个域、13 个插件；批 3 起 eventlog-ui 共 14 个
     # （harness 拆三个进程角色、net 拆两个；用户令「没有 claude」）
-    assert sorted(p.name for p in plugins) == sorted(registry.KNOWN_PLUGINS), [
+    # 应有清单按目录在不在算：lanzi 是发行版可裁剪的域，内部版源码树里目录在
+    assert sorted(p.name for p in plugins) == sorted(registry.expected_plugins()), [
         p.name for p in plugins]
     names = [p.name for p in plugins]
     assert len(names) == len(set(names)), "插件名重复：%r" % names
@@ -242,9 +243,16 @@ def test_adopted_blueprints_are_not_registered_by_hand_any_more():
 
 
 def test_known_plugins_list_matches_what_is_really_discovered():
-    """main._selftest 用的清单与实际发现的必须一致：新增域接入后忘了登记会红。"""
-    from src.core.registry import KNOWN_PLUGINS
-    assert set(KNOWN_PLUGINS) == set(_by_name()), (KNOWN_PLUGINS, sorted(_by_name()))
+    """main._selftest 用的清单与实际发现的必须一致：新增域接入后忘了登记会红。
+
+    清单 = 必有的（KNOWN_PLUGINS）∪ 目录在的可裁剪域的（TRIMMABLE_PLUGINS）：内部版
+    源码树里 lanzi 的目录在，所以合起来才等于实际发现的。可裁剪域的插件名不许写进
+    必有清单——那样对外发行版（目录被裁掉）的打包自检会把它判成缺失。"""
+    from src.core.registry import KNOWN_PLUGINS, TRIMMABLE_PLUGINS, expected_plugins
+    assert set(expected_plugins()) == set(_by_name()), (sorted(expected_plugins()), sorted(_by_name()))
+    assert set(KNOWN_PLUGINS) <= set(_by_name()), sorted(set(KNOWN_PLUGINS) - set(_by_name()))
+    assert set(KNOWN_PLUGINS).isdisjoint(TRIMMABLE_PLUGINS.values()), (
+        "可裁剪域的插件写进了必有清单：对外版打包自检会判缺失")
 
 
 def test_packaged_selftest_checks_plugin_discovery():
@@ -255,7 +263,7 @@ def test_packaged_selftest_checks_plugin_discovery():
     形态的所有测试都走不到那个文件名。
     """
     code = _code("src/main.py")
-    assert "load_all(strict=True)" in code and "KNOWN_PLUGINS" in code
+    assert "load_all(strict=True)" in code and "expected_plugins()" in code
     assert '_t("插件发现' in code
 
 

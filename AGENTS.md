@@ -107,7 +107,8 @@
 - Electron 壳是**唯一入口**：单实例锁 / 文件关联 / 窗口语义全归壳；后端 exe 只是
   sidecar，由壳以 `--headless` 拉起。
 - 源码开发：根目录 `run.bat`（唯一启动入口）。
-- 打包入口只有 `打包.bat`（选 `1=正式包 / 2=调试包`）。**AI 不执行**。用户要去
+- 打包入口只有 `打包.bat`（选 `1=正式包 / 2=调试包 / 3=对外发布版本`）。**AI 不执行**。
+  用户要去
   打包时：先把本会话手上的改动做完、验证完；**打包期间不要改源码**（makensis
   要等整条链跑完才读 `installer.nsh`，中途改会让构建读到半截版本）。重打包前需
   关闭运行中的实例（PyInstaller 要删重建 dist 目录）——只提醒用户，不代杀。
@@ -207,6 +208,22 @@
   `electron/electron-builder.debug.json`），与正式版同一 NSIS 流程；唯一区别是
   后端 `_internal\src\` 是明文 .py（正式版是 Cython pyd）。行为与正式版逐字节
   一致。不进 releases 分发流。
+- 对外发布版本（`打包.bat` 选 3）：正式包的加密管线，裁掉纯内网功能，出
+  `dist\electron_setup_public\前端控制台对外版-Setup-*.exe`（后端在
+  `dist\前端控制台_public\`，配置 `electron/electron-builder.public.json`）；不进
+  releases、不出资源包；安装身份与内部版相同，同机互斥。
+- **发行版开关只在一处声明**（`tools/editions.py`：裁哪些域与散文件、帮助手册剔哪些
+  章节 / 替换哪些措辞、对外版守卫查哪些标识）。`FC_EDITION` 只有打包脚本设，**运行时
+  不读它**——包里有没有一个功能域看目录在不在（`registry.expected_plugins()`、前端
+  `OPTIONAL_MODULES`）。新增可裁剪域要同步 `trim_domains` / `registry.TRIMMABLE_PLUGINS`
+  / `OPTIONAL_MODULES` 三处。**对外版零残留**：包里工程自己的文件不许有任何内网标识，
+  没有登记放行的口子——内网的东西要么挪进被裁的域，要么由域在运行时登记（底座只留
+  登记接口），要么换成对外可用的通用缺省；手册里「内网 / SSO / 额度」这类只在内网才
+  说得通的词也不许剩。小写的代号 `lanzi` 是开关自身的接线，只许出现在接线处（能力表
+  的键、接口前缀、可裁剪域清单、可选模块清单），代码与注释里不得再写。同一道守卫的
+  源码树预演在全量测试里跑，壳的源码按对应发行版的打包配置 `files` 清单一起扫
+  （`test_trim_internal_features`）；真包在 `build.py` 打包时跑，壳的 asar 由 `打包.bat`
+  的 internal 目录守卫把着（内部版必须带 `electron/internal/`，对外版必须不带）。
 - **客户端在线升级**（`src/sys/updater.py`，两段式：只提示有新版 → 用户点「下载
   更新」→ 用户点「重启以更新」）的硬规矩：
   - **顺序是关键**：壳必须先走完优雅退出链（后端关串口、停 worker，Job Object
@@ -267,7 +284,19 @@
 - 蓝图**只能**经 `src/core/registry.py` 挂载（在域的 `plugin.py` 里声明
   `"模块路径:属性名"` 字符串，不要 import 蓝图对象——discover 会把它拖进每个
   进程）。`server.py` / `worker_app.py` 里不许手写 `register_blueprint`。
-  `plugin.py` 顶层零域内导入；新接入一个域要同步 `registry.KNOWN_PLUGINS`。
+  `plugin.py` 顶层零域内导入；新接入一个域要同步 `registry.KNOWN_PLUGINS`（发行版
+  可裁剪的域登记在 `registry.TRIMMABLE_PLUGINS`，不进这份必有清单）。
+- **底座不认识可裁剪的域**：域自己的东西由域登记、底座只认登记——启动后置钩子
+  `registry.register_boot_hook`（钩子自己判该不该在当前进程跑）、数据目录迁移补绑
+  `app_state.register_data_dir_rebind`、数据文件名清单 `src/<域>/data_files.json`
+  （`app_state.domain_data_files`，凭据镜像与旧数据目录判定读它；清单文件要进 spec
+  的 datas 且「源文件在才带」）。组装根与别的域不许按域名写启动、补绑、文件名。
+- **组装根（`server.py` / `worker_app.py` / `main.py`）不直接 import 业务域**：模块
+  顶层一条都不许有（`if __name__ == "__main__":` 与顶层 `if not CLAUDE_OFFLOAD:`
+  两块除外）；其余位置的逐条登记在 `tests/assembly_roots_baseline.json` 并在
+  `_notes` 里写明原因，只许缩小。同进程可达的在函数体内走能力表；单进程形态专属
+  的放那个 inline 块（能力表按进程隔离，函数内查表会被判成 offload 主进程里查
+  不到）；跨进程的按需依赖与入口分派保留直接 import。
 - 一个域混多个进程角色就按角色拆插件（`net` 拆 `net` / `claude-proxy`；`harness`
   拆 `harness` / `harness-browser` / `harness-config`），靠
   `process="main"|"worker"|"both"` 过滤；挂载先后有真实依赖用 `requires`，无依赖
@@ -279,7 +308,9 @@
 - `_EXCLUDE`（`tools/cythonize_build.py`）按**纯文件名**排除：子包里别新建
   `main.py` / `update_server.py` / `build.py` / `secure_boot.py`。
 - 常驻守卫：`test_core_plugin` / `test_plugin_contract` / `test_backend_import_all`
-  / `test_import_targets_exist` / `test_capability` / `test_role_smoke`（在真实进程
+  / `test_import_targets_exist` / `test_capability` / `test_server_is_pure_assembly`
+  （组装根对业务域的直接 import：模块顶层零，其余与基线逐条一致、每条有原因）
+  / `test_role_smoke`（在真实进程
   角色里走真实入口：插件 / 能力表 / 蓝图恰好等于声明——pytest 进程是全集形态，
   盖不住进程错配）/ `test_role_routes`（一条 URL 恰好由哪个进程提供：main / worker /
   inline 的规则集合、前端改写清单 ↔ 后端重定向清单、路由清单快照与只读接口探活
@@ -288,8 +319,8 @@
   与扫描结果双向对上）/ `test_role_degrade`（移走一个域：入口、插件 / 能力 / 蓝图、
   加载错误、规则、探活恰好等于声明减去该域与级联；登记的降级预期在目标域缺失的真实
   进程里成立——入口崩溃与手写路由 500 两类登记转绿即报过期）。改动导入路径、插件声明
-  （`process` / `provides` / 蓝图）、两个入口、任何路由、**或任何函数内的域间直接
-  import / 查表点**后九个都要绿；路由是有意
+  （`process` / `provides` / 蓝图）、组装根、任何路由、**或任何函数内的域间直接
+  import / 查表点**后十个都要绿；路由是有意
   增删 / 改名时快照与基线要显式更新（环境变量入口，见 `tests/test_role_routes.py`）；
   新增一处跨进程直接依赖时在 `REG` 补一条触发方式与降级预期（`lack`），否则
   `test_role_behavior` / `test_role_degrade` 报未登记。
@@ -318,6 +349,16 @@ updater-ui）、`tools`（bit-calc）、`harness`、`lanzi`。
 - tab 类型注册表（`core/tabs.js`）是「按 tab 类型分派」的唯一出口：
   `registerTabKind` / `extendTabKind` / `tabKindApi`。**扩展的 kind 必须有宿主
   登记**——没有就永远滞留、取到 null、打开那类文件时抛 TypeError。
+- **发行版可裁剪的功能模块不静态 import**：纯内网的功能（现为 `lanzi` 域）对外
+  发行版要整体裁掉。入口 `web/js/main.js` 把它列进 `OPTIONAL_MODULES` 动态加载
+  （目录在就加载、不在就跳过），别的模块不得静态 import 它的文件；界面上属于它的
+  东西由它在模块求值时经登记接口放进来，核心不写它的文案、不按模块名判断显不显示：
+  页签分组 `registerTabGroup`（`core/tabs.js`，连带排序桶）、类型分派 `registerTabKind`、
+  harness 侧栏槽位 `addSideExtras`、技能中文说明 `registerSkillZh`、常见问题
+  `addFaqItem`。它的样式放 `web/style/<域>.css`（index.html 不引用，由域模块运行时
+  补 link）并列入 `trim_files`；壳的扩展放 `electron/internal/`。后端取它只走能力表；
+  打包清单对它的文件写「源文件在才带」。`tests/test_trim_internal_features.py` 钉着
+  （发行版开关见「发布与安装包」）。
 - **不许顶层 await**：整张图会互相等待、没有任何模块体被执行、**没有任何异常**。
   懒加载写 `import('./x.js').then(...)`，调用方判方法存在。
 - 模块顶层（求值期）不要取用别的模块的 const/let 导出：环上被依赖方先求值时它

@@ -1,0 +1,19 @@
+{
+  "_doc": "lanzi 域落在数据目录根级的小文件。底座（app_state / sys/cred_mirror）只认这份声明、不写死文件名——对外发行版裁掉本域，这些名字就一并不在包里。栏目：user_data = 旧数据目录里有它就算有价值的用户数据；mirror = 凭据镜像要备份的；credentials = 真正意义上的凭据（决定删包重装后要不要恢复）。三栏都只写纯文件名。",
+  "user_data": [
+    "hiklink_session.json",
+    "lanz_credentials.json",
+    "lanz_login_marks.json"
+  ],
+  "mirror": [
+    "hiklink_session.json",
+    "hiklink_session.json.bak",
+    "lanz_credentials.json",
+    "lanz_login_marks.json"
+  ],
+  "credentials": [
+    "hiklink_session.json",
+    "hiklink_session.json.bak",
+    "lanz_credentials.json"
+  ]
+}

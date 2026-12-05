@@ -11,9 +11,9 @@ target 列表里（9223 是旧 WebView2 控件形态的遗留端口，仅作回�
 - 无连接池、无常驻、用完即弃：每次调用 = /json/list 现查 target → 新建
   WS → 执行 → close。页面刷新 targetId 会变，缓存连接必踩 stale；
   建连 ~10ms 可忽略，无状态天然自愈。
-- websocket-client 懒导入（函数级 try/except，照抄 hiklink_bot HAS_WS
+- websocket-client 懒导入（函数级 try/except，照抄机器人模块（可裁剪域）的 HAS_WS
   模式）——已随 exe 打包（前端控制台.spec hiddenimports），源码模式
-  hiklink 生产在用；不用 devtools 工具就零导入开销。
+  机器人在用（它所在的域在时）；不用 devtools 工具就零导入开销。
 - CDP 端口常开（a624：调试能力常开，main.py 固定带
   --remote-debugging-port=9222；此前只在 run_debug.bat 下才有）。端口仅绑
   127.0.0.1。网页 tab 另有 9223（见 web_tabs）。

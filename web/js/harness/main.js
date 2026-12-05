@@ -40,7 +40,7 @@ import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels, permChip
 import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
 import { hgVisionManager, openRolesCfg, paintVisionBtn } from './managers.js';
 import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
-import { _harnessClose, hgLoginRefresh, hgProxyRefreshState } from './shell.js';
+import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
 import { HgRO } from './readonly.js';
 import { skRepoOpen } from './skills.js';
 
@@ -80,16 +80,14 @@ function buildClaudeHarnessTab(opts = {}) {
         <button class="hg-prompt-btn" data-hg-vision title="识图配置（MCP 识图模型/端点映射/提示词）">${ICO16.eye} 识图配置</button>
         <button class="hg-prompt-btn" data-hg-roles-cfg title="三角色配置：开关/三槽模型（主会话/设计/审核）/端点角色映射/审核模式与分级线（保存后下条消息热更生效）。双形态：轻主力=主会话直干所有活+设计+审核两个代理；重主力=直干+审核兜底">${ICO16.users} 三角色</button>
         <button class="hg-prompt-btn" data-hg-skills-btn title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">${ICO16.puzzle} 技能仓库</button>
-        <button class="hg-prompt-btn" data-hg-proxy-btn title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
-          <img src="/ico/proxy.png" alt="proxy" style="width:14px;height:14px;vertical-align:-2px;"> Proxy
-          <span class="hg-proxy-state" data-hg-proxy-state>检测中…</span>
-        </button>
-        <button class="hg-prompt-btn hg-login-side" data-hg-login-toggle title="打开 Lanzi 专栏（内网登录 + 机器人 + 额度）。指示灯=机器人在线状态，用户名颜色=登录状态">
-          <span class="hg-login-dot off" data-hg-login-dot></span>
-          <span class="hg-login-botlabel">机器人</span>
-          <span class="hg-login-userlabel" data-hg-login-text>未登录</span>
-        </button>
-      </div>
+          <button class="hg-prompt-btn" data-hg-proxy-btn title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
+            <img src="/ico/proxy.png" alt="proxy" style="width:14px;height:14px;vertical-align:-2px;"> Proxy
+            <span class="hg-proxy-state" data-hg-proxy-state>检测中…</span>
+          </button>
+          <!-- 可选功能模块的入口按钮的槽位（shell.js 的 addSideExtras / mountSideExtras）：
+               模块自己往这里放按钮；没有模块登记时它是空的 -->
+          <div class="hg-side-extras" data-hg-side-extras></div>
+        </div>
       <div class="hg-main">
         <div class="hg-top">
           <span class="hg-cwd lv-btn" data-hg-cwd title="会话项目目录"></span>
@@ -176,19 +174,15 @@ function buildClaudeHarnessTab(opts = {}) {
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
   _initTabDrag(tab);
   termArea.appendChild(_hgWrap);
-  // 机器人凭据输入的 dirty 监听必须在 DOM 就位后立刻挂上——它由本模板
-  // 动态注入，shell.js 模块级那轮 querySelectorAll 扑空；晚到的话首屏
-  // status 失败时用户清空 App ID 的意图会被后续回填抹掉
   // 开启 Claude 联动：确保重试代理在跑（无则后台拉起无 headroom 的轻量
   // 代理，30s 未就绪自动回退直连）。fire-and-forget，不阻塞 tab 打开。
   fetch('/api/proxy/ensure', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{"for_claude":true}' }).catch(() => {});
   setTimeout(hgProxyRefreshState, 300);
-  // 侧栏「机器人」按钮的指示灯/用户名在 shell.js 里 30s 轮询一次，且模块
-  // 加载时的首拉发生在 harness DOM 存在之前（扑空）。这里 tab 建好后补拉
-  // 一次，否则冷启打开对话要等最多 30s 才纠正成真实状态。
-  setTimeout(hgLoginRefresh, 150);
+  // 可选功能模块登记的侧栏入口在面板 DOM 就位后注入（模块晚于面板加载的，它自己
+  // 往已有的槽位里补——见 shell.js 的 addSideExtras）
+  mountSideExtras(_hgWrap);
 
   set__hgConn({
     portId,
@@ -2234,7 +2228,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // （服务端执行）；兜底=本地 mcp__vision__analyze_image（harness_vision_mcp，
   // 主通道失败后传本地路径）。此处配置的是兜底通道的模型/端点映射/提示词。
   // 这里配置 MCP 的识图模型/端点映射/提示词——多方案适配：不同 base_url
-  // 方案可各配各的识图模型（lanz 配 Lanz 系、bigmodel 配 glm 系）。
+  // 方案可各配各的识图模型（网关端点配网关自己的模型系、bigmodel 配 glm 系）。
   // 配置即行为：MCP 每次调用时读盘，改完即刻生效，无需重启会话。
   _hgQ('[data-hg-vision]').onclick = async () => {
     let j = null;
@@ -2389,7 +2383,7 @@ function buildClaudeHarnessTab(opts = {}) {
     // 轨被灌爆。窗口外回合的入口是归档条→只读模式，轨只显示 DOM 在场的回合。
     // ② 已渲染区：flow 里的 user 气泡（盖章或快照旧 DOM 都认）
     _hgFlow.querySelectorAll('.h-msg.user').forEach(el => {
-      // 内网报告修复（P1）：turnHi 是可重定位的稳定标识——v4 重建 DOM 后
+      // 评审修复（P1）：turnHi 是可重定位的稳定标识——v4 重建 DOM 后
       // el 引用失联时按 data-turn-hi 重找（见 _hgRailBind），不再存死引用
       items.push({ hi: +(el.dataset.turnHi || -1), key: el.dataset.turnHi || '',
         el, txt: (el.textContent || '').replace(/\s+/g, ' ').trim() });
@@ -2507,7 +2501,7 @@ function buildClaudeHarnessTab(opts = {}) {
     if (!t) return;
     let it = _HG.railItems && _HG.railItems[+t.dataset.rk];
     if (!it) return;
-    // 内网报告修复（P1）：失联不静默——①按稳定标识重找（v4 重建 DOM 后
+    // 评审修复（P1）：失联不静默——①按稳定标识重找（v4 重建 DOM 后
     // el 失联但 data-turn-hi 还在）②重找失败再全量重同步一次按序号重取
     // ③仍失败给可见反馈（「点了没反应」是这类缺陷最难自助定位的形态）
     if ((!it.el || !it.el.isConnected) && it.key) {

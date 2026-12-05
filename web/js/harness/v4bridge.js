@@ -179,7 +179,7 @@ const root = window;
     this._subWatchStop();
   };
 
-  // 内网缺陷报告修复（回合导航导轨切终端后失效）：v4 是唯一渲染管线但
+  // 评审修复（回合导航导轨切终端后失效）：v4 是唯一渲染管线但
   // 全程不调 _hgRailSync——DOM 重建后 railItems 里的元素引用全部失联
   // （isConnected=false），点击静默 return=「刻度还在点了没反应」。本函数
   // 是 v4 渲染完成后的导轨同步入口：快照整建同步调、delta 收尾 debounce
@@ -222,7 +222,7 @@ const root = window;
     else if (kind === 'deltas') {
       var ds2 = ev.deltas || [];
       for (var j = 0; j < ds2.length; j++) this._applyOne(ds2[j]);
-      _railAfterRender();   // 内网报告修复：delta 渲染收尾同步导轨（debounce）
+      _railAfterRender();   // 评审修复：delta 渲染收尾同步导轨（debounce）
     }
   };
 
@@ -388,7 +388,7 @@ const root = window;
     //（用户实测致命三症结）。磁盘唯一真源=/api/harness/agents（readmodel
     // 现算 agents 表+tidMap），回放卡的状态/hgSubr/档案计时全部从它回填
     if (!this.opt.sub) this._agentsColdSync();
-    // 内网报告修复（P0）：快照整建后同步导轨。对抗审实测修正——报告称
+    // 评审修复（P0）：快照整建后同步导轨。对抗审实测修正——报告称
     // 「v4 全程不调 _hgRailSync」不确（_histRender 尾部本有调用）；但在
     // 旧实例复现判据实测：railItems 11/11 全失联且与切终端无关（基线即
     // 失联）,真实根因=某未定位的漏同步路径（DOM 被换而 sync 未跟）。

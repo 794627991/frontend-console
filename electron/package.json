@@ -25,7 +25,8 @@
       "preload.js",
       "guest-preload.js",
       "passwords.js",
-      "pw-ipc.js"
+      "pw-ipc.js",
+      "internal/**"
     ],
     "extraResources": [
       {
