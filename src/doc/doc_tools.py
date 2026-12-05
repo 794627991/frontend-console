@@ -35,7 +35,7 @@ import urllib.request
 
 from src import app_state as _st
 from . import doc_store as _ds
-from .doc_anchor import EXT_KIND, KIND_IMAGE
+from .doc_anchor import EXT_KIND, KIND_IMAGE, KIND_TEXT
 
 log = logging.getLogger(__name__)
 
@@ -334,6 +334,19 @@ PANEL_UNRENDERED = frozenset(("doc", "xls", "csv", "ppt"))
 # 底表是 doc_anchor.EXT_KIND，减去面板渲染不了的那几种（PANEL_UNRENDERED）。
 PANEL_EXTS = tuple(sorted(e for e in EXT_KIND if e not in PANEL_UNRENDERED))
 PANEL_IMAGE_EXTS = tuple(sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE))
+
+# 面板能显示、但**自动打开只认 AI 点名的**那几种（2026-12-04 加 txt / json 进面板时定的）。
+# 文档监视（src/harness/doc_watch.py）发现产物有三条路：工具调用期间落盘的、回合内
+# 落盘且文本里给过路径的、对会话目录扫一遍的。最后这条不认它们——txt / json 是过程
+# 副产物最多的两种类型：装一次依赖就落一个 package-lock.json，在工具自己的仓库里
+# 开会话时工具每回合都在写 data\ 下的状态 json。扫到就把面板顶走，停在一份没人要看的
+# 文件上（与 CSV 被挡在 PANEL_UNRENDERED 外面是同一个道理）。AI 用 Write 写的、
+# 回复里点名的，前两条路照常打开。md 不在此列：它就是 AI 的交付物本身。
+#
+# 从底表按 kind 派生，不手写扩展名：**「只认点名」这一档就是 KIND_TEXT 这一类**。往后
+# 把别的扩展名归进纯文本这一类，它自动落进这一档；要一种文本三级都认，另起一个 kind
+# （md 就是这么单列的）。
+PANEL_NAMED_ONLY_EXTS = frozenset(e for e, k in EXT_KIND.items() if k == KIND_TEXT)
 
 
 def open_in_panel(path, sid, timeout=None):

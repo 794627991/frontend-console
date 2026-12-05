@@ -89,8 +89,8 @@ def _fingerprint_changed(before, after):
 def home(tmp_path, monkeypatch):
     """把两个脚本的落点都指到 tmp 里：脚本里写死的工程根一律不碰。
 
-    用例结束后对真实的 offline_assets/ 与工程根重新取一次指纹，必须与开始时
-    一致（AGENTS.md：运行前后对真实目录做指纹，出现差异必须查清来源）。"""
+    用例结束后对真实的 offline_assets/ 与工程根重新取一次，必须与开始时一致：
+    这两个脚本的落点是写死的，测试隔离管不到——写进去就是动了用户的真实文件。"""
     before = _real_fingerprint()
     # 自检：往指纹里塞一个新条目、改一个时间，比对都要报「变了」
     assert _fingerprint_changed(before, (before[0] + [(".docenv_cache", 1)], before[1]))

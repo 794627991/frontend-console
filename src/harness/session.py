@@ -588,7 +588,9 @@ class HarnessSession:
 
     # ---- 文档监视：AI 生成的文档自动在右侧面板打开（2026-12-04 用户令）----
     def _doc_panel_hook(self):
-        """文档监视要的两样东西：(能显示的扩展名, 其中图片的扩展名, 打开入口)。
+        """文档监视要的三样东西：(能显示的扩展名, 其中图片的扩展名, 打开入口)，外加
+        「自动打开只认 AI 点名的」那几种扩展名（目录扫描那一级不认它们，见
+        doc_tools.PANEL_NAMED_ONLY_EXTS）。
 
         跨进程按需导入 doc_tools，**不走能力表**：本模块在 worker、doc 的插件在主
         进程侧，查表必然落空（同 doc_tools._res_boot 的说明）。doc 域不在时返回
@@ -598,13 +600,14 @@ class HarnessSession:
         try:
             from src.doc import doc_tools as dt
         except ImportError:
-            return (), (), None
+            return (), (), (), None
 
         def panel_opener(path):
             """打开入口：由监视在它的打开线程里调（不在请求上下文内，见 open_in_panel）。"""
             return dt.open_in_panel(path, sid=self.sid)
 
-        return tuple(dt.PANEL_EXTS), tuple(dt.PANEL_IMAGE_EXTS), panel_opener
+        return (tuple(dt.PANEL_EXTS), tuple(dt.PANEL_IMAGE_EXTS),
+                tuple(dt.PANEL_NAMED_ONLY_EXTS), panel_opener)
 
     def _doc_watch_reset(self):
         """进程重新拉起时换一个新监视：旧的先叫停——它的打开线程还握着旧回合的状态，
@@ -623,8 +626,9 @@ class HarnessSession:
         w = getattr(self, "_doc_watch_inst", None)
         if w is None:
             from .doc_watch import DocWatch
-            exts, images, opener = self._doc_panel_hook()
-            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener)
+            exts, images, named_only, opener = self._doc_panel_hook()
+            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener,
+                                                 scan_skip=named_only)
         return w
 
     @staticmethod

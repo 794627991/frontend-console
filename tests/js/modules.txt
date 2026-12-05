@@ -23,8 +23,10 @@ js/doc/view/hl.js
 js/doc/view/image.js
 js/doc/view/index.js
 js/doc/view/linkify.js
+js/doc/view/markdown.js
 js/doc/view/outline.js
 js/doc/view/pdf.js
+js/doc/view/plaintext.js
 js/doc/view/pptx.js
 js/doc/view/text.js
 js/doc/view/xlsx.js

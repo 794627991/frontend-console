@@ -63,3 +63,86 @@ export function codePointLength(s) {
   }
   return n;
 }
+
+/**
+ * 字节 → 文本（文本类渲染器用：md / txt / json 面板拿到的是原始字节）。
+ *
+ * 先看 BOM，认四种：UTF-8、UTF-16 LE / BE（Windows 上 PowerShell 5.1 的 `>` 重定向、记事本
+ * 存的「Unicode」都是它）、UTF-32 LE / BE（PowerShell 的 `-Encoding UTF32`）。UTF-16
+ * 必须先认：`FF FE` 开头的字节按下面的顺序会落进 GBK 分支，解出来是夹着 NUL 的乱码。
+ * 不带 BOM 的 UTF-16 认不出，按下面的顺序解。
+ *
+ * 没有 BOM：先按 UTF-8 **严格**解——AI 写的文件都是 UTF-8，解得开就是它；解不开再按
+ * GBK **严格**解（中文 Windows 上记事本旧版存的 txt 就是这个编码，硬按 UTF-8 解是满屏
+ * 乱码；GBK 的中文字节几乎必然违反 UTF-8 的续字节规则，所以不会认错方向）；再不行用
+ * UTF-8 宽松解，坏字节变替换符，至少能看。
+ *
+ * **前两步都必须是严格的**：TextDecoder 默认不严格，坏字节悄悄变成替换符而不抛异常——
+ * 那第三步永远走不到，上面那句「至少能看」就是空的。
+ */
+
+/** UTF-16 BE：字节对调后按 LE 解（只依赖 'utf-16le' 这一种编码；尾巴上孤立的半个码元丢掉）。 */
+function utf16be(view) {
+  const out = new Uint8Array(view.length & ~1);
+  for (let i = 0; i < out.length; i += 2) {
+    out[i] = view[i + 1];
+    out[i + 1] = view[i];
+  }
+  return new TextDecoder('utf-16le').decode(out);
+}
+
+/** UTF-32：每 4 字节一个码点，自己拆（TextDecoder 没有这种编码）。代理区与超出 U+10FFFF
+ *  的按解码器的惯例给替换符；尾巴上不足 4 字节的丢掉。 */
+function utf32(view, start, littleEndian) {
+  let out = '';
+  for (let i = start; i + 4 <= view.length; i += 4) {
+    const cp = (littleEndian
+      ? (view[i] | view[i + 1] << 8 | view[i + 2] << 16 | view[i + 3] << 24)
+      : (view[i] << 24 | view[i + 1] << 16 | view[i + 2] << 8 | view[i + 3])) >>> 0;
+    out += (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) ? '\uFFFD' : String.fromCodePoint(cp);
+  }
+  return out;
+}
+
+export function decodeBytes(bytes) {
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const n = view.length;
+  if (n >= 4 && view[0] === 0xff && view[1] === 0xfe && view[2] === 0 && view[3] === 0) {
+    return utf32(view, 4, true);                       // UTF-32 LE
+  }
+  if (n >= 4 && view[0] === 0 && view[1] === 0 && view[2] === 0xfe && view[3] === 0xff) {
+    return utf32(view, 4, false);                      // UTF-32 BE
+  }
+  if (n >= 2 && view[0] === 0xff && view[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(view.subarray(2));
+  }
+  if (n >= 2 && view[0] === 0xfe && view[1] === 0xff) {
+    return utf16be(view.subarray(2));
+  }
+  let text = '';
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(view);
+  } catch (_) {
+    try {
+      text = new TextDecoder('gbk', { fatal: true }).decode(view);
+    } catch (__) {
+      text = new TextDecoder('utf-8').decode(view);
+    }
+  }
+  return text.replace(/^\uFEFF/, '');
+}
+
+/**
+ * 读文件的请求被拒时，把后端写在响应体里的原因取出来给用户看（「文本文件超过 8MB 上限，
+ * 请用编辑器打开」「转换失败（需要安装 Word…）」）。响应不是 JSON 或没带说明时给空串，
+ * 调用方退回状态码。
+ * @param {Response} resp
+ */
+export async function httpErrorText(resp) {
+  try {
+    const j = await resp.json();
+    return j && j.err ? String(j.err) : '';
+  } catch (_) {
+    return '';
+  }
+}

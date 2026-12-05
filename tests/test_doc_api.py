@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+import urllib.parse
 
 import pytest
 
@@ -63,12 +64,14 @@ def test_validate_not_found(tmp_path):
 
 
 def test_validate_unsupported_type(tmp_path):
-    p = tmp_path / "a.txt"
+    # 2026-12-04 起 txt / md / json 是文档面板认的类型（AI 产出最多的就是 md），
+    # 「不支持」的样本换成真正不在名单里的
+    p = tmp_path / "a.py"
     p.write_text("x")
     with pytest.raises(st.DocError) as e:
         st.validate_path(str(p))
     assert e.value.code == "unsupported_type"
-    assert ".txt" in e.value.msg
+    assert ".py" in e.value.msg
 
 
 def test_validate_relative_to_base(tmp_path, docx_file):
@@ -324,11 +327,122 @@ def test_api_open_rejects_bad_anchor(client, docx_file):
 
 
 def test_api_open_rejects_unsupported(client, tmp_path):
-    p = tmp_path / "a.txt"
+    p = tmp_path / "a.py"        # txt / md / json 自 2026-12-04 起是支持的类型
     p.write_text("x")
     r = client.post("/api/doc/open", json={"path": str(p)})
     assert r.status_code == 400
     assert r.get_json()["code"] == "unsupported_type"
+
+
+# ---------------- 文本类（md / txt / json，2026-12-04 用户令）----------------
+# 用户原话：「AI文件无法打开，md 这个是不是特别不应该？」面板读文件走 /api/office/read，
+# 它有一份**独立手写**的扩展名白名单——底表加了类型、这里没跟上的话，面板的自动打开
+# 与手动打开都会停在 400 上。
+
+@pytest.fixture
+def text_client():
+    from flask import Flask
+    from src.doc.office_routes import office_bp
+    app = Flask(__name__)
+    app.register_blueprint(office_bp)
+    app.config["TESTING"] = True
+    return app.test_client()
+
+
+def _read(client, path):
+    return client.get("/api/office/read?path=" + urllib.parse.quote(str(path)))
+
+
+def test_panel_reads_text_types(text_client, tmp_path):
+    for name, body in (("报告.md", "# 标题\n\n正文".encode("utf-8")),
+                       ("notes.txt", "a\r\nb".encode("utf-8")),
+                       ("data.json", b'{"k": [1, 2]}')):
+        p = tmp_path / name
+        p.write_bytes(body)
+        r = _read(text_client, p)
+        assert r.status_code == 200, name
+        assert r.data == body, "原样返回字节（文本怎么解是渲染器的事）"
+
+
+def test_panel_read_still_rejects_unknown_types(text_client, tmp_path):
+    p = tmp_path / "secret.py"
+    p.write_text("x = 1")
+    r = _read(text_client, p)
+    assert r.status_code == 400
+    assert "不支持的文件类型" in r.get_json()["err"]
+
+
+def test_panel_read_caps_text_files(text_client, tmp_path):
+    """文本类单独一道 8MB 上限：AI 的读取索引只收 8MiB 以内的分页文本，再大显示了也读不全。"""
+    p = tmp_path / "big.txt"
+    p.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
+    r = _read(text_client, p)
+    assert r.status_code == 400 and "8MB" in r.get_json()["err"]
+
+
+def _sparse(path, size):
+    """指定大小的稀疏文件：只设文件尾，不真写那么多字节（上限用例不用真写 8MB / 100MB）。"""
+    with open(path, "wb") as f:
+        f.truncate(size)
+    return path
+
+
+def test_text_limit_is_one_number_on_both_sides(tmp_path):
+    """文本类的上限只有一个来源（doc_store.MAX_TEXT_BYTES）：打开链路的路径校验与面板读
+    文件的接口引的是同一个常量。原来读取接口自己写了个 8MB、路径校验只认通用的 100MB——
+    8~100MB 的 txt / md / json 校验通过、触发自动打开，面板再报「读取失败（HTTP 400）」，
+    后端那句「请用编辑器打开」也没能带到用户眼前。"""
+    from src.doc import doc_tools as dt
+    for name in ("a.txt", "a.json", "a.md"):
+        p = _sparse(tmp_path / name, st.MAX_TEXT_BYTES + 1)
+        with pytest.raises(st.DocError) as e:
+            st.validate_path(str(p))
+        assert e.value.code == "too_large" and "编辑器" in e.value.msg
+        # 自动打开的入口（文档监视调的就是它）：在 doc 域就被拦下，带着说明返回，不动面板
+        ok, why = dt.open_in_panel(str(p), sid="sid-t")
+        assert ok is False and "编辑器" in why, name
+    # 恰好到上限的放行；别的类型不受这道小上限影响（走通用的 MAX_FILE_BYTES）
+    assert st.validate_path(str(_sparse(tmp_path / "edge.txt", st.MAX_TEXT_BYTES)))[1] == "text"
+    assert st.validate_path(str(_sparse(tmp_path / "big.docx", st.MAX_TEXT_BYTES + 1)))[1] == "docx"
+    with pytest.raises(st.DocError) as e:
+        st.validate_path(str(_sparse(tmp_path / "huge.docx", st.MAX_FILE_BYTES + 1)))
+    assert e.value.code == "too_large" and "8MB" not in e.value.msg
+    assert st.max_file_bytes("md") == st.max_file_bytes("text") == st.MAX_TEXT_BYTES
+    assert st.max_file_bytes("docx") == st.max_file_bytes("image") == st.MAX_FILE_BYTES
+
+
+def test_panel_read_text_limit_matches_validate(text_client, tmp_path):
+    """面板读文件的接口与路径校验在同一个字节上分界：校验放行的一定读得到，校验拒的一定
+    读不到——两边任何一边另写一个数字，这里就红。"""
+    edge = _read(text_client, _sparse(tmp_path / "edge.md", st.MAX_TEXT_BYTES))
+    assert edge.status_code == 200
+    over = _read(text_client, _sparse(tmp_path / "over.md", st.MAX_TEXT_BYTES + 1))
+    assert over.status_code == 400 and "编辑器" in over.get_json()["err"]
+
+
+def test_doc_read_text_renders_blocks_with_p_prefix(client, tmp_path, monkeypatch):
+    """文本类的 read_document：单元前缀是 [p:N]，与 docx 的段落同形；类型名与位置提示跟得上。"""
+    p = tmp_path / "报告.md"
+    p.write_text("# 一\n\n正文甲\n\n正文乙\n")
+    units = [{"at": "p:1", "text": "# 一"}, {"at": "p:2", "text": "正文甲"}, {"at": "p:3", "text": "正文乙"}]
+    monkeypatch.setattr(api, "_open", lambda path, at="", notify=True, locate=False, wait=None, sid=None:
+                        (str(p), "md", {"units": units, "revision": "1:1", "text_ok": True}, None))
+    r = client.post("/api/doc/read", json={"anchor": str(p) + "#p:2"})
+    j = r.get_json()
+    assert j["ok"] and j["kind"] == "md" and j["at"] == "p:2"
+    assert "[p:2] 正文甲" in j["text"] and "Markdown document" in j["text"]
+    assert "[p:1]" not in j["text"]            # 定位到了就从那一块读起
+    # 写成 docx 的表格锚点：按类型提示，不静默从头读
+    r = client.post("/api/doc/read", json={"anchor": str(p) + "#t:2"})
+    j = r.get_json()
+    assert j["code"] == "invalid_anchor" and "Markdown 的锚点写法" in j["err"]
+    # 摘要：大纲标题是 Outline（txt / json 没有结构，不出大纲那一行）
+    text = api.describe_document(str(p), {"kind": "md", "units": units, "bytes": 30,
+                                          "revision": "1:1", "outline": [{"label": "一", "at": "p:1", "level": 1}]})
+    assert "Markdown document, 3 blocks" in text and "Outline:" in text
+    assert text.rstrip().endswith("Locations: p:N (block), p:N-M (blocks of blank-line separated text).")
+    plain = api.describe_document(str(p) + ".txt", {"kind": "text", "units": units, "bytes": 30, "revision": "1:1"})
+    assert "Plain text" in plain and "Outline:" not in plain
 
 
 def test_api_open_uses_cache_without_waiting(client, docx_file, monkeypatch):

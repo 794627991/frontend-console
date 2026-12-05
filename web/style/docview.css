@@ -189,3 +189,72 @@ code .hg-doclink { border-bottom: none; }
   border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); }
 .dv-open-note.warn { color: var(--neon-red, #d0574f);
   border-left-color: var(--neon-red, #d0574f); }
+
+/* ---------- 文本类：Markdown（2026-12-04 用户令）---------- */
+/* 宿主是滚动容器的第一个子元素；position: relative 让块元素的 offsetTop 相对它算——
+   定位与「视口顶部在第几行」都靠这个（markdown.js / plaintext.js）。
+   字号由渲染器按 Ctrl+滚轮的缩放比例写在宿主的 style 上，这里不设 font-size。 */
+.dv-md-host { position: relative; padding: 12px 14px 24px; line-height: 1.65;
+  color: var(--fg); overflow-wrap: anywhere; }
+.dv-md-host > .dv-md-block { margin: 0 0 0.75em; }
+.dv-md-host > .dv-md-block:last-child { margin-bottom: 0; }
+.dv-md-host h1, .dv-md-host h2, .dv-md-host h3, .dv-md-host h4,
+.dv-md-host h5, .dv-md-host h6 { color: var(--fg-bright); font-weight: 600;
+  line-height: 1.35; margin: 0 0 0.5em; }
+.dv-md-host h1 { font-size: 1.5em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
+.dv-md-host h2 { font-size: 1.3em; padding-bottom: 0.25em; border-bottom: 1px solid var(--border); }
+.dv-md-host h3 { font-size: 1.14em; }
+.dv-md-host h4 { font-size: 1em; }
+.dv-md-host h5, .dv-md-host h6 { font-size: 0.94em; color: var(--muted); }
+.dv-md-block p { margin: 0 0 0.75em; }
+.dv-md-block > *:last-child { margin-bottom: 0; }
+.dv-md-block ul, .dv-md-block ol { margin: 0 0 0.75em; padding-left: 1.6em; }
+.dv-md-block li { margin: 0.15em 0; }
+.dv-md-block li > p { margin-bottom: 0.25em; }
+.dv-md-block blockquote { margin: 0 0 0.75em; padding: 0.1em 0.9em; color: var(--muted);
+  border-left: 3px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, transparent); border-radius: 0 4px 4px 0; }
+.dv-md-block code { font-family: var(--font-mono); font-size: 0.9em; padding: 0.1em 0.35em;
+  border-radius: 3px; background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.dv-md-block pre { margin: 0 0 0.75em; padding: 9px 11px; overflow-x: auto;
+  background: var(--bg-input, var(--bg-card)); border: 1px solid var(--border);
+  border-radius: 6px; line-height: 1.5; }
+.dv-md-block pre code { padding: 0; background: none; font-size: 0.88em; white-space: pre; }
+/* 窄面板里的宽表格：整表横向滚动，不把版面撑破 */
+.dv-md-block table { border-collapse: collapse; margin: 0 0 0.75em; max-width: 100%;
+  display: block; overflow-x: auto; font-size: 0.94em; }
+.dv-md-block th, .dv-md-block td { border: 1px solid var(--border); padding: 4px 9px;
+  text-align: left; }
+.dv-md-block th { background: color-mix(in srgb, var(--fg) 7%, transparent); font-weight: 600; }
+.dv-md-block hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
+.dv-md-block img { max-width: 100%; height: auto; border-radius: 4px; }
+.dv-md-link { color: var(--accent); text-decoration: none; cursor: pointer; }
+.dv-md-link:hover { text-decoration: underline; }
+/* 外链图片：先占位，用户点了才加载（markdown.js 文件头）；显示不了的换成一行说明 */
+.dv-md-img-btn { display: inline-block; padding: 8px 12px; cursor: pointer; font: inherit;
+  font-size: 0.9em; color: var(--muted); background: var(--bg-card);
+  border: 1px dashed var(--border); border-radius: 6px; }
+.dv-md-img-btn:hover { color: var(--accent); border-color: var(--accent); }
+.dv-md-img-miss { color: var(--muted); font-size: 0.9em; }
+/* 超大文件的降级形态：整份纯文本 */
+.dv-md-host-pre { padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; }
+/* 空文件 / 降级显示时的一行说明（两个文本类渲染器共用） */
+.dv-text-note { color: var(--muted); }
+
+/* ---------- 文本类：txt / json ---------- */
+.dv-text-host { position: relative; padding: 12px 14px 24px; line-height: 1.65;
+  color: var(--fg); font-family: var(--font-mono); white-space: pre-wrap;
+  overflow-wrap: anywhere; }
+.dv-text-host-pre { padding: 10px 12px; white-space: normal; }
+.dv-text-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: inherit; line-height: 1.5; }
+/* 块之间空出一个空行；行号列宽按总行数的位数定（渲染器写在 --dv-ln-ch 上） */
+.dv-text-block { margin: 0 0 0.9em; }
+.dv-text-block:last-child { margin-bottom: 0; }
+/* 行号用计数器画在 ::before 上，**不占 DOM**（plaintext.js 文件头）：渲染器在每块的第一行
+   上写 counter-reset，把计数器设回原文行号；同一元素上先 reset 再 increment */
+.dv-text-line { display: flex; min-height: 1.65em; counter-increment: dv-ln; }
+.dv-text-line::before { flex: none; content: counter(dv-ln);
+  width: calc(var(--dv-ln-ch, 4) * 1ch + 18px); padding-right: 10px;
+  text-align: right; color: var(--muted); user-select: none; opacity: 0.75; }
+.dv-text-tx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

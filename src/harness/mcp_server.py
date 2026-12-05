@@ -1044,8 +1044,9 @@ def tool_devtools_network(url, args):
 _TOOLS = [
     {
         "name": "open_document",
-        "description": "在右侧文档面板打开一份文档并把大纲返给你（Word/PDF/Excel/PPT/图片）。"
-                       "支持 .docx .pdf .xlsx .pptx 与常见图片格式。路径可以是绝对路径，"
+        "description": "在右侧文档面板打开一份文档并把大纲返给你（Word/PDF/Excel/PPT/"
+                       "Markdown/文本/图片）。支持 .docx .pdf .xlsx .pptx .md .txt .json "
+                       "与常见图片格式。路径可以是绝对路径，"
                        "也可以是相对当前会话项目目录的路径。给了 at 就同时定位到那个位置。"
                        "面板没打开时会自动在 AI 会话页右侧分屏里展开——用户能看见。"
                        "要看文档里某处的内容，先用这个再配 read_document；要让用户看某个位置，"
@@ -1057,7 +1058,8 @@ _TOOLS = [
                 "at": {"type": "string",
                        "description": "可选，定位锚点。docx：p:14 / p:3-9 / t:2 / t:2/r3c1；"
                                       "pdf：page:5 / page:2-4；pptx：slide:3 / slide:3/shape:7；"
-                                      "xlsx：Sheet / Sheet!B2 / Sheet!B2:F9"},
+                                      "xlsx：Sheet / Sheet!B2 / Sheet!B2:F9；"
+                                      "md / txt / json：p:14 / p:3-9（空行分隔的块）"},
             },
             "required": ["path"],
         },

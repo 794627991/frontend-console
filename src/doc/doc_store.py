@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 
-from .doc_anchor import kind_of_path, EXT_KIND
+from .doc_anchor import kind_of_path, EXT_KIND, KIND_MD, KIND_TEXT
 
 # ---------- 限制 ----------
 WAIT_OPEN = 30.0        # 打开文档：等前端回传大纲
@@ -31,6 +31,12 @@ WAIT_SHOW = 15.0        # 定位并高亮
 MAX_INDEX_DOCS = 16     # 索引缓存的文档数
 MAX_UNITS_BYTES = 8 * 1024 * 1024   # 分页文本总量上限
 MAX_FILE_BYTES = 100 * 1024 * 1024  # 单个文件上限（6.4.2 第 5 步）
+# 文本类（md / txt / json）单独一道更小的上限。Office 类是整包解析，文本类是整份解码后
+# 显示——8MiB 的纯文本已经有几十万行；而分页文本总量过了 MAX_UNITS_BYTES，索引里就只收
+# 大纲，再大的文本面板显示了 AI 也读不全。数值与 MAX_UNITS_BYTES 相同是巧合，两个概念
+# 各管各的。**面板读文件的那个接口不经过这里**（office_routes 的 /api/office/read 文本
+# 分支自己查大小），两边引的是同一个常量——别在任何一边另写一个数字
+MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_OUTLINE_ITEMS = 200
 MAX_AT_LEN = 300
 MAX_SELECTION_LEN = 2000
@@ -268,14 +274,22 @@ def validate_path(path, base_dir=None):
     if not kind:
         ext = os.path.splitext(p)[1].lower().lstrip(".")
         raise DocError("unsupported_type", "不支持的文档类型：.%s" % ext)
-    # ⑤ 体积上限
+    # ⑤ 体积上限（文本类更小，见 MAX_TEXT_BYTES）
     try:
         size = os.path.getsize(p)
     except OSError as e:
         raise DocError("not_found", "无法读取文件：%s" % e)
-    if size > MAX_FILE_BYTES:
+    if size > max_file_bytes(kind):
+        if kind in (KIND_MD, KIND_TEXT):
+            raise DocError("too_large", "文本文件超过 8MB 上限，请用编辑器打开")
         raise DocError("too_large", "文件超过 100MB 上限")
     return p, kind
+
+
+def max_file_bytes(kind):
+    """这种类型的单文件上限（validate_path 第 ⑤ 步的判据）。要按类型问上限的地方调这里，
+    不要把 MAX_FILE_BYTES 当成对所有类型都成立的那个数。"""
+    return MAX_TEXT_BYTES if kind in (KIND_MD, KIND_TEXT) else MAX_FILE_BYTES
 
 
 def revision_of(path):

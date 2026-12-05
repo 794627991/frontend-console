@@ -23,6 +23,7 @@ from flask import Blueprint, jsonify, request
 
 from . import doc_store as st
 from .doc_anchor import (KIND_DOCX, KIND_PPTX, KIND_PDF, KIND_XLSX, KIND_IMAGE,
+                         KIND_MD, KIND_TEXT,
                          HINTS, format_locator, parse_locator, parse_anchor,
                          kind_of_path, format_cell)
 
@@ -49,6 +50,8 @@ _KIND_NAME = {
     KIND_XLSX: "Excel workbook",
     KIND_PPTX: "PowerPoint deck",
     KIND_IMAGE: "Image",
+    KIND_MD: "Markdown document",
+    KIND_TEXT: "Plain text",
 }
 
 _LIST_TITLE = {
@@ -56,6 +59,7 @@ _LIST_TITLE = {
     KIND_PPTX: "Slides",
     KIND_PDF: "Outline",
     KIND_DOCX: "Outline",
+    KIND_MD: "Outline",        # 按标题；txt / json 没有结构，不出大纲
 }
 
 _LOC_HINT = {
@@ -64,6 +68,8 @@ _LOC_HINT = {
     KIND_PPTX: "Locations: slide:N, slide:N-M, slide:N/shape:M.",
     KIND_XLSX: "Locations: Sheet, Sheet!A1, Sheet!A1:D20 (quote names with spaces: 'Q3 data'!A1).",
     KIND_IMAGE: "No locations.",
+    KIND_MD: "Locations: p:N (block), p:N-M (blocks of blank-line separated text).",
+    KIND_TEXT: "Locations: p:N (block), p:N-M (blocks of blank-line separated text).",
 }
 
 

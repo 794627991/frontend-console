@@ -35,29 +35,48 @@ function textNodesOf(root) {
   return out;
 }
 
-/** 把一组文本节点拼成一串，并记下每个节点在整串里的起点。 */
+/** 把一组文本节点拼成一串，并记下每个节点在整串里的起点与长度。 */
 function buildIndex(nodes) {
   const parts = [];
   const starts = [];
+  const lens = [];
   let len = 0;
   for (const n of nodes) {
     starts.push(len);
+    lens.push(n.nodeValue.length);
     parts.push(n.nodeValue);
     len += n.nodeValue.length;
   }
-  return { text: parts.join(''), starts };
+  return { text: parts.join(''), starts, lens };
 }
 
-/** 整串偏移 → { node, offset }。越界时收敛到最近的边界。 */
-function locate(nodes, starts, pos) {
-  if (!nodes.length) return null;
-  if (pos <= 0) return { node: nodes[0], offset: 0 };
-  for (let i = nodes.length - 1; i >= 0; i -= 1) {
-    if (pos >= starts[i]) {
-      return { node: nodes[i], offset: Math.min(pos - starts[i], nodes[i].nodeValue.length) };
+/**
+ * 整串偏移 → { i, offset }（第 i 个节点内的偏移；纯逻辑，单测在这里）。越界时收敛到最近的
+ * 边界。
+ *
+ * `end` 为真表示这是区间的**终点**：偏移正好落在某个节点的起点上时，要归到**上一个节点
+ * 的末尾**，而不是这一个的开头。被索引的只有含非空白的文本节点，两个节点之间可能隔着
+ * 纯空白的节点（列表项之间的换行）——终点落在下一个节点开头时，Range 会把它们也圈进去，
+ * Chromium 连那一个节点所在的整块都算成高亮区域：Markdown 的列表里高亮「项二」，
+ * 「项三」那一行跟着亮（2026-12-05 浏览器实测）。作为起点时偏移等于节点起点就归这个
+ * 节点，不变。
+ */
+export function locateIndex(starts, lens, pos, end) {
+  if (!starts.length) return null;
+  if (pos <= 0) return { i: 0, offset: 0 };
+  for (let i = starts.length - 1; i >= 0; i -= 1) {
+    if (pos > starts[i] || (pos === starts[i] && !end)) {
+      return { i, offset: Math.min(pos - starts[i], lens[i]) };
     }
   }
-  return { node: nodes[0], offset: 0 };
+  return { i: 0, offset: 0 };
+}
+
+/** 整串偏移 → { node, offset }。end 的含义见 locateIndex。 */
+function locate(nodes, starts, lens, pos, end) {
+  if (!nodes.length) return null;
+  const hit = locateIndex(starts, lens, pos, end);
+  return { node: nodes[hit.i], offset: hit.offset };
 }
 
 /**
@@ -71,15 +90,15 @@ export function findTextRange(root, quote, fold) {
   if (!q) return null;
   const nodes = textNodesOf(root);
   if (!nodes.length) return null;
-  const { text, starts } = buildIndex(nodes);
+  const { text, starts, lens } = buildIndex(nodes);
 
   // 直接找；找不到再试归一化后的比较。归一化会改变长度，所以第二遍不能用
   // 偏移回推——改用逐节点滑窗：只在单节点内做归一化匹配（跨节点时直接给
   // 整串的宽松匹配，命中后用「节点边界包含」近似落点）。
   let idx = fold ? text.toLowerCase().indexOf(q.toLowerCase()) : text.indexOf(q);
   if (idx >= 0) {
-    const from = locate(nodes, starts, idx);
-    const to = locate(nodes, starts, idx + q.length);
+    const from = locate(nodes, starts, lens, idx, false);
+    const to = locate(nodes, starts, lens, idx + q.length, true);
     if (!from || !to) return null;
     const r = document.createRange();
     r.setStart(from.node, from.offset);
@@ -97,13 +116,53 @@ export function findTextRange(root, quote, fold) {
   if (fi < 0) return null;
   const origFrom = flatChars[fi];
   const origTo = flatChars[fi + flatQ.length - 1] + 1;
-  const from = locate(nodes, starts, origFrom);
-  const to = locate(nodes, starts, origTo);
+  const from = locate(nodes, starts, lens, origFrom, false);
+  const to = locate(nodes, starts, lens, origTo, true);
   if (!from || !to) return null;
   const r = document.createRange();
   r.setStart(from.node, from.offset);
   r.setEnd(to.node, to.offset);
   return r;
+}
+
+/**
+ * 在 root 里找 quote 的**全部**出现，每处一个 Range（面板查找逐个跳转用）。
+ *
+ * findTextRange 只给第一处；core 的 DOM 通用路径靠 `p / li / h1-6 / td` 这些选择器
+ * 逐块找，而 Markdown 的代码块与纯文本的行容器不在其中——所以渲染器用这个自己给。
+ * 只做直接匹配（不做 findTextRange 那种压掉全部空白的宽松匹配：查找框里的词
+ * 一般就在一个块里，而宽松匹配映射回原文是逐字符的，大文本上太慢）。
+ *
+ * @param {boolean} [fold] 忽略大小写
+ * @returns {Range[]} 最多 2000 处
+ */
+export function findAllRanges(root, quote, fold) {
+  const q = normalize(quote);
+  if (!q) return [];
+  const nodes = textNodesOf(root);
+  if (!nodes.length) return [];
+  const { text, starts, lens } = buildIndex(nodes);
+  let hay = text, needle = q;
+  if (fold) {
+    // toLowerCase 在个别字符上会改变长度（如 İ 变两个码元），偏移就对不回去了——变了长度就不折叠
+    const low = text.toLowerCase(), lowQ = q.toLowerCase();
+    if (low.length === text.length) { hay = low; needle = lowQ; }
+  }
+  const out = [];
+  let pos = hay.indexOf(needle);
+  while (pos >= 0) {
+    const from = locate(nodes, starts, lens, pos, false);
+    const to = locate(nodes, starts, lens, pos + needle.length, true);
+    if (from && to) {
+      const r = document.createRange();
+      r.setStart(from.node, from.offset);
+      r.setEnd(to.node, to.offset);
+      out.push(r);
+    }
+    if (out.length >= 2000) break;    // 几万处的文档逐个跳转没有意义，Range 太多也会拖慢涂抹
+    pos = hay.indexOf(needle, pos + needle.length);
+  }
+  return out;
 }
 
 /**

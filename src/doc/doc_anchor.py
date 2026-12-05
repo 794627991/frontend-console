@@ -11,6 +11,7 @@
     pptx   slide:3   slide:2-4   slide:3/shape:7
     pdf    page:5   page:2-4
     xlsx   Revenue   Revenue!B2   Revenue!B2:F9   'Q3 data'!A1
+    md     p:14   p:3-9        （空行分隔的块；txt / json 同这一种写法）
 
 下标**从 1 起**（不是 0）。上界取 Excel 的极限：行 1048576、列 16384。
 锚点文本长度上限 300。
@@ -23,6 +24,11 @@ KIND_PPTX = "pptx"
 KIND_PDF = "pdf"
 KIND_XLSX = "xlsx"
 KIND_IMAGE = "image"
+# 文本类（2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板打不开「特别不应该」；
+# 范围用户拍板 = md + txt + json）。锚点与 docx 的段落同形：p:N = 第 N 块（空行分隔，
+# 过长的块按行再切——切法在前端 doc/view/outline.js 的 splitTextBlocks，两边只共用语法）
+KIND_MD = "md"
+KIND_TEXT = "text"
 
 MAX_ANCHOR_LEN = 300
 MAX_ROW = 1048576
@@ -38,9 +44,11 @@ HINTS = {
     KIND_XLSX: "工作表的锚点写法：Revenue（整张）、Revenue!B2（单元格）、"
                "Revenue!B2:F9（区域）、'Q3 data'!A1（表名含空格时加单引号）",
     KIND_IMAGE: "图片没有锚点",
+    KIND_MD: "Markdown 的锚点写法：p:14（第 14 块，空行分隔）、p:3-9（第 3 到 9 块）；标题也算一块",
+    KIND_TEXT: "纯文本的锚点写法：p:14（第 14 块，空行分隔）、p:3-9（第 3 到 9 块）",
 }
 
-# 扩展名 → kind（大小写不敏感）。图片六种按 A10。
+# 扩展名 → kind（大小写不敏感）。图片八种按 A10。
 EXT_KIND = {
     "docx": KIND_DOCX, "doc": KIND_DOCX,
     "pdf": KIND_PDF,
@@ -49,6 +57,8 @@ EXT_KIND = {
     "png": KIND_IMAGE, "jpg": KIND_IMAGE, "jpeg": KIND_IMAGE,
     "gif": KIND_IMAGE, "webp": KIND_IMAGE, "bmp": KIND_IMAGE,
     "ico": KIND_IMAGE, "svg": KIND_IMAGE,
+    "md": KIND_MD,
+    "txt": KIND_TEXT, "json": KIND_TEXT,
 }
 
 DOC_EXTS = tuple(EXT_KIND)
@@ -235,6 +245,18 @@ def parse_locator(kind, raw):
             return {"kind": kind, "table": t, "cell": {"row": row, "col": col}}
         return None
 
+    if kind in (KIND_MD, KIND_TEXT):
+        # 只有 p:N / p:N-M：文本类没有表格，`t:2` 不认（doc_api 会提示它是 docx 的写法）
+        m = re.fullmatch(r"p\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)", s, re.I)
+        if not m:
+            return None
+        r = _range_of(m.group(1))
+        if not r:
+            return None
+        if r["from"] == r["to"]:
+            return {"kind": kind, "paragraph": r["from"]}
+        return {"kind": kind, "paragraphs": r}
+
     if kind == KIND_PPTX:
         m = re.fullmatch(r"slide\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)(?:\s*/\s*shape\s*:\s*(\d{1,7}))?", s, re.I)
         if not m:
@@ -299,12 +321,13 @@ def format_locator(loc):
         if not b or (b["row"] == a["row"] and b["col"] == a["col"]):
             return sheet + "!" + fa
         return sheet + "!" + fa + ":" + format_cell(b)
-    if k == KIND_DOCX:
+    if k in (KIND_DOCX, KIND_MD, KIND_TEXT):
+        # 段落 / 块的写法三类一样；表格只有 docx 有
         if loc.get("paragraph"):
             return "p:%d" % loc["paragraph"]
         if loc.get("paragraphs"):
             return "p:%d-%d" % (loc["paragraphs"]["from"], loc["paragraphs"]["to"])
-        if loc.get("table"):
+        if k == KIND_DOCX and loc.get("table"):
             cell = loc.get("cell")
             if not cell:
                 return "t:%d" % loc["table"]
@@ -334,7 +357,9 @@ def split_anchor(anchor):
     里的 .docx 不会被误切（.bak 后面既不是 # 也不是行尾）。
     """
     s = "" if anchor is None else str(anchor)
-    ext = "(?:docx|doc|pdf|xlsx|xls|csv|pptx|ppt|png|jpe?g|gif|webp|bmp|ico|svg)"
+    # 与 EXT_KIND 的键逐项对应——**这边是手写的正则，不从底表派生**：底表加一种类型，
+    # 这里必须跟着加，否则 `a.md#p:3` 不会在 .md 处切开，整串被当成路径报「文件不存在」
+    ext = "(?:docx|doc|pdf|xlsx|xls|csv|pptx|ppt|png|jpe?g|gif|webp|bmp|ico|svg|md|txt|json)"
     m = re.search(r"\." + ext + r"(?=#|$)", s, re.I)
     if not m:
         i = s.find("#")

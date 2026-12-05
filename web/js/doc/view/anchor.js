@@ -8,6 +8,7 @@
 //   pptx   slide:3   slide:2-4   slide:3/shape:7
 //   pdf    page:5   page:2-4
 //   xlsx   Revenue   Revenue!B2   Revenue!B2:F9   'Q3 data'!A1
+//   md     p:14   p:3-9       （空行分隔的块；txt / json 同这一种写法）
 //
 // 边界全是下标**从 1 起**（不是 0）——ZCode 如此，AI 生成的锚点也如此，
 // 改成 0 起会让所有既有工具输出错一位。上界取 Excel 的极限：
@@ -24,6 +25,11 @@ export const KIND_PPTX = 'pptx';
 export const KIND_PDF = 'pdf';
 export const KIND_XLSX = 'xlsx';
 export const KIND_IMAGE = 'image';
+// 文本类（2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板打不开「特别不应该」；
+// 范围用户拍板 = md + txt + json）。锚点与 docx 的段落同形：p:N = 第 N 块（空行分隔，
+// 过长的块按行再切——切法在 outline.js 的 splitTextBlocks，与 Python 版只共用语法）
+export const KIND_MD = 'md';
+export const KIND_TEXT = 'text';
 
 export const MAX_ANCHOR_LEN = 300;
 export const MAX_ROW = 1048576;   // Excel 行上限
@@ -37,9 +43,11 @@ export const HINTS = {
   [KIND_PDF]: 'PDF 的锚点写法：page:5（第 5 页）、page:2-4（第 2 到 4 页）',
   [KIND_XLSX]: '工作表的锚点写法：Revenue（整张）、Revenue!B2（单元格）、Revenue!B2:F9（区域）、\'Q3 data\'!A1（表名含空格时加单引号）',
   [KIND_IMAGE]: '图片没有锚点',
+  [KIND_MD]: 'Markdown 的锚点写法：p:14（第 14 块，空行分隔）、p:3-9（第 3 到 9 块）；标题也算一块',
+  [KIND_TEXT]: '纯文本的锚点写法：p:14（第 14 块，空行分隔）、p:3-9（第 3 到 9 块）',
 };
 
-/** 扩展名 → kind。大小写不敏感。图片六种按 A10。 */
+/** 扩展名 → kind。大小写不敏感。图片八种按 A10。 */
 const EXT_KIND = {
   docx: KIND_DOCX, doc: KIND_DOCX,
   pdf: KIND_PDF,
@@ -48,9 +56,11 @@ const EXT_KIND = {
   png: KIND_IMAGE, jpg: KIND_IMAGE, jpeg: KIND_IMAGE,
   gif: KIND_IMAGE, webp: KIND_IMAGE, bmp: KIND_IMAGE,
   ico: KIND_IMAGE, svg: KIND_IMAGE,
+  md: KIND_MD,
+  txt: KIND_TEXT, json: KIND_TEXT,
 };
 
-/** 可点/可打开的扩展名集合（6.3.2：四种文档加图片六种）。 */
+/** 可点/可打开的扩展名集合（6.3.2：四种文档加图片，再加文本类）。 */
 export const DOC_EXTS = Object.keys(EXT_KIND);
 
 /** 路径 → kind，认不出返回 null。 */
@@ -219,6 +229,15 @@ export function parseLocator(kind, raw) {
     return null;
   }
 
+  if (kind === KIND_MD || kind === KIND_TEXT) {
+    // 只有 p:N / p:N-M：文本类没有表格，`t:2` 不认（后端会提示它是 docx 的写法）
+    const m = /^p\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)$/i.exec(s);
+    if (!m) return null;
+    const r = rangeOf(m[1]);
+    if (!r) return null;
+    return r.from === r.to ? { kind, paragraph: r.from } : { kind, paragraphs: r };
+  }
+
   if (kind === KIND_PPTX) {
     // slide:3/shape:7 —— 形状可选，必须整串吃掉
     let m = /^slide\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)(?:\s*\/\s*shape\s*:\s*(\d{1,7}))?$/i.exec(s);
@@ -270,10 +289,11 @@ export function formatLocator(loc) {
     if (!b || (b.row === a.row && b.col === a.col)) return sheet + '!' + fa;
     return sheet + '!' + fa + ':' + formatCell(b);
   }
-  if (k === KIND_DOCX) {
+  if (k === KIND_DOCX || k === KIND_MD || k === KIND_TEXT) {
+    // 段落 / 块的写法三类一样；表格只有 docx 有
     if (loc.paragraph) return 'p:' + loc.paragraph;
     if (loc.paragraphs) return 'p:' + loc.paragraphs.from + '-' + loc.paragraphs.to;
-    if (loc.table) {
+    if (k === KIND_DOCX && loc.table) {
       if (!loc.cell) return 't:' + loc.table;
       return 't:' + loc.table + '/r' + loc.cell.row + 'c' + loc.cell.col;
     }
@@ -300,7 +320,9 @@ export function formatLocator(loc) {
  */
 export function splitAnchor(anchor) {
   const s = String(anchor == null ? '' : anchor);
-  const ext = '(?:docx|doc|pdf|xlsx|xls|csv|pptx|ppt|png|jpe?g|gif|webp|bmp|ico|svg)';
+  // 与下面 EXT_KIND 的键逐项对应——**这边是手写的正则，不从底表派生**：底表加一种类型，
+  // 这里必须跟着加，否则 `a.md#p:3` 不会在 .md 处切开，整串被当成路径报「文件不存在」
+  const ext = '(?:docx|doc|pdf|xlsx|xls|csv|pptx|ppt|png|jpe?g|gif|webp|bmp|ico|svg|md|txt|json)';
   // 找第一个「扩展名 + 后面是 # 或行尾」的位置
   const re = new RegExp('\\.' + ext + '(?=#|$)', 'ig');
   let m, last = -1;

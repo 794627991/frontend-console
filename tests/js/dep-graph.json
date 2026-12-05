@@ -15,7 +15,7 @@
  ],
  "domainEdges": {
   "doc": {
-   "core": 7,
+   "core": 8,
    "harness": 4,
    "term": 1
   },
@@ -83,7 +83,7 @@
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
   "js/core/dialog.js": 9,
-  "js/core/file-open.js": 8,
+  "js/core/file-open.js": 9,
   "js/core/icons.js": 46,
   "js/core/sense.js": 13,
   "js/core/shell.js": 16,
@@ -94,19 +94,21 @@
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
-  "js/doc/view/anchor.js": 4,
+  "js/doc/view/anchor.js": 5,
   "js/doc/view/core.js": 2,
   "js/doc/view/docx-parse.js": 1,
   "js/doc/view/docx.js": 1,
   "js/doc/view/esc.js": 4,
-  "js/doc/view/hl.js": 4,
+  "js/doc/view/hl.js": 6,
   "js/doc/view/image.js": 1,
   "js/doc/view/index.js": 6,
-  "js/doc/view/linkify.js": 1,
-  "js/doc/view/outline.js": 6,
+  "js/doc/view/linkify.js": 2,
+  "js/doc/view/markdown.js": 1,
+  "js/doc/view/outline.js": 8,
   "js/doc/view/pdf.js": 1,
+  "js/doc/view/plaintext.js": 2,
   "js/doc/view/pptx.js": 1,
-  "js/doc/view/text.js": 4,
+  "js/doc/view/text.js": 7,
   "js/doc/view/xlsx.js": 1,
   "js/editor/diff-viewer.js": 5,
   "js/editor/editor.js": 5,
@@ -200,17 +202,19 @@
   "js/doc/office-engine.js": 0,
   "js/doc/office-viewer.js": 6,
   "js/doc/view/anchor.js": 1,
-  "js/doc/view/core.js": 5,
+  "js/doc/view/core.js": 7,
   "js/doc/view/docx-parse.js": 0,
   "js/doc/view/docx.js": 4,
   "js/doc/view/esc.js": 0,
   "js/doc/view/harness-pane.js": 9,
   "js/doc/view/hl.js": 1,
   "js/doc/view/image.js": 1,
-  "js/doc/view/index.js": 10,
+  "js/doc/view/index.js": 12,
   "js/doc/view/linkify.js": 0,
+  "js/doc/view/markdown.js": 6,
   "js/doc/view/outline.js": 1,
   "js/doc/view/pdf.js": 3,
+  "js/doc/view/plaintext.js": 3,
   "js/doc/view/pptx.js": 3,
   "js/doc/view/text.js": 0,
   "js/doc/view/xlsx.js": 4,
@@ -610,8 +614,10 @@
     "HINTS",
     "KIND_DOCX",
     "KIND_IMAGE",
+    "KIND_MD",
     "KIND_PDF",
     "KIND_PPTX",
+    "KIND_TEXT",
     "KIND_XLSX",
     "MAX_ANCHOR_LEN",
     "MAX_COL",
@@ -642,6 +648,9 @@
     "registerRenderer"
    ],
    "imports": {
+    "js/core/file-open.js": [
+     "smartOpen"
+    ],
     "js/doc/office-viewer.js": [
      "openOfficeFile"
     ],
@@ -670,6 +679,9 @@
      "pptxUnits",
      "xlsxOutline",
      "xlsxUnits"
+    ],
+    "js/doc/view/text.js": [
+     "httpErrorText"
     ]
    }
   },
@@ -768,7 +780,9 @@
   "js/doc/view/hl.js": {
    "exports": [
     "clearHighlight",
+    "findAllRanges",
     "findTextRange",
+    "locateIndex",
     "paintRanges",
     "scrollRangeIntoView"
    ],
@@ -824,8 +838,14 @@
      "linkifyHtml",
      "linkifyNode"
     ],
+    "js/doc/view/markdown.js": [
+     "createMarkdownInstance"
+    ],
     "js/doc/view/pdf.js": [
      "createPdfInstance"
+    ],
+    "js/doc/view/plaintext.js": [
+     "createPlaintextInstance"
     ],
     "js/doc/view/pptx.js": [
      "createPptxInstance"
@@ -844,16 +864,54 @@
    ],
    "imports": {}
   },
+  "js/doc/view/markdown.js": {
+   "exports": [
+    "RENDER_MAX_CHARS",
+    "createMarkdownInstance"
+   ],
+   "imports": {
+    "js/doc/view/anchor.js": [
+     "KIND_IMAGE",
+     "kindOfPath"
+    ],
+    "js/doc/view/hl.js": [
+     "findAllRanges",
+     "findTextRange"
+    ],
+    "js/doc/view/linkify.js": [
+     "linkifyNode"
+    ],
+    "js/doc/view/outline.js": [
+     "blockAtLine",
+     "markdownOutline",
+     "splitTextBlocks",
+     "textUnits"
+    ],
+    "js/doc/view/plaintext.js": [
+     "createTextPre",
+     "hostNote",
+     "textTargetsOf"
+    ],
+    "js/doc/view/text.js": [
+     "decodeBytes"
+    ]
+   }
+  },
   "js/doc/view/outline.js": {
    "exports": [
+    "TEXT_MAX_BLOCKS",
+    "blockAtLine",
     "blocksOf",
     "docxOutline",
     "docxUnits",
     "imageOutline",
+    "markdownOutline",
     "pdfOutline",
     "pdfUnits",
     "pptxOutline",
     "pptxUnits",
+    "splitTextBlocks",
+    "textUnits",
     "xlsxOutline",
     "xlsxUnits"
    ],
@@ -883,6 +941,30 @@
     ]
    }
   },
+  "js/doc/view/plaintext.js": {
+   "exports": [
+    "LINE_MODE_MAX_LINES",
+    "TEXT_PRE_MAX_CHARS",
+    "createPlaintextInstance",
+    "createTextPre",
+    "hostNote",
+    "textTargetsOf"
+   ],
+   "imports": {
+    "js/doc/view/hl.js": [
+     "findAllRanges",
+     "findTextRange"
+    ],
+    "js/doc/view/outline.js": [
+     "blockAtLine",
+     "splitTextBlocks",
+     "textUnits"
+    ],
+    "js/doc/view/text.js": [
+     "decodeBytes"
+    ]
+   }
+  },
   "js/doc/view/pptx.js": {
    "exports": [
     "createPptxInstance"
@@ -903,7 +985,9 @@
   "js/doc/view/text.js": {
    "exports": [
     "codePointLength",
+    "decodeBytes",
     "foldText",
+    "httpErrorText",
     "normalize",
     "normalizeKeepLines",
     "truncate"

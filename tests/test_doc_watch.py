@@ -4,8 +4,8 @@
 被测三块：
   1. src/harness/doc_watch.py 的 DocWatch——纯逻辑：候选抽取、文件系统核实（三级时刻：
      这次调用期间落盘的 / 回合内落盘的只看回合候选 / 回合兜底：点名文档切回面板，没点名
-     看回合候选再按回合起点扫一次）、目录扫描（家目录不扫）、办公文档优先于图片、
-     同一版不重复开、回合边界、串行打开、各项上限。
+     看回合候选再按回合起点扫一次）、目录扫描（家目录不扫）、交付物优先于次要类型
+     （图片、点名的 txt / json）、同一版不重复开、回合边界、串行打开、各项上限。
   2. HarnessSession 的接线——喂事件真的会打开；doc 域不在时整块关闭；结构守卫钉住事件
      循环里的三处调用与回合边界（含变异自检）。
   3. doc 域——doc_tools.open_in_panel 的两种分流、内部通道的 op=open（含「面板里已经
@@ -47,7 +47,7 @@ from src.harness import doc_watch as dw  # noqa: E402
 from src.harness.session import HarnessSession  # noqa: E402
 from src.doc import doc_store as st  # noqa: E402
 from src.doc import doc_tools as dt  # noqa: E402
-from src.doc.doc_anchor import EXT_KIND, KIND_IMAGE  # noqa: E402
+from src.doc.doc_anchor import EXT_KIND, KIND_IMAGE, KIND_TEXT  # noqa: E402
 import src.doc.doc_api as api  # noqa: E402
 
 OFFICE = ("pptx", "docx", "pdf", "xlsx")
@@ -137,9 +137,21 @@ def _norm(paths):
 
 
 def _touch(path):
-    """改一下内容（修改时间随之变）。"""
+    """改一下内容（修改时间随之变）。
+
+    **再把修改时间显式拨到旧值之后**：Windows 的文件修改时间不是连续的，取自系统时钟的
+    离散节拍（实测约 1 毫秒一跳）——两次写入挨得比这近就会拿到一模一样的修改时间
+    （实测 4000 轮里 1850 轮）。监视判「同一份、同一版：不重复开」，靠「改一下再靠
+    扫描开一次」的用例就间歇失败
+    （test_missing_unsupported_and_oversized_files_are_not_opened /
+    test_a_file_keeps_one_spelling_for_the_turn，2026-12-04 查到的根因）。显式设时间不受
+    节拍限制（对照实测：前拨 5 毫秒读回来就是 5.000 毫秒）。拨的值不早于「现在」——
+    用例要的是「回合内刚改的」。"""
+    old = os.path.getmtime(str(path))
     with open(str(path), "ab") as f:
         f.write(b"y")
+    t = max(time.time(), old + 0.02)
+    os.utime(str(path), (t, t))
 
 
 def _age(path, seconds=30):
@@ -792,7 +804,7 @@ def test_final_reply_keeps_the_document_when_images_are_named_alongside(tmp_path
 
 
 # ---------------------------------------------------------------------
-# 4. 只留一份：办公文档优先于图片、同一版不重复开
+# 4. 只留一份：交付物优先于次要类型（图片、点名的 txt / json）、同一版不重复开
 # ---------------------------------------------------------------------
 
 def test_image_opens_when_no_office_document_was_made_this_turn(tmp_path):
@@ -867,6 +879,120 @@ def test_a_new_image_replaces_the_previous_one(tmp_path):
     w.on_tool_use("b2", "Bash", ["plot"])
     w.on_tool_result("b2", "v2.png")
     assert w.wait_idle() and rec.paths == [a, b] and w._turn_office is False
+
+
+def _wired_watch(cwd, rec):
+    """按真实接线构造：类型集合、图片集合、只认点名的集合都取自 HarnessSession 的钩子
+    （下面的夹具 _watch 只带办公文档与图片，测不了点名的文本）。"""
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid = "sid-minor"
+    exts, images, named_only, _opener = HarnessSession._doc_panel_hook(s)
+    return dw.DocWatch(str(cwd), exts, images, rec, scan_skip=named_only)
+
+
+def test_named_text_does_not_take_the_panel_over_after_a_deliverable(tmp_path):
+    """先写了 md 报告，再改 requirements.txt（工具调用期间落盘、文本里点了名）：面板停在
+    报告上，不停在后者（2026-12-05 用户令「同回合已有交付物文档时不顶走」）。
+    对照：报告出了新一版 → 开。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    report = _write(tmp_path / "report.md")
+    w.on_tool_use("b1", "Write", [str(report)])
+    w.on_tool_result("b1", "ok")
+    assert w.wait_idle() and rec.paths == [report]
+    req = _write(tmp_path / "requirements.txt")
+    w.on_tool_use("b2", "Edit", [str(req)])
+    w.on_tool_result("b2", "ok")
+    assert w.wait_idle() and rec.paths == [report] and os.path.isfile(req)
+    assert w._turn_office is True
+    _touch(report)                                   # 对照：报告出了新一版 → 开
+    w.on_tool_use("b3", "Edit", [str(report)])
+    w.on_tool_result("b3", "ok")
+    assert w.wait_idle() and rec.paths == [report, report]
+
+
+def test_named_text_opens_when_no_deliverable_was_made_this_turn(tmp_path):
+    """回合里还没有交付物：点名的 txt / json 照常打开，后一份换前一份（改配置的回合，
+    交付物就是它们）。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    req = _write(tmp_path / "requirements.txt")
+    w.on_tool_use("b1", "Edit", [str(req)])
+    w.on_tool_result("b1", "ok")
+    assert w.wait_idle() and rec.paths == [req] and w._turn_office is False
+    pkg = _write(tmp_path / "package.json")
+    w.on_tool_use("b2", "Write", [str(pkg)])
+    w.on_tool_result("b2", "ok")
+    assert w.wait_idle() and rec.paths == [req, pkg] and w._turn_office is False
+    # 之后才落交付物：交付物换掉它们
+    deck = _write(tmp_path / "deck.pptx")
+    w.on_tool_use("b3", "Bash", ["build"])
+    w.on_tool_result("b3", "deck.pptx")
+    assert w.wait_idle() and rec.paths == [req, pkg, deck] and w._turn_office is True
+
+
+def test_deliverable_wins_over_named_text_found_together(tmp_path):
+    """同一次返回里交付物与点名的文本都有：开交付物，不管谁更新（装依赖顺带出了表）。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    req = _write(tmp_path / "requirements.txt")
+    time.sleep(0.02)
+    book = _write(tmp_path / "data.xlsx")
+    time.sleep(0.02)
+    _write(req, size=2)                                # 让点名的文本最新：交付物照样赢
+    w.on_tool_use("b1", "Bash", ["pip install -r requirements.txt"])
+    w.on_tool_result("b1", "%s %s" % (req, book))
+    assert w.wait_idle()
+    assert rec.paths == [book]
+
+
+def test_final_reply_named_text_does_not_take_the_panel_over(tmp_path):
+    """回复里只点名了 txt / json、本回合已有交付物：不切走。与图片不同——回复里只点名
+    了图片说明交付物就是它，照旧切过来（见上一个用例组）。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    deck = _write(tmp_path / "deck.pptx")
+    w.on_tool_use("b1", "Bash", ["build"])
+    w.on_tool_result("b1", "deck.pptx")
+    assert w.wait_idle() and rec.paths == [deck]
+    req = _write(tmp_path / "requirements.txt")        # 回合内落盘，中途没被核实到
+    w.on_result_text("演示文稿已完成，顺便更新了依赖清单：%s" % req)
+    assert w.wait_idle() and rec.paths == [deck]
+    # 对照：回合里没有交付物时，回复点名的 txt 照常打开
+    rec2 = Recorder()
+    w2 = _wired_watch(tmp_path, rec2)
+    notes = _write(tmp_path / "notes.txt")
+    w2.on_result_text("已记录：%s" % notes)
+    assert w2.wait_idle() and rec2.paths == [notes]
+
+
+def test_final_reply_naming_an_image_and_text_picks_the_newer_one(tmp_path):
+    """回复同时点名了图片与 txt / json、没有交付物，而本回合已有交付物落盘：取其中
+    最新的那一个——它是图片才切过来（点名的图片多半就是交付物），是 txt / json 就
+    不切。选中谁看修改时间，不看类型。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    deck = _write(tmp_path / "deck.pptx")
+    w.on_tool_use("b1", "Bash", ["build"])
+    w.on_tool_result("b1", "deck.pptx")
+    assert w.wait_idle() and rec.paths == [deck]
+    notes = _write(tmp_path / "notes.txt")
+    poster = _write(tmp_path / "poster.png")
+    _touch(poster)                                     # 比 notes 晚落盘
+    w.on_result_text("说明：%s；架构图：%s" % (notes, poster))
+    assert w.wait_idle() and rec.paths == [deck, poster]
+    # 对照：文本更新——不切
+    rec2 = Recorder()
+    w2 = _wired_watch(tmp_path, rec2)
+    deck2 = _write(tmp_path / "deck2.pptx")
+    w2.on_tool_use("b1", "Bash", ["build"])
+    w2.on_tool_result("b1", "deck2.pptx")
+    assert w2.wait_idle() and rec2.paths == [deck2]
+    poster2 = _write(tmp_path / "poster2.png")
+    notes2 = _write(tmp_path / "notes2.txt")
+    _touch(notes2)                                     # 比图片晚落盘
+    w2.on_result_text("架构图：%s；说明：%s" % (poster2, notes2))
+    assert w2.wait_idle() and rec2.paths == [deck2]
 
 
 def test_the_same_version_is_opened_once_and_a_new_version_again(tmp_path):
@@ -1256,7 +1382,9 @@ def _session(tmp_path, monkeypatch, hook=None):
     s.cwd = str(tmp_path)
     s._doc_watch_inst = None
     rec = Recorder()
-    monkeypatch.setattr(HarnessSession, "_doc_panel_hook", hook or (lambda self: (OFFICE, IMAGES, rec)))
+    # 钩子的形状：(能显示的类型, 其中图片的, 只认点名的, 打开入口)——与真实的 _doc_panel_hook 同形
+    monkeypatch.setattr(HarnessSession, "_doc_panel_hook",
+                        hook or (lambda self: (OFFICE, IMAGES, (), rec)))
     return s, rec
 
 
@@ -1486,14 +1614,24 @@ def test_the_real_hook_hands_over_the_panel_types_and_the_opener(tmp_path, monke
     带会话号。"""
     s = HarnessSession.__new__(HarnessSession)
     s.sid = "sid-x"
-    exts, images, opener = HarnessSession._doc_panel_hook(s)
+    exts, images, named_only, opener = HarnessSession._doc_panel_hook(s)
     renderable = tuple(sorted(e for e in EXT_KIND if e not in dt.PANEL_UNRENDERED))
     assert tuple(sorted(exts)) == renderable == dt.PANEL_EXTS
     assert {"doc", "xls", "csv", "ppt"} == set(dt.PANEL_UNRENDERED) <= set(EXT_KIND)   # 都是底表里的
     assert not set(dt.PANEL_UNRENDERED) & set(exts)                                   # 面板渲染不了的不认
+    # 「只认点名的」那几种（txt / json：过程副产物多，目录扫描那一级不认）是面板能显示的
+    # 类型的一部分；md 不在其中——它就是 AI 的交付物本身（2026-12-04 加文本类进面板）。
+    # 这一档从底表按 kind 派生（= 纯文本那一类），不是又一份手写名单
+    assert tuple(sorted(named_only)) == tuple(sorted(dt.PANEL_NAMED_ONLY_EXTS))
+    assert dt.PANEL_NAMED_ONLY_EXTS == frozenset(
+        e for e, k in EXT_KIND.items() if k == KIND_TEXT) == {"json", "txt"}
+    assert set(named_only) <= set(exts) and "md" not in named_only and "json" in named_only
+    assert not set(named_only) & set(images)                 # 图片参与目录扫描，不在这一档
     assert tuple(sorted(images)) == tuple(sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE))
     assert dt.PANEL_IMAGE_EXTS == tuple(sorted(images))
-    assert {"pptx", "docx", "pdf", "png", "svg"} <= set(exts) and not {"py", "md", "zip"} & set(exts)
+    # md / txt / json 自 2026-12-04 起在名单里（AI 产出最多的就是 md）；真不在名单里的仍不认
+    assert ({"pptx", "docx", "pdf", "png", "svg", "md", "txt", "json"} <= set(exts)
+            and not {"py", "zip"} & set(exts))
     assert set(images) <= set(exts)
     seen = []
     monkeypatch.setattr(dt, "open_in_panel", lambda path, sid=None: seen.append((path, sid)) or (True, ""))
@@ -1530,7 +1668,7 @@ def test_types_the_panel_cannot_render_are_not_opened(tmp_path, monkeypatch):
     渲染失败的 CSV 上，之后的图按「办公文档优先」永远不显示。类型用真实接线的那一份。"""
     s = HarnessSession.__new__(HarnessSession)
     s.sid = "sid-csv"
-    exts, images, _opener = HarnessSession._doc_panel_hook(s)
+    exts, images, _named_only, _opener = HarnessSession._doc_panel_hook(s)
     rec = Recorder()
     w = dw.DocWatch(str(tmp_path), exts, images, rec)
     _write(tmp_path / "out" / "data.csv")
@@ -1553,6 +1691,70 @@ def test_types_the_panel_cannot_render_are_not_opened(tmp_path, monkeypatch):
     assert w2.wait_idle() and rec2.paths == [book] and os.path.isfile(png2)   # 表格不被图顶走
 
 
+def test_named_only_types_are_not_found_by_the_directory_scan(tmp_path):
+    """txt / json：面板能显示，但目录扫描那一级不认它们（2026-12-04 加文本类进面板时定的）。
+    它们是过程副产物最多的类型——装一次依赖就落一个 package-lock.json，在工具自己的
+    仓库里开会话时工具每回合都在写 data\\ 下的状态 json；扫到就把面板顶走、停在一份
+    没人要看的文件上。文本里给过路径的照常打开。类型用真实接线的那一份。"""
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid = "sid-named"
+    exts, images, named_only, _opener = HarnessSession._doc_panel_hook(s)
+    rec = Recorder()
+    w = dw.DocWatch(str(tmp_path), exts, images, rec, scan_skip=named_only)
+    assert {"txt", "json"} <= set(named_only) <= set(exts) and "md" not in named_only
+
+    junk = [_write(tmp_path / n) for n in ("package-lock.json", "notes.txt")]        # 顶层
+    junk += [_write(tmp_path / "data" / n) for n in ("config.json", "state.txt")]    # 一级子目录
+    # 对照：这四个确实是面板能显示的类型、也在扫描够得着的位置——挡住它们的只能是 scan_skip
+    plain = dw.DocWatch(str(tmp_path), exts, images, Recorder())
+    assert set(_norm(p for p, _m in plain._scan(w._turn_t0))) == set(_norm(junk))
+    assert set(_norm(p for p, _m in w._scan(w._turn_t0))) == set()
+    w.on_tool_use("b1", "Bash", ["npm install"])
+    w.on_tool_result("b1", "added 12 packages")
+    assert w.wait_idle() and rec.paths == []
+    # 回合兜底那一步的目录扫描同样不认
+    w.on_result_text("装好了")
+    assert w.wait_idle() and rec.paths == []
+
+    # 点了名的 txt / json 照常打开（这个回合里还没有交付物）——第一级：这次调用期间落盘的
+    data = _write(tmp_path / "out" / "result.json")
+    w.on_tool_use("c1", "Write", ['{"file_path": "out/result.json", "content": "x"}'])
+    w.on_tool_result("c1", "ok")
+    assert w.wait_idle() and rec.paths[-1] == data
+    # 第二级：本回合的命令里点过名、之后才落盘的（后台任务）
+    log = _write(tmp_path / "out" / "run.txt")
+    w.on_tool_use("c2", "Bash", ["start_job > out/run.txt"])
+    w.on_tool_result("c2", "started")
+    assert w.wait_idle() and rec.paths[-1] == log
+    # 回合结束：回复里点名的那一份切回面板
+    w.on_result_text("结果在 out/result.json")
+    assert w.wait_idle() and rec.paths[-1] == data
+
+    # 新回合。md 不在跳过名单里：同样是扫出来的，照常打开
+    w.on_boundary()
+    report = _write(tmp_path / "docs" / "报告.md")
+    w.on_tool_use("b2", "Bash", ["python build.py"])
+    w.on_tool_result("b2", "ok")
+    assert w.wait_idle() and rec.paths[-1] == report
+    # 之后点名的 txt / json 不顶走它（2026-12-05 用户令「同回合已有交付物文档时不顶走」）
+    more = _write(tmp_path / "out" / "more.txt")
+    w.on_tool_use("c3", "Write", ['{"file_path": "out/more.txt", "content": "x"}'])
+    w.on_tool_result("c3", "ok")
+    assert w.wait_idle() and rec.paths[-1] == report and os.path.isfile(more)
+
+
+def test_scan_skip_only_hides_the_named_types_from_the_scan(tmp_path):
+    """scan_skip 不改别的：不传就是老行为（全都扫）；传了名单，名单外的类型照旧扫得到。"""
+    _write(tmp_path / "a.md")
+    _write(tmp_path / "b.json")
+    _write(tmp_path / "c.pptx")
+    old = dw.DocWatch(str(tmp_path), OFFICE + ("md", "json"), IMAGES, Recorder())
+    assert len(old._scan(old._turn_t0)) == 3
+    part = dw.DocWatch(str(tmp_path), OFFICE + ("md", "json"), IMAGES, Recorder(), scan_skip=("json", "zzz"))
+    found = {os.path.basename(p) for p, _m in part._scan(part._turn_t0)}
+    assert found == {"a.md", "c.pptx"}           # 名单里不在 exts 里的（zzz）不碍事
+
+
 def test_hook_degrades_when_the_doc_domain_is_missing(tmp_path, monkeypatch):
     """doc 域不在：钩子返回空，监视随之关闭——事件照喂、文件照写，打开入口一次不调。"""
     real = builtins.__import__
@@ -1565,7 +1767,9 @@ def test_hook_degrades_when_the_doc_domain_is_missing(tmp_path, monkeypatch):
     s = HarnessSession.__new__(HarnessSession)
     s.sid = "sid-y"
     monkeypatch.setattr(builtins, "__import__", no_doc)
-    assert HarnessSession._doc_panel_hook(s) == ((), (), None)
+    # 四项都是空 / None：(能显示的类型, 图片的, 只认点名的, 打开入口)——缺了第三项监视
+    # 照样关（它只认 exts 与 opener），但形状必须与域在时一致，调用处是按位置解包的
+    assert HarnessSession._doc_panel_hook(s) == ((), (), (), None)
     s.cwd = str(tmp_path)
     s._doc_watch_tool_use({"message": {"content": [
         {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "build"}}]}})

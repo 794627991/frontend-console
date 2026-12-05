@@ -19,8 +19,17 @@ test('asDocPath：带目录的路径才算，裸文件名不算', () => {
   assert.equal(L.asDocPath('/home/a/b.pdf').ok, true);
   assert.equal(L.asDocPath('./rel/x.xlsx').ok, true);
   assert.equal(L.asDocPath('报告.docx').ok, false);      // 裸文件名 → 否
-  assert.equal(L.asDocPath('readme.txt').ok, false);     // 非白名单
+  assert.equal(L.asDocPath('readme.txt').ok, false);     // 也是裸文件名（txt 本身在名单里，挡住它的是没有目录）
   assert.equal(L.asDocPath('').ok, false);
+});
+
+test('asDocPath：md / txt / json 在名单里（2026-12-04 用户令：AI 回复里的报告路径要能点）', () => {
+  assert.deepEqual(L.asDocPath('docs/审计/报告.md'), { path: 'docs/审计/报告.md', at: '', ok: true });
+  assert.deepEqual(L.asDocPath('out/result.json#p:3'), { path: 'out/result.json', at: 'p:3', ok: true });
+  assert.equal(L.asDocPath('logs/run.txt').ok, true);
+  // 名单是整段扩展名：.md5 / .jsonl 不算
+  assert.equal(L.asDocPath('a/b.md5').ok, false);
+  assert.equal(L.asDocPath('a/b.jsonl').ok, false);
 });
 
 test('asDocPath：剥掉行号后缀', () => {
@@ -45,7 +54,7 @@ test('asDocPath：UNC 路径（只在引号/行内代码形态出现）', () => 
 });
 
 test('asDocPath：非文档扩展名一律拒绝', () => {
-  for (const s of ['a/b.txt', 'a/b.py', 'a/b.exe', 'a/b', 'C:\\x\\y.log']) {
+  for (const s of ['a/b.log', 'a/b.py', 'a/b.exe', 'a/b', 'C:\\x\\y.log']) {
     assert.equal(L.asDocPath(s).ok, false, '应拒绝 ' + s);
   }
 });
@@ -102,7 +111,17 @@ test('findBarePaths：带锚点的路径连锚点一起给出', () => {
 });
 
 test('findBarePaths：非白名单扩展名不产生命中', () => {
-  assert.equal(L.findBarePaths('见 D:\\a\\b.txt 与 /x/y.py').length, 0);
+  assert.equal(L.findBarePaths('见 D:\\a\\b.log 与 /x/y.py').length, 0);
+});
+
+test('findBarePaths：md / json 路径能命中（2026-12-04 用户令）', () => {
+  // AI 回复里最常见的一句：「报告在 docs/审计/xxx.md」——以前点不了，只能自己去主界面找
+  const hits = L.findBarePaths('报告在 docs/审计/报告.md，数据见 out/result.json');
+  assert.deepEqual(hits.map(h => h.path), ['docs/审计/报告.md', 'out/result.json']);
+  const abs = L.findBarePaths('见 D:\\docs\\README.md 第 3 节');
+  assert.deepEqual(abs.map(h => [h.path, h.at]), [['D:\\docs\\README.md', '']]);
+  // 对照：扩展名后面紧跟别的字符的不算
+  assert.equal(L.findBarePaths('见 D:\\a\\a.md5 out/x.jsonl').length, 0);
 });
 
 test('findBarePaths：重复调用不因正则 lastIndex 漂移', () => {

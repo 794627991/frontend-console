@@ -183,6 +183,11 @@ async function _loadInto(tid, opt) {
         try { inst.destroy(); } catch (_) {}
         return null;
       }
+      // Markdown 里的本地文档链接：在面板里打开那一份（用户标签，同一路径不重复开）。
+      // 渲染器只发事件不认识宿主——主界面的文档标签没人接，它那边会提示去主界面打开
+      inst.on('open-path', (d) => {
+        if (d && d.path) openInHarness(d.path, { at: d.at || '' }).catch(() => {});
+      });
       tb.inst = inst;
       tb._loaded = true;
       // **装载成功要等 `inst.ready`**（2026-11-30 评审 P1-7）：`mount()` 只
@@ -484,7 +489,7 @@ const _SKELETON =
         '<span class="dv-open-ico">' + _ICO.folderOpen + '</span>' +
         '<span class="dv-open-pick-t">选择文件…</span>' +
       '</button>' +
-      '<div class="dv-open-hint">支持 Word、PDF、Excel、PowerPoint 与常见图片；' +
+      '<div class="dv-open-hint">支持 Word、PDF、Excel、PowerPoint、Markdown、文本（txt / json）与常见图片；' +
         '也可以把文件直接拖到这里</div>' +
     '</div>' +
     '<div class="dv-open-drop" data-dv-drop>' +

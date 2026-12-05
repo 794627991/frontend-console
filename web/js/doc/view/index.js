@@ -26,6 +26,8 @@ import { createPdfInstance } from './pdf.js';
 import { createXlsxInstance } from './xlsx.js';
 import { createPptxInstance } from './pptx.js';
 import { createImageInstance } from './image.js';
+import { createMarkdownInstance } from './markdown.js';
+import { createPlaintextInstance } from './plaintext.js';
 import { kindOfPath, parseAnchor, DOC_EXTS, isDocPath } from './anchor.js';
 import { linkifyHtml, linkifyNode } from './linkify.js';
 
@@ -34,6 +36,9 @@ registerRenderer('pdf', createPdfInstance);
 registerRenderer('xlsx', createXlsxInstance);
 registerRenderer('pptx', createPptxInstance);
 registerRenderer('image', createImageInstance);
+// 文本类（2026-12-04 用户令：AI 产出最多的 md 面板打不开「特别不应该」；范围 = md + txt + json）
+registerRenderer('md', createMarkdownInstance);
+registerRenderer('text', createPlaintextInstance);
 
 const DocView = {
   mount,

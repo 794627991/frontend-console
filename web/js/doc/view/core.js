@@ -16,10 +16,12 @@
 // ============================================================
 
 import { openOfficeFile } from '../office-viewer.js';
+import { smartOpen } from '../../core/file-open.js';
 import { kindOfPath, parseLocator, formatLocator, KIND_IMAGE } from './anchor.js';
 import { docxOutline, docxUnits, pdfOutline, pdfUnits, pptxOutline, pptxUnits,
          xlsxOutline, xlsxUnits, imageOutline } from './outline.js';
 import { findTextRange, paintRanges, clearHighlight, scrollRangeIntoView } from './hl.js';
+import { httpErrorText } from './text.js';
 import { esc } from './esc.js';
 
 const POLL_MS = 4000;
@@ -91,6 +93,12 @@ class DocInstance {
     return this;
   }
 
+  /** 有没有谁接了这个事件。渲染器据此决定走宿主（如 open-path）还是给出降级提示——
+   *  事件怎么存是这一层的私事，渲染器别去摸 _listeners。 */
+  hasListeners(ev) {
+    return (this._listeners[ev] || []).length > 0;
+  }
+
   _emit(ev, arg) {
     for (const cb of this._listeners[ev] || []) {
       try { cb(arg); } catch (e) { console.warn('[docview] 监听器抛错', ev, e); }
@@ -133,8 +141,11 @@ class DocInstance {
           () => this._flashName('已复制路径'), () => {});
       } catch (_) {}
     };
-    root.querySelector('.dv-open-tab').onclick = () => {
-      openOfficeFile(this.path);
+    root.querySelector('.dv-open-tab').onclick = async () => {
+      // 文档查看器不认的类型（md / txt / json：主界面里它们归编辑器，不归 Office 标签）
+      // 走文件分发中心——否则这个按钮对它们静默失效。openOfficeFile 是 async，
+      // 「不认」是一个值为 false 的 Promise，必须等出来再判。
+      if ((await openOfficeFile(this.path)) === false) smartOpen(this.path);
     };
     root.querySelector('.dv-note-x').onclick = () => { this.noteEl.hidden = true; };
 
@@ -296,7 +307,12 @@ class DocInstance {
 
   async _fetchBytes() {
     const r = await fetch('/api/office/read?path=' + encodeURIComponent(this.path));
-    if (!r.ok) throw new Error('文件读取失败（HTTP ' + r.status + '）');
+    if (!r.ok) {
+      // 后端拒绝时把原因写在响应体里（「文本文件超过 8MB 上限，请用编辑器打开」「转换失败
+      // （需要安装 Word…）」）。只报状态码的话，用户看到的是「读取失败（HTTP 400）」，
+      // 该怎么办那句被丢在路上。读不出说明再退回状态码
+      throw new Error((await httpErrorText(r)) || '文件读取失败（HTTP ' + r.status + '）');
+    }
     const buf = await r.arrayBuffer();
     if (buf.byteLength > MAX_BYTES) {
       throw new Error('文件超过 100MB（' + (buf.byteLength / 1048576).toFixed(0) + 'MB），请用资源管理器打开');

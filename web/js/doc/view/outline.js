@@ -120,3 +120,163 @@ export function imageOutline(path) {
   const name = String(path || '').split(/[\\/]/).pop();
   return [{ label: name || '图片', at: '', level: 1 }];
 }
+
+// ---------- 文本类（md / txt / json）----------
+//
+// 2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板却整类不认（「特别不应该」）；
+// 范围用户拍板 = md + txt + json。三种的锚点同形：p:N = 第 N 块。
+
+/** 一块最多多少行：超过就按行再切。AI 的 read_document 单次 24KiB，一行几十字符，
+ *  40 行一块读起来正好；不切的话一份没有空行的 json 整个是一块，定位与搜索都无从下手。 */
+const TEXT_BLOCK_LINES = 40;
+/** 块数上限：超过就把每块的行数翻倍重切（见 splitTextBlocks）。后端索引只收前
+ *  MAX_OUTLINE_ITEMS * 40 条（doc_store.index_store），前端切得再多也送不到位；
+ *  8MB 的文本按 40 行一切能切出几十万块，回传的那份 JSON 本身就够卡住页面。 */
+export const TEXT_MAX_BLOCKS = 8000;
+
+const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
+const HEADING_RE = /^(#{1,6})(?:\s|$)/;
+
+/** 围栏行 → [围栏串, 围栏串之后的内容（已去空白）]；不是围栏行 → null。 */
+function fenceOf(line) {
+  const m = FENCE_RE.exec(line);
+  return m ? [m[1], line.slice(m[0].length).trim()] : null;
+}
+
+/** 这一行能不能结束 fence 这个围栏：同种字符、不短于开头，**后面不能再带内容**。
+ *  CommonMark 的闭合行没有 info string——```md 围栏里出现等长的 ```js，那不是闭合行
+ *  （2026-12-05 评审发现提前闭合：块从那一行断开，与 markdown-it 的分块对不上）。 */
+function closesFence(f, fence) {
+  return !!f && !f[1] && f[0].charAt(0) === fence.charAt(0) && f[0].length >= fence.length;
+}
+
+/** 按固定的每块行数切一遍（不做上限收敛）。返回 [{ at, line, end, text }]，行号从 1 起、两端都含。 */
+function cutText(lines, end, maxLines) {
+  const chunks = [];          // [起始行下标, 结束行下标)，0 起、不含端点
+  let start = -1, fence = '';
+  for (let i = 0; i < end; i += 1) {
+    const l = lines[i];
+    const m = fenceOf(l);
+    if (fence) {
+      // 围栏内是一个整体：中间的空行不切，遇到闭合行（见 closesFence）才结束
+      if (closesFence(m, fence)) fence = '';
+      continue;
+    }
+    if (!l.trim()) {
+      if (start >= 0) { chunks.push([start, i]); start = -1; }
+      continue;
+    }
+    if (start < 0) start = i;
+    if (m) fence = m[0];
+  }
+  if (start >= 0) chunks.push([start, end]);
+  const out = [];
+  const push = (a, b) => out.push({ at: '', line: a + 1, end: b, text: lines.slice(a, b).join('\n') });
+  for (const [a, b] of chunks) {
+    const whole = b - a;
+    if (whole <= maxLines) { push(a, b); continue; }   // 自然块再短也独立成块
+    // 超长的块（没有空行的 json、长代码块）：均分成几段，每段行数相近，不剩一两行的尾巴
+    const parts = Math.ceil(whole / maxLines);
+    const size = Math.ceil(whole / parts);
+    for (let s = a; s < b; s += size) push(s, Math.min(b, s + size));
+  }
+  out.forEach((blk, i) => { blk.at = 'p:' + (i + 1); });
+  return out;
+}
+
+/** 块数还是超上限（满是短块的文件：翻倍重切对它无效）：把相邻的块按组并起来，凑到上限以内。
+ *  并进去的空行留在块的 text 里。 */
+function capBlocks(out, lines) {
+  if (out.length <= TEXT_MAX_BLOCKS) return out;
+  const per = Math.ceil(out.length / TEXT_MAX_BLOCKS);
+  const merged = [];
+  for (let i = 0; i < out.length; i += per) {
+    const first = out[i];
+    const last = out[Math.min(i + per, out.length) - 1];
+    merged.push({ at: '', line: first.line, end: last.end,
+                  text: lines.slice(first.line - 1, last.end).join('\n') });
+  }
+  merged.forEach((blk, i) => { blk.at = 'p:' + (i + 1); });
+  return merged;
+}
+
+/**
+ * 把文本切成块：空行分隔；围栏代码块（``` / ~~~）内部是一个整体，哪怕中间有空行；
+ * 单块超过 maxLines 行的按行再切；块数超过 TEXT_MAX_BLOCKS 的把行数翻倍重切。
+ *
+ * **p:N 的 N 是这里切出来的序号**——面板定位、后端 read_document / search_document、
+ * AI 给出的锚点三方共用，而规则只此一处：后端不切，它用的 units 是前端解析后回传的
+ * （doc_store.index_store）。改这里的切法，同一份文件在旧索引里的锚点就全部错位——
+ * revision 没变时后端不会重新要一份，所以别在运行中的版本上改。
+ *
+ * @param {string} text
+ * @param {number} [maxLines]
+ * @returns {{ at: string, line: number, end: number, text: string }[]}
+ */
+export function splitTextBlocks(text, maxLines = TEXT_BLOCK_LINES) {
+  const src = String(text == null ? '' : text);
+  if (!src.trim()) return [];
+  const lines = src.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1].trim()) end -= 1;   // 文件末尾的空行不算
+  let n = Math.max(1, maxLines | 0);
+  let out = cutText(lines, end, n);
+  let prev = out.length;
+  while (out.length > TEXT_MAX_BLOCKS && n < 10240) {
+    n *= 2;
+    out = cutText(lines, end, n);
+    if (out.length === prev) break;       // 块数没少：全是自然块，再翻倍也没用
+    prev = out.length;
+  }
+  return capBlocks(out, lines);
+}
+
+/** 行号（从 1 起）落在哪一块；落在块间的空行上返回 null。 */
+export function blockAtLine(blocks, line) {
+  let lo = 0, hi = blocks.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const b = blocks[mid];
+    if (line < b.line) hi = mid - 1;
+    else if (line > b.end) lo = mid + 1;
+    else return b;
+  }
+  return null;
+}
+
+/** 文本类 units：每块一个单元，锚点前缀 [p:N] 由后端拼（4.2.7）。 */
+export function textUnits(blocks) {
+  return blocks.map(b => ({ at: b.at, text: b.text }));
+}
+
+/**
+ * Markdown 大纲：ATX 标题（# ~ ######），围栏代码块里的 # 行不算。条目的 at 是标题
+ * 所在的那一块（紧凑写法下一个块里有几个标题，它们指向同一块）。Setext 标题
+ * （下一行画 === / ---）不认——AI 写的 md 都是 ATX，而 --- 更多是分隔线。
+ *
+ * **围栏状态跨块连续**。块可能从围栏中间开始：超过 TEXT_BLOCK_LINES 行的代码块被按行
+ * 均分成几段，第二段起开头不在围栏的起始行上。每块各从头判的话，段里的 `# 安装依赖`
+ * 就成了标题——大纲是 open_document 返给 AI 的内容，而 AI 写的技术文档里几十行带 #
+ * 注释的代码块很常见。块按顺序覆盖全文，状态连着走等价于对全文逐行扫。
+ */
+export function markdownOutline(blocks) {
+  const out = [];
+  let fence = '';
+  for (const b of blocks || []) {
+    for (const l of b.text.split('\n')) {
+      const m = fenceOf(l);
+      if (fence) {
+        if (closesFence(m, fence)) fence = '';
+        continue;
+      }
+      const h = HEADING_RE.exec(l);
+      if (h) {
+        const label = l.slice(h[1].length).replace(/\s+#+\s*$/, '').trim().slice(0, 80);
+        if (label) out.push({ label, at: b.at, level: h[1].length });
+        continue;
+      }
+      if (m) fence = m[0];
+    }
+  }
+  return out;
+}

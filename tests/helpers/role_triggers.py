@@ -193,9 +193,10 @@ def t_doc_panel_hook(st, app, client):
     返回 False，不推前端、不等回传（这个进程里没有页面）。"""
     from src.harness import session as hs
     s = _stub_session(hs, "role-behavior-panelhook")
-    exts, images, opener = s._doc_panel_hook()
+    exts, images, named_only, opener = s._doc_panel_hook()
     res = opener(r"D:\fc-no-such-dir\x.pptx") if callable(opener) else None
     return {"panel_hook": {"exts": sorted(exts), "images": sorted(images),
+                           "named_only": sorted(named_only),
                            "opener": callable(opener),
                            "rejected": isinstance(res, tuple) and res[0] is False
                            and "文件不存在" in str(res[1])}}
@@ -442,12 +443,13 @@ def _x_doc_panel_hook(st, app, client):
     from src.harness import session as hs
     s = _stub_session(hs, "role-lack-panelhook")
     s.cwd = st.STATE_DIR                      # 监视拿它当会话目录（沙箱内）
-    exts, images, opener = s._doc_panel_hook()
+    exts, images, named_only, opener = s._doc_panel_hook()
     w = s._doc_watch()
     w.on_tool_use("b1", "Bash", ["fc-lack-probe.pptx"])
     w.on_tool_result("b1", "fc-lack-probe.pptx")
     w.on_result_text("done fc-lack-probe.pptx")
     return {"exts": list(exts), "images": list(images), "opener": callable(opener),
+            "named_only": list(named_only),
             "enabled": w._enabled, "queued": len(w._pending), "thread": w._thread is not None}
 
 

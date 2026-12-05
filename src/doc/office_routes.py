@@ -251,8 +251,11 @@ def api_office_ds_callback():
 
 @office_bp.route("/api/office/read")
 def api_office_read():
-    """a280：Office 查看器读文件（docx/pdf/xlsx）。q=绝对路径。
-    白名单扩展名 + 已登记根内 + 设备名/目录校验。返回原始字节。"""
+    """面板读文件，返回原始字节。q=绝对路径。Office 四种（pptx 另有 aspdf 导出 PDF 的
+    支路）、.doc / .ppt 旧格式（COM 转换后返回）、图片、md / txt / json 都走这里。
+    校验只有三样：绝对路径且是文件、Windows 保留设备名、按分支写死的扩展名白名单与
+    体积上限。**无鉴权，也不限目录**：能向本端口发请求的本地页面都读得到白名单里任意
+    路径的文件——改下面的白名单之前先想清楚这一条。"""
     from src.app_state import reject_win_devpath
     q = request.args.get("path", "") or request.args.get("q", "")
     if reject_win_devpath(q):
@@ -286,6 +289,23 @@ def api_office_read():
             size = os.path.getsize(q)
             if size > 200 * 1024 * 1024:
                 return jsonify({"ok": False, "err": "图片超过 200MB"}), 400
+            with open(q, "rb") as f:
+                return f.read(), 200, {"Content-Type": "application/octet-stream"}
+        except OSError as e:
+            return jsonify({"ok": False, "err": "读取失败: %s" % e}), 400
+    # 2026-12-04 用户令：md / txt / json 也进文档面板（AI 在工具内产出最多的就是 md，
+    # 面板却整类不认）。文本类单独一道上限（doc_store.MAX_TEXT_BYTES——AI 的读取索引
+    # 只收 8MiB 以内的分页文本，再大的面板显示了也读不全；markdown-it 渲染大文本还会把
+    # 主线程卡住）。打开链路那一侧（doc_store.validate_path）引的是同一个常量：这里放宽
+    # 到那边之上，8MB 以上的文件就会「校验通过、面板读不出来」。
+    # 安全面：**本端点无鉴权**。能向本端口发请求的本地页面原本就能读白名单里任意路径的
+    # docx / pdf；放行 txt / json 不新增攻击路径的类别，只是可读的扩展名多了三种——
+    # .json 里常有凭据，改这份名单前先想清楚这一点。
+    if _ext in ("md", "txt", "json"):
+        from src.doc.doc_store import MAX_TEXT_BYTES
+        try:
+            if os.path.getsize(q) > MAX_TEXT_BYTES:
+                return jsonify({"ok": False, "err": "文本文件超过 8MB 上限，请用编辑器打开"}), 400
             with open(q, "rb") as f:
                 return f.read(), 200, {"Content-Type": "application/octet-stream"}
         except OSError as e:

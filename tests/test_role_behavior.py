@@ -156,6 +156,12 @@ def _j_panel_hook(obs, ctx):
         bad.append("类型集合与底表对不上（EXT_KIND 减去面板渲染不了的）：%r" % (d.get("exts"),))
     if d.get("images") != sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE):
         bad.append("图片类型集合不对：%r" % (d.get("images"),))
+    # 「只认点名的」那几种（txt / json：目录扫描那一级不认）要与真源一致，且是面板能
+    # 显示的类型的一部分——钩子多返回一项之后，漏传或传错都会让监视悄悄改变行为
+    if d.get("named_only") != sorted(dt.PANEL_NAMED_ONLY_EXTS):
+        bad.append("只认点名的类型集合不是 doc_tools.PANEL_NAMED_ONLY_EXTS：%r" % (d.get("named_only"),))
+    if not set(d.get("named_only") or ()) <= set(d.get("exts") or ()):
+        bad.append("只认点名的类型里有面板显示不了的：%r" % (d.get("named_only"),))
     if d.get("opener") is not True:
         bad.append("打开入口不可调用：%r" % (d.get("opener"),))
     if d.get("rejected") is not True:
