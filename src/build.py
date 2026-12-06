@@ -112,9 +112,57 @@ def _ensure_doc_tools_cached(kinds):
                          "输出；联网后重跑即可，禁止发布" % rc)
 
 
+def _ensure_bundled_runtime():
+    """打包前把随安装包自带的运行时（Node.js / npm）备好（2026-12-05 用户令「安装包里
+    自带 npm」）。跑 tools/fetch_runtime.py：已经好且版本与依赖清单一致就跳过；没好就
+    下载（国内镜像在前、官方兜底）、核对官方校验值、解到工程根 runtime\\node\\。
+    做完还不行就停——不出一个首启连 Node 都没有的包。测试身份下只跳过，不下载。"""
+    if _test_identity():
+        print("[Node 运行时] 检测到测试身份（设了 FC_TEST_CHILD 或 FC_STATE_DIR）：跳过打包前的"
+              "自动备齐。自己的终端里正式打包请先清掉这两个环境变量")
+        return
+    script = os.path.join(BASE, "tools", "fetch_runtime.py")
+    if not os.path.isfile(script):
+        raise SystemExit("[发布守卫] 找不到 tools/fetch_runtime.py，确认不了随安装包自带的 "
+                         "Node 运行时，禁止发布")
+    rc = subprocess.run([sys.executable, script], cwd=BASE).returncode
+    if rc != 0:
+        raise SystemExit("[发布守卫] 随安装包自带的 Node 运行时没能自动备好（退出码 %s）——"
+                         "原因见上面的输出；联网后重跑即可，禁止发布" % rc)
+
+
+def _check_bundled_runtime(app_dir):
+    """发布守卫：随安装包自带的运行时在包里、完整、版本与依赖清单一致，而且没被
+    PyInstaller 平铺到 _internal\\ 顶层（平铺的后果见 spec 里 docenv 那段注释）。"""
+    from src.res import catalog
+    _int = os.path.join(app_dir, "_internal")
+    node_dir = os.path.join(_int, "runtime", "node")
+    need = [os.path.join(node_dir, "node.exe"), os.path.join(node_dir, "npm.cmd")]
+    miss = [os.path.relpath(p, _int) for p in need if not os.path.isfile(p)]
+    if miss:
+        raise SystemExit("[发布守卫] 包里没有随安装包自带的 Node 运行时（缺 %s）——上面的"
+                         "自动备好没有成功，原因见输出；联网后重跑即可，禁止发布" % "、".join(miss))
+    leak = [n for n in ("node.exe", "npm.cmd", "npm", "npx") if os.path.exists(os.path.join(_int, n))]
+    if leak:
+        raise SystemExit("[发布守卫] Node 运行时的文件被平铺到了 _internal\\ 顶层：%s ——"
+                         "spec 里 runtime 不能放进 Analysis(datas=…)，禁止发布" % "、".join(leak))
+    want = "v" + catalog.get("node")["version"]
+    try:
+        out = subprocess.run([need[0], "--version"], capture_output=True, text=True,
+                             timeout=60).stdout.strip()
+    except Exception as e:
+        raise SystemExit("[发布守卫] 包里的 node.exe 跑不起来（%r），禁止发布" % e)
+    if out != want:
+        raise SystemExit("[发布守卫] 包里的 Node 是 %s，依赖清单登记的是 %s ——重跑打包让它"
+                         "自动换成清单里的版本，禁止发布" % (out or "(没有输出)", want))
+    print("[发布守卫] 随包的 Node 运行时在场（%s）" % out)
+
+
 def build():
     # 文档运行时随安装包自带，包里必须有（D29）：缺了或过期就在这里自动备好
     _ensure_docenv_for_packaging()
+    # 随包的 Node.js / npm 同理（2026-12-05 用户令「安装包里自带 npm」）
+    _ensure_bundled_runtime()
     # 发行版（tools/editions.py）：不设 FC_EDITION = 内部版；打包.bat 选 3 设 public。
     # 拼错的值在这里就停——静默当成内部版，打出来的「对外版」就带着内网功能。
     # （test_doc_probes 钉着上一句必须是 build() 的第一件事，所以排在它后面）
@@ -213,6 +261,8 @@ def build():
                 raise SystemExit("[发布守卫] 包里的 docenv 带 %s（旧版制作脚本的产物），"
                                  "会劫持裸 python ——请重跑 tools/build_docenv.py 后重新打包，"
                                  "禁止发布" % _n)
+        # 4) 随安装包自带的运行时（Node.js / npm）：在、完整、版本对、没被平铺
+        _check_bundled_runtime(app_dir)
         print("[发布守卫] web 在场；webview/pythonnet/clr_loader 均未混入")
         sz = sum(os.path.getsize(os.path.join(r, f))
                  for r, _, fs in os.walk(app_dir) for f in fs) / 1024 / 1024

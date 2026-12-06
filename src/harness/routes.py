@@ -58,13 +58,24 @@ def harness_connect():
                         "scheme": s.scheme or ""})
     # 新会话
     new_sid = uuid.uuid4().hex
-    s = HarnessSession(new_sid, cwd=cwd, model=model,
+    # 多方案并存（用户令 2026-12-06）：新建时就可以指定「哪个方案的哪个模型」；
+    # 给了 conn 或 model 就对到方案模型表里的那一条（不在表里直接拒，不起进程）
+    _conn = (data.get("conn") or "").strip() or None
+    _prof = _entry = None
+    if _conn or model:
+        _prof, _entry, _err = _pick_model(_conn, model)
+        if _err:
+            return jsonify({"ok": False, "err": _err}), 400
+        model = _entry["id"]
+        _conn = str(_prof.get("name") or "") or None
+    s = HarnessSession(new_sid, cwd=cwd, model=model, conn=_conn,
                        permission=(data.get("permission") or "").strip() or None,
                        think=(data.get("think") or "").strip() or None)
-    # v3.5.98：新会话打上当前 API 方案名（跨方案发消息拦截的档案依据）
+    # v3.5.98：新会话打上当前 API 方案名（跨方案发消息拦截的档案依据）。
+    # 多方案并存：conn 为空 = 默认方案，名字仍然是 active 那一个
     try:
         from src.harness.claude_default import active_scheme_name
-        s.scheme = active_scheme_name() or None
+        s.scheme = (_conn or active_scheme_name()) or None
     except Exception:
         pass
     try:
@@ -75,7 +86,47 @@ def harness_connect():
     with _sessions_lock:
         _sessions[new_sid] = s
     return jsonify({"ok": True, "port_id": s.port_id, "sid": s.sid, "kind": "harness",
-                    "cwd": s.cwd, "model": s.model, "title": s.title})
+                    "cwd": s.cwd, "model": s.model, "conn": s.conn or "", "title": s.title})
+
+
+def _pick_model(conn, model):
+    """把「方案名 + 模型名」对到方案模型表里的那一条（多方案并存）。
+    返回 (方案记录, 模型条目, 错误)；出错时前两个是 None。
+
+    conn 给了：必须是那个方案里的模型。
+    conn 没给：在所有方案里找——恰好在一家里就是它；好几家都有（同名模型）就要求
+    说清楚是哪家（模型名是各家私有的，定不了端点）；一家都没有就是这个模型不存在。
+    model 为空：取那个方案（没给就是默认方案）的默认模型。"""
+    from src.harness import launch_cfg as _lc
+    model = (model or "").strip()
+    if conn:
+        prof = _lc.find_profile(conn)
+        if prof is None:
+            return None, None, "方案「%s」不存在（可能已被删除），请刷新页面" % conn
+        target = model or _lc.default_model(prof)
+        ent = _lc.catalog_entry(prof, target) if target else None
+        if ent is None:
+            return None, None, "模型「%s」不在方案「%s」里" % (target, conn)
+        return prof, ent, ""
+    if not model:
+        prof = _lc.find_profile(_lc.active_name())
+        target = _lc.default_model(prof) if prof else ""
+        ent = _lc.catalog_entry(prof, target) if (prof and target) else None
+        if ent is None:
+            return None, None, "还没有可用的模型——先到设置 → API 配置里连接一家"
+        return prof, ent, ""
+    hits = []
+    for prof in _lc._profiles().get("profiles") or []:
+        if not isinstance(prof, dict):
+            continue
+        ent = _lc.catalog_entry(prof, model)
+        if ent is not None:
+            hits.append((prof, ent))
+    if not hits:
+        return None, None, "没有模型「%s」——先到设置 → API 配置里把它加进某个方案" % model
+    if len(hits) > 1:
+        return None, None, "有好几个方案都有模型「%s」，请从模型菜单里选具体是哪一家的" % model
+    return hits[0][0], hits[0][1], ""
 
 # ---- from claude_harness.py:2602 (harness_ask_reply) ----
 
@@ -549,7 +600,7 @@ def harness_rescue():
     # 进程必须先杀（与 /rewind 同因）：CLI 在写同一 jsonl 时截断会丢快照后
     # 的新行，Windows 下恰持句柄时 os.replace 抛 PermissionError
     s.kill_proc(quiet=True)
-    s.last_result = None
+    s.invalidate_ctx_usage()        # 回退 / 裁剪改写了上下文：读数与实报一并作废
     try:
         s._turn_id = ""
     except Exception:
@@ -616,7 +667,7 @@ def harness_rewind():
     # Windows 下 CLI 恰持句柄时 os.replace 抛 PermissionError → 路由裸奔
     # 出 500 HTML（违反全路由 JSON 错误形态）。先杀，截断失败也返回 400
     s.kill_proc(quiet=True)
-    s.last_result = None                     # 用量缓存失效（守卫/窗口判定重算）
+    s.invalidate_ctx_usage()                  # 用量读数与实报窗口作废（守卫/窗口判定重算）
     # a147（深攻 P2）：quiet 杀吞 exit/turn_error → _turn_id 悬挂会让
     # _reconcile_live 恒判 busy（末组头假「工作中」）且下回合 send 复用旧
     # tid 不发 turn_started——随杀即清
@@ -724,6 +775,24 @@ def harness_queue_act():
 # ---- from claude_harness.py:2920 (harness_ctx) ----
 
 
+def _compact_lines(s, window):
+    """会话生效的压缩基准（窗口的百分之几；方案没设 = 90）与预警线（窗口的百分比）。
+    前端的圆环 / 胶囊 / 侧栏详情变橙都按这一对算——方案自己设了压缩阈值时，预警线要
+    落在压缩线前面（收尾审计 2026-12-06）。方案读不到就按 90 算预警线。"""
+    try:
+        from src.harness import launch_cfg as _lc
+    except Exception:
+        return 90, 80
+    try:
+        base = _lc.compact_base(s._session_profile()) if s is not None else None
+    except Exception:
+        base = None
+    try:
+        return (base if base else 90), int(_lc.warn_pct(window, base))
+    except Exception:
+        return (base if base else 90), 80
+
+
 @harness_bp.route("/ctx")
 def harness_ctx():
     """上下文用量（v2.20 兜底数据源）。取值逻辑见 _session_ctx_used。"""
@@ -731,8 +800,10 @@ def harness_ctx():
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     if not s.session_id:
+        _cp, _wp = _compact_lines(s, 0)
         return jsonify({"ok": True, "used": 0, "window": 0, "sid": s.sid,
-                        "usedSource": "none", "overWindow": False})
+                        "usedSource": "none", "overWindow": False,
+                        "compactPct": _cp, "warnPct": _wp})
     used, window, compacted = _session_ctx_used(s)
     # v4.1：window 走完整判定链（_session_ctx_window：settings.json 的
     # CLAUDE_CODE_MAX_CONTEXT_TOKENS → 网关实报 → 模型名 → 兜底）。
@@ -754,14 +825,19 @@ def harness_ctx():
     # a264（用户定调）：窗口选择器退役——窗口只走自动链，不回传覆盖值
     # v4.1.0-a590（审计 P2-4）：usedSource 区分「jsonl 真值」与「last_result 兜底」
     # ——跨方案后 used 可能合法超过当前窗口（大窗切小窗），前端据此不再
-    # 把合法超窗当坏数据整帧丢弃；overWindow 给出与容量拦截同口径的预警线。
+    # 把合法超窗当坏数据整帧丢弃。overWindow = 与容量拦截同口径的那条线
+    # （已用 ≥ 窗口 × 97%）——前端目前不读它（会话卡的预警线由 _hgWarnPct 按窗口
+    # 自己算），留给读这个接口的别的调用方。对抗审计 2026-12-06：原注释把它写成
+    # 「前端据此预警」，与前端实际读的字段不符
     _src = getattr(s, "_ctx_used_source", "none")
     _over = bool(used and window and used >= int(window * 0.97))
+    _cp, _wp = _compact_lines(s, window)
     return jsonify({"ok": True, "used": used, "window": window, "sid": s.sid,
                     "badMax": bad_max,
                     "usedSource": _src,
                     "overWindow": _over,
                     "compacted": compacted,
+                    "compactPct": _cp, "warnPct": _wp,
                     "model": s.model or available_models().get("default") or ""})
     # 2026-11-24（用户令）：原「sysTok / mcpTok」两项**去掉**。它们不是量出来
     # 的：sysTok = 我们自己注入的系统提示词字符数 ÷ 3（Claude Code 真正的
@@ -777,37 +853,69 @@ def harness_ctx():
 def harness_set_model():
     """会话内切模型（v2.20 强需求：不再要求新建会话）。
 
-    claude 进程的 --model 是启动参数，活进程改不了——做法是 quiet 杀掉 +
+    claude 进程的 --model 与端点配置都是启动参数，活进程改不了——做法是 quiet 杀掉 +
     --resume 同一 session_id 重启：上下文连续，新模型下次回复即生效。
     引导词随 start() 按新模型重新生成（多模态直读/识图转交口径跟着变）。
-    前端收 model_switched 事件渲染分割线。"""
+    前端收 model_switched 事件渲染分割线。
+
+    多方案并存（用户令 2026-12-06）：可以切到**任一方案的任一模型**——新进程的端点、
+    密钥、档位、窗口按新的「方案 · 模型」重新下发（launch_cfg）。body: {sid, model, conn?}
+      conn   模型属于哪个方案；不给就在所有方案里找唯一有这个模型的那个（_pick_model）
+
+    切换前看一眼容量：会话已用上下文放不进目标模型的窗口就不切（409，带 used /
+    window），前端引导「先压缩再切」。硬切过去进程起得来，但第一条消息必被容量拦截，
+    用户还得再切回来。"""
+    from src.harness import launch_cfg as _lc
     data = request.get_json(force=True, silent=True) or {}
     sid = (data.get("sid") or "").strip()
     model = (data.get("model") or "").strip() or None
+    conn = (data.get("conn") or "").strip() or None
     s = _get_or_create(sid)
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     if s.busy:
-        return jsonify({"ok": False, "err": "claude 正在回复中，回复结束后再切模型"}), 409
-    # 注：不在此拦「超窗切小模型」——切 API 方案时模型是被快照强制带过去的，
-    # 拦不住；超窗的兜底在 send_message（发了必 400，直接拒发并提示出路）。
-    if model == s.model:
-        return jsonify({"ok": True, "model": s.model})
-    s.model = model
-    # v4.1.0-a590（审计 P2-6）：记来源——用户手选。同方案内改窗口等配置导致指纹
-    # 变化时，_reconcile_model_with_live 不会把手选模型静默改回默认。
+        return jsonify({"ok": False, "err": "AI 正在回复中，回复结束后再切模型"}), 409
+    prof, ent, err = _pick_model(conn, model)
+    if err:
+        return jsonify({"ok": False, "err": err}), 400
+    target = ent["id"]
+    target_conn = str(prof.get("name") or "") or None
+    from src.harness.claude_default import active_scheme_name
+    _cur_conn = (s.conn or "").strip() or active_scheme_name()
+    if _cur_conn == (target_conn or "") and _lc.same_model(s.model, target):
+        # 已经在用它：幂等返回（也让「切回当前模型」不被下面的容量预检拦住）
+        return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
+                        "window": _session_ctx_window(s)})
+    target_win = int(_lc.model_window(prof, target) or 0)
+    used, _w, _c = _session_ctx_used(s) if s.session_id else (0, 0, False)
+    if used > 0 and target_win > 0 and used >= int(target_win * 0.97):
+        return jsonify({
+            "ok": False, "over": True, "used": used, "window": target_win,
+            "model": target, "conn": target_conn or "",
+            "err": "本会话已用上下文约 %s，放不进模型「%s」的 %s 窗口——先 /compact 压缩再切，"
+                   "或换一个大窗口的模型" % (_lc.window_tag(used), target,
+                                          _lc.window_tag(target_win))}), 409
+    s.model = target
+    s.conn = target_conn
+    # v4.1.0-a590（审计 P2-6）：记来源——用户手选。
     s.model_origin = "user"
     s.live_model = None   # v2.27.21：旧实报随模型切换作废，start 按新 model 注入
     # 旧模型的 modelUsage.contextWindow 必须一起作废：否则坏数据阈值
     # （max(settings, 实报)）与「settings 未配时的显示分母」都沿用旧模型
     #（1M 模型切到 256K 后阈值仍按 1M，累计口径的坏数据不再被归零）
     s.last_result = None
+    # 进程是我们自己杀的，就得由我们拉回来——刚起、还没拿到 claude 会话号的会话也一样
+    # （收尾审计 2026-12-06：原来没有会话号就不拉，会话就此死透，下一条消息被「会话已
+    # 失效」挡回；配置热更那几处早就是 fresh=True，这里同款）。本来就不在跑的闲置会话
+    # 仍只在有会话号可续时才拉：切模型只是记账，不替用户把进程起来
+    _was_alive = s.alive
     if s.alive:
         s.kill_proc(quiet=True)          # 吞 exit：计划内重启不弹「进程已结束」
-    if s.session_id:
-        s.revive_if_dead()               # 失败无妨：下次 send 前仍会 revive
+    if _was_alive or s.session_id:
+        s.revive_if_dead(fresh=True)     # 失败无妨：下次 send 前仍会 revive
+    s.scheme = target_conn or s.scheme
     s.sync_meta()
-    # v3.5.285（用户铁令「切模型必须确保提示词换对，不再出此类问题」）：
+    # v3.5.286（用户铁令「切模型必须确保提示词换对，不再出此类问题」）：
     # 切换即把新模型的识图口径显性写进对话流（进转写=进上下文）——盖掉
     # 历史里旧模型时代的 analyze_image 调用惯性（resume 保留的历史会让
     # 新模型模仿旧工具调用，实测连环触发不存在的工具）
@@ -815,7 +923,7 @@ def harness_set_model():
     # 一份迟早漂移，导致模型收到的口径与工具列表不符）
     try:
         from .session import _vision_note_for
-        _way = _vision_note_for(model)
+        _way = _vision_note_for(s.model)
         # v3.5.286：真注入标记——emit 只进前端事件流（模型看不到），首条
         # 消息前置声明才进 CLI jsonl 上下文；两路并存（前端即时可见+模型
         # 首条消息起知情）
@@ -823,11 +931,12 @@ def harness_set_model():
             s._model_switch_note = _way
             s.emit({"kind": "sysnote",
                     "text": "[模型切换] 已切换到 %s。识图方式：%s。"
-                            % (model or "默认模型", _way)})
+                            % (s.model or "默认模型", _way)})
     except Exception:
         pass
-    s.emit({"kind": "model_switched", "text": model or "默认模型"})
-    return jsonify({"ok": True, "model": s.model})
+    s.emit({"kind": "model_switched", "text": s.model or "默认模型"})
+    return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
+                    "window": _session_ctx_window(s)})
 
 
 # ---- v4 投影流（2026-10-20 归一重构批B；REBUILD-PLAN-ZCODE.md） ----
@@ -1245,6 +1354,8 @@ def harness_sessions():
                       "alive": alive, "busy": busy, "busy_since": busy_since,
                       "ask_pending": pending.get(sid, ""),
                       "bg_shells": bgshells.get(sid) or [],
+                      # 多方案并存：会话选的模型属于哪个方案（空 = 默认方案）
+                      "conn": m.get("conn") or "",
                       "scheme": m.get("scheme") or ""})   # 会话**最近一次运行**的方案名（前端标注用；v4.1.0-a590 起非拦截依据）
     items.sort(key=lambda x: -x["last_active"])
     _cur_scheme = ""
@@ -1263,6 +1374,8 @@ def harness_sessions():
     # 上次运行方案的快照窗口 → 当前方案窗口。
     try:
         from src.harness.claude_default import profile_ctx_window as _pw
+        from src.harness import launch_cfg as _lc
+        from .session import _live_ctx_used as _clu
         from .session import _session_ctx_window as _sw
         with _sessions_lock:
             objs = dict(_sessions)
@@ -1276,19 +1389,42 @@ def harness_sessions():
                 except Exception:
                     win = 0
             if not win:
-                # 活对象不在（被 GC 回收过）：用该会话**上次运行方案**的窗口。
-                # 元数据里没有窗口字段（从没落过盘），不能读 it["ctxWindow"]
-                # ——v4.1.0-a608 审计：原写法读的正是本循环后几行才生成的键，死代码。
-                win = int(_pw(it.get("scheme")) or 0)
+                # 活对象不在（被 GC 回收过）：按会话档案算——它选的「方案 · 模型」
+                # （多方案并存：窗口是那个模型的，不再是「当前方案」的）
+                try:
+                    win = int(_lc.window_of_meta(it) or 0)
+                except Exception:
+                    win = 0
             if not win:
-                # 连方案快照都读不到：退当前方案窗口（它下次就跑在当前方案下）
+                # 连档案都对不上（方案已被删）：退当前方案窗口（它下次就跑在当前方案下）
                 win = int(_cur_win or 0)
             it["ctxWindow"] = win
             it["schemeWindow"] = _pw(it.get("scheme"))
+            # 变橙的预警线随会话走：方案自己设了压缩阈值（比如 75）时预警线落在它前面
+            # 5 个点，不然用量在预警亮起之前就被自动压缩归零（收尾审计 2026-12-06）。
+            # 会话卡徽章读这一项；圆环 / 胶囊 / 侧栏详情经 /ctx 读当前会话的那一对
+            try:
+                _cb = (_lc.compact_base(s._session_profile()) if s is not None
+                       else _lc.compact_base_of_meta(it))
+            except Exception:
+                _cb = None
+            it["compactPct"] = _cb if _cb else 90
+            it["warnPct"] = int(_lc.warn_pct(win, _cb))
+            # 多方案并存：已用量的便宜读数——只看内存里实时链记的最近一次主链请求
+            # 输入侧（session._live_ctx_used），不读转写（列表每 10 秒轮询一次，读盘
+            # 的权威值走 /ctx 与发送前的守卫）。给会话卡「窗口快满了」的预警用；
+            # 没有活对象、读不到、或读数超过窗口都是 0 = 不预警。
+            # 2026-12-06（用户实锤「容量卡假满」）：原来读上次 result 的 usage——
+            # 那是整回合各次请求的累加值，会话卡跟着假预警
+            used = _clu(s) if s is not None else 0
+            it["ctxUsed"] = used if 0 < used <= win else 0
     except Exception:
         for it in items:
             it.setdefault("schemeWindow", 0)
             it.setdefault("ctxWindow", 0)
+            it.setdefault("ctxUsed", 0)
+            it.setdefault("compactPct", 90)
+            it.setdefault("warnPct", 80)
     return jsonify({"ok": True, "sessions": items, "scheme": _cur_scheme,
                     "schemeWindow": _cur_win})
 
@@ -2052,12 +2188,31 @@ def harness_recover():
 
 @harness_bp.route("/models")
 def harness_models():
+    """模型清单。多方案并存（用户令 2026-12-06）：groups 按方案分组，列出所有已填方案
+    的模型——任一会话可以切到任一方案的任一模型。
+
+    旧字段留给还在用它们的读者：models（扁平名单）与 mm（多模态名单）现在是全部方案
+    的并集，default 仍是默认方案的主模型名。没有方案时与原来完全一样。"""
+    from src.harness import launch_cfg as _lc
     d = available_models()
     # v2.19：附带多模态名单（前端下拉打 👁 标记；判定口径同 start() 注入）
     # v2.28.1：mm_mcp 字段退役——非真多模态一律走 MCP（默认态），无需枚举
-    return jsonify({"ok": True, "models": d.get("models", []),
+    groups = _lc.model_catalog()
+    flat, mm = [], []
+    for g in groups:
+        for m in g["models"]:
+            if m["id"] not in flat:
+                flat.append(m["id"])
+    if flat:
+        mm = [m for m in flat if _model_is_multimodal(m)]
+    else:
+        flat = d.get("models", [])
+        mm = [m for m in flat if _model_is_multimodal(m)]
+    return jsonify({"ok": True, "models": flat,
                     "default": d.get("default"),
-                    "mm": [m for m in d.get("models", []) if _model_is_multimodal(m)]})
+                    "mm": mm,
+                    "groups": groups,
+                    "active": _lc.active_name()})
 
 # ---- from claude_harness.py:3751 (harness_mcp_list) ----
 
@@ -2216,7 +2371,6 @@ def harness_set_vision():
                                    "base_url", "api_key",
                                    "mm_extra", "mm_user")):
         return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
-    old = _vision_load()
     cfg = {
         "enabled": bool(data.get("enabled", False)),
         "model": str(data.get("model") or "").strip(),
@@ -2226,25 +2380,27 @@ def harness_set_vision():
         "base_url": str(data.get("base_url") or "").strip(),
         "api_key": str(data.get("api_key") or "").strip(),
     }
-    # v2.25：mm_extra（多模态手补名单）随保存一起落盘——旧实现重建 cfg 时
-    # 没带这个字段，_vision_save 整体覆盖后用户配过的名单被静默清空
+    # v2.25：mm_extra（多模态手补名单）、v3.5.31：mm_user（用户人工判定表 {模型名: bool}，
+    # 判定链最高优先级——用户实锤「探测抽风把多模态判 false，眼见为实优先」）。带了才是
+    # 整表替换（面板是全量表编辑）；**没带就不进保存内容，盘上的现值保留**。
+    # 原先没带时拿锁外读到的旧快照整键写回：与向导 / 方案模型表那两个「锁内只改几个
+    # 模型名」的写方一前一后，别人刚写进去的被这份旧快照盖掉（对抗审计 2026-12-06 W1
+    # 修了那两个写方，收尾审计指出这里是换了个写方的同一个毛病）
     mm = data.get("mm_extra")
     if isinstance(mm, list):
         cfg["mm_extra"] = [str(x).strip() for x in mm if str(x).strip()]
-    else:
-        cfg["mm_extra"] = list(old.get("mm_extra") or [])
-    # v3.5.31：mm_user（用户人工判定表 {模型名: bool}）——最高优先级压过
-    # 探测缓存/正则/名单（用户实锤「探测抽风把多模态判 false，眼见为实优先」）。
-    # 未提交保旧值；提交则整表替换（面板是全量表编辑）
     mu = data.get("mm_user")
     if isinstance(mu, dict):
         cfg["mm_user"] = {str(k).strip().lower(): bool(v)
                           for k, v in mu.items() if str(k).strip()}
-    else:
-        cfg["mm_user"] = dict(old.get("mm_user") or {})
     ok, err = _vision_save(cfg)
     if not ok:
         return jsonify({"ok": False, "err": err or "写入失败"}), 500
+    if "mm_extra" not in cfg or "mm_user" not in cfg:
+        # 回给前端的仍是完整的一份：没带的两个键补上盘上的现值
+        _now = _vision_load()
+        cfg.setdefault("mm_extra", list(_now.get("mm_extra") or []))
+        cfg.setdefault("mm_user", dict(_now.get("mm_user") or {}))
     # v3.5.101：同步激活方案快照的识图用户配置子集（对称 harness_set_roles
     # 的 roles 同步——面板保存只写 config，快照不跟的话来回切方案时 apply
     # 用旧值写回，改动被打回）。失败不阻断保存——sync_err 带回前端告警。
@@ -2285,25 +2441,56 @@ def harness_roles_info():
     mode——当前形态（v3.5.0 三档精确匹配：实跑模型名归一化后命中哪档
     即哪形态；light 轻主力直干+双代理 / mid 中主力直干+审核兜底 / heavy
     最信任档直干+派发自由零强制；未匹配兜 mid）。roles 为配置全量（含遗留键透传）；
-    附 models/default_model 供配置面板下拉用。"""
+    附 models/default_model 供配置面板下拉用。
+
+    多方案并存（用户令 2026-12-06）：?sid= 的会话在别的方案上，或 ?name= 指了一个
+    非默认的方案，就按那一家算——resolved / mode 是它的；roles 里的模型键取那一家
+    方案快照的（开关、分级线、audit_mode 仍是全局的）；models / default_model 是
+    它的模型表；subagent = 通用子代理实际会用的模型。默认方案或不带参数 = 原来的
+    行为。"""
     from .roles import (resolve_tier_models, resolve_agent_models,
-                                roles_cfg, roles_mode)
+                        roles_cfg, roles_mode, role_scope)
+    from src.harness import launch_cfg as _lc
+    _sid = str(request.args.get("sid") or "").strip()
+    _name = str(request.args.get("name") or "").strip()
+    _s = _eff = None
+    if _sid:
+        from .consts import _sessions
+        _s = _sessions.get(_sid)
+        if _s:
+            try:
+                _eff = _s._eff_model()
+            except Exception:
+                _eff = None
+    scope = models = default_model = None
+    try:
+        if _s is not None:
+            scope = _s._role_scope()
+            if scope is not None:
+                models, default_model = scope["models"], (_eff or "")
+        elif _name and not _lc.is_default_conn(_name):
+            prof = _lc.find_profile(_name)
+            if prof is not None:
+                scope = role_scope(prof, _lc._snapshot_env(prof))
+                models, default_model = scope["models"], _lc.default_model(prof)
+    except Exception:
+        scope = None
+    if scope is not None:
+        li, mi, hv = resolve_tier_models(scope=scope)
+        dmr, rmr = resolve_agent_models(scope=scope)
+        return jsonify({"ok": True, "roles": dict(scope["cfg"]),
+                        "mode": roles_mode(_eff or default_model, scope),
+                        "resolved": {"light": li, "mid": mi, "heavy": hv,
+                                     "designer": dmr, "reviewer": rmr,
+                                     "subagent": scope.get("subagent") or ""},
+                        "models": models, "default_model": default_model,
+                        "name": (_s.conn if _s is not None else _name) or ""})
     li, mi, hv = resolve_tier_models()
     dmr, rmr = resolve_agent_models()
     # v3.5.3（用户实锤「用 glm-5.3 显示轻主力」）：mode 判定对象错位——旧
     # 取方案默认模型，会话实跑与 default 不同时显示与行为分裂（引导词/
     # agents 安装走实跑是对的）。带 sid 且会话在跑：按 _eff_model（CLI
     # 实报名优先）判定；无 sid/找不到会话回退方案默认
-    _eff = None
-    _sid = str(request.args.get("sid") or "").strip()
-    if _sid:
-        from .consts import _sessions
-        s = _sessions.get(_sid)
-        if s:
-            try:
-                _eff = s._eff_model()
-            except Exception:
-                _eff = None
     try:
         mode = roles_mode(_eff or available_models().get("default"))
     except Exception:
@@ -2324,7 +2511,16 @@ def harness_agent_models():
     Task 起跑时显示子代理用什么模型。读不到 model 的条目不出现在映射里
     （内置代理 Explore/Plan 等没有定义文件——前端标注「主链模型」）。
     实跑模型以子代理 assistant 事件的 message.model 为准（网关映射后可能与
-    frontmatter 不同），本接口只管起跑时的预显示。只读、无缓存（目录极小）。"""
+    frontmatter 不同），本接口只管起跑时的预显示。只读、无缓存（目录极小）。
+    多方案并存：?sid= 的会话在别的方案上时，它的角色定义随进程注入（--agents），
+    不在 ~/.claude/agents/ 里——按那个会话实际注入的「角色 → 模型」答。"""
+    _sid = str(request.args.get("sid") or "").strip()
+    if _sid:
+        from .consts import _sessions
+        _s = _sessions.get(_sid)
+        if _s is not None and getattr(_s, "_injected_agents", None):
+            return jsonify({"ok": True, "agents": dict(_s._injected_agents),
+                            "injected": True})
     agents = {}
     try:
         import glob as _g
@@ -2371,14 +2567,26 @@ def harness_set_roles():
     开关一致：模型池/分级线出现在引导词里 → 指纹热更下条消息换词重启
     + agents 重生成；audit_mode 在回合结算时读盘，即时生效。写盘前过
     clamp_role_limits 交叉校验 l1_max_lines ≤ l2_max_lines（超线 clamp
-    到 l2，不 400——回显在响应 clamped 键）。"""
+    到 l2，不 400——回显在响应 clamped 键）。
+
+    多方案并存（用户令 2026-12-06）：body 带 name 且是别的方案 → 只改那一家方案
+    快照里的角色模型（designer / reviewer / 三档 / subagent_model 通用子代理，值得
+    在它的模型表里），不碰全局 config——用着它的会话下次发送时换新定义；开关、
+    分级线、audit_mode 是所有方案共用的，不带 name（或 name 是默认方案）时走
+    下面的默认流程。"""
     from .roles import update_roles_cfg, clamp_role_limits, roles_cfg
     data = request.get_json(force=True, silent=True) or {}
+    # 多方案并存：改的是别的方案的角色模型
+    _name = str(data.get("name") or "").strip()
+    if _name:
+        from src.harness import launch_cfg as _lc
+        if not _lc.is_default_conn(_name):
+            return _set_roles_of_profile(_name, data)
     patch = {}
     if "enabled" in data:
         patch["enabled"] = bool(data.get("enabled"))
     for k in ("designer_model", "reviewer_model", "light_model",
-              "mid_model", "heavy_model",
+              "mid_model", "heavy_model", "subagent_model",
               "executor_model", "coder_model"):
         if k in data:
             patch[k] = str(data.get(k) or "").strip()
@@ -2427,6 +2635,44 @@ def harness_set_roles():
             resp["synced"] = _rn
     except Exception as _e:
         resp["sync_err"] = "方案快照同步失败：%s——切方案可能还原本次修改" % _e
+    return jsonify(resp)
+
+
+def _set_roles_of_profile(name, data):
+    """三角色面板改一个非默认方案（多方案并存）：只收模型键，值必须是这一家模型表
+    里的（表外的名字每次派发都撞 400）。开关 / 审计模式 / 分级线是所有方案共用的
+    全局配置，出现在这里就报错指路，不静默丢弃。"""
+    from src.harness import launch_cfg as _lc
+    from src.harness.claude_default import update_profile_roles
+    from .roles import SCOPE_MODEL_KEYS
+    prof = _lc.find_profile(name)
+    if prof is None:
+        return jsonify({"ok": False, "err": "方案「%s」不存在（可能已被删除），请刷新页面" % name}), 404
+    patch, bad = {}, []
+    for k in SCOPE_MODEL_KEYS:
+        if k not in data:
+            continue
+        v = str(data.get(k) or "").split("[")[0].strip()
+        if v and _lc.catalog_entry(prof, v) is None:
+            bad.append("「%s」%s" % (v, k))
+        patch[k] = v
+    if bad:
+        return jsonify({"ok": False,
+                        "err": "%s 不在方案「%s」的模型表里——子代理只能用这一家的模型"
+                               % ("、".join(bad), name)}), 400
+    others = [k for k in data
+              if k not in SCOPE_MODEL_KEYS and k not in ("name", "executor_model", "coder_model")]
+    if others:
+        return jsonify({"ok": False,
+                        "err": "开关、审计模式与分级线是所有方案共用的——请在默认方案那一页改"
+                               "（%s）" % "、".join(sorted(others))}), 400
+    if not patch:
+        return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
+    ok, err = update_profile_roles(name, patch)
+    if not ok:
+        return jsonify({"ok": False, "err": err or "写入失败"}), 500
+    resp = {"ok": True, "name": name}
+    resp.update(patch)
     return jsonify(resp)
 
 # ---- from claude_harness.py:4118 (harness_skills) ----

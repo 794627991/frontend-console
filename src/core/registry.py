@@ -434,7 +434,13 @@ _BOOT_HOOKS_RUN: set = set()
 
 def register_boot_hook(name: str, fn, delay: float = 0.0) -> None:
     """登记一个启动后置钩子：fn() 在 start_boot_hooks() 之后约 delay 秒被调
-    （守护线程）。同名重复登记 = 覆盖（模块重载 / 测试里换桩）。"""
+    （守护线程）。同名重复登记 = 覆盖（模块重载 / 测试里换桩）。
+
+    **谁调 start_boot_hooks 决定你的钩子会不会执行**：默认的双进程形态下只有
+    worker_app.main 调它（server.py 只在单进程形态、且 FC_APP_BOOT=1 时调）。所以只有
+    worker 进程会导入的模块登记的钩子才会跑；主进程侧的域（process="main"）登记的
+    钩子永远不会执行——那种域要在启动后自动做事，得自己另找发起方（资源域的首启
+    自动准备就是由前端页面加载发起、门守在接口层）。"""
     if not callable(fn):
         raise TypeError("register_boot_hook 要一个可调用对象")
     _BOOT_HOOKS[:] = [h for h in _BOOT_HOOKS if h[0] != name]

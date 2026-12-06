@@ -39,18 +39,21 @@ Claude Code 重试代理核心（无 curses，Windows/Linux 通吃）。版本�
     POST /__proxy/shutdown  -> 优雅关闭
 """
 
+import hmac
 import http.client
 import http.server
 import json
 import logging
 import os
 import random
+import re
 import select
 import socket
 import socketserver
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 log = logging.getLogger("claude_proxy_core")
 
@@ -59,6 +62,27 @@ HOP_BY_HOP = {
     "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
 }
 CONTROL_PREFIX = "/__proxy/"
+
+# ---- 按方案路由（多方案并存）------------------------------------------
+# 入口地址带方案标签：/r/<标签>/<余下路径>。每个会话进程拿到的入口带着自己所属方案的
+# 标签，代理逐请求把这一家的端点与密钥换上再转发——没有全局「当前上游」，多个会话
+# 同时各用各家、会话切换时代理什么都不用做；后面的重试循环原样复用，所以 429/5xx
+# 重试与用量统计对所有方案生效。不带标签的请求走原来的单上游路径，一个字没变。
+#
+# 安全线：路由请求必须带入口令牌（Authorization: Bearer <令牌>）——代理手里有各家的
+# 密钥，没有令牌的本机进程不能借道使用。令牌与「标签 → 这一家」的解析回调都由调用方
+# 装在 server 上（net/proxy），本核心不认识方案、不 import 任何域。
+# /r/ 这个前缀自此归按方案路由：不带标签的普通请求，路径恰好以「/r/」加单段开头时会被
+# 当成路由请求（没有入口令牌 → 401）。用户的网关路径这样开头的极罕见；真遇到了改
+# ROUTE_PREFIX 这一处（proxy.route_entry 拼入口地址时用的是它的同一个常量）。
+ROUTE_PREFIX = "/r/"
+_ROUTE_RE = re.compile(r"^/r/([0-9A-Za-z_-]{1,64})(/.*)$")
+_CRED_HEADERS = ("authorization", "x-api-key")
+
+
+class Route(object):
+    """一个路由请求的转发目标：scheme/host/port + 完整请求路径 + 该换上的鉴权头。"""
+    __slots__ = ("label", "name", "scheme", "host", "port", "path", "auth_kind", "key")
 
 # 可重试状态码分两档：限流(可多试) / 服务端错误(少试)
 THROTTLE_STATUSES = {429, 529}          # 限流/过载，值得多试
@@ -434,6 +458,10 @@ class Stats:
         self.total_client_gone = 0     # 因客户端断开而中止的请求数
         self.last_fail = None          # (ts, reason, path, attempt, status)
         # reason ∈ {"max_429", "max_err", "upstream_error", "client_gone"}
+        # 按方案路由的请求计数（标签 → 请求数）与最近一次命中的方案名
+        self.route_counts = {}
+        self.route_names = {}        # 标签 → 方案名（标签是摘要，面板要显示人看得懂的名字）
+        self.last_route = None
 
     def snapshot(self, history_limit=None):
         """返回状态快照。history_limit=N 时只取 req_history 末尾 N 条（GUI 轮询用，
@@ -466,13 +494,22 @@ class Stats:
                 "total_giveups": self.total_giveups,
                 "total_client_gone": self.total_client_gone,
                 "last_fail": self.last_fail,
+                "routes": [{"tag": t, "name": self.route_names.get(t) or "", "requests": n}
+                           for t, n in sorted(self.route_counts.items(), key=lambda kv: -kv[1])],
+                "last_route": self.last_route,
             }
 
-    def req_start(self, method, path, model, brief=None):
+    def req_start(self, method, path, model, brief=None, route=None):
+        """route：按方案路由的请求带 (标签, 方案名)；普通请求不带。"""
         with self._lock:
             self.total_requests += 1
             self.last_req_brief = (method, short_path(path), model, brief)
             self.last_req_ts = time.time()
+            if route:
+                self.route_counts[route[0]] = self.route_counts.get(route[0], 0) + 1
+                if route[1]:
+                    self.route_names[route[0]] = route[1]
+                self.last_route = route[1] or route[0]
 
     def req_success(self, model, in_tok, out_tok, elapsed, brief=None):
         """brief: 本请求的 (method, path, model, desc) 四元组。并发下共享的
@@ -674,6 +711,8 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
                 "total_giveups": s["total_giveups"],
                 "total_client_gone": s["total_client_gone"],
                 "last_fail": s["last_fail"],
+                "routes": s.get("routes", []),
+                "last_route": s.get("last_route"),
             })
         elif self.path == CONTROL_PREFIX + "shutdown":
             self._json(200, {"status": "shutting down"})
@@ -687,12 +726,68 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
             self._json(404, {"error": "unknown control path"})
 
     def _json(self, code, obj):
+        """回一个 JSON 响应并关闭连接（控制接口与各种拒绝共用——拒绝之后连接上
+        不该再复用任何状态）。"""
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
+
+    def _resolve_route(self):
+        """带方案标签的请求 → 转发目标（Route）。回不了目标时自己回错误响应并返回 None：
+        401 入口令牌不对 / 404 标签不认识 / 502 这一家没有可用端点 / 503 没装路由。
+        标签只认 [0-9A-Za-z_-]：方案名不进地址，进的是它的摘要（调用方给）。"""
+        m = _ROUTE_RE.match(self.path or "")
+        if not m:
+            self._json(404, {"error": "unknown route"})
+            return None
+        tag, rest = m.group(1), m.group(2)
+        resolver = getattr(self.server, "route_resolver", None)
+        token = str(getattr(self.server, "route_token", "") or "")
+        if not resolver or not token:
+            self._json(503, {"error": "routing is not available"})
+            return None
+        # 定长比较：令牌不对就拒，不给时序口子
+        got = str(self.headers.get("Authorization") or "")
+        if not hmac.compare_digest(got.encode("utf-8"), ("Bearer " + token).encode("utf-8")):
+            self._json(401, {"error": "bad entry token"})
+            return None
+        try:
+            target = resolver(tag)
+        except Exception as e:
+            log.warning("route resolver failed for %s: %s", tag, e)
+            target = None
+        base = str((target or {}).get("base_url") or "").strip()
+        if not base:
+            self._json(502, {"error": "unknown route"})
+            return None
+        try:
+            sp = urlsplit(base)
+            host = sp.hostname
+        except ValueError:
+            host = None
+        if not host:
+            self._json(502, {"error": "bad route endpoint"})
+            return None
+        r = Route()
+        r.label = tag
+        r.name = str((target or {}).get("name") or "") or tag
+        r.scheme = (sp.scheme or "https").lower()
+        r.host = host
+        r.port = sp.port or (443 if r.scheme == "https" else 80)
+        # 入口上的 /r/<标签> 换成这一家端点自己的路径前缀，后面的路径与查询串原样跟着。
+        # 端点自己带的查询串（…/anthropic?api-version=… 这类网关）也拼回去：原来只取
+        # 路径部分，这一家的请求就少了那几个参数（对抗审计 2026-12-06 NET-P3）
+        r.path = sp.path.rstrip("/") + rest
+        if sp.query:
+            r.path += ("&" if "?" in rest else "?") + sp.query
+        r.auth_kind = str((target or {}).get("auth") or "bearer")
+        r.key = str((target or {}).get("key") or "")
+        return r
 
     def _forward(self):
         if self.path.startswith(CONTROL_PREFIX):
@@ -703,7 +798,17 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         self._inflight_counted = False  # 本请求是否已计入在途（遇429/5xx时计一次，
                                          # 终结时配对减，保证 in_flight_retries 准确）
         content_length = int(self.headers.get("Content-Length", 0))
+        # 请求体必须在任何响应之前读完：拒绝一个路由请求时要是把请求体留在连接里，
+        # keep-alive 的下一轮会把它当成请求行——连接状态错乱，客户端间歇性收到
+        # 「连接被中止」（WinError 10053，实测）
         body = self.rfile.read(content_length) if content_length else b""
+
+        # 按方案路由（/r/<标签>/…）：目标逐请求定；回不了目标的已经回了错误响应
+        route = None
+        if self.path.startswith(ROUTE_PREFIX):
+            route = self._resolve_route()
+            if route is None:
+                return
 
         # 请求侧：解析 model 和请求摘要，记录请求简要
         req_model = parse_request_model(body)
@@ -712,22 +817,45 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         # req_success/req_failed——不再回查共享字段（并发下会被别的请求覆盖，
         # 历史 model/描述张冠李戴，审计 TODO#3）
         req_brief_t = (self.command, short_path(self.path), req_model, req_brief)
-        stats.req_start(self.command, self.path, req_model, req_brief)
+        stats.req_start(self.command, self.path, req_model, req_brief,
+                        route=(route.label, route.name) if route is not None else None)
         t0 = time.time()
 
         out_headers = {}
         for key in self.headers.keys():
             if key.lower() in HOP_BY_HOP:
                 continue
+            if key.lower() == "accept-encoding":
+                continue          # 统一强制 identity（见下方说明），不转发客户端值
             out_headers[key] = self.headers[key]
-        # Host 头是本地代理入口（127.0.0.1:37349）——按域名路由的网关会 404。
-        # 重写为上游地址（默认端口不带上，与直连时客户端构造的 Host 一致）。
-        _uh = self.server.upstream_host
-        if (self.server.upstream_scheme, self.server.upstream_port) not in (("http", 80), ("https", 443)):
-            _uh = "%s:%d" % (_uh, self.server.upstream_port)
+        # 强制上游不压缩：统计解析（SSEUsageParser / 非流式 JSON）按明文提取
+        # usage，压缩流里解析不到任何事件。实测 DeepSeek 对
+        # "Accept-Encoding: gzip, deflate, br" 返回 Brotli 压缩的 SSE
+        # （Content-Encoding: br，Claude CLI 默认就带这个头）——转发照旧但
+        # 用量全记 0（in=0 out=0，2026-12-06 实锤）；智谱不压缩所以正常。
+        # SSE/JSON 体积小，放弃压缩的带宽代价可忽略；客户端拿到 identity
+        # 响应照常可读（响应头无 Content-Encoding）。
+        out_headers["Accept-Encoding"] = "identity"
+        if route is not None:
+            # 路由请求：入口令牌换下，换上这一家的密钥与它要的鉴权头形式；Host 指向它
+            for key in [k for k in out_headers if k.lower() in _CRED_HEADERS]:
+                del out_headers[key]
+            if route.auth_kind == "x-api-key":
+                out_headers["x-api-key"] = route.key
+            else:
+                out_headers["Authorization"] = "Bearer " + route.key
+            _uh = route.host
+            if (route.scheme, route.port) not in (("http", 80), ("https", 443)):
+                _uh = "%s:%d" % (_uh, route.port)
+        else:
+            # Host 头是本地代理入口（127.0.0.1:37349）——按域名路由的网关会 404。
+            # 重写为上游地址（默认端口不带上，与直连时客户端构造的 Host 一致）。
+            _uh = self.server.upstream_host
+            if (self.server.upstream_scheme, self.server.upstream_port) not in (("http", 80), ("https", 443)):
+                _uh = "%s:%d" % (_uh, self.server.upstream_port)
         out_headers["Host"] = _uh
 
-        path = self.path
+        path = route.path if route is not None else self.path
         attempt = 0
         n429 = 0      # 限流类(429/529)累计重试次数
         nerr = 0      # 服务端错误(5xx)/网络异常累计重试次数
@@ -750,11 +878,14 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
                                   # 否则新连接 request/getresponse 失败会被误判为"响应后
                                   # 异常"不重试→回放 502→Claude Code 双层重试→烧额度
             try:
-                conn_cls = (http.client.HTTPSConnection
-                            if getattr(self.server, "upstream_scheme", "http") == "https"
+                if route is not None:
+                    _scheme, _host, _port = route.scheme, route.host, route.port
+                else:
+                    _scheme = getattr(self.server, "upstream_scheme", "http")
+                    _host, _port = self.server.upstream_host, self.server.upstream_port
+                conn_cls = (http.client.HTTPSConnection if _scheme == "https"
                             else http.client.HTTPConnection)
-                conn = conn_cls(
-                    self.server.upstream_host, self.server.upstream_port, timeout=600)
+                conn = conn_cls(_host, _port, timeout=600)
                 conn.request(self.command, path, body=body, headers=out_headers)
                 resp = conn.getresponse()
                 got_response = True   # 拿到状态码后，本轮后续异常不能再重试（上游可能已生成）
@@ -1168,6 +1299,10 @@ def create_server(host="127.0.0.1", port=37349, upstream=None):
     server.stats = stats
     stop_event = threading.Event()
     server.stop_event = stop_event  # 供 /__proxy/shutdown 接口唤醒用
+    # 按方案路由的两件配套（都由调用方装：net/proxy）。没装时 /r/ 请求一律 503——
+    # 绝不把带标签的请求当普通路径转给单上游（那是另一家）
+    server.route_resolver = None
+    server.route_token = ""
     return server, stats, stop_event
 
 

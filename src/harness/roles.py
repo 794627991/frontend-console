@@ -316,7 +316,7 @@ def _pick_pool_models(models, default):
     return light, heavy
 
 
-def resolve_role_models(models=None, default=None):
+def resolve_role_models(models=None, default=None, scope=None):
     """按当前 API 方案解析 (轻池模型, 重池模型)。
     优先级：① 显式档位配置 light_model/heavy_model（旧键
     executor_model/coder_model 降级——仅在对应新键为空时参与）；② 当前
@@ -324,19 +324,28 @@ def resolve_role_models(models=None, default=None):
     v3.5.15（用户拍板「换 API 方案时由我自己重新配轻中重才合理」）：
     model_map 端点映射从三角色判定链退役——model_map 键现归识图专用
     （vision_mcp 按端点解析识图模型，识图配置面板读写），三角色档位
-    跨方案不自动切换，换方案请在面板重配档位。两池独立回退。"""
-    cfg = roles_cfg()
+    跨方案不自动切换，换方案请在面板重配档位。两池独立回退。
+    scope（会话生效作用域，多方案并存）：给了就不读全局 config 与全局方案表，
+    按这一家的角色模型、档位 env 与模型表解析；表为空时回主会话模型而不是
+    智谱的硬默认——那一家的会话拿着智谱的模型名只会撞「模型不存在」。"""
+    cfg = _scope_cfg(scope)
     if models is None:
-        try:
-            # 惰性导入防循环（claude_harness 也 import 本模块）
-            from ..harness.models import available_models as _am
-            d = _am()
-            models, default = d.get("models") or [], d.get("default")
-        except Exception:
-            models, default = [], None
+        if scope is not None:
+            models = list(scope.get("models") or [])
+        else:
+            try:
+                # 惰性导入防循环（claude_harness 也 import 本模块）
+                from ..harness.models import available_models as _am
+                d = _am()
+                models, default = d.get("models") or [], d.get("default")
+            except Exception:
+                models, default = [], None
     cl = str(cfg.get("light_model") or cfg.get("executor_model") or "").split("[")[0].strip()   # 剥 [1M]（全审 R1）
     ch = str(cfg.get("heavy_model") or cfg.get("coder_model") or "").split("[")[0].strip()
     auto_l, auto_h = _pick_pool_models(models, default)
+    if scope is not None:
+        _d = str(default or "").split("[")[0].strip()
+        return (cl or auto_l or _d, ch or auto_h or _d)
     return (cl or auto_l or "glm-5.3-flash",
             ch or auto_h or "glm-5.3")
 
@@ -371,7 +380,73 @@ def _warn_once(slot, why):
     log.warning("%s 不可用，回退重档：%s", slot, why)
 
 
-def resolve_agent_models(models=None, default=None):
+# ---- 多方案并存：角色配置的「会话生效作用域」 --------------------------------
+# 用户令（2026-12-06）：子代理模型跟会话的方案走——主模型是 A 家 a1，设计者 / 审计者
+# / 通用子代理就用 A 家的模型；会话切到 B 家，子代理跟着换成 B 家的。
+# 角色配置里「随方案走」的只有模型键（下面这些）；开关、分级线、audit_mode 是全局
+# 一份（方案级分级线等非模型配置不做）。默认方案的会话不建作用域：各函数拿到
+# scope=None 就是原来的行为（读全局 config、~/.claude/agents/ 照旧）。
+SCOPE_MODEL_KEYS = ("light_model", "mid_model", "heavy_model",
+                    "designer_model", "reviewer_model", "subagent_model")
+# 通用子代理（Task 派出去、定义里没写 model 的那一类）用的模型；空 = 那一家
+# 的子代理档位槽，再没有就跟随主会话模型
+SUBAGENT_KEY = "subagent_model"
+
+
+def _scope_cfg(scope):
+    """作用域生效的角色配置；没给作用域 = 全局 config（原来的行为）。"""
+    return scope.get("cfg") if scope is not None else roles_cfg()
+
+
+def role_scope(prof, env=None):
+    """会话生效的角色作用域：{"cfg", "env", "models", "window"}。
+    cfg     全局 config 的非模型键（开关、分级线、audit_mode）+ 这一家方案快照
+            harness_roles 节里的模型键（三档 / 设计者 / 审计者 / 通用子代理）
+    env     这一家会话的生效 env（三槽映射从这里取，不看全局 settings.json）
+    models  这一家模型表里的模型名（指定了表外的模型 = 不可用）
+    window  {模型名（小写）: 窗口}（子代理定义的 autoCompactWindow 用）
+    只给「用了别的方案的会话」建；默认方案的会话各处传 None。"""
+    cfg = roles_cfg()
+    for k in SCOPE_MODEL_KEYS + ("executor_model", "coder_model"):
+        cfg.pop(k, None)         # 全局 config 里的模型键是默认方案的
+    snap = (prof or {}).get("harness_roles")
+    if isinstance(snap, dict):
+        for k in SCOPE_MODEL_KEYS:
+            v = str(snap.get(k) or "").strip()
+            if v:
+                cfg[k] = v
+    models, window, sub = [], {}, ""
+    try:
+        from . import launch_cfg as _lc
+        for m in _lc.profile_models(prof):
+            models.append(m["id"])
+            if m.get("ctx"):
+                # 键是剥掉窗口后缀的裸名：查它的地方（agents_definitions）拿到的模型名都已剥过
+                # 后缀——表里的 id 自带 [1M] 时，带后缀的键永远查不中，子代理的
+                # autoCompactWindow 就永远下发不了（对抗审计 2026-12-06 SES-P2）
+                window.setdefault(_lc.bare(m["id"]).lower(), int(m["ctx"]))
+        sub = _lc._subagent_override(prof)     # 指定的（表外的已回退重档）
+    except Exception:
+        sub = ""
+    if not sub:        # 没指定：会话生效 env 里的子代理档位槽，再看方案快照里的
+        sub = str((env or {}).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").split("[")[0].strip()
+    if not sub:
+        try:
+            sub = str(_snapshot_env_of(prof).get("CLAUDE_CODE_SUBAGENT_MODEL") or "") \
+                .split("[")[0].strip()
+        except Exception:
+            sub = ""
+    return {"cfg": cfg, "env": dict(env or {}), "models": models, "window": window,
+            "subagent": sub}
+
+
+def _snapshot_env_of(prof):
+    snap = (prof or {}).get("settings")
+    env = snap.get("env") if isinstance(snap, dict) else (prof or {}).get("env")
+    return env if isinstance(env, dict) else {}
+
+
+def resolve_agent_models(models=None, default=None, scope=None):
     """解析 (designer 模型, reviewer 模型)——v2.53 用户拍板：面板直白配
     「设计者/审计者」各自模型（designer_model/reviewer_model 显式优先），
     缺省回退重池（heavy_model→自动分类→硬默认），即两代理共用重模型的
@@ -380,9 +455,10 @@ def resolve_agent_models(models=None, default=None):
     _pick_pool_models 早剥，显式路径此前漏剥）。v3.5.19：回退重档取
     resolve_tier_models 的重档（联动 API 配置三槽）。
     v4.1.0-a615：显式槽值再校验一遍「是否在当前方案模型表内」——不认识的
-    名字直接回退重档，否则子代理每次派发都撞 400（见 _agent_model_ok）。"""
-    cfg = roles_cfg()
-    _tl, _tm, heavy = resolve_tier_models(models, default)
+    名字直接回退重档，否则子代理每次派发都撞 400（见 _agent_model_ok）。
+    scope（多方案并存）：按会话所属那一家的角色模型与模型表解析。"""
+    cfg = _scope_cfg(scope)
+    _tl, _tm, heavy = resolve_tier_models(models, default, scope)
     cd = str(cfg.get("designer_model") or "").split("[")[0].strip()
     cr = str(cfg.get("reviewer_model") or "").split("[")[0].strip()
     # a618（疯狗审计 v3/v4）：原实现直接写 `available_models()`，但本模块
@@ -390,11 +466,14 @@ def resolve_agent_models(models=None, default=None):
     # 于是必然 NameError → except 吞掉 → pool=[] → fail-open → 校验永远
     # 空转，a615 声称的「坏模型名回退」从未真正生效。改成同款惰性导入。
     if models is None:
-        try:
-            from ..harness.models import available_models as _am
-            pool = list(_am().get("models") or [])
-        except Exception:
-            pool = []
+        if scope is not None:
+            pool = list(scope.get("models") or [])
+        else:
+            try:
+                from ..harness.models import available_models as _am
+                pool = list(_am().get("models") or [])
+            except Exception:
+                pool = []
     else:
         pool = list(models or [])
     if cd:
@@ -414,14 +493,20 @@ def resolve_agent_models(models=None, default=None):
     return (cd or heavy, cr or heavy)
 
 
-def _tier_env():
+def _tier_env(env=None):
     """当前生效 API 方案的 anthropic 三槽映射（v3.5.19 用户拍板「三档与
     API 配置联动」）：读 ~/.claude/settings.json env——
     ANTHROPIC_DEFAULT_HAIKU_MODEL → 轻档、…SONNET… → 中档、…OPUS… → 重档。
     用户配 API 方案时已声明过三槽映射，档位跟随它是唯一真相源（独立三档
     配置键 light/mid/heavy_model 退役）。HARNESS_TIER_SETTINGS 环境变量可
     重定向 settings 路径（测试隔离用）。读不到（异常/缺槽）返回对应空串，
-    由调用方回退方案表自动分类。"""
+    由调用方回退方案表自动分类。
+    env 给了（会话生效 env，多方案并存）就直接从它取：别的方案的会话不看
+    全局 settings.json——那一家是默认方案的。"""
+    if env is not None:
+        return (str(env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL") or "").split("[")[0].strip(),
+                str(env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") or "").split("[")[0].strip(),
+                str(env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").split("[")[0].strip())
     try:
         p = (os.environ.get("HARNESS_TIER_SETTINGS") or "").strip() \
             or os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
@@ -434,29 +519,30 @@ def _tier_env():
         return ("", "", "")
 
 
-def resolve_tier_models(models=None, default=None):
+def resolve_tier_models(models=None, default=None, scope=None):
     """解析三档模型 (轻, 中, 重)——形态判定的数据源（v3.5.19R：显式优先、
     三槽默认）：① 面板显式配置 light/mid/heavy_model；② 未配档位默认联动
     API 配置三槽（Haiku→轻 / Sonnet→中 / Opus→重，_tier_env，换方案自动
     跟随；中档缺省取重档同值）；③ 轻/重仍缺回退方案表自动分类
-    （_pick_pool_models）。model_map 端点映射保持退役。"""
-    cfg = roles_cfg()
+    （_pick_pool_models）。model_map 端点映射保持退役。
+    scope（多方案并存）：三档显式值取那一家方案快照里的，三槽取会话生效 env。"""
+    cfg = _scope_cfg(scope)
     cl = str(cfg.get("light_model") or "").split("[")[0].strip()
     cm = str(cfg.get("mid_model") or "").split("[")[0].strip()
     ch = str(cfg.get("heavy_model") or "").split("[")[0].strip()
-    el, em, eh = _tier_env()
+    el, em, eh = _tier_env(scope.get("env") if scope is not None else None)
     cl = cl or el
     cm = cm or em or eh     # 中档缺省=重档值（Sonnet 槽在则用槽值）
     ch = ch or eh
     if not cl or not ch:    # 显式+三槽都缺的档 → 方案表自动分类兜底
-        _pl, _ph = resolve_role_models(models, default)
+        _pl, _ph = resolve_role_models(models, default, scope)
         cl = cl or _pl
         cm = cm or _ph
         ch = ch or _ph
     return (cl, cm, ch)
 
 
-def roles_mode(model=None):
+def roles_mode(model=None, scope=None):
     """主会话形态（v3.5.19 三档联动 API 配置）：
     实跑模型名归一化（_norm_model：剥 [1M] 后缀 + casefold）后依次匹配
     三槽档位值（resolve_tier_models：Haiku→轻 / Sonnet→中 / Opus→重），
@@ -468,13 +554,15 @@ def roles_mode(model=None):
     - "heavy"：最信任档——直干为主+派发自由（designer/reviewer/通用
       子代理按需可派，v3.5.16），免的只是强制分级（结算审计全免）；
     - 未匹配任何槽 / 名字不可得 → mid（安全兜底：漏配的最坏后果是多一道
-      审）；内部异常兜 mid。"""
+      审）；内部异常兜 mid。
+    scope 给了（多方案并存）就按会话所属那一家的三档判——全局三档是默认
+    方案的模型名，拿它判别家的会话永远匹配不上。"""
     try:
         model = str(model or "").strip()
         if not model:
             return "mid"
         n = _norm_model(model)
-        light, mid, heavy = resolve_tier_models()
+        light, mid, heavy = resolve_tier_models(scope=scope)
         # a127（用户拍板）：同值多档时 重>中>轻。配置本意是「这个模型我
         # 信得过」，取高档才不浪费信任；取轻档会让「三槽全同值」永远判成
         # 轻主力（多出分级线约束），与用户显式配重档的意图相反。
@@ -518,6 +606,12 @@ _TOOLS_REVIEW = ("Read, Bash, Glob, Grep, WebFetch, WebSearch, "
                  "TodoWrite, SendMessage, mcp__harness__ask_user")
 
 
+# 角色的 description（设计者 / 审计者各自一句）——md 的 frontmatter 与 --agents
+# JSON 的 description 字段共用这一份
+_DESIGNER_DESC = '设计者：只设计，绝不干活——架构/模块划分/关键决策/风险/依赖顺序的框架方案；不写代码不改文件不跑实现。需要高水平方案时派此代理，并把已知上下文尽可能带上。'
+
+_REVIEWER_DESC = '审计者：改动交付或超审计线时派此代理审——分两档：轻审（只审 diff）／全审（取证级：需求符合性/逻辑/健壮性/安全/一致性）。只读不改，PASS/FAIL 二选一。复审（复核自己 FAIL 过的修复）由主会话 SendMessage 续派本代理完成——上下文保留逐条验收、免重读文件；新审计目标才新开本代理。'
+
 # 本工具托管的五个角色文件名（同名自建 agent 会被覆盖/清掉，记录在案）。
 # 其中 executor/coder/dev 已退役：任何形态都不安装、无条件清理残留。
 _SELF_AGENTS = ("executor.md", "coder.md", "designer.md",
@@ -545,12 +639,31 @@ def _uninstall_roles_agents():
                       "dir=%s removed=%s" % (d, ",".join(removed) or "-"))
 
 
-def install_roles_agents(model=None):
+def _role_specs(designer_m, reviewer_m):
+    """角色定义的内容 {名字: (description, model, body, tools)}。写进
+    ~/.claude/agents/ 的 md（install_roles_agents）与随进程注入的 --agents JSON
+    （agents_definitions）都从这里取——两条路逐字同源，不会一处改了另一处漂移。
+    三形态都是双角色（v3.5.18 合并 light/heavy 两分支——逐字重复漂移风险，
+    全审建议9；v4.0.4 复审实锤死锁：事中闸对 mid 同样生效，设计线达线即拦、
+    指路「先派 designer」，mid 原只装 reviewer.md——闸一开就叫派一个不存在的
+    代理，Task 报错且无法满足，整回合废掉；mid 的 designer 是「被闸唤起的
+    按需角色」，不是常态派发义务）。"""
+    return {
+        "designer": (_DESIGNER_DESC, designer_m, _DESIGNER_BODY, _TOOLS_DESIGN),
+        "reviewer": (_REVIEWER_DESC, reviewer_m, _REVIEWER_BODY, _TOOLS_REVIEW),
+    }
+
+
+def install_roles_agents(model=None, scope=None):
     """按当前形态安装/更新角色子代理定义到 ~/.claude/agents/（幂等：内容
-    有变才写）。light/heavy → designer+reviewer 双装（v3.5.16 重档派发
-    自由，各取 designer_model/reviewer_model 槽，空=回退重档）；mid → 只
-    reviewer（审计兜底代理，designer 共存不清）；executor/coder/dev 无条件
-    退役清理。开关关闭 → 全部清理。失败静默（不拖垮会话启动）。"""
+    有变才写）。designer+reviewer 双装（各取 designer_model/reviewer_model
+    槽，空=回退重档）；executor/coder/dev 无条件退役清理。开关关闭 →
+    全部清理。失败静默（不拖垮会话启动）。
+    scope（多方案并存）：别的方案的会话不走这里——~/.claude/agents/ 被所有
+    会话与终端里的 claude 共用、还被 CLI 监视热加载，往里写就串线；那些会话
+    的定义随进程注入（agents_definitions → --agents）。"""
+    if scope is not None:
+        return
     cfg = roles_cfg()
     if not cfg["enabled"]:
         _uninstall_roles_agents()
@@ -562,44 +675,8 @@ def install_roles_agents(model=None):
         return
     mode = roles_mode(model)
     designer_m, reviewer_m = resolve_agent_models()
-    # 三形态共用定义（v3.5.18 合并 light/heavy 两分支——逐字重复漂移风险，
-    # 全审建议9）：mid 只装 reviewer；light/heavy 双装（v3.5.16 重档派发
-    # 自由——昔日「重档定向删两文件」随禁派发语义退役）
-    _reviewer_md = _agent_md(
-        "reviewer",
-        "审计者：改动交付或超审计线时派此代理审——分"
-        "两档：轻审（只审 diff）／全审（取证级：需求符合性/逻辑/健"
-        "壮性/安全/一致性）。只读不改，PASS/FAIL 二选一。"
-        "复审（复核自己 FAIL 过的修复）由主会话 SendMessage 续派本"
-        "代理完成——上下文保留逐条验收、免重读文件；新审计目标才新开"
-        "本代理。",
-        reviewer_m, _REVIEWER_BODY, tools=_TOOLS_REVIEW)
-    if mode == "mid":
-        # 中主力：主会话直干，审计兜底 reviewer + **designer 按需**。
-        # v4.0.4（复审实锤死锁）：事中闸对 mid 同样生效（设计线达线即拦，
-        # 指路「先派 designer」），但 mid 原只装 reviewer.md——闸一开就叫
-        # 派一个不存在的代理，Task 报错且无法满足，整回合废掉。mid 的
-        # designer 是「被闸唤起的按需角色」，不是常态派发义务。
-        wanted = {
-            "designer.md": _agent_md(
-                "designer",
-                "设计者：只设计，绝不干活——架构/模块划分/关键决"
-                "策/风险/依赖顺序的框架方案；不写代码不改文件不跑实现。需"
-                "要高水平方案时派此代理，并把已知上下文尽可能带上。",
-                designer_m, _DESIGNER_BODY, tools=_TOOLS_DESIGN),
-            "reviewer.md": _reviewer_md,
-        }
-    else:
-        # light / heavy：双装（heavy 派发自由，v3.5.16）
-        wanted = {
-            "designer.md": _agent_md(
-                "designer",
-                "设计者：只设计，绝不干活——架构/模块划分/关键决"
-                "策/风险/依赖顺序的框架方案；不写代码不改文件不跑实现。需"
-                "要高水平方案时派此代理，并把已知上下文尽可能带上。",
-                designer_m, _DESIGNER_BODY, tools=_TOOLS_DESIGN),
-            "reviewer.md": _reviewer_md,
-        }
+    wanted = dict(("%s.md" % _n, _agent_md(_n, *_spec))
+                  for _n, _spec in _role_specs(designer_m, reviewer_m).items())
     wrote = []
     for fn in _SELF_AGENTS:
         p = os.path.join(d, fn)
@@ -631,13 +708,53 @@ def install_roles_agents(model=None):
         "model=%s dir=%s wrote=%s" % (model or "-", d, ",".join(wrote) or "-(已是最新)"))
 
 
-def ensure_roles_ready(model=None):
+def agents_definitions(model=None, scope=None):
+    """按会话形态的角色定义（多方案并存：给 --agents 注入用。Claude Code 官方
+    ——同一个名字，--agents 带的定义优先于 ~/.claude/agents/ 里的文件）：
+    {名字: {"description", "prompt", "tools": [...], "model", "autoCompactWindow"}}。
+    内容与 install_roles_agents 写进 md 的是同一份（_role_specs）。
+    autoCompactWindow = 子代理模型的窗口：CLI 对不认识的模型名默认按 1M 假定
+    并据此压缩，小窗口的子代理模型不告知就会涨到供应商报错；官方要求这个值
+    不小于 100000，取不到或更小就不写。开关关闭返回 {}。"""
+    if not _scope_cfg(scope)["enabled"]:
+        return {}
+    designer_m, reviewer_m = resolve_agent_models(scope=scope)
+    out = {}
+    for name, (desc, mdl, body, tools) in _role_specs(designer_m, reviewer_m).items():
+        d = {"description": desc, "prompt": body,
+             "tools": [t.strip() for t in tools.split(",") if t.strip()],
+             "model": str(mdl or "").strip() or "inherit"}
+        try:
+            from . import launch_cfg as _lc
+            # 两侧都按裸名查（role_scope 建表时也是）：mdl 是剥过后缀的
+            win = int(((scope or {}).get("window") or {}).get(_lc.bare(mdl).lower()) or 0)
+        except (TypeError, ValueError):
+            win = 0
+        if win >= 100000:
+            # CLI 对 autoCompactWindow 有硬上限 1000000——1M 窗口的模型
+            # （1048576，如 Kimi 方案）原样下发会让**整份 --agents 配置**
+            # 被拒（Invalid --agents configuration: Too big），进程启动即
+            # 退出、会话失效（2026-12-06 多方案真机测试实锤）。钳到上限：
+            # 压缩线略保守，但会话能起；上限内的窗口不受影响。
+            # 上限的常量在 model_table.CLI_WINDOW_MAX；scope["window"] 建表时模型表的
+            # 出口已经钳过一次，这里再钳是第二道（tests/test_session_launch.py 钉着
+            # 这里的数与那个常量相同）。这里写字面量是因为上面取 _lc 可能失败
+            d["autoCompactWindow"] = min(win, 1000000)
+        out[name] = d
+    return out
+
+
+def ensure_roles_ready(model=None, scope=None):
     """派发前自愈：Task/SendMessage 派发前调用——幂等重装本形态角色定义
     （install 有变才写，成本可忽略），兜住一切上游删除路径（旧版互清/
     测试误清/人工误删），保证派发瞬间定义必在。返回安装前**缺失**的期望
     文件名清单——非空=发生过自愈，调用方应红卡告警（陈旧内容由 install
     静默修复，审计日志可查）。light/heavy 需要 designer.md+reviewer.md
-    （heavy 派发自由，v3.5.16）；mid 只需 reviewer.md（审计兜底代理）。"""
+    （heavy 派发自由，v3.5.16）；mid 只需 reviewer.md（审计兜底代理）。
+    scope（多方案并存）：别的方案的会话定义随进程注入，不在磁盘上——没有
+    「被删」这回事、没有可重装的，更不许反过来动 ~/.claude/agents/。"""
+    if scope is not None:
+        return []
     if not roles_cfg()["enabled"]:
         return []
     d = _agents_dir_guard(_agents_dir())
@@ -787,7 +904,7 @@ def audit_gate_check(used_lines, cfg=None, reviewed=False, designed=True,
     return False, None
 
 
-def roles_bridge_text(model=None):
+def roles_bridge_text(model=None, scope=None):
     """角色引导词（三形态，v3.5.17 派发自由共性+强制项差异）：轻档 →
     轻主力词（直干+设计/审核强制，分级线全档嵌词）；中档 → 中主力词
     （直干+审核强制，审计线嵌词）；重档 → 最信任档词（直干+派发自由、
@@ -795,10 +912,12 @@ def roles_bridge_text(model=None):
     空串。model 参数参与形态判定并进引导词指纹（切模型/改档位配置自动换
     形态热更）。两档上限（audit_limits）以可数数字嵌进词里，改配置即变词
     （指纹热更），并明示回合结算审计——威慑前置（事前引导词 + 事后审计
-    兜底；heavy 豁免）。"""
-    if not roles_cfg()["enabled"]:
+    兜底；heavy 豁免）。
+    scope（多方案并存）：形态与两个专职代理的模型名按会话所属那一家解析
+    ——词里写着的 designer / reviewer 模型必须是这个会话真派得动的。"""
+    if not _scope_cfg(scope)["enabled"]:
         return ""
-    _mode = roles_mode(model)
+    _mode = roles_mode(model, scope)
     if _mode == "heavy":
         # 重档词（v3.5.16 用户实锤纠偏「重模型难道不能派代理吗」）：撤
         # 「不派任何子代理」——最强模型手脚不该被捆。派发自由（设计/审核/
@@ -819,7 +938,7 @@ def roles_bridge_text(model=None):
             "（做了什么、自测结果、用户需要做什么），不得静默结束回合。\n"
         )
     if _mode == "light":
-        cfg = roles_cfg()
+        cfg = _scope_cfg(scope)
         l1, _l2f, l2l = audit_limits(cfg)
         # 威慑句按 audit_mode 生成——off 档不宣称「会审计」（空头威胁，
         # 模型被抓过一次空头支票后纪律反而松动）
@@ -830,7 +949,7 @@ def roles_bridge_text(model=None):
                           "全审会被自动查出并要求补审")
         else:
             audit_note = "跳过应做的审核（轻审/全审）就答复用户属重大流程违规"
-        designer_m, reviewer_m = resolve_agent_models()
+        designer_m, reviewer_m = resolve_agent_models(scope=scope)
         dl = design_limit(cfg)
         # 设计线行按 dl 条件生成（v2.54R：dl=0 引导词不得宣称「≥0 行都要
         # 方案」——词与判定机制同源，否则关闭强制后模型仍被词驱动过度派发）
@@ -893,7 +1012,7 @@ def roles_bridge_text(model=None):
     # （audit_verdict strong 分支：超线未派 reviewer=违规）。
     # v4.0.4：补设计线段——事中闸对 mid 生效（达设计线未派 designer 拦一次），
     # 引导词不写模型被拦时不知道有这条线，第一反应重试=体验断崖。
-    cfg = roles_cfg()
+    cfg = _scope_cfg(scope)
     _l1, _l2f, l2l = audit_limits(cfg)
     if str(cfg.get("audit_mode") or "auto") != "off":
         audit_note = ("harness 会在回合结束时审计你的直改量（按回合内直改"

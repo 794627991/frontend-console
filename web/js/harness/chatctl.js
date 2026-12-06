@@ -4,7 +4,7 @@ import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
 import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
   _hgSearchEl, _hgTitleEl, _hgWrap, saveCache } from './state.js';
-import { _HG, _HG_EYE, _harnessRelTime, _hgHistAppend, _hgHistRead } from './base.js';
+import { _HG, _HG_EYE, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
 import { _hgAskDismiss } from './ask-md.js';
 import { _hgRollbackTurn, _hgTailAdopt, addRow, grpFinalize } from './groups.js';
 import { renderExit } from './relay.js';
@@ -17,6 +17,7 @@ import { _subEnd } from './subpane.js';
 import { clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
+import { _ddConfirm } from '../core/dialog.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
     const items = _HG.sessions.filter(s => !kw || (s.title || '').toLowerCase().includes(kw)
@@ -111,6 +112,8 @@ import { _hgOpenModelPop } from './main.js';
     if (_HG.sid) return _HG.sid;
     const r = await fetch('/api/harness/connect', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({model: _HG.model || '', cwd: _HG.cwd || '',
+                            // 多方案并存：发消息前在模型菜单里选的方案（空 = 默认方案）
+                            conn: _HG.vendor || '',
                             permission: _HG.perm || 'auto', think: _HG.thinkLv || ''})});
     const j = await r.json();
     if (!j.ok) {
@@ -130,6 +133,10 @@ import { _hgOpenModelPop } from './main.js';
       return null;
     }
     _HG.sid = j.sid; _HG.seq = 0; _HG.alive = true;
+    // 多方案并存：以服务端落账的为准（同名模型好几家都有时，建会话前 conn 为空
+    // 后端只在唯一命中时才认——它回了方案名就记下，免得下条消息重选）
+    _HG.vendor = j.conn || _HG.vendor || '';
+    (_HG.connBySid || (_HG.connBySid = {}))[j.sid] = _HG.vendor;
     _hgTitleEl.textContent = '新会话';
     _hgCwdEl.textContent = (j.cwd || '').split(/[\\/]/).pop() || '~';
     // a132：把后端回的 cwd 一并传给 v4——此刻 _HG.sessions 还没刷新到本
@@ -253,11 +260,56 @@ import { _hgOpenModelPop } from './main.js';
     addRow(d);
     _hgScrollBottom();
   }
-  function applyModel(m) {
+  async function _hgOverWindow(j, prev, retry) {
+    // 切到小窗口模型、会话已放不下：问一句要不要先压缩再切（用户令 2026-12-06 场景 4）。
+    // j      后端 409 的响应体 {used, window, model, conn}
+    // retry  true = 这是压缩之后的那次重试——还放不下就不再自动循环，把出路说清
+    // 压缩由当前模型完成（/compact 走正常发送），回合结束后由 setBusy(false) 取走
+    // _HG.onIdle 重试切换。
+    const name = j.model || '';
+    if (retry) {
+      showBanner('压缩后仍放不进「' + name + '」的窗口（已用 ' + _hgWinTag(j.used) + ' / 窗口 '
+        + _hgWinTag(j.window) + '）——可 /rescue 裁剪中部大回合、换一个大窗口的模型，或新建会话'
+        + '（历史消息仍可在列表中回看）', 9000, true);
+      return;
+    }
+    const ok = await _ddConfirm('放不进这个模型的窗口',
+      '本会话已用上下文约 ' + _hgWinTag(j.used) + '，模型「' + name + '」的窗口是 ' + _hgWinTag(j.window)
+      + '，直接切过去第一条消息就会被拦下。\n\n先压缩上下文再切换？压缩由当前模型（'
+      + (prev || '默认') + '）完成，结束后自动切换。', '先压缩再切');
+    if (!ok) { showBanner('没有切换，仍用 ' + (prev || '默认'), 2600); return; }
+    const msid = _HG.sid;
+    if (!msid) return;
+    // sent：压缩到底发没发出去。没发出去时 dispatch 的失败路径里已经收过一次空闲态、
+    // onIdle 被取走排了队——回调靠它认出来，不去重试一次注定失败的切换
+    let sent = null;
+    _HG.onIdle = () => {
+      if (sent !== true) return;
+      if (_HG.sid !== msid) { showBanner('已切到别的会话——「' + name + '」没有切换', 3200); return; }
+      applyModel(j.model, j.conn, true);
+    };
+    sent = await dispatch('/compact', null, null, false);
+    if (!sent) {
+      // 没发出去（后端正在回复、发送失败……）：压缩不会发生，也就没有「结束后自动切换」
+      // ——把话说清楚。原来只是把回调清掉，对话框说好的「结束后自动切换」静默落空
+      // （收尾审计 2026-12-06）
+      _HG.onIdle = null;
+      showBanner('压缩没有发出去——「' + name + '」没有切换，仍用 ' + (prev || '默认')
+        + '；回复结束后重新切换一次', 6000, true);
+    }
+  }
+  function applyModel(m, conn, retry) {
     // v2.27.10：乐观更新失败必须回滚芯片——切模型被拒（回复中 409）时
     // 芯片已显示新模型而会话实际还是旧模型（用户实锤：以为切到多模态
     // flash，实际一直跑非多模态 glm-5.3，发图全变 CDN 链接还以为坏了）
+    // 多方案并存（用户令 2026-12-06）：conn = 这个模型属于哪个方案。切到别的方案时
+    // 新进程的端点、密钥、子代理模型、窗口都跟着换（后端按「方案 · 模型」下发），
+    // 历史保留，重试代理不重启。放不下目标窗口时后端回 409 over——先压缩再切
     const prev = _HG.model;
+    // 快速连切（先点 A 再点 B）：两次请求的响应可能乱序回来，A 的回调会把芯片 / 模型
+    // 改成 A 之前的值或 A，而会话实际在 B 上。每次切换一个序号，回调发现自己不是最后
+    // 一次就什么都不动（界面以后来的那次为准；收尾审计 2026-12-06）
+    const seq = (_HG.modelSeq = (_HG.modelSeq || 0) + 1);
     const chip = _hgQ('[data-hg-model]');
     const setChip = (mm) => { chip.innerHTML = esc(mm || '默认') + ' ▾'; };   // v3.4.50:纯值形态（补 v3.4.33 漏网——切模型路径的 🧠 回潮）
     _HG.model = m;
@@ -266,14 +318,21 @@ import { _hgOpenModelPop } from './main.js';
     // 用户可能已切到别的会话，那时读 _HG.sid 会误删新会话的缓存
     const msid = _HG.sid;
     if (msid) {
+      // 多方案并存：会话还没建时在菜单里选的方案，要跟着进新会话
+      const prevConn = _HG.vendor;
+      _HG.vendor = conn || '';
       fetch('/api/harness/set_model', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({sid: msid, model: m})})
+        body: JSON.stringify({sid: msid, model: m, conn: conn || ''})})
         .then(r => r.json())
         .then(j => {
+          if (seq !== _HG.modelSeq) return;     // 之后又切过：这次的结果作废
           if (!j.ok) {
             _HG.model = prev; setChip(prev);   // 回滚：芯片如实反映会话模型
+            _HG.vendor = prevConn;
+            if (j.over) { _hgOverWindow(j, prev, retry); return; }
             showBanner((j.err || '切换模型失败') + '（仍用 ' + (prev || '默认') + '）', 3500, true);
           } else {
+            (_HG.connBySid || (_HG.connBySid = {}))[msid] = j.conn || '';
             // 切模型成功：后端已作废 last_result，旧模型的权威窗口/坏数据
             // 阈值/环分母必须同步作废——否则下一次 /ctx（≤5s）前切走再切回，
             // _hgCtxRestore 会拿旧模型的分母画新会话；首帧实时链也会用旧
@@ -310,8 +369,11 @@ import { _hgOpenModelPop } from './main.js';
             try { refreshSessions(); } catch (_) {}
           }
         })
-        .catch(() => { _HG.model = prev; setChip(prev); showBanner('切换模型失败', 3000, true); });
-    } else showBanner('模型 ' + m + ' 将用于新会话', 2200);
+        .catch(() => {
+          if (seq !== _HG.modelSeq) return;     // 之后又切过：这次的结果作废
+          _HG.model = prev; setChip(prev); _HG.vendor = prevConn; showBanner('切换模型失败', 3000, true);
+        });
+    } else { _HG.vendor = conn || ''; showBanner('模型 ' + m + ' 将用于新会话', 2200); }
   }
   async function execSlash(raw) {
     const m = raw.match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
@@ -358,10 +420,13 @@ import { _hgOpenModelPop } from './main.js';
       if (!arg) { if (_hgOpenModelPop) _hgOpenModelPop(); return true; }
       await fetchModels();      // v2.25：每次重新拉（配置方案切换后模型映射变了）
       const kw = arg.toLowerCase();
-      const hits = (_HG.models.models || []).filter(x => x.toLowerCase().includes(kw));
-      if (hits.length === 1) { applyModel(hits[0]); showBanner('已切换模型 · ' + hits[0], 2400); }
+      // 多方案并存：从分组清单里找——同名模型可能好几家都有，带上它属于哪个方案
+      const all = [];
+      (_HG.models.groups || []).forEach(g => (g.models || []).forEach(m => all.push({id: m.id, conn: g.name})));
+      const hits = all.filter(x => x.id.toLowerCase().includes(kw));
+      if (hits.length === 1) { applyModel(hits[0].id, hits[0].conn); showBanner('已切换模型 · ' + hits[0].id, 2400); }
       else if (!hits.length) showBanner('没有匹配「' + arg + '」的模型', 3000, true);
-      else showBanner('匹配到多个：' + hits.join(' / '), 3400, true);
+      else showBanner('匹配到多个：' + hits.map(x => x.id).join(' / '), 3400, true);
     } else if (cmd === 'status') {
       let ctx = null;
       if (_HG.sid) {

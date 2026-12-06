@@ -182,11 +182,11 @@ def test_heartbeat_loop_writes_file(tmp_path, monkeypatch):
     assert abs(time.time() - float(j.get("ts"))) < 30
 
 
-def test_heartbeat_fresh_retry_succeeds_after_transient_read_failure(monkeypatch):
+def test_heartbeat_fresh_retry_succeeds_after_transient_read_failure(monkeypatch, own_sleep):
     """审计 P2-C：判死前重试的核心语义——首次读失败（瞬时锁），重试后成功仍判新鲜。"""
     calls = [False, True]
     monkeypatch.setattr(wa, "_heartbeat_fresh", lambda: calls.pop(0))
-    monkeypatch.setattr(wa.time, "sleep", lambda _s: None)
+    own_sleep(lambda _s: None)    # 只认本线程（原因见 conftest）
     assert wa._heartbeat_fresh_retry() is True
     assert calls == []
 

@@ -65,7 +65,9 @@ def _ask_mcp_cfg_path(sid, perm="auto", include_vision=True):
         servers["vision"] = {
             "command": vis_cmd,
             "args": vis_args,
-            "env": dict({"PYTHONIOENCODING": "utf-8"},
+            # HARNESS_SID：多方案并存（用户令 2026-12-06）——这个会话选的模型属于哪个
+            # 方案，识图就用那一家的端点、密钥与识图模型（vision_mcp._session_source）
+            "env": dict({"PYTHONIOENCODING": "utf-8", "HARNESS_SID": sid},
                         **({"PYTHONPATH": _pyroot} if _pyroot else {})),
         }
     cfg = {"mcpServers": servers}

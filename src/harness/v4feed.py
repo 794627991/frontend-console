@@ -138,12 +138,39 @@ def _in_obj(inp, cap=4000):
     return out
 
 
+def usage_input_side(u):
+    """**一次**模型请求的输入侧 tokens = input + cache_read + cache_creation。
+    它才是「这次请求时上下文有多大」；读不到、不是正数一律回 0。
+
+    只许用在单次请求的 usage 上（assistant 帧、jsonl 里的一条 assistant 行）。
+    result 帧的 usage 不是单次口径，见 _settle_result_usage。"""
+    try:
+        if not isinstance(u, dict):
+            return 0
+        v = (int(u.get("input_tokens") or 0)
+             + int(u.get("cache_read_input_tokens") or 0)
+             + int(u.get("cache_creation_input_tokens") or 0))
+    except (TypeError, ValueError):
+        return 0
+    return v if v > 0 else 0
+
+
 def _settle_result_usage(red, data, ms):
-    """result 帧的账务结算（a452 抽出）：TPS 累计、上下文真值落地、估值清零。
+    """result 帧的账务结算（a452 抽出）：TPS 累计、缓存命中率、估值清零。
 
     抽出来是为了让两个入口共用：正常收口路径，以及 hold 期早退路径
     （主链回合已结束但后台子代理还在飞时 _reduce_cli 跳过组头收口，
     早退不能连账务一起跳过——否则估值永远挂在那里，字符继续累加）。
+
+    **不写 ctxLive**（2026-12-06 用户实锤「容量卡 1.0M/1M（96%）假满」）。
+    CLI result 帧的 usage 是整个回合里主循环各次请求的**累加**，不是任何一次
+    请求的输入大小——本机 CLI 对这个字段的说明原文是「MAIN AGENT LOOP ONLY
+    … per-turn」；转写实测一个两次请求的回合 507620 + 507821 = 1015441，正是
+    截图里的 96%。有工具调用的回合至少两次请求，累加值至少是真值的两倍：
+    超窗判坏（v2.20、a255）只丢得掉 >100% 的那部分，上下文过了窗口三分之一
+    之后，两次请求的回合留下的 67%~100% 假值全部漏网。同一个毛病前后出现过
+    三次，根子在这里。ctxLive 只认 assistant 帧的单次请求口径（_reduce_cli），
+    与 jsonl 真值同源。
     """
     u = data.get("usage") or {}
     ot = int(u.get("output_tokens") or 0)
@@ -152,15 +179,12 @@ def _settle_result_usage(red, data, ms):
         red._tps["all"] += ot
         if ms:
             red._tps["last"] = round(ot * 1000.0 / ms, 1)
-    # a153：result 的 usage 输入侧=回合后真实上下文（即时刷新，不等 5s 轮询）
-    fin = ((u.get("input_tokens") or 0)
-           + (u.get("cache_read_input_tokens") or 0)
-           + (u.get("cache_creation_input_tokens") or 0))
-    if isinstance(fin, int) and fin > 0:
-        red._tps["ctxLive"] = fin
-        # a154：缓存命中率累计（只在 result 帧记——assistant 中间帧的
-        # usage 是过程值，重复入账会虚高）
-        red._cache_r += (u.get("cache_read_input_tokens") or 0)
+    # a154：缓存命中率累计（只在 result 帧记——assistant 中间帧的 usage 是过程值，
+    # 重复入账会虚高）。回合的累计口径在这里恰好是对的：整回合读了多少缓存、
+    # 总共进了多少输入——这是 result 帧的累加值唯一正确的用法
+    fin = usage_input_side(u)
+    if fin > 0:
+        red._cache_r += int(u.get("cache_read_input_tokens") or 0)
         red._cache_n += fin
         red._tps["hit"] = round(red._cache_r * 100.0 / red._cache_n, 1)
     # 估值清零（a452：hold 早退路径同样要清）
@@ -955,9 +979,10 @@ class V4Feed(object):
             hd, _hr = self._ensure_header(turn, ts, seq, model)
             if hd:
                 ds.append(hd)
-            # a153：实时上下文——assistant 事件自带上一次 API 调用的 usage
-            # （输入侧=此刻真实上下文），比 5s 轮询的 jsonl 尾扫更即时；
-            # 同回合逐块累计字符给「生成中」估値（result 真值到达即覆盖）
+            # a153：实时上下文——assistant 事件自带这次请求的 usage（输入侧=此刻
+            # 真实上下文），比 5s 轮询的 jsonl 尾扫更即时；同回合逐块累计字符给
+            # 「生成中」估值（result 到达即清估值；result 自己的 usage 是整回合的
+            # 累加值，不进 ctxLive，见 _settle_result_usage）
             _uu = m.get("usage") or {}
             _in = (_uu.get("input_tokens") or 0)                 + (_uu.get("cache_read_input_tokens") or 0)                 + (_uu.get("cache_creation_input_tokens") or 0)
             if isinstance(_in, int) and _in > 0:
@@ -1121,8 +1146,14 @@ class V4Feed(object):
                 if _st == "compacting" and not self.snap["state"].get("compacting"):
                     self.snap["state"]["compacting"] = True
                     self.snap["state"]["compactT0"] = ts or int(ts) or 0
+                    # 压缩开始：压缩前的上下文读数作废（下一次请求带来新读数）。
+                    # 与 session._track_ctx_usage 同步——后端两处读数同一口径。
+                    # 清零后要推一帧：快照里的 tps 是推帧时合并进去的副本，只改
+                    # _tps 不推，前端拿到的还是压缩前的读数
+                    self._tps["ctxLive"] = 0
                     ds.append(P.d_state({"compacting": True,
                                          "compactT0": ts or 0}))
+                    ds.append(P.d_state({"tps": dict(self._tps)}))
                 elif _st != "compacting" and self.snap["state"].get("compacting"):
                     self.snap["state"]["compacting"] = False
                     ds.append(P.d_state({"compacting": False}))
@@ -1139,8 +1170,8 @@ class V4Feed(object):
             # 此时**不**收口（避免组头提前 success 而 busy 仍 True）。
             if getattr(self, "_held", False):
                 # a452（审计 P1）：早退只该跳过「组头收口」，账务必须照做——
-                # 原实现在这里直接 return，跳过了下方 ctxLive=_fin 与
-                # liveToks/_live_chars 归零。后果：主链回合已结束，容量卡
+                # 原实现在这里直接 return，跳过了下方的账务结算（liveToks /
+                # _live_chars 归零）。后果：主链回合已结束，容量卡
                 # 下方仍挂「生成中 +X（估值）」，且字符继续累加到旧账。
                 _settle_result_usage(self, data, data.get("duration_ms"))
                 # a452（第二轮审计 P1）：清零只改内存时前端收不到——hold 期间

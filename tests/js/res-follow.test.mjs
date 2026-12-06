@@ -1,4 +1,4 @@
-// 安装任务的「跟随」轮询器（resources.js 的 <res-follow> 段）与两个自动安装的串行
+// 安装任务的「跟随」轮询器（resources.js 的 <res-follow> 段）与首启自动准备的发起入口
 // （<res-auto> 段）
 //
 // 做法同 res-pick-rules.test.mjs：从**真实的**源码里按标记切出纯逻辑段，放进 vm
@@ -8,10 +8,11 @@
 // 任务在后端后台跑，没停；是页面重建后没有人把正在跑的任务接回来。现在设置页
 // 每次重建都调 _resFollow 接回当前那一个任务——接得对不对，靠这组用例钉住。
 //
-// 2026-12-01 评审：两个自动安装各发各的、后到的被 409 拒绝，改成串行；同日对抗审
-// 又补了端到端用例（真实的 autoInstall → _resRun → _resFollow → _resTaskEnded →
-// 文档工具整条链跑一遍，不再只用替身测分派），以及「有界面跟随后不重复弹通知」
-// 「轮询失败不说成任务失败」「设了标记后出岔子要撤回」。
+// 2026-12-05 小白化（用户令：所有资源首启自动装）：前端原先自己发起两套自动安装
+// （核心四项、文档五项，各自决定装什么、各自串行），现在只做一件事——请后端
+// 「开始这一轮」并跟随它：装什么、顺序、失败几次不再试全在后端的计划里。用例跟着
+// 改，钉住「有任务在跑就接上不抢」「本会话只发起一次」「设了标记后出岔子要撤回」
+// 「任务结束后不重复发起」「无网那一轮不说成装好了」。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -26,7 +27,7 @@ const between = (from, to, name) => {
   assert.ok(i >= 0 && j > i, '源码里找不到标记段 ' + name);
   return src.slice(i, j);
 };
-// 三段真实代码：任务收尾与跟随轮询器、发起安装、两个自动安装（串行）
+// 三段真实代码：任务收尾与跟随轮询器、发起安装、首启自动准备的发起入口
 const SEGMENT = between('// <res-follow>', '// </res-follow>', '<res-follow>');
 const SEG_RUN = between('  function _resRun(opts) {', '  // ---- 启动钩子 ----', '_resRun');
 const SEG_AUTO = between('// <res-auto>', '// </res-auto>', '<res-auto>');
@@ -38,12 +39,12 @@ function mk() {
   const timers = new Map();
   let nextId = 1;
   const ctx = {
-    _resPollTimer: null, _resPollStop: null, _resDocBusy: false, _resAutoCore: null,
+    _resPollTimer: null, _resPollStop: null, _resAutoBusy: false, _resAutoNames: null,
     setInterval: (fn) => { const id = nextId++; timers.set(id, fn); return id; },
     clearInterval: (id) => timers.delete(id),
     console, window: { console },
     document: { getElementById: () => null },
-    notes: [], dismissed: [], queue: [], errors: [], painted: 0, autoDoc: 0,
+    notes: [], dismissed: [], queue: [], sent: [], errors: [], painted: 0,
     sessionStorage: {
       getItem: (k) => (ctx.store[k] === undefined ? null : ctx.store[k]),
       setItem: (k, v) => { ctx.store[k] = v; },
@@ -55,15 +56,16 @@ function mk() {
     // 与 util.js 的 notifyPop 同款：返回通知元素，可被 _notifyDismiss 关掉
     notifyPop: (msg) => { const el = { msg }; ctx.notes.push(msg); return el; },
     _notifyDismiss: (el) => { ctx.dismissed.push(el.msg); },
-    _resFetch: () => new Promise((resolve, reject) => ctx.queue.push({ resolve, reject })),
+    // 每个请求挂起等用例回答；sent 记下发出去的地址与请求体
+    _resFetch: (url, opt) => new Promise((resolve, reject) => {
+      ctx.sent.push({ url, body: opt && opt.body ? JSON.parse(opt.body) : null });
+      ctx.queue.push({ resolve, reject });
+    }),
     _safe: (fn, arg) => { try { fn(arg); } catch (e) { ctx.errors.push(e); } },
   };
   vm.runInNewContext(SEGMENT + SEG_RUN + SEG_AUTO
-                     + '\nthis.follow = _resFollow; this.run = _resRun; this.chain = _resAutoChain;'
-                     + '\nthis.realCore = autoInstall; this.realDoc = autoInstallDoc;', ctx);
-  // 默认把两个自动安装换成替身：跟随轮询器的用例只关心「结束后接着看文档工具」
-  ctx.autoInstall = () => Promise.resolve('none');
-  ctx.autoInstallDoc = () => { ctx.autoDoc += 1; return Promise.resolve('none'); };
+                     + '\nthis.follow = _resFollow; this.run = _resRun; this.start = autoStart;'
+                     + '\nthis.act = _resPrepareAct; this.onPoll = _resOnPoll;', ctx);
   ctx.tick = () => { for (const fn of [...timers.values()]) fn(); };
   ctx.live = () => timers.size;
   return ctx;
@@ -76,14 +78,19 @@ async function replyAll(ctx, bodies) { for (const b of bodies) await reply(ctx, 
 const run = (log, extra) => Object.assign({ running: true, done: false, log: log || [] }, extra);
 const end = (log, extra) => Object.assign(
   { running: false, done: true, ok_done: false, err: '', cancelled: false, log: log || [] }, extra);
-const NET_OK = { ok: true, net: { pip: { ok: true }, npm: { ok: true }, node: { ok: true } } };
-const ST = (items) => ({ doc_auto: true, ignored: [], items });
+const IDLE = { running: false, done: false, log: [], ts: 0 };
+// 后端「开始这一轮」的回答：order 里每一项的动作（与 res_prepare.snapshot 同形）
+const plan = (...names) => ({ ok: true, started: true,
+  order: names.map((name, i) => ({ kind: 'k' + i, name, action: 'do' })) });
+const allReady = () => ({ ok: true, started: false, msg: '都已就绪，没有要装的', order: [] });
+const busyErr = () => ({ ok: false, err: '已有安装任务在运行，等它结束再试' });
 
 // ---- 跟随轮询器 ----
 
 test('接上进行中的任务：已有的日志从头投递，跟随到结束，结束收尾走一次', async () => {
   const c = mk(), logs = [], ticks = [], dones = [];
-  c._resDocBusy = true;                                   // 自动准备进行中，红条正显示「正在准备」
+  c._resAutoBusy = true;                                   // 自动准备进行中，红条正显示「正在准备」
+  c._resAutoNames = ['Pandoc'];
   c.follow({ onLog: (m) => logs.push(m), onTick: (s) => ticks.push(s.phase),
              onDone: (r) => dones.push(r) });
   assert.equal(c.live(), 1);
@@ -101,10 +108,13 @@ test('接上进行中的任务：已有的日志从头投递，跟随到结束�
   assert.equal(dones.length, 1, '结束回调只走一次');
   assert.equal(dones[0].ok, true);
   assert.equal(dones[0].lost, undefined, '正常结束不是「连接中断」');
+  assert.equal(dones[0].no_net, false);
   assert.equal(c.live(), 0, '结束后轮询器停掉');
-  assert.equal(c._resDocBusy, false, '红条的「正在准备」复位了');
+  assert.equal(c._resAutoBusy, false, '红条的「正在准备」复位了');
   assert.deepEqual(c.notes, [], '有界面在跟随：通知由它的 onDone 弹，这里不再弹一条');
-  assert.equal(c.autoDoc, 1, '结束后接着看文档工具还缺不缺');
+  const sentBefore = c.sent.length;                        // 此前发出去的全是轮询
+  await settle(20);
+  assert.equal(c.sent.length, sentBefore, '结束后不再发任何请求（下一轮归后端：下次打开工具）');
   assert.deepEqual(c.errors, []);
 });
 
@@ -145,22 +155,22 @@ test('后端裁掉了日志头部（最多留 400 条）：只投递新增的，
 test('任务没成功：红条复位；没人接管时通知如实说没成功，有界面跟随时交给它', async () => {
   // 没有界面跟随（自动准备自己发起的那个轮询器）
   const a = mk();
-  a._resDocBusy = true;
+  a._resAutoBusy = true;
   a.follow();
   a.tick();
   await reply(a, end([], { ok_done: false, err: 'Pandoc: 拒绝访问' }));
-  assert.equal(a._resDocBusy, false);
+  assert.equal(a._resAutoBusy, false);
   assert.ok(a.painted >= 1, '红条重画，照旧说「缺少」');
   assert.equal(a.notes.length, 1);
-  assert.ok(a.notes[0].startsWith('文档工具自动准备没有全部成功'));
+  assert.ok(a.notes[0].startsWith('运行环境自动准备没有全部成功'));
   assert.ok(a.notes[0].includes('Pandoc: 拒绝访问'), a.notes[0]);
   // 有界面在跟随（设置页接管了）：收尾照做，但通知归界面的 onDone——否则弹两条
   const c = mk(), dones = [];
-  c._resDocBusy = true;
+  c._resAutoBusy = true;
   c.follow({ onDone: (r) => dones.push(r) });
   c.tick();
   await reply(c, end([], { ok_done: false, err: 'Pandoc: 拒绝访问' }));
-  assert.equal(c._resDocBusy, false);
+  assert.equal(c._resAutoBusy, false);
   assert.ok(c.painted >= 1);
   assert.deepEqual(c.notes, [], '界面自己会弹，这里不重复');
   assert.equal(dones.length, 1);
@@ -169,10 +179,45 @@ test('任务没成功：红条复位；没人接管时通知如实说没成功�
   assert.equal(dones[0].lost, undefined);
 });
 
+test('暂停：任务被取消——如实说已暂停，不说成失败', async () => {
+  const c = mk();
+  c._resAutoBusy = true;
+  c.follow();
+  c.tick();
+  await reply(c, end([], { ok_done: false, cancelled: true }));
+  assert.equal(c._resAutoBusy, false);
+  assert.equal(c.notes.length, 1);
+  assert.ok(c.notes[0].startsWith('已暂停自动准备'), c.notes[0]);
+});
+
+test('无网跳过的那一轮：后端报 ok 但什么都没装——不能说成「已准备好」', async () => {
+  const c = mk(), dones = [];
+  c._resAutoBusy = true;
+  c._resAutoNames = ['Pandoc'];
+  c.follow({ onDone: (r) => dones.push(r) });
+  c.tick();
+  await reply(c, end([], { ok_done: true, no_net: true, phase: '等待网络' }));
+  assert.equal(dones.length, 1);
+  assert.equal(dones[0].ok, true);
+  assert.equal(dones[0].no_net, true, '界面拿到标记，自己也不会说「安装完成」');
+  assert.equal(c._resAutoBusy, false);
+  assert.deepEqual(c.notes, [], '通知归界面');
+  // 没人接管：说清是没网、下次打开会自动继续
+  const d = mk();
+  d._resAutoBusy = true;
+  d._resAutoNames = ['Pandoc'];
+  d.follow();
+  d.tick();
+  await reply(d, end([], { ok_done: true, no_net: true, phase: '等待网络' }));
+  assert.equal(d.notes.length, 1);
+  assert.ok(d.notes[0].startsWith('网络不通，这次没有自动准备运行环境'), d.notes[0]);
+  assert.ok(!/已自动准备好/.test(d.notes[0]), d.notes[0]);
+});
+
 test('轮询本身失败（后端重启等）：也收尾，定时器不空转，但不说成任务失败', async () => {
   // 有界面跟随：界面拿到 lost 标记，自己决定怎么说
   const c = mk(), dones = [];
-  c._resDocBusy = true;                       // 自动准备进行中
+  c._resAutoBusy = true;                       // 自动准备进行中
   c.follow({ onDone: (r) => dones.push(r) });
   c.tick();
   await fail(c, new Error('boom'));
@@ -183,23 +228,52 @@ test('轮询本身失败（后端重启等）：也收尾，定时器不空转�
   assert.equal(c.live(), 0);
   // 任务收尾也走了：红条的「正在准备」复位并重画，不然再没人复位它
   // （2026-12-01 评审复现：一次非 JSON 响应就触发，红条卡到刷新页面为止）
-  assert.equal(c._resDocBusy, false);
+  assert.equal(c._resAutoBusy, false);
   assert.ok(c.painted >= 1);
   assert.deepEqual(c.notes, [], '通知归界面');
-  await settle();
-  assert.equal(c.autoDoc, 1, '结束后照旧接着看还缺不缺');
+  await settle(20);
+  assert.equal(c.sent.length, 1, '连接断了也不自己再发起一轮');
   // 没人接管：要弹通知（红条复位之外用户得知道），但不能说「没有全部成功」——
   // 任务多半还在后台跑（对抗审 E9）
   const d = mk();
-  d._resAutoCore = ['node'];
+  d._resAutoBusy = true;
+  d._resAutoNames = ['node'];
   d.follow();
   d.tick();
   await fail(d, new Error('boom'));
-  assert.equal(d._resAutoCore, null);
+  assert.equal(d._resAutoBusy, false);
+  assert.equal(d._resAutoNames, null);
   assert.equal(d.live(), 0);
   assert.equal(d.notes.length, 1);
-  assert.ok(d.notes[0].startsWith('与缺失组件自动安装的连接中断了'), d.notes[0]);
+  assert.ok(d.notes[0].startsWith('与运行环境自动准备的连接中断了'), d.notes[0]);
   assert.ok(!/没有全部成功|未完全成功/.test(d.notes[0]), d.notes[0]);
+});
+
+test('轮询失败时也要告诉订阅者：状态卡不能停在最后一帧「正在下载」', async () => {
+  // 回归（对抗评审 2026-12-06）：订阅者（设置页的状态卡）只靠这一路拿进度。轮询器断了
+  // 却不给它发帧，它的世界就停在最后一帧——任务在后端装完了也不刷新，唯一恢复办法是
+  // 切走再切回分区
+  const c = mk(), got = [];
+  c.onPoll((s) => got.push(s));
+  c.follow();
+  c.tick();
+  await reply(c, run([], { auto: true, cur_kind: 'LibreOffice', cur_bytes: 10, cur_total: 100 }));
+  assert.equal(got.length, 1);
+  c.tick();
+  await fail(c, new Error('一次非 JSON 响应'));
+  assert.equal(got.length, 2, '断了也要发一帧给订阅者');
+  assert.equal(got[1].done, true);              // 订阅者收到 done 会去重读状态：后端还在跑就重新接上
+  assert.equal(got[1].lost, true);
+  assert.equal(got[1].running, false);
+  assert.equal(c.live(), 0);
+  // 订阅者在这一帧上出错：不影响跟随器自己的收尾
+  const d = mk(), dones = [];
+  d.onPoll(() => { throw new Error('状态卡炸了'); });
+  d.follow({ onDone: (r) => dones.push(r) });
+  d.tick();
+  await fail(d, new Error('boom'));
+  assert.equal(dones.length, 1) && assert.equal(dones[0].lost, true);
+  assert.equal(d.errors.length, 1);
 });
 
 test('装成了但状态读不回来：红条也要补画，不能停在「正在自动准备」', async () => {
@@ -207,16 +281,16 @@ test('装成了但状态读不回来：红条也要补画，不能停在「正�
   // resRefresh 不 reject），就只能等三分钟后的定时器
   const c = mk();
   c.resRefresh = () => Promise.resolve(null);
-  c._resDocBusy = true;
+  c._resAutoBusy = true;
   c.follow();
   c.tick();
   await reply(c, end([], { ok_done: true }));
   await settle();
-  assert.equal(c._resDocBusy, false);
+  assert.equal(c._resAutoBusy, false);
   assert.equal(c.painted, 1, '状态读不到：收尾补画了一次，且只画一次');
   // 对照：状态读得回来就不多画（resRefresh 自己会画）
   const d = mk();
-  d._resDocBusy = true;
+  d._resAutoBusy = true;
   d.follow();
   d.tick();
   await reply(d, end([], { ok_done: true }));
@@ -224,256 +298,30 @@ test('装成了但状态读不回来：红条也要补画，不能停在「正�
   assert.equal(d.painted, 0);
 });
 
-// ---- 两个自动安装串行（2026-12-01 评审：原先各发各的，后到的被 409 拒绝）----
-
-test('串行：四项已发起或已有任务在跑时，不再发起文档工具', async () => {
-  for (const r of ['started', 'running']) {
-    const c = mk(), docCalls = [];
-    c.autoInstall = () => Promise.resolve(r);
-    c.autoInstallDoc = () => { docCalls.push(1); return Promise.resolve('started'); };
-    assert.equal(await c.chain(ST([])), r);
-    assert.deepEqual(docCalls, []);
-  }
-});
-
-test('串行：四项没有可装的（或本次已发起过），才轮到文档工具', async () => {
-  const c = mk(), docCalls = [];
-  c.autoInstall = () => Promise.resolve('none');
-  c.autoInstallDoc = () => { docCalls.push(1); return Promise.resolve('started'); };
-  assert.equal(await c.chain(ST([])), 'started');
-  assert.deepEqual(docCalls, [1]);
-  assert.equal(await c.chain(null), 'none');       // 没有状态就不发起任何东西
-});
-
-test('文档工具发起被拒（409）：标记撤回、红条复位、已弹的通知关掉，名额不被白用', async () => {
-  const c = mk();
-  c.autoInstall = () => Promise.resolve('none');
-  const p = c.realDoc(ST([{ kind: 'docenv', ok: false, state: 'missing' }]));
-  await replyAll(c, [{ running: false }, NET_OK, { ok: false, err: '已有安装任务在进行' }]);
-  assert.equal(await p, 'running');
-  assert.equal(c.painted, 2, '发起时画一次（「正在准备」），被拒后复位再画一次（「缺少」）');
-  assert.equal(c.store.fc_auto_res_doc, undefined, '标记撤回：任务结束时可以再发起');
-  assert.equal(c.live(), 0);
-  // 「已开始自动安装」的通知已经弹出去了，实际没开始——要收回来，别和红条打架
-  assert.equal(c.notes.length, 1);
-  assert.ok(c.notes[0].startsWith('正在自动准备文档工具'));
-  assert.deepEqual(c.dismissed, c.notes, '被拒时把刚弹的那条关掉');
-});
-
-test('缺失组件自动安装发起被拒（409）：不冒充「未完全成功」，标记撤回', async () => {
-  const c = mk();
-  const p = c.realCore({ items: [{ kind: 'node', ok: false, state: 'missing' }], ignored: [] });
-  await replyAll(c, [{ running: false }, NET_OK, { ok: false, err: '已有安装任务在进行' }]);
-  assert.equal(await p, 'running');
-  assert.equal(c.store.fc_auto_res_install, undefined);
-  assert.equal(c._resAutoCore, null);
-  assert.equal(c.notes.length, 1);
-  assert.ok(c.notes[0].startsWith('检测到缺少 node'));
-  assert.deepEqual(c.dismissed, c.notes, '被拒时把刚弹的那条关掉');
-  assert.equal(c.live(), 0);
-});
-
-test('设了标记之后这一步自己出异常：标记、状态都要撤回（外层 catch 只会返回 none）', async () => {
-  // 触发条件极端（通知、存储、画红条同步抛），但兜底方向必须对：标记残留 = 本次打开
-  // 不再装且没有任何通知；残留的 _resAutoCore 还会把之后手动任务的结束通知成
-  // 「自动安装未完全成功」（对抗审 E3）
-  const node = { kind: 'node', ok: false, state: 'missing' };
-  const doc = { kind: 'docenv', ok: false, state: 'missing' };
-  for (const boom of ['notifyPop', 'sessionStorage.setItem', '_resRun']) {
-    const c = mk();
-    if (boom === 'notifyPop') c.notifyPop = () => { throw new Error('通知炸了'); };
-    if (boom === 'sessionStorage.setItem') c.sessionStorage.setItem = () => { throw new Error('存储炸了'); };
-    // _resRun 是 SEG_RUN 里的函数声明：换掉上下文里的那个名字，autoInstall 才会用到
-    if (boom === '_resRun') vm.runInNewContext('_resRun = function () { throw new Error("发起炸了"); };', c);
-    const p = c.realCore({ items: [node], ignored: [] });
-    await replyAll(c, [{ running: false }, NET_OK]);
-    assert.equal(await p, 'none', boom);
-    assert.equal(c.store.fc_auto_res_install, undefined, boom + '：标记撤回');
-    assert.equal(c._resAutoCore, null, boom);
-  }
-  for (const boom of ['notifyPop', 'resPaint', '_resRun']) {
-    const c = mk();
-    if (boom === 'notifyPop') c.notifyPop = () => { throw new Error('通知炸了'); };
-    if (boom === 'resPaint') c.resPaint = () => { throw new Error('画红条炸了'); };
-    if (boom === '_resRun') vm.runInNewContext('_resRun = function () { throw new Error("发起炸了"); };', c);
-    const p = c.realDoc(ST([doc]));
-    await replyAll(c, [{ running: false }, NET_OK]);
-    assert.equal(await p, 'none', boom);
-    assert.equal(c.store.fc_auto_res_doc, undefined, boom + '：标记撤回');
-    assert.equal(c._resDocBusy, false, boom + '：红条状态复位');
-  }
-});
-
-// ---- 端到端：真实的两个自动安装 + 真实的发起与跟随轮询器，整条链跑一遍 ----
-
-// 一个只会按路由回答的假后端：同一时刻只有一个安装任务（与真实后端一样）
-function backend(c, st0) {
-  const b = { st: st0, task: null, installs: [], status: () => b.st };
-  const routes = {
-    '/api/resources/poll': () => b.task || { running: false, done: false, log: [], ts: 0 },
-    '/api/resources/status': () => b.status(),
-    '/api/resources/net_check': () => NET_OK,
-    '/api/resources/install': (body) => {
-      if (b.task && b.task.running) return { ok: false, err: '已有安装任务在进行' };
-      b.installs.push(body.kinds);
-      b.task = { running: true, done: false, log: [], ts: 1 };
-      return { ok: true };
-    },
-  };
-  c._resFetch = (url, opts) => Promise.resolve()
-    .then(() => routes[url](opts && opts.body ? JSON.parse(opts.body) : {}));
-  c.resRefresh = () => Promise.resolve(b.status());
-  // 两个自动安装换回真实的
-  c.autoInstall = c.realCore;
-  c.autoInstallDoc = c.realDoc;
-  // 任务结束：后端把这一批标成装好，任务转 done
-  b.finish = (extra) => {
-    for (const k of b.installs[b.installs.length - 1] || []) {
-      const it = b.st.items.find((x) => x.kind === k);
-      if (it) { it.ok = true; it.state = 'ok'; }
-    }
-    b.task = end([], Object.assign({ ok_done: true }, extra));
-  };
-  return b;
-}
-
-// 每次新建：backend 的 finish 会把这一批的条目改成「已装好」，共用对象会串到后面的用例
-const nodeMissing = () => ({ kind: 'node', ok: false, state: 'missing' });
-const docenvMissing = () => ({ kind: 'docenv', ok: false, state: 'missing' });
-
-test('端到端：四项与文档工具都缺的机器首次打开——四项先装，装完才轮到文档工具', async () => {
-  const c = mk();
-  const b = backend(c, ST([nodeMissing(), docenvMissing()]));
-  assert.equal(await c.chain(b.st), 'started', '四项已发起');
-  assert.deepEqual(b.installs, [['node']]);
-  assert.equal(c.live(), 1, '有人在跟随四项的任务');
+test('只读订阅：状态卡跟着每一次轮询刷新，自己不起轮询器；退订后不再收到', async () => {
+  const c = mk(), got = [], gone = [];
+  const off = c.onPoll((s) => got.push(s.phase));
+  c.onPoll((s) => gone.push(s.phase));
+  assert.equal(c.live(), 0, '订阅本身不起轮询器');
+  c.follow();
   c.tick();
-  await settle(20);
-  assert.deepEqual(b.installs, [['node']], '四项没结束，文档工具不抢槽');
-  b.finish();                                             // 四项装完
-  c.tick();                                               // 轮询器这才知道
-  await settle(20);
-  // 收尾 → 接着看还缺不缺 → 文档工具发起
-  assert.deepEqual(b.installs, [['node'], ['docenv']]);
-  assert.equal(c.live(), 1, '有人在跟随文档工具的任务');
-  assert.equal(c._resDocBusy, true);
-  assert.ok(c.notes.includes('缺失组件自动安装完成：node'), c.notes);
-  assert.ok(c.notes.some((n) => n.startsWith('正在自动准备文档工具')), c.notes);
+  await reply(c, run([], { phase: '安装 Pandoc' }));
+  assert.deepEqual(got, ['安装 Pandoc']);
+  assert.deepEqual(gone, ['安装 Pandoc']);
+  off();
+  assert.equal(typeof c.onPoll('not a function'), 'function');   // 传错东西不崩，返回一个空退订函数
   c.tick();
-  await settle(5);
-  b.finish();                                             // 文档工具装完
-  c.tick();
-  await settle(30);
-  assert.deepEqual(b.installs, [['node'], ['docenv']], '都装齐了，不再发起');
-  assert.equal(c.live(), 0);
-  assert.equal(c._resDocBusy, false);
-  assert.equal(c._resAutoCore, null);
-  assert.deepEqual(c.notes, [
-    '检测到缺少 node，已开始自动在线安装…（设置 → 外部依赖安装可查看进度）',
-    '缺失组件自动安装完成：node',
-    '正在自动准备文档工具：docenv（首次下载量较大，LibreOffice 占大头）'
-      + '…（设置 → 外部依赖安装可查看进度或取消）',
-    '文档工具已自动准备好'], '四条通知按先后各弹一次，没有重复、没有「未完全成功」');
-  // 「只发起一次」的两个标记都在：之后每个任务结束都会再问一遍，靠它们挡住
-  assert.equal(c.store.fc_auto_res_install, '1');
-  assert.equal(c.store.fc_auto_res_doc, '1');
-  assert.deepEqual(c.errors, []);
-});
-
-test('端到端：设置页接管了四项的任务——收尾归它，通知不弹两条', async () => {
-  const c = mk();
-  const b = backend(c, ST([nodeMissing()]));
-  const dones = [];
-  assert.equal(await c.chain(b.st), 'started');
-  c.follow({ onDone: (r) => dones.push(r) });             // 用户重开设置页：接管
-  assert.equal(c.live(), 1);
-  b.finish();
-  c.tick();
-  await settle(20);
-  assert.equal(dones.length, 1, '界面拿到结束回调，横幅由它弹');
-  assert.equal(dones[0].ok, true);
-  assert.ok(!c.notes.some((n) => n.startsWith('缺失组件自动安装完成')), c.notes);
-  assert.equal(c.live(), 0);
-  assert.equal(c._resAutoCore, null);
-  assert.deepEqual(b.installs, [['node']], '文档工具不缺，不发起');
-});
-
-test('端到端：四项遇到任务槽被占——不抢；真被拒时撤回，等那个任务结束时再装', async () => {
-  // 查 poll 时已经有任务在跑（用户手点的）：不抢，等它的收尾再发起
-  const c = mk();
-  const b = backend(c, ST([nodeMissing(), docenvMissing()]));
-  b.task = run([say(1, '正在装别的')]);
-  assert.equal(await c.chain(b.st), 'running');
-  assert.deepEqual(b.installs, []);
-  assert.equal(c.store.fc_auto_res_install, undefined);
-  assert.equal(c._resAutoCore, null);
-  // 真被拒的窄窗口：查 poll 时还没任务，发起的那一刻已经有了
-  const d = mk();
-  const b2 = backend(d, ST([nodeMissing()]));
-  let checks = 0;
-  d._resFetch = (url, opts) => Promise.resolve().then(() => {
-    if (url === '/api/resources/poll') { checks += 1; return { running: false, done: false, log: [], ts: 0 }; }
-    if (url === '/api/resources/install') return { ok: false, err: '已有安装任务在进行' };
-    return NET_OK;
-  });
-  assert.equal(await d.realCore(b2.st), 'running');
-  assert.equal(d.store.fc_auto_res_install, undefined, '标记撤回：名额不被白用');
-  assert.equal(d._resAutoCore, null);
-  assert.equal(d.live(), 0, '被拒就没有轮询器');
-  assert.equal(d.notes.length, 1);
-  assert.ok(d.notes[0].startsWith('检测到缺少 node'));
-  assert.deepEqual(d.dismissed, d.notes, '那条「已开始自动安装」收回来');
-  assert.equal(checks, 1);
-});
-
-test('端到端：刷新页面遇到任务在跑时接上它，它结束后自动安装接着发起', async () => {
-  // 既有缺口（对抗审）：原来只返回 'running'，刷新页面之后这个任务结束就没人收尾——
-  // 红条停在原地、「接着装缺的」也断了
-  const c = mk();
-  const b = backend(c, ST([nodeMissing(), docenvMissing()]));
-  b.task = run([say(1, '用户手点的安装')]);
-  assert.equal(await c.chain(b.st), 'running');
-  assert.equal(c.live(), 1, '这个页面没有别的跟随器：接上正在跑的任务');
-  c.tick();
-  await settle(5);
-  assert.deepEqual(b.installs, [], '任务没结束，不抢');
-  b.task = end([], { ok_done: true });                 // 用户手点的任务结束了
-  c.tick();
-  await settle(20);
-  assert.deepEqual(b.installs, [['node']], '收尾之后四项接着发起');
-  c.tick(); await settle(5);
-  b.finish();                                         // 四项装完
-  c.tick();
-  await settle(20);
-  assert.deepEqual(b.installs, [['node'], ['docenv']], '文档工具跟着发起');
-  c.tick(); await settle(5);
-  b.finish();                                         // 文档工具也装完
-  c.tick();
-  await settle(30);
-  assert.deepEqual(b.installs, [['node'], ['docenv']], '都装齐，不再发起');
-  assert.equal(c.live(), 0);
-  assert.ok(!c.notes.some((n) => /未完全成功|没有全部成功/.test(n)), c.notes);   // 别人的任务结束不弹「自动安装」的通知
-  assert.deepEqual(c.notes.filter((n) => n.includes('自动安装完成')), ['缺失组件自动安装完成：node']);
-});
-
-test('端到端：接上的任务被设置页接管——始终只有一个轮询器，横幅归设置页弹', async () => {
-  const c = mk();
-  const b = backend(c, ST([nodeMissing()]));
-  b.task = run([say(1, '用户手点的安装')]);
-  assert.equal(await c.realCore(b.st), 'running');
-  assert.equal(c.live(), 1);
-  const dones = [];
-  c.follow({ onDone: (r) => dones.push(r) });           // 用户重开设置页：接管
-  assert.equal(c.live(), 1, '接管后仍只有一个轮询器');
-  b.finish();
-  c.tick();
-  await settle(20);
-  assert.equal(dones.length, 1, '结束回调归设置页，横幅由它弹');
-  assert.equal(dones[0].ok, true);
-  // 被接管那个任务的收尾通知不弹（归设置页）；随后自动安装发起时的提示照弹
-  assert.ok(!c.notes.some((n) => /自动安装完成|未完全成功|已自动准备好/.test(n)), c.notes);
-  assert.deepEqual(b.installs, [['node']], '任务结束后自动安装接着发起');
-  assert.equal(c.live(), 1, '现在跟的是自动安装自己的任务');
+  await reply(c, end([], { ok_done: true }));
+  assert.deepEqual(got, ['安装 Pandoc'], '退订后不再收到');
+  assert.equal(gone.length, 2, '没退订的那个照常收到（含结束那一帧）');
+  // 订阅方自己抛异常：不影响这一轮投递与结束判定
+  const d = mk(), dones = [];
+  d.onPoll(() => { throw new Error('状态卡炸了'); });
+  d.follow({ onDone: (r) => dones.push(r) });
+  d.tick();
+  await reply(d, end([], { ok_done: true }));
+  assert.equal(dones.length, 1, '订阅方出错不打断收尾');
+  assert.equal(d.errors.length, 1);
 });
 
 test('没有自动任务在跑时结束：不弹任何通知，也不崩', async () => {
@@ -489,9 +337,297 @@ test('没有自动任务在跑时结束：不弹任何通知，也不崩', async
   assert.deepEqual(c.errors, []);
 });
 
-test('resources.js 确实把这个轮询器导出给设置页、发起安装走它', () => {
+// ---- 首启自动准备的发起入口（只请后端开始这一轮，装什么由后端定）----
+
+test('发起：没有任务在跑 → 请后端开始这一轮，设标记、红条改口、弹通知、起跟随', async () => {
+  const c = mk();
+  const p = c.start();
+  assert.deepEqual(c.sent, [{ url: '/api/resources/poll', body: null }]);   // 先看有没有任务在跑
+  await reply(c, IDLE);
+  // auto：告诉后端「这是打开工具时自动发起的，不是用户点的按钮」——门在后端，靠它识别
+  assert.deepEqual(c.sent[1], { url: '/api/resources/prepare', body: { action: 'start', auto: true } });
+  assert.equal(c.live(), 0, '后端还没回答：不起轮询器');
+  await reply(c, plan('Node.js / npm', 'CodeGraph'));
+  assert.equal(await p, 'started');
+  assert.equal(c.store.fc_auto_res_prepare, '1', '本会话只发起一次的标记');
+  assert.equal(c._resAutoBusy, true);
+  assert.deepEqual(c._resAutoNames, ['Node.js / npm', 'CodeGraph']);
+  assert.equal(c.live(), 1, '有人在跟随这一轮');
+  assert.equal(c.notes.length, 1);
+  assert.ok(c.notes[0].startsWith('正在自动准备运行环境：Node.js / npm/CodeGraph'), c.notes[0]);
+  assert.ok(c.painted >= 1, '红条改口成「正在准备」');
+  // 只发起一次：之后再调不再请开始（只看一眼有没有任务在跑——刷新后接回用）。先数请求
+  // 再等结果——判断丢了的话，第二次调用会多发出一个没人回答的请求，干等结果会把测试挂住
+  const again = c.start();
+  await settle(6);
+  assert.equal(c.sent.length, 3, '之后再调：只多一个「看一眼」的请求');
+  assert.deepEqual(c.sent[2], { url: '/api/resources/poll', body: null });
+  assert.ok(!c.sent.slice(2).some((r) => r.url === '/api/resources/prepare'),
+    '本会话发起过了：不再请后端开始');
+  await reply(c, IDLE);
+  assert.equal(await again, 'none');
+});
+
+test('本会话发起过、刷新后任务还在跑：接上它（不接的话它结束了没人收尾）', async () => {
+  // 回归（对抗评审 2026-12-06）：有「只发起一次」的标记时原来直接返回，连看都不看——
+  // 任务还在后台跑的话没有跟随者：结束不弹通知，红条要等三分钟后的定时器才消
+  const c = mk();
+  c.store.fc_auto_res_prepare = '1';                         // 刷新页面后 sessionStorage 的标记还在
+  const p = c.start();
+  assert.deepEqual(c.sent, [{ url: '/api/resources/poll', body: null }]);
+  await reply(c, run([say(1, '下载中')], { auto: true }));
+  assert.equal(await p, 'running');
+  assert.equal(c.sent.length, 1, '不重复请开始');
+  assert.equal(c.live(), 1, '这个页面没有别的跟随者：接上正在跑的任务');
+  assert.equal(c._resAutoBusy, true, '红条改口「正在准备」');
+  assert.equal(c.notes.length, 0, '接上不弹「已开始」（那条在刷新前弹过了）');
+  // 标记在、任务已经结束了：什么都不做
+  const d = mk();
+  d.store.fc_auto_res_prepare = '1';
+  const q = d.start();
+  await reply(d, end([], { ok_done: true }));
+  assert.equal(await q, 'none');
+  assert.equal(d.sent.length, 1) && assert.equal(d.live(), 0);
+});
+
+test('都已就绪（后端说没有要装的）：不设标记、不弹通知、不起轮询器', async () => {
+  const c = mk();
+  const p = c.start();
+  await replyAll(c, [IDLE, allReady()]);
+  assert.equal(await p, 'none');
+  assert.equal(c.store.fc_auto_res_prepare, undefined);
+  assert.equal(c._resAutoBusy, false);
+  assert.equal(c.live(), 0);
+  assert.deepEqual(c.notes, []);
+});
+
+test('已有任务在跑（刷新前、或别的页面发起的自动准备）：不抢，接上它，红条改口', async () => {
+  const c = mk();
+  const p = c.start();
+  await reply(c, run([say(1, '下载中')], { auto: true }));
+  assert.equal(await p, 'running');
+  assert.equal(c.sent.length, 1, '没有再请后端开始：一个请求都不多发');
+  assert.equal(c.live(), 1, '这个页面没有别的跟随器：接上正在跑的任务');
+  assert.equal(c._resAutoBusy, true, '自动准备的任务：红条改口「正在准备」');
+  assert.ok(c.painted >= 1);
+  assert.equal(c.store.fc_auto_res_prepare, undefined, '不是本次发起的：不设「只发起一次」的标记');
+  assert.deepEqual(c.notes, [], '不是本次发起的：不弹「已开始」');
+  // 接上之后任务结束：收尾照走
+  c.tick();
+  await reply(c, end([], { ok_done: true }));
+  assert.equal(c.live(), 0);
+  assert.equal(c._resAutoBusy, false);
+});
+
+test('已有任务在跑但不是自动准备的（用户手点的安装）：只接上，红条不说「正在准备」', async () => {
+  const c = mk();
+  const p = c.start();
+  await reply(c, run([say(1, '用户手点的')], { auto: false }));
+  assert.equal(await p, 'running');
+  assert.equal(c.live(), 1);
+  assert.equal(c._resAutoBusy, false);
+  assert.equal(c.painted, 0);
+  // 它结束了：不弹任何自动准备的通知
+  c.tick();
+  await reply(c, end([], { ok_done: true }));
+  assert.deepEqual(c.notes, []);
+  assert.equal(c.live(), 0);
+});
+
+test('真被拒（查 poll 时还没任务，请开始时已经有了）：接上它，不冒充失败、不设标记', async () => {
+  const c = mk();
+  const p = c.start();
+  await replyAll(c, [IDLE, busyErr()]);
+  assert.equal(await p, 'running');
+  assert.equal(c.store.fc_auto_res_prepare, undefined, '标记不设：名额不被白用');
+  assert.equal(c._resAutoBusy, false, '不知道那是不是自动准备的：红条不改口');
+  assert.equal(c.live(), 1, '接上那个任务');
+  assert.deepEqual(c.notes, []);
+});
+
+test('别的失败（不认识这个接口的旧后端等）或请求本身出错：算 none，什么都不留', async () => {
+  for (const bad of [{ ok: false, err: '不认识的操作：start' }, null]) {
+    const c = mk();
+    const p = c.start();
+    await replyAll(c, [IDLE, bad]);
+    assert.equal(await p, 'none');
+    assert.equal(c.store.fc_auto_res_prepare, undefined);
+    assert.equal(c._resAutoBusy, false);
+    assert.equal(c.live(), 0);
+    assert.deepEqual(c.notes, []);
+  }
+  const c = mk();
+  const p = c.start();
+  await fail(c, new Error('网络错误'));
+  assert.equal(await p, 'none');
+  assert.equal(c.store.fc_auto_res_prepare, undefined);
+  assert.equal(c.live(), 0);
+  assert.deepEqual(c.errors, []);
+});
+
+test('设了标记之后这一步自己出异常：标记、状态、已弹的通知都要撤回', async () => {
+  // 触发条件极端（存储、画红条、通知同步抛），但兜底方向必须对：标记残留 = 本次打开
+  // 不再装且没有任何通知（对抗审 E3 同类）
+  for (const boom of ['resPaint', 'notifyPop']) {
+    const c = mk();
+    if (boom === 'resPaint') c.resPaint = () => { throw new Error('画红条炸了'); };
+    if (boom === 'notifyPop') c.notifyPop = () => { throw new Error('通知炸了'); };
+    const p = c.start();
+    await replyAll(c, [IDLE, plan('Pandoc')]);
+    assert.equal(await p, 'none', boom);
+    assert.equal(c.store.fc_auto_res_prepare, undefined, boom + '：标记撤回');
+    assert.equal(c._resAutoBusy, false, boom + '：红条状态复位');
+    assert.equal(c._resAutoNames, null, boom);
+    assert.equal(c.live(), 0, boom + '：没有留下轮询器');
+  }
+  // 通知已经弹出之后才出岔子（跟随起不来）：那条「已开始」要收回来，别和红条打架
+  const c = mk();
+  vm.runInNewContext('_resFollow = function () { throw new Error("跟随炸了"); };', c);
+  const p = c.start();
+  await replyAll(c, [IDLE, plan('Pandoc')]);
+  assert.equal(await p, 'none');
+  assert.equal(c.store.fc_auto_res_prepare, undefined);
+  assert.equal(c._resAutoBusy, false);
+  assert.equal(c.notes.length, 1);
+  assert.deepEqual(c.dismissed, c.notes, '把刚弹的那条关掉');
+});
+
+// ---- 端到端：真实的发起入口 + 真实的跟随轮询器，整条链跑一遍 ----
+
+// 一个只会按路由回答的假后端：同一时刻只有一个安装任务（与真实后端一样）。
+// gate：模拟后端的门（用户按过暂停 / 关了开关）——自动发起的那一下（带 auto）被挡下
+function backend(c, st0) {
+  const b = { st: st0, task: null, starts: 0, gate: false, status: () => b.st };
+  const routes = {
+    '/api/resources/poll': () => b.task || IDLE,
+    '/api/resources/status': () => b.status(),
+    '/api/resources/prepare': (body) => {
+      if (body.action !== 'start') return { ok: false, err: '不认识的操作：' + body.action };
+      if (body.auto && b.gate) return { ok: true, started: false, paused: true, order: [] };
+      if (b.task && b.task.running) return busyErr();
+      b.starts += 1;
+      b.task = run([], { auto: true });
+      return plan('Node.js / npm', 'CodeGraph');
+    },
+  };
+  c._resFetch = (url, opts) => Promise.resolve()
+    .then(() => routes[url](opts && opts.body ? JSON.parse(opts.body) : {}));
+  c.resRefresh = () => Promise.resolve(b.status());
+  b.finish = (extra) => { b.task = end([], Object.assign({ ok_done: true }, extra)); };
+  return b;
+}
+
+const STARTED_TIP = '正在自动准备运行环境：Node.js / npm/CodeGraph'
+  + '…（设置 → 外部依赖安装可查看进度或暂停）';
+
+test('端到端：打开工具——请后端开始这一轮，跟随到结束，弹完成通知；之后不再发起', async () => {
+  const c = mk();
+  const b = backend(c, { items: [], ignored: [] });
+  assert.equal(await c.start(), 'started', '本次发起');
+  assert.equal(b.starts, 1);
+  assert.equal(c.live(), 1, '有人在跟随');
+  assert.equal(c._resAutoBusy, true);
+  c.tick();
+  await settle(20);
+  assert.equal(b.starts, 1, '任务没结束：不重复请开始');
+  b.finish();                                               // 这一轮装完
+  c.tick();                                                 // 轮询器这才知道
+  await settle(20);
+  assert.equal(b.starts, 1, '任务结束后也不再发起：下一轮归后端（下次打开工具）');
+  assert.equal(c.live(), 0);
+  assert.equal(c._resAutoBusy, false);
+  assert.equal(c._resAutoNames, null);
+  assert.deepEqual(c.notes, [STARTED_TIP, '运行环境已自动准备好：Node.js / npm/CodeGraph'],
+    '两条通知按先后各弹一次，没有重复');
+  assert.equal(c.store.fc_auto_res_prepare, '1', '「只发起一次」的标记还在');
+  assert.deepEqual(c.errors, []);
+});
+
+test('端到端：刷新前就发起过了（标记还在、任务还在跑）——接上它，它结束后收尾、不重复发起', async () => {
+  // 既有缺口的回归（对抗审）：原来只返回 'running'，刷新页面之后这个任务结束就没人收尾——
+  // 红条停在原地。现在接上它跟着走到结束
+  const c = mk();
+  const b = backend(c, { items: [], ignored: [] });
+  c.store.fc_auto_res_prepare = '1';
+  b.task = run([say(1, '下载 Node.js')], { auto: true });    // 刷新前发起的那一轮还在跑
+  assert.equal(await c.start(), 'running');
+  assert.equal(b.starts, 0, '不重复请开始');
+  assert.equal(c.live(), 1, '这个页面没有别的跟随者：接上正在跑的任务');
+  assert.equal(c._resAutoBusy, true, '红条改口「正在准备」');
+  c.tick();
+  await settle(5);
+  assert.equal(b.starts, 0, '任务没结束，不抢');
+  b.finish({ ok_done: false, cancelled: true });              // 用户在别处点了暂停
+  c.tick();
+  await settle(20);
+  assert.equal(b.starts, 0, '暂停之后不自己再发起');
+  assert.equal(c.live(), 0);
+  assert.equal(c._resAutoBusy, false);
+  assert.deepEqual(c.notes, ['已暂停自动准备（设置 → 外部依赖安装 里可以继续）']);
+});
+
+test('端到端：用户按过暂停（后端的门挡下自动发起）——不设标记、不弹通知、不起轮询器', async () => {
+  // 回归（对抗评审 2026-12-06，P1）：「暂停了 / 关了开关就不再自动开始」原先没有守在
+  // 这条真正发起的路上——用户按了暂停，下次打开工具照样开始下载几百 MB
+  const c = mk();
+  const b = backend(c, { items: [], ignored: [] });
+  b.gate = true;
+  assert.equal(await c.start(), 'none');
+  assert.equal(b.starts, 0);
+  assert.equal(c.store.fc_auto_res_prepare, undefined, '没发起成：不留「只发起一次」的标记');
+  assert.equal(c._resAutoBusy, false);
+  assert.equal(c.live(), 0);
+  assert.deepEqual(c.notes, []);
+  assert.deepEqual(c.errors, []);
+  // 门开着（用户点了继续）：下次照常发起
+  b.gate = false;
+  assert.equal(await c.start(), 'started');
+  assert.equal(b.starts, 1);
+});
+
+test('端到端：设置页接管了这一轮——收尾归它，通知不弹两条', async () => {
+  const c = mk();
+  const b = backend(c, { items: [], ignored: [] });
+  assert.equal(await c.start(), 'started');
+  const dones = [];
+  c.follow({ onDone: (r) => dones.push(r) });                 // 用户重开设置页：接管
+  assert.equal(c.live(), 1, '接管后仍只有一个轮询器');
+  b.finish();
+  c.tick();
+  await settle(20);
+  assert.equal(dones.length, 1, '结束回调归设置页，横幅由它弹');
+  assert.equal(dones[0].ok, true);
+  assert.deepEqual(c.notes, [STARTED_TIP], '只有发起时那一条，收尾的通知不弹第二条');
+  assert.equal(c.live(), 0);
+  assert.equal(c._resAutoBusy, false);
+});
+
+test('控制接口：动作与资源名原样带给后端', async () => {
+  const c = mk();
+  const p = c.act('retry', 'pandoc');
+  assert.deepEqual(c.sent[0], { url: '/api/resources/prepare', body: { action: 'retry', kind: 'pandoc' } });
+  await reply(c, { ok: true, started: true });
+  assert.equal((await p).started, true);
+  const p2 = c.act('pause');
+  assert.deepEqual(c.sent[1], { url: '/api/resources/prepare', body: { action: 'pause', kind: '' } });
+  await reply(c, { ok: true });
+  assert.equal((await p2).ok, true);
+});
+
+test('resources.js 确实把这些导出给设置页、自动准备走后端的计划', () => {
   assert.ok(src.includes('follow: _resFollow'));
   assert.ok(src.includes('      _resFollow(o);'));          // _resRun 启动成功后跟随
+  assert.ok(src.includes('autoStart: autoStart, prepareAct: _resPrepareAct'));
+  assert.ok(src.includes('onPoll: _resOnPoll'));
+  assert.ok(src.includes("body: JSON.stringify({ action: 'start', auto: true })"),
+    '自动发起带 auto 标记：后端靠它识别「这不是用户点的按钮」，门只认这个');
+  assert.ok(!/register_boot_hook|启动钩子先一步/.test(src), '后端不再有自动准备的启动钩子');
+  assert.ok(src.includes('return autoStart();'));
+  // 前端不再自己决定装什么：旧的两组名单、串行函数、各自的标记不许回来
+  for (const gone of ['AUTO_KINDS', 'autoInstallDoc', 'fc_auto_res_doc', 'fc_auto_res_install',
+                      '_resDocBusy', '_resAutoChain']) {
+    assert.ok(!src.includes(gone), gone + ' 不许回来');
+  }
   const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
   // 全盘模块化阶段 3：ResPanel 是 resources.js 的导出，设置页经 import 取用
   assert.ok(s.includes("import { ResPanel } from '../res/resources.js';"));
@@ -502,6 +638,7 @@ test('resources.js 确实把这个轮询器导出给设置页、发起安装走�
   // 「代变了就直接 return」那个写法不许回来：轮询器一被接管旧回调就不触发，能走到
   // onDone 的都是没人接管的，恰恰需要横幅（对抗审 E7）
   assert.ok(!s.includes('if (myGen !== _rsGen) return;'));
-  // 连接断了不说成安装失败
+  // 连接断了不说成安装失败；无网那一轮不说「安装完成」
   assert.ok(s.includes('r.lost') && s.includes('lostMsg'));
+  assert.ok(s.includes('r.no_net'));
 });

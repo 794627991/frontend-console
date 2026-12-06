@@ -1816,6 +1816,23 @@
   background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px;
   padding: 7px 10px; color: var(--fg); outline: none; }
 .dd-input:focus { border-color: var(--accent); }
+/* 多方案并存（2026-12-06）：设置页方案卡下方展开的模型表（web/js/sys/profile-models.js）。
+   卡片本身沿用原来那套行内样式；展开区是卡片的一部分，网格对齐五列 */
+.prof-models { padding: 4px 12px 10px; }
+/* 展开区只有 400px 出头宽：前三列按比例分、允许收缩（最小宽度写死会把「默认」与删除两列
+   挤出卡片）。行内不重复写「默认」两个字——列名在表头，行里只留单选钮 */
+.pm-head, .pm-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.3fr) 46px 30px;
+  gap: 6px; align-items: center; }
+.pm-head { font-size: 11px; color: var(--muted); padding: 2px 0 4px; }
+.pm-head > span:nth-child(4) { text-align: center; }
+.pm-row { padding: 3px 0; }
+.pm-row .dd-input { padding: 5px 6px; flex: none; min-width: 0; width: 100%; box-sizing: border-box; }
+.pm-row select.dd-input { font-family: var(--font-ui, var(--font-sans)); }
+.pm-dflt { display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted);
+  white-space: nowrap; cursor: pointer; }
+.pm-dflt > span { display: none; }
+.pm-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.pm-tip { font-size: 11px; color: var(--muted); flex: 1; min-width: 200px; }
 .dd-msg { font-size: 11px; margin-top: 8px; min-height: 16px; line-height: 1.6; }
 .dd-msg .dd-ok { color: var(--heop-ok); }
 .dd-msg .dd-err { color: var(--neon-red); }
@@ -1827,6 +1844,19 @@
 }
 .dd-note { font-size: 11px; color: var(--muted); line-height: 1.6;
   border-top: 1px solid var(--border); padding-top: 10px; }
+/* 设置页「运行环境自动准备」状态卡（web/js/res/auto-prepare.js）：标题行、每个还没
+   装好的项一行（名字 / 状态 / 原因 / 动作）、一根只在下载时出现的进度条 */
+.ap-head { font-size: 12.5px; font-weight: 600; }
+.ap-head .ap-num { font-size: 11px; }
+.ap-bar { height: 5px; background: var(--border); border-radius: 3px; overflow: hidden; margin-top: 6px; }
+.ap-bar > i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+.ap-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; font-size: 12px;
+  border-top: 1px solid var(--border); }
+.ap-name { flex-shrink: 0; min-width: 84px; }
+.ap-state { flex-shrink: 0; font-size: 11px; }
+.ap-why { flex: 1 1 180px; min-width: 0; margin: 0 !important; word-break: break-word; }
+.ap-btns { display: flex; gap: 6px; margin-left: auto; flex-shrink: 0; }
+.ap-btns .btn { padding: 2px 9px; font-size: 11px; }
 /* 确认/进度弹窗叠在数据目录面板之上（modal 默认 z-index 相同，后挂的 DOM 靠后渲染仍被遮） */
 #ddConfirmModal, #ddProgressModal { z-index: 10001; }   /* C-2：索引面板 9999 之上
                                                           ——两条 ID 同提防倒挂（r1 建议保持同层） */
@@ -1856,6 +1886,21 @@
 .px-stopped { background: rgba(128, 138, 150, .18); color: var(--muted); }
 .px-url { color: var(--muted); font-family: var(--font-mono); font-size: 11px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 340px; }
+/* 代理面板正文「上游地址」：一家一行——名称 / 完整地址 / 本次运行的请求数。
+   地址不省略（给人选中复制），窄窗口下在任意处换行，不从中间截掉 */
+.px-up-table { border-collapse: collapse; width: 100%; font-size: 12px; line-height: 1.5; }
+.px-up-table td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--border); vertical-align: baseline; }
+.px-up-table tr:last-child td { border-bottom: 0; }
+/* 名称列 / 次数列都按内容收缩（width 1%），富余宽度全给地址列——不留 auto 列的话，
+   表格会把富余宽度摊给名称列，地址被推得离名称很远 */
+.px-up-name { width: 1%; white-space: nowrap; color: var(--fg-bright); }
+.px-up-name i { font-style: normal; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px;
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.px-up-url { font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+  overflow-wrap: anywhere; user-select: text; }
+.px-up-table .px-up-n { width: 1%; white-space: nowrap; text-align: right; padding-right: 0;
+  font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.px-up-note { margin-top: 8px; }
 .px-msg { min-height: 16px; color: var(--muted); font-size: 12px; }
 /* 面板内部 tab（概览/用量统计）+ 用量柱状图（纯 CSS，无外部库） */
 .px-tabs { display: flex; gap: 4px; margin-bottom: 2px; }

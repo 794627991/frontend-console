@@ -181,6 +181,24 @@ def _vision_save(cfg):
         d[_VISION_KEY] = cur
     return _st.cfg_commit(_mut)
 
+
+def _vision_update(key, fn):
+    """锁内读-改-写识图配置里的一个字典键：fn 收到键里**现读**到的字典，就地改。
+
+    给 mm_user 人工判定表这类「整表是一个键、好几个写方各改几个模型名」的结构用。
+    原来的写法是锁外 _vision_load 读整表、改完再 _vision_save 整键替换：两个写方
+    （识图面板 / 连接向导 / 方案模型表）一前一后，前一个刚写进去的模型名被后一个的
+    旧快照盖掉，用户亲手标的识图结论静默回退（对抗审计 2026-12-06）。"""
+    def _mut(d):
+        cur = d.get(_VISION_KEY)
+        if not isinstance(cur, dict):
+            cur = d[_VISION_KEY] = {}
+        sub = cur.get(key)
+        if not isinstance(sub, dict):
+            sub = cur[key] = {}
+        fn(sub)
+    return _st.cfg_commit(_mut)
+
 # ---- from claude_harness.py:228 (_MM_PROBE_LOCK) ----
 
 

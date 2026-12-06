@@ -33,21 +33,18 @@ stream-json），文档一落盘就由这里发现并打开。AI 主动调 open_
 文件、构建输出目录（dist 等）也不算。
 
 候选必须存在、不是网络路径（UNC 与映射盘）/ 设备名、体积在面板上限内。只认 doc 域
-说的能显示的类型（注入的 exts：`doc_tools.PANEL_EXTS`——底表 doc_anchor.EXT_KIND
-减去面板渲染不了的旧格式与 CSV）。其中「只认点名」的那几种（注入的 scan_skip：
-`doc_tools.PANEL_NAMED_ONLY_EXTS`，现在是 txt / json）**不参与目录扫描**：它们是
-过程副产物最多的类型（装一次依赖就落一个 package-lock.json），扫到就把面板顶走；
-文本里给过路径的照常打开（2026-12-04 加文本类进面板时定的）。
+说的自动打开的类型（注入的 exts：`doc_tools.AUTO_OPEN_EXTS`——底表 doc_anchor.EXT_KIND
+减去面板渲染不了的旧格式与 CSV，再减去纯文本类 txt / json：面板能显示它们，但一律不
+自动打开，用户令 2026-12-06「太容易误报」）。类型里没有的，这里从抽路径到扫目录都
+不会成为候选——不存在「点了名就开」的旁路。
 
 「只打开一个」：前端 AI 文档标签是单例，后到的换掉先到的——面板里始终是最新那一份。
 三条细化：
 
 - **交付物优先于次要产物**：同一回合里已有交付物（Word / PPT / Excel / PDF / Markdown）
-  落盘之后，图片与只认点名的文本（txt / json）不把面板切走——否则一份 PPT 做完，
-  面板停在最后一张质检图上；或者先写了 md 报告、后改了 requirements.txt，面板停在
-  后者（2026-12-05 用户令：「收窄成『同回合已有交付物文档时不顶走』」）。回复里点名
-  了图片的除外：点名的图片多半就是交付物。点名里没有交付物时取其中最新的那一个——
-  它是图片才切过来，是 txt / json 就不切。
+  落盘之后，图片不把面板切走——否则一份 PPT 做完，面板停在最后一张质检图上
+  （2026-12-05 用户令：「收窄成『同回合已有交付物文档时不顶走』」）。回复里点名了图片
+  的除外：点名的图片多半就是交付物。
 - 同一份文件每改一次就再打开一次（修改时间变了才算），用户看到的是当时那一版。
   面板那边对同一路径只复用已装好的实例，所以打开请求带着版本号，前端据此重新装载
   （doc/view/core.js 的 syncTo）；这里改了版而面板不重载，「边做边看」就是空的。
@@ -91,7 +88,7 @@ MAX_CALLS = 256             # 在飞的工具调用登记上限（后台任务�
 MAX_TURN_PATHS = 400        # 本回合脚本 / 命令里出现过的候选路径上限（淘汰最旧的）
 MTIME_EPS = 2.0             # 修改时间的容差（FAT 卷 2 秒精度）
 MAX_BYTES = 100 * 1024 * 1024    # 与面板的单文件上限一致（doc_store.MAX_FILE_BYTES）。这是**预筛**：
-                                 # 文本类（md / txt / json）的上限更小（doc_store.MAX_TEXT_BYTES），
+                                 # 文本（md）的上限更小（doc_store.MAX_TEXT_BYTES），
                                  # 这里不细分——预筛放过的由打开入口再判一次（doc_tools.open_in_panel
                                  # → validate_path），判不上只记日志、不动面板。本模块不 import doc 域，
                                  # 别为了这件事去读那边的常量
@@ -146,15 +143,11 @@ _NON_ASCII_HEAD = re.compile(r"^[^\x00-\x7f]+")
 class DocWatch:
     """一个会话一个。方法只在会话的事件线程与发消息线程里调，内部有锁。"""
 
-    def __init__(self, cwd, exts, image_exts, opener, now=time.time, scan_skip=()):
+    def __init__(self, cwd, exts, image_exts, opener, now=time.time):
         self._cwd = os.path.abspath(cwd or ".")
         self._exts = tuple(sorted(set(exts or ())))
         self._ext_set = frozenset(self._exts)
         self._images = frozenset(image_exts or ())
-        # 面板能显示、但目录扫描那一级不认的扩展名（见 _scan 与文件头）
-        self._scan_skip = frozenset(scan_skip or ())
-        # 不与交付物抢面板的类型（见 _is_minor）：图片加上只认点名的那几种文本
-        self._minor = self._images | self._scan_skip
         self._opener = opener
         self._now = now
         self._lock = threading.RLock()
@@ -256,8 +249,8 @@ class DocWatch:
         PDF、渲染图会把面板从它身上切走，最后一步往往只是清理、没有新文件落盘，面板
         就停在中间物上。点名的里有交付物就取其中最新的；没有交付物时也取其中最新的
         那一个，但只有它是**图片**才强行切过来（点名的图片多半就是交付物，不受「本
-        回合已有交付物则次要类型不切走」的限制），是 txt / json 就不切走（2026-12-05
-        用户令「同回合已有交付物文档时不顶走」）。只在本回合后来
+        回合已有交付物则次要类型不切走」的限制——2026-12-05 用户令「同回合已有交付物
+        文档时不顶走」）。只在本回合后来
         排过别的文档时才做：最后排的就是它的**这一版**，面板里多半已是它，不动（用户
         自己切到别处去看时不该被拽回来；版本不同就不算——上一回合开过旧版，这一回合
         改了版却没被中途核实到的，要在这里补开）。没点名的：回合候选里回合内落盘
@@ -271,9 +264,8 @@ class DocWatch:
                 best = max(deliver or named, key=lambda f: (f[1], f[0]))
                 if self._last != (os.path.normcase(best[0]), best[1]):
                     self._opened.pop(os.path.normcase(best[0]), None)   # 同一版也再开：要的是切回来
-                    # 点名的里没有交付物：选中的是其中最新的那一个，只有它是图片才强行
-                    # 切过来；是 txt / json 就交给 _open_best 按次要类型处理
-                    self._open_best([best], force=not deliver and self._is_image(best[0]))
+                    # 点名的里没有交付物：选中的只能是图片（次要类型里只有它），强行切过来
+                    self._open_best([best], force=not deliver)
                 return
             cands = [Cand(p, None) for p in self._turn_paths.values()]
             self._open_best(self._fresh(cands, self._turn_t0) or self._scan(self._turn_t0))
@@ -282,9 +274,9 @@ class DocWatch:
         return os.path.splitext(path)[1].lstrip(".").lower() in self._images
 
     def _is_minor(self, path):
-        """次要类型：图片，或只认点名的那几种文本（txt / json）。它们本身可以是交付物
-        （出一张图、改一份配置），但同一回合里已有交付物落盘之后就不再切走面板。"""
-        return os.path.splitext(path)[1].lstrip(".").lower() in self._minor
+        """次要类型：图片。图片本身可以是交付物（出一张图），但同一回合里已有交付物
+        落盘之后就不再切走面板。次要类型现在只有图片；哪天又有别的，在这里判。"""
+        return self._is_image(path)
 
     def on_boundary(self):
         """用户消息边界：回合状态清零（与审计记账同一个口径——回合以用户的消息为界）。
@@ -432,8 +424,7 @@ class DocWatch:
 
     def _scan(self, since):
         """会话目录及其一级子目录里，修改时间不早于 since 的受支持类型文件。限时；
-        隐藏目录、依赖目录、构建输出目录不进——那里不是 AI 放产物的地方。「只认点名」
-        的那几种（scan_skip）在这里跳过，见文件头。
+        隐藏目录、依赖目录、构建输出目录不进——那里不是 AI 放产物的地方。
 
         **会话目录就是用户主目录时不扫**（新建会话不选项目时就是这样）：那等于盯着
         桌面 / 文档 / 下载，用户自己存的、浏览器刚下载的一份文件会被当成 AI 的产物
@@ -477,7 +468,7 @@ class DocWatch:
                         if i <= 0:
                             continue
                         ext = name[i + 1:].lower()
-                        if ext not in exts or ext in self._scan_skip:
+                        if ext not in exts:
                             continue
                         info = e.stat(follow_symlinks=False)
                         if not e.is_file(follow_symlinks=False) or info.st_size > MAX_BYTES:
@@ -501,9 +492,8 @@ class DocWatch:
 
     def _open_best(self, found, force=False):
         """这一轮核实出来的新文档里挑一个打开：有交付物（办公文档与 Markdown）就取最新的
-        那个；只有次要类型（图片、只认点名的 txt / json）时，本回合已有交付物落盘的话
-        不切走面板（force 时不受这条限制：回复里点名的图片，交付物多半就是它）。调用方
-        持锁。"""
+        那个；只有次要类型（图片）时，本回合已有交付物落盘的话不切走面板（force 时不受
+        这条限制：回复里点名的图片，交付物多半就是它）。调用方持锁。"""
         if not found or self._stopping:
             return
         deliver = [f for f in found if not self._is_minor(f[0])]

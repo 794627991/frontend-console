@@ -52,7 +52,8 @@
   if (FULL) {
     PRE = PRE.concat(['/api/proxy', '/api/usage', '/api/claude/profiles']);
     EXACT = ['/api/claude/api_config', '/api/claude/models_probe',
-             '/api/claude/settings_open', '/api/claude/provision'];
+             '/api/claude/settings_open', '/api/claude/provision',
+             '/api/claude/providers', '/api/claude/providers/connect'];
   }
 
   function hit(u) {

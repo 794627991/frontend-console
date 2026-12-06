@@ -18,7 +18,8 @@ import { _hgActEl, _hgAskDockEl, _hgAttsEl, _hgConn, _hgFileEl, _hgFlow, _hgInpu
   set__railRaf, set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
   set_dynEl, set_qDrag, set_queueEl, set_quoteBodyEl, set_quoteEl, set_visBtnEl,
   set_visIndEl, visIndEl } from './state.js';
-import { _HARNESS_IMG_EXT, _HG, _HG_EYE, _harnessRelTime } from './base.js';
+import { _HARNESS_IMG_EXT, _HG, _HG_EYE, _harnessRelTime, _hgModelIsCurrent,
+  _hgWinTag } from './base.js';
 import { askCheckDone, askPage, askPick, askSubmit, copyText, openLightbox } from './ask-md.js';
 import { _hgGrantRewind, _hgPeerStaleSweep, _hgPeerTimerStart, _hgVisionFillBody } from './relay.js';
 import { _hgFmtDur, _histLazyDrop, _histLazyFill, isNearBottom } from './hist.js';
@@ -1967,17 +1968,37 @@ function buildClaudeHarnessTab(opts = {}) {
   // v2.25：每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
   // 旧实现只在 tab 存续期拉一次，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
+  // 多方案并存（用户令 2026-12-06）：菜单按方案分组——任一会话可以切到任一方案的任一
+  // 模型。后端 groups 的每一项是一个方案 {name, active, models: [{id, ctx, vision, default}]}
+  function _hgModelMenu() {
+    const groups = (_HG.models.groups || []).filter(g => (g.models || []).length);
+    const cur = _HG.model || _HG.models.default;
+    // 「当前」的判定在 base.js 的 _hgModelIsCurrent：同名模型好几家都有时靠会话选的方案认
+    const row = (g, m) => {
+      const on = _hgModelIsCurrent(groups, g.name, m.id, cur, _HG.vendor || '');
+      const win = _hgWinTag(m.ctx);
+      return `<div class="hg-pop-item${on ? ' on' : ''}" data-model="${esc(m.id)}" data-conn="${esc(g.name)}"><b>${esc(m.id)}</b>${
+        win ? `<span>${esc(win)} 窗口</span>` : ''}${
+        m.vision === true ? `<span title="多模态：可直接读图">${_HG_EYE} 多模态</span>` : ''}${
+        m.default ? '<span>默认</span>' : ''}</div>`;
+    };
+    if (!groups.length) {
+      // 后端没给分组（没有方案、只有手填的 settings.json）：与原来一样平铺
+      return (_HG.models.models || []).map(m =>
+        `<div class="hg-pop-item${m === cur ? ' on' : ''}" data-model="${esc(m)}"><b>${esc(m)}</b>${
+          (_HG.models.mm || []).includes(m) ? `<span title="多模态：可直接读图">${_HG_EYE} 多模态</span>` : ''
+        }${m === _HG.models.default ? '<span>默认</span>' : ''}</div>`).join('')
+        || '<div class="hg-pop-empty">读取 settings.json 模型映射失败</div>';
+    }
+    return groups.map(g => {
+      const head = groups.length > 1
+        ? `<div class="hg-pop-group">${esc(g.name)}${g.active ? '<span>默认方案</span>' : ''}</div>` : '';
+      return head + g.models.map(m => row(g, m)).join('');
+    }).join('');
+  }
   async function modelPopOpen(anchor) {
     await fetchModels();
-    const cur = _HG.model || _HG.models.default;
-    // v2.19：多模态模型打 👁——这类模型的会话自己读图
-    // v2.28.1：两态——真多模态 👁 / 其余全部走 MCP 通道（无需标记）
-    const mmSet = new Set(_HG.models.mm || []);
-    const items = (_HG.models.models || []).map(m =>
-      `<div class="hg-pop-item${m === cur ? ' on' : ''}" data-model="${esc(m)}"><b>${esc(m)}</b>${
-        mmSet.has(m) ? `<span title="多模态：可直接读图">${_HG_EYE} 多模态</span>`
-        : ''}${m === _HG.models.default ? '<span>默认</span>' : ''}</div>`).join('')
-      || '<div class="hg-pop-empty">读取 settings.json 模型映射失败</div>';
+    const items = _hgModelMenu();
     openPop('model', anchor, `<div class="hg-pop-title">模型（会话内切换即时生效，上下文保留）</div>${items}`);
   }
   _hgQ('[data-hg-model]').onclick = async (e) => {
@@ -2053,7 +2074,8 @@ function buildClaudeHarnessTab(opts = {}) {
       // 同 session 重启，上下文连续，新模型下次回复即生效；SSE 回
       // model_switched 事件在消息流里渲染分割线。不再要求新建会话。
       // v2.21：逻辑抽到 applyModel，/model 名 命令复用同一条路
-      applyModel(mi.dataset.model);
+      // 多方案并存：带上这个模型属于哪个方案（data-conn）
+      applyModel(mi.dataset.model, mi.dataset.conn || '');
       closePop(); return;
     }
     // v2.20 修复：.hg-proj 也持有自己的 popover（原豁免只认 .hg-chip，
@@ -2258,8 +2280,9 @@ function buildClaudeHarnessTab(opts = {}) {
   // 已删，开关在面板里）。保存走 POST /roles（merge 写盘）：模型池/分级线
   // 在引导词里 → 指纹热更下条消息换词重启 + agents 重生成；audit_mode 回合
   // 结算读盘即时生效。模式与识图面板同款（hgVisionManager）。
-  // 配置面板打开主体抽函数——按钮与面板 C 区三角色行共用
-  _hgQ('[data-hg-roles-cfg]').onclick = openRolesCfg;
+  // 配置面板打开主体抽函数——按钮与面板 C 区三角色行共用。不能直接赋给 onclick：
+  // 那样点击事件对象会被当成第一个参数（方案名），请求里就成了 ?name=[object PointerEvent]
+  _hgQ('[data-hg-roles-cfg]').onclick = () => openRolesCfg();
   // 三角色配置界面：开关 + 形态展示（只读）+ 三档下拉（轻/中/重，v3.5.0
   // 实跑模型命中哪档=哪形态）+ 设计者/审计者槽（折叠在「工作方式说明」）
   // + 端点角色映射 + 审计模式/分级线。返回对象=保存；null=取消。

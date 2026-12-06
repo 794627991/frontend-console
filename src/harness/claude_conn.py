@@ -37,11 +37,32 @@ class ClaudeNotFoundError(RuntimeError):
 # ---- claude 可执行解析（结果缓存；force=True 强制重试） ----
 _exe_cache = None  # (path, is_cmd_shim) 或 None
 
+# 工具目录里的那份（首次打开工具时自动下载、解压进 工具目录\offline_runtime\claude）：
+# 目录名与入口候选和依赖清单（src/res/catalog.py）一致，由 tests/test_catalog.py 钉着。
+# 这里不 import 清单所在的域——本模块在 worker 进程里跑，那个域的插件不在 worker 里挂载。
+_TOOL_CLAUDE_DIR = "claude"
+_TOOL_CLAUDE_ENTRIES = ("claude.exe", os.path.join("bin", "claude.exe"))
+
+
+def _tool_dir_entry():
+    """工具目录里的 claude 可执行文件；没装返回空串。不依赖 PATH（worker 进程启动的
+    那一刻它可能还没装好，PATH 是启动时定下的）。"""
+    from src import app_state as _st
+    home = os.path.join(_st.APP_DIR, "offline_runtime", _TOOL_CLAUDE_DIR)
+    for e in _TOOL_CLAUDE_ENTRIES:
+        p = os.path.join(home, e)
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
 def _resolve_claude_exe(force=False):
     """按序解析 claude 可执行路径。返回 (path, is_cmd_shim)。
 
     顺序：
     1. 环境变量 SERIAL_CLAUDE_EXE（用户覆盖口）
+    1.5 工具目录里的那份（首次打开时自动装进来的）。排在系统 PATH 里的前面：版本与
+        工具验证过的一致，卸载工具时随工具目录一起走。系统里自己装的照旧能用
     2. shutil.which("claude.exe")（直接命中最理想）
     3. which("claude") 解析到 claude.CMD → 推导同目录 npm 包内 claude.exe
        （node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe，npm shim 标准布局）
@@ -59,7 +80,11 @@ def _resolve_claude_exe(force=False):
         raise ClaudeNotFoundError(
             f"环境变量 SERIAL_CLAUDE_EXE 指向的文件不存在：{env_p}\n"
             f"请修正该变量，或清除后让工具自动查找 claude。")
-    # 2. PATH 上的 claude.exe
+    # 1.5 工具目录里的
+    tool = _tool_dir_entry()
+    if tool:
+        _exe_cache = (tool, False)
+        return _exe_cache
     p = shutil.which("claude.exe")
     if p and os.path.isfile(p):
         _exe_cache = (p, False)
@@ -96,9 +121,9 @@ def _resolve_claude_exe(force=False):
                 _exe_cache = (p, True)
                 return _exe_cache
     raise ClaudeNotFoundError(
-        "未检测到 claude CLI。安装：npm install -g @anthropic-ai/claude-code\n"
-        "（若已安装仍提示找不到，重启本工具让它继承最新 PATH，"
-        "或设环境变量 SERIAL_CLAUDE_EXE 指向 claude.exe 全路径）")
+        "还没准备好 Claude Code CLI。联网状态下打开工具会自动下载安装（不需要管理员权限），"
+        "稍等片刻再试；进度与失败原因在顶栏的状态中心里看。也可以手动把 claude.exe 放到 "
+        "工具目录\\offline_runtime\\claude\\ 下（或用环境变量 SERIAL_CLAUDE_EXE 指向它的全路径）")
 
 
 def _humanize_claude_error(e):

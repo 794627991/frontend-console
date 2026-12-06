@@ -893,6 +893,19 @@
 .hg-pop-item span { font-size: var(--fs-xs); color: var(--muted); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .hg-pop-empty { padding: 8px; font-size: var(--fs-cap); color: var(--muted); }
+/* 多方案并存（2026-12-06）：模型菜单按方案分组——组头是方案名，其下是这一家的模型 */
+.hg-pop-group { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px 2px;
+  font-size: var(--fs-xs); color: var(--muted); }
+.hg-pop-group + .hg-pop-group { margin-top: 4px; border-top: 1px solid var(--border); }
+.hg-pop-group span { font-size: var(--fs-cap); }
+/* 模型菜单：模型名可能很长（各家网关的完整名）。弹层原先不限宽、名字又不收缩，
+   「1M 窗口 / 多模态 / 默认」那几个标签被挤成 0 宽，弹层还横向溢出（收尾审计
+   2026-12-06）。名字可收缩出省略号，标签不收缩 */
+.hg-pop.model { max-width: min(420px, calc(100vw - 24px)); }
+.hg-pop.model .hg-pop-item { align-items: center; }
+.hg-pop.model .hg-pop-item b { flex-shrink: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.hg-pop.model .hg-pop-item span { flex-shrink: 0; white-space: nowrap; }
 /* v2.21：斜杠命令菜单（CLI 式）——与输入框同宽、命令+描述横排、
    底部固定提示行、↑↓ 选择高亮整行 */
 .hg-pop.slash { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -994,6 +1007,14 @@
 .hg-roles-mode { font-size: var(--fs-2xs); color: #fff; background: var(--accent);
   border-radius: 8px; padding: 1px 8px; vertical-align: 2px; margin-left: 8px; }
 .hg-roles-top { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+/* 多方案并存（2026-12-06）：标题栏的「方案」下拉——每个方案有自己的角色模型。
+   标题行改成 flex：下拉靠 margin-left:auto 贴到最右（行内排版下 auto 外边距不生效，
+   下拉只是跟在形态标签后面）。对抗审计 2026-12-06 FE-P3 */
+.hg-roles .hg-modal-title { display: flex; align-items: center; gap: 8px; }
+.hg-roles .hg-modal-title .hg-roles-mode { margin-left: 0; }
+.hg-roles-vendor { margin-left: auto; max-width: 46%; padding: 2px 6px; font-size: var(--fs-sm);
+  color: var(--fg); background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; }
+.hg-roles-slot:has(select:disabled), .hg-roles-line:has(:disabled) { opacity: .55; }
 .hg-roles-modeinfo { font-size: var(--fs-cap); color: var(--muted); }
 .hg-roles-more { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 4px; }
 .hg-roles-more summary { cursor: pointer; user-select: none; }

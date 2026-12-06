@@ -77,6 +77,11 @@ png/
 /docenv.new-*/
 /docenv.old-*/
 
+# 随安装包自带的运行时（runtime/node：Node.js / npm，2026-12-05 用户令「安装包里自带
+# npm」）：打包前 tools/fetch_runtime.py 自动备好，本体不入库；中断留下的暂存与备份
+# 目录同理
+/runtime/
+
 # ---- 仓库瘦身（D 批）：.ua 产物库出库（用户拍板：vendor 不瘦身，保持原样）----
 # 代码分析工具 .ua 的产物库（knowledge-graph/.trash 中间产物——本地工具数据，不入库）
 /.ua/

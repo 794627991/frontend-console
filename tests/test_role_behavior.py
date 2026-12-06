@@ -175,32 +175,49 @@ def _j_reprobe(obs, ctx):
 
 
 def _j_panel_hook(obs, ctx):
-    """文档监视的钩子：类型集合与真源一致（doc_tools.PANEL_EXTS——底表 doc_anchor.EXT_KIND
-    减去面板渲染不了的 doc / xls / csv / ppt——与其中图片的那部分）；打开入口可调用，
-    且真的连到了 open_in_panel——不存在的路径被它的路径校验拒掉，说明调用走到了
-    doc 域的代码里。"""
+    """文档监视的钩子：自动打开认的类型与真源一致（doc_tools.AUTO_OPEN_EXTS——底表
+    doc_anchor.EXT_KIND 减去面板渲染不了的 doc / xls / csv / ppt，再减去纯文本类
+    txt / json）与其中图片的那部分；打开入口可调用，且真的连到了 open_in_panel——
+    不存在的路径被它的路径校验拒掉，说明调用走到了 doc 域的代码里。"""
     from src.doc import doc_tools as dt
-    from src.doc.doc_anchor import EXT_KIND, KIND_IMAGE
+    from src.doc.doc_anchor import EXT_KIND, KIND_IMAGE, KIND_TEXT
     d = obs.get("panel_hook") or {}
     bad = []
-    if d.get("exts") != sorted(dt.PANEL_EXTS):
-        bad.append("类型集合不是 doc_tools.PANEL_EXTS：%r" % (d.get("exts"),))
-    if sorted(d.get("exts") or ()) != sorted(e for e in EXT_KIND if e not in dt.PANEL_UNRENDERED):
-        bad.append("类型集合与底表对不上（EXT_KIND 减去面板渲染不了的）：%r" % (d.get("exts"),))
+    if d.get("exts") != sorted(dt.AUTO_OPEN_EXTS):
+        bad.append("类型集合不是 doc_tools.AUTO_OPEN_EXTS：%r" % (d.get("exts"),))
+    if sorted(d.get("exts") or ()) != sorted(e for e, k in EXT_KIND.items()
+                                             if e not in dt.PANEL_UNRENDERED and k != KIND_TEXT):
+        bad.append("类型集合与底表对不上（EXT_KIND 减去面板渲染不了的、再减去纯文本类）：%r"
+                   % (d.get("exts"),))
+    if set(d.get("exts") or ()) & {e for e, k in EXT_KIND.items() if k == KIND_TEXT}:
+        bad.append("自动打开认了 txt / json（用户令 2026-12-06：一律不自动打开）：%r" % (d.get("exts"),))
+    if "md" not in (d.get("exts") or ()):
+        bad.append("自动打开不认 md（它是交付物本身）：%r" % (d.get("exts"),))
     if d.get("images") != sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE):
         bad.append("图片类型集合不对：%r" % (d.get("images"),))
-    # 「只认点名的」那几种（txt / json：目录扫描那一级不认）要与真源一致，且是面板能
-    # 显示的类型的一部分——钩子多返回一项之后，漏传或传错都会让监视悄悄改变行为
-    if d.get("named_only") != sorted(dt.PANEL_NAMED_ONLY_EXTS):
-        bad.append("只认点名的类型集合不是 doc_tools.PANEL_NAMED_ONLY_EXTS：%r" % (d.get("named_only"),))
-    if not set(d.get("named_only") or ()) <= set(d.get("exts") or ()):
-        bad.append("只认点名的类型里有面板显示不了的：%r" % (d.get("named_only"),))
     if d.get("opener") is not True:
         bad.append("打开入口不可调用：%r" % (d.get("opener"),))
     if d.get("rejected") is not True:
         bad.append("打开入口没有连到 open_in_panel（不存在的路径应被路径校验拒掉）：%r"
                    % (d.get("rejected"),))
     return bad
+
+
+def test_panel_hook_judge_goes_red():
+    """判定会报：真实的类型集合过；多认 txt、少认 md、图片缺了、入口不可调、没连到
+    open_in_panel，各报一条。没有观察值时也要报——空结果不能读成「都对」。"""
+    from src.doc import doc_tools as dt
+    real = {"exts": sorted(dt.AUTO_OPEN_EXTS), "images": sorted(dt.AUTO_OPEN_IMAGE_EXTS),
+            "opener": True, "rejected": True}
+    assert _j_panel_hook({"panel_hook": real}, None) == []                       # 对照
+    for patch, word in (({"exts": sorted(dt.AUTO_OPEN_EXTS) + ["txt"]}, "txt / json"),
+                        ({"exts": [e for e in sorted(dt.AUTO_OPEN_EXTS) if e != "md"]}, "md"),
+                        ({"images": []}, "图片类型集合"),
+                        ({"opener": False}, "打开入口不可调用"),
+                        ({"rejected": False}, "没有连到 open_in_panel")):
+        bad = _j_panel_hook({"panel_hook": dict(real, **patch)}, None)
+        assert bad and any(word in b for b in bad), (patch, bad)
+    assert _j_panel_hook({}, None) and _j_panel_hook({"panel_hook": None}, None)
 
 
 JUDGES = collections.OrderedDict((

@@ -19,58 +19,19 @@ import tempfile
 
 from src import app_state as _st
 from src.core import capability as _cap
+from . import catalog as _catalog
+from . import res_runtime as _rt
 
-# 统一资源清单（唯一真源：后端探测、前端呈现、离线包表三者同口径）
-MANIFEST = [
-    {"kind": "node", "name": "Node.js / npm", "hard": False,
-     "fix": "离线资源包内静默安装"},
-    {"kind": "git", "name": "Git", "hard": False,
-     "fix": "离线资源包内静默安装"},
-    {"kind": "claude", "name": "Claude Code CLI", "hard": False,
-     "fix": "离线资源包内复制安装"},
-    {"kind": "pydeps", "name": "工具 Python 依赖", "hard": False,
-     "fix": "在线安装（pip）或离线资源包内 wheel 补装"},
-    # a309R：OnlyOffice DS（word/excel/ppt 全功能编辑，可选）——探测 80 口
-    {"kind": "onlyoffice", "name": "OnlyOffice 全功能编辑", "hard": False,
-     "fix": "离线资源包内静默安装（约 10 分钟，弹 UAC 确认）"},
-    # a407（用户令）：billion-context 移出安装库（内网装不上是常态）——
-    # 唯一入口=代理面板联网下载（proxy.py /api/proxy/bili_install）。
-    # bili_ok() 探测保留：旧包已装机器/系统 npm 全局两种存量继续可用
-    # S37-6（P3）：a360 铺了安装器但没进面板清单——外部依赖页无此项，
-    # 错误文案"设置→外部依赖安装"成死路
-    {"kind": "codegraph", "name": "Claude 代码图引擎（codegraph）",
-     "hard": False,
-     "fix": "安装离线资源包（或设置→外部依赖安装单装）"},
-    # D（2026-11-23 用户拍板）：**源码形态**离线起壳用；正式包与调试包都是
-    # electron-builder 安装包，壳自带，不需要这一项（2026-12-02 用户更正）
-    {"kind": "electron", "name": "Electron 运行时（源码形态）",
-     "hard": False,
-     "fix": "安装离线资源包（解到 offline_runtime/electron，run.bat 免 npm 直起）"},
-    # ---- 文档工具（D07、D09、D10）----
-    # 五项直接进这张清单，不另起一套（P4）。group="doc" 让前端的清单把它们
-    # 归到「文档工具」小标题下，MCP 的 doc_tools_status 也按它筛。effect 写清
-    # 缺了影响什么——探测缺失时 probe_all 把它并进 detail，安装弹窗与设置页
-    # 显示的都是 detail，不用改渲染。
-    {"kind": "docenv", "name": "文档运行时（Python、依赖库、文档生成库）",
-     "hard": False, "group": "doc", "ttl": 300,
-     "fix": "随安装包自带",
-     "effect": "所有文档技能都不可用"},
-    {"kind": "qpdf", "name": "qpdf", "hard": False, "group": "doc",
-     "fix": "随安装包自带",
-     "effect": "PDF 的拆分、合并、加密、修复不可用"},
-    {"kind": "pandoc", "name": "Pandoc", "hard": False, "group": "doc",
-     "fix": "离线资源包，或在线安装",
-     "effect": "Word 内容提取的 Pandoc 路线不可用；面板的 read_document 不受影响"},
-    {"kind": "poppler", "name": "Poppler", "hard": False, "group": "doc",
-     "fix": "离线资源包，或在线安装",
-     # 如实写缺了影响什么（2026-11-30 自审后更正）：预置的 PyMuPDF 本来就能把 PDF 页
-     # 渲染成图片，缺 Poppler 只是 pdf2image / pdftoppm 这一条路线不可用
-     "effect": "pdf2image、pdftoppm 这条路线不可用（预置的 PyMuPDF 仍能把 PDF 页转成图片）"},
-    {"kind": "libreoffice", "name": "LibreOffice", "hard": False, "group": "doc",
-     "ttl": 600,
-     "fix": "离线资源包，或在线安装",
-     "effect": "表格公式重算、文档转 PDF、旧格式转换不可用"},
-]
+# 统一资源清单：从依赖清单（catalog，唯一真源）派生——后端探测、前端呈现、离线包表
+# 三者同口径。每项的显示名、怎么弄、缺了影响什么都在 catalog 里写一次。
+# 顺序照旧（前端设置页与离线资源包按这个序）。几个条目的来历：
+#   pydeps / onlyoffice / codegraph：工具自身依赖、可选的全功能编辑、代码图引擎；
+#   electron：只有**源码形态**离线起壳用（正式包与调试包的壳由安装包自带）；
+#   文档五项：group="doc" 让前端归到「文档工具」小标题下，MCP 的 doc_tools_status
+#   也按它筛；effect 写清缺了影响什么，probe_all 把它并进 detail。
+_MANIFEST_ORDER = ("node", "git", "claude", "pydeps", "onlyoffice", "codegraph", "electron",
+                   "docenv", "qpdf", "pandoc", "poppler", "libreoffice")
+MANIFEST = [_catalog.manifest_item(k) for k in _MANIFEST_ORDER]
 # 资源包里的三项（6.9.1 的落点）；docenv 与 qpdf 随安装包，不在这里
 DOC_PKG_KINDS = ("pandoc", "poppler", "libreoffice")
 
@@ -84,6 +45,14 @@ def app_dir():
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def prepend_runtime_paths(env=None):
+    """把工具目录里的运行时目录（随包的 Node、自动装进来的 Git / Claude CLI …）按清单
+    前置进一份 PATH；env 省略就是本进程的。见 res_runtime.prepend。
+    worker 进程里别处（doc 域给 AI 会话拼环境时）经本模块拿它——那条跨进程的直接
+    依赖早就登记在 tests/helpers/role_behavior.py 的 REG 里，不另开一条。"""
+    return _rt.prepend(env)
+
+
 # --------------------------------------------------------------------- 探测
 
 def _which(name):
@@ -91,17 +60,26 @@ def _which(name):
 
 
 def probe_node():
-    node = _which("node.exe") or _which("node")
-    npm = _which("npm.cmd") or _which("npm")
+    # 工具目录里的优先（随包的、或首启自动装进 offline_runtime 的），其次系统 PATH 里的。
+    # npm 与 node.exe 同目录——不靠 PATH：测试进程与刚装完的那一刻，PATH 可能还没前置
+    node = _rt.entry("node") or _which("node.exe") or _which("node")
+    npm = ""
+    if node:
+        beside = os.path.join(os.path.dirname(node), "npm.cmd")
+        npm = beside if os.path.isfile(beside) else (_which("npm.cmd") or _which("npm"))
     if node and npm:
-        return "ok", _run_ver([node, "--version"]), ""
+        # 三态（收尾审计 2026-12-06）：原来只要入口在就报 ok，--version 跑没跑通只决定
+        # 版本串空不空——被安全软件换成空壳、同目录 DLL 被抽走的 Node 在计划里永远是
+        # 「已就绪」，没人修。对齐 _cli_ver：跑通了没输出 / 非零退出 = 坏了，起不来或
+        # 超时 = 没结论（不误伤刚装好被杀毒首扫的那一下）
+        return _cli_ver([node, "--version"], "node")
     return "missing", "", "" if not node else "缺 npm"
 
 
 def probe_git():
-    g = _which("git.exe") or _which("git")
+    g = _rt.entry("git") or _which("git.exe") or _which("git")
     if g:
-        return "ok", _run_ver([g, "--version"]), ""
+        return _cli_ver([g, "--version"], "git")      # 三态，同 probe_node
     return "missing", "", ""
 
 

@@ -6,7 +6,7 @@ import { apiPost, esc, showBanner } from '../core/util.js';
 import { DocView } from '../doc/view/index.js';
 import { _hgCostEl, _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, _hgSyncAudit,
   qDrag, queueEl, quoteBodyEl, quoteEl, saveCache, set_qDrag } from './state.js';
-import { _HG } from './base.js';
+import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
 import { _hgAskDockRestore } from './ask-md.js';
 import { _turnHeadStop, phStopTimer } from './groups.js';
 import { _hgPeerLineStop, _hgPeerWaitStop } from './relay.js';
@@ -100,6 +100,15 @@ import { _hgRegSync } from './registry.js';
     _HG.prevRowAt = 0; _HG.lastRowAt = 0;   // v3.3.1(F5)：事件时刻账不跨会话（新会话思考起点防吃上一会话时刻）
     _HG.noInputTids = null; _HG.noInputMiss = 0;   // v3.3.14R（轻审问题1）：缺令账不跨会话（防重试预算烧穿）
     _HG.sid = sid; _HG.seq = 0; _HG.epoch = null; _HG.alive = false;
+    // 多方案并存（用户令 2026-12-06）：当前面板会话选的方案跟着切——新会话 = 空
+    // （默认方案；发消息前在模型菜单里选过别家的话 applyModel 会把它写回来）。
+    // 「先压缩再切」只属于切走的那个会话，不带过来（下面那次 setBusy(false) 不许消费它）
+    _HG.onIdle = null;
+    _HG.vendor = sid ? _hgSessConn(sid) : '';
+    // 变橙的预警线同属「本会话」口径：压缩基准先取会话列表里那一项的（/ctx 回来会再校准），
+    // 不让上一个会话那个方案的阈值留在圆环 / 胶囊上（收尾审计 2026-12-06）
+    { const me = sid && (_HG.sessions || []).find(x => x.sid === sid);
+      _HG.compactBase = Number(me && me.compactPct) || 90; }
     // v3.5.4（用户实锤「重启后新消息仍轻主力」）：sid 就绪即重拉 roles——
     // 启动时的 _hgRolesFetch 赶不上 sid（切回会话才有），cache 固化方案
     // 默认判定的形态，新消息徽章随之错档；切会话补拉（带 sid 实跑判定）
@@ -252,36 +261,36 @@ import { _hgRegSync } from './registry.js';
   // 「这个会话属于某个 API」）。改为显示**上下文窗口容量**——那才是唯一
   // 对用户有决策价值的量：知道本会话按多大窗口在跑，切方案时能判断要不要
   // 担心超窗。异方案只在「会话窗口大于当前方案窗口」时用橙色 ⇄ 提醒。
-  function _hgWinLabel(n) {
-    n = Number(n) || 0;
-    if (n <= 0) return '';
-    return n >= 1000000 ? (n / 1000000).toFixed(n % 1000000 ? 1 : 0) + 'M'
-                        : Math.round(n / 1000) + 'K';
+  function _hgSessConn(sid) {
+    // 这个会话选的方案名（'' = 默认方案）：会话列表给的是权威值，切换成功到列表
+    // 刷新之间有窄窗，以 applyModel 记下的为准
+    const by = _HG.connBySid || (_HG.connBySid = {});
+    const s = (_HG.sessions || []).find(x => x.sid === sid);
+    if (s && s.conn && !by[sid]) by[sid] = s.conn;
+    return by[sid] || '';
   }
   function _hgSchemeBadge(s) {
     if (!s) return '';
     // v4.1.0-a608：优先用后端算好的**实际生效**窗口（活对象内存值 → 上次运行
     // 方案的快照 → 当前方案），它随切方案/切模型动态更新——标签不再冻结
     // 在创建时的方案。schemeWindow 只作兜底（后端老版本无 ctxWindow 时）。
+    // 多方案并存（用户令 2026-12-06）：窗口是每个会话自己的模型的属性。原来拿
+    // 「会话窗口 > 当前方案窗口」标橙 ⇄——那是全局只有一家的时代的对比，现在各家
+    // 会话各用各的，没有「当前方案」可比。橙色改成有决策价值的预警：已用量快到
+    // 窗口了（后端随列表下发 ctxUsed，只取内存里的便宜读数，读不到不预警）。
     const sw = Number(s.ctxWindow) || Number(s.schemeWindow) || 0;
-    const cw = Number(_HG.schemeWindow) || 0;
-    const cur = _HG.scheme || '';
-    const same = !cur || !s.scheme || s.scheme === cur;
-    const lbl = _hgWinLabel(sw);
+    const used = Number(s.ctxUsed) || 0;
+    const lbl = _hgWinTag(sw);
     // 不知道窗口就不画徽章（不制造无依据的标记）
-    if (!lbl) {
-      return same ? '' :
-        `<span class="hg-item-scheme" title="会话创建于另一个 API 方案（窗口未知）"> 上下文 ?</span>`;
-    }
-    const risky = sw > 0 && cw > 0 && sw > cw;
-    const tip = risky
-      ? `本会话按 ${lbl} 上下文窗口创建，当前方案只有 ${_hgWinLabel(cw)}——`
-        + "已用超过当前窗口时会拒发（届时可 /compact、/rescue 或切回大窗方案）"
-      : (same
-         ? `本会话的上下文窗口 ${lbl}（随当前方案动态更新）`
-         : `本会话按 ${lbl} 上下文窗口创建（不小于当前方案，可直接继续）`);
-    return `<span class="hg-item-scheme${risky ? ' diff' : ''}" title="${esc(tip)}">`
-      + `${risky ? ' ⇄' : ' '}${esc(lbl)}</span>`;
+    if (!lbl) return '';
+    // 预警线用这一项自己的压缩基准（后端随列表下发：方案设了压缩阈值的，线落在它前面）
+    const near = _hgBadgeNear(used, sw, s.compactPct);
+    const tip = near
+      ? `本会话的上下文窗口 ${lbl}，已用约 ${_hgWinTag(used)}——快满了：可 /compact 压缩、`
+        + "/rescue 裁剪中部大回合，或切一个大窗口的模型"
+      : `本会话的上下文窗口 ${lbl}（随当前模型）`;
+    return `<span class="hg-item-scheme${near ? ' diff' : ''}" title="${esc(tip)}">`
+      + `${near ? ' ⇄' : ' '}${esc(lbl)}</span>`;
   }
   // v3.5.296b2（全审 G2）：乱序守卫——10s 轮询/SSE/重命名多触发源并发时，
   // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）。仿 _qSyncSeq 自增序号，
@@ -293,7 +302,16 @@ import { _hgRegSync } from './registry.js';
       const j = await (await fetch('/api/harness/sessions')).json();
       if (seq !== _sessSeq) return;   // 已有更新请求在途/完成——本次作废
       if (j.ok) { _HG.sessions = j.sessions || []; _HG.scheme = j.scheme || '';
-                  _HG.schemeWindow = j.schemeWindow || 0; renderList();
+                  _HG.schemeWindow = j.schemeWindow || 0;
+                  // 多方案并存：每个会话选的方案随列表下发——记下（模型菜单打「当前」用）
+                  if (_HG.connBySid) j.sessions.forEach(s => { if (s.conn) _HG.connBySid[s.sid] = s.conn; });
+                  if (_HG.sid) _HG.vendor = _hgSessConn(_HG.sid);
+                  // 当前面板会话的压缩基准跟着列表更新（切了模型 / 方案之后 /ctx 之前先对上）
+                  if (_HG.sid) {
+                    const me = j.sessions.find(x => x.sid === _HG.sid);
+                    if (me && Number(me.compactPct)) _HG.compactBase = Number(me.compactPct);
+                  }
+                  renderList();
                   // 2026-12-01：会话条目里带了在本飞的后台命令（bg_shells），
                   // 轮询刷新后让胶囊/A 区一并跟上（后台命令开始/结束都靠它落到 UI）
                   try { renderSideStatus(); } catch (_) {} }

@@ -11,9 +11,10 @@ import logging
 from collections import deque
 log = logging.getLogger(__name__)
 from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
-from .roles import design_limit, install_roles_agents, roles_bridge_text
+from .roles import (agents_definitions, design_limit, install_roles_agents,
+                    roles_bridge_text)
 from .askmcp import _ask_mcp_cfg_path
-from .audit import _AUDIT_EDIT_TOOLS, _AUDIT_MSG_PREFIX, _audit_dispatch_role, _audit_hook_settings_path, _audit_lines, _audit_log_append
+from .audit import _AUDIT_EDIT_TOOLS, _AUDIT_MSG_PREFIX, _audit_dispatch_role, _audit_lines, _audit_log_append, audit_hook_settings
 from .bridges import (TOKEN_RULES, LANGUAGE_RULES, _bridge_fp, ai_browser_bridge_text, ask_bridge_text,
                       confirm_bridge_text, doc_bridge_text, vision_bridge_text)
 from .consts import _sessions, _sessions_lock
@@ -24,6 +25,42 @@ from .models import available_models
 from .transcript import re_title, _trace_append
 from .vision import _cleanup_peer_reg, _model_vision_mode_dual, _vision_load
 from src.core import capability as _capability
+
+
+# harness_ask 目录里属于本模块的启动文件：<会话号前 16 位>_launch.json / _agents.json，以及
+# 写了一半的 .tmp（_write_launch_file）。同目录里 askmcp 的 <会话号前 16 位>.json 不在其中
+_LAUNCH_FILE_RE = re.compile(r"^[0-9a-f]{16}_(launch|agents)\.json(\.\d+\.\d+\.tmp)?$")
+_PROC_BOOT = time.time()     # 本进程起跑时刻（模块导入即取）：比它早的文件不是本进程写的
+
+
+def sweep_launch_files():
+    """清掉不再有活会话的启动文件（--settings 覆盖文件、--agents 角色定义、写了一半的
+    .tmp）。返回删掉的个数。
+
+    对抗审计（2026-12-06）SES-P2：这两个文件正常随 start 覆写、kill 时删
+    （_audit_settings_cleanup）；进程被强杀 / 崩溃 / 关机时就留在数据目录里——覆盖文件
+    里有这一家的密钥（直连形态）或入口令牌，会话删了也没人来删。每次 worker 起跑扫
+    一遍（lifecycle._gc_loop 起线程时调）：只删**本进程起跑之前**就在的文件——那时的
+    进程全没了，不可能还有谁在用；本进程写的一个不动，也就不必跟会话启动赛跑。"""
+    from src import app_state as _st
+    d = os.path.join(_st.STATE_DIR, "harness_ask")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    n = 0
+    for name in names:
+        if not _LAUNCH_FILE_RE.match(name):
+            continue
+        p = os.path.join(d, name)
+        try:
+            if not os.path.isfile(p) or os.path.getmtime(p) >= _PROC_BOOT:
+                continue
+            os.remove(p)
+            n += 1
+        except OSError:
+            pass
+    return n
 
 
 # ---- from claude_harness.py:1036 (HarnessSession) ----
@@ -40,11 +77,15 @@ class HarnessSession:
     kind = "harness"
 
     def __init__(self, sid, cwd=None, model=None, session_id=None, title="", name=None,
-                 permission=None, think=None, lineage=None):
+                 permission=None, think=None, lineage=None, conn=None):
         self.sid = sid
         self.port_id = "harness:" + sid[:8]
         self.cwd = cwd or os.path.expanduser("~")
         self.model = model or None
+        # 用户令（2026-12-06，多方案并存）：会话选的模型属于哪个方案。模型名是各家私有的
+        # （同名模型也可能两家都有），光记模型名定不了端点。空 = 默认方案（写在那份全局
+        # settings.json 里的那一家）——升级前的会话与没选过模型的新会话都是这样，零迁移
+        self.conn = (str(conn or "").strip() or None)
         self.session_id = session_id or None    # claude 侧真实会话 id（复活用）
         # v2.27.18 血统链（用户铁律：续命/重开可以，历史回放不能丢）：
         # 超窗续命等场景换过的新会话 session_id 依序记录。transcript_for
@@ -158,6 +199,13 @@ class HarnessSession:
         # hooks 是进程启动参数，活进程不热更）。v2.40 同款赋值已并入本条
         # （v3.5.317 清理改稿残留的重复赋值）
         self._audit_settings_path = None
+        # 多方案并存：本进程启动时用的配置（_launch_plan 的结果；None = 没有方案，
+        # 进程读全局 settings.json）。send 前重算一遍与它比，变了就换新进程
+        self._launch = None
+        # 多方案并存：别的方案的会话随进程注入的角色定义文件（--agents，kill 时随
+        # 覆盖文件一起清理）与本进程注入的「角色名 → 模型」（/agent_models 用）
+        self._agents_path = None
+        self._injected_agents = {}
         # v3.5.123（用户口径「子代理在飞不许结束大回合」）：后台子代理在飞
         # 登记表 + hold 旗——主链 result 到达但仍有 is_backgrounded 任务在跑
         # 时：busy 保持、审计结算挂起（defer 到真终点）、前端 turn_hold 保持
@@ -182,6 +230,10 @@ class HarnessSession:
         self._held = False
         self._bg_mon_started = False
         self.last_result = None
+        # 此刻上下文有多大 = 最近一次**主链请求**的输入侧（_track_ctx_usage 随流记）。
+        # 读不了转写时给 _session_ctx_used 兜底、给会话卡的便宜读数用——单次请求
+        # 口径，与 jsonl 同源。不取 last_result.usage：那是整回合各次请求的累加值
+        self.ctx_used_live = 0
         # v3.5.98：会话创建时的 API 方案名（跨方案发消息拦截依据）。切方案
         # 会换网关/模型映射/上下文窗口，旧会话续发必然错位（上下文大小不一
         # 致/模型名不被新网关认）。None=升级前的旧会话（无标记），按用户拍板
@@ -222,6 +274,7 @@ class HarnessSession:
                 "gen": _gen,
                 # v3.5.98：会话方案名随元数据落盘（GC/重启后标注不失忆）
                 "scheme": self.scheme,
+                "conn": self.conn,       # 多方案并存：会话选的模型属于哪个方案（空 = 默认方案）
                 # v4.1.0-a590：进程启动时注入的网关配置指纹随元数据落盘——进程被
                 # 闲置回收/重启后重建的对象仍能判出「启动时是哪套配置」，
                 # 否则 _env_fp=None 会让热更判定失效（旧 token 打新网关）。
@@ -243,6 +296,100 @@ class HarnessSession:
             _meta[self.sid] = self.to_meta()
         _meta_save()
 
+    # ---- 多方案并存：这个进程该用哪一家（配置在 launch_cfg，这里只管取与落文件）----
+
+    def _session_profile(self, cached=True):
+        """会话所属方案。没选过方案（conn 空）或选的正是默认那一家 = 默认方案，它的
+        env 以全局 settings.json 现值为准（用户手改过 settings 还没存方案时，默认方案
+        的会话跟着现值走——与旧行为一致）；别的方案用自己的快照。找不到返回 None
+        （conn 指着一个已被删除的方案）。
+        cached 只给界面轮询用（窗口账本每几秒读一次）；起进程前现读。"""
+        from . import launch_cfg as _lc
+        name = self.conn or ""
+        if name and not _lc.is_default_conn(name, cached):
+            return _lc.find_profile(name, cached)
+        prof = _lc.find_profile(_lc.active_name(cached), cached)
+        if prof is None:
+            return prof
+        live = _read_live_env()
+        if live:
+            prof = dict(prof, settings=dict(prof.get("settings") or {}, env=live))
+        # 默认方案的角色模型在全局 config（三角色面板写的就是那里）——以现值为准，
+        # 不用方案快照里那份（它只在面板保存 / 存方案时才同步）
+        try:
+            from .roles import roles_cfg as _roles_cfg
+            prof = dict(prof, harness_roles=_roles_cfg())
+        except Exception:
+            pass
+        return prof
+
+    def _role_scope(self):
+        """本会话的角色配置作用域（多方案并存）：默认方案的会话返回 None——各处拿到
+        None 就是原来的行为（读全局 config、~/.claude/agents/ 照旧）；别的方案 =
+        那个方案快照里的角色模型、它的档位 env 与模型表（roles.role_scope），角色
+        定义随进程注入（--agents）。方案被删了也返回 None——那时会话已回落默认方案。"""
+        from . import launch_cfg as _lc
+        if _lc.is_default_conn(self.conn):
+            return None
+        prof = self._launch["profile"] if self._launch is not None else None
+        if prof is None:
+            try:
+                prof = self._session_profile(cached=False)
+            except Exception:
+                prof = None
+        if prof is None or prof.get("name") != self.conn:
+            return None
+        from .roles import role_scope
+        return role_scope(prof, self._launch["env"] if self._launch is not None else None)
+
+    def _launch_plan(self):
+        """本进程该用的配置：env 覆盖、入口形态、指纹、所属方案。
+        没有方案（从没建过方案、直接手填 settings.json 的机器）返回 None——进程照旧
+        读全局 settings.json。
+        端点：常态经本机重试代理（入口带方案标签，429/5xx 重试与用量统计对所有方案
+        生效）；代理给不出入口（没起来 / 端口被占 / 用户手动停了）就直连这一家，原因
+        记在 why 里给用户看。压缩层（bili 链）只给默认方案的会话——它是给那一家配的。"""
+        from . import launch_cfg as _lc
+        prof = self._session_profile(cached=False)
+        if prof is None:
+            return None
+        entry, why = None, ""
+        if not self.hidden and not self.is_vision:
+            try:
+                proxy = _capability.lookup("net", "proxy")
+            except Exception:
+                proxy = None
+            if proxy is not None:
+                entry, why = proxy.route_entry(_lc.tag_of(prof["name"]), _lc.resolve_route,
+                                               allow_bili=_lc.is_default_conn(self.conn))
+        via = "route" if entry else "direct"
+        env = _lc.launch_env(prof, self.model, via, entry)
+        return {"env": env, "via": via,
+                "why": "" if entry else (why or "重试代理不可用"),
+                "name": str(prof.get("name") or ""),
+                "profile": prof, "fp": _lc.env_fp(env)}
+
+    def _write_launch_file(self, kind, data):
+        """把本进程的启动文件写进数据目录（按会话 + 类型命名，每次 start 覆写，kill 时
+        随 _audit_settings_cleanup 删）：kind="launch" 是 --settings 覆盖文件，
+        kind="agents" 是 --agents 角色定义。覆盖文件的内容含这一家的密钥——它和
+        方案表、settings.json 一样是本机明文配置，落在同一个数据目录里，不放系统
+        临时目录。返回正斜杠路径（cmd shim 会吞反斜杠转义）；写不了返回 None
+        （调用方不传那个参数：--settings 缺了进程退回读全局 settings.json，
+        --agents 缺了那个会话派不出角色子代理）。"""
+        from src import app_state as _st
+        try:
+            d = os.path.join(_st.STATE_DIR, "harness_ask")
+            os.makedirs(d, exist_ok=True)
+            p = os.path.join(d, "%s_%s.json" % (self.sid[:16], kind))
+            tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
+            return p.replace("\\", "/")
+        except Exception:
+            return None
+
     # ---- 进程生命周期 ----
     def start(self):
         # 起进程前自愈：base_url 若指向自家代理但代理没在跑（上次强杀残留），
@@ -252,6 +399,7 @@ class HarnessSession:
             ensure_direct_if_proxy_down("claude_start")
         except Exception:
             pass
+        _st_audit = None
         exe, is_shim = _resolve_claude_exe()
         argv = (["cmd.exe", "/c", exe] if is_shim else [exe])
         argv += ["-p",
@@ -259,6 +407,17 @@ class HarnessSession:
                  "--output-format", "stream-json",
                  "--verbose",
                  "--permission-mode", "auto"]
+        # 多方案并存（用户令 2026-12-06）：本进程该用哪一家先算出来（端点、密钥、
+        # 档位、窗口），后面的角色定义与引导词都按它来。任何失败都不阻塞启动——
+        # 算不出来就是「没有方案」，进程照旧读全局 settings.json
+        _before_via = (getattr(self, "_launch", None) or {}).get("via")   # 上一次启动走的那条路
+        self._launch = None
+        self._injected_agents = {}
+        try:
+            self._launch = self._launch_plan()
+        except Exception:
+            self._launch = None
+        _scope = self._role_scope()
         # v2.17：注册交互式提问 MCP（ask_user）。--permission-mode auto 下任何
         # 未预授权的工具都会被权限系统拦下并自动拒绝（headless 没有提示通道），
         # 所以必须用 --allowedTools 预授权，否则 ask_user 调用直接失败。
@@ -301,12 +460,13 @@ class HarnessSession:
             # v2.27.21：实报名（live_model）优先——revive 换词重启时按真实
             # 在跑模型注入（settings 名与实报名错位是转交 bug 的真根因）
             eff_model = self._eff_model()
-            roles_txt = roles_bridge_text(eff_model)
+            roles_txt = roles_bridge_text(eff_model, _scope)
             if roles_txt:
                 # 角色定义随工具分发：起会话前按当前形态安装到
-                # ~/.claude/agents/（幂等，light/heavy → designer+reviewer
-                # 双装；mid → 只 reviewer 审计兜底；退役角色残留顺带清理）
-                install_roles_agents(eff_model)
+                # ~/.claude/agents/（幂等，designer+reviewer 双装；退役角色残留
+                # 顺带清理）。别的方案的会话不写那个目录——定义随进程注入
+                # （下面的 --agents），这里传了 scope 它什么都不做
+                install_roles_agents(eff_model, _scope)
             parts = [LANGUAGE_RULES,
                      TOKEN_RULES,
                      roles_txt,
@@ -320,7 +480,7 @@ class HarnessSession:
             # v2.27.13：记注入时的引导词指纹——系统提示是进程启动参数，
             # 活会话不会因代码升级/名单调整换新词（用户实锤：MCP 类模型
             # 揣着旧「转交版」绕识图会话白等 1m20s）。send 前对指纹热更。
-            self.bridge_fp = _bridge_fp(eff_model, self.model)
+            self.bridge_fp = _bridge_fp(eff_model, self.model, _scope)
             # v2.29~v2.49 的决策者结构禁权（--disallowedTools 全禁干活工具
             # 逼派发）已废——主会话=干活者要亲自干活，禁权失去意义
             # （roles_disallow/ROLE_DISALLOW 一并移除）。
@@ -355,11 +515,38 @@ class HarnessSession:
             # 故：只要审计机制启用（_audit_state 非 None 且非 heavy）就注入；
             # 实际挡不挡、何时挡全在 hook 侧。注入成本=会话级一次临时文件。
             _st_audit = self._audit_state()
-            if _st_audit is not None:
-                _p = _audit_hook_settings_path()
-                if _p:
-                    self._audit_settings_path = _p
-                    argv += ["--settings", _p]
+
+        # --settings 启动覆盖文件 = 审计钩子（上面按需算出的 _st_audit）+ 本会话的端点、
+        # 密钥、档位与窗口（launch_cfg：会话的模型自带方案）。一个进程一个文件、每次
+        # start 覆写、kill 时删（_audit_settings_cleanup）。任何失败都不阻塞启动——
+        # 写不了覆盖文件的会话退回「读全局 settings.json」的旧行为
+        cfg = {}
+        if _st_audit is not None:
+            cfg.update(audit_hook_settings())
+        if self._launch is not None:
+            cfg["env"] = self._launch["env"]
+        if cfg:
+            _p = self._write_launch_file("launch", cfg)
+            if _p:
+                self._audit_settings_path = _p
+                argv += ["--settings", _p]
+        # 多方案并存：别的方案的会话把角色子代理定义随进程注入（--agents）。同一个
+        # 名字，--agents 带的定义优先于 ~/.claude/agents/（Claude Code 官方）——那个
+        # 目录被所有会话与终端里的 claude 共用，只属于默认方案；这里的 model 是这一家
+        # 的，通用子代理的模型走 env（launch_cfg.launch_env）。开关关闭 / 默认方案的
+        # 会话不传，与原来一个字不变
+        if _scope is not None and not self.is_vision:
+            try:
+                _defs = agents_definitions(self._eff_model(), _scope)
+            except Exception:
+                _defs = {}
+            if _defs:
+                _ap = self._write_launch_file("agents", _defs)
+                if _ap:
+                    self._agents_path = _ap
+                    self._injected_agents = {n: str(d.get("model") or "")
+                                             for n, d in _defs.items()}
+                    argv += ["--agents", _ap]
         if sys_prompt:
             argv += ["--append-system-prompt", sys_prompt]
         if self.name:
@@ -386,7 +573,8 @@ class HarnessSession:
         # send 前与 settings.json 现值比对，变了就换新进程——否则切方案后
         # 旧进程拿旧 token/旧模型名打新网关必 401/405/400。
         try:
-            self._env_fp = _live_config_fp() or None
+            self._env_fp = (self._launch["fp"] if self._launch is not None
+                            else _live_config_fp() or None)
         except Exception:
             self._env_fp = None
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -416,19 +604,34 @@ class HarnessSession:
         self.reader = threading.Thread(target=self._reader_loop, daemon=True)
         self.reader.start()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
+        # 重试代理没了（被停 / 端口被占）：这个会话这一轮直连，没有自动重试——用户该知道。
+        # 只在「上一次不是直连」（含第一次启动）的那一下说一次。放在这里而不是只放在
+        # 配置热更那一处：会话第一次起来就是直连时，原先谁都不说
+        # （对抗审计 2026-12-06 SES-P3）
+        try:
+            _L = self._launch
+            if _L and _L["via"] == "direct" and _L["why"] \
+                    and _before_via != "direct" and not self.is_vision:
+                self.emit({"kind": "sysnote",
+                           "text": "[重试代理] %s——这个会话暂时直连，没有自动重试；"
+                                   "代理恢复后自动接回" % _L["why"]})
+        except Exception:
+            pass
 
     def _audit_settings_cleanup(self):
         """v2.40：删事中闸 --settings 临时文件并清引用（claude 启动时已读
         完；revive 重启会重建新文件）。kill_proc 与 reader loop 自然死亡
         路径（finally 不走 kill_proc）都要调——漏后者的话 revive 的 start()
-        覆盖 _audit_settings_path，旧文件每次死亡-复活泄漏一个到 %TEMP%。"""
-        _p = getattr(self, "_audit_settings_path", None)
-        if _p:
-            self._audit_settings_path = None
-            try:
-                os.remove(_p)
-            except Exception:
-                pass
+        覆盖 _audit_settings_path，旧文件每次死亡-复活泄漏一个到 %TEMP%。
+        多方案并存：--agents 角色定义文件同进同出（启动时加载一次）。"""
+        for _attr in ("_audit_settings_path", "_agents_path"):
+            _p = getattr(self, _attr, None)
+            if _p:
+                setattr(self, _attr, None)
+                try:
+                    os.remove(_p)
+                except Exception:
+                    pass
 
     def kill_proc(self, quiet=False):
         """只杀进程保元数据与事件缓冲（闲置回收/复活前清理用）。
@@ -552,14 +755,48 @@ class HarnessSession:
         except Exception:
             pass
 
-    def revive_if_dead(self):
+    def _reconcile_vendor(self):
+        """会话用的方案已经不在了（被用户删了）→ 回到默认方案，并告诉用户：前端出一条
+        分割线，下一条消息前置新模型的识图口径（进 CLI 上下文的唯一通道）。
+        返回被换掉的旧模型名，没换是 None。两处调用：发送前的配置检查（进程活着）、
+        revive_if_dead（进程不在了的闲置会话）。"""
+        try:
+            _swapped = _reconcile_model_with_live(self)
+        except Exception:
+            return None
+        if _swapped:
+            # v4.1.0-a590（审计 P2-5）：_model_switch_note 是唯一进 jsonl 上下文的通道
+            # （emit 只到前端）。否则新模型看不到识图口径，会模仿历史里旧工具的
+            # analyze_image/Read 惯性（v3.5.285 用户铁令）
+            self._model_switch_note = _vision_note_for(self.model)
+            self.emit({"kind": "model_switched",
+                       "text": "%s → %s（这个会话用的方案已被删除，"
+                               "回落默认方案）" % (_swapped, self.model)})
+            try:
+                self.sync_meta()
+            except Exception:
+                pass
+        return _swapped
+
+    def revive_if_dead(self, fresh=False):
         """已死会话复活（有 claude session_id 才能续上下文）。返回能否用。
         v3.4.54：整体持 _start_lock 且锁内复查 alive（双检）——与 kill_proc
-        同锁原子，并发复活只允许一个 start() 胜出。"""
+        同锁原子，并发复活只允许一个 start() 胜出。
+        fresh=True：没有 session_id 也起（没有可续的上下文，就开个新的）。给「配置
+        变了、进程是我们自己 kill 的」那几处热更用——进程是我们杀的，就得由我们拉
+        回来。对抗审计（2026-12-06）SES-P2：原来那几处 kill 完一律不带 fresh，刚起来
+        还没拿到 session_id 的会话救不回：报「请重发」，重发又被接口层以「会话已失效」
+        挡回，只能新建。接口层用户主动发消息的那几处仍不带：那是会话自己死的，
+        没有上下文可续时如实报失效（不悄悄开一个新会话把消息发出去）。
+        闲置会话（进程不在了）先核一遍它用的方案还在不在（收尾审计 2026-12-06）：
+        发送前那段配置检查只在进程活着时做，这里不核的话，拉起来的进程读全局
+        settings.json、命令行里却还带着已删方案的模型名。"""
+        if not self.alive:
+            self._reconcile_vendor()          # 锁外：emit 走事件投影，不与 _start_lock 交叉
         with self._start_lock:
             if self.alive:
                 return True
-            if not self.session_id:
+            if not self.session_id and not fresh:
                 return False
             try:
                 self.start()
@@ -588,9 +825,11 @@ class HarnessSession:
 
     # ---- 文档监视：AI 生成的文档自动在右侧面板打开（2026-12-04 用户令）----
     def _doc_panel_hook(self):
-        """文档监视要的三样东西：(能显示的扩展名, 其中图片的扩展名, 打开入口)，外加
-        「自动打开只认 AI 点名的」那几种扩展名（目录扫描那一级不认它们，见
-        doc_tools.PANEL_NAMED_ONLY_EXTS）。
+        """文档监视要的三样东西：(自动打开认的扩展名, 其中图片的扩展名, 打开入口)。
+
+        扩展名取 doc_tools.AUTO_OPEN_EXTS——面板能显示、但一律不自动打开的类型（txt /
+        json，用户令 2026-12-06「太容易误报」）不在其中，监视从抽路径到扫目录都不会
+        认它们；面板本身照样能显示它们（AI 要给人看就自己调 open_document）。
 
         跨进程按需导入 doc_tools，**不走能力表**：本模块在 worker、doc 的插件在主
         进程侧，查表必然落空（同 doc_tools._res_boot 的说明）。doc 域不在时返回
@@ -600,14 +839,13 @@ class HarnessSession:
         try:
             from src.doc import doc_tools as dt
         except ImportError:
-            return (), (), (), None
+            return (), (), None
 
         def panel_opener(path):
             """打开入口：由监视在它的打开线程里调（不在请求上下文内，见 open_in_panel）。"""
             return dt.open_in_panel(path, sid=self.sid)
 
-        return (tuple(dt.PANEL_EXTS), tuple(dt.PANEL_IMAGE_EXTS),
-                tuple(dt.PANEL_NAMED_ONLY_EXTS), panel_opener)
+        return (tuple(dt.AUTO_OPEN_EXTS), tuple(dt.AUTO_OPEN_IMAGE_EXTS), panel_opener)
 
     def _doc_watch_reset(self):
         """进程重新拉起时换一个新监视：旧的先叫停——它的打开线程还握着旧回合的状态，
@@ -626,9 +864,8 @@ class HarnessSession:
         w = getattr(self, "_doc_watch_inst", None)
         if w is None:
             from .doc_watch import DocWatch
-            exts, images, named_only, opener = self._doc_panel_hook()
-            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener,
-                                                 scan_skip=named_only)
+            exts, images, opener = self._doc_panel_hook()
+            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener)
         return w
 
     @staticmethod
@@ -804,7 +1041,7 @@ class HarnessSession:
             mode = str(cfg.get("audit_mode") or "auto")
             if not cfg.get("enabled") or mode == "off":
                 return None
-            _m = roles_mode(self._eff_model())
+            _m = roles_mode(self._eff_model(), self._role_scope())
             if _m == "heavy":
                 return None
             strong = (_m == "mid")
@@ -1098,7 +1335,7 @@ class HarnessSession:
                 if ensure_direct_if_proxy_down("claude_send"):
                     with self._start_lock:      # kill+revive 原子对（重入子调用同锁）
                         self.kill_proc(quiet=True)
-                        if not self.revive_if_dead():
+                        if not self.revive_if_dead(fresh=True):
                             return False, "会话进程已退出（base_url 已恢复直连，请重发）"
             except Exception:
                 pass
@@ -1109,10 +1346,10 @@ class HarnessSession:
             if self.alive and self.bridge_fp is not None:
                 try:
                     eff_model = self._eff_model()
-                    if _bridge_fp(eff_model, self.model) != self.bridge_fp:
+                    if _bridge_fp(eff_model, self.model, self._role_scope()) != self.bridge_fp:
                         with self._start_lock:  # kill+revive 原子对（重入子调用同锁）
                             self.kill_proc(quiet=True)
-                            if not self.revive_if_dead():
+                            if not self.revive_if_dead(fresh=True):
                                 return False, "会话进程已退出（识图引导词已更新，请重发）"
                 except Exception:
                     pass
@@ -1130,7 +1367,14 @@ class HarnessSession:
             # 后续指纹恒等 → 401 永不暴露 → 会话死锁到 GC。故补记 + 重启一次。
             if self.alive:
                 try:
-                    _fp_now = _live_config_fp()
+                    # 用户令（2026-12-06，多方案并存）：会话该用的配置 = 它自己的「方案 ·
+                    # 模型」算出来的那份（_launch_plan）。与进程启动时那份的指纹不同就换
+                    # 新进程：代理起来 / 停了、这一家换了密钥或改了模型表、会话切了模型，
+                    # 都会走到这。**模型不动**——会话的模型自带方案，「设为默认」、改别的
+                    # 方案的配置都不再改写已有会话的模型（原实现按「当前方案」强切，
+                    # 那是全局只有一家的时代的逻辑）
+                    _plan = self._launch_plan()
+                    _fp_now = _plan["fp"] if _plan is not None else _live_config_fp()
                     if not _fp_now:
                         _fp_now = None          # 读不到：整段跳过，不落盘
                     if _fp_now and self._env_fp is None:
@@ -1139,51 +1383,35 @@ class HarnessSession:
                         self.sync_meta()
                         with self._start_lock:   # kill+revive 原子对
                             self.kill_proc(quiet=True)
-                            if not self.revive_if_dead():
+                            if not self.revive_if_dead(fresh=True):
                                 return False, "会话进程已退出（API 配置已重新加载，请重发）"
                     elif _fp_now and _fp_now != self._env_fp:
-                        log.info("活配置已变（切方案/改设置），重启进程换新配置")
-                        # v4.1.0-a590（审计 P2-6）：只有**真的换了方案**或模型本来
-                        # 就不是用户手选时才强切模型——同方案内改窗口键也会
-                        # 让指纹变化，此时不该把手选模型静默改回
-                        try:
-                            from src.harness.claude_default import active_scheme_name
-                            _cur_scheme = active_scheme_name() or None
-                        except Exception:
-                            _cur_scheme = None
-                        _scheme_changed = bool(_cur_scheme and self.scheme
-                                               and _cur_scheme != self.scheme)
-                        _swapped = _reconcile_model_with_live(
-                            self,
-                            force=_scheme_changed
-                            or getattr(self, "model_origin", None) != "user")
-                        if _swapped:
-                            # v4.1.0-a590（审计 P2-5）：必须设 _model_switch_note——
-                            # 它是唯一进 jsonl 上下文的通道（emit 只到前端）。
-                            # 否则新模型看不到识图口径，会模仿历史里旧工具的
-                            # analyze_image/Read 惯性（v3.5.285 用户铁令）。
-                            self._model_switch_note = _vision_note_for(self.model)
-                            self.emit({"kind": "model_switched",
-                                       "text": "%s → %s（随 API 方案切换）"
-                                               % (_swapped, self.model)})
+                        log.info("会话配置已变（%s），重启进程换新配置",
+                                 (_plan or {}).get("why") or "方案或代理状态变了")
+                        # 唯一还要动模型的情况：会话用的方案已被删除 → 回落默认方案
+                        self._reconcile_vendor()
                         with self._start_lock:   # kill+revive 原子对
                             self.kill_proc(quiet=True)
-                            if not self.revive_if_dead():
+                            if not self.revive_if_dead(fresh=True):
                                 return False, "会话进程已退出（API 配置已更新，请重发）"
-                        # v4.1.0-a590：会话已在新方案下跑起来——把 scheme 更新为当前
-                        # 方案（前端「⇄旧方案」标记随之消失，标注不再误导）
-                        if _cur_scheme and _cur_scheme != self.scheme:
-                            self.scheme = _cur_scheme
+                        # scheme = 会话此刻实际在跑的方案名（会话卡徽章用）
+                        _now_name = self._launch["name"] if self._launch else None
+                        if _now_name and _now_name != self.scheme:
+                            self.scheme = _now_name
                             self.sync_meta()
+                        # 「重试代理没了、这个会话暂时直连」的提示由 start() 统一发（它比的是
+                        # 上一次与这一次各走哪条路）：这里不必再发一遍
                 except Exception:
                     pass
             # v2.37（P0+）派发前自愈：Task/SendMessage 派发前确保本形态角色
             # 定义在位（幂等重装，几毫秒）——兜住一切上游删除路径（旧版互清/
             # 测试误清/人工误删）。发生过缺失自愈时红卡告警：此前派发可能
             # 已回落主链轻模型，用户须知情。仅角色开关启用时介入。
+            # 多方案并存：别的方案的会话定义随进程注入（--agents），不在磁盘上——
+            # 传了作用域它什么都不做，更不会去动 ~/.claude/agents/
             try:
                 from .roles import ensure_roles_ready
-                _miss = ensure_roles_ready(self._eff_model())
+                _miss = ensure_roles_ready(self._eff_model(), self._role_scope())
                 if _miss:
                     self.emit({"kind": "audit",
                                "text": "检测到角色定义缺失（%s）已自动恢复——"
@@ -2045,6 +2273,38 @@ class HarnessSession:
         except Exception:
             pass
 
+    def _track_ctx_usage(self, o):
+        """随 CLI 事件流维护 ctx_used_live（此刻上下文有多大）。
+
+        · 主链 assistant 行：取这次请求 usage 的输入侧。子代理镜像行不算（判据与
+          v4feed._is_sub_mirror 同款）。
+        · 自动压缩开始（system/status compacting）：压缩前的读数作废，清零——从
+          压缩到下一次请求之间，读数宁可没有也不能是压缩前的旧值。
+
+        2026-12-06 用户实锤「容量卡 1.0M/1M（96%）假满」：读数只认单次请求口径。
+        result 帧的 usage 是整个回合各次请求的累加（v4feed._settle_result_usage
+        记着本机 CLI 的字段说明原文与实测数字），原先读不了转写时的兜底、会话卡
+        的便宜读数两处都读它——有工具调用的回合一结束，读数就是真值的两倍上下。"""
+        typ = o.get("type")
+        if typ == "system":
+            if o.get("subtype") == "status" and o.get("status") == "compacting":
+                self.ctx_used_live = 0
+            return
+        if o.get("parent_tool_use_id") or o.get("isSidechain") or o.get("isMeta"):
+            return
+        m = o.get("message")
+        from .v4feed import usage_input_side
+        v = usage_input_side(m.get("usage") if isinstance(m, dict) else None)
+        if v > 0:
+            self.ctx_used_live = v
+
+    def invalidate_ctx_usage(self):
+        """上下文被改写（回退 / 超窗救援裁剪）后调用：网关实报与实时读数一并作废，
+        等下一次请求重新校准。切模型、方案被删**不**调它——上下文没变，读数仍然
+        准，只有网关实报的窗口要作废（那两处仍只清 last_result）。"""
+        self.last_result = None
+        self.ctx_used_live = 0
+
     def _reader_loop(self):
         proc = self._proc
         if proc is None or proc.stdout is None:
@@ -2091,6 +2351,13 @@ class HarnessSession:
                             self.busy = True
                             self.busy_since = int(time.time() * 1000)
                         self._turn_start()
+                # 此刻上下文有多大：随流记（主链 assistant 行 / 压缩事件）。自身失败
+                # 不影响后面的处理
+                if typ == "assistant" or typ == "system":
+                    try:
+                        self._track_ctx_usage(o)
+                    except Exception:
+                        pass
                 # v2.35（P0-1 兜底）：主链 assistant 事件到达而 busy 仍 False =
                 # 一条我们没观察到起点的回合正在跑（init 丢失/旧版 CLI 无续
                 # init）——同样补置。子代理事件（带 parent_tool_use_id）不算：
@@ -2489,18 +2756,44 @@ def _read_live_env():
         return {}
 
 
+def _session_model_window(s):
+    """会话当前模型的上下文窗口——按模型下发的那一个（launch_cfg.model_window）。
+
+    用户令（2026-12-06，多方案并存）：窗口是每个模型自己的属性，不是「当前方案」的。
+    多个会话各用各家、各家各模型，全局 settings.json 里的窗口键只代表默认方案——
+    账本（圆环分母、容量拦截、切换预检）必须按会话自己的模型算。
+    没有方案（从没建过方案、直接手填 settings.json 的机器）返回 0，调用方走原来的链。"""
+    try:
+        from . import launch_cfg as _lc
+        prof = s._session_profile()
+        if prof is None:
+            return 0
+        model = s.model or _lc.default_model(prof) or ""
+        return int(_lc.model_window(prof, model) or 0)
+    except Exception:
+        return 0
+
+
 def live_ctx_window(s=None):
-    """**当前方案**的上下文窗口（tokens）。
+    """会话此刻该按多大的上下文窗口算（tokens）。
+
+    多方案并存起第一优先级是「会话当前模型的窗口」（_session_model_window，按模型
+    下发、与进程实际拿到的窗口键同源）；没有方案时走原来的链：settings 的
+    MAX_CONTEXT_TOKENS / AUTO_COMPACT_WINDOW → 当前模型映射里的 [1M] 后缀 → 网关实报
+    （传入 s 时，作为“模型确实更大”的证据）→ 兜底 256K。返回 0 = 完全未知。
 
     与 _session_ctx_window 的区别：后者优先用会话 last_result 的网关实报，
-    那是**旧方案旧网关**报的，切方案后不成立；容量判定必须只看活配置。
+    那是**旧模型旧网关**报的，切了就不成立；容量判定必须只看现在的配置。
     但不能因此把 s 参数省掉（v4.1.0-a590 审计 P1）——没有窗口键的旧格式方案 /
     删过键的配置，若不回落实报就会一律按 256K 兜底，把「小窗切大窗」
-    误判成超窗。
-
-    取值：settings 的 MAX_CONTEXT_TOKENS / AUTO_COMPACT_WINDOW → 当前模型
-    映射里的 [1M] 后缀 → 网关实报（传入 s 时，作为“模型确实更大”的证据）
-    → 兜底 256K。返回 0 = 完全未知（不参与判定）。"""
+    误判成超窗。"""
+    if s is not None:
+        try:
+            _mw = _session_model_window(s)
+            if _mw > 0:
+                return _mw
+        except Exception:
+            pass
     env = _read_live_env()
     for key in ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"):
         v = str(env.get(key) or "").strip()
@@ -2614,6 +2907,10 @@ def _scheme_capacity_block(s, used, cur_win, text=""):
       · 否则 → 拦截并给出该方案下的具体出路（/compact / /rescue / 换大窗
         方案 / 新建会话）。
     固定开销（system + 工具 schema）按窗口 3% 估，与既有超窗守卫同口径。
+    与压缩线的关系：CLI 的自动压缩线在窗口的 90%（launch_cfg 下发时按窗口换算，
+    model_table.compact_pct），这条兜底线定在 97%、高于压缩线——到了 90% CLI 自己会
+    压缩，这里只在压缩没发生时（关了自动压缩、压缩失败）才拦。别把它压到与压缩线
+    相同：那会在 CLI 动手之前先拦住，自动压缩永远轮不上。
     返回拦截文案或 None。"""
     try:
         used = int(used or 0)
@@ -2626,17 +2923,14 @@ def _scheme_capacity_block(s, used, cur_win, text=""):
         return None
     if used < int(cur_win * 0.97):
         return None
-    try:
-        from src.harness.claude_default import active_scheme_name
-        cur = active_scheme_name() or "当前"
-    except Exception:
-        cur = "当前"
-    old = getattr(s, "scheme", None) or "未标记"
-    return ("本会话已用上下文约 %dK tokens，放不进「%s」方案的 %dK 窗口"
-            "（本会话创建于「%s」方案）。可：/compact 压缩后继续、"
-            "/rescue 裁剪中部大回合、切回大窗口方案、或新建会话"
-            "（历史消息仍可在列表中回看）"
-            % (round(used / 1024), cur, round(cur_win / 1024), old))
+    # 多方案并存：窗口是会话自己那个模型的，不再是「当前方案」的——文案点名模型。
+    # 数字写成常规档位（256K / 1M），与前端会话卡同一个口径
+    from . import model_table as _mt
+    model = (getattr(s, "model", None) or "").strip() or "默认模型"
+    return ("本会话已用上下文约 %s tokens，放不进模型「%s」的 %s 窗口。"
+            "可：/compact 压缩后继续、/rescue 裁剪中部大回合、换一个大窗口的模型、"
+            "或新建会话（历史消息仍可在列表中回看）"
+            % (_mt.window_tag(used), model, _mt.window_tag(cur_win)))
 
 
 def _vision_note_for(model):
@@ -2660,53 +2954,70 @@ def _vision_note_for(model):
             "编码文本），禁止模仿，看图一律走识图工具")
 
 
-def _reconcile_model_with_live(s, force=True):
-    """切方案后把会话模型对齐到**当前方案**的模型映射。
+def _reconcile_model_with_live(s):
+    """会话用的方案已经不在了（被用户删了）→ 回落到默认方案的默认模型。
 
-    模型名是各网关私有的（智谱 glm-* / 自建网关 DeepSeek-*），切方案后旧名
-    新网关不认（400 model not found），与容量无关——名字对不上就会失败。
+    用户令（2026-12-06，多方案并存）：会话的模型自带方案。「设为默认」、改别的方案的
+    配置都不再改写已有会话的模型——原实现按「当前方案的模型表」强切，那是全局只有
+    一家的时代的逻辑。现在只有一种情况必须动模型：它所属的方案没了，那个端点再也
+    找不到，带着旧模型名发给别家必是 400 model not found。
+
     规则：
-      · 当前方案有模型列表，且 self.model 不在其中 → 换成本方案默认模型；
-      · 列表为空（settings 读不到）或 self.model 为空 → 不动（fail-open）；
-      · 已在列表内 → 不动（同名模型跨网关可用，不该被无谓切换）；
-      · force=False（同方案内只改了窗口/其它配置）→ 不动，尊重用户手选。
-    返回切换前的旧模型名（发生了切换）或 None。调用方负责告知用户。"""
-    if not force:
-        return None
+      · 会话用的是默认方案（没选过，或选的正是默认那一家）→ 不动；
+      · 它的方案还在 → 不动；
+      · 方案没了 → conn 清空回到默认方案；旧模型名恰好在默认方案的模型表里就留着
+        （同名可用，不该无谓切换），否则换成默认方案的默认模型。
+    返回被换掉的旧模型名（发生了切换）或 None。调用方负责告知用户。"""
     try:
-        am = available_models()
-        models = list(am.get("models") or [])
-        default = am.get("default")
-        cur = s.model
-        if not models or not cur or cur in models or not default:
+        from . import launch_cfg as _lc
+        name = (getattr(s, "conn", None) or "").strip()
+        if _lc.is_default_conn(name) or _lc.find_profile(name):
             return None
-        s.model = default
-        s.model_origin = "scheme"     # 记录来源：非用户手选，后续可再自动切
-        s.live_model = None        # 旧实报随模型切换作废
-        s.last_result = None       # 旧窗口/用量口径作废（容量判定不沿用旧网关实报）
-        log.info("跨方案兼容：模型 %s 不在当前方案映射内，回落 %s", cur, default)
-        return cur
+        old = s.model
+        s.conn = None
+        dflt_prof = _lc.find_profile(_lc.active_name())
+        # 旧模型名默认方案里也有：留着（同名可用，不该无谓切换）
+        if old and dflt_prof is not None and _lc.catalog_entry(dflt_prof, old) is not None:
+            return None
+        target = _lc.default_model(dflt_prof) if dflt_prof else ""
+        if target and not _lc.same_model(old, target):
+            s.model = target
+            s.model_origin = "scheme"     # 记录来源：非用户手选，后续可再自动切
+            s.live_model = None        # 旧实报随模型切换作废
+            s.last_result = None       # 旧窗口/用量口径作废（容量判定不沿用旧网关实报）
+            log.info("方案「%s」已被删除：会话模型 %s 回落默认方案的 %s", name, old, target)
+            return old
     except Exception:
         return None
+    return None
+
+
+def _live_ctx_used(s):
+    """此刻上下文有多大——实时链记下的最近一次主链请求输入侧（_track_ctx_usage），
+    不读转写。会话卡的「窗口快满了」预警（列表 10 秒一轮，读盘的权威值另走
+    /ctx 与发送前的守卫）和 _session_ctx_used 的兜底共用。读不到、不是正数一律 0。"""
+    try:
+        v = int(getattr(s, "ctx_used_live", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return v if v > 0 else 0
 
 
 def _session_ctx_used(s):
     """会话已用上下文 tokens（/ctx 与 set_model 窗口预检共用）。
     取值顺序：jsonl 尾部倒扫最新非零 usage（跳过子代理行；撞压缩边界
-    归零——/compact 后旧值全部过期）→ last_result.usage 兜底。
-    last_result 只贡献窗口（contextWindow）。返回 (used, window, compacted)。"""
-    used, window = 0, 0
+    归零——/compact 后旧值全部过期）→ 读不到转写时用实时链记下的最近一次
+    主链请求输入侧兜底（_live_ctx_used）。last_result 只贡献窗口
+    （contextWindow）。返回 (used, window, compacted)。"""
+    used, window = _live_ctx_used(s), 0
     lr = getattr(s, "last_result", None) or {}
     try:
         mu = lr.get("modelUsage") or {}
         for k in mu:
             w = (mu[k] or {}).get("contextWindow") or 0
             window = max(window, int(w))
-        u = lr.get("usage") or {}
-        used = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) \
-            + (u.get("cache_creation_input_tokens") or 0)
     except Exception:
-        used = 0
+        pass
     import glob as _glob
     path = None
     proj = os.path.join(os.path.expanduser("~"), ".claude", "projects")
@@ -2746,17 +3057,16 @@ def _session_ctx_used(s):
                     break
         except OSError:
             pass
-    # a255（用户实锤「1.3M/500.0K 假 100%」）：last_result 兜底分支的 usage
-    # 可能是 CLI/网关的累计口径（jsonl 缺失会话无权威校准）。单轮真实用量
-    # 物理不可能超窗（超窗 API 直接报错不会有 success）——超窗判坏数据归零
-    # （前端显示「首轮回复后统计」，下轮 jsonl 校准自愈），不再把 1.3M 画在
-    # 500K 分母上。
+    # a255（用户实锤「1.3M/500.0K 假 100%」）：兜底读数超窗即坏数据，归零（前端
+    # 显示「首轮回复后统计」，下轮 jsonl 校准自愈），不再把 1.3M 画在 500K 分母上。
+    # 2026-12-06 起兜底值不再取 result 帧的 usage（整回合各次请求的累加，见
+    # _track_ctx_usage），这一步只留作防线：单次请求的真实用量物理不可能超窗。
     # v4.1.0-a590：跨方案后 used 可能**合法地**超过当前方案窗口（大窗会话切小窗）
     # ——那是必须被容量判定拦下的真实值，绝不能当坏数据归零（归零=放行
     # → 打进小窗网关 400）。故：
     #   · jsonl 真值（found）：一律保留，超窗就是超窗，交给
     #     _scheme_capacity_block 拦；
-    #   · last_result 兜底（!found）：累计口径嫌疑，超窗判坏归零（a255 原意）。
+    #   · last_result 兜底（!found）：超窗判坏归零（a255 原意，留作防线）。
     # v4.1.0-a590（审计 P2-4）：判坏阈值改用**历史最大实报窗口 hwm**（每次 result
     # 到达时更新、切方案不清）——「1M 会话切 256K 后 last_result 兜底 450K」
     # 不该被当前 256K 误杀；而 a255 的 1.3M 仍大于 1M 被归零。hwm 只在进程
@@ -2779,7 +3089,9 @@ def _session_ctx_used(s):
 
 # 网关模型上下文窗口（tokens）：模型名带 [1M] 后缀 = 1M 窗口变体，
 # 其余默认 256K（实测报错原文 maximum context length 262144）。
-_CTX_WINDOW_1M = 1048576
+# 1M 是 Claude Code 自己认的十进制 1000000（= model_table.WINDOW_1M；它对窗口有硬上限，
+# 见那里的 CLI_WINDOW_MAX）——tests/test_scheme_capacity.py 钉着两处一致
+_CTX_WINDOW_1M = 1000000
 
 # ---- from claude_harness.py:2906 (_CTX_WINDOW_DEFAULT) ----
 _CTX_WINDOW_DEFAULT = 262144
@@ -2797,7 +3109,17 @@ def _session_ctx_window(s):
       3. 模型名 [1M] 后缀（v2.27.22 语义保留）
       4. 兜底 262144
     a264（用户定调）：config 按模型映射与容量卡选择器一并退役——窗口不该
-    让用户选，只走自动链。"""
+    让用户选，只走自动链。
+
+    多方案并存（用户令 2026-12-06）：最前面加一档「会话当前模型的窗口」——多个会话
+    各用各家各模型，下面第 1 档读的全局 settings.json 只代表默认方案。"""
+    # 0. 会话当前模型的窗口（按模型下发、与进程实际拿到的窗口键同源）
+    try:
+        _mw = _session_model_window(s)
+        if _mw > 0:
+            return _mw
+    except Exception:
+        pass
     # 1. 用户设置（CLI 的实际压缩线，最高优先级）
     try:
         import json as _json

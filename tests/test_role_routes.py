@@ -51,13 +51,14 @@ WORKERBASE = os.path.join(ROOT, "web", "js", "workerbase.js")
 
 # ---- 登记：offload 形态下主进程才有的规则 ----------------------------------------
 # 单进程形态里真蓝图就挂在同一进程，用不着它们。结构化的登记比登记「15 条」这个数
-# 严：重定向前缀 5 个 × 2 条（本路径 + <path:sub>）、精确端点 4 条、worker_endpoint 1 条。
+# 严：重定向前缀 5 个 × 2 条（本路径 + <path:sub>）、精确端点清单、worker_endpoint 1 条。
 # 与 src/server.py 文件尾「Claude worker 兜底重定向」、web/js/workerbase.js 的
 # PRE / EXACT 是同一份契约的三处落点——改任何一处，R1 / R5 / R6 会点名另外两处没跟上。
 RELAY_PREFIXES = ("/api/harness", "/api/lanzi", "/api/proxy", "/api/usage",
                   "/api/claude/profiles")
 RELAY_EXACT = ("/api/claude/api_config", "/api/claude/models_probe",
-               "/api/claude/settings_open", "/api/claude/provision")
+               "/api/claude/settings_open", "/api/claude/provision",
+               "/api/claude/providers", "/api/claude/providers/connect")
 # server.py 的 _CW_METHODS（HEAD / OPTIONS 是 Flask 自动加的，不记在方法集里）
 RELAY_METHODS = ("DELETE", "GET", "PATCH", "POST", "PUT")
 # worker 入口自己的两条 + 每个 Flask 应用都有的内置 static：三个角色比较时的已知例外
@@ -491,7 +492,8 @@ def test_r6_goes_red_and_the_parser_refuses_to_guess(roles):
     text = read_workerbase()
     assert check_r6(S, text) == []                              # 对照
     front = parse_workerbase(text)
-    assert len(front["prefix_always"]) == 2 and len(front["prefix_full"]) == 3 and len(front["exact_full"]) == 4, front
+    assert len(front["prefix_always"]) == 2 and len(front["prefix_full"]) == len(RELAY_PREFIXES) - 2 \
+        and len(front["exact_full"]) == len(RELAY_EXACT), front       # 数量从登记派生，不手抄
     # 前端清单少一个前缀 / 多一个精确端点：都必须红，并点名差在哪
     broken = text.replace("'/api/usage', ", "")
     assert broken != text, "变异没有落到位"

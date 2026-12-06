@@ -3,8 +3,8 @@
 
 平时不用任何人手动跑它（2026-11-30 用户令 D29）：源码形态打开工具时会自动
 备好（设置页的「制作」通道，src/res_install._build_docenv），打包前也会自动
-备好（src/build._ensure_docenv_for_packaging）。**实施 AI 只写不跑**——它会
-联网下载、跑 pip 与 npm，属于安装链（AGENTS.md 权限铁律）。
+备好（src/build._ensure_docenv_for_packaging）。它会联网下载、跑 pip 与 npm——
+能不能由 AI 执行、要满足什么安全前提，见 AGENTS.md 权限铁律。
 
 用法：
   py tools/build_docenv.py                 制作。已经做好、输入没变、自检通过才跳过；
@@ -896,7 +896,7 @@ def in_test_identity():
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="制作文档运行时 docenv/（由用户本人执行）")
+    ap = argparse.ArgumentParser(description="制作文档运行时 docenv/")
     ap.add_argument("--force", action="store_true", help="已经做好也重做")
     ap.add_argument("--check", action="store_true", help="只自检现有的 docenv，不写盘")
     ap.add_argument("--dry-run", action="store_true", help="只打印计划")

@@ -20,6 +20,7 @@ import subprocess
 
 def _cg_argv():
     """完整启动 argv 前缀（a360 用户令工具内置——工作机无 npm 实锤）：
+    ⓪工具目录 offline_runtime/codegraph（首次打开时自动下载的平台包，自带 node.exe）
     ①安装态/npm 态 bundle（node.exe + lib 自带运行时，标准 APPDATA 位）
     ②开发态 offline_assets/codegraph/
     ③npm which codegraph（真全局安装，cmd shim 形态）
@@ -27,6 +28,9 @@ def _cg_argv():
     （node.exe --liftoff-only lib/dist/bin/codegraph.js）"""
     appdata = os.environ.get("APPDATA", "")
     _cands = []
+    # 2026-12-05 用户令「所有资源尽可能装工具目录」：工具目录里的那份优先于 npm 全局位
+    from src.app_state import APP_DIR as _APP
+    _cands.append(os.path.join(_APP, "offline_runtime", "codegraph"))
     if appdata:
         _nm = os.path.join(appdata, "npm", "node_modules", "@colbymchenry")
         # ①工具资源包安装位（res_install 直铺）②npm 全局嵌套位

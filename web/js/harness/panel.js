@@ -2,7 +2,7 @@
 import { esc, showBanner } from '../core/util.js';
 import { HgState } from './hgstate.js';
 import { _dynRaf, _hgFlow, _hgInput, _hgWrap, _subPaneEl, dynEl, set__dynRaf, set_dynEl } from './state.js';
-import { _HG } from './base.js';
+import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
 import { _hgFmtDur } from './hist.js';
 import { _hgAgentRowState } from './tools.js';
 import { _hgCtxDenomOk } from './fx.js';
@@ -173,7 +173,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
             // 圆环蓝 80%」同屏矛盾；display floor 也避免 99.5% 看起来满格。
             const _p = Math.min(100, base / mx * 100);
             ctxTxt = Math.floor(_p) + '%';
-            ctxWarn = Math.round(_p) >= 80;
+            ctxWarn = Math.round(_p) >= _hgWarnPct(mx, _HG.compactBase);
           }
         } catch(_) {}
       }
@@ -314,9 +314,13 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     if (_hgInput.placeholder !== ph) _hgInput.placeholder = ph;
   }
   function _hgAgentModelsFetch() {
-    if (HgState.get('agentModelsTried')) return;
+    // 多方案并存：用了别的方案的会话，角色定义随进程注入、不在全局角色目录里——
+    // 带 sid 按那个会话实际注入的答。换会话后重拉一次（缓存只认拉取时的那个会话）
+    if (HgState.get('agentModelsTried') && HgState.get('agentModelsSid') === _HG.sid) return;
     HgState.set('agentModelsTried', true);
-    fetch('/api/harness/agent_models').then(r => r.json())
+    HgState.set('agentModelsSid', _HG.sid || '');
+    const q = _HG.sid ? ('?sid=' + encodeURIComponent(_HG.sid)) : '';
+    fetch('/api/harness/agent_models' + q).then(r => r.json())
       .then(j => {
         if (!j || !j.ok) return;
         _HG.agentModels = j.agents || {};
@@ -691,8 +695,8 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
           // 原来 round 后拿它判色，79.6% 会出现「胶囊 79%、详情 80% 亮橙」。
           const _p2 = Math.min(100, base / mx * 100);
           ctxTxt = Math.floor(_p2) + '% · ' +
-                   (base / 1000).toFixed(1) + 'K/' + (mx / 1000).toFixed(0) + 'K';
-          warn = Math.round(_p2) >= 80;
+                   (base / 1000).toFixed(1) + 'K/' + _hgWinTag(mx);
+          warn = Math.round(_p2) >= _hgWarnPct(mx, _HG.compactBase);
         }
       } catch(_) {}
     }

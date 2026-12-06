@@ -51,6 +51,8 @@ PROBE_SKIP = {
         "/api/resources/net_check": "联网探测镜像源，最长等 25 秒",
         "/api/resources/latest": "读真实的 %APPDATA%\\npm，读不到就执行 npm root -g，再联网查 registry",
         "/api/resources/status": "res_boot.probe_claude 真跑 git --version 与用户全局 npm 目录下的 claude.exe --version",
+        "/api/resources/prepare": "res_prepare.snapshot 逐项跑探测（git --version、claude --version、node --version 等"
+                                 "外部命令），并读真实的 工具目录\\offline_runtime\\.setup_state.json",
         "/api/skills/registry": "访问 skills.sh，并起后台线程联网补描述",
         "/api/skills/status": "探测数据源可达性（联网）",
         "/api/claude/version": "真跑 claude --version",

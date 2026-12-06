@@ -160,33 +160,35 @@ test('设置页确实在用这份规则（不是另写一套）', () => {
   assert.ok(s.indexOf('RES_PICK_RULES.pickable(it, inPkg)') >= 0);
   assert.ok(s.indexOf("/api/resources/status' + (fresh ? '?fresh=1' : ''") >= 0);        // 重新检测
   const r = read('web/js/res/resources.js');
-  assert.ok(r.indexOf('var model = _resBarModel(miss, _resDocBusy);') >= 0);
+  assert.ok(r.indexOf('var model = _resBarModel(miss, _resAutoBusy);') >= 0);
   assert.ok(r.indexOf('model.showInstall ?') >= 0);
 });
 
-// ---- 红条：文档工具自动准备期间（2026-11-30 用户令 D29：调试机是一切资源的源头，
-// 打开工具就自动把文档工具备齐）。busy 为真时文档工具不说成「缺少」——它们在装的路上
-const PREPARING = '正在自动准备文档工具…（只影响 AI 的文档技能；设置 → 外部依赖安装可查看进度或取消）';
+// ---- 红条：首启自动准备期间（用户令 2026-12-05：所有资源首启自动装）。busy 为真时
+// 能在线装的项不说成「缺少」——它们在装的路上；不在这一轮里的照旧说
+const PREPARING = '正在自动准备运行环境…（设置 → 外部依赖安装可查看进度或暂停）';
 
-test('红条 D29：只剩正在准备的文档工具——不说「缺少」，不给「去安装」', () => {
-  const m = bar(ITEMS.filter((x) => ['docenv', 'qpdf', 'pandoc', 'libreoffice'].includes(x.kind)), true);
+test('红条：自动准备期间，能在线装的都不说「缺少」，不给「去安装」', () => {
+  // node、pandoc、libreoffice 都能在线装 → 在路上；没有任何别的缺失项
+  const m = bar(ITEMS.filter((x) => ['node', 'pandoc', 'libreoffice'].includes(x.kind)), true);
   assert.equal(m.showInstall, false);
   assert.equal(m.text, PREPARING);
 });
 
-test('红条 D29：准备期间另有别的缺失项——那句照常说，按钮在', () => {
-  const m = bar(ITEMS.filter((x) => ['node', 'docenv'].includes(x.kind)), true);
+test('红条：准备期间另有不自动装的（OnlyOffice）——那句照常说，按钮在', () => {
+  const m = bar(ITEMS.filter((x) => ['node', 'onlyoffice'].includes(x.kind)), true);
   assert.equal(m.showInstall, true);
-  assert.equal(m.text, PREPARING + '　' + '另外缺少 Node.js / npm —— 相关功能不可用');
+  assert.equal(m.text, PREPARING + '　' + '另外缺少 OnlyOffice —— 相关功能不可用');
 });
 
-test('红条 D29：必需项与准备并存时，仍说「工具无法正常运行」', () => {
-  const node = it('node', 'Node.js / npm', { hard: true, online: true });
-  assert.equal(bar([node, ITEMS[1]], true).text,
-               PREPARING + '　' + '另外缺少 Node.js / npm —— 工具无法正常运行');
+test('红条：准备期间随包自带的缺了——仍然是「安装包不完整」，不给按钮', () => {
+  const m = bar(ITEMS.filter((x) => ['docenv', 'qpdf', 'pandoc'].includes(x.kind)), true);
+  assert.equal(m.showInstall, false);
+  assert.equal(m.text, PREPARING + '　' +
+    '文档运行时 / qpdf 随安装包自带却缺失：安装包不完整，请重新安装前端控制台');
 });
 
-test('红条 D29：busy 为假时与原来一模一样（第三参不传也一样）', () => {
+test('红条：busy 为假时与原来一模一样（第三参不传也一样）', () => {
   const list = ITEMS.filter((x) => ['node', 'docenv', 'pandoc'].includes(x.kind));
   const was = bar(list);
   assert.deepEqual(same(bar(list, false)), same(was));
@@ -195,6 +197,6 @@ test('红条 D29：busy 为假时与原来一模一样（第三参不传也一�
   assert.equal(bar(list, true).text.startsWith(PREPARING), true);
 });
 
-test('红条 D29：busy 但没有别的缺失项（空列表）——只说正在准备', () => {
+test('红条：busy 但没有别的缺失项（空列表）——只说正在准备', () => {
   assert.deepEqual(same(bar([], true)), { text: PREPARING, showInstall: false });
 });

@@ -312,6 +312,10 @@ VENDOR_DIR = os.path.join(RES_DIR, "vendor")
 SKILLS_DIR = os.path.join(RES_DIR, "skills")
 DOCENV_DIR = os.path.join(RES_DIR, "docenv")
 OFFLINE_DIR = os.path.join(RES_DIR, "offline_assets")
+# 随安装包自带的运行时（现只有 Node.js / npm，在 runtime\node\）：打包前由
+# tools/fetch_runtime.py 备好、spec 原样收进 _internal\runtime\。哪个运行时在哪个
+# 子目录由 src/res/catalog.py 说（它不 import 本模块，所以那边写的是相对目录名）
+RUNTIME_DIR = os.path.join(RES_DIR, "runtime")
 
 
 # ---- 各域落在数据目录根级的小文件（声明式清单）----

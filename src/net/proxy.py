@@ -21,6 +21,8 @@ import atexit
 import json
 import logging
 import os
+import re
+import secrets
 import socket
 import subprocess
 import threading
@@ -231,14 +233,23 @@ class BaseUrlManager:
 PROXY_STATE_PATH = os.path.join(DATA_DIR, "proxy_state.json")
 # 对抗审 a206A P2：8787 保留识别（headroom 时代残留的 base_url 需被
 # 自愈/回滚清理，且防 _direct_url 把死 8787 当直连真源毒化记忆）——
-# 只作前缀识别，不再监听
-_OWN_PROXY_PREFIXES = ("http://127.0.0.1:37349", "http://127.0.0.1:18788",
-                       "http://127.0.0.1:8787")
+# 只作识别，不再监听
+_OWN_PROXY_HOSTS = ("127.0.0.1", "localhost")
+_OWN_PROXY_PORTS = (37349, 18788, 8787)
 
 
 def _is_own_proxy_url(url):
-    """base_url 是否指向自家代理入口（37349 重试代理 / 18788 bili）。"""
-    return bool(url) and str(url).startswith(_OWN_PROXY_PREFIXES)
+    """base_url 是否指向自家代理入口（37349 重试代理 / 18788 bili / 8787 旧 headroom）。
+    按主机 + 端口判，不按字符串前缀：前缀匹配认不出用户手写的 localhost 地址（它会被
+    当成直连真源记住，停代理后恢复到一个死入口），又会把 373490 这种只是开头相同的
+    端口误认成自家的（收尾审计 2026-12-06）。与 harness/launch_cfg._is_own_proxy
+    同口径（tests/test_proxy_route.py 钉着两边一致）。"""
+    try:
+        u = urlsplit(str(url or ""))
+        return (u.scheme == "http" and u.hostname in _OWN_PROXY_HOSTS
+                and u.port in _OWN_PROXY_PORTS)
+    except ValueError:          # 端口越界这类坏地址
+        return False
 
 
 _saved_direct = None    # proxy_state.json 的进程内镜像（None=未读过盘）
@@ -258,6 +269,32 @@ def _load_saved_direct():
     return _saved_direct
 
 
+_state_lock = threading.RLock()   # proxy_state.json 的读-改-写串行（见 _write_proxy_state）
+
+
+def _write_proxy_state(**fields):
+    """往 proxy_state.json 并入几个键（其余键原样保留），原子写。
+    这个文件存三样：直连地址的记忆、按方案路由的入口令牌、用户手动停过代理的标记。
+    原先记忆一次直连就整份覆盖成 {"direct_url": …}——那样每切一次代理，令牌就被抹掉，
+    所有会话手里的入口令牌随之失效。读不出来（半截 / 被占用）当空文件：这里只是状态
+    记忆，不是配置。读-改-写整段持锁（对抗审计 2026-12-06 NET-P3）：两个线程同时并入
+    不同的键，后写的会拿它读到的旧快照把先写的那个键盖掉。"""
+    with _state_lock:
+        try:
+            with open(PROXY_STATE_PATH, encoding="utf-8") as f:
+                d = json.load(f)
+            if not isinstance(d, dict):
+                d = {}
+        except (ValueError, OSError):
+            d = {}
+        d.update(fields)
+        tmp = "%s.%d.%d.tmp" % (PROXY_STATE_PATH, os.getpid(), threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        _replace_retry(tmp, PROXY_STATE_PATH)
+        _notify_mirror("proxy_state.json")
+
+
 def _remember_direct(url):
     """切代理前记忆直连地址（持久化——异常退出后重启仍能恢复真值）。"""
     global _saved_direct
@@ -266,12 +303,7 @@ def _remember_direct(url):
     _saved_direct = url
     try:
         # 原子写（tmp+replace）：与并发读/方案切换链路同跑时不留半截文件
-        tmp = "%s.%d.%d.tmp" % (PROXY_STATE_PATH, os.getpid(),
-                                 threading.get_ident())
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"direct_url": url}, f, ensure_ascii=False, indent=2)
-        _replace_retry(tmp, PROXY_STATE_PATH)
-        _notify_mirror("proxy_state.json")
+        _write_proxy_state(direct_url=url)
     except OSError as e:
         log.warning("记忆直连地址失败: %s", e)
 
@@ -379,6 +411,8 @@ class ProxyController:
                 raise RuntimeError(
                     "端口 %d 无法绑定（被占用或被系统保留）: %s" % (port, e))
             self.server, self.stats, self.stop_event = server, stats, stop_event
+            self.server.route_resolver = _route_resolver
+            self.server.route_token = route_token() if _route_resolver else ""
             self.thread = core.server_thread_start(self.server, self.stop_event)
             log.info("代理已启动 %s:%d -> %s:%s (%s)", host, port,
                      server.upstream_host, server.upstream_port,
@@ -439,18 +473,25 @@ def load_ccr():
         return False
 
 
+_mode_lock = threading.RLock()     # bili_mode.json 的读-改-写串行（见 _write_mode_file）
+
+
 def _write_mode_file(updates):
-    d = {}
-    try:
-        with open(BILI_MODE_PATH, encoding="utf-8") as f:
-            old = json.load(f)
-        if isinstance(old, dict):
-            d.update(old)
-    except (ValueError, OSError):
-        pass
-    d.update(updates)
-    with open(BILI_MODE_PATH, "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=2)
+    """压缩模式 / CCR / 自启偏好并几个键进 bili_mode.json（其余键原样保留）。
+    读-改-写整段持锁（收尾审计 2026-12-06）：与状态文件是同一个毛病——启动代理时写
+    自启偏好，与压缩模式那边写 mode 并发，后写的拿旧快照把先写的键盖掉。"""
+    with _mode_lock:
+        d = {}
+        try:
+            with open(BILI_MODE_PATH, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                d.update(old)
+        except (ValueError, OSError):
+            pass
+        d.update(updates)
+        with open(BILI_MODE_PATH, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
 
 
 def save_bili_mode(mode, remember=True):
@@ -850,7 +891,7 @@ def start_proxy(bili_mode=None):
     bili_mode=None 用当前记忆模式；显式传 "off" 可本次跳过 headroom（省内存）。
     headroom 冷启动慢 → 后台线程等就绪再补切 8787，期间先切 37349 会话不中断。
     返回 (ok, msg)。"""
-    global _autoswitched, _bili_switching
+    global _autoswitched, _bili_switching, _route_user_stopped
     mode = _bili_mode if bili_mode is None else bili_mode
     # a238 P3-2：check+set 原子化（模块锁）——原先两步无锁，压缩切换 90s 窗口
     # 内并发的 start/第二次 compression 请求双双穿过；start 也不检查标志，
@@ -868,6 +909,12 @@ def start_proxy(bili_mode=None):
             _ctl.start()
         except Exception as e:   # 绑定失败等——给面板可读消息，别让 Flask 吞成 500
             return False, str(e)
+        # 用户亲手启动 = 撤销「手动停止」：会话入口重新经过代理
+        _route_user_stopped = False
+        try:
+            _set_route_stopped(False)
+        except OSError as e:
+            log.warning("撤销「手动停止」的标记没能写入 proxy_state.json: %s", e)
         # a251：代理跑起来了 → 记自启（下次工具启动自动拉起；stop 清除）
         set_proxy_autostart(True)
         _bili_switching = True
@@ -974,9 +1021,17 @@ def stop_proxy(remember=True):
     之前只在 _autoswitched 时回滚，手动切过代理模式的会停在死端口）。
     幂等。a251：remember=True（用户动作）才清自启记忆；内部自动停
     （Claude 联动 30s 超时等）传 False——失败回退不抹用户偏好。"""
-    global _autoswitched
+    global _autoswitched, _route_user_stopped
     if remember:
         set_proxy_autostart(False)
+        # 用户亲手停止：会话入口不再替他拉起代理，退回直连（原因告诉用户）。
+        # 内部回退（remember=False）不算——那不是用户的决定。标记要落盘：工具重启后
+        # 内存里的归零，只看它的话手动停止在重启后就失效了
+        _route_user_stopped = True
+        try:
+            _set_route_stopped(True)
+        except OSError as e:
+            log.warning("「手动停止」的标记没能写入 proxy_state.json: %s", e)
     _bump_repoint_epoch()   # 代理都停了：排队中的方案联动不得再动 base_url
     _bili.stop()
     _ctl.stop()
@@ -1022,6 +1077,22 @@ def current_base_url():
     return _bmgr.read_current_url()
 
 
+def _shown_url(url):
+    """给界面的地址：是自家代理入口就给空串——入口不是哪一家的地址。"""
+    return "" if _is_own_proxy_url(url) else (url or "")
+
+
+def display_base_url():
+    """界面显示用的 base_url：永远是真实上游。settings.json 当前值指自家代理入口
+    （代理模式：终端里的 claude 经它转发）时还原成直连地址；还原不了给空串。
+    入口不上界面（用户令 2026-12-06：base_url 永远显示正确的上游，不能是重试代理的）
+    ——末尾再挡一道：哪怕下面的推导哪天退回成入口，这里给的也不是入口。"""
+    cur = _bmgr.read_current_url()
+    if cur and not _is_own_proxy_url(cur):
+        return cur
+    return _shown_url(_direct_url())
+
+
 def proxy_intent_active():
     """「链路应处于代理模式」判定（方案切换捕获 was_proxy 用，v2.27.2）：
     base_url 指自家入口，或自动代理模式（_autoswitched）且重试代理在跑。
@@ -1033,6 +1104,133 @@ def proxy_intent_active():
     if _is_own_proxy_url(cur):
         return True
     return bool(_autoswitched and _ctl.running)
+
+
+# ---- 按方案路由（多方案并存；转发在 proxy_core，这里管入口 / 令牌 / 常驻）----
+# 用户令（2026-12-06）：重试代理对所有模型生效，切换过程后台怎么做用户无感。
+# 每个会话拿到的入口地址带自己所属方案的标签（/r/<标签>），代理逐请求换端点与密钥
+# ——没有全局「当前上游」，所以多会话各用各家互不干扰，切换时代理不重启、不重指。
+# 与「代理模式」是两回事：那边管 settings.json 的 base_url（终端里的 claude 走哪），
+# 有记忆、有回滚；这边不改 settings.json、不动 bili、不改自启偏好。
+_route_resolver = None          # 标签 → 这一家（harness 域登记：launch_cfg.resolve_route）
+_route_token_cache = None       # 入口令牌（proxy_state.json；首次随机生成）
+_route_user_stopped = False     # 本次进程里用户在面板手动停过：会话退回直连，不替他重新拉起
+_route_stopped_disk = None      # proxy_state.json 里「手动停过」的进程内镜像（None = 还没读过）
+
+
+def _route_stopped_by_user():
+    """用户在面板手动停过代理、之后没再亲手启动：会话入口不替他拉起。
+
+    内存标记只管本次进程；跨启动的那一份记在 proxy_state.json（route_stopped）。只看
+    内存的话，工具重启后它归零，下一个会话照旧把代理拉起来——手动停止在重启后就失效了
+    （对抗审计 2026-12-06 NET-P2）。自启偏好（autostart）不能拿来当这个标记：从没动过
+    代理的机器上它也是关的，而那种机器上会话应该自动把代理拉起来（全程无感）。"""
+    global _route_stopped_disk
+    if _route_user_stopped:
+        return True
+    if _route_stopped_disk is None:
+        try:
+            with open(PROXY_STATE_PATH, encoding="utf-8") as f:
+                _route_stopped_disk = bool((json.load(f) or {}).get("route_stopped"))
+        except (ValueError, OSError):
+            _route_stopped_disk = False
+    return _route_stopped_disk
+
+
+def _set_route_stopped(on):
+    """记 / 撤销「用户手动停过代理」（见 _route_stopped_by_user）。写不进去抛 OSError，
+    调用方只记日志：本次进程内照样生效。"""
+    global _route_stopped_disk
+    _route_stopped_disk = bool(on)
+    _write_proxy_state(route_stopped=bool(on))
+
+
+def set_route_resolver(fn):
+    """登记「标签 → 这一家」的解析回调（None = 撤掉）。代理在跑就立刻生效。"""
+    global _route_resolver
+    _route_resolver = fn or None
+    srv = _ctl.server
+    if srv is not None:
+        srv.route_resolver = _route_resolver
+        srv.route_token = route_token() if _route_resolver else ""
+    return True
+
+
+def route_token():
+    """入口令牌：代理只认带它的路由请求（本机别的进程不能借道用各家的密钥）。
+    持久化在 proxy_state.json——代理重启后令牌不变，活着的会话进程不用跟着重启。
+    文件写不进去（只读目录）就用本次进程内随机的一份：功能照常；代理所在进程重启后
+    令牌会变，会话在下次发送时按配置指纹自动换新进程。"""
+    global _route_token_cache
+    # 读盘 → 生成 → 写盘 → 记缓存，整段持锁（收尾审计 2026-12-06 NET P2）：原先不持锁，
+    # 文件里还没有令牌时两个会话同时来要（升级后第一批、文件丢了），各造各的——代理
+    # 装的是 A、会话拿到的是 B，带标签的请求全被拒；缓存定了局，重启会话也救不回。
+    # 锁内再查一次缓存：等锁的那一个进来时前一个已经造好了
+    with _state_lock:
+        if _route_token_cache:
+            return _route_token_cache
+        tok = ""
+        try:
+            with open(PROXY_STATE_PATH, encoding="utf-8") as f:
+                tok = str((json.load(f) or {}).get("route_token") or "")
+        except (ValueError, OSError):
+            tok = ""
+        if len(tok) < 32 or not tok.isalnum():
+            tok = secrets.token_hex(24)
+            try:
+                _write_proxy_state(route_token=tok)
+            except OSError as e:
+                log.warning("入口令牌没能写入 proxy_state.json（本次进程内有效）: %s", e)
+        _route_token_cache = tok
+        return tok
+
+
+def ensure_route_running():
+    """保证本进程的重试代理在跑（多方案并存的会话入口都经它）。幂等、毫秒级：
+    只起 37349——不动 bili、不改 settings.json 的 base_url、不改自启偏好。
+    返回 (ok, 原因)。端口上要是跑着别的实例（外部起的，没装路由）不算数：带标签的
+    请求交给它，会被当普通路径转给它自己的上游——那是另一家，宁可如实报不可用。"""
+    if _ctl.running:
+        return True, ""
+    if _route_stopped_by_user():
+        return False, "重试代理已被手动停止"
+    if _ctl.port_in_use(LISTEN_HOST, LISTEN_PORT):
+        if _ctl.ping_existing(LISTEN_HOST, LISTEN_PORT):
+            return False, ("本机已有另一个重试代理实例在跑（不是本工具这个进程起的），"
+                           "带不了按方案路由")
+        return False, "端口 %d 被其他程序占用" % LISTEN_PORT
+    try:
+        _ctl.start(LISTEN_HOST, LISTEN_PORT)
+    except Exception as e:
+        return False, str(e)
+    return True, ""
+
+
+def route_entry(tag, resolver=None, allow_bili=True):
+    """会话经重试代理的入口：((入口地址, 入口令牌), "")；走不了代理返回 (None, 原因)，
+    调用方退回直连并把原因告诉用户。
+
+    tag         会话所属方案的标签
+    resolver    「标签 → 这一家」的解析回调；给了就登记（同一个函数重复登记是空操作）
+    allow_bili  压缩层在跑时入口走 bili 链（/bili/ 前缀，上游是本代理的带标签地址——bili
+                对前缀之后的路径逐字透传，令牌随请求头透传）。压缩层是给默认方案那一家
+                用的，别的方案的会话传 False"""
+    tag = str(tag or "").strip()
+    if not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", tag):
+        return None, "方案标签不合法"
+    if resolver is not None and resolver is not _route_resolver:
+        set_route_resolver(resolver)
+    if _route_resolver is None:
+        return None, "没有登记按方案路由"
+    ok, why = ensure_route_running()
+    if not ok:
+        return None, why
+    path = "%s%s" % (core.ROUTE_PREFIX, tag)
+    if allow_bili and _bili_mode != "off" and _bili.ping_existing():
+        url = "http://127.0.0.1:%d/bili/http://127.0.0.1:%d%s" % (BILI_PORT, LISTEN_PORT, path)
+    else:
+        url = "http://127.0.0.1:%d%s" % (LISTEN_PORT, path)
+    return (url, route_token()), ""
 
 
 _repoint_seq = 0
@@ -1513,8 +1711,10 @@ def _status_payload():
         "port_busy": _liveness_cache["busy"],
         "status": st,
         "snapshot": snap,
-        "base_url": _bmgr.read_current_url(),
-        "direct_url": _direct_url(),
+        # 给界面显示的 base_url：链路在代理上时 settings.json 里是入口，还原成真实上游
+        # （display_base_url）。入口地址不给界面；要看「全局此刻指哪」用 current_base_url()
+        "base_url": display_base_url(),
+        "direct_url": _shown_url(_direct_url()),
         # 链路显示「真正的上游」（用户实锤批注：不能写死）——代理在跑时以
         # server 实际转发目标为准（启动后上游烘死在 server 里，与 _direct_url
         # 推导值脱节时显示真实值）；没跑时才用推导值。
@@ -1540,6 +1740,11 @@ def _status_payload():
                          "err": _bili_inst["err"],
                          "log": _bili_inst["log"][-12:]},
         "bili_stats": _bili_stats_cache,
+        # 按方案路由（多方案并存）：入口是否可用、用户是否手动停过、各家的请求量
+        "routing": {"ready": _route_resolver is not None and _ctl.running,
+                    "stopped_by_user": _route_stopped_by_user(),
+                    "last": (snap or {}).get("last_route"),
+                    "counts": (snap or {}).get("routes") or []},
     }
     # a672：额度/登录/负载字段全部由内网域的门面提供（与代理职责分离）。域不在时
     # 没有这些字段（也没有谁读它们）；域在但它的 status 抛错时不能拖死代理 status

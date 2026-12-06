@@ -20,12 +20,11 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   // 已经在路上的那次请求回来时并不知道被接管了，照样会把任务结算一遍
   var _resPollStop = null;
   var _resBarId = 'resBar';
-  // 文档工具自动准备进行中（D29）：红条据此改口，不再把它们说成「缺少」
-  var _resDocBusy = false;
-  // 缺失组件（四项）自动安装进行中时，这次装的是哪几项：任务结束时据此通知。
-  // 与 _resDocBusy 一样由 _resTaskEnded 复位——设置页重开会接管轮询，发起时的
-  // onDone 不会再触发（2026-12-01 评审：原先四项的通知只挂在 onDone 上，被接管就没了）
-  var _resAutoCore = null;
+  // 首启自动准备进行中：红条据此改口，不再把正在装的项说成「缺少」；任务结束时
+  // 据此通知。与原来一样由 _resTaskEnded 复位——设置页重开会接管轮询，发起时的
+  // onDone 不会再触发（2026-12-01 评审：通知只挂在 onDone 上，被接管就没了）
+  var _resAutoBusy = false;
+  var _resAutoNames = null;   // 这一轮在装哪几项的名字（通知用）
 
   function _resEsc(s) {
     return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
@@ -81,27 +80,30 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   // 每项的 offline / online 是它的安装通道。两条通道都没有的（安装包形态下随
   // 安装包自带的文档运行时、qpdf）单独说，并且不给「去安装」——那个页面装不了
   // 它们，按钮把人引过去只会看到「未知资源」（2026-11-30 自审 D-1、F-17）。
-  // busy：文档工具的自动准备正在进行（2026-11-30 用户令 D29），见 autoInstallDoc
+  // busy：首启自动准备正在进行——能在线装的项都在这一轮里，不再说「缺少」。不在
+  // 这一轮里的照旧说：随包自带却缺了的（还是「安装包不完整」）、不自动装的（OnlyOffice）
   function _resBarModel(miss, busy) {
     var all = miss || [];
     var names = function (xs) {
       return xs.map(function (m) { return m.name; }).join(' / ');
     };
+    var fixable = function (m) { return !!m.offline || !!m.online; };
     if (busy) {
-      // 文档工具不是「缺少」，是正在装的路上。「去安装」不给——点过去只会看到
-      // 一个已经在跑的任务，要取消去设置页。别的缺失项（如果有）照常说
-      var rest = all.filter(function (m) { return m.group !== 'doc'; });
-      var fix = rest.filter(function (m) { return !!m.offline || !!m.online; });
+      // 正在装的不是「缺少」，是在路上。「去安装」不给正在装的那些——点过去只会看到
+      // 一个已经在跑的任务，要暂停去设置页
+      var bundledBusy = all.filter(function (m) { return !fixable(m); });
+      var rest = all.filter(function (m) { return fixable(m) && !m.online; });
       var hardRest = rest.filter(function (m) { return m.hard; });
-      var busyParts = ['正在自动准备文档工具…（只影响 AI 的文档技能；'
-                       + '设置 → 外部依赖安装可查看进度或取消）'];
+      var busyParts = ['正在自动准备运行环境…（设置 → 外部依赖安装可查看进度或暂停）'];
       if (rest.length) {
         busyParts.push('另外缺少 ' + names(rest) +
           (hardRest.length ? ' —— 工具无法正常运行' : ' —— 相关功能不可用'));
       }
-      return { text: busyParts.join('　'), showInstall: fix.length > 0 };
+      if (bundledBusy.length) {
+        busyParts.push(names(bundledBusy) + ' 随安装包自带却缺失：安装包不完整，请重新安装前端控制台');
+      }
+      return { text: busyParts.join('　'), showInstall: rest.length > 0 };
     }
-    var fixable = function (m) { return !!m.offline || !!m.online; };
     var bundled = all.filter(function (m) { return !fixable(m); });
     var etc = all.filter(function (m) { return m.group !== 'doc' && fixable(m); });
     var doc = all.filter(function (m) { return m.group === 'doc' && fixable(m); });
@@ -135,7 +137,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     }
     // D09、D10：文档工具（group === 'doc'）单独成句——它们只服务 AI 的文档
     // 技能，是可以不装的（LibreOffice 装后 1.6GB），和别的缺失项分开说
-    var model = _resBarModel(miss, _resDocBusy);
+    var model = _resBarModel(miss, _resAutoBusy);
     var text = model.text;
     if (!bar) {
       bar = document.createElement('div');
@@ -148,9 +150,9 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       // 让出顶部空间（主容器下移，避免挡住标题栏）
       document.body.style.paddingTop = '36px';
     }
-    // 只剩「正在自动准备的文档工具」时不带任何按钮：去安装只会看到一个已经在跑的
-    // 任务，忽略也没意义（D29）
-    var quiet = _resDocBusy && !model.showInstall;
+    // 只剩「正在自动准备」时不带任何按钮：去安装只会看到一个已经在跑的任务，忽略也
+    // 没意义
+    var quiet = _resAutoBusy && !model.showInstall;
     bar.innerHTML =
       '<span style="flex:1">' + _resEsc(text) + '</span>' +
       (model.showInstall ?
@@ -180,10 +182,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     }
     var ignBtn = bar.querySelector('[data-res-ignore]');
     if (ignBtn) ignBtn.onclick = function () {
-      // 自动准备文档工具期间，「忽略」只忽略别的缺失项——正在装的那几个不记
-      var kinds = miss.filter(function (m) {
-        return !(_resDocBusy && m.group === 'doc');
-      }).map(function (m) { return m.kind; });
+      // 自动准备进行时红条上剩下的只有装不了的项（见 _resBarModel），照常忽略
+      var kinds = miss.map(function (m) { return m.kind; });
       if (!kinds.length) return;
       _resFetch('/api/resources/ignore', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -398,33 +398,52 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   //       否则同一个任务弹两条；o.lost：是轮询失败而不是任务结束。
   function _resTaskEnded(s, o) {
     o = o || {};
-    var doc = _resDocBusy, core = _resAutoCore;
-    _resDocBusy = false;
-    _resAutoCore = null;
+    var auto = _resAutoBusy, names = _resAutoNames || [];
+    _resAutoBusy = false;
+    _resAutoNames = null;
     if (!s.ok_done) resPaint();       // 没装成：红条照旧说「缺少」；装成了 resRefresh 会重画
     if (!o.ui) {
       if (o.lost) {
         // 轮询失败 ≠ 任务失败（后端重启、一次非 JSON 响应都会走到这）：任务多半还在
         // 后台跑，不能说成「没有全部成功」（对抗审 E9）
-        notifyPop((doc ? '与文档工具自动准备的连接中断了' : '与缺失组件自动安装的连接中断了') +
-                  '，它可能仍在后台进行——到「设置 → 外部依赖安装」查看', 8000);
-      } else if (doc) {
-        notifyPop(s.ok_done ? '文档工具已自动准备好'
-                : (s.cancelled ? '已取消自动准备文档工具（下次打开工具会再试）'
-                               : ('文档工具自动准备没有全部成功：' + String(s.err || '').slice(0, 100))),
-                  s.ok_done ? 5000 : 8000);
-      } else if (core) {
-        notifyPop(s.ok_done ? ('缺失组件自动安装完成：' + core.join('/'))
-                : (s.cancelled ? '已取消缺失组件的自动安装'
-                               : ('自动安装未完全成功：' + String(s.err || '').slice(0, 100))),
-                  s.ok_done ? 5000 : 8000);
+        notifyPop('与运行环境自动准备的连接中断了，它可能仍在后台进行——到「设置 → 外部依赖安装」查看',
+                  8000);
+      } else if (auto) {
+        var msg, ms;
+        if (s.no_net) {
+          // 后端这一轮因为没网什么都没下载（它报 ok，但不是「装好了」）——如实说
+          msg = '网络不通，这次没有自动准备运行环境——联网后再打开工具会自动继续'; ms = 8000;
+        } else if (s.ok_done) {
+          msg = '运行环境已自动准备好' + (names.length ? '：' + names.join('/') : ''); ms = 5000;
+        } else if (s.cancelled) {
+          msg = '已暂停自动准备（设置 → 外部依赖安装 里可以继续）'; ms = 8000;
+        } else if (s.phase === '没有开始' && s.note) {
+          // 根本没开工（工具目录不可写）：后端给的就是「怎么办」，原样说
+          msg = String(s.note); ms = 9000;
+        } else {
+          msg = '运行环境自动准备没有全部成功：' + String(s.err || '').slice(0, 100); ms = 8000;
+        }
+        notifyPop(msg, ms);
       }
     }
-    // 任务结束后接着看还缺不缺：两个自动安装串行（见 _resAutoChain）。状态读不到
-    // （接口失败）时红条补画一次——否则它停在「正在自动准备」，直到三分钟后的定时器
+    // 任务结束后重读状态：红条按最新结果重画。不再在这里接着发起——一轮该装什么
+    // 由后端的计划决定（见 autoStart），没装成的下次打开再试、次数有上限。
+    // 状态读不到（接口失败）时红条补画一次——否则它停在「正在自动准备」，直到三分钟后的定时器
     var repaint = function () { try { resPaint(); } catch (e) { /* 画红条失败不影响收尾 */ } };
-    resRefresh().then(function (st) { if (!st) repaint(); return _resAutoChain(st); })
+    resRefresh().then(function (st) { if (!st) repaint(); })
                 .catch(repaint);
+  }
+
+  // 只读订阅：别的界面（设置页的「自动准备」状态卡）想跟着任务进度刷新，自己不起
+  // 轮询器——全应用仍然只有跟随任务的那一个在发请求。返回取消订阅的函数。
+  var _resPollFans = [];
+  function _resOnPoll(fn) {
+    if (typeof fn !== 'function') return function () {};
+    _resPollFans.push(fn);
+    return function () {
+      var i = _resPollFans.indexOf(fn);
+      if (i >= 0) _resPollFans.splice(i, 1);
+    };
   }
 
   // 跟随「当前那一个」安装任务：只轮询，不发起。全应用只有一个任务（后端
@@ -462,6 +481,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       return _resFetch('/api/resources/poll').then(function (s) {
         if (stopped) return;            // 已被接管或已结束：这次迟到的回应作废
         _safe(onTick, s);
+        for (var fi = 0; fi < _resPollFans.length; fi++) _safe(_resPollFans[fi], s);
         var lg = s.log || [];
         if (resMode === null && lg.length) {
           resMode = 'idx';
@@ -490,7 +510,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
         // 含「取消」二字的真实失败误报成「已取消安装」（全审 N3）
         try { _resTaskEnded(s, { ui: hasUi }); } catch (e) { if (window.console) console.warn('res task end:', e); }
         _safe(onDone, { ok: !!s.ok_done, err: s.err || '', result: s.result,
-                        cancelled: !!s.cancelled, note: s.note || '' });
+                        cancelled: !!s.cancelled, note: s.note || '',
+                        no_net: !!s.no_net });   // 无网跳过的那一轮：后端报 ok 但什么都没装
         if (s.ok_done) resRefresh();
       }).catch(function (e) {
         if (stopped) return;
@@ -500,7 +521,13 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
         // 已经停了，而任务未必真的结束（2026-12-01 评审复现：一次非 JSON 响应就触发）
         try { _resTaskEnded({ ok_done: false, err: '轮询失败', cancelled: false },
                             { ui: hasUi, lost: true }); }
-        catch (e2) { if (window.console) console.warn('res task end:', e2); }
+        catch (e) { if (window.console) console.warn('res task end:', e); }
+        // 订阅者（设置页的状态卡）只靠这一路拿进度：不告诉它，它的世界就停在最后一帧
+        // 「正在下载」——后端装完了也不刷新（对抗评审 2026-12-06）。发一帧合成的
+        // 「这一轮断了」：订阅者收到 done 会去重读状态，后端还在跑就重新接上
+        var lost = { done: true, lost: true, running: false, auto: false, ok_done: false,
+                     err: '轮询失败', cancelled: false, log: [] };
+        for (var lf = 0; lf < _resPollFans.length; lf++) _safe(_resPollFans[lf], lost);
         // lost：让跟随的界面也知道「这是连接断了，不是任务失败」
         _safe(onDone, { ok: false, err: '轮询失败：' + e, lost: true });
       });
@@ -582,133 +609,45 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
         if (!st) return;
         // 装完后可能恢复——每 3 分钟复查一次（用户装了系统级 Git 也能消红条）
         setInterval(resRefresh, 180000);
-        // 打开工具时的自动安装：两个串行（见 _resAutoChain）
-        return _resAutoChain(st);
+        // 打开工具时的自动准备：装什么由后端定，这里只请它开始并跟随（见 autoStart）
+        return autoStart();
       });
     }, 1200);
   }
 
   // <res-auto>
-  // 两个自动安装（缺失组件四项、文档工具五项）。返回值都是 promise：'started'（已
-  // 发起）/'running'（已有任务在跑，或发起被拒）/'none'（没有要装的、或预检没过）。
-  // 两者串行——后端只有一个任务槽；发起被拒时各自撤回标记与红条状态。按标记切出
-  // 这一段、放进 vm 直接测行为的是 tests/js/res-follow.test.mjs。
+  // 打开工具时的自动准备（用户令 2026-12-05：所有资源首启自动装，用户不用点任何东西）。
+  // 装什么、什么顺序、失败几次不再试——全在后端（res_prepare 的计划）；这里只做一件事：
+  // 请后端「开始这一轮」，然后跟随它。**自动准备只有这一个发起方**：后端不给它登记
+  // 启动钩子（默认的双进程形态下那种钩子永远不执行，见 res_prepare 的模块说明）。
+  // 「用户关了开关 / 按过暂停就不再自动开始」的门在后端的 start 分支，请求带 auto 标记。
+  // 后端只有一个任务槽：已经有任务在跑（用户手点的、刷新前发起的）就不抢，接上它跟着走
+  // ——否则刷新页面之后那个任务结束了没人收尾，红条停在「正在准备」。
+  // 返回值是 promise：'started'（本次发起）/ 'running'（已有任务在跑，已接上）/
+  // 'none'（没有要装的、被门挡下的、或不认识这个接口的旧后端）。本会话只发起一次。
+  // 按标记切出这一段、放进 vm 直接测行为的是 tests/js/res-follow.test.mjs。
   var _resNone = function () { return Promise.resolve('none'); };
 
-  // 已有任务在跑（用户手点的，或别的入口发起的）：不抢，但这个页面要是没有别的跟随器
-  // 就接上一个——否则刷新页面之后任务结束了没人收尾，红条和「接着装缺的」都断了
-  // （既有缺口，2026-12-01 对抗审）。设置页随后接管时会把它停掉，不会出现两个轮询器
-  function _resAdoptRunning() {
+  // 已有任务在跑：不抢。这个页面要是没有别的跟随器就接上一个；设置页随后接管时会
+  // 把它停掉，不会出现两个轮询器。任务是自动准备的（后端 poll 带 auto）时红条改口
+  function _resAdoptRunning(s) {
+    if (s && s.auto && !_resAutoBusy) {
+      _resAutoBusy = true;
+      _resAutoNames = null;
+      try { resPaint(); } catch (e) { /* 画红条失败不影响跟随 */ }
+    }
     if (!_resPollTimer) _resFollow({});
     return 'running';
   }
 
-  // 串行：四项优先，四项没有可装的（或本次已经发起过）才轮到文档工具。后端只有
-  // 一个任务槽，原先两者各查各的「有没有任务在跑」、各发各的，后到的那个必被
-  // 409 拒绝——被拒的若是文档工具，红条一直停在「正在准备」且没人复位；被拒的
-  // 若是四项，弹一条「自动安装未完全成功」的误导通知，四项要等下次打开才装
-  // （2026-12-01 评审复现；四项和文档工具都缺的机器首次打开就是这样）。
-  // 启动钩子与每次任务结束（_resTaskEnded）都走这一个函数。
-  function _resAutoChain(st) {
-    if (!st) return _resNone();
-    return autoInstall(st).then(function (r) {
-      if (r === 'none') return autoInstallDoc(st);
-      return r;
-    });
-  }
-
-  // a595（用户定调「打开即用」）：打开工具时缺什么、有网能装的，自动在线
-  // 装上——不再只挂红条等用户手点。范围=核心四项（node/git/claude/pydeps，
-  // 即「必备清单」里界面起来后还能缺的项）；codegraph（265MB 平台包）、
-  // onlyoffice/bili（无稳定直链）仍走设置页手动或离线包，避免首次打开
-  // 静默拉走几百 MB。用户点过「忽略」的不再自动装；本会话只发起一次。
-  // 返回 'started'（已发起）/'running'（已有任务在跑，或发起被拒）/'none'
-  // （没有要装的、或预检没过）——调用方据 'none' 决定要不要接着发起文档工具。
-  var AUTO_KINDS = ['node', 'git', 'claude', 'pydeps'];
-  function autoInstall(st) {
+  function autoStart() {
     var armed = false, tip = null;   // armed：本次调用设下了「只发起一次」的标记
-    // 设了标记之后没发起成功（被拒，或这一步自己出异常）：撤回标记、状态和已弹的通知。
-    // 原先只有被拒分支撤回，而外层 catch 把出异常也吞成 'none'——标记残留，本次打开
-    // 四项不再装且没有任何通知；残留的 _resAutoCore 还会把之后手动任务的结束通知成
-    // 「自动安装未完全成功」（对抗审 E3）
+    // 设了标记之后这一步自己出异常：撤回标记、红条状态和已弹的通知（对抗审 E3——
+    // 标记残留 = 本次打开不再装且没有任何通知）
     var undo = function () {
-      try { sessionStorage.removeItem('fc_auto_res_install'); } catch (e) { /* 存储不可用：没标记可撤 */ }
-      _resAutoCore = null;
-      armed = false;
-      if (tip) {
-        try { _notifyDismiss(tip); } catch (e2) { /* 已经关了 */ }
-      }
-      tip = null;
-    };
-    try {
-      if (sessionStorage.getItem('fc_auto_res_install')) return _resNone();
-      var ignored = st.ignored || [];
-      var miss = (st.items || []).filter(function (it) {
-        return !it.ok && it.state !== 'unknown' &&
-          AUTO_KINDS.indexOf(it.kind) >= 0 && ignored.indexOf(it.kind) < 0;
-      });
-      if (!miss.length) return _resNone();
-      // 已有任务在跑（用户手点的）不抢；net_check 探各官方源连通性
-      return _resFetch('/api/resources/poll').then(function (s) {
-        if (s && s.running) return _resAdoptRunning();
-        return _resFetch('/api/resources/net_check').then(function (j) {
-          if (!j || !j.ok) return 'none';
-          var net = j.net || {};
-          // a595 二批：net_check 已镜像感知，npm/pip 独立键（旧后端回退 node）
-          function face(key) {
-            var v = net[key] || net.node;
-            return !!(v && v.ok);
-          }
-          var kinds = [];
-          miss.forEach(function (it) {
-            if (it.kind === 'node') { if (face('node')) kinds.push(it.kind); return; }
-            if (it.kind === 'git') { if (face('git')) kinds.push(it.kind); return; }
-            if (it.kind === 'pydeps') {
-              // a595R（审计 #2）：pip 键存在但 false = pip 面真断，如实跳过；
-              // 仅旧后端无 pip 键时才退回 node 面
-              var pipOk = (net.pip !== undefined)
-                ? !!(net.pip && net.pip.ok) : face('node');
-              if (pipOk) kinds.push(it.kind);
-              return;
-            }
-            // claude（npm 包，走 npm registry 面）
-            if (face('npm')) kinds.push(it.kind);
-          });
-          if (!kinds.length) return 'none';
-          sessionStorage.setItem('fc_auto_res_install', '1');
-          armed = true;
-          _resAutoCore = kinds;
-          tip = notifyPop('检测到缺少 ' + kinds.join('/') +
-              '，已开始自动在线安装…（设置 → 外部依赖安装可查看进度）', 6000);
-          // 结束时的通知在 _resTaskEnded（跟随任务的轮询结束时都会走）：这里不传
-          // onDone——设置页重开会接管轮询，传了也不会触发
-          return _resRun({ mode: 'online', kinds: kinds }).then(function (j) {
-            if (j && j.ok) return 'started';
-            // 发起被拒（多半是别的安装正占着任务槽）：撤回，这次不算数——已有任务
-            // 结束时 _resTaskEnded 会再调一次。原先标记已设、没有轮询器，「只发起
-            // 一次」的名额白白用掉，四项要等下次打开才装
-            undo();
-            return 'running';
-          });
-        });
-      }).catch(function () { if (armed) undo(); return 'none'; });
-    // 同步 catch 到这里时标记一定还没设（armed 只在异步回调里才置真），不需要撤回
-    } catch (_) { return _resNone(); /* 自动装是增强路径，任何异常都不能影响工具本身 */ }
-  }
-
-  // ---- 文档工具的自动准备（2026-11-30 用户令 D29）----
-  // 调试机是一切资源的源头：安装包里的文档运行时、离线资源包里的三项都从这台机器
-  // 出，所以源码形态下打开工具就自动把文档工具五项备齐，不需要任何人跑脚本。
-  // 安装包形态不触发（后端 status 的 doc_auto 为假）——那边的终端用户只该走设置页
-  // 或离线包。首次量比较大（文档运行时约 100MB；三项下载约 0.4GB、解出来约 2GB），
-  // 所以发起前先弹通知说清楚；准备期间红条改口，不再说「缺少」。
-  var DOC_AUTO_KINDS = ['docenv', 'qpdf', 'pandoc', 'poppler', 'libreoffice'];
-  // 返回值同 autoInstall：'started' / 'running' / 'none'
-  function autoInstallDoc(st) {
-    var armed = false, tip = null;   // 同 autoInstall：设了标记之后没发起成功就撤回
-    var undo = function () {
-      try { sessionStorage.removeItem('fc_auto_res_doc'); } catch (e) { /* 存储不可用 */ }
-      _resDocBusy = false;
+      try { sessionStorage.removeItem('fc_auto_res_prepare'); } catch (e) { /* 存储不可用：没标记可撤 */ }
+      _resAutoBusy = false;
+      _resAutoNames = null;
       armed = false;
       if (tip) {
         try { _notifyDismiss(tip); } catch (e2) { /* 已经关了 */ }
@@ -717,58 +656,50 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       try { resPaint(); } catch (e3) { /* 画红条失败不影响撤回 */ }
     };
     try {
-      if (!st || !st.doc_auto) return _resNone();                 // 安装包形态
-      if (sessionStorage.getItem('fc_auto_res_doc')) return _resNone();  // 本次打开只发起一次
-      var ignored = st.ignored || [];
-      var miss = (st.items || []).filter(function (it) {
-        return !it.ok && it.state !== 'unknown' &&
-          DOC_AUTO_KINDS.indexOf(it.kind) >= 0 && ignored.indexOf(it.kind) < 0;
-      });
-      if (!miss.length) return _resNone();
+      // 本页面会话发起过了（标记还在：比如刷新了页面）：任务可能还在后台跑，先看一眼、
+      // 在跑就接上——不接的话任务结束了没人收尾：不弹通知，红条要等 3 分钟后的定时器才消
+      var marked = false;
+      try { marked = !!sessionStorage.getItem('fc_auto_res_prepare'); } catch (e0) { /* 存储不可用：没标记 */ }
       return _resFetch('/api/resources/poll').then(function (s) {
-        if (s && s.running) return _resAdoptRunning();              // 已有任务在跑：不抢
-        return _resFetch('/api/resources/net_check').then(function (j) {
-          // pending（首轮探测没跑完）就先不发起：下次打开再试，与四项同一处理
-          if (!j || !j.ok || j.pending) return 'none';
-          var net = j.net || {};
-          var ok = function (key) { var v = net[key]; return !!(v && v.ok); };
-          var kinds = [];
-          miss.forEach(function (it) {
-            var k = it.kind;
-            if (k === 'docenv' || k === 'qpdf') {
-              // 制作的硬依赖是 pip 与 npm 两个源（走镜像，稳定可达）；两个直连下载
-              // 交给脚本自己换源重试。预检不通多半是境外直连时通时断，别因此不发起
-              // （2026-11-30 实锤：门槛设成四个源全通，GitHub 一超时它就永远不发起）
-              if (ok('pip') && ok('npm')) kinds.push(k);
-              return;
-            }
-            // 三项：预检测的是「首选源 + 官方兜底」任一可达
-            if (ok(k)) kinds.push(k);
-          });
-          if (!kinds.length) return 'none';
-          // 发起前再查一次标记：两个调用方（启动钩子、上一个任务的收尾）前后脚
-          // 走到这里时，进门那次检查都还没设标记——不复查会发两次，第二个 409
-          if (sessionStorage.getItem('fc_auto_res_doc')) return 'none';
-          sessionStorage.setItem('fc_auto_res_doc', '1');
-          armed = true;
-          _resDocBusy = true;
+        if (s && s.running) return _resAdoptRunning(s);
+        if (marked) return 'none';
+        return _resFetch('/api/resources/prepare', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          // auto：告诉后端「这是打开工具时自动发起的，不是用户点的按钮」——它据此过
+          // 「开关关了 / 按过暂停 / 临时实例」三道门。门只在后端（发起方可能不止一个）
+          body: JSON.stringify({ action: 'start', auto: true })
+        }).then(function (j) {
+          if (!j || !j.ok) {
+            // 被拒（查 poll 时还没任务，发起的那一刻已经有了）：不叫失败，接上它
+            return /已有安装任务/.test(String((j && j.err) || '')) ? _resAdoptRunning() : 'none';
+          }
+          if (!j.started) return 'none';          // 都已就绪，这一轮没有要装的
+          try {
+            sessionStorage.setItem('fc_auto_res_prepare', '1');
+            armed = true;
+          } catch (e) { /* 存储不可用：没有标记，任务结束时后端也不会重复发起 */ }
+          _resAutoBusy = true;
+          _resAutoNames = (j.order || []).filter(function (x) { return x.action === 'do'; })
+            .map(function (x) { return x.name; });
           resPaint();
-          tip = notifyPop('正在自动准备文档工具：' + kinds.join('/') +
-              '（首次下载量较大，LibreOffice 占大头）…（设置 → 外部依赖安装可查看进度或取消）', 8000);
+          tip = notifyPop('正在自动准备运行环境：' + (_resAutoNames.join('/') || '缺少的组件') +
+                          '…（设置 → 外部依赖安装可查看进度或暂停）', 8000);
           // 结束时的收尾在 _resTaskEnded（跟随任务的轮询结束时都会走）：这里不传
           // onDone——设置页重开会接管轮询，传了也不会触发
-          return _resRun({ mode: 'online', kinds: kinds }).then(function (j) {
-            if (j && j.ok) return 'started';
-            // 发起被拒（多半是别的安装正占着任务槽）：撤回。原先这里什么都不做——
-            // 红条一直停在「正在自动准备」且没有轮询器会复位它，标记也已设下、
-            // 本次打开不再重试（2026-12-01 评审复现）
-            undo();
-            return 'running';
-          });
+          _resFollow({});
+          return 'started';
         });
       }).catch(function () { if (armed) undo(); return 'none'; });
-    // 同上：同步 catch 到这里时标记一定还没设
-    } catch (_) { return _resNone(); /* 同上：增强路径，任何异常都不能影响工具本身 */ }
+    // 同步 catch 到这里时标记一定还没设（armed 只在异步回调里才置真），不需要撤回
+    } catch (_) { return _resNone(); /* 自动准备是增强路径，任何异常都不能影响工具本身 */ }
+  }
+
+  // 首启自动准备的控制接口（设置页的状态中心用）：action = pause | resume | retry | skip | unskip
+  function _resPrepareAct(action, kind) {
+    return _resFetch('/api/resources/prepare', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: action, kind: kind || '' })
+    });
   }
   // </res-auto>
 
@@ -781,7 +712,9 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   // follow：只跟随当前那一个安装任务、不发起——设置页重建分区时用它接回进行中
   // 的安装（2026-11-30）
   const ResPanel = { open: resOpenPanel, refresh: resRefresh,
-                      install: _resRun, cancel: resCancel, follow: _resFollow };
+                      install: _resRun, cancel: resCancel, follow: _resFollow,
+                      onPoll: _resOnPoll,
+                      autoStart: autoStart, prepareAct: _resPrepareAct };
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { ResPanel };

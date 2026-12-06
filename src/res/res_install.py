@@ -23,6 +23,8 @@ import tempfile
 import threading
 import time
 from src.core import capability as _cap
+from . import catalog as _catalog
+from . import res_runtime as _rt
 
 # a595：fcpk 不再顶层导入——它带 pycryptodome（Crypto）依赖，顶层 import
 # 会让「缺 Crypto 的源码机器」连在线安装都起不来（在线安装根本不碰 .fcpk，
@@ -35,15 +37,15 @@ from src.core import capability as _cap
 # 的落位），此处删除防误导。约定备忘：webview2→webview2/、bili→bili/、
 # dotnet/node/git→install/、claude→claude-code/、pydeps→pydeps/
 
-# 安装顺序：先决条件在前
+# 安装顺序、能装什么、从哪下、怎么校验：都从依赖清单派生（src/res/catalog.py，
+# 唯一真源）。这里保留 ORDER / _ONLINE_ORDER / ONLINE_DOC / ONLINE_URLS 这些名字——
+# 安装编排、接口层、打包脚本与一批测试都在用它们。
 # a407（用户令）：billion-context 移出安装库——内网装不上是常态，
 # 唯一入口=代理面板联网下载（proxy.py /api/proxy/bili_install）。旧资源包
 # 里的 bili/ 段随 ORDER 摘除而自然跳过（不解包不报错）
 # D（2026-11-23 用户拍板）：electron 入列——**源码形态**离线起壳
 # （正式包与调试包都是安装包、壳自带；2026-12-02 用户更正）
-ORDER = ["node", "electron", "git", "claude", "codegraph", "onlyoffice", "pydeps",
-         # D07：文档工具的三项走离线资源包（设计 6.9.2），排在 pydeps 之后
-         "pandoc", "poppler", "libreoffice"]
+ORDER = list(_catalog.OFFLINE_ORDER)
 # 文档运行时与 qpdf（2026-11-30 用户令 D29「调试机是一切资源的源头，不允许要手动
 # 跑脚本」）：这两项随安装包自带，不在资源包里；可安装包里的它们就是从调试机的
 # docenv\ 出的——调试机上装不上，打出来的包就不带。所以源码形态下给一条「制作」
@@ -341,27 +343,114 @@ def _install_electron(staging, say, force=False, prog=None):
     return True
 
 
-def _install_node(staging, say, force=False):
-    cs = _cap.require("harness", "claude_setup")
-    if not force and (shutil.which("node.exe") or shutil.which("node")):
-        say("· Node 已存在，跳过")
-        return False
+def _tool_ready(kind):
+    """这一项在工具目录里已经有了：下载装过的，或随安装包自带的。"""
+    return doc_tool_installed(kind) or bool(_rt.entry(kind))
+
+
+def _broken_detail(kind):
+    """工具目录里已经有了、但探测说它跑不起来：返回探测给的那句人话；没坏、没装、
+    或探测没跑出结论，返回空串。
+
+    对抗审计（2026-12-06）P1：「这一轮该不该装」看探测（res_prepare.snapshot：missing
+    就排进计划），「装的时候跳不跳过」却只看「入口文件 + 标记」。入口文件在但跑不起来
+    时（npm 更新到一半的半成品、入口被安全软件换成空壳、同目录的 npm.cmd 被删）两处
+    判据对不上：自动准备每轮都排它、每轮都「已安装，跳过」、末了报「完成」，准备状态
+    里既不记成功也不记失败——每次打开工具空转一遍；用户点「重试」一样（它不带
+    force），坏着的那一项永远修不好。四处跳过判据（在线安装、在线与离线的文档工具、
+    离线包的 Node）都先问这一句：探测说 missing 就重装，装完仍不行由
+    _verify_doc_tool 报失败、次数照涨。
+
+    走缓存入口 probe_all，但这一项现探、不吃一分钟前的结论：安装是一次性的动作，宁可
+    多起一次 --version，也不拿计划那一列的旧缓存决定修不修。"""
+    try:
+        from . import res_boot
+        items = res_boot.probe_all(use_cache=True, kinds=[kind], refresh=True).get("items") or []
+    except Exception:
+        return ""
+    for it in items:
+        if it.get("kind") == kind and it.get("state") == "missing":
+            # probe_all 把「缺了影响什么」并进了 detail（；分隔）：这里只要探测自己的那句
+            return str(it.get("detail") or "").split("；")[0].strip()
+    return ""
+
+
+_REPAIR_SAY = "· %s 在工具目录里，但探测说它跑不起来（%s）——重新装一遍"
+
+
+def _spec_for_file(kind, fname):
+    """清单里哪条规格对应这个文件名（主规格或兜底规格）；对不上返回 None。"""
+    for spec in _catalog.specs(kind):
+        if spec["file"] == os.path.basename(fname):
+            return spec
+    return None
+
+
+def _place_archive(kind, archive, say, force=False, prog=None):
+    """资源包里的一个免安装包：核对校验值 → 解开 → 落位到工具目录 → 探测确认。"""
+    spec = _spec_for_file(kind, archive)
+    if not spec:
+        raise InstallError("资源包里的 %s 与依赖清单登记的文件名对不上——资源包版本过旧，"
+                           "请用新版工具重新打包" % os.path.basename(archive))
+    label = _tool_label(kind)
+    say("核对 %s …" % spec["file"])
+    verify_download(kind, spec, archive)
+    work = tempfile.mkdtemp(prefix="pkg_%s_" % kind)
+    try:
+        root = unpack_tool(kind, spec, archive, work, say)
+        place_doc_tool(kind, root, say, prog)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    _after_placed(kind)
+    return _verify_doc_tool(kind, label, say)
+
+
+def _install_node(staging, say, force=False, prog=None):
+    """Node：资源包里有免安装 zip 就解压进工具目录（offline_runtime\\node，不要管理员
+    权限）。旧资源包只有 MSI 时才退回系统安装（claude_setup._install_node_from，含
+    1603 无权限 → zip 兜底）。"""
+    if not force and (_tool_ready("node") or shutil.which("node.exe") or shutil.which("node")):
+        # 只认工具目录里那一份好坏（探测也是它优先）；系统 PATH 上的 Node 不归这里修
+        _why = _broken_detail("node") if _tool_ready("node") else ""
+        if _why:
+            say(_REPAIR_SAY % ("Node", _why))
+        else:
+            say("· Node 已存在，跳过")
+            return False
+    zp = _find(staging, "node-v", ".zip")
+    if zp:
+        say("· 资源包里有免安装包，解压进工具目录" if not force else "· 强制重装：重新解压免安装包")
+        return _place_archive("node", zp, say, force, prog)
     if force and (shutil.which("node.exe") or shutil.which("node")):
-        say("· Node 已存在，强制重装（MSI 就地升级；无权限时退化为解压覆盖）")
+        say("· Node 已存在，强制重装（MSI 就地升级）")
     msi = _find(staging, "node-v", ".msi")
     if not msi:
         raise InstallError("包内无 Node 安装器")
+    cs = _cap.require("harness", "claude_setup")
     cs._install_node_from(msi)      # 内部含 MSI 1603 → zip 免安装版兜底
     if not (shutil.which("node.exe") or shutil.which("node")):
         raise InstallError("Node 安装失败（MSI 无权限且包内无 zip）")
     return True
 
 
-def _install_git(staging, say, force=False):
+def _install_git(staging, say, force=False, prog=None):
+    """Git：资源包里有免安装版（PortableGit 自解压包 / MinGit）就解压进工具目录
+    （offline_runtime\\git，完整的 Git Bash）。旧资源包只有 Inno 安装器时才退回
+    系统安装。"""
     cs = _cap.require("harness", "claude_setup")
-    if not force and cs._git_ok():
-        say("· Git 已存在，跳过")
-        return False
+    if not force and (_tool_ready("git") or cs._git_ok()):
+        # 只认工具目录里那一份好坏（同 _install_node）；系统里用户自己装的 Git 不归这里修
+        _why = _broken_detail("git") if _tool_ready("git") else ""
+        if _why:
+            say(_REPAIR_SAY % ("Git", _why))
+        else:
+            say("· Git 已存在，跳过")
+            return False
+    for a, b in (("PortableGit-", ".7z.exe"), ("MinGit-", ".zip")):
+        p = _find(staging, a, b)
+        if p:
+            say("· 免安装版解压进工具目录" if not force else "· 强制重装：重新解压免安装版")
+            return _place_archive("git", p, say, force, prog)
     if force and cs._git_ok():
         say("· Git 已存在，强制重装（Inno 静默覆盖）")
     exe = _find(staging, "Git-", ".exe")
@@ -374,15 +463,16 @@ def _install_git(staging, say, force=False):
 
 
 def _install_codegraph(staging, say, force=False, prog=None):
-    """a360（用户令工具内置）：codegraph 平台 bundle 铺到 %APPDATA%\\npm\\
-    node_modules\\@colbymchenry\\codegraph-win32-x64（npm 标准位——用户日后
-    npm install -g 可无缝覆盖升级；bundle 自带 node.exe，零 npm 依赖运行）。
-    幂等：版本相同跳过；旧版本先备份成功后删（claude 同款 B4 教训）。"""
+    """codegraph 落进工具目录 offline_runtime\\codegraph（自带 node.exe，零 npm 依赖）。
+    资源包里是解好的目录（旧包）或平台包 tgz（新包）都认。幂等：版本相同跳过。"""
     import json
     import time
     src = os.path.join(staging, "codegraph")
     if not os.path.isfile(os.path.join(src, "node.exe")):
-        raise InstallError("包内无 codegraph 目录（缺 node.exe）——资源包版本过旧")
+        tgz = _find(staging, "codegraph-win32-x64", ".tgz")
+        if not tgz:
+            raise InstallError("包内无 codegraph 目录（缺 node.exe）——资源包版本过旧")
+        return _place_archive("codegraph", tgz, say, force, prog)
 
     def _ver(d):
         try:
@@ -391,131 +481,52 @@ def _install_codegraph(staging, say, force=False, prog=None):
         except Exception:
             return ""
 
-    appdata = os.environ.get("APPDATA", "")
-    if not appdata:
-        raise InstallError("无 APPDATA 环境变量")
-    dst = os.path.join(appdata, "npm", "node_modules", "@colbymchenry",
-                       "codegraph-win32-x64")
-    if not force and _ver(src) and _ver(src) == _ver(dst):
+    dst = os.path.join(runtime_root(), "codegraph")
+    if not force and _ver(src) and _ver(src) == _ver(dst) and doc_tool_installed("codegraph") \
+            and not _broken_detail("codegraph"):      # 版本一样但跑不起来：照样重装
         say("codegraph %s 已是最新，跳过" % _ver(dst))
-        return
-    say("复制 codegraph → %s（约 250MB）…" % dst)
-    bak = ""
-    if os.path.isdir(dst):
-        bak = dst + ".old-%d" % int(time.time())
-        try:
-            _rename_wait(dst, bak, _RENAME_WAIT_OLD, say)    # 挪开撞上扫描时等；真在运行等多久都没用
-        except OSError as e:
-            raise InstallError("无法替换现有 codegraph（可能正在运行）：%s" % e)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    try:
-        if prog:
-            prog(None, 0, "复制 codegraph（%d 个文件）" % _count_files(src))
-        _copy_tree_with_links(
-            src, dst,
-            progress=(lambda n, t: prog(n, t, "复制 codegraph")) if prog else None)
-    except Exception:
-        # R34-3R（复验维持实锤：node.exe 是 walk+sorted 复制顺序第一个文件，
-        # 多数失败形态它已落盘 →「缺 node.exe」判定恒 False 不还原——残缺
-        # 安装被幂等判断读残缺 package.json 误判「已是最新」永久化）。
-        # 失败分支无条件清场：有 bak 恒还原；无 bak 清掉残缺 dst（下次
-        # 重装全新复制，不落半成品）
-        try:
-            import shutil as _sh2
-            if os.path.isdir(dst):
-                _sh2.rmtree(dst, ignore_errors=True)
-            if bak and os.path.isdir(bak):
-                _rename_wait(bak, dst, _RENAME_WAIT_OLD, say, op=os.rename)   # 失败自动搬回（claude B4 同款）
-                say("  安装失败，已还原原有 codegraph")
-            else:
-                say("  安装失败，已清除残缺副本")
-        except OSError:
-            pass
-        raise
-    if bak:
-        import shutil as _sh
-        try:
-            _sh.rmtree(bak)
-        except OSError:
-            pass
-    say("✓ codegraph %s 安装完成" % _ver(dst))
+        return False
+    say("落位 codegraph → %s（约 250MB）…" % dst)
+    place_doc_tool("codegraph", src, say, prog)
+    _after_placed("codegraph")
+    return _verify_doc_tool("codegraph", _tool_label("codegraph"), say)
 
 
 def _install_claude(staging, say, force=False, prog=None):
-    """铺 claude-code 包到 %APPDATA%\\npm\\node_modules（npm 标准位）+ shim。
+    """Claude CLI 落进工具目录 offline_runtime\\claude。资源包里是解好的目录（npm 布局：
+    bin\\claude.exe）或平台包 tgz（入口在根下）都认。
 
-    全审 B4/B5 实锤（严重）两处修正：
-    - 早前先 rmtree 目标再 copytree，装出空壳（包内只有 exe）时等于把
-      用户**现有可用安装**替换成坏的；改为先搬到 .old-<ts> 备份，成功后
-      删，失败自动搬回。
-    - 早前经 shutil.copytree 从 staging 复制，硬链接不保留 → claude.exe
-      两份 540MB 各自落盘，"省空间"承诺失效。改为自己遍历，按 fcpk 的
-      link 语义在同卷用 os.link（跨卷自动退化 copy2）。
-    - 补 _verify_claude_runs 硬验证：装上≠能跑，装坏的必须报错而不是报成功。
-    """
+    落位走 place_doc_tool 的事务：旧的先改名备份、新的验过入口才换位、失败自动搬回——
+    装出坏包也不会把用户**现有可用安装**弄没（全审 B4/B5）。装上≠能跑：最后用
+    _verify_claude_runs 硬验证，装坏的必须报错而不是报成功。"""
     cs = _cap.require("harness", "claude_setup")
     src = os.path.join(staging, "claude-code")
-    if not os.path.isdir(os.path.join(src, "bin")):
-        raise InstallError("包内无 claude-code 目录（或含 bin 子目录）")
-    if not os.path.isfile(os.path.join(src, "package.json")):
-        raise InstallError("包内 claude-code 不完整（缺 package.json）——"
-                           "资源包版本过旧，请用新版工具重新打包")
-
-    appdata = os.environ.get("APPDATA", "")
-    if not appdata:
-        raise InstallError("无 APPDATA 环境变量")
-    dst = os.path.join(appdata, "npm", "node_modules", "@anthropic-ai",
-                       "claude-code")
-
-    say("复制 claude-code → %s（几百 MB，需几分钟）…" % dst)
-    bak = ""
-    if os.path.isdir(dst):
-        import time
-        bak = dst + ".old-%d" % int(time.time())
-        say("  现有安装已备份 → %s" % os.path.basename(bak))
-        try:
-            _rename_wait(dst, bak, _RENAME_WAIT_OLD, say)    # 挪开撞上扫描时等；真在运行等多久都没用
-        except OSError as e:
-            raise InstallError("无法替换现有 claude-code（可能正在运行）：%s" % e)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-
-    try:
-        # a355R（第21轮）：复制 685MB / 12000+ 小文件在 Windows 上要几分钟，
-        # 此前没有任何反馈。按文件数报进度（字节口径在这里失真：硬链接不
-        # 产生字节，剩下几万个 link 会让百分比永远差一截）。
-        if prog:
-            prog(None, 0, "复制 claude-code（%d 个文件）" % _count_files(src))
-        _copy_tree_with_links(
-            src, dst,
-            progress=(lambda n, t: prog(n, t, "复制 claude-code"))
-            if prog else None)
-        cs._make_npm_shims(dst)
-        cs._ensure_npm_path()
-        try:
-            cc = _cap.lookup("harness", "claude_conn")
-            cc._exe_cache = None
-        except Exception:
-            pass
-        say("  验证 claude --version …")
-        cs._verify_claude_runs(os.path.join(dst, "bin", "claude.exe"))
-    except Exception:
-        # 失败回滚（对抗审 P1）：早前 rmtree(ignore_errors) 后目录非空时
-        # os.replace(目录) 必败且被静默吞——现有安装被毁还不报。现：清不净
-        # 就把半成品改名让路，恢复失败必须说出来
-        shutil.rmtree(dst, ignore_errors=True)
-        if bak and os.path.isdir(bak):
-            try:
-                if os.path.isdir(dst):
-                    import time as _t
-                    _rename_wait(dst, dst + ".broken-%d" % int(_t.time()),
-                                 _RENAME_WAIT_OLD, say)
-                _rename_wait(bak, dst, _RENAME_WAIT_OLD, say, op=os.rename)   # 正式位置被占就得失败，不盖
-                say("  已回滚到原有安装")
-            except OSError as e:
-                say("  回滚失败：%s（原备份仍在 %s）" % (e, bak))
-        raise
-    if bak:
-        shutil.rmtree(bak, ignore_errors=True)
+    if os.path.isdir(src):
+        if not os.path.isfile(os.path.join(src, "package.json")):
+            raise InstallError("包内 claude-code 不完整（缺 package.json）——"
+                               "资源包版本过旧，请用新版工具重新打包")
+        if not _catalog.entry_in("claude", src):
+            raise InstallError("包内 claude-code 目录里找不到 claude.exe")
+        if not force and doc_tool_installed("claude") and not _broken_detail("claude"):
+            say("· Claude Code CLI 已安装，跳过")
+            return False
+        if doc_tool_installed("claude"):
+            say(_REPAIR_SAY % ("Claude Code CLI", _broken_detail("claude")))
+        say("落位 Claude Code CLI → %s（几百 MB，需几分钟）…" % os.path.join(runtime_root(), "claude"))
+        place_doc_tool("claude", src, say, prog)
+    else:
+        tgz = _find(staging, "claude-code-win32-x64", ".tgz")
+        if not tgz:
+            raise InstallError("包内无 claude-code 目录（或平台包）")
+        if not force and doc_tool_installed("claude") and not _broken_detail("claude"):
+            say("· Claude Code CLI 已安装，跳过")
+            return False
+        return _place_archive("claude", tgz, say, force, prog)
+    _after_placed("claude")
+    say("  验证 claude --version …")
+    cs._verify_claude_runs(_catalog.entry_in("claude", os.path.join(runtime_root(), "claude")))
+    from . import res_boot
+    res_boot._pop_state("last_probe")
     return True
 
 
@@ -662,13 +673,14 @@ def _merge_state(d):
 # 落位的路径与 res_boot 的探测、doc_tools 的 PATH 注入是同一份
 # （doc_tools.tool_paths），三处不会漂。
 
-# kind -> (相对 runtime_root/<kind>/ 的入口文件, 中文名)
-_DOC_TOOLS = {
-    "pandoc": ("pandoc.exe", "Pandoc"),
-    # poppler-windows 的目录是 Library\bin（大写 L）；Windows 不分大小写
-    "poppler": (os.path.join("library", "bin", "pdftoppm.exe"), "Poppler"),
-    "libreoffice": (os.path.join("program", "soffice.exe"), "LibreOffice"),
-}
+# kind -> (相对 runtime_root/<kind>/ 的入口文件, 中文名)。取自依赖清单；另外四项运行时
+# （node / git / claude / codegraph）走同一套落位与「已装」判定，入口同样取自清单
+_DOC_TOOLS = {k: (_catalog.get(k)["entry"], _catalog.name(k)) for k in _catalog.DOC_TOOLS}
+
+
+def _tool_entry(kind):
+    """一项落位后的入口文件（相对落位目录）；清单里没登记返回空串。"""
+    return (_catalog.get(kind) or {}).get("entry") or ""
 
 
 def _doc_tool_marker(kind):
@@ -677,10 +689,10 @@ def _doc_tool_marker(kind):
 
 def doc_tool_installed(kind):
     """入口文件与标记都在才算已装（删掉标记可触发重装，同 electron）。"""
-    entry = _DOC_TOOLS.get(kind)
+    entry = _tool_entry(kind)
     if not entry:
         return False
-    return (os.path.isfile(os.path.join(runtime_root(), kind, entry[0]))
+    return (bool(_catalog.entry_in(kind, os.path.join(runtime_root(), kind)))
             and os.path.isfile(_doc_tool_marker(kind)))
 
 
@@ -809,8 +821,9 @@ def place_doc_tool(kind, tree_root, say, prog=None):
     弄没（LibreOffice 正在运行时目录被占用，就会走到回滚）。
     「已装」的标记最后才写：替换失败、旧的搬回去之后安装是完好的，标记
     不能先没了（自审 D-3：原来在替换之前就删，回滚成功后下一次被当成没装）。
-    离线包安装与在线安装共用这一段。"""
-    entry, label = _DOC_TOOLS[kind]
+    离线包安装与在线安装共用这一段。运行时四项（node / git / claude / codegraph）
+    落进同一个 offline_runtime 也走它。"""
+    entry, label = _tool_entry(kind), _tool_label(kind)
     dst = os.path.join(runtime_root(), kind)
     marker = _doc_tool_marker(kind)
     os.makedirs(runtime_root(), exist_ok=True)
@@ -839,9 +852,9 @@ def place_doc_tool(kind, tree_root, say, prog=None):
             last[0] = step
             prog(None, 0, "落位 %s（%d / %d 个文件）" % (label, n, t))
         _link_or_copy_tree(tree_root, staging_dir, progress=_prog if prog else None)
-        if not os.path.isfile(os.path.join(staging_dir, entry)):
+        if not _catalog.entry_in(kind, staging_dir):
             raise InstallError("%s 解出来缺 %s（包不完整或版本不认识）"
-                               % (label, entry))
+                               % (label, " 或 ".join(_catalog.entries(kind))))
         if os.path.isdir(dst):
             try:
                 _rename_wait(dst, old, _RENAME_WAIT_OLD, say)
@@ -884,11 +897,18 @@ def _verify_doc_tool(kind, label, say):
     raise InstallError("%s 装完探测未通过：%s" % (label, detail or st))
 
 
+def _tool_label(kind):
+    return _catalog.name(kind)
+
+
 def _make_doc_installer(kind):
     def _install(staging, say, force=False, prog=None, pkg_ver=""):
-        entry, label = _DOC_TOOLS[kind]
+        label = _tool_label(kind)
         if doc_tool_installed(kind) and not force:
-            if _doc_tool_skip(kind, label, pkg_ver, say):
+            _why = _broken_detail(kind)
+            if _why:
+                say(_REPAIR_SAY % (label, _why))
+            elif _doc_tool_skip(kind, label, pkg_ver, say):
                 return False
         src = os.path.join(staging, kind)
         if not os.path.isdir(src):
@@ -913,8 +933,8 @@ _INSTALLERS = {"node": _install_node, "electron": _install_electron,
 # a355R（第21轮）：支持进度回调的安装器（claude 是逐文件复制，能报真实
 # 文件数；其余是跑外部安装器或 pip，只能报「不确定进度」+ 心跳）。
 # 文档工具的三项是逐文件落位，同样能报真实进度。
-_PROGRESSIVE = {_install_claude, _install_pandoc, _install_poppler,
-                _install_libreoffice}
+_PROGRESSIVE = {_install_node, _install_git, _install_claude, _install_codegraph,
+                _install_pandoc, _install_poppler, _install_libreoffice}
 
 # 安装器名称（前端「不确定进度」提示用）
 _INSTALL_LABEL = {"node": "Node.js", "electron": "Electron 运行时",
@@ -922,35 +942,52 @@ _INSTALL_LABEL = {"node": "Node.js", "electron": "Electron 运行时",
                   "codegraph": "Claude 代码图引擎（codegraph）",
                   "onlyoffice": "OnlyOffice（约 10 分钟，请留意 UAC 弹窗）",
                   "pydeps": "Python 依赖",
+                  "claude": "Claude Code CLI",
                   "pandoc": "Pandoc", "poppler": "Poppler",
                   "libreoffice": "LibreOffice",
                   "docenv": "文档运行时"}
 
 
-def doc_online_urls(kind):
-    """一项文档工具的下载候选地址（有序；官方恒在列兜底），按设置页的镜像档位排。
+def download_urls(kind):
+    """依赖清单里一项的下载候选地址（有序；官方恒在列兜底），按设置页的镜像档位排。
     预检与真实下载都从这一个函数拿——别让「预检说通、下载走另一条」。
 
     没登记校验值的包**只走官方直连**：GitHub 加速站是第三方中转，没有哈希把关
-    不放心（poppler 官方发布页没给校验值；回填之后自动纳入镜像）。"""
+    不放心（poppler 官方发布页没给校验值；回填之后自动纳入镜像）。
+    文档运行时与 qpdf 的两个下载项不在清单里（它们由 tools/build_docenv.py 管），
+    照旧按 DOCENV_DL 排。"""
     from . import mirrors
     if kind in DOCENV_DL:
         if kind == "docenv":
             ver, fname = DOCENV_DL[kind].split("/")
             return mirrors.docenv_python_urls(ver, fname)
         return mirrors.github_release_urls(DOCENV_DL[kind])
-    spec = ONLINE_DOC.get(kind)
-    url = spec["url"] if spec else ONLINE_URLS.get(kind)
-    if not url:
+    it = _catalog.get(kind) or {}
+    if not it.get("file"):
         return []
-    if spec is not None and not spec.get("sha256"):
+    url = _catalog.official_url(kind)
+    if kind in ONLINE_DOC:
+        # 文档工具三项看 ONLINE_DOC 里的规格（与 _online_doc_tool 同一份；没登记校验值
+        # 的包只走官方直连）
+        if not (ONLINE_DOC.get(kind) or {}).get("sha256"):
+            return [url]
+    elif not _catalog.hash_spec(kind)[0]:
         return [url]
-    for channel, fn in (("github_rel", mirrors.github_release_urls),
-                        ("libreoffice", mirrors.libreoffice_urls)):
-        base = mirrors._OFFICIAL[channel]
-        if url.startswith(base + "/"):
-            return fn(url[len(base) + 1:])
-    return [url]
+    return mirrors.catalog_urls(it["channel"], it["rel"])
+
+
+def spec_urls(kind, spec):
+    """一条兜底规格的下载候选地址（主规格走 download_urls）。没登记校验值的只走官方
+    直连——与 download_urls 是同一条规矩（加速站是第三方中转，没有哈希把关不放心）；
+    兜底规格早前直接取全部镜像，漏了这道防护。"""
+    if not _catalog.hash_spec(spec)[0]:
+        return [_catalog.official_url(spec)]
+    return _mirrors().catalog_urls(spec["channel"], spec["rel"])
+
+
+def doc_online_urls(kind):
+    """旧名，等于 download_urls（文档工具三项与一批测试在用）。"""
+    return download_urls(kind)
 
 
 def docenv_buildable():
@@ -974,6 +1011,51 @@ def download_cache_dirs():
     from .res_boot import app_dir
     return (os.path.join(app_dir(), ".fc_download"),
             os.path.join(tempfile.gettempdir(), "fc_online_install"))
+
+
+def _sweep_unpack_leftovers(dl_dir, say=None):
+    """清掉上一次安装被强杀留下的解压临时目录（tool_<项>_<随机> / doc_<项>_<随机>）。
+
+    正常与失败路径都在 finally 里删它，只有进程被杀（关机、任务管理器结束进程、崩溃）
+    才会留下——LibreOffice 解开后 1.6GB。安装任务是单任务的：走到这里就没有别的安装
+    在用它们。占用统计与手动清理只认这个目录第一层的普通文件（data_hygiene.
+    _dlcache_files，子文件夹一律不碰），所以这里不清就永远没人清。对抗审计（2026-12-06）P2。
+
+    只认这两个前缀 + 8 位随机后缀的**目录**（tempfile.mkdtemp 的命名）：用户自己放进
+    这个目录的子文件夹、同名的普通文件都不碰。删不掉的（被别的程序占用）留着，下回再试。"""
+    import re as _re
+    rx = _re.compile(r"^(tool|doc)_[a-z0-9]+_[a-z0-9_]{8}$")
+    try:
+        names = os.listdir(dl_dir)
+    except OSError:
+        return 0
+    n = 0
+
+    def _writable(f, p, exc):
+        if isinstance(exc, PermissionError):
+            try:
+                os.chmod(p, 0o200)           # stat.S_IWRITE（128）：解出来的只读文件先放开再删
+                f(p)
+                return
+            except OSError:
+                pass
+        raise exc
+
+    for name in names:
+        if not rx.match(name):
+            continue
+        p = os.path.join(dl_dir, name)
+        try:
+            s = os.lstat(p)
+            if not os.path.isdir(p) or (getattr(s, "st_file_attributes", 0) & 0x400):
+                continue                    # 普通文件，或是连接点 / 符号链接：不碰它指向的东西
+            shutil.rmtree(p, onexc=_writable)
+            n += 1
+            if say:
+                say("· 清掉上次安装中断时留下的解压目录 %s" % name)
+        except Exception:
+            pass
+    return n
 
 
 def docenv_build_env(base=None, capture=False):
@@ -1138,57 +1220,38 @@ class _Heartbeat:
 # a322 批2（用户需求：有网时工具内直接装，不强制离线包）。URL 与
 # offline_assets/MANIFEST.json 同源；离线包通道不受任何影响。
 
+def _online_spec(kind):
+    """依赖清单里一项的在线安装规格（_online_doc_tool / unpack_doc_tool 与测试用的形状）。
+    版本、地址、校验值都在 catalog 里写一次。"""
+    it = _catalog.get(kind) or {}
+    if not it.get("file"):
+        return None
+    out = {"url": _catalog.official_url(kind), "file": it["file"],
+           "unpack": it["unpack"], "version": it["version"]}
+    alg, hexv = _catalog.hash_spec(kind)
+    if alg:
+        out[alg] = hexv
+    out["min_size"] = int(it.get("min_size") or it.get("size") or 0)
+    return out
+
+
+# 运行时三项的官方地址。Node 与 Git 都是免安装包（解压进工具目录，不要管理员权限，
+# 不写注册表）——以前是 MSI / Inno 安装器，装进系统并改用户的 PATH
 ONLINE_URLS = {
-    "node": "https://nodejs.org/dist/v24.19.0/node-v24.19.0-x64.msi",
-    "node_zip": "https://nodejs.org/dist/v24.19.0/node-v24.19.0-win-x64.zip",
-    "git": ("https://github.com/git-for-windows/git/releases/download/"
-            "v2.55.0.windows.5/Git-2.55.0.5-64-bit.exe"),
+    "node": _catalog.official_url("node"),
+    "node_zip": _catalog.official_url("node"),
+    "git": _catalog.official_url("git"),
 }
 
-# 文档工具三项的在线安装规格（D07；设计 6.9.4、6.10.3）。
-# **版本以官方渠道当前拿得到的为准**：2026-11-30 逐个核对过发布页——设计
-# 文档写的 Poppler 26.10.0 与 LibreOffice 26.8.1 在官方发布处已经不存在
-# （前者 tag 不是这个名，后者 stable 目录已被补丁版取代），以这里为准。
-# 官方页面换了文件就得同步改这里和 sha256。
-ONLINE_DOC = {
-    "pandoc": {
-        "url": ("https://github.com/jgm/pandoc/releases/download/3.13/"
-                "pandoc-3.13-windows-x86_64.zip"),
-        "file": "pandoc-3.13-windows-x86_64.zip", "unpack": "zip",
-        # 这个包的版本，写法与装完探测得到的版本号一致（设计 6.9.2：已装且
-        # 版本一致就跳过；资源包里换了新版，不勾强制重装也会换过去）
-        "version": "3.13",
-        # 发布页给出的校验值（读自 releases/expanded_assets/3.13，两次独立
-        # 读取一致）。登记了就强制比对
-        "sha256": "23e1f2e978a3df80db8bf65c9c59534f41a23140480cfb4f783a882ab7dc6a4e",
-        "min_size": 20 << 20,
-    },
-    "poppler": {
-        "url": ("https://github.com/oschwartz10612/poppler-windows/releases/"
-                "download/v26.09.0-0/Release-26.09.0-0.zip"),
-        "file": "Release-26.09.0-0.zip", "unpack": "zip",
-        "version": "26.09.0",        # pdftoppm -v 打印的版本号
-        # 官方发布页没有给校验值。这个值是 2026-11-30 从 GitHub 官方地址直连下载后
-        # 算出来的（43,709,956 字节；与加速站上同一个文件的大小一致）。有了它，经
-        # GitHub 加速站下载的包也强制比对——没登记校验值的包不走第三方中转
-        "sha256": "7a6f256a0ddf7536182246a5733331bf4677cbcc34f4663774947ad34556c8d0",
-        "min_size": 20 << 20,
-    },
-    "libreoffice": {
-        "url": ("https://download.documentfoundation.org/libreoffice/stable/"
-                "26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi"),
-        "file": "LibreOffice_26.8.3_Win_x86-64.msi", "unpack": "msi",
-        "version": "26.8.3",        # soffice --version 打印的版本号
-        # 官方发布的校验值文件（…msi.sha256，2026-11-30 取自
-        # download.documentfoundation.org，100 字节的文本）。有了它，从腾讯云镜像
-        # 下载的包也强制比对。MSI 自身的完整性检查只管包没被改坏，不等于来源可信
-        "sha256": "0e6918c273eabbdbbd800ee0dacbbf130a14c13c2e4cec861b06dd59e015bf94",
-        "min_size": 100 << 20,
-    },
-}
+# 文档工具三项的在线安装规格（D07；设计 6.9.4、6.10.3），从依赖清单派生。**版本以官方渠道当前拿得到的为准**：
+# 2026-11-30 逐个核对过发布页——设计文档写的 Poppler 26.10.0 与 LibreOffice 26.8.1在官方发布处已经不存在
+# （前者 tag 不是这个名，后者 stable 目录已被补丁版取代）。官方页面换了文件就改 catalog 里的那一处
+# （地址、版本、sha256 一起走）。版本号写法与装完探测得到的版本号一致（设计 6.9.2：
+# 已装且版本一致就跳过）。三个包的校验值来源见 catalog。
+ONLINE_DOC = {k: _online_spec(k) for k in _catalog.DOC_TOOLS}
 ONLINE_URLS.update({k: v["url"] for k, v in ONLINE_DOC.items()})
 # 无稳定官方直链的 kind（在线通道明确跳过并指路离线包）
-ONLINE_UNSUPPORTED = {"bili", "onlyoffice"}
+ONLINE_UNSUPPORTED = set(_catalog.ONLINE_UNSUPPORTED)
 
 # msiexec 管理镜像解包的常见退出码（自审 D-13：原先只给一个裸退出码）
 _MSIEXEC_RC = {
@@ -1307,9 +1370,10 @@ def unpack_doc_tool(kind, archive, work, say, should_cancel=None):
     return best or ""
 
 
-def _download_doc_package(url, part, should_cancel=None, say=None):
+def _download_doc_package(url, part, should_cancel=None, say=None, on_bytes=None):
     """流式下载到 .part：边下边查取消，每 10MB 在日志里报一次。
 
+    on_bytes(got, total)：每收到一块调一次（total 取不到为 0），给界面报字节级进度。
     下完核对 Content-Length，对不上就当没下完（抛错，.part 由调用方删）。
     与 claude_setup._download_one 分开写：那边的调用方（node/git）不需要
     中途取消，而 LibreOffice 的包 350MB，慢速网络里下十分钟是常事。"""
@@ -1326,6 +1390,8 @@ def _download_doc_package(url, part, should_cancel=None, say=None):
                 break
             f.write(chunk)
             got += len(chunk)
+            if on_bytes:
+                on_bytes(got, total)
             step = got // (10 << 20)
             if say and total and step != last:
                 last = step
@@ -1358,10 +1424,12 @@ def _dl_err(e):
     return s[:120], False
 
 
-def _download_from_sources(urls, part, label, should_cancel, say):
+def _download_from_sources(urls, part, label, should_cancel, say, on_bytes=None):
     """按候选顺序下载，一个源不行换下一个；一轮全败就隔几秒把其余的源再来一轮
     （境外直连时通时断，2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通）。
 
+    on_bytes(got, total)：字节级进度，原样转给真正下载的那一层（没给就不传，
+    测试里的替身签名是旧的四个参数）。
     校验不归这里管——下完之后由调用方核对大小与校验值，不对就直接报错、不换源
     （换哪个源都该是同一个文件，对不上说明上游换了东西）。全都不行时把每个源的
     失败原因都列出来，别只说「请重试」；指路的那句放在最前面——调用方会把这条
@@ -1378,7 +1446,10 @@ def _download_from_sources(urls, part, label, should_cancel, say):
                 raise InstallCancelled("用户取消安装")
             try:
                 say("  源 %d/%d：%s" % (i + 1, len(urls), u))
-                _download_doc_package(u, part, should_cancel, say)
+                if on_bytes:
+                    _download_doc_package(u, part, should_cancel, say, on_bytes=on_bytes)
+                else:
+                    _download_doc_package(u, part, should_cancel, say)
                 return u
             except InstallCancelled:
                 raise
@@ -1396,11 +1467,275 @@ def _download_from_sources(urls, part, label, should_cancel, say):
                        "离线资源包。各源的原因：%s" % (label, len(urls), "；".join(tried)))
 
 
-def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
+# ---------------------------------------------------------------- 解压即用的运行时
+# node / git / claude / codegraph：下载官方的免安装包 → 按清单核对大小与校验值 → 解到
+# 临时目录 → 落位到 offline_runtime\<dir>（事务，见 place_doc_tool）→ 探测确认。
+# 全程不要管理员权限、不写注册表、不改用户的 PATH（2026-12-05 用户令「所有资源尽可能
+# 装工具目录」）。以前是 MSI / Inno 安装器装进系统、npm 全局装到用户目录，卸载工具后
+# 那些东西还留在机器上。
+SIMPLE_TOOLS = ("node", "git", "claude", "codegraph")
+_SFX_TIMEOUT = 20 * 60        # PortableGit 自解压最久等 20 分钟
+# 字节级进度回调的另一个入口：接口层起任务时设上、结束撤掉，install_online 的调用
+# 签名不用变（byte_progress 参数给了就以它为准）。见 res_api._start_online_task
+BYTE_PROGRESS = None
+
+
+def _bad_package(msg):
+    """包本身有问题的错误（半截、被改动、结构不认识）：带着它去换兜底包，并且要把
+    缓存里的坏包删掉重下。"""
+    e = InstallError(msg)
+    e.bad_package = True
+    return e
+
+
+def _hash_file(path, alg):
+    import hashlib
+    h = hashlib.new(alg)
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cache_whole(dst_file, done, alg, want, min_size):
+    """下载缓存里这个包是不是完整的一个：大小够，登记了校验值的必须对得上；没登记的
+    认下载完成标记（.ok 里的校验值与文件一致）。来历不明的文件不算——它可能是旧版本
+    直接写正式文件名时中断留下的半截，大小过了下限也一样。"""
+    if not (os.path.isfile(dst_file) and os.path.getsize(dst_file) >= min_size):
+        return False
+    got = _hash_file(dst_file, alg or "sha256").lower()
+    if want:
+        return got == want
+    try:
+        with open(done, "r", encoding="utf-8") as f:
+            rec = f.read().strip()
+    except OSError:
+        return False
+    return rec == got
+
+
+def verify_download(kind, spec, path):
+    """按清单核对一项的下载文件：大小够不够、校验值对不对。不对就抛（bad_package）。
+    没登记校验值的规格只验大小——与缓存判定（_cache_whole）、文档工具的在线安装
+    同一口径；别让它走到 hashlib.new("")（那会抛一个不是 InstallError 的 ValueError，
+    「包有问题」的语义就丢了：不删坏缓存、不换兜底包）。"""
+    label = _tool_label(kind)
+    size = os.path.getsize(path) if os.path.isfile(path) else 0
+    if size < _catalog.min_size(spec):
+        raise _bad_package("%s 的下载文件太小（%d 字节），不是完整的安装包——网络被劫持或"
+                           "下载中断，请重试" % (label, size))
+    alg, want = _catalog.hash_spec(spec)
+    if not want:
+        return True
+    got = _hash_file(path, alg)
+    if got != want:
+        raise _bad_package("%s 的校验值不对（期望 %s…，实得 %s…）——文件已丢弃，请重试"
+                           % (label, want[:12], got[:12]))
+    return True
+
+
+def _local_archive(kind, spec):
+    """这台机器上现成的包（offline_assets\\install 或 offline_assets\\<kind> 下同名文件），
+    校验值对得上才算；没有返回空串。调试机上备过包就不用再下。"""
+    from .res_boot import app_dir
+    base = os.path.join(app_dir(), "offline_assets")
+    for d in (os.path.join(base, "install"), os.path.join(base, kind)):
+        p = os.path.join(d, spec["file"])
+        if not os.path.isfile(p):
+            continue
+        try:
+            verify_download(kind, spec, p)
+            return p
+        except InstallError:
+            continue
+    return ""
+
+
+def _peel(work, n, label):
+    """往下一层只有唯一子目录的目录，共 n 层（去掉压缩包的顶层目录）。"""
+    d = work
+    for _ in range(n):
+        subs = [x for x in os.listdir(d) if os.path.isdir(os.path.join(d, x))]
+        if len(subs) != 1:
+            raise _bad_package("%s 的压缩包结构与清单登记的不一样（顶层应该只有一个目录）" % label)
+        d = os.path.join(d, subs[0])
+    return d
+
+
+def unpack_tool(kind, spec, archive, work, say, should_cancel=None):
+    """把一项的下载包解开，返回工具根目录（入口文件一定在它下面）。
+
+    zip / tgz 纯解压（Python 自带的库，不运行包里的任何东西）；Git 免安装版是 7-Zip
+    自解压包，解它要运行那个 exe——所以下载后先按官方校验值逐字节核对过才走到这里；
+    Windows 安装包（msi）走管理镜像方式解包（不装进系统、不提权）。"""
+    label = _tool_label(kind)
+    up = spec["unpack"]
+    if up == _catalog.UNPACK_ZIP or up == _catalog.UNPACK_TGZ:
+        say("解压 %s …" % spec["file"])
+        try:
+            if up == _catalog.UNPACK_ZIP:
+                import zipfile
+                with zipfile.ZipFile(archive) as z:
+                    z.extractall(work)
+            else:
+                import tarfile
+                with tarfile.open(archive, "r:gz") as t:
+                    # filter="data"：拒绝包里的绝对路径、..、指向包外的链接
+                    t.extractall(work, filter="data")
+        except Exception as e:
+            raise _bad_package("%s 不是完整的压缩包（%s: %s）：文件没下完或被改动过"
+                               % (spec["file"], type(e).__name__, e)) from e
+        if should_cancel and should_cancel():
+            raise InstallCancelled("用户取消安装")
+        root = _peel(work, spec.get("strip") or 0, label)
+    elif up == _catalog.UNPACK_7Z_SFX:
+        target = os.path.abspath(work).rstrip("\\")
+        say("解压 %s（自解压包，一两分钟）…" % spec["file"])
+        p = subprocess.Popen([os.path.abspath(archive), "-y", "-o" + target],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            t0 = time.time()
+            while p.poll() is None:
+                if should_cancel and should_cancel():
+                    raise InstallCancelled("用户取消安装")
+                if time.time() - t0 > _SFX_TIMEOUT:
+                    raise InstallError("解压 %s 超过 %d 分钟还没结束，已终止——请重试"
+                                       % (label, _SFX_TIMEOUT // 60))
+                time.sleep(0.5)
+        except BaseException:
+            _kill_tree(p)
+            raise
+        if p.returncode != 0:
+            raise _bad_package("%s 自解压失败（退出码 %s）——可能是被安全软件拦下" % (label, p.returncode))
+        root = work
+    elif up == _catalog.UNPACK_MSI:
+        root = unpack_doc_tool(kind, archive, work, say, should_cancel=should_cancel)
+    else:
+        raise InstallError("不认识的解包方式：%r" % (up,))
+    if not _catalog.entry_in(kind, root):
+        raise _bad_package("%s 解出来找不到入口文件 %s——包的版本不认识"
+                           % (label, " 或 ".join(_catalog.entries(kind))))
+    return root
+
+
+def _after_placed(kind):
+    """落位后的收尾：工具目录里的运行时前置进本进程的 PATH；Claude CLI 的解析缓存
+    作废（它可能缓存着旧路径）；探测缓存清掉，下一次状态查询立刻反映真实情况。"""
+    try:
+        _rt.prepend()
+    except Exception:
+        pass
+    if kind == "claude":
+        try:
+            _cap.lookup("harness", "claude_conn")._exe_cache = None
+        except Exception:
+            pass
+    from . import res_boot
+    res_boot._pop_state("last_probe")
+
+
+def _fetch_and_place(kind, spec, dl_dir, say, should_cancel=None, prog=None, on_bytes=None):
+    """按一条规格把一项下载、解压、落位、探测确认。包本身有问题抛 bad_package。"""
+    label = _tool_label(kind)
+    dst_file = os.path.join(dl_dir, spec["file"])
+    part = dst_file + ".part"
+    done = dst_file + ".ok"            # 下载完成标记，里面是当时算出的校验值
+    alg, want = _catalog.hash_spec(spec)
+    alg = alg or "sha256"              # 没登记校验值的规格：完成标记里照记一个（同 _cache_whole）
+    min_size = _catalog.min_size(spec)
+
+    borrowed = False
+    if _cache_whole(dst_file, done, alg, want, min_size):
+        say("· 已有下载好的 %s，直接用" % spec["file"])
+    else:
+        _rm(dst_file)
+        _rm(done)
+        local = _local_archive(kind, spec)
+        if local:
+            say("· 这台机器上有现成的 %s（校验值一致），不用下载" % spec["file"])
+            dst_file = local
+            borrowed = True       # 用户自己备在 offline_assets 下的：不是我们的缓存
+        else:
+            urls = download_urls(kind) if spec is _catalog.get(kind) else spec_urls(kind, spec)
+            say("下载 %s（约 %.0f MB）…" % (label, min_size / 1048576.0))
+            try:
+                _download_from_sources(urls, part, label, should_cancel, say, on_bytes=on_bytes)
+                verify_download(kind, spec, part)
+                with open(done + ".tmp", "w", encoding="utf-8") as f:
+                    f.write(_hash_file(part, alg))
+                # 带上界重试：刚写完的包可能正被安全软件扫描，裸调 os.replace 报 WinError 5
+                # 会落进下面的清理、把校验已经通过的包删掉——用户看到「下载失败」，重下几十上百 MB
+                _rename_wait(part, dst_file, _RENAME_WAIT_NEW, say)
+                _rename_wait(done + ".tmp", done, _RENAME_WAIT_OLD)
+            except BaseException:
+                for p in (part, done + ".tmp"):
+                    _rm(p)                  # 没下完 / 没校验过的不留
+                raise
+    if should_cancel and should_cancel():
+        raise InstallCancelled("用户取消安装")
+    work = tempfile.mkdtemp(prefix="tool_%s_" % kind, dir=dl_dir)
+    try:
+        root = unpack_tool(kind, spec, dst_file, work, say, should_cancel=should_cancel)
+        place_doc_tool(kind, root, say, prog)
+    except InstallError as e:
+        if getattr(e, "bad_package", False) and not borrowed:
+            # 包本身坏了（半截、被改动、结构不认识）：留着它下次还是解不开，删掉重下。
+            # 只清下载缓存里的那份——用户自己备在 offline_assets 下的（校验值都对得上，
+            # 只是解包规则不认识这个结构）不归我们删，删了下次还是重下同一个包
+            # （对抗审计 2026-12-06 RES-P3）
+            _rm(dst_file)
+            _rm(dst_file + ".ok")
+        raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    _after_placed(kind)
+    return _verify_doc_tool(kind, label, say)
+
+
+def _online_tool(kind, dl_dir, say, should_cancel=None, force=False, prog=None, on_bytes=None):
+    """在线安装一项「解压即用」的运行时（SIMPLE_TOOLS）。返回 True=装了，False=已装跳过。
+
+    主规格的包本身有问题时（下载到的半截、被改动、结构不认识、自解压被拦）才换清单里
+    登记的兜底包；网络全败不是包的问题，直接报。"""
+    label = _tool_label(kind)
+    # 已装的判据与离线安装器（_install_node / _install_git）同用 _tool_ready：工具目录里
+    # 装过的，**或随安装包自带的**。只看前者的话，安装包形态下 Node 明明已就绪，手动点
+    # 安装还会重新下载几十 MB 落一份重复的
+    if _tool_ready(kind) and not force:
+        _why = _broken_detail(kind)
+        if _why:
+            say(_REPAIR_SAY % (label, _why))      # 入口在但跑不起来：不跳过，接着装
+        else:
+            if doc_tool_installed(kind):
+                say("· %s 已安装（%s），跳过" % (label, _doc_tool_version(kind) or "版本号没记到"))
+            else:
+                say("· %s 已随安装包自带，跳过" % label)
+            return False
+    specs = _catalog.specs(kind)
+    last = None
+    for i, spec in enumerate(specs):
+        try:
+            _fetch_and_place(kind, spec, dl_dir, say, should_cancel, prog, on_bytes)
+            return True
+        except InstallCancelled:
+            raise
+        except InstallError as e:
+            last = e
+            if not getattr(e, "bad_package", False) or i == len(specs) - 1:
+                raise
+            say("  %s 这种包走不通（%s），换另一种包再试…" % (label, e))
+    raise last
+
+
+def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False, on_bytes=None):
     """在线安装一项文档工具：下载 → 校验 → 解到临时目录 → 落位 → 探测确认。
 
     与 node/git 同口径：不要求提权，失败给人话并指路离线包。任何一步失败
     都不会留下半截的正式目录（落位走 place_doc_tool 的事务）。
+    on_bytes(got, total)：下载的字节级进度，给界面报「LibreOffice 下到多少了」
+    （300MB 的包，没有字节进度的那十几分钟界面最像死了）。
 
     下载的包先落在 .part，大小够、（登记了就）校验值对得上才改成正式文件名
     （2026-11-30 自审 D-2：原来直接写正式文件名，下次只看「存在且不小于
@@ -1409,8 +1744,11 @@ def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
     spec = ONLINE_DOC[kind]
     label = _DOC_TOOLS[kind][1]
     if doc_tool_installed(kind) and not force:
+        _why = _broken_detail(kind)
+        if _why:
+            say(_REPAIR_SAY % (label, _why))
         # 在线拿到的就是当前规格里的版本：与已装的不一致就升级（设计 6.9.2）
-        if _doc_tool_skip(kind, label, spec.get("version") or "", say):
+        elif _doc_tool_skip(kind, label, spec.get("version") or "", say):
             return False
     if should_cancel and should_cancel():
         raise InstallCancelled("用户取消安装")     # 取消了就别开始下载
@@ -1443,7 +1781,7 @@ def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False):
         urls = doc_online_urls(kind)
         say("下载 %s…" % label)
         try:
-            _download_from_sources(urls, part, label, should_cancel, say)
+            _download_from_sources(urls, part, label, should_cancel, say, on_bytes=on_bytes)
             size = os.path.getsize(part) if os.path.isfile(part) else 0
             if size < spec["min_size"]:
                 raise InstallError("%s 的下载文件太小（%d 字节），不是完整的安装包——"
@@ -1530,12 +1868,13 @@ def net_check(kinds=None):
         elif k == "pip":
             urls = _dedup([_mirrors().pip_index_list()[0],
                            _mirrors().pip_index_list()[-1]])
-        elif k == "node":
-            c = cs_node_candidates()
-            urls = _dedup([c[0], c[-1]])
-        elif k == "git":
-            c = cs_git_candidates()
-            urls = _dedup([c[0], c[-1]])
+        elif k in SIMPLE_TOOLS:
+            # node / git / codegraph：探的就是真实下载会走的地址（免安装包——不是早前经
+            # MSI / Inno 装进系统的那些安装器）。预检与下载同一个来源（download_urls），
+            # 取首选与官方兜底两个。对抗审计（2026-12-06）RES-P3：原先探的是安装器地址，
+            # 镜像档位一换，预检说的与下载走的就不是同一条
+            c = download_urls(k)
+            urls = _dedup([c[0], c[-1]]) if c else []
         elif k in DOCENV_KINDS and not docenv_buildable():
             # 安装包形态没有这条通道：按「未知资源」答（探了也装不了）
             direct[k] = {"ok": False, "code": 0, "via": "", "err": "未知资源"}
@@ -1604,17 +1943,6 @@ def _dedup(seq):
     return out
 
 
-def cs_node_candidates():
-    """node 安装器候选 URL（镜像档位序）——claude_setup 单一真源。"""
-    cs = _cap.require("harness", "claude_setup")
-    return cs._node_msi_candidates()
-
-
-def cs_git_candidates():
-    cs = _cap.require("harness", "claude_setup")
-    return cs._git_exe_candidates()
-
-
 def _mirrors():
     """src/mirrors 注册表访问（惰性；档位实时读 config，改档即时生效）。"""
     from . import mirrors
@@ -1622,14 +1950,15 @@ def _mirrors():
 
 
 def install_online(kinds, log=None, progress=None, should_cancel=None,
-                   force=False):
+                   force=False, byte_progress=None):
     """在线安装依赖（有网直接装）。镜像源按 src/mirrors.py 档位
     （默认智能镜像优先），下载失败自动逐源重试。镜像 install_from 的约定：
     log/progress/should_cancel/单 kind 容错/返回结构。
 
-    - node/git：cs._install_*_if_missing（本地 offline_assets 资源优先，
-      缺则镜像/官方直链下载；MSI 提权失败自动 zip 兜底）
-    - claude/codegraph：确保 node → npm 逐源重试 → 运行/探测验证
+    - node/git/claude/codegraph：下载官方免安装包 → 按清单核对校验值 → 解压进
+      工具目录 offline_runtime\\<dir>（_online_tool；本地 offline_assets 里有现成的包
+      就不下载）。不装进系统、不写注册表、不改用户的 PATH、不依赖 npm
+    - byte_progress(kind, 已下载字节, 总字节)：给界面报当前这一项的字节级进度
     - pydeps：源码形态 pip 逐源装；exe 形态不支持（引导离线包）
     - bili/onlyoffice：无稳定直链，skipped 指路离线包
     """
@@ -1653,6 +1982,7 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
         if should_cancel and should_cancel():
             raise InstallCancelled("用户取消安装")
 
+    byte_progress = byte_progress if byte_progress is not None else BYTE_PROGRESS
     want = [k for k in _ONLINE_ORDER if k in set(kinds)]
     # 文档运行时与 qpdf 是同一次制作的产物（docenv\python 与 docenv\qpdf）：两个
     # 都要时只做一次，做完两个都算装上（D29）
@@ -1690,6 +2020,7 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
     if not dl_dir:
         dl_dir = fallback
         os.makedirs(dl_dir, exist_ok=True)
+    _sweep_unpack_leftovers(dl_dir, say)     # 上次被强杀留下的解压目录：开工先清
 
     # claude_setup 的日志/下载进度接到本次 say（monkeypatch，finally 还原）
     orig_log = cs._log
@@ -1699,6 +2030,10 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
         total = len(want) or 1
         for k in want:
             _ck()
+            if byte_progress:
+                # 这一项开始了：界面据此把「正在装」指到它。不报的话 cur_kind 停在上一个
+                # 报过字节的项——装文档三项的那十几分钟里，状态卡一直说是上一项在下
+                byte_progress(k, 0, 0)
             try:
                 ok = False
                 if k == "bili" or k == "onlyoffice":
@@ -1735,41 +2070,16 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                     if r.returncode != 0:
                         raise InstallError("pip 退出码 %s" % r.returncode)
                     ok = True
-                elif k == "node":
-                    say("在线安装 Node（本地资源优先，缺则官方直链）…")
-                    # a325R（对抗审 P2）：_install_node_if_missing 一看到已装就
-                    # return True，force 完全无效。force 走 _install_node_from
-                    # 真跑安装器。R12-2（实锤：装好却报失败）：不再回头
-                    # _find_installer（dl_dir 不在其搜索位且下载名对不上
-                    # pattern 必 miss）——本地 miss 直接官方直链下到明确
-                    # 路径并用它装
-                    if force:
-                        say("  强制重装：重跑 Node 安装器（可能弹管理员提示）")
-                        _msi = cs._find_installer("node-v*.msi")
-                        if not (_msi and os.path.isfile(_msi)):
-                            _msi = os.path.join(dl_dir, "node-v24.19.0-x64.msi")
-                            if not os.path.isfile(_msi):
-                                cs._download(cs._NODE_URL, _msi,
-                                             mirrors=cs._node_msi_candidates())
-                        cs._install_node_from(_msi)
-                        ok = bool(shutil.which("node.exe") or shutil.which("node"))
-                    else:
-                        ok = bool(cs._install_node_if_missing(dl_dir))
-                elif k == "git":
-                    say("在线安装 Git（本地资源优先，缺则官方直链）…")
-                    if force:
-                        say("  强制重装：重跑 Git 安装器（可能弹管理员提示）")
-                        # R12-2：同 node——直链兜底，不问 _find_installer
-                        _gx = cs._find_installer("Git-*.exe")
-                        if not (_gx and os.path.isfile(_gx)):
-                            _gx = os.path.join(dl_dir, "Git-64-bit.exe")
-                            if not os.path.isfile(_gx):
-                                cs._download(cs._GIT_URL, _gx,
-                                             mirrors=cs._git_exe_candidates())
-                        cs._install_git_from(_gx)
-                        ok = bool(cs._git_ok())
-                    else:
-                        ok = bool(cs._install_git_if_missing(dl_dir))
+                elif k in SIMPLE_TOOLS:
+                    # node / git / claude / codegraph：下载官方免安装包、解压进工具目录
+                    # （2026-12-05 用户令）。不再经 MSI / Inno 装进系统，也不再 npm 全局
+                    # 装到用户目录；claude 与 codegraph 的平台包自带运行时，不依赖 Node
+                    say("在线安装 %s（免安装包，解压进工具目录）…" % _tool_label(k))
+                    ok = _online_tool(
+                        k, dl_dir, say, should_cancel=should_cancel, force=force,
+                        prog=prog,
+                        on_bytes=((lambda got, tot, _k=k: byte_progress(_k, got, tot))
+                                  if byte_progress else None))
                 elif k == "docenv":
                     # D29：源码形态的制作通道。安装包形态没有这条通道（接口层已挡），
                     # 这里再挡一次——函数自己要自洽，别靠调用方。只看是不是安装包
@@ -1793,85 +2103,11 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                     try:
                         ok = _online_doc_tool(k, dl_dir, say,
                                               should_cancel=should_cancel,
-                                              force=force)
+                                              force=force,
+                                              on_bytes=((lambda got, tot, _k=k: byte_progress(_k, got, tot))
+                                                        if byte_progress else None))
                     finally:
                         _beat.stop()
-                elif k == "claude":
-                    # a450：已装则走 npm update（只拉版本差异），不再每次全量
-                    # install -g；强制重装才走 install。
-                    if force:
-                        say("强制重装 Claude CLI：确保 Node → npm install -g …")
-                    else:
-                        say("在线安装/更新 Claude CLI：确保 Node → npm update -g …")
-                    cs._install_node_if_missing(dl_dir)
-                    cs._npm_install_global(force=force)
-                    # a452（第二轮审计 P2）：清缓存必须放在 install **之后**。
-                    # 原来清在 install 之前（分钟级），安装期间任何线程
-                    # （server 状态接口、前端打开 Claude 会话）解析一次就把
-                    # 旧路径重新填回缓存，装后 probe 复用的还是它。
-                    try:
-                        _cc = _cap.lookup("harness", "claude_conn")
-                        _cc._exe_cache = None
-                    except Exception:
-                        pass
-                    from .res_boot import probe_claude
-                    st, v, _m = probe_claude()
-                    # a452：unknown=探测没跑出结论（超时/杀毒首扫），不是失败。
-                    # 把慢机上的好安装报成 InstallError 会让用户白白重装。
-                    if st == "unknown":
-                        say("Claude CLI 已装，--version 探测超时（%s）——"
-                            "首次运行/杀毒扫描常见，稍后可在资源状态里复查" % _m)
-                        ok = True
-                    elif st != "ok":
-                        raise InstallError("npm 装完但 claude 不可用（%s）"
-                                           % (_m or v or "未知原因"))
-                    else:
-                        ok = True
-                elif k == "codegraph":
-                    # a595（用户定调「在线安装必须可靠，无条件能装」）：
-                    # codegraph=npm 平台包 @colbymchenry/codegraph-win32-x64
-                    # （自带 node.exe 的 bundle），npm 全局装即 nav_codegraph
-                    # ._cg_argv 命中①位（%APPDATA%\npm\node_modules）。
-                    # 此前 install_online 无此分支——勾选后被静默 skip（实锤）。
-                    # 免提权同 claude 分支：npm_config_prefix 钉到用户目录。
-                    say("在线安装 codegraph：确保 Node → npm install -g 平台包 …")
-                    cs._install_node_if_missing(dl_dir)
-                    _, npm = cs._node_ok()
-                    if not npm:
-                        raise InstallError("node/npm 不可用——先装 Node")
-                    appdata = os.environ.get("APPDATA", "")
-                    env = dict(os.environ)
-                    env["npm_config_prefix"] = os.path.join(appdata, "npm")
-                    env["npm_config_cache"] = os.path.join(appdata, "npm-cache")
-                    # a595 二批：registry 候选按用户镜像档位（默认 npmmirror
-                    # 优先）逐个重试；列表循环外定死一次防中途改档漂移
-                    regs = _mirrors().npm_registry_list()
-                    r = None
-                    for i, reg in enumerate(regs):
-                        r = _sp.run([npm, "install", "-g",
-                                     "@colbymchenry/codegraph-win32-x64",
-                                     "--registry=" + reg],
-                                    capture_output=True, text=True,
-                                    timeout=900, env=env,
-                                    creationflags=0x08000000)
-                        if r.returncode == 0:
-                            break
-                        say("  registry %s 失败（退出码 %s）%s"
-                            % (reg, r.returncode,
-                               "，换下一源…" if i < len(regs) - 1 else "，无更多源"))
-                    for line in (r.stdout or "").splitlines()[-3:]:
-                        say("  " + line)
-                    if r.returncode != 0:
-                        raise InstallError(
-                            "npm 退出码 %s：%s" % (r.returncode,
-                            (r.stderr or r.stdout or "")[-160:]))
-                    from .res_boot import _PROBES as _PB
-                    st, v, _m = _PB["codegraph"]()
-                    if st != "ok":
-                        raise InstallError("npm 装完但 codegraph 探测未通过（%s）"
-                                           % (_m or v or "未知"))
-                    say("✓ codegraph %s" % (v or "安装完成"))
-                    ok = True
                 if ok:
                     res["installed"].append(k)
                     say("✓ %s 完成" % k)

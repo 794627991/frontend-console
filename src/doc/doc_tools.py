@@ -14,7 +14,8 @@
   3. 内置技能同步（sync_skills）——同步到 ~/.claude/skills，AI 才能发现
 
 **不联网安装**（A12）：缺工具时由 AI 在回复里说明并指向「设置 → 外部依赖
-安装」。制作 docenv 的脚本（tools/build_docenv.py）由用户本人执行。
+安装」。制作 docenv 的脚本（tools/build_docenv.py）能不能由 AI 执行，见 AGENTS.md
+权限铁律。
 
 进程拓扑（2026-11-30 自审 R-0）：本模块跑在 worker 进程（AI 会话所在的那个），
 而校验令牌的 /api/doc/page/* 与读同步状态的 /api/resources/status 在主进程。
@@ -330,23 +331,22 @@ def push_sync_status(status):
 # 面板就永远停在那个 CSV 上。面板哪天真支持了一种，从这里拿掉即可。
 PANEL_UNRENDERED = frozenset(("doc", "xls", "csv", "ppt"))
 
-# 面板能显示的扩展名；其中图片的那部分单独给出（监视用「办公文档优先于图片」）。
-# 底表是 doc_anchor.EXT_KIND，减去面板渲染不了的那几种（PANEL_UNRENDERED）。
-PANEL_EXTS = tuple(sorted(e for e in EXT_KIND if e not in PANEL_UNRENDERED))
-PANEL_IMAGE_EXTS = tuple(sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE))
-
-# 面板能显示、但**自动打开只认 AI 点名的**那几种（2026-12-04 加 txt / json 进面板时定的）。
-# 文档监视（src/harness/doc_watch.py）发现产物有三条路：工具调用期间落盘的、回合内
-# 落盘且文本里给过路径的、对会话目录扫一遍的。最后这条不认它们——txt / json 是过程
-# 副产物最多的两种类型：装一次依赖就落一个 package-lock.json，在工具自己的仓库里
-# 开会话时工具每回合都在写 data\ 下的状态 json。扫到就把面板顶走，停在一份没人要看的
-# 文件上（与 CSV 被挡在 PANEL_UNRENDERED 外面是同一个道理）。AI 用 Write 写的、
-# 回复里点名的，前两条路照常打开。md 不在此列：它就是 AI 的交付物本身。
-#
-# 从底表按 kind 派生，不手写扩展名：**「只认点名」这一档就是 KIND_TEXT 这一类**。往后
-# 把别的扩展名归进纯文本这一类，它自动落进这一档；要一种文本三级都认，另起一个 kind
-# （md 就是这么单列的）。
-PANEL_NAMED_ONLY_EXTS = frozenset(e for e, k in EXT_KIND.items() if k == KIND_TEXT)
+# 自动打开认的扩展名；其中图片的那部分单独给出（监视用「办公文档优先于图片」）。
+# 底表是 doc_anchor.EXT_KIND，减去两类：
+#   · 面板渲染不了的（PANEL_UNRENDERED）；
+#   · 纯文本类 txt / json（KIND_TEXT）——面板能显示，但一律不自动打开。它们是过程副产物
+#     最多的两种类型：装一次依赖就落一个 package-lock.json，在工具自己的仓库里开会话时
+#     工具每回合都在写 data\ 下的状态 json；AI 回复里顺带提一句配置文件也算「点名」。
+#     2026-12-04 加文本类进面板时定的是「只认 AI 点名的」（目录扫描不认），实际用下来
+#     误报还是太多（用户令 2026-12-06：「json 和 txt 不要打开了，太容易误报，没用的 json
+#     也被打开了。md 还是要的，这个有用」）。md（KIND_MD）不在这一类里，照常自动打开。
+# 这一组**只管自动打开**（文档监视拿它抽路径、扫目录）；面板显示不显示一种类型另说——
+# 面板能显示而这里不认的，AI 要给人看就自己调 open_document。
+# 从底表按 kind 派生，不手写扩展名：往后把别的扩展名归进纯文本这一类，它自动就不自动
+# 打开；要一种文本自动打开，另起一个 kind（md 就是这么单列的）。
+AUTO_OPEN_EXTS = tuple(sorted(e for e, k in EXT_KIND.items()
+                              if e not in PANEL_UNRENDERED and k != KIND_TEXT))
+AUTO_OPEN_IMAGE_EXTS = tuple(sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE))
 
 
 def open_in_panel(path, sid, timeout=None):
@@ -470,6 +470,18 @@ def build_env(token=None, backend=None, base_env=None):
         # 原来的 PATH 为空时不要在尾巴上多留一个分隔符（自审 R-P3）
         old_path = (base.get("PATH") or "").strip()
         out["PATH"] = os.pathsep.join(pre + ([old_path] if old_path else []))
+    # 工具目录里的运行时（随安装包自带的 Node、首启自动装进来的 Git / Claude CLI）：
+    # AI 会话里 node / git / bash 都要能用。每次起会话现算——worker 进程启动的那一刻
+    # 那份可能还没装好，不能只在进程启动时算一次。Git 的那批与 Windows 同名的小工具
+    # （find / sort）排在 PATH 末尾，不遮蔽系统的。
+    # 这份 out 会整个盖到子进程环境上，所以 PATH 一旦写进去就必须是完整的（带上原有的
+    # 那一段）——没有文档工具目录时上面不会设 PATH，这里要把原有的那段先接上再前置
+    _rb = _res_boot()
+    if _rb is not None:
+        if "PATH" not in out and (base.get("PATH") or "").strip():
+            out["PATH"] = base["PATH"]
+        if not _rb.prepend_runtime_paths(out) and not pre:
+            out.pop("PATH", None)            # 一个目录都没加：别凭空造一个只有旧值的键
     if os.path.isdir(p["node_modules"]):
         old = (base.get("NODE_PATH") or "").strip()
         out["NODE_PATH"] = (p["node_modules"] + (os.pathsep + old if old else ""))

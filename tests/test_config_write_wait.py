@@ -20,6 +20,7 @@ from src import app_state as st
 
 _THIS_FILE = os.path.normcase(os.path.abspath(__file__))
 _BASE_FILE = os.path.normcase(os.path.abspath(st.__file__))
+_REAL_REPLACE = os.replace     # 任何 monkeypatch 之前的真实现：别的线程换名要用它
 
 
 def _callsite():
@@ -38,8 +39,13 @@ def _callsite():
 class _Scanner:
     """假的安全软件扫描：前 n 次 os.replace 报「拒绝访问」，之后放行。
 
-    os.replace 是进程级的：装上之后**任何线程**的换名都经过这里。每次调用都记下
-    线程与调用点，计数不对时能直接看到多出来的那一次是谁发的、写的是哪个文件。"""
+    os.replace / time.sleep 都是进程级的：装上之后**任何线程**都拿得到。所以只认
+    装它的那个线程（被测代码就在这个线程上跑）——别的线程照常真换名、真睡，不拦
+    也不记账（sleep 那一半见 conftest 的 own_sleep）。不这么做，全量里出过两种偶发
+    红：别的线程换名多记一笔（calls 5≠4）；src/core/watchdog.py 的请求看门狗（2 秒
+    一醒）撞上不真睡的假 sleep 立刻空转，把 slept 灌进 41 万个 2。
+    每次调用都记下线程与调用点，计数不对时能直接看到多出来的那一次是谁发的、写的
+    是哪个文件。"""
 
     def __init__(self, n):
         self.left = n
@@ -47,9 +53,15 @@ class _Scanner:
         self.seen = []          # 每次被换名的 src
         self.slept = []         # 每次等待的秒数
         self.trace = []         # 每次调用：线程 | src -> dst | 调用点
-        self._real = os.replace
+        self._real = _REAL_REPLACE
+        self._tid = threading.get_ident()
+
+    def _mine(self):
+        return threading.get_ident() == self._tid
 
     def replace(self, src, dst):
+        if not self._mine():
+            return self._real(src, dst)
         self.calls += 1
         self.seen.append(str(src))
         self.trace.append("%s | %s -> %s | %s" % (
@@ -61,12 +73,12 @@ class _Scanner:
 
 
 @pytest.fixture
-def scanner(monkeypatch):
-    """装上假扫描；返回一个「再拦 n 次」的工厂。sleep 不真睡，只记账。"""
+def scanner(monkeypatch, own_sleep):
+    """装上假扫描；返回一个「再拦 n 次」的工厂。本线程的 sleep 不真睡，只记账。"""
     def start(n):
         s = _Scanner(n)
         monkeypatch.setattr(os, "replace", s.replace)
-        monkeypatch.setattr(time, "sleep", s.slept.append)
+        own_sleep(s.slept.append)
         return s
     return start
 
@@ -104,6 +116,26 @@ def _pair(tmp_path, name="state.json"):
     src = tmp_path / (name + ".tmp")
     src.write_text("{}", encoding="utf-8")
     return str(src), str(tmp_path / name)
+
+
+def _run_in_worker(fn):
+    """在另一个线程里跑 fn，等它结束；返回它实际花掉的秒数（判断「真睡了」用）。"""
+    done = threading.Event()
+    box = {}
+
+    def worker():
+        t0 = time.perf_counter()
+        fn()
+        box["took"] = time.perf_counter() - t0
+        done.set()
+
+    th = threading.Thread(target=worker, daemon=True)
+    th.start()
+    try:
+        assert done.wait(10), "别的线程没跑完（它的换名或等待被假实现截住了）"
+    finally:
+        th.join(10)
+    return box["took"]
 
 
 # ---- 底座 replace_retry 的两种模式 ----
@@ -144,6 +176,36 @@ def test_default_keeps_the_short_retry(scanner, tmp_path):
         st.replace_retry(src, dst)
     assert s.calls == 6
     assert s.slept == [0.02] * 5
+
+
+def test_other_threads_are_left_alone(scanner, tmp_path):
+    """假实现只认本线程：别的线程照常真换名、真睡，记账里没有它们；本线程照旧被拦
+    （见 _Scanner 的说明——全量里那两种偶发红的回归）。"""
+    osrc, odst = _pair(tmp_path, name="other.json")
+    s = scanner(10 ** 6)
+
+    def in_worker():
+        st.replace_retry(osrc, odst, budget=5.0)      # 别的线程的换名：真做，不被拦
+        time.sleep(0.05)                              # 别的线程的等待：真睡
+    took = _run_in_worker(in_worker)
+    assert os.path.exists(odst) and not os.path.exists(osrc)
+    assert took >= 0.04
+    assert (s.calls, s.slept) == (0, [])
+    src, dst = _pair(tmp_path)
+    with pytest.raises(PermissionError):
+        st.replace_retry(src, dst)                    # 本线程照旧被拦
+    assert (s.calls, s.slept) == (6, [0.02] * 5)
+
+
+def test_own_sleep_leaves_other_threads_alone(own_sleep):
+    """别的测试文件直接用 conftest 的 own_sleep（不经 scanner）：同样只认本线程。"""
+    waited = []
+    own_sleep(waited.append)
+    took = _run_in_worker(lambda: time.sleep(0.05))
+    assert took >= 0.04                               # 别的线程真睡
+    assert waited == []                               # 记账里没有它
+    time.sleep(1)
+    assert waited == [1]                              # 本线程照旧走假实现、不真睡
 
 
 def test_other_errors_are_not_retried(monkeypatch, tmp_path):

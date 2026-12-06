@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 53,
+   "core": 54,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -42,7 +42,7 @@
    "term": 2
   },
   "res": {
-   "core": 3
+   "core": 4
   },
   "root": {
    "core": 18,
@@ -57,10 +57,11 @@
    "vcs": 5
   },
   "sys": {
-   "core": 12,
+   "core": 16,
    "editor": 2,
+   "harness": 1,
    "net": 1,
-   "res": 1
+   "res": 2
   },
   "term": {
    "core": 22,
@@ -84,15 +85,15 @@
   "js/core/a11y.js": 1,
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
-  "js/core/dialog.js": 9,
+  "js/core/dialog.js": 10,
   "js/core/file-open.js": 9,
-  "js/core/icons.js": 46,
-  "js/core/sense.js": 13,
+  "js/core/icons.js": 48,
+  "js/core/sense.js": 14,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/tabs.js": 22,
   "js/core/theme.js": 6,
-  "js/core/util.js": 68,
+  "js/core/util.js": 70,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -129,7 +130,7 @@
   "js/editor/ts-outline.js": 2,
   "js/harness/ai-browser.js": 1,
   "js/harness/ask-md.js": 14,
-  "js/harness/base.js": 29,
+  "js/harness/base.js": 30,
   "js/harness/chatctl.js": 7,
   "js/harness/chips.js": 4,
   "js/harness/fx.js": 9,
@@ -172,7 +173,10 @@
   "js/net/proxy-usage.js": 2,
   "js/net/tftp.js": 1,
   "js/net/web-panel.js": 4,
-  "js/res/resources.js": 2,
+  "js/res/auto-prepare.js": 1,
+  "js/res/resources.js": 3,
+  "js/sys/api-connect.js": 1,
+  "js/sys/profile-models.js": 1,
   "js/sys/settings.js": 4,
   "js/sys/updater-ui.js": 2,
   "js/term/analyze.js": 3,
@@ -239,7 +243,7 @@
   "js/harness/ai-browser.js": 5,
   "js/harness/ask-md.js": 11,
   "js/harness/base.js": 1,
-  "js/harness/chatctl.js": 17,
+  "js/harness/chatctl.js": 18,
   "js/harness/chips.js": 6,
   "js/harness/fx.js": 7,
   "js/harness/groups.js": 9,
@@ -284,8 +288,11 @@
   "js/net/tftp.js": 3,
   "js/net/web-panel.js": 7,
   "js/regress.js": 17,
+  "js/res/auto-prepare.js": 2,
   "js/res/resources.js": 3,
-  "js/sys/settings.js": 13,
+  "js/sys/api-connect.js": 3,
+  "js/sys/profile-models.js": 2,
+  "js/sys/settings.js": 16,
   "js/sys/updater-ui.js": 4,
   "js/term/analyze.js": 2,
   "js/term/cmd-lib.js": 2,
@@ -1584,9 +1591,13 @@
     "_hToolLabel",
     "_harnessMdInstance",
     "_harnessRelTime",
+    "_hgBadgeNear",
     "_hgHistAppend",
     "_hgHistRead",
-    "_hgNormalizeFences"
+    "_hgModelIsCurrent",
+    "_hgNormalizeFences",
+    "_hgWarnPct",
+    "_hgWinTag"
    ],
    "imports": {
     "js/core/icons.js": [
@@ -1611,6 +1622,9 @@
     "stopGen"
    ],
    "imports": {
+    "js/core/dialog.js": [
+     "_ddConfirm"
+    ],
     "js/core/icons.js": [
      "ICO"
     ],
@@ -1629,7 +1643,8 @@
      "_HG_EYE",
      "_harnessRelTime",
      "_hgHistAppend",
-     "_hgHistRead"
+     "_hgHistRead",
+     "_hgWinTag"
     ],
     "js/harness/chips.js": [
      "_HG_PERMS",
@@ -1745,7 +1760,9 @@
    ],
    "imports": {
     "js/harness/base.js": [
-     "_HG"
+     "_HG",
+     "_hgWarnPct",
+     "_hgWinTag"
     ],
     "js/harness/hist.js": [
      "_hgFmtDur"
@@ -2053,7 +2070,9 @@
      "_HARNESS_IMG_EXT",
      "_HG",
      "_HG_EYE",
-     "_harnessRelTime"
+     "_harnessRelTime",
+     "_hgModelIsCurrent",
+     "_hgWinTag"
     ],
     "js/harness/chatctl.js": [
      "_skillDesc",
@@ -2349,7 +2368,9 @@
      "showBanner"
     ],
     "js/harness/base.js": [
-     "_HG"
+     "_HG",
+     "_hgWarnPct",
+     "_hgWinTag"
     ],
     "js/harness/fx.js": [
      "_hgCtxDenomOk"
@@ -2609,7 +2630,9 @@
      "_hgAskDockRestore"
     ],
     "js/harness/base.js": [
-     "_HG"
+     "_HG",
+     "_hgBadgeNear",
+     "_hgWinTag"
     ],
     "js/harness/chatctl.js": [
      "renderList"
@@ -3710,6 +3733,19 @@
     ]
    }
   },
+  "js/res/auto-prepare.js": {
+   "exports": [
+    "mountAutoPrepare"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/res/resources.js": [
+     "ResPanel"
+    ]
+   }
+  },
   "js/res/resources.js": {
    "exports": [
     "ResPanel"
@@ -3725,6 +3761,44 @@
     "js/core/util.js": [
      "_notifyDismiss",
      "notifyPop"
+    ]
+   }
+  },
+  "js/sys/api-connect.js": {
+   "exports": [
+    "fetchProviders",
+    "mountConnectWizard",
+    "nudgeIfNotConnected"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/sense.js": [
+     "dispatchUi",
+     "hasUiAction"
+    ],
+    "js/core/util.js": [
+     "esc",
+     "notifyPop",
+     "showBanner"
+    ]
+   }
+  },
+  "js/sys/profile-models.js": {
+   "exports": [
+    "mountProfileModels",
+    "pmCollect",
+    "pmFmtWin",
+    "pmParseWin"
+   ],
+   "imports": {
+    "js/core/util.js": [
+     "esc",
+     "showBanner"
+    ],
+    "js/harness/base.js": [
+     "_hgWinTag"
     ]
    }
   },
@@ -3783,8 +3857,18 @@
     "js/net/downloads.js": [
      "DL"
     ],
+    "js/res/auto-prepare.js": [
+     "mountAutoPrepare"
+    ],
     "js/res/resources.js": [
      "ResPanel"
+    ],
+    "js/sys/api-connect.js": [
+     "mountConnectWizard",
+     "nudgeIfNotConnected"
+    ],
+    "js/sys/profile-models.js": [
+     "mountProfileModels"
     ],
     "js/sys/updater-ui.js": [
      "FC_UPDATE"

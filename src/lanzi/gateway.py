@@ -20,3 +20,21 @@ MODELS = {
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "Lanz-Medium",
     "ANTHROPIC_MODEL": "Lanz-Auto",
 }
+
+# 「连接 AI」向导里本公司网关那一条（harness/ai_providers 经能力表取本模块后读它；
+# base_url 用上面的 BASE_URL）。档位与 MODELS 一致：主模型用自动档、轻快档用 Flash。
+# recommend：它排在表首，向导默认选中它。
+# keep_vision：这家网关上哪个模型能识图由用户自己在识图面板定，模板不替他改——现识图
+# 配置的端点就是本网关（或留空、与主会话同源）时原样带走；指向别家时不带（带了等于
+# 切到网关之后，图片还带着外部密钥发往外部供应商）。判定在 ai_providers._vision_section。
+# ctx 按 statusline 的口径（256K）。
+PROVIDER = {
+    "id": "company-gateway", "name": "公司网关", "recommend": True,
+    "key_url": "",
+    "flagship": "Lanz-Auto", "mid": "Lanz-Medium", "fast": "Lanz-Flash",
+    "vision": "", "keep_vision": True, "ctx": 256000,
+    # 每个模型的 (模型名, 上下文窗口, 是否识图)；识图那一项是 None = 由用户在识图面板定
+    "models": (("Lanz-Auto", 256000, None), ("Lanz-Medium", 256000, None),
+               ("Lanz-Flash", 256000, None)),
+    "note": "本公司的模型网关，用工号开通的那把密钥",
+}

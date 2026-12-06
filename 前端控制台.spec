@@ -166,6 +166,25 @@ if os.path.isdir(_docenv):
                 continue
             a.datas.append((os.path.join('docenv', os.path.relpath(_full, _docenv)), _full, 'DATA'))
 
+# 随安装包自带的运行时（runtime\node：Node.js / npm，2026-12-05 用户令「安装包里自带
+# npm」）：打包前 tools/fetch_runtime.py 备好、不入库。与 docenv 同一个道理——node.exe、
+# *.dll 带 MZ 头，必须分析完再追加，否则 node.exe 的依赖会被平铺到 _internal\ 顶层。
+# 不收中断残留（node.new-* / node.old-*）与完成记录；运行时目录在不在由发布守卫把关。
+_runtime = os.path.join(SPECPATH, 'runtime')
+if os.path.isdir(_runtime):
+    for _root, _dirs, _files in os.walk(_runtime):
+        _dirs[:] = sorted(d for d in _dirs
+                          if not (os.stat(os.path.join(_root, d)).st_file_attributes & 0x400)
+                          and not d.startswith('node.new-') and not d.startswith('node.old-')
+                          and d != '__pycache__')
+        for _name in sorted(_files):
+            _full = os.path.join(_root, _name)
+            if os.stat(_full).st_file_attributes & 0x400 or _name.endswith(('.pyc', '.pyo')):
+                continue
+            if _name == '.node_meta.json':
+                continue
+            a.datas.append((os.path.join('runtime', os.path.relpath(_full, _runtime)), _full, 'DATA'))
+
 coll = COLLECT(
     exe,
     a.binaries,

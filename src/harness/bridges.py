@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """harness.bridges —— v3.0 重构自 src/claude_harness.py(机械切割,见 tools/_split_gen.py)"""
 import hashlib
+import json
 import logging
 log = logging.getLogger(__name__)
 from .vision import _vision_load, _model_vision_mode_dual
@@ -164,18 +165,31 @@ LANGUAGE_RULES = (
 # ---- from claude_harness.py:407 (_bridge_fp) ----
 
 
-def _bridge_fp(model, configured=None):
+def _bridge_fp(model, configured=None, scope=None):
     """识图引导词指纹（send 前热更检测用）：内容含三态判定结果，代码升级
     / mm_mcp 名单调整 / vision 开关都会改变指纹。未启用时空串（有→无也
     构成变化，同样触发重启换新）。v2.29：三角色引导词并入指纹——角色
     开关/词改动同样触发活会话热更换词。
     2026-12-04：LANGUAGE_RULES 也并入——否则升级后本版之前已启动的活会话
     指纹不变、不触发热更，用户会看到「升级了但老会话还不说中文」。
-    doc_bridge_text 同理并入（新规矩也要让活会话立刻吃到）。"""
+    doc_bridge_text 同理并入（新规矩也要让活会话立刻吃到）。
+    scope（多方案并存）：别的方案的会话按那一家的角色配置算词——用户改了
+    这个方案的设计者 / 审计者模型，词里的模型名变了，指纹必须跟着变。随进程
+    注入的角色定义（--agents）也并入：重档词里不写模型名，只看词的话改了
+    定义指纹不变、进程不换，旧进程一直揣着旧的子代理模型。"""
+    _agents = ""
+    if scope is not None:
+        try:
+            from .roles import agents_definitions
+            _agents = json.dumps(agents_definitions(model, scope), sort_keys=True,
+                                 ensure_ascii=False)
+        except Exception:
+            _agents = ""
     return hashlib.md5((LANGUAGE_RULES + "\x00"
                         + doc_bridge_text() + "\x00"
                         + vision_bridge_text(model, configured) + "\x00"
-                        + roles_bridge_text(model)).encode("utf-8")).hexdigest()
+                        + roles_bridge_text(model, scope) + "\x00"
+                        + _agents).encode("utf-8")).hexdigest()
 
 # ---- from claude_harness.py:416 (vision_bridge_text) ----
 

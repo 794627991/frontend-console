@@ -261,7 +261,101 @@ const _HG = {
   peerSent: null,       // v2.39：SendMessage tool_use_id → to 映射（task_notification 按 tool_use_id 反查原转交线名，修回传气泡配不上线）
   scheme: '',           // v3.5.98：当前激活 API 方案名（refreshSessions 刷新；会话卡对比标注 ⇄ 异方案）
   schemeWindow: 0,      // v4.1.0-a608：当前方案窗口 tokens——异方案标注只在「会话窗口更大」时标红
+                        // 多方案并存（2026-12-06 用户令）：会话卡徽章不再对比「当前方案」——窗口是
+                        // 每个会话自己的模型的属性，预警改成「已用量接近窗口」。这两个字段仍随后端
+                        // 下发保留（/sessions 的 scheme / schemeWindow），只是徽章不再读
+  connBySid: null,      // 多方案并存：sid → 这个会话选的方案名（'' = 默认方案）。模型菜单给「当前
+                        // 用的是哪一家的哪个模型」打标——同名模型可能好几家都有，光比模型名定不了
+                        // （上面的 conn 是 SSE 连接对象，与此无关——别再拿 conn 当方案名用）
+  vendor: '',           // 多方案并存：当前面板会话选的方案名（'' = 默认方案）。新会话还没建时
+                        // = 在模型菜单里为它选的方案，ensureSession 建会话时带上
+  onIdle: null,         // 多方案并存：回合结束后要做的一次性动作（「先压缩再切」：压缩回合结束
+                        // 后重试切换）。setBusy(false) 取走并执行，只触发一次
+  compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。
+                        // 预警线（_hgWarnPct）跟着它走。后端随 /ctx 的 compactPct 下发
+                        // （fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
+  modelSeq: 0,          // 切模型的请求序号（chatctl.js 的 applyModel）：回调只认最后一次
 };
+
+// <model-pick-rules>
+// 多方案并存（2026-12-06 用户令）的两条界面判据，纯函数。tests/js/model-menu.test.mjs 按
+// 标记切出这一段直接测行为；tests/test_scheme_capacity.py 钉着调用处的源码。
+
+// 常规窗口档位（名义值，单位 K），大档在前。用户令（2026-12-06）：现在的常规大小是
+// 256K / 500K / 1M，标签按这些写。各家报窗口的进位不统一——同是 1M，智谱 / DeepSeek /
+// qwen 报 1000000，豆包报 1024000，Kimi 报 1048576；同是 256K，Kimi 报 262144、豆包报
+// 256000。只认一种进位就会话卡上出 977K / 1000K / 250K（用户实锤「会话卡不对」）
+const _HG_WIN_TIERS = [2000, 1500, 1000, 500, 400, 256, 200, 128];
+
+// 窗口大小写成人看的样子：先归到常规档位（每种进位都认：k×1000、k×1024、k/1000 个
+// 二进制 M），档位外的整 M / 整 K 照写（两种进位都认），都不是的取整到 K 或两位小数的 M；
+// 0 或读不到返回空串。后端 model_table.window_tag 是同一套规则，改一处必须改另一处
+// （tests/js/model-menu.test.mjs 与 tests/test_launch_cfg.py 用同一批样例各钉一遍）
+function _hgWinTag(n) {
+  n = Math.round(Number(n) || 0);
+  if (n <= 0) return '';
+  for (const k of _HG_WIN_TIERS) {
+    if (n === k * 1000 || n === k * 1024 || n === Math.round(k * 1048576 / 1000)) {
+      return k >= 1000 ? (k / 1000) + 'M' : k + 'K';
+    }
+  }
+  if (n % 1048576 === 0) return (n / 1048576) + 'M';
+  if (n % 1000000 === 0) return (n / 1000000) + 'M';
+  // 1M 以上不是整 M 的：是二进制 0.25M 的整数倍就按二进制 M 写（1310720 → 1.25M），
+  // 其余按十进制写两位小数（1050000 → 1.05M）
+  if (n >= 1000000) return Number(((n % 262144 === 0 ? n / 1048576 : n / 1000000)).toFixed(2)) + 'M';
+  if (n % 1024 === 0) return (n / 1024) + 'K';
+  if (n % 1000 === 0) return (n / 1000) + 'K';
+  return Math.max(1, Math.round(n / 1000)) + 'K';
+}
+
+// 模型菜单里这一行是不是「当前在用」。菜单一行一行地问，所以要告诉它是哪一行的哪个模型：
+//   groups  后端的方案分组 [{name, active, models: [{id}]}]
+//   name    这一行所属的方案名；id = 这一行的模型名
+//   cur     会话当前模型；vendor = 会话选的方案（'' = 没选过 = 默认方案）
+// 模型名对得上只是第一步：同名模型可能好几家都有，这时只有「会话用的那一家」的那一行算——
+// 会话选了方案就看选的，没选过就看默认方案。只有一家有这个模型时不用看方案。
+function _hgModelIsCurrent(groups, name, id, cur, vendor) {
+  if (!cur || id !== cur) return false;
+  const owners = (groups || []).filter(g => (g.models || []).some(m => m.id === id));
+  if (owners.length <= 1) return true;
+  const want = vendor || ((owners.find(g => g.active) || {}).name || '');
+  return !!want && name === want;
+}
+
+// 「快满了」的预警线（窗口的百分比）：八成。压缩线在窗口的 90%（所有档位一致，用户令
+// 2026-12-06；后端 model_table.compact_pct 按窗口换算）——预警要落在它前面才有用。
+// 小窗口档位的压缩线被 Claude Code 封顶在「窗口 − 33000」（128K 只压在 74.8%），预警线
+// 跟着下移到压缩线下方 5 个点，不然用量在预警亮起之前就被自动压缩归零（对抗审计
+// 2026-12-06）。会话卡徽章、圆环、胶囊、侧栏详情、容量卡变橙都按它；后端
+// model_table.warn_pct 是同一套规则（两边用同一批样例在 tests/js/model-menu.test.mjs 与
+// tests/test_launch_cfg.py 各钉一遍）
+// base：这个会话的方案自己设的压缩线（窗口的百分之几；没给或不合法 = 90）。方案把阈值
+// 设成 75 时压缩线就在 75%，预警线跟着落到 70（收尾审计 2026-12-06：对抗审计只修了
+// 默认这一档）。圆环 / 胶囊 / 容量卡 / 侧栏详情读 _HG.compactBase（后端随 /ctx 下发，
+// fx.js 的 _hgCtxPoll 写；切会话时先取会话列表里那一项的），会话卡徽章读列表里那一项
+// 自己的
+function _hgWarnPct(win, base) {
+  win = Number(win) || 0;
+  if (!(win > 0)) return 80;
+  base = Number(base);
+  if (!(base > 0 && base < 100)) base = 90;
+  // 压缩线（token，取整）：大窗口档正好在 base，小窗口档是 CLI 的封顶（与 compact_line
+  // 同一个上限）。算回百分比时补 1 个 token：线取整后离「窗口的百分之几」差不到 1 个
+  // token，不补会无故掉一个点（二进制 1M 的 85% 是 891289.6，线在 891289）——后端同样补
+  const line = Math.floor(Math.min(win * base / 100, win - 33000));
+  return Math.min(80, Math.max(5, Math.floor((line + 1) / win * 100) - 5));
+}
+
+// 会话卡徽章的预警：已用量到了预警线（取整口径与圆环、胶囊一致：百分比先四舍五入再比，
+// 不然 79.5%~80% 这一段会话卡不亮而圆环已橙）。used / win 任一读不到（0）都不预警——
+// 不制造无依据的标记
+function _hgBadgeNear(used, win, base) {
+  used = Number(used) || 0;
+  win = Number(win) || 0;
+  return used > 0 && win > 0 && Math.round(used / win * 100) >= _hgWarnPct(win, base);
+}
+// </model-pick-rules>
 
 // ---- 抽屉：工具名 → 展示名（用户口径：bash*n read*m grep*x 编辑*y）----
 const _H_DRAWER_NAME = {
@@ -304,4 +398,5 @@ function _hgHistAppend(scope, text) {
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _HARNESS_IMG_EXT, _HG, _HG_EYE, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName };
-export { _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgNormalizeFences };
+export { _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
+  _hgHistRead, _hgModelIsCurrent, _hgNormalizeFences, _hgWarnPct, _hgWinTag };

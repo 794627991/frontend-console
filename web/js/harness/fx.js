@@ -1,7 +1,7 @@
 // harness fx.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
 import { _hgActEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgSendBtn,
   _hgStateEl, set__hgCtxInFlight, set__hgCtxPollPending } from './state.js';
-import { _HG } from './base.js';
+import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
 import { _hgFmtDur } from './hist.js';
 import { _hgPatchMissingCmds } from './tools.js';
 import { _hgQueueSync, queuePump } from './sessions.js';
@@ -222,9 +222,12 @@ import { _hgSpinShow } from './reducer.js';
     // 分母已知但还没有用量（新会话 / 压缩后 / 判坏清 0）：只画底轨，不渲染
     // 百分比文本——「0%」会被读成「上下文被清空」，而真实语义是「还没统计」
     const noUsed = !(used > 0);
+    // 变橙的那条线随窗口档位走（base.js 的 _hgWarnPct），胶囊、侧栏、会话卡同一个口径；
+    // 压缩基准是当前会话那个方案自己的（_HG.compactBase，/ctx 下发）
+    const warnAt = _hgWarnPct(ctxMax, _HG.compactBase);
     const col = noUsed ? 'var(--accent)'
               : pctBand >= 95 ? 'var(--neon-red, #e06c75)'
-              : pctBand >= 80 ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
+              : pctBand >= warnAt ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
     _hgCostEl.innerHTML =
       `<svg class="hg-ctx-ring" viewBox="0 0 ${VB} ${VB}">` +
       `<circle cx="${VB / 2}" cy="${VB / 2}" r="${R}" fill="none" stroke="var(--border)" stroke-width="3"/>` +
@@ -237,7 +240,7 @@ import { _hgSpinShow } from './reducer.js';
     // a1375（用户拍板）：纯文本 title 废止——悬浮直接弹容量卡（下方 hover
     // 绑定），卡片内容是 title 的超集（TPS/子代理/估值明细都在卡内）；
     // 「已压缩待首轮」类状态由卡片头部「首轮回复后统计」分支承担
-    _hgCostEl.classList.toggle('warn', !noUsed && pctBand >= 80);
+    _hgCostEl.classList.toggle('warn', !noUsed && pctBand >= warnAt);
     _HG.ctxRing = { used: used, max: ctxMax };
     _hgDynDirty();   // v2.32 面板：上下文行跟随（localStorage 即数据总线，零新轮询）
     _hgCtxCardBind();
@@ -336,6 +339,10 @@ import { _hgSpinShow } from './reducer.js';
       .then(r => r.json())
       .then(j => {
         if (!j || !j.ok || j.sid !== _HG.sid) return;
+        // 变橙的预警线随会话走：后端按这个会话的方案算好的压缩基准（方案自己设了压缩
+        // 阈值的话，预警线要落在它前面）。切会话后到这次返回之前，用的是会话列表里
+        // 那一项的（sessions.js 切换时预置）
+        if (j.compactPct) _HG.compactBase = Number(j.compactPct) || 90;
         // v2.20：中断轮次没有 result → 接口 window=0 → 前端曾退 256K 假分母
         // （1M 模型显示成 /256K，84% 虚高）。模型名带窗口线索（glm-5.3[1M]）
         // 时按名推断，兜住没有任何 result 校准过的会话。
@@ -449,7 +456,7 @@ import { _hgSpinShow } from './reducer.js';
     // a452：判色与圆环统一用 round 档；显示用 floor 防 99.5% 变 100%
     const pctBand = Math.round(pct);
     const barCol = pctBand >= 95 ? 'var(--neon-red, #e06c75)'
-                 : pctBand >= 80 ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
+                 : pctBand >= _hgWarnPct(max, _HG.compactBase) ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
     // 2026-11-24（用户令）：原「消息 / 系统提示词 / MCP 工具」三行拆分**去掉**。
     // 它们从来不是量出来的：系统提示词 = 我们自己注入的那段字符数 ÷ 3（Claude
     // Code 真正的系统提示词上万 token，CLI 不暴露，我们看不到）；MCP 工具 =
@@ -466,7 +473,7 @@ import { _hgSpinShow } from './reducer.js';
     // 「0.0K/max（0%）」，而圆环此刻按 noUsed 什么百分比都不显示，两处相反。
     // 分母在、真值还没到时统一说「首轮回复后统计」。
     return `<div class="hg-ctx-head"><b>上下文容量</b><span>${(max > 0 && used > 0) ?
-        `${_hgCtxCardFmt(used)}/${_hgCtxCardFmt(max)}（${Math.floor(pct)}%）` :
+        `${_hgCtxCardFmt(used)}/${_hgWinTag(max)}（${Math.floor(pct)}%）` :
         (max > 0 ? '首轮回复后统计' : '等待窗口 · 分母将由后端补')}</span></div>` +
       `<div class="hg-ctx-bar"><i style="width:${pct}%;background:${barCol}"></i></div>` +
       `<div class="hg-ctx-line">缓存命中率 ${t.hit > 0 ? t.hit + '%' : '—'}` +
@@ -537,7 +544,12 @@ import { _hgSpinShow } from './reducer.js';
     _hgInputState();   // v2.35：输入框提示按运行态/子代理/协作等待派生（P0-1②③；空闲文案同 v2.20）
     _hgSpinShow(b);    // v3.1：消息流底 ZCode 式 spinner 行（正在执行…）
     if (b) actStart(sinceMs);
-    else { actStop(); queuePump(); _hgCtxPoll();
+    else {
+      // 多方案并存：「先压缩再切」——压缩回合结束后重试那次被窗口拦下的切换。只取一次：
+      // 重试时若还放不下，由 applyModel 自己提示出路，不再自动循环
+      const idle = _HG.onIdle;
+      if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
+      actStop(); queuePump(); _hgCtxPoll();
       try { _hgQueueSync(); } catch (_) {}   // v3.4.77：回合终结对账队列（promoted/回插事件断档兜底）
       try { _hgPatchMissingCmds(); } catch(_) {} }   // v3.3.14：空闲即补缺令行（result 触发外的二道）
 

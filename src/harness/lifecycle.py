@@ -6,7 +6,7 @@ import logging
 log = logging.getLogger(__name__)
 from .consts import _IDLE_KILL_S, _sessions, _sessions_lock
 from .meta import _meta, _meta_load
-from .session import HarnessSession
+from .session import HarnessSession, sweep_launch_files
 
 
 # ---- from claude_harness.py:2141 (_gc_started) ----
@@ -33,6 +33,7 @@ def _get_or_create(sid):
         s.last_active = m.get("last_active") or s.last_active
         s.live_model = m.get("live_model") or None   # v2.27.21：实报模型跨重启保留
         s.scheme = m.get("scheme") or None           # v3.5.98：方案名跨 GC/重启保留
+        s.conn = m.get("conn") or None               # 多方案并存：会话的模型属于哪个方案
         # v4.1.0-a590：进程启动时的网关配置指纹跨重建保留（否则热更判定失效，
         # 重建出来的进程揣旧 token 打新网关）。值=16 位 sha256 摘要字符串；
         # 旧版本元数据里可能存过 list（早期实现），一并兼容为 None 重算
@@ -70,6 +71,15 @@ def _gc_loop():
     延迟回收——① v4 投影 feed（v4hub.v4_reap_idle，无订阅者 + 宽限无
     落账才收，重开走既有冷建链）② readmodel 事实表（真源=磁盘，下次
     /agents 冷重建——冷查询设计本义，跨会话不再累积全文）。"""
+    # 起线程先扫一遍：上次进程被强杀 / 崩溃时留在数据目录里的启动文件（里面是密钥或
+    # 入口令牌）。只删本进程起跑之前就在的，与本进程刚起的会话不冲突（session.sweep_
+    # launch_files）。线程在第一次有会话时才起，不占 worker 的启动关键路径
+    try:
+        _n = sweep_launch_files()
+        if _n:
+            log.info("清掉上次运行留下的启动文件 %d 个", _n)
+    except Exception:
+        pass
     while True:
         time.sleep(60)
         try:

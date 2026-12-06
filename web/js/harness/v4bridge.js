@@ -1285,6 +1285,10 @@ const root = window;
       // 2M 拦不住等于放行（a255 假 100% 回归面）。
       // 注意 ctxWinBy 与 ctxBadMaxBy 由同一 /ctx 响应写入，前者有值后者必有值，
       // 拿窗口当第二源是死分支（a423 的错误修法）
+      // 2026-12-06（用户实锤「1.0M/1M（96%）」假满）：根因已在后端摘除——result 帧
+      // 不再写 ctxLive（v4feed 的 _settle_result_usage），ctxLive 只来自 assistant 帧
+      // 的单次请求口径。这里的超窗判坏降为第二道防线：它拦不住窗口以内的累加值
+      // （两次请求的回合在上下文过半时正好留下 ~96%），前两次都是只加阈值没摘根因
       var _bmBy = _HG.ctxBadMaxBy || {};
       var _bm = (_HG.sid && _bmBy[_HG.sid]) || 0;
       if (!(_bm > 0)) {

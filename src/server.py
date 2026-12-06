@@ -1250,9 +1250,11 @@ else:
     _CW_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
     # claude_default 蓝图随 proxy 二期移驻 worker——它与 claude_setup 共享
     # /api/claude/ 前缀但分属两进程，不能整前缀转：精确枚举其端点+profiles
-    # 一族子前缀（workerbase.js 的 PRE 同清单，两处必须同步改）
+    # 一族子前缀（workerbase.js 的 PRE / EXACT、tests/test_role_routes.py 的
+    # RELAY_PREFIXES / RELAY_EXACT 是同一份清单，三处必须同步改）
     _CW_CLAUDE_PATHS = ["/api/claude/api_config", "/api/claude/models_probe",
-                        "/api/claude/settings_open", "/api/claude/provision"]
+                        "/api/claude/settings_open", "/api/claude/provision",
+                        "/api/claude/providers", "/api/claude/providers/connect"]
 
     @app.route("/api/harness", methods=_CW_METHODS)
     @app.route("/api/harness/<path:sub>", methods=_CW_METHODS)
@@ -1272,7 +1274,7 @@ else:
             tgt += "?" + request.query_string.decode("latin-1")
         return redirect(tgt, code=307)
 
-    # claude_default 的四个精确端点（与上面函数体同款,独立函数避免 Flask
+    # claude_default 的精确端点（与上面函数体同款,独立函数避免 Flask
     # 同 endpoint 多装饰器拼错）
     def _claude_default_relay():
         if not WORKER_BASE:

@@ -137,7 +137,12 @@ class TestGateConsistentWithSettle(unittest.TestCase):
         i = next(k for k, l in enumerate(code)
                  if "_st_audit = self._audit_state()" in l)
         seg = "\n".join(code[i:i + 20])
-        self.assertIn("_audit_hook_settings_path()", seg, "hook 注入点不见了")
+        # 注入点：钩子内容（audit_hook_settings）并进会话的 --settings 启动覆盖文件
+        # （多方案并存：同一个文件还带着这个会话的端点与密钥，一个进程只能带一个
+        # --settings）。注入条件必须仍是「审计机制启用」这一条
+        self.assertIn("if _st_audit is not None:", seg, "hook 注入点不见了")
+        self.assertIn("audit_hook_settings()", seg, "hook 内容没并进启动覆盖文件")
+        self.assertIn('"--settings"', seg, "--settings 没传给 claude 进程")
         # 注入条件只应是「审计机制启用」（_audit_state 非 None）——
         # 任何 strong 旗 / design_limit 快照参与分流的写法都算回归
         self.assertNotIn("not _st_audit[2]", seg,

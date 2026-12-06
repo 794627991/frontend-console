@@ -105,9 +105,12 @@ def test_doc_kinds_are_in_manifest_with_group_and_effect():
         assert by[k]["effect"] and by[k]["fix"], k
         assert by[k]["hard"] is False, k                  # 都是可选项
     assert set(res_boot._PROBES) >= set(DOC_KINDS)
-    # group 与 effect 要么都有，要么都没有
+    # group 只有文档工具才有（前端按它归到「文档工具」小标题下）。effect 原先与 group
+    # 同生同灭；2026-12-05 用户令「一定要尽可能小白」起**每一项都写清缺了影响什么**
+    # ——清单从 catalog 派生，缺任何一样时都说人话，不再只有文档工具说
     for m in res_boot.MANIFEST:
-        assert ("effect" in m) == ("group" in m), m["kind"]
+        assert m["effect"], m["kind"]
+        assert ("group" in m) == (m["kind"] in DOC_KINDS), m["kind"]
     assert by["libreoffice"]["ttl"] == 600                # 冷启动十几秒，缓存 10 分钟
 
 
@@ -833,9 +836,11 @@ def test_red_bar_button_opens_settings_and_lists_doc_group_separately():
         l for l in src.splitlines() if not l.lstrip().startswith("//"))
     assert ">去安装</button>" in src and ">安装资源包</button>" not in src
     assert "缺少文档工具：" in src and "m.group === 'doc'" in src
-    line = [l for l in src.splitlines() if "var AUTO_KINDS" in l][0]
-    for k in THREE:        # 自动在线安装的白名单不含这三项：LibreOffice 1.6GB 不能悄悄下载
-        assert k not in line, k
+    # 2026-12-05 用户令「所有资源都要自动安装」：前端不再持有自动安装的白名单（原来
+    # 不含文档三项——怕 LibreOffice 1.6GB 被悄悄下载）。装哪些由后端的依赖清单定
+    # （catalog.AUTO_ORDER，行为在 tests/test_res_prepare.py）；这里只钉「前端没有名单」
+    for gone in ("AUTO_KINDS", "DOC_AUTO_KINDS"):
+        assert gone not in src, gone + "：装什么由后端的计划定，前端不列名单"
 
 
 def test_settings_and_dialog_group_doc_items_under_a_heading():
@@ -1147,6 +1152,37 @@ def test_installed_tool_unknown_probe_is_not_failure(tmp_path, env, monkeypatch)
     assert any("没出结论" in m for m in said)
 
 
+def test_present_but_broken_doc_tool_is_reinstalled_offline(tmp_path, env, monkeypatch):
+    """对抗审计（2026-12-06）P1：已装（入口 + 标记都在）但探测说跑不起来。
+
+    原先凭「已装」跳过：自动准备每轮都排它（计划看探测）、每轮都「已安装，跳过」、
+    末了报完成，坏着的永远修不好，点「重试」也一样。现在重装；装完探测还不行就报
+    失败（次数才会涨）。"""
+    flag = env.rt / "pandoc" / "broken.flag"          # 「坏了」的记号：重装会整个目录换掉
+
+    def _probe(detail):                               # 探测桩本体（_stub_probe 只收现成的三元组）
+        return lambda: (("missing", "", detail) if flag.exists() else ("ok", "1.2.3", ""))
+    monkeypatch.setitem(res_boot._PROBES, "pandoc", _probe("pandoc 可执行文件存在但无法运行"))
+    _stage(tmp_path, "pandoc")
+    f = ri._install_pandoc
+    assert f(str(tmp_path / "stage"), lambda m: None, False) is True
+    _touch(str(flag))
+    said = []
+    assert f(str(tmp_path / "stage"), said.append, False) is True     # 不带 force 也重装
+    assert not flag.exists() and any("跑不起来" in m and "无法运行" in m for m in said)
+    assert not any("跳过" in m for m in said)
+    # 探测一直说不行：重装完如实报失败，不报完成
+    monkeypatch.setitem(res_boot._PROBES, "pandoc",
+                        lambda: ("missing", "", "pandoc 可执行文件存在但无法运行"))
+    with pytest.raises(ri.InstallError, match="装完探测未通过.*无法运行"):
+        f(str(tmp_path / "stage"), lambda m: None, False)
+    # 探测没跑出结论 ≠ 坏：照旧按已装跳过（与计划同一口径）
+    _stub_probe(monkeypatch, "pandoc", ("unknown", "", "slow"))
+    said = []
+    assert f(str(tmp_path / "stage"), said.append, False) is False
+    assert any("跳过" in m for m in said)
+
+
 def test_links_or_copies_do_not_depend_on_source(tmp_path):
     """同一卷上用硬链接落位：源目录删掉后目标还能读。"""
     src = tmp_path / "srcdir"
@@ -1400,6 +1436,24 @@ def test_online_upgrades_when_the_spec_version_is_newer(online, monkeypatch):
     assert any("已装 26.09.0，这次的是 26.10.0" in m for m in said)
 
 
+def test_present_but_broken_doc_tool_is_reinstalled_online(online):
+    """对抗审计（2026-12-06）P1：在线通道同样不许凭「已装」跳过——已装但探测说跑不起来
+    就重新下载落位（重装会整个目录换掉，「坏了」的记号随旧目录一起没了）。"""
+    _small(online, "poppler")
+    online.payload = lambda dst: dst.write_bytes(_poppler_zip())
+    assert ri._online_doc_tool("poppler", str(online.dl), lambda m: None) is True
+    flag = online.env.rt / "poppler" / "broken.flag"
+    _touch(str(flag))
+    online.mp.setitem(res_boot._PROBES, "poppler", lambda: (
+        ("missing", "", "pdftoppm.exe 存在但跑不起来") if flag.exists()
+        else ("ok", "26.09.0", "")))
+    said = []
+    assert ri._online_doc_tool("poppler", str(online.dl), said.append) is True
+    assert len(online.downloads) == 1 and not flag.exists()     # 缓存里有校验过的包：不重下，只重装
+    assert any("跑不起来" in m and "pdftoppm.exe 存在但跑不起来" in m for m in said)
+    assert not any("跳过" in m for m in said)
+
+
 def _fake_popen(monkeypatch, result_after=None, code=0):
     """把 msiexec 换成受控的替身：记录参数，返回指定的退出码。"""
     seen = []
@@ -1467,7 +1521,7 @@ def test_msi_unpack_cancel_ends_msiexec(online, monkeypatch):
     assert state.killed == [4242]
 
 
-def test_msi_unpack_timeout_ends_msiexec(online, monkeypatch):
+def test_msi_unpack_timeout_ends_msiexec(online, monkeypatch, own_sleep):
     _touch(str(online.tmp / "x.msi"))
     seen, state = _fake_popen(monkeypatch, result_after=10 ** 9)
     clock = {"t": 0.0}
@@ -1475,7 +1529,7 @@ def test_msi_unpack_timeout_ends_msiexec(online, monkeypatch):
 
     def fake_sleep(seconds):
         clock["t"] += seconds
-    monkeypatch.setattr(ri.time, "sleep", fake_sleep)
+    own_sleep(fake_sleep)       # 只认本线程（原因见 conftest）：别的线程的等待不该推进假时钟
     with pytest.raises(ri.InstallError) as ei:
         ri.unpack_doc_tool("libreoffice", str(online.tmp / "x.msi"), str(online.tmp), lambda m: None)
     assert "超过 30 分钟" in str(ei.value) and state.killed == [4242]
@@ -1615,17 +1669,16 @@ def test_net_check_probes_in_parallel(monkeypatch):
             return False
     monkeypatch.setattr(urllib.request, "urlopen",
                         lambda req, timeout=None: (calls.append(req.full_url), gate.wait(), Resp())[-1])
-    monkeypatch.setattr(ri, "cs_node_candidates", lambda: ["https://n0/x.msi"])
-    monkeypatch.setattr(ri, "cs_git_candidates", lambda: ["https://g0/x.exe"])
+    _stub_download_urls(monkeypatch, node=["https://n0/x.zip"], git=["https://g0/x.7z.exe"])
     monkeypatch.setattr(ri, "_mirrors", lambda: types.SimpleNamespace(
         npm_registry_list=lambda: ["https://r0"], pip_index_list=lambda: ["https://p0"]))
     t0 = _t.time()
     out = ri.net_check(["node", "git", "npm"])
     assert _t.time() - t0 < 8
-    assert out == {"node": {"ok": True, "code": 200, "err": "", "via": "https://n0/x.msi"},
-                   "git": {"ok": True, "code": 200, "err": "", "via": "https://g0/x.exe"},
+    assert out == {"node": {"ok": True, "code": 200, "err": "", "via": "https://n0/x.zip"},
+                   "git": {"ok": True, "code": 200, "err": "", "via": "https://g0/x.7z.exe"},
                    "npm": {"ok": True, "code": 200, "err": "", "via": "https://r0"}}
-    assert sorted(calls) == ["https://g0/x.exe", "https://n0/x.msi", "https://r0"]
+    assert sorted(calls) == ["https://g0/x.7z.exe", "https://n0/x.zip", "https://r0"]
 
 
 def test_net_check_aliases_and_direct_answers(monkeypatch):
@@ -1654,6 +1707,51 @@ def test_net_check_aliases_and_direct_answers(monkeypatch):
     assert out["bili"]["ok"] is False and "离线包" in out["bili"]["err"]
     assert out["nosuch"] == {"ok": False, "code": 0, "via": "", "err": "未知资源"}
     assert out["pandoc"] == {"ok": False, "code": 404, "err": "", "via": ""}
+
+
+def _stub_download_urls(monkeypatch, **kinds):
+    """把指定几项的下载候选换成给定地址，其余的照真实清单走。"""
+    real = ri.download_urls
+    monkeypatch.setattr(ri, "download_urls", lambda k: kinds.get(k) or real(k))
+
+
+def test_net_check_probes_the_addresses_the_download_will_really_use(monkeypatch):
+    """对抗审计（2026-12-06）RES-P3：node / git / codegraph 的预检原先探的是早前经 MSI /
+    Inno 装进系统的安装器地址，真实下载的是免安装包——镜像档位一换，预检说的与下载走的
+    就不是同一条。现在从 download_urls 拿（预检与下载同一个来源），探首选与官方兜底。"""
+    import urllib.request
+    seen = []
+
+    class Resp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def open_(req, timeout=None):
+        seen.append(req.full_url)
+        if req.full_url.startswith("https://mirror/"):
+            raise OSError("timed out")                      # 镜像今天不通：换官方兜底
+        return Resp()
+    monkeypatch.setattr(urllib.request, "urlopen", open_)
+    _stub_download_urls(monkeypatch,
+                        node=["https://mirror/node.zip", "https://nodejs.org/node.zip"],
+                        git=["https://mirror/git.7z.exe", "https://github.com/git.7z.exe"],
+                        codegraph=["https://mirror/cg.tgz", "https://github.com/cg.tgz"])
+    out = ri.net_check(["node", "git", "codegraph"])
+    # 每个地址先 HEAD、被拒再发 Range 小 GET（同一个不通的地址会出现两次）：只看去重后的顺序
+    assert list(dict.fromkeys(seen)) == [
+        "https://mirror/node.zip", "https://nodejs.org/node.zip",
+        "https://mirror/git.7z.exe", "https://github.com/git.7z.exe",
+        "https://mirror/cg.tgz", "https://github.com/cg.tgz"]
+    assert [out[k]["via"] for k in ("node", "git", "codegraph")] == [
+        "https://nodejs.org/node.zip", "https://github.com/git.7z.exe", "https://github.com/cg.tgz"]
+    assert all(out[k]["ok"] for k in ("node", "git", "codegraph"))
+    # 安装器地址的那两个转发函数已经没有谁用了：预检不再有第二条口径
+    assert not hasattr(ri, "cs_node_candidates") and not hasattr(ri, "cs_git_candidates")
 
 
 # =====================================================================
@@ -1745,7 +1843,10 @@ def test_probe_all_says_how_to_make_it_in_source_form(env, monkeypatch):
     for k in ri.DOCENV_KINDS:
         assert by[k]["online"] is True and by[k]["offline"] is False, k
         assert by[k]["fix"] == "在线制作", k
-    assert by["pandoc"]["fix"].startswith("离线资源包")            # 三项照旧
+    # 三项：首启自动下载免安装版、解压进工具目录（2026-12-05 用户令「所有资源都要
+    # 自动安装」「尽可能装工具目录」）——文案里必须能看出「自动」和「工具目录」
+    for k in ("pandoc", "poppler", "libreoffice"):
+        assert "自动下载" in by[k]["fix"] and "工具目录" in by[k]["fix"], k
 
 
 def _fake_docenv_proc(monkeypatch, out=(), code=0):
@@ -1915,8 +2016,7 @@ def test_net_check_probes_the_docenv_downloads_in_source_form(monkeypatch):
     seen = []
     monkeypatch.setattr(urllib.request, "urlopen",
                         lambda req, timeout=None: (seen.append(req.full_url), _OkResp())[1])
-    monkeypatch.setattr(ri, "cs_node_candidates", lambda: ["https://n0/x"])
-    monkeypatch.setattr(ri, "cs_git_candidates", lambda: ["https://g0/x"])
+    _stub_download_urls(monkeypatch, node=["https://n0/x.zip"], git=["https://g0/x.7z.exe"])
     monkeypatch.setattr(ri, "_mirrors", _mirrors_stub)
     monkeypatch.setattr(ri, "docenv_buildable", lambda: True)
     out = ri.net_check()
@@ -2067,17 +2167,16 @@ def test_download_from_sources_switches_then_retries_and_lists_reasons(online, m
     assert not (online.tmp / "r.part").exists()        # 半截的 .part 不留
 
 
-def test_source_that_fails_certificate_check_is_not_retried(online, monkeypatch):
+def test_source_that_fails_certificate_check_is_not_retried(online, monkeypatch, own_sleep):
     """证书校验没过的源第二轮不再试（2026-12-01 实测：用户网络里的深信服上网行为
     管理对一批 GitHub 加速站做了 HTTPS 解密，重签的证书缺 AKI，OpenSSL 3.5 直接拒绝——
     这不是网络不通，同一个源换几次都一样）。别的源照旧再试一轮；全是证书失败时不白等
     那几秒。报错里说的是「证书校验没过」的人话，原始原因也带着。"""
     import ssl
-    import time
     import urllib.error
     waits, calls, logs = [], [], []
     online.mp.setattr(ri, "_DL_RETRY_WAIT", 7)
-    monkeypatch.setattr(time, "sleep", waits.append)
+    own_sleep(waits.append)      # 只认本线程（原因见 conftest）
     cert = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Missing Authority " \
            "Key Identifier (_ssl.c:1082)"
     a, b = "https://gh-proxy.com/x.zip", "https://github.com/x.zip"
@@ -2326,21 +2425,26 @@ def test_build_guard_requires_docenv_and_offline_entry_fills_in_the_three():
     assert "_ensure_doc_tools_cached(kinds)" in b.split("def offline_main", 1)[1]
 
 
-def test_frontend_auto_prepares_doc_tools_only_in_source_form():
+def test_frontend_asks_the_backend_to_start_and_holds_no_kind_list():
+    """小白化（2026-12-05 用户令：所有资源首启自动装）：前端不再有两条自己列名单的
+    自动安装链（核心四项、文档五项），也不再判「安装包形态不装文档工具」——装什么、
+    哪个形态装哪些，全在后端的计划里（catalog.auto_order：安装包形态不含 pydeps /
+    docenv / qpdf，见 tests/test_res_prepare.py）。前端只做两件事：请后端开始这一轮、
+    跟随它。行为由 tests/js/res-follow.test.mjs 测，这里钉调用点与「名单不许回来」。"""
     r = _web("res/resources.js")
-    assert "var DOC_AUTO_KINDS = ['docenv', 'qpdf', 'pandoc', 'poppler', 'libreoffice']" in r
-    body = r[r.index("function autoInstallDoc(st)"):][:900]
-    assert "if (!st || !st.doc_auto) return _resNone();" in body  # 安装包形态不触发
-    # 用户点过「忽略」的不自动装（与四项同一规则）
-    assert "ignored.indexOf(it.kind) < 0" in body
-    assert "var model = _resBarModel(miss, _resDocBusy);" in r
-    assert "正在自动准备文档工具" in r
-    # 打开工具时与每次任务结束都经同一个串行入口（四项优先，四项没有可装的才轮到
-    # 文档工具）。行为由 tests/js/res-follow.test.mjs 测，这里只钉两个调用点都在
-    assert "return _resAutoChain(st);" in r[r.index("function boot()"):][:600]
+    for gone in ("AUTO_KINDS", "DOC_AUTO_KINDS", "autoInstallDoc", "_resAutoChain", "_resDocBusy"):
+        assert gone not in r, gone
+    boot = r[r.index("function boot()"):][:600]
+    assert "return autoStart();" in boot                     # 打开工具时经这一个入口
+    auto = r[r.index("function autoStart()"):]
+    # 请后端开始，不带任何资源名；带 auto 标记——后端据它识别「这是打开工具时自动发起的、
+    # 不是用户点的按钮」，据此过「开关 / 暂停 / 真应用实例」三道门（门只在后端）
+    assert "body: JSON.stringify({ action: 'start', auto: true })" in auto
+    assert "var model = _resBarModel(miss, _resAutoBusy);" in r
+    assert "正在自动准备运行环境" in r
     ended = r[r.index("function _resTaskEnded(s, o)"):]
-    # 收尾先刷新状态、读不到就补画红条，然后经同一个串行入口接着看（对抗审后改的写法）
-    assert "resRefresh().then(function (st) { if (!st) repaint(); return _resAutoChain(st); })" in ended
+    # 收尾先刷新状态、读不到就补画红条；不再在这里自己接着发起下一轮
+    assert "resRefresh().then(function (st) { if (!st) repaint(); })" in ended
 
 
 # =====================================================================

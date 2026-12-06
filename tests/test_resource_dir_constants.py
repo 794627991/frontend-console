@@ -27,7 +27,8 @@ if ROOT not in sys.path:
 
 import src.app_state as st  # noqa: E402
 
-NAMES = ["WEB_DIR", "ICO_DIR", "VENDOR_DIR", "SKILLS_DIR", "DOCENV_DIR", "OFFLINE_DIR"]
+NAMES = ["WEB_DIR", "ICO_DIR", "VENDOR_DIR", "SKILLS_DIR", "DOCENV_DIR", "OFFLINE_DIR",
+         "RUNTIME_DIR"]
 
 
 def test_constants_point_at_real_dirs_in_source_form():
@@ -64,7 +65,7 @@ def test_constants_follow_meipass_in_frozen_form():
     import shutil
     fake = os.path.join(ROOT, ".temp", "_fake_meipass")
     exe_dir = os.path.join(ROOT, ".temp", "_fake_exe_dir")
-    for sub in ("web", "ico", "vendor", "skills", "docenv", "offline_assets"):
+    for sub in ("web", "ico", "vendor", "skills", "docenv", "offline_assets", "runtime"):
         os.makedirs(os.path.join(fake, sub), exist_ok=True)
     os.makedirs(exe_dir, exist_ok=True)
     assert os.path.normcase(fake) != os.path.normcase(ROOT), "假容器不能是源码根"
@@ -115,7 +116,7 @@ def test_constants_follow_meipass_in_frozen_form():
             "%s 不得由 APP_DIR 派生——那是 exe 所在目录（a594）：%s" % (n, line))
 
 
-_TARGET_DIRS = ("vendor", "skills", "docenv", "web", "ico", "offline_assets")
+_TARGET_DIRS = ("vendor", "skills", "docenv", "web", "ico", "offline_assets", "runtime")
 # 豁免文件：构建期 / 启动期脚本。它们本来就在源码树上跑，不随打包形态变化；
 # 也有的是**故意**要拿源码根（例如 build.py 从项目根往下推 dist/）。
 _EXEMPT = {

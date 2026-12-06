@@ -9,19 +9,24 @@
 
 本文件只测纯函数（容量判定 / 模型名对齐），不起进程、不读写用户 settings。
 """
+import io
+import json
+import math
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.harness import session as S  # noqa: E402
+from src.harness import launch_cfg as LC  # noqa: E402
 
 
 class _FakeSession:
     def __init__(self, scheme=None, model=None, live_model=None,
-                 last_result=None, model_origin=None):
+                 last_result=None, model_origin=None, conn=None):
         self.scheme = scheme
         self.model = model
+        self.conn = conn
         self.live_model = live_model
         self.last_result = last_result
         self.model_origin = model_origin
@@ -81,47 +86,104 @@ def test_block_message_mentions_ways_out():
     assert isinstance(msg, str)
     for kw in ("/compact", "/rescue", "新建会话"):
         assert kw in msg
-    assert "439K" in msg          # 450000 / 1024
+    assert "450K" in msg          # 已用 450000 tokens
     assert "256K" in msg          # 当前方案窗口
 
 
-# ------------------------------------------------------- 模型名跨方案对齐
-def test_reconcile_swaps_foreign_model(monkeypatch):
-    """旧网关私有模型名（glm-*）切到新方案（DeepSeek-*）必须回落默认。"""
+def test_block_message_writes_the_window_as_a_regular_size():
+    """窗口写成常规档位（用户令 2026-12-06：常规大小是 256K / 500K / 1M）。
+
+    各家报窗口的进位不统一（智谱 / DeepSeek 报 1000000，豆包 1024000，Kimi 1048576），原来
+    按 // 1024 换算，1M 的模型在文案里成了 977K / 1000K，256000 成了 250K。"""
+    s = _FakeSession(scheme="智谱", model="glm-5.4", conn="智谱")
+    used = 1_040_000          # 1M 窗口的 97% 安全线约 1017K，放不下
+    for win, tag in ((1000000, "1M"), (1024000, "1M"), (1048576, "1M"),
+                     (256000, "256K"), (262144, "256K"), (500000, "500K")):
+        msg = S._scheme_capacity_block(s, used, win)
+        assert ("的 %s 窗口" % tag) in msg, msg
+        assert "977K" not in msg and "1000K" not in msg and "250K" not in msg, msg
+    # 已用量也按同一套写：整十进制的不折算成 1024 进位
+    assert "约 990K" in S._scheme_capacity_block(s, 990_000, 1000000)
+
+
+# ------------------------------------------- 会话模型自带方案（多方案并存）
+# 用户令（2026-12-06）：多个会话各用各家；会话的模型自带方案。于是「把会话模型对齐到
+# 当前方案」这件事整个退役——只剩一种情况必须动模型：它所属的方案被删了。
+_TABLE = {
+    "智谱": {"name": "智谱", "settings": {"env": {"ANTHROPIC_MODEL": "glm-4.6"}}},
+    "DeepSeek": {"name": "DeepSeek", "settings": {"env": {
+        "ANTHROPIC_MODEL": "DeepSeek-V4.1-Flash"}}},
+}
+
+
+def _table(monkeypatch, table=None, active="DeepSeek"):
+    table = _TABLE if table is None else table
+    monkeypatch.setattr(LC, "find_profile", lambda name, cached=False: (table or {}).get(name))
+    monkeypatch.setattr(LC, "active_name", lambda cached=False: active)
+
+
+def test_setting_another_profile_as_default_leaves_the_session_model_alone(monkeypatch):
+    """「设为默认」不再改写已有会话的模型。原实现在这时把不在「当前方案」模型表里的
+    名字强切成默认模型——那是全局只有一家的时代的逻辑。"""
+    _table(monkeypatch)
     monkeypatch.setattr(S, "available_models",
-                        lambda: {"models": ["DeepSeek-V4.1-Flash", "DeepSeek-V4.1"],
+                        lambda: {"models": ["DeepSeek-V4.1-Flash"],
                                  "default": "DeepSeek-V4.1-Flash"})
-    s = _FakeSession(model="glm-4.6", live_model="glm-4.6-x",
+    s = _FakeSession(model="glm-4.6", conn="智谱", live_model="glm-4.6-x",
                      last_result={"usage": {"input_tokens": 1}})
-    old = S._reconcile_model_with_live(s)
-    assert old == "glm-4.6"
-    assert s.model == "DeepSeek-V4.1-Flash"
+    assert S._reconcile_model_with_live(s) is None
+    assert s.model == "glm-4.6"            # 别家成了默认，这个会话照旧用自己的模型
+    assert s.live_model == "glm-4.6-x"
+    assert s.last_result == {"usage": {"input_tokens": 1}}
+
+
+def test_a_deleted_profile_sends_the_session_back_to_the_default(monkeypatch):
+    """会话用的方案被删了：那个端点再也找不到，回落默认方案的默认模型并清掉 conn。"""
+    _table(monkeypatch, {"DeepSeek": _TABLE["DeepSeek"]})       # 「智谱」已不在表里
+    s = _FakeSession(model="glm-4.6", conn="智谱", live_model="glm-4.6-x",
+                     last_result={"usage": {"input_tokens": 1}})
+    assert S._reconcile_model_with_live(s) == "glm-4.6"
+    assert s.model == "DeepSeek-V4.1-Flash" and s.conn is None
     assert s.live_model is None        # 旧实报作废
     assert s.last_result is None       # 旧窗口/用量口径作废
+    assert s.model_origin == "scheme"
+
+
+def test_a_deleted_profile_keeps_a_model_the_default_also_has(monkeypatch):
+    """旧模型名恰好在默认方案的模型表里就留着——同名可用，不该无谓切换。"""
+    _table(monkeypatch, {"DeepSeek": {"name": "DeepSeek", "settings": {"env": {
+        "ANTHROPIC_MODEL": "DeepSeek-V4.1-Flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-4.6"}}}})
+    s = _FakeSession(model="glm-4.6", conn="智谱")
+    assert S._reconcile_model_with_live(s) is None
+    assert s.model == "glm-4.6" and s.conn is None
 
 
 def test_reconcile_keeps_compatible_model(monkeypatch):
-    """模型名在新方案映射里存在 → 不动（同名跨网关可用）。"""
-    monkeypatch.setattr(S, "available_models",
-                        lambda: {"models": ["m-a", "m-b"], "default": "m-a"})
-    s = _FakeSession(model="m-b")
+    """会话的方案还在 → 不动（哪怕别家成了默认）。"""
+    _table(monkeypatch)
+    s = _FakeSession(model="glm-4.6", conn="智谱")
     assert S._reconcile_model_with_live(s) is None
-    assert s.model == "m-b"
+    assert s.model == "glm-4.6" and s.conn == "智谱"
+
+
+def test_a_default_profile_session_is_never_touched(monkeypatch):
+    """conn 为空 = 默认方案：不管默认方案换成谁都不动它。"""
+    _table(monkeypatch)
+    s = _FakeSession(model=None, conn=None)
+    assert S._reconcile_model_with_live(s) is None
+    assert s.model is None and s.conn is None
 
 
 def test_reconcile_noop_when_unknown(monkeypatch):
-    """读不到模型列表 / 会话无模型 → 不动（fail-open）。"""
-    monkeypatch.setattr(S, "available_models",
-                        lambda: {"models": [], "default": None})
-    s = _FakeSession(model="glm-4.6")
-    assert S._reconcile_model_with_live(s) is None
-    assert s.model == "glm-4.6"
+    """方案表读不出来 → 不动（fail-open）：不能因为探测失败把用户手选的模型换掉。"""
 
-    s2 = _FakeSession(model=None)
-    monkeypatch.setattr(S, "available_models",
-                        lambda: {"models": ["m"], "default": "m"})
-    assert S._reconcile_model_with_live(s2) is None
-    assert s2.model is None
+    def boom(name, cached=False):
+        raise RuntimeError("table unreadable")
+    monkeypatch.setattr(LC, "find_profile", boom)
+    s = _FakeSession(model="glm-4.6", conn="智谱")
+    assert S._reconcile_model_with_live(s) is None
+    assert s.model == "glm-4.6" and s.conn == "智谱"
 
 
 # --------------------------------------------- 与既有超窗守卫的口径一致性
@@ -155,33 +217,231 @@ def test_live_window_prefers_settings_then_1m(monkeypatch):
     assert S.live_ctx_window(_FakeSession()) == S._CTX_WINDOW_1M
 
 
-def test_reconcile_respects_force(monkeypatch):
-    """同方案内改配置（force=False）不动用户手选模型（审计 P2-6）。"""
-    monkeypatch.setattr(S, "available_models",
-                        lambda: {"models": ["new-a"], "default": "new-a"})
-    s = _FakeSession(model="handpicked", model_origin="user")
-    assert S._reconcile_model_with_live(s, force=False) is None
-    assert s.model == "handpicked"           # 用户手选被保留
-    # 真换方案（force=True）才强切，否则新网关 400 model not found
-    assert S._reconcile_model_with_live(s, force=True) == "handpicked"
-    assert s.model == "new-a"
-    assert s.model_origin == "scheme"
+# ------------------------------------------- 窗口按会话自己的模型算（多方案并存）
+_KIMI = {"name": "Kimi", "settings": {"env": {"ANTHROPIC_MODEL": "kimi-k3"}},
+         "models": [{"id": "kimi-k3", "ctx": 1048576, "vision": True},
+                    {"id": "kimi-k2.6", "ctx": 262144, "vision": True}]}
+
+
+def test_live_window_prefers_the_sessions_own_model(monkeypatch):
+    """多个会话各用各家各模型：全局 settings 里的窗口键只代表默认方案，账本必须按
+    会话自己那个模型的窗口算（按模型下发、与进程实际拿到的一致）。"""
+    monkeypatch.setattr(S, "_read_live_env",
+                        lambda: {"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1000000"})
+
+    class _S(_FakeSession):
+        def _session_profile(self, cached=True):
+            return _KIMI
+    small = _S(model="kimi-k2.6", conn="Kimi")       # 这家的小窗口模型
+    big = _S(model="kimi-k3", conn="Kimi")
+    assert S._session_model_window(small) == 262144
+    assert S.live_ctx_window(small) == 262144      # 不是全局那把 1M
+    assert S.live_ctx_window(big) == S._CTX_WINDOW_1M == LC.CLI_WINDOW_MAX   # 也不是实报的旧窗口；表里的 1048576 压到 CLI 的上限
+    assert S._session_ctx_window(small) == 262144  # 圆环分母同源
+    assert S.live_ctx_window() == 1000000          # 不传会话：仍是全局（原行为）
+
+
+def test_live_window_without_a_profile_keeps_the_old_chain(monkeypatch):
+    """没有方案（从没建过方案、直接手填 settings 的机器）：原来的链一个字不变。"""
+    monkeypatch.setattr(S, "_read_live_env", lambda: {})
+    s = _FakeSession(last_result={"modelUsage": {"m": {"contextWindow": 1_000_000}}})
+    assert S._session_model_window(s) == 0         # 没有方案 → 交给原来的链
+    assert S.live_ctx_window(s) == 1_000_000
+
+
+def test_window_of_meta_follows_the_sessions_own_model(monkeypatch):
+    """会话列表里不在内存的会话按档案算窗口：conn + model。"""
+    monkeypatch.setattr(LC, "find_profile", lambda name, cached=False: _KIMI if name == "Kimi" else None)
+    monkeypatch.setattr(LC, "active_name", lambda cached=False: "Kimi")
+    assert LC.window_of_meta({"conn": "Kimi", "model": "kimi-k2.6"}) == 262144
+    assert LC.window_of_meta({"conn": "Kimi"}) == LC.CLI_WINDOW_MAX   # 没选模型 = 方案默认（1048576 压到 CLI 的上限）
+    assert LC.window_of_meta({"model": "kimi-k2.6"}) == 262144      # conn 空 = 默认方案
+    assert LC.window_of_meta({"conn": "没有的方案"}) == 0
+
+
+def test_block_message_names_the_model_not_the_profile(monkeypatch):
+    """拦截文案点名会话自己的模型与窗口（用户定调：方案名对使用者无意义）。"""
+    s = _FakeSession(scheme="智谱", model="kimi-k2.6", conn="Kimi")
+    msg = S._scheme_capacity_block(s, 450_000, 262_144)
+    assert "kimi-k2.6" in msg and "智谱" not in msg and "256K" in msg
 
 
 def test_ctx_used_source_is_lastresult_without_jsonl():
-    """无 jsonl 时 _session_ctx_used 走 last_result 兜底并打来源标记（P2-4）。
+    """无 jsonl 时 _session_ctx_used 走实时链兜底并打来源标记（P2-4）。
 
     a591：原测试名是 test_ctx_source_marked_jsonl（说 jsonl），断言却只覆盖
     lastResult 兜底——名字与断言货不对板。改名如实，并补一条 jsonl 分支。
+    2026-12-06（用户实锤「容量卡 1.0M/1M（96%）假满」）：兜底值改读 ctx_used_live
+    （最近一次主链请求的输入侧），不再读 result.usage——那是整回合各次请求的
+    累加值。下面 result.usage 给的是**没超窗**的累加值：旧实现会把它当已用量返回。
     """
-    s = _FakeSession(last_result={"usage": {"input_tokens": 5000},
-                                  "modelUsage": {"m": {"contextWindow": 262_144}}})
+    s = _FakeSession(last_result={
+        "usage": {"input_tokens": 968000, "cache_read_input_tokens": 0},
+        "modelUsage": {"m": {"contextWindow": 1_000_000}}})
+    s.ctx_used_live = 507821
     s.session_id = "nonexistent-sid-for-test"
     s._ctx_used_source = "none"
     used, _w, _c = S._session_ctx_used(s)
-    # 无 jsonl 时只能走 last_result 兜底，来源标 lastResult
+    # 无 jsonl 时只能走实时链兜底，来源标 lastResult
     assert s._ctx_used_source == "lastResult"
-    assert used == 5000
+    assert used == 507821
+    assert _w == 1_000_000            # last_result 只贡献窗口
+
+
+def test_turn_total_over_window_is_still_zeroed_as_bad_data():
+    """a255 的防线保留：兜底读数超过历史最大实报窗口 → 判坏归零。"""
+    s = _FakeSession(last_result={"modelUsage": {"m": {"contextWindow": 1_000_000}}})
+    s.ctx_used_live = 1_300_000
+    s.session_id = "nonexistent-sid-for-test"
+    s._ctx_used_source = "none"
+    used, _w, _c = S._session_ctx_used(s)
+    assert used == 0 and s._ctx_used_source == "none"
+
+
+def test_live_ctx_used_reads_the_live_reading_only():
+    """_live_ctx_used 只读 ctx_used_live：没有、None、非正数、脏值都是 0。"""
+    assert S._live_ctx_used(_FakeSession()) == 0
+    assert S._live_ctx_used(None) == 0
+    s = _FakeSession()
+    s.ctx_used_live = 507821
+    assert S._live_ctx_used(s) == 507821
+    for bad in (None, 0, -5, "abc", ""):
+        s.ctx_used_live = bad
+        assert S._live_ctx_used(s) == 0, bad
+    s.ctx_used_live = "507821"
+    assert S._live_ctx_used(s) == 507821
+
+
+def test_track_ctx_usage_takes_main_chain_request_input_side():
+    """随流记 ctx_used_live（2026-12-06 容量卡假满的根因修复）。
+
+    主链 assistant 行取**这次请求**的输入侧；子代理镜像行不算；result 帧的 usage
+    是整回合累加值，不碰读数；自动压缩开始才清零。"""
+    track = S.HarnessSession._track_ctx_usage
+    s = _FakeSession()
+    track(s, {"type": "assistant", "message": {"usage": {
+        "input_tokens": 7, "cache_read_input_tokens": 500000,
+        "cache_creation_input_tokens": 814, "output_tokens": 99}}})
+    assert s.ctx_used_live == 500821
+    # 同一回合的 result 帧：累加值不进读数
+    track(s, {"type": "result", "usage": {"input_tokens": 1001642}})
+    assert s.ctx_used_live == 500821
+    # 子代理镜像行（三种标记任一）不算
+    for mirror in ({"parent_tool_use_id": "tu1"}, {"isSidechain": True}, {"isMeta": True}):
+        row = {"type": "assistant", "message": {"usage": {"input_tokens": 123456}}}
+        row.update(mirror)
+        track(s, row)
+        assert s.ctx_used_live == 500821, mirror
+    # message 缺失 / 旧形态 / usage 脏：不改读数、不抛
+    track(s, {"type": "assistant"})
+    track(s, {"type": "assistant", "message": "legacy"})
+    track(s, {"type": "assistant", "message": {"usage": "bad"}})
+    assert s.ctx_used_live == 500821
+    # 别的 system 状态不动读数；自动压缩开始才清零
+    track(s, {"type": "system", "subtype": "status", "status": "requesting"})
+    assert s.ctx_used_live == 500821
+    track(s, {"type": "system", "subtype": "status", "status": "compacting"})
+    assert s.ctx_used_live == 0
+
+
+def test_invalidate_ctx_usage_clears_reading_and_report():
+    """回退 / 超窗救援之后：网关实报与实时读数一并作废。"""
+    s = _FakeSession(last_result={"usage": {"input_tokens": 5}})
+    s.ctx_used_live = 5000
+    S.HarnessSession.invalidate_ctx_usage(s)
+    assert s.last_result is None and s.ctx_used_live == 0
+
+
+class _Scripted:
+    """假的 CLI 子进程 stdout：按剧本逐行吐 stream-json；产出第 i 行**之前**先执行
+    挂在那一步的动作（在循环里观察中间读数）。"""
+
+    def __init__(self, rows, before=None):
+        self.rows = [(json.dumps(r) + "\n").encode("utf-8") for r in rows]
+        self.before, self.i = before or {}, 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.i >= len(self.rows):
+            raise StopIteration
+        act = self.before.get(self.i)
+        if act:
+            act()
+        row = self.rows[self.i]
+        self.i += 1
+        return row
+
+
+def test_the_real_event_loop_tracks_ctx_usage(tmp_path, monkeypatch):
+    """事件循环本身（_reader_loop）真跑一遍——循环里那一行调用不是只存在于 AST 里。
+
+    一个回合的剧本：待机 init → 请求一（输入 507620）→ 请求二（输入 507821）→ 子代理
+    镜像行（999999，不算）→ 自动压缩开始 → result（整回合累加 1015441）。循环记下的
+    必须是最后一次主链请求的输入侧；镜像行与 result 的累加值都不进读数；压缩开始才
+    清零。镜像行排在最后一次主链请求**之后**——排在前面会被后面的请求覆盖，过滤删掉
+    了也照样绿（变异自检抓到过）。"""
+    import threading
+    import types
+    import src.harness.session as hs
+
+    s = S.HarnessSession.__new__(S.HarnessSession)
+    s.sid, s.session_id, s.cwd = "sid-ctx", "sess-ctx", str(tmp_path)
+    s.alive, s.busy, s._busy_lock = True, False, threading.RLock()
+    s.live_model, s.last_result, s.scheme, s.ctx_used_live = None, None, None, 0
+    s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
+    s._init_n = 0
+    noop = lambda *a, **k: None      # noqa: E731
+    # 循环体里有副作用的外围方法（落元数据、推进度、审计、文档监视、取证日志）空转；
+    # 事件循环与 _track_ctx_usage 是线上那一份
+    for name in ("sync_meta", "_turn_start", "_turn_end", "_audit_settle", "_audit_tally",
+                 "_check_peer_lines", "_emit_task_mirror", "bg_in_flight_clear",
+                 "_doc_watch_tool_use", "_doc_watch_result", "_doc_watch_tool_result"):
+        monkeypatch.setattr(s, name, noop, raising=False)
+    monkeypatch.setattr(s, "emit", noop, raising=False)
+    monkeypatch.setattr(hs, "_trace_append", noop)
+
+    marks = []
+    rows = [
+        {"type": "system", "subtype": "init", "session_id": "sess-ctx"},
+        {"type": "assistant", "message": {"model": "m", "usage": {"input_tokens": 507620},
+                                          "content": [{"type": "text", "text": "看一眼"}]}},
+        {"type": "assistant", "message": {"model": "m", "usage": {"input_tokens": 507821},
+                                          "content": [{"type": "text", "text": "好了"}]}},
+        {"type": "assistant", "isSidechain": True,
+         "message": {"model": "m", "usage": {"input_tokens": 999999}, "content": []}},
+        {"type": "system", "subtype": "status", "status": "compacting"},
+        {"type": "result", "subtype": "success", "session_id": "sess-ctx",
+         "usage": {"input_tokens": 1015441}},
+    ]
+    s._proc = types.SimpleNamespace(
+        stdout=_Scripted(rows, before={4: lambda: marks.append(s.ctx_used_live),
+                                       5: lambda: marks.append(s.ctx_used_live)}),
+        stderr=io.BytesIO(b""), poll=lambda: 0)
+    s._reader_loop()
+    assert s.last_result and s.last_result["type"] == "result", "循环要跑完整个剧本"
+    assert marks == [507821, 0], (
+        "压缩开始前应是最后一次主链请求的输入侧 507821（子代理镜像行 999999 不算），"
+        "压缩开始后清零；实际 %r" % marks)
+    assert s.ctx_used_live == 0
+    assert S._live_ctx_used(s) == 0
+
+
+def test_rewind_and_rescue_routes_drop_the_live_reading():
+    """回退 / 超窗救援两处都必须走 invalidate_ctx_usage（读数与实报一并作废），不许
+    再只清 last_result——那会把实时读数留在内存里，当的还是被改写前的上下文。
+    救援路由要先有真实转写才走得到这一步，这里按源码钉；回退另有行为用例。"""
+    import ast
+    p = os.path.join(os.path.dirname(S.__file__), "routes.py")
+    with open(p, "r", encoding="utf-8-sig") as f:
+        src = f.read()
+    bodies = {n.name: ast.get_source_segment(src, n)
+              for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)}
+    for name in ("harness_rewind", "harness_rescue"):
+        body = bodies[name]
+        assert "s.invalidate_ctx_usage()" in body, name
+        assert "s.last_result = None" not in body, name
 
 
 def test_window_hwm_not_reset_by_smaller_report():
@@ -296,54 +556,62 @@ def test_skip_capacity_bypasses_verdict_at_call_site():
     assert fn(None, "sid", False) is False
 
 
-# ------------------------------------------------ 方案徽章按窗口大小判定
-def _badge_risky(scheme_window, cur_window):
-    """与 web/js/harness/sessions.js::_hgSchemeBadge 同判据：
-    只在「会话窗口 > 当前方案窗口」时才算风险（切小窗才有超窗可能）。"""
-    sw = int(scheme_window or 0)
-    cw = int(cur_window or 0)
-    return sw > 0 and cw > 0 and sw > cw
+# ------------------------------------------------ 会话卡徽章：已用量接近窗口才预警
+# 多方案并存（用户令 2026-12-06）：窗口是每个会话自己的模型的属性，没有「当前方案窗口」
+# 可比——原来「会话窗口 > 当前方案窗口」标橙 ⇄ 的判据整个退役。判据的真身是
+# web/js/harness/base.js 的 _hgBadgeNear（行为由 tests/js/model-menu.test.mjs 直接测），这里
+# 钉的是调用处的契约：判据挪了地方、取值链变了，本测试必须红。
+def _badge_near(used, win, base=None):
+    # 预警线随窗口档位走（model_table.warn_pct）；取整口径与圆环一致：百分比先四舍五入再比。
+    # base = 方案自己设的压缩阈值（会话列表随每项下发的 compactPct；None = 默认档 90）
+    return used > 0 and win > 0 and math.floor(used / win * 100 + 0.5) >= LC.warn_pct(win, base)
 
 
-def test_same_window_schemes_not_flagged():
-    """用户实锤：lanzi 与 lanzi-qiu 都是 500K，互切不该标红。"""
-    assert _badge_risky(500_000, 500_000) is False
+def test_badge_warns_before_the_compact_line():
+    """预警线在压缩线前面：到了压缩线 CLI 就自动压缩了，那时再预警没有意义。
+    大窗口档的预警线是八成；128K 档的压缩线被 Claude Code 封顶在 74.8%，预警线跟着下移到 69%
+    ——不然用量在预警亮起之前就被压缩归零（对抗审计 2026-12-06）。"""
+    W = 262_144
+    assert _badge_near(W, W) is True                     # 满了
+    assert _badge_near(208_405, W) is True               # 79.5%：四舍五入到 80，与圆环同档
+    assert _badge_near(208_403, W) is False              # 线下一点
+    assert _badge_near(250_000, 1_000_000) is False     # 小会话在大窗口里：不预警
+    assert _badge_near(int(W * 0.9) - 1, W) is True     # 压缩线下方一点：早该预警了
+    S = 131_072                                          # 128K 档
+    assert _badge_near(89_000, S) is False and _badge_near(91_000, S) is True
+    assert _badge_near(LC.compact_line(S, LC.compact_pct(S)), S) is True   # 压缩线本身：早就预警了
+    # 方案自己设了压缩阈值：压缩线落在那个阈值上，预警线跟着落到它前面 5 个点（收尾审计 2026-12-06）
+    assert LC.warn_pct(W, 75) == 70
+    assert _badge_near(184_000, W, 75) is True and _badge_near(180_000, W, 75) is False
+    assert _badge_near(184_000, W) is False                 # 同样的用量在默认阈值下还没到线
 
 
-def test_larger_session_window_flagged():
-    """会话来自 1M 方案、当前是 500K 方案 → 有超窗风险，标红。"""
-    assert _badge_risky(1_000_000, 500_000) is True
-
-
-def test_smaller_session_window_not_flagged():
-    """会话 500K、当前 1M → 容量只增，不该标红。"""
-    assert _badge_risky(500_000, 1_000_000) is False
-
-
-def test_unknown_window_not_flagged():
-    """窗口未知（方案列表读不到）→ 不标红（不制造噪音）。"""
-    assert _badge_risky(0, 500_000) is False
-    assert _badge_risky(500_000, 0) is False
+def test_badge_never_warns_without_evidence():
+    """读不到已用量或窗口 → 不预警（不制造无依据的标记）。"""
+    assert _badge_near(0, 262_144) is False
+    assert _badge_near(1000, 0) is False
 
 
 def test_badge_criteria_contract_with_js():
-    """a623R（审计 #3）：_badge_risky 是 web/js/harness/sessions.js 判据的
-    Python 手抄副本——上面 4 条测试只测副本，JS 改坏测试照绿（同义反复，
-    a613 清过的假断言物种）。这里对 JS 判据源码做**契约断言**：判据行或
-    ctxWindow 取值链被改动时本测试必须红，逼人同步两处。"""
-    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                     "web", "js", "harness", "sessions.js")
-    with open(p, encoding="utf-8") as f:
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "web", "js", "harness", "sessions.js"), encoding="utf-8") as f:
         src = f.read()
-    # 判据行（改判据必须同步 _badge_risky 与本断言）
-    assert "const risky = sw > 0 && cw > 0 && sw > cw;" in src, \
-        "sessions.js 的 risky 判据变了——同步 web 判据、_badge_risky 和本契约"
-    # 会话窗口取值链：后端算好的实际生效窗口优先，schemeWindow 兜底
+    # 预警判据：调 base.js 的 _hgBadgeNear（改判据必须同步 _badge_near 与 node 那份行为测试）；
+    # 第三个参数 = 方案自己设的压缩阈值（会话列表随每项下发的 compactPct，没有就是默认档）
+    assert "const near = _hgBadgeNear(used, sw, s.compactPct);" in src, \
+        "sessions.js 的预警判据变了——同步 _badge_near 与 tests/js/model-menu.test.mjs"
+    # 会话窗口取值链：后端算好的实际生效窗口（会话自己那个模型的）优先，schemeWindow 兜底
     assert "Number(s.ctxWindow) || Number(s.schemeWindow)" in src, \
-        "sessions.js 的 ctxWindow 取值链变了——同步 _badge_risky 语义与本契约"
-    # 当前方案窗口来源（a623R 复审补钉）：_badge_risky 的 cw 语义锚在这行
-    assert "const cw = Number(_HG.schemeWindow) || 0;" in src, \
-        "sessions.js 的 cw 取值变了——同步 _badge_risky 语义与本契约"
+        "sessions.js 的 ctxWindow 取值链变了——同步 _badge_near 语义与本契约"
+    # 已用量：后端随会话列表下发的便宜读数
+    assert "const used = Number(s.ctxUsed) || 0;" in src, \
+        "sessions.js 的已用量取值变了——同步 _badge_near 语义与本契约"
+    # 不许再拿「当前方案窗口」来比——多家会话各用各家，那个对比没有意义
+    assert "Number(_HG.schemeWindow)" not in src, "会话卡徽章不该再对比当前方案窗口"
+    with open(os.path.join(root, "web", "js", "harness", "base.js"), encoding="utf-8") as f:
+        base = f.read()
+    assert "return used > 0 && win > 0 && Math.round(used / win * 100) >= _hgWarnPct(win, base);" in base, \
+        "base.js 的 _hgBadgeNear 判据变了——同步 _badge_near 与 tests/js/model-menu.test.mjs"
 
 
 def test_profile_ctx_window_reads_snapshot():

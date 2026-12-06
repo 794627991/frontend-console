@@ -17,7 +17,10 @@ import { onUiAction } from '../core/sense.js';
 import { _mdPvSetTheme, _mdPvTheme, openFileSmart } from '../editor/editor.js';
 import { NavJump } from '../editor/nav.js';
 import { ResPanel } from '../res/resources.js';
+import { mountAutoPrepare } from '../res/auto-prepare.js';
 import { FC_UPDATE } from './updater-ui.js';
+import { mountConnectWizard, nudgeIfNotConnected } from './api-connect.js';
+import { mountProfileModels } from './profile-models.js';
 import { DL } from '../net/downloads.js';
 function _ddFmtSize(n) {
   if (n >= 1024 * 1024 * 1024) return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
@@ -832,6 +835,10 @@ function _stNoGpuCard(pane) {
 
 // 外部依赖分区的界面代际计数：设置页每显示一次这个分区，界面就整体重建一次
 let _rsGen = 0;
+// 这个分区此刻是不是「当前那一个安装任务」的跟随者（进度条与日志在跟着它刷新）。
+// 自动准备的状态卡发现任务开始后要接上进度；而已经在跟随时再调一次 follow，日志会
+// 从头重放一遍（新跟随者一接管就从头投递），所以先问它
+let _rsFollowing = false;
 
 // ---- 外部依赖安装（v4.1）：运行时依赖检测 + 离线资源包一键装 ----
 // 数据源只有 /api/resources/status（manifest 由后端 MANIFEST 注入，前端
@@ -844,7 +851,8 @@ async function _stRenderResourcesPane(pane) {
   pane.innerHTML = `
     <div class="dd-body">
       <div class="dd-label">外部依赖安装</div>
-      <div class="dd-sub">用离线资源包（.fcpk）一键安装/重装运行环境。已有 Claude 配置（Token/settings）不受影响。</div>
+      <div class="dd-sub">正常情况下不用管：打开工具时会自动把缺少的组件装好，进度在下面的「运行环境自动准备」里。再往下是手动安装 / 重装与下载源的设置；已有的 AI 配置不受影响。</div>
+      <div class="dd-cur" id="rsAuto" style="margin-top:12px;"></div>
 
       <div class="dd-cur" style="margin-top:12px;">
         <div class="dd-label">资源包</div>
@@ -1228,6 +1236,7 @@ async function _stRenderResourcesPane(pane) {
     // 记下自己属于哪一代界面：分区每重建一次 _rsGen 就 +1，旧代的回调从此静默
     const myGen = _rsGen;
     const alive = () => myGen === _rsGen && !!$q('#rsGo');
+    _rsFollowing = true;          // 这套回调只会交给一次跟随：交出去时它就是在场的那一个
     // DOM 更新一律「现查 + 判空」：安装中切到别的设置分区时 #stPane 被整体替换
     // （全审 N2 实锤：回调里 .style 抛 TypeError，该轮 .then 中断，轮询空转不收尾）
     return {
@@ -1275,12 +1284,15 @@ async function _stRenderResourcesPane(pane) {
           // 「代变了」直接 return，而那正是没人接管的窗口（alive 本来就含「代没变」）
           // lost：与任务的连接断了（后端重启、一次非 JSON 响应），不是任务失败——
           // 任务多半还在后台跑，不能说成「安装失败」
+          _rsFollowing = false;
           const lost = !!r.lost;
           const lostMsg = '与安装任务的连接中断了，任务可能仍在后台进行（稍后重开设置页可接回进度）';
+          // 无网跳过的那一轮（自动准备）：后端报 ok 但什么都没装——不说「完成」，只说原因
+          const doneMsg = () => (r.no_net ? (r.note || '网络不通，这次没有下载')
+                                          : (r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成'));
           if (!alive()) {
             if (r.ok)
-              showBanner(r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成',
-                         r.note ? 9000 : 4500);
+              showBanner(doneMsg(), r.note ? 9000 : 4500);
             else if (lost)
               showBanner(lostMsg, 8000, true);
             else
@@ -1300,8 +1312,7 @@ async function _stRenderResourcesPane(pane) {
           }
           if (r.ok) {
             // a333R：软项缺失不判失败，但必须如实告知（原来说"完成"盖过去了）
-            showBanner(r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成',
-                       r.note ? 9000 : 4500);
+            showBanner(doneMsg(), r.note ? 9000 : 4500);
           } else if (lost) {
             showBanner(lostMsg, 8000, true);
           } else if (r.cancelled) {
@@ -1402,6 +1413,28 @@ async function _stRenderResourcesPane(pane) {
   loadClaudeLatest();
   // 接回「当前那一个」安装任务：还在跑就续上进度与日志，刚跑完的把结果摆出来
   _rsAttach();
+  // 首启自动准备的状态卡（最上面那块）：每一项的状态与原因、下载进度、
+  // 暂停 / 继续 / 跳过 / 重试、总开关。任务开始后由它提醒本分区去跟随
+  // 任务开始后（或发现已有任务在跑）由状态卡提醒本分区去接上它。已经在跟随就不重复
+  // （新跟随者一接管，日志会从头再投递一遍）。进度条 / 日志 / 按钮状态与 _rsAttach
+  // 的「还在跑」分支一致：不管任务是从哪儿发起的，这个分区看到的都一样
+  const followTask = () => {
+    if (_rsFollowing) return;
+    const prog = $q('#rsProg'), logEl = $q('#rsLog');
+    if (!prog || !logEl) return;
+    prog.style.display = '';
+    $q('#rsProgWrap').classList.add('indeterminate');
+    $q('#rsProgBar').style.width = '100%';
+    $q('#rsProgTxt').textContent = '安装进行中…';
+    logEl.style.display = ''; logEl.innerHTML = '';
+    $q('#rsErr').style.display = 'none';
+    $q('#rsGo').dataset.busy = '1'; syncGo();
+    const cancelBtn = $q('#rsCancel');
+    if (cancelBtn) cancelBtn.style.display = '';
+    ResPanel.follow(_installUi(true));
+  };
+  const autoHost = $q('#rsAuto');
+  if (autoHost && ResPanel && ResPanel.follow) mountAutoPrepare(autoHost, { follow: followTask });
 
   // ---- claude 在线升级（a322 批3）：已装 vs npm registry 最新 ----
   async function loadClaudeLatest() {
@@ -1448,6 +1481,7 @@ async function _stRenderResourcesPane(pane) {
 // 获取模型：按 base_url+token 探测网关模型列表，成功后模型映射各档变可下拉。
 let _stApiNewMode = false;
 let _stApiModels = null;      // 探测到的模型 id 列表（datalist 下拉源）
+let _stApiModelsOpen = null;  // 多方案并存：方案卡里正展开着模型表的那个方案名（重渲后恢复展开）
 async function _stRenderApiPane(pane) {
   // 模型映射档位（v2.25 对齐 cc_switch：5 角色档 + 默认兜底，砍 Flash 档）。
   // 档位是「模型别名」：Claude Code 按档位名请求模型，这里填的是该档位在本
@@ -1462,11 +1496,16 @@ async function _stRenderApiPane(pane) {
     ['haiku','Haiku','快速轻量档。生成标题、摘要等后台小任务常走这档，填个便宜快的模型即可。'],
     ['subagent','子代理','Task 子代理会话默认使用的模型（子代理不单独指定档位时用这个）。']];
   const NEW = !!_stApiNewMode;
+  // 小白化（2026-12-05 用户令）：最前面是「连接 AI」向导——选服务商、粘贴密钥就完事；
+  // 下面原来那一整块手动表单收进「高级设置」（功能一个不少，默认收起）
   pane.innerHTML = `
     <div class="dd-body">
+      <div class="dd-cur" id="aiWizard"></div>
+      <details class="dd-cur" id="apiAdvanced"${NEW ? ' open' : ''}>
+      <summary style="cursor:pointer;font-size:11px;font-weight:600;color:var(--fg-bright);user-select:none;margin-bottom:12px;">高级设置（手动填网关地址与模型）</summary>
       <div class="dd-cur">
         <div class="dd-label" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-          <span>配置方案（整套 settings.json 快照一键切换）</span>
+          <span>配置方案（每家一套：网关、密钥与它自己的模型表）</span>
           <button class="btn ghost" id="profNew" title="新建一套配置：下方表单清空，填好保存即成新方案"
                   style="padding:3px 10px;font-size:11px;flex-shrink:0;${NEW ? 'display:none;' : ''}">＋ 新建配置</button>
         </div>
@@ -1477,7 +1516,7 @@ async function _stRenderApiPane(pane) {
           <button class="btn ghost" id="profSaveCur" title="把当前 settings.json 整份（含 Token、网关、模型映射等）存为方案"
                   style="${NEW ? 'display:none;' : ''}"><span>${ICO16.save}</span> 存当前为方案</button>
         </div>
-        <div class="dd-sub" style="margin-top:8px;">每个方案是 settings.json 的完整快照（网关不同，模型映射也不同）。切换整份替换——已开着的 Claude 会话进程不变，新会话起效。</div>
+        <div class="dd-sub" style="margin-top:8px;">每个方案是一家人工智能服务商（网关、密钥、它自己的模型表）。「设为默认」只影响终端里的 claude、机器人与没选过模型的新会话；已有会话用哪一家的哪个模型，在会话的模型菜单里选，互不影响。</div>
       </div>
       <div class="dd-cur" style="padding-top:14px;border-top:1px solid var(--border);">
         <div class="dd-label">Claude API 配置${NEW ? '<span style="color:var(--accent);">（新建中——下方已清空，填好后点「保存为新方案」）</span>' : ''}</div>
@@ -1536,7 +1575,7 @@ async function _stRenderApiPane(pane) {
             <input autocomplete="off" type="text" id="apiCompactPct" class="dd-input" spellcheck="false" placeholder="不改" style="flex:1;min-width:0;">
           </label>
         </div>
-        <div class="dd-sub" style="margin-top:6px;">压缩窗口/最大上下文 = tokens（如 200000）；压缩阈值 = 用量百分比（如 85）。这三项决定「用到多少 tokens 才自动压缩」。</div>
+        <div class="dd-sub" style="margin-top:6px;">压缩窗口 / 最大上下文 = tokens（如 200000），一般不用填：工具里的会话按每个模型的模型表定窗口，这两项只对终端里直接运行的 claude 起作用。压缩阈值 = 用到窗口的百分之几时自动压缩（如 85），留空 = 90%；终端里的 claude 由它自己换算，会略早一点。</div>
       </div>
       <div class="dd-row" style="display:flex;align-items:center;gap:10px;margin-top:14px;">
         <button class="btn primary" id="apiSaveAll">${NEW ? '<span>' + ICO16.save + '</span> 保存为新方案' : '<span>' + ICO16.save + '</span> 保存配置'}</button>
@@ -1548,6 +1587,7 @@ async function _stRenderApiPane(pane) {
         <button class="btn ghost" id="apiProvision" title="恢复 Claude 默认配置（settings 缺省项补全 + statusline 重铺 + 自带 MCP 注册/授权；已有配置不动，statusline 强制覆盖）">↺ 恢复 Claude 默认配置</button>
       </div>
       <div class="dd-note" id="apiNote"></div>
+      </details>
     </div>`;
   const tokEl = pane.querySelector('#apiTokenInput');
   const eyeEl = pane.querySelector('#apiTokenEye');
@@ -1702,6 +1742,16 @@ async function _stRenderApiPane(pane) {
     probeBtn.disabled = false;
   };
   refresh();
+  // 向导连上之后整页重渲：下面的手动表单、方案列表跟着换成新配好的值。
+  // 连接是异步的（最长约半分钟）：期间用户可能已切到别的分区、或关了设置页——那就别把
+  // 人家顶回来，下次进本分区时自然渲染新状态（向导卡的容器已不在页面上 = 本分区已经不是当前内容）
+  mountConnectWizard(pane.querySelector('#aiWizard'), {
+    onDone: (host) => {
+      _stApiNewMode = false;
+      if (host && host.isConnected === false) return;
+      _stRenderApiPane(pane);
+    },
+  });
   // v2.22：整卡保存——token/base_url/模型映射/上下文窗口一次提交（空串=不改）
   // v2.25 新建模式：保存=写 settings.json + 按方案名存为新方案，一步完成
   pane.querySelector('#apiSaveAll').onclick = async () => {
@@ -1729,21 +1779,21 @@ async function _stRenderApiPane(pane) {
           headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
         const j2 = await r2.json();
         if (!j2.ok) { showBanner('配置已写入 settings.json，但存方案失败: ' + (j2.err || ''), 6000, true); return; }
-        // v3.5.102（轻审严重1）：保存新方案后立即「应用」它——此前 active
+        // v3.5.102（轻审严重1）：保存新方案后立即把它设为默认——此前 active
         // 仍指旧方案而 settings 已是新方案内容，用户接着点普通「保存配置」
         // 会把新方案内容同步进旧方案快照（污染）。切换让 active 与 settings
         // 重新对齐，后续保存/同步全部落在新方案名下。切不动（409 未稳定
-        // 等）只提示手动应用，不算保存失败。
+        // 等）只提示手动设为默认，不算保存失败。
         const r3 = await fetch('/api/claude/profiles/apply', {method:'POST',
           headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
         let j3 = null;
         try { j3 = await r3.json(); } catch(_) {}
         _stApiNewMode = false;
         if (!j3 || !j3.ok) {
-          showBanner('新方案「' + name + '」已保存，但未能自动切换（' + ((j3 && j3.err) || '网络错误') + '）——请到方案列表手动「应用」后再做其它修改', 8000, true);
+          showBanner('新方案「' + name + '」已保存，但没能自动设为默认（' + ((j3 && j3.err) || '网络错误') + '）——请到方案列表手动点「设为默认」后再做其它修改', 8000, true);
         } else {
           if (j3.warning) showBanner(j3.warning, 9000, true);
-          showBanner('新方案「' + name + '」已保存并切换——后续保存都会同步到它', 5000);
+          showBanner('新方案「' + name + '」已保存并设为默认——之后在这里点「保存配置」都会同步到它', 5000);
         }
         _stRenderApiPane(pane);
       } catch(e) { showBanner('保存失败: ' + e, 4000, true); }
@@ -1769,23 +1819,58 @@ async function _stRenderApiPane(pane) {
   if (NEW) pane.querySelector('#apiNewCancel').onclick = () => {
     _stApiNewMode = false; _stRenderApiPane(pane);
   };
-  // ---- 配置方案：多套 TOKEN/BASE_URL 存档一键切换（v2.21）----
+  // ---- 配置方案：每家一套（v2.21 起；多方案并存 = 2026-12-06 用户令）----
+  // 「设为默认」= 原来的「应用」：把这一家写回 settings.json——终端里的 claude、机器人、
+  // 没选过模型的新会话读它。已有会话用哪一家在会话的模型菜单里选，不受这里影响。
+  // 方案卡下方可展开这一家的模型表（profile-models.js）：窗口、识图、默认模型、添加模型
   const profListEl = pane.querySelector('#profList');
+  // 收起正展开着的模型表：有未保存的修改先问，用户选了不收就返回 false（什么都不动）。
+  // 只认 _stApiModelsOpen 指着的那一个方案的盒——同一时刻只展开一张（见「模型」按钮）
+  const _pmOpenBox = () => _stApiModelsOpen
+    ? [...profListEl.querySelectorAll('[data-profbox]')]
+        .find(x => x.dataset.profbox === _stApiModelsOpen && !x.hidden) || null
+    : null;
+  const _pmCollapse = async () => {
+    const box = _pmOpenBox();
+    if (box) {
+      if (box.dataset.dirty
+          && !(await _ddConfirm('模型表有未保存的修改', '收起会丢掉刚改的内容。确定收起？', '收起'))) return false;
+      box.hidden = true; box.innerHTML = ''; delete box.dataset.dirty;
+    }
+    _stApiModelsOpen = null;
+    return true;
+  };
   const renderProfiles = async () => {
     try {
       const j = await (await fetch('/api/claude/profiles')).json();
       if (!j.ok) throw new Error(j.err || '');
+      // 展开着的模型表不重建（用户可能正在编辑）：重渲前把它从卡片里摘下来，重渲后插回
+      // 它的方案卡下——节点还是原来那个，输入的内容与事件都在。只摘正展开着的那一张
+      const keepBox = _pmOpenBox();
+      if (keepBox) keepBox.remove();
       profListEl.innerHTML = (j.profiles || []).map(p => `
-        <div title="${esc((p.token_masked || '未设 Token') + ' · ' + (p.base_url || '默认网关'))}" style="display:flex;align-items:center;gap:12px;padding:9px 12px;border:1px solid ${p.legacy ? 'var(--neon-yellow, orange);' : 'var(--border);'}border-radius:8px;${p.name === j.active ? 'border-color:var(--neon-green);' : ''}">
+        <div data-profcard="${esc(p.name)}" style="border:1px solid ${p.legacy ? 'var(--neon-yellow, orange);' : 'var(--border);'}border-radius:8px;${p.name === j.active ? 'border-color:var(--neon-green);' : ''}">
+        <div title="${esc((p.token_masked || '未设 Token') + ' · ' + (p.base_url || '默认网关'))}" style="display:flex;align-items:center;gap:12px;padding:9px 12px;">
           <b style="flex-shrink:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}</b>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px;">${esc(p.base_url || '默认网关')}${p.token_masked ? ' · ' + esc(p.token_masked) : ''}</span>
           ${p.legacy ? '<span style="color:orange;font-size:11px;flex-shrink:0;" title="只存了 Token/网关——切换不会带模型映射，配好后重新『存当前为方案』升级"><span>' + ICO16.warn + '</span> 旧格式</span>' : ''}
           ${p.name === j.active
-            ? '<span style="color:var(--neon-green);font-size:11px;flex-shrink:0;">● 当前</span>'
-            : `<button class="btn ghost" data-prof="${esc(p.name)}" style="flex-shrink:0;${j.switching ? 'opacity:.5;cursor:not-allowed;' : ''}"${j.switching ? ' disabled' : ''}>${j.switching ? '切换中…' : '应用'}</button>`}
-          <button class="btn ghost" data-profdel="${esc(p.name)}" title="删除方案（不影响当前 settings.json）" style="flex-shrink:0;">✕</button>
+            ? '<span style="color:var(--neon-green);font-size:11px;flex-shrink:0;" title="终端里的 claude、机器人与没选过模型的新会话用它">● 默认</span>'
+            : `<button class="btn ghost" data-prof="${esc(p.name)}" title="设为默认：终端里的 claude、机器人与没选过模型的新会话改用它；已有会话不变" style="flex-shrink:0;${j.switching ? 'opacity:.5;cursor:not-allowed;' : ''}"${j.switching ? ' disabled' : ''}>${j.switching ? '切换中…' : '设为默认'}</button>`}
+          <button class="btn ghost" data-profmodels="${esc(p.name)}" title="这一家的模型表：每个模型的窗口大小、能否识图、哪个是默认，可以添加模型" style="flex-shrink:0;">模型 ${(p.models || []).length} 个 ▾</button>
+          <button class="btn ghost" data-profdel="${esc(p.name)}" title="删除方案（不影响当前 settings.json；正用着它的会话会回落到默认方案）" style="flex-shrink:0;">✕</button>
+        </div>
+        <div class="prof-models" data-profbox="${esc(p.name)}" hidden style="border-top:1px solid var(--border);"></div>
         </div>`).join('')
         || '<div class="dd-sub">暂无方案——填好 Token 保存后，点「存当前为方案」留存第一套。</div>';
+      if (keepBox) {
+        const card = [...profListEl.querySelectorAll('[data-profcard]')]
+          .find(c => c.dataset.profcard === keepBox.dataset.profbox);
+        // 顶替模板刚渲染出来的那个空盒，卡片里只留这一个。空盒留着的话，下面会照着新数据
+        // 再挂一份模型表，卡片里就有两份（保存后实锤）
+        if (card) card.querySelector('[data-profbox]').replaceWith(keepBox);
+        else _stApiModelsOpen = null;      // 方案已不在了：这份没保存的编辑随之丢弃
+      }
       profListEl.querySelectorAll('[data-prof]').forEach(b => {
         b.onclick = async () => {
           if (b.disabled) return;
@@ -1793,14 +1878,42 @@ async function _stRenderApiPane(pane) {
             const r = await fetch('/api/claude/profiles/apply', {method:'POST',
               headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: b.dataset.prof})});
             const j2 = await r.json();
-            if (!j2.ok) { showBanner('切换失败: ' + (j2.err || ''), 4000, true); renderProfiles(); return; }
+            if (!j2.ok) { showBanner('设为默认失败: ' + (j2.err || ''), 4000, true); renderProfiles(); return; }
             if (j2.warning) { showBanner(j2.warning, 9000, true); }
-            else showBanner('已切换到「' + b.dataset.prof + '」——新开的 Claude 会话生效', 4500);
-            _stApiNewMode = false;   // 应用方案 = 退出新建模式
+            else showBanner('已把「' + b.dataset.prof + '」设为默认——终端里的 claude、机器人和没选过模型的新会话用它；已有会话不变', 5000);
+            _stApiNewMode = false;   // 设为默认 = 退出新建模式
             refresh(); renderProfiles();
-          } catch(e) { showBanner('切换失败: ' + e, 4000, true); }
+          } catch(e) { showBanner('设为默认失败: ' + e, 4000, true); }
         };
       });
+      profListEl.querySelectorAll('[data-profmodels]').forEach(b => {
+        b.onclick = async () => {
+          const name = b.dataset.profmodels;
+          // 同一时刻只展开一张（对抗审计 2026-12-06 FE-P1 / P2）：点哪张都先把正展开的收起
+          // ——点的是它自己就是收起，点的是别家就先收旧的再展开新的。原先点别家时旧的那张
+          // 不收，两张同时开着：重渲只保得住文档序第一张，排在后面的那张连同没保存的修改
+          // 一起被重建掉；收起其中一张之后另一张成了没人认领的「幽灵展开」，再点它的按钮
+          // 也不弹确认
+          const wasOpen = _stApiModelsOpen;
+          if (wasOpen && !(await _pmCollapse())) return;
+          if (name === wasOpen) return;            // 点的是正展开的这张：收完就是了，不用重渲
+          _stApiModelsOpen = name;
+          await renderProfiles();
+        };
+      });
+      // 展开着的方案：挂上模型表（重渲后节点是新的；上面摘下来又插回去的那个已有内容，不重挂）
+      if (_stApiModelsOpen) {
+        const p = (j.profiles || []).find(x => x.name === _stApiModelsOpen);
+        const card = [...profListEl.querySelectorAll('[data-profcard]')]
+          .find(c => c.dataset.profcard === _stApiModelsOpen);
+        const box = card && card.querySelector('[data-profbox]');
+        if (!p || !box) _stApiModelsOpen = null;
+        else if (!box.firstElementChild) {
+          box.hidden = false;
+          mountProfileModels(box, p, () => { delete box.dataset.dirty; renderProfiles(); },
+                             () => { box.dataset.dirty = '1'; });
+        }
+      }
       // 切换未稳定：按钮全禁用，1s 后自动重查——稳定即自动恢复可点
       // （后端 409 是最终真相源，这里只是让按钮状态肉眼可见）
       if (j.switching) {
@@ -1809,11 +1922,20 @@ async function _stRenderApiPane(pane) {
       }
       profListEl.querySelectorAll('[data-profdel]').forEach(b => {
         b.onclick = async () => {
-          const ok = await _ddConfirm('删除配置方案', '删除方案「' + b.dataset.profdel + '」？（不影响当前 settings.json）');
+          const name = b.dataset.profdel;
+          const ok = await _ddConfirm('删除配置方案', '删除方案「' + name + '」？（不影响当前 settings.json；'
+            + (name === j.active ? '它现在是默认方案，删掉后请给别的一家点「设为默认」' : '正用着它的会话会回落到默认方案') + '）');
           if (!ok) return;
-          await fetch('/api/claude/profiles/del', {method:'POST',
-            headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: b.dataset.profdel})});
-          renderProfiles();
+          // 后端拒绝（方案正被用着等）要说出原因，不能让卡片原样留着、用户以为删了没反应
+          try {
+            const r = await fetch('/api/claude/profiles/del', {method:'POST',
+              headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
+            const j2 = await r.json();
+            if (!j2.ok) { showBanner('删除方案失败: ' + (j2.err || ''), 4000, true); return; }
+            // 删掉的正展开着模型表：卡片都没了，它没保存的修改随之作废
+            if (_stApiModelsOpen === name) _stApiModelsOpen = null;
+            renderProfiles();
+          } catch(e) { showBanner('删除方案失败: ' + e, 4000, true); }
         };
       });
     } catch(e) { profListEl.textContent = '方案读取失败: ' + e; }
@@ -2507,6 +2629,9 @@ window.openSettingsPanel = openSettingsPanel;
 // 引导原来都直接调本文件的 openSettingsPanel——它们因此依赖设置页，而设置
 // 页又调资源面板的安装控制器。不指定分区就回到上次所在的分区
 onUiAction('open_settings', (it) => openSettingsPanel(it && it.section));
+// 小白化（2026-12-05 用户令「开箱即用」）：还没连接 AI 就提醒一次，点了直达上面的
+// 连接向导。放在这条登记之后——它要先确认总线上有人接 open_settings 才弹
+nudgeIfNotConnected();
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { openSettingsPanel };

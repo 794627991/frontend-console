@@ -2034,7 +2034,7 @@ class TestTpsState(_HWMTestCase):
         self.assertEqual(tps["last"], 0, "子代理不得进主窗 TPS")
 
     def test_live_ctx_tracking(self):
-        """a153：assistant usage→ctxLive 基准；流式字符→liveToks 估；result 落真值。"""
+        """a153：assistant usage→ctxLive 基准；流式字符→liveToks 估；result 只结算。"""
         f = _mkfeed("e1")
         f.ingest(_env(1, "turn_started"))
         # 首个 assistant 块：usage 输入侧 50000 + 200 字符文本（liveToks=50 未过 32 档→先不估）
@@ -2049,12 +2049,13 @@ class TestTpsState(_HWMTestCase):
             "content": [{"type": "text", "text": "y" * 1000}]}}))
         tps = f.snap["state"].get("tps")
         self.assertEqual(tps["liveToks"], 300, "1200 字符 //4 = 300")
-        # result：真值 60000 覆盖 ctxLive，估値清零
+        # result：usage 是整回合的累加口径，不许覆盖 ctxLive（保持 assistant 帧的
+        # 单次请求真值 50000）；估值清零
         f.ingest(_env(4, "cli_stream", data={
             "type": "result", "duration_ms": 10000,
             "usage": {"output_tokens": 400, "input_tokens": 60000}}))
         tps = f.snap["state"].get("tps")
-        self.assertEqual(tps["ctxLive"], 60000)
+        self.assertEqual(tps["ctxLive"], 50000, "result 的累加用量不得覆盖 ctxLive")
         self.assertEqual(tps["liveToks"], 0, "result 后估値应清零")
         # 新回合：字符账归零
         f.ingest(_env(5, "turn_started", turn="t2"))
@@ -2062,6 +2063,75 @@ class TestTpsState(_HWMTestCase):
             "model": "m", "content": [{"type": "text", "text": "z" * 400}]}}))
         tps = f.snap["state"].get("tps")
         self.assertEqual(tps["liveToks"], 100, "新回合 400//4=100（上一回合的 300 已清）")
+
+    def test_result_usage_never_feeds_live_ctx(self):
+        """2026-12-06 用户实锤「容量卡 1.0M/1M（96%）假满」。
+
+        CLI result 帧的 usage 是整个回合各次请求的累加（转写实测 507620 +
+        507821 = 1015441，正是截图里的 96%），不是此刻的上下文大小。两次请求的
+        回合结束后 ctxLive 必须还是最后一次请求的输入侧；累加值只许进缓存命中率。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "usage": {"input_tokens": 507620, "output_tokens": 30},
+            "content": [{"type": "text", "text": "先看一眼"}]}}))
+        f.ingest(_env(3, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "usage": {"input_tokens": 507821, "output_tokens": 20},
+            "content": [{"type": "text", "text": "好了"}]}}))
+        self.assertEqual(f.snap["state"]["tps"]["ctxLive"], 507821)
+        f.ingest(_env(4, "cli_stream", data={
+            "type": "result", "duration_ms": 20000, "num_turns": 2,
+            "usage": {"input_tokens": 1015441, "cache_read_input_tokens": 900000,
+                      "output_tokens": 50}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["ctxLive"], 507821,
+                         "result 的累加值 1015441 不得进 ctxLive（假满的来路）")
+        self.assertEqual(tps["hit"], round(900000 * 100.0 / 1915441, 1),
+                         "缓存命中率仍按 result 的回合累计口径算")
+        self.assertEqual(tps["liveToks"], 0)
+
+    def test_result_usage_never_feeds_live_ctx_on_hold_early_exit(self):
+        """hold 期（后台子代理还在飞）的 result 帧走早退路径，同样只结算、不写 ctxLive。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "usage": {"input_tokens": 400000},
+            "content": [{"type": "text", "text": "x"}]}}))
+        f._held = True
+        f.ingest(_env(3, "cli_stream", data={
+            "type": "result", "duration_ms": 1000,
+            "usage": {"input_tokens": 400000, "cache_read_input_tokens": 400000}}))
+        self.assertEqual(f.snap["state"]["tps"]["ctxLive"], 400000)
+
+    def test_compacting_clears_live_ctx(self):
+        """自动压缩开始：压缩前的读数作废，下一次请求带来新读数；别的状态不动读数。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "usage": {"input_tokens": 880000},
+            "content": [{"type": "text", "text": "x"}]}}))
+        self.assertEqual(f.snap["state"]["tps"]["ctxLive"], 880000)
+        f.ingest(_env(3, "cli_stream", data={"type": "system", "subtype": "status",
+                                             "status": "compacting"}))
+        self.assertIs(f.snap["state"].get("compacting"), True)
+        self.assertEqual(f.snap["state"]["tps"]["ctxLive"], 0)
+        f.ingest(_env(4, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "usage": {"input_tokens": 120000}, "content": []}}))
+        f.ingest(_env(5, "cli_stream", data={"type": "system", "subtype": "status",
+                                             "status": "requesting"}))
+        self.assertEqual(f.snap["state"]["tps"]["ctxLive"], 120000)
+
+    def test_usage_input_side_is_per_request_only(self):
+        """输入侧合计 = 三项之和；读不到、脏值、非正数一律 0，不抛。"""
+        u = F.usage_input_side
+        self.assertEqual(u({"input_tokens": 100, "cache_read_input_tokens": 20,
+                            "cache_creation_input_tokens": 3}), 123)
+        self.assertEqual(u({}), 0)
+        self.assertEqual(u(None), 0)
+        self.assertEqual(u("bad"), 0)
+        self.assertEqual(u({"input_tokens": "7", "cache_read_input_tokens": None}), 7)
+        self.assertEqual(u({"input_tokens": "x"}), 0)
+        self.assertEqual(u({"input_tokens": -5, "cache_read_input_tokens": 5}), 0)
 
     def test_multi_turn_accumulates(self):
         f = _mkfeed("e1")

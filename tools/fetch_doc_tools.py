@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """把文档工具的三项（Pandoc、Poppler、LibreOffice）下载并解好到 offline_assets/。
 
-**由用户本人执行。实施 AI 只写不跑**——它会联网下载几百 MB 到 1 GB 多
-（AGENTS.md 权限铁律：不执行安装链）。
+它会联网下载几百 MB 到 1 GB 多——能不能由 AI 执行、要满足什么安全前提，见
+AGENTS.md 权限铁律。
 
 用法：
   py tools/fetch_doc_tools.py                    三项都做
@@ -348,7 +348,7 @@ def in_test_identity():
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="下载并解好文档工具的三项到 offline_assets/（由用户本人执行）")
+    ap = argparse.ArgumentParser(description="下载并解好文档工具的三项到 offline_assets/")
     ap.add_argument("kinds", nargs="*", help="pandoc / poppler / libreoffice，不给就是三项")
     ap.add_argument("--check", action="store_true", help="只核对现有的，不下载不写盘")
     ap.add_argument("--force", action="store_true", help="已经解好的也重做")

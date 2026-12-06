@@ -9,11 +9,14 @@
 安装走后台线程 + 轮询（与 claude_setup 的任务状态机同款形态，但状态
 对象独立——两套安装互不阻塞）。
 """
+import os
 import threading
 import time
 
 from flask import Blueprint, jsonify, request
+from src import app_state as _st
 from src.core import capability as _cap
+from . import catalog as _catalog
 
 res_bp = Blueprint("resources", __name__)
 
@@ -24,7 +27,10 @@ _state = {"running": False, "phase": "", "log": [], "done": False,
           "cancelled": False, "log_seq": 0,
           # 给「重开设置页时接回任务」用的（2026-11-30）：模式决定进度怎么显示，
           # 结束时刻决定刚跑完的那次还值不值得翻出来给人看
-          "mode": "", "ended_at": 0.0}
+          "mode": "", "ended_at": 0.0,
+          # 首启自动准备（2026-12-05）：auto=这一轮是自动触发的；cur_* 是当前这一项的
+          # 字节级进度（下载几十上百 MB 时让用户看见在动）；no_net=没网络、静默跳过了
+          "auto": False, "cur_kind": "", "cur_bytes": 0, "cur_total": 0, "no_net": False}
 
 # 包预检缓存：FcpkReader 要跑 PBKDF2 30 万轮（0.1~0.3s），设置页每次
 # 选包/重检测都会问一次，按 (path, mtime, size) 缓存
@@ -227,7 +233,11 @@ def res_install_api():
             return jsonify({"ok": False, "err": info.get("err") or "资源包无法读取"}), 400
         total0 = info.get("plain_len") or 0
     else:
-        total0 = len(kinds)
+        # 在线安装：与首启自动准备共用同一个启动器（任务槽、进度、准备状态都一样）。
+        # 设置页里点的：网络现在就重探，不吃「没网络」的缓存（见 res_prepare.net_ok）
+        if not _start_online_task(kinds, force=force, auto=False, net_force=True):
+            return jsonify({"ok": False, "err": "已有安装任务在运行"}), 409
+        return jsonify({"ok": True})
     with _lock:
         if _state["running"]:
             return jsonify({"ok": False, "err": "已有安装任务在运行"}), 409
@@ -236,7 +246,8 @@ def res_install_api():
                       total=total0, done_bytes=0, cur="",
                       indeterminate=False,
                       cancelled=False, log_seq=0, note="",
-                      mode="online" if online else "offline", ended_at=0.0)
+                      mode="offline", ended_at=0.0,
+                      auto=False, cur_kind="", cur_bytes=0, cur_total=0, no_net=False)
 
     def should_cancel():
         return bool(_state.get("cancel"))
@@ -254,82 +265,324 @@ def res_install_api():
 
     def work():
         try:
-            if online:
-                _state["phase"] = "在线安装"
-                res = res_install.install_online(
-                    kinds, log=_log, progress=on_prog,
-                    should_cancel=should_cancel, force=force)
-            else:
-                _state["phase"] = "解包安装"
-                res = res_install.install_from(
-                    path, kinds=kinds, log=_log, progress=on_prog,
-                    should_cancel=should_cancel, force=force)
-            errs = dict(res.get("errors") or {})
-            # a332R（第3轮对抗审 P2-1）：absent 只接进了启动闸门（res_boot），
-            # 设置页这条路径没接——选了子集包时 hard 项缺失、errors 为空，
-            # 界面照弹"资源包安装完成"，红条刷新后仍在，用户以为装好了。
-            # a333R（第4轮 P2-1）：判据从「只看 hard」放宽为「本次请求的项」——
-            # 原来只勾 pydeps/node 而两者都 absent 时仍报"完成"；红条全装路径
-            # 也会漏掉 soft 项。现在按 MANIFEST 里被请求的 kind 求交集，
-            # 文案区分硬/软（硬=装不全不能用，软=相关功能不可用）。
-            # a328（第5轮 P1-1，实锤盲区）：全集必须用 res_install.ORDER 而不是
-            # MANIFEST——bili 在 ORDER 里但不在 MANIFEST 里（红条也不探测它），
-            # 只按 MANIFEST 求交集会把 bili 缺失彻底静默，恰好是本条要修的
-            # "一句完成盖过去"。MANIFEST 只用来取中文名，缺名的用 kind 兜底。
-            try:
-                from .res_boot import MANIFEST as _MF
-                from .res_install import ORDER as _ORDER
-                _absent = set(res.get("absent") or [])
-                _name = {m.get("kind"): (m.get("name") or m.get("kind"))
-                         for m in _MF}
-                _hard = {m.get("kind") for m in _MF if m.get("hard")}
-                _absent_all = [k for k in _ORDER if k in _absent]
-                _hard_absent = [_name.get(k, k) for k in _absent_all
-                                if k in _hard]
-                _soft = "、".join(_name.get(k, k) for k in _absent_all
-                                  if k not in _hard)
-                if _hard_absent:
-                    # a335R（第6轮 P2-1）：hard 与 soft 同时缺失时原来只报 hard，
-                    # 用户换包后仍不知道 bili/node 等也没进包。软项信息一并带上。
-                    _msg = ("所选资源包不含以下必需资源：%s。请换完整的"
-                            "「前端控制台-资源包.fcpk」（子集包装不全）"
-                            % "、".join(_hard_absent))
-                    if _soft:
-                        _msg += "；另外也缺（相关功能将不可用）：%s" % _soft
-                    errs["资源包不完整"] = _msg
-                    _log(_msg)
-                elif _soft:
-                    # 软项缺失不判失败（非必需，用户可能只想装其中几项），
-                    # 但必须如实告知，不能一句"完成"盖过去
-                    _state["note"] = "以下资源包内没有，相关功能不可用：%s" % _soft
-                    _log(_state["note"])
-            except Exception:
-                pass
-            _state.update(done=True, ok=not errs, result=res,
-                          err="; ".join("%s: %s" % kv for kv in errs.items()),
-                          phase="完成" if not errs else "部分失败")
+            _state["phase"] = "解包安装"
+            res = res_install.install_from(
+                path, kinds=kinds, log=_log, progress=on_prog,
+                should_cancel=should_cancel, force=force)
+            _settle(res)
         except res_install.InstallCancelled:
-            _state.update(done=True, ok=False, err="已取消安装", phase="已取消",
-                          cancelled=True)
-            _log("用户取消安装")
+            _finish_cancelled()
         except Exception as e:
-            _state.update(done=True, ok=False, err=str(e)[:400], phase="失败")
-            _log("失败：%s" % e)
+            _finish_failed(e)
         finally:
-            _state["running"] = False
-            _state["cancel"] = False
-            _state["ended_at"] = time.time()
-            # 装完清探测缓存——下一次 status 立刻反映真实状态。
-            # 对抗审 P2：早前绕过 _write_state 整写文件，与并发 /status 的
-            # read-modify-write 互相覆盖（陈旧 last_probe 复活、红条多挂 60s）
-            try:
-                from . import res_boot
-                res_boot._pop_state("last_probe")
-            except Exception:
-                pass
+            _finish()
 
     threading.Thread(target=work, daemon=True).start()
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------- 任务收尾（离线包与在线共用）
+
+def _settle(res):
+    """一轮安装结束：把结果写进任务状态（含「资源包不完整」的如实告知）。"""
+    errs = dict(res.get("errors") or {})
+    # a332R（第3轮对抗审 P2-1）：absent 只接进了启动闸门（res_boot），
+    # 设置页这条路径没接——选了子集包时 hard 项缺失、errors 为空，
+    # 界面照弹"资源包安装完成"，红条刷新后仍在，用户以为装好了。
+    # a333R（第4轮 P2-1）：判据从「只看 hard」放宽为「本次请求的项」——
+    # 原来只勾 pydeps/node 而两者都 absent 时仍报"完成"；红条全装路径
+    # 也会漏掉 soft 项。现在按 MANIFEST 里被请求的 kind 求交集，
+    # 文案区分硬/软（硬=装不全不能用，软=相关功能不可用）。
+    # a328（第5轮 P1-1，实锤盲区）：全集必须用 res_install.ORDER 而不是
+    # MANIFEST——bili 在 ORDER 里但不在 MANIFEST 里（红条也不探测它），
+    # 只按 MANIFEST 求交集会把 bili 缺失彻底静默，恰好是本条要修的
+    # "一句完成盖过去"。MANIFEST 只用来取中文名，缺名的用 kind 兜底。
+    try:
+        from .res_boot import MANIFEST as _MF
+        from .res_install import ORDER as _ORDER
+        _absent = set(res.get("absent") or [])
+        _name = {m.get("kind"): (m.get("name") or m.get("kind"))
+                 for m in _MF}
+        _hard = {m.get("kind") for m in _MF if m.get("hard")}
+        _absent_all = [k for k in _ORDER if k in _absent]
+        _hard_absent = [_name.get(k, k) for k in _absent_all
+                        if k in _hard]
+        _soft = "、".join(_name.get(k, k) for k in _absent_all
+                          if k not in _hard)
+        if _hard_absent:
+            # a335R（第6轮 P2-1）：hard 与 soft 同时缺失时原来只报 hard，
+            # 用户换包后仍不知道 bili/node 等也没进包。软项信息一并带上。
+            _msg = ("所选资源包不含以下必需资源：%s。请换完整的"
+                    "「前端控制台-资源包.fcpk」（子集包装不全）"
+                    % "、".join(_hard_absent))
+            if _soft:
+                _msg += "；另外也缺（相关功能将不可用）：%s" % _soft
+            errs["资源包不完整"] = _msg
+            _log(_msg)
+        elif _soft:
+            # 软项缺失不判失败（非必需，用户可能只想装其中几项），
+            # 但必须如实告知，不能一句"完成"盖过去
+            _state["note"] = "以下资源包内没有，相关功能不可用：%s" % _soft
+            _log(_state["note"])
+    except Exception:
+        pass
+    _state.update(done=True, ok=not errs, result=res,
+                  err="; ".join("%s: %s" % kv for kv in errs.items()),
+                  phase="完成" if not errs else "部分失败")
+
+
+def _finish_cancelled():
+    _state.update(done=True, ok=False, err="已取消安装", phase="已取消",
+                  cancelled=True)
+    _log("用户取消安装")
+
+
+def _finish_failed(e):
+    _state.update(done=True, ok=False, err=str(e)[:400], phase="失败")
+    _log("失败：%s" % e)
+
+
+def _finish():
+    _state["running"] = False
+    _state["cancel"] = False
+    _state["ended_at"] = time.time()
+    # 装完清探测缓存——下一次 status 立刻反映真实状态。
+    # 对抗审 P2：早前绕过 _write_state 整写文件，与并发 /status 的
+    # read-modify-write 互相覆盖（陈旧 last_probe 复活、红条多挂 60s）
+    try:
+        from . import res_boot
+        res_boot._pop_state("last_probe")
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- 首启自动准备
+# 用户令（2026-12-05）：所有资源首启自动装，用户不用点任何东西；无网静默跳过、永不
+# 阻断启动；失败重试有上限；可以暂停 / 跳过 / 重试。装什么、顺序、每项的状态在
+# res_prepare；真正装的是 res_install.install_online，与设置页的在线安装同一套。
+
+def _auto_gate():
+    """页面加载时自动发起的那一下，该不该被挡住。True = 挡。三道门：
+      · 测试进程、临时实例（不是 main.py / 壳拉起的真应用）不自动联网下载几十上百 MB
+        ——与别的启动期自动动作（机器人自恢复、自动登录）同一道 FC_APP_BOOT 门
+      · 设置里的总开关关了
+      · 上次按过暂停（直到用户点「继续」）
+    用户手点的「现在开始」不过这里：那是他的明确意思。"""
+    from . import res_prepare
+    return bool(_st.FC_TEST_ISOLATED
+                or os.environ.get("FC_APP_BOOT") != "1"
+                or not res_prepare.enabled()
+                or res_prepare.read_state().get("paused"))
+
+
+def _start_online_task(kinds, force=False, auto=False, net_force=False):
+    """起一个在线安装任务（后台线程）。首启自动准备与设置页的在线安装都走它：
+    同一个任务槽、同一份进度（/api/resources/poll）、同一份准备状态
+    （offline_runtime/.setup_state.json）。已有任务在跑返回 False。
+
+    net_force：开工前不看「网络通不通」的缓存、现在就探。用户手动点的都带它
+    （见 res_prepare.net_ok）；页面加载时自动发起的不带（每次打开都探太吵）。"""
+    from . import res_install, res_prepare
+    kinds = [k for k in (kinds or []) if _catalog.get(k)]
+    if not kinds:
+        return False
+    with _lock:
+        if _state["running"]:
+            return False
+        _state.update(running=True, phase="在线安装", log=[], done=False, ok=False,
+                      err="", ts=time.time(), result=None, cancel=False,
+                      total=len(kinds), done_bytes=0, cur="",
+                      indeterminate=False,
+                      cancelled=False, log_seq=0, note="",
+                      mode="online", ended_at=0.0,
+                      auto=bool(auto), cur_kind="", cur_bytes=0, cur_total=0, no_net=False)
+    _log("%s：%s" % ("首启自动准备" if auto else "在线安装",
+                     "、".join(_catalog.name(k) for k in kinds)))
+
+    def should_cancel():
+        return bool(_state.get("cancel"))
+
+    def on_prog(done_b, total_b, label):
+        indet = done_b is None
+        _state.update(done_bytes=(0 if indet else int(done_b or 0)),
+                      total=(0 if indet else int(total_b or _state["total"] or 0)),
+                      cur=label or "",
+                      indeterminate=indet,
+                      phase=(label if label == "完成" else "安装 %s" % (label or "")))
+
+    def on_bytes(kind, got, total):
+        _state.update(cur_kind=_catalog.name(kind), cur_bytes=int(got or 0),
+                      cur_total=int(total or 0))
+
+    def work():
+        # 字节回调经模块级变量交给 install_online：它的调用签名不变（测试里的替身
+        # 还是旧的参数表），任务结束撤掉
+        res_install.BYTE_PROGRESS = on_bytes
+        try:
+            # 工具目录写不了就别开工：下了也落不了位，几百 MB 白下（测试进程不判——
+            # 它的落点由 res_prepare._writable 那道闸管）
+            if not _st.FC_TEST_ISOLATED:
+                _ok, _why = res_prepare.runtime_writable()
+                if not _ok:
+                    _note = ("工具目录不可写，组件装不进去——把工具装在有写权限的目录，"
+                             "或以管理员身份运行一次")
+                    _log("%s（%s）。这一轮没有开始" % (_note, _why or "没有权限"))
+                    _state.update(done=True, ok=False, err="工具目录不可写，没有开始安装",
+                                  result=None, phase="没有开始", note=_note)
+                    return
+            if res_prepare.needs_download(kinds) and not res_prepare.net_ok(kinds, force=net_force):
+                # 没网络：这一轮什么都不做，也不给任何一项记失败——下次打开再自动试
+                _log("网络不通，或下载源暂时都连不上：这一轮先不装，下次打开工具时自动重试。"
+                     "需要代理的话，连上后在状态中心点「重试」")
+                res_prepare.mark_wait_net()
+                _state.update(done=True, ok=True, no_net=True, result=None,
+                              phase="等待网络",
+                              note="网络不通，这次没有下载；联网后再打开工具会自动继续")
+                return
+            try:
+                res_prepare.clear_wait_net()     # 真开工了：上一次「没网络」的记录作废
+            except Exception:
+                pass
+            res = res_install.install_online(kinds, log=_log, progress=on_prog,
+                                             should_cancel=should_cancel, force=force)
+            _settle(res)
+            _record_online(res, auto)
+        except res_install.InstallCancelled:
+            _finish_cancelled()
+            if auto:
+                # 自动准备途中按了「暂停」：记住，之后的启动不再自动开始，等用户点继续。
+                # 状态写不进去（工具目录只读）也不能让异常跑出线程——任务已经停了
+                try:
+                    res_prepare.set_paused(True)
+                except Exception:
+                    pass
+        except Exception as e:
+            _finish_failed(e)
+        finally:
+            res_install.BYTE_PROGRESS = None
+            _finish()
+
+    threading.Thread(target=work, daemon=True).start()
+    return True
+
+
+def _record_online(res, auto):
+    """把这一轮每一项的结果记进准备状态：装好了清零，失败累加次数（自动准备据此
+    决定下次还试不试）。写不进去（测试进程没指定落点）不影响安装结果。"""
+    try:
+        from . import res_prepare
+        for k in res.get("installed") or []:
+            res_prepare.mark_item(k, "ok")
+        for k, msg in (res.get("errors") or {}).items():
+            res_prepare.mark_item(k, "failed", str(msg), by="auto" if auto else "user")
+    except Exception:
+        pass
+
+
+@res_bp.route("/api/resources/prepare")
+def res_prepare_get():
+    """首启自动准备的全貌：开关、每一项此刻的状态与这一轮的动作、此刻有没有任务在跑。
+    探测会起子进程（git --version 等），与 /api/resources/status 同类。"""
+    from . import res_prepare
+    snap = res_prepare.snapshot()
+    with _lock:
+        snap["running"] = bool(_state["running"]) and _state.get("mode") == "online"
+        snap["auto_running"] = bool(_state["running"]) and bool(_state.get("auto"))
+    return jsonify({"ok": True, **snap})
+
+
+@res_bp.route("/api/resources/prepare", methods=["POST"])
+def res_prepare_post():
+    """控制首启自动准备。body: {action: start|pause|resume|retry|skip|unskip, kind?, auto?}
+
+    start / resume：把这一轮该装的排进去（resume 同时解除「暂停」）。
+    pause：暂停——正在进行的这一项马上停下（已下载的部分不保留），之后的不再开始；
+           之后的启动不再自动开始，点「继续」才接着装。
+    retry：重试某一项（kind 必填）——失败次数清零，马上装。
+    skip / unskip：这一项先不装 / 取消「先不装」。
+    auto=true：这一下是页面加载时自动发起的（不是用户点的按钮）。只有这种 start
+    受「开关关了 / 上次按过暂停」两道门约束——门守在这里，因为发起方只认后端这一处
+    （res_prepare 的模块说明：不要用启动钩子，那在双进程形态下是死路径）。用户点的
+    「现在开始」不带 auto：那是他的明确意思，照办。
+    """
+    from . import res_prepare
+    from .res_boot import install_channels
+    d = request.get_json(force=True, silent=True) or {}
+    action = str(d.get("action") or "").strip()
+    kind = str(d.get("kind") or "").strip()
+    auto = bool(d.get("auto"))
+
+    def _not_saved():
+        # 状态写不进工具目录（只读盘 / 没有写权限）：如实说「这一下没有生效」，
+        # 别回一份没变的状态装作成功（界面上的开关会弹回去，用户不知道为什么）
+        return jsonify({"ok": False,
+                        "err": "准备状态没有保存上（没有权限写入工具目录）——这一下没有生效。"
+                               "把工具装在有写权限的目录，或以管理员身份运行一次"}), 500
+
+    written = []
+    if action in ("retry", "skip", "unskip") and kind not in _catalog.kinds():
+        return jsonify({"ok": False, "err": "不认识这项资源：%s" % (kind or "(空)")}), 400
+    if action in ("skip", "unskip"):
+        res_prepare.set_user(kind, action == "skip", written)
+        if not written[0]:
+            return _not_saved()
+        return jsonify({"ok": True, **res_prepare.snapshot()})
+    if action == "pause":
+        res_prepare.set_paused(True, written)
+        if not written[0]:
+            return _not_saved()
+        with _lock:
+            if _state["running"]:
+                _state["cancel"] = True
+                _log("已请求暂停：正在进行的这一项马上停下，之后的不再开始")
+        return jsonify({"ok": True, **res_prepare.snapshot()})
+    if action in ("start", "resume", "retry"):
+        if action == "start" and auto and _auto_gate():
+            # 自动发起的那一下过三道门（见 _auto_gate）：用户说了别自动装就不动
+            return jsonify({"ok": True, "started": False, **res_prepare.snapshot()})
+        if action == "resume":
+            res_prepare.set_paused(False, written)
+            if not written[0]:
+                return _not_saved()
+        if action == "retry":
+            # 没有在线安装通道的项（装进系统的 OnlyOffice 等）：起了任务也只会「跳过」
+            # 完事，末了报「完成」——什么都不装还说什么完成了
+            if not install_channels(kind)[1]:
+                return jsonify({"ok": False, "err": "这一项不支持在线安装：%s" % _catalog.name(kind)}), 400
+            res_prepare.retry(kind, written)
+            if not written[0]:
+                return _not_saved()
+            kinds = [kind]
+        else:
+            kinds = [x["kind"] for x in res_prepare.plan()]
+        if not kinds:
+            return jsonify({"ok": True, "started": False, "msg": "都已就绪，没有要装的",
+                            **res_prepare.snapshot()})
+        # 手动点的一律现在就探网络（不吃「没网络」的 5 分钟缓存）；自动发起的吃缓存
+        started = _start_online_task(kinds, auto=(action != "retry"), net_force=not auto)
+        if not started:
+            return jsonify({"ok": False, "err": "已有安装任务在运行，等它结束再试"}), 409
+        return jsonify({"ok": True, "started": True, **res_prepare.snapshot()})
+    return jsonify({"ok": False, "err": "不认识的操作：%s" % (action or "(空)")}), 400
+
+
+@res_bp.route("/api/resources/auto_prepare", methods=["POST"])
+def res_auto_prepare_set():
+    """设置里的「打开时自动准备环境」开关。body: {on: bool}"""
+    from . import res_prepare
+    d = request.get_json(force=True, silent=True) or {}
+    on = d.get("on")
+    if not isinstance(on, bool):
+        return jsonify({"ok": False, "err": "需要 on（true / false）"}), 400
+    if not res_prepare.set_enabled(on):
+        return jsonify({"ok": False, "err": "配置写入失败"}), 500
+    return jsonify({"ok": True, "enabled": on})
+
+
+# 这里曾经给首启自动准备登记过一个启动后置钩子（延迟 10 秒）。删了：默认的双进程
+# 形态下它永远不会执行（原因见 res_prepare 的模块说明），留着只会让人以为「后端会
+# 自己发起」。现在打开工具时的那一下由前端页面加载时发起（带 auto 标记），门在
+# res_prepare_post 的 start 分支。
 
 
 @res_bp.route("/api/resources/net_check")
@@ -480,4 +733,10 @@ def res_poll():
                     "note": _state.get("note", ""),
                     "mode": _state.get("mode", ""),
                     "ended_at": _state.get("ended_at", 0.0),
-                    "ts": _state.get("ts", 0.0)})
+                    "ts": _state.get("ts", 0.0),
+                    # 首启自动准备：这一轮是不是自动触发的、当前项的字节进度、是否因无网跳过
+                    "auto": bool(_state.get("auto")),
+                    "cur_kind": _state.get("cur_kind", ""),
+                    "cur_bytes": _state.get("cur_bytes", 0),
+                    "cur_total": _state.get("cur_total", 0),
+                    "no_net": bool(_state.get("no_net"))})

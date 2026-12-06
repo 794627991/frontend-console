@@ -11,11 +11,13 @@
 // ============================================================
 
 // 应用风格确认弹窗（与 hex/editor 的 confirm 同款，不用原生 confirm）
+// yesLabel（可选）：确定按钮上的字，默认「确定」——要用户在两个动作之间选的时候写明动作
+// （如「先压缩再切」），别让人猜「确定」是确定哪一件事。
 // 坑（曾点确定无反应）：onclick 只在首次创建时绑定——第二次调用复用旧闭包里的
 // resolve，旧 Promise 已 settled，新 Promise 永远 pending。照 _hxConfirm 抄：
 // 每次调用都重绑，resolve 消费当前这一次的。
 import { $ } from './util.js';
-function _ddConfirm(title, msg) {  return new Promise(resolve => {
+function _ddConfirm(title, msg, yesLabel) {  return new Promise(resolve => {
     let m = $('ddConfirmModal');
     if (!m) {
       m = document.createElement('div');
@@ -35,6 +37,7 @@ function _ddConfirm(title, msg) {  return new Promise(resolve => {
     }
     m.querySelector('#ddcTitle').textContent = title;
     m.querySelector('#ddcMsg').textContent = msg;
+    m.querySelector('#ddcYes').textContent = yesLabel || '确定';
     const finish = v => { m.classList.remove('show'); resolve(v); };
     m.querySelector('#ddcYes').onclick = () => finish(true);
     m.querySelector('#ddcNo').onclick = () => finish(false);

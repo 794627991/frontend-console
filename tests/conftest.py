@@ -271,3 +271,28 @@ def role_results(role_workdir):
     结构、URL 归属、行为链三层读同一批子进程的报告，不各自起进程。"""
     rr = role_runner()
     return rr.run_all(role_workdir, behavior=rr.behavior_plan())
+
+
+@_pytest.fixture
+def own_sleep(monkeypatch):
+    """把 time.sleep 换成「只认本线程」的假实现；返回安装函数 own_sleep(fake)。
+
+    装它的线程调 time.sleep(秒) 走 fake(秒)、不真睡；别的线程照常真睡。
+    time.sleep 是进程级的：直接换成一个不真睡的实现，别的线程也会拿到——它立刻
+    空转，记账里还会混进它的调用。全量里 src/core/watchdog.py 的请求看门狗（2 秒
+    一醒）就这样把 test_config_write_wait.py 的等待记账灌进过 41 万个 2。
+    回归用例：test_config_write_wait.py::test_own_sleep_leaves_other_threads_alone。"""
+    import threading as _threading
+    import time as _time
+
+    def install(fake):
+        real, tid = _time.sleep, _threading.get_ident()
+
+        def sleep(seconds):
+            if _threading.get_ident() != tid:
+                return real(seconds)
+            return fake(seconds)
+
+        monkeypatch.setattr(_time, "sleep", sleep)
+        return sleep
+    return install

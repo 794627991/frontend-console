@@ -15,12 +15,18 @@ import json
 import os
 import re
 import shutil
+import sys
 import threading
 import urllib.error
 import urllib.request
 
 from flask import Blueprint, jsonify, request
 from src.core import capability as _cap
+
+from . import ai_providers as _ap   # 域内单向依赖：它不 import 本模块
+from . import model_table as _mt    # 同上：方案模型表的纯函数。别换成 launch_cfg——
+                                     # 它在函数内 import 本模块读方案表，会成环
+                                     # （tests/test_module_graph.py）
 
 claude_default_bp = Blueprint("claude_default", __name__)
 
@@ -33,6 +39,11 @@ PUBLIC_BASE_URL = "https://api.anthropic.com"
 def _gateway():
     """模型网关模块（可裁剪域的 gateway，纯常量）；那个域不在时 None。"""
     return _cap.lookup("lanzi", "gateway")
+
+
+def _proxy_mod():
+    """代理模块（net 域的 proxy：方案切换的锁与联动都在它那）。"""
+    return _cap.require("net", "proxy")
 
 
 def default_base_url():
@@ -594,7 +605,9 @@ def claude_api_config_get():
         # 获取模型列表」都要用。本机单用户工具，settings.json 本就在本机明文。
         "token": token,
         "has_token": bool(token),
-        "base_url": env.get("ANTHROPIC_BASE_URL", ""),
+        # 界面显示的 BASE_URL 永远是真实上游：链路在代理上时 settings.json 里此刻是
+        # 重试代理的入口，不是哪一家的地址（_vendor_base_url）
+        "base_url": _vendor_base_url(env.get("ANTHROPIC_BASE_URL", "")),
         "default_base_url": default_base_url(),
         "models": _env_models(env),
         "ctx_window": env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", ""),
@@ -626,8 +639,11 @@ def claude_api_config_set():
     if token:
         env["ANTHROPIC_AUTH_TOKEN"] = token
     base_url = (data.get("base_url") or "").strip()
-    if base_url:
-        env["ANTHROPIC_BASE_URL"] = base_url      # v2.22：网关可改（智谱等多个网关）
+    # v2.22：网关可改（智谱等多个网关）。链路在代理上时界面显示的就是下面这个真实地址
+    # （见 claude_api_config_get）：原样回传 = 用户没改上游，不写——写进去等于把终端里的
+    # claude 从代理上摘下来（settings.json 里此刻是入口，要留着）
+    if base_url and base_url != _vendor_base_url(env.get("ANTHROPIC_BASE_URL")):
+        env["ANTHROPIC_BASE_URL"] = base_url
     models = data.get("models") or {}
     if isinstance(models, dict):
         for slot, val in models.items():
@@ -739,6 +755,30 @@ def _read_profiles():
     return {"profiles": [], "active": ""}
 
 
+def _load_profiles_for_update():
+    """读即将被读-改-写的方案表（claude_profiles.json）。语义同 _load_json_for_update：
+    文件不存在 → 空表；文件在却读不出来 / profiles 不是列表 / 里面有不成条目的东西 →
+    抛 _CfgUnreadable，调用方必须放弃写入。
+
+    _read_profiles 是给只读用的：读不出来当空表没问题（找不到方案就不切）。但写方
+    （存方案 / 删方案 / 连接向导）也用它，读不出来时照样改完落盘——用户手动存的方案
+    全被换成只剩这一条，而这个文件不在任何备份里（对抗评审 2026-12-06 沙箱复现：
+    半截的 49 字节文件 → 1500 字节、只剩向导那一条）。"""
+    p = _profiles_path()
+    if not os.path.exists(p):
+        return {"profiles": [], "active": ""}
+    try:
+        with open(p, encoding="utf-8-sig") as f:
+            d = json.load(f)
+    except Exception as e:
+        raise _CfgUnreadable("方案表 claude_profiles.json 读不出来（%s: %s）——没动它，下次再试" % (
+            type(e).__name__, e))
+    if not isinstance(d, dict) or not isinstance(d.get("profiles"), list) \
+            or not all(isinstance(x, dict) for x in d["profiles"]):
+        raise _CfgUnreadable("方案表 claude_profiles.json 的内容不对（profiles 不是一张方案列表）——没动它")
+    return d
+
+
 def _write_profiles(d):
     p = _profiles_path()
     # P1-7（a116）：同 _write_settings，tmp 名进程+线程唯一
@@ -746,6 +786,74 @@ def _write_profiles(d):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
     _replace_config(tmp, p)
+
+
+def _remembered_direct_url():
+    """代理记下的直连地址（真实上游才返回）：没有、读不出来、或者它自己也是入口，都给空串。"""
+    try:
+        u = str(_proxy_mod().saved_direct_url() or "").strip()
+    except Exception:
+        return ""
+    return "" if _mt.is_own_proxy_url(u) else u
+
+
+def _default_profile_base_url():
+    """默认方案快照里的真实端点（model_table.endpoint_of）；还原不出来给空串。"""
+    d = _read_profiles()
+    for p in d.get("profiles") or []:
+        if isinstance(p, dict) and p.get("name") == d.get("active"):
+            return _mt.endpoint_of(p)
+    return ""
+
+
+def _vendor_base_url(cur_base):
+    """界面显示 / 存快照用的 base_url：永远是这一家的真实上游。cur_base 指自家代理入口
+    （链路在代理上时 settings.json 里写的就是它）时还原——先看默认方案快照的真实端点，
+    再看代理记下的直连地址。哪条路都还原不出来给空串：入口不是地址，不给界面
+    （用户令 2026-12-06：base_url 永远显示正确的上游，不能是重试代理的）。"""
+    cur_base = str(cur_base or "").strip()
+    if not _mt.is_own_proxy_url(cur_base):
+        return cur_base
+    # 两个来源各自保证不给入口：默认方案的端点推导出了入口就丢掉它（is_own_proxy_url 再判
+    # 一次），回落到代理的记忆；记忆那一侧的同类判断在 _remembered_direct_url 里
+    dflt = _default_profile_base_url()
+    if _mt.is_own_proxy_url(dflt):
+        dflt = ""
+    return dflt or _remembered_direct_url()
+
+
+def _profile_base_url(p, d):
+    """方案列表里这一家的真实上游。快照里存的可能是代理入口（代理运行期保存的方案，
+    或链路在代理上时同步进来的）：换成它那家模板的地址；默认方案还可以用代理记下的
+    直连地址（全局那一份记忆只属于默认方案）。还原不出来给空串，不给入口。"""
+    base = _mt.endpoint_of(p)
+    if not base and isinstance(p, dict) and p.get("name") == d.get("active"):
+        base = _remembered_direct_url()
+    return "" if _mt.is_own_proxy_url(base) else base
+
+
+def _settings_snapshot_for_profile():
+    """存方案 / 同步快照用的 settings 副本：base_url 换成真实上游。链路在代理上时
+    settings.json 里写的是入口，照存进快照，之后每个读到它的地方都得各自净化一遍。
+    还原不出来时保持原样（切回这个方案时还有一道净化：_apply_profile_locked）。"""
+    snap = _read_settings()
+    env = snap.get("env")
+    if isinstance(env, dict) and env.get("ANTHROPIC_BASE_URL"):
+        real = _vendor_base_url(env["ANTHROPIC_BASE_URL"])
+        if real:
+            env["ANTHROPIC_BASE_URL"] = real
+    return snap
+
+
+def _keep_model_fields(old, prof):
+    """重建方案记录时带上「不属于 settings 快照」的字段（provider 标记、用户改过的模型表
+    与默认模型）。存方案 / 同步激活方案都是整条重建，不带等于每次保存都抹掉它们——
+    provider 一丢，模板的模型表与「同一家重复连接 = 更新那一条」全部失效。"""
+    if isinstance(old, dict):
+        for k in ("provider", "models", "default_model"):
+            if old.get(k) is not None and k not in prof:
+                prof[k] = old[k]
+    return prof
 
 
 def _mask_token(t):
@@ -794,13 +902,14 @@ def _sync_active_profile_snapshot():
             return None
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
-                prof = {"name": name, "settings": _read_settings()}
+                prof = {"name": name, "settings": _settings_snapshot_for_profile()}
                 roles = _harness_roles_read()
                 if roles is not None:
                     prof["harness_roles"] = roles
                 vcfg = _harness_vision_user_read()   # v3.5.101：识图配置同随
                 if vcfg is not None:
                     prof["harness_vision"] = vcfg
+                _keep_model_fields(p, prof)
                 d["profiles"][i] = prof
                 _write_profiles(d)
                 _last_applied_profile["name"] = None   # 快照内容已变，清幂等短路
@@ -844,7 +953,7 @@ def _clear_stale_role_models():
         r = dd.get("harness_roles")
         if isinstance(r, dict):
             for k in ("light_model", "mid_model", "heavy_model",
-                      "designer_model", "reviewer_model",
+                      "designer_model", "reviewer_model", "subagent_model",
                       "executor_model", "coder_model"):
                 if k in r:
                     r.pop(k, None)
@@ -971,13 +1080,13 @@ def profile_ctx_window(name):
                   "CLAUDE_CODE_AUTO_COMPACT_WINDOW"):
             v = str(env.get(k) or "").strip()
             if v.isdigit() and int(v) > 0:
-                return int(v)
+                return _mt.clamp_window(int(v))
         for k in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
                   "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
                   "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_FLASH_MODEL"):
             n = str(env.get(k) or "").lower()
             if "[1m]" in n or n.endswith("1m"):
-                return 1048576
+                return _mt.WINDOW_1M
     except Exception:
         pass
     return 0
@@ -992,10 +1101,16 @@ def claude_profiles_get():
         env = (p.get("settings") or {}).get("env") or p.get("env") or {}   # v2.22 快照 / v2.21 旧格式
         if not isinstance(env, dict):
             env = {}
+        models = _mt.profile_models(p)
+        dflt = _mt.default_model(p)
         out.append({"name": p.get("name", ""),
                     "legacy": not bool(p.get("settings")),
                     "token_masked": _mask_token(env.get("ANTHROPIC_AUTH_TOKEN", "")),
-                    "base_url": env.get("ANTHROPIC_BASE_URL", "")})
+                    "base_url": _profile_base_url(p, d),   # 真实上游：快照里的入口不给人看
+                    # 多方案并存：方案 = 一家 + 模型表（派生后的，供设置页展示与编辑）
+                    "tag": _mt.tag_of(p.get("name", "")),
+                    "models": [dict(m, default=_mt.same_model(m["id"], dflt)) for m in models],
+                    "default_model": dflt})
     switching = False
     try:
         _proxy = _cap.lookup("net", "proxy")
@@ -1020,7 +1135,7 @@ def claude_profiles_save():
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"ok": False, "err": "方案名不能为空"}), 400
-    prof = {"name": name, "settings": _read_settings()}
+    prof = {"name": name, "settings": _settings_snapshot_for_profile()}
     roles = _harness_roles_read()          # v3.5.98：三角色配置随方案带走
     if roles is not None:
         prof["harness_roles"] = roles
@@ -1031,9 +1146,13 @@ def claude_profiles_save():
     # 写方已增到 4 个，本路由裸写交错时会整份覆盖丢一侧更新（RLock 可重入）
     _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
-        d = _read_profiles()
+        try:
+            d = _load_profiles_for_update()      # 读不出来就别写：见它的说明
+        except _CfgUnreadable as e:
+            return jsonify({"ok": False, "err": str(e)})
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
+                _keep_model_fields(p, prof)
                 d["profiles"][i] = prof
                 break
         else:
@@ -1047,6 +1166,123 @@ def claude_profiles_save():
 # 不重写 settings/profiles、不起联动 worker——用户实锤连点 7 次排队卡顿）。
 # 「存当前为方案」覆盖同名后必须清（内容已变，不能跳过真正的切换）
 _last_applied_profile = {"name": None}
+
+
+def _apply_profile_locked(d, prof, name):
+    """把方案快照写回 settings.json 并收尾（三角色 / 识图 / 激活标记 / 代理联动 / 会话续命）。
+
+    调用方必须已持有 switch_lock，并已做过「方案存在 / 幂等短路 / 上一方案未稳定」检查；
+    d 是调用方读出的方案表（本函数会改它并落盘），prof 是要切过去的那一条。
+    返回 (err, warn, applied)：err 非空 = 没切成、settings 没动；applied = 成功收尾、
+    调用方据此记幂等短路（旧格式方案那条分支与原先一样不记）。
+
+    正文原是 claude_profiles_apply 的临界区；「连接 AI」向导（ai_providers）配好一家
+    供应商后要走同一套切换，所以抽出来共用——切方案的联动只此一处。"""
+    _proxy = _proxy_mod()                       # 调用方正持有它的 switch_lock
+    _sanitize_prev_profile(d)   # 上一方案快照若存了代理入口 → 换成真实网关
+    # 整份写回前捕获「链路是否应处代理模式」——写完 settings 再读就只剩
+    # 新方案直连值（v2.27.1 时序坑）。连点连切时上一刀已把 base_url 写成
+    # 直连中间态，纯读 settings 会误判直连 → 用 proxy_intent_active
+    # （含 _autoswitched 意图）兜住：最后一刀必须把 base_url 拉回代理入口
+    try:
+        was_proxy = _proxy.proxy_intent_active()
+    except Exception:
+        was_proxy = False
+    snap = prof.get("settings")
+    if isinstance(snap, dict) and snap:
+        # 快照净化：代理运行期保存的方案，base_url 可能是 127.0.0.1 自家
+        # 入口——照写回等于让 Claude 连「指旧网关的代理」，切网关必 405。
+        snap = json.loads(json.dumps(snap))   # 深拷贝——不改动存的方案本体
+        env = snap.get("env")
+        prof_base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
+        if prof_base and _mt.is_own_proxy_url(prof_base):
+            # 向导建的方案回它那家模板的地址——密钥只该发往它自己的供应商。原来一律回
+            # 默认网关：向导方案的快照被代理入口污染、又救不回来时，这一家的密钥会被
+            # 写去向公司网关 / Anthropic 官方要（对抗审计 2026-12-06）
+            _tpl = _mt._template_of(prof) or {}
+            _dflt = str(_tpl.get("base_url") or "").strip() or default_base_url()
+            env["ANTHROPIC_BASE_URL"] = _dflt   # 脏快照回它的真实网关
+            prof_base = _dflt
+        _write_settings(snap)                     # v2.22：整份替换
+    else:
+        # 旧格式：只并入 env 两键。模型映射等不会跟着切（旧方案里没存过），
+        # 必须显式警告——静默回退让用户以为切换完整（A↔B 切来切去模型全乱）
+        # 读不出来就别写：往「空配置」里并入两个键再落盘 = 把 settings.json
+        # 换成只剩两个键的空壳（与 _load_json_for_update 是同一条铁律）
+        try:
+            cur = _load_json_for_update(_settings_path(), "~/.claude/settings.json")
+        except _CfgUnreadable as e:
+            return str(e), "", False          # 读不出来：一个字都没写
+        env = cur.setdefault("env", {})
+        if not isinstance(env, dict):
+            env = cur["env"] = {}
+        for k, v in (prof.get("env") or {}).items():
+            if v:
+                env[k] = v
+        prof_base = env.get("ANTHROPIC_BASE_URL")
+        _write_settings(cur)
+        d["active"] = name
+        _write_profiles(d)
+        _sync_proxy_upstream(prof_base, was_proxy)
+        return "", ("方案「%s」是旧格式（只存了 Token/网关），模型映射没有切换。"
+                        "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name), False
+    # v3.5.98：三角色配置随方案切换——方案快照带 harness_roles 节即写回
+    # config.json 热生效。v3.5.100 语义修正（推翻 v3.5.98「不带节不动」
+    # 的兜底）：用户实锤「从智谱切网关方案，只有默认档变了，之前指定过的
+    # 档没变」——无节 = 本方案从没保存过三角色（v3.5.99 起保存即同步
+    # 快照，有保存必有节），残留的显式模型档全是上一方案的，不清就
+    # 一直顶着旧网关的模型名。清模型档键回落「联动 API 三槽（此刻已随
+    # 本方案 settings 写回）+ 自动分类」；enabled/audit_mode/分级线等
+    # 非模型键保留（跨方案通用偏好，清了才叫丢配置）。整节不存在则
+    # 本就无残留可清，不建空节。v3.5.98R：写失败显式告警不吞（轻审 B2）。
+    roles_warn = ""
+    if isinstance(prof.get("harness_roles"), dict):
+        try:
+            _harness_roles_write(prof["harness_roles"])
+        except Exception as _e:
+            roles_warn = "（三角色配置写回失败：%s——请到三角色面板重配）" % _e
+    else:
+        ok, err, nclr = _clear_stale_role_models()
+        if not ok:
+            roles_warn = ("（残留模型档清除失败：%s——请到三角色面板手动"
+                          "清空各档）" % (err or "config.json 写入失败"))
+        elif nclr:
+            roles_warn = ("方案「%s」未存过三角色配置——已清残留的上一方案"
+                          "模型档 %d 项，各档回落自动联动本方案" % (name, nclr))
+        # 空清（config 本无显式档残留）→ 静默：无残留可清不算事件
+        # （轻审一般2——空清也弹错误样式警告会让没配过三角色的用户
+        # 每次切方案都以为出了问题）
+    # v3.5.101：识图用户配置随方案走（对称 roles 链）——用户实锤
+    # 「来回切 API 方案识图配置变未启用」：识图配置原是 config 单份，
+    # 从没进方案快照，两方案各配各的识图模型只剩最后一次保存的值。
+    # 快照带节 → 写回（merge 只动用户配置 5 键，mm_* 判定表/缓存保留）；
+    # 无节 → 本方案从没配过识图，清残留四键回落「settings 同源端点 +
+    # 默认模型」（切方案后 settings 已是本方案的，识图自动跟新网关）。
+    vision_warn = ""
+    if isinstance(prof.get("harness_vision"), dict):
+        try:
+            _harness_vision_write(prof["harness_vision"])
+        except Exception as _e:
+            vision_warn = "（识图配置写回失败：%s——请到识图面板重配）" % _e
+    else:
+        ok, err, nclr = _clear_stale_vision_cfg()
+        if not ok:
+            vision_warn = ("（残留识图配置清除失败：%s——请到识图面板手动"
+                           "重配）" % (err or "config.json 写入失败"))
+        elif nclr:
+            vision_warn = ("方案「%s」未存过识图配置——已清残留的上一方案"
+                          "识图配置，回落跟随本方案网关" % name)
+    warn = "；".join(w for w in (roles_warn, vision_warn) if w)
+    d["active"] = name
+    _write_profiles(d)
+    _sync_proxy_upstream(prof_base, was_proxy)
+    # v2.27.15：切方案后活 harness 进程仍揣旧 token/模型映射（env 是
+    # 启动时注入的）——代理上游已热切到新网关，旧 token 打新网关必
+    # 401/405。后台静默重启小助手会话（kill + --resume 续上下文），
+    # 新进程读新 settings；GUI 会话不打扰（其引导词/自愈机制会在
+    # 下次发送时按需换新进程）。超窗续命见 send_message 拦截分支。
+    threading.Thread(target=_renew_bot_after_switch, daemon=True).start()
+    return "", warn, True
 
 
 @claude_default_bp.route("/api/claude/profiles/apply", methods=["POST"])
@@ -1080,109 +1316,17 @@ def claude_profiles_apply():
     # worker（同锁）互斥——杜绝整份写回与字段级改写交错覆盖。
     # 同步段全是毫秒级文件操作，锁不伤「立即返回」体感。
     with _proxy.switch_lock():
-        _sanitize_prev_profile(d)   # 上一方案快照若存了代理入口 → 换成真实网关
-        # 整份写回前捕获「链路是否应处代理模式」——写完 settings 再读就只剩
-        # 新方案直连值（v2.27.1 时序坑）。连点连切时上一刀已把 base_url 写成
-        # 直连中间态，纯读 settings 会误判直连 → 用 proxy_intent_active
-        # （含 _autoswitched 意图）兜住：最后一刀必须把 base_url 拉回代理入口
-        try:
-            was_proxy = _proxy.proxy_intent_active()
-        except Exception:
-            was_proxy = False
-        snap = prof.get("settings")
-        if isinstance(snap, dict) and snap:
-            # 快照净化：代理运行期保存的方案，base_url 可能是 127.0.0.1 自家
-            # 入口——照写回等于让 Claude 连「指旧网关的代理」，切网关必 405。
-            snap = json.loads(json.dumps(snap))   # 深拷贝——不改动存的方案本体
-            env = snap.get("env")
-            prof_base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
-            if prof_base and str(prof_base).startswith(
-                    ("http://127.0.0.1:37349", "http://127.0.0.1:18788", "http://127.0.0.1:8787")):
-                _dflt = default_base_url()
-                env["ANTHROPIC_BASE_URL"] = _dflt   # 脏快照回默认网关
-                prof_base = _dflt
-            _write_settings(snap)                     # v2.22：整份替换
-        else:
-            # 旧格式：只并入 env 两键。模型映射等不会跟着切（旧方案里没存过），
-            # 必须显式警告——静默回退让用户以为切换完整（A↔B 切来切去模型全乱）
-            # 读不出来就别写：往「空配置」里并入两个键再落盘 = 把 settings.json
-            # 换成只剩两个键的空壳（与 _load_json_for_update 是同一条铁律）
-            try:
-                cur = _load_json_for_update(_settings_path(), "~/.claude/settings.json")
-            except _CfgUnreadable as e:
-                return jsonify({"ok": False, "err": str(e)})
-            env = cur.setdefault("env", {})
-            if not isinstance(env, dict):
-                env = cur["env"] = {}
-            for k, v in (prof.get("env") or {}).items():
-                if v:
-                    env[k] = v
-            prof_base = env.get("ANTHROPIC_BASE_URL")
-            _write_settings(cur)
-            d["active"] = name
-            _write_profiles(d)
-            _sync_proxy_upstream(prof_base, was_proxy)
-            return jsonify({"ok": True, "warning":
-                            "方案「%s」是旧格式（只存了 Token/网关），模型映射没有切换。"
-                            "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name})
-        # v3.5.98：三角色配置随方案切换——方案快照带 harness_roles 节即写回
-        # config.json 热生效。v3.5.100 语义修正（推翻 v3.5.98「不带节不动」
-        # 的兜底）：用户实锤「从智谱切网关方案，只有默认档变了，之前指定过的
-        # 档没变」——无节 = 本方案从没保存过三角色（v3.5.99 起保存即同步
-        # 快照，有保存必有节），残留的显式模型档全是上一方案的，不清就
-        # 一直顶着旧网关的模型名。清模型档键回落「联动 API 三槽（此刻已随
-        # 本方案 settings 写回）+ 自动分类」；enabled/audit_mode/分级线等
-        # 非模型键保留（跨方案通用偏好，清了才叫丢配置）。整节不存在则
-        # 本就无残留可清，不建空节。v3.5.98R：写失败显式告警不吞（轻审 B2）。
-        roles_warn = ""
-        if isinstance(prof.get("harness_roles"), dict):
-            try:
-                _harness_roles_write(prof["harness_roles"])
-            except Exception as _e:
-                roles_warn = "（三角色配置写回失败：%s——请到三角色面板重配）" % _e
-        else:
-            ok, err, nclr = _clear_stale_role_models()
-            if not ok:
-                roles_warn = ("（残留模型档清除失败：%s——请到三角色面板手动"
-                              "清空各档）" % (err or "config.json 写入失败"))
-            elif nclr:
-                roles_warn = ("方案「%s」未存过三角色配置——已清残留的上一方案"
-                              "模型档 %d 项，各档回落自动联动本方案" % (name, nclr))
-            # 空清（config 本无显式档残留）→ 静默：无残留可清不算事件
-            # （轻审一般2——空清也弹错误样式警告会让没配过三角色的用户
-            # 每次切方案都以为出了问题）
-        # v3.5.101：识图用户配置随方案走（对称 roles 链）——用户实锤
-        # 「来回切 API 方案识图配置变未启用」：识图配置原是 config 单份，
-        # 从没进方案快照，两方案各配各的识图模型只剩最后一次保存的值。
-        # 快照带节 → 写回（merge 只动用户配置 5 键，mm_* 判定表/缓存保留）；
-        # 无节 → 本方案从没配过识图，清残留四键回落「settings 同源端点 +
-        # 默认模型」（切方案后 settings 已是本方案的，识图自动跟新网关）。
-        vision_warn = ""
-        if isinstance(prof.get("harness_vision"), dict):
-            try:
-                _harness_vision_write(prof["harness_vision"])
-            except Exception as _e:
-                vision_warn = "（识图配置写回失败：%s——请到识图面板重配）" % _e
-        else:
-            ok, err, nclr = _clear_stale_vision_cfg()
-            if not ok:
-                vision_warn = ("（残留识图配置清除失败：%s——请到识图面板手动"
-                               "重配）" % (err or "config.json 写入失败"))
-            elif nclr:
-                vision_warn = ("方案「%s」未存过识图配置——已清残留的上一方案"
-                              "识图配置，回落跟随本方案网关" % name)
-        warn = "；".join(w for w in (roles_warn, vision_warn) if w)
-        d["active"] = name
-        _write_profiles(d)
-        _sync_proxy_upstream(prof_base, was_proxy)
-        # v2.27.15：切方案后活 harness 进程仍揣旧 token/模型映射（env 是
-        # 启动时注入的）——代理上游已热切到新网关，旧 token 打新网关必
-        # 401/405。后台静默重启小助手会话（kill + --resume 续上下文），
-        # 新进程读新 settings；GUI 会话不打扰（其引导词/自愈机制会在
-        # 下次发送时按需换新进程）。超窗续命见 send_message 拦截分支。
-        threading.Thread(target=_renew_bot_after_switch, daemon=True).start()
-    _last_applied_profile["name"] = name   # 成功收尾才记（失败下次重做全量）
+        err, warn, applied = _apply_profile_locked(d, prof, name)
+    if err:
+        return jsonify({"ok": False, "err": err})
+    if applied:
+        _last_applied_profile["name"] = name   # 成功收尾才记（失败下次重做全量）
     return jsonify({"ok": True, "warning": warn or None})
+
+
+# 「连接 AI」向导的两条路由挂在同一个蓝图上（它们读写的是同一份 settings.json 与方案表）。
+# ai_providers 不 import 本模块（那会成环）——它要用的东西经这里传过去的模块对象取。
+_ap.register(claude_default_bp, sys.modules[__name__])
 
 
 def _renew_bot_after_switch():
@@ -1203,7 +1347,8 @@ def _sanitize_prev_profile(d):
     """切走前净化「上一个激活方案」的快照（v2.27）：方案若在代理运行期
     保存，快照里的 base_url 是 127.0.0.1 自家代理入口——照原样留着，
     下次切回它就等于整份写回代理地址（上游还指别人网关 → 405）。
-    用 proxy 的直连记忆（切代理前的真源）替换之。"""
+    向导建的方案回它那家模板的地址；没有模板的（手动建的）用 proxy 的直连记忆
+    （切代理前的真源）替换。"""
     active = d.get("active")
     if not active:
         return
@@ -1212,18 +1357,19 @@ def _sanitize_prev_profile(d):
         real = _proxy.saved_direct_url()
     except Exception:
         return
-    if not real or str(real).startswith(
-            ("http://127.0.0.1:37349", "http://127.0.0.1:18788", "http://127.0.0.1:8787")):
+    if not real or _mt.is_own_proxy_url(real):
         return   # 无记忆或记忆本身是代理地址：无从净化，不动方案
     for p in d.get("profiles") or []:
         if p.get("name") != active:
             continue
         snap = p.get("settings")
         env = (snap or {}).get("env")
-        if isinstance(env, dict) and str(
-                env.get("ANTHROPIC_BASE_URL", "")).startswith(
-                ("http://127.0.0.1:37349", "http://127.0.0.1:18788", "http://127.0.0.1:8787")):
-            env["ANTHROPIC_BASE_URL"] = real
+        if isinstance(env, dict) and _mt.is_own_proxy_url(env.get("ANTHROPIC_BASE_URL")):
+            # 直连记忆是全局一份、不分方案：中间别家直连过，记下的就是别家的地址——
+            # 回填进向导方案的快照，之后切回来时 _apply_profile_locked 的净化分支不再
+            # 触发，这一家的密钥被打向别家（收尾审计 2026-12-06；与对抗审计 W2 同类）
+            _tpl = _mt._template_of(p) or {}
+            env["ANTHROPIC_BASE_URL"] = str(_tpl.get("base_url") or "").strip() or real
             _write_profiles(d)
         break
 
@@ -1232,8 +1378,7 @@ def _sync_proxy_upstream(prof_base, was_proxy=None):
     """切方案后联动代理（后台执行，接口立即返回——用户定调体感零等待）：
     重指上游 + base_url 切回代理入口，逻辑在 proxy.queue_re_point。
     was_proxy=写回 settings 前捕获的「是否代理模式」，见 claude_profiles_apply。"""
-    if not prof_base or str(prof_base).startswith(
-            ("http://127.0.0.1:37349", "http://127.0.0.1:18788", "http://127.0.0.1:8787")):
+    if not prof_base or _mt.is_own_proxy_url(prof_base):
         return   # 旧格式方案没存 base_url 或已净化：拿不到新网关，不联动
     try:
         _proxy = _cap.lookup("net", "proxy")
@@ -1250,12 +1395,102 @@ def claude_profiles_del():
     name = (data.get("name") or "").strip()
     _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():   # v3.5.102（轻审低3）：与其它 profiles 写方互斥
-        d = _read_profiles()
+        try:
+            d = _load_profiles_for_update()      # 读不出来就别写：删一个，不该把其余的都删了
+        except _CfgUnreadable as e:
+            return jsonify({"ok": False, "err": str(e)})
         d["profiles"] = [p for p in d["profiles"] if p.get("name") != name]
         if d.get("active") == name:
             d["active"] = ""
         _write_profiles(d)
     return jsonify({"ok": True})
+
+
+@claude_default_bp.route("/api/claude/profiles/models", methods=["POST"])
+def claude_profiles_models():
+    """改一个方案的模型表与默认模型（多方案并存：窗口大小、是否识图按模型可改）。
+    body: {name, models: [{id, ctx?, vision?}], default_model?}
+    只动这个方案自己的记录，不碰 settings.json——别的会话正在用的配置不受影响；
+    用着这个方案的会话在下次发送时按新配置重启进程（配置指纹变了）。
+    识图结论同步到人工判定表 harness_vision.mm_user（判定链最高优先级、全局按模型名）：
+    vision 为 null 的模型 = 没说，删掉表里它的键、回到自动判定。"""
+    data = request.get_json(force=True, silent=True) or {}
+    name = (data.get("name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "err": "方案名不能为空"}), 400
+    models, why = _mt.clean_models(data.get("models"))
+    if models is None:
+        return jsonify({"ok": False, "err": why}), 400
+    dflt = (data.get("default_model") or "").strip()
+    if dflt and not any(_mt.same_model(m["id"], dflt) for m in models):
+        return jsonify({"ok": False, "err": "默认模型「%s」不在这个方案里" % dflt}), 400
+    _proxy = _cap.require("net", "proxy")
+    with _proxy.switch_lock():
+        try:
+            d = _load_profiles_for_update()
+        except _CfgUnreadable as e:
+            return jsonify({"ok": False, "err": str(e)})
+        prof = next((p for p in d["profiles"] if p.get("name") == name), None)
+        if prof is None:
+            return jsonify({"ok": False, "err": "方案不存在"}), 404
+        prof["models"] = models
+        prof["default_model"] = dflt
+        _write_profiles(d)
+    mm_err = _sync_mm_user(models)
+    out = {"ok": True, "models": models,
+           "default_model": _mt.default_model(prof)}
+    if mm_err:
+        out["warning"] = mm_err
+    return jsonify(out)
+
+
+def _sync_mm_user(models):
+    """把模型表里的识图结论并进人工判定表（只动表里这些模型名的键，别的不碰）。
+    返回空串 = 成功；否则是给界面看的说明（识图仍可靠探测与名单，不算保存失败）。"""
+    try:
+        from . import vision as _v
+
+        def _merge(cur):
+            # cur 是锁内现读的整表：只动表里这些模型名的键（与 _write_mm_user 同一个口）
+            for m in models:
+                k = _mt.bare(m["id"]).lower()
+                if m.get("vision") is None:
+                    cur.pop(k, None)
+                else:
+                    cur[k] = bool(m["vision"])
+        _v._vision_update("mm_user", _merge)
+        return ""
+    except Exception as e:
+        return "模型的识图设置没能写进判定表（%s: %s）——其余已保存" % (type(e).__name__, e)
+
+
+def update_profile_roles(name, patch):
+    """改一个方案快照里的角色模型（harness_roles 节的模型键；多方案并存，用户令
+    2026-12-06：子代理模型跟会话的方案走）。patch = {模型键: 值}，空串 = 删掉这个键
+    （回到「没指定」）；非模型键不收——开关、分级线、audit_mode 是全局一份，归
+    /api/harness/roles 的默认流程。值在不在这一家模型表内由调用方校验。
+    只动这个方案自己的记录，不碰 config.json 与 settings.json：用着这个方案的会话
+    下次发送时按新定义重启进程（引导词指纹并入了随进程注入的角色定义）。
+    返回 (ok, err)。"""
+    _proxy = _cap.require("net", "proxy")
+    with _proxy.switch_lock():
+        try:
+            d = _load_profiles_for_update()
+        except _CfgUnreadable as e:
+            return False, str(e)
+        prof = next((p for p in d["profiles"] if p.get("name") == name), None)
+        if prof is None:
+            return False, "方案不存在（可能已被删除），请刷新页面"
+        snap = prof.get("harness_roles")
+        snap = dict(snap) if isinstance(snap, dict) else {}
+        for k, v in patch.items():
+            if v:
+                snap[k] = v
+            else:
+                snap.pop(k, None)
+        prof["harness_roles"] = snap
+        _write_profiles(d)
+    return True, ""
 
 
 @claude_default_bp.route("/api/claude/settings_open", methods=["POST"])

@@ -36,7 +36,9 @@ _PROVIDERS = {
                   "pip": "https://mirrors.huaweicloud.com/repository/pypi/simple",
                   "npm": "https://mirrors.huaweicloud.com/repository/npm/",
                   "node_bin": "https://mirrors.huaweicloud.com/nodejs",
-                  "git_bin": None,
+                  # Git 免安装版（PortableGit）的镜像（2026-12-05 实测 206，字节数与官方一致）；
+                  # 腾讯云、阿里云没有这个目录
+                  "git_bin": "https://mirrors.huaweicloud.com/git-for-windows",
                   "python_embed": "https://mirrors.huaweicloud.com/python"},
     "aliyun":    {"name": "阿里云",
                   "pip": "https://mirrors.aliyun.com/pypi/simple/",
@@ -85,10 +87,16 @@ for _p in _PROVIDERS.values():
     for _ch in ("python_embed", "github_rel", "libreoffice"):
         _p.setdefault(_ch, None)
 
-# auto 档每通道的首选镜像（国内实测最稳的组合）
-_PREFERRED = {"pip": "tuna", "npm": "npmmirror",
+# auto 档每通道的首选镜像（国内实测最稳的组合）。
+# pip 的首选从清华换成腾讯云（2026-12-05，用户令「尽可能全部国内镜像」+ 要开箱即用）：
+# 高校镜像站（清华 / 中科大 / 北外）对**真实的包文件**请求一律返回 403——只对探测
+# 请求放行，光发 HEAD 会误判成可用。pip 装到一半撞上 403 就是失败换源，小白用户看到
+# 的就是「装不上」。云厂商的镜像没有这个问题。三个高校站在 _order 里一律排到最后。
+_PREFERRED = {"pip": "tencent", "npm": "npmmirror",
                 "node_bin": "npmmirror", "git_bin": "npmmirror",
                 "python_embed": "npmmirror", "github_rel": "ghproxy", "libreoffice": "tencent"}
+# 真实包文件会 403 的服务商：任何档位下都排在其它镜像之后（官方之前）
+_UNRELIABLE = ("tuna", "ustc", "bfsu")
 
 _CHANNEL_NAMES = {"pip": "pip 依赖", "npm": "npm 包",
                   "node_bin": "Node 安装器", "git_bin": "Git 安装器",
@@ -140,18 +148,24 @@ def _order(channel, official_url, prov_urls):
     if m == "off":
         return [official_url]
     if m == "official":
-        return [official_url] + list(prov_urls.values())
+        return [official_url] + _others(prov_urls, None)
     if m in prov_urls:
-        rest = [u for p, u in prov_urls.items() if p != m]
-        return [prov_urls[m], official_url] + rest
+        return [prov_urls[m], official_url] + _others(prov_urls, m)
     # auto（或指定服务商不覆盖此通道 → 回退 auto 行为）
     pref = _PREFERRED.get(channel)
     ordered = []
     if pref and pref in prov_urls:
         ordered.append(prov_urls[pref])
-    ordered += [u for p, u in prov_urls.items() if p != pref]
+    ordered += _others(prov_urls, pref)
     ordered.append(official_url)
     return ordered
+
+
+def _others(prov_urls, skip):
+    """除 skip 以外的镜像，按「可靠的在前、真实包文件会 403 的在后」排。"""
+    rest = [(pid, u) for pid, u in prov_urls.items() if pid != skip]
+    rest.sort(key=lambda pu: pu[0] in _UNRELIABLE)      # 稳定排序：只把不可靠的挪到最后
+    return [u for _pid, u in rest]
 
 
 def pip_index_list():
@@ -215,6 +229,35 @@ def libreoffice_urls(rel_path):
     provs = {pid: "%s/%s" % (p["libreoffice"], rel_path)
              for pid, p in _PROVIDERS.items() if p["libreoffice"]}
     return _order("libreoffice", official, provs)
+
+
+def npm_tarball_urls(rel):
+    """npm 平台包的下载候选（有序）：rel 是相对 registry 根的包路径，如
+    @anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.337.tgz。
+    各家镜像的 tarball 路径与官方一致，只换根（2026-12-05 实测 npmmirror / 腾讯云 /
+    华为云对 Claude CLI 与 codegraph 的平台包都是 206，字节数与官方一致）。"""
+    official = "%s/%s" % (_OFFICIAL["npm"], rel)
+    provs = {pid: "%s/%s" % (p["npm"].rstrip("/"), rel)
+             for pid, p in _PROVIDERS.items() if p["npm"]}
+    return _order("npm", official, provs)
+
+
+def catalog_urls(channel, rel):
+    """依赖清单（catalog）里一项的下载候选：通道 + 相对官方根的路径 → 有序地址。
+    官方恒在列兜底；智能档把它排在最后。"""
+    if channel == "node_bin":
+        ver_dir, _sep, fname = rel.partition("/")
+        return node_bin_urls(ver_dir, fname)
+    if channel == "git_bin":
+        tag, _sep, fname = rel.partition("/")
+        return git_bin_urls(tag, fname)
+    if channel == "github_rel":
+        return github_release_urls(rel)
+    if channel == "libreoffice":
+        return libreoffice_urls(rel)
+    if channel == "npm":
+        return npm_tarball_urls(rel)
+    raise ValueError("没有这个下载通道：%r" % (channel,))
 
 
 def describe():

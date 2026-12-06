@@ -212,18 +212,10 @@ def _audit_dispatch_role(n, inp, ids=None):
 # ---- from claude_harness.py:941 (_audit_hook_settings_path) ----
 
 
-def _audit_hook_settings_path():
-    """写 light 形态会话的 --settings 临时文件（直改事中闸注入；判定见
-    harness_roles.audit_gate_check——审计档（达轻审线未派 reviewer）与
-    设计档（达设计线未派 designer）任一命中即拦，派过对应代理即开闸）。
-
-    内容只有 hooks 键：Edit/Write/MultiEdit/NotebookEdit 的 PreToolUse 指向
-    `--audit-hook` 子命令（它查 /audit_gate 决定放行/拦截，见
-    audit_hook.py）。双形态命令与 _ask_mcp_cfg_path 同构：源码=
-    python main.py，打包=exe 自身（src 不在盘上）。
-
-    返回 settings 路径；任何失败返回 None（注入失败不阻塞会话启动——
-    铁律：闸是增强不是依赖，回合结算审计仍在兜底）。"""
+def audit_hook_settings():
+    """审计钩子的 settings 片段（只有 hooks 键）。会话启动时并进它的 --settings 覆盖
+    文件——那个文件同时还带着本会话的端点、密钥、档位与窗口（一个进程只能带一个
+    --settings，见 session.HarnessSession._write_launch_file）。算不出来返回 {}。"""
     try:
         if getattr(sys, "frozen", False):
             parts = [sys.executable, "--audit-hook"]
@@ -234,9 +226,30 @@ def _audit_hook_settings_path():
                      "--audit-hook"]
         # 每段双引号：解释器装在 Program Files 等带空格路径时裸拼会断
         cmd = " ".join('"%s"' % p for p in parts)
-        cfg = {"hooks": {"PreToolUse": [{
+        return {"hooks": {"PreToolUse": [{
             "matcher": "Edit|Write|MultiEdit|NotebookEdit",
             "hooks": [{"type": "command", "command": cmd}]}]}}
+    except Exception:
+        return {}
+
+
+def _audit_hook_settings_path():
+    """写 light 形态会话的 --settings 临时文件（直改事中闸注入；判定见
+    harness_roles.audit_gate_check——审计档（达轻审线未派 reviewer）与
+    设计档（达设计线未派 designer）任一命中即拦，派过对应代理即开闸）。
+
+    内容只有 hooks 键：Edit/Write/MultiEdit/NotebookEdit 的 PreToolUse 指向
+    `--audit-hook` 子命令（它查 /audit_gate 决定放行/拦截，见 audit_hook.py）。
+    双形态命令与 _ask_mcp_cfg_path 同构：源码=python main.py，打包=exe 自身
+    （src 不在盘上）。会话启动走 _write_launch_file（同一份内容并进启动覆盖
+    文件）；本函数留给只要钩子、不要覆盖文件的场合。
+
+    返回 settings 路径；任何失败返回 None（注入失败不阻塞会话启动——
+    铁律：闸是增强不是依赖，回合结算审计仍在兜底）。"""
+    cfg = audit_hook_settings()
+    if not cfg:
+        return None
+    try:
         fd, p = tempfile.mkstemp(suffix=".json", prefix="claude_audit_")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False)

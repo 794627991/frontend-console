@@ -140,15 +140,66 @@ def load_vision_cfg():
 # 识图模型由用户在面板直接选（resolve_model: env > 配置 model > 默认）
 
 
+def _session_source():
+    """这个识图请求所属会话的「同源」（多方案并存，用户令 2026-12-06）：会话选的模型
+    属于哪个方案，识图就用那一家的端点、密钥与识图模型。
+
+    识图 server 是按会话拉起的独立进程（askmcp._ask_mcp_cfg_path 经 HARNESS_SID 告诉
+    它是哪个会话；会话切了模型进程随之重启，重新读到新的归属）。识图配置是全局一份
+    ——里面写着默认方案的识图模型名，拿它去打别家的端点必是「模型不存在」。
+    只对「用了别的方案的会话」生效：conn 为空或正是默认那一家 = 默认方案，返回全空，
+    沿用原来的链（配置 → settings 同源），行为一个字不变。取不到任何一项同样返回全空。"""
+    sid = (os.environ.get("HARNESS_SID") or "").strip()
+    if not sid:
+        return "", "", ""
+    from src.harness.consts import _META_FILE
+    try:
+        with open(_META_FILE, "r", encoding="utf-8") as f:
+            meta = (json.load(f) or {}).get(sid) or {}
+    except Exception:
+        return "", "", ""       # 档案还没落过盘 / 读坏了：当不知道归属
+    conn = str((meta or {}).get("conn") or "").strip()
+    from src.harness import launch_cfg as _lc
+    if _lc.is_default_conn(conn):
+        return "", "", ""
+    prof = _lc.find_profile(conn)
+    if prof is None:
+        return "", "", ""
+    # endpoint_of（不查能力表）：识图 server 是独立进程，没有能力表；它只管别的方案，
+    # 那些方案的端点要么是真实地址、要么有模板
+    base, (_auth, key) = _lc.endpoint_of(prof), _lc.credential(prof)
+    if not base or not key:
+        return "", "", ""
+    model = str(((prof.get("harness_vision") or {}).get("model") or "")).strip()
+    if not model:
+        t = _lc._template_of(prof)
+        model = str((t or {}).get("vision") or "").strip()
+    if not model:
+        # 这一家没有识图模型（手动填的方案没配、模板里也没有）：整组返回空，沿用默认
+        # 方案那条链（配置 → settings 同源）。只给端点与密钥、模型空着的话，调用方会拿
+        # 默认方案的识图模型名去打这一家的端点——必是「模型不存在」
+        # （对抗审计 2026-12-06 SES-P2）
+        return "", "", ""
+    return base, key, _lc.bare(model)
+
+
 def resolve_model(base_url, cfg=None):
     """解析识图模型（v3.5.19 用户拍板「去除端点映射，完全由用户选择」）：
-    env 覆盖 → 配置 model（识图面板主选择框，用户直接选多模态模型）→
-    默认。端点映射（model_map）已退役——多方案场景在面板重选即可。"""
+    env 覆盖 → 端点取自会话所属方案时用那一家的识图模型 → 配置 model（识图面板主
+    选择框，用户直接选多模态模型）→ 默认。端点映射（model_map）已退役——多方案场景
+    在面板重选即可。"""
     env = (os.environ.get("HARNESS_VISION_MODEL") or "").strip()
     if env:
         return env
     cfg = cfg if cfg is not None else load_vision_cfg()
     m = str(cfg.get("model") or "").strip()
+    try:
+        _b, _k, _sm = _session_source()
+    except Exception:
+        _b = _k = _sm = ""       # 原先是 `_b = _sm = "", ""`：_b 拿到的是个元组（恒为真）
+    if _b and _sm and base_url \
+            and str(base_url).rstrip("/") == _b.rstrip("/"):
+        return _sm        # 端点是那一家的：配置里默认方案的模型名在这边不存在
     return m or DEFAULT_MODEL
 
 
@@ -176,6 +227,16 @@ def _endpoints():
     c_base = str(cfg.get("base_url") or "").strip()
     c_key = str(cfg.get("api_key") or "").strip()
     s_base, s_key = _claude_env()
+    # 会话同源（多方案并存）：识图面板没显式填端点与密钥时，这个请求所属会话用了
+    # 别的方案，就打那一家的端点、用那一家的密钥——面板里留空的「同源」现在指会话
+    # 自己的方案，不再一律指全局 settings.json 那一家
+    if not c_base and not c_key:
+        try:
+            sess_base, sess_key, _m = _session_source()
+        except Exception:
+            sess_base = sess_key = ""
+        if sess_base and sess_key:
+            return [(BASE_OVERRIDE or sess_base, KEY_OVERRIDE or sess_key)]
     primary_base = BASE_OVERRIDE or c_base or s_base or DIRECT_FALLBACK
     key = KEY_OVERRIDE or c_key or s_key
     return [(primary_base, key)]

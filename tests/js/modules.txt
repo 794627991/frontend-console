@@ -93,7 +93,10 @@ js/net/proxy-usage.js
 js/net/tftp.js
 js/net/web-panel.js
 js/regress.js
+js/res/auto-prepare.js
 js/res/resources.js
+js/sys/api-connect.js
+js/sys/profile-models.js
 js/sys/settings.js
 js/sys/updater-ui.js
 js/term/analyze.js

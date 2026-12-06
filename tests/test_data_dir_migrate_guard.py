@@ -244,12 +244,11 @@ def test_ordinary_file_copy_failure_in_subdir_is_tolerated(mig, monkeypatch):
     assert any(c.get("name") == "misc" and c.get("skipped") for c in body["copied"])
 
 
-def test_migration_copy_waits_out_a_scanner(mig, monkeypatch, tmp_path):
+def test_migration_copy_waits_out_a_scanner(mig, monkeypatch, tmp_path, own_sleep):
     """拷完的文件正被安全软件扫描（WinError 5）：等它扫完再换名，迁移照常成功、不留
     半截。迁移是成千上万个刚写完的文件逐个换名，被扫中的概率是累积的——而换名一
     失败，_mig_copy_atomic 的 finally 就把拷好的 tmp 删掉。
     对照（函数级）：恒被占用 + 预算为 0（= 原来的裸调）→ 文件迁不过去、tmp 被清。"""
-    import time
     tool, new = mig["tool"], mig["new"]
     (tool / "misc").mkdir()
     (tool / "misc" / "scanned.bin").write_text("s", encoding="utf-8")
@@ -264,7 +263,7 @@ def test_migration_copy_waits_out_a_scanner(mig, monkeypatch, tmp_path):
         return real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", scanning_replace)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    own_sleep(lambda s: None)     # 只认本线程（原因见 conftest）
     code, body = _migrate(new)
     assert code == 200 and body["ok"] is True, body
     assert blocked == [1, 1]                        # 拦了两次，第三次放行

@@ -35,17 +35,27 @@ function buildProxyTab() {
     <div class="editor">
       <div class="log-viewer-toolbar">
         <span class="px-badge px-stopped" data-px-status-badge>STOPPED</span>
-        <span class="px-url" data-px-url title="当前 ANTHROPIC_BASE_URL">-</span>
+        <!-- 顶部只显示状态，不放地址（用户令 2026-12-06）：各方案的上游地址在正文「上游地址」一块 -->
         <span style="flex:1"></span>
         <button class="lv-btn" data-px-toggle>▶ 启动代理</button>
-        <button class="lv-btn" data-px-mode="proxy" title="base_url 切到代理入口（8787/37349，重启 Claude Code 后生效）">切换为代理模式</button>
-        <button class="lv-btn" data-px-mode="direct" title="base_url 切回不经代理的直连地址">切换为直连模式</button>
+        <button class="lv-btn" data-px-mode="proxy" title="终端里的 claude 经重试代理转发到上游（界面显示的始终是上游地址）">切换为代理模式</button>
+        <button class="lv-btn" data-px-mode="direct" title="终端里的 claude 不经重试代理，直连上游">切换为直连模式</button>
       </div>
       <div class="px-body" data-px-page="main">
         <div class="px-msg" data-px-msg></div>
 
         <!-- 统计卡行：请求/成功率/重试/失败 + tokens -->
         <div class="px-stats" data-px-stats></div>
+
+        <!-- 上游地址（多方案并存）：一家一行——名称、这一家的真实地址、本次运行走了多少请求。
+             面板里显示上游地址的只有这里，永远是各家的真实上游；重试代理的入口不是上游，不上界面
+             （用户令 2026-12-06）。没有方案表时显示状态接口给的那一个上游；地址都读不到才整段不显示 -->
+        <div class="px-sec" data-px-routes-sec hidden>
+          <div class="px-sec-title"><span data-px-routes-title>上游地址</span>
+            <span class="px-rank-ago" data-px-routes-state style="margin-left:8px;"></span>
+          </div>
+          <div class="px-hint" data-px-routes></div>
+        </div>
 
         <!-- 最近请求历史表（后端 snapshot req_history，增量插行） -->
         <div class="px-sec">
@@ -61,7 +71,7 @@ function buildProxyTab() {
             <button class="lv-btn" data-px-hr-cfg style="min-width:170px;">压缩模式：—</button>
             <span class="px-hr-stats" data-px-hr-stats style="font-family:var(--font-mono);font-size:12px;color:var(--muted);"></span>
           </div>
-          <div class="px-hint">点「压缩模式」选择策略并立即生效：停旧实例 → 拉起 billion-context → 就绪自动切 base_url（期间走重试代理不断会话）。失败自动回退关闭压缩。模型驱动分层压缩（可逆，decompress 可恢复原文）；签名 thinking 块逐字节透传不可压缩，收益主要来自子代理与工具输出。需 Node ≥22 + npm install -g billion-context。</div>
+          <div class="px-hint">点「压缩模式」选择策略并立即生效：停旧实例 → 拉起 billion-context → 就绪自动切 base_url（期间走重试代理不断会话）。失败自动回退关闭压缩。模型驱动分层压缩（可逆，decompress 可恢复原文）；签名 thinking 块逐字节透传不可压缩，收益主要来自子代理与工具输出。需 Node ≥22 + npm install -g billion-context。压缩引擎 github.com/ranxianglei/billion-context（MIT，按条款署名）。</div>
         </div>
 
         <!-- 重试策略：原独立工具「重试配置」弹窗的能力回归（合入时漏带）。
@@ -99,9 +109,6 @@ function buildProxyTab() {
             <div data-px-u-table></div>
           </div>
         </div>
-
-        <div class="px-hint" data-px-chain>链路：Claude Code → billion-context(18788，/bili/ 前缀压缩代理) → 重试代理(37349，429/5xx 自动重试) → 上游网关。退出工具自动停代理并回滚 base_url；异常退出下次启动自愈。压缩引擎 github.com/ranxianglei/billion-context（MIT，按条款署名）。</div>
-        <div class="px-hint" data-px-direct>原 base_url（直连网关）：-</div>
       </div>
     </div>`;
   const es = termArea.querySelector('.empty-state');
@@ -123,7 +130,6 @@ function buildProxyTab() {
   const $p = (sel) => wrap.querySelector(sel);
   const badgeEl = $p('[data-px-status-badge]');
   const toggleBtn = $p('[data-px-toggle]');
-  const urlEl = $p('[data-px-url]');
   const msgEl = $p('[data-px-msg]');
   const statsEl = $p('[data-px-stats]');
   const histEl = $p('[data-px-hist]');
@@ -179,6 +185,72 @@ function buildProxyTab() {
     ];
     statsEl.innerHTML = cards.map(([k, v]) =>
       `<div class="px-card"><div class="px-card-k">${k}</div><div class="px-card-v">${v}</div></div>`).join('');
+  }
+
+  function _renderRoutes(j) {
+    // 多方案并存：routing = {ready, stopped_by_user, last, counts: [{tag, name, requests}]}
+    const sec = wrap.querySelector('[data-px-routes-sec]');
+    if (!sec) return;
+    const rt = j.routing || {};
+    const counts = Array.isArray(rt.counts) ? rt.counts : [];
+    // 用到按方案路由了才说入口状态（没有会话带标签走过时不提，免得与顶部的状态徽章对不上）
+    const state = wrap.querySelector('[data-px-routes-state]');
+    if (state) {
+      if (rt.ready || counts.length) {
+        state.textContent = rt.ready ? '入口可用'
+          : rt.stopped_by_user ? '代理已手动停止——会话暂时直连，没有自动重试'
+          : '代理未运行——会话暂时直连';
+        state.title = rt.ready ? '会话的请求带方案标签进代理，代理按标签转到那一家；429/5xx 重试对所有方案生效'
+          : '在上方启动代理后，会话下条消息起自动接回';
+      } else {
+        state.textContent = '';
+        state.title = '';
+      }
+    }
+    // 状态接口给的那一个上游 = 不带方案的请求（终端里的 claude、机器人）实际转发去的地址，
+    // 以代理为准；各家的地址取 harness 域的方案表（conn.profiles，_loadProfiles 拉的）
+    const one = notEntry(j.base_url) || notEntry(j.direct_url);
+    const profiles = conn.profiles;
+    // 代理没跑 / 还没有会话带标签走过（counts 为空）时没有次数
+    const reqOf = (name) => counts.length
+      ? ((counts.find(c => name && c.name === name) || {}).requests || 0) : null;
+    const rows = [];
+    if (profiles && profiles.length) {
+      for (const p of profiles) {
+        const url = p.active && one ? one : notEntry(p.base_url);
+        if (url) rows.push({ name: p.name, url, active: !!p.active, n: reqOf(p.name) });
+      }
+    } else if (one) {
+      // 没有方案表：只有这一个上游（不带方案的请求走它，不按方案计数）
+      rows.push({ name: '', url: one, active: false, n: null });
+    }
+    // 本次运行走过、但上面没排进去的（地址读不到 / 方案已改名或删除）：留名字与请求量
+    for (const c of counts) {
+      const name = c.name || c.tag || '';
+      if (name && !rows.some(r => r.name === name)) rows.push({ name, url: '', active: false, n: c.requests || 0 });
+    }
+    sec.hidden = !rows.length;
+    if (!rows.length) return;
+    const title = wrap.querySelector('[data-px-routes-title]');
+    if (title) title.textContent = rows.length > 1 ? '各方案的上游地址' : '上游地址';
+    const body = wrap.querySelector('[data-px-routes]');
+    if (!body) return;
+    const named = rows.some(r => r.name);
+    const counted = rows.some(r => r.n !== null);   // 一行次数都没有就不摆这一列
+    const html = '<table class="px-up-table">' + rows.map(r => '<tr>'
+      + (named ? `<td class="px-up-name">${esc(r.name)}${r.active ? '<i>默认</i>' : ''}</td>` : '')
+      + `<td class="px-up-url">${r.url ? esc(r.url) : '地址读不到'}</td>`
+      + (counted ? `<td class="px-up-n">${r.n === null ? '' : _pxFnum(r.n) + ' 次'}</td>` : '')
+      + '</tr>').join('') + '</table>'
+      + '<div class="px-hint px-up-note">' + (named
+        ? '不带方案的请求（终端里的 claude、机器人）走默认方案的上游，不计入这里的次数。'
+          + '改某家的密钥或模型表不用重启代理——每个请求都按最新的方案表转发。'
+        : '终端里的 claude、机器人、没选过模型的会话都走它。') + '</div>';
+    // 内容没变就不重写：地址是给人选中复制的，轮询每轮重写会把选到一半的文字冲掉
+    if (conn._routesHtml !== html) {
+      conn._routesHtml = html;
+      body.innerHTML = html;
+    }
   }
 
   function _renderHist(snap) {
@@ -299,6 +371,22 @@ function buildProxyTab() {
     hrStatsEl.style.color = saved ? 'var(--accent)' : 'var(--muted)';
   }
 
+  // ---- base_url 的显示：永远是上游，重试代理的入口不上界面（用户令 2026-12-06）----
+  // 只在正文「上游地址」一块显示（顶部状态行不放地址、底部不放链路备注——用户令）。
+  // 入口的各种写法，与后端 is_own_proxy_url 同口径（主机 + 端口）。后端各接口都已把入口
+  // 还原成真实地址，这里是界面上最后一道兜底
+  const ENTRY_RE = /^http:\/\/(127\.0\.0\.1|localhost):(37349|18788|8787)(\/|$)/i;
+  const notEntry = (u) => { const s = String(u || '').trim(); return (s && !ENTRY_RE.test(s)) ? s : ''; };
+  async function _loadProfiles() {
+    try {
+      const j = await (await fetch('/api/claude/profiles')).json();
+      conn.profiles = (j && j.ok && Array.isArray(j.profiles))
+        ? j.profiles.map(p => ({ name: p.name, base_url: p.base_url, active: p.name === j.active })) : null;
+    } catch (e) {
+      conn.profiles = null;   // 拿不到方案表：只显示状态接口给的那一个上游
+    }
+  }
+
   function _setHrUI(j) {
     // 主面板不再摆 radio（易误点——用户实锤）：只更新配置按钮文案，
     // 选择动作全部进弹窗（仿原工具 _hr_mode_dialog）
@@ -319,15 +407,18 @@ function buildProxyTab() {
         return;
       }
       conn._pollErrShown = false;
+      conn._last = j;
       badgeEl.textContent = j.status;
       badgeEl.className = 'px-badge ' + (ST_CLS[j.status] || 'px-stopped');
-      urlEl.textContent = 'base_url: ' + (j.base_url || '(未设置)');
-      // 链路说明尾段动态显示真实上游（不写死）
-      const chain = wrap.querySelector('[data-px-chain]');
-      if (chain && j.upstream) chain.textContent = chain.textContent.replace(/→ .*。退出/, '→ ' + j.upstream + '。退出');
-      // 原 base_url：当前方案的真实直连网关（切方案后应跟随变化，验证 405 修复的肉眼依据）
-      const direct = wrap.querySelector('[data-px-direct]');
-      if (direct) direct.textContent = '原 base_url（直连网关）：' + (j.direct_url || '(未设置)');
+      // 各方案的真实上游在 harness 域的方案表里，不跟状态接口走（net 域不认识方案表）：
+      // 首次、默认上游变了（切了默认方案 / 改了地址）、每 20 轮重拉一次。重拉回来按最新
+      // 一轮的状态重画（conn._last），不拿这一轮的旧状态
+      const reload = !conn._pfLoaded || j.direct_url !== conn._pfDirect || (conn._pfTicks || 0) >= 20;
+      if (reload) {
+        conn._pfLoaded = true; conn._pfDirect = j.direct_url; conn._pfTicks = 0;
+        _loadProfiles().then(() => _renderRoutes(conn._last || j));
+      }
+      conn._pfTicks = (conn._pfTicks || 0) + 1;
       toggleBtn.textContent = j.running ? '■ 停止代理' : '▶ 启动代理';
     // a452（第二轮审计）：这里原来无条件 _msg，3s 一轮把用户刚点的操作
     // 反馈盖掉（例如常驻的「已有实例在跑」提示压掉「自动刷新已开启」）。
@@ -335,6 +426,7 @@ function buildProxyTab() {
     else if (j.port_busy) { if (!_msgHeld()) _msg('端口 37349 被其他程序占用，无法启动', true); }
     else if (!_msgHeld()) _msg('');
       _renderStats(j.snapshot);
+      _renderRoutes(j);
       _renderHist(j.snapshot);
       _renderHrStats(j);
       _setHrUI(j);
@@ -369,7 +461,11 @@ function buildProxyTab() {
   // a672：额度「上次刷新 Ns 前」倒计时随额度区一起迁到可选模块的面板，
   // 代理面板这里不再需要 1s tick。
   function _startPoll() {
-    if (!conn.pollTimer) { conn.pollTimer = setInterval(_tickPoll, 3000)   /* v3.5.288: 1s→3s——代理状态无需秒级刷新（卡死报告 §6.4） */; _poll(); }
+    if (!conn.pollTimer) {
+      conn._pfLoaded = false;   // 面板重新显示：方案表重拉一次（用户可能刚在设置页改过方案）
+      conn.pollTimer = setInterval(_tickPoll, 3000)   /* v3.5.288: 1s→3s——代理状态无需秒级刷新（卡死报告 §6.4） */
+      _poll();
+    }
   }
   function _stopPoll() {
     if (conn.pollTimer) { clearInterval(conn.pollTimer); conn.pollTimer = null; }
