@@ -154,8 +154,14 @@ def t_session_doc_chain(st, app, client):
 
     三个点的观察**互不依赖**：kill_proc / close 用的令牌直接在令牌表里登记，不经
     _doc_env。串成一条链（先 _doc_env 注册、再 kill、再 close）的话，_doc_env 那一点
-    坏了会连带让另两点的前置条件不成立——沙箱变异就分不清红的是哪一个。"""
+    坏了会连带让另两点的前置条件不成立——沙箱变异就分不清红的是哪一个。
+
+    给会话拼文档环境会把离线资源的落点算进去，2026-12-07 起还会在把路径交给会话之前补放
+    LibreOffice 自带的运行库（res_boot.applocal_crt）：落点指到沙箱里——不去碰机器上真实
+    的工具目录，结果也不取决于这台机器装没装（子进程默认从真实工程导入，它眼里的工具
+    目录就是用户那个；漏了这一步由 role_child 的工具目录闸门报出来）。"""
     from src.doc import doc_store as ds
+    from src.doc import doc_tools as dt
     from src.harness import session as hs
 
     def armed(sid):
@@ -169,7 +175,12 @@ def t_session_doc_chain(st, app, client):
 
     out = {}
     s = _stub_session(hs, "role-behavior-docenv")
-    env = s._doc_env({})
+    real_root = dt.runtime_root
+    dt.runtime_root = lambda: os.path.join(st.STATE_DIR, "fc-runtime-%d" % os.getpid())
+    try:
+        env = s._doc_env({})
+    finally:
+        dt.runtime_root = real_root
     tok = s._doc_token
     out["doc_env"] = {"token": bool(tok),
                       "env_token": bool(tok) and env.get("FC_DOC_TOKEN") == tok,
@@ -190,11 +201,13 @@ def t_doc_panel_hook(st, app, client):
 
     ``open_in_panel`` 被换成记录器（转调原函数）：钩子返回的闭包 ``panel_opener`` 亲自
     调到它才有调用者证据。传一个不存在的路径——真实的 open_in_panel 走到路径校验就
-    返回 False，不推前端、不等回传（这个进程里没有页面）。"""
+    返回 False，不推前端、不等回传（这个进程里没有页面）。路径取在沙箱里（带进程号，
+    必然不存在）：不去碰机器上任何真实位置，结果也不取决于这台机器有没有哪个盘。"""
     from src.harness import session as hs
     s = _stub_session(hs, "role-behavior-panelhook")
     exts, images, opener = s._doc_panel_hook()
-    res = opener(r"D:\fc-no-such-dir\x.pptx") if callable(opener) else None
+    nope = os.path.join(st.STATE_DIR, "fc-no-such-dir-%d" % os.getpid(), "x.pptx")
+    res = opener(nope) if callable(opener) else None
     return {"panel_hook": {"exts": sorted(exts), "images": sorted(images),
                            "opener": callable(opener),
                            "rejected": isinstance(res, tuple) and res[0] is False

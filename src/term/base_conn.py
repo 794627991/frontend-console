@@ -168,6 +168,15 @@ class BaseConnection:
     def _io_reconnect(self):
         """重连。子类实现。返回 True 表示成功。"""
         raise NotImplementedError
+    def _io_break(self):
+        """发送 BREAK 信号（链路层中断，不是 Ctrl-C 字符）。
+
+        默认不支持——抛 NotImplementedError，由 API 层转成「该连接类型不支持」。
+        物理串口：pyserial 的 send_break（TX 拉低一段时长，正是设备侧识别 magic
+        key / bootloader 中断的方式）。Telnet：IAC BRK（RFC 854）。
+        SSH：paramiko 没有通道 BREAK，只能按 Ctrl-C 字符语义处理，不在此声明。
+        """
+        raise NotImplementedError("该连接类型不支持 BREAK")
 
     def _start_log(self):
         log_dir = _st.LOG_DIR  # 模块属性访问：跟随 api_log_dir 运行时改目录（立即生效）
@@ -436,6 +445,10 @@ class BaseConnection:
 
     def send_raw(self, data: bytes):
         self._io_write(data)
+
+    def send_break(self):
+        """发 BREAK（魔法键 / bootloader 中断）。子类实现 _io_break。"""
+        self._io_break()
 
     def send_cmd(self, cmd, newline=True):
         with self.buf_lock:

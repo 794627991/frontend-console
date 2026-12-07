@@ -200,3 +200,69 @@ test('红条：busy 为假时与原来一模一样（第三参不传也一样）
 test('红条：busy 但没有别的缺失项（空列表）——只说正在准备', () => {
   assert.deepEqual(same(bar([], true)), { text: PREPARING, showInstall: false });
 });
+
+// ---- 清单每一行的渲染：已就绪的项不标「从哪儿装」（2026-12-07 用户令）----
+//
+// settings.js 的 paintList 里那个 row。安装包装好的机器上，文档运行时与 qpdf 明明
+// 「✓ 已就绪」，后面却跟着「包内不含 随安装包自带，不在这里安装」——那两句说的是从哪儿
+// 装、为什么不能勾，对装好了的项没有意义，看着像出了什么事。缺了才说。
+
+/** 切出 paintList 里的 row，放进提供了它用到的自由变量的上下文里执行。 */
+function rowOf(over) {
+  const src = read('web/js/sys/settings.js');
+  const a = src.indexOf('    const row = function (it) {');
+  assert.ok(a >= 0, 'settings.js 里找不到 paintList 的 row');
+  assert.equal(src.indexOf('    const row = function (it) {', a + 1), -1, 'row 不止一处——切到哪个说不准');
+  const b = src.indexOf('\n    };\n', a);
+  assert.ok(b > a, 'row 没有按预期收尾');
+  const ctx = Object.assign({
+    _picked: new Set(),
+    inPkg: () => false,                 // 所选的资源包里没有这一项
+    pickable: () => false,              // 不可勾（随安装包自带的两项就是这样）
+    esc: (s) => String(s),
+  }, over);
+  vm.runInNewContext(src.slice(a, b + '\n    };'.length) + '\nthis.row = row;', ctx);
+  return ctx.row;
+}
+
+/** 后端给的条目（res_boot.probe_all 的形状）。缺省 = 随安装包自带、两条安装通道都没有的那种。 */
+const ITEM = (o) => Object.assign({
+  kind: 'docenv', name: '文档运行时（Python、依赖库、文档生成库）',
+  ok: true, state: 'ok', ver: '3.12.10', offline: false, online: false,
+}, o);
+const NOTES = /包内不含|随安装包自带|不在这里安装/;
+
+test('清单：随安装包自带的项已就绪 → 只有「✓ 已就绪」和版本号', () => {
+  const row = rowOf();
+  for (const it of [ITEM(), ITEM({ kind: 'qpdf', name: 'qpdf', ver: '12.4.2' })]) {
+    const html = row(it);
+    assert.match(html, /✓ 已就绪/);
+    assert.ok(html.includes(it.ver), it.kind);
+    assert.doesNotMatch(html, NOTES, it.kind);
+  }
+});
+
+test('清单：在线装的项已就绪 → 同样不标「包内不含（可在线安装）」', () => {
+  const html = rowOf()(ITEM({ kind: 'pandoc', name: 'Pandoc', offline: true, online: true, ver: '3.1' }));
+  assert.match(html, /✓ 已就绪/);
+  assert.doesNotMatch(html, NOTES);
+});
+
+test('清单：缺了才说从哪儿装', () => {
+  const row = rowOf();
+  // 随安装包自带却缺了：两句都留着（为什么不能勾 / 去哪儿弄），另带后端给的缺失说明
+  const miss = row(ITEM({ ok: false, state: 'missing', ver: '',
+    detail: '缺 fc-python.exe（文档运行时没做好）' }));
+  assert.match(miss, /✗ 缺失/);
+  assert.match(miss, /缺 fc-python\.exe/);
+  assert.match(miss, /包内不含/);
+  assert.match(miss, /随安装包自带，不在这里安装/);
+  // 包里没有、能在线装：标「可在线安装」
+  const online = row(ITEM({ kind: 'pandoc', name: 'Pandoc', offline: true, online: true,
+    ok: false, state: 'missing', ver: '' }));
+  assert.match(online, /包内不含（可在线安装）/);
+  assert.doesNotMatch(online, /随安装包自带/);          // 有通道，不说「不在这里安装」
+  // 探测没有结论、版本过低：都不算就绪，照旧标
+  assert.match(row(ITEM({ ok: false, state: 'unknown' })), /包内不含/);
+  assert.match(row(ITEM({ ok: false, state: 'outdated' })), /包内不含/);
+});

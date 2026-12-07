@@ -1917,10 +1917,51 @@ def test_cross_component_contract_literals():
     assert "min(_AIBR_WAIT_MAX, max(1.0, v))" in mcp_py and "min(60.0, max(1.0, wait_s))" in py
 
 
+def test_the_stage_lives_inside_the_main_area_so_popups_can_cover_it():
+    """AI 浏览器的舞台必须挂在主区域 .main 里（2026-12-07 用户实锤「点开的看图，被
+    AI 浏览器挡住了」：看图层的遮罩把会话区压暗了，图片却被网页视图盖着看不见）。
+
+    .main 是 position: relative + z-index: 1，自成层叠上下文——会话页里的弹层（看图层
+    .hg-lightbox 200、模态遮罩 .hg-modal-ov 40、各面板 30 起）都挂在它里面，z-index
+    只在它里面才算数。舞台原先挂 body，层级 8 压着整个 .main，那些弹层写多高都翻不过
+    来。挂进 .main 之后：舞台 8 仍高于面板内容（harness 内不超过 6），低于一切弹层。
+
+    两条前提一起钉：舞台确实挂 .main（经 _stageHost）；.main 确实自成层叠上下文。
+    后者不成立了（有人改了 .main 的定位或层级）这条会红——那时要重新想弹层盖不盖
+    得住网页视图，不是把这行删掉。"""
+    fe = _read("web", "js", "harness", "ai-browser.js")
+    base = _read("web", "style", "base.css")
+    m = re.search(r"\n\s*\.main\s*\{([^}]*)\}", base)
+    assert m, "base.css 里找不到 .main 的规则"
+    assert re.search(r"position:\s*relative", m.group(1)) and re.search(r"z-index:\s*1\b", m.group(1)), \
+        ".main 不再自成层叠上下文了：重新核对会话页弹层与 AI 浏览器舞台的层级"
+    host = _function_body(fe, "function _stageHost() {")
+    assert "document.querySelector('.main') || document.body" in host
+    ensure = _function_body(fe, "function _ensureStage() {")
+    assert "_stageHost().appendChild(stage)" in ensure, "舞台没有挂进主区域"
+    assert "document.body.appendChild(stage)" not in fe, "舞台不许挂回 body"
+
+
+def test_coming_back_to_a_session_restores_the_browser_pane():
+    """切回会话时侧边恢复（2026-12-07 用户令「开着的侧边切回不消失」）：AI 浏览器
+    的面板由它自己向分屏登记重建入口，登记的函数返回面板在不在。"""
+    fe = _read("web", "js", "harness", "ai-browser.js")
+    assert re.search(r"_subPseudoOnRebuild\(\s*AIBR_TID\s*,\s*restore\s*\)", fe), \
+        "AI 浏览器没有向分屏登记切回会话时的重建入口"
+    restore = _function_body(fe, "function restore() {")
+    assert "_ensurePane()" in restore
+    assert re.search(r"return false;", restore) and re.search(r"return true;", restore), \
+        "restore 必须把面板在不在报给分屏（非壳形态 / 分屏 DOM 不在时建不出来）"
+    assert "_subShow(" not in restore and "_subActivate(" not in restore, \
+        "restore 只重建标签：展开不展开、激活谁由分屏的恢复入口统一决定"
+    assert "AI_BR = { open, op, restore, state," in fe, "restore 要挂在模块导出上（隔离验证时可直接调）"
+
+
 def test_frontend_module_guards_from_audit():
     fe = _read("web", "js", "harness", "ai-browser.js")
     css = _read("web", "style", "harness.css")
-    # AI 自动展开不是用户动作：不能把会话记成「想让分屏开着」（a638）
+    # AI 自动展开不是用户动作：_subShow 不带用户动作标记（a638）。切回会话要不要恢复
+    # 侧边另有一套记录（subpane._subReset 按切走那一刻窗格开没开记），不看这个标记
     assert re.search(r"_subShow\(\s*AIBR_TID\s*,\s*false\s*\)", fe), "AI 自动展开必须传 userIntent=false"
     assert re.search(r"_subShow\(\s*AIBR_TID\s*,\s*true", fe) is None, "AI 自动展开不许冒充用户动作"
     # 指示帧到达时舞台不在：先展开（展开请求可能丢在 SSE 断线期间）

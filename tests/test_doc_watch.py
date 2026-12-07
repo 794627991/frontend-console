@@ -640,6 +640,26 @@ def test_later_tool_results_pick_up_background_output_whose_path_was_in_a_script
     assert rec.paths == [doc]                         # 按脚本所在目录解析的
 
 
+def test_a_relative_output_in_a_deep_script_dir_is_verified_before_the_directory_scan(tmp_path):
+    """写文件类工具的正文里点名了相对脚本目录的产物，工具返回时它已经落盘：**先**按
+    「这次调用的输入 + 脚本所在目录」核实到它，轮不到目录扫描。在飞表里的候选原先
+    没带脚本目录，只按会话目录解析、找不到——于是退到扫描：扫描只进一级子目录，
+    进不去这个三层下的脚本目录，却在会话根下撞见同时落盘的截图，打开它、就此返回，
+    回合候选那一级走不到。脚本产物不开，面板停在截图上。"""
+    clock = [time.time()]
+    rec = Recorder()
+    w = _watch(tmp_path, rec, now=lambda: clock[0])
+    scripts = tmp_path / "tools" / "scripts"          # 三级目录：目录扫描进不去
+    w.on_tool_use("w1", "Write", {"file_path": "tools/scripts/build.py",
+                                  "content": 'OUT = "build/late.pptx"\n'},
+                  script_dir="tools/scripts")
+    out = _write(scripts / "build" / "late.pptx")     # 这次调用期间就落盘了
+    shot = _write(tmp_path / "shot.png")              # 同一时刻会话根下还落了一张图：扫描只看得到它
+    w.on_tool_result("w1", "ok")
+    assert w.wait_idle()
+    assert rec.paths == [out]                         # 开的是脚本里点名的那一份，不是截图
+
+
 def test_later_tool_results_pick_up_background_output_whose_path_was_in_the_command(tmp_path):
     clock = [time.time()]
     rec = Recorder()
@@ -2176,6 +2196,34 @@ def test_bridge_leaves_the_panel_alone_when_it_already_shows_this_version(client
     assert "shown" not in r.get_json() and seen == [(doc, "")]
 
 
+def test_bridge_still_pushes_when_the_panel_belongs_to_another_session(client, monkeypatch, tmp_path):
+    """「面板里已经是这一份、不动」只对发起这次打开的那个会话成立。面板里这一份记在
+    别的会话名下（视图状态带着那个会话号）时照常推帧——前端对别的会话的打开只记到那个
+    会话名下、不动当前面板。原先一律在这里判「不动」，切到后台会话时面板里没有它。"""
+    st.set_internal_secret("s3cret")
+    monkeypatch.setattr(api, "request_base_dir", lambda: str(tmp_path))
+    seen = []
+
+    def fake_open(p, at, sid=None):
+        seen.append((p, at, sid))
+        return p, "pptx", {"units": [1]}, None
+
+    monkeypatch.setattr(api, "_open_or_refetch", fake_open)
+    doc = _write(tmp_path / "Deck.pptx")
+    st.view_set(doc, "pptx", "slide-3", {"text": ""}, "sid-A")   # 会话 A 的面板里开着它，AI 定位过
+    st.index_store(doc, st.revision_of(doc), {"path": doc}, [{"t": "x"}])
+    r = _internal(client, {"op": "open", "sid": "sid-B", "path": doc})    # 后台会话 B 也要开它
+    assert r.status_code == 200 and "shown" not in r.get_json()
+    assert seen == [(doc, "", "sid-B")]                # 照常走打开，发起它的会话号跟着往下走
+    assert st.view_get()["at"] == "slide-3"            # 这一层不碰视图状态：面板里 A 定位过的页面没动
+    seen.clear()
+    r = _internal(client, {"op": "open", "sid": "sid-A", "path": doc})    # 对照：就是 A 自己的 → 不动
+    assert r.get_json()["shown"] is True and seen == []
+    st.view_set(doc, "pptx", "slide-3", {"text": ""})                      # 对照：视图状态没带会话号
+    r = _internal(client, {"op": "open", "sid": "sid-C", "path": doc})     # 分不出是谁的 → 沿用旧口径：不动
+    assert r.get_json()["shown"] is True and seen == []
+
+
 # ---------------------------------------------------------------------
 # 8. 真实链路：会话的接线方法 → 监视 → 钩子的打开入口 → open_in_panel（worker 分流）
 #    → 真实 HTTP 内部通道 → 主进程真实打开流程（等前端回传）→ doc_open 帧推上 AI 流
@@ -2308,6 +2356,29 @@ def test_the_panel_is_not_disturbed_while_it_shows_the_same_version(two_sides, t
     _touch(doc)                                             # 新一版
     assert dt.open_in_panel(doc, "sid-e2e") == (True, "")
     assert two_sides.done.get(timeout=10) == 200 and len(two_sides.frames) == n + 1
+
+
+def test_a_background_session_still_gets_its_document_on_record(two_sides, tmp_path):
+    """后台会话要开的恰好是当前面板里那一份的同一版：照常推帧。推的是缓存命中的那一条
+    （不等回传），带的是后台会话自己的会话号——前端据此只记到它名下、不动当前面板。
+    原先主进程在这里判「面板里已经是这一份、不推」，那个会话名下什么都没记下。"""
+    doc = _write(tmp_path / "Deck.pptx")
+    assert dt.open_in_panel(doc, "sid-e2e") == (True, "")          # 先由前台会话开一次：索引里有了
+    assert two_sides.done.get(timeout=10) == 200
+    st.view_set(doc, "pptx", "slide-3", {"text": ""}, "sid-front")  # 前台会话的面板里开着它，AI 定位过
+    n = len(two_sides.frames)
+    assert dt.open_in_panel(doc, "sid-bg") == (True, "")           # 后台会话也要开它
+    time.sleep(0.3)
+    pushed = two_sides.frames[n:]
+    assert len(pushed) == 1 and pushed[0]["sid"] == "sid-bg"
+    assert pushed[0].get("cached") is True                         # 索引里已有这一版：不等回传
+    v = st.view_get()
+    assert v["at"] == "slide-3" and v["sid"] == "sid-front"        # 当前面板没动，还是前台会话的
+    # 对照：前台会话自己再开同一版 → 不推帧
+    n = len(two_sides.frames)
+    assert dt.open_in_panel(doc, "sid-front") == (True, "面板里已经是这一份且没变，没有动")
+    time.sleep(0.3)
+    assert len(two_sides.frames) == n
 
 
 def test_a_missing_document_reports_why_without_touching_the_panel(two_sides, tmp_path):

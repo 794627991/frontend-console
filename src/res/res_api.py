@@ -173,12 +173,16 @@ def res_package():
 @res_bp.route("/api/resources/cancel", methods=["POST"])
 def res_cancel():
     """请求取消当前安装。只做到 kind 边界——正在跑的 msiexec/Inno 中断不
-    可靠（强杀留半成品），与 install_from 的 should_cancel 语义一致。"""
+    可靠（强杀留半成品），与 install_from 的 should_cancel 语义一致。
+    开工前的网络探测例外：那一段还没开始装任何东西，等它的时候点取消立即收尾
+    （见 _probe_net）。"""
     with _lock:
         if not _state["running"]:
             return jsonify({"ok": False, "err": "没有正在运行的安装任务"}), 409
+        if not _state["cancel"]:              # 连点几下只算一次，日志别刷屏
+            _log("已请求取消：不等网络检测了，马上停" if _state.get("probing")
+                 else "已请求取消，当前步骤结束后停止")
         _state["cancel"] = True
-        _log("已请求取消，当前步骤结束后停止")
     return jsonify({"ok": True})
 
 
@@ -375,6 +379,49 @@ def _auto_gate():
                 or res_prepare.read_state().get("paused"))
 
 
+def _probe_net(kinds, force, should_cancel):
+    """开工前的「网络通不通」探测，等它的时候随时能被取消打断。True = 通（或这一轮
+    不需要网络）。
+
+    探测对两个地址各发一次请求、各最长等 12 秒（res_prepare._reach），中间没有取消
+    检查点。原先任务线程就这么干等：无网或被代理拦着时点了取消，界面停在「正在取消…」
+    直到探测自己超时（半分钟上下）；探测完判定无网，这一轮还按「等待网络」收了尾——
+    用户点的取消像没生效。现在探测跑在它自己的线程里，任务线程只等到「有结论」与
+    「要取消」先来的那个：要取消就不等了，按取消收尾。那个请求只读，让它自己跑到
+    超时；它的结论不记进缓存（net_ok 的 alive）。"""
+    from . import res_install, res_prepare
+    waiting = {"on": True}           # 等的人还在不在（任务线程改，探测线程读）
+    box = {}
+
+    def probe():
+        try:
+            box["ok"] = res_prepare.net_ok(kinds, force=force, alive=lambda: waiting["on"])
+        except Exception as e:       # 交回任务线程，由它按失败收尾
+            box["err"] = e
+
+    _state.update(phase="检测网络", probing=True)   # 界面上看得出这几秒在等什么；取消接口据此说准话
+    t = threading.Thread(target=probe, daemon=True, name="res-net-probe")
+    t.start()
+    try:
+        while True:
+            t.join(0.25)
+            # 先看用户、再看探测。反过来的话，探测刚好在这 0.25 秒里出了结论、用户也
+            # 刚好点了取消：醒来看见探测已结束就照常返回「不通」，这一轮按「等待网络」
+            # 收了尾（任务还标成成功）——用户点的取消像没生效，只是窗口从「整个探测期」
+            # 缩到了「一个等待间隔」。用户的取消优先于探测的结论。
+            if should_cancel():
+                waiting["on"] = False
+                raise res_install.InstallCancelled("用户取消安装")
+            if not t.is_alive():
+                break
+    finally:
+        # 取消 / 探测出错也走到这里：阶段与标志由后面的收尾（已取消 / 失败）接着写
+        _state.update(phase="在线安装", probing=False)
+    if "err" in box:
+        raise box["err"]
+    return box["ok"]
+
+
 def _start_online_task(kinds, force=False, auto=False, net_force=False):
     """起一个在线安装任务（后台线程）。首启自动准备与设置页的在线安装都走它：
     同一个任务槽、同一份进度（/api/resources/poll）、同一份准备状态
@@ -394,7 +441,7 @@ def _start_online_task(kinds, force=False, auto=False, net_force=False):
                       total=len(kinds), done_bytes=0, cur="",
                       indeterminate=False,
                       cancelled=False, log_seq=0, note="",
-                      mode="online", ended_at=0.0,
+                      mode="online", ended_at=0.0, probing=False,
                       auto=bool(auto), cur_kind="", cur_bytes=0, cur_total=0, no_net=False)
     _log("%s：%s" % ("首启自动准备" if auto else "在线安装",
                      "、".join(_catalog.name(k) for k in kinds)))
@@ -430,7 +477,7 @@ def _start_online_task(kinds, force=False, auto=False, net_force=False):
                     _state.update(done=True, ok=False, err="工具目录不可写，没有开始安装",
                                   result=None, phase="没有开始", note=_note)
                     return
-            if res_prepare.needs_download(kinds) and not res_prepare.net_ok(kinds, force=net_force):
+            if res_prepare.needs_download(kinds) and not _probe_net(kinds, net_force, should_cancel):
                 # 没网络：这一轮什么都不做，也不给任何一项记失败——下次打开再自动试
                 _log("网络不通，或下载源暂时都连不上：这一轮先不装，下次打开工具时自动重试。"
                      "需要代理的话，连上后在状态中心点「重试」")

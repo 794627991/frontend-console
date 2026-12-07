@@ -10,17 +10,22 @@ OnlyOffice、pydeps、codegraph，以及 bili 存量探测。前端设置页「�
 纯探测逻辑不碰 UI，可单测。
 """
 import json
+import logging
 import os
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from src import app_state as _st
 from src.core import capability as _cap
 from . import catalog as _catalog
 from . import res_runtime as _rt
+
+log = logging.getLogger(__name__)
 
 # 统一资源清单：从依赖清单（catalog，唯一真源）派生——后端探测、前端呈现、离线包表
 # 三者同口径。每项的显示名、怎么弄、缺了影响什么都在 catalog 里写一次。
@@ -419,10 +424,127 @@ def _cli_ver(argv, name, use_stderr=False, rc0=True):
 
 def _exe_broken_hint(rc):
     """Windows 上进程起不来的几个常见状态码，翻成用户看得懂的话。"""
-    n = rc & 0xFFFFFFFF if isinstance(rc, int) else 0
-    hints = {0xC0000135: "（缺运行库 DLL）", 0xC0000139: "（运行库版本不对）",
-             0xC0000005: "（程序自己崩了）", 0xC000007B: "（文件位数不对，32/64 位混了）"}
-    return hints.get(n, "")
+    return _NTSTATUS_HINTS.get(_ntstatus(rc), "")
+
+
+# 进程在加载器阶段就失败时的状态码（退出码里是负数）→ 人话。0xC0000142 那条是
+# 2026-12-07 用户在受限网络的机器上实锤：soffice 退出码 3221225794，装上 vc_redist 就好
+_NTSTATUS_HINTS = {
+    0xC0000135: "（缺运行库 DLL）", 0xC0000139: "（运行库版本不对）",
+    0xC0000142: "（DLL 初始化失败：多半是系统缺 VC++ 运行库，或运行库坏了）",
+    0xC0000005: "（程序自己崩了）", 0xC000007B: "（文件位数不对，32/64 位混了）",
+    0xC0000020: "（文件损坏：不是有效的程序映像）",
+}
+
+
+def _ntstatus(rc):
+    """进程是不是在加载器阶段就失败的：是就返回那个 32 位状态码（程序自己一行都没
+    跑），否则 0——普通退出码 1、81 这类是程序自己返回的，不算。"""
+    if not isinstance(rc, int):
+        return 0
+    n = rc & 0xFFFFFFFF
+    return n if n >= 0xC0000000 else 0
+
+
+# 同一个进程里探测与安装可能同时来补放：串行化，免得两边各拷一份再互相替换
+_CRT_LOCK = threading.Lock()
+
+
+def applocal_crt(kind, root, say=None):
+    """把清单登记的 applocal DLL（安装包自带、解包后没放在生效位置的运行库）补进
+    程序自己的目录，返回这次补进去的文件名列表。
+
+    为什么要这一步（2026-12-07 用户在受限网络的机器上实锤）：LibreOffice 的安装包自带 VC++
+    运行库（合并模块），正常安装时装进 C:\\Windows\\System32；管理镜像方式解包只把
+    文件铺开，运行库落在解出树的 System64\\ 下——Windows 找 DLL 只看程序自己的目录
+    和系统目录，不会去那儿。系统里没装过 VC++ 运行库的机器（离线环境里的新机器就是这样）
+    soffice 起不来；装过 vc_redist 的机器看不出来，所以一直没发现。Poppler、qpdf 的
+    运行库本来就在 exe 旁边，Pandoc、Node 只依赖 Windows 10 自带的通用运行库，没这个
+    问题（2026-12-07 逐个读导入表核过）。
+
+    程序自己的目录排在 DLL 搜索顺序的第一位：放进去之后这一份永远优先于系统里的，
+    旧了、坏了都不受影响；不要管理员权限、不动系统（改用 msiexec /i 静默安装能装对，
+    但这个包是 ALLUSERS=1，必须提权——用户 2026-12-07 裁定不走那条路）。同一目录里
+    32 位的组件（twain32shim.exe、spsupp_x86.dll）实测不受影响：加载器撞上位数不符
+    的候选会跳过去接着找 SysWOW64（Windows 10 19045 实测）。
+
+    幂等：目标已在且大小一致就不动——安装落位、探测前、给会话拼环境前谁都可以调。
+    源目录不在（旧包、别的工具）、目标目录不在，什么都不做。拷不动（文件正被占用）
+    不抛：这里是顺带的修复，返回已经补上的那几个。"""
+    spec = _catalog.applocal(kind)
+    if not spec:
+        return []
+    src_dir, dst_dir = os.path.join(root, spec[0]), os.path.join(root, spec[1])
+    if not os.path.isdir(dst_dir):
+        # 调用方都是拿入口文件往上两级推出落位目录的。目录不在多半是清单里 entry / dir
+        # 改了而这里没跟上——不记一笔的话补放悄悄失效，soffice 起不来却查不到原因
+        log.warning("%s 的程序目录 %s 不在，安装包自带的运行库没处放（落位目录按 %s 推出）",
+                    kind, dst_dir, root)
+        return []               # 程序目录都不在：这棵树是坏的，轮不到这里来补
+    try:
+        names = sorted(n for n in os.listdir(src_dir) if n.lower().endswith(".dll"))
+    except OSError:
+        return []
+    done = []
+    with _CRT_LOCK:
+        _sweep_crt_leftovers(dst_dir)
+        for n in names:
+            src, dst = os.path.join(src_dir, n), os.path.join(dst_dir, n)
+            tmp = "%s.fc-new-%d-%d" % (dst, os.getpid(), threading.get_ident())
+            try:
+                if os.path.isfile(dst) and os.path.getsize(dst) == os.path.getsize(src):
+                    continue
+                shutil.copy2(src, tmp)
+                _st.replace_retry(tmp, dst)       # 刚写完的文件可能正被安全软件扫：带重试
+            except OSError as e:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                log.warning("把 %s 自带的 %s 放进程序目录没做成：%s", kind, n, e)
+                continue
+            done.append(n)
+    if done:
+        log.info("已把 %s 自带的运行库放进程序目录：%s", kind, "、".join(done))
+        if say:
+            say("· 把安装包自带的运行库放进程序目录（%d 个）" % len(done))
+    return done
+
+
+# 半截文件放置多久才算没人要：拷一个运行库是毫秒级的事，正被写着的不会放到这个数
+_CRT_LEFTOVER_AGE = 600.0
+
+
+def _sweep_crt_leftovers(dst_dir):
+    """清掉上次补放到一半被打断（进程被杀、断电）留在程序目录里的半截文件。
+
+    拷贝是「先写成 <目标>.fc-new-<进程>-<线程>，再换名成目标」；换名之前进程没了，
+    半截文件就留在正式目录里。名字不以 .dll 结尾，加载器不会拿它当运行库，只是占
+    地方——探测与给会话拼环境那两条路直接写在正式目录上，没有别的清理会走到这里。
+    只清放了一会儿的：刚建出来的可能是另一个进程正在写（本进程的由 _CRT_LOCK 串行）。"""
+    cutoff = time.time() - _CRT_LEFTOVER_AGE
+    try:
+        names = os.listdir(dst_dir)
+    except OSError:
+        return
+    for n in names:
+        if ".fc-new-" not in n:
+            continue
+        p = os.path.join(dst_dir, n)
+        try:
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        except OSError:
+            pass            # 被占用 / 刚被别人清掉：下次再说
+
+
+def _applocal(kind, root):
+    """探测与拼环境前的顺带修复：补放本身坏了也不许影响正事，只记日志。"""
+    try:
+        return applocal_crt(kind, root)
+    except Exception as e:
+        log.warning("补放 %s 自带的运行库没做成：%s", kind, e)
+        return []
 
 
 def probe_qpdf():
@@ -457,13 +579,22 @@ def probe_libreoffice():
     用户的 %APPDATA%\\LibreOffice 下建 profile，一次「看看装没装」的探测不该动
     用户自己的 LibreOffice 配置。【待验证】个别版本对 --version 与 -env 同给
     的反应没实测过；探不出结论只会落成 unknown（稍后复查），不会误判缺失。
-    【待验证 V07】镜像方式解出来的包这样探的结果，要等用户制作后确认。"""
+    【待验证 V07】镜像方式解出来的包这样探的结果，要等用户制作后确认。
+
+    起进程之前先把安装包自带、却没放在生效位置的运行库补上（applocal_crt）：已经
+    装好的机器升级到这里，靠的就是这一次探测自修复。
+    进程在加载器阶段就失败（退出码是 NTSTATUS：缺运行库 0xC0000135、运行库版本不对
+    0xC0000139、DLL 初始化失败 0xC0000142…）算 missing，不算 unknown——那是「装了但
+    起不来」：要进红条、装完的验证要报失败，自动准备才不会再当成「已安装，跳过」
+    （2026-12-07 用户在受限网络的机器上实锤：装完了、界面不报失败、soffice 一直起不来）。
+    普通的非零退出码（1、81 这类是 soffice 自己返回的）仍然算 unknown。"""
     exe, miss = _doc_tool_exe("libreoffice", "soffice.exe 不在")
     if miss:
         return miss
     com = os.path.splitext(exe)[0] + ".com"
     if os.path.isfile(com):
         exe = com
+    healed = _applocal("libreoffice", os.path.dirname(os.path.dirname(exe)))
     prof = tempfile.mkdtemp(prefix="fc_lo_probe_")
     try:
         r = subprocess.run([exe, "-env:UserInstallation=" + _dir_uri(prof), "--version"],
@@ -482,6 +613,11 @@ def probe_libreoffice():
         ver = m.group(0) if m else out[0][:40]
     if r.returncode == 0:
         return ("ok", ver, "" if ver else "已安装（版本号没取到）")
+    if _ntstatus(r.returncode):
+        detail = "soffice 起不来（退出码 %s）%s" % (r.returncode, _exe_broken_hint(r.returncode))
+        if healed:
+            detail += "；已自动补放安装包自带的运行库，还是不行——请双击 soffice.exe 看系统怎么报"
+        return "missing", "", detail
     return "unknown", "", "soffice --version 退出码 %s" % r.returncode
 
 

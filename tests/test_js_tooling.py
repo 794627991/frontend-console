@@ -401,6 +401,9 @@ def test_regress_lowercase_weak_hit_only_warns(tmp_path):
 # 新增文件忘了登记会永久不跑，见 test_node_test_files_match_disk）
 NODE_TEST_FILES = [
     "tests/js/log-viewer-scroll.test.mjs",
+    # 2026-12-07 用户令「16进制要全16进制」：程序员计算器的整数求值链——裸字面量
+    # 按当前模式的主进制解析，位运算语义一并钉住
+    "tests/js/bit-calc-radix.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",
@@ -443,6 +446,23 @@ NODE_TEST_FILES = [
     # 多方案并存：设置页方案卡的模型表——窗口写法认不认、默认模型落空取谁、
     # 哪一行有问题指不指得出来
     "tests/js/profile-models.test.mjs",
+    # 2026-12-07 用户实锤「Bash 输出框的滚动条位置错乱」：渐隐滚动条挂在会滚动的锚点
+    # （展开的工具卡卡体）里时，位置要把锚点自己的滚动量补回去
+    "tests/js/fade-sb-anchor-scroll.test.mjs",
+    # 2026-12-07 设置页方案卡「点方案名改名」：切换轮询不冲掉正在改名的输入框、
+    # 模型表有没保存的修改时先问、方案名是个按钮（没有内联事件属性）
+    "tests/js/profile-rename.test.mjs",
+    # 2026-12-07 用户令「开着的侧边切回不消失，除非手动关闭」：分屏按会话记忆——
+    # 清场前记下侧边的样子、切回后原样恢复（纯函数 + 两个接线函数体真跑 + AI
+    # 浏览器的重建入口）
+    "tests/js/side-memo.test.mjs",
+    # 2026-12-07 用户实锤「点开的看图被 AI 浏览器挡住了」：舞台挂在主区域里（与会
+    # 话页的弹层同一个层叠上下文），不挂 body
+    "tests/js/aibr-stage-host.test.mjs",
+    # 2026-12-07 最后审计：程序员计算器 HEX 模式的输入规则——括号 / 移位 / 取反
+    # 键盘与点按键盘同一套（纯函数按键序列）、DEC 负数与超宽取补码、粘贴认 0b/0o、
+    # 点按退格与正负号不看光标；接线段配假输入框真跑
+    "tests/js/bit-calc-hex.test.mjs",
 ]
 
 

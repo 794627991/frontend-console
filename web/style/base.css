@@ -912,10 +912,16 @@
   .bc-body .lv-btn:hover { border-color: var(--accent); color: var(--accent); }
   .bc-body .lv-btn:focus { outline: none; }
   /* 位格区：MSB 在左、按字节分组（组间间隙=分域辨识；奇偶组底色区分） */
-  .bc-bits { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
-  .bc-bit-group { display: flex; gap: 2px; padding: 4px; border-radius: 6px; }
+  .bc-bits { display: flex; flex-direction: column; gap: 6px; align-items: center; }
+  /* 每行组数由 JS 按容器宽度确定（4 组 → 2 组 → 1 组，见 bit-calc.js 的
+     groupsPerRow）；行内不换行。位格允许在 26–34px 之间收缩（省空间但保持可读），
+     放不下时 JS 降一组，不会被压成一条线（用户实锤 2026-12-07） */
+  .bc-bit-row { display: flex; gap: 10px; flex-wrap: nowrap; justify-content: center; max-width: 100%; }
+  .bc-bit-group { display: flex; gap: 2px; padding: 4px; border-radius: 6px; flex: none; }
   .bc-bit-group:nth-child(odd) { background: rgba(255,255,255,0.02); }
-  .bc-bit { width: 34px; height: 42px; border: 1px solid var(--border); border-radius: 5px;
+  /* 位宽不到整字节时的高位补位格：等宽透明，保持其余位格横向对齐 */
+  .bc-bit.bc-bit-pad { visibility: hidden; }
+  .bc-bit { flex: 0 1 34px; min-width: 26px; height: 42px; border: 1px solid var(--border); border-radius: 5px;
     cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center;
     background: var(--bg-input); transition: all 0.12s; user-select: none; }
   .bc-bit:hover { border-color: var(--accent); }

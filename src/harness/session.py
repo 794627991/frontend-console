@@ -360,7 +360,9 @@ class HarnessSession:
             except Exception:
                 proxy = None
             if proxy is not None:
-                entry, why = proxy.route_entry(_lc.tag_of(prof["name"]), _lc.resolve_route,
+                # 标签取方案自己存的那个：它不随方案改名变，所以改名之后这个会话算出来
+                # 的入口地址、指纹都与改名前一样——不用重启进程，在跑的回合也不断
+                entry, why = proxy.route_entry(_lc.profile_tag(prof), _lc.resolve_route,
                                                allow_bili=_lc.is_default_conn(self.conn))
         via = "route" if entry else "direct"
         env = _lc.launch_env(prof, self.model, via, entry)

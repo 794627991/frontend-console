@@ -197,12 +197,12 @@ def test_company_gateway_comes_only_from_the_trimmed_domain(monkeypatch):
     try:
         assert [t["id"] for t in ap.all_providers(cd)] == [t["id"] for t in ap.PROVIDERS]
         assert ap.default_id(cd) == "deepseek"
-        assert ap.find("company-gateway", cd) is None
+        assert ap.find("lanzi", cd) is None
         _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
-        got = ap.find("company-gateway", cd)
+        got = ap.find("lanzi", cd)
         assert got and got["base_url"] == gateway.BASE_URL and got["keep_vision"] is True
-        assert [t["id"] for t in ap.all_providers(cd)][0] == "company-gateway"
-        assert ap.default_id(cd) == "company-gateway"
+        assert [t["id"] for t in ap.all_providers(cd)][0] == "lanzi"
+        assert ap.default_id(cd) == "lanzi"
         # 档位与网关自己那份映射一致（两条路配出来不能打架）
         env = ap.plan_env(got, "k", cd._MODEL_SLOTS)
         assert all(env[k] == v for k, v in gateway.MODELS.items())
@@ -293,8 +293,8 @@ def test_get_marks_the_provider_in_use_and_puts_the_company_gateway_first(env):
         "ANTHROPIC_AUTH_TOKEN": "sk-secret-token-value",
         "ANTHROPIC_BASE_URL": gateway.BASE_URL}}), encoding="utf-8")
     j = env.client.get("/api/claude/providers").get_json()
-    assert j["providers"][0]["id"] == "company-gateway" and j["default"] == "company-gateway"
-    assert [r["id"] for r in j["providers"] if r["current"]] == ["company-gateway"]
+    assert j["providers"][0]["id"] == "lanzi" and j["default"] == "lanzi"
+    assert [r["id"] for r in j["providers"] if r["current"]] == ["lanzi"]
     assert "sk-secret-token-value" not in json.dumps(j)                 # 读接口不带密钥
 
 
@@ -436,12 +436,12 @@ def test_the_company_gateway_keeps_vision_settings_that_point_at_itself(env, mon
         _settings(env)
         env.net.rules["v1/messages"] = ok_msg()
         env.net.rules["v1/models"] = _http_error(404)
-        r = env.client.post("/api/claude/providers/connect", json={"id": "company-gateway", "key": "k"})
+        r = env.client.post("/api/claude/providers/connect", json={"id": "lanzi", "key": "k"})
         assert r.get_json()["ok"] is True
         e = _read(env.settings)["env"]
         assert e["ANTHROPIC_BASE_URL"] == gateway.BASE_URL and all(e[k] == v for k, v in gateway.MODELS.items())
         assert env.net.urls()[0] == gateway.BASE_URL + "/v1/messages"
-        prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "公司网关")
+        prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "lanzi")
         assert prof["harness_vision"]["model"] == "my-vision-model"
         assert prof["harness_vision"]["base_url"] == base
         assert prof["harness_vision"].get("api_key", "") == ("vk" if base else "")
@@ -451,9 +451,9 @@ def test_the_company_gateway_keeps_vision_settings_that_point_at_itself(env, mon
                                           "mcp_prompt": "看图", "base_url": DEEPSEEK["base_url"],
                                           "api_key": "sk-external"}})
     env.net.rules["v1/messages"] = ok_msg()
-    assert env.client.post("/api/claude/providers/connect", json={"id": "company-gateway", "key": "k"}
+    assert env.client.post("/api/claude/providers/connect", json={"id": "lanzi", "key": "k"}
                            ).get_json()["ok"] is True
-    prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "公司网关")
+    prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "lanzi")
     assert "harness_vision" not in prof
     from src import app_state as st
     v = json.load(open(st.CONFIG_FILE, encoding="utf-8-sig")).get("harness_vision", {})
@@ -944,3 +944,400 @@ def test_apply_refuses_to_overwrite_an_unreadable_settings_file_in_legacy_mode(e
     before = env.settings.read_bytes()
     r = env.client.post("/api/claude/profiles/apply", json={"name": "老格式"}).get_json()
     assert r["ok"] is False and _differs(before, env.settings.read_bytes()) is False
+
+
+def test_verify_sends_a_claude_client_user_agent(monkeypatch):
+    """验证与列模型的请求必须自称 Claude 客户端（2026-12-07 用户实锤）。
+
+    内网 lanz 网关按 UA 白名单放行 Anthropic 协议：`Python-urllib/*` 一律
+    403 `Anthropic protocol is restricted to Claude clients`。verify() 把所有
+    403 归成 bad_key，于是**正确的密钥被报成「密钥不对或没有权限」**，用户没有任何
+    线索。vision_mcp / skills_repo / routes.py 三处早就是这个口径，本模块漏了。
+
+    走真 `_open`（不换替身），拿一个假 HTTP handler 接住请求——断言的是实际发出去
+    的请求头，不是实现里有没有写那行代码。"""
+    import urllib.request
+
+    seen = []
+
+    class Reply:
+        code = status = 200
+        msg = "OK"
+
+        def read(self, n=-1):
+            return (b'{"id":"m","type":"message","role":"assistant",'
+                    b'"content":[{"type":"text","text":"hi"}]}')
+
+        def info(self):
+            return {}
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeHTTP(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            seen.append({k.lower(): v for k, v in req.headers.items()})
+            return Reply()
+
+    monkeypatch.setattr(ap, "_OPENER", urllib.request.build_opener(ap._NoRedirect, FakeHTTP()))
+    ok, why, _detail, _status = ap.verify("http://gw.example.com/anthropic", "sk-secret", "m")
+    assert (ok, why) == (True, "ok"), (ok, why)
+    assert seen, "请求没有发出去"
+    ua = seen[0].get("user-agent") or ""
+    assert ua.startswith("claude-cli/"), (
+        "验证请求的 UA 是 %r——公司网关只放行 claude-cli/*，其余一律 403 "
+        "Anthropic protocol is restricted（正确密钥会被报成错密钥）" % ua)
+    # 对照：调用方自己设了 UA 的不覆盖（将来的自建端点要带自己的标识时用得上）
+    req = urllib.request.Request("http://x/", headers={"User-Agent": "custom/1"})
+    seen.clear()
+    monkeypatch.setattr(ap, "_OPENER", urllib.request.build_opener(ap._NoRedirect, FakeHTTP()))
+    ap._open(req, timeout=1)
+    assert seen and seen[0].get("user-agent") == "custom/1", (
+        "调用方自己设的 UA 被覆盖了：%r" % (seen[0].get("user-agent") if seen else None))
+
+
+def test_verify_403_from_a_non_claude_ua_is_reported_as_bad_key(env):
+    """记录现状：UA 不对时网关给 403，verify 归 bad_key。
+
+    这条钉的是「修 UA 之后错误分类仍然成立」的反面——真密钥错时网关给 401，
+    仍然是 bad_key；两条都归 bad_key 的根因是 UA，不是分类逻辑，**不要**为了
+    区分两者去改分类（网关对两种情况给的信号本来就一样：都拒绝）。"""
+    env.net.rules["v1/messages"] = _http_error(
+        403, '{"error":{"message":"Anthropic protocol is restricted to Claude clients",'
+             '"type":"permission_error"}}')
+    ok, why, detail, code = ap.verify("http://gw.example.com/anthropic", "sk-right", "Lanz-Auto")
+    assert (ok, why, code) == (False, "bad_key", 403)
+    assert "Claude clients" in detail, detail
+
+
+# ---- 方案改名（2026-12-07 用户令：点方案名可改名）----
+
+def _profiles(env):
+    return json.loads(env.profiles.read_text(encoding="utf-8"))
+
+
+def _seed_profiles(env, profiles, active=""):
+    env.profiles.write_text(json.dumps({"profiles": profiles, "active": active},
+                                       ensure_ascii=False), encoding="utf-8")
+
+
+def test_rename_changes_only_the_label(env):
+    """改名只换标签：密钥、端点、模型表原样；返回改了几个会话。"""
+    _seed_profiles(env, [
+        {"name": "甲", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "k1",
+                                            "ANTHROPIC_BASE_URL": "http://a.example/x"}},
+         "models": [{"id": "m1", "ctx": 1000}]},
+    ], active="甲")
+    j = env.client.post("/api/claude/profiles/rename",
+                        json={"name": "甲", "new_name": "甲改"}).get_json()
+    assert j["ok"] is True and j["name"] == "甲改", j
+    d = _profiles(env)
+    assert [p["name"] for p in d["profiles"]] == ["甲改"]
+    assert d["active"] == "甲改", "默认方案没跟着改名——终端里的 claude 会回落默认值"
+    p = d["profiles"][0]
+    assert p["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "k1"
+    assert p["settings"]["env"]["ANTHROPIC_BASE_URL"] == "http://a.example/x"
+    assert p["models"] == [{"id": "m1", "ctx": 1000}], "改名不该动模型表"
+
+
+def test_rename_refuses_a_duplicate_name(env):
+    """重名的两条会互相顶掉（方案按名字找）：必须拒，且一个字不写。"""
+    _seed_profiles(env, [{"name": "甲"}, {"name": "乙"}])
+    before = env.profiles.read_bytes()
+    r = env.client.post("/api/claude/profiles/rename", json={"name": "甲", "new_name": "乙"})
+    assert r.status_code == 409 and "已经" in r.get_json()["err"], r.get_json()
+    assert _differs(before, env.profiles.read_bytes()) is False
+
+
+def test_rename_unknown_and_empty_names_are_rejected(env):
+    _seed_profiles(env, [{"name": "甲"}])
+    assert env.client.post("/api/claude/profiles/rename",
+                           json={"name": "没有的", "new_name": "x"}).status_code == 404
+    assert env.client.post("/api/claude/profiles/rename",
+                           json={"name": "甲", "new_name": "  "}).status_code == 400
+    assert env.client.post("/api/claude/profiles/rename",
+                           json={"name": "", "new_name": "x"}).status_code == 400
+
+
+def test_rename_moves_the_sessions_that_use_it(env):
+    """会话档案（claude_harness.json）里 conn 记的是方案名：不跟着改，那些会话下次
+    发送时按「方案不存在」回落默认方案——用户只是改个名字，不该丢掉模型选择。"""
+    from src.harness import meta
+    metafile = env.tmp / "claude_harness.json"
+    metafile.write_text(json.dumps({
+        "s1": {"sid": "s1", "conn": "甲", "model": "m1", "title": "在用的"},
+        "s2": {"sid": "s2", "conn": "乙", "model": "m2", "title": "别家的"},
+        "s3": {"sid": "s3", "model": "默认方案的会话"},
+    }, ensure_ascii=False), encoding="utf-8")
+    _orig = meta._META_FILE
+    _saved = dict(meta._meta)
+    _loaded = meta._meta_loaded
+    meta._META_FILE = str(metafile)
+    meta._meta.clear()            # 别的用例已经装载过：不清就看不到这份新档案
+    meta._meta_loaded = False
+    try:
+        _seed_profiles(env, [{"name": "甲"}, {"name": "乙"}])
+        j = env.client.post("/api/claude/profiles/rename",
+                            json={"name": "甲", "new_name": "甲改"}).get_json()
+        assert j["ok"] is True and j["sessions"] == 1, j
+    finally:
+        meta._META_FILE = _orig
+        meta._meta.clear()
+        meta._meta.update(_saved)
+        meta._meta_loaded = _loaded
+    d = json.loads(metafile.read_text(encoding="utf-8"))
+    assert d["s1"]["conn"] == "甲改" and d["s1"]["model"] == "m1" and d["s1"]["title"] == "在用的"
+    assert d["s2"]["conn"] == "乙", "别家的会话被连带改了"
+    assert "conn" not in d["s3"], "本来没有 conn 的会话被塞了一个"
+
+
+# ---- 改名不许打断会话；向导重连认得出自己那一条（2026-12-07 审计）----
+
+def _vendor(name, key="k1", base="http://a.example/x", provider="deepseek", **extra):
+    """一条带密钥与端点的方案（代理按标签解析时要求两样都在）。不带 route_tag——
+    升级前的方案表就是这样的，标签在读出来的那一刻才定下；要带的用例自己传。"""
+    p = {"name": name, "provider": provider,
+         "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": key, "ANTHROPIC_BASE_URL": base}},
+         "models": [{"id": "m1", "ctx": 1000}]}
+    p.update(extra)
+    return p
+
+
+def lc_tag(name):
+    from src.harness import model_table as mt
+    return mt.tag_of(name)
+
+
+@pytest.fixture
+def session_table(tmp_path):
+    """把会话档案（claude_harness.json）指到沙箱里的一份，用例后把模块全局原样还原。
+    返回 (档案文件, 活会话表)：前者由用例先写好内容，后者往里放活会话对象。"""
+    from src.harness import consts, meta
+    f = tmp_path / "claude_harness.json"
+    saved = dict(meta._meta)
+    loaded, orig = meta._meta_loaded, meta._META_FILE
+    saved_sessions = dict(consts._sessions)
+    meta._META_FILE = str(f)
+    meta._meta.clear()            # 别的用例已经装载过：不清就看不到这份新档案
+    meta._meta_loaded = False
+    consts._sessions.clear()
+    try:
+        yield f, consts._sessions
+    finally:
+        meta._META_FILE, meta._meta_loaded = orig, loaded
+        meta._meta.clear()
+        meta._meta.update(saved)
+        consts._sessions.clear()
+        consts._sessions.update(saved_sessions)
+
+
+def _rename(env, old, new):
+    return env.client.post("/api/claude/profiles/rename",
+                           json={"name": old, "new_name": new}).get_json()
+
+
+def test_rename_keeps_the_route_tag_so_running_sessions_keep_working(env):
+    """改名不许打断正在用这个方案的会话。
+
+    会话进程的入口地址里带着方案标签（/r/<标签>），代理每个请求拿它到方案表里找这一家。
+    标签原先纯按方案名派生：改个名字旧标签就对不上，代理回 502，正在跑任务的会话当场
+    断供，要等用户下一次发送、指纹比对发现入口变了重启进程才恢复。所以标签定在方案上
+    （route_tag）：改名前后是同一个，入口地址与配置指纹都不变。"""
+    from src.harness import launch_cfg as lc
+    _seed_profiles(env, [_vendor("甲")], active="甲")
+    before = lc.resolve_route(lc.tag_of("甲"))
+    assert before and before["name"] == "甲", before
+    tag0 = lc.model_catalog()[0]["tag"]
+    assert _rename(env, "甲", "乙")["ok"] is True
+    # 改名前那个标签照常解析到同一家：端点、密钥都还是这一份
+    after = lc.resolve_route(tag0)
+    assert after and after["name"] == "乙", after
+    assert (after["base_url"], after["key"]) == (before["base_url"], before["key"])
+    # 会话启动按标签拼入口：模型清单、方案列表报的标签都没变
+    assert lc.model_catalog()[0]["tag"] == tag0
+    assert env.client.get("/api/claude/profiles").get_json()["profiles"][0]["tag"] == tag0
+    # 落盘的是标签本身（不是每次现算的）
+    assert _profiles(env)["profiles"][0]["route_tag"] == tag0
+    # 对照：标签换了的话，解析出来的就不是这一家了——上面的断言不是恒真
+    assert lc.resolve_route(lc.tag_of("乙")) is None, "改名后的新名字不该再派生出一个新标签"
+
+
+def test_a_table_written_before_route_tags_reads_exactly_like_before(env):
+    """没写过 route_tag 的方案表（升级前的存量）：读出来标签就是按名字派生的那个——在跑的
+    会话入口照常可用；只读不改文件；下一次写方落盘时才补上，值不变。"""
+    from src.harness import launch_cfg as lc
+    _seed_profiles(env, [{"name": "甲"}, {"name": "乙"}])
+    raw = env.profiles.read_bytes()
+    tags = {p["name"]: p["tag"] for p in lc.model_catalog()}
+    assert tags == {"甲": lc_tag("甲"), "乙": lc_tag("乙")}
+    assert env.profiles.read_bytes() == raw, "只读的接口把 route_tag 写回了文件"
+    assert _rename(env, "甲", "甲改")["ok"] is True
+    d = _profiles(env)
+    assert [p["route_tag"] for p in d["profiles"]] == [lc_tag("甲"), lc_tag("乙")]
+
+
+def test_two_profiles_sharing_a_route_tag_are_split_apart(env):
+    """方案表被手改出两个一样的标签：代理只能把请求发给先找到的那一家——连着这一家的
+    密钥打到另一家的端点。读出来必须各不相同、每次读都一样（不依赖哪一次被落盘），
+    格式不对的标签也不认。"""
+    from src.harness import launch_cfg as lc
+    _seed_profiles(env, [_vendor("甲", route_tag="dup"), _vendor("乙", route_tag="dup"),
+                         _vendor("丙", route_tag="bad tag!")], active="甲")
+    seen = [{p["name"]: p["tag"] for p in lc.model_catalog()} for _ in range(3)]
+    assert all(s == seen[0] for s in seen), seen
+    s = seen[0]
+    assert s["甲"] == "dup" and len(set(s.values())) == 3 and s["丙"] == lc_tag("丙")
+    by_tag = {lc.resolve_route(t)["name"]: t for t in s.values()}
+    assert by_tag == {"甲": s["甲"], "乙": s["乙"], "丙": s["丙"]}, "一个标签只能解析到一家"
+
+
+def test_two_names_whose_digests_collide_get_different_tags(env, monkeypatch):
+    """两个方案名的摘要撞了（概率极小，但一个标签只能发给一家）：后一个换一个标签，
+    每次读都一样。真碰撞造不出来，拿替身让「乙」的摘要等于「甲」的。"""
+    from src.harness import launch_cfg as lc
+    from src.harness import model_table as mt
+    real = mt.tag_of
+    monkeypatch.setattr(mt, "tag_of", lambda n: real("甲") if n == "乙" else real(n))
+    _seed_profiles(env, [{"name": "甲"}, {"name": "乙"}])
+    tags = [{p["name"]: p["tag"] for p in lc.model_catalog()} for _ in range(2)]
+    assert tags[0] == tags[1] == {"甲": real("甲"), "乙": real("乙#2")}
+
+
+def test_rename_moves_the_scheme_field_and_the_live_session_too(env, session_table):
+    """会话档案里的 scheme（会话卡上标的方案名）与活会话对象自己的 conn / scheme 一起改。
+    只改档案的 conn 的话：会话卡还挂着已经不存在的旧方案名，运行中的会话下一次发送照样
+    按旧名找方案。conn 为空（跟着默认方案走）的会话只改 scheme，不许被塞上方案名。"""
+    f, live_sessions = session_table
+    f.write_text(json.dumps({
+        "s1": {"sid": "s1", "conn": "甲", "scheme": "甲", "model": "m1"},
+        "s2": {"sid": "s2", "conn": "", "scheme": "甲", "model": "m-default"},
+        "s3": {"sid": "s3", "conn": "乙", "scheme": "乙", "model": "m2"},
+    }, ensure_ascii=False), encoding="utf-8")
+    live = types.SimpleNamespace(sid="s1", conn="甲", scheme="甲")
+    idle = types.SimpleNamespace(sid="s3", conn="乙", scheme="乙")       # 别的方案的活会话
+    live_sessions.update({"s1": live, "s3": idle})
+    _seed_profiles(env, [_vendor("甲"), _vendor("乙")], active="甲")
+    j = _rename(env, "甲", "甲改")
+    assert j["ok"] is True and j["sessions"] == 2, j
+    assert (live.conn, live.scheme) == ("甲改", "甲改")
+    assert (idle.conn, idle.scheme) == ("乙", "乙"), "别的方案的会话被连带改了"
+    d = json.loads(f.read_text(encoding="utf-8"))
+    assert (d["s1"]["conn"], d["s1"]["scheme"], d["s1"]["model"]) == ("甲改", "甲改", "m1")
+    assert (d["s2"]["conn"], d["s2"]["scheme"]) == ("", "甲改")
+    assert (d["s3"]["conn"], d["s3"]["scheme"]) == ("乙", "乙")
+
+
+def test_rename_says_so_when_the_session_table_did_not_follow(env, session_table, monkeypatch):
+    """会话档案没同步（抛了）或没存上（落盘失败只记日志）：方案照常改名，但必须如实
+    报给界面——用到它的会话之后会回落默认方案。改名期间的「旧名 → 新名」映射两种
+    情况下都要清掉。"""
+    f, _live = session_table
+    f.write_text(json.dumps({"s1": {"sid": "s1", "conn": "甲"}}), encoding="utf-8")
+    from src.harness import meta
+    _seed_profiles(env, [_vendor("甲")], active="甲")
+    real = meta._meta_save_locked
+    monkeypatch.setattr(meta, "_meta_save_locked", lambda: False)       # 落盘失败
+    j = _rename(env, "甲", "甲改")
+    assert j["ok"] is True and "没有存盘" in j["warning"], j
+    assert cd._RENAMING == {}
+    _seed_profiles(env, [_vendor("乙")], active="乙")
+    f.write_text(json.dumps({"s2": {"sid": "s2", "conn": "乙"}}), encoding="utf-8")
+    monkeypatch.setattr(meta, "_meta_save_locked", real)
+    monkeypatch.setattr(meta, "_meta_load", lambda: (_ for _ in ()).throw(OSError("被占用")))
+    j = _rename(env, "乙", "乙改")
+    assert j["ok"] is True and "没有同步" in j["warning"] and "OSError" in j["warning"], j
+    assert cd._RENAMING == {}, "映射没清：之后拿旧名来找方案会一直被引到这个新名字上"
+    assert _profiles(env)["active"] == "乙改", "档案出岔子不影响改名本身"
+
+
+def test_a_send_during_a_rename_still_finds_the_profile(env, monkeypatch):
+    """方案表先换成新名、会话档案随后才改：这中间拿着旧名来找方案的（一次并发的发送）
+    照样找得到。找不到的话那个会话被当成「方案已删」回落默认，而且回落时 conn 被清空，
+    改名再过来就找不到它了。"""
+    from src.harness import launch_cfg as lc
+    seen = {}
+    real = cd._rename_sessions_conn
+
+    def probe(old, new):
+        seen["by_old"] = lc.find_profile(old)       # 这一刻：方案表已是新名、档案还没改
+        seen["renaming"] = dict(cd._RENAMING)
+        return real(old, new)
+    monkeypatch.setattr(cd, "_rename_sessions_conn", probe)
+    _seed_profiles(env, [_vendor("甲")], active="甲")
+    assert _rename(env, "甲", "乙")["ok"] is True
+    assert seen["renaming"] == {"甲": "乙"}
+    assert seen["by_old"] and seen["by_old"]["name"] == "乙", seen
+    assert cd._RENAMING == {}                        # 做完就清
+    assert lc.find_profile("甲") is None             # 平时拿旧名来找不到（不是永久别名）
+
+
+def test_reconnecting_updates_the_wizard_entry_even_after_a_rename(env):
+    """向导建的方案被用户改过名、改过模型表：重新连接这一家认得出是自己那一条（按
+    provider 认，不按名字），更新它——名字、模型表、路由标签都留着；不是多出一条、让
+    改过名的那条成孤儿（成孤儿的那条还带着旧标签，在跑的会话没断，但从此再也不更新）。"""
+    from src.harness import launch_cfg as lc
+    _settings(env)
+    env.net.rules["v1/messages"] = ok_msg()
+    env.net.rules["v1/models"] = _http_error(404)
+    assert env.client.post("/api/claude/providers/connect",
+                           json={"id": "deepseek", "key": "sk-one"}).get_json()["ok"] is True
+    assert _rename(env, "DeepSeek", "我家")["ok"] is True
+    m = env.client.post("/api/claude/profiles/models", json={
+        "name": "我家", "default_model": "deepseek-flash",
+        "models": [{"id": "deepseek-flash", "ctx": 500000, "vision": True},
+                   {"id": "mine", "ctx": 128000}]}).get_json()
+    assert m["ok"] is True, m
+    tag = lc.model_catalog()[0]["tag"]
+    assert tag == lc_tag("DeepSeek")
+    assert env.client.post("/api/claude/providers/connect",
+                           json={"id": "deepseek", "key": "sk-two"}).get_json()["ok"] is True
+    d = _read(env.profiles)
+    assert [x["name"] for x in d["profiles"]] == ["我家"], d
+    p = d["profiles"][0]
+    assert p["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-two"      # 更新的是密钥
+    assert p["route_tag"] == tag == lc_tag("DeepSeek"), "标签变了：在跑的会话入口又对不上了"
+    assert p["default_model"] == "deepseek-flash"
+    assert [x["id"] for x in p["models"]] == ["deepseek-flash", "mine"]
+    assert lc.resolve_route(tag)["key"] == "sk-two"
+
+
+def test_an_entry_made_under_the_old_vendor_id_still_counts(env, monkeypatch):
+    """向导那一条改过 id（原来叫 company-gateway，现在叫 lanzi）。存量方案表里记的还是
+    旧 id：找模板、找「自己建的那一条」都要连旧 id 一起认——否则那些方案找不到模板
+    （快照里存的是代理入口，还原不出真实端点），重新连接认不出是同一家，多出一条新的、
+    旧的成孤儿，还带着网关上已经不存在的模型名。"""
+    from src.lanzi import gateway
+    from src.harness import model_table as mt
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")     # 能力表的改动由夹具还原
+    assert ap.find("company-gateway", mt._Host)["id"] == "lanzi"  # _Host：方案表那一侧用的宿主
+    old = {"name": "公司网关", "provider": "company-gateway",
+           "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "k-old",
+                                "ANTHROPIC_BASE_URL": "http://127.0.0.1:37349/r/abcd",
+                                "ANTHROPIC_DEFAULT_SONNET_MODEL": "Lanz-Medium"}}}
+    _seed_profiles(env, [old], active="公司网关")
+    prof = cd._read_profiles()["profiles"][0]
+    assert mt._template_of(prof) and mt._template_of(prof)["id"] == "lanzi"
+    assert mt.endpoint_of(prof) == gateway.BASE_URL, "旧 id 找不到模板：代理入口还原不出端点"
+    assert "Lanz-Medium" != gateway.MODELS["ANTHROPIC_DEFAULT_SONNET_MODEL"]   # 前提：旧值确实已废
+    _settings(env)
+    env.net.rules["v1/messages"] = ok_msg()
+    env.net.rules["v1/models"] = _http_error(404)
+    j = env.client.post("/api/claude/providers/connect",
+                        json={"id": "lanzi", "key": "k-new"}).get_json()
+    assert j["ok"] is True, j
+    d = _read(env.profiles)
+    assert [x["name"] for x in d["profiles"]] == ["公司网关"], "旧的那一条没被认出来，多出了一条"
+    p = d["profiles"][0]
+    assert p["provider"] == "lanzi"
+    e = p["settings"]["env"]
+    assert e["ANTHROPIC_AUTH_TOKEN"] == "k-new"
+    assert all(e[k] == v for k, v in gateway.MODELS.items()), "不存在的旧模型名还留在方案里"
+    # 给界面的模板表不带 was 这个内部字段
+    items = env.client.get("/api/claude/providers").get_json()["providers"]
+    assert all("was" not in x for x in items)

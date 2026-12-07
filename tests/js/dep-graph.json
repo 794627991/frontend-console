@@ -1508,6 +1508,7 @@
     "js/harness/subpane.js": [
      "_sub",
      "_subActivate",
+     "_subPseudoOnRebuild",
      "_subShow",
      "_subTabsPaint"
     ]
@@ -2687,7 +2688,8 @@
      "set_qDrag"
     ],
     "js/harness/subpane.js": [
-     "_subReset"
+     "_subReset",
+     "_subRestoreForSession"
     ],
     "js/harness/tools.js": [
      "_hgAgentSlotPaint",
@@ -3011,8 +3013,10 @@
     "_subPanePctKey",
     "_subPaneScaffold",
     "_subPaneStick",
+    "_subPseudoOnRebuild",
     "_subReplay",
     "_subReset",
+    "_subRestoreForSession",
     "_subShow",
     "_subTabsPaint",
     "_subThinkPollTick",
@@ -4133,6 +4137,7 @@
     ],
     "js/core/tabs.js": [
      "_initTabDrag",
+     "addTabDisposed",
      "switchTab",
      "tabClose"
     ],

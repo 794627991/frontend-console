@@ -99,6 +99,7 @@ function buildTerminal(portId, meta) {
       <button class="lv-btn term-tb-newlog" title="从此刻起记录到新日志文件">＋<span>${ICO16.clipboard}</span> 新日志</button>
       <button class="lv-btn term-tb-ctrlc" title="发送 Ctrl-C 中断">^C</button>
       <button class="lv-btn term-tb-ctrld" title="发送 Ctrl-D (EOF)">^D</button>
+      <button class="lv-btn term-tb-break" title="发送 BREAK 信号（魔法键 / U-Boot 中断；快捷键 Ctrl+Break / Ctrl+Shift+Pause）">BREAK</button>
       <button class="lv-btn term-tb-jump" title="跳到底部跟随实时 (Ctrl+End)">⤓ 跳底</button>
       <button class="lv-btn term-tb-ts" title="时间戳注入：新输出行首加 [HH:MM:SS.mmm]，排障定位用"><span>${ICO16.clock}</span> 时间戳</button>
     </div>`}
@@ -130,6 +131,7 @@ function buildTerminal(portId, meta) {
     newlog: wrap.querySelector('.term-tb-newlog'),
     ctrlc: wrap.querySelector('.term-tb-ctrlc'),
     ctrld: wrap.querySelector('.term-tb-ctrld'),
+    brk: wrap.querySelector('.term-tb-break'),
     jump: wrap.querySelector('.term-tb-jump'),
     ts: wrap.querySelector('.term-tb-ts'),
   };
@@ -159,6 +161,7 @@ function buildTerminal(portId, meta) {
     };
     tb.ctrlc.onclick = () => termSendRaw(portId, [3]);
     tb.ctrld.onclick = () => termSendRaw(portId, [4]);
+    tb.brk.onclick = () => termSendBreak(portId);
     tb.jump.onclick = () => jumpToBottom(portId);
     tb.ts.onclick = () => {
       conn.tsEnabled = !conn.tsEnabled;
@@ -318,6 +321,13 @@ function buildTerminal(portId, meta) {
     if (e.ctrlKey && e.key === 'c') {
       const sel = conn.term.getSelection();
       if (sel) { try { navigator.clipboard.writeText(sel); } catch(_){} return false; }
+    }
+    // 发 BREAK（魔法键）：Ctrl+Break 在多数浏览器里 key 是 "Pause" 或 "Break"；
+    // 笔记本没有 Break 键，所以再给一个 Ctrl+Shift+Pause 的等价入口。
+    // 必须在 xterm 吞键之前拦——否则 xterm 会把它当普通字符处理。
+    if (e.ctrlKey && (e.key === 'Break' || e.key === 'Pause' || e.code === 'Pause')) {
+      termSendBreak(portId);
+      return false;
     }
     // 粘贴（Ctrl+V / Shift+Insert）与查找分栏开关（Ctrl+F）：终端搜索模块的
     // 按键扩展，经 addTermKeyHook 登记，返回 true 表示已处理（本处返回 false
@@ -714,6 +724,23 @@ function termSendRaw(portId, bytes) {
     if (!q.length || connections[portId] !== b) return;
     fetch('/api/send_raw', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId, bytes: q})});
   }, 8);
+}
+
+/**
+ * 发 BREAK 信号（魔法键 / U-Boot 中断）。
+ *
+ * 不是发 0x03 字节——那只是 Ctrl-C。真 BREAK 是链路层信号：物理串口把 TX 拉低
+ * 一段时长，Telnet 发 IAC BRK。设备侧 U-Boot / 内核 magic key 只认这个。
+ * 与 termSendRaw 分开走：不进 _sendQ 合并（BREAK 是带外信号，排队没意义）。
+ */
+function termSendBreak(portId) {
+  fetch('/api/break', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({port_id: portId})})
+    .then(async (r) => {
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) showBanner('BREAK 发送失败：' + (j.err || r.status), 6000, true);
+    })
+    .catch((e) => showBanner('BREAK 发送失败：' + e, 6000, true));
 }
 
 function connectSSE(portId, conn) {

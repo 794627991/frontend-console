@@ -42,7 +42,47 @@ import { _hgAg } from './registry.js';
     if (!sid || !_subActiveBySid) return;
     try { delete _subActiveBySid[sid]; } catch (_) {}
     try { delete (_subUserOpenBySid || {})[sid]; } catch (_) {}
+    try { delete (_subMemoBySid || {})[sid]; } catch (_) {}
   }
+  // <side-memo>
+  // 侧边按会话记忆（2026-12-07 用户令：「某 A 会话开着的侧边，比如打开的文件，或者
+  // AI 浏览器，从 B 会话切回 A，打开的侧边不消失，除非是用户之前手动关闭的」）。
+  // 纯函数，tests/js/side-memo.test.mjs 按标记切出这一段直接测行为。
+  //
+  // 切会话会把分屏整个清场（_subReset：面板 DOM、tab 档案全清），切回来是重建的。
+  // 原先「要不要恢复」只认一条：用户亲手打开过才恢复（a638）。AI 浏览器是 AI 自动
+  // 展开的、文档面板是 AI 生成文档时自动打开的，都不算「用户亲手打开」——切走再切
+  // 回就没了。现在记的是**切走那一刻侧边的样子**，切回来原样恢复：
+  //   · 切走时开着 → 切回就开着（不管当初是谁开的）；
+  //   · 用户亲手收起 / 关到最后一个不剩（三处入口都记 false）→ 切走时本来就是关
+  //     着的 → 切回不弹（a638 仍然成立）。
+  function _subMemoTake(active, order, manual, paneVisible, isPseudo) {
+    return { open: !!paneVisible, active: active || '', manual: !!manual,
+             pseudo: (order || []).filter(isPseudo) };
+  }
+  function _subMemoWants(memo) {
+    return !!(memo && memo.open);
+  }
+  // 切回会话那一刻（切走时在场的伪 tab 已按登记重建过）定下怎么恢复：
+  //   show      窗格要不要展开
+  //   activate  展开后激活哪个 tab（必须此刻在场）
+  //   pending   切走时激活的是真实代理 tab、这一刻自愈链还没建出来：建出来后认领
+  //             一次（_subRestoreActive 开头）。空串 = 没有
+  // cur = 这一刻的激活 tab（文档标签的恢复可能已经激活了一个）、first = order[0]。
+  function _subMemoPlan(memo, has, isPseudo, cur, first) {
+    if (!_subMemoWants(memo)) return { show: false, activate: '', pending: '' };
+    const last = memo.active || '';
+    if (last && has(last)) return { show: true, activate: last, pending: '' };
+    const pending = (last && !isPseudo(last)) ? last : '';
+    const keep = (cur && has(cur)) ? cur : ((first && has(first)) ? first : '');
+    if (!keep) return { show: false, activate: '', pending };
+    return { show: true, activate: keep, pending };
+  }
+  // </side-memo>
+  // sid → 切走那一刻的侧边（_subMemoTake 的结果），切回时 _subRestoreForSession 用
+  let _subMemoBySid = {};
+  // 切回会话时记下的激活 tab 是真实代理 tab、那会儿还没重建：自愈链建出来后认领一次
+  let _subRestorePending = '';
   const _subTailBusy = {};   // 复审#1：转写喂数防重入锁（批1 重写时随 _subTailDead 声明块误删致通道整体 ReferenceError）
   // ==================== v3.2：子智能体目录（ZCode SubagentDirectorySidePane 移植）====================
   // 目录是一个常驻伪 tab（__dir__）：正在运行/已结束两组列表，行卡=状态图标+
@@ -72,6 +112,25 @@ import { _hgAg } from './registry.js';
   // 面板是文件选择器 + 最近打开列表；选中后用 openInHarness 开成用户文档标签。
   // 实现在 docview/harness-pane.js 的 _subDocOpenEnsure / _subDocOpenPaint。
   const _SUB_DOCOPEN = '__docopen__';
+  // 伪 tab 怎么重建：切回会话时侧边恢复用（<side-memo>）。内置的几类在这里登记；
+  // AI 浏览器那一类的内容在 ai-browser.js，由它自己经 _subPseudoOnRebuild 登记（那边
+  // 静态依赖本模块，这里不能反向 import）。文档标签（__doca__ / __docu<N>__）不登记
+  // ——它们的壳由 DocView.restoreForSession 按文档自己的记录重建、自己装载
+  const _subPseudoRebuild = {};
+  function _subPseudoOnRebuild(tid, fn) {
+    if (!tid || typeof fn !== 'function') return;
+    _subPseudoRebuild[tid] = fn;
+  }
+  // 登记的函数：重建那个伪 tab，返回「现在在场吗」（分屏 DOM 不在等情况下建不出来）
+  const _subRebuildBuiltin = (tid, build) => () => {
+    try { build(); } catch (_) {}
+    return !!(_sub.tabs && _sub.tabs[tid]);
+  };
+  _subPseudoOnRebuild(_SUB_DYN, _subRebuildBuiltin(_SUB_DYN, _subDynEnsure));
+  _subPseudoOnRebuild(_SUB_DIR, _subRebuildBuiltin(_SUB_DIR, _subDirEnsure));
+  _subPseudoOnRebuild(_SUB_DOCOPEN, _subRebuildBuiltin(_SUB_DOCOPEN, () => {
+    if (_subDocOpenEnsure) _subDocOpenEnsure();
+  }));
   const _HG_DYN_SKELETON =
     `<div class="hg-sub-dir-head">会话动态</div>` +
     `<section class="hg-dyn-sec" data-hg-sec="stat">` +
@@ -366,18 +425,26 @@ import { _hgAg } from './registry.js';
     _subReplay(tid, a.type, a.desc, a.taskId || a.agentId || '', true);
   }
   function _subReset() {
+    // 清场前把这个会话的侧边记下来，切回来原样恢复（<side-memo>）。必须在清空之前
+    // 读——_sub.tabs 一清、面板一隐藏就什么都读不到了
+    const _sid = _HG.sid;
+    const _memo = _sid ? _subMemoTake(_sub.active, _sub.order, _sub.manual,
+                                      !!(_subPaneEl && _subPaneEl.style.display !== 'none'),
+                                      _subIsPseudo)
+                       : null;
     // a704（6.2.5）：文档标签要自己记一份「本会话有哪些文档、哪个是激活的」。
     // 必须在清空之前调——_sub.tabs 一清就什么都读不到了。
     try {
       if (_HG.sid && DocView && DocView.beforeReset)
         DocView.beforeReset(_HG.sid);
     } catch (_) {}
-    // a605（用户要求「切会话保持上次打开的子代理界面」）：先把本会话的
-    // active tab 记下来，重建后自愈补建时优先认领它，不要从头轮换。
-    try {
-      if (_HG.sid && _sub.active && String(_sub.active).indexOf('__') !== 0)
-        (_subActiveBySid || (_subActiveBySid = {}))[_HG.sid] = _sub.active;
-    } catch (_) {}
+    // a605（用户要求「切会话保持上次打开的子代理界面」）：先把本会话的 active tab
+    // 记下来，重建后自愈补建时优先认领它，不要从头轮换。
+    if (_sid) {
+      // 2026-12-07：伪 tab 也记（切走时看的是 AI 浏览器 / 某个文档，切回来还该是它）
+      (_subActiveBySid || (_subActiveBySid = {}))[_sid] = _memo.active;
+      (_subMemoBySid || (_subMemoBySid = {}))[_sid] = _memo;
+    }
     // a64：v4 子 store 全量随清场关闭（切会话/删会话路径）——EventSource 不
     // 关=同域连接永久泄漏（6 条上限），几次切换后全前端请求排队发不出去
     try {
@@ -401,6 +468,10 @@ import { _hgAg } from './registry.js';
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
     set_dynEl(null);   // v3.3：动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）
     if (_subPaneEl) { _subPaneEl.style.display = 'none'; _subTabsEl.innerHTML = ''; _subBodyEl.innerHTML = ''; }
+    // 「切回来要不要恢复」以清场前那一刻的窗格为准（<side-memo>）。写在清场之后：
+    // 清场过程中谁都不许再改这个值。上一次切回留下的待认领 tab 一并作废
+    if (_sid) _subUserOpenMark(_sid, _memo.open);
+    _subRestorePending = '';
   }
   // ==================== v3.2.31：子代理窗格真分屏（需求2）====================
   // 窗格从 220~640px 窄侧栏升级为半屏分屏：宽度记忆改为百分比 hg-subpane-pct
@@ -478,6 +549,9 @@ import { _hgAg } from './registry.js';
     if (!_subPaneEl || _subPaneEl.style.display !== 'none') return;
     // a638：只有用户动作才记「想让它开着」——自动派发（manual=false 的
     // Task 自动开）不记，否则一次自动派发就把该会话永久钉成「要弹」。
+    // 2026-12-07：这张表现在的含义是「切走那一刻窗格开着吗」，由 _subReset 在清场
+    // 前按窗格的实际开合写入（<side-memo>）——那一次才是准的，这里只是进程内的
+    // 实时值；AI 自动展开的不再因为「不是用户动作」就被判成关着
     if (userIntent) _subUserOpenMark(_HG.sid, true);
     // v3.4.39（v3.4.38 复现实锤「还是从大变小」）：两处时序漏洞——
     // ① 档位 key 必须用 pendingTid：展开链里 _subShow 先于 _subActivate 跑，
@@ -934,6 +1008,34 @@ import { _hgAg } from './registry.js';
     }
   }
 
+  /** 切回会话时恢复这个会话的侧边（<side-memo>）。switchTo 末尾调，排在
+      DocView.restoreForSession 之后：文档标签的壳与装载归它，其余伪 tab 在这里按登记
+      重建，再定下展开不展开、激活谁。真实代理 tab 这一刻多半还没建出来（自愈链稍后
+      才建），记成 pending 交给 _subRestoreActive 认领。
+      原先没有这一步：只有「用户亲手打开过」的会话会由自愈链 / 文档恢复两条路各自
+      弹回来，AI 浏览器那种「会话里没有子代理、只有它一个 tab」的侧边切回来谁也不管
+      （用户实锤「切回 A 会话，AI 浏览器没了，侧边框整个没有了」）。 */
+  function _subRestoreForSession(sid) {
+    const memo = sid ? (_subMemoBySid || {})[sid] : null;
+    if (!memo || !_subPaneEl) return;
+    if (!_subMemoWants(memo)) return;      // 用户关着的 / 切走时就没开：保持现状
+    for (const t of memo.pseudo) {
+      if (_sub.tabs[t]) continue;          // 文档标签的壳已被文档那边重建
+      const fn = _subPseudoRebuild[t];
+      if (!fn) continue;
+      try { fn(); } catch (e) { if (typeof console !== 'undefined') console.warn('[subpane] 切回会话时重建标签失败：' + t, e); }
+    }
+    const plan = _subMemoPlan(memo, (t) => !!_sub.tabs[t], _subIsPseudo,
+                              _sub.active, _sub.order[0] || '');
+    _subRestorePending = plan.pending;
+    if (!plan.show) return;                // 这一刻没有可显示的 tab：等自愈链把 pending 建出来
+    // 「回合终结时自动来源收起窗格」照切走时那样：用户看着的（AI 浏览器、文档面板、
+    // 亲手打开的）切回来不该在回合结束时自己收走；自动派发的照旧会收
+    _sub.manual = memo.manual;
+    _subShow(plan.activate, true);
+    _subActivate(plan.activate);
+  }
+
   /** a605/a612：自愈补建完成后统一恢复界面状态。
 
       两个职责，缺一不可：
@@ -962,6 +1064,16 @@ import { _hgAg } from './registry.js';
       });
       for (const t of _dead) _subDrop(t);
     } catch (_) {}
+    // 切回会话时记下的激活 tab 是真实代理 tab、那会儿还没重建（<side-memo> 的
+    // pending）：自愈链建出来后认领一次——放在清历史残留之后，建出来又被判成该清的
+    // 不认领。只认领这一次，之后用户切到别的 tab 就是用户的选择
+    if (_subRestorePending && _sub.tabs[_subRestorePending]) {
+      const _p = _subRestorePending;
+      _subRestorePending = '';
+      _subShow(_p, true);
+      _subActivate(_p);
+      return;
+    }
     if (!_sub.active || !_sub.tabs[_sub.active]) {
       let want = null;
       try { want = (_subActiveBySid || {})[_HG.sid] || null; } catch (_) {}
@@ -972,10 +1084,13 @@ import { _hgAg } from './registry.js';
       // 哪怕子代理早结束、主会话也结束了」）：**用户关闭意图优先**。
       // a612 写的是「有历史 active 就无条件恢复」，结果只要开过一次，之后
       // 每次切回都弹——用户的 ✕ 被历史记忆覆盖。
-      // 现在的判据：本会话必须被用户显式打开过（true）才自动恢复；
-      //   · false = 用户亲手关过 → 保持关着
-      //   · undefined = 本进程内从未有过用户动作 → 不主动弹（派发自动开窗
-      //     仍由 _subOpen 的非 silent 分支负责，那条路径不看这里）
+      // 2026-12-07（用户令「开着的侧边切回不消失，除非用户手动关闭」）：这张表
+      // 现在记的是「切走那一刻窗格开着吗」（_subReset 写，<side-memo>）——
+      //   · true  = 切走时开着，不管当初是用户开的、AI 自动展开的还是文档面板
+      //             自动打开的 → 切回来恢复
+      //   · false = 用户亲手收起 / 关到最后一个不剩 → 保持关着（a638 仍然成立）
+      // 本函数是自愈链的认领点（真实代理 tab 由它建出来），周期性被调用：用户在
+      // 切回之后关掉窗格，三处关闭入口都记 false，所以不会被这里再弹出来
       const paneHidden = _subPaneEl && _subPaneEl.style.display === 'none';
       const userWants = _subUserOpenGet(_HG.sid) === true;
       if (!paneHidden) {
@@ -1363,6 +1478,6 @@ import { _hgAg } from './registry.js';
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _subIsPseudo };
 export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };
 export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subOpen, _subPanePctKey, _subPaneScaffold };
-export { _subPaneStick, _subReplay, _subReset, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };
+export { _subPaneStick, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };
 export { _subTlAppendTool, _subTlFinalize, _subTlFinalizeT, _subTlHeadPaint, _subTlSegFreeze, _subTlTextRow, _subTlThinkRow, _subTurnNew };
-export { _subUserOpenMark, _subUserOpenGet, _subUserQueue };
+export { _subUserOpenMark, _subUserOpenGet, _subUserQueue, _subPseudoOnRebuild };

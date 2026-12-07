@@ -230,8 +230,12 @@ SETUP_REGISTERED = _CHILD_MOD.SETUP_REGISTERED
 
 
 def check_self_report(res, root=TEMP_ROOT):
-    """子进程自报的隔离：认出测试身份，每个落盘位置都在沙箱内、不在 C 盘，而且数据目录
-    是它**自己**的沙箱（fc_test_state_<它的进程号>）——沿用了别的进程的数据目录就不算。"""
+    """子进程自报的隔离：认出测试身份，每个落盘位置都在沙箱内、不在 C 盘，数据目录
+    是它**自己**的沙箱（fc_test_state_<它的进程号>）——沿用了别的进程的数据目录就不算；
+    家目录是启动器指给它的那一个（child_env 把 USERPROFILE / HOME 指进沙箱）。子进程
+    看到的「~」要是沙箱里别的目录，经 expanduser 找用户目录的代码（技能目录、
+    settings.json）就落到了别处——两个进程共用一个家，和共用一个数据目录是同一种不隔离。
+    「在沙箱内、不在 C 盘」两条放得过它：它确实在沙箱里，只是不是那一个。"""
     bad = []
     if res.get("isolated") is not True:
         bad.append("子进程没有认出测试身份（isolated=%r）" % (res.get("isolated"),))
@@ -248,6 +252,16 @@ def check_self_report(res, root=TEMP_ROOT):
         if os.path.basename(os.path.normpath(res["state_dir"])) != own:
             bad.append("state_dir 不是本进程自己的沙箱 %s：%r——它与别的进程共用数据目录，"
                        "读到的 config / 缓存不是「干净启动」的" % (own, res["state_dir"]))
+    # 期望值 _home 由 run() 填（启动器指给这个子进程的那一个）；直接拿构造的报告来比的
+    # 用例没有它，无从比起
+    home = res.get("_home")
+    if home and res.get("user_home"):
+        # 两边同样解析后再比（同 _inside）：联结点、8.3 短名、大小写不算不同
+        seen = os.path.normcase(os.path.realpath(os.path.abspath(res["user_home"])))
+        want = os.path.normcase(os.path.realpath(os.path.abspath(home)))
+        if seen != want:
+            bad.append("user_home 不是启动器指给它的家目录：%r（应为 %r）——子进程看到的「~」"
+                       "跑到了别处" % (res["user_home"], home))
     return bad
 
 
@@ -370,6 +384,19 @@ def gate(res):
             "%s 子进程想联网（已被闸门拦下、没有真连）：\n  %s\n"
             "——入口 / 探活 / 行为触发里有会联网的路径，按 AGENTS.md 打桩或登记为不探"
             % (role, "\n  ".join("%s %s\n      现场：%s" % tuple(x) for x in net)))
+    # 工具目录闸门同理（role_child._install_tool_dir_gate）：子进程不许往沙箱之外的工具
+    # 目录补放文件。它包的是 res_boot 上的函数、res 域不在时装不上（第 4 层移走一个域的
+    # 用例）——域挂上了（能力表里有 res/ 开头的模块）闸门却没装上，说明那一步坏了
+    td = res.get("tool_dir_blocked")
+    if td is None:
+        raise RoleChildError("%s 子进程没有自报 tool_dir_blocked（工具目录闸门没有装上？）" % role)
+    if not res.get("tool_dir_gate") and any(c.startswith("res/") for c in res.get("caps") or []):
+        raise RoleChildError("%s 子进程的 res 域挂上了，工具目录闸门却没有装上——它的清单为空不算结论" % role)
+    if td:
+        raise RoleChildError(
+            "%s 子进程想往沙箱之外的工具目录补放文件（已被闸门拦下、没有真写）：\n  %s\n"
+            "——入口 / 探活 / 行为触发里有会走到补放运行库的路径，触发器先把落点指到沙箱里"
+            % (role, "\n  ".join("%s %s\n      现场：%s" % tuple(x) for x in td)))
 
 
 def check_external_registry(results):

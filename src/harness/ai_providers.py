@@ -20,7 +20,7 @@ ZCode 的做法（它的内置表 resources/config/provider/zcode-builtin.json�
                并激活。切换本身复用 claude_default 的方案切换（代理联动、会话续命
                都在里面），不另写一套
 
-公司网关那一条不在本模块：它属于可裁剪的域，由那个域的 gateway 模块经能力表提供
+可裁剪域那一条不在本模块：它属于可裁剪的域，由那个域的 gateway 模块经能力表提供
 （对外发行版没有那个域，表里就没有它）。本模块不 import claude_default（那会成环）
 ——路由由 register() 挂到它的蓝图上，用到的东西都从传进来的模块对象上取。
 """
@@ -129,7 +129,7 @@ VERIFY_TIMEOUT = 25.0          # 一条最小请求的上限：境内部署的�
 
 
 def _company(cd):
-    """公司网关那一条（可裁剪域的 gateway 模块提供；那个域不在就是 None）。"""
+    """可裁剪域那一条（gateway 模块提供；那个域不在就是 None）。"""
     gw = cd._gateway()
     p = getattr(gw, "PROVIDER", None) if gw else None
     if not p:
@@ -140,7 +140,7 @@ def _company(cd):
 
 
 def all_providers(cd=None):
-    """整张表：公司网关（有就排第一）+ 内置的。每次给新对象，调用方随便改。"""
+    """整张表：可裁剪域那一条（有就排第一）+ 内置的。每次给新对象，调用方随便改。"""
     out = []
     if cd is not None:
         c = _company(cd)
@@ -151,17 +151,25 @@ def all_providers(cd=None):
 
 
 def default_id(cd=None):
-    """界面上默认选中哪一个：有公司网关就是它（零成本），否则推荐的那一家。"""
+    """界面上默认选中哪一个：有那一条就是它（零成本），否则推荐的那一家。"""
     for t in all_providers(cd):
         if t.get("recommend"):
             return t["id"]
     return PROVIDERS[0]["id"]
 
 
+def _same_vendor(prof, t):
+    """方案 prof 是不是模板 t 这一家建的（向导建的方案带着 provider = 模板 id）。
+
+    模板改过 id 的（模板里的 was）按旧 id 建的一样算：存量方案表里记的还是旧的。"""
+    pid = str((prof or {}).get("provider") or "").strip()
+    return bool(pid) and (pid == t["id"] or pid in (t.get("was") or ()))
+
+
 def find(pid, cd=None):
     pid = str(pid or "").strip()
     for t in all_providers(cd):
-        if t["id"] == pid:
+        if t["id"] == pid or pid in (t.get("was") or ()):
             return t
     return None
 
@@ -185,7 +193,11 @@ def plan_env(t, key, slots=None):
     mid = str(t.get("mid") or "").strip() or flagship
     fast = str(t.get("fast") or "").strip() or flagship
     sub = str(t.get("sub") or "").strip() or fast
-    by = {"main": flagship, "opus": flagship, "sonnet": mid, "haiku": fast,
+    # haiku 默认跟 fast（内置模板全都这样）；模板可以单独给 "haiku" 覆盖——给了识图模型的模板
+    # 小任务档用识图模型 Lanz-Medium-V，与它那份 gateway.MODELS 的映射逐键一致
+    # （两条路配出来不能打架，测试钉着）。
+    haiku = str(t.get("haiku") or "").strip() or fast
+    by = {"main": flagship, "opus": flagship, "sonnet": mid, "haiku": haiku,
           "fable": fast, "flash": fast, "subagent": sub}
     env = {"ANTHROPIC_AUTH_TOKEN": str(key).strip(),
            # 另一把凭据键写空串：用户以前手放过 ANTHROPIC_API_KEY 的话不清掉，走全局
@@ -229,9 +241,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
+# **验证与列模型的请求必须自称 Claude 客户端**（2026-12-07 用户实锤：内网网关粘贴
+# 正确密钥仍报「密钥不对或没有权限」）。内网 lanz 网关按 UA 白名单放行 Anthropic
+# 协议——`Python-urllib/*` 一律 403 `Anthropic protocol is restricted to Claude
+# clients`（vision_mcp / skills_repo / routes.py 三处早已是这个口径，本模块漏了）。
+# verify() 把所有 403 归成 bad_key，于是正确密钥被报成错密钥，用户无从判断。
+# 同一个 UA 发给外部供应商也无害：Anthropic 兼容端点不按 UA 鉴权。
+_API_UA = "claude-cli/2.0.0 (external, cli)"
+
 
 def _open(req, timeout):
-    """本模块唯一发请求的口（测试把它整体换成替身）。"""
+    """本模块唯一发请求的口（测试把它整体换成替身）。
+
+    UA 在这里统一补：调用方都没设 `User-Agent` 时 urllib 会填 `Python-urllib/x`，
+    而该网关只放行 claude-cli。调用方自己设了的（目前没有）不覆盖。"""
+    if not req.has_header("User-agent"):
+        req.add_header("User-Agent", _API_UA)
     return _OPENER.open(req, timeout=timeout)
 
 
@@ -445,18 +470,31 @@ def _vision_section(cd, t):
     （对抗评审 2026-12-06）。开关沿用用户现值——他在识图面板里关掉的，不替他打开；
     从没配过识图的（新用户）默认开：连上就能识图。
 
-    keep_vision（公司网关）：网关上哪个模型能识图由用户在识图面板定，模板不替他改——
+    keep_vision：网关上哪个模型能识图由用户在识图面板定，模板不替他改——
     现配置的端点就是网关（或留空、同源）时原样带走；指向别家（外部供应商）就不带：
-    带了等于切到网关之后，图片还带着外部密钥发往外部。"""
+    带了等于切到网关之后，图片还带着外部密钥发往外部。
+
+    **用户已经配过、且端点指向本网关时，用户那份优先**（2026-12-07 用户令）：
+    模板给的识图模型只是个缺省；用户改过（如把识图模型换成别的一个、开了开关）就
+    照用户的来。keep_vision 的模板 vision 只用于「用户从没配过」时的起步。
+    **用户那份指向别家（外部供应商）时不带节**——带了等于切到网关之后，图片还带着
+    外部密钥发往外部（对抗评审 2026-12-06 复现）。"""
     prev = cd._harness_vision_user_read()
+    prev_same = prev is not None and (not prev.get("base_url")
+                                      or _same_origin(prev["base_url"], t.get("base_url")))
     if t.get("vision"):
+        if t.get("keep_vision"):
+            # 用户配过的、同源的：原样带走（他的模型与开关优先）
+            return prev if prev_same else (
+                None if prev is not None else
+                {"enabled": True, "model": str(t["vision"]), "mcp_prompt": "",
+                 "base_url": "", "api_key": ""})
         return {"enabled": True if prev is None else bool(prev.get("enabled")),
                 "model": str(t["vision"]),
                 "mcp_prompt": (prev or {}).get("mcp_prompt", ""),
                 "base_url": "", "api_key": ""}
     if t.get("keep_vision") and prev is not None:
-        if not prev.get("base_url") or _same_origin(prev["base_url"], t.get("base_url")):
-            return prev
+        return prev if prev_same else None
     return None
 
 
@@ -464,7 +502,7 @@ def _write_mm_user(t):
     """把模板给各模型标的识图结论写进人工判定表（config.json 的 harness_vision.mm_user
     ——判定链最高优先级，全局按模型名）。不写的话运行时只能靠起进程探测或名字正则，
     GLM-5.3-Flash 这类名字里没有 vl 的识图模型会被判成不识图。keep_vision 的那一家
-    （公司网关）不写：那上面哪个模型能识图由用户在识图面板定。写失败静默（识图仍有
+    （keep_vision 那家）不写：那上面哪个模型能识图由用户在识图面板定。写失败静默（识图仍有
     探测兜底，不该让连接失败）。"""
     if t.get("keep_vision"):
         return
@@ -551,21 +589,33 @@ def register(bp, cd):
             env.update(plan_env(t, key, cd._MODEL_SLOTS))
             # 三角色不带节：切换时走「本方案从没配过三角色」那条——清掉上一家残留的
             # 显式模型档，各档回落联动本方案的 Opus / Sonnet / Haiku 档。
-            # provider：这一条是向导建的。同一家重复连接 = 更新它（密钥换了）；
-            # 名字被用户手动存的方案占着时不覆盖——「DeepSeek」「Kimi」正是人最爱起的名字
+            # provider：这一条是向导建的。同一家重复连接 = 更新它（密钥换了）。
+            # 找它按 provider 认、不按名字：用户可能给它改过名（方案改名），按名字找
+            # 认不出的话，重连会多出一条、改过名的那条成孤儿。名字被用户手动存的方案
+            # 占着、这家又没建过时不覆盖——「DeepSeek」「Kimi」正是人最爱起的名字
             prof = {"name": name, "settings": cur, "provider": t["id"]}
             vs = _vision_section(cd, t)
             if vs is not None:
                 prof["harness_vision"] = vs
             renamed = ""
-            mine = next((p for p in d["profiles"] if p.get("name") == name), None)
-            if mine is not None and mine.get("provider") != t["id"]:
-                # 接着用向导上一次另起的那个名字（有就用——同一家重复连接是更新那一条，
-                # 不是每次多一个「（3）」「（4）」）；没有才新起一个不重名的
-                name = next((p["name"] for p in d["profiles"]
-                             if p.get("provider") == t["id"] and str(p.get("name", "")).startswith(name + "（")),
-                            None) or _free_name(name, d["profiles"])
-                renamed, prof["name"] = name, name
+            own = next((p for p in d["profiles"] if _same_vendor(p, t)), None)
+            if own is not None:
+                # 名字、模型表与默认模型、角色定义、路由标签是用户在这个方案上做过的配置：
+                # 换把密钥重新连接不该把它们重置。标签尤其——运行中的会话入口地址里带着
+                # 它（claude_default._freeze_route_tags），换了又是改名之前那个老毛病
+                for k in ("name", "models", "default_model", "harness_roles", "route_tag"):
+                    if k in own:
+                        prof[k] = own[k]
+                name = str(prof["name"])
+                # 模板名被手动存的方案占着、自己这一条用的是另起的名字：照旧说一声
+                if name != t["name"] and any(p.get("name") == t["name"] for p in d["profiles"]):
+                    renamed = name
+            else:
+                mine = next((p for p in d["profiles"] if p.get("name") == name), None)
+                if mine is not None:
+                    # 没有旧的可接着用：新起一个不重名的
+                    name = _free_name(name, d["profiles"])
+                    renamed, prof["name"] = name, name
             for i, p in enumerate(d["profiles"]):
                 if p.get("name") == name:
                     d["profiles"][i] = prof

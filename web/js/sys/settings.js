@@ -983,11 +983,14 @@ async function _stRenderResourcesPane(pane) {
         ? ' <span style="font-size:10px;border:1px solid var(--muted);padding:0 3px;' +
           'border-radius:3px;color:var(--muted);">必需</span>' : '';
       // 包内不含的三项：能在线装，复选框照常可用，标一句；两条通道都没有的
-      // 标明「随安装包自带」，不可勾
-      const nosrc = ok ? '' :
+      // 标明「随安装包自带」，不可勾。**已就绪的项这两句都不标**：它们说的是「从哪儿
+      // 装」，装好了的项没有这个问题——安装包装好的机器上，文档运行时与 qpdf 的
+      // 「✓ 已就绪」后面跟着「包内不含 随安装包自带，不在这里安装」，看着像出了什么
+      // 事（2026-12-07 用户令：直接显示已就绪就行）
+      const nosrc = (ok || it.ok) ? '' :
         ' <span style="color:var(--warn,#c90);font-size:11px;">' +
         (it.online ? '包内不含（可在线安装）' : '包内不含') + '</span>';
-      const bundled = (it.offline || it.online) ? '' :
+      const bundled = (it.offline || it.online || it.ok) ? '' :
         ' <span style="color:var(--muted);font-size:11px;">随安装包自带，不在这里安装</span>';
       return '<label style="display:flex;gap:8px;align-items:flex-start;' +
         (may ? 'cursor:pointer;' : 'opacity:.5;cursor:not-allowed;') + '">' +
@@ -1851,7 +1854,7 @@ async function _stRenderApiPane(pane) {
       profListEl.innerHTML = (j.profiles || []).map(p => `
         <div data-profcard="${esc(p.name)}" style="border:1px solid ${p.legacy ? 'var(--neon-yellow, orange);' : 'var(--border);'}border-radius:8px;${p.name === j.active ? 'border-color:var(--neon-green);' : ''}">
         <div title="${esc((p.token_masked || '未设 Token') + ' · ' + (p.base_url || '默认网关'))}" style="display:flex;align-items:center;gap:12px;padding:9px 12px;">
-          <b style="flex-shrink:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.name)}</b>
+          <button type="button" data-profrename="${esc(p.name)}" title="点击改名（只改名字，不动密钥、端点与模型表；用着它的会话跟着改）" style="flex-shrink:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:text;font:inherit;font-weight:700;color:inherit;background:none;border:0;border-bottom:1px dashed transparent;border-radius:0;padding:0;margin:0;text-align:left;">${esc(p.name)}</button>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px;">${esc(p.base_url || '默认网关')}${p.token_masked ? ' · ' + esc(p.token_masked) : ''}</span>
           ${p.legacy ? '<span style="color:orange;font-size:11px;flex-shrink:0;" title="只存了 Token/网关——切换不会带模型映射，配好后重新『存当前为方案』升级"><span>' + ICO16.warn + '</span> 旧格式</span>' : ''}
           ${p.name === j.active
@@ -1914,11 +1917,72 @@ async function _stRenderApiPane(pane) {
                              () => { box.dataset.dirty = '1'; });
         }
       }
+      // 点方案名改名（2026-12-07 用户令：新增需求点击可以改名）。就地换成输入框：
+      // 回车提交、Esc 取消、失焦提交一次；空名或与原值相同就当取消。
+      // 方案名是个真正的按钮（可点的文字动作用 button）：键盘也能点到、回车也能进编辑。
+      profListEl.querySelectorAll('[data-profrename]').forEach(b => {
+        b.onmouseenter = () => { b.style.borderBottomColor = 'var(--muted)'; };
+        b.onmouseleave = () => { b.style.borderBottomColor = 'transparent'; };
+        b.onclick = () => {
+          const old = b.dataset.profrename;
+          if (b._editing) return;                  // 双击别把输入框重建掉
+          b._editing = true;
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.value = old;
+          inp.maxLength = 60;
+          inp.className = 'dd-input';
+          inp.dataset.profrenameEdit = '1';        // 自动重渲看到它就让路（见下方切换轮询）
+          inp.style.cssText = 'flex-shrink:0;width:150px;font-size:12px;padding:2px 6px;';
+          b.replaceWith(inp);
+          inp.focus();
+          inp.select();
+          let done = false;
+          const finish = async (commit) => {
+            if (done) return;
+            done = true;
+            const newName = inp.value.trim();
+            if (!commit || !newName || newName === old) { renderProfiles(); return; }
+            // 这个方案的模型表正展开着：改名后它会按新名字重新载入（那张表记着挂载时的
+            // 方案名，保存要用），没保存的修改跟着没了——先问。收起那张表时也是这个规矩
+            if (_stApiModelsOpen === old) {
+              const box0 = _pmOpenBox();
+              if (box0 && box0.dataset.dirty
+                  && !(await _ddConfirm('模型表有未保存的修改', '改名后这张表会按新名字重新载入，刚改的内容会丢掉。确定改名？', '改名'))) {
+                renderProfiles(); return;
+              }
+            }
+            try {
+              const r = await fetch('/api/claude/profiles/rename', {method:'POST',
+                headers:{'Content-Type':'application/json'},
+                body: JSON.stringify({name: old, new_name: newName})});
+              const j2 = await r.json();
+              if (!j2.ok) { showBanner('改名失败: ' + (j2.err || ''), 6000, true); renderProfiles(); return; }
+              if (j2.warning) showBanner(j2.warning, 9000, true);
+              else if (j2.sessions) showBanner('已改名为「' + j2.name + '」——' + j2.sessions + ' 个会话跟着改名', 5000);
+              else showBanner('已改名为「' + j2.name + '」', 4000);
+              // 展开着的模型表跟着新名字走，否则重渲后它会被当成「方案已不在了」丢掉
+              if (_stApiModelsOpen === old) _stApiModelsOpen = newName;
+              refresh(); renderProfiles();
+            } catch (e) { showBanner('改名失败: ' + e, 6000, true); renderProfiles(); }
+          };
+          inp.onkeydown = (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+            else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+          };
+          inp.onblur = () => finish(true);
+        };
+      });
       // 切换未稳定：按钮全禁用，1s 后自动重查——稳定即自动恢复可点
       // （后端 409 是最终真相源，这里只是让按钮状态肉眼可见）
       if (j.switching) {
         clearTimeout(profListEl._swT);
-        profListEl._swT = setTimeout(renderProfiles, 1000);
+        // 正在改名时这一轮不重渲：重渲会把输入框整个冲掉——敲到一半的名字没了；节点
+        // 被移除时浏览器再派一次失焦的话，还会把它当成确认提交出去（2026-12-07 审计）。
+        // 提交 / 取消都会重渲，那一轮会把切换状态补上
+        profListEl._swT = setTimeout(() => {
+          if (!profListEl.querySelector('[data-profrename-edit]')) renderProfiles();
+        }, 1000);
       }
       profListEl.querySelectorAll('[data-profdel]').forEach(b => {
         b.onclick = async () => {

@@ -45,6 +45,17 @@ class SerialPort(BaseConnection):
             if self.ser is None: raise RuntimeError("串口未连接")
             self.ser.write(data)
 
+    def _io_break(self):
+        """真 BREAK：TX 线拉低一段时长（pyserial 的 send_break）。
+
+        设备侧的 U-Boot / 内核 magic key 就是靠这个识别（不是发 0x03 字节）。
+        duration 用 0.25s——多数 bootloader 的检测窗口在 100ms 量级，0.25s 足够
+        命中又不至于拖慢；pyserial 默认 duration 只有 0.25s，保持一致。
+        """
+        with self.lock:
+            if self.ser is None: raise RuntimeError("串口未连接")
+            self.ser.send_break(duration=0.25)
+
     def _io_close(self):
         with self.lock:
             if self.ser:

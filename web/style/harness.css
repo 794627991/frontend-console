@@ -2491,8 +2491,8 @@
     pointer-events: auto; }
 
 /* ---- AI 浏览器（2026-11-24 用户需求：AI 用 CDP 操作网页时显示在 AI 会话右侧分屏）----
-   分屏里的「AI 浏览器」伪 tab = 工具栏 + 占位框 + 状态条；真正的 <webview> 在挂
-   body 的常驻舞台里（web/js/harness/ai-browser.js）。舞台两态：
+   分屏里的「AI 浏览器」伪 tab = 工具栏 + 占位框 + 状态条；真正的 <webview> 在挂在
+   主区域 .main 里的常驻舞台上（web/js/harness/ai-browser.js 的 _stageHost）。舞台两态：
      前台 .hg-aibr-front —— 对齐占位框（JS 写 left/top/width/height），正常交互；
                             网页视图按「视口预设 + 缩放方式」缩放着显示（适应窗口 /
                             平铺 / 百分比，见 ai-browser.js 的 _fit）；
@@ -2540,8 +2540,12 @@
 .hg-aibr-status.warn .hg-aibr-dot { background: var(--h-warn, #d97706); }
 @keyframes hgAibrPulse { 50% { opacity: .25; } }
 
-/* 舞台：挂 body、固定定位。层级 8——高于面板内容（harness 内不超过 6），低于一切
-   弹层（.hg-pop 30 起）：菜单/弹窗仍能盖住网页视图 */
+/* 舞台：挂在主区域 .main 里、固定定位。层级 8——高于面板内容（harness 内不超过 6），
+   低于一切弹层（.hg-pop 30 起、模态遮罩 40、看图层 200）：菜单/弹窗/看图层仍能盖住
+   网页视图。**必须在 .main 里面**（2026-12-07 用户实锤「点开的看图被 AI 浏览器挡住
+   了」）：.main 是 position: relative + z-index: 1，自成层叠上下文，会话页里的弹层
+   都挂在它里面——舞台要是挂在 body 上，层级 8 就压着整个 .main，那些弹层写多高都
+   翻不过来。守卫 tests/test_ai_browser.py */
 .hg-aibr-stage { position: fixed; z-index: 8; overflow: hidden; }
 .hg-aibr-stage.hg-aibr-front { opacity: 1; pointer-events: auto; }
 .hg-aibr-stage.hg-aibr-bg { left: 0; top: 0; width: 1280px; height: 800px;

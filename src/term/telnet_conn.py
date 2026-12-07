@@ -14,6 +14,7 @@ from .base_conn import BaseConnection
 # Telnet 协议控制字节（RFC 854）
 IAC, DONT, DO, WONT, WILL = 255, 254, 253, 252, 251
 SB, SE = 250, 240   # 子协商起止（内容原样丢弃，仅保协议流干净）
+BRK = 243           # BREAK 信号（IAC BRK，RFC 854）
 
 # 服务端 WILL X（它要开功能）→ 一律 WONT X（客户端不支持）；
 # 服务端 DO X（要客户端开）→ 一律 WONT X。
@@ -67,6 +68,12 @@ class TelnetConnection(BaseConnection):
         self.port = f"{host}:{self.telnet_port}"
         self.baud = None
         self._reconnect_attempts = 0
+        # 发送锁：用户数据写、BREAK、关闭三件事共用。socket.sendall 在 Python 层是
+        # 「循环 send 到发完」，两条线程各写各的会把一次发送从中间劈开——BREAK 是
+        # 两字节的带外命令，插进一次用户写的中间，对端 telnetd 就把它当数据字节、
+        # 或者把刚转义好的 IAC IAC 撕开。关闭也走这把锁：等锁的发送者拿到锁时句柄
+        # 已是 None，报「未连接」，而不是打在已关闭的 socket 上冒出系统错误码
+        self._send_lock = threading.Lock()
         self.start()
 
     def _io_open(self):
@@ -94,19 +101,37 @@ class TelnetConnection(BaseConnection):
         return _handle_iac(sock, data)
 
     def _io_write(self, data: bytes):
-        if self._io_handle is None:
-            raise RuntimeError("Telnet 未连接")
-        # 负载里的 255 必须转义为 IAC IAC（RFC 854）
-        self._io_handle.sendall(data.replace(b"\xff", b"\xff\xff"))
+        with self._send_lock:
+            sock = self._io_handle
+            if sock is None:
+                raise RuntimeError("Telnet 未连接")
+            # 负载里的 255 必须转义为 IAC IAC（RFC 854）
+            sock.sendall(data.replace(b"\xff", b"\xff\xff"))
+
+    def _io_break(self):
+        """Telnet BREAK：IAC BRK（255 243，RFC 854）。
+
+        BRK 是带外信号不是数据字节，不经 IAC IAC 转义；对端（设备 telnetd）
+        收到后向串口侧发真 BREAK。注意：不是所有 telnetd 都转发 BRK（很多只当
+        未知命令丢弃）——能转发的设备这条就生效，不转发的只能靠串口。
+        与用户数据写同一把发送锁（见 __init__）：不插进一次写的中间。
+        """
+        with self._send_lock:
+            sock = self._io_handle
+            if sock is None:
+                raise RuntimeError("Telnet 未连接")
+            sock.sendall(bytes((IAC, BRK)))
 
     def _io_close(self):
         with self.lock:
             if self._io_handle:
+                # 先在发送锁里把句柄摘掉再关：等锁的发送者醒来看到的是 None
+                with self._send_lock:
+                    sock, self._io_handle = self._io_handle, None
                 try:
-                    self._io_handle.close()
+                    sock.close()
                 except Exception:
                     pass
-                self._io_handle = None
 
     def _io_reconnect(self):
         """指数退避重连：1s/2s/4s... 上限 60s。手动 disconnect（alive=False）不重连。

@@ -40,6 +40,7 @@ MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_OUTLINE_ITEMS = 200
 MAX_AT_LEN = 300
 MAX_SELECTION_LEN = 2000
+MAX_SID_LEN = 128
 
 _PENDING = {}           # req_id -> {"ev": Event, "res": None}
 _PENDING_LOCK = threading.Lock()
@@ -47,7 +48,8 @@ _PENDING_LOCK = threading.Lock()
 _INDEX = {}             # 规范化路径 -> {"revision", "info", "units", "ts", "text_ok"}
 _INDEX_LOCK = threading.Lock()
 
-_VIEW = {"path": "", "kind": "", "at": "", "selection": {"text": ""}}
+# 视图状态：面板正显示哪份、在哪（6.4.5）。sid = 这一份记在哪个会话名下，见 view_set
+_VIEW = {"path": "", "kind": "", "at": "", "selection": {"text": ""}, "sid": ""}
 _VIEW_LOCK = threading.Lock()
 
 
@@ -381,13 +383,18 @@ def view_get():
         return dict(_VIEW)
 
 
-def view_set(path, kind, at, selection):
+def view_set(path, kind, at, selection, sid=""):
+    """整份覆写。``sid``：面板里正显示的这一份记在哪个会话名下——前端上报时的当前
+    会话（主界面文档标签不属于任何会话，是空串）。自动打开判「面板里已经是这一份」
+    要用它：面板里那一份属于别的会话时，不算「发起这次打开的那个会话的面板里已经
+    有了」。path 与 sid 永远来自同一次上报，不传就是空串。"""
     with _VIEW_LOCK:
         _VIEW["path"] = path or ""
         _VIEW["kind"] = kind or ""
         _VIEW["at"] = (at or "")[:MAX_AT_LEN]
         sel = (selection or {}).get("text") if isinstance(selection, dict) else ""
         _VIEW["selection"] = {"text": (sel or "")[:MAX_SELECTION_LEN]}
+        _VIEW["sid"] = str(sid or "")[:MAX_SID_LEN]
 
 
 def reset_all():
@@ -398,7 +405,7 @@ def reset_all():
     with _INDEX_LOCK:
         _INDEX.clear()
     with _VIEW_LOCK:
-        _VIEW.update({"path": "", "kind": "", "at": "", "selection": {"text": ""}})
+        _VIEW.update({"path": "", "kind": "", "at": "", "selection": {"text": ""}, "sid": ""})
     with _DOC_TOKEN_LOCK:
         _DOC_TOKENS.clear()
     with _DOC_SKILLS_LOCK:

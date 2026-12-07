@@ -74,25 +74,47 @@ def _meta_save():
     撞），replace 失败按上界重试，仍失败 log.warning，绝不静默。
     """
     with _meta_lock:
+        _meta_save_locked()
+
+
+def _meta_save_locked():
+    """_meta_save 锁内的那一半（调用方已持 _meta_lock）。True = 落盘成功。"""
+    _meta_load()
+    try:
+        with open(_META_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        d = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if (k not in _meta and k not in _meta_tombstones
+                    and isinstance(v, dict) and v.get("sid")):
+                _meta[k] = v
+    data = dict(_meta)
+    try:
+        os.makedirs(os.path.dirname(_META_FILE), exist_ok=True)
+        tmp = "%s.tmp.%d.%d" % (_META_FILE, os.getpid(), threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        # 换名撞上读句柄 / 安全软件扫描时带上界等待（见 app_state.replace_retry）
+        from src import app_state as _st
+        _st.replace_retry(tmp, _META_FILE, budget=_st.REPLACE_WAIT)
+    except Exception as e:
+        log.warning("meta 落盘失败（该次保存丢失）：%s", e)
+        return False
+    return True
+
+
+def _meta_update(mutate):
+    """在锁里改会话档案并落盘一次，返回 (改了几条, 落盘成没成)。
+
+    mutate(_meta) 原地改条目，返回改了几条；一条没改就不落盘。
+
+    给「要动整张表」的写方用（方案改名把一批会话的 conn / scheme 换掉）。它不能自己
+    拿 _meta_lock 再调 _meta_save——那是把不可重入的锁拿两次；不拿锁改，别的线程正
+    好在建 / 删会话，遍历抛「dictionary changed size」，改到一半的留在内存里没落盘
+    （2026-12-07 审计）。sync_meta 那种只动自己一条的不用走这里。"""
+    with _meta_lock:
         _meta_load()
-        try:
-            with open(_META_FILE, "r", encoding="utf-8") as f:
-                d = json.load(f)
-        except Exception:
-            d = {}
-        if isinstance(d, dict):
-            for k, v in d.items():
-                if (k not in _meta and k not in _meta_tombstones
-                        and isinstance(v, dict) and v.get("sid")):
-                    _meta[k] = v
-        data = dict(_meta)
-        try:
-            os.makedirs(os.path.dirname(_META_FILE), exist_ok=True)
-            tmp = "%s.tmp.%d.%d" % (_META_FILE, os.getpid(), threading.get_ident())
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=1)
-            # 换名撞上读句柄 / 安全软件扫描时带上界等待（见 app_state.replace_retry）
-            from src import app_state as _st
-            _st.replace_retry(tmp, _META_FILE, budget=_st.REPLACE_WAIT)
-        except Exception as e:
-            log.warning("meta 落盘失败（该次保存丢失）：%s", e)
+        hit = mutate(_meta)
+        return hit, (_meta_save_locked() if hit else True)

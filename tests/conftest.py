@@ -231,6 +231,35 @@ def real_skills_untouched():
 
 
 # ---------------------------------------------------------------------
+# 测试不许往真实的工具目录补放文件（整个会话期间的前置拦截）
+#
+# res_boot.applocal_crt 会往工具目录 offline_runtime\<kind>\ 里写 DLL（安装包自带、
+# 解包后没放在生效位置的运行库）。安装落位、探测前、给 AI 会话拼环境前三处都会调
+# 它，而测试里后两处的落点常常没人隔离——build_env 原先只算路径不写盘，用例就放心
+# 地用真的 runtime_root。2026-12-07 实锤：tests/test_doc_tools.py 的 worker 形态用例
+# 一路写到了用户真实的 offline_runtime\libreoffice\program 里（10 个运行库，与原件
+# 逐字节相同、无害，但这是测试动了真实工具目录）。
+#
+# 所以整个测试会话期间把它包起来：要写的目录不在允许落盘的根里，当场判失败。判断在
+# tests/helpers/sandbox_guard.py，tests/test_sandbox_guard.py 证明它该报时会报。
+# ---------------------------------------------------------------------
+@_pytest.fixture(scope="session", autouse=True)
+def tool_dir_write_guard():
+    import importlib.util as _iu
+    from src.res import res_boot
+    spec = _iu.spec_from_file_location(
+        "_sandbox_guard", _os.path.join(_ROOT, "tests", "helpers", "sandbox_guard.py"))
+    mod = _iu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    real = res_boot.applocal_crt
+    res_boot.applocal_crt = mod.guard(real, allowed_temp_roots, _pytest.fail)
+    try:
+        yield
+    finally:
+        res_boot.applocal_crt = real
+
+
+# ---------------------------------------------------------------------
 # 角色化测试共用：三个角色的子进程报告，整次 pytest 只起一次
 # ---------------------------------------------------------------------
 # 设计：docs/设计_角色化测试_2026-12-04.md。main / worker / inline 各起一个子进程走真实

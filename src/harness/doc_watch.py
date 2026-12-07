@@ -183,23 +183,28 @@ class DocWatch:
         按回合起点再核实——后台任务的产物靠它）。texts：这次调用的输入——字符串、
         字符串列表、或 input 那个字典都行，嵌套的字符串值也收（MultiEdit 的正文在
         edits[].new_string 里，只看顶层会整段漏掉）；script_dir：写文件类工具的目标
-        所在目录。id 为空的块（流式未完成）只记回合候选。"""
+        所在目录——输入里相对它的产物路径，这次调用的在飞候选与本回合候选都带着它。
+        id 为空的块（流式未完成）只记回合候选。"""
         if not self._enabled or self._stopping:
             return
         with self._lock:
             raws = self._extract(_strings(texts))
+            # 相对 file_path 按会话目录补全（不是本进程的工作目录——那是安装目录）；
+            # 其余工具没有额外的解析基准
+            bases = ((os.path.normpath(os.path.join(self._cwd, script_dir or "")),)
+                     if name in EDIT_TOOLS else None)
             if tool_use_id and tool_use_id not in self._calls:
-                self._calls[tool_use_id] = {"t0": self._now(), "cands": [Cand(r, None) for r in raws]}
+                # 在飞表里的候选**也要带着脚本目录**：工具返回时先按「这次调用的输入」
+                # 核实，核实不到才轮到目录扫描——扫描只进一级子目录，进不去深层脚本
+                # 目录，而且扫到别的文档就打开它、就此返回。不带的话深层脚本里点名的
+                # 产物这一级永远认不出来，同一时刻会话根下落了别的文档，面板就停在
+                # 那份上
+                self._calls[tool_use_id] = {"t0": self._now(), "cands": [Cand(r, bases) for r in raws]}
                 while len(self._calls) > MAX_CALLS:
                     self._calls.popitem(last=False)
             if not raws:
                 return
-            if name in EDIT_TOOLS:
-                # 相对 file_path 按会话目录补全（不是本进程的工作目录——那是安装目录）
-                bases = (os.path.normpath(os.path.join(self._cwd, script_dir or "")),)
-            elif name == "Bash":
-                bases = None
-            else:
+            if bases is None and name != "Bash":
                 return
             for r in raws:
                 for p in self._resolve(r, bases):

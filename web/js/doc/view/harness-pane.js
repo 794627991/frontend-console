@@ -177,7 +177,8 @@ async function _loadInto(tid, opt) {
     tb.sc.innerHTML = '';
     tb.sc.appendChild(host);
     try {
-      const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness' });
+      // session：视图状态上报要带「面板当前属于哪个会话」，读取函数由宿主交进去
+      const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness', session: sid });
       // 装载期间标签被换内容 / 关闭：丢弃这个实例
       if (S.tabs[tid] !== tb || (tb._gen || 0) !== gen) {
         try { inst.destroy(); } catch (_) {}
@@ -402,7 +403,9 @@ export function beforeReset(s) {
   }
 }
 
-/** 切回会话后调：只重建记录，不渲染；是否展开看用户的打开意图。
+/** 切回会话后调：只重建记录，不渲染；是否展开看这个会话切走时侧边开着吗
+ *  （subpane._subReset 写的按 sid 记录；2026-12-07 起 AI 自动打开的文档也算开着，
+ *  用户亲手关的才不弹）。
  *
  *  **不能按「第 i 个用户标签 → __docu<i+1>」重建**（a706 评审 P2）：tid 的
  *  编号是全局自增的 `_userSeq`，切走再切回来时新建的标签会拿到更大的号，
@@ -654,6 +657,11 @@ async function _openDocPath(path) {
         body: JSON.stringify({
           req_id: '',   // 手动打开：没有等待方，只登记索引
           ok: true,
+          // 这份文档现在显示在哪个会话的面板里：后端用这次回传覆写视图状态（会话号
+          // 与路径一起写）。不带的话会话号被清空，之后约 800ms（下一次防抖上报补回
+          // 之前）后台会话打开同一份同一版会被判成「面板里已经是这一份」而不推
+          // （2026-12-07 审计）
+          sid: sid(),
           document: {
             path: inst.path, kind: inst.kind, title: info.title || '',
             bytes: info.bytes || 0, revision: info.revision || '',
@@ -727,7 +735,11 @@ export async function onOpenRequest(req) {
   // 恢复出来），当前面板不动；内容用后台实例解析后照常回传（后端在等它建索引），
   // 回传带 silent——不动当前会话的视图状态。AI 主动 open_document 的请求不带
   // sid，行为不变。
-  const other = !!(req.sid && req.sid !== sid());
+  // 面板此刻属于哪个会话，只在**发起时**读一次：装载要等一会儿，其间用户切了会话的
+  // 话，回传那一刻读到的已是新会话——这份文档会被记到新会话名下，而新会话的面板里
+  // 并没有它；它自己再打开同一份就被判成「面板里已经是这一份」而不推（2026-12-07 审计）。
+  const now = sid();
+  const other = !!(req.sid && req.sid !== now);
   if (other) {
     const st = _bySid[req.sid] || (_bySid[req.sid] = { agent: null, user: [], activeTid: '' });
     st.agent = { path, at: req.at || '', reqId };
@@ -795,6 +807,9 @@ export async function onOpenRequest(req) {
   }
   await _report('report_open', {
     req_id: reqId, ok: true, silent: quiet, document: docInfo,
+    // 面板属于哪个会话：不是 silent 的回传会写视图状态，会话号要跟 path 一起写——
+    // 用发起时读到的那个（见上）
+    sid: now,
   });
 }
 

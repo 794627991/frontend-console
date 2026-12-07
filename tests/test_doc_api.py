@@ -623,10 +623,34 @@ def test_api_view_after_report(client):
 
 def test_api_report_view_updates(client):
     client.post("/api/doc/report_view", json={
-        "path": "a.docx", "kind": "docx", "at": "p:9", "selection": {"text": "sel"}})
+        "path": "a.docx", "kind": "docx", "at": "p:9", "selection": {"text": "sel"}, "sid": "S-1"})
     v = st.view_get()
     assert v["path"] == "a.docx" and v["at"] == "p:9"
     assert v["selection"]["text"] == "sel"
+    assert v["sid"] == "S-1"                        # 面板属于哪个会话：与 path 同一次上报写入
+    client.post("/api/doc/report_view", json={"path": "a.docx", "sid": "x" * 900})   # 来自前端的东西，长度有界
+    assert len(st.view_get()["sid"]) == st.MAX_SID_LEN
+
+
+def test_the_view_session_travels_with_the_path_and_stays_out_of_get_view(client):
+    """视图状态的会话号是「面板里这一份记在哪个会话名下」，与 path 同生同灭：自动打开判
+    「面板里已经是这一份、不动」只对发起打开的那个会话成立，靠的就是它（doc_api 的
+    bridge op=open）。后一次上报不带它就是空串——不许留着上一个会话的号挂在新路径上，
+    那会把别的会话的打开误判成「已经在」。它只给这句判定用，不进 AI 的 get_view。"""
+    client.post("/api/doc/report_view", json={"path": "a.docx", "kind": "docx", "sid": "S-1"})
+    assert st.view_get()["sid"] == "S-1"
+    j = client.get("/api/doc/view").get_json()
+    assert j["path"] == "a.docx" and "sid" not in j
+    client.post("/api/doc/report_view", json={"path": "b.docx", "kind": "docx"})
+    assert st.view_get()["path"] == "b.docx" and st.view_get()["sid"] == ""
+    # 成功的打开回传（非静默）也写视图状态：会话号同样跟着 path 走
+    client.post("/api/doc/report_open", json={"req_id": "", "ok": True, "sid": "S-2",
+                                              "document": {"path": "c.docx", "kind": "docx", "revision": "r1"}})
+    assert st.view_get()["path"] == "c.docx" and st.view_get()["sid"] == "S-2"
+    # 静默回传不写视图状态（别的会话的打开走的就是它）：上一步的 path 与会话号原样留着
+    client.post("/api/doc/report_open", json={"req_id": "", "ok": True, "silent": True, "sid": "S-9",
+                                              "document": {"path": "d.docx", "kind": "docx", "revision": "r1"}})
+    assert st.view_get()["path"] == "c.docx" and st.view_get()["sid"] == "S-2"
 
 
 def test_api_stat(client, docx_file):

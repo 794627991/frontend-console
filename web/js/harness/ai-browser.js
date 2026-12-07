@@ -5,21 +5,26 @@
 // 运行和截图。形态参考 ZCode Browser Use（内嵌 <webview> + 右侧分屏）。
 //
 // 形态：分屏里的「AI 浏览器」伪 tab 只是一块**占位框**；真正的 <webview> 常驻在
-// 一个挂 body 的固定定位「舞台」里。展开时舞台对齐占位框；收起（窗格关 / 切到
-// 别的分屏 tab / harness tab 不激活）时舞台转后台态——近乎透明、固定 1280×800、
-// 不吃鼠标。为什么不把 webview 直接放分屏里：
+// 一个挂在主区域（.main）里的固定定位「舞台」上。展开时舞台对齐占位框；收起（窗格
+// 关 / 切到别的分屏 tab / harness tab 不激活）时舞台转后台态——近乎透明、固定
+// 1280×800、不吃鼠标。为什么不把 webview 直接放分屏里：
 //   ① webview 节点在 DOM 里一搬家，guest 就销毁重建（页面状态全丢）；
 //   ② 窗格 display:none / harness wrap 隐藏时 guest 不可见，实测这种状态下
 //      Page.captureScreenshot 挂死不返回；近乎透明的后台态截图正常（ZCode 同款手法）。
+// 为什么挂主区域而不是 body（2026-12-07 用户实锤「点开的看图，被 AI 浏览器挡住了」）
+// 见 _stageHost。
 //
 // 数据流（对端：后端 src/harness/ai_browser.py、壳 electron/main.js 的 AI 浏览器段）：
 //   后端 ─ui_action: ai_browser_open→ open()：切到 AI 会话页、展开分屏、建舞台；
+//   切回这个会话 → subpane._subRestoreForSession 按登记调 restore()：重建面板（切会话
+//   时被清场清掉的那块占位框），舞台还在就对齐回去；
 //   webview dom-ready → fcShell.aiBrowserAttach(wcId) → 壳取 CDP targetId 报后端登记；
 //   后端每步操作 ─ui_action: ai_browser_op→ op()：光标 / 涟漪 / 状态条。
 // 用户可随时接管：舞台前台态就是普通网页视图，不加输入锁（与 ZCode 一致）。
 //
 // 对抗审计（2026-11-24，三判官）后的修正，均在相应位置标注：
-//   · open() 不再把会话记成「想让分屏开着」（那是用户动作才记的，见 a638）；
+//   · open() 不在这里记「切回来要不要恢复侧边」——那看切走那一刻窗格开没开
+//     （subpane 的 side-memo），a638 的用户关闭意图仍然优先；
 //   · op() 到达时舞台不在就先 open()（展开请求可能丢在 SSE 断线期间）；
 //   · 拖分屏分隔条期间舞台不吃鼠标（guest 内的事件不冒泡到主窗口文档）；
 //   · 转后台态时让网页视图失焦；网页渲染进程崩溃时自动重载并回到「未连接」；
@@ -28,7 +33,7 @@
 import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
 import { onUiAction } from '../core/sense.js';
-import { _sub, _subActivate, _subShow, _subTabsPaint } from './subpane.js';
+import { _sub, _subActivate, _subShow, _subTabsPaint, _subPseudoOnRebuild } from './subpane.js';
 import { buildClaudeHarnessTab } from './main.js';
 const AIBR_TID = '__aibr__';
 // 与 electron/main.js（AIBR_PARTITION）、src/harness/ai_browser.py（PARTITION）三处对齐
@@ -99,7 +104,22 @@ function _validView(v) {
 
 function _ico(name) { return ICO16[name] || ''; }
 
-// ---- 舞台：常驻 body 的 <webview>（只建一次，不在 DOM 里搬家）----
+// ---- 舞台：常驻的 <webview>（只建一次，不在 DOM 里搬家）----
+// <aibr-stage-host>
+// 舞台挂在主区域 .main 里，不挂 body（2026-12-07 用户实锤「点开的看图，被 AI 浏览器
+// 挡住了」，截图里看图层的遮罩把会话区压暗了、图片却被网页视图盖着看不见）。
+// .main 是 position: relative + z-index: 1，自成层叠上下文：会话页里的一切弹层
+// （看图层 .hg-lightbox 200、模态遮罩 .hg-modal-ov 40、各面板 30 起）的 z-index 都
+// 只在它里面才算数。舞台挂 body 时层级 8 压着整个 .main，那些弹层写多高都翻不过来。
+// 挂进 .main 之后再比：舞台 8 仍高于面板内容（harness 内不超过 6），低于一切弹层
+// ——harness.css 里写的层级顺序这才真的成立。.main 没有 transform / filter，固定
+// 定位仍以视口为基准，对齐占位框的算法不用改；.main 没有任何整体隐藏的路径（它
+// 就是主区域），「guest 不可见时截图挂死」那条约束碰不到。找不到 .main（不正常的
+// 结构）退回 body。tests/js/aibr-stage-host.test.mjs 切这一段直接测
+function _stageHost() {
+  return document.querySelector('.main') || document.body;
+}
+// </aibr-stage-host>
 function _ensureStage() {
   if (_S.stage && _S.stage.isConnected) return;
   const stage = document.createElement('div');
@@ -119,7 +139,7 @@ function _ensureStage() {
   fx.appendChild(cursor);
   stage.appendChild(wv);
   stage.appendChild(fx);
-  document.body.appendChild(stage);
+  _stageHost().appendChild(stage);
   _S.stage = stage; _S.wv = wv; _S.fx = fx; _S.cursor = cursor;
   _S.attached = false;
   _S.crashed = false;
@@ -372,9 +392,9 @@ function open() {
   try { hasPane = _ensurePane(); } catch (e) { console.warn('[ai-browser] 面板创建失败', e); }
   if (!hasPane && !(_sub && _sub.tabs)) return;
   try {
-    // 第二个参数是「用户动作」标记：AI 自动展开不是用户动作，不能把会话记成
-    // 「想让分屏开着」——那会让用户亲手关掉的分屏在切回会话时自己弹出来
-    // （subpane._subShow 的 userIntent / a638 的用户关闭意图优先）
+    // 第二个参数（用户动作）不传：切回会话要不要恢复侧边，看的是切走那一刻窗格开
+    // 没开（subpane._subReset 记，a638 的用户关闭意图仍然优先）——AI 这次展开也算
+    // 开着，不必在这里记。切回来由 subpane._subRestoreForSession 按登记调 restore()
     _subShow(AIBR_TID, false);
     _sub.manual = true;      // AI 在用：回合终结不自动收起（subpane._subEnd）
     _subActivate(AIBR_TID);
@@ -382,6 +402,24 @@ function open() {
   _attach(true);                    // 后端重启过登记表时会再要一次：重新登记是幂等的
   _queueSync();
 }
+
+// 切回会话时侧边恢复（subpane._subRestoreForSession 按登记调用，2026-12-07 用户令
+// 「开着的侧边切回不消失」）。切会话的清场把分屏 DOM 整个清掉了——占位框、工具栏、
+// 状态条都没了，原来的结果是切回来「AI 浏览器没了」，要等 AI 下一步操作才重建、
+// 而且那一步也只建标签不展开。舞台不受清场影响（它挂在主区域上）：还在就重建面板
+// 后对齐回去，网页里的状态原样；已被空闲回收（后台态下长时间没有操作）就只重建
+// 面板，状态条说明等 AI 下一步操作再开。
+// 返回面板现在在不在——恢复那一步据此决定能不能把窗格展开到这个标签上
+function restore() {
+  if (!(shell.available && shell.has('aiBrowserAttach'))) return false;   // 非壳形态
+  let ok = false;
+  try { ok = _ensurePane(); } catch (e) { console.warn('[ai-browser] 面板恢复失败', e); return false; }
+  if (!ok) return false;
+  if (_S.stage) { _attach(true); _queueSync(); }
+  else _status('网页视图已被回收，AI 下次操作时重新打开', false);
+  return true;
+}
+_subPseudoOnRebuild(AIBR_TID, restore);
 
 // ---- 舞台对齐：前台 = 跟随占位框；后台 = 近乎透明、固定尺寸、不吃鼠标 ----
 function _queueSync() {
@@ -637,7 +675,7 @@ function state() {
   };
 }
 
-const AI_BR = { open, op, state, reapMs: AIBR_REAP_MS };
+const AI_BR = { open, op, restore, state, reapMs: AIBR_REAP_MS };
 
 // 全盘模块化阶段 3（M2）：后端 src/harness/ai_browser.py 推来的两条指令——
 // 展开分屏 / 操作指示（光标、点击涟漪、状态条）——登记到指令总线

@@ -175,6 +175,12 @@ def boot(tmp_path, monkeypatch):
     monkeypatch.setattr(sm.subprocess, "Popen", _popen)
     monkeypatch.setattr(sm.HarnessSession, "_reader_loop", lambda self: None)
     monkeypatch.setattr(sm.HarnessSession, "_drain_stderr", lambda self: None)
+    # 会话启动会给 AI 拼文档环境（doc_tools.build_env）：离线资源的落点指到沙箱里。
+    # 它原先只算路径不写盘，2026-12-07 起会在把路径交给会话之前补放 LibreOffice 自带的
+    # 运行库（res_boot.applocal_crt）——用真的落点就写到了用户真实的工具目录里
+    # （conftest 的 tool_dir_write_guard 会当场拦下）
+    from src.doc import doc_tools as _dt
+    monkeypatch.setattr(_dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
     cd._last_applied_profile["name"] = None
     _cfg({"harness_vision": {"enabled": False, "model": "glm-5.3-flash"},
           "harness_roles": None})
@@ -222,6 +228,33 @@ def test_launch_plan_follows_the_session_vendor(boot):
     assert env["ANTHROPIC_AUTH_TOKEN"] == "sk-live"
     assert env["ANTHROPIC_MODEL"] == "glm-5.3"
     assert boot.route_calls == [(lc.tag_of("Kimi"), False), (lc.tag_of("智谱"), True)]
+
+
+def test_launch_plan_uses_the_tag_stored_on_the_profile(boot):
+    """入口地址里的标签取方案自己存的那个（route_tag），不是现名的摘要（2026-12-07 审计）。
+
+    方案改过名之后，起会话拼出来的入口与改名前是同一个：改名之前起的会话进程入口里
+    带的也是它，代理照样认得出——不然改个名字，在跑的会话就被回 502。没存标签的方案
+    （升级前的方案表）按名字派生，与旧版一样；手改进了不该进的字符的不认。"""
+    _two_vendors(boot)
+    d = _read_profiles(boot)
+    kimi = next(p for p in d["profiles"] if p["name"] == "Kimi")
+    kimi["route_tag"] = "renamed001"
+    assert lc.tag_of("Kimi") != "renamed001"                 # 对照：两者不是恰好相等
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
+
+    def relaunch():
+        with open(boot.profiles, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        boot.route_calls.clear()
+        assert s._launch_plan()["name"] == "Kimi"
+        return list(boot.route_calls)
+
+    assert relaunch() == [("renamed001", False)]
+    kimi["route_tag"] = "bad tag!"
+    assert relaunch() == [(lc.tag_of("Kimi"), False)]
+    kimi.pop("route_tag")
+    assert relaunch() == [(lc.tag_of("Kimi"), False)]
 
 
 def test_launch_plan_through_the_proxy_and_when_it_is_missing(boot):

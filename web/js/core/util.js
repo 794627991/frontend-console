@@ -209,7 +209,7 @@ function showBanner(msg, ms=4000, isErr=false) {
 // 不吃 transition,渐隐只能自绘 DOM 才能做）。面板需 position:relative
 // （CSS 已给六容器配好）。内容不溢出自动隐藏；拖拽锁 sb-drag 防拖出面板
 // 时条闪没；400ms 周期兜底（列表增删不触发 scroll 事件）。返回清理函数
-const _HG_FADE_SB_VER = 12;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
+const _HG_FADE_SB_VER = 14;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
                              // v7：补横向条（用户实锤「文件树横向滚动条没有」）
                              // v8：修鼠标上条抽搐（宿主/条互相触发 enter/leave 死循环）
                              // v9：修 v8 引入的「渐隐消失」——lastPt 陈旧坐标致条永不隐藏
@@ -228,15 +228,33 @@ const _HG_FADE_SB_VER = 12;  // 挂载实例版本：行为变更时递增——
                              //   原来 Math.max(0,…) 钳成 0 → 条贴在锚点边缘、
                              //   落在弹层旁边的空白里（用户实锤「技能和MCP在变窄
                              //   显示的情况下滚动条显示异常」）
+                             // v13：锚点自己也是滚动容器时，把它的滚动量补回去，锚点
+                             //   一滚就重绘。条是锚点（宿主的父元素）的后代，「挂非
+                             //   滚动的父级锚点」这个前提并不总成立——工具卡的输出框
+                             //   挂在展开的卡体里，卡体限高 42vh、自己能滚；滚轮在
+                             //   输出框上滚到底再往上回，卡体停在一个没回顶的位置，
+                             //   条随卡体内容上移、而 paint 按视口差值算的位置没补
+                             //   这一段，每重绘一次就把条钉在高出「卡体滚动距离」的地方
+                             //   （用户实锤截图：Bash 输出框的滑块跑到了卡头那一行）
+                             // v14：清理函数真的有人调了。它一直由 _hgFadeSb 返回、却没人
+                             //   接：宿主断连时全局循环只摘条本体，挂在锚点上的 scroll
+                             //   监听（v13 加的）与宿主自己的监听都不摘——卡体复用、内容
+                             //   反复重渲时同一个锚点上的死监听越积越多。现在出册与
+                             //   版本重建两条路都调它（2026-12-07 审计）
 function _hgFadeSb(el) {
   if (el && el._hgFadeSb && el._hgFadeSb.ver !== _HG_FADE_SB_VER) {
     // 旧版本实例在位（页面 JS 缓存半新半旧的第三层：函数实例本身——服务端
     // 文件再新,页面内存里跑的还是旧函数,旧实例占位新挂载永不重入,用户实锤
     // 「修了效果一样」）。拆旧建新,行为变更递增版本号即生效
-    clearInterval(el._hgFadeSb.timer);
-    if (el._hgFadeSb.sb) el._hgFadeSb.sb.remove();
-    if (el._hgFadeSb.sbh) el._hgFadeSb.sbh.remove();
-    delete el._hgFadeSb;
+    if (el._hgFadeSb.dispose) {
+      try { el._hgFadeSb.dispose(); } catch (_) { delete el._hgFadeSb; }
+    } else {
+      // v14 之前的实例没有清理函数：照它自己那个版本的办法拆
+      clearInterval(el._hgFadeSb.timer);
+      if (el._hgFadeSb.sb) el._hgFadeSb.sb.remove();
+      if (el._hgFadeSb.sbh) el._hgFadeSb.sbh.remove();
+      delete el._hgFadeSb;
+    }
   }
   if (!el || el._hgFadeSb) return () => {};
   el.classList.add('hg-fade-sb-host');   // v5：CSS 通配标记（隐藏原生条）
@@ -282,6 +300,9 @@ function _hgFadeSb(el) {
     if (!el.isConnected || !anchor.isConnected) return;
     ensureInDom();
     const er = el.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
+    // 锚点自己也是滚动容器时（见文件上方 v13）：条是它的后代，随它的内容一起滚；
+    // 下面按视口差值算出来的位置要再补回它自己的滚动量，才是贴着宿主的位置
+    const asy = anchor.scrollTop, asx = anchor.scrollLeft;
     // ---- 纵向 ----
     const sh = el.scrollHeight, ch = el.clientHeight;
     if (sh <= ch + 4) { sb.style.display = 'none'; }
@@ -292,7 +313,7 @@ function _hgFadeSb(el) {
       // 向上弹，er.top - ar.top ≈ -260），钳了条就钉死在锚点顶部往下延伸，
       // 跟下拉隔几百 px（用户实锤）。锚点无 overflow 裁剪（.hg-input-card
       // 只有 border-radius），负坐标照常渲染在锚点外，正对下拉
-      const top = er.top - ar.top + 4;
+      const top = er.top - ar.top + asy + 4;
       const trackH = Math.max(40, er.height - 8);
       sb.style.top = top + 'px';
       sb.style.bottom = 'auto';
@@ -307,7 +328,8 @@ function _hgFadeSb(el) {
       // 像素），ar.right - er.right 为负，原来 Math.max(0, …) 把它钳成 0 →
       // 条贴锚点右缘，落在弹层右侧的空白里，看上去像飘在弹层中间。下限按
       // 宿主自身宽度给（算出的负值绝不会超过它），负值方向照常生效。
-      sb.style.right = Math.max(-er.width, ar.right - er.right + 2) + 'px';
+      // v13：末尾减去锚点自己的水平滚动量，道理同上（条随锚点内容走）
+      sb.style.right = (Math.max(-er.width, ar.right - er.right + 2) - asx) + 'px';
       sb.style.left = 'auto';
       const thH = Math.max(32, Math.round(ch / sh * trackH));
       const maxTop = trackH - thH;
@@ -319,8 +341,9 @@ function _hgFadeSb(el) {
     if (sw <= cw + 4) { sbh.style.display = 'none'; return; }
     sbh.style.display = '';
     // 2026-12-04：同一处钳位问题（宿主比锚点宽时 er.left - ar.left 为负，
-    // 原来被钳成 0 → 横向条贴在锚点左缘、落在弹层左边界外的空白里）。
-    const left = Math.max(-er.width, er.left - ar.left + 2);
+    // 原来被钳成 0 → 横向条贴在锚点左缘、落在弹层左边界外的空白里）。v13：加上锚点
+    // 自己的水平滚动量（同上）
+    const left = Math.max(-er.width, er.left - ar.left + asx + 2);
     // 有纵向条时右缘让开它，两条不打架
     const trackW = Math.max(40, er.width - 4 - (sb.style.display === 'none' ? 0 : 8));
     sbh.style.left = left + 'px';
@@ -433,17 +456,26 @@ function _hgFadeSb(el) {
   sbh.addEventListener('mouseenter', show);
   sbh.addEventListener('mouseleave', hideSoon);
   el.addEventListener('scroll', paint, { passive: true });
+  // v13：锚点自己滚动（卡体被滚走）时宿主跟着动，条要立刻跟上——不等 600ms 的全局
+  // 循环；锚点不可滚动时这个事件永远不会来，没有开销
+  anchor.addEventListener('scroll', paint, { passive: true });
   // wheel 处理需要从「条」反查宿主（条在锚点上、不在宿主里），挂个反向指针
   sb._hgFadeCtrl = { host: el };
   sbh._hgFadeCtrl = { host: el };
   // v6 性能事故复盘（trace 实锤 44500 次 paint/145s）：每容器独立 400ms
   // interval 废除——改由全局单 600ms 循环统一刷（托管 IIFE）+scroll 即时
   paint();
-  Object.assign(el._hgFadeSb, { sb, sbh, paint, anchor });   // ver 已在开头写入
-  return () => {
+  const dispose = () => {
     if (hideTimer) clearTimeout(hideTimer);
+    el.removeEventListener('scroll', paint);
+    el.removeEventListener('mouseenter', show);
+    el.removeEventListener('mouseleave', hideSoon);
+    anchor.removeEventListener('scroll', paint);
     sb.remove(); sbh.remove(); delete el._hgFadeSb;
   };
+  // dispose 也挂在实例上：全局托管出册、版本重建时要调它（那两处拿不到这里的返回值）
+  Object.assign(el._hgFadeSb, { sb, sbh, paint, anchor, dispose });   // ver 已在开头写入
+  return dispose;
 }
 
 // ---- 渐隐滚动条全局托管（用户拍板全站统一）--------------------------------
@@ -556,9 +588,14 @@ function _hgFadeSb(el) {
         // a237 P3：出册同时摘自绘条本体——宿主被单独 remove（而非父层
         // innerHTML 重建）时，条以内联样式残留在 anchor 上成幽灵可见
         // v7：竖条与横条都要摘，漏了横条会在旧锚点上留一条孤儿
+        // v14：连监听一起摘（锚点还在时，挂在它上面的 scroll 监听不会随宿主消失）
         if (el._hgFadeSb) {
-          if (el._hgFadeSb.sb) { try { el._hgFadeSb.sb.remove(); } catch (_) {} }
-          if (el._hgFadeSb.sbh) { try { el._hgFadeSb.sbh.remove(); } catch (_) {} }
+          if (el._hgFadeSb.dispose) {
+            try { el._hgFadeSb.dispose(); } catch (_) {}
+          } else {
+            if (el._hgFadeSb.sb) { try { el._hgFadeSb.sb.remove(); } catch (_) {} }
+            if (el._hgFadeSb.sbh) { try { el._hgFadeSb.sbh.remove(); } catch (_) {} }
+          }
         }
         _hosts.delete(el);
         continue;

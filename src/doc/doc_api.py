@@ -798,6 +798,8 @@ def api_doc_view():
     sel = (v.get("selection") or {}).get("text") or ""
     if sel:
         text += "\n\nSelected text:\n" + sel
+    # 会话号是自动打开判「面板里已经是这一份」用的（见 doc_store.view_set），不进 get_view
+    v.pop("sid", None)
     return jsonify({"ok": True, "text": text, **v})
 
 
@@ -835,7 +837,7 @@ def api_doc_report_open():
         st.index_store(path, doc.get("revision") or st.revision_of(path), doc,
                        doc.get("units") or [])
         if not silent:
-            st.view_set(path, doc.get("kind") or "", "", {"text": ""})
+            st.view_set(path, doc.get("kind") or "", "", {"text": ""}, data.get("sid"))
     if not req_id:
         # 手动打开的登记：没有等待方，到此为止
         return jsonify({"ok": True})
@@ -858,10 +860,10 @@ def api_doc_report_show():
 
 @bp.route("/api/doc/report_view", methods=["POST"])
 def api_doc_report_view():
-    """前端防抖上报（6.1.8 / 6.4.5）。"""
+    """前端防抖上报（6.1.8 / 6.4.5）。``sid``：面板当前属于哪个会话（见 doc_store.view_set）。"""
     data = request.get_json(force=True, silent=True) or {}
     st.view_set((data.get("path") or ""), (data.get("kind") or ""),
-                (data.get("at") or ""), data.get("selection") or {})
+                (data.get("at") or ""), data.get("selection") or {}, data.get("sid"))
     return jsonify({"ok": True})
 
 
@@ -1358,10 +1360,16 @@ def api_doc_page_bridge():
         # 判断——之后要把它切回面板时被自己挡掉（2026-12-04 对抗审计）。现在前端在
         # 激活的文档实例被销毁时上报一次空视图（core.js 的 destroy），离屏解析用的
         # 实例不再上报（它不是「用户在哪」）。
-        # 边界：view 状态不分会话。后台会话要开的恰好是当前面板里那一份的同一版时，
-        # 这里判「不动」、前端就没把它记到那个会话名下——切过去时面板里没有它。
-        shown = st.view_get().get("path") or ""
-        entry = st.index_get(npath) if shown else None
+        # **只算发起这次打开的那个会话的**：view 状态带着「面板里这一份记在哪个会话
+        # 名下」（前端上报时的当前会话）。后台会话要开的恰好是当前面板里那一份的同一
+        # 版时，那不是「它的面板里已经有了」——照常推帧：前端对别的会话的打开只记到
+        # 那个会话名下，不动当前面板。原先一律在这里判「不动」，前端就没把它记到那个
+        # 会话名下，切过去时面板里没有它。视图状态没带会话号时（主界面文档标签里的
+        # 那一份）分不出是谁的，沿用旧口径：不动。
+        vs = st.view_get()
+        shown = vs.get("path") or ""
+        others = bool(sid and vs.get("sid") and vs.get("sid") != sid)
+        entry = st.index_get(npath) if shown and not others else None
         if (entry and os.path.normcase(shown) == os.path.normcase(npath)
                 and entry.get("revision") == st.revision_of(npath)):
             log.info("文档面板自动打开：面板里已经是这一份且没变，不动（%s 会话）%s",

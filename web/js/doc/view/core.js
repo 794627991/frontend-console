@@ -34,7 +34,9 @@ export function registerRenderer(kind, factory) {
   RENDERERS[kind] = factory;
 }
 
-/** 渲染器接口（6.1.1）：parse / render / goTo / highlight / find / viewState / destroy。 */
+/** 渲染器接口（6.1.1）：parse / render / goTo / highlight / find / viewState / destroy。
+ *  opts.session：() => 当前会话号，宿主交进来的（harness 分屏给的是当前会话），视图状态
+ *  上报时带着它——引擎不认识宿主的会话状态。 */
 export async function mount(container, opts) {
   const path = String(opts.path || '');
   const kind = opts.kind || kindOfPath(path);
@@ -67,6 +69,8 @@ class DocInstance {
     this.path = opts.path;
     this.kind = opts.kind;
     this.host = opts.host || 'main';
+    /** 「这一份记在哪个会话名下」的读取函数，宿主交进来的（见 mount）；没交就不属于任何会话 */
+    this._session = typeof opts.session === 'function' ? opts.session : null;
     this.title = this.path.split(/[\\/]/).pop();
     this.info = { path: this.path, kind: this.kind, title: this.title,
                   bytes: 0, revision: '', units: [], outline: [] };
@@ -423,7 +427,9 @@ class DocInstance {
    *  只比版本号看不出来）。 */
   _matchesRevision(rev) {
     if (String(this.info.revision || '') !== String(rev || '')) return false;
-    return String(this.info.bytes || '') === String(rev).split(':')[0];
+    // 取到 0 个字节（空文件）也是实数：`bytes || ''` 把它变成空串，对不上版本号里的
+    // 「0」，空文件的同一版就恒判「不是这一版」、每次推送都白重载一遍。只有没取到才算空
+    return String(this.info.bytes == null ? '' : this.info.bytes) === String(rev).split(':')[0];
   }
 
   /**
@@ -836,6 +842,13 @@ class DocInstance {
     this._emit('location', { at: this._at, text: txt });
   }
 
+  /** 这一份记在哪个会话名下：宿主创建实例时交进来的读取函数（harness 分屏给的是当前
+   *  会话）。没交（主界面文档标签）、或读不出来 → 空串。后端据此只对「面板就属于发起
+   *  打开的那个会话」判「已经是这一份、不动」，见 doc_api 的 bridge op=open。 */
+  _sessionId() {
+    try { return this._session ? String(this._session() || '') : ''; } catch (_) { return ''; }
+  }
+
   /** 向后端上报「面板正显示哪份文档、在哪」。
    *  评审 B5 / 闲时审计 F30：`get_view` 原来返回的只是 `api_doc_read` 顺手写的
    *  view_set——即「AI 最后读到哪」，而不是用户看到的。前端从未调过
@@ -859,9 +872,11 @@ class DocInstance {
       try { st = this.viewState(); } catch (_) { return; }
       if (!st || !st.path) return;
       try {
+        // sid：面板当前属于哪个会话。上报的是「现在是谁的面板」，所以每次上报时现读
         fetch('/api/doc/report_view', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: st.path, kind: st.kind, at: st.at, selection: st.selection }),
+          body: JSON.stringify({ path: st.path, kind: st.kind, at: st.at, selection: st.selection,
+            sid: this._sessionId() }),
         }).catch(() => {});
       } catch (_) {}
     }, 800);

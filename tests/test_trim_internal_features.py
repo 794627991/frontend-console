@@ -656,11 +656,14 @@ def test_gateway_constants_are_pinned():
     import ast
     from src.lanzi import gateway
     assert gateway.BASE_URL == "http://lanz.hikvision.com/v3/anthropic/model"
+    # 2026-12-07 用户令：网关上真实的中间档是 Lanz-Medium-V（带 -V）、支持识图，与用户
+    # 方案表里配对的一致；旧值 "Lanz-Medium" 在网关上不存在。引脚随用户实测的正确值
+    # 更新——这条守卫的目的是「值不许被悄悄改坏」，改值要显式过这里。
     assert gateway.MODELS == {
         "ANTHROPIC_DEFAULT_FLASH_MODEL": "Lanz-Flash",
-        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "Lanz-Flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "Lanz-Medium-V",
         "ANTHROPIC_DEFAULT_OPUS_MODEL": "Lanz-Auto",
-        "ANTHROPIC_DEFAULT_SONNET_MODEL": "Lanz-Medium",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "Lanz-Medium-V",
         "ANTHROPIC_MODEL": "Lanz-Auto",
     }
     # 纯常量：不 import 域内任何模块（底座经能力表取它要取得起、取得快）

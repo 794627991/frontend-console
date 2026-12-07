@@ -15,10 +15,12 @@
 import datetime
 import io
 import json
+import logging
 import os
 import shutil
 import subprocess
 import sys
+import time
 import types
 import zipfile
 
@@ -428,6 +430,189 @@ def test_libreoffice_nonzero_exit_is_unknown(env, monkeypatch):
     _lo(env)
     monkeypatch.setattr(res_boot.subprocess, "run", _fake_run([], _Run(code=1, err="no display")))
     assert res_boot.probe_libreoffice() == ("unknown", "", "soffice --version 退出码 1")
+
+
+# ---- 安装包自带的运行库要放进程序自己的目录（2026-12-07 用户内网机器实锤）----
+#
+# LibreOffice 的安装包自带 VC++ 运行库；管理镜像方式解包后它们落在解出树的 System64\
+# 下，而 Windows 找 DLL 只看程序自己的目录和系统目录。系统里没装过运行库的机器
+# soffice 起不来（退出码 3221225794 = 0xC0000142），装过的机器看不出来——所以内网
+# 装完了、界面不报失败、用不了。三处调同一个 applocal_crt：安装落位时（第五节）、
+# 探测前（下面）、给会话拼环境前（tests/test_doc_tools.py）。
+
+CRT = ("concrt140.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+
+
+def _crt(env):
+    """假的解包树：program 里有入口，System64 里有运行库，外加一个不是 DLL 的文件。"""
+    _lo(env)
+    root = env.rt / "libreoffice"
+    for n in CRT:
+        _touch(str(root / "System64" / n), "dll:" + n)
+    _touch(str(root / "System64" / "readme.txt"), "not a dll")
+    return root
+
+
+def _program_files(root):
+    return sorted(os.listdir(os.path.join(str(root), "program")))
+
+
+def test_applocal_crt_puts_the_bundled_runtimes_next_to_the_program(env):
+    root = _crt(env)
+    said = []
+    assert res_boot.applocal_crt("libreoffice", str(root), said.append) == list(CRT)
+    for n in CRT:
+        # 程序自己的目录里有了，内容与包里自带的那份一致；原件留着不动
+        assert _read(str(root / "program" / n)) == ("dll:" + n).encode()
+        assert _read(str(root / "System64" / n)) == ("dll:" + n).encode()
+    assert "readme.txt" not in _program_files(root)          # 只搬 DLL
+    assert os.path.isfile(str(root / "System64" / "readme.txt"))
+    assert len(said) == 1 and "运行库" in said[0]
+
+
+def test_applocal_crt_touches_nothing_that_is_already_there(env, monkeypatch):
+    """幂等：探测、拼环境都会在每次调用前问一遍，放好了就不能再拷。"""
+    root = _crt(env)
+    res_boot.applocal_crt("libreoffice", str(root))
+    copies, said = [], []
+    monkeypatch.setattr(res_boot.shutil, "copy2", lambda *a, **k: copies.append(a))
+    assert res_boot.applocal_crt("libreoffice", str(root), said.append) == []
+    assert copies == [] and said == []                       # 一个都没重拷
+    assert _program_files(root) == sorted(["soffice.exe"] + list(CRT))     # 也没有临时文件
+
+
+def test_applocal_crt_replaces_a_copy_that_does_not_match(env):
+    """程序目录里那一份被安全软件清空成了空壳：大小对不上就重放。"""
+    root = _crt(env)
+    res_boot.applocal_crt("libreoffice", str(root))
+    _touch(str(root / "program" / "msvcp140.dll"))
+    assert res_boot.applocal_crt("libreoffice", str(root)) == ["msvcp140.dll"]
+    assert _read(str(root / "program" / "msvcp140.dll")) == b"dll:msvcp140.dll"
+
+
+def test_applocal_crt_does_nothing_when_there_is_nothing_to_move(env):
+    root = env.rt / "libreoffice"
+    _lo(env)                                                 # 没有 System64：旧包、别的工具
+    assert res_boot.applocal_crt("libreoffice", str(root)) == []
+    assert _program_files(root) == ["soffice.exe"]           # 程序目录里没多出任何东西
+    # 程序目录都不在：这棵树是坏的，不替它造一个出来
+    broken = env.tmp / "broken"
+    for n in CRT:
+        _touch(str(broken / "System64" / n), "dll:" + n)
+    assert res_boot.applocal_crt("libreoffice", str(broken)) == []
+    assert not os.path.exists(str(broken / "program"))
+    # 没登记的项（Pandoc 的运行库本来就在 exe 旁边）：树里有同名的目录也不动
+    pandoc = env.rt / "pandoc"
+    _touch(str(pandoc / "pandoc.exe"))
+    _touch(str(pandoc / "System64" / "msvcp140.dll"), "x")
+    assert res_boot.applocal_crt("pandoc", str(pandoc)) == []
+    assert sorted(os.listdir(str(pandoc))) == ["System64", "pandoc.exe"]
+
+
+def test_only_libreoffice_registers_a_runtime_dir_to_move():
+    """从哪搬到哪只登记在依赖清单里；别的项没有这个缺口（2026-12-07 逐个读导入表核过：
+    Poppler、qpdf 的运行库在 exe 旁边，Pandoc 只依赖 Windows 10 自带的通用运行库）。"""
+    c = res_boot._catalog
+    assert c.applocal("libreoffice") == (os.path.join("System64"), os.path.join("program"))
+    assert [k for k in c.kinds() if c.applocal(k)] == ["libreoffice"]
+
+
+def test_applocal_crt_keeps_going_when_one_file_is_in_use(env, monkeypatch):
+    """有一个文件正被占用（soffice 正跑着）拷不进去：不抛、不留半截的临时文件、
+    其余的照放。"""
+    root = _crt(env)
+    real = res_boot._st.replace_retry
+
+    def busy(src, dst, *a, **k):
+        if dst.lower().endswith("vcruntime140_1.dll"):
+            raise PermissionError(13, "being used by another process")
+        return real(src, dst, *a, **k)
+    monkeypatch.setattr(res_boot._st, "replace_retry", busy)
+    got = res_boot.applocal_crt("libreoffice", str(root))
+    assert got == sorted(n for n in CRT if n != "vcruntime140_1.dll")
+    assert not os.path.exists(str(root / "program" / "vcruntime140_1.dll"))
+    assert _program_files(root) == sorted(["soffice.exe"] + got)   # 没有 .fc-new- 残留
+
+
+def test_applocal_crt_sweeps_the_half_written_files_a_killed_run_left_behind(env):
+    """上一次补放到一半被打断（进程被杀、断电）：拷到一半的 <目标>.fc-new-<进程>-<线程>
+    留在了正式目录里，没人会清。下一次补放顺手清掉——只清放了一会儿的：刚建出来的可能
+    是另一个进程正在写。正式的 DLL 不碰。"""
+    root = _crt(env)
+    prog = str(root / "program")
+    old = time.time() - 3600
+    stale = os.path.join(prog, "msvcp140.dll.fc-new-1-1")
+    fresh = os.path.join(prog, "msvcp140.dll.fc-new-2-2")
+    _touch(stale, "half")
+    os.utime(stale, (old, old))
+    _touch(fresh, "being written by someone else")
+    assert res_boot.applocal_crt("libreoffice", str(root)) == list(CRT)
+    assert not os.path.exists(stale), "上一次留下的半截文件没清"
+    assert os.path.exists(fresh), "别的进程正在写的被当成残留清了"
+    assert _read(os.path.join(prog, "msvcp140.dll")) == b"dll:msvcp140.dll"   # 正式的那份没被动
+    # 第二次来：那个文件要是还没换名、已经放了很久，就是没人要的了
+    os.utime(fresh, (old, old))
+    assert res_boot.applocal_crt("libreoffice", str(root)) == []
+    assert not os.path.exists(fresh)
+    assert _program_files(root) == sorted(["soffice.exe"] + list(CRT))
+
+
+def test_applocal_crt_says_so_when_the_program_dir_is_missing(env, caplog):
+    """程序目录推不出来（清单里的入口改了、这里没跟上）：补放悄悄失效、soffice 起不来却
+    查不到原因——所以要留一条日志，也不替它把目录造出来。"""
+    broken = env.tmp / "broken"
+    for n in CRT:
+        _touch(str(broken / "System64" / n), "dll:" + n)
+    with caplog.at_level(logging.WARNING, logger="src.res.res_boot"):
+        assert res_boot.applocal_crt("libreoffice", str(broken)) == []
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("libreoffice" in m and "没处放" in m for m in msgs), msgs
+    assert not os.path.exists(str(broken / "program"))
+    # 对照：目录在、只是没东西可搬，不是异常，不留告警
+    caplog.clear()
+    root = env.rt / "libreoffice"
+    _lo(env)
+    with caplog.at_level(logging.WARNING, logger="src.res.res_boot"):
+        assert res_boot.applocal_crt("libreoffice", str(root)) == []
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == []
+
+
+def test_probe_heals_the_runtime_before_starting_soffice(env, monkeypatch):
+    """升级前解包出来的那一份没放过运行库：靠探测自修复，起进程之前就补放，
+    所以只起一次 soffice。"""
+    root = _crt(env)
+    calls = []
+    monkeypatch.setattr(res_boot.subprocess, "run",
+                        _fake_run(calls, _Run(out="LibreOffice 26.8.3.1 x\n")))
+    assert res_boot.probe_libreoffice() == ("ok", "26.8.3", "")
+    assert len(calls) == 1
+    assert os.path.isfile(str(root / "program" / "msvcp140.dll"))
+
+
+LOAD_FAILS = [(-1073741502, "VC++ 运行库"),       # 0xC0000142：用户内网机器实测的那个
+              (-1073741515, "缺运行库 DLL"),      # 0xC0000135
+              (-1073741511, "运行库版本不对")]    # 0xC0000139
+
+
+@pytest.mark.parametrize("code, words", LOAD_FAILS)
+def test_probe_reports_a_process_that_never_started_as_missing(env, monkeypatch, code, words):
+    """进程在加载器阶段就失败 = 装了但起不来，是 missing：进红条，装完的验证报失败，
+    自动准备不再当成「已安装，跳过」。原来落成 unknown，所以内网机器装完了、界面不报
+    失败、其实用不了。"""
+    _lo(env)
+    monkeypatch.setattr(res_boot.subprocess, "run", _fake_run([], _Run(code=code)))
+    st, _v, detail = res_boot.probe_libreoffice()
+    assert st == "missing" and words in detail and str(code) in detail
+    r = res_boot.probe_all(use_cache=False, kinds=["libreoffice"])
+    assert r["soft_missing"] == ["libreoffice"] and r["items"][0]["state"] == "missing"
+
+
+def test_probe_says_when_the_heal_did_not_help(env, monkeypatch):
+    """运行库补放了还是起不来：得说出来，别让人以为没修过。"""
+    _crt(env)
+    monkeypatch.setattr(res_boot.subprocess, "run", _fake_run([], _Run(code=-1073741502)))
+    st, _v, detail = res_boot.probe_libreoffice()
+    assert st == "missing" and "已自动补放安装包自带的运行库" in detail
 
 
 # =====================================================================
@@ -887,6 +1072,42 @@ def test_offline_installer_places_tree_and_writes_marker(tmp_path, env, monkeypa
     assert all(p[0] is None for p in prog)
     assert any("落位" in m for m in said) and any("1.2.3" in m for m in said)
     assert f(str(tmp_path / "stage"), said.append, False) is False   # 已装：跳过
+
+
+def test_offline_installer_puts_the_bundled_runtimes_next_to_the_program(tmp_path, env, monkeypatch):
+    """落位的就是能起的一份：离线包、在线解包出来的树都经 place_doc_tool，包里自带的
+    运行库趁树还在临时目录里就放进程序目录（旧资源包里的那一棵没放过，也在这里补）。"""
+    said = []
+    _stub_probe(monkeypatch, "libreoffice", ("ok", "26.8.3", ""))
+    root, _e = _stage(tmp_path, "libreoffice")
+    for n in CRT:
+        _touch(str(root / "System64" / n), "dll:" + n)
+    assert ri._INSTALLERS["libreoffice"](str(tmp_path / "stage"), said.append, False) is True
+    prog = env.rt / "libreoffice" / "program"
+    for n in CRT:
+        assert _read(str(prog / n)) == ("dll:" + n).encode()
+    assert any("运行库" in m for m in said)
+    # 临时目录里换完就没了：正式位置旁不留 .new-
+    assert not [p for p in os.listdir(str(env.rt)) if ".new-" in p]
+
+
+def test_a_failed_verify_after_install_says_the_bundled_runtimes_were_already_put_in_place(
+        env, monkeypatch):
+    """重装完验证还是「起不来」：失败信息里要说清楚「安装包自带的运行库已放进程序目录」。
+    落位时补放过，到验证这一步没什么可补的了，探测的提示里不会带「已自动补放」——不说的
+    话用户以为没补、去翻安装日志里那一行（2026-12-07 审计）。没登记运行库的项、不是
+    「起不来」的失败，不带这句。"""
+    def run(kind, label, probe):
+        _stub_probe(monkeypatch, kind, probe)
+        with pytest.raises(ri.InstallError) as e:
+            ri._verify_doc_tool(kind, label, lambda m: None)
+        return str(e.value)
+    msg = run("libreoffice", "LibreOffice",
+              ("missing", "", "soffice 起不来（退出码 -1073741502）（DLL 初始化失败…）"))
+    assert "LibreOffice 装完探测未通过" in msg and "退出码 -1073741502" in msg, msg
+    assert "安装包自带的运行库已放进程序目录，还是起不来" in msg, msg
+    assert "运行库" not in run("pandoc", "Pandoc", ("missing", "", "pandoc.exe 不在"))
+    assert "运行库" not in run("poppler", "Poppler", ("missing", "", "pdftoppm.exe 不在"))
 
 
 def test_installer_skips_only_when_the_version_matches(tmp_path, env, monkeypatch):

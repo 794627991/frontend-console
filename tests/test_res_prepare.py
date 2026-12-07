@@ -266,6 +266,24 @@ def test_net_check_uses_real_range_requests_and_remembers_the_answer(monkeypatch
     assert rp.net_ok(todo) is True and seen == []
 
 
+def test_a_probe_nobody_waits_for_anymore_does_not_cache_its_answer(monkeypatch):
+    """探测途中用户取消了：那份结论照给，但不记缓存。它是十几秒前开探的，记下来会
+    盖掉之后刚探到的新结论（用户联上网点了重试），下次自动发起就又判成「没网络」。
+    走到这一步的是 res_api._probe_net：等的人走了就不再等探测。"""
+    monkeypatch.setattr(_st, "FC_TEST_ISOLATED", False)
+    monkeypatch.setattr(rp, "_reach", lambda u, timeout=12.0: False)
+    monkeypatch.setattr(rp, "_NET", {"at": 0.0, "ok": None})
+    todo = [{"kind": "claude"}]
+    assert rp.net_ok(todo, force=True, alive=lambda: False) is False   # 结论照给
+    assert rp._NET == {"at": 0.0, "ok": None}                          # 但没记
+    # 对照：有人等就记
+    assert rp.net_ok(todo, force=True, alive=lambda: True) is False
+    assert rp._NET["ok"] is False and rp._NET["at"] > 0
+    # 对照：没说有没有人等（没传 alive）——照常记
+    monkeypatch.setattr(rp, "_NET", {"at": 0.0, "ok": None})
+    assert rp.net_ok(todo, force=True) is False and rp._NET["ok"] is False
+
+
 # ------------------------------------------------------------------ 跑起来
 
 def _fake_install(result=None, raise_=None, on_call=None):
@@ -323,7 +341,7 @@ def test_a_round_installs_what_the_plan_says_and_records_every_item(env, monkeyp
 def test_no_network_skips_the_whole_round_without_recording_failures(env, monkeypatch):
     ran = []
     monkeypatch.setattr(ri, "install_online", lambda kinds, **kw: ran.append(kinds))
-    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False: False)
+    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False, alive=None: False)
     r = env.client.post("/api/resources/prepare", json={"action": "start"}).get_json()
     assert r["started"] is True
     _wait_idle()
@@ -333,6 +351,43 @@ def test_no_network_skips_the_whole_round_without_recording_failures(env, monkey
     assert "自动继续" in j["note"]
     d = _state(env)
     assert d["items"] == {} and d["net_wait"]               # 没给任何一项记失败
+
+
+def test_cancelling_while_the_network_probe_is_still_waiting_stops_right_away(env, monkeypatch):
+    """开工前那一段「网络通不通」探测还在等的时候点取消：任务立刻按「已取消」收尾，
+    不等探测。探测是两个地址各发一次请求、各最长等 12 秒，无网或被代理拦着时那段
+    时间不短；原先任务线程干等它，界面停在「正在取消…」直到探测超时，这一轮还按
+    「等待网络」收了尾——取消像没生效（2026-12-07 用户实锤）。"""
+    entered, release = threading.Event(), threading.Event()
+    ran, alives = [], []
+
+    def stuck_probe(todo, force=False, alive=None):
+        alives.append(alive)
+        entered.set()
+        release.wait(20)                        # 探测卡住，直到用例放行
+        return False
+
+    monkeypatch.setattr(ri, "install_online", lambda kinds, **kw: ran.append(kinds))
+    monkeypatch.setattr(rp, "net_ok", stuck_probe)
+    assert env.client.post("/api/resources/prepare", json={"action": "start"}).get_json()["started"] is True
+    assert entered.wait(5)
+    j = env.client.get("/api/resources/poll").get_json()
+    assert j["running"] is True and j["phase"] == "检测网络"   # 界面上看得出这几秒在等什么
+    t0 = time.time()
+    assert env.client.post("/api/resources/cancel").status_code == 200
+    assert env.client.post("/api/resources/cancel").status_code == 200      # 连点：只算一次
+    _wait_idle()
+    took = time.time() - t0
+    j = env.client.get("/api/resources/poll").get_json()
+    assert took < 2.0, took                                     # 没等那个卡住的探测
+    assert j["cancelled"] is True and j["running"] is False and j["no_net"] is False
+    assert j["phase"] == "已取消"
+    assert ran == []                                            # 没开工
+    assert sum("已请求取消" in x["msg"] for x in j["log"]) == 1
+    assert any("不等网络检测了，马上停" in x["msg"] for x in j["log"])   # 取接口说准了话
+    assert alives and alives[0]() is False                      # 那个探测没人等了
+    assert rp.read_state()["paused"] is True                    # 自动准备途中取消 = 暂停（同下一条）
+    release.set()                                               # 放行：被放弃的探测自己跑完
 
 
 def test_cancelling_an_auto_round_means_pause_until_the_user_resumes(env, monkeypatch):
@@ -414,7 +469,7 @@ def test_a_present_but_broken_tool_is_repaired_by_a_round_instead_of_spinning(en
     import hashlib
     import io as _io
     import tarfile
-    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False: True)
+    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False, alive=None: True)
     monkeypatch.setattr(ri, "download_cache_dirs", lambda: (str(env.tmp / "dl"), str(env.tmp / "dl")))
     monkeypatch.setenv("PATH", os.environ.get("PATH", ""))      # 落位后会把运行时目录前置进 PATH
     exe = env.rt / "claude" / "claude.exe"
@@ -543,7 +598,7 @@ def test_the_automatic_start_is_gated_but_a_click_always_works(env, monkeypatch)
     ran = []
     monkeypatch.setattr(ri, "install_online",
                         _fake_install(on_call=lambda kinds, log, bp: ran.append(list(kinds))))
-    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False: True)
+    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False, alive=None: True)
     auto = {"action": "start", "auto": True}
     # 测试进程（没装扮）：自动发起被挡
     r = env.client.post("/api/resources/prepare", json=auto).get_json()
@@ -615,7 +670,7 @@ def test_a_click_rechecks_the_network_but_the_automatic_start_reuses_the_answer(
     重探——吃缓存的话瞬间又是「没网络」，文案指路的自救动作 5 分钟内全部无效。"""
     seen = []
 
-    def net_ok(todo, force=False):
+    def net_ok(todo, force=False, alive=None):
         seen.append(force)
         return True
     monkeypatch.setattr(rp, "net_ok", net_ok)
@@ -642,7 +697,7 @@ def test_really_starting_a_round_clears_the_old_no_network_mark(env, monkeypatch
     assert "net_wait" not in _state(env)
     # 没网络的那一轮：照旧留下记录，且不清上一轮的
     monkeypatch.setattr(ri, "install_online", lambda kinds, **kw: (_ for _ in ()).throw(AssertionError("不该装")))
-    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False: False)
+    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False, alive=None: False)
     env.client.post("/api/resources/prepare", json={"action": "start"})
     _wait_idle()
     assert _state(env)["net_wait"]
@@ -679,7 +734,7 @@ def test_when_the_tool_dir_is_read_only_nothing_is_downloaded_and_controls_say_s
     monkeypatch.setattr(rp, "runtime_writable", lambda: (True, ""))
     monkeypatch.setattr(ri, "install_online",
                         _fake_install(raise_=ri.InstallCancelled("用户取消安装")))
-    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False: True)
+    monkeypatch.setattr(rp, "net_ok", lambda todo, force=False, alive=None: True)
     env.client.post("/api/resources/prepare", json={"action": "start"})
     _wait_idle()
     j = env.client.get("/api/resources/poll").get_json()

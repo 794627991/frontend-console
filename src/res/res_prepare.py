@@ -308,13 +308,18 @@ def _urls_of(kind):
     return list(download_urls(kind))
 
 
-def net_ok(todo, force=False):
+def net_ok(todo, force=False, alive=None):
     """要下载的话，网络通不通：拿这一轮第一个需要网络的项，试它的首选地址与官方地址，
     有一个能拿到真实字节就算通。结论缓存 5 分钟。
 
     force：不看缓存、现在就探。**用户手动点的（重试 / 现在开始 / 继续）必须带它**——
     「不通」的结论存 5 分钟，期间用户联上了网再点重试，吃缓存的话瞬间又是「没网络」，
     什么都没下（对抗评审 2026-12-06）。
+
+    alive：等这个结论的人还在不在等（None = 没人盯着，照常）。等的人已经走了（用户在
+    探测途中点了取消）就不记缓存：这份结论是十几秒前开探的，记下来会盖掉之后刚探到
+    的新结论。见 res_api._probe_net。
+
     测试进程不探（探就是联网）：直接当通——要测「无网」那条路就把它换掉。"""
     if _st.FC_TEST_ISOLATED:
         return True
@@ -331,6 +336,8 @@ def net_ok(todo, force=False):
         break
     if ok is None:
         ok = True                              # 这一轮没有需要网络的：不需要网络
+    if alive is not None and not alive():
+        return ok                              # 没人等它了：只把结论交回去，不记
     _NET.update(at=now, ok=ok)
     return ok
 

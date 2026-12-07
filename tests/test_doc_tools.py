@@ -73,6 +73,17 @@ def _touch(p, text=""):
         f.write(text)
 
 
+def _tool_folder(monkeypatch, app):
+    """工具目录指到沙箱里。build_env 会把工具目录里的运行时（随包的 Node、自动装进来的
+    Git / Claude）前置进会话的 PATH（res_boot.prepend_runtime_paths → res_runtime），
+    那里读的是 app_state.APP_DIR / RES_DIR——不指过来，本机工具目录里装了什么就决定
+    PATH 最前面是什么，「文档目录排在最前」的断言在装了 Node 的机器上必红
+    （2026-12-07 审计：三条用例一直这样红着）。"""
+    from src.res import res_runtime
+    monkeypatch.setattr(res_runtime, "_st", types.SimpleNamespace(
+        APP_DIR=str(app), RES_DIR=str(app / "res")))
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     base = tmp_path / "app"                 # 假的 BASE_DIR / HOME_DIR
@@ -96,6 +107,7 @@ def env(tmp_path, monkeypatch):
         BASE_DIR=str(base), HOME_DIR=str(base),
         SKILLS_DIR=str(skills), DOCENV_DIR=str(base / "docenv")))
     monkeypatch.setattr(dt, "runtime_root", lambda: str(rt))
+    _tool_folder(monkeypatch, base)
     monkeypatch.setenv("FC_SKILLS_TARGET", str(target))
     dt.reset_sync_cache()
     yield types.SimpleNamespace(base=base, skills=skills, target=target, rt=rt,
@@ -151,6 +163,35 @@ def test_libreoffice_dir_with_its_own_python_never_enters_path(runtime):
     assert not hit or not os.path.normcase(hit).startswith(lo_dir), hit
     # 受管 LibreOffice 的入口照旧给绝对路径
     assert e["FC_LIBREOFFICE"] == str(runtime.rt / "libreoffice" / "program" / "soffice.exe")
+
+
+def test_runtimes_in_the_tool_folder_go_ahead_of_everything_in_the_session_path(runtime, monkeypatch):
+    """工具目录里的运行时（随包的 Node、首启自动装进来的 Git / Claude）排在 AI 会话 PATH
+    的最前面：AI 会话里 node / git / bash 都要能用。文档工具的目录排在它们后面、原有的
+    PATH 之前；Git 那批与 Windows 同名的小工具追加在最末尾，不遮蔽系统的。
+    （2026-12-07 审计：这条接线一直没有用例。）"""
+    app = runtime.base
+    _tool_folder(monkeypatch, app)
+    rt = app / "offline_runtime"
+    _touch(str(rt / "node" / "node.exe"))
+    _touch(str(rt / "git" / "cmd" / "git.exe"))
+    os.makedirs(str(rt / "git" / "mingw64" / "bin"))
+    e = dt.build_env(base_env={"PATH": "C:\\windows;C:\\tools", "NODE_PATH": ""})
+    parts = _split_path(e["PATH"])
+    node = os.path.normcase(str(rt / "node"))
+    git_cmd = os.path.normcase(str(rt / "git" / "cmd"))
+    mingw = os.path.normcase(str(rt / "git" / "mingw64" / "bin"))
+    assert {node, git_cmd} == set(parts[:2]), parts              # 清单顺序在这里不关心
+    doc = _split_path(os.pathsep.join([
+        str(runtime.base / "docenv" / "python"), str(runtime.base / "docenv" / "qpdf"),
+        str(runtime.rt / "pandoc"), str(runtime.rt / "poppler" / "library" / "bin")]))
+    assert parts[2:6] == doc, parts
+    assert parts[6:8] == ["c:\\windows", "c:\\tools"]
+    assert parts[8:] == [mingw], parts
+    # 工具目录里什么都没装：PATH 里不多出任何一段（不凭空造键）
+    _tool_folder(monkeypatch, runtime.tmp / "empty-app")
+    e = dt.build_env(base_env={"PATH": "C:\\windows", "NODE_PATH": ""})
+    assert _split_path(e["PATH"]) == doc + ["c:\\windows"]
 
 
 def test_dir_with_bare_python_entry_is_skipped_with_a_warning(runtime, caplog):
@@ -210,6 +251,31 @@ def test_ready_docenv_sets_flags(runtime):
     # 有 soffice.com 就用它：soffice.exe 是 GUI 子系统程序，不等转换结束、输出也拿不到
     _touch(str(runtime.rt / "libreoffice" / "program" / "soffice.com"))
     assert dt.build_env(base_env={"PATH": "X"})["FC_LIBREOFFICE"].endswith("soffice.com")
+
+
+def test_build_env_heals_the_libreoffice_runtime_before_handing_it_over(env):
+    """安装包自带的 VC++ 运行库解包后落在 System64\\ 下，Windows 不会去那儿找：系统里
+    没装过运行库的机器 soffice 起不来（2026-12-07 用户内网机器实锤，退出码
+    3221225794）。AI 的技能脚本是自己起 soffice 的，不经本域的转换代码——所以把路径
+    交给会话之前先补放（res_boot.applocal_crt，幂等）。"""
+    lo = env.rt / "libreoffice"
+    _touch(str(lo / "System64" / "msvcp140.dll"), "crt")
+    _touch(str(lo / "System64" / "readme.txt"), "x")
+    e = dt.build_env(base_env={"PATH": "X"})
+    assert e["FC_LIBREOFFICE"] == str(lo / "program" / "soffice.exe")     # 交出去的路径照旧
+    assert _read(str(lo / "program" / "msvcp140.dll")) == "crt"
+    assert sorted(os.listdir(str(lo / "program"))) == ["msvcp140.dll", "python.exe", "soffice.exe"]
+
+
+def test_build_env_survives_a_failed_heal(env, monkeypatch):
+    """补放是顺带的修复：它坏了不能拖垮会话的环境注入。只把补放那一个换成会炸的，
+    其余（算落点用的 app_dir 等）照旧走真实的。"""
+
+    def boom(*_a, **_k):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(dt._res_boot(), "applocal_crt", boom)
+    e = dt.build_env(base_env={"PATH": "X"})
+    assert e["FC_LIBREOFFICE"] == str(env.rt / "libreoffice" / "program" / "soffice.exe")
 
 
 def test_node_path_keeps_existing_value_after(runtime):
@@ -920,7 +986,10 @@ def test_session_injects_doc_env_into_the_child_environment(env, runtime, monkey
 # （worker 每条会话必经）导入执行，查表全部落空：真实 worker 日志里每条新会话一条
 # 「文档运行时的环境注入失败」，8 个内置技能一个不落位。上面的用例全绿是因为 conftest 给
 # 测试进程登记了全量能力、env 夹具又把 runtime_root 换成了假的。下面把表换成 worker 的
-# 那张、runtime_root 用真的（只算路径，不写盘），落点仍然隔离在 tmp 里。
+# 那张，落点仍然隔离在 tmp 里。runtime_root 也换成 tmp 里的：它原先只算路径不写盘，
+# 2026-12-07 起 build_env 会在把路径交给会话之前补放 LibreOffice 自带的运行库
+# （res_boot.applocal_crt），用真的就写到了用户真实的工具目录里——conftest 的
+# tool_dir_write_guard 现在会当场拦下。
 
 @pytest.fixture
 def worker_shape(tmp_path, monkeypatch, capability_table):
@@ -932,6 +1001,8 @@ def worker_shape(tmp_path, monkeypatch, capability_table):
         cap.provide_all(p.provided_modules(), owner=p.name)
     assert not ({"res/res_boot", "harness/skills_repo"} & set(cap.provided()))   # 前提：worker 里查不到
     target = tmp_path / "claude_skills"
+    monkeypatch.setattr(dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
+    _tool_folder(monkeypatch, tmp_path / "app")
     docenv = tmp_path / "docenv"                # 把 docenv 做好（同 runtime 夹具）：
     py = docenv / "python"                      # 没做好时 build_env 本来就不注入 FC_DOC_ENV
     _touch(str(py / "fc-python.exe"))

@@ -49,9 +49,29 @@ def bare(name):
 
 
 def tag_of(name):
-    """方案标签：方案名摘要的前 10 位。纯派生、不用存——入口地址里带它
-    （/r/<标签>），不用方案名本身是为了避开中文与特殊字符的编码差异。"""
+    """给一个方案名派生标签：名字摘要的前 10 位，不用方案名本身是为了避开中文与特殊
+    字符的编码差异。
+
+    这只是**分配**标签用的摘要。会话入口地址里带的那个标签（/r/<标签>）取
+    profile_tag：标签存进方案、不随名字变——运行中的会话进程入口里带着它，方案改名
+    后还得认得出（2026-12-07 审计：纯按名字派生的话，改个名字旧标签就解析不到，
+    代理回 502，正在跑任务的会话当场断供）。"""
     return hashlib.sha1(str(name or "").encode("utf-8")).hexdigest()[:10]
+
+
+# 标签只认这些字符：与 net/proxy_core 认的入口标签同一字符集（那边是 /r/ 后的一段）
+TAG_RE = re.compile(r"[0-9A-Za-z_-]{1,64}")
+
+
+def profile_tag(prof):
+    """方案的路由标签：方案自己存的那个（route_tag），没有就按名字派生。
+
+    按名字派生只为「从没写过 route_tag 的方案表」兜底——读方案表的地方都会先过
+    claude_default._freeze_route_tags 把标签补上，正常走不到兜底。手改坏的（格式不对）
+    同样回落到按名字派生。"""
+    p = prof if isinstance(prof, dict) else {}
+    t = str(p.get("route_tag") or "").strip()
+    return t if TAG_RE.fullmatch(t) else tag_of(p.get("name"))
 
 
 # 自家代理入口的判据，harness 域内只此一份：方案切换（claude_default：脏快照回真实网关、
@@ -92,7 +112,7 @@ def clamp_window(n):
 
 class _Host:
     """ai_providers.all_providers 认的「宿主」只用到一个 _gateway()：可裁剪域登记的
-    网关模板（公司网关那一条），那个域不在时 None。与 claude_default._gateway 同义；
+    网关模板，那个域不在时 None。与 claude_default._gateway 同义；
     不直接拿它来用，是因为 claude_default 顶层 import 本模块，反过来 import 它就成环。"""
 
     @staticmethod

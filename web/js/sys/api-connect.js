@@ -108,7 +108,10 @@ export async function mountConnectWizard(host, opts = {}) {
       <button type="button" class="pass-eye" id="aiwEye" title="显示/隐藏密钥" style="width:32px;height:32px;flex-shrink:0;">${eyeSvg(false)}</button>
     </div>
     <div class="dd-sub" id="aiwKeyRow">还没有密钥？<a id="aiwKeyLink" class="aiw-link" href="#" target="_blank" rel="noopener noreferrer">去获取</a></div>
-    <div class="dd-row" style="align-items:center;gap:10px;margin-top:12px;">
+    <!-- 这一行刻意不用 .dd-row：base.css 的 .dd-cur .dd-row 会把 margin-top 按成 0
+         （本卡挂在 .dd-cur 里），按钮会贴住密钥框（2026-12-07 用户实拍）。
+         用普通 div 自己撑间距，不参与那条规则。注意：模板字符串里不要写反引号。 -->
+    <div style="display:flex;align-items:center;gap:10px;margin-top:16px;">
       <button class="btn primary" id="aiwGo"><span>${ICO16.link}</span> 连接并自动配置</button>
       <span class="dd-sub" id="aiwState" style="margin:0;min-width:0;"></span>
     </div>

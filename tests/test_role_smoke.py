@@ -499,7 +499,8 @@ def test_w5_check_goes_red(roles):
 
 def test_self_report_check_goes_red(roles):
     """隔离自报的比对（role_runner.check_self_report）：没认出测试身份、没自报、落在沙箱外、
-    落在 C 盘——四种都必须报。「自报通过」是其余一切结论的前提，它自己先得会红。"""
+    落在 C 盘、家目录不是启动器指的那个——五种都必须报。「自报通过」是其余一切结论的
+    前提，它自己先得会红。"""
     good = roles["main"]
     assert check_self_report(good) == []                           # 对照
 
@@ -521,6 +522,14 @@ def test_self_report_check_goes_red(roles):
     assert parent and os.path.basename(parent) != "fc_test_state_%s" % good["pid"]
     bad = red(state_dir=parent, pid=good["pid"] + 1)
     assert any("不是本进程自己的沙箱" in t for t in bad), bad
+    # 家目录不是启动器指给它的那个：换到沙箱里另一个目录——在沙箱根内、也不在 C 盘，
+    # 上面几类检查都放得过它
+    elsewhere = os.path.join(os.path.dirname(good["user_home"]), "home-somewhere-else")
+    bad = red(user_home=elsewhere)
+    assert any("user_home 不是启动器指给它的家目录" in t for t in bad), bad
+    assert not any("不在沙箱" in t or "C 盘" in t for t in bad)      # 确实只有新加的这一条报
+    # 对照：写法不同、指的是同一个地方（多绕一层再回来）不报
+    assert check_self_report(dict(good, user_home=os.path.join(good["user_home"], "sub", ".."))) == []
     # 对照：同一个比对在真实报告上、同一组键一个都不报
     assert check_self_report(dict(good)) == []
 
@@ -605,6 +614,20 @@ def test_gate_goes_red_when_the_external_command_gate_is_off_or_unreported(roles
     assert "没有真连" in red(net_blocked=[
         ["socket.connect", "('8.8.8.8', 80)", "入口｜update_server.py:1 _lan_ip"]])
     assert "没有自报 net_blocked" in red(net_blocked=None)
+    # 工具目录闸门同理（role_child._install_tool_dir_gate）：拦到了 / 根本没自报 / res 域
+    # 挂上了闸门却没装上，都要让依赖这份报告的用例全部失败——清单为空只有在闸门确实
+    # 在位时才是结论
+    assert "想往沙箱之外的工具目录补放文件" in red(tool_dir_blocked=[
+        ["libreoffice", r"D:\x\offline_runtime\libreoffice", "W5｜doc_tools.py:508 build_env"]])
+    assert "没有真写" in red(tool_dir_blocked=[
+        ["libreoffice", r"D:\x\offline_runtime\libreoffice", "W5｜doc_tools.py:508 build_env"]])
+    assert "没有自报 tool_dir_blocked" in red(tool_dir_blocked=None)
+    assert "却没有装上" in red(tool_dir_gate=False)
+    # 对照：res 域不在（第 4 层移走一个域的用例）时这道闸门装不上是正常的，不该报
+    r = copy.deepcopy(good)
+    r["tool_dir_gate"] = False
+    r["caps"] = [c for c in (r.get("caps") or []) if not c.startswith("res/")]
+    _gate(r)
     # 入口之后的步骤（探活 / W5 / 行为触发）抛了：入口是否成立与它无关，但「后面的
     # 也走完了」的结论一律不出——不能读成「入口正常走完」
     assert "入口之后的「W5」一步抛了" in red(after_entry_error=["W5", "ImportError", "No module named 'src.doc'"])
@@ -614,7 +637,7 @@ def test_gate_goes_red_when_the_external_command_gate_is_off_or_unreported(roles
         after_entry_error=["探活", "RuntimeError", "boom"])            # 报文点名那一步与异常
     # gate 实际消费的三个键，缺哪个都红。逐个 pop 逐个验——连着 pop 的话只有排在前面
     # 的那个真被验到，后面的键 gate 读不读都看不出来
-    for k in ("gate_selftest", "blocked", "net_blocked"):
+    for k in ("gate_selftest", "blocked", "net_blocked", "tool_dir_blocked"):
         r = copy.deepcopy(good)
         r.pop(k, None)
         with pytest.raises(AssertionError) as e:

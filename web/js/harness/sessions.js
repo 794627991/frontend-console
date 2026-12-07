@@ -15,7 +15,7 @@ import { _hgAgentSlotPaint, _taskStop, closeRun } from './tools.js';
 import { _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _hgRolesFetch, renderSideStatus } from './panel.js';
-import { _subReset } from './subpane.js';
+import { _subReset, _subRestoreForSession } from './subpane.js';
 import { renderList } from './chatctl.js';
 import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.js';
 import { paintVisionBtn } from './managers.js';
@@ -160,6 +160,10 @@ import { _hgRegSync } from './registry.js';
       if (sid && DocView && DocView.restoreForSession)
         DocView.restoreForSession(sid);
     } catch (_) {}
+    // 2026-12-07（用户令「开着的侧边切回不消失，除非用户手动关闭」）：这个会话切走
+    // 时侧边开着就原样恢复。文档标签归上一步；AI 浏览器、动态、目录这些伪 tab 在
+    // 这一步按登记重建并展开窗格；真实代理 tab 由自愈链建出来后认领
+    try { _subRestoreForSession(sid); } catch (_) {}
   }
   // v3.4.52（致命双会话实锤「全部变成回放了但是实际是在工作的」）：切走时
   // 暂存的运行中子代理 live 档案回填当前会话——转写重渲只会产出回放档案

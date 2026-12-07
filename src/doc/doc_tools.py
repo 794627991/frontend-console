@@ -499,6 +499,15 @@ def build_env(token=None, backend=None, base_env=None):
     if os.path.isdir(skills_src_dir()):
         out["FC_SKILLS_DIR"] = skills_src_dir()
     if os.path.isfile(p["libreoffice"]):
+        # 安装包自带、解包后却没放在生效位置的运行库先补上（res_boot.applocal_crt）：
+        # AI 的技能脚本是自己起 soffice 的，不经本域的转换代码，所以每条会话启动时
+        # 兜一次（幂等：放好了就只是看一眼文件在不在）
+        _rb = _res_boot()
+        if _rb is not None:
+            try:
+                _rb.applocal_crt("libreoffice", os.path.dirname(os.path.dirname(p["libreoffice"])))
+            except Exception as e:      # 顺带的修复坏了，不能拖垮会话的环境注入
+                log.warning("补放 LibreOffice 自带的运行库没做成：%s", e)
         # soffice.exe 是 GUI 子系统程序，输出经管道不一定拿得到，也可能不等转换
         # 结束就返回；soffice.com 才是控制台入口。装了资源包就有它（自审 E-1）
         com = os.path.join(os.path.dirname(p["libreoffice"]), "soffice.com")

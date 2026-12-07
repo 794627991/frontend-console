@@ -449,6 +449,27 @@ def api_send_raw():
     except Exception as e:
         return jsonify({"ok": False, "err": str(e)}), 500
 
+@term_bp.route("/api/break", methods=["POST"])
+def api_break():
+    """发 BREAK 信号（魔法键 / bootloader 中断）。
+
+    物理串口 = TX 拉低的真 BREAK（pyserial send_break）；Telnet = IAC BRK。
+    与 /api/send_raw 发 0x03 的 Ctrl-C 是两回事——很多设备只认这个真 BREAK。
+    """
+    data = request.get_json(force=True)
+    port_id = data.get("port_id")
+    with _ports_lock:
+        p = _ports.get(port_id)
+    if not p:
+        return jsonify({"ok": False, "err": "串口未连接"}), 500
+    try:
+        p.send_break()
+        return jsonify({"ok": True})
+    except NotImplementedError as e:
+        return jsonify({"ok": False, "err": str(e) or "该连接类型不支持 BREAK"}), 400
+    except Exception as e:
+        return jsonify({"ok": False, "err": str(e)}), 500
+
 @term_bp.route("/api/history")
 def api_history():
     port_id = request.args.get("port_id")

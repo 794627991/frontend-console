@@ -898,12 +898,17 @@ def test_bridge_carries_sync_status_to_the_main_process(client):
     assert _internal(client, "s3cret", {"op": "revoke", "sid": ""}).status_code == 400
 
 
-def test_status_api_reads_the_copy_in_the_main_process():
+def test_status_api_reads_the_copy_in_the_main_process(tmp_path, monkeypatch):
     """设置页读的是主进程里那一份（经通道送来的），不是 worker 进程的表——
     原来直接调 doc_tools.sync_status()，默认的双进程形态下永远是空的。"""
     from flask import Flask
     import src.res.res_api as ra
     from src.doc import doc_tools as _dt
+    from src.res import res_boot
+    # 状态接口会逐项探测：离线资源的落点指到沙箱里，本机装没装、装在哪都不影响这条
+    # 用例——否则它真去起 soffice --version，2026-12-07 起还会顺带补放 LibreOffice
+    # 自带的运行库、写到用户真实的工具目录里（conftest 的 tool_dir_write_guard 会拦下）
+    monkeypatch.setattr(res_boot, "app_dir", lambda: str(tmp_path / "app"))
     app = Flask(__name__)
     app.register_blueprint(ra.res_bp)
     c = app.test_client()

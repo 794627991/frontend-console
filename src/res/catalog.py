@@ -165,6 +165,11 @@ ITEMS = (
         "min_size": 104857600,
         "channel": "libreoffice", "rel": "stable/26.8.3/win/x86_64/LibreOffice_26.8.3_Win_x86-64.msi",
         "ttl": 600,
+        # 解包后要把这个子目录里的 DLL 放进那个子目录（res_boot.applocal_crt）：管理镜像
+        # 解包只铺文件，安装包自带的 VC++ 运行库落在 System64\，而 Windows 找 DLL 只看
+        # 程序自己的目录和系统目录。System\ 是 32 位的那一套，与 64 位的同名，放不进
+        # 同一个目录，不搬
+        "applocal": ("System64", "program"),
         "effect": "表格公式重算、文档转 PDF、旧格式转换不可用",
         "auto": 7,
     },
@@ -371,6 +376,12 @@ def path_dirs(kind, home):
     # normpath：子目录写成 "mingw64/bin" 这种带斜杠的，拼出来也得是本平台的分隔符
     return (tuple(os.path.normpath(os.path.join(home, d)) for d in it.get("path_front", ()) if d),
             tuple(os.path.normpath(os.path.join(home, d)) for d in it.get("path_back", ()) if d))
+
+
+def applocal(kind):
+    """一项解包后要「从哪个子目录搬进哪个子目录」的 DLL：(源目录, 目标目录)，都相对
+    落位目录；没登记返回 None。"""
+    return (_BY_KIND.get(kind) or {}).get("applocal")
 
 
 def _dir_of(kind):

@@ -614,7 +614,13 @@ def test_saving_a_model_table_touches_only_that_profile(env, monkeypatch):
     d = _read(env.profiles)
     assert d["active"] == "Kimi"
     by = {p["name"]: p for p in d["profiles"]}
-    assert by["Kimi"] == b                                  # 别的方案一个字没动
+    # 别的方案一个字没动。只多一个 route_tag：路由标签定在方案上
+    # （claude_default._freeze_route_tags），第一次写方案表时给每一条补上，值就是按
+    # 名字派生的那个——除此之外任何多出来的键都是写方越界
+    kimi = {k: v for k, v in by["Kimi"].items() if k != "route_tag"}
+    assert kimi == b, kimi                                  # 别的方案一个字没动
+    assert by["Kimi"]["route_tag"] == lc.tag_of("Kimi")
+    assert by["DeepSeek"]["route_tag"] == lc.tag_of("DeepSeek")
     assert by["DeepSeek"]["provider"] == "deepseek"
     assert by["DeepSeek"]["default_model"] == "deepseek-flash"
     assert by["DeepSeek"]["settings"] == a["settings"]

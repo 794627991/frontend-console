@@ -749,10 +749,54 @@ def _read_profiles():
         with open(_profiles_path(), "r", encoding="utf-8") as f:
             d = json.load(f)
         if isinstance(d, dict) and isinstance(d.get("profiles"), list):
-            return d
+            return _freeze_route_tags(d)
     except Exception:
         pass
     return {"profiles": [], "active": ""}
+
+
+def _freeze_route_tags(d):
+    """给方案表里每个方案定下固定的路由标签 route_tag（会话入口地址 /r/<标签> 里带的
+    那个，重试代理按它找到这一家）。原地补、返回同一份。
+
+    标签原先纯按方案名派生（model_table.tag_of，「不用存」）。方案改名（2026-12-07
+    用户令）出来后这不成立：运行中的会话进程，入口地址里带的是**改名前**的标签，代理
+    每个请求拿它去比方案现名的摘要——对不上就回 502，正在跑任务的会话当场断供，要等
+    用户下一次发送、发送前的指纹比对发现入口变了、重启进程才恢复。所以标签一经分配
+    就存进方案、不再随名字变：改名前后是同一个，运行中的会话无感，入口地址不变，连
+    重启都不用。
+
+    规则（按表里顺序处理，同一份文件每次算出同一个结果，不依赖哪一次被落盘）：
+      · 已有合法 route_tag 的保留；
+      · 没有的（从没写过这个字段的方案表）按当时的名字派生——与旧版算出来的一样，
+        在跑的会话入口照常可用；
+      · 格式不对的、或与前面的方案重复的（手改出来的；摘要碰撞到不了这个量级）重新
+        分配：代理只能把一个标签发给一家，重复了就是把请求连着密钥打到另一家。
+    只读的地方（_read_profiles）也过它，所以旧方案表不用先被写一次才认得出标签。"""
+    profs = [p for p in (d.get("profiles") or []) if isinstance(p, dict)]
+    seen = set()
+    for p in profs:                               # 第一遍：已有的先占位
+        t = str(p.get("route_tag") or "").strip()
+        if _mt.TAG_RE.fullmatch(t) and t not in seen:
+            seen.add(t)
+        else:
+            p.pop("route_tag", None)              # 没有 / 坏的 / 重复的：下面重新分配
+    for p in profs:                               # 第二遍：按表里顺序分配
+        if p.get("route_tag"):
+            continue
+        name = str(p.get("name") or "")
+        t, n = _mt.tag_of(name), 2
+        while t in seen:
+            t, n = _mt.tag_of("%s#%d" % (name, n)), n + 1
+        p["route_tag"] = t
+        seen.add(t)
+    return d
+
+
+# 改名进行中：旧名 → 新名。方案表先换成新名、会话档案随后才改，中间拿着旧名来找方案
+# 的（发送前核对方案、会话列表）由 launch_cfg.find_profile 据此改找新名——找不到的话
+# 那个会话会被当成「方案已删」回落默认，改名救不回来。只在改名那一段里有内容。
+_RENAMING = {}
 
 
 def _load_profiles_for_update():
@@ -776,10 +820,14 @@ def _load_profiles_for_update():
     if not isinstance(d, dict) or not isinstance(d.get("profiles"), list) \
             or not all(isinstance(x, dict) for x in d["profiles"]):
         raise _CfgUnreadable("方案表 claude_profiles.json 的内容不对（profiles 不是一张方案列表）——没动它")
-    return d
+    # 拿到手里就带着标签：写方接着改名也好、新建也好，标签都定在改名之前那个名字上
+    return _freeze_route_tags(d)
 
 
 def _write_profiles(d):
+    # 落盘前再过一遍：d 不一定来自 _load_profiles_for_update（向导新建的那一条就是
+    # 现拼的），没有标签的在这里补上
+    _freeze_route_tags(d)
     p = _profiles_path()
     # P1-7（a116）：同 _write_settings，tmp 名进程+线程唯一
     tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
@@ -1108,7 +1156,7 @@ def claude_profiles_get():
                     "token_masked": _mask_token(env.get("ANTHROPIC_AUTH_TOKEN", "")),
                     "base_url": _profile_base_url(p, d),   # 真实上游：快照里的入口不给人看
                     # 多方案并存：方案 = 一家 + 模型表（派生后的，供设置页展示与编辑）
-                    "tag": _mt.tag_of(p.get("name", "")),
+                    "tag": _mt.profile_tag(p),
                     "models": [dict(m, default=_mt.same_model(m["id"], dflt)) for m in models],
                     "default_model": dflt})
     switching = False
@@ -1404,6 +1452,124 @@ def claude_profiles_del():
             d["active"] = ""
         _write_profiles(d)
     return jsonify({"ok": True})
+
+
+@claude_default_bp.route("/api/claude/profiles/rename", methods=["POST"])
+def claude_profiles_rename():
+    """给方案改名（2026-12-07 用户令：「新增需求点击可以改名」）。
+
+    body: {name, new_name}。只改名字，不动 settings.json、不动这个方案自己的密钥 /
+    端点 / 模型表。要一起做对的：
+
+    1. **重名要拒**：方案按名字找，重名的两条会互相顶掉（下一次保存只改到前面那条）。
+    2. **默认方案要跟着改**：`active` 存的就是名字。不改的话默认方案凭空消失，
+       终端里的 claude / 机器人回落默认值。
+    3. **正在用这个名字的会话要跟着改**：会话档案里 `conn` 记的是方案名（`scheme` 是
+       会话卡上标的那一个），模型菜单也按名字分组。不改的话切到该方案的会话会找不到
+       方案、按「方案被删」回落——用户只是改了个名字，不该掉模型。
+    4. **改表与改档案之间不能有缝**：方案表先换成新名、档案随后才改，这中间拿着旧名
+       来找方案的（一次并发的发送）会判成「方案已删」把会话回落，而且回落时 conn 被清
+       空，改名再过来就找不到它了。所以改名期间把「旧名 → 新名」记在 _RENAMING 里
+       （launch_cfg.find_profile 找不到旧名时据此改找新名），两步都做完才清。
+
+    会话不重启、在跑的回合不断：路由标签固定在方案上（route_tag，见 _freeze_route_tags），
+    改名前后入口地址不变，配置指纹也就不变。（2026-12-07 审计前标签按名字派生：改个
+    名字，运行中的会话入口里那个旧标签代理就不认了，回 502，正在跑任务的会话当场
+    断供。）"""
+    data = request.get_json(force=True, silent=True) or {}
+    name = (data.get("name") or "").strip()
+    new = (data.get("new_name") or "").strip()
+    if not name:
+        return jsonify({"ok": False, "err": "原方案名不能为空"}), 400
+    if not new:
+        return jsonify({"ok": False, "err": "新方案名不能为空"}), 400
+    if new == name:
+        return jsonify({"ok": True, "name": new})
+    if len(new) > 60:
+        return jsonify({"ok": False, "err": "方案名太长（最多 60 个字）"}), 400
+    _proxy = _cap.require("net", "proxy")
+    moved, warn = 0, ""
+    # 与其它 profiles 写方互斥。会话档案的改名也在这把锁里做：_RENAMING 的两头（记上、
+    # 清掉）都在锁内，同一时刻最多一条映射，find_profile 的兜底不会绕成环
+    with _proxy.switch_lock():
+        try:
+            d = _load_profiles_for_update()
+        except _CfgUnreadable as e:
+            return jsonify({"ok": False, "err": str(e)})
+        prof = next((p for p in d["profiles"] if p.get("name") == name), None)
+        if prof is None:
+            return jsonify({"ok": False, "err": "方案不存在：%s" % name}), 404
+        if any(p.get("name") == new for p in d["profiles"]):
+            return jsonify({"ok": False, "err": "已经有叫「%s」的方案了，换一个名字" % new}), 409
+        _RENAMING[name] = new
+        try:
+            prof["name"] = new
+            if d.get("active") == name:
+                d["active"] = new
+            _write_profiles(d)
+            if _last_applied_profile.get("name") == name:
+                # 幂等短路的那个标记记的是名字：不改的话，之后拿新名字切换会重做一次全量
+                # （无害但多一次写），拿旧名字的不该再命中
+                _last_applied_profile["name"] = new
+            # 会话档案是单独一份文件。它没同步不影响改名本身，但用到这个方案的会话下次
+            # 发送会按「方案不存在」回落默认——等于丢了用户的模型选择，所以如实报给界面
+            try:
+                moved, saved = _rename_sessions_conn(name, new)
+            except Exception as e:
+                warn = ("方案已改名，但会话档案没有同步（%s: %s）——用到它的会话下次发送"
+                        "可能回落到默认方案" % (type(e).__name__, e))
+            else:
+                if not saved:
+                    warn = ("方案已改名，但会话档案没有存盘——重启工具之前用到它的会话照常，"
+                            "重启后它们会回落到默认方案（看后端日志里的原因）")
+        finally:
+            _RENAMING.pop(name, None)
+    out = {"ok": True, "name": new, "sessions": moved}
+    if warn:
+        out["warning"] = warn
+    return jsonify(out)
+
+
+def _rename_sessions_conn(old, new):
+    """把会话档案里 conn / scheme == old 的改成 new，返回 (改了几条, 落盘成没成)。
+
+    档案 = `consts._META_FILE`（claude_harness.json，`{sid: {conn, scheme, model, ...}}`）。
+    **只改这两个字段，其余原样**；读不出来就一条都不改（不能拿空表覆盖整张会话列表）。
+
+    走 meta._meta_update：遍历、改、落盘整段持 _meta_lock，是一个整体——自己拿锁再调
+    _meta_save 是死锁（那把锁不可重入），不拿锁改又会撞上并发的建 / 删会话。延迟导入
+    ——meta 模块只在改名这一下用得上，顶层导入没有必要。"""
+    from . import meta as _meta_mod
+
+    def mutate(meta):
+        hit = 0
+        for sid, m in list(meta.items()):
+            if not isinstance(m, dict):
+                continue
+            c, sc = str(m.get("conn") or ""), str(m.get("scheme") or "")
+            if old not in (c, sc):
+                continue
+            if c == old:
+                m["conn"] = new
+            if sc == old:
+                m["scheme"] = new
+            hit += 1
+            # 活会话对象自己也存一份（生命周期里从档案灌进去的）。只改档案的话，运行中
+            # 的会话仍按旧名找方案——它的下一次发送照样回落。有的进程里没有会话表
+            # （冷启动、只跑 HTTP 的那个进程），拿不到就只走档案那条。
+            try:
+                from .consts import _sessions
+                s = _sessions.get(sid)
+                if s is not None:
+                    if str(getattr(s, "conn", "") or "") == old:
+                        s.conn = new
+                    if str(getattr(s, "scheme", "") or "") == old:
+                        s.scheme = new
+            except Exception:
+                pass
+        return hit
+
+    return _meta_mod._meta_update(mutate)
 
 
 @claude_default_bp.route("/api/claude/profiles/models", methods=["POST"])

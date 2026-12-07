@@ -25,7 +25,7 @@
 
 | 目录 | 内容 |
 |------|------|
-| 规范/ | 长期有效的规范与接入说明：五份文档 + 一份活规则。**工程实现说明.md**（工程各子系统怎么设计、怎么实现、为什么这样——2026-12-06 按「AGENTS.md 只收铁律与纪律」从那里挪出来的实现说明，共 13 节；每节开头指向对应的纪律与设计文档）、CLAUDE_CODE_INTEGRATION.md（Claude Code 接入与配置落盘细节，src 注释引用其路径）、MCP_INTEGRATION.md（MCP 集成：stdio server 桥接、工具清单、配置方法）、SSO认证与连接机制.md（Lanz CAS / HikLink PC 两条链路源码级说明）、提交版本号规则.md（版本号与提交信息规范，`tools/version_guard.py` 的行为说明）；另有 **architecture-policy.yaml**（活规则，`tools/architecture_check.py:26` 加载，2026-12-03 自 `archive/` 迁入，勿删勿改名） |
+| 规范/ | 长期有效的规范与接入说明：五份文档 + 一份活规则。**审计规范.md**（审计作业的唯一基准：P0~P3 分级口径与判断树、审到多细的五层粒度要求、证据三级标注、报告模板、复审协议、空结果自检铁律、历史失败模式、归档命名；后续所有审计以它为准）、**工程实现说明.md**（工程各子系统怎么设计、怎么实现、为什么这样——2026-12-06 按「AGENTS.md 只收铁律与纪律」从那里挪出来的实现说明，共 13 节；每节开头指向对应的纪律与设计文档）、CLAUDE_CODE_INTEGRATION.md（Claude Code 接入与配置落盘细节，src 注释引用其路径）、MCP_INTEGRATION.md（MCP 集成：stdio server 桥接、工具清单、配置方法）、SSO认证与连接机制.md（Lanz CAS / HikLink PC 两条链路源码级说明）、提交版本号规则.md（版本号与提交信息规范，`tools/version_guard.py` 的行为说明）；另有 **architecture-policy.yaml**（活规则，`tools/architecture_check.py:26` 加载，2026-12-03 自 `archive/` 迁入，勿删勿改名） |
 
 ## 发布说明（子目录）
 

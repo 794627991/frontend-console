@@ -40,7 +40,7 @@ from src.core import capability as _cap
 # 识图 / roles 沿用 launch_cfg 这一个入口，不各自去认底座
 from .model_table import (SLOT_KEYS, WINDOW_KEYS, FALLBACK_WINDOW,   # noqa: F401
                           COMPACT_LINE_PCT, CLI_WINDOW_MAX, WINDOW_1M, clamp_window,
-                          bare, tag_of, same_model, _snapshot_env, _template_of,
+                          bare, tag_of, profile_tag, same_model, _snapshot_env, _template_of,
                           profile_models, default_model, catalog_entry, model_window,
                           clean_models, window_tag, compact_pct, compact_line, warn_pct,
                           is_own_proxy_url, endpoint_of)
@@ -96,10 +96,24 @@ def find_profile(name, cached=False):
     name = str(name or "").strip()
     if not name:
         return None
-    for prof in _profiles(cached).get("profiles") or []:
+    profs = _profiles(cached).get("profiles") or []
+    for prof in profs:
         if isinstance(prof, dict) and str(prof.get("name") or "") == name:
             return prof
-    return None
+    if not profs:
+        return None
+    # 拿着旧名来的、正好撞上这个方案在改名（方案表已是新名、会话档案还没改完）：在这份
+    # 表里改找新名。找不到的话调用方会把它当成「方案已删」（发送前核对会把会话回落到
+    # 默认方案，改名救不回来）。映射只在改名那一段里有内容，平时是空的
+    try:
+        from . import claude_default as cd
+        new = str(cd._RENAMING.get(name) or "")
+    except Exception:
+        new = ""
+    if not new or new == name:
+        return None
+    return next((prof for prof in profs
+                 if isinstance(prof, dict) and str(prof.get("name") or "") == new), None)
 
 
 def is_default_conn(conn, cached=False):
@@ -268,9 +282,11 @@ def resolve_route(tag):
     for prof in _profiles().get("profiles") or []:
         if not isinstance(prof, dict):
             continue
-        name = str(prof.get("name") or "")
-        if tag_of(name) != tag:
+        # 标签取方案自己存的那个（profile_tag），不是现名的摘要——运行中的会话入口里
+        # 带着改名前的标签，方案改了名也得路由到这一家
+        if profile_tag(prof) != tag:
             continue
+        name = str(prof.get("name") or "")
         base, (auth, key) = real_base_url(prof), credential(prof)
         if not base or not key:
             return None
@@ -288,7 +304,7 @@ def model_catalog():
             continue
         name = str(prof.get("name") or "")
         dflt = default_model(prof)
-        out.append({"name": name, "tag": tag_of(name), "active": name == active,
+        out.append({"name": name, "tag": profile_tag(prof), "active": name == active,
                     "models": [dict(m, default=same_model(m["id"], dflt))
                                for m in profile_models(prof)]})
     return out

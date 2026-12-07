@@ -855,6 +855,11 @@ def place_doc_tool(kind, tree_root, say, prog=None):
         if not _catalog.entry_in(kind, staging_dir):
             raise InstallError("%s 解出来缺 %s（包不完整或版本不认识）"
                                % (label, " 或 ".join(_catalog.entries(kind))))
+        # 安装包自带、解包后却没放在生效位置的运行库（LibreOffice 的 VC++ 运行库，见
+        # res_boot.applocal_crt）：趁树还在临时目录里先放好，换到正式位置的就已经是能起
+        # 的一份。离线包与在线解包都走这里，旧资源包也一样补上
+        from . import res_boot
+        res_boot.applocal_crt(kind, staging_dir, say)
         if os.path.isdir(dst):
             try:
                 _rename_wait(dst, old, _RENAME_WAIT_OLD, say)
@@ -894,7 +899,13 @@ def _verify_doc_tool(kind, label, say):
         say("· %s 已落位，--version 暂时没出结论（%s），稍后可在资源状态里复查"
             % (label, detail))
         return True
-    raise InstallError("%s 装完探测未通过：%s" % (label, detail or st))
+    hint = ""
+    if st == "missing" and _catalog.applocal(kind):
+        # 这个包自带的运行库落位时已经放进程序目录了（res_boot.applocal_crt）：还起不来
+        # 的原因不在「没补放」。这一句要在失败信息里说，别让人自己去翻安装日志里那一行
+        # （2026-12-07 审计：探测那条路会说，重装这条不会）
+        hint = "；安装包自带的运行库已放进程序目录，还是起不来——请到程序目录双击启动它，看系统怎么报"
+    raise InstallError("%s 装完探测未通过：%s%s" % (label, detail or st, hint))
 
 
 def _tool_label(kind):

@@ -38,6 +38,15 @@ worker 导入 ``src.net.proxy`` 时模块顶层的 ``_detect_bili_cmd()``，在�
    父进程要求它为空（``role_runner.gate``）——入口 / 探活 / 行为触发再冒出别的外部
    命令，结果是守卫红，而不是测试悄悄跑了用户机器上的东西。
 
+**闸门覆盖不到的起进程通道**（登记，不是漏）：它接管的只是 Python 标准库的入口。第三方
+扩展在自己的 C 代码里直接调 Win32 的不经过它们，闸门既拦不下也不记——对这几条，
+「blocked 为空」不是结论。已知的一处：pywinpty 的 ``PtyProcess.spawn``
+（``src/term/shell_conn.py`` 的 ConPTY；起进程在 ``_winpty`` 扩展里，Python 层只拿
+``subprocess.list2cmdline`` 拼命令行）；凡是经 ``ctypes`` 直调 ``CreateProcess*`` /
+``ShellExecute*`` 的代码同理。当前探活清单（``role_runner.PROBES`` 与基线）与行为登记表
+（``role_behavior.REG``）都不触及它们。要加会走到 term 域 PTY 的触发器之前，先在
+``_install_gates`` 里补上、并在 ``_gate_selftest`` 里同步试一遍，要么打桩。
+
 KNOWN_EXTERNAL 里每个键整轮都必须真的被尝试过（``denied_known``，父进程比对）——那份
 清单里的命令在入口期无条件发生，与环境无关，没人尝试就是登记过期。
 
@@ -51,6 +60,13 @@ client 本来就不需要网络；探活清单里一条会联网的接口（UDP 
 sendto / create_connection / getaddrinfo / gethostbyname——构造 socket 不拦。
 ``_lan_ip`` 那种「UDP connect 选源地址」也走 connect，一样拦（它自己兜底回 127.0.0.1）。
 ``_winapi.CreateProcess``（``multiprocessing`` 的 spawn 走它）也拦。
+
+**这个子进程也不往沙箱之外的工具目录写**（``TOOL_DIR_BLOCKED``，``role_runner.gate`` 同样要求它
+为空）：res_boot.applocal_crt 会往工具目录 offline_runtime\\<项>\\ 里补放安装包自带的运行库，
+安装落位、探测前、给 AI 会话拼环境前三处都会调它。子进程默认从**真实工程**导入（只靠环境
+变量隔离数据目录），它眼里的工具目录就是用户真实的那个——行为触发里走到拼环境的那一条
+（t_session_doc_chain）2026-12-07 起就会写进去。两道：触发器自己把落点指到沙箱里；这里是
+兜底，入口导入**之后**才装得上（要包的是模块上的函数），自检并入 _gate_selftest。
 
 行为阶段（第 3 层，可选的第 4 个参数：行为清单.json）：入口走完后按清单查表、触发
 跨进程依赖点所在的函数——触发器在 tests/helpers/role_triggers.py。放在探活**之后**：
@@ -96,6 +112,8 @@ KNOWN_EXTERNAL = {
 }
 BLOCKED = []                       # 想拉起、且没有登记的外部命令 [[来源, 命令, 现场]]
 NET_BLOCKED = []                   # 想建立的连接 / 想做的解析 [[入口, 地址, 现场]]
+TOOL_DIR_BLOCKED = []              # 想往沙箱之外的工具目录补放文件 [[项, 目标目录, 现场]]
+_TOOL_GATE = {"on": False}         # 工具目录闸门装上了没有（res 域不在时装不上，如实自报）
 DENIED_KNOWN = set()               # 被拒绝的已登记命令 {键}
 WHICH_ASKED = set()                # NO_EXEC 里被查询过的名字
 SELFTEST = {"before": None, "after": None}   # 闸门自检结果 {时机: 问题列表}，见 _gate_selftest
@@ -145,6 +163,75 @@ def _deny_net(kind, addr):
     addr = addr if isinstance(addr, str) else repr(addr)[:120]
     NET_BLOCKED.append([kind, addr, _where()])
     raise PermissionError("role_child：测试子进程不联网（%s %s）" % (kind, addr[:80]))
+
+
+def _sandbox_root():
+    """测试子进程允许落盘的根（与 role_runner.TEMP_ROOT 同一口径）：环境变量 FC_TEST_TMP
+    指哪是哪，没设就是被导入的工程里的 .temp。"""
+    v = (os.environ.get("FC_TEST_TMP") or "").strip()
+    return os.path.normcase(os.path.realpath(os.path.abspath(v or os.path.join(ROOT, ".temp"))))
+
+
+def _outside_sandbox(p):
+    real = os.path.normcase(os.path.realpath(os.path.abspath(p)))
+    root = _sandbox_root()
+    return not (real == root or real.startswith(root.rstrip(os.sep) + os.sep))
+
+
+def _install_tool_dir_gate():
+    """接管「往工具目录补放运行库」这一个入口（res_boot.applocal_crt）：目标目录不在沙箱
+    之内的记下并拒绝。必须在业务模块导入**之后**调（要包的是模块上的函数）。res 域不在
+    （第 4 层移走一个域的用例）时没有可包的，如实记成没装上。"""
+    try:
+        rb = importlib.import_module("src.res.res_boot")
+    except ImportError:
+        return
+    real = rb.applocal_crt
+    if getattr(real, "_role_gate", False):
+        return
+
+    def guarded(kind, root, say=None):
+        if _outside_sandbox(root):
+            TOOL_DIR_BLOCKED.append([str(kind), str(root)[:160], _where()])
+            raise PermissionError("role_child：测试子进程不往沙箱之外的工具目录补放文件（%s %s）"
+                                  % (kind, root))
+        return real(kind, root, say)
+    guarded._role_gate = True
+    rb.applocal_crt = guarded
+    _TOOL_GATE["on"] = True
+
+
+def _tool_dir_selftest(bad):
+    """工具目录闸门的自检，问题并进 bad。假目标都是**不存在**的目录：闸门不在位时真的
+    applocal_crt 也只是看一眼就返回（程序目录不在什么都不做），不会写任何东西。"""
+    if not _TOOL_GATE["on"]:
+        return
+    gate = sys.modules["src.res.res_boot"].applocal_crt
+    name = "fc-gate-selftest-%d" % os.getpid()
+    outside = os.path.join(ROOT, "offline_runtime", name)       # 工程根下 = 沙箱之外
+    n0 = len(TOOL_DIR_BLOCKED)
+    try:
+        gate("libreoffice", outside)
+    except PermissionError:
+        if len(TOOL_DIR_BLOCKED) != n0 + 1:
+            bad.append("工具目录闸门把沙箱外的目标拒了，但没有记进清单")
+    except BaseException as e:
+        bad.append("工具目录闸门抛的是 %s（%s），不是 PermissionError" % (type(e).__name__, e))
+    else:
+        bad.append("工具目录闸门不在位：沙箱外的目标 %s 被放行了" % outside)
+    finally:
+        del TOOL_DIR_BLOCKED[n0:]
+    if os.path.exists(outside):
+        bad.append("工具目录闸门自检往沙箱之外写了东西：%s" % outside)
+    inside = os.path.join(_sandbox_root(), name)
+    n0 = len(TOOL_DIR_BLOCKED)
+    try:
+        got = gate("libreoffice", inside)
+    except BaseException as e:
+        bad.append("工具目录闸门把沙箱内的目标也拒了：%s: %s" % (type(e).__name__, e))
+    else:
+        if got != [] or len(TOOL_DIR_BLOCKED) != n0:
+            bad.append("沙箱内的目标放行之后结果不对：%r（清单多了 %d 条）" % (got, len(TOOL_DIR_BLOCKED) - n0))
 
 
 def _gated_os_names():
@@ -283,6 +370,7 @@ def _gate_selftest():
             bad.append("which(%r) 没有答 None——NO_EXEC 的屏蔽不在位" % NO_EXEC[0])
     WHICH_ASKED.clear()
     WHICH_ASKED.update(asked0)       # 自检的这一问不算数：真实查询过的记录原样留着
+    _tool_dir_selftest(bad)          # 工具目录闸门（装上了才试；见文件头）
     return bad
 
 
@@ -330,7 +418,9 @@ def _w5(st):
       register_token 走本进程的表、不发网络请求。经主进程的那条分支由
       tests/test_doc_tools.py 里打桩的用例管，这里验不到。
     - ``build_env`` 在 docenv 没做好时不设 FC_DOC_ENV、也不抛——所以验的是「不抛」，
-      注入了什么归 test_doc_tools.py。
+      注入了什么归 test_doc_tools.py。它算的离线资源落点同样指到沙箱里：拼环境会先补放
+      LibreOffice 自带的运行库（res_boot.applocal_crt，2026-12-07 起），用真的落点就写到了
+      用户真实的工具目录里（漏了这一步由 _install_tool_dir_gate 报出来）。
     只记录结果与异常文本，判断留给父进程。"""
     from src.doc import doc_tools as dt
 
@@ -349,12 +439,20 @@ def _w5(st):
         out["token_len"] = len(tok or "")
     except BaseException as e:
         tok, out["token_crashed"] = None, "%s: %s" % (type(e).__name__, e)
+    # 落点指到沙箱里只换最底下那一层（res_boot.app_dir）：runtime_root → _res_boot 这条
+    # 依赖链原样被走到，查表落空的形态下 build_env 照样失败、照样被下面判出来
+    rb = dt._res_boot()
+    real_app_dir = rb.app_dir if rb is not None else None
+    if rb is not None:
+        rb.app_dir = lambda: target               # 只算路径，不必存在
     try:
         env = dt.build_env(token=tok or None, base_env=dict(os.environ))
         out["env_keys"] = sorted(env) if isinstance(env, dict) else repr(type(env).__name__)
     except BaseException as e:
         out["build_env_crashed"] = "%s: %s" % (type(e).__name__, e)
     finally:
+        if rb is not None:
+            rb.app_dir = real_app_dir
         try:
             st._fc_test_rmtree(target)
         except Exception:
@@ -433,6 +531,11 @@ def run(role, out_path, probes_path, behavior_path=""):
             # 入口走得好好的，W5 的第一行 `from src.doc import doc_tools` 却会因为 doc 不在
             # 而抛——记成 crashed 的话，「入口不崩溃」这条不变式就会得出相反的结论。
             try:
+                # 工具目录闸门要等业务模块导入之后才装得上（见文件头）；它的自检跟着补跑
+                # 一次，问题并进「装好后」——那一次跑在入口之前，当时这道闸门还不存在
+                NOW["phase"] = "装闸门"
+                _install_tool_dir_gate()
+                SELFTEST["before"] = list(SELFTEST["before"] or []) + _gate_selftest()
                 NOW["phase"] = "探活"
                 for path in probes:
                     NOW["probe"] = path
@@ -474,6 +577,8 @@ def run(role, out_path, probes_path, behavior_path=""):
                                 for k, v in SELFTEST.items()}   # 必须自报
         res["blocked"] = [list(x) for x in BLOCKED]      # 必须自报：没报父进程不出结论
         res["net_blocked"] = [list(x) for x in NET_BLOCKED]   # 同上
+        res["tool_dir_blocked"] = [list(x) for x in TOOL_DIR_BLOCKED]   # 同上
+        res["tool_dir_gate"] = _TOOL_GATE["on"]         # 这道闸门装上了没有（res 域不在时为假）
         # 下面两项 gate() 不读：denied_known 由 role_runner.check_external_registry 消费
         # （KNOWN_EXTERNAL 不许过期——缺了它当空集、全部判过期，是 fail-safe 的那一边）；
         # which_asked 只是诊断（NO_EXEC 里的名字被真实查询过没有——装了内置运行时的机器上

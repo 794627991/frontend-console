@@ -549,6 +549,18 @@ test('syncTo：版本号对得上、但取到的字节数对不上 → 照样重
   assert.deepEqual(s.calls.reload, ['20:3000']);
 });
 
+test('syncTo：空文件（0 字节）——同一版不重载', async () => {
+  // 版本号是 `大小:修改时间`，空文件的那一版以「0:」开头，实例取到的字节数是 0。原先
+  // `bytes || ''` 把 0 当成「没取到」，两边永远对不上：空文件每次被推都白重载一遍
+  const s = syncToInst({ info: { revision: '0:1000', bytes: 0, units: [] } });
+  assert.equal(s.i._matchesRevision('0:1000'), true);
+  assert.equal(await s.i.syncTo('0:1000'), false);
+  assert.deepEqual(s.calls.reload, []);
+  // 对照：取到的不是 0 个字节、或者根本没取到字节数——「0:」这一版仍判不是
+  assert.equal(syncToInst({ info: { revision: '0:1000', bytes: 3, units: [] } }).i._matchesRevision('0:1000'), false);
+  assert.equal(syncToInst({ info: { revision: '0:1000', units: [] } }).i._matchesRevision('0:1000'), false);
+});
+
 test('syncTo：轮询触发的重载正在路上 → 等它落地再判断，不两路同时重载', async () => {
   const s = syncToInst({ _reloadingNow: true });
   const realTimer = setTimeout;
@@ -623,6 +635,22 @@ test('onOpenRequest：文件改过了 → 先把面板里那份重载到后端�
   assert.equal(route, 'report_open');
   assert.equal(body.document.revision, '12:2000');        // 回传的是重载之后的：后端拿它建索引
   assert.equal(body.silent, false);
+  assert.equal(body.sid, 'S-now');                        // 这一份记在当前会话名下：视图状态跟着写
+});
+
+test('onOpenRequest：装载期间用户切了会话——回传带的还是发起时的那个会话号', async () => {
+  // 回传会覆写视图状态（路径与会话号一起写）。装载要等一会儿，其间切了会话的话，回传
+  // 那一刻才读就会读到新会话：这份文档被记到新会话名下，而新会话的面板里并没有它——
+  // 新会话自己再打开同一份就被判成「面板里已经是这一份」而不推（2026-12-07 审计）
+  const opts = {};
+  const h = onOpenFull(opts);
+  const pending = h.run({ req_id: 'w1', path: 'D:/a.docx', revision: '12:2000' });
+  opts.current = 'S-other';                 // 装载途中切走了
+  await pending;
+  assert.equal(h.calls.report.length, 1);
+  assert.equal(h.calls.report[0][1].sid, 'S-now', '记到了切换之后的会话名下');
+  assert.equal(h.calls.open.length, 1);     // 判「是不是别的会话的」也用发起时那一个：照常走当前面板
+  assert.deepEqual(h.ctx._bySid, {});       // 没被当成别的会话的请求记档
 });
 
 test('onOpenRequest：不带版本号的请求不碰实例（AI 主动 open_document，行为不变）', async () => {
@@ -730,11 +758,50 @@ test('装配：两条装载路径装出来的都是 DocInstance', () => {
   // 面板标签：harness-pane.js 静态导入的就是 core.js 的 mount，装进标签的实例是它的返回值
   const pane = read('web/js/doc/view/harness-pane.js');
   assert.match(pane, /import \{ mount \} from '\.\/core\.js';/);
-  assert.match(pane, /const inst = await mount\(host, \{[^\n]*host: 'harness' \}\);/);
+  assert.match(pane, /const inst = await mount\(host, \{[^\n]*host: 'harness', session: sid \}\);/);
   // 对照（变异）：把类体里的名字改掉，上面第一条必须红
   const broken = docInstanceClass(core).replace(/^  async syncTo\(rev\) \{/m, '  async syncToX(rev) {');
   assert.notEqual(broken, docInstanceClass(core));
   assert.doesNotMatch(broken, /^  async syncTo\(rev\) \{/m);
+});
+
+test('装配：会话号真的交到了实例上、也真的跟着回传走', () => {
+  // `_reportView` 里调的是 `this._sessionId()`——它不在实例上就是 TypeError，被外面的 try
+  // 吞掉：视图状态从此不上报，后端那句「面板里已经是这一份」永远不成立，而切出来执行的
+  // 那几条照常绿。harness-pane 交进去的 `session` 若换了名字，实例拿不到、上报的 sid 恒为
+  // 空串：后台会话的打开又会被「不动」挡掉。所以钉住这一条线
+  const core = read('web/js/doc/view/core.js');
+  const body = docInstanceClass(core);
+  assert.ok(/^  _sessionId\(\) \{/m.test(body), 'DocInstance 的类体里没有方法 _sessionId()');
+  assert.match(body, /this\._session = typeof opts\.session === 'function' \? opts\.session : null;/);
+  assert.match(core.slice(core.indexOf('export async function mount('), core.indexOf('class DocInstance {')),
+    /return new DocInstance\(container, \{ \.\.\.opts, path, kind \}\)/);     // opts 原样交给构造函数
+  const pane = read('web/js/doc/view/harness-pane.js');
+  assert.match(pane, /const inst = await mount\(host, \{[^\n]*host: 'harness', session: sid \}\);/);
+  // 成功回传打开结果（后端据此写视图状态）带的是**发起时**的会话：装载期间用户可能已经
+  // 切走了（行为见下面「装载期间切了会话」那条）。三处要一起对：发起时读一次、判「别的
+  // 会话」用它、回传也用它
+  assert.match(pane, /const now = sid\(\);\n  const other = !!\(req\.sid && req\.sid !== now\);/);
+  const i = pane.indexOf("await _report('report_open', {\n    req_id: reqId, ok: true, silent: quiet, document: docInfo,");
+  assert.ok(i >= 0, 'harness-pane.js 里找不到成功回传 report_open 的那一段');
+  assert.match(pane.slice(i, pane.indexOf('});', i)), /sid: now,/);
+  // 手动打开（胶囊那一条）的回传也会覆写视图状态：同样带上会话号。不带的话它被清空，
+  // 下一次防抖上报补回之前（约 800ms），后台会话打开同一份同一版会被判成「面板里已经
+  // 是这一份」而不推（2026-12-07 审计）
+  const m = pane.indexOf("req_id: '',   // 手动打开：没有等待方，只登记索引");
+  assert.ok(m >= 0, 'harness-pane.js 里找不到手动打开的 report_open');
+  assert.match(pane.slice(m, pane.indexOf('}).catch', m)), /sid: sid\(\),/);
+  // 对照（变异）：把交进去的那个名字改掉，上面必须红
+  const broken = pane.replace("host: 'harness', session: sid });", "host: 'harness', session: sidx });");
+  assert.notEqual(broken, pane);
+  assert.doesNotMatch(broken, /const inst = await mount\(host, \{[^\n]*host: 'harness', session: sid \}\);/);
+  // 对照（变异）：回传改回「那一刻现读」、手动打开不带会话号，上面各自必须红
+  const lateRead = pane.replace('\n    sid: now,', '\n    sid: sid(),');
+  assert.notEqual(lateRead, pane);
+  assert.doesNotMatch(lateRead.slice(i, lateRead.indexOf('});', i)), /\n    sid: now,/);
+  const noSid = pane.replace(/\n          sid: sid\(\),\n          document: \{/, '\n          document: {');
+  assert.notEqual(noSid, pane);
+  assert.doesNotMatch(noSid.slice(m, noSid.indexOf('}).catch', m)), /sid: sid\(\),/);
 });
 
 // ---- 视图状态的上报：后端那份「面板正显示哪份、哪一版」全靠这两处攒出来 ----
@@ -742,6 +809,8 @@ test('装配：两条装载路径装出来的都是 DocInstance', () => {
 // 文档监视的自动打开在主进程判「面板里已经是这一份且没变就不推」（doc_api 的 bridge
 // op=open），依据就是它。两处曾让它过期（2026-12-04 对抗审计）：用户把 AI 文档标签关掉
 // 后没有任何上报；后台解析用的离屏实例装载时也上报，把它标成一份面板里没打开的文档。
+// 上报还带「面板当前属于哪个会话」：那句判定只对发起打开的那个会话成立——面板里这一份
+// 是别的会话的，不算「它的面板里已经有了」。
 
 /** 切出 core.js 实例上的一个方法，挂到对象字面量上；定时器与网络换成记录桩。 */
 function coreMethod(sig) {
@@ -768,12 +837,26 @@ const CLOSED_BODY = { path: '', kind: '', at: '', selection: { text: '' } };
 
 function reportViewInst(over) {
   const h = coreMethod('_reportView() {');
+  // 定时器回调里调的 _sessionId 用真实的那一个，放进**同一个上下文**（做法与理由见 destroyInst）。
+  // 源码里没有它时退成空实现：「照常上报」「离屏不上报」两条守的是别的事，不该被这里拖累；
+  // 它的缺席由「带着会话号」那条与装配用例报
+  let sidOf = () => '';
+  try {
+    const sid = coreMethod('_sessionId() {');
+    vm.runInContext('this.__sid = ({\n' + sid.text + '\n})._sessionId;', h.ctx);
+    sidOf = h.ctx.__sid;
+  } catch (e) {
+    if (!(e instanceof assert.AssertionError)) throw e;
+  }
   Object.assign(h.i, {
     host: 'harness', _destroyed: false, _active: true, _viewTimer: 0,
+    _sessionId: sidOf,
     viewState: () => ({ path: 'D:/a.docx', kind: 'docx', at: 'p:2', selection: { text: '' } }),
   }, over);
   return h;
 }
+
+const reportedSids = (h) => h.calls.fetch.map(([, opts]) => JSON.parse(opts.body).sid);
 
 test('_reportView：分屏面板里的激活实例照常上报', () => {
   const h = reportViewInst();
@@ -782,6 +865,23 @@ test('_reportView：分屏面板里的激活实例照常上报', () => {
   const [url, opts] = h.calls.fetch[0];
   assert.equal(url, '/api/doc/report_view');
   assert.equal(JSON.parse(opts.body).path, 'D:/a.docx');
+});
+
+test('_reportView：带着会话号——面板当前属于哪个会话，每次上报现读', () => {
+  let now = 'S-1';
+  const h = reportViewInst({ _session: () => now });
+  h.i._reportView();
+  now = 'S-2';                                            // 切了会话：之后报的是新的那个
+  h.i._reportView();
+  assert.deepEqual(reportedSids(h), ['S-1', 'S-2']);
+  // 对照：没交读取函数（主界面文档标签）、读了抛错、读出来是空 → 空串；上报照发不误
+  for (const over of [{}, { _session: null }, { _session: () => { throw new Error('没有会话页'); } },
+    { _session: () => '' }]) {
+    const g = reportViewInst(over);
+    g.i._reportView();
+    assert.equal(g.calls.fetch.length, 1, JSON.stringify(Object.keys(over)));
+    assert.deepEqual(reportedSids(g), [''], JSON.stringify(Object.keys(over)));
+  }
 });
 
 test('_reportView：离屏实例（后台解析）不上报', () => {
