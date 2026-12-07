@@ -1127,7 +1127,7 @@ def replace_retry(src, dst, tries=6, wait=0.02, budget=None, op=None):
 
 
 # ---- 配置 ----
-# v3.4.54：config.json 五方共写（roles/vision/prompts/routes×2/app_state/
+# v3.4.54：config.json 多方共写（vision/prompts/routes×2/app_state/子代理模型/
 # tftp）互不加锁、_save_config 还是裸 "w" 直写——撕裂一旦发生，各读方
 # except 返回 {} 会让下一次任一保存把全量配置静默清零。收敛为：模块级
 # _CONFIG_LOCK 串行化全部落盘 + 原子写（tmp+replace，唯一 tmp 名）+ 坏读

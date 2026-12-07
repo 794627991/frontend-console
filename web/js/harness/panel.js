@@ -11,7 +11,6 @@ import { _AGENT_LABEL, _peerDesc } from './sessions.js';
 import { _SUB_DIR, _SUB_DYN, _sub, _subActivate, _subDirOpen, _subDirPaint,
   _subDirTickStop, _subOpen, _subReplay, _subShow, _subTabsPaint, _subTid,
   _subTlFinalize, _subUserOpenMark } from './subpane.js';
-import { openRolesCfg } from './managers.js';
 import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
   function _hgDyn() {
     return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, turnTools: 0,
@@ -537,21 +536,6 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     a.err = (st === 'error' || st === 'denied');
     renderSideStatus();
   }
-  let _rolesFetchSeq = 0;   // v3.5.6：请求序号——启动 fetch(无 sid) 与 switchTo
-                            // 补拉(带 sid) 并发时，旧响应后到会覆盖新值（徽章
-                            // 随机回退旧形态），过期响应一律丢弃
-  async function _hgRolesFetch() {       // roles 只读拉取（缓存+刷面板；失败静默）
-    const mySeq = ++_rolesFetchSeq;
-    try {
-      // v3.5.3：带 sid——mode 按当前会话实跑模型判定（不带则回退方案默认，
-      // 实跑与默认不同时徽章会错形态）
-      const q = _HG.sid ? ('?sid=' + encodeURIComponent(_HG.sid)) : '';
-      const j = await (await fetch('/api/harness/roles' + q)).json();
-      if (mySeq !== _rolesFetchSeq) return j;   // 已有更新的请求在途——丢弃
-      if (j && j.ok) { HgState.set('rolesCache', j); renderSideStatus(); }
-      return j;
-    } catch(_) { return null; }
-  }
   function _hgCopyText(t) {
     if (!t) return;
     const p = navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject();
@@ -703,30 +687,6 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     const cx = sec.querySelector('[data-hg-d-ctx]');
     cx.textContent = ctxTxt;
     cx.closest('.hg-dyn-kv').classList.toggle('warn', warn);
-    const _rc = HgState.get('rolesCache');
-    const r = _rc && _rc.roles;
-    const rEl = sec.querySelector('[data-hg-d-roles]');
-    // 形态正确 + 模型名可读。/roles 响应自带 mode（v3.5.0 三态
-    // light/mid/heavy）与 resolved（designer/reviewer 各自实模型），按形态
-    // 出对应角色行；三形态主会话都直干——轻主力=设计+审核两代理，中主力
-    // =只留审核兜底，重主力=派发自由零强制(v3.5.16+)
-    const _mode = _rc && _rc.mode;
-    const _res = (_rc && _rc.resolved) || {};
-    if (r) {
-      if (r.enabled) {
-        // v3.5.0：旧 strong ≡ 新 mid；称谓轻主力/中主力/重主力
-        rEl.textContent = _mode === 'light' ? '轻主力'
-          : (_mode === 'heavy' ? '重主力' : '中主力');
-        rEl.title = _mode === 'light'
-          ? `轻主力模式（点击打开配置面板）\n设计：${_res.designer || _res.heavy || '…'}\n审核：${_res.reviewer || _res.heavy || '…'}`
-          : _mode === 'heavy'
-            ? '重主力（最信任档：直干+派发自由，免强制分级；点击打开配置面板）'
-            : `中主力直干模式（点击打开配置面板）\n审核兜底：${_res.reviewer || _res.heavy || '…'}`;
-      } else {
-        rEl.textContent = '关闭·直连';
-        rEl.title = '直连干活（点击打开配置面板可启用三角色）';
-      }
-    } else rEl.textContent = '…';
   }
   function _dynTodos() {                 // B 进程（v3.1 ZCode 式重做）：分组清单——进行中 → / 待处理 ○ / 已完成 ✓，两组可折叠
     const sec = _sec('todos');
@@ -897,12 +857,9 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     // 上带同名属性的行卡——统一改走目录，不再有「详情卡 + 回放按钮」这套。
     const ag = e.target.closest('[data-hg-ag]');
     if (ag) { _subDirOpen(); return; }
-    // v2.37（P1-D）：三角色行点击=打开配置面板（开关进面板管理，防误触；
-    // 旧行为是点击直接切开关，用户明确不要）
-    if (e.target.closest('[data-hg-d-roles]')) { openRolesCfg(); return; }
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgActDone, _hgActPush, _hgAgentModelPre, _hgAgentModelsFetch, _hgAgentsRunning, _hgBgShellsLive, _hgAgentsSweep, _hgDyn };
-export { _hgDynCapsulePaint, _hgDynClick, _hgDynDirty, _hgInputState, _hgLocalResendPeer, _hgPeerLines, _hgRolesFetch, _hgTurnEnd };
+export { _hgDynCapsulePaint, _hgDynClick, _hgDynDirty, _hgInputState, _hgLocalResendPeer, _hgPeerLines, _hgTurnEnd };
 export { _hgTurnMend, _subDrop, _subReopen, _subResolveOpen, renderSideStatus };

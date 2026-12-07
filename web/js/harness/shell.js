@@ -79,7 +79,7 @@ function _harnessClose(portId) {
     try { V4Main.close(); } catch(_) {}
   }
   _HG.conn = null; _HG.sid = null; _HG.cache = {};
-  // a452（审计 P1）：关 tab 必须关掉本 tab 的弹窗。恢复会话/技能仓库/三角色
+  // a452（审计 P1）：关 tab 必须关掉本 tab 的弹窗。恢复会话/技能仓库/子代理模型
   // 等弹窗是自建 hg-modal-ov、挂 body 的，不随 wrap 移除——会盖在全窗上，
   // 误点「恢复」还会对已销毁面板发真实写请求。收口表统一 closeAll。
   // a453（第二轮审计 P2）：按**所有者**收口，不再全局清。表是全局单例，原来

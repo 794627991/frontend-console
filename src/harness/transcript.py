@@ -6,8 +6,64 @@ import re
 import time
 import logging
 log = logging.getLogger(__name__)
-from .audit import _AUDIT_MSG_PREFIX, _audit_log_read
 from .vision import _VISION_TOOLS, _iso_dur_sec
+
+
+# ---- 警示卡 / 旧审计卡的落盘与回放（数据目录 harness_audit_log.jsonl）------------------
+# 文件名、role 名与前缀都是历史遗留：回合结算审计 2026-12-07 随三角色退役（用户令，换成
+# Agent Teams）。现在往这个文件写的只有保活提示卡（_notice_log_append）；旧会话的审计卡
+# 还在里面，回放时照旧读出（只读兼容，不再有代码产生它们）。
+_NOTICE_LOG_MAX = 512 * 1024
+# 旧审计续发消息的句式前缀：只用于回放时跳过那些 user 行（警示卡由本文件回放，出两份
+# 就是双卡）。用户手打「[审计]」开头的普通消息不命中这个更长的前缀，照常出 user 行
+_AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"
+
+
+def _notice_iso_now():
+    """UTC ISO（Z 后缀，与 CLI 转写 timestamp 同款格式，可直接字符串比较）。"""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _notice_log_append(sid, text):
+    """警示卡落盘（追加一行 {sid, ts, text}；超限截半保后半）。失败静默——回放缺卡不致命。"""
+    try:
+        from .. import app_state as _st
+        p = os.path.join(_st.STATE_DIR, "harness_audit_log.jsonl")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"sid": sid, "ts": _notice_iso_now(),
+                                "text": str(text or "")[:4000]},
+                               ensure_ascii=False) + "\n")
+        if os.path.getsize(p) > _NOTICE_LOG_MAX:
+            with open(p, "r", encoding="utf-8") as f:
+                lns = f.readlines()
+            with open(p, "w", encoding="utf-8") as f:
+                f.writelines(lns[len(lns) // 2:])
+    except Exception:
+        pass
+
+
+def _notice_log_read(sid):
+    """读该会话的全部警示卡与旧审计卡（转写回放合并用）。返回 role='audit' 行列表。"""
+    out = []
+    try:
+        from .. import app_state as _st
+        p = os.path.join(_st.STATE_DIR, "harness_audit_log.jsonl")
+        with open(p, "r", encoding="utf-8") as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    o = json.loads(ln)
+                except Exception:
+                    continue
+                if o.get("sid") == sid and o.get("text"):
+                    out.append({"role": "audit", "text": str(o["text"])[:4000],
+                                "ts": o.get("ts") or ""})
+    except Exception:
+        pass
+    return out
 
 
 # ---- from claude_harness.py:2128 (re_title) ----
@@ -48,7 +104,7 @@ _IMG_META_RE = re.compile(r"\[Image: [^\]]+\]")
 # emit 侧（session.py）落盘，回放侧（transcript_for）读盘
 def _trace_append(sid, kind, text):
     try:
-        from .. import app_state as _st   # 复核观察1：HOME_DIR 单一事实源（与 audit 同源）
+        from .. import app_state as _st   # 复核观察1：HOME_DIR 单一事实源
         p = os.path.join(_st.STATE_DIR, "harness_trace.jsonl")
         with open(p, "a", encoding="utf-8") as f:
             f.write(json.dumps({"sid": sid, "kind": str(kind or ""),
@@ -56,7 +112,7 @@ def _trace_append(sid, kind, text):
                                                     time.gmtime()),
                                 "text": str(text or "")[:200]},
                                ensure_ascii=False) + "\n")
-        if os.path.getsize(p) > 262144:   # 256KB 截半保后半（audit 同款）
+        if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）
             with open(p, "r", encoding="utf-8") as f:
                 lns = f.readlines()
             with open(p, "w", encoding="utf-8") as f:
@@ -258,11 +314,12 @@ def transcript_for(s):
                                               "text": "上下文超窗，已自动重开会话（%d 轮历史已后台迁移）" % rounds,
                                               "ts": o.get("timestamp") or ""})
                                 continue
-                            # v2.34.2（R1）：续发消息行按唯一句式前缀跳过
-                            # 不出——警示卡由 harness_audit_log 回放（文本与
-                            # 续发消息同一字符串，出两份就是双卡）。判定用
-                            # _AUDIT_MSG_PREFIX 而非宽 "[审计]"：用户手打以
-                            # [审计] 开头的普通消息必须照常出 user 行回放。
+                              # 续发消息行按唯一句式前缀跳过
+                              # 不出——旧审计卡由 harness_audit_log 回放（文本与
+                              # 续发消息同一字符串，出两份就是双卡）。判定用
+                              # _AUDIT_MSG_PREFIX 而非宽 "[审计]"：用户手打以
+                              # [审计] 开头的普通消息必须照常出 user 行回放。
+                              # 审计机制已退役（2026-12-07），这里只为旧会话的转写服务
                             if t.lstrip().startswith(_AUDIT_MSG_PREFIX):
                                 continue
                             # v3.3.2：机器注入弱化行（独立成对才判）——历史重建
@@ -558,7 +615,7 @@ def transcript_for(s):
     except Exception:
         pass
     try:
-        arows = _audit_log_read(s.sid)
+        arows = _notice_log_read(s.sid)
         if arows:
             from datetime import datetime as _dt, timezone as _tz
 

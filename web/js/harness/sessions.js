@@ -14,9 +14,10 @@ import { endThinking, isNearBottom } from './hist.js';
 import { _hgAgentSlotPaint, _taskStop, closeRun } from './tools.js';
 import { _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
-import { _hgRolesFetch, renderSideStatus } from './panel.js';
+import { renderSideStatus } from './panel.js';
 import { _subReset, _subRestoreForSession } from './subpane.js';
 import { renderList } from './chatctl.js';
+import { teamPaint } from './teampanel.js';
 import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.js';
 import { paintVisionBtn } from './managers.js';
 import { _hgQueueSeed } from './reducer.js';
@@ -109,13 +110,13 @@ import { _hgRegSync } from './registry.js';
     // 不让上一个会话那个方案的阈值留在圆环 / 胶囊上（收尾审计 2026-12-06）
     { const me = sid && (_HG.sessions || []).find(x => x.sid === sid);
       _HG.compactBase = Number(me && me.compactPct) || 90; }
-    // v3.5.4（用户实锤「重启后新消息仍轻主力」）：sid 就绪即重拉 roles——
-    // 启动时的 _hgRolesFetch 赶不上 sid（切回会话才有），cache 固化方案
-    // 默认判定的形态，新消息徽章随之错档；切会话补拉（带 sid 实跑判定）
-    // v3.5.43：识图徽章同款——旧码只启动+30s 兜底刷，重启后首刷不带 sid
+    // v3.5.43：识图徽章——旧码只启动+30s 兜底刷，重启后首刷不带 sid
     // 恒显「已启用（MCP）」，等半个轮询周期才变「多模态直读」；切会话即刻刷
-    _hgRolesFetch();
     paintVisionBtn();
+    // Agent Teams（2026-12-07）：换了会话，标题行的成员 tab 条与输入卡（成员会话置灰、
+    // 负责人会话上的团队开关）立刻对上，不等下一次列表刷新。与上面的「切会话即刷」
+    // 放一起：排在后面的重建步骤万一抛错，这一步已经做过
+    try { teamPaint(true); } catch (_) {}
     // v2.15：dirty 语义修正。旧实现只在「发送成功」置 true、只在
     // switchTo(null) 置 false —— 冷启动自动进的是历史会话（has_history），
     // dirty 仍是 false，于是点一下模型/项目 chip 就会走 `if (!_HG.dirty)`

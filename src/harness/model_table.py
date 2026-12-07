@@ -13,7 +13,7 @@ import 本模块、再在函数内 import claude_default 读方案表——两�
 边。别让 claude_default 去 import launch_cfg：那是环（tests/test_module_graph.py
 钉着后端不许新引入环）。
 
-对外两个入口：claude_default 直接用本模块；会话 / 路由 / 识图 / roles 沿用
+对外两个入口：claude_default 直接用本模块；会话 / 路由 / 识图沿用
 launch_cfg（它原样转发这里的名字），不各自来认底座。"""
 import hashlib
 import math

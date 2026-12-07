@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """v3.5.123/124 后台子代理回合保活状态机测试（全审 P9 补覆盖）。
 直测 HarnessSession 的 _bg_tasks/_held/hold 守卫：登记/注销/真收尾清
-_held/kill 补 exit 结算/monitor 常驻。CONFIG_FILE 隔离同 test_audit_boundary。"""
+_held/kill 路径同步清 hold/monitor 常驻。CONFIG_FILE 隔离在本模块自己的临时目录。
+（原先还有一条「hold 中被杀要补一次回合结算审计」，审计 2026-12-07 随三角色退役，
+改成验证「hold 中被杀同样清 hold 并同步档案」。）"""
 import os
 import sys
 import tempfile
@@ -13,12 +15,9 @@ sys.path.insert(0, ROOT)
 import src.app_state as _st   # noqa: E402
 _TMP = tempfile.mkdtemp(prefix="bg_hold_test_")
 _st.CONFIG_FILE = os.path.join(_TMP, "config.json")
-os.environ.setdefault("HARNESS_AGENTS_DIR", _TMP)
 import json as _json
 with open(_st.CONFIG_FILE, "w", encoding="utf-8") as _f:
-    _json.dump({"harness_roles": {"design_max_lines": 150,
-                                  "l1_max_lines": 100,
-                                  "l2_max_lines": 250}}, _f)
+    _json.dump({}, _f)
 
 from src.harness.session import HarnessSession   # noqa: E402
 
@@ -26,13 +25,6 @@ from src.harness.session import HarnessSession   # noqa: E402
 def _mk_session():
     s = HarnessSession.__new__(HarnessSession)
     s.sid = "t"
-    s._audit = {"lines": 0, "files": [], "designer": False,
-                "designFired": False, "reviewer": False, "rev_at": 0,
-                "fired_at": 0, "streak": 0, "ids": {}, "pending": {}}
-    s._audit_lock = __import__("threading").Lock()
-    s._audit_state = lambda: ("auto", (100, 200, 250), False)
-    s._audit_card = lambda text: None
-    s._audit_send = lambda text: None
     s.emit = lambda o: None
     s._bg_tasks = {}
     s._held = False
@@ -41,38 +33,31 @@ def _mk_session():
     return s
 
 
-def _tally_task(s, tid, subagent_type="designer", bg=True):
-    """模拟主链 Task 派发事件入审计账。"""
-    s._audit_tally({"message": {"content": [
-        {"type": "tool_use", "id": tid, "name": "Task",
-         "input": {"subagent_type": subagent_type, "prompt": "x"}}]}})
-
-
-def test_hold_keeps_busy_and_defers_settle():
-    """P3/P4（复核R3 改真实调用）：源码绊网验证 reader hold 行为——
-    ①hold 分支 busy 维持与 _held 置位；②中间 result 不落 busy（hold 守卫
-    在 turn_complete 之前）；③settle/turn_end 只在真收尾分支。"""
+def test_hold_keeps_busy_and_defers_the_end():
+    """源码绊网验证 reader hold 行为——①hold 分支 busy 维持与 _held 置位；
+    ②中间 result 不落 busy、不收回合（hold 守卫在 turn_complete 之前）；
+    ③收尾只在真收尾分支：turn_complete → 清 _held → turn_end。"""
     src = open(os.path.join(ROOT, "src", "harness", "session.py"),
-               encoding="utf-8").read()
+               encoding="utf-8-sig").read()
     # ①hold 分支：立 _held + busy 维持 True（同 _busy_lock 临界）
     h = src.index('if typ == "result" and _hold_now:')
     hold_seg = src[h:src.index('"turn_complete"', h)]
     assert "self._held = True" in hold_seg
     assert "self.busy = True" in hold_seg
-    # ②中间 result 分支不得出现 settle/turn_end（defer 语义）
-    assert "_audit_settle" not in hold_seg and "_turn_end()" not in hold_seg
-    # ③真收尾分支：turn_complete → 清 _held → settle → turn_end 顺序
+    # ②中间 result 分支不得收回合（defer 语义）
+    assert "_turn_end()" not in hold_seg
+    # ③真收尾分支：turn_complete → 清 _held → turn_end 顺序
     t = src.index('"turn_complete"', h)
     tail_seg = src[t:t + 800]
     assert "self._held = False" in tail_seg
-    assert tail_seg.index('_audit_settle("result")') < tail_seg.index("self._turn_end()")
+    assert tail_seg.index("self._held = False") < tail_seg.index("self._turn_end()")
     print("hold defer PASS")
 
 
 def test_real_tail_clears_held():
     """P2 回归：真收尾分支必须清 _held（防幽灵释放）——直读源码断言。"""
     src = open(os.path.join(ROOT, "src", "harness", "session.py"),
-               encoding="utf-8").read()
+               encoding="utf-8-sig").read()
     h = src.index('if typ == "result" and not _hold_now:')
     seg = src[h:src.index("self._turn_end()", h)]
     assert "self._held = False" in seg, "真收尾未清 _held（幽灵释放回归）"
@@ -80,22 +65,21 @@ def test_real_tail_clears_held():
     print("tail clears held PASS")
 
 
-def test_kill_settles_exit_when_held():
-    """P5：hold 中 bg_in_flight_clear → 补 _audit_settle("exit")（警示不续发）。"""
+def test_kill_drops_the_hold_even_while_held():
+    """hold 中进程被杀：held 落、登记表清、档案同步（否则重启后 repair 会多补一条
+    turn_complete）；不在 hold 时 clear 不动档案。"""
     s = _mk_session()
     s._held = True
-    settled = []
-    s._audit_settle = lambda reason: settled.append(reason)
+    s.synced = []
+    s.sync_meta = lambda: s.synced.append(1)
     s.bg_in_flight_clear()
-    assert settled == ["exit"], settled
-    assert s._bg_tasks == {} and s._held is False
-    # 非 hold 时 clear 不触发结算
+    assert s._bg_tasks == {} and s._held is False and s.synced == [1]
     s2 = _mk_session()
-    settled2 = []
-    s2._audit_settle = lambda reason: settled2.append(reason)
+    s2.synced = []
+    s2.sync_meta = lambda: s2.synced.append(1)
     s2.bg_in_flight_clear()
-    assert settled2 == []
-    print("kill exit settle PASS")
+    assert s2.synced == []
+    print("kill drops hold PASS")
 
 
 def test_monitor_thread_persistent():
@@ -151,7 +135,7 @@ def test_bg_shell_registered_for_ui():
     s.emit = lambda o: events.append(o)
     s._bg_monitor_ensure = lambda: None
     # tool_use 先到（真源：description/command 在这里，task_started 帧没有）
-    s._audit_tally({"message": {"content": [
+    s._tool_track({"message": {"content": [
         {"type": "tool_use", "id": "bs1", "name": "Bash",
          "input": {"command": "ping 1.2.3.4", "description": "盯网络",
                    "run_in_background": True}}]}})
@@ -194,7 +178,6 @@ def test_bg_shells_cleared_when_process_dies():
                             "cmd": "ping 1.2.3.4"}}
     s._bg_tool_desc = {"bs1": {"desc": "盯网络", "cmd": "ping 1.2.3.4"}}
     s.sync_meta = lambda: None
-    s._audit_settle = lambda reason: None
     s.bg_in_flight_clear()
     assert s._bg_shells == {}, "进程死了后台命令还挂着 = 谎报在跑"
     assert s._bg_tool_desc == {}, "摘要缓存也应一并清（防跨进程残留）"
@@ -216,7 +199,7 @@ def test_bg_shell_desc_backfilled_when_tool_use_arrives_late():
                          "subagent_type": "", "is_backgrounded": True})
     assert s._bg_shells["bs9"]["desc"] == ""
     # tool_use 迟到 —— 应回填
-    s._audit_tally({"message": {"content": [
+    s._tool_track({"message": {"content": [
         {"type": "tool_use", "id": "bs9", "name": "Bash",
          "input": {"command": "rsync -a x y", "description": "同步目录",
                    "run_in_background": True}}]}})
@@ -244,7 +227,6 @@ def test_stale_hold_repair():
         s._turn_id = turn_id
         s._held = held
         s._busy_lock = _th.RLock()
-        s._audit_settle = lambda reason: None
         s._turn_end = lambda: None
         s.emitted = []
         s.emit = lambda o: s.emitted.append(o.get("kind"))
@@ -298,7 +280,7 @@ def test_stale_hold_repair():
 if __name__ == "__main__":
     for f in (test_hold_keeps_busy_and_defers_settle,
               test_real_tail_clears_held,
-              test_kill_settles_exit_when_held,
+              test_kill_drops_the_hold_even_while_held,
               test_monitor_thread_persistent,
               test_bg_shell_not_registered,
               test_bg_shell_registered_for_ui,

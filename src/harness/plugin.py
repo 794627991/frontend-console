@@ -34,9 +34,8 @@ from src.core.plugin import Plugin
 #   lifecycle         - 会话的建立/回收（内网域的机器人）
 #   session           - HarnessSession（内网域的机器人）
 #   meta              - 会话元数据（editor/file_tree 取历史 cwd）
-#   roles             - 角色与模型档位
 #   routes            - harness_bp
-#   ask_mcp / vision_mcp / audit_hook - main.py 的三个子进程入口
+#   ask_mcp / vision_mcp - main.py 的两个子进程入口
 #   subagent_watch    - worker_app 启动期拉起
 #   skills_repo       - 技能仓库：路由在 server.py，**主进程侧**按需加载
 #   snip              - 截图：main.py 的 --snip-grab 分派，**主进程侧**
@@ -50,12 +49,13 @@ from src.core.plugin import Plugin
 #   mcp_server        - main.py 的 --mcp 入口、server 的工具清单
 # devtools_cdp 不对外导出：调用方白名单只放 ai_browser（铁律：禁止裸连 CDP），
 # 两者必须留在同一目录（闸门按同目录文件 + 模块名末段判）。
-# 其余（askmcp / audit / bridges / models / transcript / vision / v4feed /
-# v4hub / v4proto / subagent_projection / subagent_readmodel）为域内私有实现。
+# 其余（askmcp / bridges / models / transcript / vision / v4feed /
+# v4hub / v4proto / subagent_projection / subagent_readmodel / team_routes /
+# team 子包）为域内私有实现。
 EXPORTS = (
-    "ai_browser", "ask_mcp", "audit_hook", "claude_conn", "claude_default",
+    "ai_browser", "ask_mcp", "claude_conn", "claude_default",
     "claude_sessions", "claude_setup", "consts", "lifecycle", "mcp_server", "meta",
-    "roles", "routes", "session", "skills_repo", "snip", "subagent_watch",
+    "routes", "session", "skills_repo", "snip", "subagent_watch",
     "version", "vision_mcp",
 )
 
@@ -63,7 +63,10 @@ PLUGINS = [
     Plugin(
         name="harness",
         title="Claude Harness 会话",
-        blueprints=("src.harness.routes:harness_bp",),
+        # team_routes（Agent Teams 的工具后端、面板数据、团队开关）紧跟 harness_bp：
+        # 它是会话引擎的一部分，跑在同一个 worker 里
+        blueprints=("src.harness.routes:harness_bp",
+                    "src.harness.team_routes:team_bp"),
         # session.py 顶层 import eventlog：会话日志是会话引擎的基座，缺了它本插件
         # 整个导入不了。声明出来，eventlog 目录不在时由 registry 记「依赖缺失」并
         # 级联跳过依赖它的可选域（它 requires harness），而不是裸 ImportError

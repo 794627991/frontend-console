@@ -6,10 +6,13 @@ Claude Code 在 `-p`（headless）下把 AskUserQuestion / ExitPlanMode 从工�
 interaction; no prompt available in headless mode"。所以 harness 会话里的
 「给你几个选项、你选一个」这条路必须自己铺。
 
-铺法：用 --mcp-config 注册本文件为 MCP server，它只暴露一个工具
-`ask_user`。模型调用它 → 本进程向工具后端的 /api/harness/ask/reply 长轮询
-等用户作答 → 前端把选项渲染成可点卡片 → 用户点选提交 → 后端唤醒这里 →
-把答案作为工具返回值交回模型。模型看到的就是一次普通的工具调用结果。
+铺法：用 --mcp-config 注册本文件为 MCP server，提供工具 `ask_user`。模型调用它
+→ 本进程向工具后端的 /api/harness/ask/reply 长轮询等用户作答 → 前端把选项渲染
+成可点卡片 → 用户点选提交 → 后端唤醒这里 → 把答案作为工具返回值交回模型。
+模型看到的就是一次普通的工具调用结果。
+
+本 server 还带着 Agent Teams 的团队工具（mcp__harness__team_*，定义与分派在
+team/mcp.py）：它们与 ask_user 一样是「本会话 → 后端」的桥，放一起省一个进程。
 
 为什么是「长轮询」而不是「挂起后由后端主动唤醒」：本进程与后端是两个进程，
 MCP 协议又只有 stdin/stdout 一条同步通道（tools/call 必须就地返回结果），
@@ -21,6 +24,7 @@ MCP 协议又只有 stdin/stdout 一条同步通道（tools/call 必须就地返
 定位到是哪个 harness 会话在问。
 """
 import json
+import logging
 import os
 import sys
 import time
@@ -28,6 +32,7 @@ import urllib.error
 import urllib.request
 
 from src import app_state as _st
+log = logging.getLogger(__name__)
 ENDPOINT_FILE = os.path.join(_st.HOME_DIR, "endpoint.json")
 
 # 后端地址与 sid：env 优先（--mcp-config 注入），endpoint.json 兜底
@@ -36,6 +41,15 @@ URL_OVERRIDE = (os.environ.get("HARNESS_BACKEND") or "").strip()
 # 会话权限模式（confirm=变更前确认）：超时文案按模式区分——confirm 下
 # 未获确认不得引导模型自行执行写操作，否则权限模式形同虚设
 PERM = (os.environ.get("HARNESS_PERM") or "auto").strip()
+
+# Agent Teams（2026-12-03 用户令：三角色整体换成 Agent Teams）：团队工具挂在本
+# server 里，不另起进程（原因见 team/mcp.py）。HARNESS_TEAM_ROLE 由 --mcp-config
+# 注入：lead = 团队负责人的会话（列负责人版工具），member = 团队成员的会话（列
+# 成员版），没开团队 / 识图后台会话不写。这里只决定列哪些工具，鉴权在后端按会话 sid 做。
+# HARNESS_ASK=0：成员会话不提供 ask_user——用户看不到成员的输出，成员有要问的
+# 写进 team_report 由负责人转达。
+TEAM_ROLE = (os.environ.get("HARNESS_TEAM_ROLE") or "").strip()
+ASK_ON = (os.environ.get("HARNESS_ASK") or "1").strip() != "0"
 
 # 单次提问的最长等待（秒）。超过则返回「用户未作答」让模型自行决定，
 # 不把整轮回复永久挂死。
@@ -252,6 +266,34 @@ _TOOLS = [{
 }]
 
 
+def _tools():
+    """本次会话能用的工具：ask_user（成员会话不带）+ 团队工具（按角色）。
+    团队模块延迟导入——本文件顶层只有标准库与 app_state，起得越轻越好。"""
+    tools = list(_TOOLS) if ASK_ON else []
+    if TEAM_ROLE:
+        from .team import mcp as _team_mcp
+        tools += _team_mcp.tools_for(TEAM_ROLE)
+    return tools
+
+
+def _call(name, args):
+    """分发一次工具调用，返回给模型的 result。未知工具名给 is_error。"""
+    if name == "ask_user":
+        if not ASK_ON:
+            return _result("未知工具", is_error=True)
+        try:
+            return _ask(args)
+        except Exception as e:
+            return _result("提问失败：%s" % e, is_error=True)
+    try:
+        from .team import mcp as _team_mcp
+        if not TEAM_ROLE or name not in _team_mcp.tool_names(TEAM_ROLE):
+            return _result("未知工具", is_error=True)
+        return _team_mcp.call(name, args, SID, _post)
+    except Exception as e:
+        return _result("团队工具调用失败：%s" % e, is_error=True)
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -277,17 +319,16 @@ def main():
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "harness-ask", "version": "1.0.0"}}})
         elif method == "tools/list":
-            _send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": _TOOLS}})
+            try:
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": _tools()}})
+            except Exception as e:
+                # 团队模块导入失败不能把 ask_user 一起带没：退回只报提问工具
+                log.error("团队工具加载失败，本次只提供 ask_user：%s", e)
+                _send({"jsonrpc": "2.0", "id": req_id,
+                       "result": {"tools": list(_TOOLS) if ASK_ON else []}})
         elif method == "tools/call":
             params = req.get("params") or {}
-            if params.get("name") != "ask_user":
-                _send({"jsonrpc": "2.0", "id": req_id,
-                       "result": _result("未知工具", is_error=True)})
-                continue
-            try:
-                res = _ask(params.get("arguments") or {})
-            except Exception as e:
-                res = _result("提问失败：%s" % e, is_error=True)
+            res = _call(str(params.get("name") or ""), params.get("arguments") or {})
             _send({"jsonrpc": "2.0", "id": req_id, "result": res})
         else:
             _send({"jsonrpc": "2.0", "id": req_id, "result": {}})

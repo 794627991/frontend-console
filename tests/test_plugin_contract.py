@@ -200,9 +200,11 @@ def test_worker_app_mounts_worker_plugins_in_the_original_order():
     assert not ({"tftp", "httpfile", "web_proxy", "vcs", "ai_browser", "downloads",
                  "doc_api", "editor", "resources", "assoc"} & set(app.blueprints))
     # 蓝图顺序与改造前逐项一致（order=0 的 harness 最先；usage 在 proxy 之后——
-    # usage 导入期 monkeypatch proxy_core，数据面须先就位；lanzi 在 harness 之后）
+    # usage 导入期 monkeypatch proxy_core，数据面须先就位；lanzi 在 harness 之后）。
+    # harness_team 是 harness 插件的第二个蓝图（Agent Teams 的工具后端，2026-12-07），
+    # 紧跟 harness_bp
     assert [bp.name for bp in app.iter_blueprints()] == [
-        "harness", "proxy", "proxy_usage", "claude_default", "lanzi"]
+        "harness", "harness_team", "proxy", "proxy_usage", "claude_default", "lanzi"]
     # 审计 P2-F 守卫：验证 proxy_usage 的导入期 monkeypatch 在插件化挂载后真实生效
     from src.net import proxy_core
     assert proxy_core.Stats.req_success.__name__ == "_record_success", (

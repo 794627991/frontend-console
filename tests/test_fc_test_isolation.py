@@ -53,7 +53,7 @@ def test_isolation_reports_its_own_locations():
     iso = os.environ.get("FC_STATE_DIR")
     assert iso, "测试自隔离未生效（FC_STATE_DIR 为空）——拒绝运行"
     # config 的家：认两种合法位置——沙箱里，或测试落盘根里。别的测试会在导入期把
-    # 它改到自己建的临时目录（tests/test_audit_boundary.py 就是，改走后不恢复）；
+    # 它改到自己建的临时目录（tests/test_bg_hold.py 就是，改走后不恢复）；
     # 显式设过 FC_STATE_DIR 的运行方式下，沙箱本身也不在落盘根里。工具目录的
     # data\config.json（真实配置）两种都不是。
     cfg_ok = st._fc_under(st.CONFIG_FILE, iso) or st._fc_under(st.CONFIG_FILE, root)

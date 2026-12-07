@@ -824,8 +824,8 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
     <div class="mn-grid">
       <div class="mn-card"><b>调试工具全家桶</b>串口 · SSH · Telnet · TFTP · HFS 文件服务，一个窗口全搞定</div>
       <div class="mn-card"><b>大文件友好</b>1GB+ 级日志阅读器（缩放虚拟列表，再大也不卡）、文本编辑器、二进制查看、文件对比、程序员计算器</div>
-      <div class="mn-card"><b>Claude AI 深度集成</b>AI 会话多开并行、子代理全程实况跟随、任务/审计/复盘体系，AI 直接帮你操作和排查</div>
-      <div class="mn-card"><b>三角色智能体（可分配模型）</b>轻/中/重三档形态，主会话 / 设计者 / 审计者三槽模型各自分配，审计模式与分级线可调</div>
+      <div class="mn-card"><b>Claude AI 深度集成</b>AI 会话多开并行、子代理全程实况跟随、Agent Teams 团队任务管理面板，AI 直接帮你操作和排查</div>
+      <div class="mn-card"><b>Agent Teams 团队协作</b>负责人会话在共享任务板上派活，每个成员是独立会话（实施 / 设计 / 审核 / 探查四种原型），任务板与成员进度实时可见</div>
       <div class="mn-card"><b>内置 MCP 识图</b>截图发给 AI 即懂——真多模态模型直读，其余自动走内置识图通道，面板一键配置</div>
       <div class="mn-card"><b>稳定性基建</b>请求看门狗（超时自动打断+留证）、SSE 断线水位续传、会话恢复、热更新带备份回退</div>
     </div>
@@ -874,28 +874,34 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
       <b>用法：</b>把截图拖进会话输入框（或粘贴），AI 直接分析图内内容。</p>
     </div>
     <div class="mn-step">
-      <div class="mn-step-t"><b>3.</b> 配置三角色 —— AI 分身帮你干活</div>
+      <div class="mn-step-t"><b>3.</b> 用 Agent Teams 派活 —— 一群 AI 帮你干活</div>
       <svg class="mn-svg" viewBox="0 0 720 110" xmlns="http://www.w3.org/2000/svg">
-        <rect x="10" y="10" width="200" height="40" rx="8" fill="none" stroke="#4f8fff" stroke-width="1.5"/>
-        <text x="110" y="35" text-anchor="middle" fill="currentColor" font-size="12">主会话（调度+干活）· 模型槽 A</text>
-        <rect x="10" y="60" width="200" height="40" rx="8" fill="none" stroke="#8957e5" stroke-width="1.5"/>
-        <text x="110" y="85" text-anchor="middle" fill="currentColor" font-size="12">设计者（出方案）· 模型槽 B</text>
-        <rect x="510" y="35" width="200" height="40" rx="8" fill="none" stroke="#3fb950" stroke-width="1.5"/>
-        <text x="610" y="60" text-anchor="middle" fill="currentColor" font-size="12">审计者（复核把关）· 模型槽 C</text>
-        <path d="M 215 55 C 350 55 400 55 505 55" stroke="#8899aa" stroke-width="1.2" fill="none" stroke-dasharray="5 4"/>
-        <path d="M 215 80 C 350 90 420 70 505 60" stroke="#8899aa" stroke-width="1.2" fill="none" stroke-dasharray="5 4"/>
-        <text x="360" y="45" text-anchor="middle" fill="#8899aa" font-size="11">派出任务</text>
-        <text x="360" y="95" text-anchor="middle" fill="#8899aa" font-size="11">回报结论</text>
+        <rect x="10" y="35" width="170" height="40" rx="8" fill="none" stroke="#4f8fff" stroke-width="1.5"/>
+        <text x="95" y="60" text-anchor="middle" fill="currentColor" font-size="12">负责人会话（派活 · 汇总）</text>
+        <path d="M 185 50 H 243" stroke="#8899aa" stroke-width="1.2" stroke-dasharray="5 4"/>
+        <path d="M 243 62 H 185" stroke="#8899aa" stroke-width="1.2" stroke-dasharray="5 4"/>
+        <rect x="250" y="35" width="140" height="40" rx="8" fill="none" stroke="#8957e5" stroke-width="1.5"/>
+        <text x="320" y="60" text-anchor="middle" fill="currentColor" font-size="12">共享任务板</text>
+        <path d="M 395 48 C 420 30 420 20 443 20" stroke="#8899aa" stroke-width="1.2" fill="none" stroke-dasharray="5 4"/>
+        <path d="M 395 55 H 443" stroke="#8899aa" stroke-width="1.2" fill="none" stroke-dasharray="5 4"/>
+        <path d="M 395 62 C 420 80 420 90 443 92" stroke="#8899aa" stroke-width="1.2" fill="none" stroke-dasharray="5 4"/>
+        <rect x="450" y="6" width="260" height="28" rx="8" fill="none" stroke="#4f8fff" stroke-width="1.2"/>
+        <text x="580" y="25" text-anchor="middle" fill="currentColor" font-size="12">实施者（改代码 · 跑验证）</text>
+        <rect x="450" y="41" width="260" height="28" rx="8" fill="none" stroke="#8957e5" stroke-width="1.2"/>
+        <text x="580" y="60" text-anchor="middle" fill="currentColor" font-size="12">设计者（只出方案，不动代码）</text>
+        <rect x="450" y="76" width="260" height="28" rx="8" fill="none" stroke="#3fb950" stroke-width="1.2"/>
+        <text x="580" y="95" text-anchor="middle" fill="currentColor" font-size="12">审核者（只读，PASS / FAIL）</text>
       </svg>
-      <p><b>怎么配：</b>工具页点 <b>三角色</b> 按钮 →<br>
-      ① 打开「<b>启用三角色</b>」开关；<br>
-      ② 三档模型槽各自下拉分配：<b>主会话模型</b>（调度与干活）/ <b>设计者</b>（出方案，可配强模型）/ <b>审计者</b>（复核把关，可配快模型省钱）——<b>三个槽可以用不同模型</b>；<br>
-      ③ 审计模式与分级线可调（直改多少行触发审计由你定）；<br>
-      ④ 点「保存」——<b>下条消息热更生效，无需重启</b>。<br>
-      <b>效果：</b>之后派任务时 AI 自动分工——设计者出方案、执行者落地、审计者复核打回，全程在窗格里实时可见，各角色干完自动汇报。</p>
+      <p><b>怎么用：</b>不用配置，默认开着——在会话里对 AI 说「组个团队，把这件事拆开做」就行。<br>
+      ① 负责人会话（你直接对话的这个）在<b>共享任务板</b>上建任务、派成员；<br>
+      ② 每个成员是一个<b>独立会话</b>，四种原型可选：<b>实施者</b>（改代码、跑验证）/ <b>设计者</b>（只出方案）/ <b>审核者</b>（只读，结论 PASS 或 FAIL）/ <b>探查者</b>（只读查代码与文档）；<br>
+      ③ 成员各自认领、干活、汇报，做完的活可以派审核者把关，负责人等结果、汇总答复你；<br>
+      ④ 点标题栏里的成员名就能切到那个成员的会话看它在干什么；右侧「<b>任务管理</b>」面板看任务板、成员与后台命令。<br>
+      <b>子代理模型：</b>工具页左下角「<b>子代理模型</b>」可以指定小探查类子代理用哪个模型（每个 API 方案一份，留空跟随主会话）；团队成员默认跟随负责人，派发时可单独指定。<br>
+      <b>成员上限：</b>同时在干活的成员最多 6 个。团队开关在输入卡上，关掉后这个会话回到单干。</p>
     </div>
     <div class="mn-sec"><b>提示</b></div>
-    <p class="mn-tip">识图与三角色均支持按 API 方案独立配置（切方案各配各的）；所有配置即改即生效，无需重启。</p>
+    <p class="mn-tip">识图与子代理模型均支持按 API 方案独立配置（切方案各配各的）；识图配置即改即生效，子代理模型从下条消息起生效，都无需重启。</p>
   </div>
 </div>
 <script>

@@ -48,7 +48,7 @@ def _capability_table(capability_table):
 
 @pytest.fixture(autouse=True)
 def _own_config(tmp_path, monkeypatch):
-    """本文件用自己的 config.json：同步快照会经它读识图 / 三角色两节，不碰别人的。"""
+    """本文件用自己的 config.json：同步快照会经它读识图 / 子代理模型两节，不碰别人的。"""
     from src import app_state as st
     cfg = tmp_path / "config.json"
     cfg.write_text("{}", encoding="utf-8")

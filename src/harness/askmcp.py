@@ -13,7 +13,7 @@ from .vision import _vision_load
 # ---- from claude_harness.py:808 (_ask_mcp_cfg_path) ----
 
 
-def _ask_mcp_cfg_path(sid, perm="auto", include_vision=True):
+def _ask_mcp_cfg_path(sid, perm="auto", include_vision=True, team_role=None):
     """写本会话的 --mcp-config 文件（内容极小，每次 start 覆写）。
 
     perm：会话权限模式（auto/confirm），经 HARNESS_PERM 传给 ask_user MCP。
@@ -21,6 +21,10 @@ def _ask_mcp_cfg_path(sid, perm="auto", include_vision=True):
     v3.5.36（用户拍板「多模态模型 MCP 直接不启用」）：主会话模型判定为
     多模态（inline 直读）时传 False，analyze_image 工具从工具列表彻底消失
     （比不预授权更干净——模型连尝试入口都没有）；非多模态默认 True。
+    team_role（Agent Teams）：给了就带上团队工具——"lead" 是团队负责人的会话，
+    "member" 是团队成员的会话；None = 没开团队 / 识图后台会话，不带。
+    成员会话不提供 ask_user（HARNESS_ASK=0）：用户看不到成员的输出，成员有
+    要问的写进 team_report 由负责人转达。
     路径用正斜杠：cmd.exe shim 会吞反斜杠转义，JSON 里带 \\ 的 Windows 路径
     经 shim 传递后解析失败（实测 --mcp-config 内联 JSON 会被引号处理吃掉）。
     """
@@ -55,10 +59,15 @@ def _ask_mcp_cfg_path(sid, perm="auto", include_vision=True):
     # 做兜底——同名会被网关遮蔽成影子工具（实测），改名后网关失败时模型
     # 才真正有第二条路可走。随识图开关门控（与引导词开关同步）。
     # PYTHONIOENCODING 防 GBK 控制台下中文工具描述乱码。
+    ask_env = {"HARNESS_SID": sid, "HARNESS_PERM": perm}
+    if team_role in ("lead", "member"):
+        ask_env["HARNESS_TEAM_ROLE"] = team_role
+        if team_role == "member":
+            ask_env["HARNESS_ASK"] = "0"
     servers = {"harness": {
         "command": ask_cmd,
         "args": ask_args,
-        "env": dict({"HARNESS_SID": sid, "HARNESS_PERM": perm},
+        "env": dict(ask_env,
                     **({"PYTHONPATH": _pyroot} if _pyroot else {})),
     }}
     if include_vision and _vision_load()["enabled"]:
@@ -78,3 +87,12 @@ def _ask_mcp_cfg_path(sid, perm="auto", include_vision=True):
     except Exception:
         return None
     return p.replace("\\", "/")
+
+
+def team_tool_names(role):
+    """某个角色能用的团队工具名（不带 mcp__harness__ 前缀）。给调用方拼
+    --allowedTools 用——预授权必须列全名，所以清单从这里出，不手抄。"""
+    if role not in ("lead", "member"):
+        return []
+    from .team import mcp as _team_mcp
+    return _team_mcp.tool_names(role)

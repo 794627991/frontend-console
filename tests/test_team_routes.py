@@ -1,0 +1,1400 @@
+# -*- coding: utf-8 -*-
+"""Agent Teams 的接口层：/api/harness/team/*（工具后端、面板数据、开关）与删会话的级联。
+
+不起任何进程、不发任何消息：会话对象是替身（记下对它做的每件事），拉起成员时
+HarnessSession 换成返回替身的工厂。任务板落在 pytest 的临时目录（测试身份下是
+工程内 .temp）。拨时钟只换模块里取时间的那一个名字、睡眠走 conftest 的 own_sleep
+——进程级的 time 不动（它会让常驻线程空转，2026-12-07 这么失控过一次）。钉住：
+
+  · 身份：请求里的 sid 是谁——负责人、哪个成员、还是谁都不是；成员的身份要与板上
+    登记对得上；负责人关了团队，成员的工具跟着失效；工具清单按角色挡（服务端再挡一次）
+  · 八个动作经 HTTP 走得通，「没给」的字段不当成给了空
+  · 成员动了之后负责人怎么知道：在等（poll）→ 不投递；在忙 → 并进收件箱；空闲 →
+    直接发一条机器消息
+  · poll：成员的事件立刻回、负责人自己的不算、等不到如实回 timeout、撤标记与最后一次
+    读板的先后（两条路的交界上不丢事件）
+  · team_spawn：登记、拉起、指派、首条说明；任何一步失败都撤回前面留下的东西
+  · team_send、面板数据、开关（在跑的成员要先确认）、删会话的级联、会话列表
+"""
+import json
+import os
+import sys
+import threading
+import time
+import types
+
+import pytest
+from flask import Flask
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from src.harness import claude_default as CD                # noqa: E402
+from src.harness import meta as META                        # noqa: E402
+from src.harness import routes as RT                        # noqa: E402
+from src.harness import session as SM                       # noqa: E402
+from src.harness import team_routes as TR                   # noqa: E402
+from src.harness.team import service as SVC                 # noqa: E402
+from src.harness.team import store as ST                    # noqa: E402
+
+LEAD_SID, MEM_SID = "lead-session-0001", "member-session-01"
+MEM2 = "member-session-02"
+BASE = "/api/harness/team"
+LEAD = {"sid": LEAD_SID, "lead": True}
+NOTE = SM.TEAM_NOTE_PREFIX
+
+
+class FakeSession:
+    """会话替身：只有 team_routes 会摸到的那些属性，方法都记账。"""
+
+    def __init__(self, sid, **kw):
+        self.sid = sid
+        self.team = kw.get("team", True)
+        self.team_root = kw.get("team_root")
+        self.team_name = kw.get("team_name")
+        self.team_archetype = kw.get("team_archetype")
+        self.is_vision = kw.get("is_vision", False)
+        self._closed = False
+        self.alive = kw.get("alive", True)
+        self.busy = kw.get("busy", False)
+        self.busy_since = 111 if self.busy else None
+        self.model = kw.get("model", "glm-5.3")
+        self.conn = kw.get("conn")
+        self.live_model = None
+        self.title = kw.get("title", "")
+        self.cwd = kw.get("cwd", "D:/work/proj")
+        self.permission = kw.get("permission", "auto")
+        self.think = kw.get("think")
+        self.scheme = "默认"
+        self.last_active = kw.get("last_active", 0)
+        self._bg_shells = dict(kw.get("bg_shells") or {})
+        self.ctx_used_live = kw.get("ctx_used_live", 0)
+        self._tool = kw.get("tool")
+        self.machine, self.inbox, self.sent = [], [], []
+        self.killed, self.revives, self.starts = [], [], 0
+        self.send_ok, self.send_err = kw.get("send_ok", True), kw.get(
+            "send_err", "claude 正在回复中，请稍候")
+        self.revive_ok = kw.get("revive_ok", True)
+        self.start_error = kw.get("start_error")
+        self._start_lock = threading.RLock()
+
+    def start(self):
+        self.starts += 1
+        if self.start_error is not None:
+            raise self.start_error
+        self.alive = True
+
+    def tool_now(self):
+        return dict(self._tool) if self._tool else None
+
+    def queue_machine(self, text, key="team"):
+        self.machine.append((text, key))
+        return "m%d" % len(self.machine)
+
+    def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
+                    machine=False, key=None):
+        self.inbox.append(text)
+        return "u%d" % len(self.inbox)
+
+    def send_message(self, text, image_paths=None, file_paths=None, boundary=True,
+                     cmd=None, skip_capacity=False):
+        self.sent.append((text, boundary))
+        if not self.send_ok:
+            return False, self.send_err
+        self.busy, self.busy_since = True, 222
+        return True, None
+
+    def kill_proc(self, quiet=False):
+        self.killed.append(quiet)
+        self.alive, self.busy = False, False
+
+    def revive_if_dead(self, fresh=False):
+        self.revives.append(fresh)
+        if self.revive_ok:
+            self.alive = True
+        return self.revive_ok
+
+    def sync_meta(self):
+        pass
+
+    def close(self):
+        self._closed = True
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    """板目录、会话表、模块级的几个表、窗口读数、建会话的入口都换成测试自己的。"""
+    box = types.SimpleNamespace(sids=[], made=[])
+    monkeypatch.setattr(ST, "board_dir", lambda: str(tmp_path / "team"))
+    monkeypatch.setattr(TR, "_window_of", lambda s: 200000)
+    monkeypatch.setattr(TR, "POLL_SLEEP", 0.01)
+    monkeypatch.setattr(TR, "_waiting", {})
+    monkeypatch.setattr(TR, "_delivered", {})
+    monkeypatch.setattr(TR, "_win_cache", {})
+    monkeypatch.setattr(CD, "active_scheme_name", lambda: "默认")
+    # 会话档案只写这一个内存字典：meta / routes / session / lifecycle 四个模块绑的名字
+    # 指向同一个对象（与真实情况一致——sync_meta 写进去的，/sessions 读得出来）
+    store = {}
+    for mod in (META, RT, SM):
+        monkeypatch.setattr(mod, "_meta", store)
+        monkeypatch.setattr(mod, "_meta_load", lambda: None)
+        monkeypatch.setattr(mod, "_meta_save", lambda: None)
+    monkeypatch.setattr(RT, "_meta_tombstones", set())
+
+    def put(s):
+        with SM._sessions_lock:
+            SM._sessions[s.sid] = s
+        box.sids.append(s.sid)
+        return s
+
+    def make(sid, **kw):
+        s = FakeSession(sid, **kw)
+        box.made.append(s)
+        return s
+
+    box.make = make               # 个别用例会换成别的工厂
+    box.put = put
+    monkeypatch.setattr(TR, "HarnessSession", lambda sid, **kw: box.make(sid, **kw))
+    monkeypatch.setattr(TR, "_get_or_create", lambda sid: SM._sessions.get(sid))
+    yield box
+    with SM._sessions_lock:
+        for sid in box.sids + [m.sid for m in box.made]:
+            SM._sessions.pop(sid, None)
+
+
+@pytest.fixture
+def app(env):
+    app = Flask(__name__)
+    app.register_blueprint(TR.team_bp)
+    app.register_blueprint(RT.harness_bp)
+    app.config["TESTING"] = True
+    return app.test_client()
+
+
+def _post(c, path, **body):
+    return c.post(BASE + path, json=body).get_json()
+
+
+def _call(c, sid, tool, **args):
+    return c.post(BASE + "/call", json={"sid": sid, "tool": tool, "args": args}).get_json()
+
+
+def _lead(env, sid=LEAD_SID, **kw):
+    return env.put(FakeSession(sid, title="负责人的会话", **kw))
+
+
+def _member(env, sid=MEM_SID, name="worker#1", lead_sid=LEAD_SID, **kw):
+    """在负责人的板上登记一个成员，并放一个它的会话进会话表。"""
+    if SM._sessions.get(lead_sid) is None:
+        _lead(env, lead_sid)
+    SVC.add_member(lead_sid, {"sid": lead_sid, "lead": True}, sid, "worker", name)
+    return env.put(FakeSession(sid, team_root=lead_sid, team_name=name,
+                               team_archetype="worker", title=name, **kw))
+
+
+def _task(n=1, **kw):
+    """负责人建 n 个任务，返回 id 列表。kw 原样给每个任务（blocked_by 传列表的列表）。"""
+    out = []
+    for i in range(n):
+        blocked = kw["blocked_by"][i] if "blocked_by" in kw else None
+        r = SVC.create(LEAD_SID, LEAD, "任务%d" % (i + 1), "把这件事做完", blocked,
+                       kw.get("write_scopes"), kw.get("archetype"))
+        out.append(r["id"])
+    return out
+
+
+def _claim(c, sid, tid):
+    r = _call(c, sid, "team_task_update", task_id=tid, expected_revision=1, action="claim")
+    assert r["ok"], r
+    return r
+
+
+def _complete(c, sid, tid, result="做完了", revision=2):
+    return _call(c, sid, "team_task_update", task_id=tid, expected_revision=revision,
+                 action="complete", result=result)
+
+
+def _board(sid=LEAD_SID):
+    return ST.load(sid)
+
+
+def _sessions():
+    with SM._sessions_lock:
+        return dict(SM._sessions)
+
+
+def _code(r):
+    return (r.get("ok"), r.get("code"))
+
+
+# ================================================================ 身份
+
+@pytest.mark.parametrize("sid", ["", "no-such-session"])
+def test_a_sid_that_is_not_a_live_session_is_refused(env, app, sid):
+    assert _code(_call(app, sid, "team_task_list")) == (False, "TEAM_CALLER_UNKNOWN")
+    r = app.post(BASE + "/call", json={"tool": "team_task_list", "args": {}}).get_json()
+    assert _code(r) == (False, "TEAM_CALLER_UNKNOWN")
+
+
+def test_a_closed_session_is_refused(env, app):
+    _lead(env)._closed = True
+    assert _code(_call(app, LEAD_SID, "team_task_list")) == (False, "TEAM_CALLER_UNKNOWN")
+
+
+def test_a_session_with_the_team_off_cannot_use_team_tools(env, app):
+    _lead(env, team=False)
+    for tool in ("team_task_list", "team_task_create", "team_spawn"):
+        assert _code(_call(app, LEAD_SID, tool)) == (False, "TEAM_DISABLED"), tool
+
+
+def test_a_vision_session_is_never_a_team_member(env, app):
+    env.put(FakeSession("vision-1", is_vision=True, hidden=True, team_root=LEAD_SID))
+    assert _code(_call(app, "vision-1", "team_task_list")) == (False, "TEAM_DISABLED")
+
+
+def test_member_identity_comes_from_the_session_not_from_the_request(env, app):
+    """成员调工具不用报自己是谁：后端按会话对象认。参数里就算写了别的名字也没用。"""
+    _lead(env)
+    _member(env)
+    tid = _task()[0]
+    r = _call(app, MEM_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="claim", name="别人")
+    assert r["ok"] and r["owner"] == "worker#1"
+
+
+def test_a_member_whose_registration_does_not_match_is_refused(env, app):
+    """会话说自己是 worker#1，但板上登记的不是这个 sid → 拒。"""
+    _lead(env)
+    SVC.add_member(LEAD_SID, LEAD, "some-other-sid", "worker", "worker#1")
+    env.put(FakeSession(MEM_SID, team_root=LEAD_SID, team_name="worker#1"))
+    assert _code(_call(app, MEM_SID, "team_task_list")) == (False, "TEAM_MEMBER_NOT_FOUND")
+
+
+def test_a_session_with_a_root_but_no_name_is_not_a_member(env, app):
+    _lead(env)
+    env.put(FakeSession(MEM_SID, team_root=LEAD_SID, team_name=None))
+    assert _code(_call(app, MEM_SID, "team_task_list")) == (False, "TEAM_MEMBER_NOT_FOUND")
+
+
+def test_members_lose_their_tools_when_the_lead_switches_the_team_off(env, app):
+    _lead(env, team=False)
+    _member(env)
+    assert _code(_call(app, MEM_SID, "team_task_list")) == (False, "TEAM_DISABLED")
+    assert _code(_call(app, MEM_SID, "team_report", task_id="task-1", text="x"))[1] == "TEAM_DISABLED"
+
+
+def test_lead_team_switch_is_read_from_the_meta_when_the_lead_is_not_in_memory(env, app):
+    _member(env)
+    with SM._sessions_lock:
+        SM._sessions.pop(LEAD_SID)
+    META._meta[LEAD_SID] = {"sid": LEAD_SID, "team": False}
+    assert _code(_call(app, MEM_SID, "team_task_list"))[1] == "TEAM_DISABLED"
+    META._meta[LEAD_SID]["team"] = True
+    assert _call(app, MEM_SID, "team_task_list")["ok"]
+
+
+@pytest.mark.parametrize("sid, tool, code", [
+    (MEM_SID, "team_spawn", "TEAM_LEAD_REQUIRED"),
+    (MEM_SID, "team_send", "TEAM_LEAD_REQUIRED"),
+    (MEM_SID, "team_wait", "TEAM_LEAD_REQUIRED"),
+    (LEAD_SID, "team_report", "TEAM_TOOL_UNKNOWN"),
+    (LEAD_SID, "ask_user", "TEAM_TOOL_UNKNOWN"),
+    (LEAD_SID, "team_task_remove", "TEAM_TOOL_UNKNOWN"),
+    (LEAD_SID, "", "TEAM_TOOL_UNKNOWN"),
+])
+def test_tools_outside_the_roles_list_are_refused_by_the_server(env, app, sid, tool, code):
+    """server 端按角色裁剪 tools/list 只是省 token；真要挡在这儿。"""
+    _lead(env)
+    _member(env)
+    assert _code(_call(app, sid, tool)) == (False, code), (sid, tool)
+
+
+def test_a_member_cannot_reassign_even_through_the_update_tool(env, app):
+    _lead(env)
+    _member(env)
+    tid = _task()[0]
+    r = _call(app, MEM_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="reassign", owner="worker#1")
+    assert _code(r) == (False, "TEAM_LEAD_REQUIRED")
+    assert _board()["tasks"][0]["owner"] is None
+
+
+def test_a_non_object_args_is_treated_as_empty(env, app):
+    _lead(env)
+    r = app.post(BASE + "/call", json={"sid": LEAD_SID, "tool": "team_task_list",
+                                       "args": "不是对象"}).get_json()
+    assert r["ok"] and r["tasks"] == []
+
+
+def test_an_unexpected_crash_is_reported_as_an_error_result(env, app, monkeypatch):
+    _lead(env)
+
+    def _bad(*a, **k):
+        raise RuntimeError("板读不出来")
+
+    monkeypatch.setattr(SVC, "list_tasks", _bad)
+    r = _call(app, LEAD_SID, "team_task_list")
+    assert _code(r) == (False, "TEAM_INTERNAL") and "板读不出来" in r["err"]
+    assert "Traceback" not in json.dumps(r, ensure_ascii=False)
+
+
+# ================================================================ 八个动作经 HTTP
+
+def test_create_get_claim_complete_list_over_http(env, app):
+    lead = _lead(env)
+    _member(env, busy=True)            # 成员在干活：它调工具不影响负责人
+    r = _call(app, LEAD_SID, "team_task_create", subject="登录接口", description="补上登录",
+              write_scopes=["src\\api\\login.py"], archetype="worker")
+    assert r["ok"] and r["id"] == "task-1" and r["status"] == "pending" and r["revision"] == 1
+    assert r["write_scopes"] == ["src/api/login.py"] and r["archetype"] == "worker"
+    g = _call(app, LEAD_SID, "team_task_get", task_id="task-1")
+    assert g["ok"] and g["description"] == "补上登录"
+    assert _claim(app, MEM_SID, "task-1")["status"] == "in_progress"
+    lead.busy = False                  # 负责人空闲了
+    d = _complete(app, MEM_SID, "task-1", "做完了，自测通过")
+    assert d["ok"] and d["status"] == "completed" and d["result"] == "做完了，自测通过"
+    lst = _call(app, LEAD_SID, "team_task_list", status="completed")
+    assert [t["id"] for t in lst["tasks"]] == ["task-1"] and lst["unreviewed"] == 1
+    # 认领太轻不叫负责人；完成叫了——负责人空闲，直接发一条机器消息
+    assert lead.sent == [(NOTE + "worker#1 完成了任务 task-1：做完了，自测通过", False)]
+
+
+def test_fields_that_are_not_given_are_not_taken_as_given(env, app):
+    """建任务不给依赖 / 写范围 / 原型就是默认值；改任务没给的字段不动。"""
+    _lead(env)
+    r = _call(app, LEAD_SID, "team_task_create", subject="只给标题", description="说明")
+    assert r["ok"] and r["blocked_by"] == [] and r["write_scopes"] == []
+    assert r["archetype"] is None and r["result"] == "" and r["reports"] == []
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=1,
+              action="edit", subject="改了标题")
+    assert r["ok"] and r["subject"] == "改了标题" and r["description"] == "说明"
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=2,
+              action="edit")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT"), "edit 至少给一个字段"
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=3,
+              action="不存在的动作")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT")
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=3)
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT"), "不给 action 也不炸"
+    r = _call(app, LEAD_SID, "team_task_create", description="没有标题")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT")
+    assert _board()["tasks"][0]["subject"] == "改了标题", "板上只有那一次成功的改动"
+
+
+def test_stale_revision_carries_the_current_one_back(env, app):
+    _lead(env)
+    _task()
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=7,
+              action="edit", subject="x")
+    assert _code(r) == (False, "TEAM_TASK_STALE_REVISION")
+    assert r["data"] == {"task_id": "task-1", "current_revision": 1}
+
+
+def test_list_filters_are_passed_through(env, app):
+    _lead(env)
+    t1, t2 = _task(2)
+    _call(app, LEAD_SID, "team_task_update", task_id=t2, expected_revision=1,
+          action="reassign", owner="lead")
+    lst = lambda **kw: [t["id"] for t in _call(app, LEAD_SID, "team_task_list", **kw)["tasks"]]  # noqa: E731
+    assert lst(unowned=True) == [t1] and lst(owner="lead") == [t2]
+    assert lst(status="in_progress") == [t2]
+    assert lst(ready=True) == [t1], "就绪 = 待认领且依赖都完成了；进行中的不算"
+    p = _call(app, LEAD_SID, "team_task_list", limit=1)
+    assert [t["id"] for t in p["tasks"]] == [t1] and p["next_cursor"] == 1
+    assert [t["id"] for t in _call(app, LEAD_SID, "team_task_list", limit=1, cursor=1)["tasks"]] == [t2]
+    assert _code(_call(app, LEAD_SID, "team_task_list", owner="lead", unowned=True))[1] == (
+        "TEAM_INVALID_ARGUMENT")
+
+
+# ================================================================ 成员动了，负责人怎么知道
+
+def test_a_free_lead_gets_one_machine_message(env, app):
+    lead = _lead(env)
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1", "做完了，自测通过")["ok"]
+    assert lead.sent == [(NOTE + "worker#1 完成了任务 task-1：做完了，自测通过", False)]
+    assert lead.machine == [] and lead.inbox == []
+
+
+def test_a_busy_lead_gets_the_notes_folded_into_its_inbox(env, app):
+    lead = _lead(env, busy=True)
+    _member(env)
+    _task(2)
+    _claim(app, MEM_SID, "task-1")
+    _complete(app, MEM_SID, "task-1", "做完了")
+    _claim(app, MEM_SID, "task-2")
+    _complete(app, MEM_SID, "task-2", "也做完了")
+    assert lead.sent == [], "负责人在回复：不抢它的回合"
+    assert lead.machine == [("worker#1 完成了任务 task-1：做完了", "team"),
+                            ("worker#1 完成了任务 task-2：也做完了", "team")], \
+        "两次都并进收件箱（同 key 合并由会话做）"
+
+
+def test_nothing_is_delivered_while_the_lead_is_waiting_in_team_wait(env, app):
+    lead = _lead(env, busy=True)
+    _member(env)
+    _task()
+    with TR._wait_lock:
+        TR._waiting[LEAD_SID] = 1
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1")["ok"]
+    assert lead.sent == [] and lead.machine == [], "在等的人由 poll 自己看到"
+    with TR._wait_lock:
+        assert TR._waiting == {LEAD_SID: 1}, "别人挂着的标记不归这次调用清"
+
+
+def test_claiming_is_too_small_to_wake_the_lead(env, app):
+    lead = _lead(env)
+    _member(env)
+    _task()
+    assert _claim(app, MEM_SID, "task-1")["ok"]
+    assert lead.sent == []
+    assert [e["kind"] for e in _board()["events"]] == ["spawn", "create", "claim"], \
+        "但流水里有，等的人看得到"
+
+
+def test_a_member_creating_a_task_wakes_the_lead(env, app):
+    lead = _lead(env)
+    _member(env)
+    _task()
+    r = _call(app, MEM_SID, "team_task_create", subject="我拆出来的子任务", description="d")
+    assert r["ok"] and r["id"] == "task-2"
+    assert lead.sent == [(NOTE + "worker#1 新建了任务 task-2：我拆出来的子任务", False)]
+
+
+@pytest.mark.parametrize("action, args, expect", [
+    ("release", {}, "worker#1 把任务 task-1 放回了待认领：任务1"),
+    ("reopen", {}, "worker#1 重新打开了任务 task-1：任务1"),
+    ("edit", {"subject": "改名"}, "worker#1 改了任务 task-1：改名"),
+    ("set_dependencies", {"blocked_by": []}, "worker#1 改了任务 task-1 的依赖：任务1"),
+    ("delete", {}, "worker#1 删除了任务 task-1：任务1"),
+])
+def test_every_member_write_except_claim_wakes_the_lead(env, app, action, args, expect):
+    lead = _lead(env)
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    if action == "reopen":               # 已完成的任务才能重新打开
+        _complete(app, MEM_SID, "task-1", "x")
+        lead.sent.clear()
+        lead.busy = False                 # 上一次通知把负责人算作在回复：放它空闲
+    r = _call(app, MEM_SID, "team_task_update", task_id="task-1",
+              expected_revision=_board()["tasks"][0]["revision"], action=action, **args)
+    assert r["ok"], r
+    assert lead.sent == [(NOTE + expect, False)]
+
+
+def _review_pair(app):
+    """一个实施任务 + 一个指向它的审核任务；实施任务已由成员做完，审核任务可以认领了。"""
+    SVC.create(LEAD_SID, LEAD, "实现登录", "d")
+    SVC.create(LEAD_SID, LEAD, "审核登录实现", "d", ["task-1"], None, "reviewer")
+    _claim(app, MEM_SID, "task-1")
+    _complete(app, MEM_SID, "task-1", "实现完了")
+
+
+def test_a_review_verdict_is_worded_as_a_verdict_and_names_the_reviewed_task(env, app):
+    lead = _lead(env)
+    _member(env)
+    _review_pair(app)
+    _claim(app, MEM_SID, "task-2")
+    lead.sent.clear()
+    lead.busy = False
+    _complete(app, MEM_SID, "task-2", "FAIL\nsrc/a.py:12 空指针")
+    assert lead.sent == [(NOTE + "worker#1 对 task-1 的审核结论：FAIL", False)]
+
+
+def test_a_review_whose_first_line_is_not_pass_or_fail_says_so(env, app):
+    lead = _lead(env)
+    _member(env)
+    _review_pair(app)
+    _claim(app, MEM_SID, "task-2")
+    lead.sent.clear()
+    lead.busy = False
+    _complete(app, MEM_SID, "task-2", "看过了，没什么问题")
+    assert lead.sent == [(NOTE + "worker#1 对 task-1 的审核结论：见任务（结论首行没写 PASS / FAIL）",
+                          False)]
+
+
+def test_a_report_wakes_the_lead_with_its_text(env, app):
+    lead = _lead(env)
+    _member(env)
+    _task()
+    r = _call(app, MEM_SID, "team_report", task_id="task-1", text="接口返回的格式文档里没写，需要你定")
+    assert r["ok"] and (r["task"], r["seq"]) == ("task-1", 3)
+    assert lead.sent == [(NOTE + "worker#1 汇报 task-1：接口返回的格式文档里没写，需要你定", False)]
+    assert _board()["tasks"][0]["reports"][0]["text"] == "接口返回的格式文档里没写，需要你定"
+    assert _board()["tasks"][0]["revision"] == 1, "汇报是附注，不改任务的 revision"
+
+
+def test_a_lead_whose_process_was_collected_is_revived_before_the_note_is_sent(env, app):
+    lead = _lead(env, alive=False)
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1")["ok"]
+    assert lead.revives == [False]
+    assert lead.sent == [(NOTE + "worker#1 完成了任务 task-1：做完了", False)]
+
+
+def test_a_lead_that_cannot_be_revived_is_left_alone_and_the_event_stays_on_the_board(env, app):
+    lead = _lead(env, alive=False, revive_ok=False)
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1")["ok"]
+    assert lead.revives == [False] and lead.sent == [] and lead.machine == []
+    assert _board()["tasks"][0]["status"] == "completed", "负责人回来后 team_wait 看得到"
+
+
+def test_a_lead_that_refuses_the_note_keeps_it_in_its_inbox(env, app):
+    lead = _lead(env, send_ok=False)
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1")["ok"]
+    assert len(lead.sent) == 1 and len(lead.machine) == 1, "发不出去就并进收件箱，不丢"
+
+
+def test_a_closed_lead_is_left_alone(env, app):
+    lead = _lead(env)
+    lead._closed = True
+    _member(env)
+    _task()
+    assert _claim(app, MEM_SID, "task-1")["ok"]
+    assert _complete(app, MEM_SID, "task-1")["ok"]
+    assert lead.sent == [] and lead.machine == []
+
+
+def test_the_note_names_the_member_that_moved(env, app):
+    lead = _lead(env, busy=True)
+    _member(env, name="worker#1")
+    _member(env, sid=MEM2, name="reviewer#1")
+    _task()
+    _claim(app, MEM2, "task-1")
+    _complete(app, MEM2, "task-1", "ok")
+    assert lead.machine == [("reviewer#1 完成了任务 task-1：ok", "team")]
+
+
+def test_a_failed_member_write_wakes_nobody(env, app):
+    lead = _lead(env)
+    _member(env)
+    _task()
+    r = _call(app, MEM_SID, "team_task_update", task_id="task-1", expected_revision=9,
+              action="complete", result="x")
+    assert _code(r)[1] == "TEAM_TASK_STALE_REVISION"
+    assert lead.sent == [] and lead.machine == []
+
+
+# ================================================================ poll
+
+def _poll(app, **body):
+    return app.post(BASE + "/poll", json=body).get_json()
+
+
+def test_poll_returns_member_events_right_away_with_the_tasks_they_touch(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    _call(app, MEM_SID, "team_report", task_id="task-1", text="进行中")
+    r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=0)
+    assert r["ok"] and r["timeout"] is False and r["seq"] == 4
+    assert [(e["kind"], e["actor"], e["task"]) for e in r["events"]] == [
+        ("claim", "worker#1", "task-1"), ("report", "worker#1", "task-1")]
+    assert [t["id"] for t in r["tasks"]] == ["task-1"]
+    t = r["tasks"][0]
+    assert t["status"] == "in_progress" and t["reports"][0]["text"] == "进行中"
+    assert "description" in t, "现状是整份任务视图"
+    assert r["unreviewed"] == 0
+    # 汇报刚才已经直接交给空闲的负责人了：不带起点再来，从水位起，不重复给
+    assert _poll(app, sid=LEAD_SID, wait_s=0)["timeout"] is True
+
+
+def test_poll_does_not_count_the_leads_own_actions(env, app):
+    _lead(env)
+    _task(3)
+    r = _poll(app, sid=LEAD_SID, wait_s=0)
+    assert r["ok"] and r["timeout"] is True and r["events"] == [] and r["tasks"] == []
+    assert r["seq"] == 3, "板上的流水号照给"
+
+
+def test_poll_starts_from_the_water_mark_when_since_is_not_given(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    assert _board()["seq"] == 2
+    _claim(app, MEM_SID, "task-1")
+    with TR._wait_lock:
+        TR._delivered[LEAD_SID] = _board()["seq"]        # 这些已经交到负责人手里了
+    assert _poll(app, sid=LEAD_SID, wait_s=0)["events"] == []
+    r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=0)
+    assert [e["kind"] for e in r["events"]] == ["claim"]
+    r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq="abc")
+    assert r["ok"] and [e["kind"] for e in r["events"]] == ["claim"], "坏起点按 0 算"
+
+
+def test_poll_waits_until_something_happens_or_the_time_runs_out(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    t0 = time.time()
+    r = _poll(app, sid=LEAD_SID, wait_s=0.3)
+    assert r["timeout"] is True and 0.25 <= time.time() - t0 <= 1.5, "等不到就等满，不早回也不拖"
+
+    def _later():
+        time.sleep(0.15)
+        _claim(app, MEM_SID, "task-1")
+
+    th = threading.Thread(target=_later)
+    th.start()
+    t0 = time.time()
+    r = _poll(app, sid=LEAD_SID, wait_s=2)
+    th.join(3)
+    assert r["timeout"] is False and [e["kind"] for e in r["events"]] == ["claim"]
+    assert time.time() - t0 < 1.2, "有事件就立刻回，不等满"
+
+
+def test_poll_is_marked_as_waiting_while_it_blocks_and_not_afterwards(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    seen = {}
+
+    def _watch():
+        time.sleep(0.1)
+        with TR._wait_lock:
+            seen["waiting"] = dict(TR._waiting)
+
+    th = threading.Thread(target=_watch)
+    th.start()
+    assert _poll(app, sid=LEAD_SID, wait_s=0.4)["timeout"] is True
+    th.join(3)
+    assert seen["waiting"] == {LEAD_SID: 1}
+    assert TR._waiting == {}
+
+
+def test_the_waiting_flag_is_cleared_even_when_the_poll_crashes(env, app, monkeypatch):
+    _lead(env)
+
+    def _boom(*a, **k):
+        raise RuntimeError("板读不出来")
+
+    monkeypatch.setattr(SVC, "changes_since", _boom)
+    with pytest.raises(RuntimeError):
+        app.post(BASE + "/poll", json={"sid": LEAD_SID, "wait_s": 1})
+    assert TR._waiting == {}, "标记不清的话，之后成员的完成永远不会投递"
+
+
+def test_a_write_while_the_lead_is_still_marked_as_waiting_is_taken_only_by_the_poll(
+        env, app, monkeypatch):
+    """循环里的读板时成员写了（标记还在）：不投递，poll 自己带走。"""
+    _lead(env)
+    _member(env)
+    _task()
+    real = SVC.changes_since
+    state = {"n": 0}
+
+    def _read(root, since):
+        state["n"] += 1
+        if state["n"] == 1:
+            with TR._wait_lock:
+                assert TR._waiting == {LEAD_SID: 1}
+            _claim(app, MEM_SID, "task-1")
+            _complete(app, MEM_SID, "task-1", "done")
+        return real(root, since)
+
+    monkeypatch.setattr(SVC, "changes_since", _read)
+    r = _poll(app, sid=LEAD_SID, wait_s=0)
+    assert [e["kind"] for e in r["events"]] == ["claim", "complete"]
+    assert _sessions()[LEAD_SID].sent == [], "在等的人由 poll 带：不投递"
+
+
+def test_a_write_between_dropping_the_flag_and_the_last_read_is_not_lost(
+        env, app, monkeypatch):
+    """撤标记之后、最后一次读板之前成员写了：poll 读得到，成员那边也投递——两条路
+    都到。重复一次无害，丢一次不行。"""
+    _lead(env)
+    _member(env)
+    _task()
+    real = SVC.changes_since
+    state = {"n": 0}
+
+    def _read(root, since):
+        state["n"] += 1
+        if state["n"] == 2:
+            with TR._wait_lock:
+                assert TR._waiting == {}, "此刻标记已经撤了"
+            _claim(app, MEM_SID, "task-1")
+            _complete(app, MEM_SID, "task-1", "done")
+        return real(root, since)
+
+    monkeypatch.setattr(SVC, "changes_since", _read)
+    r = _poll(app, sid=LEAD_SID, wait_s=0)
+    assert [e["kind"] for e in r["events"]] == ["claim", "complete"]
+    assert _sessions()[LEAD_SID].sent == [(NOTE + "worker#1 完成了任务 task-1：done", False)]
+
+
+def test_a_write_after_the_last_read_goes_down_the_delivering_path(env, app, monkeypatch):
+    """最后一次读完了才写：poll 没看到，但标记已撤——成员那边的通知发得出去。"""
+    _lead(env)
+    _member(env)
+    _task()
+    real = SVC.changes_since
+    state = {"n": 0}
+
+    def _read(root, since):
+        state["n"] += 1
+        out = real(root, since)
+        if state["n"] == 2:
+            _claim(app, MEM_SID, "task-1")
+            _complete(app, MEM_SID, "task-1", "done")
+        return out
+
+    monkeypatch.setattr(SVC, "changes_since", _read)
+    r = _poll(app, sid=LEAD_SID, wait_s=0)
+    assert r["timeout"] is True and r["events"] == [], "poll 没看到（读在写之前）"
+    assert _sessions()[LEAD_SID].sent == [(NOTE + "worker#1 完成了任务 task-1：done", False)], \
+        "两条路总有一条到：这一条走的是投递"
+
+
+def test_poll_advances_the_water_mark_only_when_it_returns_events(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    assert _poll(app, sid=LEAD_SID, wait_s=0)["timeout"] is True
+    assert TR._delivered == {}
+    _claim(app, MEM_SID, "task-1")
+    r = _poll(app, sid=LEAD_SID, wait_s=0)
+    assert r["events"] and TR._delivered[LEAD_SID] == r["seq"]
+    assert _poll(app, sid=LEAD_SID, wait_s=0)["timeout"] is True, "下一次从水位起：不重复给"
+
+
+def test_poll_filters_by_task_but_keeps_team_wide_events(env, app):
+    _lead(env)
+    _member(env)
+    t1, t2 = _task(2)
+    _claim(app, MEM_SID, t2)
+    r = _poll(app, sid=LEAD_SID, wait_s=0, task_ids=[t1])
+    assert r["timeout"] is True and [t["id"] for t in r["tasks"]] == [t1], \
+        "点名要的任务现状照给，别处的动静不吵"
+    assert r["tasks"][0]["status"] == "pending"
+    SVC.remove_member(LEAD_SID, "worker#1")
+    r = _poll(app, sid=LEAD_SID, wait_s=0, task_ids=[t1])
+    assert [e["kind"] for e in r["events"]] == ["member_removed"], "整队的事与任务无关，照报"
+
+
+@pytest.mark.parametrize("who", ["member", "stranger", "off", "closed"])
+def test_poll_answers_closed_for_anyone_who_is_not_a_lead(env, app, who):
+    lead = _lead(env, team=(who != "off"))
+    _member(env)
+    lead._closed = (who == "closed")
+    sid = {"member": MEM_SID, "stranger": "no-such"}.get(who, LEAD_SID)
+    assert _poll(app, sid=sid, wait_s=2) == {"ok": True, "closed": True}
+
+
+def test_wait_s_is_capped_at_four_seconds(env, app, own_sleep, monkeypatch):
+    """单次 poll 至多挂 4 秒（后端看门狗的转储线在 5 秒）；坏值退回默认；负数与 0 不挂。"""
+    _lead(env)
+    box = types.SimpleNamespace(now=1000.0)
+    own_sleep(lambda s: setattr(box, "now", box.now + s))
+    monkeypatch.setattr(TR, "_now", lambda: box.now)
+    monkeypatch.setattr(TR, "POLL_SLEEP", 0.5)
+    assert TR.POLL_MAX_WAIT == 4
+    assert _poll(app, sid=LEAD_SID, wait_s=999)["timeout"] is True
+    assert 3.5 <= box.now - 1000.0 <= TR.POLL_MAX_WAIT + TR.POLL_SLEEP, "要 999 秒也只挂 4 秒"
+    box.now = 1000.0
+    _poll(app, sid=LEAD_SID, wait_s="abc")
+    assert 3.5 <= box.now - 1000.0 <= TR.POLL_MAX_WAIT + TR.POLL_SLEEP, "坏值退回默认"
+    box.now = 1000.0
+    _poll(app, sid=LEAD_SID, wait_s=-3)
+    assert box.now == 1000.0, "负数不挂"
+    assert _poll(app, sid=LEAD_SID, wait_s=0)["timeout"] is True and box.now == 1000.0, "0 就是不挂"
+
+
+# ================================================================ team_spawn
+
+def _spawn(app, **args):
+    return _call(app, LEAD_SID, "team_spawn", **args)
+
+
+def test_spawn_registers_the_member_and_starts_its_session(env, app):
+    _lead(env, model="kimi-k3", conn="Kimi", permission="confirm", think="high")
+    r = _spawn(app, archetype="worker", brief="把登录接口补上，验收：跑通 tests/test_login.py")
+    assert r["ok"], r
+    assert (r["member"], r["archetype"], r["sent"]) == ("worker#1", "worker", True)
+    assert (r["tasks"], r["deferred"], r["note"], r["reclaimed"]) == ([], [], "", [])
+    m = _board()["members"][0]
+    assert (m["name"], m["sid"], m["archetype"]) == ("worker#1", r["sid"], "worker")
+    ms = _sessions()[r["sid"]]
+    assert isinstance(ms, FakeSession) and ms.starts == 1
+    assert (ms.team_root, ms.team_name, ms.team_archetype) == (LEAD_SID, "worker#1", "worker")
+    assert (ms.cwd, ms.model, ms.conn, ms.permission, ms.think) == (
+        "D:/work/proj", "kimi-k3", "Kimi", "confirm", "high"), "默认跟负责人"
+    assert ms.title == "worker#1" and ms.scheme == "Kimi"
+    assert ms.sent == [("把登录接口补上，验收：跑通 tests/test_login.py", True)]
+    assert [e["kind"] for e in _board()["events"]] == ["spawn"]
+
+
+def test_spawn_assigns_the_tasks_and_tells_the_member_about_them(env, app):
+    _lead(env)
+    t1, t2 = _task(2)
+    r = _spawn(app, archetype="worker", brief="去做", task_ids=[t1, t2, t1])
+    assert r["ok"] and r["tasks"] == [t1, t2]
+    assert [(t["owner"], t["status"]) for t in _board()["tasks"]] == [("worker#1", "in_progress")] * 2
+    text = _sessions()[r["sid"]].sent[0][0]
+    assert text.startswith("去做\n\n【负责人分配给你的任务】")
+    assert "- task-1：任务1" in text and "- task-2：任务2" in text
+    assert text.count("- task-1：") == 1
+    assert "team_task_get" in text and "PASS 或 FAIL" in text
+
+
+def test_spawn_leaves_tasks_that_are_not_ready_alone_and_says_so(env, app):
+    _lead(env)
+    t1, t2 = _task(2, blocked_by=[None, ["task-1"]])
+    r = _spawn(app, archetype="worker", brief="去做", task_ids=[t1, t2])
+    assert r["ok"] and r["tasks"] == [t1] and len(r["deferred"]) == 1
+    assert r["deferred"][0].startswith("task-2（") and "依赖" in r["deferred"][0]
+    t = _board()["tasks"][1]
+    assert (t["owner"], t["status"], t["revision"]) == (None, "pending", 1), "没指派成功的不动它"
+    text = _sessions()[r["sid"]].sent[0][0]
+    assert "- task-2（" in text and "现在还轮不到你，先别做" in text
+
+
+def test_spawn_with_a_task_that_does_not_exist_leaves_no_member_behind(env, app):
+    _lead(env)
+    _task()
+    r = _spawn(app, archetype="worker", brief="去做", task_ids=["task-1", "task-9"])
+    assert _code(r) == (False, "TEAM_TASK_NOT_FOUND")
+    assert _board()["members"] == [] and env.made == [], "校验在拉进程之前"
+
+
+def test_spawn_names_the_member_after_the_archetype_and_honours_a_given_name(env, app):
+    _lead(env)
+    names = [_spawn(app, archetype=arch, brief="x", **kw)["member"]
+             for arch, kw in (("reviewer", {}), ("reviewer", {}), ("worker", {"name": "我自己起的名"}))]
+    assert names == ["reviewer#1", "reviewer#2", "我自己起的名"]
+    assert _code(_spawn(app, archetype="worker", brief="做", name="reviewer#1"))[1] == "TEAM_NAME_TAKEN"
+    assert _code(_spawn(app, archetype="worker", brief="做", name="lead"))[1] == "TEAM_INVALID_ARGUMENT"
+    assert [m["name"] for m in _board()["members"]] == names
+
+
+@pytest.mark.parametrize("args", [
+    {},
+    {"archetype": "worker"},
+    {"archetype": "worker", "brief": "   "},
+    {"archetype": "没有这个原型", "brief": "x"},
+])
+def test_spawn_validates_its_arguments_before_doing_anything(env, app, args):
+    _lead(env)
+    r = _spawn(app, **args)
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT"), r
+    assert _board()["members"] == [] and env.made == []
+
+
+def test_spawn_without_an_archetype_gives_a_general_member(env, app):
+    """工具定义里原型是必填；模型要是没给，拉起的是一个不带身份说明的通用成员。"""
+    _lead(env)
+    r = _spawn(app, brief="做点杂事")
+    assert r["ok"] and r["archetype"] is None and r["member"] == "member#1"
+    assert _board()["members"][0]["archetype"] is None
+
+
+def test_spawn_can_give_the_member_another_model_and_vendor(env, app, monkeypatch):
+    _lead(env)
+    picked = []
+
+    def _pick(conn, model):
+        picked.append((conn, model))
+        return {"name": "Kimi"}, {"id": "kimi-k3"}, ""
+
+    monkeypatch.setattr(RT, "_pick_model", _pick)
+    r = _spawn(app, archetype="explorer", brief="查", model="kimi-k3", conn="Kimi")
+    assert r["ok"] and picked == [("Kimi", "kimi-k3")]
+    ms = _sessions()[r["sid"]]
+    assert (ms.model, ms.conn, ms.scheme) == ("kimi-k3", "Kimi", "Kimi")
+
+    def _no(conn, model):
+        return None, None, "没有模型「x」"
+
+    monkeypatch.setattr(RT, "_pick_model", _no)
+    r = _spawn(app, archetype="explorer", brief="查", model="x")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "没有模型" in r["err"]
+    assert len(env.made) == 1 and len(_board()["members"]) == 1, "出错不留登记、不起进程"
+
+
+def test_six_members_can_work_at_once_not_seven(env, app):
+    _lead(env)
+    for _ in range(TR.MAX_ACTIVE_MEMBERS):
+        r = _spawn(app, archetype="worker", brief="做")
+        _sessions()[r["sid"]].busy = True
+    r = _spawn(app, archetype="worker", brief="做")
+    assert _code(r) == (False, "TEAM_SPAWN_LIMIT")
+    assert len(r["data"]["active"]) == TR.MAX_ACTIVE_MEMBERS and "上限" in r["err"]
+    assert len(_board()["members"]) == TR.MAX_ACTIVE_MEMBERS, "被拒的那次不留登记"
+    first = _board()["members"][0]["sid"]
+    _sessions()[first].busy = False
+    assert _spawn(app, archetype="worker", brief="做")["ok"], "有人干完了：名额放出来"
+    assert TR.MAX_ACTIVE_MEMBERS == 6
+
+
+def _spawn_idle(app, **args):
+    """拉起一个成员并让它干完活闲下来（收到 brief 后它本来在跑回合）。"""
+    r = _spawn(app, **args)
+    assert r["ok"], r
+    SM._sessions[r["sid"]].busy = False
+    return r
+
+
+def test_an_idle_member_process_is_reclaimed_when_too_many_are_alive(env, app, monkeypatch):
+    monkeypatch.setattr(TR, "MAX_LIVE_MEMBERS", 3)
+    _lead(env)
+    sids = [_spawn_idle(app, archetype="worker", brief="做")["sid"] for _ in range(3)]
+    for i, sid in enumerate(sids):
+        SM._sessions[sid].last_active = 100 * (i + 1)      # 第一个闲置最久
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"] and r["reclaimed"] == ["worker#1"]
+    assert SM._sessions[sids[0]].killed == [True]
+    assert SM._sessions[sids[1]].alive and len(_board()["members"]) == 4, \
+        "只回收闲置的：登记、上下文都留着，续聊时自动复活"
+
+
+def test_a_busy_member_is_never_reclaimed_to_make_room(env, app, monkeypatch):
+    monkeypatch.setattr(TR, "MAX_LIVE_MEMBERS", 2)
+    _lead(env)
+    a = _spawn(app, archetype="worker", brief="做")["sid"]            # 在干活
+    b = _spawn_idle(app, archetype="worker", brief="做")["sid"]
+    SM._sessions[a].last_active, SM._sessions[b].last_active = 1, 2  # a 更久没动，但它在忙
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"] and r["reclaimed"] == ["worker#2"]
+    assert SM._sessions[a].killed == []
+
+
+def test_nothing_is_reclaimed_while_everyone_is_busy(env, app, monkeypatch):
+    monkeypatch.setattr(TR, "MAX_LIVE_MEMBERS", 1)
+    _lead(env)
+    a = _spawn(app, archetype="worker", brief="做")["sid"]
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"] and r["reclaimed"] == [] and SM._sessions[a].killed == []
+    assert len(_board()["members"]) == 2, "没有闲置的可回收就照常拉起（上限只约束闲置的）"
+
+
+def test_a_failed_start_takes_the_registration_back(env, app):
+    _lead(env)
+    real_make = env.make
+    env.make = lambda sid, **kw: real_make(sid, start_error=OSError("claude 不在"), **kw)
+    r = _spawn(app, archetype="worker", brief="做")
+    assert _code(r) == (False, "TEAM_SPAWN_FAILED") and "claude 不在" in r["err"]
+    assert _board()["members"] == []
+    assert all(sid != m.sid for sid in _sessions() for m in env.made), "没进会话表"
+    assert env.made[0]._closed is True and env.made[0].sent == []
+    assert [e["kind"] for e in _board()["events"]] == ["spawn", "member_removed"], \
+        "账本如实记下拉起过又撤回；成员表里没有它"
+
+
+def test_a_first_message_that_does_not_go_out_is_reported_not_hidden(env, app):
+    _lead(env)
+    real_make = env.make
+    env.make = lambda sid, **kw: real_make(sid, send_ok=False, send_err="会话进程已退出", **kw)
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"] and r["sent"] is False
+    assert "team_send 重发" in r["note"] and "会话进程已退出" in r["note"]
+    assert len(_board()["members"]) == 1, "成员在，只是首条说明没发出去"
+
+
+def test_members_cannot_spawn(env, app):
+    _lead(env)
+    _member(env)
+    r = _call(app, MEM_SID, "team_spawn", archetype="worker", brief="做")
+    assert _code(r) == (False, "TEAM_LEAD_REQUIRED") and env.made == []
+
+
+# ================================================================ team_send
+
+def _send(app, **args):
+    return _call(app, LEAD_SID, "team_send", **args)
+
+
+def test_send_to_an_idle_member_sends(env, app):
+    _lead(env)
+    m = _member(env)
+    assert _send(app, member="worker#1", text="复审一下 task-2") == {
+        "ok": True, "member": "worker#1", "queued": False}
+    assert m.sent == [("复审一下 task-2", True)]
+
+
+def test_send_to_a_busy_member_queues_it_where_the_member_can_see(env, app):
+    _lead(env)
+    m = _member(env, busy=True)
+    r = _send(app, member="worker#1", text="接着做")
+    assert r["queued"] is True and m.inbox == ["接着做"] and m.sent == []
+
+
+def test_send_revives_a_member_whose_process_was_collected(env, app):
+    _lead(env)
+    m = _member(env, alive=False)
+    assert _send(app, member="worker#1", text="续聊")["ok"]
+    assert m.revives == [False] and m.sent == [("续聊", True)]
+
+
+def test_send_to_a_member_that_cannot_be_revived_says_so(env, app):
+    _lead(env)
+    m = _member(env, alive=False, revive_ok=False)
+    r = _send(app, member="worker#1", text="续聊")
+    assert _code(r) == (False, "TEAM_MEMBER_UNAVAILABLE") and m.sent == []
+
+
+def test_send_rejects_unknown_members_and_empty_text(env, app):
+    _lead(env)
+    _member(env)
+    assert _code(_send(app, member="没人", text="x")) == (False, "TEAM_MEMBER_NOT_FOUND")
+    assert _code(_send(app, member="worker#1", text="  ")) == (False, "TEAM_INVALID_ARGUMENT")
+    assert _sessions()[MEM_SID].sent == []
+
+
+def test_send_reports_when_the_member_refuses_the_message(env, app):
+    _lead(env)
+    _member(env, send_ok=False, send_err="上下文已超窗")
+    r = _send(app, member="worker#1", text="x")
+    assert _code(r) == (False, "TEAM_SEND_FAILED") and "上下文已超窗" in r["err"]
+
+
+def test_send_rebuilds_a_member_that_was_collected_from_its_meta(env, app, monkeypatch):
+    _lead(env)
+    _member(env)
+    with SM._sessions_lock:
+        SM._sessions.pop(MEM_SID)
+    rebuilt = FakeSession(MEM_SID, team_root=LEAD_SID, team_name="worker#1")
+    asked = []
+
+    def _goc(sid):
+        asked.append(sid)
+        return rebuilt
+
+    monkeypatch.setattr(TR, "_get_or_create", _goc)
+    assert _send(app, member="worker#1", text="续聊")["ok"]
+    assert asked == [MEM_SID] and rebuilt.sent == [("续聊", True)]
+
+
+def test_members_cannot_send(env, app):
+    _lead(env)
+    _member(env)
+    assert _code(_call(app, MEM_SID, "team_send", member="worker#1", text="x"))[1] == (
+        "TEAM_LEAD_REQUIRED")
+
+
+# ================================================================ 面板数据
+
+def _overview(app, sid):
+    return app.get(BASE + "/overview" + ("?sid=" + sid if sid else "")).get_json()
+
+
+def test_overview_gives_the_board_the_lead_and_its_members(env, app):
+    _lead(env, tool={"name": "Edit", "brief": "src/a.py", "at": 1},
+          bg_shells={"t1": {"t0": 5, "desc": "pytest", "cmd": "pytest -q"}}, ctx_used_live=50000)
+    _member(env, busy=True, tool={"name": "Bash", "brief": "npm test", "at": 2},
+            bg_shells={"t2": {"t0": 6, "desc": "build", "cmd": "npm run build"}})
+    _task()
+    r = _overview(app, LEAD_SID)
+    assert r["ok"] and r["board"]["root_sid"] == LEAD_SID and len(r["board"]["tasks"]) == 1
+    assert r["board"]["summary"]["total"] == 1 and r["board"]["events"]
+    assert (r["lead"]["sid"], r["lead"]["team"], r["lead"]["title"]) == (
+        LEAD_SID, True, "负责人的会话")
+    assert r["lead"]["alive"] is True and r["lead"]["busy"] is False
+    assert (r["lead"]["tool"]["name"], r["lead"]["ctx_used"], r["lead"]["ctx_window"],
+            r["lead"]["model"]) == ("Edit", 50000, 200000, "glm-5.3")
+    mem = r["members"][0]
+    assert (mem["name"], mem["sid"], mem["archetype"]) == ("worker#1", MEM_SID, "worker")
+    assert mem["busy"] is True and mem["busy_since"] == 111 and mem["tool"]["brief"] == "npm test"
+    assert r["bg_shells"] == [{"t0": 5, "desc": "pytest", "cmd": "pytest -q"},
+                              {"t0": 6, "desc": "build", "cmd": "npm run build",
+                               "member": "worker#1"}], "后台任务聚合负责人与成员的"
+    assert [a["id"] for a in r["archetypes"]] == ["reviewer", "designer", "explorer", "worker"]
+    assert all(set(a) == {"id", "title", "brief"} for a in r["archetypes"]), "不带整段身份说明"
+    assert r["limits"] == {"active": 6, "live": 12}
+
+
+def test_overview_for_a_member_shows_its_leads_board(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    r = _overview(app, MEM_SID)
+    assert r["board"]["root_sid"] == LEAD_SID and r["lead"]["sid"] == LEAD_SID
+
+
+def test_overview_without_a_known_sid_is_an_empty_board(env, app):
+    r = _overview(app, "")
+    assert r["ok"] and r["board"]["tasks"] == [] and r["board"]["members"] == []
+    assert r["lead"]["alive"] is False and r["lead"]["team"] is True
+    assert r["members"] == [] and r["bg_shells"] == []
+
+
+def test_overview_reads_the_lead_switch_and_title_from_meta_when_not_in_memory(env, app):
+    _member(env)
+    with SM._sessions_lock:
+        SM._sessions.pop(LEAD_SID)
+    META._meta[LEAD_SID] = {"sid": LEAD_SID, "team": False, "title": "档案里的标题"}
+    r = _overview(app, LEAD_SID)
+    assert r["lead"]["team"] is False and r["lead"]["title"] == "档案里的标题"
+    with SM._sessions_lock:
+        SM._sessions.pop(MEM_SID)
+    r = _overview(app, LEAD_SID)
+    assert r["members"][0]["alive"] is False and r["members"][0]["busy"] is False, \
+        "不在内存的成员：没在跑"
+
+
+def test_overview_never_writes_the_board(env, app):
+    _lead(env)
+    _task()
+    before = json.dumps(_board(), sort_keys=True, ensure_ascii=False)
+    for sid in ("", LEAD_SID, "no-such"):
+        _overview(app, sid)
+    assert json.dumps(_board(), sort_keys=True, ensure_ascii=False) == before
+    assert app.post(BASE + "/overview", json={"sid": LEAD_SID}).status_code == 405, "只读"
+
+
+# ================================================================ 开关
+
+def _mode(app, sid=LEAD_SID, **body):
+    return app.post(BASE + "/mode", json=dict(body, sid=sid)).get_json()
+
+
+def test_switching_off_relaunches_an_idle_live_process(env, app):
+    lead = _lead(env)
+    r = _mode(app, on=False)
+    assert (r["ok"], r["on"], r["stopped"]) == (True, False, [])
+    assert lead.team is False and lead.killed == [True] and lead.revives == [True]
+    assert _code(_call(app, LEAD_SID, "team_task_list"))[1] == "TEAM_DISABLED"
+
+
+def test_switching_on_after_off_relaunches_too(env, app):
+    lead = _lead(env, team=False)
+    assert _mode(app, on=True)["on"] is True
+    assert lead.team is True and lead.killed == [True] and lead.revives == [True]
+
+
+def test_switching_off_keeps_the_board_and_the_members(env, app):
+    _lead(env)
+    _member(env)
+    _task()
+    before = json.dumps(_board(), sort_keys=True, ensure_ascii=False)
+    assert _mode(app, on=False)["ok"]
+    assert json.dumps(_board(), sort_keys=True, ensure_ascii=False) == before
+    assert _mode(app, on=True)["ok"]
+    assert _call(app, MEM_SID, "team_task_list")["ok"], "再打开：成员的工具回来了"
+
+
+def test_switching_off_asks_first_when_a_member_is_working(env, app):
+    lead = _lead(env)
+    m = _member(env, busy=True)
+    r = app.post(BASE + "/mode", json={"sid": LEAD_SID, "on": False})
+    assert r.status_code == 409
+    j = r.get_json()
+    assert (j["ok"], j["confirm"], j["running"]) == (False, True, ["worker#1"])
+    assert "确定关闭" in j["err"]
+    assert lead.team is True and m.killed == [], "没确认之前什么都不动"
+
+
+def test_switching_off_with_force_stops_the_working_members(env, app):
+    _lead(env)
+    m = _member(env, busy=True)
+    idle = _member(env, sid=MEM2, name="worker#2")
+    r = _mode(app, on=False, force=True)
+    assert (r["ok"], r["stopped"]) == (True, ["worker#1"])
+    assert m.killed == [False] and m.busy is False, "不吞 exit：成员的事件流里看得到被打断"
+    assert idle.killed == [], "空闲的成员进程留着（用户可能正看着它的记录）"
+    assert _sessions()[LEAD_SID].team is False
+
+
+def test_switching_off_does_not_start_a_process_that_is_not_there(env, app):
+    lead = _lead(env, alive=False)
+    assert _mode(app, on=False)["ok"]
+    assert lead.killed == [] and lead.revives == [], "闲置会话不替用户起进程"
+
+
+def test_switching_while_the_lead_is_replying_waits_for_the_reply(env, app):
+    lead = _lead(env, busy=True)
+    assert _mode(app, on=False)["ok"]
+    assert lead.team is False and lead.killed == [] and lead.revives == [], \
+        "回复完之前不换进程（下一条消息发送前自动换）"
+
+
+@pytest.mark.parametrize("body", [{"on": "yes"}, {"on": 1}, {}])
+def test_switch_needs_a_real_true_or_false(env, app, body):
+    _lead(env)
+    r = app.post(BASE + "/mode", json=dict(body, sid=LEAD_SID))
+    assert r.status_code == 400 and r.get_json()["code"] == "TEAM_INVALID_ARGUMENT"
+    assert _sessions()[LEAD_SID].team is True, "缺省不当成「关」"
+
+
+def test_switch_is_idempotent(env, app):
+    lead = _lead(env)
+    assert _mode(app, on=True) == {"ok": True, "on": True}
+    assert lead.killed == [] and lead.revives == []
+    lead.team = False
+    assert _mode(app, on=False)["ok"] and lead.killed == []
+
+
+def test_a_member_session_cannot_switch_and_an_unknown_one_is_404(env, app):
+    _lead(env)
+    m = _member(env)
+    r = app.post(BASE + "/mode", json={"sid": MEM_SID, "on": False})
+    assert r.status_code == 400 and r.get_json()["code"] == "TEAM_NOT_LEAD"
+    assert m.team is True
+    r = app.post(BASE + "/mode", json={"sid": "no-such", "on": False})
+    assert r.status_code == 404 and r.get_json()["code"] == "TEAM_CALLER_UNKNOWN"
+
+
+# ================================================================ 删会话的级联
+
+def _delete(app, sid):
+    return app.post("/api/harness/delete", json={"sid": sid}).get_json()
+
+
+def _in_table(sid):
+    return sid in _sessions()
+
+
+def test_deleting_the_lead_deletes_its_members_and_the_board(env, app):
+    _lead(env)
+    m1 = _member(env)
+    m2 = _member(env, sid=MEM2, name="worker#2")
+    _task()
+    with TR._wait_lock:
+        TR._delivered[LEAD_SID] = 3
+    assert _delete(app, LEAD_SID) == {"ok": True}
+    assert not _in_table(LEAD_SID) and not _in_table(MEM_SID) and not _in_table(MEM2)
+    assert m1._closed and m2._closed
+    assert RT._meta == {} and not ST.exists(LEAD_SID)
+    assert TR._delivered == {} and TR._waiting == {}
+
+
+def test_deleting_a_member_withdraws_its_registration_and_frees_its_tasks(env, app):
+    _lead(env)
+    m = _member(env)
+    t1, t2 = _task(2)
+    _claim(app, MEM_SID, t1)
+    _claim(app, MEM_SID, t2)
+    assert _delete(app, MEM_SID)["ok"]
+    assert [x["name"] for x in _board()["members"]] == [] and m._closed
+    assert _in_table(LEAD_SID) and ST.exists(LEAD_SID), "负责人的板留着"
+    assert [(t["status"], t["owner"], t["revision"]) for t in _board()["tasks"]] == [
+        ("pending", None, 3), ("pending", None, 3)], "它名下进行中的任务回到待认领"
+    assert _call(app, LEAD_SID, "team_task_list")["ok"]
+
+
+def test_deleting_an_ordinary_session_touches_nothing(env, app):
+    env.put(FakeSession("ordinary-1"))
+    assert _delete(app, "ordinary-1")["ok"]
+    assert not _in_table("ordinary-1") and not ST.exists("ordinary-1")
+    assert TR.delete_cascade("no-such-session") == []
+
+
+def test_a_members_registration_is_withdrawn_even_if_it_is_not_in_memory(env, app):
+    _lead(env)
+    _member(env)
+    with SM._sessions_lock:
+        SM._sessions.pop(MEM_SID)
+    RT._meta[MEM_SID] = {"sid": MEM_SID, "team_root": LEAD_SID, "team_name": "worker#1"}
+    assert _delete(app, MEM_SID)["ok"]
+    assert [x["name"] for x in _board()["members"]] == []
+
+
+def test_a_cascade_failure_never_blocks_the_delete(env, app, monkeypatch):
+    """板删不掉（真实失败路径：store 抛异常）——级联自己吞掉，会话照样删。"""
+    lead = _lead(env)
+    _member(env)
+
+    def _boom(root):
+        raise RuntimeError("板删不掉")
+
+    monkeypatch.setattr(TR._STORE, "remove", _boom)
+    assert _delete(app, LEAD_SID)["ok"]
+    assert not _in_table(lead.sid) and lead._closed
+
+
+def test_a_hook_that_blows_up_never_blocks_the_delete(env, app, monkeypatch):
+    """钩子自己没兜住的异常也不挡删会话（routes.harness_delete 逐个兜）。"""
+    lead = _lead(env)
+
+    def _boom(sid):
+        raise RuntimeError("钩子炸了")
+
+    monkeypatch.setattr(RT, "_delete_hooks", [_boom])
+    assert _delete(app, LEAD_SID)["ok"]
+    assert not _in_table(lead.sid) and lead._closed
+
+
+def test_the_cascade_is_registered_with_the_delete_route_once(env, app, monkeypatch):
+    """级联经登记口挂进 /delete，routes 不 import team_routes（否则函数内 import 成环，
+    守卫 tests/test_module_graph.py 会红）。登记不叠加：再登记两次还是同一条。"""
+    assert TR.delete_cascade in RT._delete_hooks
+    n = len(RT._delete_hooks)
+    TR._register_delete_hook()
+    TR._register_delete_hook()
+    assert len(RT._delete_hooks) == n
+    with open(os.path.join(ROOT, "src", "harness", "routes.py"), encoding="utf-8-sig") as f:
+        src = f.read()
+    assert "team_routes import" not in src and "import team_routes" not in src, \
+        "routes 不许 import team_routes"
+    # 依赖只有登记方 → routes 这一个方向
+    assert "from .routes import register_delete_hook" in open(
+        os.path.join(ROOT, "src", "harness", "team_routes.py"), encoding="utf-8-sig").read()
+    # 没登记任何钩子时 /delete 只删它自己（登记方不在时的行为）
+    monkeypatch.setattr(RT, "_delete_hooks", [])
+    _member(env)
+    assert _delete(app, MEM_SID)["ok"]
+    assert not _in_table(MEM_SID) and ST.exists(LEAD_SID)
+
+
+def test_a_member_that_is_only_in_the_meta_is_deleted_with_its_lead(env, app):
+    _lead(env)
+    SVC.add_member(LEAD_SID, LEAD, "gone-sid", "worker", "worker#9")
+    RT._meta[LEAD_SID] = {"sid": LEAD_SID}
+    RT._meta["gone-sid"] = {"sid": "gone-sid"}
+    assert _delete(app, LEAD_SID)["ok"]
+    assert not ST.exists(LEAD_SID) and RT._meta == {}, "不在内存的成员会话档案也一并删掉"
+
+
+# ================================================================ 会话列表
+
+def test_sessions_list_carries_the_team_fields(env, app):
+    """档案由真实的 sync_meta 写（to_meta），列表接口读出来还是那几项——前端靠它们
+    不把成员会话列进左栏、把它们放到标题行的成员 tab 条上。"""
+    lead = SM.HarnessSession(LEAD_SID, cwd="D:/work/proj", title="负责人的会话")
+    member = SM.HarnessSession(MEM_SID, cwd="D:/work/proj", title="worker#1",
+                               team_root=LEAD_SID, team_name="worker#1", team_archetype="worker")
+    off = SM.HarnessSession("plain-1", cwd="D:/work/proj", title="关了团队", team=False)
+    for s in (lead, member, off):
+        s.sync_meta()
+    RT._meta["old-1"] = {"sid": "old-1", "title": "升级前落的档案", "last_active": 2}
+    rows = {r["sid"]: r for r in app.get("/api/harness/sessions").get_json()["sessions"]}
+    assert rows[LEAD_SID]["team"] is True and rows[LEAD_SID]["team_root"] == ""
+    assert (rows[MEM_SID]["team"], rows[MEM_SID]["team_root"], rows[MEM_SID]["team_name"],
+            rows[MEM_SID]["team_archetype"]) == (True, LEAD_SID, "worker#1", "worker")
+    assert rows["plain-1"]["team"] is False
+    assert rows["old-1"]["team"] is True and rows["old-1"]["team_root"] == "", \
+        "升级前的档案没有这几项：按默认认（开团队、不是成员）"
+
+
+# ================================================================ 用户直接跟成员会话说话
+
+def test_the_user_cannot_type_into_a_members_session(env, app):
+    """成员会话由负责人派活、续聊（team_send 走 send_message，不经 /send）：用户在它的
+    输入卡里发消息，后端拒绝——前端把输入卡置灰是表现，这里是兜底。"""
+    _member(env)
+    r = app.post("/api/harness/send", json={"sid": MEM_SID, "text": "你顺便把那个也改了"})
+    assert r.status_code == 400 and r.get_json()["ok"] is False
+    assert "负责人" in r.get_json()["err"]
+    assert SM._sessions[MEM_SID].sent == []
+
+
+def test_the_lead_and_ordinary_sessions_still_take_user_messages(env, app):
+    lead = _lead(env)
+    plain = env.put(FakeSession("ordinary-1"))
+    bot = env.put(FakeSession("bot-1", team=False))
+    for s in (lead, plain, bot):
+        r = app.post("/api/harness/send", json={"sid": s.sid, "text": "开始吧"})
+        assert r.status_code == 200 and r.get_json() == {"ok": True}, s.sid
+    assert [len(s.sent) for s in (lead, plain, bot)] == [1, 1, 1]

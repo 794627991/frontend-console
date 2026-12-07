@@ -1245,8 +1245,8 @@ if not CLAUDE_OFFLOAD:
     pass   # a672：内网域的端点已并入它自己的蓝图（上方经插件挂载）
 else:
     # ---- Claude worker 兜底重定向（307 保方法保 body）----
-    # 前端已由 workerbase.js 直连 worker，这里只兜本机子进程（audit-hook /
-    # ask-mcp 等沿用主端口地址的调用方）。worker 未就绪返回 503。
+    # 前端已由 workerbase.js 直连 worker，这里只兜本机子进程（ask-mcp 等
+    # 沿用主端口地址的调用方）。worker 未就绪返回 503。
     _CW_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
     # claude_default 蓝图随 proxy 二期移驻 worker——它与 claude_setup 共享
     # /api/claude/ 前缀但分属两进程，不能整前缀转：精确枚举其端点+profiles

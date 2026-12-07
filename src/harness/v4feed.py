@@ -35,11 +35,6 @@ import time
 
 import uuid
 
-# 审计续发指令前缀——机器注入判定用（见 _merge_turn）。字面量与
-# audit.py _AUDIT_MSG_PREFIX 对齐，勿 import：v4feed 是纯模块，audit 会
-# 拖起 app_state 全链（ask_mcp 的 UA 标记同款取舍）
-_AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"
-
 from . import v4proto as P
 
 log = logging.getLogger(__name__)

@@ -42,10 +42,10 @@ def _capability_table(capability_table):
 
 @pytest.fixture(autouse=True)
 def _own_config(tmp_path, monkeypatch):
-    """本文件用自己的 config.json，不读也不写别人的：全量里有几个存量测试文件在模块
-    加载时直接改 app_state.CONFIG_FILE 且不恢复（test_roles_routing / test_audit_boundary
-    / test_bg_hold / test_bg_shells_route），不钉的话这里经 cfg_commit 写进去的节会
-    留在它们的临时文件里，排在后面的测试文件就读到了。"""
+    """本文件用自己的 config.json，不读也不写别人的：全量里有存量测试文件在模块
+    加载时直接改 app_state.CONFIG_FILE 且不恢复（test_bg_hold / test_bg_shells_route），
+    不钉的话这里经 cfg_commit 写进去的节会留在它们的临时文件里，排在后面的测试文件
+    就读到了。"""
     from src import app_state as st
     cfg = tmp_path / "config.json"
     cfg.write_text("{}", encoding="utf-8")

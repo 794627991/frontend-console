@@ -1,7 +1,6 @@
 // harness groups.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
 import { ICO, ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
-import { HgState } from './hgstate.js';
 import { _hgAskDockEl, _hgFlow, _hgScrollBottom, _hgWrap } from './state.js';
 import { _HG, _hDrawerName } from './base.js';
 import { attChipsHtml, mdBubble, plainBubble } from './ask-md.js';
@@ -912,39 +911,7 @@ import { _hgRailSync } from './main.js';
     const bare = model ? String(model).split('[')[0] : '';
     const meta = document.createElement('div');
     meta.className = 'h-mmeta';
-    // v2.38 角色徽章：三角色开启时按形态标主会话角色（v2.50：strong=
-    // 重主力直干/light=轻主力）。缓存未拉到不标——不编造归属。样式复用
-    // h-mmodel，加右距与模型徽章隔开。
-    // v3.5.97（用户实锤「同会话切模型徽章不跟、重开全变轻主力」）：徽章
-    // 从**会话级形态**改为**本条消息的模型**对 resolved 档位映射（light/
-    // mid/heavy 三槽实配名）——旧写法 rj.mode 是会话当前档，切模型后历史
-    // 消息全烙旧形态章；且切会话时 hist 渲染与 roles 拉取竞态（渲染先完成）
-    // 用的是旧缓存。每条消息自带实跑模型，按它映射才是正确归属；映射不中
-    // （旧模型已不在任何槽）回退会话级形态
-    const rj = (HgState && HgState.get('rolesCache')) || null;
-    let roleB = '';
-    if (rj && rj.ok && rj.roles && rj.roles.enabled) {
-      const _n = m => String(m || '').split('[')[0].trim().toLowerCase();
-      const _mm = _n(bare);
-      const _res = rj.resolved || {};
-      let _lab = '';
-      // a127（用户拍板）：同值多档时 **重>中>轻**——与后端 roles_mode 同序。
-      // 配置本意是「这个模型我信得过」，取高档才不浪费信任；取轻档会让
-      // 「三槽全同值」永远显示轻主力，与用户配重档的意图相反。
-      if (_mm && _n(_res.heavy) === _mm) _lab = '重主力';
-      else if (_mm && _n(_res.mid) === _mm) _lab = '中主力';
-      else if (_mm && _n(_res.light) === _mm) _lab = '轻主力';
-      // a127（用户实锤「重开后模型名变成重主力了」）：**不再兜底成会话当前
-      // 形态**。兜底出来的标签是编造的归属——历史消息用的是 DeepSeek 而当前
-      // 会话跑到 Heavy 槽，于是每条历史都被烙上「重主力」，而实际模型名紧跟
-      // 其后，读起来就像「模型名叫重主力」。本函数开头就立了「不编造归属」
-      // 的规矩（无 model 只画头像），映射不中同理：宁可不标。
-      if (_lab) {
-        roleB = `<span class="h-mmodel" style="margin-right:6px;" title="三角色形态下的主会话角色">${_lab}</span>`;
-      }
-    }
     meta.innerHTML = `<span class="h-ava ${_hgAvaCls(bare || 'AI')}">${esc((bare || 'AI').charAt(0).toUpperCase())}</span>` +
-      roleB +
       (bare ? `<span class="h-mmodel" title="本条回复的实跑模型">${esc(bare)}</span>` : '');
     // v2.28.16：回滚按钮（回合边界授予）
     const bar = document.createElement('div');

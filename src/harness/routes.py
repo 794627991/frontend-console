@@ -14,7 +14,6 @@ log = logging.getLogger(__name__)
 from .. import app_state as _st
 from src.harness.claude_conn import _humanize_claude_error, _resolve_claude_exe
 from .lifecycle import _ensure_gc, _get_or_create
-from .roles import audit_gate_check
 from .consts import _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessions_lock
 from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
 from .models import available_models
@@ -203,6 +202,11 @@ def harness_send():
         return jsonify({"ok": False, "err": "会话不存在"}), 404
     if not s.alive and not s.revive_if_dead():
         return jsonify({"ok": False, "err": "会话已失效，请新建会话"}), 400
+    # Agent Teams：成员会话由负责人派活、续聊（team_send 走 send_message，不经这里）。
+    # 前端把成员会话的输入卡置灰，这里是兜底——用户要交代事情回负责人的会话说
+    if getattr(s, "team_root", None):
+        return jsonify({"ok": False, "err": "这是团队成员的会话，由负责人派活；"
+                                             "要交代事情请回负责人的会话"}), 400
     ok, err = s.send_message(text, images or None, files or None,
                              cmd=data.get("cmd") or None)
     if not ok:
@@ -1356,6 +1360,12 @@ def harness_sessions():
                       "bg_shells": bgshells.get(sid) or [],
                       # 多方案并存：会话选的模型属于哪个方案（空 = 默认方案）
                       "conn": m.get("conn") or "",
+                      # Agent Teams：团队开关与成员身份（前端据此不把成员会话列进
+                      # 左栏、把它们放到标题行的成员 tab 条上）
+                      "team": bool(m.get("team", True)),
+                      "team_root": m.get("team_root") or "",
+                      "team_name": m.get("team_name") or "",
+                      "team_archetype": m.get("team_archetype") or "",
                       "scheme": m.get("scheme") or ""})   # 会话**最近一次运行**的方案名（前端标注用；v4.1.0-a590 起非拦截依据）
     items.sort(key=lambda x: -x["last_active"])
     _cur_scheme = ""
@@ -1579,55 +1589,6 @@ def harness_diff_lines():
         cur = hit + len(pat)   # 游标推进：MultiEdit 同文件多处编辑按序不回扫
     return jsonify({"ok": True, "lines": lines})
 
-
-# ---- from claude_harness.py:3030 (harness_audit_gate) ----
-
-
-@harness_bp.route("/audit_gate")
-def harness_audit_gate():
-    """设计档事中一次性提醒端点（v3.5.53 重构）。?session_id=<CLI 侧会话 id>。
-    返回 {ok, gate}；gate.block=true=本回合首次累计达设计线且未派 designer
-    （msg 指路出方案，designFired 置位后本回合不再咬）。审计档（轻审线中途
-    拦截）已退役归回合结束结算。
-
-    口径与 _audit_settle 同源：_audit_state 判启用（roles 开+
-    audit_mode!=off；闸仅 light——strong 直改是设计常态，_audit_state
-    第三位 strong 旗在此分流；读一次小配置文件，改配置即时生效），
-    used/designFired 取会话 _audit 的回合内直改累计与设计档一次性触发标志，
-    判定走 harness_roles.audit_gate_check。
-
-    查不到会话（session_id 不在 _sessions：别的实例/已换代）一律放行。
-    注意子代理与主会话同 session_id（官方 hooks 文档+本机 CLI 实证：hook
-    stdin 无独立 id，子代理标记是 agent_id/agent_type 字段）——子代理的
-    放行判定在 hook 脚本侧做（agent_id/agent_type 有值即 exit 0，不发起
-    本查询），拦它等于闸自锁。本接口纯内存读（配置文件除外），每次直改
-    都调，无磁盘扫描。"""
-    csid = (request.args.get("session_id") or "").strip()
-    gate = {"block": False}
-    if csid:
-        with _sessions_lock:
-            s = next((x for x in _sessions.values()
-                      if x.session_id == csid), None)
-        if s is not None:
-            st = s._audit_state()
-            # v4.0.2（用户实锤「事中闸还是未生效」）：原 `not st[2]` 把
-            # strong(mid) 形态挡在闸外，而结算 `_audit_settle` 的设计档
-            # 不看 strong —— 口径不一致导致 mid 只事后咬。改为与结算同口径：
-            # 闸只看设计线是否启用，形态不再参与。
-            if st is not None:
-                au = s._audit or {}
-                used_l = int(au.get("lines") or 0)
-                fired = bool(au.get("designFired"))
-                block, msg = audit_gate_check(
-                    used_l, reviewed=bool(au.get("reviewer")),
-                    designed=bool(au.get("designer")),
-                    design_fired=fired)
-                if block:
-                    # v3.5.53：设计档一次性——命中即置 fired（本回合不再咬；
-                    # 结算时清零，新回合重新可触发一次）
-                    au["designFired"] = True
-                    gate = {"block": True, "used": used_l, "msg": msg}
-    return jsonify({"ok": True, "gate": gate})
 
 # ---- from claude_harness.py:3339 (harness_subagent_replay) ----
 
@@ -1973,15 +1934,13 @@ def harness_rename():
 # ---- from claude_harness.py:3565 (harness_delete) ----
 
 
-@harness_bp.route("/delete", methods=["POST"])
-def harness_delete():
-    """删会话：杀进程 + 删元数据（~/.claude 转写不动）。body: {sid}。"""
-    data = request.get_json(force=True, silent=True) or {}
-    sid = (data.get("sid") or "").strip()
+def _delete_one(sid):
+    """删一个会话在后端的全部痕迹（不做级联——级联在 harness_delete）。返回它
+    原来的会话对象（不在内存就是 None）。"""
     with _sessions_lock:
         s = _sessions.pop(sid, None)
     # 全审G2：readmodel（含全量事实表）随会话删除同步回收——否则滞留后端
-    # 进程生命周期，长期运行累积泄漏；v4 投影 feed 同步回收（批B）
+    # 进程生命周期，长期累积泄漏；v4 投影 feed 同步回收（批B）
     try:
         from .subagent_readmodel import _models, _models_lock
         with _models_lock:
@@ -2013,6 +1972,39 @@ def harness_delete():
         drop_wseq_file(sid)
     except Exception:
         pass
+    return s
+
+
+# 删会话的前置钩子：会话上挂着别的东西的模块在这里登记「删它之前先处理什么」。
+# 现在的登记方是 team_routes（删负责人 = 连成员会话和任务板一起删；删成员 = 撤
+# 登记）。方向只能是「登记方 → 本模块」：本模块不 import 登记方，否则
+# routes → 登记方 → session → … → routes 成一个函数内 import 的环
+# （守卫 tests/test_module_graph.py 的延迟边环基线只许缩小）。
+_delete_hooks = []
+
+
+def register_delete_hook(fn):
+    """登记删会话前的级联处理。fn(sid) 返回必须一并删掉的会话 sid；重复登记不叠加。"""
+    if callable(fn) and fn not in _delete_hooks:
+        _delete_hooks.append(fn)
+    return fn
+
+
+@harness_bp.route("/delete", methods=["POST"])
+def harness_delete():
+    """删会话：杀进程 + 删元数据（~/.claude 转写不动）。body: {sid}。
+    Agent Teams：删的是团队负责人时，它的全部成员会话与任务板一并删；删的是成员时，
+    撤登记、它名下进行中的任务回到待认领（team_routes 经 register_delete_hook 登记）。"""
+    data = request.get_json(force=True, silent=True) or {}
+    sid = (data.get("sid") or "").strip()
+    extra = []
+    for hook in list(_delete_hooks):
+        try:
+            extra += [x for x in hook(sid) if isinstance(x, str) and x and x != sid]
+        except Exception:
+            log.exception("删会话 %s 的级联钩子 %r 失败", sid, getattr(hook, "__name__", hook))
+    for one in [sid] + extra:
+        _delete_one(one)
     return jsonify({"ok": True})
 
 # ---- from claude_harness.py:3582 (_recover_scan) ----
@@ -2415,7 +2407,7 @@ def harness_set_vision():
 
 
 
-# ---- from claude_harness.py:3972 (harness_roles_info) ----
+# ---- harness_version ----
 
 
 @harness_bp.route("/version")
@@ -2432,74 +2424,107 @@ def harness_version():
                     "app": APP_VERSION})
 
 
-@harness_bp.route("/roles")
-def harness_roles_info():
-    """角色设计说明（/roles 命令数据源）。resolved 是按当前 API 方案解析
-    出的实际模型（换方案自动适配）：light/mid/heavy=三档（v3.5.0 三档
-    形态判定源；mid 缺省=重档同值但形态判定按中档跑），designer/reviewer=
-    设计者/审计者各自实际用的模型（显式优先，缺省回退重档）。
-    mode——当前形态（v3.5.0 三档精确匹配：实跑模型名归一化后命中哪档
-    即哪形态；light 轻主力直干+双代理 / mid 中主力直干+审核兜底 / heavy
-    最信任档直干+派发自由零强制；未匹配兜 mid）。roles 为配置全量（含遗留键透传）；
-    附 models/default_model 供配置面板下拉用。
+# ---- 通用子代理模型（Task 派出去、定义里没写 model 的那一类；随方案走，用户令 2026-12-06）----
+# 三角色退役（2026-12-07 用户令，换成 Agent Teams）后，原「三角色配置」面板只剩这一项，
+# 接口与面板一并改名；旧的 GET / POST /roles 随三角色一起删了。
 
-    多方案并存（用户令 2026-12-06）：?sid= 的会话在别的方案上，或 ?name= 指了一个
-    非默认的方案，就按那一家算——resolved / mode 是它的；roles 里的模型键取那一家
-    方案快照的（开关、分级线、audit_mode 仍是全局的）；models / default_model 是
-    它的模型表；subagent = 通用子代理实际会用的模型。默认方案或不带参数 = 原来的
-    行为。"""
-    from .roles import (resolve_tier_models, resolve_agent_models,
-                        roles_cfg, roles_mode, role_scope)
+
+@harness_bp.route("/subagent_model")
+def harness_subagent_model_info():
+    """子代理模型面板的数据。?sid= 按那个会话所属的方案算，?name= 按指定的方案算，都不带
+    = 默认方案。返回：
+      chosen      方案里显式指定的模型（面板下拉的当前值；空串 = 没指定）
+      subagent    指定值实际解析成的模型（指定了且在这一家表里就是它；表外 = 回退这一家的
+                  重档；没指定 = 空串——不是「留空后会用什么」，那是 fallback）
+      fallback    留空时会用的：方案快照自带的子代理档位键（存方案时带进去的，launch_env
+                  原样下发）；空串 = 不下发，通用子代理跟随主会话模型
+      is_default  这一份是不是默认方案（默认方案的值在全局 config.json；面板的说明与
+                  保存提示按它分）——默认方案也有名字，不能拿「有没有名字」判
+      models / default_model   这一家的模型表（下拉用）
+      name        方案名（空 = 这台机器还没有方案）"""
     from src.harness import launch_cfg as _lc
+    from src.harness.claude_default import _subagent_model_read
     _sid = str(request.args.get("sid") or "").strip()
     _name = str(request.args.get("name") or "").strip()
-    _s = _eff = None
+    _s = None
     if _sid:
         from .consts import _sessions
         _s = _sessions.get(_sid)
-        if _s:
-            try:
-                _eff = _s._eff_model()
-            except Exception:
-                _eff = None
-    scope = models = default_model = None
+    prof = None
     try:
         if _s is not None:
-            scope = _s._role_scope()
-            if scope is not None:
-                models, default_model = scope["models"], (_eff or "")
-        elif _name and not _lc.is_default_conn(_name):
+            prof = _s._session_profile()
+        elif _name:
             prof = _lc.find_profile(_name)
-            if prof is not None:
-                scope = role_scope(prof, _lc._snapshot_env(prof))
-                models, default_model = scope["models"], _lc.default_model(prof)
+            if prof is None:
+                return jsonify({"ok": False,
+                                "err": "方案不存在（可能已被删除），请刷新页面"}), 404
+        else:
+            prof = _lc.find_profile(_lc.active_name())
     except Exception:
-        scope = None
-    if scope is not None:
-        li, mi, hv = resolve_tier_models(scope=scope)
-        dmr, rmr = resolve_agent_models(scope=scope)
-        return jsonify({"ok": True, "roles": dict(scope["cfg"]),
-                        "mode": roles_mode(_eff or default_model, scope),
-                        "resolved": {"light": li, "mid": mi, "heavy": hv,
-                                     "designer": dmr, "reviewer": rmr,
-                                     "subagent": scope.get("subagent") or ""},
-                        "models": models, "default_model": default_model,
-                        "name": (_s.conn if _s is not None else _name) or ""})
-    li, mi, hv = resolve_tier_models()
-    dmr, rmr = resolve_agent_models()
-    # v3.5.3（用户实锤「用 glm-5.3 显示轻主力」）：mode 判定对象错位——旧
-    # 取方案默认模型，会话实跑与 default 不同时显示与行为分裂（引导词/
-    # agents 安装走实跑是对的）。带 sid 且会话在跑：按 _eff_model（CLI
-    # 实报名优先）判定；无 sid/找不到会话回退方案默认
+        prof = None
+    pname = str((prof or {}).get("name") or "")
+    if _lc.is_default_conn(pname):
+        chosen = _subagent_model_read()      # 默认方案的值在全局 config，以现值为准
+    else:
+        sec = (prof or {}).get("harness_roles")
+        chosen = str(sec.get("subagent_model") or "").strip() if isinstance(sec, dict) else ""
     try:
-        mode = roles_mode(_eff or available_models().get("default"))
+        models = [m["id"] for m in _lc.profile_models(prof)] if prof else []
+        default_model = _lc.default_model(prof) if prof else ""
+        resolved = _lc._subagent_override(prof) if prof else ""
+        # 与 launch_env 同一口径：这个键有值就原样下发，空白等于没有
+        fallback = str(_lc._snapshot_env(prof).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip() \
+            if prof else ""
     except Exception:
-        mode = "mid"
-    return jsonify({"ok": True, "roles": roles_cfg(), "mode": mode,
-                    "resolved": {"light": li, "mid": mi, "heavy": hv,
-                                 "designer": dmr, "reviewer": rmr},
-                    "models": available_models().get("models", []),
-                    "default_model": available_models().get("default")})
+        models, default_model, resolved, fallback = [], "", "", ""
+    return jsonify({"ok": True, "chosen": chosen, "subagent": resolved, "fallback": fallback,
+                    "is_default": bool(_lc.is_default_conn(pname)),
+                    "models": models, "default_model": default_model, "name": pname})
+
+
+@harness_bp.route("/subagent_model", methods=["POST"])
+def harness_set_subagent_model():
+    """保存通用子代理模型。body: {subagent_model, name?}，空串 = 不指定（跟随方案档位）。
+    body 带 name 且是别的方案 → 只改那一家方案快照（值必须是它模型表里的：表外的名字
+    每次派发都撞 400），不碰全局 config；不带 name（或 name 是默认方案）→ 写 config.json
+    的 harness_roles 节，并同步激活方案快照（面板只写 config 的话，来回切方案会被旧快照
+    打回——与设置页「保存配置」同病同修）。"""
+    from src.harness import launch_cfg as _lc
+    from src.harness.claude_default import (_subagent_model_write,
+                                            sync_active_profile_subagent,
+                                            update_profile_subagent)
+    data = request.get_json(force=True, silent=True) or {}
+    if "subagent_model" not in data:
+        return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
+    val = _lc.bare(str(data.get("subagent_model") or "").strip())     # 剥 [1M] 类窗口后缀
+    _name = str(data.get("name") or "").strip()
+    if _name and not _lc.is_default_conn(_name):
+        prof = _lc.find_profile(_name)
+        if prof is None:
+            return jsonify({"ok": False,
+                            "err": "方案「%s」不存在（可能已被删除），请刷新页面" % _name}), 404
+        if val and _lc.catalog_entry(prof, val) is None:
+            return jsonify({"ok": False,
+                            "err": "「%s」不在方案「%s」的模型表里——子代理只能用这一家的模型"
+                                   % (val, _name)}), 400
+        ok, err = update_profile_subagent(_name, val)
+        if not ok:
+            return jsonify({"ok": False, "err": err or "写入失败"}), 500
+        return jsonify({"ok": True, "name": _name, "subagent_model": val})
+    try:
+        _subagent_model_write(val)
+    except Exception as _e:
+        return jsonify({"ok": False, "err": "写入失败：%s" % _e}), 500
+    resp = {"ok": True, "subagent_model": val}
+    try:
+        _rn = sync_active_profile_subagent()
+        if _rn:
+            resp["synced"] = _rn
+    except Exception as _e:
+        resp["sync_err"] = "方案快照同步失败：%s——切方案可能还原本次修改" % _e
+    return jsonify(resp)
+
 
 # ---- from claude_harness.py:3997 (harness_agent_models) ----
 
@@ -2507,20 +2532,13 @@ def harness_roles_info():
 @harness_bp.route("/agent_models")
 def harness_agent_models():
     """v2.35（P1-4）：子代理类型 → 模型名映射。扫 ~/.claude/agents/*.md 的
-    frontmatter（name/model 字段，同 harness_roles 的安装格式），供前端在
+    frontmatter（name/model 字段——用户自己放的代理定义），供前端在
     Task 起跑时显示子代理用什么模型。读不到 model 的条目不出现在映射里
     （内置代理 Explore/Plan 等没有定义文件——前端标注「主链模型」）。
     实跑模型以子代理 assistant 事件的 message.model 为准（网关映射后可能与
     frontmatter 不同），本接口只管起跑时的预显示。只读、无缓存（目录极小）。
-    多方案并存：?sid= 的会话在别的方案上时，它的角色定义随进程注入（--agents），
-    不在 ~/.claude/agents/ 里——按那个会话实际注入的「角色 → 模型」答。"""
-    _sid = str(request.args.get("sid") or "").strip()
-    if _sid:
-        from .consts import _sessions
-        _s = _sessions.get(_sid)
-        if _s is not None and getattr(_s, "_injected_agents", None):
-            return jsonify({"ok": True, "agents": dict(_s._injected_agents),
-                            "injected": True})
+    通用子代理的模型不在这里：它经会话 env 下发（launch_cfg._subagent_override），
+    面板数据走 /subagent_model。"""
     agents = {}
     try:
         import glob as _g
@@ -2549,131 +2567,6 @@ def harness_agent_models():
     except Exception:
         pass
     return jsonify({"ok": True, "agents": agents})
-
-# ---- from claude_harness.py:4035 (harness_set_roles) ----
-
-
-@harness_bp.route("/roles", methods=["POST"])
-def harness_set_roles():
-    """开关 + 整节配置（merge 写盘，只动出现的键）。body 可含 {enabled,
-    designer_model, reviewer_model, light_model, mid_model, heavy_model,
-    audit_mode, l1_max_lines, l2_max_files,
-    l2_max_lines, design_max_lines}
-    （v3.5.0 三档化：mid_model 新键；main_model/light_keywords 已退役，
-    旧前端再 POST 这两键会被白名单静默忽略不落盘；v3.5.18 model_map
-    亦退役——识图端点映射走独立 /vision 端点写 harness_vision 节）
-    （v2.53 设计者/审计者槽新键；旧键 executor_model/coder_model 仍被
-    接受落盘——读取侧按池降级兼容）。生效路径与
-    开关一致：模型池/分级线出现在引导词里 → 指纹热更下条消息换词重启
-    + agents 重生成；audit_mode 在回合结算时读盘，即时生效。写盘前过
-    clamp_role_limits 交叉校验 l1_max_lines ≤ l2_max_lines（超线 clamp
-    到 l2，不 400——回显在响应 clamped 键）。
-
-    多方案并存（用户令 2026-12-06）：body 带 name 且是别的方案 → 只改那一家方案
-    快照里的角色模型（designer / reviewer / 三档 / subagent_model 通用子代理，值得
-    在它的模型表里），不碰全局 config——用着它的会话下次发送时换新定义；开关、
-    分级线、audit_mode 是所有方案共用的，不带 name（或 name 是默认方案）时走
-    下面的默认流程。"""
-    from .roles import update_roles_cfg, clamp_role_limits, roles_cfg
-    data = request.get_json(force=True, silent=True) or {}
-    # 多方案并存：改的是别的方案的角色模型
-    _name = str(data.get("name") or "").strip()
-    if _name:
-        from src.harness import launch_cfg as _lc
-        if not _lc.is_default_conn(_name):
-            return _set_roles_of_profile(_name, data)
-    patch = {}
-    if "enabled" in data:
-        patch["enabled"] = bool(data.get("enabled"))
-    for k in ("designer_model", "reviewer_model", "light_model",
-              "mid_model", "heavy_model", "subagent_model",
-              "executor_model", "coder_model"):
-        if k in data:
-            patch[k] = str(data.get(k) or "").strip()
-    if "audit_mode" in data:
-        # v2.34.1：出现但不合法 → 400（与分级线口径一致——静默
-        # 跳过会让调用方假成功，配置面板显示的与实际生效的不符）
-        if data.get("audit_mode") not in ("auto", "warn", "off"):
-            return jsonify({"ok": False,
-                            "err": "audit_mode 须为 auto/warn/off"}), 400
-        patch["audit_mode"] = data.get("audit_mode")
-    # v2.49 分级线三键（取代 max_free_lines）：0 合法（最严档），非法 → 400
-    # v2.54 增 design_max_lines（设计线，0=不强制设计，语义与其余线相反）
-    for _k, _hi in (("l1_max_lines", 100000), ("l2_max_files", 1000),
-                    ("l2_max_lines", 100000), ("design_max_lines", 100000)):
-        if _k in data:
-            try:
-                patch[_k] = max(0, min(_hi, int(data.get(_k))))
-            except (TypeError, ValueError):
-                return jsonify({"ok": False,
-                                "err": "%s 须为数字" % _k}), 400
-    # v3.5.18（全审建议）：model_map 解析删除——三角色判定已退役该键
-    # （v3.5.15），识图配置走独立 /vision 端点写 harness_vision 节，本
-    # 端点收 model_map 只会写进无人读的 harness_roles.model_map（死键）
-    if not patch:
-        return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
-    # l1 ≤ l2l 交叉校验（clamp 档）——只对本次涉及的键生效，
-    # 未涉及的键取盘上现值参与比较（单独调低 l2 也会把现存 l1 带下来）。
-    # 放在 update_roles_cfg 之前钳 patch，响应回显的就是实际写盘值（配置
-    # 面板显示的与实际生效的必须一致——v2.34 就防的坑）。
-    patch, clamped = clamp_role_limits(patch, roles_cfg())
-    ok, err = update_roles_cfg(patch)
-    if not ok:
-        return jsonify({"ok": False, "err": err or "写入失败"}), 500
-    resp = {"ok": True}
-    resp.update(patch)
-    if clamped:
-        resp["clamped"] = clamped
-    # v3.5.99：同步激活方案快照的 harness_roles 节——面板改三角色只写
-    # config.json，快照不跟的话来回切 API 方案时 apply 用旧节写回，改动
-    # 被打回（与设置页「保存配置」同病同修）。失败不阻断保存——sync_err
-    # 带回前端告警。
-    try:
-        from src.harness.claude_default import sync_active_profile_roles
-        _rn = sync_active_profile_roles()
-        if _rn:
-            resp["synced"] = _rn
-    except Exception as _e:
-        resp["sync_err"] = "方案快照同步失败：%s——切方案可能还原本次修改" % _e
-    return jsonify(resp)
-
-
-def _set_roles_of_profile(name, data):
-    """三角色面板改一个非默认方案（多方案并存）：只收模型键，值必须是这一家模型表
-    里的（表外的名字每次派发都撞 400）。开关 / 审计模式 / 分级线是所有方案共用的
-    全局配置，出现在这里就报错指路，不静默丢弃。"""
-    from src.harness import launch_cfg as _lc
-    from src.harness.claude_default import update_profile_roles
-    from .roles import SCOPE_MODEL_KEYS
-    prof = _lc.find_profile(name)
-    if prof is None:
-        return jsonify({"ok": False, "err": "方案「%s」不存在（可能已被删除），请刷新页面" % name}), 404
-    patch, bad = {}, []
-    for k in SCOPE_MODEL_KEYS:
-        if k not in data:
-            continue
-        v = str(data.get(k) or "").split("[")[0].strip()
-        if v and _lc.catalog_entry(prof, v) is None:
-            bad.append("「%s」%s" % (v, k))
-        patch[k] = v
-    if bad:
-        return jsonify({"ok": False,
-                        "err": "%s 不在方案「%s」的模型表里——子代理只能用这一家的模型"
-                               % ("、".join(bad), name)}), 400
-    others = [k for k in data
-              if k not in SCOPE_MODEL_KEYS and k not in ("name", "executor_model", "coder_model")]
-    if others:
-        return jsonify({"ok": False,
-                        "err": "开关、审计模式与分级线是所有方案共用的——请在默认方案那一页改"
-                               "（%s）" % "、".join(sorted(others))}), 400
-    if not patch:
-        return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
-    ok, err = update_profile_roles(name, patch)
-    if not ok:
-        return jsonify({"ok": False, "err": err or "写入失败"}), 500
-    resp = {"ok": True, "name": name}
-    resp.update(patch)
-    return jsonify(resp)
 
 # ---- from claude_harness.py:4118 (harness_skills) ----
 

@@ -1397,10 +1397,14 @@ def _zh_save(key, d):
 
 
 def light_model():
-    """汉化模型=三角色轻主力槽（API 方案变动自动跟随）。"""
+    """汉化模型=API 配置里的轻档（env 的 ANTHROPIC_DEFAULT_HAIKU_MODEL，方案变动自动跟随）。
+    读全局 settings.json；HARNESS_TIER_SETTINGS 可重定向路径（测试隔离用）。取不到返回空串。"""
     try:
-        from .roles import resolve_tier_models
-        return resolve_tier_models()[0] or ""
+        p = (os.environ.get("HARNESS_TIER_SETTINGS") or "").strip() \
+            or os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+        with open(p, "r", encoding="utf-8") as f:
+            env = json.load(f).get("env") or {}
+        return str(env.get("ANTHROPIC_DEFAULT_HAIKU_MODEL") or "").split("[")[0].strip()
     except Exception:
         return ""
 

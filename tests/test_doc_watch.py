@@ -1859,9 +1859,11 @@ def wiring_problems(src):
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "HarnessSession")
     methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
     problems = []
-    loop = [m for m in methods.values() if _self_calls(m, "_audit_tally")]
+    # 事件循环按「调 self._tool_track 的方法」定位（Agent Teams 的会话级工具跟踪——
+    # 原先按 _audit_tally 定位，审计随三角色退役）
+    loop = [m for m in methods.values() if _self_calls(m, "_tool_track")]
     if len(loop) != 1:
-        return ["事件循环定位不到：调用 self._audit_tally 的方法有 %d 个" % len(loop)]
+        return ["事件循环定位不到：调用 self._tool_track 的方法有 %d 个" % len(loop)]
     loop = loop[0]
     for attr, needle in (("_doc_watch_tool_use", "typ == 'assistant'"),
                          ("_doc_watch_tool_result", "typ == 'user'"),
@@ -1876,11 +1878,12 @@ def wiring_problems(src):
             problems.append("self.%s(…) 不在「%s」分支里（外层条件：%s）" % (attr, needle, guards))
         if not _guarded_call(sites[0], parents):
             problems.append("self.%s(…) 没有 try/except Exception 直接包着——它一抛就打断会话的事件循环" % attr)
+    # 发消息的方法按「调 _is_machine_note 的方法」定位（原先按 _audit_boundary_reset）
     senders = [m for m in methods.values()
                if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                      and n.func.id == "_audit_boundary_reset" for n in ast.walk(m))]
+                      and n.func.id == "_is_machine_note" for n in ast.walk(m))]
     if len(senders) != 1:
-        problems.append("发消息的方法定位不到：调用 _audit_boundary_reset 的方法有 %d 个" % len(senders))
+        problems.append("发消息的方法定位不到：调用 _is_machine_note 的方法有 %d 个" % len(senders))
     else:
         sites = _self_calls(senders[0], "_doc_watch_boundary")
         if len(sites) != 1:
@@ -1942,13 +1945,16 @@ _WIRES = [
     ("tool_result_call_removed", _TOOL_RESULT_TRY, "                    pass\n",
      "self._doc_watch_tool_result(…) 应恰好 1 处，现有 0 处"),
     ("boundary_removed",
-     "            self._doc_watch_boundary()\n", "",
+     "            if boundary:\n"
+     "                self._doc_watch_boundary()\n",
+     "            if boundary:\n"
+     "                pass\n",
      "self._doc_watch_boundary() 应恰好 1 处，现有 0 处"),
     ("moved_out_of_user_branch",
      '                if typ == "user":\n'
-     '                    # v2.50（P1）：Task 派发的 result 到达时回填 agentId→\n',
+     '                    # 2026-12-04（用户令「AI 生成的文档必须在侧边栏打开」）：工具返回\n',
      '                if typ == "user_never":\n'
-     '                    # v2.50（P1）：Task 派发的 result 到达时回填 agentId→\n',
+     '                    # 2026-12-04（用户令「AI 生成的文档必须在侧边栏打开」）：工具返回\n',
      "不在「typ == 'user'」分支里"),
     ("moved_out_of_result_branch",
      '                if typ == "result":\n'
@@ -2412,19 +2418,18 @@ class _Script:
 
 def _loop_session(tmp_path, monkeypatch, rows, before=None):
     """能跑真实 _reader_loop 的最小会话：循环体里**有副作用的外围方法**（落元数据、
-    推进度、审计结算、取证日志）换成空转，事件循环与文档监视是线上那一份。"""
+    推进度、取证日志）换成空转，事件循环与文档监视是线上那一份。"""
     import src.harness.session as hs
     s = HarnessSession.__new__(HarnessSession)
     s.sid, s.session_id, s.cwd = "sid-loop", "sess-loop", str(tmp_path)
     s.alive, s.busy, s._busy_lock = True, False, threading.RLock()
     s.live_model, s.last_result, s.scheme = None, None, None
-    s._audit = {"lines": 0, "ids": {}, "pending": {}}
     s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
     s._init_n = 0
     s._doc_watch_inst = None
     emitted = []
     noop = lambda *a, **k: None      # noqa: E731
-    for name in ("sync_meta", "_turn_start", "_turn_end", "_audit_settle", "_check_peer_lines",
+    for name in ("sync_meta", "_turn_start", "_turn_end", "_check_peer_lines",
                  "_emit_task_mirror", "bg_in_flight_clear"):
         monkeypatch.setattr(s, name, noop, raising=False)
     monkeypatch.setattr(s, "emit", lambda o: emitted.append(o), raising=False)

@@ -40,6 +40,14 @@ def _get_or_create(sid):
         s._env_fp = m.get("env_fp") if isinstance(m.get("env_fp"), str) else None
         # v4.1.0-a590：模型来源随元数据恢复（"user" = 用户手选，同方案改配置时不强切）
         s.model_origin = m.get("model_origin") or None
+        # Agent Teams：团队开关与成员身份跨 GC/重启恢复——成员会话被回收后重建的
+        # 对象靠 team_root 认回负责人，否则它下次起进程就成了「开了团队的负责人」
+        s.team = bool(m.get("team", True))
+        s.team_root = m.get("team_root") or None
+        s.team_name = m.get("team_name") or None
+        s.team_archetype = m.get("team_archetype") or None
+        if s.team_root:
+            s.team = True
         # v2.35.2：事件序号续号；v3.0 连代际一起续——GC 重建不是日志重写，
         # epoch 不变，前端旧 base 仍可 resume；无 epoch 的旧 meta（升级前
         # 落盘）→ restore 内部换新代，前端旧水位作废走一次 snapshot 重建

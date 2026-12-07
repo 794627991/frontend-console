@@ -37,7 +37,7 @@ import os
 from src.core import capability as _cap
 
 # 模型表的纯函数与常量在 model_table；这里原样转发调用方在用的那些——会话 / 路由 /
-# 识图 / roles 沿用 launch_cfg 这一个入口，不各自去认底座
+# 识图沿用 launch_cfg 这一个入口，不各自去认底座
 from .model_table import (SLOT_KEYS, WINDOW_KEYS, FALLBACK_WINDOW,   # noqa: F401
                           COMPACT_LINE_PCT, CLI_WINDOW_MAX, WINDOW_1M, clamp_window,
                           bare, tag_of, profile_tag, same_model, _snapshot_env, _template_of,
@@ -119,7 +119,7 @@ def find_profile(name, cached=False):
 def is_default_conn(conn, cached=False):
     """会话档案里的 conn 是不是「默认方案」。没选过（空）= 跟着默认方案走；显式选的
     正好是当前默认那一家也算。默认方案的会话走原来那条路（端点以全局 settings.json
-    现值为准、压缩层可用、识图与角色定义用全局那一份），别的方案的会话各走各的。"""
+    现值为准、压缩层可用、识图与通用子代理模型用全局那一份），别的方案的会话各走各的。"""
     conn = str(conn or "").strip()
     return (not conn) or conn == active_name(cached)
 
@@ -199,7 +199,7 @@ def _subagent_override(prof):
     """方案指定的通用子代理模型（方案快照 harness_roles.subagent_model，多方案并存
     用户令 2026-12-06）→ 该写进 env 的值；方案没指定返回 ""。
     指定的必须是这一家模型表里的：表外的名字每次派发都撞 400，回退这一家的重档
-    并告警（与 roles._agent_model_ok 同口径）；重档也没有就不动槽里的值。"""
+    并告警；重档也没有就不动槽里的值。"""
     sub = str(((prof or {}).get("harness_roles") or {}).get("subagent_model") or "").strip()
     if not sub:
         return ""
@@ -211,6 +211,17 @@ def _subagent_override(prof):
         _log.warning("方案「%s」的通用子代理模型「%s」不在它的模型表内，回退重档", name, sub)
     heavy = str(_snapshot_env(prof).get("ANTHROPIC_DEFAULT_OPUS_MODEL") or "").strip()
     return bare(heavy) if heavy else ""
+
+
+def global_subagent_model():
+    """全局 config.json 里指定的通用子代理模型——默认方案的会话用它（那个值不记在方案
+    快照里，面板保存后由 claude_default 同步过去，但以 config 现值为准）。没指定 / 读不到
+    返回空串。"""
+    try:
+        from . import claude_default as cd
+        return str(cd._subagent_model_read() or "").strip()
+    except Exception:
+        return ""
 
 
 def launch_env(prof, model, via="route", entry=None):

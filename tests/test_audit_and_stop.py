@@ -1,25 +1,17 @@
 # -*- coding: utf-8 -*-
-"""v4.0.2/v4.0.3 用户报告的三个问题守护测试。
+"""v4.0.2/v4.0.3 用户报告的问题守护测试。
 
-## 问题1：测试用途脚本不该计入审计行数
-用户原话：「所有测试用途的脚本不应该计算的」。原 `_audit_lines` 只豁免
-纯文档后缀（.md/.txt…），`tests/test_v4_inc.py` 写 500 行照样计 500 行
-——设计线/审计线被测试代码白白推高。
-
-## 问题2：事中闸不生效（只事后咬）
-用户原话：「正常设计拦截必须是中途拦截，而不是事后拦截，事中闸还是未
-生效」。根因=口径不一致：
-  · `session.start()` 注入 hook 的条件是 `not st[2]`（只 light）
-  · `_audit_settle()` 的设计档判定**不看 strong**（mid 照样事后咬）
-
-## 问题3：停止子代理后胶囊仍显示运行
+## 停止子代理后胶囊仍显示运行
 用户原话：「子代理已经停了，但是胶囊中还显示子代理运行」。根因=停止
 通知 `<status>stopped</status>` **不带 tool-use-id**（只有 `<task-id>`
 =agentId），`_emit_task_mirror` 在 `if not tid: return` 处直接丢弃 →
 投影里的 SUB 行永远 running → 胶囊假运行。
+
+本文件原先还守着另两个问题（测试用途脚本不计审计行数、事中闸与结算同口径）
+——那两套是回合结算审计，2026-12-07 随三角色整套退役（用户令：换成 Agent
+Teams），对应用例一并删除。文件名沿用（别的测试与文档按它找到这里）。
 """
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -27,150 +19,6 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
-
-from src.harness.audit import _audit_lines, _audit_is_test_path
-
-
-def _code_lines(rel):
-    """读文件但**剔掉注释行**——断言必须针对真实代码。
-
-    教训：我第一版直接对源码整段做字符串断言，结果自己写的注释里
-    引用了旧写法（"原 not st[2] 把 …"），测试立刻误报 FAIL。
-    """
-    out = []
-    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
-        for line in f:
-            st = line.strip()
-            if st.startswith("#") or st.startswith("//"):
-                continue
-            # 行内注释也剔（只留代码部分，粗略但足够）
-            for mark in ("  # ", "  // "):
-                k = line.find(mark)
-                if k > 0:
-                    line = line[:k]
-            out.append(line.rstrip("\n"))
-    return out
-
-
-def _write_inp(path, n=500):
-    return {"file_path": path, "new_string": "x" * n}
-
-
-class TestTestScriptsExempt(unittest.TestCase):
-    """问题1：测试用途路径不计行数。"""
-
-    def test_tests_dir_exempt(self):
-        for p in ("tests/test_v4_inc.py", "tests/fixtures/a.json",
-                  "tests\\win\\path.py", "e2e/flow.js"):
-            self.assertEqual(_audit_lines("Write", _write_inp(p)), 0,
-                             "%s 应豁免（tests 目录）" % p)
-
-    def test_probe_prefix_exempt(self):
-        # v4.0.4：探针组限定 tools/（本项目私有约定）——根目录同名不算
-        for p in ("tools/_probe_gate.py", "tools/_selftest_matrix.py",
-                  "tools/_stress_switch.py", "tools/_scan_form_fields.py"):
-            self.assertEqual(_audit_lines("Write", _write_inp(p)), 0,
-                             "%s 应豁免（tools/ 探针）" % p)
-
-    def test_escape_attempts_still_counted(self):
-        """v4.0.4/v4.0.5 逃逸面回归：normpath 消 .. + 目录域约束。"""
-        for p in ("tests/../src/harness/session.py",
-                  "src/tests/../audit.py",
-                  "tests/../../../evil.py",
-                  "src/_scan_big.py",          # 前缀无 tools/ 域
-                  "web/_probe_x.js",           # 非 tools/ 目录
-                  "tools/_probeable.py"):      # 边界：非 _probe_ 前缀
-            self.assertGreater(_audit_lines("Write", _write_inp(p)), 0,
-                               "%s 属产品代码逃逸，不得豁免" % p)
-
-    def test_exempt_works_outside_repo_root(self):
-        """v4.0.5（复审实锤）：豁免不得锚定运行代码所在目录。
-
-        审计代码跑在后端进程里，会话 cwd 可能是 worktree / 用户项目 /
-        发布版 exe 内。旧实现以 `_SRC_DIR` 上一级作根 → worktree 与
-        任意用户项目的 tests/ 都计 501 行（需求1 失效）。
-        """
-        for p in ("D:/AI/otherproject/tests/test_a.py",
-                  "D:/AI/otherproject/tools/_probe.py",
-                  "D:/AI/串口控制台Pro-子代理重构/tests/test_x.py",
-                  "pkg/tests/test_x.py",
-                  "_selftest_matrix.py",       # 根级探针
-                  "tools/_probe.py"):          # 尾下划线可省
-            self.assertEqual(_audit_lines("Write", _write_inp(p)), 0,
-                             "%s 应豁免（不得因不在仓库根下失去豁免）" % p)
-
-    def test_test_suffix_exempt(self):
-        for p in ("src/foo_test.py", "web/x.test.js", "src/y.spec.ts"):
-            self.assertEqual(_audit_lines("Write", _write_inp(p)), 0,
-                             "%s 应豁免（测试后缀）" % p)
-
-    def test_product_code_still_counted(self):
-        """**防矫枉过正**：产品代码必须照常计入，否则等于取消审计线。"""
-        for p in ("src/harness/audit.py", "web/js/harness/main.js",
-                  "src/net/proxy.py", "specs/foo.py"):   # specs/ 不是 tests/
-            self.assertGreater(_audit_lines("Write", _write_inp(p)), 0,
-                               "%s 是产品代码，不得豁免" % p)
-
-    def test_unknown_path_not_exempt(self):
-        """取不到路径时保守计入（不敢豁免未知目标）。"""
-        self.assertGreater(_audit_lines("Write", {"new_string": "x" * 500}), 0)
-        self.assertFalse(_audit_is_test_path(""))
-
-    def test_edit_in_tests_exempt(self):
-        inp = {"file_path": "tests/test_x.py", "old_string": "a" * 900,
-               "new_string": "b" * 900}
-        self.assertEqual(_audit_lines("Edit", inp), 0)
-
-
-class TestGateConsistentWithSettle(unittest.TestCase):
-    """问题2：事中闸与回合结算必须同一口径。"""
-
-    def test_hook_injected_regardless_of_strong(self):
-        """`start()` 的注入条件不得看形态，也**不得看线值的启动快照**。
-
-        v4.0.2 修掉 `not st[2]`（mid 不注入）；v4.0.4 进一步：注入条件
-        不能看 design_limit() 的**启动瞬间**值——会话启动后再改配置、或
-        启动时形态被误判成 heavy，钩子就永远缺席。闸开不开由 /audit_gate
-        每次调用实时判定。
-        """
-        code = _code_lines("src/harness/session.py")
-        i = next(k for k, l in enumerate(code)
-                 if "_st_audit = self._audit_state()" in l)
-        seg = "\n".join(code[i:i + 20])
-        # 注入点：钩子内容（audit_hook_settings）并进会话的 --settings 启动覆盖文件
-        # （多方案并存：同一个文件还带着这个会话的端点与密钥，一个进程只能带一个
-        # --settings）。注入条件必须仍是「审计机制启用」这一条
-        self.assertIn("if _st_audit is not None:", seg, "hook 注入点不见了")
-        self.assertIn("audit_hook_settings()", seg, "hook 内容没并进启动覆盖文件")
-        self.assertIn('"--settings"', seg, "--settings 没传给 claude 进程")
-        # 注入条件只应是「审计机制启用」（_audit_state 非 None）——
-        # 任何 strong 旗 / design_limit 快照参与分流的写法都算回归
-        self.assertNotIn("not _st_audit[2]", seg,
-                         "start() 仍按 strong 旗排除 mid（事中闸不生效）")
-        self.assertNotIn("design_limit", seg,
-                         "start() 仍按启动瞬间的设计线判注入（配置改动不生效）")
-
-    def test_gate_endpoint_not_gated_by_strong(self):
-        """`/audit_gate` 也不得把 mid 挡在闸外。"""
-        code = _code_lines("src/harness/routes.py")
-        i = next(k for k, l in enumerate(code)
-                 if "def harness_audit_gate" in l)
-        seg = "\n".join(code[i:i + 30])
-        self.assertNotIn("not st[2]", seg,
-                         "/audit_gate 仍按 strong 旗排除（闸与结算口径不一致）")
-
-    def test_gate_fires_at_design_line(self):
-        """达线即拦（>=），未达不拦。"""
-        from src.harness.roles import audit_gate_check, design_limit
-        dl = design_limit()
-        self.assertGreater(dl, 0, "本机设计线为 0，用例无意义")
-        self.assertFalse(audit_gate_check(dl - 1, designed=False)[0])
-        self.assertTrue(audit_gate_check(dl, designed=False)[0])
-        # 已派 designer / 已审计 / 本回合已触发过 → 不拦
-        self.assertFalse(audit_gate_check(dl, designed=True)[0])
-        self.assertFalse(audit_gate_check(dl, designed=False, reviewed=True)[0])
-        self.assertFalse(audit_gate_check(
-            dl, designed=False, design_fired=True)[0])
 
 
 class TestStoppedSubagentCloses(unittest.TestCase):

@@ -124,15 +124,6 @@ def test_send_rounds_and_name():
     ok("续派归链建轮", a["rounds"] == 2 and a["status"] == "running", a)
     ok("任务名保持原派发名", a["desc"] == "首轮审", a)
     ok("sm回执非终态", a["doneAt"] == 0, a)
-    # 角色名归链（external_ids）
-    lines_r = [
-        asst("t7", "SendMessage", {"to": "reviewer", "message": "第三轮"}),
-    ]
-    p2 = project(collect_main_facts(lines), liveness=LV)  # 先建条目
-    p3 = project(collect_main_facts(lines + lines_r), liveness=LV,
-                 external_ids={"reviewer": "rev_sm_0001"})
-    a3 = p3["agents"]["rev_sm_0001"]
-    ok("角色名归链", a3["rounds"] == 3 and a3["desc"] == "首轮审", a3)
 
 
 def test_notify_status_map():

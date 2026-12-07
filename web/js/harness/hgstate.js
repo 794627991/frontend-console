@@ -3,7 +3,7 @@
 // 背景：state.js 的 44 个 defineProperty 存取器把跨文件共享状态以「全局
 // 可变态」暴露，读写点分散、来源不可追踪（本会话事故的最大教训是同一
 // 状态存在多条通路）。本模块提供最小的 get/set/subscribe，试点迁移
-// rolesCache / agentModelsTried 两个状态；验证方法论后再决定是否推广。
+// agentModelsTried 等状态；验证方法论后再决定是否推广。
 //
 // 纪律（试点验收）：
 //   - 迁移状态的**全部**读写必须经 HgState；不得再出现裸变量/直挂 window。

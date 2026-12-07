@@ -1,0 +1,649 @@
+# -*- coding: utf-8 -*-
+"""Agent Teams 的 HTTP 面（/api/harness/team/*）：工具的后端、面板数据、团队开关。
+
+三类调用方：
+- 会话里的 MCP server（ask_mcp.py 转来的 team_* 工具调用）：POST /call、POST /poll
+- 任务管理面板（前端定时轮询）：GET /overview
+- 输入卡上的团队开关：POST /mode
+
+身份怎么认：请求带 sid——它写在会话的 MCP 配置文件里（askmcp._ask_mcp_cfg_path，
+由后端生成，会话改不了），MCP server 进程的环境变量 HARNESS_SID 就是它。这里按
+内存里的会话对象认出「它是负责人还是哪个成员」，service 再核对它与板上的登记
+对不对得上。所以只在内存的会话表里找，不从档案重建：发请求的 MCP server 是某个
+活会话的子进程，那个会话的对象一定在内存里；找不到的 sid 不认。
+
+通信（成员 → 负责人）有三条路，按负责人此刻在干什么选：
+- 负责人正挂在 team_wait 里（POST /poll）：什么都不投递，poll 每 0.4 秒读一次板，
+  自己会看到；
+- 负责人在忙（回合在跑，但没在等）：通知并进它的收件箱（session.queue_machine，
+  同类合并），回合结束由泵发出；
+- 负责人空闲：直接发一条机器消息（TEAM_NOTE_PREFIX 前缀：不画气泡、不算用户边界）。
+
+前两条路的交界不丢事件的依据：poll 返回前先撤「正在等」的标记、再读最后一次板。
+标记还在的时候成员写入不投递——那一刻 poll 的最后一次读一定发生在这次写入之后。
+
+这个模块不进 team/ 子包：它要碰 HarnessSession，子包顶层不 import session。
+"""
+import logging
+import threading
+import time
+import uuid
+
+from flask import Blueprint, jsonify, request
+
+from .bridges import TEAM_NOTE_PREFIX
+from .consts import _sessions, _sessions_lock
+from .lifecycle import _get_or_create
+from .session import HarnessSession
+from .team import graph as _G
+from .team import mcp as _M
+from .team import service as _SVC
+from .team import store as _STORE
+from .team import types as _T
+from .team.archetypes import ARCHETYPES, clean_archetype
+
+log = logging.getLogger(__name__)
+
+team_bp = Blueprint("harness_team", __name__, url_prefix="/api/harness/team")
+
+MAX_ACTIVE_MEMBERS = 6      # 同时在干活的成员上限（每个成员是一个 CLI 进程加它的 MCP 子进程）
+MAX_LIVE_MEMBERS = 12       # 活着的成员进程上限：超过就先回收闲置的（上下文保留，续聊时复活）
+POLL_SLEEP = 0.4            # poll 两次读板之间睡多久
+POLL_MAX_WAIT = 4.0         # 单次 poll 最多挂多久——必须短于后端请求看门狗的转储线
+
+_wait_lock = threading.Lock()
+_waiting = {}       # root_sid -> 此刻挂着几个 team_wait（成员写入时不投递，见模块说明）
+_delivered = {}     # root_sid -> 已经交到负责人手里的流水水位（team_wait 第一次不带 since_seq 时从这里起）
+_win_cache = {}     # sid -> (时间, 窗口)：面板两秒一轮，窗口不必每次现算
+
+_now = time.time    # 取当前时间。测试替换这一个名字来拨时钟——不动进程级的 time.time
+
+
+# ---- 身份与运行态 ----
+
+def _peek(sid):
+    """内存里的会话对象；不在就 None。"""
+    with _sessions_lock:
+        return _sessions.get(sid)
+
+
+def _meta_of(sid):
+    from .meta import _meta, _meta_load, _meta_lock
+    with _meta_lock:
+        _meta_load()
+        m = _meta.get(sid)
+        return dict(m) if isinstance(m, dict) else {}
+
+
+def _lead_team_on(root):
+    """负责人的团队开关。对象不在内存（闲置回收 / worker 重启过）就看档案。"""
+    s = _peek(root)
+    if s is not None:
+        return bool(getattr(s, "team", True))
+    return bool(_meta_of(root).get("team", True))
+
+
+def _resolve(sid):
+    """把请求里的 sid 认成调用者。返回 (会话对象, 板的 root_sid, caller, 错误)；
+    认不出时前三个是 None，错误是 (错误码, 给人看的话)。caller 的形状见
+    service._authorize。"""
+    sid = str(sid or "").strip()
+    if not sid:
+        return None, None, None, ("TEAM_CALLER_UNKNOWN", "认不出调用者（没有会话标识）")
+    s = _peek(sid)
+    if s is None or getattr(s, "_closed", False):
+        return None, None, None, ("TEAM_CALLER_UNKNOWN", "认不出调用者（会话不在运行）")
+    if getattr(s, "is_vision", False):
+        return None, None, None, ("TEAM_DISABLED", "识图后台会话不属于任何团队")
+    root = getattr(s, "team_root", None)
+    if root:
+        name = getattr(s, "team_name", None) or ""
+        if not name:
+            return None, None, None, ("TEAM_MEMBER_NOT_FOUND", "这个会话没有登记为团队成员")
+        if not _lead_team_on(root):
+            return None, None, None, ("TEAM_DISABLED", "团队已关闭（负责人关掉了团队模式）")
+        return s, root, {"sid": sid, "lead": False, "name": name}, None
+    if not getattr(s, "team", True):
+        return None, None, None, ("TEAM_DISABLED", "这个会话没有开启团队")
+    return s, sid, {"sid": sid, "lead": True}, None
+
+
+def _err(code, msg, data=None, status=200):
+    return jsonify(dict({"ok": False, "code": code, "err": msg}, **({"data": data} if data else {}))), status
+
+
+def _run_state(s):
+    """面板上一个会话的运行态。s 为 None（不在内存）= 没在跑。读数都拷一份——
+    调用方在请求线程，会话的 reader 线程在改那些结构。"""
+    if s is None:
+        return {"alive": False, "busy": False, "busy_since": None, "tool": None,
+                "bg_shells": [], "ctx_used": 0, "ctx_window": 0, "model": None}
+    try:
+        shells = [dict(x) for x in list(dict(getattr(s, "_bg_shells", {})).values())[:20]]
+    except Exception:
+        shells = []
+    used = 0
+    try:
+        from .session import _live_ctx_used
+        used = int(_live_ctx_used(s) or 0)
+    except Exception:
+        used = 0
+    win = _window_of(s)
+    return {"alive": bool(s.alive), "busy": bool(s.busy),
+            "busy_since": (s.busy_since if s.busy else None),
+            "tool": s.tool_now(), "bg_shells": shells,
+            "ctx_used": used if 0 < used <= win else 0, "ctx_window": win,
+            "model": s.live_model or s.model or None}
+
+
+def _window_of(s):
+    """会话窗口（成员卡的用量条用）。面板两秒一轮，算一次缓存 10 秒。"""
+    now = _now()
+    hit = _win_cache.get(s.sid)
+    if hit and now - hit[0] < 10:
+        return hit[1]
+    win = 0
+    try:
+        from .session import _session_ctx_window
+        win = int(_session_ctx_window(s) or 0)
+    except Exception:
+        win = 0
+    if len(_win_cache) > 256:
+        _win_cache.clear()
+    _win_cache[s.sid] = (now, win)
+    return win
+
+
+def _is_busy(sid):
+    s = _peek(sid)
+    return bool(s) and bool(s.busy)
+
+
+def _reclaim_idle(members):
+    """拉新成员之前：活着的成员进程到上限了，就先回收闲置最久的几个（只杀进程，
+    上下文与登记都保留，续聊时自动复活）。返回回收掉的名字。"""
+    idle = []
+    for m in members:
+        s = _peek(m["sid"])
+        if s is not None and s.alive and not s.busy:
+            idle.append((getattr(s, "last_active", 0), m["name"], s))
+    idle.sort(key=lambda x: x[0])
+    out = []
+    live = 0
+    for m in members:
+        x = _peek(m["sid"])
+        if x is not None and x.alive:
+            live += 1
+    while live >= MAX_LIVE_MEMBERS and idle:
+        _, name, s = idle.pop(0)
+        try:
+            s.kill_proc(quiet=True)
+            live -= 1
+            out.append(name)
+        except Exception:
+            pass
+    return out
+
+
+# ---- 负责人怎么知道成员动了 ----
+
+def _wake_lead(root, text):
+    """成员动了（完成任务 / 汇报）之后叫负责人。返回 sent / queued / waiting /
+    gone。见模块说明的三条路。"""
+    s = _peek(root)
+    if s is None or getattr(s, "_closed", False):
+        return "gone"
+    if not getattr(s, "team", True):
+        return "gone"
+    with _wait_lock:
+        waiting = bool(_waiting.get(root))
+    if waiting:
+        return "waiting"
+    if s.busy:
+        s.queue_machine(text)
+        return "queued"
+    if not s.alive and not s.revive_if_dead():
+        return "gone"
+    ok, _ = s.send_message(TEAM_NOTE_PREFIX + text, boundary=False)
+    if not ok:
+        s.queue_machine(text)
+        return "queued"
+    return "sent"
+
+
+def _mark_delivered(root):
+    """这些动态已经交到负责人手里（通知发出或入队了）：team_wait 下一次从这里起。"""
+    try:
+        _delivered[root] = _STORE.load(root)["seq"]
+    except Exception:
+        pass
+
+
+def _change_text(who, action, r):
+    """成员改了任务 → 给负责人的一句通知。"""
+    tid = r.get("id") or ""
+    subj = r.get("subject") or ""
+    if action == "create":
+        return "%s 新建了任务 %s：%s" % (who, tid, subj)
+    if action == "claim":
+        return "%s 认领了任务 %s：%s" % (who, tid, subj)
+    if action == "complete":
+        if r.get("archetype") == "reviewer":
+            return "%s 对 %s 的审核结论：%s%s" % (
+                who, "/".join(r.get("blocked_by") or []) or tid,
+                (r.get("verdict") or "").upper() or "见任务",
+                "" if r.get("verdict") else "（结论首行没写 PASS / FAIL）")
+        return "%s 完成了任务 %s：%s" % (who, tid, (r.get("result") or "")[:300])
+    if action == "release":
+        return "%s 把任务 %s 放回了待认领：%s" % (who, tid, subj)
+    if action == "reopen":
+        return "%s 重新打开了任务 %s：%s" % (who, tid, subj)
+    if action == "delete":
+        return "%s 删除了任务 %s：%s" % (who, tid, subj)
+    if action == "set_dependencies":
+        return "%s 改了任务 %s 的依赖：%s" % (who, tid, subj)
+    return "%s 改了任务 %s：%s" % (who, tid, subj)
+
+
+def _relevant(events, task_ids):
+    """team_wait 该叫醒负责人的流水：负责人自己的操作不算（它等的是成员）；
+    给了 task_ids 就只留这些任务的，外加与任务无关的整队事件。"""
+    out = []
+    for e in events:
+        if e.get("actor") == _T.LEAD:
+            continue
+        if task_ids:
+            if e.get("task"):
+                if e["task"] not in task_ids:
+                    continue
+            elif e.get("kind") not in ("spawn", "member_removed", "corrupt"):
+                continue
+        out.append(e)
+    return out
+
+
+def _wait_view(root, events, task_ids):
+    """事件里出现的任务 + 点名要的任务，现状各一份（带完整结论与汇报——负责人等的
+    就是这个，不必再逐个 get）。"""
+    board = _STORE.load(root)
+    want = set(task_ids or [])
+    for e in events:
+        if e.get("task"):
+            want.add(e["task"])
+    views = [_G.task_view(t, board["tasks"]) for t in board["tasks"]
+             if t["id"] in want and t["status"] != "deleted"]
+    views.sort(key=_T.task_number)
+    return views, _G.unreviewed_count(board["tasks"])
+
+
+# ---- 工具后端 ----
+
+def _spawn(s, root, caller, args):
+    """team_spawn：登记成员、拉起它的会话、把任务指过去、把 brief 发给它。
+    任何一步失败都把前面的撤回，不留半截登记。"""
+    try:
+        arch = clean_archetype(args.get("archetype"))
+    except ValueError as e:
+        raise _T.TeamError(str(e), "TEAM_INVALID_ARGUMENT")
+    brief = str(args.get("brief") or "").strip()
+    if not brief:
+        raise _T.TeamError("brief 不能为空：成员看不到这段对话，目标、背景与验收标准要写全",
+                           "TEAM_INVALID_ARGUMENT")
+    raw = args.get("task_ids")
+    task_ids = []
+    for x in (raw if isinstance(raw, list) else []):
+        t = str(x or "").strip()
+        if t and t not in task_ids:
+            task_ids.append(t)
+    model = str(args.get("model") or "").strip() or None
+    conn = str(args.get("conn") or "").strip() or None
+
+    board = _STORE.load(root)
+    members = [dict(m) for m in board["members"]]
+    active = [m["name"] for m in members if _is_busy(m["sid"])]
+    if len(active) >= MAX_ACTIVE_MEMBERS:
+        raise _T.TeamError(
+            "已有 %d 个成员在干活，到了上限（%d）——等它们完成，或用 team_send 让现成的成员接着做"
+            % (len(active), MAX_ACTIVE_MEMBERS), "TEAM_SPAWN_LIMIT", {"active": active})
+    reclaimed = []
+    # 点名的任务先验一遍：拉起之后才发现任务不存在，就成了没人管的成员
+    subjects, revisions = {}, {}
+    for tid in task_ids:
+        t = _SVC.get(root, caller, tid)
+        subjects[tid] = t["subject"]
+        revisions[tid] = t["revision"]
+    if model or conn:
+        from .routes import _pick_model
+        prof, ent, err = _pick_model(conn, model)
+        if err:
+            raise _T.TeamError(err, "TEAM_INVALID_ARGUMENT")
+        model, conn = ent["id"], (str(prof.get("name") or "") or None)
+    else:
+        model, conn = s.model, s.conn
+
+    new_sid = uuid.uuid4().hex
+    m = _SVC.add_member(root, caller, new_sid, arch, args.get("name"))
+    # 到这里才算真的要拉进程：活着的成员进程到上限了，先回收几个闲置的
+    reclaimed = _reclaim_idle(list(_STORE.load(root)["members"]))
+    ms = HarnessSession(new_sid, cwd=s.cwd, model=model, conn=conn,
+                        permission=s.permission, think=s.think, title=m["name"],
+                        team_root=root, team_name=m["name"], team_archetype=arch)
+    try:
+        from .claude_default import active_scheme_name
+        ms.scheme = (conn or active_scheme_name()) or None
+    except Exception:
+        ms.scheme = s.scheme
+    try:
+        ms.start()
+    except Exception as e:
+        _SVC.remove_member(root, m["name"])
+        try:
+            ms.close()
+        except Exception:
+            pass
+        raise _T.TeamError("成员会话没起来：%s" % e, "TEAM_SPAWN_FAILED")
+    ms.sync_meta()
+    with _sessions_lock:
+        _sessions[new_sid] = ms
+
+    assigned, deferred = [], []
+    for tid in task_ids:
+        try:
+            _SVC.update(root, caller, tid, revisions[tid], "reassign", owner=m["name"])
+            assigned.append(tid)
+        except _T.TeamError as e:
+            deferred.append("%s（%s）" % (tid, e.message))
+
+    lines = [brief]
+    if assigned or deferred:
+        lines += ["", "【负责人分配给你的任务】先用 team_task_get 读完整说明；做完用 "
+                  "team_task_update 的 complete 写结论（审核类任务结论首行写 PASS 或 FAIL）。"]
+        for tid in assigned:
+            lines.append("- %s：%s" % (tid, subjects[tid]))
+        for d in deferred:
+            lines.append("- %s：现在还轮不到你，先别做" % d)
+    ok, _err = ms.send_message("\n".join(lines))
+    return {"member": m["name"], "sid": new_sid, "archetype": arch,
+            "tasks": assigned, "deferred": deferred, "sent": bool(ok),
+            "reclaimed": reclaimed,
+            "note": "" if ok else "成员已拉起但首条说明没发出去（%s）——用 team_send 重发" % _err}
+
+
+def _send(root, args):
+    """team_send：负责人给成员续话。成员在忙就排进它的收件箱（它看得见这条队列）。"""
+    name = str(args.get("member") or "").strip()
+    text = str(args.get("text") or "").strip()
+    if not text:
+        raise _T.TeamError("text 不能为空", "TEAM_INVALID_ARGUMENT")
+    m = _SVC.member_named(root, name)
+    if m is None:
+        raise _T.TeamError("成员 %s 不存在（team_spawn 拉起的才算）" % (name or "?"),
+                           "TEAM_MEMBER_NOT_FOUND", {"member": name})
+    ms = _get_or_create(m["sid"])      # 被闲置回收过就从档案重建
+    if ms is None or getattr(ms, "_closed", False):
+        raise _T.TeamError("成员 %s 的会话已经不在了" % name, "TEAM_MEMBER_UNAVAILABLE")
+    if ms.busy:
+        ms.queue_admit(text)
+        return {"member": name, "queued": True}
+    if not ms.alive and not ms.revive_if_dead():
+        raise _T.TeamError("成员 %s 的会话续不上了（没有可恢复的上下文）" % name,
+                           "TEAM_MEMBER_UNAVAILABLE")
+    ok, err = ms.send_message(text)
+    if not ok:
+        raise _T.TeamError("发给 %s 没发出去：%s" % (name, err), "TEAM_SEND_FAILED")
+    return {"member": name, "queued": False}
+
+
+_UNSET = _SVC.UNSET     # 「这个字段没给」：改任务靠它区分没给与给了空
+
+
+def _dispatch(s, root, caller, name, args):
+    def a(key):          # 改任务的字段：没给 = 不动
+        return args[key] if key in args else _UNSET
+
+    def o(key):          # 建任务 / 筛选的字段：没给 = 空
+        return args[key] if key in args else None
+
+    if name == "team_task_create":
+        r = _SVC.create(root, caller, o("subject"), o("description"), o("blocked_by"),
+                        o("write_scopes"), o("archetype"))
+        if not caller["lead"]:
+            _after_member_change(root, caller, "create", r)
+        return r
+    if name == "team_task_list":
+        return _SVC.list_tasks(root, caller, status=o("status"), owner=o("owner"),
+                               unowned=o("unowned"), ready=o("ready"), cursor=o("cursor"),
+                               limit=o("limit"))
+    if name == "team_task_get":
+        return _SVC.get(root, caller, o("task_id"))
+    if name == "team_task_update":
+        action = o("action")
+        r = _SVC.update(root, caller, a("task_id"), a("expected_revision"), action,
+                        subject=a("subject"), description=a("description"),
+                        blocked_by=a("blocked_by"), write_scopes=a("write_scopes"),
+                        owner=a("owner"), result=a("result"))
+        if not caller["lead"]:
+            _after_member_change(root, caller, action, r)
+        return r
+    if name == "team_report":
+        r = _SVC.report(root, caller, o("task_id"), o("text"))
+        _wake_lead(root, "%s 汇报 %s：%s" % (caller["name"], r["task"],
+                                            str(o("text") or "").strip()[:300]))
+        _mark_delivered(root)
+        return r
+    if name == "team_spawn":
+        return _spawn(s, root, caller, args)
+    if name == "team_send":
+        return _send(root, args)
+    raise _T.TeamError("工具 %s 不走这条路" % name, "TEAM_INVALID_ARGUMENT")
+
+
+def _after_member_change(root, caller, action, r):
+    """成员的写操作成功之后叫负责人（认领这种轻动作不叫：负责人在等的时候 poll 自己
+    会看到，不在等的时候一条「谁认领了什么」只会打扰）。"""
+    if action == "claim":
+        return
+    _wake_lead(root, _change_text(caller["name"], action, r))
+    _mark_delivered(root)
+
+
+@team_bp.route("/call", methods=["POST"])
+def team_call():
+    """MCP server 转来的工具调用。body: {sid, tool, args}。成功 {ok, …工具结果}，
+    失败 {ok:false, code, err, data?}。"""
+    data = request.get_json(force=True, silent=True) or {}
+    s, root, caller, err = _resolve(data.get("sid"))
+    if err:
+        return _err(*err)
+    name = str(data.get("tool") or "")
+    args = data.get("args") if isinstance(data.get("args"), dict) else {}
+    role = "lead" if caller["lead"] else "member"
+    if name not in _M.tool_names(role):
+        code = "TEAM_LEAD_REQUIRED" if name in _M.tool_names("lead") else "TEAM_TOOL_UNKNOWN"
+        return _err(code, "%s 不能用工具 %s" % ("团队负责人" if role == "member" else "这个会话", name))
+    try:
+        r = _dispatch(s, root, caller, name, args)
+    except _T.TeamError as e:
+        return jsonify(e.to_dict())
+    except Exception as e:      # 不把 traceback 交给模型，但日志里要有
+        log.exception("团队工具 %s 出错", name)
+        return _err("TEAM_INTERNAL", "团队工具 %s 出错：%s" % (name, e))
+    return jsonify(dict(r, ok=True))
+
+
+@team_bp.route("/poll", methods=["POST"])
+def team_poll():
+    """team_wait 的一步：等板上有新流水，最多挂 wait_s 秒（≤4）。body:
+    {sid, since_seq?, task_ids?, wait_s?}。返回 {ok, timeout, seq, events, tasks,
+    unreviewed}；负责人把团队关了返回 closed。"""
+    data = request.get_json(force=True, silent=True) or {}
+    s, root, caller, err = _resolve(data.get("sid"))
+    if err or not caller["lead"]:
+        return jsonify({"ok": True, "closed": True})
+    raw_wait = data.get("wait_s")
+    try:
+        # 0 就是 0（调用方要求立刻返回），只有没给才用默认
+        wait_s = max(0.0, min(POLL_MAX_WAIT, float(POLL_MAX_WAIT if raw_wait is None else raw_wait)))
+    except (TypeError, ValueError):
+        wait_s = POLL_MAX_WAIT
+    since = data.get("since_seq")
+    with _wait_lock:
+        if since is None:
+            since = _delivered.get(root, 0)
+    try:
+        since = int(since or 0)
+    except (TypeError, ValueError):
+        since = 0
+    raw = data.get("task_ids")
+    task_ids = [str(x).strip() for x in raw if str(x or "").strip()] if isinstance(raw, list) else None
+    with _wait_lock:
+        _waiting[root] = _waiting.get(root, 0) + 1
+    try:
+        deadline = _now() + wait_s
+        while True:
+            ch = _SVC.changes_since(root, since)
+            evs = _relevant(ch["events"], task_ids)
+            if evs:
+                break
+            if _now() >= deadline:
+                break
+            time.sleep(POLL_SLEEP)
+    finally:
+        # 先撤标记、再读最后一次板：标记撤掉之后发生的写入会走投递路径，之前的被
+        # 下面这一次读到——两条路交界上的事件不丢
+        with _wait_lock:
+            n = _waiting.get(root, 0) - 1
+            if n > 0:
+                _waiting[root] = n
+            else:
+                _waiting.pop(root, None)
+    ch = _SVC.changes_since(root, since)
+    evs = _relevant(ch["events"], task_ids)
+    tasks, unreviewed = _wait_view(root, evs, task_ids)
+    if evs:
+        with _wait_lock:
+            _delivered[root] = ch["seq"]
+    return jsonify({"ok": True, "timeout": not evs, "seq": ch["seq"], "events": evs,
+                    "tasks": tasks, "unreviewed": unreviewed})
+
+
+# ---- 面板 ----
+
+def _root_of(sid):
+    """这个会话属于哪块板：成员 → 它的负责人；其余是自己。不在内存的会话看档案。"""
+    s = _peek(sid)
+    if s is not None:
+        return getattr(s, "team_root", None) or sid
+    return _meta_of(sid).get("team_root") or sid
+
+
+@team_bp.route("/overview")
+def team_overview():
+    """任务管理面板的数据（只读，不认调用者——改板只能走工具）。?sid= 当前会话。
+    每隔两秒轮询一次，所以只读内存与小文件。"""
+    sid = str(request.args.get("sid") or "").strip()
+    root = _root_of(sid)
+    ov = _SVC.overview(root)
+    lead_s = _peek(root)
+    members = []
+    for m in ov["members"]:
+        members.append(dict(m, **_run_state(_peek(m["sid"]))))
+    lead = dict(_run_state(lead_s), sid=root, team=_lead_team_on(root),
+                title=(getattr(lead_s, "title", None) or _meta_of(root).get("title") or ""))
+    shells = list(lead["bg_shells"])
+    for m in members:
+        shells += [dict(x, member=m["name"]) for x in m["bg_shells"]]
+    return jsonify({"ok": True, "board": ov, "lead": lead, "members": members,
+                    "bg_shells": shells[:40],
+                    "archetypes": [{"id": k, "title": v["title"], "brief": v["brief"]}
+                                   for k, v in ARCHETYPES.items()],
+                    "limits": {"active": MAX_ACTIVE_MEMBERS, "live": MAX_LIVE_MEMBERS}})
+
+
+# ---- 开关 ----
+
+@team_bp.route("/mode", methods=["POST"])
+def team_mode():
+    """团队开关（会话级，默认开）。body: {sid, on, force?}。
+    关的时候有成员在干活：先回 409 让用户确认（confirm + running），带 force 才
+    中断它们。开关是启动参数（工具清单、协作约定），所以空闲的活进程立刻换新；
+    正在回复的等它回复完，下一条消息发送前自动换（见 send_message 的指纹热更）。
+    任务板与成员登记都保留，再打开还在。"""
+    data = request.get_json(force=True, silent=True) or {}
+    sid = str(data.get("sid") or "").strip()
+    s = _peek(sid)
+    if s is None:
+        return _err("TEAM_CALLER_UNKNOWN", "会话不在运行", status=404)
+    if getattr(s, "team_root", None):
+        return _err("TEAM_NOT_LEAD", "这是团队成员的会话，团队开关在负责人的会话上", status=400)
+    on = data.get("on")
+    if not isinstance(on, bool):
+        return _err("TEAM_INVALID_ARGUMENT", "on 必须是 true / false", status=400)
+    if on == bool(s.team):
+        return jsonify({"ok": True, "on": on})
+    stopped = []
+    if not on:
+        running = [m["name"] for m in _SVC.overview(sid)["members"] if _is_busy(m["sid"])]
+        if running and not data.get("force"):
+            return jsonify({"ok": False, "confirm": True, "running": running,
+                            "err": "有 %d 个成员正在干活（%s），关闭团队会打断它们。确定关闭？"
+                                   % (len(running), "、".join(running))}), 409
+        for m in _SVC.overview(sid)["members"]:
+            ms = _peek(m["sid"])
+            if ms is not None and ms.busy:
+                try:
+                    ms.kill_proc(quiet=False)     # 不吞 exit：成员的事件流里看得到被打断
+                    stopped.append(m["name"])
+                except Exception:
+                    pass
+    s.team = on
+    # 与切模型同款：进程是我们自己杀的，就得由我们拉回来；闲置会话不替用户起进程。
+    # kill + revive 在同一把锁里（并发复活只许一个 start 胜出，见 revive_if_dead）
+    if s.alive and not s.busy:
+        with s._start_lock:
+            s.kill_proc(quiet=True)
+            s.revive_if_dead(fresh=True)
+    s.sync_meta()
+    return jsonify({"ok": True, "on": on, "stopped": stopped})
+
+
+# ---- 删会话的级联 ----
+
+def delete_cascade(sid):
+    """/api/harness/delete 删会话之前调（经 routes.register_delete_hook 登记，见文件
+    末尾）。返回必须一并删掉的会话 sid（删负责人时是它的全部成员；其余是空表）。
+    板的去留也在这里定：删负责人，板随它删；删成员，撤登记、它名下进行中的任务
+    回到待认领（service.remove_member）。任何失败都不挡删会话本身——返回空表，
+    日志里留痕。"""
+    try:
+        s = _peek(sid)
+        if s is not None:
+            root = getattr(s, "team_root", None)
+            name = getattr(s, "team_name", None)
+        else:
+            m = _meta_of(sid)
+            root, name = m.get("team_root"), m.get("team_name")
+        if root and root != sid:
+            if name:
+                _SVC.remove_member(root, name)
+            return []
+        members = [m["sid"] for m in _SVC.overview(sid)["members"]]
+        _STORE.remove(sid)
+        _delivered.pop(sid, None)
+        _win_cache.pop(sid, None)
+        with _wait_lock:
+            _waiting.pop(sid, None)
+        return members
+    except Exception:
+        log.exception("删会话 %s 的团队级联失败", sid)
+        return []
+
+
+def _register_delete_hook():
+    """把级联登记给 /api/harness/delete（routes.register_delete_hook）。依赖方向只有
+    本模块 → routes：routes 不 import 本模块，否则两条延迟边成一个环。"""
+    from .routes import register_delete_hook
+    register_delete_hook(delete_cascade)
+
+
+_register_delete_hook()

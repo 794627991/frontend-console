@@ -5,19 +5,21 @@
 多个会话同时各用各家；一个会话同一时刻只用一家，子代理也用这一家的模型；
 重试代理全程生效。
 
-不起任何进程：subprocess.Popen 换成只记 argv 的替身，读进程输出的两个线程不跑，
-角色目录（HARNESS_AGENTS_DIR）重定向进沙箱——真实的 ~/.claude/agents 一个字不碰。
+不起任何进程：subprocess.Popen 换成只记 argv 的替身，读进程输出的两个线程不跑。
 方案表、settings.json、会话档案、启动文件全在测试隔离的沙箱里。钉住：
 
   · 启动配置（_launch_plan）：默认方案的会话端点跟全局 settings.json 现值、可以走
     压缩层；别的方案用自己的快照、不走压缩层；经代理与直连两种形态
-  · --settings 覆盖文件 = 审计钩子 + 这个会话的端点 / 密钥 / 档位 / 窗口（同一个文件）
-  · 别的方案的会话把角色定义随进程注入（--agents）：模型是这一家的、带它自己的
-    窗口；不写全局角色目录；默认方案的会话不传 --agents，角色目录照旧
+  · --settings 覆盖文件 = 这个会话的端点 / 密钥 / 档位 / 窗口；通用子代理模型经它的
+    env 下发
   · 进程结束时启动文件一起删
   · 切换接口（/set_model）：可以切到任一方案的任一模型；放不进目标窗口的拦住（409）
   · 模型清单按方案分组；新建会话可以指定方案
-  · 三角色面板按方案读写：别的方案只动它自己的快照；默认方案走原来的全局 config
+  · 子代理模型面板按方案读写：别的方案只动它自己的快照；默认方案走全局 config
+  · Agent Teams：会话按身份带不同的工具与协作约定（成员是独立会话）
+
+三角色（设计者 / 审计者随进程注入、--agents 角色定义、回合结算审计）2026-12-07
+整套退役，对应用例随之删除。
 """
 import io
 import json
@@ -32,7 +34,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.harness import ai_providers as ap  # noqa: E402
 from src.harness import claude_default as cd  # noqa: E402
 from src.harness import launch_cfg as lc  # noqa: E402
-from src.harness import roles as hr  # noqa: E402
 from src.harness import routes as rt  # noqa: E402
 from src.harness import session as sm  # noqa: E402
 from src.net import proxy as px  # noqa: E402
@@ -57,18 +58,19 @@ def _wiz(name, provider, base, key, slots, **extra):
     return prof
 
 
-def _two_vendors(e, kimi_extra=None):
+def _two_vendors(e, kimi_extra=None, kimi_env=None):
     """默认方案「智谱」的快照存着自家代理入口（代理运行期保存的方案都这样）；
-    「Kimi」是别的方案。"""
+    「Kimi」是别的方案。kimi_env：并进 Kimi 快照 env 的额外键。"""
     profs = [
         _wiz("智谱", "bigmodel", OWN_PROXY, "sk-glm",
              {"ANTHROPIC_MODEL": "glm-5.3",
               "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.4",
               "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3-flash"}),
         _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
-             {"ANTHROPIC_MODEL": BIG,
-              "ANTHROPIC_DEFAULT_OPUS_MODEL": BIG,
-              "ANTHROPIC_DEFAULT_HAIKU_MODEL": "kimi-k2.6"}, **(kimi_extra or {})),
+             dict({"ANTHROPIC_MODEL": BIG,
+                   "ANTHROPIC_DEFAULT_OPUS_MODEL": BIG,
+                   "ANTHROPIC_DEFAULT_HAIKU_MODEL": "kimi-k2.6"}, **(kimi_env or {})),
+             **(kimi_extra or {})),
     ]
     e.profiles.write_text(json.dumps({"profiles": profs, "active": "智谱"},
                                      ensure_ascii=False), encoding="utf-8")
@@ -93,13 +95,10 @@ def _cfg(section):
     assert ok, err
 
 
-def _roles(section):
-    """只换 config.json 的 harness_roles 节（不动的键留着）。"""
-    from src import app_state as st
-    cur = hr.roles_cfg()
-    cur.update(section)
-    ok, err = st.cfg_commit(lambda d: d.__setitem__("harness_roles", cur))
-    assert ok, err
+def _subagent_section(section):
+    """把沙箱 config.json 的 harness_roles 节整个换成给定内容（None = 删掉这一节）——
+    那一节现在只有通用子代理模型一个键。"""
+    _cfg({"harness_roles": section})
 
 
 @pytest.fixture(autouse=True)
@@ -109,10 +108,9 @@ def _capability_table(capability_table):
 
 @pytest.fixture(autouse=True)
 def _own_config(tmp_path, monkeypatch):
-    """本文件用自己的 config.json，不读也不写别人的：全量里有几个存量测试文件在模块
-    加载时直接改 app_state.CONFIG_FILE 且不恢复（test_roles_routing / test_audit_boundary
-    / test_bg_hold / test_bg_shells_route），不钉的话这里写进去的节会留在它们的临时
-    文件里，排在后面的测试文件就读到了。"""
+    """本文件用自己的 config.json，不读也不写别人的：全量里有存量测试文件在模块
+    加载时直接改 app_state.CONFIG_FILE 且不恢复（test_bg_hold / test_bg_shells_route），
+    不钉的话这里写进去的节会留在它们的临时文件里，排在后面的测试文件就读到了。"""
     from src import app_state as st
     cfg = tmp_path / "config.json"
     cfg.write_text("{}", encoding="utf-8")
@@ -131,8 +129,6 @@ def boot(tmp_path, monkeypatch):
     """启动一个会话所需的全部替身。返回的命名空间里 argv 记着每次 Popen 的参数。"""
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
-    agents = tmp_path / "agents"
-    monkeypatch.setenv("HARNESS_AGENTS_DIR", str(agents))
     monkeypatch.setattr(cd, "_profiles_path", lambda: str(tmp_path / "profiles.json"))
     monkeypatch.setattr(cd.os.path, "expanduser", lambda _p: str(home))
     monkeypatch.setattr(px, "ensure_direct_if_proxy_down", lambda why: False)
@@ -143,19 +139,16 @@ def boot(tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "_ensure_gc", lambda: None)
     monkeypatch.setattr(sm.HarnessSession, "revive_if_dead", lambda self, fresh=False: True)
     monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
-    # 全局 settings.json（沙箱里的那份）：默认方案那一家。三档解析（roles._tier_env）
-    # 与「现值」（session._read_live_env）读的都是它
+    # 全局 settings.json（沙箱里的那份）：默认方案那一家。「现值」（session._read_live_env）
+    # 读的是它
     live = {"ANTHROPIC_BASE_URL": "https://live.example.com/anthropic",
             "ANTHROPIC_AUTH_TOKEN": "sk-live", "ANTHROPIC_MODEL": "glm-5.3",
             "ANTHROPIC_DEFAULT_OPUS_MODEL": "glm-5.4",
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": "glm-5.3-flash"}
     (home / ".claude" / "settings.json").write_text(json.dumps({"env": live}),
                                                     encoding="utf-8")
-    # 三档解析读哪份 settings 也钉死到沙箱里的这份——不让别的测试文件留在进程里的
-    # HARNESS_TIER_SETTINGS 决定这里的结果
-    monkeypatch.setenv("HARNESS_TIER_SETTINGS", str(home / ".claude" / "settings.json"))
     monkeypatch.setattr(sm, "_read_live_env", lambda: dict(live))
-    ns = types.SimpleNamespace(tmp=tmp_path, home=home, agents=agents, argv=[], live=live,
+    ns = types.SimpleNamespace(tmp=tmp_path, home=home, argv=[], live=live,
                                route_calls=[], entry={},
                                profiles=tmp_path / "profiles.json", sids=())
     route_calls, entry = ns.route_calls, ns.entry
@@ -281,16 +274,16 @@ def test_launch_plan_never_reads_a_missing_profile(boot):
     assert sm.HarnessSession(SID, model="x")._launch_plan() is None
     _two_vendors(boot)
     gone = sm.HarnessSession(SID, model="x", conn="已删除")
-    assert gone._launch_plan() is None and gone._role_scope() is None
+    assert gone._launch_plan() is None
 
 
 def test_a_session_that_named_the_default_vendor_is_a_default_session(boot):
     """显式选的正好是默认那一家：与没选过一致——端点仍以全局 settings.json 现值为准，
-    角色配置走全局那一份。"""
+    通用子代理模型走全局那一份。"""
     _two_vendors(boot)
     s = sm.HarnessSession(SID, model="glm-5.3", conn="智谱")
     assert s._launch_plan()["env"]["ANTHROPIC_BASE_URL"] == boot.live["ANTHROPIC_BASE_URL"]
-    assert s._role_scope() is None
+    assert lc.is_default_conn(s.conn) is True
 
 
 # ---------------------------------------------------------------- 启动文件
@@ -309,132 +302,12 @@ def test_start_puts_everything_the_process_needs_in_the_settings_file(boot):
     assert _after(argv, "--model") == BIG
     assert cfg["env"]["ANTHROPIC_MODEL"] == BIG
     assert cfg["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == str(_win(BIG))
-    # 角色开关关着：没有角色定义可注入
+    # 三角色退役：没有 --agents 角色定义，也没有审计钩子；启动参数里只有这一个文件
     assert "--agents" not in argv and argv.count("--settings") == 1
+    assert "hooks" not in cfg
     assert s._env_fp == s._launch["fp"]
-    s._audit_settings_cleanup()
-    assert not os.path.exists(p) and s._audit_settings_path is None
-
-
-def test_audit_hook_rides_in_the_same_settings_file(boot):
-    """一个进程只能带一个 --settings：审计钩子与本会话的端点写在同一个文件里。"""
-    _two_vendors(boot)
-    _roles({"enabled": True, "audit_mode": "auto"})
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi")
-    assert s._audit_state() is not None          # 形态 mid：中档，审计在场
-    s.start()
-    argv = boot.argv[0]
-    cfg = _load(_after(argv, "--settings"))
-    assert cfg["hooks"]["PreToolUse"][0]["matcher"] == "Edit|Write|MultiEdit|NotebookEdit"
-    assert cfg["env"]["ANTHROPIC_BASE_URL"] == KIMI["base_url"]
-    assert cfg["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == str(_win(SMALL))
-
-
-def test_start_injects_the_roles_of_that_vendor(boot):
-    """别的方案的会话：设计者 / 审计者随进程注入（--agents），模型是这一家的；
-    通用子代理走 env；全局角色目录一个字不写。"""
-    _two_vendors(boot, {"harness_roles": {"designer_model": "kimi-k2.6",
-                                          "subagent_model": "kimi-k3.1-pro"}})
-    _roles({"enabled": True, "designer_model": "glm-5.4"})
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
-    s.start()
-    argv = boot.argv[0]
-    agents_p = _after(argv, "--agents")
-    defs = _load(agents_p)
-    assert set(defs) == {"designer", "reviewer"}
-    assert defs["designer"]["model"] == "kimi-k2.6"   # 这一家的，不是全局 config 里默认方案的
-    assert defs["reviewer"]["model"] == BIG           # 没指定：这一家的重档
-    assert defs["designer"]["autoCompactWindow"] == _win("kimi-k2.6")
-    assert defs["reviewer"]["autoCompactWindow"] == _win(BIG)
-    assert isinstance(defs["designer"]["tools"], list) and "Edit" in defs["designer"]["tools"]
-    assert "Read" in defs["reviewer"]["tools"] and "Edit" not in defs["reviewer"]["tools"]
-    assert defs["designer"]["description"] and defs["designer"]["prompt"]
-    env = _load(_after(argv, "--settings"))["env"]
-    assert env["CLAUDE_CODE_SUBAGENT_MODEL"] == "kimi-k3.1-pro"
-    assert s._injected_agents == {"designer": "kimi-k2.6", "reviewer": BIG}
-    # 全局角色目录（所有会话与终端里的 claude 共用的那个）没被这个会话动过
-    assert not boot.agents.exists() or os.listdir(boot.agents) == []
-    # 进程结束：两个启动文件一起删
-    settings_p = _after(argv, "--settings")
-    s._audit_settings_cleanup()
-    assert not os.path.exists(agents_p) and not os.path.exists(settings_p)
-    assert s._agents_path is None
-
-
-def test_start_keeps_the_global_agents_dir_for_the_default_vendor(boot):
-    """默认方案的会话不传 --agents：角色定义照旧装进全局目录，模型按全局 config 解析。"""
-    _two_vendors(boot)
-    _roles({"enabled": True, "designer_model": "glm-5.3"})
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
-    s.start()
-    assert "--agents" not in boot.argv[0] and s._injected_agents == {}
-    names = sorted(os.listdir(boot.agents))
-    assert "designer.md" in names and "reviewer.md" in names
-    with open(os.path.join(boot.agents, "designer.md"), encoding="utf-8") as f:
-        assert "model: glm-5.3\n" in f.read()
-    with open(os.path.join(boot.agents, "reviewer.md"), encoding="utf-8") as f:
-        assert "model: glm-5.4\n" in f.read()
-
-
-def test_roles_disabled_adds_no_agents_file(boot):
-    _two_vendors(boot, {"harness_roles": {"designer_model": "kimi-k2.6"}})
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
-    s.start()
-    assert "--agents" not in boot.argv[0]
-    assert hr.agents_definitions(BIG, {"cfg": {"enabled": False}, "env": {}, "models": []}) == {}
-
-
-def test_window_suffix_never_reaches_the_subagent_definition(boot):
-    _two_vendors(boot, {"harness_roles": {"designer_model": "kimi-k2.6[1M]"}})
-    _roles({"enabled": True})
-    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
-    s.start()
-    assert _load(_after(boot.argv[0], "--agents"))["designer"]["model"] == "kimi-k2.6"
-
-
-def test_subagent_window_is_not_declared_when_it_is_too_small(boot):
-    """官方要求 autoCompactWindow 不小于 100000：窗口取不到或更小就不写这个键。"""
-    prof = {"name": "Kimi", "settings": {"env": {}}, "provider": "kimi",
-            "models": [{"id": "tiny", "ctx": 32000, "vision": None}, {"id": "mid", "ctx": 200000}],
-            "harness_roles": {"designer_model": "tiny", "reviewer_model": "mid"}}
-    _roles({"enabled": True})
-    defs = hr.agents_definitions("mid", hr.role_scope(prof, {}))
-    assert "autoCompactWindow" not in defs["designer"]
-    assert defs["reviewer"]["autoCompactWindow"] == 200000
-
-
-def test_subagent_window_is_found_when_the_table_ids_carry_a_window_suffix(boot):
-    """对抗审计（2026-12-06）SES-P2：模型表的 id 自带 [1M] 时，窗口表的键原先跟着带后缀，
-    查它的地方用的却是剥过后缀的裸名——永远查不中，子代理的 autoCompactWindow 一个都
-    下发不了，小窗口的子代理涨到供应商报错才被动压缩。"""
-    prof = {"name": "Kimi", "settings": {"env": {}}, "provider": "kimi",
-            "models": [{"id": "big[1M]", "ctx": 1048576}, {"id": "Kimi-K2.6[1m]", "ctx": 262144}],
-            "harness_roles": {"designer_model": "big[1M]", "reviewer_model": "Kimi-K2.6"}}
-    _roles({"enabled": True})
-    scope = hr.role_scope(prof, {})
-    assert set(scope["window"]) == {"big", "kimi-k2.6"}
-    defs = hr.agents_definitions("big[1M]", scope)
-    assert defs["designer"]["model"] == "big" and defs["designer"]["autoCompactWindow"] == lc.CLI_WINDOW_MAX
-    assert defs["reviewer"]["model"] == "Kimi-K2.6" and defs["reviewer"]["autoCompactWindow"] == 262144
-
-
-def test_subagent_window_is_capped_at_the_cli_limit():
-    """Claude Code 认的窗口上限是十进制 1000000。--agents 里的 autoCompactWindow 超过它，
-    整份配置被拒（Invalid --agents configuration: … Too big），进程启动即退、会话起不来
-    （2026-12-06 真机实锤：Kimi 方案的窗口表里是 1048576）。模型表的出口已经钳住，这里
-    把窗口表直接塞一个超限值，钉住 agents_definitions 自己那一道钳制也在——两道各管
-    各的，少了任何一道，超限的窗口都能走到 --agents 里。上限内的窗口原样下发。"""
-    assert lc.CLI_WINDOW_MAX == 1000000
-
-    def _defs(win):
-        scope = {"cfg": {"enabled": True, "designer_model": "k", "reviewer_model": "k"},
-                 "env": {}, "models": ["k"], "window": {"k": win}}
-        d = hr.agents_definitions("k", scope)
-        return d["designer"]["autoCompactWindow"], d["reviewer"]["autoCompactWindow"]
-
-    assert _defs(2097152) == (lc.CLI_WINDOW_MAX, lc.CLI_WINDOW_MAX)
-    assert _defs(lc.CLI_WINDOW_MAX) == (lc.CLI_WINDOW_MAX, lc.CLI_WINDOW_MAX)
-    assert _defs(500000) == (500000, 500000)
+    s._launch_files_cleanup()
+    assert not os.path.exists(p) and s._launch_file_path is None
 
 
 # ---------------------------------------------------------------- 热更与启动文件
@@ -483,7 +356,7 @@ def test_a_session_that_starts_on_a_direct_link_says_why_once(boot, monkeypatch)
     assert s._launch["via"] == "direct" and s._launch["why"] == "测试里不起代理"
     assert len(notes) == 1 and notes[0]["kind"] == "sysnote"
     assert "重试代理" in notes[0]["text"] and "测试里不起代理" in notes[0]["text"]
-    s._audit_settings_cleanup()
+    s._launch_files_cleanup()
     s.alive = False
     s.start()                                       # 还是直连：不重复说
     assert len(notes) == 1
@@ -494,7 +367,7 @@ def test_a_session_that_starts_on_a_direct_link_says_why_once(boot, monkeypatch)
     monkeypatch.setattr(v, "emit", lambda ev: vnotes.append(ev))
     v.start()
     assert vnotes == []
-    v._audit_settings_cleanup()
+    v._launch_files_cleanup()
 
 
 def test_a_session_started_behind_the_compaction_layer_leaves_it_once_it_stops(boot, monkeypatch):
@@ -549,8 +422,9 @@ def test_an_idle_session_whose_vendor_was_deleted_comes_back_on_the_default_one(
 
 def test_launch_files_left_by_a_killed_process_are_swept_at_the_next_start(boot):
     """对抗审计（2026-12-06）SES-P2：--settings 覆盖文件（里面是这一家的密钥或入口令牌）
-    与 --agents 角色定义正常随 kill 删；进程被强杀 / 崩溃 / 关机时就留在数据目录里，
-    会话删了也没人清。下次起跑扫一遍：只删本进程起跑之前就在的、且是本模块命名的。"""
+    正常随 kill 删；进程被强杀 / 崩溃 / 关机时就留在数据目录里，
+    会话删了也没人清。下次起跑扫一遍：只删本进程起跑之前就在的、且是本模块命名的
+    （旧版遗留的角色定义文件 _agents.json 同样在清扫之列——三角色退役后不再产生）。"""
     from src import app_state as st
     d = os.path.join(st.STATE_DIR, "harness_ask")
     os.makedirs(d, exist_ok=True)
@@ -585,58 +459,15 @@ def test_launch_files_left_by_a_killed_process_are_swept_at_the_next_start(boot)
     assert "sweep_launch_files()\n" in src and src.index("sweep_launch_files()") < src.index("while True:")
 
 
-# ---------------------------------------------------------------- 角色作用域
-
-def test_role_scope_takes_model_keys_from_the_profile_only():
-    """作用域：模型键取那一家的方案快照；开关、分级线、audit_mode 是全局的；
-    全局 config 里的模型键是默认方案的，不带进来。"""
-    _cfg({"harness_roles": {"enabled": True, "designer_model": "glm-5.4",
-                            "l2_max_lines": 77, "audit_mode": "warn"}})
-    prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi", {"ANTHROPIC_MODEL": BIG},
-                harness_roles={"designer_model": "kimi-k2.6", "subagent_model": "kimi-k3.1-pro",
-                               "l2_max_lines": 999})
-    scope = hr.role_scope(prof, {"ANTHROPIC_DEFAULT_OPUS_MODEL": BIG,
-                                 "ANTHROPIC_DEFAULT_HAIKU_MODEL": "kimi-k2.6",
-                                 "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "1048576"})
-    assert scope["cfg"]["designer_model"] == "kimi-k2.6"
-    assert "light_model" not in scope["cfg"] and "reviewer_model" not in scope["cfg"]
-    assert scope["cfg"]["l2_max_lines"] == 77 and scope["cfg"]["audit_mode"] == "warn"
-    assert scope["cfg"]["enabled"] is True
-    assert scope["subagent"] == "kimi-k3.1-pro"
-    assert {"kimi-k3", "kimi-k2.6", "kimi-k3.1-pro"} <= set(scope["models"])
-    assert scope["window"]["kimi-k3"] == _win(BIG)
-
-
 def test_subagent_without_a_choice_follows_the_vendor_slot():
+    """方案没指定：通用子代理用这一家档位里的「子代理」槽（原样下发）。"""
     prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
                 {"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"})
-    assert hr.role_scope(prof, {})["subagent"] == "kimi-k2.6"
-    assert hr.role_scope(prof, {"CLAUDE_CODE_SUBAGENT_MODEL": BIG})["subagent"] == BIG
-
-
-def test_roles_are_resolved_against_the_session_vendor(boot):
-    """形态判定与两个专职代理的模型都按会话所属那一家算。"""
-    _two_vendors(boot)
-    _roles({"enabled": True, "designer_model": "glm-5.4", "reviewer_model": "glm-5.4"})
-    env = {"ANTHROPIC_DEFAULT_OPUS_MODEL": BIG, "ANTHROPIC_DEFAULT_HAIKU_MODEL": "kimi-k2.6"}
-    prof = lc.find_profile("Kimi")
-    scope = hr.role_scope(prof, env)
-    # 全局三档是智谱的模型名，拿它判 Kimi 的模型永远匹配不上 → 兜底 mid；
-    # 作用域里按 Kimi 自己的三档判
-    assert hr.roles_mode(BIG) == "mid"
-    assert hr.roles_mode(BIG, scope) == "heavy"
-    assert hr.roles_mode("kimi-k2.6", scope) == "light"
-    # 全局 config 里指定的设计者 / 审计者是智谱的模型，不在 Kimi 的表里：回退 Kimi 的重档
-    assert hr.resolve_agent_models(scope=scope) == (BIG, BIG)
-    # 这一家的方案快照里指定了：用它
-    prof["harness_roles"] = {"designer_model": "kimi-k2.6"}
-    scope = hr.role_scope(prof, env)
-    assert hr.resolve_agent_models(scope=scope) == ("kimi-k2.6", BIG)
-    # 引导词（轻主力词）里写的两个专职代理模型名是这一家的
-    text = hr.roles_bridge_text("kimi-k2.6", scope)
-    assert "任务分级" in text and "glm-5.4" not in text
-    assert "设计者 designer（%s）" % "kimi-k2.6" in text
-    assert "审计者 reviewer（%s）" % BIG in text
+    assert lc._subagent_override(prof) == ""
+    assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == "kimi-k2.6[1M]"
+    prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
+                {"CLAUDE_CODE_SUBAGENT_MODEL": BIG})
+    assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == BIG
 
 
 def test_subagent_model_falls_back_when_it_is_not_in_the_vendor(boot):
@@ -836,90 +667,373 @@ def test_new_session_can_name_a_vendor(boot, client, monkeypatch):
     assert r.status_code == 400 and len(sm._sessions) == 1
 
 
-# ---------------------------------------------------------------- 三角色面板接口
+# ---------------------------------------------------------------- Agent Teams
+# 2026-12-03 用户令「三角色不要，完全升级成 Agent Teams」：会话按身份带不同的工具、
+# 协作约定与工具限制。这里钉启动参数与机器消息；任务板在 test_team_*，接口在
+# test_team_routes。成员形态（用户拍板 2026-12-07）= 独立会话，身份靠它自己的
+# --mcp-config 里的 HARNESS_SID。
 
-def test_roles_panel_reads_and_writes_one_vendor(boot, client):
-    """三角色面板：看别的方案时按那一家解析；改它只动它的方案快照，不碰全局 config。"""
-    _two_vendors(boot, {"harness_roles": {"designer_model": "kimi-k2.6"}})
-    _roles({"enabled": True, "designer_model": "glm-5.4"})
-    j = client.get("/api/harness/roles?name=Kimi").get_json()
-    assert j["name"] == "Kimi" and j["mode"] == "heavy"
-    assert j["roles"]["designer_model"] == "kimi-k2.6" and j["roles"]["enabled"] is True
-    assert j["resolved"] == {"light": "kimi-k2.6", "mid": BIG, "heavy": BIG,
-                             "designer": "kimi-k2.6", "reviewer": BIG, "subagent": ""}
-    assert j["default_model"] == BIG and "kimi-k2.6" in j["models"]
-    r = client.post("/api/harness/roles", json={"name": "Kimi", "subagent_model": "kimi-k3.1-pro",
-                                                "designer_model": ""}).get_json()
-    assert r["ok"] and r["name"] == "Kimi"
+_TEAM_LEAD = ["team_task_create", "team_task_list", "team_task_get", "team_task_update",
+              "team_spawn", "team_send", "team_wait"]
+_TEAM_MEMBER = ["team_task_create", "team_task_list", "team_task_get", "team_task_update",
+                "team_report"]
+_WRITE_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+
+
+def _allowed(argv):
+    return _after(argv, "--allowedTools").split(",")
+
+
+def _harness_env(boot):
+    """最近一次启动的 --mcp-config 里 harness server 的环境变量。"""
+    return _load(_after(boot.argv[-1], "--mcp-config"))["mcpServers"]["harness"]["env"]
+
+
+def _prompt_of(argv):
+    return _after(argv, "--append-system-prompt")
+
+
+def _member(boot, **kw):
+    kw.setdefault("team_root", "root-session-0001")
+    kw.setdefault("team_name", "worker#1")
+    kw.setdefault("team_archetype", "worker")
+    return sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", **kw)
+
+
+def test_lead_session_carries_the_team_tools_and_the_lead_rules(boot):
+    """默认开团队：负责人会话带 ask_user + 七个团队工具，约定是负责人版。"""
+    from src.harness import bridges as br
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi")
+    s.start()
+    argv = boot.argv[0]
+    assert _allowed(argv) == ["mcp__harness__ask_user"] + ["mcp__harness__" + n for n in _TEAM_LEAD]
+    env = _harness_env(boot)
+    assert env["HARNESS_TEAM_ROLE"] == "lead" and env["HARNESS_SID"] == SID
+    assert "HARNESS_ASK" not in env
+    prompt = _prompt_of(argv)
+    assert br.team_lead_bridge_text() in prompt and br.ask_bridge_text() in prompt
+    assert br.team_member_bridge_text() not in prompt
+    assert "--disallowedTools" not in argv
+    assert s._team_role() == "lead" and s.bridge_fp is not None
+    s._launch_files_cleanup()
+
+
+def test_session_with_the_team_switched_off_carries_neither(boot):
+    from src.harness import bridges as br
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", team=False)
+    s.start()
+    argv = boot.argv[0]
+    assert _allowed(argv) == ["mcp__harness__ask_user"]
+    env = _harness_env(boot)
+    assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
+    prompt = _prompt_of(argv)
+    assert "【团队协作" not in prompt and "team_spawn" not in prompt
+    assert br.ask_bridge_text() in prompt and br.LANGUAGE_RULES in prompt
+    assert s._team_role() is None
+    s._launch_files_cleanup()
+
+
+def test_member_session_gets_member_tools_without_ask_user(boot):
+    """成员是独立会话：身份在它自己的 MCP 配置里；没有 ask_user（用户看不到它）。"""
+    _two_vendors(boot)
+    s = _member(boot)
+    s.start()
+    argv = boot.argv[0]
+    assert _allowed(argv) == ["mcp__harness__" + n for n in _TEAM_MEMBER]
+    env = _harness_env(boot)
+    assert env["HARNESS_TEAM_ROLE"] == "member" and env["HARNESS_ASK"] == "0"
+    assert env["HARNESS_SID"] == SID and env["HARNESS_PERM"] == "auto"
+    assert s._team_role() == "member" and s.team is True
+    s._launch_files_cleanup()
+
+
+@pytest.mark.parametrize("archetype, banned, persona_of", [
+    ("reviewer", _WRITE_TOOLS, "REVIEWER_PERSONA"),
+    ("explorer", _WRITE_TOOLS, "EXPLORER_PERSONA"),
+    ("designer", [], "DESIGNER_PERSONA"),
+    ("worker", [], "WORKER_PERSONA"),
+])
+def test_member_session_gets_its_archetype_rules_and_tool_ban(boot, archetype, banned, persona_of):
+    _two_vendors(boot)
+    s = _member(boot, team_archetype=archetype)
+    s.start()
+    argv = boot.argv[0]
+    from src.harness import bridges as br
+    from src.harness.team import archetypes as ta
+    prompt = _prompt_of(argv)
+    assert br.team_member_bridge_text() in prompt and getattr(ta, persona_of) in prompt
+    assert br.team_lead_bridge_text() not in prompt
+    if banned:
+        assert _after(argv, "--disallowedTools").split(",") == banned
+    else:
+        assert "--disallowedTools" not in argv
+    for other in ("REVIEWER_PERSONA", "DESIGNER_PERSONA", "EXPLORER_PERSONA", "WORKER_PERSONA"):
+        if other != persona_of:
+            assert getattr(ta, other) not in prompt, "别的原型的身份说明不混进来：" + other
+    s._launch_files_cleanup()
+
+
+def test_member_session_carries_no_ask_rules(boot):
+    """成员没有提问约定（它没有 ask_user，用户看不到它）；身份说明在团队提示里。
+    语言与令牌约定照旧。"""
+    from src.harness import bridges as br
+    _two_vendors(boot)
+    m = _member(boot)
+    m.start()
+    prompt = _prompt_of(boot.argv[-1])
+    assert br.ask_bridge_text() not in prompt and "mcp__harness__ask_user" not in prompt
+    assert "mcp__harness__ask_user" not in _allowed(boot.argv[-1])
+    assert br.LANGUAGE_RULES in prompt and br.TOKEN_RULES in prompt
+    m._launch_files_cleanup()
+
+
+def _live(boot, **kw):
+    """起了进程、活着、空闲的会话。"""
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model=SMALL, conn="Kimi", **kw)
+    s.start()
+    s.alive, s.busy, s.session_id = True, False, "sess-1"
+    return s
+
+
+def _record_relaunch(monkeypatch):
+    killed, revived = [], []
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc",
+                        lambda self, quiet=False: killed.append(quiet))
+    monkeypatch.setattr(sm.HarnessSession, "revive_if_dead",
+                        lambda self, fresh=False: revived.append(fresh) or True)
+    return killed, revived
+
+
+def test_team_switch_change_relaunches_the_process_before_the_next_message(boot, monkeypatch):
+    """开关是启动参数：关掉之后，空闲的活进程在下一条消息发送前换新。"""
+    _two_vendors(boot)
+    s = _live(boot)
+    assert "mcp__harness__team_wait" in _allowed(boot.argv[0])
+    s.team = False
+    killed, revived = _record_relaunch(monkeypatch)
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [True] and revived == [True], "团队开关变了：指纹变，换进程"
+    s._launch_files_cleanup()
+
+
+def test_team_switch_change_waits_while_the_session_is_busy(boot, monkeypatch):
+    """正在回复的会话不换进程；回合结束后、下一条消息发送前换。"""
+    _two_vendors(boot)
+    s = _live(boot)
+    s.busy = True
+    s.team = False
+    killed, revived = _record_relaunch(monkeypatch)
+    ok, err = sm.HarnessSession.send_message(s, "hi")
+    assert killed == [] and revived == []
+    assert ok is False and "正在回复" in err
+    s.busy = False
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [True] and revived == [True]
+    s._launch_files_cleanup()
+
+
+def test_unchanged_team_text_does_not_relaunch(boot, monkeypatch):
+    """对照：开关没动就不换进程——上面两条的「换」确实是开关引起的。"""
+    _two_vendors(boot)
+    s = _live(boot)
+    killed, revived = _record_relaunch(monkeypatch)
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [] and revived == []
+    s._launch_files_cleanup()
+
+
+def test_changing_a_members_archetype_also_relaunches(boot, monkeypatch):
+    """成员换了原型（身份说明变了）同样要换进程——指纹里带着团队词。"""
+    _two_vendors(boot)
+    s = _live(boot, team_root="root-session-0001", team_name="worker#1",
+              team_archetype="worker")
+    assert "--disallowedTools" not in boot.argv[0]
+    s.team_archetype = "reviewer"
+    killed, revived = _record_relaunch(monkeypatch)
+    sm.HarnessSession.send_message(s, "hi")
+    assert killed == [True] and revived == [True]
+    s._launch_files_cleanup()
+
+
+class _Stdin(object):
+    """进程的 stdin 替身：记下写进去的每一行。"""
+
+    def __init__(self):
+        self.chunks = []
+
+    def write(self, data):
+        self.chunks.append(data)
+
+    def flush(self):
+        pass
+
+
+def _sendable(boot):
+    s = _live(boot)
+    stdin = _Stdin()
+    s._proc = types.SimpleNamespace(stdin=stdin, poll=lambda: None, pid=4242)
+    return s, stdin
+
+
+def _kinds(s):
+    return [e.get("kind") for e in s.log.store.snapshot()]
+
+
+def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, monkeypatch):
+    """团队通知是机器消息：发 machine_turn、起回合，但不画用户气泡、不定标题、
+    不算用户的回合边界（文档监视的回合状态不清）。消息本身进 stdin（模型看得到）。"""
+    _two_vendors(boot)
+    s, stdin = _sendable(boot)
+    boundaries = []
+    monkeypatch.setattr(s, "_doc_watch_boundary", lambda: boundaries.append(1))
+    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
+    ok, err = sm.HarnessSession.send_message(s, text, boundary=False)
+    assert (ok, err) == (True, None)
+    ks = _kinds(s)
+    assert "machine_turn" in ks and "turn_started" in ks and "user_echo" not in ks
+    assert ks.index("machine_turn") < ks.index("turn_started"), "标记先于回合开始（v4feed 靠这个并回上一组）"
+    assert s.title == "" and boundaries == []
+    assert s.busy is True, "机器消息同样占回合（否则并发发送会交叠写管道）"
+    assert b"".join(stdin.chunks).decode("utf-8").count("\n") == 1
+    assert json.loads(b"".join(stdin.chunks).decode("utf-8"))["message"]["content"] == text
+    s.busy = False
+
+
+def test_user_message_still_makes_a_bubble_a_title_and_a_doc_boundary(boot, monkeypatch):
+    """对照：同一条发送路径，用户消息照旧。"""
+    _two_vendors(boot)
+    s, _stdin = _sendable(boot)
+    boundaries = []
+    monkeypatch.setattr(s, "_doc_watch_boundary", lambda: boundaries.append(1))
+    ok, _ = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
+    assert ok
+    ks = _kinds(s)
+    assert "user_echo" in ks and "machine_turn" not in ks
+    assert s.title and boundaries == [1]
+    s.busy = False
+    boundaries.clear()
+    ok, _ = sm.HarnessSession.send_message(s, "  " + sm.TEAM_NOTE_PREFIX + "又有动态",
+                                           boundary=False)
+    assert ok and boundaries == [] and _kinds(s).count("user_echo") == 1
+    s.busy = False
+
+
+def test_only_the_team_note_is_a_machine_message():
+    """团队通知是机器消息；旧审计续发的前缀不再是（审计已退役，不再产生这种消息）；
+    用户手打的不算。"""
+    assert sm._is_machine_note(" \n" + sm.TEAM_NOTE_PREFIX + "动态")
+    assert not sm._is_machine_note("[审计] 本回合检测到:直改 300 行")
+    assert not sm._is_machine_note("用户手打 [团队] 这不是前缀")
+    assert not sm._is_machine_note("[团队]没有那个空格") and not sm._is_machine_note("")
+
+
+# ---------------------------------------------------------------- 子代理模型面板接口
+
+
+def test_subagent_model_panel_reads_one_vendor(boot, client):
+    """面板数据按方案算：别的方案的模型表、显式指定的值、实际会用的模型都是它自己的。"""
+    _two_vendors(boot, {"harness_roles": {"subagent_model": "kimi-k3.1-pro"}})
+    _subagent_section({"subagent_model": "glm-5.3"})
+    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
+    assert j["ok"] and j["name"] == "Kimi"
+    assert j["chosen"] == "kimi-k3.1-pro" and j["subagent"] == "kimi-k3.1-pro"
+    assert j["default_model"] == BIG and "kimi-k3.1-pro" in j["models"]
+    assert client.get("/api/harness/subagent_model?name=没有的方案").status_code == 404
+
+
+def test_subagent_model_panel_follows_the_session_that_is_on_another_vendor(boot, client):
+    """带 sid 且会话在别的方案上：按那个会话算（不带就是默认方案）；指定的模型不在这一家
+    表里时如实报出回退值。"""
+    _two_vendors(boot, {"harness_roles": {"subagent_model": "glm-5.4"}})
+    _put(SMALL, "Kimi")
+    j = client.get("/api/harness/subagent_model?sid=%s" % SID).get_json()
+    assert j["name"] == "Kimi" and j["default_model"] == BIG      # 方案的默认模型
+    assert j["chosen"] == "glm-5.4" and j["subagent"] == BIG      # 表外 → 回退这一家的重档
+    assert client.get("/api/harness/subagent_model").get_json()["name"] == "智谱"
+
+
+def test_subagent_model_panel_tells_if_it_is_the_default_vendor(boot, client):
+    """面板靠 is_default 分说明与保存提示——默认方案也有名字，不能按「有没有名字」判
+    （2026-12-07 浏览器实测：按名字判，默认方案被当成别的方案）。"""
+    _two_vendors(boot)
+    assert client.get("/api/harness/subagent_model").get_json()["is_default"] is True
+    assert client.get("/api/harness/subagent_model?name=Kimi").get_json()["is_default"] is False
+    _put(SMALL, "Kimi")
+    assert client.get("/api/harness/subagent_model?sid=%s" % SID).get_json()["is_default"] is False
+
+
+def test_subagent_model_panel_tells_what_an_empty_choice_would_use(boot, client):
+    """留空后会用什么：方案快照自带的子代理档位键（launch_env 原样下发）；没有 = 跟随
+    主会话模型。指定了的时候 subagent 就是指定值，不能拿它冒充留空后的值。"""
+    _two_vendors(boot, kimi_env={"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"})
+    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
+    assert j["chosen"] == "" and j["subagent"] == "" and j["fallback"] == "kimi-k2.6[1M]"
+    _two_vendors(boot, kimi_env={"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"},
+                 kimi_extra={"harness_roles": {"subagent_model": "kimi-k3.1-pro"}})
+    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
+    assert j["chosen"] == j["subagent"] == "kimi-k3.1-pro"
+    assert j["fallback"] == "kimi-k2.6[1M]"           # 指定了，留空后的值照样如实给
+    _two_vendors(boot)
+    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
+    assert j["fallback"] == "" and j["subagent"] == ""     # 没自带 → 跟随主会话模型
+
+
+def test_subagent_model_panel_writes_one_vendor_only(boot, client):
+    """改别的方案：只动它的方案快照，不碰全局 config。表外的模型、不存在的方案、没给值：拒。"""
+    _two_vendors(boot)
+    _subagent_section({"subagent_model": "glm-5.3"})
+    r = client.post("/api/harness/subagent_model",
+                    json={"name": "Kimi", "subagent_model": "kimi-k3.1-pro"}).get_json()
+    assert r["ok"] and r["name"] == "Kimi" and r["subagent_model"] == "kimi-k3.1-pro"
     prof = next(p for p in _read_profiles(boot)["profiles"] if p["name"] == "Kimi")
     assert prof["harness_roles"] == {"subagent_model": "kimi-k3.1-pro"}
-    # 面板再读：通用子代理就是刚指定的那个
-    j = client.get("/api/harness/roles?name=Kimi").get_json()
-    assert j["resolved"]["subagent"] == "kimi-k3.1-pro"
+    # 面板再读：就是刚指定的那个
+    j = client.get("/api/harness/subagent_model?name=Kimi").get_json()
+    assert j["chosen"] == j["subagent"] == "kimi-k3.1-pro"
     # 全局 config（默认方案的）一个字没动
-    assert hr.roles_cfg()["designer_model"] == "glm-5.4"
-    assert "subagent_model" not in hr.roles_cfg()
-    # 表外的模型、全局性的键、不存在的方案：拒
-    assert client.post("/api/harness/roles", json={"name": "Kimi", "designer_model": "glm-5.4"}
-                       ).status_code == 400
-    assert client.post("/api/harness/roles", json={"name": "Kimi", "enabled": False}
-                       ).status_code == 400
-    assert client.post("/api/harness/roles", json={"name": "Kimi"}
-                       ).status_code == 400          # 没有可写入的项
-    assert client.post("/api/harness/roles", json={"name": "没有的方案", "designer_model": BIG}
-                       ).status_code == 404
+    assert cd._subagent_model_read() == "glm-5.3"
+    # 清空 = 删键，回到跟随方案档位
+    r = client.post("/api/harness/subagent_model",
+                    json={"name": "Kimi", "subagent_model": ""}).get_json()
+    assert r["ok"]
+    prof = next(p for p in _read_profiles(boot)["profiles"] if p["name"] == "Kimi")
+    assert "subagent_model" not in prof["harness_roles"]
+    assert client.post("/api/harness/subagent_model",
+                       json={"name": "Kimi", "subagent_model": "glm-5.4"}).status_code == 400
+    assert client.post("/api/harness/subagent_model",
+                       json={"name": "Kimi"}).status_code == 400            # 没给值
+    assert client.post("/api/harness/subagent_model",
+                       json={"name": "没有的方案", "subagent_model": BIG}).status_code == 404
 
 
-def test_roles_panel_follows_the_session_that_is_on_another_vendor(boot, client):
-    """带 sid 且会话在别的方案上：按那个会话算（形态按实跑模型）。"""
+def test_subagent_model_panel_on_the_default_vendor_writes_the_global_config(boot, client):
+    """不带方案名（或就是默认方案）：写 config.json，并同步进默认方案的快照（切方案不被
+    旧快照打回）。带窗口后缀的名字存裸名。"""
     _two_vendors(boot)
-    _roles({"enabled": True})
-    _put(SMALL, "Kimi")
-    j = client.get("/api/harness/roles?sid=%s" % SID).get_json()
-    assert j["name"] == "Kimi" and j["mode"] == "mid"      # 256K 的不是重档也不是轻档
-    assert j["default_model"] == SMALL and j["resolved"]["heavy"] == BIG
-
-
-def test_roles_panel_on_the_default_vendor_keeps_the_old_path(boot, client):
-    """不带方案名（或就是默认方案）：写全局 config，subagent_model 也在白名单里；
-    面板保存后同步进默认方案的快照。"""
-    _two_vendors(boot)
-    _roles({"enabled": True})
-    r = client.post("/api/harness/roles", json={"subagent_model": "glm-5.3"}).get_json()
-    assert r["ok"] and r["subagent_model"] == "glm-5.3"
-    assert hr.roles_cfg()["subagent_model"] == "glm-5.3"
+    r = client.post("/api/harness/subagent_model",
+                    json={"subagent_model": "glm-5.3[1M]"}).get_json()
+    assert r["ok"] and r["subagent_model"] == "glm-5.3" and r["synced"] == "智谱"
+    assert cd._subagent_model_read() == "glm-5.3"
     dflt = next(p for p in _read_profiles(boot)["profiles"] if p["name"] == "智谱")
-    assert dflt["harness_roles"]["subagent_model"] == "glm-5.3"
-    j = client.get("/api/harness/roles?name=%s" % "智谱").get_json()
-    assert "name" not in j and "subagent" not in j["resolved"]
-    assert client.post("/api/harness/roles", json={"name": "智谱", "designer_model": "glm-5.4"}
-                       ).get_json()["ok"]
+    assert dflt["harness_roles"] == {"subagent_model": "glm-5.3"}
+    j = client.get("/api/harness/subagent_model").get_json()
+    assert j["name"] == "智谱" and j["chosen"] == j["subagent"] == "glm-5.3"
+    # 就是默认方案：同一条路
+    assert client.post("/api/harness/subagent_model",
+                       json={"name": "智谱", "subagent_model": ""}).get_json()["ok"]
+    assert cd._subagent_model_read() == ""
 
 
-def test_agent_models_report_what_was_injected(boot, client):
+def test_agent_models_report_the_users_own_definitions(boot, client):
+    """只扫用户自己放进 ~/.claude/agents 的代理定义（frontmatter 的 name / model）；
+    不再有随进程注入的角色。"""
     _two_vendors(boot)
-    s = _put(BIG, "Kimi")
-    s._injected_agents = {"designer": "kimi-k2.6", "reviewer": BIG}
-    j = client.get("/api/harness/agent_models?sid=%s" % SID).get_json()
-    assert j["agents"] == {"designer": "kimi-k2.6", "reviewer": BIG} and j["injected"]
-    s._injected_agents = {}
-    j = client.get("/api/harness/agent_models?sid=%s" % SID).get_json()
-    assert j["agents"] == {} and "injected" not in j      # 没注入的会话：扫全局角色目录
-
-
-def test_bridge_fingerprint_follows_the_injected_roles(boot):
-    """改了这一家的设计者模型：重档词里不写模型名，但随进程注入的定义变了，指纹必须变
-    ——否则活会话不换进程，一直揣着旧的子代理模型。"""
-    from src.harness.bridges import _bridge_fp
-    _roles({"enabled": True})
-    _two_vendors(boot)
-    env = {"ANTHROPIC_DEFAULT_OPUS_MODEL": BIG, "ANTHROPIC_DEFAULT_HAIKU_MODEL": "kimi-k2.6"}
-    prof = lc.find_profile("Kimi")
-    before = _bridge_fp(BIG, None, hr.role_scope(prof, env))
-    assert hr.roles_bridge_text(BIG, hr.role_scope(prof, env)) \
-        == hr.roles_bridge_text(BIG, hr.role_scope(dict(prof, harness_roles={}), env))
-    prof["harness_roles"] = {"designer_model": "kimi-k2.6"}
-    after = _bridge_fp(BIG, None, hr.role_scope(prof, env))
-    assert before != after
-    # 默认方案的会话（没有作用域）与原来一样
-    assert _bridge_fp(BIG, None, None) == _bridge_fp(BIG, None)
+    agents = boot.home / ".claude" / "agents"
+    agents.mkdir()
+    (agents / "my-helper.md").write_text(
+        "---\nname: my-helper\nmodel: kimi-k2.6\n---\n只管一件事\n", encoding="utf-8")
+    (agents / "no-model.md").write_text("---\nname: no-model\n---\n没写模型\n", encoding="utf-8")
+    j = client.get("/api/harness/agent_models").get_json()
+    assert j["ok"] and j["agents"] == {"my-helper": "kimi-k2.6"} and "injected" not in j

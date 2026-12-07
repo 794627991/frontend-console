@@ -3,7 +3,6 @@ import { ICO, ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _hgWrap, visBtnEl } from './state.js';
 import { _HG, _HG_EYE } from './base.js';
-import { _hgRolesFetch } from './panel.js';
 import { hgModalTrack } from './modal.js';
   async function paintVisionBtn() {
     let j = null;
@@ -58,7 +57,7 @@ import { hgModalTrack } from './modal.js';
       const acts = ov.querySelector('.hg-modal-acts');
       // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
       // 移除，但 Promise 永不 resolve——`await hgVisionManager()` /
-      // `openRolesCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
+      // `openSubagentCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
         close = hgModalTrack(ov, close);
@@ -155,10 +154,10 @@ import { hgModalTrack } from './modal.js';
       modelEl.focus();
     });
   }
-  async function openRolesCfg(vendor) {
+  async function openSubagentCfg(vendor) {
     // vendor：面板顶部「方案」下拉选中的方案名；不给 = 默认方案那一份（带 sid 时按
-    // 当前会话实跑模型判形态）。多方案并存（用户令 2026-12-06）：每个方案有自己的
-    // 角色模型，不用先把会话切过去再配——面板里换方案即换一份。
+    // 当前会话所属方案算）。多方案并存（用户令 2026-12-06）：每个方案有自己的子代理
+    // 模型，不用先把会话切过去再配——面板里换方案即换一份。
     // 只认字符串：被当成点击处理函数调用时进来的是事件对象，不能拿去拼查询串
     vendor = typeof vendor === 'string' ? vendor.trim() : '';
     let groups = [];
@@ -166,171 +165,83 @@ import { hgModalTrack } from './modal.js';
     const q = vendor ? ('?name=' + encodeURIComponent(vendor))
                      : (_HG.sid ? ('?sid=' + encodeURIComponent(_HG.sid)) : '');
     let j = null;
-    try { j = await (await fetch('/api/harness/roles' + q)).json(); } catch(_) {}
-    if (!j || !j.ok) { showBanner('读取三角色配置失败', 3000, true); return; }
-    // 当前会话用了别的方案（或下拉选了它）时，后端按那一家解析并带回 name——保存只改
-    // 它自己的角色模型；开关、分级线、审核模式是所有方案共用的，不改
-    const scoped = !!j.name;
+    try { j = await (await fetch('/api/harness/subagent_model' + q)).json(); } catch(_) {}
+    if (!j || !j.ok) { showBanner((j && j.err) || '读取子代理模型配置失败', 3000, true); return; }
+    // 当前会话用了别的方案（或下拉选了它）时，后端按那一家解析并带回 name 与
+    // is_default=false——保存只改它自己的子代理模型。默认方案也有名字，是不是默认
+    // 方案只认 is_default（2026-12-07 浏览器实测抓到：按「有没有名字」判，默认方案
+    // 也被当成别的方案，弹窗错显「这是方案「…」自己的」）
+    const scoped = j.is_default === false;
     const dflt = groups.find(g => g.active);
-    const saved = await hgRolesManager(j, vendor, dflt ? dflt.name : '', groups.map(g => g.name));
+    const saved = await hgSubagentManager(j, vendor, dflt ? dflt.name : '', groups.map(g => g.name));
     if (saved === null) return;                 // 取消不动
     // 面板里换了方案就重开一份。按「有没有这个键」判，不按值的真假——切回默认方案时
     // 值是空串，按真假判会当成没换方案，接着把上一家方案的值原样保存一遍
-    if (saved && typeof saved.__switch === 'string') return openRolesCfg(saved.__switch);
-    const body = scoped ? {
-      name: j.name,
-      light_model: saved.light_model, mid_model: saved.mid_model, heavy_model: saved.heavy_model,
-      designer_model: saved.designer_model, reviewer_model: saved.reviewer_model,
-      subagent_model: saved.subagent_model,
-    } : saved;
+    if (saved && typeof saved.__switch === 'string') return openSubagentCfg(saved.__switch);
+    const body = scoped ? {name: j.name, subagent_model: saved.subagent_model} : saved;
     try {
-      const r = await fetch('/api/harness/roles', {method:'POST',
+      const r = await fetch('/api/harness/subagent_model', {method:'POST',
         headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
       const jr = await r.json();
       if (!jr.ok) { showBanner(jr.err || '保存失败', 3000, true); return; }
-      // 后端 clamp 回显消费：分级线被自动收紧（l1>l2l 等）时当场提示
-      // 实际写盘值与原因，不再静默钳制。
-      const cl = (jr.clamped || []).map(function(n) { return n.reason; });
-      // v3.5.99：后端已同步激活方案快照的 harness_roles 节（来回切方案
-      // 不再还原三角色配置）；同步失败显式告警。
-      if (jr.sync_err) cl.push(jr.sync_err);
-      showBanner(scoped
-        ? '方案「' + j.name + '」的角色模型已保存——用着它的会话从下条消息起按新定义派发'
-        : '三角色配置已保存——档位/分级线随下条消息热更生效（agents 自动重生成），审核模式立即生效'
-          + (jr.synced ? '；方案「' + jr.synced + '」快照已同步' : '')
-        + (cl.length ? '；' + cl.join('；') : ''), cl.length ? 9000 : 4200);
-      _hgRolesFetch();                          // 缓存刷新（气泡角色徽章同源）
+      // 后端已同步激活方案快照的子代理模型（来回切方案不再还原）；同步失败显式告警
+      if (jr.sync_err) showBanner(jr.sync_err, 7000, true);
+      // 模型是随会话进程下发的：活着的会话要到下一条消息（换进程）才按新值派发
+      const who = scoped ? '方案「' + j.name + '」的子代理模型' : '子代理模型';
+      showBanner(who + (saved.subagent_model
+        ? '已保存为 ' + saved.subagent_model + '——活着的会话从下条消息起按新模型派发'
+        : '已改为不指定——用方案自带的子代理档位，没有就跟随主会话模型；活着的会话从下条消息起生效')
+        + (jr.synced ? '；方案「' + jr.synced + '」快照已同步' : ''), 4600);
     } catch(e) { showBanner('保存失败：' + e, 3000, true); }
   }
-  function hgRolesManager(init, picked, dfltName, vendors) {
+  function hgSubagentManager(init, picked, dfltName, vendors) {
     return new Promise((resolve) => {
       const ov = document.createElement('div');
       ov.className = 'hg-modal-ov';
-      // 多方案并存：当前会话在别的方案上（或下拉选了它）——面板只管它自己的角色模型
-      const scoped = !!init.name;
-      const locked = scoped ? ' disabled' : '';
-      const cfg = { ...(init.roles || {}) };
+      // 多方案并存：当前会话在别的方案上（或下拉选了它）——面板只管它自己的子代理模型
+      const scoped = init.is_default === false;
       const models = init.models || [];
-      const mode = init.mode || 'mid';   // v3.5.0 三态：light/mid/heavy
-      const modeTxt = { light: '轻主力', mid: '中主力', heavy: '重主力' }[mode] || '中主力';
-      const dm = init.default_model || '';
-      const mkOpts = (cur, emptyTxt) => {
-        const ms = models.slice();
-        if (cur && !ms.includes(cur)) ms.push(cur);   // 配置值不在当前方案表也保留可选项
-        return ['<option value=""' + (cur ? '' : ' selected') + '>'
-                + (emptyTxt || '默认（按当前方案自动识别）') + '</option>']
-          .concat(ms.map(m => `<option value="${esc(m)}"${m === cur ? ' selected' : ''}>${esc(m)}</option>`))
-          .join('');
-      };
-      // v3.5.0 判定依据行：实跑名 vs 命中档位（档位匹配静默失败可见化）
-      const rs = init.resolved || {};
-      const _hitTier = mode === 'light' ? '轻档' : (mode === 'heavy' ? '重档' : '中档');
-      // v3.5.21：实跑模型同时命中多档时显式标注按哪档算——规则可见。
-      // a127（用户拍板）：取档顺序改为 重>中>轻（与后端 roles_mode 同序）
-      const _norm = s => String(s || '').split('[')[0].trim().toLowerCase();
-      const _dmN = _norm(dm);
-      const _hits = [rs.light, rs.mid, rs.heavy].filter(t => t && _norm(t) === _dmN);
-      const _multi = dm && _hits.length > 1
-        ? `（该模型同时映射 ${_hits.length} 档，按重>中>轻 取重档）` : '';
-      // 判定对象的措辞：看的是方案自己的那一份时（下拉选的）它不是「实跑」——那是方案默认模型
-      const basisTxt = `${picked ? '这个方案的默认模型' : '实跑'} ${dm || '未设置'} → ${_hitTier}${_multi}`;
-      // 设计者/审计者槽（v2.53）：读写 designer_model/reviewer_model 新键，
-      // 留空=回退重池（heavy_model→自动）——与后端 resolve_agent_models
-      // 回退链一致；旧 light/heavy 池键不再从面板暴露
-      const designerCfg = cfg.designer_model || '';
-      const reviewerCfg = cfg.reviewer_model || '';
-      // 多方案并存：通用子代理（Task 派出去、定义里没写 model 的那一类）用的模型。
-      // 留空 = 这一家方案里的子代理档位，再没有就跟随主会话模型
-      const subCfg = cfg.subagent_model || '';
-      const am = cfg.audit_mode || 'auto';
-      // 分级线三键：0 合法（最严档），不能用 || 兜底；缺键/非法回默认
-      // 100/3/200（与后端 defaults 同源）
-      const numOr = (v, d) => { const n = parseInt(v, 10);
-        return Number.isFinite(n) ? Math.max(0, n) : d; };
-      const l1 = numOr(cfg.l1_max_lines, 100);
-      const l2l = numOr(cfg.l2_max_lines, 200);
-      const dln = numOr(cfg.design_max_lines, 200);
-      // 多方案并存：面板顶部的「方案」下拉——每个方案一份角色模型。第一项是默认方案
-      // （开关 / 分级线 / 审核模式也归它那一页改），其余是别的方案。第一项的值用默认方案的
-      // 名字而不是空串：入口那里的空串表示「按当前会话判」，在别的方案的会话里选它等于没选
-      const _vlist = [[dfltName || '', dfltName ? '默认方案 · ' + dfltName : '默认方案（共用设置）']]
+      const cur = init.chosen || '';
+      const ms = models.slice();
+      if (cur && !ms.includes(cur)) ms.push(cur);   // 配置值不在当前方案表也保留可选项
+      // 留空时会用的（后端 fallback）：方案快照自带的子代理档位；空 = 跟随主会话模型。
+      // 指定了的时候 subagent 就是指定值，不能拿它当「留空后的值」
+      const fb = String(init.fallback || '').trim();
+      const emptyTxt = fb ? fb : '跟随主会话模型';
+      // 「当前」一行：指定了就说指定的是什么（不在这一家表里的，如实说实际按哪个派发）
+      const resolved = String(init.subagent || '').trim();
+      const _bare = m => String(m || '').split('[')[0].trim();
+      const curTxt = cur
+        ? '指定 ' + cur + (resolved && _bare(resolved) !== _bare(cur) ? '，实际按 ' + resolved + ' 派发' : '')
+        : (fb ? '没指定，用方案自带的 ' + fb : '没指定，跟随主会话模型');
+      const opts = ['<option value=""' + (cur ? '' : ' selected') + '>默认（' + esc(emptyTxt) + '）</option>']
+        .concat(ms.map(m => `<option value="${esc(m)}"${m === cur ? ' selected' : ''}>${esc(m)}</option>`))
+        .join('');
+      // 面板顶部的「方案」下拉——每个方案一份子代理模型。第一项是默认方案，其余是
+      // 别的方案。第一项的值用默认方案的名字而不是空串：入口那里的空串表示「按当前
+      // 会话判」，在别的方案的会话里选它等于没选
+      const _vlist = [[dfltName || '', dfltName ? '默认方案 · ' + dfltName : '默认方案']]
         .concat((vendors || []).filter(n => n !== dfltName).map(n => [n, n]));
       // 下拉选中的就是正在看的那一份：入口没给方案名（后端按会话号判出来的方案）时用带回的 name
       const viewing = picked || init.name || dfltName || '';
       const vendorSel = _vlist.length > 1
-        ? `<select class="hg-roles-vendor" data-hg-r-vendor title="每个方案有自己的角色模型——换一个方案就换一份">${_vlist.map(([v, t]) =>
+        ? `<select class="hg-subagent-vendor" data-hg-sa-vendor title="每个方案有自己的子代理模型——换一个方案就换一份">${_vlist.map(([v, t]) =>
             `<option value="${esc(v)}"${viewing === v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`
         : '';
-      ov.innerHTML = `<div class="hg-modal hg-modal-vision hg-roles"><div class="hg-modal-title"><span style="vertical-align:-2.5px">${ICO16.users}</span> 三角色配置<span class="hg-roles-mode">${modeTxt}</span>${vendorSel}</div>
+      ov.innerHTML = `<div class="hg-modal hg-modal-vision hg-subagent"><div class="hg-modal-title"><span style="vertical-align:-2.5px">${ICO16.robot}</span> 子代理模型${vendorSel}</div>
         <div class="hg-modal-body">
-          ${scoped ? `<div class="hg-roles-note" data-hg-r-scope>这是方案「${esc(init.name)}」自己的角色模型——用着它的会话按这里派的模型走。启用开关、分级线、审核模式<i>所有方案共用</i>，把右上角的方案切到默认方案再改。</div>` : ''}
-          <div class="hg-roles-top">
-            <label class="hg-vision-switch"><input type="checkbox" data-hg-r-on${cfg.enabled ? ' checked' : ''}${locked} name="hg_r_on"> 启用三角色</label>
-            <span class="hg-roles-modeinfo">当前形态：<b>${mode === 'light' ? '轻主力 · 直干+设计+审核' : mode === 'heavy' ? '重主力 · 直干+派发自由（免强制分级）' : '中主力 · 直干+审核兜底'}</b></span>
-          </div>
-          <details class="hg-roles-more"><summary>工作方式说明</summary>
-            <div>三形态<b>派发都自由</b>（通用子代理按需随时可派），档位差别只在强制项：实跑模型命中<b>轻档</b> = 轻主力——<b>设计+审核必须</b>（分级线全档）；命中<b>中档</b> = 中主力——<b>审核必须</b>（审计线）；命中<b>重档</b> = 重主力——<b>零强制 · 派发随意</b>（最信任档：有想派的随时派，设计/审核/通用子代理都行，强制项一个没有）。档位默认联动 API 配置三槽（Haiku→轻 / Sonnet→中 / Opus→重，换方案自动跟随），下方下拉可显式覆盖。<b>怎么算轻/中/重：实跑模型与哪档值相同（剥 [1M] 后缀、不分大小写）就算哪档；同一模型映射多档时按 重&gt;中&gt;轻 取重档</b>（三槽同值时算重主力——想让它当中档/轻档，把对应下拉显式选成不同模型）；未匹配任何档按中档。保存后档位/分级线随下条消息热更生效（agents 自动重生成），审核模式立即生效。当前判定：${esc(basisTxt)}。</div>
-            <div class="hg-roles-sec" style="margin-top:8px;">代理模型细调 <i>默认自动取重档 · 一般无需改</i></div>
-            <div class="hg-roles-slot" title="designer：只设计，出方案不干活。留空=回退重档 heavy_model，再按当前方案自动识别">
-              <span class="hg-roles-ico des">设</span>
-              <span class="hg-roles-name">设计<i>只设计 · 出方案</i></span>
-              <select name="hg_r_designer" data-hg-r-designer>${mkOpts(designerCfg)}</select>
-            </div>
-            <div class="hg-roles-slot" title="reviewer：只审不改，PASS/FAIL 二选一。留空=回退重档 heavy_model，再按当前方案自动识别">
-              <span class="hg-roles-ico rev">审</span>
-              <span class="hg-roles-name">审核<i>只审不改 · PASS/FAIL</i></span>
-              <select name="hg_r_reviewer" data-hg-r-reviewer>${mkOpts(reviewerCfg)}</select>
-            </div>
-          </details>
-
-          <div class="hg-roles-sec">模型档位 <i>默认联动 API 三槽 · 可自由改（显式优先）</i></div>
-          <div class="hg-roles-slot" title="轻档。留空=默认取当前 API 方案的 Haiku 槽（ANTHROPIC_DEFAULT_HAIKU_MODEL），显式选择优先。轻主力：直干+设计/审核强制（分级线全档）">
-            <span class="hg-roles-ico light">轻</span>
-            <span class="hg-roles-name">轻档<i>轻主力 · 设计+审核必须</i></span>
-            <select name="hg_r_light" data-hg-r-light>${mkOpts(cfg.light_model || '', '默认（Haiku 槽：' + (rs.light || '未映射') + '）')}</select>
-          </div>
-          <div class="hg-roles-slot" title="中档。留空=默认取当前 API 方案的 Sonnet 槽（ANTHROPIC_DEFAULT_SONNET_MODEL），显式选择优先。中主力：直干+审核必须">
-            <span class="hg-roles-ico mid">中</span>
-            <span class="hg-roles-name">中档<i>中主力 · 审核必须</i></span>
-            <select name="hg_r_mid" data-hg-r-mid>${mkOpts(cfg.mid_model || '', '默认（Sonnet 槽：' + (rs.mid || '未映射') + '）')}</select>
-          </div>
-          <div class="hg-roles-slot" title="重档。留空=默认取当前 API 方案的 Opus 槽（ANTHROPIC_DEFAULT_OPUS_MODEL），显式选择优先。重主力：直干+派发自由，零强制">
-            <span class="hg-roles-ico main">重</span>
-            <span class="hg-roles-name">重档<i>重主力 · 零强制 · 派发随意</i></span>
-            <select name="hg_r_heavy" data-hg-r-heavy>${mkOpts(cfg.heavy_model || '', '默认（Opus 槽：' + (rs.heavy || '未映射') + '）')}</select>
-          </div>
-          <div class="hg-roles-note">档位留空 = 联动 API 配置三槽（Haiku→轻 / Sonnet→中 / Opus→重，换方案自动跟随）；也可在此显式选择覆盖默认。<b>同一模型映射多档时按 重&gt;中&gt;轻 优先</b>——如三槽同值，实跑该模型算重档（重主力）；想让它当中档/轻档，把对应下拉显式选成不同模型；未匹配按中档</div>
-          <div class="hg-roles-slot" title="Task 派出去的通用子代理（探查 / 搜索 / 并行任务，定义里没写 model 的那一类）用的模型。留空 = 这一家方案的子代理档位，再没有就跟随主会话模型。设计者与审计者各自的模型在「工作方式说明」里">
-            <span class="hg-roles-ico main">通</span>
-            <span class="hg-roles-name">通用子代理<i>Task 派发 · 探查 / 并行任务</i></span>
-            <select name="hg_r_sub" data-hg-r-sub>${mkOpts(subCfg, '默认（' + (rs.subagent || '跟随主会话模型') + '）')}</select>
-          </div>
-
-          <div class="hg-roles-sec">分级线 <i>按回合内直改累计行数 · 不计文件数</i></div>
-          <div class="hg-roles-line" title="回合内直改累计 ≤ 此行数的小改（配置/常量/文案/注释级）主会话直接改，免审">
-            <span>免审线</span><input type="number" min="0" max="100000" data-hg-r-l1 value="${l1}"${locked} name="hg_r_l1"><em>≤ 此行数直接改，免审</em>
-          </div>
-          <div class="hg-roles-line" title="回合内直改累计超过此行数 = 大改，须审核取证级全审；中主力形态即审核线（0=最严档）">
-            <span>轻审线</span><input type="number" min="0" max="100000" data-hg-r-l2l value="${l2l}"${locked} name="hg_r_l2l"><em>超线须审核全审（0=最严）</em>
-          </div>
-          <div class="hg-roles-line" title="回合内直改累计达到此行数的大改，动手前须先派设计出方案——事中闸拦截+结算追责强制（0=不强制设计）">
-            <span>设计线</span><input type="number" min="0" max="100000" data-hg-r-dl value="${dln}"${locked} name="hg_r_dl"><em>达线先出方案（0=不强制）</em>
-          </div>
-          <div class="hg-roles-line" title="回合结算兜底：盘点直改超线未派审核——auto 自动续发要求补审，warn 仅红色警示，off 关闭">
-            <span>审核模式</span>
-            <select name="hg_r_am" data-hg-r-am${locked}>
-              <option value="auto"${am === 'auto' ? ' selected' : ''}>auto · 自动续发补审</option>
-              <option value="warn"${am === 'warn' ? ' selected' : ''}>warn · 仅警示</option>
-              <option value="off"${am === 'off' ? ' selected' : ''}>off · 关闭</option>
-            </select><em>超线未审的兜底</em>
-          </div>
-
+          ${scoped ? `<div class="hg-subagent-note" data-hg-sa-scope>这是方案「${esc(init.name)}」自己的子代理模型——用着它的会话按这里派的模型走。</div>` : ''}
+          <div class="hg-vision-hint">通用子代理 = 会话用 Task 派出去、定义里没写 model 的那一类（探查 / 搜索 / 并行小任务）。这里指定它用的模型，<b>保存后活着的会话从下条消息起生效</b>。团队里派出的成员会话不在这里配——默认跟随负责人的模型，由负责人派发时指定。</div>
+          <label class="hg-vision-prompt-lab">通用子代理的模型
+            <select name="hg_sa_model" data-hg-sa-model class="hg-subagent-model" title="Task 派出去的通用子代理（探查 / 搜索 / 并行任务，定义里没写 model 的那一类）用的模型。留空 = 这一家方案自带的子代理档位，没有就跟随主会话模型">${opts}</select>
+          </label>
+          <div class="hg-subagent-note">留空 = 这一家方案自带的子代理档位，没有就跟随主会话模型。当前：<b>${esc(curTxt)}</b>；方案的默认模型：${esc(init.default_model || '未设置')}</div>
         </div>
         <div class="hg-modal-acts"></div></div>`;
       const acts = ov.querySelector('.hg-modal-acts');
       // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
       // 移除，但 Promise 永不 resolve——`await hgVisionManager()` /
-      // `openRolesCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
+      // `openSubagentCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
       try {
         close = hgModalTrack(ov, close);
@@ -343,43 +254,18 @@ import { hgModalTrack } from './modal.js';
         return b;
       };
       mkBtn('取消', false, () => close(null));
-      const _vs = ov.querySelector('[data-hg-r-vendor]');
+      const _vs = ov.querySelector('[data-hg-sa-vendor]');
       if (_vs) _vs.onchange = () => close({ __switch: _vs.value });
       mkBtn('保存', true, () => close({
-        enabled: ov.querySelector('[data-hg-r-on]').checked,
-        // v3.5.19R：三档显式配置（空=默认联动 API 三槽 Haiku/Sonnet/Opus）
-        light_model: ov.querySelector('[data-hg-r-light]').value.trim(),
-        mid_model: ov.querySelector('[data-hg-r-mid]').value.trim(),
-        heavy_model: ov.querySelector('[data-hg-r-heavy]').value.trim(),
-        // 设计者/审计者槽（折叠在「工作方式说明」里）：留空=回退重档/自动识别
-        designer_model: ov.querySelector('[data-hg-r-designer]').value.trim(),
-        reviewer_model: ov.querySelector('[data-hg-r-reviewer]').value.trim(),
-        // 多方案并存：通用子代理用的模型（留空 = 这一家方案的子代理档位 / 跟随主会话）
-        subagent_model: ov.querySelector('[data-hg-r-sub]').value.trim(),
-        // v3.5.15/18：model_map 从三角色链全面退役——识图端点映射走独立
-        // /vision 端点写 harness_vision 节，本面板与此键再无关系
-        audit_mode: ov.querySelector('[data-hg-r-am]').value,
-        // 分级线三键（0 合法=最严档），parseInt 后 Number.isFinite
-        // 判非法回默认（与后端 defaults 同源 100/3/200）
-        l1_max_lines: (() => { const v = parseInt(
-          ov.querySelector('[data-hg-r-l1]').value, 10);
-          return Number.isFinite(v) ? Math.max(0, v) : 100; })(),
-        // v2.52：l2_max_files 不再提交——判定只看单次行数，文件数档退役
-        //（盘上旧值保留无害，后端 clamp 仍读它兜底）
-        l2_max_lines: (() => { const v = parseInt(
-          ov.querySelector('[data-hg-r-l2l]').value, 10);
-          return Number.isFinite(v) ? Math.max(0, v) : 200; })(),
-        // v2.54 设计线：0=不强制设计（与其余线「0=最严」语义不同）
-        design_max_lines: (() => { const v = parseInt(
-          ov.querySelector('[data-hg-r-dl]').value, 10);
-          return Number.isFinite(v) ? Math.max(0, v) : 200; })(),
+        // 空串 = 不指定（跟随方案的子代理档位 / 主会话模型）
+        subagent_model: ov.querySelector('[data-hg-sa-model]').value.trim(),
       }));
       ov.addEventListener('click', (e) => { if (e.target === ov) close(null); });
       ov.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
       _hgWrap.appendChild(ov);
-      ov.querySelector('[data-hg-r-light]').focus();
+      ov.querySelector('[data-hg-sa-model]').focus();
     });
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { hgVisionManager, openRolesCfg, paintVisionBtn };
+export { hgVisionManager, openSubagentCfg, paintVisionBtn };

@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 54,
+   "core": 57,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -85,15 +85,15 @@
   "js/core/a11y.js": 1,
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
-  "js/core/dialog.js": 10,
+  "js/core/dialog.js": 11,
   "js/core/file-open.js": 9,
-  "js/core/icons.js": 48,
+  "js/core/icons.js": 49,
   "js/core/sense.js": 14,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/tabs.js": 22,
   "js/core/theme.js": 6,
-  "js/core/util.js": 70,
+  "js/core/util.js": 71,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -130,32 +130,33 @@
   "js/editor/ts-outline.js": 2,
   "js/harness/ai-browser.js": 1,
   "js/harness/ask-md.js": 14,
-  "js/harness/base.js": 30,
+  "js/harness/base.js": 31,
   "js/harness/chatctl.js": 7,
   "js/harness/chips.js": 4,
   "js/harness/fx.js": 9,
   "js/harness/groups.js": 13,
-  "js/harness/hgstate.js": 4,
+  "js/harness/hgstate.js": 3,
   "js/harness/hist.js": 15,
   "js/harness/histcache.js": 5,
   "js/harness/input-fx.js": 5,
   "js/harness/main.js": 11,
-  "js/harness/managers.js": 4,
+  "js/harness/managers.js": 3,
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 6,
-  "js/harness/panel.js": 15,
+  "js/harness/panel.js": 14,
   "js/harness/readonly.js": 3,
   "js/harness/reducer.js": 6,
   "js/harness/registry.js": 6,
   "js/harness/relay.js": 10,
-  "js/harness/sessions.js": 18,
+  "js/harness/sessions.js": 19,
   "js/harness/shell.js": 4,
   "js/harness/skills.js": 2,
   "js/harness/snip.js": 2,
-  "js/harness/state.js": 24,
+  "js/harness/state.js": 25,
   "js/harness/store.js": 4,
   "js/harness/subblk.js": 4,
-  "js/harness/subpane.js": 13,
+  "js/harness/subpane.js": 14,
+  "js/harness/teampanel.js": 3,
   "js/harness/tools.js": 13,
   "js/harness/v4bridge.js": 2,
   "js/harness/v4main.js": 8,
@@ -243,24 +244,24 @@
   "js/harness/ai-browser.js": 5,
   "js/harness/ask-md.js": 11,
   "js/harness/base.js": 1,
-  "js/harness/chatctl.js": 18,
+  "js/harness/chatctl.js": 19,
   "js/harness/chips.js": 6,
   "js/harness/fx.js": 7,
-  "js/harness/groups.js": 9,
+  "js/harness/groups.js": 8,
   "js/harness/hgstate.js": 0,
   "js/harness/hist.js": 12,
   "js/harness/histcache.js": 12,
   "js/harness/input-fx.js": 5,
-  "js/harness/main.js": 26,
-  "js/harness/managers.js": 6,
+  "js/harness/main.js": 27,
+  "js/harness/managers.js": 5,
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 2,
-  "js/harness/panel.js": 12,
+  "js/harness/panel.js": 11,
   "js/harness/readonly.js": 13,
   "js/harness/reducer.js": 4,
   "js/harness/registry.js": 4,
   "js/harness/relay.js": 10,
-  "js/harness/sessions.js": 19,
+  "js/harness/sessions.js": 20,
   "js/harness/shell.js": 11,
   "js/harness/skills.js": 4,
   "js/harness/snip.js": 3,
@@ -268,6 +269,7 @@
   "js/harness/store.js": 12,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 14,
+  "js/harness/teampanel.js": 7,
   "js/harness/tools.js": 12,
   "js/harness/v4bridge.js": 18,
   "js/harness/v4main.js": 11,
@@ -338,12 +340,13 @@
     "js/harness/store.js",
     "js/harness/subblk.js",
     "js/harness/subpane.js",
+    "js/harness/teampanel.js",
     "js/harness/tools.js",
     "js/harness/v4bridge.js",
     "js/harness/v4main.js"
    ],
    "foreign": [],
-   "size": 27
+   "size": 28
   }
  ],
  "files": {
@@ -1708,6 +1711,9 @@
     "js/harness/subpane.js": [
      "_subEnd"
     ],
+    "js/harness/teampanel.js": [
+     "teamPaint"
+    ],
     "js/harness/v4main.js": [
      "V4Main"
     ]
@@ -1835,9 +1841,6 @@
     "js/harness/base.js": [
      "_HG",
      "_hDrawerName"
-    ],
-    "js/harness/hgstate.js": [
-     "HgState"
     ],
     "js/harness/hist.js": [
      "_hgFmtDur",
@@ -2129,7 +2132,7 @@
     ],
     "js/harness/managers.js": [
      "hgVisionManager",
-     "openRolesCfg",
+     "openSubagentCfg",
      "paintVisionBtn"
     ],
     "js/harness/mcp-pop.js": [
@@ -2143,7 +2146,6 @@
     ],
     "js/harness/panel.js": [
      "_hgDynCapsulePaint",
-     "_hgRolesFetch",
      "_subDrop",
      "_subReopen",
      "renderSideStatus"
@@ -2269,13 +2271,16 @@
      "_subReplay",
      "_subThinkPollTick",
      "_subUserOpenMark"
+    ],
+    "js/harness/teampanel.js": [
+     "teamMount"
     ]
    }
   },
   "js/harness/managers.js": {
    "exports": [
     "hgVisionManager",
-    "openRolesCfg",
+    "openSubagentCfg",
     "paintVisionBtn"
    ],
    "imports": {
@@ -2293,9 +2298,6 @@
     ],
     "js/harness/modal.js": [
      "hgModalTrack"
-    ],
-    "js/harness/panel.js": [
-     "_hgRolesFetch"
     ],
     "js/harness/state.js": [
      "_hgWrap",
@@ -2355,7 +2357,6 @@
     "_hgInputState",
     "_hgLocalResendPeer",
     "_hgPeerLines",
-    "_hgRolesFetch",
     "_hgTurnEnd",
     "_hgTurnMend",
     "_subDrop",
@@ -2381,9 +2382,6 @@
     ],
     "js/harness/hist.js": [
      "_hgFmtDur"
-    ],
-    "js/harness/managers.js": [
-     "openRolesCfg"
     ],
     "js/harness/registry.js": [
      "_hgAg",
@@ -2660,7 +2658,6 @@
      "paintVisionBtn"
     ],
     "js/harness/panel.js": [
-     "_hgRolesFetch",
      "renderSideStatus"
     ],
     "js/harness/reducer.js": [
@@ -2690,6 +2687,9 @@
     "js/harness/subpane.js": [
      "_subReset",
      "_subRestoreForSession"
+    ],
+    "js/harness/teampanel.js": [
+     "teamPaint"
     ],
     "js/harness/tools.js": [
      "_hgAgentSlotPaint",
@@ -2994,6 +2994,7 @@
     "_SUB_DOCOPEN",
     "_SUB_DOCU_PREFIX",
     "_SUB_DYN",
+    "_SUB_TEAM",
     "_hgSubPctApply",
     "_hgSubRegion",
     "_sub",
@@ -3069,7 +3070,6 @@
      "_hgAgentModelsFetch",
      "_hgAgentsRunning",
      "_hgDynClick",
-     "_hgRolesFetch",
      "_subDrop",
      "_subReopen",
      "_subResolveOpen",
@@ -3104,6 +3104,49 @@
     ],
     "js/harness/v4main.js": [
      "V4Main"
+    ]
+   }
+  },
+  "js/harness/teampanel.js": {
+   "exports": [
+    "teamMount",
+    "teamOpen",
+    "teamPaint",
+    "teamToggle"
+   ],
+   "imports": {
+    "js/core/dialog.js": [
+     "_ddConfirm"
+    ],
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/util.js": [
+     "esc",
+     "showBanner"
+    ],
+    "js/harness/base.js": [
+     "_HG",
+     "_hDrawerName"
+    ],
+    "js/harness/sessions.js": [
+     "refreshSessions",
+     "switchTo"
+    ],
+    "js/harness/state.js": [
+     "_hgInput",
+     "_hgWrap",
+     "_subBodyEl",
+     "_subPaneEl"
+    ],
+    "js/harness/subpane.js": [
+     "_SUB_TEAM",
+     "_sub",
+     "_subActivate",
+     "_subPseudoOnRebuild",
+     "_subShow",
+     "_subTabsPaint",
+     "_subUserOpenGet"
     ]
    }
   },

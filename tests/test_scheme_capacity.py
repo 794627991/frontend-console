@@ -393,9 +393,9 @@ def test_the_real_event_loop_tracks_ctx_usage(tmp_path, monkeypatch):
     s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
     s._init_n = 0
     noop = lambda *a, **k: None      # noqa: E731
-    # 循环体里有副作用的外围方法（落元数据、推进度、审计、文档监视、取证日志）空转；
+    # 循环体里有副作用的外围方法（落元数据、推进度、文档监视、取证日志）空转；
     # 事件循环与 _track_ctx_usage 是线上那一份
-    for name in ("sync_meta", "_turn_start", "_turn_end", "_audit_settle", "_audit_tally",
+    for name in ("sync_meta", "_turn_start", "_turn_end",
                  "_check_peer_lines", "_emit_task_mirror", "bg_in_flight_clear",
                  "_doc_watch_tool_use", "_doc_watch_result", "_doc_watch_tool_result"):
         monkeypatch.setattr(s, name, noop, raising=False)

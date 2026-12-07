@@ -1072,7 +1072,10 @@ class HikLinkBotController:
             if s.alive:
                 return s
         new_sid = uuid.uuid4().hex
-        s = HarnessSession(new_sid, cwd=os.path.expanduser("~"), title=SESSION_TITLE)
+        # team=False（2026-12-07）：机器人会话不派团队成员——远程没人看着，成员的
+        # 产出没人核对，团队工具与协作约定都不带
+        s = HarnessSession(new_sid, cwd=os.path.expanduser("~"), title=SESSION_TITLE,
+                           team=False)
         try:
             s.start()
         except Exception as e:

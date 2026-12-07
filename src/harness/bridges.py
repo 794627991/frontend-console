@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """harness.bridges —— v3.0 重构自 src/claude_harness.py(机械切割,见 tools/_split_gen.py)"""
 import hashlib
-import json
 import logging
 log = logging.getLogger(__name__)
 from .vision import _vision_load, _model_vision_mode_dual
@@ -130,18 +129,76 @@ def doc_bridge_text():
         "或脚本里出现过的文件，工具要到这时才认得出来。"
     )
 
+# ---- Agent Teams 协作约定（2026-12-03 用户令：三角色整体换成 Agent Teams）----
+#
+# 两段词，各自注入各自的会话：负责人（Lead）的会话带负责人版，团队成员的会话带
+# 成员版 + 它那个原型的身份说明（team/archetypes.py）。团队工具做会话级开关、
+# 默认开（2026-12-07 用户拍板）——关掉的会话两段都不带。
+#
+# 取代了三角色的引导词：不再有「直改超线必须派审」这类机制强制，改成负责人的
+# 约定——会产生代码改动的任务要配审核任务。这是用户明确要的取舍，不是漏了拦截。
+
+# 团队事件投递给负责人时用的消息前缀：机器消息，不画用户气泡、不定会话标题
+TEAM_NOTE_PREFIX = "[团队] "
+
+
+def team_lead_bridge_text():
+    """负责人版协作约定：什么时候用团队、四个成员原型、流程、审核约定、纪律。
+    原型清单从 team/archetypes 取（那里是唯一的定义处，这里不手抄一份）。"""
+    from .team.archetypes import lead_catalog_text
+    return (
+        "【团队协作（你是负责人）】\n"
+        "本会话有团队工具（mcp__harness__team_*）和一块共享任务板。什么时候用：一件活"
+        "能拆成几块并行做、需要独立的人审核、或者其中一块要换个模型来做。小活、"
+        "一句话能做完的直接自己做，不必动团队。\n"
+        "成员原型（team_spawn 的 archetype）：\n"
+        + lead_catalog_text() + "\n"
+        "流程：\n"
+        "0. 看板：team_task_list。板上已有的事不要重复建。\n"
+        "1. 建任务：team_task_create。description 写到别人能照做——目标、背景与约束、"
+        "相关文件、验收标准；写范围（write_scopes）和先后依赖（blocked_by）一并给。\n"
+        "2. 派成员：team_spawn（archetype + brief）。brief 要把上下文带全，成员看不到"
+        "这段对话。成员共享同一个工作目录，同时开工的任务写范围不要重叠（重叠只是"
+        "提醒，不是锁）。\n"
+        "3. 等：team_wait。派出成员后、给用户最终答复之前必须等齐。\n"
+        "4. 收：team_wait 的返回里带着有变化的任务和它们的结论、汇报；要全文用 "
+        "team_task_get。审核 FAIL 就 team_task_update(action=\"reopen\") 重新打开原任务、"
+        "修完再让同一个审核者复审；要成员接着做就 team_send（它保留上下文）。\n"
+        "审核约定：会产生代码改动的任务，做完后建一条审核任务（archetype 填 "
+        "reviewer，blocked_by 指向它），审核通过前不向用户交付；审核 FAIL 就 reopen "
+        "原任务、修完再让同一个审核者复审。\n"
+        "纪律：\n"
+        "- 成员不提交代码：git commit / push 由你执行，且同样要先征得用户同意。\n"
+        "- 成员和你共享文件：它改了什么你自己核对（git diff），不要只信它的结论。\n"
+        "- 任务板是账本不是调度器：任务就绪不会自动开始，要谁动就 team_spawn 或 "
+        "team_send。\n"
+        "- 一次性的小探查直接用内置 Task 子代理，不必进任务板。"
+    )
+
+
+def team_member_bridge_text():
+    """成员版协作约定：怎么认领、怎么汇报、怎么完成，以及只读 / 不提交 / 不直接
+    和用户对话这几条纪律。原型身份说明另由 team/archetypes.py 给。"""
+    return (
+        "【团队协作（你是成员）】\n"
+        "你是团队负责人派出的成员，和其他成员共享同一个工作目录，编辑对所有人立即可见。\n"
+        "- 开工：team_task_list 看 owner 是你的任务 → team_task_get 读完整说明和当前 "
+        "revision → team_task_update(action=\"claim\")。\n"
+        "- 干活中：有阶段性结论、遇到阻塞、需要负责人拿主意，用 team_report——它可能"
+        "正在等你，别憋到最后。\n"
+        "- 完成：team_task_update(action=\"complete\")，result 写结论：做了什么、自测"
+        "结果、遗留问题。\n"
+        "- 干不了：team_task_update(action=\"release\")，把任务放回待认领。\n"
+        "- 改任务：改之前先 team_task_get 拿最新 revision；报 TEAM_TASK_STALE_REVISION "
+        "就是被别人先改了，重读再来。\n"
+        "- 只动任务写范围（write_scopes）里的文件；要动范围外的先 team_report 说明。\n"
+        "- 不 git commit / push。\n"
+        "- 不直接和用户对话：用户看不到你的输出，结论通过任务板和汇报交给负责人。\n"
+        "- 可以认领别的就绪任务，也可以建任务。任务就绪不会自动开始任何工作。"
+    )
+
+
 # ---- from claude_harness.py:387 (TOKEN_RULES) ----
-
-
-# 角色设计：角色定义内置于 src/harness_roles.py（随工具分发，会话启动
-# 自动安装到 ~/.claude/agents/，别的机器零手工配置）；角色引导词/配置
-# 开关都在那个模块里。三档形态（v3.5.17 定调）：三档派发都自由（通用
-# 子代理按需随时可派），差别只在强制项——轻=设计+审核（分级线全档）、
-# 中=审核（审计线）、重=零强制；专职代理只留 designer（只设计）+
-# reviewer（只读审核）——light/heavy 双装、mid 只装 reviewer 作审计兜底
-# （旧决策者结构禁权/roles_disallow 已废除）。
-from .roles import (roles_bridge_text, install_roles_agents,
-                            audit_verdict, audit_gate_check)
 
 
 # v2.3.7 全会话铁律（用户定调「浪费 token 极其可耻」）：注入每个会话。
@@ -165,31 +222,20 @@ LANGUAGE_RULES = (
 # ---- from claude_harness.py:407 (_bridge_fp) ----
 
 
-def _bridge_fp(model, configured=None, scope=None):
+def _bridge_fp(model, configured=None, team_text=""):
     """识图引导词指纹（send 前热更检测用）：内容含三态判定结果，代码升级
     / mm_mcp 名单调整 / vision 开关都会改变指纹。未启用时空串（有→无也
-    构成变化，同样触发重启换新）。v2.29：三角色引导词并入指纹——角色
-    开关/词改动同样触发活会话热更换词。
+    构成变化，同样触发重启换新）。
     2026-12-04：LANGUAGE_RULES 也并入——否则升级后本版之前已启动的活会话
     指纹不变、不触发热更，用户会看到「升级了但老会话还不说中文」。
     doc_bridge_text 同理并入（新规矩也要让活会话立刻吃到）。
-    scope（多方案并存）：别的方案的会话按那一家的角色配置算词——用户改了
-    这个方案的设计者 / 审计者模型，词里的模型名变了，指纹必须跟着变。随进程
-    注入的角色定义（--agents）也并入：重档词里不写模型名，只看词的话改了
-    定义指纹不变、进程不换，旧进程一直揣着旧的子代理模型。"""
-    _agents = ""
-    if scope is not None:
-        try:
-            from .roles import agents_definitions
-            _agents = json.dumps(agents_definitions(model, scope), sort_keys=True,
-                                 ensure_ascii=False)
-        except Exception:
-            _agents = ""
+    team_text（Agent Teams）：本会话的团队提示全文（负责人版约定 / 成员版约定 +
+    原型身份说明；没开团队给空串）。团队工具与提示词都是进程启动参数，团队开关
+    一变、词一变，指纹就变，下一条消息前自动换进程带上新工具与新词。"""
     return hashlib.md5((LANGUAGE_RULES + "\x00"
                         + doc_bridge_text() + "\x00"
                         + vision_bridge_text(model, configured) + "\x00"
-                        + roles_bridge_text(model, scope) + "\x00"
-                        + _agents).encode("utf-8")).hexdigest()
+                        + (team_text or "")).encode("utf-8")).hexdigest()
 
 # ---- from claude_harness.py:416 (vision_bridge_text) ----
 

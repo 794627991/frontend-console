@@ -116,7 +116,7 @@ def env(tmp_path, monkeypatch):
     app.register_blueprint(cd.claude_default_bp)
     app.config["TESTING"] = True
     cd._last_applied_profile["name"] = None
-    _cfg(monkeypatch, {"harness_roles": {"light_model": "old-light", "audit_mode": "warn"}})
+    _cfg(monkeypatch, {"harness_roles": {"subagent_model": "old-sub", "audit_mode": "warn"}})
     yield types.SimpleNamespace(tmp=tmp_path, home=home, client=app.test_client(),
                                 net=net, calls=calls,
                                 settings=home / ".claude" / "settings.json",
@@ -332,10 +332,11 @@ def test_connect_configures_everything_and_activates(env):
     assert prof["harness_vision"]["enabled"] is True
     assert prof["harness_vision"]["model"] == "deepseek-flash"
     assert prof["harness_vision"]["base_url"] == "" and prof["harness_vision"]["api_key"] == ""
-    # 三角色：没带节 → 上一家的显式模型档被清，偏好留着
+    # 子代理模型：向导建的方案不带节 → 上一家残留的指定被清（回落本方案的子代理档位），
+    # 节里别的键不碰
     from src import app_state as st
     roles = json.load(open(st.CONFIG_FILE, encoding="utf-8-sig"))["harness_roles"]
-    assert "light_model" not in roles and roles["audit_mode"] == "warn"
+    assert "subagent_model" not in roles and roles["audit_mode"] == "warn"
     assert cd._last_applied_profile["name"] == "DeepSeek"
     assert ("repoint", DEEPSEEK["base_url"]) in env.calls and "renew" in env.calls
     assert env.net.urls()[0].endswith("/v1/messages")       # 先验证后写
@@ -577,7 +578,7 @@ def test_connect_keeps_a_manual_profile_that_happens_to_have_the_same_name(env):
     """向导的方案名用模板显示名。「DeepSeek」「Kimi」正是人最爱给手动方案起的名字——
     撞上了不覆盖那一条，向导的另存一个，并告诉用户。"""
     manual = {"name": "DeepSeek", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "my-old"}},
-              "harness_roles": {"light_model": "my-light"}}
+              "harness_roles": {"subagent_model": "my-sub"}}
     _settings(env)
     cd._write_profiles({"profiles": [manual], "active": "DeepSeek"})
     before = json.dumps(manual, sort_keys=True, ensure_ascii=False)

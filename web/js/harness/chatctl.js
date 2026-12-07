@@ -18,10 +18,12 @@ import { clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
+import { teamPaint } from './teampanel.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
-    const items = _HG.sessions.filter(s => !kw || (s.title || '').toLowerCase().includes(kw)
-      || (s.cwd || '').toLowerCase().includes(kw));
+    // Agent Teams（2026-12-07）：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
+    const items = _HG.sessions.filter(s => !s.team_root && (!kw || (s.title || '').toLowerCase().includes(kw)
+      || (s.cwd || '').toLowerCase().includes(kw)));
     // v2.3.9 项目分组视图（用户需求：一个项目多个会话归一组查找）：
     // 按 cwd basename 分组、组按组内最近活跃排序、组内会话按活跃排序。
     // v2.3.13 单会话组同样可折叠（用户实锤「单会话不能收缩」）——组头带
@@ -99,6 +101,9 @@ import { _ddConfirm } from '../core/dialog.js';
         }
       }
     } catch (_) {}
+    // Agent Teams（2026-12-07）：会话列表变了，标题行的成员 tab 条跟着对（成员的忙闲、
+    // 有没有成员）。列表每次重画（10 秒轮询 / 搜索 / 删除）之后都对一次
+    try { teamPaint(); } catch (_) {}
   }
   function newChat() {
     saveCache(); switchTo(null);
@@ -223,7 +228,6 @@ import { _ddConfirm } from '../core/dialog.js';
     ['/compact', '手动压缩上下文（可附保留要点：/compact 保留串口配置等）'],
     ['/rescue', '超窗救援：保留首回合任务定义与最近内容，裁中部最大回合回安全余量，末回合被裁时自动重发指令续跑（API 400 爆窗、/compact 压不动的爆死态专用）'],
     ['/rewind', '回退最近 N 个完整回合，默认 1（爆窗/坏回合逃生门；历史自动备份）'],
-    ['/roles', '角色设计说明（双形态主会话直干/设计+审核代理与当前配置）'],
     ['/mcp', 'MCP 服务器列表与连接状态（代跑 claude mcp list）'],
     ['/exit', '退出 claude 进程（会话保留，发送自动恢复）'],
   ];
@@ -481,52 +485,6 @@ import { _ddConfirm } from '../core/dialog.js';
         showBanner(j.ok ? (j.msg + '——发送消息即续上')
                         : ('回退失败：' + (j.err || '未知')), 4600, !j.ok);
       } catch(e) { showBanner('回退失败：' + e, 3000, true); }
-    } else if (cmd === 'roles') {
-      // 角色设计说明——含按当前 API 方案解析出的实际模型。v3.5.0 三档形态：
-      // 实跑模型命中哪档=哪形态；三形态主会话都直干所有活
-      (async () => {
-        let j = null;
-        try { j = await (await fetch('/api/harness/roles' + (_HG.sid ? '?sid=' + encodeURIComponent(_HG.sid) : ''))).json(); } catch(_) {}
-        const r = (j && j.roles) || {};
-        const rs = (j && j.resolved) || {};
-        const mode = (j && j.mode) || 'mid';
-        const light = mode === 'light';
-        const heavy = mode === 'heavy';
-        const dm = rs.designer || '按当前方案自动识别';
-        const rm = rs.reviewer || '按当前方案自动识别';
-        const numOr = (k, d) => { const n = parseInt(r[k], 10);
-          return Number.isFinite(n) ? Math.max(0, n) : d; };
-        const modeRows = light ? [
-          ['当前形态', '轻主力（主会话=轻档模型）——直干为主、派发自由（通用子代理按需可派）；强制项：设计+审核（分级线全档）'],
-          ['设计', `designer 代理（${dm}）——只设计绝不干活：架构/模块划分/关键决策/风险/依赖顺序；不写代码不改文件不跑实现。派发必须带全上下文（目标/背景约束/已试方案/文件+行号/验收标准）`],
-          ['审核', `reviewer 代理（${rm}）——只读对抗审核：假定代码有错专门挑毛病（需求符合性/逻辑/健壮性/安全/一致性），不允许修改代码/测试用例，PASS/FAIL 二选一`],
-          ['标准流程', '中改主会话改完 → reviewer 轻审；大改先 designer 出方案 → 主会话实施 → reviewer 全审 → FAIL 回炉 → 致命/严重问题清零才收 → 主会话汇总答复。审计者续派准则（硬性）：新审计目标才新开 reviewer；复核自己 FAIL 过的修复必须 SendMessage 续派原 reviewer（上下文保留逐条验收免重读），禁止为复审新开；设计者同理'],
-        ] : heavy ? [
-          ['当前形态', '重主力（主会话=重档最信任模型）——直干为主，派发自由：设计/审核/通用子代理按需都可派；免的只是强制分级线（事中闸/结算审计全免）'],
-          ['质量纪律', '动手前想清楚边界/路径/风险；改完自测再交；回合终点必须给结论汇总'],
-        ] : [
-          ['当前形态', '中主力直干（主会话=中档模型）——直干为主、派发自由（通用子代理按需可派）；强制项：审核（审计线）'],
-          ['审核兜底', `reviewer 代理（${rm}）——回合内直改累计超线由结算审核兜底（自动续发要求派 reviewer 补审，PASS/FAIL；FAIL 自己修复后复审）`],
-        ];
-        renderSysCard('角色设计（三档形态直干）', [
-          ...modeRows,
-          ['状态', r.enabled === false ? '已关闭（config.json harness_roles.enabled）' : '已启用'],
-          // 审计信息进 /roles 输出（用户定调：判定用客观事实，配置要看得见）
-          ['审核模式', !r.enabled ? '—（三角色未启用）' : heavy ? '—（重档最信任档全免）'
-            : light ? (r.audit_mode === 'off' ? '关闭（audit_mode=off）'
-              : r.audit_mode === 'warn' ? '仅警示（audit_mode=warn）——回合结束盘点工具调用，违规出红色警示不自动续发'
-              : '自动补审（audit_mode=auto，默认）——回合结束盘点工具调用记录，直改超线未送审自动续发要求派 reviewer 补审；连续 3 回合违规降级为仅警示')
-            : (r.audit_mode === 'off' ? '关闭（audit_mode=off）'
-              : r.audit_mode === 'warn' ? '仅警示（audit_mode=warn）——回合结束盘点直改量，超线出红色警示不自动续发'
-              : '自动补审（audit_mode=auto，默认）——回合结束盘点直改量，超线自动续发要求派 reviewer 补审；连续 3 回合违规降级为仅警示')],
-          ['分级线', !r.enabled ? '—' : heavy ? '不适用（重档全免）' : light
-            ? `免审：回合内直改累计 ≤ ${numOr('l1_max_lines', 100)} 行；轻审：累计 ≤ ${numOr('l2_max_lines', 200)} 行（主会话直改 + reviewer 轻审）；超线属大改——须 reviewer 取证级全审；设计线：累计 ≥ ${numOr('design_max_lines', 200)} 行动手前须先派 designer 出方案（0=不强制；不计文件数）`
-            : `审核线：回合内直改累计 ≤ ${numOr('l2_max_lines', 200)} 行——超线触发结算审核（派 reviewer 补审；不计文件数；0=最严档）`],
-          ['推荐配置', '档位默认联动 API 配置三槽：Haiku 槽→轻档（省 token，设计+审核强制）、Sonnet 槽→中档（审核强制）、Opus 槽→重档（派发自由零强制）——把各槽指到对应能力的模型即可；面板也可显式覆盖任一档'],
-          ['模型解析', `轻档 ${rs.light || '未映射'} / 中档 ${rs.mid || '未映射'} / 重档 ${rs.heavy || '未映射'}（显式配置优先，空=API 三槽默认）；设计 ${rs.designer || '自动识别'} / 审核 ${rs.reviewer || '自动识别'}——代理槽显式配置优先、留空回退重档`],
-          ['形态判定', '实跑模型名归一化（剥 [1M] 后缀/大小写不敏感）后精确匹配档位值（显式配置优先，默认联动 API 三槽 Haiku→轻 / Sonnet→中 / Opus→重；同值取轻→中→重；未匹配按中档）。切模型/换方案/改档位下条消息自动换形态'],
-        ]);
-      })();
     } else if (cmd === 'exit') {
       if (!_HG.sid) { showBanner('当前没有活动会话', 2200); return true; }
       fetch('/api/harness/kill', {method:'POST', headers:{'Content-Type':'application/json'},

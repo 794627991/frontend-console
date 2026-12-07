@@ -587,8 +587,8 @@ def register(bp, cd):
             if not isinstance(env, dict):
                 env = cur["env"] = {}
             env.update(plan_env(t, key, cd._MODEL_SLOTS))
-            # 三角色不带节：切换时走「本方案从没配过三角色」那条——清掉上一家残留的
-            # 显式模型档，各档回落联动本方案的 Opus / Sonnet / Haiku 档。
+            # 子代理模型随方案走：向导建的方案不带节，切换时走「本方案从没配过」那条——清掉
+            # 上一家残留的指定，回落本方案的子代理档位。
             # provider：这一条是向导建的。同一家重复连接 = 更新它（密钥换了）。
             # 找它按 provider 认、不按名字：用户可能给它改过名（方案改名），按名字找
             # 认不出的话，重连会多出一条、改过名的那条成孤儿。名字被用户手动存的方案
@@ -600,7 +600,7 @@ def register(bp, cd):
             renamed = ""
             own = next((p for p in d["profiles"] if _same_vendor(p, t)), None)
             if own is not None:
-                # 名字、模型表与默认模型、角色定义、路由标签是用户在这个方案上做过的配置：
+                # 名字、模型表与默认模型、子代理模型、路由标签是用户在这个方案上做过的配置：
                 # 换把密钥重新连接不该把它们重置。标签尤其——运行中的会话入口地址里带着
                 # 它（claude_default._freeze_route_tags），换了又是改名之前那个老毛病
                 for k in ("name", "models", "default_model", "harness_roles", "route_tag"):

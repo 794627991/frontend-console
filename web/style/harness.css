@@ -932,12 +932,13 @@
 .hg-modal-body.hg-pre code { white-space: normal; }
 .hg-modal-body label { display: block; font-size: var(--fs-cap); color: var(--muted); margin-bottom: 5px; }
 /* a452（审计 P1：复选框看不见勾选态）：全文通用选择器会把 checkbox/radio
-   的原生绘制一并抹掉（勾/未勾长得一样，三角色弹窗的「启用三角色」就是
-   一个空方块）。appearance:none 只给文本类输入框。
+   的原生绘制一并抹掉（勾/未勾长得一样——弹窗里的启用开关就是一个空方块）。
+   appearance:none 只给文本类输入框。
    a452（第二轮审计 P1：特异性回归）：`:not()` 会把该参数选择器的特异性
    计入整条——`.hg-modal-body input:not(...):not(...)` 是 0-3-1，直接压过
-   靠后声明的 `.hg-roles-line input`（0-1-1），三角色面板的分级线数字框
-   宽度从 74px 被顶成 100%、padding/字号也跟着变，flex 行被撑破。
+   靠后声明的组件规则（如 flex 行里的数字框，0-1-1）：宽度从 74px 被顶成
+   100%、padding/字号也跟着变，flex 行被撑破（当时的实例是已退役的三角色
+   面板分级线数字框；规则对以后弹窗里的数字输入框同样成立）。
    用 `:where()` 把内部特异性归零，整条回到 0-1-1，恢复「靠文件顺序决胜」。 */
 .hg-modal-body :where(input:not([type=checkbox]):not([type=radio])) { width: 100%; box-sizing: border-box; padding: 6px 9px; font-size: 12.5px;
   background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--fg);
@@ -970,7 +971,7 @@
 .hg-r-btn { flex-shrink: 0; font-size: var(--fs-sm); padding: 4px 12px; }
 /* ---- 识图会话配置（v2.14：左栏提示词上方入口）---- */
 .hg-modal.hg-modal-vision { width: 640px; max-width: 92%;
-  max-height: 84vh; display: flex; flex-direction: column; }   /* v3.5.12：弹窗整体不超屏（三角色/识图共用） */
+  max-height: 84vh; display: flex; flex-direction: column; }   /* v3.5.12：弹窗整体不超屏（识图 / 子代理模型等弹窗共用） */
 .hg-modal.hg-modal-vision .hg-modal-body { overflow-y: auto; flex: 1; min-height: 0; }
 .hg-vision-hint { font-size: var(--fs-cap); color: var(--muted); margin-bottom: 10px;
   line-height: 1.7; border: none; }
@@ -1002,59 +1003,20 @@
   line-height: 1.65; font-family: inherit; background: var(--bg);
   border: 1px solid var(--border); border-radius: 8px; color: var(--fg); }
 .hg-vision-prompt:focus { outline: none; border-color: var(--accent); }
-/* ===== v2.56 三角色面板重设计：卡片化槽行+紧凑分级线，长说明进悬浮/折叠 ===== */
-.hg-roles .hg-modal-body { padding: 10px 14px 6px; }
-.hg-roles-mode { font-size: var(--fs-2xs); color: #fff; background: var(--accent);
-  border-radius: 8px; padding: 1px 8px; vertical-align: 2px; margin-left: 8px; }
-.hg-roles-top { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
-/* 多方案并存（2026-12-06）：标题栏的「方案」下拉——每个方案有自己的角色模型。
-   标题行改成 flex：下拉靠 margin-left:auto 贴到最右（行内排版下 auto 外边距不生效，
-   下拉只是跟在形态标签后面）。对抗审计 2026-12-06 FE-P3 */
-.hg-roles .hg-modal-title { display: flex; align-items: center; gap: 8px; }
-.hg-roles .hg-modal-title .hg-roles-mode { margin-left: 0; }
-.hg-roles-vendor { margin-left: auto; max-width: 46%; padding: 2px 6px; font-size: var(--fs-sm);
+/* ===== 通用子代理模型面板（多方案并存 2026-12-06）：三角色面板退役后只剩这一项 ===== */
+.hg-modal.hg-subagent { width: 520px; }
+.hg-subagent .hg-modal-title { display: flex; align-items: center; gap: 8px; }
+/* 标题行的「方案」下拉——每个方案有自己的子代理模型。下拉靠 margin-left:auto 贴到最右
+   （行内排版下 auto 外边距不生效，下拉只是跟在标题后面） */
+.hg-subagent-vendor { margin-left: auto; max-width: 46%; padding: 2px 6px; font-size: var(--fs-sm);
   color: var(--fg); background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; }
-.hg-roles-slot:has(select:disabled), .hg-roles-line:has(:disabled) { opacity: .55; }
-.hg-roles-modeinfo { font-size: var(--fs-cap); color: var(--muted); }
-.hg-roles-more { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 4px; }
-.hg-roles-more summary { cursor: pointer; user-select: none; }
-.hg-roles-more summary:hover { color: var(--fg); }
-/* v3.5.0+（用户实锤「点开屏幕快放不下」）：说明体+折叠的代理槽限高滚动，
-   展开不再撑爆小屏弹窗；v3.5.12 再收紧 40vh→28vh（大屏上 40vh 仍近半屏，
-   用户二锤「依旧挤满」）*/
-.hg-roles-more[open] { display: block; max-height: 28vh; overflow-y: auto; }
-.hg-roles-more div { padding: 6px 9px; margin-top: 5px; line-height: 1.75;
-  background: color-mix(in srgb, var(--accent) 7%, transparent); border-radius: 6px; }
-.hg-roles-sec { font-size: var(--fs-sm); font-weight: 600; color: var(--fg);
-  border-top: 1px solid var(--border); padding-top: 8px; margin: 9px 0 4px; }
-.hg-roles-sec i { font-style: normal; font-weight: 400; color: var(--muted); margin-left: 6px; }
-.hg-roles-slot { display: flex; align-items: center; gap: 9px; padding: 4px 0; }
-.hg-roles-ico { flex: none; width: 22px; height: 22px; border-radius: 6px;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 11px; color: #fff; }
-.hg-roles-ico.main { background: #6366f1; }
-.hg-roles-ico.light { background: #0891b2; }   /* v3.5.0 三档：轻/中档色 */
-.hg-roles-ico.mid { background: #0ea5e9; }
-.hg-roles-ico.des { background: #d97757; }
-.hg-roles-ico.rev { background: #059669; }
-.hg-roles-name { flex: none; width: 118px; font-size: var(--fs-base); color: var(--fg); }
-.hg-roles-name i { display: block; font-style: normal; font-size: var(--fs-2xs);
-  color: var(--muted); }
-.hg-roles-slot select { flex: 1; min-width: 0; padding: 4px 8px; font-size: var(--fs-base);
-  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
-  color: var(--fg); }
-.hg-roles-note { font-size: var(--fs-xs); color: var(--muted); margin: 3px 0 2px; }
-.hg-roles-line { display: flex; align-items: center; gap: 9px; padding: 3px 0;
-  font-size: 12px; }
-.hg-roles-line > span { flex: none; width: 54px; color: var(--fg); }
-.hg-roles-line input, .hg-roles-line select { flex: none; width: 74px;
-  padding: 4px 8px; font-size: 12px; background: var(--bg);
+/* 模型下拉占满一行（说明在上，与识图面板的模型行同款）；窄弹窗里名字与下拉并排会把
+   说明挤成三行贴着下拉（2026-12-07 浏览器实测） */
+.hg-subagent-model { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 8px;
+  padding: 6px 9px; font-size: 12.5px; background: var(--bg);
   border: 1px solid var(--border); border-radius: 6px; color: var(--fg); }
-.hg-roles-line input:focus, .hg-roles-line select:focus { outline: none;
-  border-color: var(--accent); }
-.hg-roles-line select { width: auto; min-width: 160px; }
-.hg-roles-line em { font-style: normal; font-size: var(--fs-xs); color: var(--muted);
-  min-width: 0; }
+.hg-subagent-model:focus { outline: none; border-color: var(--accent); }
+.hg-subagent-note { font-size: var(--fs-xs); color: var(--muted); margin: 3px 0 2px; }
 /* ============ harness v2.1：claudecodeui 移植样式 ============ */
 
 /* ---- 工具行通用升级：不再 nowrap，支持徽章+复制按钮 ----
@@ -2579,3 +2541,243 @@
 /* 拖分屏分隔条期间：舞台不吃鼠标——guest 内的鼠标事件不冒泡到主窗口文档，
    鼠标划进网页区域时分隔条就收不到 mousemove / mouseup，拖拽会断在那里 */
 .hg-aibr-stage.hg-aibr-drag { pointer-events: none; }
+
+/* ============================================================
+   Agent Teams（2026-12-07 用户令「三角色不要，完全升级成 Agent Teams」）
+   成员是独立的会话：标题行的成员 tab 条 + 右分屏「任务管理」伪 tab + 输入卡上的
+   团队开关 / 成员置灰。内容与生命周期在 web/js/harness/teampanel.js。
+   ============================================================ */
+/* ---- 标题行：负责人与成员会话的 tab 条（有团队时才显示；.hg-top.has-team 由 JS 加） ----
+   tab 条占满标题行的剩余宽度：分屏打开时主区连同标题行只剩六七百像素，放不下就横向滚动 */
+.hg-mtabs { display: flex; align-items: center; gap: 3px; flex: 1 1 0; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+  scrollbar-color: var(--border-glow) transparent; padding: 2px 0; }
+.hg-top .hg-mtabs::-webkit-scrollbar { height: 3px; }
+.hg-top .hg-mtabs::-webkit-scrollbar-track { background: transparent; }
+.hg-top .hg-mtabs::-webkit-scrollbar-thumb { background: var(--border-glow); border-radius: 2px; }
+.hg-top.has-team .hg-title { max-width: 16%; }   /* 让出宽度给 tab 条：分屏打开时 4 个成员 + 入口要放得下 */
+.hg-top.has-team .hg-flex1 { flex: 0 0 8px; }
+.hg-mtab { display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px;
+  border-radius: 6px; border: 1px solid transparent; background: transparent;
+  color: var(--muted); font-size: var(--fs-sm, 11px); white-space: nowrap; cursor: pointer;
+  flex: none; max-width: 160px; font-family: inherit; }
+.hg-mtab:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.hg-mtab.on { color: var(--fg-bright); background: var(--bg-card); border-color: var(--border);
+  font-weight: 600; }
+.hg-mtab-lbl { overflow: hidden; text-overflow: ellipsis; }
+.hg-mtab-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--muted); }
+.hg-mtab.lead .hg-mtab-dot { background: var(--accent-2); }
+.hg-mtab-dot.run { background: var(--accent); animation: hgTeamPulse 1.6s ease-in-out infinite; }
+.hg-mtab-panel { color: var(--accent); }
+.hg-mtab-panel svg { width: 14px; height: 14px; flex: none; }
+
+/* ---- 输入卡：团队开关 + 成员会话置灰（成员由负责人派活，用户回负责人的会话说话） ---- */
+.hg-chip[data-hg-team] { color: var(--fg); }
+.hg-chip[data-hg-team].off { color: var(--muted); opacity: .6; }
+.hg-input-card.hg-team-member .hg-input { opacity: .5; cursor: not-allowed; }
+.hg-input-card.hg-team-member .hg-input::placeholder { color: transparent; }
+.hg-input-card.hg-team-member .hg-chip[data-hg-att],
+.hg-input-card.hg-team-member .hg-chip[data-hg-snip],
+.hg-input-card.hg-team-member .hg-chip[data-hg-skill],
+.hg-input-card.hg-team-member .hg-chip[data-hg-mcp],
+.hg-input-card.hg-team-member .hg-chip[data-hg-think],
+.hg-input-card.hg-team-member .hg-chip[data-hg-model] { opacity: .45; pointer-events: none; }
+.hg-member-tag { display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  font-size: var(--fs-sm, 11px); color: var(--muted); }
+.hg-member-tag > svg { width: 14px; height: 14px; flex: none; color: var(--accent); }
+.hg-member-tag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-member-back { flex: none; border: 1px solid var(--border); border-radius: 999px;
+  background: transparent; color: var(--accent); font-size: var(--fs-sm, 11px);
+  padding: 2px 9px; cursor: pointer; font-family: inherit; }
+.hg-member-back:hover { border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+/* ---- 任务管理面板（分屏伪 tab）：头 / 成员树 / 任务板 / 后台任务 / 最近动态 ---- */
+.hg-team-pane { --hg-team-line: color-mix(in srgb, var(--accent) 38%, transparent);
+  gap: 10px; overflow-x: hidden; font-variant-numeric: tabular-nums; }
+.hg-team-sp { flex: 1; }
+/* 头两行（窄分屏下也放得下）：负责人标题一行，人数与开关一行 */
+.hg-team-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: none;
+  font-size: var(--fs-base, 12px); }
+.hg-team-lead { flex: 1 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--fg-bright); font-weight: 600; }
+.hg-team-live { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  font-size: var(--fs-sm, 11px); color: var(--muted); white-space: nowrap; }
+.hg-team-live.err { color: var(--hgd-fail, var(--neon-red)); }
+.hg-team-switch { flex: none; border: 1px solid var(--border); border-radius: 999px;
+  background: transparent; color: var(--accent); font-size: var(--fs-sm, 11px);
+  padding: 2px 10px; cursor: pointer; font-family: inherit; white-space: nowrap; }
+.hg-team-switch:hover { border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.hg-team-sec { background: var(--bg-card); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-radius: 10px; padding: 10px 12px; flex: none; min-width: 0; }
+.hg-team-sec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 7px; margin-bottom: 8px;
+  font-size: var(--fs-base, 12px); font-weight: 600; color: var(--fg); }
+.hg-team-sec-ico { display: inline-flex; flex: none; color: var(--accent); }
+.hg-team-sec-ico svg { width: 14px; height: 14px; }
+.hg-team-cnt { font-size: var(--fs-2xs, 10px); color: var(--muted); font-weight: 400;
+  background: var(--bg-input); border-radius: 8px; padding: 0 6px; }
+.hg-team-cnt:empty { display: none; }
+.hg-team-unrev { font-size: var(--fs-sm, 11px); font-weight: 400; color: var(--muted); }
+.hg-team-unrev.has { color: var(--hgd-wait, var(--neon-orange)); }
+/* 操作提示占剩余宽度：窄分屏下缩成省略号，右边的按钮不被挤出去 */
+.hg-team-hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  text-align: right; font-size: var(--fs-2xs, 10px); color: var(--muted); white-space: nowrap; }
+.hg-team-tb { width: 22px; height: 20px; border: 1px solid var(--border); border-radius: 5px;
+  background: var(--bg-input); color: var(--fg); font-size: 13px; line-height: 1; cursor: pointer;
+  font-family: inherit; padding: 0; flex: none; }
+.hg-team-tb:hover { border-color: var(--accent-2); color: var(--accent); }
+.hg-team-pct { min-width: 38px; text-align: center; font-size: var(--fs-2xs, 10px);
+  color: var(--muted); flex: none; }
+.hg-team-tool { border: 1px solid var(--border); border-radius: 6px; background: transparent;
+  color: var(--muted); font-size: var(--fs-sm, 11px); padding: 2px 8px; cursor: pointer;
+  font-family: inherit; flex: none; }
+.hg-team-tool:hover { color: var(--accent); border-color: var(--border-glow); }
+/* 缩放与布局这几个按钮是一组：窄的时候整组换行，不在中间拆开 */
+.hg-team-tools { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+
+/* 成员树：负责人 → 成员两层。连线 = 子列表左侧的竖主干（高度由 JS 量）+ 每张卡左侧的横线。
+   可视区 42vh：卡片约 85px 一张，4 个成员以内基本不用缩放（JS 只在放不下时整棵缩小），
+   下面还能露出任务板的开头 */
+.hg-team-view { position: relative; height: clamp(220px, 42vh, 500px); overflow: hidden;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--bg-deep); cursor: grab; }
+.hg-team-view.dragging { cursor: grabbing; }
+.hg-team-tree { position: absolute; left: 16px; top: 14px; transform-origin: 0 0; will-change: transform; }
+.hg-team-node, .hg-team-kids { list-style: none; margin: 0; padding: 0; }
+.hg-team-kids { position: relative; padding-left: 26px; padding-top: 8px; }
+.hg-team-kids::before { content: ''; position: absolute; left: 0; top: -2px; width: 2px;
+  height: var(--hg-team-trunk, 0px); background: var(--hg-team-line); }
+.hg-team-kids > li { position: relative; padding-bottom: 8px; }
+.hg-team-kids > li:last-child { padding-bottom: 0; }
+.hg-team-kids > li > .hg-team-card::before { content: ''; position: absolute; left: -26px;
+  top: 50%; width: 26px; height: 2px; margin-top: -1px; background: var(--hg-team-line); }
+.hg-team-tree.flat .hg-team-kids { padding-left: 0; }
+.hg-team-tree.flat .hg-team-kids::before,
+.hg-team-tree.flat .hg-team-kids > li > .hg-team-card::before { display: none; }
+
+.hg-team-card { position: relative; width: 250px; background: var(--bg-card);
+  border: 1px solid var(--border); border-left: 3px solid var(--border-glow); border-radius: 8px;
+  padding: 7px 9px 8px;
+  transition: border-color .2s var(--hg-ease, ease), box-shadow .2s var(--hg-ease, ease); }
+.hg-team-card:hover { border-color: var(--border-glow); }
+.hg-team-card.running { border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-left-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
+              0 0 14px color-mix(in srgb, var(--accent) 10%, transparent); }
+.hg-team-card.lead { border-left-color: var(--accent-2); }
+.hg-team-card.free { border-left-color: var(--hgd-done, var(--neon-green)); }
+.hg-team-card.idle { border-left-color: var(--hgd-wait, var(--neon-orange)); }
+.hg-team-card.gone { border-left-color: var(--muted); opacity: .82; }
+/* 整卡是一个「切到这个会话」的按钮，铺在卡片内容上；卡片里的停止按钮在它之上 */
+.hg-team-hit { position: absolute; left: 0; top: 0; right: 0; bottom: 0; border: 0; padding: 0;
+  background: transparent; cursor: pointer; border-radius: 8px; z-index: 1; }
+.hg-team-hit:focus-visible { outline: 1px solid var(--accent); }
+.hg-team-role { display: flex; align-items: center; gap: 6px; font-size: var(--fs-2xs, 10px);
+  color: var(--muted); margin-bottom: 4px; }
+.hg-team-role > svg { width: 12px; height: 12px; flex: none; }
+.hg-team-tag { font-size: 10px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--border-glow); flex: none; }
+.hg-team-card.running .hg-team-tag { color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.hg-team-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--fg); font-weight: 600; }
+.hg-team-stop { position: relative; z-index: 2; margin-left: auto; flex: none;
+  border: 1px solid var(--border); border-radius: 5px; background: var(--bg-input);
+  color: var(--muted); font-size: 10px; padding: 0 7px; line-height: 17px; cursor: pointer;
+  font-family: inherit; }
+.hg-team-stop:hover { color: var(--hgd-fail, var(--neon-red)); border-color: var(--hgd-fail, var(--neon-red)); }
+.hg-team-title { font-size: var(--fs-base, 12px); color: var(--fg-bright); line-height: 1.4;
+  margin-bottom: 5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; }
+.hg-team-act { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm, 11px);
+  color: var(--accent); }
+.hg-team-act.dim { color: var(--muted); }
+.hg-team-acttxt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-team-el { margin-left: auto; flex: none; color: var(--muted); font-family: var(--font-mono);
+  font-size: 10px; }
+.hg-team-spin { width: 10px; height: 10px; flex: none; border-radius: 50%;
+  border: 1.6px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-top-color: var(--accent); animation: hgTeamRot .9s linear infinite; }
+.hg-team-ctx { display: flex; align-items: center; gap: 6px; margin-top: 5px; font-size: 10px;
+  color: var(--muted); }
+.hg-team-bar { flex: 1; height: 4px; border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent); overflow: hidden; }
+.hg-team-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent-2); }
+.hg-team-ctx.warn .hg-team-bar i { background: var(--hgd-wait, var(--neon-orange)); }
+.hg-team-ctx.danger .hg-team-bar i { background: var(--hgd-fail, var(--neon-red)); }
+.hg-team-ctx.warn .hg-team-num { color: var(--hgd-wait, var(--neon-orange)); }
+.hg-team-ctx.danger .hg-team-num { color: var(--hgd-fail, var(--neon-red)); }
+.hg-team-advice { font-size: 10px; padding: 0 5px; border-radius: 4px;
+  color: var(--hgd-fail, var(--neon-red));
+  border: 1px solid color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 45%, transparent);
+  background: color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 10%, transparent); }
+/* 模型名跟在角色行里（不单占一行：卡片越矮，成员多时越不用缩小） */
+.hg-team-model { flex: none; max-width: 72px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
+@keyframes hgTeamRot { to { transform: rotate(360deg); } }
+@keyframes hgTeamPulse { 50% { opacity: .35; } }
+
+/* 任务板 */
+.hg-team-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px; }
+.hg-team-chip { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-sm, 11px);
+  padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); background: transparent;
+  color: var(--muted); cursor: pointer; font-family: inherit; }
+.hg-team-chip:hover { color: var(--fg); }
+.hg-team-chip.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.hg-team-chipn { font-size: 10px; opacity: .8; }
+.hg-team-tasks { max-height: 360px; overflow-y: auto; }
+.hg-team-task { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;
+  margin-bottom: 5px; overflow: hidden; }
+.hg-team-trow { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 9px;
+  border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left;
+  font-family: inherit; }
+.hg-team-trow:hover { background: color-mix(in srgb, var(--fg) 4%, transparent); }
+.hg-team-tdot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted); }
+.hg-team-tdot.run { background: var(--accent); animation: hgTeamPulse 1.6s ease-in-out infinite; }
+.hg-team-tdot.done { background: var(--hgd-done, var(--neon-green)); }
+.hg-team-tdot.blocked { background: var(--hgd-wait, var(--neon-orange)); }
+.hg-team-tid { flex: none; font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
+.hg-team-tsubj { flex: 1; min-width: 0; font-size: var(--fs-base, 12px); color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hg-team-task.review .hg-team-tsubj { color: var(--muted); }
+.hg-team-mark { flex: none; font-size: 10px; padding: 0 6px; border-radius: 4px;
+  border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.hg-team-mark.pass { color: var(--hgd-done, var(--neon-green));
+  border-color: color-mix(in srgb, var(--hgd-done, var(--neon-green)) 50%, transparent); }
+.hg-team-mark.fail { color: var(--hgd-fail, var(--neon-red));
+  border-color: color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 50%, transparent); }
+.hg-team-mark.wait, .hg-team-mark.none { color: var(--hgd-wait, var(--neon-orange));
+  border-color: color-mix(in srgb, var(--hgd-wait, var(--neon-orange)) 50%, transparent); }
+.hg-team-owner { flex: none; font-size: 10px; color: var(--muted); border: 1px solid var(--border);
+  border-radius: 4px; padding: 0 6px; max-width: 110px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.hg-team-owner.none { border-style: dashed; }
+.hg-team-chev { flex: none; color: var(--muted); font-size: 10px;
+  transition: transform .15s var(--hg-ease, ease); }
+.hg-team-task.open .hg-team-chev { transform: rotate(180deg); }
+.hg-team-tdetail { display: none; padding: 0 9px 8px 23px; }
+.hg-team-task.open .hg-team-tdetail { display: block; }
+.hg-team-kv { display: flex; gap: 8px; font-size: var(--fs-sm, 11px); line-height: 1.6; margin-top: 3px; }
+.hg-team-kv .k { flex: none; width: 72px; color: var(--muted); }
+.hg-team-kv .v { flex: 1; min-width: 0; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.hg-team-kv.result .v { color: var(--fg-bright); }
+.hg-team-empty { padding: 10px 4px; font-size: var(--fs-sm, 11px); color: var(--muted); line-height: 1.7; }
+
+/* 后台任务 / 最近动态 */
+.hg-team-jobs, .hg-team-log { max-height: 190px; overflow-y: auto; display: flex;
+  flex-direction: column; gap: 4px; }
+.hg-team-job { display: flex; align-items: center; gap: 7px; padding: 5px 9px; border-radius: 7px;
+  background: var(--bg-panel); border: 1px solid var(--border); font-size: var(--fs-sm, 11px); }
+.hg-team-jobwho { flex: none; font-size: 10px; color: var(--muted); max-width: 90px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.hg-team-jobtxt { flex: 1; min-width: 0; color: var(--fg); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-family: var(--font-mono); font-size: 10.5px; }
+.hg-team-jobst { flex: none; font-size: 10px; color: var(--accent); }
+.hg-team-ev { display: flex; gap: 8px; font-size: var(--fs-sm, 11px); line-height: 1.55; }
+.hg-team-evat { flex: none; color: var(--muted); font-family: var(--font-mono); font-size: 10px;
+  padding-top: 1px; }
+.hg-team-evtxt { flex: 1; min-width: 0; color: var(--fg); overflow-wrap: anywhere; }
+
+/* 分屏 tab 条上的「任务管理」图标（ICO16 成员） */
+.hg-sub-tab.team .hg-sub-dir-tabico { display: inline-flex; align-items: center; color: var(--accent); }
+.hg-sub-tab.team .hg-sub-dir-tabico svg { width: 13px; height: 13px; }

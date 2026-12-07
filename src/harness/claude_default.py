@@ -908,34 +908,64 @@ def _mask_token(t):
     return (t[:8] + "…" + t[-4:]) if len(t) > 16 else ("已设置" if t else "")
 
 
-def _harness_roles_read():
-    """读 config.json 的 harness_roles 节（三角色配置，随 API 方案走）。
-    读不到返回 None（调用方按「无快照」处理，不动现有配置）。
-    v3.5.98R：路径走 app_state 单一源（轻审 B3——硬编码双源漂移险）。"""
+# 随方案走的通用子代理模型，存在方案快照与 config.json 的 harness_roles 节里。节名是历史
+# 遗留：那里原先放着三角色配置（2026-12-07 用户令整套退役，换成 Agent Teams），现在
+# 这一节只有下面一个键——改名要迁移两处存量数据，不值得
+_ROLES_SECTION = "harness_roles"
+SUBAGENT_MODEL_KEY = "subagent_model"
+
+
+def _subagent_model_read():
+    """读 config.json 的 harness_roles 节里的通用子代理模型（默认方案的会话用它）。
+    读不到 / 没指定返回空串。"""
     try:
         from src.app_state import CONFIG_FILE
         with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
-            v = json.load(f).get("harness_roles")
-        return v if isinstance(v, dict) else None
+            r = json.load(f).get(_ROLES_SECTION)
+        return str(r.get(SUBAGENT_MODEL_KEY) or "").strip() if isinstance(r, dict) else ""
     except Exception:
-        return None
+        return ""
 
 
-def _harness_roles_write(roles):
-    """把方案携带的 harness_roles 写回 config.json（v3.5.98 用户实锤
-    「切网关方案三角色还留智谱配置」——三角色模型必须随方案走）。
-    v3.5.98R：cfg_commit 单事务（轻审 B1 严重——_load_config+_save_config
-    两段式读-改间隙会被其它 config 写方插入后整量覆盖，丢更新）；写失败
-    上抛给调用方显式报错（轻审 B2——静默吞会让「切了方案三角色没跟」
-    复发且无从定位）。整节替换热生效（roles.py 每次现读 config）。"""
+def _subagent_model_section():
+    """方案快照里该带的 harness_roles 节：只有通用子代理模型一个键。"""
+    return {SUBAGENT_MODEL_KEY: _subagent_model_read()}
+
+
+def _subagent_model_write(model):
+    """把通用子代理模型写进 config.json 的 harness_roles 节（只动这一个键，节里别的
+    键不碰）。cfg_commit 单事务；写失败上抛给调用方显式报错——静默吞会让「切了方案
+    子代理模型没跟」复发且无从定位。"""
     from src.app_state import cfg_commit
-    ok, err = cfg_commit(lambda d: d.__setitem__("harness_roles", roles))
+
+    def _mut(d):
+        r = d.get(_ROLES_SECTION)
+        r = r if isinstance(r, dict) else {}
+        r[SUBAGENT_MODEL_KEY] = str(model or "").strip()
+        d[_ROLES_SECTION] = r
+    ok, err = cfg_commit(_mut)
     if not ok:
         raise RuntimeError(err or "config.json 写入失败")
 
 
+def _clear_stale_subagent_model():
+    """切到一个没存过子代理模型的方案：清掉 config.json 里上一方案残留的指定，回落
+    这一家的子代理档位。节不存在就不建空节。返回 (ok, err, cleared)——cleared =
+    原来确实有值被清掉了（空清不算事件，调用方据此静默）。"""
+    from src.app_state import cfg_commit
+    cleared = []
+
+    def _mut(dd):
+        r = dd.get(_ROLES_SECTION)
+        if isinstance(r, dict) and r.get(SUBAGENT_MODEL_KEY):
+            r.pop(SUBAGENT_MODEL_KEY, None)
+            cleared.append(True)
+    ok, err = cfg_commit(_mut)
+    return ok, err, bool(cleared)
+
+
 def _sync_active_profile_snapshot():
-    """把激活方案的快照整份刷新为当前 settings.json + harness_roles。
+    """把激活方案的快照整份刷新为当前 settings.json + 子代理模型。
     v3.5.99（用户实锤「保存配置后来回切 API，改的又变回去了，怎么保存
     都没用」）：设置页「保存配置」只写 settings.json 不动方案快照，切方案
     时 apply 整份写回旧快照，本次保存必被打回——保存即同步快照，切换不再
@@ -950,10 +980,8 @@ def _sync_active_profile_snapshot():
             return None
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
-                prof = {"name": name, "settings": _settings_snapshot_for_profile()}
-                roles = _harness_roles_read()
-                if roles is not None:
-                    prof["harness_roles"] = roles
+                prof = {"name": name, "settings": _settings_snapshot_for_profile(),
+                        _ROLES_SECTION: _subagent_model_section()}
                 vcfg = _harness_vision_user_read()   # v3.5.101：识图配置同随
                 if vcfg is not None:
                     prof["harness_vision"] = vcfg
@@ -965,49 +993,25 @@ def _sync_active_profile_snapshot():
     return None
 
 
-def sync_active_profile_roles():
-    """三角色面板保存后的同步：只把激活方案快照的 harness_roles 节刷成
-    config.json 现值（settings 快照部分不动）。v3.5.99（与「保存配置」
-    同病同修——面板改三角色只写 config.json，快照不跟的话来回切方案时
-    apply 用旧节写回，改动被打回）。旧快照无节也补上：用户主动改了配置，
-    就该随方案走（与 v3.5.98「旧快照不带节不动」的区别——那管的是 apply
-    时点，这里用户刚显式保存）。返回同步的方案名 / None。"""
+def sync_active_profile_subagent():
+    """子代理模型面板保存后的同步：只把激活方案快照的 harness_roles 节刷成
+    config.json 现值（settings 快照部分不动）——面板只写 config.json，快照不跟
+    的话来回切方案时 apply 用旧节写回，改动被打回。旧快照无节也补上：用户主动
+    改了配置，就该随方案走。返回同步的方案名 / None。"""
     _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
         d = _read_profiles()
         name = str(d.get("active") or "").strip()
-        roles = _harness_roles_read()
-        if not name or roles is None:
+        if not name:
             return None
+        sec = _subagent_model_section()
         for p in d["profiles"]:
             if p.get("name") == name:
-                p["harness_roles"] = roles
+                p[_ROLES_SECTION] = sec
                 _write_profiles(d)
                 _last_applied_profile["name"] = None
                 return name
     return None
-
-
-def _clear_stale_role_models():
-    """清 config.json harness_roles 节里残留的显式模型档键（v3.5.100，
-    apply 到「未存过三角色」的无节方案时用——见 apply 内注释）。非模型
-    键（enabled/audit_mode/分级线）保留；整节不存在则不建空节。返回
-    (ok, err, n_cleared)——v3.5.102 计数（轻审一般2：空清不算事件，
-    调用方据此静默，不再对「本就没配过」的用户弹错误样式警告）。"""
-    from src.app_state import cfg_commit
-    cleared = []
-
-    def _mut(dd):
-        r = dd.get("harness_roles")
-        if isinstance(r, dict):
-            for k in ("light_model", "mid_model", "heavy_model",
-                      "designer_model", "reviewer_model", "subagent_model",
-                      "executor_model", "coder_model"):
-                if k in r:
-                    r.pop(k, None)
-                    cleared.append(k)
-    ok, err = cfg_commit(_mut)
-    return ok, err, len(cleared)
 
 
 # v3.5.101：识图用户配置子集——随方案快照走（对称 harness_roles 链路）。
@@ -1039,7 +1043,7 @@ def _harness_vision_user_read():
 def _harness_vision_write(vcfg):
     """把方案携带的识图用户配置写回 config.json harness_vision 节
     （merge 只动 _VISION_USER_KEYS，mm_* 判定表/缓存原样保留）。
-    写失败上抛给调用方显式告警（同 _harness_roles_write 口径）。"""
+      写失败上抛给调用方显式告警（同 _subagent_model_write 口径）。"""
     from src.app_state import cfg_commit
 
     def _mut(d):
@@ -1055,8 +1059,8 @@ def _harness_vision_write(vcfg):
 
 def _clear_stale_vision_cfg():
     """清 config.json harness_vision 节里残留的用户配置键（v3.5.101，
-    apply 到「未存过识图配置」的无节方案时用——语义同 v3.5.100 的
-    _clear_stale_role_models：无节=本方案从没配过，残留值全是上一方案的）。
+      apply 到「未存过识图配置」的无节方案时用——语义同
+      _clear_stale_subagent_model：无节=本方案从没配过，残留值全是上一方案的）。
     清 enabled/model/base_url/api_key 四键回落「settings 同源端点 + 默认
     模型」（切方案后 settings 已是新方案的，识图自动跟新网关）；mcp_prompt
     是用户提示词偏好，保留。节不存在则不建空节。返回 (ok, err, n_cleared)
@@ -1077,7 +1081,7 @@ def _clear_stale_vision_cfg():
 
 def sync_active_profile_vision():
     """识图面板保存后的同步：把激活方案快照的 harness_vision 子集刷成
-    config.json 现值（v3.5.101，对称 sync_active_profile_roles——面板保存
+      config.json 现值（v3.5.101，对称 sync_active_profile_subagent——面板保存
     只写 config，快照不跟的话来回切方案时 apply 用旧值写回/清空回落，
     改动被打回或错乱）。返回同步的方案名 / None。"""
     _proxy = _cap.require("net", "proxy")
@@ -1176,17 +1180,14 @@ def claude_profiles_save():
     v2.22 快照制——不同网关不止 TOKEN/BASE_URL 不同，模型映射
     （ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL）也随网关变，
     只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。
-    v3.5.98：快照增挂 harness_roles 节——三角色配置（轻中重档/代理
-    模型/分级线）同样随方案变（用户实锤「切网关方案还留智谱 glm 配置」），
-    存方案时一并带上。body: {name}"""
+    v3.5.98 起：快照增挂 harness_roles 节——那时放的是三角色配置，现在只剩通用子代理
+    模型一个键（2026-12-07 三角色退役），仍然随方案走，存方案时一并带上。body: {name}"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"ok": False, "err": "方案名不能为空"}), 400
-    prof = {"name": name, "settings": _settings_snapshot_for_profile()}
-    roles = _harness_roles_read()          # v3.5.98：三角色配置随方案带走
-    if roles is not None:
-        prof["harness_roles"] = roles
+    prof = {"name": name, "settings": _settings_snapshot_for_profile(),
+            _ROLES_SECTION: _subagent_model_section()}
     vcfg = _harness_vision_user_read()     # v3.5.101：识图配置随方案带走
     if vcfg is not None:
         prof["harness_vision"] = vcfg
@@ -1217,7 +1218,7 @@ _last_applied_profile = {"name": None}
 
 
 def _apply_profile_locked(d, prof, name):
-    """把方案快照写回 settings.json 并收尾（三角色 / 识图 / 激活标记 / 代理联动 / 会话续命）。
+    """把方案快照写回 settings.json 并收尾（子代理模型 / 识图 / 激活标记 / 代理联动 / 会话续命）。
 
     调用方必须已持有 switch_lock，并已做过「方案存在 / 幂等短路 / 上一方案未稳定」检查；
     d 是调用方读出的方案表（本函数会改它并落盘），prof 是要切过去的那一条。
@@ -1274,32 +1275,26 @@ def _apply_profile_locked(d, prof, name):
         _sync_proxy_upstream(prof_base, was_proxy)
         return "", ("方案「%s」是旧格式（只存了 Token/网关），模型映射没有切换。"
                         "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name), False
-    # v3.5.98：三角色配置随方案切换——方案快照带 harness_roles 节即写回
-    # config.json 热生效。v3.5.100 语义修正（推翻 v3.5.98「不带节不动」
-    # 的兜底）：用户实锤「从智谱切网关方案，只有默认档变了，之前指定过的
-    # 档没变」——无节 = 本方案从没保存过三角色（v3.5.99 起保存即同步
-    # 快照，有保存必有节），残留的显式模型档全是上一方案的，不清就
-    # 一直顶着旧网关的模型名。清模型档键回落「联动 API 三槽（此刻已随
-    # 本方案 settings 写回）+ 自动分类」；enabled/audit_mode/分级线等
-    # 非模型键保留（跨方案通用偏好，清了才叫丢配置）。整节不存在则
-    # 本就无残留可清，不建空节。v3.5.98R：写失败显式告警不吞（轻审 B2）。
-    roles_warn = ""
-    if isinstance(prof.get("harness_roles"), dict):
+    # 通用子代理模型随方案切换——方案快照带 harness_roles 节即写回 config.json 热生效。
+    # 无节 = 本方案从没保存过这个设置（v3.5.99 起保存即同步快照，有保存必有节），残留的
+    # 指定是上一方案的模型名，不清就一直顶着旧网关的名字；清掉回落「本方案的子代理
+    # 档位（此刻已随本方案 settings 写回）」。整节不存在则本就无残留可清，不建空节。
+    # 写失败显式告警不吞（轻审 B2）。
+    sub_warn = ""
+    if isinstance(prof.get(_ROLES_SECTION), dict):
         try:
-            _harness_roles_write(prof["harness_roles"])
+            _subagent_model_write(prof[_ROLES_SECTION].get(SUBAGENT_MODEL_KEY) or "")
         except Exception as _e:
-            roles_warn = "（三角色配置写回失败：%s——请到三角色面板重配）" % _e
+            sub_warn = "（子代理模型写回失败：%s——请到子代理模型面板重配）" % _e
     else:
-        ok, err, nclr = _clear_stale_role_models()
+        ok, err, cleared = _clear_stale_subagent_model()
         if not ok:
-            roles_warn = ("（残留模型档清除失败：%s——请到三角色面板手动"
-                          "清空各档）" % (err or "config.json 写入失败"))
-        elif nclr:
-            roles_warn = ("方案「%s」未存过三角色配置——已清残留的上一方案"
-                          "模型档 %d 项，各档回落自动联动本方案" % (name, nclr))
-        # 空清（config 本无显式档残留）→ 静默：无残留可清不算事件
-        # （轻审一般2——空清也弹错误样式警告会让没配过三角色的用户
-        # 每次切方案都以为出了问题）
+            sub_warn = "（残留的子代理模型清除失败：%s——请到子代理模型面板手动清空）" % (
+                err or "config.json 写入失败")
+        elif cleared:
+            sub_warn = ("方案「%s」没存过子代理模型——已清掉上一方案指定的模型，回落本方案的"
+                        "子代理档位" % name)
+        # 空清（config 本无残留）→ 静默：无残留可清不算事件
     # v3.5.101：识图用户配置随方案走（对称 roles 链）——用户实锤
     # 「来回切 API 方案识图配置变未启用」：识图配置原是 config 单份，
     # 从没进方案快照，两方案各配各的识图模型只剩最后一次保存的值。
@@ -1320,7 +1315,7 @@ def _apply_profile_locked(d, prof, name):
         elif nclr:
             vision_warn = ("方案「%s」未存过识图配置——已清残留的上一方案"
                           "识图配置，回落跟随本方案网关" % name)
-    warn = "；".join(w for w in (roles_warn, vision_warn) if w)
+    warn = "；".join(w for w in (sub_warn, vision_warn) if w)
     d["active"] = name
     _write_profiles(d)
     _sync_proxy_upstream(prof_base, was_proxy)
@@ -1630,13 +1625,11 @@ def _sync_mm_user(models):
         return "模型的识图设置没能写进判定表（%s: %s）——其余已保存" % (type(e).__name__, e)
 
 
-def update_profile_roles(name, patch):
-    """改一个方案快照里的角色模型（harness_roles 节的模型键；多方案并存，用户令
-    2026-12-06：子代理模型跟会话的方案走）。patch = {模型键: 值}，空串 = 删掉这个键
-    （回到「没指定」）；非模型键不收——开关、分级线、audit_mode 是全局一份，归
-    /api/harness/roles 的默认流程。值在不在这一家模型表内由调用方校验。
-    只动这个方案自己的记录，不碰 config.json 与 settings.json：用着这个方案的会话
-    下次发送时按新定义重启进程（引导词指纹并入了随进程注入的角色定义）。
+def update_profile_subagent(name, model):
+    """改一个方案快照里的通用子代理模型（harness_roles 节；多方案并存，用户令
+    2026-12-06：子代理模型跟会话的方案走）。空串 = 删掉这个键（回到「没指定」）。
+    值在不在这一家模型表内由调用方校验。只动这个方案自己的记录，不碰 config.json 与
+    settings.json：用着这个方案的会话下次发送时按新 env 重启进程（env 指纹里有它）。
     返回 (ok, err)。"""
     _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
@@ -1647,14 +1640,12 @@ def update_profile_roles(name, patch):
         prof = next((p for p in d["profiles"] if p.get("name") == name), None)
         if prof is None:
             return False, "方案不存在（可能已被删除），请刷新页面"
-        snap = prof.get("harness_roles")
-        snap = dict(snap) if isinstance(snap, dict) else {}
-        for k, v in patch.items():
-            if v:
-                snap[k] = v
-            else:
-                snap.pop(k, None)
-        prof["harness_roles"] = snap
+        snap = dict(prof.get(_ROLES_SECTION) or {})
+        if str(model or "").strip():
+            snap[SUBAGENT_MODEL_KEY] = str(model).strip()
+        else:
+            snap.pop(SUBAGENT_MODEL_KEY, None)      # 空 = 删键，回到「没指定」
+        prof[_ROLES_SECTION] = snap
         _write_profiles(d)
     return True, ""
 

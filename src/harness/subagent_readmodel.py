@@ -247,18 +247,11 @@ class SubagentReadModel(object):
             if not changed and self._proj is not None and sig == self._sig:
                 return self._proj
             self._sig = sig
-            # ⑤ liveness + 角色名映射（session 活内存；死会话退化为空）
+            # ⑤ liveness（session 活内存；死会话退化为空）
             proc_alive = False
             try:
                 p = getattr(s, "_proc", None)
                 proc_alive = bool(p is not None and p.poll() is None)
-            except Exception:
-                pass
-            ext_ids = {}
-            try:
-                with s._audit_lock:
-                    for _aid, _role in (s._audit.get("ids") or {}).items():
-                        ext_ids[str(_role)] = str(_aid)
             except Exception:
                 pass
             proj = project(self._facts, child_states=child_states,
@@ -270,8 +263,7 @@ class SubagentReadModel(object):
                                          int(getattr(s, "_proc_started_ms", 0) or 0),
                                      "now_ms": now_ms,
                                      "child_fresh": child_fresh},
-                           external_links=self._meta_links,
-                           external_ids=ext_ids)
+                           external_links=self._meta_links)
             self._proj = proj
             return proj
 

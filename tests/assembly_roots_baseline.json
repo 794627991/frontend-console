@@ -2,7 +2,6 @@
  "_notes": {
   "src/main.py": {
    "from src.harness import ask_mcp as harness_ask_mcp": "入口分派：harness 域的子进程入口（--ask）；该域不在时这个入口自然不存在",
-   "from src.harness import audit_hook as harness_audit_hook": "入口分派：harness 域的子进程入口（--audit-hook）；该域不在时这个入口自然不存在",
    "from src.harness import mcp_server": "入口分派：按命令行参数进 harness 域的子进程入口（--mcp）；该域不在时这个入口自然不存在",
    "from src.harness import snip": "入口：截图相关分派在主进程侧按需取 snip（--snip-grab 等）",
    "from src.harness import snip as _snip_dpi": "入口：截图的 DPI 处理里按需取 snip（主进程侧模块）",
@@ -30,7 +29,6 @@
  },
  "src/main.py": {
   "from src.harness import ask_mcp as harness_ask_mcp": 1,
-  "from src.harness import audit_hook as harness_audit_hook": 1,
   "from src.harness import mcp_server": 1,
   "from src.harness import snip": 1,
   "from src.harness import snip as _snip_dpi": 1,

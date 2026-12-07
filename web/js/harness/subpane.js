@@ -12,7 +12,7 @@ import { _hgBriefDupDesc, _hgDiffLineMemo, _hgExpBucket, _hgExpKey, _hgExpLiveTx
   _hgExpSumTxt, _hgIsExplore, _subLivePaint } from './tools.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL } from './sessions.js';
-import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynClick, _hgRolesFetch, _subDrop,
+import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynClick, _subDrop,
   _subReopen, _subResolveOpen, renderSideStatus } from './panel.js';
 import { _hgAg } from './registry.js';
   const _sub = { tabs: {}, order: [], active: null, manual: false };
@@ -112,6 +112,9 @@ import { _hgAg } from './registry.js';
   // 面板是文件选择器 + 最近打开列表；选中后用 openInHarness 开成用户文档标签。
   // 实现在 docview/harness-pane.js 的 _subDocOpenEnsure / _subDocOpenPaint。
   const _SUB_DOCOPEN = '__docopen__';
+  // Agent Teams 的「任务管理」伪 tab（2026-12-07）：成员树 / 共享任务板 / 后台任务。
+  // 内容与生命周期在 teampanel.js；这里只登记常量与档位（与 AI 浏览器同款接入点）
+  const _SUB_TEAM = '__team__';
   // 伪 tab 怎么重建：切回会话时侧边恢复用（<side-memo>）。内置的几类在这里登记；
   // AI 浏览器那一类的内容在 ai-browser.js，由它自己经 _subPseudoOnRebuild 登记（那边
   // 静态依赖本模块，这里不能反向 import）。文档标签（__doca__ / __docu<N>__）不登记
@@ -142,7 +145,6 @@ import { _hgAg } from './registry.js';
       `<div class="hg-dyn-kv"><span class="k">模型</span><span class="v" data-hg-d-model>—</span></div>` +
       `<div class="hg-dyn-kv"><span class="k">思考</span><span class="v" data-hg-d-think>默认</span></div>` +
       `<div class="hg-dyn-kv"><span class="k">权限</span><span class="v" data-hg-d-perm>—</span></div>` +
-      `<div class="hg-dyn-kv"><span class="k">三角色</span><span class="v act" data-hg-d-roles>…</span></div>` +
       `<div class="hg-dyn-kv"><span class="k">目录</span><span class="v" data-hg-d-cwd>~</span></div>` +
       `<div class="hg-dyn-kv ctx"><span class="k">上下文</span><span class="v" data-hg-d-ctx>待统计</span></div>` +
     `</section>` +
@@ -204,7 +206,7 @@ import { _hgAg } from './registry.js';
     try { if (typeof _subDocOpenEnsure === 'function') _subDocOpenEnsure(); } catch (_) {}
     _subShow(_SUB_DYN, true); _subTabsPaint(); _subActivate(_SUB_DYN);
     renderSideStatus();
-    _hgRolesFetch(); _hgAgentModelsFetch();   // 原 _hgPanelEnterHook 职责随开随拉（点击天然节流）
+    _hgAgentModelsFetch();   // 原 _hgPanelEnterHook 职责随开随拉（点击天然节流）
     _sub.manual = true;                // 用户主动展开——回合终结不自动收（同 _subDirOpen/_subReopen 口径）
   }
   function _subDirRows() {
@@ -486,7 +488,8 @@ import { _hgAg } from './registry.js';
   // 真实代理逐出」这种隐蔽 bug。改成看属性：内置三类硬编码，其余看 tab 档案
   // 上的 pseudo 字段（文档标签会置 true）。
   function _subIsPseudo(t) {
-    if (t === _SUB_DIR || t === _SUB_DYN || t === _SUB_AIBR || t === _SUB_DOCOPEN) return true;
+    if (t === _SUB_DIR || t === _SUB_DYN || t === _SUB_AIBR || t === _SUB_DOCOPEN
+        || t === _SUB_TEAM) return true;
     const tb = _sub.tabs[t];
     return !!(tb && tb.pseudo);
   }
@@ -506,6 +509,8 @@ import { _hgAg } from './registry.js';
     if (a === _SUB_DOCA || (a && String(a).indexOf(_SUB_DOCU_PREFIX) === 0)) return 'hg-subpane-doc-pct';
     // 「打开文件」面板是表单类工具面板，比动态/目录略宽一点（38% vs 30%）
     if (a === _SUB_DOCOPEN) return 'hg-subpane-docopen-pct';
+    // 任务管理：成员卡片 + 任务板列表，比「打开文件」再宽一档（44%）
+    if (a === _SUB_TEAM) return 'hg-subpane-team-pct';
     return (a === _SUB_DYN || a === _SUB_DIR) ? 'hg-subpane-narrow-pct' : 'hg-subpane-pct';
   }
   function _hgSubPctGet(kOpt) {
@@ -525,7 +530,8 @@ import { _hgAg } from './registry.js';
         }
       }
     } catch(_) {}
-    return k === 'hg-subpane-narrow-pct' ? 30 : (k === 'hg-subpane-docopen-pct' ? 38 : 50);
+    return k === 'hg-subpane-narrow-pct' ? 30 : (k === 'hg-subpane-docopen-pct' ? 38
+      : (k === 'hg-subpane-team-pct' ? 44 : 50));
   }
   function _hgSubPctApply(pct, keyOpt) {
     if (!_subPaneEl) return;
@@ -539,9 +545,11 @@ import { _hgAg } from './registry.js';
     // 回放）按百分比在宽屏上同样过宽——cap 620px（resizer 拖拽仍受 25~75%
     // 记忆，仅默认/超宽收敛）
     // 2026-11-24：AI 浏览器档不设上限（网页视图越宽越好用；25~75% 仍受拖拽约束）
+    // 2026-12-07：任务管理档 cap 760（成员卡片 250 + 列表；超宽屏上不必跟着百分比拉长）
     const _k = keyOpt || _subPanePctKey();
     px = Math.min(px, _k === 'hg-subpane-narrow-pct' ? 360
       : _k === 'hg-subpane-docopen-pct' ? 460
+      : _k === 'hg-subpane-team-pct' ? 760
       : (_k === 'hg-subpane-aibr-pct' || _k === 'hg-subpane-doc-pct') ? 100000 : 620);
     _subPaneEl.style.width = px + 'px';
   }
@@ -1271,9 +1279,10 @@ import { _hgAg } from './registry.js';
     // a93T（用户定调）：伪 tab 固定顺序「状态→版本→目录」恒排最前（与创建
     // 序无关），真实代理 tab 按原 order 跟后
     // 2026-11-26 用户令：伪 tab 固定序「动态 → 目录 → 打开文件」恒排最前
-    const _paint = [_SUB_DYN, _SUB_DIR, _SUB_DOCOPEN].filter(t => _sub.tabs[t])
+    // 2026-12-07：任务管理排在这三个之后、真实代理 tab 之前
+    const _paint = [_SUB_DYN, _SUB_DIR, _SUB_DOCOPEN, _SUB_TEAM].filter(t => _sub.tabs[t])
       .concat(_sub.order.filter(t => _sub.tabs[t]
-        && t !== _SUB_DYN && t !== _SUB_DIR && t !== _SUB_DOCOPEN));
+        && t !== _SUB_DYN && t !== _SUB_DIR && t !== _SUB_DOCOPEN && t !== _SUB_TEAM));
     _subTabsEl.innerHTML = _paint.map(t => {
       const tb = _sub.tabs[t];
       const _pseu = _subIsPseudo(t);   // 伪 tab：无 dot/无 ✕/悬浮只说视图
@@ -1287,10 +1296,11 @@ import { _hgAg } from './registry.js';
            mdlFull ? '模型：' + mdlFull : '模型：主链模型（内置/无定义文件）',
            ag.tokens ? `用量：${ag.tokens} tokens · ${ag.toolN || 0} 次工具` : '']
           .filter(Boolean).join('\n');
-      return `<div class="hg-sub-tab${t === _sub.active ? ' active' : ''}${tb.run ? ' run' : tb.err ? ' err' : ''}${tb.replay ? ' replay' : ''}${t === _SUB_DIR ? ' dir' : t === _SUB_DYN ? ' dyn' : t === _SUB_AIBR ? ' aibr' : ''}"` +
+      return `<div class="hg-sub-tab${t === _sub.active ? ' active' : ''}${tb.run ? ' run' : tb.err ? ' err' : ''}${tb.replay ? ' replay' : ''}${t === _SUB_DIR ? ' dir' : t === _SUB_DYN ? ' dyn' : t === _SUB_AIBR ? ' aibr' : t === _SUB_TEAM ? ' team' : ''}"` +
         ` data-hg-subtab="${esc(t)}" title="${esc(ttip)}">` +
         (_pseu ? `<span class="hg-sub-dir-tabico">${t === _SUB_DYN ? '◉'
           : t === _SUB_AIBR ? (ICO16.globe || '◈')
+          : t === _SUB_TEAM ? (ICO16.users || '◈')
           : t === _SUB_DOCOPEN ? (ICO16.folderOpen || '＋')
           : '☰'}</span>` : '<span class="hg-sub-dot"></span>') + esc(tb.label) +
         (tb.replay ? `<span class="hg-sub-rp">回放</span>` : '') +
@@ -1475,7 +1485,7 @@ import { _hgAg } from './registry.js';
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _subIsPseudo };
+export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };
 export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };
 export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subOpen, _subPanePctKey, _subPaneScaffold };
 export { _subPaneStick, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };

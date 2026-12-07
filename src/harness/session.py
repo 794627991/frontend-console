@@ -11,34 +11,35 @@ import logging
 from collections import deque
 log = logging.getLogger(__name__)
 from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
-from .roles import (agents_definitions, design_limit, install_roles_agents,
-                    roles_bridge_text)
-from .askmcp import _ask_mcp_cfg_path
-from .audit import _AUDIT_EDIT_TOOLS, _AUDIT_MSG_PREFIX, _audit_dispatch_role, _audit_lines, _audit_log_append, audit_hook_settings
-from .bridges import (TOKEN_RULES, LANGUAGE_RULES, _bridge_fp, ai_browser_bridge_text, ask_bridge_text,
-                      confirm_bridge_text, doc_bridge_text, vision_bridge_text)
+from .askmcp import _ask_mcp_cfg_path, team_tool_names
+from .bridges import (TOKEN_RULES, LANGUAGE_RULES, TEAM_NOTE_PREFIX, _bridge_fp, ai_browser_bridge_text,
+                      ask_bridge_text, confirm_bridge_text, doc_bridge_text, team_lead_bridge_text,
+                      team_member_bridge_text, vision_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
-from .transcript import re_title, _trace_append
+from .team.archetypes import WORKER_PERSONA, disallowed_tools
+from .transcript import _notice_log_append, _tool_summary, _trace_append, re_title
 from .vision import _cleanup_peer_reg, _model_vision_mode_dual, _vision_load
 from src.core import capability as _capability
 
 
-# harness_ask 目录里属于本模块的启动文件：<会话号前 16 位>_launch.json / _agents.json，以及
-# 写了一半的 .tmp（_write_launch_file）。同目录里 askmcp 的 <会话号前 16 位>.json 不在其中
+# harness_ask 目录里属于本模块的启动文件：<会话号前 16 位>_launch.json（--settings 覆盖
+# 文件），以及写了一半的 .tmp（_write_launch_file）。_agents.json 是三角色时代的角色定义
+# 文件——三角色 2026-12-07 退役后不再产生，清扫规则留着，把上次运行遗留的清掉。同目录里
+# askmcp 的 <会话号前 16 位>.json 不在其中
 _LAUNCH_FILE_RE = re.compile(r"^[0-9a-f]{16}_(launch|agents)\.json(\.\d+\.\d+\.tmp)?$")
 _PROC_BOOT = time.time()     # 本进程起跑时刻（模块导入即取）：比它早的文件不是本进程写的
 
 
 def sweep_launch_files():
-    """清掉不再有活会话的启动文件（--settings 覆盖文件、--agents 角色定义、写了一半的
-    .tmp）。返回删掉的个数。
+    """清掉不再有活会话的启动文件（--settings 覆盖文件、旧版遗留的角色定义文件、写了一半
+    的 .tmp）。返回删掉的个数。
 
-    对抗审计（2026-12-06）SES-P2：这两个文件正常随 start 覆写、kill 时删
-    （_audit_settings_cleanup）；进程被强杀 / 崩溃 / 关机时就留在数据目录里——覆盖文件
+    对抗审计（2026-12-06）SES-P2：这个文件正常随 start 覆写、kill 时删
+    （_launch_files_cleanup）；进程被强杀 / 崩溃 / 关机时就留在数据目录里——覆盖文件
     里有这一家的密钥（直连形态）或入口令牌，会话删了也没人来删。每次 worker 起跑扫
     一遍（lifecycle._gc_loop 起线程时调）：只删**本进程起跑之前**就在的文件——那时的
     进程全没了，不可能还有谁在用；本进程写的一个不动，也就不必跟会话启动赛跑。"""
@@ -77,7 +78,8 @@ class HarnessSession:
     kind = "harness"
 
     def __init__(self, sid, cwd=None, model=None, session_id=None, title="", name=None,
-                 permission=None, think=None, lineage=None, conn=None):
+                 permission=None, think=None, lineage=None, conn=None,
+                 team=None, team_root=None, team_name=None, team_archetype=None):
         self.sid = sid
         self.port_id = "harness:" + sid[:8]
         self.cwd = cwd or os.path.expanduser("~")
@@ -175,40 +177,15 @@ class HarnessSession:
         self._pump_timer = None    # 回合终结自动泵的延迟器（防重入）
         self._closed = False       # v3.4.76R2：会话已删除——泵链/复活闸（R1）
         self._pumpFailN = 0        # v3.4.76R2：泵连续失败计数（R2 退避闸）
-        # v2.34 light 审计记账（运行态，不持久化）：lines=本回合主会话
-        # 单次直改（Edit/Write/MultiEdit/NotebookEdit）最大行数（v2.52 起
-        # max 记账，回合累计口径废除）；files=空列表仅兼容保留（文件数
-        # 口径已退役，不再记账）；designer/reviewer=本回合 Task 派发
-        # 标记（SendMessage 续派也计入）——designer 旗是设计档豁免依据
-        # （v2.54 设计线判定），reviewer 是唯一「审过」信号（结算追责与事中闸开闸
-        # 都看它）；streak=连续违规回合数（防自动补审死循环：连续 3 回合
-        # 违规后降级为仅警示）。回合结算（result/interrupted/exit）清零。
-        # ids/pending 跨回合保留——agentId→角色映射（Task 结果回填）与
-        # 在飞派发表，续派常发生在派发后的后续回合。
-        self._audit = {"lines": 0, "files": [], "designer": False,
-                       "designFired": False,   # v3.5.53：设计线事中一次性触发标志
-                       "reviewer": False, "rev_at": 0,   # v3.5.100：审派发时的 lines 快照（再审判定=审后新增量）
-                       "fired_at": 0,    # v3.5.100：上次审计触发时的 lines（防同水位重复触发）
-                       "streak": 0, "ids": {}, "pending": {}}
-        # v3.5.101（全审P5）：_audit 跨线程互斥——settle（reader 线程写
-        # fired_at/streak）与 send_message 边界清零（HTTP/泵/HikLink 线程）
-        # 并发穿插会吞违规/残留 fired_at 压制新触发
-        self._audit_lock = threading.Lock()
-        # v3.5.314（用户定调恢复事中闸，推翻 v3.5.51 退役）：light 形态
-        # --settings 临时文件路径（kill 时清理；revive 由 start() 重建——
-        # hooks 是进程启动参数，活进程不热更）。v2.40 同款赋值已并入本条
-        # （v3.5.317 清理改稿残留的重复赋值）
-        self._audit_settings_path = None
         # 多方案并存：本进程启动时用的配置（_launch_plan 的结果；None = 没有方案，
         # 进程读全局 settings.json）。send 前重算一遍与它比，变了就换新进程
         self._launch = None
-        # 多方案并存：别的方案的会话随进程注入的角色定义文件（--agents，kill 时随
-        # 覆盖文件一起清理）与本进程注入的「角色名 → 模型」（/agent_models 用）
-        self._agents_path = None
-        self._injected_agents = {}
+        # 本进程的 --settings 启动覆盖文件（多方案并存：端点、密钥、档位与窗口都写在
+        # 里面）。start 时写、kill 与进程自然退出时删，见 _launch_files_cleanup
+        self._launch_file_path = None
         # v3.5.123（用户口径「子代理在飞不许结束大回合」）：后台子代理在飞
         # 登记表 + hold 旗——主链 result 到达但仍有 is_backgrounded 任务在跑
-        # 时：busy 保持、审计结算挂起（defer 到真终点）、前端 turn_hold 保持
+        # 时：busy 保持、回合不收（defer 到真终点）、前端 turn_hold 保持
         # 工作中；三级温和探活兜底见 _bg_monitor（分级提示/集空闲置/■中断）——v3.5.182 硬顶退役
         # v3.5.317：slow 键死字段清除（v3.5.183 三档探活改用 p30/p45/p60 后
         # 全仓零读取）
@@ -241,6 +218,23 @@ class HarnessSession:
         self.scheme = None
         # 2026-12-04：文档监视（AI 生成的文档自动在右侧面板打开）——惰性建，见 _doc_watch
         self._doc_watch_inst = None
+        # ---- Agent Teams（2026-12-03 用户令：三角色不要，整体换成 Agent Teams）----
+        # team：团队模式开关，会话级、默认开（2026-12-07 用户拍板）。只对负责人会话有
+        #   意义：开着就带团队工具与负责人版协作约定。识图后台会话、机器人会话关。
+        # team_root：本会话是团队成员时记负责人（Lead）会话的 sid；None = 不是成员。
+        #   成员是独立会话（用户拍板）：身份随 MCP 配置文件走、可靠；能自动压缩、
+        #   闲置回收后能续聊、可以有自己的模型与方案。
+        # team_name / team_archetype：成员在任务板上的名字与原型。
+        self.team = True if team is None else bool(team)
+        self.team_root = (str(team_root).strip() or None) if team_root else None
+        self.team_name = str(team_name or "").strip() or None
+        self.team_archetype = str(team_archetype or "").strip() or None
+        if self.team_root:
+            self.team = True
+        # 会话级「还没返回的工具调用」：tool_use_id → {name, brief, at}。任务管理
+        # 面板上「当前在干什么」读它（负责人与成员共用）；空 = 此刻没有在跑的
+        # 工具（思考中 / 空闲）。只记主链，子代理事件不算
+        self._cur_tools = {}
 
     # ---- 元数据同步 ----
     @property
@@ -283,6 +277,12 @@ class HarnessSession:
                 # v4.1.0-a590：模型来源跨 GC/重启保留（否则回收后手选标记丢失，
                 # 下次同方案改配置会把用户手选的模型静默改回默认）
                 "model_origin": self.model_origin,
+                # Agent Teams：团队开关与成员身份随档案落盘——成员会话被闲置回收、
+                # worker 重启后重建对象，靠这几项认回它是谁
+                "team": bool(getattr(self, "team", True)),
+                "team_root": getattr(self, "team_root", None) or None,
+                "team_name": getattr(self, "team_name", None) or None,
+                "team_archetype": getattr(self, "team_archetype", None) or None,
                 # v3.5.154：大回合保活标记随元数据落盘——进程死亡（任务/回传
                 # 全丢）后，重启的新进程据此识别「上一回合的 turn_hold 未收尾」，
                 # 切回会话/重连订阅时补发 turn_complete 解前端挂死
@@ -314,33 +314,41 @@ class HarnessSession:
         live = _read_live_env()
         if live:
             prof = dict(prof, settings=dict(prof.get("settings") or {}, env=live))
-        # 默认方案的角色模型在全局 config（三角色面板写的就是那里）——以现值为准，
+        # 默认方案的通用子代理模型在全局 config（子代理模型面板写的就是那里）——以现值为准，
         # 不用方案快照里那份（它只在面板保存 / 存方案时才同步）
         try:
-            from .roles import roles_cfg as _roles_cfg
-            prof = dict(prof, harness_roles=_roles_cfg())
+            prof = dict(prof, harness_roles={"subagent_model": _lc.global_subagent_model()})
         except Exception:
             pass
         return prof
 
-    def _role_scope(self):
-        """本会话的角色配置作用域（多方案并存）：默认方案的会话返回 None——各处拿到
-        None 就是原来的行为（读全局 config、~/.claude/agents/ 照旧）；别的方案 =
-        那个方案快照里的角色模型、它的档位 env 与模型表（roles.role_scope），角色
-        定义随进程注入（--agents）。方案被删了也返回 None——那时会话已回落默认方案。"""
-        from . import launch_cfg as _lc
-        if _lc.is_default_conn(self.conn):
+    # ---- Agent Teams：本会话在团队里是谁 ----
+
+    def _team_role(self):
+        """本会话的团队身份：member = 团队成员；lead = 团队负责人且团队开着；
+        None = 没开团队（或识图后台会话）。决定 MCP 配置里带哪版团队工具、
+        系统提示里带哪段协作约定。"""
+        if getattr(self, "is_vision", False):
             return None
-        prof = self._launch["profile"] if self._launch is not None else None
-        if prof is None:
-            try:
-                prof = self._session_profile(cached=False)
-            except Exception:
-                prof = None
-        if prof is None or prof.get("name") != self.conn:
-            return None
-        from .roles import role_scope
-        return role_scope(prof, self._launch["env"] if self._launch is not None else None)
+        if getattr(self, "team_root", None):
+            return "member"
+        if getattr(self, "team", True):
+            return "lead"
+        return None
+
+    def _team_text(self):
+        """本会话的团队提示全文：成员 = 成员版协作约定 + 它那个原型的身份说明；
+        负责人且团队开着 = 负责人版协作约定；其余空串。系统提示与引导词指纹
+        （bridges._bridge_fp）都从这里取——两处同源，开关一变指纹就变。"""
+        role = self._team_role()
+        if role == "lead":
+            return team_lead_bridge_text()
+        if role == "member":
+            from .team.archetypes import ARCHETYPES
+            persona = (ARCHETYPES.get(getattr(self, "team_archetype", None) or "", {})
+                       .get("persona") or WORKER_PERSONA)
+            return team_member_bridge_text() + "\n\n" + persona
+        return ""
 
     def _launch_plan(self):
         """本进程该用的配置：env 覆盖、入口形态、指纹、所属方案。
@@ -373,12 +381,11 @@ class HarnessSession:
 
     def _write_launch_file(self, kind, data):
         """把本进程的启动文件写进数据目录（按会话 + 类型命名，每次 start 覆写，kill 时
-        随 _audit_settings_cleanup 删）：kind="launch" 是 --settings 覆盖文件，
-        kind="agents" 是 --agents 角色定义。覆盖文件的内容含这一家的密钥——它和
-        方案表、settings.json 一样是本机明文配置，落在同一个数据目录里，不放系统
-        临时目录。返回正斜杠路径（cmd shim 会吞反斜杠转义）；写不了返回 None
-        （调用方不传那个参数：--settings 缺了进程退回读全局 settings.json，
-        --agents 缺了那个会话派不出角色子代理）。"""
+        随 _launch_files_cleanup 删）：kind 现在只有 "launch"（--settings 覆盖文件）。覆盖
+        文件的内容含这一家的密钥——它和方案表、settings.json 一样是本机明文配置，落在
+        同一个数据目录里，不放系统临时目录。返回正斜杠路径（cmd shim 会吞反斜杠转义）；
+        写不了返回 None（调用方不传那个参数：--settings 缺了进程退回读全局
+        settings.json）。"""
         from src import app_state as _st
         try:
             d = os.path.join(_st.STATE_DIR, "harness_ask")
@@ -401,7 +408,6 @@ class HarnessSession:
             ensure_direct_if_proxy_down("claude_start")
         except Exception:
             pass
-        _st_audit = None
         exe, is_shim = _resolve_claude_exe()
         argv = (["cmd.exe", "/c", exe] if is_shim else [exe])
         argv += ["-p",
@@ -410,16 +416,17 @@ class HarnessSession:
                  "--verbose",
                  "--permission-mode", "auto"]
         # 多方案并存（用户令 2026-12-06）：本进程该用哪一家先算出来（端点、密钥、
-        # 档位、窗口），后面的角色定义与引导词都按它来。任何失败都不阻塞启动——
+        # 档位、窗口），后面的引导词都按它来。任何失败都不阻塞启动——
         # 算不出来就是「没有方案」，进程照旧读全局 settings.json
         _before_via = (getattr(self, "_launch", None) or {}).get("via")   # 上一次启动走的那条路
         self._launch = None
-        self._injected_agents = {}
         try:
             self._launch = self._launch_plan()
         except Exception:
             self._launch = None
-        _scope = self._role_scope()
+        # Agent Teams 的成员会话：不带交互提问引导、按原型硬禁写工具（身份说明在团队
+        # 提示里，见 _team_text）。识图后台会话永远不是成员
+        _is_member = (not self.is_vision) and bool(getattr(self, "team_root", None))
         # v2.17：注册交互式提问 MCP（ask_user）。--permission-mode auto 下任何
         # 未预授权的工具都会被权限系统拦下并自动拒绝（headless 没有提示通道），
         # 所以必须用 --allowedTools 预授权，否则 ask_user 调用直接失败。
@@ -435,14 +442,20 @@ class HarnessSession:
             # v3.5.126（内网实锤缺陷1）：双名判定——实报名（网关动态路由
             # 别名，会轮转）与配置名（用户亲手选）任一判 inline 即 inline
             _inline_mm = _model_vision_mode_dual(self._eff_model(), self.model) == "inline"
+            # Agent Teams：团队工具挂在 harness server 里，按本会话的身份给——成员会话
+            # 给成员版，开了团队的负责人会话给负责人版，没开的不带（省 token）
+            _team_role = self._team_role()
             _cfg = _ask_mcp_cfg_path(self.sid, self.permission,
-                                     include_vision=not _inline_mm)
+                                     include_vision=not _inline_mm, team_role=_team_role)
             if _cfg:
                 argv += ["--mcp-config", _cfg]
                 # allowedTools 与 server 注入同步：vision server 没配时两个
                 # 识图工具名也不预授权（网关主通道名同理——inline 时模型
                 # 不该看到任何识图入口）
-                _tools = ["mcp__harness__ask_user"]
+                # 成员会话没有 ask_user（见 askmcp._ask_mcp_cfg_path）；团队工具
+                # 全名从清单出，不手抄
+                _tools = [] if _team_role == "member" else ["mcp__harness__ask_user"]
+                _tools += ["mcp__harness__" + _n for _n in team_tool_names(_team_role)]
                 if _vision_load()["enabled"] and not _inline_mm:
                     # v3.5.104：本地工具升主通道。
                     # v3.5.126（内网实锤缺陷3）：4_5v 是幽灵授权——除 BigModel
@@ -462,18 +475,11 @@ class HarnessSession:
             # v2.27.21：实报名（live_model）优先——revive 换词重启时按真实
             # 在跑模型注入（settings 名与实报名错位是转交 bug 的真根因）
             eff_model = self._eff_model()
-            roles_txt = roles_bridge_text(eff_model, _scope)
-            if roles_txt:
-                # 角色定义随工具分发：起会话前按当前形态安装到
-                # ~/.claude/agents/（幂等，designer+reviewer 双装；退役角色残留
-                # 顺带清理）。别的方案的会话不写那个目录——定义随进程注入
-                # （下面的 --agents），这里传了 scope 它什么都不做
-                install_roles_agents(eff_model, _scope)
             parts = [LANGUAGE_RULES,
                      TOKEN_RULES,
-                     roles_txt,
+                     self._team_text(),
                      vision_bridge_text(eff_model, self.model),
-                     ask_bridge_text(),
+                     "" if _is_member else ask_bridge_text(),
                      ai_browser_bridge_text(),   # 常驻功能：每条会话都带（无开关）
                      doc_bridge_text()]          # 边做边看（2026-12-04 用户令，常驻）
             if self.permission == "confirm":
@@ -482,73 +488,26 @@ class HarnessSession:
             # v2.27.13：记注入时的引导词指纹——系统提示是进程启动参数，
             # 活会话不会因代码升级/名单调整换新词（用户实锤：MCP 类模型
             # 揣着旧「转交版」绕识图会话白等 1m20s）。send 前对指纹热更。
-            self.bridge_fp = _bridge_fp(eff_model, self.model, _scope)
-            # v2.29~v2.49 的决策者结构禁权（--disallowedTools 全禁干活工具
-            # 逼派发）已废——主会话=干活者要亲自干活，禁权失去意义
-            # （roles_disallow/ROLE_DISALLOW 一并移除）。
-            # light 形态事中闸：直改达轻审线上限且本回合尚未派过 reviewer
-            # 时拦下一次并指路送审（审过即开闸——直干是常态，闸只逼送审
-            # 不逼停工；见 harness_roles.audit_gate_check）。strong 不入闸
-            # ——直改是设计常态，只有回合结算审计兜底（_audit_state 第三位
-            # strong 旗分流）。闸与结算同源判定（audit_mode=off 时闸与审计
-            # 同步关）；注入失败照常启动（闸失效不阻塞工作）。
-            # v3.5.51（用户拍板「至少等改完才咬」）：事中闸退役——不再注入
-            # PreToolUse hook（中途拦直改会把大改切成两半）。审计统一回合结束
-            # 结算追责（_audit_settle 按线咬：补审/补方案指令自动续发），派发
-            # 标记（designer/reviewer）结算时照样核验——追责能力不降，只去掉
-            # 中途打断。_audit_settings_path 随之不再生成。
-            # v3.5.314（用户定调恢复事中闸，推翻 v3.5.51 退役决策）：恢复
-            # PreToolUse hook 注入——回合内直改**累计**达设计线且尚未派
-            # reviewer 时拦下一次并指路派 designer（designFired 一次性；
-            # reviewed 在场不拦=v3.5.313 豁免语义）。注入失败照常启动
-            # （闸是增强不是依赖，结算审计仍在兜底）。
-            # v4.0.2（用户实锤「事中闸还是未生效」）：原条件 `not st[2]`
-            # 只给 light 注入——mid 形态（strong 旗）**不注入**。而结算
-            # `_audit_settle` 的设计档分支不区分 strong，mid 照样事后按
-            # 设计线判违规。口径不一致 = 只事后咬、事中从不拦，正是用户
-            # 看到的现象（本机会话实跑 DeepSeek-V4.1-Flash→mid）。
-            # 修：闸与结算**同口径**——只要设计线 > 0 就注入；闸内
-            # audit_gate_check 对 strong 自会走同一判据。去重不是靠不注入，
-            # 而是 designFired 一次性。
-            # v4.0.4（复审实锤「启动快照」）：注入条件不能看 design_limit
-            # 的**启动瞬间**值——会话启动后用户改设计线、或启动时形态被误判
-            # 成 heavy（网关改写模型名 → roles_mode 认不出），钩子就永远缺席。
-            # 闸开不开应由 /audit_gate **每次调用实时**判定（它读当时的配置）。
-            # 故：只要审计机制启用（_audit_state 非 None 且非 heavy）就注入；
-            # 实际挡不挡、何时挡全在 hook 侧。注入成本=会话级一次临时文件。
-            _st_audit = self._audit_state()
+            self.bridge_fp = _bridge_fp(eff_model, self.model,
+                                        team_text=self._team_text())
 
-        # --settings 启动覆盖文件 = 审计钩子（上面按需算出的 _st_audit）+ 本会话的端点、
-        # 密钥、档位与窗口（launch_cfg：会话的模型自带方案）。一个进程一个文件、每次
-        # start 覆写、kill 时删（_audit_settings_cleanup）。任何失败都不阻塞启动——
-        # 写不了覆盖文件的会话退回「读全局 settings.json」的旧行为
+        # --settings 启动覆盖文件 = 本会话的端点、密钥、档位与窗口（launch_cfg：会话的
+        # 模型自带方案）。一个进程一个文件、每次 start 覆写、kill 时删
+        # （_launch_files_cleanup）。任何失败都不阻塞启动——写不了覆盖文件的会话退回
+        # 「读全局 settings.json」的旧行为
         cfg = {}
-        if _st_audit is not None:
-            cfg.update(audit_hook_settings())
         if self._launch is not None:
             cfg["env"] = self._launch["env"]
         if cfg:
             _p = self._write_launch_file("launch", cfg)
             if _p:
-                self._audit_settings_path = _p
+                self._launch_file_path = _p
                 argv += ["--settings", _p]
-        # 多方案并存：别的方案的会话把角色子代理定义随进程注入（--agents）。同一个
-        # 名字，--agents 带的定义优先于 ~/.claude/agents/（Claude Code 官方）——那个
-        # 目录被所有会话与终端里的 claude 共用，只属于默认方案；这里的 model 是这一家
-        # 的，通用子代理的模型走 env（launch_cfg.launch_env）。开关关闭 / 默认方案的
-        # 会话不传，与原来一个字不变
-        if _scope is not None and not self.is_vision:
-            try:
-                _defs = agents_definitions(self._eff_model(), _scope)
-            except Exception:
-                _defs = {}
-            if _defs:
-                _ap = self._write_launch_file("agents", _defs)
-                if _ap:
-                    self._agents_path = _ap
-                    self._injected_agents = {n: str(d.get("model") or "")
-                                             for n, d in _defs.items()}
-                    argv += ["--agents", _ap]
+        # Agent Teams：成员按原型硬禁工具（审核者、探查者只读）。走启动参数比写在
+        # 身份说明里的约束硬；识图后台会话与负责人会话不禁
+        _dis = disallowed_tools(getattr(self, "team_archetype", None)) if _is_member else []
+        if _dis:
+            argv += ["--disallowedTools", ",".join(_dis)]
         if sys_prompt:
             argv += ["--append-system-prompt", sys_prompt]
         if self.name:
@@ -591,7 +550,7 @@ class HarnessSession:
             # 临时 settings 文件已经写盘但没有任何 cleanup 路径 → 每次失败
             # 泄漏一个 claude_audit_*.json 到 %TEMP%（实测已积 14 个）。
             # 这里补一次清理再原样抛出。
-            self._audit_settings_cleanup()
+            self._launch_files_cleanup()
             raise
         # 2026-12-04：文档监视换新的（旧的先叫停——见 _doc_watch_reset）。close() 叫停过
         # 旧监视（复活后的会话不许再用一个已停的）；回合状态也该随新进程清零
@@ -620,20 +579,18 @@ class HarnessSession:
         except Exception:
             pass
 
-    def _audit_settings_cleanup(self):
-        """v2.40：删事中闸 --settings 临时文件并清引用（claude 启动时已读
-        完；revive 重启会重建新文件）。kill_proc 与 reader loop 自然死亡
-        路径（finally 不走 kill_proc）都要调——漏后者的话 revive 的 start()
-        覆盖 _audit_settings_path，旧文件每次死亡-复活泄漏一个到 %TEMP%。
-        多方案并存：--agents 角色定义文件同进同出（启动时加载一次）。"""
-        for _attr in ("_audit_settings_path", "_agents_path"):
-            _p = getattr(self, _attr, None)
-            if _p:
-                setattr(self, _attr, None)
-                try:
-                    os.remove(_p)
-                except Exception:
-                    pass
+    def _launch_files_cleanup(self):
+        """删本进程的 --settings 启动覆盖文件并清引用（claude 启动时已读完；revive 重启
+        会重建新文件）。kill_proc 与 reader loop 自然死亡路径（finally 不走 kill_proc）都
+        要调——漏后者的话 revive 的 start() 覆写 _launch_file_path，旧文件每次死亡-复活
+        泄漏一个（覆盖文件里有这一家的密钥）。"""
+        _p = getattr(self, "_launch_file_path", None)
+        if _p:
+            self._launch_file_path = None
+            try:
+                os.remove(_p)
+            except Exception:
+                pass
 
     def kill_proc(self, quiet=False):
         """只杀进程保元数据与事件缓冲（闲置回收/复活前清理用）。
@@ -660,7 +617,7 @@ class HarnessSession:
             with self._busy_lock:      # 锁序 _start_lock > _busy_lock（单向）
                 self.busy = False
             self.bg_in_flight_clear()   # v3.5.123：kill=子代理全灭，保活状态同步清
-            self._audit_settings_cleanup()
+            self._launch_files_cleanup()
             if quiet:
                 proc_alive = bool(self._proc and self._proc.poll() is None)
                 if proc_alive:
@@ -917,7 +874,7 @@ class HarnessSession:
             self._doc_watch().on_result_text(t)
 
     def _doc_watch_boundary(self):
-        """用户消息边界（与审计记账同一个口径）。还没建过监视就不建。
+        """用户消息边界（回合以用户的消息为界）。还没建过监视就不建。
         自己兜住异常：它排在 stdin 写成功之后，抛了会跳过后面定标题、画面气泡那一段。"""
         try:
             w = getattr(self, "_doc_watch_inst", None)
@@ -926,32 +883,28 @@ class HarnessSession:
         except Exception:
             _doc_watch_note("回合边界")
 
-    # ---- light 形态回合结算审计（strong 形态也结算）----
-    def _audit_tally(self, o):
-        """回合内审计记账：只记主会话调用——子代理事件带 parent_tool_use_id
-        一律不算（它们有自己的纪律，主会话的违规才算违规）。纯计数不读
-        配置（每事件零盘 IO），判不判定是 _audit_settle 结算时的事。
-        v2.52 用户拍板：lines 记**单次直改的最大行数**（原为回合累计——
-        累计口径废除，切片拆小不追责，只有一次性改超才审计）；files 列表
-        不再有判定消费方，不再记账（键保留兼容旧结构）。SendMessage 续派
-        口径——主会话经 SendMessage 续派 designer/reviewer 也计派发标记
-        （经 _audit_dispatch_role 按 input.to 识别），并在 Task/Agent 派发
-        时记 pending（等 result 回填 agentId→角色映射）。"""
-        au = self._audit
-        if o.get("parent_tool_use_id"):
+    # ---- Agent Teams：会话级「当前在干什么」----
+    def _tool_track(self, o):
+        """记下主链这一次发出的工具调用（任务管理面板上成员卡的「当前在干什么」）。
+        子代理事件不算。只记内存、零盘 IO；工具返回到达时摘掉（_tool_track_result），
+        回合终结整表清空（_turn_end）。
+        message 可能不是对象（legacy 形态是字符串）——自己兜住。
+        顺带记后台 Bash 的命令摘要（2026-12-01：它的真源就是 tool_use 输入——实测
+        task_started 帧不含 description，而这里的 input.description 一直接着。按
+        tool_use id 记下，等 task_started 帧到了按 tid 补；给它看的是前端的
+        「N 个后台命令」胶囊）。"""
+        if not isinstance(o, dict) or o.get("parent_tool_use_id"):
             return
-        blocks = (o.get("message") or {}).get("content")
+        _om = o.get("message")
+        blocks = _om.get("content") if isinstance(_om, dict) else None
         if not isinstance(blocks, list):
             return
         for b in blocks:
-            if not (isinstance(b, dict) and b.get("type") == "tool_use"):
+            if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id")):
                 continue
-            n = str(b.get("name") or "")
+            name = str(b.get("name") or "")
             inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-            # 2026-12-01：后台 Bash 的命令摘要真源就是 tool_use 输入——实测
-            # task_started 帧不含 description，而这里的 input.description
-            # 一直接着。按 tool_use id 记下，等 task_started 帧到了按 tid 补。
-            if n == "Bash" and inp.get("run_in_background") and b.get("id"):
+            if name == "Bash" and inp.get("run_in_background"):
                 _tid_tu = str(b.get("id") or "")
                 _desc_tu = str(inp.get("description") or "")[:120]
                 _cmd_tu = str(inp.get("command") or "")[:200]
@@ -969,223 +922,45 @@ class HarnessSession:
                 if _shell is not None and not _shell.get("desc"):
                     _shell["desc"] = _desc_tu
                     _shell["cmd"] = _shell.get("cmd") or _cmd_tu
-            if n in _AUDIT_EDIT_TOOLS:
-                # v3.5.41（用户实锤「审计线没生效」严查）：口径从「单次最大」
-                # 改「回合累计」——旧口径下 AI 把大改拆成多次小 Edit（每次
-                # <免审线）即永久免审（真实转写复算：回合总和 174 行、单次
-                # max 25，零审计）。切片拆小不追责的旧定调随本次口径作废
-                au["lines"] = (au.get("lines") or 0) + _audit_lines(n, inp)
-                continue
-            role = _audit_dispatch_role(n, inp, au.get("ids") or {})
-            if not role:
-                continue
-            au[role] = True
-            if role == "reviewer":
-                # v3.5.101（全审P1）：审派发时刻快照——「审后再改再审」按
-                # rev_at 之后的新增量判定（漏写则 unaudited 恒=lines，审过
-                # 等于没审，+1 行即再触发）
-                au["rev_at"] = au.get("lines") or 0
-            tu_id = str(b.get("id") or "")
-            if n in ("Task", "Agent") and tu_id:
-                # 记在飞派发：result 到达时回填 agentId→role（SendMessage 用
-                # 裸 agentId 寻址的续派可判角色，见 _audit_tally_result）
-                au.setdefault("pending", {})[tu_id] = role
+            brief = str(_tool_summary(name, b.get("input")) or "")
+            # 旧实例/测试构造（__new__ 不跑 __init__）缺属性时惰性补（与上面同款）
+            if getattr(self, "_cur_tools", None) is None:
+                self._cur_tools = {}
+            self._cur_tools[str(b["id"])] = {"name": name, "brief": brief[:200],
+                                             "at": int(time.time() * 1000)}
+            if len(self._cur_tools) > 64:     # 防无界增长（返回永远不来的调用）
+                self._cur_tools.pop(next(iter(self._cur_tools)))
 
-    def _audit_tally_result(self, o):
-        """v2.50（P1）：user 事件侧的审计累计——Task/Agent 派发的 result
-        到达时回填 agentId→角色映射（续派 SendMessage 用裸 agentId 寻址时，
-        _audit_dispatch_role 查本映射判角色）。agentId 提取复用 v2.46R 的
-        宽容正则（JSON \"agentId\":\"x\" 与裸文本 agentId: x 两形态）。
-        失败静默——映射缺了只是那类续派计不上派发标记（保守漏计），
-        不致命。"""
-        if o.get("parent_tool_use_id"):
+    def _tool_track_result(self, o):
+        """工具返回到达 → 这条调用不再算在跑。"""
+        cur = getattr(self, "_cur_tools", None)
+        if not cur or not isinstance(o, dict) or o.get("parent_tool_use_id"):
             return
-        au = self._audit
-        pend = au.get("pending") or {}
-        if not pend:
-            return
-        blocks = (o.get("message") or {}).get("content")
+        _om = o.get("message")
+        blocks = _om.get("content") if isinstance(_om, dict) else None
         if not isinstance(blocks, list):
             return
         for b in blocks:
-            if not (isinstance(b, dict) and b.get("type") == "tool_result"):
-                continue
-            role = pend.pop(str(b.get("tool_use_id") or ""), None)
-            if role is None:
-                continue
-            txt = b.get("content")
-            if isinstance(txt, list):
-                txt = " ".join(str(x.get("text") or "") for x in txt
-                               if isinstance(x, dict))
-            m = re.search(
-                r"(?<![a-zA-Z])agentId[\"\':\s]+([0-9a-zA-Z_-]{8,64})",
-                str(txt or ""))
-            if m:
-                ids = au.setdefault("ids", {})
-                ids[m.group(1)] = role
-                if len(ids) > 256:   # 防无界增长：淘汰最旧（续派大概率用最近的）
-                    ids.pop(next(iter(ids)))
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                cur.pop(str(b.get("tool_use_id") or ""), None)
 
-    def _audit_state(self):
-        """审计现值：(audit_mode, (l1, l2f, l2l) 两档线, strong)；不审计
-        返回 None。条件=roles 开 + audit_mode != off + 形态非重档（v3.5.0：
-        heavy 最信任档 _audit_state 直接 None——事中闸/回合结算/补审全免）。
-        light/mid 都结算审计（违规判定走 audit_verdict 的对应分支），
-        strong 旗仅供调用方分流（verdict 分支与闸的 hook 注入，v3.5.0 起
-        =形态是 mid）；事中闸（/audit_gate 与 start 的 hook 注入）仅
-        light——mid 直改是设计常态，且两形态违规补救统一为派 reviewer
-        补审（reviewer 两形态都装）。结算时读一次盘——配置改动回合间生效。
-        线值统一出自 harness_roles.audit_limits（与引导词同源，词里一套
-        数字审计另一套是 v2.34 就防的坑）。"""
+    def tool_now(self):
+        """面板读数：此刻在跑的主链工具调用里最新的那一条 {name, brief, at}，
+        没有则 None。返回的是拷贝——调用方在别的线程。"""
+        cur = getattr(self, "_cur_tools", None) or {}
         try:
-            from .roles import roles_cfg, roles_mode, audit_limits
-            cfg = roles_cfg()
-            mode = str(cfg.get("audit_mode") or "auto")
-            if not cfg.get("enabled") or mode == "off":
-                return None
-            _m = roles_mode(self._eff_model(), self._role_scope())
-            if _m == "heavy":
-                return None
-            strong = (_m == "mid")
-            return mode, audit_limits(cfg), strong
-        except Exception:
+            return dict(cur[next(reversed(cur))])
+        except (StopIteration, RuntimeError):
             return None
 
-    def _audit_settle(self, reason):
-        """回合结算审计（result/interrupted/exit 三处调用）。
-        v3.5.100（用户拍板「回合以我的消息为界」）：**大回合=用户消息边界**
-        ——lines 跨 AI 回合累计到下一条用户消息（中间多少 result/子代理都算
-        同一大回合）；reviewer 派发记 rev_at 快照，审后新增量再超线即再触发
-        （「再改再审直到全部 PASS」）；fired_at 水位防同水位重复触发；
-        designer 旗跨回合保留（大改实施横跨多回合，v3.5.99）。边界清零在
-        send_message（stdin 写成功后，boundary=True 的用户消息）。
-        判定线与引导词同源（audit_limits/design_limit）；auto=自动续发补审
-        指令（[审计] 前缀 user 消息）；warn=仅红卡；连续 3 次触发降级仅警示
-        （防循环烧 token）；interrupted/exit 只警示不计 streak。"""
-        with self._audit_lock:
-            au = self._audit
-            lines = au["lines"]
-            designed = au.get("designer")
-            reviewed = au.get("reviewer")
-            rev_at = au.get("rev_at") or 0
-            fired = au.get("fired_at") or 0
-        # v3.5.100（用户拍板「回合以我的消息为界」）：**结算不再清任何累计**
-        # ——lines 跨 AI 回合累计到下一条用户消息（中间多少次 result/子代理
-        # 都算同一大回合）；designer 旗同（大回合内出过设计即算，v3.5.99）；
-        # reviewer 派发记 rev_at 快照——「审后再改再审」按审后新增量判定
-        st = self._audit_state()
-        if st is None:
-            with self._audit_lock:
-                au["streak"] = 0
-            return
-        mode, _l0, strong = st
-        # v3.5.121→122（复核R2 两次打回的正解）：audit_limits+design_limit
-        # 共用**同一个 _cfg 对象**（单读单快照）——上次只同源了读法、仍是
-        # 两次 _rc() 独立读，混代窗口原样（复核实测混出混合线卡）
-        from .roles import roles_cfg as _rc, audit_limits as _al
-        _cfg = _rc()
-        l1, _l2f, l2l = _al(cfg=_cfg)
-        line_need = l2l if strong else l1          # 需审线（light=免审线上沿 / strong=审计线）
-        unaudited = lines - rev_at   # 审后未审的改动量（未审过=全部）
-        viol = []
-        if lines > line_need and unaudited > line_need and lines > fired:
-            if strong:
-                viol.append("主会话直改累计 %d 行，超过审计线（≤%d 行），其中 %d 行尚未派 reviewer 审计"
-                            % (lines, l2l, unaudited))
-            elif lines <= l2l:
-                viol.append("主会话直改累计 %d 行，超过免审线（≤%d 行）属中改，其中 %d 行尚未派 reviewer 轻审（只审 diff）"
-                            % (lines, l1, unaudited))
-            else:
-                viol.append("主会话直改累计 %d 行，超过轻审线（≤%d 行）属大改，其中 %d 行尚未派 reviewer 取证级全审"
-                            % (lines, l2l, unaudited))
-        dl = design_limit(cfg=_cfg)   # P8+v3.5.122：与 audit_limits 同一 _cfg 快照（零二次读）
-        # v3.5.313（用户实锤「已经多次审计过了就不能再派设计了」）：设计线
-        # 豁免**本回合已派过 reviewer** 的回合——设计线的初衷是方向未定时
-        # 方案先行（审计链未建立）；一旦 reviewer 在场，改动已在对抗审计链
-        # 内约束（FAIL 列必修→修→复审验收），再要求 designer 出方案=机制
-        # 空转。审计回修/审计驱动迭代类回合自此不再触发设计档。
-        if dl > 0 and not designed and not reviewed and lines >= dl and lines > fired:
-            viol.append("主会话直改累计 %d 行，达到设计线（≥%d 行）属大改，尚未先派 designer 出框架方案——大改须方案先行"
-                        % (lines, dl))
-        if not viol:
-            if reviewed:
-                with self._audit_lock:
-                    au["streak"] = 0
-            return
-        desc = "；".join(viol)
-        with self._audit_lock:
-            au["fired_at"] = lines   # v3.5.100：触发水位记账（同水位不重复触发；审后新增量再触发）
-            if reason == "result":
-                au["streak"] += 1
-            degraded = au["streak"] >= 3
-        if reason == "result" and mode == "auto" and not degraded:
-            # 自动补审：卡文本与续发消息同一字符串（v2.34.1 统一——实时/
-            # 落盘回放/模型所见三处一致）。续发走后台线程，send_message 与
-            # 用户抢发竞争时返回失败——静默记 log，卡已到位，不重试。
-            # v2.52：文案去「Task 工具」——工具名随 CLI 版本变（Task→Agent），
-            # 只说派 reviewer，派发方式模型自己知道。
-            # v2.54：违规含设计档时续发要求先补方案（派 designer）再实施。
-            # v3.5.120（用户需求「推翻重来再超线=续派审计，不是重新触发新派」）：
-            # ids 映射里已有本会话 reviewer 的 agentId 时（ids 跨回合保留、
-            # 无回合适域——死 id 由模型侧自愈，复核R5），补审指令改为
-            # SendMessage 续派原 reviewer（上下文还在，审新增量）——不新派
-            _rev_id = None
-            for _aid, _role in reversed(list((au.get("ids") or {}).items())):
-                if _role == "reviewer":
-                    _rev_id = _aid
-                    break
-            _rev_cmd = ('SendMessage 续派原 reviewer（to="%s"）继续审计新增'
-                        '改动' % _rev_id) if _rev_id else \
-                       '立即派 reviewer 代理补审上述改动'
-            remedy = ("已自动续发补正指令——先派 designer 代理出框架方案"
-                      "（带上全部已知上下文），按方案继续实施；未审的改动"
-                      "%s（对抗审核：只审不改，给 PASS/FAIL 结论）"
-                      % _rev_cmd if "designer" in desc else
-                      "已自动续发补审指令——%s（对抗审核：只审不改，给 "
-                      "PASS/FAIL 结论）" % _rev_cmd)
-            text = (_AUDIT_MSG_PREFIX + "%s。" % desc + remedy +
-                    "按结论处理：FAIL 自己修复后复审，PASS 才算完成，然后"
-                    "再答复用户。不要辩解，直接补正。")
-            self._audit_card(text)
-            threading.Thread(target=self._audit_send, args=(text,),
-                             daemon=True).start()
-            return
-        why = {"interrupted": "（回合被中断，仅记录不自动续发）",
-               "exit": "（会话进程已退出，仅记录不自动续发）"}.get(reason, "")
-        tail = ("已连续 %d 个回合违规，自动续发已降级为仅警示（防循环烧 "
-                "token），请人工介入。" % au["streak"]) if degraded else \
-               ("审计模式为 %s，仅警示不自动续发——请手动派 reviewer 补审。"
-                % mode)
-        self._audit_card(_AUDIT_MSG_PREFIX + "%s。%s%s" % (desc, tail, why))
-
-    def _audit_card(self, text):
-        """审计警示卡：emit（实时 SSE 红卡）+ 落盘 audit log（回放持久）。
-        v2.34.1 前只 emit——warn/降级/中断档的卡不落转写，刷新/切会话即失。"""
+    # ---- 警示卡 ----
+    def _notice_card(self, text):
+        """发一张警示卡：进事件流（kind='audit'，前端按红色提示卡渲染）并落盘（刷新 /
+        切会话后回放还在）。事件名是历史遗留——它原是回合结算审计的出口，审计随三角色
+        退役（2026-12-07 用户令）；现在只有后台保活的探活提示（_bg_monitor_ensure）
+        在用。v4 消息流不落保活卡（a93S：监控噪音不进消息流），实时与存档仍有。"""
         self.emit({"kind": "audit", "text": text[:4000]})
-        _audit_log_append(self.sid, text)
-
-    def _audit_send(self, text):
-        """审计自动续发：补审指令作为 user 消息发回本会话（模型视角=用户
-        要求补审），走正常 send_message 管线。text 以 _AUDIT_MSG_PREFIX
-        开头 → send_message 里不画用户气泡（警示事件已由 _audit_settle 先行
-        emit）。失败静默（log）——用户抢先发消息/进程退出属正常竞争，不重试
-        不阻塞。"""
-        try:
-            ok, err = self.send_message(text, boundary=False)
-            if not ok:
-                # a147（深攻 P2-1）：busy 抢占竞态（CAS 输给 CLI 自发回合/
-                # 用户抢发）曾静默丢指令且 fired_at 水位不再补触发——busy
-                # 类拒发入队，泵提升再走 send_message（标记照发，并回不变）
-                if err and "正在回复" in str(err):
-                    try:
-                        self.queue_admit(text)
-                        log.info("[审计] busy 竞态，补审指令已入队")
-                        return
-                    except Exception:
-                        pass
-                log.warning("[审计] 补审续发未发出：%s", err)
-        except Exception as e:
-            log.warning("[审计] 补审续发异常：%s", e)
+        _notice_log_append(self.sid, text)
 
     def _autorenew_on_overflow(self, text, image_paths, file_paths,
                                used, mwin, eff_model):
@@ -1311,22 +1086,6 @@ class HarnessSession:
                 # 那种情况更该放行而不是拒发。删掉可防两套口径日后漂移。
         except Exception:
             pass   # 检测自身失败不拦发送（读不到用量时维持原行为）
-        # v3.5.100（用户拍板「回合以我的消息为界」）：用户消息=大回合边界——
-        # 审计累计全线清零（lines/审派发/designer/streak），下一条消息起重新
-        # 计账。boundary=False（审计续发等系统消息）不清——补审指令不是用户
-        # 边界，不清会把手头的审计状态抹掉。
-        # v3.5.101（全审P2）：清零移到 stdin 写成功后——拒发（busy/进程死/
-        # stdin 失败）的消息没进回合账，提前清=在飞大回合账本被抹、审计漏触发
-        def _audit_boundary_reset():
-            if not boundary:
-                return
-            try:
-                with self._audit_lock:
-                    self._audit.update({"lines": 0, "files": [], "designer": False,
-                                        "designFired": False, "reviewer": False,
-                                        "rev_at": 0, "fired_at": 0, "streak": 0})
-            except Exception:
-                pass
         # base_url 死代理自愈的第二时机（用户实锤）：start 里的自愈只在起
         # 进程时跑——claude 启动时代理还活着、之后代理被停，进程不死就永远
         # 不走 start，消息全打进死端口。发送前发现 base_url 已恢复直连，
@@ -1348,7 +1107,10 @@ class HarnessSession:
             if self.alive and self.bridge_fp is not None:
                 try:
                     eff_model = self._eff_model()
-                    if _bridge_fp(eff_model, self.model, self._role_scope()) != self.bridge_fp:
+                    # 团队开关、成员身份也在指纹里（team_text）：开关一切、或成员
+                    # 被换了原型，活进程同样揣着旧词旧工具，下一条消息前换新
+                    if _bridge_fp(eff_model, self.model,
+                                  team_text=self._team_text()) != self.bridge_fp:
                         with self._start_lock:  # kill+revive 原子对（重入子调用同锁）
                             self.kill_proc(quiet=True)
                             if not self.revive_if_dead(fresh=True):
@@ -1405,22 +1167,6 @@ class HarnessSession:
                         # 上一次与这一次各走哪条路）：这里不必再发一遍
                 except Exception:
                     pass
-            # v2.37（P0+）派发前自愈：Task/SendMessage 派发前确保本形态角色
-            # 定义在位（幂等重装，几毫秒）——兜住一切上游删除路径（旧版互清/
-            # 测试误清/人工误删）。发生过缺失自愈时红卡告警：此前派发可能
-            # 已回落主链轻模型，用户须知情。仅角色开关启用时介入。
-            # 多方案并存：别的方案的会话定义随进程注入（--agents），不在磁盘上——
-            # 传了作用域它什么都不做，更不会去动 ~/.claude/agents/
-            try:
-                from .roles import ensure_roles_ready
-                _miss = ensure_roles_ready(self._eff_model(), self._role_scope())
-                if _miss:
-                    self.emit({"kind": "audit",
-                               "text": "检测到角色定义缺失（%s）已自动恢复——"
-                                       "此前派发可能回落主链模型，建议重发该任务"
-                                       % "、".join(m[:-3] for m in _miss)})
-            except Exception:
-                pass
         if not self._proc or not self.alive:
             return False, "会话进程已退出"
         # v3.4.54：CAS+stdin 写+回合起跑整体入 _busy_lock——此前检查与置位
@@ -1488,31 +1234,30 @@ class HarnessSession:
             return False, "发送失败：%s" % e
         with self._busy_lock:
             self.last_active = int(time.time() * 1000)
-            # v2.34.2（R1）：判定收窄到 _AUDIT_MSG_PREFIX（_audit_settle 续发
-            # 消息的唯一句式开头）——不定标题、不画用户气泡（警示已由
-            # _audit_settle 的 kind='audit' 事件先行呈现）。用户手打「[审计]…」
-            # 开头的普通消息不命中，照常走 user_echo 画气泡。
-            _audit_msg = (text or "").lstrip().startswith(_AUDIT_MSG_PREFIX)
+            # v2.34.2（R1）：机器续发的消息（_is_machine_note：Agent Teams 的团队通知）
+            # 不定标题、不画用户气泡（团队通知不是用户说的）。前缀带方括号加句式，
+            # 用户正常聊天不会这么开头
+            _machine = _is_machine_note(text)
             # a144R（对抗审 P0 修正）：机器续发指令——先发 machine_turn 标记
             # 再 _turn_start，v4feed 据此把即将开始的回合并回上一组头
             # （用户铁律「闸不得拆分回合」）。标记先于 turn_started 到达 feed
-            if _audit_msg:
+            if _machine:
                 self.emit({"kind": "machine_turn"})
             # v3.0：stdin 写成功即回合起跑（turn_started 先于 user_echo/renew，
             # 信封 turn 字段从本回合第一条事件起生效）
             self._turn_start()
-            # v3.5.101（全审P2）：边界清零挂在 stdin 写成功后——消息真进了
-            # 回合账才清（拒发路径不清，在飞大回合账本不丢）
-            _audit_boundary_reset()
-            # 2026-12-04：文档监视的回合同一个边界（回合以用户的消息为界）
-            self._doc_watch_boundary()
+            # 2026-12-04：文档监视的回合同一个边界（回合以用户的消息为界）。机器
+            # 续发的消息（boundary=False）不是用户边界，不清——Agent Teams 的
+            # 团队通知就是这样一条：它触发的回合仍在用户上一条消息的回合里
+            if boundary:
+                self._doc_watch_boundary()
             # 首条消息定标题（微信式：会话标题=首句）
-            if not self.title and text and not _audit_msg:
+            if not self.title and text and not _machine:
                 self.title = re_title(text)
                 self.sync_meta()
             # v2.27.23：超窗续命的 [系统] 历史注入不推原文——几十万 token 刷满
             # 消息流（用户定调"后台化"）。改推 renew 分割线事件，前端一行带过。
-            if _audit_msg:
+            if _machine:
                 pass
             elif (text or "").lstrip().startswith("[系统] 上一会话上下文已超当前模型窗口"):
                 rounds = sum(1 for _ln in text.splitlines()
@@ -1537,23 +1282,20 @@ class HarnessSession:
         # v2.25：去掉 stdin 空写探活——0 字节写对部分 CLI 会被当作 EOF/空行
         # 事件（审计 §三.10），且探活结果无人消费，紧随的 kill 已覆盖停机语义
         self.kill_proc()
-        # v2.34：中断也结算审计——直改半截/审核跳过同样算违规记录（仅警示
-        # 不续发：用户主动停，续发违背意图）。须在 emit interrupted 前调，
-        # 警示先于「已中断」行出现。
-        try:
-            self._audit_settle("interrupted")
-        except Exception:
-            pass
         self.emit({"kind": "interrupted", "text": "已中断回复"})
         _trace_append(self.sid, "interrupted", "已中断回复")   # v3.4.87：痕迹持久化（重启后回放可见）
         self._turn_end(err=True)
 
     # ---- durable 输入账本（#10/#14，v3.1）----
-    def queue_admit(self, text, image_paths=None, file_paths=None, eid=None):
+    def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
+                    machine=False, key=None):
         """busy 期输入入队（服务端真源）。事件流同步 input_admitted，前端
         队列 UI 与本地状态由事件驱动——连接在别的设备也能看到同一条队列。
         eid：客户端预生成 id（POST 与 SSE 事件赛跑的防双画锚点），合法即
-        采用；缺省/非法由服务端发号。"""
+        采用；缺省/非法由服务端发号。
+        machine / key：机器消息（Agent Teams 的团队通知）——同一个账本、同一个
+        泵，但不发 input_admitted、不进给前端的队列视图（用户没排过它，见
+        _inbox_user_view）。要「同 key 合并」用 queue_machine。"""
         import uuid as _uuid
         if not (isinstance(eid, str) and 6 <= len(eid) <= 32
                 and all(c in "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -1567,23 +1309,69 @@ class HarnessSession:
                      "images": [str(p) for p in (image_paths or [])],
                      "files": [str(p) for p in (file_paths or [])],
                      "gen": self._gen, "ts": int(time.time() * 1000)}
+            if machine:
+                entry["machine"] = True
+                entry["key"] = key or "machine"
             self._inbox.append(entry)
-        self.emit({"kind": "input_admitted", "id": entry["id"],
-                   "text": (text or "")[:200], "gen": self._gen,
-                   "att": len(entry["images"]) + len(entry["files"]),
-                   "queue": self._inbox_snapshot()[0]})   # v4：全量快照（A 区队列投影驱动）
+        if not machine:    # 机器条目不进队列界面：不发 admitted
+            self.emit({"kind": "input_admitted", "id": entry["id"],
+                       "text": (text or "")[:200], "gen": self._gen,
+                       "att": len(entry["images"]) + len(entry["files"]),
+                       "queue": self._inbox_user_view()})   # v4：全量快照（A 区队列投影驱动）
         self.sync_meta()
         return entry["id"]
 
-    def queue_list(self):
+    def queue_machine(self, text, key="team"):
+        """机器消息入队（Agent Teams：负责人正忙时成员的完成与汇报）。与用户输入
+        共用账本与泵——回合终结由同一个泵发出；发送时不画气泡、不算用户边界
+        （entry.machine，见 send_message 的 boundary）。账本里已有同 key 的条目
+        就并进那条：负责人回合结束后一次处理完，不为每条通知各起一个回合。
+        返回条目 id。"""
+        import uuid as _uuid
+        text = str(text or "")
         with self._inbox_lock:
-            return [dict(e) for e in self._inbox]
+            old = next((e for e in self._inbox
+                        if e.get("machine") and e.get("key") == key), None)
+            if old is not None:
+                old["text"] = _merge_note(old.get("text") or "", text)
+                eid = old.get("id")
+            else:
+                eid = _uuid.uuid4().hex[:12]
+                self._inbox.append({"id": eid, "text": text, "images": [], "files": [],
+                                    "gen": self._gen, "ts": int(time.time() * 1000),
+                                    "machine": True, "key": key})
+        if not getattr(self, "_closed", False):
+            self.sync_meta()
+        return eid
+
+    def queue_drop_machine(self, key="team"):
+        """丢掉账本里同 key 的机器条目。负责人的 team_wait 已经把板的最新变化
+        整个带走，队列里那条「有新动态」的提醒就多余了——留着会在回合结束后
+        再空转一个回合。返回丢掉的条数。"""
+        with self._inbox_lock:
+            n = len(self._inbox)
+            self._inbox = [e for e in self._inbox
+                           if not (e.get("machine") and e.get("key") == key)]
+            dropped = n - len(self._inbox)
+        if dropped and not getattr(self, "_closed", False):
+            self.sync_meta()
+        return dropped
+
+    def _inbox_user_view(self):
+        """给前端的队列视图：只列用户输入。机器条目（团队通知）与用户输入共用
+        账本和泵，但用户没排过它——不进队列界面，也不参与拖动排序。"""
+        with self._inbox_lock:
+            return [dict(e) for e in self._inbox if not e.get("machine")]
+
+    def queue_list(self):
+        return self._inbox_user_view()
 
     def _inbox_snapshot(self):
         """to_meta 用的队列快照（v3.4.54：to_meta 在 _meta_lock 下嵌套取
         _inbox_lock——锁序 _meta_lock > _inbox_lock 单向，合法短临界）。
         v3.4.54R：快照与 gen 合一单临界——两段锁间穿插 bump 会落盘
-        {gen: N+1, inbox: [旧代条目]}，重启恢复出永不泵发的僵尸条目。"""
+        {gen: N+1, inbox: [旧代条目]}，重启恢复出永不泵发的僵尸条目。
+        全量（含机器条目）：落盘用，机器条目重启后也要在。"""
         with self._inbox_lock:
             return [dict(e) for e in self._inbox], self._gen
 
@@ -1592,12 +1380,14 @@ class HarnessSession:
         with self._inbox_lock:
             for i, e in enumerate(self._inbox):
                 if e.get("id") == eid:
+                    if e.get("machine"):
+                        return False     # 机器条目不归用户管（界面上也看不到）
                     self._inbox.pop(i)
                     found = True
                     break
         if found:
             self.emit({"kind": "input_discarded", "id": eid,
-                       "reason": reason, "queue": self._inbox_snapshot()[0]})
+                       "reason": reason, "queue": self._inbox_user_view()})
             self.sync_meta()
         return found
 
@@ -1613,6 +1403,8 @@ class HarnessSession:
         with self._inbox_lock:
             for i, e in enumerate(self._inbox):
                 if e.get("id") == eid:
+                    if e.get("machine"):
+                        return False     # 机器条目不归用户管（界面上也看不到）
                     found = True
                     if i:
                         self._inbox.insert(0, self._inbox.pop(i))
@@ -1640,11 +1432,15 @@ class HarnessSession:
                 seen.add(i)
                 ordered.append(i)
         with self._inbox_lock:
-            by = {e.get("id"): e for e in self._inbox}
-            new_order = [by[i] for i in ordered if i in by]
-            new_order += [e for e in self._inbox if e.get("id") not in seen]
-            self._inbox = new_order
-            out = [e.get("id") for e in new_order]
+            # Agent Teams：机器条目（团队通知）钉在原槽位，只重排用户条目——它对
+            # 用户不可见，顺序由到达先后定；「未列出的追加尾部」不能把它也挪走
+            by = {e.get("id"): e for e in self._inbox if not e.get("machine")}
+            new_user = [by[i] for i in ordered if i in by]
+            new_user += [e for e in self._inbox
+                         if not e.get("machine") and e.get("id") not in seen]
+            _it = iter(new_user)
+            self._inbox = [e if e.get("machine") else next(_it) for e in self._inbox]
+            out = [e.get("id") for e in self._inbox if not e.get("machine")]
         if not self._closed:   # 锁外（锁序 meta→inbox）；不复活刚删会话
             self.sync_meta()
         return out
@@ -1658,6 +1454,8 @@ class HarnessSession:
             if stale:
                 self._inbox = [e for e in self._inbox if e.get("gen") == self._gen]
         for e in stale:
+            if e.get("machine"):
+                continue           # 机器条目作废不通知——前端那里没有这一条
             self.emit({"kind": "input_discarded", "id": e.get("id"),
                        "reason": reason, "gen": e.get("gen")})
         self.sync_meta()
@@ -1706,10 +1504,15 @@ class HarnessSession:
                     if idx is None:
                         return
                     e = dict(self._inbox.pop(idx))
-                self.emit({"kind": "input_promoted", "id": e.get("id"),
-                           "queue": self._inbox_snapshot()[0]})
+                # Agent Teams：机器条目（团队通知）对用户不可见——不发 promoted /
+                # admitted / discarded，发送时不算用户边界
+                _mach = bool(e.get("machine"))
+                if not _mach:
+                    self.emit({"kind": "input_promoted", "id": e.get("id"),
+                               "queue": self._inbox_user_view()})
                 ok, _err = self.send_message(e.get("text") or "",
-                                             e.get("images"), e.get("files"))
+                                             e.get("images"), e.get("files"),
+                                             boundary=not _mach)
                 if self._closed:
                     # R1：pop 后 close 竞速——条目随删作废，不 revive/不挂链/
                     # 不回写账本（复核 RES：已删会话的 sync_meta 是复活写点）
@@ -1724,7 +1527,7 @@ class HarnessSession:
                         if self.revive_if_dead():
                             ok, _err = self.send_message(
                                 e.get("text") or "", e.get("images"),
-                                e.get("files"))
+                                e.get("files"), boundary=not _mach)
                     except Exception:
                         pass
                 if not ok:
@@ -1733,16 +1536,18 @@ class HarnessSession:
                     # 语义曾在竞态下吞消息）。世代校验：泵发送期间恰逢 /rewind
                     # 换代，旧代条目按换代作废语义显式 discard
                     if e.get("gen") != self._gen:
-                        self.emit({"kind": "input_discarded", "id": e.get("id"),
-                                   "reason": "rewind", "gen": e.get("gen")})
+                        if not _mach:
+                            self.emit({"kind": "input_discarded", "id": e.get("id"),
+                                       "reason": "rewind", "gen": e.get("gen")})
                     else:
                         with self._inbox_lock:
                             self._inbox.insert(0, e)
-                        self.emit({"kind": "input_admitted", "id": e.get("id"),
-                                   "text": (e.get("text") or "")[:200],
-                                   "gen": e.get("gen"),
-                                   "att": len(e.get("images") or [])
-                                         + len(e.get("files") or [])})
+                        if not _mach:
+                            self.emit({"kind": "input_admitted", "id": e.get("id"),
+                                       "text": (e.get("text") or "")[:200],
+                                       "gen": e.get("gen"),
+                                       "att": len(e.get("images") or [])
+                                       + len(e.get("files") or [])})
                         # v3.4.76R2（R2 分类闸）：仅瞬态失败挂 3s 重试——
                         # 超窗类持久拒发（_err 含「窗口」）不挂（每 3s 事件/
                         # 落盘/UI 闪烁无限循环+GC 杀拉锯战），静默等用户
@@ -2015,7 +1820,7 @@ class HarnessSession:
                         if dur > self._BG_PROBE60 and not info.get("p60"):
                             info["p60"] = True
                             pa, rw, stall = self._bg_alive_probe()
-                            self._audit_card(
+                            self._notice_card(
                                 "[保活·强催] 后台子代理「%s」已运行 %d 分钟。"
                                 "探活：%s。强烈建议催促其输出结果或自行介入"
                                 "（保活继续，不会自动结束）。"
@@ -2028,14 +1833,14 @@ class HarnessSession:
                             info["p45"] = True
                             pa, rw, _st = self._bg_alive_probe()
                             if not rw:
-                                self._audit_card(
+                                self._notice_card(
                                     "[保活] 后台子代理「%s」已运行 %d 分钟，"
                                     "转写无增长（疑似停滞）——建议介入核查。"
                                     % (info.get("desc") or tid, int(dur // 60)))
                         elif dur > self._BG_PROBE30 and not info.get("p30"):
                             info["p30"] = True
                             pa, rw, _st = self._bg_alive_probe()
-                            self._audit_card(
+                            self._notice_card(
                                 "[保活] 后台子代理「%s」已运行 30 分钟。探活：%s。"
                                 % (info.get("desc") or tid,
                                    "在干活（转写持续增长），继续等待" if rw else
@@ -2052,24 +1857,17 @@ class HarnessSession:
         threading.Thread(target=_loop, daemon=True).start()
 
     def _bg_hold_release(self, reason):
-        """hold 强制/合成收尾：busy 落 + 审计结算 + turn_end（泵队列）。
+        """hold 强制/合成收尾：busy 落 + turn_end（泵队列）。
         CAS 进 _busy_lock（与 send busy 拒发同锁）；已在收尾竞态中则让位。"""
         with self._busy_lock:
             if not self._held:
                 return
             self._held = False
             self.busy = False
-        try:
-            self._audit_settle("result")
-        except Exception:
-            pass
         self._turn_end()
 
     def bg_in_flight_clear(self):
-        """进程死亡/kill 路径的保活状态清理（子代理同进程必死，幂等）。
-        v3.5.124（全审P5）：hold 中被清=大回合被外部终止（kill/进程死）——
-        defer 中的审计结算在此补一次（reason=exit 只警示不续发，不计 streak），
-        否则本大回合累计 lines 被下一条用户消息的边界清零直接蒸发。"""
+        """进程死亡/kill 路径的保活状态清理（子代理同进程必死，幂等）。"""
         held = self._held
         self._bg_tasks = {}
         self._held = False
@@ -2081,16 +1879,13 @@ class HarnessSession:
         # 一直压住，正好与用户「我得知道有几个后台在跑」的诉求相反（谎报在跑）。
         self._bg_shells = {}
         self._bg_tool_desc = {}
+        self._cur_tools = {}      # Agent Teams：「在跑的工具」随进程一起清（同上四条路径）
         if held:
             # v3.5.158（轻审 R1 对偶）：kill 路径也同步清 meta.held（否则
             # 重启后 repair 注入一条冗余 turn_complete——前端幂等消化无害，
             # 但盘面该干净就干净）
             try:
                 self.sync_meta()
-            except Exception:
-                pass
-            try:
-                self._audit_settle("exit")
             except Exception:
                 pass
 
@@ -2395,18 +2190,17 @@ class HarnessSession:
                     except Exception:
                         pass
                 if typ == "user":
-                    # v2.50（P1）：Task 派发的 result 到达时回填 agentId→
-                    # 角色映射（SendMessage 续派按裸 agentId 寻址的结算口径）
-                    try:
-                        self._audit_tally_result(o)
-                    except Exception:
-                        pass
                     # 2026-12-04（用户令「AI 生成的文档必须在侧边栏打开」）：工具返回
                     # 是文档落盘的第一时机。只记录不打断：自动打开失败不许影响会话
                     try:
                         self._doc_watch_tool_result(o)
                     except Exception:
                         _doc_watch_note("工具返回")
+                    # Agent Teams：工具返回到达 → 这条调用不再算在跑（面板读数）
+                    try:
+                        self._tool_track_result(o)
+                    except Exception:
+                        pass
                 if typ == "assistant":
                     # v2.27.21：记录 CLI 实报模型名——引导词热更/窗口判定
                     # 的第一依据（settings 名会与实跑名错位，见 _eff_model）。
@@ -2427,14 +2221,16 @@ class HarnessSession:
                     # 按转交线上的收件人名对号入座渲染，无污染。
                     if getattr(self, "is_vision", False):
                         self._relay_vision_reply(o)
-                    # v2.34：回合内审计累计（纯计数零盘 IO；子代理事件内部
-                    # 自行排除，见 _audit_tally）
-                    self._audit_tally(o)
                     # 2026-12-04：文档监视——记下这次调用的起点与输入里的候选路径
                     try:
                         self._doc_watch_tool_use(o)
                     except Exception:
                         _doc_watch_note("工具调用")
+                    # Agent Teams：记下这次工具调用（面板上「当前在干什么」）
+                    try:
+                        self._tool_track(o)
+                    except Exception:
+                        pass
                 if typ in ("assistant", "result"):
                     self._check_peer_lines()   # 回合有输出 → 先补发新到的 peer 回传
                 # v3.1（#12）：Task 生命周期系统事件 → 干净镜像事件（reducer/新面板用）
@@ -2461,10 +2257,8 @@ class HarnessSession:
                     except Exception:
                         pass
                 self.emit({"kind": "event", "data": o})
-                # v2.34：result 即回合终点——结算审计（light 形态违规兜底，
-                # 事件已 emit，前端先收 result 收尾再收审计警示，顺序自然）
                 # v3.5.123（用户口径「子代理在飞不许结束大回合」）：仍有后台
-                # 子代理在飞 → hold：busy 保持、审计结算挂起（defer 到真终点
+                # 子代理在飞 → hold：busy 保持，回合不收（defer 到真终点
                 # ——bg 集空后的唤醒回合 result 才真收尾）
                 if typ == "result" and not _hold_now:
                     # turn_complete：真收尾标记（前端据此清 turn_hold 旗——
@@ -2479,15 +2273,11 @@ class HarnessSession:
                         self.sync_meta()
                     except Exception:
                         pass
-                    try:
-                        self._audit_settle("result")
-                    except Exception:
-                        pass
                     self._turn_end()
         except Exception:
             pass
         finally:
-            was_busy = self.busy    # v2.34：进程死时回合是否仍在进行（下方结算用）
+            was_busy = self.busy    # 进程死时回合是否仍在进行（下方日志与收尾用）
             # a63（用户实测「claude 进程 3 秒猝死，死因无据可查」）：进程死亡
             # 取证——exit code + stderr 尾部随 exit 落日志。stderr 由独立线程
             # 持续排空入环形缓冲（防 PIPE 满憋死），此处快照最后 2KB
@@ -2513,26 +2303,21 @@ class HarnessSession:
                 with self._busy_lock:      # v3.4.54：置位同步入锁
                     self.busy = False
                 self.bg_in_flight_clear()   # v3.5.123：进程死=子代理全灭，保活状态同步清
-            # v2.40：自然死亡不走 kill_proc——事中闸 settings 临时文件在这
-            # 条路径也要清（否则 revive 覆盖引用后旧文件泄漏，见方法注释）
-            self._audit_settings_cleanup()
+            # 自然死亡不走 kill_proc——启动覆盖文件在这条路径也要清（否则 revive 覆写
+            # 引用后旧文件泄漏，见方法注释）
+            self._launch_files_cleanup()
             # v2.20：计划内重启（会话内切模型）吞掉 exit——只吞一次，
             # 防止标志位残留吞掉真正的意外退出
             if getattr(self, "_suppress_exit", False):
                 self._suppress_exit = False
             else:
-                # v2.34：回合进行中进程死掉（崩溃/被杀）——结算审计只警示
-                # 不续发（进程已死）。was_busy 在 busy 复位前取：kill_proc
-                # 会先把 busy 清掉，正常 result 后的进程退出不算「回合中断」。
-                # v3.4.54R（全审回炉）：结算只认当代 reader——kill 时进程已
+                # 回合进行中进程死掉（崩溃/被杀）——回合要收尾。was_busy 在 busy 复位前取：
+                # kill_proc 会先把 busy 清掉，正常 result 后的进程退出不算「回合中断」。
+                # v3.4.54R（全审回炉）：收尾只认当代 reader——kill 时进程已
                 # 死透（_suppress_exit 未设）且旧 reader 排空跨越 revive+新
-                # 回合的窄窗里，旧 reader 会拿新回合的 was_busy 误结算审计/
-                # 误发 turn_error；exit 行保持原位（GC 裸杀仍有提示）
+                # 回合的窄窗里，旧 reader 会拿新回合的 was_busy 误发 turn_error；
+                # exit 行保持原位（GC 裸杀仍有提示）
                 if was_busy and proc is self._proc:
-                    try:
-                        self._audit_settle("exit")
-                    except Exception:
-                        pass
                     self._turn_end(err=True)
                 self.emit({"kind": "exit", "text": "会话进程已结束（发送消息将自动恢复）"})
                 _trace_append(self.sid, "exit",
@@ -2648,6 +2433,13 @@ class HarnessSession:
             self.emit({"kind": "turn_error" if err else "turn_complete",
                        "text": "回合异常收尾" if err else ""})
             self._turn_id = None
+        # Agent Teams：回合终结，「在跑的工具」整表清空——返回永远不来的调用（进程被
+        # 杀/工具被拒）不许在面板上一直挂着。有没有 turn_id 都清：CLI 退出这类
+        # 没有回合编号的收尾路径同样意味着在飞的调用不会再回来了
+        try:
+            self._cur_tools = {}
+        except Exception:
+            pass
         # v3.5.158（轻审 R1 对偶）：全部收尾路径同步清 meta.held——原仅 1534
         # 真收尾分支清，CLI 死亡(turn_error+exit)/idle 释放/kill quiet 清
         # _held 却留 meta.held=true → 下次 transcript/stream 注入一条冗余
@@ -2883,6 +2675,17 @@ def _capacity_verdict(used, lwin, text, is_remote_bot, renew_ok):
     return "block"
 
 
+def _is_machine_note(text):
+    """这条消息是不是机器续发的（不画用户气泡、不定标题、发 machine_turn）。
+    现在只有一种：Agent Teams 的团队通知（负责人不在 team_wait 里时，成员的完成与
+    汇报从收件箱泵进来）。用户手打同样前缀的消息也会命中——前缀带方括号加句式，
+    正常聊天不会这么开头。
+    旧会话转写里的审计续发行（「[审计] 本回合检测到:」开头）不再产生；回放时不出
+    user 行的判定在 transcript（只读兼容）。"""
+    t = (text or "").lstrip()
+    return t.startswith(TEAM_NOTE_PREFIX)
+
+
 def _should_inject_switch_note(text, note):
     """本条消息是否该被加上「已切换模型」前缀。
 
@@ -2894,6 +2697,33 @@ def _should_inject_switch_note(text, note):
     if not note:
         return False
     return not (text or "").lstrip().startswith("/")
+
+
+# 同 key 的机器通知合并后的总长上限（字符）。负责人随时能用 team_wait 拿到整块板，
+# 通知只是「有新动态」的提醒，不必无限长
+_NOTE_MERGE_MAX = 3000
+_NOTE_OMITTED = "（更早的团队动态已省略）"
+
+
+def _merge_note(old, new):
+    """把新到的机器通知并进账本里同 key 的那条：按行去重、保持到达顺序；总长
+    超过上限就丢最早的几行，并在开头说明省略过。纯函数。"""
+    raw = [x.strip() for x in str(old or "").split("\n") if x.strip()]
+    dropped = any(x == _NOTE_OMITTED for x in raw)        # 以前就省略过
+    parts = [x for x in raw if x != _NOTE_OMITTED]
+    for line in str(new or "").split("\n"):
+        line = line.strip()
+        if line and line != _NOTE_OMITTED and line not in parts:
+            parts.append(line)
+    kept, total = [], 0
+    for line in reversed(parts):
+        if kept and total + len(line) > _NOTE_MERGE_MAX:
+            dropped = True
+            break
+        kept.append(line)
+        total += len(line) + 1
+    kept.reverse()
+    return (_NOTE_OMITTED + "\n" if dropped else "") + "\n".join(kept)
 
 
 def _scheme_capacity_block(s, used, cur_win, text=""):

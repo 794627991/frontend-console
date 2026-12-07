@@ -350,8 +350,7 @@ def _status_from_notify(st):
     return "done"
 
 
-def project(facts, child_states=None, liveness=None, external_links=None,
-            external_ids=None):
+def project(facts, child_states=None, liveness=None, external_links=None):
     """事实表 → {agents:{key→条目}, tidMap, rev}。
 
     条目字段与旧注册表完全同形（前端零改动契约）：agentId/found/type/
@@ -363,12 +362,10 @@ def project(facts, child_states=None, liveness=None, external_links=None,
       child_states     {agentId→child_outcome_from_tail 产物}
       liveness         {proc_alive, busy, now_ms, child_fresh:{agentId→bool}}
       external_links   {tid→agentId}（meta.json toolUseId 父子链接，readmodel 供）
-      external_ids     {角色名→agentId}（meta/audit ids，角色名 SendMessage 归链）
     """
     child_states = child_states or {}
     liveness = liveness or {}
     external_links = external_links or {}
-    external_ids = external_ids or {}
     proc_alive = bool(liveness.get("proc_alive"))
     busy = bool(liveness.get("busy"))
     # a397：当前 CLI 进程代锚点——判「本代派发」用（旧会话/旧链路无值=0，
@@ -458,9 +455,7 @@ def project(facts, child_states=None, liveness=None, external_links=None,
             continue   # 轮已由 send_result 侧计数（跨会话新条目）
         to = sm.get("to") or ""
         aid = ""
-        if to in external_ids:
-            aid = str(external_ids.get(to) or "")
-        if not aid and _looks_id(to) and to in ents:
+        if _looks_id(to) and to in ents:
             aid = to
         if not aid:
             sr = sendres_by_tid.get(tid)

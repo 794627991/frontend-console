@@ -15,7 +15,7 @@ WebResourceRequested 拦截（页面每个请求都要过 WinForms UI 线程的 
 
 主进程侧配合（src/server.py + src/main.py）：
 - CLAUDE_INLINE=1 可回落旧单进程形态（排障通道），默认分离；
-- 主进程不注册上述路由，留 307 兜底重定向（audit-hook 等本机子进程沿
+- 主进程不注册上述路由，留 307 兜底重定向（ask-mcp 等本机子进程沿
   用原地址无感跟随）；
 - 前端 web/js/workerbase.js 按 __HG_WORKER__ 基址把 /api/harness、
   与可裁剪域接口的 fetch/EventSource 直连本进程（绕开主进程转发开销）。

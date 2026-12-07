@@ -27,7 +27,7 @@ import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { _hgPinIntrinsicHeights } from './histcache.js';
 import { _hgQueueKey, _peerDesc, qEndDrag, queuePush, refreshSessions, renderQueue,
   setQuote, showWelcome, switchTo } from './sessions.js';
-import { _hgDynCapsulePaint, _hgRolesFetch, _subDrop, _subReopen, renderSideStatus } from './panel.js';
+import { _hgDynCapsulePaint, _subDrop, _subReopen, renderSideStatus } from './panel.js';
 import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _hgSubPctApply, _hgSubRegion, _sub,
   _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirRowClick,
   _subDynEnsure, _subDynOpen, _subIsPseudo, _subPanePctKey, _subReplay,
@@ -39,11 +39,12 @@ import { closePop, handleMentionKey, openPop, renderAtts, renderOverlay,
 import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels, permChipLabel,
   projChipLabel, setProj, thinkChipLabel } from './chips.js';
 import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
-import { hgVisionManager, openRolesCfg, paintVisionBtn } from './managers.js';
+import { hgVisionManager, openSubagentCfg, paintVisionBtn } from './managers.js';
 import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
 import { HgRO } from './readonly.js';
 import { skRepoOpen } from './skills.js';
+import { teamMount } from './teampanel.js';
 
 // ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
 // window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
@@ -79,7 +80,7 @@ function buildClaudeHarnessTab(opts = {}) {
         <div class="hg-search-wrap"><input autocomplete="off" class="hg-search" data-hg-search placeholder="搜索会话" spellcheck="false" name="hg_search"></div>
         <div class="hg-sessions" data-hg-sessions></div>
         <button class="hg-prompt-btn" data-hg-vision title="识图配置（MCP 识图模型/端点映射/提示词）">${ICO16.eye} 识图配置</button>
-        <button class="hg-prompt-btn" data-hg-roles-cfg title="三角色配置：开关/三槽模型（主会话/设计/审核）/端点角色映射/审核模式与分级线（保存后下条消息热更生效）。双形态：轻主力=主会话直干所有活+设计+审核两个代理；重主力=直干+审核兜底">${ICO16.users} 三角色</button>
+        <button class="hg-prompt-btn" data-hg-subagent-cfg title="子代理模型：会话用 Task 派出去的通用子代理（定义里没写 model 的那一类）用哪个模型——每个 API 方案一份，保存后活着的会话从下条消息起生效">${ICO16.robot} 子代理模型</button>
         <button class="hg-prompt-btn" data-hg-skills-btn title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">${ICO16.puzzle} 技能仓库</button>
           <button class="hg-prompt-btn" data-hg-proxy-btn title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
             <img src="/ico/proxy.png" alt="proxy" style="width:14px;height:14px;vertical-align:-2px;"> Proxy
@@ -93,6 +94,8 @@ function buildClaudeHarnessTab(opts = {}) {
         <div class="hg-top">
           <span class="hg-cwd lv-btn" data-hg-cwd title="会话项目目录"></span>
           <span class="hg-title" data-hg-title>新会话</span>
+          <!-- Agent Teams：负责人与成员会话的 tab 条（teampanel.js 画）。没有团队时整条隐藏 -->
+          <div class="hg-mtabs" data-hg-mtabs style="display:none"></div>
           <span class="hg-flex1"></span>
           <span class="hg-vis-ind" data-hg-visind style="display:none"></span>
           <span class="hg-top-state" data-hg-state></span>
@@ -121,6 +124,9 @@ function buildClaudeHarnessTab(opts = {}) {
             <div class="hg-ask-dock" data-hg-askdock></div>
             <div class="hg-card-head">
               <button class="hg-proj" data-hg-proj title="选择项目目录（新会话直接在该目录下打开）">${ICO16.folder} <span data-hg-projname>选择项目</span> ▾</button>
+              <span class="hg-flex1"></span>
+              <!-- Agent Teams：切到成员会话时这一行说明它是谁的成员、给出回负责人的入口（teampanel.js） -->
+              <span class="hg-member-tag" data-hg-membertag style="display:none"></span>
             </div>
             <div class="hg-input-stack">
               <div class="hg-input-overlay" data-hg-overlay aria-hidden="true"></div>
@@ -136,6 +142,7 @@ function buildClaudeHarnessTab(opts = {}) {
               <button class="hg-chip" data-hg-perm title="工具执行权限：自动执行（点击切换每次确认）">${ICO.shield}</button>
               <button class="hg-chip hg-chip-ico" data-hg-skill title="加载技能（插入 /技能名）">${ICO.zap}</button>
               <button class="hg-chip hg-chip-ico" data-hg-mcp title="MCP：后端地址 / 已注册工具 / 最近调用">${ICO.plug}</button>
+              <button class="hg-chip hg-chip-ico" data-hg-team title="团队：开" style="display:none">${ICO.users}</button>
               <span class="hg-flex1"></span>
               <span class="hg-activity" data-hg-activity style="display:none"></span>
               <span class="hg-cost" data-hg-cost></span>
@@ -211,6 +218,9 @@ function buildClaudeHarnessTab(opts = {}) {
         set__hgListEl(_hgQ('[data-hg-sessions]')), set__hgSearchEl(_hgQ('[data-hg-search]')),
         set__hgFileEl(_hgQ('[data-hg-file]')), set__hgOverlayEl(_hgQ('[data-hg-overlay]')),
         set__hgMentionEl(_hgQ('[data-hg-mention]')), set__hgActEl(_hgQ('[data-hg-activity]'));
+  // Agent Teams（2026-12-07）：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
+  // 的模板里，布线与登记在 teampanel.js
+  teamMount();
   _hgRailBind();   // v3.2.10：轨道点击绑定（builder 内元素就绪后）
   // v3.5.296（用户实锤「两个会话都在活跃，但看不出来该会话活跃」）：会话行
   // busy ● 只在 SSE 特定时机随 refreshSessions 重渲——非当前会话的 busy
@@ -1398,7 +1408,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 分屏伪 tab __dyn__ 懒建（14-subpane _subDynOpen，旧 index.html 静态节点/
   // #aiPanel 换装形态整体废止）——dynEl 在 _subDynOpen 里赋值，此处不绑。
   // 事件驱动 rAF 合并全量重渲；秒表是全局单例 interval 只改 textContent。
-  HgState.set('rolesCache', null);   // 最近一次 /roles 响应（动态页三角色行与左侧按钮同源）
 
   // ---- 派生态与入口 ----
   set__dynRaf(0);
@@ -2238,13 +2247,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 保存/开关变化后由面板流程刷新——简单起见每 30s 兜底刷一次
   setInterval(paintVisionBtn, 30000);
 
-  // ==================== 三角色（v2.38 整合）====================
-  // v2.38：「三角色」快捷开关按钮删除（与配置面板重复，用户实锤「这俩
-  // 配置重复了」）——启用/停用统一走「三角色」配置面板里的开关（保存
-  // POST /roles 全量含 enabled）。这里只做启动缓存预热：主气泡的角色
-  // 徽章（重主力/轻主力）渲染要读 HgState.get('rolesCache')。
-  _hgRolesFetch();
-
   // ==================== 识图配置（v2.28.2：MCP 后端）====================
   // 识图双通道（v2.28.5）：主通道=网关内置 mcp__4_5v_mcp__analyze_image
   // （服务端执行）；兜底=本地 mcp__vision__analyze_image（harness_vision_mcp，
@@ -2274,18 +2276,13 @@ function buildClaudeHarnessTab(opts = {}) {
   // 识图配置界面（v2.28.2）：开关 + MCP 识图模型 + 端点映射 + 提示词 +
   // 真多模态名单（可恢复默认）。返回对象=保存；null=取消。
 
-  // ==================== 三角色配置（v2.34 起）====================
-  // 整节配置入口（此前只能手改 config.json）：开关/模型池（三槽：主会话/
-  // 轻模型/重模型）/端点角色映射/审计模式/分级线。唯一入口（快捷开关按钮
-  // 已删，开关在面板里）。保存走 POST /roles（merge 写盘）：模型池/分级线
-  // 在引导词里 → 指纹热更下条消息换词重启 + agents 重生成；audit_mode 回合
-  // 结算读盘即时生效。模式与识图面板同款（hgVisionManager）。
-  // 配置面板打开主体抽函数——按钮与面板 C 区三角色行共用。不能直接赋给 onclick：
-  // 那样点击事件对象会被当成第一个参数（方案名），请求里就成了 ?name=[object PointerEvent]
-  _hgQ('[data-hg-roles-cfg]').onclick = () => openRolesCfg();
-  // 三角色配置界面：开关 + 形态展示（只读）+ 三档下拉（轻/中/重，v3.5.0
-  // 实跑模型命中哪档=哪形态）+ 设计者/审计者槽（折叠在「工作方式说明」）
-  // + 端点角色映射 + 审计模式/分级线。返回对象=保存；null=取消。
+  // ==================== 子代理模型配置（三角色面板退役后只剩这一项）====================
+  // 通用子代理（会话用 Task 派出去、定义里没写 model 的那一类）用哪个模型——每个
+  // API 方案一份，左栏底部是唯一入口。模型随会话进程下发：活着的会话到下一条
+  // 消息（换进程）才按新值派发。
+  // 打开主体是 managers.js 的 openSubagentCfg。不能直接赋给 onclick：那样点击
+  // 事件对象会被当成第一个参数（方案名），请求里就成了 ?name=[object PointerEvent]
+  _hgQ('[data-hg-subagent-cfg]').onclick = () => openSubagentCfg();
 
   // ==================== 自定义提示词（v2.8：多条目 + 全局/项目作用域）====
   // 每个会话进程启动时后端 --append-system-prompt 注入（新会话/复活同路径）：
