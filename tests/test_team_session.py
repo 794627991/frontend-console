@@ -12,6 +12,8 @@
   · 「当前在干什么」：记主链的工具调用、返回即摘、回合终结清空；子代理的不算
   · _is_machine_note：只认团队通知这一种前缀（审计续发随审计退役，不再产生）
   · 团队开关与成员身份随 to_meta 落、由 lifecycle._get_or_create 恢复
+  · 用户叫停（「停止」按钮）：账本里的团队通知摘出来压着，叫停期间新到的也不进账本，
+    泵发不出它；用户再开口后并成一条补投。「立即发送」不是叫停；关团队则直接忘掉
 """
 import json
 import os
@@ -654,20 +656,6 @@ def test_bump_generation_drops_stale_machine_entries_silently():
     assert [e.get("kind") for e in u.log.store.snapshot()[ub:]] == ["input_discarded"] * 2
 
 
-def test_queue_drop_machine_drops_only_that_key(mem, monkeypatch):
-    saves = []
-    monkeypatch.setattr(S, "_meta_save", lambda: saves.append(1))
-    s = _mk()
-    _user(s, "用户的消息")
-    s.queue_machine("甲", key="team")
-    s.queue_machine("乙", key="other")
-    assert s.queue_drop_machine("team") == 1 and _texts(_all(s)) == ["用户的消息", "乙"]
-    assert len(saves) >= 1, "真丢了条目才落盘"
-    n = len(saves)
-    assert s.queue_drop_machine("team") == 0 and len(saves) == n, "没东西可丢就不落盘"
-    assert s._inbox_user_view() == s.queue_list()
-
-
 def test_queue_machine_on_a_closed_session_does_not_resurrect_it(mem):
     s = _mk()
     s._closed = True
@@ -847,6 +835,124 @@ def test_machine_entry_dropped_by_a_generation_change_is_not_announced(mem):
                                                                     "input_discarded"], \
         "对照：用户条目在同样情况下先被提升、再收到一条作废通知——这个机制自己会报"
     assert u._inbox == []
+
+
+# ---------------------------------------------------------------- 用户叫停（「停止」按钮）
+
+def _stopped(s):
+    """负责人在回复时排进来一条团队通知，用户点了「停止」。"""
+    _user(s, "用户排队的消息")
+    s.queue_machine("worker#1 完成了任务 task-1")
+    s.team_halt()
+    return s
+
+
+def _wait_until(cond, limit=3.0):
+    deadline = time.time() + limit
+    while not cond() and time.time() < deadline:
+        time.sleep(0.01)
+    _settle()
+
+
+def test_stopping_takes_the_team_notes_out_of_the_ledger(mem):
+    s = _mk()
+    a = _user(s, "第一条")
+    s.queue_machine("worker#1 完成了任务 task-1")
+    b = _user(s, "第二条")
+    s.team_halt()
+    assert [e["id"] for e in _all(s)] == [a, b], "用户排队的条目原地不动，团队通知摘出账本"
+    assert s._team_halt is True and s._team_held == "worker#1 完成了任务 task-1"
+    assert [e["id"] for e in mem["team-s1"]["inbox"]] == [a, b], "落盘的账本里也没有它"
+    assert _ids(s) == [a, b]
+
+
+def test_after_a_stop_the_pump_never_sends_a_team_note(mem):
+    s = _stopped(_mk())
+    p = _pumpable(s)
+    _pump_once(s)
+    _pump_once(s)
+    assert p.sent == [("用户排队的消息", True)], "用户排队的消息照常发出，通知不再跟着起一个回合"
+    assert _all(s) == [] and s._team_halt is True
+    q = _mk("team-2")
+    q.queue_machine("worker#1 完成了任务 task-1")
+    p2 = _pumpable(q)
+    _pump_once(q)
+    assert p2.sent == [("worker#1 完成了任务 task-1", False)], \
+        "对照：没叫停的会话，同一条通知回合一终结就被泵出——这就是「停了又自己起来」"
+
+
+def test_team_notes_arriving_after_a_stop_are_held_not_queued(mem):
+    s = _stopped(_mk())
+    before = len(kinds(s))
+    assert s.queue_machine("worker#2 汇报 task-2：要你定") is None
+    assert _texts(_all(s)) == ["用户排队的消息"], "不进账本"
+    assert s._team_held.split("\n") == ["worker#1 完成了任务 task-1", "worker#2 汇报 task-2：要你定"]
+    assert kinds(s)[before:] == [], "界面上什么都不出现"
+    _user(s, "再排一条")
+    assert len(_all(s)) == 2, "用户排队的照旧"
+
+
+def test_speaking_again_releases_the_held_notes_as_one_entry(mem):
+    s = _stopped(_mk())
+    s.queue_machine("worker#2 汇报 task-2：要你定")
+    s._team_resume()
+    assert s._team_halt is False and s._team_held == ""
+    assert _texts(_all(s)) == ["用户排队的消息",
+                               "worker#1 完成了任务 task-1\nworker#2 汇报 task-2：要你定"], \
+        "压下的并成一条放回账本，排在用户排队的后面"
+    s.queue_machine("worker#3 完成了任务 task-3")
+    held = [e["text"] for e in _all(s) if e.get("machine")]
+    assert held == ["worker#1 完成了任务 task-1\nworker#2 汇报 task-2：要你定\n"
+                    "worker#3 完成了任务 task-3"], "之后的通知照常进账本，同 key 合并"
+    p = _pumpable(s)
+    _pump_once(s)
+    _pump_once(s)
+    assert p.sent == [("用户排队的消息", True), (held[0], False)], "这一回合结束时泵把它发出"
+
+
+def test_switching_the_team_off_forgets_the_notes_and_the_stop(mem):
+    s = _stopped(_mk())
+    s.queue_machine("worker#2 汇报 task-2：要你定")
+    s.team_halt(forget=True)
+    assert s._team_halt is False and s._team_held == ""
+    assert _texts(_all(s)) == ["用户排队的消息"]
+    s.queue_machine("worker#3 完成了任务 task-3")
+    assert _texts(_all(s))[-1] == "worker#3 完成了任务 task-3", "再打开团队后通知照常进账本"
+
+
+def test_the_stop_button_halts_the_team_but_send_now_does_not(mem, monkeypatch):
+    s = _mk()
+    _user(s, "用户排队的消息")
+    s.queue_machine("worker#1 完成了任务 task-1")
+    p = _pumpable(s)
+    s.alive, s.busy = True, True
+    killed = []
+
+    def _kill(quiet=False):
+        killed.append(quiet)
+        s.busy = False                       # 真 kill_proc 也这么清
+
+    monkeypatch.setattr(s, "kill_proc", _kill)
+    ok, err = s.interrupt(halt=True)
+    assert (ok, err) == (True, None)
+    assert s._team_halt is True and _texts(_all(s)) == ["用户排队的消息"], \
+        "叫停同步生效：返回时账本里已经没有团队通知"
+    _wait_until(lambda: killed == [False] and len(p.sent) == 1)
+    assert killed == [False], "中断本身照做"
+    assert p.sent == [("用户排队的消息", True)], \
+        "回合终结、泵照常跑：只有用户排队的消息被发出，没有通知把会话再拉起来"
+    # 「立即发送」也中断当前回合，但用户是在换一条发，不是叫停
+    q = _mk("team-2")
+    _user(q, "用户排队的消息")
+    q.queue_machine("worker#1 完成了任务 task-1")
+    p2 = _pumpable(q)
+    q.alive, q.busy = True, True
+    monkeypatch.setattr(q, "kill_proc", lambda quiet=False: setattr(q, "busy", False))
+    assert q.interrupt() == (True, None) and q._team_halt is False
+    _wait_until(lambda: len(p2.sent) == 1)
+    _pump_once(q)
+    assert p2.sent == [("用户排队的消息", True), ("worker#1 完成了任务 task-1", False)], \
+        "对照：不叫停时同一条通知照样被泵出——上面「没发出」不是因为泵没跑"
 
 
 # ---------------------------------------------------------------- 引导词指纹

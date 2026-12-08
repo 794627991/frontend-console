@@ -267,6 +267,11 @@ class HarnessSession:
         # 面板上「当前在干什么」读它（负责人与成员共用）；空 = 此刻没有在跑的
         # 工具（思考中 / 空闲）。只记主链，子代理事件不算
         self._cur_tools = {}
+        # 用户叫停过（点了「停止」）：之后团队通知不许再把这个会话拉起来，直到用户再开口。
+        # _team_held：叫停期间压下的团队通知（合并成一段），用户再开口时放回收件箱补投。
+        # 只在内存里，不随档案落盘——重启后通知恢复照常驱动（那时成员进程也不在了）
+        self._team_halt = False
+        self._team_held = ""
 
     # ---- 元数据同步 ----
     @property
@@ -1265,6 +1270,8 @@ class HarnessSession:
             # 团队通知就是这样一条：它触发的回合仍在用户上一条消息的回合里
             if boundary:
                 self._doc_watch_boundary()
+                # 用户开口了，叫停解除：压着的团队通知放回收件箱，这一回合结束时补投
+                self._team_resume()
             # 首条消息定标题（微信式：会话标题=首句）
             if not self.title and text and not _machine:
                 self.title = re_title(text)
@@ -1284,11 +1291,18 @@ class HarnessSession:
                            "cmd": cmd or ""})   # v4：overlay 对账锚（前端 store reconcile）
         return True, None
 
-    def interrupt(self):
+    def interrupt(self, halt=False):
         """中断当前回复：kill 进程（claude 中断语义无 stdin 通道，杀进程即停），
-        事件缓冲保留，下次发送自动复活续上下文。"""
+        事件缓冲保留，下次发送自动复活续上下文。
+        halt：用户点的是「停止」——叫停期间团队通知不再拉起这个会话（team_halt）。
+        队列的「立即发送」也靠这里中断当前回合，那不是叫停，不传。"""
         if not self.alive or not self.busy:
             return False, "当前没有进行中的回复"
+        if halt:
+            try:
+                self.team_halt()
+            except Exception:
+                pass            # 叫停没记上不许挡住中断本身
         threading.Thread(target=self._interrupt_async, daemon=True).start()
         return True, None
 
@@ -1340,10 +1354,15 @@ class HarnessSession:
         共用账本与泵——回合终结由同一个泵发出；发送时不画气泡、不算用户边界
         （entry.machine，见 send_message 的 boundary）。账本里已有同 key 的条目
         就并进那条：负责人回合结束后一次处理完，不为每条通知各起一个回合。
+        用户叫停期间不进账本，并进压着的那一段（team_halt），返回 None。
         返回条目 id。"""
         import uuid as _uuid
         text = str(text or "")
         with self._inbox_lock:
+            # 叫停期间账本里不许有团队通知：账本里的条目回合一终结就被泵出，那正是叫停要拦的
+            if self._team_halt:
+                self._team_held = _merge_note(self._team_held, text)
+                return None
             old = next((e for e in self._inbox
                         if e.get("machine") and e.get("key") == key), None)
             if old is not None:
@@ -1358,18 +1377,33 @@ class HarnessSession:
             self.sync_meta()
         return eid
 
-    def queue_drop_machine(self, key="team"):
-        """丢掉账本里同 key 的机器条目。负责人的 team_wait 已经把板的最新变化
-        整个带走，队列里那条「有新动态」的提醒就多余了——留着会在回合结束后
-        再空转一个回合。返回丢掉的条数。"""
+    def team_halt(self, forget=False):
+        """用户点了「停止」；forget=True 是用户关了团队开关。
+
+        收件箱里排着的团队通知要摘出来：留着的话回合一终结就被泵发出、进程被复活
+        再开一个回合——用户明明按了停。停止把摘出的通知压进 _team_held，连同叫停
+        期间新到的一起等用户再开口后补投（_team_resume）；关团队没有「再开口」，
+        直接忘掉。用户自己排队的条目不动。"""
         with self._inbox_lock:
-            n = len(self._inbox)
-            self._inbox = [e for e in self._inbox
-                           if not (e.get("machine") and e.get("key") == key)]
-            dropped = n - len(self._inbox)
-        if dropped and not getattr(self, "_closed", False):
+            self._team_halt = not forget
+            notes, kept = ("" if forget else self._team_held), []
+            for e in self._inbox:
+                if e.get("machine"):
+                    if not forget:
+                        notes = _merge_note(notes, e.get("text") or "")
+                else:
+                    kept.append(e)
+            self._inbox, self._team_held = kept, notes
+        if not getattr(self, "_closed", False):
             self.sync_meta()
-        return dropped
+
+    def _team_resume(self):
+        """用户又开口了：解除叫停，压下的团队通知并成一条放回收件箱——这一回合结束时
+        泵照常把它发出。"""
+        held = self._team_held
+        self._team_halt, self._team_held = False, ""
+        if held:
+            self.queue_machine(held)
 
     def _inbox_user_view(self):
         """给前端的队列视图：只列用户输入。机器条目（团队通知）与用户输入共用

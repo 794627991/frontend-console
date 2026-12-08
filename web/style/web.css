@@ -1,4 +1,3 @@
-/* a654 子系统分卷：web（由 tools/split_css_subsystems.py 从 style.css 重排；段内顺序不变） */
 
 .web-pane { flex: 1; min-height: 0; display: flex; flex-direction: column;
   background: var(--bg); }

@@ -49,8 +49,9 @@
 
 ### 二、按规则替换
 
-由 `tools/adapt_zcode_skills.py` 在第一次引入时执行了一次。**之后 `skills/` 是手工维护的**，
-不要再重跑那个脚本——它会重写三个 `env_check.sh`、对已经手改过的文档再跑一遍术语替换。
+初次引入时由一个一次性适配脚本执行了一次（该脚本事后已从 `tools/` 移除）。**之后 `skills/`
+是手工维护的**——别再写同类自动适配脚本重跑：它会重写三个 `env_check.sh`、对已经手改过的
+文档再跑一遍术语替换。
 
 | 规则 | 处数 |
 |---|---|
@@ -74,7 +75,7 @@ shim 找受管的 LibreOffice；本工具没有对应物，受管版本直接读
 
 | 文件 | 改动 |
 |---|---|
-| `{docx,pdf,xlsx}/env_check.sh` | 由 `tools/adapt_zcode_skills.py` 的模板生成。解释器只认 `fc-python`；不定义、不导出各技能自己的 `*_SKILL_DIR`；字体目录按平台取（Windows 没有 `fc-list`，改看系统字体目录里有没有常见的中文字体文件）；`fc-python` 缺失时提示它随安装包提供、请用户重新安装前端控制台（源码形态下可在设置页制作，安装包形态装不了它）；结尾把其余缺的项指向「设置 → 外部依赖安装」 |
+| `{docx,pdf,xlsx}/env_check.sh` | 初次引入时由适配脚本（已移除）的模板生成。解释器只认 `fc-python`；不定义、不导出各技能自己的 `*_SKILL_DIR`；字体目录按平台取（Windows 没有 `fc-list`，改看系统字体目录里有没有常见的中文字体文件）；`fc-python` 缺失时提示它随安装包提供、请用户重新安装前端控制台（源码形态下可在设置页制作，安装包形态装不了它）；结尾把其余缺的项指向「设置 → 外部依赖安装」 |
 | `pdf/scripts/pdf.py` 的 `env.check` | 删掉 Tectonic 与浏览器引擎的探测；输出末尾改成「缺了怎么补」 |
 | `pdf/scripts/pdf.py` 的 `env.fix` | 不再自动 `pip install`，只列出缺什么 |
 | 各脚本里「缺某个库时提示 pip install」的报错文案 | 改成指向外部依赖安装 |
@@ -117,7 +118,7 @@ shim 找受管的 LibreOffice；本工具没有对应物，受管版本直接读
 ### 六、pdf 文档里渲染引擎的名称
 
 pdf 技能的文档里提到 Playwright 的地方，按语义换成「工具自带的网页引擎」或「HTML」（约 117 处，
-由 `tools/adapt_zcode_skills.py` 的 `rewrite_pdf_docs()` 执行）。其中几段「探测 Playwright、问用户
+初次引入时由适配脚本（已移除）执行）。其中几段「探测 Playwright、问用户
 装不装」的流程说明整段重写。替换之后搜 `playwright`、`chromium`，零命中。
 
 ### 七、在回复里引用文件

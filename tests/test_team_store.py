@@ -435,7 +435,6 @@ def test_remove_deletes_board_and_forgets_lock(td):
     assert S.remove("root1") is True
     assert not S.exists("root1")
     assert S.remove("root1") is False, "文件不在也算处理过"
-    assert S.all_roots() == []
     with open(os.path.join(td, "config.json"), "w", encoding="utf-8") as f:
         f.write('{"theme": "dark"}')
     with pytest.raises(T.TeamError):
@@ -444,7 +443,6 @@ def test_remove_deletes_board_and_forgets_lock(td):
         assert f.read() == '{"theme": "dark"}', "删板不许删到板目录外面的文件"
     os.remove(os.path.join(td, "config.json"))
     SV.create("root2", {"sid": "root2", "lead": True}, "x", "y")
-    assert S.all_roots() == ["root2"]
 
 
 def test_events_ring_keeps_only_recent(td):

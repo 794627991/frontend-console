@@ -1,4 +1,3 @@
-/* a654 子系统分卷：editor（由 tools/split_css_subsystems.py 从 style.css 重排；段内顺序不变） */
 
   /* 日志查看 tab */
   .log-viewer { display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; }

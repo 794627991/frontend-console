@@ -19,6 +19,9 @@
   同类合并），回合结束由泵发出；
 - 负责人空闲：直接发一条机器消息（TEAM_NOTE_PREFIX 前缀：不画气泡、不算用户边界）。
 
+用户点过「停止」的负责人（session._team_halt）不会被叫醒：通知压在会话里，不复活、
+不投递，等用户再开口后补投——否则「停止」按了还会被成员的完成拉起来。
+
 前两条路的交界不丢事件的依据：poll 返回前先撤「正在等」的标记、再读最后一次板。
 标记还在的时候成员写入不投递——那一刻 poll 的最后一次读一定发生在这次写入之后。
 
@@ -202,6 +205,13 @@ def _wake_lead(root, text):
         return "gone"
     if not getattr(s, "team", True):
         return "gone"
+    # 用户叫停过（「停止」按钮）：不复活、不投递。通知并进会话压着的那一段，等用户再开口
+    # 后补投。水位照旧推进——它记的是「这些动态交给会话了」，与负责人在忙那条路一样。
+    # 排在「正在等」前面：停止的那一下 team_wait 的标记还没撤（要等 poll 自己返回），
+    # 而那个回合已经被杀了——交给 poll 等于丢掉
+    if getattr(s, "_team_halt", False):
+        s.queue_machine(text)
+        return "queued"
     with _wait_lock:
         waiting = bool(_waiting.get(root))
     if waiting:
@@ -633,6 +643,13 @@ def team_mode():
                 except Exception:
                     pass
     s.team = on
+    if not on:
+        # 收件箱里排着的团队通知一并忘掉：留着的话负责人回合一终结还会为它们再开一轮，
+        # 而那时团队工具已经不在了
+        try:
+            s.team_halt(forget=True)
+        except Exception:
+            pass
     # 与切模型同款：进程是我们自己杀的，就得由我们拉回来；闲置会话不替用户起进程。
     # kill + revive 在同一把锁里（并发复活只许一个 start 胜出，见 revive_if_dead）
     if s.alive and not s.busy:

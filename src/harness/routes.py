@@ -234,7 +234,8 @@ def harness_interrupt():
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
-    ok, err = s.interrupt()
+    # 「停止」是叫停：收件箱里的团队通知不许在回合一终结时把会话再拉起来
+    ok, err = s.interrupt(halt=True)
     return jsonify({"ok": ok, "err": err}) if not ok else jsonify({"ok": True})
 
 # ---- from claude_harness.py:2671 (harness_kill) ----
@@ -774,7 +775,8 @@ def harness_queue_act():
         if not s.queue_to_head(eid):
             return jsonify({"ok": False, "err": "条目不存在"}), 404
         if s.busy:
-            s.interrupt()          # 异步：kill → 回合终结 → 800ms 后泵发队首
+            # 异步：kill → 回合终结 → 800ms 后泵发队首。这是换一条发，不是叫停，不传 halt
+            s.interrupt()
         else:
             try:
                 s._queue_pump()

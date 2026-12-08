@@ -926,6 +926,24 @@ def test_user_message_still_makes_a_bubble_a_title_and_a_doc_boundary(boot, monk
     s.busy = False
 
 
+def test_only_a_user_message_releases_a_stop_and_puts_the_held_notes_back(boot, monkeypatch):
+    """用户叫停过（「停止」按钮）：团队通知不算用户开口，解除不了叫停；用户开口才解除，
+    压着的通知并成一条放回收件箱。"""
+    _two_vendors(boot)
+    s, _stdin = _sendable(boot)
+    s._team_halt, s._team_held = True, "worker#1 完成了任务 task-1"
+    ok, _ = sm.HarnessSession.send_message(s, sm.TEAM_NOTE_PREFIX + "worker#2 完成了任务 task-2",
+                                           boundary=False)
+    assert ok and s._team_halt is True and s._team_held == "worker#1 完成了任务 task-1", \
+        "机器消息不是用户开口"
+    s.busy = False
+    ok, _ = sm.HarnessSession.send_message(s, "继续")
+    assert ok and s._team_halt is False and s._team_held == ""
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], \
+        "压着的通知放回收件箱：这一回合结束时泵把它发出"
+    s.busy = False
+
+
 def test_only_the_team_note_is_a_machine_message():
     """团队通知是机器消息；旧审计续发的前缀不再是（审计已退役，不再产生这种消息）；
     用户手打的不算。"""

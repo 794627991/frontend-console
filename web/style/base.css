@@ -1,4 +1,3 @@
-/* a654 子系统分卷：base（由 tools/split_css_subsystems.py 从 style.css 重排；段内顺序不变） */
   :root {
   --hg-dur: .3s; --hg-ease: cubic-bezier(.4, 0, .2, 1);   /* 动画统一语言（ZCode motion 同参） */
     --bg-deep: #070b14;

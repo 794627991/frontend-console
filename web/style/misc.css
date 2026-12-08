@@ -1,4 +1,3 @@
-/* a654 子系统分卷：misc（由 tools/split_css_subsystems.py 从 style.css 重排；段内顺序不变） */
 
   /* A/B 落点高亮（对比弹窗拖拽）：单一青色亮框 + 轻微发光（落点唯一视觉焦点） */
   .diff-pick-side.dragover { outline: 2px solid var(--accent); outline-offset: -2px;

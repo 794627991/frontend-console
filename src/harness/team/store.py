@@ -247,17 +247,3 @@ def discard(root_sid):
             remove(root_sid)
             return True
         return remove(root_sid)
-
-
-def all_roots():
-    """盘上所有板的 Lead 会话 sid（清理孤儿板用：Lead 会话已经不在了）。"""
-    d = board_dir()
-    try:
-        names = os.listdir(d)
-    except OSError:
-        return []
-    out = []
-    for n in names:
-        if n.endswith(".json"):
-            out.append(n[:-5])
-    return out

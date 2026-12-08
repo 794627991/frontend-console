@@ -11,6 +11,8 @@ HarnessSession 换成返回替身的工厂。任务板落在 pytest 的临时目
   · 八个动作经 HTTP 走得通，「没给」的字段不当成给了空
   · 成员动了之后负责人怎么知道：在等（poll）→ 不投递；在忙 → 并进收件箱；空闲 →
     直接发一条机器消息
+  · 用户点过「停止」的负责人：成员完成时不复活、不发（通知交给会话压着）；关团队时
+    收件箱里的通知一并忘掉。「停止」是叫停，「立即发送」不是
   · poll：成员的事件立刻回、负责人自己的不算、等不到如实回 timeout、撤标记与最后一次
     读板的先后（两条路的交界上不丢事件）
   · team_spawn：登记、拉起、指派、首条说明；任何一步失败都撤回前面留下的东西
@@ -74,6 +76,8 @@ class FakeSession:
         self.machine, self.inbox, self.sent = [], [], []
         self._gen = 0                    # 世代号：/queue 入账的响应带上它
         self.killed, self.revives, self.starts = [], [], 0
+        self._team_halt = False          # 用户叫停过；叫停、中断各记一笔（halts / interrupts）
+        self.halts, self.interrupts = [], []
         self.send_ok, self.send_err = kw.get("send_ok", True), kw.get(
             "send_err", "claude 正在回复中，请稍候")
         self.revive_ok = kw.get("revive_ok", True)
@@ -117,6 +121,20 @@ class FakeSession:
         return self.revive_ok
 
     def sync_meta(self):
+        pass
+
+    def team_halt(self, forget=False):
+        self.halts.append(forget)
+        self._team_halt = not forget
+
+    def interrupt(self, halt=False):
+        self.interrupts.append(halt)
+        return True, None
+
+    def queue_to_head(self, eid):
+        return True
+
+    def _queue_pump(self):
         pass
 
     def close(self):
@@ -587,6 +605,103 @@ def test_a_failed_member_write_wakes_nobody(env, app):
               action="complete", result="x")
     assert _code(r)[1] == "TEAM_TASK_STALE_REVISION"
     assert lead.sent == [] and lead.machine == []
+
+
+# ---- 用户点过「停止」的负责人：不被成员的完成拉起来 ----
+
+def test_a_lead_the_user_stopped_is_not_revived_or_sent_anything(env, app):
+    """停止之后负责人的进程是被杀的、不忙：成员完成本来会走「复活 + 直接发」那条路。"""
+    lead = _lead(env, alive=False)
+    lead._team_halt = True
+    _member(env)
+    _task()
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1", "做完了")["ok"]
+    assert lead.revives == [] and lead.sent == [], "不复活、不发：通知不是拉起它的理由"
+    assert lead.machine == [("worker#1 完成了任务 task-1：做完了", "team")], \
+        "交给会话压着（真会话里它不进收件箱，见 test_team_session）"
+    assert TR._delivered[LEAD_SID] == _board()["seq"], "水位照旧推进，同负责人在忙那条路"
+
+
+def test_a_lead_the_user_speaks_to_again_is_woken_as_usual(env, app):
+    lead = _lead(env, alive=False)
+    lead._team_halt = True
+    _member(env)
+    _task(2)
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1", "做完了")["ok"]
+    assert lead.revives == [] and lead.sent == []
+    lead._team_halt = False                     # 用户又开口了
+    _claim(app, MEM_SID, "task-2")
+    assert _complete(app, MEM_SID, "task-2", "也做完了")["ok"]
+    assert lead.revives == [False]
+    assert lead.sent == [(NOTE + "worker#1 完成了任务 task-2：也做完了", False)], \
+        "对照：叫停一解除，同样的完成照常把负责人叫起来"
+
+
+def test_a_stopped_lead_is_held_even_while_its_old_wait_flag_is_still_up(env, app):
+    """停止的那一下负责人可能还挂在 team_wait 里（标记要等 poll 自己返回才撤）：那个回合
+    已经被杀了，交给 poll 等于丢掉——照旧压着。"""
+    lead = _lead(env, alive=False)
+    lead._team_halt = True
+    _member(env)
+    _task()
+    with TR._wait_lock:
+        TR._waiting[LEAD_SID] = 1
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1", "做完了")["ok"]
+    assert lead.machine == [("worker#1 完成了任务 task-1：做完了", "team")], "压给会话，不交给 poll"
+    assert lead.revives == [] and lead.sent == []
+
+
+def test_the_stop_button_is_a_halt_but_send_now_is_not(env, app):
+    stop = _lead(env, "lead-session-0002", busy=True)
+    assert app.post("/api/harness/interrupt", json={"sid": stop.sid}).get_json() == {"ok": True}
+    assert stop.interrupts == [True], "「停止」告诉会话：叫停团队"
+    now = _lead(env, "lead-session-0003", busy=True)
+    r = app.post("/api/harness/queue_act",
+                 json={"sid": now.sid, "id": "u1", "act": "now"}).get_json()
+    assert r == {"ok": True} and now.interrupts == [False], "「立即发送」是换一条发，不是叫停"
+
+
+def test_with_a_real_session_a_stopped_lead_is_neither_revived_nor_pumped(
+        env, app, tmp_path, monkeypatch):
+    """真会话走一遍：在忙时入账 → 用户停止 → 进程被杀 → 成员又完成 → 用户再开口。"""
+    lead = env.put(SM.HarnessSession(LEAD_SID, cwd=str(tmp_path)))
+    sent, revives = [], []
+
+    def _send(text, images=None, files=None, boundary=True, cmd=None, skip_capacity=False):
+        sent.append((text, boundary))
+        return True, None
+
+    monkeypatch.setattr(lead, "send_message", _send)
+    monkeypatch.setattr(lead, "revive_if_dead",
+                        lambda fresh=False: revives.append(fresh) or True)
+    _member(env)
+    _task(2)
+    lead.busy = True                      # 负责人在回复：通知进收件箱
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1", "做完了")["ok"]
+    assert sent == [] and [e["text"] for e in lead._inbox_snapshot()[0]] == [
+        "worker#1 完成了任务 task-1：做完了"]
+
+    lead.team_halt()                      # 用户点「停止」：进程被杀，不忙了
+    lead.alive, lead.busy = False, False
+    assert lead._inbox_snapshot()[0] == [], "账本里没有它了"
+    lead._PUMP_DELAY = 0.01
+    lead._queue_pump()
+    time.sleep(0.05)
+    assert sent == [], "回合终结的泵跑了：账本里没有通知，发不出东西"
+
+    _claim(app, MEM_SID, "task-2")
+    assert _complete(app, MEM_SID, "task-2", "也做完了")["ok"]
+    assert revives == [] and sent == [], "停止之后成员完成：不复活负责人、不发通知"
+
+    lead.busy = True                      # 用户又开口了（这一回合在跑）
+    lead._team_resume()
+    assert [e["text"] for e in lead._inbox_snapshot()[0] if e.get("machine")] == [
+        "worker#1 完成了任务 task-1：做完了\nworker#1 完成了任务 task-2：也做完了"], \
+        "压下的两条并成一条，等这一回合结束时补投"
 
 
 # ================================================================ poll
@@ -1365,6 +1480,22 @@ def test_switching_while_the_lead_is_replying_waits_for_the_reply(env, app):
     assert _mode(app, on=False)["ok"]
     assert lead.team is False and lead.killed == [] and lead.revives == [], \
         "回复完之前不换进程（下一条消息发送前自动换）"
+
+
+def test_switching_off_forgets_the_team_notes_that_were_waiting(env, app):
+    """负责人在回复时成员完成了（通知在收件箱里排着），用户关了团队。"""
+    lead = _lead(env, busy=True)
+    _member(env)
+    _task(2)
+    _claim(app, MEM_SID, "task-1")
+    assert _complete(app, MEM_SID, "task-1", "做完了")["ok"]
+    assert len(lead.machine) == 1
+    assert _mode(app, on=False)["ok"]
+    assert lead.halts == [True], "关团队：压着的和排着的团队通知一并忘掉"
+    assert _mode(app, on=True)["ok"] and lead.halts == [True], "再打开不算叫停"
+    _claim(app, MEM_SID, "task-2")
+    assert _complete(app, MEM_SID, "task-2", "也做完了")["ok"]
+    assert len(lead.machine) == 2, "再打开后通知照常"
 
 
 @pytest.mark.parametrize("body", [{"on": "yes"}, {"on": 1}, {}])
