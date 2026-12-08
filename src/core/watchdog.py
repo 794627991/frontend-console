@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""v3.5.223 请求看门狗（用户实锤：两串口+SSH+后台claude 并发时后端整体
+"""请求看门狗（用户实锤：两串口+SSH+后台claude 并发时后端整体
 阻塞 150s——send_raw/tftp/sessions 全挂起，关串口才恢复）。
 
 在途请求 >5s 未完成时，自动把**全部线程栈**转储到
 数据目录/watchdog_dump.log（sys._current_frames——无需
 py-spy）。
 
-v3.5.289（用户需求「不仅记录，还要能打断阻塞」）：同一请求持续超
-15s 时向其线程注入 WatchdogInterrupt 异常——**纯 Python 阻塞**（死锁/
+同一请求持续超 15s 时向其线程注入 WatchdogInterrupt 异常
+（用户需求「不仅记录，还要能打断阻塞」）——**纯 Python 阻塞**（死锁/
 死循环/锁竞争）在下次字节码边界抛出，请求立即 500 返回（前端收到
 错误而非干等）；**C 级系统调用阻塞**（subprocess 等待/socket recv，
 GIL 已释放）注入不生效——那类由各端点自身超时兜底（如 vcs 的
@@ -59,8 +59,7 @@ def _dump_stacks(slow):
         lines.extend("    " + l for l in traceback.format_stack(fr)[-12:])
     try:
         os.makedirs(os.path.dirname(_DUMP), exist_ok=True)
-        # v3.5.288（卡死报告 §6.3）：滚动上限——超 10MB 截半（单文件无限
-        # 追加一天 3.6MB，长跑机器失控）
+        # 滚动上限：超 10MB 截半（单文件无限追加一天几 MB，长跑机器失控）
         if os.path.exists(_DUMP) and os.path.getsize(_DUMP) > 10 * 1024 * 1024:
             with open(_DUMP, "r", encoding="utf-8", errors="replace") as f:
                 tail = f.read()[5 * 1024 * 1024:]
@@ -74,7 +73,7 @@ def _dump_stacks(slow):
 
 
 class WatchdogInterrupt(Exception):
-    """v3.5.289：看门狗注入的长阻塞打断异常（>15s 的请求线程）。"""
+    """看门狗注入的长阻塞打断异常（>15s 的请求线程）。"""
 
 
 def _interrupt(tid, path, dt):
@@ -102,7 +101,7 @@ def _loop():
             now = time.time()
             with _LOCK:
                 slow = [(r["path"], now - r["t0"])
-                        for r in _REQS.values() if now - r["t0"] > 5.0]   # v3.5.288: 2s被常态慢请求误报(全天320次转储),5s只抓真卡顿
+                        for r in _REQS.values() if now - r["t0"] > 5.0]   # 阈值 5s：2s 会被常态慢请求误报（全天几百次转储），5s 只抓真卡顿
             # C组G2：老化剔除——请求线程异常死亡（after 未跑）的条目永驻
             # 会让 slow 恒真 → 无限幻影转储；>600s 的条目直接清
             with _LOCK:
@@ -111,7 +110,7 @@ def _loop():
                         del _REQS[k]
             if not slow:
                 continue
-            # v3.5.289：>15s 的在途请求注入打断（每请求一次；纯 Python 阻塞
+            # >15s 的在途请求注入打断（每请求一次；纯 Python 阻塞
             # 立抛，C 级阻塞不生效由端点超时兜底）
             for tid2, dt2 in slow:
                 if dt2 > 15.0:

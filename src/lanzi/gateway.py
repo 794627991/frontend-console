@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """内网模型网关的缺省值（纯常量，不 import 域内任何模块）。
 
 谁在用：harness/claude_default.py（方案体系的缺省 base_url 与模型名映射）、
@@ -13,9 +13,9 @@ net/proxy.py（代理在记忆与当前值都拿不到时的直连兜底）。�
 BASE_URL = "http://lanz.hikvision.com/v3/anthropic/model"
 
 # 写进 ~/.claude/settings.json env 的模型名映射（Claude Code 的档位 → 网关的模型）
-# 2026-12-07 用户实锤：网关上的真实名字是 Lanz-Medium-V（**带 -V**），旧写法
-# "Lanz-Medium" 在网关上不存在；Lanz-Medium-V 支持识图，窗口 500K。这里按用户
-# 在方案表里亲手配对的正确值同步（用户原话：「我这个 lanzi 才是对的配置」）。
+# 网关上的真实名字是 Lanz-Medium-V（**带 -V**，"Lanz-Medium" 在网关上不存在）；
+# Lanz-Medium-V 支持识图，窗口 500K。按用户在方案表里亲手配对的正确值同步
+# （用户原话：「我这个 lanzi 才是对的配置」）。
 MODELS = {
     "ANTHROPIC_DEFAULT_FLASH_MODEL": "Lanz-Flash",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "Lanz-Medium-V",
@@ -32,8 +32,8 @@ MODELS = {
 # 切到网关之后，图片还带着外部密钥发往外部供应商）。判定在 ai_providers._vision_section。
 # ctx 按 statusline 的口径（256K）。
 PROVIDER = {
-    # 2026-12-07 用户令：名字叫 lanzi（原来叫「公司网关」）；模型与窗口按用户在方案表
-    # 里配对好的正确值——Lanz-Medium-V 是识图档、500K。
+    # 名字用 lanzi（用户令）；模型与窗口按用户在方案表里配对好的正确值
+    # ——Lanz-Medium-V 是识图档、500K。
     "id": "lanzi", "name": "lanzi", "recommend": True,
     # 这一条以前的 id。向导把模板 id 记在它建的方案上（provider），别的机器的方案表里
     # 躺着的还是旧的：认不出的话，那些方案找不到模板（模型表退化）、重新连接也认不出

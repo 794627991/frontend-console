@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """Agent Teams 的任务板（harness 域内子包，域内私有）。
 
-用户令（2026-12-03）：「三角色不要，完全升级成 Agent Teams，这是更高级的用法」，
-审计强制机制全删。形态照 DSH 的 dsh-agent-team，逐文件源码解读见
-docs/调研_DSH_AgentTeams_原版深度解读_2026-12-03.md，设计与拍板记录见
-docs/设计_AgentTeams替换三角色_2026-12-03.md。
+用户令：「三角色不要，完全升级成 Agent Teams，这是更高级的用法」，
+审计强制机制全删。形态照 DSH 的 dsh-agent-team；设计与拍板记录见
+《工程实现说明》。
 
 这里只有账本，不管人：
 - types.py       数据类型、输入归一、错误码（纯数据）

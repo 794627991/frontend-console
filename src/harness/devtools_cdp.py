@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DevTools CDP 基础设施（v3.5.187）——Chromium 调试协议直连客户端。
+DevTools CDP 基础设施——Chromium 调试协议直连客户端。
 
-换壳 P4 后由 Electron 主进程常开 9222（`app.commandLine.appendSwitch`），
-本模块协议/调用方式不变；网页 tab 是主窗 `<webview>` guest，挂在 9222
+由 Electron 主进程常开 9222（`app.commandLine.appendSwitch`）；
+网页 tab 是主窗 `<webview>` guest，挂在 9222
 target 列表里（9223 是旧 WebView2 控件形态的遗留端口，仅作回落）。
 
 设计（designer 方案定稿）：
@@ -14,8 +14,8 @@ target 列表里（9223 是旧 WebView2 控件形态的遗留端口，仅作回�
 - websocket-client 懒导入（函数级 try/except，照抄机器人模块（可裁剪域）的 HAS_WS
   模式）——已随 exe 打包（前端控制台.spec hiddenimports），源码模式
   机器人在用（它所在的域在时）；不用 devtools 工具就零导入开销。
-- CDP 端口常开（a624：调试能力常开，main.py 固定带
-  --remote-debugging-port=9222；此前只在 run_debug.bat 下才有）。端口仅绑
+- CDP 端口常开（调试能力常开，main.py 固定带
+  --remote-debugging-port=9222）。端口仅绑
   127.0.0.1。网页 tab 另有 9223（见 web_tabs）。
 """
 import json
@@ -28,20 +28,17 @@ from src import app_state as _st
 ENDPOINT_FILE = os.path.join(_st.HOME_DIR, "endpoint.json")
 
 
-# ---- 调用方白名单（2026-11-25 用户令 + 2026-11-26 收紧）--------------------
-# 2026-11-25 用户令：「裸连 CDP 必须禁用……所有工具验证也必须走 AI 浏览器！
+# ---- 调用方白名单（用户令）--------------------
+# 用户令：「裸连 CDP 必须禁用……所有工具验证也必须走 AI 浏览器！
 # 不允许直接操作工具本体！」
-# 2026-11-26 用户令（本条为最终版，前者不完整）：
+# 用户令（最终版）：
 #   「禁用，永远不允许直接操作工具，必须只能使用 AI 浏览器，任何 CDP 操作
 #    都必须用浏览器完成。」
 #
-# 事故经过：AI 两次写临时脚本直连 9222 操作工具自身界面——一次绕过 AI 浏览器
-# （用户看不见 AI 在干什么），一次连的还是旧端口上已废弃的实例。2026-11-25 的
-# 修法只是把白名单收到 mcp_server / ai_browser，**但 mcp_server 的
-# devtools_*(target="app") 走的就是这条直连**——等于「工具本体的 CDP 直连」
-# 被当成正规通道留着，AI 可以拿它 eval / reload / 派发事件直接改用户的界面
-# （2026-11-26 实锤：AI 用 target="app" 执行 location.reload() 重载了用户的
-# 工具窗口）。那不是「读诊断」，是操作本体。
+# 红线：「工具本体的 CDP 直连」不能当正规通道留着——AI 拿它
+# eval / reload / 派发事件就是直接改用户的界面（实锤：AI 曾用
+# target="app" 执行 location.reload() 重载了用户的工具窗口）。
+# 那不是「读诊断」，是操作本体。
 #
 # 最终约束：本模块的「发现/执行」类入口**只对同目录的 ai_browser（src.harness.ai_browser）开放**。
 # 工具本体就是一个 http://127.0.0.1:<port>/ 网页，AI 浏览器能直接打开并操作
@@ -51,24 +48,19 @@ ENDPOINT_FILE = os.path.join(_st.HOME_DIR, "endpoint.json")
 _ALLOWED_CALLERS = ("ai_browser",)
 
 # 真实壳固定的 CDP 端口。隔离豁免必须**明确指向别的端口**才算数——
-# 指向 9222 就等于在操作真实的工具本体（评审 B1）。
+# 指向 9222 就等于在操作真实的工具本体。
 _DEFAULT_CDP_PORT = 9222
 
 
 def _isolated_port_set(port=None):
     """**这次调用实际要连的端口**是不是隔离端口。
 
-    a706 评审（2026-11-27）：原来读的是 `os.environ["FC_CDP_PORT"]`，而真正
-    连接的端口是模块导入时求值一次的 `_DEBUG_PORT`——两者脱钩。
-
-    a706 的修法是「只看 `_DEBUG_PORT`」，但那只对 `find_cdp()` 成立：
-    `list_targets(cdp_port)` / `CdpSession(cdp_port, ...)` 连的是**调用方
-    传进来的参数**，与 `_DEBUG_PORT` 毫无关系（2026-11-30 评审 P1-1）。后果两面：
+    按**实际端口**判：调用方给了 `port` 就用它，没给才退回 `_DEBUG_PORT`
+    （`find_cdp` 没有端口参数，它连的就是 `_DEBUG_PORT`）。只看环境变量
+    `FC_CDP_PORT` 会与实际连接脱钩——`list_targets(cdp_port)` /
+    `CdpSession(cdp_port, ...)` 连的是调用方传进来的参数。后果两面：
       · 回归套件 headless 模式连自己起的 Chrome 随机端口，被整体拒绝；
       · 反过来，只要 `FC_CDP_PORT` 不是 9222，传 9222 也能过闸。
-
-    现在按**实际端口**判：调用方给了 `port` 就用它，没给才退回 `_DEBUG_PORT`
-    （`find_cdp` 没有端口参数，它连的就是 `_DEBUG_PORT`）。
     """
     if port is None:
         try:
@@ -126,16 +118,16 @@ _ALLOWED_PATHS = tuple(
 def _frame_allowed(f):
     """这一帧是不是合法调用方的代码。
 
-    只看 ai_browser（2026-11-26 用户令：工具本体不允许直连，AI 浏览器能打开
-    工具页，所有 CDP 操作都走它）。**mcp_server 不再放行**——它只是把请求转给
+    只看 ai_browser（用户令：工具本体不允许直连，AI 浏览器能打开
+    工具页，所有 CDP 操作都走它）。**mcp_server 不放行**——它只是把请求转给
     AI 浏览器（HTTP），自己不该碰 CDP。
 
     __main__ 的帧：ai_browser.py 被当脚本运行时模块名是 __main__，按**绝对
-    路径**认（a706 评审 B1-3：原来只比 basename，脚本改名 `ai_browser.py`
-    放在任意目录就过闸）。
+    路径**认（只比 basename 的话，脚本改名 `ai_browser.py` 放在任意目录
+    就过闸）。
 
-    **用 `f_code.co_filename` 判，不看 `__name__` / `__file__`**（2026-11-30
-    评审 P2）：那两个是模块 globals 里的可写属性，调用方一行
+    **用 `f_code.co_filename` 判，不看 `__name__` / `__file__`**：那两个是
+    模块 globals 里的可写属性，调用方一行
     `g["__file__"] = ".../ai_browser.py"` 就能伪造。`co_filename` 是编译时
     写进 code object 的，改它要替换整帧。
     """
@@ -159,7 +151,7 @@ def _frame_allowed(f):
 
 def _guard_caller(what, port=None):
     """过了 guard 才继续。`port` 是**这次实际要连的端口**——测试隔离豁免
-    按它判（2026-11-30 评审 P1-1：原来只看 `_DEBUG_PORT`，与实际连接脱钩）。"""
+    按它判（只看 `_DEBUG_PORT` 会与实际连接脱钩）。"""
     if not _caller_allowed(port):
         raise DevtoolsError(
             "禁止裸连 CDP（2026-11-26 用户令）：%s 只能由 src.harness.ai_browser 调用。"
@@ -168,7 +160,7 @@ def _guard_caller(what, port=None):
             "操作其它网页同样只走 AI 浏览器（browser_*）。" % what)
 
 
-# 主 UI CDP 端口（a624 起常开，electron/main.js 固定 appendSwitch 9222）。
+# 主 UI CDP 端口（常开，electron/main.js 固定 appendSwitch 9222）。
 # FC_CDP_PORT 仅供隔离验证改指别的端口（AI 浏览器端到端验证用独立实验壳，
 # 绝不能碰真实壳的 9222），生产环境不设。抽成函数是为了能直接测——别在测试里
 # reload 本模块：reload 后 CdpError 等异常类是新类，ai_browser / mcp_server 用
@@ -184,9 +176,7 @@ def _resolve_debug_port(raw):
 
 
 _DEBUG_PORT = _resolve_debug_port(os.environ.get("FC_CDP_PORT"))
-_WEBTAB_PORT = 9223         # R4 审计 D2（W4）：网页 tab 独立 CDP 端口（web_tabs._ensure_env）
-# （R9 审计 W39：find_cdps 死代码已删——零调用方；9223 探活并入设置卡
-#   web_cdp_live 为 D2-b 后续项，落地时再引入多端口探活。）
+_WEBTAB_PORT = 9223         # 网页 tab 独立 CDP 端口（web_tabs._ensure_env）
 
 _ws = None                  # 懒导入缓存（websocket 模块）
 
@@ -215,7 +205,7 @@ class WsMissing(DevtoolsError):
 
 class CdpUnavailable(DevtoolsError):
     def __init__(self):
-        # a624：CDP 端口常开（启动即带 --remote-debugging-port=9222）。
+        # CDP 端口常开（启动即带 --remote-debugging-port=9222）。
         # 仍探不到 = 端口被占或进程异常，指向排查方向而非「去开开关」。
         super().__init__("CDP 端口连不上（9222）。可能原因：端口被其他进程"
                          "占用，或工具启动失败。可用 netstat -ano | findstr "
@@ -257,11 +247,9 @@ def _list_targets_raw(cdp_port, timeout=3.0):
 def list_targets(cdp_port, timeout=3.0):
     """GET /json/list → 全部 target 列表（dict）。
 
-    **也要过 guard**（a706 评审 B1-2）：这是唯一一条能直接打到任意 CDP 口
-    的公开函数——`tests/regression/cdp_lib.py` 就靠它读真实工具的 9222。
-    有 guard 的只有 find_cdp / CdpSession（原还有 find_page_target，2026-11-30
-    评审 P3：它零调用方，与 a707 删掉的两个死函数同类，一并删除），漏了这条
-    等于铁律在发现层留了正门。
+    **也要过 guard**：这是唯一一条能直接打到任意 CDP 口的公开函数——
+    `tests/regression/cdp_lib.py` 就靠它读真实工具的 9222。
+    有 guard 的只有 find_cdp / CdpSession，漏了这条等于铁律在发现层留了正门。
     """
     _guard_caller("list_targets", cdp_port)
     return _list_targets_raw(cdp_port, timeout)
@@ -374,7 +362,7 @@ class CdpSession(object):
                         break   # 调用方要求收手（登记的 target 已换）
                     continue          # 窗口内正常超时，续等
                 except Exception:
-                    # v3.5.187r1 全审G2：断连（页面刷新/关闭）不再空转到 deadline
+                    # 断连（页面刷新/关闭）不空转到 deadline
                     closed = True
                     why = "closed"
                     break
@@ -453,7 +441,7 @@ def eval_on(cs, js_expression, timeout=10.0, max_len=4000, context_id=None):
 
     `context_id`：在指定的执行上下文里求值（隔离世界）。AI 浏览器的离屏检测
     用它把状态放进 `Page.createIsolatedWorld` 的独立 global——页面里改全局
-    变量/原型链都看不到那份状态（2026-11-30 评审 P0 第 3、4 条）。
+    变量/原型链都看不到那份状态。
     """
     params = {"expression": js_expression,
               "returnByValue": True, "awaitPromise": True}

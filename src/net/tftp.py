@@ -30,7 +30,7 @@ class TftpServer:
     - 超时重传 + 最终放弃；blksize 协商（RFC 2348）取设备请求值（默认 512）
     """
     def __init__(self):
-        # v2.25：默认目录可配置——config.json 的 tftp_default_dir（set_dir 成功
+        # 默认目录可配置——config.json 的 tftp_default_dir（set_dir 成功
         # 时自动记住）。启动时默认目录在就用它，不在（被删/移/U盘拔了）才回退
         # 桌面（用户需求：别每次开机都回到桌面）。
         self.root_dir = self._resolve_default_dir()
@@ -38,12 +38,13 @@ class TftpServer:
         self.sock = None
         self.transfers = []       # 最近传输列表（新→旧）
         self._lock = threading.Lock()
-        # a265（用户实锤串口敲键 1s+ 卡顿）：网络根（Y:\nfs）逐文件 stat 一轮
-        # 130~200ms，前端每秒轮询全量打网络盘；NFS 抖动时单次挂起秒级→浏览器
-        # 同源 6 连接池被慢轮询+SSE 占满→串口按键 POST 在浏览器侧排队（后端
-        # 本身 4ms）。2.5s TTL 缓存 + 异常回退旧表，轮询基本零盘压
-        # a267（devtools 追踪实锤 NFS 挂起 110s）：TTL 过期改为**立即回旧表+
-        # 后台线程异步刷新**——旧版过期后在 self._lock 内进 _list_files，NFS
+        # 文件表必须走缓存（用户实锤串口敲键 1s+ 卡顿）：网络根（Y:\nfs）
+        # 逐文件 stat 一轮 130~200ms，前端每秒轮询全量打网络盘；NFS 抖动时
+        # 单次挂起秒级→浏览器同源 6 连接池被慢轮询+SSE 占满→串口按键 POST
+        # 在浏览器侧排队（后端本身 4ms）。2.5s TTL 缓存 + 异常回退旧表，
+        # 轮询基本零盘压
+        # TTL 过期**立即回旧表+后台线程异步刷新**（devtools 追踪实锤 NFS
+        # 挂起可达百秒级）：过期后在 self._lock 内进 _list_files 的话，NFS
         # 挂多久锁就持多久，连缓存命中者也全堵。刷新中标志防重复派工
         self._files_cache = None   # (ts, list)
         self._files_refreshing = False
@@ -55,7 +56,7 @@ class TftpServer:
             with open(_st.CONFIG_FILE, "r", encoding="utf-8-sig") as f:
                 d = str((json.load(f) or {}).get("tftp_default_dir") or "")
             d = d.strip().strip('"').strip("'")
-            if d and os.path.isdir(d):   # a246：目录黑名单按用户拍板拆除（不再限制任何目录）
+            if d and os.path.isdir(d):   # 目录黑名单已按用户拍板拆除（不再限制任何目录）
                 return os.path.normpath(d)
         except Exception:
             pass
@@ -97,18 +98,16 @@ class TftpServer:
             self.sock = None
         return True, "已停止"
 
-    # a246（用户拍板）：目录/文件名黑名单整体拆除——"不允许任何限制我"。
-    # 原判定（a239/a241 引入）把 Desktop 重定向（OneDrive reparse point）的
-    # 正常工作目录误判成"敏感位置"，实锤拦截用户选根。威胁模型（CSRF 换根
-    # +LAN 攻击者）已由 server.py 的 Host/Origin 双校验（a239）在入口挡住，
-    # 这里不再叠加第二道对用户可见的限制。仅保留 reject_win_devpath——
-    # 它只拦 CON/COM1 等伪设备名（防 open() 永久阻塞挂死线程），不拦任何
-    # 真实可用路径。
+    # 用户拍板：目录/文件名黑名单整体拆除——"不允许任何限制我"。
+    # 威胁模型（CSRF 换根 + LAN 攻击者）已由 server.py 的 Host/Origin 双校验
+    # 在入口挡住，这里不再叠加第二道对用户可见的限制。仅保留
+    # reject_win_devpath——它只拦 CON/COM1 等伪设备名（防 open() 永久阻塞
+    # 挂死线程），不拦任何真实可用路径。
 
     def set_dir(self, path):
         """切换 TFTP 根目录（运行中也可切）。
         容错：strip 空格、去首尾引号（手输常见）、末尾反斜杠规范化。
-        a246：UNC 与目录位置限制按用户拍板拆除（"不允许任何限制我"）；
+        UNC 与目录位置限制按用户拍板拆除（"不允许任何限制我"）；
         仅保留 Windows 保留设备名拒绝（防 open() 挂死，不拦真实目录）。"""
         path = (path or "").strip().strip('"').strip("'")
         if not path:
@@ -122,13 +121,13 @@ class TftpServer:
         if not os.path.isdir(path):
             return False, f"目录不存在: {path}"
         self.root_dir = path
-        self._files_cache = None   # a265：切根立即失效缓存
+        self._files_cache = None   # 切根立即失效缓存
         self._files_refreshing = False
-        self._remember_default(path)   # v2.25：记住为默认，下次启动自动回到这里
+        self._remember_default(path)   # 记住为默认，下次启动自动回到这里
         return True, path
 
     def _files_refresh(self):
-        """a267：后台刷新文件表（status 的 TTL 过期分支派工）。无论成败收尾
+        """后台刷新文件表（status 的 TTL 过期分支派工）。无论成败收尾
         清 refreshing 标志并落缓存（失败保留旧表内容——列表已回给用户，
         缓存时间戳前移防每 2s 重派：NFS 长挂时最多 2.5s 派一次刷新线程）。"""
         try:
@@ -149,7 +148,7 @@ class TftpServer:
             if cached and now - cached[0] < 2.5:
                 files = cached[1]        # TTL 内：缓存直接回，零盘压
             elif cached is not None:
-                # a267：TTL 过期但**有旧表**——立即回旧表（绝不进 NFS），
+                # TTL 过期但**有旧表**——立即回旧表（绝不进 NFS），
                 # 后台线程刷新；刷新中不重复派工。NFS 挂 100s 也只堵那一个
                 # 后台线程，所有 status 调用毫秒级返回
                 files = cached[1]
@@ -175,12 +174,12 @@ class TftpServer:
 
     def _list_files(self):
         """root_dir 下的文件列表（供前端/MCP 预览可传输内容）。
-        a269（用户问「NFS 为啥抽风、能不能限制」）：旧版 listdir + 每文件
-        isfile + stat = 每文件 2 次网络往返——33 个文件 ≈ 66 次 SMB RTT，
-        健康链路 130~200ms（实测基线）；共享服务器/虚机网络一抖动，Windows
-        SMB 客户端逐次阻塞到内部超时（追踪实锤 3.8s→110s）。改 os.scandir：
-        Windows 目录枚举（FindFirstFileW）自带 size/mtime，entry.stat 读
-        枚举缓存零额外网络——**整表 1 次往返**，挂起窗口缩小 ~66 倍。"""
+        必须 os.scandir：listdir + 每文件 isfile + stat 是每文件 2 次网络
+        往返（33 个文件 ≈ 66 次 SMB RTT，健康链路 130~200ms），共享服务器/
+        虚机网络一抖动，Windows SMB 客户端逐次阻塞到内部超时（追踪实锤
+        可挂到百秒级）。Windows 目录枚举（FindFirstFileW）自带 size/mtime，
+        entry.stat 读枚举缓存零额外网络——**整表 1 次往返**，挂起窗口缩小
+        数十倍。"""
         try:
             out = []
             with os.scandir(self.root_dir) as it:
@@ -245,29 +244,29 @@ class TftpServer:
             elif opt == b"tsize":
                 want_oack = True  # tsize 也需 OACK 回应
             i += 2
-        # a249（用户定规）：文件名可含子目录相对路径（sub/x.bin）——此前仅根
-        # 直连文件名是工具层限制。唯一边界=不得逃出你选的根：拒绝对绝路径/
+        # 用户定规：文件名可含子目录相对路径（sub/x.bin）——仅根直连文件名
+        # 是工具层限制。唯一边界=不得逃出你选的根：拒绝对绝路径/
         # UNC 与 .. 回溯段，realpath 双侧 containment 兜底（junction 也逃不出）
         if not filename or filename in (".", ".."):
             self._send_err(self.sock, peer, 1, "bad filename")
             return
         _seg = filename.replace("\\", "/").split("/")
-        # a252：空段（首段/中段/尾段，如 "sub/"、"a//b"）一律拒——尾空段会让
+        # 空段（首段/中段/尾段，如 "sub/"、"a//b"）一律拒——尾空段会让
         # WRQ 收完全文件后 replace 到目录上白跑一趟
         if os.path.isabs(filename) or ".." in _seg or any(s == "" for s in _seg):
             self._send_err(self.sock, peer, 1, "bad filename")
             return
         local = os.path.join(self.root_dir, *_seg)
         _lr = os.path.normcase(os.path.realpath(self.root_dir))
-        # a252（复审F1）：盘根 realpath 自带尾分隔符，再拼 os.sep 成双分隔符
-        # → 盘根作 TFTP 根时一切文件名恒拒。归一后再当前缀
+        # 盘根 realpath 自带尾分隔符，再拼 os.sep 成双分隔符的话盘根作
+        # TFTP 根时一切文件名恒拒。归一后再当前缀
         _lrp = _lr if _lr.endswith(os.sep) else _lr + os.sep
         _ll = os.path.normcase(os.path.realpath(local))
         if not (_ll == _lr or _ll.startswith(_lrp)):
             self._send_err(self.sock, peer, 1, "bad filename")
             return
         # 设备名防挂死（CON/COM1 等 open() 永久阻塞）——只拦伪设备，不拦真实
-        # 文件；文件名黑名单已按用户拍板拆除（a246）
+        # 文件；文件名黑名单已按用户拍板拆除
         from src.app_state import reject_win_devpath
         if reject_win_devpath(filename):
             self._send_err(self.sock, peer, 2, "access denied")
@@ -315,7 +314,7 @@ class TftpServer:
         ds.settimeout(3.0)  # 3s（tftpy 5s×3 对嵌入式太松，1s 太紧，3s×5 折中）
         _fh = None
         try:
-            # a239 B2-P3-1：tsize 元信息要总长，seek(0,2) 取；数据体不整读
+            # tsize 元信息要总长，seek(0,2) 取；数据体不整读
             # （GB 级固件 × 并发传输=内存尖峰）——send 循环按需分块读，
             # 句柄存活到 finally 收尾
             _fh = open(path, "rb")
@@ -349,7 +348,7 @@ class TftpServer:
             # ---- 传数据块 ----
             while off < t.total or (off == 0 and block == 1):  # 空文件也发一个块
                 _fh.seek(off)
-                chunk = _fh.read(blksize)   # a239 B2-P3-1: 按需分块读（原整文件入内存）
+                chunk = _fh.read(blksize)   # 按需分块读（整文件入内存是内存尖峰）
                 pkt = struct.pack("!HH", self.OP_DATA, block) + chunk
                 retries = 0
                 ds.sendto(pkt, t.peer)
@@ -398,7 +397,7 @@ class TftpServer:
         finally:
             ds.close()
             try:
-                if _fh: _fh.close()   # a239: 分块读的文件句柄随传输收尾
+                if _fh: _fh.close()   # 分块读的文件句柄随传输收尾
             except Exception:
                 pass
 
@@ -407,16 +406,15 @@ class TftpServer:
         设备带选项时先发 OACK（设备回 ACK(0) 后开始发 DATA），否则回 ACK(0) 起步。
         最后一块判定 len(data) < blksize 即终止（RFC 1350 正确，短块/空块即终止）。
         超时放弃前发 ERROR，让设备立即 abort 而非死等。
-        a249（用户定规）：已存在文件直接覆盖（tmp 收全后原子替换——旧内容
-        在新内容完整收到前始终完好在盘，不怕半截）；此前 a239 的 ERROR 6
-        拒覆盖属工具层限制，按"权限所有者零限制"拆除。tmp 名带 peer 端口
+        已存在文件直接覆盖（用户定规；tmp 收全后原子替换——旧内容
+        在新内容完整收到前始终完好在盘，不怕半截）。tmp 名带 peer 端口
         （不同设备并发传同名文件不交叉写坏）。"""
         # 子目录写入：设备可传 sub/x.bin——父目录不存在则建（零限制语义）
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
         except OSError:
             pass
-        tmp = None   # a239：OACK 阶段异常时 except 清理的未定义防护
+        tmp = None   # OACK 阶段异常时 except 清理的未定义防护
         ds = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         ds.settimeout(3.0)
         try:
@@ -443,7 +441,7 @@ class TftpServer:
             else:
                 ds.sendto(struct.pack("!HH", self.OP_ACK, 0), t.peer)
             block = 1
-            tmp = "%s.%d.tftp.part" % (path, t.peer[1])   # a239：peer 端口隔离——并发传同名文件不交叉写坏
+            tmp = "%s.%d.tftp.part" % (path, t.peer[1])   # peer 端口隔离——并发传同名文件不交叉写坏
             with open(tmp, "wb") as f:
                 # 若 OACK 后设备直接发了 DATA(1)，先处理首包
                 if first_pkt is not None:

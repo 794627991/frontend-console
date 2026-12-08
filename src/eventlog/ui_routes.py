@@ -35,7 +35,7 @@ log_bp = Blueprint("logs", __name__)
 
 
 def _q_int(key, default=0, lo=None, hi=None):
-    """query 整数安全转换（a238 P3：原裸 int() 对非数字参数抛 ValueError →
+    """query 整数安全转换（裸 int() 对非数字参数抛 ValueError →
     Flask HTML 500）。非法值回落 default，再按 lo/hi 钳制。
     （与 term/routes.py 的同名函数同款——那边管连接族的 query，这边管日志族。）"""
     try:
@@ -56,7 +56,7 @@ def _resolve_log_path(name_or_path):
     return tr._resolve_log_path(name_or_path)
 
 
-# ---- 升级功能（v2.1.0）：客户端检查/应用 + 发布端分发服务控制 ----
+# ---- 升级功能：客户端检查/应用 + 发布端分发服务控制 ----
 @log_bp.route("/api/backend_log")
 def api_backend_log():
     """后端日志快照（2.4.4，用户需求）：点标题栏版本号查看。
@@ -66,7 +66,7 @@ def api_backend_log():
     只拿新行），首次打开传 since=0 即取最近的若干行。
     """
     from src.core import backend_log
-    # a601 对抗审计 D3：since 与 limit **分开**解析。原来共用一个 try，
+    # since 与 limit **分开**解析：共用一个 try 的话，
     # 传错 limit（如 `limit=abc`/`1.5`/`0x10`）会把合法的 since 也重置成 0，
     # 于是游标跳到最新、中间整段永久丢失（实测 6100→7100 丢 500 行，且
     # truncated=False 让调用方以为追平了）。任一参数非法只重置它自己。
@@ -79,11 +79,11 @@ def api_backend_log():
         limit = int(raw_limit) if raw_limit not in (None, "") else 500
     except (TypeError, ValueError):
         limit = 500
-    # 2.4.4：上限从 2000 放宽到 50000——缓冲已是 10MB，面板首屏与导出都
+    # 上限 50000——缓冲已是 10MB，面板首屏与导出都
     # 需要一次取全（2000 行对 10MB 缓冲是残缺的，用户明确说要「很多信息」）。
-    # a600：limit<=0 表示「不限量」（前端首屏用），不能被钳成 1，否则首屏
+    # limit<=0 表示「不限量」（前端首屏用），不能被钳成 1，否则首屏
     # 只能拿到 1 行、lastSeq 又跳到最新，中间日志永久丢失。
-    # a601 对抗审计 D1：但「不限量」本身是个放大器——满缓冲单次响应可达
+    # 但「不限量」本身是个放大器——满缓冲单次响应可达
     # 117MB/1.4s，同源页面循环触发就能把进程拖死。这里把全量钳到 50000 条
     # （导出走 /api/backend_log/save 后端落盘，不受此限）。
     if limit > 0:
@@ -100,7 +100,7 @@ def _backend_log_export_text():
     from src.core.version import APP_VERSION
     # 导出必须取**全部**条目。原来写死 limit=50000，而 10MB 缓冲在短行场景
     # 下能装更多条，超出的部分会被静默截断——用户导出一份残缺日志却看不出
-    # 少了什么。a601：改用流式迭代器（iter_entries），不再把全部条目转成
+    # 少了什么。用流式迭代器（iter_entries），不再把全部条目转成
     # dict 列表——那样 10MB 短行缓冲光中间结构就要额外几十到几百 MB。
     st = backend_log.stats()
     lines = []
@@ -126,7 +126,7 @@ def _backend_log_export_text():
         # 再拼一个 "log" 会变成 "[main]log"，读着别扭
         src_s = "" if src in ("log", "") else src
         lv = lvmap.get(level, "[INF]")
-        # a601 对抗审计 D10：日志内容可能夹带外部字符串（设备名、SSH banner、
+        # 日志内容可能夹带外部字符串（设备名、SSH banner、
         # 串口回显、URL 参数）。原样写出时 `\r` 会让前半行被视觉覆盖——
         # 任何被记录的内容都能伪造一条看起来合法的日志行；ESC 序列在终端
         # cat 时会执行清屏；NUL 会让编辑器把文件当二进制。日志是发给同事/
@@ -159,7 +159,7 @@ def api_backend_log_export():
     后端写盘）。此接口保留给浏览器/自动化直连使用。
     """
     from src.core.version import APP_VERSION
-    # a601 对抗审计 D9：文件名净化（版本号含中文/特殊字符时 CD 头会非法）
+    # 文件名净化（版本号含中文/特殊字符时 CD 头会非法）
     fn = _safe_filename("backend-log-v%s-%s.txt" % (
         APP_VERSION, time.strftime("%Y%m%d-%H%M%S")))
     return Response(_backend_log_export_text(), mimetype="text/plain",
@@ -172,11 +172,8 @@ def api_backend_log_save():
     """导出日志到文件。body 可带 {path}（用户在 Electron 壳保存框里选定的
     绝对路径）；不带则回落到桌面/用户目录直接写。
 
-    2026-11-23 评审修正（此前注释与实现不符）：注释写「保存框由 Electron 壳
-    弹出」，实现却仍去找 pywebview 时代的 main._save_file_dialog——那个函数
-    已随 P4 删除，于是保存框永远弹不出来、每次导出都静默落桌面。现在保存框
-    由前端经壳的 fc:save-as 弹出、把路径回传到这里；无壳（浏览器/自动化）
-    调用不带 path，走原来的回落。
+    保存框由前端经壳的 fc:save-as 弹出、把路径回传到这里（后端不再自己找
+    保存框入口；无壳（浏览器/自动化）调用不带 path，走原来的回落）。
     path 经 export_target_err 校验：只拦「覆盖工具自身的 config/凭据/日志」。
     **真的落盘**了才返回 ok，前端据此提示。
     """
@@ -207,7 +204,7 @@ def api_backend_log_save():
             with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
         else:
-            # a601 对抗审计 D8：原来「os.path.exists 查重 + open 写入」是 TOCTOU，
+            # 「os.path.exists 查重 + open 写入」是 TOCTOU，
             # 8 个并发导出实测只落 4 个不同文件（后写覆盖先写，返回的 path 指向
             # 被改写的文件）。用 "x" 模式（O_EXCL）原子抢名：抢占失败就递增序号。
             path = _write_unique(path, body)
@@ -220,9 +217,9 @@ def api_backend_log_save():
 def _safe_filename(name):
     """文件名白名单净化。
 
-    a601 对抗审计 D9：原来直接拼 APP_VERSION。版本号改成含中文/`|`/`\\`
-    时，save 会写盘 500 或尝试创建子目录；真实 HTTP 下 latin-1 编码失败
-    还会直接断连。这里只保留安全字符，其余替换成下划线。
+    版本号改成含中文/`|`/`\\` 时，save 会写盘 500 或尝试创建子目录；
+    真实 HTTP 下 latin-1 编码失败还会直接断连。只保留安全字符，其余替换
+    成下划线。
     """
     import re
     stem = str(name or "log")
@@ -260,12 +257,11 @@ def api_backend_log_clear():
     return jsonify({"ok": True})
 
 
-# ---- 前端 JS 异常上报（a624 日志审计盲区#3；a683 换壳时被连带删掉，
-# 2026-11-30 工具内 AI 实测「POST /api/frontend_log -> 405」后恢复）----
+# ---- 前端 JS 异常上报（换壳时被连带删掉过，实测「POST /api/frontend_log -> 405」
+# 后恢复；JS 崩溃在后端日志面板里零痕迹就是当时要补的盲区）----
 # 前端两处在报：index.html 的 console 钩子（error / unhandledrejection，
 # 1 秒最多 5 条）和 Monaco worker 的 onerror（5 秒节流）。原来这条路由写在
 # main.py 的窗体路由堆里，换壳删窗体路由时一起没了，前端从此对着 405 上报——
-# JS 崩溃在后端日志面板里零痕迹，正是 a624 要补的那个盲区。
 # 现在放在日志路由这一族：脱敏、截断、不可抛出都由 backend_log 负责。
 @log_bp.route("/api/frontend_log", methods=["POST"])
 def api_frontend_log():
@@ -306,7 +302,7 @@ def api_log_dir_open():
         data = request.get_json(force=True, silent=True) or {}
         d = data.get("dir")
         target = (str(d).strip() if isinstance(d, str) and d.strip() else _st.LOG_DIR)
-        # a238 P2：去掉 makedirs——「打开目录」不该有创建目录的写副作用
+        # 不 makedirs——「打开目录」不该有创建目录的写副作用
         # （原实现可在任意路径凭空建目录树）；目录不存在就 404
         if not os.path.isdir(target):
             return jsonify({"ok": False, "err": "目录不存在"}), 404
@@ -321,10 +317,10 @@ def api_log_dir_open():
 # 迁移时「拷不动就中止」的根级文件后缀：关键配置（*.json——cmdlib/config/
 # 凭据）+ 证书/私钥（web_h2_key.pem 等工具自签 HTTPS 证书）。这些丢了
 # 不是「尽力而为」能接受的：私钥复制失败却照常 rmtree 旧目录 = 静默丢失。
-#（对抗审计 P2-4；此前只按 .json 判，把私钥排除在了严格校验之外。）
+#（只按 .json 判的话，私钥被排除在严格校验之外。）
 # 子目录通道里的「丢了不可恢复」后缀：证书 / 私钥。子目录通道整体是尽力
 # 复制（strict 只认 files/），此前子目录内的 .pem/.key 拷失败走 skipped、
-# 随后删旧目录 = 私钥静默丢失（2026-11-23 总审计 F3：根级补了、子目录没补）。
+# 随后删旧目录 = 私钥静默丢失（根级补了、子目录没补的实锤）。
 # 刻意**不含 .json**：子目录里的 json 多是可重新下载的缓存或普通附件，一个
 # 文件被杀软占用就中止整次迁移过于激进——中止面只给真正不可再生的东西。
 @log_bp.route("/api/open_log_file", methods=["POST"])
@@ -334,7 +330,7 @@ def api_open_log_file():
     name = data.get("name")
     if not name or not isinstance(name, str):
         return jsonify({"ok": False, "err": "need name"}), 400
-    # a238 P3（第5轮A1）：日志家族统一防线——此前裸 os.path.join(LOG_DIR, name)，
+    # 日志家族统一防线：裸 os.path.join(LOG_DIR, name) 的话，
     # ../ 或绝对分量可对任意路径做存在性探测 + explorer /select 弹窗骚扰
     path = _resolve_log_path(name)
     if not path:
@@ -360,7 +356,7 @@ def api_log_read(name):
     path = _resolve_log_path(name)
     if not path:
         return jsonify({"ok": False, "err": "not found"}), 404
-    # a238 P3-4：整读加 30MB 上限（原 G 级外部日志单请求内存爆点；/api/read_text
+    # 整读加 30MB 上限（G 级外部日志的单请求内存爆点；/api/read_text
     # 有限额而此处漏）——超限只取前 30MB 并打截断标记
     _cap = 30 * 1024 * 1024
     with open(path, "r", encoding="utf-8", errors="replace") as f:
@@ -504,12 +500,12 @@ def api_file_info():
     → 设为文件树根，之前对目录返回 err 会误导前端弹"打开方式"窗）。"""
     data = request.get_json(force=True, silent=True) or {}
     from src.app_state import reject_win_devpath
-    if reject_win_devpath(data.get("path")):   # a239：CON 等设备名 open/getsize 永久阻塞
+    if reject_win_devpath(data.get("path")):   # CON 等设备名 open/getsize 永久阻塞
         return jsonify({"ok": False, "err": "路径包含 Windows 保留设备名"}), 400
     p = (data.get("path") or "").strip()
     if not p:
         return jsonify({"ok": False, "err": "路径为空"}), 400
-    # 2026-11-26 评审 B6 + 设计 6.3.4 补充：链接入口拒绝网络路径。
+    # 链接入口拒绝网络路径。
     # AI 输出的链接被点击时（聊天流 → file_info → DocView）若路径是
     # `\\服务器\共享\…`，os.path.isfile 会去建 SMB 连接（带凭据试探）。
     # 放在 isdir/isfile **之前**——这两个调用本身就会触发网络访问。
@@ -525,12 +521,12 @@ def api_file_info():
     # ——与原 ImportError 同为 500，行为等价。
     _ef = _cap.require("editor", "editor_files")
     _EXT_TEXT, _ext_of, _text_kind = _ef._EXT_TEXT, _ef._ext_of, _ef._text_kind
-    # a357R：把内容分级透给前端——'text' 直接进编辑器；'mixed' 弹打开方式
+    # 把内容分级透给前端——'text' 直接进编辑器；'mixed' 弹打开方式
     # 对话框让用户自己选（用户定调：至少能选，不能强制只给一种）；'binary'
     # 默认十六进制，但对话框仍给阅读器/编辑器选项（除 _EXT_BIN 结构文件）。
     _kind = _text_kind(p)
     _is_text = _kind == "text" or (_kind == "mixed" and _ext_of(p) in _EXT_TEXT)
-    # 2026-11-26（Step 2）：补 mtime——文档面板的「文件已在磁盘上更改」横幅
+    # mtime——文档面板的「文件已在磁盘上更改」横幅
     # 靠 `大小:修改时间毫秒` 判变化（docview/core.js 的 _revisionOf）。原来只
     # 返回 size，前端拿不到时间戳，revision 恒为 `size:0`，横幅要么永不出现
     # 要么因两次取到不同来源而误报。
@@ -654,13 +650,13 @@ def api_read_text():
     """对比用读文本：q=文件名或绝对路径。
     日志库内文件名（log tab 的 meta.path 可能是裸名）走 _resolve_log_path 解析；
     其余绝对路径直接读（对比任意文本都有意义，只挡目录/不存在/超限）。
-    a261（用户实锤 run.bat 被误判二进制）：中文 bat 常为 GBK——旧实现 utf-8
-    replace 强解出 >5% 替换符→前端误判二进制。改为：NUL 字节判二进制
+    中文 bat 常为 GBK（用户实锤 run.bat 被误判二进制）：utf-8 replace 强解
+    出 >5% 替换符会让前端误判二进制。NUL 字节判二进制
     （前 64KB），文本走 utf-8 严格→gb18030 严格→replace 三级探测，GBK
     文件正确还原中文；bin 标志显式回传，前端不再猜。"""
     q = request.args.get("q", "")
     from src.app_state import reject_win_devpath
-    if reject_win_devpath(q):   # a239：设备名防线（黑盒 CON 实测挂死线程）
+    if reject_win_devpath(q):   # 设备名防线（黑盒 CON 实测挂死线程）
         return jsonify({"ok": False, "err": "路径包含 Windows 保留设备名"}), 400
     path = _resolve_log_path(q)
     if path is None:
@@ -703,7 +699,7 @@ def api_hash_file():
     大文件分块（8MB/块）不占内存。路径规则与 hex_files 同款：绝对路径 + 已存在。"""
     data = request.get_json(force=True, silent=True) or {}
     from src.app_state import reject_win_devpath
-    if reject_win_devpath(data.get("path")):   # a239：CON 等设备名 open/getsize 永久阻塞
+    if reject_win_devpath(data.get("path")):   # CON 等设备名 open/getsize 永久阻塞
         return jsonify({"ok": False, "err": "路径包含 Windows 保留设备名"}), 400
     p = os.path.abspath((data.get("path") or "").strip().strip('"').strip("'"))
     if not os.path.isfile(p):
@@ -741,7 +737,7 @@ def api_recent():
         _save_config({**_load_config(), "recent": []})
         return jsonify({"ok": True})
     data = request.get_json(force=True) or {}
-    # a430：固定/取消固定（按 key 定位，翻转 pin 并即时落盘——无条件保存）
+    # 固定/取消固定（按 key 定位，翻转 pin 并即时落盘——无条件保存）
     if data.get("pin_toggle"):
         _key = str(data["pin_toggle"]).strip()
         cfg = _load_config()
@@ -766,21 +762,21 @@ def api_recent():
                 continue
             _e = {"type": t, "key": it["key"], "label": (it.get("label") or "").strip(),
                   "ts": it.get("ts") or 0, "data": it.get("data") or {}}
-            if it.get("pin"):        # a430：回写保固定标记
+            if it.get("pin"):        # 回写保固定标记
                 _e["pin"] = True
             keep.append(_e)
         keep.sort(key=lambda x: -x.get("ts", 0))  # 按 ts 新→旧
-        # a430：固定项无条件保存——上限只裁未固定，固定项恒排置顶区
-        #（原 [:_RECENT_MAX] 会把旧 ts 的固定项整条裁掉，实测 ⑥ 实锤）
+        # 固定项无条件保存：上限只裁未固定，固定项恒排置顶区
+        #（按 [:_RECENT_MAX] 裁会把旧 ts 的固定项整条裁掉，实锤过）
         _pinned = [x for x in keep if x.get("pin")]
         _unpinned = [x for x in keep if not x.get("pin")][:_RECENT_MAX]
         keep = _pinned + _unpinned
         _save_config({**_load_config(), "recent": keep})
         return jsonify({"ok": True, "recent": keep})
     t = (data.get("type") or "").strip()
-    # a581：补 shell（本地终端）与 telnet——设计核实实测两者原来都被 400 拒，
+    # shell（本地终端）与 telnet 也在白名单里——曾被 400 拒，
     # 即「最近打开」对它们从未生效（telnet 是既有缺陷，顺带修）。
-    # claude 条目随 CLI 终端退役（2026-12-01）：不再接受，旧数据由前端过滤
+    # claude 条目随 CLI 终端退役：不再接受，旧数据由前端过滤
     if t not in ("ssh", "serial", "file", "telnet", "shell"):
         return jsonify({"ok": False,
                         "err": "type 须为 ssh/serial/file/telnet/shell"}), 400
@@ -799,7 +795,7 @@ def api_recent():
 _RECENT_MAX = 20  # 列表上限，防无限膨胀
 def _recent_add(item):
     """记录一条最近打开（去重置顶），返回更新后的列表。
-    a430（用户令）：固定项（pin）无条件保存——重开同 key 保持固定；
+    固定项（pin）无条件保存（用户令）——重开同 key 保持固定；
     _RECENT_MAX 上限只裁未固定项，固定项永不淘汰。"""
     cfg = _load_config()
     recent = cfg.get("recent", [])

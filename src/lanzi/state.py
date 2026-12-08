@@ -1,8 +1,8 @@
-# -*- coding: utf-8 -*-
-"""Lanzi 专栏共享状态（a672）。
+﻿# -*- coding: utf-8 -*-
+"""Lanzi 专栏共享状态。
 
-原来这些槽散在 proxy.py 里（配额 worker / 凭据缓存 / 负载缓存 / 登录标记），
-与代理转发完全无关，只是当年合并在同一个文件。现在集中到这里：
+额度 worker / 凭据缓存 / 负载缓存 / 登录标记这些槽集中到这里，
+与代理转发分开：
 
     _ST["state"]     worker 最近一次 emit {"kind","payload","ts"}
     _ST["login"]     登录态独立槽（data 事件不覆盖登录态——合槽后前端永远
@@ -188,9 +188,9 @@ def current_upstream_host():
       2. 其余情况 → 从 base_url 本身推导（用户在设置页把 base_url 改成
          第三方网关时，流量已绕过本机代理，桥上的 upstream_host 是过期值）
 
-    a672 审计实锤：原实现只看 ctl.running 就无条件信 server.upstream_host。
-    `/api/claude/api_config` 改 base_url 时并不重指上游，于是「代理在跑 →
-    用户把 base_url 改成智谱」会误判为 lanz_active=true。
+    只看 ctl.running 就无条件信 server.upstream_host 是错的：改 base_url
+    时并不重指上游，「代理在跑 → 用户把 base_url 改成别家」会误判为
+    lanz_active=true。
     """
     _px = _cap.lookup("net", "proxy")     # 代理域不在：无从判断，按「没走自家代理」处理
     if _px is None:

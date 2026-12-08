@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""harness.model_table —— 方案模型表的纯函数（多方案并存，用户令 2026-12-06）。
+"""harness.model_table —— 方案模型表的纯函数（多方案并存，用户令）。
 
 一个方案 = 一家供应商（端点、密钥、档位映射）加它自己的模型表。这里只管「模型表
 怎么来、每个模型有什么属性」：派生（profile_models / default_model）、取窗口
@@ -32,7 +32,7 @@ WINDOW_KEYS = ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_AUTO_COMPACT_WINDO
 # Claude Code 认的窗口上限，也是它自己说的「1M」：十进制 1000000（本机 CLI 的代码里，
 # --agents 配置的校验写成 autoCompactWindow … .max(它)，环境变量窗口超过它时告警并
 # 按它处理）。两处超限的后果不一样：--agents 里超过它，整份配置被拒（Invalid --agents
-# configuration: … Too big），进程启动即退、会话起不来（2026-12-06 多方案真机测试实锤：
+# configuration: … Too big），进程启动即退、会话起不来（多方案真机测试实锤：
 # Kimi 方案的窗口表里是 1048576）；环境变量超过它只是告警，实际按上限运行。所以模型表
 # 的窗口一律不超过它——模板表不写比它大的值，存量的、手填的在出口（profile_models /
 # model_window）钳住：压缩线、预警线、下发的窗口键才和 CLI 实际采用的窗口是同一个数
@@ -54,8 +54,8 @@ def tag_of(name):
 
     这只是**分配**标签用的摘要。会话入口地址里带的那个标签（/r/<标签>）取
     profile_tag：标签存进方案、不随名字变——运行中的会话进程入口里带着它，方案改名
-    后还得认得出（2026-12-07 审计：纯按名字派生的话，改个名字旧标签就解析不到，
-    代理回 502，正在跑任务的会话当场断供）。"""
+    后还得认得出（纯按名字派生的话，改个名字旧标签就解析不到，代理回 502，正在跑
+    任务的会话当场断供）。"""
     return hashlib.sha1(str(name or "").encode("utf-8")).hexdigest()[:10]
 
 
@@ -76,9 +76,8 @@ def profile_tag(prof):
 
 # 自家代理入口的判据，harness 域内只此一份：方案切换（claude_default：脏快照回真实网关、
 # 切走时净化上一家）、会话启动（launch_cfg：快照里存的是入口就不是端点）都从这里拿。
-# 原先两个模块各写一份字符串前缀表——收尾审计（2026-12-06）把判据改成按主机 + 端口时，
-# 两份前缀表就成了各说各话。net/proxy 有它自己的一份（跨域不许 import 这里），
-# tests/test_proxy_route.py 钉着两边一致
+# 两个模块各写一份判据会各说各话（判据口径一变就分叉）。net/proxy 有它自己的一份
+# （跨域不许 import 这里），tests/test_proxy_route.py 钉着两边一致
 _OWN_PROXY_HOSTS = ("127.0.0.1", "localhost")
 _OWN_PROXY_PORTS = (37349, 18788, 8787)     # 重试代理 / 压缩层 / 旧 headroom（只识别，不监听）
 
@@ -121,7 +120,7 @@ class _Host:
 
 
 def _snapshot_env(prof):
-    """方案快照里的 env（v2.22 整份快照；v2.21 旧格式只有 env）。读不出给空字典。"""
+    """方案快照里的 env（快照制整份快照；旧格式只有 env）。读不出给空字典。"""
     snap = (prof or {}).get("settings")
     env = snap.get("env") if isinstance(snap, dict) else (prof or {}).get("env")
     return env if isinstance(env, dict) else {}
@@ -144,7 +143,7 @@ def endpoint_of(prof):
     """这一家的端点（纯函数，不查能力表）。快照里存的可能是自家代理入口（代理运行期
     保存的方案都这样）——那不是端点：换成这一家模板的地址；没有模板返回空串。
     会话启动（launch_cfg.real_base_url）、代理路由回调、设置页的方案列表都从这里拿：
-    界面上叫 base_url 的地方永远是真实上游，入口不上界面（用户令 2026-12-06）。
+    界面上叫 base_url 的地方永远是真实上游，入口不上界面（用户令）。
     识图 server（CLI 拉起的独立进程，vision_mcp）也走这里——那边没有能力表，而它只管
     「用了别的方案的会话」，别的方案要么有真实地址、要么有模板，够用。"""
     base = str(_snapshot_env(prof).get("ANTHROPIC_BASE_URL") or "").strip()
@@ -286,7 +285,7 @@ def model_window(prof, model):
                         or FALLBACK_WINDOW)
 
 
-# 常规窗口档位（名义值，单位 K），大档在前。用户令（2026-12-06）：现在的常规大小是
+# 常规窗口档位（名义值，单位 K），大档在前。用户令：现在的常规大小是
 # 256K / 500K / 1M，标签按这些写。各家报窗口的进位不统一——同是 1M，智谱 / DeepSeek /
 # qwen 报 1000000，豆包报 1024000，Kimi 报 1048576；同是 256K，Kimi 报 262144、豆包报
 # 256000。只认一种进位，文案里就出 977K / 1000K / 250K（会话卡被用户实锤「不对」）。
@@ -303,7 +302,7 @@ def window_tag(n):
     tests/test_launch_cfg.py 与 tests/js/model-menu.test.mjs 用同一批样例各钉一遍。"""
     try:
         # 与前端 _hgWinTag 的 Math.round 同一种取整（.5 向上）：Python 的 round 是银行家
-        # 舍入，带 .5 的输入两边会对不上（对抗审计 2026-12-06）
+        # 舍入，带 .5 的输入两边会对不上
         n = int(math.floor(float(n or 0) + 0.5))
     except (TypeError, ValueError, OverflowError):
         return ""
@@ -328,13 +327,13 @@ def window_tag(n):
     return "%dK" % max(1, int(n / 1000.0 + 0.5))
 
 
-# Claude Code 算自动压缩线的办法（2026-12-06 从 2.1.325 的程序文件里读出来的；tests 里对它
+# Claude Code 算自动压缩线的办法（CLI 2.1.325 程序文件核出；tests 里对它
 # 只有公式级的镜像，没有真跑到压缩的探针——升级 CLI 后压缩位置不对，先核这三个数）：
 #   有效窗口 = 窗口 − 20000（输出预留，取模型最大输出与 20000 的较小者）
 #   压缩线   = min(floor(有效窗口 × 百分比 / 100), 有效窗口 − 13000)
 # 没给百分比就压在「有效窗口 − 13000」。百分比是按有效窗口算的，不是按窗口：同一个 90，
 # 1M 上是窗口的 88.2%，256K 上只有 83.1%——各档位不在同一条线上。
-# 用户令（2026-12-06）：所有档位的压缩线都设在窗口的 90%。compact_pct 按窗口把百分比换算
+# 用户令：所有档位的压缩线都设在窗口的 90%。compact_pct 按窗口把百分比换算
 # 回去；256K 及以下的档位被「有效窗口 − 13000」封顶，到不了 90%，给到封顶值。
 # 不走「把窗口报大一点」那条路：那会连带抬高 CLI 的硬阻断线，吃掉它给输出留的余量。
 CLI_OUTPUT_RESERVE = 20000
@@ -381,8 +380,8 @@ def compact_pct(win, base=None):
     try:
         base = float(base) if base is not None and str(base).strip() != "" else float(COMPACT_LINE_PCT)
     except (TypeError, ValueError):
-        base = float(COMPACT_LINE_PCT)        # 线读不懂与没设同路：都按 90 换算（对抗审计 2026-12-06：
-                                               # 原来坏值直接给 90 原样，与「没设」走出两条不同的线）
+        base = float(COMPACT_LINE_PCT)        # 线读不懂与没设同路：都按 90 换算
+                                               # （坏值给 90 原样会与「没设」走出两条不同的线）
     if win <= 0 or not (0 < base < 100):
         return str(COMPACT_LINE_PCT)
     eff = win - CLI_OUTPUT_RESERVE
@@ -401,12 +400,11 @@ WARN_GAP_PCT = 5
 def warn_pct(win, base=None):
     """预警线（窗口的百分比，整数）：八成。压缩线不到八成的档位——小窗口被 Claude Code
     封顶在「窗口 − 33000」，128K 只压在 74.8%——预警线跟着下移到压缩线下方 5 个点，
-    不然用量在预警亮起之前就被自动压缩归零，四条预警一条都不出现（对抗审计
-    2026-12-06）。读不到窗口给 80。
+    不然用量在预警亮起之前就被自动压缩归零，四条预警一条都不出现。读不到窗口给 80。
 
     base 是方案自己设的压缩线（窗口的百分之几，None = 90）：方案把阈值设成 75 时
-    压缩线就在 75%，预警线也得落到 70——收尾审计（2026-12-06）指出对抗审计只修了
-    默认这一档，自定义阈值的会话照样在预警亮起之前被压缩归零。会话列表与 /ctx 把
+    压缩线就在 75%，预警线也得落到 70——自定义阈值的会话同样不能在预警亮起之前
+    被压缩归零。会话列表与 /ctx 把
     这一对数下发给前端（web/js/harness/base.js 的 _hgWarnPct 是同一套规则）。"""
     try:
         win = int(win)

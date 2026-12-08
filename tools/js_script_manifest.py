@@ -89,8 +89,8 @@ def collect():
         (entries if is_module else classics).append(rel)
     on_disk = _on_disk()
 
-    # 空转自检（2026-12-02 对抗审计 P1-2）：web/js 扫空时三份清单都会被写成
-    # 空的且 return 0。扫空必须报错而不是产出空清单。
+    # 空转自检：web/js 扫空时三份清单都会被写成空的且 return 0。
+    # 扫空必须报错而不是产出空清单。
     if len(on_disk) < 20:
         raise SystemExit(
             "web/js 只扫到 %d 个 .js（应 >=20）——路径可能搬走了，"

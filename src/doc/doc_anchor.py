@@ -24,7 +24,7 @@ KIND_PPTX = "pptx"
 KIND_PDF = "pdf"
 KIND_XLSX = "xlsx"
 KIND_IMAGE = "image"
-# 文本类（2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板打不开「特别不应该」；
+# 文本类（用户令：AI 在工具内产出最多的就是 md，面板打不开「特别不应该」；
 # 范围用户拍板 = md + txt + json）。锚点与 docx 的段落同形：p:N = 第 N 块（空行分隔，
 # 过长的块按行再切——切法在前端 doc/view/outline.js 的 splitTextBlocks，两边只共用语法）
 KIND_MD = "md"
@@ -276,7 +276,7 @@ def parse_locator(kind, raw):
         return {"kind": kind, "slides": r}
 
     if kind == KIND_PDF:
-        # a704 评审 P2 / 2026-11-27 用户令：**两种范围写法都收**。
+        # 用户令：**两种范围写法都收**。
         # 标准形态是省略第二个前缀的 `page:2-4`（format_locator 就产出这个），
         # 但 ZCode 有 `page:2-page:4` 的官方用例，AI 照工具名提示写出完整
         # 两段是常见的——旧码不认，AI 定位就整条失败。

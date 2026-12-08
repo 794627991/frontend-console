@@ -1,18 +1,16 @@
 # -*- coding: utf-8 -*-
-"""harness.bridges —— v3.0 重构自 src/claude_harness.py(机械切割,见 tools/_split_gen.py)"""
+"""会话引导词（bridge text）：注入每个会话的引导段（交互提问、变更前确认、
+AI 浏览器、文档边做边看、团队协作、识图、token/语言铁律）与识图引导词指纹。"""
 import hashlib
 import logging
 log = logging.getLogger(__name__)
 from .vision import _vision_load, _model_vision_mode_dual
 
 
-# ---- from claude_harness.py:316 (ask_bridge_text) ----
-
-
 def ask_bridge_text():
     """生成注入每个会话的「交互式提问」引导段。
 
-    v2.17：CLI 在 -p 下没有 AskUserQuestion/ExitPlanMode（模型想调也没这个
+    CLI 在 -p 下没有 AskUserQuestion/ExitPlanMode（模型想调也没这个
     工具），所以「给选项让用户点选」靠我们自建的 MCP 工具 ask_user 实现。
     模型默认不知道它有这个工具，必须显式告诉它——和识图转交同一个理由。
     """
@@ -33,14 +31,12 @@ def ask_bridge_text():
         "  一律且只能用 mcp__harness__ask_user，看见这两个词就想起这条。"
     )
 
-# ---- from claude_harness.py:338 (confirm_bridge_text) ----
-
 
 def confirm_bridge_text():
-    """「变更前确认」权限模式的引导段（v2.20）。
+    """「变更前确认」权限模式的引导段。
 
     headless -p 下没有原生确认通道，实现落在提示层：要求模型在写操作前
-    用 ask_user（v2.17 的 MCP 卡片）征得同意——和 ZCode 同款「变更前确认」。
+    用 ask_user 的 MCP 卡片征得同意——和 ZCode 同款「变更前确认」。
     """
     return (
         "【变更前确认】\n"
@@ -54,7 +50,7 @@ def confirm_bridge_text():
     )
 
 
-# ---- AI 浏览器引导段（2026-12-03 用户令：用法跟着工具走）----
+# ---- AI 浏览器引导段（用户令：用法跟着工具走）----
 
 
 def ai_browser_bridge_text():
@@ -85,7 +81,7 @@ def ai_browser_bridge_text():
         "- 各工具的参数、完整流程与已知限制见技能 fc-ai-browser，第一次用之前先读它。"
     )
 
-# ---- 文档面板引导段（2026-12-04 用户令：边做边看）----
+# ---- 文档面板引导段（用户令：边做边看）----
 
 
 def doc_bridge_text():
@@ -129,14 +125,14 @@ def doc_bridge_text():
         "或脚本里出现过的文件，工具要到这时才认得出来。"
     )
 
-# ---- Agent Teams 协作约定（2026-12-03 用户令：三角色整体换成 Agent Teams）----
+# ---- Agent Teams 协作约定（用户令：协作机制整体换成 Agent Teams）----
 #
 # 两段词，各自注入各自的会话：负责人（Lead）的会话带负责人版，团队成员的会话带
 # 成员版 + 它那个原型的身份说明（team/archetypes.py）。团队工具做会话级开关、
-# 默认开（2026-12-07 用户拍板）——关掉的会话两段都不带。
+# 默认开（用户拍板）——关掉的会话两段都不带。
 #
-# 取代了三角色的引导词：不再有「直改超线必须派审」这类机制强制，改成负责人的
-# 约定——会产生代码改动的任务要配审核任务。这是用户明确要的取舍，不是漏了拦截。
+# 代码改动的审核是负责人的约定、不是机制强制（用户明确要的取舍，不是漏了
+# 拦截）：会产生代码改动的任务要配审核任务。
 
 # 团队事件投递给负责人时用的消息前缀：机器消息，不画用户气泡、不定会话标题
 TEAM_NOTE_PREFIX = "[团队] "
@@ -164,7 +160,7 @@ def team_lead_bridge_text():
         "4. 收：team_wait 的返回里带着有变化的任务和它们的结论、汇报；要全文用 "
         "team_task_get。审核 FAIL 就 team_task_update(action=\"reopen\") 重新打开原任务、"
         "修完再让同一个审核者复审；要成员接着做就 team_send（它保留上下文）。\n"
-        # 审核约定照设计 4.1：建任务的同时建审核任务，说明里写明审什么与 PASS / FAIL
+        # 审核约定：建任务的同时建审核任务，说明里写明审什么与 PASS / FAIL
         "审核约定：会产生代码改动的任务，建它的同时就建一条审核任务（archetype 填 "
         "reviewer，blocked_by 填那个任务，description 写明审什么、按什么标准、"
         "PASS / FAIL 各怎么判）；那个任务完成后派审核者去审（team_spawn 或 team_send），"
@@ -200,10 +196,7 @@ def team_member_bridge_text():
     )
 
 
-# ---- from claude_harness.py:387 (TOKEN_RULES) ----
-
-
-# v2.3.7 全会话铁律（用户定调「浪费 token 极其可耻」）：注入每个会话。
+# 全会话铁律（用户定调「浪费 token 极其可耻」）：注入每个会话。
 TOKEN_RULES = (
     "【铁律：珍惜 token】\n"
     "1. 结论即停：工具返回已足以回答就直接用，禁止重复调用确认。\n"
@@ -212,25 +205,21 @@ TOKEN_RULES = (
     "4. 不重读：上下文已有的信息（自己刚写/刚读）不重新 Read。"
 )
 
-# 2026-12-04 用户令：中文这条内置进工具，凡是工具内打开的会话都遵守——
-# 与用户自定义提示词（已删）无关，代码写死、不经配置。用户是中文母语者，
-# 英文回复/思考等于没回。代码、命令、专有名词保留原文即可。
+# 用户令：中文这条内置进工具，凡是工具内打开的会话都遵守——代码写死、不经
+# 配置。用户是中文母语者，英文回复/思考等于没回。代码、命令、专有名词保留原文即可。
 LANGUAGE_RULES = (
     "【语言铁律】\n"
     "思考过程和回复一律用简体中文。代码、命令、专有名词（如 API 名）可以保留英文原文，"
     "但解释说明必须用中文——用户看不懂英文，英文的思考等于没思考，英文的回复等于没回复。"
 )
 
-# ---- from claude_harness.py:407 (_bridge_fp) ----
-
-
 def _bridge_fp(model, configured=None, team_text=""):
-    """识图引导词指纹（send 前热更检测用）：内容含三态判定结果，代码升级
-    / mm_mcp 名单调整 / vision 开关都会改变指纹。未启用时空串（有→无也
+    """识图引导词指纹（send 前热更检测用）：内容含判定结果，代码升级
+    / vision 开关都会改变指纹。未启用时空串（有→无也
     构成变化，同样触发重启换新）。
-    2026-12-04：LANGUAGE_RULES 也并入——否则升级后本版之前已启动的活会话
-    指纹不变、不触发热更，用户会看到「升级了但老会话还不说中文」。
-    doc_bridge_text 同理并入（新规矩也要让活会话立刻吃到）。
+    LANGUAGE_RULES 与 doc_bridge_text 也并入——不并入的话升级后已启动的
+    活会话指纹不变、不触发热更，新规矩吃不到（用户会看到「升级了但老会话
+    还不说中文」）。
     team_text（Agent Teams）：本会话的团队提示全文（负责人版约定 / 成员版约定 +
     原型身份说明；没开团队给空串）。团队工具与提示词都是进程启动参数，团队开关
     一变、词一变，指纹就变，下一条消息前自动换进程带上新工具与新词。"""
@@ -239,24 +228,21 @@ def _bridge_fp(model, configured=None, team_text=""):
                         + vision_bridge_text(model, configured) + "\x00"
                         + (team_text or "")).encode("utf-8")).hexdigest()
 
-# ---- from claude_harness.py:416 (vision_bridge_text) ----
-
 
 def vision_bridge_text(model=None, configured=None):
     """生成注入每个主会话的识图引导段（识图未启用则空串）。
 
-    这是问题2 的核心：主会话默认不知道自己有识图同伴，必须显式告知——
+    主会话默认不知道自己有识图同伴，必须显式告知——
     告知它 peer 名叫什么、什么时候该转交、怎么转交、怎么收回结论。
-    v2.19：主会话模型本身多模态（_model_is_multimodal）→ 反过来注入
+    主会话模型本身多模态（_model_is_multimodal）→ 反过来注入
     「直接用 Read 读图」，不再转交——通用转交引导会把能看图的会话
     也带去麻烦识图会话（用户实测吐槽）。
-    v2.28：两态——inline 直读 / 其余全部走 MCP 通道（本地 analyze_image
-    全面接管，识图会话与转交引导退役）。
+    两态分类：inline 直读 / 其余全部走 MCP 通道。
     """
     cfg = _vision_load()
     if not cfg["enabled"]:
         return ""
-    # v3.5.128（全审P1）：判定与工具面同源走 dual——live_model 是网关轮转
+    # 判定与工具面同源走 dual——live_model 是网关轮转
     # 别名（重启路径在档），单名判 mcp 会注入「调不存在工具」的引导
     mode = _model_vision_mode_dual(model, configured) if (model or configured) else None
     if mode == "inline":
@@ -279,8 +265,7 @@ def vision_bridge_text(model=None, configured=None):
             "过的 analyze_image 调用记录属于切换前的旧模型时代——那些调用"
             "如今必然失败（未知工具），禁止模仿或尝试；看图一律 Read 直读。"
         )
-    # v2.28：非 inline（含并入的原 None 态）一律走 MCP 通道
-    # v3.5.104（用户拍板方案B）：本地工具升主通道，网关 4_5v 降兜底
+    # 非 inline 一律走 MCP 通道；本地工具是主通道（用户拍板方案B），网关 4_5v 降兜底
     return (
         "【识图说明（MCP 通道）】\n"
             "本会话模型自身看不了图片，但可以调识图 MCP 完成看图，不要转交"

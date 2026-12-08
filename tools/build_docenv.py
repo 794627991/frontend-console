@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""制作文档运行时 docenv/（设计 6.8；用户决策 D08：依赖全部离线预置）。
+"""制作文档运行时 docenv/（用户决策：依赖全部离线预置）。
 
-平时不用任何人手动跑它（2026-11-30 用户令 D29）：源码形态打开工具时会自动
+平时不用任何人手动跑它（用户令）：源码形态打开工具时会自动
 备好（设置页的「制作」通道，src/res_install._build_docenv），打包前也会自动
 备好（src/build._ensure_docenv_for_packaging）。它会联网下载、跑 pip 与 npm——
 能不能由 AI 执行、要满足什么安全前提，见 AGENTS.md 权限铁律。
@@ -18,12 +18,12 @@
 做完自检仍不过（多半是安全软件在隔离刚落位的文件，见 main 末尾的提示）；
 130 = 被中断。
 
-做什么（设计 6.8.4 的五步）。全部先做在旁边的 docenv.new-<进程号>/ 里，自检
+做什么（五步）。全部先做在旁边的 docenv.new-<进程号>/ 里，自检
 通过才换到正式位置；任何一步失败即停，原来的 docenv 原封不动：
   1. 嵌入式 Python 3.12.10：下载，核对大小与 sha256，解到 python/，改
      python312._pth（启用 site，加 Lib\\site-packages）；python.exe 改名为
      fc-python.exe（入口只有这一个名字：docenv\\python 排在 PATH 最前，留着
-     python.exe 会劫持用户自己项目里的裸 python——2026-11-30 用户裁定）
+     python.exe 会劫持用户自己项目里的裸 python——用户裁定）
   2. 26 个 Python 库：借一个完整的 Python 跑 pip，装进 python/Lib/site-packages/
   3. qpdf 12.4.2：下载，核对，解到 qpdf/
   4. 三个 Node 库：npm install 到 node_modules/
@@ -36,10 +36,10 @@
   · npm 留着 package-lock.json
 
 借来的解释器：pip 要在一个完整的 Python 里跑（嵌入式包没有 pip）。优先用 3.12
-的（设计 6.8.4 步骤 2）；找不到就借当前能找到的，让 pip 按 3.12 的标签取
+的；找不到就借当前能找到的，让 pip 按 3.12 的标签取
 预编译包（--python-version 3.12，只下 wheel，不编译）。pip 用 --target 直接
 装进 python/Lib/site-packages：交叉参数（--python-version 这一组）只允许和
---target 一起用，--prefix 不行（2026-11-30 自审 G-1，pip 26.2.1 源码
+--target 一起用，--prefix 不行（pip 26.2.1 源码
 cmdoptions.py 里明写）。
 
 测试身份下（设了 FC_TEST_CHILD 或 FC_STATE_DIR）拒绝制作：它真的会联网。
@@ -69,7 +69,7 @@ PY_EMBED = {
     "url": "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
     "file": "python-3.12.10-embed-amd64.zip",
     "size": 11133606,
-    # python.org 只公布 MD5。2026-11-30 下载后 MD5 与公布值核对一致；SHA256
+    # python.org 只公布 MD5（已与公布值核对一致）；SHA256
     # 是那次下载算出来的，之后一律按它比对（比 MD5 牢靠）
     "md5": "fe8ef205f2e9c3ba44d0cf9954e1abd3",
     "sha256": "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3",
@@ -84,14 +84,14 @@ QPDF = {
     "file": "qpdf-12.4.2-msvc64.zip",
     "urls_env": "FC_DOCENV_QPDF_URLS",  # 候选地址由这个环境变量传进来，见 _download_candidates
     "mirror_key": "qpdf",
-    # 发布页的 qpdf-12.4.2.sha256 里登记的值；大小是 2026-11-30 下载到的
+    # 发布页的 qpdf-12.4.2.sha256 里登记的值
     "sha256": "db87077e683630c1217e0e8f9a20a9749d952ab676e881c3689187763a5de25d",
     "size": 28183147,
     "top": "qpdf-12.4.2-msvc64",
     "license": "share/doc/qpdf/manual-html/license.html",     # Apache-2.0 全文
 }
 
-# 三个 Node 库的版本：2026-11-30 核对的最新发布版，都是 MIT。技能文档按这些写
+# 三个 Node 库的版本（核对时的最新发布版，都是 MIT）。技能文档按这些写
 NODE_PKGS = {"docx": "9.16.2", "pptxgenjs": "4.0.1", "pdf-lib": "1.17.1"}
 
 # 26 个 Python 库：(发行包名, 导入名)。与运行时探针用的同一份清单
@@ -143,7 +143,7 @@ def _replace_wait(src, dst, budget=None, op=None):
 
     Windows 上文件或目录里的文件正被别的进程打开时，改名 / 替换报 WinError 5；刚下载
     完的包、刚解压好的运行时火绒要扫一会儿。裸调一次失败就放弃的话，校验都已经通过的
-    几十 MB 白下了（2026-12-03 全量测试在这一步偶发撞上：测试刚写完的 .part 正被扫）；
+    几十 MB 白下了（偶发撞上过：刚写完的 .part 正被扫描）；
     目录换位同样撞过（offline_assets\\pandoc 挪不开，直接报「挪不开」）。预算内一直
     失败才把错误抛出去。"""
     fn = os.replace if op is None else op
@@ -198,7 +198,7 @@ def _clean_env(extra=None):
     # 换成本脚本自己的：子进程打印中文（路径里有中文）时按 UTF-8 出
     env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
                 "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1"})
-    # pip 的落点只认命令行给的 --target：这几个环境变量会和它冲突（自审 G-14）。
+    # pip 的落点只认命令行给的 --target：这几个环境变量会和它冲突。
     # 刻意不用 --isolated——它连 PIP_INDEX_URL / 配置文件也不认，内网靠它们指
     # 向镜像的机器会直接装不上
     for k in ("PIP_TARGET", "PIP_PREFIX", "PIP_USER"):
@@ -210,10 +210,9 @@ def _clean_env(extra=None):
 
 # 注意：落点一律在函数体里取模块变量，不要写成默认参数——默认参数在定义时就
 # 定死了，测试把模块变量指到别处时它不会跟着走，文件会落到真实的位置上去
-# （2026-11-30 写测试时真的发生过一次）。
 # 单独运行本脚本、没人经环境变量传候选时用的内置国内镜像（与 src/res/mirrors.py 同源——
 # 正式运行时候选由那边按设置页的镜像档位生成，设置页的「制作」与打包前那次都传）。
-# qpdf 那条 2026-12-01 换成 ghproxy.net：原先的 gh-proxy.com 在用户的网络里被上网
+# qpdf 那条走 ghproxy.net：gh-proxy.com 在用户的网络里被上网
 # 行为管理设备做了 HTTPS 解密，Python 校验不过（见 src/res/mirrors.py 的说明）
 _OFFICIAL_BASE = {"python": "https://www.python.org/ftp/python/",
                   "qpdf": "https://github.com/"}
@@ -224,7 +223,7 @@ _RETRY_WAIT = 3          # 第一轮全败后、第二轮之前的等待秒数
 
 def _dl_err(e):
     """下载异常的人话。证书校验没过单列：多半是网络里的上网行为管理设备对这个
-    域名做了 HTTPS 解密（2026-12-01 实测：SANGFOR-AC 签发的证书缺 AKI，OpenSSL 3.5
+    域名做了 HTTPS 解密（实测：SANGFOR-AC 签发的证书缺 AKI，OpenSSL 3.5
     拒绝），不是网络不通——这个源在本网络下换几次都一样。不能靠关证书校验解决。"""
     s = str(getattr(e, "reason", e) or e)
     if "CERTIFICATE_VERIFY_FAILED" in s:
@@ -239,7 +238,7 @@ def _download_candidates(spec):
     1. spec["urls_env"] 指的环境变量（分号分隔）：src/res/res_install.py 按设置页的
        镜像档位生成后传给本脚本（见 res_install.docenv_build_env），用户也可以自己设；
     2. 没设：内置的国内镜像在前、官方兜底。单独运行本脚本时没有档位上下文，按
-       「一定优先国内镜像」走（2026-12-01 用户令；原来是官方在前）；镜像下到的文件
+       「一定优先国内镜像」走（用户令）；镜像下到的文件
        同样要过大小与 sha256，官方恒在列兜底。"""
     cands = [u.strip() for u in (os.environ.get(spec.get("urls_env") or "") or "").split(";")
              if u.strip()]
@@ -258,7 +257,7 @@ def download(spec, cache_dir=None):
     """下载到缓存目录，核对大小与 sha256。返回本地路径。
 
     候选地址见 _download_candidates：一个不行换下一个；一轮全败就隔几秒把所有
-    地址再来一轮（境外直连时通时断——2026-11-30 实测同一个地址连续 5 次全败、
+    地址再来一轮（境外直连时通时断——实测同一个地址连续 5 次全败、
     过一会儿全通）。大小或 sha256 对不上**不换源**、直接报错：换哪个源都该是
     同一个文件。"""
     cache_dir = CACHE if cache_dir is None else cache_dir
@@ -314,7 +313,7 @@ def download(spec, cache_dir=None):
 # ---------------------------------------------------------------------
 
 def fix_pth(text):
-    """python312._pth 的两处改法（设计 6.8.2）：启用 site，加 Lib\\site-packages。
+    """python312._pth 的两处改法：启用 site，加 Lib\\site-packages。
     重复处理结果不变。"""
     lines = text.splitlines()
 
@@ -370,14 +369,14 @@ def step_python(stage):
         text = f.read()
     with open(pth, "w", encoding="utf-8", newline="\n") as f:
         f.write(fix_pth(text))
-    # 入口只有一个名字 fc-python（2026-11-30 用户裁定）：技能脚本按它找工具自带的
-    # 这份 Python（设计 6.8.1）。python.exe 直接改名、不留副本——docenv\python 排在
+    # 入口只有一个名字 fc-python（用户裁定）：技能脚本按它找工具自带的
+    # 这份 Python。python.exe 直接改名、不留副本——docenv\python 排在
     # PATH 最前，只要它还在，裸 python 就会落到嵌入式解释器上，劫持用户自己项目里
     # 的命令（没有 pip、不读 PYTHONPATH、脚本目录不进 sys.path）。曾经还复制过一份
     # python3.exe（上游技能文档写的是 python3），同理不要；技能文档已全部改成 fc-python。
     # pythonw.exe 也改名，别占着裸 pythonw 这个名字。
     # 改名不影响启动：解释器按同目录的 python312.dll 找 python312._pth，与 exe 叫什么
-    # 无关（2026-11-30 实测：换名的副本读的就是同一份 ._pth）。
+    # 无关（实测：换名的副本读的就是同一份 ._pth）。
     for old, new in (("python.exe", "fc-python.exe"), ("pythonw.exe", "fc-pythonw.exe")):
         src = os.path.join(py, old)
         if os.path.isfile(src):
@@ -405,7 +404,7 @@ def requirements_file():
 
 def _version_of(exe):
     """解释器的 (主, 次) 版本和位数；起不来返回 None。-B：探测不该往借来的
-    Python 里写字节码。位数要查（自审 G-14）：32 位的 pip 装不出 64 位的运行时。"""
+    Python 里写字节码。位数要查：32 位的 pip 装不出 64 位的运行时。"""
     try:
         out = _run([exe, "-B", "-c", "import struct, sys; print('%d %d %d' % (sys.version_info[0],"
                    " sys.version_info[1], struct.calcsize('P') * 8))"],
@@ -472,7 +471,7 @@ def find_python(explicit=None):
 def pip_argv(exe, version, target, req):
     """借来的解释器跑 pip 的命令行。target 直接给最终的 site-packages。
 
-    --target 而不是 --prefix（自审 G-1）：借到的不是 3.12 时要加 --python-version
+    --target 而不是 --prefix：借到的不是 3.12 时要加 --python-version
     这一组交叉参数，pip 只允许它们和 --target 一起用，--prefix 一上来就被拒。
     早先不用 --target 是怕它把命令行小工具装进用户目录——pip 26.2.1 上不会
     （先装进临时目录，只把库的内容搬进 target，小工具随临时目录丢弃）。
@@ -489,7 +488,7 @@ def pip_argv(exe, version, target, req):
 def dist_versions(site_packages):
     """site-packages 里每个发行包的版本：读 *.dist-info/METADATA，不靠 pip。
 
-    包名取 METADATA 的 Name:（自审 G-2：原来从目录名里用 `-\\d+(\\.\\d+)*$` 剥
+    包名取 METADATA 的 Name:（从目录名剥版本号不可靠：原来用 `-\\d+(\\.\\d+)*$` 剥
     版本号，`python_dateutil-2.9.0.post0` 这类剥不掉，发行版名字带着版本号，和
     登记的包名对不上，被误判成缺库）。Name: 读不到才退回目录名，按最后一个
     连字符剥——dist-info 的目录名里包名部分不含连字符，版本里也不含。"""
@@ -533,7 +532,7 @@ def step_pip(stage, py_exe, py_ver):
     env = _clean_env()
     say("· 装 Python 库（借 %s，%d.%d）%s …" % (py_exe, py_ver[0], py_ver[1],
                                              "" if is_lock else "，没有 lock，按约束解析"))
-    # 实际用的是哪个源要让人看得见（2026-12-01 用户令「一定优先国内镜像」）：镜像档位
+    # 实际用的是哪个源要让人看得见（用户令「一定优先国内镜像」）：镜像档位
     # 经 PIP_INDEX_URL 传进来，这里没有 --isolated、也没有显式 -i，之前日志里看不出
     say("  pip 源：%s" % _source_of(env, "PIP_INDEX_URL", "pip 自己的默认配置（没有指定镜像）"))
     _run(pip_argv(py_exe, py_ver, site_packages, req), env=env,
@@ -576,7 +575,7 @@ def step_qpdf(stage):
     lic = os.path.join(src, *QPDF["license"].split("/"))
     if not os.path.isfile(lic):
         # 上游换了包的布局、或者这个版本不带许可全文。随包分发必须带许可，
-        # 缺了就是缺了，不能当作没事（自审 G-14：原来抛的是裸 FileNotFoundError）
+        # 缺了就是缺了，不能当作没事（抛裸 FileNotFoundError 会让人摸不着头脑）
         raise Fail("qpdf 包里没有许可文件 %s。随包分发必须带上它：核对新版本的包布局，"
                    "同步改本脚本的 QPDF[\"license\"]" % QPDF["license"])
     shutil.move(lic, os.path.join(q, "LICENSE.html"))
@@ -659,7 +658,7 @@ def probe(env_dir):
     if not os.path.isfile(fc) or not os.path.isfile(qpdf) or not os.path.isdir(nm):
         out["bad"] = ["docenv 不完整：缺 fc-python.exe、qpdf.exe 或 node_modules"]
         return out
-    # 入口目录里不该有裸 Python 入口（入口只留 fc-python.exe，2026-11-30 用户裁定）：
+    # 入口目录里不该有裸 Python 入口（入口只留 fc-python.exe，用户裁定）：
     # 工具运行时会把这种目录整个挡在 AI 会话的 PATH 外。自检判它不过，main() 才会
     # 重做，而不是「输入没变、自检通过」地跳过——那台机器上的 fc-python 永远进不了 PATH
     for _n in ("python.exe", "python3.exe", "pythonw.exe"):
@@ -766,8 +765,8 @@ def replace(stage, target=None):
     """把做好的暂存目录换到正式位置：旧的先改名，新的就位，再删旧的。
     新的就位失败就把旧的搬回去。
 
-    三种收场（自审 G-4：原先「旧的挪开」那一步在 try 之外，失败是裸 OSError；
-    回滚再失败时异常会盖掉原因；而 main 的 finally 还会把刚做好的暂存删掉）：
+    三种收场（「旧的挪开」那一步必须在 try 之内：在之外失败是裸 OSError，
+    回滚再失败时异常会盖掉原因，main 的 finally 还会把刚做好的暂存删掉）：
       · 旧的挪不开（正被占用）：一切未变，抛 Fail；
       · 新的就不了位、旧的搬回去了：原来的没动，抛 Fail，暂存照常清；
       · 新的就不了位、旧的也搬不回来：旧运行时留在 .old-*，刚做好的暂存是
@@ -811,7 +810,7 @@ def leftovers(target=None):
 
 
 def current_inputs(req_sha):
-    # py_libs 也要算进输入（自审 G-11）：清单里加减一个库，docenv 必须重做；
+    # py_libs 也要算进输入：清单里加减一个库，docenv 必须重做；
     # 而用户照说明把生成的 lock 复制进 skills/_shared/ 时 requirements_sha256 会变，
     # 那不该触发全量重做——两者分开记，才分得清是哪种变化
     return {"stamp": STAMP, "python_sha256": PY_EMBED["sha256"], "qpdf_sha256": QPDF["sha256"],
@@ -927,7 +926,7 @@ def main(argv=None):
             if check():
                 return 0
             # 输入没变、自检却不过（文件被安全软件隔离、磁盘上坏了一块）：它就是坏的，
-            # 重做一遍才是幂等（2026-12-01 评审更正——原先直接返回 1，要人加 --force）
+            # 重做一遍才是幂等（直接返回 1 的话要人加 --force）
             say("输入没变，但自检没过——重做一遍")
             redo_for_check = True
         elif mf:
@@ -936,7 +935,7 @@ def main(argv=None):
                 say("制作输入没变，但带了 --force：重做")
             else:
                 say("docenv 已经过期（制作输入变了%s），重做" % ("，且带了 --force" if a.force else ""))
-        # 用户自己的 docenv/（没有本脚本的来历标记）在这里就拒绝（自审 G-4：原来
+        # 用户自己的 docenv/（没有本脚本的来历标记）在这里就拒绝（放过的话
         # 要等下载、pip、npm 全做完才在 replace 里拒绝，白跑十几分钟几百 MB）
         assert_replaceable()
         py_exe, py_ver, notes = find_python(a.python)
@@ -965,7 +964,7 @@ def main(argv=None):
             say("上次中断留下的 %s 可以手动删除" % p)
         if redo_for_check and not check():
             # 因为自检不过才重做的，做完再验一次。仍然不过，多半是安全软件在隔离刚落位
-            # 的文件（2026-12-01 对抗审）：那样每回打包都先白跑十几分钟、最后还是出不了
+            # 的文件：那样每回打包都先白跑十几分钟、最后还是出不了
             # 包，却没有一句提示往那边查。独立退出码，让调用方与「没做成」区分开
             say("")
             say("重做完了，自检仍然不过（退出码 3）。多半是安全软件在隔离刚落位的文件：")

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """内置截图+标注（Electron 壳形态）。
 
-架构（Snipaste 形态，2026-11-22 换壳 P4）：
+架构（Snipaste 形态）：
 - 触发（📷 按钮/全局热键）→ 主进程 spawn DPI 子进程抓屏（--snip-grab，
   物理像素落 BMP）→ SSE 广播 snip_open → Electron 壳建无边框置顶覆盖窗
 - 覆层页面 web/screenshot.html + vendor js-web-screen-shot（MIT）框选/标注，

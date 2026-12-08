@@ -43,7 +43,7 @@ def _save_tree_roots(roots):
 
 
 def _project_roots():
-    """已打开的 Claude 会话工程目录（v4.0.1）。
+    """已打开的 Claude 会话工程目录。
 
     用户拍板「已打开的工程，不用必须在文件树打开，只要打开了就可以显示
     git」——版本面板/工作区能看到的工程，不止文件树登记的根。数据源取
@@ -66,9 +66,9 @@ def _project_roots():
 
 
 def _root_prefix(root):
-    """a252（a249/a250复审F2）：根前缀归一——abspath('C:\\') 保留尾分隔符，
-    再拼 os.sep 会得 'C:\\\\' 双分隔符，盘根登记后所有子路径判定恒败。
-    盘根不再拼；普通根/UNC 根拼一个。"""
+    """根前缀归一：盘根（abspath('C:\\') 这类）自带尾分隔符，再拼 os.sep
+    会得 'C:\\\\' 双分隔符，所有子路径判定恒败——盘根不再拼；
+    普通根/UNC 根拼一个。"""
     r = root if root.endswith(os.sep) else root + os.sep
     return r
 
@@ -85,19 +85,18 @@ def _under_roots(path):
 
 
 def _under_roots_real(path):
-    """a242（用户实锤：NFS 网络盘打不开）：网络映射盘（盘符形态）的 realpath
-    会解析成 UNC 形态（反斜杠 server 形态），与登记的字面根比对恒失败——
-    a234 的单侧 realpath 检查把全部网络盘目录展开/操作误杀为「指向根外的
-    链接」。修法：根与目标双侧 realpath 后比对；junction 逃逸语义不变
-    （真指根外时目标的 real 不落在任何根的 real 之下）。
-    a252：前缀经 _root_prefix 归一（盘根 realpath 自带尾分隔符）。"""
+    """真实路径门卫（junction/网络盘不误杀）。网络映射盘（盘符形态）的
+    realpath 会解析成 UNC 形态，与登记的字面根单侧比对恒失败——全部网络盘
+    目录会被误杀为「指向根外的链接」。故根与目标双侧 realpath 后比对；
+    junction 逃逸语义不变（真指根外时目标的 real 不落在任何根的 real 之下）。
+    前缀经 _root_prefix 归一（盘根 realpath 自带尾分隔符）。"""
     try:
         rp = os.path.realpath(str(path))
     except Exception:
         return None
     for root in _tree_roots():
         rr = _resolve_real(root)
-        rrf = rr.replace(os.sep, "/")               # 前斜杠形态（a242 兼容分支）
+        rrf = rr.replace(os.sep, "/")               # 前斜杠形态兜底（网络盘路径的另一种写法）
         rrf = rrf if rrf.endswith("/") else rrf + "/"
         if rp == rr or rp.startswith(_root_prefix(rr)) or rp.startswith(rrf):
             return rp
@@ -116,7 +115,7 @@ def _under_roots_or_projects(path):
         return None
     p = os.path.abspath(str(path).strip().strip('"').strip("'"))
     for root in _project_roots():
-        if p == root or p.startswith(_root_prefix(root)):   # a252：盘根尾分隔符归一
+        if p == root or p.startswith(_root_prefix(root)):   # 盘根尾分隔符归一
             return p
     return None
 
@@ -162,13 +161,13 @@ def tree_add_root():
     p = os.path.abspath(str(data.get("path") or "").strip().strip('"').strip("'"))
     if not os.path.isdir(p):
         return jsonify({"ok": False, "err": "目录不存在"}), 400
-    # a249（用户定规·最后通牒）：路径位置黑名单整体拆除——权限所有者的访问
-    # 权由操作系统管，工具层面零限制（盘根/Windows/Program Files/管理共享
-    # 均可登记，a234 的"安全限制"口径作废）。剩余校验只有存在性与嵌套去重
+    # 路径位置黑名单整体拆除（用户定规）：访问权由操作系统管，工具层面
+    # 零限制——盘根/Windows/Program Files/管理共享均可登记。剩余校验只有
+    # 存在性与嵌套去重
     roots = _tree_roots()
-    # 对抗审 a206C P3：嵌套根拒绝——D:\work 与 D:\work\sub 同时登记会使
-    # 同一 path 双行渲染（open/cache/idx 按 path 共享，两处同开同拉、
-    # 对焦恒跳靠后行）。精确重复上面已挡，这里挡父子包含（双向）
+    # 嵌套根拒绝——D:\work 与 D:\work\sub 同时登记会使同一 path 双行渲染
+    # （open/cache/idx 按 path 共享，两处同开同拉、对焦恒跳靠后行）。
+    # 精确重复上面已挡，这里挡父子包含（双向）
     def _nested(a, b):
         try:
             return os.path.commonpath([a, b]) in (a, b) and a != b
@@ -192,7 +191,7 @@ def tree_remove_root():
     data = request.get_json(force=True, silent=True) or {}
     _raw = str(data.get("path") or "").strip().strip('"').strip("'")
     if not _raw:
-        return jsonify({"ok": False, "err": "缺少 path 参数"}), 400   # a234: 空 body 曾误删主根
+        return jsonify({"ok": False, "err": "缺少 path 参数"}), 400   # 空 body 会把全部根删空
     p = os.path.abspath(_raw)
     roots = [r for r in _tree_roots() if r != p]
     _save_tree_roots(roots)
@@ -209,7 +208,7 @@ def tree_list():
         return jsonify({"ok": False, "err": "路径不在文件树根目录内"}), 400
     if not os.path.isdir(p):
         return jsonify({"ok": False, "err": "目录不存在或已移除"}), 400
-    if not _under_roots_real(p):   # a234 junction 拒；a242 双侧归一（网络盘 realpath 变形态误杀）
+    if not _under_roots_real(p):   # 拒指向根外的链接；网络盘双侧归一（单侧比对误杀）
         return jsonify({"ok": False, "err": "路径包含指向根外的链接"}), 400
     entries, err = _list_dir(p, bool(data.get("hidden")))
     if entries is None:
@@ -219,7 +218,7 @@ def tree_list():
 
 
 # ============================================================
-# a209批2：文件操作（对标 VSCode Explorer 右键全家桶）
+# 文件操作（对标 VSCode Explorer 右键全家桶）
 # 单端点多操作，全部过 _under_roots 门卫（白名单语义不变）；
 # delete 走系统回收站（SHFileOperationW + FOF_ALLOWUNDO，可恢复，
 # 零新依赖纯 ctypes）；根目录本体不可删（只可 remove_root）。
@@ -241,7 +240,7 @@ def _recycle_to_trash(path):
     op.hwnd = None
     op.wFunc = 3                    # FO_DELETE
     op.pFrom = str(path) + "\0\0"  # pFrom 需双 NUL 结尾（ctypes c_wchar_p 只补一个）
-    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400   # ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI（a213 审计 P3：失败不弹系统框阻塞请求线程）
+    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400   # ALLOWUNDO|NOCONFIRMATION|SILENT|NOERRORUI（失败不弹系统框阻塞请求线程）
     try:
         rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     except Exception as e:
@@ -254,8 +253,8 @@ def _recycle_to_trash(path):
 
 
 def _is_reparse(path):
-    """junction/符号链接检测（a234 黑盒穿透修复）：根内 junction 指向根外时，
-    fileops 全部 op 曾能穿过它读/写/删根外文件（mklink /J 实测穿透）。"""
+    """junction/符号链接检测：根内 junction 可指向根外，不挡的话 fileops
+    会穿过它读/写/删根外文件（mklink /J 实测可穿透）。"""
     try:
         import ctypes
         from ctypes import wintypes
@@ -281,14 +280,14 @@ def _guard_ops_path(path):
     if "\x00" in p or len(p) > 1024:
         return None, "参数无效"
     from src.app_state import reject_win_devpath
-    if reject_win_devpath(p):   # a239：CON/COM1 等传给 open/makedirs 永久阻塞 worker 线程
+    if reject_win_devpath(p):   # CON/COM1 等传给 open/makedirs 会永久阻塞 worker 线程
         return None, "路径包含 Windows 保留设备名，禁止操作"
     fp = _under_roots(p)
     if not fp:
         return None, None   # 白名单拒绝——由调用方返回 404/400
     real = _resolve_real(fp)
     # 真实路径也必须在根内（junction 指根外→real 在根外→拒）；
-    # a242 双侧归一（网络盘盘符/UNC 两形态等价）
+    # 双侧归一（网络盘盘符/UNC 两形态等价）
     if not _under_roots_real(fp):
         return None, "路径包含指向根外的链接（junction/symlink），禁止操作"
     return fp, None
@@ -325,8 +324,8 @@ def tree_fileops():
             if not base:
                 return jsonify({"ok": False, "err": "目录不在已登记根内"}), 400
             name = str(data.get("name") or "").strip()
-            # a213 审计 P3：冒号一并拒——'d:foo' 会被 os.path.join 丢弃 base
-            # 跨盘建文件（实测穿越白名单）；a239：设备名拒（touch 一个 CON 会挂死线程）
+            # 冒号一并拒：'d:foo' 经 os.path.join 会丢掉 base，跨盘建文件
+            # （实测穿越白名单）；设备名拒：touch 一个 CON 会挂死线程
             from src.app_state import reject_win_devpath
             if not base or not name or "/" in name or os.sep in name or ":" in name \
                     or reject_win_devpath(os.path.join(base, name)):
@@ -343,7 +342,7 @@ def tree_fileops():
             if not fp:
                 return jsonify({"ok": False, "err": "路径不在已登记根内"}), 404
             name = str(data.get("name") or "").strip()
-            # 复审 F7：rename 的新名同样过设备名检查（touch 已过，此处漏）
+            # rename 的新名同样过设备名检查
             from src.app_state import reject_win_devpath as _rwd
             if not fp or not name or "/" in name or os.sep in name or ":" in name or name in (".", "..")                     or _rwd(os.path.join(os.path.dirname(fp), name)):
                 return jsonify({"ok": False, "err": "参数无效"}), 400
@@ -366,8 +365,8 @@ def tree_fileops():
             if gerr2: return jsonify({"ok": False, "err": gerr2}), 400
             if not fp or not d or not os.path.exists(fp):
                 return jsonify({"ok": False, "err": "参数无效或原路径不存在"}), 400
-            # a213 审计 P2：自嵌递归防护（src 是 dst 祖先 → copytree 自我
-            # 递归炸 500 + 493 层垃圾——实测复现）
+            # 自嵌递归防护（src 是 dst 祖先 → copytree 自我递归炸 500 +
+            # 493 层垃圾——实测复现）
             try:
                 if os.path.commonpath([fp, d]) == os.path.abspath(fp):
                     return jsonify({"ok": False, "err": "不能把目录复制到自身内部"}), 400
@@ -389,10 +388,9 @@ def tree_fileops():
                 return jsonify({"ok": False, "err": "路径不存在"}), 404
             if not os.path.exists(fp):
                 return jsonify({"ok": False, "err": "路径不存在"}), 404
-            # a249（用户定规）：网络路径（UNC/映射盘）删除放行——权限所有者的
-            # 文件操作工具层面零限制。如实语义：SHFileOperation+ALLOWUNDO 对
-            # 网络路径=永久删（不经回收站），前端确认弹窗已按网络路径提示
-            # 不可恢复（a231 的"一律拒绝引导资源管理器"口径作废）
+            # 网络路径（UNC/映射盘）删除放行（用户定规）：权限归操作系统管，
+            # 工具层面零限制。语义如实：SHFileOperation+ALLOWUNDO 对网络
+            # 路径=永久删（不经回收站），前端确认弹窗已按网络路径提示不可恢复
             if fp in _tree_roots():
                 return jsonify({"ok": False, "err": "根目录请点根行 ✕ 移除（不删磁盘文件）"}), 400
             ok, err = _recycle_to_trash(fp)
@@ -400,7 +398,7 @@ def tree_fileops():
                 return jsonify({"ok": False, "err": err}), 500
             return jsonify({"ok": True, "parent": _parent_dir(fp), "deleted": fp})
         return jsonify({"ok": False, "err": "未知操作 %r" % op}), 400
-    except (OSError, RecursionError, ValueError) as e:   # a235: 4096 段路径 makedirs 递归爆（原只捕 OSError→HTML 500）
+    except (OSError, RecursionError, ValueError) as e:   # 超长路径 makedirs 递归爆 RecursionError，只捕 OSError 会变 HTML 500
         return jsonify({"ok": False, "err": str(e)}), 500
 
 

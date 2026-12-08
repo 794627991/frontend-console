@@ -1,18 +1,16 @@
 ﻿# -*- coding: utf-8 -*-
-"""Claude Proxy 合入模块（原 D:/AI/proxy 独立工具，tkinter 版去 GUI 平移）。
+"""重试代理与 billion-context 压缩层（bili）的宿主。
 
-链路：Claude Code → 18788(billion-context 压缩，/bili/ URL 前缀代理) → 37349(重试代理) → 上游网关
-（a201 前：8787 headroom 压缩，已退役——用户拍板"headroom 实际根本不用了，直接顶掉"）
+链路：Claude Code → 18788（billion-context 压缩，/bili/ URL 前缀代理）→ 37349（重试代理）→ 上游网关
+链路里没有 headroom 压缩层，别加回（用户拍板「headroom 实际根本不用了，直接顶掉」）。
 
-组件（全部从 claude_proxy_gui_headroom.pyw 平移，去 tkinter）：
-- BaseUrlManager     读写 ~/.claude/settings*.json 的 ANTHROPIC_BASE_URL（原子写原样保留）
+组件：
+- BaseUrlManager     读写 ~/.claude/settings*.json 的 ANTHROPIC_BASE_URL（原子写）
 - ProxyController    重试代理生命周期（core.create_server + daemon 线程）
-- BiliController billion-context 压缩层子进程托管（18788；a201 前为 headroom 8787）
-- （本模块只管重试代理与压缩层）
-- proxy_bp           Flask 蓝图：/api/proxy/* 给前端面板
-- 状态/操作供 Electron 托盘菜单直接 fetch（旧自绘托盘菜单已随 P4 退役）
+- BiliController     billion-context 压缩层子进程托管（18788）
+- proxy_bp           Flask 蓝图：/api/proxy/* 给前端面板；状态/操作也供 Electron 托盘菜单直接 fetch
 
-退出三件套（必须完整，生产验证过的保命逻辑）：
+退出三件套（保命逻辑，缺一不可）：
 - 退出回滚 base_url（autoswitched 标记，只有工具自己改写过才回滚）
 - atexit 兜底回滚（Ctrl-C/kill 等 _quit 没走的路径）
 - 启动自愈（上次强杀后 base_url 卡代理地址 → 切回直连）
@@ -39,7 +37,7 @@ log = logging.getLogger("claude_proxy")
 
 
 def _notify_mirror(name):
-    """a602：数据目录下的凭据/状态小文件落盘后通知 home 镜像（触发式）。"""
+    """数据目录下的凭据/状态小文件落盘后通知 home 镜像（触发式）。"""
     try:
         import src.app_state as _st
         _st.notify_user_file_written(name)
@@ -48,31 +46,26 @@ def _notify_mirror(name):
 
 
 def _replace_retry(src, dst):
-    """换名带重试（a602 起就有；原先失败后还会裸调 os.replace 再试一次）。备份镜像
-    读文件、安全软件扫描刚写完的 tmp，都会让 os.replace 短暂报 WinError 5——委托
-    app_state.replace_retry 的带上界模式。写的是 settings.json 这类配置，丢一次就是
-    旧配置 / 半截文件。"""
+    """换名带重试。备份镜像读文件、安全软件扫描刚写完的 tmp，都会让 os.replace
+    短暂报 WinError 5——委托 app_state.replace_retry 的带上界模式。写的是
+    settings.json 这类配置，丢一次就是旧配置 / 半截文件。"""
     import src.app_state as _st
     _st.replace_retry(src, dst, budget=_st.REPLACE_WAIT)
 
-# ---- 常量（GUI:73-233 平移）----
-# v2.26 去写死：直连地址/转发上游不再是常量——真源是用户 API 配置的 BASE_URL
+# ---- 常量 ----
+# 直连地址/转发上游不是常量——真源是用户 API 配置的 BASE_URL
 # （settings.json env.ANTHROPIC_BASE_URL 的非代理值）。切代理前记忆并持久化到
 # proxy_state.json，停止/退出/启动自愈恢复记忆值；代理入口 = 本地端口 + 直连
 # 地址的路径（转发路径原样透传，只换 host:port，两边天然对齐）。
 # _default_direct_url() 仅在记忆与当前值都拿不到时兜底。
-# v4.0.0-a201：压缩层换代——headroom（headroom-ai，8787）退役，换
-# billion-context（bili，模型驱动分层压缩，https://github.com/ranxianglei/
-# billion-context，MIT+署名条款：产品须可见标注）。链路不变思路：
-# Claude Code → bili(18788，/bili/ URL 前缀代理) → 37349(重试代理) → 上游网关。
-# base_url = PROXY_URL（bili 入口+/bili/+retry 绝对 URL——bili 是 URL 前缀
-# 模式，上游编在地址里，不经环境变量）
+# 压缩层是 billion-context（bili，模型驱动分层压缩，https://github.com/ranxianglei/
+# billion-context，MIT+署名条款：产品须可见标注）。bili 是 URL 前缀模式：
+# 上游编在 /bili/<upstream> 地址里，不经环境变量。
 def _bili_url():
-    """bili 入口 base_url：/bili/ 前缀 + 重试代理【完整地址含网关路径】。
-    对抗审 a206A P0 实锤（echo 探针实证）：bili 对 /bili/<upstream> 之后
-    的路径逐字透传不补前缀——原常量裸写 37349 丢了 /v3/anthropic/model，
-    CC 请求会打到网关的 HTML 页（API 全量不可用）。且上游随方案切换可
-    变，必须函数化（_retry_url 运行时求值），不能是模块级常量"""
+    """bili 入口 base_url：/bili/ 前缀 + 重试代理完整地址（含网关路径）。
+    bili 对 /bili/<upstream> 之后的路径逐字透传不补前缀——地址里丢了网关
+    路径，CC 请求会打到网关的 HTML 页（API 全量不可用）。上游随方案切换
+    可变，必须函数化（_retry_url 运行时求值），不能是模块级常量。"""
     return "http://127.0.0.1:%d/bili/%s" % (BILI_PORT, _retry_url())
 
 
@@ -89,19 +82,19 @@ LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 37349
 
 BILI_PORT = 18788
-# 外联铁闸（内网部署）：bili 默认每 3 分钟查 npm 自动更新 + advisory 轮询
+# 外联铁闸：bili 默认每 3 分钟查 npm 自动更新 + advisory 轮询
 # （命中缺陷版本会强制安装）——环境变量注入硬关，只跑锁定安装版
 BILI_ENV_LOCKDOWN = {"ACP_AUTO_UPDATE": "0", "BILI_ADVISORY_CHECK": "0",
-                      "BILI_RELEASE_NOTES_CHECK": "0"}   # 第三轮询器（对抗审 a206A 补）
+                      "BILI_RELEASE_NOTES_CHECK": "0"}   # 三个轮询一并硬关
 BILI_READY_TIMEOUT = 90
 
-# 模式：on/off 两档（headroom 的 full/light 档随其退役——bili 阈值体系
-# 用默认值：50K 增长软提醒 / 75% 强制压缩 / 95% 紧急截断工具输出）
+# 模式：on/off 两档。压缩阈值用 bili 默认值：50K 增长软提醒 / 75% 强制压缩 /
+# 95% 紧急截断工具输出
 BILI_MODES = {
     "on":  {"label": "开启压缩（billion-context 分层压缩）", "env": {}},
     "off": {"label": "关闭压缩（bili 不启动）", "env": None},
 }
-# headroom 时代旧模式文件的迁移映射（full/light→on；旧文件读到即迁移）
+# 旧模式文件（full/light 档）的迁移映射：旧文件读到即迁移成 on
 _BILI_MODE_FROM_HR = {"full": "on", "light": "on", "off": "off"}
 
 CLAUDE_DIR = os.path.join(os.path.expanduser("~"), ".claude")
@@ -113,7 +106,7 @@ CLAUDE_SETTINGS_PATHS = (
 )
 
 try:
-    from PIL import Image, ImageDraw, ImageFont   # 托盘图标绘制（原生 Win32 托盘不吃 PIL，仅保留其他用途）
+    from PIL import Image, ImageDraw, ImageFont   # 可选：个别绘图用途，装不上不影响主流程
 except Exception:
     pass
 
@@ -135,7 +128,7 @@ def _fnum(n):
     return "%.1f" % n
 
 
-# ---- BaseUrlManager（GUI:330-396 原样，纯文件操作零 GUI）---------------
+# ---- BaseUrlManager -----------------------------------------------------
 class BaseUrlManager:
     """读写 ~/.claude/settings*.json 的 env.ANTHROPIC_BASE_URL。
     只动 ANTHROPIC_BASE_URL 一个字段，其余一概不碰。
@@ -158,10 +151,10 @@ class BaseUrlManager:
 
     def apply(self, target):
         changed, skipped = [], []
-        # a238 P2-1（第5轮A3）：apply 全程持 switch_lock（RLock，re_point 重入
-        # 安全）——「读文件→改字段→整份 os.replace」与 claude_profiles_apply 的
-        # 整份写回交错时，基于旧内容合并的 JSON 会把新方案的 token/模型映射
-        # 静默顶回旧值（六处调用点单独加锁不如这一处收口）
+        # apply 全程持 switch_lock（RLock，re_point 重入安全）：与
+        # claude_profiles_apply 的整份写回交错时，基于旧内容合并的 JSON 会把
+        # 新方案的 token/模型映射静默顶回旧值。所有调用点都在这一处加锁，
+        # 不各自加。
         with _switch_lock:
             for path in CLAUDE_SETTINGS_PATHS:
                 if not os.path.exists(path):
@@ -175,9 +168,8 @@ class BaseUrlManager:
                 env = d.get("env")
                 old = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
                 if old == target:
-                    # 对抗审 a206A P2：base_url 已就位仍要校正 DISABLE_AUTO_
-                    # COMPACT（外部工具/手改 settings 丢键时自愈）——原样 continue
-                    # 会把缺键永远留在那
+                    # base_url 已就位仍要校正 DISABLE_AUTO_COMPACT（外部工具/
+                    # 手改 settings 丢键时自愈）——原样 continue 会把缺键永远留在那
                     if isinstance(env, dict):
                         want = "/bili/" in target
                         has = env.get("DISABLE_AUTO_COMPACT") == "1"
@@ -197,7 +189,7 @@ class BaseUrlManager:
                     skipped.append(os.path.basename(path))
                     continue
                 d.setdefault("env", {})["ANTHROPIC_BASE_URL"] = target
-                # bili 独占压缩联动（a201）：base_url 指向 bili（/bili/ 前缀）时写
+                # bili 独占压缩联动：base_url 指向 bili（/bili/ 前缀）时写
                 # DISABLE_AUTO_COMPACT=1 关掉 Claude Code 自带自动压缩（bili 分层
                 # 压缩接管，两者叠加会互相打断前缀缓存）；切走（off/直连/回滚）
                 # 自动移除——所有切换路径（start/stop/mode/自愈）都过 apply，单点收口
@@ -205,8 +197,8 @@ class BaseUrlManager:
                     d["env"]["DISABLE_AUTO_COMPACT"] = "1"
                 else:
                     d["env"].pop("DISABLE_AUTO_COMPACT", None)
-                # P1-7（a116）：tmp 名进程+线程唯一——跨进程并发写同一配置
-                # 文件时共用 path+".tmp" 会互相覆盖成半截 JSON
+                # tmp 名带进程+线程号：跨进程并发写同一配置文件时，
+                # 共用 path+".tmp" 会互相覆盖成半截 JSON
                 tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
                 for attempt in range(3):
                     try:
@@ -229,11 +221,10 @@ class BaseUrlManager:
         return changed, skipped
 
 
-# ---- 直连地址：记忆 / 求值（v2.26 去写死核心）---------------------------
+# ---- 直连地址：记忆 / 求值 ----------------------------------------------
 PROXY_STATE_PATH = os.path.join(DATA_DIR, "proxy_state.json")
-# 对抗审 a206A P2：8787 保留识别（headroom 时代残留的 base_url 需被
-# 自愈/回滚清理，且防 _direct_url 把死 8787 当直连真源毒化记忆）——
-# 只作识别，不再监听
+# 8787 只保留识别：旧压缩层（headroom）残留的 base_url 需被自愈/回滚清理，
+# 且防 _direct_url 把死 8787 当直连真源毒化记忆。只作识别，不再监听
 _OWN_PROXY_HOSTS = ("127.0.0.1", "localhost")
 _OWN_PROXY_PORTS = (37349, 18788, 8787)
 
@@ -242,7 +233,7 @@ def _is_own_proxy_url(url):
     """base_url 是否指向自家代理入口（37349 重试代理 / 18788 bili / 8787 旧 headroom）。
     按主机 + 端口判，不按字符串前缀：前缀匹配认不出用户手写的 localhost 地址（它会被
     当成直连真源记住，停代理后恢复到一个死入口），又会把 373490 这种只是开头相同的
-    端口误认成自家的（收尾审计 2026-12-06）。与 harness/launch_cfg._is_own_proxy
+    端口误认成自家的。与 harness/launch_cfg._is_own_proxy
     同口径（tests/test_proxy_route.py 钉着两边一致）。"""
     try:
         u = urlsplit(str(url or ""))
@@ -275,9 +266,9 @@ _state_lock = threading.RLock()   # proxy_state.json 的读-改-写串行（见 
 def _write_proxy_state(**fields):
     """往 proxy_state.json 并入几个键（其余键原样保留），原子写。
     这个文件存三样：直连地址的记忆、按方案路由的入口令牌、用户手动停过代理的标记。
-    原先记忆一次直连就整份覆盖成 {"direct_url": …}——那样每切一次代理，令牌就被抹掉，
-    所有会话手里的入口令牌随之失效。读不出来（半截 / 被占用）当空文件：这里只是状态
-    记忆，不是配置。读-改-写整段持锁（对抗审计 2026-12-06 NET-P3）：两个线程同时并入
+    记忆直连必须只并入不覆盖：整份覆盖成 {"direct_url": …} 会把入口令牌抹掉，
+    所有会话手里的入口令牌随之失效。读不出来（半截 / 被占用）当空文件：这里只是
+    状态记忆，不是配置。读-改-写整段持锁：两个线程同时并入
     不同的键，后写的会拿它读到的旧快照把先写的那个键盖掉。"""
     with _state_lock:
         try:
@@ -361,7 +352,7 @@ def _upstream_of(url):
     return sp.hostname or urlsplit(_default_direct_url()).hostname, port, scheme
 
 
-# ---- ProxyController（GUI:400-464 平移，本来就纯线程零 tkinter）---------
+# ---- ProxyController ----------------------------------------------------
 class ProxyController:
     def __init__(self):
         self.server = None
@@ -391,8 +382,8 @@ class ProxyController:
 
     @property
     def running(self):
-        # 三件套判活：stop() 会整套清空，半残状态只可能来自旧版本/异常路径，
-        # 任一缺失都按未启动算（此前 stop_event=None 时这里直接 AttributeError）
+        # 三件套判活：stop() 会整套清空，半残状态只可能来自异常路径，
+        # 任一缺失都按未启动算
         return (self.server is not None and self.stop_event is not None
                 and not self.stop_event.is_set())
 
@@ -421,8 +412,8 @@ class ProxyController:
     def stop(self):
         with self._lock:
             srv, ev = self.server, self.stop_event
-            # 三件套一起清（此前漏了 stats：停止后 snapshot() 仍拿旧快照，
-            # 面板假 HEALTHY/假运行，状态机与 start_proxy 的判定对不上）
+            # 三件套一起清：漏了 stats 的话停止后 snapshot() 仍拿旧快照，
+            # 面板假 HEALTHY/假运行，状态机与 start_proxy 的判定对不上
             self.server = None
             self.stats = None
             self.stop_event = None
@@ -438,7 +429,7 @@ class ProxyController:
         return self.stats.snapshot(history_limit=500)
 
 
-# ---- 压缩模式持久化（GUI:468-529 原样）--------------------------------
+# ---- 压缩模式持久化 ----------------------------------------------------
 def load_bili_mode():
     try:
         with open(BILI_MODE_PATH, encoding="utf-8") as f:
@@ -448,8 +439,8 @@ def load_bili_mode():
             return mode
     except (ValueError, OSError):
         pass
-    # headroom 旧模式文件迁移（full/light→on）：读到即落盘新文件（对抗审
-    # a206A：原注释称"转存"实际从不落盘——旧文件被清理后迁移来源消失）
+    # 旧模式文件迁移（full/light→on）：读到即落盘新文件——旧文件随时可能
+    # 被清理，迁移来源一消失就永远迁不了
     try:
         with open(_HR_MODE_PATH_LEGACY, encoding="utf-8") as f:
             old_mode = (json.load(f) or {}).get("mode")
@@ -478,8 +469,8 @@ _mode_lock = threading.RLock()     # bili_mode.json 的读-改-写串行（见 _
 
 def _write_mode_file(updates):
     """压缩模式 / CCR / 自启偏好并几个键进 bili_mode.json（其余键原样保留）。
-    读-改-写整段持锁（收尾审计 2026-12-06）：与状态文件是同一个毛病——启动代理时写
-    自启偏好，与压缩模式那边写 mode 并发，后写的拿旧快照把先写的键盖掉。"""
+    读-改-写整段持锁：启动代理时写自启偏好与压缩模式那边写 mode 并发时，
+    后写的拿旧快照把先写的键盖掉。"""
     with _mode_lock:
         d = {}
         try:
@@ -515,8 +506,8 @@ def save_ccr(enabled):
 
 
 def load_proxy_autostart():
-    """a251（用户需求：开启后保存开启状态）：上次代理在跑（记忆 autostart）
-    → 本次工具启动自动拉起。与压缩模式同居 BILI_MODE_PATH 一个文件。"""
+    """上次代理在跑（记忆 autostart）→ 本次工具启动自动拉起
+    （用户拍板「开启后保存开启状态」）。与压缩模式同居 BILI_MODE_PATH 一个文件。"""
     try:
         with open(BILI_MODE_PATH, encoding="utf-8") as f:
             return bool(json.load(f).get("autostart"))
@@ -531,14 +522,13 @@ def set_proxy_autostart(on):
         log.warning("保存代理自启状态失败: %s", e)
 
 
-# ---- bili 定位（a201 内置方案：offline_runtime/bili 优先，系统兜底）----
+# ---- bili 定位：内置（offline_runtime/bili）优先，系统兜底 ----
 # 内置（.fcpk 资源包 kind=bili 释放）：node.exe 便携运行时 + node_modules/
-# billion-context 完整依赖树——内网零外联零安装。系统兜底（开发机）：
+# billion-context 完整依赖树——零外联零安装。系统兜底（开发机）：
 # PATH node ≥22 + npm 全局包。BILI_NODE/BILI_ENTRY 是启动二元组（路径或
 # None），BILI_ERR 为不可用原因（前端展示装机指引）。
-# 对抗审 a205R 实锤：释放落点权威是 res_boot.app_dir()（与 res_install.
-# runtime_root 同源）——原写 DATA_DIR/../ 在 frozen 布局下错位，内置检测
-# 永远落空。延迟 import 防循环（res_boot 仅标准库）
+# 释放落点权威是 res_boot.app_dir()（与 res_install.runtime_root 同源）——
+# 自拼相对路径在 frozen 布局下会错位，内置检测永远落空
 def _bili_runtime_dir():
     # 跨进程按需导入：res 是主进程域，worker 这边直接 import（两张能力表按进程隔离，
     # 查不到）。res 域不在时内置 bili 无从定位，返回空串 = 「没有内置运行时」
@@ -551,8 +541,8 @@ BILI_RUNTIME = _bili_runtime_dir()
 
 def _detect_bili_cmd():
     import shutil, subprocess
-    # 1. 内置运行时（.biliok 标记 + 关键文件齐全才算数——半装不认）
-    # a336R（第7轮 P1-4）：判据抽到 res_boot.bili_ok，三处共用一份
+    # 1. 内置运行时（.biliok 标记 + 关键文件齐全才算数——半装不认）。
+    #    判据是 res_boot.bili_ok，三处共用一份
     try:
         from src.res.res_boot import bili_ok
     except ImportError:
@@ -600,17 +590,17 @@ BILI_NODE, BILI_ENTRY, BILI_ERR = _detect_bili_cmd()
 
 
 def bili_reprobe():
-    """重探 bili 可用性（res_install 装完资源包即调——模块级三元组是一次性
-    赋值，不重探则装完仍显示"未安装"需重启工具，对抗审 a206B P2）"""
+    """重探 bili 可用性（res_install 装完资源包即调）：模块级三元组是一次性
+    赋值，不重探则装完仍显示"未安装"，要重启工具才认。"""
     global BILI_NODE, BILI_ENTRY, BILI_ERR
     BILI_NODE, BILI_ENTRY, BILI_ERR = _detect_bili_cmd()
     return bool(BILI_NODE and BILI_ENTRY)
 
 
-# ---- a407：billion-context 唯一安装入口——代理面板联网下载 ----
-# 移出默认资源包/安装库后的替代链路：npm 全局装（机器需 Node ≥22 + npm，
-# 资源库有 node 安装器；内网无外联时装不上属预期，入口如实报错）。
-# 检测链 _detect_bili_cmd ② 天然认 npm 全局装，装完 bili_reprobe 即生效
+# ---- billion-context 唯一安装入口：代理面板联网 npm 全局装 ----
+# 机器需 Node ≥22 + npm（资源库有 node 安装器）；无外联时装不上属预期，
+# 入口如实报错。检测链 _detect_bili_cmd ② 天然认 npm 全局装，
+# 装完 bili_reprobe 即生效
 BILI_NPM_VERSION = "0.1.204"   # 锁定版（0.1.x 高频迭代，不跟 master；随 build.py 迁入）
 _bili_inst = {"running": False, "done": False, "ok": False, "err": "", "log": []}
 
@@ -685,9 +675,8 @@ class BiliController:
                 if 200 <= r.status < 300:
                     return True
             except urllib.error.HTTPError as e:
-                # 对抗审 a206A P1：headroom 时代 5xx≈活着但坏了；bili 的
-                # /__bili/health 启动期正是返 503（starting）——5xx=True 会把
-                # 未就绪判成就绪，就绪门形同虚设。bili 语义只认 2xx
+                # bili 的 /__bili/health 启动期正是返 503（starting）——
+                # 5xx 也算活会把未就绪判成就绪，就绪门形同虚设。bili 语义只认 2xx
                 continue
             except Exception:
                 continue
@@ -742,7 +731,7 @@ class BiliController:
 
     def stats(self):
         """拉 bili /__bili/stats 拿压缩统计。
-        返回 dict 或 None（不在线/超时），字段随 headroom 版本差异由调用方 .get 兜底。"""
+        返回 dict 或 None（不在线/超时），字段随 bili 版本差异由调用方 .get 兜底。"""
         if not self.running:
             return None
         try:
@@ -750,10 +739,9 @@ class BiliController:
             r = urllib.request.urlopen(
                 "http://127.0.0.1:%d/__bili/stats" % BILI_PORT, timeout=2)
             d = json.loads(r.read().decode("utf-8"))
-            # 对抗审 a205R+a206A：压缩节省（tokensSaved）不在 /stats——在
-            # /__bili/sessions（含历史会话）里。a206A 统一口径：reqs/saved
-            # 同源取 /sessions（历史+活），命中率从 /stats 活会话的
-            # cached/input 总和算全局比——不再混两个口径在一条统计里
+            # 压缩节省（tokensSaved）不在 /stats——在 /__bili/sessions（含历史
+            # 会话）里。口径：reqs/saved 同源取 /sessions（历史+活），命中率从
+            # /stats 活会话的 cached/input 总和算全局比，不混两个口径
             try:
                 r2 = urllib.request.urlopen(
                     "http://127.0.0.1:%d/__bili/sessions" % BILI_PORT, timeout=2)
@@ -805,24 +793,24 @@ class BiliController:
 _bmgr = BaseUrlManager()
 _ctl = ProxyController()
 _bili = BiliController()
-# 额度/登录/负载状态不在本模块（a672 迁出，与代理转发零耦合）
+# 额度/登录/负载状态不在本模块（内网域的门面提供，与代理转发零耦合）
 
 _autoswitched = False    # 工具自动改过 base_url → 退出时回滚直连
 _bili_switching = False
-_bili_switch_guard = threading.Lock()   # a238 P3-2：切换标志 check+set 原子化
-_bili_last_err = ""      # a203：最近一次压缩模式切换失败原因（前端展示，成功则清空）
+_bili_switch_guard = threading.Lock()   # 切换标志 check+set 原子化
+_bili_last_err = ""      # 最近一次压缩模式切换失败原因（前端展示，成功则清空）
 _bili_mode = None    # 当前压缩模式（init 时从记忆文件读）
 _ccr = False
 _tip_stop = threading.Event()   # bili 统计轮询线程的停止信号
 _shutdown_done = False
-_liveness_cache = {"ts": 0.0, "already": False, "busy": False}   # a239 A3-P3-9: 端口判活 2s 缓存（status 轮询防 ping 堆积）
-_bili_stats_cache = None        # headroom /stats 最近一次结果（5s 缓存线程写，
+_liveness_cache = {"ts": 0.0, "already": False, "busy": False}   # 端口判活 2s 缓存（status 轮询防 ping 堆积）
+_bili_stats_cache = None        # bili /stats 最近一次结果（5s 缓存线程写，
                               # status 1s 轮询只读——/stats 拉取 2s 超时不能同步做）
 _bili_stats_ts = 0.0
 
 
 def _bili_stats_loop():
-    """统计轮询（5s）+ a230 压缩链自愈：bili 中途死掉（崩溃/被杀）时
+    """统计轮询（5s）+ 压缩链自愈：bili 中途死掉（崩溃/被杀）时
     base_url 仍指 18788 空端口——正在跑的会话全断且无人救（用户实锤
     「开启后请求 0、会话无响应」）。每拍检测：/bili/ 链 + bili 不通
     → 自动回滚直连（复用 ensure_direct_if_proxy_down 的既有自愈）。"""
@@ -837,7 +825,7 @@ def _bili_stats_loop():
             if _bili_mode != "off":
                 _bili_stats_cache = _bili.stats()
                 _bili_stats_ts = time.time()
-                # a230 自愈：统计拉取失败=不可达——若 base_url 在 bili 链上
+                # 自愈：统计拉取失败=不可达——若 base_url 在 bili 链上
                 # 即回直连（首拍失败容忍，连续两拍才动——避免启动窗口误切）
                 if _bili_stats_cache is None:
                     _bili_down = getattr(_bili_stats_loop, "_down", 0) + 1
@@ -863,7 +851,7 @@ def _ensure_bili_stats_thread():
     return t
 
 
-# ---- 启停/模式核心操作（GUI _on_toggle/_set_mode/_apply_bili_mode 平移）--
+# ---- 启停/模式核心操作 --------------------------------------------------
 def _wait_bili_ready(timeout=BILI_READY_TIMEOUT):
     """等 bili /__bili/health 就绪。Popen 返回≠可服务。"""
     deadline = time.time() + timeout
@@ -887,15 +875,15 @@ def _proxy_mode_url():
 
 
 def start_proxy(bili_mode=None):
-    """启动重试代理 + headroom（按模式）+ 切 base_url（GUI _on_toggle 平移）。
-    bili_mode=None 用当前记忆模式；显式传 "off" 可本次跳过 headroom（省内存）。
-    headroom 冷启动慢 → 后台线程等就绪再补切 8787，期间先切 37349 会话不中断。
+    """启动重试代理 + 压缩层（按模式）+ 切 base_url。
+    bili_mode=None 用当前记忆模式；显式传 "off" 可本次跳过压缩层（省内存）。
+    压缩层冷启动慢 → 后台线程等就绪再补切 bili 入口，期间先切 37349 会话不中断。
     返回 (ok, msg)。"""
     global _autoswitched, _bili_switching, _route_user_stopped
     mode = _bili_mode if bili_mode is None else bili_mode
-    # a238 P3-2：check+set 原子化（模块锁）——原先两步无锁，压缩切换 90s 窗口
-    # 内并发的 start/第二次 compression 请求双双穿过；start 也不检查标志，
-    # 会 ping 到正在被 stop 的垂死实例记「复用」随即翻车
+    # check+set 原子化（模块锁）：切换进行中时并发的 start / 第二次
+    # compression 请求一律挡下；start 也检查标志，避免 ping 到正在被
+    # stop 的垂死实例记「复用」随即翻车
     with _bili_switch_guard:
         if _bili_switching:
             return False, "压缩层切换进行中，请稍候"
@@ -915,12 +903,11 @@ def start_proxy(bili_mode=None):
             _set_route_stopped(False)
         except OSError as e:
             log.warning("撤销「手动停止」的标记没能写入 proxy_state.json: %s", e)
-        # a251：代理跑起来了 → 记自启（下次工具启动自动拉起；stop 清除）
+        # 代理跑起来了 → 记自启（下次工具启动自动拉起；stop 清除）
         set_proxy_autostart(True)
         _bili_switching = True
-        # a250 P3（a247/a248复审）：epoch 在主线程 spawn 前捕获——若在线程首条
-        # 语句捕获，guard 释放到线程启动的亚毫秒窗内 stop 已 bump，worker 反而
-        # 拿到"新值"自认有效
+        # epoch 在主线程 spawn 前捕获：若在线程首条语句捕获，guard 释放到
+        # 线程启动的亚毫秒窗内 stop 已 bump，worker 反而拿到"新值"自认有效
         _ep0 = _repoint_seq
 
     def _worker():
@@ -928,7 +915,7 @@ def start_proxy(bili_mode=None):
         _ep = _ep0
         try:
             # 先记忆当前直连地址（非代理值才记——恢复的真源），再切 37349
-            # 直连重试代理（不等 headroom，会话立即可用）
+            # 直连重试代理（不等压缩层，会话立即可用）
             cur = _bmgr.read_current_url()
             _remember_direct(cur)
             if _is_own_proxy_url(cur) and not _load_saved_direct():
@@ -936,7 +923,7 @@ def start_proxy(bili_mode=None):
                 # 方案快照找回真源并落盘，此后恢复不再依赖方案文件
                 _remember_direct(_direct_url())
             target = _retry_url()
-            # a250 P3：检查+apply 同锁原子化（_switch_lock 与 _bmgr.apply 内部
+            # 检查+apply 同锁原子化（_switch_lock 与 _bmgr.apply 内部
             # 同把 RLock 可重入；stop/手动接管的 apply 也在锁内 → 全序正确，
             # 杜绝检查后 apply 前 bump 穿透的 TOCTOU）
             with _switch_lock:
@@ -950,8 +937,8 @@ def start_proxy(bili_mode=None):
                 try:
                     _bili.start(mode)
                     _wait_bili_ready()
-                    # a250 P3：作废不再杀 bili——epoch 同为切方案所 bump，杀掉会让
-                    # 压缩静默失效到下次重启；实例保留（面板状态一致），仅不拉回入口
+                    # epoch 作废时不再杀 bili：杀掉会让压缩静默失效到下次重启；
+                    # 实例保留（面板状态一致），仅不拉回入口
                     with _switch_lock:
                         if _ep != _repoint_seq:
                             log.info("bili 就绪但 base_url 已被停止/接管/切方案，不切回代理入口（bili 实例保留）")
@@ -960,12 +947,10 @@ def start_proxy(bili_mode=None):
                             _bmgr.apply(_bili_url())
                             _autoswitched = True
                 except Exception as e:
-                    # a238 P3-3：对齐 apply_bili_mode 的回退面——原只 log，节点
-                    # 滞留（idle node 常驻）且 mode 仍记 on（第 91s 起来也永不
-                    # 补切链路，压缩静默失效白占内存）
-                    # a251（用户需求：如果能用就保存开启状态）：运行态回退 off
-                    # + 留证，但**不再抹记忆文件**——瞬时失败不该永久丢用户偏好，
-                    # 下次启动按记忆再试
+                    # 失败回退面与 apply_bili_mode 对齐：停 bili（idle node
+                    # 常驻会白占内存）、运行态回退 off。不抹记忆文件
+                    # （用户拍板「如果能用就保存开启状态」）——瞬时失败不该
+                    # 永久丢用户偏好，下次启动按记忆再试
                     _bili_mode = "off"
                     log.warning("bili 启动失败，本次回退无压缩（记忆保留）: %s", e)
                     try:
@@ -982,7 +967,7 @@ def start_proxy(bili_mode=None):
 
 
 def ensure_proxy_for_claude():
-    """开启 Claude 联动：重试代理没跑就后台拉起——本次不带 headroom（省内存），
+    """开启 Claude 联动：重试代理没跑就后台拉起——本次不启动压缩层（省内存），
     只起 37349 重试代理（价值：用量统计 + 429/5xx 重试）。30s 内没就绪则
     停掉并把 base_url 切回直连，绝不卡死会话。幂等，后台线程执行。"""
     def _worker():
@@ -1008,19 +993,19 @@ def ensure_proxy_for_claude():
                     return
                 time.sleep(1)
             log.warning("Claude 联动：代理 30s 未就绪，停用并切回直连")
-            stop_proxy(remember=False)   # a251：内部回退，不清自启偏好
+            stop_proxy(remember=False)   # 内部回退，不清自启偏好
         finally:
             _proxy_notify()   # 无论结果如何，广播一次让前端同步
     threading.Thread(target=_worker, daemon=True).start()
 
 
 def stop_proxy(remember=True):
-    """停止代理（GUI stop_proxy 平移）：headroom + 重试代理一起停，
-    base_url 还指着自家代理（37349/8787）就一律切回直连——含手动
-    「切换为代理模式」的路径（用户实锤：点停止的同时应切直连，
-    之前只在 _autoswitched 时回滚，手动切过代理模式的会停在死端口）。
-    幂等。a251：remember=True（用户动作）才清自启记忆；内部自动停
-    （Claude 联动 30s 超时等）传 False——失败回退不抹用户偏好。"""
+    """停止代理：压缩层 + 重试代理一起停，base_url 还指着自家代理
+    （37349/18788/8787）就一律切回直连——手动「切换为代理模式」的路径
+    也覆盖，否则点停止后会停在死端口（用户实锤）。幂等。
+    remember=True（用户动作）才清自启记忆；内部自动停
+    （Claude 联动 30s 超时等）传 False——失败回退不抹用户偏好
+    （用户拍板「如果能用就保存开启状态」）。"""
     global _autoswitched, _route_user_stopped
     if remember:
         set_proxy_autostart(False)
@@ -1048,7 +1033,7 @@ def stop_proxy(remember=True):
 
 
 def set_mode(mode):
-    """手动切 base_url（GUI _set_mode 平移）：changed 非空才算用户接管，
+    """手动切 base_url：changed 非空才算用户接管，
     autoswitched=False 退出不回滚。返回 (ok, changed)。"""
     global _autoswitched
     if mode not in ("proxy", "direct"):
@@ -1083,10 +1068,10 @@ def _shown_url(url):
 
 
 def display_base_url():
-    """界面显示用的 base_url：永远是真实上游。settings.json 当前值指自家代理入口
+    """界面显示用的 base_url：永远是真实上游（用户拍板「base_url 永远显示正确
+    的上游，不能是重试代理的」，入口不上界面）。settings.json 当前值指自家代理入口
     （代理模式：终端里的 claude 经它转发）时还原成直连地址；还原不了给空串。
-    入口不上界面（用户令 2026-12-06：base_url 永远显示正确的上游，不能是重试代理的）
-    ——末尾再挡一道：哪怕下面的推导哪天退回成入口，这里给的也不是入口。"""
+    末尾再挡一道：哪怕下面的推导哪天退回成入口，这里给的也不是入口。"""
     cur = _bmgr.read_current_url()
     if cur and not _is_own_proxy_url(cur):
         return cur
@@ -1094,7 +1079,7 @@ def display_base_url():
 
 
 def proxy_intent_active():
-    """「链路应处于代理模式」判定（方案切换捕获 was_proxy 用，v2.27.2）：
+    """「链路应处于代理模式」判定（方案切换捕获 was_proxy 用）：
     base_url 指自家入口，或自动代理模式（_autoswitched）且重试代理在跑。
     后者覆盖连点切方案的中间态——第一刀已把 base_url 写成新方案直连值，
     但用户从未退出代理模式，最后一刀必须把 base_url 拉回代理入口。
@@ -1107,7 +1092,7 @@ def proxy_intent_active():
 
 
 # ---- 按方案路由（多方案并存；转发在 proxy_core，这里管入口 / 令牌 / 常驻）----
-# 用户令（2026-12-06）：重试代理对所有模型生效，切换过程后台怎么做用户无感。
+# 重试代理对所有模型生效，切换过程后台怎么做用户无感（用户拍板）。
 # 每个会话拿到的入口地址带自己所属方案的标签（/r/<标签>），代理逐请求换端点与密钥
 # ——没有全局「当前上游」，所以多会话各用各家互不干扰，切换时代理不重启、不重指。
 # 与「代理模式」是两回事：那边管 settings.json 的 base_url（终端里的 claude 走哪），
@@ -1122,8 +1107,8 @@ def _route_stopped_by_user():
     """用户在面板手动停过代理、之后没再亲手启动：会话入口不替他拉起。
 
     内存标记只管本次进程；跨启动的那一份记在 proxy_state.json（route_stopped）。只看
-    内存的话，工具重启后它归零，下一个会话照旧把代理拉起来——手动停止在重启后就失效了
-    （对抗审计 2026-12-06 NET-P2）。自启偏好（autostart）不能拿来当这个标记：从没动过
+    内存的话，工具重启后它归零，下一个会话照旧把代理拉起来——手动停止在重启后就失效了。
+    自启偏好（autostart）不能拿来当这个标记：从没动过
     代理的机器上它也是关的，而那种机器上会话应该自动把代理拉起来（全程无感）。"""
     global _route_stopped_disk
     if _route_user_stopped:
@@ -1162,8 +1147,8 @@ def route_token():
     文件写不进去（只读目录）就用本次进程内随机的一份：功能照常；代理所在进程重启后
     令牌会变，会话在下次发送时按配置指纹自动换新进程。"""
     global _route_token_cache
-    # 读盘 → 生成 → 写盘 → 记缓存，整段持锁（收尾审计 2026-12-06 NET P2）：原先不持锁，
-    # 文件里还没有令牌时两个会话同时来要（升级后第一批、文件丢了），各造各的——代理
+    # 读盘 → 生成 → 写盘 → 记缓存，整段持锁：不持锁的话，文件里还没有令牌时
+    # 两个会话同时来要（升级后第一批、文件丢了），各造各的——代理
     # 装的是 A、会话拿到的是 B，带标签的请求全被拒；缓存定了局，重启会话也救不回。
     # 锁内再查一次缓存：等锁的那一个进来时前一个已经造好了
     with _state_lock:
@@ -1240,8 +1225,8 @@ _switch_lock = threading.RLock()   # 方案切换全临界区互斥锁（见 swi
 def switch_lock():
     """方案切换临界区锁（claude_default.claude_profiles_apply 持它包住
     「读 settings-净化-写回-写 profiles」整段；后台 re_point worker 与
-    headroom 重拉收尾也拿它——杜绝整份写回与字段级改写交错，否则后写的
-    字段级 base_url 改动会把新方案 token/模型映射整份顶回旧方案）。"""
+    启动代理的切 base_url worker 也拿它——杜绝整份写回与字段级改写交错，
+    否则后写的字段级 base_url 改动会把新方案 token/模型映射整份顶回旧方案）。"""
     return _switch_lock
 
 
@@ -1254,9 +1239,9 @@ def _bump_repoint_epoch():
 
 
 # ---- 方案切换 in-flight 保护（用户定调：后台没稳定前禁止再切方案）----
-# 快速连点切方案时多个 worker 竞态，曾出现「新 token + 旧上游」错配终态
-# （一家网关的 token 打另一家网关 → Claude 卡死）。保护：apply 前查 in-flight，
-# 未稳定一律 409 拒绝；worker 全部收尾（含 headroom 重拉）才放行。
+# 快速连点切方案时多个 worker 竞态，「新 token + 旧上游」错配会让一家网关的
+# token 打另一家网关 → Claude 卡死。保护：apply 前查 in-flight，
+# 未稳定一律 409 拒绝；worker 全部收尾才放行。
 _switch_busy = {"n": 0, "ts": 0.0}
 _switch_busy_lock = threading.Lock()
 
@@ -1314,16 +1299,16 @@ def queue_re_point(new_direct_url, was_proxy=None):
 
 
 def re_point_upstream(new_direct_url, was_proxy=None, notify=True, _epoch=None):
-    """API方案切换后重指代理上游（用户定：立即跟随，不等下次启停代理）。
+    """API方案切换后重指代理上游（用户拍板「立即跟随，不等下次启停代理」）。
     先记忆新直连地址（此后停止/退出恢复的真源），再热改重试代理上游属性
     （零停机，不 stop/start server）。base_url 此前指代理入口（=代理在链路上）则继续指代理入口
-    只是换了真身；本在直连模式则不动 base_url，只换代理上游。headroom 在
-    跑且新网关路径不同：其上游 env 是启动时烘死的，必须重拉——借
-    apply_bili_mode 整套（停旧拉新+等就绪+切 8787），期间 base_url 先指
-    37349 会话不中断。代理没在跑：只记忆，不动 base_url。返回 (ok, msg)。
+    只是换了真身；本在直连模式则不动 base_url，只换代理上游。压缩层在
+    跑且新网关路径不同：重切 base_url 即完成跟随——bili 是 URL 前缀模式，
+    上游随 _bili_url() 每次求值，零停机零重拉。代理没在跑：只记忆，
+    不动 base_url。返回 (ok, msg)。
     was_proxy：调用方（profiles/apply）在整份写回 settings **之前**判得的
     「base_url 是否指代理入口」——传入则优先，不传才现读（调用时 settings
-    已被新方案覆盖，现读必为 False，是 v2.27 首修时的实锤时序坑）。"""
+    已被新方案覆盖，现读必为 False，时序坑，故有此参数）。"""
     if not new_direct_url or _is_own_proxy_url(new_direct_url):
         return False, "无效的直连地址"
     if was_proxy is None:
@@ -1341,9 +1326,8 @@ def re_point_upstream(new_direct_url, was_proxy=None, notify=True, _epoch=None):
             return False, "外部代理实例无法热切，已切直连"
         return False, "代理未运行（已记忆新直连地址）"
     # 热改上游属性而非停/起重试代理：handler 每请求读 server.upstream_*，
-    # 原子换引用即可——零停机、持锁仅纳秒（早期版本 stop+start 同步停
-    # server ~0.3s 且全程持 switch_lock，连点切方案时请求在锁上排队，
-    # 用户实锤「卡死」）。三属性顺序赋值（scheme→host→port），GIL 下单条
+    # 原子换引用即零停机；stop+start 会同步停 server，连点切方案时请求
+    # 在 switch_lock 上排队。三属性顺序赋值（scheme→host→port），GIL 下单条
     # 原子；纳秒级中间态最多让个别在途请求连错一次，网络异常重试兜底。
     h, p, s = _upstream_of(new_direct_url)
     with _ctl._lock:
@@ -1364,10 +1348,8 @@ def re_point_upstream(new_direct_url, was_proxy=None, notify=True, _epoch=None):
             _proxy_notify()
         return True, "代理上游已跟随切换（base_url 保持直连）"
     new_path = urlsplit(new_direct_url).path or "/"
-    # 对抗审 a206A：headroom 时代上游烘死在 env 里需重拉——bili 是 URL
-    # 前缀模式，上游每请求从 /bili/<upstream> 解码，_bili_url() 已随新方
-    # 案求值，重切 base_url 即完成切换，零停机零重拉（旧重拉分支只制造
-    # 5s+ 停机窗口，已拆）
+    # bili 是 URL 前缀模式，上游每请求从 /bili/<upstream> 解码，_bili_url()
+    # 已随新方案求值，重切 base_url 即完成切换，零停机零重拉
     if (_bili.ping_existing() and _bili_mode != "off" and new_path != old_path):
         _bmgr.apply(_bili_url())
         _autoswitched = True
@@ -1384,24 +1366,23 @@ def re_point_upstream(new_direct_url, was_proxy=None, notify=True, _epoch=None):
 
 
 def apply_bili_mode(mode, ccr=None):
-    """运行时切压缩模式（GUI _apply_bili_mode/_done 平移）。
-    off：停 headroom 同步切 37349；full/light：停旧拉新，后台线程等就绪切 8787，
-    失败回退 off 并同步记忆文件。"""
+    """运行时切压缩模式。off：停 bili 同步切 37349；on：停旧拉新，后台线程
+    等就绪切 bili 入口，失败运行态回退 off（记忆文件保留用户选择）。"""
     global _bili_mode, _bili_switching, _ccr, _autoswitched
     if ccr is not None:
         _ccr = bool(ccr)
         save_ccr(_ccr)
     if mode not in BILI_MODES:
         return False, "未知压缩模式"
-    # 原版行为（用户实锤顺序）：headroom 的上游是重试代理，代理没跑时
-    # 拉 headroom 无意义 → 只记模式，下次启动代理时自动拉起（托盘路径）。
-    # off（关闭压缩）永远立即生效。面板弹窗另有 running 门槛防误点。
+    # 压缩层的上游是重试代理，代理没跑时拉压缩层无意义 → 只记模式，
+    # 下次启动代理时自动拉起。off（关闭压缩）永远立即生效。
+    # 面板弹窗另有 running 门槛防误点。
     if mode != "off" and not _ctl.running:
         _bili_mode = mode
         save_bili_mode(mode, remember=True)
         log.info("压缩模式 -> %s（代理未运行，下次启动生效）", mode)
         return True, "已记住，下次启动代理时生效"
-    # a238 P3-2：check+set 进锁（与 start_proxy 同一把 guard，交叉并发全挡）
+    # check+set 进锁（与 start_proxy 同一把 guard，交叉并发全挡）
     with _bili_switch_guard:
         if _bili_switching:
             return False, "压缩模式切换进行中，请稍候"
@@ -1423,27 +1404,20 @@ def apply_bili_mode(mode, ccr=None):
                          "，直连重试代理" if _ctl.running else "，代理未跑不动 base_url")
                 return
             try:
-                # a203：这里原写 _bili.start(mode, ccr=_ccr)——BiliController.start
-                # 的签名是 start(self, mode="on")，没有 ccr（ccr 是 headroom 时代的
-                # 特性，a206A 已退役）。多传一个关键字参数直接 TypeError，被
-                # 下面 except 接住后静默回退 off —— 表现为「点开启压缩完全没
-                # 反应」：接口返 ok「切换中」、bili_mode 永远是 off、base_url
-                # 不动。runtime 切换与启动路径（:1011）保持一致。
                 _bili.start(mode)
                 _wait_bili_ready()
                 _bmgr.apply(_bili_url())
                 _autoswitched = True
-                _bili_last_err = ""      # a203：成功即清空上次失败原因
+                _bili_last_err = ""      # 成功即清空上次失败原因
                 log.info("压缩模式切换 -> %s（base_url -> 8787）", mode)
             except Exception as e:
-                # 失败回退 off（运行态）：a251 起不再把 off 写进记忆文件——
-                # 记忆=用户偏好，实际拉不起来时运行态回退+留证，下次再试
+                # 失败只回退运行态，不把 off 写进记忆文件——记忆=用户偏好，
+                # 实际拉不起来时运行态回退+留证，下次再试
                 _bili_mode = "off"
                 log.warning("切换到 %s 失败，本次回退直连（记忆保留）: %s", mode, e)
-                # a203：回退必须留证据。原样只有一行 log.warning —— 前端拿到
-                # ok「切换中」后再查状态只看到 off，用户完全不知道为什么
-                # （a201/202 的 ccr TypeError 就这样藏了两天）。这次改成把
-                # 原因同时塞进状态字段，前端弹窗直接显示。
+                # 回退必须留证据：前端拿到 ok「切换中」后再查状态只看到 off，
+                # 只有 log 用户不知道为什么——原因同时塞进 _bili_last_err，
+                # 前端弹窗直接显示。
                 try:
                     _bili_last_err = "%s 切换失败：%s" % (mode, e)
                     if _bili.startup_error():
@@ -1462,7 +1436,7 @@ def apply_bili_mode(mode, ccr=None):
 
 
 def _api_status_text():
-    """托盘段头状态字（GUI _refresh 四态平移）。"""
+    """托盘段头状态字（HEALTHY/RETRY/FAILED/STOPPED 四态）。"""
     snap = _ctl.snapshot()
     if snap is None:
         return "STOPPED"
@@ -1492,8 +1466,8 @@ def ensure_direct_if_proxy_down(origin="startup"):
         cur = _bmgr.read_current_url()
         if not _is_own_proxy_url(cur):
             return False
-        # 对抗审 a206A P1：原 ":8787" 子串对新 URL（18788）永不命中——bili 崩
-        # 溃后自愈实际去 ping 37349，CC 永久连死端口。URL 特征判 "/bili/"
+        # 按 URL 特征 "/bili/" 判 bili 入口，不按端口子串判——判错入口会去
+        # ping 另一个端口，自愈失效，CC 永久连死端口
         alive = _bili.ping_existing() if "/bili/" in cur else _ctl.ping_existing()
         if alive:
             return False
@@ -1512,18 +1486,17 @@ def proxy_module_init():
     """server.py start_background 时调（不自动启动代理——按需启动）：
     读记忆的压缩模式/CCR；唤醒可裁剪域的常驻 worker（域不在时跳过）。"""
     global _bili_mode, _ccr
-    # 对抗审 a206A P0 实锤：a201 机械替换时删了赋值行没换新——load 结果
-    # 成死存储，_bili_mode 恒 None：记忆 off 被静默反转、CCR 开关失灵、
-    # 面板恒显"—"（活动实例 bili_mode:null 实证）。默认 on（用户拍板直接上）
+    # 记忆缺失时默认 on（用户拍板直接上）：_bili_mode 恒 None 会让记忆 off
+    # 被静默反转、CCR 开关失灵、面板恒显"—"
     _bili_mode = load_bili_mode() or "on"
     _ccr = load_ccr()
-    # v2.26：启动自愈已移除（用户定）——自愈只发生在「启动 claude 会话前」
+    # 启动自愈不做（用户定）——自愈只发生在「启动 claude 会话前」
     # （HarnessSession.start → ensure_direct_if_proxy_down），且以代理实际
     # ping 不通为前提；工具启动不代劳，避免误判用户刻意的 base_url 状态。
-    # a558（SSO 锁号实锤）：内网域的 worker 自动登录与代理自启只发生在真应用
-    # 实例（FC_APP_BOOT）。测试/临时实例（python -c 起 server、pytest
-    # 导入）原先每次都自动登内网平台——11-12 一天 43+ 次真实 SSO 登录触发
-    # 风控锁号。无凭据唤醒路径不受影响（首次 POST /credentials 才建）
+    # 内网域的 worker 自动登录与代理自启只发生在真应用实例（FC_APP_BOOT）：
+    # 测试/临时实例（python -c 起 server、pytest 导入）一律不自动登内网平台
+    # ——真实 SSO 登录频发会触发风控锁号。无凭据唤醒路径不受影响
+    # （首次 POST /credentials 才建）
     if os.environ.get("FC_APP_BOOT") == "1":
         # 内网域的常驻 worker（有凭据自动登录；无凭据建了等 POST 唤醒）；域不在时跳过
         try:
@@ -1531,10 +1504,10 @@ def proxy_module_init():
             _facade.ensure_worker()
         except Exception:
             pass
-        # headroom /stats 缓存线程（代理运行时 5s 拉，status 只读缓存）
+        # bili /stats 缓存线程（代理运行时 5s 拉，status 只读缓存）
         _ensure_bili_stats_thread()
-    # a251（用户需求：开启后保存开启状态）：上次代理在跑（记忆 autostart）
-    # → 后台自动拉起（延迟避开启动高峰；失败只记日志，不阻塞不弹窗）。
+    # 上次代理在跑（记忆 autostart）→ 后台自动拉起（用户拍板「开启后保存
+    # 开启状态」；延迟避开启动高峰，失败只记日志，不阻塞不弹窗）。
     # 压缩模式按记忆文件自动带上（瞬时失败不再抹记忆，见 start/apply 的
     # 失败回退——记忆的是用户偏好，实际拉不起来时运行态回退 off+留证）
     if os.environ.get("FC_APP_BOOT") == "1" and load_proxy_autostart():
@@ -1576,8 +1549,8 @@ def proxy_shutdown(force_rollback=False):
         _facade.shutdown()
     except Exception:
         pass
-    # 对抗审 a206A P2：回滚先行——原顺序先停 bili（proc.wait 可达 5s）再回
-    # base_url，退出窗口内 CC 请求打死端口。先切直连（毫秒级）再停进程
+    # 回滚先行：先切直连（毫秒级）再停 bili（proc.wait 可达 5s）——反过来
+    # 退出窗口内 CC 请求打死端口
     try:
         if force_rollback or _autoswitched:
             _bmgr.apply(_direct_url())
@@ -1617,7 +1590,7 @@ def _api_proxy_ensure():
 
 
 # ---- 代理状态事件推送（SSE）：状态变化点广播信号，前端收到后拉一次
-# /api/proxy/status 同步显示——取代前端轮询（用户定：事件通知不轮询） ----
+# /api/proxy/status 同步显示（用户定：事件通知不轮询） ----
 _proxy_sse_clients = []          # queue.Queue 列表（每个 SSE 连接一个）
 _proxy_sse_lock = threading.Lock()
 
@@ -1643,12 +1616,10 @@ def _api_proxy_events():
 
     def gen():
         try:
-            # **建连即同步**（2026-11-27 用户实测：代理一直在跑，侧栏徽标长期
-            # 显示「未运行」）。这里原来发的是**命名事件** `event: hello`，
-            # 而前端只挂 `EventSource.onmessage`（只收默认事件）——那条
-            # 「已连接」信号从来没被收到过。若首屏那次 `hgProxyRefreshState()`
-            # 恰好失败或早于代理就绪，徽标就永远停在旧值，只能刷新页面才恢复。
-            # 现在发普通 data 消息：前端 onmessage 收到就拉一次 status。
+            # **建连即同步**：发普通 data 消息——前端只挂 onmessage（只收
+            # 默认事件，命名事件收不到），收到即拉一次 status。若首屏那次
+            # hgProxyRefreshState() 失败或早于代理就绪，靠这条把徽标拉回
+            # 真实状态。
             yield "data: %s\n\n" % json.dumps({"type": "hello"}, ensure_ascii=False)
             while True:
                 try:
@@ -1697,9 +1668,8 @@ def _status_payload():
             st = "RETRY"
         else:
             st = "HEALTHY"
-    # a239（第5轮A3-P3-9）：判活结果 2s 缓存——18788/37349 被「accept 不响应」
-    # 的本机进程占住时，ping 两连发 1s 超时会让 3s 轮询的 status 请求持续
-    # 堆积；数据面已有 5s stats 缓存同款思路
+    # 判活结果 2s 缓存：18788/37349 被「accept 不响应」的本机进程占住时，
+    # ping 两连发 1s 超时会让轮询的 status 请求持续堆积
     _now = time.time()
     if _liveness_cache["ts"] < _now - 2:
         _ar = (not _ctl.running and _ctl.port_in_use() and _ctl.ping_existing())
@@ -1725,15 +1695,14 @@ def _status_payload():
         "bili_mode": _bili_mode,
         "bili_running": _bili.running if _bili_mode != "off" else False,
         "bili_switching": _bili_switching,
-        "bili_last_err": _bili_last_err,   # a203：切换失败原因（前端弹窗展示）
+        "bili_last_err": _bili_last_err,   # 切换失败原因（前端弹窗展示）
         "ccr": _ccr,
-        # v2.27.20：重试策略当前值（面板「重试配置」按钮文案用——原独立
-        # 工具有此配置入口，合入面板时漏了，用户实锤「配置接口没了」）
+        # 重试策略当前值（面板「重试配置」按钮文案用）
         "retry_cfg": dict(core.RETRY_CFG),
-        # v2.2.2：同事机无 headroom 时 _detect 返回 None，exists(None) 抛
-        # TypeError 炸掉整个 status（面板「状态获取失败」）——先判 None
+        # 无 bili 时 BILI_NODE/BILI_ENTRY 为 None——先判 None 防 TypeError
+        # 炸掉整个 status（面板「状态获取失败」）
         "bili_ready": bool(BILI_NODE and BILI_ENTRY),
-        # a407：联网安装进度（唯一入口=代理面板；running/log 驱动前端按钮态）
+        # 联网安装进度（唯一入口=代理面板；running/log 驱动前端按钮态）
         "bili_install": {"running": _bili_inst["running"],
                          "done": _bili_inst["done"],
                          "ok": _bili_inst["ok"],
@@ -1746,7 +1715,7 @@ def _status_payload():
                     "last": (snap or {}).get("last_route"),
                     "counts": (snap or {}).get("routes") or []},
     }
-    # a672：额度/登录/负载字段全部由内网域的门面提供（与代理职责分离）。域不在时
+    # 额度/登录/负载字段全部由内网域的门面提供（与代理职责分离）。域不在时
     # 没有这些字段（也没有谁读它们）；域在但它的 status 抛错时不能拖死代理 status
     # （面板命脉）——给它自己声明的最小兜底字段（FALLBACK_STATUS），字段名不写在本模块
     _facade = _cap.lookup("lanzi", "api")
@@ -1790,7 +1759,7 @@ def _api_compression():
 
 @proxy_bp.route("/api/proxy/bili_install", methods=["POST"])
 def _api_bili_install():
-    """a407：billion-context 唯一安装入口——联网 npm 全局装（异步，进度走
+    """billion-context 唯一安装入口——联网 npm 全局装（异步，进度走
     /api/proxy/status 的 bili_install 字段）。已在跑/已装幂等处理"""
     if BILI_NODE and BILI_ENTRY:
         return jsonify({"ok": True, "msg": "已安装，无需重复"})
@@ -1804,10 +1773,9 @@ def _api_bili_install():
 
 @proxy_bp.route("/api/proxy/retry", methods=["GET", "POST"])
 def _api_retry():
-    """重试策略配置（原独立工具「重试配置」弹窗的能力回归）。
-    GET 读当前值；POST 校验后写 retry_config.json + 热更 RETRY_CFG——
-    core 的 backoff_wait/check_retry_cap 每次调用都读 RETRY_CFG，
-    正在运行的代理立即生效，无需重启。字段缺省=不改该字段。"""
+    """重试策略配置。GET 读当前值；POST 校验后写 retry_config.json +
+    热更 RETRY_CFG——core 的 backoff_wait/check_retry_cap 每次调用都读
+    RETRY_CFG，正在运行的代理立即生效，无需重启。字段缺省=不改该字段。"""
     if request.method == "GET":
         return jsonify({"ok": True, "cfg": dict(core.RETRY_CFG),
                         "file": core.retry_config_file()})
@@ -1835,12 +1803,11 @@ def _api_retry():
         return jsonify({"ok": False, "msg": "参数非法：%s" % e})
     try:
         path = core.retry_config_file()
-        # a623R（审计 #12）：tmp 提前置 None——原来 makedirs 抛 OSError 时
-        # tmp 还没赋值，except 里 os.remove(tmp) 二次 UnboundLocalError，
-        # 真错误被 500 笼统掩盖（_save_marks 同文件里是现成的正确写法）
+        # tmp 提前置 None：makedirs 抛 OSError 时 except 里 os.remove(tmp)
+        # 不能再炸 UnboundLocalError，把真错误盖成 500
         tmp = None
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        # a602：原子写（裸 "w" 直写期间镜像线程会读到半截 JSON）
+        # 原子写（裸 "w" 直写期间镜像线程会读到半截 JSON）
         tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -1863,8 +1830,5 @@ def _api_ccr():
     j = request.get_json(silent=True) or {}
     ok, msg = apply_bili_mode(_bili_mode, ccr=bool(j.get("on")))
     return jsonify({"ok": ok, "msg": msg})
-
-
-# a672：额度/凭据端点已迁到内网域自己的蓝图
 
 

@@ -3,10 +3,9 @@
 
 安装包（PyInstaller + Electron）内所有 Python 依赖已打包，自检恒通过；
 源码开发形态缺必需库时打印 pip 指引并让后端退出（壳弹「后端启动失败」，
-stdout/stderr 进 electron-shell.log）。不再有 pywebview 安装引导窗——
-pywebview/pythonnet/WebView2 已随换壳 P4 整体退役。
+stdout/stderr 进 electron-shell.log）。没有安装引导窗。
 
-a356 铁律：只有**必需库**缺失才阻断；可选库（paramiko/pywinpty）缺失只
+铁律：只有**必需库**缺失才阻断；可选库（paramiko/pywinpty）缺失只
 提示，绝不阻断启动（pyelftools 事故的根因就是可选库算进引导页）。
 """
 import os
@@ -25,25 +24,23 @@ DEPS = [
     ("pyserial",  ("serial",   True,  "串口连接")),
     ("paramiko",  ("paramiko", False, "SSH 远程连接")),
     ("pywinpty",  ("winpty",   False, "内嵌 Claude 终端（ConPTY）")),
-    # a356 紧急回撤（用户实锤：内网机打不开工具）：pyelftools 曾列入本表——
-    # 但本闸门对可选库缺失同样阻断启动（missing=req+opt 全进引导页），
-    # 内网无外网 pip 装不上 → 工具永远卡在首启安装页。跳转索引（nav_index）
-    # 对缺库本就自动降级（符号层跳过、白名单照常）——预装毫无必要；
-    # 需要时随 .fcpk 资源包的 pydeps 离线装。严禁再把非命脉库加进本表
+    # 严禁把非命脉库加进本表（用户实锤：内网机打不开工具）——本闸门对可选库
+    # 缺失同样阻断启动，内网无外网 pip 装不上 → 工具永远卡在首启安装页。
+    # 跳转索引（nav_index）对缺库本就自动降级（符号层跳过、白名单照常）——
+    # 预装毫无必要；需要时随 .fcpk 资源包的 pydeps 离线装
 ]
 
 def check_deps():
     """逐库探测。返回 (missing_required, missing_optional)——元素是 (pip名, 用途)。
 
-    a668：先用 importlib.util.find_spec 判存在性，**存在就不再真 import**。
-    原实现为每个库各跑一遍 importlib.import_module，实测冷态合计 577ms
-    （flask 437 / paramiko 507 / winpty 115 / serial 84，大头是各自子依赖
-    树）——而这些库启动后几秒内本来就会全部被真正 import，这里多花的一次
-    纯属白等。find_spec 只做路径解析，全部库共 ~5ms。
+    先用 importlib.util.find_spec 判存在性，**存在就不再真 import**：
+    为每个库各跑一遍 importlib.import_module，冷态合计要几百毫秒
+    （大头是各自子依赖树）——而这些库启动后几秒内本来就会全部被真正
+    import，这里多花的一次纯属白等。find_spec 只做路径解析，全部库共 ~5ms。
 
     代价（明确的取舍）：find_spec 只看「装上没有」，看不出「装了但坏」
     （二进制 DLL 缺失、.pyd 架构不符）。这类机器会在后续真正 import 时
-    报错——比原实现晚，但错误信息更具体。只有**找不到**时才真 import
+    报错——比真 import 晚，但错误信息更具体。只有**找不到**时才真 import
     一次兜底：sys.path 运行时变动、命名空间包等场景下 find_spec 可能失手。
     """
     miss_req, miss_opt = [], []
@@ -135,9 +132,9 @@ def _message_box(text):
 def bootstrap_if_needed():
     """main.py 启动早期调用。缺必需库 → 打印 pip 指引并让调用方退出。
 
-    Electron 壳形态不再有 pywebview 引导窗：安装包内依赖已全部打包；源码
+    Electron 壳形态没有引导窗：安装包内依赖已全部打包；源码
     开发缺库时按下面的命令装完重启即可（壳错误框 + stderr 都有指引）。
-    a356 铁律：可选库缺失只提示，绝不阻断启动。
+    铁律：可选库缺失只提示，绝不阻断启动。
     """
     miss_req, miss_opt = check_deps()
     if miss_opt:

@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""离线资源探测（v4.1 / Electron 换壳 P4）。
+"""离线资源探测。
 
-安装包自足：Python 运行时随 PyInstaller、Chromium 随 Electron——不再有
-WebView2/.NET 启动硬闸，也没有「建不出窗口」的引导链。本模块只服务可选
-外部集成的状态探测与离线包清单：Node/npm、Git、Claude Code CLI、
-OnlyOffice、pydeps、codegraph，以及 bili 存量探测。前端设置页「外部依赖
+安装包自足：Python 运行时随 PyInstaller、Chromium 随 Electron，全部资源
+均为可选。本模块只服务可选外部集成的状态探测与离线包清单：Node/npm、Git、
+Claude Code CLI、OnlyOffice、pydeps、codegraph，以及 bili 存量探测。前端设置页「外部依赖
 安装」与 /api/resources/status 读这里。
 
 纯探测逻辑不碰 UI，可单测。
@@ -37,7 +36,7 @@ log = logging.getLogger(__name__)
 _MANIFEST_ORDER = ("node", "git", "claude", "pydeps", "onlyoffice", "codegraph", "electron",
                    "docenv", "qpdf", "pandoc", "poppler", "libreoffice")
 MANIFEST = [_catalog.manifest_item(k) for k in _MANIFEST_ORDER]
-# 资源包里的三项（6.9.1 的落点）；docenv 与 qpdf 随安装包，不在这里
+# 资源包里的三项；docenv 与 qpdf 随安装包，不在这里
 DOC_PKG_KINDS = ("pandoc", "poppler", "libreoffice")
 
 
@@ -73,10 +72,9 @@ def probe_node():
         beside = os.path.join(os.path.dirname(node), "npm.cmd")
         npm = beside if os.path.isfile(beside) else (_which("npm.cmd") or _which("npm"))
     if node and npm:
-        # 三态（收尾审计 2026-12-06）：原来只要入口在就报 ok，--version 跑没跑通只决定
-        # 版本串空不空——被安全软件换成空壳、同目录 DLL 被抽走的 Node 在计划里永远是
-        # 「已就绪」，没人修。对齐 _cli_ver：跑通了没输出 / 非零退出 = 坏了，起不来或
-        # 超时 = 没结论（不误伤刚装好被杀毒首扫的那一下）
+        # 三态：跑通了没输出 / 非零退出 = 坏了（被安全软件换成空壳、同目录
+        # DLL 被抽走的 Node 不能永远算「已就绪」没人修），起不来或超时 =
+        # 没结论（不误伤刚装好被杀毒首扫的那一下）
         return _cli_ver([node, "--version"], "node")
     return "missing", "", "" if not node else "缺 npm"
 
@@ -94,12 +92,11 @@ def probe_claude():
         return "missing", "", ""
     try:
         exe, _shim = cc._resolve_claude_exe()
-        # a452（审计 P1）：能解析到路径 ≠ 能跑。npm update 中途失败会把包写成
-        # 半成品（入口被删/替换中），此时 _resolve 仍能命中缓存里的旧路径，
-        # 装完照报成功、CLI 实际不可用。要求 --version 真有输出才算 ok。
-        # a452（第二轮审计 P2）：超时/起不来 ≠ 缺安装。杀毒首扫新 exe、慢盘
-        # 上 --version 常超 8s，原来一律判 missing，刚装好的 CLI 被报安装
-        # 失败（install 侧据此抛 InstallError）。超时给 30s 并判 unknown。
+        # 能解析到路径 ≠ 能跑：npm update 中途失败会把包写成半成品（入口被
+        # 删/替换中），_resolve 仍能命中缓存里的旧路径，装完照报成功、CLI
+        # 实际不可用——要求 --version 真有输出才算 ok。
+        # 超时/起不来 ≠ 缺安装：杀毒首扫新 exe、慢盘上 --version 常超 8s，
+        # 判 missing 会把刚装好的 CLI 报成安装失败。超时给 30s 并判 unknown。
         try:
             ver = _run_ver([exe, "--version"], timeout=30, strict=True)
         except _VerUnknown as e:
@@ -113,11 +110,10 @@ def probe_claude():
 
 def probe_onlyoffice():
     """OnlyOffice DS 探测：80 口 healthcheck（服务在装好的机器常驻）。
-    a309R：DS 是 Windows 服务，装了即监听 80——比查目录/注册表可靠。
-    性能（启动闸门实测 4041ms 的元凶）：urllib 对 "localhost" 先试 ::1
-    再试 127.0.0.1，每个地址族各吃满 2s 超时——未装 DS 的机器白等 4s。
-    先 socket 直连 127.0.0.1:80 快速判端口（未监听=立即 ECONNREFUSED），
-    端口通了才发 HTTP。"""
+    DS 是 Windows 服务，装了即监听 80——比查目录/注册表可靠。
+    性能：urllib 对 "localhost" 先试 ::1 再试 127.0.0.1，每个地址族各吃满
+    2s 超时——未装 DS 的机器白等 4s。先 socket 直连 127.0.0.1:80 快速判
+    端口（未监听=立即 ECONNREFUSED），端口通了才发 HTTP。"""
     import socket
     try:
         _s = socket.create_connection(("127.0.0.1", 80), timeout=0.6)
@@ -136,8 +132,8 @@ def probe_onlyoffice():
 
 def probe_pydeps():
     """工具自身 pip 依赖：只测发布包里也可能缺的那几个（exe 分发恒 ok）。
-    a595 增 pycryptodome（Crypto）——fcpk 资源包解密真依赖，缺了资源包
-    功能 503；早前不测导致状态恒绿、在线装 pydeps 也不补它。"""
+    pycryptodome（Crypto）必须测——fcpk 资源包解密真依赖，缺了资源包
+    功能 503；不测的话状态恒绿、在线装 pydeps 也不会补它。"""
     need = [("paramiko", "SSH"), ("winpty", "内嵌终端"),
             ("Crypto", "资源包功能")]
     miss = []
@@ -152,12 +148,13 @@ def probe_pydeps():
 
 
 def bili_ok(base=None):
-    """billion-context 内置运行时是否完整（a336R 第7轮 P1-4：三处判据统一）。
+    """billion-context 内置运行时是否完整（res_install / res_boot.probe_bili /
+    proxy._detect_bili_cmd 三处共用的统一判据）。
 
     base 是 `offline_runtime` 目录（marker `.biliok` 就在它下面，树在
-    `bili/`）。res_install / res_boot.probe_bili / proxy._detect_bili_cmd
-    原先各写一份，任何一处改判据都会分裂成「面板说装好了、代理说没装」。
-    本模块只依赖标准库，两侧都已 import 它，放这里零新增依赖。
+    `bili/`）。判据只留这一份，任何一处改判据都会分裂成
+    「面板说装好了、代理说没装」。本模块只依赖标准库，两侧都已 import 它，
+    放这里零新增依赖。
     """
     if base is None:
         base = os.path.join(app_dir(), "offline_runtime")
@@ -170,7 +167,7 @@ def bili_ok(base=None):
 
 
 def probe_bili():
-    """billion-context 引擎探测（a335R；a336R 判据并入 bili_ok）。"""
+    """billion-context 引擎探测（判据即 bili_ok）。"""
     if bili_ok():
         return "ok", "", ""
     return "missing", "", ""
@@ -199,14 +196,13 @@ def probe_electron():
 
 
 def _electron_needed():
-    """Electron 运行时这一项要不要列（2026-12-01 用户实测：发布版 Setup 里它被
-    列成缺失、拉响红条，用户问「发布版不需要的话为啥显示」——它的 fix 文案
-    自己都写着「发布版 Setup 不需要」，却照列）。
+    """Electron 运行时这一项要不要列。
 
-    **只有源码形态需要**（2026-12-02 用户更正）：调试包与正式包是同一个
+    **只有源码形态需要**（用户更正后口径）：调试包与正式包是同一个
     electron-builder 安装包，壳（Electron 运行时）由安装包自带——debug 只是
     后端 `_internal\\src\\` 换成明文源码，壳一模一样。所以 `install_mode()`
-    是 "debug" 或 "setup" 都不需要这项；只有 "dev"（源码 run.bat 起壳，
+    是 "debug" 或 "setup" 都不需要这项（列出来会在发布版里拉响「缺失」红条
+    误导用户）；只有 "dev"（源码 run.bat 起壳，
     要 electron\\node_modules\\electron\\dist）需要。"""
     # lookup 而不是 require：本函数在 probe_all 的主循环里、不在单项探测的 try 内，
     # require 会让 sys 域缺席时的整轮探测直接抛错。判不出安装形态时按「需要」列
@@ -228,7 +224,7 @@ def _probe_codegraph():
         _v = ""
         try:
             # 版本路径抄 res_install._ver 惯例：dirname(exe)/lib/package.json
-            # （无 ".."——R2-9 实证三种 bundle 形态全 404）
+            # （往上再找会 404，bundle 形态下没有可用的上级目录）
             import json as _j
             _exe = _ncg._cg_exe() or ""
             with open(os.path.join(os.path.dirname(_exe),
@@ -241,7 +237,7 @@ def _probe_codegraph():
     # 契约：missing 态 detail/ver 留空——fix 指引文案由 MANIFEST.fix 渲染
     # （settings.js:867 非 ok 态 detail||fix 即命中）
 
-_PROBES["codegraph"] = _probe_codegraph   # S37-6：三元组 (state, fix, detail)
+_PROBES["codegraph"] = _probe_codegraph   # 返回三元组 (state, ver, detail)
 
 
 def _run_ver(argv, timeout=8, strict=False, use_stderr=False):
@@ -261,7 +257,7 @@ def _run_ver(argv, timeout=8, strict=False, use_stderr=False):
             out = (r.stderr or "").strip().splitlines()
         if not out:
             return ""
-        # "git version 2.55.0" → 2.55.0；"v24.19.0" → 24.19.0
+        # "git version 2.55.0" → 2.55.0；node 的输出带 v 前缀，同样剥掉取数字段
         import re
         m = re.search(r"\d+\.\d+(?:\.\d+)?", out[0])
         return m.group(0) if m else out[0][:40]
@@ -274,15 +270,14 @@ def _run_ver(argv, timeout=8, strict=False, use_stderr=False):
 class _VerUnknown(Exception):
     """--version 探测**没跑出结论**（超时/进程起不来），区别于「跑通了但没输出」。
 
-    a452（第二轮审计 P2）：_run_ver 的 docstring 写明「超时/失败返回空
-    （探测失败≠缺失）」，但 install 侧把空一律当 missing——企业杀毒首扫新
-    解压的 claude.exe、慢盘上 --version 超过 8s 时，刚装好的 CLI 会被报
-    「npm 装完但 claude 不可用」。三态区分由此补上。
+    install 侧不能把探测空结果一律当 missing——企业杀毒首扫新解压的
+    claude.exe、慢盘上 --version 超时（超过 8s）时，刚装好的 CLI 会被报
+    「npm 装完但 claude 不可用」。三态区分（ok / missing / unknown）靠它。
     """
 
 
 # --------------------------------------------------------------------- 文档工具
-# D09：没装齐时用户必须能知道哪些功能用不了。路径全部取自 doc_tools.tool_paths
+# 没装齐时用户必须能知道哪些功能用不了。路径全部取自 doc_tools.tool_paths
 # （同一份），环境注入（build_env）也用它——探测说「在」的东西，AI 的 PATH
 # 里就一定有。
 
@@ -290,8 +285,8 @@ class _VerUnknown(Exception):
 # importlib.import_module 而不是 import：模块名是数据，不能拼进源码。
 # 只 import matplotlib 本体、不 import pyplot：pyplot 会建字体缓存（写用户
 # 目录），探测不该有副作用。
-# bad 的每一项记 [模块名, 异常类名, 异常消息]（2026-11-30 自审 D-16）：原来只记
-# 模块名，缺库、DLL 加载失败、被安全软件拦掉在设置页上全写成「缺 Python 库」，
+# bad 的每一项记 [模块名, 异常类名, 异常消息]：只记模块名的话，缺库、
+# DLL 加载失败、被安全软件拦掉在设置页上全写成「缺 Python 库」，
 # 用户照着去重装也没用。
 _DOCENV_PROBE = (
     "import importlib, json, sys\n"
@@ -333,9 +328,9 @@ def _docenv_bad_text(bad):
 def probe_docenv():
     """文档运行时：fc-python 把 26 个库导入一遍，再查三个 Node 库的目录。
 
-    起不来或导入超时算 unknown（探测没跑出结论 ≠ 缺失，a452 的口径）；
+    起不来或导入超时算 unknown（探测没跑出结论 ≠ 缺失）；
     跑通了但有缺的才算 missing，detail 里写清缺哪一部分、为什么。
-    导入超时给 40 秒（原来是 120）：正常几秒，首次建 matplotlib 字体缓存也就
+    导入超时给 40 秒：正常几秒，首次建 matplotlib 字体缓存也就
     十几秒；MCP 的 doc_tools_status 只等 45 秒，等更久 AI 那边先超时。"""
     _dt = _cap.lookup("doc", "doc_tools")
     if _dt is None:                     # doc 域不在：文档运行时归它管，按缺失报
@@ -346,10 +341,10 @@ def probe_docenv():
     # 入口目录里混进了裸 Python 入口（旧版制作脚本留下的 python.exe / python3.exe）：
     # doc_tools.path_dirs 会把整个目录挡在 AI 会话的 PATH 外，免得劫持裸 python——
     # 那样 fc-python 也就不在 PATH 上，技能脚本全找不到它。这里若还报「已就绪」，
-    # 就没人去重做（2026-12-01 评审：保护是对的，但探测得把这种运行时判成过期）
+    # 就没人去重做——保护是对的，但探测得把这种运行时判成过期
     bare = _dt._bare_python_in(os.path.dirname(p))
     if bare:
-        # 怎么补按形态说（2026-12-01 对抗审）：源码形态有制作通道，到设置页重做即可；
+        # 怎么补按形态说：源码形态有制作通道，到设置页重做即可；
         # 安装包形态没有——那是旧版安装包自带的过期运行时，只能重装
         from .res_install import docenv_buildable
         how = ("到「设置 → 外部依赖安装」重做一次即可" if docenv_buildable()
@@ -359,7 +354,7 @@ def probe_docenv():
                 "裸 python，它所在的目录没被放进 PATH——%s" % (bare, how))
     code = _DOCENV_PROBE % (_dt.probe_imports(),)
     env = dict(os.environ)
-    env["MPLBACKEND"] = "Agg"      # 嵌入式 Python 没有 tkinter（6.8.2）
+    env["MPLBACKEND"] = "Agg"      # 嵌入式 Python 没有 tkinter
     try:
         # -E：忽略 PYTHON* 环境变量，免得外部的 PYTHONPATH 把缺的库补上
         r = subprocess.run([p, "-E", "-c", code], capture_output=True,
@@ -391,12 +386,12 @@ def probe_docenv():
 
 
 def _cli_ver(argv, name, use_stderr=False, rc0=True):
-    """命令行工具的 --version：把「坏了」和「没跑出结论」分开（自审 D-4）。
+    """命令行工具的 --version：把「坏了」和「没跑出结论」分开。
 
     起不来、超时 → unknown（探测没跑出结论，不是缺失：杀毒首扫、慢盘）。
     跑通了却非零退出、或一个字都不输出 → missing（缺 DLL 时退出码是
-    0xC0000135，被安全软件抽走一个文件也是这个样子）。此前这两种都归成
-    空串再判 unknown：坏掉的安装在设置页显示「? 探测超时」，不进红条，
+    0xC0000135，被安全软件抽走一个文件也是这个样子）。两种都归成
+    unknown 的话，坏掉的安装在设置页显示「? 探测超时」，不进红条，
     装完的验证还报成功。
     rc0=False 的工具不看退出码：pdftoppm -v 打印版本后正常就返回 99。
     """
@@ -427,8 +422,7 @@ def _exe_broken_hint(rc):
     return _NTSTATUS_HINTS.get(_ntstatus(rc), "")
 
 
-# 进程在加载器阶段就失败时的状态码（退出码里是负数）→ 人话。0xC0000142 那条是
-# 2026-12-07 用户在受限网络的机器上实锤：soffice 退出码 3221225794，装上 vc_redist 就好
+# 进程在加载器阶段就失败时的状态码（退出码里是负数）→ 人话
 _NTSTATUS_HINTS = {
     0xC0000135: "（缺运行库 DLL）", 0xC0000139: "（运行库版本不对）",
     0xC0000142: "（DLL 初始化失败：多半是系统缺 VC++ 运行库，或运行库坏了）",
@@ -454,19 +448,19 @@ def applocal_crt(kind, root, say=None):
     """把清单登记的 applocal DLL（安装包自带、解包后没放在生效位置的运行库）补进
     程序自己的目录，返回这次补进去的文件名列表。
 
-    为什么要这一步（2026-12-07 用户在受限网络的机器上实锤）：LibreOffice 的安装包自带 VC++
+    为什么要这一步：LibreOffice 的安装包自带 VC++
     运行库（合并模块），正常安装时装进 C:\\Windows\\System32；管理镜像方式解包只把
     文件铺开，运行库落在解出树的 System64\\ 下——Windows 找 DLL 只看程序自己的目录
     和系统目录，不会去那儿。系统里没装过 VC++ 运行库的机器（离线环境里的新机器就是这样）
-    soffice 起不来；装过 vc_redist 的机器看不出来，所以一直没发现。Poppler、qpdf 的
-    运行库本来就在 exe 旁边，Pandoc、Node 只依赖 Windows 10 自带的通用运行库，没这个
-    问题（2026-12-07 逐个读导入表核过）。
+    soffice 起不来；装过 vc_redist 的机器看不出来，所以容易漏。Poppler、qpdf 的
+    运行库本来就在 exe 旁边，Pandoc、Node 只依赖 Windows 10 自带的通用运行库，
+    没这个问题（逐个读导入表核过）。
 
     程序自己的目录排在 DLL 搜索顺序的第一位：放进去之后这一份永远优先于系统里的，
     旧了、坏了都不受影响；不要管理员权限、不动系统（改用 msiexec /i 静默安装能装对，
-    但这个包是 ALLUSERS=1，必须提权——用户 2026-12-07 裁定不走那条路）。同一目录里
-    32 位的组件（twain32shim.exe、spsupp_x86.dll）实测不受影响：加载器撞上位数不符
-    的候选会跳过去接着找 SysWOW64（Windows 10 19045 实测）。
+    但这个包是 ALLUSERS=1，必须提权——用户裁定不走那条路）。同一目录里
+    32 位的组件（twain32shim.exe、spsupp_x86.dll）不受影响：加载器撞上位数不符
+    的候选会跳过去接着找 SysWOW64。
 
     幂等：目标已在且大小一致就不动——安装落位、探测前、给会话拼环境前谁都可以调。
     源目录不在（旧包、别的工具）、目标目录不在，什么都不做。拷不动（文件正被占用）
@@ -579,14 +573,14 @@ def probe_libreoffice():
     用户的 %APPDATA%\\LibreOffice 下建 profile，一次「看看装没装」的探测不该动
     用户自己的 LibreOffice 配置。【待验证】个别版本对 --version 与 -env 同给
     的反应没实测过；探不出结论只会落成 unknown（稍后复查），不会误判缺失。
-    【待验证 V07】镜像方式解出来的包这样探的结果，要等用户制作后确认。
+    【待验证】镜像方式解出来的包这样探的结果，要等用户制作后确认。
 
     起进程之前先把安装包自带、却没放在生效位置的运行库补上（applocal_crt）：已经
     装好的机器升级到这里，靠的就是这一次探测自修复。
     进程在加载器阶段就失败（退出码是 NTSTATUS：缺运行库 0xC0000135、运行库版本不对
     0xC0000139、DLL 初始化失败 0xC0000142…）算 missing，不算 unknown——那是「装了但
     起不来」：要进红条、装完的验证要报失败，自动准备才不会再当成「已安装，跳过」
-    （2026-12-07 用户在受限网络的机器上实锤：装完了、界面不报失败、soffice 一直起不来）。
+    （否则装完了、界面不报失败、soffice 一直起不来）。
     普通的非零退出码（1、81 这类是 soffice 自己返回的）仍然算 unknown。"""
     exe, miss = _doc_tool_exe("libreoffice", "soffice.exe 不在")
     if miss:
@@ -631,8 +625,8 @@ def _dir_uri(path):
 def install_channels(kind):
     """这一项能从哪条通道装：(离线资源包, 在线)。
 
-    两条都不是的只能随安装包自带，缺失时设置页不该把它们勾进安装请求（D-1）。
-    文档运行时与 qpdf 按形态分（D29，2026-11-30 用户令「调试机是一切资源的源头」）：
+    两条都不是的只能随安装包自带，缺失时设置页不该把它们勾进安装请求。
+    文档运行时与 qpdf 按形态分（用户令「调试机是一切资源的源头」）：
     源码形态有「制作」通道——安装包里的它们就是从这台机器出的；安装包形态没有。"""
     from . import res_install as _ri
     offline = kind in _ri.ORDER
@@ -653,17 +647,18 @@ def probe_all(use_cache=True, kinds=None, refresh=False):
     每项：{kind, name, hard, ok, state, ver, detail, fix, group, effect, offline, online}
 
     use_cache=False：这一轮不读缓存也不写。refresh=True：不读缓存，但把结果
-    写进去（设置页「重新检测」用的是它——原先走缓存，点了一样不变）。
+    写进去（设置页「重新检测」用的是它——走缓存的话点了一样不变）。
 
     kinds：只探指定子集（None=全部）。全部为软项探测（含 HTTP/子进程，
     onlyoffice 实测 4s）——只在设置页/状态轮询里用，不进启动关键路径。
     带.effect 的条目缺失时，effect 并进 detail：两个前端列表显示的都是
-    detail || fix，这样「缺了影响什么」不用改渲染就会出现（D09）。
+    detail || fix，这样「缺了影响什么」不用改渲染就会出现。
 
-    过期的探测并行跑（2026-11-30 自审 D-17）：串行时最坏耗时是各项超时之和
+    过期的探测并行跑：串行时最坏耗时是各项超时之和
     （docenv 40 秒 + LibreOffice 30 秒 + …），设置页要等那么久才出结果。
-    unknown 的结论不进长缓存（D-5）：LibreOffice 刚装完首扫超时一次，原先
-    按清单的 10 分钟缓存，期间点「重新检测」也不变；现在 15 秒后就重探。
+    unknown 的结论不进长缓存：探测没跑出结论（LibreOffice 刚装完首扫超时
+    一次）若按清单的长缓存，期间点「重新检测」也不变；unknown 的
+    TTL 压到 15 秒。
     """
     state_file = _state_file()
     cache = _read_state() if use_cache else {}
@@ -710,9 +705,9 @@ def probe_all(use_cache=True, kinds=None, refresh=False):
         if effect and not ok and st != "unknown":
             # 探测函数只写「具体缺什么」，「缺了影响什么」在这里统一并进去
             detail = (detail + "；" if detail else "") + effect
-        # 能从哪条通道装（D-1 / D-11）：前端据此决定一项能不能勾——两条通道
-        # 都没有的勾了也装不了，原先默认勾上它们，两个安装按钮一点就报「未知资源」。
-        # docenv、qpdf 只在源码形态有通道（安装包形态随包自带，D29）
+        # 能从哪条通道装：前端据此决定一项能不能勾——两条通道
+        # 都没有的勾了也装不了，勾上只会让安装按钮一点就报「未知资源」。
+        # docenv、qpdf 只在源码形态有通道（安装包形态随包自带）
         item_offline, item_online = install_channels(k)
         fix = m["fix"]
         if item_online and k in ("docenv", "qpdf"):
@@ -727,9 +722,8 @@ def probe_all(use_cache=True, kinds=None, refresh=False):
         if effect:
             item["effect"] = effect
         items.append(item)
-        # a455（第三轮审计 P2）：unknown=探测没跑出结论，不是缺失。原来把它
-        # 也塞进 hard/soft_missing，导致顶层 ok 变 false——慢机上「装了但
-        # --version 超时」会让整包自检报不通过。
+        # unknown=探测没跑出结论，不是缺失——塞进 hard/soft_missing 会
+        # 让顶层 ok 变 false，慢机上「装了但 --version 超时」整包自检就报不通过。
         if not ok and st != "unknown":
             (hard_miss if m["hard"] else soft_miss).append(k)
     if use_cache:
@@ -756,7 +750,7 @@ def _now():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
-_HARD = ()   # 换壳 P4：启动硬闸门已退役（Electron 自带 Chromium）
+_HARD = ()   # 启动硬闸门已退役（Electron 自带 Chromium，全部资源均可选）
 _state_lock = __import__("threading").Lock()
 
 
@@ -774,7 +768,7 @@ def _read_state():
 
 
 def _pop_state(key):
-    """锁内单键删除（对抗审二轮 P3-3：read-pop-write 快照回写会覆盖并发写）。"""
+    """锁内单键删除（read-pop-write 快照回写会覆盖并发写）。"""
     with _state_lock:
         cur = _read_state()
         cur.pop(key, None)
@@ -790,8 +784,8 @@ def _pop_state(key):
 
 
 def _write_state(d):
-    """合并写（只覆盖给定键，别把已装清单抹掉）。锁内读改写——并发
-    /status 轮询与安装收尾曾互相覆盖（对抗审 P2）。"""
+    """合并写（只覆盖给定键，别把已装清单抹掉）。锁内读改写——不持锁的话
+    并发 /status 轮询与安装收尾会互相覆盖。"""
     with _state_lock:
         cur = _read_state()
         cur.update(d or {})

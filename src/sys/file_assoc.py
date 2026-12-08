@@ -36,8 +36,7 @@ _CLASSES = r"Software\Classes"
 # 后缀 → 图标 design 名（ico/ext/<design>.ico，tools/gen_ext_icons.py 生成）。
 # 桌面/资源管理器图标按后缀区分（用户需求：手绘文件主体+像素机器人角标，
 # 不同后缀不同形）——每后缀独立 ProgId（SerialConsolePro.Text.<design>），
-# 各自 DefaultIcon 指向专属 ico；之前 19 个后缀共用一个 ProgId 一个图标，
-# 桌面上 txt/log/c/h/json 全长一个样。
+# 各自 DefaultIcon 指向专属 ico。
 EXT_ICON_MAP = {
     ".txt": "txt", ".log": "log", ".md": "md",
     ".ini": "ini", ".cfg": "ini", ".conf": "ini",
@@ -79,8 +78,8 @@ def _app_exe():
                 return f'"{cand}"'
         return f'"{sys.executable}"'
     # 源码形态兜底：与 run.bat 同序探测——项目内安装的 dist → 上一级的离线
-    # 运行时（资源包装出，免 npm/网络）。2026-11-23 总审计 a683-A7：原只认
-    # 前者，离线形态旁路启动（没有 FC_SHELL_EXE）时注册的是不存在的路径。
+    # 运行时（资源包装出，免 npm/网络）。只认前者的话，离线形态旁路启动
+    #（没有 FC_SHELL_EXE）时注册的是不存在的路径。
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     appdir = os.path.join(root, "electron")
     local = os.path.join(appdir, "node_modules", "electron", "dist", "electron.exe")
@@ -139,7 +138,7 @@ def _take_over_ext(ext):
     # 2. OpenWithProgids：加入「打开方式」候选
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, f"{_CLASSES}\\{ext}\\OpenWithProgids") as k:
         winreg.SetValueEx(k, pid, 0, winreg.REG_SZ, "")
-    # 3. 清老版本共用 ProgId 的残留引用（曾 19 后缀共用 SerialConsolePro.Text）
+    # 3. 清老共用 ProgId 的残留引用
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{_CLASSES}\\{ext}\\OpenWithProgids") as k:
             winreg.DeleteValue(k, PROG_ID)
@@ -177,7 +176,7 @@ def _stable_icon_path(design):
     源码运行：项目根 ico/ext/。打包 exe：_MEIPASS 是 onefile 每次启动变的
     临时解压目录不能进注册表——首用到 %LOCALAPPDATA% 固定落盘。"""
     if not getattr(sys, "frozen", False):
-        # 2026-12-02 阶段 1：收敛到 app_state.ICO_DIR
+        # 路径唯一真源在 app_state.ICO_DIR
         from src.app_state import ICO_DIR
         return os.path.join(ICO_DIR, "ext", design + ".ico")
     base = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SerialConsolePro", "ico", "ext")
@@ -255,7 +254,7 @@ def assoc_status():
 def assoc_takeover():
     """接管：{exts: [".txt", ...]}。注册各后缀专属 ProgId + 指向。"""
     data = request.get_json(force=True, silent=True) or {}
-    exts = data.get("exts") if isinstance(data.get("exts"), list) else []   # a238 P3：非列表（int/str）原 for-in 崩
+    exts = data.get("exts") if isinstance(data.get("exts"), list) else []   # 非列表（int/str）原 for-in 崩
     exts = [e for e in exts if e in ASSOC_EXTS]
     if not exts:
         return jsonify({"ok": False, "err": "未选择有效后缀"})
@@ -273,7 +272,7 @@ def assoc_takeover():
 def assoc_restore():
     """还原：{exts: [".txt", ...]}。恢复备份原值；全部还原后删全部 ProgId。"""
     data = request.get_json(force=True, silent=True) or {}
-    exts = data.get("exts") if isinstance(data.get("exts"), list) else []   # a238 P3：非列表（int/str）原 for-in 崩
+    exts = data.get("exts") if isinstance(data.get("exts"), list) else []   # 非列表（int/str）原 for-in 崩
     exts = [e for e in exts if e in ASSOC_EXTS]
     if not exts:
         return jsonify({"ok": False, "err": "未选择有效后缀"})

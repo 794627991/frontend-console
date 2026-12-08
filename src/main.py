@@ -10,10 +10,10 @@ import os, sys, threading, json, time
 import urllib.request
 
 
-# a675（用户定调「非必要不写 IO」）：入口级兜底——模块顶层未捕获异常（如
-# a663 漏 import atexit 的 NameError）在 pythonw 下完全无痕，进程直接蒸发。
-# 装最小 excepthook：**仅异常时**写 boot_error.log（正常启动零写盘）；
-# 下次成功启动由 main() 的提示逻辑读入内存日志并改名 .seen。
+# 入口级兜底（用户定调「非必要不写 IO」）：模块顶层未捕获异常在 pythonw 下
+# 完全无痕，进程直接蒸发。装最小 excepthook：**仅异常时**写 boot_error.log
+#（正常启动零写盘）；下次成功启动由 main() 的提示逻辑读入内存日志并改名
+# .seen。
 def _fatal_hook(et, ev, tb):
     try:
         import time as _t
@@ -47,13 +47,12 @@ try:
 except Exception:
     pass
 
-# a242（用户实锤「运行中自己重启」取证）：faulthandler 全程挂载——native 层
-# 崩溃（C 扩展/第三方 DLL/ctypes）无 Python traceback 直接蒸发进程，此后任何
-# 致命信号都会把全线程栈写到 crash_dump.log，现场不再丢失
+# faulthandler 全程挂载——native 层崩溃（C 扩展/第三方 DLL/ctypes）无 Python
+# traceback 直接蒸发进程，此后任何致命信号都会把全线程栈写到 crash_dump.log，
+# 现场不再丢失
 try:
     import faulthandler as _fh
-    # 锚点公式与 app_state._anchor_dir 同步（解密前不可 import src；
-    # 2026-11-23 起 crash_dump.log 落锚点，与 endpoint 同在锚点）
+    # 锚点公式与 app_state._anchor_dir 同步（解密前不可 import src）
     _CRASH_LOG = os.path.join(
         os.environ.get("FC_STATE_DIR")
         or os.path.join(os.environ.get("APPDATA")
@@ -71,22 +70,22 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-# v2.1.0：版本单一源（窗口标题/单实例匹配/升级比对统一从这取）
-# v2.3.1 自举解密（内联，不依赖 src.*——此刻 src 还是密文）：frozen 包内
-# 自有 pyc/web 资产为 AES-GCM 密文（spec excludes src + tools/encrypt_pkg），
-# 这里解密还原后下方 import src.* 才能命中文件系统。dev 模式零动作。
+# 版本单一源（窗口标题/单实例匹配/升级比对统一从这取）
+# 自举解密（内联，不依赖 src.*——src 若是密文此刻还 import 不了）：frozen 包内
+# 自有 pyc/web 资产若为 AES-GCM 密文（.fcenc 清单在），这里解密还原后下方
+# import src.* 才能命中文件系统。dev / 明文形态零动作。
 # 混淆常量与 src/secure_boot.py 必须同步（两处，改口令一起改）。
 def _fc_decrypt():
-    """v2.3.7 修复致命缺陷：web 密文 .enc 永久保留（此前解密后删除 →
-    下次启动无密可解 → 永远白屏，用户抓到）。改为目录扫描式：
-    - _internal/web/**/*.enc → 每次启动解密进内存（.enc 保留，密文无害）
-    - _internal/src/*.enc（blob 等落盘型）→ 解密落盘并删 .enc（一次性）
+    """frozen 密文形态的自举解密（目录扫描式）：.enc 永久保留——解密后
+    删除的话下次启动无密可解，永远白屏。
+    - _internal/web/**/*.enc → 每次启动解密进内存
+    - _internal/src/*.enc（blob 等落盘型）→ 解密覆盖落盘（幂等，重复解密无害）
     幂等：.enc 在就解，不在就跳过。"""
     if not getattr(sys, "frozen", False):
         return {}
     import os as _os, hashlib as _hl, glob as _gl
     root = _os.path.join(_os.path.dirname(sys.executable), "_internal")
-    # v2.3.8 诊断：解密各阶段落盘（exe 条数 0 排查用，确认后移除）
+    # 解密各阶段诊断落盘（exe 条数 0 排查用）
     try:
         with open(_os.path.join(root, "_fc_debug.txt"), "w", encoding="utf-8") as _f:
             _f.write("root=%r\nweb_dir=%r\nmf=%r\nmf存在=%r\n" % (
@@ -141,13 +140,13 @@ def _fc_decrypt():
         ctypes.windll.user32.MessageBoxW(
             0, "程序资源校验失败，无法启动：\n%s" % e, "前端控制台", 0x10)
         sys.exit(1)
-    # v2.3.8 致命修复：此前版本丢失了 return——函数隐式返回 None →
-    # 前端资源全 404 白屏（用户实锤）。glob 解密循环已填 mem_web，必须返回。
+    # glob 解密循环已填 mem_web，必须显式 return——隐式返回 None 会让前端
+    # 资源全 404 白屏（实锤过）。
     return mem_web
 
-# v2.3.6：web 明文挂 sys（server.py 的 / 与 /web/* 路由优先从这 serve，
-# 磁盘永远密文）。挂 sys 而非模块属性——frozen 下入口脚本模块名是 main
-# 不是 src.main，server 里 import src.main 必 ImportError（实测白屏）
+# 解密结果挂 sys（server.py 的 / 与 /web/* 路由优先从这 serve；明文形态
+# 字典为空，自然回落磁盘）。挂 sys 而非模块属性——frozen 下入口脚本模块名
+# 是 main 不是 src.main，server 里 import src.main 必 ImportError（实测白屏）
 sys.FC_MEM_WEB = _fc_decrypt()
 from src.core.version import APP_VERSION
 
@@ -162,12 +161,12 @@ def resource_path(rel):
 
 # ---- Claude Code 直连入口：endpoint 文件 ----
 # 工具启动时把本地 HTTP 服务地址写到固定文件，任何 Claude Code 会话读它即可发现服务。
-# 2026-11-23 退役改造：锚点=%APPDATA%\frontend-console-shell\backend（与壳
-# userData 同一家，见 app_state._anchor_dir）——不再写 ~/.serialconsole_pro
+# 锚点=%APPDATA%\frontend-console-shell\backend（与壳 userData 同一家，
+# 见 app_state._anchor_dir）
 from src import app_state as _st_anchor
 STATE_DIR = _st_anchor.HOME_DIR
 
-# ---- a663 退出原因审计已合并进 backend_log（单一真源，避免两套审计）----
+# ---- 退出原因审计走 backend_log（单一真源，避免两套审计）----
 def _exit_reason(why):
     try:
         from src.core import backend_log as _bl
@@ -184,7 +183,7 @@ def _audit_exit():
         pass
 
 
-# Electron 壳（换壳迁移）与测试实例可用 FC_ENDPOINT_FILE 指到别处——默认
+# Electron 壳与测试实例可用 FC_ENDPOINT_FILE 指到别处——默认
 # 路径与历史行为完全一致；覆盖只影响本进程写哪，读侧（server.py 探活查询）
 # 仍走默认路径，不误报
 ENDPOINT_FILE = os.environ.get("FC_ENDPOINT_FILE") or os.path.join(
@@ -209,7 +208,7 @@ def write_endpoint(port):
             "boot_token": os.environ.get("FC_BOOT_TOKEN") or "",
             # 后端的工具目录\data（config 的家）。壳读 config（close_to_tray）
             # 直接用它——两边永远同址，不必各自从 __dirname 推（嵌套形调试包
-            # 里壳与后端不在同一层，各推各的会错位；第八轮审计 R8-6）。
+            # 里壳与后端不在同一层，各推各的会错位）。
             "tool_data_dir": _st_anchor.TOOL_DATA_DIR,
         }
         with open(ENDPOINT_FILE, "w", encoding="utf-8") as f:
@@ -242,7 +241,7 @@ def _run_mcp_mode():
 
 
 def _run_mcp_ask_mode():
-    """交互式提问 MCP stdio 模式（v2.17）。
+    """交互式提问 MCP stdio 模式。
     打包（PyInstaller --windowed）后 src/harness/ask_mcp.py 不在磁盘上，harness
     会话的 --mcp-config 会改指 `exe --mcp-ask`，就是这里。与 --mcp 同样的
     fd 重包装：windowed 下 sys.stdin/stdout 可能是 None。"""
@@ -257,7 +256,7 @@ def _run_mcp_ask_mode():
 
 
 def _run_mcp_vision_mode():
-    """识图 MCP stdio 模式（v2.28）。
+    """识图 MCP stdio 模式。
     打包后 src/harness/vision_mcp.py 不在磁盘上，harness 会话 --mcp-config 里的
     4_5v_mcp server 指向 `exe --mcp-vision`，就是这里。fd 重包装同 --mcp-ask。"""
     if sys.stdin is None:
@@ -271,7 +270,7 @@ def _run_mcp_vision_mode():
 
 
 def _run_claude_worker_mode():
-    """--claude-worker 模式：Claude 子系统独立进程（v4.0.0 串口卡顿根治）。
+    """--claude-worker 模式：Claude 子系统独立进程。
 
     harness 会话/v4 feed/子代理 watcher/机器人（可裁剪域）在此进程承载，
     与主进程（串口终端）分 GIL 域——Claude 后端随便烧，串口零影响
@@ -323,8 +322,8 @@ def _setup_job_object():
                 ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
         kernel32 = ctypes.windll.kernel32
-        # a382-4（实测实锤）：ctypes 默认 restype=c_int 在 64 位下截断
-        # 句柄（CreateJobObjectW 返回的 HANDLE 也会截）——全部显式声明
+        # ctypes 默认 restype=c_int 在 64 位下截断句柄（CreateJobObjectW
+        # 返回的 HANDLE 也会截）——全部显式声明
         kernel32.CreateJobObjectW.restype = ctypes.c_void_p
         kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
         kernel32.SetInformationJobObject.restype = ctypes.c_int
@@ -341,9 +340,9 @@ def _setup_job_object():
         if not kernel32.SetInformationJobObject(
                 hJob, 9, ctypes.byref(info), ctypes.sizeof(info)):
             return
-        # a382-4（实测实锤）：GetCurrentProcess 返回伪句柄（-1），经 ctypes
-        # 默认 restype=c_int 在 64 位下截断 → AssignProcessToJobObject 报
-        # ERROR_INVALID_HANDLE(6)。改 OpenProcess 拿真句柄
+        # GetCurrentProcess 返回伪句柄（-1），经 ctypes 默认 restype=c_int
+        # 在 64 位下截断 → AssignProcessToJobObject 报
+        # ERROR_INVALID_HANDLE(6)——用 OpenProcess 拿真句柄
         PROCESS_SET_QUOTA = 0x0100
         PROCESS_TERMINATE = 0x0001
         kernel32.OpenProcess.restype = ctypes.c_void_p
@@ -364,13 +363,12 @@ def _setup_job_object():
 
 
 def _kill_child_processes():
-    """显式杀全部子进程（_do_real_cleanup 调）。a382 教训（用户实锤
-    进程残留+rg.exe 占用）：防 Job Object 设置失败/子进程逃逸——taskkill
-    /T /F 树杀保留为 **Job 不可用时的兜底**。a681（退出 6s 实测优化）：
-    Job 在（_job_handle 非 None=启动时 Assign 成功）时直接返回——
-    os._exit 后 KILL_ON_JOB_CLOSE 由内核收编全树（毫秒级，省 taskkill
-    spawn+树遍历 ~1s，实测退出链尾段 1.24s 的大头）。本项目 Popen 均未
-    用 CREATE_BREAKAWAY，子进程不可能逃出 Job。"""
+    """显式杀全部子进程（_do_real_cleanup 调）。防 Job Object 设置失败/
+    子进程逃逸（用户实锤过进程残留+rg.exe 占用）——taskkill /T /F 树杀
+    保留为 **Job 不可用时的兜底**。Job 在（_job_handle 非 None=启动时
+    Assign 成功）时直接返回——os._exit 后 KILL_ON_JOB_CLOSE 由内核收编
+    全树（毫秒级，省 taskkill spawn+树遍历，实测省下退出链尾段的大头）。
+    本项目 Popen 均未用 CREATE_BREAKAWAY，子进程不可能逃出 Job。"""
     if _job_handle:
         return
     try:
@@ -449,7 +447,7 @@ def _boot_mark(label):
 
 
 def main():
-    # 2026-11-23 用户令：调试包免启动器——双击 前端控制台.exe 直启。exe 探测
+    # 用户令：调试包免启动器——双击 前端控制台.exe 直启。exe 探测
     # 调试包布局（同层 electron-shell\dist\electron.exe）即拉起自带壳后退出，
     # 壳再以 --headless 把本 exe 拉回当后端（FC_BACKEND_EXE 契约，见
     # electron/main.js resolveBackend），最终进程树与 run.bat/Setup 形态一致。
@@ -458,15 +456,15 @@ def main():
     # KILL_ON_JOB_CLOSE，本进程一退内核会杀光全部子进程，壳必须生在 Job 外。
     # 仅零参数触发（sys.argv[1:] 为空）——selftest/--mcp 等工具模式一律
     # 带参，不会被劫持，新增模式天然免疫。
-    # 内网实锤（2026-11-23）：窗口子系统 exe 的 stderr 双击时不可见，布局
-    # 不对会「零反应静默死」——致命路径一律 MessageBox + debug_launch.log
-    # 留证。壳根两种落位都认（zip 扁平整/dist 树嵌套形，实锤翻车点）：
-    #   扁平：<exe目录>\electron-shell     （zip 解压形态 = 内网实机形态）
+    # 窗口子系统 exe 的 stderr 双击时不可见，布局不对会「零反应静默死」
+    #——致命路径一律 MessageBox + debug_launch.log 留证。壳根两种落位都认
+    #（zip 扁平整/dist 树嵌套形，实锤翻车点）：
+    #   扁平：<exe目录>\electron-shell     （zip 解压形态）
     #   嵌套：<exe目录>\..\electron-shell  （dist 树形态 = 开发机形态）
     def _dbg_log(msg):
         try:
-            # 对抗审计修正:落锚点(与 boot_error 同家)——数据目录可能被用户
-            # 配置挪走/不可写(内网解到受保护位置正是调试包场景),锚点恒在
+            # 落锚点（与 boot_error 同家）——数据目录可能被用户配置挪走/
+            # 不可写（调试包常解到受保护位置），锚点恒在
             from src import app_state as _st
             _d = _st.HOME_DIR
             os.makedirs(_d, exist_ok=True)
@@ -515,8 +513,8 @@ def main():
             _exe_dir, "electron-shell", "dist", "electron.exe"))
 
     _boot_mark("===== boot =====")
-    # 用户需求（2.4.4）：启动不再弹 cmd 黑框——日志由进程内环形缓冲接管
-    # （src/backend_log.py，只驻内存不写盘），界面点标题栏版本号即可查看。
+    # 用户需求：启动不再弹 cmd 黑框——日志由进程内环形缓冲接管
+    #（src/core/backend_log.py，只驻内存不写盘），界面点标题栏版本号即可查看。
     # 必须在任何 print 之前装（此处之前只有 import，无输出）。子模式
     # （--mcp-ask 等）是短命子进程且走 stdio 协议，绝不能接管
     # 它们的 stdout/stderr——真实用户看日志只会用主实例。
@@ -530,7 +528,7 @@ def main():
             # 调试手段」——三道收口全开：流接管 + logging 桥 + 未捕获异常钩子
             backend_log.install_logging_bridge()
             backend_log.install_excepthooks()
-            # 用户令（2.4.4）：「启动时必须带上版本号」——日志本身要带版本，
+            # 用户令「启动时必须带上版本号」——日志本身要带版本，
             # 导出的日志才有追溯价值（否则拿到一份日志不知道是哪个版本出的）。
             # 第一条就写版本，且做成醒目的横幅，导出后一眼能看到。
             from src.core.version import APP_VERSION as _av
@@ -538,14 +536,13 @@ def main():
             backend_log.log("main", "前端控制台 v%s 启动" % _av, "info")
             backend_log.log("main", "=" * 60, "info")
             backend_log.log("main", "后端日志缓冲已启用（10MB 内存，不写盘）")
-            # a626（用户令）：harness 会话的 [harness] boot 系统消息条撤除
-            # （现行代码已无注入——旧会话显示的是 a587 时代落盘的历史），
+            # harness 会话的 [harness] boot 系统消息条已撤除（用户令），
             # 等价信息由 log 系统启动时同步打印（版本 + harness 形态；
             # worker 端口由 worker 就绪消息自报，经 logging 桥可见）
             _harness_mode = "inline" if os.environ.get("CLAUDE_INLINE") else "v4 worker"
-            # 终审 P2-5：主进程不 import harness（隔离设计——import 拖全家
-            # +_git_harness_version 起子进程最多 5s）——harness 版本读 config
-            # 缓存（worker 进程启动时写入，见 worker_app）
+            # 主进程不 import harness（隔离设计——import 拖全家 + 起子进程
+            # 最多 5s）——harness 版本读 config 缓存（worker 进程启动时写入，
+            # 见 worker_app）
             _hv = ""
             try:
                 from src.app_state import _load_config as _lc2
@@ -555,9 +552,9 @@ def main():
             backend_log.log("main", "[harness] boot 工具 v%s%s [%s]（worker 端口见后续就绪日志）"
                             % (APP_VERSION, _hv, _harness_mode))
         except Exception as _e:
-            # a672（用户实锤「启动横幅凭空消失」）：原静默 pass 把安装链内
-            # 任何异常（如 a663 的 UnboundLocalError）全吞掉——横幅与退出
-            # 审计一起无声失效。改为留现场：stderr + 模块级记录；仍不阻塞启动。
+            # 安装链内任何异常都不能静默 pass——吞掉的话横幅与退出审计一起
+            # 无声失效（用户实锤「启动横幅凭空消失」）。留现场：stderr +
+            # 模块级记录；仍不阻塞启动。
             _berr_path = _write_boot_error(_e)
             try:
                 import traceback as _tb
@@ -586,7 +583,7 @@ def main():
     try:
         import os as _os
         # boot_error.log 只在锚点（见 _fatal_hook/_write_boot_error）；
-        # 旧目录一概不看（用户令 2026-11-23：不考虑其他位置）
+        # 旧目录一概不看（用户令：不考虑其他位置）
         try:
             from src import app_state as _st_be
             _be = _os.path.join(_st_be.HOME_DIR, "boot_error.log")
@@ -607,7 +604,7 @@ def main():
         pass
     #（调试包直启分支已前置到 main() 顶部——exe 跳板形态越早起壳越快，
     #  且必须先于 _setup_job_object()；此处不再重复）
-    # 用户实锤（内网）：程序退出后主进程残留+rg.exe 占用——Job Object 绑杀
+    # 用户实锤：程序退出后主进程残留+rg.exe 占用——Job Object 绑杀
     # 全部子进程（rg/ctags/codegraph/worker 等）：主进程一退（含强杀），
     # Windows 内核自动 TERMINATE 全部子进程，零孤儿
     _setup_job_object()
@@ -628,7 +625,7 @@ def main():
     if '--mcp-vision' in sys.argv:
         _run_mcp_vision_mode()
         return
-    # --snip-grab 模式：截图子进程（v2.3.12 内置截图）。独立进程开 DPI 感知后
+    # --snip-grab 模式：截图子进程（内置截图）。独立进程开 DPI 感知后
     # ImageGrab 全屏——主进程不动 DPI 设置（动了主窗尺寸回归），详见 src/snip.py
     if '--snip-grab' in sys.argv:
         from src.harness import snip
@@ -641,7 +638,7 @@ def main():
     if '--mcp' in sys.argv:
         _run_mcp_mode()
         return
-    # P4（2026-11-22，用户拍板）：Electron 壳是唯一入口——单实例锁 /
+    # 用户拍板：Electron 壳是唯一入口——单实例锁 /
     # 文件关联 / 窗口语义全部归壳（requestSingleInstanceLock）。调试包 exe
     # 零参数直启已在上方 _setup_job_object() 前自动拉壳；走到这里的只剩
     # 源码直启 / 正包后端裸跑 / 调试包壳缺失——报指引退出，不起无 UI 后端。
@@ -686,11 +683,10 @@ def main():
     threading.Thread(target=_preload_server, daemon=True,
                      name="server-preload").start()
 
-    # 2026-11-25 用户令「工具正常应该是启动直接注入 MCP 服务的才对」：
-    # MCP 自注册从「设置页手动点恢复默认」提升到**每次启动都自愈**一次。
-    # 单开线程、失败只留痕不阻拦启动——修配置的活儿绝不该挡住工具启动。
-    # （原实现只在 POST /api/claude/provision 时跑，路径一失效就永久僵住：
-    # 本机旧条目指向早不存在的 D:\AI\串口控制台Pro，MCP 全程 CONNECTION_CLOSED）
+    # 用户令「工具正常应该是启动直接注入 MCP 服务的才对」：
+    # MCP 自注册**每次启动都自愈**一次，单开线程、失败只留痕不阻拦启动
+    # ——修配置的活儿绝不该挡住工具启动（只在 provision 端点跑的话，路径
+    # 一失效就永久僵住，MCP 全程 CONNECTION_CLOSED）。
     def _self_register_mcp_boot():
         try:
             from src.harness.claude_default import _register_self_mcp
@@ -703,16 +699,16 @@ def main():
 
     threading.Thread(target=_self_register_mcp_boot, daemon=True,
                      name="mcp-self-register").start()
-    # ---- --headless：Electron 壳形态（换壳迁移 P0）----
+    # ---- --headless：Electron 壳形态 ----
     # 壳负责单实例锁/窗口/树杀；本进程只起服务链（Flask/SSE/串口/SSH/终端/
-    # harness worker）。2026-11-22 P4 起旧 pywebview 窗体链已整体删除——
-    # 本文件不再 import webview/pythonnet，也不碰 WebView2/.NET。
+    # harness worker）。旧 pywebview 窗体链已整体删除——本文件不再 import
+    # webview/pythonnet，也不碰 WebView2/.NET。
     if _headless:
         # QQ/微信同款窗口识别（/api/snip/hittest）需要物理坐标——Win32
         # 坐标 API 在非 DPI 感知进程里全部虚拟化，125% 缩放下与覆盖窗的
         # 物理底图错位。headless 后端**没有任何窗口**，进程级 DPI 感知零
-        # 副作用。注意：旧 pywebview 形态主进程有窗、不能设（会改窗体尺
-        # 寸——历史回归点，勿再踩）；本形态无窗链路才安全。
+        # 副作用。注意：主进程若有窗口则不能设（会改窗体尺寸）；本形态
+        # 无窗链路才安全。
         try:
             from src.harness import snip as _snip_dpi
             _snip_dpi._dpi_aware()
@@ -744,7 +740,7 @@ def main():
             def _quit_chain():
                 _exit_reason("shell_quit")
                 try:
-                    # 积木 2.0 批 3：close_all_ports 下沉 src/term/routes.py（原 src.server）
+                    # close_all_ports 在 src/term/routes.py
                     from src.term.routes import close_all_ports
                     close_all_ports()
                 except Exception:
@@ -760,7 +756,7 @@ def main():
                              name="shell-quit").start()
             return '{"ok": true}', 200, {"Content-Type": "application/json"}
         # 空闲端口起 Flask（同款探活节奏）。窗口控制路由族（/api/window/*
-        # 等）不注册——那是壳 IPC 的领地（P2），main._win 恒 None。
+        # 等）不注册——那是壳 IPC 的领地。
         import socket
         _s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         _s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -870,10 +866,9 @@ def main():
 
 
 def _selftest():
-    """--selftest 打包自检（v2.3.8）：验证解密+全依赖 import 链，写
+    """--selftest 打包自检：验证解密+全依赖 import 链，写
     dist/selftest_result.txt 后退出——**不碰单实例锁、不起任何窗口**，
-    开发版运行时也能测发布包。打包.bat 末尾自动调用，异常在打包期暴露，
-    不再让用户当端到端测试员。"""
+    开发版运行时也能测发布包。打包.bat 末尾自动调用，异常在打包期暴露。"""
     import io, traceback
     out = io.StringIO()
     ok = True
@@ -905,7 +900,7 @@ def _selftest():
                 "Crypto.Cipher.AES", "Crypto.Cipher.PKCS1_v1_5",
                 "Crypto.PublicKey.RSA", "PIL.Image"):
         _t("import " + mod, lambda n=mod: _imp(n))
-    # 2026-12-02 积木框架：打包形态下插件必须发现得了。正包里插件模块的文件名是
+    # 打包形态下插件必须发现得了。正包里插件模块的文件名是
     # plugin.<ABI标签>.pyd 而不是 plugin.py——源码形态的测试永远测不到这一步；
     # 发现不了 = 所有功能域的蓝图静默消失（界面能开、功能全 404）。
     def _plugins_ok():
@@ -925,15 +920,14 @@ def _selftest():
         for p in found:
             for ref in p.refs():
                 resolve_ref(ref)                  # 每条「模块:属性」引用都能解析
-            # 积木 2.0：声明的每个能力子模块在包里都真实存在、且在该域 EXPORTS 里
+            # 声明的每个能力子模块在包里都真实存在、且在该域 EXPORTS 里
             # （provides 为空的插件是空操作）。解析失败 = 别的域查不到这个能力
             p.provided_modules()
     _t("插件发现（src/<域>/plugin，已接入的都在）", _plugins_ok)
-    # v3.5.250b：debug 包（打包.bat 选 2，HG_NO_ENCRYPT=1）无 .fcenc 清单=
-    # web 明文磁盘 serve（[debug-web] 直读 _internal/web），FC_MEM_WEB 恒空
-    # 是预期——改抽查磁盘 web 存在性；加密包维持内存 serve 抽查
-    # v3.5.267（全审）：三态判据（.fcdebug 哨兵区分 debug 与「正包加密失败
-    # 态」——后者两无应 FAIL，此前会误走明文分支放过发布链自检）
+    # 三态判据：.fcenc 清单在 = 加密包（内存 serve 抽查）；.fcdebug 哨兵在 =
+    # debug 包（打包.bat 选 2，HG_NO_ENCRYPT=1，web 明文磁盘 serve，
+    # FC_MEM_WEB 恒空是预期——改抽查磁盘 web 存在性）；两者皆无 = 加密
+    # 失败态，应 FAIL（此前会误走明文分支放过发布链自检）
     _fc_int = os.path.join(os.path.dirname(sys.executable), "_internal")
     if os.path.isfile(os.path.join(_fc_int, ".fcenc")):
         _t("web 内存 serve 抽查", lambda: (
@@ -945,8 +939,8 @@ def _selftest():
             else (_ for _ in ()).throw(AssertionError("_internal/web/index.html 缺失")),
             "plain"))
     else:
-        # v3.5.268（复核严重项）：_t 两参签名——标记收回 lambda 元组（对齐
-        # debug 分支 "plain" 模式；旧三参写法在目标态 TypeError 崩 selftest）
+        # _t 两参签名：标记用返回 lambda 元组的写法（对齐 debug 分支
+        # "plain" 模式）
         _t("资源加密在场", lambda: (
             (_ for _ in ()).throw(AssertionError(
                 "非 debug 包但无 .fcenc 加密清单——资源加密失败？（web 处于明文发布态）")),

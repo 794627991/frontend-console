@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""代理用量统计积木（v2.26）——独立插件，不侵入 proxy.py / proxy_core.py。
+﻿# -*- coding: utf-8 -*-
+"""代理用量统计积木——独立插件，不侵入 proxy.py / proxy_core.py。
 
 搭积木原则：本文件是独立一块，对宿主的全部接入只有两根插头：
 1. server.py 挂载本蓝图（一行 register_blueprint，工程插件惯例）
@@ -33,7 +33,7 @@ usage_bp = Blueprint("proxy_usage", __name__)
 
 class UsageRecorder:
     """转发用量聚合器。存储结构
-    {"days": {"2026-09-15": {"14": {"模型": [req, in, out]}}}}。"""
+    {"days": {"<日期>": {"<小时>": {"模型": [req, in, out]}}}}。"""
 
     def __init__(self):
         self._lock = threading.Lock()

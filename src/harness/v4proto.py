@@ -105,7 +105,7 @@ def _apply_upserted(snap, row):
 
 
 def _apply_removed(snap, from_row_id):
-    # N6 修复（a116）：rowId 混型（int / str）时 `<` 直接 TypeError。
+    # rowId 混型（int / str）时 `<` 直接 TypeError。
     # 统一按「数值优先、否则字符串序」比较——同型时行为与旧实现完全一致。
     def _lt(a, b):
         try:
@@ -229,7 +229,7 @@ def wire_snapshot(snap, tail=0, tail_turns=0):
         rows = rows[-tail:]
     return {
         "seq": snap["seq"], "epoch": snap["epoch"],
-        # N7 修复（a116）：state 必须深拷贝——浅拷贝 ({}, []) 里的嵌套对象
+        # state 必须深拷贝——浅拷贝 ({}, []) 里的嵌套对象
         # 与 delta 共享引用，前端 apply 一次就把服务端快照改脏（实测
         # {'a': 99} 回写）。
         "state": _deepcopy_json(snap["state"]),
@@ -237,7 +237,7 @@ def wire_snapshot(snap, tail=0, tail_turns=0):
         "rows": [_deepcopy_json(r) for r in rows],
         "total": snap["total"],
         "firstRowId": rows[0]["rowId"] if rows else 0,
-        # a119P（用户实测「打开子代理卡顿」）：全量首行时刻（裁剪前）——
+        # 全量首行时刻（裁剪前，用户实测「打开子代理卡顿」）——
         # 子 topic 行数尾窗裁掉首行后，前端轮时长基（_firstAt）会按尾窗
         # 首行算短（大子会话「已工作 X」缩水）；携全量首行时刻保真
         "firstAt": snap["rows"][0].get("at", 0) if snap["rows"] else 0,

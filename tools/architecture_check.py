@@ -1,5 +1,5 @@
 ﻿# -*- coding: utf-8 -*-
-"""架构治理校验（v3.0，对照 ZCode scripts/architecture/ 的 Python 移植）。
+"""架构治理校验（对照 ZCode scripts/architecture/ 的 Python 移植）。
 
 用法：
   py tools/architecture_check.py            # 全量校验 managed 模块
@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-POLICY = os.path.join(ROOT, "tools", "architecture-policy.yaml")  # 代码侧的规则文件，不依赖 docs（用户令 2026-12-08）
+POLICY = os.path.join(ROOT, "tools", "architecture-policy.yaml")  # 代码侧的规则文件，不依赖 docs（用户令）
 BASELINE = os.path.join(ROOT, ".architecture-baseline.json")
 
 
@@ -148,7 +148,7 @@ def main():
 
     # 模块归属表（file -> module id），含 managed 与否
     owner = {}
-    # 空转自检（2026-12-02 全盘模块化前置）：src 扫不到文件 → 零违规 → 退出码 0。
+    # 空转自检：src 扫不到文件 → 零违规 → 退出码 0。
     # 这不是「没违规」，是「没检查」。直接以违规形式报出（有人看得到）。
     if len(all_py) < 20:
         violations.append(("empty-scan", "src",

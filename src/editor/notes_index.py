@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """笔记库索引层（Blueprint /api/notes/*）：全局搜索/双链反链/标签聚合/导出 .md
-的共享解析层。与 /api/ed/*（编辑器本体，12 路由）完全隔离——本模块只读扫描
-files/，不碰任何编辑器写路径（红线：不影响现有功能）。
+的共享解析层。与 /api/ed/*（编辑器本体）完全隔离——本模块只读扫描 files/，
+不碰任何编辑器写路径。
 
-解析策略（designer 方案 v3.5.296）：按需扫描 + mtime/size 增量缓存（进程内），
-不预建索引不落盘——个人笔记量级（几十~几百个 KB 级文件）冷全量 100-300ms 达标，
-落盘索引换不来收益反引入失效/损坏/迁移三类问题。
+解析策略：按需扫描 + mtime/size 增量缓存（进程内），不预建索引不落盘——
+个人笔记量级（几十~几百个 KB 级文件）冷全量 100-300ms 达标，落盘索引换不来
+收益反引入失效/损坏/迁移三类问题。
 """
 
 import json
@@ -61,7 +61,7 @@ def _note_to_blocks(raw):
     """Editor.js JSON 文本 → [{kind, text}]（text 已提纯内联标签）。
     list 嵌套 items 递归展平为多行文本；table 展平 content 为 | 分隔行；
     code 标 kind='code'（双链/标签解析跳过它）。兼容 items/content 双形态
-    （旧版数据形状差异，同 editor.js doEdSearch 的既有兜底口径）。
+    （前端新旧两种数据形状，同 editor.js doEdSearch 的兜底口径）。
     data 非字典（用户手改坏文件）按空处理——单坏块不炸全链路。"""
     try:
         data = json.loads(raw) if isinstance(raw, str) else (raw or {})
@@ -203,13 +203,13 @@ def _scan(force=False):
                 "links": _extract_links(blocks), "tags": _extract_tags(blocks),
             }
         except Exception:
-            # 全审 S2：单个结构损坏的文件（JSON 合法但字段类型错）不得瘫痪
-            # 搜索/反链/标签/导出四功能——坏文件跳过，其余照常入库
+            # 单个结构损坏的文件（JSON 合法但字段类型错）不得瘫痪搜索/反链/
+            # 标签/导出四功能——坏文件跳过，其余照常入库
             continue
     for gone in [k for k in _CACHE if k not in seen]:
         _CACHE.pop(gone, None)           # 已删除的文件清出缓存
     # 浅拷贝快照：路由侧迭代快照键，并发 _scan 改活 dict 不再炸
-    # 「dictionary changed size during iteration」（全审 G1，threaded=True）
+    # 「dictionary changed size during iteration」（Flask threaded=True）
     return dict(_CACHE), skipped
 
 
@@ -232,7 +232,7 @@ def _compile_query(q, regex, case):
 
 def _snippet(text, marks_abs, width=200):
     """命中行截窗：行 >width 时取首个命中前后窗，marks 坐标同步平移。
-    返回 (snippet, marks_rel)。前缀「…」占 1 字符，marks 随之 +1（全审 L1）。"""
+    返回 (snippet, marks_rel)。前缀「…」占 1 字符，marks 随之 +1。"""
     if len(text) <= width:
         return text, marks_abs
     first = marks_abs[0][0] if marks_abs else 0
@@ -369,13 +369,13 @@ def _md_list_walk(items, ordered, depth, start_num, out):
 
 
 def _blocks_to_md(blocks):
-    """Editor.js blocks（原始 data，含内联 HTML）→ Markdown 文本。
-    映射表见 designer 方案 v3.5.299（vendor 实测形状）。[[双链]]/#tag 原样
+    """Editor.js blocks（原始 data，含内联 HTML）→ Markdown 文本。字段形状
+    按 vendor 里 Editor.js 的实测输出对齐。[[双链]]/#tag 原样
     保留（Obsidian 原生兼容——导出的核心收益）。
-    全审 S3：畸形字段（level 非 int/meta 非字典/table 行全非 list）逐处防御，
+    畸形字段（level 非 int/meta 非字典/table 行全非 list）逐处防御，
     坏块降级不炸导出。"""
     if isinstance(blocks, dict):
-        blocks = blocks.get("blocks")   # 全审 F1：前端传 OutputData 包装对象 {blocks,time,version}
+        blocks = blocks.get("blocks")   # 前端传的是 OutputData 包装对象 {blocks,time,version}
     out = []
     for b in blocks or []:
         if not isinstance(b, dict):
@@ -463,7 +463,7 @@ def _blocks_to_md(blocks):
 @notes_bp.route("/api/notes/export_md", methods=["POST"])
 def notes_export_md():
     """导出 .note → 同目录同名 .md（files/ 平铺 + images/ = 天然 Obsidian vault，
-    图片相对路径不断链——designer 方案决策 5）。入参 {name, blocks?, overwrite?}：
+    图片相对路径不断链）。入参 {name, blocks?, overwrite?}：
     blocks 传前端当前内容（脏内容所见即所得）；不传则读盘。同名 .md 已存在且未
     overwrite → 409。原子写（tmp+replace，同 /api/ed/save 口径）。"""
     data = request.get_json(force=True, silent=True) or {}
@@ -492,7 +492,7 @@ def notes_export_md():
     try:
         tmp = out + ".tmp"
         try:
-            # newline=""：禁 Windows 换行翻译，与 /api/ed/save 落盘口径一致（全审 L3）
+            # newline=""：禁 Windows 换行翻译，与 /api/ed/save 落盘口径一致
             with open(tmp, "w", encoding="utf-8", newline="") as f:
                 f.write(md)
             # 刚写完的 tmp 可能正被安全软件扫描：短预算等一下（同 editor_files._write_text_atomic）
@@ -501,7 +501,7 @@ def notes_export_md():
             replace_retry(tmp, out, budget=_SAVE_WAIT)
         except OSError:
             if os.path.exists(tmp):
-                try: os.remove(tmp)   # 全审 L3：失败不留 .tmp 残骸
+                try: os.remove(tmp)   # 失败不留 .tmp 残骸
                 except OSError: pass
             raise
     except OSError as e:

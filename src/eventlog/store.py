@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""每会话事件存储（v3.0，方案对照 ZCode in-memory-session-event-store.ts）。
+"""每会话事件存储（方案对照 ZCode in-memory-session-event-store.ts）。
 
 三件事：
 1. seq 唯一来源——分配在锁内（修 v2.x 竞态：reader 线程/HTTP handler/
@@ -24,13 +24,13 @@ _log = _logging.getLogger(__name__)
 from .types import (SessionEventType, make_envelope, new_epoch,
                     TurnWindowRetention)
 
-# a116 十六次全审：wseq 高水位独立小文件目录。放 HOME_DIR 下与 meta 同级
+# wseq 高水位独立小文件目录：放 HOME_DIR 下与 meta 同级
 # （用户数据目录，重启存活）；不进 meta 是为了同步写——meta 是全量读写，
 # 每条事件都同步会让流式 token 变成磁盘风暴。
 from src import app_state as _st
 _WSEQ_DIR = os.path.join(_st.STATE_DIR, "v4wseq")
 
-# a116 十六次全审：`_save_wseq` 的句柄/游标是**跨对象**共享的底层资源
+# `_save_wseq` 的句柄/游标是**跨对象**共享的底层资源
 # （`_commit` 持 feed._lock，`restore` 持 store._lock——两把不同的锁，
 # 会并发进到这里）。lseek+write 是两步操作，并发下会互相穿插导致写错
 # 位置，必须串行化。单把全局锁，临界区只有两次 syscall，开销可忽略。
@@ -50,7 +50,7 @@ def drop_wseq_file(sid):
     except Exception:
         pass
 
-# v3.1（#13）microcompact 阈值：保留窗字节总量超过 COMPACT_BYTES 且新回合
+# microcompact 阈值：保留窗字节总量超过 COMPACT_BYTES 且新回合
 # 已开跑时，把**旧回合**的超大 cli_stream 负载就地折叠（正文/工具输出留
 # 头尾各 200 字符）。只影响后来者（断线重连 replay / 慢订阅者回放）——已
 # 广播出去的 live 流不受影响；live DOM 渲染兜底在持久真源（转写 jsonl）。
@@ -81,14 +81,14 @@ class SessionEventStore(object):
         self.epoch = epoch or new_epoch()
         self.retention_policy = TurnWindowRetention()
         self.evicted_events = 0
-        self._bytes = 0                 # v3.1（#13）：保留窗字节估算（append 累加）
-        # v4 投影投递序号的高水位（a116 十四次全审）。v4 客户端的续传游标
+        self._bytes = 0                 # 保留窗字节估算（append 累加）
+        # v4 投影投递序号的高水位。v4 客户端的续传游标
         # 是「投递序号 wseq」而不是事件 seq，两者空间独立。重建 feed 时
         # 新起点必须严格大于**上一代发过的任何 wseq**，否则旧游标会合法
         # 落进新空间（静默丢历史 + rowId 撞号）。账本 seq 无法推算该值
         # （wseq 与 seq 的偏移逐代累积），必须持久化。
         self._wseq_hwm = 0
-        # a116 十六次全审（F3-1/F3-2 根修）：wseq 高水位**同步**落独立小文件。
+        # wseq 高水位**同步**落独立小文件。
         # 为什么不能靠 meta 的异步 sync_meta：
         #   ① 冷建补放走的是 feed.ingest→_commit，不经 v4_ingest_main，
         #      异步路径根本不知道有变更（实测 40 条补放的 wseq 从不落盘）；
@@ -103,7 +103,7 @@ class SessionEventStore(object):
         self._load_wseq()
         self.compacted_events = 0       # microcompact 命中计数（stats/测试观测）
 
-    # ---- wseq 高水位持久化（a116 十六次全审）----
+    # ---- wseq 高水位持久化 ----
     @property
     def wseq_hwm(self):
         return self._wseq_hwm
@@ -247,7 +247,7 @@ class SessionEventStore(object):
             if len(self._events) == self.retention:
                 # deque 满后再 append 会自动丢最老；这里同步推进 floor
                 self._floor_seq = self._events[0]["seq"] - 1
-            # v3.1（#13）：新回合开跑 = 旧回合定格，此刻判定是否折叠旧负载
+            # 新回合开跑 = 旧回合定格，此刻判定是否折叠旧负载
             if env.get("type") == "turn_started":
                 self._maybe_compact(env.get("turn"))
             # turn 窗口瞬态淘汰（本期 TRANSIENT 集合为空，机制预埋）

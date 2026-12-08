@@ -91,9 +91,9 @@ class SSHConnection(BaseConnection):
         self._keepalive_stop = stop_evt
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        # a606（用户实锤「MobaXterm 能连、工具连不上」）：嵌入式设备上的
+        # 用户实锤「MobaXterm 能连、工具连不上」：嵌入式设备上的
         # dropbear 经常要 15~20 秒才发 SSH banner（实测 10.20.115.193
-        # dropbear_2026.91：TCP 1ms 就握手成功，banner 等 15s 才到，完整
+        # （dropbear 实测：TCP 1ms 就握手成功，banner 等 15s 才到，完整
         # 建连 20.2s）。原来的 timeout/banner_timeout 都是默认 10s，正好卡
         # 在这类设备外面 → paramiko 报 "Error reading SSH protocol banner" /
         # "No existing session"。MobaXterm 默认不设 banner 超时（或远大于
@@ -113,7 +113,7 @@ class SSHConnection(BaseConnection):
         client.connect(**kwargs)
         self._client = client
         # 交互式 shell（PTY），匹配嵌入式设备 dropbear/uboot-over-ssh 场景。
-        # v3.5.134 并入（写于 v3.5.128 轮，滞留工作区随本版提交——见 3f069ed 留痕 commit）：显式大列数起步（默认 80 列会让远端行编辑按 80 回绕，
+        # 显式大列数起步（默认 80 列会让远端行编辑按 80 回绕，
         # 本地宽窗口里长命令回显错位拼接——svn st 实锤）；实际尺寸随后由
         # 前端 fit → /api/resize → resize() 精确同步
         chan = client.invoke_shell(width=200, height=50)
@@ -124,7 +124,7 @@ class SSHConnection(BaseConnection):
         self._keepalive.start()
 
     def resize(self, rows, cols):
-        """PTY 尺寸同步（v3.5.134 并入：xterm onResize → /api/resize 到此）——
+        """PTY 尺寸同步（xterm onResize → /api/resize 到此）——
         远端行编辑按同步后的列数回绕，与本地终端显示一致。"""
         if self._channel is not None:
             self._channel.resize_pty(width=int(cols), height=int(rows))

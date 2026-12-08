@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Claude 代码图集成（用户需求：codegraph 做进工具，claude 读代码方便）。
+"""Claude 代码图集成（用户拍板「codegraph 做进工具，claude 读代码方便」）。
 
 与 ctags 跳转索引（nav_index，喂用户 F12）完全独立的两套：
 - codegraph（npm 全局命令）→ 知识图谱（函数/调用/继承边），喂 claude
@@ -10,7 +10,7 @@
 
 索引落在 <工程>/.codegraph/（工程根，非 DATA_DIR——codegraph 的定位
 机制如此；其自带 .gitignore 全排除，不污染仓库）。
-实测：本仓库 174 文件 1.9s；SDK 2254 文件 32s / 216MB。
+量级实测：2000+ 文件的仓库 32s / 216MB。
 """
 import os
 import re
@@ -19,7 +19,8 @@ import subprocess
 
 
 def _cg_argv():
-    """完整启动 argv 前缀（a360 用户令工具内置——工作机无 npm 实锤）：
+    """完整启动 argv 前缀（用户拍板「工具内置」优先——工作机无 npm），
+    按优先级探测：
     ⓪工具目录 offline_runtime/codegraph（首次打开时自动下载的平台包，自带 node.exe）
     ①安装态/npm 态 bundle（node.exe + lib 自带运行时，标准 APPDATA 位）
     ②开发态 offline_assets/codegraph/
@@ -28,7 +29,7 @@ def _cg_argv():
     （node.exe --liftoff-only lib/dist/bin/codegraph.js）"""
     appdata = os.environ.get("APPDATA", "")
     _cands = []
-    # 2026-12-05 用户令「所有资源尽可能装工具目录」：工具目录里的那份优先于 npm 全局位
+    # 用户令「所有资源尽可能装工具目录」：工具目录里的那份优先于 npm 全局位
     from src.app_state import APP_DIR as _APP
     _cands.append(os.path.join(_APP, "offline_runtime", "codegraph"))
     if appdata:
@@ -38,7 +39,7 @@ def _cg_argv():
         _cands.append(os.path.join(_nm, "codegraph-win32-x64"))
         _cands.append(os.path.join(_nm, "codegraph", "node_modules",
                                    "@colbymchenry", "codegraph-win32-x64"))
-    # 2026-12-02 阶段 1：offline_assets 根收敛到 app_state.OFFLINE_DIR
+    # offline_assets 根统一取 app_state.OFFLINE_DIR，不自己拼
     from src.app_state import OFFLINE_DIR
     _cands.append(os.path.join(OFFLINE_DIR, "codegraph"))
     for root in _cands:
@@ -64,10 +65,9 @@ def _run(args, root, timeout=3600):
     if not os.path.isdir(root):
         return -1, "目录不存在：%s" % root
     try:
-        # R26-1（高，实锤：GBK 解码崩 → 幽灵态+假成功）：codegraph 输出恒含
-        # UTF-8 非 ASCII（em dash/⚠/中文路径）——中文 Windows 默认 GBK 下
-        # reader 线程 UnicodeDecodeError → stdout=None → installed=True
-        # files=0 幽灵态；index --force 输出 not initialized 却 rc=0 假成功。
+        # codegraph 输出恒含 UTF-8 非 ASCII（em dash/⚠/中文路径）——中文
+        # Windows 默认 GBK 下解码崩 → stdout=None → installed=True files=0
+        # 幽灵态；index --force 输出 not initialized 却 rc=0 假成功。
         # 必须显式 UTF-8 + replace
         r = subprocess.run(_cg_argv() + args, cwd=root, capture_output=True,
                            text=True, encoding="utf-8", errors="replace",
@@ -86,8 +86,8 @@ def available():
 
 def status(root):
     """解析 codegraph status → {ok, installed, files, nodes, edges, db_mb, err}
-    R26-3（实锤：向上递归误报）：codegraph 按祖先目录定位索引——子目录
-    status 会报父级的数字。先守卫本目录 .codegraph 存在才认 installed"""
+    codegraph 按祖先目录定位索引——子目录 status 会报父级的数字（向上递归
+    误报）。先守卫本目录 .codegraph 存在才认 installed"""
     if not available():
         return {"ok": False, "installed": False,
                 "err": "codegraph 未安装（设置→外部依赖安装，或重装资源包）"}
@@ -119,10 +119,10 @@ class CgCancelled(Exception):
 def build(root, log=None, progress=None, should_cancel=None):
     """init（首次）或 index 全量重建。返回 (ok, msg)。
     log=callable 收进度行；progress=callable(pct, label)。
-    a361：codegraph 自身无机器可读进度（TTY 进度条）——用 .codegraph/
-    下的 DB 文件增长做心跳（每 2 秒报 MB），死等变活进度。
-    R27-1（实锤：取消钮假动作）：should_cancel 由 work() 传入——心跳每
-    拍检查，已取消即杀子进程（_run 的 Popen 句柄）并抛 CgCancelled"""
+    codegraph 自身无机器可读进度（TTY 进度条）——用 .codegraph/ 下的 DB
+    文件增长做心跳（每 2 秒报 MB），死等变活进度。
+    should_cancel 由 work() 传入——心跳每拍检查，已取消即杀子进程并抛
+    CgCancelled（不然取消钮是假动作）"""
     say = log or (lambda _m: None)
     prog = progress or (lambda *_a: None)
     st = status(root)
@@ -148,9 +148,9 @@ def build(root, log=None, progress=None, should_cancel=None):
                         p0.kill()
                 except Exception:
                     pass
-                # a405（用户实锤：『正在取消…』卡死）：node 阻塞在 SMB 读上
-                # 时 TerminateProcess 迟迟不落地，communicate() 干等——5s
-                # 没死就 taskkill /T /F 硬杀（含子进程树）
+                # node 阻塞在 SMB 读上时 TerminateProcess 迟迟不落地，
+                # communicate() 干等（前端卡「正在取消…」）——5s 没死就
+                # taskkill /T /F 硬杀（含子进程树）
                 _kill_t0 = _cgt.time()
                 while p0 and _cgt.time() - _kill_t0 < 5.0:
                     if p0.poll() is not None:
@@ -186,11 +186,10 @@ def build(root, log=None, progress=None, should_cancel=None):
     try:
         if not _cg_argv():
             return False, "codegraph 不可用（工具资源包安装后可用）"
-        # a340（用户定调：隐藏目录优先排除）：codegraph 实测会收
-        # .history/x.c 这类隐藏目录文件（files 表实锤）。CLI 无 --exclude
-        # 参数（help 实核）——官方机制是工程根 codegraph.json 的 exclude
-        # （project-config.d.ts 佐证，实测 ".history/ 等 pattern"生效：
-        # 收录从 2 文件 → 1）。建/重建前写入（只补缺不覆盖用户手写的）
+        # 隐藏目录优先排除（用户定调）：codegraph 实测会收 .history/x.c
+        # 这类隐藏目录文件。CLI 无 --exclude 参数——官方机制是工程根
+        # codegraph.json 的 exclude（".history/ 等 pattern" 实测生效）。
+        # 建/重建前写入（只补缺不覆盖用户手写的）
         try:
             import json as _json2
             cfgp = os.path.join(root, "codegraph.json")
@@ -204,18 +203,16 @@ def build(root, log=None, progress=None, should_cancel=None):
             if not isinstance(excl, list):
                 excl = []
             need = [p for p in (".*", ".*/*") if p not in excl]
-            # a405（用户实锤：G10 卡 10% 不动+取消无效）：codegraph 自带
-            # 扫描器走进 sbuilder/output 的 SMB 自链环出不来（a385 关了
-            # 它的 watchdog，环树里无人收尸）。范围联动排除——把 ctags
-            # 档B 范围（工程配置/已存/sbuilder 检测）的排除项与产物外挂树
-            # 同步进 codegraph.json，从根上不进 output
+            # codegraph 自带扫描器会走进 sbuilder/output 的 SMB 自链环
+            # 出不来（watchdog 已被 CODEGRAPH_NO_WATCHDOG 禁掉，环树里
+            # 无人收尸）。范围联动排除——把 load_scope 范围档的排除项与
+            # 产物外挂树同步进 codegraph.json，从根上不进 output
             try:
                 from . import nav_index as _ni
                 _sc, _src = _ni.load_scope(root)
-                # a570 对抗审计（P1）：sbuilder 外挂树必须**无条件**排除。
-                # 原实现只在「无配置」时兜底，用户选了「全量」档（生成
-                # mode=full + 空 dirs 并落盘）就不进兜底分支，a405 的 SMB
-                # 自链环重新进 codegraph（a385 已关其 watchdog，会卡死）。
+                # sbuilder 外挂树必须**无条件**排除：scope 可能是「全量」
+                # 档落盘（mode=full + 空 dirs），只按 dirs 排会漏——SMB
+                # 自链环进 codegraph 会卡死（watchdog 已禁，无人收尸）。
                 _has_sb = os.path.isdir(
                     os.path.join(root, "sbuilder", "output", "build"))
                 _dsc = None
@@ -229,12 +226,11 @@ def build(root, log=None, progress=None, should_cancel=None):
                 if not _sc:
                     _sc = _dsc
                 if _sc:
-                    # a570：v2 数据模型 → 外部 codegraph 的扁平 exclude。
-                    # codegraph 只认通配数组，表达不了三态树，所以只把
-                    # 「off 节点」降级成排除项。降级只需保证**不卡死**
-                    # （a405：SMB 自链环），不必精确。
-                    # a570 对抗审计：父子都 off 时冗余 pattern 去重；
-                    # 目录名统一 lower（Windows 大小写不敏感）以免漏排。
+                    # scope 是三态树，codegraph 只认通配数组，表达不了
+                    # 三态——只把「off 节点」降级成排除项，不必精确，
+                    # 保证不卡死（SMB 自链环）即可。
+                    # 父子都 off 时冗余 pattern 去重；目录名统一 lower
+                    # （Windows 大小写不敏感）以免漏排。
                     _offs = sorted(
                         ((_p or "").lower()) for _p, _st
                         in (_sc.get("dirs") or {}).items() if _st == "off")
@@ -267,12 +263,12 @@ def build(root, log=None, progress=None, should_cancel=None):
                     _json2.dump(cfg, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
-        # a405：Popen 前再查一次取消（status 调用最长 60s 窗口内点取消
-        # 也不该白跑）
+        # Popen 前再查一次取消（status 调用最长 60s，窗口内点取消
+        # 不该白跑）
         if should_cancel and should_cancel():
             raise CgCancelled("用户取消 codegraph")
-        # 用户实锤（h11 大库）：codegraph 自带 watchdog 在扫描大目录时误杀
-        # 主线程忙于同步 I/O → 判"无响应"60s 即杀（#850）——索引场景禁掉
+        # codegraph 自带 watchdog 扫描大目录时会误杀：主线程忙于同步
+        # I/O → 判"无响应"60s 即杀（上游 #850）——索引场景禁掉
         _env = {**os.environ, "CODEGRAPH_NO_WATCHDOG": "1"}
         proc = _sp.Popen(_cg_argv() + [action, "--force"], cwd=root,
                          stdout=_sp.PIPE, stderr=_sp.STDOUT,
@@ -308,10 +304,9 @@ def build(root, log=None, progress=None, should_cancel=None):
 
 
 def sync(root, log=None, should_cancel=None):
-    """增量同步（代码大改后；秒级）。
-    R28-1（实锤：sync 取消假动作）：已安装分支原走 _run（subprocess.run
-    无中断）——cancel 置位后任务照常跑完（600 文件全量 diff 10-19s 实测）。
-    改 Popen+句柄注入，取消时 kill（build 同款链）"""
+    """增量同步（代码大改后；秒级）。已安装分支用 Popen+句柄注入而非
+    subprocess.run：run 无中断，cancel 置位后任务照常跑完（600 文件全量
+    diff 10-19s）。取消时 kill，与 build 同款链"""
     say = log or (lambda _m: None)
     st = status(root)
     if not st.get("installed"):
@@ -324,7 +319,7 @@ def sync(root, log=None, should_cancel=None):
     _stop = _th.Event()
     _proc = [None]
     def _watch():
-        # 取消监视线程：cancel 即杀子进程（a405：同 build 心跳，5s 不死硬杀）
+        # 取消监视线程：cancel 即杀子进程（同 build 心跳，5s 不死硬杀）
         import time as _tw
         while not _stop.wait(1.0):
             if should_cancel and should_cancel():

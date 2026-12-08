@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """AI 供应商模板：选供应商、粘贴密钥，其余全部自动配好。
 
-用户令（2026-12-05）：「AI 的 api，一定要尽可能少让用户配置，最好是只配置一个方案，
+用户令：「AI 的 api，一定要尽可能少让用户配置，最好是只配置一个方案，
 比如 deepseek，然后填入 apikey，剩下的模型配置都给用户配置好……一定要仔细看看
 zcode 怎么做的！开箱即用！」
 
@@ -48,7 +48,7 @@ import urllib.request
 # 1M 一律写十进制 1000000：ZCode 把 Kimi 的 1M 标成 1048576（二进制 1M）、豆包的标成
 # 1024000（1000×1024），这里不照抄——Claude Code 认的窗口上限是 1000000
 # （model_table.CLI_WINDOW_MAX），再大它也不按那个数运行，Kimi 方案的会话还因 --agents
-# 里的子代理窗口超限起不来（2026-12-06 真机实锤）。
+# 里的子代理窗口超限起不来（真机实锤）。
 PROVIDERS = (
     {"id": "deepseek", "name": "DeepSeek", "recommend": True,
      "base_url": "https://api.deepseek.com/anthropic",
@@ -241,8 +241,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
-# **验证与列模型的请求必须自称 Claude 客户端**（2026-12-07 用户实锤：内网网关粘贴
-# 正确密钥仍报「密钥不对或没有权限」）。内网 lanz 网关按 UA 白名单放行 Anthropic
+# **验证与列模型的请求必须自称 Claude 客户端**（用户实锤：网关粘贴
+# 正确密钥仍报「密钥不对或没有权限」）。网关按 UA 白名单放行 Anthropic
 # 协议——`Python-urllib/*` 一律 403 `Anthropic protocol is restricted to Claude
 # clients`（vision_mcp / skills_repo / routes.py 三处早已是这个口径，本模块漏了）。
 # verify() 把所有 403 归成 bad_key，于是正确密钥被报成错密钥，用户无从判断。
@@ -264,7 +264,7 @@ def _is_message_reply(raw):
     """200 的响应体得是模型应答：Anthropic Messages 的 message 对象（兼容端点至少带
     非空的 content 或 choices）。登录页、{"error": …} 都不算；只带空键的 200 错误页
     （{"choices": null}、{"content": []}）也不算——判键不判值的话它们能混过验证，
-    错密钥照样落盘（对抗审计 2026-12-06）。"""
+    错密钥照样落盘。"""
     try:
         j = json.loads((raw or b"").decode("utf-8", "replace") or "{}")
     except Exception:
@@ -290,7 +290,7 @@ def verify(base_url, key, model, timeout=VERIFY_TIMEOUT):
       rejected（其余 4xx）/ unreachable（连不上、超时）
 
     通不通不只看状态码：200 也要是模型应答。只认状态码的话，200 的登录页、200 的
-    {"error": …} 都算通过——错密钥照样落盘（对抗评审 2026-12-06 实锤）。
+    {"error": …} 都算通过——错密钥照样落盘（实测）。
     3xx 不跟随：密钥不发往别的主机。"""
     url = str(base_url or "").rstrip("/") + "/v1/messages"
     body = json.dumps({"model": model, "max_tokens": 16,
@@ -467,18 +467,18 @@ def _vision_section(cd, t):
     模板给了识图模型：模型用它，端点与密钥**留空**——识图与主会话同源（vision_mcp._endpoints：
     配置留空就去读 settings.json 的 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）。早前把
     端点和密钥也抄一份进 config.json：密钥多落一处，换家时上一家的识图配置还会被带走
-    （对抗评审 2026-12-06）。开关沿用用户现值——他在识图面板里关掉的，不替他打开；
+    （实测：密钥多落一处，换家时上一家的识图配置还会被带走）。开关沿用用户现值——他在识图面板里关掉的，不替他打开；
     从没配过识图的（新用户）默认开：连上就能识图。
 
     keep_vision：网关上哪个模型能识图由用户在识图面板定，模板不替他改——
     现配置的端点就是网关（或留空、同源）时原样带走；指向别家（外部供应商）就不带：
     带了等于切到网关之后，图片还带着外部密钥发往外部。
 
-    **用户已经配过、且端点指向本网关时，用户那份优先**（2026-12-07 用户令）：
+    **用户已经配过、且端点指向本网关时，用户那份优先**（用户令）：
     模板给的识图模型只是个缺省；用户改过（如把识图模型换成别的一个、开了开关）就
     照用户的来。keep_vision 的模板 vision 只用于「用户从没配过」时的起步。
     **用户那份指向别家（外部供应商）时不带节**——带了等于切到网关之后，图片还带着
-    外部密钥发往外部（对抗评审 2026-12-06 复现）。"""
+    外部密钥发往外部（复现实锤）。"""
     prev = cd._harness_vision_user_read()
     prev_same = prev is not None and (not prev.get("base_url")
                                       or _same_origin(prev["base_url"], t.get("base_url")))
@@ -578,7 +578,7 @@ def register(bp, cd):
                 return cd.jsonify({"ok": False, "err": str(e)})
             # 方案表同样是读-改-写：读不出来（半截、被占用、结构不对）就别写——往「空表」
             # 里加一条再落盘 = 用户手动存的方案全没了，而这个文件没有备份（对抗评审
-            # 2026-12-06：早前这里用的宽松读把「读不出」当成「空表」）
+            # 用的宽松读会把「读不出」当成「空表」）
             try:
                 d = cd._load_profiles_for_update()
             except cd._CfgUnreadable as e:

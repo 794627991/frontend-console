@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""harness.meta —— v3.0 重构自 src/claude_harness.py(机械切割,见 tools/_split_gen.py)"""
+"""会话元数据持久化：~/_meta 表的装载、锁内合并落盘、整表读改写。"""
 import json
 import os
 import threading
@@ -8,34 +8,29 @@ log = logging.getLogger(__name__)
 from .consts import _META_FILE
 
 
-# ---- from claude_harness.py:697 (_meta) ----
 
 # ---------------------------------------------------------------------------
 # 会话元数据持久化（重启不丢会话列表——"像微信一样"的根基）
 # ---------------------------------------------------------------------------
 _meta = {}                  # sid -> meta dict
 
-# ---- from claude_harness.py:702 (_meta_lock) ----
 _meta_lock = threading.Lock()
 
-# ---- from claude_harness.py:703 (_meta_loaded) ----
 _meta_loaded = False
 
-# ---- from claude_harness.py:704 (_meta_tombstones) ----
 _meta_tombstones = set()    # 本进程已删 sid：_meta_save 合并时防从盘面复活
 
-# ---- from claude_harness.py:705 (_meta_load) ----
 
 
 def _meta_load():
     global _meta_loaded
     if _meta_loaded:
         return
-    # v3.2.2（实测实锤）：装载必须**原地更新** _meta——拆分后 routes/lifecycle/
+    # 装载必须**原地更新** _meta——routes/lifecycle/
     # session 都 `from .meta import _meta` 拿的是 import 时刻的 dict 对象引用，
-    # 旧写法 `_meta = {...}` 是模块级重绑定，先 import 后 load 的启动序会让
-    # 全部别名停在初始空 dict 上（本机实测：某次重启 /api/harness/sessions
-    # 恒返空表而盘面 3 条俱在）。clear+update 所有别名同享一份真值
+    # 模块级重绑定的话这些别名全部停在初始空 dict 上（本机实测：某次重启
+    # /api/harness/sessions 恒返空表而盘面 3 条俱在）。clear+update 所有别名
+    # 同享一份真值
     try:
         with open(_META_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
@@ -46,7 +41,7 @@ def _meta_load():
         pass                            # 首次启动无表：保持空 dict（原地，勿重绑定）
     except Exception:
         # 坏文件（写入撕裂/被截断）不能静默当空表——否则下一次 _meta_save
-        # 会用空表全量覆盖，整张会话列表蒸发（2026-09 实测丢过一批）。
+        # 会用空表全量覆盖，整张会话列表蒸发（实测丢过一批）。
         # 先留档 .bad 供人工找回，再当空表起步。（坏件多半是刚写坏的，可能正被安全
         # 软件扫描——带上界等，同 app_state.cfg_read 对坏 config 的隔离）
         try:
@@ -57,7 +52,6 @@ def _meta_load():
         _meta.clear()
     _meta_loaded = True
 
-# ---- from claude_harness.py:728 (_meta_save) ----
 
 
 def _meta_save():
@@ -68,7 +62,7 @@ def _meta_save():
     掉。口径：盘面有而内存没有的条目补进来；两边都有以内存为准（本进程
     刚操作过，是最新的）。墓碑排除本进程已删条目，防止合并把刚删的复活。
 
-    v3.4.54：tmp 写盘从锁外移入——固定 tmp 名在锁外时，双线程并发保存互
+    tmp 写盘必须在锁内：固定 tmp 名在锁外时，双线程并发保存互
     踩 tmp（Windows 下另一线程持句柄会使本线程 replace 抛 PermissionError
     被静默吞掉=丢保存无感知）。tmp 名带 pid/tid 唯一化（跨进程多开也不
     撞），replace 失败按上界重试，仍失败 log.warning，绝不静默。
@@ -113,7 +107,7 @@ def _meta_update(mutate):
     给「要动整张表」的写方用（方案改名把一批会话的 conn / scheme 换掉）。它不能自己
     拿 _meta_lock 再调 _meta_save——那是把不可重入的锁拿两次；不拿锁改，别的线程正
     好在建 / 删会话，遍历抛「dictionary changed size」，改到一半的留在内存里没落盘
-    （2026-12-07 审计）。sync_meta 那种只动自己一条的不用走这里。"""
+    。sync_meta 那种只动自己一条的不用走这里。"""
     with _meta_lock:
         _meta_load()
         hit = mutate(_meta)

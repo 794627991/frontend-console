@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""VCS 远端执行层（a455）：把 svn/git 命令从本地 SMB 挪到构建机上跑。
+"""VCS 远端执行层：把 svn/git 命令从本地 SMB 挪到构建机上跑。
 
 **为什么**：本地走映射盘（SMB）执行 `svn status --xml` 实测 47.9 秒——每次
 文件 stat 都是一次网络往返；同一份工作副本在构建机本地 ext4 上只要 1.1 秒，
@@ -780,7 +780,7 @@ def _sh_exec(cli, cmd, timeout):
 def run(entry, argv, cwd, timeout=60, gzip_above=256 * 1024):
     """远端执行，返回 (rc, stdout_bytes, stderr_str)。
 
-    a455 性能：大输出（全树 status 6.8 MB）走 SSH 时，paramiko 的 Python
+    性能：大输出（全树 status 6.8 MB）走 SSH 时，paramiko 的 Python
     层分块读取 + 逐块解密是主要瓶颈（实测 9.8s vs 原生 ssh 2.1s）。这里让
     远端先 gzip 再回传——status XML 压缩率约 8 倍（6.8 MB → 0.85 MB），
     网络与解密都少一个数量级。gzip_above 形参保留兼容：输出大小事前不可知，
@@ -949,7 +949,7 @@ def upsert(local_root, host=None, user=None, remote_root=None, auth="password",
         prof.setdefault("name", prof.get("host") or "")
     if prof is None:
         raise ValueError("请选择或填写一个连接档案（主机/用户名）")
-    # a455（用户令：不要让用户填路径，连上就该自己探测）：
+    # 用户令「不要让用户填路径，连上就该自己探测」：
     # 没给 remote_root 时，直接在构建机上定位这个工程目录。
     if not remote_root:
         det = detect_project_path(prof, local_root)

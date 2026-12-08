@@ -47,7 +47,7 @@ def run():
     r = _build_graph()
     fail, warn = [], []
 
-    # 0) 空转自检（2026-12-02 全盘模块化前置）：web/js 搬走或分析器没跑起来 →
+    # 0) 空转自检：web/js 搬走或分析器没跑起来 →
     # 下面所有规则零命中 → PASS。这不是「没问题」，是「没检查」。直接判失败。
     if not r or r.get("files", 0) < 20:
         n = (r or {}).get("files", 0)

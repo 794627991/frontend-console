@@ -7,8 +7,8 @@ bin/hex/ihx 等二进制文件以前只能走阅读器（文本形式乱码）�
 - /api/hex/save：整文件字节写回（base64）
 安全：仅绝对路径 + 已存在文件；不做站内 files/ 名映射（二进制不在笔记白名单）。
 """
-import os, base64, difflib   # v2.3.3：difflib 提到模块级——_bin_diff 用了但只在
-                             # 隔壁函数 import 过（运行时 NameError 潜雷，Cython 抓出）
+import os, base64, difflib   # difflib 在模块级导入：函数内各自 import 会漏
+                             #（_bin_diff 用到却没导，运行时 NameError）
 from flask import Blueprint, request, jsonify
 
 hex_bp = Blueprint("hexfiles", __name__)
@@ -19,7 +19,7 @@ _SAVE_WAIT = 2.0          # 写回换名撞上安全软件扫描时的等待上�
 
 def _real_path(path):
     from src.app_state import reject_win_devpath
-    if reject_win_devpath(path):   # a239：CON 等设备名 open/getsize 永久阻塞 worker 线程
+    if reject_win_devpath(path):   # CON 等设备名 open/getsize 永久阻塞 worker 线程
         return None
     p = os.path.abspath((path or "").strip().strip('"').strip("'"))
     if not os.path.isfile(p):
@@ -75,7 +75,7 @@ def hex_save():
         raw = base64.b64decode(data.get("data") or "")
     except Exception:
         return jsonify({"ok": False, "err": "base64 无效"}), 400
-    # 双保险：二进制镜像长度与磁盘文件不一致一律拒绝——前端读块缺失时曾把
+    # 双保险：二进制镜像长度与磁盘文件不一致一律拒绝——前端读块缺失时会把
     # 大文件截断成 512KB 写回，os.replace 无备份直接毁文件。
     # Intel HEX 例外：写回的是 hex 文本（解析后镜像长度 ≠ 原文本长度），跳过校验
     if not p.lower().endswith((".hex", ".ihx")):
@@ -99,10 +99,10 @@ def hex_save():
     return jsonify({"ok": True, "size": len(raw)})
 
 
-# ---- 二进制对比（hex diff，v2 重构）----
-# 用户需求：100MB 内固件对比是常态（v1 的 8MB 上限+不等长粗粒度不可用）。
-# 调研（GitHub）：HDiffPatch(2091★)/xdelta(1342★) 走差分压缩不回显差异块；
-# vbindiff(559★) 是显示层。核心思路一致——分块哈希锚定+局部细化，自建实现。
+# ---- 二进制对比（hex diff）----
+# 100MB 内固件对比是常态（用户需求）；现成工具不合适——HDiffPatch/xdelta
+# 走差分压缩不回显差异块，vbindiff 只做显示。核心思路：分块哈希锚定+局部
+# 细化，自建实现。
 # 算法（全部实测标定）：
 # - 等长文件（固件烧录对比主场景）：逐字节 + 差异区间合并（隔 64B 内并块），
 #   1MB 0.06s / 100MB ~8s，字节级精确。大差异块（>1KB）再做移位探测
@@ -278,14 +278,13 @@ def _bin_diff_blocks(a, b):
         out.append(("delete", p, n, m, m))
         return out
     ca, cb = a[p:n - s], b[p:m - s]
-    # 中间段统一走块哈希 LCS 锚定（blake2b 全等=字节全等），不再按熵分流
-    # 直比——高熵直比在"两侧极不均衡"的中间段上（实测 70MB vs 30MB）
-    # SequenceMatcher 无界跑不完。改为 patience 式【唯一块锚定】。
-    # 教训（第二次）：块哈希列表直接喂 SequenceMatcher 在大段重复填充上
-    # 仍 O(n²)——8 万个相同 0x00 块哈希，autojunk=False 又关掉启发式逃生门，
-    # 100MB 档实测 5 分钟跑不完。patience diff 思路：只用【两文件都唯一】
-    # 的块哈希做锚点（重复块无锚定价值，只会烧 CPU），锚点序 LIS 即 LCS，
-    # 锚点间小区域字节级精修——对低熵/重复数据天然免疫。
+    # 中间段统一走块哈希 patience 锚定（blake2b 全等=字节全等）：只用
+    # 【两文件都唯一】的块哈希做锚点（重复块无锚定价值，只会烧 CPU），
+    # 锚点序 LIS 即 LCS，锚点间小区域字节级精修——对低熵/重复数据天然免疫。
+    # 别退回别的路：块哈希直接喂 SequenceMatcher 在大段重复填充上 O(n²)
+    # （8 万个相同 0x00 块哈希，autojunk=False 关掉启发式逃生门，100MB 档
+    # 5 分钟跑不完）；高熵直比在两侧极不均衡的中间段（实测 70MB vs 30MB）
+    # 无界跑不完。
     BS = 256
     ha = [hashlib.blake2b(ca[i:i + BS], digest_size=8).digest()
           for i in range(0, len(ca), BS)]
@@ -326,7 +325,7 @@ def _bin_diff_blocks(a, b):
     return out
 
 # ============================================================
-# 大文件流式对比（v3：GB 级生产文件，用户需求"上 G 的 2 进制生产文件"）
+# 大文件流式对比（用户需求「上 G 的二进制生产文件」也要能对比）
 # 全量 read 路内存 2×文件 + 哈希列表，GB 档不可行。流式分级扫描：
 #   等长（固件烧录对比主场景）：
 #     L0 1MB 块流式 memcmp（C 级切片比较跳相同段，吞吐≈磁盘）
@@ -447,8 +446,8 @@ def _stream_block_hashes(path, start, length, bs):
     return out
 
 def _diff_large_unequal(pa, pb, n, m):
-    """不等长大文件：流式前后缀锚定 → 中间段块哈希 patience 锚定（对齐
-    _bin_diff_blocks 不等长路的算法结构，数据源改为流式/区间读）。"""
+    """不等长大文件：流式前后缀锚定 → 中间段块哈希 patience 锚定（算法
+    结构对齐 _bin_diff_blocks 不等长路，数据源是流式/区间读）。"""
     p = _stream_common_prefix(pa, pb, min(n, m))
     s = _stream_common_suffix(pa, pb, min(n, m) - p, n, m)
     out = []
@@ -504,9 +503,9 @@ def _diff_large_unequal(pa, pb, n, m):
 
 # ============================================================
 # 流畅度隔离（项目第一守则）：diff 计算是纯 Python 重 CPU（100MB ~8s），
-# 放 Flask 主进程会持 GIL 卡死全局（弹窗 3s/日志库 10s 的元凶，用户两次
-# 严厉投诉）。线程没用——GIL 照样锁主进程，必须独立【进程】。
-# _DIFF_POOL 懒创建：不点对比就永远不存在（拼积木——不用不占资源）。
+# 放 Flask 主进程会持 GIL 卡死全局（弹窗 3s/日志库 10s 那类卡顿的元凶）。
+# 线程没用——GIL 照样锁主进程，必须独立【进程】。
+# _DIFF_POOL 懒创建：不点对比就永远不存在（不用不占资源）。
 # ============================================================
 import atexit
 from concurrent.futures import ProcessPoolExecutor
@@ -516,7 +515,7 @@ _DIFF_POOL_LOCK = __import__("threading").Lock()
 
 def _diff_worker(pa, pb):
     """子进程入口：读文件 + 跑 diff（全部在独立进程，主进程零 CPU 占用）。
-    ≤128MB 走全量路（实测标定的算法不动）；以上走流式分级扫描（内存恒定，
+    ≤128MB 走全量路；以上走流式分级扫描（内存恒定，
     GB 级生产文件可对比）。"""
     sa, sb = os.path.getsize(pa), os.path.getsize(pb)
     if max(sa, sb) > DIFF_LIMIT_LARGE:
@@ -553,7 +552,7 @@ atexit.register(_diff_pool_shutdown)
 def bin_diff():
     """字节级对比两份二进制文件。body: {a, b} → 差异块列表（offset 相对 A/B 各自）。
     返回 blocks: [{op, a_start, a_end, b_start, b_end}]（end 不含），equal 段不返回。
-    ≤128MB 全量算法；以上流式分级扫描（v3：GB 级生产文件，内存恒定）。
+    ≤128MB 全量算法；以上流式分级扫描（GB 级生产文件，内存恒定）。
     计算全程在独立子进程跑（首守则：对比再重也不许卡主进程 UI）。"""
     data = request.get_json(force=True, silent=True) or {}
     pa, pb = _real_path(data.get("a")), _real_path(data.get("b"))

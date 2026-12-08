@@ -5,7 +5,7 @@
 """
 import os, sys, json, threading, itertools, time
 
-# ---- 测试进程自动隔离（2026-11-23）----
+# ---- 测试进程自动隔离 ----
 # 必须在任何路径定义之前执行。
 # 为什么需要：config 现在住在数据目录里，而源码形态下默认数据目录就是
 # **项目根\\data**——任何导入 app_state 的测试都会在那儿读写真实的开发
@@ -21,14 +21,14 @@ import os, sys, json, threading, itertools, time
 # 正常运行（run.bat / exe / src\\main.py）不满足任一条，零影响。
 # 显式已设 FC_STATE_DIR 的，尊重不改。
 #
-# 【血缘标记能管什么、管不了什么——2026-11-23 受控实验的实话】
+# 【血缘标记能管什么、管不了什么】
 # 能管：父进程**已经导入过 app_state**（于是已被标记）之后再起的子进程，
 #       不论 argv[0] 是什么（`python -c`、其它脚本）都认得出。
 # 管不了：测试文件自己不导入 app_state、却用 `python -c` 起子进程——
 #       父进程从未被标记，子进程 argv[0] 是 "-c" 又认不出来，于是子进程
 #       以「正常运行」身份读真实的锚点 config、把指针写进真实的 %APPDATA%
-#       （tests/test_harness_version.py 实锤过，已在文件顶部显式设
-#       FC_TEST_CHILD 修掉）。这类测试必须自己声明一次血缘标记。
+#       （tests/test_harness_version.py 踩过）。这类测试必须自己声明一次
+#       血缘标记。
 # 所以：**隔离是否成立不能靠机制推定，要由子进程自报路径来验证**。
 
 
@@ -42,10 +42,10 @@ def _fc_under(p, root):
 def _fc_test_scratch_root():
     """测试落盘的根目录（只在测试进程里调用）。
 
-    2026-11-26 用户令：「以后不允许放C盘跑任何测试」——测试的沙箱、临时
-    文件、缓存、日志一律不得落在 C 盘。原先沙箱建在 tempfile.gettempdir()
-    下，那正是 C 盘的系统临时目录：直接跑 `python tests\\xxx.py`、pytest、
-    pre-push 门禁都会在那儿建目录，进程被杀或异常退出就留下 fc_test_state_*。
+    用户令「以后不允许放C盘跑任何测试」——测试的沙箱、临时文件、缓存、
+    日志一律不得落在 C 盘。绝不能建在 tempfile.gettempdir() 下（那是 C 盘
+    的系统临时目录）：直接跑 `python tests\\xxx.py`、pytest、pre-push 门禁
+    都会在那儿建目录，进程被杀或异常退出就留下残骸。
 
     位置：环境变量 FC_TEST_TMP 指哪就落哪（要放 D:\\AI_PROJECT\\test 之类
     的外部位置时用）；没设就是工程内的 .temp\\。建不出来就报错停下，
@@ -136,9 +136,7 @@ def _fc_close_files_under(path):
 
 
 def _fc_test_rmtree(path):
-    """测试沙箱退出即清（atexit）。删不掉的原因有三类，少一手就堆残骸——
-    系统临时目录里那 31 个旧沙箱清一色只剩 server_errors.log / 机器人日志，
-    就是 ① 没处理留下的（2026-11-26 实锤）：
+    """测试沙箱退出即清（atexit）。删不掉的原因有三类，少一手就堆残骸：
       ① 日志句柄还开着（logging 的 FileHandler）；② 常开的文件描述符
          （os.open 的 .wseq）；③ 只读文件（git 的松散对象落盘即只读，Windows
          上 unlink 必失败）。另外杀软/索引器刚扫到新文件时会短暂占用，短重试。
@@ -187,7 +185,7 @@ def _fc_test_isolation():
         # `pytest`/`py.test` 命令时 argv[0] 以 pytest.exe / py.test.exe 结尾。
         # PYTEST_CURRENT_TEST 只在**每条用例执行期间**存在——收集阶段导入
         # 测试模块时还没设，而测试模块正是在那时导入 app_state 的，所以
-        # 光靠它挡不住（第七轮 R7-1 实测：pytest 下隔离完全失效）。
+        # 光靠它挡不住。
         _a0 = _argv0.replace("/", os.sep)
         _pytest = (_a0.endswith(os.sep + "pytest" + os.sep + "__main__.py")
                    or _a0.endswith(os.sep + "pytest.exe")
@@ -206,15 +204,13 @@ def _fc_test_isolation():
         _root = os.path.join(_scratch, "fc_test_state_%d" % os.getpid())
         os.makedirs(os.path.join(_root, "data"), exist_ok=True)
         os.environ["FC_STATE_DIR"] = _root
-        # R7-10：测试沙箱退出即清，不堆残骸。删法见 _fc_test_rmtree——原先
-        # 直接挂 shutil.rmtree(ignore_errors=True)，日志句柄没关、只读文件没去
-        # 只读，删不掉也不吭声，实际每跑一次留一个
+        # 测试沙箱退出即清，不堆残骸（删不掉的三类原因见 _fc_test_rmtree）
         try:
             import atexit as _ae
             _ae.register(_fc_test_rmtree, _root)
         except Exception:
             pass
-    # 临时文件一并钉进工程内（2026-11-26 用户令）。只改 FC_STATE_DIR 不够：
+    # 临时文件一并钉进工程内（用户令）。只改 FC_STATE_DIR 不够：
     # 测试里的 tempfile、pytest 的 tmp_path、测试起的子进程，认的都是
     # tempfile.gettempdir() / TMPDIR / TEMP / TMP——不改就还去 C 盘。
     #   · 本进程：直接改 tempfile.tempdir。哪怕 gettempdir() 已被别的模块
@@ -258,9 +254,9 @@ def _resource_base():
     return getattr(sys, "_MEIPASS", BASE_DIR)
 RES_DIR = _resource_base()
 
-# ---- 锚点（2026-11-23 用户令：config 搬进工具目录的 data，%APPDATA% 只留最基础的）----
-# 背景（事故实锤）：config.json 原先住在 %APPDATA%\...\backend\，卸载器清除
-# 用户数据时会连它一起删，而且它**不在任何备份流程里**——丢了只能靠运气找回。
+# ---- 锚点（用户令：config 搬进工具目录的 data，%APPDATA% 只留最基础的）----
+# config.json 曾住 %APPDATA%\...\backend\：卸载器清除用户数据时连它一起删，
+# 且它不在任何备份流程里——丢了只能靠运气找回。
 # 现行口径（用户令，最终版）：config.json **永远在 工具目录\data**。它是
 # 「数据迁到了哪」的唯一记录者（config 里的 data_dir），所以自己不跟着数据走。
 # 数据目录 = config 记的 data_dir（若那个目录存在），否则 工具目录\data。
@@ -280,13 +276,12 @@ HOME_DIR = _anchor_dir()        # 锚点：endpoint.json 与取证日志，不�
 def _app_dir():
     """应用目录（exe 所在目录 / 源码项目根）——**用户数据必须落这里**。
 
-    a594（真实事故：用户升完级凭据全没了）：打包形态下
-    `__file__` 是 `<app>/_internal/src/app_state.pyd`，BASE_DIR 上溯两层得到
-    `<app>/_internal` —— 于是默认数据目录变成 `<app>/_internal/data`。
-    updater 的升级 bat 只把 `<app>/data` 从备份搬回（那一层根本没有用户数据），
-    于是每次升级后：凭据/session/命令库全部「消失」，用户被迫重填，
-    旧数据还静静躺在 `_internal/data` 里。
-    修：frozen 一律用 exe 所在目录；源码运行仍用项目根（两者 BASE_DIR 相同
+    打包形态下 `__file__` 是 `<app>/_internal/src/app_state.pyd`，BASE_DIR
+    上溯两层得到 `<app>/_internal`——默认数据目录会变成
+    `<app>/_internal/data`（真实事故：用户升完级凭据全没了，updater 的升级
+    bat 只把 `<app>/data` 从备份搬回，那一层根本没有用户数据；旧数据还静静
+    躺在 `_internal/data` 里）。
+    所以 frozen 一律用 exe 所在目录；源码运行仍用项目根（两者 BASE_DIR 相同
     时行为不变）。"""
     if getattr(sys, "frozen", False):
         try:
@@ -298,13 +293,13 @@ def _app_dir():
 
 APP_DIR = _app_dir()
 
-# ---- 工程内资源目录常量（2026-12-02 阶段 1：全盘模块化的路径收拢）----
-# 为什么集中在这里：搬运源码前把「谁去哪找资源」先钉成常量。之前各处各写
-# `os.path.join(BASE_DIR, "vendor")` / `dirname(__file__)` 上溯，搬家时漏改一处
-# 就是**静默失效**（AGENTS.md 记着 nav_index 的 RG_EXE 就这么栽过）。
+# ---- 工程内资源目录常量 ----
+# 为什么集中在这里：「谁去哪找资源」钉成常量——各处各写
+# `os.path.join(BASE_DIR, "vendor")` / `dirname(__file__)` 上溯的话，搬家漏改
+# 一处就是**静默失效**（nav_index 的 RG_EXE 栽过）。
 # 口径：源码形态是项目根下的目录；打包形态是 `_internal`（PyInstaller 的
 # `_MEIPASS`）下的目录——两者恰好都是 RES_DIR 指向的那一层。
-# **别用 APP_DIR**：那是 exe 所在目录，装的是用户数据（a594），打包形态下
+# **别用 APP_DIR**：那是 exe 所在目录，装的是用户数据，打包形态下
 # `web/ico/vendor/skills/docenv` 不在那儿，在 `_internal` 里。
 WEB_DIR = os.path.join(RES_DIR, "web")
 ICO_DIR = os.path.join(RES_DIR, "ico")
@@ -410,13 +405,13 @@ def _looks_like_user_data(p):
     用于区分「真空目录」与「曾经装过数据的旧位置」。判据刻意不收 logs/
     webview_cache/nav/skill_cache —— 它们要么每次启动必建（空 logs/ 会让
     任意同名目录都被认成「有数据」，进而触发搬几百 MB 的误判），要么可
-    再生。a602 审计：旧版 _internal/data/logs 曾经足以让归位逻辑在导入期
-    同步搬 797MB，直接违反「不许拖慢启动」。
+    再生——旧版 _internal/data/logs 足以让归位逻辑在导入期同步搬 797MB，
+    违反「不许拖慢启动」。
 
     域自己的数据文件（各域 data_files.json 的 user_data 栏）也算——底座不写死
     它们的文件名。
 
-    定义必须早于 DATA_DIR 的顶层判定（a594 兼容兜底要调用它）——Python
+    定义必须早于 DATA_DIR 的顶层判定（_app_dir 的兜底要调用它）——Python
     顶层按执行顺序解析名字，放后面会被 try/except 静默吞成 no-op。"""
     for name in ("cmdlib.json", "proxy_state.json", "retry_config.json",
                  "skill_meta.json", "pw_pending_del.json") + domain_data_files("user_data"):
@@ -433,7 +428,7 @@ def _looks_like_user_data(p):
 
 
 def _default_data_dir():
-    """数据目录（日志/笔记/缓存）默认值。用户定调（v2.2.2）：
+    """数据目录（日志/笔记/缓存）默认值。用户定调：
     - 未指定路径 → 统一在工具目录下建英文名文件夹 data（源码=项目根\\data，
       exe=exe 旁\\data），所有数据都进这里，备份工具目录即备份全部数据
     - 不允许临时目录——工具目录不可写时不偷偷落到别处（凭据会散落两处，
@@ -441,16 +436,13 @@ def _default_data_dir():
       显式报错，引导用户把工具挪到可写目录
     - 默认值是 `工具目录\\data`。实际数据目录由 _resolve_data_dir
       决定：config 记了 data_dir 且那个目录存在就用它，否则才落到这里。
-      （2026-11-23 总审计 F2：此处原写「固定为工具目录 data、data_dir 不参与
-      启动决策」，是中途方案的残留，与几行之外的 _resolve_data_dir 矛盾。）
-    a594：候选目录改用 APP_DIR（exe 旁），不再用 BASE_DIR（打包版指向
-    _internal/）——见 _app_dir 注释里的真实事故。
+    候选目录用 APP_DIR（exe 旁）而非 BASE_DIR（打包版指向 _internal/）
+    ——见 _app_dir 的注释。
 
     【隔离态】FC_STATE_DIR 已设时，默认数据目录 = <FC_STATE_DIR>\\data。
-    此前这个开关只管锚点、不管数据目录——于是「设了隔离开关」的测试进程
-    仍把 config 读写到真实的项目根\\data（2026-11-23 实锤：跑单元测试在
-    项目根 data\\ 留下了一份被洗成 2 个键的 config 残片）。一个开关必须
-    管住全部路径，隔离才算成立。"""
+    这个开关必须管住全部路径（锚点、数据目录、临时文件），隔离才算成立
+    ——只管锚点时，测试进程仍把 config 读写到真实的项目根\\data（实锤：
+    在项目根 data\\ 留下过被洗成 2 个键的 config 残片）。"""
     _iso = os.environ.get("FC_STATE_DIR")
     cand = os.path.join(_iso, "data") if _iso else os.path.join(APP_DIR, "data")
     try:
@@ -478,13 +470,13 @@ def _bootstrap_anchor():
 
 
 # ---- config：只住在工具目录的 data 里，别无分号 ----
-# 【用户令 2026-11-23，最终版，不再改】
+# 【用户令，最终版，不再改】
 #   config.json 就在 工具目录\data\config.json。
 #   不从任何别处读、不从任何别处搬、没有指针、不看历史位置、不考虑兼容。
 #   没有它就以空配置起步；坏了自己用同目录的副本恢复。
-# 这条规则之前的版本（指针文件 + 多处历史位置 + 按可信度挑）在今天 18:01
-# 把用户 39 项设置覆盖成 2 项：它「去别处借了一份配置」，借到的是垃圾。
-# 越复杂的找回逻辑，越多机会找错。所以只剩一条规则。
+# 越复杂的找回逻辑越多机会找错：旧方案（指针文件 + 多处历史位置 + 按可信度
+# 挑）曾把用户 39 项设置覆盖成 2 项——它「去别处借了一份配置」，借到的是
+# 垃圾。所以只剩一条规则。
 #
 # 备份（用户令「本身要有备份」）——全部在**工具目录\data** 里，和 config 本体
 # 在一起（数据目录迁走后，备份不能跟着走——否则本体在工具目录、备份在 D 盘，
@@ -495,13 +487,13 @@ def _bootstrap_anchor():
 # 但先把坏文件复制留证（.bad-<时间>），不让它被下一次保存悄悄盖掉。
 
 
-# 内容确实坏了的判据（a669）：只有解析失败才算坏。PermissionError、共享冲突
+# 内容确实坏了的判据：只有解析失败才算坏。PermissionError、共享冲突
 # （WinError 32，另一个进程正持有）、杀软扫描占用等**读取侧 IO 故障不算坏**——
 # 文件内容可能是完好的。此处先定义：下方 _read_cfg_state 与后面的
 # _cfg_read_strict / cfg_read 共用同一口径。
 _CONFIG_CORRUPT_EXC = (json.JSONDecodeError, UnicodeDecodeError)
 # 读侧 IO 故障重试次数（间隔递增 0.05/0.10/0.15s，合计 0.30s——杀软扫描
-# 窗口量级；旧注释写 0.35s 是算错了）
+# 窗口量级）
 _CONFIG_READ_TRIES = 4
 
 
@@ -525,9 +517,7 @@ def _read_cfg_state(p):
       ("ok", dict) | ("missing", None) | ("corrupt", None) | ("io_error", None)
     io_error = 重试后仍读不到——**调用方不得把它当坏件处理**。
     corrupt = 解析失败，或合法 JSON 但顶层不是对象（数组/字符串/数字）——
-    后面所有 .get() 都会炸，等同于坏文件。（此前对后者返回 ("ok", 非dict)，
-    与 _cfg_read_strict 判 corrupt 不一致；唯一调用方恰好自己又判了一次
-    isinstance 才没出事。）"""
+    后面所有 .get() 都会炸，等同于坏文件。"""
     for i in range(_CONFIG_READ_TRIES):
         try:
             obj = _read_cfg(p)
@@ -547,9 +537,9 @@ def _preserve_bad_cfg(main):
     """坏件留证，返回「现场是否保住」（True=已留证或同内容留证早已存在）。
 
     文件名 config.json.bad-<时间>-<内容哈希前 12 位>：同一份坏件每次启动
-    都会再进恢复路径，按内容哈希去重后不会无限堆 .bad-*（此前每次启动
-    多一个）。读不出坏件（IO 故障）时返回 False——调用方据此**不覆盖**，
-    宁可本次用副本的内存内容，也不毁掉未能留证的现场。"""
+    都会再进恢复路径，按内容哈希去重，不会无限堆 .bad-*。读不出坏件
+    （IO 故障）时返回 False——调用方据此**不覆盖**，宁可本次用副本的内存
+    内容，也不毁掉未能留证的现场。"""
     import hashlib as _hl
     import shutil as _sh
     try:
@@ -582,12 +572,11 @@ def _selfheal_cfg():
     保存会以坏文件为底——实测把配置洗成只剩新加的那 1 个键。所以：坏件留证
     成 .bad-<时间>-<哈希>，再把可用副本写回 config.json。
 
-    【读不到 ≠ 坏】（a669 同口径；此前这里与 cfg_read 不一致）读侧 IO 故障
-    （占用/权限/杀软扫描）一律**不动盘**、返回 {}：旧实现在这种情况下把
-    完好的现行配置判成损坏，直接用 .bak 覆盖掉——实测 '{"a":1,"b":2,"new":3}'
-    被洗回 '{"a":1,"b":2}'，且因读不出坏件连 .bad 留证都没有。下一次
-    cfg_read 成功即拿回真实配置；期间任何写入都有 cfg_commit 的「配置骤减」
-    护栏兜底。"""
+    【读不到 ≠ 坏】读侧 IO 故障（占用/权限/杀软扫描）一律**不动盘**、返回
+    {}：把完好的现行配置判成损坏再用 .bak 覆盖，实测会把 '{"a":1,"b":2,
+    "new":3}' 洗回 '{"a":1,"b":2}'，且因读不出坏件连 .bad 留证都没有。
+    下一次 cfg_read 成功即拿回真实配置；期间任何写入都有 cfg_commit 的
+    「配置骤减」护栏兜底。"""
     import logging
     import shutil as _sh
     main = CONFIG_FILE
@@ -601,8 +590,8 @@ def _selfheal_cfg():
             "config.json 暂时读不到（占用/权限/杀软扫描），本次不动盘；"
             "读取恢复后自动回到真实配置")
         return {}
-    # corrupt：解析失败，或合法 JSON 但顶层不是对象（第八轮审计 R8-3：
-    # 数组/字符串/数字会让后面 .get() 抛 AttributeError——导入期崩溃）
+    # corrupt：解析失败，或合法 JSON 但顶层不是对象（数组/字符串/数字会让
+    # 后面 .get() 抛 AttributeError——导入期崩溃）
     for cand in (main + ".bak", CONFIG_BACKUP_FILE):
         try:
             d = _read_cfg(cand)
@@ -631,7 +620,7 @@ def _selfheal_cfg():
 
 _bootstrap_anchor()
 # ============================================================
-# 数据目录——只有一条规则（用户令 2026-11-23，最终版，不再改）
+# 数据目录——只有一条规则（用户令，最终版，不再改）
 #
 #   config.json  永远在  工具目录\data\config.json   （不跟着数据走）
 #   数据目录     = config 里记的 data_dir，若那个目录存在
@@ -667,7 +656,7 @@ def _same_dir(a, b):
 
 def _resolve_data_dir():
     """config 记了 data_dir 且那个目录存在 → 用它；否则 工具目录\\data。
-    目录不存在时不认（a594）：移动硬盘没插时若认它，后面 makedirs 会凭空造出
+    目录不存在时不认：移动硬盘没插时若认它，后面 makedirs 会凭空造出
     一个空的数据目录，用户看到的就是「数据全没了」。"""
     dd = _HOME_CFG.get("data_dir")
     if isinstance(dd, str) and dd.strip() and os.path.isdir(dd):
@@ -692,7 +681,7 @@ DOWNLOAD_DIRNAME = "download"     # 默认下载目录的名字（数据目录�
 
 
 def download_default_dir():
-    """默认下载目录 = 数据目录\\download（用户令 2026-11-24：跟着数据目录走，迁移
+    """默认下载目录 = 数据目录\\download（用户令：跟着数据目录走，迁移
     数据时一并带走；放工具目录下的话卸载器会连它一起删、隔离态也落不进沙箱）。"""
     root = DATA_DIR or ""
     return os.path.join(root, DOWNLOAD_DIRNAME) if root else None
@@ -710,7 +699,7 @@ def download_custom_dir():
 
 def download_dir(create=False):
     """当前生效的下载目录：用户指定了就用它，否则 数据目录\\download
-    （用户令 2026-11-24：默认跟随数据目录，用户也可以手动另行指定）。
+    （用户令：默认跟随数据目录，用户也可以手动另行指定）。
 
     每次调用都现读：数据目录迁移 / 用户改配置之后不残留旧路径。隔离态
     （FC_STATE_DIR）下 config 与数据目录都在沙箱里，这里不用再认隔离开关。
@@ -735,7 +724,7 @@ def download_dir_is_default():
     那里面可能有用户自己的文件。"""
     return download_custom_dir() is None
 
-# ---- 用户数据写盘通知（a602）----
+# ---- 用户数据写盘通知 ----
 # 凭据镜像（cred_mirror）要「写盘就备份」，而不是定时轮询整个数据目录。
 # app_state 不能反向 import cred_mirror（循环依赖），故留一个钩子表：
 # cred_mirror 启动时注册回调，各写入点在落盘成功后调用 notify_user_file_written。
@@ -755,7 +744,7 @@ def notify_user_file_written(name):
 
 def _merge_small_first(src_dir, dst_dir):
     """导入期同步搬**小凭据**（白名单 + 根级小 json），大目录留给后台。
-    a602：启动路径上几 KB 无感；几百 MB 的 nav/logs/webview_cache 绝不
+    启动路径上几 KB 无感；几百 MB 的 nav/logs/webview_cache 绝不
     在这里动——凭据回来后用户立刻能用，其余数据后台慢慢搬。"""
     try:
         names = os.listdir(src_dir)
@@ -811,17 +800,15 @@ def _merge_dir_into(src_dir, dst_dir):
 
 
 def _move_no_overwrite(src, dst):
-    """搬运且**绝不覆盖目标**（a602 审计 P2：shutil.move 对已存在目标会
-    静默覆盖，exists 判断与真正搬运之间的窗口能顶掉用户刚写的凭据）。
+    """搬运且**绝不覆盖目标**：shutil.move 对已存在目标会静默覆盖，exists
+    判断与真正搬运之间的窗口能顶掉用户刚写的凭据。
     文件用 os.link 原子「不存在才创建」；不支持硬链接的盘回退 O_EXCL 复制。
     目录用 os.rename（Windows 下目标已存在会直接失败，不会覆盖）。
 
-    a616（疯狗审计 v4）：**目录跨卷**。os.rename 跨盘符（C: → D:）抛
-    FileExistsError 之外的 OSError(EXDEV)，调用方一口吞掉——该目录永远
-    迁不过去且每次启动重试（永动循环）。数据目录被指定到另一块盘是这个
-    功能的真实场景，旧代码 shutil.move 天生跨卷，为了不覆盖不能把跨卷
-    能力一起切掉。目录 rename 失败时降级为递归「逐项 _move_no_overwrite
-    + makedirs」，仍然绝不覆盖。
+    **目录跨卷**：os.rename 跨盘符（C: → D:）抛 FileExistsError 之外的
+    OSError(EXDEV)，调用方一口吞掉的话该目录永远迁不过去且每次启动重试
+    （永动循环）。数据目录被指定到另一块盘是真实场景，目录 rename 失败时
+    降级为递归「逐项 _move_no_overwrite + makedirs」，仍然绝不覆盖。
     """
     import shutil
     if os.path.isdir(src):
@@ -876,7 +863,7 @@ def _move_no_overwrite(src, dst):
 
 
 def _legacy_data_sources():
-    """a594：枚举所有可能藏着用户数据的旧位置（按可信度排序）。
+    """枚举所有可能藏着用户数据的旧位置（按可信度排序）。
 
     覆盖真实升级路径（内置升级会留下 `<app>.bak-<时间戳>/` 备份目录，
     其中的 `_internal/data` 才是旧版实际写入位置）：
@@ -930,12 +917,9 @@ def _merge_log_dir(legacy, final_logs):
     """把一个旧日志目录递归并入 data/logs（后台线程调用）。
     宁可留旧目录也不能丢文件：全部条目处理成功才删源。
 
-    a616（疯狗审计 v4）：原实现把「子目录在目标侧不存在」也记进 unmerged，
-    而它自己从不创建这些子目录 —— 于是**空子目录**永远算未合并，源目录
-    永远删不掉，每次启动重扫同一批死目录（永动巡逻）。另外 `merged_this
-    and not unmerged` 的删除条件让「源里全是已存在同名文件」的情形也永远
-    收敛不了（merged_this=0）。改为：子目录直接建（只建目录不覆盖文件），
-    只要没有复制失败就删源。
+    子目录直接建（只建目录不覆盖文件）——目标侧没有就跳过不建的话，空子
+    目录永远算未合并，源目录永远删不掉，每次启动重扫同一批死目录；只要
+    没有复制失败就删源。
     """
     import shutil
     merged_this = 0
@@ -981,19 +965,19 @@ def _migrate_legacy_user_data():
     - 旧日志（BASE_DIR/serial_logs/ 及其历史形态 ~/.serialconsole_pro/logs、
       旧数据目录 logs）→ 一律并入 DATA_DIR/logs（目录合一：只留一个 logs），
       并清掉 config.log_dir 让其走默认——日志库从此只认 data/logs。
-    - a594：`<app>/_internal/data`、升级备份 `<app>.bak-*/.../data` →
+    - `<app>/_internal/data`、升级备份 `<app>.bak-*/.../data` →
       `<app>/data`。打包版曾把默认数据目录算成 _internal/ 下（见 _app_dir
       注释），升级后旧凭据/session/命令库都留在那些位置；自动搬回来，
       否则用户看到「凭据没了、要重配」。
     归位原则：新位置已有同名不覆盖；全部搬入成功才删旧目录。
     隔离态（FC_STATE_DIR，测试/沙箱）下**整体不做**：它扫的 BASE_DIR/APP_DIR
     是真实的项目根，不认隔离开关——在那些目录真实存在的开发机上跑测试，
-    会把真实的 cmdlib.json / serial_logs 搬进沙箱并删掉源（对抗审计 P2-1）。"""
+    会把真实的 cmdlib.json / serial_logs 搬进沙箱并删掉源。"""
     import shutil
     if os.environ.get("FC_STATE_DIR"):
         return
     try:
-        # a594：先把错位的用户数据整体归位——必须排在 cmdlib/logs 归位之前
+        # 先把错位的用户数据整体归位——必须排在 cmdlib/logs 归位之前
         # （那些逻辑把 BASE_DIR/data 当旧位置，顺序反了会对刚搬完的目录重复处理）
         # 归位目标是**实际生效的** DATA_DIR：用户若在设置里指定过数据目录，
         # 数据就该落那儿，不能硬塞进 app/data 造成两份。
@@ -1001,10 +985,9 @@ def _migrate_legacy_user_data():
         #（.bak-*/ 里可能有几十万文件，listdir 有成本；也避免把旧机器的
         # 陈旧数据混进已正常的安装）
         #
-        # a602 审计：**导入期只同步搬小凭据，大目录交给后台线程**。原实现
-        # 在模块导入时 shutil.move 整个旧目录，实测同类目录 797MB（nav 110MB
-        # + logs 66MB + webview_cache 600MB）；数据目录被指定到另一块盘时
-        # 变成数百 MB 同步复制，界面无进度地卡住——直接违反「不许拖慢启动」。
+        # **导入期只同步搬小凭据，大目录交给后台线程**：导入期整目录搬过
+        # 797MB（nav/logs/webview_cache），界面无进度地卡住——启动不许有
+        # 耗时操作。
         if getattr(sys, "frozen", False) and not _looks_like_user_data(DATA_DIR):
             target = DATA_DIR
             srcs = _legacy_data_sources()
@@ -1033,13 +1016,13 @@ def _migrate_legacy_user_data():
                 shutil.copy2(legacy_cmd, CMD_LIB_FILE)
             if os.path.exists(CMD_LIB_FILE):
                 os.remove(legacy_cmd)
-                # a602：命令库换了来源，通知一次（此刻钩子可能还没注册，
+                # 命令库换了来源，通知一次（此刻钩子可能还没注册，
                 # cred_mirror 的启动全量对齐会兜底）
                 notify_user_file_written(os.path.basename(CMD_LIB_FILE))
         # 旧日志目录合并入 data/logs
-        # a602 审计 P1：这里原先在导入期同步 os.walk + copy2，旧 serial_logs
-        # 有几百 MB 时同样卡启动（用户红线：启动不许有耗时操作）。改为：
-        # 导入期只建目录 + 修正 config.log_dir（微秒级），实际复制交后台线程。
+        # 导入期只建目录 + 修正 config.log_dir（微秒级），实际复制交后台
+        # 线程——同步 os.walk + copy2 在旧 serial_logs 有几百 MB 时卡启动
+        #（用户红线：启动不许有耗时操作）。
         final_logs = os.path.join(DATA_DIR, "logs")
         os.makedirs(final_logs, exist_ok=True)
         legacy_log_dirs = [
@@ -1082,9 +1065,8 @@ def _migrate_legacy_user_data():
 
 _migrate_legacy_user_data()
 
-# os.replace 撞上「刚写完就被安全软件扫描」时的等待上界（秒）。配置 / 状态文件的
-# tmp 一写完就可能被扫上好几秒，a602 那套「6 次 × 20ms」等不到那一下——全量测试里
-# ~/.claude.json、config.json 的写回各这样失败过一次（单条复跑即过）。
+# os.replace 撞上「刚写完就被安全软件扫描」时的等待上界（秒）。配置 / 状态
+# 文件的 tmp 一写完就可能被扫上好几秒，固定的「6 次 × 20ms」等不到那一下。
 REPLACE_WAIT = 8.0
 
 
@@ -1127,22 +1109,20 @@ def replace_retry(src, dst, tries=6, wait=0.02, budget=None, op=None):
 
 
 # ---- 配置 ----
-# v3.4.54：config.json 多方共写（vision/prompts/routes×2/app_state/子代理模型/
-# tftp）互不加锁、_save_config 还是裸 "w" 直写——撕裂一旦发生，各读方
-# except 返回 {} 会让下一次任一保存把全量配置静默清零。收敛为：模块级
-# _CONFIG_LOCK 串行化全部落盘 + 原子写（tmp+replace，唯一 tmp 名）+ 坏读
-# .bad 隔离（对齐 harness meta.py 惯例）。
+# config.json 多方共写，全部落盘经模块级 _CONFIG_LOCK 串行化 + 原子写
+#（tmp+replace，唯一 tmp 名）+ 坏读 .bad 隔离——裸 "w" 直写一旦撕裂，各读方
+# except 返回 {} 会让下一次任一保存把全量配置静默清零。
 _CONFIG_LOCK = threading.Lock()
-# a669：内存中最后一次成功读到的配置。读取侧 IO 故障时用它兜底——「读不到」
+# 内存中最后一次成功读到的配置。读取侧 IO 故障时用它兜底——「读不到」
 # 绝不能等价于「空的」，否则下一次任何字段级保存都会把整份配置写没。
 _CFG_LAST = {"d": {}}
 
-# a669（用户实锤 config 被洗成 2 个键）：只有「内容真的坏了」才允许隔离。
+# 只有「内容真的坏了」才允许隔离（用户实锤 config 被洗成 2 个键）。
 # 判据用 json.JSONDecodeError / UnicodeDecodeError；PermissionError、共享
 # 冲突（WinError 32，另一个进程正持有）、杀软扫描占用等**读取侧 IO 故障
 # 一律不算坏**——文件内容可能是完好的，改个名就永久把它踢出视线。
-# （_CONFIG_CORRUPT_EXC / _CONFIG_READ_TRIES 已前移到 _selfheal_cfg 之前：
-# 导入期自愈要用，且与这里必须同一口径。）
+# 判据常量（_CONFIG_CORRUPT_EXC / _CONFIG_READ_TRIES）定义在 _selfheal_cfg
+# 之前：导入期自愈要用，与这里同一口径。
 
 
 def _cfg_read_strict():
@@ -1159,11 +1139,9 @@ def _cfg_read_strict():
     state = "ok"
     for i in range(_CONFIG_READ_TRIES):
         try:
-            # utf-8-sig（第八轮审计 A 高危）：本仓库编辑链会产出带 BOM 的文件。
-            # 此前这里是裸 utf-8——带 BOM 的合法 config 在这里 json.load 抛错，
-            # 被判「损坏」并改名成 .bad，读到空 {}；随后一次保存就把用户
-            # 全部设置洗成只剩新加的那 1 个键（沙箱实测 14 → 1）。
-            # _selfheal_cfg 早就是 utf-8-sig，这里必须同口径。
+            # utf-8-sig：本仓库编辑链会产出带 BOM 的文件，裸 utf-8 会让带 BOM
+            # 的合法 config 在这里解析失败、被判「损坏」隔离掉。
+            # _selfheal_cfg 同口径。
             with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             state = "ok"
@@ -1191,10 +1169,9 @@ def cfg_read():
     返回 {}；**暂时读不到 → 返回内存中最后一次成功读到的那份**（没有就用
     {}），绝不改名、绝不假装是空配置。
 
-    a669：原实现把所有异常都当损坏——实测用户 config 内容完全合法（39 键），
-    只因某次读取时被占用就走 os.replace 改名 .bad，随后任一写入点
-    `_save_config({**_load_config(), ...})` 拿 {} 落盘 = 全量抹掉 37 个键
-    （用户看到「首次启动」提示）。隔离判据现在只认解析失败。
+    隔离判据只认解析失败：把读取侧 IO 故障当损坏会拿 {} 落盘，任一写入点
+    `_save_config({**_load_config(), ...})` 一执行就是全量清空（用户实锤
+    39 键被抹成 2 键）。
     """
     data, state = _cfg_read_strict()
     if state == "ok":
@@ -1229,12 +1206,12 @@ def cfg_commit(mutator):
     """原子读-改-写 config.json（锁内整事务）。mutator(d) 就地修改 d。
     返回 (ok, err)。读方语义：锁外热路径读不加锁（GIL 下瞬时陈旧可容忍），
     关键在坏文件已被 cfg_read 隔离、写方全部串行。
-    a242：替换成功后把**上一版**内容留底到 config.json.bak（滚动一份）——
+    替换成功后把**上一版**内容留底到 config.json.bak（滚动一份）——
     误操作（清空 recent/roots 的端点被意外触发）与半写损坏后可手工恢复。
     上一版的字节在替换前从盘上读（本次写失败不动 .bak）。"""
     import time as _time
     with _CONFIG_LOCK:
-        # a669：写前必须确认「读到的是真实内容」——暂时读不到（占用/权限）
+        # 写前必须确认「读到的是真实内容」——暂时读不到（占用/权限）
         # 时不做任何写入，直接失败返回。否则以空 dict 为基线落盘 = 全量清空。
         d, _st = _cfg_read_strict()
         if _st == "io_error":
@@ -1242,10 +1219,8 @@ def cfg_commit(mutator):
         if _st == "corrupt":
             # 运行期撞上坏文件（导入期自愈之后文件又坏了：外部编辑写坏、
             # 磁盘错误）。走与导入期同一套自愈：坏件留证 → 从 .bak / 镜像
-            # 恢复并落盘 → 以恢复出来的配置为基线继续本次写入。
-            # （2026-11-23 总审计 W-1：旧行为是落到下面的 `d = {}`——以空
-            #   dict 为基线落盘，把全部设置洗成只剩本次改的键，且坏件没有任何
-            #   留证；同文件 cfg_read 对 corrupt 会隔离 .bad，唯独这里不对称。）
+            # 恢复并落盘 → 以恢复出来的配置为基线继续本次写入（以空 dict
+            # 为基线会把全部设置洗成只剩本次改的键，且坏件没有留证）。
             d = _selfheal_cfg()
         elif not isinstance(d, dict):
             d = {}
@@ -1256,13 +1231,11 @@ def cfg_commit(mutator):
             r = mutator(d)
             if isinstance(r, dict):
                 d = r
-            # a669 护栏二：新配置比旧配置少了大量键 → 极可能是灾变（读失败/
-            # 逻辑 bug 把内存配置洗空了），拒绝落盘并留现场。用户实锤场景：
-            # 39 键被写成 2 键。
-            # 判据必须收紧（a669 测试回归实锤）：只有**旧配置本身就健壮**
-            # 才拦——空白配置起步、或本来就是小配置（测试夹具/新用户）时
-            # 删几个键是正常操作，不能误伤。两个下限：旧配置 ≥ 8 键，
-            # 且丢失 ≥ 5 键、≥ 40%。
+            # 护栏：新配置比旧配置少了大量键 → 极可能是灾变（读失败/逻辑
+            # bug 把内存配置洗空了），拒绝落盘并留现场（用户实锤场景：39 键
+            # 被写成 2 键）。只有**旧配置本身就健壮**才拦——空白配置起步、
+            # 或本来就是小配置（测试夹具/新用户）时删几个键是正常操作，
+            # 不能误伤。下限：旧配置 ≥ 8 键，且丢失 ≥ 5 键、≥ 40%。
             if _st == "ok" and isinstance(d, dict):
                 old = _before
                 if len(old) >= 8:
@@ -1291,10 +1264,10 @@ def cfg_commit(mutator):
                     _prev = f.read()   # 上一版字节（替换前留底）
             except OSError:
                 _prev = None
-            # 留底不能被坏件污染（2026-11-23 总审计 W-1 延伸）：主文件此刻
-            # 若是坏的（本次从损坏态恢复/新建），读到的「上一版」就是坏件——
-            # 原样写进 .bak 会把里面那份好副本盖掉，下次自愈就没得用了。
-            # 解析不了就不覆盖，保住已有的 .bak。
+            # 留底不能被坏件污染：主文件此刻若是坏的（本次从损坏态恢复/
+            # 新建），读到的「上一版」就是坏件——原样写进 .bak 会把里面那份
+            # 好副本盖掉，下次自愈就没得用了。解析不了就不覆盖，保住已有的
+            # .bak。
             if _prev is not None and not _cfg_bytes_ok(_prev):
                 _prev = None
             tmp = "%s.tmp.%d.%d" % (CONFIG_FILE, os.getpid(), threading.get_ident())
@@ -1310,8 +1283,8 @@ def cfg_commit(mutator):
                     pass
             if isinstance(d, dict):
                 _CFG_LAST["d"] = d
-            # 通知 cred_mirror 把 config 镜像进 data_backup\（此前 config 的
-            # 保存从不通知——它也就从不在任何备份里；今天的事故正因如此）
+            # 通知 cred_mirror 把 config 镜像进 data_backup\——config 必须在
+            # 任何备份里，漏了它备份就救不了 config
             try:
                 notify_user_file_written("config.json")
             except Exception:
@@ -1325,8 +1298,8 @@ def _load_config():
     return cfg_read()
 
 def _save_config(cfg):
-    """保存配置到 工具目录/data/config.json（不随数据目录走）。整量替换语义（历史 22 调用点不
-    改）；v3.4.54 起锁内原子写（此前裸 "w" 直写是撕裂的头号来源）。"""
+    """保存配置到 工具目录/data/config.json（不随数据目录走）。整量替换语义；
+    锁内原子写（裸 "w" 直写是撕裂的头号来源）。"""
     def _whole(d):
         d.clear()
         d.update(cfg)
@@ -1354,12 +1327,9 @@ CMD_LIB_SNAP_KEEP = 5
 
 
 def _rotate_cmd_lib_backup():
-    """写前把当前 cmdlib.json 留底（a645 用户实锤：命令库被清成一条
-    `{"name":"a","cmd":"echo 1"}`，全盘无任何副本可恢复，只能从旧版安装
-    目录里翻出来）。
-
-    cfg_commit 早就做了同样的 .bak 滚动（a242），命令库这条一直漏着——
-    它是用户手写的资产，比 config 更难重建。两层留底：
+    """写前把当前 cmdlib.json 留底（真实事故：命令库被清成一条
+    `{"name":"a","cmd":"echo 1"}`，全盘无任何副本可恢复）。它是用户手写的
+    资产，比 config 更难重建。两层留底：
       · cmdlib.json.bak        上一版（覆盖即可，手工恢复首选）
       · cmdlib.json.snap/      最近 N 份带时间戳（防「连续两次异常写」把
                                .bak 也洗掉——真实事故里前端正是连续提交）
@@ -1392,8 +1362,8 @@ def _rotate_cmd_lib_backup():
 
 def _save_cmd_lib(lib):
     """保存命令库到工具目录 cmdlib.json。（用户铁律：外部不得改命令库，仅工具 UI 写）
-    a602：改原子写——裸 "w" 直写期间镜像线程可能读到半截 JSON。
-    a645：写前滚动留底（见 _rotate_cmd_lib_backup）。"""
+    原子写——裸 "w" 直写期间镜像线程可能读到半截 JSON。
+    写前滚动留底（见 _rotate_cmd_lib_backup）。"""
     tmp = None
     try:
         txt = json.dumps(lib, ensure_ascii=False, indent=2)
@@ -1412,9 +1382,8 @@ def _save_cmd_lib(lib):
                 os.remove(tmp)
             except Exception:
                 pass
-        # a616（疯狗审计 v3 #6）：原来这里一言不发——重试 6 次仍失败时
-        # 用户的命令库改动就无声蒸发了（别的落盘点至少 log.warning）。
-        # 至少留一条错误日志，让「保存失败」可被发现。
+        # 保存失败必须留一条错误日志（别的落盘点至少 log.warning）——
+        # 不记的话，重试耗尽后用户的命令库改动就无声蒸发。
         try:
             import logging
             logging.getLogger("app_state").error(
@@ -1483,8 +1452,8 @@ def _broadcast_to_ai(item):
                     pass
 
 
-# ---- Windows 保留设备名防线（a239 第5轮B1：CON/COM1 等设备名传给 open() 会
-# 永久阻塞 worker 线程——flask threaded 下 30 并发即泄漏 30 线程不可回收）----
+# ---- Windows 保留设备名防线：CON/COM1 等设备名传给 open() 会永久阻塞
+# worker 线程——flask threaded 下 30 并发即泄漏 30 线程不可回收 ----
 _WIN_RESERVED = ({"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
                  | {"COM%d" % i for i in range(1, 10)}
                  | {"LPT%d" % i for i in range(1, 10)})
@@ -1498,14 +1467,13 @@ def reject_win_devpath(path):
     except Exception:
         return True
     if not s:
-        return False   # F10: 空路径=缺参语义，交调用方原校验
+        return False   # 空路径=缺参语义，交调用方原校验
     if "\x00" in s:
         return True
     base = os.path.basename(s.rstrip(chr(92) + "/"))   # \ 与 /（避免源码转义歧义）
-    # a250 P1（a247/a248复审实测推翻 a247 前提）：Windows 剥组件尾空白后与设备名
-    # 比对——本机(win 19045)实测 "CON .txt" 家族 open() 内容写入控制台、read()
-    # 永久阻塞（=a239 挂线程洞）。首段必须再 rstrip 点空格；a247 的"点前空格
-    # =合法文件名"论断错误，其"解锁"的全是设备路径。整名预剥保留（无害）。
+    # Windows 剥组件尾空白后与设备名比对——实测 "CON .txt" 家族 open() 会
+    # 打开设备（内容写入控制台、read() 永久阻塞）。首段必须再 rstrip 点空格：
+    # 「点前空格=合法文件名」不成立，剥完的全是设备路径。整名预剥保留（无害）。
     b = base.rstrip(". ")
     stem = b.split(".")[0].rstrip(". ") if "." in b else b
     return stem.upper() in _WIN_RESERVED
@@ -1514,10 +1482,8 @@ def reject_win_devpath(path):
 def export_target_err(path):
     """导出类接口的「用户自选保存路径」校验。返回 None=通过，否则错误文案。
 
-    背景（2026-11-23 评审）：P4 删掉 pywebview 的 _save_file_dialog 后，日志
-    导出、代码索引范围配置导出都弹不出保存框，静默落桌面。现在改为前端先经
-    Electron 壳的保存框（fc:save-as）拿到路径、再回传后端落盘——于是后端
-    多了一个「按调用方给的路径写文件」的入口，必须收口。
+    前端先经 Electron 壳的保存框（fc:save-as）拿到路径、再回传后端落盘——
+    后端因此多了一个「按调用方给的路径写文件」的入口，必须收口。
 
     只拦一件事：**覆盖工具自身的文件**。已存在的目标若落在 config 的家、
     数据目录、锚点之内 → 拒绝（config / 凭据 / 命令库 / 日志 / endpoint

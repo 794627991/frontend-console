@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Cython 源码保护编译器（v2.3.2，用户定调「治本」）：自有 .py → .pyd 机器码。
+"""Cython 源码保护编译器（用户定调「治本」）：自有 .py → .pyd 机器码。
 
 威胁模型：防「本机翻文件」——pyc 反编译工具成熟，但 .pyd 是原生机器码，
 逆向=IDA 级；磁盘上不存在明文/可反编译形态，无需加密无密钥（web 前端源码
@@ -39,7 +39,7 @@ def _find_vcvars():
 
 
 def _msvc_env():
-    r"""v2.3.3 绕过 vcvars64（本机 VsDevCmd 深处报「找不到网络路径」，SDK 装了
+    r"""绕过 vcvars64（本机 VsDevCmd 深处报「找不到网络路径」，SDK 装了
     也起不来）——直接枚举 MSVC/Windows SDK 目录手工构造 INCLUDE/LIB/PATH。
     返回 (env_dict, cl_path) 或 (None, None)。
     v4.1 换壳批：FC_MSVC_BT 指 BuildTools 安装根（用户令装非系统盘，本机
@@ -86,7 +86,7 @@ def _msvc_env():
 
 
 def _py_sources():
-    """v3.0：递归收集 src/ 下全部 .py（main.py 与 _EXCLUDE 除外），
+    """递归收集 src/ 下全部 .py（main.py 与 _EXCLUDE 除外），
     返回相对 src/ 的路径列表（如 ["__init__.py", "harness\\session.py"]）。
     镜像目录：产物 .pyd/.c 放 OUT/<相对目录>/，保住包结构（src/harness/ 子包）。"""
     mods = []

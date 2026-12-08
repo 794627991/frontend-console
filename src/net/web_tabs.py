@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
-"""网页 tab 后端残路（Electron 壳形态，2026-11-22 P4）。
+﻿# -*- coding: utf-8 -*-
+"""网页 tab 后端（Electron 壳形态）。
 
-网页视图自 P3 起归前端 DOM（Electron `<webview>`），旧 WebView2 控件池/
+网页视图归前端 DOM（Electron `<webview>`），WebView2 控件池/
 密码库/生命周期管理已随 pywebview 链整体删除。本模块只保留一个后端单一
 真源：防自动签到注入脚本（前端 did-attach-webview 时拉取并注入每个 guest
 文档）。控制类旧 API 保留空实现，兼容旧页面缓存/第三方调用不炸。
@@ -11,7 +11,7 @@
 """
 from flask import Blueprint, jsonify, request
 
-# a557/a582：防自动签到脚本——密码表单 submit 若无近 3s 用户手势
+# 防自动签到脚本——密码表单 submit 若无近 3s 用户手势
 # （pointerdown/keydown）则拦截。浏览器 auto sign-in 无手势必被拦；
 # 用户真实点击/回车天然带手势不受影响。
 _ANTI_AUTOSIGNIN_JS = (

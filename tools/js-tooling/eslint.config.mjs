@@ -1,9 +1,9 @@
-// ESLint 配置（a644 / a647 迁入 tools/js-tooling/）
+// ESLint 配置
 //
 // 目标：**只开低争议的「真缺陷」规则**，不碰格式类规则（引号/缩进/分号），
 // 那会把 4 万行代码淹没成几万条噪音，真问题反而看不见。
 //
-// 全盘模块化阶段 3 之后（2026-12-03）：web/js/** 全部是真 ES module（单入口
+// web/js/** 全部是真 ES module（单入口
 // web/js/main.js，index.html 只引它），跨文件引用一律静态 import / export，
 // window 挂载名已不存在——所以不再读 app-globals.json（那份清单的职责已被
 // import 取代），`no-undef` 对全部模块真实生效：漏写 import、名字拼错、

@@ -21,7 +21,7 @@ skills_bp = Blueprint("skills", __name__)
 def skills_registry():
     """榜单卡片（tab=top/trending/hot；q 内存过滤搜索）。
     顺手后台补齐英文 description（首屏卡片即时出，描述几秒后渐进可见）。
-    a634：skills.sh 不可达自动切官方精选兜底，响应带 source 字段。"""
+    skills.sh 不可达自动切官方精选兜底，响应带 source 字段。"""
     from src.harness.skills_repo import registry, _desc_backfill
     rows, source = registry(request.args.get("tab", "top"),
                             request.args.get("q", ""))
@@ -53,7 +53,7 @@ def skills_installed():
 
 @skills_bp.route("/api/skills/install", methods=["POST"])
 def skills_install():
-    """安装技能到 ~/.claude/skills/。a634：源间哈希不一致默认拒装
+    """安装技能到 ~/.claude/skills/。源间哈希不一致默认拒装
     （integrity_conflict），用户确认后带 confirm_integrity=1 强制装。"""
     from src.harness.skills_repo import install
     d = request.get_json(force=True, silent=True) or {}
@@ -61,8 +61,8 @@ def skills_install():
     if not p:
         return jsonify({"ok": False, "err": "非法 owner/repo/skill"}), 400
     try:
-        # a636（对抗审计 P0-2）：安全闸的布尔判定必须走白名单——原来是
-        # `bool(d.get("confirm_integrity"))`，任何字符串（"false"/"0"）都是
+        # 安全闸的布尔判定必须走白名单——`bool(d.get("confirm_integrity"))`
+        # 的话任何字符串（"false"/"0"）都是
         # True，脚本/AI/第三方只要传个字符串就能越过「源间不一致默认拒装」。
         _ci = d.get("confirm_integrity")
         _ci_ok = _ci is True or _ci == 1 or (
@@ -76,7 +76,7 @@ def skills_install():
 
 @skills_bp.route("/api/skills/source", methods=["GET", "POST"])
 def skills_source():
-    """技能下载源档位（a634）：auto=智能（探测可达排序）/ official=官方
+    """技能下载源档位：auto=智能（探测可达排序）/ official=官方
     直连优先 / jsdelivr=镜像优先。GET 返回档位+选项；POST 保存即时生效。"""
     from src.harness import skills_repo as sr
     if request.method == "GET":
@@ -87,8 +87,8 @@ def skills_source():
                             {"id": "jsdelivr", "name": "jsDelivr 镜像优先"},
                         ]})
     d = request.get_json(force=True, silent=True) or {}
-    # a636（对抗审计 P1-12）：保存失败必须如实回 500——原来无条件 ok:true，
-    # 磁盘满/只读时前端弹「已切换，即时生效」，用户被明确误导。
+    # 保存失败必须如实回 500——无条件 ok:true 的话，磁盘满/只读时前端弹
+    # 「已切换，即时生效」，用户被明确误导。
     try:
         _ok, _err = sr.set_source_mode(str(d.get("mode") or "").strip())
     except ValueError as e:
@@ -198,7 +198,7 @@ def skills_translate():
             return jsonify({"ok": False, "err": "items 为空或超限"}), 400
         return jsonify({"ok": True, "map": translate_meta(items)})
     if kind == "body":
-        # v3.5.310：本地已安装技能（body: {local: name}）——读本地 SKILL.md，
+        # 本地已安装技能（body: {local: name}）——读本地 SKILL.md，
         # 不出网；缓存键与远端同构（内容 hash），skills.sh 装的技能两路共享译文
         local_name = str(d.get("local") or "").strip()
         if local_name:
@@ -210,7 +210,7 @@ def skills_translate():
             p = _sk_parts(d)
             if not p:
                 return jsonify({"ok": False, "err": "非法 owner/repo/skill"}), 400
-            md = _raw_skill_md(*p)   # 直取原文（不走 detail——不烧 contents 限额，全审建议3）
+            md = _raw_skill_md(*p)   # 直取原文（不走 detail——不烧 contents 限额）
         if not md:
             return jsonify({"ok": False, "err": "SKILL.md 拉取失败"}), 502
         hit = _zh_load(_zh_key("body:", md))
@@ -230,13 +230,10 @@ def skills_status():
     return jsonify({"ok": True, **status()})
 
 
-# ---- Claude 实时版本（v2.27：Claude 按钮 hover 显示当前 CLI 版本）----
-# 这里原有 /api/claude/sessions、/api/claude/skills、/api/claude/transcript、
-# /api/claude/note、/api/claude/status 与 /api/claude_theme 六个路由：都是 CLI 终端
-# 连接与终端助手「Claude」页签专用的（会话列表、备注、状态聚合、换肤通知）。2026-12-01
-# 用户令，那一整套退役，路由一并去掉。会话记录的扫描与导出本身还在
-# （claude_sessions.py）——harness 的技能列表与会话导出在用；顶栏悬浮版本的
-# /api/claude/version 也留着。
+# ---- Claude 实时版本（Claude 按钮 hover 显示当前 CLI 版本）----
+# 终端连接与终端助手「Claude」页签专用的六个路由已随那一页退役去掉；
+# 会话记录的扫描与导出本身还在（claude_sessions.py）——harness 的技能列表与
+# 会话导出在用；顶栏悬浮版本的 /api/claude/version 也留着。
 _claude_ver_cache = {"ver": None, "at": 0.0}
 
 @skills_bp.route("/api/claude/version")

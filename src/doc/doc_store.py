@@ -118,8 +118,8 @@ def wait_for(action, payload, timeout, timeout_err=None):
             return slot.get("res") or {}
         # 等满超时了：在锁里再确认一次。deliver 取 slot、写结果、set 现在都在
         # 锁内完成，这里和它互斥——回传恰好赶在这一瞬间的话能拿到结果，以成功
-        # 为准（2026-11-30 自审 B-9：原来两边各判各的，后端判超时而前端与壳
-        # 认为成功，init / pdf 的副作用已经发生）
+        # 为准（两边各判各的话，后端判超时而前端与壳认为成功，init / pdf
+        # 的副作用已经发生）
         with _PENDING_LOCK:
             late = _PENDING.pop(req_id, None)
         if late and late.get("res") is not None:
@@ -136,7 +136,7 @@ def deliver(req_id, result):
     """前端回传时调。req_id 对不上（已超时被清理）返回 False。
 
     取 slot、写结果、唤醒，三步都在锁内：与 wait_for 超时路径的清理互斥，
-    两边不会同时对同一个槽位各做各的（2026-11-30 自审 B-9）。"""
+    两边不会同时对同一个槽位各做各的。"""
     with _PENDING_LOCK:
         slot = _PENDING.get(req_id)
         if not slot:
@@ -185,7 +185,7 @@ def check_doc_token(token):
 
 
 # ---------------------------------------------------------------------
-# worker → 主进程的内部通道（2026-11-30 自审 R-0）
+# worker → 主进程的内部通道
 # ---------------------------------------------------------------------
 # 后端默认是双进程：登记令牌的 harness（AI 会话）在 worker，校验令牌的
 # /api/doc/page/* 在主进程，而上面那张令牌表是进程内的。真源放在主进程：
@@ -250,11 +250,11 @@ def validate_path(path, base_dir=None):
         raise DocError("invalid_path", "路径为空")
     if reject_win_devpath(p):       # ① Windows 保留设备名（CON 等会永久阻塞）
         raise DocError("invalid_path", "路径包含 Windows 保留设备名")
-    # ② 网络路径拒绝（a706 评审 B6 残留：/api/doc/open|show|search|read 的
+    # ② 网络路径拒绝（/api/doc/open|show|search|read 的
     #    路径直接来自 AI，`os.path.isfile` 会去建 SMB 连接、带凭据试探）。
     #    `/api/file_info` 那侧早已拒，这里补齐同一口径。
     # 分隔符先归一再判：`/\server\share` 这种混用写法要到 normpath 之后才
-    # 显出是 UNC，等到那时已经过了这道检查（2026-11-30 自审 B-2）
+    # 显出是 UNC，等到那时已经过了这道检查
     q = p.replace("/", "\\")
     if q.startswith("\\\\") or q.lower().startswith("\\\\?\\"):
         raise DocError("invalid_path", "不支持网络路径（UNC）")
@@ -322,7 +322,7 @@ def index_store(path, revision, info, units):
         if total > MAX_UNITS_BYTES:
             break
     text_ok = total <= MAX_UNITS_BYTES
-    # **截断要留痕**（a706 评审 B5：原来 8000 条以上静默切掉，AI 读到的
+    # **截断要留痕**（静默切掉的话，AI 读到的
     # 是残缺文档却毫不知情）。记下原始条数与是否被截，read_document 据此
     # 在文末如实提示。
     units_raw_count = len(units)

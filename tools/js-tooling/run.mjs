@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// JS 工具链统一入口（a647：从项目根迁到 tools/js-tooling/）
+// JS 工具链统一入口
 //
 // 为什么要有这个包装：ESLint 的配置查找从 **cwd** 往上找，而配置里写的
 // 匹配路径是相对项目根的（web/js/**）。在 tools/js-tooling/ 里直接跑
@@ -50,7 +50,7 @@ if (task === 'lint') {
     console.log('基线快照 →', path.relative(ROOT, outPath));
   });
 } else if (task === 'test') {
-  // 2026-12-01 对抗审计 P2：原来硬编码只跑 1 个文件——新加的 11 个永远不跑。
+  // 硬编码只跑 1 个文件的话，新加的永远不跑。
   // 跑磁盘上全部 *.test.mjs（与 tests/test_js_tooling.py 的名单互相兜底）。
   const dir = path.join(ROOT, 'tests', 'js');
   const files = fs.readdirSync(dir).filter((n) => n.endsWith('.test.mjs')).sort()

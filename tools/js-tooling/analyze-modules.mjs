@@ -64,9 +64,9 @@ for (const n of (process.env.FC_FE_EXTRA_GLOBALS || '').split(',')) if (n.trim()
 
 // 页面级全局：index.html 内联脚本**顶层**声明的名字与它挂到 window 上的属性。
 // 模块**读**它们合法（_HG_VER、__HG_WORKER__ …）；**写**不在这里放行——写只认下面
-// WINDOW_WRITE_OK 点名的几处。2026-12-03 对抗审计 D：第一版用正则把内联脚本里全部
+// WINDOW_WRITE_OK 点名的几处。用正则会把内联脚本里全部
 // var / let / const / function 都收进来，连 IIFE 的局部变量（now、el、wkOk）都成了
-// 可写白名单；现在用 AST 只取顶层声明。经典内联脚本顶层的 let / const 是全局词法
+// 可写白名单；所以用 AST 只取顶层声明。经典内联脚本顶层的 let / const 是全局词法
 // 绑定（不是 window 属性，但跨脚本可读），照样算页面级全局
 const P = {};      // problems
 const prob = (kind, ...args) => (P[kind] = P[kind] || []).push(args);
@@ -259,7 +259,7 @@ for (const [f, m] of mods) {
   m.scopes = sm.scopes;
   // 全局对象的别名（按作用域解析）：`const root = window`（或 `… ? window : globalThis`）
   // 这样一层的直接别名算全局对象；局部变量 / 形参恰好叫 self、root 的不算。
-  // 2026-12-03 对抗审计 D：第一版只认 window 标识符，别名写入全绿
+  // 只认 window 标识符会把别名写入漏成全绿
   const aliasVars = new Set();
   for (const sc of sm.scopes) for (const v of sc.variables) {
     for (const d of v.defs || []) {
@@ -292,7 +292,7 @@ for (const [f, m] of mods) {
     }
   })(m.ast, null, 0);
 
-  // 顶层 await：await 表达式，以及 `for await`（2026-12-03 对抗审计 D：第一版只认前者）
+  // 顶层 await：await 表达式，以及 `for await`（只认前者会漏后者）
   (function w(n) {
     if (!n || typeof n !== 'object') return;
     if (!inFn.has(n) && (n.type === 'AwaitExpression' || (n.type === 'ForOfStatement' && n.await === true)))
@@ -358,7 +358,7 @@ for (const [f, m] of mods) {
     const isDefineMany = libMethod('Object', 'defineProperties') && isWin(n.arguments[0]);
     const isAssign = libMethod('Object', 'assign') && isWin(n.arguments[0]);
     const isReflectSet = libMethod('Reflect', 'set') && isWin(n.arguments[0]);
-    // 写入的全部形态。2026-12-03 对抗审计 D：第一版只认 `window.X =` 与自增，
+    // 写入的全部形态：只认 `window.X =` 与自增的话，
     // globalThis.X / 别名 / Object.assign / Reflect.set / 变量键 / 解构全绿。
     // 字面量键的 `window['x'] = v` 在这里按写入白名单查（regress.js 也不豁免）；
     // 下面的 dynRefs 对读和写另外再报一次（regress.js 豁免）
@@ -432,7 +432,7 @@ for (const [f, m] of mods) {
   // import 绑定只读：对它赋值 / 自增 / 复合赋值在运行期抛 TypeError（ESLint 的
   // no-import-assign 同义）。eslint-scope 的 isWrite() 对「读且写」也算写。
   // 遍历**全部**作用域：第一版只看模块顶层，函数体内赋值 / 解构 / 复合赋值 /
-  // for…of 全绿，只剩 ESLint 兜着（2026-12-03 对抗审计 D）
+  // 只看模块顶层的话 for…of 全绿，只剩 ESLint 兜着
   for (const sc of sm.scopes) for (const r of sc.references) {
     if (r.isWrite() && r.resolved && r.resolved.defs.some((d) => d.type === 'ImportBinding'))
       prob('importWrites', f, r.identifier.name, r.identifier.loc.start.line);
@@ -446,8 +446,7 @@ for (const [f, m] of mods) {
         && n.callee.property.name === 'then') {
       const dyn = n.callee.object;
       // espree 把 import('x') 解析成 ImportExpression——节点本身就是那次调用（带 source），
-      // 没有 callee。第一版写成 callee.type === 'Import'，恒不命中、这条检查一直是空转
-      // （2026-12-03 变异自检抓到）
+      // 没有 callee。写成 callee.type === 'Import' 会恒不命中、这条检查一直空转
       const spec = dyn.type === 'ImportExpression' ? dyn.source
         : dyn.type === 'CallExpression' && dyn.callee.type === 'Import' ? dyn.arguments[0] : null;
       const cb = n.arguments[0];
@@ -485,9 +484,9 @@ for (const [f, m] of mods) {
   // core 纯净：core/ 的 import 不得指向 core/ 之外
   if (f.startsWith('js/core/')) for (const d of m.deps) if (!d.startsWith('js/core/')) prob('coreLeaks', f, d);
 
-  // tab 类型扩展点的配对（数据收集；判定在循环之后）。2026-12-03 对抗审计 A：
-  // 宿主登记有一处是循环变量（editor.js 的 8 个编辑器族 kind），只看字面量的工具
-  // 看不到——审计者自己都因此得出过一次「查看器入口恒抛」的误报
+  // tab 类型扩展点的配对（数据收集；判定在循环之后）。宿主登记有一处是
+  // 循环变量（editor.js 的 8 个编辑器族 kind），只看字面量的工具
+  // 看不到——因此得出过一次「查看器入口恒抛」的误报
   (function w(n, anc) {
     if (!n || typeof n !== 'object') return;
     if (n.type === 'CallExpression' && n.callee.type === 'Identifier') {
@@ -540,8 +539,8 @@ for (const [kind, uses] of tabExt) if (!tabHost.has(kind))
   prob('tabKindExt', uses[0][0], uses[0][1], "extendTabKind('" + kind + "', …) 没有宿主登记：缺 registerTabKind('" + kind + "', …)");
 
 // ---- 形状已知的导出对象：别处 `X.foo` 的 foo 必须真的存在（只报不拦：memberRefs）----
-// 2026-12-03 对抗审计 D（M20 / M20c）：`ResPanel.installX(…)`、`FC_UPDATE.mountX(…)` 全链路
-// 全绿——对象字面量的方法名拼错与 import 名拼错同病（运行期才 TypeError），而 import 名
+// `ResPanel.installX(…)`、`FC_UPDATE.mountX(…)` 这类对象字面量的方法名拼错
+// 与 import 名拼错同病（运行期才 TypeError），而 import 名
 // 有 missingExport 兜着、对象成员什么都没有。
 // 「形状已知」的门槛很严：导出的是对象**字面量**、键全是静态的、全工程只有这一处整体
 // 赋值、没有任何地方往它上面挂 / 删成员。本工程「定义后再补成员」的写法很常见
@@ -711,7 +710,7 @@ for (const [f, m] of mods) {
 }
 // 各模块的顶层声明名（**含没导出的**）。不进 graph——那是 import 图的快照；给
 // gen-regress.mjs 用：回归脚本裸名取用了一个顶层函数却没导出时，要能指名道姓地
-// 报出来（2026-12-03 对抗审计 C：vcs-panel 的三个函数就是这么漏在回归名单外的）
+// 报出来（vcs-panel 的三个函数就是这么漏在回归名单外的）
 const topLevelDecls = {};
 for (const [f, m] of mods) topLevelDecls[f] = [...m.topLevel.keys()].sort();
 const hard = ['parse', 'indexEntry', 'orphan', 'dangling', 'missingExport', 'undefinedExport', 'duplicateExport', 'importForm',
@@ -723,7 +722,7 @@ const out = {
   problems: P, hard,
   domainEdges, domainCycles,
   // 文件级环：成员**完整列出**（不截断），另给整个环的域集合与「不在主域里的成员」。
-  // 2026-12-03 对抗审计 D：守卫原来只看排序后首文件的域——harness 之后的域的文件
+  // 守卫只看排序后首文件的域的话——harness 之后的域的文件
   // （net/proxy-panel.js）并进 harness 大环就看不见；成员截断到 12 个也会把混进来
   // 的文件挤出去
   fileCycles: sccs.map((c) => {

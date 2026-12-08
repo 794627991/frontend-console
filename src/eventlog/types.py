@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""事件契约（v3.0 事件溯源改造，方案对照 ZCode session.events.ts）。
+"""事件契约（事件溯源，方案对照 ZCode session.events.ts）。
 
 单一契约文件集中声明全部事件类型常量与信封构造——协议类型分散后必然
 漂移（ZCode 在此文件顶部明说），这是「11 个 kind 字符串散落 emit 调用点」
@@ -34,7 +34,7 @@ class SessionEventType(object):
 
     生命周期前缀分组：会话级（无 turn）/ 回合级 / CLI 流 / 交互 / 保留。
     """
-    # ---- 回合生命周期（v3.0 新增；前端本期忽略，reducer 已消费）----
+    # ---- 回合生命周期（前端本期忽略，reducer 已消费）----
     TURN_STARTED = "turn_started"       # send() 占位成功 / CLI 自发回合起跑
     TURN_COMPLETE = "turn_complete"     # result 到达（正常收尾）
     TURN_ERROR = "turn_error"           # busy 中进程死/中断（异常收尾）

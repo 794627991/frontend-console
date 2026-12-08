@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """harness.launch_cfg —— 方案模型表与会话启动配置（多方案并存）。
 
-用户令（2026-12-06）：填进去的每个方案里的任意模型，在任何会话里随时能切到用；多个
+用户令：填进去的每个方案里的任意模型，在任何会话里随时能切到用；多个
 会话同时各用各家；一个会话同一时刻只用一家，子代理也用这一家的模型；重试代理全程
 生效、切换无感。
 
@@ -49,7 +49,7 @@ _log = logging.getLogger(__name__)
 _WARNED = set()       # 坏的子代理模型指定只告警一次（launch_env 每条消息都会算）
 
 PCT_KEY = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
-DEFAULT_PCT = str(COMPACT_LINE_PCT)     # 压缩线定在窗口的 90%（用户令 2026-12-06）
+DEFAULT_PCT = str(COMPACT_LINE_PCT)     # 压缩线定在窗口的 90%（用户令）
 ROUTE_PREFIX = "/r/"
 
 
@@ -197,7 +197,7 @@ def credential(prof):
 
 def _subagent_override(prof):
     """方案指定的通用子代理模型（方案快照 harness_roles.subagent_model，多方案并存
-    用户令 2026-12-06）→ 该写进 env 的值；方案没指定返回 ""。
+    用户令）→ 该写进 env 的值；方案没指定返回 ""。
     指定的必须是这一家模型表里的：表外的名字每次派发都撞 400，回退这一家的重档
     并告警；重档也没有就不动槽里的值。"""
     sub = str(((prof or {}).get("harness_roles") or {}).get("subagent_model") or "").strip()
@@ -239,7 +239,7 @@ def launch_env(prof, model, via="route", entry=None):
         v = str(env.get(k) or "").strip()
         if v:
             # 模型名键一律剥窗口后缀（[1M] 等）——铁律「模型名进 env 前剥后缀」
-            # 对七个键全部生效。用户实锤 2026-12-08：智谱方案快照的 env 里躺着
+            # 对七个键全部生效。用户实锤：方案快照的 env 里躺着
             # CLAUDE_CODE_SUBAGENT_MODEL=glm-5.3-flash[1M]（带后缀），原样下发会让
             # CLI 按字面名字找模型。
             out[k] = bare(v) if k.endswith("_MODEL") else v
@@ -267,7 +267,7 @@ def launch_env(prof, model, via="route", entry=None):
     win = model_window(prof, model or out.get("ANTHROPIC_MODEL", ""))
     for k in WINDOW_KEYS:
         out[k] = str(win)
-    # 压缩线定在窗口的 90%，所有档位一致（用户令 2026-12-06）。CLI 的百分比不是按窗口算的
+    # 压缩线定在窗口的 90%，所有档位一致（用户令）。CLI 的百分比不是按窗口算的
     # ——直接给 90，1M 上压在窗口的 88.2%、256K 上只有 83.1%——按这个模型的窗口换算
     # （model_table.compact_pct）。方案里显式设过百分比的以它为线，含义是「窗口的百分之几」
     out[PCT_KEY] = compact_pct(win, str(env.get(PCT_KEY) or "").strip() or DEFAULT_PCT)

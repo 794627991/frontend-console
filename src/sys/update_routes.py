@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""升级与发布端分发服务的路由组（积木 2.0 批 3 从组装根 server.py 下沉回本域）。
+"""升级与发布端分发服务的路由组。
 
 - /api/update/*       客户端在线升级（两段式：检查/下载/重启以更新），实现在 updater
 - /api/update_server/* 发布机升级分发门户的开关与密码，实现在 update_server
 
-本模块只有路由：业务全在 updater / update_server（server.py 原文逐字搬运，
-不改行为不改文案）。蓝图不设 url_prefix，URL 与下沉前一致。
+本模块只有路由：业务全在 updater / update_server。蓝图不设 url_prefix。
 """
 from flask import Blueprint, jsonify, request
 
@@ -17,7 +16,7 @@ def api_update_state():
     """当前版本 + 升级服务器地址 + 形态 + 下载状态（设置页显示与预填；前端轮询下载进度）。
     frozen=True = 打包版（同事机）——前端据此隐藏「升级分发服务」区块
     （发布机专用，用户定调：发布版不能有这部分 UI）。
-    mode（2026-12-01，安装包形态的在线升级）：setup=正式安装包，可在线升级；
+    mode（安装包形态的在线升级）：setup=正式安装包，可在线升级；
     debug=调试版（与正式版安装身份相同，升级会被正式版覆盖，不开放）；dev=源码运行。"""
     import sys
     from src.sys.updater import _cfg_url, download_state, install_mode
@@ -31,7 +30,7 @@ def api_update_state():
 @update_bp.route("/api/update/url", methods=["POST"])
 def api_update_url():
     data = request.get_json(force=True, silent=True) or {}
-    u = str(data.get("url") or "").strip()   # a238 P3：同 open_url 的非字符串防崩
+    u = str(data.get("url") or "").strip()   # str 强转：非字符串防崩（同 open_url）
     if u and not u.startswith("http://") and not u.startswith("https://"):
         return jsonify({"ok": False, "err": "地址需以 http(s):// 开头"}), 400
     from src.sys.updater import _cfg_url

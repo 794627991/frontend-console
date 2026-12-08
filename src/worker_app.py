@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
 """Claude 子系统 worker 进程（进程隔离，用户定调「Claude 随便占，串口不能卡」）。
 
-背景（v4.0.0 串口卡顿排查实锤，2026-10-22）：harness v4 feed 每 SSE 连接
+背景（串口卡顿排查实锤）：harness v4 feed 每 SSE 连接
 30ms 一轮的 frames_after 投影、子代理 watcher 的周期 glob 扫描、会话事件
 ingest，全部与串口终端同进程抢 GIL；叠加 pywebview 对 '*' 注册的
 WebResourceRequested 拦截（页面每个请求都要过 WinForms UI 线程的 Python
-回调），Claude 一跑多会话/代理转发，串口敲键回显实测冻结 10~20s（trace：
-响应头批量憋 8.8s/20.1s 后同一毫秒放行；串口日志：回显整批迟到 16~43s）。
+回调），Claude 一跑多会话/代理转发，串口敲键回显实测冻结 10~20s。
 
 本进程承载全部 Claude 系重负载——同进程内随便烧，烧不到主进程的串口：
 - harness 蓝图（会话 / v4 feed / 子代理 watcher，from src.harness.routes）
@@ -38,13 +37,12 @@ import sys
 import threading
 import time
 
-# a558：worker 以进程入口运行（python -m src.worker_app）时标记合法 bot
+# worker 以进程入口运行（python -m src.worker_app）时标记合法 bot
 # 宿主/代理承载；被测试导入（build_app，见 test_route_smoke）时不标记——
 # 测试实例不得自启 bot/自动登录（SSO 锁号防线）。
-# a561 审计 F1：冻结 worker（exe --claude-worker → main 分发以模块身份
-# import 本文件，__main__ 门不触发）原靠父进程 env 继承——链路脆弱且
-# 注释与事实不符。_spawn_cmd 对两种形态都注入 CLAUDE_WORKER_PORT，
-# 以它为准
+# 冻结 worker（exe --claude-worker → main 分发以模块身份 import 本文件，
+# __main__ 门不触发）靠 _spawn_cmd 注入的 CLAUDE_WORKER_PORT 识别——
+# 两种形态都以它为准
 if __name__ == "__main__" or os.environ.get("CLAUDE_WORKER_PORT"):
     os.environ.setdefault("FC_APP_BOOT", "1")
 
@@ -61,8 +59,8 @@ log = logging.getLogger("claude_worker")
 # ---------------------------------------------------------------------------
 _STILL_ACTIVE = 259
 _KERNEL32 = ctypes.windll.kernel32
-# 对抗审修：显式原型——HANDLE 是 64 位，默认 c_int restype 会截断句柄
-# （CloseHandle 拿到残句柄=关错对象的风险）
+# 显式原型——HANDLE 是 64 位，默认 c_int restype 会截断句柄
+#（CloseHandle 拿到残句柄=关错对象的风险）
 _KERNEL32.OpenProcess.restype = ctypes.c_void_p
 _KERNEL32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
 _KERNEL32.GetExitCodeProcess.argtypes = [
@@ -87,7 +85,7 @@ def _parent_alive(pid):
 
 
 def _suicide_with_rollback(reason):
-    """父亡自杀前尽力回滚 base_url（a238 P2-3 第5轮A3）。
+    """父亡自杀前尽力回滚 base_url。
     worker 里活着 bili(18788)+重试代理(37349)——主进程被强杀后 os._exit 跳过
     一切清理，settings.json 的 ANTHROPIC_BASE_URL 仍指向死端口，外部终端跑
     claude 全部打死端口且无人提示。回滚是毫秒级文件写，失败也不挡自杀。"""
@@ -105,11 +103,9 @@ def _shutdown_fin(exit=os._exit):
     （base_url 回滚），并行杀会话进程、停机器人，最后 exit(0)。
 
     机器人经能力表取（bot 由机器人所在域的插件登记，同在 worker）：那个域不在
-    （发行版裁掉它时）查不到、跳过。原先是收尾线程第一行的裸
-    import——域不在时第一行就抛，代理回滚与退出都不执行（2026-12-05 盘点可裁剪域
-    能不能干净去掉时发现）。写成模块级函数、exit 做成参数，只为能在「那个域不在」
-    的进程里直接验证整条链走完（tests/test_trim_internal_features.py）——os._exit
-    会连 pytest 一起带走。"""
+    （发行版裁掉它时）查不到、跳过。写成模块级函数、exit 做成参数，是为了能在
+    「那个域不在」的进程里直接验证整条链走完（tests/test_trim_internal_features.py）
+    ——os._exit 会连 pytest 一起带走。"""
     from src.core import capability as _cap
     bot = _cap.lookup("lanzi", "bot")
     try:
@@ -214,30 +210,24 @@ def build_app():
         + 清 peer 注册，防幽灵会话/孤儿 CLI）、停机器人，然后 os._exit。
         硬 terminate 是兜底不是首选（硬杀路径 base_url 不回滚，靠会话侧
         ensure_direct_if_proxy_down 下次启动自愈）。
-        a681（退出 6s 实测优化）：响应立即返回（父进程 urlopen 毫秒级），
-        收尾全部后台线程——会话 kill **并行**（每会话 proc.wait(2) 原串行
-        2N 秒，并行后总窗 2.5s 封顶；各会话 proc/peer 独立，快照后无共享
-        写）、bot 停止并入同一窗口、收尾完直接 os._exit（原 Timer(0.5)
-        砍掉）。父进程 p.wait 等到本进程死 = base_url 回滚等收尾已完成，
-        保序语义不变。收尾本体在模块级的 _shutdown_fin（机器人经能力表取：
-        那个域不在时也能走完整条链）。"""
+        响应立即返回（父进程 urlopen 毫秒级），收尾全部后台线程——会话 kill
+        **并行**（每会话 proc.wait(2)，并行后总窗 2.5s 封顶；各会话 proc/peer
+        独立，快照后无共享写）、bot 停止并入同一窗口、收尾完直接 os._exit。
+        父进程 p.wait 等到本进程死 = base_url 回滚等收尾已完成，保序语义
+        不变。收尾本体在模块级的 _shutdown_fin（机器人经能力表取：那个域
+        不在时也能走完整条链）。"""
         threading.Thread(target=_shutdown_fin, daemon=True).start()
         return jsonify({"ok": True})
 
     # ---- CORS：只放行主进程页面来源（父进程注入的真实端口）+ 本 worker 自身 ----
-    # 安全修复（a116 全审 P0）：原实现全站 `Access-Control-Allow-Origin: *`
-    # ——浏览器里任一网页脚本都能跨源读 /api/claude/api_config（明文 token）、
-    # 任意路径读 /api/harness/file、跨源驱动 /api/proxy/start|stop 与
-    # /api/harness/send。worker 端口可扫描，改动前主进程无 CORS 头。
-    # a117（用户实锤「重启后 Claude 面板全挂、会话列表空」）：a116 的白名单
-    # **双死**——① _MAIN_ORIGIN 硬编码 8765，而主进程端口每次启动动态随机
-    #（实测 63382/61580 各不相同）恒不命中；② _base 在 worker 进程内从未
-    # 初始化（只有父进程侧 manage_start 会设它，worker 侧恒空串）恒不命中。
-    # 白名单两条全死=零放行=合法主页面也被全拦（sessions 拉不到=「会话
-    # 没了」假象，数据无损）。修：主来源改吃父进程注入的
-    # CLAUDE_WORKER_MAIN_ORIGIN（manage_start 在主进程 write_endpoint(port)
-    # 之后调用，真实端口在手）；worker 侧 main() 绑定后回填全局 _base。
-    # 维持 MAJOR-6 安全判定：**不**放宽为「任意 loopback 端口」——本机
+    # 全站 `Access-Control-Allow-Origin: *` 的话，浏览器里任一网页脚本都能
+    # 跨源读 /api/claude/api_config（明文 token）、任意路径读
+    # /api/harness/file、跨源驱动 /api/proxy/start|stop 与 /api/harness/send
+    # （worker 端口可扫描）。
+    # 主来源吃父进程注入的 CLAUDE_WORKER_MAIN_ORIGIN（manage_start 在主进程
+    # write_endpoint(port) 之后调用，真实端口在手——硬编码端口必不命中，
+    # 主进程端口每次启动动态随机）；worker 侧 main() 绑定后回填全局 _base。
+    # 维持既定安全判定：**不**放宽为「任意 loopback 端口」——本机
     # 恶意网页（http://127.0.0.1:9999 之类）依旧全拦，白名单精确到
     # 主页面来源 + worker 自身两个；无 Origin（同源/服务端调用）不设头
     _MAIN_ORIGIN = (os.environ.get("CLAUDE_WORKER_MAIN_ORIGIN") or "").strip()
@@ -276,14 +266,13 @@ def build_app():
     def _guard_host():
         """全站 Host 收口（对齐主进程 server.py 的 _guard_local_origin）。
 
-        此前只有可裁剪域的凭据端点自己校验，其余端点在 worker 形态下
-        没有防线：可裁剪域的状态端点现在回传明文密钥，DNS rebinding
-        （evil.com 重绑到 127.0.0.1:worker端口）后同源 GET 即可读出密钥。
+        可裁剪域的状态端点回传明文密钥，DNS rebinding（evil.com 重绑到
+        127.0.0.1:worker端口）后同源 GET 即可读出密钥——Host 必须收口。
 
         写操作另校 Origin，**只放行精确来源**：主页面来源、worker 自身、
         以及它们的主机名等价变体（127.0.0.1 ↔ localhost ↔ [::1]，端口不变）。
         绝不放开「任意 loopback 端口」——那会让本机任意网页（127.0.0.1:9999）
-        跨源驱动 harness/send、改 api_config（a116 既定安全判定）。
+        跨源驱动 harness/send、改 api_config（既定安全判定）。
         """
         host = (request.host or "").strip()
         if not _LOCAL_HOST_RE.match(host):
@@ -320,16 +309,16 @@ def main():
         format=_fmt,
         filename=os.path.join(DATA_DIR, "claude_worker.log"),
         filemode="a", encoding="utf-8")
-    # a627（用户令「harness 的错误/调试信息也放 log 系统，性能必须保障」）：
-    # harness 全模块走标准 logging（session/routes/v4hub/bridges...），但此前
-    # 只有文件通道——主进程日志面板看不到。加 stderr 流 handler：worker 的
-    # stderr=PARENT 管道（stderr=STDOUT）→ 主进程排空线程（worker_app.py
-    # manage 侧逐行 logging 回传）→ logging 桥 → 主进程 backend_log 面板。
+    # harness 全模块走标准 logging（用户令「harness 的错误/调试信息也放 log
+    # 系统，性能必须保障」），但只有文件通道的话主进程日志面板看不到。加
+    # stderr 流 handler：worker 的 stderr=PARENT 管道（stderr=STDOUT）→
+    # 主进程排空线程（worker_app.py manage 侧逐行 logging 回传）→ logging 桥
+    # → 主进程 backend_log 面板。
     # 性能：①频次审计过——harness 无 per-token/per-tool 日志点（session.py
     # 1 处/routes.py 1 处，事件级）；②管道 write 是 µs 级 syscall 且排空在
     # 独立线程异步消化，不阻塞 worker 主流程；③同格式双 handler（文件+回传）。
-    # 终审 P3（存疑项收口）：打包 windowed 下 sys.stderr 可能为 None——
-    # StreamHandler(None) 每次 emit 静默 AttributeError，回传链无声失效
+    # 打包 windowed 下 sys.stderr 可能为 None——StreamHandler(None) 每次
+    # emit 静默 AttributeError，回传链无声失效，所以先判 not None
     if sys.stderr is not None:
         _stream_h = logging.StreamHandler(sys.stderr)
         _stream_h.setFormatter(logging.Formatter(_fmt))
@@ -337,13 +326,11 @@ def main():
     # werkzeug 访问日志降噪（SSE 心跳每 15s 一条，量大无信息）
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
-    # 日志审计盲区#2（2026-11-17）：worker 未装全局异常钩子——worker 进程
-    # 崩溃只留 data_dir 文件日志且 crash 不回传主进程面板。
-    # a635（对抗审计 P1-3）：a624 只装了 logging 桥 + excepthook，**没装流
-    # 接管**——backend_log.log()/exception() 是直接写内存环形缓冲的，不产生
-    # 任何 stderr 字节，主进程排空线程读不到 → worker 崩溃时面板仍是空的，
-    # 与修复前无差别。这里补 install()：接管后 log() 与 traceback 才真正
-    # 落到 stderr=PARENT 管道，由主进程 _drain 回传。
+    # worker 的日志链三件套必须一起装：流接管（install）+ logging 桥 +
+    # excepthook——backend_log.log()/exception() 是直接写内存环形缓冲的，
+    # 不产生任何 stderr 字节；只装桥和钩子、不装流接管的话，worker 崩溃时
+    # 主进程排空线程读不到任何东西，面板仍是空的。接管后 log() 与
+    # traceback 才真正落到 stderr=PARENT 管道，由主进程 _drain 回传。
     # 注意顺序：basicConfig(filename=...) 之上再加 stderr handler 已在本函数
     # 前半段完成；install() 只包 sys.stdout/sys.stderr，不影响文件日志。
     try:
@@ -353,7 +340,7 @@ def main():
         _bl.install_excepthooks()
         _bl.log("worker", "worker 日志链已装（流接管+excepthook+logging 桥）"
                 " installed=%s" % _bl.installed())
-        # 终审 P2-5：harness 版本落 config（主进程 boot 行不 import harness，
+        # harness 版本落 config（主进程 boot 行不 import harness，
         # 读此缓存）
         try:
             from src.harness.version import HARNESS_VERSION as _HV
@@ -380,10 +367,10 @@ def main():
     # 本进程不点名任何域——域不在就没有登记
     from src.core import registry as _reg
     _reg.start_boot_hooks()
-    # a602：凭据镜像也必须在本进程启动——各域的凭据 / 代理状态都由
-    # worker 写，主进程的钩子表看不到这里的写入（此前镜像永远停在启动快照，
-    # 升级恢复出来的是旧 app_secret）。两进程写同一 home 目录靠唯一 tmp 名
-    # + 内容校验兜住，不会互相踩。
+    # 凭据镜像也必须在本进程启动——各域的凭据 / 代理状态都由
+    # worker 写，主进程的钩子表看不到这里的写入（镜像只靠主进程的话会停在
+    # 启动快照，升级恢复出来的是旧密钥）。两进程写同一 home 目录靠唯一 tmp
+    # 名 + 内容校验兜住，不会互相踩。
     try:
         from src.sys.cred_mirror import start as _cm_start
         _cm_start()
@@ -410,8 +397,8 @@ def main():
                 continue
             raise
     actual = srv.server_port
-    # a117：worker 侧回填自身来源（_cors 白名单第二条此前恒空串——模块级
-    # _base 只有父进程侧 manage_start 会设，worker 进程内从未初始化）
+    # worker 侧回填自身来源（_cors 白名单第二条：模块级 _base 只有父进程侧
+    # manage_start 会设，worker 进程内必须自己回填）
     global _base
     _base = "http://127.0.0.1:%d" % actual
 
@@ -422,7 +409,7 @@ def main():
                          name="stdin-bond").start()
     threading.Thread(target=_parent_watchdog, args=(parent_pid,),
                      daemon=True, name="parent-watchdog").start()
-    # 心跳文件（2026-12-01）：给主进程区分「真挂死」与「探活客户端坏了」
+    # 心跳文件：给主进程区分「真挂死」与「探活客户端坏了」
     threading.Thread(target=_heartbeat_loop, daemon=True,
                      name="worker-heartbeat").start()
 
@@ -449,16 +436,16 @@ _stop = threading.Event()
 _base = ""
 # 与主进程 server.py 的 _LOCAL_HOST_RE 同款：全站 Host 收口用（见 _guard_host）
 # 注：**不要**再引入「任意 loopback 端口」的 Origin 正则——那会放开本机任意
-# 网页对 worker 的跨源写面（a116 既定安全判定）。来源白名单见 _origin_allowed
+# 网页对 worker 的跨源写面（既定安全判定）。来源白名单见 _origin_allowed
 _LOCAL_HOST_RE = re.compile(
     r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", re.I)
-_MAIN_PORT = 0            # a117：主进程服务端口（CORS 白名单注入用；manage_start 传入）
+_MAIN_PORT = 0            # 主进程服务端口（CORS 白名单注入用；manage_start 传入）
 _last_port = 0            # 最近一次实际端口（respawn 期望值跟随 fallback）
 _hung = 0                 # 连续 health 探活失败计数（挂死检测）
-_hb_episodes = 0          # 「6 连败但心跳新鲜」已发生几轮（审计 P1：心跳只做有限宽限）
+_hb_episodes = 0          # 「6 连败但心跳新鲜」已发生几轮（心跳只做有限宽限）
 _lock = threading.Lock()
-# a668：首次拉起改为后台线程——主线程原来 join 等 READY 握手（实测 1140ms）
-# 才继续开窗，这段时间用户盯着空白桌面。异步后主线程立即往下走开窗。
+# 首次拉起走后台线程：READY 握手实测 1140ms，同步等会让用户盯着空白桌面；
+# 异步后主线程立即往下走开窗。
 _initial_done = threading.Event()
 
 
@@ -466,18 +453,18 @@ def _spawn_cmd(prefer_port):
     env = dict(os.environ)
     env["CLAUDE_WORKER_PORT"] = str(prefer_port)
     env["CLAUDE_WORKER_PARENT_PID"] = str(os.getpid())
-    # a643（用户实锤日志乱码）：worker 的 stdout 中文按系统默认编码（中文
-    # Windows = GBK）写出，而父进程按 UTF-8 decode(errors="replace") →
-    # 每条中文日志都变成一串替代符方块。子进程强制 UTF-8 输出，两端对齐。
+    # worker 的 stdout 中文按系统默认编码（中文 Windows = GBK）写出，而父
+    # 进程按 UTF-8 decode(errors="replace") → 每条中文日志都变成一串替代符
+    # 方块（用户实锤日志乱码）。子进程强制 UTF-8 输出，两端对齐。
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
-    # a117：主页面真实来源随拉起注入（主进程端口动态随机，硬编码必死）
+    # 主页面真实来源随拉起注入（主进程端口动态随机，硬编码必死）
     if _MAIN_PORT:
         env["CLAUDE_WORKER_MAIN_ORIGIN"] = "http://127.0.0.1:%d" % _MAIN_PORT
     # 网页转 PDF 的令牌、内置技能的同步状态：真源在主进程，worker 经内部通道
     # 送过来（/api/doc/page/bridge）。每次拉起换一把随机密钥，主进程只留在
     # 自己的内存里（doc_store），不进环境变量；worker 那边构造 AI 子进程的
-    # 环境时必须把它剔掉（harness/session.py）。见 src/doc_api.py 文件头
+    # 环境时必须把它剔掉（harness/session.py）。见 src/doc/doc_api.py 文件头
     # 「进程拓扑」
     import secrets as _secrets
     env["FC_INTERNAL_SECRET"] = _secrets.token_hex(32)
@@ -517,7 +504,7 @@ def _apply_base(port, pid):
 
 
 def _decode_worker_line(raw):
-    """worker 输出行解码（a643）。子进程已强制 UTF-8（见 _spawn_cmd），
+    """worker 输出行解码。子进程已强制 UTF-8（见 _spawn_cmd），
     但升级残留的旧 worker 进程仍可能按 GBK 写——先严格 UTF-8，失败再
     GBK，最后才 replace，保证中文不变成方块。"""
     for enc in ("utf-8", "gbk"):
@@ -565,9 +552,9 @@ def _spawn_once(prefer_port, ready_timeout=25):
         raise RuntimeError("worker 就绪握手超时（%ss）" % ready_timeout)
     port = got["port"]
     # 常驻排空线程：不排空 stdout 管道写满会卡死 worker（泄漏面）。
-    # 终审 P2-3：按行内容定级（ERROR/Traceback → error）——worker 的错误行
-    # 回传后在「仅错误」过滤视图可见，不再恒 info 隐形；除重试防静默死亡
-    # （一次异常即 pass=管道满后 worker 所有 logging 写阻塞=假死无日志）
+    # 按行内容定级（ERROR/Traceback → error）——worker 的错误行回传后在
+    # 「仅错误」过滤视图可见，不恒 info 隐形；异常重试防静默死亡
+    #（一次异常即 pass=管道满后 worker 所有 logging 写阻塞=假死无日志）
     def _drain():
         _retry = 0
         while True:
@@ -577,10 +564,9 @@ def _spawn_once(prefer_port, ready_timeout=25):
                     logging.getLogger("claude_worker.stdout").log(
                         40 if ("ERROR" in _txt or "Traceback" in _txt) else 20,
                         _txt)
-                # a635（对抗审计 P1-4）：管道 EOF = worker 进程已退出，循环
-                # 必须结束。原来 for 正常遍历完走不到 except，_retry 恒 0，
-                # `while True` 永不退出——每次 watchdog 重启泄漏一个 5Hz
-                # 空转线程。保留「异常重试」只针对真正的读错误。
+                # 管道 EOF = worker 进程已退出，循环必须结束——走不到这里
+                # 的话 while True 永不退出，每次重启泄漏一个空转线程。
+                # 「异常重试」只针对真正的读错误。
                 return
             except Exception as _e:
                 _retry += 1
@@ -594,10 +580,10 @@ def _spawn_once(prefer_port, ready_timeout=25):
 def _http_quick(method, base, path, timeout, body=None):
     """用 http.client 直连打 worker（不经 urllib 的全局 opener / 代理环境层）。
 
-    2026-12-01 对抗审计 P2：探活修成直连后，退出链（manage_stop / manage_restart）
-    仍走 urllib——若 2026-12-01 那次的根因确实在环境层，退出链会以同一方式坏掉：
-    /worker_shutdown 收不到就硬杀（跳过 base_url 回滚与会话收尾）、收尾阶段的
-    /health 分流也会反向选择。三处统一走这里。返回响应体（截断），异常向上抛。"""
+    探活与退出链（manage_stop / manage_restart）统一走这里：任何一处走
+    urllib，环境层出问题就会以同一方式坏掉——/worker_shutdown 收不到就硬杀
+    （跳过 base_url 回滚与会话收尾）、收尾阶段的 /health 分流也会反向选择。
+    返回响应体（截断），异常向上抛。"""
     from urllib.parse import urlsplit
     import http.client
     u = urlsplit(base + path)
@@ -616,16 +602,14 @@ def _http_quick(method, base, path, timeout, body=None):
 def _health_ok():
     """worker /health 探活（挂死检测：GIL 死锁但进程活着时 poll() 恒活）。
 
-    2026-12-01 用户机器实锤（探活误报连环杀）：连续 6 次探活失败、每 90 秒把
-    健康的 worker 杀一遍重启（会话反复中断、ask 卡片成孤儿），而**同一时刻**
-    从其他进程 curl / urllib 请求同一个 `/health` 都是 1~20ms 返回 200。
-    原实现用 urllib.request.urlopen：异常被静默吞掉，看不到为什么失败；
-    且 urlopen 会经过全局 opener / 代理等环境层。改成 http.client 直连
-    （只要 host:port 的裸 TCP+HTTP，不经任何环境层），失败时**记一行异常
-    与耗时**——下一步排查靠它取证。
+    用 http.client 直连（只要 host:port 的裸 TCP+HTTP，不经全局 opener /
+    代理等环境层）——探活客户端被环境层坑死时会把健康 worker 连环误杀
+    （实锤：连续 6 次失败、每 90 秒杀一遍重启，而其他进程请求同一 /health
+    都是 1~20ms 返回 200）。失败时**记一行异常与耗时**，下一步排查靠它
+    取证。
 
-    a663：2s 太激进——会话生成/压缩重活时 worker 偶发 2s 内无响应，
-    曾被误判挂死连杀重启，直接切断正在输出的回复（用户实锤）。保持 5s。
+    超时保持 5s：2s 会把会话生成/压缩重活时的偶发慢响应误判成挂死连杀
+    重启，直接切断正在输出的回复（用户实锤）。
     """
     b = _base
     if not b:
@@ -677,11 +661,10 @@ _HEARTBEAT_MAX_AGE = 35.0    # 主进程认定心跳「新鲜」的上限：10s 
 def _heartbeat_loop():
     """worker 侧的守护线程：每 10 秒原子写一次心跳文件。
 
-    2026-12-01 用户机器实锤（探活误报连环杀）：主进程的探活请求连续失败，
-    而同一 worker 对其他客户端（浏览器、curl、其他 Python 进程）完全正常，
-    90 秒后健康 worker 被反复杀掉重启、会话连环中断。心跳由 **worker 自己
-    的线程写文件**——GIL 死锁时连它一起停，所以主进程能据此区分「worker 真
-    挂死」与「探活客户端自己坏了」。"""
+    心跳由 **worker 自己的线程写文件**——GIL 死锁时连它一起停，所以主进程
+    能据此区分「worker 真挂死」与「探活客户端自己坏了」（实锤过的误杀形态：
+    探活请求连环失败而其他客户端完全正常，没有心跳佐证就会反复杀掉健康
+    worker、会话连环中断）。"""
     p = _heartbeat_path()
     if not p:
         logging.getLogger("claude_worker").warning(
@@ -694,8 +677,7 @@ def _heartbeat_loop():
             tmp = p + ".tmp%d" % os.getpid()
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"ts": time.time(), "pid": os.getpid()}, f)
-            # 高频小文件：沿用 replace_retry 的默认短重试（不给 budget）。原来失败后
-            # 还会裸调 os.replace 再试一次——重试都失败时它必然也失败，删掉
+            # 高频小文件：沿用 replace_retry 的默认短重试（不给 budget）
             from src import app_state as _st
             _st.replace_retry(tmp, p)
             if fails:
@@ -705,7 +687,7 @@ def _heartbeat_loop():
         except Exception as e:
             fails += 1
             now = time.time()
-            # 失败必须可见（审计 P2）：磁盘满/被杀软锁/目录只读时心跳静默失效，
+            # 失败必须可见：磁盘满/被杀软锁/目录只读时心跳静默失效，
             # 主进程会把「读不到心跳」当成挂死嫌疑。限频 60 秒最多一条。
             if now - last_warn >= 60:
                 last_warn = now
@@ -742,7 +724,7 @@ def _heartbeat_fresh(max_age=_HEARTBEAT_MAX_AGE):
 
 def _heartbeat_fresh_retry():
     """判死前复核心跳：2-3 次小重试（Windows 共享模式/杀软瞬时锁会导致单次读失败，
-    单次采样会把健康 worker 杀掉——审计 P2）。任一成功即视为新鲜。"""
+    单次采样会把健康 worker 杀掉）。任一成功即视为新鲜。"""
     for i in range(3):
         if _heartbeat_fresh():
             return True
@@ -756,7 +738,7 @@ def _hung_should_restart(hung, hb_fresh, episodes=0):
 
     **心跳新鲜 = worker 活着 → 暂不重启**（哪怕探活 6 连败）。真正的 GIL
     挂死会让心跳一起停，恢复重启语义。
-    **但只宽限有限轮次**（对抗审计 P1，2026-12-01）：心跳线程证明的是
+    **但只宽限有限轮次**：心跳线程证明的是
     「解释器调度没冻死」，/health 还要经过 WSGI accept/线程创建/分发——
     「HTTP 层挂死、心跳照写」的坏状态若无上限就永不自愈。同一进程连续
     第 3 次「6 连败 + 心跳新鲜」照常重启（episodes 由调用方累计，重启/恢复
@@ -767,10 +749,10 @@ def _hung_should_restart(hung, hb_fresh, episodes=0):
 def _supervisor(prefer_port):
     """监护：进程死(poll)/挂死(health 连败)→指数退避重启。
 
-    对抗审修（锁纪律）：spawn 全程在锁外（握手最长 25s，持锁会堵死
-    manage_stop/退出链——实测风险：关工具卡半分钟）；spawn 完成后锁内
-    复查 _stop，已停则就地处决新子进程（不留「停止后又复活」的孤儿）。
-    期望端口跟随最近实际端口（fallback 换过口后续 respawn 不再死磕旧口）。"""
+    锁纪律：spawn 全程在锁外（握手最长 25s，持锁会堵死 manage_stop/退出链
+    ——关工具卡半分钟）；spawn 完成后锁内复查 _stop，已停则就地处决新子
+    进程（不留「停止后又复活」的孤儿）。期望端口跟随最近实际端口（fallback
+    换过口后续 respawn 不再死磕旧口）。"""
     global _proc, _last_port, _hung, _hb_episodes
     backoff = 2.0
     tick = 0
@@ -783,28 +765,25 @@ def _supervisor(prefer_port):
             p = _proc
         if p is not None and p.poll() is None:
             restart = False
-            # P1-5 修复（a116）：计数清零必须在「本次确实做了 health 检查
-            # 且成功」时发生。原 `if tick%3==0 and not health: ++ else: =0`
-            # ——两次检查之间必有两个非 %3 的 tick 走 else 清零，计数永远
-            # 到不了 2（逐 tick 模拟 60 次恒失败反证：触发点为空集），
-            # worker GIL 挂死（进程活着 poll 恒 None）时永不重启。
+            # 计数清零必须在「本次确实做了 health 检查且成功」时发生：
+            # 清零放在别的 tick 会把计数冲掉，worker GIL 挂死（进程活着
+            # poll 恒 None）时永不重启。
             if tick % 3 == 0:
                 if not _health_ok():
                     _hung += 1
                     logging.getLogger("claude_worker").warning(
                         "worker health 探活失败 %d/6（6 连败后核对心跳；心跳新鲜先宽限 2 轮，第 3 轮仍会重启）",
                         _hung)
-                    # a664：失败代价是掐断所有会话，必须保守——6 连败≈90s
-                    # 完全不响应才重启；繁忙/压缩/长流导致的短时无响应只告警。
-                    # 2026-12-01：6 连败也不再直接杀——先看 worker 心跳文件
-                    # （由 worker 自己的线程写；GIL 死锁时会一起停）。心跳新鲜
-                    # = worker 活着、是探活客户端坏了，重启只会连环误杀健康
-                    # 会话。心跳过期/读不到才按挂死处理。
-                    # 审计 P1（同日）：心跳只当**有限宽限**，不是永久否决——
-                    # 「解释器活、HTTP 服务已不可用」（accept/分发层卡死、线程
-                    # 资源耗尽）时心跳照写而 /health 全超时，若无上限就永远
-                    # 不自愈了。前 2 次心跳新鲜 → 不重启（30 分钟前的误杀形态
-                    # 留足观察）；同一进程连续第 3 次 → 照常重启并记录两种信号。
+                    # 失败代价是掐断所有会话，必须保守：6 连败≈90s 完全不
+                    # 响应才重启；繁忙/压缩/长流导致的短时无响应只告警。
+                    # 6 连败也不直接杀——先看 worker 心跳文件（由 worker
+                    # 自己的线程写；GIL 死锁时会一起停）：心跳新鲜 = worker
+                    # 活着、是探活客户端坏了，重启只会连环误杀健康会话；
+                    # 心跳过期/读不到才按挂死处理。
+                    # 心跳只当**有限宽限**，不是永久否决——「解释器活、HTTP
+                    # 服务已不可用」（accept/分发层卡死、线程资源耗尽）时
+                    # 心跳照写而 /health 全超时，无上限就永不自愈。前 2 次
+                    # 心跳新鲜 → 不重启；同一进程连续第 3 次 → 照常重启。
                     hb = _heartbeat_fresh_retry() if _hung >= 6 else True
                     if _hung_should_restart(_hung, hb, _hb_episodes):
                         logging.getLogger("claude_worker").warning(
@@ -855,17 +834,17 @@ def _supervisor(prefer_port):
                 "worker 已重启 port=%s pid=%s", port, p2.pid)
         except Exception as e:
             logging.getLogger("claude_worker").warning("worker 重启失败: %s", e)
-            # a238 P3-4：失败同样增长退避——原仅成功路径翻倍，失败时 backoff
-            # 恒 2s → 每 ~7s 一次真实进程生灭循环（Popen+25s 等待）常驻 churn
+            # 失败同样增长退避：只成功路径翻倍的话，失败时 backoff 恒 2s →
+            # 每 ~7s 一次真实进程生灭循环（Popen+25s 等待）常驻 churn
             backoff = min(backoff * 2, 30.0)
 
 
 def manage_start(prefer_port=0, main_port=0, blocking=False):
     """主进程开窗前调用：拉起 worker 并进入监护。失败不抛（终端优先）。
-    main_port（a117）：主进程服务端口——worker CORS 白名单的注入源（主页面
+    main_port：主进程服务端口——worker CORS 白名单的注入源（主页面
     来源动态随机，硬编码必拦；调用点在 write_endpoint(port) 之后端口在手）。
 
-    a668（启动优化）：默认**异步**拉起——Popen + READY 握手（实测 1140ms）
+    默认**异步**拉起——Popen + READY 握手（实测 1140ms）
     跑在后台线程，主线程立即返回去开窗，用户不用盯着空白桌面等 worker。
     握手完成前 /api/harness 与可裁剪域的接口由 server.py 的 307 兜底转发
     （WORKER_BASE 为空时返回 503，前端 workerbase.js 早已按「未就绪」处理）。
@@ -886,11 +865,10 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
         _initial_done.clear()
 
         def _bring_up():
-            # a668 修复：这三个名字必须显式 global——嵌套函数里裸赋值只会
-            # 创建局部变量，模块级 _proc 永远是 None。supervisor 第一轮
-            # （5s 后）读到 _proc is None 就判「进程死了」，又拉起第二个
-            # worker：13344 与 19792 同时活着，后者被单飞锁拦下，
-            # 端口/代理/会话状态全部分裂。
+            # 这三个名字必须显式 global——嵌套函数里裸赋值只会创建局部变量，
+            # 模块级 _proc 永远是 None，supervisor 第一轮（5s 后）读到
+            # _proc is None 就判「进程死了」再拉一个，端口/代理/会话状态
+            # 全部分裂。
             global _proc, _last_port
             try:
                 p, port = _spawn_once(prefer_port)
@@ -927,7 +905,7 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
 
 
 def manage_restart():
-    """数据目录迁移后让 worker 重新绑定路径（2026-11-23 评审修复 A）。
+    """数据目录迁移后让 worker 重新绑定路径。
 
     背景：harness / proxy / claude_default 与可选域的蓝图和凭据写端都在本
     worker 进程，路径常量是按值导入的——主进程迁移函数里的补绑够不到这里。
@@ -940,7 +918,7 @@ def manage_restart():
     起新进程，新进程启动时读 config 自然绑到新数据目录。
     为什么不走 manage_stop()+manage_start()：_stop 置位后从不清除，旧
     supervisor 线程也没有退出同步——硬清有「旧 supervisor 复活 + 新 bringup
-    双拉」的风险（a668 修过的事故形态）。
+    双拉」的风险。
 
     代价（调用方需告知用户）：进行中的 AI 会话被收尾、代理短暂中断后按
     autostart 记忆恢复、各域的重连；重拉最坏约 8s（supervisor 5s 巡检 +
@@ -961,7 +939,7 @@ def manage_restart():
         if base:
             # 同 manage_stop：POST（不是 GET）才触发 /worker_shutdown 的
             # 优雅收尾——base_url 回滚、逐会话 kill、停 bot。走 _http_quick
-            # 直连（审计 P2：与探活同款，不经 urllib 环境层）
+            # 直连（与探活同款，不经 urllib 环境层）
             _http_quick("POST", base, "/worker_shutdown", 3, body=b"{}")
         try:
             p.wait(timeout=3)       # 收尾并行、2.5s 封顶；给 3s 余量
@@ -992,28 +970,26 @@ def manage_stop():
         # 2s 不退再硬杀 terminate
         try:
             if base:
-                # P1-2 修复（a116）：原用无 body 的 urlopen（=GET）打
-                # POST-only 的 /worker_shutdown → 405，优雅收尾整段不执行：
-                # proxy_shutdown（停可裁剪域的 worker/bili/重试代理 + **base_url 回滚
-                # 直连**）、逐会话 kill_proc、机器人全被跳过，紧接着
-                # stdin 关闭让 worker 0.05s 内 os._exit → base_url 长期指向
-                # 已死端口，下次开 Claude Code 直接连不上；claude CLI 成孤儿。
-                # 2026-12-01 审计 P2：改 _http_quick 直连（同探活，不经 urllib 层）
+                # 必须 POST（不能是无 body 的 GET）：/worker_shutdown 是
+                # POST-only，GET 打过去 405、优雅收尾整段不执行——
+                # proxy_shutdown（停可裁剪域的 worker/bili/重试代理 +
+                # **base_url 回滚直连**）、逐会话 kill_proc、机器人全被跳过，
+                # base_url 长期指向已死端口、claude CLI 成孤儿。
+                # 走 _http_quick 直连（同探活，不经 urllib 层）
                 _http_quick("POST", base, "/worker_shutdown", 3, body=b"{}")
-                # a681：worker 收尾（base_url 回滚/杀会话/停 bot）在
-                # os._exit 调用点之前已全部完成（/worker_shutdown 后台
-                # 线程实测 0.2s 内到 os._exit）。实测 p.wait 仍要 2s+：
-                # os._exit 的 ExitProcess 要跑全部 DLL_PROCESS_DETACH，
-                # worker 某依赖 DLL 的 detach 拖 ~2s（分步探针实锤
-                # urlopen 2ms / wait 2.086s）。detach 阶段无任何数据操作，
-                # 等它不值——wait 预算 1s：正常收尾 0.3s 内返回；detach
-                # 拖延时 1s 超时走 terminate（对已过收尾点的进程无害）。
+                # worker 收尾（base_url 回滚/杀会话/停 bot）在 os._exit
+                # 调用点之前已全部完成（后台线程实测 0.2s 内到 os._exit）。
+                # 但 p.wait 仍要 2s+：os._exit 的 ExitProcess 要跑全部
+                # DLL_PROCESS_DETACH，某依赖 DLL 的 detach 拖 ~2s（分步
+                # 探针实锤 urlopen 2ms / wait 2.086s）。detach 阶段无任何
+                # 数据操作，等它不值——wait 预算 1s：正常收尾 0.3s 内返回；
+                # detach 拖延时 1s 超时走 terminate（对已过收尾点的进程无害）。
                 p.wait(timeout=1)
         except Exception:
             pass
         if p.poll() is None and base:
-            # a681-R1（审计采纳）：1s 超时分不清「收尾中」与「detach 中」
-            # ——/health 探活分流：有响应=Flask 循环活着=收尾线程仍在跑
+            # 1s 超时分不清「收尾中」与「detach 中」——/health 探活分流：
+            # 有响应=Flask 循环活着=收尾线程仍在跑
             # （_fin 与 Flask 并行，join(2.5) 上限），补等 2s 让优雅收尾
             # 走完；无响应=进程已进 ExitProcess 的 detach 阶段（收尾必已
             # 完成，os._exit 已调），直接 terminate 无数据风险。
@@ -1032,8 +1008,8 @@ def manage_stop():
             except Exception:
                 pass
             try:
-                # a681：terminate 后 Windows 立即 signal 进程对象——
-                # 1s 足够（原来 3s 纯属陪 detach 拖延）
+                # terminate 后 Windows 立即 signal 进程对象——1s 足够
+                #（多等只是陪 detach 拖延）
                 p.wait(timeout=1)
             except Exception:
                 try:

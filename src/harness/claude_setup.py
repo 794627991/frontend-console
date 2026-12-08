@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """Win 侧运行时安装原语（供 src/res_install.py 的 .fcpk 资源包安装复用）。
 
-a32x（用户令「旧版离线包（zip）通道彻底退役，不要了」）：本模块原先注册的
-五个 HTTP 端点（setup_status/setup_poll/setup_pkg_dir/setup_offline_pack/
-setup_install）与前端安装引导窗已全部删除，现在**不注册任何端点、没有 UI**。
+用户令「旧版离线包（zip）通道彻底退役，不要了」：本模块**不注册任何端点、
+没有 UI**。
 依赖安装统一走「设置 → 外部依赖安装」的 .fcpk 资源包，或 res_install 的
 在线安装通道。
 
@@ -30,15 +29,15 @@ from src.core import capability as _cap
 
 claude_setup_bp = Blueprint("claude_setup", __name__)
 
-# a32x（对抗审 P1）：旧 UI 的 /api/claude/setup_poll 删除后，_log 原本的唯一
-# 读者消失了——27 处排障关键日志（"msiexec 退出码 1603""改用免安装 zip""pip
-# 尾部输出"）全进了无人读的缓冲区，等于把排障能力整体删掉。改为：
-#   ① 保留环形缓冲（便于异常时 dump）
-#   ② 支持注入 sink——res_install 安装时把 say 塞进来，日志直接进资源包
-#      安装面板的实时日志流，用户看得见
+# _log 的两个去处：
+#   ① 环形缓冲（便于异常时 dump）
+#   ② 注入的 sink——res_install 安装时把 say 塞进来，日志直接进资源包
+#      安装面板的实时日志流，用户看得见（没有 sink 时排障日志无人读，
+#      等于把排障能力删掉：msiexec 退出码 1603、改用免安装 zip、pip 尾部
+#      输出这些关键日志都在这里）
 _log_sink = None
-# 内部诊断日志缓冲（a32x：旧 /api/claude/setup_poll 已删——现在只有 _log_sink
-# 注入的消费者能看到；无 sink 时仅留 500 条环形缓冲供异常时 dump）
+# 内部诊断日志缓冲（只有 _log_sink 注入的消费者能看到；无 sink 时仅留
+# 500 条环形缓冲供异常时 dump）
 _setup_state = {"log": []}
 
 
@@ -58,20 +57,18 @@ def _log(msg):
 # ---- 资源探测 ----
 
 # 离线资源搜索位（按优先级）：
-# 1. 用户自定义目录（config.json 的 offline_pkg_dir——a32x 起 UI 入口已随
-#    旧 zip 通道退役，只保留"高级用户手工改 config.json"这条路）
-# 2. 工具同目录 offline_pkg/ —— a322 起资源已统一迁入 offline_assets/，
+# 1. 用户自定义目录（config.json 的 offline_pkg_dir——UI 入口已随旧 zip 通道
+#    退役，只保留"高级用户手工改 config.json"这条路）
+# 2. 工具同目录 offline_pkg/ —— 资源已统一迁入 offline_assets/，
 #    这里仅作历史遗留目录兼容读取（新装机器上没有这个目录）
-# 不再写死 D:\AI\安装环境（用户定：那只是本机的资源目录，别的机器没有）。
+# 搜索位不含任何机器特定路径（用户定：本机资源目录别的机器没有）。
 
 
 def _app_dir():
-    """工具根目录。v3.5.27（用户实锤「发布版离线升级 claude 不可用」）：
-    旧实现用 __file__ 上溯——打包（frozen）下 __file__ 在 _internal/src/，
-    推出的根是 _internal/，而 _sync_offline_pkg 把 offline_pkg 放 exe 同级
-    （_internal 的上一级）→ 发布版永远搜不到离线资源，离线升级失效。
-    改 frozen 感知：exe 场景取 sys.executable 所在目录（exe 同级正是
-    offline_pkg 落点）；源码场景维持 src/ 上溯。"""
+    """工具根目录。frozen 感知：exe 场景取 sys.executable 所在目录（exe 同级
+    正是离线资源落点——打包下 __file__ 在 _internal/src/，按它上溯推出的是
+    _internal/，搜不到 exe 同级的资源，发布版离线升级失效；用户实锤）；
+    源码场景维持 src/ 上溯。"""
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -88,11 +85,11 @@ def _offline_pkg_dirs():
             dirs.append(custom)
     except Exception:
         pass
-    # 2. 工具同目录 offline_pkg/（a322 起仅历史遗留兼容读取）
+    # 2. 工具同目录 offline_pkg/（仅历史遗留兼容读取）
     app_dir = _app_dir()
     dirs.append(os.path.join(app_dir, "offline_pkg"))
     dirs.append(os.path.join(app_dir, "dist", "offline_pkg"))
-    # a322：源码场景的统一资源目录（仓库 offline_assets/；exe 场景无此目录，
+    # 源码场景的统一资源目录（仓库 offline_assets/；exe 场景无此目录，
     # isdir 检查自然跳过）
     dirs.append(os.path.join(app_dir, "offline_assets"))
     # 去重保序
@@ -176,25 +173,24 @@ def _git_ok():
 
 # 工具自身 pip 依赖（与 deps_bootstrap.DEPS 同源 + pyelftools 供 ELF 符号
 # 层离线补装）——资源包的 pydeps kind 解包后按 --no-index --find-links
-# 离线补装。换壳 P4：pywebview 已退役，绝不回表（字符串防线见
-# tests/test_p4_cleanup.py）
+# 离线补装。
 _TOOL_DEPS = ["flask", "pyserial", "paramiko", "pywinpty", "pyelftools"]
-# 在线安装 pydeps 用：比离线表多 pycryptodome（fcpk 资源包解密，a356 铁律
+# 在线安装 pydeps 用：比离线表多 pycryptodome（fcpk 资源包解密要用，铁律
 # 不进启动自举表，但在线装 pydeps 本就是联网动作——顺手装齐，装完资源包
-# 功能自愈，不再 503）。离线 _install_pydeps 对它做「包内 wheel 有就装、
+# 功能自愈）。离线 _install_pydeps 对它做「包内 wheel 有就装、
 # 没有跳过」的尽力尝试，老包不带也不炸。
 _TOOL_DEPS_ONLINE = _TOOL_DEPS + ["pycryptodome"]
 
 # 官方下载位（在线安装通道：本地资源目录没安装器时才走）。
-# a595 二批：版本/文件名常量单一真源，镜像候选由 src/mirrors.py 按用户档位
-# 动态排出（默认智能镜像优先）——不再写死单一镜像。
+# 版本/文件名常量单一真源，镜像候选由 src/mirrors.py 按用户档位
+# 动态排出（默认智能镜像优先）。
 _NODE_VER_DIR = "v24.19.0"
 _NODE_MSI_F = "node-v24.19.0-x64.msi"
 _NODE_ZIP_F = "node-v24.19.0-win-x64.zip"
 _GIT_TAG = "v2.55.0.windows.5"
 _GIT_EXE_F = "Git-2.55.0.5-64-bit.exe"
 # Git for Windows 实测可用地址（tag 命名规则：v主.次.修订.windows.N，资产名 Git-主.次.修订.N）
-# 之前写的 v2.55.0.4.windows.1 不存在 → 404。改地址前务必 curl 实测 200。
+# 改地址前务必 curl 实测 200（曾有 tag 不存在直接 404）。
 _NODE_URL = f"https://nodejs.org/dist/{_NODE_VER_DIR}/{_NODE_MSI_F}"
 # 免安装 zip（MSI 提权失败 1603 的兜底，零权限解压即用）
 _NODE_ZIP_URL = f"https://nodejs.org/dist/{_NODE_VER_DIR}/{_NODE_ZIP_F}"
@@ -221,10 +217,9 @@ def _download(url, dst, mirrors=()):
     """流式下载安装器到 dst，按 MB 打日志。失败按候选序换源重试，全部失败
     给人话（小白定位问题）。
 
-    a595R（对抗审 #1 修正）：候选序（镜像档位排出的 mirrors）优先，
-    url 恒作**末位**兜底——早前 `urls = [url] + mirrors` 把官方直链钉在
-    首位，「镜像优先」在 node/git 全部 5 个下载点被整列架空（官方域被墙
-    时每次先白等超时，被劫持网络对官方回 200 垃圾还会短路镜像自救）。"""
+    候选序（镜像档位排出的 mirrors）优先，url 恒作**末位**兜底——官方直链
+    钉在首位的话「镜像优先」被整列架空（官方域被墙时每次先白等超时，被劫持
+    网络对官方回 200 垃圾还会短路镜像自救）。"""
     os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
     urls = [m for m in (mirrors or ()) if m]
     if url not in urls:
@@ -251,8 +246,7 @@ def _download(url, dst, mirrors=()):
 
 def _download_one(url, dst):
     """单源流式下载。带 User-Agent——裸 urllib（Python-urllib/x）会被部分
-    CDN/企业代理 403，与 net_check 的 Mozilla 口径对齐（a595 前 _download
-    没带 UA，预检通、下载 403 的分裂就是这么来的）。"""
+    CDN/企业代理 403，与 net_check 的 Mozilla 口径对齐。"""
     import urllib.request
     _log(f"下载 {url}")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
@@ -294,7 +288,7 @@ def _install_node_zip(zip_path):
     _log(f"解压 Node 免安装版 → {dst_root} …")
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(dst_root)
-    # zip 内层是 node-v24.19.0-win-x64/，node.exe 在其中
+    # zip 内层是 node-v*-win-x64/ 这样的目录，node.exe 在其中
     inner = [d for d in os.listdir(dst_root)
              if os.path.isdir(os.path.join(dst_root, d))]
     node_dir = os.path.join(dst_root, inner[0]) if inner else dst_root
@@ -332,7 +326,7 @@ def _install_node_from(msi):
         # ——改走 zip 免安装版：解压 %APPDATA%\nodejs + 用户 PATH，零提权
         _log("MSI 安装失败（多为无管理员权限），改用免安装 zip 版（零提权）…")
         cand = []
-        # 离线包解压目录的 zip（与 msi 同目录；双布局+版本名通配——a124
+        # 离线包解压目录的 zip（与 msi 同目录；双布局+版本名通配——
         # 发布中心包的 zip 是 node-v24…-win-x64.zip 与 msi 同层）
         cand.append(os.path.join(os.path.dirname(msi), "node-win-x64.zip"))
         cand.append(os.path.join(os.path.dirname(msi), "node-v24.19.0-win-x64.zip"))
@@ -388,10 +382,10 @@ def _npm_install_global(force=False):
     把全局位钉到 %APPDATA%\\npm（用户目录，npm 官方推荐的用户级配置位），
     全程零提权。装完写 PATH + 广播，新起进程直接可见。
 
-    a450（用户实锤：已经装过还每次跑全量 install -g，几百 MB 白下载，还可能
-    把可用版本换掉）：已装且非强制时改走 `npm update -g`——只拉版本差异，
+    已装且非强制时改走 `npm update -g`——只拉版本差异，
     装不上（离线/registry 不通）就保留现有安装并如实说明，绝不因为「更新
-    失败」把用户手上能用的 CLI 弄坏。"""
+    失败」把用户手上能用的 CLI 弄坏（用户实锤：已经装过还每次跑全量
+    install -g，几百 MB 白下载，还可能把可用版本换掉）。"""
     _, npm = _node_ok()
     if not npm:
         raise RuntimeError("node/npm 不可用——先装 Node")
@@ -402,21 +396,19 @@ def _npm_install_global(force=False):
     env["npm_config_prefix"] = npm_dir
     env["npm_config_cache"] = os.path.join(appdata, "npm-cache")
     pkg = "@anthropic-ai/claude-code"
-    # a452（第二轮审计 P2）：判据用**实际** prefix，不再是 env 里那个待写入的
-    # 位置。原来硬传 npm_dir（%APPDATA%\npm），_claude_installed 的默认分支
-    # 永不执行——用户 CLI 装在 Program Files 或自定 prefix 时一律判未装，每次
-    # 全量 install -g，a450 想省的下载一分没省（_npm_prefix 成了死代码）。
-    # 只在「实际 prefix 里确实装着」时才跟随它，否则仍装到用户目录：
-    # Program Files 的 update 要提权（UAC），免提权是本函数的既定设计。
+    # 判据用**实际** prefix（_npm_prefix），不是待写入的位置：用户 CLI 装在
+    # Program Files 或自定 prefix 时按 APPDATA 判会一律误判未装、每次全量
+    # install -g。只在「实际 prefix 里确实装着」时才跟随它，否则仍装到用户
+    # 目录：Program Files 的 update 要提权（UAC），免提权是本函数的既定设计。
     if not force:
         real = _npm_prefix()
         if real and os.path.isdir(real) and _claude_installed(real):
             npm_dir = real
             env["npm_config_prefix"] = real
     else:
-        # a455（第三轮审计 P2）：force 也要跟随实际 prefix，否则「强制重装」
-        # 会装到 %APPDATA%\npm，而 PATH 里更靠前的 Program Files 旧 shim 仍先
-        # 被 shutil.which 命中——用户看到「重装成功但版本没变」。这里只在
+        # force 也要跟随实际 prefix，否则「强制重装」会装到 %APPDATA%\npm，
+        # 而 PATH 里更靠前的 Program Files 旧 shim 仍先被 shutil.which 命中
+        # ——用户看到「重装成功但版本没变」。只在
         # 该位置确实装着老版本时跟随（装机目录可能无写权限，失败会如实报错）。
         real = _npm_prefix()
         if real and os.path.isdir(real) and _claude_installed(real):
@@ -426,9 +418,9 @@ def _npm_install_global(force=False):
                  % real)
     if not force and _claude_installed(npm_dir):
         _log("已安装 claude-code，改为 npm update -g（只拉版本差异）…")
-        # a595 二批：registry 不再"官方失败换 npmmirror 一次"——按用户镜像
-        # 档位排出候选列表（默认镜像优先）逐个重试；全部失败才保留现有安装
-        # （能用比新更重要）。列表在循环外定死一次，防中途改档漂移。
+        # registry 按用户镜像档位排出候选列表（默认镜像优先）逐个重试；全部
+        # 失败才保留现有安装（能用比新更重要）。列表在循环外定死一次，防
+        # 中途改档漂移。
         regs = _mirrors().npm_registry_list()
         r = None
         for i, reg in enumerate(regs):
@@ -469,18 +461,17 @@ def _npm_install_global(force=False):
 def _npm_prefix():
     """npm 实际全局 prefix（`npm prefix -g`），拿不到就退回 %APPDATA%\\npm。
 
-    a452（审计 P2）：原实现把「已装」判据硬编码到 %APPDATA%\\npm——用户 CLI
-    装在 nodejs MSI 默认的 Program Files、或改过 prefix 时，此目录下没有包，
-    于是一律判未装、又走全量 install，本次改动想省的下载对这类机器无效。
+    「已装」判据不能硬编码到 %APPDATA%\\npm：用户 CLI 装在 nodejs MSI 默认的
+    Program Files、或改过 prefix 时，此目录下没有包，会一律判未装、又走
+    全量 install。
     """
     _, npm = _node_ok()
     if npm:
         try:
-            # a452（第二轮审计 P2）：node 走管道输出 UTF-8，而 text=True 用
-            # locale(cp936) 解码——用户名含中文或 .npmrc 自定 prefix 含中文时
-            # 必然乱码，isdir 恒 False 静默降级回 APPDATA（这次改动的目的之一
-            # 就是别钉死 APPDATA）。另补 CREATE_NO_WINDOW：pythonw 无控制台
-            # 时这个 cmd 会闪窗。超时抬到 60s（冷启动/杀毒扫描首跑）。
+            # 输出必须显式 UTF-8 解码：text=True 用 locale(cp936) 的话，用户名
+            # 含中文或 .npmrc 自定 prefix 含中文时必然乱码，isdir 恒 False
+            # 静默降级回 APPDATA。另补 CREATE_NO_WINDOW：pythonw 无控制台
+            # 时这个 cmd 会闪窗。超时 60s（冷启动/杀毒扫描首跑）。
             kw = {}
             _cnw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             if _cnw:
@@ -502,10 +493,10 @@ def _npm_prefix():
 def _claude_installed(npm_dir=None):
     """是否已装**可用**的 claude-code：package.json 与它的 bin 入口都在。
 
-    a452（审计 P2）三处修正：
-    - 原判据「两文件任一存在」，install 中断留下 package.json 而入口缺失时
-      也判已装（docstring 说用 package.json 精确判，实现与说法相反）。
-    - 目录来源改为 npm 实际 prefix（见 _npm_prefix），不再钉死 APPDATA。
+    判据要点（缺一会误判）：
+    - 只查「两文件任一存在」的话，install 中断留下 package.json 而入口缺失
+      时也判已装；
+    - 目录用 npm 实际 prefix（见 _npm_prefix），不钉死 APPDATA；
     - 入口**从 package.json 的 bin 读**，不要写死 cli.js——实包是
       `{"bin": {"claude": "bin/claude.exe"}}`（带 native exe 的发行形态），
       写死 cli.js 会让所有机器都判成未装、又走全量下载。
@@ -520,9 +511,9 @@ def _claude_installed(npm_dir=None):
             d = json.load(f)
     except (OSError, ValueError):
         return False
-    # a452（第二轮审计 P2）：json.load 对 []、""、数字都成功，随后 d.get 抛
-    # AttributeError 且不在上面的 except 覆盖范围内——install 中断把
-    # package.json 写成非对象时，走不到 npm install -g 的覆盖修复路径。
+    # json.load 对 []、""、数字都成功，随后 d.get 抛 AttributeError 且不在
+    # 上面的 except 覆盖范围内——install 中断把 package.json 写成非对象时，
+    # 必须挡在这里，才能走到 npm install -g 的覆盖修复路径。
     if not isinstance(d, dict):
         return False
     b = d.get("bin")
@@ -555,9 +546,9 @@ def _broadcast_path_change():
 def _ensure_npm_path(npm_dir=None):
     """把 npm 全局目录写进 HKCU PATH（不存在才写；存在不动——守则4）。
 
-    a455（第三轮审计 P2）：目录改为可传入。原来恒写 %APPDATA%\\npm，而
-    `_npm_install_global` 跟随实际 prefix 后可能装到别处——装了却不在 PATH 上，
-    `shutil.which('claude')` 找不到，表现为「装完仍不可用」。
+    目录可传入：`_npm_install_global` 跟随实际 prefix 后可能装到别处，恒写
+    %APPDATA%\\npm 的话装了却不在 PATH 上，`shutil.which('claude')` 找不到，
+    表现为「装完仍不可用」。
     """
     try:
         import winreg
@@ -640,7 +631,7 @@ def _install_pydeps(pydeps_dir):
     for line in tail[-5:]:
         _log("  " + line)
     _log("工具依赖补装" + ("完成" if ok else "失败（不影响 claude 安装）"))
-    # pycryptodome 尽力尝试（a595）：fcpk 资源包解密要用，但老包的 pydeps/
+    # pycryptodome 尽力尝试：fcpk 资源包解密要用，但老包的 pydeps/
     # 未必打了它的 wheel——单独补装一次，包内没有就跳过（绝不让它把整个
     # pydeps 安装判成失败）。联网机器后续可用在线装 pydeps 补齐。
     if ok:

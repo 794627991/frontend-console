@@ -17,7 +17,7 @@ office_bp = Blueprint("office", __name__)
 _office_convert_cache = {}   # 源路径 mtime → 转换后路径（同文件不重复转）
 
 def _office_convert_legacy(path, ext):
-    """a281：.doc/.ppt 旧格式 → .docx/.pptx（Word/PowerPoint COM 自动转换）。
+    """.doc/.ppt 旧格式 → .docx/.pptx（Word/PowerPoint COM 自动转换）。
     转换结果缓存在 %TEMP%/office_conv/（按源文件 mtime 失效）。
     需要 Office 已安装；未安装返回 None 由调用方提示。"""
     import subprocess, tempfile
@@ -28,7 +28,7 @@ def _office_convert_legacy(path, ext):
             return cached
     conv_dir = os.path.join(tempfile.gettempdir(), "office_conv")
     os.makedirs(conv_dir, exist_ok=True)
-    # a309R2 M2（审查实锤：同名不同目录缓存碰撞——打开 A 显示 B 的 PDF）：
+    # 同名不同目录会缓存碰撞（打开 A 显示 B 的 PDF，实锤过）：
     # 文件名加全路径哈希前缀，碰撞面消除
     import hashlib as _hl
     _tag = _hl.md5(os.path.abspath(path).lower().encode("utf-8")).hexdigest()[:10]
@@ -66,16 +66,16 @@ def _office_convert_legacy(path, ext):
 
 _office_pdf_cache = {}
 
-# 2026-11-27 删除 `/api/office/write`（a704 评审 P2）。
-# 它是 a290 自研 xlsx 编辑网格的保存端点；D02 把那套网格整体退役（改用
-# 只读 wasm 引擎）、D01 定调「默认打开一律只读，唯一编辑途径是 OnlyOffice」
+# `/api/office/write` 已删除。
+# 它是自研 xlsx 编辑网格的保存端点；那套网格整体退役（改用
+# 只读 wasm 引擎）、定调「默认打开一律只读，唯一编辑途径是 OnlyOffice」
 # 之后，前端调用点随之消失（office-viewer.js 里只剩一行说明性注释）。
 # 留着的代价是一个**能任意覆写 xlsx/xls/csv/docx 的无鉴权 POST 端点**——
 # 只查扩展名与设备名，没有路径根校验。工具里已经没有「自己写回文档」这
 # 条产品路径了，删掉比留着安全。别再按「万一以后要用」加回来。
 
 def _office_topdf(path):
-    """a290 全功能 Office：Word/PowerPoint COM 导出 PDF（保真查看的唯一靠谱链）——
+    """全功能 Office：Word/PowerPoint COM 导出 PDF（保真查看的唯一靠谱链）——
     PPT 纯前端渲染库不成熟（用户实锤全打不开），转 PDF 后走前端 PDF Pro 引擎
     （虚拟化/搜索/缩放/翻页全都有）。缓存按 mtime 失效，同 _office_convert。"""
     import subprocess, tempfile
@@ -112,7 +112,7 @@ def _office_topdf(path):
         pass
     return None
 
-# ================= a290 全功能：OnlyOffice Document Server 集成 =================
+# ================= OnlyOffice Document Server 集成 =================
 # 用户令"允许大依赖，要全功能编辑"——docx/xlsx/pptx 的真·全功能编辑（Office 级
 # 保真、协同格式兼容）只有 OnlyOffice DS 可达。本机安装桌面版 DS（免费）后自动
 # 探测启用；未装则前端按钮给安装指引（现有预览/编辑链照常可用）。
@@ -184,7 +184,7 @@ def api_office_ds_config():
     if not doc_type:
         return jsonify({"ok": False, "err": f"OnlyOffice 不支持 .{ext}"}), 400
     host = request.host_url.rstrip("/")
-    # a298：key 必须是安全短串（字母数字-_)。旧 key=完整路径:mtime:size——含中文/
+    # key 必须是安全短串（字母数字-_)：含中文/
     # 盘符/冒号，DS 把 key 用作 doc 服务路由 shardkey，特殊字符直接 400（用户
     # 实锤全打不开：ws/polling 全 400）。改 md5(路径+mtime+size) 哈希
     import hashlib
@@ -223,7 +223,7 @@ def api_office_ds_callback():
     q = request.args.get("path", "") or request.args.get("q", "")
     if reject_win_devpath(q) or not os.path.isfile(q):
         return jsonify({"error": 1}), 400
-    # M1（a309R3 第2轮实锤）：本端点无鉴权可被任意本地页面 POST——
+    # 本端点无鉴权，可被任意本地页面 POST——
     # ① 扩展名白名单（与 read/write 对齐），此前 canary.txt 任意文件可被覆写；
     # ② url 必须 http(s)：urlretrieve 收 file:// 即任意本地文件读取→覆写目标
     _ext = os.path.splitext(q)[1].lower().lstrip(".")
@@ -263,7 +263,7 @@ def api_office_read():
     if not os.path.isabs(q) or not os.path.isfile(q):
         return jsonify({"ok": False, "err": "文件不存在"}), 400
     _ext = os.path.splitext(q)[1].lower().lstrip(".")
-    # a290 全功能：?aspdf=1 → COM 导出 PDF（pptx/ppt/docx/doc）——PPT 打开的
+    # ?aspdf=1 → COM 导出 PDF（pptx/ppt/docx/doc）——PPT 打开的
     # 唯一保真链，docx 也可走（打印/严格版式场景）
     if request.args.get("aspdf") and _ext in ("pptx", "ppt", "docx", "doc"):
         pdf = _office_topdf(q)
@@ -271,7 +271,7 @@ def api_office_read():
             return jsonify({"ok": False, "err": "PDF 导出失败（需要安装 Office；PowerPoint/Word 会后台启动转换）"}), 400
         with open(pdf, "rb") as f:
             return f.read(), 200, {"Content-Type": "application/pdf"}
-    # a281：.doc/.ppt 旧格式支持——服务端 Word COM 自动转 .docx 后交给前端渲染
+    # .doc/.ppt 旧格式支持——服务端 Word COM 自动转 .docx 后交给前端渲染
     if _ext in ("doc", "ppt"):
         try:
             converted = _office_convert_legacy(q, _ext)
@@ -281,7 +281,7 @@ def api_office_read():
             return jsonify({"ok": False, "err": f"转换失败（需要安装 Word/PowerPoint 或手动另存为 .{_ext}x）"}), 400
         except Exception as e:
             return jsonify({"ok": False, "err": f"旧格式转换失败: {e}"}), 400
-    # 2026-11-26（文档 Step 1 的 1g）：图片也走文档预览。
+    # 图片也走文档预览。
     # 图片不需要任何转换，直通返回字节即可——放在旧格式转换之后、
     # 常规白名单之前，避免走下面那段 office 专用的分支。
     if _ext in ("png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"):
@@ -293,7 +293,7 @@ def api_office_read():
                 return f.read(), 200, {"Content-Type": "application/octet-stream"}
         except OSError as e:
             return jsonify({"ok": False, "err": "读取失败: %s" % e}), 400
-    # 2026-12-04 用户令：md / txt / json 也进文档面板（AI 在工具内产出最多的就是 md，
+    # 用户令：md / txt / json 也进文档面板（AI 在工具内产出最多的就是 md，
     # 面板却整类不认）。文本类单独一道上限（doc_store.MAX_TEXT_BYTES——AI 的读取索引
     # 只收 8MiB 以内的分页文本，再大的面板显示了也读不全；markdown-it 渲染大文本还会把
     # 主线程卡住）。打开链路那一侧（doc_store.validate_path）引的是同一个常量：这里放宽

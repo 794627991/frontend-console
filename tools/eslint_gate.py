@@ -39,7 +39,7 @@ def _run_lint(target_root=None):
     if not raw:
         return {}
     data = json.loads(raw)
-    # 空转自检（2026-12-02 全盘模块化前置）：web/js 搬走后 eslint 报 0 个文件，
+    # 空转自检：web/js 搬走后 eslint 报 0 个文件，
     # current={} → 「通过：无新增 error」——防线静默消失。钉文件数下限。
     if len(data) < 20:
         raise SystemExit(

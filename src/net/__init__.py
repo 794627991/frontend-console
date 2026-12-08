@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""网络域（2026-12-02 全盘模块化阶段 2.4）。
+﻿# -*- coding: utf-8 -*-
+"""网络域。
 
 - tftp / httpfile：TFTP 服务器 + HTTP 文件共享（共用 root_dir）
 - web_proxy / web_tabs：取页转纯文本、网页 tab 的注入脚本后端

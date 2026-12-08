@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""托盘「Lanzi」菜单段（a672）。
+﻿# -*- coding: utf-8 -*-
+"""托盘「Lanzi」菜单段。
 
 与代理段分开：额度是 lanzi 网关的数据，不是代理转发数据。两种形态同构：
 
@@ -61,7 +61,7 @@ def menu_items(base="", offload=False):
                 api.fnum(ov.get("internalDailyUsed") or 0),
                 api.fnum(ov.get("internalDailyLimit") or 0))
 
-        # 用户定调（a680）：Lanzi 只对内网有效，未登录/无数据时整段不出现，
+        # 用户定调：Lanzi 只对内网有效，未登录/无数据时整段不出现，
         # 不给外部用户看无意义的灰字占位；登录成功后自动出现。
         d = _st()
         if not (d.get("quota_overview") or d.get("quota_user")):
@@ -84,7 +84,7 @@ def menu_items(base="", offload=False):
         return []
 
     # 与远端形态不同，本进程直接持有完整额度缓存，可给全 4 行
-    # （今日汇总 + Lanz-Auto/Flash/Medium）——与原 proxy._tray_quota_items 同构
+    # （今日汇总 + Lanz-Auto/Flash/Medium）——与 proxy 侧的托盘额度行同构
     def _row_local():
         rows = _local_rows()
         return rows[0] if rows else "额度: 未登录/暂无数据"

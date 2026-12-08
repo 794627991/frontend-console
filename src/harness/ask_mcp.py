@@ -42,7 +42,7 @@ URL_OVERRIDE = (os.environ.get("HARNESS_BACKEND") or "").strip()
 # 未获确认不得引导模型自行执行写操作，否则权限模式形同虚设
 PERM = (os.environ.get("HARNESS_PERM") or "auto").strip()
 
-# Agent Teams（2026-12-03 用户令：三角色整体换成 Agent Teams）：团队工具挂在本
+# Agent Teams（用户令）：团队工具挂在本
 # server 里，不另起进程（原因见 team/mcp.py）。HARNESS_TEAM_ROLE 由 --mcp-config
 # 注入：lead = 团队负责人的会话（列负责人版工具），member = 团队成员的会话（列
 # 成员版），没开团队 / 识图后台会话不写。这里只决定列哪些工具，鉴权在后端按会话 sid 做。
@@ -82,7 +82,7 @@ def _backend_url():
 
 
 def _post(path, payload, timeout=10, _depth=0):
-    """POST JSON。**显式跟随 307/308**（v4.0.0-a121）。
+    """POST JSON。**显式跟随 307/308**。
 
     根因（用户实锤「提问未被受理：后端返回 307」）：Claude 子系统已 offload
     到 worker 进程，主进程对 /api/harness/* 回 307 + Location 指向 worker。
@@ -101,7 +101,7 @@ def _post(path, payload, timeout=10, _depth=0):
             url + path,
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json",
-                     # v3.4.96：93e 进程级 UA 门禁——本子进程默认 UA
+                     # 进程级 UA 门禁——本子进程默认 UA
                      # (Python-urllib) 被 403，ask_user 全炸（用户实锤
                      # 「提问未被受理：unauthorized」）。带自家标记放行
                      # （字面量与 server._WEBVIEW_UA_MARK 对齐，勿 import

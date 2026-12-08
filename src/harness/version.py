@@ -1,30 +1,26 @@
 # -*- coding: utf-8
-"""harness 版本单一源（v3.5.0 起与工具版本分离）。
+"""harness 版本单一源（用户拍板「与工具版本分离」——harness 迭代快于发版，
+独立演进号）。
 
-2026-12-02 接入积木框架时从 ``src/harness/__init__.py`` 原样移到本模块：
-registry.discover 在**每个进程**里 import 本包的 plugin.py 前会先执行
-``__init__.py``——版本推导留在那里就等于主进程 discover 时也跑一遍
-（源码形态可能起 git 子进程）。现在 ``__init__.py`` 只剩说明，零导入零副作用。
+版本推导不能留在 ``src/harness/__init__.py``：registry.discover 在**每个进程**
+里 import 本包的 plugin.py 前会先执行 ``__init__.py``——版本推导留在那里就
+等于主进程 discover 时也跑一遍（源码形态可能起 git 子进程）。现在
+``__init__.py`` 只剩说明，零导入零副作用。
 
 对外名字不变：``from src.harness.version import HARNESS_VERSION``（GET
 /api/harness/version 下发、server / worker 的启动时间线、build.py 盖章）。
-与工具发版版本 ``src.core.version.APP_VERSION`` 互不牵连。
+与工具发版版本 ``src.core.version.APP_VERSION`` 互不牵连
+（打包/升级链只看 APP_VERSION）。版本串**启动时从 git 提交史自动取最新
+aNNN**（手工 bump 常量长期没人维护，源码运行机器都有 git）；打包版
+无 .git 回落常量（发版打包时以当时 HEAD 为准改一次即可）。版本反映的是
+**正在运行的代码**，提交后不重启不换号（与「请重启生效」横幅语义一致）。
 """
-# harness 版本单一源（v3.5.0+ 用户拍板「与工具版本分离」——harness 迭代
-# 快于发版，独立演进号）：GET /api/harness/version 下发，前端 index.html
-# 静态值仅作首屏兜底。与工具发版版本 src.version.APP_VERSION 互不牵连
-#（打包/升级链只看 APP_VERSION）。
-#
-# a467：常量手工 bump 在 a388 之后 80 个提交里一次都没发生（用户实锤：
-# 诊断栏一直 v4.1.0-a405——运行实例更旧）。改为**启动时从 git 提交史自动
-# 取最新 v4.1.0-aNNN**（源码运行机器都有 git）；打包版无 .git 回落常量
-#（发版打包时以当时 HEAD 为准改一次即可）。进程内缓存——版本反映的是
-# **正在运行的代码**，提交后不重启不换号（与「请重启生效」横幅语义一致）。
 _HARNESS_FALLBACK = "4.1.0-a685"   # 仅最后兜底：打包形态读 build 盖章(见_git_harness_version)
 
 
 def _parse_harness_version(subjects):
-    """从提交标题（新→旧）取第一个 v4.1.0-aNNN。纯函数供测试。"""
+    """从提交标题（新→旧）取第一个带提交号 aNNN 的标题（提交信息格式见
+    aNNN 提交协议：版本前缀 + 提交号 + 中文摘要）。纯函数供测试。"""
     import re
     for s in subjects or []:
         m = re.match(r"^v4\.1\.0-a(\d+)", str(s or ""))
@@ -93,11 +89,10 @@ def _git_version_sync(root):
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
         ver = _parse_harness_version(
             out.decode("utf-8", "replace").splitlines())
-        # a650（用户实锤「刷新了没修好」）：版本串只认主题里的 aNNN——
-        # 无号提交（分支修复/实验批）不 bump 版本 → ?v= 不变 → WebView
-        # 命中旧缓存，「改了没效果」连环坑复活。附 HEAD 短哈希：任何提交
-        # （含无号分支提交）都自动破缓存；- 分隔（+ 在 query 里会被解码
-        # 成空格）
+        # 版本串只认主题里的 aNNN：无号提交（分支修复/实验批）不 bump 版本 →
+        # ?v= 不变 → WebView 命中旧缓存，「改了没效果」连环坑复活。附 HEAD
+        # 短哈希：任何提交（含无号分支提交）都自动破缓存；- 分隔（+ 在 query
+        # 里会被解码成空格）
         head = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],
             cwd=root, capture_output=True, timeout=5,
@@ -111,15 +106,13 @@ def _git_version_sync(root):
 
 
 # ---------------------------------------------------------------
-# 前端资源缓存：**不需要版本指纹**（2026-11-30 第二轮评审 P2 的定论）
+# 前端资源缓存：**不需要版本指纹**
 #
-# 这里曾加过「工作区 mtime 指纹」拼进 `?v=`，起因是用户实测「改完前端文件
-# 刷新没效果」。两轮评审查清了真因，指纹从来不起作用：
+# `?v=` 只带 git 版本串，不加任何工作区文件指纹——指纹不起作用：
 #   · `src/server.py` 的 `_no_cache_static` 是全局 after_request，对
 #     `text/html` / `application/javascript` / `text/css` 一律下发
-#     `Cache-Control: no-cache, no-store, must-revalidate`——实测两个前端入口
-#     文件的响应头就是这一串。浏览器根本不存 JS/CSS，`?v=` 取什么值都不影响
-#     是否用旧脚本。
+#     `Cache-Control: no-cache, no-store, must-revalidate`。浏览器根本不存
+#     JS/CSS，`?v=` 取什么值都不影响是否用旧脚本。
 #   · 源码形态前端是 `send_from_directory` 磁盘直读；`_mem_web` 只在
 #     `HARNESS_DEBUG_WEB` + 加密门户形态下生效，源码树里没有 `.enc`，也不设
 #     那个开关，所以走的仍是磁盘。
@@ -127,7 +120,6 @@ def _git_version_sync(root):
 #     ——「改一个前端文件立刻生效」这个承诺本来就不成立。
 # 真正的「改了没效果」是页面里那份旧 Element/会话缓存，靠刷新页面解决；
 # 引擎实例（xlsx/pptx）内存里的旧代码靠重开标签页解决。
-# 所以指纹整段删除，版本串回到「git HEAD + 短哈希」，语义如实。
 # ---------------------------------------------------------------
 
 
@@ -135,7 +127,7 @@ def _git_harness_version():
     """git 提交史取版本；无 git/无 .git/任何异常返回空（走回落）。
 
     启动性能（用户实锤「启动还是慢」）：pythonw 冷启动下 git 子进程可达
-    秒级（main.py 终审 P2-5 注释同款实锤），而版本号只是显示串/?v= 破缓存
+    秒级，而版本号只是显示串/?v= 破缓存
     参数。改为「HEAD 指纹缓存优先」——纯文件读（µs 级）比对上次记录：
       · 指纹一致（仓库没提交/拉取过）→ 直接用缓存版本串，零子进程；
       · 指纹不一致/缓存缺失 → 同步跑 git 并刷新缓存（每次仓库变化只付一次）。
@@ -160,10 +152,10 @@ def _git_harness_version():
             return ""
 
     if getattr(sys, "frozen", False):
-        # 第三轮 M3：frozen 不做 .git 上溯——安装/调试目录若恰落在任一
+        # frozen 不做 .git 上溯——安装/调试目录若恰落在任一
         # git 工作树 ≤6 层内，会被无关仓库劫持版本推导（绕过盖章）。
-        # 注意必须**先读章再返回**：早先的写法是裸 return ""，把读章一起
-        # 绕过了，frozen 直接落兜底常量（第四轮自审实锤，已修）。
+        # 注意必须**先读章再返回**：在这里裸 return "" 会把读章一起绕过，
+        # frozen 直接落兜底常量。
         return _read_stamp()
     for _ in range(6):                    # src/harness → 仓库根
         if os.path.isdir(os.path.join(d, ".git")):

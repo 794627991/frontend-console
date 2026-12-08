@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""harness.models —— v3.0 重构自 src/claude_harness.py(机械切割,见 tools/_split_gen.py)"""
+"""会话档案数据的解析辅助。"""
 import json
 import os
 import logging

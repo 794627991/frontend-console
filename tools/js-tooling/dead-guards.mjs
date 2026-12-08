@@ -1,7 +1,7 @@
 // 检测「对恒有定义的 import 绑定做的守卫」——classic 时代脚本加载顺序不保证时的
 // 防御，转 ES module 后恒真，是过时的死代码（run.mjs guards [--all|--check|--json]）。
 //
-// 2026-12-03（用户令「删，分批」）：全仓 235 处恒真守卫已分三批清零，并新增
+// 用户令「删，分批」：全仓 235 处恒真守卫已分批清零，并新增
 // `--check` 阻断模式接入测试守卫，防止 classic 时代写法回潮。
 //
 // 判据（保守，宁漏勿错）：只看本模块 import 进来的名字，且定义方的导出是
@@ -96,7 +96,7 @@ for (const [file, info] of Object.entries(analyze.graph)) {
       const b = n.right.type === 'Identifier' && kind.has(n.right.name) && n.left.type === 'Identifier' && n.left.name === 'undefined';
       if (a || b) { name = (a ? n.left : n.right).name; form = n.operator + ' undefined'; dead = kind.get(name) !== 'let' && kind.get(name) !== 'var'; }
     } else if (n.type === 'UnaryExpression' && n.operator === '!' && n.argument.type === 'Identifier' && kind.has(n.argument.name)) {
-      // 2026-12-03 修正：原注释写「能进 kind 的都不是 let / var」——不成立。state.js 的
+      // 「能进 kind 的都不是 let / var」不成立：state.js 的
       // 可变状态槽是 `let _hgFlow;` + 文件尾 `export { _hgFlow }` + `set__hgFlow()` 写入口，
       // 经尾部导出列表进 kind 时 kind 就是 'let'。这类 `!_hgFlow` 是真判空（初始化前
       // 确实是 undefined），删了会从「静默跳过」变成 TypeError。只有 const 才是恒有定义。

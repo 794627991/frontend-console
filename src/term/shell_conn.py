@@ -34,7 +34,7 @@ def _get_pty():
 # 可选 shell：值 → (显示名, 命令行构造)。cmd 用 /K 保持窗口不退（用户要的是
 # 「起来后直接就能敲命令」的常驻终端，不是执行完一条就关）。
 #
-# 代码页刻意**不**改（a588 实测）：ConPTY 会把子进程按当前代码页写出的字节
+# 代码页刻意**不**改（实测）：ConPTY 会把子进程按当前代码页写出的字节
 # 转成 UTF-8 交给我们，所以用户看到的中文与真实终端里完全一致。人为
 # `chcp 65001` 反而让 cmd 用 UTF-8 解释既有 GBK 文件——实测 `type 日志.txt`
 # 从「正确」变成 `����־`，`python ... > out.txt` 后 `type out.txt` 同样乱码，
@@ -84,9 +84,9 @@ class ShellConnection(BaseConnection):
     def __init__(self, shell="cmd", cwd=None, cols=120, rows=30, port_id=None):
         super().__init__(port_id or "shell:1")
         self.shell_key, self.shell_name, self._argv = _resolve_shell(shell)
-        # a581（设计核实）：cwd 非法不能静默回落 ~——用户会以为路径生效，实际
+        # cwd 非法不能静默回落 ~——用户会以为路径生效，实际
         # 在 home 里跑命令。抛给 server 转 400 内联红字。
-        # a588：判据抽到 validate_cwd，与 API 层共用（相对路径也要拒）。
+        # 判据抽到 validate_cwd，与 API 层共用（相对路径也要拒）。
         _err = validate_cwd(cwd)
         if _err:
             raise ValueError(_err)
@@ -117,7 +117,7 @@ class ShellConnection(BaseConnection):
         # ConPTY 下的终端能力声明——没有这两个变量，很多 CLI 会退化成无颜色纯文本
         env.setdefault("TERM", "xterm-256color")
         env.setdefault("COLORTERM", "truecolor")
-        # 必须 **pop** 而不是「不主动设」（a591）：宿主进程（本工具自身由
+        # 必须 **pop** 而不是「不主动设」：宿主进程（本工具自身由
         # Claude Code / 各种启动链拉起）常带着 PYTHONIOENCODING=utf-8，
         # dict(os.environ) 会原样继承——于是 cmd 里 `python x.py > out.txt`
         # 照旧写出 UTF-8 字节，936 代码页下 `type out.txt` 是 `涓枃...`。
@@ -130,7 +130,7 @@ class ShellConnection(BaseConnection):
             self._proc = pp.PtyProcess.spawn(self._argv, cwd=self.cwd, env=env,
                                              dimensions=(self._rows, self._cols))
         except FileNotFoundError:
-            # a581：pywinpty 抛的是英文 FileNotFoundError，用户看不懂「命令
+            # pywinpty 抛的是英文 FileNotFoundError，用户看不懂「命令
             # 找不到」到底缺什么。转成可操作的中文（如 Git Bash 未安装）。
             raise RuntimeError(
                 "未安装 %s（%s 不在 PATH）。请先安装，或在弹窗里改选其他 Shell。"
@@ -155,7 +155,7 @@ class ShellConnection(BaseConnection):
             self._eof_handled = True
             _msg = ("[终端] 进程已退出（敲 exit 或 shell 异常结束）。"
                     "可点 ✕ 关闭此标签，或从「新建连接 → 终端」再开一个。")
-            # a581：append_line 只进 buf（侧栏行数/搜索用），前端 xterm 只消费
+            # append_line 只进 buf（侧栏行数/搜索用），前端 xterm 只消费
             # _push_raw 的 raw 流——原来只调前者，敲 exit 后界面全静默。
             self.append_line(_msg)
             try:
@@ -173,7 +173,7 @@ class ShellConnection(BaseConnection):
         if self._proc is None:
             return
         # PtyProcessUnicode 语义：write 接 str
-        # a591：与 resize 同锁——两者都操作同一个 PtyProcess（ConPTY 句柄），
+        # 与 resize 同锁——两者都操作同一个 PtyProcess（ConPTY 句柄），
         # 原来 write 裸调、resize 持 self.lock，等于两把规矩管一个对象。
         # close 路径已把 _proc 置 None，锁内再查一次防「取到后被关」。
         with self.lock:
@@ -188,7 +188,7 @@ class ShellConnection(BaseConnection):
                 pass
 
     def _io_close(self):
-        # a591：与 _io_write 同一把锁——置 None 与取用必须互斥，否则
+        # 与 _io_write 同一把锁——置 None 与取用必须互斥，否则
         # 「_io_write 取到 proc → close 置 None 并 terminate → write 打向
         # 已关句柄」。锁内只做摘除，真正的 terminate 放锁外（它含
         # 0.1s sleep，持锁会让打字卡顿）。

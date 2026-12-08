@@ -176,7 +176,7 @@ class SubagentReadModel(object):
                         for k, f in enumerate(new):
                             f["i"] = base + k   # 全局事实序（跨增量批单调）
                         self._facts.extend(new)
-                        # P1-8（a116）：send 与它的回执常分属两批，必须对
+                        # send 与它的回执常分属两批，必须对
                         # 全表重跑后置分类（幂等），否则跨批次 never 成立
                         try:
                             from .subagent_projection import \
@@ -215,7 +215,7 @@ class SubagentReadModel(object):
                     except OSError:
                         continue
                     if st.st_size <= 0:
-                        continue   # 0 字节占位（v3.2.6 教训）
+                        continue   # 0 字节占位（不是真转写）
                     pick = (cand, st.st_size, st.st_mtime_ns)
                     break
                 if pick is None:
@@ -257,7 +257,7 @@ class SubagentReadModel(object):
             proj = project(self._facts, child_states=child_states,
                            liveness={"proc_alive": proc_alive,
                                      "busy": bool(getattr(s, "busy", False)),
-                                     # a397：进程代锚点——本代派发的代理
+                                     # 进程代锚点——本代派发的代理
                                      # 静默不判死（守望型实锤误杀）
                                      "proc_started_ms":
                                          int(getattr(s, "_proc_started_ms", 0) or 0),
@@ -272,17 +272,17 @@ class SubagentReadModel(object):
             return (self._proj or {}).get("tidMap", {}).get(str(tid or "")) or ""
 
     def aids_to_tids(self, aid):
-        """v4.0.4：agentId → 全部派发 tid（tidMap 反向 + agents.tids）。
+        """agentId → 全部派发 tid（tidMap 反向 + agents.tids）。
 
         用途：停止子代理的 task-notification 只带 <task-id>（=agentId），
         **不带 tool-use-id**——镜像侧要拿到投影行键（tid）才能把 SUB 行
         从 running 翻终态。
 
-        v4.0.4 修正（复审实锤）：v4.0.3 的 `aid_to_tid` 只返回**最早**一个
-        tid。续派链（SendMessage 多轮）里同一 agentId 对应多个 tid，当前在
-        跑的是**最新**那个——返回最早会关错行（关到早已终态的旧行），而真
-        在跑的行继续假运行。改为返回全部，由投影层按「仍是 running 的那行」
-        自行挑（v4feed 按 childTopic 归并是主路，本反查只作兜底）。"""
+        返回**全部** tid：续派链（SendMessage 多轮）里同一 agentId 对应多个
+        tid，当前在跑的是**最新**那个——只返回最早一个会关错行（关到早已终态
+        的旧行），而真在跑的行继续假运行（复审实锤）。由投影层按「仍是
+        running 的那行」自行挑（v4feed 按 childTopic 归并是主路，本反查只作
+        兜底）。"""
         k = str(aid or "")
         if not k:
             return []

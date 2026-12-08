@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""升级分发门户（发布机专用，v2.1.0→v2.2.0）：Web 界面 + 下载 + 自动更新源。
+"""升级分发门户（发布机专用）：Web 界面 + 下载 + 自动更新源。
 
 方案 B（用户定调）：无共享盘/无制品库，发布机起 HTTP 服务，同事浏览器访问
 http://<本机内网IP>:8765/ 看版本/下整包，同事的工具也从同一地址自动热更。
@@ -19,10 +19,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import unquote, quote
 
 PORT = 8765
-# a339R（第10轮 P3-3）：门户放宽可见性门槛后（判「含资源包」而非「-资源包」），
-# 同目录的 `别家工具-资源包.fcpk` / `资源包备份.fcpk` 会被误当成发行包发给
-# 同事。要求 basename 以本应用名开头。a341R：常量挪到 src.pkgname，与闸门
-# 共用（原先只有门户有，闸门会把别家的包选走）。
+# 可见性要求 basename 以本应用名开头：同目录的 `别家工具-资源包.fcpk` /
+# `资源包备份.fcpk` 会被误当成发行包发给同事。常量在 src.pkgname，与闸门共用。
 try:
     from src.core.pkgname import APP_NAME
 except ImportError:      # 单文件运行（python src/update_server.py）时无包上下文
@@ -50,8 +48,8 @@ def _releases_dir():
 
 
 def _notes_dir():
-    """docs/release-notes 绝对路径——发布说明的**唯一归档地**（2026-12-02 用户令：
-    发布说明全部移到 docs/release-notes/，门户也从这里读）。
+    """docs/release-notes 绝对路径——发布说明的唯一归档地（用户令），
+    门户也从这里读。
 
     与 _releases_dir() 分开：安装包（含 sha256 等要下载的大文件）仍在
     dist/releases/，属于构建产物；说明是文档，归 docs。源码形态两者都在项目根
@@ -133,11 +131,10 @@ def _versions():
     except Exception:
         pass
     notes = {}
-    # v2.2.1：每版独立说明文件 notes-v<ver>.md；manifest 的 notes 只保最新版——
-    # 历史版的说明也能显示（用户需求）。
-    # 2026-12-02 用户令：说明归档从 dist/releases/ 移到 docs/release-notes/，
-    # 门户也从那里读。旧位置若还有残留（迁移前的构建产物）也读一份兜底，
-    # 但新写的都以 docs/release-notes/ 为准。
+    # 每版独立说明文件 notes-v<ver>.md（manifest 的 notes 只保最新版，历史版
+    # 也能显示——用户需求）。归档在 docs/release-notes/（用户令）；旧位置
+    # dist/releases/ 若还有残留（迁移前的构建产物）也读一份兜底，但新写的
+    # 都以 docs/release-notes/ 为准。
     for d in (_notes_dir(), root):
         try:
             dn = os.listdir(d)
@@ -160,11 +157,10 @@ def _versions():
             or str(m.get("notes") or "")
     except Exception:
         pass
-    # 只认安装包 前端控制台-Setup-<版本>.exe（2026-12-01 用户令：升级 zip 退役，安装包
-    # 是唯一发布物）。原先是按「.zip/.exe 且文件名含 -v」筛、再从 -v 后截版本号——
-    # Setup-<版本>.exe 这种命名根本进不了列表。大小写不敏感（a333R：Windows 上
-    # .EXE 同样可下载）。离线资源包不是应用版本（用户定调「离线包和实际包分开」）：
-    # 它的命名不匹配这里的正则，自然不进来，由 _offline_pkg() 单独通道出去
+    # 只认安装包 前端控制台-Setup-<版本>.exe（用户令：升级 zip 退役，安装包
+    # 是唯一发布物），大小写不敏感（Windows 上 .EXE 同样可下载）。离线资源包
+    # 不是应用版本（用户定调「离线包和实际包分开」）：它的命名不匹配这里的
+    # 正则，自然不进来，由 _offline_pkg() 单独通道出去
     setup_re = re.compile(re.escape(APP_NAME) + r"-Setup-(.+)\.exe$", re.I)
     for n in names:
         m = setup_re.match(n)
@@ -182,14 +178,14 @@ def _versions():
             "url": "/" + quote(n), "latest": ver == latest and bool(latest),
             "notes": notes.get(ver, ""),
         })
-    # v2.3.2：纯说明条目（notes-v<ver>.md 有归档但无安装包的早期版本）也进
+    # 纯说明条目（notes-v<ver>.md 有归档但无安装包的早期版本）也进
     # 日志——用户定调「过往的历史也要」；无包不可下载，仅展示（前端日志区
     # 本就不渲染下载按钮）。mtime 用说明文件的。
     have = {it["version"] for it in items}
     for ver, note in notes.items():
         if ver in have or not note:
             continue
-        # 2026-12-02：说明在 docs/release-notes/，mtime 也从那里取（旧位置兜底）
+        # 说明在 docs/release-notes/，mtime 也从那里取（旧位置兜底）
         mtime = 0
         for d in (_notes_dir(), root):
             nf = os.path.join(d, "notes-v%s.md" % ver)
@@ -205,18 +201,20 @@ def _versions():
 
 
 def _offline_pkg():
-    """离线资源包单独通道。v4.1 起统一为加密的 `<应用名>-资源包.fcpk`。
+    """离线资源包单独通道：统一为加密的 `<应用名>-资源包.fcpk`。
     旧 zip（`-offline-pkg.zip`）通道已退役（用户令「彻底退役，不要了」），
     不再产出新 zip——仅在没有 fcpk 时回退兼容读取历史 release 目录里的 zip。
 
-    a341R（第12轮）：档位扩到三档——连续三轮的事故都是「同档按 mtime 抢」：
+    档位三档（同档按 mtime 抢的连环事故教训）：
       rank 3 = 正牌主包（`pkg_rank(n) == 3`）
       rank 2 = 派生全量（重名副本 / `-副本` 链 / `-v2` 尾巴 / 无应用名前缀）
       rank 1 = 子集包
       （备份件在门户侧不可见；zip 通道已退役，不再作为回退）
-    a334（第20轮）：同档决胜不再是 mtime，也不是大小，而是 pkgname.pkg_pref
-    的语义分（子集 基础>claude>拓展，全量按版本号，备份先行）。可见性与
-    分类统一由 src.pkgname 判定（第 8~12 轮出现过四轮口径分裂，别再各写一套正则）。
+    同档决胜用 pkgname.pkg_pref 的语义分（子集 基础>claude>拓展，全量按
+    版本号，备份先行）——mtime 与体积都会选错包：体积与"能不能装上"无关，
+    按大小决胜会把 `-基础`（含硬项）压给 `-拓展`（只有 onlyoffice），装完
+    仍缺。可见性与分类统一由 src.pkgname 判定，别再各写一套正则（口径
+    分裂过）。
 
     不进版本清单/更新日志——它不是应用版本，只是无外网机器的部署资源。
     sha1 不提供：manifest 刻意不收它（updater 不能把它当应用更新推下去），
@@ -227,45 +225,36 @@ def _offline_pkg():
     except OSError:
         return None
     best = None
-    # a330（第14轮 P2-1）：zip 通道已退役——只有目录里**一个资源包都没有**时
-    # 才允许回退。原实现把 zip 与「被过滤掉的备份 fcpk」同置 rank，mtime 决胜
-    # 时 zip 会赢，门户就把 3.9 时代的旧格式包发给同事（客户端根本不认）。
+    # zip 通道已退役——只有目录里**一个资源包都没有**时才允许回退；
+    # zip 与备份 fcpk 同档决胜的话 zip 会赢，发出客户端根本不认的旧格式包
     from src.core.pkgname import (pkg_rank as _pr, pkg_derived as _derived,
                              pkg_class as _cls, is_res_pkg as _is_res,
                              pkg_pref as _pref, pkg_backup as _bk)
-    # a338R（第9轮 P2-3）：可见性判定与客户端选包同口径（统一走
-    # pkgname.is_res_pkg）——原先后端各处各写包含判断，改名包会出现
-    # 「客户端选得中、门户看不见」的分裂。
+    # 可见性判定与客户端选包同口径（统一走 pkgname.is_res_pkg）——各写
+    # 一套包含判断的话，改名包会出现「客户端选得中、门户看不见」的分裂
     for n in sorted(names):
         _ln = n.lower()
-        # a331（第15轮 P2-1）：zip 通道已按用户命令彻底退役——客户端
-        # （res_boot / res_install）只认 .fcpk，把 zip 发给同事等于给一个
-        # 打不开的文件。原先「没有 fcpk 时回退 zip」+ 备份被过滤后又回退
-        # zip 的两条路径，都只是在喂废数据。
+        # zip 通道已按用户命令彻底退役——客户端（res_boot / res_install）
+        # 只认 .fcpk，把 zip 发给同事等于给一个打不开的文件
         if not _is_res(n):
             continue
         p = os.path.join(root, n)
-        # a330（第14轮 P2-5）：同名**目录**也会命中 glob/文件名判定
-        # （解压残留、OneDrive 占位），门户会把它当 0 字节资源包展示，
-        # 点下载直接 500
+        # 同名**目录**也会命中 glob/文件名判定（解压残留、OneDrive 占位），
+        # 门户会把它当 0 字节资源包展示，点下载直接 500
         if not os.path.isfile(p):
             continue
         try:
             st = os.stat(p)
         except OSError:
             continue
-        # a341R（第12轮）：rank 从两档扩到三档——正牌主包(3) > 派生全量(2，
-        # 重名副本/`-副本`/`-v2`) > 子集包(1)。只分 full/subset 时，
-        # `资源包-副本副本.fcpk`（mtime 更新）会与真主包同档，按 mtime 抢赢
-        # 后把错包发给同事——这是连续三轮的同一类事故。
+        # rank 三档：正牌主包(3) > 派生全量(2，重名副本/`-副本`/`-v2`) >
+        # 子集包(1)——只分 full/subset 的话，`资源包-副本副本.fcpk`（mtime
+        # 更新）会与真主包同档、按 mtime 抢赢，把错包发给同事
         rank = _pr(n, require_prefix=APP_NAME, filter_backup=True)
         if rank < 0:
             continue
-        # a334（第20轮 P1-1，实锤）：a333 的「按大小决胜」方向错了——体积与
-        # "能不能装上"无关，641MB 的 `-基础`（含 webview2+dotnet 两个硬项）
-        # 被 874MB 的 `-拓展`（只有 onlyoffice）压掉，装完仍缺 → 死循环。
-        # 改用语义优先分 pkg_pref：子集按 基础>claude>拓展，全量按版本号；
-        # 备份全量（完整包）先于正规子集；size/mtime 只做最后兜底。
+        # 同档决胜用语义优先分 pkg_pref（子集按 基础>claude>拓展，全量按
+        # 版本号；备份全量先于正规子集；size/mtime 只做最后兜底）
         key = (rank, 1 if _bk(n) else 0, _pref(n), st.st_size, st.st_mtime)
         if best and key <= best[1]:
             continue
@@ -274,13 +263,12 @@ def _offline_pkg():
         return None
     return {"file": best[0], "version": best[3], "size": best[2],
             "mtime": int(best[1][4] * 1000), "format": best[4],
-            # a332（第16轮）：subset 不能用 rank==1 推断——备份全量也是 1，
-            # 会被误标成「子集包，不能用于全新机器」。用分类函数判。
+            # subset 不能用 rank==1 推断——备份全量也是 1，会被误标成
+            # 「子集包，不能用于全新机器」。用分类函数判
             "subset": _cls(best[0]) == "subset",
-            # a330（第14轮 P3-2）：派生/留档包（rank 2）与备份件（rank 0）
-            # 也要能标注——它们可能是旧版本，不该被当成最新完整包
-            # a331（第15轮 P3-1）：derived 只由派生特征判定，不再用 rank
-            # 值域推断——无前缀的正牌包 rank 也是 2，会被误标成「派生/留档」。
+            # 派生/留档包（rank 2）与备份件（rank 0）也要能标注——它们可能
+            # 是旧版本，不该被当成最新完整包。derived 只由派生特征判定，
+            # 不用 rank 值域推断（无前缀的正牌包 rank 也是 2）
             "derived": _derived(best[0]),
             "url": "/" + quote(best[0])}
 
@@ -1168,14 +1156,14 @@ class _Handler(BaseHTTPRequestHandler):
     def _file(self, path, ctype):
         try:
             size = os.path.getsize(path)
-            # 对抗审 P2：706MB 资源包无断点续传——断线从零重来。支持
+            # 大文件（700MB 级资源包）支持断点续传：
             # Range: bytes=start-end / bytes=start-（206 + Content-Range）
             rng = (self.headers.get("Range") or "").strip()
             m = re.match(r"bytes=(\d+)-(\d*)$", rng) if rng else None
             if m:
                 start = int(m.group(1))
                 end = int(m.group(2)) if m.group(2) else size - 1
-                # 对抗审二轮 P3-1：反转区间/越界起点一律 416（曾算出负长度）
+                # 反转区间/越界起点一律 416（往下算会出负长度）
                 if start >= size or end < start:
                     self._text(416, '{"ok":false,"err":"range not satisfiable"}',
                                "application/json; charset=utf-8")
@@ -1237,8 +1225,8 @@ class _Handler(BaseHTTPRequestHandler):
         name = unquote(raw.lstrip("/"))
 
         if name in ("", "index.html"):
-            # Host 头自带端口（ip:port）——直接用；缺失才自拼（v2.3.2 修
-            # 端口重复 bug：Host 含端口时再拼 :PORT 得出 :8765:8765，用户实锤）
+            # Host 头自带端口（ip:port）——直接用；缺失才自拼（Host 含端口时
+            # 再拼 :PORT 会得出 :8765:8765 的重复端口，用户实锤过）
             host = self.headers.get("Host") or "%s:%d" % (_lan_ip(), PORT)
             url = "http://%s/" % host
             icon = "data:image/png;base64," + _app_icon_b64()
@@ -1283,7 +1271,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._text(404, "not found")
             return
 
-        # v3.5.290（工具说明书 tab）：配置教程截图（manual/*.png，登录态
+        # 工具说明书 tab 的配置教程截图（manual/*.png，登录态
         # 可见；_safe_path 防穿越；只放行 png）
         if name.startswith("manual/"):
             if not self._session_ok():
@@ -1296,7 +1284,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._text(404, "not found")
             return
 
-        # a352R：门户更新说明按 Markdown 渲染所需的库（vendor 里已有，
+        # 门户更新说明按 Markdown 渲染所需的库（vendor 里已有，
         # 不额外引入依赖）。不做登录校验——静态 JS，无敏感信息；读不到
         # 返回 404，页面脚本自动降级成纯文本。
         if name == "vendor/markdown-it.min.js":
@@ -1308,9 +1296,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         # 版本包文件：manifest/整包下载双通道共用，不做登录校验
-        # （同事工具无浏览器态；完整性由 manifest sha1 保证）
-        # a333R（第4轮 P1-1，实测死链）：这里漏了 lower——_offline_pkg 能把
-        # `…-资源包.FCPK` 认成主包并在门户展示，但点下载必 404。
+        # （同事工具无浏览器态；完整性由 manifest sha1 保证）。后缀匹配
+        # 必须 lower——`…-资源包.FCPK` 能在门户展示，后缀不小写化点下载就 404
         if name.lower().endswith((".zip", ".exe", ".fcpk")):
             p = _safe_path(root, name)
             if p and os.path.isfile(p):
@@ -1326,19 +1313,19 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(min(n, 4096)).decode("utf-8")) if n else {}
         except Exception:
             body = {}
-        # a238 P3：JSON 数组/字符串顶替对象时 (body or {}).get 抛 AttributeError →
+        # JSON 数组/字符串顶替对象时 (body or {}).get 抛 AttributeError →
         # BaseHTTPRequestHandler 打 traceback；统一归一到 dict
         if not isinstance(body, dict):
             body = {}
         if raw == "api/login":
             time.sleep(0.3)   # 轻微节流：暴力试密码的成本下限
-            # a238 P3：常数时间比较（secrets.compare_digest）
+            # 常数时间比较（secrets.compare_digest）
             _pw = str(body.get("password") or "")
             if not secrets.compare_digest(_pw, _portal_password()):
                 self._json(401, {"ok": False, "err": "密码不对"})
                 return
             tok = secrets.token_urlsafe(24)
-            # a238 P3：登录路径顺手清过期 token（字典长开服务无界增长）
+            # 登录路径顺手清过期 token（字典长开服务无界增长）
             _now = time.time()
             for k in [k for k, exp in _sessions.items() if exp < _now]:
                 _sessions.pop(k, None)
@@ -1392,11 +1379,10 @@ def stop():
     with _lock:
         srv, _server = _server, None
     if srv is not None:
-        # v2.2.1 同步收尾（原异步 shutdown）：热重载要立刻重新 bind 同端口，
-        # 等旧 listener 干净退出再返回
-        # a238 P2（第5轮A1）：BaseServer.shutdown 签名是 (self)——传 timeout=
-        # 必抛 TypeError 且被 except 吞掉，serve_forever 线程从未被真正停过，
-        # 热重载 rebind 撞旧线程的「端口被占用」假报错由此而来
+        # 同步收尾：热重载要立刻重新 bind 同端口，等旧 listener 干净退出再
+        # 返回。BaseServer.shutdown 签名是 (self)——传 timeout= 必抛
+        # TypeError 且被 except 吞掉，serve_forever 线程从未被真正停过，
+        # 热重载 rebind 就会撞旧线程的「端口被占用」假报错
         try:
             srv.shutdown()
         except Exception:

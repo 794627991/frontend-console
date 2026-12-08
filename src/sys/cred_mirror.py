@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""凭据镜像备份（a602：防「先删旧包再解压新包」把凭据一起删掉）。
+"""凭据镜像备份：防「先删旧包再解压新包」把凭据一起删掉。
 
 真实场景：同事升级时不走内置升级，而是手动删掉旧程序包再解压新的。
 凭据默认就写在 DATA_DIR（= 程序包旁边的 data/），包一删凭据全没；home 里的
@@ -27,14 +27,14 @@ import time
 import src.app_state as _st
 
 # 有价值的凭据/配置小文件（全部实测 <2KB）
-# a631（用户定调）：skill_meta.json 移出——技能装了哪些丢了顶重重装，不是
-# 凭据也不在用户要备份的范围内（此前以「重装后可对账」纳入，撤销）
+# skill_meta.json 不在清单（用户定调）：技能装了哪些丢了顶重重装，不是凭据
+# 也不在用户要备份的范围内
 # 各域自己的数据文件（机器人凭据之类）不在本模块写死：读各域 data_files.json 的
 # mirror 栏（app_state.domain_data_files——只读文件、不 import 域，所以主进程也
 # 备份得了 worker 写的域凭据；域被裁掉时那一栏为空）
 _MIRROR_FILES = (
-    "config.json",                # 全部设置（含 data_dir）——2026-11-23 事故后纳入：
-                                  # 它原先住 %APPDATA%，卸载即删、又不在任何备份里
+    "config.json",                # 全部设置（含 data_dir）——它曾住 %APPDATA%：
+                                  # 卸载即删、又不在任何备份里，必须备份
     "cmdlib.json",                # 命令库
     "retry_config.json",          # 代理重试配置
     "proxy_state.json",           # 代理开关状态
@@ -62,12 +62,10 @@ def _sig(p):
 def _overlaps(a, b):
     """两个目录是否相同/互相包含。算不清就当重叠（宁可不备份，也不写坏）。
 
-    【备份目录是数据目录的子目录 → 不算重叠】（第七轮 R7-2 高危）
-    状态目录退役改造把 BACKUP_DIR 搬进了 数据目录\\data_backup，于是本函数
-    对「数据目录 vs 备份目录」恒为 True，_mirror_one_impl 一进门就返回——
-    **凭据镜像从那之后整体静默禁用**：config/凭据没有任何备份副本，
-    restore_missing 也永不发生（test_cred_mirror 是绿的，因为它把 BACKUP_DIR
-    改到了独立目录，没测真实布局）。
+    【备份目录是数据目录的子目录 → 不算重叠】BACKUP_DIR 就在
+    数据目录\\data_backup——把子目录也算重叠的话，_mirror_one_impl 一进门
+    就返回，**凭据镜像整体静默禁用**：config/凭据没有任何备份副本，
+    restore_missing 也永不发生。
     为什么子目录是安全的：镜像只处理 DATA_DIR **根级**的白名单文件，目标在
     子目录里——源永远不是目标的祖先里的同一个文件，不存在自指/递归。
     真正危险的只有两种：两者相同，或数据目录在备份目录**里面**（备份会把
@@ -77,10 +75,9 @@ def _overlaps(a, b):
         b = os.path.normcase(os.path.abspath(b)).rstrip("\\/")
         if a == b or a.startswith(b + os.sep):
             return True             # 相同，或 a（数据目录）在 b（备份目录）里面
-        # 「永远返回 False」? 不是。真正危险的两种（相等 / 数据目录在备份
-        # 目录里面）上面已经拦住；只有下面这一种放行——而它正是生产布局
-        # （config 的镜像必须在 工具目录/data/data_backup，用户令），放行是
-        # 必须的，否则备份整体禁用（第七轮 R7-2 实锤过）。
+        # 真正危险的两种（相等 / 数据目录在备份目录里面）上面已经拦住；
+        # 只有这一种放行——它正是生产布局（config 的镜像必须在
+        # 工具目录/data/data_backup，用户令），不放行备份整体禁用。
         if b.startswith(a + os.sep):
             return False            # 备份目录是数据目录的子目录：安全
         return False
@@ -145,10 +142,9 @@ def _tomb_file():
 
 def _tomb_load():
     """墓碑：记录「用户主动删除过」的文件名。恢复时跳过。
-    a602 审计：只靠「DATA_DIR 里没有凭据」判断会在「登出清空凭据后立刻删包
-    重装」时把已删除的明文密码复活。墓碑让删除这件事本身持久化——
-    a623R（审计 #7）起删除事件由 notify **同步**落墓碑，异步窗口闭合，
-    本句宣称至此成立。"""
+    只靠「DATA_DIR 里没有凭据」判断，会在「登出清空凭据后立刻删包重装」
+    时把已删除的明文密码复活；墓碑让删除这件事本身持久化（删除事件由
+    notify **同步**落墓碑，无异步窗口）。"""
     import json
     try:
         with open(_tomb_file(), encoding="utf-8") as f:
@@ -254,21 +250,21 @@ def _warn_overlap_once(src_dir):
         src_dir, BACKUP_DIR)
 
 
-_m1_lock = threading.Lock()   # _mirror_one 进程内串行（a623R 审计 #6）
+_m1_lock = threading.Lock()   # _mirror_one 进程内串行
 
 
 def _mirror_one(name, deleting_ok=True):
     """串行外壳：同一进程内 daemon 队列消费与 notify 的同步删除路径可能
     并发处理**同一个文件**（登出流程先入队 .bak 写通知、紧接着删 .bak 并
-    同步打墓碑）——旧实现单 daemon 串行不可能此交错，同步化后必须显式
-    互斥，否则 stat/写/墓碑三步交错出「墓碑已清+副本是旧凭据」终态，
-    删包重装即复活已登出明文凭据。锁内只有几 KB 读写，无争用零成本。"""
+    同步打墓碑）——必须显式互斥，否则 stat/写/墓碑三步交错出「墓碑已清+
+    副本是旧凭据」终态，删包重装即复活已登出明文凭据。锁内只有几 KB 读写，
+    无争用零成本。"""
     with _m1_lock:
         return _mirror_one_impl(name, deleting_ok=deleting_ok)
 
 
 def _mirror_config():
-    """config.json 的镜像——单独一条最简路径（用户令 2026-11-23）。
+    """config.json 的镜像——单独一条最简路径（用户令）。
     config.json 永远在 工具目录/data，不随数据目录迁移走，所以它的备份与
     DATA_DIR / BACKUP_DIR / 重叠判定 / 墓碑全都无关：就是把本体拷到
     工具目录/data/data_backup/config.json。内容没变不重复拷。
@@ -294,9 +290,9 @@ def _mirror_one_impl(name, deleting_ok=True):
     （用户主动删凭据后不能让它复活）。返回 1 表示实际拷贝了。
 
     deleting_ok=False：**禁止删除/打墓碑**。启动全量对齐用它——那时只能
-    「补拷贝」，因为一份还来不及恢复的备份绝不是「用户删的」。此前
-    _bootstrap 里 restore 有一项失败（被占用/坏 json）后，sync_once 会把
-    那份唯一备份删掉并打墓碑，兜底机制被自己的启动流程一次性毁掉。"""
+    「补拷贝」，因为一份还来不及恢复的备份绝不是「用户删的」；带删除路径
+    跑启动对齐的话，restore 有一项失败（被占用/坏 json）后，唯一备份会被
+    删掉并打墓碑，兜底机制被自己的启动流程毁掉。"""
     if name == "config.json":
         return _mirror_config()     # 不走数据目录那套：见 _mirror_config
     src_dir = _st.DATA_DIR
@@ -363,15 +359,11 @@ def sync_once():
 def _cleanup_orphans():
     """收掉**曾经在白名单里、现在被移出**的存量副本（目前只有 skill_meta.json）。
 
-    a636（对抗审计 P0-5）：原实现遍历备份目录顶层，把**所有非白名单文件**
-    都删掉——实测往 `data_backup/` 放「我的凭据副本.json」「README_BU_
-    BACKUP.txt」全部被无声删除；更强的是若 DATA_DIR 被误配成 BACKUP_DIR，
-    `skill_meta.json` 与用户笔记也会被直接删（本文件其它路径都用 _overlaps
-    显式防这个误配置，唯独这里没有）。这与本函数所在模块的承诺
-    「只补拷贝，绝不删除备份」直接矛盾。
-    现在只按**具名清单**清理，且先做重叠短路；绝不遍历删除未知文件。
+    只按**具名清单**清理，先做重叠短路；绝不遍历删除未知文件——遍历删
+    非白名单文件会把用户自己存的副本无声删掉，与「只补拷贝，绝不删除
+    备份」的承诺直接矛盾。
     """
-    # a636：备份目录与数据目录重叠（误配置/迁移中）时一律不动手
+    # 备份目录与数据目录重叠（误配置/迁移中）时一律不动手
     if _overlaps(_st.DATA_DIR, BACKUP_DIR):
         return
     _KNOWN_ORPHANS = ("skill_meta.json",)     # 曾经在 _MIRROR_FILES 里
@@ -391,12 +383,11 @@ def notify(name):
     """某个用户文件刚写完/刚被删（由 app_state.notify_user_file_written 转来）。
     非白名单文件直接忽略——日志/笔记不归这里管。
 
-    a623R（审计 #7）：**删除事件同步处理**。原来删除和写入一样只入队，
-    墓碑要等 daemon 消费才落盘——登出后立刻杀进程，墓碑没落，之后删包
-    重装 restore_missing 会把已登出的明文密码复活（_tomb_load 注释里
-    「异步窗口不再是问题」的宣称过头了）。源头已消失 = 删除：同步跑
-    _mirror_one（一次 stat 定生死，微秒级；墓碑在跨进程锁内原子落盘），
-    不再入队。写路径保持异步（写后状态完整，进程死亡不丢墓碑语义）。"""
+    **删除事件必须同步处理**（不能与写入一样只入队）：墓碑等 daemon 消费
+    才落盘的话，登出后立刻杀进程墓碑就没落，之后删包重装 restore_missing
+    会把已登出的明文密码复活。源头已消失 = 删除：同步跑 _mirror_one
+    （一次 stat 定生死，微秒级；墓碑在跨进程锁内原子落盘）。写路径保持
+    异步（写后状态完整，进程死亡不丢墓碑语义）。"""
     if name not in _MIRROR_FILES:
         return
     if name == "config.json":
@@ -413,7 +404,7 @@ def notify(name):
     _q.put(name)
 
 
-# 真正意义上的「凭据」（a623R 审计 #6）：_any_cred_present 只看它们。
+# 真正意义上的「凭据」：_any_cred_present 只看它们。
 # 白名单 _MIRROR_FILES 里 proxy_state/retry_config/cmdlib/pw_pending_del
 # 是**状态/配置**文件——新装机上业务线程启动期就会写出
 # （如代理 autostart 一开就写 proxy_state.json），把它们算「在用」会让

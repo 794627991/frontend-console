@@ -103,7 +103,7 @@ def describe_document(path, doc):
     if hint:
         lines.append(hint)
     if not units:
-        # 只写「0 blocks」会让 AI 以为文档是空的（2026-11-30 工具内 AI 实测：
+        # 只写「0 blocks」会让 AI 以为文档是空的（实测：
         # 摘要说 0 blocks、read_document 却读到了全文）。说清这是什么、下一步做什么。
         lines.append("No text units are indexed for this document yet. If it was just "
                      "written or converted, wait for that to finish and open it again; "
@@ -231,13 +231,12 @@ def _open(path, at="", notify=True, locate=False, wait=None, sid=None):
     没有或已变 → 走前端打开流程让页面重新解析。`wait` 覆盖等前端回传的时限
     （默认 WAIT_OPEN）。
 
-    **`notify` 只给 open 用**（2026-11-27 评审 P1-1）：`read` / `search` 也调
+    **`notify` 只给 open 用**：`read` / `search` 也调
     本函数，如果它们也推 `doc_open`，前端 `ensureTab` 会把这个标签整个销毁
     重建（它不比较 path），用户正看的文档被顶回第 1 页。实测：用户在第 79 页，
     AI 读一页之后面板回到第 1 页。
 
-    **`locate=False` 时不带定位**（2026-11-30 评审 P1-4）：a709 的 `notify=False`
-    只关掉了缓存命中那条推送；未命中时 `wait_for("doc_open", {..., "at": at})`
+    **`locate=False` 时不带定位**：只关掉缓存命中那条推送还不够；未命中时 `wait_for("doc_open", {..., "at": at})`
     照发——前端仍会 `locate(at)`、切到 AI 标签，回传后 `report_open` 把视图的
     `at`/`selection` 清空。read / search 的语义是「读内容」，不该动用户的面板。
     所以非 open 的调用方传 `locate=False`，载荷里不带 `at`。
@@ -254,13 +253,13 @@ def _open(path, at="", notify=True, locate=False, wait=None, sid=None):
     rev = st.revision_of(npath)
     entry = st.index_get(npath, rev)
     if entry:
-        # 命中缓存也要让**面板真的打开**（a706 评审 B5）：原来直接返回缓存，
+        # 命中缓存也要让**面板真的打开**：只返回缓存的话，
         # 工具结果说「Opened … in the Documents panel」，面板却纹丝不动、
         # `at` 也丢了。这里推一条不等回传的 doc_open 给前端（索引已有，
         # 前端只需建标签 + 定位，不必重新解析）。
         #
         # **只对 open 接口推**：read / search 的语义是「读缓存内容」，不是
-        # 「打开面板」。它们推这一条会让前端销毁重建当前标签（评审 P1-1）。
+        # 「打开面板」。它们推这一条会让前端销毁重建当前标签。
         if notify:
             try:
                 st.push_ui("doc_open", _with_sid({"path": npath, "kind": kind, "at": at,
@@ -269,10 +268,10 @@ def _open(path, at="", notify=True, locate=False, wait=None, sid=None):
                 pass
         return npath, kind, entry, None
 
-    # 让前端打开并解析。`locate=False` 时**不带 at**（评审 P1-4）。
+    # 让前端打开并解析。`locate=False` 时**不带 at**。
     #
     # **`silent=True`：read / search 只是要内容，不是要「打开面板」**
-    # （2026-11-30 第二轮评审 P1-4 的另一半）。原来即使不带 at，前端仍会
+    # 即使不带 at，前端仍会
     # `agentOpen` → 展开分屏、切到 AI 标签、顶掉里面已开的文档、回传后
     # `report_open` 清空视图的 at/selection——「读一段」不该动用户的界面。
     #
@@ -308,7 +307,7 @@ _REFETCH_WAIT = 3.0
 def _open_or_refetch(path, at, sid=None):
     """`open_document` 用的打开：索引里一个文本单元都没有时再向面板要一次。
 
-    起因（2026-11-30 工具内 AI 实测）：`open_document` 的摘要写「0 blocks」，
+    起因（实测）：`open_document` 的摘要写「0 blocks」，
     紧接着 `read_document` 却读到全文。**来路已经查到，是前端的事**：
     /api/ai/stream 是广播，同一条 doc_open 被不止一个页面各处理了一次，副本里
     没解析完的结果先到（见 api_doc_report_open 与 sense.js），已经在前端堵住。
@@ -352,7 +351,7 @@ def request_base_dir():
       2. 后端只在收到相对路径时兜底（调用方直接打 HTTP 的场景），并且**优先
          用请求体里显式给的 `base_dir`**，没有再退回 cwd。
 
-    **`base_dir` 必须先过 UNC / 设备名检查再 `isdir`**（2026-11-30 评审 P1-5）：
+    **`base_dir` 必须先过 UNC / 设备名检查再 `isdir`**：
     `os.path.isdir("\\\\host\\share")` 会去建 SMB 连接、带凭据试探。MCP 不发
     这个字段（主路已是绝对路径），但直接打 HTTP 的调用方能发。这里挡掉之后
     退回 cwd——比 400 更宽松：只有 `base_dir` 本身不可用时才忽略它。
@@ -371,7 +370,7 @@ def request_base_dir():
 def _looks_like_locator(s):
     """这个字符串看起来像**锚点**而不是路径？
 
-    判据（2026-11-30 第二轮 P1-2 后半）：有 `:` 或 `!` 却没有文档扩展名。
+    判据：有 `:` 或 `!` 却没有文档扩展名。
     `slide:3/shape:7`、`t:2/r3c1`、`page:2-4`、`Sheet2!B30` 都命中；
     `p:14` 也命中；而 `docs/a.docx` 有扩展名，不算。
     """
@@ -386,8 +385,8 @@ def _looks_like_locator(s):
 def _net_path(p):
     """网络路径 / 设备名 / 空串。**访问前先判**，别让 isdir 去建 SMB 连接。
 
-    **分隔符先归一**（2026-11-30 评审 P3）：`/\\host\\share` 这种混用写法
-    既不以 `\\\\` 也不以 `//` 开头，旧判据会放行、然后 `isdir` 去连网络。
+    **分隔符先归一**：`/\\host\\share` 这种混用写法
+    既不以 `\\\\` 也不以 `//` 开头，不归一会被放行、然后 `isdir` 去连网络。
     归一成反斜杠后再判前缀，与 `server.py` 的文件链接入口同一口径。
     """
     s = str(p or "").strip()
@@ -532,22 +531,21 @@ def api_doc_read():
     # **纯位置锚点（p:14 / page:2 / slide:5 / Sheet!A1）**
     # `split_anchor("p:14")` 返回的是 ("p:14", "")——它没有扩展名也没有 `#`，
     # 于是整串被当成路径，`if not path` 永远进不去，最后报「文件不存在：p:14」。
-    # 工具描述明确承诺「anchor 可以只写位置」（2026-11-27 评审 P1-2 实测：
+    # 工具描述明确承诺「anchor 可以只写位置」（实测：
     # read_document("p:14") 返回 invalid_path）。
     #
-    # **只能按当前视图文档的类型解析**（2026-11-30 评审 P1-2）：原来的回退是
+    # **只能按当前视图文档的类型解析**：任一类型都能认出的回退不行——
     # 「任一类型能认出就算位置」，但 `parse_xlsx` 对**任何非空串**都返回
     # `{"sheet": <那个串>}`，于是这条回退对任意词都成立、`path` 仍取视图文档
     # ——用 docx 的解析器去读一份 PDF，静默成功、从第一页读起。
     #
-    # 判据改成「**不像路径**」（2026-11-30 第二轮 P1-2 后半）：
-    # `slide:3/shape:7`、`t:2/r3c1` 含斜杠，旧守卫把它们当路径报「文件不存在」，
+    # 判据是「**不像路径**」：
+    # `slide:3/shape:7`、`t:2/r3c1` 含斜杠，按路径判会报「文件不存在」，
     # 而工具描述明列这两个形态。
     #
-    # **表格视图下任何不像路径的词都当表名**（2026-11-30 第三轮评审的回归）：
-    # 上一版要求锚点必须含 `:` 或 `!`，于是 `read_document("Revenue")`、
-    # `read_document("汇总")` 重新报「文件不存在」——这是 a709 修好的行为被
-    # 挡回去了。xlsx 的大纲给出的就是**裸表名**，它天然不含 `:`/`!`。
+    # **表格视图下任何不像路径的词都当表名**：锚点必须含 `:` 或 `!` 的话，
+    # `read_document("Revenue")`、`read_document("汇总")` 会报「文件不存在」
+    # ——xlsx 的大纲给出的就是**裸表名**，它天然不含 `:`/`!`。
     # 所以判据按视图类型走：
     #   · 视图是表格 → 没有扩展名就是候选（后面 parse_locator 会验表名是否真
     #     存在于 units 里，认不出再报错）；
@@ -611,12 +609,12 @@ def api_doc_read():
         return _err("too_large", "文档过大，无法建立文本索引")
 
     units = entry.get("units") or []
-    # **定位到某处时，正文从那里读起**（a706 评审 B5）：原来 `loc` 只进了首行
-    # 标题，正文恒从 units[0] 开始——AI 说「读 #p:14」，返回的首行写 #p:14、
+    # **定位到某处时，正文从那里读起**：`loc` 只进首行标题、正文恒从
+    # units[0] 开始的话——AI 说「读 #p:14」，返回的首行写 #p:14、
     # 正文却是 [p:1]，等于没定位。这里把锚点换算成起始单元下标。
     #
-    # 换算不出来时**不能装作定位成功**（2026-11-30 评审 P1-3）：原来返回 0，
-    # 从开头读、首行却写着目标锚点，读到的内容与 `at` 对不上而 AI 无从察觉。
+    # 换算不出来时**不能装作定位成功**：返回 0 从开头读、首行却写着目标
+    # 锚点，读到的内容与 `at` 对不上而 AI 无从察觉。
     located = True
     if cursor is None and loc is not None and units:
         idx = _unit_index_of(units, format_locator(loc))
@@ -629,7 +627,7 @@ def api_doc_read():
                             format_locator(loc) if loc else None,
                             revision=entry.get("revision") or "")
     if located and loc is not None and units:
-        # **实际读到的起点要和锚点对上**（2026-11-30 第二轮 P1-3）：xlsx 的
+        # **实际读到的起点要和锚点对上**：xlsx 的
         # 单元是「25 行一包」的，`Sheet2!B30` 落在 `Sheet2!A26` 那一块——正文
         # 从第 26 行开始，而首行写着 B30，AI 会以为读到了第 30 行。真精确到行
         # 时不必提示；从块首或最近块读起时如实说一句。
@@ -644,16 +642,15 @@ def api_doc_read():
         text = ("[note: 索引里没有位置「%s」，下面从文档开头（%s）读起；"
                 "要精确读某处请用完整路径#锚点，或先用 search_document 定位。]\n\n"
                 % (format_locator(loc), first or "起始")) + text
-    # 截断如实告知（a706 评审 B5）：索引只收了前 N 条，AI 必须知道
+    # 截断如实告知：索引只收了前 N 条，AI 必须知道
     if entry.get("units_truncated"):
         text += ("\n\n[note: this document has %d text blocks; only the first %d "
                  "were indexed. Use search_document to locate content beyond that.]"
                  % (entry.get("units_raw_count") or 0, len(units)))
-    # **不要在这里写视图状态**（a706 评审 B5 / F30）：`view_set` 的语义是
+    # **不要在这里写视图状态**：`view_set` 的语义是
     # 「**用户**正在看哪里」，由前端的 `report_view` 上报。AI 读一段就把
     # 视图改成 AI 读到的位置，会直接抵消 get_view 链路——AI 读完 #p:40 后
-    # 用户没动，get_view 一直返回 p:40。原来这里有一句 `st.view_set(...)`，
-    # 已删。
+    # 用户没动，get_view 一直返回 p:40。
     return jsonify({"ok": True, "path": npath, "kind": kind,
                     "at": format_locator(loc) if loc else "", "next": nxt, "text": text})
 
@@ -661,14 +658,14 @@ def api_doc_read():
 def _unit_index_of(units, at):
     """锚点 → 起始单元下标。找不到返回 None（调用方必须如实告知）。
 
-    匹配规则（2026-11-30 评审 P1-3 后重写）：
+    匹配规则：
       · 完全相等 → 命中；
       · 单元是范围、目标是其中某页（单元 `page:2-4`，目标 `page:3`）→ 命中；
       · 目标是范围、单元在其首项（目标 `page:2-4`，单元 `page:2`）→ 命中；
       · **表级锚点**（`Sheet2` / `'Sheet 2'`）：文档是 xlsx 时，命中该表首行
         单元（`Sheet2!A1`，实际取该表里第一条）——大纲给出的就是裸表名，
         原来走字符串相等永远对不上，`read_document("book.xlsx#Sheet2")` 会
-        静默从第一张表读起（评审 P1-3）。
+        静默从第一张表读起。
 
     找不到返回 None。**原来是返回 0**，调用方据此从开头读、却把目标锚点写进
     首行——读出来的内容和 `at` 对不上，AI 无从察觉。
@@ -691,7 +688,7 @@ def _unit_index_of(units, at):
     sheet = _sheet_of_at(at)
     if sheet:
         want = sheet.lower()
-        # **先按行号找块**（2026-11-30 第二轮 P1-3 后半）：`Sheet2!B30` 应该落到
+        # **先按行号找块**：`Sheet2!B30` 应该落到
         # 含第 30 行的那一块（每块 25 行 → 第 2 块），不是该表第一块。
         m = re.search(r"!\s*\$?[A-Za-z]{1,3}\$?(\d+)\s*$", at)
         if m:
@@ -708,8 +705,8 @@ def _unit_index_of(units, at):
                 hi = int(rng.group(2) or lo)
                 if lo <= row <= hi:
                     return i
-                # **起点不大于目标行的最大块**（2026-11-30 第三轮评审）：
-                # 原来用「离目标行最近」判，每块最后一行会选到下一块——
+                # **起点不大于目标行的最大块**：用「离目标行最近」判的话，
+                # 每块最后一行会选到下一块——
                 # `B25` 离 `A26` 距离 1、离 `A1` 距离 24，结果落到 A26。
                 # 正确语义是「含这一行的那块」：块区间 [lo, hi] 若不含，就取
                 # 起点 lo 不大于 row 的最后一块（块尾行归本块，按 25 行一块
@@ -818,9 +815,9 @@ def api_doc_report_open():
     req_id = data.get("req_id") or ""
     doc = data.get("document") or {}
     path = doc.get("path") or ""
-    # **silent 回传不改视图状态**（2026-11-30 第三轮评审 P1-4 的另一半）：
+    # **silent 回传不改视图状态**：
     # read / search 未命中索引时走同一条 doc_open 通道去拿解析结果，前端会
-    # 回传（后端在等它建索引，这条不能省）。但原来这里无条件 `view_set`，
+    # 回传（后端在等它建索引，这条不能省）。但这里若无条件 `view_set`，
     # 于是「AI 读一段」之后 get_view 和纯位置锚点解析都指向 AI 读的那份
     # 文档，而不是用户正在看的那份——`at`/`selection` 也一起被清空。
     # 前端在静默请求的回传里带 `silent: true`，这里据此跳过。
@@ -828,7 +825,7 @@ def api_doc_report_open():
     # **先登记索引、再唤醒等待方，这个顺序不能反**。带 req_id 而唤醒不了
     # （槽位已不在）有两种来路：等待已超时后的迟到回执——登记它有益，之后
     # 的 read 直接命中；重复回执——同一条 doc_open 被不止一个页面各处理了
-    # 一次。后者是前端的事，已经在前端堵住（2026-11-30 工具内 AI 实测：
+    # 一次。后者是前端的事，已经在前端堵住（实测：
     # /api/ai/stream 是广播，AI 浏览器、网页标签里打开的工具界面也收得到
     # doc_open，各打开一遍、各回传一次，先到的配上等待、后到的 404，先到的
     # 还可能是副本里没解析完的那份——open 摘要「0 blocks」而 read 有全文。
@@ -872,15 +869,15 @@ def api_doc_stat():
     """给变更轮询用：{path}。返回 {ok, size, mtime, revision}。
 
     **这个端点每 4 秒被激活标签打一次**（core._pollOnce），路径来自前端
-    的上报值。a706 评审 B6 残留：原来零校验——网络路径会让 `os.stat` 去建
-    SMB 连接，设备名会卡死线程（同 /api/file_info 的老问题）。现在与
+    的上报值。零校验的话网络路径会让 `os.stat` 去建
+    SMB 连接，设备名会卡死线程（同 /api/file_info 的老问题）——与
     `/api/file_info` 同一套前置检查。
     """
     path = (request.args.get("path") or "").strip()
     if not path:
         return _err("invalid_path", "缺少 path 参数")
-    # **与 request_base_dir 共用一份口径**（2026-11-30 第三轮评审）：
-    # 原来这里是自己写的一份 `startswith(("\\\\", "//"))`，混用分隔符的
+    # **与 request_base_dir 共用一份口径**（别自己另写前缀判断）：
+    # 自己写 `startswith` 的话，混用分隔符的
     # `/\\host\share` 不在两个前缀里，照样走到 `os.stat` 去建 SMB 连接。
     # `_net_path` 会先把分隔符归一，两处从此同一判据。
     if _net_path(path):
@@ -905,14 +902,14 @@ def api_doc_stat():
 #
 # 串行（6.7.3）：后端一把锁，同一时刻只有一个会话。
 #
-# 进程拓扑（2026-11-30 自审 R-0）：后端默认是双进程——登记令牌的 harness
+# 进程拓扑：后端默认是双进程——登记令牌的 harness
 # （AI 会话）在 worker 进程，本文件的路由在主进程，而令牌表和页面会话表
 # 都是进程内状态。所以真源只能放在主进程：worker 经 /api/doc/page/bridge
 # 把「登记 / 撤销令牌、技能同步状态」送过来，用拉起 worker 时注入的内部
 # 密钥鉴权（worker_app._spawn_cmd → doc_store.set_internal_secret）。
 # CLAUDE_INLINE=1 的单进程形态下两边是同一个进程，bridge 照常可用。
 #
-# 谁取走会话记录，谁负责关窗放锁（自审 B-3）：空闲回收、close 路由、AI
+# 谁取走会话记录，谁负责关窗放锁：空闲回收、close 路由、AI
 # 会话结束时的清理都可能针对同一个会话。取记录在 _PAGE_META 里做成原子的，
 # 只有一方取得到；取不到的一方什么都不做。否则两方各发一条 close、各放
 # 一次锁，第二次放掉的是别的会话刚拿到的锁，两个会话从此串线。
@@ -936,14 +933,14 @@ _PAGE_BUSY = ("已有一个网页转 PDF 会话在进行，同一时刻只能有
               "/api/doc/page/close 释放后再试")
 _PAGE_CLOSED = "会话不存在或已关闭（%d 秒没有调用会自动关闭），请重新打开页面"
 # method -> 后端等前端回传的上限（秒）。这张表同时是 call 认可的 method 名单，
-# 漏了谁谁就到不了壳（自审时它漏了 waitForFunction，所有 page.waitForFunction
+# 漏了谁谁就到不了壳（漏过 waitForFunction，所有 page.waitForFunction
 # 都被当成不认识的方法拒掉）。
 #
 # 每项都比壳里对应的守卫多 5 秒：两层用同一个数的话，后端比壳早几毫秒开始
 # 计时，总是后端先超时——壳写的那句具体原因（「执行超时（上限 10 秒）」
 # 「页面加载超时」）永远传不回来，脚本拿到的只剩「主界面没有响应」。
 # waitForFunction = 参数里的 timeout + 15 秒：壳的总超时在每一轮执行之后才
-# 判断，一轮条件函数最长 10 秒（自审 B-16）；不给 timeout 时按 30 秒算。
+# 判断，一轮条件函数最长 10 秒；不给 timeout 时按 30 秒算。
 # tests/test_doc_page.py 从两边的源码里读出数值来比，以后谁改了一边都会红。
 _PAGE_TIMEOUT = {"init": 25.0, "goto": 35.0, "evaluate": 15.0, "pdf": 65.0,
                  "waitForFunction": 45.0,
@@ -971,7 +968,7 @@ def _page_local(p, exts):
     if "\x00" in p:
         return "", "路径包含 NUL"
     # 分隔符先归一：`/\server\share` 这种混用写法要到 normpath 之后才变成 UNC。
-    # 在这里不拦，下面的 isfile / isdir 就会去建 SMB 连接（自审 B-2 实证）
+    # 在这里不拦，下面的 isfile / isdir 就会去建 SMB 连接
     p = p.replace("/", "\\")
     if reject_win_devpath(p):
         return "", "路径包含 Windows 保留设备名"
@@ -1000,7 +997,7 @@ def _page_num(v, lo, hi, what):
 
 def _finite(v):
     """args 里不许有 NaN / Infinity：SSE 用 json.dumps 会输出不是合法 JSON 的
-    NaN，前端解析失败后把整帧丢掉，等待方只会等到超时（自审 B-18）。"""
+    NaN，前端解析失败后把整帧丢掉，等待方只会等到超时。"""
     if isinstance(v, bool) or v is None or isinstance(v, (str, int)):
         return True
     if isinstance(v, float):
@@ -1055,7 +1052,7 @@ def _page_reap_once():
         _page_close_and_release()
         return
     # 有锁没会话：open 拿到锁之后、登记之前就异常退出，又没走到放锁。给它足够
-    # 走完 init 的时间再收（自审 B-8）
+    # 走完 init 的时间再收
     if _PAGE_LOCK.locked() and not _PAGE_SESSIONS \
             and now - _PAGE_LOCK_SINCE[0] > _PAGE_TIMEOUT["init"] + 30:
         _release_lock()
@@ -1170,7 +1167,7 @@ def _page_check_args(method, args):
             if opt is not None and not isinstance(opt, dict):
                 return None, 0, _err("bad_args", "waitForFunction 的第二个参数必须是对象")
             t = (opt or {}).get("timeout", 30000)
-            # 0 不收：壳把它当「用了默认的 30 秒」，两边对不上（自审 B-6）。
+            # 0 不收：壳把它当「用了默认的 30 秒」，两边对不上。
             # 这个工具里没有「不限时」，要等多久就明说
             if isinstance(t, bool) or not isinstance(t, (int, float)) \
                     or not (math.isfinite(t) and 1 <= t <= 120000):
@@ -1186,7 +1183,7 @@ def _page_check_args(method, args):
         if not os.path.isdir(os.path.dirname(out)):
             return None, 0, _err("not_found", "输出的父目录不存在：%s" % os.path.dirname(out))
         # 已存在的目标不许覆盖工具自身的文件（config / 凭据 / 数据目录里的东西）：
-        # 与导出类接口同一条防线（自审 B-10）
+        # 与导出类接口同一条防线
         from src.app_state import export_target_err
         why = export_target_err(out)
         if why:
@@ -1257,7 +1254,7 @@ def api_doc_page_call():
     if bad:
         return bad
     rec["ts"] = time.time()
-    rec["until"] = time.time() + timeout        # 这段时间里不算空闲（自审 B-7）
+    rec["until"] = time.time() + timeout        # 这段时间里不算空闲
     try:
         r = st.wait_for("html2pdf", {"method": method, "args": args},
                         timeout, timeout_err=_PAGE_NO_UI)
@@ -1306,7 +1303,7 @@ def api_doc_page_report():
     d = request.get_json(force=True, silent=True)
     if not isinstance(d, dict):
         d = {}
-    # 等待方只认 wait_for 自己报的超时；回传里带了 code 也不认（自审 B-15）：
+    # 等待方只认 wait_for 自己报的超时；回传里带了 code 也不认：
     # 知道 req_id 的本机进程不能借此给脚本塞一个假的 timeout / busy
     d.pop("code", None)
     if not st.deliver(str(d.get("req_id") or ""), d):
@@ -1357,7 +1354,7 @@ def api_doc_page_bridge():
         # 「面板正显示哪份、哪一版」（report_open / report_view）。AI 反复 open_document
         # 同一份同一版时，推过去只是把用户顶回第 1 页。这份状态曾经只在打开时被写、
         # 从不清：用户把 AI 文档标签关掉后它还停在旧值，这里的「已经在」就成了过期
-        # 判断——之后要把它切回面板时被自己挡掉（2026-12-04 对抗审计）。现在前端在
+        # 判断——之后要把它切回面板时被自己挡掉。现在前端在
         # 激活的文档实例被销毁时上报一次空视图（core.js 的 destroy），离屏解析用的
         # 实例不再上报（它不是「用户在哪」）。
         # **只算发起这次打开的那个会话的**：view 状态带着「面板里这一份记在哪个会话

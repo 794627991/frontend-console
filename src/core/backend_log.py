@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
 """后端日志环形缓冲（用户需求：不弹 cmd 黑框，点版本号看后端日志）。
 
-用户定调（2.4.4）：
+用户定调：
 - **不写磁盘**，只驻内存，进程退出即消失
 - **容量按内存字节计**：默认 10MB（不是按行数）——行数上限会因单行长短
   差异导致实际占用忽大忽小，按字节才可控
 - **本功能是后续指定的调试手段**：任何报错、警告、有用信息都应往这里放。
   为此除接管 stdout/stderr 外，还提供 `log(tag, msg)` / `debug()` /
   `warn()` / `error()` / `exception()` 主动埋点接口（详见文件尾）。
-
-版本号约定：注释里的 `aNNN` = **实际提交号**（v4.1.0-aNNN）。形如 `a623R`
-的带 R 后缀者是**审计轮次**编号，不是提交号——本文件里的 `a623R` 指的是
-2026-11-17 那批脱敏/日志审计的轮次（该批改动实际落在 a629 提交）。
 
 三层收口：
 1. 接管 sys.stdout / sys.stderr —— 原有裸 print 零改动即全进缓冲
@@ -37,10 +33,9 @@ import traceback
 # 的 UCS-2 或 4 字节 UCS-4）。取 1 字符 ≈ 1 字节的保守估计，10MB ≈ 千万字符，
 # 实际内存可能略高，但同一量级，远好于「2000 行」这种与内容无关的上限。
 _MAX_CHARS = 10 * 1024 * 1024     # 10MB（按字符计量，近似）
-# a601 对抗审计：字符记账只算文本长度，而每条记录至少占 ~144B（tuple + str
-# 头）。实测 1 字符/行的极端场景下，「10MB 记账」的真实 RSS 是 307MB（30×），
-# 24 字符典型行是 107MB（10×）。用户要的是「10MB 内存」，所以再加一道条数
-# 硬上限，把最坏放大锁在几十 MB 量级。
+# 字符记账只算文本长度，而每条记录至少占 ~144B（tuple + str 头）。极端场景
+# 下「10MB 记账」的真实 RSS 可放大几十倍。用户要的是「10MB 内存」，所以再加
+# 一道条数硬上限，把最坏放大锁在几十 MB 量级。
 _MAX_ENTRIES = 200000
 _MAX_LINE_CHARS = 8000            # 单行钳位：防一条巨型输出吃掉整个缓冲
 _buf = collections.deque()
@@ -76,34 +71,30 @@ _ACCESS_RE = re.compile(r"^\s*(?:\d+\.\d+\.\d+\.\d+|[0-9a-fA-F:]{2,}) - - "
                         r"\[[^\]]*\] \"(GET|POST|PUT|"
                         r"DELETE|HEAD|OPTIONS|PATCH) ")
 
-# 敏感信息脱敏（a600/a601 对抗审计）：日志面板会满屏展示、还能一键复制/
+# 敏感信息脱敏：日志面板会满屏展示、还能一键复制/
 # 导出成文件发给同事或贴进工单——明文密码/令牌/密钥带出去是真实的信息外泄。
 # 只在命中可疑关键字时才跑正则（绝大多数行不含这些词，热路径近乎零成本）。
-# a601：粗筛曾用大小写敏感的 `in`，只列了首字母大写形态，实测 52 个变形里
-# 29 个泄露（PASSWORD= / PaSsWoRd= / TOKEN= 全漏）。改为 lower() 一次后
-# 用同一份关键字表判断——副本成本 ~1.2µs/行，可接受。
+# 粗筛必须大小写无关（lower() 一次后用同一份关键字表判断）：只认首字母
+# 大写形态的话 PASSWORD= / PaSsWoRd= / TOKEN= 一类变形全漏——副本成本
+# ~1.2µs/行，可接受。
 _SECRET_HINTS = ("password", "passwd", "pwd", "token", "secret", "api_key",
                  "apikey", "api-key", "access_key", "access-key",
                  "private_key", "private-key", "authorization",
                  "cookie", "session_id", "bearer", "basic ", "jwt",
                  "密码", "口令", "密钥")
 # 值：可选引号包裹 / 非空白；key 两侧允许引号（JSON 形态 "password":"x"）；分隔符含全角
-# a623R（对抗审计 #1，第三轮 R1/R2 定稿）：key 匹配按分隔符形态**分两条**——
-#   · _SECRET_RE（= 分隔）：key = 任意前后缀 `[\w.-]*(关键词)[\w.-]*`。
-#     `\b` 在 client_secret 的下划线处不成立（_ 和 s 都是词字符）曾致
-#     client_secret= / app_secret=（hiklink 真实凭据名）整行穿透；有 `=`
-#     在场足以判定赋值，前后缀任意放行——secret_key= / access_key_id= /
-#     password_hash= / token_value= / secret-key= / creds.token.1= 全收，
-#     tokenize.py / token.json 无 `=` 天然排除（traceback 不误伤）。
-#   · _SECRET_SPACE_RE（空格分隔）：**裸 keyword**（两侧非词字符/点）+
-#     空白 + 值。token_ring / secret_id / MyPassword123456 / password123
-#     这类「关键词被续写」的文本因 keyword 不裸而天然排除；带任何尾缀
-#     （password1/token2/SECRET_KEY 空格形态）一律不认——是已知漏报
-#     缺口（基线同漏），见文末声明。
+# key 匹配按分隔符形态**分两条**——
+#   · _SECRET_RE（= 分隔）：key = 任意前后缀 `[\w.-]*(关键词)[\w.-]*`，
+#     不用 `\b`（它在 client_secret 的下划线处不成立，client_secret= /
+#     app_secret= 一类真实凭据名会整行穿透）；有 `=` 在场足以判定赋值，
+#     前后缀任意放行——secret_key= / access_key_id= / password_hash= /
+#     token_value= / secret-key= / creds.token.1= 全收，tokenize.py /
+#     token.json 无 `=` 天然排除（traceback 不误伤）。
+#   · _SECRET_SPACE_RE（空格分隔）：见 _redact_line._space_sub 的判据——
+#     keyword 允许带尾缀，但值必须「像凭据」，纯英文行文一律不碰。
 _SECRET_RE = re.compile(
-    # a635（对抗审计 P1-1 性能项）：原写法 `[\w.-]*(?i:kw)[\w.-]*` 里内联的
-    # (?i:) 让引擎在每个起始位置反复回溯（实测含关键字行 41µs/行，占整条
-    # 脱敏链 80%）。改为整条 (?i) + 前置断言：语义等价，13µs。
+    # 整条 (?i) + 前置断言，不用内联的 (?i:kw)：后者让引擎在每个起始位置
+    # 反复回溯（实测含关键字行 41µs/行，占整条脱敏链 80%），前者语义等价、13µs。
     r"(?i)(?<![\w.-])[\"']?([\w.-]*(?:password|passwd|pwd|token|secret|"
     r"api[_-]?key|access[_-]?key|private[_-]?key|authorization|cookie|"
     r"session[_-]?id)[\w.-]*)[\"']?"
@@ -112,24 +103,19 @@ _SECRET_RE = re.compile(
 _CN_SECRET_RE = re.compile(
     r"(密码|口令|密钥)\s*(?:[:：=＝为是]\s*)?"
     r"(\"[^\"]*\"|'[^']*'|[^\s,，。；;）)）]+)")
-# a616（疯狗审计 v3 重炮二）：**空格分隔**形态——`--password hunter2`、
-# `password mypass`、`--token abc123`。原实现的分隔符类只有 [:=：＝]，空格
-# 形态整行穿透（实测 `--password hunter2 user=admin` 原样入库、原样可导出）。
-# a623R 三轮定稿：值限定 ASCII 可见字符，中文词（「password 错误」
-# 「token 无效」）一律不碰，宁漏勿误。值允许**最多 4 段空格分词**
-# （`password abc 12345 leakme` 首段 3 字符旧 {6,} 整行漏）。
-# a635（对抗审计 P1-1，双向退化修复）：值字符类必须含 `.` 和 `_`——下划线/
-# 点恰恰是常见密码形态（`Sup3r_Secret` / `abc.def`），a623R 删掉它们导致
-# 真实凭据整段穿透；同时纯字母短语（`token is invalid` /
-# `password is required`）被并进值抹成星号，日志可读性直接废掉。判据见
-# _redact_line._space_sub 与 _SPACE_PROSE_LEAD。
+# **空格分隔**形态——`--password hunter2`、`password mypass`、`--token abc123`。
+# 分隔符类只有 [:=：＝] 的话空格形态整行穿透（实测 `--password hunter2
+# user=admin` 原样入库、原样可导出）。
+# 值限定 ASCII 可见字符，中文词（「password 错误」「token 无效」）一律不碰，
+# 宁漏勿误。值允许**最多 4 段空格分词**（`password abc 12345 leakme` 首段
+# 3 字符，单段 {6,} 会整行漏）。值字符类必须含 `.` 和 `_`：下划线/点恰恰是
+# 常见密码形态（`Sup3r_Secret` / `abc.def`）；同时纯字母行文要靠
+# _redact_line._space_sub 与 _SPACE_PROSE_LEAD 挡住，不能并进值抹成星号。
 _SPACE_WORD = r"[A-Za-z0-9._~+/=!@#%^&*$\-]"
 _SECRET_SPACE_RE = re.compile(
-    # a635（对抗审计 P1-1 第三项）：keyword 允许带尾缀（`secret_key xxx`、
-    # `password1 xxx`）。a623R 为了避开「token_ring / MyPassword123456」这类
-    # 误伤改成了「裸 keyword」，代价是真实凭据形态（secret_key / access_key_id
-    # / password1）整行穿透——而 a623R 的测试还把这个缺口钉成了预期行为。
-    # 正确的折中：允许尾缀，但**值必须像凭据**（见 _redact_line._space_sub：
+    # keyword 允许带尾缀（`secret_key xxx`、`password1 xxx`）——只认「裸
+    # keyword」的话真实凭据形态（secret_key / access_key_id / password1）
+    # 整行穿透。折中：允许尾缀，但**值必须像凭据**（见 _redact_line._space_sub：
     # 含数字/符号或长度足够），纯英文行文一律不碰。
     # 分隔符必须是「空白」或「引号」——`token.json:4` 这类路径形态没有空白
     # 紧跟引号，天然排除。
@@ -138,9 +124,9 @@ _SECRET_SPACE_RE = re.compile(
     # 分隔：空白，或**零宽**紧邻引号（不消耗引号——否则带引号值会剩个尾巴）
     r"(?:\s+|(?=[\"']))"
     r"(\"[^\"]*\"|'[^']*'"
-    # a645：多段分支必须排在单段之前——否则 `password correct horse ...`
+    # 多段分支必须排在单段之前——否则 `password correct horse ...`
     # 被 {6,} 先吃掉首段 "correct"，整句只剩一个词进 _space_sub，判据看不见
-    # 后面的段（实测 xkcd 口令整句穿透的真因）。
+    # 后面的段（xkcd 口令整句穿透的真因）。
     r"|" + _SPACE_WORD + r"{2,}(?:\s+" + _SPACE_WORD + r"{2,}){1,3}"
     r"|" + _SPACE_WORD + r"{6,})")
 # 行文判断在 _redact_line._space_sub 里做：值必须「像凭据」（含数字/符号，
@@ -164,7 +150,7 @@ _SPACE_PROSE_LEAD = frozenset((
     "sauce", "ring", "syntax", "usage", "topology",
 ))
 
-# a645：语法虚词——出现在多词值的**任意位置**就说明这是句话而不是口令
+# 语法虚词——出现在多词值的**任意位置**就说明这是句话而不是口令
 # （token is invalid / password of the day / token ring topology）。这些词
 # 不可能是口令的一部分，判定比「首词表」更稳，也不会误伤 xkcd 形态
 # （correct horse battery staple 里没有虚词）。
@@ -178,10 +164,10 @@ _SPACE_FUNC_WORDS = frozenset((
     "about", "after", "before", "again", "still", "also",
 ))
 
-# a645：裸关键字（无尾缀）后跟多段纯字母值 = 口令（password my secret
+# 裸关键字（无尾缀）后跟多段纯字母值 = 口令（password my secret
 # phrase / password correct horse battery staple）。带尾缀的形态
 # （token_ring reset done / MyPassword123456 is wrong）是标识符+行文，
-# a623R 定过不许抹。
+# 不许抹。
 _BARE_SECRET_KEYS = frozenset((
     "password", "passwd", "pwd", "token", "secret", "api_key", "api-key",
     "apikey", "access_key", "access-key", "private_key", "private-key",
@@ -195,13 +181,12 @@ _BEARER_RE = re.compile(
 _BARE_TOKEN_RE = re.compile(
     r"(?i)\btoken\s+([A-Za-z0-9._~+/=-]{16,})")
 # 连接串里的 userinfo 密码：`scheme://user:pass@host`
-# a623R（审计 #1）：用户名允许为空——`redis://:Sup3rSecret@host`（空用户
-# 形态）原实现要求用户名 ≥1 字符，整行穿透。
+# 用户名允许为空——`redis://:Sup3rSecret@host`（空用户形态）一样要抹。
 _URL_PASS_RE = re.compile(r"(://[^:/\s@]*:)([^@\s/]+)(@)")
 # 紧凑密码参数：`-p<值>`（-p 后面直接跟值，中间没有空格）——mysql / mysqldump /
-# mariadb / 7z / rar 的密码参数都是这个形态。2026-12-03 之前整行原样入库，只有一条
-# skip 的占位用例，理由「-p 与端口/路径歧义大」（用户令：每次都跳过的两条一起修了）。
-# 歧义是真的，所以判据收得很窄，只抹「像密码」的值（宁漏勿误伤，沿用本文件口径）：
+# mariadb / 7z / rar 的密码参数都是这个形态。
+# 歧义是真的（-p 与端口/路径），所以判据收得很窄，只抹「像密码」的值
+# （宁漏勿误伤，沿用本文件口径）：
 #   · 值长 ≥6 —— 端口最长 5 位，ssh -p2222 / docker -p8080 都够不着
 #   · 值里至少有一个数字 —— 纯字母的长选项名一律不碰（ffmpeg -pix_fmt、
 #     node -pprocess.version、PowerShell 的 -pattern / -pipelinevariable）
@@ -209,8 +194,8 @@ _URL_PASS_RE = re.compile(r"(://[^:/\s@]*:)([^@\s/]+)(@)")
 #     dotnet build -p:Version=1.2.3、-p/path/to/x）。原子分组 (?>…) 不许回溯——
 #     否则 `127.0.0.1` 会回退成 `127.0.0.` 照样抹掉半截（Python 3.11+ 才有）
 #   · -p 前面不能是词字符或横线：--password、x-pxxx 不算；-P（大写）是 mysql 的端口
-# 结构：前瞻只负责「值里有数字」这一条判断，值本身由原子分组**消费掉**——第一版把
-# 值也写进前瞻，sub 只换了 `-p`、值原样留在后面（-p***Secret99），测试当场抓到。
+# 结构：前瞻只负责「值里有数字」这一条判断，值本身由原子分组**消费掉**——把值
+# 也写进前瞻的话 sub 只换了 `-p`、值原样留在后面（-p***Secret99）。
 # 已知不抹：纯字母 / 纯符号的密码；带引号的 `-p'xxx'`；`-p 空格 值`（mysql 把它当
 # 库名、mongo 系当密码，语义相反，分不清）；密码里含 ( ) [ ] , ; 空格的只抹前半截。
 # 已知会误伤：紧凑写法里恰好含数字的值（cargo build -pcrate2）——只丢一个参数值。
@@ -224,8 +209,8 @@ _SHORT_P_RE = re.compile(
 def _redact(text):
     """把 `password=xxx` / `"token":"x"` / `密码：xxx` / `Bearer x` 抹成 ***。
 
-    性能：超长行先按「将入库」的长度截断再跑正则——原来在截断前对 10MB
-    单行跑正则，实测含 token 的巨行要 1.15 秒，把调用线程卡住（违反性能
+    性能：超长行先按「将入库」的长度截断再跑正则——截断前对 10MB
+    单行跑正则实测要 1.15 秒，把调用线程卡住（违反性能
     铁律）。多行文本按行切分逐行处理，避免 `\\S+` 跨行吃掉 traceback 首行。
     """
     try:
@@ -245,9 +230,9 @@ def _redact_line(text):
         text = text[:_MAX_LINE_CHARS]
 
     def _kv_sub(m):
-        # a635（对抗审计 P1-1）：`token.json:4: bad` / `token.py, line 3` 这类
+        # `token.json:4: bad` / `token.py, line 3` 这类
         # 「模块名.后缀 + 冒号」是 traceback/文件路径形态，不是赋值——抹了
-        # 反而把正常日志改坏（原来输出 `token.json=*** bad`）。冒号分隔时
+        # 反而把正常日志改坏（`token.json=*** bad`）。冒号分隔时
         # 要求 key 不带点/后缀，或值不像行号（纯数字）。
         key, val = m.group(1), m.group(2)
         sep = m.group(0)[len(key):len(m.group(0)) - len(val)]
@@ -266,21 +251,16 @@ def _redact_line(text):
     text = _CN_SECRET_RE.sub(lambda m: m.group(1) + "=***", text)
 
     def _space_sub(m):
-        # a616 口径：值（去引号）总长 <6 的短词大概率是正常行文（「token
+        # 值（去引号）总长 <6 的短词大概率是正常行文（「token
         # ok」），宁可漏抹也不误伤；带引号值按引号内内容算长度
         val = m.group(2).strip("\"'")
         if len(val) < 6:
             return m.group(0)
-        # a635（对抗审计 P1-1）：必须「像凭据」才抹——纯英文**行文**（token
+        # 必须「像凭据」才抹——纯英文**行文**（token
         # is invalid / password reset failed / Token ring topology）不是凭据，
         # 抹掉等于毁日志；但纯字母口令真实存在（passwd rootpass / pwd
         # abcdefgh / password my secret phrase），不能一棍子打死。
-        # a645（对抗审计 v5 三条实测缺口）：
-        #   ① 带引号的多词值原样穿透——引号是「这是值」的显式语法，直接抹；
-        #   ② 首词行文表把 correct/wrong/value/name/type 也列了，xkcd 名码
-        #      `correct horse battery staple` 因首词 correct 整句穿透；
-        #   ③ 词表里 "ring" 重复两次（复制粘贴遗迹）。
-        # 现判据（按序）：
+        # 判据（按序）：
         #   · 引号形态                        → 凭据，抹
         #   · 任一段是语法虚词（is/of/the…）  → 句子，不抹
         #   · 每一段都是行文词                → 句子，不抹
@@ -288,11 +268,11 @@ def _redact_line(text):
         #   · 任一段含数字/非字母符号         → 凭据，抹
         #   · 单段 ≥8（rootpass）             → 凭据，抹；<8 视为行文（token ok）
         #   · 裸关键字后的其余多段            → 凭据，抹
-        #   · 带尾缀标识符（token_ring …）    → 按 a623R 约定不抹
+        #   · 带尾缀标识符（token_ring …）    → 不抹
         parts = val.split()
         quoted = bool(m.group(2)[:1] in ("\"", "'"))
-        # a645：尾随的 `k=v` 字段不属于值（--password hunter2 user=admin 的
-        # user=admin 必须原样保留，a616 定过）。剥掉尾部含 '=' 的段后再判定，
+        # 尾随的 `k=v` 字段不属于值（--password hunter2 user=admin 的
+        # user=admin 必须原样保留）。剥掉尾部含 '=' 的段后再判定，
         # 抹的时候只抹值、保留尾部。
         tail = ""
         if not quoted:
@@ -369,11 +349,10 @@ def _classify(line):
     if hs.startswith(_WARN_PREFIXES):
         return "warn"
     # 兜底形态：`ValueError: xxx` / `socket.timeout: ...` / `KeyError:'a'`
-    # （首词以 Error/Exception 收尾）。a600 对抗审计：原来只判
-    # `first.endswith(("Error","Error:"))`，而 `first = hs.split(" ",1)[0]`
-    # 遇到无空格形态（`KeyError:'a'`、`ValueError:bad`）会把整串当首词，
-    # 于是这类最典型的异常行被判成 info，在「仅错误」过滤下彻底隐形。
-    # 现在先按冒号切出 `KeyError` 再看。
+    # （首词以 Error/Exception 收尾）。按空格切出的首词遇到无空格形态
+    # （`KeyError:'a'`、`ValueError:bad`）会把整串当首词，endswith 判不出来，
+    # 这类最典型的异常行会被判成 info、在「仅错误」过滤下彻底隐形——
+    # 先按冒号切出 `KeyError` 再看。
     #
     # 性能：这条兜底是**普通信息行**（占绝大多数）唯一会走到的分支，不能
     # 每行都 split+lower。先做一次 C 层扫：首词里既没有 ':' 也不含
@@ -388,9 +367,9 @@ def _classify(line):
     first = word.split(":", 1)[0]
     # 小写化再判：`socket.timeout` / `gaiainfo` 这类模块限定名是小写的
     fl = first.lower()
-    # a616（疯狗审计 v3 重炮二）：`endswith("fault")` 撞上 **default**
-    # （"de"+"fault"）——「default config loaded」这种普通日志被判成 error，
-    # 「仅错误」过滤器从此混进噪声，温度计的刻度就歪了。default 是常见
+    # `endswith("fault")` 会撞上 **default**（"de"+"fault"）——
+    # 「default config loaded」这种普通日志被判成 error，
+    # 「仅错误」过滤器从此混进噪声。default 是常见
     # 普通词，静态排除它；其余 *Fault（SegmentationFault/PageFault）照常。
     if fl.endswith(("error", "exception", "interrupt",
                     "timeout", "overflow", "fault")) \
@@ -410,8 +389,8 @@ def _ts():
     if now - at < 1.0:
         return cached
     s = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
-    # a601 对抗审计：原来无条件写回。两个线程在秒边界竞争时，慢的那个会用
-    # 较旧的 now 覆盖较新的缓存，使时间戳回退并冻结约 1 秒。只允许前进。
+    # 只允许缓存前进：两个线程在秒边界竞争时，慢的那个若无条件写回，
+    # 会用较旧的 now 覆盖较新的缓存，使时间戳回退并冻结约 1 秒
     if now >= at:
         _ts_cache = (s, now)
     return s
@@ -427,16 +406,15 @@ def _append(rec):
     global _buf_chars, _dropped
     text = rec[5]
     if len(text) > _MAX_LINE_CHARS:
-        # a601 对抗审计：按 `\r` 刷新的进度条（pip/curl/串口）截断时原来保留
-        # 头部——用户看到的永远是最旧的进度（实测「进度 27328%…」，真正的
-        # 当前值被砍掉）。这类行取尾部：最新状态才是有用的。
+        # 按 `\r` 刷新的进度条（pip/curl/串口）截断时取尾部——保头部的话
+        # 用户看到的永远是最旧的进度，真正的当前值被砍掉
         if "\r" in text:
             text = "…（已截断）" + text[-_MAX_LINE_CHARS:]
         else:
             text = text[:_MAX_LINE_CHARS] + " …（单行超长已截断）"
     size = len(text) + len(rec[4])
-    # a601 对抗审计：size==0 的记录（text 与 tag 都空）不增加记账，`while`
-    # 淘汰条件永远为假，会永久驻留（实测容量 0 时 1000 条空记录全留下）。
+    # size==0 的记录（text 与 tag 都空）不增加记账，淘汰条件永远为假，
+    # 会永久驻留——直接丢。
     if size <= 0:
         return
     entry = (rec[0], rec[1], rec[2], rec[3], rec[4], text, size)
@@ -573,27 +551,23 @@ class _TeeStream(io.TextIOBase):
             except Exception:
                 return 0
         # 按行切：未换行的残片攒着，凑成整行再入缓冲（避免半行噪音）。
-        # 性能：原来 `while "\n" in partial: split(...,1)` 每次重新扫描整个
-        # partial，长输出（如一次性 write 一大段）会退化成 O(n²)。改一次
-        # splitlines 切完——实测把「一次写 1MB、含上万行」从秒级拉回毫秒级。
+        # 性能：一次 splitlines 切完；逐次「找到第一个换行就切一刀」对长
+        # 输出（一次性 write 一大段）会退化成 O(n²)。
         #
-        # 2.4.4 对抗审计（严重）：缓冲侧的**任何**异常都不能外泄——原来
-        # _emit_many 一抛，整条 write 就抛，而 `if self._orig:` 在它后面，
-        # 意味着原流一个字都没写。日志模块的 bug 会让程序输出静默消失，
-        # 直接违反「log 绝不能影响正常使用」。现在整体 try 住，且保证
-        # 原流始终先写（缓冲失败也不影响透传）。
+        # 缓冲侧的**任何**异常都不能外泄：_emit_many 一抛整条 write 就抛，
+        # 而原流写在它后面——日志模块的 bug 会让程序输出静默消失，直接违反
+        # 「log 绝不能影响正常使用」。整体 try 住，且保证原流始终先写
+        # （缓冲失败也不影响透传）。
         #
-        # a601 对抗审计（严重）：`_partial` 是**实例共享**状态（sys.stdout
-        # 全进程单例），而 write/flush 没有任何锁。实测默认 GIL 配置下 96 万
-        # 次多线程 print 出 23 行错乱（两个线程的前缀被缝成一行），若残片是
-        # werkzeug 访问日志的前半段，还会被 _ACCESS_RE 整行当噪音丢弃（业务
-        # 错误行静默消失）。这里用实例锁保护 `_partial` 的读-改-写；
+        # `_partial` 的读-改-写必须在实例锁内（sys.stdout 全进程单例，
+        # 多线程共用一个 TeeStream；无锁实测多线程 print 出行缝合错乱，
+        # werkzeug 访问日志的前半段残片还会被 _ACCESS_RE 整行当噪音丢弃）。
         # 锁只在内存操作段持有，`_orig.write` 留在锁外避免阻塞原流。
         with self._plock:
             try:
                 if not _enabled:
                     # 关闭期：不攒残片，也不留旧残片粘到重开后的内容上
-                    # （实测旧行为会把关闭期写入的残片和重开后的行缝一起）。
+                    # （否则关闭期写入的残片会和重开后的行缝在一起）。
                     parts = None
                     self._partial = ""
                 elif "\n" in s:
@@ -639,10 +613,10 @@ class _TeeStream(io.TextIOBase):
     def reconfigure(self, **kwargs):
         """透传 reconfigure 到原流。
 
-        a600 对抗审计：本工程多个子模块（harness/ask_mcp.py、
+        本工程多个子模块（harness/ask_mcp.py、
         mcp_server.py 等）都会调 `sys.stdout.reconfigure(encoding="utf-8")`。
         接管 stdout 后 sys.stdout 是 _TeeStream，而 io.TextIOBase 没有
-        reconfigure —— 这些调用会抛 AttributeError 直接崩掉子进程。
+        reconfigure —— 不转发的话这些调用会抛 AttributeError 直接崩掉子进程。
         原流支持就转发，不支持就静默接受（编码已由 self.encoding 兜底）。
         """
         fn = getattr(self._orig, "reconfigure", None)
@@ -686,7 +660,7 @@ class _TeeStream(io.TextIOBase):
     def __getattr__(self, name):
         """其余属性一律透传到原流。
 
-        a600 对抗审计：接管 stdout 后，`sys.stdout.write_through` /
+        接管 stdout 后，`sys.stdout.write_through` /
         `line_buffering` / `name` / `softspace` 这类属性在 _TeeStream 上都
         不存在，第三方代码（进度条库、colorama、pytest capture 等）一碰就
         AttributeError。显式定义的（write/flush/fileno/isatty/encoding/
@@ -701,9 +675,8 @@ class _TeeStream(io.TextIOBase):
 def install(max_chars=None):
     """接管 stdout/stderr（幂等）。main.py 在最早时机调用一次。
 
-    a601 对抗审计：`if _installed: return` 与赋值之间原来没锁，并发调用会
-    读到已装好的 TeeStream 再包一层（双层 TeeStream → 每行记两份、缓冲
-    容量变相减半）。用专用锁保护整段「检查-赋值-置位」。
+    「检查-赋值-置位」整段持专用锁：无锁时并发调用会读到已装好的
+    TeeStream 再包一层（双层 TeeStream → 每行记两份、缓冲容量变相减半）。
     """
     global _installed, _orig_stdout, _orig_stderr, _MAX_CHARS
     with _install_lock:
@@ -722,7 +695,7 @@ def install(max_chars=None):
                 _orig_stderr = sys.stderr
                 sys.stderr = _TeeStream(_orig_stderr, "stderr")
             return None
-        # a601：bool 是 int 子类，`install(max_chars=True)` 曾把容量设成 1，
+        # bool 是 int 子类：`install(max_chars=True)` 会把容量设成 1，
         # 缓冲永久失效且 capacity_chars 变成 JSON true。显式排除 bool。
         if (max_chars and isinstance(max_chars, int)
                 and not isinstance(max_chars, bool) and max_chars > 0):
@@ -736,8 +709,8 @@ def install(max_chars=None):
 def uninstall():
     """还原 stdout/stderr 并复位安装标记（供测试与运行期停用）。
 
-    a601 对抗审计：原来只有 install、没有 uninstall，`_installed=True` 永久
-    短路；一旦第三方库替换了 sys.stdout，任何 API 都无法把日志缓冲恢复回来。
+    只装不卸的话 `_installed=True` 永久短路；一旦第三方库替换了 sys.stdout，
+    任何 API 都无法把日志缓冲恢复回来。
     """
     global _installed, _orig_stdout, _orig_stderr
     with _install_lock:
@@ -768,15 +741,14 @@ class _LoggingBridge:
             self._logging = logging
         except Exception:
             self._logging = None
-        self._handler = None      # 2.4.4 对抗审计：记住已装的 handler
+        self._handler = None      # 记住已装的 handler（幂等判据）
 
     def install(self, level=None):
         """幂等安装。重复调用不再叠 handler。
 
-        a600 对抗审计实测缺陷：原来每次调用都 addHandler 一个新的，调 5 次
-        就有 5 个 handler —— 同一条日志被记 5 份，把缓冲填满垃圾。
-        a601：并发调用同样会叠（实测 8 线程并发装出 8 个 handler，且泄漏
-        的旧 handler 无法再被 uninstall 摘除、逐轮累积）。整段加锁。
+        每次调用都 addHandler 一个新的的话，同一条日志被记 N 份，把缓冲
+        填满垃圾；并发调用同样会叠（实测 8 线程并发装出 8 个 handler，且
+        泄漏的旧 handler 无法再被 uninstall 摘除、逐轮累积）。整段加锁。
         """
         if self._logging is None:
             return False
@@ -784,8 +756,8 @@ class _LoggingBridge:
             try:
                 lv = level or self._logging.INFO
                 root = self._logging.getLogger()
-                # a600 对抗审计：记住的 handler 可能已被外部摘掉（测试/第三方
-                # 重置 root），此时不能再以为「已装」——否则日志静默丢失。
+                # 记住的 handler 可能已被外部摘掉（测试/第三方重置 root），
+                # 此时不能再以为「已装」——否则日志静默丢失。
                 if self._handler is not None and self._handler not in root.handlers:
                     self._handler = None
                 if self._handler is None:
@@ -855,7 +827,7 @@ def install_logging_bridge(level=None):
     return _logging_bridge.install(level)
 
 
-# ---- 退出原因审计（a663：从 main.py 合并——单一真源）----
+# ---- 退出原因审计（单一真源）----
 # 用户定调：常规日志不落盘；**仅非预期退出**写一个 <64KB 的小文件
 # （正常退出只记内存）。目的：工具莫名消失时能直接看到原因。
 _EXIT_AUDIT = {"why": "", "at": 0.0, "done": False, "started": time.time()}
@@ -872,7 +844,7 @@ def audit_exit():
     """幂等收口：写内存日志；非预期退出时额外落一个小文件。"""
     if _EXIT_AUDIT.get("done"):
         return
-    # a668（审计 P2）：测试进程（pytest）与显式开关下不落盘——否则每次
+    # 测试进程（pytest）与显式开关下不落盘——否则每次
     # pytest 退出都会往 home 追加 reason=unknown 噪声。
     if os.environ.get("FC_NO_EXIT_AUDIT") == "1" or "pytest" in sys.modules:
         _EXIT_AUDIT["done"] = True
@@ -946,12 +918,11 @@ def _install_exit_hooks():
 def install_excepthooks():
     """装全局未捕获异常钩子（主线程 + 所有线程）。幂等。
 
-    用户定调「任何报错都往日志缓冲里放」。GUI 版没有控制台，线程里抛的
-    异常原来只进 sys.stderr（= 某个没人看的 pipe），本次让它们一律落进
-    缓冲。保留原钩子的行为——先记日志再交回去。
-
-    a600 对抗审计实测缺陷：原来不幂等，调 3 次同一次崩溃被记 3 份（每次
-    都把上一轮的钩子当 prev 再包一层，形成 N 层链）。现在只装一次。
+    用户定调「任何报错都往日志缓冲里放」：GUI 版没有控制台，线程里抛的
+    异常若只进 sys.stderr（= 某个没人看的 pipe）就没人看得见——让它们一律
+    落进缓冲。保留原钩子的行为——先记日志再交回去。
+    只装一次：反复装会把上一轮的钩子当 prev 再包一层，形成 N 层链，
+    同一次崩溃被记 N 份。
     """
     global _excepthooks_installed
     if _excepthooks_installed:
@@ -973,9 +944,9 @@ def install_excepthooks():
         prev_thook = getattr(threading, "excepthook", None)
 
         def _thook(args):
-            # a600 对抗审计：原来这里只注释「交回默认」却没真调用，导致
-            # 线程未捕获异常的默认 stderr 输出（含 traceback）被静默吞掉。
-            # 现在记录后再交给上一个钩子；没有上一个就按默认行为打印。
+            # 记录后必须真交回：只记录不交回的话，线程未捕获异常的默认
+            # stderr 输出（含 traceback）会被静默吞掉。没有上一个钩子就按
+            # 默认行为打印。
             try:
                 if getattr(args, "exc_value", None) is not None and \
                         args.exc_type is not None:
@@ -1020,28 +991,26 @@ def snapshot(since=0, limit=2000):
     性能（用户铁律「log 绝不能影响流畅性能」）：deque 是 seq 单调递增的，
     所以「seq > since」等价于「从尾部倒着找第一条 seq <= since」，可以先
     在锁外切片再逐条判断，避免全量 10MB 扫描 + 全量 dict 复制（实测
-    40000 条时原实现 18.5ms/次，每 2s 一次会顶掉一帧）。
+    40000 条时全量扫 18.5ms/次，每 2s 一次会顶掉一帧）。
 
-    a600 对抗审计（数据丢失）：原来 `last_seq` 恒等于全局 `_seq`。当
-    since>0 且新行数超过 limit 时，尾部倒推只取最近的 limit 条，**中间
-    那段被跳过**，而前端看到 last_seq 已是全局最新，于是那一段永久丢失。
-    现改为：有截断时 `last_seq` 返回**实际返回的最大 seq**、并置
-    `truncated=True`，前端据此继续追赶（下一轮 since 只到已拿到的位置）。
+    last_seq 语义：有截断时返回**实际返回的最大 seq**、并置
+    `truncated=True`——恒等于全局 `_seq` 的话，since>0 且新行数超过 limit
+    时中间那一段被跳过，而前端看到 last_seq 已是全局最新，那一段就永久
+    丢失。前端据此继续追赶（下一轮 since 只到已拿到的位置）。
     """
     since = int(since or 0)
     more = False
     head = False
-    # a601 对抗审计（性能）：原来 list(_buf) / 倒推全扫 / dropwhile 全扫都在
-    # 锁内。10MB 全是 1 字符短行时是 1048 万条，锁内 list(_buf) 131ms、
-    # 失效游标倒推 1.28 秒——这期间**所有线程的日志写入都被阻塞**，
-    # 直接违反「log 绝不能影响流畅性能」。现在锁内只取 O(1) 的元信息，
-    # 切片在锁外做；deque 的 append/popleft 是原子操作，锁外读到的可能
+    # 锁内只取 O(1) 的元信息，切片在锁外做：全量 list(_buf) / 倒推全扫 /
+    # dropwhile 全扫在锁内会把 10MB 短行缓冲推到百毫秒~秒级——这期间
+    # **所有线程的日志写入都被阻塞**，直接违反「log 绝不能影响流畅性能」。
+    # deque 的 append/popleft 是原子操作，锁外读到的可能
     # 有少量漂移（多/少几行），对日志展示完全可接受。
     with _lock:
         snap_len = len(_buf)
         first_seq = _buf[0][0] if _buf else 0
         meta = (_buf_chars, _dropped, _seq, snap_len)
-    # a601 对抗审计 D4：客户端游标落在缓冲起点之前（停顿太久，中间行已被
+    # 客户端游标落在缓冲起点之前（停顿太久，中间行已被
     # 淘汰）时，倒推找不到 x[0] <= since，会静默返回全部现存行且
     # truncated=False——调用方以为追平，实际中间永久缺一段。如实报告缺口。
     lost = 0
@@ -1084,7 +1053,7 @@ def snapshot(since=0, limit=2000):
     if more and tail:
         # 截断时 last_seq 只推进到本次实际返回的最后一条，前端据此续拉
         last = tail[-1][0]
-    # dict 转换放到锁外（原来在锁内，持有全局锁做 2000 次 dict() 是最糟的）。
+    # dict 转换放到锁外（锁内做批量 dict() 会阻塞所有写日志的线程）。
     # 大批量（全量导出/首屏大页）分批让出 GIL：实测 15 万条连续转换会让
     # 并发写线程单次阻塞 31ms；每 5000 条 sleep(0) 一次可把写线程延迟压到
     # 毫秒级（sleep(0) 只让出 CPU 时间片，不引入定时器开销）。
@@ -1109,7 +1078,7 @@ def snapshot(since=0, limit=2000):
 def iter_entries(since=0):
     """流式遍历缓冲条目（供导出用），避免一次性建几十万个 dict。
 
-    a601 对抗审计：`snapshot(limit=0)` 会把全部条目转成 dict 再返回，10MB
+    `snapshot(limit=0)` 会把全部条目转成 dict 再返回，10MB
     短行缓冲（最多 20 万条 × 272B）仅这一步就多占 ~55MB，条目更多时可达
     2.7GB。导出只需要顺序读，用生成器逐条产出即可。
     注意：锁只在取引用时持有，迭代期间缓冲可能被追加（deque 迭代是安全

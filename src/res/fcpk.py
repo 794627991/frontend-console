@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""`.fcpk` 离线资源包格式核心（v4.1，用户拍板：统一自定义加密容器）。
+"""`.fcpk` 离线资源包格式核心（用户拍板：统一自定义加密容器）。
 
 为什么不用标准 zip + 密码（用户否决 pyzipper）：
 - 标准 AES zip 要引第三方库，且 7-Zip/WinRAR 输密码就能打开、资源管理器
@@ -475,9 +475,9 @@ class FcpkReader:
             comp = c.decrypt_and_verify(blob[8:8 + n], blob[8 + n:])
         except ValueError:
             raise FcpkError("资源包段表解密失败（口令错误或文件损坏）")
-        # 表炸弹上限（对抗审 P0 + 二轮 P0-1）：zlib 的 max_length=0 语义是
+        # 表炸弹上限：zlib 的 max_length=0 语义是
         # **无限制**——首轮恰返回 64MB 后传 0 会让后续调用一口吃完全部膨胀
-        # （实测 2MB 包→4GB RSS 后才报错）。修：每轮**先查余量再解**，
+        # （实测 2MB 包→4GB RSS 后才报错）。每轮**先查余量再解**，
         # 余量≤0 立即拒，绝不以 0 为 max_length 调用
         d = zlib.decompressobj()
         raw = d.decompress(comp, _MAX_TABLE)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""工具输出协议层截断（v3.0，对照 ZCode core.ts:64 + projection-rows.ts:160）。
+"""工具输出协议层截断（对照 ZCode core.ts:64 + projection-rows.ts:160）。
 
 终态工具输出按 UTF-8 字节数判断，超过 head+tail（各 32KB）取头尾、中间
 以「\n…\n」标记，并附 `truncated: {total_bytes, ref}` 元数据——ref 是按需

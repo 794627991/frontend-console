@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
-"""SSO 锁定状态匿名探测（a559，用户令：不登录查是否解锁）。
+﻿# -*- coding: utf-8 -*-
+"""SSO 锁定状态匿名探测（用户令：不登录查是否解锁）。
 
-原理：匿名 GET lanz dashboard → 302 到 sso CAS 登录页。a446 实锤锁定
+原理：匿名 GET lanz dashboard → 302 到 sso CAS 登录页。实锤锁定
 期间登录页本体就带 "Too many attempts" 文案——不提交任何凭据，零登录
 尝试，不会重置锁定计时。
 
@@ -16,7 +16,7 @@ import ssl
 import urllib.request
 
 DASHBOARD = "https://lanz.hikvision.com/resource/dashboard"
-# a561 审计 F11：词表照抄 proxy._is_lockout_msg 的确定式结论——裸「锁定」
+# 词表照抄 proxy._is_lockout_msg 的确定式结论——裸「锁定」
 # 「尝试次数」会撞登录页静态警示语（"多次尝试将锁定账号"），页面改版即误报
 LOCK_HINTS = ("too many attempts", "account is locked", "has been locked",
               "已被sso锁定", "已被 sso 锁定", "已被锁定", "尝试次数超限")

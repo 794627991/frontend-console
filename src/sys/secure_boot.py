@@ -1,13 +1,13 @@
 # -*- coding: utf-8 -*-
-"""发布包资源自解密（v2.3.1，用户需求：包内除 exe 外自有资源加密，
-拿到包的人不能直接看到源码；exe 运行自解密，代价最小化——仅首次启动
-解密落盘，之后零开销）。
+"""发布包资源自解密（遗留兼容通道）：资源加密链退役后（用户拍板，见 build.py），
+现行发布形态是 web 明文直带、src 编成 Cython pyd，打包不再产出 .fcenc；
+本模块只在包里还有 .fcenc 加密清单时动作（历史加密包兜底），见无
+.fcenc 自动空转。
 
-加密对象（tools/encrypt_pkg.py 在打包后处理）：
-- _internal/web/**：前端源码（html/js/css，真正的"源码"暴露面）
-- _internal/src/*：自有资源（blob 等）
+清单覆盖的对象：
+- _internal/web/**：前端源码（html/js/css）——解密进内存 serve，磁盘保持密文
+- _internal/src/*：自有资源（blob 等）——解密覆盖落盘
 第三方依赖库（flask/paramiko/…公开代码）不加密——最小化代价。
-自有 Python 模块本就打进 exe 内嵌 PYZ（pyc），按用户口径 exe 之外再说。
 
 文件格式：b'FCEN' + ver(1) + nonce(12) + tag(16) + AES-256-GCM 密文。
 密钥：PBKDF2-HMAC-SHA256(口令, 固定盐, 12 万轮)。口令不落明文——
@@ -18,9 +18,8 @@ import os, sys, json, hashlib
 _MAGIC = b"FCEN"
 _VER = 1
 
-# v2.3.6：web/** 解密进内存（Flask 从内存 serve）——磁盘永远保持密文。
-# 此前 decrypt_all 把解密结果落盘，运行过一次的机器 web/js 全明文（用户
-# 实锤「还是源码」）。blob 等运行时随机读的资源仍落盘。
+# web/** 解密进内存（Flask 从内存 serve），磁盘保持密文；blob 等运行时
+# 随机读的资源仍落盘
 MEM_WEB = {}   # {"web/index.html": bytes, ...}（server.py 优先从这里 serve）
 
 # 口令混淆（'940810' 逐字符 ^ 0x5A）
@@ -48,9 +47,9 @@ def _internal_dir():
 
 def decrypt_all():
     """启动自解密：_internal/.fcenc 清单在 → 逐文件解密。
-    v2.3.7：web .enc 永久保留（每次启动重新解密进内存），仅落盘型删 .enc；
-    清单保留。个别失败抛 RuntimeError（main 捕获后报错退出，别让加密资源
-    缺席的工具半死不活地跑起来）。"""
+    .enc 一律永久保留（web 每次启动重新解密进内存；落盘型重复解密覆盖
+    落盘，幂等无害）；清单保留。个别失败抛 RuntimeError（main 捕获后报错
+    退出，别让加密资源缺席的工具半死不活地跑起来）。"""
     root = _internal_dir()
     if not root:
         return
@@ -67,7 +66,7 @@ def decrypt_all():
             enc = os.path.join(root, rel)
             try:
                 if not os.path.isfile(enc):
-                    continue   # v2.3.7：web .enc 永久保留反复解密；落盘型已处理的跳过
+                    continue   # .enc 永久保留反复解密
                 with open(enc, "rb") as f:
                     blob = f.read()
                 if blob[:4] != _MAGIC or blob[4] != _VER:
@@ -75,8 +74,8 @@ def decrypt_all():
                 nonce, tag, ct = blob[5:17], blob[17:33], blob[33:]
                 pt = AES.new(key, AES.MODE_GCM, nonce=nonce).decrypt_and_verify(ct, tag)
                 if rel.startswith("web/"):
-                    # v2.3.7：前端资源进内存且 .enc 永久保留（每次启动都要
-                    # 重新解密——删了下次就无密可解，用户抓到的致命缺陷）
+                    # 前端资源进内存且 .enc 永久保留：每次启动都要重新
+                    # 解密，删了下次就无密可解
                     MEM_WEB[rel[:-4]] = pt
                 else:
                     # blob 等落盘型：解密覆盖落盘，.enc 同样永久保留
@@ -88,13 +87,13 @@ def decrypt_all():
             except Exception as e:
                 bad.append("%s (%s)" % (rel, e))
         if bad:
-            # v2.3.6 带定位信息：哪个文件坏、应用在哪——MAC fail 多半是
+            # 带定位信息：哪个文件坏、应用在哪——MAC fail 多半是
             # 下载截断/解压不全（重下 zip）或拷贝丢块，一眼判断
             raise RuntimeError(
                 "资源解密失败（包损坏或口令不符）\n应用目录: %s\n失败文件: %s\n"
                 "→ 若为下载截断，重新下载 zip 并完整解压即可"
                 % (root, "; ".join(bad[:4])))
-        # v2.3.7：清单不再删除——web .enc 每次启动都要重新解密进内存
+        # 清单不再删除——web .enc 每次启动都要重新解密进内存
     except RuntimeError:
         raise
     except Exception as e:

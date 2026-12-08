@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""harness.vision —— v3.0 重构自 src/claude_harness.py(机械切割,见 tools/_split_gen.py)"""
+"""识图能力配置与多模态模型判定：识图会话配置读写、多模态判定（名字启发式 +
+用户名单 + 运行时探测缓存）、peer 注册清理。"""
 import json
 import os
 import re
@@ -11,18 +12,15 @@ from .. import app_state as _st
 from src.harness.claude_conn import _resolve_claude_exe
 
 
-# ---- from claude_harness.py:52 (_VISION_KEY) ----
-
-
 # ---------------------------------------------------------------------------
-# 识图会话配置（v2.14）
+# 识图会话配置
 #   harness_vision = {enabled, model, prompt, name}
 #
 #   工具启动 claude 后，后台起一个专用会话（固定模型 + 固定名字）。识图任务
 #   由主会话经 Claude Code 原生 peer 机制（SendMessage/ListAgents）转交，结论
 #   经同通道回传。不走 MCP、不自造管道。
 #
-#   实测确认（v2.14 实现依据）：
+#   实测确认：
 #   - `claude -p --input-format stream-json` 进程自动注册进 peer 网络
 #     （~/.claude/sessions/<pid>.json，带 messagingSocketPath，entrypoint=sdk-cli）
 #   - 无输入时静默待命，不烧轮次；收到 peer 消息自动触发一轮，
@@ -40,19 +38,14 @@ _VISION_KEY = "harness_vision"
 
 
 
-# ---- from claude_harness.py:91 (_vision_default_cfg) ----
-
-
 def _vision_default_cfg():
-    # v2.28.1：mm_mcp 名单退役——分类只剩两态（真多模态 inline / 其余全部
-    # MCP），非 inline 即 MCP，无需名单。旧 config 里的 mm_mcp 键自然闲置。
-    # v2.28.2：model_map 端点模型映射 + mcp_prompt——识图配置（MCP 后端）
-    # 多方案适配：网关端点配网关自己的模型系、bigmodel 端点配 glm 系。
+    # 分类只有两态（真多模态 inline 直读 / 其余全部 MCP），非 inline 即 MCP，
+    # 无需第三类名单；旧 config 里的 mm_mcp 键自然闲置。
+    # model_map 端点模型映射 + mcp_prompt：识图配置随多方案适配——网关端点
+    # 配网关自己的模型系、bigmodel 端点配 glm 系。
     return {"enabled": False, "model": "", "prompt": "", "name": "",
             "mm_extra": [], "model_map": {}, "mcp_prompt": "",
             "base_url": "", "api_key": ""}
-
-# ---- from claude_harness.py:101 (_vision_load) ----
 
 
 def _vision_load():
@@ -68,7 +61,7 @@ def _vision_load():
             mm = raw.get("mm_extra")
             if isinstance(mm, list):
                 cfg["mm_extra"] = [str(x).strip() for x in mm if str(x).strip()]
-            # v3.5.31：mm_user 人工判定表（{模型名: bool}）——判定链最高优先级
+            # mm_user 人工判定表（{模型名: bool}）——判定链最高优先级
             mu = raw.get("mm_user")
             if isinstance(mu, dict):
                 cfg["mm_user"] = {str(k).strip().lower(): bool(v)
@@ -76,7 +69,7 @@ def _vision_load():
             mp = str(raw.get("mcp_prompt") or "").strip()
             if mp:
                 cfg["mcp_prompt"] = mp
-            # v3.5.86：识图专用端点/密钥（内网/自建网关）——留空走
+            # 识图专用端点/密钥（自建网关）——留空走
             # settings.json 同源→智谱直连兜底（vision_mcp._endpoints 链）
             cfg["base_url"] = str(raw.get("base_url") or "").strip()
             cfg["api_key"] = str(raw.get("api_key") or "").strip()
@@ -84,11 +77,9 @@ def _vision_load():
         pass
     return cfg
 
-# ---- from claude_harness.py:139 (_MM_RE) ----
-
 
 # ---------------------------------------------------------------------------
-# 多模态模型判定（v2.19）
+# 多模态模型判定
 #   名字启发式 + 识图配置 mm_extra 名单（正则没覆盖到时用户手补）。
 #   识图会话自身配置的 model 必然多模态，自动并入。
 #   判定影响两处：模型下拉加 👁 标记；start() 时主会话模型已多模态，
@@ -98,22 +89,20 @@ def _vision_load():
 _MM_RE = re.compile(
     r"vl|vision|omni|multimodal|gpt-4o|gpt-4\.5|gemini"
     r"|[\d.]v(?:$|[-_.])|^claude"
-    # v2.25：独立单字母 V 段（Model-V / Qwen-V 这类「-V」后缀写法）。
-    # 旧式只看「数字或点 + v」的 `[\d.]v`，把 V 前面是连字符的漏判成非多模态
+    # 独立单字母 V 段（Model-V / Qwen-V 这类「-V」后缀写法）：只看
+    # 「数字或点 + v」的 `[\d.]v`，V 前面是连字符的会漏判成非多模态
     # ——用户实测带「-V」后缀的网关模型无 👁，且会话仍被引导去转交识图会话。
     r"|[-_]v(?:$|[-_.])",
     re.I)
-
-# ---- from claude_harness.py:157 (_mm_probe_key) ----
 
 
 def _mm_probe_key(model):
     """探测缓存的签名键：base_url|model。同一模型名在不同配置方案（智谱直连
     vs 模型网关 vs 本地代理）下多模态能力不同——只按名字缓存会把旧方案的
-    结论带到新方案（2026-09-16 实测：glm-5.3-flash[1M] 在旧方案探测通过，
-    切方案后主会话仍被注入「自己读图」，实际读不了，图片也不转交识图会话，
-    两头落空）。旧格式的裸模型名键自然失配，等价于自动失效重探。
-    v2.27.5：模型名归一化小写——CLI 侧会把 [1M] 规范成 [1m]，大小写不一致
+    结论带到新方案（实测切方案后主会话仍被注入「自己读图」，实际读不了，
+    图片也不转交识图会话，两头落空）。旧格式的裸模型名键自然失配，等价于
+    自动失效重探。
+    模型名归一化小写——CLI 侧会把 [1M] 规范成 [1m]，大小写不一致
     会让签名键/相等比较全部翻车（用户实锤切模型后仍走转交）。"""
     try:
         p = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
@@ -124,8 +113,6 @@ def _mm_probe_key(model):
         base = "unknown"
     return base + "|" + (model or "").strip().lower()
 
-# ---- from claude_harness.py:175 (_model_is_multimodal) ----
-
 
 def _model_is_multimodal(name):
     name = (name or "").strip()
@@ -133,27 +120,26 @@ def _model_is_multimodal(name):
         return False
     lname = name.lower()
     cfg = _vision_load()
-    # v3.5.31（用户定调「防止抽风，用户判断永远优先于缓存」）：mm_user 人工
-    # 判定表最高优先级——探测缓存/名字正则/名单全部让位。探测是 headless
+    # mm_user 人工判定表最高优先级（用户定调「防止抽风，用户判断永远优先于
+    # 缓存」）：探测缓存/名字正则/名单全部让位。探测是 headless
     # 一次性进程，环境抖动会把多模态模型误判 false（glm-5.3 实锤）；用户
     # 眼见为实的结论不该被机器缓存覆盖。表结构 {模型名小写: bool}，面板写入
     for item, val in (cfg.get("mm_user") or {}).items():
         it = (item or "").strip().lower()
         if it and (lname == it or lname.startswith(it + "[")):
             return bool(val)
-    # v3.5.91（用户实锤内网机的 -V 模型显示 MCP）：**用户显式配置全面
-    # 提到探测缓存之前**——识图配置的「识图模型」与「多模态名单」都是用户
-    # 亲手选/填的，延续 v3.5.31「用户判断永远优先于缓存」的定调。旧顺序
-    # （缓存→正则→名单）里，一次环境坏掉的探测（如旧版端点落智谱连接拒绝）
-    # 会缓存 False 且永久压制名单——名单里填了它照样显示 MCP
-    # v2.27.5：全部比较用小写——CLI 切模型后上报 [1m] 小写，配置里是 [1M]，
+    # **用户显式配置全面提到探测缓存之前**——识图配置的「识图模型」与
+    # 「多模态名单」都是用户亲手选/填的，同上「用户判断优先于缓存」：一次
+    # 环境坏掉的探测（如旧版端点连接拒绝）会缓存 False 且永久压制名单——
+    # 名单里填了它照样显示 MCP。
+    # 全部比较用小写——CLI 切模型后上报 [1m] 小写，配置里是 [1M]，
     # 严格相等永远 False → 多模态模型被误判走转交（用户实锤）
     if lname == (cfg["model"] or "").strip().lower():
         return True
     for item in cfg["mm_extra"]:
-        # v2.25：前缀匹配覆盖窗口后缀变体；v2.27.11 收窄为 item+'['——
-        # 激进前缀会把同族别的模型吞掉（名单填 glm-5.3 连 glm-5.3-flash
-        # 一起判中，实测踩坑），只覆盖 [1M] 这类上下文窗口后缀
+        # 前缀匹配收窄为 item+'['：激进前缀会把同族别的模型吞掉（名单填
+        # glm-5.3 连 glm-5.3-flash 一起判中，实测踩坑），只覆盖 [1M] 这类
+        # 上下文窗口后缀
         item = (item or "").strip().lower()
         if lname == item or lname.startswith(item + "["):
             return True
@@ -166,13 +152,11 @@ def _model_is_multimodal(name):
         return True
     return False
 
-# ---- from claude_harness.py:202 (_vision_save) ----
-
 
 def _vision_save(cfg):
-    """原子写识图配置。v2.25 改 merge 语义：cfg 里的键覆盖 _VISION_KEY 同名键，
-    其余键（如 mm_probed 探测缓存）原样保留——旧实现整键替换，调用方没带
-    的字段会被静默抹掉。v3.4.54 起走 app_state.cfg_commit（统一锁+原子事务）。"""
+    """原子写识图配置。merge 语义：cfg 里的键覆盖 _VISION_KEY 同名键，
+    其余键（如 mm_probed 探测缓存）原样保留——整键替换的话调用方没带
+    的字段会被静默抹掉。走 app_state.cfg_commit（统一锁+原子事务）。"""
     def _mut(d):
         cur = d.get(_VISION_KEY)
         if not isinstance(cur, dict):
@@ -186,9 +170,9 @@ def _vision_update(key, fn):
     """锁内读-改-写识图配置里的一个字典键：fn 收到键里**现读**到的字典，就地改。
 
     给 mm_user 人工判定表这类「整表是一个键、好几个写方各改几个模型名」的结构用。
-    原来的写法是锁外 _vision_load 读整表、改完再 _vision_save 整键替换：两个写方
-    （识图面板 / 连接向导 / 方案模型表）一前一后，前一个刚写进去的模型名被后一个的
-    旧快照盖掉，用户亲手标的识图结论静默回退（对抗审计 2026-12-06）。"""
+    锁外读整表、改完再整键替换的话，两个写方（识图面板 / 连接向导 / 方案模型表）
+    一前一后，前一个刚写进去的模型名会被后一个的旧快照盖掉，用户亲手标的识图
+    结论静默回退。"""
     def _mut(d):
         cur = d.get(_VISION_KEY)
         if not isinstance(cur, dict):
@@ -199,19 +183,15 @@ def _vision_update(key, fn):
         fn(sub)
     return _st.cfg_commit(_mut)
 
-# ---- from claude_harness.py:228 (_MM_PROBE_LOCK) ----
-
 
 # ---------------------------------------------------------------------------
-# 多模态运行时探测（v2.25）
+# 多模态运行时探测
 #   名字启发式靠猜、名单靠用户记——都不如直接问模型本身：起一次性 headless
 #   claude，发一张已知颜色的测试图让它 Read，答对颜色即为多模态。结果按
 #   模型名缓存在识图配置的 mm_probed（config.json，不进 ~/.claude/settings），
 #   探测一次终身受用；通过者自动并入 mm_extra 名单。
 # ---------------------------------------------------------------------------
 _MM_PROBE_LOCK = threading.Lock()
-
-# ---- from claude_harness.py:238 (_mm_probe_png_bytes) ----
 
 
 def _mm_probe_png_bytes():
@@ -226,17 +206,12 @@ def _mm_probe_png_bytes():
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
-# ---- from claude_harness.py:251 (_mm_probe_model) ----
-
 
 def _mm_probe_model(model):
-    """探测 model 识图能力。返回 (mode, msg)：mode ∈ 'inline'/'mcp'/None。
-    v2.27.12 两段式（用户定调：三态结论靠探测自动得出，不靠人工猜）：
-    1) inline——独立进程 Read 红图直接答（模型本身多模态）；
-    2) inline 失败 → mcp——同进程改走 Read 拿 CDN 链接 + 调
-       mcp__4_5v_mcp__analyze_image（模型自身看不了图但 MCP 通道可识图，
-       与本会话实测 glm-5.3 行为一致）；
-    3) 都失败 → None（转交识图会话兜底）。"""
+    """探测 model 识图能力。返回 (mode, msg)：mode ∈ 'inline'（直读答对 =
+    真多模态）或 'mcp'（直读答不出 → 默认走本地 analyze_image 通道）。
+    三态结论靠探测自动得出、不靠人工猜（用户定调）；MCP 工具链无需单独
+    探测——本地 analyze_image 注入所有会话。"""
     probe_path = os.path.join(_st.STATE_DIR, "mm_probe.png")
     try:
         with open(probe_path, "wb") as f:
@@ -247,7 +222,7 @@ def _mm_probe_model(model):
     base = (["cmd.exe", "/c", exe] if is_shim else [exe])
 
     def _run(prompt, tools):
-        # a666：与 session.py 同款——CLI 校验模型注册表，[1m] 类上下文
+        # 与 session.py 同款——CLI 校验模型注册表，[1m] 类上下文
         # 后缀会被拒收（unrecognized_model）；仅 argv 剥，缓存键/判定仍用全名。
         _argv_model = re.sub(r"\[[^\]]+\]$", "", str(model or ""))
         argv = base + ["-p", prompt, "--model", _argv_model,
@@ -264,9 +239,8 @@ def _mm_probe_model(model):
     def _red(out):
         return bool("红" in out or re.search(r"\bred\b", out or "", re.I))
 
-    # 第 1 段（也是唯一一段，v2.28.1）：直读测真多模态。原第 2 段（测 MCP
-    # 工具链）退役——本地 analyze_image 注入所有会话，MCP 通道无需探测；
-    # 答不出颜色即非真多模态，分类自动落 mcp（默认通道）。
+    # 直读测真多模态（唯一一段）：MCP 通道无需单独探测（本地 analyze_image
+    # 注入所有会话）；答不出颜色即非真多模态，分类自动落 mcp（默认通道）。
     out = _run("用 Read 工具读取这张图片：" + probe_path +
                "。它是纯色图，只回答颜色的中文名（例如：红色），不要解释。",
                "Read")
@@ -275,8 +249,6 @@ def _mm_probe_model(model):
     return "mcp", ("非真多模态——直读未答出颜色，默认走 MCP 通道"
                    "（本地 analyze_image），无需配置（直读片段："
                    + (out or "").strip()[:50] + "）")
-
-# ---- from claude_harness.py:296 (_mm_probed_load) ----
 
 
 def _mm_probed_load():
@@ -290,12 +262,12 @@ def _mm_probed_load():
         pass
     return {}
 
-# ---- v3.5.126 双名判定（内网实锤缺陷1）----
+# ---- 双名判定 ----
 
 def _model_vision_mode_dual(live, configured):
     """模型网关（可裁剪域）的配置名是**动态路由别名**：配置选网关的某个别名，实报名
     （live_model）可能轮转为 DeepSeek-V4.1-Flash / Qwen3.8-Flash-Next 等
-    （实锤，多会话实报名各不相同）——只按实报名查 mm_user/名单/正则
+    （不同会话实报名各不相同）——只按实报名查 mm_user/名单/正则
     会随网关路由漂移误判走 MCP。双名判定：实报名与配置名（用户亲手选的，
     恒在场）任一判 inline 即 inline。"""
     if _model_vision_mode(live) == "inline":
@@ -303,32 +275,23 @@ def _model_vision_mode_dual(live, configured):
     return _model_vision_mode(configured)
 
 
-# ---- from claude_harness.py:356 (_model_vision_mode) ----
-
-
 def _model_vision_mode(name):
-    """v2.28.1：两态分类（用户定调：只保留真多模态，其余全部走 MCP）。
+    """两态分类（用户定调：只保留真多模态，其余全部走 MCP）。
     返回 'inline'（真多模态，内联直读）或 'mcp'（本地 analyze_image 通道）。
-    inline 判定 = 名字正则 / 探测缓存（mm_probed）/ mm_extra 名单；
-    mm_mcp 第三态名单已退役——非 inline 一律 MCP，无需枚举。"""
+    inline 判定 = 名字正则 / 探测缓存（mm_probed）/ mm_extra 名单。"""
     name = (name or "").strip()
     if not name:
         return "mcp"
-    if _model_is_multimodal(name):     # 内部顺序：缓存 → 正则 → mm_extra
+    if _model_is_multimodal(name):     # 判定顺序见 _model_is_multimodal
         return "inline"
     return "mcp"
 
-# ---- from claude_harness.py:369 (_VISION_TOOLS) ----
 
-
-# v2.28.5：识图工具名双通道——本地名（v3.5.104 起主通道，用户拍板方案B，
-# harness_vision_mcp.py 注册，server 名 vision）+ 网关内置名（兜底通道，
-# 服务端执行、仅支持 URL）。历史：网关名曾是主通道。同名会被网关遮蔽
-# （实测 log 零记录、零 tool_use），本地版必须独立名字。
+# 识图工具名双通道——本地名（主通道，用户拍板方案B，vision_mcp.py 注册，
+# server 名 vision）+ 网关内置名（兜底通道，服务端执行、仅支持 URL）。
+# 同名会被网关遮蔽（实测 log 零记录、零 tool_use），本地版必须独立名字。
 # 实时事件流与历史回放解析按两个名字识别识图调用（顺序无关）。
 _VISION_TOOLS = ("mcp__vision__analyze_image", "mcp__4_5v_mcp__analyze_image")
-
-# ---- from claude_harness.py:376 (_iso_dur_sec) ----
 
 
 def _iso_dur_sec(t0, t1):
@@ -341,15 +304,9 @@ def _iso_dur_sec(t0, t1):
     except Exception:
         return None
 
-# ---- from claude_harness.py:477 (_peer_reg_path) ----
-    # v2.28：转交识图会话分支退役——_model_vision_mode 已无 None 态
-    # （全部并入 mcp），本地 analyze_image 是唯一识图通道。防御性返回空串。
-
 
 def _peer_reg_path():
     return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
-
-# ---- from claude_harness.py:483 (_cleanup_peer_reg) ----
 
 
 def _cleanup_peer_reg(pid=None, session_id=None):
@@ -359,7 +316,7 @@ def _cleanup_peer_reg(pid=None, session_id=None):
     残留条目指向死 pid —— 之后 ListAgents 会列出幽灵会话，主会话可能把
     识图任务发给一个不存在的 peer。所以要主动摘。
 
-    匹配规则（v2.15 收紧）：已知 session_id 时只按 session_id 匹配，
+    匹配规则：已知 session_id 时只按 session_id 匹配，
     pid 不能再作为独立命中条件 —— 本机 _resolve_claude_exe() 走的是直连
     claude.exe（is_shim=False），proc.pid 就是 claude 自己的 pid，而 pid 会
     被系统复用。旧写法下「新会话恰好拿到刚死会话的 pid」时，新会话关停会把
@@ -400,8 +357,6 @@ def _cleanup_peer_reg(pid=None, session_id=None):
             os.remove(p)
         except OSError:
             pass
-
-# ---- from claude_harness.py:533 (_pid_alive) ----
 
 
 def _pid_alive(pid):

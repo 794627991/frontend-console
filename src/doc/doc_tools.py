@@ -13,11 +13,11 @@
   2. 环境注入（build_env）——只注入到 AI 会话的子进程，不改系统 PATH
   3. 内置技能同步（sync_skills）——同步到 ~/.claude/skills，AI 才能发现
 
-**不联网安装**（A12）：缺工具时由 AI 在回复里说明并指向「设置 → 外部依赖
+**不联网安装**：缺工具时由 AI 在回复里说明并指向「设置 → 外部依赖
 安装」。制作 docenv 的脚本（tools/build_docenv.py）能不能由 AI 执行，见 AGENTS.md
 权限铁律。
 
-进程拓扑（2026-11-30 自审 R-0）：本模块跑在 worker 进程（AI 会话所在的那个），
+进程拓扑：本模块跑在 worker 进程（AI 会话所在的那个），
 而校验令牌的 /api/doc/page/* 与读同步状态的 /api/resources/status 在主进程。
 令牌与同步状态的真源在主进程，这里经 register_token / revoke_token /
 push_sync_status 送过去（见 src/doc_api.py 文件头的说明）。
@@ -41,7 +41,7 @@ from .doc_anchor import EXT_KIND, KIND_IMAGE, KIND_TEXT
 log = logging.getLogger(__name__)
 
 
-# res_boot 与 skills_repo 故意走直接 import、**不走能力表**（2026-12-03 审计 P1）。
+# res_boot 与 skills_repo 故意走直接 import、**不走能力表**。
 # 本模块属于 doc 域（主进程侧插件），但 harness/session.py 的 _doc_env()（worker
 # 每条会话必经）会导入并调用本模块的 sync_skills / build_env。能力表按进程隔离
 # ——worker 里查不到主进程侧插件提供的 res/res_boot 与 harness/skills_repo，查表
@@ -74,8 +74,8 @@ SECRET_ENV = "FC_INTERNAL_SECRET"
 # ---------------------------------------------------------------------
 
 # 26 个依赖库：(发行包名, 导入名)。探测时逐个导入；版本锁定见
-# skills/_shared/requirements-doc.lock.txt（设计附录 A.2）。
-# PyMuPDF 锁 1.28.2（A02：2.x 的 Windows 包 60.1MB，skill 只用老接口）。
+# skills/_shared/requirements-doc.lock.txt。
+# PyMuPDF 锁 1.28.2：2.x 的 Windows 包 60.1MB，skill 只用老接口。
 PY_LIBS = (
     ("PyMuPDF", "pymupdf"),
     ("numpy", "numpy"),
@@ -117,14 +117,14 @@ def probe_imports():
     """docenv 探针逐个导入的模块名：26 个库的导入名，加上技能脚本用到的别名。"""
     return [imp for _n, imp in PY_LIBS] + list(PY_IMPORT_ALIASES)
 
-# 内置技能：四个生产 skill 加四个面板说明（A03），加一份 AI 浏览器用法说明
-# （2026-12-03 用户令：用法跟着工具走，工具内每条会话都知道）。前八个是文档
+# 内置技能：四个生产 skill 加四个面板说明，加一份 AI 浏览器用法说明
+# （用户令「用法跟着工具走，工具内每条会话都知道」）。前八个是文档
 # 技能、靠文档运行时；ai-browser 不依赖运行时，只是使用说明。
 BUILTIN_SKILLS = ("docx", "pdf", "xlsx", "pptx",
                   "docx-viewer", "pdf-viewer", "xlsx-viewer", "pptx-viewer",
                   "ai-browser")
 
-# 内置技能装进用户技能目录时的**落点名前缀**（2026-12-01 用户令）。
+# 内置技能装进用户技能目录时的**落点名前缀**（用户令）。
 #
 # 起因：用户的 ~/.claude/skills/ 里常有同名技能——自己的、或别的工具建的
 # junction（指向别处另一套 docx/pdf/xlsx/pptx）。工程师说「内置的技能要优先」，
@@ -158,17 +158,16 @@ DOC_GROUP = "doc"     # res_boot.MANIFEST 里文档工具的分组标记
 def skills_src_dir():
     """内置技能的源目录（入库的 skills/；打包后在 _internal\\skills）。
 
-    2026-12-02 阶段 1：基址收敛到 app_state.SKILLS_DIR（与 server 的
-    VENDOR_DIR 同口径）。共享脚本（_shared/）只放在这里，不同步进用户的
-    技能目录。"""
+    基址真源在 app_state.SKILLS_DIR（与 server 的 VENDOR_DIR 同口径）。
+    共享脚本（_shared/）只放在这里，不同步进用户的技能目录。"""
     return _st.SKILLS_DIR
 
 
 def docenv_dir():
     """文档运行时目录。打包后在 _internal\\docenv，升级时随 backend 整体替换。
 
-    不能放到 data\\ 下面（用户数据升级时保留，运行时要被替换）。
-    2026-12-02 阶段 1：收敛到 app_state.DOCENV_DIR。"""
+    不能放到 data\\ 下面（用户数据升级时保留，运行时要被替换）；
+    路径唯一真源在 app_state.DOCENV_DIR。"""
     return _st.DOCENV_DIR
 
 
@@ -206,13 +205,13 @@ def node_libs_ready():
 
 def docenv_ready():
     """docenv 做好了没有。以专用入口、Python 库目录、三个 Node 库都在为准——
-    目录建了一半不能对外宣称可用，否则技能一跑就报缺模块（2026-11-30 自审
-    R-8：原来只看一个 exe 和一个空目录）。
+    目录建了一半不能对外宣称可用，否则技能一跑就报缺模块
+    （只看一个 exe 和一个空目录是不够的）。
 
     入口目录里混进了裸 Python 入口（旧版制作脚本留下的）也算没做好：path_dirs 会把
     整个目录挡在 AI 会话的 PATH 外，技能脚本找不到 fc-python。与运行时探针
-    （res_boot.probe_docenv）同一判据（2026-12-01 对抗审：探针判了过期，这里没跟上，
-    技能仍被告知运行时在）。"""
+    （res_boot.probe_docenv）同一判据（两边判据不同步的话，探针判了过期
+    这里没跟上，技能仍被告知运行时在）。"""
     p = tool_paths()
     return (os.path.isfile(p["fc_python"])
             and not _bare_python_in(os.path.dirname(p["fc_python"]))
@@ -223,7 +222,7 @@ def docenv_ready():
 def node_runtime():
     """PATH 上的 node 可执行文件；没有返回空串。
 
-    Node 运行时不随 docenv（用户裁定 2026-11-30）：三个渲染脚本和 docx-js /
+    Node 运行时不随 docenv（用户裁定）：三个渲染脚本和 docx-js /
     pptxgenjs 都靠系统 PATH 上的 node。缺了要如实报，并指向工具已有的
     Node 安装入口（设置 → 外部依赖安装）。"""
     try:
@@ -233,7 +232,7 @@ def node_runtime():
 
 
 def backend_url():
-    """后端自己的地址，给网页转 PDF 的脚本用（设计 6.7.6）。
+    """后端自己的地址，给网页转 PDF 的脚本用。
 
     取锚点 endpoint.json 的 url（每次启动都变，不能记忆）。读不到返回空串，
     调用方据此不设 FC_BACKEND_URL。"""
@@ -246,7 +245,7 @@ def backend_url():
 
 
 # ---------------------------------------------------------------------
-# worker → 主进程（2026-11-30 自审 R-0 / R-2）
+# worker → 主进程
 # ---------------------------------------------------------------------
 
 def in_worker():
@@ -314,7 +313,7 @@ def push_sync_status(status):
 
 
 # ---------------------------------------------------------------------
-# 文档面板的自动打开（2026-12-04 用户令：「边做边看」）
+# 文档面板的自动打开（用户令「边做边看」）
 # ---------------------------------------------------------------------
 # 用户原话：「只要是在工具内生成任何相关文档，必须侧边栏打开，给用户看！……不可能让
 # 用户每次手动开吧？」提示词管不住这件事——系统提示与内置技能都写了，AI 做一份 18 页
@@ -337,9 +336,9 @@ PANEL_UNRENDERED = frozenset(("doc", "xls", "csv", "ppt"))
 #   · 纯文本类 txt / json（KIND_TEXT）——面板能显示，但一律不自动打开。它们是过程副产物
 #     最多的两种类型：装一次依赖就落一个 package-lock.json，在工具自己的仓库里开会话时
 #     工具每回合都在写 data\ 下的状态 json；AI 回复里顺带提一句配置文件也算「点名」。
-#     2026-12-04 加文本类进面板时定的是「只认 AI 点名的」（目录扫描不认），实际用下来
-#     误报还是太多（用户令 2026-12-06：「json 和 txt 不要打开了，太容易误报，没用的 json
-#     也被打开了。md 还是要的，这个有用」）。md（KIND_MD）不在这一类里，照常自动打开。
+#     txt / json 一律不自动打开（用户令「json 和 txt 不要打开了，太容易误报，
+#     没用的 json 也被打开了。md 还是要的，这个有用」）。md（KIND_MD）不在
+#     这一类里，照常自动打开。
 # 这一组**只管自动打开**（文档监视拿它抽路径、扫目录）；面板显示不显示一种类型另说——
 # 面板能显示而这里不认的，AI 要给人看就自己调 open_document。
 # 从底表按 kind 派生，不手写扩展名：往后把别的扩展名归进纯文本这一类，它自动就不自动
@@ -357,7 +356,7 @@ def open_in_panel(path, sid, timeout=None):
     主进程。``sid`` 是发起它的会话：随打开请求一路带到前端（doc_open 帧的 ``sid``），
     不是当前显示的会话时前端只把这份文档记到那个会话名下、不动当前面板——后台会话、
     机器人会话落的文件不顶掉用户正看着的这一页。两条分流都要带上它：单进程形态下
-    所有会话都在本进程里，漏了它就没有任何分流（2026-12-04 对抗审计）。
+    所有会话都在本进程里，漏了它就没有任何分流。
 
     返回 (打开没有, 说明)。说明非空的一种：主进程判定面板里已经是这一份且没变、没有
     推打开请求（``shown``）——调用方据实记日志，别记成「打开了」。打不开只返回 False
@@ -413,15 +412,15 @@ def _http_detail(e):
 # ---------------------------------------------------------------------
 
 # 不许经 PATH 进入 AI 会话的裸 Python 入口。用户裁定「入口只留 fc-python.exe」
-# 就是为了不劫持 AI 会话里的裸 `python`（a712）。
+# 就是为了不劫持 AI 会话里的裸 `python`。
 _BARE_PYTHON = ("python.exe", "python3.exe", "pythonw.exe")
 
 
 def _bare_python_in(d):
     """目录里有没有裸 Python 入口（文件，或同名的目录）；有就返回名字。
-    判据与发布守卫（build.py 用 exists）、制作脚本的自检一致——2026-12-01 对抗审：
-    原来按 listdir 的文件名匹配，目录叫 python.exe 时这里判「有」、那边判「无」，
-    设置页永远说过期而打包那边永远放行。"""
+    判据与发布守卫（build.py 用 exists）、制作脚本的自检一致——按 listdir 的
+    文件名匹配的话，目录叫 python.exe 时这里判「有」、那边判「无」，设置页
+    永远说过期而打包那边永远放行。"""
     for n in _BARE_PYTHON:
         if os.path.lexists(os.path.join(d, n)):
             return n
@@ -429,12 +428,12 @@ def _bare_python_in(d):
 
 
 def path_dirs():
-    """要前置到 AI 子进程 PATH 的工具目录（设计 6.8.3）。
+    """要前置到 AI 子进程 PATH 的工具目录。
 
-    **LibreOffice 的 program 目录故意不进**（2026-11-30 工具内 AI 实测）：
+    **LibreOffice 的 program 目录故意不进**（实测）：
     那个目录里有 28 个 exe，除了 soffice 还自带一个 `python.exe`（LibreOffice
     自己的 Python 3.13）。把它整个前置到 PATH，AI 会话里裸 `python` 就被劫持
-    过去——a712「入口只留 fc-python.exe」的裁定被这一步绕开了。技能调受管的
+    过去——「入口只留 fc-python.exe」的裁定被这一步绕开了。技能调受管的
     LibreOffice 全走 `FC_LIBREOFFICE` 给的绝对路径（`skills/_shared/
     fc_libreoffice.py`），PATH 上有它没有收益；系统版本的兜底查找反而更干净
     （不再把资源包里那份误认成系统装的）。
@@ -455,7 +454,7 @@ def path_dirs():
 
 
 def build_env(token=None, backend=None, base_env=None):
-    """返回要合并进 AI 会话子进程环境的字典（设计 6.8.3）。
+    """返回要合并进 AI 会话子进程环境的字典。
 
     base_env 只用来取原有的 PATH / NODE_PATH，默认取本进程的。
     目录不存在时对应的条目不加进 PATH；docenv 没做好时不设 FC_DOC_ENV，
@@ -467,7 +466,7 @@ def build_env(token=None, backend=None, base_env=None):
     pre = path_dirs()
     out = {}
     if pre:
-        # 原来的 PATH 为空时不要在尾巴上多留一个分隔符（自审 R-P3）
+        # PATH 为空时不要在尾巴上多留一个分隔符
         old_path = (base.get("PATH") or "").strip()
         out["PATH"] = os.pathsep.join(pre + ([old_path] if old_path else []))
     # 工具目录里的运行时（随安装包自带的 Node、首启自动装进来的 Git / Claude CLI）：
@@ -509,7 +508,7 @@ def build_env(token=None, backend=None, base_env=None):
             except Exception as e:      # 顺带的修复坏了，不能拖垮会话的环境注入
                 log.warning("补放 LibreOffice 自带的运行库没做成：%s", e)
         # soffice.exe 是 GUI 子系统程序，输出经管道不一定拿得到，也可能不等转换
-        # 结束就返回；soffice.com 才是控制台入口。装了资源包就有它（自审 E-1）
+        # 结束就返回；soffice.com 才是控制台入口。装了资源包就有它
         com = os.path.join(os.path.dirname(p["libreoffice"]), "soffice.com")
         out["FC_LIBREOFFICE"] = com if os.path.isfile(com) else p["libreoffice"]
     url = backend if backend is not None else backend_url()
@@ -593,8 +592,8 @@ def _sha_file(p):
 
 def _is_bytecode(rel):
     """Python 导入模块时写在源文件旁边的字节码缓存。它不是技能的内容：
-    技能脚本被 AI 当库导入一次就会生成（2026-11-30 自审 R-1：原来把它算进
-    内容，内置技能用过一次就被判成「用户改过」，从此永不更新）。"""
+    技能脚本被 AI 当库导入一次就会生成；算进指纹的话，它被清掉后指纹就变，
+    内置技能用过一次就被判成「用户改过」，从此永不更新。"""
     return "/__pycache__/" in "/" + rel or rel.endswith(".pyc")
 
 
@@ -664,18 +663,18 @@ def _user_changed(dst, marker):
 def _rewrite_skill_name(root, new_name):
     """把 root/SKILL.md 的 frontmatter `name:` 改成 new_name，返回新内容的 sha256。
 
-    Claude Code **同时按目录名和 frontmatter 的 name 注册技能**（2026-12-01 实测：
+    Claude Code **同时按目录名和 frontmatter 的 name 注册技能**（实测：
     目录 zzz-probe、name=docx-viewer 时，两个名字都能被发现）。所以内置技能装成
     fc-docx 时，SKILL.md 的 name 也要改成 fc-docx，否则 AI 会话里会留一个旧的
     `docx` 名字指向内置版，和用户自己的 docx 撞名，反而不「优先」。
 
     没找到 name 行（或 SKILL.md 不存在）就原样不动，返回 None——调用方据此
     决定 files 摘要里这一项要不要换。这种情况下落点的逻辑名还是旧的（与用户的
-    同名技能撞名），不能悄悄过去：打一条警告（对抗审：原来一声不出）。"""
+    同名技能撞名），不能悄悄过去：打一条警告。"""
     p = os.path.join(root, "SKILL.md")
     try:
         # 不做换行规范化（newline=""）：落点文件是源文件的拷贝，这里只改一行，别把
-        # CRLF 文件整个改写成 LF（对抗审：原来文本模式读进来就已经是 LF 了）
+        # CRLF 文件整个改写成 LF（文本模式读进来就已经是 LF）
         with open(p, encoding="utf-8", newline="") as f:
             txt = f.read()
     except OSError as e:
@@ -714,7 +713,7 @@ def _install_tree(src, dst, marker_obj, files=None, frontmatter_name=None):
 
     旧目录先改名备份；换不上就把旧的搬回去。参照 skills_repo._install_locked。
     给了 files（源目录的逐文件摘要）时，换完再复核一遍：刚写进去的文件少了
-    就撤回这次替换（2026-11-30 自审 R-7——文件被杀毒软件隔离时，原来的做法
+    就撤回这次替换（文件被杀毒软件隔离时，硬写入的做法
     是照记成功，下一次同步发现少文件就判成「用户改过」，从此不再修复）。
 
     frontmatter_name：非空时把落点 SKILL.md 的 frontmatter `name` 改成它
@@ -741,7 +740,7 @@ def _install_tree(src, dst, marker_obj, files=None, frontmatter_name=None):
                 # files/marker.files 都改成**落点实际内容**（改写后的），供
                 # _user_changed 复核对得上；但 marker.src_hash 保留**源摘要**，
                 # sync 循环据此判「源有没有更新」。两者分开，否则改写后永远不等，
-                # 每次同步都当成源变了重装一遍（2026-12-01 实测）。
+                # 每次同步都当成源变了重装一遍。
                 files = dict(files)
                 files["SKILL.md"] = new_sha
                 if isinstance(marker_obj, dict):
@@ -779,7 +778,7 @@ def _install_tree(src, dst, marker_obj, files=None, frontmatter_name=None):
             placed = False
         if old and os.path.isdir(old) and not os.path.isdir(dst):
             try:
-                _replace_retry(old, dst)       # 与正向换名同样带回滚重试（自审 R-6）
+                _replace_retry(old, dst)       # 与正向换名同样带回滚重试
             except Exception:
                 # 搬不回去：旧的留在 .fc-old-* 里当取证，**不能删**。把位置说出来
                 raise RuntimeError("%s: %s（换不上新的，旧的留在 %s，可手动找回）"
@@ -793,7 +792,7 @@ def _install_tree(src, dst, marker_obj, files=None, frontmatter_name=None):
 
 
 def sweep_leftovers(target):
-    """清掉上次同步被中断留下的目录（2026-11-30 自审 R-6）。
+    """清掉上次同步被中断留下的目录。
 
     只认直接在落点之下、名字是「内置技能名 + .fc-tmp-…」或「… + .fc-old-…」
     的普通目录：
@@ -807,9 +806,9 @@ def sweep_leftovers(target):
         return removed
     for name in BUILTIN_SKILLS:
         iname = install_name(name)
-        # 改名之前留下的残留用的是无前缀的名字（docx.fc-old-…）：一起清。对抗审：原来
-        # 只认带前缀的，上一版中断留下的目录从此没人管，还会被技能仓库页列成一个
-        # 叫「docx.fc-old-1234」的技能。「正式位置」一律看带前缀的新落点
+        # 改名之前留下的残留用的是无前缀的名字（docx.fc-old-…）：一起清
+        #（只认带前缀的话，上一版中断留下的目录从此没人管，还会被技能仓库页
+        # 列成一个叫「docx.fc-old-1234」的技能）。「正式位置」一律看带前缀的新落点
         for prefix in sorted({iname, name}):
             for kind in (".fc-tmp-", ".fc-old-"):
                 for entry in names:
@@ -844,11 +843,11 @@ def _ours_unmodified(d, name):
 def _adopt_old_slot(name, iname, target, res):
     """升级迁移：把改名之前装在无前缀名字下的内置技能认领到带前缀的落点。
 
-    2026-12-01 内置技能改成带 fc- 前缀落位（见 install_name）。在那之前本工具把它们装在
+    内置技能带 fc- 前缀落位（见 install_name）之前的旧落点。在那之前本工具把它们装在
     docx、pdf… 这样的名字下——那些目录带着本工具的标记，是本工具装的，不是用户的。
     改名之后同步只看新落点，旧目录从此不再更新，成了孤儿：AI 会话里同时有旧的 docx
     和新的 fc-docx，旧的还是过时内容；用户之前对它点的「禁用」（<名字>.disabled）也
-    不再被认出来（对抗审）。这里在安装新落点**之前**先处理旧目录，只动本工具装的、
+    也不会被认出来。这里在安装新落点**之前**先处理旧目录，只动本工具装的、
     没被用户改过的：
       · 新落点还没有  → 旧目录（或它的 .disabled）改名成新落点，随后照常同步：内容
         旧就更新，是 .disabled 就保持禁用。记 adopted
@@ -888,7 +887,7 @@ def _adopt_old_slot(name, iname, target, res):
 
 
 def sync_skills(target_root=None, src_root=None):
-    """把内置技能同步到 AI 能发现的位置（设计 6.11.4）。
+    """把内置技能同步到 AI 能发现的位置。
 
     每个技能单独走一遍，目标目录的五种情况：
       不存在                                同步
@@ -909,7 +908,7 @@ def sync_skills(target_root=None, src_root=None):
 
     进程内加锁，并做短路：源目录没变过、上一次又成功过，就不再同步。
     短路之前先看一眼上次写出去的目录还在不在——用户删掉某个技能目录之后，
-    同一个进程里再同步要把它补回来（2026-11-30 自审 R-4：原来只看源摘要，
+    同一个进程里再同步要把它补回来（只看源摘要的话，
     删了要等 worker 重启才重建）。
     """
     src = os.path.abspath(src_root or skills_src_dir())
@@ -954,7 +953,7 @@ def sync_skills(target_root=None, src_root=None):
             dst = _safe_skill_dir(iname, target)
             if not dst:
                 # 落点解析到了技能根之外。若那是因为落点上有个**悬空**的连接点
-                # （指向的位置早已不存在，2026-11-30 用户机器实锤：四个内置技能
+                # （指向的位置早已不存在，用户机器实锤过：四个内置技能
                 # 被这种链接卡住、同步不出去），摘掉链接本身再按「不存在」重装。
                 # 只对干净的技能名动手；链接的目标还在的，_drop_dangling_link 不碰
                 _sr = _skills_repo()     # 直接 import，不走能力表——见 _skills_repo 上方
@@ -1035,7 +1034,7 @@ def sync_status():
 
     各列表里的名字是**源名**（docx）；names 给出它在用户技能目录里的落点名
     （fc-docx）——对 AI 和用户说话要用落点名，那是他们在技能列表里看得到的名字
-    （对抗审：原来状态文案说「内置技能 docx 被本地修改」，AI 去 ~/.claude/skills/
+    （状态文案如果说「内置技能 docx 被本地修改」，AI 去 ~/.claude/skills/
     找 docx，找到的是用户自己的那份）。"""
     with _LOCK:
         d = dict(_STATUS)

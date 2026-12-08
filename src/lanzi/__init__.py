@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""Lanzi 专栏后端包（a672）。
+﻿# -*- coding: utf-8 -*-
+"""Lanzi 专栏后端包。
 
 把「Lanzi 网关相关的一切」集中到这里，代理模块只留纯转发职责：
 
@@ -14,7 +14,7 @@
 生效判据（用户定调）：认**上游 host** 不认 base_url——代理会改 base_url，
 但上游不会改。见 api.is_lanz_upstream()。
 
-本文件只放说明（2026-12-02 接入积木框架）：registry.discover 在每个进程里
+本文件只放说明：registry.discover 在每个进程里
 import 本包的 plugin.py 前会先执行这里。域外可导入的公开子模块清单见
 src/lanzi/plugin.py 的 EXPORTS。
 """

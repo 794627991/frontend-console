@@ -6,9 +6,8 @@
   · export_session_transcript —— harness 会话导出干净的对话行；
   · list_skills —— harness 的技能列表（harness/routes.py）与技能仓库（skills_repo）。
 
-这个模块原来还有一整套「会话列表」解析（标题 / 摘要 / 首尾两窗读取 / 最后一条
-用户消息 / 备注等），只给终端助手的「Claude」页签用。2026-12-01 用户令，那一页
-连同 CLI 终端一起退役，那一簇随之删掉。
+终端助手「Claude」页签专用的一整套「会话列表」解析（标题 / 摘要 / 首尾两窗
+读取 / 最后一条用户消息 / 备注等）已随那一页连同 CLI 终端一起退役删掉（用户令）。
 """
 import os, re, json, glob
 
@@ -29,7 +28,6 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # 导出是一次性全量，后端只管把 jsonl 转成尽量小的行数组。行格式：{role, text}
 #   role: user / assistant / tool（工具调用一行摘要）/ system（compact 等）
 # 文本保留换行（代码块可读），超长块截断到 4000 字符。
-# （原来是 CLI 终端「滚轮回看覆盖层」的数据源；2026-12-01 那套退役。）
 
 def _export_text_of(o):
     """行级文本提取（user/assistant 通用）：content 字符串或 text 块列表。
@@ -89,7 +87,7 @@ def export_session_transcript(session_id):
         return None, None
     cwd = None
     lines = []
-    # a238 P3-7（第5轮A3）：护栏——数百 MB 的超长会话转写在单请求内全量
+    # 护栏——数百 MB 的超长会话转写在单请求内全量
     # IO+解析+jsonify 会阻塞 werkzeug 线程数十秒（内存≈文件 2-3 倍）。
     # 双上限：读满 50MB 或 20 万行即停，头部加截断标记行
     _MAX_BYTES, _MAX_LINES = 50 * 1024 * 1024, 200000
@@ -189,7 +187,7 @@ def _add_skill(md_path, source, out, seen):
             nm = re.search(r"^name:\s*(.+)$", fm, re.M)
             if nm:
                 name = nm.group(1).strip()
-            # v3.5.310：块标量（description: | 多行折叠）走共享解析——单行正
+            # 块标量（description: | 多行折叠）走共享解析——单行正
             # 则只会抓到「|」一个字符（HikLink-claw-cli 实锤）
             from src.harness.skills_repo import _fm_desc
             desc = _fm_desc(fm)

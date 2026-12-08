@@ -2,7 +2,7 @@
 """claude 可执行文件的查找与几项共享能力。
 
 这个模块原来还是「内嵌终端跑真实 claude CLI」的连接类所在（ClaudeConnection，
-pywinpty/ConPTY）。2026-12-01 用户令，那种打开方式整个退役，连接类与它专用的
+pywinpty/ConPTY）。用户令把那种打开方式整个退役，连接类与它专用的
 后台会话探测一起删掉。留下的几样都被别处依赖，不能动：
   · _resolve_claude_exe / ClaudeNotFoundError / _exe_cache —— 资源探测（res_boot）、
     安装（res_install）、顶栏悬浮版本（/api/claude/version）与 harness 会话启动都用；
@@ -159,7 +159,7 @@ def _trust_workspace(cwd):
             if not ent.get("hasTrustDialogAccepted"):
                 ent["hasTrustDialogAccepted"] = True
                 # tmp 名带 pid / tid：主进程的启动自注册也写 ~/.claude.json，
-                # 固定名会互相踩（同 claude_default._write_settings 的 P1-7）
+                # 固定名会互相踩（同 claude_default._write_settings）
                 tmp = "%s.%d.%d.tmp" % (path, os.getpid(), get_ident())
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(d, f, ensure_ascii=False)

@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""Lanzi 对外门面（a672）。
+﻿# -*- coding: utf-8 -*-
+"""Lanzi 对外门面。
 
 proxy.py / server.py / tray.py 只从这里取东西，不直接碰内部模块。这样
 内部怎么拆都不影响外部调用方。
@@ -52,7 +52,7 @@ def _emit(kind, payload):
             st["login"] = {"state": "error", "user": None,
                            "msg": str(payload or "登录失败")}
         elif kind == "login_locked":
-            # a454：SSO 锁定 → 已停登（不再自动重试，避免续期锁定）
+            # SSO 锁定 → 已停登（不再自动重试，避免续期锁定）
             st["login"] = {"state": "locked", "user": None,
                            "msg": str(payload or "账号已被 SSO 锁定，已停止自动登录"),
                            "auto_paused": True}
@@ -197,10 +197,9 @@ def shutdown():
 def get_model_loads():
     """模型实时负载。返回 (列表, 错误串)。
 
-    a446（严重回归修复）：**只读缓存，绝不自己登录**。原实现会 new
-    LanzClient 并 login()，与 worker 的会话同时存在于同一 SSO 账号下——
-    两个会话互相踢，worker 刚登好就被踢回登录页（用户实锤「一直登录失败」）。
-    现在负载统一由 worker 在它自己的 client 上顺带拉。
+    **只读缓存，绝不自己登录**：另起 client 登录的话与 worker 的会话同时
+    存在于同一 SSO 账号下——两个会话互相踢，worker 刚登好就被踢回登录页
+    （用户实锤「一直登录失败」）。负载统一由 worker 在它自己的 client 上顺带拉。
     """
     loads, err, _ts = state.get_loads()
     return loads, err

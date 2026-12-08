@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """识图 MCP server（harness 会话内，stdio）——本地兜底通道 analyze_image。
 
-架构（v2.28.5 双通道定案）：识图主通道是 BigModel 网关在服务端注入的
+架构（双通道定案）：识图主通道是 BigModel 网关在服务端注入的
 mcp__4_5v_mcp__analyze_image（同名本地工具会被网关遮蔽成影子——实测 log
 零记录、零 tool_use）；但它依赖模型逐字复制长签名 CDN 链接，抄坏/截断/
 过期即 400/1210，且服务端黑盒不可观测不可配置。
@@ -14,7 +14,7 @@ vision_mcp.log 诊断日志。
 
 链路：模型传图片（本地路径 / http(s) 链接 / data: URL 均可）→ 本进程
 取图转 base64 → 调 Anthropic 兼容 /v1/messages，模型按识图配置解析
-（v3.5.19：面板直选多模态模型，端点映射已退役；[1M] 后缀自动降级
+（面板直选多模态模型，端点映射已退役；[1M] 后缀自动降级
 裸名）→ 结论作为工具返回值交回主会话。
 
 端点与密钥解析顺序：env（HARNESS_VISION_BASE_URL/HARNESS_VISION_KEY）→
@@ -41,13 +41,13 @@ DIRECT_FALLBACK = "https://open.bigmodel.cn/api/anthropic"
 from src import app_state as _st
 CONFIG_FILE = _st.CONFIG_FILE
 _VISION_CFG_KEY = "harness_vision"
-# v2.28.8 恢复默认 glm-5.3-flash（用户定调）：此前会话 AI 误把 [1M] 变体的
-# 1211 当成 flash 不存在（实为窗口后缀不被网关认，v2.28.6 裸名优先已修）。
-# flash 在 bigmodel 一直存在且可用；偶发空回复由 v2.28.7 同模型重试兜住。
-# 若嫌 flash 不稳，实测 glm-4.5v 更稳（识图配置/端点映射可覆盖，不必改这里）。
+# 默认 glm-5.3-flash（用户定调）：flash 在 bigmodel 一直存在且可用；
+# [1M] 变体的 1211 是窗口后缀不被网关认、不是模型不存在（裸名优先已绕），
+# 偶发空回复由同模型重试兜住。若嫌 flash 不稳，实测 glm-4.5v 更稳
+# （识图配置可覆盖，不必改这里）。
 DEFAULT_MODEL = "glm-5.3-flash"
 
-# 诊断日志（v2.28.4）：无头进程静默失败难排查（用户实锤两次 HTTP 400 无从
+# 诊断日志：无头进程静默失败难排查（用户实锤两次 HTTP 400 无从
 # 定位入参）——每次调用记 imageSource/端点/模型/结果/耗时，超 512K 截半
 LOG_FILE = os.path.join(_st.STATE_DIR, "vision_mcp.log")
 
@@ -74,16 +74,15 @@ def _src_brief(s):
 
 _DL_TIMEOUT = 25          # 图片下载超时（秒）
 _DL_MAX = 15 * 1024 * 1024  # 图片大小上限（15MB，超限直接报错不硬扛）
-# v3.5.141：120→300。识图常态已拉到 90~105s（近 3 日日志 8 发中 4 发 >90s），
-# 120s 余量仅剩 15~30s，上游一抖即断（10-12 实锤：同图首发 120s 超时、25s
-# 后重发 94.8s 成功）；上游故障周期实测 156~186s，300s 兜住慢图不被本地先杀
+# 识图常态已拉到 90~105s（日志实测 8 发中 4 发 >90s），120s 余量太小、
+# 上游一抖即断；上游故障周期实测 156~186s，300s 兜住慢图不被本地先杀
 _API_TIMEOUT = 300        # 视觉模型响应超时（秒）
 # 图片 CDN 下载用浏览器 UA（防盗链拒绝非浏览器请求）
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
-# v3.5.98 识图 API 请求专用 UA：内网 lanz 网关按 UA 白名单放行 Anthropic
+# 识图 API 请求专用 UA：网关按 UA 白名单放行 Anthropic
 # 协议（仅 claude-cli/*，Chrome/anthropic-sdk UA 一律 403 "Anthropic protocol
-# is restricted"——内网实测）；智谱 /api/anthropic 本就是 Claude Code 客户端
+# is restricted"——实测）；智谱 /api/anthropic 本就是 Claude Code 客户端
 # 端点、天然放行 claude-cli UA——两边交集，两方案全兼容。Chrome UA 仅保留
 # 给图片下载（CDN 防盗链认浏览器）。
 _API_UA = "claude-cli/2.0.0 (external, cli)"
@@ -136,12 +135,11 @@ def load_vision_cfg():
         return {}
 
 
-# v3.5.19：normalize_model_map（端点映射归一化）随 model_map 退役删除——
 # 识图模型由用户在面板直接选（resolve_model: env > 配置 model > 默认）
 
 
 def _session_source():
-    """这个识图请求所属会话的「同源」（多方案并存，用户令 2026-12-06）：会话选的模型
+    """这个识图请求所属会话的「同源」（多方案并存，用户令）：会话选的模型
     属于哪个方案，识图就用那一家的端点、密钥与识图模型。
 
     识图 server 是按会话拉起的独立进程（askmcp._ask_mcp_cfg_path 经 HARNESS_SID 告诉
@@ -178,16 +176,14 @@ def _session_source():
         # 这一家没有识图模型（手动填的方案没配、模板里也没有）：整组返回空，沿用默认
         # 方案那条链（配置 → settings 同源）。只给端点与密钥、模型空着的话，调用方会拿
         # 默认方案的识图模型名去打这一家的端点——必是「模型不存在」
-        # （对抗审计 2026-12-06 SES-P2）
         return "", "", ""
     return base, key, _lc.bare(model)
 
 
 def resolve_model(base_url, cfg=None):
-    """解析识图模型（v3.5.19 用户拍板「去除端点映射，完全由用户选择」）：
+    """解析识图模型（用户拍板「去除端点映射，完全由用户选择」）：
     env 覆盖 → 端点取自会话所属方案时用那一家的识图模型 → 配置 model（识图面板主
-    选择框，用户直接选多模态模型）→ 默认。端点映射（model_map）已退役——多方案场景
-    在面板重选即可。"""
+    选择框，用户直接选多模态模型）→ 默认。多方案场景在面板重选即可。"""
     env = (os.environ.get("HARNESS_VISION_MODEL") or "").strip()
     if env:
         return env
@@ -196,7 +192,7 @@ def resolve_model(base_url, cfg=None):
     try:
         _b, _k, _sm = _session_source()
     except Exception:
-        _b = _k = _sm = ""       # 原先是 `_b = _sm = "", ""`：_b 拿到的是个元组（恒为真）
+        _b = _k = _sm = ""
     if _b and _sm and base_url \
             and str(base_url).rstrip("/") == _b.rstrip("/"):
         return _sm        # 端点是那一家的：配置里默认方案的模型名在这边不存在
@@ -215,14 +211,13 @@ def resolve_prompt(cfg=None):
 
 
 def _endpoints():
-    """候选 (base_url, key) 列表。v3.5.87（用户拍板「无论如何也不应该是
-    智谱兜底」）：**单端点**——配置是什么就只打什么，撤「主端点连不上
-    追加智谱直连」的兜底追加（网关机器主端点失败后必再打一次智谱=必炸，
-    还把真因从报错里挤掉；识图 MCP 本身就是兜底工具，必须忠实走用户
-    配置）。解析链：env > 识图配置节（base_url/api_key，面板「识图配置」
-    可填）> ~/.claude/settings.json 同源（与主会话完全一致——主会话能用
-    的网关这里就能用）> 全空时的默认值（仅「零配置」机器的缺省，不是
-    对用户配置的覆盖）"""
+    """候选 (base_url, key) 列表。**单端点**（用户拍板「无论如何也不应该是
+    智谱兜底」）——配置是什么就只打什么：主端点连不上再追加智谱直连的话，
+    网关机器主端点失败后必再打一次智谱=必炸，还把真因从报错里挤掉；识图
+    MCP 本身就是兜底工具，必须忠实走用户配置。解析链：env > 识图配置节
+    （base_url/api_key，面板「识图配置」可填）> ~/.claude/settings.json
+    同源（与主会话完全一致——主会话能用的网关这里就能用）> 全空时的默认值
+    （仅「零配置」机器的缺省，不是对用户配置的覆盖）"""
     cfg = load_vision_cfg()
     c_base = str(cfg.get("base_url") or "").strip()
     c_key = str(cfg.get("api_key") or "").strip()
@@ -267,8 +262,8 @@ def _load_image(source):
         try:
             head, b64 = source.split(",", 1)
             mt = head[5:].split(";")[0] or "image/png"
-            # v2.28.3：非 image/* 的 data: URL 提前拒绝——放过去只会在
-            # API 侧得到一个费解的 400（审计项）
+            # 非 image/* 的 data: URL 提前拒绝——放过去只会在
+            # API 侧得到一个费解的 400
             if not mt.lower().startswith("image/"):
                 return None, "data: URL 媒体类型不是图片：%s" % mt
             return base64.b64decode(b64), mt
@@ -281,8 +276,8 @@ def _load_image(source):
                 data = f.read(_DL_MAX + 1)
             if len(data) > _DL_MAX:
                 return None, "图片超过 15MB 上限"
-            # v2.28.3：魔数校验本地文件——非图片明确拒绝（原实现兜
-            # "image/png" 把任意文件送进 API，只换来费解的 400）；BMP 同拒
+            # 魔数校验本地文件——非图片明确拒绝（不校验的话任意文件被兜
+            # "image/png" 送进 API，只换来费解的 400）；BMP 同拒
             mt = _sniff_media_type(data)
             if mt == "image/bmp":
                 return None, "暂不支持 BMP 图片（请用 PNG/JPEG/GIF/WebP）"
@@ -303,8 +298,8 @@ def _load_image(source):
     if len(data) > _DL_MAX:
         return None, "图片超过 15MB 上限"
     # 内容不是图片（CDN 401 的 XML 错误页就是这形态）→ 明确告知，别让模型
-    # 误以为服务故障瞎重试（旧 1210 的本地版语义）。BMP 同拒——视觉 API
-    # 只收 jpeg/png/gif/webp，放过去只是换个地方 400（v2.28.3 审计项）
+    # 误以为服务故障瞎重试。BMP 同拒——视觉 API
+    # 只收 jpeg/png/gif/webp，放过去只是换个地方 400
     mt = ct if ct.startswith("image/") else _sniff_media_type(data)
     if mt == "image/bmp":
         return None, "暂不支持 BMP 图片（请用 PNG/JPEG/GIF/WebP）"
@@ -315,7 +310,7 @@ def _load_image(source):
 
 
 def _model_variants(m):
-    """API 请求模型名变体（裸名优先，v2.28.6）：[1M] 类窗口后缀是 CLI/
+    """API 请求模型名变体（裸名优先）：[1M] 类窗口后缀是 CLI/
     settings 层的上下文窗口选择器，网关 /v1/messages 不认——实测带后缀
     400、claude CLI 自己也报 unrecognized_model 后改发别名。识图请求上下文
     极小、窗口无意义，一律先发去后缀的裸名（配置带不带 [1M] 都正常）；
@@ -329,8 +324,7 @@ def _model_variants(m):
 
 def _model_name_err(info):
     """错误是否为「模型名不存在/非法」类。对变体重试：这类换名字可能救；
-    对最终报错：是噪音——v2.28.7 实测教训：[1M] 变体的 1211 把真因
-    （flash 偶发空回复）遮住了。"""
+    对最终报错：是噪音——[1M] 变体的 1211 会把真因（flash 偶发空回复）遮住。"""
     s = info or ""
     lo = s.lower()
     return ("模型不存在" in s) or ("1211" in s) or (
@@ -339,22 +333,21 @@ def _model_name_err(info):
 
 
 def _call_vision(b64, media_type, prompt):
-    """调 Anthropic 兼容 /v1/messages 做识图。v2.28.7 韧性策略（按实测
-    失败模式设计）：
+    """调 Anthropic 兼容 /v1/messages 做识图。韧性策略（按实测失败模式设计）：
     - 模型裸名优先（[1M] 后缀 API 不认）；后缀变体仅在「模型名错误」时
       才值得试，其余失败换变体纯属浪费还制造报错噪音；
     - 200 空正文是网关对部分模型的偶发行为（实测 flash 时空时有不空，
     同图同参直连复测即正常）——同模型补发一次再降级，不当场判死；
-    - 主端点连不上**就报错**（v3.5.87 撤直连兜底——单端点忠实走用户配置，
-      网关机器不再被甩去智谱白炸一趟）；
+    - 主端点连不上**就报错**（单端点忠实走用户配置，网关机器不再被甩去
+      智谱白炸一趟）；
     - 最终报错优先非模型名错误，不让变体噪音遮真因。"""
     cfg = load_vision_cfg()
     sys_prompt = resolve_prompt(cfg)
     last_err = None
     real_err = None        # 第一个非模型名错误（最终报错的优先来源）
-    ep_errs = []           # v3.5.86：按端点聚合错误——内网上多端点全连不上时，
-                           # 旧实现 last_err 逐次覆盖，报错只剩最后一个端点
-                           #（用户误以为「端点写死了」），真因（主端点失败）被遮
+    ep_errs = []           # 按端点聚合错误——多端点全连不上时 last_err 逐次
+                           # 覆盖的话，报错只剩最后一个端点（用户误以为
+                           # 「端点写死了」），真因（主端点失败）被遮
     for base, key in _endpoints():
         next_variant = True
         for model in _model_variants(resolve_model(base, cfg)):
@@ -398,10 +391,9 @@ def _post_vision(base, key, model, sys_prompt, b64, media_type, prompt):
     ("conn", err)（连接层失败，可换端点）。"""
     body = json.dumps({
         "model": model,
-        # v2.28.9：2048 会被网关的 thinking 全额吃掉（实测 stop=max_tokens、
-        # 块=[thinking]、正文为零——经代理的 flash 尤其饿）→ 8192 给正文留足
-        # v3.5.144：8192 也失守（10-12 实锤同图 stop=max_tokens 零正文，
-        # 32768 一次穿透 stop=end_turn）——flash thinking 单次可吃 >8K
+        # max_tokens：网关的 thinking 会全额吃掉小配额（实测 2048 与 8192
+        # 都失守——stop=max_tokens、正文为零，flash thinking 单次可吃 >8K），
+        # 32768 一次穿透 stop=end_turn，给正文留足
         "max_tokens": 32768,
         "system": sys_prompt,
         "messages": [{"role": "user", "content": [

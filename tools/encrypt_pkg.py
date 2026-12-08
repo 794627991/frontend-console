@@ -76,12 +76,12 @@ def encrypt_pkg(app_dir, project_root=None):
     manifest = os.path.join(internal, ".fcenc")
     if project_root is None:
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    # a635：原来只看 manifest 在不在。Cython 编译失败那轮 src/ 是空的，而
-    # manifest 可能由更早的成功轮次残留 → 重打时跳过外置，死包照发。
-    # 判据改看 pyd 实际在不在（version.pyd 是必备锚点；PyInstaller 产物
-    # 是有限集，先按全后缀扫一遍比钉死 cpXXX 稳）。
-    # 2026-12-02：version.py 搬进 src/core/ 子包——按非递归 listdir 只看顶层会
-    # 恒判「没有 pyd」，改成递归找（与 build.py 的发布守卫同口径）。
+    # 只看 manifest 在不够：Cython 编译失败那轮 src/ 是空的，而 manifest
+    # 可能由更早的成功轮次残留 → 重打时会跳过外置、死包照发。
+    # 判据看 pyd 实际在不在（version.pyd 是必备锚点；PyInstaller 产物
+    # 是有限集，先按全后缀扫一遍比钉死 cpXXX 稳）。version.py 在 src/core/
+    # 子包里——按非递归 listdir 只看顶层会恒判「没有 pyd」，必须递归找
+    #（与 build.py 的发布守卫同口径）。
     _src_dir = os.path.join(internal, "src")
     _has_pyd = os.path.isdir(_src_dir) and any(
         f.startswith("version.") and f.endswith(".pyd")

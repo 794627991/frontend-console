@@ -11,7 +11,7 @@
 // 没加，调用方 `shell.has('newThing')` 永远 false，功能静默缺席；壳桥多出的成员
 // 转调一个不存在的 preload 方法，同样是无声空转。这里用 AST 把两侧都读出来。
 //
-// 调用点（2026-12-03 对抗审计 D）：两侧对齐了，业务代码里 `shell.pwSiteListX()` 这种
+// 调用点：两侧对齐了，业务代码里 `shell.pwSiteListX()` 这种
 // 拼错的成员照样全绿——`shell.xxx` 无壳 / 无该方法时安全空转，拼错的名字在浏览器
 // 形态下返回 undefined、在壳里也一样，没有任何报错。所以把 web/js 下**从
 // core/shell.js import 了壳桥**的模块都过一遍 AST：`shell.X` 的 X 必须是壳桥成员，

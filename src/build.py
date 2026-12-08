@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""PyInstaller 打包脚本：前端控制台 → onedir 应用目录（v2.3.0 起）。
-源码整理后入口在 src/main.py，资源（web/、ico、vendor、spec）在项目根。
+"""PyInstaller 打包脚本：前端控制台 → onedir 应用目录。
+源码入口在 src/main.py，资源（web/、ico、vendor、spec）在项目根。
 产物 = dist/前端控制台/（exe + _internal/ 依赖），供 electron-builder 打成安装包。
 
-安装包是唯一发布物（2026-12-01 用户令：升级 zip 已退役，发布与在线升级都走安装包）。
+安装包是唯一发布物（用户令：升级 zip 已退役，发布与在线升级都走安装包）。
 发行版由环境变量 FC_EDITION 选（tools/editions.py 是唯一声明；不设 = 内部版，打包.bat
 选 3 = 对外发布版本 public：裁掉纯内网功能，输出到 dist/前端控制台_public，不出资源包、
 不进 releases）。用法：
@@ -13,11 +13,9 @@
                        dist/releases/（清单 + 说明），供同事端在线升级"""
 import os, re, sys, subprocess, shutil
 
-# v3.4.96：输出编码兜底——打包窗口的代码页是 936、打包_debug.bat 还设了
-# PYTHONIOENCODING=gbk，⚠/✓ 等字符在重定向（>file / CI）下 gbk 不可编码直接
-# UnicodeEncodeError 崩掉
-# 尾段（实测崩在 _publish 最后一行 ⚠ 提示；交互式控制台无恙故此前未现）。
-# replace：坏字符落 ? 不致命
+# 输出编码兜底：打包窗口的代码页是 936（打包_debug.bat 还设了
+# PYTHONIOENCODING=gbk），⚠/✓ 等字符在重定向（>file / CI）下 gbk 不可编码，
+# 直接 UnicodeEncodeError 崩掉尾段输出。errors=replace：坏字符落 ? 不致命
 for _s in (sys.stdout, sys.stderr):
     try:
         _s.reconfigure(errors="replace")
@@ -26,43 +24,39 @@ for _s in (sys.stdout, sys.stderr):
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 项目根
 if BASE not in sys.path:
-    sys.path.insert(0, BASE)   # v2.3.1：tools.encrypt_pkg 在项目根下（py src/build.py 时 path[0]=src/）
+    sys.path.insert(0, BASE)   # tools.* 在项目根下（py src/build.py 时 path[0]=src/）
 from tools import editions   # noqa: E402  发行版声明：裁哪些域、对外版守卫查什么
 APP_NAME = "前端控制台"
-# v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——独立目录、源码明文；
-# 不发布、不出离线资源包（调试包不进 releases 分发流），由 打包.bat 选 2 自己出安装包
+# HG_NO_ENCRYPT=1 = 调试包（打包.bat 选 2）——独立目录、源码明文；
+# 不发布、不出离线资源包（调试包不进 releases 分发流）
 DEBUG = os.environ.get("HG_NO_ENCRYPT") == "1"
 MAIN = os.path.join(BASE, "src", "main.py")
 ICON = os.path.join(BASE, "ico", "app.ico")
 
 def _test_identity():
-    """打包脚本自己的闸门（2026-11-30 用户令 D29）：测试身份下不自动制作任何东西。"""
+    """打包脚本自己的闸门（用户令）：测试身份下不自动制作任何东西。"""
     return bool(os.environ.get("FC_TEST_CHILD") or os.environ.get("FC_STATE_DIR"))
 
 
 def _ensure_docenv_for_packaging():
-    """打包前把文档运行时备好（2026-11-30 用户令 D29：调试机是一切资源的源头，
-    不允许「要手动跑脚本」）。安装包里的文档运行时就是工程里的 docenv/——原先
-    打包前什么都不查，工程里没有它时照样打出不带它的正式安装包。
+    """打包前把文档运行时备好（用户令：调试机是一切资源的源头，不允许
+    「要手动跑脚本」）。安装包里的文档运行时就是工程里的 docenv/——打包前
+    不查的话，工程里没有它时照样打出不带它的正式安装包。
 
     直接跑 tools/build_docenv.py（不带参数）：它自己会判断——没做过、制作输入变了
     （依赖清单、制作方式版本号）、或者做过但自检不过，就做一遍；都没变且自检通过
     就跳过。做完还不行就停——不出残缺的包。调试包同样走这里：它是安装包形态，
     装它的机器同样不该缺。测试身份下只跳过，不制作。
 
-    不先跑 --check 再决定（2026-12-01 评审更正）：--check 只跑探针、不比对制作输入，
-    过期但还能跑的旧运行时会被它放行——比如入口改名之前做的那份，随后被下面的发布
-    守卫拦下，提示「请重跑 tools/build_docenv.py」，正是 D29 要消灭的那种提示。
+    不先跑 --check 再决定：--check 只跑探针、不比对制作输入，过期但还能跑的
+    旧运行时会被它放行，随后被发布守卫拦下提示重做。
 
-    环境变量按镜像档位传（2026-12-01 用户令「一定优先国内镜像」）：与设置页的
-    「制作」同一份（res_install.docenv_build_env）。原先这里什么都不传——脚本
-    单独运行时官方在前、内置镜像兜底，pip 与 npm 用它们自己的默认配置，嵌入式
-    Python、qpdf、pip、npm 四个下载都没优先国内镜像（三项的 fetch_doc_tools.py
-    一直是按档位取候选的，只有这条路径漏了）。
+    环境变量按镜像档位传（用户令「一定优先国内镜像」）：与设置页的「制作」
+    同一份（res_install.docenv_build_env）——不传的话嵌入式 Python、qpdf、
+    pip、npm 四个下载都不走国内镜像优先。
 
-    测试身份跳过时要说出来（2026-12-01 对抗审）：用户自己的终端里若残留着
-    FC_STATE_DIR / FC_TEST_CHILD，静默跳过之后下面的发布守卫只查 docenv 在不在，
-    过期的运行时就原样打进包里。"""
+    测试身份跳过时要说出来：用户自己的终端里若残留着 FC_STATE_DIR /
+    FC_TEST_CHILD，静默跳过会让过期的运行时原样打进包里。"""
     if _test_identity():
         print("[文档运行时] 检测到测试身份（设了 FC_TEST_CHILD 或 FC_STATE_DIR）：跳过打包前的"
               "自动备齐。如果你是在自己的终端里正式打包，请先清掉这两个环境变量再打包——"
@@ -86,7 +80,7 @@ def _ensure_docenv_for_packaging():
 
 
 def _ensure_doc_tools_cached(kinds):
-    """要打进离线资源包的文档工具三项，offline_assets/ 里没解好的自动补（D29）。
+    """要打进离线资源包的文档工具三项，offline_assets/ 里没解好的自动补。
     kinds 为 None 或空 = 全量。只补这次要打的。"""
     if _test_identity():
         return
@@ -113,7 +107,7 @@ def _ensure_doc_tools_cached(kinds):
 
 
 def _ensure_bundled_runtime():
-    """打包前把随安装包自带的运行时（Node.js / npm）备好（2026-12-05 用户令「安装包里
+    """打包前把随安装包自带的运行时（Node.js / npm）备好（用户令「安装包里
     自带 npm」）。跑 tools/fetch_runtime.py：已经好且版本与依赖清单一致就跳过；没好就
     下载（国内镜像在前、官方兜底）、核对官方校验值、解到工程根 runtime\\node\\。
     做完还不行就停——不出一个首启连 Node 都没有的包。测试身份下只跳过，不下载。"""
@@ -159,9 +153,9 @@ def _check_bundled_runtime(app_dir):
 
 
 def build():
-    # 文档运行时随安装包自带，包里必须有（D29）：缺了或过期就在这里自动备好
+    # 文档运行时随安装包自带，包里必须有：缺了或过期就在这里自动备好
     _ensure_docenv_for_packaging()
-    # 随包的 Node.js / npm 同理（2026-12-05 用户令「安装包里自带 npm」）
+    # 随包的 Node.js / npm 同理（用户令「安装包里自带 npm」）
     _ensure_bundled_runtime()
     # 发行版（tools/editions.py）：不设 FC_EDITION = 内部版；打包.bat 选 3 设 public。
     # 拼错的值在这里就停——静默当成内部版，打出来的「对外版」就带着内网功能。
@@ -174,15 +168,13 @@ def build():
     if public and DEBUG:
         raise SystemExit("[发布守卫] 对外发布版本只有正式包形态（打包.bat 选 3），"
                          "不能与调试包开关 HG_NO_ENCRYPT=1 同用")
-    # 离线资源包里的文档工具三项同理（D29）。2026-12-03 用户实锤「打完了，资源包
-    # 还是这么小」：本函数下方直接 _build_offline_fcpk() 打全量包，而自动备齐原先
-    # 只接在 `build.py --offline` 那条路（offline_main）——打包.bat 出的「全量包」
-    # 因此没有 pandoc / poppler / libreoffice，输出里还一字不提。放在 PyInstaller
-    # 之前：缺了就地停，不白跑几分钟的后端打包。对外发布版本不出资源包，不用备
+    # 离线资源包里的文档工具三项同理（用户实锤「打完了，资源包还是这么小」：
+    # 全量包忘了接自动备齐，打出没有文档工具的小包）。放在 PyInstaller 之前：
+    # 缺了就地停，不白跑几分钟的后端打包。对外发布版本不出资源包，不用备
     if not public:
         _ensure_doc_tools_cached(None)
-    # 对抗审 P1-2：密钥必须在 encrypt_pkg（cython 收编 src/*.py）之前就绪
-    # ——否则首发包的 exe 里没有密钥模块，用户机读不了同批产出的 .fcpk
+    # 密钥必须在 encrypt_pkg（cython 收编 src/*.py）之前就绪——否则 exe 里
+    # 没有密钥模块，用户机读不了同批产出的 .fcpk
     _ensure_fcpk_key()
     _sync_electron_version()
     if not os.path.exists(ICON):
@@ -194,7 +186,7 @@ def build():
     # 用 spec 文件打包（spec 里配置了 excludes 排除 cryptography 等重依赖以加速启动）
     spec = os.path.join(BASE, APP_NAME + ".spec")
     cmd = [sys.executable, "-m", "PyInstaller", "--noconfirm"]
-    # v3.5.248：调试包独立目录 dist/前端控制台_debug/——与正包互不覆盖；对外发布
+    # 调试包独立目录 dist/前端控制台_debug/——与正包互不覆盖；对外发布
     # 版本同理 dist/前端控制台_public/（三种包各在各的目录）
     _suffix = "_debug" if DEBUG else ("_public" if public else "")
     if _suffix:
@@ -204,11 +196,10 @@ def build():
     print("打包命令:", " ".join(cmd))
     subprocess.check_call(cmd, cwd=BASE)
 
-    # v2.3.0 onedir：产物是应用目录（exe + _internal），exe 在目录内
+    # onedir 产物是应用目录（exe + _internal），exe 在目录内
     app_dir = os.path.join(BASE, "dist", APP_NAME + _suffix)
-    # v3.5.248b（用户实锤 debug 打包「未找到 exe」）：PyInstaller onedir 产物
-    # 恒在 distpath 下再套一层 name 目录（distpath\name\name.exe）
-    # distpath 是 dist/前端控制台_debug，真身在其下 前端控制台/ 内
+    # PyInstaller onedir 产物恒在 distpath 下再套一层 name 目录
+    #（distpath\name\name.exe）：设了 --distpath 时真身在其下 前端控制台/ 内
     if _suffix:
         app_dir = os.path.join(app_dir, APP_NAME)
     dist = os.path.join(app_dir, APP_NAME + ".exe")
@@ -216,7 +207,7 @@ def build():
         # 发布守卫：
         # 1) web 明文目录必须在场（Flask 磁盘 serve 的唯一 UI 源）
         # 2) 已退役依赖反向校验——pywebview/pythonnet/clr_loader 一个都不许
-        #    混进来（换壳 P4 后后端零 .NET 依赖，混入说明 spec/import 链回归）
+        #    混进来（后端零 .NET 依赖，混入说明 spec/import 链回归）
         _need = [os.path.join(app_dir, "_internal", "web", "index.html")]
         for g in _need:
             if not os.path.exists(g):
@@ -227,18 +218,17 @@ def build():
             if os.path.exists(_p):
                 raise SystemExit("[发布守卫] 已退役依赖被打进包：%s ——"
                                  "检查 spec hiddenimports / 遗留 import" % _p)
-        # 3) 文档运行时（2026-11-30 自审 G-0）：docenv 里的 exe / pyd / dll 若被
-        #    PyInstaller 当成二进制做依赖分析，python312.dll 与各 DLL 会被平铺到
-        #    _internal\ 顶层，和主程序自己的运行库（3.14）相撞。spec 现在是分析完
-        #    再追加，这里反向校验：顶层不许出现 docenv 的东西
+        # 3) 文档运行时：docenv 里的 exe / pyd / dll 若被 PyInstaller 当成二进制
+        #    做依赖分析，python312.dll 与各 DLL 会被平铺到 _internal\ 顶层，
+        #    和主程序自己的运行库相撞。spec 是分析完再追加，这里反向校验：
+        #    顶层不许出现 docenv 的东西
         _int = os.path.join(app_dir, "_internal")
         _has_src = os.path.isdir(os.path.join(BASE, "docenv"))
         _has_pkg = os.path.isdir(os.path.join(_int, "docenv"))
-        # 文档运行时随安装包自带（D07、D08），包里必须有（2026-11-30 用户令 D29）。
-        # 原先只比较「工程里有没有」和「包里有没有」是否一致——两边都没有就放行，
-        # 打得出一个不带文档运行时的正式安装包，同事装上后红条提示「安装包不完整，
-        # 请重新安装」，重装多少次都一样。build() 开头已经自动备好它，这里到不了
-        # 「工程里没有」那一步；真到了就是制作失败，不放行
+        # 文档运行时随安装包自带（用户令），包里必须有。「两边都没有就放行」的
+        # 一致性比较打得出不带文档运行时的正式安装包（装上后红条提示「安装包
+        # 不完整，请重新安装」，重装多少次都一样）。build() 开头已经自动备好它，
+        # 这里到不了「工程里没有」那一步；真到了就是制作失败，不放行
         if not _has_src:
             raise SystemExit("[发布守卫] 工程里没有 docenv（文档运行时）——上面的自动"
                              "制作没有成功，原因见输出；联网后重跑即可，禁止发布")
@@ -252,10 +242,10 @@ def build():
                              "spec 里 docenv 不能放进 Analysis(datas=…)，禁止发布" % "、".join(_leak))
         if _has_pkg and not os.path.isfile(os.path.join(_int, "docenv", "python", "fc-python.exe")):
             raise SystemExit("[发布守卫] 包里的 docenv 不完整（缺 python\\fc-python.exe），禁止发布")
-        # 运行时入口只能有 fc-python（2026-11-30 用户裁定）：docenv\python 排在 PATH
-        # 最前，里面只要还有 python.exe / python3.exe，裸 python 就会被嵌入式解释器
-        # 劫持（没有 pip、不读 PYTHONPATH）。早先的制作脚本复制过 python3.exe；更早
-        # 的版本连 python.exe 本体都留着。包里还有它们，说明 docenv 是旧脚本做的
+        # 运行时入口只能有 fc-python（用户裁定）：docenv\python 排在 PATH 最前，
+        # 里面只要还有 python.exe / python3.exe，裸 python 就会被嵌入式解释器
+        # 劫持（没有 pip、不读 PYTHONPATH）。包里还有它们 = docenv 是旧制作
+        # 脚本的产物，重做
         for _n in ("python.exe", "python3.exe", "pythonw.exe"):
             if os.path.exists(os.path.join(_int, "docenv", "python", _n)):
                 raise SystemExit("[发布守卫] 包里的 docenv 带 %s（旧版制作脚本的产物），"
@@ -271,22 +261,19 @@ def build():
         # 文件在这里清掉（后端 src/<域> 不经 PyInstaller，摆 pyd 时就不拷）
         if public:
             _trim_edition_paths(app_dir)
-        # v3.5.248（打包_debug.bat）：HG_NO_ENCRYPT=1 = 调试包——web 源码明文
-        # （可直接查看/改），zip 照打（v3.5.248 用户定调「打包压缩还是要的」）
-        # 但放 dist 根、不进 releases——升级分发流绝不收录调试包
+        # HG_NO_ENCRYPT=1 = 调试包：web 源码明文（可直接查看/改），放 dist 根、
+        # 不进 releases——升级分发流绝不收录调试包
         if DEBUG:
-            # v3.5.267（全审）：debug 哨兵文件——selftest 据此区分 debug 明文
-            # 形态与「正包加密失败态」（后者无 .fcenc 也无 .fcdebug，应 FAIL）
+            # debug 哨兵文件：selftest 据此识别 debug 明文形态
             try:
                 open(os.path.join(app_dir, "_internal", ".fcdebug"), "w").close()
             except OSError:
                 pass
-            # v3.5.250（用户实锤 debug 包启动 ModuleNotFoundError: src.version）：
             # spec excludes 'src'——正包的 src 由 encrypt_pkg 编译成原生 pyd
-            # 外置 _internal/src/（防反解），debug 跳过加密=没人生成 pyd=src
-            # 整包缺失。debug 改为把 src 源树 .py 明文落 _internal/src/
-            #（FrozenImporter 排除 src 后自动回落文件系统 import——这正是
-            # 「不加密源码」的形态本体）
+            # 外置 _internal/src/（防反解），debug 跳过编译 = 没人生成 pyd =
+            # src 整包缺失（用户实锤：启动 ModuleNotFoundError: src.version）。
+            # debug 把 src 源树 .py 明文落 _internal/src/（FrozenImporter 排除
+            # src 后自动回落文件系统 import——这正是「不加密源码」的形态本体）
             _src_root = os.path.join(BASE, "src")
             _dst = os.path.join(app_dir, "_internal", "src")
             _n = 0
@@ -300,25 +287,24 @@ def build():
                     os.makedirs(os.path.dirname(_dp), exist_ok=True)
                     shutil.copy2(_sp, _dp)
                     _n += 1
-            # 密钥外发问题用户拍板（2026-11-23）：调试包只自用、绝不对外发布，
-            # 完整性优先——**必须带全部源码**（含 res/_fcpk_key.py），不做排除。
+            # 密钥外发问题用户拍板：调试包只自用、绝不对外发布，完整性优先
+            # ——**必须带全部源码**（含 res/_fcpk_key.py），不做排除。
             print(f"调试包: src 源码明文外置 {_n} 个 .py → _internal/src/")
-            # 2026-11-23 内网实锤「启动巨慢」：frozen 环境不写 __pycache__，
-            # 每次启动全量重编几百个明文 .py（内网再叠杀软逐文件实时扫描，
-            # 每个明文读都过一遍引擎）。打包时预编译 .pyc 随包——同解释器
-            # 3.14 出的缓存 magic 匹配，运行时 SourceFileLoader 直接命中、
-            # 跳过编译；改 .py 调试不受影响（mtime 变了自动失效重编）。
-            # 对抗审计修订：①pyc 命中率被 zip 的 DOS 时间戳偶数秒取整打掉
-            # （奇数秒 mtime 的源解压后 pyc 判 stale）——先把源 mtime 归一
-            # 到偶数秒再编译；②compile_dir 返回 bool 而非计数、失败不抛——
-            # 必须显式拦包（a635 精神：编译失败禁止出包）
+            # frozen 环境不写 __pycache__，每次启动全量重编几百个明文 .py
+            # （叠杀软逐文件实时扫描，每个明文读都过一遍引擎——「启动巨慢」）。
+            # 打包时预编译 .pyc 随包——同解释器出的缓存 magic 匹配，运行时
+            # SourceFileLoader 直接命中、跳过编译；改 .py 调试不受影响
+            # （mtime 变了自动失效重编）。两个坑：①pyc 命中率会被 zip 的 DOS
+            # 时间戳偶数秒取整打掉（奇数秒 mtime 的源解压后 pyc 判 stale）
+            # ——先把源 mtime 归一到偶数秒再编译；②compile_dir 返回 bool
+            # 而非计数、失败不抛——必须显式拦包（编译失败禁止出包）
             import compileall
             _int_dir = os.path.join(app_dir, "_internal")
             for _r, _ds, _fs in os.walk(_int_dir):
                 # docenv 不在这里预编译：它的字节码是给嵌入式的 3.12 用的，拿打包
-                # 解释器（3.14）编出来的是无用文件，装进包还会把有用的那一份挤掉
-                # （2026-11-30 自审 G-7）。它自己的 pyc 由制作脚本按不受时间戳
-                # 影响的方式预编译（tools/build_docenv.py）
+                # 解释器编出来的是无用文件，装进包还会把有用的那一份挤掉。
+                # 它自己的 pyc 由制作脚本按不受时间戳影响的方式预编译
+                #（tools/build_docenv.py）
                 _ds[:] = [d for d in _ds if d != "__pycache__"
                           and not (_r == _int_dir and d == "docenv")]
                 for _f in _fs:
@@ -334,18 +320,15 @@ def build():
             _npc = sum(len([f for f in fs if f.endswith(".pyc")])
                        for _, _, fs in os.walk(_int_dir))
             print(f"调试包: 预编译 pyc 完成（{_npc} 个 .pyc）")
-            # 2026-11-24 用户令：debug **也出安装包**（与 release 同一
-            # electron-builder 流程，唯一区别=后端带源码明文）。原 zip +
-            # electron-shell 目录形态退役——安装包的 extraResources 会把
-            # 本目录搬进 resources\backend\，派生布局与 release 完全一致，
-            # installer.nsh 的数据保障（保留 resources\backend\data）自动
-            # 生效，壳的路径约定也不用改。
-            # 2026-11-24：退役形态残留清理。原 zip + electron-shell 目录形态
-            # 已不再生成，但开发机 dist 里可能留着旧残留——留着有实害：
-            # 双击 dist/前端控制台_debug/前端控制台/前端控制台.exe（无参数）时，
-            # src/main.py 的调试包直启分支会向上探测到同级的
-            # electron-shell/dist/electron.exe，拉起**旧壳**（界面与当前代码
-            # 不符）。构建产物自动生成，删之无损。
+            # debug **也出安装包**（用户令）：与 release 同一 electron-builder
+            # 流程，唯一区别=后端带源码明文——extraResources 把本目录搬进
+            # resources\backend\，派生布局与 release 完全一致，installer.nsh
+            # 的数据保障（保留 resources\backend\data）自动生效，壳的路径约定
+            # 不用改。旧的 zip + electron-shell 目录形态已退役；开发机 dist 里
+            # 可能留着的旧残留有实害：双击 dist/前端控制台_debug/前端控制台/
+            # 前端控制台.exe（无参数）时，src/main.py 的调试包直启分支会向上
+            # 探测到同级的 electron-shell/dist/electron.exe，拉起**旧壳**
+            # （界面与当前代码不符）。构建产物自动生成，删之无损。
             _ddir = os.path.join(BASE, "dist", APP_NAME + "_debug")
             for _stale in ("electron-shell", "ico"):
                 _sp = os.path.join(_ddir, _stale)
@@ -370,13 +353,11 @@ def build():
             print("调试包后端就绪（源码明文）：%s" % app_dir)
             print("下一步由 打包.bat 调 electron-builder 出安装包")
             return dist
-        _refresh_offline_claude()   # v3.4.95：离线 claude-code 版本有变即刷新
-        _refresh_offline_codegraph()   # a360：codegraph 同款（用户令工具内置——工作机无 npm 实锤）
-        # a322：offline_pkg 三处分散资源已统一迁入 offline_assets/（MANIFEST
-        # 入库、本体 gitignore），旧 _sync_offline_pkg 双目录同步随之退役；
-        # 其尾部的 README 随包复制挪到这里。帮助手册随包两份——spec datas 带进
-        # _internal（设置→帮助打开的是这份）与这里的 应用目录根。对外发布版本两份
-        # 都换成按标记剔除了内网章节的（tools/editions.py 的 trim_readme）
+        _refresh_offline_claude()   # 离线 claude-code 版本有变即刷新
+        _refresh_offline_codegraph()   # codegraph 同款（工具内置，工作机零 npm 依赖）
+        # 帮助手册随包两份——spec datas 带进 _internal（设置→帮助打开的是这份）
+        # 与这里的 应用目录根。对外发布版本两份都换成按标记剔除了内网章节的
+        #（tools/editions.py 的 trim_readme）
         _readme_src = os.path.join(BASE, "README.md")
         try:
             if public:
@@ -390,17 +371,16 @@ def build():
                 shutil.copy2(_readme_src, os.path.join(app_dir, "README.md"))
         except OSError:
             pass
-        # v4.1（用户拍板）：WebView2 不再随包（换壳 P4 后 Electron 自带
-        # Chromium，该项整体退役）；离线资源包 .fcpk 只保留可选集成
+        # WebView2 不再随包（Electron 自带 Chromium，该项整体退役，用户拍板）；
+        # 离线资源包 .fcpk 只保留可选集成
         # （node/git/claude/codegraph/onlyoffice/pydeps）。
-        # 发布包随之从 318MB 降到约 65MB。
-        # v4.1 换壳（Electron 迁移 P1，用户拍板）：资源加密链退役——web/ 由
-        # spec datas 明文直带 _internal/web（磁盘 serve：secure_boot 见无
-        # .fcenc 自动空转、FC_MEM_WEB 空、Flask 落磁盘读，运行时零改动）。
-        # Cython pyd 外置**保留**（防抄=机器码层，与加密解耦的独立开关）。
-        # 原 AES-GCM 链（encrypt_pkg → .fcenc → 启动自解密进内存）不再调用；
-        # .fcdebug 哨兵照写——selftest 的「明文磁盘 serve」分支语义正好覆盖
-        # 本形态（pyd src + 明文 web），省一个第三态
+        # 资源加密链已随换壳退役（用户拍板）：web/ 由 spec datas 明文直带
+        # _internal/web（磁盘 serve：secure_boot 见无 .fcenc 自动空转、
+        # FC_MEM_WEB 空、Flask 落磁盘读）。Cython pyd 外置**保留**（防抄=
+        # 机器码层，与加密解耦的独立开关）；AES-GCM 链（encrypt_pkg →
+        # .fcenc → 启动自解密进内存）不再调用。.fcdebug 哨兵照写——selftest
+        # 的「明文磁盘 serve」分支语义正好覆盖本形态（pyd src + 明文 web），
+        # 省一个第三态
         try:
             from tools.encrypt_pkg import _stage_src_pyd
             # 裁掉的功能域不进包（编译缓存照旧全量，留给内部版）
@@ -408,20 +388,18 @@ def build():
                                 skip_dirs=tuple(editions.spec()["trim_domains"]))
             print("pyd 外置: %d 个（web 明文直带——资源加密已随换壳退役）" % _n)
         except Exception as e:
-            # a635（用户实锤 v2.4.4 死包启动 ModuleNotFoundError: src.version）：
-            # 原来是「打印警告照常发布」——Cython 编译失败时 _internal/src/ 一个
-            # pyd 都没有，包照发，同事装上必崩。编译是发布必经步骤，
-            # 失败即停发，不许产出残缺包。
+            # Cython 编译失败时 _internal/src/ 一个 pyd 都没有，包照发必崩
+            #（「打印警告照常发布」的教训）——编译是发布必经步骤，失败即停发，
+            # 不许产出残缺包。
             raise SystemExit("[发布守卫] Cython 编译失败，禁止发布：%s" % e)
         try:
             open(os.path.join(app_dir, "_internal", ".fcdebug"), "w").close()
         except OSError:
             pass
-        # a635 + 2026-12-02 模块化审查加固：逐文件核对 _internal/src/ 的 pyd
-        # 集合与 _py_sources() 一一对应——既拦「缺 pyd（空包/漏编）」，也拦
-        # 「多出旧 pyd（搬家后缓存残留，会掩盖旧路径引用 bug）」。对外发布版本按
-        # 本版应进包的源核对（edition_py_sources：全量减去裁掉的域）——裁掉的域
-        # 若有 pyd 混进来，在这里按「多出 pyd」拦下
+        # 逐文件核对 _internal/src/ 的 pyd 集合与源码一一对应——既拦「缺 pyd
+        # （空包/漏编）」，也拦「多出旧 pyd（缓存残留，会掩盖旧路径引用 bug）」。
+        # 对外发布版本按本版应进包的源核对（edition_py_sources：全量减去裁掉的
+        # 域）——裁掉的域若有 pyd 混进来，在这里按「多出 pyd」拦下
         from tools.cythonize_build import verify_staged, edition_py_sources
         _src_dir = os.path.join(app_dir, "_internal", "src")
         _probs = verify_staged(_src_dir, edition_py_sources())
@@ -438,16 +416,16 @@ def build():
             # 工程自己的文件里不许有未登记的内网标识
             _check_internal_markers(app_dir)
         _stamp_harness_version(app_dir)
-        # 这里不再打升级 zip（2026-12-01 用户令：发布与在线升级全部走安装包）。安装包
-        # 由 打包.bat 的第 2 步（electron-builder）出，第 3 步 build.py --publish 发布到
-        # dist/releases/——那时安装包才存在，所以发布不能放在这里
+        # 这里不打升级 zip（用户令：发布与在线升级全部走安装包）。安装包由
+        # 打包.bat 的第 2 步（electron-builder）出，第 3 步 build.py --publish
+        # 发布到 dist/releases/——那时安装包才存在，所以发布不能放在这里
         if public:
             # 对外发布版本不出离线资源包：包的内容（claude-code / codegraph / node /
             # git / 文档工具…）与发行版无关，内部版发布流出的那一份照常可用；它写在
             # dist/releases/，对外版不进那个目录
             print("[对外发布版本] 不出离线资源包（与发行版无关，内部版的那一份照常可用）")
         else:
-            _build_offline_fcpk()    # v4.1：统一加密离线资源包（.fcpk）
+            _build_offline_fcpk()    # 统一加密离线资源包（.fcpk）
         return dist
     else:
         print("打包失败：未找到 exe")
@@ -476,7 +454,7 @@ def _trim_edition_paths(app_dir):
 def _check_internal_markers(app_dir):
     """对外发布版本的发布守卫：包里工程自己的文件（_internal 下的 src / web / ico /
     帮助手册 / skills）不许有内网标识——**零容忍**，命中一处就禁止发布，没有登记
-    放行的口子（2026-12-05 用户令）。标识清单在 tools/editions.py。
+    放行的口子（用户令）。标识清单在 tools/editions.py。
 
     壳的源码不在这个包里（它在 electron-builder 出的 app.asar，那时才存在）：由
     源码树预演守卫（全量测试里的 tests/test_trim_internal_features.py，按打包配置
@@ -495,10 +473,9 @@ def _check_internal_markers(app_dir):
 def _sync_electron_version():
     """把 src/core/version.py 的 APP_VERSION 同步进 electron/package.json。
 
-    2026-11-24 用户实锤：安装包叫「调试版-Setup-0.1.0」，而工具版本是
-    2.4.4。根因是 electron-builder 的产品版本只认 electron/package.json 的
-    `version`（配置文件里**不允许** version 键，schema 无此项），那份是壳的
-    占位 0.1.0，与 APP_VERSION 从来没连过——release 包同样中标。
+    electron-builder 的产品版本只认 electron/package.json 的 `version`
+    （配置文件里**不允许** version 键，schema 无此项），不同步的话安装包
+    名字停在壳的占位版本上。
     semver 原样写入；只有不同才改文件，避免每次打包都碰 git 工作区。
     """
     sys.path.insert(0, BASE)
@@ -543,10 +520,10 @@ def _sync_electron_version():
 
 
 def _stamp_harness_version(app_dir):
-    """把 git 推导的 harness 版本盖进包（用户实锤 exe 显示 a467 旧常量：
-    frozen 无 .git 只能手 bump，80 个提交没人记得）。章落 _internal/
-    harness_version.txt，_git_harness_version 的 frozen 分支读它——与
-    源码 git 推导同源同格式（4.1.0-aNNN-<hash>）。"""
+    """把 git 推导的 harness 版本盖进包：frozen 无 .git，exe 里的常量不手动
+    bump 就停在旧版。章落 _internal/harness_version.txt，
+    _git_harness_version 的 frozen 分支读它——与源码 git 推导同源同格式
+    （4.1.0-aNNN-<hash>）。"""
     sys.path.insert(0, BASE)
     try:
         from src.harness.version import _git_version_sync
@@ -590,11 +567,10 @@ def _replace_wait(src, dst, budget=None):
 def _publish_setup():
     """把安装包发布到 dist/releases/（供「升级分发服务」与同事端的在线升级）。
 
-    2026-12-01 用户令：升级 zip 这个不要，发布完全用安装包。原先的 _publish() 把后端
-    应用目录打成 <名字>-v<版本>.zip + 清单——那是 v2.3.0 的 PyInstaller 单体形态；换壳
-    P4 之后主程序是 Electron 壳，zip 升级器在安装包形态下会把 resources\\backend\\
-    当成整个应用去替换（壳不换、起不来）。现在清单里登记的是 electron-builder 出的
-    安装包，同事端由 updater.py 下载后交给壳去装（见那边的说明）。
+    发布完全用安装包（用户令：升级 zip 退役）——zip 升级器在安装包形态下会把
+    resources\\backend\\ 当成整个应用去替换（壳不换、起不来）。清单里登记的是
+    electron-builder 出的安装包，同事端由 updater.py 下载后交给壳去装
+    （见那边的说明）。
 
     由 打包.bat 在第 2 步（electron-builder 出安装包）之后调：build.py --publish。
     安装包此时才存在，所以发布不能放在 build() 里。做法：dist/electron_setup/ 的
@@ -619,9 +595,9 @@ def _publish_setup():
     rel = os.path.join(BASE, "dist", "releases")
     os.makedirs(rel, exist_ok=True)
     dst = os.path.join(rel, name)
-    # **发布必须原子**（对抗审计 P2）：原来直接 copy2 到最终名——同版本重打时
-    # 会把正在被客户端下载的安装包原地截断重写（拿到半截包），复制中途失败还会
-    # 在 releases 留下同名半成品。改为先落 .part、大小校验后 os.replace。
+    # **发布必须原子**：直接 copy2 到最终名，同版本重打会把正在被客户端下载
+    # 的安装包原地截断重写（拿到半截包），复制中途失败还会留下同名半成品。
+    # 先落 .part、大小校验后 os.replace。
     part = dst + ".part"
     shutil.copy2(src, part)
     if os.path.getsize(part) != os.path.getsize(src):
@@ -633,12 +609,12 @@ def _publish_setup():
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h256.update(chunk)
             h1.update(chunk)
-    # 说明唯一来源（2026-12-02 用户令：发布说明全部移到 docs/release-notes/，
-    # 门户也从那里读）：认 docs/release-notes/notes-v<APP_VERSION>.md；没有就留空，
-    # 发布页该版显示「未写更新说明」。**不再由打包生成归档**——那份文件由用户
-    # 手动维护（写好放 docs/release-notes/ 即可），打包只读取、不覆盖。
-    # 截断线 4000（v4.0.1）：发布页/更新弹窗两侧都是 max-height+滚动区，放宽上限
-    # 只是少丢内容，不会撑破版面。
+    # 说明唯一来源（用户令：发布说明全部在 docs/release-notes/，门户也从那里
+    # 读）：认 docs/release-notes/notes-v<APP_VERSION>.md；没有就留空，发布页
+    # 该版显示「未写更新说明」。打包只读取、不覆盖——文件由用户手动维护
+    # （写好放 docs/release-notes/ 即可）。
+    # 截断线 4000：发布页/更新弹窗两侧都是 max-height+滚动区，放宽上限只是
+    # 少丢内容，不会撑破版面。
     notes = ""
     notes_file = os.path.join(BASE, "docs", "release-notes",
                               "notes-v%s.md" % APP_VERSION)
@@ -668,8 +644,8 @@ def _publish_setup():
         json.dump(manifest, f, ensure_ascii=False, indent=2)
     _replace_wait(mtmp, mpath, 8.0)     # 小文件：只等短暂占用
     # 旧的升级 zip 不再产出；留在发布目录里会让门户和老客户端继续去拿——清掉。
-    # **必须放在 manifest 成功落盘之后**（审计 P2）：原来先删 zip——后续任一步
-    # 失败时旧 manifest 会指向已被删除的 zip，老客户端拿到死链。
+    # **必须放在 manifest 成功落盘之后**：先删 zip 的话，后续任一步失败时旧
+    # manifest 会指向已被删除的 zip，老客户端拿到死链。
     for n in os.listdir(rel):
         if n.startswith(APP_NAME + "-v") and n.endswith(".zip"):
             try:
@@ -692,9 +668,9 @@ def _publish_setup():
     print("  装着旧版（zip 升级器）的同事：请在发布页手动下载安装包安装一次，之后可在工具里在线升级")
 
 def _refresh_offline_codegraph():
-    """a360（用户实锤「说好的工具内置呢」）：codegraph 本体从 npm 全局刷到
-    offline_assets/codegraph/（平台 bundle：node.exe + lib，自带运行时——
-    同事机零 npm 依赖）。与 claude-code 同款版本比对 + robocopy 镜像。"""
+    """codegraph 本体从 npm 全局刷到 offline_assets/codegraph/（平台 bundle：
+    node.exe + lib，自带运行时——同事机零 npm 依赖）。与 claude-code 同款
+    版本比对 + robocopy 镜像。"""
     import json
     cands = [
         os.path.join(os.environ.get("APPDATA", ""), "npm", "node_modules",
@@ -702,9 +678,9 @@ def _refresh_offline_codegraph():
                      "@colbymchenry", "codegraph-win32-x64"),
     ]
     try:
-        # S37-12（P4）：list 形态 CreateProcess 不解析 .cmd 且 npm 无 npm.exe
-        # ——Windows 恒 FileNotFoundError，自定义前缀兜底从未生效
-        from shutil import which as _sh_which   # P-23 干跑修正：模块不可调用
+        # list 形态 CreateProcess 不解析 .cmd 且 npm 无 npm.exe——Windows 恒
+        # FileNotFoundError，用 which 解析出的真实路径调
+        from shutil import which as _sh_which
         _npm = _sh_which("npm") or ""
         out = (subprocess.check_output([_npm, "root", "-g"], text=True,
                                        stderr=subprocess.DEVNULL, timeout=20).strip()
@@ -741,8 +717,8 @@ def _refresh_offline_codegraph():
     print(f"offline codegraph: {dst_v or '无'} → {src_v} 刷新 …")
     rc = subprocess.call(["robocopy", src, dst, "/MIR", "/NFL", "/NDL", "/NJH",
                           "/NJS", "/NP"], creationflags=0x08000000)
-    # R34-3b：robocopy 0-7 成功码；>7（8+，真失败）不能报「刷新完成」
-    # ——失败时离线副本处于半镜像态，必须显式报错（claude 段同款判定）
+    # robocopy 0-7 成功码；>7（真失败）不能报「刷新完成」——失败时离线副本
+    # 处于半镜像态，必须显式报错（claude 段同款判定）
     if rc > 7:
         print(f"offline codegraph: ✗ 刷新失败（robocopy rc={rc}，副本可能不完整）")
     else:
@@ -750,19 +726,19 @@ def _refresh_offline_codegraph():
 
 
 def _refresh_offline_claude():
-    """v3.4.95（用户需求「打包时 claude 版本也重新更新，如果有变化的话」）：
-    本机 npm 全局的 @anthropic-ai/claude-code 与 offline_assets/claude-code
-    比对版本，不同则 robocopy /MIR 镜像刷新——离线安装资源不再停留在首次
-    打包时的旧版。找不到本机安装（CI/未装）静默跳过。"""
+    """本机 npm 全局的 @anthropic-ai/claude-code 与 offline_assets/claude-code
+    比对版本，不同则 robocopy /MIR 镜像刷新（用户需求「打包时 claude 版本也
+    重新更新，如果有变化的话」）——离线安装资源不停留在首次打包时的旧版。
+    找不到本机安装（CI/未装）静默跳过。"""
     import json
     cands = [
         os.path.join(os.environ.get("APPDATA", ""), "npm", "node_modules",
                      "@anthropic-ai", "claude-code"),
     ]
     try:   # npm 前缀自定义过的机器
-        # S37-12（P4）：list 形态 CreateProcess 不解析 .cmd 且 npm 无 npm.exe
-        # ——Windows 恒 FileNotFoundError，自定义前缀兜底从未生效
-        from shutil import which as _sh_which   # P-23 干跑修正：模块不可调用
+        # list 形态 CreateProcess 不解析 .cmd 且 npm 无 npm.exe——Windows 恒
+        # FileNotFoundError，用 which 解析出的真实路径调
+        from shutil import which as _sh_which
         _npm = _sh_which("npm") or ""
         out = (subprocess.check_output([_npm, "root", "-g"], text=True,
                                        stderr=subprocess.DEVNULL, timeout=20).strip()
@@ -796,12 +772,11 @@ def _refresh_offline_claude():
 
 
 # ---------------------------------------------------------------------------
-# v4.1：统一离线资源包 .fcpk（用户拍板：WebView2 移出发布包，格式统一+加密）
+# 统一离线资源包 .fcpk（用户拍板：WebView2 移出发布包，格式统一+加密）
 # ---------------------------------------------------------------------------
 
-# ---- a201→a407：billion-context 移出默认打包链（用户令：内网装不上，
-# 默认包不背 200MB；唯一安装入口=代理面板联网 npm 装——见 src/net/proxy.py
-# 的 /api/proxy/bili_install）。原 _prep_bili_dir 组装器随之退役。 ----
+# ---- bili（billion-context）移出默认打包链（用户令：默认包不背 200MB）；
+# 唯一安装入口=代理面板联网 npm 装（src/net/proxy.py 的 /api/proxy/bili_install）。 ----
 
 
 def _offline_sources(kinds=None):
@@ -843,11 +818,11 @@ def _offline_sources(kinds=None):
             if _take(kind):
                 out.append((p, "install/" + name, kind, mode, None))
     if os.path.isdir(src):
-        # a407：bili 不再入包（唯一入口=代理面板联网装）
+        # bili 不再入包（唯一入口=代理面板联网装）
         cg = os.path.join(src, "codegraph")
         if os.path.isdir(cg) and _take("codegraph"):
-            # a360：codegraph 平台 bundle（node.exe+lib 自带运行时）整目录
-            # 全收（bili/claude 同款教训：挑扩展名装出空壳）
+            # codegraph 平台 bundle（node.exe+lib 自带运行时）整目录全收
+            #（挑扩展名装出空壳的教训：bili/claude 同款）
             for r, ds, fs in os.walk(cg):
                 ds.sort()
                 ds[:] = [d for d in ds
@@ -863,11 +838,11 @@ def _offline_sources(kinds=None):
                     out.append((p2, arc, "codegraph", mode, None))
         cc = os.path.join(src, "claude-code")
         if os.path.isdir(cc) and _take("claude"):
-            # 全审 B4 实锤（严重）：早前只收 .exe/.node/.dll，把
-            # package.json / cli-wrapper.cjs / install.cjs / LICENSE 等全丢了
-            # ——装出来是「只有两个 exe 的空壳」，claude 起不来、版本号也读
-            # 不到，还会把用户现有可用安装 rmtree 掉。改为**整目录全收**：
-            # 已压缩的二进制用 deflate，其余（json/js/md）用 raw。
+            # claude **整目录全收**：只收 .exe/.node/.dll 会把 package.json /
+            # cli-wrapper.cjs / install.cjs / LICENSE 等全丢——装出来是
+            # 「只有两个 exe 的空壳」，claude 起不来、版本号也读不到，还会把
+            # 用户现有可用安装 rmtree 掉。已压缩的二进制用 deflate，
+            # 其余（json/js/md）用 raw。
             first_exe = None
             for r, ds, fs in os.walk(cc):
                 ds.sort()
@@ -886,8 +861,8 @@ def _offline_sources(kinds=None):
                         else:
                             link = first_exe
                     out.append((p, arc, "claude", mode, link))
-        # a309R：OnlyOffice DS 安装包（kind=onlyoffice）——a322 迁入
-        # offline_assets/onlyoffice/。打包机没下载过则包不含
+        # OnlyOffice DS 安装包（kind=onlyoffice，offline_assets/onlyoffice/）。
+        # 打包机没下载过则包不含
         oo = os.path.join(src, "onlyoffice",
                           "onlyoffice-documentserver.exe")
         if os.path.isfile(oo) and _take("onlyoffice"):
@@ -899,18 +874,18 @@ def _offline_sources(kinds=None):
                 p = os.path.join(pd, f)
                 if os.path.isfile(p):
                     out.append((p, "pydeps/" + f, "pydeps", "raw", None))
-        # D（2026-11-23 用户拍板）：Electron 运行时 zip 入包——内网源码/
-        # 调试形态无网也能起壳（正常发布走 Setup.exe 自带）。zip 已压缩
-        # → raw；版本须与 electron/package.json 的 devDependency 对齐
+        # Electron 运行时 zip 入包（用户拍板）：源码/调试形态无网也能起壳
+        #（正常发布走 Setup.exe 自带）。zip 已压缩 → raw；版本须与
+        # electron/package.json 的 devDependency 对齐
         el = os.path.join(src, "electron")
         if os.path.isdir(el) and _take("electron"):
             for f in sorted(os.listdir(el)):
                 if f.lower().endswith(".zip"):
                     out.append((os.path.join(el, f), "electron/" + f,
                                 "electron", "raw", None))
-    # 文档工具的三项（D07；设计 6.9.3）：offline_assets/<kind>/ 整树，解到
-    # staging/<kind>/，安装器按同一个目录名落位（res_install._DOC_TOOLS）。
-    # 资源本体由用户跑 tools/fetch_doc_tools.py 恢复，不入库。
+    # 文档工具的三项：offline_assets/<kind>/ 整树，解到 staging/<kind>/，
+    # 安装器按同一个目录名落位（res_install._DOC_TOOLS）。资源本体由用户跑
+    # tools/fetch_doc_tools.py 恢复，不入库。
     # 跳过 junction / 符号链接目录（同 codegraph 的做法）：镜像解出来的
     # LibreOffice 树里如果有，跟着走会收进包外的内容
     for kind in ("pandoc", "poppler", "libreoffice"):
@@ -918,8 +893,8 @@ def _offline_sources(kinds=None):
         if not os.path.isdir(d) or not _take(kind):
             continue
         # 已压缩过的格式原样存，其余（exe / dll / py / xcu / 文本）都值得压
-        # （2026-11-30 自审 G-13：原来只有 exe / dll 压，LibreOffice 的 .py、
-        # 注册表 .xcd、帮助文档都按原样进包，包白白大了一圈）
+        #（只压 exe / dll 的话，LibreOffice 的 .py、注册表 .xcd、帮助文档
+        # 按原样进包，白白大一圈）
         _raw = (".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".7z", ".cab", ".msi",
                 ".whl", ".jar", ".woff", ".woff2", ".ttf", ".otf", ".ttc", ".pdf", ".rdb")
 
@@ -941,9 +916,9 @@ def _offline_sources(kinds=None):
 
 
 def _ensure_fcpk_key():
-    """对抗审计修正：仓库不再携带口令——首次 --offline 生成随机密钥到
-    gitignored 的 src/res/_fcpk_key.py，之后复用（旧包可读）。
-    若构建机仍留有搬家前的旧路径 src/_fcpk_key.py 而新路径缺失，自动迁移复用。"""
+    """仓库不携带口令：首次 --offline 生成随机密钥到 gitignored 的
+    src/res/_fcpk_key.py，之后复用（旧包可读）。
+    构建机仍留有旧路径 src/_fcpk_key.py 而新路径缺失时，自动迁移复用。"""
     import secrets
     import shutil
     kp = os.path.join(BASE, "src", "res", "_fcpk_key.py")
@@ -974,10 +949,10 @@ def _password_fingerprint():
         return "nokey"
 
 
-# 资源包有意不再收的 kind：bili→代理面板联网装；webview2/dotnet→换壳 P4 后不再是
-# 工具依赖（Electron 自带 Chromium，无 pythonnet）；electron→2026-12-01 用户令
-# 「electron 是不需要的，壳打包方案自带了」（正式/调试安装包都自带 Electron 运行时，
-# 资源包里再放一份纯属重复；本机有 zip 时照收，缺了不算缺）。
+# 资源包有意不再收的 kind：bili→代理面板联网装；webview2/dotnet→不再是工具依赖
+#（Electron 自带 Chromium，无 pythonnet）；electron→用户令「electron 是不需要的，
+# 壳打包方案自带了」（正式/调试安装包都自带 Electron 运行时，资源包里再放一份
+# 纯属重复；本机有 zip 时照收，缺了不算缺）。
 # _write_offline_manifest 的防丢保留与「全量包缺项」告警共用这一份口径
 _OFFLINE_RETIRED = {"bili", "webview2", "dotnet", "electron"}
 
@@ -985,7 +960,7 @@ _OFFLINE_RETIRED = {"bili", "webview2", "dotnet", "electron"}
 def _offline_missing_kinds(have, manifest_path=None):
     """全量资源包应当包含、这次却没进包的 kind（按 offline_assets/MANIFEST.json 登记）。
 
-    MANIFEST 的条目 = 本机扫出来的 + 防丢保留的历史条目（a419），所以它是「全量包
+    MANIFEST 的条目 = 本机扫出来的 + 防丢保留的历史条目，所以它是「全量包
     应有哪几项」的口径，而不是本机实况——本体不在盘上的项不进包（_offline_sources
     只收磁盘上有的）。有意退役的 kind（_OFFLINE_RETIRED）不算缺；读不到清单（新检出
     仓库连 MANIFEST 都没有）返回空，不凭空报缺。"""
@@ -1011,9 +986,9 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
     子集包文件名带后缀——否则只打 claude 的小包会覆盖掉 706MB 的
     全量包（用户下次装机拿到的就只剩 claude 了）。
     """
-    _ensure_fcpk_key()          # N6：必须在 docstring 之后，否则文档串失效
+    _ensure_fcpk_key()
     import hashlib
-    import json                 # 下面读三项的完成记录要用；原先漏了，NameError 被 except 吞掉
+    import json                 # 下面读三项的完成记录要用
     sys.path.insert(0, BASE)
     from src.res import fcpk
     files = _offline_sources(kinds)
@@ -1022,12 +997,11 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
               " offline_assets/MANIFEST.json 恢复资源本体"
               + ("，或不含 %s" % ",".join(kinds) if kinds else "") + "），跳过")
         return None
-    # 全量包缺项必须说出来（2026-12-03 用户实锤「打完了，资源包还是这么小」）：
-    # 本机 offline_assets/ 里没有本体的项不进包，而这里的输出原先一字不提——
-    # 「953 个文件 / 1111 MB」看着是全量，其实只有 claude-code、codegraph、electron
-    # 三项，MANIFEST 登记的另外 7 项静默缺席。文档工具三项由 _ensure_doc_tools_cached
-    # 在打包前自动补；其余没有自动来源，只能按 MANIFEST 的 url 手动恢复——这里
-    # 至少点名，别让人对着一个小的「全量包」猜。沿用旧包的分支同样要提示，所以
+    # 全量包缺项必须说出来（用户实锤「打完了，资源包还是这么小」）：本机
+    # offline_assets/ 里没有本体的项不进包，输出再一字不提的话，看着是全量
+    # 其实静默缺了好几项。文档工具三项由 _ensure_doc_tools_cached 在打包前
+    # 自动补；其余没有自动来源，只能按 MANIFEST 的 url 手动恢复——这里至少
+    # 点名，别让人对着一个小的「全量包」猜。沿用旧包的分支同样要提示，所以
     # 放在指纹判断之前
     if not kinds:
         _miss = _offline_missing_kinds({x[2] for x in files})
@@ -1045,8 +1019,8 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
         st = os.stat(p)
         h.update(("%s|%s|%d|%d" % (arc, kind, st.st_size,
                                    int(st.st_mtime))).encode("utf-8"))
-    # 密钥变更也要触发重打（对抗审二轮：口令换仓后旧包读不了，指纹却不变
-    # → 沿用旧口令包=新 exe 配旧包必失败）
+    # 密钥变更也要触发重打：口令换后旧包读不了、指纹却不变——沿用旧口令包
+    # = 新 exe 配旧包必失败
     h.update(_password_fingerprint().encode("utf-8"))
     fp = h.hexdigest()[:16]
     # 指纹文件按产物分开——共用一份会让「刚打完 claude 子集包」把全量包的
@@ -1068,10 +1042,10 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
     print("资源包: 打包 %d 个文件 / %.0f MB（加密 + 压缩，需数分钟）…"
           % (len(files), total_bytes / 1024 / 1024))
     resources = []
-    # 三项（Pandoc / Poppler / LibreOffice）的版本号跟着进包（设计 6.9.2：已装且
-    # 版本一致才跳过，安装侧 res_install.install_from 读它）。来源是取包脚本的
-    # 完成记录 offline_assets/.doc_tools.json——记的是**实际解出来**的那个包；
-    # 记录缺失或旧记录没记版本时不带这个字段，安装侧按旧规矩「已装就跳过」
+    # 三项（Pandoc / Poppler / LibreOffice）的版本号跟着进包（已装且版本一致
+    # 才跳过，安装侧 res_install.install_from 读它）。来源是取包脚本的完成
+    # 记录 offline_assets/.doc_tools.json——记的是实际解出来的那个包；
+    # 记录缺失或旧记录没记版本时不带这个字段，安装侧按「已装就跳过」
     try:
         with open(os.path.join(BASE, "offline_assets", ".doc_tools.json"),
                   encoding="utf-8") as f:
@@ -1082,7 +1056,7 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
                 for k, v in _doc_rec.items() if isinstance(v, dict)}
     for kind in ("node", "git", "claude", "codegraph",
                  "onlyoffice", "pydeps", "electron",
-                 "pandoc", "poppler", "libreoffice"):   # 后三项：文档工具（D07）
+                 "pandoc", "poppler", "libreoffice"):   # 后三项：文档工具
         n = sum(1 for x in files if x[2] == kind)
         if n:
             rec = {"kind": kind, "files": n}
@@ -1091,8 +1065,8 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
             resources.append(rec)
     w = fcpk.FcpkWriter(dst, resources=resources)
     try:
-        # 进度条：按已写字节/总字节单行刷新（706MB~1.6GB 数分钟，只有首尾
-        # 两行输出的黑盒体验被用户实锤）。每 pct 变化节流打印
+        # 进度条：按已写字节/总字节单行刷新（数分钟的写入只有首尾两行输出
+        # 像黑盒，被用户实锤）。每 pct 变化节流打印
         done_bytes = 0
         last_pct = -1
         for p, arc, kind, mode, link in files:
@@ -1108,8 +1082,8 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
         w.close()
     except Exception as e:
         print("资源包: 打包失败 %s" % e)
-        # C4（全审）：早前删的是最终产物 dst，而写入用的是 dst+".building"
-        # ——中途失败会把上一版可用的 673MB 好包删掉。只清临时文件。
+        # 只清临时文件（dst+".building" 等）：删最终产物会把上一版可用的好包
+        # 一并删掉（写入用的是临时名）。
         for _tmp in (dst + ".building", dst + ".tmp2"):
             try:
                 os.remove(_tmp)
@@ -1132,8 +1106,8 @@ def _build_offline_fcpk(kinds=None, quiet=False, tag=""):
 
 
 def _write_offline_manifest():
-    """a322（用户需求：资源本体不入 git，清单入 git）：扫描 offline_assets/
-    生成 MANIFEST.json——新检出机器按清单的 url/note 恢复资源本体。
+    """扫描 offline_assets/ 生成 MANIFEST.json（用户需求：资源本体不入 git，
+    清单入 git）——新检出机器按清单的 url/note 恢复资源本体。
     单文件条目记 sha256（安装器类 <100MB）；目录类（claude-code/
     codegraph）记 version+文件数+总大小，不逐文件哈希。
     """
@@ -1171,7 +1145,7 @@ def _write_offline_manifest():
 
     items = []
     inst = os.path.join(A, "install")
-    urls = {  # 在线恢复/在线安装同源（a322 批2 在线安装复用）
+    urls = {  # 在线恢复/在线安装同源（在线安装复用）
         "git": "https://github.com/git-for-windows/git/releases/download/"
                "v2.55.0.windows.5/Git-2.55.0.5-64-bit.exe",
         "node": "https://nodejs.org/dist/v24.19.0/node-v24.19.0-x64.msi",
@@ -1226,16 +1200,16 @@ def _write_offline_manifest():
                               "note": "Electron 运行时（devDependency %s）——"
                                       "源码形态离线起壳用；正式包与调试包都是 "
                                       "安装包，壳自带，不需要这一项" % _ev})
-    # a407：bili 不再入清单（移出默认包）
+    # bili 不再入清单（移出默认包）
     for kind, sub in (("claude", "claude-code"),
                       ("codegraph", "codegraph")):
         d = os.path.join(A, sub)
         if not os.path.isdir(d):
             continue
         n, sz = _dirstat(d)
-        # a419（用户实锤：codegraph 条目被 manifest 刷新静默丢掉）：a360 只
-        # 手工补了条目、没教本扫描器——刷新即丢。codegraph 平台 bundle 的
-        # package.json 在 lib/ 下（node.exe+lib 布局），先 lib 后根兜底
+        # codegraph 的版本号取不到就没有 version 字段、条目容易被当丢项：
+        # 平台 bundle 的 package.json 在 lib/ 下（node.exe+lib 布局），
+        # 先 lib 后根兜底
         _v = _pkgver(d)
         if kind == "codegraph" and not _v:
             _v = _pkgver(os.path.join(d, "lib"))
@@ -1259,8 +1233,8 @@ def _write_offline_manifest():
                           "size": sz, "wheels": wheels,
                           "url": "pip download（requirements 见 wheel 名）",
                           "note": "离线 wheel 池，在线安装走 pip"})
-    # 文档工具的三项（D07；设计 6.9）：整树目录。版本与在线地址同
-    # res_install.ONLINE_DOC 一份，这里不另抄
+    # 文档工具的三项：整树目录。版本与在线地址同 res_install.ONLINE_DOC
+    # 一份，这里不另抄
     try:
         from src.res.res_install import ONLINE_DOC as _odo
     except Exception:
@@ -1278,9 +1252,9 @@ def _write_offline_manifest():
             "note": "文档工具（D07）。跑 tools/fetch_doc_tools.py 恢复；"
                     "在线安装与这里同一个包",
         })
-    # a419：丢项告警——新清单比旧清单少的 kind 且本体仍在盘上=扫描器没认出
-    # （codegraph 静默丢失实锤），必须大声报出来而不是静默写盘等提交。
-    # 有意移出的资源允许从清单消失，名单与理由见 _OFFLINE_RETIRED
+    # 丢项告警：新清单比旧清单少的 kind 且本体仍在盘上 = 扫描器没认出该目录，
+    # 必须大声报出来而不是静默写盘等提交。有意移出的资源允许从清单消失，
+    # 名单与理由见 _OFFLINE_RETIRED
     _RETIRED = _OFFLINE_RETIRED
     _mf_path = os.path.join(A, "MANIFEST.json")
     try:
@@ -1315,13 +1289,13 @@ def offline_main(argv):
       python src/build.py --offline --kinds claude,node --out D:\\交付
       python src/build.py --offline --manifest         只刷新 offline_assets/MANIFEST.json
 
-    为什么单独一个入口：完整打包要跑 PyInstaller（几分钟）+ 资源加密 +
-    发布 zip，只想补一个资源包时没必要全跑；而且这东西是给「已经发出去的
+    为什么单独一个入口：完整打包要跑 PyInstaller（几分钟）+ electron-builder
+    出安装包，只想补一个资源包时没必要全跑；而且这东西是给「已经发出去的
     工具」补环境用的，与发布包版本不必同步。
     """
     import argparse
     import glob
-    # 三档预设（换壳 P4：工具本体已自足，资源包只剩可选集成）：
+    # 三档预设（工具本体已自足，资源包只剩可选集成）：
     #   claude = Claude 生态（CLI + Node + Git）；拓展 = OnlyOffice；full 全量。
     #   要调整分组改这里即可（安装端按 kind 装包，与分组无关）。
     presets = {
@@ -1363,7 +1337,7 @@ def offline_main(argv):
         kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]
         valid = {"node", "git", "claude", "codegraph",
                  "onlyoffice", "pydeps", "electron",
-                 # D07：文档工具的三项（offline_assets/<kind>/ 是解好的目录树）
+                 # 文档工具的三项（offline_assets/<kind>/ 是解好的目录树）
                  "pandoc", "poppler", "libreoffice"}
         bad = [k for k in kinds if k not in valid]
         if bad:
@@ -1372,7 +1346,7 @@ def offline_main(argv):
         tag = "-".join(kinds)
         title = ",".join(kinds) if kinds else "全量"
 
-    # 全量包与含文档工具三项的包：offline_assets/ 里没解好的自动补（D29）
+    # 全量包与含文档工具三项的包：offline_assets/ 里没解好的自动补
     _ensure_doc_tools_cached(kinds)
     print("=" * 46)
     print("  离线资源包（%s）" % title)

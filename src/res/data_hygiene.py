@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""harness_uploads 附件目录自动清理 + 数据目录存储感知（v3.5.92）。
+"""harness_uploads 附件目录自动清理 + 数据目录存储感知。
 
 用户拍板的清理策略：
 - 超期删除：附件保留半年（180 天，按 mtime）；
@@ -7,8 +7,8 @@
 - 触发时机：启动即清 + 每 24h 一次 + 上传成功后节流触发（10 分钟一次）。
 
 存储感知（设置→数据目录展示）：
-- 用户数据空间 = DATA_DIR（日志/笔记/附件/索引，随迁移走）。2026-11-23
-  状态目录退役后 STATE_DIR 就是 DATA_DIR（同一目录，一并随迁移改址），
+- 用户数据空间 = DATA_DIR（日志/笔记/附件/索引，随迁移走）。STATE_DIR
+  就是 DATA_DIR（同一目录，一并随迁移改址），
   config 单独住在工具目录 data、不随迁——面板只显示数据目录这一个数
   （data_dir_total）。
 """
@@ -21,18 +21,18 @@ from src.core import capability as _cap
 UPLOADS_MAX_AGE_S = 180 * 24 * 3600      # 半年
 UPLOADS_MAX_BYTES = 1 << 30              # 1GB
 UPLOADS_TARGET_PCT = 0.8                 # 超限删到剩余 80% 为止
-# 2026-11-23 用户令：串口日志后台永不删除，只允许用户在设置里手动删。
+# 用户令：串口日志后台永不删除，只允许用户在设置里手动删。
 # 手动删除的「按天数」挡位（白名单：接口只认这几个值，不接受任意天数）
 LOG_AGE_OPTIONS = (7, 30, 90)
-# 2026-11-24 用户令：AI 浏览器下载的删除入口统一放在 设置→数据目录→「可清理项」
+# 用户令：AI 浏览器下载的删除入口统一放在 设置→数据目录→「可清理项」
 # 里，且**只在那里**删——工具不自动删、AI 不删；想删别的只能用户自己去文件夹。
 # 手动「按天数」挡位与串口日志同一组（同一个界面，体验统一）
 DOWNLOAD_AGE_OPTIONS = LOG_AGE_OPTIONS
 
 
 def uploads_dir():
-    # v3.5.94（轻审R1-1）：复用 harness/consts._UPLOAD_DIR 单一源——此前两处
-    # 独立拼 STATE_DIR/harness_uploads，任一侧改址即清理与上传目标分家
+    # 复用 harness/consts._UPLOAD_DIR 单一源——两处独立拼路径的话，
+    # 任一侧改址即清理与上传目标分家
     # 跨进程按需导入：consts 是 worker 侧模块，主进程这边直接 import（两张能力表
     # 按进程隔离，查不到）。harness 域不在时按它的现值拼同一个路径，清理照样能定位
     try:
@@ -50,7 +50,7 @@ def _scan():
             p = os.path.join(uploads_dir(), fn)
             try:
                 if not os.path.isfile(p):
-                    continue   # 轻审R1-2：只收文件（旧 or st_size 写法在 POSIX 下会把目录计入）
+                    continue   # 只收文件：按 st_size 判在 POSIX 下会把目录计入
                 st = os.stat(p)
                 items.append((st.st_mtime, st.st_size, p))
             except OSError:
@@ -152,7 +152,7 @@ def _dlcache_files():
     """在线安装留下的安装包缓存 [(mtime, size, path)]：res_install 的两个候选
     目录各自**第一层**的普通文件（安装包、下载中的 .part、完成标记 .ok）。
     占用统计与手动清理共用这一份口径。子文件夹、reparse point 不统计、不删。
-    （2026-12-01 评审：装完留下约 440MB 的安装包，原先没有任何清理入口。）"""
+    （装完留下几百 MB 的安装包，是这里唯一有清理入口的地方。）"""
     from . import res_install as _ri
     out = []
     for root in _ri.download_cache_dirs():
@@ -223,8 +223,8 @@ def data_dir_total(force=False):
     """整个数据目录的真实大小——设置→数据目录面板显示的那一个数。
 
     60s TTL、按目录作键（数据目录迁移后自然失效）、manual_clean 后强制
-    失效。此前 /api/data_dir 每次 GET 都同步全量深扫（实测 636 文件 45ms，
-    数万文件的目录会上到秒级，卡住打开面板）。
+    失效。不做缓存的话 /api/data_dir 每次 GET 都同步全量深扫，
+    数万文件的目录会上到秒级，卡住打开面板。
     失败返回 **None 而不是 0**：0 是「空目录」，读不了是「统计不出来」，
     混在一起面板会把后者显示成「共 0 B」，用户误以为数据没了。
     """
@@ -248,7 +248,7 @@ def data_dir_total(force=False):
 
 def usage_stats(force=False):
     """两栏占用 + 附件目录明细 + 可清理目标清单（设置页存储感知数据源）。
-    v3.5.94（轻审R1-5）：60s TTL 缓存——DATA_DIR 含 G 级日志，反复进出设置页
+    60s TTL 缓存——DATA_DIR 含 G 级日志，反复进出设置页
     不该反复全量深扫；manual_clean 后 force 重扫。"""
     import time as _t
     now = _t.time()
@@ -260,11 +260,11 @@ def usage_stats(force=False):
     idx_dirs = [os.path.join(st.DATA_DIR, "logs", "idx"),
                 os.path.join(getattr(st, "BASE_DIR", st.DATA_DIR), "idx")]
     ask = os.path.join(st.STATE_DIR, "harness_ask")
-    # 2026-11-23（用户令）：原「cache」目标（数据目录 webview_cache\EBWebView，
-    # 旧 WebView2 窗口体的缓存）已整体移除——Electron 壳不读不写它，旧目录已清除。
-    # 2026-11-23 用户令「太长了，简化」：目标名只留短名，细节挪到各自的说明文字里
+    # 可清理目标不含任何「缓存窗口体」类目标：Electron 壳的缓存在它自己的
+    # userData 里，工具不统计也不清。
+    # 用户令「太长了，简化」：目标名只留短名，细节挪到各自的说明文字里
     _serial_logs = _serial_log_files()
-    # 下载目录（用户令 2026-11-24：默认 数据目录\download，可在设置里手动指定）。
+    # 下载目录（用户令：默认 数据目录\download，可在设置里手动指定）。
     # 只有**默认目录**才算「工具自己的下载文件夹」，才进「可清理项」；用户手动指定
     # 的目录工具只往里存、不删——那里面可能有用户自己的文件。占用照常统计，
     # 设置页的「下载目录」一行据此显示
@@ -296,19 +296,19 @@ def usage_stats(force=False):
         "idx": {"path": idx_dirs[0], "bytes": sum(_dir_size(d) for d in idx_dirs),
                 "name": "日志索引"},
         "ask": {"path": ask, "bytes": _dir_size(ask), "name": "提问状态"},
-        # a333：代码跳转索引（ctags tags + 白名单 + ELF 符号表——可重建的
+        # 代码跳转索引（ctags tags + 白名单 + ELF 符号表——可重建的
         # 衍生数据，手动建/删走文件树右键，存储感知可见可清）
         "nav": {"path": os.path.join(st.DATA_DIR, "nav"),
                 "bytes": _dir_size(os.path.join(st.DATA_DIR, "nav")),
                 "name": "代码索引"},
     })
-    # 在线安装留下的安装包缓存（2026-12-01 评审）：目录里有东西才列出来。
+    # 在线安装留下的安装包缓存：目录里有东西才列出来。
     # trash：删这里的文件能不能进回收站——界面据此如实警告
     _dlc = _dlcache_files()
     if _dlc:
         # 两个候选目录（工具目录下、不可写时回退到 %TEMP%）可能都有文件：路径都给出来，
         # 「能不能进回收站」取两者的「与」——有一个不在本地硬盘上，就不能对用户说
-        # 「能找回」（2026-12-01 对抗审：原来只按第一个目录算，提示的方向可能反）
+        # 「能找回」（只按第一个目录算，提示的方向可能反）
         _dlc_roots = []
         for _mt, _sz, _p in _dlc:
             _r = os.path.dirname(_p)
@@ -340,10 +340,10 @@ def invalidate_usage_cache():
     _dir_total_cache["ts"] = 0.0
 
 
-# ---- 手动清理（v3.5.93：用户拍板「手动清理+可选范围」）--------------------
+# ---- 手动清理（用户拍板「手动清理+可选范围」）--------------------
 # 目标只含**衍生数据**（附件/日志/索引/缓存/提问状态）——笔记、命令库、
 # 配置等用户数据永远不出现在这里。
-# 例外（2026-11-24 用户令）：AI 浏览器下载（downloads）——它是用户令指定的
+# 例外（用户令）：AI 浏览器下载（downloads）——它是用户令指定的
 # **唯一**删除入口；工具不自动删、policy 不删，只认用户在这里的手动点击
 
 _CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads", "dlcache")
@@ -351,7 +351,7 @@ _CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads", "dlcache")
 
 def _files_in(root, suffix=None):
     """root 下文件清单 [(mtime, size, path)]。与 _dir_size 同款 reparse point
-    剪枝（轻审R2-1 严重）：Windows 下 os.walk 默认下钻 junction（mklink /J
+    剪枝：Windows 下 os.walk 默认下钻 junction（mklink /J
     无需管理员），不剪枝则 manual_clean 会删到目标目录之外——uploads 里被
     塞一个 junction 即可波及任意目录。"""
     out = []
@@ -383,13 +383,13 @@ def _try_rm(p):
 def manual_clean(target, mode, days=None):
     """手动清理入口。target ∈ uploads|logs|idx|ask|nav|downloads|dlcache；
     mode ∈ policy|all|older。policy=按各自保留策略；all=清空该类；
-    older=仅串口日志与 AI 浏览器下载：删除修改时间早于 days 天前的
-    （2026-11-23 / 2026-11-24 用户令新增的手动挡位；days 必须是对应的白名单
+    older=仅串口日志与 AI 浏览器下载（用户令新增的手动挡位）：删除修改时间
+    早于 days 天前的。days 必须是对应的白名单
     LOG_AGE_OPTIONS / DOWNLOAD_AGE_OPTIONS 之一，否则抛 ValueError——不接受
-    任意天数，也不「假成功 0 项」）。dlcache（在线安装缓存）只认 all，
+    任意天数，也不「假成功 0 项」。dlcache（在线安装缓存）只认 all，
     且安装进行中抛 ValueError。
-    （2026-11-23 用户令：原 cache 目标——旧 WebView 缓存——已随旧窗口体退役，
-    连同 _CACHE_SUBS 清单一并移除；Electron 壳的缓存在它自己的 userData 里。）"""
+    没有「窗口体缓存」这类目标：Electron 壳的缓存在它自己的 userData 里，
+    工具不统计也不清。"""
     from src import app_state as st
     if mode == "older":
         age_ok = {"logs": LOG_AGE_OPTIONS,
@@ -414,8 +414,7 @@ def manual_clean(target, mode, days=None):
                     freed += sz
 
     elif target == "logs":
-        # 2026-11-23 用户令：串口日志**后台永不删除**（server.py 里每 30 秒
-        # 删 7 天前日志的 _cleanup 线程已删除）——只有用户在这里手动点击才删：
+        # 用户令：串口日志**后台永不删除**——只有用户在这里手动点击才删：
         #   · older：删除超过 N 天（N ∈ LOG_AGE_OPTIONS）的旧日志
         #   · all  ：全部清空
         #   · policy：不删任何东西（工具不替用户判断）
@@ -435,9 +434,9 @@ def manual_clean(target, mode, days=None):
                     freed += sz
 
     elif target == "idx":
-        # 轻审R2-2 严重：cleanup_stale_idx(3) 内部只清 legacy BASE_DIR/idx，
-        # LogIndex 实际写 DATA_DIR/logs/idx——policy 此前对现行目录空转。
-        # 改为自实现按 atime/mtime 双目录清理（口径与前端声明一致）
+        # 自实现按 atime/mtime 双目录清理（口径与前端声明一致）：
+        # cleanup_stale_idx 只清 legacy BASE_DIR/idx，LogIndex 实际写
+        # DATA_DIR/logs/idx——复用它的话 policy 对现行目录空转
         dirs = [os.path.join(st.DATA_DIR, "logs", "idx"),
                 os.path.join(getattr(st, "BASE_DIR", st.DATA_DIR), "idx")]
         cutoff = time.time() - 3 * 86400
@@ -466,7 +465,7 @@ def manual_clean(target, mode, days=None):
                 freed += sz
 
     elif target == "downloads":
-        # 2026-11-24 用户令：这是 AI 浏览器下载**唯一**的删除入口，且与串口日志
+        # 用户令：这是 AI 浏览器下载**唯一**的删除入口，且与串口日志
         # 同款——工具不自动删、AI 不删：
         #   · older：删除修改时间超过 N 天的下载文件
         #   · all  ：清空
@@ -489,8 +488,8 @@ def manual_clean(target, mode, days=None):
                     freed += sz
 
     elif target == "dlcache":
-        # 在线安装留下的安装包缓存（2026-12-01 评审：装完留下约 440MB，原先没有任何
-        # 清理入口）。工具不自动删**装好的包**——重装、强制重装时免下载；下载失败、
+        # 在线安装留下的安装包缓存（装完留下几百 MB，是唯一有清理入口的地方）。
+        # 工具不自动删**装好的包**——重装、强制重装时免下载；下载失败、
         # 校验不符的坏包由安装器当场清掉再重下（_online_doc_tool），不算在内。只认
         # 用户在这里的「全部清空」，按策略、按天数都不删。安装正在进行时不删：换源
         # 重试、下一项可能正要用它。删法同下载文件：移入回收站，回收站不可用就不删
@@ -500,8 +499,8 @@ def manual_clean(target, mode, days=None):
             except ImportError:
                 _ra = None          # 服务进程启动时就会导入它，正常到不了这里；真到了也不拦
             if _ra is not None and _ra._state.get("running"):
-                # 只把 ImportError 留给导入：原先 raise 与 import 写在同一个 try 里，
-                # 读起来像是 ImportError 会把「正在安装」也吞掉（对抗审）
+                # 只把 ImportError 留给导入：raise 与 import 写在同一个 try 里，
+                # 读起来像是 ImportError 会把「正在安装」也吞掉
                 raise ValueError("正在安装：安装包缓存要等安装结束再清")
             for _mt, sz, p in _dlcache_files():
                 if _dl_recycle(p):
@@ -509,7 +508,7 @@ def manual_clean(target, mode, days=None):
                     freed += sz
 
     elif target == "nav":
-        # a333：代码跳转索引——全部可重建（重跑右键建索引即恢复）。
+        # 代码跳转索引——全部可重建（重跑右键建索引即恢复）。
         # policy 与 all 等价（整库删除，没有"部分保留"语义）；清后让查询
         # 缓存失效，跳转自动回到 no-index 态
         import shutil as _sh2

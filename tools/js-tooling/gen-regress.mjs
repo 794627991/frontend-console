@@ -15,7 +15,7 @@
 //     （`if(typeof _vcsHistOpen==='function')_vcsHistOpen()`），也有经 Python
 //     变量拼接进去的（`"...typeof %s==='function'..." % (fn, fn)`，fn 取自
 //     字符串 "_vcsBranchDialog"）。全盘模块化后它们是模块作用域里的名字，回归
-//     页上就是 undefined——守卫恒假，用例空转还报 PASS（2026-12-03 对抗审计 C：
+//     页上就是 undefined——守卫恒假，用例空转还报 PASS（
 //     VCS-7 的「快速开关历史弹窗 ×3 无残留」从来没打开过弹窗）。
 // 取「是某个模块的导出名」的那些进名单；裸名取用了**没导出**的模块内函数则
 // 直接报错点名（上面那 6 个 VCS 函数第一版就漏在这里）。回归脚本改了取用的
@@ -52,7 +52,7 @@ for (const [file, names] of Object.entries(analyze.topLevelDecls)) {
 //
 // **docstring 不扫**：文件开头、或 `:` 之后的第一个三引号字符串是模块 / 函数 /
 // 类的说明文字——里面写到某个函数名（「extendTabKind('x', …) 的 x 都有…」）
-// 不是取用。2026-12-03 实锤：给 L0 的一条门禁写了这么句说明，两个注册表函数就
+// 不是取用。实锤：给 L0 的一条门禁写了这么句说明，两个注册表函数就
 // 混进了回归名单
 function pyStrings(src) {
   const out = [];
@@ -135,7 +135,7 @@ for (const file of fs.readdirSync(regDir).sort()) {
   // 它的 window.renderAsst 赋值包装对 ES module 不起作用，运行即退出）
   const docEnd = src.indexOf('"""', src.indexOf('"""') + 3);
   if (docEnd > 0 && /已失效/.test(src.slice(0, docEnd))) continue;
-  // `window.X` 字面同样只在字符串字面量里找（2026-12-03 实锤：给冷启动探针的函数
+  // `window.X` 字面同样只在字符串字面量里找（实锤：给冷启动探针的函数
   // docstring 写了一句「`window.tabs` 就是带 id 的元素」，tabs 混进了回归名单——
   // 原来这一形态是对整份源码做正则，docstring 与 # 注释都算）
   for (const s of pyStrings(src)) {

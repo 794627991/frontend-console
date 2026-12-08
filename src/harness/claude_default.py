@@ -68,7 +68,7 @@ def _statusline_path():
     return os.path.join(_claude_dir(), "statusline.py")
 
 
-# 默认 settings 模板的通用部分（来自用户实机配置 2026-09，全部照搬）。env 那一块
+# 默认 settings 模板的通用部分（来自用户实机配置，全部照搬）。env 那一块
 # 随网关走，见 _default_settings()
 _SETTINGS_TEMPLATE = {
     "statusLine": {
@@ -77,8 +77,8 @@ _SETTINGS_TEMPLATE = {
         "command": "",
     },
     "permissions": {
-        # 工具自带 MCP 的授权（v4 后半补：原来空数组，同事机器上工具在
-        # Claude Code 里完全用不了——连 server 条目都没有，更别说授权）
+        # 工具自带 MCP 的授权（缺了的话工具在 Claude Code 里完全用不了
+        # ——连 server 条目都没有，更别说授权）
         "allow": ["mcp__serial-console-pro", "mcp__serial-console-pro__*"],
         "defaultMode": "auto",
     },
@@ -112,8 +112,7 @@ def _default_settings():
     settings.update(copy.deepcopy(_SETTINGS_TEMPLATE))   # 子字典 / 列表不与模块级模板共享
     return settings
 
-# statusline.py 内容（与用户实机 ~/.claude/statusline.py 一致）：
-# 模型名 + 思考等级 + 上下文 tokens（按 256K 算百分比——本机模型实窗）
+# statusline.py 内容：模型名 + 思考等级 + 上下文 tokens（按 256K 算百分比——本机模型实窗）
 STATUSLINE_SRC = '''# -*- coding: utf-8 -*-
 """statusLine：显示 模型名 + 思考等级(effort.level) + 上下文（绝对 tokens + 按 256K 百分比）。
 
@@ -218,13 +217,11 @@ def _load_json_for_update(path, what):
     - 读得出、是对象 → 原样返回
     - 文件在，却读不出来 / 不是对象 → 抛 _CfgUnreadable：调用方必须放弃写入
 
-    2026-11-25 沙箱复现：这些地方原先一律 `except: d = {}` 再往下补键落盘——
-    于是「读不出来」被当成「空配置」，整份 ~/.claude.json 写回时只剩一条
-    mcpServers（登录凭据、全部项目历史、别的 MCP 全没）；settings.json 同理
-    只剩 permissions（token 助手、模型映射、hooks、状态栏全没）。
-    a696 把自注册改成每次启动自动跑之后，这条路不再需要人手点。
-    读不出来的现实来源：别的进程正写到一半 / 文件被独占 / 带 BOM（PowerShell
-    5.1 的 UTF8 就带）/ 手工编辑留了半截。"""
+    把「读不出来」当「空配置」往下补键落盘的话，整份 ~/.claude.json 写回
+    时只剩最后写的几条 mcpServers（登录凭据、全部项目历史、别的 MCP 全没）；
+    settings.json 同理只剩 permissions（token 助手、模型映射、hooks、状态栏
+    全没）。读不出来的现实来源：别的进程正写到一半 / 文件被独占 / 带 BOM
+    （PowerShell 5.1 的 UTF8 就带）/ 手工编辑留了半截。"""
     if not os.path.exists(path):
         return {}
     try:
@@ -253,7 +250,7 @@ def _write_settings(d):
     # 原子写（tmp+replace）：裸 open("w") 与后台代理联动的字段级写并发时，
     # 会留半截 JSON / 交错覆盖（用户定调：任何情况不能破坏 settings.json）
     p = _settings_path()
-    # P1-7 修复（a116）：tmp 名必须进程+线程唯一。主进程（claude_setup 装
+    # tmp 名必须进程+线程唯一：主进程（claude_setup 装
     # 引导）与 worker（本模块）会同时写同一个 settings.json，共用 p+".tmp"
     # 时一方的 json.dump 尚未收尾、另一方就 os.replace → 半截内容被替换成
     # 正式文件（实测 JSONDecodeError，token/模型映射全丢、CLI 起不来）。
@@ -319,7 +316,7 @@ def provision_defaults():
     # 关键：目标机没装 python 时不能兜底 sys_python()——打包 exe 场景下
     # sys.executable 是前端控制台.exe 自己，写进 statusLine 会导致
     # claude 每次拿 exe 当 python 跑 statusline.py → 无输出 → 状态栏消失
-    # （baoziyi 机器实测翻车）。找不到真 python 就不配 statusLine
+    # （实机翻车）。找不到真 python 就不配 statusLine
     # （claude 无此键不显示状态栏，无害）。
     sl_cmd = cur.get("statusLine", {})
     if not isinstance(sl_cmd, dict) or not sl_cmd.get("command"):
@@ -345,7 +342,7 @@ def provision_defaults():
             notes.append("MCP 已注册：" + "，".join(n_mcp))
     except Exception as e:
         notes.append("MCP 自注册失败（不影响使用）：%s" % (e,))
-    # 2b-2. codegraph MCP 注册 + 授权（a361：工具内建「Claude 代码图」依赖
+    # 2b-2. codegraph MCP 注册 + 授权（工具内建「Claude 代码图」依赖
     #     它——同事设备 npm 装了 codegraph 但 ~/.claude.json 无条目则 claude
     #     会话查不了代码图）。同款幂等只补缺
     try:
@@ -368,9 +365,9 @@ def provision_defaults():
 def _register_self_mcp():
     """把本工具注册成 Claude Code 的 MCP server，并授权它的工具。
 
-    用户实锤（v4 后半）：同事机器上没写 mcp__serial-console-pro，工具自带的
-    串口/日志/DevTools 能力在 Claude Code 里完全用不了。根因是从来没做过
-    「自注册」——本机那条是手工填的，分发出去当然没有。
+    用户实锤「同事设备没写 mcp__serial-console-pro，工具自带的串口/日志/
+    DevTools 能力在 Claude Code 里完全用不了」——不注册的话分发出去的
+    机器上根本没有条目。
 
     两处都要写：
       1. ~/.claude.json 的 mcpServers：server 条目本身
@@ -380,16 +377,12 @@ def _register_self_mcp():
     exe 形态下 command 用 sys.executable + --mcp（main.py 有此模式）；
     源码形态用 python + src/harness/mcp_server.py。
 
-    **2026-11-25 用户令「启动后必须每次注入，或者至少要校正」**：原实现
-    「只补缺不覆盖」有两个致命缺口——
-      ① 条目存在但路径已死（本机旧条目指向早不存在的 D:\\AI\\串口控制台Pro，
-         MCP 每次启动都 CONNECTION_CLOSED，整套能力全废）；
+    每次启动按当前形态算出应有的条目，与磁盘上的逐字段比对，不一致就覆盖
+    （用户令「启动后必须每次注入，或者至少要校正」）：只补缺会漏两类——
+      ① 条目存在但路径已死：MCP 每次启动都 CONNECTION_CLOSED，整套能力全废；
       ② 条目指向**另一个副本**的 mcp_server.py（旧项目残留、另一份解压包），
          文件确实存在所以「活着」，但连的根本不是当前这份工具。
-    新判据：**每次启动按当前形态算出应有的条目，与磁盘上的逐字段比对，
-    不一致就覆盖**。这才是「工具自己注入自己的 MCP」。用户手改只在
-    command/args 指向的文件真的存在时才保留——但那仍然会连错实例，
-    所以不再保留：以当前进程所属的工具为准。
+    所以用户手改的 command/args 也不再保留：以当前进程所属的工具为准。
 
     返回实际写入的项（空列表=已就绪，无需改动）。
     """
@@ -473,9 +466,9 @@ def _register_self_mcp():
 
 
 def _register_codegraph_mcp():
-    """a361：codegraph MCP 注册 + 授权（串口 MCP 同款双写，用户令——绝不让
+    """codegraph MCP 注册 + 授权（串口 MCP 同款双写，用户令——绝不让
     用户手改配置）。前提：内置 bundle（资源包安装）或 npm 全局任一可用
-    （R34-2 自愈：现有条目 command/args 与当前探测不一致即覆盖更新——
+    （自愈：现有条目 command/args 与当前探测不一致即覆盖更新——
     用户对该条目的自定义（env/args）会在每次 provision 被重置）。未装时
     静默跳过（资源包安装后首次 provision 自动补）。"""
     try:
@@ -494,13 +487,13 @@ def _register_codegraph_mcp():
     _want = {"type": "stdio", "command": _argv[0],
              "args": _argv[1:] + ["serve", "--mcp"]}
     _cur = servers.get("codegraph")
-    # R34-2（实锤：只补缺不自愈——旧 npm shim（command="codegraph"）或
-    # 工具升级换路径后的旧绝对路径，双场景永不更新=升级后 MCP 哑掉无
-    # 出口）：command/args 与当前探测不一致即覆盖更新
+    # 只补缺不自愈的话：旧 npm shim（command="codegraph"）或工具升级换路径
+    # 后的旧绝对路径永不更新=升级后 MCP 哑掉无出口。command/args 与当前
+    # 探测不一致即覆盖更新
     _stale = (not _cur) or (_cur.get("command") != _want["command"]) or (
         list(_cur.get("args") or []) != _want["args"])
     if _stale:
-        # a360：内置 bundle 绝对路径直启（node.exe --liftoff-only
+        # 内置 bundle 绝对路径直启（node.exe --liftoff-only
         # codegraph.js serve --mcp）——不依赖 npm shim 在 PATH
         servers["codegraph"] = _want
         d["mcpServers"] = servers
@@ -556,7 +549,7 @@ def _preaccept_onboarding():
                     ent["hasTrustDialogAccepted"] = True
                     changed = True
         if changed:
-            # P1-7（a116）：tmp 名进程+线程唯一（跨进程并发写不互相踩）
+            # tmp 名进程+线程唯一（跨进程并发写不互相踩）
             tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False)
@@ -573,7 +566,7 @@ def sys_python():
 
 # ---- API 配置接口 ----
 
-# UI 管理的模型映射档位 → env 键（v2.22）。MODEL 与 MODEL_NAME 成对的档位
+# UI 管理的模型映射档位 → env 键。MODEL 与 MODEL_NAME 成对的档位
 # 保存时两键同写同值；Flash/子代理只有 MODEL 键。
 _MODEL_SLOTS = [
     ("main",    "ANTHROPIC_MODEL",                    None),
@@ -601,7 +594,7 @@ def claude_api_config_get():
     return jsonify({
         "ok": True,
         "token_masked": masked,
-        # v2.25：完整 token 一并返回——前端「眼睛显示」与「按 base_url+token
+        # 完整 token 一并返回：前端「眼睛显示」与「按 base_url+token
         # 获取模型列表」都要用。本机单用户工具，settings.json 本就在本机明文。
         "token": token,
         "has_token": bool(token),
@@ -620,7 +613,7 @@ def claude_api_config_get():
 
 @claude_default_bp.route("/api/claude/api_config", methods=["POST"])
 def claude_api_config_set():
-    """写 API 配置（v2.22：不止 token）。body（全部可选，只写提供的字段）:
+    """写 API 配置（不止 token）。body（全部可选，只写提供的字段）:
     {token?, base_url?, models?:{main,opus,...,subagent}, ctx_window?, max_ctx?, compact_pct?,
      sync_active?}
     空串 = 该项不改。模型档位写 MODEL 键，成对的同时写 _NAME 键（同值）。"""
@@ -639,7 +632,7 @@ def claude_api_config_set():
     if token:
         env["ANTHROPIC_AUTH_TOKEN"] = token
     base_url = (data.get("base_url") or "").strip()
-    # v2.22：网关可改（智谱等多个网关）。链路在代理上时界面显示的就是下面这个真实地址
+    # 网关可改（智谱等多个网关）。链路在代理上时界面显示的就是下面这个真实地址
     # （见 claude_api_config_get）：原样回传 = 用户没改上游，不写——写进去等于把终端里的
     # claude 从代理上摘下来（settings.json 里此刻是入口，要留着）
     if base_url and base_url != _vendor_base_url(env.get("ANTHROPIC_BASE_URL")):
@@ -666,7 +659,7 @@ def claude_api_config_set():
         if v:
             env[key] = v
     _write_settings(cur)
-    # v3.5.99：sync_active=true（设置页普通「保存配置」分支显式传）时把
+    # sync_active=true（设置页普通「保存配置」分支显式传）时把
     # 激活方案快照同步为保存后的最新内容——否则来回切方案时 apply 整份
     # 写回旧快照，本次保存被打回（用户实锤「怎么保存都没用」）。默认
     # 不同步：新建方案分支紧随其后的 profiles/save 才落新方案名，此处
@@ -694,7 +687,7 @@ def claude_models_probe():
     base_url 末段形态各异（…/anthropic、…/v3、…/v1），无 /v数字 结尾时
     先试补 /v1，再试原样拼接。
 
-    企业网关（用户实锤 2026-12-08）：Anthropic 协议与 OpenAI 协议在**同一套路径结构**
+    企业网关（用户实锤）：Anthropic 协议与 OpenAI 协议在**同一套路径结构**
     下，只有中间段不同——`…/v3/anthropic/model` ↔ `…/v3/openai/model`。而模型清单只有
     OpenAI 侧开放（`…/v3/openai/model/v1/models`，标准 `{"data":[{"id":…}]}`）。Claude
     Code 必须走 anthropic 的 base_url，所以设置页填的是 anthropic 地址：探测时把路径里的
@@ -769,8 +762,8 @@ def claude_models_probe():
 
 
 # ---- API 配置方案（多套一键切换，设置界面「配置方案」区）----
-# 存 数据目录/claude_profiles.json（2026-11-23 随退役改造搬家；与
-# settings.json 分离）。v2.22 快照制：每个方案存整份 settings.json——
+# 存 数据目录/claude_profiles.json（与 settings.json 分离）。快照制：
+# 每个方案存整份 settings.json——
 # 不同网关的 TOKEN/BASE_URL/模型映射/上下文窗口都不同，切换时整份写回。
 
 def _profiles_path():
@@ -798,8 +791,8 @@ def _freeze_route_tags(d):
     """给方案表里每个方案定下固定的路由标签 route_tag（会话入口地址 /r/<标签> 里带的
     那个，重试代理按它找到这一家）。原地补、返回同一份。
 
-    标签原先纯按方案名派生（model_table.tag_of，「不用存」）。方案改名（2026-12-07
-    用户令）出来后这不成立：运行中的会话进程，入口地址里带的是**改名前**的标签，代理
+    标签原先纯按方案名派生（model_table.tag_of，「不用存」）。方案改名
+    出来后这不成立：运行中的会话进程，入口地址里带的是**改名前**的标签，代理
     每个请求拿它去比方案现名的摘要——对不上就回 502，正在跑任务的会话当场断供，要等
     用户下一次发送、发送前的指纹比对发现入口变了、重启进程才恢复。所以标签一经分配
     就存进方案、不再随名字变：改名前后是同一个，运行中的会话无感，入口地址不变，连
@@ -845,8 +838,7 @@ def _load_profiles_for_update():
 
     _read_profiles 是给只读用的：读不出来当空表没问题（找不到方案就不切）。但写方
     （存方案 / 删方案 / 连接向导）也用它，读不出来时照样改完落盘——用户手动存的方案
-    全被换成只剩这一条，而这个文件不在任何备份里（对抗评审 2026-12-06 沙箱复现：
-    半截的 49 字节文件 → 1500 字节、只剩向导那一条）。"""
+    全被换成只剩这一条，而这个文件不在任何备份里（沙箱复现实锤）。"""
     p = _profiles_path()
     if not os.path.exists(p):
         return {"profiles": [], "active": ""}
@@ -868,7 +860,7 @@ def _write_profiles(d):
     # 现拼的），没有标签的在这里补上
     _freeze_route_tags(d)
     p = _profiles_path()
-    # P1-7（a116）：同 _write_settings，tmp 名进程+线程唯一
+    # 同 _write_settings：tmp 名进程+线程唯一
     tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, ensure_ascii=False, indent=2)
@@ -897,7 +889,7 @@ def _vendor_base_url(cur_base):
     """界面显示 / 存快照用的 base_url：永远是这一家的真实上游。cur_base 指自家代理入口
     （链路在代理上时 settings.json 里写的就是它）时还原——先看默认方案快照的真实端点，
     再看代理记下的直连地址。哪条路都还原不出来给空串：入口不是地址，不给界面
-    （用户令 2026-12-06：base_url 永远显示正确的上游，不能是重试代理的）。"""
+    （用户令：base_url 永远显示正确的上游，不能是重试代理的）。"""
     cur_base = str(cur_base or "").strip()
     if not _mt.is_own_proxy_url(cur_base):
         return cur_base
@@ -948,7 +940,7 @@ def _mask_token(t):
 
 
 # 随方案走的通用子代理模型，存在方案快照与 config.json 的 harness_roles 节里。节名是历史
-# 遗留：那里原先放着三角色配置（2026-12-07 用户令整套退役，换成 Agent Teams），现在
+# 遗留：那节原先放的角色配置已整套退役，现在
 # 这一节只有下面一个键——改名要迁移两处存量数据，不值得
 _ROLES_SECTION = "harness_roles"
 SUBAGENT_MODEL_KEY = "subagent_model"
@@ -971,7 +963,7 @@ def _subagent_model_section(current=None):
     键原样留着（current 是这一份快照里现有的节）。只改一个键、不整节覆盖——与 config.json
     一侧（_subagent_model_write）和别的方案的 update_profile_subagent 同一个做法。原先三条路
     （面板保存后的同步、设置页保存配置、存当前为方案）都把它换成只剩一个键；现在节里只有
-    这一个键所以没有功能影响，但以后这一节再加键就会被抹掉（a734 审计 P3-25）。"""
+    这一个键所以没有功能影响，但以后这一节再加键就会被抹掉。"""
     sec = dict(current) if isinstance(current, dict) else {}
     sec[SUBAGENT_MODEL_KEY] = _subagent_model_read()
     return sec
@@ -1011,9 +1003,9 @@ def _clear_stale_subagent_model():
 
 def _sync_active_profile_snapshot():
     """把激活方案的快照整份刷新为当前 settings.json + 子代理模型。
-    v3.5.99（用户实锤「保存配置后来回切 API，改的又变回去了，怎么保存
-    都没用」）：设置页「保存配置」只写 settings.json 不动方案快照，切方案
-    时 apply 整份写回旧快照，本次保存必被打回——保存即同步快照，切换不再
+    设置页「保存配置」只写 settings.json 不动方案快照的话，切方案
+    时 apply 整份写回旧快照，本次保存必被打回（用户实锤「保存配置后来回切
+    API，改的又变回去了，怎么保存都没用」）——保存即同步快照，切换不再
     还原。返回同步的方案名；无激活方案/方案不在列表返回 None（不算错）。
     内部拿 switch_lock（与 apply 的 profiles 读-改-写互斥；毫秒级文件
     操作，锁不伤体感）。"""
@@ -1027,7 +1019,7 @@ def _sync_active_profile_snapshot():
             if p.get("name") == name:
                 prof = {"name": name, "settings": _settings_snapshot_for_profile(),
                         _ROLES_SECTION: _subagent_model_section(p.get(_ROLES_SECTION))}
-                vcfg = _harness_vision_user_read()   # v3.5.101：识图配置同随
+                vcfg = _harness_vision_user_read()   # 识图配置同随
                 if vcfg is not None:
                     prof["harness_vision"] = vcfg
                 _keep_model_fields(p, prof)
@@ -1058,7 +1050,7 @@ def sync_active_profile_subagent():
     return None
 
 
-# v3.5.101：识图用户配置子集——随方案快照走（对称 harness_roles 链路）。
+# 识图用户配置子集——随方案快照走（对称 harness_roles 链路）。
 # 只含面板用户配置；mm_extra/mm_user/mm_probed 是跨方案的用户判定表与
 # 按方案签名（base_url|model）的探测缓存，设计上全局共享，不进快照。
 _VISION_USER_KEYS = ("enabled", "model", "mcp_prompt", "base_url", "api_key")
@@ -1102,13 +1094,13 @@ def _harness_vision_write(vcfg):
 
 
 def _clear_stale_vision_cfg():
-    """清 config.json harness_vision 节里残留的用户配置键（v3.5.101，
-      apply 到「未存过识图配置」的无节方案时用——语义同
+    """清 config.json harness_vision 节里残留的用户配置键
+      （apply 到「未存过识图配置」的无节方案时用——语义同
       _clear_stale_subagent_model：无节=本方案从没配过，残留值全是上一方案的）。
     清 enabled/model/base_url/api_key 四键回落「settings 同源端点 + 默认
     模型」（切方案后 settings 已是新方案的，识图自动跟新网关）；mcp_prompt
     是用户提示词偏好，保留。节不存在则不建空节。返回 (ok, err, n_cleared)
-    ——v3.5.102 计数（轻审一般2：空清静默）。"""
+    ——n_cleared 计数供调用方区分「空清静默」。"""
     from src.app_state import cfg_commit
     cleared = []
 
@@ -1125,7 +1117,7 @@ def _clear_stale_vision_cfg():
 
 def sync_active_profile_vision():
     """识图面板保存后的同步：把激活方案快照的 harness_vision 子集刷成
-      config.json 现值（v3.5.101，对称 sync_active_profile_subagent——面板保存
+      config.json 现值（对称 sync_active_profile_subagent——面板保存
     只写 config，快照不跟的话来回切方案时 apply 用旧值写回/清空回落，
     改动被打回或错乱）。返回同步的方案名 / None。"""
     _proxy = _cap.require("net", "proxy")
@@ -1155,9 +1147,9 @@ def active_scheme_name():
 def profile_ctx_window(name):
     """按方案名取该方案快照里的上下文窗口（tokens），取不到返回 0。
 
-    v4.1.0-a608：会话卡上的「异方案」标注改为按**窗口大小**判定——两个方案窗口
-    一样大时（如两个网关方案都是 500K）切换不影响任何东西，标红纯属
-    噪音（用户实锤）。窗口取值链与 harness.live_ctx_window 一致：
+    会话卡上的「异方案」标注按**窗口大小**判定：两个方案窗口一样大时
+    切换不影响任何东西，标红纯属噪音（用户实锤）。窗口取值链与
+    harness.live_ctx_window 一致：
     MAX_CONTEXT_TOKENS / AUTO_COMPACT_WINDOW → 模型名 [1M] → 0（未知）。"""
     name = str(name or "").strip()
     if not name:
@@ -1194,7 +1186,7 @@ def claude_profiles_get():
     d = _read_profiles()
     out = []
     for p in d["profiles"]:
-        env = (p.get("settings") or {}).get("env") or p.get("env") or {}   # v2.22 快照 / v2.21 旧格式
+        env = (p.get("settings") or {}).get("env") or p.get("env") or {}   # 快照制 / 旧格式
         if not isinstance(env, dict):
             env = {}
         models = _mt.profile_models(p)
@@ -1221,21 +1213,21 @@ def claude_profiles_get():
 @claude_default_bp.route("/api/claude/profiles/save", methods=["POST"])
 def claude_profiles_save():
     """把当前 settings.json 整份存为一个方案（同名覆盖）。
-    v2.22 快照制——不同网关不止 TOKEN/BASE_URL 不同，模型映射
+    快照制——不同网关不止 TOKEN/BASE_URL 不同，模型映射
     （ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL）也随网关变，
     只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。
-    v3.5.98 起：快照增挂 harness_roles 节——那时放的是三角色配置，现在只剩通用子代理
-    模型一个键（2026-12-07 三角色退役），仍然随方案走，存方案时一并带上。body: {name}"""
+    快照还挂 harness_roles 节（通用子代理模型一个键）与识图配置，
+    仍然随方案走，存方案时一并带上。body: {name}"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"ok": False, "err": "方案名不能为空"}), 400
     prof = {"name": name, "settings": _settings_snapshot_for_profile(),
             _ROLES_SECTION: _subagent_model_section()}
-    vcfg = _harness_vision_user_read()     # v3.5.101：识图配置随方案带走
+    vcfg = _harness_vision_user_read()     # 识图配置随方案带走
     if vcfg is not None:
         prof["harness_vision"] = vcfg
-    # v3.5.102（轻审低3）：读-改-写段包 switch_lock——sync/apply 等持锁
+    # 读-改-写段包 switch_lock——sync/apply 等持锁
     # 写方已增到 4 个，本路由裸写交错时会整份覆盖丢一侧更新（RLock 可重入）
     _proxy = _cap.require("net", "proxy")
     with _proxy.switch_lock():
@@ -1275,7 +1267,7 @@ def _apply_profile_locked(d, prof, name):
     _proxy = _proxy_mod()                       # 调用方正持有它的 switch_lock
     _sanitize_prev_profile(d)   # 上一方案快照若存了代理入口 → 换成真实网关
     # 整份写回前捕获「链路是否应处代理模式」——写完 settings 再读就只剩
-    # 新方案直连值（v2.27.1 时序坑）。连点连切时上一刀已把 base_url 写成
+    # 新方案直连值（切方案写回的时序坑）。连点连切时上一刀已把 base_url 写成
     # 直连中间态，纯读 settings 会误判直连 → 用 proxy_intent_active
     # （含 _autoswitched 意图）兜住：最后一刀必须把 base_url 拉回代理入口
     try:
@@ -1290,14 +1282,14 @@ def _apply_profile_locked(d, prof, name):
         env = snap.get("env")
         prof_base = env.get("ANTHROPIC_BASE_URL") if isinstance(env, dict) else None
         if prof_base and _mt.is_own_proxy_url(prof_base):
-            # 向导建的方案回它那家模板的地址——密钥只该发往它自己的供应商。原来一律回
-            # 默认网关：向导方案的快照被代理入口污染、又救不回来时，这一家的密钥会被
-            # 写去向公司网关 / Anthropic 官方要（对抗审计 2026-12-06）
+            # 向导建的方案回它那家模板的地址——密钥只该发往它自己的供应商。一律回
+            # 默认网关的话：向导方案的快照被代理入口污染、又救不回来时，这一家的密钥会被
+            # 写去向公司网关 / Anthropic 官方要
             _tpl = _mt._template_of(prof) or {}
             _dflt = str(_tpl.get("base_url") or "").strip() or default_base_url()
             env["ANTHROPIC_BASE_URL"] = _dflt   # 脏快照回它的真实网关
             prof_base = _dflt
-        _write_settings(snap)                     # v2.22：整份替换
+        _write_settings(snap)                     # 整份替换
     else:
         # 旧格式：只并入 env 两键。模型映射等不会跟着切（旧方案里没存过），
         # 必须显式警告——静默回退让用户以为切换完整（A↔B 切来切去模型全乱）
@@ -1321,10 +1313,10 @@ def _apply_profile_locked(d, prof, name):
         return "", ("方案「%s」是旧格式（只存了 Token/网关），模型映射没有切换。"
                         "请在该网关下配好模型映射后重新「存当前为方案」升级为完整快照。" % name), False
     # 通用子代理模型随方案切换——方案快照带 harness_roles 节即写回 config.json 热生效。
-    # 无节 = 本方案从没保存过这个设置（v3.5.99 起保存即同步快照，有保存必有节），残留的
+    # 无节 = 本方案从没保存过这个设置（保存即同步快照，有保存必有节），残留的
     # 指定是上一方案的模型名，不清就一直顶着旧网关的名字；清掉回落「本方案的子代理
     # 档位（此刻已随本方案 settings 写回）」。整节不存在则本就无残留可清，不建空节。
-    # 写失败显式告警不吞（轻审 B2）。
+    # 写失败显式告警不吞。
     sub_warn = ""
     if isinstance(prof.get(_ROLES_SECTION), dict):
         try:
@@ -1340,7 +1332,7 @@ def _apply_profile_locked(d, prof, name):
             sub_warn = ("方案「%s」没存过子代理模型——已清掉上一方案指定的模型，回落本方案的"
                         "子代理档位" % name)
         # 空清（config 本无残留）→ 静默：无残留可清不算事件
-    # v3.5.101：识图用户配置随方案走（对称 roles 链）——用户实锤
+    # 识图用户配置随方案走（对称 roles 链）——用户实锤
     # 「来回切 API 方案识图配置变未启用」：识图配置原是 config 单份，
     # 从没进方案快照，两方案各配各的识图模型只剩最后一次保存的值。
     # 快照带节 → 写回（merge 只动用户配置 5 键，mm_* 判定表/缓存保留）；
@@ -1364,7 +1356,7 @@ def _apply_profile_locked(d, prof, name):
     d["active"] = name
     _write_profiles(d)
     _sync_proxy_upstream(prof_base, was_proxy)
-    # v2.27.15：切方案后活 harness 进程仍揣旧 token/模型映射（env 是
+    # 切方案后活 harness 进程仍揣旧 token/模型映射（env 是
     # 启动时注入的）——代理上游已热切到新网关，旧 token 打新网关必
     # 401/405。后台静默重启小助手会话（kill + --resume 续上下文），
     # 新进程读新 settings；GUI 会话不打扰（其引导词/自愈机制会在
@@ -1375,11 +1367,11 @@ def _apply_profile_locked(d, prof, name):
 
 @claude_default_bp.route("/api/claude/profiles/apply", methods=["POST"])
 def claude_profiles_apply():
-    """一键切换：方案整份写回 settings.json（v2.22 快照制）。
-    旧格式方案（v2.21 只存 env 两键）退回合并模式。
+    """一键切换：方案整份写回 settings.json（快照制）。
+    旧格式方案（只存 env 两键）退回合并模式。
     对已运行的 claude 进程不生效——env 是启动时注入的，新会话起效。body: {name}
 
-    v2.27：代理在跑时切方案 → 同步重指代理上游到方案网关（用户实锤 405：
+    代理在跑时切方案 → 同步重指代理上游到方案网关（用户实锤 405：
     快照制会把代理运行期存的 127.0.0.1 入口整份写回，且重试代理上游
     仍指旧网关——请求打到旧网关带新 token，405 Not Allowed）。"""
     data = request.get_json(force=True, silent=True) or {}
@@ -1398,7 +1390,7 @@ def claude_profiles_apply():
         return jsonify({"ok": False,
                         "err": "上一个方案仍在切换中（后台同步代理上游），"
                                "请稍候几秒再切"}), 409
-    # 全临界区上锁（v2.27.2 竞态收口，用户定调三条铁律：最后一次切换为准 /
+    # 全临界区上锁（用户定调三条铁律：最后一次切换为准 /
     # 不破坏 settings.json / 最终代理生效且上游=最后方案）：连点切方案时
     # 各请求的「读-净化-整份写回-写 profiles」串行化，与后台 re_point
     # worker（同锁）互斥——杜绝整份写回与字段级改写交错覆盖。
@@ -1432,7 +1424,7 @@ def _renew_bot_after_switch():
 
 
 def _sanitize_prev_profile(d):
-    """切走前净化「上一个激活方案」的快照（v2.27）：方案若在代理运行期
+    """切走前净化「上一个激活方案」的快照：方案若在代理运行期
     保存，快照里的 base_url 是 127.0.0.1 自家代理入口——照原样留着，
     下次切回它就等于整份写回代理地址（上游还指别人网关 → 405）。
     向导建的方案回它那家模板的地址；没有模板的（手动建的）用 proxy 的直连记忆
@@ -1455,7 +1447,7 @@ def _sanitize_prev_profile(d):
         if isinstance(env, dict) and _mt.is_own_proxy_url(env.get("ANTHROPIC_BASE_URL")):
             # 直连记忆是全局一份、不分方案：中间别家直连过，记下的就是别家的地址——
             # 回填进向导方案的快照，之后切回来时 _apply_profile_locked 的净化分支不再
-            # 触发，这一家的密钥被打向别家（收尾审计 2026-12-06；与对抗审计 W2 同类）
+            # 触发，这一家的密钥被打向别家
             _tpl = _mt._template_of(p) or {}
             env["ANTHROPIC_BASE_URL"] = str(_tpl.get("base_url") or "").strip() or real
             _write_profiles(d)
@@ -1482,7 +1474,7 @@ def claude_profiles_del():
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
     _proxy = _cap.require("net", "proxy")
-    with _proxy.switch_lock():   # v3.5.102（轻审低3）：与其它 profiles 写方互斥
+    with _proxy.switch_lock():   # 与其它 profiles 写方互斥
         try:
             d = _load_profiles_for_update()      # 读不出来就别写：删一个，不该把其余的都删了
         except _CfgUnreadable as e:
@@ -1496,7 +1488,7 @@ def claude_profiles_del():
 
 @claude_default_bp.route("/api/claude/profiles/rename", methods=["POST"])
 def claude_profiles_rename():
-    """给方案改名（2026-12-07 用户令：「新增需求点击可以改名」）。
+    """给方案改名（用户令「新增需求点击可以改名」）。
 
     body: {name, new_name}。只改名字，不动 settings.json、不动这个方案自己的密钥 /
     端点 / 模型表。要一起做对的：
@@ -1513,7 +1505,7 @@ def claude_profiles_rename():
        （launch_cfg.find_profile 找不到旧名时据此改找新名），两步都做完才清。
 
     会话不重启、在跑的回合不断：路由标签固定在方案上（route_tag，见 _freeze_route_tags），
-    改名前后入口地址不变，配置指纹也就不变。（2026-12-07 审计前标签按名字派生：改个
+    改名前后入口地址不变，配置指纹也就不变。（标签按名字派生的话，改个
     名字，运行中的会话入口里那个旧标签代理就不认了，回 502，正在跑任务的会话当场
     断供。）"""
     data = request.get_json(force=True, silent=True) or {}
@@ -1671,8 +1663,8 @@ def _sync_mm_user(models):
 
 
 def update_profile_subagent(name, model):
-    """改一个方案快照里的通用子代理模型（harness_roles 节；多方案并存，用户令
-    2026-12-06：子代理模型跟会话的方案走）。空串 = 删掉这个键（回到「没指定」）。
+    """改一个方案快照里的通用子代理模型（harness_roles 节；多方案并存，用户令：
+    子代理模型跟会话的方案走）。空串 = 删掉这个键（回到「没指定」）。
     值在不在这一家模型表内由调用方校验。只动这个方案自己的记录，不碰 config.json 与
     settings.json：用着这个方案的会话下次发送时按新 env 重启进程（env 指纹里有它）。
     返回 (ok, err)。"""
@@ -1714,7 +1706,7 @@ def subprocess_open_select(path):
 @claude_default_bp.route("/api/claude/provision", methods=["POST"])
 def claude_provision():
     """手动触发铺设（设置界面「恢复默认配置」用）。
-    不接受参数：只补缺，不覆盖、不重铺已有的（2026-11-30 用户令：强制重铺
+    不接受参数：只补缺，不覆盖、不重铺已有的（用户令：强制重铺
     statusline 的两个开关都没用了，连同「重配 statusLine」按钮一起删掉）。"""
     try:
         ok, notes = provision_defaults()

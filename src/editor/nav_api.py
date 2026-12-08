@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""代码跳转索引 API（a333 批1）。蓝图 nav_bp——就近注册（server.py）。
+"""代码跳转索引 API。蓝图 nav_bp——就近注册（server.py）。
 
 任务槽复刻 res_api 形态（状态独立、单任务、poll 轮询、协作式取消、
 seq 日志）；查询端点无状态直答。门卫：索引根必须在文件树登记根内
@@ -22,11 +22,11 @@ _state = {"running": False, "phase": "", "log": [], "done": False,
           "root": "", "importing": False, "reason": "", "scope_saved": None,
           "ask_scope": None}
 
-# ---- a570：推荐器任务槽（独立于建库，可同时进行）------------------------
+# ---- 推荐器任务槽（独立于建库，可同时进行）------------------------
 _rec_lock = threading.Lock()
-# a570 对抗审计（P1·第十六轮）：推荐槽硬上界。recommend_scope 内部每个顶层
-# 目录 300s 超时、逐个判定，正常最坏也就是「目录数×300s」——这里按全局
-# 上界兜底，防止单次 scandir 卡死把槽永久占住（cancel 后 30s 也放行）。
+# 推荐槽硬上界：recommend_scope 内部每个顶层目录 300s 超时、逐个判定，正常
+# 最坏也就是「目录数×300s」——按全局上界兜底，防止单次 scandir 卡死把槽
+# 永久占住（cancel 后 30s 也放行）。
 _REC_GUARD = 1800.0
 _REC_CANCEL_GRACE = 30.0
 _REC_GUARD_TICK = 5.0        # 守护线程巡检间隔（测试可调小以快速触发）
@@ -38,8 +38,8 @@ _rec_state = {"running": False, "phase": "", "done": False, "ok": False,
 
 def _scope_fingerprint(sc):
     """范围配置的语义指纹（用于判断「是否真的覆盖了旧配置」）。
-    a570 对抗审计（P2·第十七轮）：mode/arch 也要 lower——`MANUAL` 与
-    `manual` 是同一个配置，原来会误判成「被覆盖」并白写备份。"""
+    mode/arch/dirs 键值全 lower 后再比：`MANUAL` 与 `manual` 是同一个配置，
+    不 lower 会误判成「被覆盖」并白写备份。"""
     sc = sc or {}
     return (str(sc.get("mode") or "manual").strip().lower(),
             str(sc.get("arch") or "auto").strip().lower(),
@@ -52,13 +52,12 @@ def _scope_fingerprint(sc):
 
 
 def _backup_scope_if_overwrite(root, scope):
-    """a570 对抗审计（P1·第十六轮）：前端「全量/白名单」档直接发 scope 载荷，
-    同样会覆盖工程根已有三态配置。覆盖前把原有配置备份到 `.prev.bak`
-    （已有备份不覆盖，保住用户最初那份）。返回要写进日志的提示；无覆盖返回 ""。
+    """覆盖前把工程根已有三态配置备份到 `.prev.bak`（已有备份不覆盖，保住
+    用户最初那份）。前端「全量/白名单」档直接发 scope 载荷，同样会覆盖。
+    返回要写进日志的提示；无覆盖返回 ""。
 
-    a570 对抗审计（P2·第十七轮）：判据必须覆盖**全部**语义字段——原来只比
-    mode+dirs，于是「三态树确认」把 artifact_roots/exclude_names 清空时
-    既不备份也不告警（实测）。
+    判据必须覆盖全部语义字段（dirs/artifact_roots/exclude_names/mode）：
+    只比 mode+dirs 时，「三态树确认」把其余字段清空既不备份也不告警。
     """
     import shutil as _sh
     from . import nav_index
@@ -88,7 +87,7 @@ def _backup_scope_if_overwrite(root, scope):
 
 
 def _log(msg):
-    """a424（用户令：同类日志不许刷屏，只占同一行）：按「进度行键」合并。
+    """按「进度行键」合并日志（用户令：同类日志不许刷屏，只占同一行）。
 
     进度类消息用 `\\r` 前缀标记为可覆盖行——同键的后续消息**原地替换**
     最后一条，而不是追加。前端按 seq 变化就地更新那一行。
@@ -122,7 +121,7 @@ def _log(msg):
         if _key:
             _state.setdefault("_prog_row", {})[_key] = len(_lg) - 1
         # 裁剪会移动下标——重置进度行索引（下一次退化为追加，可接受）。
-        # a434：记录被裁掉的最后一条 seq——前端据此判断自己是否漏了日志
+        # 记录被裁掉的最后一条 seq——前端据此判断自己是否漏了日志
         # （进度行原地替换也会消耗 seq，只比对 log_seq 会把合并误判成丢失）
         if len(_lg) > 400:
             _cut = len(_lg) - 400
@@ -153,9 +152,9 @@ def _progress_key(msg):
 def _guard(path):
     """索引/管理目标必须在文件树登记根内（防任意目录索引）。
 
-    a570 对抗审计：相对/盘符相对形态（`C:foo`）不加 isabs 前置检查会经
-    `_under_roots` 里的 abspath 按 CWD 补全后落到登记根内，对用户没指定的
-    目录做状态探测/建图/删除。这里统一先拒非绝对路径。
+    相对/盘符相对形态（`C:foo`）必须先拒：不然会经 `_under_roots` 里的
+    abspath 按 CWD 补全后落到登记根内，对用户没指定的目录做状态探测/
+    建图/删除。
     """
     if not isinstance(path, str) or not path.strip():
         return False
@@ -167,11 +166,11 @@ def _guard(path):
 
 @nav_bp.route("/api/nav/scope_tree")
 def nav_scope_tree():
-    """a398：收录范围手选目录树（懒加载一层）。?root=&rel=
+    """收录范围手选目录树（懒加载一层）。?root=&rel=
     返回 {ok, dirs:[{name, rel, sub}], files}——sub=是否有子目录（展开箭头）。
     跳过 _SKIP_DIRS/点目录（与建库 walk 同规则——所见即所收）。
-    a398（审计#27）：盘符根边界（root=C:\\ 时 normpath 无尾_sep 导致全
-    越界）、尾斜杠归一、realpath 防根内符号链接逃逸、条目上限、rel isabs"""
+    边界：盘符根（root=C:\\ 时 normpath 无尾 sep 会全越界）、尾斜杠归一、
+    realpath 防根内符号链接逃逸、条目上限、rel isabs"""
     import os
     from . import nav_index
     root = (request.args.get("root") or "").strip()
@@ -205,9 +204,8 @@ def nav_scope_tree():
         return jsonify({"ok": False, "err": "读取失败：%s" % e}), 400
     dirs, files, _trunc = [], 0, False
     _skip_l = {s.lower() for s in nav_index._SKIP_DIRS}
-    # a570 对抗审计（P2·第十八轮）：tmp 类在 walk 里是**无条件硬剪**的，
-    # 面板若照常展示、后端还接受显式配置，用户勾了「全」却零文件（实测）。
-    # 与 walk 同口径：不展示。
+    # tmp 类在 walk 里是无条件硬剪的——面板若照常展示、后端还接受显式配置，
+    # 用户勾了「全」却零文件。与 walk 同口径：不展示。
     _tmp_l = {s.lower() for s in nav_index._TMP_NAMES}
     for e in ents:
         try:
@@ -216,13 +214,12 @@ def nav_scope_tree():
                         or e.name.startswith("."):
                     continue
                 if len(dirs) >= 800:   # 巨目录封顶（浏览器渲染保护）
-                    _trunc = True      # a684-A7：以「确有目录被截」为准
+                    _trunc = True      # 以「确有目录被截」为准
                     continue
                 sub = False
                 try:
                     with os.scandir(e.path) as it2:
-                        # a570 对抗审计（P2·第十九轮）：与展示同口径，
-                        # tmp 类也不算「有子目录」——否则展开箭头点了空白。
+                        # 与展示同口径：tmp 类也不算「有子目录」——否则展开箭头点了空白。
                         sub = any(x.is_dir() and x.name.lower() not in _skip_l
                                   and x.name.lower() not in _tmp_l
                                   and not x.name.startswith(".") for x in it2)
@@ -258,9 +255,6 @@ def nav_scope_export():
     绝对路径，经 app_state.export_target_err 校验（只拦「覆盖工具自身的
     config/凭据/日志」）后按选定路径原样写。不带 path（无壳：浏览器/自动化）
     回落：桌面 → 用户目录，O_EXCL 抢名。
-    （2026-11-23 评审修正：此前去找 pywebview 时代的 main._save_file_dialog
-    弹保存框，那个函数已随 P4 删除——保存框从未弹出，每次导出都静默落桌面
-    并按序号堆文件。）
     不写工程根——那是运行时配置位，导出是给用户备份用的副本。
     """
     import os
@@ -364,62 +358,57 @@ def nav_build():
     from . import nav_index
     d = request.get_json(force=True, silent=True) or {}
     root = str(d.get("root") or "").strip()
-    backend = str(d.get("backend") or "auto").strip().lower()   # a369 三档
-    # a393（用户令：不允许全量方案）：memory 显式拒绝给明确反馈
+    backend = str(d.get("backend") or "auto").strip().lower()   # 三档：auto/readtags/sqlite
+    # memory 显式拒绝给明确反馈（用户令：不允许全量方案）
     if backend == "memory":
         return jsonify({"ok": False, "err": "全量内存模式已下线"
                         "（600 万符号 ≈8GB 常驻实锤），请用 readtags 或 sqlite"}), 400
     if backend not in ("auto", "readtags", "sqlite"):
         backend = "auto"
-    if not os.path.isabs(root):   # D-5（P4）：类型混淆/相对形态以 CWD 解析落登记根——垃圾任务真实启动
+    if not os.path.isabs(root):   # 相对/类型混淆形态以 CWD 解析可能落登记根——垃圾任务真实启动
         return jsonify({"ok": False, "err": "root 须为绝对路径"}), 400
     if not root:
         return jsonify({"ok": False, "err": "缺 root"}), 400
     if not _guard(root):
         return jsonify({"ok": False, "err": "目录不在文件树登记根内"}), 400
-    if not os.path.isdir(root):   # FD-2 终审（P4）：D-5 只落了 isabs 半截——不存在的绝对路径仍真启动任务
+    if not os.path.isdir(root):   # isabs 只是半截——不存在的绝对路径同样会真启动任务
         return jsonify({"ok": False, "err": "目录不存在：%s" % root[:120]}), 400
-    # a390：显式点 sql 档但环境无 sqlite3（旧版 exe 打包缺件）——早拒说人话，
+    # 显式点 sql 档但环境无 sqlite3（旧版 exe 打包缺件）——早拒说人话，
     # 不让任务跑到阶段 4 才"构建失败"吓人（auto 由 build 内部自动降 readtags）
     if backend == "sqlite" and not nav_index.sqlite_capable():
         return jsonify({"ok": False, "err": "本程序未内置 sqlite3 模块"
                         "（旧版打包缺件，升级新版修复；readtags 模式查询速度相近）"}), 400
-    # a398：收录范围（档B）。a398（审计#11）：校验/互斥全过之后再处理
-    # scope 三参数（原 409 拒绝时 scope.json 已被删）。scope=dict 内联配置
+    # 收录范围（档B）。校验/互斥全过之后再处理 scope 三参数——409 拒绝时
+    # 不能已经动过工程根的 scope.json。scope=dict 内联配置
     # （UI 导入 JSON/手选目录）建库成功后落独立存储位（复用）；scope_tier=
     # 用已发现配置强制档位；scope_clear=清已存范围（回全量）
-    # a415R2 BUG-E2：scope 传了但不是对象=显式 400（原静默当没传=整根全量）
+    # scope 传了但不是对象=显式 400（静默当没传会整根全量）
     if d.get("scope") is not None and not isinstance(d.get("scope"), dict):
         return jsonify({"ok": False, "err": "scope 必须是 JSON 对象"}), 400
     scope = d.get("scope") if isinstance(d.get("scope"), dict) else None
-    # a570 对抗审计（P1·第十九轮）：任务占用必须在**任何写操作之前**判一次。
-    # 原顺序虽是「先判 → 备份 → 再判」，但中间那段写操作（备份/clear）与
-    # 第二处锁的窗口里，别的请求可以抢到槽——于是被拒的请求已经写下了
-    # `.prev.bak`（用户真正覆盖时拿不到告警）甚至删掉了配置。这里先做一次
-    # 纯读预检，锁内那次保留作最终裁决。
+    # 任务占用必须在**任何写操作之前**判一次：纯读预检 + 锁内最终裁决——
+    # 否则写操作（备份/clear）与锁的窗口里被 409 拒掉的请求已经写下了
+    # `.prev.bak`（用户真正覆盖时拿不到告警）甚至删掉了配置。
     with _lock:
         if _state["running"]:
             return jsonify({"ok": False,
                             "err": "已有索引任务在运行（%s）" % _state["root"]}), 409
         if _state["importing"]:
             return jsonify({"ok": False, "err": "nm 清单导入进行中，稍后再建"}), 409
-    # a570 对抗审计（P0·第四轮）：档位展开与配置备份**必须在 _lock 之外**做。
-    # 原实现在 `with _lock:` 内调 `_log`（它自己又 `with _lock:`）——
-    # `threading.Lock` 不可重入 ⇒ 请求线程自锁并永久持有 _lock，此后所有
-    # nav 端点（poll/status/cancel/delete/tier）全部阻塞，功能整体瘫痪。
-    # 顺带把磁盘 I/O（load_scope/copy2/detect_scope 多次 scandir）也移出
-    # 锁——SMB 工程根上可达秒级。
+    # 档位展开与配置备份**必须在 _lock 之外**做：`threading.Lock` 不可重入，
+    # 锁内调 `_log`（它自己也要 `with _lock:`）⇒ 请求线程自锁并永久持有
+    # _lock，此后所有 nav 端点（poll/status/cancel/delete/tier）全部阻塞。
+    # 磁盘 I/O（load_scope/copy2/detect_scope 多次 scandir）同理移出锁——
+    # SMB 工程根上可达秒级。
     _prev_bak_msg = ""
-    # a570 对抗审计（P1·第十六轮）：备份不能只挂在 scope_tier 分支上。
-    # 前端「全量/白名单」档是直接发 scope 载荷的（nav.js _scopeSel），
-    # 同样会覆盖工程根已有的精细三态配置，却既无备份也无告警。
+    # 备份不能只挂在 scope_tier 分支上：前端「全量/白名单」档直接发 scope
+    # 载荷，同样会覆盖工程根已有的精细三态配置，却既无备份也无告警。
     if scope is None and d.get("scope_tier") in ("whitelist", "full"):
-        # a570：v2 的档位就是 mode。scope_tier 只用于「一键档位」入口。
-        # 这会**覆盖**工程根已有的精细三态配置并落盘（save_scope 对 v2→v2
-        # 不备份），用户原有 dirs 不可恢复。覆盖前先备份到 `.prev.bak`。
-        # a570 对抗审计（P1·第十八轮）：判据必须复用 _backup_scope_if_overwrite
-        # 的完整指纹——原来只认 `dirs`，含 artifact_roots/exclude_names 的
-        # 有效配置（detect_scope 产出的 mode=whitelist 形态）被静默覆盖。
+        # v2 的档位就是 mode，scope_tier 只用于「一键档位」入口。这会**覆盖**
+        # 工程根已有的精细三态配置并落盘（save_scope 对 v2→v2 不备份），
+        # 用户原有 dirs 不可恢复——覆盖前先备份到 `.prev.bak`，判据复用
+        # _backup_scope_if_overwrite 的完整指纹（只认 dirs 会把含
+        # artifact_roots/exclude_names 的有效配置静默覆盖）。
         _sc_d = {"version": 2,
                  "name": "%s 档" % ("白名单" if d["scope_tier"] == "whitelist"
                                     else "全量"),
@@ -431,10 +420,10 @@ def nav_build():
                 _det, _dk = nav_index.detect_scope(root)
                 if _det:
                     _sc_d["artifact_roots"] = _det.get("artifact_roots") or []
-                    # a570 对抗审计（P1·第四轮）：detect_scope 现在还会给
-                    # dirs（sbuilder/output=off）。原实现只复制 artifact_roots
-                    # 就丢弃了它 —— sbuilder/output/host 的 3.9 万源文件整棵
-                    # 进索引，且这份 scope 会被落盘成「合法」的长期配置。
+                    # detect_scope 还会返回 dirs（sbuilder/output=off），
+                    # 只复制 artifact_roots 会丢掉它——sbuilder/output/host
+                    # 的 3.9 万源文件整棵进索引，且这份 scope 会被落盘成
+                    # 「合法」的长期配置。
                     _sc_d["dirs"] = dict(_det.get("dirs") or {})
                     # mode=whitelist 时全树统一，带 dirs 会被 _norm_scope_v2
                     # 拒绝 → 改用 manual（语义等价：根默认 white + 显式 off）
@@ -444,9 +433,9 @@ def nav_build():
             except Exception:
                 pass
         scope = _sc_d
-    # a570 对抗审计（P1·第十九轮）：**先占槽，再做任何写操作**。
-    # 备份与 clear 原先排在两处 409 检查之间——被拒的请求已经写出
-    # `.prev.bak`（用户真正覆盖时拿不到告警），甚至删掉了工程根配置。
+    # **先占槽，再做任何写操作**：备份与 clear 排在 409 检查之间时，被拒的
+    # 请求已经写出 `.prev.bak`（用户真正覆盖时拿不到告警），甚至删掉了
+    # 工程根配置。
     _cleared_only = False
     with _lock:
         if _state["running"]:
@@ -455,12 +444,12 @@ def nav_build():
         if _state["importing"]:
             return jsonify({"ok": False, "err": "nm 清单导入进行中，稍后再建"}), 409
         if d.get("scope_clear") and scope is None:
-            # a570 对抗审计（P2·第二十轮）：清除也必须占槽——否则它与并发
-            # build 无互斥：用户被告知「已清除」，实际被随后落盘的配置覆盖。
+            # 清除也必须占槽——否则它与并发 build 无互斥：用户被告知
+            # 「已清除」，实际被随后落盘的配置覆盖。
             _cleared_only = True
-            # 2026-11-23 总审计 a684-A9：轻量 reset 也清「上一次任务的结论」
-            # ——留着 result/reason 时，终态 poll 会带着旧建库结果返回，全靠
-            # 前端分支碰巧先判 cleared 才不串台。
+            # 轻量 reset 也清「上一次任务的结论」——留着 result/reason 时，
+            # 终态 poll 会带着旧建库结果返回，全靠前端分支碰巧先判 cleared
+            # 才不串台。
             _state.update(running=True, phase="清除范围", root=root,
                           done=False, ok=False, err="", cancel=False,
                           result=None, reason="", cancelled=False,
@@ -471,10 +460,9 @@ def nav_build():
                           err="", ts=time.time(), result=None, cancel=False,
                           percent=0, cur="", cancelled=False, log_seq=0, root=root,
                           reason="", scope_saved=None)
-    # a570 对抗审计（P2·第十六轮）：`scope_clear` 的 isfile/remove 是 SMB
-    # 往返，原在 `_lock` 内做——并发 poll 被阻塞近 2 秒（实测）。
-    # a570 对抗审计（P2·第十七轮）：删除同样要先备份——`.prev.bak` 机制
-    # 原来只接「覆盖」不接「清除」，用户点红字按钮后精细三态配置不可恢复。
+    # `scope_clear` 的 isfile/remove 是 SMB 往返，放锁外做——锁内会阻塞并发
+    # poll 近 2 秒（实测）。删除同样要先备份：`.prev.bak` 只接「覆盖」不接
+    # 「清除」的话，用户点红字按钮后精细三态配置不可恢复。
     _clr_err = ""
     if d.get("scope_clear"):
         try:
@@ -486,9 +474,8 @@ def nav_build():
                     _sh.copy2(_sp, _bak)
                 os.remove(_sp)
         except OSError as _e:
-            # 2026-11-23 复核 a684-A9 时发现：原为 `except OSError: pass`——
-            # 文件被占用（编辑器开着 .fcpk-scope.json）时删除失败，仍返回
-            # ok/cleared，用户看到「已清除」而工程根配置还在。如实上报。
+            # 删除失败不能静默报 ok——文件被占用（编辑器开着
+            # .fcpk-scope.json）时用户看到「已清除」而工程根配置还在。
             _clr_err = "已存范围删除失败（%s）" % _e
         if _cleared_only:
             with _lock:
@@ -501,8 +488,8 @@ def nav_build():
     # 备份必须用最终载荷（scope_tier 分支可能补出 detect 的 artifact_roots）
     if scope is not None:
         _prev_bak_msg = _backup_scope_if_overwrite(root, scope)
-    # a570 对抗审计（P1·第四轮）：备份提示必须在 reset 之后写——否则会被
-    # 上面那句 `log=[]` / `log_seq=0` 清掉，用户永远看不到。
+    # 备份提示必须在 reset 之后写——reset 的 `log=[]` / `log_seq=0` 会把它
+    # 清掉，用户永远看不到。
     if _prev_bak_msg:
         _log(_prev_bak_msg)
 
@@ -514,18 +501,18 @@ def nav_build():
                       phase=str(label or "处理中"))
 
     def ask_tier(info):
-        """a431→a570：白名单覆盖率偏低时暂停，等用户在弹窗里选建库方式。
+        """白名单覆盖率偏低时暂停，等用户在弹窗里选建库方式。
         返回 "full" | "whitelist" | "reconfigure" | "cancel"。
 
-        a570（定稿 §九）：新增 reconfigure——用户在树上重新配置。它复用
-        取消路径（Cancelled(reason="reconfigure")），前端据 reason 不显示
-        「已取消」而直接打开三态树。
+        reconfigure=用户在树上重新配置：复用取消路径
+        （Cancelled(reason="reconfigure")），前端据 reason 不显示「已取消」
+        而直接打开三态树。
 
-        a432：不能用裸 evt.wait()——用户点「取消」或关掉面板时没有任何
-        路径能唤醒它，建库线程会永久挂起（running 状态卡死，下次建库被拒）。
-        改分片轮询：0.2s 一轮，同时检查 should_cancel；超时兜底 10 分钟。"""
+        不能用裸 evt.wait()：用户点「取消」或关掉面板时没有任何路径能唤醒
+        它，建库线程会永久挂起（running 状态卡死，下次建库被拒）。
+        分片轮询：0.2s 一轮，同时检查 should_cancel；超时兜底 10 分钟。"""
         _ask = {"evt": threading.Event(), "choice": None, "info": info,
-                # a572（F3）：标识「哪个任务在问」——前端回传，端点校验
+                # 标识「哪个任务在问」——前端回传，端点校验
                 "run_id": _state.get("ts") or 0}
         with _lock:
             _state["ask_tier"] = _ask
@@ -539,8 +526,8 @@ def nav_build():
                     _log("等待建库方式选择超时（10 分钟），按全量收源码继续")
                     break
         finally:
-            # a452（审计 P2）：清空必须走 finally——等待期间线程被异常打断
-            # 时若不执行，ask_tier 会残留非空，poll 持续下发数据、/api/nav/tier
+            # 清空必须走 finally——等待期间线程被异常打断时若不执行，
+            # ask_tier 会残留非空，poll 持续下发数据、/api/nav/tier
             # 持续返回 200，前端弹窗反复出现，直到下一次建库才被 reset。
             with _lock:
                 _state["ask_tier"] = None
@@ -552,7 +539,7 @@ def nav_build():
         return _c
 
     def ask_scope(rec):
-        """a571（用户定调）：首次建库时把推荐器的三态树交给用户确认。
+        """首次建库时把推荐器的三态树交给用户确认（用户定调）。
 
         返回 "accept" | "reconfigure" | "cancel"。reconfigure 走
         Cancelled(reason="reconfigure")——前端据 reason 直接打开三态树，
@@ -585,26 +572,17 @@ def nav_build():
 
     def work():
         try:
-            nav_index._close_tagdb()   # S37-2（P2）：与 reindex 对齐——查询过的库
-                                       # 持有 tags.db 连接，阶段 4 os.replace 撞
+            nav_index._close_tagdb()   # 与 reindex 对齐——查询过的库持有
+                                       # tags.db 连接，阶段 4 os.replace 撞
                                        # WinError 5 → 静默降级 readtags + tmp 残留
-            # a570（定稿 §九）：ask_tier 只在**首次建库**触发——已有配置
-            # 时零单元/低覆盖一律自动降级 + 汇总告警，不重复打扰。
-            # a570 对抗审计：判据必须是「有**可用的 v2** 配置」，不能只判
-            # 文件存在——工程根挂着 v1 旧配置时 build 会当无配置重新生成，
-            # 但这里会误判成「非首次」而丢掉四选一，用户从旧版升级后静默
-            # 全量收录。
+            # ask_tier 只在**首次建库**触发——已有配置时零单元/低覆盖一律
+            # 自动降级 + 汇总告警，不重复打扰。
             _sc_cur, _sc_src = nav_index.load_scope(root)
-            # a570 对抗审计：`bad:*`（配置损坏）不能算「首次」——否则每次
-            # 建库都弹四选一。首次的语义是「从未配置过」：空源 或 v1 旧格式。
-            # a570 对抗审计（P1·第四轮）：本次显式给了 scope（三态树/导入）
-            # 时绝不能再弹四选一——用户刚确认过范围，再问一次「要不要全量」
-            # 并可能推翻他的配置。也避免 bad:* 时静默按 full 收（用户刚手改
-            # 坏配置，正是最该给选择权的时候）。
-            # a571（用户实锤）：还必须看 `confirmed`——旧 detect_scope 自动
-            # 写下的残缺配置（G10 的「白 0 · 全 0 · 不勾 2」）从未经用户确认，
-            # build 会当无配置重新推荐，这里若判「非首次」就会把弹窗吞掉。
-            # 判据必须与 build 的判定链严格一致。
+            # 「首次」的语义是「从未确认过配置」：空源、v1 旧格式、损坏
+            # （bad:*，否则每次建库都弹四选一）或从未 confirmed（旧
+            # detect_scope 自动写下的残缺配置不算数）。判据必须与 build 的
+            # 判定链严格一致。本次显式给了 scope（三态树/导入）时绝不能再
+            # 弹——用户刚确认过范围，再问一次「要不要全量」并可能推翻它。
             _is_first = (scope is None) and (
                 _sc_src in ("", "v1-deprecated") or _sc_src.startswith("bad:")
                 or not (_sc_cur or {}).get("confirmed"))
@@ -612,22 +590,20 @@ def nav_build():
                                   should_cancel=should_cancel,
                                   backend=backend, scope=scope,
                                   ask_tier=(ask_tier if _is_first else None),
-                                  # a571（用户定调）：首次建库必须把推荐结果
-                                  # 交给用户确认增删，不允许静默开跑。
+                                  # 首次建库必须把推荐结果交给用户确认增删，
+                                  # 不允许静默开跑（用户定调）。
                                   ask_scope=(ask_scope if _is_first else None))
-            # 建库**成功后**才落盘范围，且只写工程根（方案 A）。写失败不抛
-            # ——工程根只读时不能因此让建库算失败。
-            # a570 对抗审计：写失败要明确告诉用户「配置没保存」，否则下次
-            # 建库又回到首次询问且配置丢失，用户毫无感知。
+            # 建库**成功后**才落盘范围，且只写工程根。写失败不抛——工程根
+            # 只读时不能因此让建库算失败，但要明确告诉用户「配置没保存」，
+            # 否则下次建库又回到首次询问且配置丢失，用户毫无感知。
             _sc_saved = None          # None = 本次没指定范围（读了已有配置）
             if scope is not None:
-                # a570 对抗审计（P0·第十六轮）：必须落盘 **build 实际用的** 范围。
-                # build 内部零产物/低覆盖会降级（sc["mode"]="full"），原实现
-                # 却拿调用方原始的 boost scope 落盘 → 磁盘仍是 whitelist，
-                # 下次建库静默把范围收窄（实测 50 文件缩到 2 个）。
+                # 必须落盘 **build 实际用的** 范围：build 内部零产物/低覆盖
+                # 会降级（sc["mode"]="full"），拿调用方原始载荷落盘的话磁盘
+                # 仍是原档位，下次建库静默把范围收窄（实测 50 文件缩到 2 个）。
                 _eff = res.get("scope") if isinstance(res, dict) else None
-                # a571：`confirmed` 必须一起带上——否则用户在树上确认的范围
-                # 落盘后仍被判「未确认」，下次建库又弹一次。
+                # `confirmed` 必须一起带上——否则用户在树上确认的范围落盘后
+                # 仍被判「未确认」，下次建库又弹一次。
                 _eff = ({k: _eff.get(k) for k in
                          ("version", "name", "mode", "arch", "dirs",
                           "artifact_roots", "exclude_names", "confirmed")}
@@ -637,9 +613,9 @@ def nav_build():
                 _ok_sc, _sc_n = nav_index._norm_scope(_eff, root)
                 _sc_saved = False
                 if _ok_sc:
-                    # a570 对抗审计（P1·第十七轮）：判据必须两边都归一后再比。
-                    # 原来拿**未归一**的原始 scope（磁盘真实大小写 `Kernel`）
-                    # 比归一后的 `_sc_n`（`kernel`），同配置也误报「被调整」。
+                    # 「是否被调整」的判据必须两边都归一后再比：拿未归一的
+                    # 原始 scope（磁盘真实大小写 `Kernel`）比归一后的
+                    # `_sc_n`（`kernel`），同配置也误报。
                     _ok0, _sc0 = nav_index._norm_scope(scope, root)
                     _changed = (not _ok0) or (
                         _scope_fingerprint(_sc0) != _scope_fingerprint(_sc_n))
@@ -655,7 +631,7 @@ def nav_build():
             _state.update(done=True, ok=True, result=res, phase="完成",
                           scope_saved=_sc_saved)
         except nav_index.Cancelled as _ce:
-            # a570：区分「真取消」与「用户要重新配置」——后者前端直接开三态树
+            # 区分「真取消」与「用户要重新配置」——后者前端直接开三态树
             _rc = getattr(_ce, "reason", "") or ""
             if _rc == "reconfigure":
                 _state.update(done=True, ok=False, err="需要重新配置收录范围",
@@ -673,8 +649,8 @@ def nav_build():
             _state["running"] = False
             _state["cancel"] = False
 
-    # a570 对抗审计（P1·第二十轮）：线程启动失败（线程耗尽）时 `work()` 永不
-    # 执行，`running` 会永久 True——此后所有 nav 端点都只拿到 409。这里回滚。
+    # 线程启动失败（线程耗尽）时 `work()` 永不执行，`running` 会永久 True
+    # ——此后所有 nav 端点都只拿到 409。这里回滚。
     try:
         threading.Thread(target=work, daemon=True).start()
     except Exception as e:
@@ -695,29 +671,29 @@ def nav_poll():
                         "percent": _state["percent"], "cur": _state["cur"],
                         "cancelling": _state["cancel"],
                         "cancelled": _state["cancelled"],
-                        # a570：区分「真取消」与「需要重新配置收录范围」
+                        # 区分「真取消」与「需要重新配置收录范围」
                         "reason": _state.get("reason") or "",
                         "log_seq": _state["log_seq"], "root": _state["root"],
-                        # a426：任务启动时刻（前端独立计时器基准——关面板
-                        # 重开后仍能显示真实已用时间，而非从 0 重数）
+                        # 任务启动时刻（前端独立计时器基准——关面板重开后
+                        # 仍能显示真实已用时间，而非从 0 重数）
                         "started": _state.get("ts") or 0,
-                        # a431：等待用户选择建库方式时的数据（无则 null）
+                        # 等待用户选择建库方式时的数据（无则 null）
                         "ask_tier": (_state.get("ask_tier") or {}).get("info"),
-                        # a572（第 1 轮审计 F3）：槽位 run_id 随载荷下发，前端
-                        # 原样回传。没有它，残留弹窗能替下一个任务作答。
+                        # 槽位 run_id 随载荷下发，前端原样回传。没有它，
+                        # 残留弹窗能替下一个任务作答。
                         "ask_tier_rid": (_state.get("ask_tier") or {}).get("run_id"),
-                        # a571：首次建库的范围确认（推荐结果，无则 null）
+                        # 首次建库的范围确认（推荐结果，无则 null）
                         "ask_scope": (_state.get("ask_scope") or {}).get("rec"),
                         "ask_scope_rid": (_state.get("ask_scope") or {}).get("run_id"),
-                        # a434：已被裁剪的日志最大 seq——前端据此提示省略
+                        # 已被裁剪的日志最大 seq——前端据此提示省略
                         "log_dropped": _state.get("log_dropped") or 0,
-                        # a570：范围是否已落盘（None=本次没指定；False=写失败）
+                        # 范围是否已落盘（None=本次没指定；False=写失败）
                         "scope_saved": _state.get("scope_saved")})
 
 
 @nav_bp.route("/api/nav/tier", methods=["POST"])
 def nav_tier():
-    """a431→a570：用户对「白名单覆盖率偏低」弹窗的选择。body {choice}：
+    """用户对「白名单覆盖率偏低」弹窗的选择。body {choice}：
     full=全量收源码 / whitelist=只收白名单 / reconfigure=返回树上重新配置
     （复用取消路径，前端据 Cancelled.reason 区分）/ cancel=放弃建库。"""
     d = request.get_json(force=True, silent=True) or {}
@@ -729,10 +705,9 @@ def nav_tier():
         _ask = _state.get("ask_tier")
         if not _ask:
             return jsonify({"ok": False, "err": "当前没有待选择的建库任务"}), 409
-        # a572（F3）：残留弹窗（上一个任务留下的）不许回答当前任务
-        # a576（第 1 轮审计·低-1）：run_id 设为**必填**——原判据
-        # `_rid is not None and ...` 让不带 run_id 的请求直接放行，任意
-        # POST {"choice":"accept"} 仍可替当前任务作答，防护不完整。
+        # 残留弹窗（上一个任务留下的）不许回答当前任务；run_id 必填——
+        # 放行不带 run_id 的请求等于任意 POST {"choice":"accept"} 都能替
+        # 当前任务作答。
         _rid = d.get("run_id")
         if _rid is None or _rid != _ask.get("run_id"):
             return jsonify({"ok": False, "err": "该弹窗对应的任务已结束"}), 409
@@ -745,7 +720,7 @@ def nav_tier():
 
 @nav_bp.route("/api/nav/scope_confirm", methods=["POST"])
 def nav_scope_confirm():
-    """a571：首次建库时用户对推荐范围的确认。body {choice}：
+    """首次建库时用户对推荐范围的确认。body {choice}：
     accept=按推荐建库 / reconfigure=打开三态树增删（复用取消路径）/
     cancel=放弃建库。"""
     d = request.get_json(force=True, silent=True) or {}
@@ -757,10 +732,9 @@ def nav_scope_confirm():
         _ask = _state.get("ask_scope")
         if not _ask:
             return jsonify({"ok": False, "err": "当前没有待确认的建库任务"}), 409
-        # a572（F3）：残留弹窗（上一个任务留下的）不许回答当前任务
-        # a576（第 1 轮审计·低-1）：run_id 设为**必填**——原判据
-        # `_rid is not None and ...` 让不带 run_id 的请求直接放行，任意
-        # POST {"choice":"accept"} 仍可替当前任务作答，防护不完整。
+        # 残留弹窗（上一个任务留下的）不许回答当前任务；run_id 必填——
+        # 放行不带 run_id 的请求等于任意 POST {"choice":"accept"} 都能替
+        # 当前任务作答。
         _rid = d.get("run_id")
         if _rid is None or _rid != _ask.get("run_id"):
             return jsonify({"ok": False, "err": "该弹窗对应的任务已结束"}), 409
@@ -773,16 +747,16 @@ def nav_scope_confirm():
 
 @nav_bp.route("/api/nav/scope_recommend", methods=["POST"])
 def nav_scope_recommend():
-    """a570：推荐器（异步）。body {root, force?}。
+    """推荐器（异步）。body {root, force?}。
 
-    **完整递归统计**（定稿 §11.1），六平台实测 18~48 秒，必须给进度。
+    完整递归统计，六平台实测 18~48 秒，必须给进度。
     任务槽独立于建库槽——用户可以在建库进行时先看推荐结果。
 
     轮询 `/api/nav/scope_recommend_poll`；取消 `/api/nav/scope_recommend_cancel`。
 
-    a570 对抗审计：槽是全局单槽，必须让调用方能**区分「我的任务」与
-    「别人的任务」**——否则在 A 工程点开后切到 B 工程，B 会拿到 A 的
-    dirs 当自己的建库范围（跨工程污染，静默剪错目录）。
+    槽是全局单槽，必须让调用方能**区分「我的任务」与「别人的任务」**——
+    否则在 A 工程点开后切到 B 工程，B 会拿到 A 的 dirs 当自己的建库范围
+    （跨工程污染，静默剪错目录）。
     """
     d = request.get_json(force=True, silent=True) or {}
     root = (d.get("root") or "").strip()
@@ -792,14 +766,12 @@ def nav_scope_recommend():
         return jsonify({"ok": False, "err": "目录不在文件树登记根内"}), 400
     from . import nav_index
     _rk = os.path.normcase(os.path.abspath(root))
-    # a570 对抗审计（P2·第十六轮）：force 原本前端发、后端从不读——「重新推荐」
-    # 与首次推荐请求完全一样。这里落实语义：force 且槽被**同一工程**占用时
-    # 取消旧任务并等它退出，再起新任务；别的工程占用仍返回 409。
+    # force 的语义：槽被**同一工程**占用时取消旧任务并等它退出，再起新任务；
+    # 别的工程占用仍返回 409（「重新推荐」不能与首次推荐请求无法区分）。
     _force = bool(d.get("force"))
     if _force:
-        # a570 对抗审计（P2·第十七轮）：等待上界必须不小于取消宽限
-        # （_REC_CANCEL_GRACE=30s）——原 10s 会在旧任务硬卡时**必然**先失败
-        # 一次，用户得点两遍「重新推荐」。
+        # 等待上界必须不小于取消宽限（_REC_CANCEL_GRACE=30s）——短于它会
+        # 在旧任务硬卡时必然先失败一次，用户得点两遍「重新推荐」。
         _deadline = time.time() + (_REC_CANCEL_GRACE + 10)
         while True:
             with _rec_lock:
@@ -827,8 +799,7 @@ def nav_scope_recommend():
             same = os.path.normcase(os.path.abspath(_busy_root)) == _rk
             return jsonify({"ok": False, "busy": True, "same": same,
                             "root": _busy_root,
-                            # a570 对抗审计（P2·第十八轮）：前端要据此判断
-                            # 这个在途任务是否已被本会话取消过
+                            # 前端据此判断这个在途任务是否已被本会话取消过
                             "run_id": _rec_state.get("run_id") or "",
                             "err": "推荐任务进行中（%s）" % _busy_root}), 409
         _rec_state.update(running=True, phase="准备", done=False, ok=False,
@@ -841,12 +812,10 @@ def nav_scope_recommend():
 
     def should_cancel():
         """本次任务是否该停：显式 cancel，**或本次 run_id 已被作废**（守护
-        线程强制释放槽 / 被新任务顶替）。
-        （2026-11-23 总审计 P0-2）此前只看 cancel 标志：守护线程强制释放槽时
-        没置 cancel，被作废的线程要等自然结束才停——每 top 上限 300s、剩十几个
-        top 就是白扫一小时；用户立刻点「重新推荐」时新旧线程并发扫同一棵树。
-        只在守护线程里补 cancel=True 还不够：新任务启动会把 cancel 重置，
-        旧线程下一个检查点又活了——所以同时比对 run_id。
+        线程强制释放槽 / 被新任务顶替）。只看 cancel 标志不够：新任务启动会
+        把 cancel 重置，旧线程下一个检查点又活了——被作废的线程要等自然结束
+        才停（每 top 上限 300s，剩十几个 top 就是白扫一小时），用户立刻点
+        「重新推荐」时还会新旧线程并发扫同一棵树。
         必须在**不持 _rec_lock** 时调用（recommend_scope 的工作线程）；持锁处
         直接读字段，否则重入死锁。"""
         with _rec_lock:
@@ -854,9 +823,9 @@ def nav_scope_recommend():
                 _rec_state.get("run_id") != _run_id
 
     def on_prog(i, n, label):
-        # a570 对抗审计（P1·第十七轮）：进度写回也要校验 run_id——旧任务被
-        # 守护线程释放后仍在循环里调 on_prog，会把**新任务**的 cur/phase/
-        # percent 改写成旧任务的进度，前端看到的是错的扫描位点。
+        # 进度写回也要校验 run_id——旧任务被守护线程释放后仍在循环里调
+        # on_prog，会把**新任务**的 cur/phase/percent 改写成旧任务的进度，
+        # 前端看到的是错的扫描位点。
         with _rec_lock:
             if _rec_state.get("run_id") != _run_id:
                 return
@@ -865,11 +834,10 @@ def nav_scope_recommend():
                               total=n)
 
     def work():
-        # a570 对抗审计（P1·第十六轮）：单次 scandir 卡死在 SMB 上时，
-        # 循环头里的 cancel/deadline 检查进不去，`finally` 也永远不执行 →
-        # 全局推荐槽 `running` 恒 True，之后任何工程都只能拿到 409。
-        # 加一个守护线程：槽被占超过 _REC_GUARD 就强制释放（工作线程
-        # 苏醒后会发现自己已不是槽主，结果直接丢弃）。
+        # 单次 scandir 卡死在 SMB 上时，循环头里的 cancel/deadline 检查进不去，
+        # `finally` 也永远不执行 → 全局推荐槽 `running` 恒 True，之后任何工程
+        # 都只能拿到 409。守护线程：槽被占超过 _REC_GUARD 就强制释放（工作
+        # 线程苏醒后会发现自己已不是槽主，结果直接丢弃）。
         _t_start = time.time()
 
         def _guard_slot():
@@ -891,13 +859,13 @@ def nav_scope_recommend():
                         running=False, done=True, ok=False,
                         err="推荐任务超时（扫描卡住）——已释放任务槽，可重试",
                         phase="失败",
-                        # a570 对抗审计（P1·第十七轮）：必须作废本次任务的
-                        # run_id——否则旧线程苏醒后 `run_id` 仍相等，会把槽
-                        # 改写成「ok=True + 超时错误」的自相矛盾状态。
+                        # 必须作废本次任务的 run_id——否则旧线程苏醒后
+                        # `run_id` 仍相等，会把槽改写成「ok=True + 超时错误」
+                        # 的自相矛盾状态。
                         run_id=uuid.uuid4().hex,
-                        # 2026-11-23 总审计 P0-2：同时置 cancel——让被作废的
-                        # 工作线程在 recommend_scope 的下一个检查点自行退出，
-                        # 不再白扫到自然结束。
+                        # 同时置 cancel——让被作废的工作线程在
+                        # recommend_scope 的下一个检查点自行退出，不再白扫
+                        # 到自然结束。
                         cancel=True)
 
         threading.Thread(target=_guard_slot, daemon=True).start()
@@ -947,13 +915,13 @@ def nav_scope_recommend():
 
 @nav_bp.route("/api/nav/scope_recommend_poll")
 def nav_scope_recommend_poll():
-    """?root= —— a570 对抗审计：带上 root 才能判断结果是否属于调用方。
+    """?root= —— 带上 root 才能判断结果是否属于调用方。
     调用方比对 `root` 字段；不一致就丢弃（跨工程污染防护）。"""
     _want = (request.args.get("root") or "").strip()
     _want_k = os.path.normcase(os.path.abspath(_want)) if _want else ""
     with _rec_lock:
-        # a570 对抗审计：不传 root 必须判「不属于我」——原 `not _want_k or …`
-        # 让任意不带参数的调用方都能读到当前槽里任意工程的结果，隔离失效。
+        # 不传 root 必须判「不属于我」——放行等于任意不带参数的调用方都能
+        # 读到当前槽里任意工程的结果，隔离失效。
         _mine = bool(_want_k) and _rec_state.get("root_key") == _want_k
         _res = _rec_state["result"] if _mine else None
         return jsonify({"ok": True,
@@ -975,24 +943,22 @@ def nav_scope_recommend_poll():
 
 @nav_bp.route("/api/nav/scope_recommend_cancel", methods=["POST"])
 def nav_scope_recommend_cancel():
-    """取消推荐任务。body {root?}。
+    """取消推荐任务。body {root?, run_id}。
 
-    a570 对抗审计（P1·第三轮）：槽是全局单槽，不带 root 时会把**别的工程**
-    正在跑的推荐取消掉（A 关闭弹层 → B 的扫描白费）。传了 root 就必须
-    匹配；不传保持旧行为（兼容脚本/测试）。
+    槽是全局单槽，不带 root 会把**别的工程**正在跑的推荐取消掉（A 关闭弹层
+    → B 的扫描白费）。传了 root 就必须匹配。
     """
     d = request.get_json(force=True, silent=True) or {}
     root = str(d.get("root") or "").strip()
-    # a570 对抗审计（P2·第十六轮）：同工程快速关-开弹层时，旧弹层的 cancel
-    # 会晚于新任务启动到达（root 相同故校验通过），把新任务误杀。带上
-    # run_id（启动时下发）后只取消**它自己那一次**任务。
+    # 同工程快速关-开弹层时，旧弹层的 cancel 会晚于新任务启动到达（root
+    # 相同故校验通过），把新任务误杀。带上 run_id（启动时下发）后只取消
+    # **它自己那一次**任务。
     _want_run = str(d.get("run_id") or "").strip()
     with _rec_lock:
         if not _rec_state["running"]:
             return jsonify({"ok": False, "err": "没有运行中的推荐任务"}), 409
-        # a570 对抗审计（P2·第十七轮）：空 run_id **不能**放行。前端在启动
-        # POST 返回前关弹层时会带空串发 cancel，若原样放行，同工程刚启动的
-        # 新任务会被误杀（实测 200 且 R2 被取消）。
+        # 空 run_id **不能**放行：前端在启动 POST 返回前关弹层时会带空串发
+        # cancel，原样放行会同工程刚启动的新任务被误杀。
         if not _want_run:
             return jsonify({"ok": False, "same": False,
                             "err": "缺 run_id——只有持有本次任务凭证的调用方"
@@ -1022,29 +988,29 @@ def nav_cancel():
 @nav_bp.route("/api/nav/delete", methods=["POST"])
 def nav_delete():
     """删除某根的索引库。body {root}
-    R15-7：运行中建库拒删（build 线程正在写库目录，删=竞态崩溃）。
-    R15-5：工程路径已不可达（换盘/移动）时门卫必拒——但库删除本身不依赖
+    运行中建库拒删（build 线程正在写库目录，删=竞态崩溃）。
+    工程路径已不可达（换盘/移动）时门卫必拒——但库删除本身不依赖
     路径有效性：库存在即允许删（否则孤儿库永远删不掉）。"""
     from . import nav_index
     d = request.get_json(force=True, silent=True) or {}
     root = str(d.get("root") or "").strip()
-    if not os.path.isabs(root):   # D-5（P4）：类型混淆/相对形态以 CWD 解析落登记根——垃圾任务真实启动
+    if not os.path.isabs(root):   # 相对/类型混淆形态以 CWD 解析落登记根——垃圾任务真实启动
         return jsonify({"ok": False, "err": "root 须为绝对路径"}), 400
     if not root:
         return jsonify({"ok": False, "err": "缺 root"}), 400
     with _lock:
         if _state["running"]:
             return jsonify({"ok": False, "err": "索引任务运行中，稍后再删"}), 409
-        # R18-1（实锤：delete 漏接 importing 互斥）：导入中删库 → 导入线程
-        # makedirs 复活库目录写孤儿 symbols.json（不可见、无法 UI 清理）
+        # 导入中删库 → 导入线程 makedirs 复活库目录写孤儿 symbols.json
+        # （不可见、无法 UI 清理）
         if _state["importing"]:
             return jsonify({"ok": False, "err": "nm 清单导入进行中，稍后再删"}), 409
     has_lib = any(l["root"].lower() == os.path.normcase(os.path.abspath(root))
                   for l in nav_index.list_libs())
     if not has_lib and not _guard(root):
         return jsonify({"ok": False, "err": "目录不在文件树登记根内且无对应索引库"}), 400
-    # P-13 干跑补 api 层：文件被外部占用时 rmtree 抛 OSError——不捕获则
-    # 500 HTML（原为静默 ok:true 残留，两个极端都不对）
+    # 文件被外部占用时 rmtree 抛 OSError——不捕获是 500 HTML，
+    # 静默吞掉是假 ok:true 残留，两个极端都不对
     try:
         return jsonify({"ok": nav_index.delete_lib(root)})
     except OSError as e:
@@ -1069,30 +1035,30 @@ def nav_rebind():
             return jsonify({"ok": True, "err": "", "msg": msg})
         return jsonify({"ok": False, "err": msg, "msg": msg}), 400
     except OSError as e:
-        # FA-3 终审：rebind 内部有目录改名——文件被占用时抛 OSError 不捕获
-        # 则 500 HTML+半迁移孤儿（P-13 delete 同款防御）
+        # rebind 内部有目录改名——文件被占用时抛 OSError 不捕获
+        # 则 500 HTML+半迁移孤儿（同 nav_delete 的防御）
         return jsonify({"ok": False, "err": "重关联失败（%s）——文件被占用" % str(e)[:80]}), 500
 
 
 @nav_bp.route("/api/nav/reindex", methods=["POST"])
 def nav_reindex():
-    """a369：已建库切换查询后端（不重建 tags）。body {root, backend}"""
+    """已建库切换查询后端（不重建 tags）。body {root, backend}"""
     import os
     from . import nav_index
     d = request.get_json(force=True, silent=True) or {}
     root = str(d.get("root") or "").strip()
     backend = str(d.get("backend") or "").strip().lower()
-    # a393（用户令：不允许全量方案）：memory 显式拒绝
+    # memory 显式拒绝（用户令：不允许全量方案）
     if backend == "memory":
         return jsonify({"ok": False, "err": "全量内存模式已下线"
                         "（600 万符号 ≈8GB 常驻实锤），请用 readtags 或 sqlite"}), 400
     if backend not in ("readtags", "sqlite"):
         return jsonify({"ok": False, "err": "backend 须为 readtags/sqlite"}), 400
-    # a390：同 build——sqlite 无能力早拒（切换任务同样不该跑到一半失败）
+    # sqlite 无能力早拒（切换任务同样不该跑到一半失败）
     if backend == "sqlite" and not nav_index.sqlite_capable():
         return jsonify({"ok": False, "err": "本程序未内置 sqlite3 模块"
                         "（旧版打包缺件，升级新版修复；readtags 模式查询速度相近）"}), 400
-    if not os.path.isabs(root):   # D-5（P4）：类型混淆/相对形态以 CWD 解析落登记根——垃圾任务真实启动
+    if not os.path.isabs(root):   # 相对/类型混淆形态以 CWD 解析落登记根——垃圾任务真实启动
         return jsonify({"ok": False, "err": "root 须为绝对路径"}), 400
     if not root:
         return jsonify({"ok": False, "err": "缺 root"}), 400
@@ -1109,14 +1075,14 @@ def nav_reindex():
                           ask_scope=None, log_dropped=0, done=False, ok=False,
                       err="", ts=time.time(), result=None, cancel=False,
                       percent=0, cur="", cancelled=False, log_seq=0, root=root,
-                      reason="", scope_saved=None)   # a570 对抗审计：漏 reason 会把上一轮的
+                      reason="", scope_saved=None)   # 漏 reason 会把上一轮的
                                    # "reconfigure" 残留给无关任务
 
     def work():
         try:
-            # R35 复验终修（S35-2）+FD-1 终审（P1）：定向关目标库（非全量）——
-            # 全量关闭与 20 并发线程重建交叠触发 sqlite3 C 层竞态杀进程 3/3。
-            # 定向关+busy 让路：其他库不受干扰、目标库窗口内不再建 sqlite 连接
+            # 定向关目标库（非全量）：全量关闭与并发重建交叠触发 sqlite3 C 层
+            # 竞态杀进程（实测 3/3）。定向关+busy 让路：其他库不受干扰、
+            # 目标库窗口内不再建 sqlite 连接
             nav_index._close_tagdb(ld)
             meta = nav_index._read_json(os.path.join(ld, "meta.json")) or {}
             db = os.path.join(ld, "tags.db")
@@ -1135,8 +1101,8 @@ def nav_reindex():
                     _log("已删除 tags.db（%s 模式零额外文件）" % backend)
             meta["backend"] = backend
             meta["backend_auto"] = False
-            # S37-9（P4）：切档后 sizes.db 同步（sqlite 加项/其他档删项）——
-            # 面板尺寸双方向失真（虚高 95MB+/虚低 1.2GB）
+            # 切档后 sizes 同步（sqlite 加项/其他档删项）——不同步则面板尺寸
+            # 双方向失真（虚高 95MB+ / 虚低 1.2GB）
             _sz = meta.get("sizes") or {}
             _sz.pop("db", None)
             if backend == "sqlite" and os.path.isfile(db):
@@ -1150,7 +1116,7 @@ def nav_reindex():
             _state.update(done=True, ok=False, err=str(e)[:400], phase="失败")
             _log("失败：%s" % e)
         finally:
-            nav_index._unbusy_tagdb(ld)   # FD-1：解除 busy，恢复 sqlite 查询
+            nav_index._unbusy_tagdb(ld)   # 解除 busy，恢复 sqlite 查询
             _state["running"] = False
             _state["cancel"] = False
 
@@ -1198,7 +1164,7 @@ def nav_cg_build():
                           ask_scope=None, log_dropped=0, done=False, ok=False,
                       err="", ts=time.time(), result=None, cancel=False,
                       percent=0, cur="", cancelled=False, log_seq=0, root=root,
-                      reason="", scope_saved=None)   # a570 对抗审计：同 reindex——防残留
+                      reason="", scope_saved=None)   # 同 reindex：防 reason 残留
 
     def work():
         def should_cancel():
@@ -1206,8 +1172,8 @@ def nav_cg_build():
         try:
             _state["percent"] = 10
             fn = cg.sync if mode == "sync" else cg.build
-            # R27-1（实锤：取消钮假动作）：should_cancel 透传——心跳每拍查，
-            # 取消即杀 codegraph 子进程并走取消终态（旧版钮在动作假）
+            # should_cancel 透传——心跳每拍查，取消即杀 codegraph 子进程并走
+            # 取消终态（不透传的话取消钮是假动作）
             ok, msg = fn(root, log=_log, should_cancel=should_cancel)
             _state.update(percent=100, done=True, ok=ok,
                           err="" if ok else msg[:400],
@@ -1238,8 +1204,8 @@ def nav_cg_build():
 @nav_bp.route("/api/nav/cg_delete", methods=["POST"])
 def nav_cg_delete():
     """删除工程的 codegraph 索引。body {root}
-    R26-4（实锤：缺运行互斥）：build 运行中可删——uninit 与 index 并发
-    操作同一 DB。对齐 nav_delete 的 R15-7 防护"""
+    build 运行中拒删——uninit 与 index 并发操作同一 DB 会竞态
+    （对齐 nav_delete 的运行互斥防护）。"""
     from . import nav_codegraph as cg
     d = request.get_json(force=True, silent=True) or {}
     root = str(d.get("root") or "").strip()
@@ -1279,7 +1245,7 @@ def nav_symbols():
         limit = min(100, max(10, int(request.args.get("limit") or 50)))
     except ValueError:
         limit = 50
-    scope = (request.args.get("scope") or "").strip()   # a383：file=文件内符号（Ctrl+Shift+O）
+    scope = (request.args.get("scope") or "").strip()   # scope=file 时按文件内符号（Ctrl+Shift+O）
     if not f:
         return jsonify({"ok": False, "err": "缺 file"}), 400
     try:

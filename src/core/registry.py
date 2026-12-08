@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""后端积木插件注册表与发现器（2026-12-02 设计_积木框架与插件接口）。
+"""后端积木插件注册表与发现器。
 
 - add()/get()/all_plugins()：进程内登记（给测试与手工装配用）
 - ordered()：按 requires 拓扑排序；缺失依赖、成环都明确抛错并列出环路径
 - discover()：找出 ``src/<域>/plugin.py`` 里的全部声明
 - load_all(process=...)：发现 + 拓扑排序 + 按进程角色过滤，返回待挂载列表
 
-**发现方式（2026-12-02 实施时定稿，三条都踩过坑，别改回去）**：
+**发现方式（三条都踩过坑，别改回去）**：
 1. 「该域有没有 plugin 模块」用 import 机制自己的文件查找回答
    （FileFinder.find_spec，不导入任何东西）——**不能看文件名**：正包里是
    ``plugin.cp314-win_amd64.pyd``，``isfile("plugin.py")`` 在源码形态全绿、
@@ -34,15 +34,15 @@ _registry: Dict[str, Plugin] = {}
 
 # 每个发行版都必须在的插件名（打包自检 main._selftest 与契约测试共用）。新增域接入后
 # 要同步——test_plugin_contract 钉着「清单与实际发现的必须一致」，忘了会红。
-# 2026-12-02 后端全部模块化完成：11 个域、13 个插件；积木 2.0 批 3 起 eventlog
-# 按角色拆出 eventlog-ui（14 个）——harness 按进程角色拆三个
-# （harness / harness-browser / harness-config），net 拆两个（net / claude-proxy）。
+# 多进程角色的域按角色拆插件：harness 拆三个
+# （harness / harness-browser / harness-config），net 拆两个（net / claude-proxy），
+# eventlog 拆出 eventlog-ui。
 # 用户令「没有 claude」：不存在 claude 域，Claude 接入的模块全在 harness 下。
 KNOWN_PLUGINS = ("claude-proxy", "doc", "editor", "eventlog", "eventlog-ui", "harness",
                  "harness-browser", "harness-config", "net", "res", "sys", "term", "vcs")
 
 # 发行版可裁剪的功能域：域名 → 它的插件名。对外发行版把纯内网功能的域整个裁掉
-# （2026-12-05 用户拍板；裁哪些的唯一声明在 tools/editions.py，这里是它在注册表里的
+# （用户拍板；裁哪些的唯一声明在 tools/editions.py，这里是它在注册表里的
 # 对应物——两边的域名集合由 tests/test_trim_internal_features.py 钉着一致，registry
 # 不 import tools）。这些域的插件「目录在就该有、不在就不该有」，所以不进
 # KNOWN_PLUGINS，由 expected_plugins() 按目录在不在现算。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""文件树内容搜索（a209批3）：vendor rg.exe 封装 + SSE 流式输出。
+"""文件树内容搜索：vendor rg.exe 封装 + SSE 流式输出。
 
 对标 VSCode（其文件搜索同为 ripgrep）。链路：前端 POST /api/tree/search
 （返回 text/event-stream）→ 本模块起 rg 子进程 --json 流式读行 → 逐事件
@@ -24,8 +24,8 @@ from .file_tree import _under_roots, _under_roots_real
 
 tree_search_bp = Blueprint("tree_search", __name__)
 
-# rg.exe 的真源在 nav_index（2026-11-27 用户令把 vendor 散落文件收进子目录时
-# 收敛成一个常量）。这里复用，别再拼一次路径。
+# rg.exe 路径的唯一真源是 nav_index 的 RG_EXE（改路径要同步的五处之一）。
+# 这里复用，别再拼一次路径。
 from .nav_index import RG_EXE  # noqa: E402
 MAX_HITS = 1000          # 命中熔断（防巨仓刷爆前端）
 MAX_FILES = 200          # 文件数上限（同因）
@@ -56,22 +56,22 @@ def tree_search():
     scope = _under_roots(str(data.get("scope") or ""))
     if not scope:
         return jsonify({"ok": False, "err": "搜索范围不在已登记根内"}), 400
-    if not _under_roots_real(scope):   # a234 junction 拒；a242 双侧归一（网络盘）
+    if not _under_roots_real(scope):   # 拒指向根外的链接；网络盘路径双侧归一再比
         return jsonify({"ok": False, "err": "搜索范围包含指向根外的链接"}), 400
     smart_case = not bool(data.get("case"))       # 默认 smart-case（全小写=忽略大小写）
     mode = str(data.get("mode") or "text")
     use_regex = bool(data.get("regex")) or mode == "function"
-    # a300：全词匹配（VSCode \b）。审计 F1：与函数模式互斥——fn 的 pattern 以
-    # ^\s* 开头，套 -w 后要求整段两端都是词边界，实测恒 0 命中（静默空结果）。
-    # 判定必须在此层做：_stream 拿不到 request data。
+    # 全词匹配（同 VSCode \b）。与函数模式互斥：fn 的 pattern 以 ^\s* 开头，
+    # 套 -w 后要求整段两端都是词边界，恒 0 命中（静默空结果）。判定必须在此
+    # 层做：_stream 拿不到 request data。
     whole_word = bool(data.get("word")) and mode != "function"
     max_hits = min(int(data.get("maxResults") or MAX_HITS), 5000)
 
     if mode == "function":
         pattern = _func_regex(q)
     else:
-        # a213 审计 P1：非正则模式追加 --fixed-strings——原再 re.escape 是
-        # 双重转义，'open(file)'/'config.json' 等含元字符查询恒 0 命中
+        # 非正则模式追加 --fixed-strings；pattern 原样传给 rg，不做
+        # re.escape——转义后 'open(file)'/'config.json' 等含元字符查询恒 0 命中
         pattern = q
 
     return Response(_stream(scope, pattern, use_regex, smart_case, max_hits, whole_word),
@@ -88,36 +88,35 @@ def _stream(scope, pattern, use_regex, smart_case, max_hits, whole_word=False):
     if not os.path.isfile(RG_EXE):
         yield _sse({"type": "error", "err": "未找到 vendor/rg/rg.exe（搜索不可用）"})
         return
-    # a239 B4 + 复审F1/F3：--crlf 让 $ 锚定命中 CRLF 文件（Windows 主流形态），
-    # 但它同时禁用正则里的字面 \r（rg rc=2 硬错被 --no-messages 静默=零命中）。
-    # 折衷：仅文本模式（非正则）传 --crlf——正则模式用户自己写 \r?$ 最准。
-    # 复审F1：注释吞参事故——--max-filesize 回归（a235 资源边界不能拆）
+    # --crlf 让 $ 锚定命中 CRLF 文件（Windows 主流形态），但它同时禁用正则里
+    # 的字面 \r（rg rc=2 硬错被 --no-messages 静默成零命中）——只在文本模式
+    # （非正则）传；正则模式用户自己写 \r?$ 最准。
+    # --max-filesize 属资源边界，别删：曾随注释改写整行丢掉、静默回归。
     cmd = [RG_EXE, "--json", "--no-messages",
            "--max-filesize", FILE_SIZE_CAP,
            "--max-count", "50"]
-    # a300（用户定调）：后端不再做任何路径筛选——原先的 -g !node_modules /
-    # !.git / !vendor 全部删除。-g 裸目录名会匹配任意层级，实证吞掉
-    # uboot/uboot_sdk/board/vendor/hi3519dv500.c 等正常代码。是否排除依赖
-    # 目录交给仓库自身 .gitignore（rg 默认尊重，与 VSCode 一致）。
+    # 后端不做任何路径筛选（用户定调）：-g 裸目录名会匹配任意层级，实证吞掉
+    # uboot/uboot_sdk/board 等正常代码。是否排除依赖目录交给仓库自身
+    # .gitignore（rg 默认尊重，与 VSCode 一致）。
     if not use_regex:
         cmd.append("--fixed-strings")
         cmd.append("--crlf")
     else:
-        cmd.append("--engine")  # auto：回退到 rust 引擎不支持回溯的特性
+        cmd.append("--engine")  # auto：默认 rust 引擎，回溯类特性按需回退
         cmd.append("auto")
     if not smart_case:
         cmd.append("--case-sensitive")
     if whole_word:
-        # a300：rg -w 按 \b 边界（Unicode-aware，下划线属词字符），
-        # ddr_rank 不会命中 ddr_rank_a / asd_ddr_rank。
+        # rg -w 按 \b 词边界（Unicode-aware，下划线属词字符），ddr_rank
+        # 不会命中 ddr_rank_a 这类含它作为子串的标识符。
         cmd.append("--word-regexp")
     cmd += ["-e", pattern, scope]
     creationflags = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              creationflags=creationflags)
-    # a213 审计 P2：原直接 iter(readline)——rg 静默期阻塞 readline，客户端
-    # 断开的 GeneratorExit 无 yield 点可投递，取消停不掉直到自然 EOF。读移
-    # 后台线程推 queue，主生成器 0.5s 超时轮询——断开即刻可达 terminate
+    # 读放后台线程推 queue，主生成器 0.5s 超时轮询：直接 iter(readline) 会在
+    # rg 静默期阻塞，客户端断开的 GeneratorExit 无 yield 点可投递，取消要等
+    # 到自然 EOF；轮询让断开即刻可达 terminate
     import queue as _q
     _q1 = _q.Queue()
     def _reader():
@@ -137,7 +136,7 @@ def _stream(scope, pattern, use_regex, smart_case, max_hits, whole_word=False):
                 raw = _q1.get(timeout=0.5)
             except _q.Empty:
                 _idle += 1
-                if _idle % 4 == 0:   # a218：每 ~2s 扫描进度心跳（冷 IO 期不再死等）
+                if _idle % 4 == 0:   # 每 ~2s 扫描进度心跳（冷 IO 期前端不死等）
                     yield _sse({"type": "progress", "files": files, "hits": hits})
                 continue
             _idle = 0
@@ -145,7 +144,7 @@ def _stream(scope, pattern, use_regex, smart_case, max_hits, whole_word=False):
                 break
             if hits >= max_hits or files >= MAX_FILES:
                 truncated = True
-                proc.terminate()   # a233 审计 P1: 熔断即杀——原 wait() 无限挂到 rg 自然结束（实测 64s）且 close() 失效
+                proc.terminate()   # 熔断即杀：wait() 会挂到 rg 自然结束（实测可达 64s）
                 break
             try:
                 ev = json.loads(raw.decode("utf-8", "replace"))
@@ -160,9 +159,9 @@ def _stream(scope, pattern, use_regex, smart_case, max_hits, whole_word=False):
             elif t == "match":
                 d = ev.get("data") or {}
                 line_no = d.get("line_number")
-                # a213 审计 P2：非 UTF-8 文件 rg 输出 lines.bytes（base64）
-                # 而无 text——原取 text 恒空串（前端只见行号的空命中行）。
-                # bytes 回退解码：utf-8 失败试 GB18030（域内中文文件主形态）
+                # 非 UTF-8 文件 rg 输出 lines.bytes（base64）而无 text，只取
+                # text 得到的是空串（前端只见行号的空命中行）。bytes 回退解码：
+                # utf-8 失败试 GB18030（域内中文文件主形态）
                 txt = (d.get("lines") or {}).get("text", "")
                 if not txt:
                     import base64 as _b64, binascii
@@ -171,7 +170,7 @@ def _stream(scope, pattern, use_regex, smart_case, max_hits, whole_word=False):
                         try:
                             txt = _b64.b64decode(b64).decode("utf-8")
                         except binascii.Error:
-                            txt = ""   # a233 P3: base64 损坏（非 Unicode 错）曾逃出生成器断流
+                            txt = ""   # base64 损坏抛 binascii.Error，非 Unicode 错，须单独兜住防断流
                         except UnicodeDecodeError:
                             try:
                                 txt = _b64.b64decode(b64).decode("gb18030", "replace")

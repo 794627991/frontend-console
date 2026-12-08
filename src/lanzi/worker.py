@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Lanz 额度后台线程（a672，自 proxy.py 平移）。
+"""Lanz 额度后台线程。
 
 与代理转发零耦合：它只做「登录 SSO → 定时拉额度/负载 → 写共享状态槽」。
 emit 直写 src.lanzi.state，前端从 /api/lanzi/status 读走。
@@ -20,39 +20,39 @@ from src.lanzi import quota
 
 log = logging.getLogger("claude_proxy")
 
-# 模型负载刷新间隔（秒）：额度 600s 级变化，负载 20s 级。a672 搬移时
-# 常量留在 api.py，worker 内层循环引用它 → 运行期 NameError 被外层
-# except 吞掉，形成无等待的崩溃紧循环（每轮两次真实 API 往返）。
+# 模型负载刷新间隔（秒）：额度 600s 级变化，负载 20s 级。常量必须定义在
+# 本模块（放别处的话内层循环引用不到，NameError 被外层 except 吞掉，
+# 会形成无等待的崩溃紧循环，每轮两次真实 API 往返）。
 LOAD_TTL = 20.0
 
-# a459（审计遗留）：裸 "locked" 会命中 "unlocked"——SSO 解锁成功的提示若拼进
-# 异常文案，会被误判成锁定而停登（与 a452 修掉的「警示语误判」同族）。
-# locked 的判定挪到 _is_lockout_msg 里先剥 unlocked 再测。
+# 裸 "locked" 会命中 "unlocked"——SSO 解锁成功的提示若拼进异常文案，
+# 会被误判成锁定而停登（与「警示语误判」同族）。locked 的判定
+# 挪到 _is_lockout_msg 里先剥 unlocked 再测。
 _LOCKOUT_KEYS = ("too many attempts", "error limit")
 
 
 def _is_lockout_msg(msg):
-    """a454/a456：登录失败文案是否是「SSO 账号被锁」而非普通会话失效。
+    """登录失败文案是否是「SSO 账号被锁」而非普通会话失效。
 
     锁定后每再试一次都会重置 SSO 的锁定计时（用户实锤：1 小时仍未解开，
     因为 600s 一次的退避重登一直在续期）。所以必须在文案层识别出来，
     一旦命中就停登，等用户手动触发。
 
-    a452（审计 P0：判据闭合成环）：原实现里的「锁定」二字是子串匹配，而
-    `quota._classify_nonjson` 的**密码错误**文案自带警示语「注意：
-    连续错误会锁定 SSO 账号」——警示语被当成锁定事实，用户密码输错一次
-    就永久停登，改对密码也不自愈。所以不能匹配裸「锁定」，必须匹配
-    _classify_nonjson **优先级1 那条确定结论**的特征词。
+    判据要点：不能匹配裸「锁定」——`quota._classify_nonjson` 的**密码错误**
+    文案自带警示语「注意：连续错误会锁定 SSO 账号」，警示语被当成锁定事实
+    的话密码输错一次就永久停登。必须匹配 _classify_nonjson 优先级1/3 的
+    确定结论的特征词（带「已」的措辞）；且不得匹配「账号已锁定」——优先级4
+    兜底文案「可能账号已锁定或凭据失效」含该子串，那是**不确定**结论。
 
-    同理「会话失效 + 重定向」（优先级4）本身是「可能锁定也可能凭据失效」
-    的不确定结论，不该当确定锁定处理：它只作为**一次性的**停登理由（避免
-    反复撞锁），且 refresh_now / force_relogin / 换凭据都能立刻解除。
+    「会话失效 + 重定向」（优先级4）是「可能锁定也可能凭据失效」的不确定
+    结论，只作为**一次性的**停登理由（避免反复撞锁），且 refresh_now /
+    force_relogin / 换凭据都能立刻解除。
     """
     m = str(msg or "").lower()
     # 英文：锁定页/接口返回的原始错误（lanz_quota 会拼进各异常文案）
     if any(k in m for k in _LOCKOUT_KEYS):
         return True
-    # a459：先剥 unlocked 再测 locked，防止「账号已解锁」被当锁定停登
+    # 先剥 unlocked 再测 locked，防止「账号已解锁」被当锁定停登
     if "locked" in m.replace("unlocked", ""):
         return True
     if "too many" in m and "attempt" in m:
@@ -61,12 +61,8 @@ def _is_lockout_msg(msg):
     # 密码错误文案里的「会锁定 SSO 账号」是警示语，不是事实。
     if "已被 sso 锁定" in m:
         return True
-    # a452（审计）：优先级3 —— 服务端登录页 `<div id="msg">` 若给出中文提示
-    # （如「您的账号已被锁定」），_classify_nonjson 不命中英文关键词就落到
-    # 「登录失败…服务端提示: …」。必须认带「已」的确定措辞，仍不得恢复裸
-    # 「锁定」。注意不能匹配「账号已锁定」——优先级4 兜底文案「可能账号
-    # 已锁定或凭据失效」含该子串，那是**不确定**结论，误判成确定锁定就是
-    # 上一轮刚修掉的 P0（假锁定卡死一整夜）。
+    # 优先级3：服务端登录页 `<div id="msg">` 给出的中文提示（如「您的账号
+    # 已被锁定」）落到「登录失败…服务端提示: …」，须认带「已」的确定措辞。
     if "已被锁定" in m:
         return True
     return "尝试次数超限" in m or "次数超限" in m
@@ -75,10 +71,10 @@ def _is_lockout_msg(msg):
 def _epoch_changed(w, cred, cred_now, cur_epoch):
     """内层负载循环的「换代」判据：凭据变了、或两个 epoch 计数任一变了。
 
-    a452（审计）：`cur_epoch` 是 `(cur_cred_epoch, cred_epoch)` **二元组**，
-    原来这里写成 `getattr(self, "_cur_cred_epoch", 0) != cur_epoch`——int 与
-    tuple 恒不等 → 内层每轮必 break，600s 的全量刷新被退化成 20s 一次。
-    抽成独立函数是为了让测试**直接调真实判据**，而不是在测试里复刻表达式。
+    `cur_epoch` 是 `(cur_cred_epoch, cred_epoch)` **二元组**，必须逐项比
+    （拿 int 比 tuple 恒不等 → 内层每轮必 break，600s 的全量刷新退化成
+    20s 一次）。抽成独立函数是为了让测试**直接调真实判据**，而不是在
+    测试里复刻表达式。
     """
     return (cred_now != cred
             or cur_epoch[0] != getattr(w, "_cur_cred_epoch", 0)
@@ -96,12 +92,12 @@ class LanzQuotaWorker:
         self._emit = emit
         self._cred = None
         self._auto = config.get_quota_auto()   # 自动刷新(10min)：拉额度
-        self._auto_relogin = config.get_auto_relogin()   # a448：自动重登（独立）
+        self._auto_relogin = config.get_auto_relogin()   # 自动重登（独立开关）
         self._login_failed = False
         self._login_err = ""
-        self._locked = False                 # a454：SSO 锁定 → 停登等手动
-        self._cred_epoch = 0                 # a452：凭据提交计数（同值重提也能唤醒）
-        self._refresh_req = False            # a452：手动刷新请求（唤醒后必须拉一次全量）
+        self._locked = False                 # SSO 锁定 → 停登等手动
+        self._cred_epoch = 0                 # 凭据提交计数（同值重提也能唤醒）
+        self._refresh_req = False            # 手动刷新请求（唤醒后必须拉一次全量）
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -110,11 +106,11 @@ class LanzQuotaWorker:
     def submit_credentials(self, user, pwd):
         with self._lock:
             self._cred = (user, pwd)
-            # a452（审计 P2）：只比较凭据值时，用户把**同一组**账号密码再提交
-            # 一次无法跳出锁定停登循环（元组相等），界面一直停在锁定态。用
-            # epoch 给「提交动作」本身发信号。
+            # 只比较凭据值时，用户把**同一组**账号密码再提交一次无法跳出
+            # 锁定停登循环（元组相等），界面一直停在锁定态。用 epoch 给
+            # 「提交动作」本身发信号。
             self._cred_epoch += 1
-            # a452（审计 P1）：换账号/改密码要清掉上一个账号的锁定态，
+            # 换账号/改密码要清掉上一个账号的锁定态，
             # 否则账号 A 被锁的 _locked/_login_err 会传给账号 B。
             self._locked = False
             self._login_err = ""
@@ -124,17 +120,17 @@ class LanzQuotaWorker:
         with self._lock:
             self._cred = None
             self._login_failed = False
-            self._locked = False      # a452：登出必须清锁定态
+            self._locked = False      # 登出必须清锁定态
             self._login_err = ""
             self._cred_epoch += 1
         self._wake.set()
 
     def refresh_now(self):
-        """手动刷新。a454：同时解除锁定停登——用户手动点了就是要再试一次，
+        """手动刷新。同时解除锁定停登——用户手动点了就是要再试一次，
         这是解锁后唯一的主动出口（自动重登已被锁定拦住）。
-        a452（审计 P1：点刷新对额度无效）：原实现只 _wake.set()，而内层循环
-        醒来先判 `now - last_full >= 600` 未到期就跳过，手动刷新等于没刷。
-        加一次性标志，内层消费后必拉一次全量。"""
+        手动刷新必须真正生效：只 _wake.set() 不够，内层循环醒来先判
+        `now - last_full >= 600` 未到期就跳过，等于没刷。加一次性标志，
+        内层消费后必拉一次全量。"""
         with self._lock:
             if self._cred is None:
                 return False
@@ -147,7 +143,7 @@ class LanzQuotaWorker:
         """强制重登：丢旧 client（连旧 session cookie 一起），下轮循环换新
         client 全新登录。多天不用后 session 过期且 _ensure_login 的单次
         重试救不回来时用（用户实测场景）。代理链路零触碰——只动额度查询。
-        a454：同样解除锁定停登（这是用户说的「我登一次就好了」的出口）。"""
+        同样解除锁定停登（这是用户说的「我登一次就好了」的出口）。"""
         with self._lock:
             if self._cred is None:
                 return False
@@ -158,9 +154,9 @@ class LanzQuotaWorker:
         return True
 
     def set_auto(self, on):
-        """自动刷新开关：只管「每 10 分钟拉额度」。a454 落 config.json，
-        否则控制台一重启就又开回来（用户实锤：关了也没用）。
-        a448：**不再**在这里解除锁定——刷新与重登是两件事，锁定停登只由
+        """自动刷新开关：只管「每 10 分钟拉额度」。落 config.json，否则控制台
+        一重启就又开回来（用户实锤：关了也没用）。
+        这里**不**解除锁定——刷新与重登是两件事，锁定停登只由
         set_auto_relogin(True)/手动刷新/强制重登解除。"""
         with self._lock:
             self._auto = bool(on)
@@ -169,7 +165,7 @@ class LanzQuotaWorker:
             self._wake.set()   # 开启时唤醒，避免卡在 wait(None)
 
     def set_auto_relogin(self, on):
-        """a448：自动重登独立开关（用户令：不许复用「自动刷新」开关）。
+        """自动重登独立开关（用户令：不许复用「自动刷新」开关）。
         开启＝登录失败时按退避自动重登；关闭＝只等用户手动刷新/强制重登。
         默认开启（config.json 缺省即 True）。"""
         with self._lock:
@@ -185,7 +181,7 @@ class LanzQuotaWorker:
 
     @staticmethod
     def _push_relogin(stamps, ts, window=1800, limit=3):
-        """a559：重登滑窗维护（纯函数，tests 直测）。
+        """重登滑窗维护（纯函数，tests 直测）。
 
         返回 (new_stamps, tripped)。窗口内第 limit 次重登 → tripped
         （会话被另一处登录反复互踢——每次重登都是真实 SSO 登录，
@@ -194,7 +190,7 @@ class LanzQuotaWorker:
         return ([], True) if len(new) >= limit else (new, False)
 
     def _locked_wait(self, cred, epoch_of_cred):
-        """a454/a559/a561：锁定/熔断停登等待。
+        """锁定/熔断停登等待。
 
         手动解锁（清 _locked）/换凭据/换代唤醒；熔断带冷却时间戳的，
         冷却到期（30 分钟）自动恢复——进程重启型风暴的跨进程熔断不能
@@ -222,9 +218,9 @@ class LanzQuotaWorker:
         cur_epoch = 0
         epoch_of_cred = 0
         fail_n = 0
-        cur_done = 0.0          # a559：最近一次已见的登录成功时刻
-        # a559：30 分钟滑窗内的重登成功时刻（被踢熔断）；
-        # a561 F5：初值改从盘上跨进程标记恢复，熔断冷却期内直接停登
+        cur_done = 0.0          # 最近一次已见的登录成功时刻
+        # 30 分钟滑窗内的重登成功时刻（被踢熔断）；初值从盘上跨进程标记
+        # 恢复，熔断冷却期内直接停登
         login_ok_ts, trip_ts = state.load_marks()
         self._trip_ts = trip_ts
         if trip_ts and time.time() - trip_ts < 1800:
@@ -246,7 +242,7 @@ class LanzQuotaWorker:
                     self._wake.wait(5)
                     self._wake.clear()
                     continue
-                # a452：凭据「提交动作」也算换代信号——用户把同一组账号密码
+                # 凭据「提交动作」也算换代信号——用户把同一组账号密码
                 # 再提交一次时 cred 元组相等，只比值得不到任何变化，会卡在
                 # 锁定停登循环里出不来。把 _cred_epoch 并入 epoch。
                 with self._lock:
@@ -257,12 +253,11 @@ class LanzQuotaWorker:
                     client = quota.LanzClient(*cred)
                     cur_cred = cred
                     cur_epoch = epoch
-                    # a452（审计实锤：cur_epoch 是元组，下面却拿 int 比，
-                    # 恒不等 → 内层每轮必 break，600s 全量刷新退化成 20s）。
-                    # 复用同一份快照，不要二次读共享字段。
+                    # cur_epoch 是元组，必须取分量；复用同一份快照，
+                    # 不要二次读共享字段。
                     epoch_of_cred = epoch[1]
                     fail_n = 0
-                    # a561 审计 F4：换账号不背旧账号的滑窗/熔断
+                    # 换账号不背旧账号的滑窗/熔断
                     login_ok_ts = []
                     self._trip_ts = 0.0
                     state.save_marks([], 0.0)
@@ -272,19 +267,19 @@ class LanzQuotaWorker:
                         locked = self._locked
                         locked_err = self._login_err
                     if locked:
-                        # a454（用户实锤：1 小时都没解锁）：锁定期间**不再
-                        # 自动重登**。每次尝试都会重置 SSO 的锁定计时，600s
+                        # 锁定期间**不再自动重登**（用户实锤：1 小时都没解锁）
+                        # 。每次尝试都会重置 SSO 的锁定计时，600s
                         # 一次的退避重登等于让锁定永久续期。停在这里，只等
                         # 用户手动刷新/强制重登（它们会清 _locked）或换凭据。
                         self._emit("login_locked", locked_err)
                         self._locked_wait(cred, epoch_of_cred)
                         continue
-                    # a446：SSO 连续失败会锁号（实测 "Too many attempts"）。
-                    # 固定 60s 重试等于持续敲锁定账号，改指数退避 60→120→
+                    # SSO 连续失败会锁号（实测 "Too many attempts"）。
+                    # 固定 60s 重试等于持续敲锁定账号，指数退避 60→120→
                     # 300→600s 封顶；成功一次即归零。
                     fail_n += 1
                     wait = min(self.LOGIN_RETRY_WAIT * (2 ** min(fail_n - 1, 4)), 600)
-                    # a448：是否自动重登看**独立开关** _auto_relogin，
+                    # 是否自动重登看**独立开关** _auto_relogin，
                     # 与「自动刷新(拉额度)」解耦（用户令：不许混为一谈）
                     if not auto_relogin:
                         self._wake.wait(None)
@@ -293,7 +288,7 @@ class LanzQuotaWorker:
                     self._wake.clear()
                     continue
                 fail_n = 0
-                # a559 铁律（用户令：在线就不许反复登录）：新登录成功时刻
+                # 铁律（用户令：在线就不许反复登录）：新登录成功时刻
                 # 变化才计数——30 分钟内第 3 次「重新登录成功」= 会话被
                 # 另一处登录反复互踢（每次都是真实 SSO 登录，次数失控即
                 # 锁号）。视同锁定停登，等用户确认单一登录处后手动刷新。
@@ -301,7 +296,7 @@ class LanzQuotaWorker:
                 if done_ts != cur_done:
                     prev_done = cur_done
                     cur_done = done_ts
-                    # a561 审计 F2：仅「距上次登录 <15 分钟」的重登计为被踢
+                    # 仅「距上次登录 <15 分钟」的重登计为被踢
                     # 嫌疑——自然过期型重登（会话存活长）不计数，服务端会话
                     # TTL ≥15 分钟时永不误熔断
                     if prev_done and done_ts - prev_done < 900:
@@ -310,7 +305,7 @@ class LanzQuotaWorker:
                         state.save_marks(login_ok_ts, 0.0)
                         if tripped:
                             self._trip_ts = time.time()
-                            state.save_marks([], self._trip_ts)   # F5：落盘跨进程
+                            state.save_marks([], self._trip_ts)   # 落盘跨进程
                             with self._lock:
                                 self._locked = True
                                 self._login_err = (
@@ -323,29 +318,24 @@ class LanzQuotaWorker:
                             self._emit("login_locked", self._login_err)
                             self._locked_wait(cred, epoch_of_cred)
                             continue
-                # a446（严重回归修复）：负载查询必须复用**这一个** client。
-                # 原先 _get_model_loads 自己 new LanzClient 并每 20s 登录一次，
-                # 同一 SSO 账号两个会话互相踢——worker 刚登录就被踢回 SSO
-                # 登录页，表现为「一直登录失败」，还会触发风控锁号。
-                # a446（严重回归修复）：负载查询必须复用**这一个** client。
-                # 原先 _get_model_loads 自己 new LanzClient 并每 20s 登录一次，
-                # 同一 SSO 账号两个会话互相踢——worker 刚登录就被踢回 SSO
-                # 登录页，表现为「一直登录失败」，还会触发风控锁号。
-                # a446：负载 20s 级变化，额度 600s 级。切三段等待，负载每
+                # 负载查询必须复用**这一个** client：另建会话的话同一 SSO
+                # 账号两个会话互相踢——worker 刚登录就被踢回 SSO 登录页，
+                # 表现为「一直登录失败」，还会触发风控锁号。
+                # 负载 20s 级变化，额度 600s 级。切三段等待，负载每
                 # LOAD_TTL 走一次 _fetch_loads（同一 client，零新登录）。
                 self._cur_client = client
                 last_full = 0.0
                 while not self._stop.is_set():
                     now = time.time()
-                    # a452（审计 P1：点刷新对额度无效）：手动刷新请求必须
-                    # 立即拉一次全量，不能被下面 600s 的到期判定吃掉。
+                    # 手动刷新请求必须立即拉一次全量，不能被下面 600s 的
+                    # 到期判定吃掉（只 wake 不加标志的话点刷新等于没刷）。
                     with self._lock:
                         force_full = self._refresh_req
                         self._refresh_req = False
                     if force_full or now - last_full >= (self.REFRESH_INTERVAL if auto else 1e9):
                         last_full = time.time()
                         if not self._fetch_all(client, cred):
-                            break        # a452：会话过期 → 回外层走 _ensure_login
+                            break        # 会话过期 → 回外层走 _ensure_login
                     if not self._fetch_loads(client):
                         break            # 会话失效 → 回外层按 60s 退避重登
                     self._wake.clear()
@@ -355,8 +345,8 @@ class LanzQuotaWorker:
                     self._wake.wait(LOAD_TTL if auto else None)
                     with self._lock:
                         cred_now, auto_now = self._cred, self._auto
-                    # a452：cur_epoch 是 (cur_cred_epoch, cred_epoch) 二元组，
-                    # 必须逐项比。原来 `int != tuple` 恒真，内层每轮都 break。
+                    # cur_epoch 是 (cur_cred_epoch, cred_epoch) 二元组，
+                    # 必须逐项比（int != tuple 恒真，内层会每轮都 break）。
                     if _epoch_changed(self, cred, cred_now, cur_epoch):
                         break            # 凭据/重登变了 → 回外层重建 client
                     auto = auto_now
@@ -364,7 +354,7 @@ class LanzQuotaWorker:
                 log.exception("LanzQuotaWorker _run 循环异常，继续运行")
 
     def _fetch_loads(self, client):
-        """拉模型负载（a446）：复用 worker 的 client，绝不另建会话。
+        """拉模型负载：复用 worker 的 client，绝不另建会话。
 
         返回 True=继续；False=会话失效——**不在负载通道里自己重登**。账号
         一旦被 SSO 风控锁定，20s 一次的重登会持续加重锁定，交给外层
@@ -406,23 +396,23 @@ class LanzQuotaWorker:
             with self._lock:
                 self._login_failed = False
                 self._login_err = ""
-                self._locked = False      # a454：登录成功即解除锁定停登
-                self._login_done_ts = time.time()   # a559：新登录时刻（被踢熔断判据）
+                self._locked = False      # 登录成功即解除锁定停登
+                self._login_done_ts = time.time()   # 新登录时刻（被踢熔断判据）
             self._emit("login_ok", cred[0])
             return True
         except quota.LanzAuthError as e:
             msg = str(e)
             with self._lock:
-                # a452（审计）：旧账号的 login() 在途时用户提交了新账号，
+                # 旧账号的 login() 在途时用户提交了新账号，
                 # 这里若照写 _locked/_login_err，会把旧账号的锁定态喂给新
                 # 账号（界面闪一次误导性的「账号已被 SSO 锁定」）。持锁区
                 # 内只能直接比字段——_cred_changed 会重新 acquire 死锁。
                 if self._cred == cred:
                     self._login_failed = True
                     self._login_err = msg
-                    # a454（用户实锤：1 小时不解锁——锁定期间每 600s 仍自动
-                    # 登一次，每次尝试都把 SSO 锁定计时重置，等于永久续期）。
-                    # 识别到锁定文案就**停登**，不再定时重试，等用户手动点
+                    # 识别到锁定文案就**停登**（用户实锤：1 小时不解锁——
+                    # 锁定期间每 600s 仍自动登一次，每次尝试都把 SSO 锁定
+                    # 计时重置，等于永久续期），不再定时重试，等用户手动点
                     # 刷新/重登。
                     if _is_lockout_msg(msg):
                         self._locked = True
@@ -430,7 +420,7 @@ class LanzQuotaWorker:
                 self._emit("login_err", msg)
             return False
         except quota.LanzNetworkError as e:
-            # a452（审计 P1）：锁定文案不只从 LanzAuthError 出来——_fetch_text
+            # 锁定文案不只从 LanzAuthError 出来——_fetch_text
             # 在 HTTP 401/403/500 时把响应体拼进 LanzNetworkError，锁定页的
             # "Too many attempts" 会走这条。只认 LanzAuthError 就漏判，外层
             # 按 60→600s 退避持续重登，把 SSO 锁定反复续期。
@@ -444,7 +434,7 @@ class LanzQuotaWorker:
                 self._emit("login_err", msg)
             return False
         except quota.LanzError as e:
-            # a452：同理，_request 在 code!=2001/3001 时抛的通用 LanzError
+            # 同理，_request 在 code!=2001/3001 时抛的通用 LanzError
             # 也可能带锁定文案（"API 返回错误 code=… msg=Too many attempts"）。
             msg = "登录失败: %s" % e
             with self._lock:
@@ -459,15 +449,10 @@ class LanzQuotaWorker:
     def _fetch_all(self, client, cred=None):
         """拉额度全量。返回 True=继续，False=会话已过期，调用方须回外层重登。
 
-        a452：原 `for attempt in (1, 2)` 的重试只服务于「会话过期 → force
-        重登 → 再取一次」这一条（唯一 continue 的路径，已删）。现在会话
-        过期直接返回 False，循环只跑一轮。
-
-        a452（审计）：原来这里只 emit 不返回状态，内层靠紧随的
-        _fetch_loads 也报 3001 才 break。若 dashboard 走 /v1/ai-resource 已
-        过期、而 models 走 /v1/openai/models 仍 2001（两条网关路径），内层
-        永不回外层 → 额度面板永久「会话过期，等待重新登录」直到手动重登。
-        会话过期必须以返回值显式传递。
+        会话过期必须以返回值显式传递：只 emit 不返回状态的话，内层靠紧随
+        的 _fetch_loads 也报 3001 才 break——dashboard 与 models 走两条网关
+        路径时会出现「一个已过期一个仍 200」，内层永不回外层，额度面板
+        永久「会话过期，等待重新登录」直到手动重登。
         """
         try:
             dash = client.get_dashboard()
@@ -482,11 +467,10 @@ class LanzQuotaWorker:
                                 "ts": time.time()})
             return True
         except quota.LanzSessionExpired:
-            # a452（审计 P1）：这里原有 `client.login(force=True)` 私有重登，
-            # 绕过了 _ensure_login 的锁定识别、_auto_relogin 开关和锁定停登
-            # ——自动重登关着照样重登、账号已锁照样再敲一次把锁定计时续期。
-            # 刷新路径不允许自带重登：如实报会话过期，交给外层 _run 统一
-            # 走 _ensure_login（那里才认锁定与开关）。
+            # 刷新路径不允许自带重登：私有重登绕过了 _ensure_login 的锁定
+            # 识别、_auto_relogin 开关和锁定停登——自动重登关着照样重登、
+            # 账号已锁照样再敲一次把锁定计时续期。如实报会话过期，交给
+            # 外层 _run 统一走 _ensure_login（那里才认锁定与开关）。
             if cred is None or not self._cred_changed(cred):
                 self._emit("fetch_err", "会话过期，等待重新登录")
             return False

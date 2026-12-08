@@ -33,8 +33,9 @@ _IMG_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
             ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp"}
 
 
-# 旧版本笔记在 BASE_DIR/files（工具目录）——启动时自动搬进数据目录 files/，
-# 搬完在原位置留一个「已迁移.txt」指路，绝不静默丢。防「迁移了就找不到了」。
+# 旧版本笔记在 BASE_DIR/files（工具目录）——启动时自动搬进数据目录 files/
+# （同名不覆盖），搬动了才清旧目录，失败不阻塞启动、旧位置数据仍在，
+# 绝不静默丢。
 def _migrate_legacy_files():
     legacy = os.path.join(BASE_DIR, "files")
     if os.path.normpath(legacy) == os.path.normpath(FILES_DIR) or not os.path.isdir(legacy):
@@ -70,7 +71,7 @@ def _safe_path(name):
     允许外部绝对路径（打开 files 外的文件）由调用方单独校验，这里只管站内。"""
     if not _NAME_RE.match(name or ""):
         return None
-    # a246 P3（a244复审）：_NAME_RE 放行 "con.txt" 等设备名——open(tmp) 内容
+    # _NAME_RE 放行 "con.txt" 等设备名——open(tmp) 内容
     # 静默丢弃+replace 失败=500。站内名与外部路径同一防线
     from src.app_state import reject_win_devpath
     if reject_win_devpath(name):
@@ -107,16 +108,15 @@ def _read_text(path, max_bytes=30 * 1024 * 1024, enc=None):
     """读文本文件。超限拒绝（30MB 上限——前端 >30MB 已强制走阅读器，
     20~30MB 用户在弹窗里明确选了编辑器才到这里，Monaco 还能扛）。
     enc 指定编码（编辑器编码下拉手动切）时 strict 解码——选错编码直接报错，
-    不再 replace 产出 FFFD 乱码（a238 P2-1：replace 读+保存会把 U+FFFD 固化，
-    原字节不可逆丢失）。
+    不 replace 产出 U+FFFD 乱码（固化的 FFFD 保存后原字节不可逆丢失）。
     自动探测：utf-8-sig → GB18030 回退（Windows ANSI 中文主流，BSP 常见，
-    GBK 超集，能完整解码无 FFRD 才采纳）→ errors=replace 保底。
-    a238（第5轮A2）编码管线三修：
-    - newline='' 保留 \\r\\n（原 universal newlines 把 CRLF 全读成 LF，
+    GBK 超集，能完整解码无 FFFD 才采纳）→ errors=replace 保底。
+    编码管线三规：
+    - newline='' 保留 \\r\\n 原样（universal newlines 会把 CRLF 读成 LF，
       保存后整文件 EOL 被改写，git diff 爆红/.reg 解析失败）
     - 探测并回显 has_bom（utf-8-sig 读掉 BOM 后保存不回补，.ps1/.csv 杀手）
     - UTF-16/32 BOM 直接拒（utf-8 解码器对 UTF-16LE 会"成功"产出 NUL
-      混杂乱码——保存即报废原文件；白名单后缀分支原先完全不做 NUL 探测）
+      混杂乱码——保存即报废原文件）
     返回 (text, err, used_enc, has_bom)。"""
     size = os.path.getsize(path)
     if size > max_bytes:
@@ -147,7 +147,7 @@ def _read_text(path, max_bytes=30 * 1024 * 1024, enc=None):
         except UnicodeDecodeError:
             pass
     # GB18030 回退：能完整解码（无替换符）才信任——GBK 误读 utf-8 文件
-    # 也会"成功"但出乱码，FFPD 无是采纳的必要条件
+    # 也会"成功"但出乱码，无 FFFD 是采纳的必要条件
     try:
         with open(path, "r", encoding="gb18030", errors="strict", newline="") as f:
             t = f.read()
@@ -166,7 +166,7 @@ _EXT_TEXT = {
     ".c", ".h", ".cpp", ".hpp", ".py", ".bat", ".cmd", ".sh", ".ps1", ".js", ".ts",
     ".html", ".css", ".xml", ".sql", ".dts", ".dtsi", ".mak", ".mk", ".makefile",
     ".s", ".lds", ".ko", ".rul", ".te", ".fc", "readme", "makefile",
-    # 补齐常见文本后缀（曾经漏 .pyw 等——白名单是手列的，不是有意排除）
+    # 白名单是手列的，不是有意排除——发现缺常用文本后缀尽管补
     ".pyw", ".pyi", ".cc", ".cxx", ".hh", ".hxx", ".java", ".kt", ".kts", ".rs", ".go",
     ".rb", ".php", ".pl", ".lua", ".tcl", ".awk", ".r", ".jl", ".nim", ".zig",
     ".m", ".mm", ".cs", ".vb", ".fs", ".fsx", ".scala", ".groovy", ".swift", ".dart",
@@ -187,26 +187,25 @@ def _safe_ext_path(path, force=False):
     """校验外部绝对路径：必须是文本后缀白名单内的已存在文件。通过返回绝对路径。
     force=True（用户在打开方式弹窗明确选了编辑器）：后缀不在白名单、内容
     处在歧义区（mixed）、或内容像二进制但后缀不是结构文件，都放行——用户
-    说了算（a357R 用户定调：至少用户能选，不能强制只给一种打开方式）。
+    说了算（用户定调：至少用户能选，不能强制只给一种打开方式）。
     唯一硬拒的是 _EXT_BIN 里的结构文件：编辑器把它写成文本等于毁文件，
     这不是「打开方式」的范畴。
-    a238 P1-4（第5轮A2）：白名单分支同样做文本判定——此前「认识的后缀」直接
-    跳过探测，无 BOM 的 UTF-16 .txt 会被 utf-8 解码器"成功"读成 NUL 混杂乱码，
-    保存即报废原文件（倒挂：认识的后缀反而更危险）。"""
+    白名单分支同样做内容判定：认识的后缀若跳过探测，无 BOM 的 UTF-16 .txt
+    会被 utf-8 解码器"成功"读成 NUL 混杂乱码，保存即报废原文件。"""
     if not path or len(path) < 3 or ":" not in path and not path.startswith("\\\\"):
         return None
     from src.app_state import reject_win_devpath
-    if reject_win_devpath(path):   # a239：CON 等设备名 open() 永久阻塞 worker 线程
+    if reject_win_devpath(path):   # CON 等设备名 open() 永久阻塞 worker 线程
         return None
     p = os.path.abspath(path)
     if not os.path.isfile(p):
         return None
     kind = _text_kind(p)
     if kind == "binary":
-        # a357R（用户定调「至少用户能选」）：结构文件（.exe/.zip/.png…）一律
-        # 拒——编码成文本保存必坏，那不是打开方式问题而是把文件毁了。
-        # 但「内容看着像二进制」的普通文件（后缀不在 _EXT_BIN）在用户明确
-        # 选了编辑器时放行：可能是编码特殊/被截断的文本，用户有权自己判断。
+        # 结构文件（.exe/.zip/.png…）一律拒——编码成文本保存必坏，那不是
+        # 打开方式问题而是把文件毁了。但「内容看着像二进制」的普通文件
+        # （后缀不在 _EXT_BIN）在用户明确选了编辑器时放行：可能是编码特殊/
+        # 被截断的文本，用户有权自己判断（用户定调「至少用户能选」）。
         if _ext_of(path) in _EXT_BIN:
             return None
         return p if force else None
@@ -231,7 +230,7 @@ _EXT_BIN = {
 
 
 def _text_kind(path, probe=32768):
-    """文本程度分级：'text' | 'mixed' | 'binary'（a357R）。
+    """文本程度分级：'text' | 'mixed' | 'binary'。
 
     用户定调：判到少量二进制字符、大量可识别字符 → 正常打开；大量二进制、
     少量可识别 → **让用户选**，不能强制只给一种打开方式。
@@ -262,12 +261,10 @@ def _text_kind(path, probe=32768):
 def _looks_binary(path, probe=32768):
     """是不是二进制文件（= _text_kind 判定为 binary）。
 
-    早期判据是「开头 8KB 含 \\x00 即二进制」（git 同款），对串口抓的 BSP 启动
-    日志误杀极重：采集链路偶发丢字节会在行首/行中插入零星 NUL，实测一份
-    121KB 的启动日志只有 661 个 NUL（0.54%），除此之外全是可读文本，用户
-    却连编辑器都打不开、被强行切到十六进制查看器。
-
-    现按可读字符占比分三档，见 _text_kind。这里只回答「binary 吗」；
+    别用「开头 8KB 含 \\x00 即二进制」（git 同款）判据：串口抓的 BSP 启动
+    日志带零星 NUL（采集链路偶发丢字节），实测一份 121KB 的启动日志只有
+    661 个 NUL（0.54%），除此之外全是可读文本——按 NUL 判会整文件误杀。
+    按 _text_kind 的可读占比三档判。这里只回答「binary 吗」；
     需要区分「歧义区」的调用方请直接用 _text_kind。
 
     实测区分度：串口日志 99.4% / rg.exe 59% / ctags.exe 70%。只看前 32KB。
@@ -345,30 +342,28 @@ def ed_stat():
 
 
 def _write_text_atomic(p, text, enc=None, bom=False):
-    """原子写文本（tmp+os.replace）。a238（第5轮A2）编码管线：
-    - enc 含 gb（gb2312/gbk/gb18030）→ 按 gb18030 回写（打开什么编码存什么
-      编码——此前恒 utf-8，GBK 文件 Ctrl+S 即整文件静默转码）
-    - bom=True → utf-8-sig 回补 BOM（此前 utf-8-sig 读掉 BOM、保存即剥离）
+    """原子写文本（tmp+os.replace）。编码管线：
+    - enc 含 gb（gb2312/gbk/gb18030）→ 按 gb18030 回写——打开什么编码存什么
+      编码（恒按 utf-8 回写，GBK 文件 Ctrl+S 即整文件静默转码）
+    - bom=True → utf-8-sig 回补 BOM（utf-8-sig 读侧会读掉 BOM，保存须回补）
     - newline='' 原样写（EOL 由前端按打开时原样还原）
-    - tmp 名带 pid/纳秒（同文件并发保存不再交叉写同一 tmp）
+    - tmp 名带 pid/纳秒（同文件并发保存不交叉写同一 tmp）
     返回 (ok, err)。"""
     real = "utf-8"
     if enc:
         e = str(enc).lower()
-        # a248 F6（a245/a246复审）：探测兜底形态 "utf-8(replace)"（非法 utf-8 且
-        # 解不进 GB 系的文件）此前被当 codec 直通 → LookupError 500，该文件从此
-        # 一次都存不了。归一为基底编码：按编辑器里显示的内容（含替换符）落
-        # utf-8，正是用户所见即所存
+        # 探测兜底形态 "utf-8(replace)" 不是合法 codec 名，当 codec 直通会
+        # LookupError 500（该文件从此一次都存不了）。归一为基底编码：按
+        # 编辑器里显示的内容（含替换符）落 utf-8，所见即所存
         if e.endswith(")") and "(" in e:
             e = e.split("(", 1)[0]
         real = "gb18030" if e in ("gb2312", "gbk", "gb18030") or e.startswith("gb") else e
-    # utf-8-sig 编码器无条件写 BOM——bom=False 会被无视（实测实锤：无 BOM 的
-    # utf-8-sig 探测文件保存后被强加 BOM）。统一归一到 utf-8，由 bom 决定升 sig
+    # utf-8-sig 编码器无条件写 BOM，bom=False 会被无视（无 BOM 的 utf-8-sig
+    # 探测文件保存后被强加 BOM）。统一归一到 utf-8，由 bom 决定升 sig
     if real == "utf-8-sig":
         real = "utf-8"
-    # a246 P3（a238复审）：codec 白名单——读侧拒 UTF-16/32（BOM+NUL 双拒），
-    # 写侧却接受任意 codec（政策矛盾）。白名单=前端下拉全集（gb* 已归一），
-    # 其余（utf-16/utf-32/任意串）一律拒
+    # codec 白名单——读侧拒 UTF-16/32（BOM+NUL 双拒），写侧也要同一政策。
+    # 白名单=前端下拉全集（gb* 已归一），其余（utf-16/utf-32/任意串）一律拒
     if real not in ("utf-8", "gb18030", "big5", "latin-1"):
         return False, f"不支持的保存编码: {enc}"
     out_enc = "utf-8-sig" if (bom and real == "utf-8") else real
@@ -393,8 +388,7 @@ def _write_text_atomic(p, text, enc=None, bom=False):
 @edit_bp.route("/api/ed/save", methods=["POST"])
 def ed_save():
     """覆盖保存：{name, text}（files/ 内）或 {path, text}（外部绝对路径，拖入文件）。
-    a238（第5轮A2）：
-    - enc/bom：按打开时的编码与 BOM 状态回写（GBK 文件不再被静默转 UTF-8）
+    - enc/bom：按打开时的编码与 BOM 状态回写（GBK 文件不被静默转 UTF-8）
     - expect_mtime：打开时的磁盘 mtime（外部路径）——不一致返回 409 conflict，
       防外部程序改动被内存旧内容覆盖（lost-update）
     - 外部 path 必须绝对路径（相对路径落点是进程 CWD，onefile 打包=TEMP）
@@ -408,24 +402,23 @@ def ed_save():
     # 外部绝对路径分支：写回原文件（白名单后缀 + 原子替换）
     ext_path = (data.get("path") or "").strip()
     if ext_path:
-        if not os.path.isabs(ext_path):   # a238 P3-8：相对路径的落点是进程 CWD（打包态 TEMP，重启即焚）
+        if not os.path.isabs(ext_path):   # 相对路径的落点是进程 CWD（打包态 TEMP，重启即焚）
             return jsonify({"ok": False, "err": "路径必须是绝对路径"}), 400
         from src.app_state import reject_win_devpath
-        if reject_win_devpath(ext_path):   # a239：CON/COM1 写入永久阻塞（黑盒实测 30 并发泄漏 30 线程）
+        if reject_win_devpath(ext_path):   # CON/COM1 写入永久阻塞（黑盒实测 30 并发泄漏 30 线程）
             return jsonify({"ok": False, "err": "路径包含 Windows 保留设备名"}), 400
-        # a357R：保存的放行口径必须与打开一致——用户在弹窗里明确选了编辑器
+        # 保存的放行口径必须与打开一致——用户在弹窗里明确选了编辑器
         # （打开走 force=1），保存时再按「有没有 NUL」拒掉就是把人晾在半路：
         # 改了半天的内容存不回去。唯一仍拒的是 _EXT_BIN 结构文件（写入文本
         # 即毁文件），而那类文件在打开时就已经被挡住了。
         if _ext_of(ext_path) in _EXT_BIN:
             return jsonify({"ok": False, "err": "不支持的文件类型"}), 400
         p = os.path.abspath(ext_path)
-        # a238 P2-2：mtime CAS——磁盘已被外部改动（mtime 与打开时不一致）则 409，
+        # mtime CAS——磁盘已被外部改动（mtime 与打开时不一致）则 409，
         # 前端弹「磁盘已变化」三选（重开/覆盖/另存），不静默覆盖
         expect_mtime = data.get("expect_mtime")
         if expect_mtime is not None:
-            # a246 P3（a238复审）：非数值（str/dict 等）此前 float() 抛 ValueError→500，
-            # 统一 400
+            # 非数值（str/dict 等）不能进 float 比较，统一 400
             if not isinstance(expect_mtime, (int, float)) or isinstance(expect_mtime, bool):
                 return jsonify({"ok": False, "err": "expect_mtime 必须是数值"}), 400
             try:
@@ -459,7 +452,7 @@ def ed_save_as():
     if os.path.exists(p):
         return jsonify({"ok": False, "err": "同名文件已存在"}), 409
     text = data.get("text", "")
-    ok, err = _write_text_atomic(p, text)   # a238：统一原子写（tmp 名带 pid/ns）
+    ok, err = _write_text_atomic(p, text)   # 统一原子写（tmp 名带 pid/ns）
     if not ok:
         return jsonify({"ok": False, "err": err}), 500
     return jsonify({"ok": True, "name": name})

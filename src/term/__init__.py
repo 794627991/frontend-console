@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""终端连接域（2026-12-02 全盘模块化阶段 2.3）：串口 / SSH / Telnet / 本地 shell。
+"""终端连接域：串口 / SSH / Telnet / 本地 shell。
 
 - base_conn：连接基类（环形 buf / SSE / 日志 / 读循环）
 - serial_conn / ssh_conn / telnet_conn / shell_conn：四种连接

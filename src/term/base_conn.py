@@ -14,7 +14,7 @@ from src.app_state import _next_seq
 from .ansi_utils import strip_ansi, classify_line, _SCREEN_STRONG_RE, _SCREEN_ANY_RE
 
 
-# ---- a672：日志定时兜底落盘 ----------------------------------------------
+# ---- 日志定时兜底落盘 ----------------------------------------------
 # 为什么不是每个连接起一个线程：连接数少（串口/SSH 通常个位数），但线程
 # 每个都要一份栈+调度；模块级单例巡检所有活连接，开销恒定。
 # 为什么 FLUSH_IDLE=3s：用户定调「超过 3s 没冲满 64K 就写」。实测单次
@@ -44,7 +44,7 @@ def unregister_conn(conn):
 
 
 def _unique_log_path(path):
-    """原子占用一个不存在的日志文件名（a673，审计 P1 修）。
+    """原子占用一个不存在的日志文件名。
 
     原实现先 `os.path.exists` 再 `open(..., "w")`——检查和创建之间有竞态，
     且 999 个候选全撞后 path 仍是原值，照样截断覆盖。既然注释宣称「绝不
@@ -86,7 +86,7 @@ def _flusher_loop():
                 if not fp or fp.closed:
                     continue
                 at = getattr(c, "_log_dirty_at", 0)
-                # a673（审计 P2）：这一读故意在锁外。脏读的后果只有「这轮
+                # 这一读故意在锁外：脏读的后果只有「这轮
                 # 少 flush 或多 flush 一次」——下一轮把 `晚/早一轮` 抹平，
                 # 而 flush 本身幂等。若把读挪进 log_lock，巡检就要持有每个
                 # 连接的锁做判断，反而和写入路径抢锁。写侧置位在锁内，读侧
@@ -137,7 +137,7 @@ class BaseConnection:
         # 全屏应用（top/htop）期间：buf 不追加逐行，但 raw 流照推
         self.screen_mode = False
         self.screen_last = 0.0
-        # v2.2.1 智能流式解码缓冲：疑似跨 chunk 的不完整 UTF-8 尾部（见
+        # 智能流式解码缓冲：疑似跨 chunk 的不完整 UTF-8 尾部（见
         # _smart_decode——替代原 codecs replace 增量解码器，二进制流不再
         # 把 ASCII 卷进替换字符）
         self._dec_buf = b""
@@ -184,22 +184,22 @@ class BaseConnection:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         safe = re.sub(r"[^a-zA-Z0-9_]", "_", self.port_id)
         path = os.path.join(log_dir, f"serial_{safe}_{ts}.log")
-        # a672：同一秒内连续 new_log（或同端口名并发重连）会撞名——原来
+        # 同一秒内连续 new_log（或同端口名并发重连）会撞名——
         # open(..., "w") 直接把正在用的旧日志**截断覆盖**，等于静默丢日志
         #（用户实锤「日志缺失」的一个隐蔽来源）。撞名就加序号，绝不覆盖。
-        # a673（审计 P1）：原实现 999 次全撞后 path 保持原值 → open("w")
+        # 999 次全撞后 path 保持原值再 open("w") 会覆盖已有日志——
         # 照样截断，注释比代码强硬。改为用 O_EXCL 原子占位：谁先创建谁用，
         # 撞了换下一个名字，永不可能落到「覆盖已有文件」的分支。
         self.log_path = _unique_log_path(path)
         # 原子占位（O_EXCL）已建出空文件；下面用 "w" 打开它——占位保证这个
         # 名字属于本连接，不存在他人的内容可被截断。
-        # v3.5.162：buffering 1(行缓冲)→64KB 块缓冲——行缓冲+append_line 的
-        # 显式 flush 让每行日志刷盘两次，SSH 输出风暴（QR 码/大量行，实锤）
+        # buffering 1(行缓冲)→64KB 块缓冲：行缓冲+append_line 的
+        # 显式 flush 让每行日志刷盘两次（SSH 输出风暴实锤）
         # 时每秒数千次刷盘打满磁盘 IO，多连接场景整机卡顿分钟级。块缓冲后
         # 系统调用降 ~千倍；代价：进程异常退出丢尾部 <64KB 日志（可接受，
         # 崩溃排查另有 traceback 渠道），正常关闭/停止记录不受影响
         #
-        # a672（用户实锤「同事 SSH 没断，日志缺失最新几分钟」）：64KB 块
+        # 64KB 块缓冲不落盘的话「SSH 没断、日志缺最新几分钟」（用户实锤）。
         # 缓冲在**低频**日志下永远攒不满——实测一行典型设备日志约 68 字节，
         # 要 952 行才落一次盘；几秒一行的设备跑几分钟只有几 KB，全躺在
         # Python 用户态缓冲里，磁盘上一个字都没有。这跟「日志实时性」是
@@ -230,10 +230,10 @@ class BaseConnection:
             with self.log_lock:
                 try:
                     # 写 clean（已去 ANSI）而非 raw_line，否则日志回看会带 \x1b[...m 转义码
-                    # v3.5.162：去显式 flush（块缓冲批量落盘；风暴期每行两次刷盘
+                    # 去显式 flush（块缓冲批量落盘；风暴期每行两次刷盘
                     # 是多连接整机卡顿的主凶）
                     self.log_fp.write(f"{ts_ms}\t{tag}\t{clean}\n")
-                    # a672：只记时间戳，不 flush——由模块级巡检线程按 FLUSH_IDLE
+                    # 只记时间戳，不 flush——由模块级巡检线程按 FLUSH_IDLE
                     # 兜底落盘（见 _flusher_loop）
                     self._log_dirty_at = time.time()
                 except Exception:
@@ -521,7 +521,7 @@ class BaseConnection:
         with self.log_lock:
             if self.log_fp:
                 try:
-                    self.log_fp.flush()   # a672：切文件前先落盘，别丢尾巴
+                    self.log_fp.flush()   # 切文件前先落盘，别丢尾巴
                     self.log_fp.close()
                 except Exception: pass
         self._start_log()
@@ -538,7 +538,7 @@ class BaseConnection:
             self._start_log()
         except Exception:
             self.log_fp = None
-        register_conn(self)   # a672：供定时 flush 巡检
+        register_conn(self)   # 供定时 flush 巡检
 
     def close(self):
         self.alive = False
@@ -564,17 +564,17 @@ class BaseConnection:
         with self.log_lock:
             if self.log_fp:
                 try:
-                    # a672：关闭必 flush——64KB 缓冲里可能压着最后几 KB，
+                    # 关闭必 flush——64KB 缓冲里可能压着最后几 KB，
                     # 直接 close 会丢（用户实锤「日志缺最新内容」的同族问题）
                     self.log_fp.flush()
                     self.log_fp.close()
                 except Exception: pass
                 self.log_fp = None
-        unregister_conn(self)   # a672：移出定时 flush 巡检表
+        unregister_conn(self)   # 移出定时 flush 巡检表
 
 
 # ---------------------------------------------------------------------------
-# v2.2.1 智能流式解码：UTF-8 优先、逐字节兜底（用户定调「能显示的 ASCII 全显示」）
+# 智能流式解码：UTF-8 优先、逐字节兜底（用户定调「能显示的 ASCII 全显示」）
 # 替代 codecs utf-8 errors=replace 增量解码：后者遇 GBK 等非 UTF-8 流整屏
 # U+FFFD，且 0xC2+ 起始字节会把后续 ASCII 卷进替换序列吞掉。规则：
 # - ASCII（含 \r\n\t/ESC 等控制字符）逐字节透传——xterm/日志链原有行为不变

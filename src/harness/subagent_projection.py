@@ -14,7 +14,7 @@
   project                 事实+尾探+活性 → agents/tidMap（本模块，纯，
                          状态判定链=优先级契约，对位 runningStatus/endedStatus）
 
-磁盘事实形态（2026-10-19 实测，CLI 2.1.293）：
+磁盘事实形态（CLI 2.1.293 实测）：
   · assistant 行 content[].tool_use：name∈{Agent,Task}（派发）/
     SendMessage（续派）；input 带 description/subagent_type/
     run_in_background/to/message
@@ -36,7 +36,7 @@ _SUBAGENT_TOOLS = ("Agent", "Task")
 # cancel 语义正则（ZCode CANCELLATION_PATTERN 对位）
 _RE_CANCEL = re.compile(r"abort|cancel|interrupt|stop(?!e)", re.I)
 # 后台 ACK 纯文本 agentId（宽松版——仅对 bg=True 回执使用，见
-# _agent_id_from_receipt 的形态锚说明；全审S2）
+# _agent_id_from_receipt 的形态锚说明）
 _RE_ACK_LOOSE = re.compile(r"agentId:\s*([0-9a-zA-Z_-]{8,64})")
 # SendMessage 回执 JSON
 _RE_RESUMED = re.compile(r"resumedAgentId[\"'\s:]+([0-9a-zA-Z_-]{8,64})")
@@ -53,7 +53,7 @@ _RE_XML = {
 _RE_STREAM_RECOVERY = re.compile(r"stream.?recovery", re.I)
 
 FRESH_WINDOW_MS = 120 * 1000   # 子代理转写 mtime 新鲜窗（_bg_alive_probe 同阈）
-# a84：跨代残影终审阈——running 且转写停更超此值=中断（真在跑的代理转写
+# 跨代残影终审阈——running 且转写停更超此值=中断（真在跑的代理转写
 # 持续落盘：思考流 token/工具结果每秒都在写，静默 10 分钟=进程必死）。
 # 上一进程时代的残留 running（proc_alive/busy 被新回合污染）由此清出目录
 STALE_RUN_MS = 10 * 60 * 1000
@@ -171,8 +171,8 @@ def collect_main_facts(lines):
                 # 开头文案）。2000 与 v4feed 的 brief 口径同值。
                 facts.append({"kind": "result", "tid": tid,
                               "text": txt[:2000], "is_error": err, "ts": ts})
-    # 全审S2：send_result 后置分类——回执文本必须 (a)tid 有对应 send 事实
-    # (b)resumedAgentId 命中。旧前向判定让「前台回执正文里引用
+    # send_result 后置分类——回执文本必须 (a)tid 有对应 send 事实
+    # (b)resumedAgentId 命中。前向判定会让「前台回执正文里引用
     # resumedAgentId: xxx」被误判成 SendMessage 回执：前台终态被吞+
     # 幻影条目 running+bg 永跑
     reclassify_send_results(facts)
@@ -184,12 +184,11 @@ def collect_main_facts(lines):
 def reclassify_send_results(facts):
     """send_result 后置分类（幂等，可对全表重跑）。
 
-    P1-8 修复（a116）：增量读取时 `send` 与它的 tool_result 常分属两批
-    （readmodel 每次只吃新增行）——旧实现只在 collect_main_facts 内部对
-    **本批**做后置分类，于是跨批次永远不成立：续派回执被当普通 result，
-    该轮不被计为 send_result，正在跑的子代理被提前标 done 且 brief 直显
-    一段 JSON。caller 在每批 extend 后对本函数全表重跑一次即可（O(n)，
-    且已分类项因 kind 已非 result 自然跳过）。
+    增量读取时 `send` 与它的 tool_result 常分属两批（readmodel 每次只吃
+    新增行）——只对**本批**做后置分类的话跨批次永远不成立：续派回执被当
+    普通 result，该轮不被计为 send_result，正在跑的子代理被提前标 done 且
+    brief 直显一段 JSON。caller 在每批 extend 后对本函数全表重跑一次即可
+    （O(n)，且已分类项因 kind 已非 result 自然跳过）。
     """
     send_tids = {f["tid"] for f in facts if f.get("kind") == "send"}
     for f in facts:
@@ -217,7 +216,7 @@ def child_outcome_from_tail(tail_lines):
            "endedAt": 0, "lastActive": 0, "tokens": 0, "toolN": 0}
     for line in reversed(tail_lines or []):
         # 逆序找最顶层结论：先遇 result 行直接定；否则**最后一条 assistant**
-        # （全审S1：ZCode at(-1) 语义——逆序遇第一条 assistant 即定案，不得
+        # （ZCode at(-1) 语义——逆序遇第一条 assistant 即定案，不得
         # 越过终局 text 向更早的 tool assistant 探——否则主流尾部形态
         # [tool_asst, user, text_asst] 被误判 mid_flight）
         try:
@@ -241,7 +240,7 @@ def child_outcome_from_tail(tail_lines):
                                                      "error_during_execution")) else "done"
             out["summary"] = txt
             out["endedAt"] = ts
-            # 全审G3：顶层 result 行带 usage（与主会话 result 同构）——
+            # 顶层 result 行带 usage（与主会话 result 同构）——
             # 用量只在此提取（ZCode：在飞的那条还没有账）
             u = o.get("usage") or {}
             try:
@@ -259,11 +258,11 @@ def child_outcome_from_tail(tail_lines):
             has_tool = any(isinstance(x, dict) and x.get("type") == "tool_use"
                            for x in blocks)
             if has_tool:
-                # 实测修复（用户实锤「复审完成的 reviewer 显示中断」）：末条
-                # assistant=SubagentHandback 交付（工坊协议：报告交付即终局，
-                # 其后 user(tool_result) 是 CLI 确认回执）——旧码按 generic
-                # tool_use 判 mid_flight，notify 又被 last_round 旧轮证据拦截
-                # 后掉进 saw_receipt 兜底误判 interrupted+lost。handback 形态
+                # 末条 assistant=SubagentHandback 交付（工坊协议：报告交付即终局，
+                # 其后 user(tool_result) 是 CLI 确认回执）——按 generic tool_use
+                # 判 mid_flight 的话，notify 又被 last_round 旧轮证据拦截后掉进
+                # saw_receipt 兜底误判 interrupted+lost（用户实锤「复审完成的
+                # reviewer 显示中断」）。handback 形态
                 # 定案 done（summary 取 input 最长字段，与转写 text 化同口径）
                 hb = next((x for x in blocks if isinstance(x, dict)
                            and x.get("type") == "tool_use"
@@ -299,13 +298,13 @@ def child_outcome_from_tail(tail_lines):
 # ---- ③ 投影（状态判定链=优先级契约） ----
 
 def _agent_id_from_receipt(txt, bg=False):
-    """回执文本提 agentId（全审S2 双锚）：
+    """回执文本提 agentId（双锚）：
     · bg=True（后台派发的回执=ACK 形态）：任意位置 agentId: 提取——生产
       ACK 实测带 "Task " 前缀（"Task agentId: xxx (internal ID)"），纯
       行首锚会漏；后台回执文本出自 CLI 本体，形态可信
     · bg=False（前台回执）：JSON 形态（strip 后 { 开头且整串 parse 成
       dict）走键提取——前台回执正文里引用 "agentId: xxx" 的散文/协议
-      说明不采（S2 探针：前台终态被吞+幻影 running 即此形态）"""
+      说明不采（按散文提取会让前台终态被吞+幻影 running）"""
     s = str(txt or "")
     if bg:
         m = _RE_ACK_LOOSE.search(s)
@@ -332,11 +331,11 @@ def _agent_id_from_receipt(txt, bg=False):
 def _status_from_notify(st):
     """notification <status> → done/err/stopped/interrupted（未知值保守归 done）。
 
-    v4.0.4（复审实锤「事实与启发式混一」）：`stopped` 原与 cancelled 一起
-    归 `interrupted`。但 interrupted 在本模块里是 **mtime 启发式的猜测**
-    （转写停更=以为中断），而 stopped 是**确定性事实**（用户/系统主动停）。
-    混成一个值导致前端无法区分：v4bridge 明确「interrupted 不落定（保持
-    running）」——于是用户主动停掉的代理刷新后又变回运行中。二者必须分开。
+    `stopped` 与 `interrupted` 必须分开：interrupted 在本模块里是 **mtime
+    启发式的猜测**（转写停更=以为中断），而 stopped 是**确定性事实**
+    （用户/系统主动停）。混成一个值导致前端无法区分：v4bridge 明确
+    「interrupted 不落定（保持 running）」——于是用户主动停掉的代理刷新后
+    又变回运行中。
     """
     s = str(st or "").strip().lower()
     if s in ("completed", "success", ""):
@@ -368,7 +367,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
     external_links = external_links or {}
     proc_alive = bool(liveness.get("proc_alive"))
     busy = bool(liveness.get("busy"))
-    # a397：当前 CLI 进程代锚点——判「本代派发」用（旧会话/旧链路无值=0，
+    # 当前 CLI 进程代锚点——判「本代派发」用（旧会话/旧链路无值=0，
     # 判 False，行为与历史版本一致）
     proc_start = int(liveness.get("proc_started_ms") or 0)
     now_ms = int(liveness.get("now_ms") or 0)
@@ -393,7 +392,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
         elif k == "notify":
             notifies.append(f)
 
-    # agentId 解析（三源：ACK/JSON 回执（S2 形态锚）→ external_links(meta)）
+    # agentId 解析（三源：ACK/JSON 回执（形态锚）→ external_links(meta)）
     def aid_of_dispatch(tid):
         r = result_by_tid.get(tid)
         d = dispatch_by_tid.get(tid)
@@ -473,10 +472,10 @@ def project(facts, child_states=None, liveness=None, external_links=None):
         if tid not in ent["tids"]:
             ent["tids"].append(tid)
         tid_map[tid] = aid
-        # a93S（用户定调「sendmessage 这种名就不应该存在，就应该是原封不动
-        # 的子代理代理名」）：续派**不改名**——desc 保持原派发任务名，消息
-        # 首行只在原档无名时兜底。曾覆写为 msg1（「继续上次未完成的任务：…」
-        # 超长串顶爆胶囊+目录/卡片全变消息名）
+        # 续派**不改名**（用户定调「sendmessage 这种名就不应该存在，就应该是
+        # 原封不动的子代理代理名」）——desc 保持原派发任务名，消息
+        # 首行只在原档无名时兜底（覆写成 msg1 的话超长串顶爆胶囊+目录/卡片
+        # 全变消息名）
         if sm.get("msg1") and not ent["desc"]:
             ent["desc"] = sm["msg1"][:200]
 
@@ -504,7 +503,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
             aid = n["task_id"]
         ent = ents.get(aid) if aid else None
         if ent is None:
-            # 全审G4：ACK 未落盘窗口（dispatch 已 flush、回执没有）——条目
+            # ACK 未落盘窗口（dispatch 已 flush、回执没有）——条目
             # 尚在 pending:tid 键。notify 自带 task_id，直接迁键落终态（对位
             # 旧 registry 迁键语义；ACK 一旦落盘后续投影自然同键收敛）
             pend = ents.get("pending:" + tid_n)
@@ -524,7 +523,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
         ent["status"] = st
         ent["doneAt"] = n.get("ts") or 0
         if st == "interrupted":
-            # a397：CLI notification 自报的中断=确定性证据（区别于静默猜测）
+            # CLI notification 自报的中断=确定性证据（区别于静默猜测）
             ent["deadEvi"] = True
         ent["lastActive"] = max(ent["lastActive"], ent["doneAt"])
         if n.get("summary"):
@@ -545,9 +544,10 @@ def project(facts, child_states=None, liveness=None, external_links=None):
             if r.get("i", 0) < li:
                 continue   # 旧轮回执：新轮已开，不定新轮终态
             saw_receipt = True
-            # bg ACK（启程确认）不是终态。判据二选一（用户实锤「活着 12 个」
-            # 修复②：dispatch 未带 run_in_background 但回执文本自证后台
-            # ——"Async agent launched successfully" 形态；注意前台 JSON 回执
+            # bg ACK（启程确认）不是终态。判据二选一：dispatch 未带
+            # run_in_background 但回执文本自证后台
+            # ——"Async agent launched successfully" 形态（用户实锤「活着 12 个」
+            # 的源头之一）；注意前台 JSON 回执
             # 自带 agentId 是正常终态，不得按提取成功判 ACK——测试实锤误伤）
             d = dispatch_by_tid.get(tid)
             txt = r.get("text") or ""
@@ -562,9 +562,9 @@ def project(facts, child_states=None, liveness=None, external_links=None):
                 fg_final = ("done", r.get("ts") or 0, txt[:200])
         aid = ent.get("agentId")
         co = child_states.get(aid) if aid else None
-        # 全审G3补齐：usage 统一在此消费——notify(ENDED1)/前台 result(ENDED2)
-        # 落终态的常规路径此前不取 child 用量（只 ENDED3 异常形态取到），
-        # 条目 tokens 恒 0 被 2s Sync 清零 live 值、F5 后永失。co.terminal
+        # usage 统一在此消费——notify/前台 result 落终态的常规路径也要取
+        # child 用量（只取尾探异常形态的话条目 tokens 恒 0，被 2s Sync 清零
+        # live 值、F5 后永失）。co.terminal
         # 时才有账（在飞的那条还没有账，ZCode 同语义）；条目已有值不覆写
         if co and co.get("terminal"):
             if co.get("tokens") and not ent.get("tokens"):
@@ -605,7 +605,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
         if fg_final is not None and ent["status"] in ("running",):
             ent["status"], ent["doneAt"], ent["brief"] = fg_final
             if ent["status"] == "interrupted":
-                ent["deadEvi"] = True   # a397：前台 result 自证取消=真证据
+                ent["deadEvi"] = True   # 前台 result 自证取消=真证据
             ent["lastActive"] = max(ent["lastActive"], ent["doneAt"])
             continue
         # ENDED 3：子代理尾探终局（最低优先级终态——前台 result/notify 在上）
@@ -615,34 +615,34 @@ def project(facts, child_states=None, liveness=None, external_links=None):
             if co.get("summary"):
                 ent["brief"] = co["summary"]
             if ent["status"] == "interrupted":
-                ent["deadEvi"] = True   # a397：转写尾终局=真证据
+                ent["deadEvi"] = True   # 转写尾终局=真证据
             ent["lastActive"] = max(ent["lastActive"], co.get("lastActive") or 0)
             continue
         # ENDED 4：证据不足——不装 done，按「派发在途 vs 历史残影」分诊
-        # （用户实锤「活着 12 个」修复③：旧兜底「busy+进程活保持 running
-        # 不猜」被无证据残影全部命中——ACK 已到+转写停更+无完成证据=残影）
+        # （「busy+进程活保持 running 不猜」的兜底会被无证据残影全部命中
+        # ——ACK 已到+转写停更+无完成证据=残影，用户实锤「活着 12 个」）
         if ent["status"] == "running":
-            # a84（用户实锤「断了再起来子代理残留 41m30s 还在运行中，续派后
-            # 目录 ×2=6 个」）：跨代残影——上一进程时代派出、随进程死亡而死的
+            # 跨代残影（用户实锤「断了再起来子代理残留 41m30s 还在运行中，续派后
+            # 目录 ×2=6 个」）：上一进程时代派出、随进程死亡而死的
             # 代理，在本进程里 proc_alive/busy 都真（新回合在跑），ENDED 4 的
             # 两道护栏全被绕过=永久 running。补时间维度终审：转写停更超
             # STALE_RUN_MS 且无新鲜证据=真在跑的代理转写持续落盘，静默即死
             # ——无论当前进程/会话状态一律判中断。续派（SendMessage resume）
             # 后转写复写 → fresh/RUNNING 1 先行命中，不受此条影响
-            # P1-4 修复（a116）：锚点必须取**子转写尾行时刻**（co.lastActive）
+            # 锚点必须取**子转写尾行时刻**（co.lastActive）
             # 而非 ent.lastActive——后者在 ENDED4 路径上往往仍等于派发时刻
             # （只在 RUNNING 分支才吸收 co 值），于是「派发已 >10min + 子转写
             # 近 3min 无新行（长 Bash/pytest/长思考的静默期）」会被误判
-            # interrupted+lost。真实数据：227 份子转写中 29 份存在 >10min
-            # 文件内间隔，其中 3 份是 tool_use→tool_result 的 14~23 分钟长
-            # 工具执行，间隔后仍在写。co 缺失时才回落 ent.lastActive。
+            # interrupted+lost（真实数据：约 13% 的子转写存在 >10min 文件内
+            # 间隔，多为长工具执行，间隔后仍在写）。co 缺失时才回落
+            # ent.lastActive。
             _la = int((co or {}).get("lastActive") or 0) \
                 or int(ent.get("lastActive") or 0)
-            # a397（用户实锤：切走再切回，实际还在跑的子代理被显示停止）：
-            # 静默判死必须让位于「本代派发+进程活」硬证据——守望/长静默
+            # 静默判死必须让位于「本代派发+进程活」硬证据（用户实锤：切走再
+            # 切回，实际还在跑的子代理被显示停止）——守望/长静默
             # 工具型代理转写可静默小时级而进程真在跑。代次判别：派发时刻
             # t0 ≥ 当前 CLI 进程启动 = 本代代理，生死随本进程，进程活即活。
-            # 前代派发（a84 跨代残影：41m30s 永久 running 实锤）不享豁免。
+            # 前代派发（跨代残影）不享豁免。
             # deadEvi=本条 interrupted 是确定性死证（进程死/前代/回合越界/
             # CLI 自报）——前端 30min 失联闸只认 deadEvi 采纳落定
             _cur_gen = bool(proc_alive and proc_start
@@ -656,7 +656,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
                 ent["doneAt"] = _la
             elif not proc_alive or (not busy and not ent.get("bg")):
                 # 进程死 / 回合越界（前台）：CLI 必写完成证据，缺失=中断。
-                # a397：bg 豁免 busy——父回合空闲是后台代理的正常形态，
+                # bg 豁免 busy——父回合空闲是后台代理的正常形态，
                 # 「busy=False 就判死」正是切会话回来误停的根因之一
                 ent["status"] = "interrupted"
                 ent["lost"] = True

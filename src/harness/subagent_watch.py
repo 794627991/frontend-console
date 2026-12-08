@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""subagent_watch —— 子代理转写 watcher（v3.5.405 建；v4 归一重构批B 升级）。
+"""subagent_watch —— 子代理转写 watcher。
 
 v4 职责（ZCode ingestDetachedLiveSession 对位）：扫「新鲜子代理转写」的
 增量行 → 逐行解析喂 v4 子投影（v4hub.v4_sub_ingest）→ 子 pane 的
 /v4/stream sub:<agent> 订阅者收到 delta 帧（子代理实时刷新红线的数据面）。
-旧 emit `subagent_delta` 事件已随批G 退役（a137，v4 唯一数据链）。
+旧 emit `subagent_delta` 事件已退役，v4 链路是唯一数据链。
 
 扫描覆盖两源（三源候选的③+②；源①旧版 CLI 罕见，由子 feed hydrate 兜底）：
 - 源③ projects/<proj>/<csid>/subagents/agent-<id>.jsonl（SendMessage 续派）
 - 源② %LOCALAPPDATA%\\Temp\\claude\\<projName>/<csid>/tasks/<id>.output
-  （新版 CLI 2.1.267+ Agent 工具）——v4 前此源增量无人喂（P0-3 缺口）
+  （新版 CLI 2.1.267+ Agent 工具）——此源增量必须有人喂，否则该形态子代理无实时刷新
 
 设计要点：
 - 只 watch 新鲜转写（mtime 120s 内）——终态文件零开销；
@@ -111,7 +111,7 @@ def _push_file(s, fp, aid, force=False, reconcile=False):
 
     force=True：绕过新鲜窗（订阅时刻的对账自愈用——冻结 feed 重开 pane
     时全量重推一轮，uuid 去重保证幂等）。
-    reconcile=True（a119P，用户实测「打开子代理必卡」）：订阅时刻对账的
+    reconcile=True（用户实测「打开子代理必卡」）：订阅时刻对账的
     新语义——绕过新鲜窗但**保留 offset 只补间隙**。force 归零=每开一次
     pane 全量重读整份 MB 级转写+逐行解析，是打开卡顿主源；追平时
     （offset==size）零成本跳过，有间隙才读且只读间隙。全量完整性由同
@@ -125,10 +125,10 @@ def _push_file(s, fp, aid, force=False, reconcile=False):
     off = _offsets.get(fp, 0)
     sz = os.path.getsize(fp)
     if force:
-        # S2 修复（a116）：force 的语义是「全量重推」——旧实现在 sz<=off
-        # 时仍早退，而被救的正是 offset 已到文件尾的两类冻结 feed（旧截尾
-        # 时代把 off 跳到 sz；转写长时间打开未追加 sz==off）→ 自愈链恒
-        # no-op。归零后由 uuid 去重保证幂等（子 feed）/内容指纹保证幂等。
+        # force 的语义是「全量重推」：sz<=off 时早退的话，被救的正是
+        # offset 已到文件尾的两类冻结 feed（截尾时代把 off 跳到 sz；转写
+        # 长时间打开未追加 sz==off）→ 自愈链恒 no-op。归零后由 uuid 去重
+        # 保证幂等（子 feed）/内容指纹保证幂等。
         off = 0
     if sz <= off:
         return 0
@@ -184,7 +184,7 @@ def _push_file(s, fp, aid, force=False, reconcile=False):
 
 
 def mark_offsets(paths):
-    """a119P（用户实测「打开子代理卡顿」）：hydration 已整读的文件，offset
+    """hydration 已整读的文件（用户实测「打开子代理卡顿」），offset
     直推到文件尾——订阅时刻对账（push_paths_once）与 watcher 后续增量
     都从尾部续，不再全量重读。只标**产出过行的命中文件**（v4_sub_feed 依
     序试候选、首个产出即停，未读候选不标——留给对账首读，内容指纹/uuid
@@ -199,10 +199,10 @@ def mark_offsets(paths):
 
 
 def push_paths_once(s, aid, paths):
-    """a68：订阅时刻的强制对账——对候选路径重推一轮（绕过新鲜窗）。
+    """订阅时刻的强制对账——对候选路径重推一轮（绕过新鲜窗）。
     冻结 feed（截尾时代丢的尾段/中途打开-pane 缓存的残缺投影）在用户
     重开 pane 时由此自愈；uuid 去重保证与既有行幂等。
-    a119P（用户实测「打开子代理必卡」）：force（offset 归零全量重读）
+    force（offset 归零全量重读）
     改 reconcile（保留 offset 只补间隙）——审计类子代理转写 MB 级，每开
     一次 pane 全量重读+逐行解析是打开卡顿主源。追平零成本跳过；冷文件
     也能补齐缺口。全量兜底由同请求内 v4_sub_feed 的 hydration 承担

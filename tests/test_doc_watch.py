@@ -2218,17 +2218,15 @@ _WIRES = [
      "            if boundary:\n"
      "                pass\n",
      "self._doc_watch_boundary() 应恰好 1 处，现有 0 处"),
+    # 这两个样本只认代码那一行：`if typ == "…":` 在 session.py 里各只出现一次，不必拿
+    # 下一行的注释当锚点——锚点一碰注释，那条注释就永远改不了了
     ("moved_out_of_user_branch",
-     '                if typ == "user":\n'
-     '                    # 2026-12-04（用户令「AI 生成的文档必须在侧边栏打开」）：工具返回\n',
-     '                if typ == "user_never":\n'
-     '                    # 2026-12-04（用户令「AI 生成的文档必须在侧边栏打开」）：工具返回\n',
+     '                if typ == "user":\n',
+     '                if typ == "user_never":\n',
      "不在「typ == 'user'」分支里"),
     ("moved_out_of_result_branch",
-     '                if typ == "result":\n'
-     '                    # v3.5.124（全审P3）：hold 期 busy 维持 True——busy=False 会让\n',
-     '                if typ == "result_never":\n'
-     '                    # v3.5.124（全审P3）：hold 期 busy 维持 True——busy=False 会让\n',
+     '                if typ == "result":\n',
+     '                if typ == "result_never":\n',
      "不在「typ == 'result'」分支里"),
     # 小 try 去掉之后调用仍在外层的大 try 里——按「在不在某个 try 的子树里」判的守卫
     # 这里不报，样本专门钉住这一点

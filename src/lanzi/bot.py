@@ -22,7 +22,7 @@
 """
 import atexit
 import base64
-import collections   # a239: OrderedDict 保序去重
+import collections   # OrderedDict 保序去重
 import ctypes
 import hashlib
 import json
@@ -43,7 +43,7 @@ from urllib.parse import urlencode
 from urllib.request import ProxyHandler, build_opener, HTTPSHandler
 
 from src.app_state import DATA_DIR
-import src.app_state as _st   # a559审计P0：锁路径动态取当前 DATA_DIR（迁移后不分裂）
+import src.app_state as _st   # 锁路径动态取当前 DATA_DIR（迁移后不分裂）
 from src.core import capability as _cap
 
 log = logging.getLogger("lanzi.bot")
@@ -97,15 +97,15 @@ WELCOME_TEXT = ("✦ 前端小助手已上线！直接发消息即可下达指�
                 "回复会自动推回。/stop 停止当前任务。")
 _SESSION_LOCK = threading.Lock()
 
-# ---- a559 单飞锁（用户铁律：无论如何不允许互踢；a561 审计加固）----
+# ---- 单飞锁（用户铁律：无论如何不允许互踢）----
 # 同机同时刻最多一个 bot 连 WS。文件锁 = "pid,ts"：
-# - 创建用 O_CREAT|O_EXCL 原子操作（审计 P0：原 exists→open 纯君子协定，
+# - 创建用 O_CREAT|O_EXCL 原子操作（exists→open 的两步检查是君子协定，
 #   双进程并发可双获取即双 bot）
-# - 判活以 pid 为纲（审计 P1：原 mtime 90s 判活存在「整机休眠唤醒 ≤20s
-#   窗口被误判僵死→接管→双持有」；pid 活着就绝不接管，查不出也当活——
+# - 判活以 pid 为纲（mtime 判活在整机休眠唤醒窗口会把活进程误判僵死
+#   →接管→双持有；pid 活着就绝不接管，查不出也当活——
 #   保守方向=拒绝接管，绝不互踢）
-# - 锁路径动态取当前 DATA_DIR（审计 P0：迁移后新旧目录两把锁互不可见）
-# - 锁机制自身故障放行时仍 best-effort 落锁文件（原裸奔放行）
+# - 锁路径动态取当前 DATA_DIR（写死的话迁移后新旧目录两把锁互不可见）
+# - 锁机制自身故障放行时仍 best-effort 落锁文件，不裸奔
 
 _k32 = None
 
@@ -219,7 +219,7 @@ atexit.register(_flight.release)
 
 
 def flight_holder_note():
-    """a594：本机另一进程是否已持有单飞锁。返回 (held, pid_or_0, note)。
+    """本机另一进程是否已持有单飞锁。返回 (held, pid_or_0, note)。
 
     用途：自启被单飞锁拦下时，本进程**没有** bot 实例，status 便无从得知
     「机器人其实在别的进程里活着」。UI 需要如实说明，否则用户看到
@@ -238,16 +238,16 @@ def flight_holder_note():
 
 
 def _reconnect_wait(lived_sec, kick_n, was_authed=True):
-    """a559/a561 铁律：重连等待计算（纯函数，tests 直测）。
+    """重连等待计算（纯函数，tests 直测）。铁律：无论如何不允许互踢。
 
     - 未认证即断（was_authed=False，连接级故障而非被挤）：不计 kick，
-      交外层连接失败退避轨（3→30s），不进熔断（审计 P2：原 <60s 一律
-      计踢，弱网下永久熔断=可用性回归）
+      交外层连接失败退避轨（3→30s），不进熔断——弱网下一律计踢会
+      永久熔断（可用性回归）
     - 认证后存活 ≥60s 的正常断线：kick 清零，3s 基础退避
     - 认证后短命断线（<60s，被同 appId 另一连接挤掉）：指数退避
-      3→6→12→24s+抖动——11-12 风暴的驱动就是「连接成功即重置 backoff=3」
-    - 连续第 5 轮起熔断：300→600→1200→1800s 递增探测（审计 P1：原恒
-      300s，两实例僵持时互踢永不收敛；递增后最坏 30 分钟一踢）
+      3→6→12→24s+抖动——「连接成功即重置退避」正是登录风暴的驱动
+    - 连续第 5 轮起熔断：300→600→1200→1800s 递增探测（恒 300s 的话
+      两实例僵持时互踢永不收敛；递增后最坏 30 分钟一踢）
     返回 (wait_sec, new_kick_n, circuit_open)。"""
     if not was_authed:
         return 3, kick_n, False
@@ -294,10 +294,10 @@ def _update_session_file(mutate):
             tmp = SESSION_PATH + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(d, f, ensure_ascii=False, indent=2)
-            # a602：备份镜像可能正在读本文件（Windows 下会短暂占用），
+            # 备份镜像可能正在读本文件（Windows 下会短暂占用），
             # 用带重试的替换，绝不让业务落盘因备份而失败
             _st.replace_retry(tmp, SESSION_PATH)
-            # a602：触发式凭据镜像（home 备份副本随写随更新，不轮询）
+            # 触发式凭据镜像（home 备份副本随写随更新，不轮询）
             try:
                 _b = os.path.basename(SESSION_PATH)
                 _st.notify_user_file_written(_b)
@@ -310,7 +310,7 @@ def _update_session_file(mutate):
 
 
 def _notify_session_bak():
-    """a602：session 的 .bak 刚被删除——让 home 镜像副本同步消失
+    """session 的 .bak 刚被删除——让 home 镜像副本同步消失
     （镜像以 DATA_DIR 为准，删除也要跟着同步，否则会复活已清除的凭据）。"""
     try:
         _st.notify_user_file_written(os.path.basename(SESSION_PATH) + ".bak")
@@ -379,9 +379,9 @@ def get_pc_code():
 
 def encrypt_password(pc_code, password):
     """RSA_NO_PADDING(pcCode+'\\u200b'+明文) → base64（256 字节右对齐）。
-    分隔符 U+200B 必须按 UTF-8（3 字节 E2 80 8B）参与加密——HiClaw 原实现
-    是 Buffer.from(str)（UTF-8）；此前 encode("ascii","ignore") 把它丢了，
-    密文与服务端期望不符 → 登录恒报「请求参数不正常」。"""
+    分隔符 U+200B 必须按 UTF-8（3 字节 E2 80 8B）参与加密（服务端按
+    Buffer.from(str) 期望）——按 ascii 编码会把它丢掉，密文与服务端期望
+    不符，登录恒报「请求参数不正常」。"""
     from Crypto.PublicKey import RSA
     from Crypto.Util.number import bytes_to_long, long_to_bytes
     key = RSA.import_key(RSA_PUB)
@@ -427,10 +427,9 @@ def _icon_png():
     try:
         import io
         from PIL import Image
-        # a672：本模块自 src/ 迁到 src/lanzi/，按 __file__ 上溯两级会落到
-        # src/ 而非项目根（frozen 下落到 _internal/src）。用 app_state 的
-        # ICO_DIR（源码=项目根/ico，frozen=_MEIPASS/ico）才是两种形态都正确。
-        # 2026-12-02 阶段 1：再收敛一层，走 ICO_DIR 常量。
+        # 图标目录必须走 app_state 的 ICO_DIR 常量（源码=项目根/ico，
+        # frozen=_MEIPASS/ico）：按 __file__ 上溯在两种形态下会落到不同层，
+        # 两种都对的只有这个常量。
         from src.app_state import ICO_DIR as ico_dir
         for name in ("app.png", "app.ico"):   # png 免转换最快；ico 兜底
             p = os.path.join(ico_dir, name)
@@ -448,8 +447,8 @@ def _icon_png():
 
 def ensure_robot(token, name=BOT_NAME):
     """确保存在本工具专用机器人（HiClaw 的机器人被它独占，不能用）。
-    v2.27.9：同名多机器人时按 slogan 优先匹配——账号里常有 ClaudeDesktop
-    建的同名「前端小助手」（slogan 不同），旧的名字优先匹配会把别家工具的
+    同名多机器人时按 slogan 优先匹配——账号里常有 ClaudeDesktop
+    建的同名「前端小助手」（slogan 不同），只按名字匹配会把别家工具的
     机器人抢来连（用户实锤：来回换账号测试后连上 ClaudeDesktop 的机器人，
     KICK_OUT 互踢 + 消息收不到），本工具 slogan = 前端控制台远程指令通道。
     返回 (robot_num, app_secret, msg)。"""
@@ -473,7 +472,7 @@ def ensure_robot(token, name=BOT_NAME):
                 robots = robots.get("list") or robots.get("records") or []
             mine = _pick(robots)
             if mine is None:
-                # v2.27.14：头像创建后改不了（平台无更新接口）——图标加载失败
+                # 头像创建后改不了（平台无更新接口）——图标加载失败
                 # 时【拒绝创建】并明确报错，而不是建出个永远默认头像的机器人
                 # （用户定调：别人设备上要一次推对，没有试错机会）。修好图标
                 # 重试即可，此时什么都没建，零损失。
@@ -491,7 +490,7 @@ def ensure_robot(token, name=BOT_NAME):
                               "filename=\"icon.png\"\r\nContent-Type: image/png\r\n\r\n"
                               % boundary))
                 # multipart 拼接：file 头之后紧跟字节流，最后才收边界——
-                # 此前误把 png 拼在结束边界之后，服务端收到的请求没有文件，
+                # 字节流拼在结束边界之后的话服务端收到的请求没有文件，
                 # 头像永远是默认灰图（图标改动"不生效"的根因）
                 body = "\r\n".join(parts).encode() + png \
                     + ("\r\n--%s--\r\n" % boundary).encode()
@@ -554,8 +553,8 @@ class HikLinkBot:
         self._lock = threading.Lock()
         self.owner_uid = None        # 服务端认证回包给的机器人归属账号（机主）
         self.auth_failed = False     # 最近一次认证被拒（手填凭据错/机器人被删）
-        self.kick_note = ""         # a561：熔断/连接不稳状态（status 暴露给 UI）
-        self._last_trans = collections.OrderedDict()   # a239 B2-P3: 保序去重（set 无序截断可能丢掉最近的 transId，服务端重推即重复执行指令）
+        self.kick_note = ""         # 熔断/连接不稳状态（status 暴露给 UI）
+        self._last_trans = collections.OrderedDict()   # 保序去重（set 无序截断可能丢掉最近的 transId，服务端重推即重复执行指令）
 
     def _trans(self):
         return str(uuid.uuid4())
@@ -575,7 +574,7 @@ class HikLinkBot:
             return False, "websocket-client 未安装"
         if self._thread and self._thread.is_alive():
             return False, "已在运行"
-        # a559 单飞锁：本机另一进程已持有（bot 在线）→ 拒绝启动，绝不
+        # 单飞锁：本机另一进程已持有（bot 在线）→ 拒绝启动，绝不
         # 上第二条连接互踢（用户铁律）
         ok, msg = _flight.acquire()
         if not ok:
@@ -601,9 +600,9 @@ class HikLinkBot:
         return True, "已停止"
 
     def _run(self):
-        """连接 → 认证 → 收帧。断线重连（a559 铁律级退避，见 _reconnect_wait：
+        """连接 → 认证 → 收帧。断线重连（铁律级退避，见 _reconnect_wait：
         正常断线 3s；被挤掉的短命断线指数退避至 30 分钟；连续 5 轮熔断
-        5 分钟一探——同 robot 另一实例退出后自然恢复）。"""
+        递增探测——同 robot 另一实例退出后自然恢复）。"""
         backoff = 3
         kick_n = 0
         while not self._stop.is_set():
@@ -638,7 +637,7 @@ class HikLinkBot:
                 backoff = min(backoff * 2, 30)
                 continue
             backoff = 3
-            t_conn = time.time()       # a559：连接寿命——短命=被同 appId 挤掉
+            t_conn = time.time()       # 连接寿命——短命=被同 appId 挤掉
             self._send({"appId": self.robot_num, "cmd": "CLIENT_AUTH",
                         "transId": self._trans(), "version": "1.0",
                         "appSecret": self.app_secret})
@@ -660,7 +659,7 @@ class HikLinkBot:
                                 (last_frame or "")[:200], e)
                     break
             self.connected = False
-            was_authed = self.authenticated   # a561审计P2：认证前断线≠被挤
+            was_authed = self.authenticated   # 认证前断线≠被挤
             self.authenticated = False
             # 统一在退出路径关闭并清引用：不留「已连但无人管」的僵尸连接
             try:
@@ -692,7 +691,7 @@ class HikLinkBot:
                          kick_n, wait)
             else:
                 self.kick_note = ""   # 健康断线（认证后 ≥60s）：清提示
-            self._stop.wait(wait)   # a559：正常 3s / 被挤指数退避 / 熔断递增探测
+            self._stop.wait(wait)   # 正常 3s / 被挤指数退避 / 熔断递增探测
 
     def _heartbeat(self):
         while not self._stop.is_set() and self.connected and self.send_heartbeat:
@@ -724,9 +723,9 @@ class HikLinkBot:
         if not last:
             log.info("上线通告跳过：无历史 session（用户首次发消息后建立会话）")
             return
-        # v2.27.13：通告只推给当前登录账号自己的会话——换账号测试会把
-        # last_session 留成上一个人（实测推给了同事 heqinglong5，本人收不到
-        # 上线通知还以为通知坏了）。session 标识以 uid 起头，按前缀判归属。
+        # 通告只推给当前登录账号自己的会话——换账号测试会把 last_session
+        # 留成上一个人的，本人收不到上线通知还以为通知坏了。
+        # session 标识以 uid 起头，按前缀判归属。
         if not _is_owner_session(last, self):
             log.info("上线通告跳过：历史 session 不属于机主（%s…，候选 %s）",
                      str(last)[:8], sorted(_owner_uids(self)))
@@ -787,7 +786,7 @@ class HikLinkBot:
             except Exception:
                 data = {}
             text = (data.get("asrText") or "").strip()
-            # a239（第5轮B2-P1C）：发送者鉴权——此前任何能给机器人发消息的
+            # 发送者鉴权——任何能给机器人发消息的
             # HikLink 用户都可驱动本机 Claude 会话（文本直进 stdin，ask 桥还可
             # 替答确认）。session 标识以 uid 起头（_announce_online 同款判据），
             # 非本人会话一律拒绝并回执
@@ -795,7 +794,7 @@ class HikLinkBot:
             if not _is_owner_session(_sess, self, data.get("sender")):
                 log.warning("拒绝非机主会话消息: session=%s sender=%s",
                             _sess[:10], data.get("sender"))
-                # 复审 F4：拒绝路径不得留置 self.session_id——reply/push 全用该
+                # 拒绝路径不得留置 self.session_id——reply/push 全用该
                 # 字段，一旦改指攻击者会话，此后机主的全部任务输出都投给攻击者
                 # （输出劫持）。回执临时直发目标会话，机主会话原样保留
                 _saved_sess = self.session_id
@@ -819,7 +818,7 @@ class HikLinkBot:
             if trans_id in self._last_trans:
                 return
             self._last_trans[trans_id] = True
-            while len(self._last_trans) > 200:   # a239: FIFO 淘汰最旧（保最近去重窗口）
+            while len(self._last_trans) > 200:   # FIFO 淘汰最旧（保最近去重窗口）
                 self._last_trans.popitem(last=False)
             if self.on_command:
                 try:
@@ -830,7 +829,7 @@ class HikLinkBot:
     def reply(self, text, finished=1):
         """回复文本到 HikLink（CLIENT_MSG_PUSH，SEG 字/段，失败重试必达）。
         帧结构照同事实现逐字段还原：业务体 JSON 序列化后放 **msgJson**（字符串）
-        ——此前错放 body 对象字段，服务器不解析该字段，send 成功也被静默丢弃
+        ——放 body 对象字段的话服务器不解析该字段，send 成功也被静默丢弃
         （用户实锤「推送成功但 HikLink 收不到」）。"""
         text = text or ""
         chunks = [text[i:i + SEG] for i in range(0, len(text), SEG)] or [""]
@@ -876,11 +875,10 @@ class HikLinkBot:
 
     def status(self):
         af = getattr(self, "auth_failed", False)
-        # a594（同事机实锤「机器人能用，但界面报凭据被拒」）：auth_failed 是
-        # 实例级一次性标记，服务端**后续再推一帧 result=false 的认证回包**
-        # （心跳/重放/另一条连接被拒）就会把它重新置 True，而本实例的
-        # authenticated/connected 仍是 True ——两个真值自相矛盾，界面只挑了
-        # auth_failed 显示。以「当前是否已认证」为准：已认证即视为未失败，
+        # auth_failed 是实例级一次性标记，服务端**后续再推一帧 result=false
+        # 的认证回包**（心跳/重放/另一条连接被拒）就会把它重新置 True，而
+        # 本实例的 authenticated/connected 仍是 True——两个真值自相矛盾。
+        # 以「当前是否已认证」为准：已认证即视为未失败，
         # 否则同一时刻既是「在线」又是「凭据被拒」。
         if self.authenticated:
             af = False
@@ -890,7 +888,7 @@ class HikLinkBot:
                                 and not self._stop.is_set()),
                 "connected": self.connected, "authenticated": self.authenticated,
                 "auth_failed": af,
-                "kick_note": getattr(self, "kick_note", ""),   # a561：熔断态可见
+                "kick_note": getattr(self, "kick_note", ""),   # 熔断态可见
                 "robot_num": self.robot_num, "session_id": self.session_id}
 
 
@@ -906,9 +904,8 @@ def _his():
     if _HIS is None:
         import marshal
         import types
-        # a672：本模块自 src/hiklink_bot.py 迁到 src/lanzi/bot.py。
-        # 2026-12-02 用户定：blob 与机器人强相关，自 src/ 根搬进 src/lanzi/
-        # ——按**同目录**找（打包形态 bot 的 pyd 与 blob 都在 _internal/src/lanzi/，
+        # blob 与机器人强相关，随本模块放同目录：按**同目录**找
+        # （打包形态 bot 的 pyd 与 blob 都在 _internal/src/lanzi/，
         # spec 的 datas 与 encrypt_pkg 的资源外置都按同一相对布局落盘）。
         blob = open(os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
@@ -1054,11 +1051,10 @@ class HikLinkBotController:
         """取/复用小助理专属会话。跨进程也能复用：测试进程/工具重启后内存
         会话表是空的——_get_or_create 会从磁盘元数据重建（--resume 续上下文），
         之前每条消息新建一个会话（用户实锤列表十几个小助理）就是缺了这步。"""
-        # harness 的会话原语按需导入（2026-12-02 拆环）：lanzi 与 harness 互相
-        # 延迟依赖（harness 的 routes / session 反过来延迟导入本模块）。这四行
-        # 原是顶层导入，把两个域焊成同一个强连通分量（module_graph 的顶层环
-        # 守卫因此永远亮着）——任何一方都无法独立加载。每次现取，语义与加载时
-        # 取一次一致（会话表是可变字典，原地增删不受影响）。
+        # harness 的会话原语必须在函数内导入（拆环）：lanzi 与 harness 互相
+        # 延迟依赖（harness 的 routes / session 反过来延迟导入本模块）。顶层
+        # 导入会把两个域焊成同一个强连通分量——任何一方都无法独立加载。
+        # 每次现取，语义与加载时取一次一致（会话表是可变字典，原地增删不受影响）。
         _get_or_create = _cap.require("harness", "lifecycle")._get_or_create
         HarnessSession = _cap.require("harness", "session").HarnessSession
         _capm = _cap.require("harness", "consts")
@@ -1077,7 +1073,7 @@ class HikLinkBotController:
             if s.alive:
                 return s
         new_sid = uuid.uuid4().hex
-        # team=False（2026-12-07）：机器人会话不派团队成员——远程没人看着，成员的
+        # team=False：机器人会话不派团队成员——远程没人看着，成员的
         # 产出没人核对，团队工具与协作约定都不带。team_locked：开关也不给开
         s = HarnessSession(new_sid, cwd=os.path.expanduser("~"), title=SESSION_TITLE,
                            team=False, team_locked=True)
@@ -1095,11 +1091,11 @@ class HikLinkBotController:
 
     # ---- 生命周期 ----
     def start(self, uid=None, password=None, welcome=None):
-        """启动机器人。v2.27.8：串行化 + 双检——登录接口（credentials save）
+        """启动机器人。串行化 + 双检——登录接口（credentials save）
         与前端的 /hiklink/activate 会几乎同时各调一次 ensure_started()，而
-        SSO 登录要几十秒，旧实现无锁：第二次进来时第一个还没连上（running
+        SSO 登录要几十秒，无锁的话第二次进来时第一个还没连上（running
         False），又走完整登录注册 → 两个 HikLinkBot 连同一机器人互踢
-        KICK_OUT 死循环（2026-09-16 用户实锤，13s 周期完美匹配）。"""
+        KICK_OUT 死循环（用户实锤，13s 周期）。"""
         with self._lock:
             if getattr(self, "_starting", False):
                 return False, "已在启动中（登录/注册进行中）"
@@ -1135,7 +1131,7 @@ class HikLinkBotController:
                      d.get("robot_name"), BOT_NAME)
             num = secret = None
         if num and secret and d.get("robot_uid") not in (None, u):
-            # v2.27.7：机器人凭据是账号私有的——缓存属于别的账号（换人登录）
+            # 机器人凭据是账号私有的——缓存属于别的账号（换人登录）
             # → 作废重注册，否则拿别人的机器人连 WS（用户实锤）
             log.info("缓存机器人凭据属于账号 %s（当前 %s），重新注册",
                      d.get("robot_uid"), u)
@@ -1174,8 +1170,8 @@ class HikLinkBotController:
         _manual_arg=True 表示调用方是「手填凭据保存」路径——此时若文件里
         的手填凭据已被并发清除，不能再用入参建连。
 
-        v2.27.8：历史上任何竞态起过多余 bot（同机器人互踢元凶），
-        这里兜底全部收掉，保证进程内机器人唯一。
+        任何竞态起过多余 bot（同机器人互踢元凶）都在这里兜底收掉，
+        保证进程内机器人唯一。
         互斥：调用方可能来自 start()（已持 _starting）或 set_manual_credentials
         （不持），停旧+建新整段必须在 _launch_lock 内完成，否则两路并发
         各起一个 bot 连同一 appId → 服务端互踢（13s 周期掉线）。"""
@@ -1266,8 +1262,8 @@ class HikLinkBotController:
         return True, "机器人未在运行"
 
     def status(self):
-        # a594：未装配 bot（刚启动/单飞锁被拦/自启还没跑到）时也要回全字段。
-        # 原实现只回 {"running": False}，前端 hgLoginRender 取 st.auth_failed /
+        # 未装配 bot（刚启动/单飞锁被拦/自启还没跑到）时也要回全字段：
+        # 只回 {"running": False} 的话前端取 st.auth_failed /
         # st.kick_note 全是 undefined → 文案与指示灯全是默认态，把「另一进程
         # 正在跑」显示成「已保存，未运行」。
         if not self.bot:
@@ -1300,7 +1296,7 @@ class HikLinkBotController:
         with self._lock:
             if self._busy_hl:
                 self._queue.append(text)
-                if len(self._queue) > 50:   # a239 B2-P3: 上限防 IM 刷消息内存增长
+                if len(self._queue) > 50:   # 上限防 IM 刷消息内存增长
                     self._queue = self._queue[-50:]
                 self.bot.reply("⏳ 当前有任务在跑（已 %ds），这条已排队：%s"
                                % (int(time.time() - self._t0), text[:80]))
@@ -1326,8 +1322,8 @@ class HikLinkBotController:
             self.bot.reply("已收到，开始处理：%s" % text[:80])
             ok, err = s.send_message(text)
             if not ok:
-                # v3.5.123：busy 拒发（大回合保活期）→ 入服务端队列回「已排队」，
-                # 不再回「发送失败」（用户口径：子代理在飞也算回合内，消息排队）
+                # busy 拒发（大回合保活期）→ 入服务端队列回「已排队」，
+                # 不回「发送失败」（用户口径：子代理在飞也算回合内，消息排队）
                 if err and "正在回复" in err:
                     try:
                         s.queue_admit(text=text)
@@ -1337,7 +1333,7 @@ class HikLinkBotController:
                         pass
                 self.bot.reply("消息发送失败: %s" % (err or ""))
                 return
-            # v2.27.15：超窗自动续命——send_message 内部已把旧历史注入新会话并
+            # 超窗自动续命：send_message 内部已把旧历史注入新会话并
             # 紧接着发出用户本条（两个 turn）。seq0 是注入前的位点，注入轮的
             # result 会把 _saw_result 提前打满，旧逻辑会把注入轮当最终回复推
             # 空文本。这里重置基准点：只等用户本条 turn 的 result。
@@ -1418,7 +1414,7 @@ class HikLinkBotController:
     @staticmethod
     def _saw_result(s, after_seq):
         """after_seq 之后是否已出现 result 帧（turn 的终止标志）。
-        v3.5.123（用户口径「子代理在飞不许结束大回合」）：hold 期的中间
+        用户口径「子代理在飞不许结束大回合」：hold 期的中间
         result 不算完——bg_in_flight 为真时继续等（手机不收半截答案）。"""
         try:
             for e in s.get_events_after(after_seq):
@@ -1473,15 +1469,15 @@ def _autostart():
     """模块导入即按手填凭证直连（有凭据才启；失败静默不影响主工具）。
     SSO 自动注册已退役——不再用账号密码兜底启动。
 
-    a558（SSO 锁号实锤）：仅真应用实例（FC_APP_BOOT，main.py / worker
+    仅真应用实例（FC_APP_BOOT，main.py / worker
     进程入口设置）自启。测试/临时实例（python -c 起 server、pytest 导入）
     不自启——每个临时实例的 bot 都会与常驻实例互踢（KICK_OUT × WS 认证
-    风暴，11-12 日志 479 次/天）。
-    a561 审计 P0：offload 形态的**主进程**也不自启——bot 属 worker。
-    /api/data_dir/migrate 会在主进程懒加载本模块（server.py），原门挡不住
-    这种「合法带 FC_APP_BOOT 的主进程」，且迁移后锁路径分叉（新旧
-    DATA_DIR 两把锁互不可见）→ 双 bot 互踢。仅 CLAUDE_INLINE=1 单进程
-    排障形态或 worker 进程（CLAUDE_WORKER_PORT 由 _spawn_cmd 注入）自启。"""
+    风暴，一天可达数百次）。
+    offload 形态的**主进程**也不自启——bot 属 worker：
+    /api/data_dir/migrate 会在主进程懒加载本模块（server.py），只看
+    FC_APP_BOOT 挡不住这种「合法带 FC_APP_BOOT 的主进程」，且迁移后锁路径
+    分叉（新旧 DATA_DIR 两把锁互不可见）→ 双 bot 互踢。仅 CLAUDE_INLINE=1
+    单进程排障形态或 worker 进程（CLAUDE_WORKER_PORT 由 _spawn_cmd 注入）自启。"""
     global _controller
     if os.environ.get("FC_APP_BOOT") != "1":
         return
@@ -1634,7 +1630,7 @@ def ensure_stopped():
 
 
 def clear_account():
-    """登出清账号相关凭据（v2.27.6）：uid/password 不清则状态接口继续报
+    """登出清账号相关凭据：uid/password 不清则状态接口继续报
     「已登录」藏起登录表单（用户实锤）；robot_num/app_secret 不清则换
     账号登录时直接拿旧账号的机器人连 WS——机器人身份跟人走（用户实锤：
     同事登录自己的号，机器人还是别人的）。机器人凭据清了无损失：下次
@@ -1648,13 +1644,13 @@ def clear_account():
         if not d.get("app_id"):
             d.pop("app_secret", None)
     ok = _update_session_file(mutate)
-    # a239 B2-P2: 登出后 .bak 仍留全套凭据（密码+appSecret）无人清——
+    # 登出后 .bak 仍留全套凭据（密码+appSecret）无人清——
     # _update_session_file 写前 copy2 留底是为「主文件损坏回滚」，登出场景
     # 语义反转（敏感数据应彻底清除），直接删除
     try:
         if os.path.exists(SESSION_PATH + ".bak"):
             os.remove(SESSION_PATH + ".bak")
-            # a602：让镜像副本也跟着消失（登出=彻底清除，不复活）
+            # 让镜像副本也跟着消失（登出=彻底清除，不复活）
             _notify_session_bak()
     except OSError:
         pass
@@ -1753,7 +1749,7 @@ def status_snapshot():
             st = _controller.bot.status()
     d = _load_session_file()
     manual = bool(d.get("app_id") and d.get("app_secret"))
-    # a594：本进程无 bot 但另一进程持有单飞锁 → 机器人在别处活着，如实告知
+    # 本进程无 bot 但另一进程持有单飞锁 → 机器人在别处活着，如实告知
     # （否则 UI 看到 running:false 就写「已保存，未运行」，与事实相反）
     kick_note = st.get("kick_note") or ""
     holder_pid = 0
@@ -1767,7 +1763,7 @@ def status_snapshot():
             # 单看它们会一直显示「连接中…」，用户分不清慢还是凭据错
             "auth_failed": bool(st.get("auth_failed")),
             "kick_note": kick_note,
-            # a594：机器人在**另一进程**里运行（本进程自启被单飞锁拦下）——
+            # 机器人在**另一进程**里运行（本进程自启被单飞锁拦下）——
             # UI 据此显示「在线（另一进程）」，而不是误报离线
             "remote_running": bool(holder_pid),
             "remote_pid": holder_pid,
@@ -1783,16 +1779,15 @@ def status_snapshot():
 def _boot_restore():
     """启动后置钩子（向 registry 登记，延迟 8 秒——让端口/网络就绪，避开启动高峰）。
 
-    v2.2.2：机器人重启自恢复——凭据持久在 session 文件，重启后状态接口照报
+    机器人重启自恢复：凭据持久在 session 文件，重启后状态接口照报
     「已登录」，但 ensure_started 只在登录那一刻被调，机器人不会跟着复活（同事机
     实锤：登录成功机器人注册出来，重启工具后「未运行」且平台侧永远离线）。有凭据
     就后台拉起，幂等且失败只记日志不弹窗。
 
     该不该在当前进程跑由本函数自己判（与 _autostart 同一道门）：只在 worker 进程
     （CLAUDE_WORKER_PORT 由 _spawn_cmd 注入）或单进程排障形态且 FC_APP_BOOT=1 时
-    跑；测试 / 临时实例不起，免得与常驻实例互踢（a558）——手动裸起 worker（环境里
-    没有 CLAUDE_WORKER_PORT）同样不起。组装根只管起钩子，
-    不认识本域——原先写在 server.py / worker_app.py 里的那两段随迁到此。"""
+    跑；测试 / 临时实例不起，免得与常驻实例互踢——手动裸起 worker（环境里
+    没有 CLAUDE_WORKER_PORT）同样不起。组装根只管起钩子，不认识本域。"""
     inline = os.environ.get("CLAUDE_INLINE") == "1"
     if not os.environ.get("CLAUDE_WORKER_PORT") and \
             not (inline and os.environ.get("FC_APP_BOOT") == "1"):

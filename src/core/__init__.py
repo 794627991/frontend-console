@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""核心底座包（2026-12-02 全盘模块化阶段 2.1）。
+﻿# -*- coding: utf-8 -*-
+"""核心底座包。
 
 包含积木插件契约与注册表（plugin / registry）及无锚点核心基础模块
 （version / pkgname / perf_boost / watchdog）。

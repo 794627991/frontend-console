@@ -1,14 +1,11 @@
-# -*- coding: utf-8 -*-
-"""Web 服务模块（a544 终局形态精简）。
+﻿# -*- coding: utf-8 -*-
+"""Web 服务模块：取页转纯文本。
 
-Electron 壳形态（P3/P4）下网页视图归前端 `<webview>`，旧 WebView2 控件
-架构已退役；代理路由/NAV_JS 注入/h2 端口/404 兜底全部删除（用户令
-「没用全删」）。本模块只保留与 iframe/代理无关的独立功能：
+Electron 壳形态下网页视图归前端 `<webview>`，WebView2 控件架构已退役；
+代理路由/NAV_JS 注入/h2 端口/404 兜底已删（用户令「没用全删」）。
+本模块只保留与 iframe/代理无关的独立功能：
 - /api/web/fetch_text：取页转纯文本（阅读模式 / 收藏命名 / 发给 Claude）
-- _web_detect_charset / _web_html_to_text：纯函数（tests 直测，a473 起）
-
-a502~a543 的同源代理演进史见 git log（XFO 绕行→会话→路径式→h2），
-被控件架构整体取代。
+- _web_detect_charset / _web_html_to_text：纯函数（tests 直测）
 """
 
 from flask import Blueprint, jsonify, request
@@ -17,10 +14,10 @@ bp = Blueprint("web_proxy", __name__)
 
 
 def _web_detect_charset(headers_ct, raw):
-    """a473/审计修：charset 三跳探测（纯函数，tests 直测）。
+    """charset 三跳探测（纯函数，tests 直测）。
 
     ① Content-Type 的 charset=（RFC 9110 允许带引号 charset="GBK"——
-    审计实证带引号形态原正则失配回落 utf-8 全页乱码）
+    带引号形态正则不认的话会失配回落 utf-8，全页乱码）
     ② body 前 2KB 的 <meta charset=…>（老的内部站点页面只写 meta 不写 header）
     ③ 兜底 utf-8"""
     import re as _re
@@ -35,7 +32,7 @@ def _web_detect_charset(headers_ct, raw):
 
 
 def _web_html_to_text(html_src):
-    """a473/审计修：HTML→纯文本（纯函数）。返回 (title, body)。"""
+    """HTML→纯文本（纯函数）。返回 (title, body)。"""
     import html as _html
     import re as _re
     title = ""
@@ -43,7 +40,7 @@ def _web_html_to_text(html_src):
     if m:
         title = _html.unescape(_re.sub(r"\s+", " ", m.group(1))).strip()[:120]
     # 审计修（隐藏级）：re.sub 第 4 个位置参数是 count 不是 flags——
-    # flags 一律关键字传参（a474 实锤：count=2 时长页面第 3 个 script
+    # flags 一律关键字传参（实锤：count=2 时长页面第 3 个 script
     # 起全部漏剥）
     body = _re.sub(r"<(script|style|noscript|title)[^>]*>[\s\S]*?</\1>", " ",
                    html_src, flags=_re.I)
@@ -87,7 +84,7 @@ def _web_is_private_host(host):
 
 @bp.route("/api/web/fetch_text", methods=["POST"])
 def api_web_fetch_text():
-    """a473：取页转纯文本（阅读模式 / 收藏命名 / 「发给 Claude」）。
+    """取页转纯文本（阅读模式 / 收藏命名 / 「发给 Claude」）。
 
     轻量 HTML→文本：去 script/style/注释/标签 + 实体解码，不引依赖。
     上限：响应体 5MB、正文 40K 字符。内部站点的 https 自签不校验（本地单用户

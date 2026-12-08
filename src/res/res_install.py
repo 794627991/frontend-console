@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""统一离线资源安装执行器（v4.1）。
+"""统一离线资源安装执行器。
 
 职责边界（刻意的）：本模块**只做编排**，不重复实现安装动作——具体的
 「msiexec 装 Node / Inno 装 Git / 铺 claude-code / pip 补 wheel」全部
@@ -13,8 +13,6 @@
 
 安装顺序（有真实先决依赖）：
   node → git → claude → codegraph → onlyoffice → pydeps
-
-换壳 P4：WebView2/.NET 已随 pywebview 链一起退役，不再属于工具依赖。
 """
 import os
 import shutil
@@ -26,29 +24,27 @@ from src.core import capability as _cap
 from . import catalog as _catalog
 from . import res_runtime as _rt
 
-# a595：fcpk 不再顶层导入——它带 pycryptodome（Crypto）依赖，顶层 import
-# 会让「缺 Crypto 的源码机器」连在线安装都起不来（在线安装根本不碰 .fcpk，
-# pydeps 在线装完 Crypto 后离线包功能自愈）。fcpk 改在真正用它读包的
+# fcpk 不在顶层导入——它带 pycryptodome（Crypto）依赖，顶层 import 会让
+# 「缺 Crypto 的源码机器」连在线安装都起不来（在线安装根本不碰 .fcpk，
+# pydeps 在线装完 Crypto 后离线包功能自愈）。fcpk 在真正用它读包的
 # read_manifest / install_from 内惰性导入。
 
-# 各 kind 在包内的目录前缀（与打包侧一致）
-# 对抗审 a206B P3：_KIND_DIRS 全仓无消费（死配置）——包内前缀与释放路径
-# 的一致性由打包/安装两侧约定保证（build.py 的 arc 前缀 ↔ 各 installer
-# 的落位），此处删除防误导。约定备忘：webview2→webview2/、bili→bili/、
-# dotnet/node/git→install/、claude→claude-code/、pydeps→pydeps/
+# 包内前缀与释放路径的一致性由打包/安装两侧约定保证（build.py 的 arc
+# 前缀 ↔ 各 installer 的落位）。约定备忘：node/git→install/、
+# claude→claude-code/、pydeps→pydeps/
 
 # 安装顺序、能装什么、从哪下、怎么校验：都从依赖清单派生（src/res/catalog.py，
 # 唯一真源）。这里保留 ORDER / _ONLINE_ORDER / ONLINE_DOC / ONLINE_URLS 这些名字——
 # 安装编排、接口层、打包脚本与一批测试都在用它们。
-# a407（用户令）：billion-context 移出安装库——内网装不上是常态，
-# 唯一入口=代理面板联网下载（proxy.py /api/proxy/bili_install）。旧资源包
-# 里的 bili/ 段随 ORDER 摘除而自然跳过（不解包不报错）
-# D（2026-11-23 用户拍板）：electron 入列——**源码形态**离线起壳
-# （正式包与调试包都是安装包、壳自带；2026-12-02 用户更正）
+# billion-context 不在安装库：内网装不上是常态，唯一入口=代理面板联网下载
+# （proxy.py /api/proxy/bili_install）。旧资源包里的 bili/ 段随 ORDER 摘除
+# 而自然跳过（不解包不报错）
+# electron 在列（用户拍板「electron 入列」）：**源码形态**离线起壳——
+# 正式包与调试包都是安装包、壳自带
 ORDER = list(_catalog.OFFLINE_ORDER)
-# 文档运行时与 qpdf（2026-11-30 用户令 D29「调试机是一切资源的源头，不允许要手动
-# 跑脚本」）：这两项随安装包自带，不在资源包里；可安装包里的它们就是从调试机的
-# docenv\ 出的——调试机上装不上，打出来的包就不带。所以源码形态下给一条「制作」
+# 文档运行时与 qpdf 随安装包自带，不在资源包里；可安装包里的它们就是从调试机的
+# docenv\ 出的——调试机上装不上，打出来的包就不带（用户拍板「调试机是一切
+# 资源的源头，不允许要手动跑脚本」）。所以源码形态下给一条「制作」
 # 通道：安装器就是调 tools/build_docenv.py（它幂等、事务化）。安装包形态没有这条
 # 通道：终端用户本来就该在包里，缺了是安装包不完整。
 DOCENV_KINDS = ("docenv", "qpdf")
@@ -101,8 +97,8 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
     log      : callable(str)，阶段日志
     progress : callable(done, total, label)
     should_cancel : callable() -> bool，每个 kind 开始前与解包块之间查询；
-                    返回 True 则抛 InstallCancelled（全审 C1：早前进度条的
-                    「取消」按钮完全没接线，用户点了安装照跑还自动重启）
+                    返回 True 则抛 InstallCancelled（取消必须每个阶段都查——
+                    漏查的进度条「取消」点了安装照跑）
     force    : 强制重装（用户需求「一键重装对应依赖」）。只对 node/git 生效：
                它们平时「已存在就跳过」，force 时重跑安装器；
                claude/pydeps 本就恒覆盖/幂等，无需区分。
@@ -116,21 +112,20 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
     """
     say = log or (lambda _m: None)
     from . import fcpk
-    # a32x（对抗审 P1）：cs._log 的旧读者（/api/claude/setup_poll）已随 zip
-    # 通道退役删除，但 _install_node_from/_install_git_from/_install_pydeps/
-    # _download 里 27 处排障日志仍在走 _log。把 say 灌进它的 sink，这些
-    # "msiexec 退出码 1603""改用免安装 zip""pip 尾部输出"才会显示在安装面板
+    # claude_setup 各安装器里的排障日志（"msiexec 退出码 1603""改用免安装
+    # zip""pip 尾部输出"）都走 cs._log——把 say 灌进它的 sink，这些才会
+    # 显示在安装面板
     _cs = _cap.require("harness", "claude_setup")
-    # a325R（第2轮对抗审 P1）：保存旧值并在 finally 恢复。原来无条件置 None，
-    # 且注入点在同 try 之外——inspect 失败 / FcpkReader 构造抛错时 finally 根本
-    # 不执行，sink 永久残留指向已结束任务的 say，后续日志全灌进死回调。
+    # 保存旧值并在 finally 恢复，且注入点必须在拿到 reader 之前：无条件置
+    # None、或注入后任何一步抛错不恢复，sink 会永久残留指向已结束任务的
+    # say，后续日志全灌进死回调。
     _prev_sink = _cs._log_sink
     _cs._log_sink = say
     cur = [0]
 
     def prog(done, total, label=""):
-        # a355R（第21轮）：done=None 表示「不确定进度」阶段（跑外部安装器、
-        # 复制上万小文件），前端显示流动条纹而不是一个不动的百分比。
+        # done=None 表示「不确定进度」阶段（跑外部安装器、复制上万小文件），
+        # 前端显示流动条纹而不是一个不动的百分比。
         if done is not None:
             cur[0] = done
         if progress:
@@ -162,24 +157,22 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
         for k in want:
             if k not in have:
                 res["skipped"].append(k)
-                # a325R：单独记「包内根本没有」，与「已存在无需安装」区分开。
+                # 单独记「包内根本没有」，与「已存在无需安装」区分开：
                 # 调用方（res_boot 的启动闸门）必须能看出"这个包装不全"，
                 # 否则会误判成功 → 重启 → 再拦 → 死循环。
                 res["absent"].append(k)
                 say("跳过 %s：包内不含该资源" % k)
 
-        # 全审 N5：进度总量必须按**本次要装的子集**算。早前一律用整包
-        # plain_len，只装 pydeps（10MB）时分母是 1.07GB → 进度条几乎停在
-        # 0%，最后一跳才硬拉满，形同虚设。
+        # 进度总量必须按**本次要装的子集**算：用整包体量当分母，只装一项小的
+        # 时进度条几乎停在 0%，最后一跳才硬拉满。
         # mode=link 的 entry 不产生进度字节（只做硬链接，见 fcpk.extract_all），
-        # 计入分母会让进度永远到不了 100%（实测全量包 link 重复计重 258MB）。
+        # 计入分母会让进度永远到不了 100%。
         sub_total = sum(int(e.get("size") or 0) for e in reader.entries
                         if e.get("kind") in set(plan)
                         and e.get("mode") != "link") or 1
 
-        # 对抗审 a206B P2/P3：staging 挪到 exe 同盘——原 %TEMP% 跨盘时
-        # claude-code 长路径（实测树内最长 175 字符 + TEMP 前缀 60 = 236/260，
-        # 内网默认 LongPaths=0 时再长一点即爆）且任何整目录 move 必跨卷；
+        # staging 在 exe 同盘：%TEMP% 跨盘时 claude-code 长路径容易撞
+        # Windows 路径上限（内网默认 LongPaths=0），且任何整目录 move 必跨卷；
         # 同盘短前缀双防。exe 目录不可写时回退 TEMP（降级不阻断）
         try:
             from .res_boot import app_dir as _ad
@@ -189,18 +182,12 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
         except OSError:
             staging = tempfile.mkdtemp(prefix="fcpk_stage_")
         _ck()
-        # 对抗审 a206B P1：staging 在 %TEMP%（常为 C 盘）而工具常解压在
-        # D/E 盘——整目录 os.replace 跨卷必炸（WinError 17 实测）。bili 改
-        # webview2 同款：直接解到 runtime_root()（arc 前缀 bili/ 天然落
-        # offline_runtime/bili/），不经 staging 不 move
-        # a407：bili 解包分支移除（移出安装库）
         # 其余资源解到同一 staging（安装器需要同目录，如 node zip 与 msi 同层）
         rest = [k for k in plan]
         if rest:
             say("解包安装资源（%s）…" % "/".join(rest))
             # 从已解出的字节起步——extract_all 内部 done 从 0 计，不加重
-            # 基准的话 webview2 解完后再解 rest，进度条会往回跳（N5 实测
-            # 4MB → 1MB）
+            # 基准进度条会往回跳
             base = cur[0]
             _rest_pct = [-1]
             def _rest_prog(d, t, p):
@@ -216,8 +203,8 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
                                progress=_rest_prog,
                                should_cancel=should_cancel)
         total = sub_total or 1
-        # 包里声明的各项版本（三项才有，打包侧从取包记录里带进来）：安装器据此
-        # 判断「已装且版本一致」才跳过（设计 6.9.2，自审 D-9）。旧包没有这个字段
+        # 包里声明的各项版本（文档三项才有，打包侧从取包记录里带进来）：安装器据此
+        # 判断「已装且版本一致」才跳过。旧包没有这个字段
         pkg_ver = {str(x.get("kind")): str(x.get("version") or "")
                    for x in (reader.table.get("resources") or [])
                    if isinstance(x, dict) and x.get("kind")}
@@ -228,10 +215,10 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
                 res["skipped"].append(k)
                 continue
             try:
-                # a355R（第21轮）：安装器阶段没有字节进度可报（跑外部 exe /
-                # 复制上万小文件，几分钟到十几分钟），此前前端进度条一动不动，
-                # 形同卡死。这里先推一条「不确定进度」（done=None），装完再
-                # 回到字节口径。只有支持回调的安装器才传，其余保持原签名。
+                # 安装器阶段没有字节进度可报（跑外部 exe / 复制上万小文件，
+                # 几分钟到十几分钟），不推「不确定进度」（done=None）的话
+                # 前端进度条一动不动，形同卡死。装完再回到字节口径。
+                # 只有支持回调的安装器才传，其余保持原签名。
                 if fn in _PROGRESSIVE:
                     if k in _DOC_TOOLS:
                         ok = fn(staging, say, force, prog=prog,
@@ -271,29 +258,24 @@ def install_from(path, kinds=None, log=None, progress=None, should_cancel=None,
         reader.close()
         if staging and os.path.isdir(staging):
             shutil.rmtree(staging, ignore_errors=True)
-        # a325R：恢复而不是置 None——嵌套/重复调用时不误摘外层 sink
+        # 恢复而不是置 None——嵌套/重复调用时不误摘外层 sink
         _cs._log_sink = _prev_sink
 
 
 # ------------------------------------------------------------------ 各资源
 
 def _install_electron(staging, say, force=False, prog=None):
-    """D（2026-11-23 用户拍板）：Electron 运行时离线落位。
+    """Electron 运行时离线落位（用户拍板「electron 入列」，源码形态离线起壳）。
 
     资源包内是官方 dist zip（electron-v<ver>-win32-x64.zip，~150MB），install_from
     已经把它解到 staging 里。落点 runtime_root()/electron/：解包出 electron.exe
     （run.bat 识别 offline_runtime/electron/electron.exe 直接起壳，免 npm/网络）。
     已装（electron.exe 在、且写了完成标记）默认跳过；force 重解。纯文件操作，无需提权。
 
-    签名对齐安装器的约定 (staging, say, force=False, prog=None)、结果由调用方记
-    （2026-12-01 修）：a683 换壳重构把它改了一半——函数体用上了 force，签名却还是
-    老约定的 reader/staging/cur/…，还自己再解一遍包、自己写结果。Cython 编译期直接
-    报「未声明的名字 force」，release 打包从此出不了包；Python 运行时走到「已装」
-    那一行也会 NameError。它一直没有测试，所以此前没被发现。
+    签名对齐安装器的约定 (staging, say, force=False, prog=None)、结果由调用方记。
 
     落位是事务化的：先解到旁边的 <落点>.new-<进程号>/，验过 electron.exe 才换位；
-    换不上把旧的搬回去。原先是先删掉现有的再解包——解出来是坏包时，用户现有的
-    运行时就没了。"""
+    换不上把旧的搬回去——先删后解的话，解出来是坏包时用户现有的运行时就没了。"""
     import zipfile
     root = runtime_root()
     dst = os.path.join(root, "electron")
@@ -322,9 +304,7 @@ def _install_electron(staging, say, force=False, prog=None):
             _rename_wait(dst, bak, _RENAME_WAIT_OLD, say)
         try:
             # 换位走 _rename_wait：刚解出的运行时里是大 exe，安全软件要扫好几秒，
-            # 这期间改整个目录的名字报 WinError 5（2026-12-03 对抗审计 D 实测到偶发
-            # 的 PermissionError，位置正是 electron.new-<pid> 这一步）。Pandoc 那次
-            # 同病根的事故修在别的安装器上，这里当时漏了——裸调 os.replace
+            # 这期间改整个目录的名字报 WinError 5，裸调 os.replace 会偶发失败
             _rename_wait(tmp, dst, _RENAME_WAIT_NEW, say)
         except OSError:
             if bak:
@@ -352,14 +332,13 @@ def _broken_detail(kind):
     """工具目录里已经有了、但探测说它跑不起来：返回探测给的那句人话；没坏、没装、
     或探测没跑出结论，返回空串。
 
-    对抗审计（2026-12-06）P1：「这一轮该不该装」看探测（res_prepare.snapshot：missing
-    就排进计划），「装的时候跳不跳过」却只看「入口文件 + 标记」。入口文件在但跑不起来
-    时（npm 更新到一半的半成品、入口被安全软件换成空壳、同目录的 npm.cmd 被删）两处
-    判据对不上：自动准备每轮都排它、每轮都「已安装，跳过」、末了报「完成」，准备状态
-    里既不记成功也不记失败——每次打开工具空转一遍；用户点「重试」一样（它不带
-    force），坏着的那一项永远修不好。四处跳过判据（在线安装、在线与离线的文档工具、
-    离线包的 Node）都先问这一句：探测说 missing 就重装，装完仍不行由
-    _verify_doc_tool 报失败、次数照涨。
+    「这一轮该不该装」看探测（res_prepare.snapshot：missing 就排进计划），
+    「装的时候跳不跳过」也必须问同一处：入口文件在但跑不起来时（npm 更新到一半的
+    半成品、入口被安全软件换成空壳、同目录的 npm.cmd 被删），只看「入口文件 + 标记」
+    会变成自动准备每轮都排它、每轮都「已安装，跳过」、末了报「完成」——每次打开
+    工具空转一遍；用户点「重试」一样（它不带 force），坏着的那一项永远修不好。
+    四处跳过判据（在线安装、在线与离线的文档工具、离线包的 Node）都先问这一句：
+    探测说 missing 就重装，装完仍不行由 _verify_doc_tool 报失败、次数照涨。
 
     走缓存入口 probe_all，但这一项现探、不吃一分钟前的结论：安装是一次性的动作，宁可
     多起一次 --version，也不拿计划那一列的旧缓存决定修不修。"""
@@ -497,7 +476,7 @@ def _install_claude(staging, say, force=False, prog=None):
     bin\\claude.exe）或平台包 tgz（入口在根下）都认。
 
     落位走 place_doc_tool 的事务：旧的先改名备份、新的验过入口才换位、失败自动搬回——
-    装出坏包也不会把用户**现有可用安装**弄没（全审 B4/B5）。装上≠能跑：最后用
+    装出坏包也不会把用户**现有可用安装**弄没。装上≠能跑：最后用
     _verify_claude_runs 硬验证，装坏的必须报错而不是报成功。"""
     cs = _cap.require("harness", "claude_setup")
     src = os.path.join(staging, "claude-code")
@@ -550,10 +529,9 @@ def _copy_tree_with_links(src, dst, progress=None):
     目标树上遇到同 inode 的源就 os.link 到已落地的那个；跨卷失败退
     化 copy2。绝不因链接失败阻断安装。
 
-    a355R（第21轮）：加 progress(n, total)——claude 685MB / 12000+ 小文件
-    的复制在 Windows 上要几分钟，此前**零反馈**，用户只能硬等（实锤：
-    设置页进度条停在解包完成的位置一动不动）。按文件数推进，不按字节——
-    os.link 不产生字节、按字节算末尾几万个链接会让进度永远差一点。
+    progress(n, total) 按文件数推进，不按字节——claude 几百 MB / 上万小文件的
+    复制在 Windows 上要几分钟，没有进度用户只能硬等；os.link 不产生字节，
+    按字节算末尾几万个链接会让进度永远差一点。
     """
     os.makedirs(dst, exist_ok=True)
     total = _count_files(src)
@@ -604,8 +582,8 @@ def _install_pydeps(staging, say, force=False):
 
 
 def _bili_reprobe(say=None):
-    """装完即时重探（对抗审 a206B P2）：proxy 的 BILI_NODE/ENTRY/ERR 是
-    模块加载时一次性赋值——不重探则装完仍报"未安装"，需重启工具。"""
+    """装完即时重探：proxy 的 BILI_NODE/ENTRY/ERR 是模块加载时一次性赋值——
+    不重探则装完仍报"未安装"，需重启工具。"""
     try:
         from src.net import proxy as _px
         _px.bili_reprobe()
@@ -615,7 +593,7 @@ def _bili_reprobe(say=None):
 
 
 def _install_onlyoffice(staging, say, force=False):
-    """OnlyOffice DS（a309R：word/excel/ppt 全功能编辑）。可选组件——
+    """OnlyOffice DS（word/excel/ppt 全功能编辑）。可选组件——
     已装跳过；包内安装器静默装（Inno /VERYSILENT，弹 UAC 确认框约 10 分钟
     含字体生成）。失败只记 errors 不阻断其余资源（res_install 编排语义）"""
     from .res_boot import probe_onlyoffice
@@ -645,10 +623,9 @@ def _install_onlyoffice(staging, say, force=False):
 def _find(root, *parts):
     """在 staging 里按**文件名片段**找（包内文件名带版本号）。
 
-    全审 A4 实锤（致命）：早前 `pat = "".join(parts)` 把 ("node-v",".msi")
-    拼成 `node-v.msi` 再 `*node-v.msi*`——真实文件名 `node-v24.19.0-x64.msi`
-    永远不匹配，node/git 离线安装 100% 失败。正确做法是每段都当独立片段
-    做 `*片段*` 再串联。"""
+    每段都必须当独立片段做 `*片段*` 再串联：拼成一个整串匹配会认不出
+    带版本号的真实文件名（片段串 `node-v.msi` 永远匹配不上真实名
+    `node-v…-x64.msi`），离线安装直接失败。"""
     import glob
     pat = "*" + "*".join(parts) + "*"
     hits = [h for h in glob.glob(os.path.join(root, "**", pat),
@@ -666,8 +643,8 @@ def _merge_state(d):
     res_boot._write_state(d)
 
 
-# ------------------------------------------------- 文档工具（D07，设计 6.9）
-# 资源包里的三项：Pandoc、Poppler、LibreOffice。包内是 offline_assets/<kind>/
+# ----------------------------- 文档工具（Pandoc / Poppler / LibreOffice）
+# 包内是 offline_assets/<kind>/
 # 的整树镜像，解到 staging/<kind>/。安装 = 整棵目录落位到
 # offline_runtime/<kind>/，入口文件在才算装好，然后写 .<kind>_ok 标记。
 # 落位的路径与 res_boot 的探测、doc_tools 的 PATH 注入是同一份
@@ -709,10 +686,10 @@ def _doc_tool_version(kind):
 
 
 def _doc_tool_skip(kind, label, pkg_ver, say):
-    """已装的前提下，这次要不要跳过（设计 6.9.2：已装且**版本一致**才跳过）。
+    """已装的前提下，这次要不要跳过（已装且**版本一致**才跳过）。
 
     pkg_ver 是资源包 / 在线规格里这一项的版本。任一边没有版本号就当「不知道」，
-    按原来的规矩跳过——不凭一个空字符串去覆盖一份能用的安装。
+    按跳过处理——不凭一个空字符串去覆盖一份能用的安装。
     返回 True 表示跳过。"""
     have = _doc_tool_version(kind)
     if pkg_ver and have and have != pkg_ver:
@@ -747,7 +724,7 @@ def _link_or_copy_tree(src, dst, progress=None):
 
 
 def _sweep_doc_tool_leftovers(kind, say):
-    """清掉 <kind>.new-* / <kind>.old-* 残骸（2026-11-30 自审 D-14）。
+    """清掉 <kind>.new-* / <kind>.old-* 残骸。
 
     正常路径上它们在 place_doc_tool 里当场清；进程被杀、或回滚失败后才会留下。
     LibreOffice 一份 1.6GB，不清的话 offline_runtime\\ 每中断一次多一份。
@@ -768,8 +745,7 @@ def _sweep_doc_tool_leftovers(kind, say):
             try:
                 # 带上界重试，不能裸调：目录里有文件正被安全软件扫（刚落盘的 exe 要扫
                 # 好几秒）时改名整个目录报 WinError 5，一次失败就把用户唯一还能用的旧
-                # 版本留在了备份里（2026-12-03 全量测试偶发红实锤：刚建的 pandoc.exe
-                # 正被扫，rename 失败被静默吞掉）
+                # 版本留在了备份里
                 _rename_wait(p, dst, _RENAME_WAIT_OLD, say, op=os.rename)
                 say("· 上次安装中断了，先把原来的 %s 放回 %s" % (kind, dst))
             except OSError:
@@ -790,11 +766,9 @@ def _rename_wait(src, dst, budget, say=None, op=None):
     """把一个目录改名到另一个位置，撞上安全软件或索引器扫描新文件时等它扫完。
 
     Windows 上目录里有文件正被别的进程打开时，改名整个目录报 WinError 5。刚落位
-    的大文件 exe 火绒要扫好几秒——裸调 os.replace 一次失败就把刚解压好的东西
-    全删了（2026-11-30 用户机器实锤：Pandoc 下载、解压都成功，落位报「拒绝
-    访问」；同一流程的 Poppler 文件小、没撞上，就成功了）。预算内一直失败才
-    把最后的错误抛出去。op 默认 os.replace；回滚搬回旧版本时传 os.rename——
-    正式位置若被占了就得失败，不能盖上去。"""
+    的大文件 exe 安全软件要扫好几秒——裸调 os.replace 一次失败就把刚解压好的东西
+    全删了。预算内一直失败才把最后的错误抛出去。op 默认 os.replace；回滚搬回旧版本
+    时传 os.rename——正式位置若被占了就得失败，不能盖上去。"""
     op = op or os.replace
     t0, delay, last_note_at = time.time(), 0.2, 0.0
     while True:
@@ -820,7 +794,7 @@ def place_doc_tool(kind, tree_root, say, prog=None):
     换不上就搬回去——任何一步失败都不留半截目录，也不会把能用的旧安装
     弄没（LibreOffice 正在运行时目录被占用，就会走到回滚）。
     「已装」的标记最后才写：替换失败、旧的搬回去之后安装是完好的，标记
-    不能先没了（自审 D-3：原来在替换之前就删，回滚成功后下一次被当成没装）。
+    不能先没了——提前删的话回滚成功后下一次会被当成没装。
     离线包安装与在线安装共用这一段。运行时四项（node / git / claude / codegraph）
     落进同一个 offline_runtime 也走它。"""
     entry, label = _tool_entry(kind), _tool_label(kind)
@@ -840,9 +814,9 @@ def place_doc_tool(kind, tree_root, say, prog=None):
     try:
         say("落位 %s → %s …" % (label, dst))
         # 进度按文件数报，并且走「不确定进度」（done=None），文件数写在文案里
-        # （自审 D-15：原来把文件数灌进字节口径，设置页显示成「2 / 2 MB」——
-        # 实际是两个文件，解包阶段的字节数还接着被它覆盖）。每 5% 报一次：
-        # LibreOffice 上万个文件，每个都推一次进度条没必要
+        # （灌进字节口径会显示成「2 / 2 MB」——实际是两个文件，解包阶段的
+        # 字节数还接着被它覆盖）。每 5% 报一次：LibreOffice 上万个文件，
+        # 每个都推一次进度条没必要
         last = [-1]
 
         def _prog(n, t):
@@ -903,7 +877,6 @@ def _verify_doc_tool(kind, label, say):
     if st == "missing" and _catalog.applocal(kind):
         # 这个包自带的运行库落位时已经放进程序目录了（res_boot.applocal_crt）：还起不来
         # 的原因不在「没补放」。这一句要在失败信息里说，别让人自己去翻安装日志里那一行
-        # （2026-12-07 审计：探测那条路会说，重装这条不会）
         hint = "；安装包自带的运行库已放进程序目录，还是起不来——请到程序目录双击启动它，看系统怎么报"
     raise InstallError("%s 装完探测未通过：%s%s" % (label, detail or st, hint))
 
@@ -941,9 +914,9 @@ _INSTALLERS = {"node": _install_node, "electron": _install_electron,
                "pydeps": _install_pydeps,
                "pandoc": _install_pandoc, "poppler": _install_poppler,
                "libreoffice": _install_libreoffice}
-# a355R（第21轮）：支持进度回调的安装器（claude 是逐文件复制，能报真实
-# 文件数；其余是跑外部安装器或 pip，只能报「不确定进度」+ 心跳）。
-# 文档工具的三项是逐文件落位，同样能报真实进度。
+# 支持进度回调的安装器（claude 是逐文件复制，能报真实文件数；其余是跑外部
+# 安装器或 pip，只能报「不确定进度」+ 心跳）。文档工具的三项是逐文件落位，
+# 同样能报真实进度。
 _PROGRESSIVE = {_install_node, _install_git, _install_claude, _install_codegraph,
                 _install_pandoc, _install_poppler, _install_libreoffice}
 
@@ -1002,7 +975,7 @@ def doc_online_urls(kind):
 
 
 def docenv_buildable():
-    """文档运行时与 qpdf 能不能在**这台机器上**做（D29）。只在源码形态、且制作
+    """文档运行时与 qpdf 能不能在**这台机器上**做。只在源码形态、且制作
     脚本在，才为真。安装包形态恒为 False——那边的终端用户只该走设置页或离线包，
     缺了是安装包不完整。"""
     import sys
@@ -1015,7 +988,8 @@ def docenv_buildable():
 def download_cache_dirs():
     """在线安装的下载缓存目录：(主目录, 回退目录)。
 
-    主目录在工具目录下、与 offline_runtime 同卷（自审 D-12）；不可写时回退
+    主目录在工具目录下、与 offline_runtime 同卷（跨卷落位用不上硬链接，
+    且 TEMP 前缀长容易撞路径上限）；不可写时回退
     %TEMP%\\fc_online_install。只算路径、不建目录——install_online 负责建，
     设置页「可清理项」只读它（data_hygiene）：装完的安装包留在这里，重装、
     强制重装时免下载，LibreOffice 一个就 350MB。"""
@@ -1030,7 +1004,7 @@ def _sweep_unpack_leftovers(dl_dir, say=None):
     正常与失败路径都在 finally 里删它，只有进程被杀（关机、任务管理器结束进程、崩溃）
     才会留下——LibreOffice 解开后 1.6GB。安装任务是单任务的：走到这里就没有别的安装
     在用它们。占用统计与手动清理只认这个目录第一层的普通文件（data_hygiene.
-    _dlcache_files，子文件夹一律不碰），所以这里不清就永远没人清。对抗审计（2026-12-06）P2。
+    _dlcache_files，子文件夹一律不碰），所以这里不清就永远没人清。
 
     只认这两个前缀 + 8 位随机后缀的**目录**（tempfile.mkdtemp 的命名）：用户自己放进
     这个目录的子文件夹、同名的普通文件都不碰。删不掉的（被别的程序占用）留着，下回再试。"""
@@ -1072,11 +1046,10 @@ def _sweep_unpack_leftovers(dl_dir, say=None):
 def docenv_build_env(base=None, capture=False):
     """跑 tools/build_docenv.py 要带的环境变量——镜像档位怎么设，制作就怎么下。
 
-    两个调用方共用这一份（2026-12-01 用户令「一定优先国内镜像」）：设置页的
+    两个调用方共用这一份（用户令「一定优先国内镜像」）：设置页的
     「制作」（_build_docenv）与打包前的那次自动备齐（build._ensure_docenv_for_
-    packaging）。原先只有前者按档位传——打包直接起脚本、什么都没传，嵌入式
-    Python 和 qpdf 先走 python.org / github.com（国内直连时通时断），pip 和 npm
-    用它们自己的默认配置，四个下载全没优先国内镜像。
+    packaging）。哪一个不按档位传，那次制作的嵌入式 Python、qpdf、pip、npm
+    四个下载就有不优先国内镜像的。
 
     脚本刻意不导入 src（零副作用），所以档位只能这样经环境变量交给它；用户
     自己设过的一律优先（keep_existing），取不到档位就用脚本内置的兜底，不是错。
@@ -1114,7 +1087,7 @@ def docenv_build_env(base=None, capture=False):
 
 
 def _build_docenv(say, should_cancel=None, force=False, prog=None):
-    """制作文档运行时（源码形态的「制作」通道，D29）。整个制作交给
+    """制作文档运行时（源码形态的「制作」通道）。整个制作交给
     tools/build_docenv.py：它幂等（做好且输入没变就跳过）、事务化（先做在
     docenv.new-<进程号>/，自检通过才换位）、失败有退出码——这里不重复那套，
     只负责把它接进安装面板：脚本的每一行输出转成安装日志与进度文案。
@@ -1142,8 +1115,8 @@ def _build_docenv(say, should_cancel=None, force=False, prog=None):
         "首次要下载、跑 pip 和 npm，几分钟到十几分钟）…")
     if force:
         say("  强制重做")
-    # 「制作中不打断」要让用户看见（2026-12-01 评审）：点「取消」后界面会显示「正在取消…」，
-    # 但这一项其实要做到完才停——之前只写在函数注释里，用户看着像取消没反应
+    # 「制作中不打断」要让用户看见：点「取消」后界面会显示「正在取消…」，
+    # 但这一项其实要做到完才停——只在函数注释里写用户看着像取消没反应
     say("  制作中途不能打断（半路杀掉会留下几十 MB 的暂存目录）：现在点「取消」，"
         "这一项做完才停")
     try:
@@ -1200,9 +1173,9 @@ def _build_docenv(say, should_cancel=None, force=False, prog=None):
 class _Heartbeat:
     """跑外部安装器期间的「心跳」：每 2 秒推一次不确定进度。
 
-    a355R（第21轮）：`subprocess.call(exe, /VERYSILENT)` 会阻塞 10 分钟，
-    期间零进度事件，前端进度条静止不动，用户以为卡死。心跳只改文案里的
-    秒数，不碰百分比（done=None）。
+    `subprocess.call(exe, /VERYSILENT)` 会阻塞 10 分钟，期间零进度事件，
+    前端进度条静止不动，用户以为卡死。心跳只改文案里的秒数，不碰百分比
+    （done=None）。
     """
     def __init__(self, prog, kind):
         self.prog = prog
@@ -1223,13 +1196,11 @@ class _Heartbeat:
         self._stop.set()
         if self._th:
             self._th.join(timeout=2.0)
-# 注：bili 不走这张表——它的落点在 runtime_root()（不经 staging/move），
-# 由 install_from 单独分支处理（a336R 第7轮 P3-1：原表里的 bili 是死路径）
 
 
 # ------------------------------------------------------------------ 在线安装
-# a322 批2（用户需求：有网时工具内直接装，不强制离线包）。URL 与
-# offline_assets/MANIFEST.json 同源；离线包通道不受任何影响。
+# 用户需求「有网时工具内直接装，不强制离线包」。URL 与版本、校验值都在
+# 依赖清单（catalog）里写一次；离线包通道不受任何影响。
 
 def _online_spec(kind):
     """依赖清单里一项的在线安装规格（_online_doc_tool / unpack_doc_tool 与测试用的形状）。
@@ -1247,24 +1218,23 @@ def _online_spec(kind):
 
 
 # 运行时三项的官方地址。Node 与 Git 都是免安装包（解压进工具目录，不要管理员权限，
-# 不写注册表）——以前是 MSI / Inno 安装器，装进系统并改用户的 PATH
+# 不写注册表、不改用户的 PATH）
 ONLINE_URLS = {
     "node": _catalog.official_url("node"),
     "node_zip": _catalog.official_url("node"),
     "git": _catalog.official_url("git"),
 }
 
-# 文档工具三项的在线安装规格（D07；设计 6.9.4、6.10.3），从依赖清单派生。**版本以官方渠道当前拿得到的为准**：
-# 2026-11-30 逐个核对过发布页——设计文档写的 Poppler 26.10.0 与 LibreOffice 26.8.1在官方发布处已经不存在
-# （前者 tag 不是这个名，后者 stable 目录已被补丁版取代）。官方页面换了文件就改 catalog 里的那一处
-# （地址、版本、sha256 一起走）。版本号写法与装完探测得到的版本号一致（设计 6.9.2：
-# 已装且版本一致就跳过）。三个包的校验值来源见 catalog。
+# 文档工具三项的在线安装规格，从依赖清单派生。**版本以官方渠道当前拿得到的为准**：
+# 上游发布页换了文件就改 catalog 里的那一处（地址、版本、sha256 一起走）。
+# 版本号写法与装完探测得到的版本号一致（已装且版本一致就跳过）。
+# 三个包的校验值来源见 catalog。
 ONLINE_DOC = {k: _online_spec(k) for k in _catalog.DOC_TOOLS}
 ONLINE_URLS.update({k: v["url"] for k, v in ONLINE_DOC.items()})
 # 无稳定官方直链的 kind（在线通道明确跳过并指路离线包）
 ONLINE_UNSUPPORTED = set(_catalog.ONLINE_UNSUPPORTED)
 
-# msiexec 管理镜像解包的常见退出码（自审 D-13：原先只给一个裸退出码）
+# msiexec 管理镜像解包的常见退出码 → 人话
 _MSIEXEC_RC = {
     1603: "安装过程中出错（常有另一个 msiexec 在跑，或目标目录不可写）",
     1618: "另一个安装正在进行，等它结束再试",
@@ -1312,8 +1282,8 @@ def unpack_doc_tool(kind, archive, work, say, should_cancel=None):
     找不到入口返回空串。
 
     should_cancel：解包期间每半秒查一次，用户点了取消就结束 msiexec 并抛
-    InstallCancelled（自审 D-7：原先这里一阻塞最长 30 分钟，进度条上的
-    「取消」点了没反应，只能关工具——关掉又留下半截文件，正是 D-2 的诱因）。
+    InstallCancelled——msiexec 最长阻塞 30 分钟，中途不查的话「取消」点了
+    没反应，只能关工具（还会留下半截文件）。
     """
     spec = ONLINE_DOC[kind]
     entry = _DOC_TOOLS[kind][0]
@@ -1331,7 +1301,7 @@ def unpack_doc_tool(kind, archive, work, say, should_cancel=None):
         if should_cancel and should_cancel():
             raise InstallCancelled("用户取消安装")
     else:
-        # LibreOffice：管理镜像方式解包，不装进系统、不写注册表（设计 6.9.4）
+        # LibreOffice：管理镜像方式解包，不装进系统、不写注册表
         target = os.path.abspath(work).rstrip("\\")
         say("解包 %s（管理镜像方式，几分钟）…" % spec["file"])
         p = subprocess.Popen(["msiexec", "/a", os.path.abspath(archive), "/qn",
@@ -1419,12 +1389,11 @@ _DL_RETRY_WAIT = 3      # 逐源下载第一轮全败后、第二轮之前的等
 def _dl_err(e):
     """下载异常的人话，以及它是不是「证书校验没过」。
 
-    证书没过的单列（2026-12-01 实测）：用户网络里的深信服上网行为管理对一批
-    GitHub 加速站做了 HTTPS 解密，重签的证书（签发者 SANGFOR-AC）没有 AKI 扩展，
-    Python 自带的 OpenSSL 3.5 严格校验直接拒绝。这不是网络不通——同一个源在本
-    网络下换几次都一样，所以调用方第二轮不再试它。更不能靠关证书校验解决。
-    同一个错误码也出自证书过期、系统时间不对、域名不配，所以文案只说「多半」
-    （对抗审）。"""
+    证书没过的单列：上网行为管理设备对加速站做 HTTPS 解密时重签的证书
+    （签发者 SANGFOR-AC）没有 AKI 扩展，Python 自带的 OpenSSL 严格校验直接
+    拒绝。这不是网络不通——同一个源换几次都一样，所以调用方第二轮不再试它。
+    更不能靠关证书校验解决。同一个错误码也出自证书过期、系统时间不对、
+    域名不配，所以文案只说「多半」。"""
     import urllib.error
     if isinstance(e, urllib.error.HTTPError):
         return "HTTP %s %s" % (e.code, e.reason), False   # 带上状态码，别只说「Not Found」
@@ -1437,14 +1406,14 @@ def _dl_err(e):
 
 def _download_from_sources(urls, part, label, should_cancel, say, on_bytes=None):
     """按候选顺序下载，一个源不行换下一个；一轮全败就隔几秒把其余的源再来一轮
-    （境外直连时通时断，2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通）。
+    （境外直连时通时断，同一个地址连着全败、过一会儿全通是常事）。
 
     on_bytes(got, total)：字节级进度，原样转给真正下载的那一层（没给就不传，
     测试里的替身签名是旧的四个参数）。
     校验不归这里管——下完之后由调用方核对大小与校验值，不对就直接报错、不换源
     （换哪个源都该是同一个文件，对不上说明上游换了东西）。全都不行时把每个源的
     失败原因都列出来，别只说「请重试」；指路的那句放在最前面——调用方会把这条
-    消息截到 300 字存进结果，原因多了会把结尾的指引切掉（对抗审）。证书校验没过的
+    消息截到 300 字存进结果，原因多了会把结尾的指引切掉。证书校验没过的
     源第二轮不再试（见 _dl_err）。"""
     import time as _t
     urls = [u for u in (urls or []) if u]
@@ -1481,9 +1450,8 @@ def _download_from_sources(urls, part, label, should_cancel, say, on_bytes=None)
 # ---------------------------------------------------------------- 解压即用的运行时
 # node / git / claude / codegraph：下载官方的免安装包 → 按清单核对大小与校验值 → 解到
 # 临时目录 → 落位到 offline_runtime\<dir>（事务，见 place_doc_tool）→ 探测确认。
-# 全程不要管理员权限、不写注册表、不改用户的 PATH（2026-12-05 用户令「所有资源尽可能
-# 装工具目录」）。以前是 MSI / Inno 安装器装进系统、npm 全局装到用户目录，卸载工具后
-# 那些东西还留在机器上。
+# 全程不要管理员权限、不写注册表、不改用户的 PATH（用户令「所有资源尽可能
+# 装工具目录」——装进系统的东西卸载工具后还留在机器上）。
 SIMPLE_TOOLS = ("node", "git", "claude", "codegraph")
 _SFX_TIMEOUT = 20 * 60        # PortableGit 自解压最久等 20 分钟
 # 字节级进度回调的另一个入口：接口层起任务时设上、结束撤掉，install_online 的调用
@@ -1695,7 +1663,6 @@ def _fetch_and_place(kind, spec, dl_dir, say, should_cancel=None, prog=None, on_
             # 包本身坏了（半截、被改动、结构不认识）：留着它下次还是解不开，删掉重下。
             # 只清下载缓存里的那份——用户自己备在 offline_assets 下的（校验值都对得上，
             # 只是解包规则不认识这个结构）不归我们删，删了下次还是重下同一个包
-            # （对抗审计 2026-12-06 RES-P3）
             _rm(dst_file)
             _rm(dst_file + ".ok")
         raise
@@ -1749,16 +1716,15 @@ def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False, on_byte
     （300MB 的包，没有字节进度的那十几分钟界面最像死了）。
 
     下载的包先落在 .part，大小够、（登记了就）校验值对得上才改成正式文件名
-    （2026-11-30 自审 D-2：原来直接写正式文件名，下次只看「存在且不小于
-    min_size」——下载到一半关掉工具，之后每次重试都把这半截当好包，解包
-    必失败，Poppler / LibreOffice 从此装不上，只能手工清临时目录）。"""
+    （直接写正式文件名的话，判缓存只看「存在且不小于 min_size」——下载到
+    一半关掉工具，之后每次重试都把这半截当好包，解包必失败）。"""
     spec = ONLINE_DOC[kind]
     label = _DOC_TOOLS[kind][1]
     if doc_tool_installed(kind) and not force:
         _why = _broken_detail(kind)
         if _why:
             say(_REPAIR_SAY % (label, _why))
-        # 在线拿到的就是当前规格里的版本：与已装的不一致就升级（设计 6.9.2）
+        # 在线拿到的就是当前规格里的版本：与已装的不一致就升级
         elif _doc_tool_skip(kind, label, spec.get("version") or "", say):
             return False
     if should_cancel and should_cancel():
@@ -1843,7 +1809,7 @@ def _online_doc_tool(kind, dl_dir, say, should_cancel=None, force=False, on_byte
 
 
 def net_check(kinds=None):
-    """在线安装预检：**镜像感知**（a595 二批）。
+    """在线安装预检：**镜像感知**。
 
     每个 kind 探「实际会用的候选源」：解析后的首位源（镜像档位决定）+
     官方直链，任一可达即 ok——镜像通、官方被墙的机器不再被误报「源不可
@@ -1851,15 +1817,15 @@ def net_check(kinds=None):
     前端 netOk 据此映射）。缓存 60s，改镜像档时由 mirror 端点清缓存。
     返回 {kind: {"ok": bool, "code": int, "err": str, "via": url}}。
 
-    各项并行探（2026-11-30 自审 D-6）：原来串行，慢速网络里每项 HEAD、GET 各等
-    8 秒超时，七项排下来最坏 48 秒——/api/resources/net_check 等满 25 秒就先回
-    pending，node、git、npm、pip 明明早探完了也被排在后面的三项拖住。"""
-    # 文档工具三项也要探（D07）：设置页勾了它们之后，「在线安装所选」才知道
+    各项并行探：串行的话慢速网络里每项 HEAD、GET 各等 8 秒超时，七项排
+    下来最坏近一分钟——/api/resources/net_check 等满 25 秒就先回 pending，
+    前面几项明明早探完了也被排在后面的拖住。"""
+    # 文档工具三项也要探：设置页勾了它们之后，「在线安装所选」才知道
     # 源通不通。内网里这三项探不通，按钮会提示源不可达，只能走离线包
     want = list(kinds) if kinds else ["node", "git", "npm", "pip",
                                       "pandoc", "poppler", "libreoffice"]
     if kinds is None and docenv_buildable():
-        # 源码形态默认也探文档运行时的两个直连下载（D29）：自动准备与设置页的
+        # 源码形态默认也探文档运行时的两个直连下载：自动准备与设置页的
         # 「在线安装」据它判断。安装包形态没有这项，不探
         want += list(DOCENV_KINDS)
     # 先把每个 kind 的候选源列出来（不联网），再一起探
@@ -1880,10 +1846,9 @@ def net_check(kinds=None):
             urls = _dedup([_mirrors().pip_index_list()[0],
                            _mirrors().pip_index_list()[-1]])
         elif k in SIMPLE_TOOLS:
-            # node / git / codegraph：探的就是真实下载会走的地址（免安装包——不是早前经
-            # MSI / Inno 装进系统的那些安装器）。预检与下载同一个来源（download_urls），
-            # 取首选与官方兜底两个。对抗审计（2026-12-06）RES-P3：原先探的是安装器地址，
-            # 镜像档位一换，预检说的与下载走的就不是同一条
+            # node / git / codegraph：探的就是真实下载会走的地址（免安装包）。
+            # 预检与下载同一个来源（download_urls），取首选与官方兜底两个——
+            # 预检探的与下载走的不是同一条路时，镜像档位一换预检就失真
             c = download_urls(k)
             urls = _dedup([c[0], c[-1]]) if c else []
         elif k in DOCENV_KINDS and not docenv_buildable():
@@ -1891,10 +1856,9 @@ def net_check(kinds=None):
             direct[k] = {"ok": False, "code": 0, "via": "", "err": "未知资源"}
             continue
         elif k in DOCENV_KINDS or k in _DOC_TOOLS:
-            # 文档工具：候选逐个都探，任一可达就算能装。境外直连时通时断
-            # （2026-11-30 实测同一个地址连续 5 次全败、过一会儿全通），只探官方会把
-            # 能装的报成不可达。对抗审：原来只探首尾两个，主加速站与官方都不通、
-            # 只有备用前缀通时，预检说不可达而真实下载其实能成。候选最多三个，并行探
+            # 文档工具：候选逐个都探，任一可达就算能装。境外直连时通时断，
+            # 只探官方或只探首尾两个，都可能把能装的报成不可达（备用前缀
+            # 才是通的）。候选最多三个，并行探
             urls = _dedup(doc_online_urls(k))
         else:
             url = ONLINE_URLS.get(k)
@@ -1982,9 +1946,9 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
 
     def prog(done, total, label=""):
         if done is not None:
-            # 不确定进度（done=None）只换标签，不动「装到第几项」的计数。原先无条件
-            # 覆盖：循环末尾的 cur[0] + 1 就会炸成 TypeError，把真实的失败原因盖住
-            # （2026-11-30 制作文档运行时失败时实锤；三项的心跳也有同款的偶发竞态）
+            # 不确定进度（done=None）只换标签，不动「装到第几项」的计数。
+            # 无条件覆盖 done 的话，循环末尾的 cur[0] + 1 会炸成 TypeError，
+            # 把真实的失败原因盖住（心跳也有同款竞态）
             cur[0] = done
         if progress:
             progress(done, total, label)
@@ -1996,12 +1960,12 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
     byte_progress = byte_progress if byte_progress is not None else BYTE_PROGRESS
     want = [k for k in _ONLINE_ORDER if k in set(kinds)]
     # 文档运行时与 qpdf 是同一次制作的产物（docenv\python 与 docenv\qpdf）：两个
-    # 都要时只做一次，做完两个都算装上（D29）
+    # 都要时只做一次，做完两个都算装上
     _docenv = [k for k in DOCENV_KINDS if k in want]
     want = [k for k in want if k not in DOCENV_KINDS]
     if _docenv:
         want.insert(0, "docenv")
-    # a332R（P3-2）：与 install_from 保持同一返回结构（含 absent），
+    # 与 install_from 保持同一返回结构（含 absent），
     # 否则调用方要做两套判定。在线通道不存在"包内缺资源"，恒为空。
     res = {"installed": [], "skipped": [], "errors": {}, "absent": []}
 
@@ -2016,9 +1980,9 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
         except OSError:
             return False
 
-    # 下载目录放工具目录下，与 offline_runtime 同卷（2026-11-30 自审 D-12）：
-    # 原先在 %TEMP%，工具装在非系统盘时落位要跨卷——硬链接用不上，LibreOffice
-    # 1.6GB 走复制且没有进度，TEMP 前缀长也更容易撞长路径上限。目录不可写时
+    # 下载目录放工具目录下，与 offline_runtime 同卷：放 %TEMP% 的话工具装在
+    # 非系统盘时落位要跨卷——硬链接用不上，LibreOffice 1.6GB 走复制且没有进度，
+    # TEMP 前缀长也更容易撞长路径上限。目录不可写时
     # 回退 %TEMP%（降级不阻断，与 install_from 的 staging 同一处理）
     primary, fallback = download_cache_dirs()
     dl_dir = None
@@ -2048,17 +2012,16 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
             try:
                 ok = False
                 if k == "bili" or k == "onlyoffice":
-                    # a325R（第2轮对抗审 P2）：原来只 say 一句，ok=False 又
-                    # 被下面的显式排除挡住——三项结果都不记，res.result 里
-                    # 凭空消失，落盘的 installed/skipped 与实际不符。
+                    # skipped 必须记进结果：只 say 一句不记账的话，
+                    # res.result 里凭空消失，落盘的 installed/skipped 与实际不符。
                     say("跳过 %s：官方无稳定直链——请用离线包装（四档预设含该项）" % k)
                     res["skipped"].append(k)
                 elif k == "pydeps":
                     if getattr(__import__("sys"), "frozen", False):
                         raise InstallError("exe 形态不支持在线装 pydeps——请用离线包")
-                    # a595 二批：装 _TOOL_DEPS_ONLINE（含 pycryptodome，装完
-                    # 资源包功能自愈）；index 候选按用户镜像档位排出
-                    # （默认清华优先）逐个重试，全部失败才判失败
+                    # 装 _TOOL_DEPS_ONLINE（含 pycryptodome，装完资源包功能自愈）；
+                    # index 候选按用户镜像档位排出（默认清华优先）逐个重试，
+                    # 全部失败才判失败
                     import sys as _sys
                     _pip_base = [_sys.executable, "-m", "pip", "install",
                                  "--no-input", "--timeout", "30"]
@@ -2083,8 +2046,8 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                     ok = True
                 elif k in SIMPLE_TOOLS:
                     # node / git / claude / codegraph：下载官方免安装包、解压进工具目录
-                    # （2026-12-05 用户令）。不再经 MSI / Inno 装进系统，也不再 npm 全局
-                    # 装到用户目录；claude 与 codegraph 的平台包自带运行时，不依赖 Node
+                    # （用户令「所有资源尽可能装工具目录」）；
+                    # claude 与 codegraph 的平台包自带运行时，不依赖 Node
                     say("在线安装 %s（免安装包，解压进工具目录）…" % _tool_label(k))
                     ok = _online_tool(
                         k, dl_dir, say, should_cancel=should_cancel, force=force,
@@ -2092,7 +2055,7 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                         on_bytes=((lambda got, tot, _k=k: byte_progress(_k, got, tot))
                                   if byte_progress else None))
                 elif k == "docenv":
-                    # D29：源码形态的制作通道。安装包形态没有这条通道（接口层已挡），
+                    # 源码形态的制作通道。安装包形态没有这条通道（接口层已挡），
                     # 这里再挡一次——函数自己要自洽，别靠调用方。只看是不是安装包
                     # 形态：制作脚本不在的话，交给 _build_docenv 报它自己的原因
                     if getattr(__import__("sys"), "frozen", False):
@@ -2104,10 +2067,10 @@ def install_online(kinds, log=None, progress=None, should_cancel=None,
                         res["installed"].append("qpdf")
                         say("✓ qpdf 完成（随文档运行时一起做好）")
                 elif k in _DOC_TOOLS:
-                    # D07：Pandoc / Poppler / LibreOffice 的在线安装（设计 6.10.3）。
+                    # Pandoc / Poppler / LibreOffice 的在线安装。
                     # 没有可报的百分比（下载的字节、落位的文件数是两种口径），用
                     # 心跳表示「还在跑」：LibreOffice 下载加解包十几分钟，进度条
-                    # 停在「0 / n 项」看着像死了（自审 D-8）。下载进度在日志里
+                    # 停在「0 / n 项」看着像死了。下载进度在日志里
                     say("在线安装 %s …" % _DOC_TOOLS[k][1])
                     _beat = _Heartbeat(prog, k)
                     _beat.start()

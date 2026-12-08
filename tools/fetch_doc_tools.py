@@ -98,7 +98,7 @@ def fetch_archive(kind, dry=False):
     已经下过、大小够、（登记了就）sha256 对得上，才不再下载。
     下载先落到 .part：字节数与 Content-Length 一致、大小够、校验值对得上，才
     改成正式文件名。原来直接写正式文件名，下次只看「存在且不小于 min_size」
-    ——中断留下的半截会被当成好包，之后怎么重试都解不开（2026-11-30 自审 G-5）。"""
+    ——中断留下的半截会被当成好包，之后怎么重试都解不开。"""
     from src.res import res_install as ri
     spec = ri.ONLINE_DOC[kind]
     want = (spec.get("sha256") or "").lower()
@@ -215,8 +215,8 @@ def assert_ours(kind, dst):
 
 
 # 目录换位撞上安全软件扫描（刚解压的树、刚写完的文件）时最多等这么久（秒）。
-# 2026-12-03 全量测试在「旧的挪开」那一步撞过一次：裸调 os.rename 直接报
-# WinError 5，换不上还把刚下好校验过的树当没就位的清掉。
+# 撞过一次的坑：裸调 os.rename 直接报 WinError 5，换不上还把刚下好校验过
+# 的树当没就位的清掉——换位必须走带重试的 replace。
 _PLACE_WAIT = 8.0
 
 
@@ -293,7 +293,7 @@ def do_one(kind, force=False, dry=False):
     _ri, spec, entry = spec_of(kind)
     state = load_state()
     state[kind] = {"package": spec["file"],
-                   "version": spec.get("version") or "",        # 打包时跟着进包（设计 6.9.2）
+                   "version": spec.get("version") or "",        # 打包时跟着进包
                    "sha256": got,                                   # 这份安装包实际的
                    "spec_sha256": (spec.get("sha256") or "").lower(),   # 官方登记的（没有就空）
                    "url": spec["url"], "files": _count_files(dst),

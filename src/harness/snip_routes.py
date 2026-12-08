@@ -85,7 +85,7 @@ def snip_hittest():
 
 @snip_bp.route("/api/snip/grab", methods=["POST"])
 def snip_grab():
-    """抓屏（v2.3.12）：DPI 子进程全屏截图落 TEMP（/api/snip/img 的数据源，
+    """抓屏：DPI 子进程全屏截图落 TEMP（/api/snip/img 的数据源，
     独立截图窗页面加载用）。"""
     import src.harness.snip as _snip
     return jsonify({"ok": bool(_snip.grab())})

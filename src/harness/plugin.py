@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """harness 域对核心的声明（纯声明、零域内导入——原因见 src/core/plugin.py）。
 
-2026-12-02 用户令「没有 claude，全部靠到 harness 中去」：原 src/claude/ 域的七个模块
+用户令「没有 claude，全部靠到 harness 中去」：原 src/claude/ 域的七个模块
 （ai_browser / claude_conn / claude_default / claude_sessions / claude_setup /
 devtools_cdp / mcp_server）并入本域。本域因此横跨两个进程，按角色拆三个插件：
 
@@ -9,19 +9,19 @@ devtools_cdp / mcp_server）并入本域。本域因此横跨两个进程，按�
                             蓝图注册顺序沿用改造前 worker_app.build_app 的手写顺序
                             （harness 最先，然后 proxy 系、claude_default，再是可选域）。
 - harness-browser  main    AI 浏览器（CDP 操作网页，/api/ai_browser/*）+ Claude 安装
-                            引导（claude_setup_bp，a32x 起已无端点、保留注册仅为兼容）。
+                            引导（claude_setup_bp，已无端点、保留注册仅为兼容）。
 - harness-config   worker  Claude 默认环境 / API 配置（/api/claude/api_config|…）。
-                            它的 re-point 队列与重试代理同进程才通（v4.0.0 进程隔离），
+                            它的 re-point 队列与重试代理同进程才通（进程隔离），
                             且必须排在 claude-proxy 之后——见 requires。
 
 CLAUDE_INLINE=1 时主进程用 load_all(None) 全部挂上（排障通道）。
 mcp_server / devtools_cdp / claude_conn / claude_sessions 是能力模块，没有 HTTP 面。
 
-积木 2.0（2026-12-03，能力按子模块登记——用户拍板）：别的域不再直接 import 本域，
+积木 2.0（能力按子模块登记——用户拍板）：别的域不再直接 import 本域，
 改走能力表 ``capability.require("harness", "<子模块>")``；本域挂载成功后才登记，
 harness 目录不在时消费方查不到、各自降级。两张能力表按进程隔离，所以——
 - 主进程侧的能力模块（claude_conn / claude_setup / skills_repo）由 harness-browser
-  登记（它是本域唯一的主进程插件；名字沿用的是 a721 的拆分，不另起插件）；
+  登记（它是本域唯一的主进程插件，不另起插件）；
 - worker 侧的（consts / lifecycle / session）由 harness 登记，机器人（可裁剪域）在同进程取用。
 requires 是「缺了本域就无法工作」的依赖，失败发生在挂载期：harness 的 session.py
 顶层 import eventlog（会话日志），harness-browser 的 ai_browser.py 顶层 import

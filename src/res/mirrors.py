@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""在线安装镜像源注册表（a595 二批，用户定调「镜像要多、可自选、默认加速」）。
+"""在线安装镜像源注册表（用户定调「镜像要多、可自选、默认加速」）。
 
 为什么独立成模块：镜像档位同时被四处消费——claude_setup 的下载器（node/git
 安装器）、_npm_install_global / codegraph 分支（npm registry）、install_online
@@ -12,10 +12,9 @@
   off       纯官方直连（镜像完全不参与）
   <pid>     指定服务商优先；该家没覆盖的通道回退 auto 行为
 
-pip / npm / node_bin / git_bin 四个通道的镜像 URL 均 2026-11-16 curl 实测 200/302（含
-node msi/zip 与 git exe 的完整路径拼接）；后加的三个通道（python_embed / github_rel /
-libreoffice，2026-11-30 起）见各自条目的注释。换 URL 前必须重测——仓库铁律
-（_GIT_URL 曾 404 的教训）。
+各通道的镜像 URL 都按完整下载路径实测过可用（探测请求可用不代表真实
+下载可用，高校镜像站就有这种差别）；换 URL 前必须重测——下载路径拼错
+只在真装的时候暴露（_GIT_URL 曾 404 的教训）。
 """
 
 # 服务商 → 各通道镜像基址（None = 该家不镜像此通道）
@@ -36,7 +35,7 @@ _PROVIDERS = {
                   "pip": "https://mirrors.huaweicloud.com/repository/pypi/simple",
                   "npm": "https://mirrors.huaweicloud.com/repository/npm/",
                   "node_bin": "https://mirrors.huaweicloud.com/nodejs",
-                  # Git 免安装版（PortableGit）的镜像（2026-12-05 实测 206，字节数与官方一致）；
+                  # Git 免安装版（PortableGit）的镜像（实测 206，字节数与官方一致）；
                   # 腾讯云、阿里云没有这个目录
                   "git_bin": "https://mirrors.huaweicloud.com/git-for-windows",
                   "python_embed": "https://mirrors.huaweicloud.com/python"},
@@ -54,32 +53,28 @@ _PROVIDERS = {
     "bfsu":      {"name": "北京外国语",
                   "pip": "https://mirrors.bfsu.edu.cn/pypi/web/simple/",
                   "npm": None, "node_bin": None, "git_bin": None},
-    # GitHub Releases 文件的加速中转（2026-11-30 加入，用户令 D29）。qpdf / pandoc /
-    # poppler 只有 GitHub 一个来源，国内直连时通时断（2026-11-30 实测：同一个地址
-    # 连续 5 次全败，过一会儿 5 次全通；npmmirror 等正规镜像站不收录它们）。
+    # GitHub Releases 文件的加速中转（用户令）。qpdf / pandoc /
+    # poppler 只有 GitHub 一个来源，国内直连时通时断（同一个地址连着全败、
+    # 过一会儿全通是常事；npmmirror 等正规镜像站不收录它们）。
     # 中转站是第三方，内容可信度靠校验值把关：**只有登记了 sha256 的下载才走它**
     # （见 res_install.doc_online_urls）。
     #
-    # 首选与备选（2026-12-01 用与产品相同的 Python 栈实测，用户令「一定优先国内
-    # 镜像」）：原先首选的 gh-proxy.com 在用户的网络里每次都报
-    # CERTIFICATE_VERIFY_FAILED: Missing Authority Key Identifier——查实是网络里的
-    # 深信服上网行为管理（证书签发者 SANGFOR-AC）对这个域名做了 HTTPS 解密，重签
-    # 的证书没有 AKI 扩展，Python 自带的 OpenSSL 3.5 严格校验直接拒绝；ghfast.top、
-    # gh.ddlc.top、gh.con.sh、ghps.cc、ghproxy.cc 同样被解密。三个 GitHub 文件因此
-    # 全部回退官方直连，「优先国内镜像」落空。ghproxy.net 证书正常、可达，三个
-    # 文件都在，总字节数与官方一致（qpdf 28,183,147、poppler 43,709,956）。
-    # 它在 11-30 的探测里是不通的——这类站随时间、随网络变，所以两个都登记、
-    # 逐个试，而不是只留一个。清华 / 华为云 / 中科大的 github-release 镜像目录、
-    # 淘宝的二进制镜像都不收录这三个项目（华为云返回的是网页，不是文件）。
+    # 首选与备选（用户令「一定优先国内镜像」）：主前缀 ghproxy.net 在常见
+    # 网络里证书正常、可达，文件字节数与官方一致；不少同类加速站会被网络里的
+    # 上网行为管理做 HTTPS 解密（重签的证书没有 AKI 扩展，Python 的 OpenSSL
+    # 严格校验直接拒绝），比如备选的 gh-proxy.com——所以两个都登记、逐个试，
+    # 而不是只留一个：这类站随时间、随网络变。清华 / 华为云 / 中科大的
+    # github-release 镜像目录、淘宝的二进制镜像都不收录这三个项目（华为云
+    # 返回的是网页，不是文件）。
     "ghproxy":  {"name": "GitHub 加速 ghproxy.net",
                  "pip": None, "npm": None, "node_bin": None, "git_bin": None,
                  "github_rel": "https://ghproxy.net/https://github.com",
                  # 同一通道的备用前缀：紧跟在主前缀之后、官方之前（见 github_release_urls）
                  "github_rel_alt": ["https://gh-proxy.com/https://github.com"]},
 }
-# LibreOffice 通道只登记腾讯云（2026-11-30 真实下载实测）：清华、中科大、北外的
+# LibreOffice 通道只登记腾讯云（真实下载实测）：清华、中科大、北外的
 # 高校镜像站对真实下载请求一律返回 403（只对探测请求头放行，光发 HEAD 会误判成
-# 可用——当初就是凭探测把它们当成首选的），华为云那条返回的是网页，阿里云、网易
+# 可用），华为云那条返回的是网页，阿里云、网易
 # 没有这个文件。腾讯云走代理和不经代理都是 0.3 秒左右，文件大小与官方一致。
 # 后来加的通道（python_embed / github_rel / libreoffice）：老服务商的条目里没有这几个
 # 键，统一补成 None——describe() 与各 *_urls 都是按通道名直接索引的
@@ -88,7 +83,7 @@ for _p in _PROVIDERS.values():
         _p.setdefault(_ch, None)
 
 # auto 档每通道的首选镜像（国内实测最稳的组合）。
-# pip 的首选从清华换成腾讯云（2026-12-05，用户令「尽可能全部国内镜像」+ 要开箱即用）：
+# pip 的首选是腾讯云（用户令「尽可能全部国内镜像」+ 要开箱即用）：
 # 高校镜像站（清华 / 中科大 / 北外）对**真实的包文件**请求一律返回 403——只对探测
 # 请求放行，光发 HEAD 会误判成可用。pip 装到一半撞上 403 就是失败换源，小白用户看到
 # 的就是「装不上」。云厂商的镜像没有这个问题。三个高校站在 _order 里一律排到最后。
@@ -107,7 +102,7 @@ _OFFICIAL = {"pip": "https://pypi.org/simple",
              "npm": "https://registry.npmjs.org",
              "node_bin": "https://nodejs.org/dist",
              "git_bin": "https://github.com/git-for-windows/git/releases/download",
-             # 文档工具的三个通道（2026-11-30，用户令 D29）
+             # 文档工具的三个通道（用户令）
              "python_embed": "https://www.python.org/ftp/python",
              "github_rel": "https://github.com",
              "libreoffice": "https://download.documentfoundation.org/libreoffice"}
@@ -181,7 +176,8 @@ def npm_registry_list():
 
 
 def node_bin_urls(ver_dir, fname):
-    """Node 安装器候选（有序）：ver_dir 如 v24.19.0，fname 如 node-v24.19.0-x64.msi。"""
+    """Node 安装器候选（有序）：ver_dir 是官方 dist 下的版本目录名，fname 是
+    dist 下对应平台的安装包文件名（node msi/zip 均可）。"""
     official = "%s/%s/%s" % (_OFFICIAL["node_bin"], ver_dir, fname)
     provs = {pid: "%s/%s/%s" % (p["node_bin"], ver_dir, fname)
              for pid, p in _PROVIDERS.items() if p["node_bin"]}
@@ -189,7 +185,8 @@ def node_bin_urls(ver_dir, fname):
 
 
 def git_bin_urls(tag, fname):
-    """Git 安装器候选（有序）：tag 如 v2.55.0.windows.5，fname 如 Git-2.55.0.5-64-bit.exe。"""
+    """Git 安装器候选（有序）：tag 是 Git for Windows 的发布 tag 名，fname 是
+    该 release 里的安装包文件名（Git-…-64-bit.exe）。"""
     official = "%s/%s/%s" % (_OFFICIAL["git_bin"], tag, fname)
     provs = {pid: "%s/%s/%s" % (p["git_bin"], tag, fname)
              for pid, p in _PROVIDERS.items() if p["git_bin"]}
@@ -205,7 +202,8 @@ def docenv_python_urls(ver, fname):
 
 
 def github_release_urls(repo_path):
-    """GitHub Releases 文件候选（有序）：repo_path 如 qpdf/qpdf/releases/download/v12.4.2/x.zip。
+    """GitHub Releases 文件候选（有序）：repo_path 是相对 github.com 的
+    Releases 下载路径（<owner>/<repo>/releases/download/<tag>/<文件名>）。
 
     每个服务商的备用前缀（github_rel_alt）紧跟在它的主前缀之后——主前缀不通或
     被解密时马上换下一个。官方排在哪由档位决定：智能档在最后兜底，官方优先档在
@@ -234,7 +232,7 @@ def libreoffice_urls(rel_path):
 def npm_tarball_urls(rel):
     """npm 平台包的下载候选（有序）：rel 是相对 registry 根的包路径，如
     @anthropic-ai/claude-code-win32-x64/-/claude-code-win32-x64-2.1.337.tgz。
-    各家镜像的 tarball 路径与官方一致，只换根（2026-12-05 实测 npmmirror / 腾讯云 /
+    各家镜像的 tarball 路径与官方一致，只换根（实测 npmmirror / 腾讯云 /
     华为云对 Claude CLI 与 codegraph 的平台包都是 206，字节数与官方一致）。"""
     official = "%s/%s" % (_OFFICIAL["npm"], rel)
     provs = {pid: "%s/%s" % (p["npm"].rstrip("/"), rel)

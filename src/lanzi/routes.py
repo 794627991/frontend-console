@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""Lanzi 专栏 HTTP 端点（a672）。
+﻿# -*- coding: utf-8 -*-
+"""Lanzi 专栏 HTTP 端点。
 
 全部挂在 /api/lanzi/* 下，与代理的 /api/proxy/* 彻底分开——旧路径
 /api/proxy/quota|credentials 已移除（用户定调：不保留转发）。
@@ -47,7 +47,7 @@ def _login():
     ok, msg = api.save_credentials(user, pwd)
     if not ok:
         return jsonify({"ok": False, "msg": msg})
-    # 机器人：账号登录后按实际结果如实回报（此前无条件回「机器人已激活」）
+    # 机器人：账号登录后按实际结果如实回报（不能无条件回「机器人已激活」）
     bot_msg = ""
     try:
         from src.lanzi import bot

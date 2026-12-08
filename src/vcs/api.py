@@ -33,14 +33,14 @@ vcs_bp = Blueprint("vcs", __name__)
 
 CREATE_NO_WINDOW = 0x08000000
 VCS_TIMEOUT_RO = 20
-# v3.5.264（SVN三问题报告 Q1）：全树 status 移出 status 端点关键路径——
-# 网络盘大仓库（SMB+内核树）实测 54s+，独立 changes 端点配长超时 ≥90s
+# 全树 status 移出 status 端点关键路径——网络盘大仓库（SMB+内核树）
+# 实测 54s+，独立 changes 端点配长超时
 VCS_TIMEOUT_CHG = 90     # status/log/diff/show/cat
 VCS_TIMEOUT_RW = 60     # add/commit
 VCS_TIMEOUT_NET = 120   # pull/update
 FILES_CAP = 500         # 改动列表上限（对齐 file_tree LIST_CAP 文化）
-_LOG_CAP = 500         # v2：单次 log 上限（翻页/回补一次拿够）
-_SKIP_CAP = 5000       # v2：skip+limit 累积深度上限（巨仓深翻脚注引导命令行）
+_LOG_CAP = 500         # 单次 log 上限（翻页/回补一次拿够）
+_SKIP_CAP = 5000       # skip+limit 累积深度上限（巨仓深翻脚注引导命令行）
 _TMP_KEEP_S = 24 * 3600
 _TMP_MAX = 60
 
@@ -50,7 +50,7 @@ _ROOT_LOCKS_GUARD = threading.Lock()
 
 def _root_lock(wc_dir):
     """每个工作副本一把写锁——同仓 commit/update 串行，跨仓互不阻塞。
-    键 normcase 归一（轻审 P9：Windows 同仓异形态防两把锁）。"""
+    键 normcase 归一（Windows 同仓异形态防两把锁）。"""
     with _ROOT_LOCKS_GUARD:
         return _ROOT_LOCKS.setdefault(os.path.normcase(wc_dir), threading.Lock())
 
@@ -76,7 +76,7 @@ def _remote_ctx(cwd):
     只为**网络盘上的工程根**启用（纯 Windows 本地盘一次 stat 是微秒级，
     走 SSH 反而多一跳网络）。返回 entry 或 None。
 
-    a455：优先用 _guard 记下的请求根；但该值是线程局部，Flask 的工作线程
+    优先用 _guard 记下的请求根；但该值是线程局部，Flask 的工作线程
     会被复用——上一次请求的 root 会残留到下一次。所以只有「cwd 确实落在
     那个 root 下」时才采信，否则以 cwd 自己为准（就地判断网络盘）。"""
     try:
@@ -101,13 +101,12 @@ def _remote_ctx(cwd):
         return None
     if not entry:
         return None
-    # 三路审计 B-F02/C-F7：回退窗口期（hint TTL 5 分钟内）直接按本地处理。
-    # 原判定不查 hint——配置在而远端失联时，_run 每条命令都先吃一次 SSH
-    # 连接超时再回退，且 depth/超时/符号链接过滤按「远端」口径选择，shallow
-    # 一段退化成本地全树扫、前端还要二段再扫一遍（实测 2×47s）。在单点
-    # 对齐后，_svn_changes 的三处判定与 _run/_run_bytes 的分流自动回本地
-    # 语义（分层加载、SMB 符号链接补偿全部照旧生效）。恢复路径：hint 到期
-    # 或「测试连接」成功清除。
+    # 回退窗口期（hint TTL 5 分钟内）直接按本地处理：不查 hint 的话，配置在
+    # 而远端失联时 _run 每条命令都先吃一次 SSH 连接超时再回退，且 depth/
+    # 超时/符号链接过滤按「远端」口径选择，shallow 一段退化成本地全树扫、
+    # 前端还要二段再扫一遍（实测 2×47s）。单点对齐后，_svn_changes 的判定
+    # 与 _run/_run_bytes 的分流自动回本地语义（分层加载、SMB 符号链接补偿
+    # 照旧生效）。恢复路径：hint 到期或「测试连接」成功清除。
     if _remote_hint(root):
         return None
     try:
@@ -161,9 +160,9 @@ def _mirror_effective(root):
 
 
 def _data_dir():
-    """运行时取 app_state.DATA_DIR（v3.5.118，轻审 P4：from-import 是值
-    拷贝，数据目录迁移端点回写 _st.DATA_DIR 后这里仍指旧目录——vcs_tmp
-    会落已删除的旧位置并复活目录。函数内查 _st 属性根治，测试同受益）。"""
+    """运行时取 app_state.DATA_DIR：from-import 是值拷贝，数据目录迁移端点
+    回写 _st.DATA_DIR 后这里仍指旧目录——vcs_tmp 会落已删除的旧位置并
+    复活目录。函数内查 _st 属性根治。"""
     d = _st.DATA_DIR
     os.makedirs(d, exist_ok=True)
     return d
@@ -182,11 +181,10 @@ def _dec(b):
 def _remote_used_now(cwd):
     """本次调用**实际**是否走了 SSH 远端（threading.local 单次标记）。
 
-    a456（第三轮审计 P2）：原来 _svn_changes 用 `_remote_ctx(...) and not
-    _remote_hint(...)` 推「这次走了远端」——但 hint 只在失败时写、成功从不清
-    (TTL 300s)。网络盘工程某次远端抖动后 5 分钟内 SSH 已恢复、`_run` 明明
-    走的是远端，判据仍说「本地」，于是对**远端结果**套用 SMB 符号链接误报
-    过滤，把真实的链改动当误报隐藏。现在由 _run 自己记真实路径。
+    不能用 `_remote_ctx(...) and not _remote_hint(...)` 推「这次走了远端」：
+    hint 只在失败时写、成功从不清（TTL 300s），远端抖动恢复后 5 分钟内判据
+    仍说「本地」，会对远端结果套用 SMB 符号链接误报过滤，把真实的链改动当
+    误报隐藏。所以由 _run 自己记真实路径。
     """
     try:
         return bool(getattr(_REMOTE_CUR, "used", False))
@@ -198,11 +196,11 @@ def _run(argv, cwd, timeout):
     """subprocess 统一入口：list argv / bytes 输出 / 隐藏窗口 / 超时保护。
     返回 (rc, out_str, err_str)——超时转 rc=-1 + err 文案。
 
-    a455：网络盘工程若配了 SSH 远端，改为在构建机上执行（SMB 上每次 stat
-    都是网络往返，全树 status 实测 47.9s vs 远端 1.1s）。远端不可达/未配置
-    → 静默回退本地，版本面板绝不因远端故障不可用。"""
+    网络盘工程若配了 SSH 远端，在构建机上执行（SMB 上每次 stat 都是网络
+    往返，全树 status 实测 47.9s vs 远端 1.1s）。远端不可达/未配置 →
+    静默回退本地，版本面板绝不因远端故障不可用。"""
     try:
-        _REMOTE_CUR.used = False      # a456：每次调用重置，由本函数如实置位
+        _REMOTE_CUR.used = False      # 每次调用重置，由本函数如实置位
     except Exception:
         pass
     r = _remote_ctx(cwd)
@@ -223,9 +221,9 @@ def _run(argv, cwd, timeout):
 
 
 def _run_local(argv, cwd, timeout):
-    """本地 subprocess 执行（原 _run 实现，逐字保留）。"""
+    """本地 subprocess 执行。"""
     try:
-        # B组P7：git/svn 子进程强制 C locale——shortstat 解析按英文
+        # git/svn 子进程强制 C locale——shortstat 解析按英文
         # 「N insertions/deletions」配对，zh_CN gettext 下徽章会整体消失
         import subprocess as _sp
         _env = dict(os.environ, LC_ALL="C", LANG="C")
@@ -248,7 +246,7 @@ def _tool(name):
 
 def _tmp_materialize(data, name_hint):
     """把旧版本字节物化成临时文件，供 buildDiffViewerTab 走真实路径打开。
-    命名 <sha1 短前缀>_<hint>；顺带清理 >24h 或总数 >60 的旧件。"""
+    命名 <sha1 短前缀>_<hint>；顺带清理超时或超量的旧件。"""
     d = os.path.join(_data_dir(), "vcs_tmp")
     os.makedirs(d, exist_ok=True)
     now = time.time()
@@ -278,8 +276,8 @@ def _tmp_materialize(data, name_hint):
 
 
 def _is_git_wc(d):
-    """有效 git 工作副本判定（vcs-report 问题1：空 .git 残留目录曾被
-    exists() 误判成 git 仓库——.svn 检查永远轮不到，xxx_trunk 实锤）。
+    """有效 git 工作副本判定：只 exists(.git) 会把空残留目录误判成 git 仓库
+    （后面的 .svn 检查就永远轮不到）。
     .git 是文件（worktree/submodule）看 gitdir: 前缀；是目录看 HEAD+objects"""
     g = os.path.join(d, ".git")
     if os.path.isfile(g):
@@ -300,17 +298,15 @@ def _is_svn_wc(d):
 
 
 def _is_network_drive(path):
-    """网络盘判定（vcs-report 问题2/3：SMB 盘展开 Unix 符号链接成实体
-    文件——svn 报海量 M/~/! 误报）。DRIVE_REMOTE=4"""
+    """网络盘判定：SMB 盘会把 Unix 符号链接展开成实体文件，svn 报海量
+    M/~/! 误报。DRIVE_REMOTE=4"""
     try:
         import ctypes
         drive = os.path.splitdrive(os.path.abspath(path))[0]
         if not drive:
             return False
-        # R34-1（实锤：UNC 路径恒 False——同一 SMB 仓库映射盘符享受误报
-        # 过滤、\\server\share 形态打开全回涌）。实测本机 GetDriveTypeW 对
-        # UNC share 根返回 1（NO_ROOT_DIR，直连未认证）而映射盘符返 4——
-        # API 对 UNC 靠不住。UNC 形态天然是网络路径直接判 True；盘符走
+        # GetDriveTypeW 对 UNC share 根返回 1（NO_ROOT_DIR）而映射盘符返 4，
+        # API 对 UNC 靠不住：UNC 形态天然是网络路径直接判 True；盘符走
         # GetDriveTypeW（DRIVE_REMOTE=4）
         if drive.startswith("\\\\"):
             return True
@@ -353,7 +349,7 @@ def _wc_root(path):
                             "——请先在左侧文件树打开该工程目录")
     cur = p
     for _ in range(8):                      # 向上最多 8 跳找标记
-        if _is_git_wc(cur):                 # vcs-report 问题1：结构验证（空 .git 残留不再误判）
+        if _is_git_wc(cur):                 # 结构验证：空 .git 残留不再误判
             return "git", cur, None
         if _is_svn_wc(cur):
             return "svn", cur, None
@@ -365,9 +361,9 @@ def _wc_root(path):
     for vcs, argv in (("git", ["git", "rev-parse", "--show-toplevel"]),
                       ("svn", ["svn", "info", "--xml", p])):
         if _tool(vcs):
-            # 三路审计 B-F06：仓库根探测问的是**本地路径**的归属，必须本地
-            # 执行——走 _run 会被 SSH 分流，远端回传 /data1/... 被 abspath
-            # 当成本地盘根路径，_under_roots_or_projects 不认 → 400 假「越界」。
+            # 仓库根探测问的是**本地路径**的归属，必须本地执行——走 _run 会
+            # 被 SSH 分流，远端回传 /data1/... 被 abspath 当成本地盘根路径，
+            # _under_roots_or_projects 不认 → 400 假「越界」。
             rc, out, _e = _run_local(argv, p, VCS_TIMEOUT_RO)
             if rc == 0:
                 if vcs == "git":
@@ -391,17 +387,17 @@ def _guard(root, need_tool=None):
     """公共前置：解析工作副本 + 工具探测。返回 (vcs, wc, err_resp, tool)。
     err_resp 非 None 时调用方直接返回它。
 
-    a455：顺带把本次请求的工程根写进线程局部，供 _run 判定走不走 SSH 远端。
-    未配置/非网络盘时这里什么也不做，行为与改动前完全一致。"""
+    顺带把本次请求的工程根写进线程局部，供 _run 判定走不走 SSH 远端。
+    未配置/非网络盘时这里什么也不做。"""
     _REMOTE_CUR.root = str(root or "")
     vcs, wc, err = _wc_root(root)
     if err:
         return None, None, (jsonify({"ok": False, "err": err}), 400), None
     tool = bool(_tool(vcs))
     if need_tool and not tool:
-        # 三路审计 B-F03：SSH 生效时命令在构建机执行，不依赖本地 svn/git
-        # 二进制——否则「log 无门卫能刷历史、commit/update 被 400 拒」行为
-        # 割裂。回退窗口期 _remote_ctx 为 None，此时仍要求本地 CLI（自洽）。
+        # SSH 生效时命令在构建机执行，不依赖本地 svn/git 二进制——否则
+        # 「log 无门卫能刷历史、commit/update 被 400 拒」行为割裂。回退窗口
+        # 期 _remote_ctx 为 None，此时仍要求本地 CLI（判定自洽）。
         try:
             if _remote_ctx(wc) is None:
                 return (None, None,
@@ -422,10 +418,9 @@ def _guard(root, need_tool=None):
 
 _GIT_ST_MAP = {"M": "M", "A": "A", "D": "D", "R": "R", "C": "C", "?": "?", "!": "!"}
 
-# 性能批（VCS 面板卡顿）：status 结果 2s memo——激活时 /status 与 /changes
-# 两端点同拍各跑一次一模一样的 `git status`（每条 0.3~0.5s 热态、冷态
-# Defender 扫 git.exe 可秒级），同拍第二次直接复用。写操作（add/commit/
-# update）即时失效防陈旧闪现。
+# status 结果 2s memo：激活时 /status 与 /changes 两端点同拍各跑一次一模一样
+# 的 `git status`（每条 0.3~0.5s 热态、冷态 Defender 扫 git.exe 可秒级），
+# 同拍第二次直接复用。写操作（add/commit/update）即时失效防陈旧闪现。
 _st_memo = {}
 _ST_MEMO_TTL = 2.0
 
@@ -476,19 +471,19 @@ def _git_status_run(wc):
         xy = tok[:2]
         st = _GIT_ST_MAP.get(xy[0] if xy[0] not in " M" else
                              (xy[1] if xy[1] != " " else xy[0]), "?")
-        # v3.5.118（轻审 P5）：unmerged（UU/AU/DD 等）→ C 冲突态，绝不显示成
-        # 「未纳管」给 ＋add 按钮（git add 强收冲突是破坏性误导）
+        # unmerged（UU/AU/DD 等）→ C 冲突态，绝不显示成「未纳管」给 ＋add
+        # 按钮（git add 强收冲突是破坏性误导）
         if "U" in xy:
             st = "C"
         rel = tok[3:]
-        if xy[0] in "RC":                   # rename/copy: new\0old（轻审 P7：C 同消费）
+        if xy[0] in "RC":                   # rename/copy: new\0old
             old_rel = next(it, "")
             files.append({"rel": rel.replace("\\", "/"), "path": rel,
                           "st": st, "old_rel": old_rel.replace("\\", "/")})
         else:
             files.append({"rel": rel.replace("\\", "/"), "path": rel, "st": st})
     rc, rev, _e = _run(["git", "rev-parse", "--short", "HEAD"], wc, 10)
-    # a455：与 svn 同因——git status 也按路径字典序，未纳入版本控制的文件
+    # 与 svn 同因：git status 也按路径字典序，未纳入版本控制的文件
     # （构建产物等）可能吃掉全部额度，把真实改动挤出列表。实质改动优先。
     _core = [f for f in files if f["st"] != "?"]
     _unv = [f for f in files if f["st"] == "?"]
@@ -504,8 +499,8 @@ def _git_status_run(wc):
 
 
 def _svn_info(wc):
-    """v3.5.264（Q1 主修）：O(1) svn info——rev/branch 0.3s 级，status 端点
-    只跑这个（全树 status 移出关键路径，见 /api/vcs/changes）。"""
+    """O(1) svn info——rev/branch 0.3s 级，status 端点只跑这个（全树 status
+    移出关键路径，见 /api/vcs/changes）。"""
     rc, out, err = _run(["svn", "info", "--xml"], wc, VCS_TIMEOUT_RO)
     rev, branch = "", ""
     if rc == 0:
@@ -523,18 +518,17 @@ def _svn_info(wc):
 
 
 def _svn_changes(wc, depth=None):
-    """v3.5.264（Q1 主修）：svn status 独立函数——配长超时，由
-    /api/vcs/changes 单独调用（前端惰性加载），不再阻塞 status。
-    v3.5.272b（报告 §6 分层加载）：depth='empty' 顶层模式（--depth empty
-    实测 0.45s vs 全树 39~54s）——首屏秒出顶层改动，全树由前端二段补扫
-    覆盖；超时 30s 对秒级余量充足。"""
+    """svn status 独立函数——配长超时，由 /api/vcs/changes 单独调用（前端
+    惰性加载），不阻塞 status。depth='empty' 顶层模式（--depth empty 实测
+    0.45s vs 全树 39~54s）：首屏秒出顶层改动，全树由前端二段补扫覆盖；
+    超时 30s 对秒级余量充足。"""
     argv = ["svn", "status", "--xml"]
-    # a455：走 SSH 远端时取消分层加载——分层是为绕开 SMB 全树 40~50s 的
-    # 痛点，而远端全量只要 1~2s；照旧发 --depth empty 反而在 Linux 侧要全表
-    # 扫 wc.db（实测 37s 且顶层恒空），比全量还慢。
+    # 走 SSH 远端时取消分层加载——分层是为绕开 SMB 全树 40~50s 的痛点，
+    # 而远端全量只要 1~2s；照旧发 --depth empty 反而在 Linux 侧要全表扫
+    # wc.db（实测 37s 且顶层恒空），比全量还慢。
     if depth and _remote_ctx(wc) is None:
         argv += ["--depth", depth]
-    # a455：远端全量 1~2s，无需为分层单独缩短超时
+    # 远端全量 1~2s，无需为分层单独缩短超时
     _to = 30 if (depth == "empty" and _remote_ctx(wc) is None) else VCS_TIMEOUT_CHG
     rc, out, err = _run(argv, wc, _to)
     if rc != 0:
@@ -564,24 +558,24 @@ def _svn_changes(wc, depth=None):
                               **({"old_rel": old} if old else {})})
     except ET.ParseError as e:
         return None, "svn status 输出解析失败：%s" % e
-    # vcs-report 问题2/3（用户实锤：SMB 盘 218 条误报 vs Linux 9 条真实）：
-    # SMB 默认把 Unix 符号链接展开成实体文件——svn 报 M（内容=链接定义 vs
-    # 目标内容）；~/! 是类型变更/目标不可达。网络盘上按 wc.db 的 svn:special
-    # 清单过滤（绝不静默：symlink_hidden 透出，前端提示）
+    # 用户实锤 SMB 盘 218 条误报 vs Linux 9 条真实：SMB 默认把 Unix 符号链接
+    # 展开成实体文件——svn 报 M（内容=链接定义 vs 目标内容）；~/! 是类型
+    # 变更/目标不可达。网络盘上按 wc.db 的 svn:special 清单过滤（绝不静默：
+    # symlink_hidden 透出，前端提示）
     sym_hidden = 0
-    # a456：走 SSH 远端时结果来自 Linux 侧——那里的符号链接是真实的，
-    # 不该按 SMB 展开误报去过滤（否则会误删真实改动条目）。
-    # 判据用**本次调用真实路径**（_run 置的线程局部标记），不用 hint——
-    # hint 只在失败时写、成功不清，远端恢复后 5 分钟内仍会误判成「本地」。
+    # 走 SSH 远端时结果来自 Linux 侧——那里的符号链接是真实的，不该按 SMB
+    # 展开误报去过滤（否则会误删真实改动条目）。判据用**本次调用真实路径**
+    # （_run 置的线程局部标记），不用 hint——hint 只在失败时写、成功不清，
+    # 远端恢复后 5 分钟内仍会误判成「本地」。
     _use_remote = _remote_used_now(wc)
     if files and not _use_remote and _is_network_drive(wc):
         sym = _svn_symlink_paths(wc)
         sym_low = {x.lower() for x in sym}
         kept = []
         for f in files:
-            # S37-4（P3）：! 不查清单无条件隐藏——真实删除文件（网络盘上同样
-            # 报 !）被当误报吞掉（假阴性比假阳性危险）；~ 实际到不了（映射表
-            # 无 obstructed），分支收进符号链接清单判定
+            # ! 与 ~ 一并收进符号链接清单判定：! 若不查清单无条件隐藏，
+            # 真实删除文件（网络盘上同样报 !）会被当误报吞掉——假阴性比
+            # 假阳性危险
             if f["st"] in ("!", "~") and (f["rel"] in sym or f["rel"].lower() in sym_low):
                 sym_hidden += 1
                 continue
@@ -592,10 +586,10 @@ def _svn_changes(wc, depth=None):
         files = kept
     truncated_unv = 0
     if files:
-        # a455（实锤：G10 有 5 个真实 M 却显示「没有实质改动」）：svn status
-        # 按路径字典序输出，未版本控制文件（编译产物）动辄数万个，把 500 条
-        # 额度全吃掉——实质改动落在第几千位以后被截断，前端折叠 ? 后就只剩
-        # 空白。截断前**分区**：实质改动优先，? 用剩余额度补。
+        # svn status 按路径字典序输出，未版本控制文件（编译产物）动辄数万个，
+        # 把 500 条额度全吃掉——实质改动被截断，前端折叠 ? 后就只剩空白
+        #（真实 M 显示「没有实质改动」的实锤）。截断前**分区**：实质改动
+        # 优先，? 用剩余额度补。
         _core = [f for f in files if f["st"] != "?"]
         _unv = [f for f in files if f["st"] == "?"]
         _core_kept = _core[:FILES_CAP]
@@ -609,16 +603,15 @@ def _svn_changes(wc, depth=None):
     return {"files": files[:FILES_CAP], "truncated": truncated,
             **({"truncated_unv": truncated_unv} if truncated_unv else {}),
             "shallow": bool(depth),
-            # a455：远端模式下请求虽标了 shallow，实际做的是全量——前端据此
-            # 跳过第二段补扫（否则同一份全量结果白拉两遍）
+            # 远端模式下请求虽标了 shallow，实际做的是全量——前端据此跳过
+            # 第二段补扫（否则同一份全量结果白拉两遍）
             **({"shallow_skipped": True} if (depth and _use_remote) else {}),
             **({"symlink_hidden": sym_hidden} if sym_hidden else {})}, None
 
 
 def _svn_status(wc):
-    """v3.5.267（全审收编）：组合 _svn_info + _svn_changes——原实现与
-    _svn_changes 整段重复（解析块两份）。生产零调用者（status 端点已拆轻
-    路径），保留仅为 tests/test_vcs.py 旧语义兼容。"""
+    """组合 _svn_info + _svn_changes。生产零调用者（status 端点已拆轻路径），
+    保留仅为 tests/test_vcs.py 旧语义兼容。"""
     rev, branch = _svn_info(wc)
     chg, e = _svn_changes(wc)
     if e:
@@ -635,20 +628,19 @@ def vcs_status():
     vcs, wc, err, _tool_ok = _guard(data.get("root"))
     if err:
         return err
-    # v3.5.118（轻审 P3）：「未安装 = tool:False 占位」设计内首态——status 是
-    # 只读探测，未装 CLI 时返回 200 + 空 files，前端渲染占位而非报错。
-    # 三路审计 B-F03：SSH 生效时执行在构建机、不依赖本地二进制——占位分支
-    # 让路（否则「历史能刷、状态显示未安装」割裂；回退窗口期 _remote_ctx
-    # 为 None，此时仍走占位，判定自洽）。
+    # 「未安装 = tool:False 占位」是设计内首态：status 是只读探测，未装 CLI
+    # 时返回 200 + 空 files，前端渲染占位而非报错。SSH 生效时执行在构建机、
+    # 不依赖本地二进制——占位分支让路（否则「历史能刷、状态显示未安装」
+    # 割裂；回退窗口期 _remote_ctx 为 None，此时仍走占位，判定自洽）。
     if not _tool(vcs) and _remote_ctx(wc) is None:
         return jsonify({"ok": True, "vcs": vcs, "tool": False, "branch": "",
                         "rev": "", "ahead": 0, "behind": 0,
                         "files": [], "truncated": 0})
-    # v3.5.264（Q1）：svn 走轻路径——只 svn info（0.3s 级），全树 status 移
-    # 出关键路径（/api/vcs/changes 惰性加载）；files 空表+changes_pending 标
-  # 记，前端显示「改动扫描中」占位。git 的 status 本身亚秒级，维持原样。
-    # 三路审计 B-F07：hint/芯片按**实际工作根 wc** 取数——工程开在子目录时
-    # 请求根 ≠ wc，按请求根查询会谎报 ssh/丢回退提示。
+    # svn 走轻路径：只 svn info（0.3s 级），全树 status 移出关键路径
+    #（/api/vcs/changes 惰性加载）；files 空表 + changes_pending 标记，前端
+    # 显示「改动扫描中」占位。git 的 status 本身亚秒级，维持原样。
+    # hint/芯片按**实际工作根 wc** 取数——工程开在子目录时请求根 ≠ wc，
+    # 按请求根查询会谎报 ssh/丢回退提示。
     if vcs == "svn":
         rev, branch = _svn_info(wc)
         give_miss = _remote_hint(wc)
@@ -668,24 +660,21 @@ def vcs_status():
 
 @vcs_bp.route("/api/vcs/changes", methods=["POST"])
 def vcs_changes():
-    """v3.5.264（Q1）：改动列表独立端点——svn 全树 status（长超时 90s）/
-    git 复用 _git_status。前端版本 tab 激活/手动⟳/写操作后惰性调用，
-    不再拖垮 status 关键路径与 logbtn。"""
+    """改动列表独立端点——svn 全树 status（长超时）/ git 复用 _git_status。
+    前端版本 tab 激活/手动⟳/写操作后惰性调用，不拖垮 status 关键路径。"""
     data = request.get_json(force=True, silent=True) or {}
     vcs, wc, err, _tool_ok = _guard(data.get("root"))
     if err:
         return err
-    if not _tool(vcs) and _remote_ctx(wc) is None:   # B-F03：SSH 生效让路（同 status）
+    if not _tool(vcs) and _remote_ctx(wc) is None:   # SSH 生效让路（同 status）
         return jsonify({"ok": True, "vcs": vcs, "tool": False,
                         "files": [], "truncated": 0})
     if vcs == "svn":
-        # v3.5.275（对抗审 F1）：端点接线——272 首笔 vcs.py 未进提交、272b
-        # 只补了函数体，端点从未透传 shallow（分层加载端到端失效实锤）。
         # shallow=1 → depth='empty' 顶层模式（--depth empty 秒级）
         res, e = _svn_changes(wc, depth="empty" if data.get("shallow") else None)
         if e:
             return jsonify({"ok": False, "err": e}), 500
-        _h = _remote_hint(wc)               # B-F07：按实际工作根取数
+        _h = _remote_hint(wc)               # 按实际工作根取数
         return jsonify({"ok": True, "vcs": "svn", **res,
                         "remote_used": _mirror_effective(wc),
                         **({"remote_hint": _h} if _h else {})})
@@ -705,14 +694,14 @@ def vcs_changes():
 # log
 # ---------------------------------------------------------------------------
 
-# ---- v2（designer 方案 S1）：log 查询计划——参数校验+命令组装纯函数 ----
+# ---- log 查询计划：参数校验+命令组装纯函数 ----
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 # git --author 是 BRE 正则——仅转义这 6 个元字符（GNU BRE 里转义 +?(){}| 反而
-# 制造元字符，切不可用 re.escape，designer D10）
+# 制造元字符，切不可用 re.escape）
 _BRE_META = "\\.*[]^$"
-# a650：git log --graph 的行首 ASCII 连线列（"* "、"| * "、"|/ "、"|\\ "）
+# git log --graph 的行首 ASCII 连线列（"* "、"| * "、"|/ "、"|\\ "）
 _GRAPH_COL_RE = re.compile(r"^[\s|*\\/]+")
 # 行尾的连线列（--graph 与 --shortstat 共用行时出现）
 _GRAPH_TAIL_RE = re.compile(r"[\s|\\/]+$")
@@ -744,8 +733,8 @@ def _log_plan(vcs, data):
         if d and not _DATE_RE.match(d):
             return (("日期格式应为 YYYY-MM-DD"), 400), None, None, None, skip, limit
         if d:
-            # 全审L3：正则之外补语义校验——2026-13-45 这类正则可过、git 静默
-            # 返回空的假日期在此真拒
+            # 正则之外补语义校验：2026-13-45 这类正则可过、git 静默返回空的
+            # 假日期在此真拒
             try:
                 import datetime as _dt
                 _dt.date(*[int(x) for x in d.split("-")])
@@ -754,7 +743,7 @@ def _log_plan(vcs, data):
     if since and until and since > until:
         return (("起始日期不能晚于结束日期"), 400), None, None, None, skip, limit
     before_rev = str(data.get("before_rev") or "").strip()
-    # a650：图形视图的两个开关（缺省关闭，保持既有线性列表行为不变）。
+    # 图形视图的两个开关（缺省关闭，保持线性列表行为不变）。
     # 用 _truthy：前端若发字符串 "0"/"false"，bool() 会把它当开。
     graph = _truthy(data.get("graph"))
     all_refs = _truthy(data.get("all"))
@@ -779,8 +768,8 @@ def _log_plan(vcs, data):
             if not _git_ref_ok(rev_target):
                 return (("修订引用非法"), 400), None, None, None, skip, limit
             rev_arg = rev_target
-        # a650 审计 P3：--all 与指定 rev 互斥（git log --all <rev> 里 --all
-        # 直接压过 rev，等于参数没生效）。带 --all 时不追加 rev。
+        # --all 与指定 rev 互斥（git log --all <rev> 里 --all 直接压过 rev，
+        # 等于参数没生效）。带 --all 时不追加 rev。
         if rev_arg and not all_refs:
             argv.append(rev_arg)
         # 总数按日志范围同口径统计（--all / 指定 rev 时不能用 HEAD 计数，
@@ -808,7 +797,7 @@ def _log_plan(vcs, data):
         return None, argv, (None if skip else cargv), None, skip, limit
 
     # svn：-r 游标/日期花括号 + --search（1.8+，整串 OR 语义，与 git AND 差异
-    # 由前端 placeholder 文档化）；作者无等价参数（不显示控件，designer D10）
+    # 由前端 placeholder 文档化）；作者无等价参数（不显示控件）
     argv = ["svn", "log", "--xml"]
     lo = "{%s}" % (since + "T00:00:00") if since else "1"
     hi = "{%s}" % (until + "T23:59:59") if until else "HEAD"
@@ -843,7 +832,7 @@ def vcs_log():
                 return jsonify({"ok": True, "commits": []})
             return jsonify({"ok": False, "err": e or "git log 失败"}), 500
         for line in out.splitlines():
-            # a650：--graph 会在行首插 ASCII 连线列（"* "、"| * "、"|/" 等），
+            # --graph 会在行首插 ASCII 连线列（"* "、"| * "、"|/" 等），
             # 不剥掉的话 rev 字段会被污染成「| * abc123」。只剥行首——subject
             # 里的同样字符不受影响。无 graph 时行首是 hex，正则不匹配。
             gpre = ""
@@ -853,7 +842,7 @@ def vcs_log():
                     gpre = m.group(0)
                     line = line[m.end():]
             parts = line.split("\x1f")
-            # v2 D9：5 字段放宽为 ≥5（第 6 可选 deco，带前导空格须 trim）
+            # 5 字段放宽为 ≥5（第 6 可选 deco，带前导空格须 trim）
             if len(parts) >= 5:
                 deco = parts[5].strip() if len(parts) > 5 else ""
                 if data.get("graph"):
@@ -864,8 +853,8 @@ def vcs_log():
                                 "msg": parts[4], "deco": deco,
                                 **({"graph": gpre} if gpre else {})})
             elif commits and " changed" in line:
-                # v3.5.198（用户需求「提交列表加增减数字」）：--shortstat 追加行
-                # 「 N files changed, N insertions(+), N deletions(-)」配对上一条
+                # --shortstat 追加行「 N files changed, N insertions(+),
+                # N deletions(-)」配对上一条（用户需求「提交列表加增减数字」）
                 _mi = re.search(r"(\d+) insertion", line)
                 _md = re.search(r"(\d+) deletion", line)
                 commits[-1]["ins"] = int(_mi.group(1)) if _mi else 0
@@ -881,9 +870,9 @@ def vcs_log():
         rc, out, e = _run(svn_argv, wc, VCS_TIMEOUT_RO)
         if rc != 0 and "--search" in svn_argv and (
                 "invalid option" in (e or "") or "unknown option" in (e or "")):
-            # svn <1.8 无 --search：APR getopt 实证 stderr 是「svn: invalid
-            # option: --search」（unknown option 是 git 措辞——P1 修）；去掉
-            # 重拉，客户端过滤由前端按 banner 提示处理已载分页
+            # svn <1.8 无 --search（APR getopt 的 stderr 措辞是
+            # 「svn: invalid option: --search」，unknown option 是 git 的）：
+            # 去掉重拉，客户端过滤由前端按 banner 提示处理已载分页
             _argv2 = list(svn_argv)
             _i = _argv2.index("--search")
             del _argv2[_i:_i + 2]
@@ -905,8 +894,8 @@ def vcs_log():
     if total is not None:
         resp["total"] = total
     if vcs == "git":
-        # a650：HEAD 指纹——前端据此检测「上下文已切换」（换分支/rebase）
-        # 并整表重建；否则切分支后新页 append 到旧数组尾部 = 新旧两段拼接
+        # HEAD 指纹——前端据此检测「上下文已切换」（换分支/rebase）并整表
+        # 重建；否则切分支后新页 append 到旧数组尾部 = 新旧两段拼接
         #（用户实锤「任意切一下 git 排序就不对」）
         rc_h, out_h, _eh = _run(["git", "rev-parse", "HEAD"], wc, VCS_TIMEOUT_RO)
         if rc_h == 0 and out_h.strip():
@@ -919,8 +908,8 @@ def vcs_log():
 # ---------------------------------------------------------------------------
 
 def _run_bytes(argv, cwd, timeout=None):
-    """取原始字节（diff 用）。a455：与 _run 同样优先走 SSH 远端——
-    否则 diff 在网盘上仍要 47s 级。失败返回 b''（原有降级语义不变）。"""
+    """取原始字节（diff 用）。与 _run 同样优先走 SSH 远端——否则 diff 在
+    网盘上仍要 47s 级。失败返回 b''。"""
     to = timeout or VCS_TIMEOUT_RO
     entry = _remote_ctx(cwd)
     if entry is not None:
@@ -942,7 +931,7 @@ def _run_bytes(argv, cwd, timeout=None):
 def _git_old_bytes(wc, rel, st):
     if st == "A":                           # 新增文件：旧版为空
         return b""
-    # 轻审 P6：超时/异常降级空旧版
+    # 超时/异常降级空旧版
     return _run_bytes(["git", "show", "HEAD:%s" % rel], wc)
 
 
@@ -954,9 +943,9 @@ def _svn_old_bytes(wc, rel, st):
 
 @vcs_bp.route("/api/vcs/commit_files", methods=["POST"])
 def vcs_commit_files():
-    """v3.5.131：点「最近提交」行查看该提交的改动文件清单（用户需求
-    「历史提交点开查看历史修改情况」）。git：show --name-status；svn：
-    diff --summarize -c rev。rev 走 _run 原样传参（无 shell 注入面）。"""
+    """点「最近提交」行查看该提交的改动文件清单（用户需求「历史提交点开
+    查看历史修改情况」）。git：show --name-status；svn：diff --summarize
+    -c rev。rev 走 _run 原样传参（无 shell 注入面）。"""
     data = request.get_json(force=True, silent=True) or {}
     vcs, wc, err, _tool_ok = _guard(data.get("root"), need_tool=True)
     if err:
@@ -968,13 +957,12 @@ def vcs_commit_files():
         return jsonify({"ok": False, "err": "svn 修订号必须是数字"}), 400
     files = []
     if vcs == "git":
-        # v3.5.132（轻审严重2）：quotepath=false——非 ASCII 文件名默认输出
-        # 引号+八进制转义，下游 git show rev:path 实测 fatal 假无差异
-        # 2026-11-24 用户需求「只能看到总的，看不到每个具体文件改了多少」：
-        # 改命令行取每文件增删行数。--numstat 输出「增\t删\t路径」，但改名
-        # 记录形态不同（--no-renames 已排除重命名，仍是单路径），与
-        # --name-status 合并需按路径对齐——这里一次调用同时要两种视图不可行，
-        # 故拆两次只读查询：name-status（状态字母）+ numstat（行数）。
+        # quotepath=false：非 ASCII 文件名默认输出引号+八进制转义，下游
+        # git show rev:path 会 fatal 假无差异。
+        # 每文件增删行数（用户需求「只能看到总的，看不到每个具体文件改了
+        # 多少」）：--numstat 输出「增\t删\t路径」，与 --name-status 合并需
+        # 按路径对齐，一次调用同时要两种视图不可行——拆两次只读查询：
+        # name-status（状态字母）+ numstat（行数）。
         rc, out, e = _run(["git", "-c", "core.quotepath=false", "show",
                            "--name-status", "--no-renames",
                            "--format=", rev], wc, VCS_TIMEOUT_RO)
@@ -1006,10 +994,10 @@ def vcs_commit_files():
         if rc != 0:
             return jsonify({"ok": False, "err": e or "svn diff 失败"}), 500
         wcp = wc.replace("/", os.sep).rstrip(os.sep) + os.sep
-        # 三路审计 B-F01：SSH 生效时 summarize 以**远端绝对路径**回传
-        # （_map_argv 把 wc 译成了 remote_root）——只剥本地前缀会把
-        # /data1/... 原样透传，前端点开 diff 必 400「非法文件路径」。
-        # 先剥远端前缀再走本地前缀逻辑，两条路径都归一到 rel。
+        # SSH 生效时 summarize 以**远端绝对路径**回传（_map_argv 把 wc 译成了
+        # remote_root）——只剥本地前缀会把 /data1/... 原样透传，前端点开
+        # diff 必 400「非法文件路径」。先剥远端前缀再走本地前缀逻辑，
+        # 两条路径都归一到 rel。
         _rr = ""
         try:
             _re = _remote_ctx(wc)
@@ -1017,10 +1005,10 @@ def vcs_commit_files():
                 _rr = str(_re.get("remote_root") or "").replace("\\", "/").rstrip("/")
         except Exception:
             _rr = ""
-        # 2026-11-24 用户需求：svn 侧同样给每文件增删行数。summarize 只给
-        # 状态字母，行数要另取——`svn diff -c rev` 全文按「Index: 路径」分段
-        # 数 +/- 行。整份 diff 可能很大，故超时比 summarize 宽，且失败不致命
-        # （行数缺失时前端不画，不影响清单本身）。
+        # svn 侧同样给每文件增删行数（用户需求）：summarize 只给状态字母，
+        # 行数要另取——`svn diff -c rev` 全文按「Index: 路径」分段数 +/- 行。
+        # 整份 diff 可能很大，故超时比 summarize 宽，且失败不致命（行数缺失
+        # 时前端不画，不影响清单本身）。
         _st_lines = {}
         if vcs == "svn":
             rc3, out3, _e3 = _run(["svn", "diff", "-c", rev, wc],
@@ -1045,7 +1033,7 @@ def vcs_commit_files():
                             _dele += 1
                 _flush()
         for line in out.splitlines():
-            # v3.5.132（轻审严重1）：双捕获组——旧单组取路径首字符当状态字母
+            # 双捕获组：状态字母与路径分开取
             m = re.match(r"^([AMD])\s+(.+)$", line.strip())
             if not m:
                 continue
@@ -1063,7 +1051,7 @@ def vcs_commit_files():
 
 @vcs_bp.route("/api/vcs/commit_diff", methods=["POST"])
 def vcs_commit_diff():
-    """v3.5.131：单文件在某提交的改动对比——父修订/该修订两版物化临时文件，
+    """单文件在某提交的改动对比——父修订/该修订两版物化临时文件，
     前端 buildDiffViewerTab 走真实路径（与 /api/vcs/diff 同机制）。"""
     data = request.get_json(force=True, silent=True) or {}
     vcs, wc, err, _tool_ok = _guard(data.get("root"), need_tool=True)
@@ -1072,8 +1060,7 @@ def vcs_commit_diff():
     rev = str(data.get("rev") or "").strip()
     if not rev or len(rev) > 64 or not re.match(r"^[0-9a-zA-Z^-]{1,64}$", rev):
         return jsonify({"ok": False, "err": "非法修订号"}), 400
-    # v3.5.132（轻审一般3）：svn 分支要算 rev-1——非数字提前 400（int() 异常
-    # 会裸 500 HTML）
+    # svn 分支要算 rev-1——非数字提前 400（int() 异常会裸 500 HTML）
     if vcs == "svn" and not rev.isdigit():
         return jsonify({"ok": False, "err": "svn 修订号必须是数字"}), 400
     rel = str(data.get("path") or "").replace("\\", "/").strip()
@@ -1082,8 +1069,8 @@ def vcs_commit_diff():
     st = str(data.get("st") or "M")
 
     def _git_rev_bytes(spec):
-        # v3.5.132（轻审严重2）：quotepath 同步——rel 含非 ASCII 时 rev:rel
-        # 必须按原字节名寻址。a455：统一走 _run_bytes（自动优先 SSH 远端）。
+        # quotepath 同步：rel 含非 ASCII 时 rev:rel 必须按原字节名寻址。
+        # 统一走 _run_bytes（自动优先 SSH 远端）。
         return _run_bytes(["git", "-c", "core.quotepath=false", "show",
                            "%s:%s" % (spec, rel)], wc)
 
@@ -1133,10 +1120,10 @@ def vcs_diff():
 # ---------------------------------------------------------------------------
 
 def _bad_rel(p):
-    """rel 路径统一校验（轻审 P2）：空 / 绝对（/ 或盘符）/ .. 穿越全拒。
+    """rel 路径统一校验：空 / 绝对（/ 或盘符）/ .. 穿越 / 控制符（含 NUL）
+    全拒。
 
-    a650 审计 P3：控制符（含 NUL）也要拒——NUL 会流进 subprocess 触发
-    ValueError，被吞成 rc=-1 的假故障。
+    NUL 会流进 subprocess 触发 ValueError，被吞成 rc=-1 的假故障。
     """
     p = (p or "").replace("\\", "/").strip()
     return (not p or p.startswith("/") or re.match(r"^[A-Za-z]:", p)
@@ -1146,9 +1133,9 @@ def _bad_rel(p):
 
 def _git_add_missing(wc, paths):
     """勾选中未跟踪的先 add（git 提交 pathspec 限定时未跟踪文件必须先入索引）。
-    v3.5.118（轻审 P1 严重）：porcelain -z 的 untracked token 是 "?? path"
-    （两个问号+空格）——旧代码 startswith("? ")+tok[2:] 永假，新文件从不
-    自动 add，git commit 原子失败连坐同组已跟踪文件。"""
+    porcelain -z 的 untracked token 是 "?? path"（两个问号+空格），按
+    "? " 前缀匹配永假——新文件不自动 add，git commit 会原子失败连坐同组
+    已跟踪文件。"""
     rc, out, _e = _run(["git", "-c", "core.quotepath=false",
                         "status", "--porcelain=v1", "-z"], wc, VCS_TIMEOUT_RO)
     if rc != 0:
@@ -1183,7 +1170,7 @@ def vcs_add():
                 os.path.join(wc, *p.split("/")) for p in paths], wc, VCS_TIMEOUT_RW)
         if rc != 0:
             return jsonify({"ok": False, "err": e or out or "add 失败"}), 500
-    _st_memo_inval(wc)   # 写后失效 status memo（性能批）
+    _st_memo_inval(wc)   # 写后失效 status memo
     return jsonify({"ok": True, "out": (out or "").strip()})
 
 
@@ -1208,7 +1195,7 @@ def vcs_commit():
                 return jsonify({"ok": False,
                                 "err": (e or out or "commit 失败").strip()}), 500
             m = re.search(r"\[[\s\S]*? ([0-9a-f]{7,40})\]", out)
-            _st_memo_inval(wc)   # 写后失效 status memo（性能批）
+            _st_memo_inval(wc)   # 写后失效 status memo
             return jsonify({"ok": True, "out": out.strip(),
                             **({"rev": m.group(1)} if m else {})})
         # svn：勾选中未跟踪（?）的先 svn add，再显式 target 提交
@@ -1232,7 +1219,7 @@ def vcs_commit():
             os.path.join(wc, *p.split("/")) for p in paths], wc, VCS_TIMEOUT_NET)
         if rc != 0:
             return jsonify({"ok": False, "err": e or out or "commit 失败"}), 500
-        _st_memo_inval(wc)   # 写后失效 status memo（性能批）
+        _st_memo_inval(wc)   # 写后失效 status memo
         return jsonify({"ok": True, "out": (out or "").strip()})
 
 
@@ -1260,13 +1247,13 @@ def vcs_update():
                             "conflicts": conflicts}), 500
         conflicts = sorted(set(re.findall(r"^\s*C\s+(.+)$", out or "",
                                           flags=re.M)))
-        _st_memo_inval(wc)   # 写后失效 status memo（性能批）
+        _st_memo_inval(wc)   # 写后失效 status memo
         return jsonify({"ok": True, "out": text[:4000],
                         "conflicts": conflicts})
 
 
 # ---------------------------------------------------------------------------
-# 远端加速（a455）：版本面板内的 SSH 配置 / 探测 / 一键部署公钥
+# 远端加速：版本面板内的 SSH 配置 / 探测 / 一键部署公钥
 # ---------------------------------------------------------------------------
 
 @vcs_bp.route("/api/vcs/remote/probe", methods=["POST"])
@@ -1283,18 +1270,16 @@ def vcs_remote_probe():
     vcs, wc, err, _tool_ok = _guard(root)
     if err:
         return err
-    # a460（复审 a455）：配置/提示统一按 **wc（仓库根）** 归键。执行侧
-    # _run 的 cwd 恒为 wc、_remote_ctx 落点也是 wc——面板以子目录打开时
-    # （root≠wc）按 root 存的配置永远匹配不上：SSH 静默失效、芯片谎报
-    # 「建议启用」、_set_remote_err 落 root 键而 status/changes 按 wc 查
-    # （B-F07），回退提示也丢——B-F02 的回退窗口对子目录入口重新漏风。
+    # 配置/提示统一按 **wc（仓库根）** 归键：执行侧 _run 的 cwd 恒为 wc、
+    # _remote_ctx 落点也是 wc——面板以子目录打开时（root≠wc）按 root 存的
+    # 配置永远匹配不上：SSH 静默失效、芯片谎报「建议启用」、回退提示也丢。
     probe = vcs_remote.probe_scope(wc)
     entry = vcs_remote.get_for_root(wc)
     profiles = vcs_remote.list_profiles()
-    # a455：连接档案全局复用——换工程时不用重填主机/口令；这里顺带给出
-    # 按共享根推导出的远端路径，用户确认一下就能保存。
+    # 连接档案全局复用——换工程时不用重填主机/口令；这里顺带给出按共享根
+    # 推导出的远端路径，用户确认一下就能保存。
     _basis = entry or (profiles[0] if profiles else {})
-    # a455：档案没设共享根时，连上去自动探测一次（结果只用于本次提示）
+    # 档案没设共享根时，连上去自动探测一次（结果只用于本次提示）
     _share = (_basis or {}).get("share_root") or ""
     if _basis and not _share:
         _prof = vcs_remote.get_profile(_basis.get("profile_id")
@@ -1346,14 +1331,14 @@ def vcs_remote_save():
         pid = int(pid) if pid not in (None, "") else None
     except (TypeError, ValueError):
         return jsonify({"ok": False, "err": "profile_id 必须是数字"}), 400
-    # 三路审计 B-F18：enabled 字符串形态严格布尔化——"false" 经 bool() 是
-    # True，API 直调会造出「名义启用实为关」的映射。
+    # enabled 字符串形态严格布尔化——"false" 经 bool() 是 True，API 直调会
+    # 造出「名义启用实为关」的映射。
     _en = data.get("enabled", True)
     if isinstance(_en, str):
         _en = _en.strip().lower() not in ("false", "0", "off", "no", "")
     try:
-        # a460：按 wc（仓库根）归键（见 probe 端点同款注释）——执行侧匹配
-        # 的是 wc，按请求 root 存在子目录场景下永不命中
+        # 按 wc（仓库根）归键（见 probe 端点同款注释）——执行侧匹配的是 wc，
+        # 按请求 root 存在子目录场景下永不命中
         entry = vcs_remote.upsert(
             local_root=_wc,
             host=data.get("host") or None,
@@ -1432,8 +1417,8 @@ def vcs_remote_test():
     _vcs, wc, err, _t = _guard(root)
     if err:
         return err
-    # a460：按 wc 归键（probe 端点同款注释）——root 为子目录时按 root 查
-    # 永远「没有保存配置」，且失败 hint 落错键、status 按 wc 查不到
+    # 按 wc 归键（probe 端点同款注释）——root 为子目录时按 root 查永远
+    # 「没有保存配置」，且失败 hint 落错键、status 按 wc 查不到
     entry = vcs_remote.get_for_root(wc) or vcs_remote.get_for_root(root)
     if not entry:
         return jsonify({"ok": False, "err": "该工程还没有保存 SSH 配置"}), 400
@@ -1457,7 +1442,7 @@ def vcs_remote_deploy_key():
     _vcs, _wc, err, _t = _guard(root)
     if err:
         return err
-    # a460：按 wc 归键（probe 端点同款注释）
+    # 按 wc 归键（probe 端点同款注释）
     entry = vcs_remote.get_for_root(_wc) or vcs_remote.get_for_root(root)
     if not entry:
         return jsonify({"ok": False, "err": "请先保存 SSH 配置"}), 400
@@ -1474,8 +1459,8 @@ def vcs_remote_delete():
     from . import remote as vcs_remote
     data = request.get_json(force=True, silent=True) or {}
     root = str(data.get("root") or "").strip()
-    # a460：按 wc 归键（probe 端点同款注释）；root 一并删，清掉旧版本
-    # 按请求根存的影子条目
+    # 按 wc 归键（probe 端点同款注释）；root 一并删，清掉按请求根存的
+    # 影子条目
     _vcs, _wc, err, _t = _guard(root)
     if err:
         return err
@@ -1489,7 +1474,7 @@ def vcs_remote_delete():
 
 
 # ---------------------------------------------------------------------------
-# a650：分支 / 标签 / stash / 撤销 / 推送 / 图形历史（全功能一期）
+# 分支 / 标签 / stash / 撤销 / 推送 / 图形历史
 #
 # 设计边界（与既有口径一致）：
 #   · 切换分支前必须「干净工作区」——有未提交改动时返回 409 并给出三条
@@ -1502,18 +1487,17 @@ def vcs_remote_delete():
 # ---------------------------------------------------------------------------
 
 _SNAP_DIR_NAME = "vcs_discard_snapshots"
-# a650 审计 P2-6：快照是丢弃操作唯一的恢复手段。单个目录树可能很大
-# （编译产物），但为不可逆操作留底优先，这里给一个宽松上限并如实回报截断。
+# 快照是丢弃操作唯一的恢复手段。单个目录树可能很大（编译产物），但为
+# 不可逆操作留底优先，这里给一个宽松上限并如实回报截断。
 _SNAP_MAX_BYTES = 512 * 1024 * 1024
 
 
 def _git_ref_ok(name):
     """分支/标签名校验（对齐 git check-ref-format）。
 
-    a650 审计 P1-1：原版只拒 "-" 开头，放行 "+" 开头——`git push origin +main`
-    里的 `+` 是**强制推送 refspec 前缀**，一个叫 `+main` 的分支会让推送静默
-    变成强推、覆盖远端他人提交。一并补齐 git 实际拒收的名字（`@{`、`@`、
-    首尾 "."、".lock" 结尾），免得这些名字走到 git 才报 500。
+    "+" 开头必须拒：refspec 里前导 `+` 是强制推送前缀，叫 `+main` 的分支
+    会让推送静默变强推、覆盖远端他人提交。`@{`、`@`、首尾 "."、".lock"
+    结尾等 git 实际拒收的名字也一并拦下，免得走到 git 才报 500。
     """
     if not name or len(name) > 200:
         return False
@@ -1538,10 +1522,9 @@ def _truthy(v):
 def _snap_discard(wc, rels):
     """丢弃改动前把当前内容快照到数据目录。
 
-    a650 审计修复：
-      · P2-4 目录名带 pid + uuid，同一秒内两次丢弃不再互相覆盖
-      · P2-6 失败不再静默——返回 (路径, 失败原因) 由调用方如实回报；
-        目录/符号链接目标同样留底（目录递归复制，链接只存目标字符串）
+    目录名带时间戳 + 仓库指纹 + uuid，同一秒内两次丢弃不互相覆盖；失败不
+    静默——返回 (路径, 失败原因) 由调用方如实回报。目录/符号链接目标同样
+    留底（目录递归复制，链接只存目标字符串）。
     返回 (snap_dir, err)；snap_dir 为空串表示没有可快照的内容。
     """
     import datetime as _dt
@@ -1595,9 +1578,9 @@ def _snap_discard(wc, rels):
 def _git_current_branch(wc):
     """当前分支名；detached HEAD 时返回空串（UI 显示「游离 HEAD」）。
 
-    a650 审计 P3：空仓库（尚无 commit）时 rev-parse rc=128 且 stdout 仍是
-    "HEAD"——原实现返回空串 = 误报「游离 HEAD」。用 symbolic-ref 区分：
-    它能拿到未出生分支名（git ≥2.0 的输出是 refs/heads/master），失败才是真游离。
+    空仓库（尚无 commit）不能只看 rev-parse：它失败且 stdout 仍是 "HEAD"，
+    会把未出生分支误报成「游离 HEAD」。用 symbolic-ref 先取——它能拿到
+    未出生分支名，失败才是真游离。
     """
     rc, out, _e = _run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], wc, 10)
     if rc == 0:
@@ -1668,8 +1651,8 @@ def vcs_branches():
                 remote.append(item)
         return None
 
-    # a650 审计 P3：本地/远程分开取，互不连坐——远程取失败不该把已拿到的
-    # 本地分支整体丢掉。任一失败时降级返回已取到的部分并附 warn。
+    # 本地/远程分开取，互不连坐——远程取失败不该把已拿到的本地分支整体
+    # 丢掉。任一失败时降级返回已取到的部分并附 warn。
     warns = []
     for ns, is_local in (("refs/heads", True), ("refs/remotes", False)):
         e2 = _refs(ns, is_local)
@@ -1741,9 +1724,9 @@ def vcs_branch_switch():
                 "err": "工作区有 %d 个未提交改动，切换分支可能冲突或丢失。"
                        "请先提交或 stash；确认要让 git 自行处理时带 "
                        "dirty=ignore 重试。" % len(files)}), 409
-        # a650 审计 P1-2：老 git（< 2.23）回退**只能**用 `checkout <名称>`。
-        # 旧代码回退成 `git checkout -- <名称>`——`--` 之后是 pathspec 语义，
-        # 会把同名文件的工作区改动还原掉，分支根本没切，还报成功。
+        # 老 git（< 2.23）没有 switch，回退只能用 `checkout <名称>`——
+        # 不能写成 `git checkout -- <名称>`（`--` 之后是 pathspec 语义，
+        # 会把同名文件的工作区改动还原掉，分支根本没切还报成功）。
         rc, out, e = _run(["git", "switch", "--", name], wc, VCS_TIMEOUT_RW)
         if rc != 0:
             low = (e or "") + (out or "")
@@ -1819,8 +1802,8 @@ def vcs_stash():
                 return jsonify({"ok": False, "err": "index 非法"}), 400
             if idx < 0 or idx > 200:
                 return jsonify({"ok": False, "err": "index 越界"}), 400
-            # a650 审计 P3：index 越界是用户输入错误，不是服务器故障——
-            # 先确认该 stash 存在，不存在回 400。
+            # index 越界是用户输入错误，不是服务器故障——先确认该 stash
+            # 存在，不存在回 400。
             rc0, out0, _e0 = _run(["git", "stash", "list", "--format=%gd"],
                                   wc, VCS_TIMEOUT_RO)
             if rc0 == 0:
@@ -1858,9 +1841,8 @@ def vcs_unstage():
         if rc != 0 and ("not a git command" in (e or "")
                         or "unknown subcommand" in (e or "")):
             # 只在「老 git 不认识 restore」时回退；其它失败原样上报。
-            # a650 审计 P3：旧实现的回退判据是「rc != 0」——勾选未跟踪文件
-            # 时 restore 报 pathspec 不符，reset 却 rc=0 什么都没做，于是
-            # 接口谎报成功。
+            # 回退判据不能是「rc != 0」：勾选未跟踪文件时 restore 报
+            # pathspec 不符，reset 却 rc=0 什么都没做，接口会谎报成功。
             rc, out, e = _run(["git", "reset", "HEAD", "--"] + paths,
                               wc, VCS_TIMEOUT_RW)
         if rc != 0:
@@ -1875,9 +1857,9 @@ def vcs_discard():
     """丢弃工作区改动（**不可逆**）。body: {root, paths[], confirm:true}
 
     必须 confirm=true；执行前把当前内容快照到数据目录并在响应里回报路径。
-    语义 = 「回到 HEAD 状态」：工作区 + 暂存区一起还原（a650 审计 P2-1——
-    旧实现只 checkout 工作区，已 add 的内容原样留在 index 里，下一次提交
-    照样带出去，可前端却说「已丢弃」）。
+    语义 = 「回到 HEAD 状态」：工作区 + 暂存区一起还原——只 checkout 工作区
+    的话，已 add 的内容留在 index 里，下一次提交照样带出去，前端却说
+    「已丢弃」。
     """
     data = request.get_json(force=True, silent=True) or {}
     vcs, wc, err, _tool_ok = _guard(data.get("root"), need_tool=True)
@@ -1893,8 +1875,8 @@ def vcs_discard():
 
     removed, failed = [], []
     with _root_lock(wc):
-        # 快照必须在锁内（P2-5）：否则可能读到别的写操作中途的状态，
-        # 留底内容不等于实际被丢弃的内容。
+        # 快照必须在锁内：否则可能读到别的写操作中途的状态，留底内容不等于
+        # 实际被丢弃的内容。
         snap, snap_err = _snap_discard(wc, paths)
         if vcs == "git":
             rc, out, _e = _run(["git", "-c", "core.quotepath=false", "ls-files",
@@ -1913,8 +1895,8 @@ def vcs_discard():
                         failed.append("%s（%s）" % (p, e))
                         paths.remove(p)
                         continue
-                # 未纳管**目录**（P2-2）：ls-files 只列目录内文件，目录名
-                # 本身不在集合里。要求目录下全部文件都未纳管才整体删除。
+                # 未纳管的**目录**：ls-files 只列目录内文件，目录名本身不在
+                # 集合里。要求目录下全部文件都未纳管才整体删除。
                 pre = p + "/"
                 kids = [x for x in untracked if x.startswith(pre)]
                 if not kids:
@@ -1942,8 +1924,8 @@ def vcs_discard():
                 if rc != 0:
                     failed.append((e or out or "git 还原失败").strip()[:1000])
         else:
-            # P2-3：`svn status -q` 会隐藏 unversioned（? 项），拿它判
-            # 未纳管恒为空集——旧实现因此对 svn 的未纳管文件静默什么都没做。
+            # `svn status -q` 会隐藏 unversioned（? 项），拿它判未纳管恒为
+            # 空集——svn 的未纳管文件会被静默跳过，必须用完整 status。
             rc, out, _e = _run(["svn", "status"] + [
                 os.path.join(wc, *p.split("/")) for p in paths],
                 wc, VCS_TIMEOUT_RO)
@@ -2022,9 +2004,9 @@ def vcs_tags():
         if act == "create":
             msg = str(data.get("message") or "").strip()
             rev = str(data.get("rev") or "").strip()
-            # a650 审计 P3：tag 的 rev 位置只接受明确的提交/标签引用——
-            # `@{1}` 这类 reflog 写法 _git_ref_ok 放行但语义是「上次 checkout
-            # 的提交」，会把标签打歪。
+            # tag 的 rev 位置只接受明确的提交/标签引用：`@{1}` 这类 reflog
+            # 写法 _git_ref_ok 放行但语义是「上次 checkout 的提交」，会把
+            # 标签打歪。
             if rev and (not _git_ref_ok(rev) or "@{" in rev):
                 return jsonify({"ok": False, "err": "修订引用非法"}), 400
             if msg:
@@ -2061,9 +2043,9 @@ def vcs_push():
     argv = ["git", "push"]
     if data.get("set_upstream"):
         argv.append("-u")
-    # a650 审计 P1-1：分支名直接当 refspec 时，以 "+" 开头会被 git 解析成
-    # 「强制推送」。写成完整 ref → ref 的 refspec，`+` 只可能出现在名字中间，
-    # 语义固定；推不上（非快进）由 git 报错，绝不静默强推。
+    # 分支名直接当 refspec 时，以 "+" 开头会被 git 解析成「强制推送」。
+    # 写成完整 ref → ref 的 refspec，`+` 只可能出现在名字中间，语义固定；
+    # 推不上（非快进）由 git 报错，绝不静默强推。
     argv += [remote, "%s:%s" % (_branch_ref(branch), _branch_ref(branch))]
     with _root_lock(wc):
         rc, out, e = _run(argv, wc, VCS_TIMEOUT_NET)

@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
-"""外部依赖的唯一清单（2026-12-05 用户令「一定要尽可能小白」）。
+"""外部依赖的唯一清单（用户令「一定要尽可能小白」）。
 
 这个工具用到的每一样外部东西都在 ITEMS 里登记一次：是什么、怎么来、放在哪、
 多大、怎么验证完整。别处（探测清单、在线安装、离线包、打包前备齐、状态中心）
-一律从这里派生，不许再各写一份版本号和地址——此前 Node 的版本号散在四处，改一处
-漏三处。
+一律从这里派生，不许再各写一份版本号和地址——版本号散多处的话改一处漏三处。
 
-口径（用户令 2026-12-05）：
+口径（用户令）：
   - 所有资源**首启自动装**，用户不用点任何东西（source=download 与随包的项）。
   - 安装包里**只自带 Node.js / npm**（source=bundled，进 _internal\\runtime\\）；
     文档运行时（docenv）另有自己的随包通道，不在这张表的下载规格里。
@@ -66,7 +65,7 @@ ITEMS = (
         "path_front": (".",), "path_back": (),
         # 官方平台包 @anthropic-ai/claude-code-win32-x64：一个自带运行时的 claude.exe，
         # 不依赖 npm / Node。校验值取自官方 registry 元数据的 dist.integrity（sha512），
-        # 与国内各镜像逐字节一致（2026-12-05 实测）
+        # 与国内各镜像逐字节一致（实测）
         "version": "2.1.337",
         "file": "claude-code-win32-x64-2.1.337.tgz",
         "size": 172577163,
@@ -236,7 +235,7 @@ OFFICIAL_ROOT = {
     "libreoffice": "https://download.documentfoundation.org/libreoffice",
 }
 
-# 每个下载项「已知国内可达」的通道（2026-12-05 逐个实测：对真实包文件发 Range 请求
+# 每个下载项「已知国内可达」的通道（逐个实测过：对真实包文件发 Range 请求
 # 拿到 206 且总长与 size 一致）。守卫要求每个下载项至少登记一个；镜像表（mirrors.py）
 # 里对应的通道根必须在这个清单里。GitHub 官方直连在这台机器上时通时断（实测被重置），
 # 所以 github_rel 的项靠加速站兜底——加速站随时间变，登记的是「通道」不是具体域名
@@ -245,7 +244,7 @@ MIRROR_OK = {
     "git": ("npmmirror", "huawei"),
     "claude": ("npmmirror", "tencent", "huawei"),
     "codegraph": ("npmmirror", "tencent", "huawei"),
-    # 这两个官方只发在 GitHub 上，国内各家镜像站都没有（2026-12-05 逐个试过腾讯云 /
+    # 这两个官方只发在 GitHub 上，国内各家镜像站都没有（逐个试过腾讯云 /
     # 华为云 / 阿里云 / npmmirror / 南京大学 / 上交 / 浙大——华为云返回的是 200 的空页面，
     # 不是包）。能用的只有 GitHub 加速站，靠登记的 sha256 把关
     "pandoc": ("ghproxy",),

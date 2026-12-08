@@ -45,8 +45,8 @@ def api_connect():
         host = (data.get("host") or "").strip()
         port = data.get("port") or 22
         username = (data.get("username") or "").strip()
-        # a610：本次连接的取消令牌（前端生成，取消接口按它打标记）。
-        # 老客户端不传 = 空串 = 永不取消，行为与 a606 之前一致。
+        # 本次连接的取消令牌（前端生成，取消接口按它打标记）。
+        # 老客户端不传 = 空串 = 永不取消。
         _ctok = (data.get("conn_token") or "").strip()
         password = data.get("password")
         key_path = (data.get("key_path") or "").strip() or None
@@ -59,9 +59,9 @@ def api_connect():
             pass
         if _get_paramiko() is None:
             return jsonify({"ok": False, "err": "paramiko 未安装，无法 SSH 连接"}), 500
-        _ssh_disc_patch()   # v3.5.5：装 disconnect 截获 patch（幂等）
+        _ssh_disc_patch()   # 装 disconnect 截获 patch（幂等）
         port_id = f"ssh:{host}:{port}"
-        # v3.5.315（同事需求「ssh 我想双开，有的时候想看两个界面」）：SSH 允许
+        # 同事需求「ssh 我想双开，有的时候想看两个界面」：SSH 允许
         # 同主机多开——每个连接是独立 paramiko channel=独立 shell 界面；同目标
         # 已连接/连接中时自动追加实例序号（ssh:host:port#2/#3…），首连保持无
         # 后缀（向后兼容：旧记录/快捷重开的 port_id 不变）。串口不适用（物理
@@ -104,7 +104,7 @@ def api_connect():
                     )
                     import socket
                     if isinstance(e, AuthenticationException):
-                        # v3.5.5（用户实锤「实际是 Max connections 误报密码错」）：
+                        # 用户实锤「实际是 Max connections 误报密码错」：
                         # paramiko 固定文案 "Authentication failed: transport shut
                         # down or saw EOF" = 服务端在认证阶段主动 disconnect
                         # （连接数达上限/主机拒绝等），并非密码错——真密码错的
@@ -136,9 +136,9 @@ def api_connect():
                 except Exception:
                     pass
                 return jsonify({"ok": False, "err": msg}), 500
-            # a267：close 移出 _ports_lock（同串口分支）
-            # a610：取消检查与注册放在**同一个 _ports_lock 临界区**里。
-            # a607 的实现把 `_was_cancelled` 放在锁外，与 `_ports[pid]=p`
+            # close 移出 _ports_lock（同串口分支）。
+            # 取消检查与注册放在**同一个 _ports_lock 临界区**里：放锁外的话，
+            # `_was_cancelled` 与 `_ports[pid]=p`
             # 之间有一个竞态窗口（审计实测复现：取消恰好落在窗口内时，
             # 前端已放弃的会话照样被 put 进 _ports，永久泄漏）。同锁内
             # 「检查→决定→落地」消除窗口。
@@ -151,7 +151,7 @@ def api_connect():
                     _dup = p
                 else:
                     _ports[port_id] = p
-                    # a617：同锁登记 token→port_id。cancel 路由据此可以在
+                    # 同锁登记 token→port_id。cancel 路由据此可以在
                     # 「本线程 finally 擦标记之前」直接把会话摘掉关闭。
                     _bind_token_port(_ctok, port_id)
             if _cancelled_now:
@@ -163,10 +163,10 @@ def api_connect():
                 except Exception: pass
                 return jsonify({"ok": False, "err": f"{port_id} 已连接"}), 400
         finally:
-            # a610：无论成败/是否取消，本次令牌一律作废。a607 只在成功且
+            # 无论成败/是否取消，本次令牌一律作废（只在成功时作废的话，
             # 命中取消时清理，导致「取消 + 连接失败」留下永久标记，
             # 下次同目标连接被 499 误杀（审计实测：连点两次都返回 499）。
-            # a617：映射同刻解除——但取消方可能在 _cancelled_tokens 擦除后
+            # 映射同刻解除——但取消方可能在 _cancelled_tokens 擦除后
             # 才走到 _token_ports 查询，所以它自己会再查一次 _ports。
             _clear_cancelled(_ctok)
             _unbind_token_port(_ctok)
@@ -216,7 +216,7 @@ def api_connect():
         return jsonify({"ok": True, "port_id": port_id, "kind": "telnet",
                         "msg": f"已连接 {host}:{port}"})
     elif kind == "shell":
-        # a581（用户需求）：本地终端——起来就是可敲命令的 shell 窗口。
+        # 本地终端（用户需求）：起来就是可敲命令的 shell 窗口。
         # 引擎见 src/term/shell_conn.py（ConPTY，与 ClaudeConnection 同源）。
         from src.term.shell_conn import ShellConnection, SHELLS, validate_cwd
         shell = (data.get("shell") or "cmd").strip().lower()
@@ -225,7 +225,7 @@ def api_connect():
             return jsonify({"ok": False,
                             "err": "不支持的 shell：%s" % shell}), 400
         cwd = (data.get("cwd") or "").strip()
-        # a588：绝对路径 + 存在性，与 ShellConnection 共用同一判据（原来只查
+        # 绝对路径 + 存在性，与 ShellConnection 共用同一判据（只查
         # isdir，相对路径会按 Flask 进程 cwd 解析——用户以为指定了目录）
         _cwd_err = validate_cwd(cwd)
         if _cwd_err:
@@ -263,7 +263,7 @@ def api_connect():
                         "shell": shell, "cwd": p.cwd,
                         "msg": "已打开终端（%s）" % p.shell_name})
     # 这里原有 kind == "claude" 分支：起一个 ConPTY 跑真实 claude CLI 的终端连接
-    # （ClaudeConnection，含 resume / agents TUI / 亮色主题注入）。2026-12-01 用户令，
+    # （ClaudeConnection，含 resume / agents TUI / 亮色主题注入）。用户令，
     # CLI 终端那种打开方式整个退役，分支一并去掉。harness 走的是 worker 的会话
     # 进程，不经 /api/connect；claude_conn 里它还依赖的查找可执行文件与信任工作区
     # 都还在。
@@ -291,7 +291,7 @@ def api_connect():
                     try: p.close()
                     except Exception: pass
                 return jsonify({"ok": False, "err": str(e)}), 500
-            # a267（用户 devtools 追踪实锤 wait=109s）：p.close() 关劣化 COM 口
+            # p.close() 关劣化 COM 口（devtools 追踪实锤 wait=109s）：
             # 可卡驱动级百秒——绝不能在 _ports_lock 内关（全局 API 全堵）。
             # 先锁内查重，命中则锁外关闭
             _dup = None
@@ -315,15 +315,15 @@ def api_connect():
 
 @term_bp.route("/api/connect/cancel", methods=["POST"])
 def api_connect_cancel():
-    """取消正在进行的连接（a607 倒计时里的「取消」按钮）。
+    """取消正在进行的连接（连接倒计时里的「取消」按钮）。
 
     前端 abort 只放弃等待，后端建连仍在跑（同步 Flask 视图感知不到断开）。
     这里按 **conn_token** 打取消标记；连接建好后自查，命中就立刻关闭——
     否则设备上会残留一条没人用的会话，占着 dropbear 的 Max connections。
 
-    a610 修订：只认 token，**不再**按 port_id 遍历关闭已建立的会话。
-    原实现会连用户正在用的旧实例（base / base#2 …）一起杀掉，双开场景下
-    等于「取消新连接 = 杀掉正在干活的终端」。已建立的会话由前端在拿到
+    只认 token，**不**按 port_id 遍历关闭已建立的会话：那样会连用户正在
+    用的旧实例（base / base#2 …）一起杀掉，双开场景下等于「取消新连接 =
+    杀掉正在干活的终端」。已建立的会话由前端在拿到
     port_id 后自行决定要不要断，或用户点终端上的 ✕。
     """
     data = request.get_json(silent=True) or {}
@@ -331,7 +331,7 @@ def api_connect_cancel():
     if not token:
         return jsonify({"ok": False, "err": "need conn_token"}), 400
     _mark_cancelled(token)
-    # a617（疯狗审计 v3 重炮三）：迟到取消的兜底。a610 里 cancel 只打标记、
+    # 迟到取消的兜底：cancel 只打标记、
     # 指望连接线程自查；但若取消恰好落在「锁内检查」之后、「finally 擦
     # 标记」之前，标记被写入又被连接线程自己擦掉，会话照常存活（设备上
     # 留一条没人用的会话）。这里按 token→port_id 映射直接摘掉并关闭，
@@ -366,7 +366,7 @@ def api_reload_disconnect():
     滞留后端进程占口（CDP 强刷实测 COM10 被自身后端占用）。前端在
     pagehide 用 sendBeacon 打到这里，全部连接即刻回收。
 
-    a624：原先只对调试模式开放（正式版无刷新能力）；现在调试能力常开，
+    调试能力常开（原先只对调试模式开放），
     日志窗的「强制刷新」按钮会真的重载页面，因此对本机请求一律放行
     （仍受全站 Origin/Host 校验保护）。"""
     close_all_ports()
@@ -552,7 +552,7 @@ def stream():
     q = p.add_client()
     def gen():
         try:
-            # 建连握手帧用**普通 data 消息**（2026-11-27）：前端只挂
+            # 建连握手帧用**普通 data 消息**：前端只挂
             # `EventSource.onmessage`，枚举名事件 `event: hello` 收不到。
             # 消费方用 `type=="hello"` 识别并丢弃。
             yield "data: %s\n\n" % json.dumps({"type": "hello"}, ensure_ascii=False)
@@ -570,7 +570,7 @@ def stream():
 
 
 def _q_int(key, default=0, lo=None, hi=None):
-    """query 整数安全转换（a238 P3：原裸 int() 对非数字参数抛 ValueError →
+    """query 整数安全转换（裸 int() 对非数字参数抛 ValueError →
     Flask HTML 500）。非法值回落 default，再按 lo/hi 钳制。"""
     try:
         v = int(request.args.get(key, default))
@@ -590,7 +590,7 @@ def cmd_lib_get():
 def cmd_lib_save():
     """保存整个命令库（前端全量覆盖）。body: {lib: [{name, cmd}]}
 
-    a645：这是**全量覆盖**语义，一个空的/残缺的 lib 就能把用户手写的命令库
+    这是**全量覆盖**语义，一个空的/残缺的 lib 就能把用户手写的命令库
     洗掉（用户实锤：库变成一条 `{"name":"a","cmd":"echo 1"}`，全盘无副本）。
     加两道护栏：
       1. 清空需显式确认——原库非空而提交为空，且没带 allow_empty，直接拒绝
@@ -620,7 +620,7 @@ def cmd_lib_save():
             "err": "拒绝大幅删减命令库（原有 %d 条，提交后仅 %d 条）。"
                    "如确需删减，请带 allow_shrink=true 重试。"
                    % (len(old), len(clean))}), 409
-    # a617：保存失败必须如实回给前端（原来无论成败都 ok:true，用户的命令库
+    # 保存失败必须如实回给前端（无论成败都 ok:true 的话，用户的命令库
     # 改动会无声消失）。
     if not _save_cmd_lib(clean):
         return jsonify({"ok": False, "err": "命令库写入失败（磁盘/权限问题），"
@@ -641,8 +641,8 @@ def close_all_ports():
 # 表现为「点其他快捷打开整个 UI 卡死」（铁律①流畅性事故）。
 _connecting_locks = {}          # port_id -> Lock（连接期间占位）
 _connecting_locks_guard = threading.Lock()
-# a610（a607 审计修订）：连接中取消。
-# 原实现按 port_id 打裸标记，审计实测出三个 P0/P1 缺陷：
+# 连接中取消。
+# 按 port_id 打裸标记实测出三个 P0/P1 缺陷：
 #   ① 标记只在成功路径清除，任何「取消 + 连接失败」都会留下永久标记，
 #      下一次同目标连接被 499 误杀（用户明明没取消）；
 #   ② cancel 路由遍历 _ports 关闭同前缀会话，双开时会把用户正在用的
@@ -653,12 +653,10 @@ _connecting_locks_guard = threading.Lock()
 # 连接结束（无论成败/是否取消）在 finally 里无条件清除本次 token。
 # 这样天然没有「旧标记杀新连接」「误杀其它实例」的可能。
 _cancelled_tokens = set()
-# a617（疯狗审计 v3 重炮三）：token → 已注册的 port_id。
-# a610 仍有「迟到取消被自己擦掉」的窗口：取消恰好落在
+# token → 已注册的 port_id。仍有「迟到取消被自己擦掉」的窗口：取消恰好落在
 # 「锁内检查标记（未命中）→ 注册 _ports[pid]=p」之后、finally 的
 # _clear_cancelled 之前时，标记被写入又被连接线程无条件擦除，会话照常
 # 存活，前端早已 abort——设备上留一条没人用的会话占着 dropbear 名额
-# （与 a607 同一个 P0 物种，窗口只是变窄）。
 # 修法：注册会话时同锁登记 token→port_id；cancel 路由打标记后再按映射
 # 直接把已注册的会话摘掉并关闭。这样即使标记随后被擦，连接已经没了。
 _cancel_guard = threading.Lock()
@@ -735,7 +733,7 @@ def _patched_append(self, raw_line, local_echo=False):
     # **先执行原逻辑**（写日志文件/缓冲、行数统计——日志落盘与搜索全依赖它）。
     # （这里原有 claude 连接的 TUI 碎片行过滤 `_claude_sense_ok`：kind='claude' 的
     #   连接已随 CLI 终端退役整体删除，该分支永远不执行，函数一并清掉——
-    #   2026-12-01 对抗审计 P2。删它时误删过下面这行 _orig_append 调用，
+    #   删它时误删过下面这行 _orig_append 调用，
     #   全量测试 test_log_flush 四个用例当场变红——删除死代码别连带原逻辑。）
     _orig_append(self, raw_line, local_echo)
     ts_ms = int(time.time() * 1000)
@@ -743,7 +741,7 @@ def _patched_append(self, raw_line, local_echo=False):
     _broadcast_to_ai({"ts": ts_ms, "text": clean, "port": self.port_id, "tag": classify_line(clean)})
 BaseConnection.append_line = _patched_append
 
-# v3.5.5：paramiko 服务端 disconnect 抓手——Transport 收到 MSG_DISCONNECT
+# paramiko 服务端 disconnect 抓手——Transport 收到 MSG_DISCONNECT
 # 时只写日志不存异常对象（且 paramiko.transport 日志级别默认 INFO 不外达），
 # 认证异常分类需要它还原服务端真实拒绝原因（Max connections limit 等）。
 # monkeypatch _parse_disconnect 截获 (code, desc) 存模块级 deque（最近 8 条，
@@ -791,7 +789,7 @@ def api_status():
                 "kind": getattr(p, "kind", "serial"),
                 "host": getattr(p, "host", None), "username": getattr(p, "username", None),
             }
-    # P4（2026-11-22）：旧窗体形态的密码库管理面已删除——密码存储/填充在
+    # 旧窗体形态的密码库管理面已删除——密码存储/填充在
     # Electron 主进程（safeStorage），后端不再下发 pw_token。字段保留空串
     # 仅为旧页面缓存兼容（旧分支会得到空 token → 密码路由 403，不影响主 UI）。
     return jsonify({"ports": info, "log_dir": _st.LOG_DIR, "pw_token": ""})

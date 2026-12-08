@@ -35,7 +35,7 @@ exe 分发（其他用户无需装 Python；exe 内置 MCP server，--mcp 即 st
 """
 import os
 import sys
-# v2.3.4 版本单一源：所有用户可见版本串从 src/core/version.py 取（用户定调
+# 版本单一源：所有用户可见版本串从 src/core/version.py 取（用户定调
 # 「全部指向一个软件版本」）。独立跑本文件（python src/harness/mcp_server.py）时
 # sys.path[0]=src/ 找不到包——先补项目根再 import，双失败兜底 "2.3"
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -49,18 +49,18 @@ import json
 import time
 import urllib.request
 class DevtoolsError(Exception):
-    """占位异常类（a706 评审 P3）：MCP 进程**不碰 CDP**（2026-11-26 用户令，
-    全部 CDP 只走 ai_browser），`_call` 也从不抛这个类型。原来这里 `from
-    src.devtools_cdp import DevtoolsError` 会把整个 CDP 模块（连同它的调用方
-    白名单校验）拖进 MCP 进程，只为接住一个不可达的分支。"""
+    """占位异常类：MCP 进程**不碰 CDP**（用户令，
+    全部 CDP 只走 ai_browser），`_call` 也从不抛这个类型。直接 import
+    src.devtools_cdp 的异常类会把整个 CDP 模块（连同它的调用方
+    白名单校验）拖进 MCP 进程，只为接住一个不可达的分支——本地定义占位。"""
     pass
 import urllib.error
 import urllib.parse
 import subprocess
 
-# ---- 服务发现（endpoint.json，工具启动时写入；serial_cli.py 已删） ----
+# ---- 服务发现（endpoint.json，工具启动时写入） ----
 from src import app_state as _st
-# 2026-11-23 退役改造：锚点=%APPDATA%\frontend-console-shell\backend
+# 锚点=%APPDATA%\frontend-console-shell\backend
 #（app_state._anchor_dir），endpoint 服务发现与 config 同家
 ENDPOINT_FILE = os.path.join(_st.HOME_DIR, "endpoint.json")
 
@@ -102,7 +102,7 @@ def _alive(url, timeout=1.0):
         return False
 
 
-_launch_cool_until = [0.0]   # a238 P3-6：拉起失败后的冷却截止（模型对失败
+_launch_cool_until = [0.0]   # 拉起失败后的冷却截止（模型对失败
 #                             的典型反应是连续重试——每次 Popen+25s 等待的 churn
 #                             由冷却压制，60s 内直接快速失败）
 
@@ -154,7 +154,7 @@ def _ensure_backend():
 
 
 # ---- HTTP 调用封装 ----
-# v3.4.96：93e 进程级 UA 门禁——裸 urllib 默认 UA 会被后端 403（探活走豁免的
+# 进程级 UA 门禁——裸 urllib 默认 UA 会被后端 403（探活走豁免的
 # /api/status 能通、真调用全炸）。统一带自家标记（字面量与 server.
 # _WEBVIEW_UA_MARK 对齐，勿 import server——MCP server 必须轻载快起）
 _SELF_UA = {"User-Agent": "SerialConsoleProWebView/1"}
@@ -549,14 +549,12 @@ def tool_tftp_set_dir(url, root_dir):
 # ---- MCP stdio 协议 ----
 # 用最小化 JSON-RPC 实现，避免依赖 mcp SDK（纯标准库即可被 Claude Code 调用）。
 # MCP 协议: https://spec.modelcontextprotocol.io/
-# ---- DevTools（2026-11-26 用户令：**全部走 AI 浏览器**）----
+# ---- DevTools（用户令：**全部走 AI 浏览器**）----
 # 用户令：「禁用，永远不允许直接操作工具，必须只能使用 AI 浏览器，任何 CDP
 # 操作都必须用浏览器完成。」
 #
-# 历史：v3.5.187 时 devtools_* 是 CDP 直连工具本体；2026-11-24 改成缺省走 AI
-# 浏览器、`target="app"` 才直连工具本体；2026-11-26 用户实锤 AI 拿
-# `target="app"` 执行 location.reload() 重载了用户的工具窗口——那不是诊断，
-# 是操作本体。**target="app" 至此整个删除**，本进程不再碰 CDP：
+# 本进程不碰 CDP，也没有 app 目标（AI 曾借它执行 location.reload() 重载用户
+# 的工具窗口——那不是诊断，是操作本体）：
 # 工具界面就是一个 http://127.0.0.1:<port>/ 网页，AI 浏览器能打开它。
 # 本文件的 devtools_* 因此只是 browser_* 的同义词（保留名字不破坏既有脚本）。
 
@@ -564,11 +562,11 @@ def tool_tftp_set_dir(url, root_dir):
 def _dt_wrap(fn):
     """统一错误包装：DevtoolsError 族 → 中文三段式文案（类别/详情/建议）。
 
-    **HTTPError 必须单独放行**（a706 评审 B5）：文档工具走 Flask 后端，
+    **HTTPError 必须单独放行**：文档工具走 Flask 后端，
     4xx/5xx 的中文文案（「文件不存在」「无法识别位置」「面板没有响应」）在
-    响应体的 `err` 字段里。原来 `except Exception` 先把它截住，返回
-    「失败：未知错误 HTTPError()」——AI 一个字都看不到。主循环那边
-    （:1571 附近）对 HTTPError 有自己的处理，这里保持一致。
+    响应体的 `err` 字段里。被 `except Exception` 先截住的话 AI 只能看到
+    「失败：未知错误 HTTPError()」。主循环那边对 HTTPError 有自己的处理，
+    这里保持一致。
     """
     def wrap(url, args):
         try:
@@ -578,7 +576,7 @@ def _dt_wrap(fn):
         except ValueError as e:
             return "失败：%s" % e      # 参数不合法：文案直接给 AI 看
         except urllib.error.HTTPError as e:
-            # 用主循环同一套提取逻辑（:1494 的 _httperr_msg），保持文案一致
+            # 用主循环同一套提取逻辑（_httperr_msg），保持文案一致
             try:
                 return "失败：%s" % _httperr_msg(e)
             except Exception:
@@ -588,10 +586,10 @@ def _dt_wrap(fn):
     return wrap
 
 
-# ---- AI 浏览器（2026-11-24 用户需求：AI 用 CDP 操作网页时，页面显示在会话
+# ---- AI 浏览器（用户需求：AI 用 CDP 操作网页时，页面显示在会话
 # 右侧分屏，用户看着 AI 操作）。实现在后端 src/harness/ai_browser.py（推前端展开视图、
 # 等壳上报 CDP targetId、发真实鼠标键盘事件）；本进程只转 HTTP 并取回文本。
-# 2026-11-26：这是**唯一**的 CDP 通道，没有 app 目标了。
+# 这是**唯一**的 CDP 通道，没有 app 目标。
 
 
 class _AibrFail(ValueError):
@@ -605,7 +603,7 @@ _AIBR_HTTP_SLACK = 60.0        # HTTP 超时 = 等待上限 + 这么多（下限
 def _clamp_wait(timeout):
     """把调用方给的等待上限（秒）夹到 1–60；没给 / 非数字 / nan 给 None（后端用缺省）。
     AI 把秒当毫秒传（30000）时不能原样往下传：后端自己会夹，但 MCP 这边的
-    HTTP 超时是按它算的，不夹就会等十个小时（对抗复审实锤）。"""
+    HTTP 超时是按它算的，不夹就会等十个小时。"""
     if timeout is None:
         return None
     try:
@@ -620,8 +618,8 @@ def _clamp_wait(timeout):
 def _aibr(url, path, body=None, timeout=None, http_timeout=None):
     """调后端 AI 浏览器端点，取回已格式化的文本；失败抛 _AibrFail，由工具函数
     外面的 @_dt_wrap 统一转成「失败：…」。不能在这里拼好字符串就返回：调用方
-    还会往上加「OK 」「用 Read 查看」之类，失败时就成了「OK 失败：…」
-    （对抗审计实锤）。timeout：透传给后端的等待上限（秒，先夹限）；HTTP 超时
+    还会往上加「OK 」「用 Read 查看」之类，失败时就成了「OK 失败：…」。
+    timeout：透传给后端的等待上限（秒，先夹限）；HTTP 超时
     按它留余量——后端最坏要等操作锁 20s + 视图就绪 12s + 监听接上 3s +
     Page.navigate 15s + 等加载 timeout，所以取 timeout + 60、下限 100。"""
     b = dict(body or {})
@@ -635,9 +633,9 @@ def _aibr(url, path, body=None, timeout=None, http_timeout=None):
     if not j.get("ok"):
         raise _AibrFail(j.get("err") or "后端没有说明原因")
     out = j.get("text") or "OK"
-    # **`note` 不能吞**（2026-11-30 第三轮评审）：后端把离屏检测的「软警告」
+    # **`note` 不能吞**：后端把离屏检测的「软警告」
     # 放在 `note` 里（例如 AI 新建的元素是 display:none，用户看不见但不算
-    # 硬拦），原来这里只取 `text`，警告一条都到不了 AI —— 那条降级等于不拦。
+    # 硬拦），只取 `text` 的话警告一条都到不了 AI —— 那条降级等于不拦。
     note = j.get("note")
     if note:
         out = out + "\n\n【提示】" + str(note)
@@ -709,7 +707,7 @@ def tool_browser_network(url, args):
 
 @_dt_wrap
 def tool_browser_downloads(url, args):
-    # 2026-11-24 用户令：下载不弹保存窗口，文件自动存进下载目录（默认 数据目录\
+    # 用户令：下载不弹保存窗口，文件自动存进下载目录（默认 数据目录\
     # download，用户可在设置里改）。打的是下载中心 src/downloads.py（普通网页
     # 标签页的下载也登记在那里）。wait 可以是 0：不走 _aibr 的 timeout 通道
     #（那条夹限下限是 1 秒，还会把它塞进请求体），直接放进请求体
@@ -727,9 +725,9 @@ def tool_browser_downloads(url, args):
     if not j.get("ok"):
         raise _AibrFail(j.get("err") or "后端没有说明原因")
     out = j.get("text") or "OK"
-    # **`note` 不能吞**（2026-11-30 第三轮评审）：后端把离屏检测的「软警告」
+    # **`note` 不能吞**：后端把离屏检测的「软警告」
     # 放在 `note` 里（例如 AI 新建的元素是 display:none，用户看不见但不算
-    # 硬拦），原来这里只取 `text`，警告一条都到不了 AI —— 那条降级等于不拦。
+    # 硬拦），只取 `text` 的话警告一条都到不了 AI —— 那条降级等于不拦。
     note = j.get("note")
     if note:
         out = out + "\n\n【提示】" + str(note)
@@ -746,12 +744,12 @@ def tool_browser_forward(url, args):
     return _aibr(url, "forward")
 
 
-# ---- 文档工具（2026-11-26 Step 3，用户令「点开胶囊能打开任意文件并对接 AI」）----
+# ---- 文档工具（用户令「点开胶囊能打开任意文件并对接 AI」）----
 #
 # 六个工具打后端 /api/doc/*（src/doc_api.py）。工具进程只转 HTTP、取回已
 # 格式化的文本；等待前端回传与索引缓存都在后端做（src/doc_store.py）。
 #
-# 返回文本的格式由后端拼好（4.2.7：锚点与 label 两个空格、`[more: …]` 续读
+# 返回文本的格式由后端拼好（锚点与 label 两个空格、`[more: …]` 续读
 # 提示）——**不要在这里二次加工**，模型对格式敏感。
 
 class _DocFail(ValueError):
@@ -770,9 +768,9 @@ def _doc(url, path, body, timeout=None):
     if not j.get("ok"):
         raise _DocFail(j.get("err") or "后端没有说明原因")
     out = j.get("text") or "OK"
-    # **`note` 不能吞**（2026-11-30 第三轮评审）：后端把离屏检测的「软警告」
+    # **`note` 不能吞**：后端把离屏检测的「软警告」
     # 放在 `note` 里（例如 AI 新建的元素是 display:none，用户看不见但不算
-    # 硬拦），原来这里只取 `text`，警告一条都到不了 AI —— 那条降级等于不拦。
+    # 硬拦），只取 `text` 的话警告一条都到不了 AI —— 那条降级等于不拦。
     note = j.get("note")
     if note:
         out = out + "\n\n【提示】" + str(note)
@@ -782,9 +780,9 @@ def _doc(url, path, body, timeout=None):
 def _abs_path(p):
     """把相对路径按**本进程的 cwd** 补成绝对路径。
 
-    评审 B5：设计 6.4.2 的前提是「相对路径在每会话一个的 MCP 进程里解析」——
-    那个进程的 cwd 就是会话项目目录。原来原样透传给后端，后端用的是**工具
-    安装目录**的 cwd，安装形态下 AI 传相对路径几乎必错。
+    相对路径必须在**本进程**解析（每会话一个的 MCP 进程，cwd 就是会话项目
+    目录）：原样透传给后端的话，后端用的是**工具安装目录**的 cwd，安装形态
+    下 AI 传相对路径几乎必错。
     """
     p = str(p or "").strip()
     if not p or os.path.isabs(p):
@@ -799,7 +797,7 @@ _MAX_QUOTE_LEN = 500
 
 def _lim(s, n, what):
     """截断并校验字符串参数。超长直接报错而不是静默截断——静默截断会让
-    AI 以为传进去的是完整值（a706 评审 B5：参数限制原来基本没落地）。"""
+    AI 以为传进去的是完整值。"""
     v = str(s or "").strip()
     if len(v) > n:
         raise ValueError("参数 %s 过长（%d 字符，上限 %d）" % (what, len(v), n))
@@ -829,15 +827,14 @@ def tool_show_in_viewer(url, args):
     note = args.get("note")
     if note:
         body["note"] = _lim(note, 500, "note")
-    # `seq` 不在 schema 里——它是内部去重用的可选字段，AI 不该传
-    # （a706 评审 B5 提到它是「schema 没声明的暗道」）。这里**不再转发**：
-    # 传了也没有任何前端逻辑依赖它（B7 已把迟到高亮的判定与 seq 解耦）。
+    # `seq` 不在 schema 里——它是内部去重用的可选字段，AI 不该传，
+    # 这里**不再转发**：没有前端逻辑依赖它（迟到高亮的判定与 seq 解耦）。
     path = args.get("path")
     if path:
         body["path"] = _abs_path(_lim(path, _MAX_PATH_LEN, "path"))
     # 每个 target 的 anchor 可能是「相对路径#锚点」，与 read_document 同一口径
-    # 补全（2026-11-30 评审 P2）：原来只 _lim 不做路径补全，`docs/a.docx#p:3`
-    # 会被后端按工具安装目录解析 → 报文件不存在；read_document 早就补了。
+    # 补全——只 _lim 不做路径补全的话，`docs/a.docx#p:3`
+    # 会被后端按工具安装目录解析 → 报文件不存在。
     # **先补路径再限长**——限长按整串算会把补全后的长绝对路径误判为超长。
     fixed = []
     for t in targets:
@@ -879,8 +876,8 @@ def tool_read_document(url, args):
     anchor = _lim(args.get("anchor"), _MAX_PATH_LEN + _MAX_ANCHOR_LEN + 1, "anchor")
     if not anchor:
         raise ValueError("缺少必填参数 'anchor'")
-    # **anchor 可能是「相对路径#锚点」**（a706 评审 B5）：`docs/a.docx#p:3`
-    # 原来原样透传，后端按工具安装目录解析 → 报文件不存在。这里只补路径
+    # **anchor 可能是「相对路径#锚点」**：`docs/a.docx#p:3` 原样透传的话，
+    # 后端按工具安装目录解析 → 报文件不存在。这里只补路径
     # 部分，`#` 与位置后缀原样保留。
     if "#" in anchor:
         _p, _at = anchor.split("#", 1)
@@ -896,23 +893,23 @@ def tool_read_document(url, args):
 
 @_dt_wrap
 def tool_get_view(url, args):
-    # viewId 忽略（应用是单窗口、全局只有一份视图状态，4.2.9 / 6.4.5）
+    # viewId 忽略（应用是单窗口、全局只有一份视图状态）
     return _doc(url, "view", {}, timeout=10.0)
 
 
 @_dt_wrap
 def tool_doc_tools_status(url, args):
-    """文档工具链的就绪状态（给技能做环境检查用；D09、D11，设计 6.10.4）。
+    """文档工具链的就绪状态（给技能做环境检查用）。
 
     一行一项：名称、状态、缺了影响什么、怎么补。末尾列出没同步成功的内置
     技能（未能同步 / 冲突 / 被本地修改 / 被禁用），以及 Node 运行时在不在。
     技能的环境检查先调这个工具；缺工具时在回复里说明原因并指向「设置 →
-    外部依赖安装」，**不自行联网安装**（A12）。
+    外部依赖安装」，**不自行联网安装**。
     """
     try:
         # 这个路由只挂了 GET（res_api.res_status），用 POST 是 405。
         # 等得久一点：缓存过期后它会在请求里同步跑完五个探测，冷启动的
-        # LibreOffice 一项就要十几秒（2026-11-30 自审 R-9：原来 20 秒不够）
+        # LibreOffice 一项就要十几秒
         j = _get(url, "/api/resources/status", timeout=45.0)
     except Exception as e:
         return ("失败：无法读取资源状态（%s）。后端可能正忙或刚启动，稍后重试一次；"
@@ -939,13 +936,12 @@ def tool_doc_tools_status(url, args):
         if it.get("effect"):
             line += "。缺了影响：%s" % it["effect"]
         if it.get("fix"):
-            # 怎么补按这一项有哪些安装通道说（offline / online 由后端逐项给出，
-            # 2026-11-30 自审 D-1、F-17）：两条通道都没有的（文档运行时、qpdf 随
+            # 怎么补按这一项有哪些安装通道说（offline / online 由后端逐项给出）：
+            # 两条通道都没有的（文档运行时、qpdf 随
             # 安装包自带）设置页装不了，别把 AI 往那里引——那是死路
             offline, online = bool(it.get("offline")), bool(it.get("online"))
             if not offline and not online:
-                # 走到这里的只剩安装包形态（源码形态下文档运行时与 qpdf 有制作
-                # 通道，2026-11-30 用户令 D29）——别再让安装包用户去跑制作脚本
+                # 走到这里的只剩安装包形态——别再让安装包用户去跑制作脚本
                 line += ("。怎么补：它随前端控制台的安装包提供，设置页装不了。缺了说明"
                          "安装包不完整——请用户重新安装前端控制台")
             elif offline and online:
@@ -959,7 +955,7 @@ def tool_doc_tools_status(url, args):
     ds = j.get("doc_skills") or {}
     if isinstance(ds, dict):
         # 各列表里是源名（docx）；对 AI 说落点名（fc-docx）——那是技能列表里看得到的
-        # 名字。老后端不给 names 映射时原样显示（2026-12-01 对抗审）
+        # 名字。老后端不给 names 映射时原样显示
         names = ds.get("names") if isinstance(ds.get("names"), dict) else {}
 
         def shown(x):
@@ -979,7 +975,7 @@ def tool_doc_tools_status(url, args):
             # 落点。这里说的是旧目录，用源名（不映射）
             items.append("旧版的内置技能还在、被改过所以没动（新版是带 fc- 前缀的那个）：%s"
                          % "、".join(str(x) for x in ds["orphans"]))
-    # Node 运行时不随 docenv（用户裁定 2026-11-30）：三个渲染脚本和 docx-js /
+    # Node 运行时不随 docenv（用户裁定）：三个渲染脚本和 docx-js /
     # pptxgenjs 都靠它，缺了要如实说
     if node_state not in ("ok", "unknown"):
         items.append("Node.js 运行时：缺失。缺了影响：网页转 PDF 的渲染脚本和 docx-js / "
@@ -1394,7 +1390,7 @@ _TOOLS = [
             },
         },
     },
-    # ---- AI 浏览器（2026-11-24）：可见的受控网页，显示在 AI 会话右侧分屏 ----
+    # ---- AI 浏览器：可见的受控网页，显示在 AI 会话右侧分屏 ----
     {
         "name": "browser_navigate",
         "description": "AI 浏览器：打开网址。页面显示在前端控制台 AI 会话右侧的分屏里（用户能看着你操作），第一次调用会自动展开。等加载完成后返回最终网址与标题。",
@@ -1509,18 +1505,18 @@ _TOOLS = [
 
 
 _RETRY_SAFE_TOOLS = {
-    # a238 P3-5：URLError 重试白名单——只读/幂等工具。connect_*/send_*/
+    # URLError 重试白名单——只读/幂等工具。connect_*/send_*/
     # tftp_*/disconnect 均有副作用，重试会二次执行（burst 双发/重复握手）
-    # a245 P2（a238复审）：devtools_eval 移出——它执行任意 JS（点击/提交/
-    # 改 DOM），断连重试=副作用二次执行，与其余 devtools_* 只读族不同类
+    # devtools_eval 不进——它执行任意 JS（点击/提交/改 DOM），
+    # 断连重试=副作用二次执行，与其余 devtools_* 只读族不同类
     "observe", "list_ports", "get_buffer", "read_log", "search_log",
     "list_open_logs", "compare_files", "diff_logs", "tftp_status",
     "devtools_console", "devtools_dom",
     "devtools_network", "devtools_screenshot",
-    # 2026-11-24 AI 浏览器只读族（eval/click/type/导航类有副作用，不进）
+    # AI 浏览器只读族（eval/click/type/导航类有副作用，不进）
     "browser_screenshot", "browser_dom",
     "browser_console", "browser_network", "browser_downloads",
-    # 2026-11-26 文档工具（6.5）：只读族进白名单。
+    # 文档工具：只读族进白名单。
     # **open_document / show_in_viewer 不进**——重复调用结果虽然一样，但每次
     # 都会让前端动作一次（切标签、滚页面、弹说明条），用户能看见重复动作。
     "search_document", "read_document", "get_view", "doc_tools_status",
@@ -1582,7 +1578,7 @@ def _dispatch(url, name, args):
         return tool_devtools_screenshot(url, args)
     if name == "devtools_network":
         return tool_devtools_network(url, args)
-    # AI 浏览器（2026-11-24）
+    # AI 浏览器
     if name == "browser_navigate":
         return tool_browser_navigate(url, args)
     if name == "browser_click":
@@ -1611,7 +1607,7 @@ def _dispatch(url, name, args):
         return tool_browser_forward(url, args)
     if name == "browser_reload":
         return tool_browser_reload(url, args)
-    # 2026-11-26 文档工具（Step 3）
+    # 文档工具
     if name == "open_document":
         return tool_open_document(url, args)
     if name == "show_in_viewer":
@@ -1728,7 +1724,7 @@ def main():
                     raise _BackendError(_httperr_msg(e)) from None
                 except urllib.error.URLError:
                     # 后端可能刚重启/瞬断（连接拒绝/超时等，非 HTTP 状态错误）：失效缓存，重新发现后端并重试一次
-                    # a238 P3-5（第5轮A3）：仅重试只读工具——URLError 也覆盖
+                    # 仅重试只读工具——URLError 也覆盖
                     # 「请求已达、响应丢失」形态，connect_ssh/send_burst 这类
                     # 非幂等调用重试=串口时间线二次发送/重复握手
                     if name not in _RETRY_SAFE_TOOLS:

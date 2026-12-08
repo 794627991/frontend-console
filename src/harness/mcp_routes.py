@@ -52,7 +52,7 @@ def ai_mcp_info():
     with _mcp_calls_lock:
         calls = list(_mcp_calls)
     # 读 endpoint 信息
-    # 注意：endpoint.json 永远在锚点 HOME_DIR（2026-11-23 起
+    # 注意：endpoint.json 永远在锚点 HOME_DIR（自
     # =%APPDATA%\frontend-console-shell\backend，与 config 同家）——
     # 不随数据目录迁移，直接拼文件名。
     ep_info = {}

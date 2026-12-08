@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """客户端升级器（安装包形态）：检查 → 下载 → 校验 → 交给壳去装。
 
-发布与在线升级全部走 electron-builder 的安装包（2026-12-01 用户令：升级 zip 这个
-不要，需要完全被安装包替换掉）。zip 形态的那套「下载 zip、写 update.bat 整目录
-替换」已删除——它在安装包形态下本来也跑不对：主程序是 Electron 壳，后端只是
+发布与在线升级全部走 electron-builder 的安装包（用户令：升级 zip 退役，完全
+被安装包替换）。zip 那套「下载 zip、写 update.bat 整目录替换」在安装包形态
+下跑不对：主程序是 Electron 壳，后端只是
 resources\\backend\\ 里的 sidecar，它会把后端目录当成整个应用去替换，壳不换、
 后端自杀还让壳弹「后端已退出」，结果是「换了半截、起不来」。
 
@@ -109,7 +109,7 @@ def _staging_dir():
 def _fetch_manifest(base, timeout=5):
     """拉清单并校验：安装包形态、file 是纯文件名且以 .exe 结尾、带 sha256。
 
-    对抗审计 P2（2026-12-01）：响应体限长；size/notes/version 统一强制类型——
+    响应体限长；size/notes/version 统一强制类型——
     畸形清单（size="abc"、notes 是对象）不再让 check_update / run_update 抛
     500 HTML，前端只看到「JSON 解析失败」。"""
     url = base + "manifest.json"
@@ -136,7 +136,7 @@ def _fetch_manifest(base, timeout=5):
     fn = str(m.get("file", ""))
     if not fn.lower().endswith(".exe"):
         raise ValueError("manifest 的 file 不是安装包（.exe）")
-    # a238 P0-2：file 字段白名单——仅允许纯文件名。含 ../ 或绝对分量时，拼出来的暂存
+    # file 字段白名单——仅允许纯文件名。含 ../ 或绝对分量时，拼出来的暂存
     # 路径会把任意字节写到暂存目录之外（含开机启动目录），而且这里是可执行文件
     if (os.path.basename(fn) != fn or "/" in fn or "\\" in fn
             or ":" in fn or fn in (".", "..") or fn.startswith(".")):

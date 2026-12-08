@@ -36,7 +36,7 @@ HARD_PROBLEMS = {
     "parse", "indexEntry", "orphan", "dangling", "missingExport", "undefinedExport",
     "duplicateExport", "importForm", "topLevelAwait", "windowWrites", "fcShellRefs", "dynRefs",
     "importWrites", "freeRefs", "implicitWrites", "coreLeaks", "externalShadow",
-    "tabKindExt",       # tab 类型扩展点没配对（2026-12-03 对抗审计 A）
+    "tabKindExt",       # tab 类型扩展点没配对
     "windowExportRef",  # 读 window.<模块导出名>——导出不上 window，读到的是 undefined（审计 D）
 }
 

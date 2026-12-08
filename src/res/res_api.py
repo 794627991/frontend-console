@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""离线资源状态 / 安装 API（v4.1）。
+"""离线资源状态 / 安装 API。
 
 前端启动后 GET /api/resources/status 拿统一检测结果：
-- 换壳 P4 起全部资源均为可选（Node/Git/Claude/OnlyOffice/pydeps 等）——
+- 全部资源均为可选（Node/Git/Claude/OnlyOffice/pydeps 等）——
   hard_missing 恒为空，保留字段只为前端旧结构兼容
 - soft_missing 非空 → 常驻红条「缺少 X —— 相关功能不可用 [安装资源包]」
 
@@ -25,10 +25,10 @@ _state = {"running": False, "phase": "", "log": [], "done": False,
           "ok": False, "err": "", "ts": 0.0, "result": None,
           "cancel": False, "total": 0, "done_bytes": 0, "cur": "",
           "cancelled": False, "log_seq": 0,
-          # 给「重开设置页时接回任务」用的（2026-11-30）：模式决定进度怎么显示，
+          # 给「重开设置页时接回任务」用的：模式决定进度怎么显示，
           # 结束时刻决定刚跑完的那次还值不值得翻出来给人看
           "mode": "", "ended_at": 0.0,
-          # 首启自动准备（2026-12-05）：auto=这一轮是自动触发的；cur_* 是当前这一项的
+          # 首启自动准备：auto=这一轮是自动触发的；cur_* 是当前这一项的
           # 字节级进度（下载几十上百 MB 时让用户看见在动）；no_net=没网络、静默跳过了
           "auto": False, "cur_kind": "", "cur_bytes": 0, "cur_total": 0, "no_net": False}
 
@@ -39,8 +39,8 @@ _pkg_cache = {}
 
 def _deps_err():
     """源码模式缺 pycryptodome（Crypto）时的人话降级。fcpk/res_install 靠它
-    做包解密；exe 版 PyInstaller 已打包永不进这里。源码分发按 deps_bootstrap
-    a356 定调不进自举表（非命脉库——无外网的机器不能卡首启页），缺了在调用
+    做包解密；exe 版 PyInstaller 已打包永不进这里。pycryptodome 不进首启
+    自举表（非命脉库——无外网的机器不能卡首启页），缺了在调用
     点给人话，而不是裸 500 让前端 r.json() 炸天书 SyntaxError（用户实锤）。"""
     return jsonify({"ok": False,
                     "err": "本机 Python 缺 pycryptodome 模块，资源包功能不可用。"
@@ -49,11 +49,8 @@ def _deps_err():
 
 
 def _log(msg):
-    # a325R（第2轮对抗审 P2）：原来只截到 400 条，前端用**数组下标**做游标
-    # （`for (; seen < lg.length; seen++)`）——一旦超过 400 行，数组长度恒为
-    # 400，`seen` 已 ≥ 400 就永不投递，最需要看的尾部（pip 输出、claude
-    # --version 失败原因）全部消失，面板像卡死。改为每条带单调 seq，前端按
-    # seq 增量投递，绕开"数组被裁剪导致下标失效"。
+    # 日志只留尾部 400 条，前端不能拿数组下标做游标（裁剪后下标会失效、
+    # 尾部永不投递）——每条带单调 seq，前端按 seq 增量投递。
     _state["log_seq"] = _state.get("log_seq", 0) + 1
     _state["log"].append({"t": time.time(), "seq": _state["log_seq"],
                           "msg": str(msg)})
@@ -66,28 +63,27 @@ def res_status():
     """统一资源检测（60s 缓存，不会每次轮询都起子进程）。
 
     ?fresh=1：跳过缓存重探一遍，并把结果写回缓存。设置页的「重新检测」用它
-    （2026-11-30 自审 D-5：原先它也走缓存，探测超时留下的「?」要等缓存到期
-    才会变，点重新检测没有反应）。"""
+    （走缓存的话，探测超时留下的「?」要等缓存到期才会变，点重新检测没有反应）。"""
     from .res_boot import probe_all, MANIFEST, _read_state
     d = probe_all(use_cache=True, refresh=request.args.get("fresh") in ("1", "true"))
     st = _read_state()
     d["ignored"] = st.get("res_ignore") or []
     d["installed_at"] = st.get("installed_at") or ""
     d["manifest"] = MANIFEST
-    # 源码形态才自动准备文档工具（2026-11-30 用户令 D29）：前端 resources.js 的
+    # 源码形态才自动准备文档工具（用户令）：前端 resources.js 的
     # autoInstallDoc 据它决定要不要发起；安装包形态为假
     try:
         from .res_install import docenv_buildable as _docenv_buildable
         d["doc_auto"] = bool(_docenv_buildable())
     except Exception:
         d["doc_auto"] = False
-    # 内置技能的同步状态（D12；设计 6.11.4）：冲突、被本地修改、被禁用的技能
+    # 内置技能的同步状态：冲突、被本地修改、被禁用的技能
     # 各占一档，设置页的「文档工具」小标题下面各列一行。
-    # 同步在 worker 进程里跑，三档状态是它经内部通道送来的那一份（2026-11-30 自审
-    # R-2：原来直接调 doc_tools.sync_status()，默认的双进程形态下那是另一个进程的
-    # 表，永远读到空的）。后端启动后第一次 AI 会话之前还没有人送过，此时三档是空的。
+    # 同步在 worker 进程里跑，三档状态是它经内部通道送来的那一份——
+    # 直接调 doc_tools.sync_status() 拿到的是主进程的表，默认的双进程形态下
+    # 永远是空的。后端启动后第一次 AI 会话之前还没有人送过，此时三档是空的。
     # builtin 与 src 不依赖同步结果，主进程自己算得出来——设置页要靠它们知道
-    # 「内置技能有哪些、装在哪」（之前跟着一起读空表，这里也丢了）
+    # 「内置技能有哪些、装在哪」。
     try:
         _ds = _cap.lookup("doc", "doc_store")
         _dt = _cap.lookup("doc", "doc_tools")
@@ -105,7 +101,7 @@ def res_ignore():
     from .res_boot import _read_state, _write_state
     d = request.get_json(force=True, silent=True) or {}
     kinds = [str(k) for k in (d.get("kinds") or []) if k]
-    # 保留硬资源不可忽略的防线（换壳 P4 后 _HARD 为空，规则对空集无操作）
+    # 保留硬资源不可忽略的防线（当前 _HARD 为空，规则对空集无操作）
     from .res_boot import _HARD
     bad = [k for k in kinds if k in _HARD]
     if bad:
@@ -190,10 +186,10 @@ def res_cancel():
 def res_install_api():
     """后台装资源包。body: {path, kinds?, force?, mode?: 'online'}
 
-    a322 批2：mode='online' 走在线安装（有网直接装，不要求 path/离线包）；
-    在线安装不碰 .fcpk——a595 起它不要求 pycryptodome（res_install 已把
-    fcpk 改惰性导入），缺 Crypto 的源码机器靠这条路径装 pydeps 自愈。
-    默认（无 mode 或 'offline'）维持原离线包流程不变。两者共用同一任务槽
+    mode='online' 走在线安装（有网直接装，不要求 path/离线包）；
+    在线安装不碰 .fcpk——它不要求 pycryptodome（res_install 惰性导入 fcpk），
+    缺 Crypto 的源码机器靠这条路径装 pydeps 自愈。
+    默认（无 mode 或 'offline'）走离线包流程。两者共用同一任务槽
     与 poll 通道——正在跑时任一模式再点都 409。
     """
     d = request.get_json(force=True, silent=True) or {}
@@ -206,19 +202,19 @@ def res_install_api():
             from . import fcpk, res_install
     except ImportError:
         return _deps_err()
-    # 全审 N4：kinds 的语义必须区分「没传/传 null」和「传了空数组」。
-    # `d.get("kinds") or None` 会把 [] 归成 None → 装全部六项，任何误传
+    # kinds 的语义必须区分「没传/传 null」和「传了空数组」：
+    # `d.get("kinds") or None` 会把 [] 归成 None → 装全部，任何误传
     # 空数组的调用方都会得到「全量覆盖」这个最重后果。
     # 注意判定必须是 `is not None` 而不是 `"kinds" in d`：
     # 红条/安装弹窗（resources.js 的 startInstall）恒带 `kinds: null` 表示「全装」，
-    # 用 in 判定会把这条并列主路径整个打成 400（复审实打复现）。
+    # 用 in 判定会把这条并列主路径整个打成 400。
     kinds = d.get("kinds")
     if kinds is not None:
         from .res_install import ORDER as _ORDER, _ONLINE_ORDER
         if not isinstance(kinds, list) or not kinds:
             return jsonify({"ok": False, "err": "未选择任何资源"}), 400
-        # 在线模式多认文档运行时与 qpdf（源码形态的制作通道，2026-11-30 用户令
-        # D29）；离线包里没有它们，照旧不认。install_online 自己还会再按形态挡一次
+        # 在线模式多认文档运行时与 qpdf（源码形态的制作通道，用户令）；
+        # 离线包里没有它们，照旧不认。install_online 自己还会再按形态挡一次
         _known = set(_ORDER) | (set(_ONLINE_ORDER) if online else set())
         # 未知 kind 安静滤掉会让用户「点了安装、日志说完成、什么都没装」
         bad = [k for k in kinds if k not in _known]
@@ -257,14 +253,14 @@ def res_install_api():
         return bool(_state.get("cancel"))
 
     def on_prog(done_b, total_b, label):
-        # a355R（第21轮）：done_b=None 表示不确定进度（跑外部安装器/复制
+        # done_b=None 表示不确定进度（跑外部安装器/复制
         # 上万小文件）——百分比没意义，前端按 indeterminate 渲染。
         indet = done_b is None
         _state.update(done_bytes=(0 if indet else int(done_b or 0)),
                       total=(0 if indet else int(total_b or _state["total"] or 0)),
                       cur=label or "",
                       indeterminate=indet,
-                      # R8-4：完成态不走「安装 %s」模板（否则显示「安装 完成」）
+                      # 完成态不走「安装 %s」模板（否则显示「安装 完成」）
                       phase=(label if label == "完成" else "安装 %s" % (label or "")))
 
     def work():
@@ -290,17 +286,14 @@ def res_install_api():
 def _settle(res):
     """一轮安装结束：把结果写进任务状态（含「资源包不完整」的如实告知）。"""
     errs = dict(res.get("errors") or {})
-    # a332R（第3轮对抗审 P2-1）：absent 只接进了启动闸门（res_boot），
-    # 设置页这条路径没接——选了子集包时 hard 项缺失、errors 为空，
-    # 界面照弹"资源包安装完成"，红条刷新后仍在，用户以为装好了。
-    # a333R（第4轮 P2-1）：判据从「只看 hard」放宽为「本次请求的项」——
-    # 原来只勾 pydeps/node 而两者都 absent 时仍报"完成"；红条全装路径
-    # 也会漏掉 soft 项。现在按 MANIFEST 里被请求的 kind 求交集，
-    # 文案区分硬/软（硬=装不全不能用，软=相关功能不可用）。
-    # a328（第5轮 P1-1，实锤盲区）：全集必须用 res_install.ORDER 而不是
-    # MANIFEST——bili 在 ORDER 里但不在 MANIFEST 里（红条也不探测它），
-    # 只按 MANIFEST 求交集会把 bili 缺失彻底静默，恰好是本条要修的
-    # "一句完成盖过去"。MANIFEST 只用来取中文名，缺名的用 kind 兜底。
+    # 「包内没有的项」三处口径（缺了谁、报不报失败、文案怎么分硬软）：
+    # · 判定全集用 res_install.ORDER 而不是 MANIFEST——ORDER 里有 MANIFEST
+    #   没有的 kind（红条也不探测它），只按 MANIFEST 求交会把那种缺失彻底静默。
+    #   MANIFEST 只用来取中文名与硬/软标记，缺名的用 kind 兜底。
+    # · 按「本次请求的项」判：只勾了几项而它们恰都 absent 时也要报，
+    #   不能因为红条全装路径覆盖了别的项就当"完成"。
+    # · 文案区分硬/软（硬=装不全不能用，软=相关功能不可用）；两者同时缺时
+    #   都要说，用户换包后才知道还缺什么。
     try:
         from .res_boot import MANIFEST as _MF
         from .res_install import ORDER as _ORDER
@@ -314,8 +307,8 @@ def _settle(res):
         _soft = "、".join(_name.get(k, k) for k in _absent_all
                           if k not in _hard)
         if _hard_absent:
-            # a335R（第6轮 P2-1）：hard 与 soft 同时缺失时原来只报 hard，
-            # 用户换包后仍不知道 bili/node 等也没进包。软项信息一并带上。
+            # hard 与 soft 同时缺失时都报——只报 hard，用户换包后仍不知道
+            # soft 项也没进包。
             _msg = ("所选资源包不含以下必需资源：%s。请换完整的"
                     "「前端控制台-资源包.fcpk」（子集包装不全）"
                     % "、".join(_hard_absent))
@@ -351,8 +344,8 @@ def _finish():
     _state["cancel"] = False
     _state["ended_at"] = time.time()
     # 装完清探测缓存——下一次 status 立刻反映真实状态。
-    # 对抗审 P2：早前绕过 _write_state 整写文件，与并发 /status 的
-    # read-modify-write 互相覆盖（陈旧 last_probe 复活、红条多挂 60s）
+    # 清除必须走 _pop_state（read-modify-write）：整写文件会与并发 /status
+    # 互相覆盖（陈旧 last_probe 复活、红条多挂 60s）
     try:
         from . import res_boot
         res_boot._pop_state("last_probe")
@@ -361,7 +354,7 @@ def _finish():
 
 
 # ---------------------------------------------------------------- 首启自动准备
-# 用户令（2026-12-05）：所有资源首启自动装，用户不用点任何东西；无网静默跳过、永不
+# 用户令：所有资源首启自动装，用户不用点任何东西；无网静默跳过、永不
 # 阻断启动；失败重试有上限；可以暂停 / 跳过 / 重试。装什么、顺序、每项的状态在
 # res_prepare；真正装的是 res_install.install_online，与设置页的在线安装同一套。
 
@@ -384,9 +377,9 @@ def _probe_net(kinds, force, should_cancel):
     不需要网络）。
 
     探测对两个地址各发一次请求、各最长等 12 秒（res_prepare._reach），中间没有取消
-    检查点。原先任务线程就这么干等：无网或被代理拦着时点了取消，界面停在「正在取消…」
-    直到探测自己超时（半分钟上下）；探测完判定无网，这一轮还按「等待网络」收了尾——
-    用户点的取消像没生效。现在探测跑在它自己的线程里，任务线程只等到「有结论」与
+    检查点。任务线程若直接等它，无网或被代理拦着时点了取消，界面会停在「正在取消…」
+    直到探测自己超时（半分钟上下），最后还按「等待网络」收尾——用户点的取消像没
+    生效。所以探测跑在它自己的线程里，任务线程只等到「有结论」与
     「要取消」先来的那个：要取消就不等了，按取消收尾。那个请求只读，让它自己跑到
     超时；它的结论不记进缓存（net_ok 的 alive）。"""
     from . import res_install, res_prepare
@@ -626,18 +619,18 @@ def res_auto_prepare_set():
     return jsonify({"ok": True, "enabled": on})
 
 
-# 这里曾经给首启自动准备登记过一个启动后置钩子（延迟 10 秒）。删了：默认的双进程
-# 形态下它永远不会执行（原因见 res_prepare 的模块说明），留着只会让人以为「后端会
-# 自己发起」。现在打开工具时的那一下由前端页面加载时发起（带 auto 标记），门在
+# 首启自动准备不挂任何启动后置钩子：默认的双进程形态下钩子永远不会执行
+# （原因见 res_prepare 的模块说明），挂着只会让人以为「后端会自己发起」。
+# 打开工具时的那一下由前端页面加载时发起（带 auto 标记），门在
 # res_prepare_post 的 start 分支。
 
 
 @res_bp.route("/api/resources/net_check")
 def res_net_check():
-    """a322 批2：在线安装预检——前端禁用态依据。缓存 60s。
+    """在线安装预检——前端禁用态依据。缓存 60s。
 
-    a595R（审计 #4）：镜像感知后探测面变宽（6 kind × 候选首尾），全断
-    网络最坏 ~2 分钟——不能再在 Flask handler 里同步跑。改 singleflight：
+    镜像感知后探测面变宽（多 kind × 多候选），全断网络最坏要几分钟
+    ——不能在 Flask handler 里同步跑。singleflight：
     首个请求起后台线程探测，并发请求等同一轮（≤25s）；没跑完回 pending
     空表（autoInstall 据此跳过本次、下次打开再试）。世代号防旧档结果
     覆盖改档后的缓存（mirror POST 递增）。
@@ -709,8 +702,8 @@ def res_mirror_set():
 
 @res_bp.route("/api/resources/latest")
 def res_latest():
-    """a322 批3：claude 在线升级检查。npm registry JSON 直查（不依赖 npm
-    命令，秒回）；current 零进程开销读本机 package.json（d05df34 同款）。
+    """claude 在线升级检查。npm registry JSON 直查（不依赖 npm
+    命令，秒回）；current 零进程开销读本机 package.json。
     upgradable = latest 严格大于 current（semver 分段数字比较）。"""
     kind = request.args.get("kind", "claude")
     if kind != "claude":
@@ -719,9 +712,9 @@ def res_latest():
     _pkg_version, _claude_pkg_dir = _capm._pkg_version, _capm._claude_pkg_dir
     import os as _os
     import subprocess as _sp
-    # R8-3（实锤：current 读到打包镜像）：_claude_pkg_dir 优先 offline_assets
-    # 离线镜像——升级判断必须以「本机 npm 实装」为基准（实装已新仍弹升级/
-    # 实装落后却显示已是最新，双向误判）。镜像只在实装缺失时兜底
+    # 升级判断以「本机 npm 实装」为基准（_claude_pkg_dir 的 offline_assets
+    # 离线镜像只在实装缺失时兜底）——基准错的话实装已新仍弹升级、实装
+    # 落后却显示已是最新，双向误判
     current = ""
     for c in (_os.path.join(_os.environ.get("APPDATA", ""), "npm",
                             "node_modules", "@anthropic-ai", "claude-code"),):

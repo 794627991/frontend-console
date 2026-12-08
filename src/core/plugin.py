@@ -1,5 +1,5 @@
-# -*- coding: utf-8 -*-
-"""后端积木插件契约（2026-12-02 设计_积木框架与插件接口）。
+﻿# -*- coding: utf-8 -*-
+"""后端积木插件契约。
 
 每个后端功能域用 ``src/<域>/plugin.py`` 里的 ``PLUGIN``（或 ``PLUGINS``）声明：
 - name / title：唯一标识与显示名
@@ -17,7 +17,7 @@
 - provides：本插件挂载成功后，对外登记为「能力」的本域子模块名（积木 2.0）。
   域间调用不再直接 import 对方，而是 ``capability.require("<域>", "<子模块>")``
   查表——提供方目录不存在 / 插件没起来时查不到，而不是 ImportError（机制与
-  取舍见 src/core/capability.py；2026-12-03 用户拍板：粒度 = 子模块）。必须是
+  取舍见 src/core/capability.py；用户拍板：粒度 = 子模块）。必须是
   该域 ``EXPORTS`` 的子集；子模块在 register() 动 app 之前就解析，挂载全部成功
   后才登记——「插件起来了，能力才在」。
 - domain：本插件所在的域包路径（如 ``src.harness``），由 registry.discover 填；
@@ -27,8 +27,8 @@
 不 import 本域模块。** 这是实施时相对设计稿（``Plugin(blueprint=vcs_bp)``
 对象引用）的修正，原因是进程隔离：registry.discover() 会 import 每个域的
 plugin.py——若 plugin.py 顶层就拿蓝图对象，主进程 discover 时会把 worker
-专属的 proxy、乃至 harness 全家拖进来，正好破坏 v4.0.0 的进程隔离
-（CLAUDE_OFFLOAD，串口卡顿根治）。字符串引用在 register() 确认「该插件属于
+专属的 proxy、乃至 harness 全家拖进来，正好破坏双进程形态的进程隔离
+（CLAUDE_OFFLOAD）。字符串引用在 register() 确认「该插件属于
 本进程」之后才解析、才导入；不属于本进程的插件永远不碰它的模块。
 
 ``register(app, plugin)`` 是核心唯一的插件挂载入口：幂等（同一 app 上同一

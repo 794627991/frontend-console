@@ -1,17 +1,12 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """
 claude_proxy_core.py
 ====================
-Claude Code 重试代理核心（无 curses，Windows/Linux 通吃）。版本随 GUI 定版 V2.2.0。
+Claude Code 重试代理核心（纯核心，Windows/Linux 通吃，无 curses 仪表盘）。
 
-从 claude_proxy_live.py 摘录的转发核心：透明转发 Claude Code 请求到上游，
-对 429/5xx 阶梯退避重试（1.0s→10s 封顶，带抖动），边转发边解析 SSE usage 统计。
+职责：透明转发 Claude Code 请求到上游，对 429/5xx 阶梯退避重试
+（1.0s→10s 封顶，带抖动），边转发边解析 SSE usage 统计。
 
-与 live.py 的区别：
-    - 去掉 curses 仪表盘（Windows 无 curses），纯核心可被 GUI/CLI 复用
-    - Stats.snapshot(history_limit=None)：可选只取末尾 N 条历史，避免全量拷贝
-    - /__proxy/stats JSON 补全 last_overload_*/events（live.py 漏了）
-    - create_server() 工厂默认 host=127.0.0.1（live.py 是 0.0.0.0，桌面机无需 LAN 暴露）
 
 架构：
     Claude Code -> 127.0.0.1:37349 (本代理) -> 上游网关 -> 模型
@@ -115,7 +110,7 @@ RETRY_CONFIG_DEFAULTS = {
 
 def load_retry_config():
     """读 retry_config.json。文件不存在/字段缺失/非法 → 用默认值（保持现状行为）。
-    v2.27.1：数据目录（DATA_DIR）优先；旧位置（项目根/exe 目录/src/）命中后
+    数据目录（DATA_DIR）优先；旧位置（项目根/exe 目录/src/）命中后
     自动迁入数据目录（一次性，os.replace）——配置跟数据目录走（用户定调）。
     返回 dict（内部已做类型与范围校验）。"""
     cfg = dict(RETRY_CONFIG_DEFAULTS)
@@ -140,9 +135,9 @@ def load_retry_config():
                 os.path.dirname(sys.executable), "retry_config.json"))
         except Exception:
             pass
-    # 旧位置之一：src/ 目录。本模块原先就在 src 根，2026-12-02 搬进 src/net/
-    # 后不能再用 __file__ 推（会多一层、指到 src/net/）——取 app_state 所在
-    # 目录：app_state 必须留在 src 根（tests/test_app_state_path_formula.py 钉着）
+    # 旧位置之一：src/ 目录。不能用 __file__ 推（本模块在 src/net/，会多
+    # 一层）——取 app_state 所在目录：app_state 必须留在 src 根
+    # （tests/test_app_state_path_formula.py 钉着）
     try:
         import src.app_state as _st
         paths.append(os.path.join(
@@ -181,7 +176,7 @@ def load_retry_config():
 
 
 def retry_config_file():
-    """返回 retry_config.json 的写入路径。v2.27.1：归数据目录（DATA_DIR，
+    """返回 retry_config.json 的写入路径。归数据目录（DATA_DIR，
     可迁移）——配置属用户数据，跟数据目录走而非跟程序目录（用户定调：
     软件迁移目录后数据类文件应在新数据目录）。旧位置（项目根/exe 目录/src/）
     的存量文件由 load_retry_config 首读时自动迁入数据目录。"""
@@ -780,8 +775,8 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         r.host = host
         r.port = sp.port or (443 if r.scheme == "https" else 80)
         # 入口上的 /r/<标签> 换成这一家端点自己的路径前缀，后面的路径与查询串原样跟着。
-        # 端点自己带的查询串（…/anthropic?api-version=… 这类网关）也拼回去：原来只取
-        # 路径部分，这一家的请求就少了那几个参数（对抗审计 2026-12-06 NET-P3）
+        # 端点自己带的查询串（…/anthropic?api-version=… 这类网关）也拼回去——
+        # 只取路径部分的话，这一家的请求就少了那几个参数
         r.path = sp.path.rstrip("/") + rest
         if sp.query:
             r.path += ("&" if "?" in rest else "?") + sp.query
@@ -832,7 +827,7 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         # usage，压缩流里解析不到任何事件。实测 DeepSeek 对
         # "Accept-Encoding: gzip, deflate, br" 返回 Brotli 压缩的 SSE
         # （Content-Encoding: br，Claude CLI 默认就带这个头）——转发照旧但
-        # 用量全记 0（in=0 out=0，2026-12-06 实锤）；智谱不压缩所以正常。
+        # 用量全记 0（in=0 out=0）；智谱不压缩所以正常。
         # SSE/JSON 体积小，放弃压缩的带宽代价可忽略；客户端拿到 identity
         # 响应照常可读（响应头无 Content-Encoding）。
         out_headers["Accept-Encoding"] = "identity"
@@ -1280,7 +1275,7 @@ def create_server(host="127.0.0.1", port=37349, upstream=None):
     """组装一个带好上游/stats/stop_event 的代理 server。
 
     upstream 传 "host:port" 字符串（http）或 (host, port, scheme) 三元组
-    （v2.26：上游随用户配置的直连 base_url 动态推导，支持 https）——**必给**：
+    （上游随用户配置的直连 base_url 动态推导，支持 https）——**必给**：
     本核心不内置任何上游（缺省上游归可裁剪域的 gateway 模块，
     对外发行版不带），不传直接 ValueError。
     返回 (server, stats, stop_event)。默认 host=127.0.0.1（桌面机无需 LAN 暴露）。
