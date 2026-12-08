@@ -86,34 +86,147 @@ def test_bom_encoded_file_is_accepted(td):
     assert len(S.load("root1")["tasks"]) == 1
 
 
-# ---- 损坏隔离 ----
+# ---- 损坏：读只报告，写才恢复 ----
 
-def test_corrupt_json_is_quarantined_and_board_restarts_empty(td):
+def _bad_files(td):
+    return sorted(n for n in os.listdir(td) if ".json.bad-" in n)
+
+
+def _files(d):
+    """目录里每个文件的名字与字节内容。断言「没被动过」之前它自己先被验过
+    （test_files_helper_notices_a_change）：分不出变化的话，那些断言都是空话。"""
+    out = {}
+    for dp, _dn, fn in os.walk(d):
+        for n in fn:
+            p = os.path.join(dp, n)
+            with open(p, "rb") as f:
+                out[os.path.relpath(p, d)] = f.read()
+    return out
+
+
+def test_files_helper_notices_a_change(td):
+    """比对函数自检：没动要报相同；改一个字节、多一个文件都要报不同。"""
+    _write_raw("root1", "甲")
+    a = _files(td)
+    assert _files(td) == a, "没动的时候要报相同"
+    _write_raw("root1", "乙")
+    b = _files(td)
+    assert b != a, "内容变了要报不同"
+    with open(os.path.join(td, "extra.json"), "w", encoding="utf-8") as f:
+        f.write("{}")
+    assert _files(td) != b, "多出文件要报不同"
+
+
+def test_corrupt_json_reads_as_a_rebuilt_board_and_touches_nothing(td):
+    """读路径不写盘：坏件原样在、不留 .bad-、不写空板；读到的是重建的空板。"""
     SV.create("root1", LEAD, "任务一", "说明")
     _write_raw("root1", "{这不是 JSON")
+    before = _files(td)
     b = S.load("root1")
     assert b["tasks"] == [] and b["members"] == []
     kinds = [e["kind"] for e in b["events"]]
     assert kinds == ["corrupt"], kinds
-    bad = [n for n in os.listdir(td) if n.startswith("root1.json.bad-")]
+    assert b["root_sid"] == "root1" and b["rev"] == 0
+    assert _files(td) == before, "读一次不该动盘上的任何文件"
+    assert _bad_files(td) == [] and os.listdir(td) == ["root1.json"]
+
+
+def test_reading_a_corrupt_board_twice_gives_the_same_board(td, caplog):
+    """面板两秒一轮：同一块坏板读多少次都是同一块重建板，「坏了」只报一次日志。"""
+    _write_raw("root1", "坏件")
+    with caplog.at_level("ERROR", logger=S.log.name):
+        a, b = S.load("root1"), S.load("root1")
+    assert a == b and a["events"][0]["kind"] == "corrupt"
+    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1, "同一块坏板不刷屏"
+    assert _files(td) == {"root1.json": "坏件".encode("utf-8")}, "读两次也不许动盘"
+
+
+def test_corrupt_file_is_quarantined_only_when_someone_writes(td):
+    """坏件的改名留档与重写发生在写路径（锁内），读多少次都不发生。"""
+    SV.create("root1", LEAD, "任务一", "说明")
+    _write_raw("root1", "{这不是 JSON")
+    S.load("root1")
+    assert _bad_files(td) == [], "读过之后还不许留档"
+    SV.create("root1", LEAD, "任务二", "说明")
+    bad = _bad_files(td)
     assert len(bad) == 1, "坏件要留档"
     with open(os.path.join(td, bad[0]), "rb") as f:
         assert "这不是" in f.read().decode("utf-8", "replace"), "留档的应当是原来的坏文件"
+    b = S.load("root1")
+    assert [e["kind"] for e in b["events"]] == ["corrupt", "create"], "从空板起步，先记损坏"
+    assert [t["id"] for t in b["tasks"]] == ["task-1"], "编号重新来"
 
 
 def test_second_corruption_does_not_overwrite_the_first_quarantine(td):
-    """两次坏件都要留得住：同一次测试里连坏两次（同一秒内），留档不互相覆盖。"""
+    """两次坏件都要留得住：同一秒内连坏两次，留档不互相覆盖。"""
     _write_raw("root1", "坏件一")
-    S.load("root1")
+    SV.create("root1", LEAD, "任务一", "说明")
     _write_raw("root1", "坏件二")
-    S.load("root1")
-    bad = sorted(n for n in os.listdir(td) if n.startswith("root1.json.bad-"))
+    SV.create("root1", LEAD, "任务二", "说明")
+    bad = _bad_files(td)
     assert len(bad) == 2, bad
     bodies = []
     for n in bad:
         with open(os.path.join(td, n), "rb") as f:
             bodies.append(f.read().decode("utf-8"))
     assert sorted(bodies) == sorted(["坏件一", "坏件二"])
+
+
+def _write_bytes(root, data):
+    os.makedirs(S.board_dir(), exist_ok=True)
+    with open(os.path.join(S.board_dir(), root + ".json"), "wb") as f:
+        f.write(data)
+
+
+def test_a_board_that_is_not_utf8_is_corrupt_not_a_crash(td):
+    """文件在、字节读得出来、但不是 UTF-8：确定是坏件，照损坏处理（读返回重建板、不动
+    盘；写才隔离留档）。解码错误不是 OSError——当 IO 错误往上抛的话，面板直接 500、
+    板上任何改动都做不成，坏件也不留档。"""
+    raw = b'{"tasks": "\xff\xfe\xfa"}'
+    _write_bytes("root1", raw)
+    before = _files(td)
+    b = S.load("root1")
+    assert b["tasks"] == [] and b["events"][0]["kind"] == "corrupt"
+    assert "UTF-8" in b["events"][0]["text"]
+    assert _files(td) == before, "读一次不该动盘上的任何文件"
+    SV.create("root1", LEAD, "任务一", "说明")
+    bad = _bad_files(td)
+    assert len(bad) == 1, bad
+    assert _files(td)[bad[0]] == raw, "留档的是原来那串字节"
+    assert [e["kind"] for e in S.load("root1")["events"]] == ["corrupt", "create"]
+
+
+def test_the_corruption_is_on_disk_even_if_the_change_fails(td):
+    """坏板恢复的那一次改动没成（fn 校验不过抛错）：坏件已经改名、日志已经记了，
+    「坏过」这条流水也要已经落盘——否则之后读到的是一块从没坏过的空板。"""
+    SV.create("root1", LEAD, "任务一", "说明")
+    _write_raw("root1", "{这不是 JSON")
+    with pytest.raises(T.TeamError) as ei:
+        SV.create("root1", LEAD, "任务一", "说明", archetype="没有这个原型")
+    assert ei.value.code == "TEAM_INVALID_ARGUMENT", "是参数没过，不是落盘问题"
+    assert len(_bad_files(td)) == 1, "坏件照样留档"
+    b = S.load("root1")
+    assert b["tasks"] == [] and [e["kind"] for e in b["events"]] == ["corrupt"]
+    # 板已经恢复：下一次改动照常，不会再隔离一次
+    SV.create("root1", LEAD, "任务二", "说明")
+    assert len(_bad_files(td)) == 1
+    assert [e["kind"] for e in S.load("root1")["events"]] == ["corrupt", "create"]
+
+
+def test_discarding_a_corrupt_board_keeps_it_as_evidence(td):
+    """删负责人的板：盘上是坏件时先改名留档再删（读路径不隔离，坏件平时一直原样在盘上）。"""
+    raw = b"{\xff\xfd"
+    _write_bytes("root1", raw)
+    assert S.discard("root1") is True
+    assert not S.exists("root1")
+    bad = _bad_files(td)
+    assert len(bad) == 1 and _files(td)[bad[0]] == raw, "坏件原样留档"
+    # 好板不留档；文件不在照样算处理过；不像会话标识的名字照拒
+    SV.create("root2", {"sid": "root2", "lead": True}, "任务一", "说明")
+    assert S.discard("root2") is True and len(_bad_files(td)) == 1
+    assert S.discard("root2") is False
+    with pytest.raises(T.TeamError):
+        S.discard("..\\config")
 
 
 @pytest.mark.parametrize("mutate", [
@@ -126,6 +239,13 @@ def test_second_corruption_does_not_overwrite_the_first_quarantine(td):
     lambda b: b["tasks"][0].update(blocked_by="task-1"),
     lambda b: b["tasks"][0].update(blocked_by=["task-9"]),        # 依赖不存在
     lambda b: b["members"].append({"name": "a", "sid": ""}),
+    lambda b: b["tasks"].append(dict(b["tasks"][0])),             # 任务 id 重复
+    lambda b: b["members"].extend([{"name": "a", "sid": "m1"},    # 成员重名
+                                   {"name": "a", "sid": "m2"}]),
+    lambda b: b["members"].extend([{"name": "a", "sid": "m1"},    # 成员的会话 sid 重复
+                                   {"name": "b", "sid": "m1"}]),
+    lambda b: b["events"].append({"seq": b["events"][0]["seq"]}),  # 流水的 seq 不递增
+    lambda b: b["events"].append("不成形"),                        # 流水不成形
 ])
 def test_structurally_bad_board_is_quarantined(td, mutate):
     SV.create("root1", LEAD, "任务一", "说明")
@@ -135,7 +255,8 @@ def test_structurally_bad_board_is_quarantined(td, mutate):
     loaded = S.load("root1")
     assert loaded["tasks"] == [], "带错账的板不能原样读回"
     assert loaded["events"][0]["kind"] == "corrupt"
-    assert any(n.startswith("root1.json.bad-") for n in os.listdir(td)), "坏件要留档"
+    SV.create("root1", LEAD, "任务二", "说明")
+    assert len(_bad_files(td)) == 1, "坏件要留档"
 
 
 def test_clearing_the_journal_is_not_corruption(td):
@@ -176,6 +297,77 @@ def test_good_board_survives_repeated_loads(td):
     for _ in range(3):
         assert len(S.load("root1")["tasks"]) == 2
     assert [n for n in os.listdir(td)] == ["root1.json"]
+
+
+# ---- 板名只认会话 sid 的样子 ----
+
+@pytest.mark.parametrize("bad", ["", None, ".", "..", "../config", "..\\config", "a/b", "a\\b",
+                                 "C:\\Users\\someone\\.claude\\settings", "\\\\host\\share\\x",
+                                 "root1.json", "a b", "a\tb", "x" * 65, "root1\x00",
+                                 "root1\n", "\nroot1", "root1\r\n", "x" * 64 + "\n"])
+def test_board_name_rejects_anything_that_is_not_a_session_id(td, bad):
+    """板名会进文件路径：只许会话 sid 的样子（字母数字加 _ -）。带分隔符、盘符、..
+    的一律 TEAM_INVALID_ARGUMENT，盘上不留任何东西。结尾的换行也算不合法：正则的 $
+    在末尾换行之前同样成立，白名单要写 \\Z 才挡得住。"""
+    for call in (S.board_path, S.exists, S.load, S.remove, S.discard):
+        with pytest.raises(T.TeamError) as ei:
+            call(bad)
+        assert ei.value.code == "TEAM_INVALID_ARGUMENT", (call.__name__, bad)
+    assert not os.path.exists(td), "被拒的名字不许留下任何文件"
+
+
+@pytest.mark.parametrize("ok", ["root1", "0f3a9c" * 5 + "b1", "a", "A_b-c", "x" * 64])
+def test_board_name_accepts_session_ids_and_stays_inside_the_team_dir(td, ok):
+    """对照：会话 sid（uuid4().hex）与测试里的假名都放行，得到的路径一定在 team/ 里。"""
+    p = S.board_path(ok)
+    assert os.path.dirname(p) == td and os.path.basename(p) == ok + ".json"
+
+
+# ---- 读不出来的几种情形 ----
+
+def test_unreadable_board_is_store_io_not_an_empty_board(td, monkeypatch):
+    """读不出来（权限、占用）既不是「没有板」也不是「坏板」：抛 TEAM_STORE_IO，
+    不重建、不写盘——当它没有板的话，下一次写就把读不出来的那份覆盖了。"""
+    SV.create("root1", LEAD, "任务一", "说明")
+    before = _files(td)
+    real_open = open
+
+    def _no_read(p, *a, **kw):
+        if os.path.basename(str(p)) == "root1.json":
+            raise PermissionError("被占用（测试替身）")
+        return real_open(p, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(S, "open", _no_read, raising=False)
+        for call in (lambda: S.load("root1"), lambda: SV.create("root1", LEAD, "任务二", "说明")):
+            with pytest.raises(T.TeamError) as ei:
+                call()
+            assert ei.value.code == "TEAM_STORE_IO"
+    assert _files(td) == before and _bad_files(td) == [], "读不出来时不许动盘"
+
+
+class _FailOnce(_FakeSt):
+    """第一次换名失败（坏件被占用着改名不成），之后照常——隔离失败、写回成功。"""
+
+    def replace_retry(self, src, dst, budget=None):
+        if self.calls == 0:
+            self.calls += 1
+            raise PermissionError("坏件被占用（测试替身）")
+        return _FakeSt.replace_retry(self, src, dst, budget)
+
+
+def test_quarantine_failure_does_not_stop_the_write(td, monkeypatch):
+    SV.create("root1", LEAD, "任务一", "说明")
+    _write_raw("root1", "坏件")
+    fake = _FailOnce()
+    with monkeypatch.context() as m:
+        m.setattr(S, "_st", fake)
+        SV.create("root1", LEAD, "任务二", "说明")
+    # 三次换名：隔离（失败）、把带损坏流水的重建板先落盘、再写这次改动
+    assert fake.calls == 3 and _bad_files(td) == [], "坏件没留成档"
+    b = S.load("root1")
+    assert [t["id"] for t in b["tasks"]] == ["task-1"], "坏件被新板盖掉，账从空板起步"
+    assert [e["kind"] for e in b["events"]] == ["corrupt", "create"]
 
 
 # ---- 落盘未确认 ----
@@ -244,6 +436,13 @@ def test_remove_deletes_board_and_forgets_lock(td):
     assert not S.exists("root1")
     assert S.remove("root1") is False, "文件不在也算处理过"
     assert S.all_roots() == []
+    with open(os.path.join(td, "config.json"), "w", encoding="utf-8") as f:
+        f.write('{"theme": "dark"}')
+    with pytest.raises(T.TeamError):
+        S.remove("..\\config")
+    with open(os.path.join(td, "config.json"), "r", encoding="utf-8") as f:
+        assert f.read() == '{"theme": "dark"}', "删板不许删到板目录外面的文件"
+    os.remove(os.path.join(td, "config.json"))
     SV.create("root2", {"sid": "root2", "lead": True}, "x", "y")
     assert S.all_roots() == ["root2"]
 

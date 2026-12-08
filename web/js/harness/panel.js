@@ -2,7 +2,7 @@
 import { esc, showBanner } from '../core/util.js';
 import { HgState } from './hgstate.js';
 import { _dynRaf, _hgFlow, _hgInput, _hgWrap, _subPaneEl, dynEl, set__dynRaf, set_dynEl } from './state.js';
-import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
+import { _HG, _hgAgentModelFor, _hgWarnPct, _hgWinTag } from './base.js';
 import { _hgFmtDur } from './hist.js';
 import { _hgAgentRowState } from './tools.js';
 import { _hgCtxDenomOk } from './fx.js';
@@ -323,6 +323,10 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
       .then(j => {
         if (!j || !j.ok) return;
         _HG.agentModels = j.agents || {};
+        // 通用子代理（general-purpose / 无定义文件的 Task）的模型经会话 env 下发，
+        // 不在 agents 映射里——单独存，段头「角色 · 模型」用它（用户实锤
+        // 2026-12-08：段头只有角色名，看不出子代理用的哪个模型）
+        _HG.agentModelsGeneric = String(j.generic || '').trim();
         // v2.35.1（F4）：缓存晚到时回填已开 tab——_subOpen 时缓存未就绪的
         // 条目 model 是空串，不回填则 frontmatter 预显示在 tab 永不出现
         // （实跑 model 到达的条目不动，仍以实跑为准）
@@ -339,7 +343,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
   }
   function _hgAgentModelPre(type) {
     _hgAgentModelsFetch();
-    return (_HG.agentModels && _HG.agentModels[type]) || '';
+    return _hgAgentModelFor(type);
   }
   // v4.0.1（用户硬性要求「无条件能点开任意子代理」）：按 tid 解析出真实
   // agentId 再开窗。权威链「强制 regSync 重查（tid + tidMap[tid] 两键）→

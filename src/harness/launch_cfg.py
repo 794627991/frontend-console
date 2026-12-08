@@ -238,7 +238,11 @@ def launch_env(prof, model, via="route", entry=None):
     for k in SLOT_KEYS:
         v = str(env.get(k) or "").strip()
         if v:
-            out[k] = v
+            # 模型名键一律剥窗口后缀（[1M] 等）——铁律「模型名进 env 前剥后缀」
+            # 对七个键全部生效。用户实锤 2026-12-08：智谱方案快照的 env 里躺着
+            # CLAUDE_CODE_SUBAGENT_MODEL=glm-5.3-flash[1M]（带后缀），原样下发会让
+            # CLI 按字面名字找模型。
+            out[k] = bare(v) if k.endswith("_MODEL") else v
     # 通用子代理（Task 派出去、定义里没写 model 的那一类）的模型：方案里指定了就用
     # 指定的，否则是上面槽里的值，再没有就不设（CLI 跟随主会话模型）
     sub = _subagent_override(prof)

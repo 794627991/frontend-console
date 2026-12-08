@@ -6,6 +6,7 @@ import re
 import time
 import logging
 log = logging.getLogger(__name__)
+from .bridges import TEAM_NOTE_PREFIX
 from .vision import _VISION_TOOLS, _iso_dur_sec
 
 
@@ -58,6 +59,8 @@ def _notice_log_read(sid):
                     o = json.loads(ln)
                 except Exception:
                     continue
+                if not isinstance(o, dict):
+                    continue    # 是 JSON 但不是对象（null / 数字）：跳过这一行，后面的照常读
                 if o.get("sid") == sid and o.get("text"):
                     out.append({"role": "audit", "text": str(o["text"])[:4000],
                                 "ts": o.get("ts") or ""})
@@ -136,6 +139,8 @@ def _trace_read(sid):
                     o = json.loads(ln)
                 except Exception:
                     continue
+                if not isinstance(o, dict):
+                    continue
                 if o.get("sid") == sid and o.get("kind") in ("interrupted", "exit"):
                     out.append({"kind": o["kind"], "text": o.get("text") or "",
                                 "ts": o.get("ts") or ""})
@@ -145,11 +150,22 @@ def _trace_read(sid):
 
 
 def _sysnote_of(t, ts):
-    """v3.3.2（回合连续性）：机器注入（task-notification/system-reminder）→
-    sysnote 弱化行（前端渲染单行 dim，不渲染用户气泡、不分割回合）。
-    完整开闭标签对才判（宽容半个标签=保留 user 行现状，v2.37R2 同哲学）；
-    附件在场不判（真人粘贴带图不误伤——调用方守卫）。返回 None=非机器注入。"""
+    """机器注入 → sysnote 弱化行（不渲染用户气泡、不分割回合）。返回 None=不是机器注入。
+
+    v3.3.2（回合连续性）：task-notification / system-reminder。完整开闭标签对才判
+    （宽容半个标签=保留 user 行现状，v2.37R2 同哲学）；附件在场不判（真人粘贴带图
+    不误伤——调用方守卫）。
+
+    Agent Teams 的团队通知（TEAM_NOTE_PREFIX 开头：负责人空闲时成员的完成 / 汇报，
+    经 stdin 注入、和普通消息一样落进转写）也算。live 侧对它不画用户气泡、并回
+    原回合（session.send_message 的 _is_machine_note + machine_turn）；回放侧必须
+    同一口径——否则会话冷开后每条通知变成一句「用户说的」，还各开一个新回合
+    （用户铁律：闸不得拆分回合）。回放出来的这一行怎么显示由前端定：v4 投影
+    （v4hub 冷建落 marker 行）与 live 一样不画；/transcript 旧路径画一行弱化提示
+    （relay.renderSysNote，前缀「团队通知」）。"""
     s = (t or "").strip()
+    if s.startswith(TEAM_NOTE_PREFIX):
+        return {"role": "sysnote", "kind": "team-note", "text": s[:8000], "ts": ts or ""}
     if s.startswith("<task-notification") and s.endswith("</task-notification>"):
         return {"role": "sysnote", "kind": "task-notification", "text": s[:8000],
                 "ts": ts or ""}
@@ -239,9 +255,13 @@ def transcript_for(s):
                             # v3.4.82（用户实锤「这个明显不是我的消息」）：isMeta
                             # 纯文本注入行（Skill 文档等机器给模型的上下文）不进
                             # 用户气泡——弱化成 sysnote 一行（与 live renderSysNote
-                            # 同口径）；peer 回传（Another 前缀）不受影响
+                            # 同口径）；peer 回传（Another 前缀）不受影响。
+                            # Agent Teams 的团队通知也排除在外：它该由下面的 _sysnote_of 认成
+                            # team-note，不能因为 CLI 给 stdin 注入行标了 isMeta 就在这里被
+                            # 接走（接走后同样不画用户气泡，只是种类不对、与 live 侧不同口径）
                             if o.get("isMeta") and t.strip() \
-                                    and not t.lstrip().startswith("Another Claude session"):
+                                    and not t.lstrip().startswith("Another Claude session") \
+                                    and not t.strip().startswith(TEAM_NOTE_PREFIX):
                                 lines.append({"role": "sysnote", "kind": "skill-doc",
                                               "text": ("已注入机器上下文：" + _re.sub(r"\s+", " ", t).strip()[:60]
                                                        + "…（供模型参考，非用户消息）"),
@@ -350,7 +370,8 @@ def transcript_for(s):
                                 _lt2 = _IMG_ECHO_RE.sub("", _lt).strip()
                                 if not _lt2:
                                     continue   # Image-only 回显：整行丢弃（同 str 分支 v3.2.16 语义）
-                                if not _lt2.startswith("Another Claude session") and not _re.match(
+                                if not _lt2.startswith("Another Claude session") \
+                                        and not _lt2.startswith(TEAM_NOTE_PREFIX) and not _re.match(
                                         r"^\[Request interrupted|^\[Request cancelled by user|^Continue from where you left off",
                                         _lt2):
                                     lines.append({"role": "sysnote", "kind": "skill-doc",

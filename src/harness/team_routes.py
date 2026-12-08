@@ -34,7 +34,7 @@ from flask import Blueprint, jsonify, request
 from .bridges import TEAM_NOTE_PREFIX
 from .consts import _sessions, _sessions_lock
 from .lifecycle import _get_or_create
-from .session import HarnessSession
+from .session import HarnessSession, _profile_for_conn
 from .team import graph as _G
 from .team import mcp as _M
 from .team import service as _SVC
@@ -73,6 +73,13 @@ def _meta_of(sid):
         _meta_load()
         m = _meta.get(sid)
         return dict(m) if isinstance(m, dict) else {}
+
+
+def _known_session(sid):
+    """这个 sid 是不是一个真的会话：在内存里，或者在档案里。不认调用者的入口
+    （面板的 overview）只放行真的会话——请求里的串不往下传当板名用：板名会进
+    文件路径，拿它去读一块「不存在的板」就会碰到别人的文件。"""
+    return _peek(sid) is not None or bool(_meta_of(sid))
 
 
 def _lead_team_on(root):
@@ -312,14 +319,35 @@ def _spawn(s, root, caller, args):
         t = _SVC.get(root, caller, tid)
         subjects[tid] = t["subject"]
         revisions[tid] = t["revision"]
+    # 成员一律用负责人的方案（用户拍板 2026-12-08）：工作目录和代码交给哪家服务商，
+    # 由用户在负责人的模型菜单里定，负责人不该替用户决定。model 可以给，但只能是
+    # 负责人这个方案模型表里的（换个档位）；conn 只在就是负责人的方案时才收
+    # （不给也行）。校验排在登记成员与拉进程之前：出错不留半截
     if model or conn:
-        from .routes import _pick_model
-        prof, ent, err = _pick_model(conn, model)
-        if err:
-            raise _T.TeamError(err, "TEAM_INVALID_ARGUMENT")
-        model, conn = ent["id"], (str(prof.get("name") or "") or None)
-    else:
-        model, conn = s.model, s.conn
+        lead_prof = _profile_for_conn(s.conn)
+        if lead_prof is None:
+            raise _T.TeamError("读不到你当前用的方案，没法核对成员的模型——model / conn 先别给，"
+                               "成员会跟你用同一个", "TEAM_INVALID_ARGUMENT")
+        lead_name = str(lead_prof.get("name") or "")
+        if conn:
+            given = _profile_for_conn(conn)
+            if given is None or str(given.get("name") or "") != lead_name:
+                raise _T.TeamError(
+                    "成员只能用负责人的方案：你用的是「%s」，不能把成员派到「%s」——要在别的"
+                    "方案下干活，请用户在负责人的模型菜单里切换" % (lead_name, conn),
+                    "TEAM_INVALID_ARGUMENT", {"lead_scheme": lead_name})
+        if model:
+            from .model_table import catalog_entry
+            ent = catalog_entry(lead_prof, model)
+            if ent is None:
+                raise _T.TeamError(
+                    "模型「%s」不在你这个方案「%s」的模型表里——成员只能用负责人的方案里的模型"
+                    % (model, lead_name),
+                    "TEAM_INVALID_ARGUMENT", {"lead_scheme": lead_name})
+            model = ent["id"]
+    conn = s.conn
+    if not model:
+        model = s.model
 
     new_sid = uuid.uuid4().hex
     m = _SVC.add_member(root, caller, new_sid, arch, args.get("name"))
@@ -335,6 +363,7 @@ def _spawn(s, root, caller, args):
         ms.scheme = s.scheme
     try:
         ms.start()
+        ms.sync_meta()       # 落档案失败也算没起来：进程已起但档案里没有它，工具认不出这个成员
     except Exception as e:
         _SVC.remove_member(root, m["name"])
         try:
@@ -342,7 +371,6 @@ def _spawn(s, root, caller, args):
         except Exception:
             pass
         raise _T.TeamError("成员会话没起来：%s" % e, "TEAM_SPAWN_FAILED")
-    ms.sync_meta()
     with _sessions_lock:
         _sessions[new_sid] = ms
 
@@ -540,8 +568,11 @@ def _root_of(sid):
 @team_bp.route("/overview")
 def team_overview():
     """任务管理面板的数据（只读，不认调用者——改板只能走工具）。?sid= 当前会话。
-    每隔两秒轮询一次，所以只读内存与小文件。"""
+    每隔两秒轮询一次，所以只读内存与小文件、不动盘（store.load 读到坏板也不写）。
+    sid 必须是一个真的会话，否则 404。"""
     sid = str(request.args.get("sid") or "").strip()
+    if not _known_session(sid):
+        return _err("TEAM_CALLER_UNKNOWN", "会话不存在", status=404)
     root = _root_of(sid)
     ov = _SVC.overview(root)
     lead_s = _peek(root)
@@ -576,6 +607,11 @@ def team_mode():
         return _err("TEAM_CALLER_UNKNOWN", "会话不在运行", status=404)
     if getattr(s, "team_root", None):
         return _err("TEAM_NOT_LEAD", "这是团队成员的会话，团队开关在负责人的会话上", status=400)
+    # 开关不可改的会话（建档时 team_locked，如机器人会话：远程没人看着，成员的产出
+    # 没人核对）——team=False 与「用户关了团队的普通会话」在开关上看不出区别，
+    # 所以单独认这个标记，不按会话的来历（哪个域建的）判断
+    if getattr(s, "team_locked", False):
+        return _err("TEAM_LOCKED", "这个会话不能开团队", status=400)
     on = data.get("on")
     if not isinstance(on, bool):
         return _err("TEAM_INVALID_ARGUMENT", "on 必须是 true / false", status=400)
@@ -609,12 +645,26 @@ def team_mode():
 
 # ---- 删会话的级联 ----
 
+def _archived_members(root):
+    """档案里团队身份指向 root 的会话号。删负责人时成员清单以板为准、再用它补：
+    板损坏（读到的是重建的空板）或者板上没登记的成员会话，也要跟着负责人一起删，
+    不留左栏看不见、界面上也删不掉的孤儿。"""
+    from .meta import _meta, _meta_load, _meta_lock
+    with _meta_lock:
+        _meta_load()
+        return [k for k, m in _meta.items() if isinstance(m, dict) and m.get("team_root") == root]
+
+
 def delete_cascade(sid):
     """/api/harness/delete 删会话之前调（经 routes.register_delete_hook 登记，见文件
     末尾）。返回必须一并删掉的会话 sid（删负责人时是它的全部成员；其余是空表）。
     板的去留也在这里定：删负责人，板随它删；删成员，撤登记、它名下进行中的任务
     回到待认领（service.remove_member）。任何失败都不挡删会话本身——返回空表，
-    日志里留痕。"""
+    日志里留痕。sid 来自请求体：不像会话标识的（带分隔符、盘符）直接跳过，不往
+    板的路径上传。"""
+    if not _STORE.valid_root(sid):
+        log.warning("删会话 %r 的团队级联跳过：不是合法的会话标识", sid)
+        return []
     try:
         s = _peek(sid)
         if s is not None:
@@ -627,8 +677,12 @@ def delete_cascade(sid):
             if name:
                 _SVC.remove_member(root, name)
             return []
+        # 成员清单：板上登记的，加上档案里指向它的——板损坏时读到的是重建的空板，
+        # 只认板的话成员会话会留下来成为孤儿
         members = [m["sid"] for m in _SVC.overview(sid)["members"]]
-        _STORE.remove(sid)
+        members += [x for x in _archived_members(sid) if x not in members]
+        # 盘上是坏件时先改名留档再删（读路径是纯读的，坏件平时一直原样留在盘上）
+        _STORE.discard(sid)
         _delivered.pop(sid, None)
         _win_cache.pop(sid, None)
         with _wait_lock:

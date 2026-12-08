@@ -10,13 +10,21 @@
 读写的成本可以忽略，换来的是「盘上那一块就是全部状态」——不做内存缓存，
 每次操作都从盘上读，落盘失败就不会留下「内存变了盘上没变」的中间态。
 
-坏文件的处理照 harness/meta.py：读不出来、结构不对，就换成 .bad-<时间戳> 留档
-（不覆盖上一次的坏件），从空板起步，并在新板的流水里记一笔——账本是大家共同的
-依据，带着错账跑比从空板重来更糟，但坏了这件事必须有人看得见。
+坏文件的处理照 harness/meta.py：读不出来、结构不对，就从空板起步，并在新板的
+流水里记一笔——账本是大家共同的依据，带着错账跑比从空板重来更糟，但坏了这件事
+必须有人看得见。
+
+读与写分开：读（load）只认盘上那份，坏了就返回一块只在内存里的重建板，坏文件
+原样不动；改名留档（.bad-<时间戳>，不覆盖上一次的坏件）与重写只在写路径
+（transact）的锁内做。读接口不动盘——面板两秒一轮的 overview、team_wait 的轮询
+都走 load，一个读请求不该有能力改坏别的文件。
+因为读路径不再顺手隔离，坏件会一直原样留在盘上，直到有人改板或者负责人会话被删
+（discard）：这两种时候都要先把它改名留档。
 """
 import json
 import logging
 import os
+import re
 import threading
 import time
 
@@ -28,6 +36,13 @@ log = logging.getLogger(__name__)
 
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
+_CORRUPT_SEEN = set()      # 读路径上报过「损坏」的板文件：每个文件只报一次，面板轮询不刷屏
+
+# 板的文件名就是负责人的会话 sid（uuid4().hex）。只许字母数字加 _ -：分隔符、盘符、..
+# 一律拒——这个名字会进文件路径，而它的来源可能是请求里的一个串。不设防的话，
+# 读一块「不存在的板」就能把别的 .json 当坏件改名、再在原位置写一块空板。
+# 结尾用 \Z 不用 $：$ 在末尾换行符之前也算匹配，"abc\n" 会被放行
+_RE_ROOT = re.compile(r"[0-9A-Za-z_-]{1,64}\Z")
 
 
 def _lock_for(root_sid):
@@ -51,7 +66,16 @@ def board_dir():
     return os.path.join(_st.STATE_DIR, "team")
 
 
+def valid_root(root_sid):
+    return bool(_RE_ROOT.match(str(root_sid if root_sid is not None else "")))
+
+
 def board_path(root_sid):
+    """板文件路径。root_sid 不合法直接抛 TEAM_INVALID_ARGUMENT——调用方拿到的任何
+    路径都在 team/ 目录里、文件名不含分隔符。"""
+    root_sid = "" if root_sid is None else str(root_sid)
+    if not valid_root(root_sid):
+        raise _T.TeamError("任务板的会话标识不合法", "TEAM_INVALID_ARGUMENT")
     return os.path.join(board_dir(), "%s.json" % root_sid)
 
 
@@ -76,18 +100,36 @@ def _quarantine(p, why):
         return False
 
 
-def load(root_sid):
-    """读板。文件不存在 = 空板（第一次写之前不落盘）。损坏的板隔离后返回空板，
-    并在新板的流水里记一笔损坏。"""
-    root_sid = str(root_sid)
+def _mtime_ms(p):
+    """坏件的最后修改时间。重建板上那条「损坏」记它，读多少次都是同一块板。"""
+    try:
+        return int(os.path.getmtime(p) * 1000)
+    except OSError:
+        return _T.now_ms()
+
+
+def _read(root_sid):
+    """读盘并校验，不写盘。返回 (板, 路径, 损坏原因)：
+    合法 → 盘上那份；文件不存在 → 新板；损坏 → 一块只在内存里的重建板（流水里
+    记一笔损坏）。读不出来（权限、占用）抛 TEAM_STORE_IO。
+    「读不出来」与「坏了」分界：读不出字节 = 不知道盘上是什么，不能当没板（下一次写会
+    把它盖掉）；字节读出来了但不是 UTF-8 / 不是合法的板 = 确定是坏件，照损坏处理。"""
+    root_sid = "" if root_sid is None else str(root_sid)
     p = board_path(root_sid)
     try:
         with open(p, "r", encoding="utf-8-sig") as f:
             raw = f.read()
     except FileNotFoundError:
-        return _T.new_board(root_sid)
+        return _T.new_board(root_sid), p, ""
     except OSError as e:
         raise _T.TeamError("任务板读不出来：%s" % e, "TEAM_STORE_IO")
+    except UnicodeDecodeError as e:
+        # UnicodeDecodeError 是 ValueError 的子类、不是 OSError：不在这里接住的话 load /
+        # transact 直接抛出去，坏件既不隔离留档、板上任何改动也都做不成
+        board = _T.new_board(root_sid)
+        why = "文件不是 UTF-8 文本（%s）" % e
+        _note_corrupt(board, why, at=_mtime_ms(p))
+        return board, p, why
     try:
         d = json.loads(raw)
         problems = _T.validate_board(d)
@@ -102,18 +144,28 @@ def load(root_sid):
         if problems:
             raise ValueError("；".join(problems[:4]))
     except ValueError as e:
-        _quarantine(p, e)
         board = _T.new_board(root_sid)
-        _note_corrupt(board, str(e))
-        save(board)      # 「坏过一次」要落到盘上——不落盘的话这条记录只活在这一次返回值里
-        return board
-    return d
+        _note_corrupt(board, str(e), at=_mtime_ms(p))
+        return board, p, str(e)
+    return d, p, ""
 
 
-def _note_corrupt(board, why):
+def load(root_sid):
+    """读板。**只读，不写盘**：文件不存在 = 空板（第一次写之前不落盘）；损坏的板
+    返回重建的空板，坏文件原样留在盘上——隔离与重写只在 transact 里做。
+    「坏了」每个文件只报一次日志（面板两秒一轮，次次读到的都是同一块坏板）。"""
+    board, p, why = _read(root_sid)
+    if why and p not in _CORRUPT_SEEN:
+        _CORRUPT_SEEN.add(p)
+        log.error("任务板损坏，读到的是重建的空板（下一次改动时才把坏件改名留档）：%s（%s）",
+                  p, why)
+    return board
+
+
+def _note_corrupt(board, why, at=None):
     board["seq"] += 1
-    board["events"].append({"seq": board["seq"], "at": _T.now_ms(), "kind": "corrupt",
-                            "actor": "system", "text": why[:_T.EVENT_TEXT_MAX]})
+    board["events"].append({"seq": board["seq"], "at": at if at is not None else _T.now_ms(),
+                            "kind": "corrupt", "actor": "system", "text": why[:_T.EVENT_TEXT_MAX]})
 
 
 def save(board):
@@ -129,6 +181,7 @@ def save(board):
             f.flush()
             os.fsync(f.fileno())
         _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
+        _CORRUPT_SEEN.discard(p)      # 盘上换成了好板：下次再坏还要报得出来
         return True
     except Exception as e:
         log.warning("任务板落盘失败（这次改动没有落盘）：%s", e)
@@ -141,12 +194,24 @@ def save(board):
 
 def transact(root_sid, fn):
     """锁内 读 → 改 → 写。fn(board) 原地改板并返回要交给调用方的东西。
-    落盘失败抛 TEAM_TASK_PERSISTENCE_UNCONFIRMED：fn 已经改过内存里那份临时
-    对象，但盘上还是旧的——不缓存内存态，所以重试是安全的；照 DSH 的说法，
-    重试前先读一次。"""
-    root_sid = str(root_sid)
+    读到坏板时在这里恢复：坏件改名留档，fn 面对的是重建的空板（流水里带着那条
+    「损坏」）。落盘失败抛 TEAM_TASK_PERSISTENCE_UNCONFIRMED：fn 已经改过内存里
+    那份临时对象，但盘上还是旧的——不缓存内存态，所以重试是安全的；照 DSH 的
+    说法，重试前先读一次。"""
+    root_sid = "" if root_sid is None else str(root_sid)
     with _lock_for(root_sid):
-        board = load(root_sid)
+        board, p, why = _read(root_sid)
+        if why:
+            # 隔离失败也往下走：下面的 save 会覆盖坏件，日志里已经说过
+            _quarantine(p, why)
+            _CORRUPT_SEEN.discard(p)
+            # 「坏过」这一笔先落盘，再执行 fn：fn 是校验没过就抛的（建任务参数不对之类），
+            # 攒到最后一起写的话，坏件已经改名、日志已经记了，板上那条损坏流水却跟着
+            # 没保存的内存板一起丢——之后再读到的就是一块「从没坏过」的空板
+            if not save(board):
+                raise _T.TeamError(
+                    "任务板损坏后重建的那一份没有确认落盘，这次改动没有做；重试前先读一次任务板",
+                    "TEAM_TASK_PERSISTENCE_UNCONFIRMED", {"root_sid": root_sid, "rev": board["rev"]})
         result = fn(board)
         if not save(board):
             raise _T.TeamError(
@@ -156,7 +221,7 @@ def transact(root_sid, fn):
 
 
 def remove(root_sid):
-    """删板（Lead 会话被删时连带）。文件不在也算成功。"""
+    """删板文件（Lead 会话被删时连带）。文件不在也算成功。"""
     forget(root_sid)
     try:
         os.remove(board_path(root_sid))
@@ -166,6 +231,22 @@ def remove(root_sid):
     except OSError as e:
         log.warning("任务板删除失败：%s", e)
         return False
+
+
+def discard(root_sid):
+    """负责人会话被删时删板。盘上那份是坏件时先改名留档再删——每份坏件都是一次找回的
+    机会，删会话不该把它直接销毁（读路径是纯读的，坏件平时一直原样留在盘上）。
+    留不成也照删：用户要删的是这个会话。返回与 remove 相同。"""
+    root_sid = "" if root_sid is None else str(root_sid)
+    with _lock_for(root_sid):
+        _board, p, why = _read(root_sid)
+        if why:
+            _quarantine(p, why)
+            _CORRUPT_SEEN.discard(p)
+            # 留成档了板文件就已经不在；没留成（改名失败）坏件还在原地，照删
+            remove(root_sid)
+            return True
+        return remove(root_sid)
 
 
 def all_roots():

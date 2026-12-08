@@ -10,6 +10,10 @@ res_boot.applocal_crt 会往工具目录 offline_runtime\\<kind>\\ 里写 DLL（
 所以整个测试会话期间把它包起来：要写的目录不在允许落盘的根里，当场判失败。
 失败抛的是 pytest 的 Failed（OutcomeException，不是 Exception 的子类）：被测代码里
 「顺带的修复坏了不能拖垮正事」那类 except Exception 兜不住它，守卫的红一定会冒出来。
+
+探测缓存（offline_runtime\\.fcpk.json，res_boot._write_state / _pop_state）同样包：它的落点
+按 app_dir() 取工具根，没把 app_dir 指进沙箱的用例会直接刷新用户真实的探测缓存。
+（2026-12-08 审计整改时先在一次性沙箱闸里查过：那次 232 次写入全在沙箱内；用户令并进工程。）
 """
 import os
 
@@ -29,4 +33,17 @@ def guard(real, allowed_roots, fail):
             fail("测试要往沙箱之外的工具目录补放文件：%s —— 这条用例没有隔离落点" % root)
             return []
         return real(kind, root, say)
+    return guarded
+
+
+def guard_state(real, allowed_roots, fail, where):
+    """把探测缓存的写入与单键删除包起来（res_boot._write_state / _pop_state）。落点由
+    where() 现算（res_boot._state_file：按 app_dir() 取工具根、不读环境变量）——要写的
+    文件不在允许落盘的根里，当场判失败，真函数一次都不调。"""
+    def guarded(*a, **k):
+        p = where()
+        if not any(under(r, os.path.dirname(p)) for r in allowed_roots()):
+            fail("测试要往沙箱之外写探测缓存：%s —— 这条用例没有隔离落点" % p)
+            return None
+        return real(*a, **k)
     return guarded

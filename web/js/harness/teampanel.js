@@ -4,12 +4,13 @@
 //   · 标题行的成员 tab 条：负责人与它的成员各一个 tab，点谁切到谁的会话；
 //   · 右分屏的「任务管理」伪 tab（只读）：成员树 / 共享任务板 / 后台任务 / 最近动态；
 //   · 输入卡：负责人会话上有团队开关；成员会话整卡置灰（成员由负责人派活，用户要
-//     交代事情回负责人的会话说——后端 /send 对成员会话同样拒收）；
+//     交代事情回负责人的会话说——后端 /send 与 /queue 对成员会话同样拒收，前端的
+//     发送 / 重发 / 排队入口也各拦一次，见 chatctl.sendRefusedByTeam）；
 //   · 左栏会话列表不列成员会话（chatctl.renderList）。
 //
-// 数据只有两个来源：/api/harness/sessions（10 秒一轮）里的 team / team_root / team_name，
-// 够画 tab 条、判断当前会话的身份、显示开关；/api/harness/team/overview?sid=（面板在场
-// 时 2 秒一轮）给成员运行态、任务板、后台命令。面板不在场时不发这个请求。
+// 数据只有两个来源：/api/harness/sessions（10 秒一轮）里的 team / team_locked / team_root /
+// team_name，够画 tab 条、判断当前会话的身份、显示开关；/api/harness/team/overview?sid=（面板
+// 在场时 2 秒一轮）给成员运行态、任务板、后台命令。面板不在场时不发这个请求。
 //
 // 接进分屏的做法与 AI 浏览器一致（ai-browser.js）：伪 tab 的内容与生命周期在这里，
 // subpane.js 只管档位键、tab 条画法、切回会话时按登记重建（_subPseudoOnRebuild）。
@@ -21,9 +22,8 @@ import { _ddConfirm } from '../core/dialog.js';
 import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _HG, _hDrawerName } from './base.js';
-import { _hgInput, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
-import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint,
-  _subUserOpenGet } from './subpane.js';
+import { _hgInput, _hgSendBtn, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
+import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { refreshSessions, switchTo } from './sessions.js';
 
 // <team-panel>
@@ -49,6 +49,9 @@ function teamOf(list, sid) {
              members: all.filter(s => s && s.team_root === cur.team_root).sort(byCreated) };
   }
   const members = all.filter(s => s && s.team_root === cur.sid).sort(byCreated);
+  // 开关不可改的会话（team_locked，如机器人会话：远程没人看着，成员的产出没人核对）：
+  // 团队算关着，但不给开关——后端 /mode 同样拒绝
+  if (cur.team_locked) return { role: 'none', root: cur.sid, off: false, cur, leadItem: null, members: [] };
   if (cur.team === false) return { role: 'none', root: cur.sid, off: true, cur, leadItem: cur, members };
   return { role: 'lead', root: cur.sid, off: false, cur, leadItem: cur, members };
 }
@@ -77,6 +80,16 @@ function hasNewMember(members, since) {
     const at = Number(m && m.created) || 0;
     return at > 0 && at >= from;
   });
+}
+
+/** 有了第一个新成员（这次页面加载之后派的），要不要自动展开一次任务管理面板——AI 派活
+ *  的那一刻用户该看得见。本来就有成员的历史会话不弹（hasNewMember）；每个团队只弹一次
+ *  （auto）；用户亲手关过这个团队的面板就不再弹（autoOff，面板被销毁时 _stopPoll 当场
+ *  记：只有不是切会话清场的那些来路才算）。只认这三样，不看「侧边此刻开没开」——用户
+ *  切走过一次的会话侧边多半是关着的，照它判的话只有从没离开过负责人会话才弹得出来。 */
+function shouldAutoOpen(t, auto, autoOff, bootAt) {
+  const fresh = hasNewMember((t && t.members) || [], bootAt);
+  return !!(t && t.role === 'lead' && fresh && !auto[t.root] && !autoOff[t.root]);
 }
 
 /** 成员卡的状态（只读推导）。
@@ -179,8 +192,10 @@ function taskDot(t) {
 function reviewMark(t) {
   if (t.archetype === 'reviewer') {
     if (t.status !== 'completed') return { cls: '', text: '审核任务' };
-    return { cls: t.verdict || '', text: t.verdict === 'pass' ? '审核通过'
-      : t.verdict === 'fail' ? '审核不通过' : '已审（结论首行没写 PASS / FAIL）' };
+    // cls 会拼进 class 属性：只认这两个值，后端给了别的（或给了脏串）一律不带
+    const verdict = t.verdict === 'pass' ? 'pass' : t.verdict === 'fail' ? 'fail' : '';
+    return { cls: verdict, text: verdict === 'pass' ? '审核通过'
+      : verdict === 'fail' ? '审核不通过' : '已审（结论首行没写 PASS / FAIL）' };
   }
   switch (t.review) {
     case 'pass': return { cls: 'pass', text: '已通过审核' };
@@ -233,7 +248,10 @@ function headText(members, limits) {
 // </team-panel>
 
 const POLL_MS = 2000;          // 面板在场时的轮询间隔
+const POLL_TIMEOUT_MS = 8000;  // 一次面板请求最多等多久（后端请求看门狗 15 秒才打断）
 const _MODE = '/api/harness/team/mode';
+// 成员会话上拦下一次发送时说的话（chatctl.sendRefusedByTeam）
+const TEAM_MEMBER_NO_SEND = '成员会话只听负责人的，不能在这里发消息；要交代事情请回负责人的会话';
 const TEAM_ON_TIP = '团队：开。这个会话可以派成员、用共享任务板。点一下关闭（有成员在干活会先问你）';
 const TEAM_OFF_TIP = '团队：关。这个会话不派成员、任务板工具停用。点一下开启（任务板保留）';
 
@@ -241,13 +259,16 @@ const _T = {
   dom: null,                   // 标题行 tab 条 / 开关按钮 / 成员标记条 / 输入卡 / 标题行
   root: '',                    // 当前会话所属团队的负责人 sid
   sc: null, el: {},            // 面板的根与各区
-  data: null, errAt: 0, inflight: false,
+  data: null, errAt: 0, errText: '', inflight: false, pollSeq: 0,
   poll: 0, tick: 0, ro: null,
   flt: 'all', open: {},
   layout: 'tree', scale: 1, tx: 0, ty: 0, drag: null, touched: false,
   auto: {},                    // 负责人 sid -> 已经因为它的新成员自动展开过面板
+  autoOff: {},                 // 负责人 sid -> 用户亲手关过这个团队的面板：不再自动弹
+  switching: false,            // 团队开关的上一次请求还没回
   bootAt: 0,                   // 这次页面加载的时刻：晚于它创建的成员才算「新派的」
-  reopen: false                // 面板刚因为切会话被清掉，而且清掉那一刻它正被看着（见 _stopPoll）
+  reopen: false,               // 面板刚因为切会话被清掉，而且清掉那一刻它正被看着（见 _stopPoll）
+  vis: null                    // 挂在 document 上的「回到前台」监听：重建时先卸旧的，不叠着挂
 };
 
 // ---- 入口：布线、标题行 tab 条、输入卡 ----
@@ -268,11 +289,17 @@ function teamMount() {
   _T.dom = d;
   _T.bootAt = Date.now();
   _T.auto = {};
+  _T.autoOff = {};
   d.mtabs.addEventListener('click', _onTabs);
   d.btn.addEventListener('click', teamToggle);
   d.tag.addEventListener('click', (e) => {
     if (e.target.closest('[data-hg-member-back]') && _T.root) switchTo(_T.root);
   });
+  // 页面从后台回来（窗口最小化过、切到别的窗口过）：轮询在不可见时是停的，回来立刻拉一次。
+  // 对话页关掉再开时本函数会再跑一遍：先卸上一次挂的，别在 document 上叠着挂
+  if (_T.vis) document.removeEventListener('visibilitychange', _T.vis);
+  _T.vis = () => { if (!document.hidden && _T.sc && _paneShown()) _poll(); };
+  document.addEventListener('visibilitychange', _T.vis);
   _subPseudoOnRebuild(_SUB_TEAM, _restore);
   teamPaint(true);
 }
@@ -288,16 +315,12 @@ function teamPaint(fromSwitch) {
   // 清场，而「侧边恢复」是按会话记忆的，新会话没有记忆——那就在这里把它带过去
   const follow = !!(fromSwitch && _T.reopen && t.root === _T.root);
   _T.reopen = false;
+  // 任务号每块板各自从 task-1 起编：展开状态不带去别的团队
+  if (_T.root !== t.root) _T.open = {};
   _T.root = t.root;
   const tabs = teamTabs(t);
   d.top.classList.toggle('has-team', tabs.length > 0);
-  const html = tabs.length ? tabs.map(x =>
-    '<button class="hg-mtab' + (x.lead ? ' lead' : '') + '" data-hg-mtab="' + esc(x.sid) + '" title="' +
-      esc((x.lead ? '负责人的会话：' + (x.tip || '') : '团队成员的会话：' + x.label)) + '">' +
-      '<span class="hg-mtab-dot' + (x.dot ? ' ' + x.dot : '') + '"></span>' +
-      '<span class="hg-mtab-lbl">' + esc(x.label) + '</span></button>').join('') +
-    '<button class="hg-mtab hg-mtab-panel" data-hg-team-panel title="任务管理：成员、共享任务板、后台任务（只读）">' +
-      ICO16.users + '<span class="hg-mtab-lbl">任务管理</span></button>' : '';
+  const html = tabs.length ? _tabsHtml(tabs) : '';
   if (d.mtabs._sig !== html) { d.mtabs._sig = html; d.mtabs.innerHTML = html; }
   d.mtabs.style.display = tabs.length ? '' : 'none';
   // 「当前是哪个」每次都要对（同一个会话列表里切换，签名字符串不含它）
@@ -307,25 +330,27 @@ function teamPaint(fromSwitch) {
   const member = t.role === 'member';
   d.card.classList.toggle('hg-team-member', member);
   if (_hgInput) _hgInput.disabled = member;
+  // 发送键：成员会话上它只在成员干活时有用（那时是「停止」，成员可中断）；不忙时是发送，
+  // 样式置灰（harness.css）。键盘走得到它，也让辅助技术听到它不可用——真正拦在
+  // chatctl.sendRefusedByTeam。离开成员会话时把提示还原成发送键自己的
+  if (_hgSendBtn) {
+    const noSend = member && !_HG.busy;
+    _hgSendBtn.setAttribute('aria-disabled', noSend ? 'true' : 'false');
+    if (noSend) _hgSendBtn.title = TEAM_MEMBER_NO_SEND;
+    else if (_hgSendBtn.title === TEAM_MEMBER_NO_SEND) _hgSendBtn.title = '发送（Enter）';
+  }
   const showBtn = t.role === 'lead' || t.off;
   d.btn.style.display = showBtn ? '' : 'none';
   d.btn.classList.toggle('off', t.off);
   d.btn.title = t.off ? TEAM_OFF_TIP : TEAM_ON_TIP;
-  const cur = t.cur;
-  const tag = member ? ICO16.robot + '<span>团队成员会话 · ' + esc((cur && (cur.team_name || cur.title)) || '') +
-      (cur && cur.team_archetype ? '（' + esc(cur.team_archetype) + '）' : '') +
-      (t.leadItem && t.leadItem.title ? ' · 负责人「' + esc(t.leadItem.title) + '」' : '') +
-      '</span><button class="hg-member-back" data-hg-member-back>回负责人</button>' : '';
+  const tag = member ? _memberTagHtml(t.cur, t.leadItem) : '';
   if (d.tag._sig !== tag) { d.tag._sig = tag; d.tag.innerHTML = tag; }
   d.tag.style.display = tag ? '' : 'none';
 
   if (follow) { _T.auto[t.root] = true; teamOpen(); return; }
 
-  // 有了第一个新成员（这次页面加载之后派的）就自动展开一次任务管理——AI 派活的那一刻
-  // 用户该看得见。本来就有成员的历史会话不弹；只弹一次；用户亲手关着的会话不弹
-  // （subpane 的用户关闭意图优先）
-  if (!fromSwitch && t.role === 'lead' && !_T.auto[t.root] && hasNewMember(t.members, _T.bootAt)
-      && _subUserOpenGet(_HG.sid) !== false) {
+  // 有了新成员就自动展开一次任务管理（判据见 shouldAutoOpen）；不在切会话的那一步做
+  if (!fromSwitch && shouldAutoOpen(t, _T.auto, _T.autoOff, _T.bootAt)) {
     _T.auto[t.root] = true;
     teamOpen();
   }
@@ -347,20 +372,27 @@ async function teamToggle() {
   let t = teamOf(_HG.sessions, sid);
   if (!t.cur) { await refreshSessions(); t = teamOf(_HG.sessions, sid); }
   if (!t.cur || t.role === 'member') { showBanner('团队开关在负责人的会话上', 2500); return; }
-  if (t.off) return _mode(sid, true);
-  let j = null;
+  if (t.cur.team_locked) { showBanner('这个会话不能开团队', 2500); return; }
+  if (_T.switching) return;                  // 上一次还没回：连点不重复发（开、关都算）
+  _T.switching = true;
   try {
-    const r = await fetch(_MODE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                   body: JSON.stringify({ sid, on: false }) });
-    j = await r.json();
-  } catch (_) { j = null; }
-  if (j && j.confirm) {
-    const yes = await _ddConfirm('关闭团队', (j.err || '') +
-      '\n\n关闭后：成员的进程被中断；任务板与成员登记都保留，重新打开后还在。', '关闭并中断');
-    if (!yes) return;
-    return _mode(sid, false, true);
+    if (t.off) return await _mode(sid, true);
+    let j = null;
+    try {
+      const r = await fetch(_MODE, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                     body: JSON.stringify({ sid, on: false }) });
+      j = await r.json();
+    } catch (_) { j = null; }
+    if (j && j.confirm) {
+      const yes = await _ddConfirm('关闭团队', (j.err || '') +
+        '\n\n关闭后：成员的进程被中断；任务板与成员登记都保留，重新打开后还在。', '关闭并中断');
+      if (!yes) return;
+      return await _mode(sid, false, true);
+    }
+    return await _afterMode(j, false);
+  } finally {
+    _T.switching = false;
   }
-  return _afterMode(j, false);
 }
 
 async function _mode(sid, on, force) {
@@ -461,7 +493,7 @@ function _ensurePane() {
   sc.dataset.tid = _SUB_TEAM;
   sc.innerHTML = _skeleton();
   sub.tabs[_SUB_TEAM] = { label: '任务管理', type: _SUB_TEAM,
-    desc: 'Agent Teams：成员、共享任务板、后台任务（只读）', sc,
+    desc: 'Agent Teams：成员、共享任务板、后台任务（任务板只读，成员可中断）', sc,
     run: false, err: false, replay: false, model: '', _userOpened: true, pseudo: true,
     onDestroy: _stopPoll };
   if (sub.order.indexOf(_SUB_TEAM) < 0) sub.order.push(_SUB_TEAM);
@@ -499,11 +531,17 @@ function _stopPoll() {
   // teamPaint(true) 来消费它；关 tab 那条路没人消费，下一个宏任务就作废
   _T.reopen = _paneShown() && _sub.active === _SUB_TEAM;
   if (_T.reopen) setTimeout(() => { _T.reopen = false; }, 0);
+  // 是谁销毁了面板，在这里就分得清：切会话清场（subpane._subReset，它调 onDestroy 的
+  // 期间 _sub.resetting 为真）不算用户关过；其余来路——用户亲手关页签、关掉整个对话页——
+  // 记成「这个团队的面板用户不想让它自己弹了」。当场记，不等后面的 teamPaint 来结算：
+  // 关了页签赶在下一次列表刷新之前切会话的话，那种结算会被切会话这一步冲掉
+  if (!_sub.resetting && _T.root) _T.autoOff[_T.root] = true;
+  _T.pollSeq++;                // 在途的那次请求作废：它回来时不许动新面板的状态
   if (_T.poll) { clearInterval(_T.poll); _T.poll = 0; }
   if (_T.tick) { clearInterval(_T.tick); _T.tick = 0; }
   if (_T.ro) { try { _T.ro.disconnect(); } catch (_) {} _T.ro = null; }
   _onUp();
-  _T.sc = null; _T.el = {}; _T.data = null; _T.errAt = 0; _T.inflight = false;
+  _T.sc = null; _T.el = {}; _T.data = null; _T.errAt = 0; _T.errText = ''; _T.inflight = false;
   _T.drag = null; _T.touched = false; _T.layout = 'tree'; _T.scale = 1; _T.tx = 0; _T.ty = 0;
 }
 
@@ -513,8 +551,11 @@ function _paneShown() {
 }
 
 function _startPoll() {
-  if (!_T.poll) _T.poll = setInterval(() => { if (_paneShown()) _poll(); }, POLL_MS);
-  if (!_T.tick) _T.tick = setInterval(() => { if (_paneShown()) _tick(); }, 1000);
+  // 页面不可见（窗口最小化、被切到后台）时不轮询：没人看着；回到前台时 teamMount 里
+  // 的 visibilitychange 立刻拉一次
+  const shown = () => _paneShown() && !document.hidden;
+  if (!_T.poll) _T.poll = setInterval(() => { if (shown()) _poll(); }, POLL_MS);
+  if (!_T.tick) _T.tick = setInterval(() => { if (shown()) _tick(); }, 1000);
 }
 
 /** 拉一次面板数据。面板只读；请求带当前会话的 sid，后端自己认它属于哪块板。 */
@@ -522,26 +563,40 @@ async function _poll() {
   if (_T.inflight || !_T.sc) return;
   const sid = _HG.sid;
   if (!sid) { _T.data = null; _T.errAt = 0; _render(); return; }
+  const my = ++_T.pollSeq;
   _T.inflight = true;
-  let j = null;
+  // 带上超时：请求挂住的话在途标记一直不清，面板停在旧数据上直到切会话（后端自己的
+  // 看门狗要到 15 秒才打断）。老运行环境没有 AbortSignal.timeout 就不带超时
+  const opt = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
+    ? { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) } : undefined;
+  let j = null, err = '';
   try {
-    const r = await fetch('/api/harness/team/overview?sid=' + encodeURIComponent(sid));
+    const r = await fetch('/api/harness/team/overview?sid=' + encodeURIComponent(sid), opt);
     j = await r.json();
-    if (!j || !j.ok) j = null;
+    if (!j || !j.ok) { err = (j && j.err) || ''; j = null; }
   } catch (_) { j = null; }
+  if (my !== _T.pollSeq) return;              // 期间面板被重建过：这一次的作废，不碰新面板的状态
   _T.inflight = false;
   if (_HG.sid !== sid || !_T.sc) return;     // 等待期间切走了：这份数据不是当前会话的
   if (j) _T.data = j;
-  _T.errAt = j ? 0 : (Date.now());
+  _T.errAt = j ? 0 : Date.now();
+  _T.errText = j ? '' : err;
   _render();
   teamPaint(true);
 }
 
 // ---- 画 ----
+// <team-render>
+// 面板各区的 HTML 拼接。拼进来的后端值（成员名、任务标题、汇报、活动文本、命令行……源头
+// 是模型输出）一律过 esc；不过 esc 的只有枚举与数字（v.state / v.pct / ctxCls，由纯函数段
+// 收口）。tests/js/team-panel.test.mjs 按标记切出这一段喂恶意样本，并逐处拿掉 esc 验证
+// 每一处都有测试盯着。
 
 function _hms(ms) {
-  const d = new Date(Number(ms) || 0);
-  if (!ms || isNaN(d.getTime())) return '';
+  // 先判再建：Number(x) || 0 会把脏值变成 0，脏时间戳就显示成 1970 年的本地零点了
+  const n = Number(ms);
+  const d = new Date(n);
+  if (!n || isNaN(d.getTime())) return '';
   const two = (x) => (x < 10 ? '0' : '') + x;
   return two(d.getHours()) + ':' + two(d.getMinutes());
 }
@@ -557,6 +612,26 @@ function _tline(t) {
 function _archTitle(arch, id) {
   const hit = (arch || []).find(a => a && a.id === id);
   return hit ? hit.title : (id || '通用');
+}
+
+/** 标题行的成员 tab 条：负责人与成员各一个 tab，末尾是任务管理面板的入口。
+ *  每一项来自 teamTabs（sid / label / tip 的源头是会话列表）。 */
+function _tabsHtml(tabs) {
+  return tabs.map(x =>
+    '<button class="hg-mtab' + (x.lead ? ' lead' : '') + '" data-hg-mtab="' + esc(x.sid) + '" title="' +
+      esc(x.lead ? '负责人的会话：' + (x.tip || '') : '团队成员的会话：' + x.label) + '">' +
+      '<span class="hg-mtab-dot' + (x.dot ? ' ' + x.dot : '') + '"></span>' +
+      '<span class="hg-mtab-lbl">' + esc(x.label) + '</span></button>').join('') +
+    '<button class="hg-mtab hg-mtab-panel" data-hg-team-panel title="任务管理：成员、共享任务板、后台任务（任务板只读，成员可中断）">' +
+    ICO16.users + '<span class="hg-mtab-lbl">任务管理</span></button>';
+}
+
+/** 输入卡上的成员标记条：这是谁的成员、哪个原型、回负责人的入口。 */
+function _memberTagHtml(cur, leadItem) {
+  return ICO16.robot + '<span>团队成员会话 · ' + esc((cur && (cur.team_name || cur.title)) || '') +
+    (cur && cur.team_archetype ? '（' + esc(cur.team_archetype) + '）' : '') +
+    (leadItem && leadItem.title ? ' · 负责人「' + esc(leadItem.title) + '」' : '') +
+    '</span><button class="hg-member-back" data-hg-member-back>回负责人</button>';
 }
 
 function _cardHtml(who, v, tag, isLead) {
@@ -576,7 +651,7 @@ function _cardHtml(who, v, tag, isLead) {
     '<div class="hg-team-act' + (v.spin ? '' : ' dim') + '">' +
       (v.spin ? '<span class="hg-team-spin"></span>' : '') +
       '<span class="hg-team-acttxt">' + esc(v.act) + '</span>' +
-      (v.since ? '<span class="hg-team-el" data-team-el data-since="' + v.since + '"></span>' : '') +
+      (v.since ? '<span class="hg-team-el" data-team-el data-since="' + esc(v.since) + '"></span>' : '') +
     '</div>' +
     (v.ctx ? '<div class="hg-team-ctx ' + ctxCls + '"><span class="hg-team-bar"><i style="width:' + v.pct + '%"></i></span>' +
       '<span class="hg-team-num">' + esc(v.ctx) + '</span>' +
@@ -644,6 +719,7 @@ function _logHtml(j) {
   return evs.map(e => '<div class="hg-team-ev"><span class="hg-team-evat">' + esc(_hms(e.at)) + '</span>' +
     '<span class="hg-team-evtxt">' + esc(eventLine(e)) + '</span></div>').join('');
 }
+// </team-render>
 
 function _render() {
   const el = _T.el;
@@ -653,7 +729,8 @@ function _render() {
   // 头
   if (el.lead) el.lead.textContent = j && j.lead ? '负责人「' + (j.lead.title || '新会话') + '」' : '';
   if (el.live) {
-    el.live.textContent = j ? headText(j.members, j.limits) : (_T.errAt ? '读不到任务板：后端没响应' : '读取中…');
+    el.live.textContent = j ? headText(j.members, j.limits)
+      : (_T.errAt ? '读不到任务板：' + (_T.errText || '后端没响应') : '读取中…');
     el.live.classList.toggle('err', !j && !!_T.errAt);
   }
   if (el.sw) {
@@ -862,4 +939,4 @@ function _onUp() {
 function _swallow(e) { e.stopPropagation(); e.preventDefault(); }
 
 // 全盘模块化阶段 3 的表面：ES module 导出（不上 window）
-export { teamMount, teamOpen, teamPaint, teamToggle };
+export { teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND };

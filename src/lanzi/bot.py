@@ -1067,15 +1067,20 @@ class HikLinkBotController:
         if self._sid:
             s = _get_or_create(self._sid)
         if s is not None:
+            # 升级前建的机器人会话档案里没有 team_locked：认回时补上并落档，
+            # 放在复活之前——起进程时就按「不开团队」算
+            if not getattr(s, "team_locked", False):
+                s.team_locked, s.team = True, False
+                s.sync_meta()
             if not s.alive:
                 s.revive_if_dead()
             if s.alive:
                 return s
         new_sid = uuid.uuid4().hex
         # team=False（2026-12-07）：机器人会话不派团队成员——远程没人看着，成员的
-        # 产出没人核对，团队工具与协作约定都不带
+        # 产出没人核对，团队工具与协作约定都不带。team_locked：开关也不给开
         s = HarnessSession(new_sid, cwd=os.path.expanduser("~"), title=SESSION_TITLE,
-                           team=False)
+                           team=False, team_locked=True)
         try:
             s.start()
         except Exception as e:

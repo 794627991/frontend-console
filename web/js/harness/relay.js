@@ -137,16 +137,27 @@ import { _hgLocalResendPeer, _hgPeerLines, renderSideStatus } from './panel.js';
   // 单行 dim 入组时间线（不切割回合）；摘要取 <summary>/<result> 首行截
   // 80 字（主流唯一锚点，详情由协作段/动态页承接）；悬浮 title=全文。
   // 完整开闭标签对由调用方判定。历史回放（07-hist sysnote 分支）同走此处
-  function renderSysNote(kind, text) {
+  // Agent Teams 的团队通知（kind 为 team-note：成员的完成 / 汇报，负责人空闲时以
+  // 机器消息进的上下文）也走这里：前缀「团队通知」，摘要取去掉「[团队] 」前缀后的
+  // 第一行——它没有 <summary> 标签，不说清楚的话会显示成「系统提示 · 已注入当前回合
+  // 上下文」，看不出是哪个成员干了什么
+  function _sysNoteLabel(kind, text) {
     const t = String(text || '');
     const _m = t.match(/<summary>([\s\S]*?)<\/summary>/i)
       || t.match(/<result>([\s\S]*?)<\/result>/i);
     let sum = (_m ? _m[1] : '').replace(/\s+/g, ' ').trim();
+    const team = kind === 'team-note';
+    if (team && !sum) sum = t.replace(/^\[团队\]\s*/, '').split(/\r?\n/)[0].replace(/\s+/g, ' ').trim();
     if (sum.length > 80) sum = sum.slice(0, 80) + '…';
+    if (team) return '团队通知' + (sum ? ' · ' + sum : '');
+    return (kind === 'task-notification' ? '任务通知' : '系统提示')
+      + (sum ? ' · ' + sum : ' · 已注入当前回合上下文');
+  }
+  function renderSysNote(kind, text) {
+    const t = String(text || '');
     const d = document.createElement('div');
     d.className = 'h-sysnote';
-    d.textContent = (kind === 'task-notification' ? '任务通知' : '系统提示')
-      + (sum ? ' · ' + sum : ' · 已注入当前回合上下文');
+    d.textContent = _sysNoteLabel(kind, t);
     d.title = t.slice(0, 2000);
     // v3.4.82R（复核 P4）：归组统一走 _sysRowIntoGroup——空组 display:none
     // 翻转/尾组回落同享，不再各持一份 append 逻辑
@@ -533,6 +544,21 @@ import { _hgLocalResendPeer, _hgPeerLines, renderSideStatus } from './panel.js';
     renderCompaction(true);
     // v2.27.4：status 恢复事件若丢（result 兜底到这里），活动词一并退出特殊态
     actWord(null);
+    // 用户实锤 2026-12-08「压缩结束后没自动切，又手动切了一次」：延迟切换
+    // （_HG.onIdle）原来只在 setBusy(false) 这一刻被取走——忙闲边沿丢一次
+    // （面板未就绪早退、bridge 的 _lastBusy 不同步）就永远不再重试。压缩线
+    // 结束是同一件事的第二个观测点，在这里补一次：只在前端确已空闲时接力
+    // （后端 set_model 见 busy 会拒），仍忙则原样留给 setBusy 消费；幂等
+    // （取走即置 null）。延后一拍让同批到达的 turn_complete 先落地
+    if (_HG.onIdle && !_HG.readonly) {
+      setTimeout(() => {
+        if (_HG.onIdle && !_HG.busy) {
+          const _idle = _HG.onIdle;
+          _HG.onIdle = null;
+          _idle();
+        }
+      }, 300);
+    }
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出

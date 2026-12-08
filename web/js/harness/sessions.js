@@ -101,11 +101,16 @@ import { _hgRegSync } from './registry.js';
     _HG.prevRowAt = 0; _HG.lastRowAt = 0;   // v3.3.1(F5)：事件时刻账不跨会话（新会话思考起点防吃上一会话时刻）
     _HG.noInputTids = null; _HG.noInputMiss = 0;   // v3.3.14R（轻审问题1）：缺令账不跨会话（防重试预算烧穿）
     _HG.sid = sid; _HG.seq = 0; _HG.epoch = null; _HG.alive = false;
-    // 多方案并存（用户令 2026-12-06）：当前面板会话选的方案跟着切——新会话 = 空
-    // （默认方案；发消息前在模型菜单里选过别家的话 applyModel 会把它写回来）。
     // 「先压缩再切」只属于切走的那个会话，不带过来（下面那次 setBusy(false) 不许消费它）
     _HG.onIdle = null;
-    _HG.vendor = sid ? _hgSessConn(sid) : '';
+    // 多方案并存（用户令 2026-12-06）：当前面板会话选的方案跟着切——切到某个
+    // 历史会话用它自己的；新建（sid 空）时**保留上次选的方案**，与模型 chip 成对。
+    // 用户实锤 2026-12-08「已经指定了模型却不让用」：原来新建时方案清空而模型名
+    // 留着（chip 还显示那个模型名），发消息变成 model=有、conn=空，两家都有
+    // 这个模型就被后端判歧义拒收。模型名归哪家由 _HG.vendor 记着，两者一起留、
+    // 一起清才一致；想回默认方案，在模型菜单里选默认那家的模型即可（applyModel
+    // 会把 vendor 写回去）。
+    _HG.vendor = sid ? _hgSessConn(sid) : (_HG.vendor || '');
     // 变橙的预警线同属「本会话」口径：压缩基准先取会话列表里那一项的（/ctx 回来会再校准），
     // 不让上一个会话那个方案的阈值留在圆环 / 胶囊上（收尾审计 2026-12-06）
     { const me = sid && (_HG.sessions || []).find(x => x.sid === sid);

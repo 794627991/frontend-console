@@ -75,6 +75,8 @@ class _Net:
             hit = self.rules.get(last2, self.rules.get(last2.split("/")[-1]))
         if hit is None:
             raise urllib.error.URLError("no rule for " + url)
+        if callable(hit):
+            hit = hit(req)        # 按请求给应答：同一个地址对不同鉴权头回不同状态
         if isinstance(hit, Exception):
             raise hit
         return hit
@@ -296,6 +298,101 @@ def test_get_marks_the_provider_in_use_and_puts_the_company_gateway_first(env):
     assert j["providers"][0]["id"] == "lanzi" and j["default"] == "lanzi"
     assert [r["id"] for r in j["providers"] if r["current"]] == ["lanzi"]
     assert "sk-secret-token-value" not in json.dumps(j)                 # 读接口不带密钥
+
+
+def test_models_probe_falls_back_to_the_template_table_when_the_gateway_has_no_models_endpoint(env):
+    """内网网关不开 /models（用户实锤 2026-12-08：lanzi 网关 .../model/models 回 404）。
+
+    设置页「获取模型」对这类网关不该报「获取失败」——它本来就不靠接口枚举模型，模型
+    就是模板里固定那几档。认得出是内置模板就返回模板模型表；认不出才沿用原来的报错。
+    """
+    from src.lanzi import gateway
+    _cap.reset()
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    # 网关所有候选地址都 404（不存在的 /models）
+    env.net.rules.clear()
+    urls = [gateway.BASE_URL + "/v1/models", gateway.BASE_URL + "/models"]
+    for u in urls:
+        env.net.rules[u] = _http_error(404)
+    j = env.client.post("/api/claude/models_probe",
+                        json={"base_url": gateway.BASE_URL, "token": "k"}).get_json()
+    assert j["ok"] is True and j.get("template") == "lanzi", j
+    assert j["models"] == ["Lanz-Auto", "Lanz-Medium-V", "Lanz-Flash"], j
+    # 尾斜杠 / 大小写不影响认出同一家
+    j2 = env.client.post("/api/claude/models_probe",
+                         json={"base_url": gateway.BASE_URL.upper() + "/", "token": "k"}).get_json()
+    assert j2["ok"] is True and j2.get("template") == "lanzi", j2
+    # 认不出的地址：仍报错，不返回任何模型表
+    env.net.rules["https://nowhere.example.com/v1/models"] = _http_error(404)
+    env.net.rules["https://nowhere.example.com/models"] = _http_error(404)
+    j3 = env.client.post("/api/claude/models_probe",
+                         json={"base_url": "https://nowhere.example.com", "token": "k"}).get_json()
+    assert j3["ok"] is False and not j3.get("template"), j3
+
+
+def test_models_probe_reports_the_error_when_no_template_matches(env, monkeypatch):
+    """回退分支的对照：模板里没有这一家时，必须照旧报错、不回退成任何模型表。
+
+    这条和上一条一起钉住「认出才回退、认不出报错」——去掉回退逻辑则上一条红；
+    把回退做成无条件（不比对地址）则这一条红。"""
+    _cap.reset()                                  # 可裁剪域不在：lanzi 不在模板表里
+    env.net.rules["https://nowhere.example.com/v1/models"] = _http_error(404)
+    env.net.rules["https://nowhere.example.com/models"] = _http_error(404)
+    j = env.client.post("/api/claude/models_probe",
+                        json={"base_url": "https://nowhere.example.com", "token": "k"}).get_json()
+    assert j["ok"] is False and j["err"], j
+    # 走的是 ap._open（替身）：err 里是替身回的 404，不是真的域名解析错误
+    assert "404" in j["err"] and "nowhere.example.com" in j["err"], j
+    # 模板表里确实没有这一家（证明上面走的是「认不出」而不是「空表凑巧」）
+    assert not [t for t in ap.all_providers() if "nowhere.example.com" in str(t.get("base_url"))]
+
+
+def test_models_probe_swaps_anthropic_for_openai_when_that_is_where_models_live(env):
+    """企业网关：Anthropic 与 OpenAI 同构，只有中间段不同；模型清单只在 openai 侧开放。
+
+    用户实锤 2026-12-08：`…/v3/anthropic/model` 拼 /models 全 404，但
+    `…/v3/openai/model/v1/models` 返回标准模型清单。Claude Code 必须用 anthropic 的
+    base_url，所以探测时要能自动换到 openai 侧去取表——不改用户配的地址。"""
+    base = "http://gw.example.com/v3/anthropic/model"
+    env.net.rules.clear()
+    env.net.rules["http://gw.example.com/v3/openai/model/v1/models"] = _Resp(
+        200, json.dumps({"data": [{"id": "Lanz-Auto"}, {"id": "Lanz-Flash"}]}).encode("utf-8"))
+    j = env.client.post("/api/claude/models_probe",
+                        json={"base_url": base, "token": "k"}).get_json()
+    assert j["ok"] is True and j["models"] == ["Lanz-Auto", "Lanz-Flash"], j
+    # 请求的是 openai 侧（不能靠 anthropic 侧的 /models 成功）
+    oai = [c["url"] for c in env.net.calls if "/v3/openai/model" in c["url"]]
+    assert any(u.endswith("/v1/models") for u in oai), env.net.urls()
+
+
+def test_models_probe_does_not_pass_a_rejected_key_off_as_a_fetched_list(env):
+    """上面那条回退的边界（对照）：密钥被网关明确拒绝——清单接口在、回 401 / 403——时不许
+    拿模板表冒充「获取到」。这一步不验证密钥，但错密钥显示成功，用户会以为配好了。
+
+    清单接口不存在（404）时某种鉴权头顺带回 401 是常见的（网关先验那一种头）：那种情况
+    仍回退——404 才说明清单接口没有。去掉「密钥被拒不退」的判断，前半段红；把它做成
+    「见过 401 就不退」，后半段红。"""
+    from src.lanzi import gateway
+    _cap.reset()
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    urls = (gateway.BASE_URL + "/v1/models", gateway.BASE_URL + "/models")
+    env.net.rules.clear()
+    for code in (401, 403):
+        for u in urls:
+            env.net.rules[u] = _http_error(code, "invalid api key")
+        j = env.client.post("/api/claude/models_probe",
+                            json={"base_url": gateway.BASE_URL, "token": "wrong"}).get_json()
+        assert j["ok"] is False and not j.get("template") and not j.get("models"), (code, j)
+        assert "HTTP %d" % code in j["err"], (code, j)
+
+    def _mixed(req):
+        return _http_error(401, "unknown auth header") if req.headers.get("X-api-key") \
+            else _http_error(404, "no such endpoint")
+    for u in urls:
+        env.net.rules[u] = _mixed
+    j = env.client.post("/api/claude/models_probe",
+                        json={"base_url": gateway.BASE_URL, "token": "k"}).get_json()
+    assert j["ok"] is True and j.get("template") == "lanzi", j
 
 
 # ---------------------------------------------------------------- 连接

@@ -64,6 +64,25 @@ function _hToolLabel(name) {
 // ---- 工具调用注册表（源 toolConfigs.ts，vanilla 简化版）----
 // mode: 'one-line'（单行）| 'collapsible'（折叠组）| 'hidden'（不渲染 input）
 // result: 'hide'（成功时藏）| 'inline'（结果并入折叠组）| 'none'（不渲染结果）
+
+// 2026-12-08（用户实锤「没显示子代理名」）：子代理段头带模型。通用子代理
+// （general-purpose / 无定义文件的 Task）的模型经会话 env 下发，面板
+// _hgAgentModelsFetch 存进 _HG.agentModelsGeneric；定义文件代理走
+// _HG.agentModels[type]（/api/harness/agent_models 扫 ~/.claude/agents 的
+// frontmatter）。读的都是 _HG 自身字段——不引 panel（成环）、不引 sessions
+// （同因），类型名保留原文 general-purpose / Task。缓存晚到时不回填已渲染
+// 的行：下一个子代理行起就有（行是短命对象，不值得为此加重排）。
+function _hgAgentModelFor(type) {
+  const ty = String(type || '').trim();
+  return (_HG.agentModels || {})[ty] ||
+    (/general-purpose|^Task$/i.test(ty) ? _HG.agentModelsGeneric : '') || '';
+}
+function _agentTitle(i) {
+  const ty = String(i.subagent_type || i.agent_type || 'Agent');
+  const mdl = _hgAgentModelFor(ty);
+  return [ty, mdl, i.description].filter(Boolean).join(' · ') || '子代理';
+}
+
 const _H_TOOL_CFG = {
   Bash:      { mode: 'one-line', kind: 'bash',   get: i => i.command || i.cmd || '' },
   PowerShell:{ mode: 'one-line', kind: 'bash',   get: i => i.command || i.cmd || '' },
@@ -108,10 +127,10 @@ const _H_TOOL_CFG = {
   // Task 配置时多了 result:'hide'，完成报告被隐藏，主窗口看不到回传摘要
   // （旧 CLI 的 Task 路径正常，用户实锤「另一台电脑完全不一样」）。与 Task
   // 对齐：完成后报告摘要直显、全文收折叠体。
-  Agent:     { mode: 'collapsible', kind: 'agent', badge: '子代理', title: i => [i.subagent_type || 'Agent', i.description].filter(Boolean).join(' · ') || '子代理', get: i => i.prompt || '' },
+  Agent:     { mode: 'collapsible', kind: 'agent', badge: '子代理', title: _agentTitle, get: i => i.prompt || '' },
   // v2.21：派子代理显性化——紫色「子代理」徽章 + 运行秒表 + 完成后报告
   // 摘要（悬停看更多），报告全文收折叠体（完成有内容自动走 renderOneToolResult）
-  Task:      { mode: 'collapsible', kind: 'agent', badge: '子代理', title: i => [i.subagent_type || 'Agent', i.description].filter(Boolean).join(' · ') || '子代理', get: i => i.prompt || '' },
+  Task:      { mode: 'collapsible', kind: 'agent', badge: '子代理', title: _agentTitle, get: i => i.prompt || '' },
   // a84（用户实锤「SendMessage 渲染成裸 JSON」）：续派行=子代理同款单行卡
   //（kind:'agent' 走 _hgAgentRowBuild；描述在 tools.js hgToolCard 合成自
   // message 首行——档案 desc 同源，目录/卡片/窗格三处一致）。此前落 Default
@@ -397,6 +416,6 @@ function _hgHistAppend(scope, text) {
 }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { _HARNESS_IMG_EXT, _HG, _HG_EYE, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName };
+export { _HARNESS_IMG_EXT, _HG, _HG_EYE, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName, _hgAgentModelFor };
 export { _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
   _hgHistRead, _hgModelIsCurrent, _hgNormalizeFences, _hgWarnPct, _hgWinTag };

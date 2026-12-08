@@ -13,7 +13,7 @@
 
 1. 读本文第 1 节（现状）与第 2 节（明天要做的事）。
 2. 陪测前**先让用户完全退出工具再重新打开**——后端删了三个模块，正在跑的进程里还加载着它们；只刷新页面的话前端是新的、后端还是旧的。
-3. 真机验收照 `docs/待办与报告/待办_多方案并存与小白化_真机验收_2026-12-06.md` 走：那份手册的**第 0 节**（工具内 AI 的权限边界与固定流程）与 **M 组**（这一批的 13 项）。A7、D8、L1 三条旧条目已经按退役后的样子改过。
+3. 真机验收照 `docs/待办_多方案并存与小白化_真机验收_2026-12-06.md` 走：那份手册的**第 0 节**（工具内 AI 的权限边界与固定流程）与 **M 组**（这一批的 13 项）。A7、D8、L1 三条旧条目已经按退役后的样子改过。
 4. 第 5 节列的事**要用户拍板，不要自己定**。
 
 **工具内 AI 的边界（与验收手册第 0 节相同，重申要紧的四条）**
@@ -85,8 +85,8 @@
 | `src/harness/team_routes.py`（新） | 蓝图 `harness_team`，前缀 `/api/harness/team`：`/call`（工具调用）、`/poll`（`team_wait` 的短轮询，单次最多 4 秒）、`/overview`（面板数据）、`/mode`（团队开关）。上限常量也在这里：同时在干活的成员 6 个、活着的成员进程 12 个。删会话的级联经 `routes.register_delete_hook` 登记 |
 | `src/harness/ask_mcp.py` | 团队工具挂在每个会话现成的 `harness` MCP server 上：`_ask_mcp_cfg_path(..., team_role=)` 给 env 加 `HARNESS_TEAM_ROLE`（`lead` / `member`），按它裁剪 `tools/list`；成员会话 `HARNESS_ASK=0`（不提供 ask_user） |
 | `src/harness/bridges.py` | 两段引导词 `team_lead_bridge_text` / `team_member_bridge_text`；`TEAM_NOTE_PREFIX`（`[团队] `，投递给负责人的机器消息前缀）；`_bridge_fp` 多一个 `team_text` 参数——开关团队等于换引导词 |
-| `src/harness/session.py` | 成员字段 `team`（默认开）/ `team_root` / `team_name` / `team_archetype`；`start()` 按成员 / 负责人 / 开关拼系统提示与 MCP 配置；`_tool_track`（会话级最近工具跟踪，团队面板用）；`_notice_card`（警示卡，原审计卡通用件）；`_launch_files_cleanup`（启动文件清扫，替代原 `_audit_settings_cleanup`）；`_is_machine_note` 只认团队前缀 |
-| `src/harness/lifecycle.py` | `_get_or_create` 恢复上面四个字段——成员会话被回收后重建时靠 `team_root` 认回负责人 |
+| `src/harness/session.py` | 成员字段 `team`（默认开）/ `team_locked`（开关不可改，建档时由建会话的域打上；机器人会话用它）/ `team_root` / `team_name` / `team_archetype`；`start()` 按成员 / 负责人 / 开关拼系统提示与 MCP 配置；`_tool_track`（会话级最近工具跟踪，团队面板用）；`_notice_card`（警示卡，原审计卡通用件）；`sweep_launch_files`（worker 起跑时清扫上一代留下的启动文件，替代原 `_audit_settings_cleanup`；仍认旧版的 `_agents.json`）、`_launch_files_cleanup`（只删本进程自己的 `--settings` 文件）；`_is_machine_note` 只认团队前缀 |
+| `src/harness/lifecycle.py` | `_get_or_create` 恢复上面几个字段——成员会话被回收后重建时靠 `team_root` 认回负责人 |
 | `src/harness/routes.py` | 新路由 `GET / POST /api/harness/subagent_model`；`/sessions` 带成员标记；`/send` 对成员会话返回 400；`/agent_models` 只扫用户自己放进代理定义目录的文件；删了 `/audit_gate`、`/roles` |
 | `src/harness/claude_default.py` | `harness_roles` 节只剩 `subagent_model` 一个键：`_subagent_model_read` / `_write` / `_clear_stale_subagent_model` / `sync_active_profile_subagent` / `update_profile_subagent`；`_apply_profile_locked` 切方案时的子代理模型提示 |
 | `src/harness/launch_cfg.py` | `global_subagent_model()`；`_subagent_override` → `launch_env` 下发 `CLAUDE_CODE_SUBAGENT_MODEL` |
@@ -146,11 +146,11 @@
 |---|---|
 | `docs/设计_AgentTeams替换三角色_2026-12-03.md` | 文首加实施状态；文末加第十三节「实施修订」 |
 | `docs/规范/工程实现说明.md` | 第 8 节两处措辞；新增第 16 节 |
-| `docs/待办与报告/待办_多方案并存与小白化_真机验收_2026-12-06.md` | 文首追加本批说明；A7 / D8 / L1 改写；新增 M 组 13 项；第 5 节加第 6~8 条；结果记录表加 M 组行 |
+| `docs/待办_多方案并存与小白化_真机验收_2026-12-06.md` | 文首追加本批说明；A7 / D8 / L1 改写；新增 M 组 13 项；第 5 节加第 6~8 条；结果记录表加 M 组行 |
 | `docs/README.md` | 整理记录；设计稿状态改为「已实施」；本目录登记本文 |
 | `README.md`（帮助手册源） | 第十二章：多方案那条、斜杠命令表、侧栏配置表、新增「团队协作」与「任务管理」说明 |
 | `AGENTS.md` | 「AI 配置与多方案」节：删「别的方案的角色定义随进程注入」一条；窗口那条去掉 `--agents` |
-| 归位的两份 | `计划_小白化改造_2026-12-05.md` → `设计历史/`；验收手册 → `待办与报告/`（同一天的文档整理，随本批入库） |
+| 归位的两份 | `计划_小白化改造_2026-12-05.md` → `设计历史/`；验收手册 → `待办与报告/`（同一天的文档整理，随本批入库；该目录 2026-12-08 已改名 `历史待办与报告/`。验收手册与本文没完成，2026-12-08 按用户令「没完成的搬回来」搬回 docs 顶层） |
 
 ---
 
@@ -242,7 +242,7 @@ tests/test_team_graph.py            tests/test_team_store.py
 tests/test_team_service.py          tests/test_team_mcp.py
 tests/test_team_routes.py           tests/test_team_session.py
 tests/test_roles_removed.py         tests/js/team-panel.test.mjs
-docs/待办与报告/交接_AgentTeams替换三角色_2026-12-08.md   ← 本文
+docs/交接_AgentTeams替换三角色_2026-12-08.md   ← 本文
 ```
 
 **删除 5 个**

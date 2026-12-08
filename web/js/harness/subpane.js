@@ -15,17 +15,18 @@ import { _AGENT_LABEL } from './sessions.js';
 import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynClick, _subDrop,
   _subReopen, _subResolveOpen, renderSideStatus } from './panel.js';
 import { _hgAg } from './registry.js';
-  const _sub = { tabs: {}, order: [], active: null, manual: false };
+  const _sub = { tabs: {}, order: [], active: null, manual: false,
+                 resetting: false };   // _subReset 清场期间为真：伪 tab 的 onDestroy 据此分清
+                                       // 「切会话清场」与「用户亲手关页签」（teampanel._stopPoll）
   // a605：sid → 上次激活的子代理 tab。切会话会 _subReset 清空 tabs，用户
   // 要求「切回来保持上次打开的那个子代理」，重建时按它认领而非从头轮换。
   let _subActiveBySid = {};
   // a638（用户实锤「我明确都关掉了子代理页，切会话切回来 tab 还是会弹」）：
-  // sid → 该会话**属于用户**的显式开关意图。
-  //   true  = 用户亲手打开过（_subShow 由 ✕/入口/手动点 tab 触发）
-  //   false = 用户亲手关掉了（✕ 关最后一个 tab / _subDrop 收空 / 收起胶囊）
-  // 切会话回来时只有 true 才自动恢复窗格；false（或从未记录 undefined）一律
-  // 保持关着——原来「有历史 active 就无条件 _subShow」把用户的关闭动作
-  // 完全覆盖，只要开过一次就永远弹。
+  // sid → 该会话的侧边窗格开关。
+  //   现在记的是「切走那一刻窗格开着吗」：2026-12-07「侧边按会话恢复」起由 _subReset
+  //   在清场时写入，切回来时开着才恢复、关着就不弹。a638 当初记的是「用户亲手打开过 /
+  //   关掉了」，这层意思现在不单独区分了——任务管理面板的「用户关过就不再自动弹」
+  //   另记一张表（teampanel._T.autoOff），别拿这张表去判「用户是不是亲手关的」。
   let _subUserOpenBySid = {};
 
   function _subUserOpenMark(sid, open) {
@@ -455,17 +456,24 @@ import { _hgAg } from './registry.js';
     } catch (_) {}
     // v3.2.6：先停全部窗格秒表/目录秒表再拆档（防孤儿 interval）
     _subDirTickStop();
-    for (const k in _sub.tabs) {
-      const tb = _sub.tabs[k];
-      if (tb && tb.tick) { clearInterval(tb.tick); tb.tick = null; }   // v3.4：tick 挂 tab
-      // 2026-11-26 评审 B4（闲时审计 F4）：伪标签（文档面板）必须走 onDestroy。
-      // 旧码只清 tick 就直接把对象丢掉——每个开着的文档被自己的 4 秒轮询闭包
-      // 钉住，ResizeObserver、pdf.js 文档、xlsx 的 wasm 和 worker 全部存活，
-      // 还会对已脱离 DOM 的面板自动重载。panel.js:389 手动关单个标签时调它，
-      // 切会话这条路径漏了。
-      if (tb && typeof tb.onDestroy === 'function') {
-        try { tb.onDestroy(); } catch (_) {}
+    // 清场期间置位：伪 tab 的 onDestroy 据此分清「切会话清场」与「用户亲手关页签」
+    // （任务管理面板只把后者记成「这个团队的面板用户不想让它自己弹」）
+    _sub.resetting = true;
+    try {
+      for (const k in _sub.tabs) {
+        const tb = _sub.tabs[k];
+        if (tb && tb.tick) { clearInterval(tb.tick); tb.tick = null; }   // v3.4：tick 挂 tab
+        // 2026-11-26 评审 B4（闲时审计 F4）：伪标签（文档面板）必须走 onDestroy。
+        // 旧码只清 tick 就直接把对象丢掉——每个开着的文档被自己的 4 秒轮询闭包
+        // 钉住，ResizeObserver、pdf.js 文档、xlsx 的 wasm 和 worker 全部存活，
+        // 还会对已脱离 DOM 的面板自动重载。panel.js:389 手动关单个标签时调它，
+        // 切会话这条路径漏了。
+        if (tb && typeof tb.onDestroy === 'function') {
+          try { tb.onDestroy(); } catch (_) {}
+        }
       }
+    } finally {
+      _sub.resetting = false;
     }
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
     set_dynEl(null);   // v3.3：动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）

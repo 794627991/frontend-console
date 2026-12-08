@@ -2576,12 +2576,18 @@
 .hg-chip[data-hg-team].off { color: var(--muted); opacity: .6; }
 .hg-input-card.hg-team-member .hg-input { opacity: .5; cursor: not-allowed; }
 .hg-input-card.hg-team-member .hg-input::placeholder { color: transparent; }
+/* 底栏的按钮整排置灰（⋯ 菜单与权限也在内：菜单里的「添加附件」「截图标注」会挂上附件）。
+   发送键只在不忙时置灰——成员干活时它是「停止」，成员可中断（与任务管理面板的停止钮
+   一致）。置灰管的是鼠标；键盘走到发送、重发、排队的路由 chatctl.sendRefusedByTeam 拦 */
 .hg-input-card.hg-team-member .hg-chip[data-hg-att],
 .hg-input-card.hg-team-member .hg-chip[data-hg-snip],
 .hg-input-card.hg-team-member .hg-chip[data-hg-skill],
 .hg-input-card.hg-team-member .hg-chip[data-hg-mcp],
 .hg-input-card.hg-team-member .hg-chip[data-hg-think],
-.hg-input-card.hg-team-member .hg-chip[data-hg-model] { opacity: .45; pointer-events: none; }
+.hg-input-card.hg-team-member .hg-chip[data-hg-model],
+.hg-input-card.hg-team-member .hg-chip[data-hg-more],
+.hg-input-card.hg-team-member .hg-chip[data-hg-perm] { opacity: .45; pointer-events: none; }
+.hg-input-card.hg-team-member .hg-send:not(.stop) { opacity: .45; pointer-events: none; }
 .hg-member-tag { display: inline-flex; align-items: center; gap: 6px; min-width: 0;
   font-size: var(--fs-sm, 11px); color: var(--muted); }
 .hg-member-tag > svg { width: 14px; height: 14px; flex: none; color: var(--accent); }

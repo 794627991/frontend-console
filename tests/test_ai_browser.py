@@ -3271,12 +3271,3 @@ def test_real_ai_browser_skill_syncs_under_its_prefixed_name(tmp_path):
             assert "\nname: fc-ai-browser\n" in f.read()
     finally:
         dt.reset_sync_cache()
-
-
-def test_usage_notes_live_with_the_tool_not_in_agents_md():
-    """AGENTS.md 是必读文档，只留规范并指出用法在哪；工具的用法细节（工具全名
-    前缀之类）不许再搬回去——写在 AGENTS.md 里的用法，工具内的会话看不到。"""
-    with open(os.path.join(ROOT, "AGENTS.md"), encoding="utf-8") as f:
-        agents = f.read()
-    assert "mcp__serial-console-pro__browser_" not in agents
-    assert "fc-ai-browser" in agents

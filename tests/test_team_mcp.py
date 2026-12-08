@@ -84,6 +84,15 @@ def test_every_tool_has_a_description_a_schema_and_known_required_fields():
         assert M.is_team_tool(t["name"])
 
 
+def test_create_tool_states_the_review_rule_the_way_design_4_1_does():
+    """审核任务：建任务的同时建、说明里写明审什么与 PASS / FAIL（设计 4.1）。
+    工具说明是模型每次都看到的那一份，与负责人引导词同口径。"""
+    d = {t["name"]: t for t in M.tools_for("lead")}["team_task_create"]["description"]
+    for must in ("建它的同时", "blocked_by 填那个任务", "审什么、按什么标准", "PASS / FAIL"):
+        assert must in d, must
+    assert "做完后" not in d, "审核任务不是做完后才建"
+
+
 def test_enums_match_the_definitions_elsewhere():
     """工具说明里的枚举不是手抄的另一份：改了原型或动作清单，工具定义跟着变。"""
     lead = _by_name(M.tools_for("lead"))

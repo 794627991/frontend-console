@@ -460,11 +460,17 @@ def test_launch_files_left_by_a_killed_process_are_swept_at_the_next_start(boot)
 
 
 def test_subagent_without_a_choice_follows_the_vendor_slot():
-    """方案没指定：通用子代理用这一家档位里的「子代理」槽（原样下发）。"""
+    """方案没指定：通用子代理用这一家档位里的「子代理」槽。
+
+    2026-12-08 改：断言从「原样下发（带 [1M] 后缀）」改为「剥后缀下发」。铁律是
+    「带 [1M] 后缀的模型名进 env / argv 前剥掉后缀」，CLAUDE_CODE_SUBAGENT_MODEL
+    也是进 env 的模型名，不豁免——带后缀的名字有些上游不认（实锤：智谱快照残留
+    glm-5.3-flash[1M] 被原样下发）。窗口行为不受影响：CLI 2.1.323+ 对不认识的
+    模型名默认按 1M 假定。"""
     prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
                 {"CLAUDE_CODE_SUBAGENT_MODEL": "kimi-k2.6[1M]"})
     assert lc._subagent_override(prof) == ""
-    assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == "kimi-k2.6[1M]"
+    assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == "kimi-k2.6"
     prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi",
                 {"CLAUDE_CODE_SUBAGENT_MODEL": BIG})
     assert lc.launch_env(prof, BIG, via="direct")["CLAUDE_CODE_SUBAGENT_MODEL"] == BIG

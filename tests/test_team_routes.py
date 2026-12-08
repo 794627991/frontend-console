@@ -49,7 +49,8 @@ class FakeSession:
 
     def __init__(self, sid, **kw):
         self.sid = sid
-        self.team = kw.get("team", True)
+        self.team_locked = kw.get("team_locked", False)
+        self.team = False if self.team_locked else kw.get("team", True)
         self.team_root = kw.get("team_root")
         self.team_name = kw.get("team_name")
         self.team_archetype = kw.get("team_archetype")
@@ -71,6 +72,7 @@ class FakeSession:
         self.ctx_used_live = kw.get("ctx_used_live", 0)
         self._tool = kw.get("tool")
         self.machine, self.inbox, self.sent = [], [], []
+        self._gen = 0                    # 世代号：/queue 入账的响应带上它
         self.killed, self.revives, self.starts = [], [], 0
         self.send_ok, self.send_err = kw.get("send_ok", True), kw.get(
             "send_err", "claude 正在回复中，请稍候")
@@ -901,27 +903,72 @@ def test_spawn_without_an_archetype_gives_a_general_member(env, app):
     assert _board()["members"][0]["archetype"] is None
 
 
-def test_spawn_can_give_the_member_another_model_and_vendor(env, app, monkeypatch):
-    _lead(env)
-    picked = []
+LEAD_SCHEME = {"name": "Kimi", "models": [{"id": "kimi-k3", "ctx": 256000},
+                                         {"id": "kimi-k2.6", "ctx": 1000000}]}
+OTHER_SCHEME = {"name": "智谱", "models": [{"id": "glm-5.3", "ctx": 200000}]}
 
-    def _pick(conn, model):
-        picked.append((conn, model))
-        return {"name": "Kimi"}, {"id": "kimi-k3"}, ""
 
-    monkeypatch.setattr(RT, "_pick_model", _pick)
-    r = _spawn(app, archetype="explorer", brief="查", model="kimi-k3", conn="Kimi")
-    assert r["ok"] and picked == [("Kimi", "kimi-k3")]
+def _schemes(monkeypatch, default=LEAD_SCHEME):
+    """方案表替身：只认这两个名字；默认方案（conn 空）由 default 给（None = 读不到）。
+    真实的方案表在隔离沙箱里是空的，不给替身的话「读不到负责人的方案」那条路永远走不到别的分支。"""
+    table = {"Kimi": LEAD_SCHEME, "智谱": OTHER_SCHEME}
+    if default is not None:
+        table[""] = default
+    monkeypatch.setattr(TR, "_profile_for_conn",
+                        lambda conn, cached=True: table.get(str(conn or "")) or None)
+
+
+def test_spawn_keeps_members_on_the_leads_scheme(env, app, monkeypatch):
+    """成员一律用负责人的方案（用户拍板 2026-12-08）：工作目录交给哪家服务商，由用户在
+    负责人的模型菜单里定，负责人不该替用户决定。model 还是可以给，但只认负责人这个方案
+    模型表里的；conn 点了别的方案就拒。"""
+    _lead(env, model="kimi-k3", conn="Kimi")
+    _schemes(monkeypatch)
+    # 换档位：在负责人的方案里挑，成员的方案仍是负责人的
+    r = _spawn(app, archetype="explorer", brief="查", model="kimi-k2.6")
+    assert r["ok"], r
     ms = _sessions()[r["sid"]]
-    assert (ms.model, ms.conn, ms.scheme) == ("kimi-k3", "Kimi", "Kimi")
+    assert (ms.model, ms.conn, ms.scheme) == ("kimi-k2.6", "Kimi", "Kimi")
+    # 点名负责人的方案：收（等价于不给）
+    r = _spawn(app, archetype="worker", brief="做", conn="Kimi")
+    assert r["ok"], r
+    assert _sessions()[r["sid"]].conn == "Kimi"
+    # 别家才有的模型：拒——别的方案里有它也不去别家找
+    r = _spawn(app, archetype="worker", brief="做", model="glm-5.3")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "Kimi" in r["err"], r
+    # 点名别的方案：拒；连模型一起给也拒
+    for args in ({"conn": "智谱"}, {"model": "kimi-k3", "conn": "智谱"}, {"conn": "没有这个方案"}):
+        r = _spawn(app, archetype="worker", brief="做", **args)
+        assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "负责人的方案" in r["err"], (args, r)
+    assert len(env.made) == 2 and len(_board()["members"]) == 2, "出错不留登记、不起进程"
 
-    def _no(conn, model):
-        return None, None, "没有模型「x」"
 
-    monkeypatch.setattr(RT, "_pick_model", _no)
-    r = _spawn(app, archetype="explorer", brief="查", model="x")
-    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "没有模型" in r["err"]
-    assert len(env.made) == 1 and len(_board()["members"]) == 1, "出错不留登记、不起进程"
+def test_spawn_refuses_a_model_it_cannot_check(env, app, monkeypatch):
+    """负责人的方案读不出来（配置坏了）时给了 model / conn：拒——不核对就把模型名下发，
+    等于回到按模型名到处找。都不给照旧跟负责人一样。"""
+    _lead(env, model="kimi-k3", conn="Kimi")
+    monkeypatch.setattr(TR, "_profile_for_conn", lambda conn, cached=True: None)    # 方案表读不出来
+    r = _spawn(app, archetype="worker", brief="做", model="kimi-k3")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and env.made == [], r
+    r = _spawn(app, archetype="worker", brief="做", conn="Kimi")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and env.made == [], r
+    r = _spawn(app, archetype="worker", brief="做")
+    assert r["ok"], r
+    ms = _sessions()[r["sid"]]
+    assert (ms.model, ms.conn) == ("kimi-k3", "Kimi")
+
+
+def test_spawn_on_the_default_scheme_accepts_its_name_and_refuses_others(env, app, monkeypatch):
+    """负责人没选过方案（conn 空 = 默认方案）：点名默认方案的名字算同一家，成员记的仍是
+    负责人的 conn；点了别的方案还是拒。"""
+    _lead(env, model="kimi-k3")
+    _schemes(monkeypatch)
+    r = _spawn(app, archetype="worker", brief="做", model="kimi-k2.6", conn="Kimi")
+    assert r["ok"], r
+    assert (_sessions()[r["sid"]].model, _sessions()[r["sid"]].conn) == ("kimi-k2.6", None)
+    r = _spawn(app, archetype="worker", brief="做", conn="智谱")
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "负责人的方案" in r["err"], r
+    assert len(env.made) == 1, "被拒的那次没起进程"
 
 
 def test_six_members_can_work_at_once_not_seven(env, app):
@@ -991,6 +1038,28 @@ def test_a_failed_start_takes_the_registration_back(env, app):
     assert env.made[0]._closed is True and env.made[0].sent == []
     assert [e["kind"] for e in _board()["events"]] == ["spawn", "member_removed"], \
         "账本如实记下拉起过又撤回；成员表里没有它"
+
+
+def test_a_failed_meta_save_takes_the_registration_back_too(env, app):
+    """落档案失败也算没起来：进程起来了但档案里没有它，工具认不出这个成员——
+    与拉起失败同样撤回（撤登记、关进程、不进会话表、不发首条说明）。"""
+    _lead(env)
+    real_make = env.make
+
+    def _make(sid, **kw):
+        m = real_make(sid, **kw)
+
+        def _boom():
+            raise OSError("档案被占用（测试替身）")
+        m.sync_meta = _boom
+        return m
+
+    env.make = _make
+    r = _spawn(app, archetype="worker", brief="做")
+    assert _code(r) == (False, "TEAM_SPAWN_FAILED") and "档案被占用" in r["err"]
+    assert _board()["members"] == []
+    assert all(sid != m.sid for sid in _sessions() for m in env.made), "没进会话表"
+    assert env.made[0]._closed is True and env.made[0].sent == []
 
 
 def test_a_first_message_that_does_not_go_out_is_reported_not_hidden(env, app):
@@ -1123,11 +1192,12 @@ def test_overview_for_a_member_shows_its_leads_board(env, app):
     assert r["board"]["root_sid"] == LEAD_SID and r["lead"]["sid"] == LEAD_SID
 
 
-def test_overview_without_a_known_sid_is_an_empty_board(env, app):
-    r = _overview(app, "")
-    assert r["ok"] and r["board"]["tasks"] == [] and r["board"]["members"] == []
-    assert r["lead"]["alive"] is False and r["lead"]["team"] is True
-    assert r["members"] == [] and r["bg_shells"] == []
+def test_overview_without_a_sid_is_not_a_board(env, app):
+    """/overview 只认真的会话：没有 sid 不是「一块空板」，是 404（面板在没选会话时
+    不发这个请求）。"""
+    r = app.get(BASE + "/overview")
+    assert r.status_code == 404 and r.get_json()["code"] == "TEAM_CALLER_UNKNOWN"
+    assert not os.path.exists(ST.board_dir()), "被拒的请求不落盘"
 
 
 def test_overview_reads_the_lead_switch_and_title_from_meta_when_not_in_memory(env, app):
@@ -1152,6 +1222,83 @@ def test_overview_never_writes_the_board(env, app):
         _overview(app, sid)
     assert json.dumps(_board(), sort_keys=True, ensure_ascii=False) == before
     assert app.post(BASE + "/overview", json={"sid": LEAD_SID}).status_code == 405, "只读"
+
+
+def _files(d):
+    """目录里每个文件的名字与字节内容（没这个目录就是空）。断言「没被动过」之前它
+    自己先被验过（test_files_helper_notices_a_change）。"""
+    out = {}
+    for dp, _dn, fn in os.walk(d):
+        for n in fn:
+            p = os.path.join(dp, n)
+            with open(p, "rb") as f:
+                out[os.path.relpath(p, d)] = f.read()
+    return out
+
+
+def test_files_helper_notices_a_change(tmp_path):
+    """比对函数自检：没动要报相同；改一个字节、多一个文件都要报不同。"""
+    (tmp_path / "a.json").write_bytes(b"1")
+    a = _files(tmp_path)
+    assert _files(tmp_path) == a, "没动的时候要报相同"
+    (tmp_path / "a.json").write_bytes(b"2")
+    b = _files(tmp_path)
+    assert b != a, "内容变了要报不同"
+    (tmp_path / "b.json").write_bytes(b"1")
+    assert _files(tmp_path) != b, "多出文件要报不同"
+
+
+_FORGED_SIDS = ["..\\config", "../config", "..", ".", "a/b", "a\\b", "..\\..\\x",
+                "lead-session-0001\\..\\..\\config", "", "no-such-session"]
+
+
+def test_overview_refuses_sids_that_are_not_sessions_and_touches_nothing(env, app, tmp_path):
+    """读接口不许把请求里的串当板名用（板名会进文件路径）。伪造的 sid：404；板目录
+    里外不多出文件，它想碰的那两个 .json 一个字节都不动。"""
+    _lead(env)
+    _task()
+    sibling = tmp_path / "config.json"                 # 板目录的兄弟：..\\config 指向它
+    sibling.write_text('{"theme": "dark"}', encoding="utf-8")
+    outside = tmp_path.parent / (tmp_path.name + "-victim")
+    outside.mkdir()
+    (outside / "victim.json").write_text('{"owner": "someone"}', encoding="utf-8")
+    forged = _FORGED_SIDS + [str(outside / "victim"), str(outside / "victim").replace("\\", "/")]
+    before = (_files(tmp_path), _files(outside))
+    for sid in forged:
+        r = app.get(BASE + "/overview", query_string={"sid": sid})
+        assert r.status_code == 404, sid
+        assert r.get_json()["code"] == "TEAM_CALLER_UNKNOWN", sid
+    assert (_files(tmp_path), _files(outside)) == before, "被拒的请求不许动任何文件、不许多出文件"
+    # 对照：同一个接口对真的会话照常回数据——上面那些 404 不是接口坏了
+    assert _overview(app, LEAD_SID)["ok"] is True
+    assert (_files(tmp_path), _files(outside)) == before
+
+
+def test_even_past_the_entry_a_forged_root_cannot_reach_other_files(env, tmp_path):
+    """第二道防线：就算有人把请求串原样当板名传进来（入口校验被绕过、或别的调用方
+    没校验——修好之前 /overview 对不认识的 sid 正是这么做的），store 也只认会话 sid
+    的样子，读不到板目录外面的任何文件。名字合法但会话不存在的不归它管：那是
+    「没有板」，读回空板（入口负责回 404）。"""
+    (tmp_path / "config.json").write_text('{"theme": "dark"}', encoding="utf-8")
+    before = _files(tmp_path)
+    shapes = [s for s in _FORGED_SIDS if s != "no-such-session"]
+    for root in shapes + [str(tmp_path / "config"), "..\\config.json"]:
+        with pytest.raises(ST._T.TeamError) as ei:
+            SVC.overview(root)
+        assert ei.value.code == "TEAM_INVALID_ARGUMENT", root
+    assert SVC.overview("no-such-session")["tasks"] == [], "对照：合法的名字只是没有板"
+    assert _files(tmp_path) == before, "坏的是「把它当坏件改名、再写一块空板」这条路"
+    assert not (tmp_path / "team").exists()
+
+
+def test_delete_skips_the_team_cascade_for_a_forged_sid(env, app, tmp_path):
+    """/delete 的请求体里那个 sid 也会流进团队级联：不像会话标识的直接跳过。"""
+    (tmp_path / "config.json").write_text('{"theme": "dark"}', encoding="utf-8")
+    before = _files(tmp_path)
+    for sid in _FORGED_SIDS[:8] + [str(tmp_path / "config")]:
+        assert app.post("/api/harness/delete", json={"sid": sid}).status_code == 200, sid
+    assert _files(tmp_path) == before, "删会话不许删到板目录外面的文件"
+    assert not (tmp_path / "team").exists()
 
 
 # ================================================================ 开关
@@ -1228,6 +1375,19 @@ def test_switch_needs_a_real_true_or_false(env, app, body):
     assert _sessions()[LEAD_SID].team is True, "缺省不当成「关」"
 
 
+def test_the_switch_is_locked_on_sessions_that_cannot_lead(env, app):
+    """建档时 team_locked 的会话（如机器人会话：远程没人看着，成员的产出没人核对）：
+    开关打不开。它与「用户关了团队的普通会话」在 team 上看不出区别，认的是这个标记。
+    对照：同样是 team=False、没上锁的会话照常能开。"""
+    s = _lead(env, team=False, team_locked=True, alive=False)
+    r = app.post(BASE + "/mode", json={"sid": LEAD_SID, "on": True})
+    assert r.status_code == 400 and r.get_json()["code"] == "TEAM_LOCKED"
+    assert s.team is False and s.killed == [] and s.revives == [], "拒绝的时候什么都不动"
+    assert _code(_call(app, LEAD_SID, "team_task_list"))[1] == "TEAM_DISABLED", "工具也不给"
+    env.put(FakeSession("ordinary-off", team=False))
+    assert _mode(app, "ordinary-off", on=True)["on"] is True
+
+
 def test_switch_is_idempotent(env, app):
     lead = _lead(env)
     assert _mode(app, on=True) == {"ok": True, "on": True}
@@ -1266,7 +1426,7 @@ def test_deleting_the_lead_deletes_its_members_and_the_board(env, app):
     assert _delete(app, LEAD_SID) == {"ok": True}
     assert not _in_table(LEAD_SID) and not _in_table(MEM_SID) and not _in_table(MEM2)
     assert m1._closed and m2._closed
-    assert RT._meta == {} and not ST.exists(LEAD_SID)
+    assert not ST.exists(LEAD_SID), "板随负责人删"
     assert TR._delivered == {} and TR._waiting == {}
 
 
@@ -1357,6 +1517,28 @@ def test_a_member_that_is_only_in_the_meta_is_deleted_with_its_lead(env, app):
     assert not ST.exists(LEAD_SID) and RT._meta == {}, "不在内存的成员会话档案也一并删掉"
 
 
+def test_deleting_the_lead_whose_board_is_corrupt_keeps_the_evidence_and_the_members(env, app):
+    """板文件坏了的时候删负责人：坏件先改名留档（读路径不隔离，它一直原样在盘上，
+    不能直接销毁）；成员清单拿档案补——这时读到的是重建的空板，只认板的话成员会话
+    留下来，成为左栏看不见、界面上也删不掉的孤儿。"""
+    _lead(env)
+    m = _member(env)                    # 内存里有会话对象；板上的登记随后被坏件盖掉
+    RT._meta[MEM_SID] = {"sid": MEM_SID, "team_root": LEAD_SID, "team_name": "worker#1"}
+    RT._meta["ghost-1"] = {"sid": "ghost-1", "team_root": LEAD_SID, "team_name": "worker#ghost"}
+    p = os.path.join(ST.board_dir(), LEAD_SID + ".json")
+    with open(p, "wb") as f:
+        f.write(b'{"\xff')
+    assert [x["sid"] for x in _board()["members"]] == [], "前提：坏板读出来是没有成员的"
+    assert _delete(app, LEAD_SID)["ok"]
+    assert not _in_table(LEAD_SID) and not _in_table(MEM_SID) and m._closed
+    assert RT._meta == {}, "成员的档案也一并删掉（含只在档案里的那个）"
+    assert not ST.exists(LEAD_SID)
+    bad = [n for n in os.listdir(ST.board_dir()) if ".json.bad-" in n]
+    assert len(bad) == 1, bad
+    with open(os.path.join(ST.board_dir(), bad[0]), "rb") as f:
+        assert f.read() == b'{"\xff', "留档的是原来的坏件"
+
+
 # ================================================================ 会话列表
 
 def test_sessions_list_carries_the_team_fields(env, app):
@@ -1366,7 +1548,9 @@ def test_sessions_list_carries_the_team_fields(env, app):
     member = SM.HarnessSession(MEM_SID, cwd="D:/work/proj", title="worker#1",
                                team_root=LEAD_SID, team_name="worker#1", team_archetype="worker")
     off = SM.HarnessSession("plain-1", cwd="D:/work/proj", title="关了团队", team=False)
-    for s in (lead, member, off):
+    locked = SM.HarnessSession("locked-1", cwd="D:/work/proj", title="开关不可改的会话",
+                               team_locked=True)
+    for s in (lead, member, off, locked):
         s.sync_meta()
     RT._meta["old-1"] = {"sid": "old-1", "title": "升级前落的档案", "last_active": 2}
     rows = {r["sid"]: r for r in app.get("/api/harness/sessions").get_json()["sessions"]}
@@ -1374,8 +1558,11 @@ def test_sessions_list_carries_the_team_fields(env, app):
     assert (rows[MEM_SID]["team"], rows[MEM_SID]["team_root"], rows[MEM_SID]["team_name"],
             rows[MEM_SID]["team_archetype"]) == (True, LEAD_SID, "worker#1", "worker")
     assert rows["plain-1"]["team"] is False
-    assert rows["old-1"]["team"] is True and rows["old-1"]["team_root"] == "", \
-        "升级前的档案没有这几项：按默认认（开团队、不是成员）"
+    # 开关不可改的会话：同样是 team=False，靠 team_locked 与「用户关了团队的普通会话」区分
+    assert (rows["locked-1"]["team"], rows["locked-1"]["team_locked"]) == (False, True)
+    assert rows["plain-1"]["team_locked"] is False and rows[LEAD_SID]["team_locked"] is False
+    assert rows["old-1"]["team"] is True and rows["old-1"]["team_root"] == "" and \
+        rows["old-1"]["team_locked"] is False, "升级前的档案没有这几项：按默认认（开团队、不是成员、没上锁）"
 
 
 # ================================================================ 用户直接跟成员会话说话
@@ -1388,6 +1575,72 @@ def test_the_user_cannot_type_into_a_members_session(env, app):
     assert r.status_code == 400 and r.get_json()["ok"] is False
     assert "负责人" in r.get_json()["err"]
     assert SM._sessions[MEM_SID].sent == []
+
+
+def test_refusing_a_members_session_does_not_revive_its_process(env, app):
+    """拒收要排在复活之前：成员进程被闲置回收后，误点一次发送不该把它拉起来
+    （成员带 Bash 与自动执行权限，还占活进程名额）。对照：同一个接口对普通会话
+    照常先复活再发。"""
+    m = _member(env, alive=False)
+    r = app.post("/api/harness/send", json={"sid": MEM_SID, "text": "顺手改一下"})
+    assert r.status_code == 400 and "负责人" in r.get_json()["err"]
+    assert m.revives == [] and m.sent == [] and m.alive is False, "拒收不许顺手把进程拉起来"
+    plain = env.put(FakeSession("ordinary-revive", alive=False))
+    r = app.post("/api/harness/send", json={"sid": plain.sid, "text": "开始吧"})
+    assert r.status_code == 200 and plain.revives == [False] and len(plain.sent) == 1
+
+
+def test_the_queue_refuses_a_member_too(env, app):
+    """排队接口同样拒收成员会话：排队的条目由后端泵在回合终结时直接 send_message，
+    不经过 /send——成员干活时（前端这时把发送与「重发」改成排队）点一次，用户的话
+    就排进了成员的上下文。团队通知走 queue_machine，不经这个接口，照常入队。"""
+    m = _member(env, alive=False)
+    r = app.post("/api/harness/queue", json={"sid": MEM_SID, "text": "你顺便把那个也改了", "id": "qmember001"})
+    assert r.status_code == 400 and "负责人" in r.get_json()["err"]
+    assert m.inbox == [] and m.revives == [] and m.alive is False, "不许入账，也不许顺手把进程拉起来"
+    # 对照：负责人与普通会话照常入账
+    lead = _lead(env)
+    plain = env.put(FakeSession("ordinary-queue"))
+    for s in (lead, plain):
+        r = app.post("/api/harness/queue", json={"sid": s.sid, "text": "开始吧", "id": "qordinary01"})
+        assert r.status_code == 200 and r.get_json()["ok"] is True, s.sid
+    assert (lead.inbox, plain.inbox) == (["开始吧"], ["开始吧"])
+
+
+def test_a_members_scheme_cannot_be_changed_through_the_model_switch_api(env, app, monkeypatch):
+    """成员一律用负责人的方案（用户拍板 2026-12-08）：界面上成员的模型按钮是置灰的，
+    /set_model 是接口直调的口子——成员只能在本方案内换模型；点名别的方案、或不给方案而
+    模型解析到别家，都报 400，什么都没动。负责人自己照常切。"""
+    lead = _lead(env, model="kimi-k3", conn="Kimi")
+    m = _member(env, model="kimi-k3", conn="Kimi")
+    for s in (lead, m):                      # 替身只补这两样：切换流程的后半段会摸到
+        s.session_id, s.emit = None, (lambda ev: None)
+
+    def _pick(conn, model):
+        return {"name": conn or ("智谱" if model.startswith("glm") else "Kimi")}, {"id": model}, ""
+
+    monkeypatch.setattr(RT, "_pick_model", _pick)
+
+    def _set(s, model, conn=None):
+        return app.post("/api/harness/set_model",
+                        json={"sid": s.sid, "model": model, "conn": conn}).get_json()
+
+    r = _set(m, "kimi-k2.6", "Kimi")
+    assert r["ok"] and (m.model, m.conn) == ("kimi-k2.6", "Kimi"), "在本方案内换模型：照常"
+    for conn in ("智谱", None):
+        r = _set(m, "glm-5.3", conn)
+        assert r["ok"] is False and "负责人的那一家方案" in r["err"], (conn, r)
+    assert (m.model, m.conn) == ("kimi-k2.6", "Kimi"), "被拒的请求一个字都没写"
+    r = _set(lead, "glm-5.3", "智谱")
+    assert r["ok"] and (lead.model, lead.conn) == ("glm-5.3", "智谱"), "负责人自己照常切"
+    # 成员在默认方案（没选过）：点名默认方案的名字算同一家
+    m2 = _member(env, MEM2, "worker#2", model="glm-5.3")
+    m2.session_id, m2.emit = None, (lambda ev: None)
+    r = _set(m2, "glm-5.4", "默认")
+    assert r["ok"] and m2.model == "glm-5.4", r
+    r = _set(m2, "kimi-k3", "Kimi")
+    # （上一步成功后 conn 记成了默认方案的名字——两种记法都算默认方案）
+    assert r["ok"] is False and (m2.model, m2.conn) == ("glm-5.4", "默认"), r
 
 
 def test_the_lead_and_ordinary_sessions_still_take_user_messages(env, app):

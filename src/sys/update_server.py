@@ -848,8 +848,8 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
         <text x="620" y="62" text-anchor="middle" fill="#8899aa" font-size="11">API Token 配好即用</text>
       </svg>
       <p><b>怎么配：</b>在「设置 → 外部依赖安装」里选资源包（.fcpk），勾选所需项一键装（无网机器把资源包拷过去即可）。装好即用。<br>
-      <b>API 接入：</b>需要 Anthropic 兼容 API 的（企业内网网关 / 智谱等），在 Claude 对话页的接入引导里填 <b>Base URL + API Token</b>（支持 settings.json 同源自动读取）；官方账号用户装好 CLI 登录即可。<br>
-      <b>提示：</b>工具页左下角有「Claude」状态徽章，绿色=通道就绪。之后每个会话页签就是一个独立 AI，互不干扰。</p>
+      <b>API 接入：</b>打开「设置 → API 配置」，最上面是「<b>连接 AI</b>」向导——<b>选一家服务商、粘贴密钥</b>，点「连接并自动配置」。接口地址、各档位模型、上下文窗口、识图会自动配好并存成方案，不用再填别的。想用官方账号的，装好 CLI 后登录即可。<br>
+      <b>提示：</b>还没连接 AI 时，工具会弹一条可点的通知，点它直达这个向导。之后每个会话页签就是一个独立 AI，互不干扰。</p>
     </div>
     <div class="mn-step">
       <div class="mn-step-t"><b>2.</b> 配置识图 —— 让 AI 看懂你的截图</div>

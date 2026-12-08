@@ -154,16 +154,24 @@ import { hgModalTrack } from './modal.js';
       modelEl.focus();
     });
   }
+  /** 子代理模型面板问后端「按哪一家算」：面板顶部选了方案就按它；否则当前会话所属的
+   *  方案；还没发消息的新会话没有会话号，按它在模型菜单里预选的方案（第一条消息发出去
+   *  时会话就建在它上面）。都不带的话后端给的是默认方案——面板显示的与保存写进去的就
+   *  都是用户没给这个会话选的那一家。 */
+  function _subagentQuery(vendor, sid, picked) {
+    if (vendor) return '?name=' + encodeURIComponent(vendor);
+    if (sid) return '?sid=' + encodeURIComponent(sid);
+    return picked ? ('?name=' + encodeURIComponent(picked)) : '';
+  }
   async function openSubagentCfg(vendor) {
-    // vendor：面板顶部「方案」下拉选中的方案名；不给 = 默认方案那一份（带 sid 时按
-    // 当前会话所属方案算）。多方案并存（用户令 2026-12-06）：每个方案有自己的子代理
+    // vendor：面板顶部「方案」下拉选中的方案名；不给 = 当前会话所属方案那一份（带 sid 时
+    // 后端按会话算）。多方案并存（用户令 2026-12-06）：每个方案有自己的子代理
     // 模型，不用先把会话切过去再配——面板里换方案即换一份。
     // 只认字符串：被当成点击处理函数调用时进来的是事件对象，不能拿去拼查询串
     vendor = typeof vendor === 'string' ? vendor.trim() : '';
     let groups = [];
     try { groups = ((await (await fetch('/api/harness/models')).json()).groups) || []; } catch(_) {}
-    const q = vendor ? ('?name=' + encodeURIComponent(vendor))
-                     : (_HG.sid ? ('?sid=' + encodeURIComponent(_HG.sid)) : '');
+    const q = _subagentQuery(vendor, _HG.sid, _HG.vendor);
     let j = null;
     try { j = await (await fetch('/api/harness/subagent_model' + q)).json(); } catch(_) {}
     if (!j || !j.ok) { showBanner((j && j.err) || '读取子代理模型配置失败', 3000, true); return; }

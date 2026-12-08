@@ -43,9 +43,12 @@ def _get_or_create(sid):
         # Agent Teams：团队开关与成员身份跨 GC/重启恢复——成员会话被回收后重建的
         # 对象靠 team_root 认回负责人，否则它下次起进程就成了「开了团队的负责人」
         s.team = bool(m.get("team", True))
+        s.team_locked = bool(m.get("team_locked"))
         s.team_root = m.get("team_root") or None
         s.team_name = m.get("team_name") or None
         s.team_archetype = m.get("team_archetype") or None
+        if s.team_locked:
+            s.team = False
         if s.team_root:
             s.team = True
         # v2.35.2：事件序号续号；v3.0 连代际一起续——GC 重建不是日志重写，

@@ -19,6 +19,7 @@ const SUB = read('web/js/harness/subpane.js');
 const CHAT = read('web/js/harness/chatctl.js');
 const SESS = read('web/js/harness/sessions.js');
 const MAIN = read('web/js/harness/main.js');
+const UTIL = read('web/js/core/util.js');
 
 function cutTag(src, tag) {
   const a = src.indexOf(`// <${tag}>`);
@@ -28,7 +29,8 @@ function cutTag(src, tag) {
 }
 const PURE = cutTag(TEAM, 'team-panel');
 
-const NAMES = ['teamOf', 'teamTabs', 'hasNewMember', 'memberState', 'ctxPct', 'ctxClass', 'kt', 'ctxText',
+const NAMES = ['teamOf', 'teamTabs', 'hasNewMember', 'shouldAutoOpen', 'memberState', 'ctxPct', 'ctxClass',
+  'kt', 'ctxText',
   'fmtClock', 'cardView', 'isUnreviewed', 'filterTasks', 'taskDot', 'reviewMark', 'ownerLabel', 'taskDetail',
   'eventLine', 'headText', 'TEAM_FILTERS', 'EVENT_KIND'];
 const load = (src) => {
@@ -83,6 +85,17 @@ test('teamOf：当前会话是负责人、成员、关了团队的负责人、�
   assert.equal(M.teamOf(undefined, 'L').role, 'none');
   assert.equal(M.teamOf([null, LEAD], 'L').role, 'lead');
 
+  // 开关不可改的会话（team_locked，如机器人会话）：同「关着团队」，但不给开关、不画 tab 条
+  const BOT = { sid: 'B', title: '小助手', team: false, team_locked: true, team_root: '', created: 6 };
+  const bot = M.teamOf([BOT, LEAD], 'B');
+  assert.equal(bot.role, 'none');
+  assert.equal(bot.off, false, '开关不可改：输入卡上不显示开关');
+  assert.deepEqual(plain(bot.members), []);
+  assert.deepEqual(plain(M.teamTabs(bot)), [], 'tab 条也不画');
+  // 对照（变异）：不看 team_locked → 与「关了团队的普通会话」无区别，开关又出现了
+  const badLock = load(PURE.replace('if (cur.team_locked)', 'if (false)'));
+  assert.equal(badLock.teamOf([BOT], 'B').off, true);
+
   // 对照（变异）：团队开关不看 → 关了的会话被判成开着，输入卡上不再有开关
   const bad = load(PURE.replace('if (cur.team === false)', 'if (false)'));
   assert.equal(bad.teamOf(LIST, 'O').role, 'lead');
@@ -116,6 +129,36 @@ test('hasNewMember：只认这次页面加载之后派的成员——历史会�
   // 对照（变异）：不看创建时间 → 历史会话一进来就弹
   const bad = load(PURE.replace('return at > 0 && at >= from;', 'return true;'));
   assert.equal(bad.hasNewMember([{ created: boot - 1 }], boot), true);
+});
+
+test('shouldAutoOpen：有了新成员、没弹过、用户没亲手关过才自动展开一次', () => {
+  const boot = 1700000000000;
+  const team = (members, role = 'lead') => M.teamOf([{ sid: 'L', title: '开发', team: true, team_root: '', created: 1 },
+    ...members], 'L');
+  const fresh = team([{ sid: 'M1', title: 'w', team: true, team_root: 'L', team_name: 'w', created: boot + 1 }]);
+  const old = team([{ sid: 'M1', title: 'w', team: true, team_root: 'L', team_name: 'w', created: boot - 1 }]);
+  assert.equal(M.shouldAutoOpen(fresh, {}, {}, boot), true, '这次页面加载之后派的第一个成员');
+  assert.equal(M.shouldAutoOpen(old, {}, {}, boot), false, '本来就有成员的历史会话不弹');
+  assert.equal(M.shouldAutoOpen(fresh, { L: true }, {}, boot), false, '每个团队只弹一次');
+  assert.equal(M.shouldAutoOpen(fresh, {}, { L: true }, boot), false, '用户亲手关过这个团队的面板');
+  assert.equal(M.shouldAutoOpen(fresh, { OTHER: true }, { OTHER: true }, boot), true, '别的团队弹过、关过不算');
+  const asMember = M.teamOf([{ sid: 'L', title: '开发', team: true, team_root: '', created: 1 },
+    { sid: 'M1', title: 'w', team: true, team_root: 'L', team_name: 'w', created: boot + 1 }], 'M1');
+  assert.equal(M.shouldAutoOpen(asMember, {}, {}, boot), false, '站在成员会话里不弹');
+  assert.equal(M.shouldAutoOpen(M.teamOf(LIST, null), {}, {}, boot), false);
+  assert.equal(M.shouldAutoOpen(null, {}, {}, boot), false);
+  // 判据里只有「新成员 / 弹过 / 用户关过」三样：切会话、侧边开没开都不参与
+  assert.equal(Object.keys(fresh).sort().join(), 'cur,leadItem,members,off,role,root');
+  // 对照（变异）——每一条先把那一个条件从源码里拿掉再跑；拿掉了却行为不变，断言就红
+  const mutate = (from, to) => { const src = PURE.replace(from, to); assert.notEqual(src, PURE, '变异没有命中：' + from); return load(src); };
+  assert.equal(mutate(" && !autoOff[t.root]", "").shouldAutoOpen(fresh, {}, { L: true }, boot), true,
+    '不看「用户关过」→ 关掉之后再来新成员又弹');
+  assert.equal(mutate(" && !auto[t.root]", "").shouldAutoOpen(fresh, { L: true }, {}, boot), true,
+    '不看「弹过」→ 每次列表刷新都弹');
+  assert.equal(mutate("fresh && !auto[t.root]", "!auto[t.root]").shouldAutoOpen(old, {}, {}, boot), true,
+    '不看「是不是新成员」→ 历史会话一进来就弹');
+  assert.equal(mutate("t.role === 'lead' && fresh", "fresh").shouldAutoOpen(asMember, {}, {}, boot), true,
+    '不看身份 → 站在成员会话里也弹');
 });
 
 test('memberState：在干活 / 手上有活没在干 / 空闲 / 进程不在', () => {
@@ -247,6 +290,10 @@ test('任务行的点、审核标记、负责人写法', () => {
   assert.deepEqual(plain(M.reviewMark({ archetype: 'reviewer', status: 'completed', verdict: 'fail' })),
                    { cls: 'fail', text: '审核不通过' });
   assert.match(M.reviewMark({ archetype: 'reviewer', status: 'completed', verdict: '' }).text, /PASS \/ FAIL/);
+  // cls 会拼进 class 属性：后端给了枚举以外的值（或脏串）一律不带
+  for (const v of ['pass"x onmouseover="alert(1)', 'PASS', 'partial', ' fail', 1, null, undefined]) {
+    assert.equal(M.reviewMark({ archetype: 'reviewer', status: 'completed', verdict: v }).cls, '', String(v));
+  }
   assert.deepEqual(plain(M.reviewMark({ status: 'completed', review: 'none' })), { cls: 'none', text: '未审核' });
   assert.equal(M.reviewMark({ status: 'completed', review: 'waiting' }).cls, 'wait');
   assert.equal(M.reviewMark({ status: 'completed', review: 'pass' }).cls, 'pass');
@@ -334,28 +381,48 @@ test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶�
   assert.match(TEAM, /\n  _subPseudoOnRebuild\(_SUB_TEAM, _restore\);\n/, '登记在 teamMount 里');
   assert.match(TEAM, /onDestroy: _stopPoll/, '切会话清场 / 关 tab 时停轮询');
   assert.match(TEAM, /\n  _sub\.manual = true;/, '在看的面板回合终结不自动收');
-  // 自动展开只认「这次页面加载之后新派的成员」，且不在切会话的那一步做
+  // 自动展开的判据在纯函数段（shouldAutoOpen，上面有行为与变异对照）；这里只钉接线：
+  // 不在切会话的那一步做，且不再借 subpane 那张「切走那一刻窗格开没开」的表
   const paint = cutFn(TEAM, 'function teamPaint(fromSwitch)');
-  assert.match(paint, /if \(!fromSwitch && t\.role === 'lead' && !_T\.auto\[t\.root\] && hasNewMember\(t\.members, _T\.bootAt\)/);
-  assert.match(paint, /_subUserOpenGet\(_HG\.sid\) !== false/, '用户亲手关着的会话不弹');
-  assert.match(cutFn(TEAM, 'function teamMount()'), /_T\.bootAt = Date\.now\(\);\n  _T\.auto = \{\};/,
-               '加载时刻与「弹过没有」在布线时记');
+  assert.match(paint, /if \(!fromSwitch && shouldAutoOpen\(t, _T\.auto, _T\.autoOff, _T\.bootAt\)\) \{\n    _T\.auto\[t\.root\] = true;\n    teamOpen\(\);\n  \}/);
+  assert.ok(!/_subUserOpenGet|_subUserOpenBySid/.test(TEAM), '用户切走过一次的会话也要弹得出来：不读侧边那张表');
+  // 「用户关过面板」在面板被销毁那一刻当场记（_stopPoll；来路怎么分、行为见下面那条测试）。
+  // 不再用「先记待定、等 teamPaint 结算」：关了页签赶在下一次列表刷新之前切会话的话，
+  // 待定标记会被切会话这一步冲掉，用户关过这件事就丢了
+  assert.ok(!/_T\.killed/.test(TEAM), '待定标记不在了');
+  assert.match(cutFn(TEAM, 'function _stopPoll()'), /if \(!_sub\.resetting && _T\.root\) _T\.autoOff\[_T\.root\] = true;/,
+               '面板被销毁时当场记：不是切会话清场的来路才算用户关过');
+  assert.match(cutFn(TEAM, 'function teamMount()'), /_T\.bootAt = Date\.now\(\);\n  _T\.auto = \{\};\n  _T\.autoOff = \{\};/,
+               '加载时刻、两个「弹过没有」在布线时记');
+  // 对话页关掉再开时 teamMount 会再跑：回到前台的监听先卸旧的再挂，不在 document 上叠着挂
+  assert.match(cutFn(TEAM, 'function teamMount()'), new RegExp(
+    'if \\(_T\\.vis\\) document\\.removeEventListener\\(\'visibilitychange\', _T\\.vis\\);\\n' +
+    '  _T\\.vis = \\(\\) => \\{ if \\(!document\\.hidden && _T\\.sc && _paneShown\\(\\)\\) _poll\\(\\); \\};\\n' +
+    '  document\\.addEventListener\\(\'visibilitychange\', _T\\.vis\\);'));
+  // 成员会话不忙时的发送键：样式置灰（harness.css）之外，辅助技术也要听到它不可用
+  assert.match(paint, new RegExp(
+    'const noSend = member && !_HG\\.busy;\\n' +
+    '    _hgSendBtn\\.setAttribute\\(\'aria-disabled\', noSend \\? \'true\' : \'false\'\\);\\n' +
+    '    if \\(noSend\\) _hgSendBtn\\.title = TEAM_MEMBER_NO_SEND;\\n' +
+    '    else if \\(_hgSendBtn\\.title === TEAM_MEMBER_NO_SEND\\) _hgSendBtn\\.title = \'发送（Enter）\';'));
   // 看着面板切到同团队的另一个会话：面板跟过去（切到别的团队不跟）
-  assert.match(paint, /const follow = !!\(fromSwitch && _T\.reopen && t\.root === _T\.root\);\n  _T\.reopen = false;\n  _T\.root = t\.root;/,
+  assert.match(paint, /const follow = !!\(fromSwitch && _T\.reopen && t\.root === _T\.root\);\n  _T\.reopen = false;\n/,
                '先比后更缓存的 root，标记只消费一次');
+  assert.match(paint, /if \(_T\.root !== t\.root\) _T\.open = \{\};\n  _T\.root = t\.root;/,
+               '任务号每块板各自从 task-1 起编：展开状态不带去别的团队');
   assert.match(paint, /if \(follow\) \{ _T\.auto\[t\.root\] = true; teamOpen\(\); return; \}/);
   const stop = cutFn(TEAM, 'function _stopPoll()');
   assert.match(stop, /_T\.reopen = _paneShown\(\) && _sub\.active === _SUB_TEAM;\n  if \(_T\.reopen\) setTimeout\(\(\) => \{ _T\.reopen = false; \}, 0\);/,
                '清场那一刻正被看着才记；关 tab 那条路没人消费，下一个宏任务作废');
   // 接口：只导出四个
-  assert.match(TEAM, /export \{ teamMount, teamOpen, teamPaint, teamToggle \};\s*$/);
+  assert.match(TEAM, /export \{ teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND \};\s*$/);
 });
 
 test('左栏不列成员会话；列表每次重画、切会话之后都刷一次成员 tab 条', () => {
   assert.match(CHAT, /const items = _HG\.sessions\.filter\(s => !s\.team_root && \(!kw/);
   const list = cutFn(CHAT, 'function renderList()');
   assert.match(list, /try \{ teamPaint\(\); \} catch \(_\) \{\}\n  \}/, 'renderList 末尾要刷（成员的忙闲、有没有成员）');
-  assert.match(CHAT, /import \{ teamPaint \} from '\.\/teampanel\.js';/);
+  assert.match(CHAT, /import \{ TEAM_MEMBER_NO_SEND, teamOf, teamPaint \} from '\.\/teampanel\.js';/);
   const sw = cutFn(SESS, 'async function switchTo(sid, keepInput)');
   // 与「切会话即刷」的那处（识图徽章）放一起，排在后面的重建步骤之前（它们万一抛错，这一步已经做过）
   assert.match(sw, /\n    paintVisionBtn\(\);\n    \/\/ Agent Teams[^\n]*\n[\s\S]{0,320}try \{ teamPaint\(true\); \} catch \(_\) \{\}\n/,
@@ -363,15 +430,105 @@ test('左栏不列成员会话；列表每次重画、切会话之后都刷一�
   const at = sw.indexOf('teamPaint(true)');
   assert.ok(at > 0 && at < sw.indexOf('V4Main.switch(sid, keepInput);'), '排在会话内容重建之前');
   assert.match(SESS, /import \{ teamPaint \} from '\.\/teampanel\.js';/);
-  // 对照（变异）：左栏不再过滤成员 → 成员会话在左栏和 tab 条各出现一次
-  assert.notEqual(CHAT.replace("!s.team_root && (!kw", "(!kw"), CHAT);
+  // 左栏不列成员会话：成员会话只出现在标题行的 tab 条上。这是源码存在性检查——真界面上的
+  // 表现另由浏览器验证
+  assert.ok(CHAT.includes("!s.team_root && (!kw"), '左栏的过滤条件不在了：成员会话会在左栏和 tab 条各出现一次');
+});
+
+// ---------------------------------------------------------------- 成员会话上发不出去
+
+test('成员会话上拦下一次发送：按要发的那个会话判，附件清掉、当场说明原因', () => {
+  const FN = cutFn(CHAT, 'function sendRefusedByTeam(sid)');
+  const run = (src, sid, atts, arg) => {
+    const log = [];
+    const hg = { sessions: LIST, sid, atts, attsBy: { [sid]: atts } };
+    const ctx = { _HG: hg, teamOf: M.teamOf, TEAM_MEMBER_NO_SEND: '成员会话只听负责人的',
+      clearAtts: () => { log.push('clear'); hg.atts = []; },
+      showBanner: (m, ms, err) => log.push([m, ms, err]) };
+    vm.runInNewContext(src + '\nthis.f = sendRefusedByTeam;', ctx);
+    return { r: ctx.f(arg), log, atts: hg.atts, kept: Object.keys(hg.attsBy) };
+  };
+  const two = [{ path: 'a.png' }, { path: 'b.txt' }];
+  const m = run(FN, 'M1', two);
+  assert.deepEqual(m, { r: true, log: ['clear', ['成员会话只听负责人的', 3000, true]], atts: [], kept: [] },
+    '成员：拦下、附件清掉（连按会话暂存的那份）、提示');
+  assert.deepEqual(run(FN, 'M1', []).log, [['成员会话只听负责人的', 3000, true]], '没有附件就不动附件');
+  for (const sid of ['L', 'O', 'OW2', null]) {          // 负责人、关了团队的普通会话、没有这个会话、还没会话
+    const x = run(FN, sid, two);
+    assert.deepEqual(x, { r: false, log: [], atts: two, kept: [String(sid)] }, '不是成员：' + sid);
+  }
+  // dispatch 传的是要发的那个会话：当前停在负责人上，要发的却是成员——照样拦
+  assert.equal(run(FN, 'L', [], 'M1').r, true);
+  assert.equal(run(FN, 'M1', [], 'L').r, false, '当前是成员、要发的是别的会话：不拦');
+  assert.equal(run(FN, 'M1', [], undefined).r, true, 'sid 不传就是当前会话');
+  // 对照（变异）：不认成员了，同一条断言必须红
+  const bad = FN.replace(".role !== 'member'", ".role !== 'nobody'");
+  assert.notEqual(bad, FN, '变异没有命中');
+  assert.equal(run(bad, 'M1', two).r, false);
+});
+
+test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇合点，都排在排队与分发之前', () => {
+  const sendFn = cutFn(CHAT, 'async function send()');
+  const refuseFirst = (src) => {
+    const i = src.indexOf('if (sendRefusedByTeam()) return;');
+    const q = src.indexOf('queuePush('), d = src.indexOf('dispatch(');
+    return i > 0 && i < q && i < d;
+  };
+  assert.equal(refuseFirst(sendFn), true, 'send：拦在「忙时改成排队」与分发之前');
+  assert.match(sendFn, /if \(_HG\.busy\) \{\n\s+queuePush\(/, '忙时的分支还是排队（别的会话不受影响）');
+  // 对照（变异）：把拦截挪到排队之后（只剩 dispatch 兜底），同一个判据必须报
+  const moved = sendFn.replace('if (sendRefusedByTeam()) return;', '')
+    .replace('dispatch(text, images, files, true);', 'if (sendRefusedByTeam()) return;\n    dispatch(text, images, files, true);');
+  assert.ok(moved.includes('if (sendRefusedByTeam()) return;'), '变异没有命中：拦截要真的挪过去，不是删掉了事');
+  assert.equal(refuseFirst(moved), false);
+  assert.equal(refuseFirst(sendFn.replace('if (sendRefusedByTeam()) return;', '')), false, '删掉拦截也要报');
+
+  const resend = cutFn(MAIN, 'if (rb) {');
+  assert.equal(refuseFirst(resend), true, '气泡上的重发：不经 send，忙时直接进排队账本，自己要拦');
+  assert.equal(refuseFirst(resend.replace('if (sendRefusedByTeam()) return;', '')), false);
+  assert.match(MAIN, /import \{[^}]*\bsendRefusedByTeam\b[^}]*\} from '\.\/chatctl\.js';/);
+
+  const dispatchFn = cutFn(CHAT, 'async function dispatch(text, images, files, restoreInput)');
+  const at = dispatchFn.indexOf('if (sendRefusedByTeam(sid)) return false;');
+  assert.ok(at > dispatchFn.indexOf('if (!sid) return false;') && at < dispatchFn.indexOf("fetch('/api/harness/send'"),
+    'dispatch：会话号定下来之后、发请求之前（拿要发的那个会话判）');
+  assert.equal(dispatchFn.split('if (sendRefusedByTeam(sid)) return false;').length, 2, '只拦一次');
+  assert.match(CHAT, /export \{ send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen \};/);
+  assert.match(TEAM, /const TEAM_MEMBER_NO_SEND = '[^']*负责人[^']*';/);
+
+  // 鼠标这一侧：底栏整排置灰（⋯ 菜单里的「添加附件」「截图标注」也在内），发送键只在不忙时置灰
+  const CSS = read('web/style/harness.css');
+  const grey = CSS.match(/\.hg-input-card\.hg-team-member \.hg-chip\[data-hg-att\][^{]*\{ opacity: \.45; pointer-events: none; \}/);
+  assert.ok(grey, '置灰清单不在了');
+  for (const sel of ['data-hg-att', 'data-hg-snip', 'data-hg-skill', 'data-hg-mcp', 'data-hg-think', 'data-hg-model',
+    'data-hg-more', 'data-hg-perm'])
+    assert.ok(grey[0].includes('.hg-input-card.hg-team-member .hg-chip[' + sel + ']'), '置灰清单缺 ' + sel);
+  assert.match(CSS, /\.hg-input-card\.hg-team-member \.hg-send:not\(\.stop\) \{ opacity: \.45; pointer-events: none; \}/);
+  assert.ok(!/\.hg-input-card\.hg-team-member \.hg-send \{/.test(CSS), '成员干活时的发送键是「停止」，不能置灰');
+  assert.match(MAIN, /_hgSendBtn\.onclick = \(\) => \{ _HG\.busy \? stopGen\(\) : send\(\); \};/);
 });
 
 test('团队开关：关的时候有成员在干活要先确认，再带 force 重发', () => {
   const fn = cutFn(TEAM, 'async function teamToggle()');
-  assert.match(fn, /if \(j && j\.confirm\) \{[\s\S]*_ddConfirm\('关闭团队'[\s\S]*return _mode\(sid, false, true\);/);
-  assert.match(fn, /if \(t\.off\) return _mode\(sid, true\);/, '关着的 → 开');
+  assert.match(fn, /if \(j && j\.confirm\) \{[\s\S]*_ddConfirm\('关闭团队'[\s\S]*return await _mode\(sid, false, true\);/,
+    'return 的是 await 过的结果：finally 里的在途标记要等这次切换真的做完才清');
+  assert.match(fn, /if \(t\.off\) return await _mode\(sid, true\);/, '关着的 → 开');
   assert.match(fn, /t\.role === 'member'\) \{ showBanner\('团队开关在负责人的会话上'/, '成员会话上没有开关');
+  assert.match(fn, /if \(t\.cur\.team_locked\) \{ showBanner\('这个会话不能开团队'/, '开关不可改的会话：不发请求');
+  // 连点不重复发：在途标记从发请求之前一直留到这一轮结束（开、关、确认框与带 force 的重发都算在里头）
+  const guarded = (src) => {
+    const p = (re) => src.search(re);
+    return p(/if \(_T\.switching\) return;/) < p(/_T\.switching = true;/) &&
+      p(/_T\.switching = true;/) < p(/if \(t\.off\) return await _mode\(sid, true\);/) &&
+      p(/_T\.switching = true;/) < p(/await fetch\(_MODE/) &&
+      p(/await fetch\(_MODE/) < p(/finally \{\n    _T\.switching = false;/);
+  };
+  assert.equal(guarded(fn), true, '在途标记：查 → 置位 → 发请求（开、关两条路都在后面）→ finally 里清，顺序不许乱');
+  // 对照（变异）：开团队那条挪回置位之前（原来只守了关团队那一条），同一个判据必须报
+  const unguarded = fn.replace('  if (t.off) return await _mode(sid, true);\n', '')
+    .replace('  _T.switching = true;\n', '  if (t.off) return await _mode(sid, true);\n  _T.switching = true;\n');
+  assert.notEqual(unguarded, fn, '变异没有命中');
+  assert.equal(guarded(unguarded), false);
   const mode = cutFn(TEAM, 'async function _mode(sid, on, force)');
   assert.match(mode, /force \? \{ sid, on, force: true \} : \{ sid, on \}/);
   const after = cutFn(TEAM, 'async function _afterMode(j, on)');
@@ -383,9 +540,28 @@ test('面板：只在看得见的时候轮询；切走会话后迟到的数据�
   const poll = cutFn(TEAM, 'async function _poll()');
   assert.match(poll, /if \(_HG\.sid !== sid \|\| !_T\.sc\) return;/, '等待期间切走了：这份数据不是当前会话的');
   assert.match(poll, /\/api\/harness\/team\/overview\?sid=' \+ encodeURIComponent\(sid\)/);
-  assert.match(poll, /if \(!j \|\| !j\.ok\) j = null;/);
+  assert.match(poll, /if \(!j \|\| !j\.ok\) \{ err = \(j && j\.err\) \|\| ''; j = null; \}/,
+    '后端给了原因就留着（会话不存在 / 读不出来），面板头上照它说，不一律说「后端没响应」');
+  assert.match(cutFn(TEAM, 'function _render()'), /'读不到任务板：' \+ \(_T\.errText \|\| '后端没响应'\)/);
+  // 迟到的响应不许动新面板：面板被关掉又打开后，旧请求回来时清掉的是新请求的在途标记——
+  // 下一轮又能再发一个。用请求序号挡：只有最新那一次的结果被采纳
+  assert.match(poll, /const my = \+\+_T\.pollSeq;\n  _T\.inflight = true;/);
+  assert.match(poll, /if \(my !== _T\.pollSeq\) return;[^\n]*\n  _T\.inflight = false;\n  if \(_HG\.sid !== sid \|\| !_T\.sc\) return;/,
+    '先判「我这一作废了吗」，再清在途标记');
+  assert.match(cutFn(TEAM, 'function _stopPoll()'), /_T\.pollSeq\+\+;/, '面板一销毁，在途的请求全部作废');
+  // 请求带超时：挂住的话在途标记一直不清，面板停在旧数据上直到切会话
+  assert.match(poll, /AbortSignal\.timeout\(POLL_TIMEOUT_MS\)/);
+  assert.match(TEAM, /const POLL_TIMEOUT_MS = 8000;/);
   const start = cutFn(TEAM, 'function _startPoll()');
-  assert.match(start, /if \(_paneShown\(\)\) _poll\(\)/, '窗格关着 / 面板不在场就不发请求');
+  assert.match(start, /const shown = \(\) => _paneShown\(\) && !document\.hidden;/,
+    '窗格关着 / 面板不在场 / 页面不可见（窗口最小化、切到后台）都不发请求');
+  assert.match(start, /if \(shown\(\)\) _poll\(\)/);
+  assert.match(start, /if \(shown\(\)\) _tick\(\)/);
+  assert.match(cutFn(TEAM, 'function teamMount()'), new RegExp(
+    'if \\(_T\\.vis\\) document\\.removeEventListener\\(\'visibilitychange\', _T\\.vis\\);\\n' +
+    '  _T\\.vis = \\(\\) => \\{ if \\(!document\\.hidden && _T\\.sc && _paneShown\\(\\)\\) _poll\\(\\); \\};\\n' +
+    '  document\\.addEventListener\\(\'visibilitychange\', _T\\.vis\\);'),
+    '页面回到前台立刻拉一次，不等下一个两秒；重建时先卸旧的监听');
   assert.match(TEAM, /const POLL_MS = 2000;/);
   const render = cutFn(TEAM, 'function _render()');
   assert.match(render, /if \(el\.tree\._sig !== sig\) \{/, '板与运行态没变不重画成员树');
@@ -410,6 +586,213 @@ test('拖拽与点击不打架：没动够 5px 还是点击，拖过就吞掉紧
   assert.match(up, /window\.removeEventListener\('mousemove', _onMove\);/, '松手后卸掉 window 上的监听');
 });
 
+// ---------------------------------------------------------------- 渲染层：拼进 HTML 的后端值一律转义
+
+const RENDER = cutTag(TEAM, 'team-render');
+/** 渲染段在 vm 里跑。依赖在这里给：真的 esc（从 util.js 原样切出来）、图标替身、工具名
+ *  转写、负责人名；纯函数段与渲染段放在同一个上下文里求值。 */
+const loadRender = (renderSrc) => {
+  const escSrc = UTIL.slice(UTIL.indexOf('function esc(s){')).split('\n')[0];
+  assert.match(escSrc, /^function esc\(s\)\{ return String\(s\)\.replace\(\/&\/g,'&amp;'\)/, 'util.js 里找不到 esc');
+  const ctx = {};
+  vm.runInNewContext(PURE + '\n' + escSrc + '\n' +
+    "const ICO16 = { robot: '<svg class=\"ico\"></svg>', users: '<svg class=\"ico\"></svg>' };\n" +
+    "const _hDrawerName = (n) => String(n);\n" +
+    renderSrc + '\nthis.R = { _hms, _tline, _tabsHtml, _memberTagHtml, _cardHtml, _treeHtml, _tasksHtml, _jobsHtml, _logHtml, cardView };', ctx);
+  return ctx.R;
+};
+const RAW = '<img src=x onerror=alert(1)>';
+const QUOTE = '" onmouseover="alert(2)';
+const EVIL = RAW + QUOTE + " & '); //</div><script>alert(3)</script>";
+const OWN_TAGS = ['div', 'span', 'button', 'i', 'ul', 'li', 'svg'];
+/** 渲染段自己拼的标签用到的属性名。 */
+const OWN_ATTRS = ['class', 'title', 'style', 'data-sid', 'data-team-name', 'data-team-stop', 'data-team-open',
+  'aria-label', 'data-team-el', 'data-since', 'data-tid', 'data-team-ttgl', 'data-hg-mtab',
+  'data-hg-team-panel', 'data-hg-member-back'];
+
+/** 按浏览器读 HTML 的方式过一遍，报出「不是自己拼的东西」。文本里少转义一个 <，后端值里的
+ *  <img 就成了一个新标签；属性里少转义一个引号，后端值里的 onmouseover 就成了一个新属性；
+ *  两种都从标签名 / 属性名上抓。转义之后这些子串只是文字、照样在，所以不能拿子串判。 */
+function problems(html) {
+  const out = [];
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+    if (!/[a-zA-Z/]/.test(html[lt + 1] || '')) { i = lt + 1; continue; }
+    let j = lt + 1, quote = null;
+    for (; j < html.length; j++) {
+      const c = html[j];
+      if (quote) { if (c === quote) quote = null; }
+      else if (c === '"' || c === "'") quote = c;
+      else if (c === '>') break;
+    }
+    if (j >= html.length) out.push('标签没收尾');
+    const inner = html.slice(lt + 1, j);
+    const name = (inner.match(/^\/?([a-zA-Z][a-zA-Z0-9]*)/) || [, ''])[1].toLowerCase();
+    if (!OWN_TAGS.includes(name)) out.push('标签 ' + name);
+    const rest = inner.replace(/^\/?[a-zA-Z][a-zA-Z0-9]*/, '');
+    for (const m of rest.matchAll(/([a-zA-Z_:][-.a-zA-Z0-9_:.]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?/g))
+      if (!OWN_ATTRS.includes(m[1].toLowerCase())) out.push('属性 ' + m[1]);
+    i = j + 1;
+  }
+  if (/&(?!(?:amp|lt|gt|quot|#39);)/.test(html)) out.push('没转义的 &');
+  return out;
+}
+/** 样本里每个走后端来的字符串都是同一段脏串：标签、拆属性的引号、&、闭合标签都有。 */
+const sample = () => ({
+  lead: { sid: 'L' + EVIL, name: 'lead', title: EVIL, busy: true, busy_since: EVIL, model: EVIL,
+    tool: { name: 'Bash', brief: EVIL }, ctx_used: 91000, ctx_window: 100000 },
+  members: [{ sid: 'M1' + EVIL, name: EVIL, archetype: 'worker', busy: true, busy_since: EVIL, model: EVIL,
+    tool: { name: 'Edit', brief: EVIL }, ctx_used: 20000, ctx_window: 100000 }],
+  archetypes: [{ id: 'worker', title: EVIL, brief: EVIL }],
+  board: {
+    tasks: [{ id: 'task-1' + EVIL, subject: EVIL, description: EVIL, status: 'completed', owner: EVIL,
+      archetype: 'reviewer', verdict: EVIL, result: EVIL, created_at: 1, started_at: 2, completed_at: 3,
+      reports: [{ text: EVIL, by: EVIL, at: 4 }], blocked_by: [], write_scopes: [EVIL] }],
+    events: [{ seq: 1, kind: EVIL, actor: EVIL, task: EVIL, text: EVIL, at: 5 }] },
+  bg_shells: [{ desc: EVIL, cmd: EVIL, member: EVIL, t0: 1700000000000 }] });
+const renderAll = (R) => {
+  const j = sample(), task = j.board.tasks[0], now = 1700000000000;
+  // 标题行的成员 tab 条与输入卡上的成员标记条：sid / 名字 / 标题 / 原型都来自会话列表
+  const tabs = [{ sid: 'L' + EVIL, label: EVIL, tip: EVIL, dot: 'run', lead: true },
+    { sid: 'M1' + EVIL, label: EVIL, tip: '', dot: '', lead: false }];
+  return { tree: R._treeHtml(j, now), tasks: R._tasksHtml([task], [task], { [task.id]: true }),
+    jobs: R._jobsHtml(j), log: R._logHtml(j), tabs: R._tabsHtml(tabs),
+    tag: R._memberTagHtml({ team_name: EVIL, team_archetype: EVIL, title: EVIL }, { title: EVIL }) };
+};
+
+test('渲染层：拼进 HTML 的后端值一律转义——恶意样本画出来只有自己拼的标签和属性、没有裸的原文', () => {
+  assert.ok(!/^\s*import\s/m.test(RENDER) && !/\bexport\s/.test(RENDER), '标记段里不该有 import / export');
+  for (const name of ['document', 'window', '_HG', '_sub', 'localStorage', 'fetch(']) {
+    assert.ok(!new RegExp('(^|[^\\w.])' + name.replace(/[.(]/g, '\\$&') + '\\b').test(RENDER), '标记段里不该出现 ' + name);
+  }
+  // 判别自检：三种少转义都要报，转好了的要放过
+  assert.deepEqual(problems('<div class="a"><span title="&lt;img src=x onerror=alert(1)&gt; &amp; &quot; onmouseover=&quot;x">文本</span><i style="width:9%"></i></div>'), []);
+  assert.match(problems('<div>' + RAW + '</div>').join(), /标签 img/);
+  assert.match(problems('<div title="" onmouseover="alert(2)">x</div>').join(), /属性 onmouseover/);
+  assert.match(problems('<div title=a onmouseover=b>x</div>').join(), /属性 onmouseover/);
+  assert.match(problems('<div>a & b</div>').join(), /没转义的 &/);
+  assert.match(problems('<div></div><script>alert(3)</script>').join(), /标签 script/);
+  const out = renderAll(loadRender(RENDER));
+  for (const [k, html] of Object.entries(out)) {
+    assert.ok(html.length > 80, k + '：样本要真的画出东西来');
+    assert.deepEqual(problems(html), [], k + ' 里出现了不是自己拼的东西');
+    assert.ok(html.includes('&lt;img') && html.includes('&quot;') && html.includes('&amp;'),
+      k + '：转义后的原文要在——样本得真的走到这');
+  }
+  // 不过 esc 的那几个插值只能是枚举或数字（由纯函数段收口）——对脏输入也一样
+  const R = loadRender(RENDER), j = sample();
+  const v = R.cardView(j.members[0], j.board.tasks, 1700000000000, false, (n) => String(n));
+  assert.ok(['running', 'idle', 'free', 'gone'].includes(v.state) && typeof v.pct === 'number');
+  // tab 上的小圆点（x.dot）与「是不是负责人」（x.lead）：teamTabs 对脏的会话也只产出枚举
+  const dirty = [{ sid: 'L', title: EVIL, team: true, team_root: '', busy: EVIL, created: 1 },
+    { sid: 'M', title: EVIL, team: true, team_root: 'L', team_name: EVIL, busy: 'x', created: 2 }];
+  const tabbed = M.teamTabs(M.teamOf(dirty, 'L'));
+  assert.equal(tabbed.length, 2, '对照：真的产出了两个 tab');
+  for (const x of tabbed) {
+    assert.ok(['', 'run'].includes(x.dot), '小圆点只能是枚举');
+    assert.equal(typeof x.lead, 'boolean');
+  }
+  assert.ok(!out.tree.includes('&amp;amp;'), '没有哪处被转义两次');
+});
+
+test('渲染层：每一处 esc 都有测试盯着——逐处拿掉，直接包后端值的那一处必须让原文裸露出来', () => {
+  const hits = [...RENDER.matchAll(/\besc\(/g)];
+  assert.ok(hits.length >= 30, '渲染段的转义调用数：' + hits.length);
+  // 这些 esc 包的是本模块自己算出来的串（时刻、时间线、用量、行名、审核标记的文字）：
+  // 对任意脏输入它们的实参也只产出安全串——下面逐个验，所以拿掉 esc 原文也不会裸露
+  const SAFE_ARG = /^\besc\((_hms\(|_tline\(|v\.ctx\)|r\.k\)|mark\.text\))/;
+  const onlyOwn = (s) => !/[<>"'&]/.test(String(s));
+  const R = loadRender(RENDER), task = sample().board.tasks[0];
+  assert.equal(R._hms(EVIL), '', '脏时间戳不显示');
+  for (const x of [0, '', null, undefined, {}, [EVIL], 'Infinity', '12:30'])
+    assert.equal(R._hms(x), '', '脏输入 ' + String(x));
+  assert.equal(R._hms(1700000000000).length, 5, '正常的时刻照常显示');
+  assert.ok(onlyOwn(R._tline({ created_at: EVIL, started_at: EVIL, completed_at: EVIL })));
+  assert.equal(R.cardView({ ctx_used: EVIL, ctx_window: EVIL }, [], 1, false, 'x').ctx, '');
+  assert.deepEqual([...new Set(M.taskDetail(task, [task]).map(r => r.k))], ['说明', '建议原型', '写范围', '结论', '汇报'],
+    '行名是写死的');
+  for (const t of [{ archetype: 'reviewer', status: 'completed', verdict: EVIL }, { status: 'completed', review: EVIL }]) {
+    assert.ok(['', 'pass', 'fail', 'wait', 'done', 'none'].includes(M.reviewMark(t).cls), '审核标记的类名对脏输入也是枚举');
+    assert.ok(onlyOwn(M.reviewMark(t).text), '审核标记的文字对脏输入也是写死的那几句');
+  }
+  const seen = { safe: 0, raw: 0 };
+  hits.forEach((m, k) => {
+    let n = -1;
+    const mutated = RENDER.replace(/\besc\(/g, (x) => { n += 1; return n === k ? 'String(' : x; });
+    assert.notEqual(mutated, RENDER, '变异没有命中');
+    const bad = problems(Object.values(renderAll(loadRender(mutated))).join('\n'));
+    const at = RENDER.slice(m.index, m.index + 24).replace(/\n/g, ' ');
+    if (SAFE_ARG.test(RENDER.slice(m.index))) {
+      assert.deepEqual(bad, [], at + '：这一处的实参应当是安全串');
+      seen.safe += 1;
+    } else {
+      assert.ok(bad.length > 0, at + '：拿掉 esc 后没有原文裸露——这一处没有被测到');
+      seen.raw += 1;
+    }
+  });
+  assert.ok(seen.raw >= 26 && seen.safe >= 5, '直接包后端值的转义：' + seen.raw + ' 处；包安全串的：' + seen.safe + ' 处');
+});
+
+test('面板被销毁时是谁销毁的，当场分清：用户关页签算「关过」，切会话清场不算', () => {
+  const SRC = cutFn(TEAM, 'function _stopPoll()');
+  const run = (src, resetting, root) => {
+    const T = { root, autoOff: {}, pollSeq: 3, reopen: false, sc: {}, el: {}, poll: 7, tick: 9, ro: null };
+    const ctx = { _T: T, _sub: { resetting, active: '__team__' }, _SUB_TEAM: '__team__',
+      _paneShown: () => true, _onUp: () => {}, setTimeout: () => {}, clearInterval: () => {} };
+    vm.runInNewContext(src + '\nthis.f = _stopPoll;', ctx);
+    ctx.f();
+    return T;
+  };
+  assert.deepEqual(run(SRC, false, 'L').autoOff, { L: true }, '用户亲手关页签：这个团队的面板不再自动弹');
+  assert.deepEqual(run(SRC, true, 'L').autoOff, {}, '切会话清场：不算用户关过');
+  assert.deepEqual(run(SRC, false, '').autoOff, {}, '还没有会话：没什么可记的');
+  const t = run(SRC, true, 'L');
+  assert.ok(t.pollSeq === 4 && t.sc === null && t.poll === 0 && t.tick === 0 && t.reopen,
+    '停轮询、卸拖拽、在途请求作废、清场那一刻正被看着——这些照做');
+  // 对照（变异）：来路不分、一律记成用户关过，上面「切会话清场」那条必须红
+  const bad = SRC.replace('if (!_sub.resetting && _T.root)', 'if (_T.root)');
+  assert.notEqual(bad, SRC, '变异没有命中');
+  assert.deepEqual(run(bad, true, 'L').autoOff, { L: true });
+  // 来路是谁：subpane._subReset 在调各伪 tab 的 onDestroy 期间把 _sub.resetting 置真，之后复位
+  assert.match(SUB, /manual: false,\s*\n\s*resetting: false \}/);
+  const reset = cutFn(SUB, 'function _subReset()');
+  const on = reset.indexOf('_sub.resetting = true;'), call = reset.indexOf('tb.onDestroy();');
+  assert.ok(on > 0 && on < call, '置位在调 onDestroy 之前');
+  assert.match(reset, /\} finally \{\n\s*_sub\.resetting = false;\n\s*\}/, '复位放在 finally：onDestroy 抛错也不留着');
+});
+
+test('回放里的团队通知画成「团队通知 · 摘要」，摘要取去掉前缀后的第一行', () => {
+  const RELAY = read('web/js/harness/relay.js');
+  const FN = cutFn(RELAY, 'function _sysNoteLabel(kind, text)');
+  const ctx = {};
+  vm.runInNewContext(FN + '\nthis.f = _sysNoteLabel;', ctx);
+  const f = ctx.f;
+  assert.equal(f('team-note', '[团队] worker#1 完成了任务 task-3：登录接口补上了\n审核任务 task-4：FAIL'),
+    '团队通知 · worker#1 完成了任务 task-3：登录接口补上了');
+  assert.equal(f('team-note', '[团队] ' + '字'.repeat(100)), '团队通知 · ' + '字'.repeat(80) + '…');
+  assert.equal(f('team-note', '[团队] '), '团队通知');
+  // 既有两种的文案一字不变
+  assert.equal(f('task-notification', '<task-notification><summary>子代理 A 完成</summary></task-notification>'),
+    '任务通知 · 子代理 A 完成');
+  assert.equal(f('task-notification', '<task-notification></task-notification>'), '任务通知 · 已注入当前回合上下文');
+  assert.equal(f('system-reminder', '<system-reminder>别用 bash</system-reminder>'),
+    '系统提示 · 已注入当前回合上下文');
+  // 团队通知里有 <summary> 时优先用标签里的
+  assert.equal(f('team-note', '[团队] <summary>带标签的摘要</summary>'), '团队通知 · 带标签的摘要');
+  // 对照（变异）：团队通知的前缀落回「系统提示」（原来就是这样的误导文案：看不出是哪个成员干了什么）
+  const bad = FN.replace('if (team) return', 'if (false) return');
+  assert.notEqual(bad, FN, '变异没有命中');
+  const c2 = {};
+  vm.runInNewContext(bad + '\nthis.f = _sysNoteLabel;', c2);
+  assert.equal(c2.f('team-note', '[团队] worker#1 完成了任务 task-3'), '系统提示 · worker#1 完成了任务 task-3');
+  assert.equal(f('team-note', '[团队] worker#1 完成了任务 task-3'), '团队通知 · worker#1 完成了任务 task-3');
+  // 接线：renderSysNote 用它拼那一句话
+  const rn = cutFn(RELAY, 'function renderSysNote(kind, text)');
+  assert.match(rn, /d\.textContent = _sysNoteLabel\(kind, t\);/);
+});
+
 test('滚轮照常滚动面板，Ctrl / ⌘ + 滚轮才缩放；成员放不下时同步适配，不等 rAF', () => {
   const wheel = cutFn(TEAM, 'function _onWheel(e)');
   const gate = wheel.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');
@@ -417,10 +800,16 @@ test('滚轮照常滚动面板，Ctrl / ⌘ + 滚轮才缩放；成员放不下�
   assert.ok(gate < wheel.indexOf('e.preventDefault();'), '放行在拦截之前——否则滚轮还是被吞');
   assert.match(wheel, /_zoom\(e\.deltaY > 0 \? -0\.1 : 0\.1, e\.clientX, e\.clientY\)/);
   assert.match(TEAM, /拖拽平移 · Ctrl\+滚轮缩放/);
-  // 对照（变异）：拦在放行之前 → 鼠标停在树上想往下滚面板被变成缩放
+  // 对照（变异）：把「先放行后拦截」改成「先拦截后放行」，同一组顺序断言必须抓住它
+  const orderOk = (src) => {
+    const g = src.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');
+    return g > 0 && g < src.indexOf('e.preventDefault();');
+  };
+  assert.ok(orderOk(wheel), '现状：放行在拦截之前');
   const bad = wheel.replace(/if \(!\(e\.ctrlKey \|\| e\.metaKey\)\) return;\n  e\.preventDefault\(\);/,
                             'e.preventDefault();\n  if (!(e.ctrlKey || e.metaKey)) return;');
-  assert.notEqual(bad, wheel);
+  assert.notEqual(bad, wheel, '变异要真的命中源码');
+  assert.equal(orderOk(bad), false, '顺序颠倒后上面的断言会红——鼠标停在树上想往下滚面板被变成缩放');
   const render = cutFn(TEAM, 'function _render()');
   assert.match(render, /_apply\(\);\n    \/\/[^\n]*\n(?:    \/\/[^\n]*\n)*    _fit\(\);\n    if \(!_T\.touched\) requestAnimationFrame\(\(\) => _fit\(\)\);/,
                '树重绘后先同步适配一次，rAF 那次只是补充');

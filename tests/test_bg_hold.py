@@ -278,7 +278,7 @@ def test_stale_hold_repair():
 
 
 if __name__ == "__main__":
-    for f in (test_hold_keeps_busy_and_defers_settle,
+    for f in (test_hold_keeps_busy_and_defers_the_end,
               test_real_tail_clears_held,
               test_kill_drops_the_hold_even_while_held,
               test_monitor_thread_persistent,

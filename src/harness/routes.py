@@ -17,7 +17,7 @@ from .lifecycle import _ensure_gc, _get_or_create
 from .consts import _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessions_lock
 from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
 from .models import available_models
-from .session import HarnessSession, _session_ctx_used, _session_ctx_window
+from .session import HarnessSession, _profile_for_conn, _session_ctx_used, _session_ctx_window
 from .transcript import _subagent_rows_for, _subagent_transcript_candidates, transcript_for
 from .vision import _MM_PROBE_LOCK, _VISION_KEY, _mm_probe_key, _mm_probe_model, _mm_probed_load, _model_is_multimodal, _vision_load, _vision_save
 from src.core import capability as _cap
@@ -124,6 +124,15 @@ def _pick_model(conn, model):
     if not hits:
         return None, None, "没有模型「%s」——先到设置 → API 配置里把它加进某个方案" % model
     if len(hits) > 1:
+        # 同名模型好几家都有：默认方案里有它就取默认方案（历史语义——新会话不选
+        # 方案时本来就是默认方案；用户实锤 2026-12-08「我已经指定了使用哪个模型了，
+        # 竟然不让我用」：新建会话的芯片留着上次的模型名而方案为空，两家都有
+        # Lanz-Medium-V 就被拒，明明默认方案里就有它）。只有默认方案没有这个
+        # 模型时才要求让人指明是哪一家
+        _act = _lc.active_name()
+        for prof, ent in hits:
+            if str(prof.get("name") or "") == _act:
+                return prof, ent, ""
         return None, None, "有好几个方案都有模型「%s」，请从模型菜单里选具体是哪一家的" % model
     return hits[0][0], hits[0][1], ""
 
@@ -188,6 +197,10 @@ def harness_ask_answer():
 
 # ---- from claude_harness.py:2642 (harness_send) ----
 
+# Agent Teams：成员会话由负责人派活、续聊（team_send 走 send_message，不经这两个接口）。
+# 前端把成员会话的输入卡置灰，接口这边是兜底——用户要交代事情回负责人的会话说
+_MEMBER_NO_SEND = "这是团队成员的会话，由负责人派活；要交代事情请回负责人的会话"
+
 
 @harness_bp.route("/send", methods=["POST"])
 def harness_send():
@@ -200,13 +213,12 @@ def harness_send():
     s = _get_or_create(sid)
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
+    # 拒收排在复活之前：成员的进程被闲置回收后，先复活再拒收等于每误点一次白拉起
+    # 一个进程（成员带 Bash 与自动执行权限，还占活进程名额）
+    if getattr(s, "team_root", None):
+        return jsonify({"ok": False, "err": _MEMBER_NO_SEND}), 400
     if not s.alive and not s.revive_if_dead():
         return jsonify({"ok": False, "err": "会话已失效，请新建会话"}), 400
-    # Agent Teams：成员会话由负责人派活、续聊（team_send 走 send_message，不经这里）。
-    # 前端把成员会话的输入卡置灰，这里是兜底——用户要交代事情回负责人的会话说
-    if getattr(s, "team_root", None):
-        return jsonify({"ok": False, "err": "这是团队成员的会话，由负责人派活；"
-                                             "要交代事情请回负责人的会话"}), 400
     ok, err = s.send_message(text, images or None, files or None,
                              cmd=data.get("cmd") or None)
     if not ok:
@@ -728,6 +740,11 @@ def harness_queue():
     s = _get_or_create((data.get("sid") or "").strip())
     if not s:
         return jsonify({"ok": False, "err": "会话不存在"}), 404
+    # 成员会话不收用户的排队（同 /send）：排队的条目由后端泵在回合终结时直接
+    # send_message，不经过 /send 的拒收——不在这里拦，成员干活时点一次「重发」
+    # 就能把用户的话排进它的上下文。团队通知走 queue_machine，不经这个接口
+    if getattr(s, "team_root", None):
+        return jsonify({"ok": False, "err": _MEMBER_NO_SEND}), 400
     text = str(data.get("text") or "")
     if not text.strip() and not (data.get("images") or data.get("files")):
         return jsonify({"ok": False, "err": "消息为空"}), 400
@@ -863,7 +880,8 @@ def harness_set_model():
     前端收 model_switched 事件渲染分割线。
 
     多方案并存（用户令 2026-12-06）：可以切到**任一方案的任一模型**——新进程的端点、
-    密钥、档位、窗口按新的「方案 · 模型」重新下发（launch_cfg）。body: {sid, model, conn?}
+    密钥、档位、窗口按新的「方案 · 模型」重新下发（launch_cfg）。团队成员的会话只能在本
+    方案内换模型（一律用负责人的方案）。body: {sid, model, conn?}
       conn   模型属于哪个方案；不给就在所有方案里找唯一有这个模型的那个（_pick_model）
 
     切换前看一眼容量：会话已用上下文放不进目标模型的窗口就不切（409，带 used /
@@ -886,6 +904,12 @@ def harness_set_model():
     target_conn = str(prof.get("name") or "") or None
     from src.harness.claude_default import active_scheme_name
     _cur_conn = (s.conn or "").strip() or active_scheme_name()
+    # Agent Teams：成员一律用负责人的方案（用户拍板 2026-12-08）。派出去之后成员的方案就
+    # 不动了；界面上成员的模型按钮是置灰的，这里是接口直调的兜底——只许在本方案内换模型
+    if getattr(s, "team_root", None) and _cur_conn != (target_conn or ""):
+        return jsonify({"ok": False,
+                        "err": "这是团队成员的会话，只能用派它时负责人的那一家方案——要换方案，"
+                               "回负责人的会话切，再重新派成员"}), 400
     if _cur_conn == (target_conn or "") and _lc.same_model(s.model, target):
         # 已经在用它：幂等返回（也让「切回当前模型」不被下面的容量预检拦住）
         return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
@@ -1363,6 +1387,8 @@ def harness_sessions():
                       # Agent Teams：团队开关与成员身份（前端据此不把成员会话列进
                       # 左栏、把它们放到标题行的成员 tab 条上）
                       "team": bool(m.get("team", True)),
+                      # 开关不可改的会话（建档时 team_locked）：界面不画团队开关
+                      "team_locked": bool(m.get("team_locked")),
                       "team_root": m.get("team_root") or "",
                       "team_name": m.get("team_name") or "",
                       "team_archetype": m.get("team_archetype") or "",
@@ -2357,7 +2383,7 @@ def harness_set_vision():
     # v3.5.102：空 body 防御（用户实锤「识图配置自己关闭」——冒烟测试对
     # 本路由发空探测请求，enabled 落默认 False 写进真实 config 并被 v3.5.101
     # 的快照同步放大进方案快照，用户开启的配置被探测打回关闭态）。对齐
-    # /roles 的「没有可写入的配置项」口径：body 里一个有效键都没有 → 400
+    # 子代理模型接口的「没有可写入的配置项」口径：body 里一个有效键都没有 → 400
     # 拒写，任何探测/误调用都不再落默认值。
     if not any(k in data for k in ("enabled", "model", "mcp_prompt",
                                    "base_url", "api_key",
@@ -2393,8 +2419,8 @@ def harness_set_vision():
         _now = _vision_load()
         cfg.setdefault("mm_extra", list(_now.get("mm_extra") or []))
         cfg.setdefault("mm_user", dict(_now.get("mm_user") or {}))
-    # v3.5.101：同步激活方案快照的识图用户配置子集（对称 harness_set_roles
-    # 的 roles 同步——面板保存只写 config，快照不跟的话来回切方案时 apply
+    # v3.5.101：同步激活方案快照的识图用户配置子集（与子代理模型面板保存后的
+    # 方案快照同步同款——面板保存只写 config，快照不跟的话来回切方案时 apply
     # 用旧值写回，改动被打回）。失败不阻断保存——sync_err 带回前端告警。
     try:
         from src.harness.claude_default import sync_active_profile_vision
@@ -2429,10 +2455,28 @@ def harness_version():
 # 接口与面板一并改名；旧的 GET / POST /roles 随三角色一起删了。
 
 
+def _sid_profile(sid):
+    """会话号 → 它该用的方案（多方案并存）。返回 (认不认得这个会话, 方案)：会话在内存就
+    问对象，不在内存（重启后、内存批被回收）按档案里记的它选的方案算——两处都是同一套
+    算法（session._profile_for_conn）。认得但方案可能是 None（它选的方案已被删）；
+    档案里也没有这个会话 → (False, None)，调用方决定报错还是回落默认方案。"""
+    s = _sessions.get(sid) if sid else None
+    if s is not None:
+        return True, s._session_profile()
+    if not sid:
+        return False, None
+    with _meta_lock:
+        _meta_load()
+        m = dict(_meta.get(sid) or {})
+    if not m:
+        return False, None
+    return True, _profile_for_conn(str(m.get("conn") or ""))
+
+
 @harness_bp.route("/subagent_model")
 def harness_subagent_model_info():
-    """子代理模型面板的数据。?sid= 按那个会话所属的方案算，?name= 按指定的方案算，都不带
-    = 默认方案。返回：
+    """子代理模型面板的数据。?sid= 按那个会话所属的方案算（会话不在内存就按档案里记的
+    方案，没有这个会话回 404），?name= 按指定的方案算，都不带 = 默认方案。返回：
       chosen      方案里显式指定的模型（面板下拉的当前值；空串 = 没指定）
       subagent    指定值实际解析成的模型（指定了且在这一家表里就是它；表外 = 回退这一家的
                   重档；没指定 = 空串——不是「留空后会用什么」，那是 fallback）
@@ -2446,14 +2490,14 @@ def harness_subagent_model_info():
     from src.harness.claude_default import _subagent_model_read
     _sid = str(request.args.get("sid") or "").strip()
     _name = str(request.args.get("name") or "").strip()
-    _s = None
-    if _sid:
-        from .consts import _sessions
-        _s = _sessions.get(_sid)
     prof = None
     try:
-        if _s is not None:
-            prof = _s._session_profile()
+        if _sid:
+            # 不回落默认方案：回落的话，面板显示的与保存写进去的都是用户没给这个
+            # 会话选的那一家
+            _found, prof = _sid_profile(_sid)
+            if not _found:
+                return jsonify({"ok": False, "err": "会话不存在，请刷新页面"}), 404
         elif _name:
             prof = _lc.find_profile(_name)
             if prof is None:
@@ -2497,7 +2541,10 @@ def harness_set_subagent_model():
     data = request.get_json(force=True, silent=True) or {}
     if "subagent_model" not in data:
         return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
-    val = _lc.bare(str(data.get("subagent_model") or "").strip())     # 剥 [1M] 类窗口后缀
+    _raw = data.get("subagent_model")
+    if not isinstance(_raw, str):
+        return jsonify({"ok": False, "err": "subagent_model 要是字符串（空串 = 不指定）"}), 400
+    val = _lc.bare(_raw.strip())              # 剥 [1M] 类窗口后缀
     _name = str(data.get("name") or "").strip()
     if _name and not _lc.is_default_conn(_name):
         prof = _lc.find_profile(_name)
@@ -2512,6 +2559,18 @@ def harness_set_subagent_model():
         if not ok:
             return jsonify({"ok": False, "err": err or "写入失败"}), 500
         return jsonify({"ok": True, "name": _name, "subagent_model": val})
+    # 默认方案同样只收它模型表里的名字（面板下拉只给表内的，这里是接口直调的兜底：表外的
+    # 值下发时每次派发都回退重档并告警，原值却留在 config 与快照里）。这台机器一个方案
+    # 都没有时无从校验，照旧写
+    if val:
+        try:
+            _dprof = _profile_for_conn("")
+        except Exception:
+            _dprof = None
+        if _dprof is not None and _lc.catalog_entry(_dprof, val) is None:
+            return jsonify({"ok": False,
+                            "err": "「%s」不在默认方案的模型表里——子代理只能用这一家的模型"
+                                   % val}), 400
     try:
         _subagent_model_write(val)
     except Exception as _e:
@@ -2566,7 +2625,26 @@ def harness_agent_models():
                 agents[name] = model
     except Exception:
         pass
-    return jsonify({"ok": True, "agents": agents})
+    # 通用子代理（无定义文件的 general-purpose/Task）的模型经会话 env 下发
+    # （launch_cfg._subagent_override / 快照档位），定义文件里查不到——单独带给
+    # 前端，段头「角色 · 模型」用它（用户实锤 2026-12-08：段头只有角色名）。
+    # prof 的取法与 /subagent_model 相同：带 sid 按那个会话实际注入的方案。
+    generic = ""
+    try:
+        from src.harness import launch_cfg as _lc_g
+        _sid_b = str(request.args.get("sid") or "").strip()
+        if _sid_b:
+            _found_b, prof_b = _sid_profile(_sid_b)
+            if not _found_b:          # 档案里也没有这个会话：显示用，回落默认方案
+                prof_b = _lc_g.find_profile(_lc_g.active_name())
+        else:
+            prof_b = _lc_g.find_profile(_lc_g.active_name())
+        if prof_b is not None:
+            generic = str(_lc_g._subagent_override(prof_b) or "") or \
+                str(_lc_g._snapshot_env(prof_b).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip()
+    except Exception:
+        pass
+    return jsonify({"ok": True, "agents": agents, "generic": generic})
 
 # ---- from claude_harness.py:4118 (harness_skills) ----
 

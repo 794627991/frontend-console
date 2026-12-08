@@ -1,0 +1,76 @@
+诊断 W:\work\linux\g10\g10_trunk\sbuilder\output\build
+单包超时 20 秒
+
+包总数: 62
+
+[01/62] buildroot-config                      2.3s ok
+[02/62] buildroot-fs                          0.3s ok
+[03/62] busybox-1.36.1                        2.0s ok
+[04/62] crashpad-head                         0.4s ok
+[05/62] creator-8109499                       0.4s ok
+[06/62] distdb-head                           0.4s ok
+[07/62] dropbear-2026.91                      0.5s ok
+[08/62] e2fsprogs-1.47.0                      1.2s ok
+[09/62] fubus-head                            0.4s ok
+[10/62] fubus-kmod-head                       0.3s ok
+[11/62] hal_bsp-head                          1.3s ok
+[12/62] hikbase-head                          0.3s ok
+[13/62] hikcore-head                          0.4s ok
+[14/62] hikio-head                            0.4s ok
+[15/62] hikudev-head                         20.4s TIMEOUT
+        TIMEOUT nf=1107 nd=260
+[16/62] host-acl-2.3.1                        0.3s ok
+[17/62] host-attr-2.5.1                       0.3s ok
+[18/62] host-autoconf-2.71                    0.3s ok
+[19/62] host-automake-1.16.5                  0.3s ok
+[20/62] host-bison-3.8.2                      0.3s ok
+[21/62] host-ccache-3.7.12                    0.3s ok
+[22/62] host-fakeroot-1.32.1                  0.4s ok
+[23/62] host-flex-2.6.4                       0.3s ok
+[24/62] host-gettext                          0.3s ok
+[25/62] host-gettext-tiny-0.3.2               0.3s ok
+[26/62] host-kmod-30                          0.3s ok
+[27/62] host-libtool-2.4.6                    0.3s ok
+[28/62] host-m4-1.4.19                        0.3s ok
+[29/62] host-makedevs                         0.3s ok
+[30/62] host-patchelf-0.13                    0.3s ok
+[31/62] host-pkgconf-1.6.3                    0.3s ok
+[32/62] host-skeleton                         0.3s ok
+[33/62] hvb_drivers                           0.3s ok
+[34/62] hvbsyslogd-head                       0.3s ok
+[35/62] ifupdown-scripts                      0.3s ok
+[36/62] initscripts                           0.3s ok
+[37/62] iproute2-6.2.0                        0.4s ok
+[38/62] iptables-1.8.9                        0.4s ok
+[39/62] keyutils-1.6.3                        0.4s ok
+[40/62] libaio-0.3.113                        0.3s ok
+[41/62] libcurl-8.4.0                         0.5s ok
+[42/62] libfuse-2.9.9                         0.3s ok
+[43/62] libpcap-1.10.4                        0.3s ok
+[44/62] libzlib-1.2.13                        0.4s ok
+[45/62] linux                                18.2s ok
+[46/62] littlefs-fuse-v2.7.8                  0.3s ok
+[47/62] lvm2-2.03.14                          0.6s ok
+[48/62] mtd-2.1.5                             0.3s ok
+[49/62] netmd-head                            0.4s ok
+[50/62] pcre-8.45                             0.3s ok
+[51/62] pimd-2.3.2                            0.4s ok
+[52/62] skeleton                              0.3s ok
+[53/62] skeleton-custom                       0.3s ok
+[54/62] spkg-head                             0.4s ok
+[55/62] toolchain                             0.3s ok
+[56/62] toolchain-external                    0.3s ok
+[57/62] toolchain-external-custom             0.3s ok
+[58/62] update-head                           0.4s ok
+[59/62] urandom-scripts                       0.3s ok
+[60/62] util-linux-2.39.1                     0.5s ok
+[61/62] zip-3.0                               0.4s ok
+[62/62] zlib                                  0.3s ok
+
+
+===== 卡死包汇总 =====
+
+hikudev-head  (20.4s)
+    TIMEOUT nf=1107 nd=260
+
+共 1/62 个包异常

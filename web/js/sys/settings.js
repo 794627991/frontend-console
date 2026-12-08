@@ -1736,7 +1736,11 @@ async function _stRenderApiPane(pane) {
       const j = await r.json();
       if (j.ok && (j.models || []).length) {
         _stApiModels = j.models;
-        out.textContent = '✓ 获取到 ' + j.models.length + ' 个模型——模型映射框已可下拉选择';
+        // template 非空 = 这家不提供模型清单接口，后端给的是它固有的那几档——这一步没验证
+        // 密钥，别写成「获取到」让人以为密钥是通的
+        out.textContent = j.template
+          ? '✓ 这家不提供模型清单接口——已给出它固有的 ' + j.models.length + ' 个模型，模型映射框可下拉选择；密钥是否有效以连接结果为准'
+          : '✓ 获取到 ' + j.models.length + ' 个模型——模型映射框已可下拉选择';
       } else {
         invalidateModels();
         out.textContent = '✗ 获取失败：' + (j.err || '网关未返回模型列表') + '——模型映射框不可下拉';

@@ -81,7 +81,7 @@
   "/api/harness/subagent_replay": 404,
   "/api/harness/subagent_resolve": 404,
   "/api/harness/subagent_tail": 404,
-  "/api/harness/team/overview": 200,
+  "/api/harness/team/overview": 404,
   "/api/harness/transcript": 404,
   "/api/harness/version": 200,
   "/api/harness/vision": 200,

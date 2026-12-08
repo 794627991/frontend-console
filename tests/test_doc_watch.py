@@ -477,9 +477,10 @@ def test_old_files_are_not_opened(tmp_path):
     w.on_tool_result("b1", "old.pptx")
     assert w.wait_idle()
     assert rec.paths == []
-    # 对照：同一套流程换成刚写的文件就开
+    # 对照：同一套流程换成刚写的文件就开（夹具用写盘类的命令：只读命令的输出不算产出，
+    # 见下面「只读的调用」一组）
     new = _write(tmp_path / "new.pptx")
-    w.on_tool_use("b2", "Bash", ["ls"])
+    w.on_tool_use("b2", "Bash", ["build"])
     w.on_tool_result("b2", "old.pptx new.pptx")
     assert w.wait_idle()
     assert rec.paths == [new] and os.path.isfile(old)
@@ -563,7 +564,7 @@ def test_network_paths_and_device_names_are_never_touched(tmp_path, monkeypatch)
     stated = []
     real = os.path.isfile
     monkeypatch.setattr(os.path, "isfile", lambda p: stated.append(p) or real(p))
-    w.on_tool_use("b1", "Bash", ["ls"])
+    w.on_tool_use("b1", "Bash", ["build"])
     w.on_tool_result("b1", '"%s" "//srv/share/b.pptx" NUL.pptx' % unc)
     assert w.wait_idle()
     assert rec.paths == []
@@ -595,7 +596,7 @@ def test_mixed_separator_unc_and_mapped_drives_are_never_touched(tmp_path, monke
     real = os.path.isfile
     monkeypatch.setattr(os.path, "isfile", lambda p: stated.append(p) or real(p))
     assert w._resolve("Z:\\out\\a.pptx", None) == []
-    w.on_tool_use("b1", "Bash", ["ls"])
+    w.on_tool_use("b1", "Bash", ["build"])
     w.on_tool_result("b1", '"Z:\\out\\a.pptx" deck.pptx')
     assert w.wait_idle()
     assert not any(os.path.normcase(p).startswith("z:") for p in stated), stated
@@ -715,7 +716,7 @@ def test_final_reply_only_opens_what_this_turn_actually_produced(tmp_path):
     w.on_result_text("参考了 %s" % old)
     assert w.wait_idle()
     assert rec.paths == []
-    w.on_tool_use("b1", "Bash", ["ls"])
+    w.on_tool_use("b1", "Bash", ["build"])
     new = _write(tmp_path / "new.pptx")
     w.on_tool_result("b1", "done")
     assert w.wait_idle()
@@ -905,13 +906,13 @@ def test_a_new_image_replaces_the_previous_one(tmp_path):
 # 4b. txt / json 一律不自动打开（面板能显示；2026-12-06 用户令「太容易误报」）
 # ---------------------------------------------------------------------
 
-def _wired_watch(cwd, rec):
+def _wired_watch(cwd, rec, **kw):
     """按真实接线构造：类型集合与图片集合都取自 HarnessSession 的钩子（下面的夹具 _watch
     只带办公文档与图片，测不了 md，也测不了「面板能显示但不自动打开」的 txt / json）。"""
     s = HarnessSession.__new__(HarnessSession)
     s.sid = "sid-wired"
     exts, images, _opener = HarnessSession._doc_panel_hook(s)
-    return dw.DocWatch(str(cwd), exts, images, rec)
+    return dw.DocWatch(str(cwd), exts, images, rec, **kw)
 
 
 def test_text_files_are_never_opened_even_when_named_and_just_written(tmp_path):
@@ -1052,12 +1053,12 @@ def test_the_same_version_is_opened_once_and_a_new_version_again(tmp_path):
     w = _watch(tmp_path, rec)
     doc = _write(tmp_path / "deck.pptx")
     for tid in ("b1", "b2"):
-        w.on_tool_use(tid, "Bash", ["ls"])
+        w.on_tool_use(tid, "Bash", ["build"])
         w.on_tool_result(tid, "deck.pptx")
     assert w.wait_idle()
     assert rec.paths == [doc]                       # 第二次：同一版，不重开
     _touch(doc)
-    w.on_tool_use("b3", "Bash", ["ls"])
+    w.on_tool_use("b3", "Bash", ["build"])
     w.on_tool_result("b3", "deck.pptx")
     assert w.wait_idle()
     assert rec.paths == [doc, doc]                  # 改了：再开，用户看到的是当时那一版
@@ -1078,6 +1079,273 @@ def test_several_documents_in_one_turn_leave_the_last_one_in_the_panel(tmp_path)
 
 
 # ---------------------------------------------------------------------
+# 4c. 只读的调用不算产出（2026-12-08 用户报的 bug）
+# ---------------------------------------------------------------------
+# 用户原话：「这个文档实际上应该是审计会话的，但是弹出在我当前看的迭代会话中来了」。
+# 另一个会话刚改过的文档，被这个会话里一条 ls / grep 的输出开到了当前面板上：监视原先把
+# 工具**输出**里出现的路径与输入里点名的路径同等当成产出线索，只凭「修改时间落在这次
+# 调用期间」就认了。纯读的调用不可能产出文档——它们的输入与输出里出现的路径只算「读到
+# 过」。会写盘的命令（产物路径只在脚本输出里打印的 python build.py、soffice）一律照旧：
+# 下面每条的前半段换成写盘命令就是对照。
+
+
+def _other_sessions_report(tmp_path, mtime=None):
+    """「别的会话刚改过的一份文档」：放在二级目录里，目录扫描够不着它，只可能从文本里来。"""
+    return _write(tmp_path / "docs" / "审计" / "报告.md", mtime=mtime)
+
+
+def test_listing_a_document_another_session_just_changed_does_not_open_it(tmp_path):
+    """截图的场景：AI 在整理文档目录，ls / grep 的输出里列出了别的会话刚改过的文档。"""
+    clock = [time.time()]
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec, now=lambda: clock[0])
+    w.on_tool_use("l1", "Bash", {"command": "ls docs/审计", "description": "列出审计目录"})
+    report = _other_sessions_report(tmp_path, clock[0] + 0.5)     # 调用期间别的会话改了它
+    w.on_tool_result("l1", "报告.md")
+    w.on_tool_use("g1", "Grep", {"pattern": "待办与报告", "path": "docs", "output_mode": "files_with_matches"})
+    w.on_tool_result("g1", "docs/审计/报告.md")
+    assert w.wait_idle() and rec.paths == []
+    # 对照：同样的输出、同样的时序，换成会写盘的命令——照常开
+    rec2 = Recorder()
+    w2 = _wired_watch(tmp_path, rec2)
+    w2.on_tool_use("b1", "Bash", {"command": "python build.py", "description": "生成报告"})
+    _touch(report)
+    w2.on_tool_result("b1", "docs/审计/报告.md")
+    assert w2.wait_idle() and rec2.paths == [report]
+
+
+def test_a_read_only_commands_input_is_not_a_turn_candidate(tmp_path):
+    """`cat` 一份文档不等于「点名了要写它」：它的路径不进回合候选。否则本回合里它被别人
+    改了，之后任何一次工具返回都会把它当成本会话的产物打开。对照：会写盘的命令点名了
+    它，之后才落盘的照常开（第 2 级：后台任务的产物）。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    w.on_tool_use("c1", "Bash", {"command": "cat docs/审计/报告.md", "description": "读报告"})
+    report = _other_sessions_report(tmp_path)
+    w.on_tool_result("c1", "（内容）")
+    _touch(report)                                   # 之后又被改了一版
+    w.on_tool_use("r1", "Read", [str(tmp_path / "notes.txt")])     # 之后的工具返回：核实回合候选
+    w.on_tool_result("r1", "hello")
+    assert w.wait_idle() and rec.paths == []
+    rec2 = Recorder()
+    w2 = _wired_watch(tmp_path, rec2)
+    plan = _write(tmp_path / "docs" / "审计" / "说明.md", mtime=OLD)
+    w2.on_tool_use("b1", "Bash", {"command": "python update.py docs/审计/说明.md", "description": "更新说明"})
+    w2.on_tool_result("b1", "started")
+    _touch(plan)
+    w2.on_tool_use("r1", "Read", [str(tmp_path / "notes.txt")])
+    w2.on_tool_result("r1", "hello")
+    assert w2.wait_idle() and rec2.paths == [plan]
+
+
+def test_the_turn_end_skips_what_was_only_read_this_turn(tmp_path):
+    """回合结束的两个入口同理：最终回复点名了它、或者目录扫描扫到了它——本回合只在只读
+    调用里见过、本会话从没写过它的名字、而且它这一版落在本会话这回合第一次写盘**之前**：
+    不是本会话的。对照一：本会话先写了盘，产物是脚本生成的、输出里没打印路径，之后被只读
+    命令列了出来——回复点名它照常开（落盘在第一次写盘之后，分不清是谁的就照旧）。
+    对照二：上一回合本会话写过它的名字（后台任务，之后才落盘），这一回合只读命令读到它、
+    回复点名它——照常切回面板。"""
+    clock = [time.time()]
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec, now=lambda: clock[0])
+    w.on_tool_use("l1", "Bash", {"command": "ls docs/审计", "description": "列出审计目录"})
+    report = _other_sessions_report(tmp_path)        # 别的会话这一回合改的
+    w.on_tool_result("l1", "docs/审计/报告.md")
+    w.on_result_text("顺带一提，%s 有了更新" % report)   # 这一回合到这儿只读过
+    assert w.wait_idle() and rec.paths == []
+    # 目录扫描那一级：一级子目录里的。本会话后来才开始写盘——在那之前落盘的不是它的
+    readme = _write(tmp_path / "docs" / "README.md", mtime=OLD)
+    w.on_tool_use("g1", "Grep", {"pattern": "待办与报告", "path": "docs", "output_mode": "files_with_matches"})
+    _touch(readme)                                   # 别的会话改了它
+    w.on_tool_result("g1", "docs/README.md")
+    clock[0] += 10
+    w.on_tool_use("b1", "Bash", {"command": "python build.py", "description": "重新生成"})
+    w.on_tool_result("b1", "ok")
+    w.on_result_text("文档：%s" % readme)             # 点名的被去掉 → 落到回合结束的扫描 → 同样去掉
+    assert w.wait_idle() and rec.paths == []
+    # 对照一（另起目录：前半段留下的文档才落盘几毫秒，在容差里）。产物放在二级目录：
+    # 扫描够不着，只能靠回复点名打开——钉的才是点名那一级的判据
+    rec2 = Recorder()
+    base = tmp_path / "own"
+    w2 = _wired_watch(base, rec2)
+    w2.on_tool_use("b1", "Bash", {"command": "python build.py", "description": "生成"})
+    made = _write(base / "out" / "deep" / "成果.md")
+    w2.on_tool_result("b1", "ok")                    # 脚本没打印路径：这一级认不出来
+    w2.on_tool_use("g1", "Grep", {"pattern": "成果", "path": "out", "output_mode": "files_with_matches"})
+    w2.on_tool_result("g1", "out/deep/成果.md")
+    assert w2.wait_idle() and rec2.paths == []
+    w2.on_result_text("已生成：%s" % made)
+    assert w2.wait_idle() and rec2.paths == [made]
+    # 对照二：上一回合写过它的名字，后台任务这一回合才落盘
+    rec3 = Recorder()
+    base3 = tmp_path / "inflight"
+    w3 = _wired_watch(base3, rec3)
+    mine = _write(base3 / "docs" / "方案.md", mtime=OLD)
+    w3.on_tool_use("w1", "Write", {"file_path": str(mine), "content": "第一版"})
+    w3.on_tool_result("w1", "ok")
+    w3.on_boundary()                                 # 用户：好了吗？
+    w3.on_tool_use("l1", "Bash", {"command": "ls docs/", "description": "列出文档目录"})
+    _touch(mine)                                     # 后台任务这时才写出新一版
+    w3.on_tool_result("l1", "docs/方案.md")
+    assert w3.wait_idle() and rec3.paths == []
+    w3.on_result_text("方案已更新：%s" % mine)
+    assert w3.wait_idle() and rec3.paths == [mine]
+
+
+def test_a_turn_with_nothing_but_read_only_calls_does_not_scan_at_the_end(tmp_path):
+    """这一回合只读了没写（AI 只是看了一眼改动）：回合结束不扫目录——用户自己这时候存进
+    会话目录的文件、别的会话落的盘，都不是本会话的产出（输出里没点名它，_own 那一层
+    也拦不住，靠的就是这一道）。对照：回合里有过写盘的调用，或者还有在飞的写盘调用，
+    回合结束照常扫。"""
+    rec = Recorder()
+    w = _wired_watch(tmp_path, rec)
+    w.on_tool_use("l1", "Bash", {"command": "git status --short", "description": "看改动"})
+    theirs = _write(tmp_path / "docs" / "新文档.md")
+    w.on_tool_result("l1", " M src/main.py")         # 看的是代码的改动，输出里没有这份文档
+    assert w.wait_idle() and rec.paths == []
+    w.on_result_text("看完了")
+    assert w.wait_idle() and rec.paths == []
+    # 对照各自另起目录（理由同上一条）
+    rec2 = Recorder()
+    base2 = tmp_path / "wrote"
+    w2 = _wired_watch(base2, rec2)
+    w2.on_tool_use("b1", "Bash", {"command": "python build.py", "description": "生成"})
+    w2.on_tool_result("b1", "ok")
+    mine = _write(base2 / "docs" / "我的.md")
+    w2.on_result_text("好了")
+    assert w2.wait_idle() and rec2.paths == [mine]
+    rec3 = Recorder()
+    base3 = tmp_path / "inflight"
+    w3 = _wired_watch(base3, rec3)
+    w3.on_tool_use("b1", "Bash", {"command": "python build.py", "description": "还在跑"})
+    late = _write(base3 / "docs" / "在飞.md")        # 调用还没返回，回合先结束了
+    w3.on_result_text("done")
+    assert w3.wait_idle() and rec3.paths == [late]
+
+
+_READ_ONLY_CALLS = [
+    # 只读的工具
+    ("Read", {"file_path": "D:\\x\\a.md"}, True),
+    ("Grep", {"pattern": "x", "path": "docs"}, True),
+    ("Glob", {"pattern": "**/*.md"}, True),
+    ("LS", {"path": "docs"}, True),
+    ("NotebookRead", {"notebook_path": "a.ipynb"}, True),
+    ("WebSearch", {"query": "x"}, True),
+    ("WebFetch", {"url": "https://h/a.md"}, True),
+    ("TodoRead", {}, True),
+    ("AskUserQuestion", {"question": "?"}, True),
+    # Bash：整条都是纯读命令（前三条是那会儿日志里的原样形态）
+    ("Bash", {"command": 'ls docs/ && echo "=== docs 根下 md 文件:" && ls docs/*.md'}, True),
+    ("Bash", {"command": 'timeout 60 grep -rln "待办与报告" --include=*.md --include=*.py --include=*.js .'}, True),
+    ("Bash", {"command": 'timeout 90 grep -rn "待办与报告" docs/README.md AGENTS.md'}, True),
+    ("Bash", {"command": "git status --short && git log --oneline -5"}, True),
+    ("Bash", {"command": "git --no-pager log -3"}, True),
+    ("Bash", {"command": "cat docs/README.md | grep -n 索引"}, True),
+    ("Bash", {"command": r'cat "D:\AI\前端控制台\docs\README.md"'}, True),
+    ("Bash", {"command": "cat 'docs/审计/报告.md' 2>&1 | head -n 20"}, True),
+    ("Bash", {"command": "find . -name '*.md' -newer x"}, True),
+    ("Bash", {"command": "sort x.md"}, True),
+    ("Bash", {"command": "sed -n '1,20p' docs/README.md"}, True),
+    ("Bash", {"command": "sed -ne '1,20p' docs/README.md"}, True),
+    ("Bash", {"command": "cd docs && ls"}, True),
+    ("Bash", {"command": r'cd "D:\AI\前端控制台" && ls'}, True),
+    ("Bash", {"command": "LANG=C grep -rn x docs/"}, True),
+    ("Bash", {"command": "sleep 1"}, True),
+    ("Bash", {"command": "ls docs/ # 列一下 > 别当真"}, True),
+    ("Bash", {"command": r"ls docs/待办\ 与报告/"}, True),
+    ("Bash", {"command": "ls | grep x | head -n 3 | sort | uniq"}, True),
+    ("Bash", {"command": "ls >&2"}, True),                 # 输出转到标准错误：不写文件
+    ("Bash", {"command": "grep.exe -n x docs/README.md"}, True),
+    ("Bash", {"command": "tree docs/"}, True),
+    ("Bash", {"command": "rg -n x docs/"}, True),
+    ("Bash", {"command": "rg --pre cat x docs/"}, False),       # --pre 会拿它当命令去执行
+    ("Bash", {"command": "rg --pre-glob *.md cat docs/"}, False),
+    ("Bash", {"command": "rg --pager less x"}, False),
+    ("Bash", {"command": "sort --compress-program gzip x"}, False),
+    ("Bash", {"command": "git log --oneline -3"}, True),
+    ("Bash", {"command": "git log --output=log.txt"}, False),   # 写进文件
+    ("Bash", {"command": "git diff --output=x.patch"}, False),
+    ("Bash", {"command": "file x.pptx"}, True),
+    ("Bash", {"command": "file -C magic"}, False),
+    ("Bash", {"command": "less docs/README.md"}, False),        # 交互式分页器：不必认
+    ("Bash", {"command": "ag -n x docs/"}, False),
+    ("Bash", {"command": "ls", "description": "把 a.md 挪到 b.md > c.md"}, True),   # 只看 command
+    ("Bash", ["ls"], True),
+    # 会写盘的，与拿不准的
+    ("Write", {"file_path": "docs/a.md", "content": "x"}, False),
+    ("Edit", {"file_path": "docs/a.md", "old_string": "x"}, False),
+    ("Task", {"description": "x", "prompt": "y"}, False),
+    ("Bash", {"command": "cat docs/README.md > docs/README2.md"}, False),
+    ("Bash", {"command": "echo done >> out.md"}, False),
+    ("Bash", {"command": "echo done &> out.md"}, False),
+    ("Bash", {"command": "ls >& out.md"}, False),
+    ("Bash", {"command": "find . -name '*.md' -exec rm {} ;"}, False),
+    ("Bash", {"command": "find . -name '*.md' -delete"}, False),
+    ("Bash", {"command": "find . -name a.md -ok rm {} ;"}, False),
+    ("Bash", {"command": "sort -o x.md y.md"}, False),
+    ("Bash", {"command": "sort --output=x.md y.md"}, False),
+    ("Bash", {"command": "sed -i s/a/b/ docs/README.md"}, False),
+    ("Bash", {"command": "sed -ni s/a/b/ docs/README.md"}, False),
+    ("Bash", {"command": "sed --in-place s/a/b/ docs/README.md"}, False),
+    ("Bash", {"command": "sed -i.bak s/a/b/ docs/README.md"}, False),
+    ("Bash", {"command": "tree docs/ -o out.txt"}, False),
+    ("Bash", {"command": "python build.py"}, False),
+    ("Bash", {"command": "python -c 'print(1)'"}, False),
+    ("Bash", {"command": "ls $(pwd)"}, False),
+    ("Bash", {"command": "ls `pwd`"}, False),
+    ("Bash", {"command": "echo \"$(date)\""}, False),
+    ("Bash", {"command": "ls | xargs cat"}, False),
+    ("Bash", {"command": "awk '{print}' x.md"}, False),
+    ("Bash", {"command": "timeout -k 5 60 grep x"}, False),
+    ("Bash", {"command": "timeout 60 python x.py"}, False),
+    ("Bash", {"command": "timeout 60"}, False),
+    ("Bash", {"command": "rm -rf out/ # 清理"}, False),
+    ("Bash", {"command": "mv a.md b.md"}, False),
+    ("Bash", {"command": "ls docs/ && mv a.md b.md"}, False),
+    ("Bash", {"command": "(cd docs && ls)"}, False),
+    ("Bash", {"command": 'for f in *.md; do cat "$f"; done'}, False),
+    ("Bash", {"command": "cat docs/a.md <> docs/b.md"}, False),
+    ("Bash", {"command": "ls 'docs"}, False),              # 引号没闭合：bash 也执行不了
+    ("Bash", {"command": "ls -e" + chr(92) + "xec"}, False),   # 引号外的 \x 就是 x：拼出来是 -exec
+    ("Bash", {"command": "/usr/bin/grep -n x docs/README.md"}, False),
+    ("Bash", {"command": "powershell -Command Get-ChildItem"}, False),
+    ("Bash", {"command": "git commit -m x"}, False),
+    ("Bash", {"command": "git -C docs status"}, False),
+    ("Bash", {"command": 'l"s"'}, False),
+    ("Bash", {"command": "mv a.md b.md", "description": "just ls"}, False),
+    ("Bash", {"command": ""}, False),
+    ("Bash", {"command": 123}, False),
+    ("Bash", None, False),
+    ("Bash", ["python build.py"], False),
+    ("Bash", ["python - <<'EOF'\nopen('Out.pptx', 'wb')\nEOF", "run_in_background"], False),
+]
+
+
+@pytest.mark.parametrize("name, texts, expected", _READ_ONLY_CALLS)
+def test_which_calls_count_as_read_only(name, texts, expected):
+    assert dw.is_read_only_call(name, texts) is expected
+
+
+def test_session_listing_documents_does_not_open_them(tmp_path, monkeypatch):
+    """整链：事件入口 → 监视。别的会话刚落盘的文档出现在 ls 的输出里，面板不动；对照：
+    写盘命令的输出里出现它，照常开。"""
+    s, rec = _session(tmp_path, monkeypatch)
+    s._doc_watch_tool_use({"message": {"content": [
+        {"type": "tool_use", "id": "l1", "name": "Bash",
+         "input": {"command": "ls docs", "description": "列出文档目录"}}]}})
+    doc = _write(tmp_path / "docs" / "Deck.pptx")
+    s._doc_watch_tool_result({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "l1", "content": "Deck.pptx"}]}})
+    assert s._doc_watch_inst.wait_idle() and rec.paths == []
+    _touch(doc)
+    s._doc_watch_tool_use({"message": {"content": [
+        {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "python build.py"}}]}})
+    s._doc_watch_tool_result({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "b1", "content": "docs/Deck.pptx"}]}})
+    assert s._doc_watch_inst.wait_idle() and rec.paths == [doc]
+
+
+# ---------------------------------------------------------------------
 # 5. 回合边界、关闭、打开线程
 # ---------------------------------------------------------------------
 
@@ -1093,8 +1361,8 @@ def test_boundary_starts_a_new_turn(tmp_path):
                   script_dir=str(scripts))
     w.on_boundary()
     _age(deck)                                           # 上一回合的文档：修改时间拉开容差
-    w.on_tool_use("b2", "Bash", ["cat deck.pptx"])       # 上一回合的文档：不再开
-    w.on_tool_result("b2", "deck.pptx")
+    w.on_tool_use("b2", "Bash", ["build"])
+    w.on_tool_result("b2", "deck.pptx")            # 上一回合的文档：不再开
     late = _write(scripts / "build" / "x.pptx")          # 上一回合的脚本候选：清掉了
     w.on_tool_use("b3", "Read", [str(tmp_path / "n.txt")])
     w.on_tool_result("b3", "hello")
@@ -1157,11 +1425,11 @@ def test_opener_errors_do_not_propagate(tmp_path, caplog):
     assert rec.paths == [doc, doc2]                     # 失败不影响下一个
     # 两份都没开成：之后再碰到，最新那份（deck2）按「每一版多给一次」再试一回；
     # 再往后就不再纠缠——这里只钉「不越试越多」
-    w.on_tool_use("b3", "Bash", ["ls"])
+    w.on_tool_use("b3", "Bash", ["build"])
     w.on_tool_result("b3", "deck.pptx deck2.pptx")
     assert w.wait_idle()
     assert rec.paths == [doc, doc2, doc2]
-    w.on_tool_use("b4", "Bash", ["ls"])
+    w.on_tool_use("b4", "Bash", ["build"])
     w.on_tool_result("b4", "deck.pptx deck2.pptx")
     assert w.wait_idle()
     assert rec.paths == [doc, doc2, doc2]
@@ -1271,7 +1539,7 @@ def test_a_thread_that_cannot_start_does_not_wedge_the_watch(tmp_path, monkeypat
     # 「面板里现在应该是这一版」的记录也撤了：留着它，回合兜底会以为面板里已经有了
     assert w._last is None
     monkeypatch.setattr(dw, "threading", threading)     # 对照：线程能起了，同一版照常开
-    w.on_tool_use("b2", "Bash", ["ls"])
+    w.on_tool_use("b2", "Bash", ["build"])
     w.on_tool_result("b2", "deck.pptx")
     assert w.wait_idle() and rec.paths == [doc]
     assert w._last and w._last[0] == os.path.normcase(doc) and abs(w._last[1] - os.path.getmtime(doc)) < 1e-6
@@ -1337,14 +1605,14 @@ def test_several_results_in_one_event_scan_the_directory_once(tmp_path, monkeypa
     real_scan = w._scan
     monkeypatch.setattr(w, "_scan", lambda since: scans.append(since) or real_scan(since))
     for tid in ("a", "b", "c", "d"):
-        w.on_tool_use(tid, "Bash", ["ls"])
+        w.on_tool_use(tid, "Bash", ["build"])
     doc = _write(tmp_path / "late.pptx")
     w.on_tool_results([(tid, "") for tid in ("a", "b", "c", "d")])
     assert w.wait_idle() and rec.paths == [doc] and len(scans) == 1
     scans.clear()
     _touch(doc)
     for tid in ("e", "f"):
-        w.on_tool_use(tid, "Bash", ["ls"])
+        w.on_tool_use(tid, "Bash", ["build"])
         w.on_tool_result(tid, "")                       # 逐个到达：各自收尾、各扫一次
         assert w.wait_idle()
     assert len(scans) == 2
@@ -1573,14 +1841,14 @@ def test_boundary_resets_the_watch_only_if_one_exists(tmp_path, monkeypatch):
     s._doc_watch_boundary()
     _age(deck)
     s._doc_watch_tool_use({"message": {"content": [
-        {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "cat deck.pptx"}}]}})
+        {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "build"}}]}})
     s._doc_watch_tool_result({"message": {"content": [
         {"type": "tool_result", "tool_use_id": "b2", "content": "deck.pptx"}]}})
     assert s._doc_watch_inst.wait_idle()
     assert rec.paths == [deck]                    # 新回合里旧文档不再开
     fresh = _write(tmp_path / "v2.pptx")          # 对照：新回合里新落的文档照常开
     s._doc_watch_tool_use({"message": {"content": [
-        {"type": "tool_use", "id": "b3", "name": "Bash", "input": {"command": "cat v2.pptx"}}]}})
+        {"type": "tool_use", "id": "b3", "name": "Bash", "input": {"command": "build"}}]}})
     s._doc_watch_tool_result({"message": {"content": [
         {"type": "tool_result", "tool_use_id": "b3", "content": "v2.pptx"}]}})
     assert s._doc_watch_inst.wait_idle() and rec.paths == [deck, fresh]

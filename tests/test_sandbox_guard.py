@@ -96,3 +96,40 @@ def test_a_dir_inside_the_sandbox_goes_through_to_the_real_function(tmp_path):
         f.write(b"crt")
     assert res_boot.applocal_crt("libreoffice", str(root)) == ["msvcp140.dll"]
     assert os.path.isfile(str(prog / "msvcp140.dll"))
+
+
+# =====================================================================
+# 三、探测缓存那道守卫（同一个闸门里多包的 _write_state / _pop_state）
+# =====================================================================
+
+def test_guard_state_fails_before_writing_outside_the_sandbox(tmp_path):
+    g = _guard()
+    calls, failed = [], []
+    where = [str(tmp_path / "tool" / "offline_runtime" / ".fcpk.json")]
+    guarded = g.guard_state(lambda d=None: calls.append(d), lambda: [str(tmp_path / "sand")],
+                           failed.append, lambda: where[0])
+    guarded({"last_probe": {}})                    # 在外：判失败，真函数一次都没被调到
+    assert len(failed) == 1 and "没有隔离落点" in failed[0] and calls == []
+    where[0] = str(tmp_path / "sand" / "offline_runtime" / ".fcpk.json")   # 在内：放行
+    guarded({"res_ignore": ["x"]})
+    assert len(failed) == 1 and calls == [{"res_ignore": ["x"]}]
+
+
+def test_the_state_guard_is_installed_around_the_real_functions():
+    assert res_boot._write_state.__name__ == "guarded"
+    assert res_boot._pop_state.__name__ == "guarded"
+
+
+def test_a_probe_cache_write_aimed_at_the_real_tool_dir_fails(tmp_path, monkeypatch):
+    """对着真实的落点、真实的允许根、真实的 fail 判一次：源码形态下 app_dir() 就是项目根，
+    它不在允许落盘的根里——判失败。真函数换成记录器：这条用例自己绝不写探测缓存（守卫
+    要是失效，被判失败的是它，而不是用户的 .fcpk.json）。"""
+    calls = []
+    guarded = _guard().guard_state(lambda d: calls.append(d), _cf.allowed_temp_roots,
+                                  pytest.fail, res_boot._state_file)
+    monkeypatch.setattr(res_boot, "app_dir", lambda: ROOT)          # 真实的工具根
+    with pytest.raises(pytest.fail.Exception) as e:
+        guarded({"never": "written"})
+    assert "没有隔离落点" in str(e.value) and calls == []
+    monkeypatch.setattr(res_boot, "app_dir", lambda: str(tmp_path))  # 指进沙箱：放行
+    assert guarded({"res_ignore": ["x"]}) is None and calls == [{"res_ignore": ["x"]}]

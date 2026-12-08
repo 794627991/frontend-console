@@ -1,0 +1,42 @@
+
+=== linux ===
+  .cmd 总数: 3246
+    包内相对                         2300
+        e.g. arch/arm64/hikdrvlib/hik_early_fdt_parse.c
+        e.g. arch/arm64/hikdrvlib/hik_gpio_fast_operation.c
+    解析失败                         945
+    绝对路径                         1
+        e.g. /data1/gaoyi13/work/linux/g10/g10_trunk/kernel/kernel_sdk/lib/vdso/gettimeofday.c
+
+=== uboot ===
+  .cmd 总数: 475
+    包内相对                         358
+        e.g. arch/arm/cpu/armv8/cache.S
+        e.g. arch/arm/cpu/armv8/cache_v8.c
+    解析失败                         117
+
+=== hal_bsp-head ===
+  .cmd 总数: 1
+    解析失败                         1
+
+=== busybox-1.36.1 ===
+  .cmd 总数: 407
+    包内相对                         348
+        e.g. applets/applets.c
+        e.g. applets/applet_tables.c
+    解析失败                         59
+
+=== optee-head ===
+  .cmd 总数: 911
+    包内相对                         860
+        e.g. core/drivers/../../bsp/mmz/drivers/src/smmz_common/drv_mmz_init.c
+        e.g. core/drivers/../../bsp/mmz/drivers/src/smmz_common/mmz_dispatch.c
+    绝对路径                         49
+        e.g. /data1/gaoyi13/work/linux/g10/g10_trunk/sbuilder/board/ecbb_d2/external-recipes/../tools/musl/musl-1.2.3/src/m
+        e.g. /data1/gaoyi13/work/linux/g10/g10_trunk/sbuilder/board/ecbb_d2/external-recipes/../tools/musl/musl-1.2.3/src/m
+    解析失败                         2
+
+=== boot-atf-head ===
+  .cmd 总数: 0
+
+=== hikudev-head ===

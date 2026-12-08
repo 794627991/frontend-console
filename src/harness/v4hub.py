@@ -633,9 +633,16 @@ def _hydrate_main(feed, s):
                                         or _tx.startswith("[限流")):
                     continue
                 feed._row_id += 1
+                # 系统提示行带上子类型（与 v4feed 的 live 侧同口径）：前端只画
+                # task-notification（用户拍板 a39，后台代理完成通知有摘要信息量），别的
+                # 注入提示不画。不带的话刷新之后任务通知行会消失
+                _extra = {}
+                if role == "sysnote":
+                    _extra["skind"] = ("task-notification"
+                                       if l.get("kind") == "task-notification" else "")
                 feed.snap["rows"].append(F.P.mk_row(
                     feed._row_id, "", "marker", ts, 0, mkind=role,
-                    text=_tx))
+                    text=_tx, **_extra))
                 feed.snap["total"] += 1
             elif role == "peer":
                 feed._row_id += 1

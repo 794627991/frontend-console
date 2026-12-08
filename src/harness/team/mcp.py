@@ -43,9 +43,11 @@ _TASK_FIELDS = {
 }
 
 _LEAD_TOOLS = [
+    # 审核任务的时机与说明要求照设计 4.1（与负责人引导词里的「审核约定」同口径）
     _t("team_task_create",
-       "在共享任务板上建一个任务（待认领、无负责人）。会产生代码改动的任务，做完后要有一条"
-       "审核任务（archetype 填 reviewer，blocked_by 指向它），审核通过前不要向用户交付。",
+       "在共享任务板上建一个任务（待认领、无负责人）。会产生代码改动的任务，建它的同时再建一条"
+       "审核任务（archetype 填 reviewer，blocked_by 填那个任务，description 写明审什么、"
+       "按什么标准、PASS / FAIL 各怎么判），审核通过前不要向用户交付。",
        dict(_TASK_FIELDS, archetype={"type": "string", "enum": ["reviewer", "designer",
                                                                 "explorer", "worker"]}),
        ("subject", "description")),
@@ -84,8 +86,9 @@ _LEAD_TOOLS = [
         "brief": _OPT_STR,
         "task_ids": {"type": "array", "items": _REQ, "description": "一并指派给它的任务 id"},
         "name": {"type": "string", "description": "成员名，不给就按原型自动起"},
-        "model": {"type": "string", "description": "成员用的模型，不给就跟负责人的一样"},
-        "conn": {"type": "string", "description": "model 属于哪个方案，不给就按模型名找"}},
+        "model": {"type": "string",
+                  "description": "成员用的模型，不给就跟负责人的一样；只能是你当前这个方案模型表里的"
+                                 "（成员一律用负责人的方案，要换方案得由用户在你的模型菜单里切）"}},
        ("archetype", "brief")),
     _t("team_send",
        "给一个成员续话（它保留着上下文）：让它复审、追加指示、回答它的提问。"

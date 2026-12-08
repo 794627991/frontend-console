@@ -13,9 +13,11 @@
   · _is_machine_note：只认团队通知这一种前缀（审计续发随审计退役，不再产生）
   · 团队开关与成员身份随 to_meta 落、由 lifecycle._get_or_create 恢复
 """
+import json
 import os
 import sys
 import time
+import types
 
 import pytest
 
@@ -25,6 +27,7 @@ sys.path.insert(0, ROOT)
 from src.harness import bridges as B                     # noqa: E402
 from src.harness import lifecycle as LC                  # noqa: E402
 from src.harness import session as S                     # noqa: E402
+from src.harness import transcript as TR                 # noqa: E402
 from src.harness.team import archetypes as A             # noqa: E402
 from src.harness.team import mcp as M                    # noqa: E402
 
@@ -120,6 +123,12 @@ def test_member_rules_tell_the_member_how_to_work_through_the_board():
     lead = B.team_lead_bridge_text()
     for must in ("team_wait", "team_spawn", "team_send", "审核约定", "共享文件"):
         assert must in lead, must
+    # 审核约定照设计 4.1：建任务的同时建审核任务（不是做完后建）、说明里写明审什么与
+    # PASS / FAIL、原任务完成后要有人去审
+    for must in ("建它的同时就建一条审核任务", "blocked_by 填那个任务", "审什么、按什么标准",
+                 "PASS / FAIL 各怎么判", "派审核者去审"):
+        assert must in lead, must
+    assert "做完后建" not in lead
 
 
 # ---------------------------------------------------------------- 档案
@@ -133,6 +142,11 @@ def test_to_meta_carries_the_team_fields(mem):
     off = _mk("team-off", team=False)
     off.sync_meta()
     assert mem["team-off"]["team"] is False and mem["team-off"]["team_root"] is None
+    assert mem["team-off"]["team_locked"] is False and mem["team-s1"]["team_locked"] is False
+    locked = _mk("locked-1", team=True, team_locked=True)
+    locked.sync_meta()
+    assert mem["locked-1"]["team"] is False and mem["locked-1"]["team_locked"] is True, \
+        "开关不可改的会话一律算关；标记随档案落盘"
 
 
 def test_get_or_create_restores_the_team_fields(mem, monkeypatch):
@@ -144,16 +158,21 @@ def test_get_or_create_restores_the_team_fields(mem, monkeypatch):
     mem["mem-1"] = {"sid": "mem-1", "cwd": ROOT, "team": True, "team_root": "root-1",
                     "team_name": "worker#2", "team_archetype": "worker"}
     mem["off-1"] = {"sid": "off-1", "cwd": ROOT, "team": False}
+    mem["locked-1"] = {"sid": "locked-1", "cwd": ROOT, "team": True, "team_locked": True}
     try:
-        lead, member, off = (LC._get_or_create(x) for x in ("root-1", "mem-1", "off-1"))
+        lead, member, off, locked = (LC._get_or_create(x) for x in
+                                     ("root-1", "mem-1", "off-1", "locked-1"))
         assert (member.team_root, member.team_name, member.team_archetype) == (
             "root-1", "worker#2", "worker") and member.team is True
         assert member._team_role() == "member"
         assert lead.team is True and lead.team_root is None and lead._team_role() == "lead"
-        assert off.team is False and off._team_role() is None
+        assert off.team is False and off._team_role() is None and off.team_locked is False
+        assert locked.team_locked is True and locked.team is False, \
+            "档案里开着团队但上了锁：重建出来的对象算关"
+        assert locked._team_role() is None
     finally:
         with LC._sessions_lock:
-            for x in ("root-1", "mem-1", "off-1"):
+            for x in ("root-1", "mem-1", "off-1", "locked-1"):
                 LC._sessions.pop(x, None)
 
 
@@ -166,9 +185,53 @@ def test_old_meta_without_team_fields_is_a_lead_with_the_team_on(mem, monkeypatc
     try:
         s = LC._get_or_create("old-1")
         assert s.team is True and s.team_root is None and s._team_role() == "lead"
+        assert s.team_locked is False
     finally:
         with LC._sessions_lock:
             LC._sessions.pop("old-1", None)
+
+
+def test_bot_sessions_cannot_turn_the_team_on(mem, monkeypatch, tmp_path):
+    """机器人会话（lanzi/bot.py 建档 team=False）开关也打不开：建档时带 team_locked；
+    升级前建的（档案里没有这一项）被机器人认回时补上并落档。不起进程、不落盘：
+    start / revive 换成只改内存的替身，保存会话号的那个入口换成空操作。"""
+    from src.lanzi import bot as BOT
+    monkeypatch.setattr(LC, "_meta", mem)
+    monkeypatch.setattr(LC, "_meta_load", lambda: None)
+    monkeypatch.setattr(HarnessSession, "_bg_monitor_ensure", lambda self: None)
+    monkeypatch.setattr(HarnessSession, "start", lambda self: None)
+
+    def _revive(self, fresh=False):
+        self.alive = True
+        return True
+
+    monkeypatch.setattr(HarnessSession, "revive_if_dead", _revive)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))        # 建档的 cwd 经 expanduser：指进沙箱
+    me = types.SimpleNamespace(_sid=None, _save_sid=lambda: None)
+    made = []
+    try:
+        s = BOT.HikLinkBotController._session(me)
+        made.append(s)
+        assert (s.team, s.team_locked, s._team_role()) == (False, True, None), \
+            "机器人会话不开团队，也开不了"
+        assert (mem[s.sid]["team"], mem[s.sid]["team_locked"]) == (False, True)
+        plain = _mk("plain-bot-contrast")                   # 对照：普通会话默认开着、没上锁
+        assert (plain.team, plain.team_locked, plain._team_role()) == (True, False, "lead")
+        # 升级前的档案：没有 team_locked、还开着团队——被机器人认回时补锁并落档
+        with LC._sessions_lock:
+            LC._sessions.pop(s.sid, None)
+        mem[s.sid].pop("team_locked")
+        mem[s.sid]["team"] = True
+        me._sid = s.sid
+        again = BOT.HikLinkBotController._session(me)
+        made.append(again)
+        assert again.sid == s.sid, "认回的是原来那个会话，不新建"
+        assert (again.team, again.team_locked) == (False, True)
+        assert (mem[again.sid]["team"], mem[again.sid]["team_locked"]) == (False, True)
+    finally:
+        with LC._sessions_lock:
+            for x in made:
+                LC._sessions.pop(x.sid, None)
 
 
 # ---------------------------------------------------------------- 当前在干什么
@@ -270,6 +333,192 @@ def test_tool_track_caps_the_table_when_results_never_come():
 def test_is_machine_note(text, want):
     assert S._is_machine_note(text) is want
     assert S.TEAM_NOTE_PREFIX == "[团队] " and B.TEAM_NOTE_PREFIX == "[团队] "
+
+
+# ---------------------------------------------------------------- 回放侧同一口径
+
+@pytest.mark.parametrize("text", [
+    "[团队] worker#1 完成了任务 task-3",
+    "  \n [团队] 前面有空白",
+])
+def test_replay_treats_a_team_note_as_a_machine_line(text):
+    """live 侧不画气泡、并回原回合（上面 _is_machine_note 的那批）；回放侧按同一批
+    文本判成 sysnote——不认的话会话冷开后每条通知变成一句「用户说的」，还各开一个
+    新回合。"""
+    row = TR._sysnote_of(text, "2026-12-08T10:00:00Z")
+    assert (row["role"], row["kind"], row["ts"]) == ("sysnote", "team-note", "2026-12-08T10:00:00Z")
+    assert row["text"] == text.strip()
+
+
+@pytest.mark.parametrize("text", [
+    "[团队]",                      # 没有那个空格
+    "用户说：[团队] 这不是前缀",
+    "[系统] 别的方括号前缀",
+    "把登录接口补上",
+    "", None,
+])
+def test_replay_keeps_other_user_text_as_user_lines(text):
+    """对照：与 _is_machine_note 同一批反例——不是团队通知的用户消息在回放侧照常
+    是用户行。"""
+    assert TR._sysnote_of(text, "ts") is None
+
+
+def test_replayed_transcript_keeps_team_notes_out_of_the_user_bubbles(tmp_path, monkeypatch):
+    """端到端：负责人空闲时成员的两次动态以机器消息进了转写。读回的行里它们是
+    sysnote，用户行只有用户真说的那两条——回合不会被通知拆开。"""
+    s = _mk(session_id="replay-sess-1")
+    home = tmp_path / "home"
+    proj = home / ".claude" / "projects" / "p"
+    proj.mkdir(parents=True)
+    for k in ("HOME", "HOMEPATH", "HOMEDRIVE"):       # expanduser 找转写的根：指进沙箱
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+    def user(i, text, **kw):
+        return dict({"type": "user", "uuid": "u%d" % i, "timestamp": "2026-12-08T10:0%d:00Z" % i,
+                     "message": {"content": text}}, **kw)
+
+    def asst(i, text):
+        return {"type": "assistant", "uuid": "a%d" % i, "timestamp": "2026-12-08T10:0%d:05Z" % i,
+                "message": {"content": [{"type": "text", "text": text}]}}
+
+    note = S.TEAM_NOTE_PREFIX
+    rows = (user(0, "把登录接口补上"), asst(1, "我派两个成员去做。"),
+            user(2, note + "worker#1 完成了任务 task-1", promptSource="sdk"),
+            asst(3, "worker#1 做完了，等审核。"),
+            user(4, note + "reviewer#1 审核任务 task-2：FAIL", promptSource="sdk"),
+            asst(5, "审核没过，让它改。"),
+            user(6, "辛苦了"), asst(7, "好。"))
+    # CLI 的 jsonl 是紧凑格式：解析器按 '"type":"user"' 子串粗筛，带空格的 JSON 会被整行滤掉
+    with open(str(proj / (s.session_id + ".jsonl")), "w", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    lines = TR.transcript_for(s)
+    assert lines is not None, "对照：转写要真的被读到，否则下面的断言是空的"
+    assert len(lines) == len(rows), "每一行都要进回放——读成空的话下面的断言什么都没验"
+    assert [(ln["role"], ln.get("kind")) for ln in lines] == [
+        ("user", None), ("assistant", None),
+        ("sysnote", "team-note"), ("assistant", None),
+        ("sysnote", "team-note"), ("assistant", None),
+        ("user", None), ("assistant", None)]
+    assert [ln["text"] for ln in lines if ln["role"] == "user"] == ["把登录接口补上", "辛苦了"]
+
+
+def test_notice_log_read_skips_lines_that_are_json_but_not_objects(tmp_path, monkeypatch):
+    """警示卡回放：文件中间有一行 null / 数字时只跳过那一行，后面的卡照常读出
+    （原来这一行上的异常被外层吞掉，它之后的卡全没了，还不报错）。"""
+    import src.app_state as st
+    monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
+    rows = [{"sid": "s1", "text": "第一张", "ts": "2026-12-08T10:00:00Z"},
+            None,
+            {"sid": "s1", "text": "第二张", "ts": "2026-12-08T10:01:00Z"},
+            123,
+            {"sid": "s2", "text": "别的会话的", "ts": "2026-12-08T10:02:00Z"},
+            {"sid": "s1", "text": "", "ts": ""}]
+    with open(str(tmp_path / "harness_audit_log.jsonl"), "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        f.write("不是 JSON\n")
+    got = TR._notice_log_read("s1")
+    assert [x["role"] for x in got] == ["audit", "audit"] and \
+        [x["text"] for x in got] == ["第一张", "第二张"], "坏行之后的卡也要读出来"
+    assert [x["text"] for x in TR._notice_log_read("s2")] == ["别的会话的"]
+
+
+def test_trace_read_skips_lines_that_are_json_but_not_objects(tmp_path, monkeypatch):
+    """中断 / 退出痕迹的回放：同上。这个读取函数与警示卡那个同构（审计只点了那一个）——
+    文件中间有一行 null / 数字时只跳过那一行，后面的痕迹照常读出。"""
+    import src.app_state as st
+    monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
+    rows = [{"sid": "s1", "kind": "interrupted", "text": "已中断回复", "ts": "t1"},
+            None,
+            123,
+            {"sid": "s1", "kind": "exit", "text": "已退出", "ts": "t2"},
+            {"sid": "s2", "kind": "exit", "text": "别的会话的", "ts": "t3"},
+            {"sid": "s1", "kind": "raw", "text": "不是痕迹", "ts": "t4"}]
+    with open(str(tmp_path / "harness_trace.jsonl"), "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        f.write("不是 JSON\n")
+    assert TR._trace_read("s1") == [{"kind": "interrupted", "text": "已中断回复", "ts": "t1"},
+                                    {"kind": "exit", "text": "已退出", "ts": "t2"}], \
+        "坏行之后的痕迹也要读出来"
+    assert TR._trace_read("s2") == [{"kind": "exit", "text": "别的会话的", "ts": "t3"}]
+
+
+def _replay(tmp_path, monkeypatch, session_id, rows):
+    """把 rows 写成一份转写（CLI 的 jsonl 是紧凑格式：解析器按子串粗筛，带空格的 JSON
+    会被整行滤掉），再经 transcript_for 读回。expanduser 找转写的根：指进沙箱。"""
+    s = _mk(session_id=session_id)
+    home = tmp_path / "home"
+    proj = home / ".claude" / "projects" / "p"
+    proj.mkdir(parents=True)
+    for k in ("HOME", "HOMEPATH", "HOMEDRIVE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    with open(str(proj / (session_id + ".jsonl")), "w", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    lines = TR.transcript_for(s)
+    assert lines is not None and len(lines) >= 1, "对照：转写要真的被读到，否则断言是空的"
+    return s, lines
+
+
+def test_replayed_team_notes_stay_team_notes_even_when_marked_as_meta(tmp_path, monkeypatch):
+    """CLI 要是把 stdin 注入的行标了 isMeta（本机实测没有，但回放口径不该依赖这一点）：
+    团队通知仍是 team-note，不被「已注入机器上下文」那个分支先接走；真正的机器上下文
+    行（skill 文档）照旧是 skill-doc。正文是字符串与文本块数组两种形态都验。"""
+    note = S.TEAM_NOTE_PREFIX
+    ts = "2026-12-08T10:00:0%d:00Z"
+
+    def user(i, content, **kw):
+        return dict({"type": "user", "uuid": "u%d" % i, "timestamp": ts % i,
+                     "message": {"content": content}}, **kw)
+
+    _s, lines = _replay(tmp_path, monkeypatch, "replay-sess-2", (
+        user(0, "把登录接口补上"),
+        user(1, note + "worker#1 完成了任务 task-1", isMeta=True, promptSource="sdk"),
+        user(2, "已加载技能文档：随便一段", isMeta=True),            # 对照：真的机器上下文
+        user(3, [{"type": "text", "text": note + "reviewer#1 审核任务 task-2：FAIL"}],
+             isMeta=True, promptSource="sdk"),
+        user(4, [{"type": "text", "text": "已加载技能文档：数组形态"}], isMeta=True),
+        {"type": "assistant", "uuid": "a5", "timestamp": ts % 5,
+         "message": {"content": [{"type": "text", "text": "收到。"}]}}))
+    assert [(ln["role"], ln.get("kind")) for ln in lines] == [
+        ("user", None), ("sysnote", "team-note"), ("sysnote", "skill-doc"),
+        ("sysnote", "team-note"), ("sysnote", "skill-doc"), ("assistant", None)]
+    assert [ln["text"] for ln in lines if ln.get("kind") == "team-note"] == [
+        note + "worker#1 完成了任务 task-1", note + "reviewer#1 审核任务 task-2：FAIL"]
+
+
+def test_replay_projection_gives_system_notes_their_subtype(tmp_path, monkeypatch):
+    """v4 投影冷建（刷新 / 重开会话）把回放行落成 marker：系统提示行要带子类型——
+    前端只画 task-notification（用户拍板 a39，实时侧就带着），别的注入提示不画。
+    不带的话刷新之后任务通知行会消失。团队通知在实时侧就不画，回放侧同样不画。"""
+    from src.harness import v4hub as VH
+    from src.harness.v4feed import V4Feed
+    note = S.TEAM_NOTE_PREFIX
+
+    def user(i, content, **kw):
+        return dict({"type": "user", "uuid": "u%d" % i, "timestamp": "2026-12-08T10:00:0%d:00Z" % i,
+                     "message": {"content": content}}, **kw)
+
+    tn = "<task-notification><summary>子代理 A 完成</summary><result>好了</result></task-notification>"
+    s, lines = _replay(tmp_path, monkeypatch, "replay-sess-3", (
+        user(0, "把登录接口补上"),
+        user(1, tn),
+        user(2, "<system-reminder>别用 bash</system-reminder>"),
+        user(3, note + "worker#1 完成了任务 task-1", promptSource="sdk"),
+        {"type": "assistant", "uuid": "a4", "timestamp": "2026-12-08T10:00:04:00Z",
+         "message": {"content": [{"type": "text", "text": "收到。"}]}}))
+    assert [ln.get("kind") for ln in lines if ln["role"] == "sysnote"] == [
+        "task-notification", "system-reminder", "team-note"], "前提：三条都是系统提示行"
+    feed = V4Feed(epoch="E1", wseq_base=0)
+    VH._hydrate_main(feed, s)
+    proj = feed.snap["rows"]
+    assert [(r["mkind"], r.get("skind")) for r in proj if r["kind"] == "marker"] == [
+        ("sysnote", "task-notification"), ("sysnote", ""), ("sysnote", "")]
+    assert len([r for r in proj if r["kind"] == "turn_header"]) == 1, "系统提示行都不新开回合"
 
 
 def test_merge_note_dedups_lines_and_keeps_the_order_of_arrival():

@@ -64,6 +64,32 @@ def sweep_launch_files():
     return n
 
 
+def _profile_for_conn(conn, cached=True):
+    """一个会话该用哪一家方案。conn 是会话选的方案名：没选过（空）或选的正是默认那一家
+    = 默认方案，它的 env 以全局 settings.json 现值为准（用户手改过 settings 还没存方案时，
+    默认方案的会话跟着现值走——与旧行为一致）；别的方案用自己的快照。找不到返回 None
+    （conn 指着一个已被删除的方案）。cached 只给界面轮询用；起进程前现读。
+    只认 conn、不要会话对象：子代理模型面板问一个不在内存的会话时，按档案里记的 conn
+    算（routes.harness_subagent_model_info），不必把档案加载成会话对象。"""
+    from . import launch_cfg as _lc
+    name = conn or ""
+    if name and not _lc.is_default_conn(name, cached):
+        return _lc.find_profile(name, cached)
+    prof = _lc.find_profile(_lc.active_name(cached), cached)
+    if prof is None:
+        return prof
+    live = _read_live_env()
+    if live:
+        prof = dict(prof, settings=dict(prof.get("settings") or {}, env=live))
+    # 默认方案的通用子代理模型在全局 config（子代理模型面板写的就是那里）——以现值为准，
+    # 不用方案快照里那份（它只在面板保存 / 存方案时才同步）
+    try:
+        prof = dict(prof, harness_roles={"subagent_model": _lc.global_subagent_model()})
+    except Exception:
+        pass
+    return prof
+
+
 # ---- from claude_harness.py:1036 (HarnessSession) ----
 
 
@@ -79,7 +105,8 @@ class HarnessSession:
 
     def __init__(self, sid, cwd=None, model=None, session_id=None, title="", name=None,
                  permission=None, think=None, lineage=None, conn=None,
-                 team=None, team_root=None, team_name=None, team_archetype=None):
+                 team=None, team_root=None, team_name=None, team_archetype=None,
+                 team_locked=False):
         self.sid = sid
         self.port_id = "harness:" + sid[:8]
         self.cwd = cwd or os.path.expanduser("~")
@@ -229,6 +256,11 @@ class HarnessSession:
         self.team_root = (str(team_root).strip() or None) if team_root else None
         self.team_name = str(team_name or "").strip() or None
         self.team_archetype = str(team_archetype or "").strip() or None
+        # team_locked：这个会话的团队开关不可改。谁建的会话谁定（如机器人会话——远程
+        # 没人看着，成员的产出没人核对）；锁着的一律算关，开关接口拒绝、界面不画开关
+        self.team_locked = bool(team_locked)
+        if self.team_locked:
+            self.team = False
         if self.team_root:
             self.team = True
         # 会话级「还没返回的工具调用」：tool_use_id → {name, brief, at}。任务管理
@@ -280,6 +312,7 @@ class HarnessSession:
                 # Agent Teams：团队开关与成员身份随档案落盘——成员会话被闲置回收、
                 # worker 重启后重建对象，靠这几项认回它是谁
                 "team": bool(getattr(self, "team", True)),
+                "team_locked": bool(getattr(self, "team_locked", False)),
                 "team_root": getattr(self, "team_root", None) or None,
                 "team_name": getattr(self, "team_name", None) or None,
                 "team_archetype": getattr(self, "team_archetype", None) or None,
@@ -299,28 +332,9 @@ class HarnessSession:
     # ---- 多方案并存：这个进程该用哪一家（配置在 launch_cfg，这里只管取与落文件）----
 
     def _session_profile(self, cached=True):
-        """会话所属方案。没选过方案（conn 空）或选的正是默认那一家 = 默认方案，它的
-        env 以全局 settings.json 现值为准（用户手改过 settings 还没存方案时，默认方案
-        的会话跟着现值走——与旧行为一致）；别的方案用自己的快照。找不到返回 None
-        （conn 指着一个已被删除的方案）。
-        cached 只给界面轮询用（窗口账本每几秒读一次）；起进程前现读。"""
-        from . import launch_cfg as _lc
-        name = self.conn or ""
-        if name and not _lc.is_default_conn(name, cached):
-            return _lc.find_profile(name, cached)
-        prof = _lc.find_profile(_lc.active_name(cached), cached)
-        if prof is None:
-            return prof
-        live = _read_live_env()
-        if live:
-            prof = dict(prof, settings=dict(prof.get("settings") or {}, env=live))
-        # 默认方案的通用子代理模型在全局 config（子代理模型面板写的就是那里）——以现值为准，
-        # 不用方案快照里那份（它只在面板保存 / 存方案时才同步）
-        try:
-            prof = dict(prof, harness_roles={"subagent_model": _lc.global_subagent_model()})
-        except Exception:
-            pass
-        return prof
+        """会话所属方案（算法见 _profile_for_conn）。cached 只给界面轮询用（窗口账本
+        每几秒读一次）；起进程前现读。"""
+        return _profile_for_conn(self.conn, cached)
 
     # ---- Agent Teams：本会话在团队里是谁 ----
 

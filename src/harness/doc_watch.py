@@ -28,6 +28,20 @@ stream-json），文档一落盘就由这里发现并打开。AI 主动调 open_
    看回合候选，再按回合起点扫一次目录（产物在二级目录、任何文本里都没给路径的，
    只有这一步能发现）。
 
+**只读的调用不算产出**（2026-12-08 用户报的 bug：另一个会话刚改过的文档，被这个会话里
+一条 `ls` / `grep` 的输出开到了当前面板上）。能**确定**这次调用只读的——Read / Grep / Glob
+这类只读工具；Bash 里整条命令都是 ls / cat / grep / find / git log 这类纯读命令（按白名单
+判，带重定向、命令替换、拿不准的一律不算）——它的输入与输出里出现的路径只记作「本回合
+读到过」：不当产出候选、不进回合候选、不触发目录扫描；它的返回只做一件事——把本回合
+写类调用点过名的路径按回合起点再核实一次（后台任务的产物，第 2 级）。目录扫描与最终
+回复点名这两级都跳过「本回合读到过、本会话的写类文本里从没点过名、而且这一版落盘在本
+回合第一次写盘**之前**」的路径（在那之后落盘的分不清是谁的，照旧——脚本生成了文档而输出
+里没打印路径、AI 随后 find 看到它并在回复里点名的，就是本会话的产物）；这一回合没有写盘
+的调用（在飞的也算有）时，回合结束不扫目录。判不准的调用一律照旧（宁可多开，不漏开）。
+残余：别的会话在本会话这一回合**开始写盘之后**才改的文档，本会话又恰好在回复里点了它的
+名、或它在会话目录的一级子目录里被回合结束的扫描扫到——分不清是谁落的盘，照旧会开。
+要根治得另做「文档归属记录」。
+
 **会话目录就是用户主目录时不扫目录**（新建会话不选项目时就是这样）——那等于盯着
 桌面 / 文档 / 下载，用户自己存的文件会被当成 AI 的产物打开。Office 锁文件、隐藏
 文件、构建输出目录（dist 等）也不算。
@@ -104,6 +118,255 @@ EDIT_TOOLS = frozenset(("Write", "Edit", "MultiEdit", "NotebookEdit"))
 
 Cand = collections.namedtuple("Cand", "raw bases")     # bases：相对路径的额外解析基准（脚本所在目录）
 
+# ---- 只读的调用（文件头「只读的调用不算产出」）----
+# 这些工具只读不写：输入与输出里出现的路径一律只是「读到过」
+READ_ONLY_TOOLS = frozenset(("Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch",
+                             "WebFetch", "TodoRead", "AskUserQuestion"))
+# Bash 的命令整条都是这些时才算只读：它们只把结果打到标准输出、没有写文件的选项（带选项
+# 会写 / 会执行别的命令的几个另判，见 _read_only_simple）。**拿不准的不列**：python / node /
+# awk / tee / xargs 都算写盘，行为与从前一样。`cd` / `echo` / `sleep` 在列是因为 AI 常拿它们
+# 与读命令连写。sed 的 `w` 命令（往文件里写）这里不判：真用它写了文档，漏开的正是那份文档
+READ_ONLY_CMDS = frozenset((
+    "ls", "dir", "cat", "tac", "head", "tail", "wc", "nl", "grep", "egrep", "fgrep", "findstr",
+    "rg", "find", "stat", "file", "diff", "cmp", "comm", "pwd", "which", "where", "whereis",
+    "type", "tree", "du", "df", "basename", "dirname", "realpath", "readlink", "echo", "printf",
+    "true", "false", "test", "[", "date", "whoami", "hostname", "uname", "id", "sort", "uniq",
+    "cut", "tr", "fold", "fmt", "rev", "paste", "join", "expand", "unexpand", "column", "od",
+    "xxd", "hexdump", "strings", "md5sum", "sha1sum", "sha256sum", "cksum", "printenv", "seq",
+    "sleep", "cd", "jq", "ps", "tasklist", "netstat", "ipconfig", "systeminfo", "git", "sed",
+))
+GIT_READ_ONLY = frozenset(("status", "log", "diff", "show", "blame", "rev-parse", "ls-files",
+                           "ls-tree", "cat-file", "describe", "grep", "shortlog"))
+# 带 `-o` / `--output` 就把结果写进文件的
+_OUTPUT_OPT_CMDS = frozenset(("sort", "tree"))
+# 这些选项会执行别的命令、或把结果写进文件：带着它就不算只读（按前缀认，`--pre-glob` 也挡）
+_RUN_OR_WRITE_OPTS = {
+    "rg": ("--pre", "--hostname-bin", "--pager"),
+    "sort": ("--compress-program",),
+    "git": ("--output",),          # git log / diff --output=<文件>
+    "file": ("--compile", "-C"),   # 把 magic 规则编译成文件
+}
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.I)
+_TIMEOUT_OPTS = frozenset(("--preserve-status", "--foreground", "-v", "--verbose", "-n",
+                           "--no-notify"))
+
+
+def is_read_only_call(name, texts):
+    """这次工具调用能不能确定是只读的（文件头「只读的调用不算产出」）。只认两种：只读的
+    工具；Bash 且整条命令都是纯读命令。texts 是 input 那个字典时只看它的 `command`
+    （`description` 是自然语言，掺进来判不了）；测试里直接给字符串或字符串列表也行。
+    拿不准、判不了 → False（照旧当写盘的看）。"""
+    if name in READ_ONLY_TOOLS:
+        return True
+    if name != "Bash":
+        return False
+    if isinstance(texts, dict):
+        cmd = texts.get("command")
+    elif isinstance(texts, str):
+        cmd = texts
+    else:
+        cmd = "\n".join(_strings(texts)[:3])
+    if not isinstance(cmd, str) or not cmd.strip():
+        return False
+    try:
+        parts = _split_shell(cmd)
+        return parts is not None and all(_read_only_simple(p) for p in parts)
+    except Exception:
+        return False
+
+
+def _split_shell(cmd):
+    """一条 shell 命令切成简单命令：引号外的 && || ; | & 与换行是边界，引号里的一切原样
+    留着。引号外的重定向到文件（`>` `>>` `<>`，`>&` 后面不是描述符的也算）、命令替换与
+    进程替换（`$(`、反引号、`<(`、`>(`）、没闭合的引号、拿不准的转义 → None：不能
+    确定只读。注释（引号外的 #）到行尾不要。"""
+    out, cur = [], []
+    i, n = 0, len(cmd)
+    quote = None                     # 当前在哪种引号里：' "
+    while i < n:
+        c = cmd[i]
+        if quote == "'":             # 单引号里全是字面，连反斜杠也是
+            if c == "'":
+                quote = None
+            cur.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            nxt = cmd[i + 1]
+            if nxt == "\n":          # 续行
+                i += 2
+                continue
+            if quote != '"' and nxt not in " \t'\"\\":
+                return None          # 引号外的 \c 是「c」：`-e\xec` 就是 -exec
+            cur.append(c)
+            cur.append(nxt)
+            i += 2
+            continue
+        if c == "`" or cmd.startswith("$(", i) or cmd.startswith("<(", i) or cmd.startswith(">(", i):
+            return None
+        if quote == '"':
+            if c == '"':
+                quote = None
+            cur.append(c)
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            cur.append(c)
+            i += 1
+            continue
+        two = cmd[i:i + 2]
+        if two in ("&&", "||", "|&", ";;", ";&", ";;&"):
+            out.append("".join(cur))
+            cur = []
+            i += 2
+            continue
+        if c in ";|&\n":
+            out.append("".join(cur))
+            cur = []
+            i += 1
+            continue
+        if c == "#" and (not cur or cur[-1] in " \t"):
+            j = cmd.find("\n", i)
+            if j < 0:
+                break
+            i = j                    # 换行留给下一轮当边界
+            continue
+        if c == "<" and two == "<>":  # 以读写方式打开：会建出空文件
+            return None
+        if c == ">":
+            if two != ">&":
+                return None          # 写文件（>> 与 &> 也在这支里）
+            j = i + 2
+            while j < n and cmd[j] in " \t":
+                j += 1
+            k = j
+            while k < n and cmd[k].isdigit():
+                k += 1
+            if k == j or (k < n and (cmd[k].isalnum() or cmd[k] in "_-./\\")):
+                return None          # `>&file` 也是写文件
+            cur.append(cmd[i:k])     # `2>&1`：描述符之间复制，不碰文件
+            i = k
+            continue
+        cur.append(c)
+        i += 1
+    if quote:
+        return None                  # 引号没闭合
+    out.append("".join(cur))
+    return out
+
+
+def _words(s):
+    """一条简单命令按空白切词（引号里的空白不算），引号原样留着。_split_shell 已经挡掉
+    了命令替换与没闭合的引号，这里只剩引号与转义；转义掉的引号 / 空格去掉反斜杠直接
+    进词（不再当引号看）。"""
+    out, cur, quote = [], [], None
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            cur.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            nxt = s[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            if quote == '"':         # 双引号里 \c 多半原样留着（Windows 路径里的反斜杠）
+                cur.append(c)
+            cur.append(nxt)
+            i += 2
+            continue
+        if quote == '"':
+            if c == '"':
+                quote = None
+            cur.append(c)
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            cur.append(c)
+            i += 1
+            continue
+        if c.isspace():
+            if cur:
+                out.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return out
+
+
+def _unquote(word):
+    """去掉外层引号；里面还夹着引号的词（`l"s"`、`"-exe"c`）拼出来是什么说不准 → None。"""
+    if len(word) >= 2 and word[0] == word[-1] and word[0] in "'\"":
+        word = word[1:-1]
+    return None if ("'" in word or '"' in word) else word
+
+
+def _read_only_simple(s):
+    """一条简单命令（_split_shell 切出来的，没有管道 / && / 重定向）是不是只读的。"""
+    words = _words(s)
+    i = 0
+    while i < len(words):            # 环境变量赋值前缀：`LANG=C grep …`
+        w = _unquote(words[i])
+        if w is None or not _ASSIGN.match(w):
+            break
+        i += 1
+    if i >= len(words):
+        return True                  # 只有赋值，什么也不执行
+    head = _unquote(words[i])
+    if head == "timeout":
+        i += 1
+        timed = False
+        while i < len(words):
+            w = _unquote(words[i])
+            if w in _TIMEOUT_OPTS:
+                i += 1
+                continue
+            if w is not None and not timed and _DURATION.fullmatch(w):
+                timed = True
+                i += 1
+                continue
+            break
+        if not timed:
+            return False             # 没给时长：后面的词是什么说不准
+    elif head in ("nohup", "command"):
+        i += 1
+    if i >= len(words):
+        return False
+    name = _unquote(words[i])
+    if name is None:
+        return False
+    low = name.lower()
+    if low.endswith(".exe"):
+        low = low[:-4]
+    if low not in READ_ONLY_CMDS:
+        return False
+    args = [_unquote(w) for w in words[i + 1:]]
+    if any(a is None for a in args):
+        return False
+    if any(a.startswith(o) for o in _RUN_OR_WRITE_OPTS.get(low, ()) for a in args):
+        return False                 # 先于下面各支：它们各有提前返回
+    if low == "git":                 # 第一个不是选项的词才是子命令；-C / -c 的参数会被当成它，落在名单外
+        return next((a in GIT_READ_ONLY for a in args if not a.startswith("-")), True)
+    if low == "find":
+        return not any(a.startswith(("-exec", "-ok", "-delete", "-fprint", "-fls")) for a in args)
+    if low in _OUTPUT_OPT_CMDS:
+        return not any(a == "-o" or a.startswith(("-o", "--output")) for a in args)
+    if low == "sed":                 # 就地改写是写盘：-i、-i.bak、合写的 -ni、--in-place
+        return not any(a.startswith("--in-place") or
+                       (a.startswith("-") and not a.startswith("--") and "i" in a[1:].split(".", 1)[0])
+                       for a in args)
+    return True
+
 
 @functools.lru_cache(maxsize=4)
 def _patterns(exts):
@@ -158,6 +421,14 @@ class DocWatch:
         self._turn_paths = collections.OrderedDict()
         self._turn_t0 = now()          # 本回合（两条用户消息之间）的起点
         self._turn_office = False      # 本回合已有交付物落盘：之后的次要类型不切走面板
+        # 在飞的只读调用（文件头「只读的调用不算产出」）：tool_use_id → 返回时认出它、不看它的输出
+        self._ro_ids = collections.OrderedDict()
+        self._seen_read = collections.OrderedDict()   # 本回合只在只读调用里见过的路径：小写键
+        self._mine = collections.OrderedDict()        # 本会话写类调用的输入 / 输出里见过的路径：小写键，跨回合
+        # 本回合第一次写盘调用的开始时刻（判不准的调用也算写盘；None：这一回合还没写过盘）。
+        # 「一份文档是不是本会话这一回合产出」看它：在这一刻之前就落盘的那一版不可能是——
+        # 之后落盘的分不清是谁的，照旧
+        self._first_write = None
         self._opened = {}              # 小写键 → 打开它时的修改时间
         self._retries = {}             # 小写键 → 已经替它重试过的那一版（修改时间）
         self._pending = collections.deque()    # 待打开的那一份 (原样路径, 修改时间)：只留最新的
@@ -184,11 +455,21 @@ class DocWatch:
         字符串列表、或 input 那个字典都行，嵌套的字符串值也收（MultiEdit 的正文在
         edits[].new_string 里，只看顶层会整段漏掉）；script_dir：写文件类工具的目标
         所在目录——输入里相对它的产物路径，这次调用的在飞候选与本回合候选都带着它。
-        id 为空的块（流式未完成）只记回合候选。"""
+        id 为空的块（流式未完成）只记回合候选。只读的调用（is_read_only_call）另走一路：
+        不登记在飞、不进回合候选，输入里的路径只记作「读到过」。"""
         if not self._enabled or self._stopping:
             return
         with self._lock:
             raws = self._extract(_strings(texts))
+            if is_read_only_call(name, texts):
+                if tool_use_id:
+                    self._ro_ids[tool_use_id] = None
+                    while len(self._ro_ids) > MAX_CALLS:
+                        self._ro_ids.popitem(last=False)
+                self._note_read(raws)
+                return
+            if self._first_write is None:
+                self._first_write = self._now()
             # 相对 file_path 按会话目录补全（不是本进程的工作目录——那是安装目录）；
             # 其余工具没有额外的解析基准
             bases = ((os.path.normpath(os.path.join(self._cwd, script_dir or "")),)
@@ -204,6 +485,7 @@ class DocWatch:
                     self._calls.popitem(last=False)
             if not raws:
                 return
+            self._note_mine(raws, bases)
             if bases is None and name != "Bash":
                 return
             for r in raws:
@@ -222,14 +504,24 @@ class DocWatch:
         文档落盘；一批里一个都没核实到，才对会话目录扫**一次**——原先每个块各扫一遍，
         并行调用的十个结果同时返回就是十次扫描、事件线程被占住十份预算。还没有，再看
         各块的文本候选与本回合候选里回合内落盘的（后台任务的产物）。没见过的调用
-        （监视中途启用、或事件里缺块）只有后两级。"""
+        （监视中途启用、或事件里缺块）只有后两级。只读调用的返回（凭 id 认）也走后两级
+        里的**后一级**：不看它的输出、不扫目录，只把回合候选按回合起点核实一次。扫出来
+        的与本会话没关系的文档由 _own 去掉。"""
         if not self._enabled or self._stopping or not items:
             return
         with self._lock:
             rest = []
             for tid, text in items:
                 cands = [Cand(r, None) for r in self._extract([text])]
+                if tid and tid in self._ro_ids:
+                    self._ro_ids.pop(tid, None)
+                    self._note_read([c.raw for c in cands])
+                    rest.append((None, []))
+                    continue
                 call = self._calls.pop(tid, None) if tid else None
+                if call is None and self._first_write is None:
+                    self._first_write = self._turn_t0    # 没见过的调用：说不准它什么时候开始的，按最早算
+                self._note_mine([c.raw for c in cands], None)
                 found = self._fresh(call["cands"] + cands, call["t0"]) if call else []
                 if found:
                     self._open_best(found)
@@ -238,7 +530,7 @@ class DocWatch:
             if not rest:
                 return
             since = min((c["t0"] for c, _k in rest if c), default=None)
-            found = self._scan(since) if since is not None else []
+            found = self._own(self._scan(since)) if since is not None else []
             if found:
                 self._open_best(found)
                 return
@@ -259,11 +551,15 @@ class DocWatch:
         排过别的文档时才做：最后排的就是它的**这一版**，面板里多半已是它，不动（用户
         自己切到别处去看时不该被拽回来；版本不同就不算——上一回合开过旧版，这一回合
         改了版却没被中途核实到的，要在这里补开）。没点名的：回合候选里回合内落盘
-        的，再看目录里回合内落盘的。"""
+        的，再看目录里回合内落盘的。点名的与扫出来的都先过 _own：本回合只在只读调用里
+        见过、本会话从没写过它的名字、而且这一版落在本回合第一次写盘之前的，不算（文件头
+        「只读的调用不算产出」）。这一回合没有写盘的调用（在飞的也算有）时，目录不扫——
+        里面新落的盘不是本会话的。"""
         if not self._enabled or self._stopping:
             return
         with self._lock:
-            named = self._fresh([Cand(r, None) for r in self._extract([text])], self._turn_t0)
+            named = self._own(self._fresh([Cand(r, None) for r in self._extract([text])],
+                                          self._turn_t0))
             if named:
                 deliver = [f for f in named if not self._is_minor(f[0])]
                 best = max(deliver or named, key=lambda f: (f[1], f[0]))
@@ -273,7 +569,49 @@ class DocWatch:
                     self._open_best([best], force=not deliver)
                 return
             cands = [Cand(p, None) for p in self._turn_paths.values()]
-            self._open_best(self._fresh(cands, self._turn_t0) or self._scan(self._turn_t0))
+            found = self._fresh(cands, self._turn_t0)
+            if not found and self._first_write is not None:
+                found = self._own(self._scan(self._turn_t0))
+            self._open_best(found)
+
+    def _note_read(self, raws):
+        """只读调用的输入 / 输出里出现的路径：记作「本回合读到过」（调用方持锁）。只记
+        键：用它的地方是把它从扫描与点名的结果里去掉，用不着原样路径。"""
+        for k in self._keys(raws, None):
+            self._seen_read[k] = None
+        self._trim(self._seen_read)
+
+    def _note_mine(self, raws, bases):
+        """写类调用的输入 / 输出里出现的路径：记作「本会话写过它的名字」（调用方持
+        锁）。跨回合留着（上限同回合候选，淘汰最旧的）——上一回合启动的后台任务这一
+        回合才落盘，它的路径只在这里；只读命令读到它时不能当成别人的文档。"""
+        for k in self._keys(raws, bases):
+            self._mine[k] = None
+        self._trim(self._mine)
+
+    def _keys(self, raws, bases):
+        return [os.path.normcase(p) for r in raws for p in self._resolve(r, bases)]
+
+    @staticmethod
+    def _trim(paths):
+        excess = len(paths) - MAX_TURN_PATHS
+        for k in list(paths)[:max(excess, 0)]:
+            del paths[k]
+
+    def _own(self, found):
+        """found（核实出来的 [(原样路径, 修改时间)]）里去掉「本回合只在只读调用里见过、本会话
+        的写类文本里从没点过名、而且这一版落盘在本回合第一次写盘**之前**」的：那是别的会话
+        或用户刚改的文档，被这里的一条 ls / grep 列了出来，不是本会话产出的（调用方持锁）。
+        第一次写盘之后落盘的不去掉——脚本生成了文档、输出里没打印路径，AI 随后 find /
+        git status 看到它、回复里点名它：那是本会话的产物，只是名字没在写类文本里出现过；
+        落盘时刻与本会话的写盘重叠，分不清是谁的，照旧。"""
+        if not self._seen_read:
+            return found
+        first = self._first_write
+        return [f for f in found
+                if os.path.normcase(f[0]) not in self._seen_read
+                or os.path.normcase(f[0]) in self._mine
+                or (first is not None and f[1] >= first - MTIME_EPS)]
 
     def _is_image(self, path):
         return os.path.splitext(path)[1].lstrip(".").lower() in self._images
@@ -290,6 +628,8 @@ class DocWatch:
             self._turn_paths = collections.OrderedDict()
             self._turn_t0 = self._now()
             self._turn_office = False
+            self._first_write = None
+            self._seen_read = collections.OrderedDict()
             self._opened = {}
             self._retries = {}
             self._cased = {}

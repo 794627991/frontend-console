@@ -122,6 +122,9 @@
   config 相关一律留着，绝不整个 rmtree**。
 
 ## 测试纪律
+- **不许随便跑全量**（用户令 2026-12-08）：小范围改动**改哪里测哪里**；只有架构变动、
+  多处文件修改才许跑全量。审计在最后跑一次全量——**一次审计只许一次**：先把该改的
+  都改完、定点测完，再跑那一次；跑完之后又改了代码的，按改动面补定点。
 - 测试文件自己不导入 `app_state`、却用 `python -c` 等方式起子进程时，子进程认不
   出测试身份、会碰真实的 `%APPDATA%`——文件顶部必须显式
   `os.environ["FC_TEST_CHILD"] = "1"`。
@@ -247,6 +250,10 @@
 - `js_graph.WINDOW_WRITE_NAMES` 不许写进 `tests/regression/` 下。
 
 ## 守卫与工具
+- **守卫、闸门、测试只针对源码**（用户令 2026-12-08）：代码与测试对 `docs/` 下的文档
+  **不做任何引用与断言**——目前可引用的只有发布目录 `docs/release-notes/`。文档不加
+  守卫：文档删了、改名了、挪动了，都不许让测试变红，更不许影响工具使用。代码要用的
+  规则文件放代码侧（如 `tools/architecture-policy.yaml`），不放 `docs/`。
 - **结构变了都要重跑**前端工具链（`node tools/js-tooling/run.mjs analyze` /
   `lint` / `test` / `regress` / `shell` / `guards`）与快照刷新脚本
   （`tools/js_dep_graph.py`、`js_script_manifest.py`、`js_collect_globals.py`、

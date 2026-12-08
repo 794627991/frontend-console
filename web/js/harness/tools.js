@@ -3,7 +3,7 @@
 import { ICO, ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { _hgScrollBottom } from './state.js';
-import { _HG, _H_DENIAL, _H_KIND_COLOR, _hCfg, _hToolIco, _hToolLabel } from './base.js';
+import { _HG, _H_DENIAL, _H_KIND_COLOR, _hCfg, _hToolIco, _hToolLabel, _hgAgentModelFor } from './base.js';
 import { drawerAppend, drawerCount, grpEnsure } from './groups.js';
 import { _toolInputBodyHtml } from './subblk.js';
 import { _hgFmtDur, isNearBottom } from './hist.js';
@@ -505,10 +505,19 @@ import { _hgAg } from './registry.js';
     // 让出的宽度归描述与过程摘要（.h-ag-live）。类名锚点全保（JS 查询锚不动，
     // 仅删无 JS 消费的 .h-ag-type 节点，CSS 规则组同步清理）
     // v3.5.145（全审F5）：title 类型名过 _AGENT_LABEL 中文短名（与旧 chip 口径一致）
-    row.title = (_AGENT_LABEL[ty] || ty) + (dsc ? ' · ' + dsc : '');
+    // 2026-12-08（用户实锤「没显示子代理名」）：描述为空时段头只剩角色短名，
+    // 看不出这个子代理用哪个模型——补「角色 · 模型」（模型取 agent_models 的
+    // 通用子代理模型 / 定义文件映射，_hgAgentModelPre 统一出口）；有任务描述时
+    // 描述本身就是最好的标识，不挤模型名。
+    let label = _AGENT_LABEL[ty] || ty;
+    if (!dsc) {
+      const mdl = _hgAgentModelFor(ty);
+      if (mdl) label += ' · ' + mdl;
+    }
+    row.title = label + (dsc ? ' · ' + dsc : '');
     row.innerHTML =
       `<button class="h-tool-head"><span class="h-tool-name">${_hToolIco('Task')}</span>` +
-      `<span class="h-tool-arg">${esc(dsc)}</span>` +
+      `<span class="h-tool-arg">${esc(dsc || label)}</span>` +
       `<span class="h-ag-live"></span>` +
       `<span class="h-tslots"></span></button>` +
       `<div class="h-tool-coll"></div>`;

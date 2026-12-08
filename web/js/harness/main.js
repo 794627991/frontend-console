@@ -33,7 +33,7 @@ import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _hgSubPctApply, _hgSubRegion, _sub,
   _subDynEnsure, _subDynOpen, _subIsPseudo, _subPanePctKey, _subReplay,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
 import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
-  handleSlashKey, newChat, renderList, send, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
+  handleSlashKey, newChat, renderList, send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
 import { closePop, handleMentionKey, openPop, renderAtts, renderOverlay,
   selectMention, updateMention, uploadFiles } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels, permChipLabel,
@@ -747,6 +747,9 @@ function buildClaudeHarnessTab(opts = {}) {
     // v3.5.51：只读模式无变更类操作（重发/编辑走输入态，RO 内拦截）
     if (rb && _HG.readonly) { showBanner('只读模式下不能重发', 2000, true); return; }
     if (rb) {
+      // Agent Teams：成员会话只听负责人的——重发是 send 与 dispatch 之外的第三个入口
+      //（忙时直接进排队账本），进来先拦（chatctl.sendRefusedByTeam）
+      if (sendRefusedByTeam()) return;
       const m = rb.closest('.h-msg.user');
       let atts = null;
       try { atts = JSON.parse(m?.dataset.ratts || 'null'); } catch(_) {}

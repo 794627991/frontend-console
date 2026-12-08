@@ -18,7 +18,7 @@ import { clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
-import { teamPaint } from './teampanel.js';
+import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
     // Agent Teams（2026-12-07）：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
@@ -113,12 +113,32 @@ import { teamPaint } from './teampanel.js';
     // 项目（v2.19）；localStorage 的 hg-last-cwd 不动，留给下次启动恢复。
     if (_HG.cwd) { _HG.cwd = null; projChipLabel(); }
   }
+  // 模型名和方案名的配对校准（用户实锤 2026-12-08「已经指定了模型却不让用」）：
+  // 模型 chip 的名字与 _HG.vendor（它属于哪一家）必须成对下发——只带名字不带方案时，
+  // 同名模型好几家都有，后端定不了端点就拒收。这里按模型表重新认一次归属：
+  //   · 表里没有这个名字（纯 settings.json 手填的时代）：不带方案，后端按老路子走
+  //   · 当前方案确实有它：照旧
+  //   · 否则取默认方案（有它的话），再不行取第一个有它的方案
+  function _hgConnForModel(m) {
+    const groups = (_HG.models && _HG.models.groups) || [];
+    if (!m || !groups.length) return _HG.vendor || '';
+    const owners = groups.filter(g => (g.models || []).some(x => x.id === m));
+    if (!owners.length) return '';
+    const v = _HG.vendor || '';
+    if (owners.some(g => g.name === v)) return v;
+    const act = owners.find(g => g.active);
+    return (act && act.name) || owners[0].name;
+  }
   async function ensureSession() {
     if (_HG.sid) return _HG.sid;
+    if (!_HG.models) {        // 冷启动还没拉到模型表时补一次，配对才有依据
+      try { await fetchModels(); } catch (_) {}
+    }
+    const _conn = _hgConnForModel(_HG.model || '');
     const r = await fetch('/api/harness/connect', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({model: _HG.model || '', cwd: _HG.cwd || '',
                             // 多方案并存：发消息前在模型菜单里选的方案（空 = 默认方案）
-                            conn: _HG.vendor || '',
+                            conn: _conn,
                             permission: _HG.perm || 'auto', think: _HG.thinkLv || ''})});
     const j = await r.json();
     if (!j.ok) {
@@ -161,6 +181,8 @@ import { teamPaint } from './teampanel.js';
       return false;
     }
     if (!sid) return false;
+    // Agent Teams：所有上行路径在这里汇合，成员会话兜底拦住（send 与重发入口各已拦过一次）
+    if (sendRefusedByTeam(sid)) return false;
     // v3.5.33：引用拼装已上移 send() 入口（排队路径同享）——此处不再重复
     _hgHistAppend(sid, text);          // 输入历史（记录到真实会话 scope）
     _HG.histNav = null;
@@ -371,6 +393,10 @@ import { teamPaint } from './teampanel.js';
             // 会话列表放在成功之后再刷：先刷会在 set_model 落盘前读到旧
             // meta.model（GET 先于 POST 返回），把陈旧名灌回 _HG.sessions
             try { refreshSessions(); } catch (_) {}
+            // 用户实锤 2026-12-08「压缩结束后没自动切，又手动切了一次」：自动
+            // 重试其实成功了（后端 quiet 重启进程），但前端一声不响——用户看不到
+            // 「切好了」，以为没切就又点一次（幂等返回）。这里补一句明确回执
+            if (retry) showBanner('上下文已压缩，已切换到「' + (j.model || m) + '」', 3600);
           }
         })
         .catch(() => {
@@ -632,7 +658,22 @@ import { teamPaint } from './teampanel.js';
       _hgInput.focus();
     }
   }
+  /** Agent Teams：成员会话只听负责人的。用户的话有几条路通向一个会话——发送键 / 回车
+   *  （send）、气泡上的重发（main.js）、忙时改走的排队账本（queuePush）、它们汇合的
+   *  dispatch——每条路进来先问这里一次（后端 /send 与 /queue 同样拒收，这里是让用户
+   *  当场看到原因）。挂着的附件一并清掉（留着也发不出去，还会按会话暂存带回来）；
+   *  文本不放回输入框（成员会话的输入框是禁用的）。不是成员会话返回 false；
+   *  sid 缺省指当前会话。 */
+  function sendRefusedByTeam(sid) {
+    if (teamOf(_HG.sessions, sid === undefined ? _HG.sid : sid).role !== 'member') return false;
+    if (_HG.atts.length) { clearAtts(); if (_HG.sid) delete _HG.attsBy[_HG.sid]; }
+    showBanner(TEAM_MEMBER_NO_SEND, 3000, true);
+    return true;
+  }
   async function send() {
+    // Agent Teams：成员会话只听负责人的——输入框是禁用的，但附件、截图还有路可走；
+    // 也要排在「忙时改成排队」之前（排队的条目由后端在回合结束时真发）
+    if (sendRefusedByTeam()) return;
     let text = _hgInput.value.trim();
     if (!text && !_HG.atts.length) return;
     // v3.5.33（用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
@@ -755,4 +796,4 @@ import { teamPaint } from './teampanel.js';
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh, renderList };
-export { send, slashMenuUpdate, slashPick, stopGen };
+export { send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen };

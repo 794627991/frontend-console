@@ -692,7 +692,16 @@ def claude_models_probe():
     GET {base}/v1/models——OpenAI 兼容与 Anthropic 兼容网关返回格式一致
     （{"data":[{"id":…}]}），鉴权头两种都试（Bearer / x-api-key）。
     base_url 末段形态各异（…/anthropic、…/v3、…/v1），无 /v数字 结尾时
-    先试补 /v1，再试原样拼接。body: {base_url, token}"""
+    先试补 /v1，再试原样拼接。
+
+    企业网关（用户实锤 2026-12-08）：Anthropic 协议与 OpenAI 协议在**同一套路径结构**
+    下，只有中间段不同——`…/v3/anthropic/model` ↔ `…/v3/openai/model`。而模型清单只有
+    OpenAI 侧开放（`…/v3/openai/model/v1/models`，标准 `{"data":[{"id":…}]}`）。Claude
+    Code 必须走 anthropic 的 base_url，所以设置页填的是 anthropic 地址：探测时把路径里的
+    `/anthropic/` 换成 `/openai/` 再补 `/v1/models` 去取清单。这不改用户配的地址，只用来
+    拉模型表。都拿不到、且认得出是内置模板时，退回模板的固定模型表——但密钥被明确拒绝过
+    （401 / 403）而没碰到过「清单接口不存在」（404 / 405）的不退：这一步不验证密钥，也
+    不许给出相反的信号（错密钥显示成「获取到」，用户会以为配好了）。"""
     data = request.get_json(force=True, silent=True) or {}
     base = (data.get("base_url") or "").strip().rstrip("/")
     token = (data.get("token") or "").strip()
@@ -700,15 +709,23 @@ def claude_models_probe():
         return jsonify({"ok": False, "err": "需要 BASE_URL 和 Token 都已填写"})
     cands = [] if re.search(r"/v\d+$", base) else [base + "/v1"]
     cands += [base]
+    # 同主机下 anthropic ↔ openai 同构：模型清单走 openai 侧的 /v1/models
+    m_oai = re.sub(r"/anthropic(?=/|$)", "/openai", base)
+    if m_oai != base:
+        cands.insert(0, m_oai + "/v1")
+        cands.insert(1, m_oai)
     auths = [{"Authorization": "Bearer " + token},                      # OpenAI 兼容
              {"x-api-key": token, "anthropic-version": "2023-06-01"}]   # Anthropic
     last_err = ""
+    codes = set()                      # 各候选回过的 HTTP 状态：决定下面退不退回模板表
     for stem in cands:
         url = stem + "/models"
         for h in auths:
             try:
                 req = urllib.request.Request(url, headers=h)
-                with urllib.request.urlopen(req, timeout=8) as r:
+                # 走 _ap._open 而不是裸 urlopen：它统一补 claude-cli UA（部分企业网关按
+                # UA 白名单放行，Python-urllib 一律 403），且测试能从此处替身、不打真网
+                with _ap._open(req, timeout=8) as r:
                     j = json.loads(r.read().decode("utf-8", "replace") or "{}")
                 items = j.get("data") if isinstance(j.get("data"), list) else j.get("models")
                 ids = []
@@ -724,8 +741,30 @@ def claude_models_probe():
                 last_err = "响应里没有模型列表 @ " + url
             except urllib.error.HTTPError as e:
                 last_err = "HTTP %s @ %s" % (e.code, url)
+                codes.add(int(e.code))
             except Exception as e:
                 last_err = "%s @ %s" % (e, url)
+    # 网关不开 /models（如只给固定档位的企业网关）：认出是内置模板就返回模板的模型表。
+    # 按**完整 base_url** 认（不是只比主机）：同主机下可能有不同路径的端点，认错就
+    # 把别家的模型表当成这一家的。
+    # 密钥被明确拒绝过（401 / 403）而没碰到过「清单接口不存在」（404 / 405）的不退。
+    # 清单接口不存在时某种鉴权头顺带回 401 是常见的（网关先验那一种头），所以 404 在就
+    # 照旧退。
+    if codes & {401, 403} and not codes & {404, 405}:
+        return jsonify({"ok": False, "err": last_err or "探测失败"})
+    try:
+        def _norm(u):
+            return str(u or "").strip().rstrip("/").lower()
+        for t in _ap.all_providers(sys.modules[__name__]):
+            tb = _norm(t.get("base_url"))
+            if tb and _norm(base) == tb:
+                ids = _ap.models_of(t)
+                if ids:
+                    return jsonify({"ok": True, "models": ids,
+                                    "url": "(内置模板 %s 的固定模型表——该网关不开 /models)" % t["id"],
+                                    "template": t["id"]})
+    except Exception:
+        pass
     return jsonify({"ok": False, "err": last_err or "探测失败"})
 
 
@@ -927,9 +966,15 @@ def _subagent_model_read():
         return ""
 
 
-def _subagent_model_section():
-    """方案快照里该带的 harness_roles 节：只有通用子代理模型一个键。"""
-    return {SUBAGENT_MODEL_KEY: _subagent_model_read()}
+def _subagent_model_section(current=None):
+    """方案快照里该带的 harness_roles 节：通用子代理模型一个键取 config.json 现值，节里别的
+    键原样留着（current 是这一份快照里现有的节）。只改一个键、不整节覆盖——与 config.json
+    一侧（_subagent_model_write）和别的方案的 update_profile_subagent 同一个做法。原先三条路
+    （面板保存后的同步、设置页保存配置、存当前为方案）都把它换成只剩一个键；现在节里只有
+    这一个键所以没有功能影响，但以后这一节再加键就会被抹掉（a734 审计 P3-25）。"""
+    sec = dict(current) if isinstance(current, dict) else {}
+    sec[SUBAGENT_MODEL_KEY] = _subagent_model_read()
+    return sec
 
 
 def _subagent_model_write(model):
@@ -981,7 +1026,7 @@ def _sync_active_profile_snapshot():
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
                 prof = {"name": name, "settings": _settings_snapshot_for_profile(),
-                        _ROLES_SECTION: _subagent_model_section()}
+                        _ROLES_SECTION: _subagent_model_section(p.get(_ROLES_SECTION))}
                 vcfg = _harness_vision_user_read()   # v3.5.101：识图配置同随
                 if vcfg is not None:
                     prof["harness_vision"] = vcfg
@@ -1004,10 +1049,9 @@ def sync_active_profile_subagent():
         name = str(d.get("active") or "").strip()
         if not name:
             return None
-        sec = _subagent_model_section()
         for p in d["profiles"]:
             if p.get("name") == name:
-                p[_ROLES_SECTION] = sec
+                p[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
                 _write_profiles(d)
                 _last_applied_profile["name"] = None
                 return name
@@ -1202,6 +1246,7 @@ def claude_profiles_save():
         for i, p in enumerate(d["profiles"]):
             if p.get("name") == name:
                 _keep_model_fields(p, prof)
+                prof[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
                 d["profiles"][i] = prof
                 break
         else:

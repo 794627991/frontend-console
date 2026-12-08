@@ -253,10 +253,18 @@ def tool_dir_write_guard():
     spec.loader.exec_module(mod)
     real = res_boot.applocal_crt
     res_boot.applocal_crt = mod.guard(real, allowed_temp_roots, _pytest.fail)
+    # 探测缓存（offline_runtime\.fcpk.json）的写入与单键删除一并包起来：落点按 app_dir()
+    # 取工具根、不读环境变量，没隔离落点的用例会直接刷新用户真实的探测缓存
+    real_write, real_pop = res_boot._write_state, res_boot._pop_state
+    res_boot._write_state = mod.guard_state(real_write, allowed_temp_roots, _pytest.fail,
+                                            res_boot._state_file)
+    res_boot._pop_state = mod.guard_state(real_pop, allowed_temp_roots, _pytest.fail,
+                                          res_boot._state_file)
     try:
         yield
     finally:
         res_boot.applocal_crt = real
+        res_boot._write_state, res_boot._pop_state = real_write, real_pop
 
 
 # ---------------------------------------------------------------------

@@ -1,0 +1,30 @@
+  SLOW   0.38s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\3XXZ5N~K.0\bus\drivers\usb\3-1\power
+  SLOW   0.36s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\3XXZ5N~K.0\bus\devices\usb3
+  SLOW   0.35s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\3XXZ5N~K.0\bus\devices\usb3\power
+  SLOW   0.47s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\bus\drivers\usb\usb3\driver\3-1\ttyUSB0\power
+  SLOW   0.47s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\bus\drivers\usb\usb3\3XXZ5N~K.0\bus\devices\3-1
+  SLOW   0.39s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\bus\drivers\usb\3-1\3039LB~1.0\bus\devices\3XXZ5N~K.0\power
+  SLOW   0.31s  ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\driver\usb3\bus\drivers\usb\3-1\3039LB~1.0\bus\devices\3-1\ttyUSB0\power
+=== TIMEOUT �ܺ�ʱ 60.0s, �Ѵ��� 893 Ŀ¼ ===
+ʣ�������: 87
+  ������: ...\docs
+  ������: ...\etc
+  ������: ...\extras
+  ������: ...\test\sys\block
+  ������: ...\test\sys\bus
+  ������: ...\test\sys\class
+  ������: ...\test\sys\devices\PAFOHD~7\0EQCGD~3.0
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\bus
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\power
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\3-1
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\3XXZ5N~K.0
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\bus
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\3-1
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\3-1
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\3XXZ5N~K.0
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\bus
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\3-1
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\3-1
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\3XXZ5N~K.0
+  ������: ...\test\sys\devices\PAFOHD~7\0F0C1Z~W.0\usb3\driver\usb3\driver\usb3\bus
+��Ŀ¼�� 893���ܺ�ʱ 60.0s

@@ -1595,6 +1595,7 @@
     "_hToolLabel",
     "_harnessMdInstance",
     "_harnessRelTime",
+    "_hgAgentModelFor",
     "_hgBadgeNear",
     "_hgHistAppend",
     "_hgHistRead",
@@ -1621,6 +1622,7 @@
     "registerSkillZh",
     "renderList",
     "send",
+    "sendRefusedByTeam",
     "slashMenuUpdate",
     "slashPick",
     "stopGen"
@@ -1712,6 +1714,8 @@
      "_subEnd"
     ],
     "js/harness/teampanel.js": [
+     "TEAM_MEMBER_NO_SEND",
+     "teamOf",
      "teamPaint"
     ],
     "js/harness/v4main.js": [
@@ -2088,6 +2092,7 @@
      "newChat",
      "renderList",
      "send",
+     "sendRefusedByTeam",
      "slashMenuUpdate",
      "slashPick",
      "stopGen"
@@ -2371,6 +2376,7 @@
     ],
     "js/harness/base.js": [
      "_HG",
+     "_hgAgentModelFor",
      "_hgWarnPct",
      "_hgWinTag"
     ],
@@ -3109,7 +3115,9 @@
   },
   "js/harness/teampanel.js": {
    "exports": [
+    "TEAM_MEMBER_NO_SEND",
     "teamMount",
+    "teamOf",
     "teamOpen",
     "teamPaint",
     "teamToggle"
@@ -3135,6 +3143,7 @@
     ],
     "js/harness/state.js": [
      "_hgInput",
+     "_hgSendBtn",
      "_hgWrap",
      "_subBodyEl",
      "_subPaneEl"
@@ -3145,8 +3154,7 @@
      "_subActivate",
      "_subPseudoOnRebuild",
      "_subShow",
-     "_subTabsPaint",
-     "_subUserOpenGet"
+     "_subTabsPaint"
     ]
    }
   },
@@ -3189,7 +3197,8 @@
      "_H_KIND_COLOR",
      "_hCfg",
      "_hToolIco",
-     "_hToolLabel"
+     "_hToolLabel",
+     "_hgAgentModelFor"
     ],
     "js/harness/groups.js": [
      "drawerAppend",
