@@ -372,11 +372,28 @@ def _by_name(posts, *names):
     ("@张三 @审核 你看", [], "@张三 @审核 你看"),
     ("", [], ""),
     ("@@审核 帮我", [], "@@审核 帮我"),
+    # 名字到第一个不能出现在岗位名里的字符为止：中文输入法里名字后面直接跟标点是常态，
+    # 读到空白为止的话这几句会整句落空、悄悄发给负责人
+    ("@审核，帮我把这段改一下", ["审核"], "帮我把这段改一下"),
+    ("@审核：帮我看下", ["审核"], "帮我看下"),
+    ("@设计 @执行，接口按 v2 来", ["设计", "执行"], "接口按 v2 来"),
+    ("@设计、执行 接口按 v2 来", ["设计"], "执行 接口按 v2 来"),   # 顿号后面不是 @：那是正文（每个岗位都要带 @）
+    ("@审核，", ["审核"], ""),
+    ("@审核：：连着几个分隔标点都算", ["审核"], "连着几个分隔标点都算"),
+    ("@审核,半角标点不替用户删", ["审核"], ",半角标点不替用户删"),
+    ("@设计 ::before 怎么写", ["设计"], "::before 怎么写"),
+    ("@审核#2 看看", ["审核"], "#2 看看"),            # 岗位名不许带 #：它一定是名字的结尾
+    ("@审核2 名字后面还是名字字符", [], "@审核2 名字后面还是名字字符"),
+    ("@张三，你看看", [], "@张三，你看看"),
+    ("@，审核 前面没有名字", [], "@，审核 前面没有名字"),
+    ("@审核\U00020000 看一下", [], "@审核\U00020000 看一下"),     # CJK 扩展区的汉字也是名字字符：记号读成「审核𠀀」
+    ("\u001c@审核 看一下", ["审核"], "看一下"),                  # 后端算空白的控制字符开头，也是 @ 开头
 ])
 def test_a_message_whose_first_token_is_a_post_goes_to_that_post(text, names, body):
-    """规则只有这一份：trim 后以 @ 开头才算直达；逐个吃开头的 @岗位 记号，名字到空白
-    为止、要与岗位名精确相符；第一个记号就不是岗位 → 整条照常发给负责人；后面的记号
-    对不上 → 从它开始全是正文。"""
+    """规则只有这一份：trim 后以 @ 开头才算直达；逐个吃开头的 @岗位 记号，名字到第一个
+    不能出现在岗位名里的字符为止（空白、标点都算）、要与岗位名精确相符，紧跟在名字后面的
+    全角逗号 / 顿号 / 分号 / 冒号当分隔；第一个记号就不是岗位 → 整条照常发给负责人；
+    后面的记号对不上 → 从它开始全是正文。"""
     posts = R.default_roster()
     assert R.parse_direct(text, posts) == (_by_name(posts, *names), body)
 
@@ -390,9 +407,20 @@ def test_direct_parsing_never_crashes_on_odd_input():
 
 
 def test_a_post_whose_name_is_ascii_is_still_matched_exactly():
-    posts = R.clean_roster([_post("Rev", "reviewer"), _post("审核", "designer")])
+    posts = R.clean_roster([_post("Rev", "reviewer"), _post("审核", "designer"),
+                            _post("ui-review", "explorer")])
     assert [p["name"] for p in R.parse_direct("@Rev 看一下", posts)[0]] == ["Rev"]
     assert R.parse_direct("@rev 看一下", posts) == ([], "@rev 看一下"), "大小写精确"
+    # 连字符是岗位名能有的字符：记号要整个读完，不能读到 - 就断开
+    assert [p["name"] for p in R.parse_direct("@ui-review，看一下", posts)[0]] == ["ui-review"]
+    assert R.parse_direct("@ui-reviewer 看一下", posts) == ([], "@ui-reviewer 看一下"), "名字要整个对上"
+
+
+def test_a_post_name_may_contain_a_character_outside_the_basic_plane():
+    """CJK 扩展区的汉字后端照样认（按码点），岗位名可以带；在 JS 那边它是两个码元。"""
+    posts = R.clean_roster([_post("\U00020000号", "worker")])
+    assert [p["name"] for p in R.parse_direct("@\U00020000号 看一下", posts)[0]] == ["\U00020000号"]
+    assert R.parse_direct("@\U00020000 看一下", posts) == ([], "@\U00020000 看一下"), "只打到名字的一半不算"
 
 
 # ================================================================ 岗位自动接的范围

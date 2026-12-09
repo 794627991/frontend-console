@@ -455,15 +455,17 @@ def _background_text(s):
     return "\n".join(reversed(picked))
 
 
-def _standup_text(s, post, standby=True):
+def _standup_text(s, post, standby=True, background=None):
     """席位成员的就位说明：它是哪个岗位、岗位的常设交代、负责人的背景，以及现在该
-    干什么。standby：还没有具体任务，让它回一句就待命。"""
+    干什么。standby：还没有具体任务，让它回一句就待命。background：负责人会话的背景
+    摘录（_background_text）；一轮补位里几个岗位共用同一份时由调用方摘好了传进来。"""
     title = ARCHETYPES[post["archetype"]]["title"]
     lines = ["【就位说明】你是本团队「%s」岗的成员（原型：%s），这个岗位由用户在编队里配置。"
              % (post["name"], title)]
     if post["brief"]:
         lines += ["", "岗位的常设交代（用户写给这个岗位的，每次都算数）：", post["brief"]]
-    background = _background_text(s)
+    if background is None:
+        background = _background_text(s)
     if background:
         lines += ["", "【背景】你看不到负责人和用户的对话。下面是负责人会话最近的几条消息原文，"
                       "供你了解当前在做什么（只摘了最近的一部分，需要更多就 team_task_list 看板、"
@@ -522,12 +524,20 @@ def _muster(root, s, only=None):
     caller = {"sid": root, "lead": True}
     noted = _muster_noted.setdefault(root, set())
     done = 0
+    # 背景要整份读负责人的转写才摘得出来：一轮里有几个岗位要就位也只读一次。先看这个
+    # 岗位用不用补，再读——负责人每次动团队都会跑到这里，岗位都在的那一轮不该读
+    background = None
     with _muster_lock:
         for post in posts:
             if not _muster_allowed(root, s):
                 break
             try:
-                _m, _ms, created, _ = _seat(root, s, caller, post, _standup_text(s, post))
+                if _SVC.member_on_post(_STORE.load(root), post["id"]) is not None:
+                    continue
+                if background is None:
+                    background = _background_text(s)
+                _m, _ms, created, _ = _seat(
+                    root, s, caller, post, _standup_text(s, post, background=background))
             except _T.TeamError as e:
                 if e.code == "TEAM_SPAWN_LIMIT":
                     if "_limit" not in noted:

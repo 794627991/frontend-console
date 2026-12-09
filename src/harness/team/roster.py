@@ -215,13 +215,25 @@ def public_post(post, resolved=None):
 
 # ---- 用户 @ 岗位 ----
 
+# @ 记号的名字到第一个不能出现在岗位名里的字符为止。岗位名能有的字符是成员名的字符集
+# 去掉 #（types._RE_NAME、clean_post_name），所以空白、标点都算终止——「@审核，看一下」是
+# 中文输入法的常态写法，名字要是读到空白为止，这一句会整句落空、悄悄发给负责人
+_RE_TOKEN = re.compile(r"[\w-]+")
+# 名字后面紧跟的这几种全角标点当分隔、不进正文。只收全角的：半角的 : , ; 在代码、正则里
+# 到处都是（「::before」），替用户删掉就是改了它的话
+_SEPARATORS = "，、；："
+
+
 def parse_direct(text, posts):
     """用户在负责人输入框里打的「@岗位 正文」→ (去重后的岗位列表, 正文)。
 
-    消息 trim 后以 @ 开头才算直达；逐个吃开头的 @名字 记号，名字到下一个空白为止，
-    必须与岗位名精确相符。第一个记号就不是岗位 → ([], 原文)，这条不是直达，照常发给
-    负责人。后面的记号对不上 → 从它开始全是正文，不报错（正文里本来就可能有 @）。
-    同一个岗位出现两次只算一次。规则只有这一份，前端的候选下拉只做提示。"""
+    消息 trim 后以 @ 开头才算直达；逐个吃开头的 @名字 记号，名字到第一个不能出现在
+    岗位名里的字符为止（空白、标点都算），必须与岗位名精确相符；紧跟在名字后面的全角
+    逗号、顿号、分号、冒号当分隔，不进正文。第一个记号就不是岗位 → ([], 原文)，这条不是
+    直达，照常发给负责人。后面的记号对不上 → 从它开始全是正文，不报错（正文里本来就
+    可能有 @）。同一个岗位出现两次只算一次。规则只有这一份，发送时以这里为准：前端为了
+    在输入框里标出会被送达的记号，照这段又写了一份（teamdirect.parseDirect），两份由
+    tests/test_team_direct_parity.py 拿同一批句子对拍。"""
     s = str(text or "").strip()
     if not s.startswith("@") or not isinstance(posts, (list, tuple)):
         return [], s
@@ -229,18 +241,16 @@ def parse_direct(text, posts):
     body_at = len(s)            # 只有记号、没有正文
     at = 0                      # 当前这个记号的 @ 在哪
     while True:
-        j = at + 1              # 名字到下一个空白为止
-        while j < len(s) and not s[j].isspace():
-            j += 1
-        post = post_by_name(posts, s[at + 1:j])
+        m = _RE_TOKEN.match(s, at + 1)     # @ 后面紧跟的不是名字字符时是 None
+        post = post_by_name(posts, m.group() if m else "")
         if post is None:
             body_at = at        # 从这个对不上的记号开始全是正文
             break
         if post["id"] not in seen:
             seen.add(post["id"])
             targets.append(post)
-        k = j                   # 跳过记号之间的空白
-        while k < len(s) and s[k].isspace():
+        k = m.end()             # 跳过记号之间的空白与分隔标点
+        while k < len(s) and (s[k].isspace() or s[k] in _SEPARATORS):
             k += 1
         if k >= len(s):
             break
@@ -250,7 +260,7 @@ def parse_direct(text, posts):
         at = k
     if not targets:
         return [], s
-    return targets, s[body_at:].strip()
+    return targets, s[body_at:]           # s 整句已去过首尾空白，body_at 又落在非空白上
 
 
 # ---- 自动接 ----

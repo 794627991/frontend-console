@@ -3,6 +3,7 @@
 订阅帧（resume/snapshot 裁决）。纯内存，不依赖真实 session/CLI。"""
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -464,6 +465,35 @@ class TestMainReducer(_HWMTestCase):
                          ("没有越界", "审核", "member-session-01"))
         self.assertEqual([r["kind"] for r in f.snap["rows"] if r["kind"] != "marker"], [],
                          "不建回合头、不进模型上下文")
+
+    def test_the_front_end_reads_the_keys_the_team_rows_really_carry(self):
+        # 负责人流里那两行的字段名两头要对上：投影行是这里写的，读它的是 v4bridge.js。
+        # 两头各测各的测不出名字不一样（图片张数这边写 n_images、那边读 nImages，那一行上
+        # 就永远不出「N 张图」，还不报错）。拿真投影出来的行，对着前端那两段分支里读的
+        # 每一个 row.<键> 比：前端读的键行上必须有，行上带的键前端必须有人读
+        f = self._feed()
+        f.ingest(_env(1, "team_direct", turn="", data={
+            "text": "帮我看下登录页", "to": ["审核"],
+            "results": [{"post": "审核", "sent": True}], "n_images": 2, "files": ["b.txt"]}))
+        f.ingest(_env(2, "team_reply", turn="", data={
+            "text": "没有越权", "member": "审核", "msid": "member-session-01"}))
+        rows = {r["mkind"]: r for r in f.snap["rows"] if r["kind"] == "marker"}
+        with open(os.path.join(ROOT, "web", "js", "harness", "v4bridge.js"),
+                  encoding="utf-8-sig") as fh:
+            bridge = fh.read()
+        got = re.search(
+            r"if \(row\.mkind === 'team_direct'\) \{\r?\n(?P<direct>.*?)\r?\n\s*\} else if "
+            r"\(row\.mkind === 'team_reply'\) \{\r?\n(?P<reply>.*?)\r?\n\s*\} else if "
+            r"\(k === 'peer_notify'\)", bridge, re.S)
+        self.assertIsNotNone(got, "v4bridge.js 里找不到这两种标记行的分支（挪了位置就改这里）")
+        structural = {"rowId", "turnId", "kind", "at", "atSeq"}   # 每一行都有的
+        for mkind, branch in (("team_direct", "direct"), ("team_reply", "reply")):
+            self.assertIn(mkind, rows, "投影里没有 %s 这种标记行" % mkind)
+            carried = set(rows[mkind]) - structural
+            # 分支之前读的 mkind（定行类型）与 text（正文）两种行共用
+            read = set(re.findall(r"row\.([A-Za-z_]\w*)", got.group(branch))) | {"mkind", "text"}
+            self.assertEqual(read - carried, set(), "前端读了 %s 行上没有的键" % mkind)
+            self.assertEqual(carried - read, set(), "%s 行带着、前端没人读的键" % mkind)
 
 
 class TestHubDedup(_HWMTestCase):

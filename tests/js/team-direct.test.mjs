@@ -42,7 +42,7 @@ const PURE = cutTag(TD, 'team-direct');
 
 const NAMES = ['mayDirect', 'atMentionable', 'mentionList', 'mentionPosts', 'applyPostMention',
   'directOutcome', 'directState', 'attachText', 'directView', 'replyView', 'teamRowHtml',
-  'TEAM_STATE_TXT', 'TEAM_BODY_FOLD', 'TEAM_BODY_LINES'];
+  'TEAM_STATE_TXT', 'TEAM_BODY_FOLD', 'TEAM_BODY_LINES', 'parseDirect'];
 /** esc 由调用方给：这里给一个够用的（与 core/util.js 的 esc 同样的五个字符）。 */
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -74,7 +74,7 @@ test('teamdirect.js 只 import core：渲染要的 addRow、切会话的函数�
   for (const spec of imports) assert.ok(spec.startsWith('../core/'), '不该 import 域内模块：' + spec);
 });
 
-test('mayDirect：以 @ 开头才去问后端，别的一律照常发给负责人', () => {
+test('mayDirect：去掉首尾空白后以 @ 开头才去问后端，别的一律照常发给负责人', () => {
   assert.equal(M.mayDirect('@审核 看一下'), true);
   assert.equal(M.mayDirect('   @审核 前面有空白'), true);
   assert.equal(M.mayDirect('@'), true, '只打了一个 @ 也问：是不是直达由后端判');
@@ -82,8 +82,15 @@ test('mayDirect：以 @ 开头才去问后端，别的一律照常发给负责�
   assert.equal(M.mayDirect('叫审核 看一下'), false);
   assert.equal(M.mayDirect(''), false);
   assert.equal(M.mayDirect(null), false);
-  const bad = load(mutateSrc(PURE, 'return /^\\s*@/.test(', 'return /@/.test('));
-  assert.equal(bad.mayDirect('帮我 @审核 说得对'), true, '变异之后行中间的 @ 也会去问');
+  assert.equal(M.mayDirect('\u001c@审核 看一下'), true, '后端算空白的那几个控制字符开头：也是 @ 开头，不能漏问');
+  assert.equal(M.mayDirect('\ufeff@审核 看一下'), false, 'BOM 开头：后端不去它，这句话不以 @ 开头');
+  const mid = load(mutateSrc(PURE, "return pyStrip(String(text || '')).charAt(0) === '@';",
+    "return /@/.test(String(text || ''));"));
+  assert.equal(mid.mayDirect('帮我 @审核 说得对'), true, '变异之后行中间的 @ 也会去问');
+  const jsSpace = load(mutateSrc(PURE, "return pyStrip(String(text || '')).charAt(0) === '@';",
+    "return /^\\s*@/.test(String(text || ''));"));
+  assert.equal(jsSpace.mayDirect('\u001c@审核 看一下'), false,
+    '变异之后拿 JS 顺手的空白去认：这几个开头的句子就不问了，照常发给负责人');
 });
 
 test('atMentionable：@ 在行首或空白后面才带岗位候选', () => {
@@ -253,8 +260,12 @@ test('两行的界面文本里没有彩色 emoji（铁律：图标只用 ICO16�
 
 test('投影行 → 消息行：两种标记行的字段都带到消息行上', () => {
   const bridge = BRIDGE.slice(BRIDGE.indexOf("} else if (k === 'marker') {"), BRIDGE.indexOf("} else if (k === 'peer_notify') {"));
-  for (const f of ['L.to = row.to || []', 'L.results = row.results || []', 'L.nImages = row.nImages || 0', 'L.files = row.files || []'])
+  // 投影行是后端写的，键名跟后端走：图片张数在行上是 n_images（消息行上才叫 nImages）——
+  // 读错名字不会有报错，只是那一行上永远不出「N 张图」；两头对不对得上由后端的
+  // tests/test_v4feed.py 拿真投影出来的行对着这里的源码比
+  for (const f of ['L.to = row.to || []', 'L.results = row.results || []', 'L.nImages = row.n_images || 0', 'L.files = row.files || []'])
     assert.ok(bridge.includes(f), f);
+  assert.ok(!/row\.nImages/.test(bridge), '投影行上没有 nImages 这个键');
   assert.ok(bridge.includes("if (row.mkind === 'team_direct') {") && bridge.includes("} else if (row.mkind === 'team_reply') {"));
   assert.ok(bridge.includes("L.member = row.member || ''; L.msid = row.msid || '';"));
   assert.ok(!/L\.sid = row\.sid/.test(bridge), '成员的会话号不叫 sid：信封自带的 sid 是负责人的，同名会被盖掉');
@@ -280,7 +291,7 @@ test('消息行 → entries → 渲染：两种都进 entries，由 teamdirect �
 });
 
 test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位排在文件前面', () => {
-  assert.ok(INPUT.includes("import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts } from './teamdirect.js';"));
+  assert.ok(INPUT.includes("import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,\n  rosterNames, rosterPosts } from './teamdirect.js';"));
   assert.ok(INPUT.includes("if (team && team.role === 'lead' && atMentionable(before, at)) {"), '成员 / 关了团队的会话不带');
   assert.ok(INPUT.includes("mentionPosts(posts, query, new Set(team.members.map(m => m.team_name)))"), '谁已就位看成员会话');
   assert.ok(INPUT.includes('if (!_HG.mention || _HG.mention.at !== at) return;\n        _HG.mention.posts'), '这一格 @ 已经关了或挪了位的迟到响应丢掉');
@@ -291,7 +302,7 @@ test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位
   assert.ok(INPUT.includes('const all = m ? mentionList(m) : [];') && INPUT.includes('selectMention(all[m.sel >= 0 ? m.sel : 0]);'),
     '上下键走合并后的那张表');
   assert.ok(INPUT.includes("if (it.kind === 'post') {") && INPUT.includes('const got = applyPostMention(_hgInput.value, m.at, it.name);'));
-  assert.ok(MAIN.includes('updateMention(teamOf(_HG.sessions, _HG.sid));'), '当前会话在团队里的位置由调用方给');
+  assert.ok(MAIN.includes('const team = teamOf(_HG.sessions, _HG.sid);\n    updateMention(team);'), '当前会话在团队里的位置由调用方给');
   assert.ok(MAIN.includes('selectMention(mentionList(_HG.mention)[+it.dataset.mi]);'), '鼠标点也走合并后的那张表');
   assert.ok(!MAIN.includes('selectMention(_HG.mention.files['), '只认 files 的话点岗位会点出 undefined');
 });
@@ -333,8 +344,10 @@ test('编队弹窗保存之后作废 @ 候选的岗位表缓存', () => {
   assert.ok(ROSTER.includes("import { rosterForget } from './teamdirect.js';"));
   const save = ROSTER.slice(ROSTER.indexOf('const jr = await r.json();'), ROSTER.indexOf('export { openTeamRoster'));
   assert.ok(save.indexOf('if (!jr.ok) {') < save.indexOf('rosterForget();'), '没保存上不作废');
-  assert.ok(TD.includes("fetch('/api/harness/team/roster')") && TD.includes('function rosterForget() { _roster = { at: 0, posts: null, pending: null }; }'));
-  assert.ok(TD.includes('.catch(() => { _roster.pending = null; return []; });'), '取不到岗位表：没有候选而已，不挡发送');
+  assert.ok(TD.includes("fetch('/api/harness/team/roster')") &&
+    TD.includes('function rosterForget() { _roster = { at: 0, posts: null, pending: null, failedAt: 0 }; }'));
+  assert.ok(TD.includes('.catch(() => { _roster.pending = null; _roster.failedAt = Date.now(); return []; });'),
+    '取不到岗位表：没有候选而已，不挡发送；记下失败的时刻，这一阵不重取');
 });
 
 // ---- 接线函数体配假 DOM 真跑（这一批没有条件在真界面上看，DOM 这几步至少真执行一遍）----
@@ -358,7 +371,7 @@ function loadTd(fx) {
   const ctx = { ICO16: { send: '<svg id="send"></svg>', users: '<svg id="users"></svg>' }, esc,
     showBanner: (t) => fx.banners.push(t), document: mkDoc(), fetch: fx.fetch };
   if (fx.clock) ctx.Date = { now: () => fx.clock.at };       // 拨时钟：缓存过期用
-  vm.runInNewContext(src + '\nthis.M = { renderTeamDirect, renderTeamReply, teamRowClick, rosterPosts, rosterForget };', ctx);
+  vm.runInNewContext(src + '\nthis.M = { renderTeamDirect, renderTeamReply, teamRowClick, rosterPosts, rosterForget, rosterNames };', ctx);
   return ctx.M;
 }
 const mkBtn = (attrs, row) => ({ dataset: {}, html: '', _attrs: attrs,
@@ -382,7 +395,7 @@ test('真跑：两行交给调用方的 addRow，内容与纯函数算出来的�
   assert.ok(added[1][1].includes('data-hg-team-go="m1"'));
 });
 
-test('真跑：岗位表取一次用一分钟；编队改了作废它；取不到给空表、下一次照常再取', async () => {
+test('真跑：岗位表取一次用一分钟；编队改了作废它；取不到给空表、过一阵才重取', async () => {
   const urls = [];
   const okFetch = (url) => { urls.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: [{ name: '审核' }] }) }); };
   const T = loadTd({ banners: [], fetch: okFetch });
@@ -404,9 +417,20 @@ test('真跑：岗位表取一次用一分钟；编队改了作废它；取不�
   await aged.rosterPosts();
   assert.equal(urls.length, 4, '过了一分钟：重新取');
   assert.equal(urls[0], '/api/harness/team/roster');
-  const bad = loadTd({ banners: [], fetch: () => Promise.reject(new Error('断网')) });
+  // 取不到：给空表；紧接着的几次不再发请求（高亮层每敲一个字都会来问），过一阵才重取
+  let tries = 0;
+  const badClock = { at: 5000000 };
+  const bad = loadTd({ banners: [], clock: badClock, fetch: () => { tries++; return Promise.reject(new Error('断网')); } });
   assert.deepEqual(plain(await bad.rosterPosts()), []);
-  assert.deepEqual(plain(await bad.rosterPosts()), [], '失败不卡死：下一次照常再取');
+  assert.deepEqual(plain(await bad.rosterPosts()), []);
+  assert.deepEqual(plain(await bad.rosterNames()), [], '刚取失败：岗位名给空数组，不是 null');
+  badClock.at += 4900;
+  await bad.rosterPosts();
+  assert.equal(tries, 1, '还没过 5 秒：不重取');
+  badClock.at += 200;
+  assert.equal(bad.rosterNames(), null, '过了这一阵：又回到「没取到过」，下一次会重取');
+  await bad.rosterPosts();
+  assert.equal(tries, 2, '过一阵照常再取');
 });
 
 test('真跑：点「查看完整过程」切到成员的会话；点「展开」收放；别的点击不接', () => {
@@ -444,7 +468,7 @@ function loadMention(fx) {
     _HG_MENTION_FILES: [] };
   const fns = ['function closeMention() {', 'function updateMention(team) {', 'function renderMention(loading) {',
     'function handleMentionKey(e) {', 'function selectMention(it) {'].map((h) => cutFn(INPUT, h)).join('\n');
-  vm.runInNewContext(PURE + '\n' + fns + '\nthis.M = { updateMention, renderMention, handleMentionKey, selectMention, closeMention };', ctx);
+  vm.runInNewContext('let _hgTeam = null;\n' + PURE + '\n' + fns + '\nthis.M = { updateMention, renderMention, handleMentionKey, selectMention, closeMention };', ctx);
   return ctx.M;
 }
 const mkInput = (value, caret) => ({ value, style: {}, sel: null,
@@ -555,8 +579,9 @@ test('真跑 @ 下拉：上下键跨着两组走；选中岗位插入「@岗位�
   assert.equal(fx.input.focused, true);
   assert.equal(fx.hg.mention, null, '选完就关');
   assert.equal(fx.el.style.display, 'none');
-  assert.deepEqual(fx.calls, [['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'],
-    ['pd', 'ArrowDown'], ['pd', 'ArrowUp'], ['pd', 'ArrowDown']], '选中岗位不走文件高亮');
+  assert.deepEqual(fx.calls.slice(0, 7), [['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'],
+    ['pd', 'ArrowDown'], ['pd', 'ArrowUp'], ['pd', 'ArrowDown']]);
+  assert.deepEqual(fx.calls.slice(7), [['overlay', '@审核 ']], '选中岗位不走文件高亮，但高亮层当场重画一次：这个名字标出来');
   // 选文件：插入路径、登记高亮
   const fy = mkFx('看 @a', LEAD, []);
   fy.input.selectionStart = 4;
@@ -647,4 +672,263 @@ test('真跑发送分流：不是直达、被拒、网络异常各自怎么办�
   assert.equal(await part.M.sendDirect(TEXT), true);
   assert.equal(part.input.value, '', '另一个送到了：输入框照清');
   assert.ok(part.calls.some((c) => c[0] === 'banner' && c[1] === '「审核」没送到：成员会话没起来：端口被占' && c[3] === true));
+});
+
+// ---- 着色：输入框里只有会被送达的 @ 记号标色 ----
+// （用户拍板「一个@接一个成员，并且不支持@加空格这种，@之后，只有满足条件的，要标记不同颜色，
+//   让用户知道，我真的@成功了」）。规则在后端；这里是与后端同一段切分的另一份实现，
+// 两边逐句对拍在 tests/test_team_direct_parity.py。
+const NAMES4 = ['审核', '设计', '执行', 'ui-review'];
+
+test('parseDirect：会被送达的 @ 记号（原文里的位置）与正文', () => {
+  const run = (t, m = M) => plain(m.parseDirect(t, NAMES4));
+  assert.deepEqual(run('@审核 看一下'), { targets: [{ name: '审核', start: 0, end: 3 }], body: '看一下' });
+  assert.deepEqual(run('  @设计 @执行 接口按 v2 来'), { targets: [
+    { name: '设计', start: 2, end: 5 }, { name: '执行', start: 6, end: 9 }], body: '接口按 v2 来' },
+    '位置是原文里的：行首空白算在内');
+  assert.deepEqual(run('@审核，帮我看下'), { targets: [{ name: '审核', start: 0, end: 3 }], body: '帮我看下' },
+    '名字后面直接跟标点也算；标点不进正文、也不进标色的区间');
+  assert.deepEqual(run('@设计、执行 接口按 v2 来'),
+    { targets: [{ name: '设计', start: 0, end: 3 }], body: '执行 接口按 v2 来' }, '顿号连写不支持：第二个名字不带 @，是正文');
+  for (const t of ['@ 审核 看一下', '你好 @审核', '@张三 看一下', '@审核2 看看', '', '   ']) {
+    assert.deepEqual(run(t).targets, [], JSON.stringify(t) + '：没有会被送达的记号');
+    assert.equal(run(t).body, t.trim(), '原样交给负责人');
+  }
+  assert.deepEqual(run('@设计 @ 执行 看看'), { targets: [{ name: '设计', start: 0, end: 3 }], body: '@ 执行 看看' },
+    '第二个 @ 后面加空格：从它开始全是正文，第一个照送');
+  assert.deepEqual(run('@审核 @审核 看一下').targets.map((m) => m.name), ['审核', '审核'], '重复点名各占一条（后端发的时候去重）');
+  assert.deepEqual(run('@ui-review，看一下').targets.map((m) => m.name), ['ui-review'], '连字符是岗位名能有的字符');
+  // 非 BMP 的字符（CJK 扩展区的汉字）在 JS 字符串里是两个码元：名字字符得按码点问
+  const ext = '\u{20000}';
+  assert.deepEqual(run('@审核' + ext + '看一下').targets, [], '名字后面的汉字算进记号：记号不再是岗位，整句不给它标色');
+  assert.deepEqual(plain(M.parseDirect('@' + ext + '号 看一下', [ext + '号'])),
+    { targets: [{ name: ext + '号', start: 0, end: 4 }], body: '看一下' }, '岗位名里有这样的汉字：位置是码元的下标');
+  assert.deepEqual(plain(M.parseDirect('@' + ext + ' 看一下', [ext + '号'])).targets, [], '只打到名字的一半不算');
+  // 变异对照：三处「照后端写」的认定各拆一处，结果必须变
+  const byUnit = load(mutateSrc(PURE, 'if (!NAME_CHAR.test(c)) break;', 'if (!NAME_CHAR.test(s[j])) break;'));
+  assert.equal(plain(byUnit.parseDirect('@审核' + ext + '看一下', NAMES4)).targets.length, 1,
+    '变异之后按码元问：半个代理对不是字母，记号短一截，把送不到的标成送得到');
+  const asciiWord = load(mutateSrc(PURE, String.raw`const NAME_CHAR = /[\p{L}\p{N}_-]/u;`, String.raw`const NAME_CHAR = /[\w-]/u;`));
+  assert.equal(plain(asciiWord.parseDirect('@审核 看一下', NAMES4)).targets.length, 0, 'JS 的 \w 不认中文');
+  const noDigit = load(mutateSrc(PURE, String.raw`const NAME_CHAR = /[\p{L}\p{N}_-]/u;`, String.raw`const NAME_CHAR = /[\p{L}_-]/u;`));
+  assert.equal(plain(noDigit.parseDirect('@审核2，看一下', ['审核2'])).targets.length, 0,
+    '数字也是名字字符：不然「审核2」被切成「审核」');
+  const noDash = load(mutateSrc(PURE, String.raw`const NAME_CHAR = /[\p{L}\p{N}_-]/u;`, String.raw`const NAME_CHAR = /[\p{L}\p{N}]/u;`));
+  assert.equal(plain(noDash.parseDirect('@ui-review，看一下', NAMES4)).targets.length, 0);
+  const noSep = load(mutateSrc(PURE, "const SEPARATORS = '，、；：';", "const SEPARATORS = '';"));
+  assert.equal(plain(noSep.parseDirect('@审核，帮我看下', NAMES4)).body, '，帮我看下', '分隔标点进了正文');
+  const bomIsSpace = load(mutateSrc(PURE, String.raw`const isSpace = (c) => c !== '\uFEFF' && `, 'const isSpace = (c) => '));
+  assert.equal(plain(bomIsSpace.parseDirect('\ufeff@审核 看一下', NAMES4)).targets.length, 1, 'BOM 被当成空白');
+  const jsSpace = load(mutateSrc(PURE, String.raw`const isSpace = (c) => c !== '\uFEFF' && /[\s\u001c-\u001f\u0085]/u.test(c);`,
+    'const isSpace = (c) => /\s/.test(c);'));
+  assert.equal(plain(jsSpace.parseDirect('\u001c@审核 看一下', NAMES4)).targets.length, 0, '后端算空白的那几个控制字符');
+});
+
+test('parseDirect：空白照后端认——BOM 不是空白，几个控制字符是', () => {
+  const names = ['审核'];
+  assert.deepEqual(plain(M.parseDirect('\ufeff@审核 看一下', names)).targets, [], 'BOM 开头：后端不去它，这句话不以 @ 开头');
+  assert.equal(plain(M.parseDirect('\u001c@审核 看一下', names)).targets.length, 1, '后端把这几个控制字符当空白');
+  assert.equal(plain(M.parseDirect('\u0085@审核 看一下', names)).targets.length, 1);
+  assert.equal(plain(M.parseDirect('@审核\ufeff看一下', names)).body, '\ufeff看一下', '记号后面的 BOM 不当分隔');
+});
+
+/** 整个 teamdirect.js（岗位表缓存、rosterNames 都是真的）+ input-fx.js 的高亮层两个函数，配假的
+ *  输入框、镜像层与请求真跑。 */
+function loadOverlay(fx) {
+  const src = TD.replace(/^import[^\n]*\n/gm, '').replace(/^export \{[\s\S]*?\};\n/m, '');
+  const ctx = { ICO16: {}, esc, showBanner: () => {}, document: mkDoc(), fetch: (...a) => fx.fetch(...a),
+    _hgInput: fx.input, _hgOverlayEl: fx.overlay, _HG_MENTION_FILES: fx.files };
+  if (fx.clock) ctx.Date = { now: () => fx.clock.at };       // 拨时钟：失败之后多久才重取
+  fx.ctx = ctx;
+  // 上一次输入事件带来的团队位置：用例要能改它（换了会话 → 空的）
+  Object.defineProperty(ctx, '_hgTeam', { get: () => fx.team, set: (v) => { fx.team = v; }, configurable: true });
+  const fns = ['function _hgMentionReset() {', 'function directMarks(text, team) {', 'function renderOverlay(text, team) {']
+    .map((h) => cutFn(INPUT, h)).join('\n');
+  vm.runInNewContext(src + '\n' + fns +
+    '\nthis.M = { renderOverlay, directMarks, rosterPosts, rosterForget, rosterNames, _hgMentionReset };', ctx);
+  return ctx.M;
+}
+const LEAD2 = { role: 'lead', members: [] };
+const POSTS2 = [{ name: '审核' }, { name: '设计' }];
+function mkOv(value, team, opts = {}) {
+  const fx = { input: mkInput(value), overlay: { innerHTML: '' }, files: opts.files || [], team, fetched: 0, urls: [],
+    posts: opts.posts === undefined ? POSTS2 : opts.posts,
+    fetch: (url) => {
+      fx.fetched++; fx.urls.push(url);
+      return Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: fx.posts }) });
+    } };
+  fx.M = loadOverlay(fx);
+  return fx;
+}
+const marked = (html) => html.match(/<span class="hg-mention-post">[^<]*<\/span>/g) || [];
+const linked = (html) => html.match(/<span class="hg-mention-hl">[^<]*<\/span>/g) || [];
+const POST3 = '<span class="hg-mention-post">@审核</span>';
+
+test('真跑高亮层：只有会被送达的 @ 记号标色——正文里的、不是岗位的、@ 后加空格的都不标', async () => {
+  const ov = mkOv('@审核 看一下 @设计', LEAD2);
+  await ov.M.rosterPosts();                      // 岗位表已在缓存里：每敲一个字都能当场算
+  ov.M.renderOverlay(ov.input.value, ov.team);
+  assert.equal(ov.overlay.innerHTML, POST3 + ' 看一下 @设计', '正文原样；正文里的 @设计 不标');
+  ov.M.renderOverlay('@设计 @审核，接口按 v2 来', ov.team);
+  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@设计</span> <span class="hg-mention-post">@审核</span>，接口按 v2 来',
+    '两个目标各标一段，分隔标点不进标色的区间');
+  ov.M.renderOverlay('@审核 @审核 看一下', ov.team);
+  assert.deepEqual(marked(ov.overlay.innerHTML), [POST3, POST3], '重复点名两处都标');
+  for (const text of ['@ 审核 看一下', '你好 @审核', '@张三 看一下', '@审核2 看看', '看 @src/a.js', '']) {
+    ov.M.renderOverlay(text, ov.team);
+    assert.equal(marked(ov.overlay.innerHTML).length, 0, JSON.stringify(text));
+    assert.equal(ov.overlay.innerHTML, '', JSON.stringify(text) + '：没有文件引用时镜像层是空的');
+  }
+  ov.M.renderOverlay('@设计 @ 执行 看看', ov.team);
+  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@设计</span> @ 执行 看看',
+    '@ 后面加空格的不是点名：不标，也不打断正文');
+  assert.equal(ov.fetched, 1, '算标色不再取岗位表');
+  // 省略 team：用上一次输入事件带来的那个；换了会话之后是空的，就不标
+  ov.team = null;
+  ov.M.renderOverlay('@审核 看一下');
+  assert.equal(ov.overlay.innerHTML, '');
+  ov.team = LEAD2;
+  ov.M.renderOverlay('@审核 看一下');
+  assert.equal(ov.overlay.innerHTML, POST3 + ' 看一下', '上一次输入事件带来的是负责人：照标');
+  ov.M._hgMentionReset();                     // 换了会话：团队位置只能靠它来清，用例不替它清
+  ov.M.renderOverlay('@审核 看一下');
+  assert.equal(ov.overlay.innerHTML, '', '换了会话：上个会话的团队位置不带过来');
+  for (const team of [{ role: 'member', members: [] }, { role: 'none', off: true, members: [] }]) {
+    ov.M.renderOverlay('@审核 看一下', team);
+    assert.equal(ov.overlay.innerHTML, '', '成员 / 关了团队的会话：那里的 @ 不会送达，不标');
+  }
+});
+
+test('真跑高亮层：岗位表没取到先不标，取回来输入框还是这一句才补画；用户接着打了就不画', async () => {
+  const ov = mkOv('@审核 看一下', LEAD2);
+  ov.M.renderOverlay(ov.input.value, ov.team);
+  assert.equal(ov.overlay.innerHTML, '', '没取到岗位表：不猜');
+  assert.deepEqual(ov.urls, ['/api/harness/team/roster'], '去取');
+  await tick(); await tick();
+  assert.equal(ov.overlay.innerHTML, POST3 + ' 看一下', '取回来了：同一句补画');
+  assert.deepEqual(plain(ov.M.rosterNames()), ['审核', '设计']);
+  // 取到之前用户接着打了：过期的那一次丢掉
+  const late = mkOv('@审', LEAD2);
+  let give;
+  late.fetch = () => new Promise((r) => { give = r; });
+  late.M.renderOverlay(late.input.value, late.team);
+  late.input.value = '@审核 看一下登录页';
+  give({ json: () => Promise.resolve({ ok: true, posts: POSTS2 }) });
+  await tick(); await tick();
+  assert.equal(late.overlay.innerHTML, '', '文本变了：这一次不画（下一次输入会重算）');
+  late.M.renderOverlay(late.input.value, late.team);
+  assert.equal(late.overlay.innerHTML, POST3 + ' 看一下登录页', '下一次重画按新的文本算');
+  // 编队改了（弹窗保存之后作废缓存）：名字跟着作废，标色按新编队来
+  ov.M.rosterForget();
+  assert.equal(ov.M.rosterNames(), null);
+  ov.posts = [{ name: '探查' }];
+  ov.M.renderOverlay('@审核 看一下', ov.team);
+  await tick(); await tick();
+  assert.equal(ov.overlay.innerHTML, '', '审核不在编队里了：不再标');
+  ov.M.renderOverlay('@探查 看一下', ov.team);
+  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@探查</span> 看一下');
+});
+
+test('真跑高亮层：岗位表取不到时不会「失败 → 重画 → 再请求」地转下去', async () => {
+  const clock = { at: 9000000 };
+  const ov = mkOv('@审核 看一下', LEAD2);
+  ov.clock = clock;
+  ov.M = loadOverlay(ov);                         // 带时钟的那一份
+  let tries = 0;
+  ov.fetch = () => { tries++; return Promise.reject(new Error('后端正在重启')); };
+  for (let i = 0; i < 5; i++) ov.M.renderOverlay(ov.input.value, ov.team);   // 用户还在敲
+  await tick(); await tick(); await tick();
+  for (let i = 0; i < 5; i++) ov.M.renderOverlay(ov.input.value, ov.team);
+  await tick(); await tick(); await tick();
+  assert.equal(tries, 1, '取失败之后的重画不再引出请求');
+  assert.equal(ov.overlay.innerHTML, '', '取不到岗位表：不标色（不猜）');
+  ov.input.value = '@设计 看一下';
+  for (let i = 0; i < 3; i++) ov.M.renderOverlay(ov.input.value, ov.team);
+  await tick(); await tick();
+  assert.equal(tries, 1, '没到 5 秒：换了一句、接着敲都不重取');
+  clock.at += 5000;
+  ov.M.renderOverlay(ov.input.value, ov.team);
+  await tick(); await tick();
+  assert.equal(tries, 2, '过了一阵：下一次重画再取');
+  // 后端回来了：取到就标
+  ov.fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: POSTS2 }) });
+  clock.at += 5000;
+  ov.M.renderOverlay(ov.input.value, ov.team);
+  await tick(); await tick();
+  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@设计</span> 看一下');
+});
+
+test('真跑高亮层：取回来了、名字却读不到（缓存被改坏的那种情况）——不补画，也不再取', async () => {
+  const ov = mkOv('@审核 看一下', LEAD2);
+  // 人为：岗位名的同步读法永远说没取到。重画超过 20 次就让这一条当场报错——不然它会把
+  // 整个测试进程带进一圈停不下来的微任务里，表现是「卡死」而不是「变红」
+  vm.runInNewContext('const real = renderOverlay; let paints = 0; this.paints = () => paints;\n'
+    + 'renderOverlay = function (a, b) { if (++paints > 20) throw new Error("补画停不下来"); return real(a, b); };'
+    + '\nrosterNames = () => null;', ov.ctx);
+  ov.ctx.renderOverlay(ov.input.value, ov.team);      // 经 vm 里那个带计数的入口
+  await tick(); await tick(); await tick();
+  assert.equal(ov.fetched, 1, '只取这一次');
+  assert.equal(ov.ctx.paints(), 1, '名字读不到：补画那一下不做（做了也只会再去取）');
+  assert.equal(ov.overlay.innerHTML, '');
+});
+
+test('不变量：取岗位表的请求一旦了结，岗位名的同步读法就不再说「没取到」', async () => {
+  // 高亮层靠这一条不会「失败 → 重画 → 再请求」：取回来之后的重画读得到名字（或读得到
+  // 「空」，知道不用再问），只有从没取过才是 null
+  const ok = loadTd({ banners: [], fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: POSTS4 }) }) });
+  await ok.rosterPosts();
+  assert.deepEqual(plain(ok.rosterNames()), ['审核', '设计', '执行']);
+  const empty = loadTd({ banners: [], fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: [] }) }) });
+  await empty.rosterPosts();
+  assert.deepEqual(plain(empty.rosterNames()), [], '空编队是「有岗位表、里面没有岗位」，不是「没取到」');
+  const nope = loadTd({ banners: [], fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: false }) }) });
+  await nope.rosterPosts();
+  assert.deepEqual(plain(nope.rosterNames()), []);
+  const bad = loadTd({ banners: [], fetch: () => Promise.reject(new Error('断网')) });
+  await bad.rosterPosts();
+  assert.deepEqual(plain(bad.rosterNames()), [], '刚取失败的那一阵也不说「没取到」');
+  assert.equal(loadTd({ banners: [], fetch: () => Promise.reject(new Error('不发')) }).rosterNames(), null, '从没取过才是 null');
+});
+
+test('真跑高亮层：与文件引用的底色同在一层，各标各的；正文照转义', async () => {
+  const ov = mkOv('@审核 看 D:/w/a.js <b>', LEAD2, { files: ['D:/w/a.js'] });
+  await ov.M.rosterPosts();
+  ov.M.renderOverlay(ov.input.value, ov.team);
+  assert.equal(ov.overlay.innerHTML, POST3 + ' 看 <span class="hg-mention-hl">D:/w/a.js</span> &lt;b&gt;');
+  assert.equal(marked(ov.overlay.innerHTML).length, 1);
+  assert.equal(linked(ov.overlay.innerHTML).length, 1);
+  ov.M.renderOverlay('', ov.team);
+  assert.equal(ov.overlay.innerHTML, '', '输入框清空：镜像层清空');
+});
+
+test('着色的接线：条件、过期响应、每次重画都带着团队位置、与文件引用是两种颜色', () => {
+  const marks = cutFn(INPUT, 'function directMarks(text, team) {');
+  assert.ok(marks.includes("if (!(team && team.role === 'lead') || !mayDirect(text)) return [];"), '成员 / 关了团队的会话不标');
+  assert.ok(marks.includes('if (!names) {') &&
+    marks.includes('if (_hgInput.value === text && rosterNames()) renderOverlay(text, team);'),
+    '岗位表没取到过就去取一次；取回来名字读得到了、输入框里还是这一句才补画（两个条件各防着一圈停不下来的重画）');
+  assert.ok(marks.includes('return parseDirect(text, names).targets;'), '哪些记号会被送达由 parseDirect 说了算');
+  const overlay = cutFn(INPUT, 'function renderOverlay(text, team) {');
+  assert.ok(overlay.includes('const marks = directMarks(text, team === undefined ? _hgTeam : team);'));
+  assert.ok(overlay.includes('<span class="hg-mention-post">${esc(text.slice(m.start, m.end))}</span>'), '记号照转义');
+  assert.ok(INPUT.includes('_hgTeam = team || null;'), '输入事件带来的团队位置记下来');
+  const reset = cutFn(INPUT, 'function _hgMentionReset() {');
+  assert.ok(reset.includes('_hgTeam = null;'), '换了会话：上个会话的团队位置不带过来（钉的是这个函数里的那一句，模块顶部的声明不算）');
+  assert.ok(TD.includes('function rosterNames() {') &&
+    TD.includes("if (_roster.failedAt && Date.now() - _roster.failedAt < ROSTER_RETRY) return [];\n  return null;"),
+    '岗位名的同步读法：刚取失败的那一阵给空数组，没取到过才给 null');
+  // 按输入框当前文本重画高亮的调用点都带着当前会话的团队位置；不带的那一处（选中文件后）用上一次输入事件带来的
+  const all = MAIN + '\n' + CHAT + '\n' + INPUT;
+  assert.equal((all.match(/renderOverlay\(_hgInput\.value\)/g) || []).length, 1, '不带 team 的调用多了：那里就不标了');
+  assert.equal((all.match(/renderOverlay\(_hgInput\.value, /g) || []).length, 8, 'main.js 四处、chatctl.js 四处');
+  assert.ok(INPUT.includes("renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键"));
+  const onInput = MAIN.slice(MAIN.indexOf("_hgInput.addEventListener('input', () => {"), MAIN.indexOf("_hgInput.addEventListener('input', () => {") + 420);
+  assert.ok(onInput.indexOf('const team = teamOf(_HG.sessions, _HG.sid);\n    updateMention(team);') > 0 &&
+    onInput.indexOf('updateMention(team);') < onInput.indexOf('renderOverlay(_hgInput.value, team);'), '先记住团队位置，再重画');
+  // 两种颜色（用户拍板「要标记不同颜色」）：标色用强调色，文件引用用天空色；镜像层文字保持透明
+  const post = CSS.slice(CSS.indexOf('.hg-input-overlay .hg-mention-post {'), CSS.indexOf('.hg-input-overlay .hg-mention-post {') + 300);
+  const hl = CSS.slice(CSS.indexOf('.hg-input-overlay .hg-mention-hl {'), CSS.indexOf('.hg-input-overlay .hg-mention-hl {') + 140);
+  assert.ok(post.includes('var(--accent)') && !post.includes('var(--h-sky)'), post);
+  assert.ok(hl.includes('var(--h-sky)') && !hl.includes('var(--accent)'), hl);
+  assert.ok(post.includes('color: transparent;'), '标的是底色：textarea 里的文字在上面照常显示');
 });

@@ -80,9 +80,10 @@ const root = window;
         : row.mkind;                        // renew/sysnote/audit
       L.text = row.text || '';
       if (row.mkind === 'team_direct') {
-        // Agent Teams：用户 @ 成员的那一行——收件的岗位、各自的送达情况、附件
+        // Agent Teams：用户 @ 成员的那一行——收件的岗位、各自的送达情况、附件。
+        // 投影行是后端写的，键名跟后端走（n_images）；到了消息行这一层才叫 nImages
         L.to = row.to || []; L.results = row.results || [];
-        L.nImages = row.nImages || 0; L.files = row.files || [];
+        L.nImages = row.n_images || 0; L.files = row.files || [];
       } else if (row.mkind === 'team_reply') {
         // 成员对用户的答复回显——成员名与它的会话号（「查看完整过程」切过去用）
         L.member = row.member || ''; L.msid = row.msid || '';

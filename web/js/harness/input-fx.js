@@ -4,9 +4,14 @@ import { esc, showBanner } from '../core/util.js';
 import { _hgAttsEl, _hgConn, _hgInput, _hgMentionEl, _hgOverlayEl, _hgWrap } from './state.js';
 import { _HARNESS_IMG_EXT, _HG } from './base.js';
 import { openLightbox } from './ask-md.js';
-import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts } from './teamdirect.js';
+import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,
+  rosterNames, rosterPosts } from './teamdirect.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
-  function _hgMentionReset() { _HG_MENTION_FILES.length = 0; }
+  let _hgTeam = null;             // 上一次输入事件带来的团队位置：高亮层标「会被送达的 @ 记号」要用
+  function _hgMentionReset() {
+    _HG_MENTION_FILES.length = 0;
+    _hgTeam = null;               // 换了会话：上个会话的团队位置不能带过来
+  }
   function closeMention() {
     // a656：页面早期/切换会话时 _hgMentionEl 可能尚未构建（黑匣子实锤
     // newChat→switchTo→closeMention 必抛 Cannot read properties of
@@ -17,6 +22,7 @@ import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts
   /** team 是当前会话在团队里的位置（teampanel.teamOf）：只有「团队开着的负责人」
    *  才带岗位候选——成员会话的输入框是禁用的，@ 岗位也只在负责人的输入框里有意义。 */
   function updateMention(team) {
+    _hgTeam = team || null;
     const pos = _hgInput.selectionStart;
     const before = _hgInput.value.slice(0, pos);
     const at = before.lastIndexOf('@');
@@ -96,6 +102,7 @@ import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts
       const got = applyPostMention(_hgInput.value, m.at, it.name);
       _hgInput.value = got.value;
       closeMention();
+      renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键
       _hgInput.focus();
       requestAnimationFrame(() => _hgInput.setSelectionRange(got.caret, got.caret));
       return;
@@ -113,14 +120,39 @@ import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts
     requestAnimationFrame(() => _hgInput.setSelectionRange(caret, caret));
     renderOverlay(_hgInput.value);
   }
-  function renderOverlay(text) {
-    if (!text || !_HG_MENTION_FILES.length) { _hgOverlayEl.innerHTML = ''; return; }
+  /** 这句话里会被送达的 @ 记号在原文里的位置。只有团队开着的负责人的输入框里才标——别处
+   *  @ 岗位不会送达，标了就是骗人。岗位名取缓存的岗位表：取到过就当场算（每敲一个字都要
+   *  重画，等不了请求）；没取到过先不标，去取一次，取回来之后名字读得到了、输入框里还是
+   *  这一句才补画。「名字读得到了」这个条件不能省：补画要是又去取，就成了一圈停不下来
+   *  的重画（取失败有冷却，管不到「取回来了却读不到」）。 */
+  function directMarks(text, team) {
+    if (!(team && team.role === 'lead') || !mayDirect(text)) return [];
+    const names = rosterNames();
+    if (!names) {
+      rosterPosts().then(() => {
+        if (_hgInput.value === text && rosterNames()) renderOverlay(text, team);
+      });
+      return [];
+    }
+    return parseDirect(text, names).targets;
+  }
+  function renderOverlay(text, team) {
+    // 会被送达的「@岗位名」记号标另一种底色（用户拍板「只有满足条件的，要标记不同颜色，
+    // 让用户知道，我真的@成功了」）。team 省略时用上一次输入事件带来的那个
+    const marks = directMarks(text, team === undefined ? _hgTeam : team);
+    if (!text || (!_HG_MENTION_FILES.length && !marks.length)) { _hgOverlayEl.innerHTML = ''; return; }
     const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const sorted = [..._HG_MENTION_FILES].sort((a, b) => b.length - a.length);
-    const re = new RegExp(`(${sorted.map(escRe).join('|')})`, 'g');
-    _hgOverlayEl.innerHTML = text.split(re).map(p =>
-      sorted.includes(p) ? `<span class="hg-mention-hl">${esc(p)}</span>` : esc(p)
-    ).join('');
+    const re = sorted.length ? new RegExp(`(${sorted.map(escRe).join('|')})`, 'g') : null;
+    const files = (seg) => re
+      ? seg.split(re).map(p => sorted.includes(p) ? `<span class="hg-mention-hl">${esc(p)}</span>` : esc(p)).join('')
+      : esc(seg);
+    let html = '', at = 0;
+    for (const m of marks) {
+      html += files(text.slice(at, m.start)) + `<span class="hg-mention-post">${esc(text.slice(m.start, m.end))}</span>`;
+      at = m.end;
+    }
+    _hgOverlayEl.innerHTML = html + files(text.slice(at));
   }
   function _attUrl(a) {
     // v3.5.136（用户实锤「拖拽进来的图片无法点击预览」）：拖拽附件的 path

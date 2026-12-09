@@ -783,7 +783,7 @@ function buildClaudeHarnessTab(opts = {}) {
       _hgInput.value = m?.dataset.rtext || '';
       _hgInput.style.height = 'auto';
       _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       _HG.atts = [];
       (atts?.images || []).forEach(p => _HG.atts.push(
         { name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg: true }));
@@ -1396,7 +1396,7 @@ function buildClaudeHarnessTab(opts = {}) {
       const it = arr.splice(i, 1)[0]; renderQueue();
       _qact('del', it, null, true);
       _hgInput.value = it.text || '';
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       if ((it.images || []).length || (it.files || []).length)
         showBanner('附件不随草稿返回，请重新添加', 3000, true);
       _hgInput.focus();
@@ -1882,8 +1882,9 @@ function buildClaudeHarnessTab(opts = {}) {
   _hgInput.addEventListener('input', () => {
     _hgInput.style.height = 'auto';
     _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
-    renderOverlay(_hgInput.value);
-    updateMention(teamOf(_HG.sessions, _HG.sid));
+    const team = teamOf(_HG.sessions, _HG.sid);
+    updateMention(team);
+    renderOverlay(_hgInput.value, team);   // 高亮层按当前会话的团队位置标「会被送达的 @ 记号」
     slashMenuUpdate();          // v2.21：/ 前缀弹内建命令+技能菜单
   });
 
@@ -2041,7 +2042,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const si = e.target.closest('[data-skill]');
     if (si) {
       _hgInput.value = (_hgInput.value ? _hgInput.value.replace(/\s*$/, ' ') : '') + '/' + si.dataset.skill + ' ';
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       closePop(); _hgInput.focus(); return;
     }
     // v2.20：项目目录下拉（最近目录 + 浏览）

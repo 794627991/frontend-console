@@ -655,7 +655,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       else execSlash('/' + x.slash);
     } else {
       _hgInput.value = '/' + x.skill + ' ';           // 技能：插入待补参（同⚡按钮行为）
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       _hgInput.focus();
     }
   }
@@ -822,7 +822,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       _HG.histNav = { history, index: idx, draft, recalled: history[idx] };
       _hgInput.value = history[idx];
       _hgInput.style.height = 'auto'; _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       requestAnimationFrame(() => _hgInput.setSelectionRange(_hgInput.value.length, _hgInput.value.length));
       return true;
     }
@@ -830,11 +830,11 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     e.preventDefault();
     if (nav.index >= nav.history.length - 1) {
       _hgInput.value = nav.draft; _HG.histNav = null;
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
     } else {
       _HG.histNav = { history: nav.history, index: nav.index + 1, draft: nav.draft, recalled: nav.history[nav.index + 1] };
       _hgInput.value = _HG.histNav.recalled;
-      renderOverlay(_hgInput.value);
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
     }
     return true;
   }

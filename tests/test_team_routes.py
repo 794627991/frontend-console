@@ -2012,6 +2012,26 @@ def test_a_seat_member_with_no_background_gets_no_background_section(env, app, m
     assert "【背景】" not in text and "【现在做什么】" in text
 
 
+def test_the_leads_transcript_is_read_once_per_muster_round_and_not_at_all_when_everyone_is_seated(
+        env, app, monkeypatch):
+    """背景要整份读负责人的转写才摘得出来：一轮补位里有几个岗位要就位也只读一次；岗位
+    都在的那一轮（负责人每次动团队都会跑一遍）一次都不读。"""
+    _lead(env)
+    _set_roster(monkeypatch)
+    import src.harness.transcript as TX
+    reads = []
+
+    def transcript_for(s):
+        reads.append(s.sid)
+        return [{"role": "user", "text": "把登录页改一下"}]
+    monkeypatch.setattr(TX, "transcript_for", transcript_for)
+    assert TR._muster(LEAD_SID, _lead_s()) == 4
+    assert reads == [LEAD_SID]
+    for m in _board()["members"]:
+        assert "用户：把登录页改一下" in _sessions()[m["sid"]].sent[0][0]
+    assert TR._muster(LEAD_SID, _lead_s()) == 0 and reads == [LEAD_SID], "都就位了：不读转写"
+
+
 def test_building_a_task_or_dispatching_work_is_what_starts_the_team(env, app, monkeypatch):
     """团队开关默认开，所以「开团队」落在负责人的动作上：建任务、拉成员、指派算开工；
     只看板不算；成员建任务也不算（用户拍板「开团队时自动拉起全编队」）。"""
@@ -2506,6 +2526,34 @@ def test_a_message_that_does_not_start_with_a_post_name_is_not_a_direct_message(
     assert _board()["seq"] == seq, "一个字都没动：前端照常把它发给负责人"
 
 
+def test_a_post_name_followed_straight_by_punctuation_is_still_a_direct_message(env, app, monkeypatch):
+    """中文输入法的常态写法：名字后面不空格、直接跟标点。标点当分隔，不进正文。"""
+    _review_team(env, monkeypatch)
+    lead = _lead_s()
+
+    def idle():          # 替身收到一条就算在忙、下一条入队：每句之前都拨回空闲，看的是「发出去了」
+        for m in _board()["members"]:
+            _sessions()[m["sid"]].busy = False
+    idle()
+    assert _direct(app, "@审核，看一下登录页")["results"][0]["sent"] is True
+    assert _seated()[1].sent[-1][0] == "【用户直接指示】\n\n看一下登录页"
+    assert lead.emitted[-1]["kind"] == "team_direct" and lead.emitted[-1]["text"] == "看一下登录页"
+    idle()
+    r = _direct(app, "@设计 @执行，接口按 v2 来")
+    assert [x["post"] for x in r["results"]] == ["设计", "执行"]
+    assert _seated("designer")[1].sent[-1][0] == "【用户直接指示】（这一条同时发给了：执行）\n\n接口按 v2 来"
+    assert _seated("worker")[1].sent[-1][0] == "【用户直接指示】（这一条同时发给了：设计）\n\n接口按 v2 来"
+    # 顿号后面不带 @ 的名字不是第二个目标：只有设计收到，正文原样带着它（那一行上看得见发给谁）
+    idle()
+    worker = _seated("worker")[1]
+    n = len(worker.sent)
+    r = _direct(app, "@设计、执行 接口按 v2 来")
+    assert [x["post"] for x in r["results"]] == ["设计"]
+    assert _seated("designer")[1].sent[-1][0] == "【用户直接指示】\n\n执行 接口按 v2 来"
+    assert len(worker.sent) == n
+    assert _code(_direct(app, "@审核：")) == (False, "TEAM_INVALID_ARGUMENT"), "只有名字和标点，没有正文"
+
+
 def test_a_direct_message_to_a_post_that_cannot_launch_is_refused_before_anything_moves(
         env, app, monkeypatch):
     _lead(env, model="m-a", conn="方案A")
@@ -2656,6 +2704,7 @@ def test_a_long_answer_is_cut_for_the_echo_and_the_note(env, app, monkeypatch):
 def test_how_the_lead_hears_of_the_answer_follows_the_same_three_paths(env, app, monkeypatch, state):
     ms = _review_team(env, monkeypatch)
     lead = _lead_s()
+    since = _board()["seq"]
     if state == "busy":
         lead.busy = True
     elif state == "halted":
@@ -2676,6 +2725,21 @@ def test_how_the_lead_hears_of_the_answer_follows_the_same_three_paths(env, app,
         assert lead.emitted == [], "负责人会话没了：无处回显，也不报错"
     else:
         assert lead.emitted[-1]["kind"] == "team_reply"
+    if state == "waiting":
+        # 它在 team_wait 里：那一轮轮询自己带着上次的 seq，读得到这条流水（入账的
+        # 水位只管「下一次不带 since_seq 的 team_wait 从哪起」，管不到它）
+        with TR._wait_lock:
+            TR._waiting.pop(LEAD_SID, None)
+        r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=since)
+        assert [e["kind"] for e in r["events"]] == ["reply"], "在等的那一轮自己读到答复"
+    if state == "busy":
+        # 入账的那一句话就是它的知情：之后不带 since_seq 的 team_wait 从水位起，这条
+        # 流水不再重复给一遍（带旧 seq 来问的照旧读得到——水位不删账）
+        lead.busy = False
+        r = _poll(app, sid=LEAD_SID, wait_s=0)
+        assert r["events"] == [] and r["timeout"] is True
+        r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=since)
+        assert [e["kind"] for e in r["events"]] == ["reply"]
 
 
 def test_the_session_calls_back_into_the_team_routes_at_the_right_moments():

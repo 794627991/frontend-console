@@ -843,12 +843,14 @@ class V4Feed(object):
                 # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的
                 # 送达情况）、成员对用户的答复回显（team_reply，带成员名与会话号——
                 # 「查看完整过程」切过去用）。都是负责人会话流里的行，不建回合、不进
-                # 模型上下文（CLI 没收到这些）
+                # 模型上下文（CLI 没收到这些）。每种行只带自己用的键：行上多一个别种行
+                # 的空键，「前端读的键 = 行上带的键」这条两头对上的约定就没法严着比
+                fields = ({"to": data.get("to") or [], "results": data.get("results") or [],
+                           "n_images": data.get("n_images") or 0, "files": data.get("files") or []}
+                          if t == "team_direct" else
+                          {"member": data.get("member") or "", "msid": data.get("msid") or ""})
                 d, _ = self._row("", "marker", ts, seq, mkind=t,
-                                 text=data.get("text") or "",
-                                 to=data.get("to") or [], results=data.get("results") or [],
-                                 n_images=data.get("n_images") or 0, files=data.get("files") or [],
-                                 member=data.get("member") or "", msid=data.get("msid") or "")
+                                 text=data.get("text") or "", **fields)
                 ds.append(d)
             elif t == "ask":
                 # 交互提问进 A 区（V3 形态=挂 dock 的 askRender 面板，非消息行）；

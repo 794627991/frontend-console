@@ -2043,8 +2043,11 @@
     "js/harness/teamdirect.js": [
      "applyPostMention",
      "atMentionable",
+     "mayDirect",
      "mentionList",
      "mentionPosts",
+     "parseDirect",
+     "rosterNames",
      "rosterPosts"
     ]
    }
@@ -3149,10 +3152,12 @@
     "mayDirect",
     "mentionList",
     "mentionPosts",
+    "parseDirect",
     "renderTeamDirect",
     "renderTeamReply",
     "replyView",
     "rosterForget",
+    "rosterNames",
     "rosterPosts",
     "teamRowClick",
     "teamRowHtml"
