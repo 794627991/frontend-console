@@ -1,18 +1,18 @@
 // ============================================================
-// 文档渲染引擎（2026-11-26）——pptx / xlsx 的新渲染实现
+// 文档渲染引擎——pptx / xlsx 的渲染实现
 //
-// 用户令（D01/D02/D04）：pptx 用 @aiden0z/pptx-renderer、xlsx 用
+// 用户令：pptx 用 @aiden0z/pptx-renderer、xlsx 用
 // @extend-ai/react-xlsx 的 wasm 引擎，默认打开一律只读；主界面标签页里
-// 现有的 office 预览一并换新引擎（一套引擎两处用）；xlsx 自研编辑网格退役。
+// 现有的 office 预览一并换这套引擎（一套引擎两处用）；xlsx 自研编辑网格退役。
 //
-// **两个库都按 Step 0 实测的形态接**（V02/V03 的结论）：
+// **两个库都按实测过的形态接**：
 //  · pptx-renderer 1.4.0 是自包含单文件（2.26MB，零外部 import），直接 import。
 //  · xlsx-engine 的 dist 里有 5 个裸模块引用、还残留 process.env.NODE_ENV，
 //    靠 index.html 的 importmap + window.process 替身解决。**不要**再把 dist
-//    原样拷进来指望能用——实测必炸（见文档 10.2 的 V02 结论）。
+//    原样拷进来指望能用——实测必炸。
 //
-// 与旧引擎的关系：本模块只做「渲染」，不碰 OnlyOffice 编辑链（D03 要求原样
-// 不动）、不碰 PDF（A01 保持现有 pdf.js 链）。
+// 本模块只做「渲染」，不碰 OnlyOffice 编辑链（原样
+// 不动）、不碰 PDF（保持现有 pdf.js 链）。
 // ============================================================
 
 // 两个库都是几 MB 的 ES module：并发打开两个文档时只 import 一次。
@@ -57,7 +57,7 @@ function _errText(e) {
 
 // ---------------------------------------------------------------
 // pptx：PptxViewer 列表模式（按需挂载，大 PPT 不会一次渲染全部）
-// 返回 { dispose() }，供关闭标签时清理（AC-1.12 要求无残留定时器/监听）
+// 返回 { dispose() }，供关闭标签时清理（不许留残留定时器/监听）
 // ---------------------------------------------------------------
 export async function openPptx(container, buf, opts) {
   opts = opts || {};
@@ -86,12 +86,11 @@ export async function openPptx(container, buf, opts) {
   return {
     kind: 'pptx',
     // **总页数**取 presentation.slides.length（PptxViewer 的 slideCount
-    // getter）。旧码用「已挂载的张数」——列表模式只有视口附近几张，页数恒偏小
-    // （2026-11-26 评审 B3）。
+    // getter）。用「已挂载的张数」的话，列表模式只有视口附近几张，页数恒偏小。
     slideCount: viewer.slideCount || 0,
     mountedCount: (viewer.getMountedSlides && viewer.getMountedSlides().length) || 0,
     errors: container.__slideErrors || [],
-    // **文本索引走 library 的 getTextIndex**（a706 评审 B3）：列表模式下只有
+    // **文本索引走 library 的 getTextIndex**：列表模式下只有
     // 视口附近的幻灯片挂载了内容，读 DOM 的 innerText 拿不到首屏之外的文本。
     // 索引基于整个 presentation，与渲染状态无关。返回项形如
     //   {slideIndex, nodeId, nodePath, nodeType, textKind, text, bounds, rowIndex?, cellIndex?}
@@ -109,9 +108,9 @@ export async function openPptx(container, buf, opts) {
     goToSlide: (i) => viewer.goToSlide(i),
     setFitMode: (m) => viewer.setFitMode(m),
     setZoom: (p) => viewer.setZoom(p),
-    // 用户令 D01「默认打开一律只读」：这个库本身就是只读渲染器，无编辑入口
+    // 用户令「默认打开一律只读」：这个库本身就是只读渲染器，无编辑入口
     dispose() {
-      // **库有公开的 destroy()**（评审 B3 更正了我的旧注释）。不调它会把
+      // **库有公开的 destroy()**。不调它会把
       // ResizeObserver 与若干 window resize 监听留在原地（Viewer.d.ts 的
       // resizeObserver / windowResizeHandler），反复开标签会累积。
       try { if (typeof viewer.destroy === 'function') viewer.destroy(); } catch (_) {}
@@ -152,19 +151,18 @@ document.addEventListener('fc-split-drag', (e) => {
 // ---------------------------------------------------------------
 // xlsx：createXlsxViewer（vanilla 入口，不依赖 React）
 //
-// **接口形态是照 vendor 源码核过的**（2026-11-26 评审 B2，此前 V04 的结论是错的）：
+// **接口形态是照 vendor 源码核过的**：
 //   · `createXlsxViewer` 返回的是 `XlsxViewer` 类实例，暴露
 //     `element / getController() / setOptions() / reload() / subscribe() / destroy()`。
-//     **没有 `controller` 属性**——旧码读 `viewer.controller` 恒 undefined，
-//     于是定位恒失败、缩放无效、大纲全空。
+//     **没有 `controller` 属性**——定位、缩放、大纲全走 getController()，
+//     读不到控制器这些就全废。
 //   · 控制器是 React 那层 useMemo 出来的对象，字段名：`sheets / tabs /
 //     activeSheetIndex / setActiveSheetIndex / getCellSnapshotAsync /
 //     getRowsBatchAsync / zoomScale / setZoomScale`。**没有 activeSheet /
-//     setActiveSheet / activateSheet**（旧码用的这几个都不存在）。
-//   · `readOnly` 默认 false 且带工具栏——D01 要求默认全只读，必须显式传 true。
-//   · 控制器**有批量读**：`getRowsBatchAsync(工作表索引, 起始行, 行数)`
-//     （V04 说「只有单格接口」是误判，那才是 units 文本全空的原因）。
-//     **但它由 `isWorkerBacked` 门控**（a706 评审 B2-2）：未启用时这些字段是
+//     setActiveSheet / activateSheet**。
+//   · `readOnly` 默认 false 且带工具栏——「默认全只读」要求显式传 true。
+//   · 控制器**有批量读**：`getRowsBatchAsync(工作表索引, 起始行, 行数)`。
+//     **但它由 `isWorkerBacked` 门控**：未启用时这些字段是
 //     undefined，真正逐格读的是 `getCellDisplayValue`（同步 wasm）。所以
 //     `docview/xlsx.js` 的 buildUnits 走的是同步逐格路径——这里别再把
 //     「有批量接口」当成「一定走批量」。
@@ -181,15 +179,14 @@ export async function openXlsx(container, buf, opts) {
 
   const viewer = mod.createXlsxViewer(el, {
     file: new Uint8Array(buf),
-    // 只读（D01 用户令：默认打开一律只读，唯一编辑途径是 OnlyOffice）
+    // 只读（用户令：默认打开一律只读，唯一编辑途径是 OnlyOffice）
     readOnly: true,
-    // **工具栏必须保留**（2026-11-27 用户实测事故：多表 Excel 没法切表了）。
+    // **工具栏必须保留**（用户实测事故：多表 Excel 没法切表了）。
     // vendor 的 `DefaultToolbar` 里装着 **sheet 选项卡**（`tabs.length > 1`
     // 时渲染 SegmentedControl）以及缩放/下载按钮，`showDefaultToolbar: false`
-    // 会把它们整条一起拿掉。我上一轮为了对齐 6.1.2「关掉工具栏」加了这一行，
-    // 直接导致多页工作簿无法切页——主界面和 AI 面板都是。
-    // 现在保持 true（即默认值，这里显式写出来提醒别再关）。
-    // 只读模式下工具栏的编辑按钮本来就是禁用的，不影响 D01。
+    // 会把它们整条一起拿掉，多页工作簿就无法切页——主界面和 AI 面板都是。
+    // 保持 true（即默认值，这里显式写出来提醒别再关）。
+    // 只读模式下工具栏的编辑按钮本来就是禁用的，不影响「默认打开一律只读」。
     showDefaultToolbar: true,
     // 右键菜单仍是纯编辑入口，留着只是干扰（读不到内容的菜单项），关掉。
     enableContextMenu: false,
@@ -201,18 +198,14 @@ export async function openXlsx(container, buf, opts) {
   container.__xlsxViewer = viewer;
 
   // 控制器是**异步**交出来的（createViewer 内部 root.render 之后才 publish）。
-  // 这里等到它出现再返回；超时也不锁死——`controller` 用 getter 每次现取
-  // （2026-11-27 实测：28KB / 7 表能拖到 6 秒以上，快照 null 会让
-  //  units / outline / 查找**全空且不报错**）。
-  // 控制器是**异步**交出来的（createViewer 内部 root.render 之后才 publish）。
+  // 这里等到它出现再返回（尽早返回，让调用方能开始渲染）；超时也不锁死
+  // ——28KB / 7 表能拖到 6 秒以上，快照 null 会让 units / outline / 查找
+  // **全空且不报错**。
   //
-  // **不要缓存快照**（2026-11-27 真机实测，D:\doc 的 7 表 xlsx）：库的
-  // `getController()` 在 publish 早期会先返回一个 `sheets: []` 的空壳，
-  // 之后换成真控制器——**两次返回的不是同一个对象**。旧实现把第一次拿到
-  // 的快照存进 handle，于是 `sheets` 恒为 0、units / outline / 查找全空
-  // （且不报错）。
-  // 现在先等它出现（尽早返回、让调用方能开始渲染），但 handle 上的
-  // `controller` 是 getter，每次现问库。
+  // **不要缓存快照**：库的 `getController()` 在 publish 早期会先返回一个
+  // `sheets: []` 的空壳，之后换成真控制器——**两次返回的不是同一个对象**。
+  // 快照存进 handle 的话 `sheets` 恒为 0。handle 上的 `controller` 是
+  // getter，每次现问库。
   await _waitController(viewer, opts.controllerWaitMs || 8000);
   const C = () => {
     try { return (viewer && viewer.getController) ? viewer.getController() : null; }
@@ -229,14 +222,10 @@ export async function openXlsx(container, buf, opts) {
   return {
     kind: 'xlsx',
     get controller() { return C(); },
-    // **getter，不是快照**（2026-11-30 评审 P3）：原来这里是 `sheetName: ...` 的
-    // 普通属性，打开时求值一次，用户切表后永远显示第一张表的名字。
+    // **getter，不是快照**：普通属性打开时求值一次，用户切表后就永远显示
+    // 第一张表的名字。
     get sheetName() { return (sheetOf(idxNow()) || {}).name || ''; },
-    // 2026-11-27 a706 评审 P3：`readCell` / `readRows` 已删——全仓无调用方，
-    // 且它们的 `getCellDisplayValue(表索引, 行, 列)` 签名是错的（vendor 真实
-    // 签名是 `({row, col})` 且只读活动表）。真正要读内容的地方在
-    // `docview/xlsx.js` 的 buildUnits，它自己切表 + 用正确签名。
-    // 切表：真实接口是 setActiveSheetIndex（旧码的 setActiveSheet 不存在）
+    // 切表：真实接口是 setActiveSheetIndex（vendor 没有 setActiveSheet）
     setSheetIndex: (i) => {
       const c2 = C();
       if (!c2 || typeof c2.setActiveSheetIndex !== 'function') return null;
@@ -245,7 +234,7 @@ export async function openXlsx(container, buf, opts) {
     sheets: () => { const c2 = C(); return (c2 && c2.sheets) || []; },
     dispose() {
       // 必须调库的 destroy()——只清 innerHTML 会把 wasm 堆和 worker 留在原地，
-      // 每次自动重载遗弃一份（评审 B2 末条）。
+      // 每次自动重载遗弃一份。
       try { if (viewer && typeof viewer.destroy === 'function') viewer.destroy(); } catch (_) {}
       try { container.innerHTML = ''; } catch (_) {}
       try { delete container.__xlsxViewer; } catch (_) {}
@@ -256,11 +245,10 @@ export async function openXlsx(container, buf, opts) {
 /** 等控制器就绪。vendor 的 createViewer 在 root.render 之后 queueMicrotask
  *  才 publish 控制器，所以刚构造完取到 null 是正常的。
  *
- *  **超时不要返回 null 就完事**（2026-11-27 真机实测）：4 秒对 28KB / 7 个
- *  工作表的表够用，但同一份表在 wasm 冷启动时能拖到 6 秒以上——`openXlsx`
- *  的 handle 里 `controller: null` 一旦定死，后续 `_syncOutline` 全空
- *  （units / outline / 查找全废，而且不报错）。现在先等满 ms，拿不到就返回
- *  null，由调用方的 getter 每次现取、等库自己 publish。 */
+ *  **超时不要返回 null 就完事**：wasm 冷启动时 28KB / 7 个工作表的表能拖到
+ *  6 秒以上——`openXlsx` 的 handle 里 `controller: null` 一旦定死，后续
+ *  `_syncOutline` 全空（units / outline / 查找全废，而且不报错）。所以先等
+ *  满 ms，拿不到就返回 null，由调用方的 getter 每次现取、等库自己 publish。 */
 async function _waitController(viewer, ms) {
   const t0 = Date.now();
   const get = () => { try { return (viewer && viewer.getController) ? viewer.getController() : null; } catch (_) { return null; } };
@@ -288,5 +276,4 @@ export async function openDocument(container, kind, buf, opts) {
 
 const OfficeEngine = { openDocument, openPptx, openXlsx, errText: _errText };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { OfficeEngine };

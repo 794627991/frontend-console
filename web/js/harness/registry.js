@@ -1,4 +1,4 @@
-// harness registry.js (refactor/subagent-registry 阶段2：注册表统一消费层)
+// harness registry.js：子代理注册表统一消费层
   // ==================== 子代理注册表消费层（agentId 主键）====================
   // 设计定调：后端 /api/harness/agents（冷查询投影）是子代理状态/名称/续派
   // 链的**唯一权威**（三套 id 的归一在后端一处完成）。本层职责：
@@ -6,15 +6,15 @@
   //   ② _hgRegSync：拉投影重建 _HG.agents（键=agentId）+ _HG.tidMap/_HG.aidKey；
   //      live 期 SSE 按 tid 建档（即时显示），Sync 时经 tidMap 归并
   //   ③ _hgRegSyncSoon：事件驱动 debounce（SSE 子代理事件后 2s 收敛）
-  // 单点解析纪律（防归一层屎山再生）：键桥接只许走 _hgAg/_subTid/tidMap
+  // 单点解析纪律：键桥接只许走 _hgAg/_subTid/tidMap
   // 三件套——禁止在任何消费点新增 dual-lookup（链扫描/三向反查）。
-  // a125（用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）：
-  // `interrupted` 是转写 mtime 启发式（a91），只能落定、不能翻案——但
+  // （用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）：
+  // `interrupted` 是转写 mtime 启发式，只能落定、不能翻案——但
   // **长思考有物理上界**。超过 30min 无任何事件时「不落盘」不可能还是长
   // 思考，按失联落定（阈值与 relay._PEER_STALE_MS / panel stale 一致）。
-  // registry Sync 与 v4bridge._agentsColdSync 共用本判据（后者经 _g 取），
-  // 否则两条链拉同一接口、谁后到谁赢：Sync 无闸会把 5 分钟长思考直接落
-  // done（a91「后台在跑无条件同步」被破）。
+  // registry Sync 与 v4bridge._agentsColdSync 共用本判据，否则两条链拉
+  // 同一接口、谁后到谁赢：Sync 无闸会把长思考直接落 done（违反「后台还在
+  // 运行就无条件同步」）。
 import { _HG } from './base.js';
 import { _hgAgentRowBindAid } from './tools.js';
 import { _hgAgentRowFindByDesc, _hgAgentRowTimerRestart } from './sessions.js';
@@ -39,13 +39,12 @@ import { renderSideStatus } from './panel.js';
   function _hgRegToLocal(e, sid, sAt) {
     // 注册表条目 → 前端档案形态。status 四态映射 done/err/interrupted；
     // taskId/agentId 统一=agentId（归一在后端已完成，前端不再反查）
-    // a124：interrupted **只有过了 30min 失联闸**才算 done——原实现
-    // `e.status !== 'running'` 无条件落 done，把长思考中的代理判成完成
-    // （a91 用户铁律「后台还在运行无条件同步」被破）。
+    // interrupted **只有过了 30min 失联闸**才算 done——无条件落 done
+    // 会把长思考中的代理判成完成（违反用户铁律「后台还在运行无条件同步」）。
     // sAt 给了就一并带轮次栅栏（见 _regInterruptedStale 注释）。
     var _intr = e.status === 'interrupted';
-    // a397：interrupted 落定需确定性死证（deadEvi——本代进程活的静默代理
-    // 后端已不判死；老链路无字段时 !false 维持原 30min 失联闸行为）
+    // interrupted 落定需确定性死证（deadEvi——本代进程活的静默代理
+    // 后端已不判死；老链路无字段时 !false 维持 30min 失联闸行为）
     var _intrStale = _intr && e.deadEvi !== false && _regInterruptedStale(e, sAt);
     var _done = (e.status === 'running') ? false
       : (_intr ? _intrStale : true);
@@ -56,10 +55,9 @@ import { renderSideStatus } from './panel.js';
       done: _done,
       deadEvi: !!e.deadEvi,
       err: e.status === 'err',
-      // v4.0.5（复审实锤）：注册表条目必须能表达「用户主动停掉」这一
-      // **确定性事实**（后端 _status_from_notify 已单列 stopped）。原先只认
-      // interrupted，导致每次 2s Sync / F5 后 a.stopped 被整体替换丢失，
-      // 「已停止」被抹成「完成」。
+      // 注册表条目必须能表达「用户主动停掉」这一**确定性事实**（后端
+      // _status_from_notify 已单列 stopped）：整条替换的 Sync 不保留它，
+      // 「已停止」会被抹成「完成」。
       stopped: e.status === 'stopped',
       interrupted: _intr,
       doneAt: _done ? (e.doneAt || 0) : 0,
@@ -71,9 +69,9 @@ import { renderSideStatus } from './panel.js';
       sid: sid || _HG.sid, reg: true };
   }
   function _hgAg(key) {
-    // 冷查询批2：单点档案解析器——key（tid/agentId/档案键任一形态）→ 档案。
+    // 单点档案解析器——key（tid/agentId/档案键任一形态）→ 档案。
     // 顺序：直配 → aidKey 反查 → tidMap 归链。全库键桥接只许走本函数/
-    // _subTid/tidMap 三件套（25-registry 头部纪律），旧三向反查/链扫描退役
+    // _subTid/tidMap 三件套
     const k = String(key || '');
     if (!k) return null;
     const ag = _HG.agents || {};
@@ -85,12 +83,12 @@ import { renderSideStatus } from './panel.js';
     return null;
   }
   let _regSyncSeq = 0;
-  // a122：轮次栅栏判定（纯函数，便于行为级回归）。
+  // 轮次栅栏判定（纯函数，便于行为级回归）。
   // 返回 true = 投影的终态属于**上一轮**，不得落定、要翻回运行中。
   // 三道保险：
   //   ① 只认确定性终态（done/err/stopped）。interrupted 是转写 mtime
-  //      启发式（a91），拿它当栅栏会把「续派后静默死亡」的链每轮翻回。
-  //   ② 本地已有终态事实时不翻回——否则 v4.0.6「本地 stopped 不得被 Sync
+  //      启发式，拿它当栅栏会把「续派后静默死亡」的链每轮翻回。
+  //   ② 本地已有终态事实时不翻回——否则「本地 stopped 不得被 Sync
   //      抹掉」被推翻，回合收尾 _hgAgentsSweep 落的 done 也会在下次 2s
   //      Sync 消失。判据含「时间证据缺失」：doneAt 为 0 的老档案（有损
   //      重建/histcache）没有任何时间凭证说明它是上一轮的，一律按「不得
@@ -114,17 +112,15 @@ import { renderSideStatus } from './panel.js';
     const tm = (_HG.tidMap || {})[key];
     return String((a && (a.taskId || a.agentId)) || tm || key || '');
   }
-  // a122（四修）：按任意键形态（agentId / tid / pending:<tid> / 包装 tid）
+  // 按任意键形态（agentId / tid / pending:<tid> / 包装 tid）
   // 在 live 表里定位档案。live 期档案是 **tid 键**建的，而投影键是
-  // agentId——只 `live[k]` 会在首个 Sync 之前恒 undefined，让 v4.0.6
-  // （本地 stopped 不得被抹）与保险② 同时失效。解析顺序：
+  // agentId——只 `live[k]` 会在首个 Sync 之前恒 undefined，让
+  // 「本地 stopped 不得被抹」与保险② 同时失效。解析顺序：
   //   直配 → tidMap 归链（tid→aid 得 aid 键，aid→?) → aidKey 反查（aid→首次 tid）
   // → 反向扫 cid（包装 tid / 无映射的稀疏档）。
-  // a122（五修）：同链多档择一。原实现「第一条命中即返回」，而 aidKey 记的
-  // 是**首次** tid（sse.js:100 `if (!aidKey[_real])` 只写一次）、反向扫取
-  // 插入序最早 → 系统性偏向最旧残留档。实测：call_1{done:true,doneAt:0} +
-  // call_2{done:false,sendAt:S}，aidKey={A:'call_1'} → 返回 call_1，保险②
-  // 反过来把本轮真在跑的链判成已结束（缺陷的反向回归）。
+  // 同链多档择一：aidKey 记的是**首次** tid（只写一次），反向扫取插入序
+  // 最早——只取第一条命中会系统性偏向最旧残留档，反过来把本轮真在跑的
+  // 链判成已结束。
   // 判据与本文件幽灵档清理 / panel._hgRunChains 统一：
   //   at = max(doneAt, t0, **sendAt**)，平局 done 优先。
   function _regPick(prev, cand) {
@@ -144,7 +140,7 @@ import { renderSideStatus } from './panel.js';
     const aid = tm[key];
     const ak = (_HG.aidKey || {})[key];
     // **必须全量收集后择一**：只按 aidKey 命中就提前 return 会漏掉同链的
-    // 新活档（aidKey 只记首次 tid），正是本次要修的反向回归。
+    // 新活档（aidKey 只记首次 tid）。
     let best = null;
     best = _regPick(best, live[key]);
     if (aid) best = _regPick(best, live[aid]);
@@ -163,8 +159,9 @@ import { renderSideStatus } from './panel.js';
       const j = await r.json();
       if (!j || !j.ok || _HG.sid !== sid || seq !== _regSyncSeq) return;
       _HG.tidMap = j.tidMap || {};
-      // 冷查询批1（I2）：aidKey 反查索引随 Sync 重建——Sync 后档案键=
-      // agentId（自指），live 期键=首见 tid（tidMap/aidKey 写点在 10-sse）
+      // aidKey 反查索引随 Sync 重建——Sync 后档案键=
+      // agentId（自指），live 期键=首见 tid（tidMap 写点在 reducer 的
+      // subagent_started/subagent_result，aidKey 只在此重建）
       const ak = {};
       for (const t in _HG.tidMap) {
         const aid2 = _HG.tidMap[t];
@@ -178,7 +175,6 @@ import { renderSideStatus } from './panel.js';
       // 投影条目为权威（status/desc/rounds），live 档案的富字段（model——
       // 后端条目无此字段，live/agent_models 是唯一来源）保留。live 独有
       //（冷查询尚未收录的瞬时）原样保留——下一轮 Sync 收编。
-      // 冷查询批4：_liveA 整机制缩为纯 model 累积（字段补全非归一层）
       const live = _HG.agents || {};
       const modelBy = {};
       for (const k in live) {
@@ -187,7 +183,7 @@ import { renderSideStatus } from './panel.js';
         const aid = (_HG.tidMap[k] || a.taskId || a.agentId || k) || '';
         if (aid && !modelBy[aid]) modelBy[aid] = a.model;
       }
-      // a122（复审）：按 agentId 回填续派的轮次栅栏时间戳。判据
+      // 按 agentId 回填续派的轮次栅栏时间戳。判据
       // （panel._hgRunChains / 下方清理块）用 max(doneAt,t0,sendAt)，
       // 而 _hgRegToLocal 从投影重建时不带 sendAt——一次 Sync 就会把刚
       // 复活的链的栅栏抹掉，随后立刻被上一轮的 done 判成已结束。
@@ -200,12 +196,12 @@ import { renderSideStatus } from './panel.js';
       }
       // 投影键 → sendAt 的同一套归一：pending:<tid> 剥前缀再经 tidMap，
       // 裸 tid 经 tidMap，agentId 自指。key 归一不一致 = 栅栏对那一类条目
-      // 永不生效（实锤：pending 条目直接落键、sendAt 丢失）。
+      // 永不生效。
       // 注意：不能依赖 loc（它就是 _hgRegToLocal 的产物），直接用投影条目
       // 的 agentId/归一键算。
-      // a124 复审残留：稀疏 pending 条目无 agentId（后端未回填），`_regCid`
+      // 稀疏 pending 条目无 agentId（后端未回填），`_regCid`
       // 退回裸 tid 而 sendBy 是按 live 档 agentId 存的 → 键对不上、栅栏静默
-      // 失效（实测 done=true，期望 false）。补反向查：用 live 档的 cid 反扫。
+      // 失效。补反向查：用 live 档的 cid 反扫。
       const _sendAtFor = (k, e) => {
         const byAid = String((e && e.agentId) || '') || _regCid(k, null);
         if (sendBy[byAid]) return sendBy[byAid];
@@ -219,22 +215,20 @@ import { renderSideStatus } from './panel.js';
         if (k.indexOf('pending:') === 0) {
           // 后端未回填 agentId 的临时条目（CLI 异常形态）——保留 tid 键
           // 兼容 live 流，found=false 不回放。
-          // F2 修复（全审）：tid 已被 tidMap 归链且 aid 条目在场时**跳过
-          // 落键**——稀疏档（无 taskId/tids/rounds）覆写 live 富档会丢
-          // 字段+鬼影双计
+          // tid 已被 tidMap 归链且 aid 条目在场时**跳过落键**——稀疏档
+          // （无 taskId/tids/rounds）覆写 live 富档会丢字段+鬼影双计
           const _pk = k.slice(8);
           const _pAid = (_HG.tidMap || {})[_pk];
           if (_pAid && jAg[_pAid]) continue;
-          // a122（三修）：pending 条目同样要带 sendAt 与栅栏——本项目按
+          // pending 条目同样要带 sendAt 与栅栏——此处按
           // `_pk` 落键，sendBy 也按归一后的 cid 存，键必须一致
           const _pSAt = _sendAtFor(k, jAg[k]);
           const _pMiss = _regFence(jAg[k].status,
                                    Number(jAg[k].doneAt || 0) || 0,
                                    _pSAt, _regLiveOf(k, live));
-          // a124 复审（严重）：pending 分支原写 `jAg[k].status !== 'running'`
-          // 无条件落 done —— 绕过了 interrupted 的 30min 失联闸，a91 长思考
-          // 误伤在 Sync 链的**第三个写点**复发（_regFence 不认 interrupted，
-          // 兜不回来）。改走与主路同一判据。
+          // pending 分支与主路同一判据：无条件落 done 会绕过 interrupted
+          // 的 30min 失联闸（_regFence 不认 interrupted，兜不回来），长思考
+          // 会被误判完成。
           const _pIntr = jAg[k].status === 'interrupted';
           const _pDone0 = (jAg[k].status === 'running') ? false
             : (_pIntr ? _regInterruptedStale(jAg[k], _pSAt) : true);
@@ -250,19 +244,19 @@ import { renderSideStatus } from './panel.js';
             { found: false });
           continue;
         }
-        // a124：sendAt 提前算好并传给 _hgRegToLocal——interrupted 的 30min
+        // sendAt 提前算好并传给 _hgRegToLocal——interrupted 的 30min
         // 失联闸必须带轮次栅栏，否则 Sync 侧会把刚续派的链落定（而冷同步
         // 侧因 `if (!a.done)` 跳过，栅栏永无机会纠正＝「谁后到谁赢」）。
         const _sAt0 = _sendAtFor(k, jAg[k]);
         const loc = _hgRegToLocal(jAg[k], sid, _sAt0);
         if (modelBy[k]) loc.model = modelBy[k];
-        // v4.0.6（复审实锤）：本地已有的「已停止」事实不得被 Sync 抹掉
-        // ——通知未 flush 时后端条目仍报 running，整条替换会把
-        // stopped 清成 false，目录/行卡重回「运行中」或「完成」。
-        // 单向：本地 true 恒保留；后端 stopped 由 _hgRegToLocal 自己带。
-        // a122（四修）：**多键解析**。live 期档案以 tid 为键（v4bridge/sse
-        // 建档），投影键是 agentId——只有「上一次 Sync 已重建成 agentId 键」
-        // 后才对齐。首个 Sync 前只用 live[k] 恒 undefined，本地 stopped 与
+        // 本地已有的「已停止」事实不得被 Sync 抹掉——通知未 flush 时
+        // 后端条目仍报 running，整条替换会把 stopped 清成 false，目录/行卡
+        // 重回「运行中」或「完成」。单向：本地 true 恒保留；后端 stopped
+        // 由 _hgRegToLocal 自己带。
+        // **多键解析**：live 期档案以 tid 为键（v4bridge/reducer 建档），
+        // 投影键是 agentId——只有「上一次 Sync 已重建成 agentId 键」后才
+        // 对齐。首个 Sync 前只用 live[k] 恒 undefined，本地 stopped 与
         // 保险② 双双失效（实测：用户主动停止的档被翻回运行中）。
         const _lv = _regLiveOf(k, live);
         if (_lv && _lv.stopped && !loc.stopped) {
@@ -270,14 +264,14 @@ import { renderSideStatus } from './panel.js';
           loc.done = true;
           loc.err = false;
         }
-        // a122（复审·三修）：轮次栅栏——投影报终态但时刻早于本轮续派发出
+        // 轮次栅栏——投影报终态但时刻早于本轮续派发出
         // 时刻 = 拿到的是**上一轮**的终态（投影滞后一轮），不得落定。
         //
-        // 三道保险（缺任一条都会制造比原缺陷更糟的回归）：
-        // ① 只对**确定性**终态生效。interrupted 是转写 mtime 启发式（a91），
+        // 三道保险（缺任一条都会制造回归）：
+        // ① 只对**确定性**终态生效。interrupted 是转写 mtime 启发式，
         //    拿它作栅栏依据会把「续派后静默死亡」的链每轮翻回运行中。
         // ② 本地已有更晚的终态事实（done 且 doneAt >= sendAt）时不得翻回
-        //    —— 否则 v4.0.6「本地 stopped 不得被 Sync 抹掉」被整条推翻，
+        //    —— 否则「本地 stopped 不得被 Sync 抹掉」被整条推翻，
         //    且回合收尾 _hgAgentsSweep 落的 done 会在下一次 2s Sync 消失。
         // ③ sendAt 取值必须与 sendBy 写入用**同一套键归一**：投影键可能是
         //    agentId / pending:<tid> / 裸 tid，只查 sendBy[k] 会让 pending
@@ -306,7 +300,7 @@ import { renderSideStatus } from './panel.js';
         if (a && aid && agents[aid]) continue;   // 已归并进 agentId 键
         agents[k] = a;
       }
-      // a122（用户实锤「子代理明明结束了，胶囊还显示」）：同链幽灵档清理。
+      // （用户实锤「子代理明明结束了，胶囊还显示」）：同链幽灵档清理。
       // 实体：live 期残留档（键=tool_use_id、done:false、doneAt:0）与权威档
       // （键=agentId、done:true）共链，两者都在 agents 里 → 胶囊/目录把已结束
       // 的链当运行中。判据与 _hgRunChains 同源：一链内「最近事件时刻」
@@ -345,7 +339,7 @@ import { renderSideStatus } from './panel.js';
           _HG.rowById[aid] = row;
           if (!row.dataset.hgSubr) row.dataset.hgSubr = a.taskId;
           try { _hgAgentRowBindAid(aid, row); } catch (_) {}
-          // a88：只传档案 t0，fresh now 兜底撤（行上 memo 在 restart 侧
+          // 只传档案 t0，fresh now 兜底撤（行上 memo 在 restart 侧
           // 兜底，秒表不被同步链重置）
           _hgAgentRowTimerRestart(row, a.t0);
         }
@@ -366,5 +360,4 @@ import { renderSideStatus } from './panel.js';
     }, 2000);
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgAg, _regInterruptedStale, _hgRegSync, _hgRegSyncSoon };

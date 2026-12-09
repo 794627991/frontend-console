@@ -5,13 +5,11 @@
  * 结构变化一律服务端 snapshot resync；apply 与 coalesce 语义保持由
  * tests/v4_golden/golden.json 双端跑绿保证（Python/JS 各自实现同一夹具）。
  *
- * 浏览器：挂 window.V4P（script 标签按序加载，无模块系统）。
+ * 双环境模块：无 import/export 语法——浏览器按 module 解析（模块作用域，
+ * 副作用挂 window.V4P），Node golden 按 CJS 解析（argv 门 + getBuiltinModule），
+ * 两侧共用同一份函数体。
  * Node（黄金夹具校验）：node v4proto.js --golden <golden.json>。
  */
-// 模块化一期（js-modularization 分支）：已转 ES module——IIFE 壳换成
-// const root = ...。无 import/export 语法：Node golden 仍按 CJS 解析（argv
-// 门 + getBuiltinModule，a645 口径），浏览器按 module 解析（模块作用域），
-// 两侧共用同一份函数体。V4P 挂载照旧。
 const root = (typeof window !== 'undefined' ? window : globalThis);
   'use strict';
 
@@ -136,11 +134,10 @@ const root = (typeof window !== 'undefined' ? window : globalThis);
   };
 
   // ---- Node 黄金夹具校验入口 ----
-  // a645：仓库根的 package.json 带 "type": "module"（JS 工具链），Node 会把本
-  // 文件当 ESM 解析——此时既没有 module.exports 也没有 require，原来那条
-  // 「module.exports && ...」判据整段跳过，golden 校验静默什么都不跑（测试
-  // 里表现为 rc=0 但无输出）。改为只认 process.argv，fs 用 getBuiltinModule
-  // （ESM 下同步可用）兜底。
+  // 仓库根的 package.json 带 "type": "module"（JS 工具链），Node 会把本文件
+  // 当 ESM 解析——既没有 module.exports 也没有 require，判据只认 process.argv，
+  // fs 用 getBuiltinModule（ESM 下同步可用）兜底；否则 golden 校验会静默
+  // 什么都不跑（表现为 rc=0 但无输出）。
   if (typeof process !== 'undefined' && process.argv
       && process.argv.indexOf('--golden') >= 0) {
     var fs = (typeof require === 'function') ? require('fs')

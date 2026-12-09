@@ -1,13 +1,13 @@
 // ============================================================
 // docview / xlsx —— 表格渲染器（包装 @extend-ai/react-xlsx）
 //
-// 引擎本身在 office-engine.js 里已经接好了（Step 1）。这里只做 docview 需要
+// 引擎本身在 office-engine.js 里已经接好了。这里只做 docview 需要
 // 的那几件：大纲（每表一条）、表名/范围的定位、单元格锚点、位置提示。
 //
-// 重要（6.1.5、4.2.4）：**网格是 canvas，做不了 quote 高亮**，ZCode 也做不了。
+// 重要：**网格是 canvas，做不了 quote 高亮**，ZCode 也做不了。
 // search_document 在 xlsx 上返回 Sheet!A1，定位到那个单元格就算完成。
 //
-// **接口按 vendor 源码核过**（2026-11-26 评审 B2 / a706 评审文档 12.2）：
+// **接口按 vendor 源码核过**：
 //   控制器字段：sheets / activeSheetIndex / setActiveSheetIndex /
 //              getCellSnapshotAsync / getRowsBatchAsync / getCellDisplayValue /
 //              selectionRanges / zoomScale / setZoomScale
@@ -23,11 +23,11 @@ import { formatCell, columnName } from './anchor.js';
 
 /** 每个表最多读多少行（AI 读全表没有意义，也读不完）。 */
 const MAX_ROWS = 200;
-/** 单表最多读多少列（4.2.8：每个单元 25 行、最多 60 列）。`getCellDisplayValue`
- *  是**同步 wasm 调用**，逐格读数万次会把主线程卡死（2026-11-27 实测：
- *  页面的 Runtime.evaluate 直接 10 秒超时）。 */
+/** 单表最多读多少列（一个单元 25 行、最多 60 列的口径）。`getCellDisplayValue`
+ *  是**同步 wasm 调用**，逐格读数万次会把主线程卡死（实测页面的
+ *  Runtime.evaluate 直接 10 秒超时）。 */
 const MAX_COLS = 60;
-/** 一个单元多少行（4.2.7 的 cursor 口径：xlsx 一个单元 25 行）。 */
+/** 一个单元多少行：xlsx 一个单元 25 行。 */
 const UNIT_ROWS = 25;
 
 export function createXlsxInstance(inst) {
@@ -82,14 +82,9 @@ export function createXlsxInstance(inst) {
     return parts.join(' ');
   };
 
-  /** 读一格。**vendor 的签名是 `getCellDisplayValue({row, col})`**。
-   *
-   *  a706 评审 B2（2026-11-27 真机复现）：原来写成 `(表索引, 行, 列)` 是错的。
-   *  vendor 实现（`index.js:2779`）：
-   *    `const getCellDisplayValue2 = React.useCallback((cell) => {`
-   *      `if (cell && activeSheet) { ... workerCellSnapshotCache ... }`
-   *      `const worksheet = getActiveWorksheet(); if (!worksheet || !cell) return "";`
-   *  ——只收一个对象，且**只读活动表**。传 `(0,0,0)` 时 `cell` 就是 `0`，命中
+  /** 读一格。**vendor 的签名是 `getCellDisplayValue({row, col})`**——只收
+   *  一个对象（vendor 实现 `index.js:2779` 的 `getCellDisplayValue2` 只解构
+   *  `cell`），且**只读活动表**。传 `(0,0,0)` 时 `cell` 就是 `0`，命中
    *  `!cell` 直接返回空串；传 `(0,1,0)` 时 `cell` 是数字，`cell.row` 是
    *  undefined。实测 `(0,0,0)` → `""`、`({row:0,col:0})` → 「设备OS与MMZ内存
    *  划分方式」，判据明确。
@@ -107,17 +102,15 @@ export function createXlsxInstance(inst) {
 
   /** 读所有表的已用区域，攒 units。**每张表先切过去**（见 cellVal 的说明）。
    *
-   *  **单元格式照 4.2.7**（a706 评审 P2）：原来自创「表名 第N行: A=值」，
-   *  既不是 ZCode 的 `Revenue rows 1–25` + markdown 表，也没标截断。现在
-   *  每个单元 25 行，表头是列字母、首列是行号；超出上限如实标注。
+   *  **单元格式**：markdown 表（ZCode 同款 `Revenue rows 1–25` 形态），表头是
+   *  列字母、首列是行号，一个单元 25 行；超出上限如实标注。
    *  返回 { [表名]: [{at, text, sheet, rowFrom, rowTo}] }。
    *
-   *  **每次读之前必须重新 getController()**（2026-11-27 真机实测）：控制器
-   *  是 React 那层 useMemo 出来的新对象，`getController()` **每次返回的不是
-   *  同一个实例**——切表后旧对象上的 `activeSheetIndex` 恒为旧值、
-   *  `getCellDisplayValue` 也永远读旧表。实测 7 张表全读到同一张的内容
-   *  （「B2=19736」在每张表里都能读到）。原来 `const c = ctrl()` 只取一次，
-   *  就是这个 bug。现在每张表现取。 */
+   *  **每次读之前必须重新 getController()**：控制器是 React 那层 useMemo 出
+   *  来的新对象，`getController()` **每次返回的不是同一个实例**——切表后旧
+   *  对象上的 `activeSheetIndex` 恒为旧值、`getCellDisplayValue` 也永远读旧表
+   *  （实测 7 张表全读到同一张的内容，「B2=19736」在每张表里都能读到）。
+   *  所以每张表、每单元、每行都现取。 */
   const buildUnits = async () => {
     const c0v = ctrl();
     const out = {};
@@ -190,9 +183,9 @@ export function createXlsxInstance(inst) {
                 + columnName(stopC + 1) + '.)';
         }
         if (stopR < r1) {
-          // **提示必须诚实**（2026-11-27 评审 P1-3）：原来写的是
-          // `read {name} for all`，但 read_document 走的还是这个 buildUnits，
-          // 第 201 行永远拿不到——AI 照提示去读，会从头再读一遍同样的内容。
+          // **提示必须诚实**：read_document 走的还是这个 buildUnits，被截断的
+          // 行在这里永远拿不到——提示里写成「全部可读」的话，AI 照提示去读，
+          // 会从头再读一遍同样的内容。
           text += '\n(' + (r1 - stopR) + ' more rows are NOT indexed; '
                 + 'this index covers rows 1–' + (stopR + 1)
                 + '. Search this sheet by name to check whether the value you '
@@ -236,12 +229,12 @@ export function createXlsxInstance(inst) {
       await this._syncOutline(i);
     },
 
-    /** 大纲与 units（评审 B2：旧的 units 文本全空、usedRange 从未赋值）。
+    /** 大纲与 units。
      *
-     *  **必须等 sheets 真正就绪**（2026-11-27 真机实测）：库的
-     *  `getController()` 会先吐一个 `sheets: []` 的空壳，几百毫秒后才换成
-     *  真数据。旧码拿到空壳就当「这表没有内容」，units / outline 恒空且
-     *  不报错。这里轮询到 list 非空（最多 8 秒），再产出。 */
+     *  **必须等 sheets 真正就绪**：库的 `getController()` 会先吐一个
+     *  `sheets: []` 的空壳，几百毫秒后才换成真数据——拿到空壳就当「这表
+     *  没有内容」的话，units / outline 恒空且不报错。轮询到 list 非空
+     *  （最多 8 秒），再产出。 */
     async _syncOutline(i) {
       let list = sheetList();
       const t0 = Date.now();
@@ -253,7 +246,7 @@ export function createXlsxInstance(inst) {
       unitsBySheet = await buildUnits();
       const outline = xlsxOutline(list, { from: formatCell, to: formatCell });
       i.info.outline = outline;
-      // units：每表若干「25 行」单元，AI 才能读到内容（4.2.7 的口径）
+      // units：每表若干「25 行」单元，AI 才能读到内容
       const flat = [];
       for (const s of list) {
         for (const u of (unitsBySheet[s.name] || [])) flat.push(u);
@@ -269,7 +262,7 @@ export function createXlsxInstance(inst) {
       if (idx < 0) return false;
       activeSheet = sheetList()[idx].name;
       try {
-        // 真实接口是 setActiveSheetIndex（旧码的 setActiveSheet 不存在）
+        // 真实接口是 setActiveSheetIndex（vendor 没有 setActiveSheet）
         if (typeof c.setActiveSheetIndex === 'function') c.setActiveSheetIndex(idx);
         else if (typeof viewer.setSheetIndex === 'function') viewer.setSheetIndex(idx);
         else return false;
@@ -282,7 +275,7 @@ export function createXlsxInstance(inst) {
           }
         } catch (_) {}
       } else {
-        // **上一轮的范围高亮要清掉**（a706 评审 P3）：只加不清的话，定位到
+        // **上一轮的范围高亮要清掉**：只加不清的话，定位到
         // Sheet!B2 之后，上一次的高亮范围还挂着。
         try {
           if (viewer.setOptions) viewer.setOptions({ highlightedRanges: [] });
@@ -305,10 +298,8 @@ export function createXlsxInstance(inst) {
 
     /** 查找（锚点式）。网格是 canvas，没有 DOM Range 可涂——返回锚点字符串
      *  数组，`core.find` 走 findAnchors 分支逐个 `locate` 跳转，不涂高亮。
-     *
-     *  a706 评审 B2-4：旧的 `findAll` 返回字符串锚点却被 `paintRanges` 当
-     *  Range 用，`new Highlight('Sheet1!A1')` 抛 TypeError（实测），
-     *  整个查找功能崩掉。 */
+     *  **别把字符串锚点交给 paintRanges**：`new Highlight('Sheet1!A1')` 抛
+     *  TypeError（实测），整个查找功能崩掉。 */
     findAnchors(quote) {
       const q = String(quote || '').trim().toLowerCase();
       if (!q) return [];
@@ -334,7 +325,7 @@ export function createXlsxInstance(inst) {
         const s = list[idx];
         const name = (s && s.name) || activeSheet;
         if (!name) return '';
-        // 4.2.4「上报位置 = 活动表 + 活动单元格」：网格是 canvas，没有 DOM 位置
+        // 上报位置 = 活动表 + 活动单元格：网格是 canvas，没有 DOM 位置
         // 可算，活动单元格只能从控制器读。`activeCellAddress` 已经是 "B3" 这种
         // 现成字符串（A1 记法），`activeCell` 是 {row, col} 零基坐标。
         const addr = c.activeCellAddress
@@ -344,15 +335,13 @@ export function createXlsxInstance(inst) {
       } catch (_) { return ''; }
     },
 
-    /** 当前选区文本（4.2.4：上限 50 行 × 20 列，TSV）。
+    /** 当前选区文本（上限 50 行 × 20 列，TSV）。
      *
-     *  **字段名按 vendor 实测更正**（a706 评审 B2-3）：控制器上没有
-     *  `selections`（全 chunk 出现 0 次），真实字段是
+     *  **字段名按 vendor 实测**：控制器上没有 `selections`，真实字段是
      *  `selectionRanges: readonly XlsxCellRange[]`（每项 `{start:{row,col},
-     *  end:{row,col}}`，零基）与 `selectedValue: string`。旧实现读
-     *  `c.selections` 恒 undefined，整个方法恒返回空串。
-     *  另外旧实现在循环里推的是 `formatCell(...)` 的**单元格地址**而不是内容
-     *  ——就算字段名对了，输出也不是 TSV 内容。 */
+     *  end:{row,col}}`，零基）与 `selectedValue: string`——读不存在的字段
+     *  恒 undefined，方法就恒返回空串。循环里推的必须是**单元格内容**，
+     *  不是 `formatCell(...)` 的地址——否则输出不是 TSV 内容。 */
     selectionText() {
       const c = ctrl();
       if (!c) return '';

@@ -1,17 +1,12 @@
-// a59x 自绘窗控（zcode DesktopWindowControls 复刻）+ 顶栏拖拽托管。
-// 原生标题栏已由后端摘除（main.py _strip_window_caption）：顶栏即窗顶。
-// 拖拽 = pywebview 官方 move 机制（HTCAPTION 被 WebView2/Chromium 鼠标
-// 捕获吞掉，v1 实锤；easy_drag 同款）：mousemove 逐帧
+// 自绘窗控（zcode DesktopWindowControls 复刻）+ 顶栏拖拽托管。
+// 原生标题栏已摘除（壳 frame:false，页面 topbar 自绘）：顶栏即窗顶。
+// 拖拽 = pywebview 官方 move 机制（HTCAPTION 在 WebView2/Chromium 里被
+// 鼠标捕获吞掉，pywebview 自己的 easy_drag 也不走它）：mousemove 逐帧
 // window.pywebview._jsApiCallback('pywebviewMoveWindow', [x,y], 'move')
-// （util.py:276 特例 → window.move）。双击最大化手动 toggle_max。
-// 状态回推：后端 maximized/restored 事件 → window._hgWinState({max,overhang})；
-// 启动时再 GET /api/window/state 拉初态兜底（zcode GetDesktopWindowChromeState
-// 同构——冷启最大化时事件早于页面就绪，推不住）。
-// 模块化一期（js-modularization 分支）：本文件已转 ES module
-// （index.html type="module"）——IIFE 壳已剥（模块自身隔离），缩进保持
-// 原样使 diff 最小。执行时机由「解析到 :668 处」变为「解析完成后」（defer
-// 语义），对本文件只会更稳（DOM 必然就绪）；对外表面 window._hgWinState
-// 挂载不变，Python 推送（main.py:2534/2554）不受影响。
+// （pywebview 对该调用有特例 → window.move）。双击最大化手动 toggle_max。
+// 状态回推：窗态事件 → _hgWinState({max,overhang})；启动时再拉初态兜底
+// （zcode GetDesktopWindowChromeState 同构——冷启最大化时事件早于页面
+// 就绪，推不住）。
 import { shell } from './shell.js';
 
   // Electron 壳形态：窗控三钮走 fcShell IPC（preload contextBridge），
@@ -27,14 +22,14 @@ import { shell } from './shell.js';
   // 下面的背景上报 / 窗态拉取调的是旧 pywebview 形态的后端窗控路由
   // （/api/window/bg、/api/window/state），那些路由已随后端窗体一起摘除。
   // **既没有壳桥、也没有 pywebview 桥的页面**（AI 浏览器、网页标签里打开的
-  // 工具界面）原来会被当成 pywebview 形态，启动时对这两条路由各打一次、
-  // 之后 resize / focus 还会再打——日志里全是 405 / 404（2026-11-30 工具内
-  // AI 实测）。没有 pywebview 桥就是没有后端窗控，这两段整段不跑。
+  // 工具界面）若按 pywebview 形态跑，启动时对这两条路由各打一次、之后
+  // resize / focus 还会再打——日志里全是 405 / 404。没有 pywebview 桥就是
+  // 没有后端窗控，这两段整段不跑。
   var _legacyWinCtl = !fcShell && !!window.pywebview;
 
   // 窗控是 fire-and-forget：窗口本体即反馈，失败静默——apiPost 的义务化
-  // banner（util.js v3.5.109）在这里只会刷屏（teardown 期拖拽失败弹红条
-  // 纯噪音），有意偏离统一包装。
+  // banner 在这里只会刷屏（teardown 期拖拽失败弹红条纯噪音），有意偏离
+  // 统一包装。
   function _post(path, wantJson) {
     try {
       var p = fetch(path, { method: 'POST',
@@ -55,7 +50,7 @@ import { shell } from './shell.js';
     document.body.classList.toggle('is-max', !!max);
     // padding 补偿独立类：max 或 snap 等越界态（over>0）都套；MaximizedBounds
     // 钉 workarea 后 max 态 over 恒 0（补偿空转作保险）
-    // 前端合理性钳制（双保险第二道，2026-11-18 用户实锤）：正常越界补偿
+    // 前端合理性钳制（双保险第二道，用户实锤）：正常越界补偿
     // 只有几个 px（最大化边框）——超过 100px 必是异常值（最小化 rect
     // -32000 求差的 25000px 会把全部内容推出屏幕外只剩 body 背景）
     var ov = (typeof overhang === 'number' && overhang > 0 && overhang <= 100) ? overhang : 0;
@@ -63,7 +58,7 @@ import { shell } from './shell.js';
     document.body.style.setProperty('--wv-overhang', ov + 'px');
   }
 
-  // 状态回推入口（main.py maximized/restored 事件 evaluate_js 调）
+  // 窗态回推入口（遗留窗态事件调）
   const _hgWinState = function (st) {
     _apply(st && st.max, st && st.overhang);
   };
@@ -94,15 +89,14 @@ import { shell } from './shell.js';
     // 顶栏 = 拖拽区（zcode 的整条 [app-region:drag] 等位）。壳形态整段跳过
     // ——原生 -webkit-app-region 区（body.hg-shell 样式）自带拖拽与双击
     // 最大化（Windows NCLBUTTONDBLCLK 语义），JS 桥只在 pywebview 形态需要。
-    // v2 根因修正（用户实锤「窗口状态无法拖动」）：HTCAPTION 方案在
-    // WebView2 里被 Chromium 的鼠标捕获吞掉（pywebview 自己的 easy_drag
-    // 都不走它）——改用 pywebview 官方 move 机制：mousemove 逐帧调
+    // （用户实锤「窗口状态无法拖动」）：HTCAPTION 方案在 WebView2 里被
+    // Chromium 的鼠标捕获吞掉（pywebview 自己的 easy_drag 都不走它）——
+    // 走 pywebview 官方 move 机制：mousemove 逐帧调
     // window.pywebview._jsApiCallback('pywebviewMoveWindow', [x,y], 'move')
-    // （util.py:276 特例 → window.move，GUI 线程 SetWindowPos，DPI 内部
+    // （pywebview 特例 → window.move，GUI 线程 SetWindowPos，DPI 内部
     // 处理）。Chromium 持有捕获恰好保证 mousemove 持续送达页面。
-    // screenX-clientX 自校正公式逐字抄 customize.js onMouseMove。
     // 最大化态不拖（无题窗拖不还原，Electron 同款约定；还原用 ❐/Win+↓）。
-    // 双击最大化 HTCAPTION 免费不了了 → 手动 dblclick。
+    // 双击最大化 HTCAPTION 不自带 → 手动 dblclick。
     var bar = fcShell ? null : document.querySelector('.topbar');
     if (bar) {
       var SKIP = 'button,input,textarea,select,a,[contenteditable],[data-no-drag]';
@@ -117,7 +111,7 @@ import { shell } from './shell.js';
       }
       function onUp() {
         dragOn = false;
-        // 审计 P3：两击间 1-2px 抖动会先挪窗再触发 dblclick（原生 HTCAPTION
+        // 两击间 1-2px 抖动会先挪窗再触发 dblclick（原生 HTCAPTION
         // 超 SM_CXDOUBLECLK 会取消双击，DOM dblclick 照发）——位移超 4px 的
         // 「拖拽」不认作双击，下一拍忽略一次 dblclick
         if (moved2 > 4) {
@@ -146,7 +140,7 @@ import { shell } from './shell.js';
         if (skipDbl) return;
         var t = e.target;
         if (t && t.closest && t.closest(SKIP)) return;
-        // a59x 定调（用户实测）：双击顶栏双向 toggle——最大化态双击还原
+        // 用户实测定调：双击顶栏双向 toggle——最大化态双击还原
         _post('/api/window/toggle_max', true).then(function (j) {
           if (j && j.ok) _apply(j.max, j.overhang);
         });
@@ -164,7 +158,7 @@ import { shell } from './shell.js';
         // 用它们同色才无缝；body 底色（--bg-deep）比面板色深会显细框
         var el = document.querySelector('.sidebar') || document.body;
         var c = getComputedStyle(el).backgroundColor;
-        // a669（另一会话排查报告变体 A）：首拍可能在样式还没算好时执行，
+        // 首拍可能在样式还没算好时执行，
         // 此时 compute 结果是 rgba(0,0,0,0)（透明）。后端正则只取前三个数，
         // 会把它当成纯黑写进 Form.BackColor → 边缘带变黑框；而下面的同色
         // 去抖会把透明色缓存住，之后同值不再上报。透明/空一律跳过，等
@@ -182,7 +176,7 @@ import { shell } from './shell.js';
           body: JSON.stringify({ color: c }) }).catch(function () {});
       } catch (_) {}
     }
-    // a669：首拍若因透明被跳过，_syncBg 要自己再试——只靠主题 MutationObserver
+    // 首拍若因透明被跳过，_syncBg 要自己再试——只靠主题 MutationObserver
     // 可能永远等不到（主题没变），边缘带就停在默认色。
     _syncBg();
     (function _bgRetry(n) {
@@ -200,8 +194,9 @@ import { shell } from './shell.js';
       window.addEventListener('focus', function () { _syncBg(); _pullState(); });
     } catch (_) {}
 
-    // 窗态拉取（后端 resized/moved 推送已摘除——py-spy 实锤 evaluate_js 卡死
-    // 堆积）：前端 resize 防抖拉 /api/window/state，snap/移动等无事件场景兜底
+    // 窗态拉取（后端无窗态推送——resized/moved 推送已摘除，py-spy 实锤
+    // evaluate_js 卡死堆积）：前端 resize 防抖拉 /api/window/state，
+    // snap/移动等无事件场景兜底
     var _pullT = null;
     function _pullState() {
       if (!_legacyWinCtl) return;
@@ -218,7 +213,7 @@ import { shell } from './shell.js';
       });
     } catch (_) {}
 
-    // 边缘热区拖拽 resize（inset=0 白框终局方案的命中通道）：mousedown 报
+    // 边缘热区拖拽 resize（inset=0 白框方案的命中通道）：mousedown 报
     // 方向+起点，mousemove 节流报绝对坐标（后端按起点 bounds+delta 幂等
     // SetWindowPos，丢帧无累积误差），mouseup 收口。fire-and-forget 静默。
     var _rsLast = 0;
@@ -277,5 +272,5 @@ import { shell } from './shell.js';
     init();
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面只有 ES module 导出
 export { _hgWinState };

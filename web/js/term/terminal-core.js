@@ -74,15 +74,15 @@ function buildTerminal(portId, meta) {
   const tab = document.createElement('div');
   tab.className = 'tab';
   tab.dataset.portId = portId;
-  // 第4轮盲测实锤（高）：label 裸 span 无 .label 类（无 overflow/min-width:0 约束）——
-  // tab 压缩时文本不收缩把 ✕ 顶出 tab 被 overflow:hidden 裁掉（6 tab 时 5/6 的 ✕ 不可见
-  // 不可点）。补 .label 类与全站其他 tab（editor/hex/log/...）对齐，省略号生效 ✕ 保位
+  // label 必须带 .label 类（有 overflow/min-width:0 约束）：裸 span 在 tab
+  // 压缩时文本不收缩，会把 ✕ 顶出 tab 被 overflow:hidden 裁掉（6 tab 时 5/6
+  // 的 ✕ 不可见不可点）。与全站其他 tab（editor/hex/log/...）对齐，省略号
+  // 生效 ✕ 保位
   tab.innerHTML = `<span class="led"></span><span class="label">${esc(meta.label || portId)}</span><span class="baud" style="color:var(--muted);font-size:10px;">${meta.kind === 'ssh' || meta.kind === 'telnet' || meta.kind === 'shell' ? '' : '@'+meta.baud}</span> <span class="close" title="关闭">✕</span>`;
   tab.onclick = (e) => {
-    // ✕：经 tab 注册表的关闭分派（全盘模块化阶段 3 M3）——串口 / SSH 这类
-    // 连接没有专属关闭链，落到连接管理方（sidebar.js）登记的默认关闭
-    // closeConnection；原来是这里直接调 closeConnection，终端核心因此依赖
-    // 侧栏。conn 入参查表用，未登记类型可以不传
+    // ✕：经 tab 注册表的关闭分派——串口 / SSH 这类连接没有专属关闭链，落到
+    // 连接管理方（sidebar.js）登记的默认关闭 closeConnection，终端核心不直接
+    // 依赖侧栏。conn 入参查表用，未登记类型可以不传
     if (e.target.classList.contains('close')) { e.stopPropagation(); groupClose(portId, connections[portId]); return; }
     switchTab(portId);
   };
@@ -122,8 +122,7 @@ function buildTerminal(portId, meta) {
   // 终端工具栏（仿日志 tab 的 log-viewer-toolbar）：串口/SSH 专属功能按钮
   // 放连接区内，tab 栏保持整洁——按钮只作用于本连接
   // shell 终端不渲染工具栏（上面的 innerHTML 已跳过）：串口专属功能（清屏/时间戳/
-  // 暂停滚屏/新日志）对它无意义，^C/^D/跳底也不再要——按需求整栏去掉。
-  // （原来并列的还有 claude 终端；2026-12-01 那种连接随 CLI 终端退役。）
+  // 暂停滚屏/新日志）对它无意义，^C/^D/跳底也不再要，整栏去掉。
   const _noTb = (meta.kind === 'shell');
   const tb = _noTb ? {} : {
     pause: wrap.querySelector('.term-tb-pause'),
@@ -138,7 +137,7 @@ function buildTerminal(portId, meta) {
   if (!_noTb) {
     tb.pause.onclick = () => {
       conn.paused = !conn.paused;
-      // a261：两态都是纯静态串（图标+文案），textContent→innerHTML 保住 SVG 图标
+      // 两态都是纯静态串（图标+文案），必须用 innerHTML 才保得住 SVG 图标
       tb.pause.innerHTML = conn.paused
         ? '<span>' + ICO16.play + '</span> 继续'
         : '<span>' + ICO16.pause + '</span> 暂停';
@@ -206,14 +205,14 @@ function buildTerminal(portId, meta) {
   conn.term = new Terminal({
     fontFamily: '"Cascadia Code", "JetBrains Mono", "Consolas", "Menlo", monospace',
     fontSize: (typeof termFontSize === 'number') ? termFontSize : 13,   // 设置/Ctrl+=/- 全局字号
-    // v3.5.134 并入（写于 v3.5.128 轮）：lineHeight 1.3→1.0——设备 debug 输出的块字符图形（QR 码/
-    // 进度条）按「字符格宽:高=1:2」绘制，1.3 的行距把格高拉到 1:2.6，
+    // lineHeight 固定 1.0：设备 debug 输出的块字符图形（QR 码/进度条）按
+    // 「字符格宽:高=1:2」绘制，行距会把格高拉变形（1.3 时是 1:2.6），
     // QR 显示成窄长变形无法扫码（MobaXterm/主流终端均 1.0）
     lineHeight: 1.0,
     cursorBlink: true,
     cursorStyle: 'bar',
-    // 内存治理（10.7GB 事故）：xterm 把回滚区全量渲染成 DOM 节点——claude
-    // CLI 终端（子代理输出容器，20 轮审查滚到 5.5 万节点/台实测）限 1 万行
+    // 内存治理：xterm 把回滚区全量渲染成 DOM 节点——claude
+    // CLI 终端（子代理输出容器）限 1 万行
     //（输出在会话流/histcache 另有一份，可回看）；串口终端保留 10 万长
     // 回滚（用户拍板），两者互不影响
     scrollback: meta.kind === 'shell' ? 10000 : 100000,
@@ -228,8 +227,8 @@ function buildTerminal(portId, meta) {
   try { conn.term.loadAddon(new WebLinksAddon.WebLinksAddon()); } catch(e) {}
   conn.term.open(conn.xtermWrap);
   _termSbInit(conn);   // 自绘滚动条（WebView2 156 Fluent 绘制层无视 CSS 宽度，见函数头注释）
-  // v3.5.116（清 DevTools Issues 剩余 2 条）：xterm 库内部建的键盘捕获框
-  // 无 name/id 每连接告警一条——open() 后运行时补 name，纯 DOM 属性追加，
+  // xterm 库内部建的键盘捕获框无 name/id，DevTools 每连接告警一条——
+  // open() 后运行时补 name，纯 DOM 属性追加，
   // xterm 的事件监听与 textarea 引用不受影响（不改 vendor 源码）
   try {
     const _hta = conn.xtermWrap.querySelector('.xterm-helper-textarea');
@@ -250,9 +249,9 @@ function buildTerminal(portId, meta) {
   // 最小化把容器压到极小但非 0 时会算出 rows=1/cols=1，终端就此停在一行。
   // 这里统一走带守卫的版本：容器尺寸不可信时直接跳过，等 _refitSettled 在
   // 恢复后再算。`_fitRan` 记录本次是否真的执行了 fit——onResize 用它判断
-  // 尺寸是否可信（审计指出原来用 rows<3 拦 PTY 推送，会把「用户把分栏拖到
-  // 最大 + zoom130 + 字号 24」这类合法窄布局一起挡掉，远端 PTY 停在旧尺寸
-  // 导致长命令回显错位；那是新引入的回归）。
+  // 尺寸是否可信；别改回 rows<3 之类的经验值拦截：「分栏拖到最大 + zoom130
+  // + 字号 24」的合法窄布局会算出 rows=2 被误挡，远端 PTY 停在旧尺寸导致
+  // 长命令回显错位。
   conn._fitRan = false;
   conn._safeFit = () => {
     try {
@@ -272,11 +271,11 @@ function buildTerminal(portId, meta) {
   // ---- PTY 尺寸同步（claude 终端）：xterm onResize → /api/resize → ConPTY setwinsize。
   // debounce 200ms（拖拽窗口 fit 高频触发）；尺寸未变短路。初始 fit 也会触发一次——
   // 恰好把真实尺寸同步给 PTY（纠正 spawn 时猜测的 120x30），无害且正确。
-  // v3.5.134 并入（写于 v3.5.128 轮）：SSH 同步——invoke_shell 默认 80 列，远端行编辑按 80 列回绕，
-  // 本地宽窗口里长命令回显错位拼接（svn st 实锤）
+  // SSH 同步——invoke_shell 默认 80 列，远端行编辑按 80 列回绕，
+  // 本地宽窗口里长命令回显错位拼接
   conn._lastCols = 0; conn._lastRows = 0;
   conn.term.onResize(({cols, rows}) => {
-    // a581：shell 是标准 PTY 应用，比 ssh 更需要尺寸同步（长命令回显按列宽
+    // shell 是标准 PTY 应用，比 ssh 更需要尺寸同步（长命令回显按列宽
     // 回绕，不同步必错位）
     if (!conn.meta || !(conn.meta.kind === 'ssh' || conn.meta.kind === 'shell')) return;
     clearTimeout(conn._resizeTimer);
@@ -285,9 +284,7 @@ function buildTerminal(portId, meta) {
       // 最小化期间容器被压扁 → fit 算出垃圾尺寸，同步给 PTY 会让远端按
       // 1 行宽度回绕，恢复后整屏内容都是错的。用 `_fitRan` 判断：只有
       // _safeFit 认为布局有效并真的执行了 fit，这个尺寸才可信。
-      // （原来写死 rows<3：审计实测「分栏拉满 + zoom130 + 字号24」这个
-      // 用户可达组合会算出 rows=2，被误挡 → 远端 PTY 停在旧尺寸、长命令
-      // 回显错位。限值下调到 xterm 硬下限，只拦明确不可能的 1x1。）
+      // （限值取 xterm 硬下限：只拦明确不可能的 1x1，合法窄布局不误挡。）
       if (!conn._fitRan) return;
       if (rows < 1 || cols < 2) return;
       if (conn._lastCols === cols && conn._lastRows === rows) return;
@@ -331,8 +328,7 @@ function buildTerminal(portId, meta) {
     }
     // 粘贴（Ctrl+V / Shift+Insert）与查找分栏开关（Ctrl+F）：终端搜索模块的
     // 按键扩展，经 addTermKeyHook 登记，返回 true 表示已处理（本处返回 false
-    // 吞掉按键）。全盘模块化阶段 3（M3）：这几段原样搬去了 search.js——
-    // 位置仍在「Ctrl+C 复制」之后、「断连时按 R 重连」之前
+    // 吞掉按键）。位置在「Ctrl+C 复制」之后、「断连时按 R 重连」之前
     if (runTermKeyHooks(e, conn)) return false;
     // 断连 overlay 可见时按 R 立即重连（终端内按键 xterm 吞掉，document 收不到——
     // 必须在此拦截；无修饰键才触发，避免与终端内正常输入 r 冲突——overlay 只在断连时显示）
@@ -359,19 +355,11 @@ function buildTerminal(portId, meta) {
     }
   });
 
-  // （这里原有「Ctrl+右键上下文菜单 / Shift+右键直接粘贴」一段 xtermWrap 的
-  //   contextmenu 监听：与上面的粘贴 / 查找一样属于终端搜索模块，全盘模块化
-  //   阶段 3（M3）原样搬到 search.js，经下面的终端扩展点登记。）
-
-  // （这里原有「claude TUI 滚轮 → PgUp/PgDn」一段：给 CLI 终端连接挂一个滚轮
-  //   监听，把滚动换算成翻页键发给 TUI。2026-12-01 那种连接退役，整段删掉。）
-
   // ---- xterm 输入 → 串口 ----
-  // v2.27.16：拦掉 xterm 的原生 paste 事件——Ctrl+V 已由 attachCustomKeyEventHandler
-  // 走 _pasteToConn（Win32 剪贴板，免 WebView2 权限弹窗）。此前 keydown 拦截未
-  // preventDefault，浏览器仍向 xterm textarea 派发 paste → onData 又发一遍 →
-  // 一次粘贴内容出现两遍（两份同进 8ms 微批，黏着发出，用户实锤）。拦截后
-  // 粘贴只剩单通道。
+  // 拦掉 xterm 的原生 paste 事件——Ctrl+V 已由 attachCustomKeyEventHandler
+  // 走 _pasteToConn（Win32 剪贴板，免 WebView2 权限弹窗）。不拦的话浏览器仍
+  // 向 xterm textarea 派发 paste → onData 又发一遍 → 一次粘贴内容出现两遍
+  // （两份同进 8ms 微批，黏着发出，用户实锤）。拦截后粘贴只剩单通道。
   conn.xtermWrap.addEventListener('paste', e => { e.preventDefault(); e.stopImmediatePropagation(); }, { capture: true });
   conn.term.onData(data => {
     if (conn.paused) return;
@@ -386,7 +374,7 @@ function buildTerminal(portId, meta) {
   });
 
   // ---- 滚动检测：到底自动跟实时 ----
-  // 注：深历史翻阅走「📜 历史」tab（虚拟列表，G 级不卡），主 xterm 不再 reset 重写加载更早历史
+  // 注：深历史翻阅走「📜 历史」tab（虚拟列表，G 级不卡），主 xterm 不做 reset 重写加载更早历史
   conn.term.onScroll(() => {
     const vp = conn.xtermWrap.querySelector('.xterm-viewport');
     if (!vp) return;
@@ -396,8 +384,8 @@ function buildTerminal(portId, meta) {
 
   // ---- 全屏模式提示条（xterm 自身处理全屏序列，这里只显示提示 + 退出按钮）----
   // claude 终端不建：新版 claude fullscreen renderer 的 TUI 重绘会触发全屏检测误报
-  // （提示条「top/htop」对 claude 完全不适用且遮挡界面）；串口/SSH 场景保持不变
-  // a581：shell 也不建——cmd 的 `cls`/PowerShell 的 `Clear-Host` 发 \x1b[2J，
+  // （提示条「top/htop」对 claude 完全不适用且遮挡界面）。
+  // shell 也不建——cmd 的 `cls`/PowerShell 的 `Clear-Host` 发 \x1b[2J，
   // 命中 ansi_utils 的全屏强判据，一开终端就误报「全屏模式」黄条遮界面。
   if (meta.kind !== 'shell') {
     const overlay = document.createElement('div');
@@ -457,10 +445,8 @@ function buildTerminal(portId, meta) {
   // SSE
   connectSSE(portId, conn);
 
-  // 终端扩展功能的接线（search.js：搜索分栏 / 右键菜单）——原来下面直接写
-  // 着 initTermSplitter 与搜索框 / 排除框 / 折叠按钮的监听，全盘模块化阶段 3
-  //（M3）搬到 search.js 经终端扩展点登记；时机不变：SSE 已连之后、加载历史
-  // 缓冲之前
+  // 终端扩展功能的接线（search.js：搜索分栏 / 右键菜单）；时机：SSE 已连
+  // 之后、加载历史缓冲之前
   runTermInit(conn, portId);
 
   // 加载历史缓冲（写入 xterm）
@@ -468,10 +454,10 @@ function buildTerminal(portId, meta) {
   return conn;
 }
 
-// ---- 终端扩展点（全盘模块化阶段 3，M3）----
+// ---- 终端扩展点 ----
 // 串口搜索分栏 / 粘贴 / 右键菜单（search.js）是终端核心的扩展功能：它们依赖
-// 核心，核心不该反过来认识它们。buildTerminal 里原先直接接线的那几段搬到了
-// search.js，由它在这里登记；核心只在固定时机调用
+// 核心，核心不该反过来认识它们。扩展由 search.js 在这里登记，核心只在固定
+// 时机调用
 const _termInitHooks = [];    // (conn, portId) => void：buildTerminal 末段（conn 已建好并插入 DOM）
 const _termKeyHooks = [];     // (e, conn) => boolean：xterm 自定义按键处理，true = 已处理
 function addTermInit(fn) { _termInitHooks.push(fn); }
@@ -484,17 +470,12 @@ function runTermKeyHooks(e, conn) {
   return false;
 }
 
-// switchTab 已归位到 web/js/core/tabs.js（全盘模块化阶段 3 M1）——它是 tab
-// 系统的通用切换，不属于终端；留在本文件会让底层工具（util.js 的 tab 栏）
-// 反向依赖终端核心，依赖图成环。调用处不变（window.switchTab）。
-
 // 窗口/面板尺寸变化时重新 fit 活动 xterm
 window.addEventListener('resize', () => {
   const conn = connections[activePortId];
   if (conn) {
-    // 全盘模块化阶段 3（M3）：日志 tab 的虚拟列表重渲染由 log-viewer.js 在 tab
-    // 注册表登记（onResize）——原来这里写死 `kind === 'log'` 直接调它的
-    // renderLogSlice / renderLogResults，终端核心因此依赖日志查看器
+    // 日志 tab 的虚拟列表重渲染由 log-viewer.js 在 tab 注册表登记（onResize）
+    // ——终端核心不写死按 kind 调日志查看器
     const spec = conn.meta && tabKindSpec(conn.meta.kind);
     if (spec && typeof spec.onResize === 'function') spec.onResize(conn);
     else { try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){} }
@@ -509,15 +490,15 @@ window.addEventListener('resize', () => {
 // 非零极小值照算），而**最小化/恢复不一定产生 window resize 事件**——恢复
 // 后没有任何东西触发重新 fit，终端就停在 1 行。切 tab 会走 activatePane 里
 // 的 requestAnimationFrame→fit，所以能"自己好"。
-// 修：可见性恢复 / 重新获得焦点时补一次 fit + 重绘。恢复动画期间布局尺寸
+// 修：可见性恢复 / 重新获得焦点时补一次 fit + 重绘——恢复动画期间布局尺寸
 // 可能还没结算，所以按 0/80/240/600ms 打四枪（幂等，fit 会短路同尺寸）。
 let _refitTimers = [];
 function _refitActiveTerminal() {
   if (document.hidden) return;
   const conn = connections[activePortId];
   if (!conn) return;
-  // 全盘模块化阶段 3（M3）：日志 tab 的恢复补绘由 log-viewer.js 在 tab 注册表
-  // 登记（onRestore）——原来这里写死 `kind === 'log'` 调它的虚拟列表重渲染
+  // 日志 tab 的恢复补绘由 log-viewer.js 在 tab 注册表登记（onRestore）——
+  // 终端核心不写死按 kind 调日志查看器
   const spec = conn.meta && tabKindSpec(conn.meta.kind);
   if (spec && typeof spec.onRestore === 'function') { spec.onRestore(conn); return; }
   if (!conn.term || !conn.fit) return;
@@ -525,7 +506,7 @@ function _refitActiveTerminal() {
     const c0 = conn.term.cols, r0 = conn.term.rows;
     try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch (e) {}
     // 只在尺寸真的变了才强制重绘：FitAddon 对同尺寸短路（不触发 resize），
-    // 此时 refresh 纯属冗余——审计实测单次全屏 refresh 33ms，四枪打在每次
+    // 此时 refresh 纯属冗余——单次全屏 refresh 33ms，四枪打在每次
     // 窗口聚焦上就是约 113ms 的主线程阻塞。尺寸变了才需要立刻刷一遍，
     // 避免恢复瞬间还留着旧尺寸的帧。
     if (conn.term.cols !== c0 || conn.term.rows !== r0) {
@@ -687,17 +668,17 @@ function buildLineDiv(item) {
   return div;
 }
 
-// DOM 节点上限：方向性裁剪（v0.3.0 已废弃，xterm 自管缓冲；保留空壳避免引用报错）
+// DOM 节点上限：裁剪已废弃（xterm 自管缓冲）；保留空壳避免引用报错
 function trimDom(conn) {}
 
 function renderTermInput(conn) {}
 
 function termSendRaw(portId, bytes) {
-  // 微批合并：连续按键（打字/粘贴）攒 ≤8ms 一批一次 POST。
-  // 之前每键一次 fetch：WebView2 网络栈 + Flask 线程开销叠加，打字时输入明显迟缓。
+  // 微批合并：连续按键（打字/粘贴）攒 ≤8ms 一批一次 POST——每键一次 fetch
+  // 的话 WebView2 网络栈 + Flask 线程开销叠加，打字明显迟缓。
   // 8ms < 人感知阈值且不影响交互命令（回车后的命令行完整性由设备端解析）。
   let b = connections[portId];
-  // a358R（用户实锤：telnet 上回车没反应，Ctrl+C / ls 都正常）：
+  // （用户实锤：telnet 上回车没反应，Ctrl+C / ls 都正常）：
   // 部分设备的 telnetd 把 PTY 设成 raw/IGNCR，\r（0x0D）原样进缓冲区却不算
   // 换行，命令一直挂着等回车。实测同一台板子：telnet 发 [13] 无反应、发 [10]
   // 立即执行；串口发 [13] 正常。
@@ -765,10 +746,9 @@ function connectSSE(portId, conn) {
   };
   conn.sse.onerror = () => {
     conn.sse.close();
-    // a237 P2：重连必须验「身份」而非仅键存在——错误后 2s 窗口内关 tab 再
+    // 重连必须验「身份」而非仅键存在——错误后 2s 窗口内关 tab 再
     // 重开同 portId（串口快速重连常态）时，旧 conn 会在此被复活挂上第二条
     // SSE：旧 conn 图被永久钉住 + onmessage 找到新 conn → 终端收到双份数据。
-    // 同文件 237/579/719 行同款校验，此处原先漏掉
     setTimeout(() => { if (connections[portId] === conn) connectSSE(portId, conn); }, 2000);
   };
 }
@@ -813,9 +793,5 @@ function triggerReconnect(portId, conn) {
 // 关键字常驻高亮（xterm decoration）
 // ============================================================
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-// 终端扩展点（全盘模块化阶段 3 M3）：search.js 登记搜索分栏 / 粘贴 / 右键菜单的接线
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 终端扩展点：search.js 登记搜索分栏 / 粘贴 / 右键菜单的接线
 export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks };

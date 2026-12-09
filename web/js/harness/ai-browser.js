@@ -1,4 +1,4 @@
-// AI 浏览器（2026-11-24 用户需求：AI 用 CDP 操作网页时，页面显示在 AI 会话右侧
+// AI 浏览器（用户需求：AI 用 CDP 操作网页时，页面显示在 AI 会话右侧
 // 分屏，用户看着 AI 操作——而不是无头模式看不见、或 AI 直接操作工具界面）。
 // 用户拍板四项：会话右侧分屏 / devtools_* 默认目标=AI 浏览器（显式 target=app
 // 才操作工具界面）/ 光标+点击涟漪+状态条 / AI 操作时自动展开，收起后仍可后台
@@ -11,7 +11,7 @@
 //   ① webview 节点在 DOM 里一搬家，guest 就销毁重建（页面状态全丢）；
 //   ② 窗格 display:none / harness wrap 隐藏时 guest 不可见，实测这种状态下
 //      Page.captureScreenshot 挂死不返回；近乎透明的后台态截图正常（ZCode 同款手法）。
-// 为什么挂主区域而不是 body（2026-12-07 用户实锤「点开的看图，被 AI 浏览器挡住了」）
+// 为什么挂主区域而不是 body（用户实锤「点开的看图，被 AI 浏览器挡住了」）
 // 见 _stageHost。
 //
 // 数据流（对端：后端 src/harness/ai_browser.py、壳 electron/main.js 的 AI 浏览器段）：
@@ -22,9 +22,9 @@
 //   后端每步操作 ─ui_action: ai_browser_op→ op()：光标 / 涟漪 / 状态条。
 // 用户可随时接管：舞台前台态就是普通网页视图，不加输入锁（与 ZCode 一致）。
 //
-// 对抗审计（2026-11-24，三判官）后的修正，均在相应位置标注：
+// 实现要点（在相应位置有标注）：
 //   · open() 不在这里记「切回来要不要恢复侧边」——那看切走那一刻窗格开没开
-//     （subpane 的 side-memo），a638 的用户关闭意图仍然优先；
+//     （subpane 的 side-memo），用户关闭意图仍然优先；
 //   · op() 到达时舞台不在就先 open()（展开请求可能丢在 SSE 断线期间）；
 //   · 拖分屏分隔条期间舞台不吃鼠标（guest 内的事件不冒泡到主窗口文档）；
 //   · 转后台态时让网页视图失焦；网页渲染进程崩溃时自动重载并回到「未连接」；
@@ -42,24 +42,23 @@ const AIBR_IDLE = '等待 AI 操作';
 const AIBR_IDLE_MS = 5000;      // 这么久没有新操作：状态条回空闲、光标淡出
 // 后台态下这么久没有 AI 操作就拆舞台：网页渲染进程常驻不便宜（页面里的视频、
 // 音频、定时器都会继续跑），而用户既没在看、AI 也没在用。前台态（用户正看着）
-// 不拆。数值在本模块导出的 AI_BR.reapMs 上（全盘模块化阶段 3：原挂
-// window.AI_BR），隔离验证时可调小
+// 不拆。数值在本模块导出的 AI_BR.reapMs 上，隔离验证时可调小
 const AIBR_REAP_MS = 10 * 60 * 1000;
-// 视口预设与显示缩放（2026-12-01 用户需求：「zcode 的 AI 浏览器是自动缩放的，但是
+// 视口预设与显示缩放（用户需求：「zcode 的 AI 浏览器是自动缩放的，但是
 // 我们的 AI 浏览器是整个铺开了」；用户定：默认 1280×720，缩放有「适应窗口 / 平铺 /
 // 百分比」，地址栏下加「预设」「缩放」两个下拉，选择会记住）。
 //
 // 对齐的是 ZCode 的 Browser Viewport，它有两套口径：AI 打开的页面固定 1280×720 +
 // 适应窗口（不可调）；用户手动打开的页面默认「桌面 1440×900」+ 适应窗口，工具栏可改
 // 预设 / 宽高 / 缩放并记住。共同点是**视口固定、整体缩放**。两套的模式：
-//   · 平铺（fill）  —— 网页视图 = 占位框，1:1（2026-11-24 起的原行为）；
+//   · 平铺（fill）  —— 网页视图 = 占位框，1:1；
 //   · 适应窗口（fit）—— 视口固定为预设尺寸，缩到刚好放进占位框（四周留 AIBR_PAD，
 //                       只缩不放），居中；
 //   · 百分比        —— 视口固定为预设尺寸，按固定倍数显示（超出占位框时贴左上角，
 //                       多出来的部分被舞台裁掉），放得下时居中。
 //
-// 缩放的做法是给 <webview> 加 CSS transform: translate(dx,dy) scale(k)。2026-12-01
-// 在隔离的 Electron 45.4.1 上实测三件事都成立：网页的视口 = webview 的布局尺寸
+// 缩放的做法是给 <webview> 加 CSS transform: translate(dx,dy) scale(k)。隔离的
+// Electron 上实测三件事都成立：网页的视口 = webview 的布局尺寸
 // （不随缩放变）；缩放后截图完整清晰（按缩放后的尺寸重绘，不是把位图缩小）；在缩小
 // 后的视图上点击，网页收到的坐标是逆变换后的原坐标（点 (94,70) → 收到 (200,150)）。
 // 后端的 CDP 操作用的是网页视口坐标，与显示缩放无关——不用改。
@@ -84,8 +83,8 @@ const _S = {
   ro: null, roObs: null, queued: false, scale: 1,
   // 视口预设 + 缩放方式：{mode: 'fit' | 'fill' | 百分比数字, w, h}
   view: { ...AIBR_VIEW_DEFAULT }, viewLoaded: false, presetEl: null, zoomEl: null,
-  // 下拉选项是静态的，只建一次（每次 AI 操作重建会打断用户正在操作的原生下拉，
-  // 审计 P2）；用户改过偏好后，迟到的 GET 响应不再覆盖（viewTouched）
+  // 下拉选项是静态的，只建一次：每次 AI 操作重建会打断用户正在操作的原生下拉；
+  // 用户改过偏好后，迟到的 GET 响应不再覆盖（viewTouched）
   viewbarBuilt: false, viewTouched: false,
 };
 
@@ -106,7 +105,7 @@ function _ico(name) { return ICO16[name] || ''; }
 
 // ---- 舞台：常驻的 <webview>（只建一次，不在 DOM 里搬家）----
 // <aibr-stage-host>
-// 舞台挂在主区域 .main 里，不挂 body（2026-12-07 用户实锤「点开的看图，被 AI 浏览器
+// 舞台挂在主区域 .main 里，不挂 body（用户实锤「点开的看图，被 AI 浏览器
 // 挡住了」，截图里看图层的遮罩把会话区压暗了、图片却被网页视图盖着看不见）。
 // .main 是 position: relative + z-index: 1，自成层叠上下文：会话页里的一切弹层
 // （看图层 .hg-lightbox 200、模态遮罩 .hg-modal-ov 40、各面板 30 起）的 z-index 都
@@ -145,7 +144,7 @@ function _ensureStage() {
   _S.crashed = false;
   _wire(wv);
   // 舞台可能是回收后重建的，面板与占位框还在：把尺寸观察重新挂上，否则舞台
-  // 不再跟随占位框（对抗复审实锤——回收时断开了观察器，再打开时面板没重建，
+  // 不再跟随占位框（回收时断开了观察器，再打开时面板没重建的话，
   // 观察器也就没恢复）
   _observeSlot();
 }
@@ -256,7 +255,7 @@ function _ensurePane() {
       '<span class="hg-aibr-url" data-aibr-url>about:blank</span>' +
       '<span class="hg-aibr-badge" data-aibr-badge title="前端控制台壳是否已把这个网页视图登记给后端">AI 未连接</span>' +
     '</div>' +
-    // 视口预设 + 显示缩放（2026-12-01，对齐 ZCode 的 Browser Viewport 工具栏；选项由
+    // 视口预设 + 显示缩放（对齐 ZCode 的 Browser Viewport 工具栏；选项由
     // _paintViewbar 填）。单独一行：挤进地址栏会把地址压没
     '<div class="hg-aibr-viewbar">' +
       '<select class="hg-aibr-sel" data-aibr-preset title="视口尺寸：网页按这个宽高排版"></select>' +
@@ -312,7 +311,7 @@ function _ensurePane() {
 // ---- 视口预设 / 显示缩放：面板上两个下拉的绘制，与偏好的读、存 ----
 function _ensureOption(sel, value, label) {
   // 后端允许的合法值（手改配置/未来档位）UI 里没有对应 option 时补一个——
-  // 否则 select 的 value 置空、显示与真实缩放不一致（审计 P2）
+  // 否则 select 的 value 置空、显示与真实缩放不一致
   try {
     if (!sel || sel.querySelector('option[value="' + String(value).replace(/"/g, '') + '"]')) return;
     const o = document.createElement('option');
@@ -323,8 +322,8 @@ function _ensureOption(sel, value, label) {
 }
 function _paintViewbar() {
   const v = _S.view, pe = _S.presetEl, ze = _S.zoomEl;
-  // **选项内容只建一次**（审计 P2）：AI 操作每次都会走 _ensurePane → 这里，
-  // 原来每次都重写 innerHTML 会把用户正展开的原生下拉关掉
+  // **选项内容只建一次**：AI 操作每次都会走 _ensurePane → 这里，
+  // 每次重写 innerHTML 会把用户正展开的原生下拉关掉
   if (!_S.viewbarBuilt) {
     if (pe) {
       pe.innerHTML = AIBR_PRESETS.map((p) =>
@@ -348,7 +347,7 @@ function _paintViewbar() {
 }
 
 function _afterViewChange() {
-  _S.viewTouched = true;   // 用户改过：迟到的 _loadView 响应不许覆盖（审计 P2）
+  _S.viewTouched = true;   // 用户改过：迟到的 _loadView 响应不许覆盖
   _paintViewbar();
   _queueSync();
   _saveView();
@@ -360,7 +359,7 @@ function _loadView() {
   if (_S.viewLoaded) return;
   _S.viewLoaded = true;
   fetch('/api/theme').then((r) => r.json()).then((j) => {
-    if (_S.viewTouched) return;   // 响应回来前用户已经改过：以用户为准（审计 P2）
+    if (_S.viewTouched) return;   // 响应回来前用户已经改过：以用户为准
     const v = j && j.aibr_view;
     if (!_validView(v)) return;
     // 宽高只能是预设之一（没有手填）；不是就回到默认预设，缩放方式保留
@@ -393,7 +392,7 @@ function open() {
   if (!hasPane && !(_sub && _sub.tabs)) return;
   try {
     // 第二个参数（用户动作）不传：切回会话要不要恢复侧边，看的是切走那一刻窗格开
-    // 没开（subpane._subReset 记，a638 的用户关闭意图仍然优先）——AI 这次展开也算
+    // 没开（subpane._subReset 记，用户关闭意图仍然优先）——AI 这次展开也算
     // 开着，不必在这里记。切回来由 subpane._subRestoreForSession 按登记调 restore()
     _subShow(AIBR_TID, false);
     _sub.manual = true;      // AI 在用：回合终结不自动收起（subpane._subEnd）
@@ -403,7 +402,7 @@ function open() {
   _queueSync();
 }
 
-// 切回会话时侧边恢复（subpane._subRestoreForSession 按登记调用，2026-12-07 用户令
+// 切回会话时侧边恢复（subpane._subRestoreForSession 按登记调用，用户令
 // 「开着的侧边切回不消失」）。切会话的清场把分屏 DOM 整个清掉了——占位框、工具栏、
 // 状态条都没了，原来的结果是切回来「AI 浏览器没了」，要等 AI 下一步操作才重建、
 // 而且那一步也只建标签不展开。舞台不受清场影响（它挂在主区域上）：还在就重建面板
@@ -451,8 +450,8 @@ function _sync() {
     stage.className = 'hg-aibr-stage hg-aibr-bg';
     stage.style.left = stage.style.top = stage.style.width = stage.style.height = '';
     if (_S.wv) {
-      // **后台态视口仍必须是预设尺寸**（2026-12-01 对抗审计 P1）：原来清回样式表
-      // 的固定 1280×800，而「视口固定为预设」只在面板前台成立——用户选了
+      // **后台态视口仍必须是预设尺寸**：清回样式表的固定 1280×800 的话，
+      // 「视口固定为预设」只在面板前台成立——用户选了
       // 「手机 390×844」后收起分屏，AI 的 click / screenshot 照常工作，却跑在
       // 用户从未见过的桌面布局上，再展开又变回去。后台不显示给用户、不需要缩放，
       // 只把网页视图的布局尺寸钉在预设上（fill 模式的预设同样退回 v.w/v.h）。
@@ -469,7 +468,7 @@ function _sync() {
     try { _S.wv.blur(); } catch (_) {}
     // 「后台态下多久没有 AI 操作」从转后台的这一刻起算。只在状态转换时起计时、
     // 不在每次 _sync 里续命：_sync 的触发源包括全应用任意一次界面过渡，那样
-    // 等于应用在用就永远不回收（对抗复审实锤）
+    // 等于应用在用就永远不回收（实测实锤）
     _touchReap();
   }
 }
@@ -497,7 +496,7 @@ function _fit(w, h) {
   if (!isFinite(k)) k = 1;
   k = Math.max(AIBR_VIEW_MIN, k);
   // 居中。显示尺寸超过占位框时（放大）改为贴左上角：放大是为了看细节，左上角是
-  // 内容的起点，居中裁切会把它挤出可视区（2026-12-01 隔离 Electron 实测：150% 下
+  // 内容的起点，居中裁切会把它挤出可视区（隔离 Electron 实测：150% 下
   // 左边被裁掉 660px，页面左上角的按钮点不到）
   const dx = Math.max(0, (w - vw * k) / 2), dy = Math.max(0, (h - vh * k) / 2);
   ws.width = fs.width = vw + 'px';
@@ -541,7 +540,7 @@ function _teardownStage(statusText) {
   _S.stage = _S.wv = _S.fx = _S.cursor = null;
   _S.attached = false;
   _S.front = false;
-  _S.scale = 1;          // 审计 P2：回收/崩溃重建后 state() 不再报旧缩放
+  _S.scale = 1;          // 回收/崩溃重建后 state() 不再报旧缩放
   _S.viewbarBuilt = false;   // 新面板的下拉要重建选项
   if (st && st.parentNode) st.parentNode.removeChild(st);
   // guest 销毁 → 壳通知后端清登记；下次 AI 操作 open() 重建（网页回到空白页）
@@ -590,7 +589,7 @@ function _status(text, busy) {
   }
 }
 
-// 离屏检测的判定结果推到状态条（2026-11-30 用户令「透明比拦截更贴近精神」）。
+// 离屏检测的判定结果推到状态条（用户令「透明比拦截更贴近精神」）。
 // 后端在 eval 成功时把警告放进 note（d.note），失败时在 errors[0] 里。
 // 用户必须能在界面上看到「AI 造的东西用户看不见」，否则那道保障只是一句口号。
 function _warn(text) {
@@ -677,11 +676,10 @@ function state() {
 
 const AI_BR = { open, op, restore, state, reapMs: AIBR_REAP_MS };
 
-// 全盘模块化阶段 3（M2）：后端 src/harness/ai_browser.py 推来的两条指令——
+// 后端 src/harness/ai_browser.py 推来的两条指令——
 // 展开分屏 / 操作指示（光标、点击涟漪、状态条）——登记到指令总线
-// （core/sense.js）。AI_BR 是本模块的导出，经 import 取用（不再挂 window）
+// （core/sense.js）
 onUiAction('ai_browser_open', () => { if (AI_BR) AI_BR.open(); });
 onUiAction('ai_browser_op', (it) => { if (AI_BR) AI_BR.op(it); });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { AI_BR };

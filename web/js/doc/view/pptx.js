@@ -1,16 +1,16 @@
 // ============================================================
 // docview / pptx —— 演示文稿渲染器（包装 @aiden0z/pptx-renderer）
 //
-// 引擎在 office-engine.js 里已接好（Step 1，用 PptxViewer 的列表模式）。
+// 引擎在 office-engine.js 里已接好（用 PptxViewer 的列表模式）。
 // 这里补 docview 需要的东西：每张幻灯片 data-at、幻灯片/形状定位、大纲。
 //
-// **文本一律取 library 的文本索引，不读 DOM**（a706 评审 B3）：列表模式下
+// **文本一律取 library 的文本索引，不读 DOM**：列表模式下
 // 幻灯片是「占位壳全量常驻、内容进视口才挂载、离开即卸载」，`innerText`
 // 只能拿到首屏那几张，滚动出去的页在 units 里是空字符串、大纲标题也是空。
 // PptxViewer 的 `getTextIndex()` / `searchText()` 基于整个 presentation，
 // 与渲染状态无关，这两条才是正确来源。
 //
-// 6.1.6 说的底层接口（parseZipLazyMedia + renderSlide）能挂形状级覆盖层，
+// 底层接口（parseZipLazyMedia + renderSlide）能挂形状级覆盖层，
 // 但那属于增强项；形状级锚点目前**如实降级**为整页定位（probe 返回 false，
 // 不假报找到）。
 // ============================================================
@@ -40,8 +40,8 @@ export function createPptxInstance(inst) {
   /** 找到第 n 张幻灯片的 DOM 容器。
    *  **真实标识是 `[data-slide-index]`**（vendor 源码里 `this.container.querySelector(
    *  `[data-slide-index="${this.currentSlide}"]`)` 是库自己用的选择器）。
-   *  旧码写的 `.pptx-slide / .slide-frame` 在 vendor 里出现 **0 次**——一个都
-   *  标不上，于是锚点、大纲、文本全挂（2026-11-26 评审 B3）。
+   *  `.pptx-slide / .slide-frame` 在 vendor 里出现 **0 次**——拿它们找
+   *  一个都标不上，锚点、大纲、文本全挂。
    *  data-slide-index 从 0 开始，锚点从 1 开始。 */
   const slideEl = (n) => {
     if (!host) return null;
@@ -121,7 +121,7 @@ export function createPptxInstance(inst) {
         try { if (viewer && viewer.goToSlide) viewer.goToSlide(n - 1); } catch (_) {}
         return true;
       }
-      // **不用 scrollIntoView**（设计 4.2.12 / 2：它会连带滚动所有祖先，
+      // **不用 scrollIntoView**（它会连带滚动所有祖先，
       // 把整个页面一起推走）。自己找最近的滚动容器算 scrollTop。
       const sc = scrollParent(el) || host;
       const hr = sc.getBoundingClientRect();
@@ -134,7 +134,7 @@ export function createPptxInstance(inst) {
 
     revealTarget(loc, quote) {
       const n = loc.slide || (loc.slides && loc.slides.from);
-      // **形状级锚点（slide:3/shape:7）如实降级**（a706 评审 B3）：库没有
+      // **形状级锚点（slide:3/shape:7）如实降级**：库没有
       // 形状级 DOM 标识，只能定位到页。返回 degraded 让上层/日志知道，
       // 不再假装精确。
       const el = slideEl(n);
@@ -147,8 +147,8 @@ export function createPptxInstance(inst) {
     },
 
     /** 只判定锚点是否**真的**能定位（不滚动、不高亮）。
-     *  形状级锚点没有对应实现 → 返回 false（旧码返回 true，AI 拿到假的
-     *  found=true，a706 评审 B3）。 */
+     *  形状级锚点没有对应实现 → 返回 false（返回 true 的话，AI 拿到假的
+     *  found=true）。 */
     probe(loc) {
       const n = loc.slide || (loc.slides && loc.slides.from);
       if (!n) return false;
@@ -186,9 +186,9 @@ export function createPptxInstance(inst) {
       return out;
     },
 
-    /** 当前张。**用滚动视口的中线，不是宿主的中线**（2026-11-27 用户实测：
-     *  「怎么翻页都不变，第 12 张共 23 张」——宿主的 getBoundingClientRect
-     *  是整个内容的高度，中线恒落在全部幻灯片的正中间，23 张就是第 12 张）。 */
+    /** 当前张。**用滚动视口的中线，不是宿主的中线**：宿主的 getBoundingClientRect
+     *  是整个内容的高度，中线恒落在全部幻灯片的正中间（23 张就恒报第 12 张，
+     *  怎么翻页都不变）。 */
     position() {
       if (!host) return '';
       const total = (viewer && viewer.slideCount) || slides.length;
@@ -202,7 +202,7 @@ export function createPptxInstance(inst) {
       for (const el of els) {
         const r = el.getBoundingClientRect();
         // **页号取 data-slide-index，不是元素序号**——列表模式 DOM 里的
-        // 元素顺序不保证等于页序（a706 评审 B3）。
+        // 元素顺序不保证等于页序。
         if (mid >= r.top && mid < r.bottom) {
           const n = (+el.getAttribute('data-slide-index') || 0) + 1;
           return '第 ' + n + ' 张，共 ' + total + ' 张';
@@ -219,7 +219,7 @@ export function createPptxInstance(inst) {
 
     resize() { },
 
-    /** Ctrl+滚轮缩放（2026-11-26 用户令：「正常 word、pdf 都应该有 ctrl+滚轮放大」）。
+    /** Ctrl+滚轮缩放（用户令「正常 word、pdf 都应该有 ctrl+滚轮放大」）。
      *  库的 setZoom 接受百分比，且是叠在 fitMode='contain' 的适宽比例之上
      *  （源码：`(containerWidth / presentation.width) * zoomFactor`），所以语义
      *  与 docx 的「相对适宽倍率」一致。

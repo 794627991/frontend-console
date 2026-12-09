@@ -1,14 +1,11 @@
 // ============================================================
-// Claude Proxy 面板（原 D:\AI\proxy 独立工具合入主窗口）
+// Claude Proxy 面板
 // - tab 骨架同 bit-calc（模式 A：单例 + connections 表 + tab/wrap DOM）
 // - 后端 src/net/proxy.py：/api/proxy/status|start|stop|mode|compression|ccr|retry
-// - 额度/登录不在本面板（a672 迁出）
-// - 轮询：tab 激活时 1s（面板可见才轮询，切走停止——流畅守则）
+// - 额度/登录不在本面板
+// - 轮询：tab 激活时 3s（面板可见才轮询，切走停止——流畅守则）
 // - 链路：Claude Code → 18788(billion-context 压缩) → 37349(重试代理) → 上游网关
 // ============================================================
-
-// （这里原有 _pxFnum / _pxTok 两个数字缩写函数：代理用量积木 proxy-usage.js
-//   也要用，留在本文件里两个文件互相依赖。全盘模块化阶段 3 M3 迁入 util.js。）
 
 import { $, _pxFnum, _pxTok, connections, esc, tabs, termArea } from '../core/util.js';
 import { _initTabDrag, switchTab, tabClose } from '../core/tabs.js';
@@ -122,7 +119,7 @@ function buildProxyTab() {
     meta: { kind: 'proxy', label: 'Claude Proxy' },
     tab, wrap,
     pollTimer: null,
-    tickTimer: null,   // 「上次刷新 Ns 前」倒计时 1s 纯字符串更新（老 GUI 同款）
+    tickTimer: null,   // 1s tick 已取消（见 _startPoll 处说明）；字段保留供通用清理
     seenHist: 0,     // 历史表增量游标（后端 req_history_total）
   };
   connections[portId] = conn;
@@ -138,14 +135,14 @@ function buildProxyTab() {
   const retryCfgBtn = $p('[data-px-retry-cfg]');
   // ---- 面板内部 tab（概览/用量统计）：仅挂载点——用量逻辑全在
   // proxy-usage.js（独立积木），宿主文件不承载任何用量实现 ----
-  // a672：概览与用量统计合并为同一页，不再有子 tab 切换
+  // 概览与用量统计同页，无子 tab 切换
   if (pxUsageInit) pxUsageInit(wrap);
 
   const ST_CLS = {
     HEALTHY: 'px-healthy', RETRY: 'px-retry', FAILED: 'px-failed', STOPPED: 'px-stopped',
   };
 
-  // a452：操作反馈（点按钮后的结果）用 _msgKeep 写，带 6s 保鲜期——
+  // 操作反馈（点按钮后的结果）用 _msgKeep 写，带 6s 保鲜期——
   // 期间轮询的状态文案让位，避免用户看不到自己刚点的结果。
   function _msgKeep(text, bad) {
     msgEl.dataset.keep = '1';
@@ -259,10 +256,9 @@ function buildProxyTab() {
     const total = snap.req_history_total || 0;
     const hint = histEl.querySelector('.px-hint');
     if (hint) hint.remove();
-    // 增量：只插新行到顶部（1s 轮询全量 snapshot，用游标判新）。
-    // v2.56：统一「最新在最上」倒序语义——旧实现全量首刷按旧→新铺（顺序），
-    // 增量块却插顶且块内旧→新（块内顺序与整表倒序打架）=打开 tab 后时间错乱。
-    // 现在块内一律新→旧；表空首刷直接铺（等价倒序全量），与增量方向一致。
+    // 增量：只插新行到顶部（轮询全量 snapshot，用游标判新）。
+    // 整表是「最新在最上」倒序语义：块内一律新→旧；表空首刷直接铺
+    //（等价倒序全量），与增量方向一致——混排会让打开 tab 后时间错乱。
     if (total > conn.seenHist && hist.length) {
       const take = Math.min(total - conn.seenHist, hist.length);
       const rows = hist.slice(-take);
@@ -296,7 +292,7 @@ function buildProxyTab() {
     if (!histEl.children.length) histEl.innerHTML = '<div class="px-hint">暂无请求</div>';
   }
 
-  // a407：billion-context 唯一安装入口（用户令：移出资源包/安装库，代理
+  // billion-context 唯一安装入口（用户令：移出资源包/安装库，代理
   // 面板联网下载一键装）。引擎在=不显示；不在=入口+进度（1s 轮询驱动）
   function _renderBiliInstall(j) {
     let row = document.getElementById('px-bili-inst');
@@ -348,8 +344,7 @@ function buildProxyTab() {
   }
 
   function _renderHrStats(j) {
-    // bili 压缩统计条：/__bili/stats 的 sessions 维度聚合（a201 换代——
-    // headroom 的 agent_usage 结构随其退役；字段缺省 .get 口径兜底）
+    // bili 压缩统计条：/__bili/stats 的 sessions 维度聚合（字段缺省 .get 口径兜底）
     if (!j.bili_running) {
       hrStatsEl.textContent = 'bili: 未运行（无压缩，仅重试代理）';
       hrStatsEl.style.color = 'var(--muted)';
@@ -361,7 +356,7 @@ function buildProxyTab() {
       hrStatsEl.style.color = 'var(--accent)';
       return;
     }
-    // 对抗审 a206A 口径统一：reqs/saved 同源 /__bili/sessions 汇总（含历史
+    // reqs/saved 同源 /__bili/sessions 汇总（含历史
     // 会话），hit 为活会话 cached/input 全局比——后端 totals 三键直供
     const tot = st.totals || {};
     const reqs = tot.requests || 0, saved = tot.tokensSaved || 0;
@@ -371,7 +366,7 @@ function buildProxyTab() {
     hrStatsEl.style.color = saved ? 'var(--accent)' : 'var(--muted)';
   }
 
-  // ---- base_url 的显示：永远是上游，重试代理的入口不上界面（用户令 2026-12-06）----
+  // ---- base_url 的显示：永远是上游，重试代理的入口不上界面（用户令）----
   // 只在正文「上游地址」一块显示（顶部状态行不放地址、底部不放链路备注——用户令）。
   // 入口的各种写法，与后端 is_own_proxy_url 同口径（主机 + 端口）。后端各接口都已把入口
   // 还原成真实地址，这里是界面上最后一道兜底
@@ -388,8 +383,8 @@ function buildProxyTab() {
   }
 
   function _setHrUI(j) {
-    // 主面板不再摆 radio（易误点——用户实锤）：只更新配置按钮文案，
-    // 选择动作全部进弹窗（仿原工具 _hr_mode_dialog）
+    // 主面板不摆 radio（易误点——用户实锤）：只更新配置按钮文案，
+    // 选择动作全部进弹窗
     conn.hrState = j;
     const lab = { on: '开启压缩', off: '关闭' }[j.bili_mode] || '—';
     hrCfgBtn.textContent = '压缩模式：' + lab;
@@ -420,8 +415,8 @@ function buildProxyTab() {
       }
       conn._pfTicks = (conn._pfTicks || 0) + 1;
       toggleBtn.textContent = j.running ? '■ 停止代理' : '▶ 启动代理';
-    // a452（第二轮审计）：这里原来无条件 _msg，3s 一轮把用户刚点的操作
-    // 反馈盖掉（例如常驻的「已有实例在跑」提示压掉「自动刷新已开启」）。
+    // 别无条件 _msg：每轮轮询都写会把用户刚点的操作反馈盖掉（常驻的
+    // 「已有实例在跑」提示压掉刚点的结果）——先问 _msgHeld()。
     if (j.already_running) { if (!_msgHeld()) _msg('检测到已有 Claude 代理实例在 37349 端口（原独立工具在跑）——面板仅展示，复用不杀', false); }
     else if (j.port_busy) { if (!_msgHeld()) _msg('端口 37349 被其他程序占用，无法启动', true); }
     else if (!_msgHeld()) _msg('');
@@ -439,13 +434,13 @@ function buildProxyTab() {
         if (!_biliHold)
           _msg('压缩引擎未安装——下方「联网下载安装」一键装（需 Node ≥22 + 网络）；重试代理不受影响', true);
       } else if (j.bili_last_err) {
-        // a203：后端切换失败会静默回退 off，原样只留一行 log——用户只看到
-        // 「点了没反应」。把原因顶到面板上（切成功后后端清空该字段）。
+        // 后端切换失败会静默回退 off，只在 log 留一行——用户只会看到
+        // 「点了没反应」，所以原因要顶到面板上（切成功后后端清空该字段）。
         msgEl.dataset.biliKeep = '1';
         if (!_biliHold) _msg(j.bili_last_err, true);
       } else if (msgEl.dataset.biliKeep === '1' && !_msgHeld()) {
-        // a452（审计）：原来这里删的是**共用的** dataset.keep，把操作反馈
-        // 的 6s 保鲜期一并摧毁（实际只剩不到 3s）。bili 用自己的标志。
+        // 删的必须是 bili 自己的 dataset.biliKeep，别删共用的 dataset.keep
+        // ——那会把操作反馈的 6s 保鲜期一并摧毁。
         delete msgEl.dataset.biliKeep;
         _msg('');
       }
@@ -458,12 +453,12 @@ function buildProxyTab() {
   // tab 激活/切走控制轮询（流畅守则：看不见不轮询）。
   // switchTab 靠 wrap.style.display 切换，无回调可挂——tick 开头检测：
   // 隐藏即停 interval（下次 switchTab 回来时 startPoll 重建）。
-  // a672：额度「上次刷新 Ns 前」倒计时随额度区一起迁到可选模块的面板，
-  // 代理面板这里不再需要 1s tick。
+  // 额度「上次刷新 Ns 前」倒计时随额度区在可选模块的面板里，代理面板
+  // 没有 1s tick。
   function _startPoll() {
     if (!conn.pollTimer) {
       conn._pfLoaded = false;   // 面板重新显示：方案表重拉一次（用户可能刚在设置页改过方案）
-      conn.pollTimer = setInterval(_tickPoll, 3000)   /* v3.5.288: 1s→3s——代理状态无需秒级刷新（卡死报告 §6.4） */
+      conn.pollTimer = setInterval(_tickPoll, 3000)   /* 3s：代理状态无需秒级刷新 */
       _poll();
     }
   }
@@ -501,12 +496,12 @@ function buildProxyTab() {
     };
   });
 
-  // headroom 配置入口：主面板只剩这一个按钮，选择进弹窗（旧内联 radio 易误点）
+  // 压缩配置入口：主面板只剩这一个按钮，选择进弹窗（内联 radio 易误点）
   hrCfgBtn.onclick = () => _hrCfgModal();
   // 重试配置入口（同款防误点设计）
   retryCfgBtn.onclick = () => _retryCfgModal();
 
-  // ---- 重试策略配置弹窗（原独立工具 _retry_dialog 的能力回归）----
+  // ---- 重试策略配置弹窗 ----
   // 四字段：上限次数/最大时长/退避开关/退避封顶。0=无限（次数/时长）。
   // 保存 POST /api/proxy/retry → 写 retry_config.json + 热更 RETRY_CFG，
   // 在跑的代理立即生效（backoff_wait/check_retry_cap 每次调用都读它）。
@@ -595,7 +590,7 @@ function buildProxyTab() {
     m.classList.add('show');
   }
 
-  // ---- bili 压缩配置弹窗（a201 换代自 headroom；模式卡+预览）----
+  // ---- bili 压缩配置弹窗（模式卡+预览）----
   // off 永远可选（代理未跑=只记模式下次启动生效）；on 在 bili 缺失时禁用
   const HR_CARDS = [
     ['on', '开启压缩', '模型驱动分层压缩', '收益: tier-1/2/3 分层蒸馏（可逆，decompress 可恢复原文），子代理独立压缩命名空间，缓存友好设计（健康线 95-97% 命中）\n减益: 需 Node >=22 + npm install -g billion-context；压缩调用占少量 token（健康线 <=2%）'],
@@ -649,7 +644,7 @@ function buildProxyTab() {
     });
     m.querySelector('[data-hr-warn]').innerHTML = hasHr ? ''
       : '<div style="color:var(--neon-orange);font-size:12px;margin-bottom:8px;"> 未检测到 billion-context（需 Node ≥22 + npm install -g billion-context），压缩不可用；重启工具可再试</div>';
-    // CCR 勾选已退役（对抗审 a206A：headroom 特性对 bili 无效，空开关）
+    // 无 CCR 勾选（headroom 特性对 bili 无效，空开关）
     const close = () => m.classList.remove('show');
     m.querySelector('[data-hr-x]').onclick = close;
     m.querySelector('[data-hr-cancel]').onclick = close;
@@ -674,7 +669,7 @@ function buildProxyTab() {
     m.classList.add('show');
   }
 
-  // 初始一次渲染 + 1s 轮询（_tickPoll 内检测 tab 可见性，切走自动停；
+  // 初始一次渲染 + 轮询（_tickPoll 内检测 tab 可见性，切走自动停；
   // 切回时 switchTab 调 conn.onResumePoll 恢复）
   conn.onResumePoll = _startPoll;
   _startPoll();
@@ -684,10 +679,4 @@ function buildProxyTab() {
   return conn;
 }
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-// 文件/Python 推送的裸标识符引用全部经 window 解析。
-// （_pxFnum / _pxTok 已迁入 util.js，不再从这里挂）
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { buildProxyTab };

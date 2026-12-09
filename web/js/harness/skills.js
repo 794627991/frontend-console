@@ -1,4 +1,4 @@
-// 31-skills.js — 技能仓库（全屏独立页：发现/已安装/详情/离线包/汉化）。
+// 技能仓库（全屏独立页：发现/已安装/详情/离线包/汉化）。
 // 数据源：后端 /api/skills/*（src/skills_repo.py，skills.sh 网页适配）。
 // 交互约定：卡片渐进汉化（前 24 条批量元数据翻译）、中文搜索自动英译、
 // 已安装区勾选导出离线包；详情页 markdown-it 渲染 + 中英切换。
@@ -58,7 +58,7 @@ function skRepoOpen() {
   }
   SK.root.classList.add('show');
   skLoadStatus();
-  _skInstZhRounds = 0;   // v3.5.318（复审 R1）：每次打开面板重置——计数器只增不减会拦住二次打开的补译
+  _skInstZhRounds = 0;   // 每次打开面板重置——计数器只增不减会拦住二次打开的补译
   skLoadInstalled().then(() => { if (SK.view === 'home') skRenderHome(); skInstZhPatch(); });
   skLoadHome();
 }
@@ -95,7 +95,7 @@ function _skOnClick(e) {
 function _skOnChange(e) {
   const t = e.target;
   if (t.id === 'skSource') {
-    // a634：源档位保存，即时生效（下轮拉取即按新档排序）
+    // 源档位保存，即时生效（下轮拉取即按新档排序）
     _skFetch('/api/skills/source', { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mode: t.value }) }).then(r => {
@@ -128,7 +128,7 @@ function skLoadStatus() {
   const el = SK.root.querySelector('#skStatus');
   _skFetch('/api/skills/status').then(r => {
     if (!r.ok) { el.innerHTML = '<i class="dot bad"></i>状态未知'; return; }
-    // a634：三源可达性（官方 raw / jsDelivr 镜像 / GitHub API）——技能下载
+    // 三源可达性（官方 raw / jsDelivr 镜像 / GitHub API）——技能下载
     // 至少一源可用即可装；skills.sh 只影响发现/榜单（挂了自动切官方精选）
     const dl = [r.official, r.jsdelivr, r.gh_api].filter(Boolean).length;
     const dot = r.skills_sh ? (dl ? 'ok' : 'mid') : (dl ? 'mid' : 'bad');
@@ -140,7 +140,7 @@ function skLoadStatus() {
   skLoadSource();
 }
 
-// a634：源档位下拉（智能/官方优先/镜像优先）——独立于依赖安装的镜像档
+// 源档位下拉（智能/官方优先/镜像优先）——独立于依赖安装的镜像档
 function skLoadSource() {
   const sel = SK.root.querySelector('#skSource');
   if (!sel) return;
@@ -186,9 +186,9 @@ function skLoadHome() {
   } else go('');
 }
 
-// 渐进汉化（v3.5.304 修「翻译不生效」）：desc 由后端后台线程补齐（raw 逐个
-// 串行 12-24s），registry 刚返回时大多还空——旧版只翻「desc 已在」的卡且
-// 只跑一次 = 永远只有缓存命中的 1 张中文。改：分批 8 条 + 有产出则 4s 后
+// 渐进汉化：desc 由后端后台线程补齐（raw 逐个
+// 串行 12-24s），registry 刚返回时大多还空——别只翻「desc 已在」的卡且
+// 只跑一轮：那样永远只有缓存命中的 1 张中文。分批 8 条 + 有产出则 4s 后
 // 自续下一批（desc 陆续补齐陆续翻，封顶 4 轮防长转）
 let _skZhRounds = 0;
 function skZhPatch() {
@@ -254,7 +254,7 @@ function skRenderHome() {
 }
 
 function skRowCard(r) {
-  // v4.0.1（用户拍板）：技能名不翻译——卡片标题恒显原名，中文名只在
+  // （用户拍板）：技能名不翻译——卡片标题恒显原名，中文名只在
   // 与原名不同（老缓存遗留）时才作副行，避免 zh_name==name 的重复行
   return '<div class="sk-card" data-sk-key="' + _skEsc(r.key) + '" title="' + _skEsc(r.desc || r.skill) + '">' +
     _skIcon(r.name) +
@@ -267,7 +267,7 @@ function skRowCard(r) {
 
 function skInstCard(s) {
   const upd = SK.updates[s.name];
-  // v3.5.304 反馈5：已安装卡可点开本地详情（勾选框/按钮外区域）
+  // 反馈5：已安装卡可点开本地详情（勾选框/按钮外区域）
   return '<div class="sk-card' + (s.disabled ? ' off' : '') + '"' +
     (s.source === 'user' ? ' data-sk-local="' + _skEsc(s.name) + '" style="cursor:pointer"' : '') + '>' +
     '<input type="checkbox" class="sk-sel" data-sk-sel="' + _skEsc(s.name) + '"' +
@@ -276,7 +276,7 @@ function skInstCard(s) {
     '<div class="sk-card-m"><div class="sk-card-n"><b>' + _skEsc(s.name) + '</b>' +
     (s.disabled ? '<u class="sk-offtag">已禁用</u>' : '') +
     (upd === true ? '<u class="sk-updtag">可更新</u>' : '') +
-    // a636（P1-7）：验证级别如实展示——单源不可当「已验安全」
+    // 验证级别如实展示——单源不可当「已验安全」
     (s.integrity === 'single-source' ? '<u class="sk-srctag" title="只有一个下载源可达，源间一致性未经验证">单源未验证</u>' : '') +
     (s.integrity === 'user-override' ? '<u class="sk-srctag" title="源间内容不一致，由用户确认后强制安装">强制覆盖</u>' : '') +
     (s.source !== 'user' ? '<u class="sk-srctag">' + _skEsc(s.source) + '</u>' : '') + '</div>' +
@@ -295,11 +295,11 @@ function skInstCard(s) {
 function _skRefreshInst() {
   return skLoadInstalled().then(() => {
     if (SK.view === 'home') skRenderHome();
-    skInstZhPatch();   // v3.5.317（轻审一般5）：重建后新装技能描述回补汉化
+    skInstZhPatch();   // 重建后新装技能描述回补汉化
   });
 }
 
-// v3.5.310：已安装卡描述渐进修译（key=local:<name>，缓存命名空间独立；
+// 已安装卡描述渐进修译（key=local:<name>，缓存命名空间独立；
 // 命中走 installed() 附带的 zh_desc，未命中的批量 8 条补译一轮）
 let _skInstZhRun = false, _skInstZhRounds = 0;
 function skInstZhPatch() {
@@ -307,7 +307,7 @@ function skInstZhPatch() {
   const need = (SK.inst || []).filter(s => s.desc && !s.zh_desc)
     .slice(0, 8).map(s => ({ key: 'local:' + s.name, name: s.name, desc: s.desc }));
   if (!need.length) return;
-  if (_skInstZhRounds >= 4) return;   // v3.5.317（轻审严重1）：封顶防空翻译投毒后无限循环
+  if (_skInstZhRounds >= 4) return;   // 封顶防空翻译投毒后无限循环
   _skInstZhRounds++;
   _skFetch('/api/skills/translate', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -334,7 +334,7 @@ function skInstall(key, btn, confirmIntegrity) {
     .then(r => {
       if (btn) { btn.disabled = false; btn.textContent = '安装'; }
       if (!r.ok && r.integrity_conflict) {
-        // a634（安全核心）：多源内容不一致 = 疑似篡改或镜像缓存延迟——
+        // （安全核心）：多源内容不一致 = 疑似篡改或镜像缓存延迟——
         // 默认拒装；展示两源哈希，用户自行判断后可强制
         const hs = Object.entries(r.hashes || {})
           .map(([k, v]) => _skEsc(k + '：' + v)).join('<br>') || '（无哈希）';
@@ -371,7 +371,7 @@ async function skUninstall(name) {
     if (!r.ok) { showBanner('卸载失败：' + (r.err || ''), 3500, true); return; }
     SK.sel.delete(name);
     showBanner('已卸载：' + name, 3000);
-    // v3.5.306（轻审 P3）：本地详情页卸载后停在该视图=继续展示已删技能，
+    // 本地详情页卸载后停在该视图=继续展示已删技能，
     // 卸载按钮再点必报错——回到列表
     if (SK.view === 'detail' && SK.det && SK.det.local && SK.det.name === name) skShowHome();
     _skRefreshInst();
@@ -399,7 +399,7 @@ function skCheckUpdates() {
     for (const u of r.updates || []) {
       SK.updates[u.skill] = u.has_update;
       if (u.has_update) n++;
-      // a636（P1-7/P2-19）：单源 → 无法判定（不推荐重装）；源间不一致 →
+      // 单源 → 无法判定（不推荐重装）；源间不一致 →
       // 如实透出警告。原来这两个 err 全被丢弃，用户永远看不到。
       if (u.unverified) unver++;
       if (u.err) warns.push(u.skill + '：' + u.err);
@@ -482,7 +482,7 @@ function skOpenDetail(key) {
   if (parts.length !== 3) return;
   SK.det = null; SK.detZh = false; SK.view = 'detail';
   const el = SK.root.querySelector('#skBody');
-  SK.homeScroll = el.scrollTop;   // v3.5.319：返回时恢复列表位置（innerHTML 重建归零）
+  SK.homeScroll = el.scrollTop;   // 返回时恢复列表位置（innerHTML 重建归零）
   el.innerHTML = '<div class="sk-empty">加载详情…</div>';
   SK.root.querySelector('#skSearch').blur();
   _skFetch('/api/skills/detail?owner=' + encodeURIComponent(parts[0]) +
@@ -491,7 +491,7 @@ function skOpenDetail(key) {
       if (!r.ok) { el.innerHTML = '<div class="sk-empty">详情拉取失败</div>'; return; }
       SK.det = r.detail;
       skRenderDetail();
-      // v4.0.1（用户拍板「未翻译的就后台翻译」）：进详情即静默译正文，
+      // （用户拍板「未翻译的就后台翻译」）：进详情即静默译正文，
       // 译好再重渲（期间照常显示原文，不阻塞阅读、不弹错误）
       if (!SK.det.body_zh) skBodyZhAuto();
     });
@@ -501,8 +501,8 @@ function skShowHome() {
   SK.view = 'home';
   skRenderHome();
   const el = SK.root.querySelector('#skBody');
-  if (el) el.scrollTop = SK.homeScroll || 0;   // v3.5.319：回到点进前的位置
-  skInstZhPatch();   // v3.5.318（复审 R2）：详情页安装后返回首页，新装描述回补汉化
+  if (el) el.scrollTop = SK.homeScroll || 0;   // 回到点进前的位置
+  skInstZhPatch();   // 详情页安装后返回首页，新装描述回补汉化
 }
 
 let _skMd = null;   // markdown-it 实例复用；html:false 显式锁死（skills.sh 内容是第三方可发布内容）
@@ -525,7 +525,7 @@ function skRenderDetail() {
     ? '<div class="sk-gloss"><b>术语对照</b>' + Object.entries(d.glossary).slice(0, 12)
         .map(kv => '<span>' + _skEsc(kv[0]) + ' → ' + _skEsc(kv[1]) + '</span>').join('') + '</div>'
     : '';
-  // 周安装趋势（v3.5.304 反馈3）：8 周迷你条形图
+  // 周安装趋势（反馈3）：8 周迷你条形图
   const wk = Array.isArray(d.weekly) ? d.weekly : [];
   const trend = wk.length
     ? '<div class="sk-trend"><b>周安装趋势</b><span class="sk-trend-bars">' +
@@ -560,22 +560,22 @@ function skRenderDetail() {
   if (SK.detZh && !d.body_zh) skDetailZh();   // 点了「翻译正文」后自动渲染译文
 }
 
-// 本地已安装技能详情（v3.5.304 反馈5「已安装技能点不开」）：读本地 SKILL.md
+// 本地已安装技能详情（反馈5「已安装技能点不开」）：读本地 SKILL.md
 function skOpenLocal(name) {
   SK.det = null; SK.detZh = false; SK.view = 'detail';
   const el = SK.root.querySelector('#skBody');
-  SK.homeScroll = el.scrollTop;   // v3.5.319：同上
+  SK.homeScroll = el.scrollTop;   // 同上
   el.innerHTML = '<div class="sk-empty">读取本地技能…</div>';
   _skFetch('/api/skills/local_detail?name=' + encodeURIComponent(name)).then(r => {
     if (!r.ok) { el.innerHTML = '<div class="sk-empty">' + _skEsc(r.err || '读取失败') + '</div>'; return; }
     SK.det = { key: 'local:' + name, name: r.name, md: r.md, desc: r.desc,
                disabled: r.disabled, dir: r.dir, local: true };
     skRenderDetail();
-    if (!SK.det.body_zh) skBodyZhAuto();   // v4.0.1：本地技能同样后台译正文
+    if (!SK.det.body_zh) skBodyZhAuto();   // 本地技能同样后台译正文
   });
 }
 
-// v4.0.1：后台正文翻译——不占按钮、不弹提示；失败静默（用户仍可手动点
+// 后台正文翻译——不占按钮、不弹提示；失败静默（用户仍可手动点
 // 「翻译正文」重试）。译完只在还停在同一篇详情时重渲，避免串稿。
 function skBodyZhAuto() {
   const d = SK.det;

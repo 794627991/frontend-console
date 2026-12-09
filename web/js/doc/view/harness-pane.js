@@ -1,15 +1,15 @@
 // ============================================================
-// docview / harness-pane —— harness 分屏里的文档标签（文档 6.2）
+// docview / harness-pane —— harness 分屏里的文档标签
 //
-// 两种标签（6.2.1）：
+// 两种标签：
 //   __doca__      AI 文档标签，一个会话一个单例，内容随 AI 调用切换
 //   __docu<N>__   用户文档标签，每个路径一个，AI 不碰
 //
-// 标签档案（6.2.2）在 subpane 的 _sub.tabs 里，额外带 pseudo/path/by/inst
+// 标签档案在 subpane 的 _sub.tabs 里，额外带 pseudo/path/by/inst
 // 与 onDestroy。**伪标签判据走 _subIsPseudo**（subpane.js），这里只负责置
 // pseudo: true。
 //
-// 切会话（6.2.5）：_subReset 开头调 beforeReset(sid) 记下并销毁；切回来调
+// 切会话：_subReset 开头调 beforeReset(sid) 记下并销毁；切回来调
 // restoreForSession(sid) 只重建记录不渲染，是否展开看 _subUserOpenGet(sid)。
 // ============================================================
 
@@ -21,8 +21,7 @@ import { _sub, _subActivate, _subShow, _subTabsPaint, _subUserOpenGet,
   _subUserOpenMark } from '../../harness/subpane.js';
 import { buildClaudeHarnessTab } from '../../harness/main.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：不上 window，提升为模块顶层的 let（undefined 起步）
 let __dvActiveTid;
 import { mount } from './core.js';
 import { parseAnchor, kindOfPath } from './anchor.js';
@@ -43,8 +42,7 @@ function sub() { return _sub; }
 /**
  * 分屏的主体容器（`[data-hg-subbody]`）。
  * **不能读 `_sub.bodyEl`**——那是个不存在的字段，subpane.js 里的 `_subBodyEl`
- * 是模块内变量，从外面拿不到（本文件曾往里 append 到 undefined，标签条上
- * 有名字、面板一片空白）。唯一可靠的入口是 DOM 属性。
+ * 是模块内变量，从外面拿不到。唯一可靠的入口是 DOM 属性。
  */
 function subBody() {
   try { return document.querySelector('[data-hg-subbody]'); } catch (_) { return null; }
@@ -72,15 +70,15 @@ export async function ensureTab(tid, path, opt) {
   if (!S || !S.tabs) return null;
   const existing = S.tabs[tid];
   if (existing) {
-    // **同一路径已经装好就不再重建**（2026-11-27 评审 P1-1）：AI 反复
-    // `open_document` 同一份文档（或后端推 cached 的 doc_open）时，原来一律
-    // 销毁重建，用户正看到第 79 页会被顶回第 1 页。实测复现过。
+    // **同一路径已经装好就不再重建**：AI 反复
+    // `open_document` 同一份文档（或后端推 cached 的 doc_open）时，销毁重建
+    // 会把用户正看到的页顶回第 1 页。
     // 只复用**实例的 DOM 仍挂在这个标签里**的情况——否则会留下两个 dv-root
-    // （一个 0 尺寸的孤儿 + 一个真的），实测出现过。
+    // （一个 0 尺寸的孤儿 + 一个真的）。
     const samePath = String(existing.path || '') === String(path || '');
     const alive = existing.inst && existing.inst.root && existing.inst.root.isConnected
       && existing.sc && existing.sc.contains(existing.inst.root);
-    // **复用要求「装载彻底成功」**（2026-11-30 评审 P1-7）：`_loaded` 在
+    // **复用要求「装载彻底成功」**：`_loaded` 在
     // `mount()` 返回时就置位，与装载成败无关；`_ready==='ok'` 才是「渲染器
     // 建好、无错误」的标记。没有它，首次装载失败的标签会被永久复用、永不重试。
     if (samePath && existing._loaded && existing._ready !== 'failed' && alive) {
@@ -123,7 +121,7 @@ function _createTabShell(tid, path, opt) {
   S.tabs[tid] = {
     label: _labelOf(path), type: '__doc__', desc: path, sc,
     run: false, err: false, replay: false, model: '',
-    pseudo: true,             // 6.2.3：伪标签统一判据
+    pseudo: true,             // 伪标签统一判据
     path, by: opt.by || 'user', at: opt.at || '',
     inst: null, _loaded: false,
     onDestroy() { if (this.inst) { try { this.inst.destroy(); } catch (_) {} this.inst = null; } },
@@ -135,8 +133,7 @@ function _createTabShell(tid, path, opt) {
   _bindPaneDrop(sc);
 }
 
-/** 拖文件到**已打开的文档面板**上也打开它（2026-11-26 用户实测：
- *  「拖拽无效，直接被 claude 全覆盖了」）。
+/** 拖文件到**已打开的文档面板**上也打开它。
  *  editor.js 的全局 capture drop 已对本面板让路，事件能走到这里。 */
 function _bindPaneDrop(sc) {
   if (sc._dvDropBound) return;
@@ -156,11 +153,10 @@ function _bindPaneDrop(sc) {
 }
 
 /** 把文档装进标签的容器。
- *  **防重入**（a706 评审 P2）：`_loaded = true` 原来在 `await mount(...)` 之前
- *  置位，但它防不住重入——两个调用方先后进到这里时，第二次看到 `_loaded`
- *  为真、`tb.inst` 还是 null，直接返回 null；等到两个 mount 都跑完，谁后
- *  完成谁覆盖 `tb.inst`，先装好的实例泄漏（监听器、ResizeObserver 长期驻留）。
- *  改成用 `tb._loadP` 共享同一个在途 Promise。 */
+ *  **防重入**：靠 `_loaded` 布尔标志防不住——两个调用方先后进到这里时，第二次
+ *  看到 `_loaded` 为真、`tb.inst` 还是 null，直接返回 null；两个 mount 都跑完
+ *  后谁后完成谁覆盖 `tb.inst`，先装好的实例泄漏（监听器、ResizeObserver 长期
+ *  驻留）。用 `tb._loadP` 共享同一个在途 Promise。 */
 async function _loadInto(tid, opt) {
   const S = sub();
   const tb = S && S.tabs && S.tabs[tid];
@@ -191,7 +187,7 @@ async function _loadInto(tid, opt) {
       });
       tb.inst = inst;
       tb._loaded = true;
-      // **装载成功要等 `inst.ready`**（2026-11-30 评审 P1-7）：`mount()` 只
+      // **装载成功要等 `inst.ready`**：`mount()` 只
       // 新建实例就返回，真正的装载 `_load` 是在途的 Promise；`_loaded=true`
       // 那一刻渲染器可能还没建好、之后还可能失败（读文件 500 / 解析炸 /
       // 渲染炸）。`ensureTab` 的复用条件 `samePath && _loaded && alive` 会因此
@@ -209,7 +205,7 @@ async function _loadInto(tid, opt) {
         d.textContent = '打开失败：' + ((e && e.message) || String(e));
         try { tb.sc.appendChild(d); } catch (_) {}
       });
-      // 非激活标签不轮询（评审 B4）：新装的实例默认 _active=true，这里按当前
+      // 非激活标签不轮询：新装的实例默认 _active=true，这里按当前
       // 激活态纠正一次。没设置过 __dvActiveTid（首开）就认它自己。
       const act = __dvActiveTid;
       if (act && act !== tid && typeof inst.setActive === 'function') {
@@ -252,8 +248,8 @@ export function activate(tid, userIntent) {
 }
 
 /**
- * subpane 切到某个标签后回调（`window._subDocSetActive`）：只让激活的那个
- * 文档标签做变更轮询（评审 B4 / 闲时审计 F12）。
+ * subpane 切到某个标签后回调（_subDocSetActive）：只让激活的那个
+ * 文档标签做变更轮询。
  */
 export function setActiveDoc(tid) {
   const S = sub();
@@ -267,7 +263,7 @@ export function setActiveDoc(tid) {
     } else if (on) {
       // 还没加载的标签记下「该激活」，_loadInto 完再补
       tb._wantActive = true;
-      // **点开就装**（2026-11-30 评审 P2）：restoreForSession 只装了激活的那
+      // **点开就装**：restoreForSession 只装了激活的那
       // 一个，其它用户标签点过去是空白面板（根节点没有实例、也没人触发装载）。
       // 切到它就装，空白窗口缩到一次异步装载。
       if (!tb._loaded && !tb._loadP) {
@@ -279,12 +275,12 @@ export function setActiveDoc(tid) {
 }
 
 // ------------------------------------------------------------------
-// 对外的三个入口（6.1.1）
+// 对外的三个入口
 // ------------------------------------------------------------------
 
 /**
  * 用户点了聊天里的路径：开一个用户文档标签。
- * 同一路径已有标签就激活它，不重复开（6.2.1 的「每个路径一个」）。
+ * 同一路径已有标签就激活它，不重复开（每个路径一个）。
  */
 export async function openInHarness(path, opt) {
   opt = opt || {};
@@ -301,7 +297,7 @@ export async function openInHarness(path, opt) {
     if (tb && tb.pseudo && tb.path === p && String(t).indexOf(DOCU_PREFIX) === 0) { tid = t; break; }
   }
   if (!tid) {
-    // 数量上限 8：超出时关掉最久没激活的（6.2.6）
+    // 数量上限 8：超出时关掉最久没激活的
     const users = Object.keys(S.tabs).filter(t => String(t).indexOf(DOCU_PREFIX) === 0);
     if (users.length >= MAX_USER_TABS) {
       let oldest = users[0], min = Infinity;
@@ -313,7 +309,7 @@ export async function openInHarness(path, opt) {
     }
     _userSeq += 1;
     tid = DOCU_PREFIX + _userSeq + '__';
-    // **别撞号**（a706 评审 P2）：restoreForSession 按原 tid 重建后，`_userSeq`
+    // **别撞号**：restoreForSession 按原 tid 重建后，`_userSeq`
     // 可能落后于现有的号，直接自增会撞上一个正在用的标签（ensureTab 会当成
     // 「同 tid 换内容」把别人的文档顶掉）。
     while (S.tabs[tid]) { _userSeq += 1; tid = DOCU_PREFIX + _userSeq + '__'; }
@@ -337,20 +333,20 @@ function _markUserOpen(v) {
 
 /**
  * AI 的 open_document：装进 AI 文档标签（单例）。
- * 用户手动打开的同路径标签**不动**（AC-3.7）——AI 标签自己再加载一份。
+ * 用户手动打开的同路径标签**不动**——AI 标签自己再加载一份。
  *
- * **打开后置 manual=true，回合结束不收回**（2026-11-26 用户拍板，见 a704
- * 报告第七节第 1 条）：`_subEnd` 的规则是 `!_sub.manual` 就 `display:none`，
- * AI 打开时传 `userIntent: false` 会让面板「弹出来一会又收回去」——与用户
- * 需求「AI 生成的文档直接右边展示」相撞。a638 那条铁律管的是 **AI 浏览器**
- * 分屏的自动展开，文档面板在此是明确例外。
+ * **打开后置 manual=true，回合结束不收回**（用户拍板「AI 生成的文档直接
+ * 右边展示」）：`_subEnd` 的规则是 `!_sub.manual` 就 `display:none`，
+ * AI 打开时传 `userIntent: false` 会让面板「弹出来一会又收回去」。
+ * AI 浏览器分屏「自动展开会收回」的铁律管的是 AI 浏览器，文档面板在此是
+ * 明确例外。
  * 收起的唯一途径是用户自己关（✕ / 切会话清场）。
  */
 export async function agentOpen(reqId, path, at) {
   _ensureHarnessTab();
   const inst = await ensureTab(DOCA, String(path || ''), { at: at || '', by: 'agent', activate: true, userIntent: false });
   // 只改 manual，不动 userIntent（后者决定 `_subShow` 是否记「用户想让分屏
-  // 开着」，那是 a638 的范围）。
+  // 开着」）。
   const S = sub();
   if (S) S.manual = true;
   _rec().agent = { path: String(path || ''), at: at || '', reqId };
@@ -380,7 +376,7 @@ export async function agentShow(reqId, targets, note, seq) {
 }
 
 // ------------------------------------------------------------------
-// 切会话（6.2.5）
+// 切会话
 // ------------------------------------------------------------------
 
 /** _subReset 开头调：记下当前文档标签，然后销毁全部实例。 */
@@ -396,7 +392,7 @@ export function beforeReset(s) {
       st.agent = { path: tb.path, at: tb.at || '' };
       if (S.active === t) st.activeTid = t;
     } else if (String(t).indexOf(DOCU_PREFIX) === 0) {
-      // **带上 tid**（a706 评审 P2）：restore 要按原 tid 重建，否则编号会错位
+      // **带上 tid**：restore 要按原 tid 重建，否则编号会错位
       st.user.push({ tid: t, path: tb.path, at: tb.at || '' });
       if (S.active === t) st.activeTid = t;
     }
@@ -404,13 +400,13 @@ export function beforeReset(s) {
 }
 
 /** 切回会话后调：只重建记录，不渲染；是否展开看这个会话切走时侧边开着吗
- *  （subpane._subReset 写的按 sid 记录；2026-12-07 起 AI 自动打开的文档也算开着，
+ *  （subpane._subReset 写的按 sid 记录；AI 自动打开的文档也算开着，
  *  用户亲手关的才不弹）。
  *
- *  **不能按「第 i 个用户标签 → __docu<i+1>」重建**（a706 评审 P2）：tid 的
+ *  **不能按「第 i 个用户标签 → __docu<i+1>」重建**：tid 的
  *  编号是全局自增的 `_userSeq`，切走再切回来时新建的标签会拿到更大的号，
- *  与保存时的下标不再对应。原来把 activeTid 原样拿去查 `S.tabs`，多半查不到
- *  → 落到兜底分支，用户在看的那个文档没被还原。现在按保存时的 tid 原样
+ *  与保存时的下标不再对应；activeTid 拿去查一个按旧编号假设重建的表也多半
+ *  查不到，用户在看的那个文档就没被还原。按保存时的 tid 原样
  *  重建（保留同一个 tid），activeTid 自然对得上。 */
 export function restoreForSession(s) {
   const st = _bySid[s];
@@ -445,13 +441,13 @@ export function restoreForSession(s) {
   _loadInto(target, { at: (S.tabs[target] || {}).at || '' });
 }
 
-/** 供 subpane 的 tab 点击分支判断伪标签（导出到 window）。 */
+/** 供 subpane 的 tab 点击分支判断伪标签。 */
 export function isDocTab(t) {
   return t === DOCA || (!!t && String(t).indexOf(DOCU_PREFIX) === 0);
 }
 
 // ------------------------------------------------------------------
-// 「打开文件」伪 tab（2026-11-26 用户令）
+// 「打开文件」伪 tab（用户令）
 //
 // 用户原话：「整合在现有胶囊，点击胶囊，展开 tab 页，动态，目录，打开文件
 // （在该 tab 页中，再打开对应文件，要有符合工具的 UI 美化）」。
@@ -520,7 +516,7 @@ export function ensureDocOpenTab() {
   S.tabs[DOCOPEN] = {
     label: '打开文件', type: '__docopen__', desc: '打开一份文档到分屏（AI 也能读）', sc,
     run: false, err: false, replay: false, model: '',
-    pseudo: true,             // 6.2.3：伪标签统一判据
+    pseudo: true,             // 伪标签统一判据
   };
   S.order.push(DOCOPEN);
   body.appendChild(sc);
@@ -543,8 +539,8 @@ function _bindDocOpenPane(sc) {
   const pick = sc.querySelector('[data-dv-pick]');
   if (pick) pick.onclick = () => _pickAndOpen();
   const drop = sc.querySelector('[data-dv-drop]');
-  // **整个面板都接拖放**，不只在虚线框上（2026-11-26 用户实测：拖到面板
-  // 任意位置都应该在这里打开——用户不会精确瞄准那个小框）。虚线框只是
+  // **整个面板都接拖放**，不只在虚线框上——用户不会精确瞄准那个小框，
+  // 拖到面板任意位置都应该在这里打开。虚线框只是
   // 「可以拖」的可见提示，高亮仍归它。
   const accepts = (e) => !!(e.dataTransfer &&
     Array.from(e.dataTransfer.types || []).includes('Files'));
@@ -568,8 +564,7 @@ function _bindDocOpenPane(sc) {
     // 壳里 <input type=file> 给的 File 没有真实路径；只有 Electron 的
     // webUtils.getPathForFile 或 pywebview 的拖放事件才有。
     // **Electron 下必须先走 fcShell.pathForFile**——File.path 是 Electron 32
-    // 起已移除的旧属性，只认 f.path 会永远拿不到（2026-11-26 实测：拖进
-    // 「打开文件」面板只弹「拿不到路径」提示）。
+    // 起已移除的旧属性，只认 f.path 会永远拿不到路径，拖放只弹「拿不到路径」提示。
     const p = _pathOfFile(f);
     if (p) _openDocPath(p);
     else _flash(sc, '拖放拿不到文件路径，请用「选择文件」按钮');
@@ -660,7 +655,6 @@ async function _openDocPath(path) {
           // 这份文档现在显示在哪个会话的面板里：后端用这次回传覆写视图状态（会话号
           // 与路径一起写）。不带的话会话号被清空，之后约 800ms（下一次防抖上报补回
           // 之前）后台会话打开同一份同一版会被判成「面板里已经是这一份」而不推
-          // （2026-12-07 审计）
           sid: sid(),
           document: {
             path: inst.path, kind: inst.kind, title: info.title || '',
@@ -694,7 +688,7 @@ function _paintDocOpenRecent(sc) {
 }
 
 // ------------------------------------------------------------------
-// 后端推来的请求（6.4.3）：打开 / 定位，然后回传结果
+// 后端推来的请求：打开 / 定位，然后回传结果
 // ------------------------------------------------------------------
 
 /** 回传一个请求结果。失败不抛（后端可能已超时清理，返回 404 是正常的）。 */
@@ -707,7 +701,7 @@ async function _report(route, body) {
   } catch (_) { /* 后端超时后回传失败是预期内的，忽略 */ }
 }
 
-/** 把实例的 info 整理成 report_open 需要的 document 结构（6.6）。 */
+/** 把实例的 info 整理成 report_open 需要的 document 结构。 */
 function _documentOf(inst) {
   const info = inst.info || {};
   return {
@@ -723,21 +717,21 @@ function _documentOf(inst) {
 
 /**
  * 后端 `doc_open`：在 AI 文档标签里打开并回传大纲与分页文本。
- * 失败时回传 {ok:false, code, err}，让工具那边拿到中文原因（AC-3.8）。
+ * 失败时回传 {ok:false, code, err}，让工具那边拿到中文原因。
  */
 export async function onOpenRequest(req) {
   const reqId = req.req_id;
   const path = String(req.path || '');
   // **不是当前显示的会话**（文档监视的自动打开带 sid，见后端 doc_api._open）：
-  // doc_open 走的是广播，原来一律装进**当前会话**的 AI 文档标签——后台会话、
-  // 机器人会话落了一份文件，用户正看着的这一页就被顶掉，切到那个会话时反倒
-  // 什么都没留下。现在只记到它自己那个会话名下（切过去时 restoreForSession
+  // doc_open 走的是广播；不分来路一律装进**当前会话**的 AI 文档标签的话，
+  // 后台会话、机器人会话落一份文件就把用户正看着的这一页顶掉，切到那个会话时
+  // 反倒什么都没留下。所以只记到它自己那个会话名下（切过去时 restoreForSession
   // 恢复出来），当前面板不动；内容用后台实例解析后照常回传（后端在等它建索引），
   // 回传带 silent——不动当前会话的视图状态。AI 主动 open_document 的请求不带
   // sid，行为不变。
   // 面板此刻属于哪个会话，只在**发起时**读一次：装载要等一会儿，其间用户切了会话的
   // 话，回传那一刻读到的已是新会话——这份文档会被记到新会话名下，而新会话的面板里
-  // 并没有它；它自己再打开同一份就被判成「面板里已经是这一份」而不推（2026-12-07 审计）。
+  // 并没有它；它自己再打开同一份就被判成「面板里已经是这一份」而不推。
   const now = sid();
   const other = !!(req.sid && req.sid !== now);
   if (other) {
@@ -746,8 +740,8 @@ export async function onOpenRequest(req) {
   }
   // **缓存命中的打开没有等待方**（后端 doc_store.push_ui，带 `cached: true`）：
   // 索引里已经有了，后端推这一条只是为了让面板真的打开并定位，不等回传。
-  // 原来照常回传，后端找不到等待的槽位、回一句 404「请求已超时」——每次命中
-  // 缓存的 open 都在日志里留一条。而且那条回传不是无害的：report_open 会拿
+  // 照常回传的话后端找不到等待的槽位、回一句 404「请求已超时」——每次命中
+  // 缓存的 open 都在日志里留一条；那条回传也不是无害的：report_open 会拿
   // 当前实例覆盖索引，还把视图状态的位置和选择清空（用户正看的那一页）。
   // 所以只打开、不回传；打不开也没人可报，留一条 warn。
   if (req.cached) {
@@ -763,16 +757,15 @@ export async function onOpenRequest(req) {
     }
     return;
   }
-  // **`silent` = 这次只是后端要解析内容，不是用户/AI 要「打开面板看」**
-  // （2026-11-30 第二轮评审 P1-4）：read_document / search_document 未命中
-  // 索引时会走同一条 doc_open 通道去拿解析结果，原来一律 `agentOpen`，
-  // 于是「AI 读一段」会展开分屏、切到 AI 标签、顶掉里面已打开的文档、
-  // 回传后 report_open 还清空视图的 at/selection。
+  // **`silent` = 这次只是后端要解析内容，不是用户/AI 要「打开面板看」**：
+  // read_document / search_document 未命中索引时会走同一条 doc_open 通道去
+  // 拿解析结果——一律 `agentOpen` 的话，「AI 读一段」会展开分屏、切到 AI
+  // 标签、顶掉里面已打开的文档、回传后 report_open 还清空视图的 at/selection。
   // silent 时只把内容装进**已存在**的实例（或后台建一个不激活的），不回传
   // 任何会改视图状态的东西。别的会话的那份同理。
   const quiet = !!req.silent || other;
   let inst = null;
-  let detached = false;      // 后台实例：用完必须销毁（2026-11-30 第三轮 P1-4）
+  let detached = false;      // 后台实例：用完必须销毁
   try {
     if (quiet) {
       inst = await _silentEnsure(path);
@@ -815,12 +808,11 @@ export async function onOpenRequest(req) {
 
 /**
  * 静默取一份文档的解析结果：不切标签、不展开分屏、不动视图状态、
- * **也不顶掉 AI 标签里已经打开的文档**（2026-11-30 第三轮评审 P1-4）。
+ * **也不顶掉 AI 标签里已经打开的文档**。
  *
- * 上一版走 `ensureTab(DOCA, path, {activate:false})`，而 `ensureTab` 对已存在
- * 的标签是「销毁旧实例、换内容」——只是没切过去而已，AI 标签里原本打开的
- * A 照样被 B 顶掉。现在换成一份**独立的后台实例**：不在任何标签的容器里，
- * 解析完就销毁，只留结果。
+ * `ensureTab` 对已存在的标签是「销毁旧实例、换内容」——只是没切过去而已，
+ * AI 标签里原本打开的 A 照样被 B 顶掉。所以这里用一份**独立的后台实例**：
+ * 不在任何标签的容器里，解析完就销毁，只留结果。
  */
 async function _silentEnsure(path) {
   const S = sub();

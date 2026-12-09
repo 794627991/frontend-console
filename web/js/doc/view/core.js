@@ -1,18 +1,18 @@
 // ============================================================
 // docview / core —— DocInstance：生命周期、顶栏、横幅、错误态、变更轮询
 //
-// 设计原则 P1（文档 5.2）：引擎不依赖任何一个宿主的状态对象。主界面标签页
+// 设计原则：引擎不依赖任何一个宿主的状态对象。主界面标签页
 // 与 harness 分屏都只是「一个容器」，本文件不认识 connections / conn / _sub，
 // 宿主把容器交进来，实例自己管自己。
 //
-// 生命周期（6.2.9）：
+// 生命周期：
 //   建立 → parse+render（只有首屏被看见时才真的渲染）
 //   切走 → display:none，实例保留，**变更轮询暂停**
 //   切回 → 恢复轮询，容器尺寸变了就重新适宽
 //   关闭 → destroy()：停轮询、断开 ResizeObserver、销毁渲染器、移除监听
 //
-// 文件变更（6.1.8）：revision = `大小:修改时间毫秒`；活动实例每 4 秒查一次，
-// 页面不可见时跳过。变了出横幅，**不自动重载**（A09）。
+// 文件变更：revision = `大小:修改时间毫秒`；活动实例每 4 秒查一次，
+// 页面不可见时跳过。变了**自动重载**并保留阅读位置。
 // ============================================================
 
 import { openOfficeFile } from '../office-viewer.js';
@@ -25,7 +25,7 @@ import { httpErrorText } from './text.js';
 import { esc } from './esc.js';
 
 const POLL_MS = 4000;
-const MAX_BYTES = 100 * 1024 * 1024;   // 统一 100MiB（6.1.9）
+const MAX_BYTES = 100 * 1024 * 1024;   // 统一 100MiB
 
 /** 各渲染器注册表。加载顺序：docview/index.js 先 import 各渲染器再 import core。 */
 const RENDERERS = {};
@@ -34,7 +34,7 @@ export function registerRenderer(kind, factory) {
   RENDERERS[kind] = factory;
 }
 
-/** 渲染器接口（6.1.1）：parse / render / goTo / highlight / find / viewState / destroy。
+/** 渲染器接口：parse / render / goTo / highlight / find / viewState / destroy。
  *  opts.session：() => 当前会话号，宿主交进来的（harness 分屏给的是当前会话），视图状态
  *  上报时带着它——引擎不认识宿主的会话状态。 */
 export async function mount(container, opts) {
@@ -49,7 +49,7 @@ export async function mount(container, opts) {
  * **后台解析一份文档**：装进一个不在页面上的容器，解析完交出去，调用方读完
  * `info` 必须自己 `destroy()`。
  *
- * 用途（2026-11-30 第三轮评审 P1-4）：`read_document` / `search_document`
+ * 用途：`read_document` / `search_document`
  * 未命中索引时后端要一份解析结果，而这件事**不该动用户正在看的面板**——
  * 既不切标签、不展开分屏，也不顶掉 AI 标签里已经打开的文档。
  *
@@ -80,7 +80,7 @@ class DocInstance {
     this._pollWarm = 0;
     this._reloadingNow = false;
     this._ro = null;
-    /** 是否当前激活的标签。非激活时不做变更轮询（评审 B4）。 */
+    /** 是否当前激活的标签。非激活时不做变更轮询。 */
     this._active = true;
     this._viewTimer = 0;
     this._lateTimer = 0;
@@ -109,7 +109,7 @@ class DocInstance {
     }
   }
 
-  // ---------- 骨架（6.2.7） ----------
+  // ---------- 骨架 ----------
 
   _buildShell() {
     const root = document.createElement('div');
@@ -137,7 +137,7 @@ class DocInstance {
     this.posEl = root.querySelector('.dv-pos');
     this.noteEl = root.querySelector('.dv-note');
 
-    // 文件名点击复制路径（6.2.7）
+    // 文件名点击复制路径
     root.querySelector('.dv-name').onclick = () => {
       const t = this.path;
       try {
@@ -153,7 +153,7 @@ class DocInstance {
     };
     root.querySelector('.dv-note-x').onclick = () => { this.noteEl.hidden = true; };
 
-    // 查找框（200ms 防抖，回车循环，对照 4.2.11）
+    // 查找框（200ms 防抖，回车循环）
     const findBtn = root.querySelector('.dv-find-btn');
     const findWrap = root.querySelector('.dv-find-wrap');
     const findInput = root.querySelector('.dv-find');
@@ -166,11 +166,10 @@ class DocInstance {
       clearTimeout(ft);
       ft = setTimeout(() => this.find(findInput.value, false), 200);
     };
-    // 2026-11-26 用户实测：「查找作用？点了关键字，点查找，也不能跳转啊！
-    // 没有跳转的相关 UI 啊」。原实现有滚动，但（a）没有上/下一次的按钮，
-    // 用户不知道还能再点，（b）首次输入时 _findIdx 就自增到第 2 个，
-    // 看起来像「没跳到第一个」。现在：输入 = 从第 1 处开始；Enter = 下一处；
-    // Shift+Enter / 「上」= 上一处。
+    // 用户实测「查找作用？点了关键字，点查找，也不能跳转啊！
+    // 没有跳转的相关 UI 啊」——没有上/下一次的按钮用户不知道还能再点，且
+    // 首次输入时 _findIdx 就自增到第 2 个，看起来像「没跳到第一个」。
+    // 规则：输入 = 从第 1 处开始；Enter = 下一处；Shift+Enter / 「上」= 上一处。
     findInput.onkeydown = (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -183,20 +182,20 @@ class DocInstance {
     this._findInput = findInput;
     this._findN = root.querySelector('.dv-find-n');
 
-    // 内容区滚动 → 更新位置提示（6.2.7；2026-11-27 起 docx 也显示页码）
+    // 内容区滚动 → 更新位置提示
     this._onScroll = () => { if (!this._scrollRaf) this._scrollRaf = requestAnimationFrame(() => {
       this._scrollRaf = 0;
       this._updatePos();
     }); };
     this.bodyEl.addEventListener('scroll', this._onScroll, { passive: true });
 
-    // Ctrl + 滚轮缩放（2026-11-26 用户令：「正常 word、pdf 都应该有 ctrl+
-    // 鼠标滚轮放大才对啊！」）。之前没有任何滚轮处理，浏览器默认的
+    // Ctrl + 滚轮缩放（用户令：「正常 word、pdf 都应该有 ctrl+
+    // 鼠标滚轮放大才对啊！」）。浏览器默认的
     // ctrl+滚轮会缩放**整个应用界面**——而 Electron 里那个默认行为被禁用，
-    // 所以表现成「完全没反应」。这里自己接：按文档区缩放，不动应用界面。
+    // 不自己接就表现成「完全没反应」。按文档区缩放，不动应用界面。
     this._onWheel = (e) => {
       if (!e.ctrlKey) return;              // 普通滚轮保持滚动
-      // **xlsx 不接 Ctrl+滚轮**（2026-11-27 用户令：「excel 的 ctrl+鼠标滚轮，
+      // **xlsx 不接 Ctrl+滚轮**（用户令：「excel 的 ctrl+鼠标滚轮，
       // 导致直接显示异常，excel 可以不用加这个功能，本身就是平铺，显示很正常了，
       // 调整大小之后反而异常了，excel 的 ctrl+鼠标滚轮去掉！」）。
       // 它的引擎缩放会重排整张网格，缩放后行列错位。直接放行，交给引擎自己。
@@ -206,7 +205,7 @@ class DocInstance {
       // deltaY < 0 = 向上滚 = 放大
       const step = e.deltaY < 0 ? +1 : -1;
       // **先注册重涂回调再缩放**：PDF 的 zoom() 会同步取走已注册的回调，
-      // 缩完再注册就只能等下一次（a706 评审 P2/P3）。
+      // 缩完再注册就只能等下一次。
       this._repaintAfterZoom();
       try {
         this._zoomPct = this._renderer.zoom(step);
@@ -216,7 +215,7 @@ class DocInstance {
     // passive: false —— 要 preventDefault 必须显式声明，否则浏览器忽略它
     this.bodyEl.addEventListener('wheel', this._onWheel, { passive: false });
 
-    // 容器尺寸变化重新适宽（6.2.8，防抖 150ms）
+    // 容器尺寸变化重新适宽（防抖 150ms）
     if (typeof ResizeObserver !== 'undefined') {
       let rt = 0;
       this._ro = new ResizeObserver(() => {
@@ -277,17 +276,16 @@ class DocInstance {
 
       this._status('');
       if (typeof renderer.render === 'function') await renderer.render(this.bodyEl, this);
-      // **渲染途中被销毁要二次释放**（2026-11-30 评审 P1-8）：`destroy()` 在
+      // **渲染途中被销毁要二次释放**：`destroy()` 在
       // 等待渲染期间已经跑过一次，那时 `render` 还没建好资源（pptx 的
       // ResizeObserver、xlsx 的 worker），事后再建出来的那份没人释放。
       if (this._destroyed) { try { renderer.destroy(); } catch (_) {} return this; }
 
-      // **装载完成后重放建实例期间记下的锚点**（2026-11-30 评审 P1-6）。
+      // **装载完成后重放建实例期间记下的锚点**。
       // 调用方（ensureTab / _loadInto / openInHarness）在 `mount()` 返回时就
       // 调 `locate(at)`，那一刻 `_renderer` 还是 null，`locate` 只记下 `_at`
       // 不定位；不在这里重放，`open_document(path, at)` / 点锚点链接 /
-      // 恢复会话带 at 全都「记了但没去」。`_autoReload`（:340）一直有重放，
-      // 首装路径漏了。
+      // 恢复会话带 at 全都「记了但没去」。
       if (this._at && typeof renderer.goTo === 'function') {
         const loc0 = parseLocator(this.kind, this._at);
         if (loc0) {
@@ -324,12 +322,11 @@ class DocInstance {
     return buf;
   }
 
-  /** revision = `大小:修改时间毫秒`（6.1.8）。
-   *  **必须与后端 src/doc_store.revision_of 完全一致**——历史的坑：原来读
-   *  /api/file_info 的 mtime（秒，浮点），前端算 `x*1000` 四舍五入得
-   *  1748916100，后端 `int(round(x*1000))` 得 1748916099852，两串不等 →
-   *  每次 search/read 都判缓存失效、重新等前端解析，工具侧 504 超时。
-   *  现在统一走 /api/doc/stat，它给的就是后端算好的字符串。 */
+  /** revision = `大小:修改时间毫秒`。
+   *  **必须与后端 src/doc_store.revision_of 完全一致**——各自从浮点 mtime
+   *  换算毫秒会有末位舍入差（前端四舍五入、后端 int(round(x*1000))，两串
+   *  不等），每次 search/read 都判缓存失效、重新等前端解析，工具侧 504 超时。
+   *  所以统一走 /api/doc/stat，它给的就是后端算好的字符串。 */
   async _revisionOf() {
     try {
       const r = await fetch('/api/doc/stat?path=' + encodeURIComponent(this.path));
@@ -341,7 +338,7 @@ class DocInstance {
 
   // ---------- 文件变更：自动同步 ----------
   //
-  // 2026-11-26 用户令（针对「文件已在磁盘上更改」横幅）：
+  // 用户令（针对「文件已在磁盘上更改」横幅）：
   //   「如果必须要有，首先要正确，其次关闭能不能放在和忽略通行？或者直接
   //    去掉？反正 AI 改的，只要能同步就行了？不用让我知道吧？自动重新加载
   //    不就行了？」
@@ -369,11 +366,11 @@ class DocInstance {
   async _pollOnce() {
     if (this._destroyed || !this._pollTimer) return;
     if (this._reloadingNow) return;
-    // 非激活标签不轮询（评审 B4 / 闲时审计 F12）：开 8 个标签时旧码每 4 秒
-    // 打 8 次 /api/doc/stat。激活状态由 harness-pane 通过 setActive 维护；
+    // 非激活标签不轮询：每个激活标签每 4 秒打一次 /api/doc/stat，后台标签
+    // 再打就是纯浪费。激活状态由 harness-pane 通过 setActive 维护；
     // 未接的地方保持默认 true（主界面形态照旧）。
     if (!this._active) return;
-    // 页面不可见时跳过（6.1.8）
+    // 页面不可见时跳过
     if (document.visibilityState === 'hidden') return;
     const rev = await this._revisionOf();
     if (this._destroyed || !rev) return;
@@ -495,7 +492,7 @@ class DocInstance {
   reveal(targets, note, seq) {
     const list = (targets || []).filter(t => t && t.anchor);
     if (!list.length) return { found: false, at: '' };
-    // 同一 seq 用户关掉后不再弹（6.2.7）
+    // 同一 seq 用户关掉后不再弹
     if (seq != null && this._dismissedSeq === seq) return { found: false, at: '' };
 
     const ranges = [];
@@ -521,8 +518,8 @@ class DocInstance {
       clearHighlight('dv-reveal');
       paintRanges(ranges, 'dv-reveal');
     }
-    // 记下本轮的目标，供缩放重画后重涂（a706 评审 P2/P3：PDF 缩放会清掉
-    // 文字层，已有的 quote 高亮随之失效，既不重绘也不重涂）
+    // 记下本轮的目标，供缩放重画后重涂（PDF 缩放会清掉
+    // 文字层，已有的 quote 高亮随之失效）
     this._revealReq = { targets: list.map(t => ({ anchor: t.anchor, quote: t.quote })) };
     if (firstAt) this.locate(firstAt);
     if (note) {
@@ -536,12 +533,11 @@ class DocInstance {
       };
     }
     this._updatePos();
-    // **_lateRanges 不能在同步返回时清掉**（a706 评审 B7）：PDF 的补涂挂在
+    // **_lateRanges 不能在同步返回时清掉**：PDF 的补涂挂在
     // `renderPage(n).then(...)` 上，必然晚于这里。而 `show_in_viewer` 的
-    // schema 根本没有 `seq`，AI 按 schema 调用时它是 null——原来 `seq == null`
-    // 就清空，等于把**正常路径**的迟到高亮全部丢弃，只有手动传 seq 的
-    // 非标准调用才生效（我上一轮的信测试就是这么误判通过的）。
-    // 现在只在一段时间后清（下一轮 reveal 也会重建它），且不依赖 seq。
+    // schema 根本没有 `seq`，AI 按 schema 调用时它是 null——按 `seq == null`
+    // 清空等于把**正常路径**的迟到高亮全部丢弃。
+    // 只在一段时间后清（下一轮 reveal 也会重建它），且不依赖 seq。
     clearTimeout(this._lateTimer);
     this._lateTimer = setTimeout(() => { this._lateRanges = null; }, 15000);
     return { found: any, at: firstAt };
@@ -563,7 +559,7 @@ class DocInstance {
    *  @param {boolean} step  是否在已有结果里前后移动（Enter / 上 / 下）
    *  @param {number}  dir   +1 下一处、-1 上一处（step 时生效）
    *  渲染器可以提供 `findAsync(quote)`——PDF 的文字层是懒建的，同步 findAll
-   *  在页面还没渲染时必然返回空（用户实测：「点查找也不能跳转」），
+   *  在页面还没渲染时必然返回空，
    *  所以 PDF 用异步版：先按已缓存的页文本找出命中页、渲染该页、再取 Range。 */
   async find(quote, step, dir) {
     const q = String(quote || '').trim();
@@ -575,9 +571,9 @@ class DocInstance {
     clearHighlight('dv-hit');
     // **锚点式查找**（xlsx）：网格是 canvas，没有 DOM Range 可信手涂。
     // 渲染器提供 `findAnchors(q)` 时走这条：结果是一串锚点字符串，
-    // 「跳转」= 逐个 goTo，**不涂高亮**。原来把字符串塞进 paintRanges，
-    // `new Highlight('Sheet1!A1')` 直接抛 TypeError（2026-11-27 实测），
-    // 整个查找功能崩掉（a706 评审 B2-4）。
+    // 「跳转」= 逐个 goTo，**不涂高亮**。字符串塞进 paintRanges 的话
+    // `new Highlight('Sheet1!A1')` 直接抛 TypeError（实测），
+    // 整个查找功能崩掉。
     const R0 = this._renderer;
     if (R0 && typeof R0.findAnchors === 'function') {
       let ats = [];
@@ -659,7 +655,7 @@ class DocInstance {
   viewState() {
     // 选区来源按优先级：渲染器自己报（xlsx 网格是 canvas，没有 DOM Range
     // 可选，只能从控制器读活动选区）→ 浏览器选中 → 空。
-    // 4.2.4 要求 xlsx 报「活动表 + 活动单元格」与 TSV 选区，这里统一收口。
+    // xlsx 要报「活动表 + 活动单元格」与 TSV 选区，这里统一收口。
     let sel = '';
     if (this._renderer && typeof this._renderer.selectionText === 'function') {
       try { sel = this._renderer.selectionText() || ''; } catch (_) {}
@@ -715,7 +711,7 @@ class DocInstance {
       this._pollWarm = 0;          // 后台待久了，基线可能过期，跳过预热直接比
       this._pollOnce().catch(() => {});
       // 转成激活后补一次上报：后台期间视图状态归属别的标签，切回来要
-      // 立刻把「用户正在看的是我」写回后端（a706 评审 P2）。
+      // 立刻把「用户正在看的是我」写回后端。
       this._updatePos();
     }
   }
@@ -737,8 +733,8 @@ class DocInstance {
     // 分屏面板里正激活的那一份被销毁 = 用户把它从面板里关掉了。后端那份「面板正
     // 显示什么」全靠前端上报（_reportView / report_open），关标签没有别的上报——
     // 不说一声，它就一直以为这份文档还在面板里，文档监视据此判「已经是这一份、
-    // 不推」，之后要把它切回面板时被这句过期的「已经在」挡掉（2026-12-04 对抗
-    // 审计）。只认分屏面板里的实例：主界面文档标签与后台解析用的离屏实例不是
+    // 不推」，之后要把它切回面板时被这句过期的「已经在」挡掉。
+    // 只认分屏面板里的实例：主界面文档标签与后台解析用的离屏实例不是
     // 自动打开的对象，它们被销毁不代表面板空了
     const wasShown = this.host === 'harness' && this._active !== false;
     this._destroyed = true;
@@ -789,11 +785,10 @@ class DocInstance {
     this._zoomToastT = setTimeout(() => { if (t.isConnected) t.classList.remove('on'); }, 700);
   }
 
-  // 2026-11-26 用户令：缩放按钮删掉（「- 100% + 完全没效果 不行直接删了」）。
-  // 那个控件从来没接上——`_applyZoomUi` 靠 `renderer.zoom()` 判断是否显示，
-  // 而 docx 渲染器没有 zoom 方法，于是按钮隐藏；加上 `[hidden]` 被
-  // `display:flex` 盖掉（见 docview.css 的兜底），按钮一直显示但点了没反应。
-  // 缩放的替代方案是 Ctrl+滚轮（见 _onWheel），对文档阅读更自然。
+  // 用户令：缩放按钮删掉（「- 100% + 完全没效果 不行直接删了」）。别把它加回来：
+  // docx 渲染器没有 zoom 方法，按钮理应隐藏，但 `[hidden]` 被
+  // `display:flex` 盖掉（见 docview.css 的兜底），结果一直显示且点了没反应。
+  // 缩放走 Ctrl+滚轮（见 _onWheel），对文档阅读更自然。
 
   /** 缩放后重涂 dv-reveal。渲染器的 zoom 会重画页面（PDF 连文字层一起清），
    *  上一轮 reveal 涂的 Range 指向已被移除的 DOM 节点，CSS Highlight 随之
@@ -825,14 +820,12 @@ class DocInstance {
   }
 
   _updatePos() {
-    // 上报「用户在哪」必须**无条件**走（评审 B5 / F30）。旧实现把 _reportView()
-    // 挂在下面那行早退**之后**，docx 与图片根本走不到——`get_view` 对这两类
-    // 永远拿不到用户的真实位置。
+    // 上报「用户在哪」必须**无条件**走：挂在下面那行早退**之后**的话，
+    // docx 与图片根本走不到——`get_view` 对这两类永远拿不到用户的真实位置。
     this._reportView();
     if (!this.posEl) return;
-    // **docx 也显示页码**（2026-11-27 用户令，6.2.7 的「docx 不显示位置」作废：
-    // 「word 则是 AI 浏览器和主界面都没有总计多少页，已经到第多少页的显示，
-    // 是个问题需要修」）。只有图片没有位置可报。
+    // **docx 也显示页码**（用户令「word 则是 AI 浏览器和主界面都没有总计
+    // 多少页，已经到第多少页的显示，是个问题需要修」）。只有图片没有位置可报。
     if (this.kind === KIND_IMAGE) { this.posEl.textContent = ''; return; }
     let txt = '';
     if (this._renderer && typeof this._renderer.position === 'function') {
@@ -850,19 +843,19 @@ class DocInstance {
   }
 
   /** 向后端上报「面板正显示哪份文档、在哪」。
-   *  评审 B5 / 闲时审计 F30：`get_view` 原来返回的只是 `api_doc_read` 顺手写的
-   *  view_set——即「AI 最后读到哪」，而不是用户看到的。前端从未调过
-   *  `/api/doc/report_view`（`viewState()` 全仓无调用点）。
+   *  `get_view` 要返回「用户看到的」，不是「AI 最后读到哪」——后者只是
+   *  `api_doc_read` 顺手写的 view_set，用户在哪只有前端知道，所以这里推给
+   *  `/api/doc/report_view`。
    *  防抖 800ms：滚动时 _updatePos 会被高频调用，不能每帧打一次网。
    *
-   *  **只由激活标签上报**（a706 评审 P2）：多标签时非激活的那个也会跑
-   *  _updatePos（重建、大小时机），原来谁最后防抖到期谁就覆盖全局视图状态，
+   *  **只由激活标签上报**：多标签时非激活的那个也会跑
+   *  _updatePos（重建、大小时机），谁最后防抖到期谁就覆盖全局视图状态，
    *  get_view 会随机返回用户没在看的文档。 */
   _reportView() {
     // 后台解析用的离屏实例（mountDetached）不是「用户在哪」：它不在页面上，却会在
     // 装载流程里走到这里。让它上报，后端那份全局视图状态就被标成一份面板里根本没
     // 打开的文档——之后要自动打开它时，后端判「面板里已经是这一份、不推」，这份
-    // 文档就真的开不了（2026-12-04 对抗审计）
+    // 文档就真的开不了
     if (this.host === 'detached') return;
     if (this._destroyed || this._active === false) return;
     clearTimeout(this._viewTimer);

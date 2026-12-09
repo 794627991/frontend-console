@@ -2,19 +2,18 @@ import { ICO } from '../core/icons.js';
 import { $, _fmtSize, esc, showBanner } from '../core/util.js';
 import { __webUiIsOwner } from './web-panel.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// __tftpH 是诊断探针（下方 IIFE 内赋值），先在模块顶层声明占位
 let __tftpH;
 let _tftpRunning = false;
 let _httpFilePort = 8081;    // HFS 端口（:8081 span 可点击内联修改）
 let _tftpTransfersKey = '';  // 传输区脏检查 key（含进度，进行中每秒变）
 let _tftpFilesKey = '';      // 文件区脏检查 key（只在文件集变化时变）
 let _tftpActive = false;     // 有进行中传输（轮询频率切换，不查 DOM)
-let _tftpPollBusy = false;   // a267：在飞守卫——上个请求没回来不发下一个（防挂起请求堆满连接池）
+let _tftpPollBusy = false;   // 在飞守卫——上个请求没回来不发下一个（防挂起请求堆满连接池）
 async function refreshTftp() {
-  if (_tftpPollBusy) return;   // devtools 追踪实锤：NFS 挂起时 2s 轮询堆了 49 个排队请求
+  if (_tftpPollBusy) return;   // 实测：NFS 挂起时 2s 轮询可堆 49 个排队请求
   _tftpPollBusy = true;
-  // a267：4s 超时自断——服务器/网络盘挂死时主动放弃，别占着连接池等
+  // 4s 超时自断——服务器/网络盘挂死时主动放弃，别占着连接池等
   const _ac = new AbortController();
   const _tm = setTimeout(() => _ac.abort(), 4000);
   try {
@@ -123,21 +122,20 @@ async function refreshTftp() {
   const resizer = $('tftpResizer');
   const pane = $('tftpPane');
   if (!resizer || !pane) return;
-  // 恢复记忆高度。a451（用户实锤：拖好高度下次启动又回去了）：原实现
-  // `if (h >= 180 && h <= innerHeight - 200)` 越界就**整个丢弃**，回落到
-  // CSS 的 50%——用户在最大化窗口里拖到 900px，下次以小窗口启动就判越界、
-  // 记忆等于没存。改为 clamp 到合法区间：越界说明窗口尺寸变了，不是记忆
-  // 失效；存的值本身保留，窗口再变大仍能恢复原高度。
+  // 恢复记忆高度。（用户实锤：拖好高度下次启动又回去了）：记忆值越界时
+  // clamp 到合法区间、不丢弃——越界说明窗口尺寸变了，不是记忆失效；
+  // 存的值本身保留，窗口再变大仍能恢复原高度（整个丢弃的话，最大化里
+  // 拖到 900px、下次小窗口启动就等于没存）。
   let _savedH = 0;
-  let dragging = false, startY = 0, startH = 0;   // a563：声明上移（_applySaved 让位判断需要，避免 TDZ）
-  let _collapsed = false;      // a564：折叠态（只剩标题栏，VSCode 面板语义）
+  let dragging = false, startY = 0, startH = 0;   // 声明上移（_applySaved 让位判断需要，避免 TDZ）
+  let _collapsed = false;      // 折叠态（只剩标题栏，VSCode 面板语义）
   let _dragCollapse = false;   // 拖拽过程中「本次将折叠」预判
-  let _dragMoved = false;      // a565 审计 BUG-2a：纯点击（无位移）≠拖拽
+  let _dragMoved = false;      // 纯点击（无位移）≠拖拽
   const COLLAPSE_TH = 90;      // 拖到 90px 以下 → 松手折叠
   try { _savedH = parseInt(localStorage.getItem('tftpPaneH') || '', 10) || 0; } catch(e) {}
   try { _collapsed = localStorage.getItem('tftpPaneCollapsed') === '1'; } catch(e) {}
 
-  // a564：折叠/展开。折叠=只剩标题栏（高度 auto，dir/list 藏）；展开=
+  // 折叠/展开。折叠=只剩标题栏（高度 auto，dir/list 藏）；展开=
   // 上次展开高度（无记忆则父容器 35% 兜底）。save=落盘（本地+服务端）
   function _setCollapsed(on, save) {
     _collapsed = !!on;
@@ -150,17 +148,17 @@ async function refreshTftp() {
     }
     if (save !== false) {
       try { localStorage.setItem('tftpPaneCollapsed', _collapsed ? '1' : '0'); } catch (e) {}
-      _uploadSaved(true);   // a565 审计 BUG-1：折叠态变更强制落盘
+      _uploadSaved(true);   // 折叠态变更强制落盘
     }
   }
-  // a564：默认展开高度——有记忆用记忆，否则父容器 35%（VSCode 面板默认观感）
+  // 默认展开高度——有记忆用记忆，否则父容器 35%（VSCode 面板默认观感）
   function _defaultExpandH() {
     if (_savedH >= 60) return _savedH;
     const b = _paneBounds();
     if (!b) return 300;
     return Math.max(b[0], Math.min(Math.round((pane.parentElement.clientHeight) * 0.35), b[1]));
   }
-  // a564：标题栏点击=切换折叠（启动/停止按钮与端口编辑等交互区除外）
+  // 标题栏点击=切换折叠（启动/停止按钮与端口编辑等交互区除外）
   const _head = pane.querySelector('.tftp-head');
   if (_head) {
     _head.style.cursor = 'pointer';
@@ -174,23 +172,22 @@ async function refreshTftp() {
       _setCollapsed(!_collapsed);
     });
   }
-  // a452（审计 P2）：上下限不能都用视口算——窗口 <380 时
-  // `max(180, innerHeight-200)` 退化成 180，min/max 互相抵消，面板固定
-  // 180px；而 .tftp-pane 是 flex-shrink:0 + 父容器 overflow:hidden，容器
-  // 不足时底部文件列表被整块裁掉且用户无法再缩小。下限改成跟**父容器
+  // 上下限不能都用视口算——小窗口下
+  // `max(180, innerHeight-200)` 退化成 180，min/max 互相抵消，面板被钉死；
+  // 而 .tftp-pane 是 flex-shrink:0 + 父容器 overflow:hidden，容器
+  // 不足时底部文件列表被整块裁掉且用户无法再缩小。下限跟**父容器
   // 实际可用高度**比较，并保证下限不高于可用高度。
   function _paneBounds() {
     const parent = pane.parentElement;
     const avail = parent ? parent.clientHeight : window.innerHeight;
-    // a563（用户实锤：修了多次仍未真正修复）：父容器不可测（隐藏/尚未
-    // 布局，clientHeight<=0）时返回 null——原先会一路算出 [0,0] 把恢复
+    // （用户实锤：修了多次仍未真正修复）父容器不可测（隐藏/尚未
+    // 布局，clientHeight<=0）时返回 null——硬算会得出 [0,0] 把恢复
     // clamp 成 0px 钉死面板，且窗口不再 resize 就无人再救。恢复/重套用
     // 见到 null 一律跳过，等可测时再套
     if (avail <= 0) return null;
-    // a452（第二轮审计 P2）：hi 可小于 60（窗口高<260 或父容器高<120），
-    // 原来 lo 仍被 Math.max(60, ...) 强抬到 60 → 返回值 [60,60] 下限反超
-    // 上限，clamp 退化成常量、把高度钉死 60px（还超出可用高度，父容器
-    // overflow:hidden 继续裁）——正是 a452 想修的场景在极极端尺寸下的残存。
+    // hi 可小于 60（窗口高<260 或父容器高<120）：lo 若被 Math.max(60, ...)
+    // 强抬到 60 会下限反超上限，clamp 退化成常量、把高度钉死 60px（还
+    // 超出可用高度，父容器 overflow:hidden 继续裁）。
     // 上限低于 60 时下限跟着降，保证 lo <= hi 恒成立。
     const hi = Math.max(0, Math.min(window.innerHeight - 200, avail - 60));
     const lo = Math.max(0, Math.min(60, hi));
@@ -200,23 +197,23 @@ async function refreshTftp() {
     const b = _paneBounds();
     return b ? Math.max(b[0], Math.min(h, b[1])) : null;
   }
-  // a563：恢复=「意图高度的重套用」，可安全重复调用。原先只在 IIFE 时
-  // 执行一次——启动瞬间父容器/窗口未就绪（pywebview 先显窗后最大化、
-  // 侧栏首帧前 clientHeight=0 等）这一次就废了，之后再无人补。
+  // 恢复=「意图高度的重套用」，可安全重复调用——启动瞬间父容器/窗口可能
+  // 未就绪（pywebview 先显窗后最大化、侧栏首帧前 clientHeight=0 等），
+  // 只套一次必废。
   // 四重兜底（rAF×2 / load / 300ms / 1200ms）+ ResizeObserver 盯父容器
   // （侧栏开合、布局沉淀、窗口最大化全覆盖），任何时序下终会套上。
   let _appliedLog = false;
   function _readSaved() {
-    // a563（根因自愈）：每次重套用前重读 localStorage——历版都在 IIFE
-    // 只读一次，首读撞上启动竞态（存储暂空/读取异常被 catch 成 0）则
-    // 该页终身 _savedH=0，所有兜底在 <60 早退永不再读，面板恒回 CSS 50%
+    // 每次重套用前重读 localStorage——只读一次的话，首读撞上启动竞态
+    //（存储暂空/读取异常被 catch 成 0）则整页 _savedH=0，所有兜底在
+    // <60 早退永不再读，面板恒回 CSS 50%
     try { _savedH = parseInt(localStorage.getItem('tftpPaneH') || '', 10) || 0; }
     catch (e) {}
   }
-  // a563（真正根治）：主应用每次启动端口随机 → localStorage 按 origin
-  //（含端口）隔离 → 跨启动必空——这才是「拖好的高度重启就丢、修了多次
-  // 未真正修复」的根源。服务端 config.json 通道（与 sidebar_w/calc_history
-  // 同款）：启动种子（服务端 → 本地），拖拽保存（本地 + 去抖上传）
+  // 主应用每次启动端口随机 → localStorage 按 origin
+  //（含端口）隔离 → 跨启动必空，拖好的高度重启必丢。持久化走服务端
+  // config.json 通道（与 sidebar_w/calc_history 同款）：启动种子
+  //（服务端 → 本地），拖拽保存（本地 + 去抖上传）
   (function () {
     fetch('/api/theme').then(r => r.json()).then(j => {
       const srvH = parseInt(j && j.tftp_pane_h, 10) || 0;
@@ -233,9 +230,9 @@ async function refreshTftp() {
         try { localStorage.setItem('tftpPaneH', String(srvH)); } catch (e) {}
         _applySaved();
       }
-      // a564/a565 审计 BUG-3：折叠态对齐——本地键已有（含本启动用户刚
-      // 操作过）则本地为准、差异回传（与高度同款防护）；原先无条件以服务
-      // 端为准，迟到种子会把用户刚做的折叠当场弹回并连抹三层
+      // 折叠态对齐——本地键已有（含本启动用户刚
+      // 操作过）则本地为准、差异回传（与高度同款防护）；无条件以服务
+      // 端为准的话，迟到种子会把用户刚做的折叠当场弹回并连抹三层
       const srvC = !!(j && j.tftp_pane_collapsed);
       let curC = null;
       try { curC = localStorage.getItem('tftpPaneCollapsed'); } catch (e) {}
@@ -249,11 +246,10 @@ async function refreshTftp() {
     }).catch(() => {});
   })();
   function _uploadSaved(force) {
-    // a565 审计 BUG-1：force=折叠态变更——必须落盘（原早退条件把「纯
-    // collapsed=false」的 POST 也挡掉，从不拖高度的用户展开后面板跨启动
-    // 自己又折叠了）；非 force 的纯高度路径维持原守卫。
+    // force=折叠态变更——必须落盘：从不拖高度的用户展开后面板跨启动不能
+    // 自己又折叠回去；非 force 的纯高度路径维持 <60 守卫。
     if (!force && _savedH < 60 && !_collapsed) return;
-    // a565 审计：owner 门（与 web_favs 上传口径一致——第二 UI 不写 config）
+    // owner 门（与 web_favs 上传口径一致——第二 UI 不写 config）
     if (__webUiIsOwner && !__webUiIsOwner()) return;
     clearTimeout(_uploadSaved._t);
     _uploadSaved._t = setTimeout(() => {
@@ -266,10 +262,10 @@ async function refreshTftp() {
     }, 500);
   }
   function _applySaved() {
-    if (dragging) return;             // a563：拖拽进行中不干预（sweep/RO 让位）
-    if (_collapsed) return;           // a564：折叠态高度交还 CSS，不套用
+    if (dragging) return;             // 拖拽进行中不干预（sweep/RO 让位）
+    if (_collapsed) return;           // 折叠态高度交还 CSS，不套用
     _readSaved();
-    // a564：无记忆时不再裸退（留 50%）——展开默认=父容器 35%（VSCode
+    // 无记忆时用默认展开高度=父容器 35%（VSCode
     // 面板观感），仅套用不写入记忆
     const target = _savedH >= 60 ? _savedH : _defaultExpandH();
     const h = _clampPaneH(target);
@@ -281,25 +277,25 @@ async function refreshTftp() {
       try { console.debug('[tftp-pane] 恢复高度', target, '->', h); } catch (e) {}
     }
   }
-  // a563 诊断探针（复发时控制台一键定位断在哪环）
+  // 诊断探针（复发时控制台一键定位断在哪环）
   __tftpH = function () {
     return { saved: _savedH, style: pane.style.height, h: pane.offsetHeight,
              collapsed: _collapsed, bounds: _paneBounds(), innerH: window.innerHeight };
   };
-  _setCollapsed(_collapsed, false);   // a564：启动即套折叠态（如有）
+  _setCollapsed(_collapsed, false);   // 启动即套折叠态（如有）
   _applySaved();
   requestAnimationFrame(() => requestAnimationFrame(_applySaved));
   window.addEventListener('load', _applySaved);
   setTimeout(_applySaved, 300);
   setTimeout(_applySaved, 1200);
-  // a563：慢扫尾——前 15s 每秒一次（覆盖所有晚就绪：存储/布局/最大化/
+  // 慢扫尾——前 15s 每秒一次（覆盖所有晚就绪：存储/布局/最大化/
   // 侧栏沉淀），幂等无副作用。之后完全交 ResizeObserver 常驻
   let _sweepN = 0;
   const _sweep = setInterval(() => {
     _applySaved();
     if (++_sweepN >= 15) clearInterval(_sweep);
   }, 1000);
-  // a563：ResizeObserver 替代（并保留）window resize——父容器高度变化
+  // ResizeObserver + window resize 都挂——父容器高度变化
   // 的所有路径（侧栏拖宽/开合、启动布局沉淀、窗口最大化）都触发重套用。
   // rAF + setTimeout 双发：窗口被遮挡时 rAF 挂起，定时器兜底照跑
   let _rszPending = false;
@@ -322,14 +318,14 @@ async function refreshTftp() {
   });
   document.addEventListener('mousemove', e => {
     if (!dragging) return;
-    _dragMoved = true;                 // a565 审计：有位移才算拖拽
-    // 向上拖增大：clientY 减小 → 高度增加。a452：上下限与恢复同一口径
-    // （原硬编码 180 / innerHeight-200，小窗口下与恢复逻辑打架）。
-    // a563：_paneBounds 可测性守卫（父容器隐藏时 null，跳过该帧）
+    _dragMoved = true;                 // 有位移才算拖拽
+    // 向上拖增大：clientY 减小 → 高度增加。上下限与恢复同一口径
+    // （硬编码 180 / innerHeight-200 会在小窗口下与恢复逻辑打架）。
+    // _paneBounds 可测性守卫（父容器隐藏时 null，跳过该帧）
     const b = _paneBounds();
     if (!b) return;
     const raw = startH + (startY - e.clientY);
-    // a564（VSCode 语义）：拖到阈值以下 → 预览贴标题栏，松手折叠
+    // （VSCode 语义）：拖到阈值以下 → 预览贴标题栏，松手折叠
     if (raw < COLLAPSE_TH) {
       _dragCollapse = true;
       const headEl = pane.querySelector('.tftp-head');
@@ -340,7 +336,7 @@ async function refreshTftp() {
     const h = Math.max(b[0], Math.min(raw, b[1]));
     pane.style.height = h + 'px';
   });
-  // a565 审计 RISK-4：mouseup 丢失（系统弹窗/切窗）不再粘手+残留折叠判定
+  // mouseup 丢失（系统弹窗/切窗）也不能粘手+残留折叠判定
   const _dragReset = () => {
     dragging = false;
     _dragCollapse = false;
@@ -355,7 +351,7 @@ async function refreshTftp() {
     dragging = false;
     resizer.classList.remove('dragging');
     document.body.style.userSelect = '';
-    // a565 审计 BUG-2a：纯点击（按下-抬起无位移）≠拖拽——折叠态轻点
+    // 纯点击（按下-抬起无位移）≠拖拽——折叠态轻点
     // 分隔条按「点击展开」处理（走 _setCollapsed 的记忆/默认高度），
     // 绝不读 CSS 50% 的瞬时 offsetHeight 污染高度记忆；展开态轻点=无操作
     if (!_dragMoved) {
@@ -364,29 +360,28 @@ async function refreshTftp() {
       return;
     }
     _dragMoved = false;
-    // a564：本次拖拽判定折叠 → 折叠（保留 _savedH=上次展开高度，VSCode 同款）
+    // 本次拖拽判定折叠 → 折叠（保留 _savedH=上次展开高度，VSCode 同款）
     if (_dragCollapse) {
       _dragCollapse = false;
       _setCollapsed(true);
       return;
     }
-    // a564：从折叠态拖开 → 摘折叠类（不走红 _setCollapsed 的 _applySaved，
+    // 从折叠态拖开 → 摘折叠类（不走红 _setCollapsed 的 _applySaved，
     // 保住本次拖出来的高度），再按常规保存。
-    // a565 审计 BUG-2b：摘类必须同步本地折叠键（原先残留 '1' → 同端口
-    // 重启闪跳/三态错乱）
+    // 摘类必须同步本地折叠键（残留 '1' 会导致同端口重启闪跳/三态错乱）
     if (_collapsed) {
       _collapsed = false;
       pane.classList.remove('collapsed');
       try { localStorage.setItem('tftpPaneCollapsed', '0'); } catch (e) {}
     }
     try {
-      // a563：保存侧加值域守卫——父容器异常压缩态下 offsetHeight 可能
+      // 保存侧加值域守卫——父容器异常压缩态下 offsetHeight 可能
       // 落到离谱小值，别把坏值写进记忆（<60 一律不存，保留旧值）
       const h = pane.offsetHeight;
       if (h >= 60) {
         localStorage.setItem('tftpPaneH', h);
-        _savedH = h;   // a451：同步内存值，resize 才有正确意图高度
-        _uploadSaved();   // a563：服务端持久化（跨启动端口变化不丢）
+        _savedH = h;   // 同步内存值，resize 才有正确意图高度
+        _uploadSaved();   // 服务端持久化（跨启动端口变化不丢）
         try { console.debug('[tftp-pane] 记忆高度', h); } catch (e) {}
       }
     } catch(e) {}
@@ -519,18 +514,18 @@ refreshTftp();
 // 传输进度刷新：空闲 2s 兜底，进行中 0.5s 抓进度。
 // 关键：active 状态用 JS 变量从 status 响应记录，不查 DOM——传输刚启动时 DOM 还没
 // 渲染出 active 项，查 DOM 会漏掉前 10s 进度（设备升完才显示结果的根因）。
-// a265（用户实锤串口敲键 1s+）：空闲轮询加可见性门控——页面后台/面板收起
-// 时停轮。TFTP 根在网络盘（Y:\nfs）时每次 status 都是 30+ 次网络 stat，
+// （用户实锤串口敲键 1s+）：空闲轮询加可见性门控——页面后台/面板收起
+// 时停轮。TFTP 根在网络盘时每次 status 都是 30+ 次网络 stat，
 // 慢轮询会占满浏览器同源 6 连接池，把串口按键 POST 挤成秒级排队。
 // 进行中（_tftpActive）不受门控：进度必须跟。
-// a268（用户实锤「TFTP/HFS 关了轮询还在跑」）：停机不再 2s 轮询——启停/
+// （用户实锤「TFTP/HFS 关了轮询还在跑」）：停机不 2s 轮询——启停/
 // 切目录都有显式 refreshTftp，高频轮询只在运行中有意义。停机留 10s 慢速
 // 哨兵（捕获 MCP/外部启停），三档频率：传输中 0.5s > 运行中 2s > 停机 10s。
 setInterval(() => {
   if (!_tftpRunning || _tftpActive) return;      // 仅运行中且无传输
   if (document.hidden) return;
   const pane = $('tftpPane');
-  if (pane && (pane.offsetHeight === 0 || pane.classList.contains('collapsed'))) return;   // 面板收起/折叠（a564）
+  if (pane && (pane.offsetHeight === 0 || pane.classList.contains('collapsed'))) return;   // 面板收起/折叠
   refreshTftp();
 }, 2000);       // 运行中空闲
 setInterval(() => {
@@ -539,10 +534,3 @@ setInterval(() => {
   refreshTftp();
 }, 10000);      // 停机哨兵：外部/MCP 启停兜底
 setInterval(() => { if (_tftpActive) refreshTftp(); }, 500);          // 进行中抓进度
-
-// 初始化
-// ============================================================
-
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-// 文件/Python 推送的裸标识符引用全部经 window 解析。

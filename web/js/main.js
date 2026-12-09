@@ -1,8 +1,8 @@
-// web/js/main.js —— 前端的唯一入口（全盘模块化阶段 3.3）
+// web/js/main.js —— 前端的唯一入口
 //
-// index.html 只引这一个模块。下面显式列出全部业务模块，顺序 = 原 index.html 的
-// <script> 标签序（文档序）。ESM 的求值序由依赖图决定：每个模块的静态依赖先于
-// 它求值，环上按 import 顺序——所以这里的顺序仍是「同一时刻谁先求值」的依据。
+// index.html 只引这一个模块。下面显式列出全部业务模块。ESM 的求值序由依赖图
+// 决定：每个模块的静态依赖先于它求值，环上按 import 顺序——这里的排列就是
+// 「同一时刻谁先求值」的依据。
 // 显式全列而不是只列 init.js，是为了两点：
 //   1. 没被任何模块 import 的「纯副作用模块」（a11y、各查看器的自登记）也会加载；
 //   2. 加载清单有单一真源——想看「界面到底由哪些文件组成」只看这里。
@@ -19,11 +19,11 @@
 // ---- 底座 ----
 // 壳桥的唯一入口：零依赖，排在一切业务模块之前
 import './core/shell.js';
-// a261：全站 SVG 图标库（原在 head 里同步加载，「先于一切 UI 脚本」）
+// 全站 SVG 图标库（先于一切 UI 脚本）
 import './core/icons.js';
 import './editor/monaco-bridge.js';
 import './core/tabs.js';
-// 通用确认弹窗（_ddConfirm / _edConfirm 自 settings.js / editor.js 迁入），只依赖 util 的 $
+// 通用确认弹窗（_ddConfirm / _edConfirm），只依赖 util 的 $
 import './core/dialog.js';
 // 文件分发注册表（「这个文件谁能开」「最近项怎么重开」），各查看器自己登记；零业务依赖
 import './core/file-open.js';
@@ -72,24 +72,19 @@ import './net/proxy-panel.js';
 import './net/proxy-usage.js';
 import './harness/snip.js';
 
-// a11y、win-controls、backend-log 是模块化一期（js-modularization 分支）的首批
-// type="module" 叶片：当时的口径是「只收零表面 / 纯运行时表面的文件」（a11y 零挂载；
-// win-controls 仅 window._hgWinState，Python 推送、晚于加载；backend-log 仅
-// window.__backendLogToggle，排障直调），经典脚本对它们的依赖为零
-// （tools/js_dep_graph.py + 逐名 grep 核实）。——以上是当时的形态；全盘模块化
-// 阶段 3 起 window 挂载一律改为模块导出（排障入口的取法见各文件头注释）。
+// 纯运行时 / 排障表面模块（无消费方依赖；排障入口取法见各文件头注释）
 import './core/a11y.js';
-// 文档渲染引擎（用户令 D01/D02/D04）：pptx 用 @aiden0z/pptx-renderer、xlsx 用
+// 文档渲染引擎（用户令）：pptx 用 @aiden0z/pptx-renderer、xlsx 用
 // @extend-ai/react-xlsx wasm 引擎，由 office-viewer.js 分发过来
 import './doc/office-engine.js';
-// 文档预览引擎（Step 2）：DocView.mount / 分屏文档标签 / 路径可点。
+// 文档预览引擎：DocView.mount / 分屏文档标签 / 路径可点。
 // ask-md 的 renderMd 与 harness main 的点击委托都要用它
 import './doc/view/index.js';
 import './doc/office-viewer.js';
 
 // ---- Claude 接入界面 ----
-// v3.0：claude-harness.js 拆分为 harness/ 21 文件——state/base 提供共享状态与基础表，
-// main 最后组装 builder，shell 挂顶层外壳。这批文件之间是稠密环（ESM 合法），
+// state/base 提供共享状态与基础表，main 最后组装 builder，shell 挂顶层外壳。
+// 这批文件之间是稠密环（ESM 合法），
 // 正确性靠「模块求值期不取用环上成员」保证：只在函数体 / 事件回调里用。
 import './harness/hgstate.js';
 import './harness/state.js';
@@ -130,12 +125,12 @@ import './core/win-controls.js';
 import './core/backend-log.js';
 
 // ---- 启动 ----
-// 在线升级的前端界面（自 init.js 拆出；updater-ui.js 自身零导出）：早于 init.js 与 settings.js
+// 在线升级的前端界面（updater-ui.js 自身零导出）：早于 init.js 与 settings.js
 // （两处挂载点都用 FC_UPDATE）
 import './sys/updater-ui.js';
 import './init.js';
-// AI 浏览器：AI 用 CDP 操作网页时显示在 AI 会话右侧分屏（MCP 子页迁到 harness
-// 输入卡「技能」旁）。挂在 body 的常驻舞台，不依赖别的模块的初始化
+// AI 浏览器：AI 用 CDP 操作网页时显示在 AI 会话右侧分屏。挂在 body 的常驻
+// 舞台，不依赖别的模块的初始化
 import './harness/ai-browser.js';
 // 下载中心面板：sense.js 把下载帧转给它。放最后：只依赖顶栏按钮与 util 的
 // showBanner / esc，不需要早于别的模块
@@ -143,7 +138,7 @@ import './net/downloads.js';
 
 // 启动标志：整个模块图求值完成才走到这里——任一模块在求值期抛错，后面的模块与
 // 这行都不会执行。index.html 的启动自检自愈脚本据此判断是否带 cache-bust 整页
-// 重载一次（原判据是 window.ICO16 && window.$；模块导出不再上 window 后改用它）
+// 重载一次
 window.__FC_BOOTED__ = true;
 
 // 回归测试的受控入口：页面带 ?regression=1 时（index.html 内联脚本据此置

@@ -22,10 +22,10 @@ addTabDisposed((conn) => {
 /**
  * 整数表达式求值。
  *
- * `radix` 是**当前模式的主进制**（2026-12-07 用户令：「16进制要全16进制！10进制全10进制」）。
- * HEX 模式下裸数字一律按 16 进制读——`88` 就是 0x88，不是十进制 88（原实现只对
- * 「含 a-f 字母」的字面量按 hex，纯数字走十进制，用户实锤：HEX 模式敲 88 得到
- * 0x58）。DEC 模式反过来：数字按十进制，**A–F 直接报错**——不静默当成 hex，
+ * `radix` 是**当前模式的主进制**（用户令：「16进制要全16进制！10进制全10进制」）。
+ * HEX 模式下裸数字一律按 16 进制读——`88` 就是 0x88，不是十进制 88（用户实锤：
+ * 只对含 a-f 字母的字面量按 hex 时，HEX 模式敲 88 得到 0x58）。DEC 模式反过来：
+ * 数字按十进制，**A–F 直接报错**——不静默当成 hex，
  * 那样用户看不出自己敲的是哪个进制。
  *
  * **显式前缀永远优先**（0x / 0b / 0o）：HEX 模式下想写十进制就写 `0x` 之外的形式
@@ -44,12 +44,12 @@ function _bcEvalExpr(src, bits, radix) {
   const _sx = (v) => BigInt.asIntN(bits, v);   // 补码解读（除法/取模/右移用有符号语义）
   function parsePrimary() {
     // 括号必须走顶层 parseOr——括号内含 | ^ & << >> 是常态（placeholder 自家
-    // 示例就是 (0x1F << 2) | 0b101）。旧代码调 parseAdd，重排优先级后
-    // parseAdd 不再经过位运算层，括号内位运算全报"括号不匹配"（对抗审查实锤）
+    // 示例就是 (0x1F << 2) | 0b101），走低层的 parseAdd 会让括号内位运算
+    // 全报"括号不匹配"
     if (peek() === '(') { i++; const v = parseOr(); if (peek() !== ')') throw new Error('括号不匹配'); i++; return v; }
     if (peek() === '~') { i++; return ~parsePrimary() & MASK; }
     if (peek() === '-' && (i + 1 < s.length)) { i++; return (-parsePrimary()) & MASK; }
-    if (peek() === '+' && (i + 1 < s.length)) { i++; return parsePrimary() & MASK; }   // 一元 +（2 + +3 之前崩）
+    if (peek() === '+' && (i + 1 < s.length)) { i++; return parsePrimary() & MASK; }   // 一元 +（2 + +3 要能算）
     // 字面量：显式前缀永远优先；无前缀的按当前模式的主进制读。
     //
     // 交替顺序不能动（`1F` 不许被截成 `1`）：**hex/oct/bin 在前、dec 在后**。
@@ -70,9 +70,9 @@ function _bcEvalExpr(src, bits, radix) {
     return (radix === 16 ? BigInt('0x' + tok) : BigInt(tok)) & MASK;
   }
   // 优先级（低→高）：| → ^ → & → << >> → + - → * / % → 一元/字面量
-  // C 语言同款（Windows 程序员计算器同款）。初版把位运算放得比加减还高
-  // ——1&2+3 算成 (1&2)+3=3，C 语义是 1&(2+3)=1，结果错误级别，用户实锤严查。
-  // 1<<3+1 此后按 C 语义 = 1<<(3+1) = 16。
+  // C 语言同款（Windows 程序员计算器同款）。位运算别放得比加减还高：那会把
+  // 1&2+3 算成 (1&2)+3=3，C 语义是 1&(2+3)=1，结果错误级别（用户实锤严查）。
+  // 1<<3+1 按 C 语义 = 1<<(3+1) = 16。
   function parseMul() {
     let v = parsePrimary();
     while (peek() === '*' || peek() === '/' || peek() === '%') {
@@ -97,8 +97,8 @@ function _bcEvalExpr(src, bits, radix) {
   }
   function parseShift() {
     let v = parseAdd();
-    // << >> 合成一个循环：旧版两个独立 while，>> 在前时（8>>1<<2）后者
-    // 无人消费报"多余字符"（对抗审查实锤）
+    // << >> 合成一个循环：两个独立 while 的话，>> 在前时（8>>1<<2）后者
+    // 无人消费报"多余字符"
     while ((s[i] === '<' && s[i+1] === '<') || (s[i] === '>' && s[i+1] === '>')) {
       const right = s[i] === '>';
       i += 2; const n = parseAdd();
@@ -124,9 +124,9 @@ function _bcEvalExpr(src, bits, radix) {
 // 单数字面量解析：0x/0b/0o 前缀、纯十进制、裸 hex（含字母如 AA——键盘 A–F
 // 键按出来就该能算）→ BigInt（操作数框用）。
 //
-// **主进制参数**（2026-12-07 用户令「16进制要全16进制」）：HEX 模式下操作数框里
-// 敲 `88` 就是 0x88。原实现无条件把纯数字按十进制读，于是 `AND 88` 在 HEX 模式
-// 下算的是十进制 88——和表达式栏同一个毛病。显式前缀仍然优先。
+// **主进制参数**（用户令「16进制要全16进制」）：HEX 模式下操作数框里
+// 敲 `88` 就是 0x88——纯数字不按十进制读（否则 `AND 88` 在 HEX 模式下算的
+// 是十进制 88，和表达式栏同一个毛病）。显式前缀仍然优先。
 function _bcParseNum(t, radix) {
   t = String(t).trim().toLowerCase();
   if (/^0x[0-9a-f]+$/.test(t) || /^0b[01]+$/.test(t) || /^0o[0-7]+$/.test(t))
@@ -145,12 +145,12 @@ function _bcParseNum(t, radix) {
 
 // <bit-calc-hex>
 // ---- HEX 模式下表达式框的文本规则（纯函数，不碰 DOM）----
-// 框在 HEX 模式下是「位宽定宽的寄存器」，也能拼算式（用户令 2026-12-07：敲数字
+// 框在 HEX 模式下是「位宽定宽的寄存器」，也能拼算式（用户令：敲数字
 // 左移并入、写满拒收、运算符后补满宽 0x00000000 占位、「加减乘除取模后面的也要
 // 有 16 进制占位」）。规范形态：每个操作数都是 `0x` + 满宽（bits/4 位）大写十六
 // 进制，运算符、括号、~ 紧贴接线、不留空格。
 //
-// 键盘与点按键盘走**同一套**规则（2026-12-07 审计实锤：分两套时键盘的 `1(` 残留
+// 键盘与点按键盘走**同一套**规则（审计实锤：分两套时键盘的 `1(` 残留
 // 寄存器值、`<` 每按一次补一个占位 `<<` 永远拼不出来；点按的括号被数字键顶走、
 // 点按 `<<` 插到了光标处）。
 
@@ -315,9 +315,9 @@ function _bcEvalExprF(src) {
       return fn[1] === 'sqrt' ? Math.sqrt(v) : fn[1] === 'log' ? Math.log10(v)
            : fn[1] === 'abs' ? Math.abs(v) : Math.log(v);
     }
-    // 1/x 特判已删：旧 startsWith('1/') 对任意位置的 1/ 生效，连按 1/x
-    // 两次拼出 1/1/2 报"无法识别"（对抗审查实锤）。1/x 键改插 '1/('，
-    // 普通除法链天然处理 1/(...) 与 1/2，零特判
+    // 1/x 键插 '1/(' 而不是做 startsWith('1/') 特判：那个特判对任意位置的
+    // 1/ 生效，连按 1/x 两次会拼出 1/1/2 报"无法识别"。普通除法链天然
+    // 处理 1/(...) 与 1/2，零特判
     const m = /^(0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|[0-9]*\.?[0-9]+(?:[eE][+-]?[0-9]+)?)/.exec(rest);
     if (!m) throw new Error('无法识别: ' + (rest.slice(0, 8) || '(结尾)'));
     i += m[0].length;
@@ -498,12 +498,12 @@ function buildBitCalcTab() {
   exprInp.placeholder = exprPh[kpMode];
 
   /**
-   * 把当前值回填进表达式框（2026-12-07 用户令：上面的位计算器改了值，下面立刻跟着改）。
+   * 把当前值回填进表达式框（用户令：上面的位计算器改了值，下面立刻跟着改）。
    *
-   * 为什么要它：表达式框与位格/四个进制框原来是**单向**的——表达式算出的值进位格，
-   * 但在下面点位格翻转、改 HEX 框、按 Swap/Clear，表达式框都纹丝不动（用户实锤：
-   * 「我最开始输入 0x23，然后将该位置高，下面没变化」）。现在改成双向：位格是唯一
-   * 的真值源，任何人改了它就回写到这里。
+   * 为什么要它：表达式框与位格/四个进制框必须**双向**——只单向（表达式算出的值
+   * 进位格）的话，在下面点位格翻转、改 HEX 框、按 Swap/Clear，表达式框都纹丝
+   * 不动（用户实锤：「我最开始输入 0x23，然后将该位置高，下面没变化」）。位格是
+   * 唯一的真值源，任何人改了它就回写到这里。
    *
    * **十六进制值带 `0x` 前缀**（同一条用户令）：「如果是 16 进制，前面增加 0x」——
    * 不带前缀的 `23` 在 HEX 模式下虽然也按 16 进制读，但看上去像十进制，容易误读；
@@ -515,8 +515,8 @@ function buildBitCalcTab() {
    * HEX 框 012B5689，「0 没变少」）。
    *
    * **DEC 科学模式一律不回写**：那个框放的是算式（3.5*1.2+sqrt(2)），不是整数。
-   * 失焦、点位格都会走到 render→这里，原先的「用十进制整数顶上」会把用户刚拼的
-   * 算式直接擦成 `4`（审计 2026-12-07）——框的内容归用户，位格联动只管 HEX 的 0x 形态。
+   * 失焦、点位格都会走到 render→这里，拿十进制整数顶上去会把用户刚拼的
+   * 算式直接擦成 `4`——框的内容归用户，位格联动只管 HEX 的 0x 形态。
    */
   const syncExprFromValue = (force) => {
     if (kpMode === 'dec') return;
@@ -545,7 +545,7 @@ function buildBitCalcTab() {
   // 正在输入的框：document.activeElement 即正在敲的那个，render 时跳过
   // （输入中 inp.value 被覆盖会破坏光标位置）
   // 位格每行容量：4 组（32 位）→ 2 组（16/16）→ 1 组（8/8/8/8），按容器实际
-  // 可用宽度自适应（用户令 2026-12-07）。宽度变了（窗口缩放 / 侧栏开合 / 分屏）
+  // 可用宽度自适应（用户令）。宽度变了（窗口缩放 / 侧栏开合 / 分屏）
   // 重新分行。位格是 flex 可缩的，所以不能用「当前渲染宽度」反推——用 CSS 里
   // 位格的 max-width(34px) + 组内间隙 + 组 padding + 行 gap 算出「满宽一组」的
   // 宽度，再算能放几组。窗口很窄时位格会被压缩到 min-width，仍不会溢出。
@@ -571,7 +571,7 @@ function buildBitCalcTab() {
 
   function render() {
     // 位格：MSB 在左（仿 Marvell 位号），按字节 8 组分色。64 位分两排显示
-    // （高 32 / 低 32），窄了就再减半成 16/16、8/8/8/8（用户令 2026-12-07）。
+    // （高 32 / 低 32），窄了就再减半成 16/16、8/8/8/8（用户令）。
     const gpr = groupsPerRow();
     const totalGroups = Math.ceil(conn.bits / 8);
     let html = '';
@@ -615,7 +615,7 @@ function buildBitCalcTab() {
   });
 
   // 宽度变化（窗口缩放 / 侧栏开合 / 分屏）→ 重新分行：64 位 4 组 → 2 组 → 1 组
-  // 自适应（用户令 2026-12-07）。只在组数真的变了时才重排，避免抖动。
+  // 自适应（用户令）。只在组数真的变了时才重排，避免抖动。
   let _lastGpr = 0;
   if (typeof ResizeObserver !== 'undefined') {
     // observer 挂在 conn 上：关 tab 时由本文件顶层的 addTabDisposed 钩子断开
@@ -633,15 +633,15 @@ function buildBitCalcTab() {
       const radix = +inp.dataset.bcV;
       const t = inp.value.trim().toLowerCase();
       if (!t) { conn.value = 0n; render(); return; }   // 清空=归零且必须 render——
-      // 之前只置 0n 就 return，位格/DEC/OCT/BIN 全停在旧值造成不同步，用户实锤
+      // 只置 0n 不 render 的话位格/DEC/OCT/BIN 全停在旧值造成不同步（用户实锤）
       try {
         let v;
         if (/^0x[0-9a-f]+$/.test(t)) v = BigInt(t);
         else if (/^0b[01]+$/.test(t)) v = BigInt(t);
         else if (/^0o[0-7]+$/.test(t)) v = BigInt(t);
         // 无前缀：按框标注进制解析。HEX 框收 [0-9a-f]（'3d' 是合法 hex 值，
-        // 不是"非法输入"——之前 /^0-9+$/ 把 '3d' 当非法 return 保持旧值，
-        // 框里却留着用户敲的字符造成"HEX 空框/不同步"的观感，用户实锤）。
+        // 不是"非法输入"——只收数字的话 '3d' 被当非法 return 保持旧值，
+        // 框里却留着用户敲的字符，造成"HEX 空框/不同步"的观感，用户实锤）。
         // 按进制构造 BigInt（绝不能用 parseInt——浮点解析，64 位满宽输入
         // 超 2^53 丢精度，计算正确性红线）
         else if (radix === 16 && /^[0-9a-f]+$/.test(t)) v = _bcParseRadix(t, 16);
@@ -678,15 +678,15 @@ function buildBitCalcTab() {
         if (op === 'and' || op === 'or' || op === 'xor') {
           if (!op2raw) { exprRes.textContent = '需要操作数（左侧输入框）'; exprRes.classList.add('err'); return; }
           const o = _bcParseNum(op2raw, kpMode === 'hex' ? 16 : 10);   // 主进制跟着键盘模式
-          // 结果必 & MASK：OR/XOR 遇负操作数曾出负 BigInt，HEX 框显示 -0000001 乱码
+          // 结果必 & MASK：OR/XOR 遇负操作数会出负 BigInt，HEX 框显示 -0000001 乱码
           if (op === 'and') conn.value = (conn.value & o) & MASK();
           else if (op === 'or') conn.value = (conn.value | o) & MASK();
           else conn.value = (conn.value ^ o) & MASK();
         } else if (op === 'not') {
           conn.value = ~conn.value & MASK();
         } else if (op === 'shl' || op === 'shr') {
-          // 移位一律用「位数」框——操作数框只归 AND/OR/XOR，
-          // 之前"操作数有值就优先"导致 << 一次跳 N 位不好预期。
+          // 移位一律用「位数」框——操作数框只归 AND/OR/XOR
+          //（"操作数有值就优先"会让 << 一次跳 N 位不好预期）。
           // 位数非法（空/非数字/负数/超大）给中文提示，不抛英文异常
           const raw = wrap.querySelector('[data-bc-shiftn]').value.trim();
           if (!/^[0-9]+$/.test(raw)) throw new Error('位数无效: ' + (raw || '(空)'));
@@ -730,8 +730,8 @@ function buildBitCalcTab() {
         if (!isFinite(v)) throw new Error('结果非有限数');
         // 用户需求：DEC 科学模式按 = 也要联动上面的位数计算器（hex 模式一直可以）。
         // 小数域→整数域寄存器用向零截断（程序员语义），完整值在结果行保留不丢。
-        // 负数、超宽经 _bcToReg 落成位宽补码——原先直接存负 BigInt，进制框显示成
-        // `000000-7`、位格也与别的路径不一致（审计实锤）
+        // 负数、超宽必须经 _bcToReg 落成位宽补码——直接存负 BigInt 的话进制框
+        // 显示成 `000000-7`、位格也与别的路径不一致
         conn.value = _bcToReg(v, conn.bits);
         render();
         // 智能精度：整数结果不带小数尾巴；小数最多 12 位去尾零（位格为截断整数）
@@ -755,7 +755,7 @@ function buildBitCalcTab() {
   /**
    * 边打边算：表达式框里能算出来就立刻联动上面的位格与四个进制框，不用按 `=`。
    *
-   * 用户实锤（2026-12-07）：「不同步，现在只有按=才同步……使用不方便」。加实时求值
+   * 用户实锤：「不同步，现在只有按=才同步……使用不方便」。加实时求值
    * 时必须**保持安静**：表达式写到一半（`88+`、`(1F`）一定抛错，那种情况不动旧值、
    * 不弹红字——否则每敲一个运算符就闪一次错误，比不同步更烦。按 `=` 仍然是那次
    * 「正式提交」：写历史、把结果行填上、错误红字照常显示。
@@ -763,7 +763,7 @@ function buildBitCalcTab() {
    * 求值引擎与 `=` 完全同一条（`_bcEvalExpr` / `_bcEvalExprF`，主进制跟着模式走），
    * 不另写一套——两套实现迟早分叉。
    */
-  // HEX 模式寄存器语义（2026-12-07 用户令）：
+  // HEX 模式寄存器语义（用户令）：
   // 「如果是16进制，32位。无论我怎么输入，都要是 0x00000000 这样。输入 123 显示
   //  0x00000123，再输入 456 就是 0x00123456。如果溢出，比如输入 789，这个 9 就不
   //  能输入了！变成 0x12345678。除非改成64位。全程同步！」
@@ -777,7 +777,7 @@ function buildBitCalcTab() {
   /**
    * 敲一位十六进制数字 = 左移并入（寄存器语义）。返回 true = 这个按键已处理（写满
    * 拒收时框和值都不动）。规则在 _bcHexPush：物理键盘取光标所在段，点按键盘取最后
-   * 一段（点按钮时焦点跳走，光标不可信——用户实锤 2026-12-07：点 5 得到
+   * 一段（点按钮时焦点跳走，光标不可信——用户实锤：点 5 得到
    * 0x00012345 而不是 0x00001234+0x00000005）。
    */
   const pushHexDigit = (ch, useLast) => {
@@ -795,7 +795,7 @@ function buildBitCalcTab() {
    * 把表达式框当寄存器喂入（粘贴 / 输入法 / 退格等非单字符路径）：框里是**一个**
    * 字面量时按内容取值，补零到满宽回写；超出位宽 → 拒收，框退回旧值的补零显示。
    * 字面量带 0x/0b/0o 前缀按前缀读，不带前缀按十六进制（HEX 模式的主进制）——
-   * 原先只剥 0x 前缀，粘贴进来的 `0b101` 被当成裸十六进制 B101（审计实锤）。
+   * 只剥 0x 前缀的话，粘贴进来的 `0b101` 会被当成裸十六进制 B101。
    * 框里是算式（含运算符 / 括号）时返回 false，交给 liveEval 走算式求值。
    */
   const feedHexDigit = () => {
@@ -929,7 +929,7 @@ function buildBitCalcTab() {
   // 失焦（用户要「格式要对」）：
   //  · 框里是**合法算式**（能求值，如 `0x00001234+0x00004567`）→ 原样保留，只把
   //    写法补齐成满宽 0x。不能抹掉！点按键盘的按钮会让输入框先失焦再执行，抹掉就
-  //    等于「点按钮吃掉前面的操作数」（用户实锤 2026-12-07：点 5 得到 0x00012345）。
+  //    等于「点按钮吃掉前面的操作数」（用户实锤：点 5 得到 0x00012345）。
   //  · 框里是脏串（x、空格、半截算式）→ 按当前值重写成规范 0x 形态。
   exprInp.addEventListener('blur', () => {
     if (kpMode !== 'hex') { liveEval(); return; }
@@ -950,7 +950,7 @@ function buildBitCalcTab() {
   });
 
   // ---- 点按键盘：按钮插入表达式框光标处（与手动输入共用同一条求值链，零重复逻辑）。
-  // 排布规则（对照官方计算器实拍修复 v3 的阶梯错位/空槽/缺 0）：
+  // 排布规则（对照官方计算器实拍——防阶梯错位/空槽/缺 0）：
   //   6 列网格，数字 7-8-9/4-5-6/1-2-3 与 0/. 严格同列对齐（列 3-5，官方九宫格）；
   //   四则 ÷ × − + 独占右列（列 6）；位运算/函数独占左列（列 1）；
   //   顶行 CE/⌫/括号/%/±；A–F 独占一行（HEX），DEC 同一行换函数。
@@ -988,11 +988,11 @@ function buildBitCalcTab() {
   const keypad = wrap.querySelector('[data-bc-keypad]');
   const kpRender = () => {
     keypad.innerHTML = KEYPADS[kpMode].flatMap((row, r) => row.map((k, c) => {
-      // 空槽不渲染（跨格键覆盖的格曾渲染 hidden div 与其重叠——v4 实测重叠无害
-      // 但显式跳过更干净，且 dim 占位只为保网格感，跳过后布局依旧对齐）
+      // 空槽不渲染（跨格键覆盖的格若渲染 hidden div 会重叠——重叠无害但显式
+      // 跳过更干净，且 dim 占位只为保网格感，跳过后布局依旧对齐）
       if (!k) return '';
       // 键帽显示去尾巴：多字符函数键 sqrt( → sqrt（单独的 ( ) 不剥——
-      // v4 bug：endsWith('(') 把裸 ( 键也剥成空串，键帽空白被用户红框实锤）
+      // endsWith('(') 会把裸 ( 键也剥成空串，键帽空白被用户红框实锤）
       const disp = (k.length > 1 && k.endsWith('(')) ? k.slice(0, -1) : k;
       const [cs, rs] = KP_SPAN[kpMode][k] || [1, 1];
       const pos = (cs > 1 ? `grid-column:${c+1} / span ${cs};` : `grid-column:${c+1};`)
@@ -1007,7 +1007,7 @@ function buildBitCalcTab() {
       const prev = kpMode;
       const next = btn.dataset.bcKmode;
       if (prev === next) return;
-      // 模式切换时框内文本换进制表示（用户令 2026-12-07：「从16进制切10进制，
+      // 模式切换时框内文本换进制表示（用户令：「从16进制切10进制，
       // 留在输入框中的数字要自动转换进制，比如 0x00000579 -> 1401」）。
       // 先在旧模式里把框里的内容求成值（DEC 走浮点求值器），再按新模式写回；
       // 求不出来（拼到一半的算式）就不动框，免得吞掉用户输入。
@@ -1032,7 +1032,7 @@ function buildBitCalcTab() {
         exprInp.setSelectionRange(end, end);
       }
       render();
-      kpRender();   // 键盘内容跟模式换（v3 的错配：DEC 高亮还摆着 A–F——实锤）
+      kpRender();   // 键盘内容跟模式换（不换会出现 DEC 高亮还摆着 A–F 的错配——实锤）
     };
   });
   keypad.addEventListener('click', e => {
@@ -1050,8 +1050,8 @@ function buildBitCalcTab() {
     if (k === '⌫') {
       if (kpMode === 'hex') {
         // 点按钮时光标不可信：一律从末尾删（_bcHexBack），删空即归零——两条都在
-        // hexAfterInput 里收口。原先按光标删、又只排队重算，删空后框空着而 HEX
-        // 框还是旧值（审计实锤）
+        // hexAfterInput 里收口（按光标删又只排队重算的话，删空后框空着而 HEX
+        // 框还是旧值）
         const next = _bcHexBack(exprInp.value, conn.bits);
         exprInp.value = next;
         exprInp.setSelectionRange(next.length, next.length);
@@ -1060,7 +1060,7 @@ function buildBitCalcTab() {
       }
       const p = exprInp.selectionStart ?? exprInp.value.length;
       // 光标前若是多字符 token（<< >> sqrt( 等）整个删掉，符合按键直觉
-      // （abs( 曾漏——abs 键删一次只掉一个 (，对抗审查实锤）
+      // （名单漏 abs( 的话，abs 键删一次只掉一个 (）
       const before = exprInp.value.slice(0, p);
       const multi = ['sqrt(', 'log(', 'ln(', 'abs(', '<<', '>>'].find(t => before.endsWith(t));
       if (multi) exprInp.setRangeText('', p - multi.length, p, 'end');
@@ -1071,8 +1071,8 @@ function buildBitCalcTab() {
     if (k === '=') { doEval(); return; }
     if (k === '±') {
       if (kpMode === 'hex') {
-        // 翻转末尾操作数的符号（取补码，_bcHexFlip）。原先按光标找数字、在它前面
-        // 插 -：点按钮后光标不在末尾，连按两次得到 `--0x00000012`（审计实锤）
+        // 翻转末尾操作数的符号（取补码，_bcHexFlip）——别按光标找数字、在它前面
+        // 插 -：点按钮后光标不在末尾，连按两次会得到 `--0x00000012`
         const next = _bcHexFlip(exprInp.value, conn.bits);
         if (next === null) return;
         exprInp.value = next;
@@ -1153,7 +1153,7 @@ function buildBitCalcTab() {
     if (isNaN(d)) return;
     const sec = Math.floor(d.getTime() / 1000);
     // 1970 前负秒显示 32 位补码 hex（负数 BigInt toString 带 - 号，0x-80000000
-    // 是坏值——对抗审查实锤；程序员时间戳惯例按 32 位补码看）
+    // 是坏值；程序员时间戳惯例按 32 位补码看）
     const hex = sec < 0 ? '0x' + BigInt.asUintN(32, BigInt(sec)).toString(16).toUpperCase()
                         : '0x' + sec.toString(16).toUpperCase();
     tsRev.innerHTML = _tsRow('秒', String(sec)) + _tsRow('毫秒', String(d.getTime())) + _tsRow('HEX', hex);
@@ -1221,7 +1221,7 @@ function buildBitCalcTab() {
     exprInp.value = histItems[+it.dataset.bcHi].expr;
     exprInp.focus();
     // 回填后立刻按当前模式重算一遍，位格 / 进制框跟上（HEX 模式先把写法规范成
-    // 满宽 0x）：原先只回填文本，位格停在回填前的值（审计实锤）
+    // 满宽 0x）——只回填文本的话位格停在回填前的值
     if (kpMode === 'hex') {
       const norm = _bcHexNorm(exprInp.value, conn.bits);
       if (norm !== exprInp.value) exprInp.value = norm;
@@ -1234,8 +1234,8 @@ function buildBitCalcTab() {
     histItems = []; histRender(); histSave();
   };
   // 启动拉取历史（config 持久化——Flask 端口随机，localStorage 按 origin 隔离读不回）。
-  // 响应到达时合并而非整体替换：打开 tab 后、GET 返回前先算的条目曾被旧
-  // 数据覆盖，下一次 histSave 再把覆盖后的列表写回——条目永久丢（对抗审查实锤）
+  // 响应到达时合并而非整体替换：整体替换会把「打开 tab 后、GET 返回前先算的
+  // 条目」盖掉，下一次 histSave 再把覆盖后的列表写回——条目永久丢
   (async () => {
     try {
       const j = await (await fetch('/api/theme')).json();
@@ -1302,8 +1302,4 @@ function buildBitCalcTab() {
   return conn;
 }
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { buildBitCalcTab };

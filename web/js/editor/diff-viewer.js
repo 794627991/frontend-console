@@ -7,8 +7,8 @@
 // 入口：顶栏「🔀 对比」→ 左右两栏选择弹窗（点击/拖拽放文件）；
 //       MCP 工具 compare_files（后端 /api/ai/compare_files → SSE open_diff）。
 // 差异导航：IStandaloneDiffEditor.goToDiff('next'/'previous')——d.ts 公开 API
-// （DiffEditorWidget 原型方法，非 accessibleDiffViewer action——那个是
-// 无障碍朗读视图，不跳转视觉光标，之前误用导致按钮无效）。
+// （DiffEditorWidget 原型方法；别用 accessibleDiffViewer action——那是
+// 无障碍朗读视图，不跳转视觉光标，按钮会无效）。
 // ============================================================
 
 // ---- 读取单份文件文本（复用编辑器后端 /api/ed/open，任意绝对路径）----
@@ -24,7 +24,7 @@ import { _recentAdd, refreshSidebar } from '../term/sidebar.js';
 import { onUiAction } from '../core/sense.js';
 import { hideCtxMenu } from '../core/ctx-menu.js';
 const _binCheckCache = new Map();
-// a237 P3：缓存封顶 512（路径→bool）——无上限时长跑每对比一个新文件永久 +1 条
+// 缓存封顶 512（路径→bool）——无上限时长跑每对比一个新文件永久 +1 条
 function _binCheckRemember(p, v) {
   if (_binCheckCache.size >= 512) _binCheckCache.delete(_binCheckCache.keys().next().value);
   _binCheckCache.set(p, v);
@@ -37,11 +37,11 @@ async function _diffIsBinary(aPath, bPath) {
       const r = await fetch('/api/read_text?q=' + encodeURIComponent(p));
       const j = await r.json();
       if (!j.ok) bin = true;          // 读失败（超限等）→ 交 hex diff 试
-      else if (j.bin) bin = true;     // a261：服务端 NUL 探测权威标志
+      else if (j.bin) bin = true;     // 服务端 NUL 探测权威标志
       // 旧后端兼容兜底：无 bin 标志时文本含 NUL 判二进制（新后端探测更准）
       else if (typeof j.text === 'string' && j.text.indexOf('\x00') >= 0) bin = true;
-      // 旧"替换符>5%"启发式已删——GBK 等非 UTF-8 文本被误判二进制（用户实锤
-      // run.bat GBK 中文）；编码探测移到服务端（utf-8→gb18030→replace）
+      // 别在客户端做"替换符>5%"启发式——GBK 等非 UTF-8 文本会被误判二进制
+      // （用户实锤 run.bat GBK 中文）；编码探测在服务端（utf-8→gb18030→replace）
     } catch (_) { bin = true; }
     _binCheckRemember(p, bin);
     return bin;
@@ -49,7 +49,7 @@ async function _diffIsBinary(aPath, bPath) {
   return (await check(aPath)) || (await check(bPath));
 }
 
-// a261（用户需求：文本/二进制对比可选）：检测为二进制时弹方式选择器。
+// （用户需求：文本/二进制对比可选）检测为二进制时弹方式选择器。
 // 返回 'text' | 'hex' | 'cancel'
 function _diffModeChoose(aPath, bPath) {
   return new Promise(resolve => {
@@ -103,10 +103,10 @@ async function _diffReadFile(path) {
   let r = await fetch(url);
   let j = await r.json();
   if (!j.ok) return { err: j.err || '读取失败' };
-  // a261R（用户实锤：对比中文乱码、单独打开正常）：旧后端 read_text 按 UTF-8
+  // （用户实锤：对比中文乱码、单独打开正常）read_text 按 UTF-8
   // replace 强解 GBK 文件→乱码。检测到替换符即换「单独打开」的同源端点
-  // ed/open?force=1（a238 编码探测链：utf-8 严格→GB 系无 FFFD 才采纳），
-  // 旧后端立即可用；新后端 read_text 自带探测则此分支不触发
+  // ed/open?force=1（编码探测链：utf-8 严格→GB 系无 FFFD 才采纳）；
+  // read_text 自带探测时此分支不触发
   const bad = (j.text.match(/\uFFFD/g) || []).length;
   if (bad > 0 && !path.startsWith('files/')) {
     try {
@@ -132,8 +132,8 @@ function _diffUpdateInfo(conn) {
 
 // ---- diff 计算完成 → 统计差异处数/行数，首次自动滚到第一处差异 ----
 // 行数口径：行号区间长度（end-start+1；start=0 表示纯增/删，区间长 0）。
-// 之前用 originalContentDidChange 等"字段"判增删——ILineChange 根本没这字段
-// （臆造 undefined 恒 false），统计恒 +0 -0。
+// 别按 originalContentDidChange 之类的"字段"判增删——ILineChange 没有这
+// 字段（undefined 恒 false），统计会恒 +0 -0。
 function _diffCountLines(conn, first) {
   try {
     const changes = conn.diffEd.getLineChanges() || [];
@@ -157,11 +157,10 @@ function _diffCountLines(conn, first) {
 // ---- 构建对比 tab：aPath/bPath 绝对路径 ----
 // 复用打开：同 A/B 组合已开 → 直接切过去
 async function buildDiffViewerTab(aPath, bPath, _forceText) {
-  // 二进制分流（a261：检测到二进制时用户可选——文本强制/二进制/取消）
-  // 全盘模块化阶段 3（M3）：二进制对比的入口经 tab 注册表的类型扩展点取用
-  //（hex-diff.js 挂在 bindiff 类型上）——原来直接调 buildHexDiffTab，而
-  // hex-diff 的「切回文本对比」又要调本函数，两个查看器互相依赖。
-  // 未登记就跳过分流，与原来的 typeof 守卫同义
+  // 二进制分流（检测到二进制时用户可选——文本强制/二进制/取消）。
+  // 二进制对比的入口经 tab 注册表的类型扩展点取用（hex-diff.js 挂在
+  // bindiff 类型上）——两个查看器互为对方的切换目标，不直接互相 import。
+  // 未登记就跳过分流（与 typeof 守卫同义）
   const _hx = tabKindApi('bindiff', 'viewer');
   if (!_forceText && _hx && await _diffIsBinary(aPath, bPath)) {
     const pick = await _diffModeChoose(aPath, bPath);
@@ -243,8 +242,7 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     monaco = await monacoInit();
   } catch (e) {
     notifyTaskDone(nid, {ok:false, title:'对比失败', detail:'Monaco 加载失败：' + e, ms:6000});
-    // 全盘模块化阶段 3（M3）：回收刚建的空 tab 走 tab 注册表（diff 类型的关闭
-    // 链由 editor.js 登记）——原来直接调 editor.js 的 _edCloseNow
+    // 回收刚建的空 tab 走 tab 注册表（diff 类型的关闭链由 editor.js 登记）
     tabDispose(portId, conn);
     return;
   }
@@ -284,10 +282,10 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
     btn.onclick = () => {
       const act = btn.dataset.diffAction;
       if (act === 'tohex') {
-        // a261：切换二进制对比——同两文件重开 hex 对比（本 tab 关闭防重复）
+        // 切换二进制对比——同两文件重开 hex 对比（本 tab 关闭防重复）
         const a = conn.aPath, b = conn.bPath;
         tabClose(portId);
-        const _hx = tabKindApi('bindiff', 'viewer');   // 全盘模块化阶段 3（M3）：经类型扩展点
+        const _hx = tabKindApi('bindiff', 'viewer');   // 经类型扩展点
         if (_hx) _hx.build(a, b);
       }
       else if (act === 'swap') {
@@ -306,10 +304,9 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
         btn.classList.toggle('active', conn._inline);
       }
       else if (act === 'wrap') {
-        // 折行（全通道）：顶层 wordWrap+diffWordWrap（最初版做法，并排视图走
-        // wordWrapOverride1=diffWordWrap 通道）+ 两侧内嵌编辑器直接 updateOptions
-        // （内联视图时 vendor 强制 override=off，顶层选项够不着，只能直改内嵌）。
-        // 两路都设，任何视图模式下都生效。
+        // 折行（全通道）：顶层 wordWrap+diffWordWrap + 两侧内嵌编辑器直接
+        // updateOptions（内联视图时 vendor 强制 override=off，顶层选项够不着，
+        // 只能直改内嵌）。两路都设，任何视图模式下都生效。
         conn._wrap = !conn._wrap;
         const w = conn._wrap ? 'on' : 'off';
         conn.diffEd.updateOptions({ wordWrap: w, diffWordWrap: w });
@@ -341,7 +338,7 @@ async function buildDiffViewerTab(aPath, bPath, _forceText) {
   });
 
   // 键盘兜底：F7/Shift+F7 跳差异（焦点在工具栏时 Monaco 自带 keybinding 不触发）
-  // a237 P2：存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死 conn + 脱离 wrap）
+  // 存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死 conn + 脱离 wrap）
   conn._dvKey = e => {
     if (activePortId !== portId) return;
     if (e.key === 'F7') {
@@ -443,17 +440,15 @@ function _diffPickModal() {
   };
   // 拖拽填栏：pywebview 原生 drop 是 WebView2 下唯一能拿绝对路径的通道，
   // drop_handler 回调走 openDroppedFile——弹窗开着时转到这里填 A/B 栏。
-  // 之前在 DOM drop 里 stopPropagation + 拿 files[i].path：WebView2 拿不到
-  // path → 遮罩（body drop 隐藏）收不到事件永不消失（用户报的 bug）。
+  // 别走 DOM drop 的 files[i].path：WebView2 拿不到
+  // path，遮罩（body drop 隐藏）收不到事件永不消失（用户报的 bug）。
   // 落点规则：拖动时 hover 到哪栏就填哪栏（dragover 持续刷新 _hoverSide，
   // 用户拖到 A 栏松手 → 填 A，所见即所得）；没 hover 栏位（松在弹窗空白处）
   // → 空栏优先 A，其次 B。目标栏已有文件 = 覆盖（换文件是常见意图）。
   let _hoverSide = null;
-  // 全盘模块化阶段 3（M3）：原来挂 window._diffPickDrop，由 editor.js 的拖放
-  // 分发直接调（编辑器因此依赖对比查看器）；现在挂到本类型的扩展点，编辑器
-  // 查表取用。注意这里在 _diffPickModal() 内——弹窗建出来才登记，与原来的
-  // 赋值时机相同（调用方只在弹窗 show 时用它）；构建入口 build 的登记在
-  // 模块顶层（见文件末尾）
+  // 拖放落点挂到本类型的扩展点，编辑器查表取用（编辑器不依赖对比查看器）。
+  // 注意这里在 _diffPickModal() 内——弹窗建出来才登记（调用方只在弹窗
+  // show 时用它）；构建入口 build 的登记在模块顶层（见文件末尾）
   extendTabKind('diff', 'viewer', {
     pickDrop(path) {
       const side = _hoverSide || (st.a ? 'b' : 'a');
@@ -522,7 +517,7 @@ function _diffCtxNameOf(p) {
   return (p.startsWith('files/') ? p.slice(6) : p.split(/[\\/]/).pop());
 }
 
-// ---- a260：树右键对比入口（与 tab 右键共享 _diffCtxA 状态，两侧互通——
+// ---- 树右键对比入口（与 tab 右键共享 _diffCtxA 状态，两侧互通——
 // 树上选 A、tab 上比，或反过来，都行）----
 function diffPickSetA(path) {
   _diffCtxA = path;
@@ -571,7 +566,7 @@ function _showDiffCtxMenu(x, y, pid) {
 
 // 委托绑定：#tabs 上右键文件类 tab → 快捷对比菜单（终端 tab 右键不动——
 // 终端是 Ctrl+右键菜单，普通右键留给 xterm 自身行为）
-// a286：对比项已并入 util.js 的 tab 右键统一菜单（那边先注册先执行并打
+// 对比项已并入 util.js 的 tab 右键统一菜单（那边先注册先执行并打
 // _tabMenuHandled 标记）——这里让位，防止两边都渲染 #ctxMenu 互相覆盖
 document.getElementById('tabs').addEventListener('contextmenu', e => {
   if (e._tabMenuHandled) return;
@@ -593,14 +588,8 @@ document.getElementById('portList').addEventListener('contextmenu', e => {
   _showDiffCtxMenu(e.clientX, e.clientY, pid);
 });
 
-// 模块化一期：转 ES module——当时把跨文件/Python 裸引用消费名挂 window（全盘模块化
-// 阶段 3 已撤销：消费名一律改为 ES module 导出，见文件尾）。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3（M1）：tab 右键菜单的对比项。原是 util.js 的 _tabCtxMenu 里
-// 用 typeof 逐个摸本文件的 _diffCtxPathOf / diffPickA / diffPickSetA /
-// diffPickCompare（底层枢纽反向依赖业务）；改为在这里登记贡献项，由注册表
-// 统一收集。
+// tab 右键菜单的对比项：在这里登记贡献项，由注册表统一收集
+// （util.js 的统一菜单不反向依赖本文件）
 addTabMenuItems(function (pid) {
   const diffPath = _diffCtxPathOf(pid);
   if (!diffPath) return [];
@@ -617,16 +606,14 @@ addTabMenuItems(function (pid) {
   ];
 });
 
-// 全盘模块化阶段 3（M2）：后端指令「开对比」的处理者登记到指令总线
-// （core/sense.js）。原来是总线里的 if 链直接调 buildDiffViewerTab。
+// 后端指令「开对比」的处理者登记到指令总线（core/sense.js）
 onUiAction('open_diff', (it) => buildDiffViewerTab(it.a, it.b));
 
-// 全盘模块化阶段 3（M3）：构建入口挂到本类型的扩展点——原来是 editor.js 的
-// openFileSmart /「最近」重开直接调 buildDiffViewerTab，编辑器因此依赖对比
-// 查看器。必须在模块顶层登记（不能放进 _diffPickModal 之类延迟执行的函数）
+// 构建入口挂到本类型的扩展点（editor.js 经查表取用，不直接依赖本文件）。
+// 必须在模块顶层登记（不能放进 _diffPickModal 之类延迟执行的函数）
 extendTabKind('diff', 'viewer', {
   build(a, b, forceText) { return buildDiffViewerTab(a, b, forceText); },
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { _diffCtxNameOf, _diffCtxPathOf, buildDiffViewerTab, diffPickA, diffPickCompare, diffPickSetA, openDiffPicker };

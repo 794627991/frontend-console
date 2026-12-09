@@ -1,5 +1,5 @@
-﻿; 前端控制台 NSIS 定制（2026-11-23 用户令：安装包升级/卸载必须保住用户数据；
-; 安装器要有过程显示。经三轮对抗审计修订）
+﻿; 前端控制台 NSIS 定制（用户令：安装包升级/卸载必须保住用户数据；
+; 安装器要有过程显示）
 ;
 ; 过程显示：官方模板 ShowInstDetails nevershow（common.nsh）且其解析在
 ; 自定义 include 之后——属性后写覆盖先写（makensis 双 OutFile 实验实证）。
@@ -9,17 +9,16 @@
 ;   ② 卸载侧在 customRemoveFiles 开头同款强开
 ;
 ; 数据保障（Setup 形态真实数据目录 = $INSTDIR\resources\backend\data——
-; 后端 frozen 的 _app_dir()=exe 旁=resources\backend，对抗审计实锤）：
+; 后端 frozen 的 _app_dir()=exe 旁=resources\backend，实测实锤）：
 ;   customRemoveFiles 接管内置「删光 $INSTDIR」：顶层全清但跳过 resources；
 ;   resources\backend 下只保 data\ 与 offline_runtime\——升级链路与卸载一律
 ;   幸存用户数据与已下载的离线资源包。
 ;   offline_runtime\ 是 res_install.runtime_root()（app_dir()/offline_runtime）
 ;   ——Pandoc / Poppler / LibreOffice / Electron 运行时 / bili 等资源包都解在
-;   这里，是用户花时间下载的资产，与程序版本无关（2026-12-02 用户问「升级后
-;   这些资源包是什么状态」——当时被当程序文件连带删掉，用户毫不知情）。
+;   这里，是用户花时间下载的资产，与程序版本无关。
 ;   只有「卸载不保留数据」才连它一起清。
 ;   customUnWelcomePage 取代卸载欢迎页：两个勾选项（默认都不勾=全保留）——
-;                      「□ 删除用户数据」「□ 删除离线资源包」。用户令 2026-12-02：
+;                      「□ 删除用户数据」「□ 删除离线资源包」。用户令：
 ;                      卸载不许用弹窗问，改成勾选项（勾选=删除）。
 ;                      静默（/S）/升级（--updated）不出现该页，等价于两项都保留。
 ; customUnInstall   只兜底：某条路径没经过勾选页时（旧卸载器 / 非向导形态）
@@ -43,8 +42,8 @@ Var fcPageCheckData    ; 勾选框句柄（卸载勾选页）——注意：注�
 Var fcPageCheckOffline
 Var fcPageDialog
 ; 卸载器把「正在删什么」写进这份日志；新安装器升级时读回来打进详情窗口。
-; 跨进程回放是 ZCode 的做法（2026-12-03 用户要求照做）：旧卸载器是另一个
-; 进程，它的 DetailPrint 到不了新安装器的窗口，只能落文件再读回。
+; 旧卸载器是另一个进程，它的 DetailPrint 到不了新安装器的窗口，
+; 只能落文件再读回。
 Var fcUnconsoleLogUnavailable
 !else
 ; 反过来：这两个只在安装器趟用——卸载器趟的日志**写方**在下面（带 un. 前缀），
@@ -53,7 +52,7 @@ Var fcT0               ; 安装开始的 GetTickCount（毫秒），各阶段据
 Var fcUnconsoleLogShown ; 旧卸载器明细是否已回放过（两处调用点只打一次）
 !endif
 
-; ---- 旧卸载器日志规约（两趟共用；2026-12-03 参照 ZCode）----
+; ---- 旧卸载器日志规约（两趟共用）----
 ; 升级链路里旧卸载器是**另一个进程**（installUtil.nsh 的 uninstallOldVersion 用
 ; ExecWait 起它）。它的 DetailPrint 到不了新安装器的详情窗口，所以它把进度落进
 ; 这个文件，新安装器清理阶段结束后逐行读回来重打。路径放 $TEMP（两进程共享），
@@ -62,10 +61,9 @@ Var fcUnconsoleLogShown ; 旧卸载器明细是否已回放过（两处调用点
   !define FC_UNCONSOLE_LOG "$TEMP\frontend-console-uninstaller.log"
 !endif
 
-; ---- LogicLib 必须在此显式引入（第五轮 K1 阻断，实测）----
+; ---- LogicLib 必须在此显式引入（实测）----
 ; 本文件在模板的 common.nsh **之前**解析，而 LogicLib 是 common.nsh 经
-; x64.nsh / WinVer.nsh 间接带进来的。以前的 ${If} 都在 !macro 体内，展开时
-; LogicLib 早已就绪；现在下面的 un.fcRmTree 是**立即解析**的 Function，
+; x64.nsh / WinVer.nsh 间接带进来的。un.fcRmTree 是**立即解析**的 Function，
 ; 用到 ${If} 时 LogicLib 还没定义 → `Invalid command: "${If}"`，两趟编译
 ; 全挂。LogicLib.nsh 自带 include guard，与模板重复包含无害。
 !include LogicLib.nsh
@@ -75,14 +73,14 @@ Var fcUnconsoleLogShown ; 旧卸载器明细是否已回放过（两处调用点
 ; 之后——属性后写覆盖先写（makensis 双 OutFile 实验实证）。改用运行时指令
 ; SetDetailsView show（NSIS 文档 4.8.1.39 背书）。
 ;
-; 【模板把详情打印关死了】installSection.nsh:5-7——非静默安装一进主 section 就
+; 【模板把详情打印关死了】installSection.nsh——非静默安装一进主 section 就
 ; SetDetailsPrint none；之后它做的事（检查进程、卸旧版、解包、注册表、快捷方式）
-; 一行都不往详情里写。解包本身也没有逐文件输出：extractAppPackage.nsh:92-108
+; 一行都不往详情里写。解包本身也没有逐文件输出：extractAppPackage.nsh
 ; 是「Nsis7z::Extract 解到 $PLUGINSDIR\7z-out → CopyFiles 整体复制到 $INSTDIR」
 ; 两步插件调用，中间插不进任何指令。所以能给出真实过程信息的位置只有三处：
 ;   ① 下面的隐藏 section（"-"前缀不进组件页；本文件先于模板解析 → 它是第 0 个
 ;      section，InstFiles 页一开就执行，抢在解包之前）：安装位置、覆盖还是全新、
-;      解压后多大。2026-12-01 用户两次指出固定文案是废话——这里只放随机器和
+;      解压后多大。用户指出固定文案是废话——这里只放随机器和
 ;      安装形态变化的事实。
 ;   ② customFiles_x64（模板解压并复制到安装目录之后）
 ;   ③ customInstall（模板写完注册表、建完快捷方式之后）
@@ -93,7 +91,7 @@ Var fcUnconsoleLogShown ; 旧卸载器明细是否已回放过（两处调用点
 ; 【必须包在 !ifndef BUILD_UNINSTALLER 里】electron-builder 26.18 对安装包
 ; 先跑一趟 `-DBUILD_UNINSTALLER` 编译（同一个 sharedHeader，含本文件）。
 ; 该趟 `Var fcT0` 不声明（见文件头的 !else 分支），而 Section/Function 是
-; **立即解析**的——引用未声明变量会让 makensis 直接中止（2026-12-01 实锤：
+; **立即解析**的——引用未声明变量会让 makensis 直接中止（实测实锤：
 ; `StrCpy $fcT0 $0` 报「Usage: StrCpy …」、Error in script installer.nsh
 ; on line 64，正式 Setup 与调试 Setup 都出不来）。以下两个顶层块只供安装器趟。
 !ifndef BUILD_UNINSTALLER
@@ -133,7 +131,7 @@ FunctionEnd
 ; 下面的 FC_STAGE / 安装阶段标记 / 日志回放全只在安装器趟有意义（引用
 ; fcElapsedSec、customInstall 等安装器侧符号）。必须整段包在 !ifndef
 ; BUILD_UNINSTALLER 里——卸载器趟展开它们会得到「引用未定义函数」的
-; warning 6010，-WX 下直接构建失败（2026-12-03 实测踩过）。
+; warning 6010，-WX 下直接构建失败（实测踩过）。
 !ifndef BUILD_UNINSTALLER
 ; FC_STAGE <事实> <用时前缀>：在 ②③ 两处打印一行真实进度 + 实际用时
 !macro FC_STAGE TEXT LABEL
@@ -142,7 +140,7 @@ FunctionEnd
   DetailPrint "${TEXT}（${LABEL} $0 秒）"
 !macroend
 
-; ---- 安装阶段标记（2026-12-03 参照 ZCode）----
+; ---- 安装阶段标记 ----
 ; 由 electron/scripts/patch-nsis-install-section.js 在打包前打补丁，
 ; 插进模板 installSection.nsh 的四个结构位置。模板一进安装段就把详情打印关死
 ; （SetDetailsPrint none），解包又是两次插件调用、中间插不进指令——能做的只有
@@ -195,7 +193,7 @@ FunctionEnd
 ;
 ; 只回放一次：两处调用点（customInstallCleanupCompleted 与模板原生的
 ; customInstall）都会走到这里——不加这个标志，明细会完整打印两遍
-; （2026-12-03 对抗审计实测确认）。
+; （实测确认）。
 Function fcShowUnconsoleLog
   Push $R0
   Push $R1
@@ -224,12 +222,12 @@ FunctionEnd
 
 !endif   ; !ifndef BUILD_UNINSTALLER（安装阶段标记 / 日志回放）
 
-; 模板解压并复制到安装目录之后（extractAppPackage.nsh:16 的 custom_files_post_decompression）
+; 模板解压并复制到安装目录之后（extractAppPackage.nsh 的 custom_files_post_decompression）
 !macro customFiles_x64
   !insertmacro FC_STAGE "程序文件已解压到位" "第"
 !macroend
 
-; 模板写完注册表、建完快捷方式之后（installSection.nsh:81）。快捷方式按磁盘上
+; 模板写完注册表、建完快捷方式之后（installSection.nsh）。快捷方式按磁盘上
 ; 是否真有 .lnk 说——模板会按配置和 keep-shortcuts 决定建不建
 !macro customInstall
   ; 旧卸载器日志回放挂在这里（customFiles_x64 之后、收尾阶段）——这是模板原生
@@ -247,18 +245,18 @@ FunctionEnd
   !insertmacro FC_STAGE "安装完成" "总用时"
 !macroend
 
-; ---- 默认安装位置（2026-12-01 用户建议：D:\App\frontend-console-shell）----
+; ---- 默认安装位置（用户建议：D:\App\frontend-console-shell）----
 ; 上游默认是 %LOCALAPPDATA%\Programs\<产品名>（C 盘）。只换「全新安装的默认值」：
 ; 由 customInit 宏先排除「有旧安装（注册表 InstallLocation 非空）」与「/D= 指定」，
 ; 才调到这里；函数内再确认 $INSTDIR 恰是上游默认串（双保险）且 D 盘是本地固定硬盘
 ; （光盘/U 盘/网络盘保持上游默认）。旧安装的升级/静默安装一律原地不动——否则旧
-; 卸载器在旧目录保留 data、新装到 D 盘空配置起步，数据成孤儿（审计 P1 实锤）。
+; 卸载器在旧目录保留 data、新装到 D 盘空配置起步，数据成孤儿（实测实锤）。
 ; 实验时可用 -DFC_DEFAULT_DRIVE=Q: 模拟「盘不存在」。
 !ifndef FC_DEFAULT_DRIVE
   !define FC_DEFAULT_DRIVE "D:"
 !endif
 
-; 【2026-12-01 对抗审计 P1 修复】改默认目录前必须先排除三类「有旧安装/ 显式指定」
+; 【改默认目录前必须先排除三类「有旧安装/ 显式指定」】
 ; 的场景——否则旧数据成孤儿（实锤推演：旧版默认装在 C 盘的用户升级/静默安装时，
 ; initMultiUser 已把 $INSTDIR 设成旧路径（恰等于 C 默认串），fcDefaultInstDir 只看
 ; 「$INSTDIR == 上游默认」就改成 D 盘，旧卸载器按注册表在 C 卸载并保留 data，新装
@@ -305,28 +303,28 @@ FunctionEnd
 !endif   ; !ifndef BUILD_UNINSTALLER（fcDefaultInstDir 到此为止）
 
 
-; ---- 安装目录规则（2026-12-01 用户拍板）----
+; ---- 安装目录规则（用户拍板）----
 ; 约定：所选目录下永远建产品名子目录（选 D:\AI\test → 装到
 ; D:\AI\test\frontend-console-shell），数据也一直在那里。用户的原话：
 ;   全新安装选 D:\AI\test      → 装到 D:\AI\test\frontend-console-shell
 ;   升级                       → 在 D:\AI\test\frontend-console-shell 中覆盖资源
 ;   卸载后重装、选回 D:\AI\test → 在 D:\AI\test\frontend-console-shell 中覆盖资源
-; 这三条 electron-builder 模板原生行为就满足（assistedInstaller.nsh:22-39 的
+; 这三条 electron-builder 模板原生行为就满足（assistedInstaller.nsh 的
 ; instFilesPre：目录页之后、安装页之前，所选目录不含产品名就追加一层）——
 ; 只要安装全程走向导。本文件只补一条模板漏掉的情形：
 ;   升级 / 覆盖安装必须原地覆盖，哪怕旧安装目录不带产品名。
 ; 否则：旧安装在裸目录（如 D:\AI\test）的机器一点「重启以更新」，$INSTDIR
 ; （--updated 时目录页被跳过，取自注册表）就被追加成子目录——程序进了子目录，
-; 裸目录里的用户数据成了孤儿。2026-12-01 实锤过一次：那次是 AI 实测时用静默
-; /S /D=D:\AI\test 把程序装到了裸目录（静默不跑页面回调，所以不追加），造出了
-; 正常流程不会出现的安装形态；但用 /S /D= 批量部署的机器同样会落在裸目录。
+; 裸目录里的用户数据成了孤儿。实锤过：静默 /S /D=D:\AI\test 会把程序装到
+; 裸目录（静默不跑页面回调，所以不追加），造出正常流程不会出现的安装形态；
+; 用 /S /D= 批量部署的机器同样会落在裸目录。
 ; 规则一句话：**升级原地覆盖，其余一律进产品名子目录。**
 ; 【不要再加「目录里留着旧数据就不追加」之类的回退】那会让「卸载后重装选
-; D:\AI\test」在两种历史下结果不同，违背上面的一致性（2026-12-01 第一版犯过，
-; 已去掉。留着这段是提醒：同一个输入必须永远得到同一个安装位置。
-; 修法：借模板自己的官方插入点 customPageAfterChangeDir（目录页之后、安装页
+; D:\AI\test」在两种历史下结果不同，违背上面的一致性——同一个输入必须
+; 永远得到同一个安装位置。
+; 做法：借模板自己的官方插入点 customPageAfterChangeDir（目录页之后、安装页
 ; 之前）把安装页的 PRE 重新绑到 fcInstFilesPre。MUI2 的回调绑定是「逐页读取、
-; 用完即清」（Pages.nsh:105-112），模板给目录页绑 skipPageIfUpdated、给安装页
+; 用完即清」，模板给目录页绑 skipPageIfUpdated、给安装页
 ; 绑 instFilesPre 用的正是这个机制，这里再绑一次即接管。
 ; fcInstFilesPre 先照常 Call 模板的 instFilesPre，再按上面那一条决定要不要改回。
 ; 【模板的 instFilesPre 必须仍被调用】直接绕开它会报
@@ -384,7 +382,7 @@ FunctionEnd
   !endif
 !macroend
 
-; ---- junction 守卫（第四轮 J1 高危，makensis 实跑实证）----
+; ---- junction 守卫（makensis 实跑实证）----
 ; NSIS 的 RMDir /r 会**穿透**目录联接/符号链接，把链接指向的安装目录外的
 ; 真实数据整棵删掉——用户把 data\ 或日志目录迁到别的盘后留个链接是常见
 ; 做法，于是「保留用户数据」分支照样删光外部数据。
@@ -401,13 +399,13 @@ FunctionEnd
 ; 另外两个实测得到的坑，改这里之前务必知道：
 ;   ① -1（0xFFFFFFFF）与 0x400 按位与为真——路径不存在必须显式排除。
 ;   ② 宏里不能用相对跳转（+2 / Goto 标签）做条件分支：展开后的层数无法
-;      靠推演保证，首版宏因此把普通目录/文件/不存在全判成了链接。
+;      靠推演保证，普通目录/文件/不存在会被全判成链接。
 ;      条件一律走 LogicLib。
 ;
 ; fcRmTree 终验 13/13 PASS（嵌套/深层/顶层/带空格括号的联接目标全部幸存；
 ; 含链接目录、纯目录树、悬空联接、自指环目录、普通文件全部删净；栈平衡；
 ; 不存在的路径不崩）。改这个函数后必须重跑同款实跑验证——只看编译通过
-; 不算数，本会话里「编译通过但行为全错」的版本出现过不止一次。
+; 不算数，「编译通过但行为全错」的版本出现过不止一次。
 
 !macro _FC_ISLINK PATH OUTVAR
   System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0'
@@ -421,11 +419,11 @@ FunctionEnd
 !macroend
 
 ; ---- 卸载专用的递归删除函数 ----
-; 【必须包在 !ifdef BUILD_UNINSTALLER 里】（第五轮 K3 阻断，实测）
+; 【必须包在 !ifdef BUILD_UNINSTALLER 里】（实测阻断）
 ;   函数名带 un. 前缀 → 属于「卸载器代码」。安装器趟不定义 BUILD_UNINSTALLER，
 ;   若照样解析到它，makensis 报 warning 6020（Uninstaller script code found
 ;   but WriteUninstaller never used），-WX 下直接失败。
-; 【函数名必须带 un. 前缀】（第五轮 K2 阻断，实测）
+; 【函数名必须带 un. 前缀】（实测阻断）
 ;   它在卸载段被 Call——NSIS 规定卸载段只能调用 un. 开头的函数，否则
 ;   `Call must be used with function names starting with "un."`。
 ; un.fcRmTree：自实现递归删除，全程不出现 RMDir /r。
@@ -473,7 +471,7 @@ Function un.fcRmTree
   Push ""
 FunctionEnd
 
-; ---- 卸载器进度日志（跨进程回放给新安装器，2026-12-03 参照 ZCode）----
+; ---- 卸载器进度日志（跨进程回放给新安装器）----
 ; 升级链路：新安装器 ExecWait 起**旧版卸载器**（另一个进程）。旧卸载器的
 ; DetailPrint 只到它自己的窗口（还是静默的，根本看不见），所以把「删了什么」
 ; 追加进 $TEMP 下的日志文件；新安装器在清理阶段结束后读回并重打进详情窗口，
@@ -510,7 +508,7 @@ FunctionEnd
 !endif
 
 ; _FC_RMTREE <路径>：对外统一入口（链接/目录/文件/不存在 四种都处理）
-; 自己保存/恢复 $3（第五轮 K4）：返回值用 Pop $3 接，而清除分支里的调用
+; 自己保存/恢复 $3：返回值用 Pop $3 接，而清除分支里的调用
 ; 发生在 customRemoveFiles 的寄存器恢复**之后**，不自带保存就会把调用方的
 ; $3 冲成空串。
 !macro _FC_RMTREE PATH
@@ -521,16 +519,16 @@ FunctionEnd
   Pop $3
 !macroend
 
-; ---- 卸载数据去留：勾选页（2026-12-02 用户令：不许弹窗，改成两个勾选项）----
+; ---- 卸载数据去留：勾选页（用户令：不许弹窗，改成两个勾选项）----
 ; 插入点 assistedInstaller.nsh:67 的 customUnWelcomePage —— 有它就不再插
 ; MUI_UNPAGE_WELCOME，卸载向导第一页即本页。逐页回调由宏内 PageEx 自绑
 ; （对齐模板 multiUserUi.nsh 的 PAGE_INSTALL_MODE 写法）。
 ; 静默（/S，升级链路走它）不渲染任何页 → 开关保持缺省的「全部保留」。
 ;
-; 【两个回调函数必须定义在宏体内】本文件在 installer.nsi:9 的 MUI2.nsh
+; 【两个回调函数必须定义在宏体内】本文件在 MUI2.nsh
 ; **之前**解析，顶层的 Function 是立即解析的——这时 MUI_HEADER_TEXT /
 ; nsDialogs 的 ${NSD_*} 都还没定义（实测：`macro named "MUI_HEADER_TEXT"
-; not found`）。宏体在页面声明区展开，那时 MUI2 已就绪（多轮踩坑同款）。
+; not found`）。宏体在页面声明区展开，那时 MUI2 已就绪。
 ;
 ; 【字符串不能跨行】NSIS 的续行只在字符串内部有效，**参数位置的 `\` 不续行**
 ; ——`${NSD_CreateLabel} 0u 0u 300u 56u \` 会把 `\` 当第 7 个参数、下一行
@@ -538,11 +536,11 @@ FunctionEnd
 ; 所以控件文本一律写成单行字符串（中文长句用空串拼接可读性太差，直接长行）。
 ;
 ; 【控件必须排在 300u × 140u 以内】nsDialogs::Create 1018 建出的内层对话框就是
-; 这么大（2026-12-03 自安装包的界面模板实读：NSIS 3.0.4 默认界面，简体中文·宋体
+; 这么大（自安装包的界面模板实读：NSIS 3.0.4 默认界面，简体中文·宋体
 ; 9pt，内层对话框 300×140 对话单位；主框架里它的占位在 (15,45)、下边界 185，再往
-; 下就是分隔线与左下角版本文字）。用户实锤「太靠下了」——第一版说明标签占 56u 高、
-; 文字只有两行，中间空出一大块，提示标签排到 134u+40u=174u：最后一行被裁掉，还和
-; 版本文字叠在一起。坐标是写死的，动之前先数 y+cy ≤ 140
+; 下就是分隔线与左下角版本文字）。说明标签占高过多会让中间空出一大块，提示标签
+; 越过下边界就会被裁掉、还和版本文字叠在一起（用户实锤「太靠下了」）。
+; 坐标是写死的，动之前先数 y+cy ≤ 140
 ; （tests/test_uninstall_options_layout.py 钉着）。
 !macro customUnWelcomePage
   Function un.fcOptsShow
@@ -581,7 +579,7 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
-  ; 2026-12-02 用户令：卸载不再弹窗问，去留由卸载向导第一页的两个勾选项决定
+  ; 用户令：卸载不再弹窗问，去留由卸载向导第一页的两个勾选项决定
   ; （见 customUnWelcomePage）。这里只做兜底：任何没经过勾选页的路径（旧卸载器
   ; 残留、非向导调用）一律当「全部保留」，绝不让缺省值落到删除分支。
   ; 用 StrCmp 而非 ${if}：空串比较在 LogicLib 下不可靠（缺省值就是空串）
@@ -641,7 +639,7 @@ FunctionEnd
     StrCmp $R2 ".." fcResNext
     StrCmp $R2 "backend" 0 fcResRm
       ; backend\ 下仅保 data\（Setup 形态默认数据目录）与 offline_runtime 目录
-      ; （离线资源包，2026-12-02 用户令：升级不得删用户下载的资源包）
+      ; （离线资源包，用户令：升级不得删用户下载的资源包）
       FindFirst $R3 $R4 "$INSTDIR\resources\backend\*.*"
       fcBeLoop:
         StrCmp $R4 "" fcBeDone
@@ -679,7 +677,7 @@ FunctionEnd
 
   ; 两个数据目录一律无条件保（见上）；这里按勾选结果分别清除。
   ; per-machine 安装时卸载段运行在 all 语境——$APPDATA 会指向公共目录，
-  ; 切到 current 删完再切回（对齐官方模板 uninstaller.nsh:232-248）
+  ; 切到 current 删完再切回（对齐官方模板 uninstaller.nsh 的同款处理）
   ; 这几处同样走 _FC_RMTREE：data\ 若是指向外部的链接，只摘链接，
   ; 不去删链接指向的真实数据（范围不超出用户明确同意的"本工具数据"）
   ${if} $fcKeepUserData == "0"
@@ -696,7 +694,7 @@ FunctionEnd
     ${if} $installMode == "all"
       SetShellVarContext all
     ${endif}
-    ; 复审②:用户勾了删除 → 顶层 legacy data\(旧 zip 布局)也清,
+    ; 用户勾了删除 → 顶层 legacy data\(旧 zip 布局)也清,
     ; 文案承诺才成立(保留分支仍无条件保它——升级/保留场景的安全侧)
     !insertmacro _FC_RMTREE "$INSTDIR\data"
   ${else}
@@ -709,7 +707,7 @@ FunctionEnd
   ${else}
     DetailPrint "［前端控制台］离线资源包已保留：resources\backend\offline_runtime"
   ${endif}
-  ; 复审 N7+①:两个目录都没留东西时回收空壳(非递归 RMDir 仅空目录生效)。
+  ; 两个目录都没留东西时回收空壳(非递归 RMDir 仅空目录生效)。
   ; SetOutPath 先移出 $INSTDIR——un.onInit 把进程 CWD 设在了那里,不挪走
   ; RMDir $INSTDIR 会被自己锁死(官方模板同款处理)
   ${if} $fcKeepUserData == "0"

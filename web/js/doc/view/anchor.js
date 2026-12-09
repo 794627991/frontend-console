@@ -1,7 +1,6 @@
 // ============================================================
 // docview / anchor —— 锚点语法
 //
-// 译自 ZCode 的 OR/src/domain/anchor.ts（195 行，文档 4.1 有逐行索引）。
 // 锚点是「路径#位置」里 # 后面那段，AI、后端、面板三方共用同一个语法：
 //
 //   docx   p:14   p:3-9       t:2   t:2/r3c1
@@ -14,8 +13,8 @@
 // 改成 0 起会让所有既有工具输出错一位。上界取 Excel 的极限：
 // 行 1048576、列 16384。长度上限 300。
 //
-// Python 侧的 doc_api 会有一份同语义的实现（AC-3.10 要求两边跑同一组用例
-// 结果相同），改这里必须同步改那里。
+// Python 侧的 src/doc/doc_anchor.py 有一份同语义的实现（两边跑同一组用例
+// 结果必须相同），改这里必须同步改那里。
 // ============================================================
 
 import { normalize } from './text.js';
@@ -25,7 +24,7 @@ export const KIND_PPTX = 'pptx';
 export const KIND_PDF = 'pdf';
 export const KIND_XLSX = 'xlsx';
 export const KIND_IMAGE = 'image';
-// 文本类（2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板打不开「特别不应该」；
+// 文本类（用户令：AI 在工具内产出最多的就是 md，面板打不开「特别不应该」；
 // 范围用户拍板 = md + txt + json）。锚点与 docx 的段落同形：p:N = 第 N 块（空行分隔，
 // 过长的块按行再切——切法在 outline.js 的 splitTextBlocks，与 Python 版只共用语法）
 export const KIND_MD = 'md';
@@ -36,7 +35,7 @@ export const MAX_ROW = 1048576;   // Excel 行上限
 export const MAX_COL = 16384;     // Excel 列上限
 const MAX_INDEX = 1000000;        // 段落/页/幻灯片序号上限（ZCode 同值）
 
-/** 每种文档的出错提示（ZCode anchor.ts:27-32 的 HINTS，改写成中文）。 */
+/** 每种文档的出错提示。 */
 export const HINTS = {
   [KIND_DOCX]: 'Word 文档的锚点写法：p:14（第 14 段）、p:3-9（第 3 到 9 段）、t:2（第 2 个表格）、t:2/r3c1（第 2 个表格第 3 行第 1 列）',
   [KIND_PPTX]: '演示文稿的锚点写法：slide:3（第 3 张）、slide:2-4（第 2 到 4 张）、slide:3/shape:7（第 3 张的第 7 个形状）',
@@ -47,7 +46,7 @@ export const HINTS = {
   [KIND_TEXT]: '纯文本的锚点写法：p:14（第 14 块，空行分隔）、p:3-9（第 3 到 9 块）',
 };
 
-/** 扩展名 → kind。大小写不敏感。图片八种按 A10。 */
+/** 扩展名 → kind。大小写不敏感。 */
 const EXT_KIND = {
   docx: KIND_DOCX, doc: KIND_DOCX,
   pdf: KIND_PDF,
@@ -60,7 +59,7 @@ const EXT_KIND = {
   txt: KIND_TEXT, json: KIND_TEXT,
 };
 
-/** 可点/可打开的扩展名集合（6.3.2：四种文档加图片，再加文本类）。 */
+/** 可点/可打开的扩展名集合（四种文档加图片，再加文本类）。 */
 export const DOC_EXTS = Object.keys(EXT_KIND);
 
 /** 路径 → kind，认不出返回 null。 */
@@ -78,7 +77,7 @@ export function isDocPath(path) {
   return !!kindOfPath(path);
 }
 
-// ---------- Excel 列号 ↔ 字母（anchor.ts:42-47） ----------
+// ---------- Excel 列号 ↔ 字母 ----------
 
 export function columnName(col) {
   let n = col | 0;
@@ -127,17 +126,16 @@ export function formatSheet(name) {
   return "'" + s.replace(/'/g, "''") + "'";
 }
 
-/** 表名解析。**与 `src/doc_anchor.py` 的 `_parse_sheet_name` 逐字对齐**
- *  （2026-11-27，a704 评审 P2 点出的分歧）。
+/** 表名解析。**与 `src/doc/doc_anchor.py` 的 `_parse_sheet_name` 逐字对齐**。
  *
  *  规则：开头那个单引号起进入「引号内」；里面两个连续单引号 = 一个字面
  *  单引号（Excel 规则）；单独一个单引号 = 收尾。**必须真的收到尾**——
  *  `'x''` 里两个引号被当成转义对吃光，剩下的没有收尾引号，整个表名算
  *  畸形、返回空串（上游据此判 null）。
  *
- *  旧 JS 版用「看最后一个字符是不是引号」来判断闭合，`'x''` 恰好以引号
- *  结尾就误判为合法、返回 `x'`；Python 版正确拒绝。同一份文档 AI 定位
- *  时，前端开得了、后端索引对不上。 */
+ *  别用「看最后一个字符是不是引号」来判断闭合：`'x''` 恰好以引号结尾就
+ *  误判为合法、返回 `x'`，Python 版正确拒绝。同一份文档 AI 定位时，
+ *  前端开得了、后端索引对不上。 */
 function parseSheetName(raw) {
   const s = String(raw || '').trim();
   if (!s) return '';
@@ -197,7 +195,7 @@ function rangeOf(raw) {
   if (!from) return null;
   const to = m[2] == null ? from : numOf(m[2]);
   if (!to) return null;
-  if (to < from) return null;   // 反向范围视为写错（AC-3.5 要明确提示）
+  if (to < from) return null;   // 反向范围视为写错，要明确提示
   return { from, to };
 }
 
@@ -254,9 +252,10 @@ export function parseLocator(kind, raw) {
   }
 
   if (kind === KIND_PDF) {
-    // 两种范围写法都收（2026-11-27，与 src/doc_anchor.py 对齐）：
+    // 两种范围写法都收（与 src/doc/doc_anchor.py 对齐）：
     // `page:2-4` 是 formatLocator 产出的标准形态；`page:2-page:4` 是 ZCode
-    // 的官方用例写法，AI 照提示写全两段很常见——旧码不认，定位整条失败。
+    // 的官方用例写法，AI 照提示写全两段很常见——只认标准形态的话这类
+    // 定位整条失败。
     const m = /^page\s*:\s*(\d{1,7}(?:\s*-\s*\d{1,7})?)(?:\s*-\s*page\s*:\s*(\d{1,7}))?$/i.exec(s);
     if (!m) return null;
     let r = rangeOf(m[1]);
@@ -273,7 +272,7 @@ export function parseLocator(kind, raw) {
 }
 
 /**
- * 规范化输出。范围写法是 `p:3-9`——**省略第二个前缀**（anchor.ts:143-167）。
+ * 规范化输出。范围写法是 `p:3-9`——**省略第二个前缀**。
  * 解析失败返回空串（调用方据此判断「锚点写错」）。
  */
 export function formatLocator(loc) {
@@ -314,7 +313,7 @@ export function formatLocator(loc) {
 
 /**
  * 从「路径#锚点」里切出路径。路径在**第一个受支持扩展名**加 # 或行尾处结束
- * （anchor.ts:170-179）——所以 `D:\a\b.docx#p:3` 的路径是 `D:\a\b.docx`，
+ * ——所以 `D:\a\b.docx#p:3` 的路径是 `D:\a\b.docx`，
  * 而 `D:\a\b` 里若含 .docx 字样（如 `my.docx.bak`）不会被误切。
  * 返回 { path, at }；没有 # 时 at 为空串。
  */

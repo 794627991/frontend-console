@@ -1,10 +1,10 @@
-// core/shell.js —— 壳桥的唯一入口（全盘模块化阶段 3.1）
+// core/shell.js —— 壳桥的唯一入口
 //
 // window.fcShell 由 electron/preload.js 的 contextBridge.exposeInMainWorld 注入。
 // 它存在的条件有两个：跑在 Electron 壳里，且 preload 版本匹配。浏览器直接开
 // http://127.0.0.1:<端口>/ 时根本没有它——所以形态判定必须是**运行时**探测：
-// 不能固化成模块求值期的常量，也不能靠 __HG_HEADLESS__ 之类的后端旗标
-// （壳连到非 headless 后端时二者不一致，win-controls.js 有过「三钮全死」的教训）。
+// 不能固化成模块求值期的常量，也不能靠 __HG_HEADLESS__ 之类的后端旗标——
+// 壳连到非 headless 后端时二者不一致，win-controls.js 的三钮会全死。
 //
 // 调用方约定（业务代码不再直接摸 window.fcShell）：
 //   shell.available        是否跑在壳里——形态分支用（有浏览器形态的回退路径时判它）
@@ -64,7 +64,7 @@ export const shell = {
   // AI 浏览器分屏的 <webview> dom-ready 后交出 webContentsId → 壳报后端登记；返回 {ok, err?}
   aiBrowserAttach: (wcId) => invoke('aiBrowserAttach', wcId),
   onAiBrowserOpenUrl: (cb) => call('onAiBrowserOpenUrl', cb),
-  // 网页转 PDF（D14）：后端经 SSE 推来的一条调用，主界面原样转给壳；
+  // 网页转 PDF：后端经 SSE 推来的一条调用，主界面原样转给壳；
   // req 形如 { method, args }，返回 { ok, value? } 或 { ok:false, err }
   htmlToPdfCall: (req) => invoke('htmlToPdfCall', req),
 

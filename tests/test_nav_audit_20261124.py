@@ -272,7 +272,8 @@ def test_estimate_without_recommend_data():
 
 def _fe_import(cfg):
     js = _js()
-    i = js.find("        // a570：只认 v2。")
+    i = js.find("        if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)")
+    # 锚点只认代码（cfg 校验首行；cfg 由下面模板提供，不切 JSON.parse 那段）
     j = js.find("      }).catch(e => showBanner('读取失败: ' + e, 4000, true));", i)
     assert i > 0 and j > i
     code = """

@@ -1,7 +1,7 @@
 // ============================================================
-// doc/view/index —— 对外入口（全盘模块化阶段 3 起是本模块的导出 DocView，不再挂 window）
+// doc/view/index —— 对外入口（本模块导出 DocView，不挂 window）
 //
-// 设计文档 6.1.1：
+// 对外表面：
 //   DocView.mount(container, {path, kind, host})
 //   DocView.openInHarness(path, {at, by})
 //   DocView.agentOpen(req_id, path, at)
@@ -9,14 +9,14 @@
 //   DocView.restoreForSession(sid)
 //
 // 本文件先注册全部渲染器再暴露 mount——core 的 RENDERERS 表靠注册填充。
-// 分屏那部分（harness-pane.js）在 Step 2 的第二段落接。
+// 分屏那部分在 harness-pane.js。
 // ============================================================
 
 import { shell } from '../../core/shell.js';
 import { onUiRequest } from '../../core/sense.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：不上 window，提升为模块顶层的 let（undefined 起步）；
+// 分屏模块非阻塞补齐之前，调用方按需判存在
 let _subDocOpenEnsure;
 let _subDocOpenTids;
 let _subDocSetActive;
@@ -36,7 +36,7 @@ registerRenderer('pdf', createPdfInstance);
 registerRenderer('xlsx', createXlsxInstance);
 registerRenderer('pptx', createPptxInstance);
 registerRenderer('image', createImageInstance);
-// 文本类（2026-12-04 用户令：AI 产出最多的 md 面板打不开「特别不应该」；范围 = md + txt + json）
+// 文本类（用户令「AI 产出最多的 md 面板打不开，特别不应该」；范围 = md + txt + json）
 registerRenderer('md', createMarkdownInstance);
 registerRenderer('text', createPlaintextInstance);
 
@@ -54,9 +54,9 @@ const DocView = {
 // 分屏模块可用时补上那几个入口。**必须是非阻塞加载，不能写顶层 await**：
 // 本模块被 harness 各模块静态 import，而 harness-pane.js 又静态依赖那些模块
 // （subpane / panel / main）——顶层 await 会让「等本模块完成的模块」与「本模块
-// 等它完成的模块」互相等待，整张图再没有模块体被执行，也没有任何异常
-// （2026-12-03 全盘模块化阶段 3 的冷启动探针实锤：入口启动标志永不置位）。
-// 非阻塞下时序与原来各模块独立加载时一致：分屏方法在页面启动后的极短时间内
+// 等它完成的模块」互相等待，整张图再没有模块体被执行，连异常都没有
+// （冷启动探针实锤：入口启动标志永不置位）。
+// 非阻塞下时序与各模块独立加载时一致：分屏方法在页面启动后的极短时间内
 // 补齐，调用方按需判存在（_subDocOpenEnsure 等本来就是先 undefined 后赋值）。
 import('./harness-pane.js').then((pane) => {
   DocView.openInHarness = pane.openInHarness;
@@ -64,16 +64,16 @@ import('./harness-pane.js').then((pane) => {
   DocView.agentShow = pane.agentShow;
   DocView.restoreForSession = pane.restoreForSession;
   DocView.beforeReset = pane.beforeReset;
-  // 后端推来的请求（Step 3，6.4.3）：sense.js 收到 ui_action 后调这两个
+  // 后端推来的请求：sense.js 收到 ui_action 后调这两个
   DocView.onOpenRequest = pane.onOpenRequest;
   DocView.onShowRequest = pane.onShowRequest;
-  // 「打开文件」伪 tab（2026-11-26 用户令：胶囊展开后与动态/目录同级）
+  // 「打开文件」伪 tab（用户令：胶囊展开后与动态/目录同级）
   DocView.ensureDocOpenTab = pane.ensureDocOpenTab;
   DocView.openDocOpenTab = pane.openDocOpenTab;
   _subDocOpenEnsure = pane.ensureDocOpenTab;
   // main.js 的 tab 点击分支用它在懒建前判断「这是文档面板的伪 tab」
   _subDocOpenTids = [pane.DOCOPEN_TID];
-  // subpane._subActivate 末尾回调：只让激活的文档标签做变更轮询（评审 B4）
+  // subpane._subActivate 末尾回调：只让激活的文档标签做变更轮询
   _subDocSetActive = pane.setActiveDoc;
   // 分屏模块补齐之前到达的文档请求：现在有人接了，按到达顺序重放（见下）
   _replayDocReqs();
@@ -86,19 +86,17 @@ import('./harness-pane.js').then((pane) => {
 
 export default DocView;
 
-// 全盘模块化阶段 3（M2）：后端 doc_store.wait_for 推来的文档面板请求，登记到
-// 指令总线（core/sense.js）的请求类指令。req_id 由后端生成——回传时原样带回，
-// 后端据此唤醒等待方（6.4.3）。
-// **文档面板的请求也只有带壳的主界面处理**（2026-11-30 工具内 AI 实测）。
-// 这条 SSE 是广播，AI 浏览器、网页标签里打开的工具界面也连着它，也会收到
-// 这一帧。原来它们也各打开一遍、各回传一次：先到的配上后端的等待、后到的
-// 被 404 拒收。更糟的是先到的可能是副本里那份没解析完的结果。
+// 后端 doc_store.wait_for 推来的文档面板请求，登记到指令总线（core/sense.js）的
+// 请求类指令。req_id 由后端生成——回传时原样带回，后端据此唤醒等待方。
+// **文档面板的请求只有带壳的主界面处理**：这条 SSE 是广播，AI 浏览器、网页标签里
+// 打开的工具界面也连着它，也会收到这一帧——谁处理谁回传，先到的配上后端的等待，
+// 后到的被 404 拒收；副本里打开的还会抢到没解析完的结果。
 // 文档面板只属于主窗口（带 preload 桥的那一个），别的页面不碰。
 //
 // 分屏方法是非阻塞补进来的（见上）。补齐之前到达的请求**排队**，等它补上再
-// 重放（2026-12-03 对抗审计 C）：原来是按「没人在」直接丢——丢一次，后端的
-// wait_for 就白等满 15 秒超时，前端不留任何痕迹。窗口是毫秒级的：页面刚连上
-// SSE、harness-pane.js 还没求值完的那一瞬，比如技能正开着文档时用户按了 F5。
+// 重放——按「没人在」直接丢一次，后端的 wait_for 就白等满 15 秒超时，前端不留
+// 任何痕迹。窗口是毫秒级的：页面刚连上 SSE、harness-pane.js 还没求值完的那一瞬，
+// 比如技能正开着文档时用户按了 F5。
 const _pendingReqs = [];        // [方法名, 整帧]
 function _relayDocReq(method, item) {
   const fn = DocView[method];
@@ -118,5 +116,4 @@ onUiRequest('doc_show', (it) => {
   if (it.req_id && shell.raw) _relayDocReq('onShowRequest', it);
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { DocView, _subDocOpenTids, _subDocOpenEnsure, _subDocSetActive };

@@ -1,10 +1,10 @@
 // lanzi/bot-button.js — harness 侧栏的「机器人 / 登录」入口按钮
 //
-// a672（用户定调）：机器人凭据与账号登录整体迁到 lanzi 域的面板（panel.js）。侧栏
+// （用户定调）：机器人凭据与账号登录归 lanzi 域的面板（panel.js）。侧栏
 // 这颗按钮只做状态显示；点击行为由 panel.js 的捕获监听接管（直接切/开 lanzi tab）。
 // 数据源是 /api/lanzi/bot_status（后端 status_snapshot 原样）。
 //
-// 为什么在本域：它是内网功能的入口，对外发行版整个裁掉。harness 只在侧栏留一个
+// 为什么在本域：它是企业网关功能的入口，对外发行版整个裁掉。harness 只在侧栏留一个
 // 槽位（harness/shell.js 的 addSideExtras），本模块求值时登记注入——harness 不认识
 // 本域，也不必「接口 404 就把按钮藏起来」。本模块晚于 harness 面板加载时，自己往
 // 已有的槽位里补（下方的 querySelectorAll）。

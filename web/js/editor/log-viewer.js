@@ -44,10 +44,10 @@ function resHitToScroll(conn, hit) {
 let _dragOverlay = null;
 /** 最近一次 dragover 的落点类型（'sidebar' / 'doc' / ''）。
  *  遮罩铺满全屏盖住一切，用户只能靠这行字判断「松开会发生什么」——所以必须
- *  跟着落点走，不能只看活跃 tab。2026-11-26 用户实测：拖到右侧「打开文件」
- *  面板上仍显示「松开添加为 Claude 对话附件」，实际也真被当成了附件。
- *  判据统一走 core/util.js 的 `_dropZoneOf`（现只此一处定义；全盘模块化阶段 3
- *  自 editor.js 迁入 util——它是纯 DOM 判据，留在编辑器里本文件就得依赖编辑器）。 */
+ *  跟着落点走，不能只看活跃 tab（用户实测：拖到右侧「打开文件」
+ *  面板上仍显示「松开添加为 Claude 对话附件」，实际也真被当成了附件）。
+ *  判据统一走 core/util.js 的 `_dropZoneOf`（现只此一处定义——纯 DOM 判据，
+ *  留在编辑器里本文件就得依赖编辑器）。 */
 let _dragZone = '';
 /** 落点判据经 import 取 core/util.js 的 fcDropZoneOf（即 `_dropZoneOf`，别名导出；
  *  避免两份漂移）。 */
@@ -66,9 +66,9 @@ function _dragOverlayText() {
   }
   const c = activePortId && connections[activePortId];
   const kind = c && c.meta && c.meta.kind;
-  // v2.2.1：对话 tab 拖入 → 加为对话附件（与 openDroppedFile 分发同步）
+  // 对话 tab 拖入 → 加为对话附件（与 openDroppedFile 分发同步）
   if (kind === 'harness') return '<span class="claude-ico"></span> 松开添加为 Claude 对话附件';
-  // a261：水印图标 SVG 化（引 icons.js note/file 字形，20px 配 22px 文案）；
+  // 水印图标 SVG 化（引 icons.js note/file 字形，20px 配 22px 文案）；
   // 图标+文案包一层 span 保住内部空格（遮罩是 flex，裸 svg 会成独立 flex 项贴死文字）
   if (kind === 'editor' && c.isNote && c.editor)
     return '<span><svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M4 2.5h4.5L12 6v7.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1z"/><path d="M8.5 2.5V6H12"/><path d="M5.5 8.5h5M5.5 11h3.5"/></svg> 松开插入到笔记</span>';
@@ -98,15 +98,13 @@ showDragOverlay = function(show) {
   if (show && dm && dm.classList.contains('show')) return;   // 弹窗场景：不出遮罩
   _origShowDragOverlay(show);
 };
-// **显示与清除都挂在 window 的 capture 阶段**（2026-11-26 用户实测「屏蔽罩
-// 不消失了」）。原来靠 body 上的 dragenter/dragleave 计数器：文档面板的 drop
-// 处理里加 `stopPropagation()` 之后，事件不再冒泡到 body，`_dragCounter` 归零
-// 那一行永远不执行，遮罩就永远挂在屏幕上。计数器本身也不平衡（从 body 拖进
-// 内部元素会多计一次 enter）。
-//
-// 现在：capture 阶段在目标元素之前跑，任何元素上的 stopPropagation 都拦不住；
-// 清除走三个独立的终止信号（drop / dragend / 真正离开窗口的 dragleave），
-// 不再依赖计数对不对得上。
+// **显示与清除都挂在 window 的 capture 阶段**（用户实测「屏蔽罩
+// 不消失了」的修复）。别用 body 上的 dragenter/dragleave 计数器：文档面板的
+// drop 处理里加 `stopPropagation()` 之后，事件不再冒泡到 body，`_dragCounter`
+// 归零那一行永远不执行，遮罩就永远挂在屏幕上；计数器本身也不平衡（从 body
+// 拖进内部元素会多计一次 enter）。
+// capture 阶段在目标元素之前跑，任何元素上的 stopPropagation 都拦不住；
+// 清除走三个独立的终止信号（drop / dragend / 真正离开窗口的 dragleave）。
 function _hasFiles(e) {
   return !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
 }
@@ -134,8 +132,8 @@ document.body.addEventListener('dragover', e => { e.preventDefault(); });
 // drop 事件由 pywebview 原生处理（main.py 注册，能拿到 File.pywebviewFullPath 绝对路径），
 // 回调里 evaluate_js 调 openDroppedFile。这里仅 preventDefault（阻止 WebView2 导航到文件）
 // 并隐藏遮罩——preventDefault 不影响 pywebview 的 drop_handler 触发。
-// 注：开 Claude 会话后 WebView2 出站 IPC 有 10s 级延迟（拖放卡顿，已排查多轮
-// 未根治——fetch/pywebview.api/长轮询/Chromium 开关全部试过均无效或更糟），
+// 注：开 Claude 会话后 WebView2 出站 IPC 有 10s 级延迟（拖放卡顿；
+// fetch/pywebview.api/长轮询/Chromium 开关等替代方案均无效或更糟），
 // 现保持原生链路（延迟稳定 ~12s、弹窗必出），待 WebView2 Runtime 层解决。
 document.body.addEventListener('drop', e => {
   e.preventDefault();
@@ -160,7 +158,7 @@ function syncOpenLogs() {
 }
 
 // 构建日志查看 tab（类似 buildTerminal，但用虚拟列表替代 xterm）
-function buildLogViewer(path, gotoLine) {   // R28-5：gotoLine 行定位（大文件跳转）
+function buildLogViewer(path, gotoLine) {   // gotoLine 行定位（大文件跳转）
   const name = path.split(/[\\\/]/).pop();
   const portId = 'log:' + name + ':' + Date.now();
   // 记入最近打开（文件类型，快捷重开走日志查看器；key 用文件名归一——
@@ -168,9 +166,9 @@ function buildLogViewer(path, gotoLine) {   // R28-5：gotoLine 行定位（大�
   // 带 extPath：外部路径时「最近」重开可智能分发到编辑器）
   const isExt = /^[a-zA-Z]:[\\/]|\\\\/.test(path);
   _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'log', name:name, path:path, extPath: isExt ? path : ''}});
-  // 若已打开同名日志，切过去（a342：gotoLine 一并透传——原 return 丢弃，
+  // 若已打开同名日志，切过去（gotoLine 一并透传，否则
   // 跳转已打开的大文件时定位静默失效）
-  // a374：路径归一化比较——正/反斜杠形态差异会击穿去重偷开双胞胎 tab
+  // 路径归一化比较——正/反斜杠形态差异会击穿去重偷开双胞胎 tab
   const _gotoLine = (typeof gotoLine === 'number' && gotoLine > 0) ? Math.floor(gotoLine) : 0;
   const _np = p => String(p || '').replace(/\\/g, '/').toLowerCase();
   for (const pid in connections) {
@@ -225,12 +223,12 @@ function buildLogViewer(path, gotoLine) {   // R28-5：gotoLine 行定位（大�
   if (es) es.remove();
   // tab 插到 .tab-bar-actions 之前（按钮组左侧）——appendChild 会跑到按钮右边
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
+  _initTabDrag(tab);   // 拖拽排序（core/tabs.js）
   termArea.appendChild(wrap);
   // conn 对象
   const conn = {
     portId,  // 用于 await 后校验当前 conn 是否仍存活（防止用户在索引期间关闭/切换日志 tab）
-    gotoLine: _gotoLine,   // R28-5：行定位（索引完成后滚动+闪烁）
+    gotoLine: _gotoLine,   // 行定位（索引完成后滚动+闪烁）
     meta: { kind: 'log', label: name, path },
     tab, wrap,
     vlist: wrap.querySelector('.vlist'),
@@ -358,9 +356,8 @@ async function openLogInViewer(conn) {
     conn.vlistInner.style.height = Math.min(naturalH, MAX_SCROLL_H) + 'px';
     conn.statusEl.textContent = `共 ${ls.total.toLocaleString()} 行` + (ls.scaled ? ' · 缩放模式' : '');
     renderLogSlice(conn);
-    // R28-5（实锤：大文件行定位丢失）：外部传入 gotoLine（跳转/引用点击
-    // 大于 30M 文件时降级到此）——滚动到目标行并闪烁标记（a342 与已打开
-    // 去重分支统一走 gotoLogLine）
+    // 外部传入 gotoLine（大文件跳转降级到此）——滚动到目标行并闪烁标记，
+    // 与已打开去重分支统一走 gotoLogLine
     if (conn.gotoLine > 0 && conn.gotoLine <= ls.total) {
       const _ln = conn.gotoLine;
       conn.gotoLine = 0;
@@ -370,7 +367,7 @@ async function openLogInViewer(conn) {
   } catch(e) { if (connections[conn.portId] === conn) conn.statusEl.textContent = '加载失败：' + e; }
 }
 
-// a342：行定位统一入口（索引完成消费 + 已打开去重分支复用）——滚动到
+// 行定位统一入口（索引完成消费 + 已打开去重分支复用）——滚动到
 // 目标行、闪烁标记、状态条"已定位"提示存活 3.2s。索引未完成（total=0）
 // 时挂 conn.gotoLine 等索引回调消费
 function gotoLogLine(conn, line) {
@@ -380,7 +377,7 @@ function gotoLogLine(conn, line) {
   conn.vlist.scrollTop = logRowToScroll(conn, line - 1);
   ls._pendingFlash = line - 1;   // flash 由 renderLogSlice 渲染落地拍消费
   renderLogSlice(conn);
-  // a342 兜底：目标行本就在渲染区间（scrollTop 未变）时 renderLogSlice
+  // 兜底：目标行本就在渲染区间（scrollTop 未变）时 renderLogSlice
   // 区间相同 early return，渲染拍不来——250ms 后补一拍（渲染拍先到则
   // _pendingFlash 已置空，这里自然跳过）
   setTimeout(() => {
@@ -511,7 +508,7 @@ async function renderLogSlice(conn) {
     const keepFrom = renderStart - HIST_CACHE_MAX / 2, keepTo = endRow + HIST_CACHE_MAX / 2;
     for (const k of ls.rows.keys()) { if (k < keepFrom || k > keepTo) ls.rows.delete(k); }
   }
-  // a342：行定位闪烁——渲染落地这拍消费（跨区间 fetch 耗时不可预估，
+  // 行定位闪烁——渲染落地这拍消费（跨区间 fetch 耗时不可预估，
   // 固定延时挂 flash 会扑空：DOM 还是旧区间 querySelector 落空）
   if (ls._pendingFlash != null) {
     const rowEl = vp.querySelector('[data-row="' + ls._pendingFlash + '"]');
@@ -525,7 +522,7 @@ async function renderLogSlice(conn) {
   refreshLogStatus(conn);
 }
 
-// a342：状态条统一刷新（renderLogSlice / 行定位挂载与清除共用）——
+// 状态条统一刷新（renderLogSlice / 行定位挂载与清除共用）——
 // _locNote（行定位提示，存活 3.2s 与闪烁同步）在这里拼接，避免直接
 // textContent += 被 scroll→renderLogSlice 异步重写覆盖
 function refreshLogStatus(conn) {
@@ -843,11 +840,11 @@ function closeLogViewer(portId) {
     if (ka[0] !== kb[0]) return ka[0] - kb[0];
     return ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0;
   });
-  // 对齐 _edCloseNow/closeConnection（v4.1 同锤修复的漏网路径）：关非活动 tab
+  // 与 _edCloseNow/closeConnection 同一口径：关非活动 tab
   // 不动激活态；关活动 tab 优先回「来时的 tab」，无来路才回排序首位
   const back = takeTabBack();
   if (remaining.length) {
-    // a455：自动回切不计 MRU（与 harness 关 tab 同约定）
+    // 自动回切不计 MRU（与 harness 关 tab 同约定）
     if (activePortId === portId) switchTab(back && connections[back] ? back : remaining[0], true);
   }
   else {
@@ -859,28 +856,15 @@ function closeLogViewer(portId) {
   syncOpenLogs();  // 通知后端此日志已关闭
 }
 
-// ============================================================
-// ============================================================
-// TFTP 面板（侧边栏底部）
-// ============================================================
-
-// 模块化一期：转 ES module——当时把跨文件/Python 裸引用消费名挂 window（全盘模块化
-// 阶段 3 已撤销：消费名一律改为 ES module 导出，见文件尾）。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转 module 后，其余
-// 文件/Python 推送的裸标识符引用全部经 window 解析。
-// （全盘模块化阶段 3 M3：renderLogSlice / renderLogResults / toggleLogSearchPane
-//  不再对外——三个枢纽改经下面 tab 注册表的钩子调它们）
-
-// 全盘模块化阶段 3（M3）：构建入口挂到本类型的扩展点。原来是 editor.js 的
-// openFileSmart（阅读器分流）与「最近」重开里直接调 buildLogViewer——编辑器
-// 因此依赖日志查看器，而日志查看器的拖放遮罩文案又要取编辑器的落点判据
+// 构建入口挂到本类型的扩展点：编辑器与日志查看器互相取用（openFileSmart
+// 阅读器分流到这里；本文件的拖放遮罩文案又要取编辑器的落点判据）。
+// renderLogSlice / renderLogResults / toggleLogSearchPane 不对外导出，
+// 由下面 tab 注册表的钩子调它们
 extendTabKind('log', 'viewer', {
   build(path, gotoLine) { return buildLogViewer(path, gotoLine); },
 });
 
-// 全盘模块化阶段 3（M1）：本类型在 tab 注册表上登记自己的联动——原来是
-// switchTab 里按 kind 写死调 renderLogSlice、util.js 抽屉里 typeof 探测
-// closeLogViewer，两处都让终端核心 / 底层枢纽反向依赖本文件。
+// 本类型在 tab 注册表上登记自己的联动（终端核心 / 底层枢纽不反向依赖本文件）
 registerTabKind('log', {
   // 日志 tab：重渲染虚拟列表（display:flex 后尺寸才正确）
   onActivate(conn) {
@@ -890,15 +874,13 @@ registerTabKind('log', {
   // 通用关闭入口（侧栏 ✕ 等处经 tabClose 走到这里）
   close(pid) { closeLogViewer(pid); },
 
-  // ---- 以下三条（全盘模块化阶段 3，M3）：原来是三个枢纽各自写死
-  // `kind === 'log'` 直接调本文件的函数，搬家时逐字保留 ----
-  // 「文档内搜索」快捷键落到日志 tab：激活底部查找分栏。原 sidebar.js 的
-  // document keydown
+  // ---- 以下三条：宿主枢纽按 kind 分派到本文件的联动入口 ----
+  // 「文档内搜索」快捷键落到日志 tab：激活底部查找分栏
   docSearch(conn) {
     toggleLogSearchPane(conn, true);
     if (conn.searchInput.value) conn.searchInput.select();
   },
-  // 窗口尺寸变化：重渲染虚拟列表。原 terminal-core.js 的 window resize
+  // 窗口尺寸变化：重渲染虚拟列表
   onResize(conn) {
     renderLogSlice(conn);
     // 搜索结果列表同渲染：容器变高不触发 scroll，renderLogResults 的
@@ -906,7 +888,7 @@ registerTabKind('log', {
     const ls = conn.logState;
     if (ls && ls.searchTotal) { ls.resRenderStart = -1; ls.resRenderEnd = -1; renderLogResults(conn); }
   },
-  // 最小化 / 失焦后恢复：原 terminal-core.js 的 _refitActiveTerminal
+  // 最小化 / 失焦后恢复（对应 terminal-core.js 的 _refitActiveTerminal 场景）
   onRestore(conn) {
     // 最小化期间 clientHeight 被压到极小，渲染范围也随之缩成几行；恢复后
     // 范围变大但 renderLogSlice 的相等性短路可能因旧值比较而漏渲染。
@@ -920,5 +902,5 @@ registerTabKind('log', {
   },
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { buildLogViewer, closeLogViewer };

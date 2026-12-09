@@ -961,5 +961,5 @@ function _onUp() {
 
 function _swallow(e) { e.stopPropagation(); e.preventDefault(); }
 
-// 全盘模块化阶段 3 的表面：ES module 导出（不上 window）
+// 表面：ES module 导出（导出不上 window）
 export { teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND };

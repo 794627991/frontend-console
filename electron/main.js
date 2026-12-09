@@ -1,9 +1,8 @@
 'use strict';
-// 前端控制台 Electron 壳（P0~P4 已完成，P4 起唯一形态）
-// 方案：docs/设计历史/electron迁移方案_2026-11-20.md
+// 前端控制台 Electron 壳（唯一形态）
 // 职责：单实例锁 → spawn Python 后端（--headless）→ 轮询 endpoint.json +
 // /api/status 就绪 → BrowserWindow.loadURL → 双向生命周期（后端退→壳退，
-// 壳退→树杀后端）。P2 无边框/窗控/托盘、P3 网页 tab + 密码、P4 截图覆盖窗。
+// 壳退→树杀后端）。另有无边框/窗控/托盘、网页 tab + 密码、截图覆盖窗。
 //
 // 已知边界：
 // - 后端 stdout 被 backend_log 截进内存环形缓冲，壳的 pipe 收不到——后端
@@ -20,19 +19,19 @@ const path = require('path');
 const util = require('util');
 
 // 后端冷启动超时：packaged=60s（exe 解压+Flask+worker 余量）；源码形态
-// 放宽到 180s。2026-11-23 总审计 a683-A8：原注释理由是「首启先跑 pip 补装
-// （镜像慢）」——deps_bootstrap 早已改为只打印 pip 指引并让后端退出、
-// 不自动装，该理由失效。数值保留：源码形态是纯 .py 导入（无 pyd）+ 首次
-// .pyc 编译 + 杀软扫描源码树，比打包形态慢得多；超时的代价是误杀一个
-// 其实能起来的后端，多等的代价只是慢机器上弹框晚一点——宁慢勿误杀。
+// 放宽到 180s。理由是源码形态本身慢：纯 .py 导入（无 pyd）+ 首次
+// .pyc 编译 + 杀软扫描源码树，比打包形态慢得多；不是「首启先跑 pip 补装」
+// ——deps_bootstrap 早已改为只打印 pip 指引并让后端退出、不自动装。
+// 超时的代价是误杀一个其实能起来的后端，多等的代价只是慢机器上弹框
+// 晚一点——宁慢勿误杀。
 const BOOT_TIMEOUT_MS = 60 * 1000;   // 默认（packaged）
 const BOOT_TIMEOUT_DEV_MS = 180 * 1000;
 const POLL_MS = 250;
 
-// CDP（调试能力常开，用户令 a624 同款）：沿用历史端口 9222，MCP 的
-// devtools_* 工具链零改动继续可用（本机单用户工具，信任模型不变）
+// CDP（调试能力常开，用户令）：固定端口 9222，MCP 的
+// devtools_* 工具链继续可用（本机单用户工具，信任模型不变）
 app.commandLine.appendSwitch('remote-debugging-port', '9222');
-// 后台可用（2026-11-25 用户令：AI 浏览器必须能后台/最小化/失焦下继续操作）。
+// 后台可用（用户令：AI 浏览器必须能后台/最小化/失焦下继续操作）。
 // Chromium 默认会「节流/冻结」不可见渲染进程：被遮挡就暂停 rAF 与出帧，
 // 最小化更彻底——AI 的点击/输入被丢弃、截图挂死。两个开关：
 //   disable-backgrounding-occluded-windows  被其他窗口完全遮挡时不降优先级
@@ -51,8 +50,8 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 // Chromium 在 Windows 上有一套「原生窗口遮挡计算」（CalculateNativeWinOcclusion）：
 // 窗口被别的窗口盖住就判定为 occluded → webContents 转 hidden → 停帧停输入。
-// 这正是「用户看着别的软件、AI 在后台点不动」的直接原因（ZCode 无头模式天然
-// 没有这个问题）。关掉它，《被遮挡》就不再等于《隐藏》。最小化时 guest 靠
+// 这正是「用户看着别的软件、AI 在后台点不动」的直接原因。
+// 关掉它，「被遮挡」就不再等于「隐藏」。最小化时 guest 靠
 // will-attach-webview 里的 backgroundThrottling=false 保持 visible（实测），
 // ai_browser.py 的 Emulation 唤醒链只是读不到状态/页面被冻结时的兜底。
 // 注意：Electron 启动早期只能 appendSwitch 一次同名开关，否则后者覆盖前者——
@@ -60,14 +59,14 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 // Chromium 日志只留 FATAL（log-level 3）：网页内容自身的网络噪音
 // （如 B站 P2P tracker DNS 失败 errorcode -105）不该刷壳 stdout，
-// 用户令壳启动后即安静，内容侧问题走统一日志，DevTools
+// 用户令壳启动后即安静，内容侧问题走统一日志，深度排查开 DevTools。
 
 
-// 2026-11-23 退役改造：~/.serialconsole_pro 退役——锚点=固定公式（与后端
-// app_state._anchor_dir 同步）：appData 下 frontend-console-shell\backend。
-// 对抗审计修正：不用 app.getPath('userData')——文件尾部有 userData 统一
+// 状态目录锚点=固定公式（与后端 app_state._anchor_dir 同步）：appData 下
+// frontend-console-shell\backend。
+// 不用 app.getPath('userData')——文件尾部有 userData 统一
 // setPath（前端控制台），依赖求值顺序才能对齐太脆；显式公式两形态恒同址。
-// 复审 N7①：FC_STATE_DIR 覆盖口——测试/隔离给壳与后端同设同一值，消除
+// FC_STATE_DIR 覆盖口——测试/隔离给壳与后端同设同一值，消除
 // 「known-folder 不认 APPDATA 环境变量覆盖」的分叉面（生产环境不设即走公式）。
 const STATE_DIR = process.env.FC_STATE_DIR ||
   path.join(app.getPath('appData'), 'frontend-console-shell', 'backend');
@@ -78,7 +77,7 @@ const ENDPOINT_FILE = process.env.FC_ENDPOINT_FILE ||
 // 窗口记忆落盘（userData 随 productName，与双实例互斥同一套语义）
 const SHELL_STATE = () => path.join(app.getPath('userData'), 'shell-state.json');
 // 后端 config 的位置（close_to_tray 等用户设置——用户在设置页改的值两边都认）。
-// 2026-11-23（用户令，最终版）：config.json **永远在 工具目录\data**，不跟着
+// （用户令，最终版）：config.json **永远在 工具目录\data**，不跟着
 // 数据目录迁移走——它是「数据迁到了哪」的唯一记录者。
 // 工具目录（与后端 app_state._app_dir 同口径）：
 //   打包形态  resources\backend（后端 exe 所在处）
@@ -88,13 +87,13 @@ const TOOL_DATA_DIR = process.env.FC_TOOL_DATA_DIR || (app.isPackaged
   ? path.join(process.resourcesPath, 'backend', 'data')
   : path.join(__dirname, '..', 'data'));
 const CONFIG_FILE = path.join(TOOL_DATA_DIR, 'config.json');
-// P3 密码库（用户令：壳内保存/自动填充）：主进程 safeStorage 加密存储 +
+// 密码库（用户令：壳内保存/自动填充）：主进程 safeStorage 加密存储 +
 // guest 极简 preload（隔离世界、不向页面暴露 API）。guest 由
 // will-attach-webview 强制挂载，renderer 传入的 preload 一律被覆盖。
 const pwStore = require('./passwords');
 const GUEST_PRELOAD = path.join(__dirname, 'guest-preload.js');
 
-// 统一日志（用户令 2026-11-23：调试日志非必要不写盘，全走工具自带内存
+// 统一日志（用户令：调试日志非必要不写盘，全走工具自带内存
 // 日志系统）。去向三条：
 //   1) stdout（dev 控制台观察用；GUI 启动无人看，零成本）
 //   2) 内存环形缓冲 → 批量转发后端 /api/shell_log → 诊断面板 tag=shell
@@ -117,8 +116,7 @@ function log(...args) {
 }
 const _LOG_BATCH = 20;    // 与后端 api_shell_log 的 lines[:20] 严格对齐
 let _logInFlight = false; // 单飞：后端忙/死时日志突发不再打请求风暴
-let _logRetryT = null;    // 失败重试定时（注释曾写「3s 后重试」但旧实现
-                          // 并没有定时器——对抗审 2026-11-23 实锤）
+let _logRetryT = null;    // 失败重试定时（单个，3s 一次；不叠加避免请求风暴）
 function _logFlush() {
   if (_logInFlight || !endpointUrl || _logSent >= _logBuf.length) return;
   _logInFlight = true;
@@ -129,8 +127,8 @@ function _logFlush() {
       body: JSON.stringify({ lines }),
       signal: AbortSignal.timeout(2000),
     }).then((r) => r.json().then((j) => {
-      // 按后端**实际处理数**推进游标（旧版按发送数推进，批次超 20 时
-      // 静丢尾巴——日志突发期恰是最需要留证的时候）
+      // 按后端**实际处理数**推进游标：按发送数推进会在批次超 20 时
+      // 静丢尾巴——日志突发期恰是最需要留证的时候
       const n = (j && typeof j.n === 'number')
         ? Math.max(0, Math.min(j.n, lines.length)) : lines.length;
       _logSent += n;
@@ -185,7 +183,7 @@ function resolveBackend() {
       if (Array.isArray(arr) && arr.length) return arr;
     } catch (e) { log('FC_BACKEND_CMD 解析失败，回落默认探测'); }
   }
-  // 单值覆盖（D/调试包用）：bat 里拼 JSON 数组是转义地狱——直接给后端
+  // 单值覆盖（调试包用）：bat 里拼 JSON 数组是转义地狱——直接给后端
   // exe 路径即可，--headless 由壳补上
   if (process.env.FC_BACKEND_EXE) {
     const p = String(process.env.FC_BACKEND_EXE);
@@ -195,7 +193,7 @@ function resolveBackend() {
     log('FC_BACKEND_EXE 无效，回落默认探测：', p);
   }
   if (app.isPackaged) {
-    // P1 定安装布局；P0 约定 resources/backend/ 下的后端 exe
+    // 打包布局约定：resources/backend/ 下的后端 exe
     const dir = path.join(process.resourcesPath, 'backend');
     try {
       const exe = fs.readdirSync(dir).find(
@@ -301,7 +299,7 @@ async function boot() {
       // 后端 file_assoc 不能再用 sys.executable——那是 sidecar 后端，不是壳
       FC_SHELL_EXE: process.execPath,
       FC_SHELL_APP: app.isPackaged ? '' : path.resolve(__dirname),
-      // P3 网页 tab：壳形态标记 + Electron 分区目录（web_tabs.py 认
+      // 网页 tab：壳形态标记 + Electron 分区目录（web_tabs.py 认
       // FC_WEBTAB_SHELL 即返回兼容 stub——视图归前端 DOM，后端只留密码库）
       FC_WEBTAB_SHELL: '1',
       // 启动亲和令牌：后端写进 endpoint.json——壳就绪判据认 token 不认
@@ -316,8 +314,8 @@ async function boot() {
   // spawn 报错后 'exit' 不保证再来、exitCode 仍为 null——就绪轮询靠它提前收手，
   // 否则 fatal 弹框之后还要空转到 deadline
   let spawnFailed = false;
-  // 2026-11-23 总审计 a683-A5：可执行不存在/无权限时 spawn 报的是 'error'
-  // 而不是 'exit'——原先没挂监听，异常冒成 uncaughtException，壳无声消失、
+  // 可执行不存在/无权限时 spawn 报的是 'error'
+  // 而不是 'exit'——没挂监听的话异常会冒成 uncaughtException，壳无声消失、
   // 没有任何弹框。这里接管并走 fatal（与 exit 分支同一条告知链）。
   backend.on('error', (err) => {
     spawnFailed = true;
@@ -329,8 +327,8 @@ async function boot() {
       '排查：' + SHELL_LOG);
   });
   backend.on('exit', (code, signal) => {
-    // 2026-11-23 总审计 a683-A4：log() 是 args.join(' ')，不解析占位符——
-    // 原先写 %s 的这行会把占位符原样留在日志里、数值甩到行尾
+    // log() 是 args.join(' ')，不解析占位符——占位符会被原样留在日志里、
+    // 数值甩到行尾，所以带占位符的日志必须先过 util.format
     log(util.format('后端退出 code=%s signal=%s（booted=%s）', code, signal, booted));
     // 优雅退出链中后端先退是预期（quitApp→/api/quit→清理→自灭），静默
     if (exiting || reallyQuitting) return;
@@ -390,22 +388,22 @@ function pipeTag(stream, tag) {
   });
 }
 
-// ---- P2 窗体收尾：窗口记忆 / IPC 窗控 / 托盘 / 优雅退出 ----
+// ---- 窗体收尾：窗口记忆 / IPC 窗控 / 托盘 / 优雅退出 ----
 
 // 本次 spawn 注入后端的启动亲和令牌（boot() 里赋值）。模块级是因为两处
 // 消费：就绪轮询（只认回写了同一 token 的 endpoint）与 readConfigBool。
 let BOOT_TOKEN = '';
 
 function readConfigBool(key, dft) {
-  // 尊重 dft：key 缺失用默认（原先 !== false 写法忽略 dft 参数）
+  // 尊重 dft：key 缺失用默认（别用 !== false 判断——会忽略 dft 参数）
   // 容忍 UTF-8 BOM（本仓库编辑链会产出带 BOM 的文件）
   // config 的位置：优先用后端写在 endpoint.json 里的 tool_data_dir（两边永远
-  // 同址）；拿不到才回落到上面自己推的 TOOL_DATA_DIR（第八轮审计 R8-6：嵌套形
+  // 同址）；拿不到才回落到上面自己推的 TOOL_DATA_DIR（嵌套形
   // 调试包里壳与后端不在同一层，各推各的会错位）。点 ✕ 一定在后端启动之后。
   let cfgFile = CONFIG_FILE;
   try {
     const ep = JSON.parse(fs.readFileSync(ENDPOINT_FILE, 'utf-8'));
-    // 2026-11-23 总审计（a688 审计 A-3）：只采信**本次启动**的后端写的
+    // 只采信**本次启动**的后端写的
     // endpoint——工具目录挪位后启动失败时，残留文件里的 tool_data_dir
     // 指向旧位置，不比对就会去读旧位置的 config.json。token 不符一律回落。
     // （窗口只在就绪轮询认下同一 token 之后才开，所以这里不必再放宽）
@@ -430,7 +428,7 @@ function loadShellState() {
   return null;
 }
 
-// 记忆窗格语义（用户定调，pywebview 形态同款平移）：最大化→关→回最大化；
+// 记忆窗格语义（用户定调）：最大化→关→回最大化；
 // 窗口化→关→回窗口化。max 独记 flag，bounds 只存 Normal 态（getNormalBounds）
 function saveShellState() {
   if (!win) return;
@@ -452,16 +450,16 @@ let balloonShown = false; // 每进程一次「已驻留托盘」气泡（不碰
 // IPC 转给前端 openFileSmart；第二实例由 second-instance 的 argv 再送一次。
 let pendingOpenFile = parseOpenFileArg(process.argv);
 
-// 2026-11-24 用户实锤（源码形态：取消接管→重新接管→双击 txt 没反应）：窗口
+// 用户实锤（源码形态：取消接管→重新接管→双击 txt 没反应）：窗口
 // 被唤起、文件不开。根因——Windows 上 second-instance 的 argv **不是**第二
 // 实例的原序命令行：Chromium 重新拼接时开关全排在前、位置参数排在后
 // （Electron 45.4.1 隔离实测）：
 //   [exe, --open-file, --allow-file-access-from-files, --remote-debugging-port=…,
 //    <app 目录>, <文件>]
-// 原实现取「--open-file 的下一个元素」= --allow-file-access-from-files，以 --
+// 取「--open-file 的下一个元素」会拿到 --allow-file-access-from-files，以 --
 // 开头即判空。首启（process.argv 原序，--open-file 后紧跟路径）没这个问题，
 // 所以「壳没开时双击」是好的、「壳已开时双击」是坏的。
-// 修：--open-file 开关存在为前提，路径到位置参数里找「是已存在文件的」，从后
+// 因此：--open-file 开关存在为前提，路径到位置参数里找「是已存在文件的」，从后
 // 往前取第一个（源码形态的 app 目录是目录，自然跳过）；首启/第二实例两种
 // 顺序同一函数通吃。以 -- 开头的路径不认（资源管理器给的是绝对路径）。
 function parseOpenFileArg(argv) {
@@ -488,7 +486,7 @@ function notifyOpenFile(p) {
   win.webContents.send('fc:open-file', p);
 }
 
-// ---- 在线升级（2026-12-01，参照 ZCode 的做法）----
+// ---- 在线升级 ----
 // 发布与在线升级全部走 electron-builder 的安装包（升级 zip 已退役）。后端下载并
 // 校验好安装包后（src/updater.py），起壳的第二实例并带 --fc-install-update <安装包>；
 // 单实例锁把它转给正在运行的那一个（second-instance），由它去装。
@@ -536,8 +534,8 @@ function runInstallerAndQuit(setup) {
   // 同一套校验（暂存目录里、名字像安装包、文件存在）
   const pkg = parseInstallUpdateArg([UPDATE_FLAG, String(setup || '')]);
   if (!pkg) { fail('升级请求不合法：安装包不在暂存目录里，或文件名不对'); return; }
-  // **版本单调性**（对抗审计 P2）：第二实例的入口任何本地进程都能调，壳原来只校验
-  // 「位置 + 文件名形状」——可以拿一个旧版/被替换的同名包让运行中的应用退出并执行，
+  // **版本单调性**：第二实例的入口任何本地进程都能调，只校验
+  // 「位置 + 文件名形状」的话——可以拿一个旧版/被替换的同名包让运行中的应用退出并执行，
   // 绕过后端「只升不降」。文件名里的版本必须 >= 当前版本；哈希仍由后端 run_update
   // 在起第二实例如前完成（这里不重复算几百 MB）。
   const fm = /^前端控制台-Setup-([\d.]+)\.exe$/.exec(path.basename(pkg));
@@ -561,13 +559,13 @@ function runInstallerAndQuit(setup) {
     try { _snipDestroy(); } catch (_) {}   // 常驻截图窗一并收掉
     // ① 后端清理完、窗口关掉之后才拉起安装器。--updated：升级——沿用注册表里的原
     //    目录、跳过许可/目录页、保留用户数据（installer.nsh 留
-    //    resources\backend\data）。**不传 /S（2026-12-01 用户令：不要静默安装——
+    //    resources\backend\data）。**不传 /S（用户令：不要静默安装——
     //    安装过程用户看不到像话吗）**：升级时打开可见的安装向导，解包进度与完成页
     //    用户都看得到，完成页「运行前端控制台」默认勾选、点「完成」即启动新版；
     //    旧卸载器仍静默跑（保数据、无界面）。不传 /allusers（会触发提权）
     // **spawn 的失败是异步 'error' 事件**（EACCES/ENOENT/被安全软件锁住），
-    // try/catch 只能兜同步段——2026-12-01 对抗审计实锤：原实现同步 catch 兜底
-    // 永不执行，失败时壳已退出、安装器没起来，用户手里既没应用也没安装向导。
+    // try/catch 只能兜同步段——同步 catch 兜底永不执行，失败时壳已退出、
+    // 安装器没起来，用户手里既没应用也没安装向导。
     // 顺序：等 'spawn' 事件（进程真的起来了）再退出壳；'error' 或 5 秒超时
     // 都按失败处理——重新拉起旧版应用，安装包留在暂存目录里可重试。
     let settled = false;
@@ -575,7 +573,7 @@ function runInstallerAndQuit(setup) {
       if (settled) return;
       settled = true;
       // 壳已经收尾了，回不到原样：把应用重新拉起来（还是旧版），安装包留在
-      // 暂存目录里，用户可以再点一次或手动运行（ZCode 的同款处理）
+      // 暂存目录里，用户可以再点一次或手动运行
       log('[update] 安装器拉起失败，重新启动应用：' + why);
       app.relaunch();
       app.exit(1);
@@ -601,12 +599,11 @@ function runInstallerAndQuit(setup) {
 
 function backendQuitGraceful() {
   // 通知后端跑清理链（串口/SSH 落盘收口 → worker 优雅停 → base_url 回滚
-  // → os._exit）。后端**秒回 200、清理在后台线程**（a680 设计）——收到
-  // 200 ≠ 清理完成。对抗审 A 实锤：原实现 200 即 resolve → destroy +
-  // app.quit → will-quit 立即树杀，清理链被截在 ~0ms。
-  // 修：200 后轮询 /api/status 直到连不上（=清理完自灭）再放行退出；
-  // 上限 3.5s（manage_stop 预算 3.5s + 与 a680「有界等待，超时树杀兜底」
-  // 同哲学）。
+  // → os._exit）。后端**秒回 200、清理在后台线程**——收到
+  // 200 ≠ 清理完成：200 即放行的话，will-quit 的树杀会把清理链截在 ~0ms。
+  // 所以 200 后轮询 /api/status 直到连不上（=清理完自灭）再放行退出；
+  // 上限 3.5s（manage_stop 预算 3.5s + 「有界等待，超时树杀兜底」
+  // 同一哲学）。
   if (!endpointUrl) return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => resolve();
@@ -643,17 +640,17 @@ function quitApp() {
 function showWindowFromTray() {
   if (!win) return;
   // 记忆窗格：最小化态先 restore（回 pre-minimize 形态，含最大化），
-  // 其余直接 show——与 pywebview 形态 _tray_show 同语义
+  // 其余直接 show
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
 }
 
-// ---- 托盘菜单（原 pywebview 自绘菜单内容全量平移，Electron 原生呈现）----
-// 原实现 src/tray.py _make_menu_provider：Proxy 段（状态/启停/模式/压缩
+// ---- 托盘菜单 ----
+// 菜单结构：Proxy 段（状态/启停/模式/压缩
 // 子菜单）+ 内部功能模块的那一段（trayExtra，按目录在不在加载）+ 打开设置/关于/
 // 退出。数据面在 worker（headless 恒 offload），经主后端 307 中继，fetch
-// 自动跟随。状态 2s 缓存同原实现；右键用缓存瞬时弹出，后台刷新下次生效
+// 自动跟随。状态 2s 缓存；右键用缓存瞬时弹出，后台刷新下次生效
 const trayCache = { proxy: null, proxyTs: 0, ver: null };
 
 // 托盘的内部功能扩展：electron/internal/ 目录在才加载（接口见 internal/tray-extra.js
@@ -673,7 +670,7 @@ function fetchJson(url, timeoutMs) {
 }
 
 function fetchTextPost(url, body, timeoutMs) {
-  // 托盘操作 fire-and-forget（原实现同款语义：面板是完整入口，菜单只是
+  // 托盘操作 fire-and-forget（面板是完整入口，菜单只是
   // 快捷方式，失败静默）；完成后刷新缓存让下次右键见新态
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeoutMs);
@@ -779,8 +776,7 @@ function setupTray() {
       catch (e) { log('托盘菜单弹出失败：', e.message); }
       trayFetch();   // 后台刷新缓存+tooltip，下次右键见新态
     });
-    // 周期刷新（tooltip 新鲜度；原实现有 5s tooltip daemon，壳侧 30s
-    // 足够——菜单打开时还有 2s 缓存兜着）
+    // 周期刷新（tooltip 新鲜度；30s 足够——菜单打开时还有 2s 缓存兜着）
     setInterval(() => { trayFetch().catch(() => {}); }, 30 * 1000);
   } catch (e) {
     log('托盘创建失败（close_to_tray 将不可用，✕ 直接退出）：', e.message);
@@ -795,8 +791,8 @@ function pushWinState() {
 }
 
 // 最大化工作区重钉（启动期 maximize-before-show 路径的保险）：
-// fullscreenable:false 已治交互最大化，但启动即 maximize 的路径实测
-// 仍会以全屏尺寸越界盖住任务栏（用户首截图实锤；之后被激活/重排
+// fullscreenable:false 治的是交互最大化，但启动即 maximize 的路径实测
+// 仍会以全屏尺寸越界盖住任务栏（用户实锤；之后被激活/重排
 // 「自愈」所以后续正常）。最大化态下 setBounds 不会清 WS_MAXIMIZE
 // （IsZoomed 仍真，restore 语义不受影响）。
 function pinMaximizeToWorkArea() {
@@ -824,18 +820,17 @@ function openWindow(url) {
     minWidth: 900,
     minHeight: 600,
     title: '前端控制台',
-    frame: false,   // P2 无边框（页面 topbar 自绘 + drag 区接管）
+    frame: false,   // 无边框（页面 topbar 自绘 + drag 区接管）
     // Windows 无边框窗已知坑：默认 fullscreenable 下 maximize() 会按「全屏
     // 式」铺满整屏（连任务栏一起盖掉，用户实锤「本应该是任务栏的」）而非
-    // 收敛到工作区。关掉它最大化才正常。工具不用真全屏（旧
-    // /api/window/fullscreen 已随 P4 退役），无损失。
+    // 收敛到工作区。关掉它最大化才正常。工具不用真全屏，无损失。
     fullscreenable: false,
     show: false,    // 首绘后再显（白屏闪避）
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      // P3 网页 tab：<webview> 标签（DOM 元素——UI 悬浮可直接盖住，静止帧
-      // 方案退役的根基）；guest 自身 sandbox、无 preload
+      // 网页 tab：<webview> 标签（DOM 元素——UI 悬浮可直接盖住）；
+      // guest 自身 sandbox、无 preload
       webviewTag: true,
     },
   };
@@ -847,7 +842,7 @@ function openWindow(url) {
   }
   win = new BrowserWindow(opts);
   win.webContents.on('will-attach-webview', (_e, webPreferences, params) => {
-    // 2026-11-24 AI 浏览器视图不挂密码填充 guest-preload（AI 自动操作登录页
+    // AI 浏览器视图不挂密码填充 guest-preload（AI 自动操作登录页
     // 不该弹「保存密码」/候选填充）；其余加固项照旧。分区名只在这个事件里
     // 有（did-attach-webview 的 params 里没有，实测）——所以在这里凭它决定
     // 挂不挂 preload，并记下标记给 did-attach-webview 兜底（那里的首选判据
@@ -864,7 +859,7 @@ function openWindow(url) {
     webPreferences.sandbox = true;
     webPreferences.webSecurity = true;
     webPreferences.allowRunningInsecureContent = false;
-    // 后台可用（2026-11-25 用户令：AI 浏览器后台/最小化/失焦下继续操作）。
+    // 后台可用（用户令：AI 浏览器后台/最小化/失焦下继续操作）。
     // **只给 AI 浏览器视图设**，普通网页标签页（persist:webtabs）保持默认。
     // 官方类型声明（electron.d.ts 的 backgroundThrottling）说的是「同窗口里只要有
     // 一个 webContents 关了这个，**整窗的帧合成**都不再节流」——但受控实验实测
@@ -898,7 +893,7 @@ function openWindow(url) {
       'loadURL 失败：' + code + ' ' + desc + '\n' + url2 + '\n\n' +
       '后端 endpoint：' + ENDPOINT_FILE);
   });
-  // 外链一律系统浏览器（P3 网页 tab 落地前的定调降级，方案风险表兜底）。
+  // 外链一律系统浏览器（定调：外链不进壳）。
   // 不放行 Electron 子窗：自动 window.open 的子窗会**继承本 preload**——
   // 外站拿到 pywebview shim（文件对话框能力）= 安全红线
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -914,7 +909,7 @@ function openWindow(url) {
       }
     } catch (_) { e.preventDefault(); }
   });
-  // a624 语义平移（P4）：屏蔽浏览器级快捷键（F5/F12/Ctrl+R/Ctrl+Shift+I/J）
+  // 屏蔽浏览器级快捷键（F5/F12/Ctrl+R/Ctrl+Shift+I/J）
   // ——刷新走页面「强制刷新」按钮，DevTools 走日志窗按钮（fc:devtools）。
   // 网页 tab 是独立 guest，不受本 handler 影响（F5/Ctrl+F 在那边是本职）。
   win.webContents.on('before-input-event', (e, input) => {
@@ -936,7 +931,7 @@ function openWindow(url) {
     if (pendingOpenFile && win && !win.isDestroyed()) {
       const p = pendingOpenFile;
       pendingOpenFile = null;
-      // 2026-11-23 总审计 a683-A6：补发路径原只 send 不唤起——窗口藏在
+      // 补发路径只 send 不唤起的话——窗口藏在
       // 托盘、恰逢页面重载时双击文件，用户看不到任何反应。与
       // notifyOpenFile 的即时路径同款唤起。首启除外：ready-to-show 未到
       // 之前窗口是故意不显的（白屏闪避），不抢这个时机。
@@ -985,13 +980,13 @@ function openWindow(url) {
   });
   win.loadURL(url);
   setupTray();
-  // 截图常驻窗预热（旧 snip.prewarm 同款）：避开主窗创建高峰，3s 后拉起
+  // 截图常驻窗预热：避开主窗创建高峰，3s 后拉起
   // 隐藏 renderer——第一次热键/📷 即 <1s 且零黑屏
   setTimeout(() => { try { prewarmSnip(); } catch (_) {} }, 3000);
   log('窗口已开 loadURL=' + url);
 }
 
-// ---- guest 开窗路由（P0 审计修）：<webview> 元素上没有 setWindowOpenHandler
+// ---- guest 开窗路由：<webview> 元素上没有 setWindowOpenHandler
 //（45.4.1 实测 undefined）、new-window 事件不触发、主窗 handler 管不到
 // guest——guest 的 window.open 会直接开裸 Electron 窗。主进程按
 // webContents 类型收口：webview guest 一律 deny + 通知主窗页面开新网页 tab
@@ -1002,9 +997,9 @@ app.on('web-contents-created', (_e, contents) => {
   if (contents.getType() !== 'webview') return;
   contents.setWindowOpenHandler(({ url }) => {
     // 只放行 http(s) 推送开 tab；about:blank/其他 scheme 纯 deny
-    //（防空白 tab 与无效推送——二轮复审建议）
+    //（防空白 tab 与无效推送）
     if (/^https?:/i.test(url) && win && !win.isDestroyed()) {
-      // 2026-11-24 AI 浏览器视图的弹窗留在它自己里（用户正看着它被 AI 操作，
+      // AI 浏览器视图的弹窗留在它自己里（用户正看着它被 AI 操作，
       // 不该跳去别的 tab）；其余 webview 照旧推到主 tab 栏开网页 tab
       if (aibrIds.has(contents.id)) {
         win.webContents.send('fc:aibr-open-url', url);
@@ -1035,7 +1030,7 @@ app.on('web-contents-created', (_e, contents) => {
   });
 });
 
-// ---- AI 浏览器（2026-11-24 用户需求：AI 用 CDP 操作网页时，页面显示在 AI
+// ---- AI 浏览器（用户需求：AI 用 CDP 操作网页时，页面显示在 AI
 // 会话右侧分屏，用户看着 AI 操作）----
 // 前端（web/js/harness/ai-browser.js）在分屏里建
 // <webview partition="persist:fc-ai-browser">；本进程三件事：
@@ -1055,8 +1050,8 @@ let aibrPending = false;
 function aibrIsAiGuest(gwc) {
   // 不依赖 will-attach / did-attach 先后交替的判据：直接看这个 guest 用的是不是
   // AI 浏览器的分区。判不出来给 null（交给 aibrPending 兜底）。
-  // （原先只靠「will-attach 认出来 → 紧随其后的 did-attach 认领」，两个 webview
-  //   的挂载事件一旦交错就会漏认或认错——对抗复审指出，顺序没有保证）
+  // （别只靠「will-attach 认出来 → 紧随其后的 did-attach 认领」：两个 webview
+  //   的挂载事件一旦交错就会漏认或认错，顺序没有保证）
   try { return gwc.session === eSession.fromPartition(AIBR_PARTITION); }
   catch (_) { return null; }
 }
@@ -1087,13 +1082,13 @@ function aibrRegister(gwc) {
   });
 }
 
-// AI 浏览器 guest 常驻帧订阅（2026-11-25 审查 a699 时实测补的；用户令「后台 / 最小化 /
+// AI 浏览器 guest 常驻帧订阅（用户令「后台 / 最小化 /
 // 失焦也能用」在截图上的缺口）。
 // 受控实验（真实最小化 + WebView guest，Electron 45.4.1 / Chromium 156；隔离环境）：
 //   ① 最小化后页面是活着的：Runtime.evaluate 2~4ms、rAF 回调照常、点击送达。但帧呈现不出来
 //     ——窗口最小化后显示合成器不绘制，Page.captureScreenshot 等的那次呈现永远不来；窗口一被
 //     还原，挂着的截图立刻返回（实测一张挂了 28 秒的就是这样「成功」的）。
-//   ② a699 的唤醒链三步（焦点模拟 / 生命周期激活 / setVisibleSize）都不产生帧：最小化 5 秒后
+//   ② 后端的唤醒链三步（焦点模拟 / 生命周期激活 / setVisibleSize）都不产生帧：最小化 5 秒后
 //     只发其中任意几步再截图，5 种组合全部 6 秒无回应。
 //   ③ 兜底里的 Emulation.setDeviceMetricsOverride 能让「还没点过」的页面出图（但每张先白等
 //     3 秒超时）。一旦点过页面就不行：最小化 30 秒后「点击 → 截图」三条路全挂、共 31 秒，
@@ -1131,8 +1126,8 @@ function aibrPost(path, body) {
   }).then((r) => r.json()).catch(() => null).finally(() => clearTimeout(t));
 }
 
-// ---- 下载接管（2026-11-24 用户令）----
-// 此前壳完全不管下载：Electron 对没接管的下载弹系统保存框，存哪、存没存成只有
+// ---- 下载接管（用户令）----
+// 壳不接管的下载：Electron 对没接管的下载弹系统保存框，存哪、存没存成只有
 // 用户自己知道——工具内的 AI 点完下载只能照页面文案说「浏览器下载列表可见」，
 // 用户自己在网页标签页里下载，更是点了保存就没下文。
 // 用户令：普通网页标签页的下载也对接到同一套——不弹保存框，直接存进下载目录，
@@ -1199,7 +1194,7 @@ function dlTakeOver(item, source) {
     item.on('updated', () => {
       // 别按事件带的 state 字符串过滤：实测（Electron 45，端到端里旁听）这个值是
       // 'progressing'，不是文档写的 'in_progress'——按后者写会把所有进度帧都吃掉，
-      // 面板上的进度条从头到尾是 0，直到结束才跳满（2026-11-24 实跑踩到）。
+      // 面板上的进度条从头到尾是 0，直到结束才跳满。
       // 「还没结束」以 dlItems 为准：done 里会删掉它
       if (!dlItems.has(id)) return;
       const now = Date.now();
@@ -1284,8 +1279,8 @@ async function aibrAttach(wcId) {
   if (!targetId) return { ok: false, err: '取不到该网页视图的 CDP 标识：' + lastErr };
   const r = await aibrPost('/api/ai_browser/attach',
     { wc_id: n, target_id: targetId, partition: AIBR_PARTITION });
-  // 后端没明确回 ok 就算失败：aibrPost 在后端不通 / 回非 JSON 时给 null，原先
-  // 照样回「成功」——前端徽标谎报「已连接」，每次操作空等满超时（对抗审计实锤）
+  // 后端没明确回 ok 就算失败：aibrPost 在后端不通 / 回非 JSON 时给 null，照样
+  // 回「成功」的话——前端徽标谎报「已连接」，每次操作空等满超时（实测实锤）
   if (!r || r.ok !== true) {
     return { ok: false, err: (r && r.err) || '后端没有确认登记（后端未启动或不通）' };
   }
@@ -1301,7 +1296,7 @@ ipcMain.handle('fc:aibr-attach', (e, wcId) => {
 });
 
 // <fc-html2pdf>
-// ---- 网页转 PDF 的隐藏窗口（D14；设计 6.7）----
+// ---- 网页转 PDF 的隐藏窗口 ----
 // pdf 技能的三个脚本要「打开本地 HTML、执行函数、导出 PDF」。不随包带
 // Playwright 的 Chromium（压缩后 114MB、装后 272MB），复用壳自己的。
 //
@@ -1316,16 +1311,16 @@ ipcMain.handle('fc:aibr-attach', (e, wcId) => {
 //     requestAnimationFrame 会停摆（同 _snipCreate）
 //   · focusable: false、show: false——不抢焦点、不上屏，用户的窗口不受影响
 //
-// 【待验证 V01】主窗口最小化时 printToPDF 会不会挂起：上面 993-1018 的
+// 【待验证】主窗口最小化时 printToPDF 会不会挂起：上面帧订阅的
 // 实验记录说的是**截图**（显示合成器不出帧），打印走的是另一条路径，
 // 没在这台机器上验过。挂了再处理，别先入为主地去动窗口状态。
 //
-// 写成工厂是为了能测：tests 用 Node 把 <fc-html2pdf> 两个标记之间的代码
+// 写成工厂是为了能测：tests 用 Node 把这成对标记之间的代码
 // 从 main.js 里切出来执行，注入假的 BrowserWindow（做法同 test_ai_browser
 // 对壳三段代码的处理）。依赖全部从 deps 进来，这段代码自己不 require。
 function _fcHtml2PdfMake(deps) {
   const { BrowserWindow, path, fs, url, log, setTimeout: setT, clearTimeout: clearT } = deps;
-  const MAX_FN = 256 * 1024;        // 函数源码长度上限（6.7.7）
+  const MAX_FN = 256 * 1024;        // 函数源码长度上限
   const MAX_VAL = 1024 * 1024;      // 返回值上限
   const IDLE_MS = 180 * 1000;       // 壳侧保险：这么久没有新调用就关窗
   //                                   （后端 120 秒就会先关，这里兜底）
@@ -1380,7 +1375,7 @@ function _fcHtml2PdfMake(deps) {
 
   /** 把长度换算成英寸。纯数字按 defUnit（宽高是 px，Puppeteer 的页边距是
    *  英寸）；认 px / pt / in / cm / mm。不合法返回 null。
-   *  【待验证 V06】Electron 的 pageSize.width 文档写的是英寸；这里不赌它接
+   *  Electron 的 pageSize.width 文档写的是英寸；这里不赌它接
    *  不接受带单位的字符串，自己先算成数值。 */
   function _toInches(v, defUnit) {
     const m = /^\s*(\d+(?:\.\d+)?)\s*(px|pt|in|cm|mm)?\s*$/i.exec(String(v == null ? '' : v));
@@ -1389,7 +1384,7 @@ function _fcHtml2PdfMake(deps) {
     return parseFloat(m[1]) * k;
   }
 
-  /** 脚本里 page.pdf(opts) 的选项 → Electron printToPDF 的选项（6.7.4）。
+  /** 脚本里 page.pdf(opts) 的选项 → Electron printToPDF 的选项。
    *  只映射用到的那些；path 由调用方处理，不进这里。 */
   function _pdfOptions(o) {
     const out = {};
@@ -1398,8 +1393,8 @@ function _fcHtml2PdfMake(deps) {
     if (o.tagged === true) out.generateTaggedPDF = true;
     if (typeof o.landscape === 'boolean') out.landscape = o.landscape;
     if (o.width != null || o.height != null) {
-      // 只给一边时另一边用 Chromium 的默认纸型（8.5 × 11 英寸）——原渲染器就是
-      // 这样，脚本把这两个选项当各自可选（自审 S-2）
+      // 只给一边时另一边用 Chromium 的默认纸型（8.5 × 11 英寸）；
+      // 脚本把这两个选项当各自可选
       const w = o.width != null ? _toInches(o.width, 'px') : 8.5;
       const h = o.height != null ? _toInches(o.height, 'px') : 11;
       if (!(w > 0) || !(h > 0)) return null;
@@ -1420,7 +1415,7 @@ function _fcHtml2PdfMake(deps) {
   }
 
   // 页面对象这边认得的导出选项。其余的（scale、pageRanges、headerTemplate……）
-  // 壳不映射；静默丢弃会让人以为生效了——把它们报回去，由页面对象提示（自审 B-24）
+  // 壳不映射；静默丢弃会让人以为生效了——把它们报回去，由页面对象提示
   const PDF_KNOWN = ['path', 'printBackground', 'preferCSSPageSize', 'tagged', 'landscape',
                      'width', 'height', 'format', 'margin'];
   function _pdfIgnored(o) {
@@ -1466,14 +1461,14 @@ function _fcHtml2PdfMake(deps) {
       },
     });
     win = w;
-    // 空闲关窗的计时从建窗那一刻就开始（2026-11-30 自审 S-1：原来排在加载之后，
-    // 加载挂住的话这个窗口没有任何定时器来收）
+    // 空闲关窗的计时从建窗那一刻就开始（排在加载之后的话，加载挂住时
+    // 这个窗口没有任何定时器来收）
     touch();
     try { w.setMenu(null); } catch (_) {}
     w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     w.webContents.on('will-navigate', (e, u) => {
       // 带主机名的 file://（file://host/share/x）在 Windows 上是一条 UNC 路径，
-      // 会去连 SMB——只放行主机名为空或 localhost 的（自审 S-14）。不能靠
+      // 会去连 SMB——只放行主机名为空或 localhost 的。不能靠
       // fileURLToPath 抛错来判：Windows 上它不抛，直接给出 \\host\share\x
       let ok = false;
       try {
@@ -1486,13 +1481,13 @@ function _fcHtml2PdfMake(deps) {
       if (!ok) e.preventDefault();
     });
     // 权限：请求与检查都要拦。只拦请求的话，走「只检查」路径的权限按默认放行
-    // （自审 S-5；electron.d.ts 写明两者要同时实现）
+    // （electron.d.ts 写明两者要同时实现）
     try {
       w.webContents.session.setPermissionRequestHandler((_wc, _p, cb) => cb(false));
       w.webContents.session.setPermissionCheckHandler(() => false);
     } catch (_) {}
     // 页面能触发的原生对话框（alert / confirm / prompt / beforeunload）一律自动关掉：
-    // 父窗口隐藏不等于对话框不显示，弹出来会抢焦点、卡住页面脚本（自审 S-4）
+    // 父窗口隐藏不等于对话框不显示，弹出来会抢焦点、卡住页面脚本
     w.webContents.on('dialog', (e, _type, cb) => { e.preventDefault(); cb(false); });
     // 这个 session 里页面触发的下载一律取消：它不是用户的下载，不进下载中心
     try { w.webContents.session.on('will-download', (_e, item) => { try { item.cancel(); } catch (_) {} }); } catch (_) {}
@@ -1502,12 +1497,12 @@ function _fcHtml2PdfMake(deps) {
     const onHiddenClosed = () => { if (win === w) win = null; };
     w.on('closed', onHiddenClosed);
     try {
-      // 建会话的守卫（自审 S-1）：没有它，页面引用了连不上的外部资源时后端先超时，
+      // 建会话的守卫：没有它，页面引用了连不上的外部资源时后端先超时，
       // 脚本拿到的是「主界面没有响应」，而壳这边加载完还留一个没人认领的窗口
       await _withTimeout(_load(w, input), 20000,
                          '页面加载超过 20 秒（页面可能引用了连不上的外部资源）');
     } catch (e) {
-      // 只关自己建的这个窗口（自审 S-8）：旧 init 的加载在新 init 换窗之后才
+      // 只关自己建的这个窗口：前一个会话的加载在新会话换窗之后才
       // 失败时，不能把新窗口一并关掉
       if (win === w) win = null;
       try { w.destroy(); } catch (_) {}
@@ -1543,8 +1538,8 @@ function _fcHtml2PdfMake(deps) {
         const a = args.length >= 2 ? JSON.stringify(args[1] === undefined ? null : args[1]) : 'undefined';
         const js = '(async () => { const __r = await (' + fnSrc + ')(' + a + ');' +
                    'return JSON.stringify(__r === undefined ? null : __r); })()';
-        // 返回值上限按 UTF-8 字节算，与后端同口径（自审 S-10）。守卫只结束等待，
-        // 页面里的代码仍在运行——文案里说出来（自审 S-11）
+        // 返回值上限按 UTF-8 字节算，与后端同口径。守卫只结束等待，
+        // 页面里的代码仍在运行——文案里说出来
         const raw = await _withTimeout(wc.executeJavaScript(js), 10000,
                                        '执行超时（上限 10 秒）——页面里的代码仍在运行');
         if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_VAL) {
@@ -1557,12 +1552,12 @@ function _fcHtml2PdfMake(deps) {
         if (!fnSrc || fnSrc.length > MAX_FN) return { ok: false, err: '函数源码为空或超过 256KB 上限' };
         const opt = (args[1] && typeof args[1] === 'object') ? args[1] : {};
         // timeout 要给就给 1 到 120000 的毫秒数，不给按 30 秒。0 在这里没有「不限时」
-        // 的含义——后端不收 0，两边不能各说各的（自审 S-3）
+        // 的含义——后端不收 0，两边不能各说各的
         const rawT = Number(opt.timeout);
         const tmo = (isFinite(rawT) && rawT >= 1) ? Math.min(rawT, 120000) : 30000;
         const t0 = Date.now();
         for (;;) {
-          // 每一轮开始前先看时间：总超时不能拖到「到点之后再跑完一整轮」（自审 S-3）
+          // 每一轮开始前先看时间：总超时不能拖到「到点之后再跑完一整轮」
           if (Date.now() - t0 >= tmo) return { ok: false, err: '等待条件超时（' + tmo + ' 毫秒）' };
           let ok = false;
           try {
@@ -1587,7 +1582,7 @@ function _fcHtml2PdfMake(deps) {
         if (!po) return { ok: false, err: '导出选项里有认不出的尺寸' };
         const buf = await _withTimeout(wc.printToPDF(po), 60000, '导出超时（上限 60 秒）');
         // 先写 .tmp 再改名：不会留下半截的 PDF。任何一步失败都把 .tmp 收走；
-        // 目标被别的程序占用时说人话（自审 S-6）
+        // 目标被别的程序占用时说人话
         const tmp = output + '.tmp';
         try {
           fs.writeFileSync(tmp, Buffer.from(buf));
@@ -1612,7 +1607,7 @@ function _fcHtml2PdfMake(deps) {
           return { ok: false, err: 'viewport 不合法' };
         }
         w.setContentSize(vw, vh);
-        // 等一帧再返回：紧接着的 evaluate / pdf 才看得到新视口（自审 S-17）
+        // 等一帧再返回：紧接着的 evaluate / pdf 才看得到新视口
         try {
           await _withTimeout(wc.executeJavaScript(
             'new Promise((res) => requestAnimationFrame(() => res(1)))'), 2000, '');
@@ -1634,9 +1629,8 @@ const html2pdf = _fcHtml2PdfMake({
 });
 
 // 壳只开一个通道：method 取 init / goto / evaluate / waitForFunction / pdf /
-// addScriptTag / addStyleTag / setViewportSize / close（设计 8.3 写的是三个
-// 通道 init / call / close，这里并成一个——暴露给页面的能力面越小越好，
-// 功能等价）。只认主界面发来的。
+// addScriptTag / addStyleTag / setViewportSize / close——暴露给页面的能力面
+// 越小越好。只认主界面发来的。
 ipcMain.handle('fc:html2pdf-call', (e, req) => {
   if (!win || win.isDestroyed() || e.sender !== win.webContents) {
     return { ok: false, err: '只允许主界面调用' };
@@ -1703,7 +1697,7 @@ ipcMain.on('fc:win-ctl', (_e, act) => {
 });
 ipcMain.handle('fc:win-state-get', () =>
   ({ max: !!(win && !win.isDestroyed() && win.isMaximized()) }));
-// 后端日志窗「打开开发者工具」按钮（原 F12 承接，a624）：壳形态 headless
+// 后端日志窗「打开开发者工具」按钮：壳形态 headless
 // 无 /api/window/devtools 路由，走 IPC。detach=独立 DevTools 窗（frameless
 // 主窗内 dock 会挤布局）
 ipcMain.on('fc:devtools', () => {
@@ -1728,14 +1722,13 @@ ipcMain.handle('fc:pick-dir', async () => {
   return r.canceled ? '' : (r.filePaths[0] || '');
 });
 // 通用「另存为」：导出类功能用（后端日志导出 / 代码索引范围配置导出）。
-// 旧 pywebview 形态靠 main.py 的 _save_file_dialog，P4 把它删了却没补等价物
-// ——两处导出从此弹不出保存框、静默落桌面。现在前端先经此拿到路径，再回传
-// 后端落盘。返回 '' = 用户取消；对话框本身出错则 reject（调用方据此报失败，
+// 前端先经此拿到路径，再回传后端落盘；没有这条通道，导出只能静默落桌面。
+// 返回 '' = 用户取消；对话框本身出错则 reject（调用方据此报失败，
 // 不要回落成「悄悄写到桌面」）。只认主窗。
 ipcMain.handle('fc:save-as', async (event, opts) => {
-  // 2026-11-23 总审计 W-7：非主 UI 调用原先返回 ''——与「用户取消」无法
-  // 区分，多窗/非主 UI 场景静默当取消。拒绝就抛错：调用方的 catch 据此
-  // 报「无法打开保存框」，拒写语义不变。
+  // 非主 UI 的调用直接抛错：返回空串的话与「用户取消」无法区分，
+  // 多窗/非主 UI 场景会静默当取消。调用方的 catch 据此报「无法打开保存框」，
+  // 拒写语义不变。
   if (!_isMainUi(event)) throw new Error('forbidden: save-as 只允许主界面调用');
   const o = opts || {};
   const safe = String(o.defaultName || '')
@@ -1756,7 +1749,7 @@ ipcMain.handle('fc:save-as', async (event, opts) => {
     throw e;
   }
 });
-// 剪贴板（pywebview 兼容层等价实现，FileBridge 全量 7 方法就此齐平）
+// 剪贴板（pywebview 兼容层等价实现，对齐 FileBridge 全量 7 方法）
 ipcMain.handle('fc:clipboard-read', () => clipboard.readText());
 ipcMain.handle('fc:clipboard-write-image', (_e, p) => {
   try {
@@ -1765,29 +1758,29 @@ ipcMain.handle('fc:clipboard-write-image', (_e, p) => {
   } catch (_) { return false; }
 });
 
-// ---- P4 截图覆盖窗（旧 pywebview 常驻窗语义平移）----
+// ---- 截图覆盖窗 ----
 // Python 负责 DPI 抓屏（--snip-grab → TEMP BMP）；壳维护一个**常驻隐藏**
-// BrowserWindow 承载 web/screenshot.html（旧形态同款：常驻 renderer 免每次
+// BrowserWindow 承载 web/screenshot.html（常驻 renderer 免每次
 // 冷启，隐藏期不销毁）。触发 → 发 fc:snip-arm（带底图物理偏移）→ 页面
 // 按自身实测视口取裁剪底图、**画完才回 fc:snip-ready** → 这里才 show。
-// 绝不在 ready-to-show 就 show——那一刻页面还是黑的，用户会看到全屏黑罩
-// （首版实锤）。完成/另存/取消 → 隐藏待命；空闲 10 分钟销毁回收 renderer。
+// 绝不在 ready-to-show 就 show——那一刻页面还是黑的，用户会看到全屏黑罩。
+// 完成/另存/取消 → 隐藏待命；空闲 10 分钟销毁回收 renderer。
 let snipWin = null;
 let snipPageReady = false;   // 页面已加载并注册 onSnipArm（fc:snip-hello 已到）
 let snipPendingArm = null;   // 待下发的裁剪偏移 {x,y}（触发早于页面就绪时暂存）
 let snipShowTimer = null;    // ready 兜底：超时强制显形，防页面卡死致永远无窗
-let snipIdleTimer = null;    // 隐藏待命 10 分钟后销毁（旧形态同款取舍）
+let snipIdleTimer = null;    // 隐藏待命 10 分钟后销毁
 let snipLastArmTs = 0;       // 最近一次 arm 时刻（SSE 与 📷 按钮双触发的去重窗）
 let snipArming = false;      // arm 在途硬锁（探针实锤：双路径并发每次双 arm，
-                             // 旧去重锁的 !isVisible 条件在透明预显示后恒失效）
+                             // !isVisible 判据在透明预显示后恒失效）
 let snipArmActive = false;   // arm 之后、隐藏/销毁之前：一次截图流程进行中
 // 同一触发的双路径去重窗：前端点 📷 后既等 /api/snip/start 的响应直调
 // openSnip，又收后端在同一个接口里广播的 SSE snip_open——两份是同一次
-// 用户动作的回声。2026-11-23 总审计 P0-3：原先只有 snipArming 在途锁，函数
-// 一返回就松；SSE 回声排在大量 AI 流消息后面、晚到数百 ms 时（对话高峰期
-// 截图）会再 arm 一次，页面重新取图/重建插件——用户拖到一半的选区被重置。
-// 现以「流程进行中 + 落在窗口内」判为回声并流。窗口外的再次触发是用户在
-// 截图界面里重新按键（重新开始），行为照旧。
+// 用户动作的回声。只有 snipArming 在途锁不够：函数一返回就松，SSE 回声
+// 排在大量 AI 流消息后面、晚到数百 ms 时（对话高峰期截图）会再 arm 一次，
+// 页面重新取图/重建插件——用户拖到一半的选区被重置。所以「流程进行中 +
+// 落在窗口内」判为回声并流。窗口外的再次触发是用户在截图界面里重新
+// 按键（重新开始），行为照旧。
 const SNIP_DUP_WINDOW_MS = 2500;
 let snipBounds = null;       // 目标物理布局（DIP）——ready 时重钉尺寸/置顶用
 
@@ -1869,8 +1862,8 @@ function _snipHide() {
     // 导出正常、选区逻辑正常、就是看不见——用户实锤+探针佐证）。保留
     // 1% 透明度让合成器持续产帧，视觉上与全透明无异
   }
-  // 空闲回收：常驻 renderer ~100-150MB，10 分钟不用就销毁（旧形态 1800s
-  // 同款取舍；下次触发走冷启动，慢一点但无黑屏）
+  // 空闲回收：常驻 renderer ~100-150MB，10 分钟不用就销毁
+  // （下次触发走冷启动，慢一点但无黑屏）
   if (snipIdleTimer) clearTimeout(snipIdleTimer);
   snipIdleTimer = setTimeout(() => {
     if (snipWin && !snipWin.isDestroyed() && !snipWin.isVisible()) {
@@ -2028,9 +2021,9 @@ function _snipCreate(bounds) {
 
 async function openSnipWindow() {
   if (!endpointUrl) return { ok: false, err: '后端未就绪' };
-  // 双路径并发硬锁（探针实锤每次双 arm）：按钮直调与 SSE 各来一次，旧
-  // 时间窗+isVisible 判据在透明预显示后恒放行 → 插件实例连环建/毁。
-  // 在途锁内第二调用直接并流；在途锁之外再看去重窗（P0-3，见常量处注释）
+  // 双路径并发硬锁（探针实锤每次双 arm）：按钮直调与 SSE 各来一次，时间窗
+  // +isVisible 判据在透明预显示后恒放行 → 插件实例连环建/毁。
+  // 在途锁内第二调用直接并流；在途锁之外再看去重窗（见 SNIP_DUP_WINDOW_MS 处注释）
   if (snipArming) return { ok: true };
   if (snipArmActive && Date.now() - snipLastArmTs < SNIP_DUP_WINDOW_MS) {
     return { ok: true };
@@ -2075,7 +2068,7 @@ async function openSnipWindow() {
 }
 
 function prewarmSnip() {
-  // 旧形态 snip.prewarm 同款：主窗开 3s 后拉起隐藏常驻窗（首载不弹窗），
+  // 主窗开 3s 后拉起隐藏常驻窗（首载不弹窗），
   // 第一次热键即 <1s。预热不需要底图——页面 hello 后等 fc:snip-arm。
   if (snipWin && !snipWin.isDestroyed()) return;
   try {
@@ -2166,10 +2159,10 @@ ipcMain.handle('fc:snip-cancel', (event) => {
   return { ok: true };
 });
 
-// P3 密码库 IPC（guest ↔ 主进程 ↔ 主 UI）：独立模块，harness 复用同一份
+// 密码库 IPC（guest ↔ 主进程 ↔ 主 UI）：独立模块，harness 复用同一份
 require('./pw-ipc').register({ ipcMain, getWin: () => win, store: pwStore });
 
-// ---- 站点级密码菜单（🔑）：当前 origin 的列表/显示/删除/填充 ----
+// ---- 站点级密码菜单：当前 origin 的列表/显示/删除/填充 ----
 function _isMainUi(event) {
   return !!win && !win.isDestroyed() && event.sender === win.webContents;
 }
@@ -2216,7 +2209,7 @@ ipcMain.handle('fc-pw:site-fill', (event, body) => {
 });
 
 // ---- 生命周期 ----
-// userData 统一到 productName 目录（前端控制台）。复审 N8 修正旧说法：
+// userData 统一到 productName 目录（前端控制台）。
 // asar 内 package.json 保留 name 字段（electron-builder 不注入 productName），
 // dev/装机两形态 getName() 都是 frontend-console-shell → 本 setPath 两形态
 // 都会执行。不统一则 dev 壳与装机版 userData 不同目录，单实例锁互不感知
@@ -2228,7 +2221,7 @@ if (app.getName() !== '前端控制台') {
       path.join(app.getPath('appData'), '前端控制台'));
   } catch (_) { /* setPath 失败回落默认（锁退化为同形态互斥） */ }
 }
-// 单实例语义（用户定调 2026-11-20）：只允许一个壳实例（不开隔离口）
+// 单实例语义（用户定调）：只允许一个壳实例（不开隔离口）
 if (!app.requestSingleInstanceLock()) {
   // 第二实例：锁已被占，直接退（旧实例经 second-instance 自弹）
   app.quit();
@@ -2245,7 +2238,7 @@ if (!app.requestSingleInstanceLock()) {
     if (p) notifyOpenFile(p);
   });
   app.whenReady().then(boot);
-  // P2：托盘常驻，关窗不退（真退 = 托盘「退出」或 close_to_tray=false 的 ✕）
+  // 托盘常驻，关窗不退（真退 = 托盘「退出」或 close_to_tray=false 的 ✕）
   app.on('window-all-closed', () => {});
   app.on('before-quit', (e) => {
     // 只允许 quitApp 发起的退出走优雅链；其余（如系统关机）直接放行树杀

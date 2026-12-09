@@ -1,14 +1,11 @@
 // ============================================================
-// 在线升级的前端界面（全盘模块化阶段 3，M3：自入口 init.js 拆出）
+// 在线升级的前端界面
 // ------------------------------------------------------------
-// 「检查 → 提示 → 下载 → 重启以更新」的整套界面原是入口 init.js 里的一个
-// IIFE，导出 window.FC_UPDATE 给设置页的「关于与升级」用。入口应当零导出
-// （只消费、不提供）：它一提供东西，被提供方就经入口连回了所有域——实测
-// 四条跨域回路都走 settings.js → init.js → vcs-panel.js 这一段。
-// 代码原样搬移，行为不变；下面每行注释里的历史照旧有效。
-// 现在 FC_UPDATE 是本模块的导出，设置页经 import 取用（不再挂 window）。
+// 「检查 → 提示 → 下载 → 重启以更新」的整套界面。入口应当零导出
+// （只消费、不提供）：入口一提供东西，被提供方就经入口连回所有域。
+// FC_UPDATE 是本模块的导出，设置页经 import 取用（不挂 window）。
 // ============================================================
-// ---- 在线升级（v2.3.4 启动提示；2026-12-01 改成安装包形态的两段式，参照 ZCode）----
+// ---- 在线升级 ----
 // 发布与在线升级全部走 electron-builder 的安装包（升级 zip 已退役）。流程：检查 →
 // 只提示有新版，不自动下载 → 用户点「下载更新」（进度、可取消）→ 用户点「重启以
 // 更新」→ 后端做最终校验后请壳去装（壳先优雅收尾、再拉起安装器、然后退出；安装器
@@ -20,8 +17,7 @@ import { ICO16 } from '../core/icons.js';
 import { esc, notifyPop } from '../core/util.js';
 import { _ddConfirm } from '../core/dialog.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：不上 window，提升为模块顶层的 let（undefined 起步）
 let FC_UPDATE;
 (function () {
   const POLL_MS = 700;              // 下载进度的轮询间隔
@@ -78,7 +74,7 @@ let FC_UPDATE;
              <span style="font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);min-width:120px;">${mb(d.got)}${d.total ? ' / ' + mb(d.total) : ''}</span>
              <button class="btn ghost" data-fc-cancel>取消</button></div>`;
         container.querySelector('[data-fc-cancel]').onclick = (e) => {
-          // **不 stopPoll**（审计 P2）：后端在连接/重试等待/哈希阶段不能立刻响应
+          // **不 stopPoll**：后端在连接/重试等待/哈希阶段不能立刻响应
           // 取消，点完就停轮询会让进度条永久冻结在最后一帧、看不到「已取消」。
           // 按钮先改成「正在取消…」，轮询继续，由后端状态落定后切界面。
           const b = e.currentTarget;
@@ -149,7 +145,7 @@ let FC_UPDATE;
         // 成功：壳开始收尾，本界面随进程退出
         // 但壳受理后没有 ack——第二实例被杀、单实例 IPC 异常或被安全软件拦截时，
         // 界面会永久停在「正在关闭工具」。40 秒没有进展就回落到可重试的界面
-        // （保留「重启以更新」按钮，审计 P2）。
+        // （保留「重启以更新」按钮）。
         if (m._closeT) clearTimeout(m._closeT);
         m._closeT = setTimeout(() => {
           if (m.dead) return;
@@ -160,8 +156,8 @@ let FC_UPDATE;
       } catch (e) { m.fail(String(e)); }
     }
 
-    // 挂载时先对齐后端的进行中状态（审计 P2）：用户在启动弹窗开始下载后关掉它，
-    // 再打开设置页——原来只认 j.downloaded，看不到任何进度/取消入口。
+    // 挂载时先对齐后端的进行中状态：用户在启动弹窗开始下载后关掉它，
+    // 再打开设置页——只认 j.downloaded 的话看不到任何进度/取消入口。
     (async () => {
       try {
         const st = await state();
@@ -211,5 +207,4 @@ let FC_UPDATE;
   FC_UPDATE = {state, check, mount, _fcUpdateModal};
 })();
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { FC_UPDATE };

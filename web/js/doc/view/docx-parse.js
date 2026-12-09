@@ -1,9 +1,8 @@
 // ============================================================
 // docview / docx-parse —— 从 word/document.xml 抽块与标题
 //
-// 译自 ZCode 的 OR/src/adapters/parse/docx.ts:94-234。设计文档 4.2.1 说这是
-// 「整个功能里最容易做错的一块」，规则逐条摘在下面。**不要改这些规则**：
-// AI 读到的 p:N 与用户看到的第 N 段必须是同一段，差一个空段就全错。
+// 规则逐条摘在下面。**不要改这些规则**：AI 读到的 p:N 与用户看到的
+// 第 N 段必须是同一段，差一个空段就全错。
 //
 // 规则：
 //   · 只遍历 w:body 的**直接子级**（不递归进表格里的段落）
@@ -21,7 +20,7 @@
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 // 跳过这些容器里的东西。**pict/drawing 不能整个跳**——文本框（w:txbxContent）
-// 通常就挂在它们里面，跳掉会丢宿主段落里的文字（4.2.1 明确要求并入）。
+// 通常就挂在它们里面，跳掉会丢宿主段落里的文字。
 const SKIP_RUN_CHILDREN = { del: 1, delText: 1, instrText: 1, rPr: 1, fldChar: 1 };
 
 /** 取元素上带 w: 命名空间的属性（兼容有/无前缀两种序列化）。 */
@@ -170,7 +169,7 @@ export function parseBody(doc, levels) {
   return { blocks, paragraphs: pCount, tables: tCount };
 }
 
-/** 空段落标记（docx.ts:129）。 */
+/** 空段落标记：剥掉列表前缀 "-" 后没有正文文本。 */
 export function isBlankBlock(b) {
   return !String(b && b.text || '').replace(/^-\s/, '').trim();
 }

@@ -1,15 +1,14 @@
 /* ============================================================
    docview —— 文档预览引擎与分屏文档标签的样式
-   （2026-11-26，Step 2。设计文档 5.4 的 web/style/docview.css）
 
    界面文字禁用彩色 emoji（工厂铁律）；图标走 ICO16。
    ============================================================ */
 
-/* ---------- 面板骨架（6.2.7） ---------- */
+/* ---------- 面板骨架 ---------- */
 .dv-root { display: flex; flex-direction: column; height: 100%; min-height: 0;
   background: var(--bg-panel); font-size: 12px; position: relative; }
 
-/* **`[hidden]` 必须压得住 display**（2026-11-26 实锤事故）。
+/* **`[hidden]` 必须压得住 display**。
    下面这些块都写了 `display: flex`——而 HTML 的 hidden 属性只设
    `display: none`，优先级被作者样式表里的 `display: flex` 直接盖掉。
    结果：JS 里 `el.hidden = true` 完全不生效，「文件已在磁盘上更改」从一
@@ -28,8 +27,8 @@
 .dv-name:hover { color: var(--accent); }
 .dv-pos { font-size: 10px; color: var(--muted); font-family: var(--font-mono); }
 .dv-spacer { flex: 1; }
-/* .dv-zoom 已随用户令删除（2026-11-26：「- 100% + 完全没效果 不行直接删了」），
-   缩放改走 Ctrl+滚轮 + .dv-zoom-toast */
+/* 缩放走 Ctrl+滚轮 + .dv-zoom-toast，无常驻缩放控件
+   （用户令「- 100% + 完全没效果 不行直接删了」）*/
 .dv-find-wrap { display: flex; align-items: center; gap: 4px; }
 .dv-find { width: 140px; background: var(--bg-input); border: 1px solid var(--border);
   border-radius: 4px; padding: 3px 8px; color: var(--fg); font-size: 11px; outline: none; }
@@ -50,8 +49,8 @@
 .dv-note-x { cursor: pointer; color: var(--muted); }
 .dv-note-x:hover { color: var(--accent); }
 
-/* 文件变更不再弹横幅（2026-11-26 用户令：「自动重新加载不就行了？」），
-   这条留着只为清掉历史 CSS 的假设——没有 .dv-changed 元素。 */
+/* 文件变更走自动重新加载，不弹横幅（用户令「自动重新加载不就行了？」）
+   ——没有 .dv-changed 元素，别按「有变更横幅」假设写样式。 */
 
 .dv-body { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .dv-status { padding: 24px; color: var(--muted); font-size: 12px; text-align: center; }
@@ -74,12 +73,12 @@
 
 /* ---------- docx ---------- */
 .dv-docx-host { background: var(--bg-panel); }
-/* **字号必须复位成 docx-preview 的默认值**（2026-11-27 用户实测：AI 浏览器
+/* **字号必须复位成 docx-preview 的默认值**（用户实测：AI 浏览器
    里 Word 的目录被整段拉开，主界面正常）。
    根因：`.dv-root { font-size: 12px }` 会往文档里继承，而 docx-preview 自己的
    样式表没有给未指定字号的段落设 font-size——浏览器默认 16px 的继承值被
-   12px 顶掉，宽度一变，目录里的制表位（  + tab stop）对不上，整行被
-   撑开成图 2 那个样子。给内容区显式钉回 16px，让库自己的 em/pt 换算不受面板
+   12px 顶掉，宽度一变，目录里的制表位（   + tab stop）对不上，整行被
+   撑开。给内容区显式钉回 16px，让库自己的 em/pt 换算不受面板
    字号影响。 */
 .dv-docx-host .dv-docx-wrapper { background: var(--bg-panel); padding: 12px 0;
   font-size: 16px; }
@@ -128,10 +127,10 @@ body.fc-split-drag .dv-body { overflow-x: hidden; }
 .dv-image { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 .dv-image.dv-image-actual { max-width: none; max-height: none; object-fit: none; }
 
-/* ---------- 分屏里的文档标签（6.2） ---------- */
+/* ---------- 分屏里的文档标签 ---------- */
 .hg-doc-pane { padding: 0; overflow: hidden; }
 .dv-pane-host { width: 100%; height: 100%; display: flex; flex-direction: column; }
-/* 分屏里也能「在主界面打开」——2026-11-26 用户实测质问：
+/* 分屏里也能「在主界面打开」——用户实测质问：
    「我记得在 AI 浏览器里之前看见过在工具主界面打开快捷键，我重新打开工具
     反而没看到！」实际上是被下面这条 `display: none` 藏掉的，不是没做。
    分屏里读到一段想拿去编辑时，这正是唯一顺手出口，必须留着。 */
@@ -143,7 +142,7 @@ body.fc-split-drag .dv-body { overflow-x: hidden; }
   background: color-mix(in srgb, var(--accent) 10%, transparent); }
 code .hg-doclink { border-bottom: none; }
 
-/* ---------- 「打开文件」伪 tab 的面板（2026-11-26 用户令） ----------
+/* ---------- 「打开文件」伪 tab 的面板（用户令） ----------
    与「动态」「目录」同级的分屏标签页。要求「符合工具的 UI 美化」：
    深色卡片、克制的高亮色、明确的层级，不放彩色 emoji。 */
 .hg-docopen-msgs { padding: 12px; overflow-y: auto; }
@@ -193,7 +192,7 @@ code .hg-doclink { border-bottom: none; }
 .dv-open-note.warn { color: var(--neon-red, #d0574f);
   border-left-color: var(--neon-red, #d0574f); }
 
-/* ---------- 文本类：Markdown（2026-12-04 用户令）---------- */
+/* ---------- 文本类：Markdown（用户令）---------- */
 /* 宿主是滚动容器的第一个子元素；position: relative 让块元素的 offsetTop 相对它算——
    定位与「视口顶部在第几行」都靠这个（markdown.js / plaintext.js）。
    字号由渲染器按 Ctrl+滚轮的缩放比例写在宿主的 style 上，这里不设 font-size。 */

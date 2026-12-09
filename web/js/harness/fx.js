@@ -1,4 +1,4 @@
-// harness fx.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+// harness fx.js：活动条、上下文容量环/容量卡、busy 态与输入态派生。
 import { _hgActEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgSendBtn,
   _hgStateEl, set__hgCtxInFlight, set__hgCtxPollPending } from './state.js';
 import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
@@ -10,14 +10,14 @@ import { _hgSpinShow } from './reducer.js';
   const _ACT_WORDS = ['思考中', '处理中', '分析中', '执行中', '检索中', '推理中'];
   function actStart(sinceMs) {
     if (_HG.activity) {
-      // v3.5.28（用户实锤「bash 执行中计时每 5s 归零」）：活动条已在场时
+      // （用户实锤「bash 执行中计时每 5s 归零」）：活动条已在场时
       // 只接受「更早的事实起点」纠偏（切会话恢复/自愈带 busy_since），
       // 不带起点的重复 setBusy(true)（事件流竞态补亮等）绝不重置计时——
-      // 旧码 innerHTML 重建+actStart=now，5s 自愈轮询一碰就归零
+      // 重置起点会让 5s 自愈轮询一碰就归零
       if (sinceMs && sinceMs < _HG.actStart) _HG.actStart = sinceMs;
       return;
     }
-    // v2.26：计时起点优先用后端的 busy_since——切会话回来/自愈纠偏时
+    // 计时起点优先用后端的 busy_since——切会话回来/自愈纠偏时
     // 不能从「现在」重新计时（用户实锤：执行中切走再切回，计时被清 0）
     _HG.actStart = sinceMs || Date.now();
     _actWordIdx = 0;
@@ -25,8 +25,8 @@ import { _hgSpinShow } from './reducer.js';
     _hgActEl.innerHTML = `<span class="hg-act-dot"></span><span class="hg-act-word" data-hg-aw>思考中</span><span class="hg-act-t" data-hg-act-t>0s</span>`;
     _HG.activity = {
       verb: setInterval(() => {
-        // v2.27.4：压缩等特殊状态（actWord 设的 hg-act-special）词固定不轮换
-        // ——原实现 4s 必换词，把「正在压缩上下文…」顶掉，用户实测只显示一瞬。
+        // 压缩等特殊状态（actWord 设的 hg-act-special）词固定不轮换
+        // ——4s 轮换会把「正在压缩上下文…」顶掉，用户实测只显示一瞬。
         const w = _hgActEl.querySelector('[data-hg-aw]');
         if (!w || w.classList.contains('hg-act-special')) return;
         _actWordIdx = (_actWordIdx + 1) % _ACT_WORDS.length;
@@ -58,7 +58,7 @@ import { _hgSpinShow } from './reducer.js';
   function _hgCtxSave(sid, used, max, badMax, model, src) {
     if (!sid) return;
     const rec = {used: used, max: max};
-    // v4.1.0-a590（审计 P2-4）：记录读数来源——jsonl 是权威真值，可以合法超过
+    // 记录读数来源——jsonl 是权威真值，可以合法超过
     // 当前窗口（大窗会话切小窗）；lastResult 兜底值超窗则按坏数据判。
     // 恢复时据此避免把合法超窗误清 0。
     let _old = null;
@@ -103,8 +103,8 @@ import { _hgSpinShow } from './reducer.js';
       (v.model || '').toLowerCase() === mname.toLowerCase());
   }
   // 记忆里的分母是否权威可溯源：本会话 /ctx 的窗口，或「归属可信 + 记忆带
-  // 权威 badMax」（两者同一次 /ctx 写入，可互证）。旧版本存的是按名字猜的
-  // 256K，没有 badMax，不能当分母用。panel 的胶囊/详情与 restore 共用，
+  // 权威 badMax」（两者同一次 /ctx 写入，可互证）；没有 badMax 印证的分母
+  // 是按名字猜的，不能当分母用。panel 的胶囊/详情与 restore 共用，
   // 保证三处口径绝不漂移
   function _hgCtxDenomOk(v, sid) {
     if (!v) return false;
@@ -116,13 +116,13 @@ import { _hgSpinShow } from './reducer.js';
     let v = null;
     if (sid) { try { v = JSON.parse(localStorage.getItem(_hgCtxKey(sid)) || 'null'); } catch(_) {} }
     const mname = _hgCtxMname(sid);
-    // v2.27.16：记忆窗口带模型归属校验（renderCtxRing 同款）——旧记录无
+    // 记忆窗口带模型归属校验（renderCtxRing 同款）——旧记录无
     // model 字段或与当前模型不符 → 丢弃窗口值，按模型名重推，防 [1M] 会话
     // 残留的 1M 分母跟着小窗口模型走（某些网关模型虚报 /1000.0K）。
-    // a430：只有「双方都有名字且不相等」才算不符。mname 为空是常态
+    // 只有「双方都有名字且不相等」才算不符。mname 为空是常态
     // （settings.json 没配模型映射 + 会话 meta.model 为 null，纯默认 CLI
     // 环境即如此），此时归属**未知**，不能当不符——否则合法读数被判坏
-    // 清 0 并落账，真值被持久化销毁（旧码只画 0 不落账，反而没丢数据）
+    // 清 0 并落账，真值被持久化销毁
     const mismatch = !!(v && mname && v.model &&
       (v.model || '').toLowerCase() !== mname.toLowerCase());
     // 有本会话的后端权威窗口（含 settings）就用它，别按模型名猜——切过
@@ -130,13 +130,13 @@ import { _hgSpinShow } from './reducer.js';
     // 绝不复用别的会话的值
     const authWin = (sid && _HG.ctxWinBy && _HG.ctxWinBy[sid]) || 0;
     const authBad = (sid && _HG.ctxBadMaxBy && _HG.ctxBadMaxBy[sid]) || 0;
-    // 注：分母不再有「按名字猜」的兜底——无权威窗口时宁可不画百分比，
+    // 分母没有「按名字猜」的兜底——无权威窗口时宁可不画百分比，
     // 也不拿 256K/1M 猜（settings 500K + 名字不含 1m 时 400K 会画成 100%红条），
     // 权威值由必然到达的 5s /ctx 补上
     // 恢复判据同样按 badMax（模型真实能力），不能用显示分母——否则
     // (settings, 实报] 的合法用量切回会话时会被整段画 0，出现「先清零再涨」。
-    // 无任何权威 badMax（冷启动、a409 之前的老记忆）时不用旧显示分母判坏：
-    // 两个方向都会错（误清合法值 / 放行坏值）。改为只设物理上界 2×1M
+    // 无任何权威 badMax（冷启动的老记忆）时不用旧显示分母判坏：
+    // 两个方向都会错（误清合法值 / 放行坏值）。只设物理上界 2×1M
     // （已知模型最大窗 1M），超过必是「全会话累计口径」坏值，直接判 0；
     // 边界内先按记忆原样显示，精确判坏交给必到的 5s /ctx
     const effBad = authBad > 0 ? authBad : ((v && v.badMax) || 0);
@@ -154,7 +154,7 @@ import { _hgSpinShow } from './reducer.js';
     // 三处口径不会再漂移
     const denomAuth = _hgCtxDenomOk(v, sid);
     // 判坏 / 归属不符 → 该清；仅仅「分母未知」不算坏，值本身可能是好的
-    // v4.1.0-a590（审计 P2-4）：来源为 jsonl 的读数是权威真值——跨方案后它可以
+    // 来源为 jsonl 的读数是权威真值——跨方案后它可以
     // 合法超过当前窗口（大窗会话切小窗），只按归属判坏，不按阈值判坏。
     const srcJsonl = !!(v && v.src === 'jsonl');
     const badIsh = !!(v && v.used > 0 &&
@@ -165,7 +165,6 @@ import { _hgSpinShow } from './reducer.js';
     // 分母优先用 authWin（权威窗口），其次才是记忆里带 badMax 印证的值。
     // 分母已知就传出去（哪怕没有用量）：_hgDrawCtxRing 对 used<=0 只画底轨、
     // 不渲染百分比，容量卡据此显示「首轮回复后统计」而不是「等待窗口」。
-    // 之前只在 canUse 时用 v.max，ownTrusted 分支的权威分母被整条丢掉
     _hgDrawCtxRing(showUsed, (denomAuth ? (authWin || v.max) : authWin) || 0);
     // 画 0 同样必须落账：只重画不回写，记忆里留着旧 used → 侧栏胶囊/详情
     // 继续显示旧百分比（同屏矛盾），且 5s /ctx 的清环判据 cur 已被置 0
@@ -176,10 +175,10 @@ import { _hgSpinShow } from './reducer.js';
     // 传 0 让下次同样走「分母未知不画」，等 /ctx。
     // 例外：归属可信（同模型）时保留记忆里的 max——窗口是会话属性，判坏只
     // 说明 used 不可信，不该连权威分母一起丢掉，否则之后每次冷启动都要空窗
-    // 到 /ctx（a423 反对的是**跨模型**沿用旧窗口，不是同模型）
+    // 到 /ctx（红线是**跨模型**不沿用旧窗口，不是同模型）
     if (badIsh) _hgCtxSave(sid, 0,
       authWin > 0 ? authWin : (ownTrusted ? (v.max || 0) : 0), effBad, mname);
-    // v2.20：记忆里的 max 可能是旧代码存的 256K 兜底值（1M 模型被压成
+    // 记忆里的 max 可能是按名字猜的 256K 兜底值（1M 模型被压成
     // /256K、84% 虚报，用户实测）——恢复路径同样按权威窗口校正并写回。
     // 归属不符（切过模型）不写回：否则会把该会话原本正确的记忆也污染。
     // used 必须复用上面的判据：信任已判坏的旧值会「先画 0 再满环」并
@@ -210,14 +209,14 @@ import { _hgSpinShow } from './reducer.js';
       return;
     }
     const pct = Math.min(100, used / ctxMax * 100);
-    // a452（审计 P2）：显示取整不能让 99.5% 看起来像 100%——那正是用户
+    // 显示取整不能让 99.5% 看起来像 100%——那正是用户
     // 投诉的「界面满格但 CLI 没压缩」。展示值用 floor，且真满格时才写 100。
     const pctTxt = Math.floor(pct);
     // 判色用**同一个**取整值，与胶囊（panel.js 先 round 再比）保持同一档，
     // 否则 79.6% 会出现「胶囊橙 80%、圆环蓝 80%」的同屏矛盾。
     const pctBand = Math.round(pct);
-    // v2.6：viewBox 与 CSS 显示尺寸一致（24），r=10 + stroke 3 → 直径 23 < 24 不裁边；
-    // 此前 r=9 贴 viewBox 边缘，缩放裁切导致"圆环爆掉"
+    // viewBox 与 CSS 显示尺寸一致（24），r=10 + stroke 3 → 直径 23 < 24 不裁边；
+    // r 太贴 viewBox 边缘会被缩放裁切，圆环爆掉
     const VB = 24, R = 10, C = 2 * Math.PI * R;
     // 分母已知但还没有用量（新会话 / 压缩后 / 判坏清 0）：只画底轨，不渲染
     // 百分比文本——「0%」会被读成「上下文被清空」，而真实语义是「还没统计」
@@ -237,15 +236,15 @@ import { _hgSpinShow } from './reducer.js';
         ` stroke-linecap="round" transform="rotate(-90 ${VB / 2} ${VB / 2})"/>`) +
       `</svg>` +
       (noUsed ? '' : `<span class="hg-ctx-pct">${pctTxt}%</span>`);
-    // a1375（用户拍板）：纯文本 title 废止——悬浮直接弹容量卡（下方 hover
-    // 绑定），卡片内容是 title 的超集（TPS/子代理/估值明细都在卡内）；
+    // （用户拍板）：悬浮直接弹容量卡（下方 hover 绑定），不用纯文本 title
+    // ——卡片内容是 title 的超集（TPS/子代理/估值明细都在卡内）；
     // 「已压缩待首轮」类状态由卡片头部「首轮回复后统计」分支承担
     _hgCostEl.classList.toggle('warn', !noUsed && pctBand >= warnAt);
     _HG.ctxRing = { used: used, max: ctxMax };
-    _hgDynDirty();   // v2.32 面板：上下文行跟随（localStorage 即数据总线，零新轮询）
+    _hgDynDirty();   // 面板：上下文行跟随（localStorage 即数据总线，零新轮询）
     _hgCtxCardBind();
   }
-  // 悬浮弹容量卡（a1375 用户拍板）。进出双向短延迟：快速扫过不闪卡（入
+  // 悬浮弹容量卡（用户拍板）。进出双向短延迟：快速扫过不闪卡（入
   // 180ms）、滑向卡片途中不误关（出 260ms）；innerHTML 重画只换子节点不杀
   // 父监听，绑一次即可
   function _hgCtxCardBind() {
@@ -290,19 +289,19 @@ import { _hgSpinShow } from './reducer.js';
       let rec = null;
       try { rec = JSON.parse(localStorage.getItem(_hgCtxKey(_HG.sid)) || 'null') || {}; } catch(_) { rec = {}; }
       const cur = (o.model || _HG.model || '').toLowerCase();
-      // 记忆分母要带 badMax 印证（同一次 /ctx 写入）才算权威；旧版本存的
+      // 记忆分母要带 badMax 印证（同一次 /ctx 写入）才算权威；按名字猜的
       // 256K 兜底值没有 badMax，按它画就是猜测分母
       if (rec.max > 0 && rec.badMax > 0 && cur &&
           (rec.model || '').toLowerCase() === cur) {
         ctxMax = rec.max;
       } else {
-        // 不再按名字猜：宁可不画，等 5s /ctx 给权威窗口
+        // 不按名字猜：宁可不画，等 5s /ctx 给权威窗口
         return;
       }
     } else {
       return;   // 无会话：没有权威分母，不画
     }
-    // v2.20（3.png 假 100%）：used 远超窗 = 网关把全会话累计口径塞进了
+    // used 远超窗 = 网关把全会话累计口径塞进了
     // 单轮 usage（实测 ~20 轮 × ~70K ≈ 1.4M，clamp 后恒显 100%）。单轮真实
     // 用量物理不可能超窗（超了 API 直接报错，不会有 success result）。
     // 判据阈值必须用「模型真实能力」（o.badMax，缺省回落到 ctxMax）而不是
@@ -310,15 +309,15 @@ import { _hgSpinShow } from './reducer.js';
     // 若按 500K 判会被整帧丢弃 → 环冻结在旧读数
     const guardMax = (typeof o.badMax === 'number' && o.badMax > 0)
       ? o.badMax : ctxMax;
-    // v4.1.0-a590（审计 P2-4）：来源是 jsonl 真值时**不做坏数据丢弃**——跨方案后
+    // 来源是 jsonl 真值时**不做坏数据丢弃**——跨方案后
     // used 可能合法超过当前窗口（大窗会话切小窗），这是必须显示的状态
-    // （用户要知道自己已被拦）。a255 的累计口径坏数据来源是 result usage，
+    // （用户要知道自己已被拦）。累计口径坏数据来源是 result usage，
     // 由 v4bridge 的 ctxLive 守卫与后端 !found 分支继续拦住。
     if (used > guardMax && o.usedSource !== 'jsonl') return;
     _hgDrawCtxRing(used, ctxMax);
     // 只把真权威 o.badMax 落进记忆：guardMax 在缺 o.badMax 时回落到显示
     // 分母（可能是兜底 256K 或按名字猜的 1M），写进去会被下次恢复当权威
-    // 阈值判坏，绕回 a417/a418 修掉的问题。缺失时传 0 → _hgCtxSave 沿用
+    // 阈值判坏。缺失时传 0 → _hgCtxSave 沿用
     // 记忆里的旧 badMax，没有就不写该键
     // model 传空：这里的 o.model/_HG.model 是**网关实报名**（message.model），
     // 而恢复路径的判据 mname 是 settings **配置名**，两者可能完全不同
@@ -343,7 +342,7 @@ import { _hgSpinShow } from './reducer.js';
         // 阈值的话，预警线要落在它前面）。切会话后到这次返回之前，用的是会话列表里
         // 那一项的（sessions.js 切换时预置）
         if (j.compactPct) _HG.compactBase = Number(j.compactPct) || 90;
-        // v2.20：中断轮次没有 result → 接口 window=0 → 前端曾退 256K 假分母
+        // 中断轮次没有 result → 接口 window=0 → 会退 256K 假分母
         // （1M 模型显示成 /256K，84% 虚高）。模型名带窗口线索（glm-5.3[1M]）
         // 时按名推断，兜住没有任何 result 校准过的会话。
         let win = j.window || 0;
@@ -368,7 +367,7 @@ import { _hgSpinShow } from './reducer.js';
         // 暂缺）时 win=0，会按全局模型名猜 1M 或退 256K，把 settings 校准
         // 过的分母重置掉
         const cw = _hgCtxWinGet() || win || _HG_CTX_FALLBACK;
-        // v2.21：压缩后尚未有新轮次 → jsonl 主链读数已归零，环也归零，
+        // 压缩后尚未有新轮次 → jsonl 主链读数已归零，环也归零，
         // 不能继续画压缩前的旧值（用户实测 708K 残留）
         if (!(j.used > 0)) {
           if (j.compacted) {
@@ -393,9 +392,9 @@ import { _hgSpinShow } from './reducer.js';
           }
           return;
         }
-        // v4.1（用户实锤「上下文途中跳变」）：busy 期间轮询让位实时链——
-        // tps 帧画「真值+生成中估值」（ctxLive+liveToks，随流增长），轮询
-        // 此前每 5s 用纯 jsonl 真值（无估值）重画，两条链口径交替，读数规
+        // （用户实锤「上下文途中跳变」）：busy 期间轮询让位实时链——
+        // 实时链画「真值+生成中估值」（ctxLive+liveToks，随流增长），轮询若
+        // 每 5s 用纯 jsonl 真值（无估值）重画，两条链口径交替，读数规
         // 律性回落再涨（跳变观感）。busy 只做数据面更新不动画：分母校正
         // （含 settings 级 window）+ 真值锚单调刷新（jsonl usage 可能比
         // ctxLive 新）+ 记忆；空闲期照旧 renderCtxRing 画环落准。
@@ -412,8 +411,8 @@ import { _hgSpinShow } from './reducer.js';
           _hgCtxSave(sid, _HG.ctxRing.used, win || _HG.ctxRing.max,
                      j.badMax > 0 ? j.badMax : 0, j.model || '',
                      j.usedSource || '');
-          // a452（审计 P1）：busy 期也要把圆环重画到新真值上。原来这里只改
-          // _HG.ctxRing 就 return，DOM 要等下一拍 v4bridge 的 tps 帧才更新
+          // busy 期也要把圆环重画到新真值上：只改 _HG.ctxRing 不重画的话，
+          // DOM 要等下一拍 v4bridge 的 tps 帧才更新
           // ——容量卡/胶囊每拍读内存值已是新数，圆环还停在旧值，同屏矛盾。
           // 注意：估值（liveToks）不参与，圆环口径与卡/胶囊一致。
           _hgDrawCtxRing(_HG.ctxRing.used, _HG.ctxRing.max);
@@ -429,8 +428,8 @@ import { _hgSpinShow } from './reducer.js';
         if (_hgCtxPollPending) { set__hgCtxPollPending(false); _hgCtxPoll(); }
       });
   }
-  // ---- a154：上下文容量卡（仿 ZCode，用户需求）----------------------------
-  // 数据零新增：用量=ctxRing+liveToks（a153 实时链）、缓存命中率=v4feed
+  // ---- 上下文容量卡（仿 ZCode，用户需求）----------------------------
+  // 数据零新增：用量=ctxRing+liveToks（实时链）、缓存命中率=v4feed
   // tps.hit（result 帧三输入分量累计）。我们是 CLI 的壳——CLI 内部的基础
   // 系统提示与内置工具 schema 拿不到，所以卡片只显示 API 实报的真数，不做
   // 分类拆分（ZCode 自组 prompt 所以精确；额度区是其订阅限制，自托管网关
@@ -444,7 +443,7 @@ import { _hgSpinShow } from './reducer.js';
     const r = _HG.ctxRing || {}, t = _HG.tps || {};
     const est = (_HG.busy && t.liveToks) || 0;
     const used = Math.max(0, r.used || 0);
-    // 用户定调（v4.1）：百分比/红条只按 used（已进入上下文的
+    // 用户定调：百分比/红条只按 used（已进入上下文的
     // 真实 input）算，与圆环、侧栏胶囊同口径。est（生成中估值）要等下一
     // 轮请求才会变成 input，CLI 的压缩判定也只看真实 input——混进分母会
     // 让忙碌期恒虚高（427.3K 显示成 481.9K=96%，跨过 90% 线而 CLI 不动）。
@@ -453,23 +452,22 @@ import { _hgSpinShow } from './reducer.js';
     // 正是圆环/胶囊已经修掉的那种误导，卡片必须同口径
     const max = (r.max > 0) ? r.max : 0;
     const pct = max > 0 ? Math.min(100, used / max * 100) : 0;
-    // a452：判色与圆环统一用 round 档；显示用 floor 防 99.5% 变 100%
+    // 判色与圆环统一用 round 档；显示用 floor 防 99.5% 变 100%
     const pctBand = Math.round(pct);
     const barCol = pctBand >= 95 ? 'var(--neon-red, #e06c75)'
                  : pctBand >= _hgWarnPct(max, _HG.compactBase) ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
-    // 2026-11-24（用户令）：原「消息 / 系统提示词 / MCP 工具」三行拆分**去掉**。
-    // 它们从来不是量出来的：系统提示词 = 我们自己注入的那段字符数 ÷ 3（Claude
-    // Code 真正的系统提示词上万 token，CLI 不暴露，我们看不到）；MCP 工具 =
-    // 只数了我们自己注册的 2 个 MCP 的 schema ÷ 3（用户机器上挂的其它 MCP
-    // 全没算）。「消息 = 总量 − 前两项」因此也是错的。数据源里没有这个拆分，
-    // 无法精确——按用户令去掉，只留 API 实报的真数（总量/窗口/缓存命中/速度）。
+    // （用户令）：「消息 / 系统提示词 / MCP 工具」三行拆分不存在——
+    // 系统提示词上万 token，CLI 不暴露，看不到；MCP 工具只数过自己注册的
+    // 2 个 MCP 的 schema（用户机器上挂的其它 MCP 全没算），除以 3 的估算
+    // 不是量出来的，「消息 = 总量 − 前两项」因此也是错的。数据源里没有
+    // 这个拆分，无法精确——只留 API 实报的真数（总量/窗口/缓存命中/速度）。
     const tpsBits = [];
     if (t.last) tpsBits.push(`最近 ${t.last} tok/s`);
     if (t.all) tpsBits.push(`累计输出 ${_hgCtxCardFmt(t.all)}`);
     if (t.sub) tpsBits.push(`子代理 ${_hgCtxCardFmt(t.sub)}`);
-    // a264（用户定调）：窗口选择器移除——窗口只走自动链（网关实报→
+    // （用户定调）：窗口选择器移除——窗口只走自动链（网关实报→
     // settings.json→[1M]→兜底），不提供用户选项
-    // a452（审计 P2）：显示条件不能含 est——used=0 而 est>0 时会渲染
+    // 显示条件不能含 est——used=0 而 est>0 时会渲染
     // 「0.0K/max（0%）」，而圆环此刻按 noUsed 什么百分比都不显示，两处相反。
     // 分母在、真值还没到时统一说「首轮回复后统计」。
     return `<div class="hg-ctx-head"><b>上下文容量</b><span>${(max > 0 && used > 0) ?
@@ -486,7 +484,7 @@ import { _hgSpinShow } from './reducer.js';
     const rc = _hgCostEl.getBoundingClientRect();
     const st = _hgCtxCardEl.style;
     // 锚定：右缘对齐圆环、卡底在圆环上方（ZCode 同款上浮）；极窄窗右缘钳 8px。
-    // a154R（对抗审）：1s tick 里也重锚——窗口 resize 后圆环挪位，卡片不再悬空
+    // 1s tick 里也重锚——窗口 resize 后圆环挪位，卡片不再悬空
     st.right = Math.max(8, Math.round(window.innerWidth - rc.right)) + 'px';
     st.bottom = Math.round(window.innerHeight - rc.top + 10) + 'px';
   }
@@ -517,23 +515,23 @@ import { _hgSpinShow } from './reducer.js';
     document.body.appendChild(el);
     _hgCtxCardEl = el;
     _hgCtxCardPlace();
-    // a1375：卡体也是 hover 域——从圆环滑入卡不关（取消关闭延迟），
+    // 卡体也是 hover 域——从圆环滑入卡不关（取消关闭延迟），
     // 离开卡才收（点击别处/Escape 依旧可关，_hgCtxCardAway/_hgCtxCardKey）
     el.addEventListener('mouseenter', function () { clearTimeout(_hgCtxHoverT); });
     el.addEventListener('mouseleave', function () {
       clearTimeout(_hgCtxHoverT);
       _hgCtxHoverT = setTimeout(_hgCtxCardClose, 200);
     });
-    _hgCtxCardTimer = setInterval(_hgCtxCardRender, 1000);  // 开着就活着（a153 实时链）
+    _hgCtxCardTimer = setInterval(_hgCtxCardRender, 1000);  // 开着就活着（实时链）
     document.addEventListener('mousedown', _hgCtxCardAway);
     document.addEventListener('keydown', _hgCtxCardKey);
   }
   function setBusy(b, sinceMs) {
-    // v3.5.50：只读模式守卫——RO 期间主会话事件流已断（SSE close），主视图
+    // 只读模式守卫——RO 期间主会话事件流已断（SSE close），主视图
     // 藏于 flowwrap，任何 busy 态变更（5s 自愈轮询等）都不动活动条/输入卡
     if (_HG.readonly) return;
     _HG.busy = b;
-    // a657：面板尚未构建（页面早期/新会话切换竞态）时只记账面状态，
+    // 面板尚未构建（页面早期/新会话切换竞态）时只记账面状态，
     // 不做 DOM 操作——实测 newChat→switchTo→setBusy 对 _hgConn.tab 空引用。
     if (!_hgConn || !_hgConn.tab || !_hgSendBtn) return;
     _hgConn.tab.querySelector('.led').classList.toggle('on', b);
@@ -541,8 +539,8 @@ import { _hgSpinShow } from './reducer.js';
     _hgSendBtn.title = b ? '停止生成' : '发送（Enter）';
     _hgSendBtn.setAttribute('aria-label', b ? '停止生成' : '发送');
     _hgStateEl.textContent = b ? '' : (_HG.alive ? '就绪' : '');
-    _hgInputState();   // v2.35：输入框提示按运行态/子代理/协作等待派生（P0-1②③；空闲文案同 v2.20）
-    _hgSpinShow(b);    // v3.1：消息流底 ZCode 式 spinner 行（正在执行…）
+    _hgInputState();   // 输入框提示按运行态/子代理/协作等待派生
+    _hgSpinShow(b);    // 消息流底 ZCode 式 spinner 行（正在执行…）
     if (b) actStart(sinceMs);
     else {
       // 多方案并存：「先压缩再切」——压缩回合结束后重试那次被窗口拦下的切换。只取一次：
@@ -550,14 +548,13 @@ import { _hgSpinShow } from './reducer.js';
       const idle = _HG.onIdle;
       if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
       actStop(); queuePump(); _hgCtxPoll();
-      try { _hgQueueSync(); } catch (_) {}   // v3.4.77：回合终结对账队列（promoted/回插事件断档兜底）
-      try { _hgPatchMissingCmds(); } catch(_) {} }   // v3.3.14：空闲即补缺令行（result 触发外的二道）
+      try { _hgQueueSync(); } catch (_) {}   // 回合终结对账队列（promoted/回插事件断档兜底）
+      try { _hgPatchMissingCmds(); } catch(_) {} }   // 空闲即补缺令行（result 触发外的二道）
 
-    _hgDynDirty();   // v2.32 面板：状态区运行态徽章/计时跟随
+    _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随
   }
 
-let _actWordIdx = 0;   // 模块化二期：原 sloppy 隐式全局（main.js:953 的同名 let 是
-                      // builder 函数局部、互不相干），strict 模块下补正经声明
+let _actWordIdx = 0;   // 与 main.js 的同名 let（builder 函数局部）互不相干，
+                      // 本文件独立声明
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, actStop, actWord, setBusy };

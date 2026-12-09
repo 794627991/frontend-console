@@ -1,4 +1,4 @@
-// harness input-fx.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+// harness input-fx.js：输入卡的 @ 提及下拉、附件条、文件上传与通用弹层 openPop。
 import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _hgAttsEl, _hgConn, _hgInput, _hgMentionEl, _hgOverlayEl, _hgWrap } from './state.js';
@@ -13,7 +13,7 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
     _hgTeam = null;               // 换了会话：上个会话的团队位置不能带过来
   }
   function closeMention() {
-    // a656：页面早期/切换会话时 _hgMentionEl 可能尚未构建（黑匣子实锤
+    // 页面早期/切换会话时 _hgMentionEl 可能尚未构建（黑匣子实锤
     // newChat→switchTo→closeMention 必抛 Cannot read properties of
     // undefined (reading 'style')）——空引用保护。
     if (_hgMentionEl) _hgMentionEl.style.display = 'none';
@@ -52,7 +52,7 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
   function renderMention(loading) {
     const m = _HG.mention;
     if (!m) { closeMention(); return; }
-    // a657：与 closeMention 同款空引用保护——页面早期/切换期元素未构建时
+    // 与 closeMention 同款空引用保护——页面早期/切换期元素未构建时
     // 直接放弃本次渲染（下一条 mention 输入会重建）。
     if (!_hgMentionEl) { _HG.mention = null; return; }
     const files = m.files || [];
@@ -155,18 +155,17 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
     _hgOverlayEl.innerHTML = html + files(text.slice(at));
   }
   function _attUrl(a) {
-    // v3.5.136（用户实锤「拖拽进来的图片无法点击预览」）：拖拽附件的 path
-    // 是磁盘绝对路径（桌面/任意盘），旧拼法 ?name=basename 只查上传目录必
-    // 404 → 缩略图 onerror 隐藏、点击目标消失。改按 path 整路径回源（后端
-    // harness_file 白名单已扩图片扩展名任意路径）；上传/贴图附件同为绝对
-    // 路径，命中各自白名单行为不变。拖拽入队链路零改动。
+    // （用户实锤「拖拽进来的图片无法点击预览」）：拖拽附件的 path 是磁盘
+    // 绝对路径（桌面/任意盘），按 basename 查上传目录必 404——按 path 整
+    // 路径回源（后端 harness_file 白名单已扩图片扩展名任意路径）；上传/
+    // 贴图附件同为绝对路径，命中各自白名单。
     const p = String(a.path || '');
     return '/api/harness/file?' + (/[\\/]/.test(p)
       ? 'path=' + encodeURIComponent(p)
       : 'name=' + encodeURIComponent(p));
   }
   function renderAtts() {
-    // a657：面板未构建时跳过（早期切换竞态；与 closeMention/renderMention 同款）
+    // 面板未构建时跳过（早期切换竞态；与 closeMention/renderMention 同款）
     if (!_hgAttsEl) return;
     if (!_HG.atts.length) { _hgAttsEl.style.display = 'none'; _hgAttsEl.innerHTML = ''; return; }
     _hgAttsEl.style.display = 'flex';
@@ -206,31 +205,30 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
     closePop();
     _HG.pop = kind;
     const p = document.createElement('div');
-    // v2.27.1：kind 落到 class（.hg-pop.slash 等样式选择器一直依赖它，
-    // 此前漏加导致斜杠菜单紧凑样式从未生效、技能热替换也查不到 .hg-pop.skill）
+    // kind 落到 class（.hg-pop.slash 等样式选择器依赖它；漏加则斜杠菜单
+    // 紧凑样式不生效、技能热替换也查不到 .hg-pop.skill）
     p.className = 'hg-pop ' + kind;
     p.innerHTML = html;
-    // v3.4.64：挂点改回 .hg-card-wrap——v3.4.61 给 .hg-input-card 加了
+    // 弹层挂 .hg-card-wrap（坐标参照系本身）：.hg-input-card 有
     // position:relative（ask dock 锚定），挂按钮父级时弹层包含块变成
-    // input-card，而下方 left/bottom 一直按 card-wrap 矩形算，宽窗口下
+    // input-card，而下方 left/bottom 按 card-wrap 矩形算，宽窗口下
     // 水平偏差=card-wrap 到居中输入卡的空距（数百 px），弹层整体飞到
-    // 右侧贴边（用户实锤「选择项目/思考等级下拉位置错乱」）。挂回坐标
-    // 参照系本身，包含块与数学合一，z-30 仍盖过 dock 的 z-20。
+    // 右侧贴边（用户实锤「选择项目/思考等级下拉位置错乱」）。挂 card-wrap
+    // 让包含块与数学合一，z-30 仍盖过 dock 的 z-20。
     // 例外：slash 仍挂 anchor.parentElement（.hg-input-stack，自身定位
-    // 元素）——15-chatctl slashMenuUpdate 在 openPop 返回后按 stack 坐标
+    // 元素）——chatctl 的 slashMenuUpdate 在 openPop 返回后按 stack 坐标
     // 系覆盖 left:0/right:0/bottom:calc(100%+6px)，挂 card-wrap 会让菜
-    // 单横贯全宽飘进消息区（轻审 FAIL 实锤）。
+    // 单横贯全宽飘进消息区（实测实锤）。
     const wrEl = _hgWrap.querySelector('.hg-card-wrap');
     (kind === 'slash' ? anchor.parentElement : wrEl).appendChild(p);
     const ar = anchor.getBoundingClientRect(), wr = wrEl.getBoundingClientRect();
     p.style.left = Math.max(6, Math.min(ar.left - wr.left, wr.width - p.offsetWidth - 6)) + 'px';
-    // v2.20：菜单底部贴 anchor 上缘悬浮。原来 CSS 写死 bottom:calc(100% - 2px)
-    // 相对整个 card-wrap——菜单弹到输入区整体的上方（改版后那里直接是聊天流），
-    // 用户反馈「不是悬浮贴着显示，跑上面显示了」。改内联按 anchor 实际位置算。
+    // 菜单底部贴 anchor 上缘悬浮（内联按 anchor 实际位置算）：走 CSS 相对
+    // 整个 card-wrap 的 bottom 会让菜单弹到输入区整体的上方（那里是聊天流），
+    // 用户反馈「不是悬浮贴着显示，跑上面显示了」。
     p.style.bottom = (wr.bottom - ar.top + 6) + 'px';
     return p;
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgMentionReset, clearAtts, closeMention, closePop, handleMentionKey, openPop, renderAtts, renderOverlay };
 export { selectMention, updateMention, uploadFiles };

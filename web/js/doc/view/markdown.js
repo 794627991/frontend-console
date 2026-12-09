@@ -1,7 +1,7 @@
 // ============================================================
 // docview / markdown —— Markdown 渲染器（md）
 //
-// 2026-12-04 用户令：AI 在工具内产出最多的就是 md（设计文档、审计报告、README），
+// 用户令：AI 在工具内产出最多的就是 md（设计文档、审计报告、README），
 // 面板却整类不认（「特别不应该」）。AI 落盘的文档由 harness 的文档监视自动打开
 // （src/harness/doc_watch.py），md 从此在那份名单里。
 //
@@ -26,7 +26,7 @@
 //     http(s)://       a[href] 一律 preventDefault + stopPropagation）：http(s) 在壳形态开
 //     mailto: ftp: …   工具里的网页标签、无壳时走 /api/open_url；其它协议与本地路径只吞掉。
 //     那一步 stopPropagation 之后事件到不了本容器的监听——在这里给这些链接写点击处理
-//     是死代码（2026-12-05 浏览器实测：点 mailto: 链接，本容器的监听一次都没被调）。
+//     是死代码（浏览器实测：点 mailto: 链接，本容器的监听一次都没被调）。
 //     被吞掉的那几种悬浮时给一句提示（title），做法与聊天流（harness/ask-md.js）相同
 //   javascript: 等    markdown-it（html:false）直接拒掉，渲染成纯文字，没有 <a>
 // 不让面板离开应用页面是硬的：WebView 一旦导航走，整个工具就被替换，没有返回入口
@@ -242,7 +242,7 @@ export function createMarkdownInstance(inst) {
 
   /** 视口顶部所在的容器元素（行号单调不减，二分）。顶部落在两块的间隙里算**下一块**：
    *  goTo 滚过去时留了 8px 空白，视口顶部正好在间隙里——算给上一块的话，AI 定位到
-   *  p:3 之后 get_view 报的是 p:2，「从当前位置往下读」就错了一块（2026-12-04 浏览器实测）。 */
+   *  p:3 之后 get_view 报的是 p:2，「从当前位置往下读」就错了一块（浏览器实测）。 */
   const elAtTop = () => {
     if (!scrollerEl || !rowEls.length) return null;
     const t = scrollerEl.scrollTop + 1;

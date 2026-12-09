@@ -1,5 +1,5 @@
 // ============================================================
-// a209批2：文件树文件操作层（右键全家桶 + 内联编辑 + 快捷键 + tab 联动）
+// 文件树文件操作层（右键全家桶 + 内联编辑 + 快捷键 + tab 联动）
 // ------------------------------------------------------------
 // 独立成文件（与树渲染内核解耦）：本文件只做「命令」，数据失效走
 // file-tree.js 暴露的 treeInvalidate/treeDecoRefresh/refreshTree。
@@ -7,10 +7,8 @@
 //   → 本文件。后端：/api/tree/fileops（mkdir|touch|rename|copy|delete，
 //   delete 走系统回收站可恢复）。
 // ============================================================
-// 模块化一期（js-modularization 分支）：已转 ES module——IIFE 壳已剥。
-// 对外表面：window._treeConfirmDelete/_treeToggleExpand（验证/测试口）。
-// 重建后的图标态同步经 file-tree.js 的 onTreeRebuilt 钩子登记（全盘模块化
-// 阶段 3 M3：原来是对 window._tvRebuild 的猴补包装）。
+// 对外表面：_treeConfirmDelete/_treeToggleExpand（验证/测试口）。
+// 重建后的图标态同步经 file-tree.js 的 onTreeRebuilt 钩子登记。
 import { $, connections, showBanner } from '../core/util.js';
 import { setPathTail, tabClose } from '../core/tabs.js';
 import { smartOpen } from '../core/file-open.js';
@@ -26,10 +24,10 @@ import { tsSearchIn } from './tree-search.js';
     const i = Math.max(String(p).lastIndexOf('/'), String(p).lastIndexOf(SEP));
     return i > 0 ? String(p).slice(0, i) : '';
   };
-  // a213 审计 P1：原 pre 只拼 '/'——extPath 反斜杠 startsWith 恒 false，
-  // 目录级 rename/delete 子孙联动全灭（改后 tab 按旧路径保存=旧位置复活）。
-  // 归一化前缀比较（双斜杠统一）
-  const normKey = (x) => String(x).split(SEP).join('/').toLowerCase();   // a374：+小写（Windows 大小写不敏感）
+  // 归一化前缀比较（双斜杠统一）：extPath 反斜杠形态对 '/' 前缀 startsWith
+  // 恒 false，目录级 rename/delete 的子孙联动会全灭（tab 按旧路径保存=
+  // 旧位置复活）
+  const normKey = (x) => String(x).split(SEP).join('/').toLowerCase();   // 小写归一（Windows 大小写不敏感）
   const isUnder = (child, dir) => {
     const c = normKey(child), d = normKey(dir).replace(/\/$/, '');
     return c === d || c.startsWith(d + '/');
@@ -43,9 +41,7 @@ import { tsSearchIn } from './tree-search.js';
     }
     return best;
   }
-  // a209批4：sidebar 副行相对路径判定用——登记到 tab 注册表（全盘模块化
-  // 阶段 3 M3：原来挂 window._treeRootOf，由 sidebar.js 直接调，侧栏因此
-  // 依赖文件树）
+  // sidebar 副行相对路径判定用——登记到 tab 注册表（sidebar 不依赖文件树）
   setPathTail(rootOf);
   function relPath(path) {
     const root = rootOf(path);
@@ -70,13 +66,13 @@ import { tsSearchIn } from './tree-search.js';
     for (const pid in connections) {
       const c = connections[pid];
       if (!c || !c.extPath) continue;
-      if (normKey(c.extPath) === normKey(oldP)) {   // a374：斜杠形态免疫（面板反斜杠/树正斜杠）
+      if (normKey(c.extPath) === normKey(oldP)) {   // 斜杠形态免疫（面板反斜杠/树正斜杠）
         c.extPath = newP;
         const nm = baseName(newP);
         if (c.meta) c.meta.label = nm;
         const lb = c.tab && c.tab.querySelector('.label');
         if (lb) lb.textContent = (c.dirty ? '*' : '') + nm;
-        if (c.tab) c.tab.title = newP;   // a213 审计 P3：悬浮路径同步
+        if (c.tab) c.tab.title = newP;   // 悬浮路径同步
       } else if (isUnder(c.extPath, oldP) && c.extPath !== oldP) {
         // 归一改写：新前缀 + 旧相对尾巴（保持 extPath 原生分隔符形态）
         const cutLen = String(oldP).length;
@@ -100,7 +96,7 @@ import { tsSearchIn } from './tree-search.js';
   }
 
   // ---- 删除（统一入口：确认弹窗 + 回收站 + tab 联动）----
-  // a257（用户实锤：原生 confirm 不可接受）：工具自有暗色弹窗——危险风格
+  // 工具自有暗色弹窗（用户实锤：原生 confirm 不可接受）——危险风格
   // （红色标题图标 + danger 按钮），Enter 确认 / Esc 取消 / 点遮罩取消
   function confirmDeleteUI(path) {
     return new Promise(resolve => {
@@ -161,12 +157,12 @@ import { tsSearchIn } from './tree-search.js';
     });
   }
 
-  // ---- 内联输入（a258：VSCode 同款定位）-----------------------------------
+  // ---- 内联输入（VSCode 同款定位）-----------------------------------
   // 重命名：输入框覆盖在行内（名字位置，行高内垂直居中）
   // 新建：  输入框落在目标文件夹行的**下一行**、缩进一级——VSCode 的"在
-  //         文件夹里创建"就是把这个位置给你看。老版固定在树顶=完全看不出
-  //         会建到哪里（用户实锤）
-  // path 解析不出行号时回退树顶（老行为兜底）
+  //         文件夹里创建"就是把这个位置给你看（用户实锤：看不出会建到
+  //         哪里的输入框不可接受）
+  // path 解析不出行号时回退树顶
   function rowIndexOf(path) {
     return _TV && _TV.idx ? _TV.idx.get(path) : undefined;
   }
@@ -219,7 +215,7 @@ import { tsSearchIn } from './tree-search.js';
     if (curH < minH) sizer.style.height = minH + 'px';
     inp.focus(); inp.select();
   }
-  // 老兜底：树顶输入（行号不可解析时）
+  // 兜底：树顶输入（行号不可解析时）
   function inlineInputTop(initial, onOk) {
     const host = $('treeRoots');
     if (!host || host.dataset.editing) return;
@@ -259,7 +255,7 @@ import { tsSearchIn } from './tree-search.js';
     await new Promise(r => setTimeout(r, 60));
   }
 
-  // ---- a259：右键菜单图标全套 SVG（emoji 退役；14px 线性描边与工具条
+  // ---- 右键菜单图标全套 SVG（不用 emoji；14px 线性描边与工具条
   // 同语言，currentColor 跟随 hover 变色）----
   const _ico = d => '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
   const CI = {
@@ -300,8 +296,8 @@ import { tsSearchIn } from './tree-search.js';
     } else {
       items.push({ icon: CI.openFile, label: '打开', action: () =>
         smartOpen && smartOpen(path, 'auto') });
-      // a260（用户实锤：树右键对比）——与 tab 右键共享 A 状态（diff-viewer.js
-      // 的 _diffCtxA），树上选 A、tab 上比（或反过来）互通
+      // 与 tab 右键共享 A 状态（用户实锤：树右键对比）——diff-viewer.js
+      // 的 _diffCtxA，树上选 A、tab 上比（或反过来）互通
       const a = diffPickA();
       const isA = a === path;
       const aName = a ? _diffCtxNameOf(a) : '';
@@ -340,18 +336,18 @@ import { tsSearchIn } from './tree-search.js';
     if (isDir && typeof tsSearchIn === 'function') {
       items.push({ icon: CI.search, label: '在此文件夹中搜索', action: () => tsSearchIn(path) });
     }
-    // a333：代码跳转索引（手动触发唯一入口——弹层内探测三态：无代码/
+    // 代码跳转索引（手动触发唯一入口——弹层内探测三态：无代码/
     // 可建 / 已建（重建·删除）；绝不自动建库）
     if (isDir && typeof NavJump === 'object' && NavJump.ui) {
       items.push({ icon: CI.search, label: '代码索引…', action: () => NavJump.ui(path) });
     }
-    // a401（用户令）：根目录的移除入口只留根行 ✕（file-tree.js root-x，
+    // （用户令）根目录的移除入口只留根行 ✕（file-tree.js root-x，
     // 同一 /api/tree/remove_root）——右键「移除根」重复入口删除
     buildCtxMenu(e.clientX, e.clientY, items);
   });
 
   // ---- 快捷键（树聚焦时；作用于 active 行——点击/右键即设）----
-  // a209批4：↑↓←→ 键盘导航（VSCode 树同款）——focus 行即 active 行
+  // ↑↓←→ 键盘导航（VSCode 树同款）——focus 行即 active 行
   function navKey(e) {
     const T = _TV;
     if (!T || !T.rows.length) return false;
@@ -391,7 +387,7 @@ import { tsSearchIn } from './tree-search.js';
       }
       return true;
     } else return false;
-    // a213 审计 P2：empty/more 行无 path——落在其上永久卡死。沿方向找
+    // empty/more 行无 path——落在其上永久卡死。沿方向找
     // 下一个有效行
     const down = e.key === 'ArrowDown';
     let j = i, r = null;
@@ -409,10 +405,10 @@ import { tsSearchIn } from './tree-search.js';
     return true;
   }
   $('treePane').addEventListener('keydown', e => {
-    // a213 审计 P2：工具栏按钮在 treePane 内——焦点在 button/input 时按键
+    // 工具栏按钮在 treePane 内——焦点在 button/input 时按键
     // 交还原生行为（按钮 Enter 激活），不劫持
     if (e.target.closest('button, input')) return;
-    // a256：新建快捷键（树面板聚焦时作用域内生效，不与全局冲突）
+    // 新建快捷键（树面板聚焦时作用域内生效，不与全局冲突）
     if (e.ctrlKey && !e.altKey && (e.key === 'n' || e.key === 'N')) {
       e.preventDefault();
       if (e.shiftKey) doNewFolder();
@@ -435,7 +431,7 @@ import { tsSearchIn } from './tree-search.js';
       else if (smartOpen) smartOpen(path, 'auto');
     }
   });
-  // ---- a256：VSCode Explorer 工具条——新建文件/文件夹 + 一键展开⇄收起 ----
+  // ---- VSCode Explorer 工具条——新建文件/文件夹 + 一键展开⇄收起 ----
   // 目标目录解析：active 是目录→自身；是文件→父目录；无选中→第一个根。
   // 空树不给建（提示先打开文件夹——与空态引导一致）
   function targetDir() {
@@ -535,9 +531,8 @@ import { tsSearchIn } from './tree-search.js';
       b.title = '展开各根目录第一层';
     }
   }
-  // 全盘模块化阶段 3（M3）：原来是 try 里读走 window._tvRebuild 再覆盖成
-  //「先重建、后同步图标」的包装（猴补）。真 ES module 的导出绑定只读，覆盖
-  // 不成立；改为登记到文件树模块的「重建后钩子」
+  // 别包装覆盖 _tvRebuild：真 ES module 的导出绑定只读，覆盖不成立；
+  // 重建后的联动登记到文件树模块的 onTreeRebuilt 钩子
   onTreeRebuilt(syncToggleIcon);
   const bNF = $('treeNewFile'), bNFd = $('treeNewFolder'), bCol = $('treeCollapse');
   if (bNF) bNF.onclick = doNewFile;
@@ -547,5 +542,5 @@ import { tsSearchIn } from './tree-search.js';
   const tr = $('treeRoots');
   if (tr) { tr.tabIndex = 0; tr.style.outline = 'none'; }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { confirmDeleteUI as _treeConfirmDelete, doToggleExpand as _treeToggleExpand };

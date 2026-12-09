@@ -1,11 +1,10 @@
-// a333 批1：代码跳转（ctags 索引 + 编译白名单 + ELF 符号表）
-// R15-1 实锤修正：standalone Monaco 对未知 uri 没有内容服务——provider
-// 返回 uri 只会得到空白/无反应。改自定义跳转：Ctrl+Click/F12 → 查询 →
-// 唯一可信候选 openFileSmart 直跳；多候选弹带徽标的候选面板（原批 2
-// 提前落地）。provider 注册保留但恒返回 null（防 Monaco 原生空跳干扰）。
-// 模块化一期（js-modularization 分支）：已转 ES module——IIFE 壳已剥。
-// 对外表面仅 window.NavJump（settings.js:170 window 守卫 + tree-fileops
-// 菜单 action，均为运行时调用）。
+// 代码跳转（ctags 索引 + 编译白名单 + ELF 符号表）
+// standalone Monaco 对未知 uri 没有内容服务——provider 返回 uri 只会得到
+// 空白/无反应，走自定义跳转：Ctrl+Click/F12 → 查询 → 唯一可信候选
+// openFileSmart 直跳；多候选弹带徽标的候选面板。provider 注册保留但恒
+// 返回 null（防 Monaco 原生空跳干扰）。
+// 对外表面仅 NavJump（settings.js 键位热应用 + tree-fileops 菜单 action，
+// 均为运行时调用）。
 import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
 import { monacoInit } from './monaco-bridge.js';
@@ -13,34 +12,34 @@ import { showBanner } from '../core/util.js';
 import { _ddConfirm } from '../core/dialog.js';
 import { smartOpen } from '../core/file-open.js';
 
-  // a570 对抗审计（P2·第十九轮）：本会话已发起取消的推荐 run_id（跨弹层共享）
+  // 本会话已发起取消的推荐 run_id（跨弹层共享）
   const _deadRuns = new Set();
-  // a571：首次建库「确认弹窗 → 调整范围…」时带过去的一次性推荐结果，
+  // 首次建库「确认弹窗 → 调整范围…」时带过去的一次性推荐结果，
   // 由 _scopeRow 消费（免一次 20~60 秒重扫）。
-  // a572（评审 F1）：必须绑定工程根——原来是裸对象，任何失败路径
-  // （409 / 探测失败 / 切目录）都会让它常驻，并在**下一个任意工程**被消费，
-  // 把 A 的推荐灌进 B 的树、甚至覆盖 B 已落盘的配置。现在存 {path, rec}。
+  // 必须绑定工程根（{path, rec}）：失败路径（409 / 探测失败 / 切目录）
+  // 不清理的话它会常驻，并在**下一个任意工程**被消费——把 A 的推荐灌进
+  // B 的树、甚至覆盖 B 已落盘的配置。
   let _pendingRec = null;
-  // a572（评审 F6）：`ask_tier` 选「重新配置」后，面板建好要自动开树。
-  // a573（第 2 轮审计 #2）：与 `_pendingRec` 同类，必须绑定工程根——原为裸
-  // 布尔，置位后若 `_renderState` 早退（探测失败/无代码/面板已关）就常驻，
-  // 会在**下一个任意工程**的面板上自动跑一次 20~60 秒推荐并弹树。
+  // `ask_tier` 选「重新配置」后，面板建好要自动开树。
+  // 与 `_pendingRec` 同类，必须绑定工程根：裸布尔置位后若 `_renderState`
+  // 早退（探测失败/无代码/面板已关）就常驻，会在**下一个任意工程**的面板上
+  // 自动跑一次 20~60 秒推荐并弹树。
   let _openPickOnNext = null;   // null | {path}
-  // a572（B10）/ a573（第 2 轮审计 #3）：弹窗作答反馈的保留截止时刻（ms）。
-  // 原实现写入端取 `#navIdxPanel`（外层 ov）、读取端用 `card`（内层 .dd-cur），
-  // 两个不同对象 -> 恒为 0，3 秒保留从未生效。改模块级统一读写。
+  // 弹窗作答反馈的保留截止时刻（ms）。模块级统一读写——挂在元素上时
+  // 写入端取 `#navIdxPanel`（外层 ov）、读取端用 `card`（内层 .dd-cur），
+  // 两个不同对象 -> 恒为 0，3 秒保留不生效。
   let _txtHoldUntil = 0;
-  // a572（评审 F4）：弹窗「已弹过」标志——模块级、按后端 started 判轮次。
-  // 原为 `_renderProgress` 的闭包局部，同目录重开面板会重置 -> 叠出多个同 id
-  // 弹窗，清理只删第一个，剩余成为全屏孤儿遮罩。
+  // 弹窗「已弹过」标志——模块级、按后端 started 判轮次。放 `_renderProgress`
+  // 闭包局部的话同目录重开面板会重置 -> 叠出多个同 id 弹窗，清理只删第一个，
+  // 剩余成为全屏孤儿遮罩。
   const _navAskSeen = { started: 0, tier: false, scope: false };
-  // a576（第 2 轮审计·低）：同一工程「重配后重开面板」的排期去重。
+  // 同一工程「重配后重开面板」的排期去重。
   const _reopenOnce = new Set();
 
-  // a573（第 2 轮审计 #6 + 第 3 轮）：工程根归一——统一分隔符 + 去尾分隔符 + 小写。
-  // 第 3 轮审计实测：原来写成 `/[\/]+$/` 时 JS 把 `\/` 当成一个转义斜杠，
-  // 反斜杠根本没被匹配 —— Windows 上「去尾分隔符」等于没做（`Z:\P\` 未剥）。
-  // 这里完全不用正则，改用逐字符循环，杜绝转义歧义。
+  // 工程根归一——统一分隔符 + 去尾分隔符 + 小写。
+  // 别用正则写「去尾分隔符」：`/[\/]+$/` 里 JS 把 `\/` 当成一个转义斜杠，
+  // 反斜杠根本没被匹配——Windows 上等于没做（`Z:\P\` 未剥）。
+  // 逐字符循环，杜绝转义歧义。
   function _normRoot(p) {
     const s0 = String(p || '');
     let out = '';
@@ -55,14 +54,14 @@ import { smartOpen } from '../core/file-open.js';
   }
   function _sameRoot(a, b) { return _normRoot(a) === _normRoot(b); }
 
-  // a572（评审 F1）：`_pendingRec` 的所有失败/早退路径统一清理。
+  // `_pendingRec` 的所有失败/早退路径统一清理。
   // 只有工程根匹配的才真正丢弃（别的工程的挂起项不能因本工程失败而被清）。
   function _dropPendingRec(path) {
     if (_pendingRec && _sameRoot(_pendingRec.path, path)) {
       _pendingRec = null;
     }
   }
-  // a576（第 1 轮审计·低-3）：`_openPickOnNext` 与 `_pendingRec` 对称的清理
+  // `_openPickOnNext` 与 `_pendingRec` 对称的清理
   // ——早退路径（探测失败/无代码/重开窗口内关面板）必须一起清，否则标志
   // 滞留到下一个任意工程的 _scopeRow 才被无条件清零，丢掉本工程的重开意图。
   function _dropOpenPick(path) {
@@ -81,9 +80,9 @@ import { smartOpen } from '../core/file-open.js';
     try {
       const line = model.getLineContent(position.lineNumber) || '';
       const ISW = c => /[A-Za-z0-9_$]/.test(c || '');
-      // a365R（用户实测 _get_pty 后括号上按 F12 无反应）：旧兜底只向左探
-      // 1 格——落在 '()' 或 '():' 上直接空词静默。向左滑到最近词字符
-      // （限 8 格防无限滑），$:JS 词合法字符
+      // （用户实测 _get_pty 后括号上按 F12 无反应）兜底必须向左滑到最近词
+      // 字符（限 8 格防无限滑）：只看落点列会落在 '()' 或 '():' 上直接空词
+      // 静默。$:JS 词合法字符
       let i = Math.max(0, position.column - 1);
       let guard = 8;
       while (!ISW(line[i]) && i > 0 && guard-- > 0) i -= 1;
@@ -97,7 +96,7 @@ import { smartOpen } from '../core/file-open.js';
 
   function modelFilePath(model) {
     // Monaco uri.path 是 URL 编码形态（file:///d%3A/AI/...）——解码剥前导
-    // 斜杠成 Windows 盘符路径。R15-6：含裸 % 的路径 decodeURIComponent
+    // 斜杠成 Windows 盘符路径。含裸 % 的路径 decodeURIComponent
     // 抛 URIError——try 兜底退原文
     let p = '';
     try { p = decodeURIComponent(model.uri.path || ''); }
@@ -106,7 +105,7 @@ import { smartOpen } from '../core/file-open.js';
   }
 
   // ============================================================
-  // a336（用户需求2，VSCode 同款）：导航历史 back / forward
+  // 导航历史 back / forward（用户需求，VSCode 同款）
   // VSCode 的命令是 workbench.action.navigateBack / navigateForward，默认
   // Alt+← / Alt+→（macOS Ctrl+- / Ctrl+Shift+-）。默认与 VSCode 一致用 Alt+← / Alt+→，键位可在设置页录制修改
   // （与 F12 那三项放一起）。
@@ -132,8 +131,8 @@ import { smartOpen } from '../core/file-open.js';
     } catch (_) { return null; }
   }
 
-  // 可导航的路径：盘符路径 或 UNC 共享路径（a375R 审计 P2-5：原先只认盘符，
-  // 工程放在 \\server\share 时整个历史功能静默失效）
+  // 可导航的路径：盘符路径 或 UNC 共享路径（只认盘符的话，工程放在
+  // \\server\share 时整个历史功能静默失效）
   function _navPathOk(p) {
     return !!p && (/^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p));
   }
@@ -143,7 +142,7 @@ import { smartOpen } from '../core/file-open.js';
     const s = NAV_HIST.stack, i = NAV_HIST.cur;
     const prev = i >= 0 ? s[i] : null;
     // 同一位置连续记录无意义（VSCode 同样去重）。
-    // a375R（审计 P3-1）：只更新 col 不改 line；且**保留首次落点的列**——
+    // 只更新 col 不改 line；且**保留首次落点的列**——
     // VSCode 恢复历史条目时用的是该条目原始的 Selection，不会因为后来又
     // 在这一行别的位置停留过就被改写。
     if (prev && prev.path === pos.path && prev.line === pos.line) return;
@@ -157,7 +156,7 @@ import { smartOpen } from '../core/file-open.js';
     if (!pos) return false;
     // 复用既有跳转通道：openFileSmart 会按路径去重并定位行列。
     // 返回 false 表示「目标已不可达」（文件被删/盘掉线）——openFileSmart
-    // 在失败时会降级去开阅读器 tab（见审计 P2-3），这里给 noFallback
+    // 在失败时会降级去开阅读器 tab，这里给 noFallback
     // 让它直接失败返回，由调用方决定跳过。
     const r = smartOpen(pos.path, 'auto',
                             { line: Math.max(1, pos.line || 1),
@@ -171,11 +170,10 @@ import { smartOpen } from '../core/file-open.js';
   }
 
   function _navStep(dir, budget) {
-    // a375R（审计 P2-3，VSCode 同款）：目标文件已删除/不可达时，**跳过该项
-    // 继续沿方向移动**，游标停在真正能到的那一项——不会出现「按了没反应，
-    // 还多开一个空 tab」。
-    // a377R（第2轮审计）：异步分支里递归 _navStep 时，`n` 是每次调用的局部
-    // 变量 → 重置为 0，理论上可无限递归。改为**传预算**，每次递归减一。
+    // 目标文件已删除/不可达时，**跳过该项继续沿方向移动**，游标停在真正
+    // 能到的那一项——不会出现「按了没反应，还多开一个空 tab」（VSCode 同款）。
+    // 递归必须**传预算**：预算落在局部变量里，重置为 0 时理论上可无限递归，
+    // 每次递归减一兜底。
     const s = NAV_HIST.stack;
     let left = (budget === undefined ? NAV_HIST.MAX : budget);
     while (s.length && left-- > 0) {
@@ -194,16 +192,16 @@ import { smartOpen } from '../core/file-open.js';
         // 异步通道：拿到结果后再决定是否继续跳（先返回，避免卡住按键）
         // 预算一并传下去——异步失败继续找的时候不能再从 MAX 重新数
         r.then(function (ok) {
-          // a380R（第2轮审计 P3-2）：'cancelled' = 用户在打开方式弹窗里取消，
+          // 'cancelled' = 用户在打开方式弹窗里取消，
           // 不是不可达——游标退回原位，不报跳过、不继续找。
-          // a381R（第3轮审计）：prevCur 是幂等的过期快照——用户等弹窗期间
+          // prevCur 是幂等的过期快照——用户等弹窗期间
           // 若又按了别的键，cur 已经变了，此时无条件赋值会把游标改回去。
           // 只在「游标仍停在我这一格」时才回退。
           if (ok === 'cancelled') {
             if (NAV_HIST.cur === next) NAV_HIST.cur = prevCur;
             return;
           }
-          // a381R：异步失败继续找时，若用户在等待期间又按了键（cur 已变），
+          // 异步失败继续找时，若用户在等待期间又按了键（cur 已变），
           // 继续沿原方向跳会覆盖用户的新操作——只在没被打断时继续。
           if (!ok) { if (NAV_HIST.cur === next) _navStep(dir, left); }
         }).catch(function () {});
@@ -216,13 +214,13 @@ import { smartOpen } from '../core/file-open.js';
   function navigateForward() { _navStep(1); }
 
   // 跳转类动作统一入口：先记下「从哪跳的」，再执行跳转。
-  // a336（关键）：**目标和来源都要进栈**。只压来源的话，第一次跳转后栈里
+  // **目标和来源都要进栈**。只压来源的话，第一次跳转后栈里
   // 只有 [A]、游标停在 0，navigateBack 直接判「已经是最早的位置」——永远
   // 回不去。VSCode 的语义是「跳到 B 之后，历史里有 A 和 B 两项」，
   // back 回到 A、forward 再回到 B。
-  // a375R（审计 P2-6）：目标必须在**真正打开成功之后**才入栈——用户在
-  // 「选择打开方式」弹窗里点取消时，原先会留下一个从未去过的幽灵历史项。
-  // a378R：openFileSmart 是异步的，连续快速跳转 A→B→C 时三个 Promise 可能
+  // 目标必须在**真正打开成功之后**才入栈——用户在
+  // 「选择打开方式」弹窗里点取消时，会留下一个从未去过的幽灵历史项。
+  // openFileSmart 是异步的，连续快速跳转 A→B→C 时三个 Promise 可能
   // 乱序 resolve → 历史顺序错乱。加序号，只有最新的那次跳转才写栈。
   let _jumpSeq = 0;
   function _jumpOpen(fromEditor, path, opts) {
@@ -237,7 +235,7 @@ import { smartOpen } from '../core/file-open.js';
     const r = smartOpen(path, 'auto', opts);
     if (r && typeof r.then === 'function') {
       r.then(function (ok) {
-        // a380R：'cancelled'（用户取消打开方式）是 truthy 但不是成功——
+        // 'cancelled'（用户取消打开方式）是 truthy 但不是成功——
         // 必须显式排除，否则取消也会被记进历史
         if (!ok || ok === 'cancelled') return;
         commit();
@@ -274,8 +272,8 @@ import { smartOpen } from '../core/file-open.js';
       return;
     }
     const cands = j.candidates;
-    // a428（评审 问题5）：局部变量降级提示——ctags 不索引函数内局部
-    // 变量，全是同名 struct member 时不自动跳（原跳到无关头文件误导）
+    // 局部变量降级提示——ctags 不索引函数内局部
+    // 变量，全是同名 struct member 时不自动跳（会跳到无关头文件误导）
     if (j.mode === 'ambiguous-local') {
       showBanner((j.err || '可能为函数内局部变量') + '——已弹候选列表', 3500);
       _showCandidates(j, editor);
@@ -337,7 +335,7 @@ import { smartOpen } from '../core/file-open.js';
     if (el) el.remove();
   }
 
-  // ---- 工作区符号面板（Ctrl+T，批2）----
+  // ---- 工作区符号面板（Ctrl+T）----
   let _symTimer = null;
 
   function showWorkspaceSymbols(ed) {
@@ -410,7 +408,7 @@ import { smartOpen } from '../core/file-open.js';
     });
   }
 
-  // a383（VSCode Ctrl+Shift+O）：文件内符号速跳——当前文件大纲，空查询给
+  // 文件内符号速跳（VSCode Ctrl+Shift+O）——当前文件大纲，空查询给
   // 全量（按行号排），输入即过滤，点击/回车跳行
   function showFileSymbols(ed) {
     _closeCands();
@@ -465,7 +463,7 @@ import { smartOpen } from '../core/file-open.js';
           list.appendChild(d);
           return;
         }
-        // S-B4（P3）：resolve 前用户已输入的过滤词被全量覆盖——渲染统一走
+        // resolve 前用户已输入的过滤词会被全量覆盖——渲染统一走
         // 过滤通道（与 input handler 同口径）
         _full = j.items;
         const q = input.value.trim().toLowerCase();
@@ -473,8 +471,8 @@ import { smartOpen } from '../core/file-open.js';
         selIdx = 0;
         render();
       }).catch(() => {});
-    // R33-1（实锤：每键打后端，110MB 库每发 0.5-2.2s）：首拉已取全量
-    // （limit 500），输入改为本地过滤（与注释本意一致）——0 后端流量
+    // 别每键打后端（110MB 库每发 0.5-2.2s）：首拉已取全量
+    // （limit 500），输入本地过滤——0 后端流量
     let _full = [];
     input.addEventListener('input', function () {
       if (_symTimer) clearTimeout(_symTimer);
@@ -504,7 +502,7 @@ import { smartOpen } from '../core/file-open.js';
     if (el) el.remove();
   }
 
-  // ---- 引用查找（Shift+F12，批3）----
+  // ---- 引用查找（Shift+F12）----
   async function findReferences(ed) {
     let model = null, pos = null;
     try { model = ed.getModel(); pos = ed.getPosition(); } catch (_) { return; }
@@ -532,8 +530,7 @@ import { smartOpen } from '../core/file-open.js';
     title.style.cssText = 'font-weight:600;margin-bottom:8px;';
     card.appendChild(title);
     if (!j.ok || !j.items || !j.items.length) {
-      // R16-9：err 透出。R17-6（实锤：no-index 文案死分支）：no-index 时
-      // j.ok=False——分支顺序先判 err 值再判 ok
+      // err 要透出。no-index 时 j.ok=False——分支顺序先判 err 值再判 ok
       const d = _h('div', j.err === 'no-index' ? '该文件不在索引库内' :
                          (!j.ok ? ('查询失败：' + (j.err || '')) : '无引用命中'));
       d.style.cssText = 'color:var(--muted);padding:8px;';
@@ -573,15 +570,15 @@ import { smartOpen } from '../core/file-open.js';
   // rel → 绝对路径（后端 items 已含绝对 path 字段）
 
   async function provideDefinition(model, position) {
-    // R15-1：不再走 Monaco 原生 uri 跳转（standalone 无内容服务，空白）。
+    // 别走 Monaco 原生 uri 跳转（standalone 无内容服务，空白）。
     // 保留注册只为占用 F12 原生行为，真实跳转由 addCommand 自定义链完成
     void model; void position;
     return null;
   }
 
-  // ---- 可配置键位（a346）：默认 F12 / Shift+F12 / Ctrl+T，设置页可改 ----
+  // ---- 可配置键位：默认 F12 / Shift+F12 / Ctrl+T，设置页可改 ----
   const NAV_KEYS = { def: 'f12', ref: 'shift+f12', sym: 'ctrl+t',
-                     fsym: 'ctrl+shift+o',   // a383：文件内符号（VSCode Ctrl+Shift+O）
+                     fsym: 'ctrl+shift+o',   // 文件内符号（VSCode Ctrl+Shift+O）
                      back: 'alt+arrowleft', fwd: 'alt+arrowright' };
 
   function loadNavKeys() {
@@ -593,7 +590,7 @@ import { smartOpen } from '../core/file-open.js';
   }
 
   function keyLabel(spec) {
-    // a336：方向键显示为箭头（Ctrl+ARROWLEFT 太丑，VSCode 也是画箭头）
+    // 方向键显示为箭头（Ctrl+ARROWLEFT 太丑，VSCode 也是画箭头）
     const ARROW = { arrowleft: '←', arrowright: '→',
                     arrowup: '↑', arrowdown: '↓' };
     return spec.split('+').map(p =>
@@ -640,10 +637,10 @@ import { smartOpen } from '../core/file-open.js';
 
   // 顶层等待 Monaco 就绪后注册（c/cpp/python/javascript）
   function bindEditor(ed) {
-    // R15-1：Ctrl+Click 自定义跳转（standalone Monaco 原生 uri 链无内容
-    // 服务——见 provideDefinition 注释）。R21-2（实锤：监听累积泄漏）：
-    // bindEditor 会被 onDidCreateEditor/loadNavKeys/registerAll/applyKeys
-    // 多路触发——单实例只绑一次，否则 Ctrl+Click 一次发 N 个并发请求
+    // Ctrl+Click 自定义跳转（standalone Monaco 原生 uri 链无内容
+    // 服务——见 provideDefinition 注释）。单实例只绑一次：bindEditor 会被
+    // onDidCreateEditor/loadNavKeys/registerAll/applyKeys
+    // 多路触发，重复绑则 Ctrl+Click 一次发 N 个并发请求
     if (!ed._navMouseBound) {
       ed._navMouseBound = true;
       try {
@@ -654,10 +651,10 @@ import { smartOpen } from '../core/file-open.js';
         });
       } catch (_) {}
     }
-    // a346：右键菜单三项（Monaco addAction 自动挂 contextMenu + 显示快捷键）。
-    // R21-1（高，实锤：冷启动从未注册）：onDidCreateEditor 的 fire 发生在
-    // 编辑器构造完成前——同步 addAction 静默无效（disposable 有、菜单无）。
-    // defer 到下一拍注册（实测有效）；applyKeys 重挂走同函数天然复用
+    // 右键菜单三项（Monaco addAction 自动挂 contextMenu + 显示快捷键）。
+    // 必须 defer 到下一拍注册：onDidCreateEditor 的 fire 发生在
+    // 编辑器构造完成前，同步 addAction 静默无效（disposable 有、菜单无）。
+    // applyKeys 重挂走同函数天然复用
     try {
       if (ed._navActions) ed._navActions.forEach(a => { try { a.dispose(); } catch (_) {} });
       ed._navActions = [];
@@ -679,7 +676,7 @@ import { smartOpen } from '../core/file-open.js';
     } catch (_) {}
   }
 
-  // a383（VSCode Hover）：悬停看定义——kind 徽标+定义签名（3 行摘要）+
+  // 悬停看定义（VSCode Hover）——kind 徽标+定义签名（3 行摘要）+
   // 路径:行号。词级缓存（60s）防高频悬停打爆后端
   const _hoverCache = new Map();
   function _hoverDef(file, word) {
@@ -728,7 +725,7 @@ import { smartOpen } from '../core/file-open.js';
           provideDefinition: provideDefinition,
         });
         try {
-          monaco.languages.registerHoverProvider(lang, {   // a383：悬停看定义
+          monaco.languages.registerHoverProvider(lang, {   // 悬停看定义
             provideHover: provideHover,
           });
         } catch (_) {}
@@ -740,7 +737,7 @@ import { smartOpen } from '../core/file-open.js';
     } catch (_) {}
   }
 
-  // a346：热应用（设置页保存后调用；重挂各编辑器的右键 action 文案）
+  // 热应用（设置页保存后调用；重挂各编辑器的右键 action 文案）
   function applyKeys(cfg) {
     ['def', 'ref', 'sym', 'fsym', 'back', 'fwd'].forEach(k => {
       if (cfg[k]) NAV_KEYS[k] = String(cfg[k]);
@@ -754,7 +751,7 @@ import { smartOpen } from '../core/file-open.js';
   // 都被占位；键位来自 NAV_KEYS 可配置）
   function bindGlobalKeys() {
     document.addEventListener('keydown', function (e) {
-      // R16-5：候选/引用/符号三面板统一 Esc 关闭（面板 DOM 非焦点，
+      // 候选/引用/符号三面板统一 Esc 关闭（面板 DOM 非焦点，
       // input 级监听盖不全——document capture 兜底）
       if (e.key === 'Escape') {
         let closed = false;
@@ -763,8 +760,8 @@ import { smartOpen } from '../core/file-open.js';
         if (closed) {
           e.preventDefault();
           e.stopPropagation();
-          // R17-7（实锤：Esc 不还焦点）：面板关闭后把焦点还给可见编辑器，
-          // 否则后续 F12/Shift+F12 因 hasTextFocus 落空完全哑火
+          // Esc 后必须把焦点还给可见编辑器：不还的话后续 F12/Shift+F12
+          // 因 hasTextFocus 落空完全哑火
           try {
             const ed2 = monaco.editor.getEditors().find(function (x) {
               return x.getDomNode() && x.getDomNode().offsetParent;
@@ -789,11 +786,11 @@ import { smartOpen } from '../core/file-open.js';
         e.preventDefault(); e.stopPropagation(); showWorkspaceSymbols(ed);
         return;
       }
-      if (ed && matchKey(e, NAV_KEYS.fsym)) {   // a383：Ctrl+Shift+O 文件内符号
+      if (ed && matchKey(e, NAV_KEYS.fsym)) {   // Ctrl+Shift+O 文件内符号
         e.preventDefault(); e.stopPropagation(); showFileSymbols(ed);
       }
-      // a336（用户需求2）：导航历史 back / forward。
-      // a375R（第1轮审计 P2-4/P1-1）：接管范围要精确——不能一律放行，也不能
+      // 导航历史 back / forward（用户需求）。
+      // 接管范围要精确——不能一律放行，也不能
       // 一律抢。四个方向的真实归属：
       //   · Monaco 编辑器内：接管（VSCode 同款；Alt+←/→ 在 Windows Monaco 里
       //     没有默认绑定，不冲突）
@@ -820,7 +817,7 @@ import { smartOpen } from '../core/file-open.js';
 
   function boot() {
     bindGlobalKeys();
-    loadNavKeys();   // a346：配置键位（加载后热应用）
+    loadNavKeys();   // 配置键位（加载后热应用）
     monacoInit().then(registerAll).catch(function () {});
   }
 
@@ -840,25 +837,24 @@ import { smartOpen } from '../core/file-open.js';
   }
 
   let _pollTimer = null;
-  let _navClockTimer = null;   // a426：独立计时器
+  let _navClockTimer = null;   // 独立计时器
 
   function ui(path) {
-    // a452：切换目录查看 ≠ 放弃正在等选择的任务，只收面板不取消建库。
-    // a572（F2）：把「正在关的旧面板」所属工程传下去——弹窗按所属工程各自保留。
+    // 切换目录查看 ≠ 放弃正在等选择的任务，只收面板不取消建库。
+    // 把「正在关的旧面板」所属工程传下去——弹窗按所属工程各自保留。
     const _oldP = document.getElementById('navIdxPanel');
-    // a578（第 4 轮审计）：切目录同样是「放弃当前面板」——必须按旧工程根
-    // 清掉挂起标志。原实现只传 closingPath，第 4 轮把清理改成「必须显式
-    // dropPending」后这里被漏掉：点「调整范围…」后立刻切到别的目录，
-    // reconfigure 分支永不执行，`_pendingRec` 滞留，之后在**另一个工程**
-    // 的面板上弹「推荐结果已失效」，或回原工程时用陈旧推荐自动改范围。
+    // 切目录同样是「放弃当前面板」——必须按旧工程根清掉挂起标志：
+    // 点「调整范围…」后立刻切到别的目录，reconfigure 分支永不执行，
+    // `_pendingRec` 滞留，之后在**另一个工程**的面板上弹「推荐结果已失效」，
+    // 或回原工程时用陈旧推荐自动改范围。
     // 内部自动重开（reconfigure 分支的 _closePanel）此时旧面板已移除，
     // `_oldP` 为 null → 传 false，不会误清重开意图。
     _closePanel(false, (_oldP && _oldP.dataset.path) || undefined, !!_oldP);
     const ov = document.createElement('div');
     ov.id = 'navIdxPanel';
-    ov.dataset.path = path || '';   // a572（F2）：面板所属工程根
+    ov.dataset.path = path || '';   // 面板所属工程根
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.32);z-index:9999;display:flex;align-items:center;justify-content:center;';
-    // a392（用户实锤：点一下背景进度就没了，任务还在跑却看不到过程）：
+    // （用户实锤：点一下背景进度就没了，任务还在跑却看不到过程）
     // 任务运行中禁背景关闭（资源安装弹窗同款①；✕/关闭仍可关——重开有恢复式显示②兜底）
     ov.addEventListener('mousedown', function (e) {
       if (e.target !== ov) return;
@@ -873,24 +869,23 @@ import { smartOpen } from '../core/file-open.js';
     _renderProbe(card, path);
   }
 
-  // a452（审计 P2）：_closePanel 的「弹窗还在 ⇒ 关面板即放弃建库」语义只
+  // _closePanel 的「弹窗还在 ⇒ 关面板即放弃建库」语义只
   // 适用于**用户真的关闭**。ui()（右键另一个目录）也走 _closePanel，会把
   // 正在等用户选建库方式的任务静默取消——用户只觉得换了个目录，任务没了。
   // 加 cancelIfAsking 参数：切面板传 false，只收弹窗不动任务。
   function _closePanel(cancelIfAsking, closingPath, dropPending) {
     if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
     if (_navClockTimer) { clearInterval(_navClockTimer); _navClockTimer = null; }
-    // a572（评审 F2）：只有「弹窗的所属工程 === 正在关的工程」时才允许
-    // 摘除并取消任务。原来只判 cancelIfAsking——用户关 B 的面板会把 A 正在
+    // 只有「弹窗的所属工程 === 正在关的工程」时才允许
+    // 摘除并取消任务。只判 cancelIfAsking 的话，用户关 B 的面板会把 A 正在
     // 等作答的 tier 弹窗删掉、并替 A 发 /api/nav/cancel，A 的建库被静默终止。
-    // a576（第 1 轮审计·低-2）：closingPath 缺失时**不再**兜底放行。原来
-    // `return true`，任何今后新增的无参 `_closePanel()` 调用都会立刻回到旧
-    // bug——关 B 面板删掉 A 的弹窗并替 A 发 /api/nav/cancel（后端 nav_cancel
-    // 只判全局 running，A 的建库被静默取消）。无法判定归属就不动别人的弹窗。
+    // closingPath 缺失时不兜底放行（无法判定归属就不动别人的弹窗）：无参
+    // `_closePanel()` 一放行就会关掉别的工程的弹窗并替它发 /api/nav/cancel
+    //（后端 nav_cancel 只判全局 running，对方的建库被静默取消）。
     const _ownsDlg = (el) => {
       if (!el) return false;
       if (closingPath === undefined) return false;
-      // a575（第 5 轮审计 #1）：走 `_sameRoot` 归一，与 `_pendingRec` /
+      // 走 `_sameRoot` 归一，与 `_pendingRec` /
       // reconfigure 重开检查的口径一致。严格相等时，同一工程若曾以
       // `Z:\P` 与 `Z:/P`（或带尾分隔符）两种写法分别建弹窗/关面板，
       // 会判否 -> 关本工程面板时不摘自己的弹窗、也不发 cancel。
@@ -898,10 +893,9 @@ import { smartOpen } from '../core/file-open.js';
     };
     const _td = document.getElementById('navTierDialog');
     if (_td && _ownsDlg(_td)) {
-      // a456（第三轮审计 P2）：删弹窗也要受 cancelIfAsking 约束。原来
-      // `_td.remove()` 无条件执行、只把 POST /cancel 挡在外面——切换目录
-      // 时弹窗被摘掉、任务却还在后端等作答，用户再无任何作答入口，10 分钟
-      // 后按 full 继续，收录方式选择静默丢失。切换目录时把弹窗留着。
+      // 删弹窗也要受 cancelIfAsking 约束：切换目录时弹窗留着——无条件摘掉
+      // 的话任务还在后端等作答，用户再无任何作答入口，10 分钟后按默认继续，
+      // 收录方式选择静默丢失。
       if (cancelIfAsking !== false) {
         _td.remove();
         // 弹窗还在说明建库线程正卡在「等用户选建库方式」。真正的关闭动作下
@@ -909,7 +903,7 @@ import { smartOpen } from '../core/file-open.js';
         fetch('/api/nav/cancel', { method: 'POST' }).catch(() => {});
       }
     }
-    // a572（B6）：`navScopeConfirm` 同样要在这里收掉——否则用户关掉面板后
+    // `navScopeConfirm` 同样要在这里收掉——否则用户关掉面板后
     // 它成为孤儿遮挡层；点「调整范围…」进去的三态树会绑定在已删除的 card 上。
     const _sd = document.getElementById('navScopeConfirm');
     if (_sd && _ownsDlg(_sd)) {
@@ -918,8 +912,7 @@ import { smartOpen } from '../core/file-open.js';
         fetch('/api/nav/cancel', { method: 'POST' }).catch(() => {});
       }
     }
-    // a570 对抗审计（P2·第十六轮）：切目录时三态树弹层必须一起收掉。
-    // 原实现只移除 navIdxPanel/navTierDialog，navScopePick 留成孤儿层——
+    // 切目录时三态树弹层必须一起收掉，否则 navScopePick 留成孤儿层——
     // 它盖在新面板上、仍绑定已脱离 DOM 的旧 card，「建库」只写进死对象，
     // 用户以为选好了实际没生效。
     const _sp2 = document.getElementById('navScopePick');
@@ -928,8 +921,8 @@ import { smartOpen } from '../core/file-open.js';
       catch (_e) { /* 忽略 */ }
       if (_sp2.parentNode) _sp2.parentNode.removeChild(_sp2);
     }
-    // a576（第 2 轮·低 → 第 3 轮·中）：用户**主动放弃**时要清挂起标志，
-    // 但**内部自动重开**不能清。原实现无条件按 closingPath 清，把
+    // 用户**主动放弃**时要清挂起标志，
+    // 但**内部自动重开**不能清（无条件按 closingPath 清会把
     // reconfigure 分支「先 _closePanel 再置 _openPickOnNext」的顺序打乱——
     // `_pendingRec` 在重开前就被清掉，于是「调整范围…」丢掉已算好的推荐
     // 结果、退回 20~60 秒完整重扫。改由调用方显式声明。
@@ -942,7 +935,7 @@ import { smartOpen } from '../core/file-open.js';
   }
 
   function _h(tag, txt, html) {
-    // a344（用户铁律：UI 禁 emoji）：html=true 时可插 ICO16 SVG 图标串
+    // （用户铁律：UI 禁 emoji）html=true 时可插 ICO16 SVG 图标串
     const e = document.createElement(tag);
     if (txt !== undefined) { if (html) e.innerHTML = txt; else e.textContent = txt; }
     return e;
@@ -961,14 +954,14 @@ import { smartOpen } from '../core/file-open.js';
     btns.style.cssText = 'margin-top:14px;display:flex;gap:8px;justify-content:flex-end;';
     const closeB = _h('button', '关闭');
     closeB.className = 'btn ghost';
-    // a573（第 2 轮审计 #1）：原来直接绑 `_closePanel`——浏览器以 (event) 调用，
-    // closingPath 恒 undefined，`_ownsDlg` 兜底返回 true，归属判断被绕过。
-    // 关 B 的面板会删掉 A 的弹窗并替 A 发 /api/nav/cancel。显式传参。
+    // 必须显式传参：直接绑 `_closePanel` 时浏览器以 (event) 调用，
+    // closingPath 恒 undefined，`_ownsDlg` 兜底返回 true，归属判断被绕过——
+    // 关 B 的面板会删掉 A 的弹窗并替 A 发 /api/nav/cancel。
     closeB.onclick = () => _closePanel(true, path, true);
     btns.appendChild(closeB);
     card.appendChild(btns);
     let j = null;
-    // a392 恢复式显示（资源安装同款②）：先查任务槽（零扫描即时）——本目录
+    // 恢复式显示（资源安装同款②）：先查任务槽（零扫描即时）——本目录
     // 任务还在跑就直接恢复进度视图；误关/关完重开都能接上过程
     try {
       const pr = await fetch('/api/nav/poll');
@@ -987,7 +980,7 @@ import { smartOpen } from '../core/file-open.js';
     _renderState(card, path, j, st);
   }
 
-  // a393（用户令：建库就要能选后端+全量方案下线）：档位下拉公共构造——
+  // （用户令：建库就要能选后端+全量方案下线）档位下拉公共构造——
   // 只剩 readtags/sqlite 两方案；sqlite 无能力（旧 exe 缺件）藏项；
   // withAuto 给首次建库多一个『自动』档（按库大小自动判）；旧库 meta
   // backend=memory 显示兜底 readtags
@@ -1006,41 +999,38 @@ import { smartOpen } from '../core/file-open.js';
     return sel;
   }
 
-  // a398（评审档B + 用户令：手动指定目录多选 UI 要做好、支持子目录）：
-  // 收录范围行——检测到的配置展示 + 档位下拉 + 导入 JSON + 目录树多选。
-  // 返回 div；当前选择经 card._scopeSel 闭包交给 _startBuild
-  // a398（评审档B + 用户令：手动指定目录多选 UI 要做好、支持子目录）：
-  // 收录范围行——检测到的配置展示 + 档位下拉 + 导入 JSON + 目录树多选 +
-  // 清除已存。a398 审计#1（P0 XSS）：配置名一律 textContent，绝不拼
-  // innerHTML；#9：下拉活性——载荷每次按下拉现值组装，导入/手选挂
-  // card._scopeCfg 供 'cfg' 档引用；#10：全量档=显式整根 scope
+  // （用户令：手动指定目录多选 UI 要做好、支持子目录）收录范围行——
+  // 检测到的配置展示 + 档位下拉 + 导入 JSON + 目录树多选 + 清除已存。
+  // 返回 div；当前选择经 card._scopeSel 闭包交给 _startBuild。
+  // 红线：配置名一律 textContent，绝不拼 innerHTML（配置名不可信，防 XSS）。
+  // 下拉活性——载荷每次按下拉现值组装，导入/手选挂 card._scopeCfg 供
+  // 'cfg' 档引用；全量档=显式整根 scope
   function _scopeRow(card, path, j) {
-    // a576（第 2 轮审计·中）：僵尸面板（card 已脱离 DOM）**不得**消费
-    // `_pendingRec` / `_openPickOnNext`。原实现是无条件先置空再看归属：
-    // 打开 A 面板后 probe 未回就切到 B，A 的 probe 回来时
-    // `getElementById('navIdxPanel')` 只认 id 不认归属、命中 B 的面板，
-    // 于是 A 的僵尸 `_scopeRow` 把此刻属于 B 的挂起标志清掉 —— B 的
+    // 僵尸面板（card 已脱离 DOM）**不得**消费 `_pendingRec` / `_openPickOnNext`：
+    // 无条件先置空再看归属的话，打开 A 面板后 probe 未回就切到 B，A 的 probe
+    // 回来时 `getElementById('navIdxPanel')` 只认 id 不认归属、命中 B 的面板，
+    // A 的僵尸 `_scopeRow` 会把此刻属于 B 的挂起标志清掉——B 的
     // 「调整范围…」/重配后三态树静默不弹。这里直接不进场。
-    // a577（第 3 轮审计·低）：早退必须返回**可 append 的节点**——调用点写成
+    // 早退必须返回**可 append 的节点**——调用点写成
     // `st.appendChild(_scopeRow(...))`，返回 undefined 会抛 TypeError 并写进
     // 全局错误日志。
     if (!card || !card.isConnected) return _h('div');
     const box = _h('div');
     box.style.cssText = 'margin-top:8px;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;font-size:12px;';
     const sc = j.scope || null;
-    // a570 对抗审计（P2·第十七轮）：本次面板内已清除工程根配置
+    // 本次面板内已清除工程根配置
     let _scCleared = false;
     const head = _h('div');
     head.style.cssText = 'margin-bottom:6px;';
     const _headTxt = (t) => {
       head.textContent = t;
-      head.style.color = '';   // a570 对抗审计：复用同一 head 元素，
+      head.style.color = '';   // 复用同一 head 元素，
                                // 不复位颜色会把正常状态渲染成告警色
     };
     const _withCounts = (cfg) => {
       const _d = (cfg && cfg.dirs) || {};
       const _c = { whitelist: 0, full: 0, off: 0 };
-      // a570 对抗审计（P2·第二十轮）：与后端 `_norm_dirs` 同口径——导入的
+      // 与后端 `_norm_dirs` 同口径——导入的
       // 合法值可能带空格/大写（" FULL "），精确匹配会显示「白 0 · 全 0」。
       for (const k in _d) {
         const _v = String(_d[k]).trim().toLowerCase();
@@ -1054,7 +1044,7 @@ import { smartOpen } from '../core/file-open.js';
       head.append('收录范围：');
       const b = _h('b', cfg.name || '未命名范围');
       head.appendChild(b);
-      // a570：v2 摘要 = 白/全/不勾 计数
+      // v2 摘要 = 白/全/不勾 计数
       const _c = cfg.state_counts || {};
       head.append('（' + (cfg.mode || 'manual') + '）——' + srcLabel +
         '，白 ' + (_c.whitelist || 0) + ' · 全 ' + (_c.full || 0) +
@@ -1087,9 +1077,9 @@ import { smartOpen } from '../core/file-open.js';
     ];
     const renderSel = () => {
       const cfg = card._scopeCfg;
-      // a570 对抗审计（P2·第十七轮）：重建 options 前必须记下当前选择——
-      // innerHTML 会重置 sel.value 到第一项，原实现靠「(sel.value ||
-      // 'follow') === v」在重建**过程中**读，读到的是已被清空的值。
+      // 重建 options 前必须记下当前选择——innerHTML 会重置 sel.value 到第一项。
+      // 别在重建**过程中**读 sel.value：按「(sel.value || 'follow') === v」
+      // 比出来的是已被清空的值。
       const _cur = sel.value || 'follow';
       const _opts = OPTS.map(([v, n2]) => [v, v === 'follow' && _scCleared
         ? '自动（按需推荐）' : n2]);
@@ -1099,7 +1089,7 @@ import { smartOpen } from '../core/file-open.js';
       if (!sel.value) sel.value = 'follow';
     };
     renderSel();
-    // a570 对抗审计（P2·第十六轮）：原下拉无 onchange，头部文字停在打开时的
+    // 下拉必须有 onchange 同步头部：否则头部文字停在打开时的
     // 状态（「读取工程配置」），切到「全量」后头部仍那样写，展示与生效相反。
     const _syncSelHead = () => {
       const v = sel.value || 'follow';
@@ -1118,7 +1108,7 @@ import { smartOpen } from '../core/file-open.js';
         return;
       }
       // follow：回到打开面板时读到的状态
-      // a570 对抗审计（P2·第十七轮）：「清除已存范围」后 sc 快照已失效，
+      // 「清除已存范围」后 sc 快照已失效，
       // 继续按它写「读取工程配置」与载荷(null)脱钩——这里按已清除处理。
       if (_scCleared) {
         _headTxt('收录范围：未配置（已清除已存范围）——小工程自动全量，'
@@ -1141,7 +1131,7 @@ import { smartOpen } from '../core/file-open.js';
     };
     sel.onchange = _syncSelHead;
     row.appendChild(sel);
-    // 导入 JSON（a398#9：导入只挂 cfg+切档，不锁死下拉）
+    // 导入 JSON（只挂 cfg+切档，不锁死下拉）
     const bImp = _h('button', '导入 JSON', false);
     bImp.className = 'btn ghost';
     bImp.style.cssText = 'padding:2px 10px;font-size:11px;';
@@ -1156,11 +1146,11 @@ import { smartOpen } from '../core/file-open.js';
         let cfg;
         try { cfg = JSON.parse(t); }
         catch (e) { showBanner('JSON 解析失败：' + e, 4000, true); return; }
-        // a570：只认 v2。v1 同文件会被后端当「旧格式已废弃」，此处直接拦下
+        // 只认 v2。v1 同文件会被后端当「旧格式已废弃」，此处直接拦下
         // 比让用户建库后才发现更清楚。
-        // a570 对抗审计（P2·第十七轮）：与后端 `_norm_scope_v2` **逐字对齐**
-        // ——dirs 缺失/null 属合法（后端 `_norm_dirs(None)→{}`），此前前端
-        // 一律拒绝，导致「前端拒/后端放行」的过度拦截。
+        // 与后端 `_norm_scope_v2` **逐字对齐**：dirs 缺失/null 属合法
+        // （后端 `_norm_dirs(None)→{}`），前端一律拒绝会造成
+        // 「前端拒/后端放行」的过度拦截。
         if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)
           || cfg.version !== 2) {
           showBanner('配置必须是 v2 格式（version:2 + dirs 对象）；旧 v1 格式已废弃',
@@ -1174,10 +1164,9 @@ import { smartOpen } from '../core/file-open.js';
           return;
         }
         const _dirsIn = cfg.dirs || {};
-        // dirs 的值必须全是合法状态（后端 strip+lower 后比对）
-        // a570 对抗审计（P2·第十八轮）：值必须是字符串——后端 `_norm_dirs`
-        // 要求 isinstance(v, str)，而 String(["full"]) 会得到 "full" 让
-        // 数组值被前端放行、建库才 400。
+        // dirs 的值必须全是合法状态（后端 strip+lower 后比对）。值必须是
+        // 字符串——后端 `_norm_dirs` 要求 isinstance(v, str)，而
+        // String(["full"]) 会得到 "full" 让数组值被前端放行、建库才 400。
         const _badV = Object.keys(_dirsIn).find(
           k => typeof _dirsIn[k] !== 'string'
             || ['whitelist', 'full', 'off'].indexOf(
@@ -1187,12 +1176,10 @@ import { smartOpen } from '../core/file-open.js';
             '（只认 whitelist/full/off）', 5000, true);
           return;
         }
-        // a570 对抗审计（P2·第三轮）：未知字段会被后端 `_norm_scope_v2`
-        // 整体拒绝（「未知字段：…」）——在建库前就拦下并指名字段，比让
-        // 用户在点「建立索引」后看到一条含糊的错误更清楚。
-        // a576（第 2 轮审计·低-3）：`confirmed` 是 v2 合法字段（后端 _known
-        // 已接受）——白名单漏了它，把 meta.scope 另存后「导入 JSON」会被
-        // 前端以「未知字段：confirmed」整单拒绝。
+        // 未知字段会被后端 `_norm_scope_v2` 整体拒绝（「未知字段：…」）——
+        // 在建库前就拦下并指名字段，比让用户在点「建立索引」后看到一条含糊
+        // 的错误更清楚。`confirmed` 是 v2 合法字段（后端 _known 已接受），
+        // 白名单漏了它会把 meta.scope 另存后的配置整单拒绝。
         const _okKeys = ['version', 'name', 'mode', 'arch', 'dirs',
           'artifact_roots', 'exclude_names', 'confirmed'];
         const _badKeys = Object.keys(cfg).filter(k => _okKeys.indexOf(k) < 0);
@@ -1201,17 +1188,15 @@ import { smartOpen } from '../core/file-open.js';
             '（只认 ' + _okKeys.join('/') + '）', 6000, true);
           return;
         }
-        // 键的形态：绝对路径 / 盘符 / .. / 空键后端都会拒，提前拦
-        // a570 对抗审计（P2·第十六轮）：反斜杠必须先归一（后端 _norm_dirs
-        // 是 replace("\\","/") 之后才校验），否则 `a\..\b` 在这里被放行、
-        // 到建库才 400。值与列表项同样按后端口径预校验。
-        // a570 对抗审计（P2·第十七轮）：完全照抄后端步骤——先 strip 再归一，
-        // 然后判绝对路径/空/../冒号。原来少了 strip，`{"  ":"off"}` 这类
-        // 空白键被放行到建库才 400。
+        // 键的形态：绝对路径 / 盘符 / .. / 空键后端都会拒，提前拦。
+        // 反斜杠必须先归一（后端 _norm_dirs 是 replace("\\","/") 之后才校验），
+        // 否则 `a\..\b` 在这里被放行、到建库才 400。值与列表项同样按后端
+        // 口径预校验：完全照抄后端步骤——先 strip 再归一，然后判绝对路径/
+        // 空/../冒号（不 strip 则 `{"  ":"off"}` 这类空白键被放行到建库才 400）。
         const _normK = (k) => String(k).trim().replace(/\\/g, '/');
-        // a570 对抗审计（P1·第十九轮）：根键 ""/"." 是合法形态（后端
+        // 根键 ""/"." 是合法形态（后端
         // `_norm_dirs` 接受并归一成 ""，用于表达「工程根自身」的收录状态）。
-        // 前端原先一律拒，导致**后端自己导出的配置导不回来**。
+        // 前端一律拒的话，**后端自己导出的配置导不回来**。
         const _isRootKey = (k) => k === '' || k === '.';
         const _badK = Object.keys(_dirsIn).find(
           k => {
@@ -1227,11 +1212,10 @@ import { smartOpen } from '../core/file-open.js';
           showBanner('dirs 含非法路径：' + JSON.stringify(_badK), 6000, true);
           return;
         }
-        // 2026-11-23 总审计 a684-A6：tmp 类目录在 walk 里是无条件硬剪，显式
-        // 配它必然是死配置。后端 `_norm_dirs`（a570 P1·第二十轮）对这类键
-        // 是**忽略该键**并经 dropped 报告——判整份非法会让旧配置变 bad:，
-        // 建库当无配置整棵全量重生成。前端原先整单拒（注释还写着同口径）：
-        // 后端落盘的含 tmp 键配置走「导入 JSON」还原不了。现与后端同序：
+        // tmp 类目录在 walk 里是无条件硬剪，显式配它必然是死配置。后端
+        // `_norm_dirs` 对这类键是**忽略该键**并经 dropped 报告——判整份非法
+        // 会让旧配置变 bad:，建库当无配置整棵全量重生成；前端整单拒则
+        // 后端落盘的含 tmp 键配置走「导入 JSON」还原不了。与后端同序：
         // 路径/值校验先过，再剔除 tmp 键并提示。
         const _tmpDropped = [];
         for (const _tmpKey of Object.keys(_dirsIn)) {
@@ -1255,7 +1239,7 @@ import { smartOpen } from '../core/file-open.js';
           showBanner('arch 只认 auto/arm/arm64（当前 ' + cfg.arch + '）', 6000, true);
           return;
         }
-        // a570 对抗审计（P1·第十九轮）：根键例外——它只表达「根自身」，
+        // 根键例外——它只表达「根自身」，
         // 与 mode 同义，后端 `_norm_scope_v2` 也给它开了例外。
         const _nonRoot = Object.keys(_dirsIn).filter(k => !_isRootKey(k));
         if ((_mode === 'whitelist' || _mode === 'full') && _nonRoot.length) {
@@ -1263,7 +1247,7 @@ import { smartOpen } from '../core/file-open.js';
             + '（要按目录配置请用 mode=manual）', 6000, true);
           return;
         }
-        // a570 对抗审计（P2·第二十轮）：`.` 与 `""` 是同一个根槽——同时出现时
+        // `.` 与 `""` 是同一个根槽——同时出现时
         // 后端按 dict 顺序让后者覆盖前者，前端若只校验第一个就会「导入放行、
         // 建库 400」。直接拒，让用户明确选一个。
         const _rootKeys = Object.keys(_dirsIn).filter(k => _isRootKey(k));
@@ -1311,7 +1295,7 @@ import { smartOpen } from '../core/file-open.js';
         renderSel();
         sel.value = 'cfg';
         _syncSelHead();
-        // a570 对抗审计（P2·第五轮）：导入的 cfg 没有 state_counts，
+        // 导入的 cfg 没有 state_counts，
         // _headCfg 会显示「白 0 · 全 0 · 不勾 0」。用 dirs 现算一份。
         _headCfg(_withCounts(card._scopeCfg),
           '导入的 JSON，建库成功后写入工程根');
@@ -1324,22 +1308,18 @@ import { smartOpen } from '../core/file-open.js';
       }).catch(e => showBanner('读取失败: ' + e, 4000, true));
     };
     row.appendChild(bImp); row.appendChild(fi);
-    // a570 对抗审计（P2·第十六轮）：只有导入没有导出——用户无法备份当前
-    // 范围配置，只能去工程根翻 .fcpk-scope.json。
-    // a570 对抗审计（P1·第十七轮）：导出必须**走后端落盘**。`<a download>`
-    // 在壳内渲染层永远失败：init.js 捕获阶段对所有 a[href] 无条件
-    // preventDefault（防就地导航）——会吞掉下载，前端却无条件弹「已导出」
-    // （backend-log.js 已踩过同一个坑）。另外 status 下发的 scope 只是摘要
-    // （无 dirs/arch/exclude_names，artifact_roots 还截断），拿它导出会丢配置。
-    // 这里改走 POST /api/nav/scope_export：后端读真实配置存盘并回传路径。
-    // 保存位置（2026-11-23 评审修正）：壳形态先经 fcShell.saveAs 弹保存框、
-    // 把路径回传后端，取消即中止——此前后端去找已随 P4 删除的 pywebview
-    // 保存框，从未弹出，每次导出都静默落桌面并按序号堆文件。
+    // 导出 JSON 必须走后端落盘：`<a download>` 在壳内渲染层永远失败
+    // （init.js 捕获阶段对所有 a[href] 无条件 preventDefault 防就地导航，
+    // 会吞掉下载），status 下发的 scope 又只是摘要（无 dirs/arch/
+    // exclude_names，artifact_roots 还截断），拿它导出会丢配置。
+    // 走 POST /api/nav/scope_export：后端读真实配置存盘并回传路径。
+    // 保存位置：壳形态先经 fcShell.saveAs 弹保存框、把路径回传后端，
+    // 取消即中止。
     const bExp = _h('button', '导出 JSON', false);
     bExp.className = 'btn ghost';
     bExp.style.cssText = 'padding:2px 10px;font-size:11px;';
     bExp.onclick = async () => {
-      // a570 对抗审计（P2·第十八轮）：导出读的是**磁盘上已落盘的**配置，
+      // 导出读的是**磁盘上已落盘的**配置，
       // 不是当前面板里尚未建库的改动——必须说清楚，否则用户以为导出的是
       // 刚导入/手选的那份。
       const _sel = sel.value || 'follow';
@@ -1382,7 +1362,7 @@ import { smartOpen } from '../core/file-open.js';
     bPick.onclick = () => _scopePick(path, res => {
       if (!res) return;
       const _n = Object.keys(res.dirs || {}).length;
-      // a570：三态树返回 {dirs, artifact_roots, mode, rootDefault}，
+      // 三态树返回 {dirs, artifact_roots, mode, rootDefault}，
       // 直接构成 v2 scope（后端 _norm_scope_v2 校验同形）
       card._scopeCfg = {
         version: 2,
@@ -1395,7 +1375,7 @@ import { smartOpen } from '../core/file-open.js';
       };
       renderSel();
       sel.value = 'cfg';
-      // a570 对抗审计（P1·第十五轮）：**不能**把 state_counts 写回
+      // **不能**把 state_counts 写回
       // `_scopeCfg`——_scopeSel 原样把它当载荷，后端 `_norm_scope_v2` 会以
       // 「未知字段：state_counts」整单拒绝，建库必失败。只在展示处临时包裹。
       _headTxt('收录范围：三态树（白 ' +
@@ -1408,12 +1388,12 @@ import { smartOpen } from '../core/file-open.js';
       showBanner('已确认收录范围，点「建立索引」生效', 3500);
     });
     row.appendChild(bPick);
-    // a571/a572：面板建好后自动开三态树。两种来源——
+    // 面板建好后自动开三态树。两种来源——
     //   ① 推荐确认弹窗的「调整范围…」-> `_pendingRec`（带推荐结果，免重扫）
     //   ② `ask_tier` 选「返回重新配置」-> `_openPickOnNext`（无结果，走一次扫描）
-    // F1 / a573 #2：两者都必须**工程根匹配**才消费；且必须**各自独立**处理
-    // ——原 `else if` 会让 `_pendingRec`（哪怕是别的工程的）把
-    // `_openPickOnNext` 整个跳过，标志从此常驻并在下个工程误触发。
+    // 两者都必须**工程根匹配**才消费；且必须**各自独立**处理（写成
+    // `else if` 会让 `_pendingRec`（哪怕是别的工程的）把
+    // `_openPickOnNext` 整个跳过，标志从此常驻并在下个工程误触发）。
     const _autoOpen = () => {
       setTimeout(() => {
         if (card.isConnected && !document.getElementById('navScopePick')) {
@@ -1459,8 +1439,7 @@ import { smartOpen } from '../core/file-open.js';
         _autoOpen();
       }
     }
-    // 清除已存范围。a570 对抗审计：判据原为 source==='saved'（v1 时代），
-    // v2 下 load_scope 只回 project / v1-deprecated / bad:*，该入口永不可见。
+    // 清除已存范围：project / v1-deprecated / bad:* 三种 source 都给入口。
     if (sc && (sc.source === 'project' || sc.source === 'v1-deprecated'
       || String(sc.source || '').startsWith('bad:'))) {
       const bClr = _h('button', '清除已存范围', false);
@@ -1485,11 +1464,11 @@ import { smartOpen } from '../core/file-open.js';
       row.appendChild(bClr);
     }
     box.appendChild(row);
-    // a398#9：载荷按下拉**现值**组装（导入/手选经 cfg 档引用，可随时切走/切回）
+    // 载荷按下拉**现值**组装（导入/手选经 cfg 档引用，可随时切走/切回）
     card._scopeSel = () => {
       const cfg = card._scopeCfg || null;
       const v = sel.value || 'follow';
-      // a570 对抗审计（P1·第十五轮）：只挑 v2 认的字段，避免任何展示用
+      // 只挑 v2 认的字段，避免任何展示用
       // 附加键（state_counts 等）随载荷发给后端导致整单被拒。
       if (v === 'cfg' && cfg) {
         return { scope: {
@@ -1499,17 +1478,15 @@ import { smartOpen } from '../core/file-open.js';
           exclude_names: cfg.exclude_names || [],
         } };
       }
-      // a570：v2 三档。全量/白名单档由后端按 mode 展开，不再带 include。
+      // v2 三档。全量/白名单档由后端按 mode 展开，不带 include。
       if (v === 'full') return { scope: { version: 2, name: '全量',
         mode: 'full', arch: 'auto', dirs: {}, artifact_roots: [],
         exclude_names: [] } };
       if (v === 'whitelist') {
-        // a570 对抗审计：原 `Object.assign({}, cfg, {mode:'whitelist'})` 保留
-        // 了 dirs 里的显式 full/off 节点，实际是「白名单默认 + 手选覆盖」，
-        // 与下拉文案承诺的纯白名单不一致。切档即清空显式覆盖。
-        // a570 对抗审计（P2·第二十轮）：切「白名单」档必须**同时清空
-        // artifact_roots**——只清 dirs 会让残留产物源目录（_inside_art）
-        // 只收 .cmd/.o，其中源码被静默剪掉，与「纯白名单」文案不符。
+        // 切「白名单」档必须**同时清空 dirs 显式节点与 artifact_roots**：
+        // 保留 dirs 里的显式 full/off 节点就成了「白名单默认 + 手选覆盖」，
+        // 与下拉文案承诺的纯白名单不符；只清 dirs 会让残留产物源目录
+        //（_inside_art）只收 .cmd/.o，其中源码被静默剪掉。
         if (cfg) return { scope: Object.assign({}, cfg,
           { mode: 'whitelist', dirs: {}, artifact_roots: [] }) };
         return { scope_tier: 'whitelist' };   // 后端形态检测补产物源
@@ -1520,15 +1497,14 @@ import { smartOpen } from '../core/file-open.js';
     return box;
   }
 
-  // a398：目录树多选弹层——懒加载（SMB 大目录不整树拉）、勾父=子随父
-  // 收录（继承态锁定）、最小顶集语义零歧义。
-  // a398（审计#28）四修：顶层去重复渲染/折叠根隐藏子项/勾整根后子项
-  // 继承锁定（inh!==null 判空串）/条目超限提示
+  // 目录树多选弹层——懒加载（SMB 大目录不整树拉）、勾父=子随父
+  // 收录（继承态锁定）、最小顶集语义零歧义；顶层去重复渲染、折叠根隐藏
+  // 子项、勾整根后子项继承锁定（inh!==null 判空串）、条目超限提示。
   function _scopePick(root, cb, preset) {
-    // a570 对抗审计（P2·第四轮）：单实例。原实现连点两次「选择目录…」会
-    // 叠出两个弹层共享同一后端任务，关闭任一个都会取消该 root 的推荐；
-    // 且切工程时旧弹层不会被 _closePanel 摘除，配置会静默落到旧 card。
-    // a570 对抗审计（P1·第五轮）：移除旧弹层必须**同时停它的轮询**——
+    // 单实例：连点两次「选择目录…」会叠出两个弹层共享同一后端任务，关闭
+    // 任一个都会取消该 root 的推荐；且切工程时旧弹层不会被 _closePanel
+    // 摘除，配置会静默落到旧 card。
+    // 移除旧弹层必须**同时停它的轮询**——
     // `_pollT` 是每个 _scopePick 各自的闭包变量，光 removeChild 会让旧
     // interval 继续每 600ms 打后端、并对 detached 节点 render，还把全局
     // 推荐槽占着（B 弹层只能看到「属于其他工程」）。
@@ -1602,13 +1578,13 @@ import { smartOpen } from '../core/file-open.js';
     card.appendChild(foot);
 
     ov.appendChild(card);
-    // a570 对抗审计（P2·第十六轮）：本弹层这一轮推荐任务的 run_id。关闭时
+    // 本弹层这一轮推荐任务的 run_id。关闭时
     // 带着它取消——同工程快速关/开时，旧弹层的 cancel 不会误杀新任务。
     let _runId = '';
-    // a570 对抗审计：关闭弹层必须停轮询并请求后端取消——否则推荐任务
+    // 关闭弹层必须停轮询并请求后端取消——否则推荐任务
     // 会继续跑完（最长 300s/顶层目录），把槽霸占住让别的工程无法推荐，
     // 且 orphan interval 一直对已脱离 DOM 的节点执行 render。
-    // a570 对抗审计（P2·第十七轮）：关闭时必须递增 epoch——否则启动 POST
+    // 关闭时必须递增 epoch——否则启动 POST
     // 还在途时关闭，POST 返回后 `_myEpoch === _recEpoch` 成立，`_poll()` 会
     // 被重新拉起来（每 600ms 打后端、对已脱离 DOM 的树 render），而用户再
     // 没有取消入口，只能等后端守护超时。
@@ -1636,17 +1612,17 @@ import { smartOpen } from '../core/file-open.js';
     // dirs: rel -> 'whitelist'|'full'|'off'  （只存显式节点）
     const dirs = {};
     const arts = new Set();        // artifact_roots（仅产物源）
-    // a570 对抗审计（P1·第十六轮）：区分「用户手改」与「上一次推荐的产物」。
-    // 原实现合并时拿整份 dirs 当手改，第二次推荐对已有目录全部失效且
-    // banner 谎称「已保留 N 个手动目录」。_userSet 只记用户亲手写的键。
+    // 区分「用户手改」与「上一次推荐的产物」：合并时拿整份 dirs 当手改，
+    // 第二次推荐对已有目录全部失效且 banner 谎称「已保留 N 个手动目录」。
+    // _userSet 只记用户亲手写的键。
     const _userSet = new Set();
-    // a572（F5）：用户**显式撤销**状态的节点（点当前生效值 = 回到继承）。
+    // 用户**显式撤销**状态的节点（点当前生效值 = 回到继承）。
     // 与 `artsOff` 对称——没有它，下一次推荐会把用户刚撤销的状态静默写回。
     const dirsCleared = new Set();
-    // a570 对抗审计（P2·第四轮）：记录用户**显式取消**的产物源。原只做
-    // 「保留新增的」单向合并，用户取消勾选后被下一次推荐结果静默覆盖。
+    // 记录用户**显式取消**的产物源（只做「保留新增的」单向合并的话，
+    // 用户取消勾选后会被下一次推荐结果静默覆盖）。
     const artsOff = new Set();
-    // a570 对抗审计（P2·第十七轮）：区分「用户手勾的产物源」与「推荐产出的」
+    // 区分「用户手勾的产物源」与「推荐产出的」
     const _userArts = new Set();
     const expanded = new Set(['']); // 已展开 rel
     const kids = {};               // rel -> {dirs:[{name,rel,sub}], files, truncated}
@@ -1655,7 +1631,7 @@ import { smartOpen } from '../core/file-open.js';
     let recNodes = null;           // recommend_scope 返回的 nodes（含三元组）
 
     // 继承：向上找最近显式祖先
-    // a570 对抗审计（P1）：dirs 的键一律 lower——后端 `_norm_dirs` 归一成
+    // dirs 的键一律 lower——后端 `_norm_dirs` 归一成
     // 小写、推荐器下发的也是小写，而树上 rel 来自磁盘（`Kernel`）。不统一
     // 会让推荐结果全部显示成「继承自根默认」，用户按所见确认却按 off/full
     // 剪枝。`kids` 仍用磁盘真实大小写（向后端请求目录时大小写要准）。
@@ -1677,9 +1653,9 @@ import { smartOpen } from '../core/file-open.js';
       return String(n);
     };
 
-    // 2026-11-23 总审计 a684-A5：预估文件数按**当前配置的生效状态**算。
-    // 原实现把推荐节点的 code 全加——推荐 rootfs:off（3.9 万文件）时仍显示
-    // 「预估 12W 文件」，建库后远小于预期。一级子目录能扣的也扣：off 顶层下
+    // 预估文件数按**当前配置的生效状态**算：把推荐节点的 code 全加的话，
+    // 推荐 rootfs:off（3.9 万文件）时仍显示「预估 12W 文件」，建库后远小于
+    // 预期。一级子目录能扣的也扣：off 顶层下
     // 显式勾选的子目录加回、live 顶层下 off 的子目录扣除（与 _keep_dir 的
     // 下钻规则同向）。白名单档实际只收编译过的，这里的 code 仍是上界。
     const _estFiles = () => (recNodes || []).reduce((a, n) => {
@@ -1748,13 +1724,13 @@ import { smartOpen } from '../core/file-open.js';
       const kw = (search.value || '').trim().toLowerCase();
 
       const mkRow = (rel, name, sub, depth, noState) => {
-        // a570 对抗审计：过滤必须看**整棵子树**（原只看本行名+一级子目录名，
+        // 过滤必须看**整棵子树**（只看本行名+一级子目录名，
         // 深层匹配 a/b/foo 而 a/b 未展开时永远搜不到）。显式节点里也有名字。
         if (kw && rel) {
           const selfHit = name.toLowerCase().indexOf(kw) >= 0;
           const kidHit = kids[rel] && kids[rel].dirs.some(
             d => d.name.toLowerCase().indexOf(kw) >= 0);
-          // a570 对抗审计（P1·第四轮）：rel 是磁盘大小写，dirs 的键是
+          // rel 是磁盘大小写，dirs 的键是
           // lower——必须先归一再匹配，否则含大写的目录（Kernel/Src/
           // MDK-ARM）的深层命中全部失效。
           const rl = _k(rel);
@@ -1794,31 +1770,29 @@ import { smartOpen } from '../core/file-open.js';
           r.appendChild(d);
         }
         // 三态按钮（根行不放——后端 _norm_dirs 拒绝空键，根默认态由
-        // mode 表达；a570 对抗审计：原根行也挂按钮，点「全」会提交
-        // dirs[''] 让后端建库直接失败）
+        // mode 表达；根行挂按钮会提交 dirs[''] 让后端建库直接失败）
         if (!noState) {
           r.appendChild(_stateBtns(rk, own ? dirs[rk] : eff, (v) => {
-            // a570 对抗审计（P2·第四轮）：继承态下点当前生效值 = 回到继承，
-            // 不要凭空造一个显式节点（否则父级改动不再影响它，且无视觉反馈）。
-            // a570 对抗审计（P2·第五轮）：这是纯 no-op 点击，**不要**继续
-            // 走下面的 arts 清理——原实现会把它塞进 artsOff 并静默清掉
-            // 子目录的「仅产物源」勾选。
+            // 继承态下点当前生效值 = 回到继承，不要凭空造一个显式节点
+            //（否则父级改动不再影响它，且无视觉反馈）。
+            // 这是纯 no-op 点击，**不要**继续走下面的 arts 清理——那会把它
+            // 塞进 artsOff 并静默清掉子目录的「仅产物源」勾选。
             const _backInherit = () => {
-              // a570 对抗审计（P2·第十七轮）：回继承必须同时清掉「仅产物源」
+              // 回继承必须同时清掉「仅产物源」
               // 标记——否则载荷残留 artifact_roots:[该目录] 而该目录已不是
               // off，复选框 disabled 但 checked，用户无法取消，且随建库落盘
               // 成一条永不生效的死配置。
               delete dirs[rk];
               _userSet.delete(rk);
-              // a572（F5）：记下「用户要这个节点回到继承」，下次推荐不许写回
+              // 记下「用户要这个节点回到继承」，下次推荐不许写回
               if (rk) dirsCleared.add(rk);
               if (arts.delete(rk)) { /* 已从产物源移除 */ }
               _userArts.delete(rk);
               artsOff.delete(rk);
-              // a570 对抗审计（P2·第十八轮）：**后代**的仅产物源标记也要清
-              // ——父目录回继承后，后代不再是 off 区，那条 artifact_roots
-              // 永不生效且用户无法取消（与 set 分支的后代清理对称）。
-              // a570 对抗审计（P1·第二十轮）：根行 rk === '' 时 `rk + '/'`
+              // **后代**的仅产物源标记也要清——父目录回继承后，后代不再是
+              // off 区，那条 artifact_roots 永不生效且用户无法取消
+              //（与 set 分支的后代清理对称）。
+              // 根行 rk === '' 时 `rk + '/'`
               // 是 "/"，而 artifact_roots 都是相对路径 —— 前缀匹配全部落空，
               // 后代「仅产物源」标记留下且用户无法取消（整棵子树源码被
               // _inside_art 静默剪掉）。空 rk 表示「整棵树」，匹配全部。
@@ -1832,28 +1806,26 @@ import { smartOpen } from '../core/file-open.js';
             };
             const _noop = (!own && eff === v);
             if (_noop) {
-              // a570 对抗审计（P2·第十九轮）：本行没有显式节点、点的又是
-              // 当前生效值——这是**纯 no-op**，绝不能走 _backInherit（那会
-              // 清掉后代的「仅产物源」标记，用户没表达任何意图）。原实现
-              // 复用 _backInherit，把后代 arts 静默清空并写进 artsOff。
+              // 本行没有显式节点、点的又是当前生效值——这是**纯 no-op**，
+              // 绝不能走 _backInherit（那会清掉后代的「仅产物源」标记，
+              // 用户没表达任何意图）。
               render();
               return;
             }
             if (own && dirs[rk] === v) {
-              // a570 对抗审计（P2·第十六轮）：own 且点自己当前值 = 回到继承
-              // ——原实现无任何路径能删显式节点，节点永久脱离父级继承
+              // own 且点自己当前值 = 回到继承——没有这条路径的话显式节点
+              // 永久脱离父级继承
               _backInherit();
               return;
             }
             dirs[rk] = v;
             _userSet.add(rk);
-            dirsCleared.delete(rk);   // a572（F5）：用户重新显式设置，撤销「已清除」
-            // 仅产物源只在 off 下有意义；切走时移除。a570 对抗审计：
-            // 还要清掉**后代**的标记——原只删本节点，父级改白/全后
-            // 子目录留着「灰掉但仍勾选」的矛盾态，且载荷仍把它写进
-            // artifact_roots。
+            dirsCleared.delete(rk);   // 用户重新显式设置，撤销「已清除」
+            // 仅产物源只在 off 下有意义；切走时移除，还要清掉**后代**的标记
+            // ——只删本节点的话，父级改白/全后子目录留着「灰掉但仍勾选」的
+            // 矛盾态，且载荷仍把它写进 artifact_roots。
             if (v !== 'off') {
-              // a570 对抗审计（P1·第二十轮）：根行（rk === ''）改成白/全时
+              // 根行（rk === ''）改成白/全时
               // 表示「整棵树都不再是 off 区」——后代所有「仅产物源」标记都
               // 失效，必须全清（`rk + '/'` 对空键给的是 "/"，匹配不到任何
               // 相对路径）。空 rk 也不要往 artsOff 里塞空串。
@@ -1871,7 +1843,7 @@ import { smartOpen } from '../core/file-open.js';
             }
             render();
           }));
-          // 仅产物源复选框（只在 off 态可用）。a570 第十九轮：根行（rk=""）
+          // 仅产物源复选框（只在 off 态可用）。根行（rk=""）
           // 不放——artifact_roots 的空段会被后端 `_lst` 拒绝。
           const cb = document.createElement('input');
           cb.type = 'checkbox';
@@ -1904,15 +1876,15 @@ import { smartOpen } from '../core/file-open.js';
           }
         }
       };
-      // 根行（整个目录）。a570 对抗审计（P2·第十九轮）：后端现已接受根键
-      // `""`（表达「工程根自身」的收录状态）——没有它，根直下源码
+      // 根行（整个目录）。后端接受根键 `""`（表达「工程根自身」的收录状态）
+      // ——没有它，根直下源码
       // （rootfile.c / app.py）在建库时会被根默认 whitelist 排掉，面板
       // 却只显示「白 0 · 全 1」，用户完全看不出漏了文件。这里挂上三态按钮。
       const rootName = root.split(/[\\/]/).filter(Boolean).pop() || root;
       mkRow('', rootName, true, 0, false);
     };
 
-    // a570 对抗审计（P2·第四轮）：把「按 recNodes 铺某层的子目录计数」抽成
+    // 把「按 recNodes 铺某层的子目录计数」抽成
     // 独立函数——推荐结果到达后对**已展开**的层重新铺一遍，否则那层的
     // 三元组列会被 counts 清空后永久消失（收起再展开也不恢复）。
     const _fillSubs = (rel) => {
@@ -1954,11 +1926,11 @@ import { smartOpen } from '../core/file-open.js';
 
     // ---- 推荐 ----------
     let _pollT = null;
-    // a570 对抗审计（P2·第十六轮）：推荐在途时用户点「全部清除」，结果到达
-    // 会把树重新填满且无提示——用户以为已清空，建库却按推荐收全树。
-    // 每次推荐带 epoch，清除动作递增 epoch 使在途结果作废。
+    // 推荐在途时用户点「全部清除」，结果到达会把树重新填满且无提示——
+    // 用户以为已清空，建库却按推荐收全树。每次推荐带 epoch，清除动作递增
+    // epoch 使在途结果作废。
     let _recEpoch = 0;
-    // a570 对抗审计（P2·第十八/十九轮）：`_deadRuns` 是模块级 Set（文件
+    // `_deadRuns` 是模块级 Set（文件
     // 顶部声明）——必须跨弹层共享，否则关掉 A 再开 B 时 B 会接管一个
     // 已被取消的任务，用户没做任何操作却看到「推荐失败：已取消」。
     const _stopPoll = () => { if (_pollT) { clearInterval(_pollT); _pollT = null; } };
@@ -1989,7 +1961,7 @@ import { smartOpen } from '../core/file-open.js';
         }
         if (!r.ok) {
           if (r.err && r.err.indexOf('进行中') >= 0) {
-            // a570 对抗审计（P2·第十八轮）：快速双击「选择目录…」时，
+            // 快速双击「选择目录…」时，
             // 弹层 1 的迟到成功会取消它自己刚启动的任务，弹层 2 收到
             // 「进行中」若直接接管，就会被那次取消打成「推荐失败：已取消」
             // ——用户没做任何取消动作。已作废的 run_id 不接管。
@@ -2006,7 +1978,7 @@ import { smartOpen } from '../core/file-open.js';
         _runId = r.run_id || '';
         _poll(_myEpoch);
       } catch (e) {
-        // a570 对抗审计（P2·第十八轮）：旧请求的 reject 迟到时不能改写
+        // 旧请求的 reject 迟到时不能改写
         // 新推荐的状态栏/按钮（否则用户可点「建库」按不完整范围落库）。
         if (_myEpoch !== _recEpoch) return;
         _setBusy(false, '推荐启动失败：' + e);
@@ -2021,13 +1993,13 @@ import { smartOpen } from '../core/file-open.js';
         try {
           const r = await fetch('/api/nav/scope_recommend_poll?root=' +
             encodeURIComponent(root)).then(x => x.json());
-          // a570 对抗审计（P2·第十七轮）：await 期间用户可能点了「全部清除」
+          // await 期间用户可能点了「全部清除」
           // （_recEpoch++）——只在 await 之前查会漏掉这次响应，结果照旧
           // 填满树。这里补第二次比对，作废的响应直接丢弃。
           if (_myEpoch !== _recEpoch) { _stopPoll(); return; }
           if (!r.ok) {
-            // a570 对抗审计（P2·第五轮）：响应体 ok=false（版本错配的
-            // 全局 404/500 JSON）也要计入连续失败——原实现先清零再 return，
+            // 响应体 ok=false（版本错配的
+            // 全局 404/500 JSON）也要计入连续失败——先清零再 return 的话，
             // 20 次上限永远触发不了，UI 永久 busy。
             _pollErr++;
             if (_pollErr >= 20) {
@@ -2037,7 +2009,7 @@ import { smartOpen } from '../core/file-open.js';
             return;
           }
           _pollErr = 0;      // 正常响应才清零
-          // a570 对抗审计：槽是全局的，若结果属于别的工程必须停——
+          // 槽是全局的，若结果属于别的工程必须停——
           // 否则会把 A 的 dirs 当 B 的建库范围（跨工程静默剪错目录）
           if (r.mine === false) {
             _stopPoll();
@@ -2059,10 +2031,9 @@ import { smartOpen } from '../core/file-open.js';
           const res = r.result || {};
           _applyRec(res);
         } catch (_) {
-          // a570 对抗审计（P2·第三轮）：持续失败会永久 busy——加计数上限，
-          // 超限后恢复按钮并提示用户重试。
-          // a570 对抗审计（P2·第四轮）：必须是**连续**失败（成功即清零），
-          // 原按累计算，间歇抖动累计 20 次就会把正常任务判成失败。
+          // 持续失败会永久 busy——加计数上限，超限后恢复按钮并提示重试。
+          // 必须是**连续**失败（成功即清零）：按累计算，间歇抖动累计 20 次
+          // 就会把正常任务判成失败。
           _pollErr++;
           if (_pollErr >= 20) {
             _stopPoll();
@@ -2071,26 +2042,25 @@ import { smartOpen } from '../core/file-open.js';
         }
       }, 600);
     };
-    // a571：把推荐结果应用到树（从 _poll 里提出，供「确认弹窗 -> 调整范围」
-    // 直通复用——那条路径已拿到推荐结果，不该再花 20~60 秒重扫一遍）。
+    // 把推荐结果应用到树（「确认弹窗 -> 调整范围」直通复用——那条路径已
+    // 拿到推荐结果，不该再花 20~60 秒重扫一遍）。
     const _applyRec = (res) => {
       recNodes = res.nodes || [];
-      // 应用推荐（原地替换，dirs 是 const——a570 对抗审计 P0：
-      // 原写 `dirs = res.dirs || {}` 必抛 TypeError，且被 catch 吞掉，
-      // 推荐结果永远应用不到树、busy 状态永不恢复）
-      // a570 对抗审计（P1·第十六轮）：只认 _userSet 里用户亲手写的键。
+      // 应用推荐（原地替换，dirs 是 const——直接赋值必抛 TypeError，且被
+      // catch 吞掉，推荐结果永远应用不到树、busy 状态永不恢复）。
+      // 只认 _userSet 里用户亲手写的键。
       const _manual = {};
       for (const k of _userSet) {
         if (Object.prototype.hasOwnProperty.call(dirs, k)) _manual[k] = dirs[k];
       }
-      // a570 对抗审计（P2·第十七轮）：产物源也要区分「用户手勾」与推荐产物。
+      // 产物源也要区分「用户手勾」与推荐产物。
       const _manualArts = new Set();
       for (const a of arts) {
         if (_userArts.has(a)) _manualArts.add(a);
       }
       for (const k in dirs) delete dirs[k];
       Object.assign(dirs, res.dirs || {}, _manual);
-      // a572（F5）：用户显式撤销过的节点，推荐结果不许再填回来。
+      // 用户显式撤销过的节点，推荐结果不许再填回来。
       for (const k of dirsCleared) delete dirs[k];
       rootDefault = res.mode === 'full' ? 'full' : 'whitelist';
       for (const k of Object.keys(_manual)) _userSet.add(k);
@@ -2112,7 +2082,7 @@ import { smartOpen } from '../core/file-open.js';
           warn: !!n.warn, reason: n.reason || '',
         };
       }
-      // a570 对抗审计（P2·第四轮）：已展开的层要重新铺 subs，否则
+      // 已展开的层要重新铺 subs，否则
       // counts 被清空后那些行的三元组列永久消失。
       for (const _r of Object.keys(kids)) _fillSubs(_r);
       _setBusy(false, '推荐完成（' + (res.scan_seconds ? res.scan_seconds + 's' : '') + '）：' +
@@ -2122,10 +2092,10 @@ import { smartOpen } from '../core/file-open.js';
 
     bRec.onclick = () => _runRecommend(true);
     bExpand.onclick = async () => {
-      // 只展开已加载的一层；不递归（大工程防爆）
-      // a570 对抗审计：expanded 初值含 ''（根），原逻辑先 add 全部再把根
-      // 交给 _toggleExpand，后者见根已展开就去**收起**——按钮实际做反了。
-      // 根未加载时先清掉展开标记再 toggle（让它走加载分支），然后展开其余。
+      // 只展开已加载的一层；不递归（大工程防爆）。
+      // expanded 初值含 ''（根）：先 add 全部再把根交给 _toggleExpand 的
+      // 写法会让它见根已展开就去**收起**——按钮做反。根未加载时先清掉
+      // 展开标记再 toggle（让它走加载分支），然后展开其余。
       if (!kids['']) {
         expanded.delete('');
         await _toggleExpand('');
@@ -2133,7 +2103,7 @@ import { smartOpen } from '../core/file-open.js';
       for (const k of Object.keys(kids)) {
         if (!expanded.has(k)) expanded.add(k);
       }
-      // a570 对抗审计（P2·第十六轮）：根层加载失败时不能无条件标成已展开——
+      // 根层加载失败时不能无条件标成已展开——
       // 否则每帧 render 都走「!k → ⋯」分支，根行永久假加载态，点一次只收起。
       if (kids[''] && !expanded.has('')) expanded.add('');
       render();
@@ -2143,12 +2113,12 @@ import { smartOpen } from '../core/file-open.js';
     bClr.onclick = () => {
       for (const k in dirs) delete dirs[k];
       _userSet.clear();
-      // a570 对抗审计（P2·第十六轮）：artsOff 必须一起清——用户点「全部清除」
+      // artsOff 必须一起清——用户点「全部清除」
       // 就是从头再来，残留的显式取消会在下一次推荐到达时静默删掉新结果。
       arts.clear();
       _userArts.clear();
       artsOff.clear();
-      dirsCleared.clear();   // a572（F5）：与 artsOff 同理，全部清除即从头再来
+      dirsCleared.clear();   // 与 artsOff 同理，全部清除即从头再来
       // 在途推荐结果作废（否则几秒后树被重新填满，用户以为清空失败），
       // 同时把后端任务取消掉，别白占全局推荐槽。
       _recEpoch++;
@@ -2173,15 +2143,15 @@ import { smartOpen } from '../core/file-open.js';
            mode: 'manual', rootDefault });
     };
 
-    // 首次打开：直接跑推荐（用户定调：工具先配好，用户确认即可）
-    // a570 对抗审计（P1）：原实现只 render + 跑推荐，根层从未加载——
-    // 树里只有根行「⋯」假加载态，用户看到空树。先加载根层再推荐。
+    // 首次打开：直接跑推荐（用户定调：工具先配好，用户确认即可）。
+    // 必须先加载根层再推荐——只 render + 跑推荐的话根层从未加载，树里
+    // 只有根行「⋯」假加载态，用户看到空树。
     // 注意：expanded 初值含 ''（根），直接 _toggleExpand('') 会走「收起」
     // 分支。必须像 bExpand 那样先删标记再展开，才会真正加载根层。
     expanded.delete('');
     render();
     _toggleExpand('').catch(() => {});
-    // a571：带预置推荐结果进来（「确认弹窗 -> 调整范围」路径）就直接应用，
+    // 带预置推荐结果进来（「确认弹窗 -> 调整范围」路径）就直接应用，
     // 省掉 20~60 秒重扫。无预置则照旧跑推荐。
     if (preset && preset.nodes && preset.nodes.length) {
       _applyRec(preset);
@@ -2194,9 +2164,8 @@ import { smartOpen } from '../core/file-open.js';
     const btns = card.querySelector('div:last-child');
     if (!j || !j.ok) {
       st.textContent = '探测失败：' + ((j && j.err) || '网络错误');
-      // a572（F1）：早退也必须清，否则跨工程泄漏
-      // a576（第 1 轮审计·低-3）：两个挂起标志必须**对称**清理——原只清
-      // `_pendingRec`，`_openPickOnNext` 会滞留到下一个任意工程的 _scopeRow。
+      // 早退也必须清，否则跨工程泄漏。两个挂起标志必须**对称**清理——
+      // 漏掉 `_openPickOnNext` 的话它会滞留到下一个任意工程的 _scopeRow。
       _dropPendingRec(path);
       _dropOpenPick(path);
       return;
@@ -2204,31 +2173,31 @@ import { smartOpen } from '../core/file-open.js';
     const bAdd = _h('button', ICO16.search + ' 建立索引', true);
     bAdd.className = 'btn primary';
     bAdd.onclick = () => _startBuild(card, path);
-    // R15-5（实锤：弹层死角）：indexed 判定必须在 has_code 之前——代码被
+    // indexed 判定必须在 has_code 之前——代码被
     // 移走（探测不到）但库还在时，仍要给已建态（重建/删除可达）
     if (!j.indexed) {
       if (!j.has_code) {
         st.textContent = '未发现代码文件（C/C++/py/js 等）——该目录不需要索引';
         st.style.color = 'var(--neon-red,#e5484d)';
-        // R27-3（实锤：未建 ctags 时 codegraph 整体不可见）：两套索引独立
+        // 两套索引独立（未建 ctags 不代表 codegraph 不需要）
         // ——ctags 不需要 ≠ codegraph 不需要（claude 代码图有自己的价值）
         _renderCodegraph(st, path, btns, card);
-        // a572（F1）/ a576 低-3：同上，两个标志对称清
+        // 同上，两个标志对称清
         _dropPendingRec(path);
         _dropOpenPick(path);
         return;   // ctags 无按钮：不盲目；codegraph 区块自行决定
       }
       st.textContent = '✓ 发现代码文件（浅层抽样 ' + (j.probe_files || 0) + ' 个）。'
         + '首次索引需扫描全目录——网盘挂载的大库可能数分钟，结果存工具数据目录（不写工程目录）。';
-      // a398：收录范围行（检测配置/档位/导入 JSON/目录树多选）
+      // 收录范围行（检测配置/档位/导入 JSON/目录树多选）
       st.appendChild(_scopeRow(card, path, j));
-      // a393（用户实锤：建索引时不给选项，想选 readtags/sql 都不行）：建立
+      // （用户实锤：建索引时不给选项，想选 readtags/sql 都不行）建立
       // 按钮旁挂档位下拉（自动=按库大小判；全量方案已下线不提供）
       const fbSel = _bkSel('auto', j.sqlite_ok !== false, true);
       bAdd.onclick = () => _startBuild(card, path, fbSel.value);
       btns.insertBefore(fbSel, btns.lastChild);
       btns.insertBefore(bAdd, btns.lastChild);
-      _renderCodegraph(st, path, btns, card);   // R27-3：两套独立，都要可见
+      _renderCodegraph(st, path, btns, card);   // 两套独立，都要可见
       return;
     }
     const m = j.meta || {};
@@ -2245,28 +2214,28 @@ import { smartOpen } from '../core/file-open.js';
       warn.style.color = '#e8a33d';
       st.appendChild(warn);
     }
-    if (j.stale) {   // 批3：粗粒度过期提示（浅层 .cmd 命中 vs 建库记录）
+    if (j.stale) {   // 粗粒度过期提示（浅层 .cmd 命中 vs 建库记录）
       const warn2 = _h('div', '工程构建产物有变化（新编译/换树）——建议重建索引以刷新白名单');
       warn2.style.color = '#e8a33d';
       st.appendChild(warn2);
     }
-    if (m.scope && m.scope.name) {   // a398：本次建库所用范围（meta 记录）
-      // a570 对抗审计：meta.scope 已是 v2（version/name/mode/source/dirs/…），
-      // 原按 v1 读 tier/include 会永远显示「（，0 目录）」。
+    if (m.scope && m.scope.name) {   // 本次建库所用范围（meta 记录）
+      // meta.scope 已是 v2（version/name/mode/source/dirs/…）：按 v1 的
+      // tier/include 读会永远显示「（，0 目录）」。
       const _scn = (m.scope.dirs && Object.keys(m.scope.dirs).length) || 0;
       st.appendChild(_h('div', '本次建库范围：' + m.scope.name +
         '（' + (m.scope.mode || m.scope.source || '') + '，' +
         _scn + ' 目录）——换范围用下方控件重选后重建'));
     }
-    st.appendChild(_scopeRow(card, path, j));   // a398：换范围重选入口
+    st.appendChild(_scopeRow(card, path, j));   // 换范围重选入口
     const bRe = _h('button', ICO16.refresh + ' 重建', true);
     bRe.className = 'btn primary';
     // 用户实锤：重建按钮不传 backend——想建 sqlite 却走 auto 全部重建。
     // 改为传下拉当前值（重建尊重用户选的档位）
     bRe.onclick = () => _startBuild(card, path, bkSel.value);
-    // a369：查询后端切换（重建按钮左侧下拉；sqlite 走任务槽带进度）
-    // a390：后端无 sqlite3 能力（旧版 exe 打包缺件）——藏 sql 档
-    // a393（用户令：不允许全量方案）：档位只剩 readtags/sqlite；旧库
+    // 查询后端切换（重建按钮左侧下拉；sqlite 走任务槽带进度）。
+    // 后端无 sqlite3 能力（旧版 exe 打包缺件）时藏 sql 档。
+    // （用户令：不允许全量方案）档位只剩 readtags/sqlite；旧库
     // meta.backend=memory 显示/复位兜底 readtags（切档即迁移）
     const _sqlOk = j.sqlite_ok !== false;
     const _curBk = m.backend || (m.code_files >= 200000 ? 'sqlite' : 'readtags');
@@ -2279,9 +2248,8 @@ import { smartOpen } from '../core/file-open.js';
           !(await _ddConfirm('切换查询模式', v === 'sqlite'
             ? '构建 sqlite 快查索引（大库约 1 分钟，一次性；查询 0~4ms/内存 ~50MB）？'
             : `切到 ${v} 模式（删除 tags.db 立即生效）？`))) {
-        // C-2+S-B1：①_renderState 二次调用命中死节点（btns 捕获 div:last-child
-        // 落进 st 内部行）——改直接复位下拉；②弹窗 z=200 被面板 z=9999 遮挡
-        // （见 P-5b 的 CSS 补丁），此处只需复位显示态
+        // 取消时的复位只管显示态：_renderState 二次调用会命中死节点（btns
+        // 捕获 div:last-child 落进 st 内部行）；弹窗 z=200 也被面板 z=9999 遮挡
         bkSel.value = _defBk;
         return;
       }
@@ -2290,14 +2258,13 @@ import { smartOpen } from '../core/file-open.js';
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ root: path, backend: v }) });
         const d2 = await r.json();
-        if (d2.ok) m.backend = v;   // R4-F1：第 4 失步出口——前瞻同步显示态。
-                                    // 切档无 poll 轮询（/api/nav/poll 仅建索
-                                    // 引流消费）；任务异步失败由索引面板重开
-                                    // （按 meta 渲染）兜底显示回归
+        if (d2.ok) m.backend = v;   // 前瞻同步显示态：切档无 poll 轮询
+                                    //（/api/nav/poll 仅建索引流消费）；任务异步
+                                    // 失败由索引面板重开（按 meta 渲染）兜底显示
         showBanner(d2.ok ? '查询模式切换中（任务槽执行）' : ('切换失败：' + (d2.err || '')), 3000, !d2.ok);
-        if (!d2.ok) bkSel.value = _defBk;   // R3-3：:883 出口
+        if (!d2.ok) bkSel.value = _defBk;   // 失败出口复位显示态
       } catch (e) { showBanner('切换失败: ' + e, 3000, true);
-        bkSel.value = _defBk;   // R3-3：:884 catch 出口
+        bkSel.value = _defBk;   // catch 出口同样复位
       }
     };
     btns.insertBefore(bkSel, btns.lastChild);
@@ -2316,7 +2283,7 @@ import { smartOpen } from '../core/file-open.js';
       _closePanel(true, path, true);
     };
     btns.insertBefore(bDel, btns.lastChild);
-    // nm 清单导入按钮已删（用户实锤「说好全自动怎么还要导入」）：符号级
+    // 不设 nm 清单导入按钮（用户实锤「说好全自动怎么还要导入」）：符号级
     // 消歧的主路是建库时 pyelftools 直读 .o——全自动；Linux 侧导清单的
     // 边缘场景不值得一个按钮（API 端点保留，需要时可程序化调用）
     btns.insertBefore(bRe, btns.lastChild);
@@ -2324,7 +2291,7 @@ import { smartOpen } from '../core/file-open.js';
     _renderCodegraph(st, path, btns, card);
   }
 
-  // a336：codegraph 区块——状态行 + 建/重建 + 增量同步 + 删除
+  // codegraph 区块——状态行 + 建/重建 + 增量同步 + 删除
   async function _renderCodegraph(st, path, btns, card) {
     let j = null;
     try {
@@ -2341,7 +2308,7 @@ import { smartOpen } from '../core/file-open.js';
       const e = _h('div', (j.err || '不可用'));
       e.style.color = 'var(--muted)';
       line.appendChild(e);
-      // a392（用户实锤：.codegraph 残留/损坏 → status 解析失败 → 零按钮，
+      // （用户实锤：.codegraph 残留/损坏 → status 解析失败 → 零按钮，
       // 重建/更新菜单全没）：排除"未安装"外都给重建出口（build 的 init
       // --force 无条件清场，能修复半成品/损坏的 .codegraph）
       if ((j.err || '').indexOf('未安装') === -1) {
@@ -2357,7 +2324,7 @@ import { smartOpen } from '../core/file-open.js';
     const info = _h('div');
     line.appendChild(info);
     const mkBtn = (label, cls) => {
-      const b = _h('button', label, true);   // a344：label 可含 ICO16 SVG
+      const b = _h('button', label, true);   // label 可含 ICO16 SVG
       b.className = cls;
       b.style.cssText = 'padding:2px 10px;font-size:11px;margin-left:6px;';
       return b;
@@ -2403,13 +2370,12 @@ import { smartOpen } from '../core/file-open.js';
       .then(r => r.json())
       .then(j => {
         if (!j.ok) { showBanner('启动失败：' + (j.err || ''), 4000, true); return; }
-        // R26-2（实锤：codegraph 任务 UI 零反馈）：真开进度面板——与
-        // ctags 建库同款（轮询同通道，日志/进度/取消/完成通知全有）
-        // a453（第二轮审计 P2）：必须用发起时那张卡片。原来在回调里取
-        // `panel.firstChild`——请求在途时用户关了面板又对另一目录开了新
-        // 面板，就会把 B 的卡片强行换成 A 的 codegraph 进度（poll 显示旧
-        // root），随后 B 的正常渲染又覆盖它，留下指向已 detach 节点的
-        // interval 无人清理。
+        // codegraph 任务 UI 必须给反馈：真开进度面板——与
+        // ctags 建库同款（轮询同通道，日志/进度/取消/完成通知全有）。
+        // 必须用发起时那张卡片：回调里取 `panel.firstChild` 的话，请求在途时
+        // 用户关了面板又对另一目录开了新面板，就会把 B 的卡片强行换成 A 的
+        // codegraph 进度（poll 显示旧 root），随后 B 的正常渲染又覆盖它，
+        // 留下指向已 detach 节点的 interval 无人清理。
         if (!card || !card.isConnected) return;
         _renderProgress(card, path);
       })
@@ -2420,7 +2386,7 @@ import { smartOpen } from '../core/file-open.js';
     // 用户实锤：重建按钮不传 backend → 后端走 auto → 想建 sqlite 却走
     // 全部重建流程。改为传下拉当前值（重建尊重用户选的档位）
     const body = backend ? { root: path, backend: backend } : { root: path };
-    // a398：收录范围载荷（_scopeRow 选择/导入/手选经 card._scopeSel 闭包）
+    // 收录范围载荷（_scopeRow 选择/导入/手选经 card._scopeSel 闭包）
     const _sc = (card._scopeSel && card._scopeSel()) || null;
     if (_sc) Object.assign(body, _sc);
     fetch('/api/nav/build', { method: 'POST',
@@ -2429,31 +2395,31 @@ import { smartOpen } from '../core/file-open.js';
       .then(r => r.json())
       .then(j => {
         if (!j.ok) { showBanner('启动失败：' + (j.err || ''), 4000, true); return; }
-        // a452（审计 P1）：面板可能在 fetch 在途时已被关闭（慢盘上点完立刻
-        // 点背景，此时 dataset.running 还没置位，遮罩仍可关）。原实现照样
-        // _renderProgress，在已脱离 DOM 的 card 上重建轮询与计时器，之后
-        // 无人清理（_closePanel 早跑过了），后台每 800ms 空转到任务结束。
-        // a453（第二轮审计 P2）：只按 id 查面板还不够——期间用户可能在
-        // 另一目录打开了**新**面板，id 命中但 card 已不属于它。原实现会把
-        // A 的进度渲染到脱离 DOM 的卡片上，还把 B 面板设成 running，用户在
-        // B 点关闭会取消掉一个他以为不存在的任务。必须校验 card 仍连通。
+        // 面板可能在 fetch 在途时已被关闭（慢盘上点完立刻点背景，此时
+        // dataset.running 还没置位，遮罩仍可关）。照样 _renderProgress 会在
+        // 已脱离 DOM 的 card 上重建轮询与计时器，之后无人清理（_closePanel
+        // 早跑过了），后台每 800ms 空转到任务结束。
+        // 只按 id 查面板还不够——期间用户可能在另一目录打开了**新**面板，
+        // id 命中但 card 已不属于它：会把 A 的进度渲染到脱离 DOM 的卡片上，
+        // 还把 B 面板设成 running，用户在 B 点关闭会取消掉一个他以为不存在的
+        // 任务。必须校验 card 仍连通。
         if (!card.isConnected) return;
         _renderProgress(card, path);
       })
       .catch(e => showBanner('启动失败: ' + e, 4000, true));
   }
 
-  // a431：白名单覆盖率偏低时的建库方式选择弹窗——把实际数据显示给用户，
+  // 白名单覆盖率偏低时的建库方式选择弹窗——把实际数据显示给用户，
   // 由用户决定「只收白名单」还是「全量收源码」，不再由代码写死阈值行为。
   function _askTierDialog(info, txt, path, rid) {
-    // a572（评审 F4）：单实例守卫——重开面板会新建一份 _renderProgress
-    // （原 `_tierAsked` 是它的闭包局部），同一个 id 会叠出多个元素，而清理用
+    // 单实例守卫——重开面板会新建一份 _renderProgress，闭包局部的
+    // 「已弹过」标志跟着重置，同一个 id 会叠出多个元素，而清理用
     // getElementById 只删文档序第一个，其余成为 z=10050 的全屏孤儿遮罩。
     const _prev = document.getElementById('navTierDialog');
     if (_prev && _prev.parentNode) _prev.parentNode.removeChild(_prev);
     const ov = document.createElement('div');
-    ov.id = 'navTierDialog';   // a432：可被 _closePanel 统一清理
-    // a572（F2）：记录所属工程根——关「别的」工程的面板时不许动这个弹窗，
+    ov.id = 'navTierDialog';   // 可被 _closePanel 统一清理
+    // 记录所属工程根——关「别的」工程的面板时不许动这个弹窗，
     // 更不许替它发 /api/nav/cancel（那会取消别人的建库任务）。
     ov.dataset.root = path || '';
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);' +
@@ -2523,14 +2489,14 @@ import { smartOpen } from '../core/file-open.js';
     if (txt) txt.textContent = '等待选择建库方式…';
 
     function _postTier(choice) {
-      // a452（审计 P2）：后端 10 分钟超时撤销提问后，前端还没轮询到，
-      // 此时点选项拿到 409。原来无条件写「已选择：…」，用户以为选项生效，
-      // 实际已按超时默认（全量）继续。先如实显示「提交中」，按结果再定。
+      // 后端 10 分钟超时撤销提问后，前端还没轮询到，此时点选项拿到 409。
+      // 无条件写「已选择：…」会让用户以为选项生效，实际已按超时默认（全量）
+      // 继续。先如实显示「提交中」，按结果再定。
       if (txt) txt.textContent = '提交选择…';
       fetch('/api/nav/tier', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // a572（F3）：回传任务凭证，后端校验不匹配则 409（残留弹窗作答）
+        // 回传任务凭证，后端校验不匹配则 409（残留弹窗作答）
         body: JSON.stringify({ choice, run_id: rid }),
       }).then(r => r.json().then(j => ({ ok: r.ok, j })))
         .then(({ ok, j }) => {
@@ -2538,7 +2504,7 @@ import { smartOpen } from '../core/file-open.js';
             if (txt) txt.textContent = '已选择：' +
               ({ full: '全量收源码', whitelist: '只收白名单',
                  reconfigure: '重新配置收录范围', cancel: '放弃建库' }[choice] || choice);
-            // a572（B10）：保留 3 秒，别让下一轮 poll 立刻覆写掉
+            // 保留 3 秒，别让下一轮 poll 立刻覆写掉
             _txtHoldUntil = Date.now() + 3000;
           } else if (txt) {
             txt.textContent = '选择未生效（' + ((j && (j.err || j.msg)) || '任务已结束') + '）';
@@ -2548,17 +2514,17 @@ import { smartOpen } from '../core/file-open.js';
     }
   }
 
-  // a571（用户定调：首次建库必须弹窗二次确认，用户能决定增删哪些目录）：
+  // （用户定调：首次建库必须弹窗二次确认，用户能决定增删哪些目录）
   // 推荐器结果确认弹窗。列出三态分布 + 每个顶层目录的状态/三元组/理由，
   // 用户可直接「按推荐建库」，或「调整范围…」——后者走 reconfigure 取消路径，
   // 直接打开已有的三态树（_scopePick），用户在树上改完再点「建立索引」。
   function _askScopeDialog(rec, txt, path, rid) {
-    // a572（评审 F4）：单实例守卫，同上。
+    // 单实例守卫，同上。
     const _prev = document.getElementById('navScopeConfirm');
     if (_prev && _prev.parentNode) _prev.parentNode.removeChild(_prev);
     const ov = document.createElement('div');
     ov.id = 'navScopeConfirm';
-    // a572（F2）：记录所属工程根，供 _closePanel 判定归属。
+    // 记录所属工程根，供 _closePanel 判定归属。
     ov.dataset.root = path || '';
     ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);' +
       'z-index:10050;display:flex;align-items:center;justify-content:center;';
@@ -2577,7 +2543,7 @@ import { smartOpen } from '../core/file-open.js';
     const sub = _h('div');
     sub.style.cssText = 'font-size:11.5px;color:var(--muted);' +
       'margin-bottom:12px;line-height:1.65;';
-    // 2026-11-25 审查 a697：工程根已有一份工具自动生成、从未经确认的配置时据实说——
+    // 工程根已有一份工具自动生成、从未经确认的配置时据实说——
     // 后端随载荷下发 had_auto_cfg；没有这个字段（尚无配置，或旧后端）才是下面那句
     sub.append(rec && rec.had_auto_cfg
       ? '工程根已有一份工具自动生成、从未经确认的收录范围，已按编译产物重新分析出下面这份推荐——'
@@ -2704,11 +2670,11 @@ import { smartOpen } from '../core/file-open.js';
             if (txt) {
               txt.textContent = choice === 'accept' ? '已确认，开始建库'
                 : choice === 'reconfigure' ? '正在打开三态树…' : '已放弃建库';
-              // a572（B10）：保留 3 秒，别让下一轮 poll 立刻覆写掉
+              // 保留 3 秒，别让下一轮 poll 立刻覆写掉
               _txtHoldUntil = Date.now() + 3000;
             }
           } else {
-            // a572（F1）：提交失败（最常见：任务已超时结束，409）-> 必须丢掉
+            // 提交失败（最常见：任务已超时结束，409）-> 必须丢掉
             // 刚挂上的 `_pendingRec`，否则它会常驻并在**下一个任意工程**的
             // 三态树里被消费（跨工程污染）。
             if (choice === 'reconfigure') _pendingRec = null;
@@ -2728,11 +2694,11 @@ import { smartOpen } from '../core/file-open.js';
 
   function _renderProgress(card, path) {
     const _ov = document.getElementById('navIdxPanel');
-    if (_ov) _ov.dataset.running = '1';   // a392：背景关闭禁令配套标记
+    if (_ov) _ov.dataset.running = '1';   // 背景关闭禁令配套标记
     card.innerHTML = '';
-    // a452：本轮的定时器句柄（闭包私有），清理只动自己
+    // 本轮的定时器句柄（闭包私有），清理只动自己
     let _myPoll = null, _myClock = null;
-    // a426（需求：独立计时器 hh:mm:ss）：与进度条/阶段文案分离，只此一处报时间；
+    // 独立计时器 hh:mm:ss：与进度条/阶段文案分离，只此一处报时间；
     // 其余日志里的「已用 Ns」全部去掉，避免多处读秒互相打架
     const headRow = _h('div');
     headRow.style.cssText = 'display:flex;align-items:baseline;gap:10px;';
@@ -2742,7 +2708,7 @@ import { smartOpen } from '../core/file-open.js';
       'font-size:15px;font-weight:600;color:var(--accent);letter-spacing:.5px;';
     headRow.appendChild(clock);
     card.appendChild(headRow);
-    // a426：基准先用本地时刻，首次 poll 拿到后端 started 后校正
+    // 基准先用本地时刻，首次 poll 拿到后端 started 后校正
     // （关面板重开/刷新页面仍显示真实已用时间，不从 0 重数）
     let _t0 = Date.now();
     let _synced = false;
@@ -2777,24 +2743,23 @@ import { smartOpen } from '../core/file-open.js';
     const bCancel = _h('button', '取消');
     bCancel.className = 'btn ghost';
     bCancel.onclick = () => {
-      // a432：若建库正卡在「等用户选建库方式」，取消要同时把弹窗收掉
+      // 若建库正卡在「等用户选建库方式」，取消要同时把弹窗收掉
       const _td = document.getElementById('navTierDialog');
       if (_td) _td.remove();
       fetch('/api/nav/cancel', { method: 'POST' });
     };
     btns.appendChild(bCancel);
     card.appendChild(btns);
-    let _rowByKey = {};   // a424：进度行 key -> DOM 节点（同类日志原地刷新）
-    let _lastSeq = 0;     // a424：按 seq 增量拉取（后端裁剪后下标不再错位）
-    // a572（评审 F4）：`_tierAsked` 原为**闭包局部**——同一目录重开面板
-    // 会新建一份 `_renderProgress`，标志重置为 false，于是同一个 id 又弹一个。
-    // 改用模块级 `_navAskSeen`，按后端下发的 `started`（任务启动时刻）判定
-    // 是否换了一轮任务：换了才重置，同一任务内重开面板不再重复弹。
+    let _rowByKey = {};   // 进度行 key -> DOM 节点（同类日志原地刷新）
+    let _lastSeq = 0;     // 按 seq 增量拉取（后端裁剪后下标不再错位）
+    // 「已弹过」标志必须模块级、按后端下发的 `started`（任务启动时刻）判定
+    // 是否换了一轮任务：闭包局部的话同目录重开面板标志重置，同一个 id 又弹
+    // 一个；换了才重置，同一任务内重开面板不再重复弹。
     if (_pollTimer) clearInterval(_pollTimer);
-    // a452（审计 P1：误清后来任务的定时器）：句柄已在本函数顶部声明为
-    // _myPoll/_myClock，回调结束时只清自己的。原来清的是模块级当前值——
-    // 任务 A 的末次 poll 在途中，用户重开面板起了任务 B，A 的回调返回
-    // done 时清掉的是 B 的 interval，B 的进度与日志永久停在初值。
+    // 定时器句柄用本函数顶部的闭包私有 _myPoll/_myClock，回调结束时只清
+    // 自己的——清模块级当前值的话，任务 A 的末次 poll 在途中用户重开面板
+    // 起了任务 B，A 的回调返回 done 时清掉的是 B 的 interval，B 的进度与
+    // 日志永久停在初值。
     _pollTimer = _myPoll = setInterval(async () => {
       try {
         const r = await fetch('/api/nav/poll');
@@ -2804,22 +2769,22 @@ import { smartOpen } from '../core/file-open.js';
           clock.textContent = _fmt(Date.now() - _t0);
         }
         bar.style.width = (s.percent || 0) + '%';
-        // a572（B10）：弹窗作答的即时反馈（「已确认，开始建库」/「未生效…」）
-        // 原被这里每 800ms 无条件覆写，用户根本看不到。给一个 3 秒的优先窗口。
+        // 弹窗作答的即时反馈（「已确认，开始建库」/「未生效…」）必须保住：
+        // 每 800ms 无条件覆写会让用户根本看不到。给一个 3 秒的优先窗口。
         if (Date.now() > _txtHoldUntil) {
           txt.textContent = (s.phase || '') + ' · ' + (s.percent || 0) + '%' +
             (s.cancelling ? ' · 正在取消…' : '');
         }
         const lg = s.log || [];
-        // a434：后端日志上限 400 条，轮询间隔内产出过多时中间条目会被裁掉。
+        // 后端日志上限 400 条，轮询间隔内产出过多时中间条目会被裁掉。
         // 后端上报已被裁掉的最大 seq，前端发现自己的进度落后于它才提示
         // （进度行原地替换也消耗 seq，不能只看条数或首条 seq）。
         const _drop = s.log_dropped || 0;
         if (_drop > _lastSeq) {
-          // a452（审计 P2）：log_dropped 是**被裁掉的最后一条的 seq**，不是
-          // 条目数。进度行原地替换同样消耗 seq，直接相减会把「合并」算成
-          // 「丢失」（实际裁掉 100 条却提示省略 320 条）。改用对数估算：
-          // 两者之比只有量级意义，措辞也据此降级为「约」。
+          // log_dropped 是**被裁掉的最后一条的 seq**，不是条目数。进度行
+          // 原地替换同样消耗 seq，直接相减会把「合并」算成「丢失」（实际裁掉
+          // 100 条却提示省略 320 条）。用对数估算：两者之比只有量级意义，
+          // 措辞也据此降级为「约」。
           const _miss = _drop - _lastSeq;
           const d = _h('div', '（已省略约 ' + _miss + ' 条过程日志——建库仍在继续）');
           d.style.cssText = 'color:var(--muted);opacity:.7;';
@@ -2838,8 +2803,8 @@ import { smartOpen } from '../core/file-open.js';
           if (e.key) _rowByKey[e.key] = d;
         }
         log.scrollTop = log.scrollHeight;
-        // a431：白名单覆盖率偏低——弹窗让用户选建库方式（给实际数据）
-        // a572（F4）：按「任务启动时刻」判一轮，同任务内重开面板不再重复弹。
+        // 白名单覆盖率偏低——弹窗让用户选建库方式（给实际数据）。
+        // 按「任务启动时刻」判一轮，同任务内重开面板不再重复弹。
         const _stared = s.started || 0;
         if (_navAskSeen.started !== _stared) {
           _navAskSeen.started = _stared;
@@ -2850,13 +2815,13 @@ import { smartOpen } from '../core/file-open.js';
           _navAskSeen.tier = true;
           _askTierDialog(s.ask_tier, txt, path, s.ask_tier_rid);
         } else if (!s.ask_tier && _navAskSeen.tier) {
-          // a434：后端已撤销提问（10 分钟超时按全量继续 / 任务取消），
+          // 后端已撤销提问（10 分钟超时按全量继续 / 任务取消），
           // 弹窗若还开着必须收掉——否则用户点了只会拿到 409
           const _td3 = document.getElementById('navTierDialog');
           if (_td3) _td3.remove();
           _navAskSeen.tier = false;
         }
-        // a571：首次建库——推荐结果交给用户确认增删再开跑
+        // 首次建库——推荐结果交给用户确认增删再开跑
         if (s.ask_scope && !_navAskSeen.scope) {
           _navAskSeen.scope = true;
           _askScopeDialog(s.ask_scope, txt, path, s.ask_scope_rid);
@@ -2866,12 +2831,10 @@ import { smartOpen } from '../core/file-open.js';
           _navAskSeen.scope = false;
         }
         if (!s.done) return;
-        // a456（第三轮审计 P2：上一版的 early return 跳过了自己的清理）：
-        // 必须先无条件停掉**本轮自己的**定时器，再对模块级引用加门。
-        // 原来 `if (_pollTimer !== _myPoll) return;` 直接 return——任务 A 的
-        // 最后一次 poll 在途时用户换目录起任务 B，A 的 interval 永不被
-        // clear，此后每 800ms 仍打 /api/nav/poll 把 B 的日志往 A 已脱离
-        // DOM 的容器里追加，直到刷新页面。
+        // 必须先无条件停掉**本轮自己的**定时器，再对模块级引用加门——
+        // 先比对再 return 的写法会让任务 A 的最后一次 poll 在途时用户换
+        // 目录起任务 B，A 的 interval 永不被 clear，此后每 800ms 仍打
+        // /api/nav/poll 把 B 的日志往 A 已脱离 DOM 的容器里追加，直到刷新页面。
         clearInterval(_myPoll);
         if (_myClock) clearInterval(_myClock);
         const _mine = (_pollTimer === _myPoll);
@@ -2881,28 +2844,28 @@ import { smartOpen } from '../core/file-open.js';
         // 全局 DOM（弹窗 / running 标志）属于**当前轮**，不是本轮就不碰——
         // 否则 A 的终态回调会删掉 B 正在等作答的弹窗、解除 B 的面板禁令。
         if (!_mine) return;
-        // a434：任务已终态，遗留的建库方式弹窗必须收掉（否则挡住结果）
+        // 任务已终态，遗留的建库方式弹窗必须收掉（否则挡住结果）
         const _td2 = document.getElementById('navTierDialog');
         if (_td2) _td2.remove();
-        // a572（B7）：范围确认弹窗同理——终态（成功/失败/取消）都必须收掉。
+        // 范围确认弹窗同理——终态（成功/失败/取消）都必须收掉。
         const _sd2 = document.getElementById('navScopeConfirm');
         if (_sd2) _sd2.remove();
         const _ov2 = document.getElementById('navIdxPanel');
-        if (_ov2) delete _ov2.dataset.running;   // a392：任务终态解除背景关闭禁令
+        if (_ov2) delete _ov2.dataset.running;   // 任务终态解除背景关闭禁令
         if (s.ok_done) {
-          // R27-2（实锤：codegraph 任务完成恒"0 符号"）：result 按 kind 分流——
+          // result 按 kind 分流（ctags=符号数 / codegraph=文件数）——
           // ctags 用 code_files（符号数），codegraph 用 files（文件数）
           const res = s.result || {};
           const doneTxt = res.kind === 'codegraph'
             ? '✓ 完成：' + (res.files || 0) + ' 文件'
             : '✓ 完成：' + (res.code_files || 0) + ' 符号';
           txt.textContent = doneTxt;
-          // a570 对抗审计（P2·第十六轮）：后端随 meta 下发被放弃的超时子树
-          // （meta.scope.timeout_items），原来前端从不展示——用户看到「完成」，
-          // 实际有子树没进索引。这里必须显式告警。
+          // 后端随 meta 下发被放弃的超时子树
+          // （meta.scope.timeout_items）：不展示的话用户看到「完成」，
+          // 实际有子树没进索引。必须显式告警。
           const _tos = (res.scope && res.scope.timeout_items) || [];
           if (_tos.length) {
-            // a570 对抗审计（P2·第十七轮）：元素是 {rel, elapsed} 对象，
+            // 元素是 {rel, elapsed} 对象，
             // 直接 join 会渲染成 [object Object]。
             const _tosN = _tos.slice(0, 3).map(x =>
               (x && typeof x === 'object') ? (x.rel || '(未知)') : String(x));
@@ -2912,7 +2875,7 @@ import { smartOpen } from '../core/file-open.js';
             w.style.cssText = 'margin-top:6px;color:var(--neon-orange,#d29922);font-size:12px;';
             txt.parentNode.insertBefore(w, txt.nextSibling);
           }
-          // a570 对抗审计（P2·第十六轮）：scope_saved=false 表示范围没写进
+          // scope_saved=false 表示范围没写进
           // 工程根（只对本次建库生效），用户下次重建会丢失配置——必须提示。
           if (s.scope_saved === false) {
             // UI 禁 emoji 铁律把 ⚠ 点名为禁用字形——橙色文字本身即告警层级。
@@ -2924,27 +2887,27 @@ import { smartOpen } from '../core/file-open.js';
           bCancel.textContent = '关闭';
           bCancel.onclick = () => _closePanel(true, path, true);
         } else if (s.reason === 'reconfigure') {
-          // a570·a571：不是真取消——用户选了「重新配置收录范围」。
+          // 不是真取消——用户选了「重新配置收录范围」。
           // 不显示「已取消」，直接重开面板并**打开三态树**。
-          // a572（F6）：`ask_tier` 这条路径从不设 `_pendingRec`，原实现只
-          // `ui(path)`，三态树根本不会打开——文案承诺落空。这里显式标记，
+          // `ask_tier` 这条路径从不设 `_pendingRec`，只调 `ui(path)` 的话
+          // 三态树根本不会打开——文案承诺落空。这里显式标记，
           // 让 `_scopeRow` 建好后直接开树（无推荐结果可复用，走一次扫描）。
           txt.textContent = '按你的选择返回配置…';
           bCancel.textContent = '关闭';
           bCancel.onclick = () => _closePanel(true, path, true);
-          // a576（第 2 轮审计·低）：同一任务的重开最多排一次。原实现若
-          // 被后端 `done` 与 `running=false` 的瞬间差异抢先，poll 会再次
+          // 同一任务的重开最多排一次——不做去重的话，若被后端 `done` 与
+          // `running=false` 的瞬间差异抢先，poll 会再次
           // 看到 done+reconfigure 并重排一次 200ms 重开，出现重复 ui()。
           const _rk = 'reopen:' + _normRoot(path);
           setTimeout(() => {
             if (_reopenOnce.has(_rk)) return;
             _reopenOnce.add(_rk);
             setTimeout(() => _reopenOnce.delete(_rk), 2000);
-            // a572（F6 附带）：200ms 内用户可能已关闭面板或切了目录——
+            // 200ms 内用户可能已关闭面板或切了目录——
             // 无条件 ui(path) 会把面板抢回来。只在仍是本轮面板时才重开。
             const _still = document.getElementById('navIdxPanel');
             if (!_still || !_sameRoot(_still.dataset.path, path)) {
-              // a576（第 1 轮审计·低-1）：用户在这个 200ms 窗口内关了面板
+              // 用户在这个 200ms 窗口内关了面板
               // ——刚置的 `_openPickOnNext` 必须按根清掉，否则它会滞留下来，
               // 在**下一个任意工程**的 _scopeRow 上被无条件清零（丢掉本工程
               // 的重开意图）；同时清掉可能挂着的 `_pendingRec`。
@@ -2968,8 +2931,8 @@ import { smartOpen } from '../core/file-open.js';
   // 供 file-tree.js 右键入口 + editor 检测复用 + 设置页热应用
   const NavJump = { registerAll: registerAll, ui: ui, applyKeys: applyKeys,
                      getKeys: () => ({ ...NAV_KEYS }), keyLabel: keyLabel,
-                     // a336：导航历史（设置页/右键菜单可直接触发）
+                     // 导航历史（设置页/右键菜单可直接触发）
                      goBack: navigateBack, goForward: navigateForward };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { NavJump };

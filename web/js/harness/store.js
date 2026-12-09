@@ -1,9 +1,9 @@
-// harness store.js (R0 流式/重渲统一管线：dispatch/订阅/rAF 合并 + 副作用执行器)
+// harness store.js：流式/重渲统一管线——dispatch/订阅/rAF 合并 + 副作用执行器
   // ==================== store（ZCode useSyncExternalStore 的 vanilla 对位）====================
-  // 纪律（designer 方案）：reducer 纯函数化——归约过程中**只产 effect 描述**
+  // 纪律：reducer 纯函数化——归约过程中**只产 effect 描述**
   // （fx 数组），dispatch 尾部统一执行（renderQueue/apiPost/showBanner 等
-  // 全部是 effect，不进 reducer）。订阅回调 rAF 合并（13-panel renderSideStatus
-  // 同款先例）。live 与冷读（coldAdapter 产同一 FEV）共用 dispatch——
+  // 全部是 effect，不进 reducer）。订阅回调 rAF 合并（renderSideStatus 同款）。
+  // live 与冷读（coldAdapter 产同一 FEV）共用 dispatch——
   // 「流式和重渲完全统一」的落点。
 import { apiPost, showBanner } from '../core/util.js';
 import { _hgFlow } from './state.js';
@@ -13,7 +13,6 @@ import { addRow, grpEnsure, grpFinalize, phResume, renderAsst, renderUser } from
 import { _hgVisionResult, renderAudit, renderExit, renderPeer, renderRaw, renderRenew,
   renderSwitch, renderSysNote } from './relay.js';
 import { appendThinking, endThinking, startThinking } from './hist.js';
-import { closeRun } from './tools.js';
 import { setBusy } from './fx.js';
 import { renderQueue } from './sessions.js';
 import { renderSideStatus } from './panel.js';
@@ -49,8 +48,8 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
     },
   };
 
-  // ---- 副作用执行器（reducer 产的 fx 描述 → 现有全局函数；集中一处便于
-  //      R1+ 渲染函数收编时逐步替换实现而不动 reducer）----
+  // ---- 副作用执行器（reducer 产的 fx 描述 → 现有渲染函数；集中一处，
+  //      替换实现不动 reducer）----
   function _hgRunFx(f) {
     if (!f || !f.op) return;
     switch (f.op) {
@@ -84,9 +83,9 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
     }
   }
 
-  // ---- R1 渲染消费：entries 增量 → 现有渲染函数（UI 风格不变——渲染
-  //      函数本体零改动，live/冷读经此合一）。游标防重：SSE snapshot 重放/
-  // 事件双路到达时已渲染过的 entry 不重画（ZCode 幂等投影的渲染面）----
+  // ---- 渲染消费：entries 增量 → 现有渲染函数（live/冷读经此合一）。
+  // 游标防重：SSE snapshot 重放/事件双路到达时已渲染过的 entry 不重画
+  // （ZCode 幂等投影的渲染面）----
   let _hgEntryCursor = 0;
   function _hgRenderEntries() {
     const p = _HG.proj;
@@ -106,9 +105,9 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
         case 'sysnote': renderSysNote(e.kind, e.text); break;
         case 'model_switched': renderSwitch(e.text || '默认模型'); break;
         case 'turn_exit': renderExit(e.text); break;
-        // R6a：中断痕迹——v3.4.86 口径（回放侧 interrupted 建组+定稿翻头
-        // 「已停止」，空打断回合也有头有停态）；hist 形态才做定稿（live 的
-        // 收尾编排在 10-sse 分支——瞬态清场含 sweep/ask 失效等，hist 无）
+        // 中断痕迹：回放侧 interrupted 建组+定稿翻头「已停止」，空打断回合
+        // 也有头有停态；hist 形态才做定稿（live 的收尾编排在 sse 分支——
+        // 瞬态清场含 sweep/ask 失效等，hist 无）
         case 'turn_interrupted':
           renderExit(e.text);
           if (e.hist) {
@@ -116,40 +115,40 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
             try { grpFinalize(true, { hist: true, interrupted: true, turnEnd: true }); } catch (_) {}
           }
           break;
-        // R2a（气泡域归一）：assistant/thinking 两类——渲染原语两轨本就
+        // assistant/thinking 两类（气泡域归一）：渲染原语两轨本就
         // 共享（renderAsst/startThinking/appendThinking），此处接成唯一入口；
         // live 流式（计时动画）与 hist 重建（壳+懒抽屉+无动画）按 entry.live
-        // 分形态（产品形态差异，ZCode 无此对位物——环境适配存档）
+        // 分形态（产品形态差异，ZCode 无此对位物）
         case 'assistant_text':
           renderAsst(e.text || '', e.model || _HG.model || '');
           break;
-        // R2b：user 气泡——live/hist 同一入口（renderUser 承担组管线边界）；
+        // user 气泡——live/hist 同一入口（renderUser 承担组管线边界）；
         // ts 时间条 hist 形态带（live 流式无）
         case 'user_message':
           renderUser(e.text || '', e.images || [], e.files || [], !!e.live,
-                     e.ts ? new Date(e.ts).getTime() : 0);   // 394：live 行透传（动画态）
-          // 414 最终通牒·三件套锚定受理事件：任何发送形态（正常/排队/引用/
+                     e.ts ? new Date(e.ts).getTime() : 0);   // live 行透传（动画态）
+          // 三件套锚定受理事件：任何发送形态（正常/排队/引用/
           // 引用排队/带图）的 live 消息必经 user_echo（消息被后端受理、事件流
-          // 回流）——三件套（组头「工作中」+秒表+占位/正在执行转圈）在此建立，
-          // 不再依赖前端 send 路径（排队不走 send=旧断因，用户实锤「排队消息
-          // 发出后工作标头没了」）。幂等：正常发时 chatctl 的 phResume/setBusy
-          // 先到，此处认组不重建；排队发时此处是唯一建立点。hist 重放
-          // （live=false）不触发
+          // 回流）——三件套（组头「工作中」+秒表+占位/正在执行转圈）在此建立
+          // （用户实锤「排队消息发出后工作标头没了」）。幂等：正常发时
+          // chatctl 的 phResume/setBusy 先到，此处认组不重建；排队发时此处是
+          // 唯一建立点。hist 重放（live=false）不触发
           if (e.live) {
             try { phResume(true); } catch (_) {}
             try { setBusy(true); } catch (_) {}
           }
           break;
-        // R4：跨会话回传——识图 peer 行优先配对 .h-vision 卡（v3.4.88 口径：
-        // tid 精确/无 tid 回落最早未定格卡 FIFO），miss 走平铺气泡（v2.53
-        // hist 参数防开新段）；live/hist 同一 case
+        // 回传到达（live 与历史回放同一 case）。识图回传写进识图卡：按 tid 精确
+        // 配对，无 tid 回落最早未定格的卡（FIFO）——不走气泡（用户实锤「识图
+        // 回传怎么又变成这样了——最早的平铺方案早废弃」）。配不上（卡已不在场）
+        // 与其余回传一样交给 renderPeer：只定格转交线，不画回传本体
         case 'peer_return': {
           const _nm = String(e.name || '');
           if (_nm.indexOf('识图') !== -1) {
             let _vc = (e.tid && _HG.visionCalls && _HG.visionCalls[e.tid]) || null;
             if (!_vc) {
               const _open = [..._hgFlow.querySelectorAll('.h-tool.h-vision:not([data-vres])')];
-              _vc = _open[0] || null;   // 全审 P5：FIFO 取最早未定格
+              _vc = _open[0] || null;   // FIFO 取最早未定格
             }
             if (_vc) {
               _hgVisionResult(_vc, e.text || '', false);
@@ -157,13 +156,12 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
               break;
             }
           }
-          renderPeer(e.name, e.text, null, true, true);
+          renderPeer(e.name, e.text);
           break;
         }
         case 'assistant_thinking':
           if (e.live) {
-            closeRun();
-            // a85：续接段补 \n\n 分隔（连续思考行同段流式，原文是独立消息，
+            // 续接段补 \n\n 分隔（连续思考行同段流式，原文是独立消息，
             // 裸拼接会让两句黏成一行；首段直接进，不加前导空行）
             var _tb = _HG.think && _HG.think.seg && _HG.think.seg.isConnected
               ? _HG.think.seg.querySelector('.h-think-seg-body') : null;
@@ -188,11 +186,9 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
   }
   function _hgEntryCursorReset() { _hgEntryCursor = 0; }
 
-
   // ---- dispatch：FEV → 纯归约 → 副作用/通知（live 与冷读唯一入口）----
-  // R0：_hgProjEvent 的现有归约逻辑已迁入 _hgReduce（纯函数，fx 出参）；
-  // dispatch = _hgReduce + fx 执行 + store.mark。10-sse 的 onmessage 先过
-  // dispatch 再走 legacy 分派（分批收编，R1+ 逐域退役 legacy）。
+  // _hgReduce 是纯函数（fx 出参）；dispatch = _hgReduce + fx 执行 +
+  // store.mark。sse 的 onmessage 先过 dispatch 再走 legacy 分派。
   function _hgDispatch(ev) {
     if (!ev || !ev.t) return;
     if (!_HG.proj) _HG.proj = _hgProjInit(_HG.sid);
@@ -202,5 +198,4 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
     if (fx.length) _HG_STORE.mark('proj');
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgDispatch, _hgEntryCursorReset };

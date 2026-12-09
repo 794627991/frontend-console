@@ -1,5 +1,5 @@
 // ============================================================
-// 十六进制查看/编辑器（类 HxD 布局，参考 1.png）
+// 十六进制查看/编辑器（类 HxD 布局）
 // 偏移(蓝) | hex 字节(nibble 双色：高4位蓝/低4位紫) | ASCII(不可打印为点)
 // 每行 16 字节；字节点击选中，键盘输入 hex 直接改值；Ctrl+F 搜索(hex/文本)；
 // 跳转偏移（0x 前缀支持）。
@@ -100,7 +100,7 @@ async function buildHexViewerTab(path, name) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
+  _initTabDrag(tab);   // 拖拽排序（core/tabs.js）
   termArea.appendChild(wrap);
 
   const conn = {
@@ -131,7 +131,7 @@ async function buildHexViewerTab(path, name) {
   connections[portId] = conn;
 
   // ---- 数据加载 ----
-  // a237 P2：分块循环全部走可中止 fetch（_edCloseNow abort）——关 tab 后
+  // 分块循环全部走可中止 fetch（_edCloseNow abort）——关 tab 后
   // 只读大文件的整读/搜索不再空转 2000+ 串行请求拉完整个文件
   conn._hxAbort = new AbortController();
   const fetchChunk = async (offset, length) => {
@@ -157,10 +157,10 @@ async function buildHexViewerTab(path, name) {
       if (isIhex) {
         if (typeof intelHexParse !== 'function') throw new Error('Intel HEX 解析器未加载');
         const _text = new TextDecoder().decode(raw);
-        // a239（第5轮A2-P2-6）：捕获 type 03/05 记录原文（start address/boot 入口）
+        // 捕获 type 03/05 记录原文（start address/boot 入口）
         // ——镜像模型放不下它们，重序列化会丢；保存时在 EOF 前原样回吐
         conn._ihexExtra = _text.split(/\r?\n/).filter(l =>
-          /^:[0-9A-Fa-f]{6}0[35]/.test(l) && l.length >= 11);   // TT=03/05（LL+AAAA 后第7-8位；原 {8} 连 type 都吞了永不命中）
+          /^:[0-9A-Fa-f]{6}0[35]/.test(l) && l.length >= 11);   // TT=03/05（LL+AAAA 后第7-8位；{8} 会把 type 位并进去永不命中）
         const parsed = intelHexParse(_text);
         raw = parsed.data;   // 0xFF 填充空洞的连续镜像
         conn.size = raw.length;
@@ -170,12 +170,10 @@ async function buildHexViewerTab(path, name) {
       conn.chunkCache = new Map();   // 只读窗口模式：当前渲染窗口的字节
     }
   } catch(e) {
-    // D5：失败必须留控制台痕迹——旧实现只弹 5s 通知即静默回收 tab，
-    // 校验和错误/分块读取失败时排障零线索。
+    // 失败必须留控制台痕迹：只弹通知就静默回收 tab 时排障零线索
     console.warn('[hex] 数据加载失败', path, e);
     notifyTaskDone(nid, {ok:false, title:'hex 打开失败', detail:(e.message || e), ms:6000});
-    // 全盘模块化阶段 3（M3）：回收刚建的空 tab 走 tab 注册表（hex 类型的
-    // 关闭链由 editor.js 登记）——原来直接调 editor.js 的 _edCloseNow
+    // 回收刚建的空 tab 走 tab 注册表（hex 类型的关闭链由 editor.js 登记）
     tabDispose(portId, conn);
     return;
   }
@@ -254,7 +252,7 @@ async function buildHexViewerTab(path, name) {
       _hxUpdateInfo(conn);
     }
   });
-  // a237 P1：mouseup 挂 document（拖出画布也要结束拖选）但必须存 conn——
+  // mouseup 挂 document（拖出画布也要结束拖选）但必须存 conn——
   // 匿名闭包会钉死 conn.bytes（可编辑文件整读 ≤16MB）+ 脱离 wrap，
   // _edCloseNow 统一摘除
   conn._hxUp = () => { conn._dragging = false; };
@@ -295,7 +293,7 @@ async function buildHexViewerTab(path, name) {
 
   // ---- 工具栏 ----
   // 工具栏 + 跳转/查找条按钮统一处理（绑 wrap——× 按钮在 gotoBar/findBar 内，
-  // 只绑 toolbar 收不到这些点击，曾导致「× 关不掉」）
+  // 只绑 toolbar 收不到这些点击 →「× 关不掉」）
   wrap.addEventListener('click', async e => {
     const btn = e.target.closest('[data-hx-action]');
     if (!btn) return;
@@ -351,8 +349,7 @@ async function buildHexViewerTab(path, name) {
     });
   }
   wrap.addEventListener('keydown', e => {
-    // 此点刻意保持 strict（不传 loose）：hex 原条件大小写敏感、Ctrl+Shift+F
-    // 原本不命中——loose 反而新增命中改变原行为（复审 R1 已声明）
+    // 此点刻意保持 strict（不传 loose）：loose 会新增命中、改变行为口径
     if (hkMatch(e, _HK && _HK.docSearch)) { e.preventDefault(); conn.findBar.style.display = 'flex'; conn.findInput.focus(); }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); _hxSave(conn); }
   });
@@ -367,7 +364,7 @@ async function buildHexViewerTab(path, name) {
 }
 
 // ---- 列头：随查看方式重建（HxD 同款，分组位宽对齐数据列） ----
-// 列头与数据行组必须用完全相同的 class/宽度规则（曾因两侧宽度类不一致全错位）
+// 列头与数据行组必须用完全相同的 class/宽度规则，不一致会全错位
 const _HX_DEC_W = {1: 3, 2: 5, 4: 10, 8: 20};   // 每组字节数 → 十进制字符宽
 // 组样式（列头/数据共用）：十进制右对齐 + ch 定宽；hex 左对齐 + 固定 min-width
 function _hxGrpClass(conn) {
@@ -658,8 +655,8 @@ async function _hxSearchAll(conn, pat) {
       _hxSearchBuf(conn.bytes, pat, 0, hits);
     } else {
       for (let ci = 0; ci * HEX_CHUNK < conn.size; ci++) {
-        // a237 P2：关 tab（_hxAbort）/重开同路径后旧循环立即停——
-        // 此前会按 512KB/块把 1GB 文件 2000+ 次串行拉完，纯空转
+        // 关 tab（_hxAbort）/重开同路径后旧循环立即停——
+        // 否则会按 512KB/块把 1GB 文件 2000+ 次串行拉完，纯空转
         if (connections[conn.portId] !== conn) return hits;
         const b = await conn.fetchChunk(ci * HEX_CHUNK, HEX_CHUNK);
         _hxSearchBuf(b, pat, ci * HEX_CHUNK, hits);
@@ -750,7 +747,7 @@ async function _hxSave(conn) {
                (off & 0xFFFF).toString(16).toUpperCase().padStart(4, '0') + '00' + data + chk + '\n';
       }
       out += ':00000001FF\n';
-      // a239（第5轮A2-P2-6）：Intel HEX 保真——原文件的非数据记录（type 03
+      // Intel HEX 保真——原文件的非数据记录（type 03
       // start address / type 05 start linear address，boot 入口）在镜像模型里
       // 没有位置，重新序列化会永久丢失（部分烧录器行为改变）。打开时捕获
       // 原行，保存在 EOF 前原样回吐
@@ -779,15 +776,11 @@ async function _hxSave(conn) {
   } catch(e) { showBanner('保存失败: ' + (e.message || e), 4000, true); }
 }
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3（M3）：构建入口挂到本类型的扩展点。原来是 editor.js 的
-// openFileSmart（hex 分流）与「最近」重开里直接调 buildHexViewerTab——编辑器
-// 因此依赖 hex 查看器，而 hex 加载失败又要回头调编辑器的关闭链
+// 构建入口挂到本类型的扩展点：编辑器与 hex 查看器互相取用（openFileSmart
+// 分流到这里、加载失败又走编辑器登记的关闭链），经注册表解耦
 extendTabKind('hex', 'viewer', {
   build(path, name) { return buildHexViewerTab(path, name); },
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { buildHexViewerTab };

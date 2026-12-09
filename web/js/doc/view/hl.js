@@ -1,7 +1,7 @@
 // ============================================================
 // docview / hl —— 文本范围查找、高亮涂抹、滚动
 //
-// 译自 ZCode 的 OR/ui/dom.ts（文档 4.2.5 / 4.2.11）。三件事：
+// 三件事：
 //   findTextRange(root, quote)   在一段 DOM 里找出引文对应的 Range
 //   paintRanges(root, ranges)    给这些 Range 套 <mark class="dv-hl">
 //   scrollRangeIntoView(range)   滚到该位置
@@ -58,8 +58,7 @@ function buildIndex(nodes) {
  * 的末尾**，而不是这一个的开头。被索引的只有含非空白的文本节点，两个节点之间可能隔着
  * 纯空白的节点（列表项之间的换行）——终点落在下一个节点开头时，Range 会把它们也圈进去，
  * Chromium 连那一个节点所在的整块都算成高亮区域：Markdown 的列表里高亮「项二」，
- * 「项三」那一行跟着亮（2026-12-05 浏览器实测）。作为起点时偏移等于节点起点就归这个
- * 节点，不变。
+ * 「项三」那一行跟着亮。作为起点时偏移等于节点起点就归这个节点，不变。
  */
 export function locateIndex(starts, lens, pos, end) {
   if (!starts.length) return null;
@@ -173,8 +172,7 @@ export function findAllRanges(root, quote, fold) {
  * 匹配元素，DOM 一变就错位），而且反复涂/清会让文本节点碎成一片。
  * Chromium 105+ 支持，本壳 Electron 45 = Chromium 132+。
  *
- * 设计文档 6.1.7 要求：接口不存在**不许静默失败**——回退成给所在块加高亮
- * 类，并记一条告警。
+ * 接口不存在**不许静默失败**——回退成给所在块加高亮类，并记一条告警。
  *
  * @returns {{ kind: 'highlight'|'class', marks?: Highlight, els?: HTMLElement[] }}
  */
@@ -227,7 +225,7 @@ function blockOf(range) {
   return null;
 }
 
-/** 滚到某个 Range 的位置。block: 'center' 让上下文可见（ZCode 用 center）。 */
+/** 滚到某个 Range 的位置。block: 'center' 让上下文可见。 */
 export function scrollRangeIntoView(range, scroller) {
   if (!range) return;
   try {

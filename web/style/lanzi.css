@@ -1,5 +1,5 @@
 /* ============================================================
-   lanzi 域（内网功能面板：登录 / 额度 / 机器人）的样式
+   lanzi 域（登录 / 用量 / 机器人面板）的样式
    ------------------------------------------------------------
    不进 index.html 的基础样式表清单：由 web/js/lanzi/style.js 求值时补 <link>
    （版本号跟基础样式表的 ?v= 走）。对外发布版本把本域整个裁掉，本文件随域
@@ -22,8 +22,8 @@
 .px-quota-login .lz-inp + .px-eye-wrap .lz-inp,
 .px-eye-wrap .lz-inp { padding-right: 26px; }
 
-/* ---- 面板的额度 / 登录 / 模型负载区（quota.js / robot.js；自 base.css 的代理面板段挪来，
-   那一段只有本域在用）---- */
+/* ---- 面板的用量 / 登录 / 模型负载区（quota.js / robot.js；这段样式只有本域在用，
+   不进基础样式表）---- */
 .px-quota-login { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
 .px-quota-login input { background: var(--bg-input, var(--bg-card)); border: 1px solid var(--border);
   border-radius: 6px; padding: 5px 8px; color: var(--fg); font-size: 12px; }
@@ -45,7 +45,7 @@
 .px-rank-h { color: var(--muted); border-bottom: 1px solid var(--border); }
 .px-rank-r:nth-child(even) { background: var(--bg-card); border-radius: 4px; }
 .px-rank-m { color: var(--fg-bright); word-break: break-all; }
-/* a442：模型实时负载（口径同模型平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
+/* 模型实时负载（口径同模型平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
 .px-loads { display: flex; flex-direction: column; gap: 4px; margin-top: 4px;
   font-family: var(--font-mono); font-size: 11px; }
 .px-load-row { display: grid; grid-template-columns: 96px 1fr 82px 62px;
@@ -64,7 +64,7 @@
 .px-load-pct.px-load--jam { color: #f56c6c; }
 .px-load-num { color: var(--muted); text-align: right; }
 
-/* ---- Proxy 额度区：密码眼睛 / 状态行 / 按钮启停（老 GUI 对齐）---- */
+/* ---- Proxy 用量区：密码眼睛 / 状态行 / 按钮启停 ---- */
 .px-eye-wrap { position: relative; display: inline-flex; }
 .px-eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
   border: none; background: transparent; color: var(--muted); cursor: pointer;
@@ -79,8 +79,8 @@
 .px-q-auto input { accent-color: var(--accent); }
 
 /* ---- harness 侧栏的「机器人 / 登录」入口按钮（bot-button.js）----
-   a672：登录/机器人浮层已删——配置整体迁到本域的面板（web/js/lanzi/panel.js），
-   原 .hg-login-pop 系列样式随之移除。胶囊内两段：固定前缀「机器人」+ 用户名
+   登录/机器人配置整体在本域的面板（web/js/lanzi/panel.js），
+   没有 .hg-login-pop 系列样式（别引用）。胶囊内两段：固定前缀「机器人」+ 用户名
    （颜色表达登录态）；指示灯表达机器人状态 */
 .hg-login-side { display: inline-flex; align-items: center; gap: 6px;
   justify-content: center; text-align: center; }
@@ -98,7 +98,7 @@
 .hg-login-userlabel.on { color: #34c77b; }
 
 /* ---- 模型负载悬浮卡（loads-tip.js）：Lanzi 标签与侧栏入口按钮两处悬停 ----
-   a442：模型实时负载（口径同内网模型平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
+   模型实时负载（口径同模型平台：>85 拥挤 / >70 繁忙 / >=40 正常） */
 .hg-loads-tip { position: fixed; z-index: 12000; min-width: 260px;
   background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 10px 36px rgba(0,0,0,.55); padding: 9px 11px;

@@ -1,14 +1,14 @@
 // ============================================================
 // docview / docx —— Word 渲染器
 //
-// 渲染沿用 docx-preview（A01：docx 链不换库），增量是**定位对齐**：
+// 渲染沿用 docx-preview（docx 链不换库），增量是**定位对齐**：
 //   · parse：解 word/document.xml 抽块（docx-parse.js），顺带抽 styles.xml
 //            的 outlineLvl 出大纲
 //   · render：docx-preview 渲染，然后按文本把 p:N / t:N 写到元素上
 //   · goTo：查 [data-at="p:N"]，滚动算容器 scrollTop；范围加高亮类
 //   · quote：在目标块内 findTextRange
 //
-// **p:N 不是靠数元素得到的，是靠文本对齐**（4.2.1 第 3 步）。docx-preview
+// **p:N 不是靠数元素得到的，是靠文本对齐**。docx-preview
 // 渲染出来的元素数不等于段落数（页眉页脚、分页产生的空壳、目录域都会多出来），
 // 所以必须拿解析侧的块文本去前缀匹配渲染侧的文本。
 // ============================================================
@@ -34,22 +34,18 @@ const RENDER_OPTS = {
   className: 'dv-docx',
   inWrapper: true,
   breakPages: true,
-  // **必须是 false**（2026-11-27 真机实测）：设成 true 时 docx-preview 会忽略
+  // **必须是 false**（真机实测）：设成 true 时 docx-preview 会忽略
   // 文档里的 `<w:lastRenderedPageBreak/>`，只按我们自己的分页算法切——对
-  // Word 自己写过分页标记的文档（绝大多数）结果是**整篇合成一页**。
-  // 同一份 22 页的文档实测：ignore=true → 1 个 section，ignore=false → 22 个。
-  // 后果是分屏里 Word 没有页码且目录被挤成一整段（用户图 2），
-  // 而主界面（本来就是 false）一切正常（用户图 3）。
+  // Word 自己写过分页标记的文档（绝大多数）结果是**整篇合成一页**
+  // （同一份 22 页的文档实测：true → 1 个 section，false → 22 个），
+  // 分屏里 Word 没有页码且目录被挤成一整段。
   // 主界面 office-viewer 的 opts 一直是 false，两条链在这里必须一致。
   ignoreLastRenderedPageBreak: false,
-  // **`experimental` 必须 false**（2026-11-27 二次实测更正）。
-  //
-  // 上一轮我设成 true，理由是「开着才有 refreshTabStops，目录页码才能推到
-  // 右边」。**结论反了**：开着它时 docx-preview 会给制表位 span 写内联
-  // `word-spacing: 393pt`（实测计算值 524px），这层间距再叠在段落自身的
-  // `text-align: justify` 之上，把「概述与背景」撑成 554px、整行文字被拉开
-  // （用户图 2 的现象）。关掉之后 tab span 回到 14px，靠 justify 自然把页码
-  // 推到行尾，与主界面逐像素一致（主界面 office-viewer 一直是 false）。
+  // **`experimental` 必须 false**：开着它 docx-preview 会给制表位 span 写内联
+  // `word-spacing: 393pt`（实测计算值 524px），这层间距叠在段落自身的
+  // `text-align: justify` 之上，整行文字被拉开（目录页码推不到行尾）。
+  // 关掉之后 tab span 回到 14px，靠 justify 自然把页码推到行尾，
+  // 与主界面逐像素一致（主界面 office-viewer 一直是 false）。
   //
   // 两个选项互不影响，别混为一谈：
   //   · ignoreLastRenderedPageBreak → 页数（true：22 页合成 1 页）
@@ -63,16 +59,16 @@ const RENDER_OPTS = {
   renderComments: false,
   renderChanges: false,
   renderAltChunks: false,
-  useBase64URL: false,   // a449：blob URL，否则 52 图内联 base64 多 33% 且主线程解码
+  useBase64URL: false,   // blob URL，否则 52 图内联 base64 体积多 33% 且主线程解码
 };
 
-const MAX_UNZIPPED = 512 * 1024 * 1024;   // 4.1：解压后 512MiB 上限
+const MAX_UNZIPPED = 512 * 1024 * 1024;   // 解压后 512MiB 上限
 
 /** 解 zip 并读两处 XML。返回 { docXml, stylesXml, bytes }。 */
 async function unzip(buf) {
   if (typeof JSZip === 'undefined') throw new Error('缺少 JSZip（jszip.min.js 未加载）');
   const zip = await JSZip.loadAsync(buf);
-  // 解压后体积检查（对照 ooxml.ts:91-111）
+  // 解压后体积检查
   let total = 0;
   zip.forEach((_, f) => { total += (f && f._data && f._data.uncompressedSize) || 0; });
   if (total > MAX_UNZIPPED) throw new Error('文档解压后超过 512MB，拒绝打开');
@@ -152,7 +148,6 @@ export function createDocxInstance(inst) {
 
     /**
      * 文本对齐：把 blocks 与渲染出的元素按前缀匹配，命中的写 data-at。
-     * 规则照 align.ts:10-80（在本层实现，见方法内注释）。
      */
     _align(doc, blocks) {
       if (!containerEl || !blocks.length) return;
@@ -228,7 +223,7 @@ export function createDocxInstance(inst) {
         const r = findTextRange(el, quote, false);
         if (r) return { el, range: r };
       }
-      // quote 没命中就整块加高亮（4.2.1 最后一条）
+      // quote 没命中就整块加高亮
       return { el };
     },
 
@@ -258,9 +253,9 @@ export function createDocxInstance(inst) {
 
     findAll() { return []; },   // docx 的查找走 core 的 DOM 通用路径
 
-    /** 当前页。**2026-11-27 用户令改口径**：docx 也要显示「第 X 页，共 Y 页」
-     *  （原设计的 6.2.7「docx 不显示位置」作废——用户实测：「word 则是 AI 浏览器
-     *  和主界面都没有总计多少页，已经到第多少页的显示，是个问题需要修」）。
+    /** 当前页。**用户令改口径**：docx 也要显示「第 X 页，共 Y 页」（原话
+     *  「word 则是 AI 浏览器和主界面都没有总计多少页，已经到第多少页的显示，
+     *  是个问题需要修」——docx 不显示位置的旧口径作废）。
      *
      *  页数取 `docx-preview` 在 `breakPages: true` 下切出的 `section` 个数。
      *  滚动容器仍是外层 `.dv-body`，所以按屏幕矩形中线比。 */
@@ -285,9 +280,9 @@ export function createDocxInstance(inst) {
 
     /** 当前视口中部的块锚点（p:N / t:N），给 get_view / report_view 用。
      *  取容器可视区中线，找第一块跨越它的 `[data-at]` 元素。
-     *  **中线落空时取最近的块**（a706 评审 P2）：分页 docx 里中线常落在页间
-     *  空隙或没有 data-at 的段落上，原来直接返回空，get_view 于是回退到过期
-     *  的 `_at`（用户滚走了还说老位置）。现在取离中线最近的那块。 */
+     *  **中线落空时取最近的块**：分页 docx 里中线常落在页间空隙或没有
+     *  data-at 的段落上，直接返回空的话 get_view 回退到过期的 `_at`
+     *  （用户滚走了还说老位置）。取离中线最近的那块。 */
     viewAt() {
       if (!scrollerEl) return '';
       const els = [...scrollerEl.querySelectorAll('[data-at^="p:"], [data-at^="t:"]')];
@@ -349,10 +344,9 @@ export function createDocxInstance(inst) {
     },
 
     /** Ctrl+滚轮：delta 为 ±1，0 表示查询。返回相对「适宽」的百分比。
-     *  **步进用加法（±10%/格）不用乘法**：2026-11-26 实测过一版「按真实倍率
-     *  等比缩放」（100 = A4 原尺寸、每格 ×1.15），用户体感不如这一版平滑——
-     *  「这个回退，我体感不如最开始平铺开好」。等比在窄分屏里起步太小、加速
-     *  太猛；加法每格增量一致，滚起来才是稳的。 */
+     *  **步进用加法（±10%/格）不用乘法**：等比（每格 ×1.15、100 = A4 原尺寸）
+     *  在窄分屏里起步太小、加速太猛；加法每格增量一致，滚起来才是稳的
+     *  （用户拍板「这个回退，我体感不如最开始平铺开好」）。 */
     zoom(delta) {
       if (delta) {
         _userZoom = Math.min(3, Math.max(0.5, _userZoom + delta * 0.1));

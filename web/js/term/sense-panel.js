@@ -1,9 +1,8 @@
 // ============================================================
 // 感知面板：右侧工具面板「感知」页签——所有连接输出的实时汇总流
 // ------------------------------------------------------------
-// 全盘模块化阶段 3（M2）：自 sense.js 拆出。帧的来源是 core/sense.js 的
-// 指令总线（/api/ai/stream），那里只累积数据（senseLines）；本文件只负责
-// 渲染。sense.js 原来是「总线 + 感知流渲染 + MCP 弹层」三件事混在一起。
+// 帧的来源是 core/sense.js 的指令总线（/api/ai/stream），那里只累积
+// 数据（senseLines）；本文件只负责渲染。
 // ============================================================
 import { $, connections, esc } from '../core/util.js';
 import { switchTab } from '../core/tabs.js';
@@ -43,8 +42,7 @@ function renderSense() {
   });
 }
 
-// 新行到达即重渲（原 sense.js 在 push 之后直接调 renderSense）
+// 新行到达即重渲
 onSenseLine(renderSense);
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { renderSense, kwClassOf };

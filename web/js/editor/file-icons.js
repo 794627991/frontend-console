@@ -8,7 +8,7 @@
 
 // 像素小机器人角标(左下角)——app.ico logo 缩小复刻:深蓝灰 squircle 底 +
 // 蓝机身黑描边 + 天线青球 + 镜头同心圆(白环蓝心) + 橙腮红两点。
-// 初版"方脸双眼像素风"被用户否定(太丑、不还原真身 logo),按 logo 逐层重绘。
+// 用户拍板「太丑、不还原真身 logo」——按 logo 逐层重绘，不走像素抽象风。
 const _robotBadge = `
   <g class="fi-robot">
     <rect x="2" y="12" width="11" height="11" rx="2.2" fill="var(--bg-deep)"/>
@@ -138,7 +138,7 @@ const FILE_ICON_EXT = {
 
 // 生成文件类型图标 HTML(inline SVG)。name: 文件名或带后缀的路径
 function fileIconHtml(name, size) {
-  const n = String(name || '').toLowerCase();   // a236: 非字符串 name 防御（后端脏数据曾致渲染链 TypeError 树窗停更）
+  const n = String(name || '').toLowerCase();   // 非字符串 name 防御：后端脏数据会让渲染链抛 TypeError、树窗停更
   const dot = n.lastIndexOf('.');
   const ext = dot > 0 ? n.slice(dot) : '';
   const key = FILE_ICON_EXT[ext] || '_default';
@@ -161,9 +161,5 @@ function dirIconHtml(open, size) {
   return `<svg class="fi fi-dir${open ? '-open' : ''}" width="${sz}" height="${sz}" viewBox="0 0 22 22" aria-hidden="true">${open ? _dirOpenSvg : _dirClosedSvg}</svg>`;
 }
 
-// 模块化一期：转 ES module——当时把跨文件/Python 裸引用消费名挂 window（全盘模块化
-// 阶段 3 已撤销：消费名一律改为 ES module 导出，见文件尾）。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { dirIconHtml, fileIconHtml };

@@ -1,15 +1,15 @@
-/* v4main —— v4 归一管线主接线器（批E/F）。
+/* v4main —— v4 归一管线主接线器。
  *
- * 接线点（v4On() 时生效，旧管线原样保留）：
+ * 接线点：
  *   sessions.js switchTo  → 清场块后 v4Switch(sid) 全权接管（snapshot 整建
  *                           + delta 增量；不再 openSSE/histFetch/_histRender）
  *   chatctl.js dispatch   → body 带 cmd（uuid）+ store.markPending（2s 投影
  *                           静默自动重订阅恢复——绝不重放/伪造消息行）
  *   subpane 子窗格        → v4SubOpen(el, agentKey)：子会话独立 store（同管线
- *                           delta 直推，替代 _subReplay 轮询全量重建）
+ *                           delta 直推，不再轮询全量重建）
  *
- * 开关：a138（用户拍板「V4 唯一基准，不允许存在开关」）起 v4On 恒 true——
- * ?v4=0 / localStorage hg_v4 / 服务端 __HG_V4__ 注入等回退通道已全量退役。
+ * 开关（用户拍板「V4 唯一基准，不允许存在开关」）：v4On 恒 true——
+ * ?v4=0 / localStorage hg_v4 / 服务端 __HG_V4__ 注入等回退通道不存在。
  */
 import { esc } from '../core/util.js';
 import { refreshSidebar } from '../term/sidebar.js';
@@ -24,10 +24,9 @@ import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chip
 import { _hgRailSync } from './main.js';
 
   function v4On() {
-    // a138：V4 唯一基准。函数保留只为兼容存量调用点的 typeof 守卫，恒真。
+    // V4 唯一基准。函数保留只为兼容存量调用点的 typeof 守卫，恒真。
     return true;
   }
-
 
   // ---- 主窗 store/render 单例 ----------------------------------------------
 
@@ -36,10 +35,10 @@ import { _hgRailSync } from './main.js';
   function v4Switch(sid, keepInput, cwdHint) {
     v4Close();
     if (!sid) {
-      // a53（用户实测致命「新建会话点不开了」）：switchTo(null) 的 v4 分流
-      // 在此早退，V3 的新建 UI 块（sessions.js:194 清 flow/welcome/标题/
-      // 聚焦）全被跳过=点了没反应。新建场景 v4 无 store 可建，把该 UI 块
-      // 补齐（函数为跨 script 顶层声明，typeof 守卫沿全局链可达）
+      // switchTo(null) 的新建路径在此早退，sessions.js 里清 flow/welcome/
+      // 标题/聚焦的 UI 块会被跳过（用户实测「新建会话点不开了」）。新建
+      // 场景 v4 无 store 可建，这里补齐该 UI 块（函数为跨 script 顶层声明，
+      // typeof 守卫沿全局链可达）
       if (typeof _hgFlow !== 'undefined' && _hgFlow) {
         try { _hgFlow.innerHTML = ''; } catch (e) {}
         try { _hgAskDockRestore(''); } catch (e) {}
@@ -53,9 +52,9 @@ import { _hgRailSync } from './main.js';
       if (typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
       return;
     }
-    var flow = (typeof _hgFlow !== 'undefined') ? _hgFlow : null;   // let 全局
+    var flow = (typeof _hgFlow !== 'undefined') ? _hgFlow : null;
     if (!flow) return;
-    // 评审修复（P2）：connect 前先失效旧导轨——旧刻度+旧 railItems 在
+    // connect 前先失效旧导轨——旧刻度+旧 railItems 在
     // 重建完成前是「可见但点了必失联」的窗口期，先撤下避免误导点击
     _HG.railItems = null;
     if (typeof _hgRailEl !== 'undefined' && _hgRailEl) {
@@ -94,22 +93,21 @@ import { _hgRailSync } from './main.js';
           if (mEl) mEl.innerHTML = esc(sm) + ' ▾';
         }
       }
-      // a132（用户实锤「会话首条，不切会话的话工程路径显示不出来」）：
+      // （用户实锤「会话首条，不切会话的话工程路径显示不出来」）：
       // 新会话刚建时 _HG.sessions 里还没有这一条（refreshSessions 的异步
       // 往返没回来），meta=null → cwd 被画成空串，必须切走再切回才恢复。
       // ensureSession 手里有后端回的 j.cwd，用 cwdHint 兜住首帧。
       var mcwd = (meta && meta.cwd) || cwdHint || '';
       if (typeof _hgCwdEl !== 'undefined' && _hgCwdEl)
         _hgCwdEl.textContent = mcwd;
-      // 项目 chip 跟随会话 cwd（对齐 V3 sessions.js:581——切回历史会话恢复
-      // 该会话目录；v4 分流短路了冷开路此段，chip 停在默认项目）
+      // 项目 chip 跟随会话 cwd（切回历史会话恢复该会话目录；v4 分流短路了
+      // 冷开路此段，不补这段 chip 会停在默认项目）
       if (mcwd) {
         _HG.cwd = mcwd;
         try { _hgSaveCwd(mcwd); } catch (e) {}
         try { projChipLabel(); } catch (e) {}
       }
-      // 对抗审 P2-4（a142）：权限/思考档芯片随会话恢复（对齐 V3 尾段
-      // sessions.js:600-604，v4 分流曾丢——显示上一会话的档位值）
+      // 权限/思考档芯片随会话恢复（不补这段 chip 会显示上一会话的档位值）
       if (meta) {
         if (meta.permission && meta.permission !== _HG.perm) {
           _HG.perm = meta.permission;
@@ -135,7 +133,7 @@ import { _hgRailSync } from './main.js';
     }
     _cur = null;
     _HG.v4Cur = null;
-    // a123（审计）：v4 不连旧流 → store.js 的 _hgCompactionEnd 兜底
+    // v4 不连旧流 → store.js 的 _hgCompactionEnd 兜底
     // （压缩结束事件丢失时收口）在此路不可达。切会话/关库时若仍在压缩态，
     // 1s 秒表会跨会话常驻自转，且回原会话恒显「正在压缩上下文 · 已 Nm」。
     // 这里直接复位三字段+清表——**不调** _hgCompactionEnd：它会置
@@ -165,13 +163,13 @@ import { _hgRailSync } from './main.js';
 
   var _subs = {};       // container → {store, render}
 
-  // a122（用户实锤「窗格一直开着，续派后新内容不显示」根因：连接饿死）：
+  // （用户实锤「窗格一直开着，续派后新内容不显示」根因：连接饿死）
   // WebView2/Chromium 同源 HTTP/1.1 连接上限 6 条——proxy 状态流+主窗 v4 流
-  // 已占 2，每个打开的子代理 tab 再各占 1 条 EventSource，用户「同时 ≤3 个
-  // 子代理」惯例下正好满额；续派时代理的（重）连接在浏览器排队队尾静默
-  // 等slot——无数据无报错，窗格冻结在旧内容（实机复现：关掉两个无关 tab
-  // 后窗格立刻恢复）。结构修：**只有激活 tab 保持流**，后台 tab pause 断流
-  // （DOM/游标保留，激活即携水位续传）。最坏连接数 = proxy+main+1 子 = 3。
+  // 已占 2，每个打开的子代理 tab 再各占 1 条 EventSource，「同时 ≤3 个
+  // 子代理」正好满额；续派时代理的（重）连接在浏览器排队队尾静默
+  // 等 slot——无数据无报错，窗格冻结在旧内容。所以**只有激活 tab 保持流**，
+  // 后台 tab pause 断流（DOM/游标保留，激活即携水位续传）。
+  // 最坏连接数 = proxy+main+1 子 = 3。
   var _subFocusKey = null;
 
   function v4SubFocus(agentKey) {
@@ -189,7 +187,7 @@ import { _hgRailSync } from './main.js';
     opt = opt || {};
     if (!el || !agentKey) return false;
     v4SubClose(el);
-    // a64（用户实锤「子代理页开关几次后消息发不出去、后端像挂了」）：再按
+    // （用户实锤「子代理页开关几次后消息发不出去、后端像挂了」）：再按
     // agentKey 清一次旧条目——tab 重建后 sc 是新元素，v4SubClose(el) 按 el
     // 永远匹配不到旧条目，_subs[agentKey] 被直接覆盖=旧 store 的 EventSource
     // 无人关闭永久存活。开关几个来回吃满浏览器同域 6 连接上限：发消息 POST、
@@ -198,7 +196,7 @@ import { _hgRailSync } from './main.js';
     v4SubClose(agentKey);
     var sid = _HG.sid;
     if (!sid) return false;
-    // a65：渲染走 bridge 子引擎（V3 subpane kit，只落窗格容器）；opt 带
+    // 渲染走 bridge 子引擎（subpane kit，只落窗格容器）；opt 带
     // tid/type/desc 供脚手架与档案联动。空快照兜底在 bridge 内闭环
     var store = new V4Store(sid, 'sub:' + agentKey);
     var render = new V4Bridge(store, el, {
@@ -209,7 +207,7 @@ import { _hgRailSync } from './main.js';
     });
     _subs[(el.dataset && el.dataset.v4Key) || agentKey] = _subs[agentKey] =
       { store: store, render: render, el: el };
-    // a122：开 tab 即聚焦——本 tab 起流、其余后台 tab pause（连接预算见上）
+    // 开 tab 即聚焦——本 tab 起流、其余后台 tab pause（连接预算见上）
     v4SubFocus(agentKey);
     return true;
   }
@@ -233,7 +231,7 @@ import { _hgRailSync } from './main.js';
     }
   }
 
-  // a68：主窗终态直达子 pane（feed 冻结/转写无 result 行时 store 永静默
+  // 主窗终态直达子 pane（feed 冻结/转写无 result 行时 store 永静默
   // ——秒表永跑「永远不结束」的兜底收口通道；bridge 内幂等）
   function v4SubNotify(agentKey, err, summary) {
     var e = _subs[agentKey];
@@ -255,5 +253,4 @@ import { _hgRailSync } from './main.js';
     subFocus: v4SubFocus
   };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { V4Main };

@@ -1,5 +1,5 @@
 // ============================================================
-// a650：版本面板的分支 / stash / 标签 / 智能操作对话框
+// 版本面板的分支 / stash / 标签 / 智能操作对话框
 //
 // 设计原则（与 vcs-panel.js 既有风格一致）：
 //   · 一律自建弹窗（不改 hgModal，避免影响其它模块），点击遮罩关闭
@@ -49,7 +49,7 @@ function _vcsPost(path, body) {
     .catch(e => ({ ok: false, err: String(e) }));
 }
 
-// a650：自建对话框里的二次确认**不能**用 hgModal——它的遮罩 z-index 是 40，
+// 自建对话框里的二次确认**不能**用 hgModal——它的遮罩 z-index 是 40，
 // 而 .hg-vcs-rdlg 是 10060，确认框会被开着的分支/标签弹窗整块盖住，
 // 用户看到的是「点了没反应」。这里给一份同层级（更高）的实现。
 let _vcsCfm = null;
@@ -391,9 +391,9 @@ function _vcsTagsDialog() {
   paint();
 }
 
-// 全盘模块化阶段 3（M3）：把面板要用到的入口登记进 vcs-panel.js 的 VCS_OPS。
+// 把面板要用到的入口登记进 vcs-panel.js 的 VCS_OPS。
 // 本文件依赖面板的 VCS 状态与 _vcsReload / _vcsReloadLog，面板的按钮又要开
-// 本文件的对话框——原来两边直接互调，依赖图成环；现在面板只查这张表
+// 本文件的对话框——直接互调依赖图会成环，面板只查这张表
 Object.assign(VCS_OPS, {
   dlgClose: _vcsDlgClose,
   confirm: _vcsConfirm,
@@ -403,9 +403,9 @@ Object.assign(VCS_OPS, {
   discardSelected: _vcsDiscardSelected,
 });
 
-// 全盘模块化阶段 3：面板经上面的 VCS_OPS 取用本文件的函数。三个对话框另外导出，
+// 面板经上面的 VCS_OPS 取用本文件的函数。三个对话框另外导出，
 // 只为回归——tests/regression/test_l2_vcs.py 的 VCS-4/5/6 把函数名拼进
-// `typeof %s==='function'` 经 CDP 裸名调用（classic 时代是全局函数），受控入口
-// web/js/regress.js 按名单挂回 window。2026-12-03 对抗审计 C：第一版没导出，
-// 那三条用例在新形态下从没打开过对话框（gen-regress.mjs 现在会报）
+// `typeof %s==='function'` 经 CDP 裸名调用，受控入口
+// web/js/regress.js 按名单挂回 window（不导出这三条用例开不了对话框，
+// gen-regress.mjs 会报）
 export { _vcsBranchDialog, _vcsStashDialog, _vcsTagsDialog };

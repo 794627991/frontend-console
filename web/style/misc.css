@@ -2,14 +2,12 @@
   /* A/B 落点高亮（对比弹窗拖拽）：单一青色亮框 + 轻微发光（落点唯一视觉焦点） */
   .diff-pick-side.dragover { outline: 2px solid var(--accent); outline-offset: -2px;
     background: rgba(0, 212, 255, 0.12); box-shadow: 0 0 12px rgba(0, 212, 255, 0.35); }
-  /* lv-btn 全局基础暗色样式：此前暗色定义全是容器作用域
-     （.log-viewer-toolbar/.bc-body/.term-toolbar .lv-btn），面板区
-     （Proxy 面板的按钮等）裸用 .lv-btn 回落成浏览器
-     默认白底——白底黑字落在暗色主题上（用户实锤 UI 风格不一致，铁律②）。
-     容器级规则选择器更具体会覆盖本条，现有各区外观不变。 */
+  /* lv-btn 全局基础暗色样式：容器作用域外的裸 .lv-btn（Proxy 面板的按钮等）
+     不能回落成浏览器默认白底——白底黑字落在暗色主题上（用户实锤 UI 风格
+     不一致，铁律②）。容器级规则选择器更具体会覆盖本条，各区外观不受影响。 */
   .lv-btn { background: var(--bg-input); border: 1px solid var(--border); color: var(--fg);
     border-radius: 4px; padding: 4px 12px; font-size: 12px; cursor: pointer; white-space: nowrap;
-    display: inline-flex; align-items: center; gap: 5px; }   /* a308：与 .btn 同款对齐 */
+    display: inline-flex; align-items: center; gap: 5px; }   /* 与 .btn 同款对齐 */
   .lv-btn svg { display: block; flex-shrink: 0; }
   .lv-btn:hover { border-color: var(--accent); color: var(--accent); }
   .lv-btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -57,8 +55,7 @@
     padding: 3px 8px; color: var(--fg); outline: none; width: 200px; }
   .hx-goto-bar input:focus, .hx-find-bar input:focus { border-color: var(--accent); }
   /* 跳转/查找条按钮：条不在 .log-viewer-toolbar/.term-toolbar 内，lv-btn 的
-     暗色样式挂在那两个容器下匹配不到 → 之前是浏览器默认白底（用户截图
-     圈红）。这里补齐同款暗色样式。 */
+     暗色样式挂在那两个容器下匹配不到——不补会回落成浏览器默认白底。 */
   .hx-goto-bar .lv-btn, .hx-find-bar .lv-btn { background: var(--bg-input);
     border: 1px solid var(--border); color: var(--fg); border-radius: 4px;
     padding: 3px 10px; font-size: 12px; cursor: pointer; }
@@ -75,7 +72,7 @@
   .hx-b.z, .hx-a.z { color: var(--hx-zero); }   /* ImHex 同款 0x00 灰显（数据区是纯文本无 .hi/.lo，直接弱化元素） */
   .hx-b.cur { background: rgba(0,212,255,0.25); outline: 1px solid var(--accent); }
   /* 选区（多字节拖选）：每字节都有青框（用户要求"像第一个字符一样框选上"）——
-     之前只有淡蓝底色无边框，视觉上像选中态断了。cur 实心框、sel 半透明框区分 */
+     只给淡蓝底色无边框的话，视觉上像选中态断了。cur 实心框、sel 半透明框区分 */
   .hx-b.sel { background: rgba(0,212,255,0.16); outline: 1px solid rgba(0,212,255,0.55); }
   .hx-b.hit { background: rgba(255,214,102,0.3); }
   .hx-b-empty { display: inline-block; width: 17px; }
@@ -126,7 +123,7 @@
   font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; }
 .hx-zero-toggle input { cursor: pointer; }
 
-/* ---- v3.5.296 全库搜索浮层（notes-nav.js，/api/notes/*）---- */
+/* ---- 全库搜索浮层（notes-nav.js，/api/notes/*）---- */
 .nn-search-box { width: min(720px, 92vw); }
 .nn-search-hint { color: var(--muted); font-size: 11px; margin-right: 6px; }
 .nn-search-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
@@ -150,7 +147,7 @@
   font-family: var(--font-mono); }
 .nn-search-sn mark { background: var(--accent, #4a9eff); color: #fff; border-radius: 2px; padding: 0 1px; }
 
-/* ---- v3.5.298 标签聚合 chips（📝 笔记弹窗顶部）---- */
+/* ---- 标签聚合 chips（📝 笔记弹窗顶部）---- */
 .nn-tag-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
   padding: 8px 12px 0; }
 .nn-tag-loading { color: var(--muted); font-size: 11px; }
@@ -162,7 +159,7 @@
 .nn-tag-chip.on { color: #fff; background: var(--accent); border-color: var(--accent); }
 .nn-tag-chip.on i { color: #fff; opacity: .85; }
 
-/* ---- v3.5.305 双链/标签补全浮层 + 阅读态染色 ---- */
+/* ---- 双链/标签补全浮层 + 阅读态染色 ---- */
 .nn-sug { position: fixed; z-index: 9999; min-width: 220px; max-width: 300px;
   max-height: 220px; overflow-y: auto; background: var(--panel-bg, #fff);
   border: 1px solid var(--border); border-radius: 8px;
@@ -173,8 +170,7 @@
 .nn-sug-it.on { background: var(--accent, #4a9eff); color: #fff; }
 @media (prefers-reduced-motion: reduce) {
   .hg-enter, .h-think-prev > .exit, .h-think-prev > .enter, .hg-flip { animation: none; }
-  /* a685：`.h-think-prev > .exit { display: none }` 已就近写在 harness.css
-     （审计 P2-1：不跨文件依赖加载顺序，misc.css 与 harness.css 同选择器
-     同 specificity，靠 link 先后决定胜者太脆）。此处不再重复。 */
+  /* `.h-think-prev > .exit { display: none }` 就近写在 harness.css——别在
+     这里重复（两文件同选择器同 specificity，靠 link 先后决定胜者太脆）。 */
   .h-tool.col .h-tool-coll, .h-turn-body { transition: none; }
 }

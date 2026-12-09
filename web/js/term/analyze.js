@@ -99,12 +99,11 @@ function renderAnalyze() {
   if (!conn || !conn.term) return;
   // 统计已加载行（从 xterm buffer 读取）
   const buf = conn.term.buffer.active;
-  // a243（复审 F1/F2/F3）：回退 a237 的增量计数——终端缓冲的三种变异使
-  // 「length 锚」不可靠：a) 清屏/reset 使 length 塌缩（锚越界→计数冻结陈旧）；
-  // b) CR/EL/ED2 原地重写不改变 length（复用分支冻结计数）；c) vim/htop 的
-  // alt-screen 往返（锚跨缓冲共享→双倍计数）。正确性优先（用户铁律），
-  // 恢复每轮全量扫描；性能代价=分析面板打开时 5s 一次（面板关闭零成本，
-  // init.js 门控不变）
+  // 别改成增量计数：终端缓冲的三种变异使「length 锚」不可靠——a) 清屏/reset
+  // 使 length 塌缩（锚越界→计数冻结陈旧）；b) CR/EL/ED2 原地重写不改变
+  // length（复用分支冻结计数）；c) vim/htop 的 alt-screen 往返（锚跨缓冲
+  // 共享→双倍计数）。正确性优先（用户铁律），每轮全量扫描；性能代价=分析
+  // 面板打开时 5s 一次（面板关闭零成本，init.js 门控不变）
   const counts = {error:0, warning:0, info:0, success:0};
   for (let r = 0; r < buf.length; r++) {
     const ln = buf.getLine(r);
@@ -139,11 +138,7 @@ function _renderAnaCards(c) {
 // 命令库：后端持久化（数据目录/cmdlib.json），跨端口/重启保留
 // 内存缓存避免每次渲染都异步拉取
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3（M1）：若分析标签正显示，切 tab 后刷新一次（数据源已切到
-// 新连接的 buffer）。原写在 switchTab 里（终端核心反向依赖本文件）；改为在
+// 若分析标签正显示，切 tab 后刷新一次（数据源已切到新连接的 buffer）；在
 // tab 注册表登记切换跟随钩子——同样在核心之后、目标 conn 仍在册时才刷。
 addSwitchFollow(function (pid) {
   if (!connections[pid]) return;
@@ -151,5 +146,4 @@ addSwitchFollow(function (pid) {
   if (activePane && activePane.dataset.pane === 'analyze') renderAnalyze();
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { renderAnalyze };

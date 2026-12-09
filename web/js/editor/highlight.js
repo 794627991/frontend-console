@@ -9,7 +9,7 @@ const KW_RULES = [
 const KW_COLOR = {
   'kw-error':'#ff4060', 'kw-warning':'#ff9d00', 'kw-info':'#00d4ff', 'kw-success':'#00ff9d',
 };
-// 亮暗兼容（v2.26）：色值随主题变量走（--h-err/--h-warn/--h-sky/--h-ok，
+// 亮暗兼容：色值随主题变量走（--h-err/--h-warn/--h-sky/--h-ok，
 // 亮色系主题已覆盖为压暗版）——写死的亮绿/亮青在浅色终端底上看不清。
 // 每次扫描时现读 CSS 变量，主题切换后新行即用新色。
 const KW_VAR = { 'kw-error':'--h-err', 'kw-warning':'--h-warn', 'kw-info':'--h-sky', 'kw-success':'--h-ok' };
@@ -30,12 +30,12 @@ function scheduleKwHighlight(conn) {
 }
 function highlightNewKw(conn) {
   if (!conn.term || !conn.term.registerDecoration) return;
-  // 颜色每轮扫描读一次：kwColor 内是 getComputedStyle（强制同步样式计算），
-  // 原先放在命中循环里，日志爆发时一轮几千个命中 = 几千次样式计算，
-  // 单次扫描卡几百 ms~秒级、主线程被占死导致输入积压（多开卡顿实锤主因）。
+  // 颜色每轮扫描读一次：别把 kwColor 挪进命中循环——kwColor 内是
+  // getComputedStyle（强制同步样式计算），日志爆发时一轮几千个命中 = 几千次
+  // 样式计算，单次扫描卡几百 ms~秒级、主线程被占死导致输入积压（多开卡顿主因）。
   const kwColors = {};
   for (const cls in KW_COLOR) kwColors[cls] = kwColor(cls);
-  // a237 P3：dispose 后的 term 访问 buffer.active 抛异常——关 tab 后 250ms
+  // dispose 后的 term 访问 buffer.active 会抛异常——关 tab 后 250ms
   // 悬挂窗口内到期时不再产生未捕获异常噪音（closeConnection 已补 clearTimeout，此处双保险）
   let buf;
   try { buf = conn.term.buffer.active; } catch (_) { return; }
@@ -48,14 +48,14 @@ function highlightNewKw(conn) {
     if (!line) continue;
     const text = line.translateToString(true);
     if (!text.trim()) continue;
-    // 命令行高亮（# 后命令名）已放弃：ANSI 注入法会在逐字符 echo 流上重复输出（# ls# ls），
-    // decoration foregroundColor 在 WebGL renderer 下不渲染。此处只做关键词（error/warning）高亮。
+    // 别做命令行（# 后命令名）高亮：ANSI 注入法会在逐字符 echo 流上重复输出（# ls# ls），
+    // decoration foregroundColor 在 WebGL renderer 下不渲染。只做关键词（error/warning）高亮。
     const rules = KW_RULES;
     for (const rule of rules) {
       rule.re.lastIndex = 0;
       let m;
       while ((m = rule.re.exec(text)) !== null) {
-        // kw-cmd 用捕获组 2 定位命令名本身，其余用整个匹配
+        // 规则带 grp 时用捕获组定位命中段，否则用整个匹配
         const grp = rule.grp || 0;
         const start = m.index + (m[grp] ? text.slice(m.index).indexOf(m[grp]) : 0);
         const matched = m[grp] || m[0];
@@ -78,8 +78,7 @@ function highlightNewKw(conn) {
   }
   conn.kwDecorLastRow = totalRows;
   // decoration 数量硬上限：每个 decoration 是一个 DOM overlay，超量是渲染卡顿重灾区。
-  // 1500 折中（v2.27.18 多开卡顿排查降档）：一屏几十行、视口内命中至多百级，
-  // 1500 仍覆盖视口±数百行；2 终端顶格 overlay 从 6000 降到 3000，dispose 尖峰同步变小。
+  // 1500 折中：一屏几十行、视口内命中至多百级，1500 仍覆盖视口±数百行。
   // 超限丢最旧的（滚动出视野的早已无用）
   if (conn.kwDecorations.length > 1500) {
     const drop = conn.kwDecorations.splice(0, conn.kwDecorations.length - 1500);
@@ -91,14 +90,9 @@ function highlightNewKw(conn) {
 // 历史分页（xterm 滚动到底即实时流；向上翻历史用后端分页 API）
 // ============================================================
 
-// 模块化一期：转 ES module——当时把跨文件/Python 裸引用消费名挂 window（全盘模块化
-// 阶段 3 已撤销：消费名一律改为 ES module 导出，见文件尾）。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3（M3）：换主题后重扫关键词高亮——登记到换肤模块的联动
-// 钩子。原来在 theme.js 的 applyTheme 去抖回调里，对每个带 term 的连接
-// 「设完主题色 → 清 decoration → 重扫」；代码原样搬来（先给全部连接设完
-// 主题色、再统一重扫，每个连接重扫时主题已是新的，结果相同）
+// 换主题后重扫关键词高亮：登记到换肤模块的联动钩子。对每个带 term 的
+// 连接「设完主题色 → 清 decoration → 重扫」——先给全部连接设完主题色、
+// 再统一重扫，每个连接重扫时主题已是新的，结果相同。
 onThemeApplied(function () {
   for (const pid in connections) {
     const c = connections[pid];
@@ -114,5 +108,5 @@ onThemeApplied(function () {
   }
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { highlightNewKw, scheduleKwHighlight };

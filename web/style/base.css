@@ -43,7 +43,7 @@
     /* 终端色（xterm JS 读取，不直接参与 CSS）：默认 One Dark */
     --term-bg: #1a1f2e;
     --term-fg: #d7d7d7;
-    /* ---- v3.0 字号 token 体系（对照 ZCode DESIGN.md/--ui-font-size）----
+    /* ---- 字号 token 体系（对照 ZCode DESIGN.md/--ui-font-size）----
        单一基准 + calc 派生字档。harness 区（.hg-*/.h-*）font-size 全部
        走 token（档位值与既有硬编码逐一等值：10/10.5/11/11.5/12/13/14），
        视觉零变化；后续全局缩放只改 --ui-font-size 一处，不再逐条搜 px。
@@ -366,16 +366,13 @@
   /* ===== 顶栏 ===== */
   .topbar {
     position: relative; z-index: 10;
-    overflow: hidden;   /* a481：grid 意外换行时不再下探压 banner（单行契约） */
-    /* a480（审计 A/B 确凿修正）：grid 三列 1fr auto 1fr 几何真居中——
-       双 spacer 方案因左右段宽差恒右偏 ~73px，<1460px 两侧 spacer 塌缩、
-       focus 单侧左伸还压 logo。三列方案：地址栏恒在窗口几何中心，focus
-       展宽由两个 1fr 侧列对称吸收，任何窗宽左右段纹丝不动。
-       a568（用户实锤「展开只向右」）：grid 1fr 对称吸收依赖左右列内容
-       宽度均衡，窄窗必破——灵动岛标准锚定改绝对定位：input 脱离文档流
-       left:50%+translateX(-50%)，收起/展开任何宽度都恒以顶栏几何中心
-       对称向两边扩展，与左右列内容无关；.topbar 回归 flex space-between
-       （左右两段自然对齐，即用户「左右稍微对齐」的诉求） */
+    overflow: hidden;   /* grid 意外换行时不再下探压 banner（单行契约） */
+    /* grid 三列 1fr auto 1fr 让地址栏恒在窗口几何中心（别用双 spacer：
+       左右段宽差会恒右偏，窄窗 spacer 还塌缩）。灵动岛展宽锚定用绝对定位
+       （用户实锤「展开只向右」）：grid 1fr 对称吸收依赖左右列内容宽度
+       均衡，窄窗必破——input 脱离文档流 left:50%+translateX(-50%)，
+       收起/展开任何宽度都恒以顶栏几何中心对称向两边扩展，与左右列内容
+       无关；.topbar 回归 flex space-between（左右两段自然对齐） */
     display: flex; justify-content: space-between;
     align-items: center; gap: 14px;
     padding: 0 18px; height: 52px;
@@ -388,13 +385,13 @@
     display: flex; align-items: center; gap: 10px;
     font-weight: 700; font-size: 15px; color: var(--fg-bright);
     letter-spacing: 0.5px;
-    /* a484（布局链终验方案）：非最大化窗口排不下时收缩——
+    /* 非最大化窗口排不下时收缩——
        文字/版本徽标不换行（杜绝「前端控制台」折成两行的实锤形态），
        窄窗依次藏版本徽标 → 藏文字只留图标 */
     white-space: nowrap;
     min-width: 28px;
   }
-  /* a59x 定调（用户实锤）：非最大化只显示工具图标，最大化才显示工具名+
+  /* 定调（用户实锤）：非最大化只显示工具图标，最大化才显示工具名+
      版本号——is-max 态反转（窄窗媒体查询的渐进隐藏一并让位给本定调） */
   .logo > span:not(.icon) { display: none; }
   body.is-max .logo > span:not(.icon) { display: inline; }
@@ -408,7 +405,7 @@
   .logo .icon img { width: 100%; height: 100%; display: block; }
   .logo .ver { color: var(--accent); font-size: 10.5px; font-weight: 600;
     background: color-mix(in srgb, var(--accent) 12%, transparent);
-    padding: 1px 7px; border-radius: 9px; margin-left: 7px; }   /* v3.5.9：胶囊徽标（旧裸文本贴着显旧） */
+    padding: 1px 7px; border-radius: 9px; margin-left: 7px; }   /* 胶囊徽标（裸文本贴着显旧） */
   /* 拖拽日志遮罩 */
   #dragOverlay {
     position: fixed; inset: 0; z-index: 9999;
@@ -459,7 +456,7 @@
   .res-viewport { position: absolute; left: 0; right: 0; top: 0; height: 0; }
   .search-more { position: absolute; left: 0; right: 0; padding: 4px 10px; color: var(--muted); font-size: 11px; text-align: center; }
   select.lv-btn { gap: 3px; }   /* select 天然有箭头，gap 略小 */
-  /* a303：编辑器工具栏 lv-btn 统一 flex 对齐（用户实锤：SVG 与文字不齐很丑）——
+  /* 编辑器工具栏 lv-btn 统一 flex 对齐（用户实锤：SVG 与文字不齐很丑）——
      图标+文字同行 flex 居中，去掉各按钮里散落的 vertical-align hack */
   .ed-toolbar .lv-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; }
   /* ---- 文件关联子页（设置）：后缀列表 接管/还原 ---- */
@@ -522,15 +519,15 @@
 
   .topbar .divider { width: 1px; height: 24px; background: var(--border); }
   .topbar .conn-area { display: flex; align-items: center; gap: 8px; }
-  /* a480：grid 左/右列各自的内部排布（左列多子元素横向堆叠；
+  /* grid 左/右列各自的内部排布（左列多子元素横向堆叠；
      grid 列模板 1fr auto 1fr 下每列只容一个直接子元素——
      多个子元素会溢出到隐式第二行，正是换行事故根因） */
   .topbar .topbar-left { display: flex; align-items: center; gap: 14px; }
   .topbar .topbar-right { display: flex; align-items: center; gap: 14px;
     justify-content: flex-end; }
 
-  /* ---- a59x 自绘窗控（zcode DesktopWindowControls 逐值复刻）----
-     原生标题栏已由后端摘除（main.py _strip_window_caption），顶栏即窗顶。
+  /* ---- 自绘窗控（zcode DesktopWindowControls 逐值复刻）----
+     原生标题栏已摘除，顶栏即窗顶。
      28×28 圆角钮 / 16px 图形 / 2px 间距 / 关闭红 hover = zcode 原值；
      颜色全走变量（skins 铁律③），无标题栏后拖拽区在 topbar 上由
      win-controls.js 托管（WebView2 不认 app-region: drag）。 */
@@ -557,7 +554,7 @@
 
   /* 最大化越界补偿（main.py 实测下发 --wv-overhang）：无题窗最大化时
      边框被推到屏外会裁掉顶栏/两侧，Electron 内部做了这事，我们自理 */
-  /* 审计 P1 + 复审 P1（snap 残留）：padding 补偿与 is-max 拆类——
+  /* padding 补偿与 is-max 拆类（别混一类：snap 残留会误补）——
      .hg-overhang 由 overhang>0 驱动（最大化经 MaximizedBounds 钉 workarea
      后恒 0；Aero snap 半屏等非 max 越界态也补），body.is-max 专管 logo 定调 */
   body.hg-overhang { padding-top: var(--wv-overhang, 0px);
@@ -577,8 +574,8 @@
     background: var(--bg-card); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 14px; font-size: 12px; cursor: pointer;
     font-family: var(--font-ui); transition: all 0.2s; white-space: nowrap;
-    /* a308 全站统一：含图标按钮 inline-flex 垂直居中（用户实锤 54 处
-       vertical-align hack 导致字体贴底/不居中——删 hack 后由此规则接管） */
+    /* 含图标按钮 inline-flex 垂直居中（别用 vertical-align hack：
+       各处 hack 不一致会导致字体贴底/不居中，统一由此规则接管） */
     display: inline-flex; align-items: center; gap: 5px;
   }
   .btn svg { display: block; flex-shrink: 0; }
@@ -617,7 +614,7 @@
     display: flex; flex-direction: column;
     overflow: hidden;
   }
-  /* ---- a59x 侧栏最小化（VSCode Activity Bar 语义，用户定调）----
+  /* ---- 侧栏最小化（VSCode Activity Bar 语义，用户定调）----
      .mini：44px 竖排图标条独占，sheets/面板/TFTP 全隐；点图标展开到
      对应面板，底部条 » 恢复上次面板；状态存 localStorage 跨启动。
      隐藏规则必须 !important：`.sidebar-sheet-pane[data-sheet=search].active`
@@ -658,7 +655,7 @@
       border-color 0.15s ease, background 0.15s ease; z-index: 6; }
   .sidebar-resizer:hover .sb-edge, .sidebar-resizer .sb-edge:hover {
     opacity: 1; }
-  /* 审计P2：opacity:0 不禁命中测试——隐形钮吞侧栏右缘/main 左缘点击；
+  /* opacity:0 不禁命中测试——隐形钮会吞侧栏右缘/main 左缘点击；
      默认禁命中，hover resizer 或自身时恢复 */
   .sidebar-resizer .sb-edge { pointer-events: none; }
   .sidebar-resizer:hover .sb-edge, .sidebar-resizer .sb-edge:hover {
@@ -669,7 +666,7 @@
      重复）；展开态手柄 hover 才显，是唯一收起入口，无重复 */
   body.sb-mini .sidebar-resizer .sb-edge { display: none; }
   /* 拖文件到侧栏上：整块描边高亮，告诉用户「落这里用工具打开」
-     （2026-11-26 用户令：侧栏收起成 44px 窄框时拖入也要生效）。
+     （用户令：侧栏收起成 44px 窄框时拖入也要生效）。
      mini 态只有 44px，2px 内描边几乎看不出，所以额外把图标条整体染强调色。 */
   .sidebar.drop-target {
     box-shadow: inset 0 0 0 2px var(--accent);
@@ -690,8 +687,8 @@
     flex: 1; text-align: center; font-size: 11px; font-weight: 600; letter-spacing: 1px;
     color: var(--muted); padding: 6px 0; border-radius: 6px; cursor: pointer;
     border: 1px solid transparent; transition: all 0.2s; text-transform: uppercase;
-    /* a216：第 4 个 tab 后均宽变窄——文字+计数换行把 tab 撑高（用户实锤）。
-       flex 单行居中永不折行；计数徽标随窄宽自动收缩 */
+    /* 别让文字+计数换行把 tab 撑高（4 tab 均分后宽度变窄即触发，
+       用户实锤）。flex 单行居中永不折行；计数徽标随窄宽自动收缩 */
     display: flex; align-items: center; justify-content: center; gap: 4px;
     white-space: nowrap; min-width: 0; overflow: hidden;
   }
@@ -699,7 +696,7 @@
   .sidebar-sheet-tab.active {
     color: var(--accent); background: var(--bg-card); border-color: var(--border-glow);
   }
-  /* a224：计数改右上角角标（绝对定位不占行宽——4 tab 均分后 ~52px 塞不下
+  /* 计数用右上角角标（绝对定位不占行宽——4 tab 均分后 ~52px 塞不下
      「打开+徽标」，flex-shrink 收缩会把徽标裁一半，用户实锤截图）。
      tab 需 position:relative 承载；徽标 ≥3 位数时缩字距自适配 */
   .sidebar-sheet-tab { position: relative; }
@@ -793,8 +790,7 @@
 
   /* ===== 文件树面板（类 VSCode 工作区：多根 + 懒加载）===== */
   .tree-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-  /* 工具条主样式见下方 a258 两行式块（此处仅保留历史锚点注释） */
-  /* a258（用户定调）：两行式工具条——主钮「打开文件夹」独占一行全宽，
+  /* 两行式工具条（用户定调）：主钮「打开文件夹」独占一行全宽，
      五枚图标钮等宽分布一行（VSCode Explorer 同款节奏）。任何宽度零裁切：
      图标条内部可换行（等宽钮成排落位，不散乱）；<148px 主钮丢文字保图标 */
   .tree-actions { padding: 8px 8px 4px; display: flex; flex-direction: column; gap: 5px;
@@ -809,13 +805,13 @@
   @container (max-width: 148px) {
     .tree-actions .btn#treeAddRoot .lbl { display: none; }
   }
-  /* 键盘焦点环（a256 快捷键配套）：Tab 聚到树面板时内描边提示键盘导航可用 */
+  /* 键盘焦点环：Tab 聚到树面板时内描边提示键盘导航可用 */
   #treeRoots:focus-visible { box-shadow: inset 0 0 0 1px var(--border-glow); border-radius: 8px; }
   .tree-scroll-wrap { flex: 1; min-height: 0; position: relative; }
-  /* 面包屑是 absolute 定位的「顶部条」，树视口让位下移——不用覆盖层。
-     a437（用户实锤：覆盖层压住首行，点不到）：覆盖层虽然零布局参与，但
-     会白吃掉视口顶部 22px，被压的那行点不到。改成让位式：crumbs 显示时
-     .tree-roots 的 top 下移到 22px，视口整体缩 22px，一行不少。 */
+  /* 面包屑是 absolute 定位的「顶部条」，树视口让位下移——不用覆盖层
+     （用户实锤：覆盖层虽零布局参与，但会白吃掉视口顶部 22px，被压的
+     那行点不到）。crumbs 显示时 .tree-roots 的 top 下移到 22px，
+     视口整体缩 22px，一行不少。 */
   .tree-roots { position: absolute; inset: 0; overflow-y: auto; overflow-x: auto; padding: 4px 8px 8px; }
   .tree-scroll-wrap.has-crumbs .tree-roots { top: 22px; }
   /* 目录面包屑（VSCode sticky scroll 同款）：滚动后仍能看出当前这屏文件
@@ -864,7 +860,7 @@
     white-space: nowrap; width: max-content; min-width: 100%; position: absolute; }
   .tree-row:hover { background: var(--bg-card); }
   .tree-row.active { background: linear-gradient(135deg, rgba(0,212,255,0.14), transparent); }
-  /* a209批1 decorations：dirty 橙点（右缘，与编辑器 tab 同色系）、已打开文件名着色 */
+  /* dirty 橙点（右缘，与编辑器 tab 同色系）、已打开文件名着色 */
   .tree-row .tree-dot-dirty { margin-left: auto; padding-left: 12px; color: var(--neon-orange);
     font-size: 9px; flex-shrink: 0; }
   .tree-row.tree-open .t-name { color: var(--accent); }
@@ -882,7 +878,7 @@
   /* v3 虚拟化：sizer 撑总高/总宽（宽度=全树最深行估算，横滚可达） */
   .tree-sizer { position: relative; }
   .tree-children { display: grid; }
-  /* 缩进：v3 虚拟化起全部由 _tvRowHtml 行内 style 提供（a206C：原 20 条
+  /* 缩进：v3 虚拟化起全部由 _tvRowHtml 行内 style 提供（原 20 条
      padding 梯度选择器被行内永久覆盖成死规则，删除；data-depth 属性仍被
      下方 ::before 层级参考线消费，属性保留） */
   /* 层级参考线：每条树行在名字左侧画 depth 条竖线（VSCode indent guides 同款语义），
@@ -914,7 +910,7 @@
   .bc-bits { display: flex; flex-direction: column; gap: 6px; align-items: center; }
   /* 每行组数由 JS 按容器宽度确定（4 组 → 2 组 → 1 组，见 bit-calc.js 的
      groupsPerRow）；行内不换行。位格允许在 26–34px 之间收缩（省空间但保持可读），
-     放不下时 JS 降一组，不会被压成一条线（用户实锤 2026-12-07） */
+     放不下时 JS 降一组，不会被压成一条线（用户实锤） */
   .bc-bit-row { display: flex; gap: 10px; flex-wrap: nowrap; justify-content: center; max-width: 100%; }
   .bc-bit-group { display: flex; gap: 2px; padding: 4px; border-radius: 6px; flex: none; }
   .bc-bit-group:nth-child(odd) { background: rgba(255,255,255,0.02); }
@@ -1052,7 +1048,7 @@
   .tftp-head .tftp-collapse-ind { flex-shrink: 0; }
   .tftp-head .tftp-toggle { flex-shrink: 0; white-space: nowrap;
     margin-left: auto; }
-  /* a564：折叠态（VSCode 面板语义）——只剩标题栏；点击标题栏展开 */
+  /* 折叠态（VSCode 面板语义）——只剩标题栏；点击标题栏展开 */
   .tftp-pane.collapsed { height: auto; min-height: 0; }
   .tftp-pane.collapsed .tftp-dir,
   .tftp-pane.collapsed .tftp-list { display: none; }
@@ -1153,10 +1149,10 @@
      才能压住；130px 侧栏 + 260px center = 390px，400px 视口也能装下完整 tab 栏。
      恢复宽度后本块失效，内联拖拽宽度自动回来，侧栏拖拽体验不受影响 */
   @media (max-width: 560px) {
-    /* a59x：130px 是 3-tab 时代旧值——4 tab（+搜索）后 130px 必换行（用户
-       实锤「缩最小全换行」）。底线提到 200px（4 tab+徽标不换行的实测安全值）；
-     mini 图标条恒 44px：本块 !important 靠后会压过 a59x 的 mini 规则，不补
-     这条窄窗下 mini 态会变 130px 空白条 */
+    /* 窄窗底线 200px：4 tab（+搜索）后 130px 必换行（用户
+       实锤「缩最小全换行」），200px 是 4 tab+徽标不换行的实测安全值；
+     mini 图标条恒 44px：本块 !important 靠后会压过上方侧栏最小化块的
+     mini 规则，不补这条窄窗下 mini 态会变 130px 空白条 */
     .sidebar { width: 200px !important; }
     .sidebar.mini { width: 44px !important; }
     .main > .center { min-width: 260px; }
@@ -1165,38 +1161,37 @@
     display: flex; align-items: center; gap: 2px;
     padding: 6px 8px 0; background: var(--bg-panel);
     border-bottom: 1px solid var(--border); flex-shrink: 0;
-    overflow: hidden;   /* a285：优雅方案——不滚动不滚动条，tab 自动收缩+溢出进 ⋮ 下拉 */
+    overflow: hidden;   /* 不滚动不滚动条：tab 自动收缩+溢出进 ⋮ 下拉 */
   }
-  /* a291：draggable 由 CSS 统一（buildTerminal 造的终端 tab 从不调
-     _initTabDrag——v1 时代串口/claude tab 根本拖不了；容器级 v2 只需可拖+一次绑定） */
+  /* draggable 由 CSS 统一（buildTerminal 造的终端 tab 不走
+     _initTabDrag，容器级委托只需可拖+一次绑定） */
   .tab, .tab-drawer { -webkit-user-drag: element; user-select: none; }
   .tab {
     display: flex; align-items: center; gap: 6px;
-    /* 第6轮盲测 B1（高）：固定开销账——padding28+led6+gap24+✕15≈73px，tab 压到
-       ~83px 时 ✕ 卡死、75px 时归零（点 ✕ 误中相邻 tab）。gap 8→6 + padding 14→10
-       省 14px：✕ 保位阈值从 ~10tab 降到 ~14tab；更窄进入图标态（手册已声明范围） */
+    /* tab 固定开销账（padding28+led6+gap24+✕15≈73px）压到 ~83px 时 ✕ 卡死、
+       75px 时归零（点 ✕ 误中相邻 tab）。gap 6 + padding 10 把开销省 14px：
+       ✕ 保位阈值从 ~10tab 降到 ~14tab；更窄进入图标态（手册已声明范围） */
     padding: 8px 10px; border-radius: 7px 7px 0 0;
     cursor: pointer; font-size: 12px; color: var(--muted);
     border: 1px solid transparent; border-bottom: none;
     transition: color 0.2s; white-space: nowrap;
-    /* a285：Chrome 同款自动收缩——tab 多时逐个压缩宽度，压到 min-width 后
+    /* Chrome 同款自动收缩——tab 多时逐个压缩宽度，压到 min-width 后
        溢出部分被 overflow:hidden 剪掉，⋮ 按钮始终提供完整分类列表 */
     flex-shrink: 1; min-width: 28px; max-width: 220px;
     overflow: hidden; text-overflow: ellipsis;
   }
   .tab .label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  /* 第8轮盲测缺陷1（高·终修）：✕ 占 flex 流位 → tab 压到 42~48px（固定开销
-     59px 装不下）时 ✕ 被挤出 tab 边界——图标可见（透明背景透出）但点击命中
-     右邻 tab（后兄弟绘制在上层），点 ✕ 关不掉还切走视图。终修：✕ 退出 flex
-     流改绝对定位钉右上——任何宽度都钉在 tab 内、永不溢出、点击永远命中自身 */
+  /* ✕ 别占 flex 流位：tab 压到 42~48px（固定开销 59px 装不下）时 ✕ 会被
+     挤出 tab 边界——图标可见（透明背景透出）但点击命中右邻 tab（后兄弟
+     绘制在上层），点 ✕ 关不掉还切走视图。✕ 绝对定位钉右上——任何宽度
+     都钉在 tab 内、永不溢出、点击永远命中自身 */
   .tab { position: relative; }
   .tab .close { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); z-index: 1; }
-  /* 第4轮盲测问题2（第二凶手）：终端 tab 的 baud span（@9600）同为 flex item
-     却无收缩约束——空间不足时和旧 label 一样把 ✕ 顶出 tab。空间不足优先
-     压缩 baud（次要信息），label 已有 .label 省略号 */
+  /* 终端 tab 的 baud span（@9600）要有收缩约束——否则空间不足时把 ✕ 顶出
+     tab。空间不足优先压缩 baud（次要信息），label 已有 .label 省略号 */
   .tab .baud { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  /* 第7轮盲测P6：label 收缩到 6px 时连"…"都装不下——保底 8px 渲染省略号。
-     第8轮缺陷1 配套：✕ 改 overlay 后 label 区右侧预留 ✕ 位，宽 tab 防叠字 */
+  /* label 保底 8px：收缩到 6px 时连"…"都装不下；✕ 改 overlay 后 label 区
+     右侧预留 ✕ 位，宽 tab 防叠字 */
   .tab .label { min-width: 8px; }
   .tab .label, .tab .baud, .tab .tab-ico { padding-right: 0; }
   .tab { padding-right: 22px; }
@@ -1206,28 +1201,28 @@
     border-color: var(--border); border-bottom-color: var(--bg);
     position: relative;
   }
-  /* a294：bottom -1px 悬挑被 overflow:hidden 的容器裁剪——用户实锤"claude 拖进
-     抽屉中间后 active 不高亮"（drawerBar overflow:hidden 裁掉底边线）。内贴 bottom:0
-     任何容器里都完整渲染 */
+  /* 底边线要内贴（bottom:0）：悬挑（如 -1px）会被 overflow:hidden 的容器裁剪
+     ——用户实锤"claude 拖进
+     抽屉中间后 active 不高亮"）。内贴任何容器里都完整渲染 */
   .tab.active::after {
     content: ""; position: absolute; bottom: 0; left: 0; right: 0; height: 2px;
     background: linear-gradient(90deg, var(--accent), transparent);
   }
   .tab .led { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
   .tab.active .led { background: var(--neon-green); box-shadow: 0 0 6px var(--neon-green); }
-  /* tab 图标（📝/📜/🔢）：独立于 led——旧版把 emoji 塞进 .led 里，撑满圆点位置
-     挡住状态灯；拆开后 led 恢复圆点语义 */
-  /* 第7轮盲测P1 终修：原 flex-shrink:0 在同权重后位覆盖了新加的可缩规则
-     （顺序坑）——直接在本条放开收缩：图标纯装饰让位功能键 ✕（a285 原值 0） */
+  /* tab 图标（📝/📜/🔢）独立于 led 写——别把 emoji 塞进 .led：会撑满
+     圆点位置挡住状态灯，led 就没了圆点语义 */
+  /* 图标纯装饰，放开收缩让位功能键 ✕（别在后面同权重条目里再写
+     flex-shrink:0——顺序坑，后位会覆盖本条） */
   .tab .tab-ico { font-size: 12px; flex-shrink: 1; min-width: 0; overflow: hidden; line-height: 1; display: inline-flex; align-items: center; }
   /* 文件类型 SVG 图标(file-icons.js):随文字基线对齐 */
   svg.fi { vertical-align: -2px; flex-shrink: 0; }
-  /* tab 拖拽排序视觉态（tab-drag v2 容器级吸附）：拖动中半透明+缩起，
-     落点指示线加粗发光脉冲（用户实锤：v1 细线无动画手感差） */
+  /* tab 拖拽排序视觉态（容器级吸附）：拖动中半透明+缩起，落点指示线
+     加粗发光脉冲（细线无动画手感差，用户实锤） */
   .tab.dragging { opacity: 0.4; }
   .tab.drop-before, .tab.drop-after { position: relative; }
-  /* a293：指示线改画在元素【内部边缘】——v2 的 -3px 悬挑被 .tabs 的
-     overflow:hidden 裁剪（用户实锤"多数时候不高亮"）。内缘 + 内发光不裁剪 */
+  /* 指示线画在元素【内部边缘】：负偏移悬挑会被 .tabs 的 overflow:hidden
+     裁剪（用户实锤"多数时候不高亮"）。内缘 + 内发光不裁剪 */
   .tab.drop-before::after, .tab.drop-after::after,
   .tab-drawer.drop-before::after, .tab-drawer.drop-after::after {
     content: ""; position: absolute; top: 2px; bottom: 2px; width: 3px;
@@ -1283,7 +1278,7 @@
   /* ===== Ctrl+右键上下文菜单 ===== */
   .ctx-menu { position: fixed; z-index: 10000; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.5), 0 0 0 1px rgba(0,212,255,0.08); padding: 5px 0; min-width: 190px; display: none; font-size: 12px; user-select: none; }
 
-  /* ===== 换肤弹层（a278R 退役；theme-item/swatch/info/check 被 settings 外观子页复用，保留） ===== */
+  /* ===== 换肤弹层（已退役；theme-item/swatch/info/check 被 settings 外观子页复用，保留） ===== */
   /* theme-cols/theme-group-head 也随弹层退役——settings 用自己的 .set-theme-cols/.set-theme-group */
   .theme-group-head:first-child { padding-top: 4px; }
   .theme-item { display: flex; align-items: center; gap: 10px; padding: 7px 10px;
@@ -1336,7 +1331,7 @@
   .theme-swatch[data-theme="custom-light"]::before { background: #f2f0ea; }
   .theme-swatch[data-theme="custom-light"]::after  { background: #bd93f9; }
 
-  /* ---- 自定义主题调色面板（v2.25）---- */
+  /* ---- 自定义主题调色面板 ---- */
   .ct-overlay { position: fixed; inset: 0; z-index: 420; background: rgba(0,0,0,0.45);
     display: flex; align-items: center; justify-content: center; }
   .ct-panel { width: 600px; max-width: 92vw; max-height: 86vh; overflow-y: auto;
@@ -1352,7 +1347,7 @@
     background: var(--bg-input); border: 1px solid var(--border); border-radius: 5px; color: var(--fg); }
   .ct-row span { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .ctx-item { padding: 8px 16px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: var(--fg); transition: background 0.12s, color 0.12s; }
-  /* a259：图标盒——固定 16×16 居中，SVG（currentColor 随 hover 变色）与
+  /* 图标盒——固定 16×16 居中，SVG（currentColor 随 hover 变色）与
      文本光学对齐；无图标项不占位（label 仍与有图标项文本对齐靠 ico 盒宽） */
   .ctx-item .ctx-ico { width: 16px; height: 16px; flex: 0 0 16px;
     display: inline-flex; align-items: center; justify-content: center; }
@@ -1361,7 +1356,7 @@
   .ctx-item.disabled { color: var(--muted); cursor: default; }
   .ctx-item.disabled:hover { background: transparent; color: var(--muted); }
   .ctx-sep { height: 1px; background: var(--border); margin: 5px 0; }
-  /* a209批1：右键菜单快捷键列（VSCode 式右侧灰字） */
+  /* 右键菜单快捷键列（VSCode 式右侧灰字） */
   .ctx-item .ctx-kbd { margin-left: auto; padding-left: 18px; color: var(--muted);
     font-size: 10px; font-family: var(--font-mono); }
 
@@ -1621,9 +1616,9 @@
   .modal {
     display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.78);
     z-index: 100; align-items: center; justify-content: center;
-    /* v2.25 去掉 backdrop-filter: blur(4px)——它对底层整窗（含几千节点的
+    /* 别给弹窗加 backdrop-filter——它对底层整窗（含几千节点的
        会话流渲染结果）逐帧实时高斯模糊，是设置弹窗卡顿/不跟手的元凶。
-       遮罩不透明度 0.7→0.78 补偿视觉层次，模糊的观感损失可忽略 */
+       遮罩不透明度用 0.78 补偿视觉层次，模糊的观感损失可忽略 */
   }
   .modal.show { display: flex; }
   /* 打开方式选择弹窗按钮：纵向两个通栏选项 */
@@ -1631,7 +1626,7 @@
   #openModeModal .btn small { margin-left: 8px; font-size: 11px; }
   .modal .box {
     background: var(--bg-panel); border: 1px solid var(--border-glow); border-radius: 12px;
-    /* 第8轮盲测缺陷3：窄视口（400px）下固定宽被裁两侧无法看全——min() 收缩
+    /* min() 收缩：窄视口（400px）下固定宽会被裁两侧无法看全
        （各弹窗通用，宽视口行为不变） */
     width: min(640px, 94vw); max-height: 78vh; display: flex; flex-direction: column;
     box-shadow: 0 0 40px rgba(0,212,255,0.1);
@@ -1694,7 +1689,7 @@
   #cmdEditModal .box { width: 420px; }
   #cmdEditCmd { font-family: var(--font-mono); }
 
-  /* 滚动条：全站原生条一律视觉隐藏（对抗审定案「条统一」的最后一块）——
+  /* 滚动条：全站原生条一律视觉隐藏（「条统一」定案）——
      CDP 像素实测：scrollbar-width:none 连 WebView2 Fluent 绘制层都能彻底
      藏住（注入前右缘 8 列淡色 thumb 残影,注入后全零）。滚动行为不受影响
      （滚轮照滚）；视觉唯一来源=自绘条（终端 14px 宽条 + 渐隐胶囊,惰性
@@ -1705,7 +1700,7 @@
   ::-webkit-scrollbar-corner { background: transparent; }
   .banner.show { display: block; }
   .banner.err { border-color: var(--neon-red); color: var(--neon-red); }
-  /* 旧单例 banner 已由通知栈接管（v1.1.2），隐藏防双显示；DOM 保留兼容 index.html 引用 */
+  /* 旧单例 banner 已由通知栈接管，隐藏防双显示；DOM 保留兼容 index.html 引用 */
   #banner { display: none !important; }
   .notify {
     pointer-events: auto;
@@ -1721,7 +1716,7 @@
   .notify.err { border-color: var(--neon-red); }
   .notify .n-ico { font-size: 16px; line-height: 20px; flex: none; }
   .notify .n-body { flex: 1; min-width: 0; }
-  .notify .n-title { font-size: 12px; color: var(--fg-bright); word-break: break-all; white-space: pre-line; }   /* a231：ⓘ 诊断 
+  .notify .n-title { font-size: 12px; color: var(--fg-bright); word-break: break-all; white-space: pre-line; }   /* ⓘ 诊断 
  换行 */
   .notify.err .n-title { color: var(--neon-red); }
   .notify .n-detail { font-size: 11px; color: var(--muted); margin-top: 2px; word-break: break-all; }
@@ -1770,7 +1765,7 @@
 .set-nav-item:hover { background: var(--bg-input); }
 .set-nav-item.active { background: var(--bg-input); box-shadow: inset 0 0 0 1px var(--accent-glow); }
 .set-nav-icon { font-size: 16px; flex-shrink: 0; width: 22px; text-align: center;
-  line-height: 1; }   /* v2.25：emoji 图标定宽居中——各字形宽窄不一，文字起点曾参差 */
+  line-height: 1; }   /* emoji 图标定宽居中——各字形宽窄不一，文字起点曾参差 */
 .set-nav-item.active .set-nav-icon { filter: drop-shadow(0 0 4px var(--accent-glow)); }
 .set-nav-txt { min-width: 0; }
 .set-nav-txt .name { color: var(--fg-bright); font-size: 12px; font-weight: 600; }
@@ -1786,26 +1781,26 @@
 .set-theme-group { grid-column: 1 / -1; padding: 8px 10px 3px; font-size: 10px;
   color: var(--muted); font-weight: 600; letter-spacing: 1px; user-select: none; }
 .set-theme-grid .set-theme-group:first-child { padding-top: 4px; }
-/* v2.25：两系并列 + 逐行对齐（grid 行轨道等高），主题子页与换肤弹层同布局 */
+/* 两系并列 + 逐行对齐（grid 行轨道等高），主题子页与换肤弹层同布局 */
 .set-theme-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px;
   align-items: stretch; }
 .set-theme-cols .set-theme-group { padding-left: 2px; }
 .set-theme-cols .theme-item { padding: 9px 10px; border: 1px solid transparent; }
 .set-theme-cols .theme-item.active { border-color: var(--accent-glow); }
-/* v2.25：API 配置页模型下拉浮层（原生 datalist 交互弱，自绘替代） */
+/* API 配置页模型下拉浮层（原生 datalist 交互弱，自绘替代） */
 .mdl-pop { position: fixed; z-index: 500; max-height: 260px; overflow-y: auto;
   background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 8px 28px rgba(0,0,0,0.4); padding: 4px; }
 .mdl-pop-item { padding: 6px 10px; border-radius: 5px; font-size: 12px; font-family: var(--font-mono, monospace);
   color: var(--fg); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mdl-pop-item:hover { background: var(--bg-input); color: var(--accent); }
-/* 数据目录子页沿用 dd-*（原独立面板样式平移进设置弹窗内容区） */
+/* 数据目录子页沿用 dd-* */
 .dd-body { padding: 16px 20px 18px; display: flex; flex-direction: column; gap: 16px; }
 /* dd-cur：设置页统一区块卡。各子页原用内联 margin-top 撑间距（12/14px 混用），
    与 dd-label 自带 margin-bottom 双向叠加——间距错落不齐。统一规则：
    区块间间距由 dd-body 的 16px gap 管；内联 margin-top 归零后仍兼容（取大值）。 */
 .dd-cur { margin-top: 0 !important; }
-/* a378（用户令美化）：设置页各功能分块间细分割线 */
+/* 设置页各功能分块间细分割线（用户令美化） */
 #stPane .dd-cur + .dd-cur { border-top: 1px solid var(--border) !important;
   padding-top: 14px !important; margin-top: 14px !important; }
 .dd-cur .dd-label { margin-bottom: 6px; }
@@ -1821,7 +1816,7 @@
   background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px;
   padding: 7px 10px; color: var(--fg); outline: none; }
 .dd-input:focus { border-color: var(--accent); }
-/* 多方案并存（2026-12-06）：设置页方案卡下方展开的模型表（web/js/sys/profile-models.js）。
+/* 多方案并存：设置页方案卡下方展开的模型表（web/js/sys/profile-models.js）。
    卡片本身沿用原来那套行内样式；展开区是卡片的一部分，网格对齐五列 */
 .prof-models { padding: 4px 12px 10px; }
 /* 展开区只有 400px 出头宽：前三列按比例分、允许收缩（最小宽度写死会把「默认」与删除两列
@@ -1921,7 +1916,7 @@
   justify-content: flex-end; border-radius: 3px 3px 0 0; overflow: hidden; }
 .px-u-col:hover { outline: 1px solid var(--border-glow, var(--border)); }
 .px-u-seg { width: 100%; }
-.px-u-seg + .px-u-seg { border-top: 1px solid rgba(255,255,255,.55); }  /* v2.27 同柱同色后段间靠描边分界 */
+.px-u-seg + .px-u-seg { border-top: 1px solid rgba(255,255,255,.55); }  /* 同柱同色后段间靠描边分界 */
 .px-u-seg:hover { filter: brightness(1.2); }
 .px-u-empty { height: 2px; background: var(--border); opacity: .5; }
 .px-usage-x { display: flex; gap: 3px; padding: 4px 2px 0; }
@@ -1931,7 +1926,7 @@
 .px-legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
 .px-lg-item { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg); }
 .px-lg-item i, .px-lg-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
-/* v2.27：用量柱「蓝→红」热度色标条（替代原模型色图例） */
+/* 用量柱「蓝→红」热度色标条 */
 .px-lg-heat { display: inline-block; width: 140px; height: 10px; border-radius: 5px;
   border: 1px solid var(--border); }
 .px-u-table { border-collapse: collapse; font-size: 12px; min-width: 320px; }
@@ -1976,7 +1971,7 @@
 /* 排名行标题里的「多久前」（代理面板的用量排名在用） */
 .px-rank-ago { font-weight: 400; color: var(--muted); font-size: 11px; }
 
-/* ---- harness 语义色（v2.26 亮色适配）----
+/* ---- harness 语义色（亮色适配）----
    工具行类型色/状态徽章/diff 增删/mention 高亮的调色板。此前这些颜色
    写死 GitHub 暗色值（#58a6ff/#3fb950…），亮色主题下对比度不足。
    默认=暗色系值；亮色系主题统一覆盖为压暗版（GitHub Light 调色板）。
@@ -1985,7 +1980,7 @@ html {
   --h-sky: #58a6ff; --h-green: #3fb950; --h-amber: #d29922;
   --h-violet: #8957e5; --h-indigo: #6e7ee8; --h-purple: #a371f7;
   --h-run: #58a6ff; --h-ok: #3fb950; --h-err: #e06c75; --h-warn: #d29922;
-  /* v3.0 代码块语义色（对照 ZCode token 分层）：此前 .hg-code 全套写死
+  /* 代码块语义色（对照 ZCode token 分层）：别把 .hg-code 全套写死
      One Dark 深底浅字——亮色主题里代码块是页面唯一不换肤的大色块 */
   --code-bg: #282c34; --code-fg: #abb2bf; --code-muted: #828997;
 }
@@ -1997,10 +1992,10 @@ html[data-theme="sage"], html[data-theme="sky"] {
   --h-run: #0969da; --h-ok: #1a7f37; --h-err: #cf222e; --h-warn: #9a6700;
   --code-bg: #f6f8fa; --code-fg: #24292e; --code-muted: #6e7781;
 }
-/* ---- v2.36 会话动态状态语义色（六分区面板徽章/窗格 tab 点/输入框状态/秒表
+/* ---- 会话动态状态语义色（六分区面板徽章/窗格 tab 点/输入框状态/秒表
    全套共用）：运行=绿 · 完成=灰 · 失败=红 · 中断=橙 · 等待=蓝。
-   值全部引用 v2.26 的 --h-* 语义族与 --muted，随全部主题自动换肤——替换
-   v2.32 面板写死的 #22A55F（该绿不跟主题，亮色下与卡片对比生硬） ---- */
+   值全部引用 --h-* 语义族与 --muted，随全部主题自动换肤——别写死
+   具体色值（写死的绿不跟主题，亮色下与卡片对比生硬） ---- */
 html {
   --hgd-run: var(--h-ok);
   --hgd-done: var(--muted);
@@ -2009,34 +2004,32 @@ html {
   --hgd-wait: var(--h-run);
 }
 
-/* 气泡流：内容限宽，微信式左右气泡。
-   v2.2：加左右留白防贴边，内容列 760→820px；
-   v2.24.2：align-items center→flex-start——列整体靠左（用户定调「气泡
+/* 气泡流：内容限宽，微信式左右气泡。列整体靠左不居中（用户定调「气泡
    要靠左」：居中在宽窗下左侧大片空白，看着像「跑到中间」；靠左贴合
    工具型界面的紧凑习惯，右侧留白由 .h-msg max-width 自然形成） */
-/* v3.2.8：flow 包一层定位容器——跳底浮动钮在 flow 外（_histRender 的
+/* flow 包一层定位容器——跳底浮动钮在 flow 外（_histRender 的
    innerHTML='' 与快照序列化都只动 flow，钮不随渲灭） */
-.hg-flowwrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }   /* v3.4.9：气泡上限减半（保留） */
-/* v3.2.10：回合导航轨（ZCode ConversationTurnNavigator 同款）——flowwrap
+.hg-flowwrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }   /* 气泡上限减半（保留） */
+/* 回合导航轨（ZCode ConversationTurnNavigator 同款）——flowwrap
    左缘竖向刻度轨：每条用户提问一枚刻度，悬停 title 预览、点击跳转（未渲染
    回合先扩窗再定位），当前视口回合高亮 + 轨自滚跟随；≥2 回合才显示 */
 .hg-rail { position: absolute; left: 3px; top: 50%; transform: translateY(-50%);
   max-height: calc(100% - 5rem); width: 24px; z-index: 4;
   display: none; flex-direction: column; gap: 0; padding: 4px 0;
   overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
-/* v3.2.8：一键跳底浮动钮——离底 >350px 浮现（.show），贴底隐藏 */
-/* v3.2.18（用户定调「丑，修！」）：跳底钮重做——原幽灵态（半透明底+40%
-   淡描边+细文字箭头）对比度低、观感单薄且图标/描边双色不一致；改实底
-   accent 填充 + 粗描边 SVG 箭头 + 双层投影（外投 + 内高光），悬停上浮提亮、
-   按压回缩，深浅主题同形（accent 随主题变量走） */
+/* 一键跳底浮动钮——离底 >350px 浮现（.show），贴底隐藏。
+   别做幽灵态（用户定调「丑，修！」）：半透明底+淡描边+细文字箭头对比度低、
+   观感单薄且图标/描边双色不一致；用实底 accent 填充 + 粗描边 SVG 箭头 +
+   双层投影（外投 + 内高光），悬停上浮提亮、按压回缩，深浅主题同形
+   （accent 随主题变量走） */
 .hg-jumpbtm { position: absolute; right: 26px; bottom: 16px; z-index: 5;
   display: none; align-items: center; justify-content: center;
   width: 38px; height: 38px; padding: 0; border: none; border-radius: 50%;
   background: var(--accent); color: #06131d; line-height: 0; cursor: pointer;
   box-shadow: 0 4px 14px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.22);
   transition: transform .15s, box-shadow .15s, filter .15s; }
-/* （v3.5.61 撤主窗口顶栏「📖 只读模式」浮钮——入口唯一化为归档提示点击） */
-/* ---- 旧禅模式死样式（v3.5.50 重修后无消费方，见 22-readonly.js 重写注释）----
+/* （主窗口顶栏「📖 只读模式」浮钮已撤——入口唯一化为归档提示点击，别加回） */
+/* ---- 旧禅模式死样式（无消费方）----
 .hg-readonly { position: absolute; inset: 0; z-index: 90; display: flex;
   flex-direction: column; background: var(--bg-deep); }
 .hg-ro-flow { flex: 1; overflow-y: auto; padding: 20px 32px; display: flex;
@@ -2046,20 +2039,20 @@ html {
 .hg-ro-flow > .h-msg { max-width: 88%; }
 */
 .h-grp { display: flex; flex-direction: column; gap: 8px;
-  /* v2.25：组宽限到与用户泡同款 820/88%，组内子项不再横向拉伸——
-     用户泡 v2.24.4 已按内容自适应，AI 泡却因 width:100% 拉满组宽，
-     短回复也是一大条（用户实测「我的消息是变长，但是 AI 的不是）。
-     align-items:flex-start 让组内 AI 泡 shrink-to-fit，随文字伸缩 */
+  /* 组宽限到与用户泡同款 820/88%，组内子项不横向拉伸——AI 泡写
+     width:100% 会拉满组宽，短回复也是一大条（用户实测「我的消息是变长，
+     但是 AI 的不是）。align-items:flex-start 让组内 AI 泡 shrink-to-fit，
+     随文字伸缩 */
   align-items: flex-start; max-width: min(820px, 100%);
-  /* a114（用户实锤「649 张卡的会话滚动/渲染卡」）：回合组级视口裁剪——
+  /* 回合组级视口裁剪（用户实锤「649 张卡的会话滚动/渲染卡」）——
      ZCode TUI viewportCulling 的 DOM 对位（opentui 全量布局+绘制期二分
      裁剪；Chromium 原生同语义）。屏幕外的组跳过布局/绘制/样式计算，
      元素仍在文档流：滚动条真实比例/导航轨锚点/Ctrl+F/复制全无损；
      contain-intrinsic-size 的 auto 让浏览器首渲后记忆每组真实高度，
      滚动条基本不跳。主窗与子窗格的组同用此类，一并受益 */
   content-visibility: auto;
-  contain-intrinsic-size: auto 600px; }   /* v2.25：自适应宽（原 width:100% 拉满组宽） */
-/* v2.21：纯思考/工具组（整组无正文）定稿后的组尾弱提示 */
+  contain-intrinsic-size: auto 600px; }   /* 自适应宽（别 width:100% 拉满组宽） */
+/* 纯思考/工具组（整组无正文）的组尾弱提示 */
 .h-grp-notext { font-size: var(--fs-sm); color: var(--muted); opacity: .7; padding: 0 2px; }
 @keyframes hg-think-blink { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
 @keyframes hg-ph-bounce { 0%,60%,100% { transform: translateY(0); opacity: .5; }
@@ -2069,25 +2062,25 @@ html {
 @keyframes hg-think-line-in { from { transform: translateY(0.8em); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes hg-think-line-out { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-0.8em); opacity: 0; } }
 
-/* v2.2 美化：气泡更圆润（非对称大圆角、对话朝向小角），字号 13→13.5，
-   留白加大，用户气泡 accent 渐变淡光 */
-/* v2.25：z-index:0 给气泡容器建层叠上下文——尾巴伪元素用 z-index:-1 画在
+/* 气泡圆润（非对称大圆角、对话朝向小角）、字号 13.5、留白加大，
+   用户气泡 accent 渐变淡光 */
+/* z-index:0 给气泡容器建层叠上下文——尾巴伪元素用 z-index:-1 画在
    泡体之下，缺了这层它会一路逃到根层叠上下文，按绘制顺序落在「块级后代
    背景」之前，被祖先 .hg 的背景（background: var(--bg)）整块盖掉。用户
    实测「气泡尾巴修了吗？现在还是圆的」即此：尖角一直在，只是被盖住了 */
 .h-msg { max-width: 88%; position: relative; z-index: 0; }
-@keyframes hgVisionPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }   /* v3.4.65（用户实锤「AI回复气泡直接顶到头了」）：100% 长文泡贴死面板右缘，收 92% 留右距（主流 88% 同思路，窗格窄留少一档） */
-/* v3.2.31（bug4）：窗格 AI 回复自适应气泡——主流 .h-grp 靠 align-items:
+@keyframes hgVisionPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }   /* （用户实锤「AI回复气泡直接顶到头了」）：100% 长文泡贴死面板右缘，收 92% 留右距（主流 88% 同思路，窗格窄留少一档） */
+/* 窗格 AI 回复自适应气泡——主流 .h-grp 靠 align-items:
    flex-start 把 AI 泡收缩到内容宽，窗格时间线 .h-tl 无此设定（flex 默认
    stretch 拉满整行），气泡被拉成通栏矩形=观感「无边框裸文本」。fit-content
    按内容取宽（max-width:100% 封顶，长文折行不溢出），边框/底色/圆角走
    .h-msg.asst .h-bubble 全局气泡语言（主题变量，零写死色）；回放长文折叠
    壳（hg-sub-fold-wrap）同口径收缩 */
-.hg-sub-msgs .h-msg.asst { width: fit-content; }   /* v2.25：长路径断行，别溢出卡片 */
-/* v2.21：/resume 高亮侧栏 */
+.hg-sub-msgs .h-msg.asst { width: fit-content; }   /* 长路径断行，别溢出卡片 */
+/* /resume 高亮侧栏 */
 .hg-side.flash { animation: hgSideFlash 1.4s ease 1; }
 @keyframes hgSideFlash { 0%, 55% { box-shadow: inset 0 0 0 2px var(--accent); } 100% { box-shadow: inset 0 0 0 0 transparent; } }
-/* ---- v2.27「新建文件」下拉（顶栏按钮，笔记/.txt/.md/自定义后缀）---- */
+/* ---- 「新建文件」下拉（顶栏按钮，笔记/.txt/.md/自定义后缀）---- */
 .nf-menu { position: fixed; z-index: 999; width: 260px;
   background: var(--bg-card); border: 1px solid var(--border);
   border-radius: 10px; padding: 6px; box-shadow: 0 10px 32px rgba(0,0,0,.45); }
@@ -2109,18 +2102,17 @@ html {
 .t-item .q-opt { display: inline-block; margin-left: 6px; font-size: 10.5px;
   color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
 
-/* ---- thinking 折叠（源 Reasoning.tsx）----
-   v2.15：整组 `.h-think*` 规则已删除——JS 从 v2.6 起不再创建 `.h-think`
-   元素。v2.18：思考正文改流式追加进 `.h-think-seg-body`（分段条目制，
-   样式见上方 `.h-think-seg*` 那组）。 */
+/* ---- thinking 折叠 ----
+   `.h-think*` 规则已删除：JS 不再创建 `.h-think` 元素，思考正文是
+   `.h-think-seg-body` 的分段条目制（样式见上方 `.h-think-seg*` 那组）。 */
 
 /* ---- 代码块容器（源 CodeBlock：标签行+复制按钮同底色无分割线）---- */
 .h-bubble pre { margin: .4em 0; }
 @keyframes hg-pulse { 0%,100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
 /* 折叠核心：summed 新代卡收成单行（老快照 done 卡无 summed 不命中，走旧规则） */
-/* ==================== v3.4.61：ZCode 形态——ask 面板 dock 到输入框上方 ==================== */
-/* dock 容器（.hg-input-card 内、absolute 浮层）：v3.4.61R 用户实锤「面板占高
-   挡住消息」——改悬浮定位锚定输入卡，bottom:100% 浮在其正上方，不占布局
+/* ==================== ask 面板 dock 到输入框上方 ==================== */
+/* dock 容器（.hg-input-card 内、absolute 浮层）：别占布局高（用户实锤
+   「面板占高挡住消息」）——悬浮定位锚定输入卡，bottom:100% 浮在其正上方，不占布局
    高度、消息流视口不动（left/right+margin auto 居中，不用 translateX——
    出场/收缩动画的 translateY 才不互相覆盖）。显隐走 .on 类（:empty 会被
    innerHTML 恢复混入的空白文本节点击穿） */
@@ -2129,7 +2121,7 @@ html {
 @keyframes hgAskIn { from { opacity: 0; transform: translateY(6px); } }
 
 
-/* ---- 统一登录胶囊 + Proxy 状态（v2.27）：侧栏底部，提示词按钮下面 ---- */
+/* ---- 统一登录胶囊 + Proxy 状态：侧栏底部，提示词按钮下面 ---- */
 /* 三者均为 hg-prompt-btn 同款胶囊（内容居中）；登录胶囊点击冒泡弹窗 */
 .hg-proxy-side { display: inline-flex; align-items: center; gap: 6px;
   justify-content: center; text-align: center; }
@@ -2147,15 +2139,15 @@ html {
   100% { outline: 2px solid transparent; outline-offset: -2px; }
 }
 
-/* v2.36 脉冲精修：补全首尾帧并放缓到 1.6s + ease（旧 1.2s 无首帧略突兀） */
+/* 脉冲补全首尾帧并放缓到 1.6s + ease（无首帧/过快略突兀） */
 @keyframes hgDynPulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
-/* v3.2.4：思考段时间线化——与 .h-tl .h-tool 同款透明处理 + 紫左边框（思考
+/* 思考段时间线化——与 .h-tl .h-tool 同款透明处理 + 紫左边框（思考
    与工具按发生顺序交替；汇总胶囊退役为隐藏容器） */
-/* v3.4.7（用户定调「思考不能带弧线」）：收起态=直条（直角无弧线端点），
+/* 思考收起态=直条（用户定调「思考不能带弧线」，直角无弧线端点），
    点开展开后才有圆角框（底色+边框出现） */
 .h-tl .h-think-seg { background: transparent; border-color: transparent;
-  border-left: 2px solid var(--h-violet, #8957e5); border-radius: 0; }  /* v3.1h:显式闭合 */
-/* v3.2.5（用户实测「字体被挡住了」）：oneclick 终端卡命令单行省略——直挂
+  border-left: 2px solid var(--h-violet, #8957e5); border-radius: 0; }  /* 显式闭合 */
+/* oneclick 终端卡命令单行省略（用户实测「字体被挡住了」）——直挂
    arg（live 卡形态；hist 卡的 arg 在 .h-tool-head 内已走省略规则）不再
    pre-wrap 拉满行宽顶着状态徽章/复制钮；窄面板按 flex 收缩降阶（arg 出
    省略号，shrink:0 元素优先保住，极端时 flex-wrap 换行独占）；收起看摘
@@ -2163,22 +2155,21 @@ html {
 .h-tool.oneclick > .h-tool-arg { display: inline-block; vertical-align: bottom;
   max-width: 100%; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-/* v3.2.5：思考体左距加大 + 列表缩进（时间线内卡片内容贴左缘/序号压线） */
-/* 422（用户实锤 419 引入裁切）：时间线内 padding 覆写特异性高于基础态的
-   padding:0——收起态 padding 撑出高度+过渡期裁切。统一过渡语言：收起 padding 0
+/* 思考体左距加大 + 列表缩进（时间线内卡片内容贴左缘/序号压线） */
+/* 时间线内 padding 过渡要有统一语言（用户实锤：padding 覆写特异性高于
+   基础态的 padding:0，收起态 padding 撑出高度+过渡期裁切）——收起 padding 0
    /展开恢复原值，与基础态同参 */
-.h-tl .h-think-seg-body { padding: 0 12px 0 16px; }   /* v3.4.45:容器 30px 一层让位 ▸ 即可——head 再叠 30px=双倍缩进（playwright 实锤 name@107 vs 思考@77） */
+.h-tl .h-think-seg-body { padding: 0 12px 0 16px; }   /* 容器 30px 一层让位 ▸ 即可——head 再叠 30px=双倍缩进 */
 /* 分屏折叠行同款 30px（hg-flow 选择器罩不到 sub-body） */
-.hg-sub-body .h-tl > .h-tool.col, .hg-sub-body .h-tl > .h-tool.oneclick { padding-left: 10px; }   /* a270：查阅组子树同限 42vh 内滚 */
+.hg-sub-body .h-tl > .h-tool.col, .hg-sub-body .h-tl > .h-tool.oneclick { padding-left: 10px; }   /* 查阅组子树同限 42vh 内滚 */
 
-/* ---- a262（用户实锤：收起行左色条 34/25/28 三长不齐，连宽也不齐 2/2/3px）
-  三类收起行统一为定长 30px × 2px、垂直居中的左色条（::before 定位条，
-  原 border-left 收起态退位透明但保留占位几何——▸ 盒 12px/图标列 32px
+/* ---- 收起行左色条三类统一（用户实锤：三长不齐 34/25/28，连宽也不齐
+  2/2/3px）：定长 30px × 2px、垂直居中的左色条（::before 定位条，
+  border-left 收起态退位透明但保留占位几何——▸ 盒 12px/图标列 32px
   基准全不动）。展开态仍走整高边框：展开卡内容多行，定长条会断节。
-  a263R（用户实锤「极光玻璃下条直接看不见」）：.h-tool 基类自带
-  overflow:hidden（:2710 旧抽屉防溢出）——left:-2px 的外挂条被裁成
-  隐形（任何皮肤都裁，极光玻璃最先发现）。条挪进盒内 left:0（落在
-  2px 透明边框槽内侧，三类同列对齐） ---- */
+  条必须在盒内 left:0（用户实锤「极光玻璃下条直接看不见」）：.h-tool
+  基类自带 overflow:hidden，left:-2px 的外挂条会被裁成隐形；落在
+  2px 透明边框槽内侧，三类同列对齐 ---- */
 /* ① bash/Edit 等工具收起行（含分屏）；err 非 col 行同退位防双线 */
 .hg-flow .h-tl .h-tool.col:not(.open),
 .hg-sub-body .h-tl .h-tool.col:not(.open),
@@ -2284,7 +2275,7 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
   border-bottom: 1px solid var(--border); cursor: pointer; }
 .sk-pack-tip, .sk-pack-ow { color: var(--muted); font-size: 11.5px; margin: 6px 0; display: block; }
 
-/* v3.5.304 排版打磨（用户反馈2/图165/图164） */
+/* 排版打磨（用户反馈） */
 .sk-back { width: 28px; height: 28px; padding: 0; border-radius: 50%;
   background: transparent; border: 1px solid var(--border); font-size: 13px;
   line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
@@ -2302,10 +2293,9 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
 .sk-trend-bars i:last-child { opacity: 1; }
 .sk-trend-num { color: var(--muted); font-size: 11px; }
 
-  /* ===== a209批3：侧栏搜索 sheet ===== */
+  /* ===== 侧栏搜索 sheet ===== */
   .sidebar-sheet-pane[data-sheet="search"] { display: none; flex-direction: column; }
   .sidebar-sheet-pane[data-sheet="search"].active { display: flex; }
-  /* ===== a209批3：侧栏搜索 sheet ===== */
   .ts-bar { display: flex; gap: 4px; padding: 8px 8px 4px; }
   .ts-q { flex: 1; min-width: 0; font: 11px var(--font-mono); background: var(--bg-input);
     color: var(--fg); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; outline: none; }
@@ -2347,10 +2337,10 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
   .ts-stat.run { color: var(--accent); cursor: pointer; }
   .ts-stat.run::after { content: '（点击取消）'; }
 
-  /* ===== a225：文件树根行路径小字（多根同名 trunk 一眼可辨） =====
-     a253（用户定调）：wrap 改 grid——名字行/路径行占左列两行，✕ 独占右列
-     跨两行 align-self:center（名字+路径是一个整体，✕ 应整体垂直居中；
-     此前 ✕ 在名字行内只跟首行居中，视觉上偏在整体顶部）。行高恒 22+14=36
+  /* ===== 文件树根行路径小字（多根同名 trunk 一眼可辨） =====
+     wrap 用 grid（用户定调）：名字行/路径行占左列两行，✕ 独占右列
+     跨两行 align-self:center（名字+路径是一个整体，✕ 应整体垂直居中，
+     只跟首行居中会视觉上偏在整体顶部）。行高恒 22+14=36
      （_tvTops 按 36 锚定，勿改） */
   .tree-root-wrap { position: absolute; left: 0; display: grid;
     grid-template-columns: minmax(0, max-content) auto;
@@ -2358,7 +2348,7 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
   .tree-root-wrap > .tree-row { grid-column: 1; grid-row: 1; }
   .tree-root-wrap > .tree-root-path { grid-column: 1; grid-row: 2; }
   /* 跨全宽两行（非独占右列）：sticky 的约束矩形=自身网格区域，独占窄右列
-     时区域随长名字滚出可视区 → ✕ 跟着滚走（a236"长名够不到"回归）。跨
+     时区域随长名字滚出可视区 → ✕ 跟着滚走（"长名够不到"）。跨
      全宽后区域恒覆盖可视区，sticky 右钉有效；justify-self:end 落右缘 */
   .tree-root-wrap > .root-x { grid-column: 1 / 3; grid-row: 1 / 3;
     align-self: center; justify-self: end; }
@@ -2367,14 +2357,14 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     direction: rtl; text-align: left; user-select: none; }
 
-/* a275 批1c（ZCode #33）：页面不可见时全局禁动画——hidden 期 Chromium
+/* 页面不可见时全局禁动画——hidden 期 Chromium
    不出帧，CSSTransition 无法结算，被折叠/收起的元素被 DocumentTimeline
-   强引用拖住整棵子树无法 GC（ZCode 实测 23.5 万节点泄漏） */
+   强引用拖住整棵子树无法 GC（实测 23.5 万节点泄漏） */
 [data-document-hidden] * { transition: none !important; animation: none !important; }
 
-/* ===== a468：无GPU加速模式（虚机/远程桌面主战场，用户令「低配机器也要有
-   动画但不卡」）——动画降帧而非禁用，与 a451 的 data-perf（全禁大锤）
-   分层共存。本块声明在 data-perf 之前：两档同开时后写的 perf 覆盖取胜。
+/* ===== 无GPU加速模式（虚机/远程桌面主战场，用户令「低配机器也要有
+   动画但不卡」）——动画降帧而非禁用，与 data-perf（只禁毛玻璃）
+    分层共存：两档同开时两个块都生效。
 
    帧经济学：虚机每帧成本 = CPU 软件光栅（重绘面积）+ RDP 逐帧增量编码。
    三刀全砍在帧数上、不砍状态变化：
@@ -2387,7 +2377,7 @@ span.nn-hl-t { background: color-mix(in srgb, #3fb950 15%, transparent);
      动画（spinner 0.8s=20fps、脉动 1.6s=10fps）从 60fps 持续账单降 67%，
      观感仍是转圈/呼吸；一次性入场动画（≤400ms）16 帧≈40fps 肉眼平滑，
      ≥0.9s 的闪动类降到 ~11fps（本模式的降帧意图所在）。animationend 照常
-     触发（hist.js 思考行 .exit 克隆靠它自拆——a451 用 1ms 而非 none 的
+     触发（hist.js 思考行 .exit 克隆靠它自拆——别用 animation:none 的
      同一约束，steps 同样满足）。
    ③ backdrop-filter 关闭——软件光栅最贵的绘制（逐像素卷积），状态胶囊/
      docx 大纲/断连遮罩底层不透明度 ≥82%，无 blur 视觉损失可忽略。 */
@@ -2399,34 +2389,24 @@ html[data-nogpu] *, html[data-nogpu] *::before, html[data-nogpu] *::after {
 }
 /* 长列表：视口外行跳过绘制（content-visibility 不碰 DOM/布局/滚动定位——
    innerHTML 重建、querySelectorAll、checkbox 状态全不受影响；只跳 paint，
-   重绘面积恒等于视口）。只挂**纯展示行**（对抗审计 A 轮实锤：首版把会话
-   行写成了一个根本不存在的类）：
+   重绘面积恒等于视口）。只挂**纯展示行**（别挂会话行——那类不存在）：
    .hg-vcs-frow（版本改动列表，vcs-panel.js:1008）无任何 offsetHeight/
    getBoundingClientRect 测量与拖拽；log-viewer 自带虚拟化、终端是 canvas、
    Monaco 在 iframe，均不需要。contain-intrinsic-size 的 auto 让 Chromium
    记住各行首渲尺寸，估高仅影响首滚的滚动条微漂（frow 实高 ~32px）。
-   （原来这里还挂着 Claude 面板的会话卡 .claude-sess，2026-12-01 面板退役后去掉。） */
+   */
 html[data-nogpu] .hg-vcs-frow {
   content-visibility: auto;
   contain-intrinsic-size: auto 32px;
 }
 
-/* ===== a451：性能模式全局化（用户实锤：虚机里鼠标划过带动画的区域帧率
-   爆降卡成 PPT）——data-perf 原先只在极光皮肤下有规则（a278），默认科技
-   风下开了等于没开。虚机=软件渲染（每帧重绘全靠 CPU）+ 远程桌面协议逐帧
-   编码传增量，三处逐帧大户一起掐：
-   ① transition 全关——hover 态瞬时切换，单帧重绘代替 200-300ms 补间风暴
-     （鼠标快速划过列表时每个元素都触发一轮，全库无 transitionend 监听，实锤安全）；
-   ② animation 保名压时长到 1ms 且只放一遍——不能照抄 a275 的 animation:none：
-     hist.js 思考行翻转的 .exit 克隆靠 animationend 自拆，none 会留永久幽灵行；
-     1ms 一次让清理合同照常履行、入场动画瞬切、infinite 循环（思考脉动/进度
-     条纹/spinner）定格末帧不再逐帧重绘（delay 保留不影响——延迟期零开销）；
-   ③ backdrop-filter 全关——状态胶囊/docx 大纲/断连遮罩三处底层不透明度
-     ≥82%，无 blur 视觉损失可忽略。
-   a570（用户定调「退化成只禁毛玻璃」）：性能模式住在外观页，本位就是管
-     外观开销——a451 的全禁动画/过渡系无端升级（误伤 AI 执行动画等状态
-     反馈，a569 曾打豁免补丁），本版整体收回：只留 ③ 毛玻璃。动画/过渡
-     的性能诉求归 data-nogpu（无GPU档，降帧不禁用）。 */
+/* ===== 性能模式（用户实锤：虚机里鼠标划过带动画的区域帧率
+   爆降卡成 PPT）——data-perf 对全部皮肤生效（只在个别皮肤下有规则的话，
+   默认科技风下开了等于没开）。只掐毛玻璃：backdrop-filter 全关——
+   状态胶囊/docx 大纲/断连遮罩三处底层不透明度 ≥82%，无 blur 视觉损失
+   可忽略。别把动画/过渡也禁了：全禁会误伤 AI 执行动画等状态反馈
+   （用户定调「退化成只禁毛玻璃」——性能模式住在外观页，本位就是管
+   外观开销）。动画/过渡的性能诉求归 data-nogpu（无GPU档，降帧不禁用） */
 html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -2434,10 +2414,10 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 /* paper = 不挂类，走 :root/主题的默认 --note-*（恒亮护眼纸色） */
 /* auto = JS 判断当前 data-theme 亮暗后挂 dark 或 light */
 
-/* ===== a280 Office 查看器（docx/pdf/xlsx/pptx 统一容器） ===== */
+/* ===== Office 查看器（docx/pdf/xlsx/pptx 统一容器） ===== */
 .office-viewer { flex: 1; display: flex; flex-direction: column; min-height: 0;
   background: var(--bg-panel); }
-/* a295：Excel 编辑网格——滚动条显式恢复（全站 * { scrollbar-width:none } 把
+/* Excel 编辑网格——滚动条显式恢复（全站 * { scrollbar-width:none } 会把
    它也藏了——用户实锤"看不到左右滚动条"）；行高/列宽手动拖拽手柄 */
 .xlsx-table-wrap { position: absolute; top: 74px; left: 0; right: 0; bottom: 0;
   overflow: auto; background: var(--bg); }
@@ -2448,26 +2428,24 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .x-row-grip { position: absolute; left: 0; right: 0; bottom: 0; height: 5px;
   cursor: row-resize; z-index: 3; }
 .x-row-grip:hover, .x-row-grip.on { background: color-mix(in srgb, var(--accent) 55%, transparent); }
-/* a313（用户令：删自绘条）——恢复 webkit 原生条但强制 14px 宽（能压多宽压
-   多宽；Fluent 覆盖层若仍画细条，至少原生条本身宽大可抓） */
-/* a316（用户最终拍板：自绘条彻底删除，接受原生条）——office 三容器回归
-   浏览器默认滚动条：scrollbar-width auto，无任何自定义/自绘/覆盖。
+/* office 滚动条（用户最终拍板「自绘条彻底删除，接受原生条」）：三容器
+   回归浏览器默认滚动条——scrollbar-width auto，无任何自定义/自绘/覆盖。
    Fluent 覆盖层就是 WebView2 的默认形态，接受它 */
 .office-body, .ov-pdf-main, .xlsx-table-wrap { scrollbar-width: auto; }
 
-/* ===== a284: Tab 栏溢出优化 ===== */
+/* ===== Tab 栏溢出优化 ===== */
 /* tab-bar-actions 钉右缘：tab 溢出时按钮不消失 */
 .tab-bar-actions { position: sticky; right: 0; z-index: 5;
   background: var(--bg-panel); box-shadow: -4px 0 8px -4px var(--bg-panel); }
 /* 溢出下拉按钮 */
-/* 第3轮盲测：背景改不透明（bg-panel 同色）+ 左缘阴影——平铺模式 sticky 滚动时
-   覆盖最右被裁 tab 变为 Chrome 式"有意遮挡"（可点区=可见区），而非透明叠字 */
+/* 背景不透明（bg-panel 同色）+ 左缘阴影——平铺模式 sticky 滚动时覆盖最右
+   被裁 tab 是 Chrome 式"有意遮挡"（可点区=可见区），透明叠字会误导 */
 .tab-overflow-btn { position: sticky; right: 0; z-index: 5;
   background: var(--bg-panel); border: 1px solid var(--border); border-radius: 5px;
   color: var(--muted); font-size: 13px; cursor: pointer; padding: 3px 8px;
   margin-left: 2px; flex-shrink: 0; white-space: nowrap;
   box-shadow: -8px 0 10px -6px rgba(0,0,0,.45); }
-/* 第3轮盲测（抽屉模式 400px）：⋮/actions 的 sticky right + z-index 浮在抽屉
+/* 抽屉模式下 ⋮/actions 的 sticky right + z-index 会浮在抽屉
    胶囊上方——最右胶囊被 ⋮ 整个盖住不可点。抽屉模式 tab 行不滚动（全部收进
    胶囊，无溢出滚动语义），sticky 无意义——改 static 消除覆盖，空间不足时由
    .tabs overflow:hidden 裁剪 + ⋮ 列表兜底访问 */
@@ -2491,13 +2469,13 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .tab-overflow-item.active { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
 .tab-overflow-item .ov-close { margin-left: auto; opacity: 0.5; padding: 2px 4px; border-radius: 3px; }
 .tab-overflow-item .ov-close:hover { opacity: 1; color: var(--neon-red); }
-/* a286: 列表行内固定钮（抽屉模式下唯一入口）+ 已固定行标记 */
+/* 列表行内固定钮（抽屉模式下唯一入口）+ 已固定行标记 */
 .tab-overflow-item .ov-pin { display: inline-flex; align-items: center; padding: 2px 4px;
   border-radius: 3px; opacity: 0.4; color: var(--muted); flex-shrink: 0; }
 .tab-overflow-item .ov-pin:hover { opacity: 1; color: var(--accent); }
 .tab-overflow-item.pinned .ov-pin { opacity: 1; color: var(--accent); }
 
-/* a285: 溢出下拉分组头 */
+/* 溢出下拉分组头 */
 .tab-overflow-group { font-size: 9px; font-weight: 600; color: var(--muted);
   padding: 6px 10px 3px; letter-spacing: 1px; text-transform: uppercase;
   border-bottom: 1px solid var(--border); margin-bottom: 2px; }
@@ -2522,13 +2500,13 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .tab-drawer-active { color: var(--fg); font-size: 10px; opacity: .75;
   max-width: 130px; overflow: hidden; text-overflow: ellipsis;
   flex: 0 1 auto; min-width: 0; }
-/* 第4轮盲测问题4：min-width:auto（=min-content）阻止 flex item 收缩到内容宽以下，
+/* min-width:auto（=min-content）阻止 flex item 收缩到内容宽以下，
    text-overflow:ellipsis 因此失效——活跃名被胶囊 overflow:hidden 硬切（无…）。
    min-width:0 解锁收缩，省略号生效 */
 .tab-drawer.active .tab-drawer-active { opacity: 1; color: var(--accent); }
-/* Pin 固定 tab：右上角小圆点标记 + 常驻最左。盲测实锤（极窄视口）：不能
-   flex-shrink:0——固定 tab 全宽 220px 不缩会盖住被压扁的抽屉栏（400px 下
-   抽屉被挤为 0 宽）。改为与普通 tab 一样参与收缩（min-width:28px），
+/* Pin 固定 tab：右上角小圆点标记 + 常驻最左。不能 flex-shrink:0（极窄
+   视口下固定 tab 全宽 220px 不缩会盖住被压扁的抽屉栏，400px 下抽屉被挤为
+   0 宽）。与普通 tab 一样参与收缩（min-width:28px），
    固定语义 = 排最前 + 常驻可见 + 圆点标记，不是"永不缩窄" */
 .tab.pinned { flex-shrink: 1; min-width: 28px; max-width: 220px; position: relative; }
 .tab.pinned::before { content: ""; position: absolute; top: 3px; right: 3px;
@@ -2536,7 +2514,7 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
   background: var(--accent); box-shadow: 0 0 5px var(--accent); }
 /* 抽屉模式下 tabs 行内只剩固定 tab + 抽屉 + ⋮，间距稍开更清晰 */
 .tabs.drawer-mode { gap: 4px; }
-/* a296：用户实锤——claude 拖进抽屉栏内部后 active 高亮看不出来（视觉评审确认：
+/* 用户实锤——tab 拖进抽屉栏内部后 active 高亮看不出来（视觉评审确认：
    底边线在 bar 内布局中被弱化 + 文字对比不足）。栏内 tab 的 active 用和胶囊同款
    的边框+背景+发光增强，任何位置一眼可辨 */
 .tab-drawer-bar .tab.active {
@@ -2555,19 +2533,18 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
   flex-shrink: 0; width: 14px; height: 14px; margin-left: 1px;
   border-radius: 3px; font-size: 10px; line-height: 1;
   opacity: .35; transition: opacity .15s, color .15s, background .15s;
-  /* a452（审计 P1）：胶囊本体有 -webkit-user-drag: element（style.css:1279），
+  /* 胶囊本体有 -webkit-user-drag: element，
      CSS 的 user-drag 优先于 HTML draggable 属性——JS 里 mousedown 设
      btn.draggable=false 根本压不住。✕ 上显式关掉，否则按住 ✕ 手抖 2px 就
      变成拖胶囊，鼠标一松不派发 click，关闭整组点了没反应还把胶囊拖走。 */
   -webkit-user-drag: none;
-  /* a452（审计 P2）：14px 热区太小，偏 3~5px 就落到胶囊本体（弹出组列表），
+  /* 14px 热区太小，偏 3~5px 就落到胶囊本体（弹出组列表），
      用 ::after 把命中范围外扩到 22px，视觉尺寸不变。 */
   position: relative;
 }
 .tab-drawer-x::after {
-  /* a452（第二轮审计 P2）：只向右/下扩热区。原来 inset:-4px 四周扩，左侧
-     4px 压在胶囊的活跃名末尾（✕ 与它只隔 1px margin），点那里会命中 ✕ →
-     误触「关闭整组」确认框这个危险动作。 */
+  /* 只向右/下扩热区：四周扩的左 4px 会压在胶囊的活跃名末尾（✕ 与它只隔
+     1px margin），点那里会命中 ✕ → 误触「关闭整组」确认框这个危险动作。 */
   content: ''; position: absolute; inset: -4px -4px -4px 0; border-radius: 5px;
 }
 .tab-drawer:hover .tab-drawer-x { opacity: .7; }
@@ -2580,18 +2557,18 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
   45% { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 }
 
-/* a430 最近打开置顶区：固定项（类型前缀行，不分组）*/
+/* 最近打开置顶区：固定项（类型前缀行，不分组）*/
 .recent-group-head.t-pin { color: var(--accent, #4cc2ff); }
 .recent-item.pinned .pin-type { color: var(--muted); margin-right: 2px; }
 .recent-item.pinned { border-left: 2px solid var(--accent, #4cc2ff); }
 
-/* ===== a473：网页 tab（路线 A）——工具栏地址栏 / 收藏星标 / 网页面板 ===== */
+/* ===== 网页 tab——工具栏地址栏 / 收藏星标 / 网页面板 ===== */
 .topbar .top-url-bar {
-  /* R-灵动岛
-     a568：特异性升至 .topbar .top-url-bar（原 0-1-0 被 .topbar input 通用规则（用户需求）：收起=小胶囊（居中暗态占位），聚焦=弹性展宽成
+  /* 灵动岛地址栏（用户需求）：收起=小胶囊（居中暗态占位），聚焦=弹性展宽成
      输入态，回车后 JS 清空+失焦缩回——纯 UI 动效，打开网址逻辑不变。
-     a481 铁律沿用：grid item 展宽只能走 width（flex-basis 死代码）；
-     弹性曲线用 iOS 手感 cubic-bezier(.32,.72,0,1)（无过冲的缓出） */
+     特异性要压过 .topbar input 通用规则；grid item 展宽只能走 width
+     （flex-basis 死代码）；弹性曲线用 iOS 手感 cubic-bezier(.32,.72,0,1)
+     （无过冲的缓出） */
   position: absolute; left: 50%; top: 50%;
   transform: translate(-50%, -50%);   /* 恒居中锚：width 动画每帧对称 */
   width: clamp(120px, 14vw, 150px); padding: 5px 14px;
@@ -2613,9 +2590,9 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
 #tabFavBtn { color: var(--muted); }
 #tabFavBtn:hover { color: var(--accent); }
-/* a522：加载指示——导航期间刷新按钮转圈（浏览器同款语义）+ URL 栏
+/* 加载指示——导航期间刷新按钮转圈（浏览器同款语义）+ URL 栏
    边框呼吸 + tab 标签高亮（用户实锤：10s 切换无反馈像「点了没反应」）。
-   a523：animation 加 !important——全局
+   animation 要 !important——全局
    [data-document-hidden] * { animation: none !important }（省电策略）
    在属性残留时会把指示动画一并禁掉（实测：变色生效动画不动） */
 .web-loading [data-web="reload"] { animation: web-spin .8s linear infinite !important;
@@ -2663,7 +2640,7 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .bl-btn { font-size: 11.5px; color: var(--muted); background: transparent;
   border: 1px solid var(--border); border-radius: 5px; padding: 2px 9px; cursor: pointer; }
 .bl-btn:hover { color: var(--fg); border-color: var(--accent); }
-/* a624：纯图标按钮（强制刷新 / 开发者工具）——方形、无文字，图标随色 */
+/* 纯图标按钮（强制刷新 / 开发者工具）——方形、无文字，图标随色 */
 .bl-ico { display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 22px; padding: 0; }
 .bl-ico svg { display: block; }
@@ -2679,16 +2656,16 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .bl-foot { padding: 5px 10px; border-top: 1px solid var(--border);
   font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
 
-/* ---- 下载中心（2026-11-24 用户令，web/js/downloads.js）----
+/* ---- 下载中心（用户令，web/js/downloads.js）----
    顶栏「下载」钮上的进行中角标 + 与「日志流」同一类的浮层面板 */
-/* 2026-11-25 用户令：下载入口移到网页标签页工具栏（[data-web="dl"]），
-   顶栏的 #btnDownloads 已删除。角标样式对两个入口通用。 */
+/* 用户令：下载入口在网页标签页工具栏（[data-web="dl"]），
+   顶栏不再放下载钮。角标样式对两个入口通用。 */
 [data-web="dl"] { position: relative; }
 [data-web="dl"].on { color: var(--fg); background: var(--border); }
 .dl-badge { position: absolute; top: 0; right: -1px; min-width: 13px; height: 13px; padding: 0 3px;
   border-radius: 7px; background: var(--accent); color: #fff; font-size: 9.5px; line-height: 13px;
   text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
-/* 2026-11-25 用户实锤（截图批注「应该放在这里」）：位置由 JS 按下载按钮算
+/* 位置由 JS 按下载按钮算（用户实锤截图批注「应该放在这里」）
    （左缘对齐 + 正下方），CSS 只留兜底——top/right 的写死值会被 JS 的 inline
    style 覆盖，这里给的是「JS 没跑起来时」的合理默认。 */
 .dl-panel { position: fixed; top: 46px; right: 120px; z-index: 9500;
@@ -2725,7 +2702,7 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .dl-foot { padding: 5px 10px; border-top: 1px solid var(--border);
   font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
 
-/* ===== Electron 壳形态（P2，body.hg-shell）=====
+/* ===== Electron 壳形态（body.hg-shell）=====
  * 无边框窗的顶栏拖拽区：整条 topbar 交给 -webkit-app-region: drag（原生
  * 拖拽 + 双击最大化，Windows NCL 语义），交互元素逐类豁免 no-drag。
  * 仅在壳形态 body 类下生效——pywebview 形态（无此类）零影响，其 JS 拖拽

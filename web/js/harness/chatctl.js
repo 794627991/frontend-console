@@ -1,4 +1,5 @@
-// harness chatctl.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+// harness chatctl.js：会话列表渲染、发送管线（send/dispatch）、模型切换、
+// 斜杠命令与停止/排队链路。
 import { ICO } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
@@ -22,12 +23,12 @@ import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
 import { directOutcome, mayDirect } from './teamdirect.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
-    // Agent Teams（2026-12-07）：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
+    // Agent Teams：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
     const items = _HG.sessions.filter(s => !s.team_root && (!kw || (s.title || '').toLowerCase().includes(kw)
       || (s.cwd || '').toLowerCase().includes(kw)));
-    // v2.3.9 项目分组视图（用户需求：一个项目多个会话归一组查找）：
+    // 项目分组视图（用户需求：一个项目多个会话归一组查找）：
     // 按 cwd basename 分组、组按组内最近活跃排序、组内会话按活跃排序。
-    // v2.3.13 单会话组同样可折叠（用户实锤「单会话不能收缩」）——组头带
+    // 单会话组同样可折叠（用户实锤「单会话不能收缩」）——组头带
     // chev、点击开合，多会话组额外有计数徽章；开合 localStorage 持久化。
     const groups = new Map();   // proj -> {items: [], latest: 0, cwd: ''}
     for (const s of items) {
@@ -44,7 +45,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       const multi = g.items.length > 1;
       const closed = (() => { try { return localStorage.getItem('hg-grp:' + proj + ':closed') === '1'; } catch(_) { return false; } })();
       const anyBusy = g.items.some(s => s.busy);
-      // a676：组内有无待回答提问——组折叠时也要能看见（用户可能停在 B 会话）
+      // 组内有无待回答提问——组折叠时也要能看见（用户可能停在 B 会话）
       // 当前会话不算——它就摆在眼前，提问卡已渲染，再挂徽章是噪音
       const anyAsk = g.items.some(s => s.ask_pending && s.sid !== _HG.sid);
       const hasActive = g.items.some(s => s.sid === _HG.sid);
@@ -61,7 +62,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
               <span class="hg-grp-time">${_harnessRelTime(g.latest)}</span>
             </div>`;
       if (!closed) {
-        // v2.3.13 子项统一 grp-child 分层（缩进+左侧竖线）——单会话组也要
+        // 子项统一 grp-child 分层（缩进+左侧竖线）——单会话组也要
         // 同款层次（用户实锤「单会话没有像多会话有分层效果」）；时间只在
         // 组头显示（单会话组头时间即该会话活跃时间，不重复出独立时间行）
         h += g.items.map(s => `
@@ -82,7 +83,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       return h;
     }).join('');
     _hgListEl.innerHTML = html || '<div class="hg-list-empty">暂无会话</div>';
-    // a87（用户实锤「完全新开的会话，左上角会话显示不对」）：新会话首条
+    // （用户实锤「完全新开的会话，左上角会话显示不对」）：新会话首条
     // 消息后端派生标题，侧栏列表已显示真名，而头部/连接 tab 还停在占位
     // （ensureSession 先写「新会话」，v4PaintHeader 在 sessions 刷新前拿
     // 不到 meta 落「会话」——此后无人回填）。列表每次渲染就地纠偏：当前
@@ -102,19 +103,19 @@ import { directOutcome, mayDirect } from './teamdirect.js';
         }
       }
     } catch (_) {}
-    // Agent Teams（2026-12-07）：会话列表变了，标题行的成员 tab 条跟着对（成员的忙闲、
+    // Agent Teams：会话列表变了，标题行的成员 tab 条跟着对（成员的忙闲、
     // 有没有成员）。列表每次重画（10 秒轮询 / 搜索 / 删除）之后都对一次
     try { teamPaint(); } catch (_) {}
   }
   function newChat() {
     saveCache(); switchTo(null);
-    // v2.25：新建 = 无工程默认状态——上个会话的项目目录不再继承（用户实测
+    // 新建 = 无工程默认状态——上个会话的项目目录不继承（用户实测
     // 「点新建会话，打开的还是串口控制台Pro，不对」）。发消息时 cwd 为空
     // 即开在默认 ~；chip 回显「选择项目」。切回历史会话仍跟随恢复该会话的
-    // 项目（v2.19）；localStorage 的 hg-last-cwd 不动，留给下次启动恢复。
+    // 项目；localStorage 的 hg-last-cwd 不动，留给下次启动恢复。
     if (_HG.cwd) { _HG.cwd = null; projChipLabel(); }
   }
-  // 模型名和方案名的配对校准（用户实锤 2026-12-08「已经指定了模型却不让用」）：
+  // 模型名和方案名的配对校准（用户实锤「已经指定了模型却不让用」）：
   // 模型 chip 的名字与 _HG.vendor（它属于哪一家）必须成对下发——只带名字不带方案时，
   // 同名模型好几家都有，后端定不了端点就拒收。这里按模型表重新认一次归属：
   //   · 表里没有这个名字（纯 settings.json 手填的时代）：不带方案，后端按老路子走
@@ -143,15 +144,15 @@ import { directOutcome, mayDirect } from './teamdirect.js';
                             permission: _HG.perm || 'auto', think: _HG.thinkLv || ''})});
     const j = await r.json();
     if (!j.ok) {
-      // v2.19：恢复的「上次项目目录」已被删/移动 → 清记录回退 ~ 重试一次，
+      // 恢复的「上次项目目录」已被删/移动 → 清记录回退 ~ 重试一次，
       // 而不是卡在报错里让用户手动重选。
       if (j.err && j.err.includes('目录不存在') && _HG.cwd) {
         showBanner('上次的项目目录已不存在：' + _HG.cwd, 3500, true);
         _HG.cwd = null; _hgSaveCwd(null); projChipLabel();
         return ensureSession();
       }
-      // 全盘模块化阶段 3（M3）：经指令总线发 open_settings（settings.js 登记处理者）
-      // ——原来直接调 openSettingsPanel，对话域因此依赖设置页
+      // 经指令总线发 open_settings（settings.js 登记处理者）——对话域不直接
+      // 依赖设置页
       if (j.err && j.err.includes('未检测到 claude')) {
         dispatchUi({ action: 'open_settings', section: 'resources' });
       }
@@ -165,15 +166,15 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     (_HG.connBySid || (_HG.connBySid = {}))[j.sid] = _HG.vendor;
     _hgTitleEl.textContent = '新会话';
     _hgCwdEl.textContent = (j.cwd || '').split(/[\\/]/).pop() || '~';
-    // a132：把后端回的 cwd 一并传给 v4——此刻 _HG.sessions 还没刷新到本
+    // 把后端回的 cwd 一并传给 v4——此刻 _HG.sessions 还没刷新到本
     // 会话，v4PaintHeader 查不到 meta 会把工程路径画成空白
     V4Main.switch(j.sid, false, j.cwd);
     refreshSessions();
     return j.sid;
   }
   async function dispatch(text, images, files, restoreInput) {
-    // ensureSession 的 fetch 在主 try 之外——网络失败曾是无 catch 的
-    // rejection，而 send() 先清了输入框：文本就此无声丢失
+    // ensureSession 的 fetch 必须自带 catch（在主 try 之外）——否则网络
+    // 失败成无 catch 的 rejection，而 send() 先清了输入框：文本就此无声丢失
     let sid = null;
     try { sid = await ensureSession(); }
     catch (e) {
@@ -184,17 +185,17 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     if (!sid) return false;
     // Agent Teams：所有上行路径在这里汇合，成员会话兜底拦住（send 与重发入口各已拦过一次）
     if (sendRefusedByTeam(sid)) return false;
-    // v3.5.33：引用拼装已上移 send() 入口（排队路径同享）——此处不再重复
+    // 引用拼装在 send() 入口做（排队路径同享），此处不重复
     _hgHistAppend(sid, text);          // 输入历史（记录到真实会话 scope）
     _HG.histNav = null;
     // 纯 ZCode 式（用户拍板「接受延迟感，ZCode 实际无感」）：**不乐观
     // 渲染**——本地不先画气泡，user_echo 从后端事件流回来经 dispatch 渲
-    // 染（唯一真相源=后端事件，ZCode zcodeSessionProjection 同款）。蒸
-    // 发/双画/守卫/兜底（v2.20-v3.5.332 整族）构造性消失。失败回滚分支
+    // 染（唯一真相源=后端事件，ZCode zcodeSessionProjection 同款），乐观
+    // 渲染一族的蒸发/双画/守卫/兜底问题构造性消失。失败回滚分支
     // 保留 el=null 传参（_hgRollbackTurn 幂等）
     const el = null;
     setBusy(true);
-    // v4 归一管线（批F）：命令上行带 cmd 锚——成功 ACK 即 markPending，
+    // v4 归一管线：命令上行带 cmd 锚——成功 ACK 即 markPending，
     // 投影 2s 内未回显本命令则自动重订阅恢复权威投影（绝不重放/伪造）
     const _v4cmd = V4Main.newCmd();
     try {
@@ -203,9 +204,9 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       const j = await r.json();
       if (j.ok && _v4cmd) V4Main.markPending(_v4cmd);
       if (!j.ok) {
-        endThinking(); _hgRollbackTurn(el);    // v3.4.95：气泡+乐观空组一起拆（旧实现残空壳组=「两个工作区」）
-        dispatch.rej = String(j.err || '');    // v2.35.1（F6）：失败原因外显（queuePump 据此判可回队）
-        // v2.35.1（F6）：后端「正在回复」= 后端真忙（前端误判空闲的竞态）——
+        endThinking(); _hgRollbackTurn(el);    // 气泡+乐观空组一起拆（残空壳组=「两个工作区」）
+        dispatch.rej = String(j.err || '');    // 失败原因外显（queuePump 据此判可回队）
+        // 后端「正在回复」= 后端真忙（前端误判空闲的竞态）——
         // 同步置 busy 而非清空闲：清空闲会连锁触发泵链把整队消息逐条打进
         // 拒收丢弃；置 busy 则泵链挂起、排队条目由 queuePump 回队首，真回合
         // 结束再发。直发（非泵）命中则按排队语义入队，消息不丢。其余失败
@@ -223,20 +224,16 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       }
       dispatch.rej = '';
       _HG.dirty = true;
-      // 378 回退 376①（用户实锤「组头都改错了」：POST 前 phResume 建组+
-      // 亮头，与 echo 到达的组管线叠出双组头——顶部旧组计时+中部空壳
-      // 「已工作 0 秒/正在执行」并存，0 秒与执行中自相矛盾）。恢复 362
-      // 定稿形态：POST 成功即本地确认（建组+亮头+秒表+占位），362 已验收
-      // v4.0.0-a38（孤儿 0 秒组第三元凶实锤）：v4 下此调用有害——POST 响应
-      // 先回（本地快）、user_echo 后到（30ms 合帧），phResume 建的组 20ms 后
-      // 被 echo 的 renderUser→grpFinalize 定稿=data-dur 20ms「已工作 0 秒」
-      // 孤儿（devtools 实锤 t0 …707/f-ts …727）。v4 的组头/占位由 echo 后
-      // 内容行链自建（用户实测「工作中 Ns」正常即证据），此处跳过
+      // POST 成功后不调 phResume：POST 响应先回（本地快）、user_echo 后到
+      //（30ms 合帧），先建的组会被 echo 的 renderUser→grpFinalize 定稿=20ms
+      // 「已工作 0 秒」孤儿组（用户实锤「组头都改错了」「孤儿 0 秒组」）。
+      // v4 的组头/占位由 echo 后内容行链自建（用户实测「工作中 Ns」正常即
+      // 证据），此处跳过
       refreshSessions();
       return true;
     } catch(e) {
       dispatch.rej = 'network';
-      endThinking(); _hgRollbackTurn(el); setBusy(false);   // v3.4.95 同上：空组随气泡拆
+      endThinking(); _hgRollbackTurn(el); setBusy(false);   // 同上：空组随气泡拆
       if (restoreInput) _hgInput.value = text;
       showBanner('发送失败：' + e, 3000, true);
       return false;
@@ -288,7 +285,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     _hgScrollBottom();
   }
   async function _hgOverWindow(j, prev, retry) {
-    // 切到小窗口模型、会话已放不下：问一句要不要先压缩再切（用户令 2026-12-06 场景 4）。
+    // 切到小窗口模型、会话已放不下：问一句要不要先压缩再切（用户令）。
     // j      后端 409 的响应体 {used, window, model, conn}
     // retry  true = 这是压缩之后的那次重试——还放不下就不再自动循环，把出路说清
     // 压缩由当前模型完成（/compact 走正常发送），回合结束后由 setBusy(false) 取走
@@ -318,27 +315,27 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     sent = await dispatch('/compact', null, null, false);
     if (!sent) {
       // 没发出去（后端正在回复、发送失败……）：压缩不会发生，也就没有「结束后自动切换」
-      // ——把话说清楚。原来只是把回调清掉，对话框说好的「结束后自动切换」静默落空
-      // （收尾审计 2026-12-06）
+      // ——必须把话说清楚并把回调清掉；只清回调的话，对话框说好的「结束后
+      // 自动切换」静默落空
       _HG.onIdle = null;
       showBanner('压缩没有发出去——「' + name + '」没有切换，仍用 ' + (prev || '默认')
         + '；回复结束后重新切换一次', 6000, true);
     }
   }
   function applyModel(m, conn, retry) {
-    // v2.27.10：乐观更新失败必须回滚芯片——切模型被拒（回复中 409）时
+    // 乐观更新失败必须回滚芯片——切模型被拒（回复中 409）时
     // 芯片已显示新模型而会话实际还是旧模型（用户实锤：以为切到多模态
     // flash，实际一直跑非多模态 glm-5.3，发图全变 CDN 链接还以为坏了）
-    // 多方案并存（用户令 2026-12-06）：conn = 这个模型属于哪个方案。切到别的方案时
+    // 多方案并存（用户令）：conn = 这个模型属于哪个方案。切到别的方案时
     // 新进程的端点、密钥、子代理模型、窗口都跟着换（后端按「方案 · 模型」下发），
     // 历史保留，重试代理不重启。放不下目标窗口时后端回 409 over——先压缩再切
     const prev = _HG.model;
     // 快速连切（先点 A 再点 B）：两次请求的响应可能乱序回来，A 的回调会把芯片 / 模型
     // 改成 A 之前的值或 A，而会话实际在 B 上。每次切换一个序号，回调发现自己不是最后
-    // 一次就什么都不动（界面以后来的那次为准；收尾审计 2026-12-06）
+    // 一次就什么都不动（界面以后来的那次为准）
     const seq = (_HG.modelSeq = (_HG.modelSeq || 0) + 1);
     const chip = _hgQ('[data-hg-model]');
-    const setChip = (mm) => { chip.innerHTML = esc(mm || '默认') + ' ▾'; };   // v3.4.50:纯值形态（补 v3.4.33 漏网——切模型路径的 🧠 回潮）
+    const setChip = (mm) => { chip.innerHTML = esc(mm || '默认') + ' ▾'; };   // 纯值形态（切模型路径不带图标）
     _HG.model = m;
     setChip(m);
     // 发起时的会话 id：回调返回可能已过了数百毫秒~数秒（后端 kill+revive），
@@ -394,7 +391,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
             // 会话列表放在成功之后再刷：先刷会在 set_model 落盘前读到旧
             // meta.model（GET 先于 POST 返回），把陈旧名灌回 _HG.sessions
             try { refreshSessions(); } catch (_) {}
-            // 用户实锤 2026-12-08「压缩结束后没自动切，又手动切了一次」：自动
+            // 用户实锤「压缩结束后没自动切，又手动切了一次」：自动
             // 重试其实成功了（后端 quiet 重启进程），但前端一声不响——用户看不到
             // 「切好了」，以为没切就又点一次（幂等返回）。这里补一句明确回执
             if (retry) showBanner('上下文已压缩，已切换到「' + (j.model || m) + '」', 3600);
@@ -411,7 +408,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     if (!m) return false;
     const cmd = m[1].toLowerCase(), arg = (m[2] || '').trim();
     if (!HG_SLASH.some(x => x[0] === '/' + cmd) && !HG_SLASH_DEAD.some(x => x[0] === '/' + cmd)) return false;
-    // v2.25：CLI 纯交互命令——本地拦下说明去向，不进对话
+    // CLI 纯交互命令——本地拦下说明去向，不进对话
     const dead = HG_SLASH_DEAD.find(x => x[0] === '/' + cmd);
     if (dead && cmd !== 'help') {
       renderSysCard('CLI 交互命令（headless 不可用）', [[dead[0], dead[1]]]);
@@ -421,7 +418,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       renderSysCard('内建命令（本地执行，不进入对话）', HG_SLASH);
       renderSysCard('CLI 交互命令（headless 不可用，已本地拦截）', HG_SLASH_DEAD);
     } else if (cmd === 'mcp') {
-      // v2.25：headless 没有 CLI 的 MCP 面板——后端代跑 claude mcp list，
+      // headless 没有 CLI 的 MCP 面板——后端代跑 claude mcp list，
       // 原文按行渲染（server 名拆到左列，其余含连接状态在右列）
       (async () => {
         let j = null;
@@ -446,10 +443,9 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       showBanner('已新建会话', 2000);
     } else if (cmd === 'model') {
       // 窄屏下模型 chip 被收进「⋯」菜单（display:none），直接 .click() 会把
-      // 弹层锚定到 (0,0)。统一走 _hgOpenModelPop，它自己挑可见锚点
-      // （2026-11-30 评审 P3）。
+      // 弹层锚定到 (0,0)。统一走 _hgOpenModelPop，它自己挑可见锚点。
       if (!arg) { if (_hgOpenModelPop) _hgOpenModelPop(); return true; }
-      await fetchModels();      // v2.25：每次重新拉（配置方案切换后模型映射变了）
+      await fetchModels();      // 每次重新拉（配置方案切换后模型映射变了）
       const kw = arg.toLowerCase();
       // 多方案并存：从分组清单里找——同名模型可能好几家都有，带上它属于哪个方案
       const all = [];
@@ -480,14 +476,13 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       }
       renderSysCard('会话状态', rows);
     } else if (cmd === 'compact') {
-      // v2.28.4：实测 CLI 2.1.267 headless（stream-json stdin）下，用户消息
-      // 里的斜杠命令会被真实执行——发 /compact 触发 compacting 状态事件
-      // →压缩→重新 init（事件流 v2.20 已有分割线渲染）。走正常发送管线，
-      // 压缩过程与耗时照常显示；arg 作为保留要点附给 CLI。
-      // v2.28.10：后端超窗守卫已放行 /compact（拒发锁死出口的实锤修复）。
+      // 实测 headless（stream-json stdin）下，用户消息里的斜杠命令会被真实
+      // 执行——发 /compact 触发 compacting 状态事件 →压缩→重新 init（事件流
+      // 已有分割线渲染）。走正常发送管线，压缩过程与耗时照常显示；arg 作为
+      // 保留要点附给 CLI。后端超窗守卫已放行 /compact。
       await dispatch('/compact' + (arg ? ' ' + arg : ''), null, null, false);
     } else if (cmd === 'rescue') {
-      // a463：超窗救援——API 400 爆窗（/compact 压不动的爆死态）时丢中部
+      // 超窗救援——API 400 爆窗（/compact 压不动的爆死态）时丢中部
       // 最大回合回安全余量：首回合任务定义与最近内容保留，末回合被裁时
       // 后端自动重发该回合指令续跑。历史全量备份。
       if (!_HG.sid) { showBanner('当前没有活动会话', 2200); return true; }
@@ -499,7 +494,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
         showBanner(j.ok ? j.msg : ('救援失败：' + (j.err || '未知')), 5200, !j.ok);
       } catch(e) { showBanner('救援失败：' + e, 3000, true); }
     } else if (cmd === 'rewind') {
-      // v2.28.11：会话回退——截断转写到最后第 N 个完整回合（备份保全量），
+      // 会话回退——截断转写到最后第 N 个完整回合（备份保全量），
       // 杀进程，下次发消息 --resume 续上回退后的上下文。爆死态（/compact
       // 都压不动）与「上一轮搞砸了」的统一逃生门。
       if (!_HG.sid) { showBanner('当前没有活动会话', 2200); return true; }
@@ -569,8 +564,8 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       .then(r => r.json()).then(j => {
         if (!j.ok || !j.map) return;
         _HG.skillZh = Object.assign({}, _HG.skillZh, j.map);
-        // 菜单若开着：热替换各项描述，不用关了重开（v2.27.1 修：openPop
-        // 此前不带 kind 类，.hg-pop.skill 永远查不到，热替换从未生效）
+        // 菜单若开着：热替换各项描述，不用关了重开（openPop 不带 kind 类
+        // 的话 .hg-pop.skill 永远查不到，热替换从未生效）
         const pop = _hgWrap.querySelector('.hg-pop.skill');
         if (pop) pop.querySelectorAll('[data-skill]').forEach(el => {
           const s = (_HG.skills || []).find(x => x.name === el.dataset.skill);
@@ -723,19 +718,19 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     // Agent Teams（用户拍板「@ 就是给该角色发消息」）：行首 @ 的先看是不是直达——排在
     // 拼引用之前（引用另走 prefix）与忙时排队之前（直达不等负责人）
     if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === 'lead' && await sendDirect(text)) return;
-    // v3.5.33（用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
-    // 上移到发送入口（dispatch 与 busy 排队共用）——旧实现在 dispatch 内，
-    // busy 分支直接把裸 text 入队，服务端泵发出的是无引用裸文本，且引用条
-    // 无人清=永久堆积。此处拼好完整文本再分发，两路同享；泵逐条 dispatch
+    // （用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
+    // 上移到发送入口（dispatch 与 busy 排队共用）——只在 dispatch 内拼的
+    // 话 busy 分支直接把裸 text 入队，服务端泵发出的是无引用裸文本，且引用
+    // 条无人清=永久堆积。此处拼好完整文本再分发，两路同享；泵逐条 dispatch
     // 时只有第一条带引用的既定语义不变（后续排队项是新输入的独立消息）
     if (_HG.quote && text) {
       text = quoteHead(_HG.quote) + text;
       setQuote(null);
     }
-    // v2.21：内建斜杠命令本地执行（附件与命令互斥，命令不需要附件）
+    // 内建斜杠命令本地执行（附件与命令互斥，命令不需要附件）
     if (!_HG.atts.length && text.startsWith('/')) {
       const c0 = text.split(/\s/, 1)[0].toLowerCase();
-      // v2.25：DEAD 表命中也本地执行（拦下 CLI 交互命令，不发后端白耗一轮）
+      // DEAD 表命中也本地执行（拦下 CLI 交互命令，不发后端白耗一轮）
       if (HG_SLASH.some(x => x[0] === c0) || HG_SLASH_DEAD.some(x => x[0] === c0)) {
         _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
         execSlash(text);
@@ -744,7 +739,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     }
     const images = _HG.atts.filter(a => a.isImg).map(a => a.path);
     const files = _HG.atts.filter(a => !a.isImg).map(a => a.path);
-    // v2.20：回复执行中不再拦「正在回复中」——排进队列（ZCode 式），
+    // 回复执行中不拦「正在回复中」——排进队列（ZCode 式），
     // 结束后自动发送；排队条上可 ↑立即 / ✎编辑 / 🗑丢弃
     if (_HG.busy) {
       queuePush({ text, images, files });
@@ -761,15 +756,15 @@ import { directOutcome, mayDirect } from './teamdirect.js';
   async function stopGen() {
     if (!_HG.sid) return;
     const sid = _HG.sid;
-    // a668（用户常用「停止后立刻续发」）：记录**停止请求时刻**——本地收尾
+    // （用户常用「停止后立刻续发」）：记录**停止请求时刻**——本地收尾
     // 冒 2.3s 超时，期间新回合可能已开始；所有「是否属于停止回合」的判定
     // 都必须用这个时刻与回合 startedAt 比较，而不是本地收尾执行时刻。
     _HG._stopReqAt = Date.now();
-    // v3.4.79（用户实锤「工作中 6s 头挂着点开空的」）本地收尾：与后端
+    // （用户实锤「工作中 6s 头挂着点开空的」）本地收尾：与后端
     // interrupted 帧同构（exit 行入组+定稿中断态+子代理收尾+窗格收起），
-    // 防组头永挂「工作中 Ns」。时间戳供 10-sse 侧迟到帧去重（_stopLocalAt）
+    // 防组头永挂「工作中 Ns」。时间戳供 v4bridge 侧迟到帧去重（_stopLocalAt）
     function _stopLocalFinish(why) {
-      // a668：停止请求后用户可能已续发（新回合活组已建立）——此时本地
+      // 停止请求后用户可能已续发（新回合活组已建立）——此时本地
       // 收尾绝不能定格/记账新回合，也不得把 stopLocalAt 设到未来（会误标
       // 下一回合）。stale 判定：当前组开始时刻晚于停止请求 500ms。
       try {
@@ -780,19 +775,19 @@ import { directOutcome, mayDirect } from './teamdirect.js';
       try { renderExit('已中断回复'); } catch (_) {}
       try { grpFinalize(true, { interrupted: true, hist: _hgTailAdopt(), turnEnd: true }); } catch (_) {}
       _HG._stopLocalAt = _HG._stopReqAt || Date.now();
-      _HG._stopLocalSid = _HG.sid;   // v3.4.79R（复核 R2）：闸按会话归属，跨会话不误吞
+      _HG._stopLocalSid = _HG.sid;   // 闸按会话归属，跨会话不误吞
       setBusy(false);
       try { showBanner('中断' + why + '，已本地收尾', 3000); } catch (_) {}
       try { _hgAskDismiss(_hgAskDockEl && _hgAskDockEl.querySelector('.h-ask:not(.done)'),
-                          '已随会话中断失效'); } catch (_) {}   // 复核 R3：对齐 10-sse interrupted 分支（ask 面板不空挂）
+                          '已随会话中断失效'); } catch (_) {}   // 对齐 interrupted 分支（ask 面板不空挂）
       try { _hgAgentsSweep(true); } catch (_) {}
       try { _hgTurnEnd('interrupt', 0); } catch (_) {}
       try { _subEnd(); } catch (_) {}
     }
-    // a665（用户底线：中断必须立刻生效）：本地收尾先行，0ms 定格 UI 并
-    // 释放输入；后端 interrupt 只做后台通知，绝不 await 网络。旧实现先
-    // fetch 再等 2.3s 事件兜底——主服务繁忙/连接卡死时按钮长时间无反应，
-    // busy 不释放，用户「既不能发也不能停」。迟到 interrupted 帧由
+    // （用户底线：中断必须立刻生效）本地收尾先行，0ms 定格 UI 并
+    // 释放输入；后端 interrupt 只做后台通知，绝不 await 网络——先 fetch 再
+    // 等事件兜底的话，主服务繁忙/连接卡死时按钮长时间无反应，busy 不释放，
+    // 用户「既不能发也不能停」。迟到 interrupted 帧由
     // _HG._stopLocalAt/_stopLocalSid 闸（v4bridge 终态收口）去重。
     _stopLocalFinish('已请求');
     try {
@@ -839,6 +834,5 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     return true;
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh, renderList };
 export { send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen };

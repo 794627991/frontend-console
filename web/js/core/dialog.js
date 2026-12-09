@@ -1,21 +1,19 @@
 // ============================================================
-// 通用确认弹窗（全盘模块化阶段 3，M3）
+// 通用确认弹窗
 // ------------------------------------------------------------
-// 两个函数原样迁入，实现不动：
-//   · _ddConfirm(title, msg)：自 settings.js 迁入。入口 / 导航 / 可选模块 / 升级
-//     UI 都用它——留在设置模块里，这些模块就都依赖设置页，而设置页又依赖
-//     它们（升级面板、导航），依赖图成环；
-//   · _edConfirm(msg)：自 editor.js 迁入。终端搜索 / 笔记双链也用它，同病。
-// （_uiConfirm 是 index.html 里的静态确认框，仍在 util.js；hex 的 _hxConfirm
-//   只在 hex-viewer.js 内部用，不动。）
+//   · _ddConfirm(title, msg)：入口 / 导航 / 可选模块 / 升级 UI 都用它——
+//     独立成本模块，别并进设置或编辑器：消费方互相依赖，放进任何一方
+//     依赖图都成环；
+//   · _edConfirm(msg)：编辑器 tab 共用。
+// （tabs 的 _uiConfirm 与 hex 的 _hxConfirm 各自留在自己的模块，不归这里。）
 // ============================================================
 
 // 应用风格确认弹窗（与 hex/editor 的 confirm 同款，不用原生 confirm）
 // yesLabel（可选）：确定按钮上的字，默认「确定」——要用户在两个动作之间选的时候写明动作
 // （如「先压缩再切」），别让人猜「确定」是确定哪一件事。
-// 坑（曾点确定无反应）：onclick 只在首次创建时绑定——第二次调用复用旧闭包里的
-// resolve，旧 Promise 已 settled，新 Promise 永远 pending。照 _hxConfirm 抄：
-// 每次调用都重绑，resolve 消费当前这一次的。
+// 坑：别只在首次创建时绑 onclick——第二次调用会复用旧闭包里的
+// resolve，旧 Promise 已 settled，新 Promise 永远 pending。每次调用
+// 都重绑，resolve 消费当前这一次的（照 _hxConfirm 的做法）。
 import { $ } from './util.js';
 function _ddConfirm(title, msg, yesLabel) {  return new Promise(resolve => {
     let m = $('ddConfirmModal');
@@ -78,5 +76,5 @@ function _edConfirm(msg) {
   });
 }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面只有 ES module 导出
 export { _ddConfirm, _edConfirm };

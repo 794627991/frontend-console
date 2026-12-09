@@ -1,4 +1,4 @@
-// lanzi/loads-tip.js — 模型负载悬浮卡（a673 模块化拆分；a672 自 harness/shell.js 平移）
+// lanzi/loads-tip.js — 模型负载悬浮卡
 //
 // 触发点（用户定调）：顶部 Lanzi 标签 + harness 侧栏「机器人」按钮，任一处
 // 悬停都出卡——不开面板也能一眼看到负载。

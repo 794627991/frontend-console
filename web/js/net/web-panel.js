@@ -1,26 +1,25 @@
 // ============================================================
-// 网页 tab（a544 终局形态，用户令「最终形态」）——WebView2 真浏览器控件
+// 网页 tab（用户令「最终形态」）——WebView2 真浏览器控件
 //
-// 架构：每个网页 tab = 一个完整的 WebView2 浏览器控件实例（Python 侧
-// src/web_tabs.py 管理，与 Edge 标签页同级）——XFO/CSP/document.domain/
-// 防盗链/返回栈等 iframe+代理时代的一切限制结构性消失。本文件只保留
-// 工具栏 UI 与命令转发（REST /api/web/tabs）。视图本体双形态：旧
-// pywebview=WebView2 控件叠放；壳=<webview> 标签内嵌本页 DOM（P3）
-// 与本面板的 web-body 区域像素级对齐（布局经 rect 上报）。
+// 架构：每个网页 tab = 一个 Electron <webview>（壳形态）——XFO/CSP/
+// document.domain/防盗链/返回栈等 iframe+代理时代的一切限制结构性消失。
+// 本文件只保留工具栏 UI 与命令转发（REST /api/web/tabs）。视图本体只有
+// 壳形态这一种：<webview> 标签内嵌本页 DOM，与本面板的 web-body 区域对齐；
+// 非壳形态（纯浏览器）没有网页视图，走后端 /api/web/tabs 的分支只是不炸
+// （后端 src/net/web_tabs.py 的控制类旧 API 是空实现）。
 //
 // 地址栏/返回/前进 = 控件原生（SourceChanged/HistoryChanged 事件经
 // ExecuteScriptAsync 回推：__webTabUrl/__webTabHist/__webTabTitle）。
-// 新窗口（target=_blank/window.open）：旧形态=NewWindowRequested →
-// __webTabNew；壳形态=主进程 deny guest 开窗 → onWebTabOpen → __newWindow。
-// 两条路最终都在本面板开新 tab（不弹系统浏览器/不弹裸窗）。
+// 新窗口（target=_blank/window.open）：壳形态=主进程 deny guest 开窗 →
+// onWebTabOpen → __newWindow，在本面板开新 tab（不弹系统浏览器/不弹裸窗）。
 //
 // 保留功能：阅读模式（fetch_text）/「发给 Claude」/收藏/会话恢复/
-// 站点缩放（阅读态）。iframe 时代的代理/软过渡/逃逸检测全部退役
+// 站点缩放（阅读态）。不带 iframe 时代的代理/软过渡/逃逸检测
 //（用户令「没用全删」）。
 // ============================================================
-// a554 多开：每个网页 tab 独立 portId（web:1 web:2 …）+ 独立导航栈/面板态
-// （挂 conn._nav/_ui）。R1 审计 W11：WEB_PORTID 死常量已删（全仓无代码
-// 引用）；_webCur() 返回当前激活的网页 tab；__newWindow/收藏 → 新 tab。
+// 多开：每个网页 tab 独立 portId（web:1 web:2 …）+ 独立导航栈/面板态
+// （挂 conn._nav/_ui）。_webCur() 返回当前激活的网页 tab；
+// __newWindow/收藏 → 新 tab。
 import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, showBanner, tabs, termArea } from '../core/util.js';
@@ -30,24 +29,24 @@ import { refreshSidebar } from '../term/sidebar.js';
 import { _HG } from '../harness/base.js';
 import { DL } from './downloads.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// __fcDiag / __webHideCtlNow / __webOverlayOpen / __webUiIsOwner 在下方
+// 闭包里赋值，先在模块顶层声明占位（undefined 起步）
 let __fcDiag;
 let __webHideCtlNow;
 let __webOverlayOpen;
 let __webUiIsOwner;
 let _webSeq = 0;                           // 面板序号（portId 与控件 tab id 同源）
-// R4 审计 D1（W3）：页面纪元——刷新后 _webSeq 归零也不再与后端幸存控件
-// 撞名（W3-②/B14 同解）；随机后缀杜绝同毫秒双页面碰撞
+// 页面纪元——刷新后 _webSeq 归零也不再与后端幸存控件撞名；随机后缀杜绝
+// 同毫秒双页面碰撞
 const _webPageEpoch = (Date.now() % 1e8) + '-' + Math.random().toString(36).slice(2, 6);
-// R4 审计 D3=a（用户拍板：不做多客户端）——单 UI 收紧：localStorage 心跳
+// （用户拍板：不做多客户端）——单 UI 收紧：localStorage 心跳
 // 仲裁，先到者得主（6s 心跳 / 2s 周期）；非主 UI 客户端禁止网页 tab 操作
 (function () {
   const KEY = 'web-ui-owner';
   const TOKEN = Math.random().toString(36).slice(2) + '-' + Date.now();
-  // P3 壳形态：单实例单窗口，webview 就在本页 DOM（后端没有可被抢的共享
+  // 壳形态：单实例单窗口，webview 就在本页 DOM（后端没有可被抢的共享
   // 控件）——「第二 UI 客户端」语义在壳内不存在。启动期同源残留 token
-  // （a664 自愈重载/强杀留下的旧心跳，最多 6s）会把壳窗口误判成副窗，
+  // （自愈重载/强杀留下的旧心跳，最多 6s）会把壳窗口误判成副窗，
   // 用户实锤「刚打开不让用网页功能」。故壳内恒为 owner；token 照常刷新，
   // 普通浏览器页（无 fcShell）仍走原仲裁、压不住壳窗口。
   const NATIVE = !!shell.available;
@@ -79,12 +78,12 @@ const _webPageEpoch = (Date.now() % 1e8) + '-' + Math.random().toString(36).slic
   });
   __webUiIsOwner = function () { return owner; };
 })();
-// R4 审计 D1（W3）：页面卸载（刷新/关闭）→ 按纪元回收本页网页控件 + 后端
+// 页面卸载（刷新/关闭）→ 按纪元回收本页网页控件 + 后端
 // 会话水位归零。全模式生效（debug 整 UI 刷新同样要回收网页控件）；后端
 // 按 epoch 只动本页创建的 tab，刷新后新纪元控件不被迟到的 beacon 误杀。
 window.addEventListener('pagehide', function () {
   if (window.__FC_REGRESSION) return;
-  // R9 审计 W40：非 owner 页面卸载不得触发全局回收/会话重置（否则副窗
+  // 非 owner 页面卸载不得触发全局回收/会话重置（否则副窗
   // 关闭会把 owner 的 seq 水位/显隐意图打掉）。owner 卸载时 owner 恒真，
   // 自身回收不受影响。
   if (__webUiIsOwner && !__webUiIsOwner()) return;
@@ -94,17 +93,17 @@ window.addEventListener('pagehide', function () {
   } catch (_) {}
 });
 let _webActivePid = null;                  // 当前激活的网页 tab portId
-let _webCtlSeq = 0;                        // a556：show 命令序号（乱序丢弃，见 _webCtlVisible）
+let _webCtlSeq = 0;                        // show 命令序号（乱序丢弃，见 _webCtlVisible）
 
 function _mkNav() { return { stack: [], idx: -1 }; }
 function _mkUi() { return { reader: false, zoom: 1, rseq: 0 }; }
 
-// a475 会话恢复：启动时读上次栈（重开网页 tab 无显式 URL 时回到上次页）
-let _webSavedNav = null;                   // a554：恢复用（首开时消费）
+// 会话恢复：启动时读上次栈（重开网页 tab 无显式 URL 时回到上次页）
+let _webSavedNav = null;                   // 恢复用（首开时消费）
 try {
   const _saved = JSON.parse(localStorage.getItem('web-session') || 'null');
   if (_saved && Array.isArray(_saved.stack)) {
-    // a556：过滤脏 about:blank（修复前的休眠会把它写进栈）
+    // 过滤脏 about:blank（休眠可能把它写进栈）
     _webSavedNav = {
       stack: _saved.stack.filter(x => typeof x === 'string'
         && x !== 'about:blank').slice(0, 50),
@@ -113,14 +112,14 @@ try {
       ? Math.min(Math.max(0, _saved.idx | 0), _webSavedNav.stack.length - 1) : -1;
   }
 } catch (_) {}
-let _webSessSrvReady = false;   // a565：种子完成前不上传（防空态覆盖服务端）
+let _webSessSrvReady = false;   // 种子完成前不上传（防空态覆盖服务端）
 function _webSessionSave() {
   const c = _webCur();
   const nav = c && c._nav;
   try { localStorage.setItem('web-session', JSON.stringify(
     nav || { stack: [], idx: -1 })); } catch (_) {}
-  // a565：跨启动持久化——localStorage 按 origin（含随机端口）隔离，
-  // 每次重启端口必变 = 「恢复上次网页」从未真正生效。服务端 config
+  // 跨启动持久化——localStorage 按 origin（含随机端口）隔离，
+  // 每次重启端口必变，纯本地存不住。服务端 config
   // 通道（与 web_favs/tftp_pane_h 同款）。owner 门 + 去抖防连发
   if (_webSessSrvReady && !(__webUiIsOwner && !__webUiIsOwner())) {
     clearTimeout(_webSessionSave._t);
@@ -133,10 +132,10 @@ function _webSessionSave() {
               && x !== 'about:blank').slice(0, 50), idx: n.idx | 0 } })
         }).catch(() => {});
       } catch (_) {}
-    }, 1500);   // a565 审计：1500ms 去抖——SPA 页内跳转也触发保存，防 config 写放大
+    }, 1500);   // 1500ms 去抖——SPA 页内跳转也触发保存，防 config 写放大
   }
 }
-// a565 启动种子：新 origin 的 localStorage 必空 → 从服务端回填（favs 同款：
+// 启动种子：新 origin 的 localStorage 必空 → 从服务端回填（favs 同款：
 // 本地有值本地为准并回传对齐；迟到种子不覆盖已恢复/已导航的状态）
 (function () {
   fetch('/api/theme').then(r => r.json()).then(j => {
@@ -149,7 +148,7 @@ function _webSessionSave() {
     const curOk = !!(cur && Array.isArray(cur.stack) && cur.stack.length);
     if (_webSavedNav) return;   // 已从本地恢复/已开 tab 导航过——绝不覆盖
     if (!curOk) {
-      // 新端口场景：服务端种子（含 about:blank 过滤与 idx 钳制，同 a556）
+      // 新端口场景：服务端种子（含 about:blank 过滤与 idx 钳制）
       _webSavedNav = {
         stack: srv.stack.filter(x => typeof x === 'string'
           && x !== 'about:blank').slice(0, 50),
@@ -158,8 +157,8 @@ function _webSessionSave() {
         ? Math.min(Math.max(0, srv.idx | 0), _webSavedNav.stack.length - 1) : -1;
       try { localStorage.setItem('web-session', JSON.stringify(_webSavedNav)); } catch (_) {}
     } else if (JSON.stringify(cur) !== JSON.stringify(srv)) {
-      // a565 审计：兑现注释——本地为准，差异回传对齐（favs 同款），同
-      // origin 重开时服务端不再滞后到下次导航
+      // 本地为准，差异回传对齐（favs 同款），同
+      // origin 重开时服务端不滞后到下次导航
       try {
         fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ web_session: cur }) }).catch(() => {});
@@ -169,8 +168,8 @@ function _webSessionSave() {
 })();
 
 function _webFavs() {
-  // R3 审计 B13：非数组/元素缺 url 的畸形历史值原先原样返回 → 上层
-  // .map/.splice 抛错，收藏功能整体静默失效且永不自愈。校验 + 回写自愈。
+  // 非数组/元素缺 url 的畸形历史值必须校验 + 回写自愈：原样返回会让上层
+  // .map/.splice 抛错，收藏功能整体静默失效且永不自愈。
   try {
     const v = JSON.parse(localStorage.getItem('web-favs') || '[]');
     if (!Array.isArray(v)) { _webFavsSave([]); return []; }
@@ -183,7 +182,7 @@ let _webFavsSrvReady = false;   // 启动种子完成前不上传（防本地空
 function _webFavsSave(v) {
   const arr = v.slice(0, 100);
   try { localStorage.setItem('web-favs', JSON.stringify(arr)); } catch (_) {}
-  // R-命名统一·跨启动持久化：localStorage 按 origin（含随机端口）隔离，
+  // 跨启动持久化：localStorage 按 origin（含随机端口）隔离，
   // 每次重启端口必变 = 收藏必丢（用户实锤）。服务端 config.json 通道
   // （与 sidebar_w / calc_history 同款兼职）。owner 门 + 去抖防连发。
   if (_webFavsSrvReady && !(__webUiIsOwner && !__webUiIsOwner())) {
@@ -225,14 +224,14 @@ function _webShortUrl(u) {
 function _webNormUrl(s) {
   s = String(s || '').trim();
   if (!s) return '';
-  // R2/R3 审计 W16（A10''）：file:/javascript:/data:/vbscript: 显式拦截
+  // file:/javascript:/data:/vbscript: 显式拦截
   //（返回 '' 由调用方给可见反馈）；已知 scheme 原样放行；localhost:8080
   // 这类「形似 scheme」的主机:端口 仍走补全。
   if (/^(file|javascript|data|vbscript):/i.test(s)) return '';
   if (/^(https?|about|mailto|ftp|ws|wss):/i.test(s)) return s;
   return 'http://' + s;    // 内部站点多为 http 裸主机名——缺省补 http
 }
-// a556：栈顶取值（跳过脏 about:blank——修复前旧会话可能已把休眠产生的
+// 栈顶取值（跳过脏 about:blank——旧会话可能已把休眠产生的
 // about:blank 存进 web-session，唤醒/恢复不能落在它上面）
 function _webNavTop(c) {
   while (c._nav.idx >= 0 && c._nav.stack[c._nav.idx] === 'about:blank')
@@ -241,15 +240,15 @@ function _webNavTop(c) {
 }
 
 function buildWebPanelTab(url, opts) {
-  // R4 审计 D3=a：非主 UI 客户端禁止开网页 tab（心跳仲裁见文件头）
+  // 非主 UI 客户端禁止开网页 tab（心跳仲裁见文件头）
   if (__webUiIsOwner && !__webUiIsOwner()) {
     showBanner('网页 tab 仅限主窗口使用（检测到第二个 UI 客户端）', 4000, true);
     return null;
   }
   const newTab = !!(opts && opts.newTab);
   // 无 newTab 且已有网页 tab：聚焦 + 当前 tab 导航（顶栏输入语义）
-  // a555 审计修：原取「第一个创建的」web tab——用户停在 web:2 时顶栏回车
-  // 会被拽到 web:1。浏览器语义=当前激活 tab（无激活回落第一个）
+  // 取当前激活 tab（无激活回落第一个），别取「第一个创建的」——用户停在
+  // web:2 时顶栏回车会被拽到 web:1。浏览器语义=当前激活 tab
   const cur = _webCur();
   let pid = cur ? cur.portId : null;
   if (pid && !newTab) {
@@ -257,8 +256,7 @@ function buildWebPanelTab(url, opts) {
     if (url) _webNavigate(url);
     return connections[pid];
   }
-  // a554 多开 + R4 审计 D1（W3）：tab id 加页面纪元——刷新后 _webSeq 归零
-  // 也不再与后端幸存控件撞名（B14 多客户端撞名同解）
+  // 多开：tab id 加页面纪元——刷新后 _webSeq 归零也不再与后端幸存控件撞名
   const portId = 'web:' + _webPageEpoch + ':' + (++_webSeq);
   const ctlId = 'web-' + _webPageEpoch + '-' + _webSeq;
   const tab = document.createElement('div');
@@ -267,7 +265,7 @@ function buildWebPanelTab(url, opts) {
   tab.innerHTML = `<span class="led"></span><span class="tab-ico">${ICO16.link}</span>` +
     `<span class="label">网页</span><span class="baud"></span><span class="close" title="关闭">✕</span>`;
   tab.onclick = (e) => {
-    // R9.8：关闭钮已 SVG 化（ICO16.x 内嵌 path）——点击 target 是 svg/path
+    // 关闭钮是 SVG（ICO16.x 内嵌 path）——点击 target 是 svg/path
     // 而非 .close 本身，classList.contains 判不中（用户实锤关闭失效）。
     // closest 沿树上溯，文本字形与内嵌 SVG 双兼容
     if (e.target.closest('.close')) { e.stopPropagation(); tabClose(portId); return; }
@@ -315,17 +313,16 @@ function buildWebPanelTab(url, opts) {
                   _nav: _mkNav(), _ui: _mkUi(), _tabId: ctlId };
   connections[portId] = conn;
 
-  // P3 壳形态：webview 标签即网页视图（DOM 元素——悬浮菜单/弹层直接盖住，
-  // 这正是静止帧方案存在的前提消失的地方）；display:none 即隐藏且不渲染。
-  // partition 与旧 WebView2 形态同款隔离
+  // 壳形态：webview 标签即网页视图（DOM 元素——悬浮菜单/弹层直接盖住）；
+  // display:none 即隐藏且不渲染。partition 隔离同 WebView2 控件形态
   if (_WV) {
     const host = wrap.querySelector('.web-host');
     if (host) {
       const wv = document.createElement('webview');
       wv.setAttribute('partition', 'persist:webtabs');
       // allowpopups 必须存在（空值即可）：它是 window.open 请求能到达主进程
-      // handler 的开关——删掉它=请求整条断路（target=_blank 点了没反应，
-      // 二轮复审实锤）。真正的闸门=主进程 web-contents-created 的 deny；
+      // handler 的开关——删掉它=请求整条断路（target=_blank 点了没反应）。
+      // 真正的闸门=主进程 web-contents-created 的 deny；
       // 布尔属性值写什么都是 true，故只写空值。元素级 handler 在 webview
       // 上不存在（45.4.1 实测）
       wv.setAttribute('allowpopups', '');
@@ -338,26 +335,26 @@ function buildWebPanelTab(url, opts) {
   }
 
   const $w = (s) => wrap.querySelector(s);
-  _webCtlSetup(conn);                      // a544：控件创建 + 布局跟随
+  _webCtlSetup(conn);                      // 控件创建 + 布局跟随
   const urlInput = $w('[data-web-input]');
   urlInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
       const u = _webNormUrl(urlInput.value);
       if (!u) {
-        // R3 审计 W23/A10''：非空输入被 _webNormUrl 拦成 ''（file:/javascript:
+        // 非空输入被 _webNormUrl 拦成 ''（file:/javascript:
         // 等）= 非法协议，给可见反馈；真空输入才静默返回
         if (urlInput.value.trim()) showBanner('该协议不允许在内嵌浏览器打开', 2500, true);
         return;
       }
-      // a554 多开：回车=当前 tab 导航；Ctrl+回车=开新网页 tab
-      // R2 审计 B1（A8）：导航目标=本 tab（conn），非激活 tab
+      // 多开：回车=当前 tab 导航；Ctrl+回车=开新网页 tab。
+      // 导航目标=本 tab（conn），非激活 tab
       if (e.ctrlKey) buildWebPanelTab(u, { newTab: true });
       else _webNavigate(u, conn);
     }
   });
   wrap.querySelectorAll('[data-web]').forEach(b => b.onclick = () => _webAct(b.dataset.web, wrap));
-  // a488：加载失败提示层按钮
+  // 加载失败提示层按钮
   const errLayer = wrap.querySelector('[data-web-err]');
   if (errLayer) {
     errLayer.addEventListener('click', (e) => {
@@ -366,29 +363,28 @@ function buildWebPanelTab(url, opts) {
       const act = b.dataset.webErr;
       errLayer.style.display = 'none';
       if (act === 'read') _webAct('read');
-      // dismiss：继续等待（层收起，iframe 继续加载）
+      // dismiss：继续等待（层收起，加载继续）
     });
   }
-  // a475 站点缩放记忆（审计修·降级如实）：DOM 事件不冒泡出 iframe——网页
-  // 视图下 iframe 全覆盖容器，此监听只在**阅读态**（reader div 在上层）可达。
-  // 网页视图缩放需 CDP（Emulation.setPageScaleFactor），待 CDP 普开后接入；
-  // iframe 内 Ctrl+滚轮会触发 Chromium 内建整页缩放（缩放整个工具 UI）——
-  // 已知行为，可与阅读缩放并存。按 host 记忆，Ctrl+0 复位
+  // 站点缩放记忆：DOM 事件不冒泡出网页视图控件——此监听只在**阅读态**
+  //（reader div 在上层）可达。
+  // 网页视图缩放需 CDP（Emulation.setPageScaleFactor），待 CDP 普开后接入。
+  // 按 host 记忆，Ctrl+0 复位
   const body = wrap.querySelector('[data-web-body]');
   body.addEventListener('wheel', (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
-    const c2 = connections[wrap.dataset.portId] || _webCur();   // R8 审计 B23：事件属于本 wrap
+    const c2 = connections[wrap.dataset.portId] || _webCur();   // 事件属于本 wrap
     const url = (c2 && c2._nav.stack[c2._nav.idx]) || '';
     const host = (() => { try { return new URL(url).host; } catch (_) { return ''; } })();
-    let z = (c2 && c2._ui && c2._ui.zoom) || 1;   // a555：原读 c2._zoom 字段错位
+    let z = (c2 && c2._ui && c2._ui.zoom) || 1;
     z = Math.min(2, Math.max(0.5, z * (e.deltaY < 0 ? 1.1 : 0.9)));
     _webApplyZoom(z, host, c2);
   }, { passive: false });
   wrap.addEventListener('keydown', (e) => {
     if (e.ctrlKey && (e.key === '0' || e.key === 'Num0')) {
       e.preventDefault();
-      const cz = connections[wrap.dataset.portId] || _webCur();   // R8 审计 B23
+      const cz = connections[wrap.dataset.portId] || _webCur();
       const url = (cz && cz._nav.stack[cz._nav.idx]) || '';
       const host = (() => { try { return new URL(url).host; } catch (_) { return ''; } })();
       _webApplyZoom(1, host, cz);
@@ -401,14 +397,12 @@ function buildWebPanelTab(url, opts) {
     _webNavigate(url);
   } else if (_webSavedNav && _webSavedNav.idx >= 0
              && _webSavedNav.stack[_webSavedNav.idx]) {
-    // a475 会话恢复（a554 改为一次性消费）：无显式 URL 的首开回到上次页。
-    // a565 审计（启用器发现）：恢复目标=stack[idx]（用户上次实际所在，
-    // 可能停在后退中途）而非栈顶——a565 之前 localStorage 跨启动必空，
-    // 这条路径从未真正执行过，旧的「回栈顶」语义随持久化修通首次暴露
+    // 会话恢复（一次性消费）：无显式 URL 的首开回到上次页。
+    // 恢复目标=stack[idx]（用户上次实际所在，可能停在后退中途）而非栈顶
     conn._nav = _webSavedNav;
     _webSavedNav = null;
     const _k = conn._nav.idx;
-    // a555 审计修：_webNavigate 会再 push（恢复后首次后退成空转）——
+    // _webNavigate 会再 push（不退位的话恢复后首次后退成空转）——
     // idx 先退一位，push 后恰好回到 _k
     conn._nav.idx = _k - 1;
     _webNavigate(conn._nav.stack[_k], conn);
@@ -417,7 +411,7 @@ function buildWebPanelTab(url, opts) {
 }
 
 function _webCur() {
-  // a554 多开：当前激活的网页 tab（无激活时回落第一个网页 tab）
+  // 当前激活的网页 tab（无激活时回落第一个网页 tab）
   const a = connections[_webActivePid];
   if (a && a.meta && a.meta.kind === 'web') return a;
   for (const p in connections) {
@@ -426,12 +420,12 @@ function _webCur() {
   }
   return null;
 }
-// ============ a544：WebView2 控件命令层（终局形态） ============
-// 控件 REST 调用（src/web_tabs.py 的 /api/web/tabs）——a554：带 conn
-// （每个网页 tab 独立控件 id，挂 conn._tabId）
-// ============ P3 壳形态：webview 标签内嵌层（用户定调 2026-11-20：DOM 可 ==
-// ============ 悬浮盖住网页——静止帧/rect 上报/可见性推演/壳桥整条链退役）==
-const _WV = !!shell.available;   // 壳形态=webview 内嵌；pywebview 形态走原链
+// ============ WebView2 控件命令层（终局形态） ============
+// 控件 REST 调用（src/web_tabs.py 的 /api/web/tabs）——带 conn
+//（每个网页 tab 独立控件 id，挂 conn._tabId）
+// ============ 壳形态：webview 标签内嵌层（用户定调：DOM 可 ==
+// ============ 悬浮盖住网页，无需静止帧方案）==
+const _WV = !!shell.available;   // 壳形态=webview 内嵌；非壳形态走后端（空实现，只是不炸）
 let _WV_INJECT = null;          // 防自动签到注入脚本（后端单一真源，一次拉取）
 
 function _wvEl(c) {
@@ -447,8 +441,8 @@ function _wvInject(wv) {
 }
 
 function _wvSizeKick(wv) {
-  // 历史兜底：曾怀疑「隐藏期 attach 的 sizing 失灵」，实测对 150 无效——
-  // 真凶是 webview 的 display:block（见创建处注释）。保留为无害的尺寸扰动。
+  // 兜底扰动：对 display:block 的 150px 钉死无效（真凶见创建处注释），
+  // 本身无害，保留。
   try {
     var h = wv.style.height || '100%';
     wv.style.height = 'calc(100% - 1px)';
@@ -497,7 +491,7 @@ function _wvWire(conn) {
   });
   // 每次导航 dom-ready 重注入（原 AddScriptToExecuteOnDocumentCreated 等价）
   wv.addEventListener('dom-ready', () => { _wvInject(wv); _wvSizeKick(wv); });
-  // guest 开窗路由已上移主进程（webview 元素级 handler 不存在——
+  // guest 开窗路由在主进程（webview 元素级 handler 不存在——
   // 45.4.1 实测 setWindowOpenHandler undefined、new-window 不触发；
   // 主进程 web-contents-created 统一 deny + onWebTabOpen 推送）
 }
@@ -510,14 +504,14 @@ if (_WV && shell.raw && shell.has('onWebTabOpen')) {
 }
 
 function _webCtl(conn, d) {
-  // a555 审计修：conn 空时原兜底 'web-1' 会操纵 1 号控件（打错 tab）
+  // conn 空时不得兜底默认控件 id——会操纵 1 号控件（打错 tab），直接拒绝
   if (!conn || !conn._tabId) return Promise.resolve({ ok: false });
-  // R4 审计 D3=a：非主 UI 客户端禁止一切网页 tab 后端操作（单点收口）
+  // 非主 UI 客户端禁止一切网页 tab 后端操作（单点收口）
   if (__webUiIsOwner && !__webUiIsOwner()) {
     return Promise.resolve({ ok: false, err: "second-ui-client" });
   }
   // 壳形态：视图就在本页 DOM——已知控件命令本地消化，零后端往返；显隐=
-  // wrap display 天然语义。**正向白名单**（P2 审计）：未知 act 一律透传
+  // wrap display 天然语义。**正向白名单**：未知 act 一律透传
   // 后端报错——反向白名单会让新 act「假成功什么都不做」，比报错难查
   const _WV_LOCAL = { create: 1, nav: 1, back: 1, fwd: 1, reload: 1,
                       show: 1, suspend: 1, layout: 1, dispose: 1, dispose_all: 1 };
@@ -542,7 +536,7 @@ function _webCtl(conn, d) {
     if (d.act === 'back') { if (wv) { try { wv.goBack(); } catch (_) {} } return ok; }
     if (d.act === 'fwd') { if (wv) { try { wv.goForward(); } catch (_) {} } return ok; }
     if (d.act === 'reload') { if (wv) { try { wv.reload(); } catch (_) {} } return ok; }
-    if (d.act === 'dispose' && conn._wvRO) {   // P1 审计：关 tab 断 RO 防泄漏
+    if (d.act === 'dispose' && conn._wvRO) {   // 关 tab 断 RO 防泄漏
       try { conn._wvRO.disconnect(); } catch (_) {} conn._wvRO = null;
     }
     return ok;   // show/suspend/layout/dispose_all：DOM 语义天然覆盖
@@ -557,8 +551,8 @@ function _webCtl(conn, d) {
 // 面板创建：控件 create + 布局跟随（ResizeObserver 持续上报 rect，
 // 物理像素 = DIP × devicePixelRatio——WinForms Bounds 是物理像素）
 function _webCtlSetup(conn) {
-  if (_WV) return;   // P3 审计：壳形态布局走文档流（_wvRO 内联 px 同步），
-                     // 本函数的 rect 上报链是 WebView2 控件时代的——空转跳过
+  if (_WV) return;   // 壳形态布局走文档流（_wvRO 内联 px 同步），
+                     // 本函数的 rect 上报链是 WebView2 控件形态的——空转跳过
   const body = conn.wrap.querySelector('[data-web-body]');
   const host = conn.wrap.querySelector('.web-host');
   const push = () => {
@@ -578,30 +572,29 @@ function _webCtlSetup(conn) {
 
 // tab 显示状态联动（switchTab 钩不到——用 display 探针 + 显式调用）
 function _webCtlVisible(on, all, target) {
-  const c = target || _webCur();   // R8 审计 B22：可指定目标（后台 tab 阅读进出）
+  const c = target || _webCur();   // 可指定目标（后台 tab 阅读进出）
   if (!c || !c._tabId) return;
-  c._ctlShown = all ? false : !!on;   // R-外泄根治：本地镜像（推演免抖动）
-  // a556：带序号——show:true/false 是两个独立 fetch，浏览器多连接下到达
+  c._ctlShown = all ? false : !!on;   // 本地镜像（推演免抖动）
+  // 带序号——show:true/false 是两个独立 fetch，浏览器多连接下到达
   // Python 的顺序无保证；乱序时后发的隐藏被先发的显示覆盖 → 控件压在
   // 其他 tab 上（用户实锤「网页没进抽屉」）。Python 侧按 seq 丢弃迟到旧令
   const d = { act: 'show', on: !!on, sq: ++_webCtlSeq, epoch: _webPageEpoch };
-  if (all) d.all = true;   // R6 审计 W32：全隐语义（后端 _want=(HIDE_ALL,False)）
-  // RB4：epoch 随行——新页面首个 show 让后端重置 seq 水位（防刷新死 UI）
+  if (all) d.all = true;   // 全隐语义（后端 _want=(HIDE_ALL,False)）
+  // epoch 随行——新页面首个 show 让后端重置 seq 水位（防刷新死 UI）
   _webCtl(c, d);
   if (on && c._ctlPush) setTimeout(c._ctlPush, 30);   // 显示后重对齐
 }
 
-// ---- R-外泄根治（家族第 11 次修复=断根）：可见性单一权威推演 ----
-// 家族史（a551/a553/a555×2/a556/W3/W31/W32/W22/B22/用户截图第 11 例）反复
-// 复发的根因：可见性由 ~10 处代码各自「下令」，每处只检查自己知道的状态，
-// 任何新路径（抽屉/悬浮胶囊/关闭回切……）忘发命令 = HWND 外泄（DOM 永远
+// ---- 可见性单一权威推演 ----
+// 可见性若由多处代码各自「下令」，每处只检查自己知道的状态，任何新路径
+//（抽屉/悬浮胶囊/关闭回切……）忘发命令 = HWND 外泄（DOM 永远
 // 遮不住原生控件）。本函数把「下令」改为「推演」：从全局状态推导每个
 // 控件应有的可见性并只对**变化**下发——任何路径只需触发它，不可能漏状态。
 function _webReconcileVis() {
   let target = null;
-  // R9.3 收紧：双真值——wrap 在屏（switchTab 落点）∧ 激活 tab 恰为它
-  // （activePortId）。单靠 onScreen 会在「激活非网页 tab + 某网页 wrap
-  // display 残留 flex」（抽屉/悬浮残留形态，用户实锤第 11 例）时漏藏；
+  // 双真值——wrap 在屏（switchTab 落点）∧ 激活 tab 恰为它
+  //（activePortId）。单靠 onScreen 会在「激活非网页 tab + 某网页 wrap
+  // display 残留 flex」（抽屉/悬浮残留形态，用户实锤）时漏藏；
   // activePortId 未定义（启动首帧）时回落 onScreen 单真值。
   const _a = (typeof activePortId !== 'undefined') ? connections[activePortId] : null;
   const actWeb = (_a && _a.meta && _a.meta.kind === 'web') ? _a : null;
@@ -614,7 +607,7 @@ function _webReconcileVis() {
       && !(__webOverlayOpen && __webOverlayOpen());
     if (want) { target = c; break; }   // 屏上至多一个 wrap，命中即唯一
   }
-  // R9.6·反冻结自愈：若顶层激活 tab 就是网页、且它在屏/非阅读/
+  // 反冻结自愈：若顶层激活 tab 就是网页、且它在屏/非阅读/
   // 无浮层——按不变式它必须可见。推演循环却没选中它 = 某个连结项被陈旧
   // 状态（残留 flex/中间态）污染 → 信任屏幕真值强改为它（静默自愈；
   // 2s 周期推演持续兜底，异常形态仅体现为偶见控件闪一下）。
@@ -624,7 +617,7 @@ function _webReconcileVis() {
       && aw.wrap.style.display !== 'none' && !aw._ui.reader
       && !(__webOverlayOpen && __webOverlayOpen());
     if (awOK) {
-      target = aw;   // R9.6·反冻结自愈：信任屏幕真值（静默，不打扰）
+      target = aw;   // 反冻结自愈：信任屏幕真值（静默，不打扰）
     }
   }
   if (!target) {
@@ -638,9 +631,9 @@ function _webReconcileVis() {
       shown[0]._ctlShown = false;
       return;
     }
-    // R9.14：不再依赖镜像判断「是否有变化」——每次全隐都真实下发
+    // 别依赖镜像判断「是否有变化」——每次全隐都真实下发
     //（幂等）。镜像免发建立在「前后端一致」假设上，后端 BeginInvoke
-    // 乱序/吞指令会使假设失效 → 冻结死锁（用户实证：手发 show 即恢复）
+    // 乱序/吞指令会使假设失效 → 冻结死锁（实证：手发 show 即恢复）
     _webCtlVisible(false, true);
     for (const pid in connections) {
       const c = connections[pid];
@@ -658,7 +651,7 @@ function _webReconcileVis() {
       _webCtlVisible(false, false, c);   // 只发变化
     }
   }
-  // R9.14：目标显示每次真实下发（幂等）——不依赖镜像判断。静止帧
+  // 目标显示每次真实下发（幂等）——不依赖镜像判断。静止帧
   // 不清除：活页面（HWND）就位后背景被盖住无碍，下次隐藏瞬间旧帧立即
   // 可见（迟到帧也比暗底强），新帧到达即覆盖
   _webCtlVisible(true, false, target);
@@ -667,8 +660,8 @@ function _webReconcileVis() {
 // web wrap 的 display，0 推演延迟内必被捕获——「不可能漏路径」的保证。
 (function () {
   let pend = false;
-  const onStyleMut = () => {   // R9.3 修复：回调必须是函数（此前误传
-    if (pend) return;          // MutationObserver 实例 → 每 3s TypeError，
+  const onStyleMut = () => {   // 回调必须是函数（传 MutationObserver
+    if (pend) return;          // 实例 → 每 3s TypeError，
     pend = true;               // 兜底观察器从未挂上=外泄兜底失效）
     setTimeout(() => { pend = false; _webReconcileVis(); }, 0);
   };
@@ -684,7 +677,7 @@ function _webReconcileVis() {
   arm();
   setInterval(arm, 3000);   // 新建 web tab 补挂（create 后此处自然覆盖）
 })();
-// R9.6·反冻结兜底：任何一次推演算错/漏触发（概率态）最多存活 2 秒——
+// 反冻结兜底：任何一次推演算错/漏触发（概率态）最多存活 2 秒——
 // 周期重推演；镜像一致时零网络请求，成本可忽略
 setInterval(function () {
   try {
@@ -702,22 +695,22 @@ function _webByTabId(tid) {
   return null;
 }
 const __webTabUrl = function (tid, url) {
-  // a555 审计修：去掉 || _webCur() 兜底——已 dispose 控件的迟到事件会
-  // 串进无关 tab 改它的地址栏/导航栈；tid 查无即丢弃
+  // tid 查无即丢弃，不得回落 _webCur()——已 dispose 控件的迟到事件会
+  // 串进无关 tab 改它的地址栏/导航栈
   const c = _webByTabId(tid);
   if (!c) return;
-  // a556（用户实锤：后台 tab 一段时间变 about:blank 且唤醒不恢复）：
+  // （用户实锤：后台 tab 一段时间变 about:blank 且唤醒不恢复）：
   // 阅读模式会把视图导航到 about:blank——该事件若入栈，about:blank
   // 成为栈顶（还会存进 web-session），唤醒时「恢复」的就是 about:blank。
   // 原生 about:blank 只可能来自内部释放，一律忽略（顺带清未消费的
   // back/fwd 对账标记，防跨事件残留）
   if (!url || url === 'about:blank') { c._navSrc = null; return; }
-  // R4 审计 W29（D8）：restore 消费——GoBack 回到的就是栈顶本尊，不动栈
+  // restore 消费——GoBack 回到的就是栈顶本尊，不动栈
   //（内部 about:blank 不再新进历史条目，原生历史不膨胀）
   if (c._navSrc === 'restore') {
     c._navSrc = null;
     if (url === c._nav.stack[c._nav.idx] || !c._nav.stack[c._nav.idx]) {
-      // R9 审计 W42：与 back/fwd 分支同款——前台恢复才置激活（巡检路径
+      // 与 back/fwd 分支同款——前台恢复才置激活（巡检路径
       // _webActivePid 陈旧时，恢复后 _webCur 族操作不再错靶）
       if (c.wrap.style.display !== 'none') _webActivePid = c.portId;
       c._ctlUrl = url;
@@ -727,7 +720,7 @@ const __webTabUrl = function (tid, url) {
     }
     // 栈顶对不上（异常形态）→ 回落下方原规则
   }
-  // R4 审计 W28（D8）：后退/前进 = 移动栈指针而非写入（期望 URL 对账；
+  // 后退/前进 = 移动栈指针而非写入（期望 URL 对账；
   // 对账失败=重定向中转等形态，回落下方原写入规则）
   if (c._navSrc === 'back' || c._navSrc === 'fwd') {
     const dir = c._navSrc === 'back' ? -1 : 1;
@@ -739,11 +732,11 @@ const __webTabUrl = function (tid, url) {
       c._ctlUrl = url;
       const inpN = c.wrap.querySelector('[data-web-input]');
       if (inpN && document.activeElement !== inpN) inpN.value = url;
-      _webSetLabel(c, _webShortUrl(url));   // R-命名统一
+      _webSetLabel(c, _webShortUrl(url));
       return;
     }
   }
-  // a555 审计修：仅前台 tab 可置激活——后台 tab 的延迟 SourceChanged
+  // 仅前台 tab 可置激活——后台 tab 的延迟 SourceChanged
   // （重定向收尾/慢加载/SPA pushState）会偷走激活态，后续工具栏操作
   // 全打到错误 tab
   if (c.wrap.style.display !== 'none') _webActivePid = c.portId;
@@ -758,12 +751,12 @@ const __webTabUrl = function (tid, url) {
       if (a.host === b.host) c._nav.stack[c._nav.idx] = url;
       else { c._nav.stack = c._nav.stack.slice(0, c._nav.idx + 1);
              c._nav.stack.push(url); c._nav.idx = c._nav.stack.length - 1;
-             // a555 审计修：页内跨站 push 无上限（_webNavigate 有 50 帽）
+             // 页内跨站 push 也要 50 帽（与 _webNavigate 同款）
              if (c._nav.stack.length > 50) { c._nav.stack.shift(); c._nav.idx--; } }
     } catch (_) {}
     _webSessionSave();
   }
-  _webSetLabel(c, _webShortUrl(url));   // R-命名统一
+  _webSetLabel(c, _webShortUrl(url));
 };
 const __webTabHist = function (tid, back, fwd) {
   const c = _webByTabId(tid);
@@ -779,18 +772,18 @@ const __webTabTitle = function (tid, title) {
   // 用户令：后台导航（阅读→about:blank 等）不得把网页名刷成空白——
   // 空/空白标题（about:blank 阶段推送）直接忽略，保留最后真实标题
   var t = String(title || '').trim();
-  // a591：检查用 t（已 trim），赋值也要用 t——原来检查 t、传原文 title，
-  // 首尾带空白的标题会以原样进标签（与判据不一致）。
+  // 检查与赋值都用 t（已 trim）——判据与落值必须同串，否则首尾带空白的
+  // 标题会原样进标签。
   if (c && t && t !== 'about:blank') _webSetLabel(c, t);
 };
 // 控件内 window.open / target=_blank → 本面板内导航
-// 控件导航开始/完成 → 加载指示（刷新转圈+地址栏呼吸，a553 找回）
+// 控件导航开始/完成 → 加载指示（刷新转圈+地址栏呼吸）
 const __webTabLoad = function (tid, on) {
   const c = _webByTabId(tid);
   if (!c) return;
   c.wrap.classList.toggle('web-loading', !!on);
 };
-// R-外泄根治·静止帧：控件隐藏前后端抓的当前画面 → 占位背景（页面看
+// 静止帧：控件隐藏前后端抓的当前画面 → 占位背景（页面看
 // 起来被「冻结」而非变白；重新显示时由 reconcile 清除露出活页面）
 const __webTabShot = function (tid, dataUrl) {
   const c = _webByTabId(tid);
@@ -806,42 +799,35 @@ const __webTabShot = function (tid, dataUrl) {
   }
 };
 const __webTabNew = function (url) {
-  // a554 多开：控件内新窗口请求 → 开新网页 tab（浏览器语义）
+  // 控件内新窗口请求 → 开新网页 tab（浏览器语义）
   if (url) buildWebPanelTab(url, { newTab: true });
 };
 
-// a550：modal 联动——新建连接等弹窗（.modal.show）打开时网页控件必须
+// modal 联动——新建连接等弹窗（.modal.show）打开时网页控件必须
 // 隐藏：WebView2 控件是 WinForms 原生子窗口，窗口层级永远在主 UI 的
 // DOM 之上，任何 z-index 都压不过（用户实锤：新建连接 UI 被网页盖住）
 (function () {
-  // a555 审计修（浏览器实测实锤）：①可见性判定改实测——#ctxMenu 常驻
-  // DOM、inline style 为空靠 CSS 默认 display:none 隐藏，原
-  // .ctx-menu:not([style*="display: none"]) 从页面加载起就永久误匹配
+  // （浏览器实测实锤）：①可见性判定用实测 offsetWidth——#ctxMenu 常驻
+  // DOM、inline style 为空靠 CSS 默认 display:none 隐藏，按
+  // .ctx-menu:not([style*="display: none"]) 判会从页面加载起永久误匹配
   // → sync 一跑就把网页控件全藏；②右键/收藏菜单经 style.display 开关
   // （class 观察器看不见），补 pointerdown/click/contextmenu 捕获联动
   //（开菜单的 contextmenu 在显示前、关菜单的 click 在隐藏前——延迟一
-  // 拍查实测可见性）；③a554 去单例后 connections[WEB_PORTID] 恒 null，
-  // 原判定整体失效，改 _webCur()
+  // 拍查实测可见性）；③判定用 _webCur()，别按单例常量取（多开下恒空）
   const shown = (el) => !!(el && (el.offsetWidth || el.offsetHeight));
-  // R-外泄根治·浮层检测结构化（家族第 11 修教训：类名名单永远补不全——
-  // 本例「新建文件」下拉 .nf-menu 不在名单 → 控件不藏 → HWND 啃掉菜单下半截）：
-  // ① 类名快速路径（modal/ctx/fav/nf-menu）；
-  // R9.13 临时禁用结构兜底扫描（家族第 14/15 例实锤：矩形相交判定在
-  // 真实环境产生幻影 → 控件被永久隐藏 = 全黑冻结，且无浮层也持续）。
-  // 只保留类名快速路径。代价：未在名单里的自定义浮层会啃控件边缘
-  // （cosmetic），换取「绝不无端冻结」。待定位到具体误判源后重建。
-  // a592（用户实锤「点 🔑 没反应/一闪而过」）：原名单写死 #webFavMenu，
-  // 密码菜单 id 是 #webPwMenu、两者只共用 .web-fav-menu 类 → 密码菜单
-  // 不在名单 → WebView2 原生控件不隐藏 → 菜单被原生子窗口整块盖住，
-  // 用户只看到闪一下。改按类名匹配，两个菜单与将来同族浮层一并覆盖。
+  // 浮层检测走类名快速路径（modal/ctx/fav/nf-menu）。类名名单永远补不全
+  //（漏一个下拉就控件不藏 → HWND 啃掉菜单半截），按类名族匹配——同族
+  // 浮层只共用类、id 各异（用户实锤「点 🔑 没反应/一闪而过」：写死 id
+  // 名单漏掉密码菜单）。结构兜底扫描（矩形相交判定）别开：真实环境会
+  // 产生幻影 → 控件被永久隐藏 = 全黑冻结，且无浮层也持续。代价是未在
+  // 名单里的自定义浮层会啃控件边缘（cosmetic），换「绝不无端冻结」。
   const anyOverlayOpen = () => {
     if ([...document.querySelectorAll('.modal, .ctx-menu, .web-fav-menu, .nf-menu, .tab-overflow-list')]
         .some(shown)) return true;
     return false;
   };
-  // R9.13 诊断：冻结现场在【工具主界面】console 里跑 __fcDiag()，一次给出
-  // 推演的全部输入（激活/在屏/阅读/浮层判定/各 tab 镜像/候选浮层）。它是本模块的
-  // 导出、不挂 window（全盘模块化阶段 3）——console 里这样调：
+  // 诊断：冻结现场在【工具主界面】console 里跑 __fcDiag()，一次给出
+  // 推演的全部输入（激活/在屏/阅读/浮层判定/各 tab 镜像/候选浮层）。console 里这样调：
   //   import('./web/js/net/web-panel.js').then(m => m.__fcDiag())
   __fcDiag = function () {
     try {
@@ -871,8 +857,8 @@ const __webTabNew = function (url) {
       });
     } catch (e) { return 'diag-error: ' + e.message; }
   };
-  __webOverlayOpen = anyOverlayOpen;   // R-外泄根治：推演函数读取
-  // a592：同步强制推演一次并**立即**下发隐藏——异步观察器要等两帧，
+  __webOverlayOpen = anyOverlayOpen;   // 推演函数读取
+  // 同步强制推演一次并**立即**下发隐藏——异步观察器要等两帧，
   // 浮层首帧会被原生控件盖住（用户实锤「点 🔑 一闪而过」）。浮层打开时
   // 直接把当前所有 web 控件的可见意图置 false（幂等，浮层关闭后
   // _webReconcileVis 会按状态重新显示）。
@@ -890,7 +876,7 @@ const __webTabNew = function (url) {
   let pend = false;
   const sync = () => {
     pend = false;
-    _webReconcileVis();   // R-外泄根治：浮层开合只是推演触发器之一
+    _webReconcileVis();   // 浮层开合只是推演触发器之一
   };
   const queue = () => {
     if (pend) return;
@@ -906,9 +892,9 @@ const __webTabNew = function (url) {
     document.addEventListener(ev, queue, true));
 })();
 
-// R-命名统一（用户实锤「多开全是『网页』分不清」）：tab DOM 与
+// （用户实锤「多开全是『网页』分不清」）：tab DOM 与
 // conn.meta.label 必须同步——抽屉/悬浮组/侧栏/分组胶囊读的全是
-// meta.label（此前建 tab 时写死「网页」，导航后永不更新）。命名优先级：
+// meta.label。命名优先级：
 // 页面真实标题（DocumentTitle）> 短网址 > 兜底「网页」。
 function _webSetLabel(c, text) {
   if (!c) return;
@@ -928,7 +914,7 @@ function _webSetLabel(c, text) {
 
 // 导航（终局：控件 Navigate，无代理无软过渡）
 function _webNavigate(url, c) {
-  c = c || _webCur();    // R8 审计 W33（合入漏项）：接 B1/W15 的定向实参
+  c = c || _webCur();    // 可指定目标 tab（定向导航）
   if (!c || !url) return;
   c._navSrc = null;      // 用户导航优先——丢弃未消费的 back/fwd 对账标记
 
@@ -936,11 +922,11 @@ function _webNavigate(url, c) {
   c._nav.stack.push(url);
   if (c._nav.stack.length > 50) c._nav.stack.shift();
   c._nav.idx = c._nav.stack.length - 1;
-  _webActivePid = c.portId;                // a554：导航即激活
+  _webActivePid = c.portId;                // 导航即激活
   _webSessionSave();
   if (c._ui.reader) _webReaderToggle(false, true, c);
   _webCtl(c, { act: 'create', url, epoch: _webPageEpoch });   // 幂等：已有则等价 navigate
-  _webReconcileVis();   // R-外泄根治：替代定向 show（地址栏回车=本 tab 在屏）
+  _webReconcileVis();   // 可见性收敛到推演（地址栏回车=本 tab 在屏）
   const inp = c.wrap.querySelector('[data-web-input]');
   if (inp) inp.value = url;
   _webSetLabel(c, _webShortUrl(url));
@@ -948,15 +934,11 @@ function _webNavigate(url, c) {
   _webSyncUI(c);
 }
 
-// switchTab 联动（切到/切离网页 tab 时控件显隐）
-// 全盘模块化阶段 3（M1）：原来是「读走 window.switchTab 再覆盖」的包装（外面
-// 还套着 harness/shell.js 的包装，靠加载顺序定内外层）。改为在 tab 注册表
-// 登记：守卫在核心**之前**记下切换前的活动网页 tab，跟随在核心**之后**做
-// 显隐推演——与原包装「前置记 prev → 核心 → 后置推演」的时序一致。
+// switchTab 联动（切到/切离网页 tab 时控件显隐）：经 tab 注册表登记——
+// 守卫在核心**之前**记下切换前的活动网页 tab，跟随在核心**之后**做显隐推演。
 (function () {
-  // _webPrev 记在**本次调用的帧**上（守卫期写入、跟随期读取）：原来是包装器的
-  // 闭包局部变量，switchTab 同步重入时各层各有各的；记在模块级变量上则内层
-  // 会覆盖外层的（2026-12-03 抽查包装链时发现）
+  // _webPrev 记在**本次调用的帧**上（守卫期写入、跟随期读取）——记在
+  // 模块级变量上的话，switchTab 同步重入时内层会覆盖外层
   addSwitchGuard(function (pid, auto, frame) { frame.webPrev = _webCur(); });
   addSwitchFollow(function (pid, auto, frame) {
     const prev = frame.webPrev;
@@ -965,30 +947,30 @@ function _webNavigate(url, c) {
     if (isWeb) {
       _webActivePid = pid;
       // 目标 tab 控件显示 + 布局对齐；其余网页 tab 控件隐藏
-      // R-外泄根治：可见性全部收敛到推演（W31/W32 的阅读态守卫、a551
-      // 浮层联动、B22 定向语义全部由 _webReconcileVis 统一推导）
+      // 可见性全部收敛到推演：阅读态守卫、浮层联动、定向语义
+      // 全由 _webReconcileVis 统一推导
       _webReconcileVis();
-      // R9.6·第二拍：suspend 回推帧/后端隐藏完成在 ~100-300ms 后——
+      // 第二拍：suspend 回推帧/后端隐藏完成在 ~100-300ms 后——
       // 二次推演吸收该窗口内的任何中间态
       setTimeout(_webReconcileVis, 200);
       if (c._ctlPush) setTimeout(c._ctlPush, 30);
     } else if (prev && prev._tabId) {
-      // a555 审计修：关活动网页 tab 时 closeEditorTab 内部会自动回切
-      // （switchTab 重入）——若回切目标是另一个网页 tab，这里不得再隐藏
-      // （原先照藏 → 回切后的网页 tab 控件消失，用户看到空面板）
+      // 关活动网页 tab 时 closeEditorTab 内部会自动回切
+      //（switchTab 重入）——若回切目标是另一个网页 tab，这里不得再隐藏
+      //（照藏的话回切后的网页 tab 控件消失，用户看到空面板）
       const a = (typeof activePortId !== 'undefined')
         ? connections[activePortId] : null;
       const activeWeb = !!(a && a.meta && a.meta.kind === 'web');
-      if (!activeWeb) _webReconcileVis();   // R-外泄根治
+      if (!activeWeb) _webReconcileVis();
     }
   });
-  // 关 tab 联动：关闭网页 tab → dispose 控件。原是覆盖 window.closeEditorTab；
-  // 现由 closeEditorTab 入口处的关闭前守卫调用（位置不变：脏确认之前）
+  // 关 tab 联动：关闭网页 tab → dispose 控件。经 closeEditorTab 入口处
+  // 的关闭前守卫调用（脏确认之前）
   addEditorCloseGuard(function (pid) {
     const c = connections[pid];
     if (c && c.meta && c.meta.kind === 'web' && c._tabId) {
       try { _webCtl(c, { act: 'dispose' }); } catch (_) {}
-      // a555 审计修：解绑布局跟随——原先每关一个网页 tab 泄漏一份
+      // 解绑布局跟随——每关一个网页 tab 都必须解，否则泄漏一份
       // window 级 resize 闭包（强持 conn/wrap，还对已 dispose 控件发 layout）
       try { if (c._ctlResize) c._ctlResize.disconnect(); } catch (_) {}
       try { if (c._ctlPush) window.removeEventListener('resize', c._ctlPush); } catch (_) {}
@@ -997,16 +979,14 @@ function _webNavigate(url, c) {
   });
 })();
 
-// a475 休眠机制已退役（用户令 2026-11-20，产品取舍）：放弃后台 tab
-// 超 10 分钟的 about:blank 卸载回收（省内存，Edge sleeping tabs 等价物），
-// 换取切回即用无唤醒重载。注意 display:none 只停绘制不释放内存（guest
-// 进程/DOM/JS 堆仍在，Chromium 后台节流而已）——回收靠的就是被删掉的
-// 这套 about:blank 导航。_webSleep/_webWake/_webRestore 及双巡检定时器
-// 整体删除；_blanked 的 about:blank 链保留（属阅读模式）
+// 不做后台 tab 休眠（用户令，产品取舍）：切回即用无唤醒重载优先于省内存。
+// 注意 display:none 只停绘制不释放内存（guest
+// 进程/DOM/JS 堆仍在，Chromium 后台节流而已）。
+// _blanked 的 about:blank 链保留（属阅读模式）
 
-// ---- a475 阅读模式（a544 适配控件）----
+// ---- 阅读模式 ----
 function _webReaderToggle(on, skipRestore, c) {
-  c = c || _webCur();        // R2 审计 B7：可指定所属 tab（同型变体）
+  c = c || _webCur();        // 可指定所属 tab
   if (!c) return;
   const rd = c.wrap.querySelector('[data-web-reader]');
   const host = c.wrap.querySelector('.web-host');
@@ -1018,9 +998,9 @@ function _webReaderToggle(on, skipRestore, c) {
     rd.style.display = 'none';
     host.style.display = '';
     if (btn) btn.innerHTML = ICO16.book + ' 阅读';
-    _webReconcileVis();   // R-外泄根治：阅读退出=状态变化 → 推演
+    _webReconcileVis();   // 阅读退出=状态变化 → 推演
     if (!skipRestore && url) {
-      // R4 审计 W29（D8）：恢复走原生 GoBack（不加历史条目）；无
+      // 恢复走原生 GoBack（不加历史条目）；无
       // _blanked/无 back 可用（后端 no-op）时回落 Navigate
       if (c._blanked) { c._blanked = false; c._navSrc = 'restore'; _webCtl(c, { act: 'back' }); }
       else _webCtl(c, { act: 'nav', url });
@@ -1031,14 +1011,13 @@ function _webReaderToggle(on, skipRestore, c) {
   rd.style.display = '';
   host.style.display = 'none';
   // 阅读态：控件隐藏 + about:blank 释放页面 JS
-  // R4 审计 W29（D8）：进 about:blank 前查重——已在全隐态（连点/休眠
-  // 叠加）不重复导航，防原生历史堆叠多个 about:blank
+  // 进 about:blank 前查重——已在全隐态（连点叠加）不重复导航，防原生历史堆叠多个 about:blank
   if (!c._blanked) {
     c._blanked = true;
     _webCtl(c, { act: 'nav', url: 'about:blank' });
   }
-  _webReconcileVis();   // R-外泄根治：阅读进入=状态变化 → 推演
-  // 序号守卫（审计 O1）：连点 back/fwd 旧响应晚归不覆盖新正文
+  _webReconcileVis();   // 阅读进入=状态变化 → 推演
+  // 序号守卫：连点 back/fwd 旧响应晚归不覆盖新正文
   const mySeq = (c._ui.rseq = (c._ui.rseq || 0) + 1);
   fetch('/api/web/fetch_text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url }) })
@@ -1059,7 +1038,7 @@ function _webReaderToggle(on, skipRestore, c) {
     });
 }
 
-// ---- a475 站点缩放（阅读态 + 宿主区视觉缩放）----
+// ---- 站点缩放（阅读态 + 宿主区视觉缩放）----
 function _webHostOf(url) {
   try { return new URL(url).host; } catch (_) { return ''; }
 }
@@ -1068,8 +1047,8 @@ function _webZoomFor(url) {
   try { return parseFloat(localStorage.getItem('web-zoom:' + h)) || 1; } catch (_) { return 1; }
 }
 function _webApplyZoom(z, host, c) {
-  // a555 审计修：原 connections[WEB_PORTID] 恒 null——缩放全链路死代码
-  c = c || _webCur();        // R2 审计 B7：可指定所属 tab（同型变体）
+  // 别按单例常量取 conn——多开下恒空，缩放全链路成死代码
+  c = c || _webCur();        // 可指定所属 tab
   if (!c) return;
   c._ui.zoom = z;
   const hostEl = c.wrap.querySelector('.web-host');
@@ -1079,10 +1058,10 @@ function _webApplyZoom(z, host, c) {
   if (host) { try { localStorage.setItem('web-zoom:' + host, String(z)); } catch (_) {} }
 }
 function _webSyncUI(c) {
-  c = c || _webCur();        // R2 审计 B7：可指定所属 tab（同型变体）
+  c = c || _webCur();        // 可指定所属 tab
   if (!c) return;
   const url = (c._nav && c._nav.stack[c._nav.idx]) || '';
-  // a544：按钮态由控件事件回推（__webTabHist）维护——这里只管收藏星
+  // 按钮态由控件事件回推（__webTabHist）维护——这里只管收藏星
   const favs = _webFavs();
   const starred = url && favs.some(f => f.url === url);
   const starBtn = c.wrap.querySelector('[data-web="star"]');
@@ -1090,12 +1069,12 @@ function _webSyncUI(c) {
   starBtn.title = starred ? '取消收藏当前页' : '收藏当前页';
 }
 function _webAct(act, wrap) {
-  // R2 审计 B7：按钮属于哪个 wrap 就操作哪个 tab——原取 _webCur()，
-  // 对非激活 tab 点 收藏/阅读/发给Claude/后退/前进/刷新 全落在激活 tab 上。
+  // 按钮属于哪个 wrap 就操作哪个 tab（取 _webCur() 的话，对非激活 tab 点
+  // 收藏/阅读/发给Claude/后退/前进/刷新 全落在激活 tab 上）。
   const c = connections[(wrap && wrap.dataset.portId) || ''] || _webCur();
   if (!c) return;
   const url = (c._nav && c._nav.stack[c._nav.idx]) || '';
-  // R4 审计 W28（D8）：后退/前进打导航来源标记——下一条 SourceChanged
+  // 后退/前进打导航来源标记——下一条 SourceChanged
   // 对栈做指针移动而非写入（对账见 __webTabUrl）
   if (act === 'back') { c._navSrc = 'back'; _webCtl(c, { act: 'back' }); return; }
   if (act === 'fwd') { c._navSrc = 'fwd'; _webCtl(c, { act: 'fwd' }); return; }
@@ -1105,7 +1084,7 @@ function _webAct(act, wrap) {
     return;
   }
   if (act === 'read') { _webReaderToggle(!c._ui.reader, false, c); return; }
-  // 2026-11-25 用户令：下载入口挂在网页标签页工具栏（密码钥匙右边），
+  // 用户令：下载入口挂在网页标签页工具栏（密码钥匙右边），
   // 每 tab 各一个；面板按这个按钮定位（见 downloads.js 的 show()）
   if (act === 'dl') {
     if (DL && typeof DL.toggleFrom === 'function') {
@@ -1141,10 +1120,10 @@ function _webAct(act, wrap) {
     return;
   }
   if (act === 'pw') {
-    // 壳形态：当前站点密码菜单（填充/显示/删除）；旧 pywebview 形态仍走
-    // 原生 WebView2 密码库管理。
+    // 壳形态：当前站点密码菜单（填充/显示/删除）；非壳形态走下面的
+    // 后端 /api/web/tabs 链（已是空实现，只是不炸）。
     if (_WV) { _pwSiteMenu(); return; }
-    // a592：浮层隐藏控件是「推演 + 观察器」异步链（MutationObserver 只盯
+    // 浮层隐藏控件是「推演 + 观察器」异步链（MutationObserver 只盯
     // class 属性，菜单是新建节点先插 DOM 后 render）——先同步推演一次、
     // 再在下两帧补两次，保证菜单出现前原生控件已经藏好（否则首帧菜单被
     // 原生子窗口整块盖住，用户只看到"一闪"）。
@@ -1187,18 +1166,18 @@ function _webAct(act, wrap) {
   }
 }
 
-// a484：NewWindowRequested 路由（main.py 类级 patch 经 evaluate_js 调入）。
-// 网页 tab 里点 target=_blank 链接 / window.open → 不再被系统浏览器抢走，
+// NewWindowRequested 路由（main.py 类级 patch 经 evaluate_js 调入）。
+// 网页 tab 里点 target=_blank 链接 / window.open → 不被系统浏览器抢走，
 // 在网页 tab 内导航（工具内打开）。没有网页 tab 时顺手开一个。
 const __newWindow = function (url) {
   try {
-    buildWebPanelTab(url, { newTab: true });   // a554：外链开新 tab。guest
-    // 侧的开窗由主进程 deny 后经 onWebTabOpen 推回这里（P0 审计修）
+    buildWebPanelTab(url, { newTab: true });   // 外链开新 tab。guest
+    // 侧的开窗由主进程 deny 后经 onWebTabOpen 推回这里
   } catch (_) {}
 };
 
-// R1 审计 W13：控件初始化失败（EnsureCoreWebView2Async 异常）——后端
-// 已回收控件，前端关掉假活 tab 并提示（原先 tab 永远空白假活）
+// 控件初始化失败（EnsureCoreWebView2Async 异常）——后端
+// 已回收控件，前端关掉假活 tab 并提示（不关的话 tab 永远空白假活）
 const __webTabDead = function (tabId, err) {
   try {
     const c = Object.values(connections).find(
@@ -1210,28 +1189,28 @@ const __webTabDead = function (tabId, err) {
   } catch (_) {}
 };
 
-// a483：右键分区放行。pywebview 非 debug 全局禁右键，现改为全局开（main.py
-// on_loaded 置 AreDefaultContextMenusEnabled=True）——本页除网页 tab 外的
+// 右键分区放行。pywebview 非 debug 全局禁右键，全局开在 main.py
+// on_loaded 置 AreDefaultContextMenusEnabled=True——本页除网页 tab 外的
 // 全部区域在捕获阶段 preventDefault 恢复屏蔽；.web-body 内放行原生菜单
-// （刷新/后退/复制/查看源码/检查等；跨域 iframe 内右键由渲染进程直接出
-// 原生菜单，事件不达父页，天然放行）。各模块自建右键菜单（文件树/tab/
+// （刷新/后退/复制/查看源码/检查等；网页控件内右键由控件自身处理，
+// 事件不达父页，天然放行）。各模块自建右键菜单（文件树/tab/
 // 终端等）本就自带 preventDefault + stopPropagation，不受影响。
 document.addEventListener('contextmenu', (e) => {
-  // a624（用户令）：主 UI 文档一律不放行原生菜单（其「重新加载」= 整工具
-  // 刷新；「web 上刷新刷掉整个工具」的根因：阅读/休眠态控件隐藏后
+  // （用户令）：主 UI 文档一律不放行原生菜单（其「重新加载」= 整工具
+  // 刷新；「web 上刷新刷掉整个工具」的根因：阅读态控件隐藏后
   // .web-body 右键落到主文档菜单）。WebView2 控件 HWND 覆盖区的右键由
   // 控件自身处理（事件不到主文档，天然放行不受影响）。
   const inWeb = e.target && e.target.closest
       && e.target.closest('.web-body, .web-reader');
   if (!inWeb) e.preventDefault();
 }, true);
-// a624（用户令）：F5/Ctrl+R 不再整刷工具（浏览器级快捷键已在 WebView2
+// （用户令）：F5/Ctrl+R 不整刷工具（浏览器级快捷键已在 WebView2
 // 层屏蔽）。前端保留一条路由：激活 tab 恰为网页时，F5 改刷该网页
 // （浏览器语义）；其余情况吞掉。整工具刷新改由后端日志窗的图标按钮触发。
 document.addEventListener('keydown', (e) => {
   if (!(e.key === 'F5' || (e.ctrlKey && /^r$/i.test(e.key)))) return;
   e.preventDefault();
-  // R9 审计 B26：只认「激活 tab 恰为网页」——_webCur() 有回落第一个
+  // 只认「激活 tab 恰为网页」——_webCur() 有回落第一个
   // 网页 conn 的语义，激活非网页 tab 时按它取会把 reload 泄漏给后台
   // 网页 tab。激活判定用 activePortId（顶层激活 tab 的权威来源）。
   const a = (typeof activePortId !== 'undefined') ? connections[activePortId] : null;
@@ -1245,13 +1224,13 @@ document.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
     e.preventDefault();
     const u = _webNormUrl(bar.value);
-    // R3 审计 W23/A10''（R8 W35 补漏合）：非空输入被拦成 '' = 非法协议，
+    // 非空输入被拦成 '' = 非法协议，
     // 给可见反馈；真空输入才走「开网页 tab（恢复会话）」
     if (!u) {
       if (bar.value.trim()) { showBanner('该协议不允许在内嵌浏览器打开', 2500, true); return; }
       buildWebPanelTab(); bar.value = ''; bar.blur(); return;   // 灵动岛：清空+缩回
     }
-    // a556（用户令）：顶栏输入网址回车即开新网页 tab——浏览器地址栏语义
+    // （用户令）：顶栏输入网址回车即开新网页 tab——浏览器地址栏语义
     buildWebPanelTab(u, { newTab: true });
     bar.value = ''; bar.blur();   // 灵动岛：清空+缩回（打开网址不受影响）
   });
@@ -1259,9 +1238,9 @@ document.addEventListener('keydown', (e) => {
   if (fav) fav.onclick = (e) => { e.stopPropagation(); _webFavMenu(fav); };
 })();
 
-let __fcPwToken = '';   // RA12：密码管理器鉴权 token（boot 后经 /api/status 取得）
-let __fcPwTokenPromise = null;   // a591：token 拉取的 in-flight 共享（防首次打开 403）
-// ---- a583 密码管理器：列出原生密码库（Chromium Login Data）已存站点，
+let __fcPwToken = '';   // 密码管理器鉴权 token（boot 后经 /api/status 取得）
+let __fcPwTokenPromise = null;   // token 拉取的 in-flight 共享（防首次打开 403）
+// ---- 密码管理器：列出原生密码库（Chromium Login Data）已存站点，
 // 支持显示明文（后端三层解密）与删除（库锁定时挂起、退出后生效） ----
 function _webPwMgr() {
   const old = document.getElementById('webPwMenu');
@@ -1272,9 +1251,8 @@ function _webPwMgr() {
   menu.className = 'web-fav-menu';
   menu.innerHTML = '<div class="web-fav-title">密码管理 · 读取中…</div>';
   document.body.appendChild(menu);
-  // a592（用户实锤「往上弹」）：工具条贴着窗口顶部，锚点上方永远放不下，
-  // 原逻辑先试上方、放不下才落下方——但首个 render 前菜单高度只有一行
-  // 「读取中」，此时上方判定可能成立 → 菜单向上弹。改为**默认向下**：
+  // （用户实锤「往上弹」）：工具条贴着窗口顶部，锚点上方永远放不下；
+  // 首帧菜单只有一行「读取中」，先试上方的判定会误判 → **默认向下**，
   // 只有下方确实放不下且上方放得下才向上（与下拉框直觉一致）。
   const pos = () => {
     const r = anchor.getBoundingClientRect();
@@ -1298,9 +1276,9 @@ function _webPwMgr() {
     }
   };
   setTimeout(() => document.addEventListener('click', close, true), 0);
-  // a591：token 必须「先取后用」——原实现发起 fetch 后不等结果就往下走，
-  // 首次打开（刷新页面后第一次点 🔑）必然无 token → pw_list 403 →
-  // render([]) → 把一个有密码的库显示成「还没有保存过密码」。第二次才正常。
+  // token 必须「先取后用」——不等结果就往下走的话，首次打开必然无
+  // token → pw_list 403 → render([]) → 把一个有密码的库显示成
+  //「还没有保存过密码」。
   const ensurePwToken = () => {
     if (__fcPwToken) return Promise.resolve(__fcPwToken);
     if (__fcPwTokenPromise) return __fcPwTokenPromise;
@@ -1316,7 +1294,7 @@ function _webPwMgr() {
     // 每次调用都先确保 token 就位（并发调用共享同一个 in-flight promise）
     return ensurePwToken().then(() => {
       const headers = { 'Content-Type': 'application/json' };
-      if (__fcPwToken) headers['X-FC-Token'] = __fcPwToken;   // RA12：密码端点鉴权
+      if (__fcPwToken) headers['X-FC-Token'] = __fcPwToken;   // 密码端点鉴权
       return fetch('/api/web/tabs', {
         method: 'POST', headers,
         body: JSON.stringify(body)
@@ -1353,7 +1331,7 @@ function _webPwMgr() {
         });
         return;
       }
-      // a592（用户实锤「只能显隐，不能手动改」）：改密码——行内换成输入框，
+      // （用户实锤「只能显隐，不能手动改」）：改密码——行内换成输入框，
       // 回车保存 / Esc 取消。库被 Chromium 占用的情形由后端挂起、退出时落盘。
       const ed = e.target.closest('[data-pw-edit]');
       if (ed) {
@@ -1368,12 +1346,12 @@ function _webPwMgr() {
           'type="password" placeholder="输入新密码后回车保存" spellcheck="false" autocomplete="off" name="web_pw_new">';
         const inp = nm.querySelector('[data-pw-inp]');
         inp.focus();
-        // a594（审计 #7）：原 done(true) 在 blur 时无条件提交——打到一半点别处
-        // 就把半截输入入库；空串更会把已存密码无声清成空的（立即执行路径
+        // blur 时不得无条件提交——打到一半点别处会把半截输入入库；
+        // 空串更会把已存密码无声清成空的（立即执行路径
         // 会真写 v10 加密的空串）。三道闸：
         //   ① 只有显式回车才保存（blur 一律视为取消）
         //   ② 空白串拒绝提交并提示
-        //   ③ 输入框 type=password（原来是 text，改密码全程明文显示在屏幕上）
+        //   ③ 输入框 type=password（改密码全程明文显示在屏幕上不行）
         let settled = false;
         const done = (save) => {
           if (settled) return;
@@ -1406,7 +1384,7 @@ function _webPwMgr() {
           else if (ev.key === 'Escape') { ev.preventDefault(); done(false); }
           ev.stopPropagation();
         });
-        // blur = 取消（不再提交）。用 setTimeout 让 Escape 的显式取消先落。
+        // blur = 取消（不提交）。用 setTimeout 让 Escape 的显式取消先落。
         inp.addEventListener('blur', () => setTimeout(() => done(false), 0));
         return;
       }
@@ -1425,7 +1403,7 @@ function _webPwMgr() {
       }
     };
   };
-  // a591：403/失败不能渲染成「还没有保存过密码」——那是把鉴权失败说成空库，
+  // 403/失败不能渲染成「还没有保存过密码」——那是把鉴权失败说成空库，
   // 用户会以为自己的密码丢了。只有 ok 且 items 为空才是真·空态。
   api({ act: 'pw_list' }).then(j => {
     if (!j || !j.ok) {
@@ -1478,7 +1456,7 @@ function _pwConfirm(msg) {
 }
 
 // ---- 🔑 当前站点密码菜单（壳形态）：填充 / 显示 / 删除 ----
-// 只列当前页 origin 的条目（旧全站内置库列表退役）；没有条目时提示登录保存。
+// 只列当前页 origin 的条目；没有条目时提示登录保存。
 function _pwSiteMenu() {
   const old = document.getElementById('webPwSiteMenu');
   if (old) { old.remove(); return; }
@@ -1605,7 +1583,7 @@ function _pwSiteMenu() {
   setTimeout(() => document.addEventListener('click', onDoc, true), 0);
 }
 
-// ---- P3 密码保存提示（壳形态）：登录提交后主进程推送 fc:pw-save-prompt
+// ---- 密码保存提示（壳形态）：登录提交后主进程推送 fc:pw-save-prompt
 //（只含 origin/user，不含密码）；用户点「保存」才落盘。多提示覆盖时先
 // 作废旧 pending，避免主进程里堆一串等待确认的明文。
 let _pwPromptEl = null;
@@ -1781,7 +1759,7 @@ if (_WV && shell.raw && shell.has('onPwSuggestHide')) {
 function _webFavMenu(anchor) {
   const old = document.getElementById('webFavMenu');
   if (old) { old.remove(); return; }
-  // a592：同密钥菜单——首帧前先同步收掉原生控件，否则菜单被 HWND 盖住
+  // 同密钥菜单——首帧前先同步收掉原生控件，否则菜单被 HWND 盖住
   if (typeof __webHideCtlNow === 'function') __webHideCtlNow();
   const favs = _webFavs();
   const cur = (_webCur() && _webCur()._nav.stack[_webCur()._nav.idx]) || '';
@@ -1793,7 +1771,7 @@ function _webFavMenu(anchor) {
   if (_wc && _wc._nav.idx >= 0 && _wc._nav.stack[_wc._nav.idx]) {
     html += `<div class="web-fav-cur" data-fav-resume>${ICO16.restore} 恢复上次网页（${esc(_webShortUrl(_wc._nav.stack[_wc._nav.idx]))}）</div>`;
   }
-  if (cur && _webCur()) {   // a555 审计修：原 connections[WEB_PORTID] 恒 null，入口永不渲染
+  if (cur && _webCur()) {   // cur 判空——按单例常量取的话恒空，入口永不渲染
     const starred = favs.some(f => f.url === cur);
     html += `<div class="web-fav-cur" data-fav-act="${starred ? 'unstar' : 'star'}">`
       + (starred
@@ -1810,12 +1788,12 @@ function _webFavMenu(anchor) {
   document.body.appendChild(list);
   const r = anchor.getBoundingClientRect();
   list.style.right = Math.max(8, window.innerWidth - r.right - 4) + 'px';
-  // 审计修：上方放不下（菜单高于锚点上沿距离）时改锚点下方开，且钳到视口
+  // 上方放不下（菜单高于锚点上沿距离）时改锚点下方开，且钳到视口
   const topUp = r.top - list.offsetHeight - 6;
   list.style.top = (topUp >= 8 ? topUp : Math.min(r.bottom + 6,
     Math.max(8, window.innerHeight - list.offsetHeight - 8))) + 'px';
   const close = (ev) => {
-    // R9.12：★ 按钮内嵌 SVG 后点击 target 是 svg/path 而非按钮本身，
+    // ★ 按钮内嵌 SVG 后点击 target 是 svg/path 而非按钮本身，
     // ev.target !== anchor 误判「点在外面」→ 先移除再被 onclick 当作
     // 重新打开 → 菜单永远收不回（用户实锤）。与 editor.js nf-menu 同款
     // contains 判定：点在锚点元素内 = 不是外点
@@ -1834,7 +1812,7 @@ function _webFavMenu(anchor) {
       _webFavsSave(favs2);
       list.remove();
       _webFavMenu(anchor);
-      // R3 审计 W26：删除的收藏可能正被任意后台网页 tab 持有——逐个
+      // 删除的收藏可能正被任意后台网页 tab 持有——逐个
       // 同步星标态（web tab 数量少，全量同步成本可忽略）
       for (const pid in connections) {
         const cw = connections[pid];
@@ -1855,7 +1833,7 @@ function _webFavMenu(anchor) {
       list.remove();
       return;
     }
-    // R-命名统一·备注编辑：铅笔按钮进入行内编辑（输入框+对勾），对勾/Enter 保存
+    // 备注编辑：铅笔按钮进入行内编辑（输入框+对勾），对勾/Enter 保存
     const okBtn = e.target.closest('[data-fav-note-ok]');
     if (okBtn) {
       e.stopPropagation();
@@ -1874,7 +1852,7 @@ function _webFavMenu(anchor) {
     if (item) {
       if (item.dataset.favEditing) return;   // 编辑态：行内点击不触发打开
       const f = _webFavs()[+item.dataset.favI];
-      // RC2（红队）：消费端 scheme 白名单——历史/种子回填的 file:// 收藏
+      // 消费端 scheme 白名单——历史/种子回填的 file:// 收藏
       // 点击即拦（服务端清洗只管新写入，存量数据在此兜底）
       if (f && /^https?:\/\//i.test(f.url)) buildWebPanelTab(f.url, { newTab: true });
       else if (f) showBanner('该收藏协议不允许在内嵌浏览器打开', 2500, true);
@@ -1883,7 +1861,7 @@ function _webFavMenu(anchor) {
   });
 }
 
-// R-命名统一·备注编辑：行内编辑态（移除 data-fav-i 的打开语义由
+// 备注编辑：行内编辑态（移除 data-fav-i 的打开语义由
 // favEditing 标记拦截；Enter/对勾 保存、Esc 取消）
 function _webFavEnterEdit(list, anchor, idx) {
   const row = list.querySelector(`[data-fav-i="${idx}"]`);
@@ -1921,6 +1899,5 @@ function _webFavSaveNote(list, anchor, idx, val) {
   _webFavMenu(anchor);
 }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { __webTabUrl, __webTabHist, __webTabTitle, __webTabLoad, __webTabShot, __webTabNew, __newWindow, __webTabDead };
-export { __webUiIsOwner, __fcDiag };   // __fcDiag：R9.13 排障入口（导出只为 console 里读得到）
+export { __webUiIsOwner, __fcDiag };   // __fcDiag：排障入口（导出只为 console 里读得到）

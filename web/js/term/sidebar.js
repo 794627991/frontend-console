@@ -9,8 +9,7 @@ import { buildTerminal, triggerReconnect } from './terminal-core.js';
 import { jumpToBottom } from './history.js';
 import { buildCtxMenu } from '../core/ctx-menu.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// fcSidebarShow 在下方 IIFE 闭包里赋值，先在模块顶层声明占位（undefined 起步）
 let fcSidebarShow;
 async function loadPorts() {
   try {
@@ -42,12 +41,11 @@ async function loadPorts() {
 // 返回后端 j（{ok, err}）；失败不再右下角弹泡——由连接弹窗内联显示，
 // 成功才由调用方关弹窗。异常统一转 {ok:false, err}。
 async function _recentAdd(item) {
-  // a667：回归测试模式不写用户 config（headless 测试会打开 fixtures/终端，
-  // 旧行为每次都把测试条目写进锚点 config.json）。
+  // 回归测试模式不写用户 config：headless 测试会打开 fixtures/终端，
+  // 测试条目不能进锚点 config.json。
   if (window.__FC_REGRESSION) return;
   // 记录最近打开（失败静默——列表是辅助功能，不能阻塞连接流程）。
-  // 后端响应带去重后的最新列表，直接同步进 _recentList 再渲染——
-  // 之前渲染的是本地旧数组，导致"打开后不显示、重启才显示"。
+  // 后端响应带去重后的最新列表，直接同步进 _recentList 再渲染。
   try {
     const r = await fetch('/api/recent', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(item)});
     const j = await r.json();
@@ -79,11 +77,10 @@ async function connectPort(port, baud, quiet) {
 }
 
 async function connectSSH(host, port, username, password, key_path, quiet) {
-  // a606/a607：嵌入式设备的 dropbear 可能 15~20 秒才发 SSH banner（实测
+  // 嵌入式设备的 dropbear 可能 15~20 秒才发 SSH banner（实测
   // 某台 dropbear 设备要 20.2s）。上限 120s，等待过程做成倒计时 + 取消。
-  // a610：取消改用**逐次令牌**——后端按 token 打标记，本次连接结束即作废。
-  // 原来按 port_id 打裸标记，审计实测导致「旧标记杀新连接」「误杀双开的
-  // 另一条会话」。
+  // 取消用**逐次令牌**——后端按 token 打标记，本次连接结束即作废。
+  // 别按 port_id 打裸标记：会「旧标记杀新连接」「误杀双开的另一条会话」。
   const CONNECT_TIMEOUT = 120;
   const connToken = 'ct-' + Date.now().toString(36) + '-' +
                     Math.random().toString(36).slice(2, 10);
@@ -99,8 +96,8 @@ async function connectSSH(host, port, username, password, key_path, quiet) {
       body: JSON.stringify({ conn_token: connToken }),
     }).catch(() => {});
   };
-  // quiet（连接弹窗确认框）也要有倒计时和取消——审计指出原来只有快捷
-  // 打开有，手工填表那条路径卡 120 秒毫无反馈。
+  // quiet（连接弹窗确认框）路径同样要有倒计时和取消——手工填表那条路径
+  // 卡 120 秒毫无反馈不行。
   const nid = notifyTask({
     type: 'ssh',
     title: `正在连接 ${username}@${host}:${port}`,
@@ -121,7 +118,7 @@ async function connectSSH(host, port, username, password, key_path, quiet) {
     if (j.ok) {
       const port_id = j.port_id;
       if (nid) notifyTaskDone(nid, {ok:true, title:`已连接 ${username}@${host}:${port}`, detail:'SSH'});
-      // v3.5.315：双开实例标签区分（后端序号 #2/#3… 只在多开时出现）
+      // 双开实例标签区分（后端序号 #2/#3… 只在多开时出现）
       const _dup = /#(\d+)$/.exec(port_id);
       const _lbl = `${username}@${host}` + (_dup ? ` ·${_dup[1]}` : '');
       const conn = buildTerminal(port_id, {kind:'ssh', label:_lbl, host, user:username});
@@ -168,7 +165,7 @@ async function connectTelnet(host, port, quiet) {
   } catch(e) { if (nid) notifyTaskDone(nid, {ok:false, title:`Telnet 连接请求失败 ${host}:${port}`, detail:String(e), ms:8000}); return {ok: false, err: 'Telnet 连接请求失败：' + e}; }
 }
 
-// a581（用户需求）：本地终端——起来直接就是可敲命令的 shell 窗口
+// 本地终端（用户需求）：起来直接就是可敲命令的 shell 窗口
 // 名字映射必须在 connectShell 之前定义：const 有 TDZ，函数体虽在调用时才求值，
 // 但把常量放前面能消除「先调后定义」的阅读歧义。
 const SHELL_LABEL = { cmd: '命令提示符', powershell: 'PowerShell', pwsh: 'PowerShell 7', bash: 'Git Bash' };
@@ -199,20 +196,14 @@ async function connectShell(shell, cwd, quiet) {
   } catch(e) { if (nid) notifyTaskDone(nid, {ok:false, title:'打开终端请求失败', detail:String(e), ms:8000}); return {ok: false, err: '打开终端请求失败：' + e}; }
 }
 
-function closeConnection(portId) {  // D-3（P3）附带防御：直调 closeConnection 绕过编辑器完整 dispose 链
-  // （hex/diff/bindiff 无专属关闭函数——四类统一转发，sidebar.js:198/:233 实证）
-  // （编辑器 _edCloseNow 的完整 dispose）=5 倍泄漏（3.1MB/次 vs 0.58MB）
-  // R3 审计 W22（P1）：web 必须同样转发——web-panel 的 closeEditorTab
-  // 包装负责 dispose REST + resize/layout 监听清理 + _webActivePid 清理；
-  // 落本函数通用清理 = 控件永不 Dispose + 幽灵监听发 layout(0,0,0,0)
-  // 把全部存活网页控件缩成 50×50（侧栏 ✕ 与抽屉批量关闭两条路径可达）
-  // 全盘模块化阶段 3（M3）：经 tab 注册表的通用关闭入口（editor.js 登记的
-  // 编辑器族关闭），侧栏不再直接引用编辑器的 closeEditorTab。原来这里有
-  // `typeof closeEditorTab === 'function'` 守卫，编辑器没加载时会落下面的通用
-  // 清理；现在单入口形态下编辑器模块与本文件同图加载，不存在「没加载」——
-  // 关闭入口没登记时 tabClose 判空即返回，不落通用清理去发必 404 的
-  // /api/disconnect。（2026-12-03 对抗审计 A：原注释称「与原来等价的空转」，
-  // 其实原来不是空转；差异只在这个已不存在的场景里）
+function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完整 dispose——见下
+  // 编辑器族（edit/hex/diff/bindiff/web）必须走 tabClose 的完整关闭链
+  // （editor.js 在 tab 注册表登记）：dispose REST + resize/layout 监听清理 +
+  // _webActivePid 清理只有那条链做；落本函数通用清理 = 控件永不 Dispose +
+  // 幽灵监听发 layout(0,0,0,0) 把全部存活网页控件缩成 50×50（侧栏 ✕ 与
+  // 抽屉批量关闭两条路径可达），泄漏也是完整 dispose 的 5 倍
+  //（3.1MB/次 vs 0.58MB）。关闭入口没登记时 tabClose 判空即返回，不落
+  // 通用清理去发必 404 的 /api/disconnect。
   if (/^(edit|hex|diff|bindiff|web):/.test(portId)) {
     tabClose(portId); return;   // 产品路径统一走编辑器族的关闭链
   }
@@ -229,14 +220,14 @@ function closeConnection(portId) {  // D-3（P3）附带防御：直调 closeCon
     // 移除串口搜索分栏的 document 级监听器，避免泄漏
     if (conn.termSplitMove) document.removeEventListener('mousemove', conn.termSplitMove);
     if (conn.termSplitUp) document.removeEventListener('mouseup', conn.termSplitUp);
-    // a237 P1（第5轮A4）：面板类 tab（proxy 等）从侧栏 ✕ 关闭落本函数，
-    // 此前不清轮询定时器——proxy 的 pollTimer（3s /api/proxy/status）+
-    // tickTimer（1s）空转到退出，脱离 DOM 的 display 残留让面板自停条件
-    // 永不成立。对齐 _edCloseNow 的清理面
+    // 面板类 tab（proxy 等）从侧栏 ✕ 关闭也落本函数，轮询定时器必须清——
+    // proxy 的 pollTimer（3s /api/proxy/status）+ tickTimer（1s）不清会
+    // 空转到退出，脱离 DOM 的 display 残留让面板自停条件永不成立。
+    // 清理面对齐 _edCloseNow
     if (conn.pollTimer) { clearInterval(conn.pollTimer); conn.pollTimer = null; }
     if (conn.tickTimer) { clearInterval(conn.tickTimer); conn.tickTimer = null; }
     if (conn.diskWatchTimer) { clearInterval(conn.diskWatchTimer); conn.diskWatchTimer = null; }
-    // a237 P3：一次性微批/高亮定时器补清（200-500ms 悬挂窗口内不该再触发；
+    // 一次性微批/高亮定时器补清（200-500ms 悬挂窗口内不该再触发；
     // _kwTimer 到期还会在已 dispose 的 term 上抛未捕获异常）
     if (conn._resizeTimer) { clearTimeout(conn._resizeTimer); conn._resizeTimer = null; }
     if (conn._writeFlushTimer) { clearTimeout(conn._writeFlushTimer); conn._writeFlushTimer = null; }
@@ -250,13 +241,13 @@ function closeConnection(portId) {  // D-3（P3）附带防御：直调 closeCon
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
     return ka[0] !== kb[0] ? ka[0] - kb[0] : (ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0);
   });
-  // 对齐 _edCloseNow（v4.1 同锤修复的漏网路径）：关的不是活动 tab 不动激活态；
-  // 关的是活动 tab 优先回「来时的 tab」（switchTab 记录），无来路才回排序首位。
-  // 旧逻辑无条件切排序首位——关后台 tab 也把用户从当前视图拽走（第2轮盲测实锤）
+  // 清理面对齐 _edCloseNow：关的不是活动 tab 不动激活态；
+  // 关的是活动 tab 优先回「来时的 tab」（switchTab 记录），无来路才回排序首位
+  // ——关后台 tab 也不把用户从当前视图拽走
   const back = takeTabBack();
   if (remaining.length) {
     if (activePortId === portId) {
-      // a455：自动回切不计 MRU（与 harness 关 tab 同约定）
+      // 自动回切不计 MRU（与 harness 关 tab 同约定）
       switchTab(back && connections[back] ? back : remaining[0], true);
     }
   } else {
@@ -290,9 +281,8 @@ function refreshSidebar() {
     portList.innerHTML = '';
     ids.forEach(pid => {
       const conn = connections[pid];
-      // a239 B4-P2: 畸形 conn（meta 缺失）跳过本行而非抛 TypeError——原实现
-      // 在 forEach 中段抛出会留下「计数已写、列表空白」的撕裂态（5s 轮询
-      // 每轮重抛，侧栏永久空白）
+      // 畸形 conn（meta 缺失）跳过本行而非抛 TypeError：forEach 中段抛出会
+      // 留下「计数已写、列表空白」的撕裂态（5s 轮询每轮重抛，侧栏永久空白）
       if (!conn || !conn.meta) { console.warn('skip malformed conn', pid); return; }
       const item = document.createElement('div');
       item.className = 'port-item connected' + (pid === activePortId ? ' active' : '');
@@ -303,7 +293,7 @@ function refreshSidebar() {
       const isEdit = conn.meta.kind === 'editor' || conn.meta.kind === 'hex' || conn.meta.kind === 'diff' || conn.meta.kind === 'bindiff';
       const isShell = conn.meta.kind === 'shell';
       const isHarness = conn.meta.kind === 'harness';
-      // a434：版本面板（独立主区 tab）无连接语义，关闭走 closeEditorTab
+      // 版本面板（独立主区 tab）无连接语义，关闭走 closeEditorTab
       // （触发 _edCloseNow 的清理链）；误走 closeConnection 会发必然 404 的
       // /api/disconnect
       const isVcs = conn.meta.kind === 'vcs';
@@ -317,18 +307,18 @@ function refreshSidebar() {
         } catch (_) { return String(u).slice(0, 40); }
       })() : '';
       // 编辑类 tab desc 前缀用后缀专属 SVG 图标（file-icons.js）；hex/对比/日志
-      // 用 icons.js 线性图标（a261：emoji 退役；内联位加 vertical-align 对齐）
+      // 用 icons.js 线性图标（内联位加 vertical-align 对齐）
       const edIcon = (isEdit && conn.meta.kind === 'editor') ? fileIconHtml(conn.meta.label || '', 12) + ' 笔记'
                     : conn.meta.kind === 'bindiff' ? '<span>' + ICO16.compare + '</span> bin 对比'
                     : isEdit ? (conn.meta.kind === 'hex' ? '<span>' + ICO16.wrench + '</span> hex'
                               : '<span>' + ICO16.compare + '</span> 对比')
                     : isLog ? '<span>' + ICO16.log + '</span> 日志' : '';
-      // a209批4：编辑器/hex/对比外部文件副行显示【相对根路径】（用户点名
+      // 编辑器/hex/对比外部文件副行显示【相对根路径】（用户点名
       //「打开的文件显示具体路径」）——VSCode OPEN EDITORS 同款信息密度。
-      // 全盘模块化阶段 3（M3）：相对化由 tree-fileops.js 在 tab 注册表登记
-      //（setPathTail）——原来这里直接调它的 _treeRootOf，侧栏因此依赖文件树
+      // 相对化由 tree-fileops.js 在 tab 注册表登记（setPathTail），侧栏不
+      // 直接依赖文件树
       const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(pathTail(conn.extPath)) : edIcon) : isVcs ? 'git / svn 工作副本' : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${(conn.meta.cwd || '').split(/[\\\\/]/).pop() || ''}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
-      // 字符数 / 行列文本：编辑器族通用，editor.js 在 tab 注册表登记（原直接调它的 _edStatText）
+      // 字符数 / 行列文本：编辑器族通用，editor.js 在 tab 注册表登记
       const rowCount = conn.term ? conn.term.buffer.active.length : (conn.logState ? conn.logState.total : (isEdit ? editorStatText(conn) : 0));
       // 编辑器类 tab：未保存时名字带 * + dirty 类（led 橙色，与 _edMarkTab 同步）
       const isDirty = isEdit && conn.dirty;
@@ -345,9 +335,9 @@ function refreshSidebar() {
         // hex 走 closeEditorTab（有脏确认）：落 closeConnection 会绕过
         // dirty 检查直接丢修改，还发一个必 404 的 /api/disconnect
         if (e.target.dataset.close) { e.stopPropagation();
-          // 全盘模块化阶段 3（M3）：log / harness 各自在 tab 注册表登记了关闭函数，
-          // 编辑器族与版本面板走注册表的通用关闭（editor.js 登记）——类型集合与
-          // 原分派表逐项一致；其余类型仍走 closeConnection 的通用清理
+          // log / harness 各自在 tab 注册表登记了关闭函数，
+          // 编辑器族与版本面板走注册表的通用关闭（editor.js 登记）；
+          // 其余类型仍走 closeConnection 的通用清理
           if (isLog || isEdit || isHarness || isVcs) tabClose(pid);
           else closeConnection(pid);
           return; }
@@ -371,14 +361,9 @@ function refreshSidebar() {
   }
   // 【tab 位置不变量·用户铁律】tab 栏永不自动重排——除非用户手动移动（拖拽/
   // 固定/取消固定），位置永远保持打开时的落位（Chrome/所有浏览器的行为）。
-  // 历史演进（均已退役）：
-  //   v1 按类型桶自动重排（与侧栏列表同序）→ 用户新开的 tab 30s 内从末尾
-  //     "跳"到类型组位置（乱七八糟的跳变源头）；
-  //   v2 拖拽/pin 后让位 + a286R16 有 pinned 不重排——挡住了大部分但仍存在
-  //     "无 pin 未拖拽"场景的重排跳变；
-  //   v3（本条）整段重排退役：侧栏列表仍按类型排序展示（那是列表自己的排序），
-  //     tab 栏只认用户的手。sortKeyFn/_tabOrderManual 保留定义（其他调用方
-  //     仍在用），仅此处不再重排
+  // 别给 tab 栏加任何按类型/顺序的自动重排：用户新开的 tab 会从末尾"跳"走。
+  // 侧栏列表按类型排序展示是列表自己的排序，tab 栏只认用户的手；
+  // sortKeyFn/_tabOrderManual 保留定义（其他调用方仍在用），仅此处不重排
 }
 let _sidebarKey = '';
 
@@ -386,8 +371,8 @@ async function refreshGlobalStatus() {
   try {
     const r = await fetch('/api/status');
     const j = await r.json();
-    // 顶栏「N 个连接」指示器已移除（改为帮助按钮）；此函数仍被
-    // init.js/连接流程调用——保留 /api/status 探活语义，元素不在就静默。
+    // 此函数仍被 init.js/连接流程调用——保留 /api/status 探活语义，
+    // 元素不在就静默。
     const gs = $('globalStatus');
     if (gs) {
       const n = Object.keys(j.ports || {}).length;
@@ -398,18 +383,17 @@ async function refreshGlobalStatus() {
 }
 
 // ============================================================
-// 键盘输入（v0.3.0：xterm 自带输入，cmdInput 隐藏框不再承载焦点；
+// 键盘输入（xterm 自带输入，cmdInput 隐藏框不承载焦点；
 // 这里仅保留全局快捷键：Ctrl+End 跳底、Ctrl+L 清屏等）
 // ============================================================
 document.addEventListener('keydown', (e) => {
-  // 文档内搜索（v3.5.310 可配置，默认 Ctrl+F；loose=宽松保持原不排 Shift 行为）：
+  // 文档内搜索（可配置，默认 Ctrl+F；loose=宽松，不排 Shift）：
   // 日志 tab → 激活底部查找分栏
   const _docHit = hkMatch(e, _HK && _HK.docSearch, true);
   if (_docHit && activePortId) {
     const conn = connections[activePortId];
-    // 全盘模块化阶段 3（M3）：按类型的处理由各类型在 tab 注册表登记
-    //（docSearch）——原来这里写死 `kind === 'log'` 调日志查看器的
-    // toggleLogSearchPane，侧栏因此依赖日志查看器
+    // 按类型的处理由各类型在 tab 注册表登记（docSearch），侧栏不写死
+    // 按 kind 调日志查看器
     const spec = conn && conn.meta && tabKindSpec(conn.meta.kind);
     if (spec && typeof spec.docSearch === 'function') {
       e.preventDefault();
@@ -467,8 +451,7 @@ $('btnNewConn').onclick = async () => {
   // 注意：显示时必须设 'flex'（而非 ''）——两个字段块是 flex 列布局（gap 撑内部间距），
   // 设 '' 会回退成默认 block，内部 gap 失效、间距又挤回老样子
   $('connSerialFields').style.display = 'flex'; $('connSSHFields').style.display = 'none';
-  // a581：telnet/shell 字段块也要复位——原来漏了 telnet，上次停在 telnet 时
-  // 重开弹窗字段还亮着（既有缺陷，顺带修）
+  // telnet/shell 字段块也要复位——上次停在 telnet 时重开弹窗字段还亮着不行
   $('connTelnetFields').style.display = 'none';
   $('connShellFields').style.display = 'none';
   $('btnRefreshPorts').style.display = '';   // 刷新按钮只跟串口（SSH 不需要枚举端口）
@@ -478,13 +461,12 @@ $('btnNewConn').onclick = async () => {
 $('connClose').onclick = () => $('connModal').classList.remove('show');
 $('connCancel').onclick = () => $('connModal').classList.remove('show');
 // 密码显隐：白色描边眼睛按钮（框外右侧）。点一下显示密码（眼睛划线），
-// 再点恢复掩码。之前误信 WebView2 会给 type=password 渲染原生眼睛而删过
-// 自加按钮——实际 pywebview/WebView2 默认不显示，导致功能整个消失。
+// 再点恢复掩码。pywebview/WebView2 不会给 type=password 渲染原生眼睛，
+// 按钮必须自加。
 const _connPassInput = $('connPass'), _connPassToggle = $('connPassToggle');
 if (_connPassInput && _connPassToggle) {
-  // 眼睛图标语义（用户实锤报反直觉后修正）：图标表示【当前状态】——
-  // 明文可见 = 开眼，掩码隐藏 = 闭眼/划线眼。之前恰好画反（明文配划线、
-  // 掩码配开眼），图2/3 两态都错。
+  // 眼睛图标语义（用户实锤反直觉）：图标表示【当前状态】——
+  // 明文可见 = 开眼，掩码隐藏 = 闭眼/划线眼。
   const EYE_OPEN_SVG = _connPassToggle.innerHTML;
   const EYE_OFF_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
@@ -499,7 +481,7 @@ if (_connPassInput && _connPassToggle) {
     _connPassInput.type = _connPassInput.type === 'text' ? 'password' : 'text';
     _passSyncEye();
   };
-  _passSyncEye();   // 初始态同步（之前初始显示也不对）
+  _passSyncEye();   // 初始态同步
 }
 
 // 连接类型切换（串口/SSH）
@@ -576,7 +558,7 @@ $('connConfirm').onclick = async () => {
   }
 };
 $('btnRefreshPorts').onclick = async () => { await loadPorts(); showBanner('串口端口已刷新'); };
-// a581：终端工作目录选择器（复用 pywebview 原生目录对话框，同 tftp 的写法）
+// 终端工作目录选择器（复用 pywebview 原生目录对话框，同 tftp 的写法）
 const _shPick = $('connShellCwdPick');
 if (_shPick) _shPick.onclick = async () => {
   try {
@@ -590,11 +572,11 @@ if (_shPick) _shPick.onclick = async () => {
   }
 };
 
-// 终端功能按钮（暂停/清屏/^C/^D/时间戳等）已移到各连接区顶部工具栏
+// 终端功能按钮（暂停/清屏/^C/^D/时间戳等）在各连接区顶部工具栏
 // （terminal-core.js buildTerminal 内，仿日志 tab 的 log-viewer-toolbar），
-// tab 栏保持整洁——按钮只作用于所属连接，不再作用于全局活动 tab。
-// 关于按钮已改为「换肤」（js/theme.js 接管），版本号常驻标题栏「PRO v0.5.0」
-// 顶栏「打开日志目录」已移除（日志库弹窗内有同功能入口 btnLogDirOpen）
+// tab 栏保持整洁——按钮只作用于所属连接，不作用于全局活动 tab。
+// 「关于」按钮在 js/theme.js（换肤）。
+// 顶栏「打开日志目录」入口在日志库弹窗内（btnLogDirOpen）
 
 // ============================================================
 // 最近打开（SSH/串口/文件 快捷重开，后端 config.json 持久化 + 自动去重）
@@ -602,9 +584,9 @@ if (_shPick) _shPick.onclick = async () => {
 const RECENT_ICON = { ssh: '<span>' + ICO16.link + '</span>', serial: '<span>' + ICO16.plug + '</span>', telnet: '<span>' + ICO16.monitor + '</span>', shell: '<span>' + ICO16.terminal + '</span>' };  // 类型区分图标（file 按后缀动态生成 fileIconHtml）
 const RECENT_TYPE_NAME = { ssh: 'SSH', serial: '串口', telnet: 'Telnet', file: '文件', shell: '终端' };
 let _recentList = [];
-// 「最近」里不再有 claude 条目：2026-12-01 用户令，CLI 终端那种方式整个退役。
+// 「最近」里没有 claude 条目（用户令：CLI 终端那种方式整个退役）。
 // 用户 config 的 recent 存量里可能还留着旧条目，读到就丢——三处给 _recentList
-// 赋值的地方都过这一道，界面上不会再出现、也没有点击分支。
+// 赋值的地方都过这一道，界面上不出现、也没有点击分支。
 function _recentDropClaude(list) {
   return (Array.isArray(list) ? list : []).filter(it => it && it.type !== 'claude');
 }
@@ -625,7 +607,7 @@ function renderRecentList() {
     return;
   }
   el.innerHTML = '';
-  // a430（用户令）：固定项置顶区——不按 SSH/串口分类，一行 = 类型前缀 +
+  // （用户令）：固定项置顶区——不按 SSH/串口分类，一行 = 类型前缀 +
   // label（例：串口 COM1 @115200 / SSH user@ip / 文件 xxx.c）；
   // 下方为非固定的原状分组列表
   const pinned = _recentList.map((it, i) => ({it, i})).filter(x => x.it.pin);
@@ -663,8 +645,8 @@ function _recentItemEl(it, i, pinned) {
   // file 类型按后缀出专属 SVG 图标（file-icons.js），其余用类型图标
   const ico = it.type === 'file' ? fileIconHtml(it.label || it.data?.name || '', 14)
                                  : (RECENT_ICON[it.type] || '·');
-  // a430：固定项显示形态=「类型前缀 label」（如 串口 COM1 @115200），
-  // 不再依赖分组头
+  // 固定项显示形态=「类型前缀 label」（如 串口 COM1 @115200），
+  // 不依赖分组头
   const nameHtml = pinned
     ? `<span class="pin-type">${esc(RECENT_TYPE_NAME[it.type] || it.type)}</span> ${esc(it.label)}`
     : esc(it.label);
@@ -679,7 +661,7 @@ function _recentItemEl(it, i, pinned) {
     if (e.target.dataset.del !== undefined) { e.stopPropagation(); removeRecentItem(i); return; }
     openRecentItem(it);
   };
-  // a430（用户令）：右键菜单——固定/取消固定（无条件保存+置顶）
+  // （用户令）：右键菜单——固定/取消固定（无条件保存+置顶）
   d.oncontextmenu = (e) => {
     e.preventDefault();
     buildCtxMenu(e.clientX, e.clientY, [
@@ -716,8 +698,6 @@ async function removeRecentItem(i) {
 }
 
 function openRecentItem(it) {
-  // （这里原有 claude 条目的点击分支：开 CLI 终端并发 /resume。2026-12-01 随
-  //   CLI 终端那种方式一起退役；旧条目在给 _recentList 赋值时就已丢弃。）
   if (it.type === 'serial') {
     const d = it.data || {};
     connectPort(d.port, d.baud || 115200);
@@ -732,9 +712,8 @@ function openRecentItem(it) {
     connectShell(d.shell || 'cmd', d.cwd || '');
   } else if (it.type === 'file') {
     // 文件类最近项的重开整体交给文件分发注册表（core/file-open.js）：各查看
-    // 器的 buildXxxTab 与编辑器的打开函数都归编辑器域 / 文档域，原来这里
-    // 逐个直接调它们，侧栏因此依赖编辑器域与文档域（全盘模块化阶段 3 M3）。
-    // 分支顺序与各分支的语义原样搬到了 editor.js 的登记处
+    // 器的 buildXxxTab 与编辑器的打开函数都归编辑器域 / 文档域，侧栏不直接
+    // 依赖它们。
     openRecent(it);
   }
 }
@@ -749,7 +728,7 @@ document.querySelectorAll('.sidebar-sheet-tab').forEach(tab => {
 });
 
 // ============================================================
-// a59x 侧栏最小化（VSCode Activity Bar 语义，用户定调）：
+// 侧栏最小化（VSCode Activity Bar 语义，用户定调）：
 // « 收起为竖排图标条；图标条里点图标=展开到对应面板；底部 » =恢复上次
 // 面板（"点击一个按键之后恢复成现在状态"）；状态存 localStorage 跨启动。
 // ============================================================
@@ -794,12 +773,12 @@ document.querySelectorAll('.sidebar-sheet-tab').forEach(tab => {
   document.querySelectorAll('.sidebar-rail .rail-btn[data-sheet]').forEach(b => {
     b.addEventListener('click', () => miniOff(b.dataset.sheet));
   });
-  // 启动恢复形态（a59x 用户令「默认左边栏收起」）：无记录或上次收起 →
+  // 启动恢复形态（用户令「默认左边栏收起」）：无记录或上次收起 →
   // mini 图标条起步；仅当用户上次明确展开过（'0'）才展开起步
   try { if (localStorage.getItem(KEY) !== '0') miniOn(); } catch (_) { miniOn(); }
 
   // 供外部（editor.js 的全局 drop 分发）驱动：「把侧栏展开到某个 sheet」。
-  // 2026-11-26 用户令：拖文件到侧栏上就直接用工具打开，并让用户看见结果——
+  // （用户令）拖文件到侧栏上就直接用工具打开，并让用户看见结果——
   // 侧栏收起成 44px 图标条时也要能拖（#sidebar 节点仍在，只是面板隐藏），
   // 拖完自动展开回「打开」页。
   fcSidebarShow = function (sheet) {
@@ -812,14 +791,9 @@ document.querySelectorAll('.sidebar-sheet-tab').forEach(tab => {
 // 日志库
 // ============================================================
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3（M1）：抽屉分组「全部关闭」的缺省分派 = 断开连接。
-// 原 util.js 的分派表里「其余类型一律 closeConnection」——串口/SSH/Telnet/
-// shell 四种终端 tab 都走这里。由连接管理方（本文件）登记，底层枢纽不再
+// 抽屉分组「全部关闭」的缺省分派 = 断开连接：串口/SSH/Telnet/
+// shell 四种终端 tab 都走这里。由连接管理方（本文件）登记，底层枢纽不
 // 反向引用本文件。
 setDefaultTabGroupClose(function (pid) { closeConnection(pid); });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _recentAdd, closeConnection, loadPorts, loadRecentList, refreshGlobalStatus, refreshSidebar, renderRecentList, fcSidebarShow };

@@ -31,11 +31,10 @@ function _ddFmtSize(n) {
 
 // <res-pick-rules>
 // 外部依赖页的勾选规则（纯函数，不碰 DOM；tests/js/res-pick-rules.test.mjs 按标记
-// 切出这一段直接测行为——2026-11-30 自审第 8 节：前端断言原先全是读源码字符串，
-// 勾错项这类行为问题一个都抓不到）。
+// 切出这一段直接测行为——读源码字符串的断言抓不到勾错项这类行为问题）。
 // 每一项有两条安装通道——离线资源包、在线——后端逐项给出 offline / online。
-// 自审 D-1、D-11：文档运行时与 qpdf 随安装包自带，两条通道都没有，缺失时原先
-// 被默认勾上，两个安装按钮一点就报「未知资源」；Pandoc 等三项在不含它们的
+// 文档运行时与 qpdf 随安装包自带，两条通道都没有，缺失时不能默认勾上——
+// 两个安装按钮一点就报「未知资源」；Pandoc 等三项在不含它们的
 // 资源包里复选框被禁用，连在线安装也用不了。
 const RES_PICK_RULES = (() => {
   // inPkg(kind)：当前选的资源包里有没有这一项（没选包时视为有）
@@ -114,8 +113,8 @@ function _stModal() {
 }
 
 function _stShowSection(m, sec) {
-  // 记住分区：重开设置弹窗时回到上次所在处（曾每次重开都落到终端设置，
-  // 用户在 API 面板配到一半被打断，回来要重新找入口，实锤「莫名跳转」）
+  // 记住分区：重开设置弹窗时回到上次所在处——用户在 API 面板配到一半被打断，
+  // 回来要重新找入口
   try { localStorage.setItem('fc_st_sec', sec); } catch(_) {}
   m.querySelectorAll('.set-nav-item').forEach(el =>
     el.classList.toggle('active', el.dataset.sec === sec));
@@ -133,10 +132,10 @@ function _stShowSection(m, sec) {
   else _stRenderAppearancePane(pane);   // 未知 id 兜底到外观
 }
 
-// ---- 帮助子页（顶栏 ？ 按钮挪来；最底部分区）----
+// ---- 帮助子页（最底部分区）----
 // 常见问题速查的扩展条目：可选功能模块（发行版可裁剪）在模块求值时把只在自己
 // 在时才有意义的那几条登记进来（"• …"），帮助子页渲染时并进列表（插在「代理」那条
-// 之前——沿用它们在内部版里的位置）——本模块不写它们的文案，也不按模块名点名；
+// 之前）——本模块不写它们的文案，也不按模块名点名；
 // 模块不在就没有那几条
 const _faqItems = [];
 export function addFaqItem(text) {
@@ -174,8 +173,8 @@ function _stRenderHelpPane(pane) {
   };
 }
 
-// ---- 外观子页：风格（v4.1 桥接维度）+ 换肤（原 theme 页整块搬入）+ 界面缩放 ----
-// a357：CPU 优先卡片（perf_boost）——三档 + 电源计划复选，POST 即时应用
+// ---- 外观子页：风格 + 换肤 + 界面缩放 ----
+// CPU 优先卡片（perf_boost）——三档 + 电源计划复选，POST 即时应用
 function _stBoostCard(pane) {
   const row = pane.querySelector('#stBoostRow');
   const chk = pane.querySelector('#stBoostPower');
@@ -196,9 +195,9 @@ function _stBoostCard(pane) {
         const r = await fetch('/api/theme', { method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ boost: { level: cur, power_plan: chk.checked } }) });
-        // a391（实锤：应用失败 SyntaxError '<!doctype'）：响应不是 JSON
-        // 时先报 HTTP 状态——旧版 exe 接口缺失（404/405）或安全软件 /
-        // 代理拦截（200+HTML），天书 SyntaxError 换成可定位的提示
+        // 响应不是 JSON 时先报 HTTP 状态——旧版 exe 接口缺失（404/405）或
+        // 安全软件 / 代理拦截（200+HTML），否则炸出来的是天书
+        // SyntaxError '<!doctype'，没法定位
         const ct = (r.headers.get('content-type') || '');
         if (!ct.includes('json')) {
           const t = await r.text();
@@ -223,7 +222,7 @@ function _stBoostCard(pane) {
   sync();
 }
 
-// a346：代码跳转快捷键卡片（外观 pane 尾部）——三个录制框：点击→按下
+// 代码跳转快捷键卡片（外观 pane 尾部）——三个录制框：点击→按下
 // 组合键→显示；保存 POST /api/theme {nav_keys} → NavJump.applyKeys 热应用
 function _stNavKeysCard(pane) {
   const row = pane.querySelector('#stNavKeysRow');
@@ -233,7 +232,7 @@ function _stNavKeysCard(pane) {
   const NAMES = { def: '转到定义', ref: '查找引用', sym: '工作区符号', fsym: '文件内符号',
                   back: '后退', fwd: '前进' };
   const NJ = NavJump || null;
-  // R21-5：NavJump 缺失（nav.js 加载失败）时也要能看能存——文案兜底
+  // NavJump 缺失（nav.js 加载失败）时也要能看能存——文案兜底
   const lbl = s => NJ && NJ.keyLabel ? NJ.keyLabel(s) : s;
   const keys = { ...DEF, ...(NJ && NJ.getKeys ? NJ.getKeys() : {}) };
   const fields = {};
@@ -248,7 +247,7 @@ function _stNavKeysCard(pane) {
     inp.className = 'btn ghost';
     inp.style.cssText = 'min-width:120px;font-family:var(--font-mono);';
     inp.textContent = lbl(keys[k]);
-    let onKey = null;      // R21-4：录制监听统一管理（录完/超时/再点必摘）
+    let onKey = null;      // 录制监听统一管理（录完/超时/再点必摘）
     const stopRec = () => {
       if (onKey) { document.removeEventListener('keydown', onKey, true); onKey = null; }
       inp.textContent = lbl(keys[k]);
@@ -257,7 +256,7 @@ function _stNavKeysCard(pane) {
       if (onKey) { stopRec(); return; }   // 录制中再点=取消
       inp.textContent = '按下组合键…';
       onKey = e => {
-        // R22-1（实锤：录制监听残留吞键）：切分区（pane 重渲染 inp 脱离）
+        // 实锤（录制监听残留吞键）：切分区（pane 重渲染 inp 脱离）
         // 或点 ✕ 关设置弹窗（modal 失去 .show）时监听仍在——最长 15s 全局
         // capture 吞掉终端/编辑器按键。首次按键即自检自摘
         if (!inp.isConnected || !inp.closest('.modal.show')) { stopRec(); return; }
@@ -269,9 +268,9 @@ function _stNavKeysCard(pane) {
         if (e.shiftKey) parts.push('shift');
         if (e.altKey) parts.push('alt');
         const main = (e.key || '').toLowerCase();
-        // R21-3（实锤：白名单过宽）：旧正则只锚首字符——enter/tab 等被录成
-        // 主键导致改键后无法输入。完整匹配：单字母/数字 或 f1-f12。
-        // a336：导航历史的两项默认是方向键（VSCode 同款 Alt+←/→），
+        // 实锤（主键白名单过宽）：只锚首字符的话 enter/tab 等被录成
+        // 主键，改键后无法输入。完整匹配：单字母/数字 或 f1-f12。
+        // 导航历史的两项默认是方向键（VSCode 同款 Alt+←/→），
         // 白名单补 arrowleft/arrowright 四个方向键——但方向键**必须带修饰**
         // （裸方向键是编辑器/终端的基础操作，录成热键会全面瘫痪）。
         const _ARROW = /^arrow(left|right|up|down)$/.test(main);
@@ -284,7 +283,7 @@ function _stNavKeysCard(pane) {
           showBanner('方向键需搭配 Ctrl/Alt/Shift（裸方向键会被编辑器占用）', 2600, true);
           return;
         }
-        // a375R（审计 P2-7）：方向键只给导航历史——配给转到定义/引用/符号
+        // 方向键只给导航历史——配给转到定义/引用/符号
         // 等于抢走「按词移动光标」，与后端校验同口径
         if (_ARROW && k !== 'back' && k !== 'fwd') {
           showBanner('方向键只可用于「后退 / 前进」', 2600, true);
@@ -315,17 +314,17 @@ function _stNavKeysCard(pane) {
   };
   function syncSave() {
     const vals = Object.values(keys);
-    const clash = new Set(vals).size !== vals.length;   // a375：键位 3→5 时没跟上，5 键互异仍恒报冲突
+    const clash = new Set(vals).size !== vals.length;   // 每次现算：键位数变了旧判定跟不上
     _showSave(true);
     save.disabled = clash;
     save.textContent = clash ? '快捷键冲突' : '保存';
   }
-  // a380R（用户实锤：恢复默认与工作区符号列差 13px）：save 隐藏时只藏按钮，
+  // 用户实锤（恢复默认与工作区符号列差 13px）：save 隐藏时只藏按钮，
   // 占位标签列（3px+gap）仍占位把恢复默认推偏——整列联动显隐
   function _showSave(show) {
     save.style.display = show ? '' : 'none';
-    // R32-1（实锤：现回时 display='' 清内联落级联默认 block，列 flex 布局
-    // 丢失错位 20px）——列显式写 flex（_actCol 的 cssText 初值同理）
+    // 实锤：现回时 display='' 落到级联默认 block，列 flex 布局
+    // 丢失错位——列显式写 flex（_actCol 的 cssText 初值同理）
     if (save.parentElement) save.parentElement.style.display = show ? 'flex' : 'none';
   }
   async function saveNow() {
@@ -336,13 +335,13 @@ function _stNavKeysCard(pane) {
       const j = await r.json();
       if (!j.ok) { showBanner('保存失败：' + (j.err || ''), 4000, true); return; }
       if (NJ && NJ.applyKeys) NJ.applyKeys(keys);
-      showBanner('跳转快捷键已生效：' + _ORDER.map(k => lbl(keys[k])).join(' / '), 4000);   // R33-4：全键拼（fsym 曾漏）
+      showBanner('跳转快捷键已生效：' + _ORDER.map(k => lbl(keys[k])).join(' / '), 4000);   // 全键拼，漏一键就少提示一个
       _showSave(false);
       _ORDER.forEach(k => fields[k].textContent = lbl(keys[k]));
     } catch (e) { showBanner('保存失败: ' + e, 4000, true); }
   }
   save.onclick = saveNow;
-  // a378R（用户实锤：恢复默认要与其他键位同水平线对齐）：save/reset 包成
+  // 用户实锤（恢复默认要与其他键位同水平线对齐）：save/reset 包成
   // 与键位同款「标签+按钮」列放进同一 wrap 流——换行后与相邻键位（前进）
   // 自然同行对齐，不再是独立行甩右侧。save 初始 display:none 不占位，
   // 改动时出现挤入流内
@@ -400,7 +399,7 @@ function _stRenderAppearancePane(pane) {
     </div>
     </div></div>`;
   const grid = pane.querySelector('#stThemeGrid');
-  // 风格行（v4.1 桥接层 skin.js）：逐个胶囊，点选即切（联动配套配色）
+  // 风格行（skin.js）：逐个胶囊，点选即切（联动配套配色）
   const styleRow = pane.querySelector('#stStyleRow');
   if (styleRow) {
     const curStyle = document.documentElement.getAttribute('data-style') || 'default';
@@ -417,7 +416,7 @@ function _stRenderAppearancePane(pane) {
       styleRow.appendChild(b);
     });
   }
-  // a279 批1：MD 预览主题选择器（auto/dark/light/paper）
+  // MD 预览主题选择器（auto/dark/light/paper）
   const mdPvRow = pane.querySelector('#stMdPvRow');
   if (mdPvRow && typeof _mdPvSetTheme === 'function') {
     const opts = [
@@ -443,10 +442,9 @@ function _stRenderAppearancePane(pane) {
     });
   }
   const cur = document.documentElement.getAttribute('data-theme') || 'deepblue';
-  // a346：代码跳转快捷键已移到「终端设置」（a335：与其它快捷键配置放一起）
-  // a472：无GPU加速开关随用户令移入「终端设置」（性能类归堆，a378 CPU 优先
-  // 同款先例）；外观页只留毛玻璃特效向的性能模式
-  // a278 性能模式开关（极光玻璃 GPU 合成优化）
+  // 无GPU加速开关在「终端设置」（用户令；性能类归堆，与 CPU 优先同款先例）；
+  // 外观页只留毛玻璃特效向的性能模式
+  // 性能模式开关（只关毛玻璃，见 base.css 的 data-perf）
   const perfBtn = pane.querySelector('#apPerfToggle');
   if (perfBtn) {
     const syncPerf = () => {
@@ -458,7 +456,7 @@ function _stRenderAppearancePane(pane) {
     perfBtn.onclick = () => { togglePerfMode(); syncPerf(); };
     syncPerf();
   }
-  // a286 Tab 模式切换（平铺收缩 / 分组抽屉）
+  // Tab 模式切换（平铺收缩 / 分组抽屉）
   const flatBtn = pane.querySelector('#apTabFlat'), drawerBtn = pane.querySelector('#apTabDrawer');
   if (flatBtn && drawerBtn && typeof _tabSetMode === 'function') {
     const syncTabMode = () => {
@@ -486,7 +484,7 @@ function _stRenderAppearancePane(pane) {
   pane.querySelector('#apZoomOut').onclick = () => doZoom(-5);
   pane.querySelector('#apZoomIn').onclick = () => doZoom(5);
   pane.querySelector('#apZoomReset').onclick = () => { applyFontSettings(13, 100, true); syncZoom(); };
-  // v2.25：两系并列 + 逐行对齐（grid 显式行定位，与换肤弹层同布局）
+  // 两系并列 + 逐行对齐（grid 显式行定位，与换肤弹层同布局）
   const cols = document.createElement('div');
   cols.className = 'set-theme-cols';
   grid.appendChild(cols);
@@ -543,23 +541,22 @@ const _TK_OPTIONS = [
   { v: 'right_menu', n: '右键 → 直接弹菜单', d: '不需按 Ctrl，单右键即出菜单' },
   { v: 'right_paste', n: '右键 → 直接粘贴', d: '单右键立即粘贴剪贴板（PuTTY 默认风格）' },
 ];
-// 这一页原来还有一块「Claude 打开方式」（界面化对话 / 内嵌终端二选一），2026-12-01
-// 按用户令整块去掉：内嵌终端跑 CLI 这种打开方式退役，顶栏 Claude 按钮固定开
-// harness 界面化对话（harness/shell.js 的 claudeButtonAction）。只剩一个选项的
-// 单选没有意义，所以不留「界面化对话」那一项。
+// 这一页不设「Claude 打开方式」（用户令；界面化对话 / 内嵌终端二选一）：内嵌终端跑 CLI
+// 那种打开方式已退役，顶栏 Claude 按钮固定开 harness 界面化对话
+// （harness/shell.js 的 claudeButtonAction）。只剩一个选项的单选没有意义，
+// 别把「界面化对话」那一项加回来。
 //
-// 2026-11-24 加的「AI 浏览器」总开关也曾在这一页，2026-12-03 按用户令整块去掉：
-// AI 浏览器是常驻功能，不需要额外配置和控制（config 里那个键不再读写；老配置
-// 里残留的值没有任何代码再看）。
+// 这一页也不设「AI 浏览器」总开关（用户令）：AI 浏览器是常驻功能，不需要额外配置和控制
+// （config 里那个键不再读写；老配置里残留的值没有任何代码再看）。
 async function _stRenderTermKeysPane(pane) {
   let tk = { right_action: 'ctrl_menu', auto_copy: false, term_font_size: 13, ui_zoom: 100 };
   let closeToTray = true;
   let snipHk = 'ctrl+alt+a';
-  // v3.5.310 可配置搜索快捷键（页面内 keydown，非系统热键）
+  // 可配置搜索快捷键（页面内 keydown，非系统热键）
   let docHk = 'ctrl+f';
   let notesHk = 'ctrl+alt+f';
 
-  // a239 B3-P2: 探活令牌——await 期间用户切到别的分区时，本渲染的迟到
+  // 探活令牌——await 期间用户切到别的分区时，本渲染的迟到
   // innerHTML 会整体覆盖新分区内容（左导航与右侧内容分裂）
   const _mySec = Symbol('termKeys');
   pane._stSec = _mySec;
@@ -703,9 +700,8 @@ async function _stRenderTermKeysPane(pane) {
       showBanner('终端设置已保存');
     } catch(e) { showBanner('保存失败：' + e, 3000, true); }
   };
-  // v2.3.12 截图快捷键：录制式（点输入框 → 按组合键 → 即刻热替换注册，
-  // 成功才落盘）。旧版手输 text 改 readonly——键名拼错/顺序不对全靠人肉，
-  // 用户要求直接录按键。
+  // 截图快捷键：录制式（点输入框 → 按组合键 → 即刻热替换注册，
+  // 成功才落盘）。用户要求直接录按键——手输键名拼错/顺序不对全靠人肉核对，容易坑用户。
   const _hkInput = pane.querySelector('#snipHk');
   const _hkApply = async (val) => {
     try {
@@ -764,8 +760,8 @@ async function _stRenderTermKeysPane(pane) {
     };
   }
 
-  // v3.5.310 可配置搜索快捷键：录制式（同截图快捷键交互），POST /api/theme
-  // 落 config + 热更新 window._HK（消费端 hkMatch 即时生效，无需重启）。
+  // 可配置搜索快捷键：录制式（同截图快捷键交互），POST /api/theme
+  // 落 config + 热更新 util.js 导出的 _HK（消费端 hkMatch 即时生效，无需重启）。
   const _bindSearchHk = (inputId, curRef, field) => {
     const inp = pane.querySelector('#' + inputId);
     if (!inp) return;
@@ -809,22 +805,22 @@ async function _stRenderTermKeysPane(pane) {
   const _notesRef = { get: () => notesHk, set: v => { notesHk = v; } };
   _bindSearchHk('docHkInput', _docRef, 'doc_search_hotkey');
   _bindSearchHk('notesHkInput', _notesRef, 'notes_search_hotkey');
-  // a335（用户定调）：代码跳转快捷键属于「快捷键配置」，与截图/搜索快捷键
-  // 放在同一页（原来挂在外观 pane，位置不对）。渲染时机与其他快捷键一致。
+  // 用户定调：代码跳转快捷键属于「快捷键配置」，与截图/搜索快捷键
+  // 放在同一页。渲染时机与其他快捷键一致。
   _stNavKeysCard(pane);
-  _stBoostCard(pane);   // a378：CPU 优先随用户令移入终端设置
-  _stNoGpuCard(pane);   // a472：无GPU加速随用户令移入终端设置（性能类归堆）
+  _stBoostCard(pane);   // CPU 优先随用户令归入终端设置（性能类归堆）
+  _stNoGpuCard(pane);   // 无GPU加速随用户令归入终端设置（性能类归堆）
 }
 
-// a472：无GPU加速开关卡（虚机/远程桌面的动画降帧档）——随用户令从外观页
-// 迁入（性能设置归堆，CPU 优先同款先例）。跨页不再需要按钮互刷：两个开关
+// 无GPU加速开关卡（虚机/远程桌面的动画降帧档）——归终端设置（用户令：
+// 性能设置归堆，CPU 优先同款先例）。跨页不需要按钮互刷：两个开关
 // 分居终端/外观两页，每次进页都整页重渲染、状态实时读取
 function _stNoGpuCard(pane) {
   const btn = pane.querySelector('#tkNoGpuToggle');
   if (!btn) return;
   const sync = () => {
     const on = document.documentElement.hasAttribute('data-nogpu');
-    // a570：外观性能模式已收窄为「只关毛玻璃」，不再覆盖本档动画行为
+    // 外观性能模式已收窄为「只关毛玻璃」，不覆盖本档动画行为
     btn.innerHTML = (ICO16 ? (on ? ICO16.zap : ICO16.monitor) + ' ' : '')
       + (on ? '<b style="color:var(--accent)">已开启</b><small style="color:var(--muted);font-weight:400;">　动画降帧</small>'
             : '已关闭<small style="color:var(--muted);font-weight:400;">　动画降帧，虚机/远程桌面建议开</small>');
@@ -840,7 +836,7 @@ let _rsGen = 0;
 // 从头重放一遍（新跟随者一接管就从头投递），所以先问它
 let _rsFollowing = false;
 
-// ---- 外部依赖安装（v4.1）：运行时依赖检测 + 离线资源包一键装 ----
+// ---- 外部依赖安装：运行时依赖检测 + 离线资源包一键装 ----
 // 数据源只有 /api/resources/status（manifest 由后端 MANIFEST 注入，前端
 // 不硬编码项名——res_boot.MANIFEST 是唯一真源）。
 // 勾选语义 = 「这一项本次要处理」，不是「跳过」：默认勾选的只有没装好的，
@@ -965,8 +961,8 @@ async function _stRenderResourcesPane(pane) {
       const ok = inPkg(it.kind);
       const chk = _picked.has(it.kind) ? ' checked' : '';
       const may = pickable(it);
-      // a455（第三轮审计 P2）：unknown=探测没跑出结论，不等于缺失——慢盘/
-      // 杀毒首扫时 --version 会超时。原来一律渲染「✗ 缺失」并引导重装。
+      // unknown=探测没跑出结论，不等于缺失——慢盘/
+      // 杀毒首扫时 --version 会超时；渲染成「缺失」会误导人重装。
       const unk = !it.ok && it.state === 'unknown';
       const badge = it.ok
         ? '<span style="color:var(--accent)">✓ 已就绪</span>' +
@@ -975,7 +971,7 @@ async function _stRenderResourcesPane(pane) {
         ? '<span style="color:var(--muted)">? 探测没有结论（稍后点「重新检测」）</span>'
         : '<span style="color:var(--neon-red)">✗ ' +
           esc(it.state === 'outdated' ? '版本过低' : '缺失') + '</span>';
-      // unknown 的 detail 对文档工具照常显示（自审 D-16：探测为什么没出结论
+      // unknown 的 detail 对文档工具照常显示（探测为什么没出结论
       // ——起不来、超时——要看得见，别只给一个问号）
       const detail = (it.ok || (unk && it.group !== 'doc')) ? '' :
         ' <span style="color:var(--muted);font-size:11px;">' + esc(it.detail || it.fix || '') + '</span>';
@@ -986,7 +982,7 @@ async function _stRenderResourcesPane(pane) {
       // 标明「随安装包自带」，不可勾。**已就绪的项这两句都不标**：它们说的是「从哪儿
       // 装」，装好了的项没有这个问题——安装包装好的机器上，文档运行时与 qpdf 的
       // 「✓ 已就绪」后面跟着「包内不含 随安装包自带，不在这里安装」，看着像出了什么
-      // 事（2026-12-07 用户令：直接显示已就绪就行）
+      // 事（用户令：直接显示已就绪就行）
       const nosrc = (ok || it.ok) ? '' :
         ' <span style="color:var(--warn,#c90);font-size:11px;">' +
         (it.online ? '包内不含（可在线安装）' : '包内不含') + '</span>';
@@ -999,7 +995,7 @@ async function _stRenderResourcesPane(pane) {
         '<span>' + esc(it.name) + hard + ' — ' + badge + detail + nosrc + bundled +
         '</span></label>';
     };
-    // D09：文档工具（后端条目上的 group === 'doc'）归到一个小标题下，说清
+    // 文档工具（后端条目上的 group === 'doc'）归到一个小标题下，说清
     // 装不装的影响。每一项「缺了影响什么」是后端并进 detail 的
     // （res_boot.probe_all），行里照旧显示 detail || fix
     const doc = items.filter(function (it) { return it.group === 'doc'; });
@@ -1009,11 +1005,11 @@ async function _stRenderResourcesPane(pane) {
       html += '<div style="margin-top:10px;font-weight:600;">文档工具</div>' +
         '<div style="color:var(--muted);font-size:11px;margin-bottom:4px;">' +
         'AI 的文档技能使用，不装不影响其它功能</div>';
-      // 内置技能的同步状态（D12；设计 6.11.4）：冲突、被本地修改、被禁用
+      // 内置技能的同步状态：冲突、被本地修改、被禁用
       // 各占一行——这三种情况工具都不覆盖，要告诉用户是哪些
       const ds = _st.doc_skills || {};
       // 状态里是源名（docx）；给用户看落点名（fc-docx）——技能列表里看到的是它。
-      // 老后端不给 names 映射时原样显示（2026-12-01 对抗审）
+      // 老后端不给 names 映射时原样显示
       const nm = ds.names || {};
       const shown = arr => (arr || []).map(x => nm[x] || x);
       const note = function (label, arr, color) {
@@ -1056,14 +1052,14 @@ async function _stRenderResourcesPane(pane) {
   // ---- 检测 ----
   async function loadStatus(pickDefaults, fresh) {
     // fresh=true：让后端跳过缓存重探一遍（「重新检测」按钮）。探测没出结论的项
-    // 只缓存 15 秒，但点下去要立刻有反应（自审 D-5）
+    // 只缓存 15 秒，但点下去要立刻有反应
     try {
       const j = await (await fetch('/api/resources/status' + (fresh ? '?fresh=1' : ''))).json();
       _st = j;
       if (pickDefaults) {
-        // a336R（第7轮 P2-4）：用户点过「忽略」的软资源不该被默认勾上——
+        // 用户点过「忽略」的软资源不该被默认勾上——
         // 否则每次打开设置页都提示安装他明确不需要的东西。
-        // 只勾有通道能装的（D-1）
+        // 只勾有通道能装的
         _picked.clear();
         RES_PICK_RULES.defaultPicks(j.items, j.ignored, inPkg).forEach(function (k) {
           _picked.add(k);
@@ -1081,13 +1077,13 @@ async function _stRenderResourcesPane(pane) {
     }
   }
 
-  // ---- 在线可用性（a322 批2：net_check 禁用态）----
+  // ---- 在线可用性（net_check 禁用态）----
   let _net = null;   // {kind: {ok, code, err}}
   async function loadNet() {
     try {
       const j = await (await fetch('/api/resources/net_check')).json();
       if (!j.ok) return;
-      // a595R（审计 #4）：后端改后台探测，pending = 首轮还没跑完——提示并
+      // 后端改后台探测，pending = 首轮还没跑完——提示并
       // 稍后自动重探一次，不拿空表当「全不可达」吓用户
       if (j.pending) {
         const el0 = $q('#rsNetInfo');
@@ -1109,14 +1105,14 @@ async function _stRenderResourcesPane(pane) {
     } catch (_) { /* 静默——离线机器不该被报错刷屏 */ }
   }
   function netOk(k) {
-    // a595 二批：后端 net_check 已镜像感知，npm/pip 成独立键（claude/
+    // 后端 net_check 已镜像感知，npm/pip 成独立键（claude/
     // codegraph/pydeps 的真实网络面），旧键保留兜底
     if (k === 'claude' || k === 'codegraph') {
       const npm = _net && (_net.npm || _net.node);
       return !!(npm && npm.ok);
     }
     if (k === 'pydeps') {
-      // a595R（审计 #2）：pip 键**存在但 false**（pip 面两源全断）时如实回
+      // pip 键**存在但 false**（pip 面两源全断）时如实回
       // false——只有旧后端「无 pip 键」才退回 node 面，否则 node 面通 pip 面
       // 断的机器会被误判可装，白跑 7 个 pip 源
       if (_net && _net.pip !== undefined) return !!(_net.pip && _net.pip.ok);
@@ -1126,7 +1122,7 @@ async function _stRenderResourcesPane(pane) {
     return !!(_net && _net[k] && _net[k].ok);
   }
 
-  // ---- 镜像加速（a595 二批：多源可选，默认镜像优先，保存即时生效）----
+  // ---- 镜像加速（多源可选，默认镜像优先，保存即时生效）----
   let _mirrorBusy = false;
   async function loadMirror() {
     const sel = $q('#rsMirror'), hint = $q('#rsMirrorHint');
@@ -1143,7 +1139,7 @@ async function _stRenderResourcesPane(pane) {
       sel.onchange = async function () {
         if (_mirrorBusy) return;
         _mirrorBusy = true;
-        sel.disabled = true;    // a595R（审计 #7）：在途期间禁选，防「显示已改、后端未存」的假档位
+        sel.disabled = true;    // 在途期间禁选，防「显示已改、后端未存」的假档位
         try {
           const r = await (await fetch('/api/resources/mirror', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1167,7 +1163,7 @@ async function _stRenderResourcesPane(pane) {
     const online = mode === 'online';
     const path = pathBox.value.trim();
     if (!online && !path) { showBanner('请先选择 .fcpk 资源包', 4000, true); return; }
-    // 按模式剔掉这条通道装不了的（自审 D-11：包内不含的三项用离线包装不了，
+    // 按模式剔掉这条通道装不了的（包内不含的三项用离线包装不了，
     // 但可以在线装——同一个复选框管两个按钮，所以到这里才分）
     const picked = Array.from(_picked);
     if (!picked.length) return;
@@ -1216,7 +1212,7 @@ async function _stRenderResourcesPane(pane) {
     $q('#rsCancel').style.display = '';
     if (!ResPanel.install) {
       errEl.style.display = ''; errEl.textContent = '前端未加载 resources.js';
-      // a328（第5轮 P3-2）：这条路径不走 onDone，busy 必须在这里清——
+      // 这条路径不走 onDone，busy 必须在这里清——
       // 否则 #rsGo/#rsOnlineGo 永久灰，用户只能刷新整页。
       $q('#rsGo').dataset.busy = ''; syncGo();
       $q('#rsCancel').style.display = 'none';
@@ -1224,9 +1220,9 @@ async function _stRenderResourcesPane(pane) {
       return;
     }
     // 回调只认自己这一代界面（分区每重建一次，代际 +1）。旧代的回调一律静默：
-    // 原先只探「#rsGo 在不在」，重开设置页后新界面里也有 #rsGo——旧安装的回调
+    // 只探「#rsGo 在不在」拦不住——重开设置页后新界面里也有 #rsGo，旧安装的回调
     // 照样跑，往已经不在页面上的旧节点里写日志，结束时还再弹一次横幅
-    // （2026-11-30 用户报：安装中关掉设置页再打开，进度和日志都没了）
+    // （用户报过：安装中关掉设置页再打开，进度和日志都没了）
     ResPanel.install(Object.assign(
       { path: online ? '' : path, kinds: kinds, force: force,
         mode: online ? 'online' : 'offline' },
@@ -1241,7 +1237,7 @@ async function _stRenderResourcesPane(pane) {
     const alive = () => myGen === _rsGen && !!$q('#rsGo');
     _rsFollowing = true;          // 这套回调只会交给一次跟随：交出去时它就是在场的那一个
     // DOM 更新一律「现查 + 判空」：安装中切到别的设置分区时 #stPane 被整体替换
-    // （全审 N2 实锤：回调里 .style 抛 TypeError，该轮 .then 中断，轮询空转不收尾）
+    // （实锤：回调里 .style 抛 TypeError，该轮 .then 中断，轮询空转不收尾）
     return {
       onLog: function (msg) {
         if (!alive()) return;
@@ -1255,8 +1251,8 @@ async function _stRenderResourcesPane(pane) {
       onTick: function (s) {
         if (!alive()) return;
         const bar = $q('#rsProgBar'), txt = $q('#rsProgTxt'), wrap = $q('#rsProgWrap');
-        // a355R（第21轮）：不确定进度（跑外部安装器/复制上万小文件）——百分比
-        // 无意义，改成流动条纹 + 文案里的等待秒数。否则用户看到一条不动的 0%
+        // 不确定进度（跑外部安装器/复制上万小文件）——百分比
+        // 无意义，用流动条纹 + 文案里的等待秒数。否则用户看到一条不动的 0%
         // 进度条，以为卡死（实测 OnlyOffice 静默安装 10 分钟）。
         if (s.indeterminate) {
           if (wrap) wrap.classList.add('indeterminate');
@@ -1269,7 +1265,7 @@ async function _stRenderResourcesPane(pane) {
         const tot = s.total || 0, cur = s.bytes || 0;
         const pct = tot ? Math.min(100, Math.round(cur * 100 / tot)) : 0;
         if (bar) bar.style.width = pct + '%';
-        // R8-4：在线模式 done/total 是 kind 计数——按「x / n 项」展示，
+        // 在线模式 done/total 是 kind 计数——按「x / n 项」展示，
         // 不走字节格式化（离线模式才是字节数）
         const sizeTxt = online
           ? (cur + ' / ' + tot + ' 项')
@@ -1279,12 +1275,10 @@ async function _stRenderResourcesPane(pane) {
           (s.cancelling ? ' · 正在取消…' : '');
       },
         onDone: function (r) {
-          // 先弹横幅，再管界面（2026-12-01 评审；同日对抗审更正）。这个回调只在
+          // 先弹横幅，再管界面。这个回调只在
           // 「没人接管」时才会触发——轮询器一被接管就 stop，迟到的回应作废。页面不
           // 在了（切到别的分区；或分区重建过、新实例还没接管——它正在读状态，或
-          // 读取失败）就只弹横幅，不碰界面。
-          // 原先第一行就 return，装完、取消、失败都没有任何提示；中间曾改成按
-          // 「代变了」直接 return，而那正是没人接管的窗口（alive 本来就含「代没变」）
+          // 读取失败）就只弹横幅，不碰界面；界面上「没人接管」才收尾，别提前 return。
           // lost：与任务的连接断了（后端重启、一次非 JSON 响应），不是任务失败——
           // 任务多半还在后台跑，不能说成「安装失败」
           _rsFollowing = false;
@@ -1314,7 +1308,7 @@ async function _stRenderResourcesPane(pane) {
             errEl.textContent = lost ? lostMsg : (r.err || '安装失败');
           }
           if (r.ok) {
-            // a333R：软项缺失不判失败，但必须如实告知（原来说"完成"盖过去了）
+            // 软项缺失不判失败，但必须如实告知
             showBanner(doneMsg(), r.note ? 9000 : 4500);
           } else if (lost) {
             showBanner(lostMsg, 8000, true);
@@ -1326,7 +1320,8 @@ async function _stRenderResourcesPane(pane) {
     };
   }
 
-  // 分区每次重建都来接一次「当前那一个」安装任务（2026-11-30 用户报）。任务在
+  // 分区每次重建都来接一次「当前那一个」安装任务（用户报过：关一次页面就再也
+  // 查不到「刚才为什么失败」）。任务在
   // 后端后台跑，关掉设置页不会停它：还在跑就把进度条和已有的日志从头接上，继续
   // 跟随到结束；刚跑完的那一次把结果和日志摆出来——别让人关一次页面就再也查不
   // 到「刚才为什么失败」。自动准备发起的安装也是任务，同样在这里接上。
@@ -1395,7 +1390,7 @@ async function _stRenderResourcesPane(pane) {
   };
   $q('#rsPickMiss').onclick = function () {
     _picked.clear();
-    // a336R（第7轮 P2-4）：已忽略的软资源不参与「全选缺项」；有通道能装的才勾
+    // 已忽略的软资源不参与「全选缺项」；有通道能装的才勾
     RES_PICK_RULES.defaultPicks((_st && _st.items) || [], (_st && _st.ignored) || [], inPkg)
       .forEach(function (k) { _picked.add(k); });
     paintList();
@@ -1439,7 +1434,7 @@ async function _stRenderResourcesPane(pane) {
   const autoHost = $q('#rsAuto');
   if (autoHost && ResPanel && ResPanel.follow) mountAutoPrepare(autoHost, { follow: followTask });
 
-  // ---- claude 在线升级（a322 批3）：已装 vs npm registry 最新 ----
+  // ---- claude 在线升级：已装 vs npm registry 最新 ----
   async function loadClaudeLatest() {
     try {
       const r = await fetch('/api/resources/latest?kind=claude');
@@ -1479,14 +1474,14 @@ async function _stRenderResourcesPane(pane) {
   }
 }
 
-// ---- API 配置子页（v2.25 重排）：配置方案最前（最常用）→ API 配置表单 → 底部操作 ----
+// ---- API 配置子页：配置方案最前（最常用）→ API 配置表单 → 底部操作 ----
 // 新建配置模式：表单全空白，保存=写 settings.json + 存为新方案一步完成。
 // 获取模型：按 base_url+token 探测网关模型列表，成功后模型映射各档变可下拉。
 let _stApiNewMode = false;
 let _stApiModels = null;      // 探测到的模型 id 列表（datalist 下拉源）
 let _stApiModelsOpen = null;  // 多方案并存：方案卡里正展开着模型表的那个方案名（重渲后恢复展开）
 async function _stRenderApiPane(pane) {
-  // 模型映射档位（v2.25 对齐 cc_switch：5 角色档 + 默认兜底，砍 Flash 档）。
+  // 模型映射档位：5 角色档 + 默认兜底（无 Flash 档）。
   // 档位是「模型别名」：Claude Code 按档位名请求模型，这里填的是该档位在本
   // 网关下真正对应的模型名。名字与型号无关（网关没有 Opus，就把最强模型填
   // 在 Opus 档），所以每一档都要写清「什么时候会用到它」，否则配置者填不对。
@@ -1499,8 +1494,8 @@ async function _stRenderApiPane(pane) {
     ['haiku','Haiku','快速轻量档。生成标题、摘要等后台小任务常走这档，填个便宜快的模型即可。'],
     ['subagent','子代理','Task 子代理会话默认使用的模型（子代理不单独指定档位时用这个）。']];
   const NEW = !!_stApiNewMode;
-  // 小白化（2026-12-05 用户令）：最前面是「连接 AI」向导——选服务商、粘贴密钥就完事；
-  // 下面原来那一整块手动表单收进「高级设置」（功能一个不少，默认收起）
+  // 小白化（用户令）：最前面是「连接 AI」向导——选服务商、粘贴密钥就完事；
+  // 下面那一整块手动表单收进「高级设置」（功能一个不少，默认收起）
   pane.innerHTML = `
     <div class="dd-body">
       <div class="dd-cur" id="aiWizard"></div>
@@ -1642,8 +1637,8 @@ async function _stRenderApiPane(pane) {
     } catch(e) { tokEl.placeholder = '读取失败: ' + e; }
     invalidateModels();   // 重渲/切方案后 base_url 已换人，旧列表一律作废，须重新获取
   };
-  // ---- 模型下拉浮层（v2.25）：原生 datalist 交互太弱（箭头悬停才出现、
-  // 匹配行为怪，用户实测「下拉不生效」）——自绘浮层，点击输入框即弹列表 ----
+  // ---- 模型下拉浮层：原生 datalist 交互太弱（箭头悬停才出现、
+  // 匹配行为怪）——自绘浮层，点击输入框即弹列表 ----
   let mdlPop = null;
   const closeMdlPop = () => { if (mdlPop) { mdlPop.remove(); mdlPop = null; } };
   // 列表有效性只归「获取模型」按钮管：成功才有列表，失败/改地址即作废（浮层
@@ -1682,8 +1677,8 @@ async function _stRenderApiPane(pane) {
   // 改了 BASE_URL 或 Token，上次拉到的列表就是别的网关的了——立即作废
   pane.querySelector('#apiBaseUrl').addEventListener('input', invalidateModels);
   tokEl.addEventListener('input', invalidateModels);
-  // a239 B3-P3: 关闭监听单例化——原每次渲染都 addEventListener 一枚到 document，
-  // 旧闭包永不摘（长会话无限累积）；用共享标记 + 重绑前先移除
+  // 关闭监听单例化：每次渲染都往 document 加一枚监听的话旧闭包永不摘
+  // （长会话无限累积）——用共享标记 + 重绑前先移除
   if (pane._mdlPopCloser) document.removeEventListener('click', pane._mdlPopCloser);
   pane._mdlPopCloser = (e) => {
     if (!mdlPop) return;
@@ -1759,8 +1754,8 @@ async function _stRenderApiPane(pane) {
       _stRenderApiPane(pane);
     },
   });
-  // v2.22：整卡保存——token/base_url/模型映射/上下文窗口一次提交（空串=不改）
-  // v2.25 新建模式：保存=写 settings.json + 按方案名存为新方案，一步完成
+  // 整卡保存——token/base_url/模型映射/上下文窗口一次提交（空串=不改）
+  // 新建模式：保存=写 settings.json + 按方案名存为新方案，一步完成
   pane.querySelector('#apiSaveAll').onclick = async () => {
     const models = {};
     pane.querySelectorAll('[data-mk]').forEach(i => { models[i.dataset.mk] = i.value.trim(); });
@@ -1786,7 +1781,7 @@ async function _stRenderApiPane(pane) {
           headers:{'Content-Type':'application/json'}, body: JSON.stringify({name})});
         const j2 = await r2.json();
         if (!j2.ok) { showBanner('配置已写入 settings.json，但存方案失败: ' + (j2.err || ''), 6000, true); return; }
-        // v3.5.102（轻审严重1）：保存新方案后立即把它设为默认——此前 active
+        // 保存新方案后立即把它设为默认：不切的话 active
         // 仍指旧方案而 settings 已是新方案内容，用户接着点普通「保存配置」
         // 会把新方案内容同步进旧方案快照（污染）。切换让 active 与 settings
         // 重新对齐，后续保存/同步全部落在新方案名下。切不动（409 未稳定
@@ -1807,14 +1802,14 @@ async function _stRenderApiPane(pane) {
       return;
     }
     try {
-      // v3.5.99：sync_active 只在普通保存分支传（新建分支共用 body——那边
+      // sync_active 只在普通保存分支传（新建分支共用 body——那边
       // active 还指着旧方案，同步会把旧方案快照污染成新方案的配置）。
       const r = await fetch('/api/claude/api_config', {method:'POST',
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({...body, sync_active: true})});
       const j = await r.json();
       if (!j.ok) { showBanner('保存失败: ' + (j.err || ''), 4000, true); return; }
-      // v3.5.99：后端已把激活方案快照同步为本次保存的内容——来回切方案
+      // 后端已把激活方案快照同步为本次保存的内容——来回切方案
       // 不再还原；同步失败显式告警（settings 本身已保存成功）。
       showBanner(j.synced ? ('API 配置已保存，方案「' + j.synced + '」快照已同步——来回切方案不再还原')
         : 'API 配置已保存——新开的 Claude 会话生效', j.synced ? 4500 : 4000);
@@ -1826,8 +1821,8 @@ async function _stRenderApiPane(pane) {
   if (NEW) pane.querySelector('#apiNewCancel').onclick = () => {
     _stApiNewMode = false; _stRenderApiPane(pane);
   };
-  // ---- 配置方案：每家一套（v2.21 起；多方案并存 = 2026-12-06 用户令）----
-  // 「设为默认」= 原来的「应用」：把这一家写回 settings.json——终端里的 claude、机器人、
+  // ---- 配置方案：每家一套（多方案并存 = 用户令）----
+  // 「设为默认」：把这一家写回 settings.json——终端里的 claude、机器人、
   // 没选过模型的新会话读它。已有会话用哪一家在会话的模型菜单里选，不受这里影响。
   // 方案卡下方可展开这一家的模型表（profile-models.js）：窗口、识图、默认模型、添加模型
   const profListEl = pane.querySelector('#profList');
@@ -1896,9 +1891,9 @@ async function _stRenderApiPane(pane) {
       profListEl.querySelectorAll('[data-profmodels]').forEach(b => {
         b.onclick = async () => {
           const name = b.dataset.profmodels;
-          // 同一时刻只展开一张（对抗审计 2026-12-06 FE-P1 / P2）：点哪张都先把正展开的收起
-          // ——点的是它自己就是收起，点的是别家就先收旧的再展开新的。原先点别家时旧的那张
-          // 不收，两张同时开着：重渲只保得住文档序第一张，排在后面的那张连同没保存的修改
+          // 同一时刻只展开一张：点哪张都先把正展开的收起
+          // ——点的是它自己就是收起，点的是别家就先收旧的再展开新的。两张同时开着的话，
+          // 重渲只保得住文档序第一张，排在后面的那张连同没保存的修改
           // 一起被重建掉；收起其中一张之后另一张成了没人认领的「幽灵展开」，再点它的按钮
           // 也不弹确认
           const wasOpen = _stApiModelsOpen;
@@ -1921,7 +1916,7 @@ async function _stRenderApiPane(pane) {
                              () => { box.dataset.dirty = '1'; });
         }
       }
-      // 点方案名改名（2026-12-07 用户令：新增需求点击可以改名）。就地换成输入框：
+      // 点方案名改名（用户令：点击可以改名）。就地换成输入框：
       // 回车提交、Esc 取消、失焦提交一次；空名或与原值相同就当取消。
       // 方案名是个真正的按钮（可点的文字动作用 button）：键盘也能点到、回车也能进编辑。
       profListEl.querySelectorAll('[data-profrename]').forEach(b => {
@@ -1982,7 +1977,7 @@ async function _stRenderApiPane(pane) {
       if (j.switching) {
         clearTimeout(profListEl._swT);
         // 正在改名时这一轮不重渲：重渲会把输入框整个冲掉——敲到一半的名字没了；节点
-        // 被移除时浏览器再派一次失焦的话，还会把它当成确认提交出去（2026-12-07 审计）。
+        // 被移除时浏览器再派一次失焦的话，还会把它当成确认提交出去。
         // 提交 / 取消都会重渲，那一轮会把切换状态补上
         profListEl._swT = setTimeout(() => {
           if (!profListEl.querySelector('[data-profrename-edit]')) renderProfiles();
@@ -2050,7 +2045,7 @@ async function _stRenderApiPane(pane) {
   };
 }
 
-// ---- 关于与升级子页（v2.1.0）：版本显示 / 检查更新 / 一键升级 / 发布机分发服务 ----
+// ---- 关于与升级子页：版本显示 / 检查更新 / 一键升级 / 发布机分发服务 ----
 async function _stRenderUpdatePane(pane) {
   pane.innerHTML = `
     <div class="dd-body">
@@ -2089,7 +2084,7 @@ async function _stRenderUpdatePane(pane) {
     if (j.ok) {
       $p('upCur').textContent = 'v' + j.current; $p('upUrl').value = j.url || '';
       const mode = j.mode || 'setup';
-      // 在线升级只对正式安装包开放（2026-12-01）：调试版与正式版安装身份相同，升级会被
+      // 在线升级只对正式安装包开放：调试版与正式版安装身份相同，升级会被
       // 正式版原地覆盖；源码形态没有「安装」这回事
       if (mode === 'debug') {
         $p('upCheck').disabled = true;
@@ -2098,14 +2093,14 @@ async function _stRenderUpdatePane(pane) {
         $p('upCheck').disabled = true;
         $p('upResult').innerHTML = '<span style="color:var(--neon-orange);">源码形态不支持在线升级</span>';
       } else if (j.dl && (j.dl.kind === 'update-downloaded' || j.dl.kind === 'download-progress')) {
-        // 上次下好了没装 / **正在下载**（审计 P2：原来下载中打开设置页看不到进度
+        // 上次下好了没装 / **正在下载**（下载中打开设置页也要看得到进度
         // 与取消入口）——mount 会自己对齐后端状态（进度条 / 取消 / 重启按钮）
         FC_UPDATE.mount($p('upResult'),
           {has_update: true, latest: j.dl.version || '', current: j.current,
            size: j.dl.size, notes: '', downloaded: j.dl.kind === 'update-downloaded'});
       }
     }
-    // v2.3.4：打包版（同事机）隐藏分发服务区块（用户定调：发布版本不能有
+    // 打包版（同事机）隐藏分发服务区块（用户定调：发布版本不能有
     // 这部分 UI）——发布者跑源码版才显示
     if (j.frozen) {
       const srv = pane.querySelector('[data-fx-srv]');
@@ -2137,7 +2132,7 @@ async function _stRenderUpdatePane(pane) {
         // 发布端是另一个发行版的（内部版 / 对外发布版本不能互相覆盖安装）：把后端的说明原样给用户
         res.innerHTML = '<span style="color:var(--neon-orange);">' + esc(j.err || '发布端不是本发行版的') + '</span>';
       } else if (j.has_update) {
-        // 两段式（2026-12-01，参照 ZCode）：「下载更新」→「重启以更新」，与启动弹窗共用一套
+        // 两段式：「下载更新」→「重启以更新」，与启动弹窗共用一套
         FC_UPDATE.mount(res, j);
       } else if (j.configured) {
         res.innerHTML = `已是最新版本（v${esc(j.current)}${j.latest ? '，服务器最新 v' + esc(j.latest) : ''}）`;
@@ -2245,7 +2240,7 @@ function _stRenderDataPane(pane) {
       if (dir) { pane.querySelector('#ddNewPath').value = dir; pane.querySelector('#ddNewPath').dispatchEvent(new Event('input')); }
     } catch(_) { showBanner('目录选择器暂不可用，可直接输入路径', 3000, true); }
   };
-  // 下载目录（2026-11-24 用户令）：留空 / 恢复默认 = 跟随数据目录；否则由后端校验
+  // 下载目录（用户令）：留空 / 恢复默认 = 跟随数据目录；否则由后端校验
   //（绝对路径、不是系统目录、建得出来写得进）后保存
   pane.querySelector('#ddDlPick').onclick = async () => {
     try {
@@ -2345,10 +2340,9 @@ async function _ddRefreshDataPane(pane) {
     const pathEl = pane.querySelector('#ddCurPath');
     if (!pathEl) return;  // 期间已切到别的分区（pane 被重渲染）
     pathEl.textContent = j.dir;
-    // 2026-11-23（用户令「太丑，没用的显示删掉」）：此前这一行把每个子目录和
-    // 根级 json 逐个列成「name N 项 / 大小 · …」——又长又乱，且那个「共」
-    // 只数了其中几项，和下面「用户数据空间」的总大小对不上，两个数打架。
-    // 现在只显示整个数据目录的真实大小（dir_total = 全量深扫，与下面同一口径）。
+    // 用户令「太丑，没用的显示删掉」：这一行只显示整个数据目录的真实大小
+    // （dir_total = 全量深扫，与下面同一口径）——逐项列举又长又乱，各项之和
+    // 与总大小也对不上，两个数打架。
     const _statEl = pane.querySelector('#ddCurStat');
     if (_statEl) {
       // null = 后端统计不出来（读不了/目录失联）——显示「无法统计」而不是空，
@@ -2358,8 +2352,7 @@ async function _ddRefreshDataPane(pane) {
     }
     pane.querySelector('#ddDefault').textContent = j.default || '';
   } catch(_) {}
-  // v3.5.92：存储感知——用户数据空间（可迁移）/锚点（固定，2026-11-23 退役
-  // 改造后仅 config/endpoint/崩溃取证）/
+  // 存储感知——用户数据空间（可迁移）/锚点（固定，仅 config/endpoint/崩溃取证）/
   // 附件目录占用与自动清理策略（异步拉，不阻塞本页首屏）
   _ddRefreshUsage(pane);
 }
@@ -2370,10 +2363,10 @@ async function _ddRefreshUsage(pane) {
   try {
     const r = await fetch('/api/data_dir/usage');
     const j = await r.json();
-    // 轻审R1-3：接口 ok=false 不能装「统计中…」——显式失败态
+    // 接口 ok=false 不能装「统计中…」——显式失败态
     if (!j.ok) { el.textContent = '统计不可用'; return; }
     if (!pane.querySelector('#ddUsageBody')) return;
-    // 下载目录（2026-11-24 用户令）：当前目录、是否手动指定、占用。手动指定的目录
+    // 下载目录（用户令）：当前目录、是否手动指定、占用。手动指定的目录
     // 不在下方「可清理项」里——工具不替用户删他自己文件夹里的东西
     const _dlEl = pane.querySelector('#ddDlPath');
     if (_dlEl && j.download_dir) {
@@ -2384,8 +2377,8 @@ async function _ddRefreshUsage(pane) {
         + (d.custom ? '手动指定（工具不提供清理，要删请自己去文件夹）'
                     : '跟随数据目录（可在下方「可清理项」里按天数删或清空）');
     }
-    // v3.5.112（用户实锤「排布太丑」）：两行式行卡取代单行 flex-wrap——
-    // 旧行长路径换行后大小/按钮掉行错位、条目间无分隔。新结构：第一行
+    // 用户实锤「排布太丑」：单行 flex-wrap 在长路径换行后大小/按钮掉行错位、
+    // 条目间无分隔——两行式行卡：第一行
     // 名称+说明(ellipsis)+大小右对齐(+清理钮)，第二行完整路径可断行，
     // 条目间 border-bottom 分隔
     const row = (t, u, extra) =>
@@ -2397,25 +2390,25 @@ async function _ddRefreshUsage(pane) {
       `</div>` +
       `<div style="font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-top:3px;word-break:break-all;">${esc(u.path)}</div>` +
       `</div>`;
-    // v3.5.93：可清理目标（衍生数据）——每行 🧹 手动清理，范围二选一
-    //（按策略 / 全部清空）。笔记/命令库/配置不在此列，永远不可触达
-    // 2026-11-23：原 cache 项（旧 WebView2 缓存）已随后端目标一并移除——
-    // Electron 壳不读不写它；行由后端 targets 生成，这里只需删映射。
+    // 可清理目标（衍生数据）——每行 🧹 手动清理，范围二选一
+    //（按策略 / 全部清空）。笔记/命令库/配置不在此列，永远不可触达。
+    // 别在这里给旧 WebView2 缓存加映射：Electron 壳不读不写它，
+    // 行由后端 targets 生成。
     const POLICY = {
       uploads: '按策略：删超半年 + 超量缩至 80%',
-      // 2026-11-23 用户令：串口日志后台永不删除，工具不替用户判断——只有
+      // 用户令：串口日志后台永不删除，工具不替用户判断——只有
       // 用户在这里手动选挡位（超过 7/30/90 天）或点「全部清空」才会删
       logs: '工具不会自动删除串口日志；可按天数删除旧日志，或全部清空',
       idx: '按策略：删 3 天未用的索引',
       ask: '按策略：保留最近 500 个',
       nav: '删除全部代码索引（文件树右键可重建）',
-      // 2026-11-24 用户令：下载的删除入口统一在这个界面，且**只在这里**删（工具
+      // 用户令：下载的删除入口统一在这个界面，且**只在这里**删（工具
       // 不自动删、AI 不删；想删别的只能自己去文件夹）。与串口日志同款：按天数
       // 删旧文件 / 全部清空，没有「按策略清理」
       downloads: '工具不会自动删除下载的文件；可按天数删除旧文件，或全部清空',
-      // 2026-12-01：在线安装留下的安装包（重装时免下载）。只认「全部清空」，安装进行中
+      // 在线安装留下的安装包（重装时免下载）。只认「全部清空」，安装进行中
       // 不能清；清了下次安装要重新下载。「不自动删」说的是装好的包——下载失败、校验
-      // 不符的坏包，安装器会当场清掉再重下（对抗审：原话说得太满）
+      // 不符的坏包，安装器会当场清掉再重下（措辞别说满）
       dlcache: '装好的安装包工具不会自动删（重装时免下载；下载失败、校验不符的坏包会被清掉重下）；只能全部清空，正在安装时不能清',
     };
     const DANGER = {
@@ -2449,10 +2442,10 @@ async function _ddRefreshUsage(pane) {
       `</div>`).join('');
     el.innerHTML =
       row('用户数据空间（可迁移）', j.user || {}, '日志 / 笔记 / 附件 / 缓存——随上方迁移走') +
-      // 2026-11-23 用户令：原「锚点（服务发现/指针）」一行不再显示——指针文件
+      // 「锚点（服务发现/指针）」一行不显示（用户令）：指针文件
       // 已废弃、config 已搬去工具目录 data，锚点里只剩 endpoint.json 与崩溃日志
       // （几百字节），列出来既没用、描述也不对。
-      // 2026-11-24：下载文件并进这一栏后措辞跟上——下载的是用户的文件，不是衍生数据
+      // 下载文件并进这一栏，措辞跟上——下载的是用户的文件，不是衍生数据
       `<div class="dd-label" style="margin-top:14px;">可清理项（衍生数据、下载文件与安装包缓存 · 笔记/命令库/配置不可触达）</div>` +
       trows +
       `<div id="ddCleanBar" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;` +
@@ -2468,11 +2461,11 @@ async function _ddRefreshUsage(pane) {
     const bar = el.querySelector('#ddCleanBar');
     // 没有「按策略」动作的目标（串口日志、AI 浏览器下载——工具不替用户判断，
     // 只在用户主动按天数删 / 全部清空时才删）：确认条上不显示「按策略清理」
-    // 按钮，免得点了没反应。在线安装的安装包缓存（2026-12-01 评审补的清理入口）
+    // 按钮，免得点了没反应。在线安装的安装包缓存
     // 也在其列，而且连按天数都没有——只认「全部清空」，装着的包重装时免下载
     const NO_POLICY = { logs: true, downloads: true, dlcache: true };
-    // 按天数挡位（2026-11-23 用户令：串口日志只能手动删，给 7/30/90 天可选；
-    // 2026-11-24 用户令：AI 浏览器下载同一套）。挡位与「可释放多少」都来自后端
+    // 按天数挡位（用户令：串口日志只能手动删，给 7/30/90 天可选；
+    // AI 浏览器下载同一套）。挡位与「可释放多少」都来自后端
     // targets[k].age_options / by_age——用户点之前就看到会删多少；天数是后端
     // 白名单，前端不自己造
     let pending = '';
@@ -2506,7 +2499,7 @@ async function _ddRefreshUsage(pane) {
       if (!pending) return;
       const tip = bar.querySelector('#ddCleanTip');
       tip.textContent = '清理中…';
-      // 轻审R2-7：请求在途禁用全部清理入口（垃圾桶与确认条），防双击并发
+      // 请求在途禁用全部清理入口（垃圾桶与确认条），防双击并发
       const btns = el.querySelectorAll('[data-ddclean], #ddCleanPolicy, #ddCleanAll, #ddCleanOlderGo, #ddCleanDays');
       btns.forEach(b => b.disabled = true);
       try {
@@ -2651,7 +2644,7 @@ function _ddProgress() {
   };
 }
 
-// _ddConfirm 已归位到 core/dialog.js（全盘模块化阶段 3 M3）——入口 / 导航 /
+// _ddConfirm 在 core/dialog.js——入口 / 导航 /
 // 可选模块 / 升级界面都要用它，留在设置模块里会让它们反向依赖设置页
 // ---- 顶栏机器人 logo 即按钮：点击开设置弹窗 ----
 (function initSettingsButton() {
@@ -2659,15 +2652,15 @@ function _ddProgress() {
   if (logoIcon) {
     logoIcon.title = '设置（数据目录 / 外观主题）';
     logoIcon.style.cursor = 'pointer';
-    // 不传分区：回到上次所在分区（曾硬编码 'term'——每次点开设置都被
-    // 拉回终端设置，在 API 面板配置的用户实测「莫名跳转」）
+    // 不传分区：回到上次所在分区——硬编码 'term' 会把每次点开都
+    // 拉回终端设置，在 API 面板配置的用户实测「莫名跳转」
     logoIcon.addEventListener('click', () => openSettingsPanel());
   }
 })();
 
 // ---- 首启引导：config 无 data_dir_prompted 时弹一次（用户选择数据目录）----
-// 坑（曾每次启动都弹）：早期拿「data_dir 是否存在」当首启依据——用户点取消/不迁移
-// 就永远不写 data_dir → 每次启动重弹。改用独立标记 data_dir_prompted：
+// 坑：拿「data_dir 是否存在」当首启依据的话，用户点取消/不迁移
+// 就永远不写 data_dir → 每次启动重弹。用独立标记 data_dir_prompted：
 // 引导展示过一次即写入，与用户是否迁移解耦。
 (async function initDataDirGuide() {
   try {
@@ -2686,20 +2679,17 @@ function _ddProgress() {
   } catch(_) {}
 })();
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转 module 后，其余
-// 文件/Python 推送的裸标识符引用全部经 window 解析。
-// （openSettingsPanel 的挂载只剩入口 init.js 在用；其它域改走下面的总线）
+// openSettingsPanel 仍挂 window：入口 init.js 等 module 外的消费方经它取用；
+// 其它域改走下面的总线
 window.openSettingsPanel = openSettingsPanel;
 
-// 全盘模块化阶段 3（M3）：「打开设置页」的处理者登记到指令总线
-// （core/sense.js）。资源面板红条的「去安装」与对话域的「未检测到 claude」
-// 引导原来都直接调本文件的 openSettingsPanel——它们因此依赖设置页，而设置
-// 页又调资源面板的安装控制器。不指定分区就回到上次所在的分区
+// 「打开设置页」的处理者登记到指令总线
+// （core/sense.js）：资源面板红条的「去安装」与对话域的「未检测到 claude」
+// 引导都经总线来——设置页与资源面板互不直接依赖（设置页又调资源面板的
+// 安装控制器）。不指定分区就回到上次所在的分区
 onUiAction('open_settings', (it) => openSettingsPanel(it && it.section));
-// 小白化（2026-12-05 用户令「开箱即用」）：还没连接 AI 就提醒一次，点了直达上面的
+// 小白化（用户令「开箱即用」）：还没连接 AI 就提醒一次，点了直达上面的
 // 连接向导。放在这条登记之后——它要先确认总线上有人接 open_settings 才弹
 nudgeIfNotConnected();
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { openSettingsPanel };

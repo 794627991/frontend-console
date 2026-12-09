@@ -1,7 +1,7 @@
-// 下载中心面板（2026-11-24 用户令：普通网页标签页的下载也要有进度显示和完成提示）。
+// 下载中心面板（用户令：普通网页标签页的下载也要有进度显示和完成提示）。
 //
 // 位置：挂在 body 上的浮层（与「日志流」同一类），贴着被点的那个「下载」按钮展开
-// （2026-11-25 用户令：入口在网页标签页工具栏，密码钥匙右边）；按钮此刻不可见时
+// （用户令：入口在网页标签页工具栏，密码钥匙右边）；按钮此刻不可见时
 // （用户停在别的标签页，比如正看着 AI 会话）退回样式表里的默认位置（右上）。
 // 数据来源两条：
 //   · 打开面板、或 SSE 可能漏帧时，全量拉 POST /api/downloads/list；
@@ -15,13 +15,12 @@ import { shell } from '../core/shell.js';
 import { esc, showBanner } from '../core/util.js';
 import { onStreamKind } from '../core/sense.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// DL 在下方 IIFE 闭包里赋值，先在模块顶层声明占位（undefined 起步）
 let DL;
 (function () {
-  // 2026-11-25 用户令：入口从工具顶栏移进**网页标签页工具栏**（密码钥匙
+  // （用户令）入口在**网页标签页工具栏**（密码钥匙
   // 右边）。那个按钮是每个网页 tab 各自渲染的（web-panel.js），所以这里
-  // 不再找全局 #btnDownloads，而是由点击方（_webAct 的 'dl' 分支）把
+  // 不找全局按钮，而是由点击方（_webAct 的 'dl' 分支）把
   // 自己那个按钮传进来——面板就贴着被点的那个按钮展开。
   let anchorBtn = null;                     // 面板当前的定位基准按钮
 
@@ -123,7 +122,7 @@ let DL;
     shown = true;
     panel.style.display = 'flex';
     // 面板贴着**被点的那个按钮**：左缘对齐按钮左缘、按钮下方 6px 展开
-    // （2026-11-25 用户令：入口在网页工具栏密码钥匙右边，面板就跟它走）。
+    // （用户令：入口在网页工具栏密码钥匙右边，面板就跟它走）。
     // 按钮此刻不可见（用户停在别的标签页——AI 在会话里触发了下载，而用户正看着
     // 会话）：它的位置读出来是 0，照着摆会把面板盖在工具左上角。这时清掉行内
     // 定位，退回样式表里的默认位置（右上）
@@ -237,10 +236,9 @@ let DL;
     const r = { id: item.id, filename: item.filename, state: item.state, received: item.received,
                 total: item.total, path: item.path, error: item.error, ts: item.ts, source: item.source };
     rows.set(r.id, r);
-    // 2026-11-25 用户实锤「下载时没有弹出下载进度」：原实现只在 done 且面板
-    // 关着时弹横幅，下载**过程中**什么都不弹——用户看不到进度，以为没生效
+    // （用户实锤「下载时没有弹出下载进度」）：下载过程中也得有可见反馈
     // （对照 WebView2/浏览器：一开始下载就出进度条）。
-    // 改成：每笔下载 first 见到（started）就自动把面板弹出来，进度条实时走；
+    // 每笔下载 first 见到（started）就自动把面板弹出来，进度条实时走；
     // 用户手动关掉面板后不再抢——用 _autoOpened 记「这一轮已经自动开过」，
     // 避免第二个下载又把用户刚关掉的面板顶出来。
     if (item.event === 'started') {
@@ -253,7 +251,7 @@ let DL;
       if (!busyCount()) _autoOpened = false;   // 这一波都结束了：下一个下载可以再自动开
       if (!shown) {
         // 面板没开着：用横幅告诉用户结果（开着的时候他直接看得到）。
-        // 入口在网页标签页工具栏（密码钥匙右边），2026-11-25 起不在右上角了
+        // 入口在网页标签页工具栏（密码钥匙右边），不在右上角
         const where = '，网页标签页工具栏的「下载」可打开';
         if (r.state === 'completed') showBanner('下载完成：' + r.filename + '（' + fmt(r.received) + '）' + where, 4200);
         else if (r.state === 'interrupted') showBanner('下载失败：' + r.filename + '（' + (r.error || '原因未知') + '）', 6000, true);
@@ -268,10 +266,9 @@ let DL;
   refresh();                              // 页面重载后把后端已有的记录拉回来
 })();
 
-// 全盘模块化阶段 3（M2）：后端推来的下载进度 / 完成帧（kind="download"，不是
+// 后端推来的下载进度 / 完成帧（kind="download"，不是
 // action）登记到指令总线（core/sense.js）。面板模块没加载出来时跳过
 // （它自己会全量拉一次）
 onStreamKind('download', (it) => { if (DL) DL.onEvent(it); });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { DL };

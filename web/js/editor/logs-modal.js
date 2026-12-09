@@ -3,8 +3,7 @@ import { $, esc, showBanner } from '../core/util.js';
 import { openReplay } from '../term/replay.js';
 import { buildLogViewer } from './log-viewer.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：提升为模块顶层的 let（undefined 起步），函数体内直接 `X = …` 赋值
 let _logsLseq;
 let logsDirPath = '';
 async function loadLogDir() {
@@ -37,13 +36,13 @@ async function openLogFile(name) {
 async function loadLogsList() {
   const list = $('logsList');
   list.innerHTML = '加载中…';
-  // D2 修复：令牌必须在 try 外声明——原 const 在 try 块内，catch 引用必抛
+  // 令牌必须在 try 外声明：const 放 try 块内时 catch 引用必抛
   // ReferenceError，「加载失败」提示永远显示不出来。
   let _myReq = 0;
   try {
     const sortSel = $('logsSort');
     const sort = sortSel ? sortSel.value : 'time_desc';
-    _myReq = ++_logsLseq || (_logsLseq = 1);   // a239 B3-P3: 响应乱序令牌——连续切排序时旧响应晚到不再覆盖新结果
+    _myReq = ++_logsLseq || (_logsLseq = 1);   // 响应乱序令牌——连续切排序时旧响应晚到不再覆盖新结果
     const r = await fetch('/api/logs?sort=' + encodeURIComponent(sort));
     const j = await r.json();
     if (_myReq !== _logsLseq) return;
@@ -65,7 +64,7 @@ async function loadLogsList() {
       d.querySelector('[data-view]').onclick = (ev) => { ev.stopPropagation(); $('logsModal').classList.remove('show'); buildLogViewer(l.name); };
       list.appendChild(d);
     });
-  } catch(e) { if (_myReq === _logsLseq) list.innerHTML = '加载失败'; }   // 复审F8: 旧请求失败晚到不覆盖新结果
+  } catch(e) { if (_myReq === _logsLseq) list.innerHTML = '加载失败'; }   // 旧请求失败晚到不覆盖新结果
 }
 $('btnLogs').onclick = async () => {
   $('logsModal').classList.add('show');

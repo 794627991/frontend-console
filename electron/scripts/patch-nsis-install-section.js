@@ -1,13 +1,13 @@
 /* 给 electron-builder 的 installSection.nsh 补上「可见的安装阶段」。
 
-背景（2026-12-03 用户要求，参照 ZCode 的做法）：模板一进安装段就
-`SetDetailsPrint none`（installSection.nsh:5-7），之后它干的活（关进程、卸旧版、
+背景（用户要求安装过程可见）：模板一进安装段就
+`SetDetailsPrint none`，之后它干的活（关进程、卸旧版、
 解包、注册表、快捷方式）一行都不往详情窗口写；解包本身是
 `Nsis7z::Extract` + `CopyFiles` 两次插件调用，中间插不进任何指令，所以那一两分钟
 只剩进度条。能做的只有在**阶段边界**打标记：让用户在漫长的解压前后看到真实进展，
-而不是一句静态文案。ZCode 也是同样的取舍。
+而不是一句静态文案。
 
-做法与 ZCode 一致：**不复制整份上游模板**（那会在 electron-builder 升级时静默带入
+**不复制整份上游模板**（那会在 electron-builder 升级时静默带入
 旧模板），而是在打包前给磁盘上的模板打一段幂等补丁，并用结构锚点严格校验——
 上游结构一变就立刻失败，逼人重新对齐，绝不静默跳过。
 
@@ -102,8 +102,8 @@ function patchSource(src) {
 function restoreSource(src) {
   // 只删掉我们插的那几行；模板其余部分原样不动。
   // 【行尾】先归一化成 LF 再匹配、最后还原原始行尾——直接在 CRLF 文本上跑
-  // LF 硬编码的正则会让 marker/注释/宏块全部残留（2026-12-03 对抗审计实测：
-  // 把真实模板转 CRLF 后 patch→restore，7 个宏块全都留在文件里）。
+  // LF 硬编码的正则会让 marker/注释/宏块全部残留（实测：把真实模板转 CRLF
+  // 后 patch→restore，7 个宏块全都留在文件里）。
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
   let s = src.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   s = s.replace(/\n?; fc-install-stages-v1\n/, "\n");

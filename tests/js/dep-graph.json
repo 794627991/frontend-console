@@ -159,7 +159,7 @@
   "js/harness/teamdirect.js": 5,
   "js/harness/teampanel.js": 3,
   "js/harness/teamroster.js": 1,
-  "js/harness/tools.js": 13,
+  "js/harness/tools.js": 11,
   "js/harness/v4bridge.js": 2,
   "js/harness/v4main.js": 8,
   "js/harness/v4proto.js": 2,
@@ -267,8 +267,8 @@
   "js/harness/shell.js": 11,
   "js/harness/skills.js": 4,
   "js/harness/snip.js": 3,
-  "js/harness/state.js": 7,
-  "js/harness/store.js": 13,
+  "js/harness/state.js": 6,
+  "js/harness/store.js": 12,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 14,
   "js/harness/teamdirect.js": 2,
@@ -1871,8 +1871,7 @@
      "_hgWrap"
     ],
     "js/harness/tools.js": [
-     "_tlExpFlush",
-     "closeRun"
+     "_tlExpFlush"
     ]
    }
   },
@@ -1947,7 +1946,6 @@
      "_hgPatchMissingCmds",
      "_tlExpFlush",
      "_tlPlace",
-     "closeRun",
      "hgToolCard"
     ]
    }
@@ -2225,7 +2223,6 @@
      "_hgSendBtn",
      "_hgTitleEl",
      "_hgWrap",
-     "_histBusy",
      "_railRaf",
      "_subBodyEl",
      "_subPaneEl",
@@ -2260,7 +2257,6 @@
      "set__hgStateEl",
      "set__hgTitleEl",
      "set__hgWrap",
-     "set__histBusy",
      "set__railRaf",
      "set__subBodyEl",
      "set__subPaneEl",
@@ -2604,7 +2600,6 @@
      "endThinking"
     ],
     "js/harness/panel.js": [
-     "_hgLocalResendPeer",
      "_hgPeerLines",
      "renderSideStatus"
     ],
@@ -2614,8 +2609,7 @@
     ],
     "js/harness/tools.js": [
      "_tlExpFlush",
-     "_tlPlace",
-     "closeRun"
+     "_tlPlace"
     ]
    }
   },
@@ -2721,8 +2715,7 @@
     ],
     "js/harness/tools.js": [
      "_hgAgentSlotPaint",
-     "_taskStop",
-     "closeRun"
+     "_taskStop"
     ],
     "js/harness/v4main.js": [
      "V4Main"
@@ -2847,7 +2840,6 @@
     "_hgSyncAudit",
     "_hgTitleEl",
     "_hgWrap",
-    "_histBusy",
     "_railRaf",
     "_subBodyEl",
     "_subPaneEl",
@@ -2886,7 +2878,6 @@
     "set__hgStateEl",
     "set__hgTitleEl",
     "set__hgWrap",
-    "set__histBusy",
     "set__railRaf",
     "set__subBodyEl",
     "set__subPaneEl",
@@ -2923,9 +2914,6 @@
     ],
     "js/harness/subpane.js": [
      "_subReset"
-    ],
-    "js/harness/tools.js": [
-     "closeRun"
     ]
    }
   },
@@ -2988,9 +2976,6 @@
     "js/harness/teamdirect.js": [
      "renderTeamDirect",
      "renderTeamReply"
-    ],
-    "js/harness/tools.js": [
-     "closeRun"
     ]
    }
   },
@@ -3261,7 +3246,6 @@
     "_taskStop",
     "_tlExpFlush",
     "_tlPlace",
-    "closeRun",
     "diffHtml",
     "hgToolCard",
     "renderOneToolResult",
@@ -3427,7 +3411,6 @@
      "_hgIsExplore",
      "_subLivePaint",
      "_tlPlace",
-     "closeRun",
      "renderOneToolResult",
      "renderToolUse",
      "statusBadge"

@@ -1,28 +1,20 @@
 // ============================================================
-// Tab 类型注册表——按 tab 类型分派的唯一出口（全盘模块化阶段 3，M1）
+// Tab 类型注册表——按 tab 类型分派的唯一出口
 // ------------------------------------------------------------
-// 背景：模块化一期里「按 tab 类型联动」靠两种全局手段——
-//   ① 包装链：后加载的模块读走 window.switchTab / window.closeEditorTab，
-//      再覆盖成自己的函数（harness/shell.js、web-panel.js 各包一层）；
-//   ② typeof 探测：底层枢纽（util.js 的抽屉/右键菜单、sidebar.js 的最近
-//      列表）用 `typeof closeXxx === 'function'` 逐个摸各类型的关闭函数。
-// 两者都要求「函数是 window 上的可改写全局」。真 ES module 的 import 绑定
-// 只读，覆盖不成立；底层枢纽反过来依赖业务模块，也让依赖图成环（实测
-// 63 个文件同属一个强连通分量，向前边 134 条里 tab 相关的占七成）。
-//
-// 这里把「核心函数 + 各类型差异」收敛成查表：switchTab / closeEditorTab
+// 「核心函数 + 各类型差异」收敛成查表：switchTab / closeEditorTab
 // 各保留**单一实现**，只做通用的事；各域在模块求值时注册自己的钩子。
-// 核心所在的模块只依赖本文件（方向：业务 → core），不再互相缠绕。
+// 核心所在的模块只依赖本文件（方向：业务 → core），不互相缠绕——别用
+// 包装 window.switchTab / typeof 探测关函数的老手段：ES module 的 import
+// 绑定只读，覆盖不成立；底层枢纽反向依赖业务模块会让依赖图成环。
 //
-// 钩子约定（全部可选；异常不吞——与被替换的包装体保持同样的失败语义）：
+// 钩子约定（全部可选；异常不吞）：
 //   addSwitchGuard(fn)     switchTab 核心**之前**调 fn(portId, auto, frame)。
-//                          此时 activePortId 仍是旧值（等价原包装的前置段）。
+//                          此时 activePortId 仍是旧值。
 //   addSwitchFollow(fn)    switchTab 核心**之后**调 fn(portId, auto, frame)。
 //                          frame 是本次调用新建的对象：守卫写给跟随的中间值
 //                          放这里，同步重入时各层各有各的（见 runSwitchGuards）。
 //   addEditorCloseGuard(fn) closeEditorTab 入口处调 fn(portId)——在脏确认
-//                          **之前**（原 web-panel 包装就是这个位置：先
-//                          dispose 控件再走关闭流程）。
+//                          **之前**（先 dispose 控件再走关闭流程）。
   //   registerTabKind(kind, { closeForGroup(pid, conn) })
   //                          抽屉分组「全部关闭」时的分派：缺省走注册表的
   //                          defaultGroupClose，再缺省点 tab 自己的 ✕。
@@ -32,12 +24,9 @@
   //                          （发行版可裁剪的）在模块求值时自己登记——核心不认识
   //                          具体的可选类型。order 同时登记成 pid 前缀 `<kind>:` 的
   //                          排序桶（util.js sortKeyFn），标签栏与列表组序同源。
-//   addTabMenuItems(fn)    tab 右键菜单的贡献项：fn(pid, conn) => items[]
-//                          （原 util.js 直接调 diff-viewer 的对比选择函数）。
-//   onPinChanged(fn)       pin 状态变化（原 util.js 直接调 tab-drag 的
-//                          _tabManualOrder 让手动排序让位）。
-//   setTabBack / takeTabBack  「来路 tab」：switchTab 记录、关闭方取走，
-//                          原是四个文件共读写的 window._hgTabBack。
+//   addTabMenuItems(fn)    tab 右键菜单的贡献项：fn(pid, conn) => items[]。
+//   onPinChanged(fn)       pin 状态变化（让手动排序让位：_tabManualOrder）。
+//   setTabBack / takeTabBack  「来路 tab」：switchTab 记录、关闭方取走。
 // ============================================================
 
 import { ICO16 } from './icons.js';
@@ -45,8 +34,8 @@ import { ICO16 } from './icons.js';
     termArea } from './util.js';
 import { buildCtxMenu } from './ctx-menu.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：模块顶层 let 起步为 undefined，IIFE 内赋值，
+// 导出绑定随最新值（别挂 window）
 let __tabDragSrc;
 let _ovSyncGroupOrder;
 let _tabDrawerUpdate;
@@ -95,15 +84,15 @@ function tabKindSpec(kind) {
   return _kinds.get(kind) || null;
 }
 
-// ---- 类型扩展点（全盘模块化阶段 3，M3）----
+// ---- 类型扩展点 ----
 // 「宿主类型」与「它的功能扩展」互相调用的场景：扩展模块依赖宿主（天经地义），
-// 宿主也要用扩展提供的几个函数。原来宿主直接调扩展的函数，依赖图成环。
-// 现在扩展模块把一组命名 API 挂到自己宿主类型的注册项上，宿主查表取用：
+// 宿主也要用扩展提供的几个函数——别让宿主直接 import 扩展，依赖图会成环。
+// 扩展模块把一组命名 API 挂到自己宿主类型的注册项上，宿主查表取用：
 //     extendTabKind('diff', 'viewer', { build, pickDrop });    // diff-viewer.js
 //     tabKindApi('diff', 'viewer').build(a, b);                // editor.js
 // 宿主还没登记时先暂存，registerTabKind 时并入——扩展模块与宿主的求值先后
 // 无关；tabKindSpec 对未登记的类型仍返回 null。取用时没登记返回 null，调用方
-// 自己判空（原来各处都有 typeof 守卫，语义相同）
+// 自己判空
 function extendTabKind(kind, key, api) {
   if (typeof kind !== 'string' || !kind || typeof key !== 'string' || !key)
     throw new Error('[tabs] extendTabKind: kind / key 非法');
@@ -125,9 +114,8 @@ function addTabMenuItems(fn) { _menuContrib.push(fn); }
 function onPinChanged(fn) { _pinListeners.push(fn); }
 
 // 每次调用的帧：守卫写给跟随的中间值放这里（frame.xxx），**别用模块级变量**——
-// switchTab 同步重入时各层各有各的帧。原来的包装器用的是闭包局部变量，天然
-// 重入安全；改成注册表钩子后这层保证得显式给回来（2026-12-03 抽查 switchTab
-// 的包装链时发现网页面板的「切换前活动网页 tab」记在模块级变量上）
+// switchTab 同步重入时各层各有各的帧，模块级变量会让重入层互相覆盖（网页面板
+// 的「切换前活动网页 tab」就吃过这个亏）
 function runSwitchGuards(portId, auto, frame) {
   for (let i = 0; i < _switchGuards.length; i++) _switchGuards[i](portId, auto, frame);
 }
@@ -161,19 +149,17 @@ function tabMenuItems(pid, conn) {
   return out;
 }
 
-// 不经脏确认直接移除某类型的 tab：查看器加载失败时回收刚建的空 tab 用
-// （原来 hex-viewer.js / diff-viewer.js 直接调 editor.js 的 _edCloseNow，
-// 查看器因此依赖编辑器）。走的是与分组全关相同的分派：该类型登记的
-// closeForGroup
+// 不经脏确认直接移除某类型的 tab：查看器加载失败时回收刚建的空 tab 用。
+// 走的是与分组全关相同的分派：该类型登记的 closeForGroup（别直接 import
+// editor.js 的关闭函数——查看器会因此依赖编辑器）
 function tabDispose(pid, conn) { return groupClose(pid, conn); }
 
 function setDefaultGroupClose(fn) { _defaultGroupClose = fn; }
 
-// ---- 通用关闭入口（全盘模块化阶段 3，M3）----
-// 「关掉 pid 这个 tab」的规范入口。原来 11 个模块的 tab ✕ 都直接调 editor.js 的
-// closeEditorTab（hex / diff / office / web / vcs / proxy / bitcalc 的
-// tab 都复用编辑器 tab 框架），于是它们全部依赖编辑器，而编辑器又要在
-// _edCloseNow 里反向调它们的收尾函数——域间回路大半从这里来。
+// ---- 通用关闭入口 ----
+// 「关掉 pid 这个 tab」的规范入口：各模块的 tab ✕ 都走它，别直接 import
+// editor.js 的 closeEditorTab（复用编辑器 tab 框架的类型会让依赖全部指向
+// 编辑器，而编辑器又要反向调它们的收尾函数，成环）。
 // 查表顺序：该类型自己登记了 close 就用它（log / harness 各有专属关闭链）；
 // 否则走 editor.js 登记的「编辑器族通用关闭」。
 let _editorClose = null;         // (pid) => void，由 editor.js 登记
@@ -201,36 +187,27 @@ function takeTabBack() {
   return v;
 }
 
-// ---- 按类型的更多钩子（全盘模块化阶段 3，M3）----
-// 同一张表的四个可选钩子，每条对应一处「枢纽写死认识某个业务模块」的旧代码：
+// ---- 按类型的更多钩子 ----
+// 同一张表的四个可选钩子（枢纽别按 kind 写死认识某个业务模块）：
 //   onDropFiles(conn, paths)  文件拖到该类型的活动 tab 上；返回值原样透传
 //                          （可以是 Promise），**同步返回 false 表示没接住**，
 //                          调用方按「没拖到专属 tab」继续走通用打开。
-//                          原 editor.js 的拖放分发里写死 `kind === 'harness'`
-//                          调对话域的 harnessAddFilesByPath，并有「闭包不在
-//                          就继续通用打开」的 typeof 守卫——编辑器因此依赖
-//                          对话域。
-//   docSearch(conn)         「文档内搜索」快捷键落到该类型的活动 tab 上。原
-//                          sidebar.js 的 document keydown 里写死 `kind === 'log'`
-//                          调日志查看器的 toggleLogSearchPane。
+//   docSearch(conn)         「文档内搜索」快捷键落到该类型的活动 tab 上。
 //   onResize(conn)          窗口尺寸变化时活动 tab 的重绘；没登记的类型走
-//                          xterm 的 fit。原 terminal-core.js 的 resize 里写死
-//                          `kind === 'log'` 调日志查看器的虚拟列表重渲染。
+//                          xterm 的 fit。
 //   onRestore(conn)         最小化 / 失焦后恢复时的补绘：登记了就由它全权
-//                          处理（不再走 xterm 的四枪 fit）。与 onResize 分开，
-//                          因为原来两个分支的处理不完全相同（恢复时多复位
-//                          两个渲染游标），搬家时逐字保留。
+//                          处理（不走 xterm 的四枪 fit）。与 onResize 分开，
+//                          恢复时多复位两个渲染游标，处理不完全相同。
 
 // ---- 编辑器族通用副行文本 ----
-// 侧栏列表里编辑器族 tab 的字符数 / 行列。hex / diff / bindiff 的 tab 都复用
-// 编辑器 tab 框架，sidebar.js 原来对这四个类型统一直接调 editor.js 的
-// _edStatText——侧栏因此依赖编辑器。由 editor.js 登记，查不到给空串
+// 侧栏列表里编辑器族 tab 的字符数 / 行列。由 editor.js 登记，查不到给空串
+// （侧栏别直接调 editor.js 的内部函数——依赖会反着长）
 let _editorStatText = null;        // (conn) => string，由 editor.js 登记
 function setEditorStatText(fn) { _editorStatText = fn; }
 function editorStatText(conn) { return _editorStatText ? _editorStatText(conn) : ''; }
 
 // ---- 绝对路径 → 相对文件树根的尾巴 ----
-// 侧栏副行「打开的文件显示具体路径」（a209 批 4）：路径在某棵文件树根下就只
+// 侧栏副行「打开的文件显示具体路径」：路径在某棵文件树根下就只
 // 显示相对部分。树根清单在 tree-fileops.js 手里，由它登记；没登记、或路径
 // 不在任何树根下，原样返回
 let _pathTailFn = null;            // (path) => string | ''，由 tree-fileops.js 登记
@@ -242,15 +219,10 @@ function pathTail(p) {
 
 // ============================================================
 // Tab 栏系统（溢出 / 分组抽屉 / Pin / 右键菜单 / MRU）+ 通用切换 switchTab
-// ------------------------------------------------------------
-// 全盘模块化阶段 3（M1）自 util.js 迁入：这段原是 util.js 里 760 行的 IIFE，
-// 加上 terminal-core.js 里的 switchTab。两者是同一套东西——tab 栏的渲染与
-// 切换——却分别挂在「底层工具」和「终端核心」上，于是底层工具反向依赖终端
-// 核心与右键菜单，终端核心反向依赖各 tab 类型：63 个文件因此连成一个强连通
-// 分量。归位后 util.js 是零业务依赖的叶子，本文件只依赖 util / icons。
-// IIFE 原样搬移（内部闭包与缩进不动），运行期引用的 util 全局按原样解析。
+// 本文件只依赖 util / icons。
+// ============================================================
 
-// a286: Tab 栏终极方案——双模式（Chrome 平铺 / Edge 分组抽屉）+ Pin
+// Tab 栏双模式（Chrome 平铺 / Edge 分组抽屉）+ Pin
 ;(function _tabOverflowInit() {
   const tabsEl = document.getElementById('tabs');
   if (!tabsEl) return;
@@ -263,14 +235,12 @@ function pathTail(p) {
   let _pinned = new Set();         // 固定的 portId
   const _GROUP_LABEL = {
     serial: '串口', ssh: 'SSH', telnet: 'Telnet',
-    // a452（第二轮审计）：claude 与 harness 原来都叫「Claude」，抽屉里同时
-    // 出现两个同名同图标的胶囊，✕ 确认文案也一模一样，用户分不清关的是
-    // 会话组还是对话面板组。harness 按它自己的 tab 标签「Claude 对话」命名。
-    harness: 'Claude 对话',   // claude 键随 CLI 终端退役（2026-12-01 审计 P2）
+    // harness 别只叫「Claude」——与 Claude 会话组的胶囊同名同图标分不清
+    harness: 'Claude 对话',   // claude 键随 CLI 终端退役
     editor: '编辑器', hex: 'Hex', diff: '对比', bindiff: 'Bin对比',
     log: '日志', office: '文件', proxy: '代理', bitcalc: '计算器', vcs: '版本',
-    web: '网页',   // a473：网页浏览 tab（iframe）
-    shell: '终端',   // a581：本地 shell（cmd/PowerShell/Git Bash），可多开
+    web: '网页',   // 网页浏览 tab（iframe）
+    shell: '终端',   // 本地 shell（cmd/PowerShell/Git Bash），可多开
   };
   const _GROUP_ICON = {
     serial: ICO16.plug, ssh: ICO16.terminal, telnet: ICO16.terminal,
@@ -281,18 +251,16 @@ function pathTail(p) {
     vcs: ICO16.branch, web: ICO16.link,
   };
   const _groupOf = c => (c.meta && c.meta.kind) || 'other';
-  // 第7轮盲测P5：列表/抽屉组序对齐标签栏的 sortKey 类型序（串口→SSH→日志→
-  // 编辑器类→Claude→…），原来跟 connections 插入序导致"Claude 在日志前"不一致
+  // 列表/抽屉组序对齐标签栏的 sortKey 类型序（串口→SSH→日志→
+  // 编辑器类→Claude→…），别跟 connections 插入序——两处会不一致
   const _GROUP_ORDER = { serial: 0, ssh: 1, telnet: 1, shell: 1, log: 2, diff: 3, editor: 3,
     hex: 3, bindiff: 3, office: 3, bitcalc: 3, vcs: 3, note: 3, harness: 5, proxy: 6,
     web: 7 };
   // 用户需求：同类只开一个时不收进抽屉（平铺直达，一点即达），开第二个才收。
   // _SINGLE_KINDS = 设计上不会多开的类型（兜底：即便数量判定放宽也不收）
-  // a452（审计 P1）：claude **不在**此列——后端 server.py 允许 `claude:{n}`
-  // 自增多开（连开多个会话是常态）。把它当单例兜底会让 _isFlat 短路，
-  // 多个 claude tab 永不进抽屉，tab 栏被平铺占满压成图标态。
-  // R1 审计 W9：a554 起网页 tab 支持多开（buildWebPanelTab newTab），
-  // 'web' 留在此集合会让多开的网页 tab 永不进抽屉（claude 同款事故）。
+  // 别把可多开的类型加进来（claude `claude:{n}` 自增、网页 buildWebPanelTab
+  // newTab）：当单例兜底会让 _isFlat 短路，多开的 tab 永不进抽屉，tab 栏
+  // 被平铺占满压成图标态。
   const _SINGLE_KINDS = new Set(['harness', 'bitcalc', 'proxy', 'vcs']);
   // 按当前打开的 tab 统计各 kind 数量（判定「是否独苗」）
   function _kindCount() {
@@ -300,7 +268,7 @@ function pathTail(p) {
     for (const pid in connections) {
       const c = connections[pid];
       if (!c || !c.tab) continue;
-      // a452（审计 P2）：pin 住的 tab 不进抽屉（建组/显隐循环都排除 pinned），
+      // pin 住的 tab 不进抽屉（建组/显隐循环都排除 pinned），
       // 计数口径必须同源——否则 pin 一个编辑器后再开第二个就直接进抽屉了。
       if (_pinned.has(pid)) continue;
       const g = _groupOf(c);
@@ -343,7 +311,7 @@ function pathTail(p) {
   // 清理已关 pid + 补未被 touch 过的 tab（逐个插队首 → 打开序倒序）
   function _mruSync() {
     for (let i = _mruList.length - 1; i >= 0; i--) {
-      // a452（审计 [存疑]）：判据与 _kindCount/建组统一用 c.tab——某模块
+      // 判据与 _kindCount/建组统一用 c.tab——某模块
       // 「先摘 tab、后删 connections」的两步窗口里，只判 connections 会让
       // 该 pid 继续占用排名下标。
       { const _c = connections[_mruList[i]]; if (!_c || !_c.tab) _mruList.splice(i, 1); }
@@ -359,12 +327,10 @@ function pathTail(p) {
   let _uiConfirmPending = null;   // {resolve, cleanup}：当前挂起的一轮（覆盖前先结算）
   function _uiConfirm(title, msg, okLabel, danger) {
   return new Promise(resolve => {
-    // a452（审计 P2）：单例 DOM 复用时旧 Promise 会永远挂着（yes.onclick 被
-    // 覆盖）。这里先以「取消」结算上一个，再接管新内容。
-    // a452（第二轮审计）：不能只 resolve——上一轮的 finish 因
-    // `_uiConfirmPending !== resolve` 直接 return，document keydown 监听
-    // 永远不会被 remove（双击胶囊 ✕ 每次泄漏一个常驻监听）。改为调它自己
-    // 的 cleanup。
+    // 单例 DOM 复用：旧 Promise 会永远挂着（yes.onclick 被覆盖），先调它
+    // 自己的 cleanup 以「取消」结算上一个——不能只 resolve，上一轮的 finish
+    // 因 `_uiConfirmPending !== resolve` 直接 return，document keydown 监听
+    // 永远不会被 remove（双击胶囊 ✕ 每次泄漏一个常驻监听）。
     if (_uiConfirmPending) {
       try { _uiConfirmPending.cleanup(); } catch (_) {}
       try { _uiConfirmPending.resolve(false); } catch (_) {}
@@ -396,7 +362,7 @@ function pathTail(p) {
     yes.textContent = okLabel || '确定';
     yes.className = 'btn' + (danger ? ' danger' : ' primary');
     const finish = v => {
-      // a452：只结算自己这一轮——单例 DOM 被下一次调用接管后，旧按钮的
+      // 只结算自己这一轮——单例 DOM 被下一次调用接管后，旧按钮的
       // 残留 handler 不能再 resolve 新 Promise（否则新弹窗被误判为取消）。
       if (!_uiConfirmPending || _uiConfirmPending.resolve !== resolve) return;
       _uiConfirmPending = null;
@@ -433,12 +399,12 @@ function pathTail(p) {
       return c && c.tab && !_pinned.has(p) && _groupOf(c) === group;
     });
     if (!pids.length) return;
-    // a452（第二轮审计）：busy 必须覆盖**整个**确认过程。原来在 await 之后
-    // 才置位，双击胶囊 ✕ 两次都能通过守卫，第二次的 _uiConfirm 会覆盖掉
-    // 第一次的弹窗（用户只看到一份，但两个 Promise 链在跑）。
+    // busy 必须覆盖**整个**确认过程（进函数就置位）：置位晚了双击胶囊 ✕
+    // 两次都能通过守卫，第二次的 _uiConfirm 会覆盖掉第一次的弹窗
+    // （用户只看到一份，但两个 Promise 链在跑）。
     _closeAllBusy = true;
     let toClose = [];
-    // a452（第二轮审计）：确认框 .modal 是 z-index:100，而 ⋮/分组下拉是
+    // 确认框 .modal 是 z-index:100，而 ⋮/分组下拉是
     // z-index:9999——列表压在遮罩之上，点「全部关闭」按钮时若列表恰好盖住
     // 按钮区域，会先命中列表项（切 tab / 关单个 tab）。弹确认前先收列表。
     _groupCloseList();
@@ -453,22 +419,19 @@ function pathTail(p) {
         '。确定关闭？',
         '全部关闭', true);
       if (!ok) return;
-      // a452（审计 P2）：确认框挂着时可能又开了同类 tab——确认后重算，
+      // 确认框挂着时可能又开了同类 tab——确认后重算，
       // 否则「已关闭 N 个」按旧快照报数且新 tab 留在原地。
-      // a452（第二轮审计）：重算为空时**不再回退** pids——那会去关一个已经
-      // 不存在的 tab，且横幅报的是实际没关的数量。空就按 0 报。
+      // 重算为空时**不回退** pids——那会去关一个已经不存在的 tab，且横幅
+      // 报的是实际没关的数量。空就按 0 报。
       toClose = Object.keys(connections).filter(p => {
         const c = connections[p];
         return c && c.tab && !_pinned.has(p) && _groupOf(c) === group;
       });
       if (!toClose.length) return;
-      // 逐个关：分派到各类型的清理链（tab 注册表，见 web/js/core/tabs.js）。
-      // 全盘模块化阶段 3（M1）：原来这里用 typeof 逐个摸各模块的关闭函数——
-      // log → closeLogViewer、harness → _harnessClose、web → closeEditorTab
-      // （R3 审计 W22：必须带 dispose REST + 监听清理，不能落通用清理）、
-      // 编辑器族直达 _edCloseNow（跳过 per-tab 脏确认——总确认已给过，不能
-      // 串出 N 个弹窗）、其余 → closeConnection。现在各类型自己登记
-      // closeForGroup，终端族登记为注册表缺省；都没有时点 tab 自己的 ✕
+      // 逐个关：分派到各类型的清理链（closeForGroup，终端族登记为注册表
+      // 缺省；都没有时点 tab 自己的 ✕）。web 类必须带 dispose REST + 监听
+      // 清理，不能落通用清理；编辑器族跳过 per-tab 脏确认——总确认已给过，
+      // 不能串出 N 个弹窗
       toClose.forEach(pid => {
         const conn = connections[pid];
         if (!conn) return;
@@ -502,7 +465,7 @@ function pathTail(p) {
     if (!tabEl || !tabEl.dataset.portId) return;
     _pinned.delete(tabEl.dataset.portId);
     tabEl.classList.remove('pinned');
-    // 第3轮盲测实锤：关闭后 ⋮ 计数/抽屉胶囊滞留旧值数秒——后台 rAF 节流时
+    // 关闭后 ⋮ 计数/抽屉胶囊会滞留旧值数秒——后台 rAF 节流时
     // MutationObserver 兜底不跑。同步关闭路径（终端类）在下一 tick 同步刷，
     // 计数/胶囊即刻正确；脏确认路径 tab 未删，刷新无害
     setTimeout(() => { checkOverflow(); rebuild(); }, 0);
@@ -537,10 +500,9 @@ function pathTail(p) {
     if (conn && conn.tab) {
       conn.tab.classList.toggle('pinned', _pinned.has(pid));
       if (_pinned.has(pid)) {
-        // 固定 tab 插入固定区末尾（第4轮盲测：Chrome 习惯是追加到固定组最后，
-        // 而非最前——原 firstChild 插法导致"最新固定者排最左"与主流相反）。
-        // 第5轮盲测实锤：classList.toggle 先把自身计入 .pinned——不排除自身的话
-        // ref=自身.nextSibling，insertBefore(自身,自身.nextSibling)=原地不动
+        // 固定 tab 插入固定区末尾（Chrome 习惯是追加到固定组最后，别插最前）。
+        // classList.toggle 已把自身计入 .pinned——统计固定区必须排除自身，
+        // 否则 ref=自身.nextSibling，insertBefore(自身,自身.nextSibling)=原地不动
         // （平铺模式 pin 永不移位；抽屉模式"看似最左"只是前面的 tab 全隐藏）
         const pinnedEls = [...tabsEl.querySelectorAll('.tab.pinned')].filter(t => t !== conn.tab);
         const ref = pinnedEls.length
@@ -548,7 +510,7 @@ function pathTail(p) {
           : tabsEl.firstChild;
         tabsEl.insertBefore(conn.tab, ref);
       } else {
-        // 第2轮盲测实锤：取消固定后停在原地（仍固定 tab 之前）——
+        // 取消固定后别停在原地（仍固定 tab 之前）——
         // 破坏"固定区在最左"的排序不变量。移回非固定区：最后一个固定 tab 之后
         const pinnedEls = [...tabsEl.querySelectorAll('.tab.pinned')];
         const ref = pinnedEls.length
@@ -557,30 +519,27 @@ function pathTail(p) {
         tabsEl.insertBefore(conn.tab, ref);
       }
     }
-    // 盲测实锤（高）：pin 是用户的顺序意图，必须像手动拖拽一样让位——
+    // pin 是用户的顺序意图，必须像手动拖拽一样让位——
     // 否则 init.js 每 30s 的 refreshSidebar 会按类型桶自动重排，
     // 把固定 tab 从最左排回 sortKey 序（无操作状态下自发重排）
-    // （tab-drag.js 在 tab 注册表上登记了 pin 监听——全盘模块化阶段 3 M1）
     runPinListeners();
     rebuild(true);
     showBanner(_pinned.has(pid) ? '已固定标签页' : '已取消固定', 1500);
   };
 
   // Tab 右键统一菜单（固定 + 关闭 + 文件类 tab 的快捷对比项）。
-  // a286 注：文件 tab 的对比菜单原由 diff-viewer.js 的 #tabs contextmenu 提供，
-  // 两边都渲染进 #ctxMenu 会互相覆盖——本 handler 先注册先执行，统一拼菜单
-  // 并打 _tabMenuHandled 标记，diff-viewer.js 侧见到标记即让位（功能不丢，只是并进来了）
-  // 盲测实锤：抽屉模式下 tab 隐藏，对比入口不可达——列表项也挂同一菜单（_tabCtxMenu 公共化）
+  // 文件 tab 的对比项由 diff-viewer.js 经 addTabMenuItems 登记：本 handler
+  // 统一拼一份菜单并打 _tabMenuHandled 标记，diff-viewer.js 侧见到标记即让位
+  // ——别两边都渲染进 #ctxMenu（互相覆盖）。抽屉模式下 tab 隐藏，对比入口
+  // 不可达——列表项也挂同一菜单
   function _tabCtxMenu(x, y, pid) {
     const conn = connections[pid];
     if (!conn) return;
     const lbl = conn && conn.meta ? conn.meta.label || pid : pid;
     const isPinned = _pinned.has(pid);
-    // 各类型的贡献项（文件类 tab 的对比项由 diff-viewer.js 登记）。全盘模块化
-    // 阶段 3（M1）：tab 注册表统一收集——原来这里 typeof 逐个摸 diff-viewer
-    // 的四个函数，底层枢纽因此反向依赖业务模块
+    // 各类型的贡献项（tab 注册表统一收集，枢纽不逐个摸业务模块的函数）
     const items = tabMenuItems(pid, conn);
-    // 盲测实锤：长文件名 slice 硬截断易误导——超长加省略号
+    // 长文件名 slice 硬截断易误导——超长加省略号
     const short = lbl.length > 20 ? lbl.slice(0, 18) + '…' : lbl;
     items.push(
       { icon: ICO16.pin,
@@ -598,7 +557,7 @@ function pathTail(p) {
     const pid = tabEl.dataset.portId;
     // 未注册 connections 的 tab（如 hex-diff 二进制对比的"计算中"临时 tab）：
     // 关闭/固定对其均无效，弹菜单只会给用户"点了没反应"的假按钮——
-    // 直接 return 保持原生右键行为（与 a285 时代一致）
+    // 直接 return 保持原生右键行为
     if (!pid || !connections[pid]) return;
     e.preventDefault();
     e._tabMenuHandled = true;
@@ -609,7 +568,7 @@ function pathTail(p) {
   // ===== 平铺模式（Chrome）：自动收缩 + ⋮ 溢出 =====
   function checkOverflow() {
     const has = tabsEl.scrollWidth > tabsEl.clientWidth;
-    // 第7轮盲测P3：flex 压缩能把 tab 全压到 28px 图标态而不触发 scrollWidth
+    // flex 压缩能把 tab 全压到 28px 图标态而不触发 scrollWidth
     // 溢出——无标题无 ✕ 又无 ⋮ 兜底，用户完全无法辨识 tab。tab 压破 50px
     // （标题将不可读）即视为需要 ⋮
     const tight = [...tabsEl.querySelectorAll('.tab')].some(t => {
@@ -623,7 +582,7 @@ function pathTail(p) {
 
   // ===== 分组下拉 =====
   function buildList() {
-    // 第7轮盲测P7：已无任何 tab 时不再重建列表（防离屏幽灵列表），直接收起
+    // 已无任何 tab 时不再重建列表（防离屏幽灵列表），直接收起
     if (!Object.keys(connections).some(k => connections[k] && connections[k].tab)) {
       close(); checkOverflow(); return;
     }
@@ -645,8 +604,7 @@ function pathTail(p) {
       html += `<div class="tab-overflow-group">${esc(_groupLabel(g))} · ${groups[g].length}</div>`;
       // 需求：组内按最近访问排序（活跃恒在首），与抽屉下拉同序
       groups[g].sort((a, b) => _mruRank(a.pid) - _mruRank(b.pid));
-      // 第2轮盲测实锤：⋮ 列表与抽屉列表行为对齐——补 📌 固定钮（原来只显
-      // 示固定图标不可点，抽屉列表可点，不一致）+ 右键菜单（原来没有）
+      // ⋮ 列表与抽屉列表行为对齐：📌 固定钮可点（别只显示固定图标不可点）+ 右键菜单
       html += groups[g].map(({ pid, c }) => {
         const lbl = (c.meta && c.meta.label) || pid;
         const act = pid === activePortId ? ' active' : '';
@@ -664,8 +622,8 @@ function pathTail(p) {
     list.style.right = Math.max(8, window.innerWidth - br.right) + 'px';
     list.classList.add('show');
     list.querySelectorAll('.tab-overflow-item').forEach(item => {
-      // 第2轮盲测实锤：⋮ 列表项右键无反应（抽屉列表有）——挂同一统一菜单。
-      // 第3轮盲测：右键时保持列表开着（连续对多项右键不必重开）；点菜单项
+      // 右键挂同一统一菜单（与抽屉列表一致）。
+      // 右键时保持列表开着（连续对多项右键不必重开）；点菜单项
       // 后由 document click 兜底收起（操作完成）
       item.oncontextmenu = e => {
         e.preventDefault();
@@ -678,7 +636,7 @@ function pathTail(p) {
           e.stopPropagation();
           _tabClose(closeEl.dataset.close);
           buildList();
-          // 盲测实锤：列表里关掉最后一个 tab 后 ⋮ 残留旧计数（"⋮ 1"）——
+          // 列表里关掉最后一个 tab 后 ⋮ 会残留旧计数（"⋮ 1"）——
           // rAF/interval 在后台节流时兜底不可靠，关闭路径同步刷一次
           if (!Object.keys(connections).some(k => connections[k] && connections[k].tab)) {
             close();
@@ -700,22 +658,21 @@ function pathTail(p) {
   }
   const close = () => { if (list) { list.remove(); list = null; } };
   btn.onclick = e => { e.stopPropagation(); if (list) close(); else buildList(); };
-  // 第9轮缺陷2：冒泡监听被 ✕ handler 的 stopPropagation 拦截 → 改捕获+stop。
-  // 第10轮缺陷1/2（高，上轮回归）：捕获监听把 _tabClose 的合成 click（点列表 ✕ →
-  // 内部 closeEl.click()，target 在列表外）误判为外部点击——close+stop 拦死了
-  // 关闭链（tab 关不掉、列表被关）；同理拦截右键菜单项动作（菜单残留）。
-  // 放行两类：isTrusted=false 的程序化点击（内部逻辑链）；ctxMenu 弹开期间的
-  // 菜单项点击（菜单交互优先，动作执行后自行收起）
+  // 捕获监听收列表的放行规则（必须捕获+stop：冒泡监听会被 ✕ handler 的
+  // stopPropagation 拦截）：
+  //   · isTrusted=false 的合成点击放行——点列表 ✕ 走内部 closeEl.click()，
+  //     target 在列表外，别误判为外部点击把关闭链拦死（tab 关不掉、列表被关）；
+  //   · ctxMenu 弹开期间的菜单项点击放行（菜单交互优先，动作执行后自行收起）
   document.addEventListener('click', e => {
     if (!e.isTrusted) return;
     if (!list || list.contains(e.target) || e.target === btn) return;
-    // a452（审计 P1）：胶囊 ✕ 在列表外，但它属于「关闭整组」这个危险动作的
+    // 胶囊 ✕ 在列表外，但它属于「关闭整组」这个危险动作的
     // 确认入口——被这里 close+stop 拦掉后要再点第二次才生效（第一次只收
     // 列表）。✕ 的事件交给它自己的 onclick 处理。
     if (e.target.closest && e.target.closest('.tab-drawer-x')) return;
-    // a452（第二轮审计 P1）：同理放行**整个胶囊**。列表开着时点另一个胶囊，
-    // 原来 close+stop 在捕获阶段吃掉事件，胶囊的 onclick 收不到 → 第一次
-    // 点击只收起列表、不切 tab。这里只收列表，不 stopPropagation。
+    // 放行**整个胶囊**：列表开着时点另一个胶囊若被捕获阶段吃掉事件，
+    // 胶囊的 onclick 收不到 → 第一次点击只收起列表、不切 tab。这里只收
+    // 列表，不 stopPropagation。
     if (e.target.closest && e.target.closest('.tab-drawer')) { close(); return; }
     close();
     const m = document.getElementById('ctxMenu');
@@ -810,16 +767,15 @@ function pathTail(p) {
       const btn = document.createElement('div');
       btn.className = 'tab-drawer' + (active ? ' active' : '');
       btn.dataset.group = g;
-      // 第7轮盲测P2：title 只挂 active span 时，窄视口让位态 span 宽 0——悬停
-      // 胶囊任何位置都无 tooltip。挂胶囊整体：有活跃名显名，无则显组名
-      // 第9轮盲测缺陷5（低）：title 只有活跃名——窄形态只剩 title 时丢类型/数量
-      // 信息。改为完整语义：类型名 · N 个 · 活跃：xxx
+      // title 挂胶囊整体（只挂 active span 时，窄视口让位态 span 宽 0——
+      // 悬停任何位置都无 tooltip）；语义要全：类型名 · N 个 · 活跃：xxx
+      // （只有活跃名时窄形态只剩 title 会丢类型/数量信息）
       btn.title = _groupLabel(g) + ' · ' + pids.length + ' 个' + (activeLbl ? ' · 活跃：' + activeLbl : '');
       btn.innerHTML =
         `<span class="tab-drawer-icon">${_groupIcon(g)}</span>` +
         `<span class="tab-drawer-label">${esc(_groupLabel(g))}</span>` +
         `<span class="tab-drawer-count">${pids.length}</span>` +
-        // 第4轮盲测：活跃名不用 JS slice 硬砍（"root@10.0.0."即 12 字符截断产物，
+        // 活跃名不用 JS slice 硬砍（"root@10.0.0."即 12 字符截断产物，
         // 无省略号）——完整交给 CSS（max-width:130px + ellipsis），title 悬浮看全名
         (activeLbl ? `<span class="tab-drawer-active" title="${esc(activeLbl)}">${esc(activeLbl)}</span>` : '') +
         // 用户需求：胶囊自带 ✕ = 关掉该组全部标签（一次总确认，不再逐 tab 弹窗）
@@ -853,14 +809,14 @@ function pathTail(p) {
     });
     // 插到右缘 sticky 区（tab-bar-actions/⋮）之前——与所有 tab 的插入位一致
     const anchor = tabsEl.querySelector('.tab-bar-actions') || btn;
-    // L1（a309R3 第2轮）：一个可分组都没有时不建空抽屉栏——空 bar 虽 0x0
+    // 一个可分组都没有时不建空抽屉栏——空 bar 虽 0x0
     // 不可见，但 flex margin 仍占 4px 幽灵间隙，且选择器语义污染
     if (!order.length) { drawerBar = null; checkOverflow(); return; }
     tabsEl.insertBefore(drawerBar, anchor);
     // 栏内居民放回：锚组胶囊之后（组已消失的放栏后）——精确还原用户放置。
-    // a299 关键：正序插同一锚点会反转相对顺序（[claude,计算器] 都 insertBefore
-    // 到 serial 后 → 先插 claude 再插计算器顶到它前面 = 点击 tab 触发 rebuild 后
-    // "计算器/claude"跳变的根因）。倒序插（后进先出）保持原相对顺序
+    // 必须倒序插（后进先出）：正序插同一锚点会反转相对顺序（[claude,计算器]
+    // 都 insertBefore 到 serial 后 → 先插 claude 再插计算器顶到它前面，
+    // rebuild 后"计算器/claude"跳变）
     for (let i = _barResidents.length - 1; i >= 0; i--) {
       const { t, g } = _barResidents[i];
       if (!t.isConnected) continue;   // 居民已被关掉
@@ -871,9 +827,9 @@ function pathTail(p) {
       else tabsEl.insertBefore(t, drawerBar.nextSibling);
     }
     // 平铺 tab（单例 + 同类独苗）保证在抽屉栏之前（视觉序：固定区 → 平铺 → 抽屉）。
-    // 用户实锤：原判断 nextSibling !== drawerBar 要求单例「紧贴」抽屉栏——
-    // 每次切换 tab 的 rebuild 都把拖拽过的单例按打开序强制归位（claude 拖到
-    // 第三位，切个 tab 就跳回第一）。改为只判断「是否在抽屉栏之前」：
+    // 用户实锤：别用 nextSibling 判定要求单例「紧贴」抽屉栏——
+    // 每次切换 tab 的 rebuild 都会把拖拽过的单例按打开序强制归位（拖到
+    // 第三位，切个 tab 就跳回第一）。只判断「是否在抽屉栏之前」：
     // 在前就不动（用户拖拽序保留），仅落在栏后的（新开的）才挪到栏前
     for (const pid in connections) {
       const c = connections[pid];
@@ -891,7 +847,7 @@ function pathTail(p) {
 
   // 分组下拉（点抽屉弹出该组的 tab 列表）
   // 注：所有关闭路径统一走 _groupCloseList，保证 document 监听必摘除
-  // （旧写法 null 判定后监听永不自摘，开 N 次漏 N 个）
+  // （别各自 null 判定自摘——监听永不自摘，开 N 次漏 N 个）
   let groupList = null, _groupDocClose = null;
   function _groupCloseList() {
     if (groupList) { groupList.remove(); groupList = null; }
@@ -923,9 +879,9 @@ function pathTail(p) {
     groupList.style.top = (br.bottom + 4) + 'px';
     groupList.style.left = Math.max(4, Math.min(br.left, window.innerWidth - 260)) + 'px';
     groupList.querySelectorAll('.tab-overflow-item').forEach(item => {
-      // 盲测实锤：抽屉模式下 tab 全隐藏，文件类 tab 的对比入口不可达——
+      // 抽屉模式下 tab 全隐藏，文件类 tab 的对比入口不可达——
       // 列表项右键挂同一统一菜单（tab 上右键的完整等价物）。
-      // 第3轮盲测：右键时保持列表开着（与 ⋮ 列表一致）；点菜单项后由
+      // 右键时保持列表开着（与 ⋮ 列表一致）；点菜单项后由
       // _groupDocClose 兜底收起
       item.oncontextmenu = e => {
         e.preventDefault();
@@ -966,18 +922,17 @@ function pathTail(p) {
     groupList.className = 'tab-overflow-list show';
     document.body.appendChild(groupList);
     _groupRenderItems(group, anchorEl);
-    // 第9轮缺陷2 同锤 + 第10轮缺陷1/2 同修：合成点击与菜单交互放行（见上方 ⋮ 列表监听注释）
+    // 合成点击与菜单交互放行（见上方 ⋮ 列表监听注释）
     _groupDocClose = e => {
       if (!e.isTrusted) return;
       if (!groupList || groupList.contains(e.target)) return;
-      // a452（审计 P1）：点同一胶囊的 ✕ 时别先收下拉再吃掉事件
+      // 点同一胶囊的 ✕ 时别先收下拉再吃掉事件
       if (e.target.closest && e.target.closest('.tab-drawer-x')) return;
-      // a563（用户实锤「点击展开，再点击不能收起」）：胶囊本体点击放行
-      // **且不预关**——原先这里先 _groupCloseList() 再放行，胶囊自己的
-      // onclick → buildGroupList 看到列表已空立即重开，同组切换收起分支
-      // （buildGroupList 开头的 toggle）永远轮不到执行，表现=关了又瞬间
-      // 开（所有抽屉同病）。现在完全交给 buildGroupList：同组=切换收起，
-      // 异组=关旧开新（一次点击直达，无需先收再点）。
+      // 胶囊本体点击放行**且不预关**（用户实锤「点击展开，再点击不能收起」）
+      // ——先 _groupCloseList() 再放行的话，胶囊自己的 onclick →
+      // buildGroupList 看到列表已空立即重开，同组切换收起分支（开头的
+      // toggle）永远轮不到执行，表现=关了又瞬间开（所有抽屉同病）。完全
+      // 交给 buildGroupList：同组=切换收起，异组=关旧开新（一次点击直达）。
       if (e.target.closest && e.target.closest('.tab-drawer')) return;
       _groupCloseList();
       const m = document.getElementById('ctxMenu');
@@ -999,12 +954,11 @@ function pathTail(p) {
       _groupCloseList();
     }
   })).observe(tabsEl, { childList: true });
-  // 第9轮盲测缺陷1（高）：1280→400 直达时 resize 瞬间 checkOverflow 读到侧栏
-  // transition（width .3s）中间态算错 has/tight → ⋮ 误隐藏；2s interval 虽会
-  // 兜底但前台有 2s 空窗（盲测环境 interval 被宿主节流则"持续丢失"）。
-  // resize 后 400ms（transition 完成）补一脚同步真值
+  // 快速 resize 时瞬间 checkOverflow 会读到侧栏 transition（width .3s）
+  // 中间态算错 has/tight → ⋮ 误隐藏；2s interval 兜底有前台 2s 空窗
+  // （后台节流时更久）。resize 后 400ms（transition 完成）补一脚同步真值
   window.addEventListener('resize', () => { checkOverflow(); setTimeout(checkOverflow, 400); });
-  // 第9轮盲测缺陷4（低）：Esc 能关右键菜单却关不掉 ⋮/抽屉列表——行为统一
+  // Esc 关右键菜单也要关 ⋮/抽屉列表——行为统一
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { if (list) close(); if (groupList) _groupCloseList(); }
   });
@@ -1012,20 +966,17 @@ function pathTail(p) {
   checkOverflow();
 })();
 
-// ---- 通用切换（自 terminal-core.js 迁入）----
+// ---- 通用切换 ----
 
 function switchTab(portId, auto) {
-  // 全盘模块化阶段 3（M1）：各 tab 类型的切换联动改走注册表钩子（见
-  // web/js/core/tabs.js）。原来是包装链——harness/shell.js 与 web-panel.js 各自
-  // 读走 window.switchTab 再覆盖，靠加载顺序叠成三层；import 绑定只读后
-  // 覆盖不成立。守卫在核心**之前**（此刻 activePortId 仍是旧值，等价原包装
-  // 的前置段），跟随在核心**之后**（原 web-panel 包装的后置段）。
+  // 各 tab 类型的切换联动走注册表钩子。守卫在核心**之前**（此刻
+  // activePortId 仍是旧值），跟随在核心**之后**。
   // 每次调用一帧：守卫 ↔ 跟随之间要传的中间值写在这里（见 runSwitchGuards）
   const frame = {};
   runSwitchGuards(portId, auto, frame);
-  // 来路记录（v4.1：关闭当前 tab 应回「来时的 tab」而非排序首位——claude
+  // 来路记录：关闭当前 tab 应回「来时的 tab」而非排序首位——claude
   // 会话 + 已开文件的组合下，关 diff 后回排序首位会顶到文件 tab，用户实锤
-  // 回不到 claude 界面）。只在真实切换且旧 tab 仍存活时记录（关 tab 回切时
+  // 回不到 claude 界面。只在真实切换且旧 tab 仍存活时记录（关 tab 回切时
   // 旧 active 已出册，天然不污染）
   if (typeof activePortId !== 'undefined' && activePortId !== portId &&
       connections[activePortId]) {
@@ -1033,7 +984,7 @@ function switchTab(portId, auto) {
   }
   set_activePortId(portId);
   // 抽屉/⋮ 列表按最近访问排序：用户切到该 tab 就刷新时间戳（MRU）。
-  // a452（审计 P2）：自动回切（如关后台 tab 后切到 remaining[0]）不算
+  // 自动回切（如关后台 tab 后切到 remaining[0]）不算
   // 「用户访问过」——否则关一个后台 tab 会把无关的编辑器 tab 顶到最前。
   if (!auto && _tabTouch) _tabTouch(portId);
   // 标签
@@ -1043,16 +994,15 @@ function switchTab(portId, auto) {
   // 侧边栏
   portList.querySelectorAll('.port-item').forEach(p => p.classList.toggle('active', p.dataset.portId === portId));
 
-  // a286: 抽屉模式下更新各分组头的显示（活跃 tab 名显示在抽屉上）
+  // 抽屉模式下更新各分组头的显示（活跃 tab 名显示在抽屉上）
   if (_tabDrawerUpdate) _tabDrawerUpdate(portId);
 
   // 切换后重新 fit 并聚焦 xterm（等 display:flex 生效后再 fit，否则算出 0 尺寸）
   const conn = connections[portId];
   if (conn) {
-    // 全盘模块化阶段 3（M1）：按类型的激活联动由各类型在注册表上登记
-    // （log 重渲虚拟列表 / editor 聚焦 + 磁盘改动检测 / vcs 按需刷新）——
-    // 原来 switchTab 里逐个 kind 写死调用，终端核心因此反向依赖三个
-    // 后加载的业务模块。未登记 onActivate 的类型走通用终端 fit + focus。
+    // 按类型的激活联动由各类型在注册表上登记
+    // （log 重渲虚拟列表 / editor 聚焦 + 磁盘改动检测 / vcs 按需刷新）；
+    // 未登记 onActivate 的类型走通用终端 fit + focus。
     const spec = tabKindSpec(conn.meta.kind);
     if (spec && typeof spec.onActivate === 'function') {
       spec.onActivate(conn);
@@ -1067,7 +1017,7 @@ function switchTab(portId, auto) {
       conn.onResumePoll();
     // 带轮询的面板（proxy / 可选模块的面板）：切回时恢复轮询（切走时面板自己停；
     // onResumePoll 由各自面板注入）。不按类型点名——登记了 onResumePoll 的就调：
-    // a672 实锤过漏登记一种类型会让它切走再切回后状态永久冻结。harness 上面
+    // 按类型点名只要漏登记一种，它切走再切回后状态就永久冻结。harness 上面
     // 已经调过，不重复。
     if (conn.meta.kind !== 'harness' && typeof conn.onResumePoll === 'function')
       conn.onResumePoll();
@@ -1076,21 +1026,15 @@ function switchTab(portId, auto) {
 }
 
 // ============================================================
-// （以下自 tab-drag.js 并入——全盘模块化阶段 3 M1：tab 拖拽排序属于 tab
-//  系统，原来单独成文件且只依赖 util / 本文件；7 个建 tab 的模块都直接
-//  调它的 _initTabDrag，是依赖图里的一条条向前边）
-// ------------------------------------------------------------
-// ============================================================
-// tab 拖拽排序 v2（用户实锤：v1 手感极差——事件绑在每个 tab 上，必须贴着
-// 目标才能拖，间隙/胶囊区无反馈，指示线也没有）。
-// v2 = 浏览器级手感：
+// tab 拖拽排序（用户实锤：事件绑在每个 tab 上的做法必须贴着目标才能拖，
+// 间隙/胶囊区无反馈、指示线也没有——容器级委托才有浏览器级手感）。
 //   - 容器级委托（#tabs 一次绑定）：拖动经过整个 tab 栏任何位置都有反馈；
 //   - 最近间隙吸附：按鼠标 x 找最近的"可落点元素边缘"（tab + 抽屉胶囊都算），
 //     不需要精确贴着某个元素——拖到两个 tab 之间的空隙照样吸附落点；
 //   - 指示线常显 + 发光脉冲动画（所见即所得的落点）；
 //   - 固定区挡板保留（未固定源拖进固定簇 → 自动挡到固定组后，指示线也
 //     显示真实落点，不骗用户）；
-//   - 胶囊作为一等落点（tab 可拖到任意胶囊前/后，与 a286R20 行为一致）。
+//   - 胶囊作为一等落点（tab 可拖到任意胶囊前/后）。
 // ============================================================
 const _tabDrag = { el: null, marker: null };   // marker = 当前指示线挂在哪个元素+哪侧
 
@@ -1123,9 +1067,8 @@ function _dragSnap(clientX) {
 // 挡板修正：未固定源要落进固定簇 → 真实落点 = 最后一个固定 tab 之后
 function _dragGuard(src, snap) {
   if (!snap) return snap;
-  // L2（a309R3 第2轮审查）：胶囊源只认抽屉栏内锚点——拖到主栏 tab 前后时
-  // 指示线宣称可落，drop 实际却归位到栏首（误导）。锚不在栏内 → 无落点，
-  // 指示线隐藏 + drop 无操作
+  // 胶囊源只认抽屉栏内锚点——拖到主栏 tab 前后时指示线宣称可落，drop
+  // 实际却归位到栏首（误导）。锚不在栏内 → 无落点，指示线隐藏 + drop 无操作
   if (src.classList.contains('tab-drawer') && !(snap.el.closest && snap.el.closest('.tab-drawer-bar'))) return null;
   if (src.classList.contains('pinned') || !snap.el.classList.contains('tab')) return snap;
   // 目标是固定 tab（无论前/后半）→ 挡到最后固定后。
@@ -1138,7 +1081,7 @@ function _dragGuard(src, snap) {
   return snap;
 }
 
-// 指示线渲染（清除旧的，挂新的；容器级重画代替 v1 的 per-tab 切换）
+// 指示线渲染（清除旧的，挂新的；容器级重画）
 function _dragMarker(snap) {
   document.querySelectorAll('.drop-before, .drop-after').forEach(t =>
     t.classList.remove('drop-before', 'drop-after'));
@@ -1148,15 +1091,14 @@ function _dragMarker(snap) {
   _tabDrag.marker = snap;
 }
 
-// 执行落位。用户实锤三炸点：
+// 执行落位。三个易炸点（用户实锤）：
 //   ① snap.el 是抽屉胶囊（drawerBar 的子节点，不是 tabs 直接子级）——
 //     tabs.insertBefore(src, 胶囊) 直接 NotFoundError → 拖进抽屉中间永远失败；
 //   ② snap.el.nextSibling 为 null（末尾胶囊后半）→ insertBefore(src, null)
 //     = appendChild，tab 被追加到 tabs 末尾——排到 ⋮ 按钮后面去了；
-//   ③ 锚点是【已在抽屉栏内部的 tab】（如 claude 拖进栏后，计算器再拖到它前后）
-//     —— a293 只判了胶囊，栏内 tab 走 tabs 分支被 ref 归一弹回 actions 前，
-//     表现为"拖到串口后面不行"。
-// 修：锚在 drawerBar 内（无论胶囊还是 tab）→ 一律落进栏内 + userPlaced 标
+//   ③ 锚点是【已在抽屉栏内部的 tab】——只判胶囊时栏内 tab 走 tabs 分支
+//     被 ref 归一弹回 actions 前，表现为"拖到串口后面不行"。
+// 所以：锚在 drawerBar 内（无论胶囊还是 tab）→ 一律落进栏内 + userPlaced 标
 function _dragCommit(src, snap) {
   if (!snap) return false;
   const anchorEl = snap.el;
@@ -1200,7 +1142,7 @@ function _initTabDrag(tab) {
 
   cont.addEventListener('dragend', e => {
     __tabDragSrc = null;
-    // a296 真凶修复：drop 处理器已把 _tabDrag.el 置 null——若只依赖它清 dragging，
+    // drop 处理器已把 _tabDrag.el 置 null——若只依赖它清 dragging，
     // 类永远残留（opacity:0.4 半透明压住 active 高亮 = 用户实锤"claude 高亮有问题"）。
     // 双保险：_tabDrag.el + 事件目标链 + 全栏兜底扫拖拽类
     const t = (e.target && e.target.closest ? e.target.closest('.tab, .tab-drawer') : null);
@@ -1213,7 +1155,7 @@ function _initTabDrag(tab) {
 
   // 容器级 dragover：任何位置都可放——吸附 + 指示线实时跟随
   cont.addEventListener('dragover', e => {
-    // a237 P3：拖拽中源被关（dragend 不触发）——脱离文档即清态
+    // 拖拽中源被关（dragend 不触发）——脱离文档即清态
     if (_tabDrag.el && !_tabDrag.el.isConnected) {
       _tabDrag.el = null; _dragMarker(null);
     }
@@ -1246,7 +1188,7 @@ function _initTabDrag(tab) {
       }
     } else {
       ok = _dragCommit(src, snap);
-      // tab 落进抽屉栏内（胶囊间）→ 打用户放置标（a286R20 语义：rebuild 归位绕行）
+      // tab 落进抽屉栏内（胶囊间）→ 打用户放置标（rebuild 归位绕行）
       if (ok && snap && snap.el.classList.contains('tab-drawer')) src.dataset.userPlaced = '1';
     }
     _dragMarker(null);
@@ -1256,7 +1198,7 @@ function _initTabDrag(tab) {
   });
 }
 
-let _tabOrderManual = false;   // 用户拖过一次后 true（refreshSidebar 已退役但保留语义）
+let _tabOrderManual = false;   // 用户拖过一次后 true（手动排序标记；pin 让位也置它）
 function _tabManualOrder() { _tabOrderManual = true; }
 function _maybeResetTabOrder() {
   if (!document.querySelector('#tabs .tab')) _tabOrderManual = false;
@@ -1266,7 +1208,7 @@ function _maybeResetTabOrder() {
 // pin 是用户的顺序意图，固定/取消固定后要让手动排序生效（监听在 _tabTogglePin 里触发）
 onPinChanged(_tabManualOrder);
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面只有 ES module 导出
   export { registerTabKind, registerTabGroup, switchTab, _initTabDrag, _tabManualOrder, tabKindSpec, addSwitchGuard, addSwitchFollow, addEditorCloseGuard };
 export { addTabMenuItems, onPinChanged as onTabPinChanged, runSwitchGuards, runSwitchFollows, runEditorCloseGuards, runPinListeners as runTabPinListeners, groupClose as tabGroupClose, tabMenuItems };
 export { setDefaultGroupClose as setDefaultTabGroupClose, setEditorClose, tabClose, addTabDisposed, runTabDisposed, setTabBack, takeTabBack, setEditorStatText };

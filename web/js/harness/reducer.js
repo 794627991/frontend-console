@@ -1,8 +1,8 @@
-// harness reducer.js (v3.1 新增：前端事件投影——live/重放共用，对照 ZCode event-reducer)
-  // ==================== v3.1 前端投影（进程面板/回合摘要的单一状态源）====================
+// harness reducer.js：前端事件投影——live/重放共用，对照 ZCode event-reducer
+  // ==================== 前端投影（进程面板/回合摘要的单一状态源）====================
   // 纪律与后端 src/eventlog/reducer.py 同款：_HG.proj 只由事件信封归约得到，
   // SSE live 流与 /events proj 种子走同一入口；本文件不碰 DOM 状态机（面板
-  // 渲染仍归 13-panel 的 rAF 合并器，这里只管状态+触发 renderSideStatus）。
+  // 渲染仍归 panel.js 的 rAF 合并器，这里只管状态+触发 renderSideStatus）。
 import { esc } from '../core/util.js';
 import { _hgFlow, _hgScrollBottom } from './state.js';
 import { _HG } from './base.js';
@@ -27,11 +27,11 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
              toolsTotal: _hgEmptyTools(), lastTurnTools: null, lastErr: null };
   }
   function _hgReduce(p, it, fx) {
-    // R1（ZCode 对齐）：if-else 链改 handlers map（对位 event-reducer.ts
-    // 的 this.handlers[event.type] 分派）。环境适配两处（注释存档）：
-    // · ZCode immutable spread（{...p} 每 handler）——我们大状态 mutate
+    // 分派走 handlers map（对位 event-reducer.ts 的 this.handlers[event.type]）。
+    // 与 ZCode 的环境适配两处：
+    // · ZCode immutable spread（{...p} 每 handler）——本工程大状态 mutate
     //   +dirty 标记（WebView2 性能优先，语义仍「视图只从投影派生」）
-    // · ZCode reducer 零副作用——我们副作用走 fx 出参描述（_hgRunFx 执行）
+    // · ZCode reducer 零副作用——本工程副作用走 fx 出参描述（_hgRunFx 执行）
     const t = it.type || it.kind || it.t;
     const h = _HG_REDUCERS[t];
     if (h) {
@@ -112,21 +112,21 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
                          live: !!it.live }, fx);
     },
     user_message(p, it, fx) {
-      // R2b：user 气泡（组管线边界由 renderUser 内部承担——v2.24.1 定调）
+      // user 气泡（组管线边界由 renderUser 内部承担）
       _hgEntryPush(p, { t: 'user_message', text: it.text || '',
                          images: it.images || [], files: it.files || [],
                          ts: it.ts || 0, live: !!it.live }, fx);
     },
     peer_return(p, it, fx) {
-      // R4：跨会话回传（识图结论/协作回传）——渲染订阅 case 消费；ZCode 无
-      // 转交对位（识图转交为本产品特有形态——环境适配存档）
+      // 跨会话回传（识图结论/协作回传）——渲染订阅 case 消费；ZCode 无
+      // 转交对位（识图转交为本产品特有形态）
       _hgEntryPush(p, { t: 'peer_return', name: it.name || '', text: it.text || '',
                          to: it.to, tid: it.tid,
                          hist: !!it.hist, live: !!it.live }, fx);
     },
     ask(p, it, fx) {
-      // R5：交互提问（ZCode PermissionRequested 对位——瞬态 dock，hist 只
-      // 计数不重建面板，快照恢复走 03-ask-md 服务端拉取路径）
+      // 交互提问（ZCode PermissionRequested 对位——瞬态 dock，hist 只
+      // 计数不重建面板，快照恢复走 ask-md 服务端拉取路径）
       p.ask = { req_id: it.req_id || '', title: it.title || '',
                 questions: it.questions || [] };
       fx.push({ op: 'ask_render', it: it });
@@ -140,15 +140,14 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
                            bg: !!it.bg, taskId: it.task_id || '',
                            t0: it.ts || 0, done: false,
                            err: false, tokens: 0, toolN: 0 };
-      // subagent-registry F6（全审）：镜像事件附 aid——即收即更 tidMap
-      //（_subTid 归一零延迟；25-registry 单点纪律域）
+      // 镜像事件附 aid——即收即更 tidMap（_subTid 归一零延迟）
       if (it.aid && it.tid) { _HG.tidMap = _HG.tidMap || {}; _HG.tidMap[it.tid] = it.aid; }
       fx.push({ op: 'render_side' });
     },
     subagent_result(p, it, fx) {
       if (it.aid && it.tid) { _HG.tidMap = _HG.tidMap || {}; _HG.tidMap[it.tid] = it.aid; }
       const a = p.agents[it.tid];
-      // v4.0.4：被停≠失败——err 只在「非 ok 且非 stopped」时置位，
+      // 被停≠失败——err 只在「非 ok 且非 stopped」时置位，
       // 否则目录/行卡会把用户主动停止画成红叉。
       if (a) Object.assign(a, { done: true,
                                 stopped: !!it.stopped,
@@ -161,7 +160,7 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
     input_admitted(p, it, fx) {
       // 服务端账本入队（本窗乐观 push 过同 id 则跳过——POST 响应与 SSE 事件
       // 双路到达是常态，id 客户端预生成保证两路同号）
-      // v3.4.78（指纹追杀·按 sid 分域）：本地已摘除（edit/del）但作废未达的
+      // 本地已摘除（edit/del）但作废未达的
       // 条目——admit 事件此刻才到（迟到回号），命中指纹即补发 del，不入 UI
       // （命中给 banner 可见——用户 30s 内有意重发同文被拦时能看到原因）
       const _qk = (_HG.qKill || {})[_HG.sid];
@@ -174,7 +173,7 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
         const hit = fp ? live.findIndex(k => k.fp === fp) : -1;
         if (hit >= 0) {
           live.splice(hit, 1);
-          // v3.5.109：补杀失败必须可见（O2），否则用户以为拦住了、消息
+          // 补杀失败必须可见，否则用户以为拦住了、消息
           // 实际还会复活发出——经 fx 描述（api_queue_del）
           if (it.id) fx.push({ op: 'api_queue_del', id: it.id });
           p.inbox = (p.inbox || []).filter(x => x.id !== it.id);
@@ -212,8 +211,8 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
     fx.push({ op: 'render_side' });
   }
   function _hgEntryPush(p, entry, fx) {
-    // R1：entries=行级读模型（ZCode entries 对位）——杂项行起步，气泡/
-    // 工具行随 R2/R3 进。渲染由 _HG_STORE 订阅消费（renderEntries）
+    // entries=行级读模型（ZCode entries 对位）。渲染由 _HG_STORE 订阅消费
+    //（renderEntries）
     p.entries = p.entries || [];
     entry.i = p.entries.length;
     p.entries.push(entry);
@@ -233,7 +232,7 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
     } catch(_) {}
   }
 
-  // ==================== v3.1 流底 spinner（ZCode 式运行指示行）====================
+  // ==================== 流底 spinner（ZCode 式运行指示行）====================
   function _hgSpinShow(b) {
     let el = _hgFlow.querySelector(':scope > .hg-spin-row');
     if (b) {
@@ -247,7 +246,7 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
     } else if (el) el.remove();
   }
 
-  // ==================== v3.1 工具行徽标（文件类型块 + diff 增删计数）====================
+  // ==================== 工具行徽标（文件类型块 + diff 增删计数）====================
   function _hgFileExt(p) {
     const m = String(p || '').match(/\.([a-zA-Z0-9_]+)$/);
     return m ? m[1].slice(0, 4).toLowerCase() : '';
@@ -302,5 +301,4 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
     return out.join('');
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgProjInit, _hgQueueSeed, _hgReduce, _hgSpinShow, _hgToolBadges };

@@ -31,8 +31,8 @@ let _tsParser = null;          // Parser 单例
 const _tsLangs = {};           // 已加载语言
 const _tsLoading = {};         // 加载中 promise（防并发重复加载）
 
-// web-tree-sitter 浏览器全局名确认：package.json main 是 tree-sitter.cjs（UMI 不行），
-// tree-sitter.js 是 ESM——script 加载后全局是 Parser？先动态 import ESM 更干净。
+// vendor 包是双入口：tree-sitter.cjs 供 require、tree-sitter.js 是 ESM——
+// 浏览器走动态 import ESM，取命名导出 Parser/Language。
 let _tsMod = null;             // tree-sitter ESM 模块（命名导出 Parser/Language，无 default）
 async function tsInit() {
   if (_tsParser) return _tsParser;
@@ -56,7 +56,7 @@ async function tsLoadLang(name) {
   _tsLoading[name] = (async () => {
     await tsInit();
     // Language 是模块的独立命名导出——不是 Parser 的静态属性
-    // （曾写 Parser.Language.load，undefined.load 抛错被吞 → 永远走正则兜底）
+    // （写成 Parser.Language.load 会 undefined.load 抛错被吞 → 永远走正则兜底）
     const Language = _tsMod.Language;
     if (!Language) throw new Error('tree-sitter ESM 未导出 Language');
     const lang = await Language.load(wasmPath);
@@ -141,7 +141,7 @@ async function tsOutline(src, ext) {
     lang = await tsLoadLang(langName);
     parser = await tsInit();
   } catch(e) {
-    // 不再静默：加载失败时控制台留痕 + 大纲显示原因（否则永远无声回落正则，无从排查）
+    // 加载失败时控制台留痕 + 大纲显示原因：静默回落正则的话无从排查
     console.error('[大纲] tree-sitter 初始化失败:', e);
     return { err: String(e && e.message || e) };
   }
@@ -150,7 +150,7 @@ async function tsOutline(src, ext) {
     parser.setLanguage(lang);
     const tree = parser.parse(src);
     const out = [];
-    // json 特化：递归列出全部键（层级=嵌套深度）。大 json 限深度 8/条目 2000 防爆
+    // json 特化：递归列出全部键（层级=嵌套深度）。大 json 限深度 12/条目 2000 防爆
     if (langName === 'json') {
       const keyOf = pair => {
         const key = pair.firstChild && pair.firstChild.text;
@@ -172,7 +172,7 @@ async function tsOutline(src, ext) {
             const kids = depth < 12 && k.namedChildren.some(v =>
               (v.type === 'object' || v.type === 'array') && v.namedChildren.some(x => x.type === 'pair'));
             if (key) out.push({ level: depth, depth, text: val === null ? key : key + '  ' + val, line: k.startPosition.row + 1, kind: depth === 1 ? '键' : '子键', kids });
-            // pair 的 value 是嵌套 object/array——必须进 pair 内部找（曾只扫顶层直接子，嵌套全丢）
+            // pair 的 value 是嵌套 object/array——必须进 pair 内部找，只扫顶层直接子会把嵌套全丢
             for (const v of k.namedChildren) {
               if (v.type === 'object' || v.type === 'array') walkJson(v, depth + 1);
             }
@@ -199,7 +199,7 @@ async function tsOutline(src, ext) {
       } else if (!inFunc) {
         // 宏定义/全局变量：只在顶层（非函数体内）列出
         if (rules.macros && rules.macros.includes(node.type)) {
-          // preproc_def → identifier（dump 实测，不是 directive）
+          // preproc_def → identifier（不是 directive）
           const name = _tsTextOf(node, 'identifier') || _tsTextOf(node, 'directive');
           if (name) out.push({ level: 3, text: name, line: node.startPosition.row + 1, kind: '宏' });
         } else if (rules.globals && rules.globals.includes(node.type)) {
@@ -230,5 +230,5 @@ async function tsOutline(src, ext) {
   }
 }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { tsOutline, TS_LANG_EXT_HAS };

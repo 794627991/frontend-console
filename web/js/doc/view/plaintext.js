@@ -1,7 +1,7 @@
 // ============================================================
 // docview / plaintext —— 纯文本渲染器（txt / json）
 //
-// 2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板却整类不认（「特别不应该」）；
+// 用户令：AI 在工具内产出最多的就是 md，面板却整类不认（「特别不应该」）；
 // 范围用户拍板 = md + txt + json。这一份管 txt / json：按行显示、带行号。
 //
 // 块与锚点：p:N = 第 N 块，切法在 outline.js 的 splitTextBlocks（空行分隔，超长的块
@@ -112,7 +112,7 @@ export function createPlaintextInstance(_inst) {
   /** 视口顶部所在的那一行。行元素按文档顺序排、offsetTop 相对 containerEl（position:
    *  relative）单调不减，所以能二分。顶部落在两块的间隙里算**下一块的第一行**：goTo
    *  滚过去时留了 8px 空白，视口顶部正好在间隙里——算给上一块的话，AI 定位到 p:3 之后
-   *  get_view 报的是 p:2（2026-12-04 浏览器实测，markdown.js 的 elAtTop 同款）。 */
+   *  get_view 报的是 p:2（浏览器实测，markdown.js 的 elAtTop 同款）。 */
   const rowAtTop = () => {
     if (!scrollerEl || !rows.length) return null;
     const t = scrollerEl.scrollTop + 1;

@@ -1,6 +1,6 @@
-// 41-resources.js —— 离线资源状态与安装（v4.1，用户拍板）
+// 离线资源状态与安装（用户拍板）
 //
-// 分工（换壳 P4 起）：工具本体已自足（Electron/Chromium + 打包的 Python）；
+// 分工：工具本体已自足（Electron/Chromium + 打包的 Python）；
 // 资源包只剩可选集成（Node/Git/claude/codegraph/OnlyOffice/pydeps）。
 // 缺任何一项都只影响相关功能，不锁死工具——这里负责在界面顶部挂一条
 // 常驻红条 + 一个安装面板。
@@ -8,7 +8,7 @@
 // 「常驻」是刻意的：不用 showBanner（3 秒淡出），用户可以点「忽略」，
 // 忽略后写 config，不再打扰，但设置里仍可查看。
 
-// 全盘模块化阶段 3：对外表面只有本模块的导出 ResPanel（设置页 sys/settings.js
+// 对外表面只有本模块的导出 ResPanel（设置页 sys/settings.js
 // 经 import 取用；它接管轮询、发起安装）。
 import { ICO16 } from '../core/icons.js';
 import { _notifyDismiss, notifyPop } from '../core/util.js';
@@ -21,8 +21,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   var _resPollStop = null;
   var _resBarId = 'resBar';
   // 首启自动准备进行中：红条据此改口，不再把正在装的项说成「缺少」；任务结束时
-  // 据此通知。与原来一样由 _resTaskEnded 复位——设置页重开会接管轮询，发起时的
-  // onDone 不会再触发（2026-12-01 评审：通知只挂在 onDone 上，被接管就没了）
+  // 据此通知。由 _resTaskEnded 复位——设置页重开会接管轮询，发起时的
+  // onDone 不会再触发（通知只挂在 onDone 上，被接管就没了）
   var _resAutoBusy = false;
   var _resAutoNames = null;   // 这一轮在装哪几项的名字（通知用）
 
@@ -52,9 +52,9 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
 
   function resRefresh() {
     return _resFetch('/api/resources/status').then(function (j) {
-      // C7（全审）：接口返回的 ok 是 not hard_missing——早前 `if (!j.ok) return`
-      // 会让「硬资源缺失」这个最该提示的场景反而不画条（旁路启动时用户看到
-      // 空页面毫无线索）。只要 items 在就画，按 hard 区分文案。
+      // 接口返回的 ok 是 not hard_missing——拿它当画条条件的话，「硬资源缺失」
+      // 这个最该提示的场景反而不画条（旁路启动时用户看到空页面毫无线索）。
+      // 只要 items 在就画，按 hard 区分文案。
       if (!j || !j.items) return j;
       _resState = j;
       resPaint();
@@ -66,7 +66,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     if (!_resState) return [];
     var ignored = _resState.ignored || [];
     return (_resState.items || []).filter(function (it) {
-      // a455（第三轮审计 P2）：unknown=探测没跑出结论（超时/杀毒首扫），
+      // unknown=探测没跑出结论（超时/杀毒首扫），
       // 不是缺失。后端 res_install 已专门为 unknown 写了「不是失败」分支，
       // 这里若把它算进红条，会把「装了、只是慢」报成「缺少，请重装」。
       if (it.state === 'unknown') return false;
@@ -79,7 +79,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   // 切出这一段直接测行为）。miss 是缺失项的列表（已排除 unknown 与被忽略的）。
   // 每项的 offline / online 是它的安装通道。两条通道都没有的（安装包形态下随
   // 安装包自带的文档运行时、qpdf）单独说，并且不给「去安装」——那个页面装不了
-  // 它们，按钮把人引过去只会看到「未知资源」（2026-11-30 自审 D-1、F-17）。
+  // 它们，按钮把人引过去只会看到「未知资源」。
   // busy：首启自动准备正在进行——能在线装的项都在这一轮里，不再说「缺少」。不在
   // 这一轮里的照旧说：随包自带却缺了的（还是「安装包不完整」）、不自动装的（OnlyOffice）
   function _resBarModel(miss, busy) {
@@ -131,11 +131,11 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     var miss = _resMissing();
     if (!miss.length) {
       if (bar) bar.remove();
-      // 对抗审 P2：红条撤了要把让出的顶部空间还回去（36px 白缝）
+      // 红条撤了要把让出的顶部空间还回去（36px 白缝）
       document.body.style.paddingTop = '';
       return;
     }
-    // D09、D10：文档工具（group === 'doc'）单独成句——它们只服务 AI 的文档
+    // 文档工具（group === 'doc'）单独成句——它们只服务 AI 的文档
     // 技能，是可以不装的（LibreOffice 装后 1.6GB），和别的缺失项分开说
     var model = _resBarModel(miss, _resAutoBusy);
     var text = model.text;
@@ -163,13 +163,12 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
         '<button class="btn sm" data-res-ignore style="background:transparent;' +
           'color:#fdd;border:1px solid #fdd;padding:3px 10px;border-radius:4px;' +
           'cursor:pointer;font-size:12px;">忽略</button>');
-    // D10（用户原话：「这个红条可以复用的，引导用户使用离线包或者在线安装，
-    // 引导用户进入外部依赖安装界面~」）：按钮打开设置页的外部依赖安装分区，
-    // 那里离线包和在线安装都有。原来的弹窗里只有离线包安装。
-    // 设置页打不开才退回弹窗。
-    // 全盘模块化阶段 3（M3）：经指令总线发 open_settings（settings.js 登记
-    // 处理者）——原来直接调 window.openSettingsPanel，资源面板因此依赖设置页，
-    // 而设置页又调本文件的安装控制器。「有人登记才发」与原来的 typeof 守卫同义
+    // 用户原话：「这个红条可以复用的，引导用户使用离线包或者在线安装，
+    // 引导用户进入外部依赖安装界面~」：按钮打开设置页的外部依赖安装分区，
+    // 那里离线包和在线安装都有；设置页打不开才退回弹窗。
+    // 经指令总线发 open_settings（settings.js 登记
+    // 处理者）——资源面板不直接依赖设置页，而设置页又调本文件的安装控制器。
+    // 「有人登记才发」与 typeof 守卫同义
     var goBtn = bar.querySelector('[data-res-install]');
     if (goBtn) {
       goBtn.onclick = function () {
@@ -311,8 +310,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
       renderList(m, null);
       resRefresh().then(function (st) { renderList(m, st); });
     };
-    // 对抗审 P3：window.prompt 在 WebView2 下可能被禁用（file-tree.js:36 /
-    // tftp.js:220 自家先例明说不能用）——改内联输入框兜底
+    // window.prompt 在 WebView2 下可能被禁用（自家先例已明说不能用）
+    // ——改内联输入框兜底
     var manualPath = function (cb) {
       var prev = m.querySelector('.res-manual');
       if (prev) { prev.remove(); return; }
@@ -346,7 +345,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     resRefresh().then(function (st) { renderList(m, st); });
   }
 
-  // D09：文档工具（后端条目上的 group === 'doc'）归到一个小标题下，说清
+  // 文档工具（后端条目上的 group === 'doc'）归到一个小标题下，说清
   // 装不装的影响。「缺了影响什么」是后端并进 detail 的（res_boot.probe_all），
   // 每一行照旧显示 detail || fix，这里不用另外渲染
   function _resDocHead() {
@@ -383,7 +382,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   // 红条面板与设置页共用同一轮询器——opts 里注入各自的 DOM 回调。
   // 回调一律包住：调用方（设置页）在安装中切分区会让它的 DOM 引用失效，
   // 抛出的 TypeError 会中断这一轮 .then，导致 done 结算与 onDone 永不执行、
-  // 轮询定时器空转（全审 N2）。这里兜住，保证结算链不被 UI 异常打断。
+  // 轮询定时器空转。这里兜住，保证结算链不被 UI 异常打断。
   function _safe(fn, arg) {
     try { fn(arg); } catch (e) {
       if (window.console) console.warn('res callback:', e);
@@ -391,7 +390,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   }
 
   // <res-follow>
-  // 任务结束时的收尾，对「不是发起者」的地方也要做（2026-11-30）：红条的「正在
+  // 任务结束时的收尾，对「不是发起者」的地方也要做：红条的「正在
   // 自动准备」不能只靠发起时那个 onDone 来复位——设置页重开会接管轮询，发起时
   // 的 onDone 就不会再触发。凡是跟随任务的轮询，结束时都先走这里。
   // o.ui：有界面在跟随（设置页接管了轮询）——通知交给它的 onDone 弹，这里不弹，
@@ -405,7 +404,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     if (!o.ui) {
       if (o.lost) {
         // 轮询失败 ≠ 任务失败（后端重启、一次非 JSON 响应都会走到这）：任务多半还在
-        // 后台跑，不能说成「没有全部成功」（对抗审 E9）
+        // 后台跑，不能说成「没有全部成功」
         notifyPop('与运行环境自动准备的连接中断了，它可能仍在后台进行——到「设置 → 外部依赖安装」查看',
                   8000);
       } else if (auto) {
@@ -449,9 +448,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   // 跟随「当前那一个」安装任务：只轮询，不发起。全应用只有一个任务（后端
   // _state 单例），也只该有一个轮询器——新的跟随者接管时把上一个停掉，上一个的
   // 回调从此不再触发（它们属于已经不在页面上的旧界面）。
-  // 设置页每次重建分区都调它（2026-11-30 用户报：安装中关掉设置页再打开，
-  // 进度和日志都没了）：任务在后端后台跑，关页面不会停它；重开时把已有的日志
-  // 从头接上，继续跟随到结束。tests/js/res-follow.test.mjs 按标记切出本段测行为。
+  // 设置页每次重建分区都调它：任务在后端后台跑，关页面不会停它；重开时把
+  // 已有的日志从头接上，继续跟随到结束。tests/js/res-follow.test.mjs 按标记切出本段测行为。
   function _resFollow(o) {
     o = o || {};
     var hasUi = !!o.onDone;          // 有界面在跟随：收尾的通知交给它的 onDone 弹
@@ -464,11 +462,11 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
     }
     if (_resPollTimer) { clearInterval(_resPollTimer); _resPollTimer = null; }
     // 后端 log 是累积数组（超 400 条会裁剪头部）——不能用数组下标做游标，
-    // 否则裁剪后下标恒失效、尾部日志永不投递（a325R 实锤：面板像卡死）。
-    // 改用后端单调递增的 seq 增量投递。整轮判断用哪种游标——只要本轮有带
-    // seq 的条目就走 seq；全部无 seq（旧后端/混合状态）才退回下标游标
-    // （a332R）。模式一旦确定就锁死：每轮重算的话，后端形态一翻转，另一套
-    // 游标还是 0，会把整段日志重放一次（a333R）。
+    // 否则裁剪后下标恒失效、尾部日志永不投递（面板像卡死）。
+    // 用后端单调递增的 seq 增量投递。整轮判断用哪种游标——只要本轮有带
+    // seq 的条目就走 seq；全部无 seq（旧后端/混合状态）才退回下标游标。
+    // 模式一旦确定就锁死：每轮重算的话，后端形态一翻转，另一套
+    // 游标还是 0，会把整段日志重放一次。
     var seenSeq = 0, seenIdx = 0, resMode = null, stopped = false, myTimer = null;
 
     function stop() {
@@ -506,8 +504,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
         // 装中标记清除（背景关闭禁令解除——配套恢复式显示）
         var _panel = document.getElementById('resPanel');
         if (_panel && _panel.dataset.installing) delete _panel.dataset.installing;
-        // 取消用后端显式字段判定——早前 /取消/.test(s.err) 会把任何
-        // 含「取消」二字的真实失败误报成「已取消安装」（全审 N3）
+        // 取消用后端显式字段判定——按 /取消/.test(s.err) 判会把任何
+        // 含「取消」二字的真实失败误报成「已取消安装」
         try { _resTaskEnded(s, { ui: hasUi }); } catch (e) { if (window.console) console.warn('res task end:', e); }
         _safe(onDone, { ok: !!s.ok_done, err: s.err || '', result: s.result,
                         cancelled: !!s.cancelled, note: s.note || '',
@@ -518,12 +516,12 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
         // 轮询本身失败（后端重启等）也要收尾，否则定时器永不停
         stop();
         // 自动安装的任务收尾也要走：否则红条的「正在准备」再没人复位——这个轮询器
-        // 已经停了，而任务未必真的结束（2026-12-01 评审复现：一次非 JSON 响应就触发）
+        // 已经停了，而任务未必真的结束（一次非 JSON 响应就会触发）
         try { _resTaskEnded({ ok_done: false, err: '轮询失败', cancelled: false },
                             { ui: hasUi, lost: true }); }
         catch (e) { if (window.console) console.warn('res task end:', e); }
         // 订阅者（设置页的状态卡）只靠这一路拿进度：不告诉它，它的世界就停在最后一帧
-        // 「正在下载」——后端装完了也不刷新（对抗评审 2026-12-06）。发一帧合成的
+        // 「正在下载」——后端装完了也不刷新。发一帧合成的
         // 「这一轮断了」：订阅者收到 done 会去重读状态，后端还在跑就重新接上
         var lost = { done: true, lost: true, running: false, auto: false, ok_done: false,
                      err: '轮询失败', cancelled: false, log: [] };
@@ -539,16 +537,16 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   }
   // </res-follow>
 
-  // 发起安装并跟随它。清理放在启动成功之后（a333R，实测 UI 卡死）：原来无条件
-  // 先清轮询器——A 跑到一半时再点一次，后端 409 直接 return，A 的轮询已被清，
-  // A 的 onDone 永不执行，设置页的按钮永久灰。
+  // 发起安装并跟随它。清理放在启动成功之后（实测无条件先清会 UI 卡死）：
+  // 无条件先清轮询器的话——A 跑到一半时再点一次，后端 409 直接 return，
+  // A 的轮询已被清，A 的 onDone 永不执行，设置页的按钮永久灰。
   function _resRun(opts) {
     var o = opts || {};
     return _resFetch('/api/resources/install', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         path: o.path, kinds: o.kinds || null, force: !!o.force,
-        mode: o.mode || 'offline'   // a322 批2：online 走在线安装（无需 path）
+        mode: o.mode || 'offline'   // online 走在线安装（无需 path）
       })
     }).then(function (j) {
       if (!j.ok) {
@@ -616,7 +614,7 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   }
 
   // <res-auto>
-  // 打开工具时的自动准备（用户令 2026-12-05：所有资源首启自动装，用户不用点任何东西）。
+  // 打开工具时的自动准备（用户令：所有资源首启自动装，用户不用点任何东西）。
   // 装什么、什么顺序、失败几次不再试——全在后端（res_prepare 的计划）；这里只做一件事：
   // 请后端「开始这一轮」，然后跟随它。**自动准备只有这一个发起方**：后端不给它登记
   // 启动钩子（默认的双进程形态下那种钩子永远不执行，见 res_prepare 的模块说明）。
@@ -642,8 +640,8 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
 
   function autoStart() {
     var armed = false, tip = null;   // armed：本次调用设下了「只发起一次」的标记
-    // 设了标记之后这一步自己出异常：撤回标记、红条状态和已弹的通知（对抗审 E3——
-    // 标记残留 = 本次打开不再装且没有任何通知）
+    // 设了标记之后这一步自己出异常：撤回标记、红条状态和已弹的通知
+    // （标记残留 = 本次打开不再装且没有任何通知）
     var undo = function () {
       try { sessionStorage.removeItem('fc_auto_res_prepare'); } catch (e) { /* 存储不可用：没标记可撤 */ }
       _resAutoBusy = false;
@@ -710,11 +708,10 @@ import { dispatchUi, hasUiAction } from '../core/sense.js';
   }
 
   // follow：只跟随当前那一个安装任务、不发起——设置页重建分区时用它接回进行中
-  // 的安装（2026-11-30）
+  // 的安装
   const ResPanel = { open: resOpenPanel, refresh: resRefresh,
                       install: _resRun, cancel: resCancel, follow: _resFollow,
                       onPoll: _resOnPoll,
                       autoStart: autoStart, prepareAct: _resPrepareAct };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { ResPanel };

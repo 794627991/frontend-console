@@ -1,16 +1,11 @@
 // ============================================================
 // harness 输入卡「MCP」弹层（后端地址 + 已注册工具 + 最近调用）
 // ------------------------------------------------------------
-// 全盘模块化阶段 3（M2）：自 sense.js 拆出。它是 harness 输入卡的功能
-// （与技能 / 模型走同一套弹层，harness/input-fx.js 的 openPop），原来放在
-// 指令总线里，于是 harness/main.js 反过来依赖总线。数据源不变：
-// GET /api/ai/mcp_info。
+// 用户令：MCP 弹层挂在 harness 输入卡「技能」旁边，与技能 / 模型走
+// 同一套弹层（harness/input-fx.js 的 openPop）。
+// 数据源：GET /api/ai/mcp_info。弹层开着时每 5 秒拉一次；输入卡上那颗
+// 钮的运行状态由 mcpStateRefresh 低频刷新。
 // ============================================================
-// ---- MCP 状态（harness 输入卡「MCP」弹层）：后端地址 + 已注册工具 + 最近调用 ----
-// 2026-12-01 用户令：终端助手的 Claude 页签整个退役，原来的 MCP 子页挪到 harness
-// 输入卡「技能」旁边，与技能 / 模型走同一套弹层（harness/input-fx.js 的 openPop）。
-// 数据源不变：GET /api/ai/mcp_info。弹层开着时每 5 秒拉一次；输入卡上那颗钮的
-// 运行状态由 mcpStateRefresh 低频刷新。
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { openPop } from './input-fx.js';
@@ -41,16 +36,14 @@ function mcpPopOpen(anchor) {
       p.querySelectorAll('[data-mcp-pane]').forEach(x => x.classList.toggle('active', x.dataset.mcpPane === t.dataset.mcpSheet));
     };
   });
-  // **新弹层是空壳，脏检查的 key 必须清掉**（2026-12-01 真机实测）：弹层每次打开
-  // 都是 openPop 新建的 DOM，列表从占位符开始；key 却是模块级的，关掉再打开时
-  // 数据没变、key 对得上，refreshMcpInfo 就跳过重建——第二次打开工具列表永远是
-  // 空的。第一次打开正常只是因为 key 从 '' 变成了有内容。
+  // **新弹层是空壳，脏检查的 key 必须清掉**：弹层每次打开都是 openPop 新建的
+  // DOM，列表从占位符开始；key 却是模块级的，关掉再打开时数据没变、key 对得上，
+  // refreshMcpInfo 就跳过重建——第二次打开工具列表永远是空的。
   _mcpToolsKey = '';
   _mcpCallsKey = '';
-  // **位置修正**（2026-12-01 真机实测，窄窗口）：openPop 按 .hg-card-wrap 的矩形算
-  // left，窄模式下 card-wrap 只有一百多像素宽，这个弹层比它宽，就被推到右边、溢出
-  // 视口（左缘 285、宽 504，视口 520）。这里以视口为界再夹一次：优先让右缘贴住按钮
-  // 右缘，左缘不小于 6。只修这一个弹层，不动通用的 openPop。
+  // 窄窗口下 openPop 按 .hg-card-wrap 的矩形算 left：card-wrap 比这个弹层窄，
+  // 弹层会被推到右边、溢出视口。这里以视口为界再夹一次：优先让右缘贴住按钮
+  // 右缘，左缘不小于 6。只夹这一个弹层，不动通用的 openPop。
   try {
     const wr = p.offsetParent || p.parentElement;
     const wrLeft = wr.getBoundingClientRect().left;
@@ -127,9 +120,5 @@ async function mcpStateRefresh() {
   });
 }
 
-// harness/main.js 用 window.mcpPopOpen 开弹层、init.js 的轮询区裸调
-// mcpStateRefresh。**漏挂过一次**（用户实测「MCP 根本点不开」，后端日志里两条
-// 未捕获错误）：ES module 的顶层函数不会自动成为全局。
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// harness/main.js 静态 import 开弹层；init.js 的轮询区直调 mcpStateRefresh。
 export { refreshMcpInfo, mcpPopOpen, mcpStateRefresh };

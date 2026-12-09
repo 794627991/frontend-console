@@ -46,7 +46,7 @@ function tooltip(cache) {
 }
 
 function menu({ cache, endpointUrl, post }) {
-  // 未登录/无数据整段隐藏（用户定调，不打扰非内网用户）
+  // 未登录/无数据整段隐藏（用户定调：不打扰用不到此功能的用户）
   const L = cache[KEY] || {};
   if (!(L.quota_overview || L.quota_user)) return [];
   return [{ type: 'separator' },

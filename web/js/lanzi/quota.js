@@ -1,4 +1,4 @@
-// lanzi/quota.js — Lanzi 专栏的「额度」渲染（a673 模块化拆分）
+// lanzi/quota.js — Lanzi 域的「额度」渲染
 //
 // 职责边界：只负责把后端 status 的额度字段画进给定的 DOM 槽，不自己发请求、
 // 不持有轮询。宿主 panel.js 每次 /api/lanzi/status 回来调一次 renderQuota。
@@ -36,8 +36,8 @@ export function renderQuota(els, j, ctl) {
   if (j.quota_ts) conn.quotaTs = j.quota_ts;
   lastEl.textContent = _lastText(conn);
 
-  // 两个开关以后端持久化值为准回填（用户没在操作时）——迁移前
-  // proxy-panel 有这段，漏搬会让「已关自动刷新」在重开后仍显示勾选。
+  // 两个开关以后端持久化值为准回填（用户没在操作时）——漏了的话
+  //「已关自动刷新」在重开后仍显示勾选。
   if (autoEl && document.activeElement !== autoEl)
     autoEl.checked = j.quota_auto !== false;
   if (autoReloginEl && document.activeElement !== autoReloginEl)
@@ -104,7 +104,7 @@ export function renderQuota(els, j, ctl) {
   }
 }
 
-// ---- 模型负载面板（专栏内的常驻区块，与悬浮卡数据同源）----
+// ---- 模型负载面板（面板内的常驻区块，与悬浮卡数据同源）----
 export function renderLoads(els, j) {
   const { loadsEl } = els;
   if (!loadsEl) return;

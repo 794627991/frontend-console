@@ -1,4 +1,4 @@
-// harness chips.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+// harness chips.js：输入卡顶部 chip（项目路径/权限/思考档位）的取值持久化与渲染。
 import { ICO } from '../core/icons.js';
 import { showBanner } from '../core/util.js';
 import { _hgQ, _hgWrap } from './state.js';
@@ -44,20 +44,20 @@ import { renderList } from './chatctl.js';
   function permChipLabel() {
     const b = _hgQ('[data-hg-perm]');
         if (b) {
-      // a261：SVG 图标（ICO.shield）；确认态显字提醒（v3.4.27 语义不变）
+      // SVG 图标（ICO.shield）；确认态显字提醒
       b.innerHTML = _HG.perm === 'confirm'
         ? (ICO ? ICO.shield : '') + ' 变更前确认 ▾'
         : (ICO ? ICO.shield : '');
-      b.classList.toggle('perm-confirm', _HG.perm === 'confirm');   // v3.4.31：确认态橙色醒目
-    }   // v3.4.27（用户定调）：权限 chip 图标模式——默认态不显字，非默认显字提醒
-    // 窄屏 chip 被收进「⋯」菜单，橙色提醒转由卡片/菜单承载（2026-11-30 评审 P2）
+      b.classList.toggle('perm-confirm', _HG.perm === 'confirm');
+    }   // （用户定调）权限 chip 图标模式——默认态不显字，非默认显字提醒
+    // 窄屏 chip 被收进「⋯」菜单，橙色提醒转由卡片/菜单承载
     const card = _hgQ('.hg-input-card');
     if (card) card.classList.toggle('hg-perm-confirm', _HG.perm === 'confirm');
     const pv = _hgQ('[data-hg-more-permval]');
     if (pv) pv.textContent = _HG_PERMS[_HG.perm] || _HG_PERMS.auto;
   }
   function thinkChipLabel() {
-    const b = _hgQ('[data-hg-think]'); if (b) b.textContent = (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + ' ▾';   // v3.4.33：只显档位值（ZCode 同款）
+    const b = _hgQ('[data-hg-think]'); if (b) b.textContent = (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + ' ▾';
   }
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出

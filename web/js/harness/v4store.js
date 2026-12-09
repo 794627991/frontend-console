@@ -1,4 +1,4 @@
-/* v4store —— 前端投影 store（ZCode 归一管线，批C）。
+/* v4store —— 前端投影 store（ZCode 归一管线）。
  *
  * 对照 ZCode conversationProjectionStore.ts 的四条铁律（原生 JS 版）：
  *   1. snapshot → 整体替换，绝不 merge；
@@ -8,12 +8,11 @@
  *   4. 除 overlay（pending 命令对账登记，不渲染任何气泡）外，本 store
  *      不产生任何会话事实。DOM 永远是投影的纯函数。
  *
- * 依赖：v4proto.js（V4P，applyDeltas 唯一状态推进器）。
- * 挂载：window.V4Store（构造器）。渲染层 subscribe 监听两种通知：
+ * 依赖：v4proto.js（V4P，applyDeltas 唯一状态推进器；v4proto 无 export，
+ * 走运行时 root.V4P，import 副作用保证它先挂载）。
+ * 导出：V4Store（构造器）。渲染层 subscribe 监听两种通知：
  *   {kind:'status'} / {kind:'snapshot'} / {kind:'deltas', deltas, snap}
  */
-// 模块化一期：已转 ES module——IIFE 壳换成 const root = window。
-// 互引全走运行时 root.V4P（v4proto 模块按文档序先执行、先挂载）。
 import './v4proto.js';
 const root = window;
 
@@ -29,7 +28,7 @@ const root = window;
     this.status = 'idle';     // idle|connecting|live|reconnecting|closed
     this.epoch = '';
     this.seq = 0;
-    // 二十二次全审：feed 实例身份——游标只在同一实例内有效。
+    // feed 实例身份——游标只在同一实例内有效。
     // 服务端换实例（重建/TTL/重启）即回 ``，游标一律作废走快照。
     this.inc = '';
     this.snap = root.V4P.newSnapshot('');
@@ -42,7 +41,7 @@ const root = window;
     this._silentTimer = null;
     this._retryTimer = null;
     this._closed = false;
-    this._paused = false;      // a122：后台 tab 断流标记（subFocus 语义）
+    this._paused = false;      // 后台 tab 断流标记（subFocus 语义）
   }
 
   V4Store.prototype.subscribe = function (fn) {
@@ -69,7 +68,7 @@ const root = window;
     this._teardown();
     this.status = this.seq > 0 && !this._forceSnapshot
       ? 'reconnecting' : 'connecting';
-    // a60R（用户实测 reload 后主窗只剩 live 行，数秒空窗）：冷连接先垫显
+    // （用户实测 reload 后主窗只剩 live 行，数秒空窗）：冷连接先垫显
     // 本地持久快照（上一会话期的权威快照，可能过期）——服务端 hydration
     // 需数秒构建 21 回合窗，空窗期用户看到「只剩当前回合」；垫片立现旧内
     // 容，权威 snapshot 到达按规则 1 整体覆盖（垫片永不与增量混写）
@@ -101,17 +100,17 @@ const root = window;
         if (a.epoch) self.epoch = a.epoch;
         if (a.inc) self.inc = a.inc;
         if (a.mode === 'snapshot') {
-          // a116 二十三次全审（严重，撕裂态）：ack 与 snapshot frame 之间
-          // 若断线，状态会成「inc=新实例、seq=旧游标」——下次重连身份
-          // 判据放行，旧投影吃新实例增量 = 花屏且永不回退快照。
-          // 故 ack 一到就**作废本地游标**：seq 归零 + 强制快照，直到
-          // snapshot frame 落账（_onFrame 里恢复 seq 并清标志）为止。
+          // 撕裂态：ack 与 snapshot frame 之间若断线，状态会成
+          // 「inc=新实例、seq=旧游标」——下次重连身份判据放行，旧投影吃
+          // 新实例增量 = 花屏且永不回退快照。故 ack 一到就**作废本地游标**：
+          // seq 归零 + 强制快照，直到 snapshot frame 落账（_onFrame 里恢复
+          // seq 并清标志）为止。
           self.seq = 0;
           self._forceSnapshot = true;
         }
-        // a92：resume 零帧（安静 feed 续传）也算连上——否则 status 停在
-        // connecting，15s ACK 判死窗反复重连（服务端 a92 起安静 feed 只
-        // ack 不发帧）
+        // resume 零帧（安静 feed 续传）也算连上——否则 status 停在
+        // connecting，15s ACK 判死窗反复重连（服务端对安静 feed 只 ack
+        // 不发帧）
         if (a.mode === 'resume' && self.status !== 'live') {
           self.status = 'live';
           // 服务端判定可续传 → 以它为准，清掉本地「强制快照」意图
@@ -163,7 +162,7 @@ const root = window;
     this._notify();
   }
 
-  // a122（连接预算，见 v4main.subFocus）：后台 tab pause——断流清定时器，
+  // （连接预算，见 v4main.subFocus）：后台 tab pause——断流清定时器，
   // 快照/游标/桥接 DOM 全保留；激活 resume 携水位续传（越窗自动整窗快照）。
   // pause 期间 connect/_scheduleReconnect 全部早退（桥接看门狗的强制重订阅
   // 也被拦下），不会偷偷把流重新拉起。
@@ -199,7 +198,7 @@ const root = window;
       this.status = 'live';
       this._forceSnapshot = false;
       this._reconcile();
-      // a60R：持久化权威快照（下一轮冷连接的垫片；main topic 限定防超限）
+      // 持久化权威快照（下一轮冷连接的垫片；main topic 限定防超限）
       if (this.topic === 'main') {
         try { localStorage.setItem('hg_v4snap:' + this.sid + ':main',
           JSON.stringify({ snapshot: f.snapshot, toSeq: f.toSeq,
@@ -222,9 +221,9 @@ const root = window;
         this._scheduleReconnect();
         return;
       }
-      // F4 修复（a116）：toSeq 必须严格前进。只校验 fromSeq 时，重连/慢消费
-      // 导致的重复帧会被照单累加（实测同帧连发 3 次 → 文本叠成 XYYYYYY、
-      // seq 不变=无限增殖）。toSeq <= seq 一律视为重复帧丢弃，等下一帧。
+      // toSeq 必须严格前进：只校验 fromSeq 时，重连/慢消费导致的重复帧会被
+      // 照单累加（实测同帧连发 3 次 → 文本叠成 XYYYYYY、seq 不变=无限增殖）。
+      // toSeq <= seq 一律视为重复帧丢弃，等下一帧。
       if (!(f.toSeq > this.seq)) return;
       root.V4P.applyDeltas(this.snap, f.deltas);
       this.seq = f.toSeq;
@@ -243,8 +242,9 @@ const root = window;
       if (!still) return;
       // ACK 后投影静默超窗：不重放不伪造，携水位重订阅恢复权威投影
       self._forceSnapshot = true;
-      // 对抗审 P3-2（a142）：connecting 态卡死同样重连——_scheduleReconnect
-      // 自带 closed/paused/防重入门；原 live 门让极端竞速下首帧等 ACK_MS
+      // connecting 态卡死同样重连——_scheduleReconnect
+      // 自带 closed/paused/防重入门；只放行 live 的话极端竞速下首帧要等满
+      // ACK_MS
       self._scheduleReconnect();
     }, WATCHDOG_MS);
   };
@@ -263,5 +263,4 @@ const root = window;
     });
   };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { V4Store };

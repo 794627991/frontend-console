@@ -1,11 +1,10 @@
 // ============================================================
 // docview / pdf —— PDF 渲染器
 //
-// 设计文档 6.1.4：**不重写**，把 office-viewer.js 的 PDF Pro 逻辑迁过来，
-// 只做两类改动——状态从 conn 搬到实例；补上定位与高亮（data-at / goTo /
-// quote 文字层）。A01：pdf.js 链保持现有库不动，不升级、不搬沙箱。
+// pdf.js 链保持现有库不动，不升级、不搬沙箱；状态与定位都挂在实例上
+// （data-at / goTo / quote 文字层）。
 //
-// 关键行为照 4.2.2：
+// 关键行为：
 //   · 每页一个占位 .dv-page[data-at="page:N"]
 //   · 懒渲染 IntersectionObserver，rootMargin 600px
 //   · 缩放时清空所有页重画，旧结果丢弃
@@ -41,8 +40,7 @@ export function createPdfInstance(inst) {
   let pageEls = [], rendered = new Set(), textLayers = new Map();
   const rendering = new Map();       // 页号 → 在途渲染 promise（见 renderPage）
   /** 每页纯文本（parse 时一次取好）。查找靠它定位命中页——
-   *  文字层是懒建的，没渲染的页根本没有 DOM 可搜（2026-11-26 用户实测：
-   *  「点查找也不能跳转」）。 */
+   *  文字层是懒建的，没渲染的页根本没有 DOM 可搜（用户实测「点查找也不能跳转」）。 */
   let pageTexts = [];
   let io = null, destroyed = false;
   /** 缩放后重涂回调（core._repaintAfterZoom 注册）。zoom 清掉了页面与文字层，
@@ -61,10 +59,10 @@ export function createPdfInstance(inst) {
 
   const renderPage = async (n) => {
     if (destroyed || !doc) return;
-    // **渲染中的页要能被等**（2026-11-30 评审 P2）：原来用 `rendered.has(n)`
-    // 直接 return，调用方 `renderPage(n).then(...)` 会在这一页还在画的时候
-    // 就继续往下走——那时文字层还没建，同页第 2 个查找目标就丢了高亮。
-    // 现在把在途的渲染挂成 promise，后到的调用 await 同一份。
+    // **渲染中的页要能被等**：用 `rendered.has(n)` 直接 return 的话，调用方
+    // `renderPage(n).then(...)` 会在这一页还在画的时候就继续往下走——那时
+    // 文字层还没建，同页第 2 个查找目标就丢了高亮。所以把在途的渲染挂成
+    // promise，后到的调用 await 同一份。
     if (rendered.has(n)) {
       const p = rendering.get(n);
       if (p) { try { await p; } catch (_) {} }
@@ -204,20 +202,12 @@ export function createPdfInstance(inst) {
       const q = String(quote || '').trim();
       if (!q) return { el };
 
-      // **目标页未渲染时高亮会丢**（评审 B7，闲时审计 F14）：旧码的
-      // tryFind 在文字层还没建时用 setTimeout 重试，但**返回的 {el} 是同步
-      // 的第一次调用值**——之后重试找到的 Range 没有任何人消费，外层
-      // core.reveal 早已 paintRanges 完，高亮永远不出现。
+      // **目标页未渲染时高亮会丢**：reveal 返回的 {el} 是同步的第一次调用值
+      // ——文字层还没建时重试找到的 Range 没有任何人消费，外层 core.reveal
+      // 早已 paintRanges 完，高亮永远不出现。
       //
-      // 修法：先把目标页渲染出来（renderPage 会建文字层，且它内部已做并发
+      // 所以先把目标页渲染出来（renderPage 会建文字层，且它内部已做并发
       // 去重），拿到 Range 后再调 ctx.paintLate 补涂。
-      //
-      // 原来这里另有一条兜底：ctx 没有 paintLate 时改调 `window.DocView
-      // .paintRanges`。那个方法从来没被定义过（index.js 的 DocView 对象上
-      // 没有它，全工程也没有谁往上挂），分支从诞生起就执行不到；转 ES module
-      // 时它变成 pdf.js 静态依赖入口 index.js，与 index.js → pdf.js 构成环
-      // （全盘模块化阶段 3 的模块图分析器报出来的）。死分支删除，pdf.js 不再
-      // 回依赖入口。
       const paint = (range) => {
         if (!range) return;
         try {
@@ -293,11 +283,10 @@ export function createPdfInstance(inst) {
       return out;
     },
 
-    /** 当前页。**以真正滚动的容器为准**（2026-11-27 用户实测：翻页时「第 N 页」
-     *  恒不变）。
+    /** 当前页。**以真正滚动的容器为准**。
      *
      *  `.dv-pdf-pages` 自己不滚动（没有 overflow），滚的是外层 `.dv-body`；
-     *  旧码读 `pagesEl.scrollTop` 恒 0，于是永远停在第 1 页。这里往上找最近的
+     *  读 `pagesEl.scrollTop` 恒 0，「第 N 页」就永远不变。往上找最近的
      *  可滚动祖先，拿它的视口中线去比各页的屏幕矩形。 */
     position() {
       if (!pagesEl || !pageEls.length) return '';
@@ -327,8 +316,8 @@ export function createPdfInstance(inst) {
       const next = Math.min(3, Math.max(0.25, zoomScale + delta * 0.15));
       if (Math.abs(next - zoomScale) < 0.001) return zoomScale * 100;
       zoomScale = next;
-      // 重画所有页，旧结果丢弃（4.2.2）。
-      // **占位高度必须按比例改，不能清空**（评审 B7）：清掉 minHeight 后
+      // 重画所有页，旧结果丢弃。
+      // **占位高度必须按比例改，不能清空**：清掉 minHeight 后
       // 未渲染的页高度归零，滚动条与「第 N 页」位置全被压扁，用户滚到一半
       // 会被弹回顶部。
       rendered.clear();
@@ -341,7 +330,7 @@ export function createPdfInstance(inst) {
         if (visible) firstPainting.push(renderPage(n));
         else if (io) { io.unobserve(pageEls[n - 1]); io.observe(pageEls[n - 1]); }
       }
-      // **重画完再回调**（a706 评审 P2/P3）：文字层要等 renderPage 完成才建好。
+      // **重画完再回调**：文字层要等 renderPage 完成才建好。
       // 多次缩放追加时只保留最后一批回调，避免叠着执行。
       const cbs = zoomCbs; zoomCbs = [];
       if (cbs.length) {
@@ -374,7 +363,7 @@ export function createPdfInstance(inst) {
 }
 
 // ------------------------------------------------------------------
-// pdf.js 的 CJK 兼容字符还原（ZCode 的 normalizeCjkCompat，domain/cjk.ts:30-32）
+// pdf.js 的 CJK 兼容字符还原（normalizeCjkCompat）
 //
 // 为什么必须做：pdf.js 从某些 PDF 里取出的字符是「CJK 兼容形式」（U+F900–U+FAFF）
 // 或全角字符，视觉上与常规汉字/ASCII 一样，但码点不同——直接拿去和 AI 写的

@@ -34,7 +34,7 @@ function _hxdMakeLookup(blocks, side) {
 
 // ---- 渲染一侧可视行区间（窗口式，复用 hex-viewer 的 .hx-* 样式）----
 // 只看差异模式：差异行按【差异行序号】紧凑重排（行内偏移列仍显示真实
-// 地址）。之前只靠 CSS display:none 隐藏非差异行，但行是绝对定位
+// 地址）。别用 CSS display:none 隐藏非差异行：行是绝对定位
 // （top=原始行号×rowH），隐藏后差异行仍停在原位置——中间大片空洞、
 // 篇幅不缩短、滚动/跳转窗口计算全错（用户截图报的 bug）。
 function _hxdRenderSide(side) {
@@ -157,8 +157,8 @@ function _hxdMarkRowDiffs(side) {
     if (vr[vr.length - 1] < rows - 1) side.visibleBreaks.push(vr.length);   // 尾部断点
   }
   // 槽位表 slots[k] = {br: vIdx | row}：k 紧凑序号 → 断点（vIdx）或数据行。
-  // 预计算一次（O(n)），渲染/跳转 O(1) 查表——二分推导曾两次 off-by-one，
-  // 查表不会错。
+  // 预计算一次（O(n)），渲染/跳转 O(1) 查表。别改回现场二分推导：容易
+  // off-by-one，查表不会错。
   side.slots = [];
   {
     const bset = new Set(side.visibleBreaks);
@@ -259,7 +259,7 @@ async function buildHexDiffTab(aPath, bPath) {
   };
   connections[portId] = conn;
 
-  // ---- 两侧数据加载已改窗口式（_hxdRenderSide 内 ensureWindow 按需补块） ----
+  // ---- 两侧数据窗口式加载（_hxdRenderSide 内 ensureWindow 按需补块） ----
   const rowH = 22;
   // ---- 两侧数据：窗口式按需加载（100MB 文件不整读进前端内存） ----
   // 复用 /api/hex/read 512KB 分块：byteAt 仅缓存窗口内返回真实字节，
@@ -345,8 +345,8 @@ async function buildHexDiffTab(aPath, bPath) {
     });
   }
   // 滚动时反向同步导航指针：视口顶行落在哪个块 → 信息栏跟随更新
-  // （用户滚动浏览差异块时右上角"差异 N/758"必须跟手，之前只有按钮跳转
-  // 才更新——用户报"滑了很多块右上角没变化"）
+  // （用户报"滑了很多块右上角没变化"：滚动浏览差异块时右上角"差异 N/758"
+  // 必须跟手，不能只在按钮跳转时更新）
   const _hxdSyncNavOnScroll = () => {
     if (!j.blocks.length) return;
     const sA = sideA;
@@ -385,10 +385,9 @@ async function buildHexDiffTab(aPath, bPath) {
   if (!j.blocks.length) showBanner('两份二进制文件完全相同', 4000);
 
   // ---- 差异导航：按块序号跳（B 侧同步滚到对应块行） ----
-  // 只看差异下 scrollTop 是【紧凑槽位】坐标（可见行+分裂行），需先映射
-  // 回槽位；普通模式直接原始行号×rowH。
-  // 只看差异下 scrollTop 是【紧凑槽位】坐标；slots 查表：找该行所在/
-  // 最近数据行槽位（跳到差异行本体，不断点行上）。二分 slots（row 单调）。
+  // 只看差异下 scrollTop 是【紧凑槽位】坐标（可见行+分裂行）；普通模式
+  // 直接原始行号×rowH。slots 查表：找该行所在/最近数据行槽位（跳到差异
+  // 行本体，不断点行上）。二分 slots（row 单调）。
   const compactSlotOf = (side, row) => {
     const sl = side.slots;
     if (!sl || !sl.length) return -1;
@@ -423,13 +422,12 @@ async function buildHexDiffTab(aPath, bPath) {
     btn.onclick = () => {
       const act = btn.dataset.hxdAction;
       if (act === 'totext') {
-        // a261：切换文本对比——同两文件强制文本模式重开（本 tab 关闭防重复）
+        // 切换文本对比——同两文件强制文本模式重开（本 tab 关闭防重复）
         const a = aPath, b = bPath;
         tabClose(portId);
-        // 全盘模块化阶段 3（M3）：文本对比的入口经 tab 注册表的类型扩展点取用
-        //（diff-viewer.js 挂在 diff 类型上）——原来直接调 buildDiffViewerTab，
-        // 而文本对比的二进制分流又要调本文件，两个查看器互相依赖。未登记
-        // 就不切，与原来的 typeof 守卫同义
+        // 文本对比的入口经 tab 注册表的类型扩展点取用（diff-viewer.js 挂在
+        // diff 类型上）——两个查看器互为对方的切换目标，不直接互相 import。
+        // 未登记就不切（与 typeof 守卫同义）
         const _dv = tabKindApi('diff', 'viewer');
         if (_dv) _dv.build(a, b, true);
       }
@@ -455,7 +453,7 @@ async function buildHexDiffTab(aPath, bPath) {
     };
   });
   // F7/Shift+F7 导航（与文本 diff 一致）
-  // a237 P2：存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死脱离的双栏 wrap）
+  // 存 conn 由 _edCloseNow 统一摘除（匿名挂载钉死脱离的双栏 wrap）
   conn._bdKey = e => {
     if (activePortId !== portId) return;
     if (e.key === 'F7') {
@@ -476,15 +474,8 @@ async function buildHexDiffTab(aPath, bPath) {
   return conn;
 }
 
-// 模块化一期：转 ES module——当时把跨文件/Python 裸引用消费名挂 window（全盘模块化
-// 阶段 3 已撤销：消费名一律改为 ES module 导出，见文件尾）。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转 module 后，其余
-// 文件/Python 推送的裸标识符引用全部经 window 解析。
-// （全盘模块化阶段 3 M3：buildHexDiffTab 不再对外——唯一的外部调用方
-//   diff-viewer.js 改经下面的类型扩展点取用）
-//
-// 构建入口挂到本类型的扩展点（模块顶层登记）。原来是 diff-viewer.js 的
-// 二进制分流直接调 buildHexDiffTab，而本文件的「切回文本对比」又要调它
+// 构建入口挂到本类型的扩展点（模块顶层登记）：diff-viewer.js 的二进制
+// 分流与本文件的「切回文本对比」互为目标，经扩展点互相取用，不直接 import
 extendTabKind('bindiff', 'viewer', {
   build(a, b) { return buildHexDiffTab(a, b); },
 });

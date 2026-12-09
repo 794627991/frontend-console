@@ -8,24 +8,23 @@
   .ed-toolbar .ed-mdtheme-sel, .ed-toolbar .ed-enc-sel { display: inline-flex; align-items: center; }
   .log-viewer-toolbar .lv-btn { background: var(--bg-input); border: 1px solid var(--border); color: var(--fg); border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
   .log-viewer-toolbar .lv-btn:hover { border-color: var(--accent); color: var(--accent); }
-  /* 2026-12-01（用户实锤「换行严重，需要修复」；对抗审 + 实测三轮后定稿）
-     问题：状态文字「行 1，列 1 · 3093 字符 · 已保存」被压成三行。
-     走过的弯路（都实测否掉，别再试）：
+  /* 状态文字与路径条都不换行（用户实锤「换行严重，需要修复」）。
+     状态文字「行 1，列 1 · 3093 字符 · 已保存」被压成三行即此问题。
+     两条弯路都实测否掉，别再试：
        ① .lv-info flex:none + .ed-path min-width:90px
           → 全项不可压缩，溢出被 html,body{overflow:hidden} 裁掉且无滚动条。
        ② 再加 flex-wrap: wrap
           → margin-left:auto 在 wrap 容器里独占整行余量，恒两行。
      定稿：两个右缘项都**允许收缩 + 省略号**，谁都不换行。
      900 宽（窗口最小值）下工具栏按钮本身就要占掉约 900，这是既有事实——
-     之前靠状态文字换行把宽度让出来，代价就是用户看到的三行。现在改为：
-     状态文字保持单行、可用宽度不足时显示「…」；路径条也随之下限归零
-     （悬停仍有完整 title，点击复制不受宽度影响）。这样既不换行、也不会
-     比改动前更溢出。 */
+     靠状态文字换行让宽度的代价就是三行。状态文字保持单行、可用宽度不足时
+     显示「…」；路径条随之下限归零（悬停仍有完整 title，点击复制不受宽度
+     影响）。既不换行、也不会更溢出。 */
   .log-viewer-toolbar .ed-path { margin-left: auto; font: 10px var(--font-mono);
     color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     max-width: 46%; min-width: 0; flex: 1 1 0; direction: rtl; }
   .log-viewer-toolbar .ed-path:hover { color: var(--fg); }
-  /* 2026-12-01（用户需求「文件树打开的文件路径，点击就可以复制」）：
+  /* 路径可点复制（用户需求「文件树打开的文件路径，点击就可以复制」）：
      路径条是可点复制目标，hover 给显式反馈（颜色 + 淡底） */
   .log-viewer-toolbar .ed-path[title]:not([title=""]) { cursor: pointer; }
   .log-viewer-toolbar .ed-path[title]:not([title=""]):hover {
@@ -38,7 +37,7 @@
   .log-viewer-toolbar .lv-info { color: var(--muted); font-size: 11px;
     margin-left: auto; flex: 0 1 auto; min-width: 0;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* 滚动状态指示（右下角）：放大加对比——之前 10px+muted 在深色背景上几乎不可见 */
+  /* 滚动状态指示（右下角）：放大加对比——10px+muted 在深色背景上几乎不可见 */
   .log-viewer-status { position: absolute; bottom: 6px; right: 10px; font-size: 12px;
     color: var(--fg); font-family: var(--font-mono); pointer-events: none;
     background: var(--bg-panel); border: 1px solid var(--border);
@@ -90,7 +89,7 @@
   /* 信息栏"无差异"强调态 */
   .log-viewer-toolbar .lv-info.diff-same { color: var(--accent); }
   /* ---- Monaco 折叠占位条 ----
-     教训（两轮翻车记录）：完整折叠条（"隐藏 N 行"所在）是 ViewZone 锚定 UI，
+     完整折叠条（"隐藏 N 行"所在）是 ViewZone 锚定 UI，
      vendor 的 ViewZone 高度(24px)、容器 height:0+translateY(-10px)、center
      height:24px 三者是配套设计。CSS 端动 line-height/条高，或 vendor 改
      ViewZone 高，都会让文字消失或条错位。此条不加任何覆盖——用原生样式。
@@ -100,7 +99,7 @@
   /* 折叠条文字层水平居中：vendor 的 @others 文字 div 是 flex item 但无 flex:1，
      宽度收缩为内容宽 → 文字贴着左侧图标（用户红框标注"不是居中"）。
      补 flex:1 让文字层占满余宽，其内部 justify-content:center 生效。
-     只命中折叠条内部结构，无作用域泄漏（见 .center 教训）。 */
+     只命中折叠条内部结构，无作用域泄漏（见上方 .center 作用域注释）。 */
   .monaco-editor .diff-hidden-lines .center > div:last-child { flex: 1; }
 
   /* ---- .md 分栏预览（markdown-it 渲染列）---- */
@@ -165,7 +164,7 @@
      作用域限定 ed-search-results，不影响终端搜索分栏 */
   .ed-search-pane .ed-search-results .hline:nth-child(odd) { background: transparent; }
 
-/* v2.2.2：Monaco 引擎加载占位（exe 慢机首开数秒，空容器像白屏） */
+/* Monaco 引擎加载占位（exe 慢机首开数秒，空容器像白屏） */
 .monaco-loading {
   position: absolute; inset: 0; z-index: 5;
   display: flex; align-items: center; justify-content: center;
@@ -174,7 +173,7 @@
   pointer-events: none;
 }
 
-/* ---- v3.5.297 双链反链面板（ed-links-*，与大纲面板同位同级）---- */
+/* ---- 双链反链面板（ed-links-*，与大纲面板同位同级）---- */
 .ed-links { width: 250px; flex-shrink: 0; border-left: 1px solid var(--border);
   display: flex; flex-direction: column; min-height: 0; background: var(--panel, transparent); }
 .ed-links-head { padding: 8px 10px; font-size: 12px; font-weight: 600;
@@ -199,8 +198,8 @@
 .md-preview-body .nn-wlink { color: var(--accent); cursor: pointer;
   text-decoration: underline dotted; }
 
-/* ===== a279 批1：MD 预览主题色独立配置（用户定调：不跟随全局，可随时改） =====
-   四档：auto（跟随全局暗亮）/ dark / light / paper（护眼=旧版恒亮纸色）
+/* ===== MD 预览主题色独立配置（用户定调：不跟随全局，可随时改） =====
+   四档：auto（跟随全局暗亮）/ dark / light / paper（护眼纸色）
    实现方式：.ed-md-preview 挂主题类，覆盖 --note-* 变量 */
 .ed-md-preview.md-pv-dark, .ed-scroll.md-pv-dark {
   --note-bg: #1e1f24; --note-bg-card: #26272e; --note-border: #3a3b42;
@@ -211,7 +210,7 @@
   --note-fg: #24292e; --note-muted: #6a737d;
 }
 
-/* a281：MD 预览扩展配色（工具栏下拉 10 档） */
+/* MD 预览扩展配色（工具栏下拉 10 档） */
 .ed-md-preview.md-pv-github, .ed-scroll.md-pv-github {
   --note-bg: #0d1117; --note-bg-card: #161b22; --note-border: #30363d;
   --note-fg: #c9d1d9; --note-muted: #8b949e;
@@ -237,7 +236,7 @@
   --note-fg: #1a3c32; --note-muted: #5a8a7a;
 }
 
-/* R28-5：大文件（>30M 阅读器形态）跳转定位闪烁——行号透传链的视觉落点 */
+/* 大文件（>30M 阅读器形态）跳转定位闪烁——行号透传链的视觉落点 */
 .log-viewer .lv-goto-flash {
   animation: lvGotoFlash 0.9s ease-out 3;
   outline: 1px solid var(--accent);

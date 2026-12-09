@@ -6,8 +6,8 @@
 import { ICO16 } from './icons.js';
 import { connections, esc, showBanner } from './util.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：模块顶层 let 起步为 undefined，applyFontSettings 里赋值，
+// 导出绑定随最新值（别挂 window）
 let _tkAutoCopy;
 let _tkRightAction;
 const THEMES = [
@@ -36,7 +36,7 @@ const THEMES = [
 // 亮色主题表：终端 xterm 换浅底深字 16 色、UI 深字按钮等逻辑共用
 const LIGHT_THEMES = ['paper', 'dawn', 'mint', 'apricot', 'lilac', 'sakura', 'sage', 'sky'];
 
-// ---- 自定义主题（v2.25）----
+// ---- 自定义主题 ----
 // 调色数据（核心 CSS 变量 + 亮暗标志）存 config.json（/api/theme 的
 // custom_theme 键，跨端口稳定）。应用 = 注入 <style> 覆盖
 // html[data-theme="custom"] 的变量；未设置的变量自然继承 :root 兜底。
@@ -93,15 +93,12 @@ function _termThemeFor(id) {
   };
 }
 
-// ---- 换肤的两个感知点（全盘模块化阶段 3，M3）----
-// 原来三处都要求本文件认识上层模块：皮肤模块（skin.js）靠「后加载时读走
-// window.applyTheme 再覆盖成自己的函数」感知手动换色；Monaco 换肤与终端
-// 关键词高亮重扫直接写在下面 applyTheme 的去抖回调里。依赖图因此成环
-// （theme ⇄ skin ⇄ monaco-bridge），而真 ES module 的 import 绑定只读，
-// 覆盖不成立。改为登记回调：本文件只被依赖、不依赖任何业务模块。
+// ---- 换肤的两个感知点 ----
+// 本文件只被依赖、不依赖任何业务模块：上层模块（皮肤联动、Monaco 换肤、
+// 终端关键词高亮重扫）经这两个登记口挂进来，别反向 import——依赖图成环，
+// ES module 的 import 绑定只读，覆盖 applyTheme 也不成立。
 //   addThemeGuard(fn)    applyTheme 入口先调 fn(id, persist)——实际换色之前
-//                        （与原包装的前置段同时机、同参数）
-//   onThemeApplied(fn)   去抖后的重活做完时调 fn(id)。异常不吞（同原语义）
+//   onThemeApplied(fn)   去抖后的重活做完时调 fn(id)。异常不吞
 const _themeGuards = [];
 const _themeApplied = [];
 function addThemeGuard(fn) { _themeGuards.push(fn); }
@@ -110,7 +107,7 @@ function onThemeApplied(fn) { _themeApplied.push(fn); }
 let _themeFxTimer = 0;
 function applyTheme(id, persist) {
   for (let i = 0; i < _themeGuards.length; i++) _themeGuards[i](id, persist);
-  // v2.25：亮色自定义入口归一到 custom（同一份调色数据，light 标志决定行为）
+  // 亮色自定义入口归一到 custom（同一份调色数据，light 标志决定行为）
   if (id === 'custom-light') id = 'custom';
   if (!THEMES.some(t => t.id === id)) id = 'deepblue';
   if (id === 'custom') _customApply();   // 先注入变量再挂属性，xterm 读取即生效
@@ -119,7 +116,7 @@ function applyTheme(id, persist) {
   if (persist) {
     try { fetch('/api/theme', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({theme: id})}); } catch(_) {}
   }
-  // v2.25：重活去抖——整窗 CSS 变量重算 + 全部已开终端重绘 + Monaco 换肤，
+  // 重活去抖——整窗 CSS 变量重算 + 全部已开终端重绘 + Monaco 换肤，
   // 大 DOM 下单次几百 ms，连续切换必把主线程打满（用户实测「连续切换卡死，
   // 必现」）。150ms 内只执行最后一次的整套重活。
   clearTimeout(_themeFxTimer);
@@ -132,8 +129,6 @@ function applyTheme(id, persist) {
         try { c.term.options.theme = theme; } catch(_) {}
       }
     }
-    // （这里原有「活跃 claude 会话跟随换肤」一段：CLI 终端退役后没有那种连接了，
-    //   /api/claude_theme 随之删掉。2026-12-01）
     // 换肤后的联动：Monaco 编辑器深浅主题（monaco-bridge.js 登记）、终端
     // 关键词高亮 decoration 重扫（highlight.js 登记——decoration 的色是注册
     // 时定死的，换主题后旧色不再对比足够）。没登记就不做
@@ -200,23 +195,22 @@ function applyFontSettings(termFs, zoom, persist) {
     e.preventDefault();
   });
 
-  // a278R（用户实锤：旧换肤弹窗死代码清掉）：renderMenu/themeMenu/btnTheme
-  // 整块退役——主题入口已迁设置面板「外观」子页（settings.js），顶栏按钮
-  // 早已移除，零外部消费者（grep 实证）。性能模式开关也已迁设置面板。
+  // 主题入口在设置面板「外观」子页（settings.js），性能模式开关也在——
+  // 顶栏换肤按钮已退役，别在这里加回。
 })();
 
-// ---- 自定义主题调色面板（v2.25）----
+// ---- 自定义主题调色面板 ----
 // 实时预览：任何颜色改动立即注入变量（data-theme=custom 时所见即所得）；
 // 「保存」才持久化到 config.json。取色三入口：当前主题 / Dracula 示例 / 深空蓝默认。
-const _CT_DRACULA = {   // 用户给的 MobaXterm.ini [Colors] 就是 Dracula：
+const _CT_DRACULA = {   // MobaXterm.ini [Colors] 的 Dracula 配色：
   'bg-deep': '#191a21', 'bg': '#21222c', 'bg-panel': '#24252f', 'bg-card': '#282a36',
   'bg-input': '#21222c', 'border': '#44475a',
   'fg': '#f8f8f2', 'fg-bright': '#ffffff', 'muted': '#6272a4',
   'accent': '#bd93f9', 'accent-2': '#ff79c6',
   'term-bg': '#282a36', 'term-fg': '#f8f8f2', light: false };
 function _openCustomPanel(forceLight) {
-  // v2.25 修复：入口以「当前生效主题」为底板重新取色——之前只切 light 标志，
-  // 颜色值还是上一套暗色调色，点「亮色自定义」界面依旧全暗（用户实测 bug）。
+  // 入口以「当前生效主题」为底板重新取色，别只切 light 标志——颜色值还是
+  // 上一套调色，点「亮色自定义」界面依旧全暗（用户实测）。
   // 入口亮暗意图与当前主题不符时，用对侧基底主题取色（亮=paper / 暗=deepblue）。
   const cur = document.documentElement.getAttribute('data-theme') || 'deepblue';
   const wantLight = forceLight === true;
@@ -376,6 +370,6 @@ function _customPickCurrent() {
   _customData = d;
 }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面只有 ES module 导出
 export { onThemeApplied, _isLight, uiZoom, applyFontSettings, termFontSize, THEMES, applyTheme, _openCustomPanel };
 export { addThemeGuard, _termThemeFor };

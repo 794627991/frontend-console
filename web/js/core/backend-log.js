@@ -1,21 +1,20 @@
-// 后端日志面板（2.4.4，用户需求）：点标题栏版本号查看。
+// 后端日志面板（用户需求）：点标题栏入口（版本号徽标 / topbar 图标钮）查看。
 //
 // 定位：这是**指定的调试手段**——任何报错、警告、有用信息都应能在里看到。
 // 后端侧三层收口（src/backend_log.py）：接管 stdout/stderr、log() 主动埋点、
 // 标准库 logging 桥接。容量 10MB（按字节，非按行数）。
 //
 // 交互：
-//   · 点版本号开/关；开着时每 2s 增量拉新行（since=last_seq）
+//   · 点标题栏入口开/关；开着时每 2s 增量拉新行（since=last_seq）
 //   · 面板可拖动（抓标题栏），位置记在 localStorage
 //   · 按级别过滤（全部 / 仅错误 / 仅警告+错误）、按来源标签过滤
 //   · 「清空」只清内存缓冲，不影响任何磁盘文件
 //   · 自动滚到底；用户手动往上翻时暂停自动滚动
-// 模块化一期（js-modularization 分支）：本文件已转 ES module（index.html
-// type="module"）——IIFE 壳已剥，缩进保持原样。对外表面仅 __backendLogToggle
-// （无任何 JS/Python 调用方，排障直调用途照旧——全盘模块化阶段 3 起不挂
-// window，是本模块的导出：console 里 import('./web/js/core/backend-log.js')
-// .then(m => m.__backendLogToggle())）；ICO16/showBanner 等全局读在模块里照常
-// 解析（现在是静态 import，模块执行时被依赖方一定已求值完）。
+//
+// 对外表面仅 __backendLogToggle（无任何 JS/Python 调用方，排障直调用途：
+// console 里 import('./web/js/core/backend-log.js')
+// .then(m => m.__backendLogToggle())）；ICO16/showBanner 经静态 import
+// 解析，模块执行时依赖方一定已求值完。
 import { shell } from './shell.js';
 import { ICO16 } from './icons.js';
 import { esc, showBanner } from './util.js';
@@ -89,7 +88,7 @@ let panel = null;
       '<div class="bl-foot">日志只驻内存（10MB 环形缓冲），进程退出即消失。<span class="bl-hint">拖动标题栏可移动</span></div>';
     document.body.appendChild(panel);
 
-    // a624（用户令）：F5/F12 快捷键已全局屏蔽，能力由这两个图标按钮承接
+    // （用户令）：F5/F12 快捷键已全局屏蔽，能力由这两个图标按钮承接
     panel.querySelector('[data-bl="reload"]').innerHTML = ICO16.refresh;
     panel.querySelector('[data-bl="devtools"]').innerHTML = ICO16.devtools;
 
@@ -111,12 +110,11 @@ let panel = null;
     panel.querySelector('[data-bl="copy"]').onclick = doCopy;
     panel.querySelector('[data-bl="export"]').onclick = doExport;
     panel.querySelector('[data-bl="clear"]').onclick = () => {
-      // 代际递增：在途的旧响应回来后要丢弃，否则会把刚清掉的行「复活」
-      // （实测：清空后 DOM 是 0 行，陈旧响应又把它塞回到 20 行）。
-      // a623R（审计 #9）：allRows/lastSeq **必须在这里同步复位**——原来
-      // 放 POST .then 里，窗口期 2s 轮询以旧 lastSeq 发 GET、响应带着新
-      // 代际通过检查、在复位之后处理 → 清空前的行整批塞回。同步复位后
-      // 在途响应要么被旧代际丢弃，要么之后的拉取以 since=0 重来。
+      // 代际递增：在途的旧响应回来后要丢弃，否则会把刚清掉的行「复活」。
+      // allRows/lastSeq **必须在这里同步复位**——放进 POST .then 会留出
+      // 窗口：2s 轮询以旧 lastSeq 发 GET、响应带着新代际通过检查、在复位
+      // 之后处理 → 清空前的行整批塞回。同步复位后在途响应要么被旧代际
+      // 丢弃，要么之后的拉取以 since=0 重来。
       gen++;
       inFlight = false;
       catchUpMs = 0;
@@ -126,11 +124,11 @@ let panel = null;
       render();
       fetch('/api/backend_log/clear', { method: 'POST' })
         .then(() => {
-          // a623R 复审（审计 #2）：同步复位之外**再断根一次**——同步复位
-          // 与后端 clear 落地之间，truncated 追赶链（无句柄的 setTimeout
-          // refresh）可能以新代际 + since=0 拉到清空前整批（后端还没处理
-          // 完 clear），响应在 .then 之后到达就永久滞留。这里 gen++ 使
-          // 全部在途响应作废，再复位 + 重拉——以 clear 落地为终态。
+          // 同步复位之外**再断根一次**——同步复位与后端 clear 落地之间，
+          // truncated 追赶链（无句柄的 setTimeout refresh）可能以新代际 +
+          // since=0 拉到清空前整批（后端还没处理完 clear），响应在 .then
+          // 之后到达就永久滞留。这里 gen++ 使全部在途响应作废，再复位 +
+          // 重拉——以 clear 落地为终态。
           gen++;
           allRows = [];
           lastSeq = 0;
@@ -170,9 +168,7 @@ let panel = null;
     // 捕获阶段对任意 a[href] 无条件 preventDefault（防就地导航），下载动作
     // 被一并取消。后端**真的写盘**成功才提示，并显示保存路径。
     // 保存位置：Electron 壳形态先经 fcShell.saveAs（壳的「另存为」IPC）弹保存框，
-    // 把选定路径回传后端；取消就中止。（此前后端去找已随 P4 删除的
-    // pywebview 保存框，永远弹不出来、静默落桌面。）非壳环境不带 path，
-    // 由后端回落到桌面。
+    // 把选定路径回传后端；取消就中止。非壳环境不带 path，由后端回落到桌面。
     // 实测：临时 a 挂在 panel 外会触发「外部点击隐藏」，点导出后面板立刻
     // 关闭——所以第二参数 true 让捕获阶段的 hide 跳过这次点击。
     let savePath = '';
@@ -216,8 +212,8 @@ let panel = null;
     const rows = allRows.filter(passes);
     if (!rows.length) { showBanner('当前没有可复制的日志', 2500, true); return; }
     // 超大文本剪贴板写入在 WebView2 里会失败或卡住，先提示走导出。
-    // 按 UTF-8 真实字节估算（中文 3 字节/字、emoji 最多 4）——原来按
-    // String.length（UTF-16 码元）比，中文实际字节是它的 3 倍，保护形同虚设。
+    // 按 UTF-8 真实字节估算（中文 3 字节/字、emoji 最多 4）——别用
+    // String.length（UTF-16 码元）比：中文实际字节是它的 3 倍，保护形同虚设。
     const approx = utf8Len(rows.map(fmtLine).join('\n'));
     if (approx > 4 * 1024 * 1024) {
       showBanner('内容约 ' + fmtBytes(approx) + '，请用「导出」保存完整日志', 4000, true);
@@ -258,8 +254,8 @@ let panel = null;
       try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
       ta.remove();
       // execCommand 返回 false 表示「没复制成」（无选区/失焦/权限），是个
-      // 静默失败：原来无条件调 done()，用户以为复制成功，实际粘贴出的是上
-      // 一次剪贴板内容（实测 execCommand 返回 false 仍显示「已复制」）。
+      // 静默失败：别无条件调 done()——用户以为复制成功，实际粘贴出的是
+      // 上一次剪贴板内容。
       if (ok) done();
       else showBanner('复制失败，请用「导出」保存日志', 3500, true);
     }
@@ -274,7 +270,7 @@ let panel = null;
       if (e.target.closest('button, select')) return;   // 别拖到按钮上
       dragging = true;
       const r = el.getBoundingClientRect();
-      // 改用 left/top 绝对定位（原来是 top/left 固定值，拖动要换成像素）
+      // left/top 绝对定位：拖动按像素写，先把当前几何固化下来
       el.style.left = r.left + 'px';
       el.style.top = r.top + 'px';
       el.style.width = r.width + 'px';
@@ -301,9 +297,9 @@ let panel = null;
         document.removeEventListener('keydown', onEsc);
         savePos();
       };
-      // Alt+Tab / 窗口失焦时 mouseup 可能永远收不到——原来会留下
-      // body.userSelect='none' 永久锁死（全站文字选不中）且位置不落盘。
-      // 与 web/js/term/sidebar-resize.js 的既有兜底一致：blur + Esc 双兜底。
+      // Alt+Tab / 窗口失焦时 mouseup 可能永远收不到——会留下
+      // body.userSelect='none' 永久锁死（全站文字选不中）且位置不落盘：
+      // blur + Esc 双兜底（与 web/js/term/sidebar-resize.js 的既有兜底一致）。
       const onEsc = (ev) => { if (ev.key === 'Escape') up(); };
       document.addEventListener('mousemove', move);
       document.addEventListener('mouseup', up);
@@ -347,7 +343,7 @@ let panel = null;
       if (s.top) panel.style.top = s.top;
       if (s.width) panel.style.width = s.width;
       if (s.height) panel.style.height = s.height;
-      // a600 对抗审计：外接屏保存的位置在拔屏/窗口缩小后可能整个跑到视口外
+      // 外接屏保存的位置在拔屏/窗口缩小后可能整个跑到视口外
       // （实测 left=3000px,top=2200px 时面板在视口内像素数为 0，连关闭按钮
       // 都点不到，只能清 localStorage 才能恢复）。读出来后必须按当前视口钳制。
       clampPos();
@@ -356,11 +352,9 @@ let panel = null;
   }
 
   // ---- 渲染 ----
-  // 统一「来源标签」口径：主动埋点用 tag，流输出用 src（stdout 不带标签）。
-  // a600 对抗审计：原来 passes() 用 `(x.tag||x.src||'')`，而 syncTagOptions()
-  // 和 rowHtml() 用 `x.tag || (x.src!=='stdout' ? x.src : '')`——两者对
-  // stdout 行判定不同，导致选「全部来源以外的某项」时 stdout 行显示标签却
-  // 永远筛不出来。收敛到这一个函数。
+  // 来源标签统一走 labelOf：主动埋点用 tag，流输出用 src（stdout 不带标签）。
+  // 别在别处另写 `(x.tag||x.src||'')` 之类的口径——对 stdout 行判定不同，
+  // 选「全部来源以外的某项」时 stdout 行显示标签却永远筛不出来。
   function labelOf(x) {
     return x.tag || (x.src && x.src !== 'stdout' && x.src !== 'log' ? x.src : '');
   }
@@ -384,7 +378,7 @@ let panel = null;
 
   const DOM_MAX = 2000;           // 面板一次最多渲染的行数（超出只显示尾部）
 
-  // a623R（审计 #11）：追加式快路径的渲染游标——已渲染的最大 seq + 当前
+  // 追加式快路径的渲染游标——已渲染的最大 seq + 当前
   // DOM 是否为「本次过滤条件下的全量产物」。每 2s 轮询新行到达时若满足
   // 快路径条件只 append 增量行，不做 2000 行 innerHTML 全量重建（重解析
   // 数万节点是面板打开期最大 CPU 项，且全量重建抹掉用户选区）。
@@ -421,9 +415,9 @@ let panel = null;
       body.scrollTop = body.scrollHeight;   // 贴底分支 autoScroll 恒成立
       return;
     }
-    // a600 对抗审计（滚动漂移）：原来每次新行到达都整块 innerHTML 重建，
-    // 用户往上翻历史时滚动量不变但内容整体下移（实测每 2s 漂移 50 行、
-    // 两次 100 行），根本没法看历史。现在：
+    // 滚动漂移防护：每次新行到达都整块 innerHTML 重建，用户往上翻历史时
+    // 滚动量不变但内容整体下移（实测每 2s 漂移 50 行），根本没法看历史。
+    // 所以：
     //   · 在底部（自动跟随）→ 直接只渲染尾部，保持贴底
     //   · 不在底部 → 记录视口内首个可见行的 seq，重建后按新序列恢复锚点
     const anchor = atBottom ? null : firstVisibleSeq(body);
@@ -479,10 +473,10 @@ let panel = null;
         '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
     if (cur && tags.has(cur)) { sel.value = cur; tagEvicted = false; }
     else if (cur) {
-      // 所选的来源已被本地窗口淘汰（allRows 超 LOCAL_MAX 截断）。原来这里
-      // 静默清空选择并切回「全部来源」，用户以为还在筛选、实际看到混杂
+      // 所选的来源已被本地窗口淘汰（allRows 超 LOCAL_MAX 截断）。别静默
+      // 清空选择并切回「全部来源」：用户以为还在筛选、实际看到混杂
       // 结果（实测可见行数 100 → 2000），点复制还会把全部日志带出去。
-      // 现在保留选择（附加一个占位项），并在 meta 里明说。
+      // 保留选择（附加一个占位项），并在 meta 里明说。
       tagFilter = cur;
       const opt = document.createElement('option');
       opt.value = cur;
@@ -495,16 +489,14 @@ let panel = null;
 
   function refresh() {
     if (!panel || panel.style.display === 'none') return;
-    // 背压：同一时刻只允许一个请求在途。原来无互斥，2s 定时器与 truncated
+    // 背压：同一时刻只允许一个请求在途。无互斥时 2s 定时器与 truncated
     // 追赶、手动 refresh 会并发发出多个相同 since 的请求，旧响应后到会
     // 覆盖 lastSeq（游标回退）并造成重复行（实测同一响应叠加后 20 行里
-    // 10 行重复）。inFlight 守卫是最简单可靠的解法。
+    // 10 行重复）。
     if (inFlight) return;
     inFlight = true;
     const myGen = gen;
-    // a600 对抗审计：首屏原来是 limit=0（全量）。10MB 缓冲在短行场景能装
-    // 25 万条、JSON 响应 34MB，打开面板直接卡 0.5-1s 且 JS 堆涨到 100MB+。
-    // 改为首屏只取尾部一段（够看当前状况），往上翻历史请用「导出」。
+    // 首屏只取尾部一段（理由见 FIRST_LIMIT），往上翻历史请用「导出」。
     const lim = lastSeq === 0 ? FIRST_LIMIT : 20000;
     fetch('/api/backend_log?since=' + lastSeq + '&limit=' + lim)
       .then(r => r.json())
@@ -568,7 +560,7 @@ let panel = null;
     allRows = [];
     droppedLocal = false;
     autoScroll = true;
-    // a662（用户令「界面版本号去掉」）：弹窗标题不再显示版本；仅导出/复制
+    // （用户令「界面版本号去掉」）：弹窗标题不显示版本；仅导出/复制
     // 头部保留追溯用的版本号（从 /api/update/state 取，存模块变量）。
     fetch('/api/update/state').then(r => r.json()).then(j => {
       _verLabel = (j && j.current) ? 'v' + j.current : '';
@@ -589,9 +581,9 @@ let panel = null;
   }
 
   function wire() {
-    // a623R（审计 #2）：标题栏 ver 徽标在非最大化下被 a59x 的「纯图标」定调
-    // 藏掉（.logo > span:not(.icon) 整链 display:none）——新增 topbar 图标钮
-    // [data-bl-open] 作恒可见入口，与徽标共用同一 toggle
+    // 标题栏 ver 徽标在非最大化下被「纯图标」定调藏掉（.logo > span:not(.icon)
+    // 整链 display:none）——topbar 图标钮 [data-bl-open] 是恒可见入口，
+    // 与徽标共用同一 toggle
     document.querySelectorAll('[data-ver-badge], [data-bl-open]').forEach(el => {
       el.style.cursor = 'pointer';
       el.addEventListener('click', (e) => { e.stopPropagation(); toggle(); });
@@ -618,5 +610,5 @@ let panel = null;
     wire();
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面只有 ES module 导出
 export { toggle as __backendLogToggle };

@@ -1,4 +1,5 @@
-// harness managers.js (v3.0 自 buildClaudeHarnessTab 拆出,定义体零改动,缩进保持原样)
+// harness managers.js：识图配置弹窗（hgVisionManager）与子代理模型弹窗
+//（hgSubagentManager / openSubagentCfg）。
 import { ICO, ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _hgWrap, visBtnEl } from './state.js';
@@ -9,7 +10,7 @@ import { hgModalTrack } from './modal.js';
     try { j = await (await fetch('/api/harness/vision_status' +
       (_HG.sid ? '?sid=' + encodeURIComponent(_HG.sid) : ''))).json(); } catch(_) {}
     if (!visBtnEl) return;
-    // v3.5.37（用户实锤「识图 MCP 还显示开着」误导）：后端按当前会话模型
+    // （用户实锤「识图 MCP 还显示开着」误导）：后端按当前会话模型
     // 形态回 mode——多模态（inline）会话没有 MCP 识图工具，徽章显示
     // 「多模态直读」；非多模态会话才显示「已启用（MCP）」
     const _inline = j && j.mode === 'inline';
@@ -29,10 +30,10 @@ import { hgModalTrack } from './modal.js';
       const opts = ['<option value=""' + (curModel ? '' : ' selected') + '>默认（' + 'glm-5.3-flash）</option>']
         .concat(models.map(m => `<option value="${esc(m)}"${m === curModel ? ' selected' : ''}>${esc(m)}</option>`))
         .join('');
-      // v3.5.39（用户拍板「改成下拉选择」）→ v3.5.44（实锤「多点几次直接溢出
-      // 屏幕了；要的是和上面同款下拉选择」）→ v3.5.46（草图重构定稿）：
-      // 人工判定整块删除，并入模型行——模型下拉 + 🔍自动检测 + 强制指定
-      // 三控件一行（强制指定=写 mm_user[name]=true 压过一切自动判定）
+      // （用户拍板「改成下拉选择」；实锤「多点几次直接溢出
+      // 屏幕了；要的是和上面同款下拉选择」）：
+      // 模型行三控件——模型下拉 + 🔍自动检测 + 强制指定
+      // 一行（强制指定=写 mm_user[name]=true 压过一切自动判定）
       ov.innerHTML = `<div class="hg-modal hg-modal-vision"><div class="hg-modal-title">识图配置</div>
         <div class="hg-modal-body hg-vision-hint">识图走 MCP 通道（analyze_image 工具，随会话常备，无后台进程）。此处配置 MCP 调用的识图模型与提示词，<b>保存即生效</b>。主会话模型是真多模态则直读，不经过这里。</div>
         <div class="hg-vision-row">
@@ -55,7 +56,7 @@ import { hgModalTrack } from './modal.js';
           <textarea name="hg_v_prompt" class="hg-vision-prompt" data-hg-v-prompt spellcheck="false"></textarea></label>
         <div class="hg-modal-acts"></div></div>`;
       const acts = ov.querySelector('.hg-modal-acts');
-      // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
+      // 必须登记收口表：挂 _hgWrap 的弹窗随 wrap
       // 移除，但 Promise 永不 resolve——`await hgVisionManager()` /
       // `openSubagentCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
@@ -66,13 +67,12 @@ import { hgModalTrack } from './modal.js';
       const modelEl = ov.querySelector('[data-hg-v-model]');
       const onEl = ov.querySelector('[data-hg-v-on]');
       const mmEl = ov.querySelector('[data-hg-v-mm]');
-      // v3.5.46（用户拍板草图重构定稿）：模型行三控件——下拉 + 🔍自动检测 +
+      // （用户拍板草图重构定稿）：模型行三控件——下拉 + 🔍自动检测 +
       // 「强制指定」按键。点击强制=写 mm_user[当前模型]=true（压过一切自动
-      // 判定与缓存，探测抽风时用）；再点一次取消强制。原人工判定区块
-      // （多行手写/行式下拉）随本重构删除
+      // 判定与缓存，探测抽风时用）；再点一次取消强制
       const forceEl = ov.querySelector('[data-hg-v-force]');
       const _mmUser = cfg.mm_user || {};
-      ta.value = cfg.mcp_prompt || def.mcp_prompt || '';   // v3.5.49 补回：v3.5.46 重构时漏搬——textarea 恒空, 保存空值会覆盖用户提示词
+      ta.value = cfg.mcp_prompt || def.mcp_prompt || '';   // 空值保存会覆盖用户提示词，必须回填
       const _normEq = (a, b) => {
         const n = x => String(x || '').split('[')[0].trim().toLowerCase();
         return n(a) && n(a) === n(b);
@@ -98,7 +98,7 @@ import { hgModalTrack } from './modal.js';
         }
       };
       _forcePaint();
-      // v2.25：运行时探测——发张纯红测试图让该模型 Read，答对即多模态并
+      // 运行时探测——发张纯红测试图让该模型 Read，答对即多模态并
       // 自动并入名单（后端缓存，二次点秒回）。拿不准网关模型名是什么能力
       // 时点一下就行，不用猜也不用记。
       const probeBtn = ov.querySelector('[data-hg-v-probe]');
@@ -113,10 +113,10 @@ import { hgModalTrack } from './modal.js';
             headers:{'Content-Type':'application/json'}, body: JSON.stringify({model: m})});
           const j = await r.json();
           if (j && j.ok) {
-            // v2.28.1 两态：inline ✅ 真多模态 / mcp 🔧 走 MCP 通道（默认）
+            // 两态：inline=真多模态 / mcp=走 MCP 通道（默认）
             const icon = j.mode === 'inline'
               ? '<span style="vertical-align:-2.5px">' + ICO16.check + '</span>'
-              : '<span style="vertical-align:-2.5px">' + ICO16.gear + '</span>';   // a261：状态图标位（动态 msg 走 esc 防 注入）
+              : '<span style="vertical-align:-2.5px">' + ICO16.gear + '</span>';   // 状态图标位（动态 msg 走 esc 防注入）
             probeOut.innerHTML = icon + ' ' + esc(j.msg || '') + (j.cached ? '（缓存）' : '');
             if (j.mode === 'inline') {
               const cur = (mmEl.value || '').split(/[,，;；\n]/).map(s => s.trim()).filter(Boolean);
@@ -140,13 +140,13 @@ import { hgModalTrack } from './modal.js';
         enabled: onEl.checked,
         model: modelEl.value.trim(),
         mcp_prompt: ta.value.trim(),
-        // v2.25：多模态手补名单随保存落盘（后端按前缀匹配，覆盖 [1M] 变体）
+        // 多模态手补名单随保存落盘（后端按前缀匹配，覆盖 [1M] 变体）
         mm_extra: (ov.querySelector('[data-hg-v-mm]').value || '')
           .split(/[,，;；\n]/).map(s => s.trim()).filter(Boolean),
-        // v3.5.46：人工判定表——「强制指定」按键点击时已实时写 _mmUser
+        // 人工判定表——「强制指定」按键点击时已实时写 _mmUser
         // （toggle 强制/取消），保存时原样落盘
         mm_user: _mmUser,
-        // v3.5.19：model_map 端点映射退役——识图模型就是上面的主选择框
+        // 识图模型就取上面的主选择框
       }));
       ov.addEventListener('click', (e) => { if (e.target === ov) close(null); });
       ov.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
@@ -165,7 +165,7 @@ import { hgModalTrack } from './modal.js';
   }
   async function openSubagentCfg(vendor) {
     // vendor：面板顶部「方案」下拉选中的方案名；不给 = 当前会话所属方案那一份（带 sid 时
-    // 后端按会话算）。多方案并存（用户令 2026-12-06）：每个方案有自己的子代理
+    // 后端按会话算）。多方案并存（用户令）：每个方案有自己的子代理
     // 模型，不用先把会话切过去再配——面板里换方案即换一份。
     // 只认字符串：被当成点击处理函数调用时进来的是事件对象，不能拿去拼查询串
     vendor = typeof vendor === 'string' ? vendor.trim() : '';
@@ -177,7 +177,7 @@ import { hgModalTrack } from './modal.js';
     if (!j || !j.ok) { showBanner((j && j.err) || '读取子代理模型配置失败', 3000, true); return; }
     // 当前会话用了别的方案（或下拉选了它）时，后端按那一家解析并带回 name 与
     // is_default=false——保存只改它自己的子代理模型。默认方案也有名字，是不是默认
-    // 方案只认 is_default（2026-12-07 浏览器实测抓到：按「有没有名字」判，默认方案
+    // 方案只认 is_default（浏览器实测抓到：按「有没有名字」判，默认方案
     // 也被当成别的方案，弹窗错显「这是方案「…」自己的」）
     const scoped = j.is_default === false;
     const dflt = groups.find(g => g.active);
@@ -247,7 +247,7 @@ import { hgModalTrack } from './modal.js';
         </div>
         <div class="hg-modal-acts"></div></div>`;
       const acts = ov.querySelector('.hg-modal-acts');
-      // a455（第三轮审计 P2）：必须登记收口表。挂 _hgWrap 的弹窗随 wrap
+      // 必须登记收口表：挂 _hgWrap 的弹窗随 wrap
       // 移除，但 Promise 永不 resolve——`await hgVisionManager()` /
       // `openSubagentCfg()` 之后的保存链永久挂起，闭包持整棵 DOM 泄漏。
       let close = (v) => { ov.remove(); resolve(v); };
@@ -275,5 +275,4 @@ import { hgModalTrack } from './modal.js';
     });
   }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { hgVisionManager, openSubagentCfg, paintVisionBtn };

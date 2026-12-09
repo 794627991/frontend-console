@@ -1,19 +1,17 @@
 // ============================================================
-// 只读模式 v2（v3.5.50 彻底重修，v3.5.51 按 designer 方案落地）
-// 与主窗口完全同款：主渲染管线（_histRender）+ 同款交互委托
+// 只读模式：与主窗口完全同款——主渲染管线（_histRender）+ 同款交互委托
 // （_hgFlowClick/_hgFlowClick2 经 enter deps 传入——两函数在
-// buildClaudeHarnessTab 闭包内，跨脚本按名不可达，designer B1）+
+// buildClaudeHarnessTab 闭包内，跨脚本按名不可达）+
 // 子代理段/分屏同状态 + 回合导航轨。
 // 差异只有：无左侧会话栏、无输入框、flow 限宽居中留白、顶部横条
 // （退出 / 会话列表抽屉——含主窗口 20 条外的过往会话）。
 //
-// 机制（稳定优先，designer 方案定稿）：
-// 进入 = _HG.readonly=sid + roViewSid → 断 v4 投影 store（V4Main.close，
+// 机制（稳定优先）：
+// 进入 = _HG.readonly=sid → 断 v4 投影 store（V4Main.close，
 //   防 delta 画进 RO 视图）→ _hgFlow 指向 RO 容器 → 隐藏 side/flowwrap/
 //   card-wrap → fetch transcript 走 _histRender 渲染。
-// 退出 = 清 readonly/roViewSid → rail 归位 → _hgFlow 指回主 flow →
-//   V4Main.switch(anchor) 投影快照整窗重建（旧 _hgSseRebuild+openSSE
-//   断点续传已随批G 退役）。
+// 退出 = 清 readonly → rail 归位 → _hgFlow 指回主 flow →
+//   V4Main.switch(anchor) 投影快照整窗重建。
 // 跨会话跳转（抽屉点其他会话）= RO_view：同场重渲（不回主视图）。
 // 变更类操作（回滚/重发/编辑重发）在主层 handler 内被 readonly 守卫拦截。
 // ============================================================
@@ -31,7 +29,7 @@ import { renderSideStatus } from './panel.js';
 import { _subDirOpen } from './subpane.js';
 import { _hgRailActiveRaf, _hgRailSync } from './main.js';
 
-let _ro = null;   // {sid, gen, root, drawer, drawerList, fw, flow, rail, busyTimer, fc, fc2, snapPeerSent}
+let _ro = null;   // {sid, gen, root, drawer, drawerList, fw, flow, rail, busyTimer, fc, fc2}
 
 function RO_active() { return !!_HG.readonly; }
 
@@ -42,12 +40,11 @@ function RO_enter(sid, deps) {
   if (!fc || !fc2) return;   // 交互委托缺失=只读层不可交互，拒绝进入
   const meta = (_HG.sessions || []).find(x => x.sid === sid) || {};
   _HG.readonly = sid;
-  _HG.roViewSid = sid;
-  // v3.5.53（复核问题1 修复配套）：anchorSid=进入只读时的主会话——退出
+  // anchorSid=进入只读时的主会话——退出
   // rebuild 判定用锚（浏览过多档会话后 readonly 已非锚值，不能拿它判定）
-  _ro = { sid, anchorSid: sid, gen: 1, dgen: 1, fc, fc2, snapPeerSent: _HG.peerSent };
-  // （旧主 SSE 断连块已随批G 退役——v4 下 _HG.sse 恒 null，看门狗亦不存）
-  // v4：投影 store 同步断开（否则 delta 持续画进 RO 视图）；RO_exit 由
+  _ro = { sid, anchorSid: sid, gen: 1, dgen: 1, fc, fc2 };
+  // v4 下 _HG.sse 恒 null，无旧 SSE 流可断
+  // 投影 store 同步断开（否则 delta 持续画进 RO 视图）；RO_exit 由
   // V4Main.switch 重建
   try { V4Main.close(); } catch (_) {}
   _hgPeerWaitStop();
@@ -64,9 +61,9 @@ function RO_enter(sid, deps) {
   const subpane = document.querySelector('[data-hg-subpane]');
   const subOrigDisplay = subpane ? subpane.style.display : '';
   if (subpane) subpane.style.display = 'flex';
-  // v3.5.75（用户拍板「和主窗保持一致,左右间隔一定间距即可」）：flow 占满
+  // （用户拍板「和主窗保持一致,左右间隔一定间距即可」）：flow 占满
   // RO 区（导轨贴左缘/滚动条贴右缘），内容列靠左 820 列+flow 自带 padding
-  // 20/32 固定间距——v3.5.65-74 的居中/中线偏移尝试全部退役，零计算
+  // 20/32 固定间距，零计算
   // RO DOM（插在 flowwrap 同层前；分屏 .hg-subpane 保持原位=自动让位）
   const root = document.createElement('div');
   root.className = 'hg-ro';
@@ -96,7 +93,7 @@ function RO_enter(sid, deps) {
     drawerList: root.querySelector('[data-ro-dlist]'),
     fw: root.querySelector('.hg-rov-fw'),
     flow: root.querySelector('[data-ro-flow]'),
-    rail: root.querySelector('.hg-rov-fw'),   // v3.5.64：_ro.rail=定位父级 fw（退出时从这找回原 rail）
+    rail: root.querySelector('.hg-rov-fw'),   // _ro.rail=定位父级 fw（退出时从这找回原 rail）
     subpaneEl: subpane, subpaneDisp: subOrigDisplay,   // 退出时恢复分屏显示
   });
   _ro.flow.addEventListener('scroll', () => {
@@ -105,20 +102,19 @@ function RO_enter(sid, deps) {
   // 交互同款：主层命名 handler（deps 传入）绑 RO flow
   _ro.flow.addEventListener('click', fc);
   _ro.flow.addEventListener('click', fc2);
-  // rail 节点整体挪入 fw 首位（v3.5.64 用户实锤「只读导轨是空壳」：旧码
-  // 建 <nav class="hg-rail" data-ro-rail> 外层再嵌原 rail——外层 .hg-rail
-  // 默认 display:none 且嵌套后 absolute 定位塌陷。直接放 .hg-rov-fw
+  // rail 节点整体挪入 fw 首位（用户实锤「只读导轨是空壳」）：外层 .hg-rail
+  // 默认 display:none 且嵌套后 absolute 定位塌陷，直接放 .hg-rov-fw
   // （position:relative 同主 flowwrap 形态）下无嵌套；_hgRailEl 引用不变，
   // _hgRailSync/_hgRailActive/点击跳转（绑在 rail 自身）照常工作
   if (rail) {
     _ro.fw.insertBefore(rail, _ro.fw.firstChild);
     rail.classList.add('show');   // .hg-rail 默认 display:none，需 .show 才可见
   }
-  // _hgFlow 指向 RO 容器 + 清目标会话态（主会话态退出时 _hgSseRebuild 全量重建）
+  // _hgFlow 指向 RO 容器 + 清目标会话态
   set__hgFlow(_ro.flow);
   _hgSseResetLocal();
-  _HG.histAll = null; _HG.histLive = false; _HG.histStart = 0; _HG.histCursor = 0;
-  // v3.5.69（用户 v3.5.65 拍板「默认打开」恢复）：进只读即开会话列表抽屉
+  _HG.histAll = null; _HG.histStart = 0; _HG.histCursor = 0;
+  // （用户拍板「默认打开」）：进只读即开会话列表抽屉
   _ro.drawer.style.display = 'flex';
   RO_drawerRender();
   RO_view(sid);
@@ -146,20 +142,20 @@ function RO_view(sid) {
       if (!j || !j.ok || _HG.readonly !== sid || !_ro || _ro.sid !== sid || _ro.gen !== gen) return;
       set__hgFlow(_ro.flow);
       _hgSseResetLocal();
-      _HG.histAll = null; _HG.histLive = false; _HG.histStart = 0; _HG.histCursor = 0;
+      _HG.histAll = null; _HG.histStart = 0; _HG.histCursor = 0;
       if (!j.lines.length) {
         _ro.flow.innerHTML = '<div class="hg-list-empty" style="padding:40px;text-align:center;color:var(--muted)">该会话暂无历史内容</div>';
         return;
       }
-      // 主渲染管线（designer 确认：与主窗口完全同款；noFinalize 对齐 switchTo 冷开）
-      // v3.5.62（用户实锤「只读也只能看最近20条」）：start=0 全量渲染——
+      // 主渲染管线（与主窗口完全同款；noFinalize 对齐 switchTo 冷开）
+      // （用户实锤「只读也只能看最近20条」）：start=0 全量渲染——
       // 窗口化起点（_hgHistWinStart）是主窗口 DOM 控制手段，只读要的就是全量；
-      // 配套：_trimOldTurns 已加 readonly 守卫（renderUser 路径不再裁 20 轮）
+      // 配套：_trimOldTurns 有 readonly 守卫（renderUser 路径不裁 20 轮）
       _histRender(j.lines, 0, { noFinalize: !!j.busy });
       if (j.busy) phResume(true);
       else grpFinalize(true, { hist: true, turnEnd: true });
       _hgRailSync();
-      // v3.5.60（用户实锤「直接归底不展开工作区」）：撤 _hgScrollBottom——
+      // （用户实锤「直接归底不展开工作区」）：
       // RO 渲染后保持在顶部（看历史从上往下），不跳到底部
       _ro.flow.scrollTop = 0;
       // 默认展开子代理目录（方便查看过往子代理状态）
@@ -170,7 +166,7 @@ function RO_view(sid) {
 
 function RO_drawerRender() {
   if (!_ro || !_ro.drawerList) return;
-  // v3.5.69（v3.5.66 真修复移植）：抽屉独立 dgen——共用 _ro.gen 时 RO_view
+  // 抽屉独立 dgen——共用 _ro.gen 时 RO_view
   // 的 ++gen 会把在途抽屉 fetch 判过期丢掉（drawerRender 先发、RO_view 随即
   // ++gen，响应回来守卫必弃=抽屉恒空白「会话框没了」）
   const gen = ++_ro.dgen;
@@ -188,18 +184,17 @@ function RO_drawerRender() {
       el.onclick = () => {
         const dsid = el.dataset.roDsid;
         if (dsid === _HG.readonly) return;
-        // v3.5.53（复核问题1 修复）：浏览态三处 sid 同步更新——守卫按当前
-        // readonly 放行渲染（旧码不更新=守卫恒真=抽屉切换整体死亡）
+        // 浏览态的 sid 同步更新——守卫按当前
+        // readonly 放行渲染（漏更新则抽屉切换整体失效）
         _HG.readonly = dsid;
-        _HG.roViewSid = dsid;
         _ro.sid = dsid;
-        // v3.5.177（用户实锤「点到了但焦点没变，还是显示最上面那个只读会话」）：
-        // 切换后视觉焦点跟随——顶部标题与列表高亮同步（旧码只改状态变量，
-        // cur 类和标题都是进 RO 时写死的，切会话后视觉停在进入时会话）
+        // （用户实锤「点到了但焦点没变，还是显示最上面那个只读会话」）：
+        // 切换后视觉焦点跟随——顶部标题与列表高亮同步（只改状态变量的话
+        // cur 类和标题停在进入时的会话）
         const t2 = el.querySelector('.hg-ro-dtitle');
         const tb = _ro.root.querySelector('.hg-ro-title');
-        // a261：图标位换 SVG——动态标题走 DOM 构建（textContent 不吃 HTML，
-        // 防注入口径与旧代码一致）
+        // 图标位用 SVG——动态标题走 DOM 构建（textContent 吃不了 SVG 的
+        // HTML；标题文本用 createTextNode 防注入）
         if (tb && t2) {
           tb.textContent = '';
           const _ico = document.createElement('span');
@@ -226,12 +221,9 @@ function RO_exit(force) {
   const sid = _HG.readonly;
   // 清守卫在前——退出流程内的 rebuild/setBusy 要恢复工作
   _HG.readonly = null;
-  _HG.roViewSid = null;
   if (_ro.busyTimer) { clearInterval(_ro.busyTimer); _ro.busyTimer = null; }
   if (_ro.root) _ro.root.remove();
-  // 恢复 peerSent 快照（designer P2：B 的 resumedAgentId 映射不残留进 A）
-  if (_ro.snapPeerSent !== null) _HG.peerSent = _ro.snapPeerSent;
-  const anchor = _ro.anchorSid;   // v3.5.53：进入只读时的主会话（退出 rebuild 判定锚）
+  const anchor = _ro.anchorSid;   // 进入只读时的主会话（退出 rebuild 判定锚）
   const roSub = _ro.subpaneEl, roSubDisp = _ro.subpaneDisp;
   _ro = null;
   // 恢复布局
@@ -243,12 +235,11 @@ function RO_exit(force) {
   if (roSub) roSub.style.display = roSubDisp;
   // _hgFlow 指回主 flow（rebuild 的 resetLocal 清的是它）
   set__hgFlow(document.querySelector('[data-hg-flow]'));
-  // v3.5.215（用户实锤「退出只读也有白屏过程」）：退出不做清场重放——
+  // （用户实锤「退出只读也有白屏过程」）：退出不做清场重放——
   // 主 flow 旧 DOM 本就完整（RO 只隐藏未清空），先直接显示（无白屏），
   // 后台拉转写有增长→窗口重渲一次做对（keepDom 原子换入；busy 传
-  // noFinalize+phResume 接秒表），末尾 V4Main.switch 以投影快照权威覆盖
-  // （旧 _hgSseRebuild/openSSE 断点续传已随批G 退役）。force=true 仅供
-  // 关 tab 濒死路径
+  // noFinalize+phResume 接秒表），末尾 V4Main.switch 以投影快照权威覆盖。
+  // force=true 仅供关 tab 濒死路径
   if (!force && anchor && _HG.sid === anchor) {
     _histFetch(anchor).then((ok) => {
       if (!ok || _HG.sid !== anchor || _HG.readonly) return;
@@ -258,27 +249,26 @@ function RO_exit(force) {
           hEnd = Math.max(hEnd, +(el.dataset.hEnd || 0)); });
       } catch (_) {}
       if (_HG.histAll && _HG.histAll.length - 1 > hEnd) {
-        // C组G4：busy 用 fetchedBusy（_histFetch 刚刷新的后端真值）——
+        // busy 用 fetchedBusy（_histFetch 刚刷新的后端真值）——
         // RO 期间 SSE 断，_HG.busy 冻结陈旧：true→幻影工作中头空转；
         // false→活组被定稿后新帧另起组=分裂
         const _b = (_HG.fetchedBusy != null) ? _HG.fetchedBusy : !!_HG.busy;
         _histRender(_HG.histAll, _HG.histStart | 0, { noFinalize: _b });
         if (_b) phResume(true);
-        // 410：spin 恢复内聚于 _histRender 尾部（409），调用方散补退役
+        // spin 恢复由 _histRender 尾部负责，调用方不补
         try { _hgScrollBottom(true); } catch (_) {}
       }
-      // A组G1：RO_enter resetLocal 清掉的 dyn/todos/agents 重建（无增长
+      // RO_enter resetLocal 清掉的 dyn/todos/agents 重建（无增长
       // 分支不跑渲染循环=无人重建，侧栏/目录空）+agents restore
       try { _hgRplRebuild && _hgRplRebuild(); } catch (_) {}
       try { _hgLiveAgentsRestore(anchor); } catch (_) {}
       try { renderSideStatus(); } catch (_) {}
     });
-    // B组P1 历史注：openSSE 时代用 transcript 回带的真 seq 重开流；v4 起
     // 投影 store 接管恢复（snapshot 重建为权威形态，覆盖上方过渡渲染）
     { const _tgt = anchor || _HG.sid;
       if (_tgt) V4Main.switch(_tgt); }
   } else if (!force && _HG.sid) {
-    // 二轮 P1-1：force=关 tab 濒死路径不得重开投影流（shell 侧随关 V4Main.close）
+    // force=关 tab 濒死路径不得重开投影流（shell 侧随关 V4Main.close）
     V4Main.switch(_HG.sid);
   }
 }
@@ -294,8 +284,7 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// 全局暴露（20-main 入口传 deps 调用）
+// main 入口经 HgRO 调用
 const HgRO = { enter: RO_enter, exit: RO_exit };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { HgRO };

@@ -88,8 +88,4 @@ function jumpToBottom(portId) {
 // 连接管理
 // ============================================================
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { jumpToBottom, loadBuffer };

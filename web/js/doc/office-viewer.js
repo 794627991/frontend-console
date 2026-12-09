@@ -1,8 +1,7 @@
 // ============================================================
-// Office 文件查看器 Pro（a283）：PDF 极致性能 + 全文搜索 + 目录
+// Office 文件查看器 Pro：PDF 极致性能 + 全文搜索 + 目录
 // 100MB 芯片手册场景：流式加载（range 请求）+ 虚拟化页面渲染 +
 // 懒提取文本 + 渐进式搜索 + PDF 书签目录 + 页码导航 + 缩放
-// docx/xlsx 沿用 a280 引擎，pdf 全面重写
 // ============================================================
 import { ICO, ICO16 } from '../core/icons.js';
 import { connections, esc, showBanner, tabs, termArea } from '../core/util.js';
@@ -11,17 +10,15 @@ import { registerFileOpener } from '../core/file-open.js';
 import { _recentAdd } from '../term/sidebar.js';
 import { OfficeEngine } from './office-engine.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：不上 window，提升为模块顶层的 let（undefined 起步）
 let _dsApiReady;
 const _OFFICE_EXTS = {
   docx: 'word', doc: 'word',
   pdf: 'pdf',
   xlsx: 'excel', xls: 'excel', csv: 'excel',
   pptx: 'ppt', ppt: 'ppt',
-  // 2026-11-26（文档 6.1.1 / Step 1 的 1g）：图片也走文档预览。
-  // 目的不是「看图」（编辑器已有图片预览），而是**统一缩放/适应窗口/背景**，
-  // 并且为 Step 2 的「聊天流路径可点」提供一个统一的打开入口。
+  // 图片也走文档预览。目的不是「看图」（编辑器已有图片预览），而是
+  // **统一缩放/适应窗口/背景**，并给聊天流的「路径可点」提供统一的打开入口。
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image',
   webp: 'image', bmp: 'image', ico: 'image', svg: 'image',
 };
@@ -31,16 +28,15 @@ function _officeKindOf(path) {
   return m ? _OFFICE_EXTS[m[1]] : null;
 }
 
-// a290R：Luckysheet 方案撤回（AMD loader / 全局 $ 冲突连环坑）——内置自建编辑网格 + OnlyOffice 分层
-// 2026-11-27：自建网格也退役了（D02），vendor/luckysheet 整目录已删。别再加回来。
+// Luckysheet（AMD loader / 全局 $ 冲突连环坑）与自建编辑网格都已退役，
+// vendor/luckysheet 整目录已删——别再加回来。
 
 async function openOfficeFile(path) {
   const kind = _officeKindOf(path);
   if (!kind) return false;
   const name = path.split(/[\\/]/).pop();
-  // 2026-11-26（AC-1.8）：旧的 10MB 预检取消——新引擎是流式/按需挂载的，
-  // 大 docx/xlsx 能直接开。PDF 本来就不限；ppt 的 200MB 预检也一并去掉
-  //（不再走 COM 转 PDF，没有那个开销了）。
+  // 不设 10MB 级预检：引擎是流式/按需挂载的，大 docx/xlsx 能直接开。
+  // PDF 本来就不限；ppt 也没有预检（不走 COM 转 PDF，没那个开销）。
   // 保留一道兜底上限只是防把浏览器拖死：500MB 以上的文件提示改用资源管理器。
   if (kind !== 'pdf') {
     try {
@@ -74,24 +70,24 @@ async function openOfficeFile(path) {
 
   const conn = { portId, meta: { kind: 'office', label: name }, tab, wrap, officePath: path, officeKind: kind, dirty: false };
   connections[portId] = conn;
-  // a302：Office 文件也记入最近打开（用户实锤：word/excel/ppt 打开后最近列表
+  // Office 文件也记入最近打开（用户实锤：word/excel/ppt 打开后最近列表
   // 不显示——_recentAdd 只在编辑器/拖拽文本路径调用，office 分发早于它们）。
   // kind:'office' 交给 openRecentItem → openDroppedFile → 再回 openOfficeFile（闭环）
   _recentAdd({ type: 'file', key: 'file:' + path, label: name,
     data: { kind: 'office', name, path, extPath: path } });
 
   if (kind === 'pdf') {
-    // PDF Pro：专用 UI（工具栏+侧栏+虚拟化页面区）。A01：pdf 链保持现有库不动。
+    // PDF Pro：专用 UI（工具栏+侧栏+虚拟化页面区）。pdf 链保持现有库不动。
     _ovPdfBuildUI(wrap, conn, path, name);
     const dsBtn = wrap.querySelector('[data-ov-dsedit]');
     if (dsBtn) dsBtn.onclick = () => _ovOnlyOfficeEdit(conn);
   } else if (kind === 'ppt' || kind === 'excel') {
-    // 2026-11-26 用户令（D01/D02/D04）：
+    // 用户令：
     //  · ppt 不再走「本机 PowerPoint COM 转 PDF」——慢、没装 Office 就开不了、
     //    依赖会后台启动 PowerPoint。改用 @aiden0z/pptx-renderer 直接渲染。
-    //  · excel 不再走自研编辑网格（用户评价「效果极差」，D02 要求代码直接删）。
-    //    改用 @extend-ai/react-xlsx 的 wasm 引擎，**只读**（D01）。
-    // 两者都交给 office-engine.js；OnlyOffice 编辑按钮原样保留（D03）。
+    //  · excel 不再走自研编辑网格（用户评价「效果极差」）。
+    //    改用 @extend-ai/react-xlsx 的 wasm 引擎，**只读**。
+    // 两者都交给 office-engine.js；OnlyOffice 编辑按钮原样保留。
     wrap.innerHTML = `
       <div class="office-viewer ov-doc-engine">
         <div class="office-toolbar">
@@ -106,7 +102,7 @@ async function openOfficeFile(path) {
         </div>
       </div>`;
   } else if (kind === 'image') {
-    // 2026-11-26（Step 1 的 1g）：图片预览。只读、无 OnlyOffice 入口
+    // 图片预览。只读、无 OnlyOffice 入口
     //（图片没有「全功能编辑」这回事）。
     // 用 object-fit:contain 铺满可用区，背景用深色以便看清透明 PNG。
     wrap.innerHTML = `
@@ -124,7 +120,7 @@ async function openOfficeFile(path) {
         </div>
       </div>`;
   } else {
-    // docx：原有简单 UI（A01：docx 渲染链保持 docx-preview 不动）
+    // docx：简单 UI（docx 渲染链保持 docx-preview 不动）
     wrap.innerHTML = `
       <div class="office-viewer">
         <div class="office-toolbar">
@@ -146,12 +142,8 @@ async function openOfficeFile(path) {
   termArea.appendChild(wrap);
   switchTab(portId);
 
-  // a32x（用户实锤 pptx 打开 Uncaught TypeError: Cannot set properties of
-  // null）：ppt 与 pdf 同走 _ovPdfBuildUI（上面的 78 行分支已把 wrap.innerHTML
-  // 换成 PDF UI，DOM 里根本没有 [data-ov-body]）——此处只排了 'pdf'，ppt 仍
-  // 进简单 UI 分支，querySelector 拿到 null 后 body.innerHTML 必炸。
-  // 2026-11-26：ppt / excel 改走新引擎（见上面分支），DOM 里**有** [data-ov-body]，
-  // 但渲染函数不同，所以单独一条路径。
+  // ppt / excel 走引擎分支：DOM 里有 [data-ov-body]，但渲染走 office-engine，
+  // 与 pdf / docx 不同，所以单独一条路径。
   if (kind === 'ppt' || kind === 'excel') {
     setTimeout(async () => {
       const body = wrap.querySelector('[data-ov-body]');
@@ -230,8 +222,8 @@ async function openOfficeFile(path) {
   return true;
 }
 
-// 2026-11-26 用户令（D01/D02/D04）：pptx / xlsx 走 office-engine.js 的新引擎。
-// 只读（D01）；渲染实例挂到 conn 上，关标签时一并释放（AC-1.12 无残留监听）。
+// 用户令：pptx / xlsx 走 office-engine.js。
+// 只读；渲染实例挂到 conn 上，关标签时一并释放（无残留监听）。
 async function _ovRenderEngine(conn, kind, buf, body, info) {
   const eng = OfficeEngine;
   if (!eng) {
@@ -248,10 +240,10 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
     body.appendChild(host);
     const h = await eng.openDocument(host, kind, buf, { onDone: () => {} });
     if (!h) { body.innerHTML = '<div class="office-err">不支持的文档类型</div>'; return; }
-    // **等引擎期间标签可能已经关了**（2026-11-30 评审 P1-8）：xlsx 等控制器
+    // **等引擎期间标签可能已经关了**：xlsx 等控制器
     // 最长 8 秒，这段时间 `conn.officeHandle` 还没赋值，`_edCloseNow` 什么也没
-    // 可释放；如果照旧把 handle 挂上去，它就成了没人认领的孤儿——wasm 堆和
-    // worker 一直留着。判据是标签节点是否还挂在文档里（editor.js:1532 关闭时
+    // 可释放；照旧把 handle 挂上去，它就成了没人认领的孤儿——wasm 堆和
+    // worker 一直留着。判据是标签节点是否还挂在文档里（关闭时
     // `conn.tab.remove()`）。
     if (!conn || !conn.tab || !conn.tab.isConnected) {
       try { h.dispose(); } catch (_) {}
@@ -268,11 +260,11 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
       info._ovRestTxt = [extra.join(' · '), ms + 'ms'].filter(Boolean).join(' · ');
       info.textContent = info._ovRestTxt;
     }
-    // Ctrl+滚轮缩放（2026-11-26 用户令，见 _ovDocxBindZoom 注释）
+    // Ctrl+滚轮缩放（用户令，见 _ovDocxBindZoom 注释）
     _ovEngineBindZoom(body, kind, h);
-    // **pptx 的实时页码**（2026-11-27 用户令：「PPT 主界面也没有翻页显示（PDF 有，
-    // 显示也正常）」）。原来 info 里只印一次总页数，翻页时不变。改成跟着滚动
-    // 更新成「第 N 页 / 共 M 页」，与 PDF 工具条的页码同义。
+    // **pptx 的实时页码**（用户令「PPT 主界面也没有翻页显示（PDF 有，
+    // 显示也正常）」）：info 只印一次总页数的话翻页时不变，跟着滚动更新成
+    // 「第 N 页 / 共 M 页」，与 PDF 工具条的页码同义。
     _ovPptBindPage(body, h, info);
   } catch (e) {
     body.innerHTML = `<div class="office-err">渲染失败：${esc(String(e && e.message || e))}</div>`;
@@ -283,7 +275,7 @@ async function _ovRenderEngine(conn, kind, buf, body, info) {
 
 // pptx 主界面标签的实时页码。
 //
-// **滚动容器不是 body**（2026-11-27 用户实测：「第 1 页 / 共 23 页 永远在第一页」）。
+// **滚动容器不是 body**：
 // `.office-body` 是 `overflow: hidden`，`scrollHeight === clientHeight`，滚不了；
 // 真正滚动的是库插进来的宿主的父级 `.ov-engine-host`（实测 sh=16412 / ch=665）。
 // 所以这里往上/往下找**真正能滚的那个元素**，再挂 scroll 监听。
@@ -323,9 +315,9 @@ function _ovPptBindPage(body, h, info) {
       const d = Math.min(Math.abs(mid - r.top), Math.abs(mid - r.bottom));
       if (d < best) { best = d; cur = n; }
     }
-    // **页码只覆盖「页」这一段，别把 ms / 失败页数抹掉**（2026-11-30 评审 P3）：
-    // 渲染完时 info 里有「工作表：X · 失败 N 页 · 123ms」，原来这里整体
-    // `textContent =` 一覆盖，失败提示就没了。改成用 data 槽位分段写。
+    // **页码只覆盖「页」这一段，别把 ms / 失败页数抹掉**：
+    // 渲染完时 info 里有「工作表：X · 失败 N 页 · 123ms」，整体
+    // `textContent =` 一覆盖失败提示就没了，用 data 槽位分段写。
     if (cur) {
       info._ovPageTxt = '第 ' + cur + ' 页 / 共 ' + h.slideCount + ' 页';
       const rest = info._ovRestTxt || '';
@@ -361,7 +353,7 @@ function _ovPptBindPage(body, h, info) {
   setTimeout(upd, 2000);
 }
 
-// 引擎文档（pptx）的 Ctrl+滚轮缩放。**xlsx 不接**（2026-11-27 用户令：
+// 引擎文档（pptx）的 Ctrl+滚轮缩放。**xlsx 不接**（用户令
 // 「excel 的 ctrl+鼠标滚轮，导致直接显示异常 … excel 的 ctrl+鼠标滚轮去掉！」）。
 //   pptx -> viewer.setZoom(百分比)，外层已包 throttle
 // 走 OfficeEngine 返回的 handle，不直接碰库内部对象。
@@ -384,12 +376,10 @@ function _ovEngineBindZoom(body, kind, h) {
 }
 
 // ============================================================
-// Ctrl+滚轮缩放（2026-11-26 用户令）
+// Ctrl+滚轮缩放（用户令）
 //
 // 用户原话：「正常 word、pdf 等都应该有 ctrl+鼠标滚轮放大才对啊！我发现
 // 无论是主菜单还是 AI 打开文件 tab 显示也不生效，是不是没对接上？」
-// 确实没对接：此前主界面 docx 只有「大纲 / 全功能编辑」两个按钮，PDF 只有
-// 工具条上的 ＋－，没有任何滚轮处理。
 //
 // **不动应用界面缩放**：Chromium 的 ctrl+wheel 默认会缩放整个页面，那是
 // 全应用级的（Electron 里通常被禁掉，所以表现为「完全没反应」）。这里
@@ -422,7 +412,7 @@ function _ovDocxBindZoom(body, container, conn) {
 }
 
 
-// a290 全功能：OnlyOffice 真·全功能编辑（docx/xlsx/pptx Office 级保真编辑）。
+// OnlyOffice 真·全功能编辑（docx/xlsx/pptx Office 级保真编辑）。
 // 探测本机 Document Server：装了=完整编辑器；没装=安装指引（现有链不受影响）
 async function _ovOnlyOfficeEdit(conn) {
   const path = conn.officePath;
@@ -510,11 +500,11 @@ async function _ovPdfInit(conn, path, wrap) {
   const pagesEl = wrap.querySelector('[data-ov-pages]');
   const infoEl = wrap.querySelector('[data-ov-info]');
   try {
-    // a283R：先 fetch 整个文件到 ArrayBuffer 再传给 pdf.js（data 模式）——
+    // 先 fetch 整个文件到 ArrayBuffer 再传给 pdf.js（data 模式）——
     // url 模式下 page.render() 内部要按需拉字体/图片资源，在我们的 API
     // 端点上会挂起。data 模式全部数据已在内存，render 零网络依赖。
     // 大文件牺牲一些首屏时间换取渲染可靠性。
-    // a290：PPT 走 aspdf 转换链（conn._pdfSrc），普通 PDF 直读
+    // PPT 走 aspdf 转换链（conn._pdfSrc），普通 PDF 直读
     if (conn._pdfConvNote) infoEl.textContent = conn._pdfConvNote;
     const resp = await fetch(conn._pdfSrc || ('/api/office/read?path=' + encodeURIComponent(path)));
     if (!resp.ok) {
@@ -588,8 +578,8 @@ async function _ovPdfInit(conn, path, wrap) {
     _ovPdfRenderPage(conn, 1);
 
   } catch (e) {
-    // a32x（对抗审 P3）：失败时把工具栏那句「首次转换需启动 PowerPoint，
-    // 请稍候…」一并改掉，否则「转换中」与「加载失败」同时挂着自相矛盾
+    // 失败时把 info 里的「转换中」提示一并改掉，否则「转换中」与
+    // 「加载失败」同时挂着自相矛盾
     infoEl.textContent = '加载失败';
     pagesEl.innerHTML = `<div class="office-err">PDF 加载失败: ${esc(String(e).slice(0, 200))}</div>`;
   }
@@ -608,7 +598,7 @@ async function _ovPdfRenderPage(conn, pageNum) {
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
     canvas.style.maxWidth = '100%';
-    // a283R2：先挂 DOM 再 render——detached canvas 的 2D context 在
+    // 先挂 DOM 再 render——detached canvas 的 2D context 在
     // VMware 虚拟桌面上可能挂起（用户实锤 page.render 不返回）
     el.innerHTML = '';
     el.appendChild(canvas);
@@ -616,7 +606,7 @@ async function _ovPdfRenderPage(conn, pageNum) {
     label.className = 'ov-pdf-page-label';
     const ctx = canvas.getContext('2d');
     await page.render({ canvasContext: ctx, viewport }).promise;
-    // R6-3（实锤：缩放连按双 label）：await 期间 setZoom 可能已清 innerHTML
+    // await 期间 setZoom 可能已清 innerHTML
     // 重建并另启渲染——本任务 canvas 已 detached 即过期，跳过 label 追加
     if (!canvas.isConnected) return;
     label.textContent = pageNum + ' / ' + conn._pdfDoc.numPages;
@@ -674,7 +664,7 @@ function _ovPdfBindControls(conn, wrap) {
     });
     // 立即渲染当前页
     _ovPdfRenderPage(conn, conn._pdfCurrent);
-    // R5-3（实锤：缩放后相邻页永久占位）：IO 只在相交状态变化时回调——缩放
+    // IO 只在相交状态变化时回调——缩放
     // 前后都在视口±rootMargin 内的页永不重发。按 rect 主动渲染当前相交页
     const vr = pagesEl.getBoundingClientRect();
     const m = vr.height * 2;   // 与 IO rootMargin(200%) 对齐
@@ -686,7 +676,7 @@ function _ovPdfBindControls(conn, wrap) {
   };
   wrap.querySelector('[data-ov-zoomin]').onclick = () => setZoom(conn._pdfZoom + 0.25);
   wrap.querySelector('[data-ov-zoomout]').onclick = () => setZoom(conn._pdfZoom - 0.25);
-  // Ctrl+滚轮缩放（2026-11-26 用户令：「正常 word、pdf 等都应该有 ctrl+
+  // Ctrl+滚轮缩放（用户令「正常 word、pdf 等都应该有 ctrl+
   // 鼠标滚轮放大才对啊！我发现无论是主菜单还是 AI 打开文件 tab 显示也不生效」）。
   // passive:false 才能 preventDefault；不动应用界面缩放，只动文档。
   // 节流 80ms：setZoom 会清空渲染集合并重画，连续滚动不打节流会排队卡死。
@@ -700,9 +690,8 @@ function _ovPdfBindControls(conn, wrap) {
     setZoom(conn._pdfZoom + (e.deltaY < 0 ? 0.25 : -0.25));
   }, { passive: false });
 
-  // 目录（a461 修复：按钮与面板原本共用 data-ov-outline——querySelector 恒
-  // 命中按钮本身，点「☰」变成把按钮藏掉、面板从未打开（a283 起即坏）。
-  // 按钮改用与 docx 侧一致的 data-ov-outline-btn，面板按类名切换）
+  // 目录：按钮用 data-ov-outline-btn、面板按类名切换——两者不能共用同一个
+  // data-ov-outline（querySelector 会恒命中按钮本身，点「☰」变成把按钮藏掉）
   wrap.querySelector('[data-ov-outline-btn]').onclick = () => {
     const panel = wrap.querySelector('.ov-pdf-outline');
     panel.style.display = panel.style.display === 'none' ? '' : 'none';
@@ -790,8 +779,8 @@ function _ovPdfOutlineRender(conn, wrap, items, depth) {
           let dest = it.dest;
           if (typeof dest === 'string') dest = await conn._pdfDoc.getDestination(dest);
           if (Array.isArray(dest) && dest[0] != null) {
-            // a461：dest[0] 两种形态都接——引用对象（标准）走 getPageIndex，
-            // 直接给页码数字（部分生成器的写法）就地 +1。原先数字形态静默不跳
+            // dest[0] 两种形态都接——引用对象（标准）走 getPageIndex，
+            // 页码数字（部分生成器的写法）就地 +1
             let pg;
             if (typeof dest[0] === 'object') pg = await conn._pdfDoc.getPageIndex(dest[0]) + 1;
             else if (typeof dest[0] === 'number') pg = dest[0] + 1;
@@ -809,16 +798,16 @@ function _ovPdfOutlineRender(conn, wrap, items, depth) {
 }
 
 // ============================================================
-// docx / xlsx（a280 引擎，非 PDF 路径）
-// 2026-11-26（D01/D02/D04）：只剩 docx 还走这里。ppt / excel 已改走
-// office-engine.js 的新引擎（openOfficeFile 里单独分发，不进本函数）。
+// docx / xlsx（非 PDF 路径）
+// 只剩 docx 还走这里：ppt / excel 走 office-engine.js
+// （openOfficeFile 里单独分发，不进本函数）。
 // ============================================================
 async function _ovRenderSimple(kind, buf, body, wrap, conn) {
   if (kind === 'word') return _ovRenderDocx(buf, body, wrap, conn);
   body.innerHTML = '<div class="office-err">不支持的文件类型</div>';
 }
 
-// a449：blob URL 回收——useBase64URL:false 后 docx-preview 以
+// blob URL 回收——useBase64URL:false 后 docx-preview 以
 // URL.createObjectURL 挂图，不自动 revoke；tab 关闭与同 tab 重渲染前调用，
 // 否则反复开关大图文档会累积泄漏整批 blob
 function _ovRevokeBlobs(scope) {
@@ -830,9 +819,9 @@ function _ovRevokeBlobs(scope) {
 
 async function _ovRenderDocx(buf, body, wrap, conn) {
   if (typeof docx === 'undefined') { body.innerHTML = '<div class="office-err">docx-preview 库未加载</div>'; return; }
-  // a449：同一 tab 重渲染前回收上一轮 blob URL（docx-preview 不
-  // 自动 revoke，重开/重渲同文档会累积泄漏）；渲染期显示体量进度（原为空白，
-  // 用户无法区分「在跑」和「卡死」）
+  // 同一 tab 重渲染前回收上一轮 blob URL（docx-preview 不
+  // 自动 revoke，重开/重渲同文档会累积泄漏）；渲染期显示体量进度，
+  // 让用户区分「在跑」和「卡死」
   try { _ovRevokeBlobs(body); } catch (_) {}
   const _mb = buf && buf.byteLength ? buf.byteLength / 1048576 : 0;
   body.innerHTML = '<div class="docx-container"><div class="office-loading">'
@@ -840,9 +829,9 @@ async function _ovRenderDocx(buf, body, wrap, conn) {
   const container = body.firstChild;
   let _timeout = null;
   try {
-    // a449：超时 10s→60s。renderAsync 是异步的（内部 await Promise.allSettled
+    // renderAsync 是异步的（内部 await Promise.allSettled
     // 等全部图片），定时器可正常触发；3MB/52 图的大文档渲染远超 10s——
-    // 原超时会在渲染中途撕掉容器（注释曾误写「渲染是同步的」）
+    // 超时太短会在渲染中途撕掉容器
     _timeout = setTimeout(() => {
       if (container._rendering) {
         container._rendering = false;
@@ -852,7 +841,7 @@ async function _ovRenderDocx(buf, body, wrap, conn) {
     container._rendering = true;
     await docx.renderAsync(buf, container, null, {
       inWrapper: true, breakPages: true, renderHeaders: true, renderFooters: true,
-      // a449：关 base64 内联。52 图 2.91MB→base64 3.89MB（+33%）且解码是
+      // 关 base64 内联。52 图 2.91MB→base64 3.89MB（+33%）且解码是
       // 主线程同步计算；blob URL（createObjectURL）O(1) 挂载。代价是不自
       // 动回收——_ovRevokeBlobs 在渲染前与 tab 关闭两路回收
       useBase64URL: false, ignoreLastRenderedPageBreak: false,
@@ -860,15 +849,15 @@ async function _ovRenderDocx(buf, body, wrap, conn) {
     container._rendering = false;
     clearTimeout(_timeout);
     container.classList.add('docx-themed');
-    // a290 全功能：docx 目录索引侧栏——从文档结构提取标题（a704：
-    // styles.xml 的 outlineLvl → TOC 域 → 字号启发式，见 _ovDocxOutline）。
+    // docx 目录索引侧栏——从文档结构提取标题（styles.xml 的
+    // outlineLvl → TOC 域 → 字号启发式，见 _ovDocxOutline）。
     // 解析失败只是少一条大纲，不影响文档显示。
     try { await _ovDocxOutline(body, container, conn, buf); } catch (_) {}
-    // a449 复审：进度提示按「renderAsync 会替换容器内容」假设置入容器内，
-    // 但该假设未在真浏览器验证过——若库是追加式写入，提示会残留在文档
-    // 顶部。渲染完成后防御性摘除（替换式则此处无节点，空操作）
+    // 进度提示按「renderAsync 会替换容器内容」假设置入容器内，
+    // 若库是追加式写入，提示会残留在文档顶部。渲染完成后防御性摘除
+    // （替换式则此处无节点，空操作）
     container.querySelectorAll('.office-loading').forEach(n => n.remove());
-    // Ctrl+滚轮缩放（2026-11-26 用户令，见 _ovDocxBindZoom 注释）
+    // Ctrl+滚轮缩放（用户令，见 _ovDocxBindZoom 注释）
     try { _ovDocxBindZoom(body, container, conn); } catch (_) {}
   } catch (e) {
     container._rendering = false;
@@ -877,7 +866,7 @@ async function _ovRenderDocx(buf, body, wrap, conn) {
   }
 }
 
-// a311：字号启发式标题识别（文档无标准 Heading 样式时的兜底）。
+// 字号启发式标题识别（文档无标准 Heading 样式时的兜底）。
 // 算法：统计全部段落字号取中位数 → 比中位数大 ≥20% 且文字 ≤60 字的段落视为
 // 标题候选；层级 = 按候选字号降序分档（最大档 lv1、次档 lv2、其余 lv3）。
 // 返回带 dataset.ovHlvl 的 p 列表（_ovDocxOutline 的 lv 提取优先读它）
@@ -913,7 +902,7 @@ function _ovDocxHeadsBySize(container) {
   return cands;
 }
 
-// a704：从 docx 的 styles.xml 提取「样式 → 大纲级别」映射。
+// 从 docx 的 styles.xml 提取「样式 → 大纲级别」映射。
 // 这是标题结构**唯一权威**的来源——Word 导航窗格（视图→导航窗格）的判定就
 // 是 <w:outlineLvl>（0 起，9 = 正文级别），与字号大小、与样式是否叫 Heading
 // 都无关。实测三份文档说明单靠 DOM 特征全部漏判：
@@ -947,7 +936,7 @@ async function _ovDocxStyleLevels(buf) {
   } catch (_) { return null; }   // 解不开就走后面的兜底，不影响文档显示
 }
 
-// a704 用户实锤（D:\doc\ECC错误处理与UBI数据完整性保障机制分析验证.docx
+// 用户实锤（ECC错误处理与UBI数据完整性保障机制分析验证.docx
 // 无大纲）：这份文档标题用 Word 自定义样式（渲染成 docx_1/2/3 数字类，没有
 // docx_heading*），且字号与正文同为 13px —— 字号启发式（_ovDocxHeadsBySize）
 // 在「标题与正文同字号、只靠样式区分」的文档上天然无解。但它的 Word 目录
@@ -986,7 +975,7 @@ function _ovDocxHeadsByToc(container) {
   }));
 }
 
-// a704：按 styles.xml 的 outlineLvl 建大纲。docx-preview 把 styleId 拼成
+// 按 styles.xml 的 outlineLvl 建大纲。docx-preview 把 styleId 拼成
 // 类名 docx_<styleId>，所以 styleId=2 → 段落类 docx_2。用类名**精确**匹配
 // （className.split(/\s+/)），不能 contains——docx_1 会命中 docx_11/21/31
 // （ECC 文档里那正是 TOC 条目，会把打印出来的目录页也收进大纲）。
@@ -1010,10 +999,9 @@ function _ovDocxHeadsByStyle(container, levels) {
 }
 
 async function _ovDocxOutline(body, container, conn, buf) {
-  // a311（用户实锤"大纲没了"）：Y 盘 H11 文档标题用的是自定义样式（渲染出
-  // docx_743 数字类）→ 栏消失。此后曾误以为 docx-preview 会把 Word 标题渲染成
-  // <p class="docx_heading1..6">——**那是错的**，这个库从不生成 heading 类名，
-  // 只输出 docx_<styleId>（见 _ovDocxStyleLevels 注释）。a704 按权威顺序重排：
+  // 标题识别按权威顺序。**docx-preview 从不生成 heading 类名**，只输出
+  // docx_<styleId>——按 docx_heading1..6 找标题必落空（见 _ovDocxStyleLevels
+  // 注释）：
   //   1) styles.xml 的 <w:outlineLvl>  → Word 导航窗格用的就是它，唯一权威
   //   2) Word 目录域（TOC）             → Word 生成目录时的快照，能跳转
   //   3) 字号启发式                     → 纯猜，标题与正文同字号时必失效
@@ -1039,7 +1027,7 @@ async function _ovDocxOutline(body, container, conn, buf) {
   const scroller = body;   // office-body 是滚动容器
   const bar = document.createElement('div');
   bar.className = 'ov-docx-outline';
-  // a300：目录栏 fixed 视口级（不随文档滚走）——top 精确对齐 body 的视口顶
+  // 目录栏 fixed 视口级（不随文档滚走）——top 精确对齐 body 的视口顶
   const place = () => {
     const br2 = body.getBoundingClientRect();
     bar.style.top = Math.max(0, Math.round(br2.top)) + 'px';
@@ -1047,14 +1035,14 @@ async function _ovDocxOutline(body, container, conn, buf) {
   };
   place();
   bar.style.bottom = '0';
-  // a309R2 M4（审查实锤：侧栏拖宽后大纲栏漂移 237px 压侧栏）——ResizeObserver
+  // 侧栏拖宽后大纲栏会漂移压到侧栏——ResizeObserver
   // 盯 body 布局变化重定位；挂 conn 供关 tab 时 disconnect
   try {
     const ro = new ResizeObserver(place);
     ro.observe(body);
     conn._outlineRO = ro;
   } catch (_) {}
-  // a302R：目录栏改 MD 大纲同款——完全隐藏/显示（用户令："我要全隐藏，
+  // 目录栏与 MD 大纲同款——完全隐藏/显示（用户令"我要全隐藏，
   // 类似 md 预览大纲那种效果，新增一个按钮的事情"）。工具栏「☰ 大纲」钮切换，
   // 隐藏后文档占满全宽（margin-left 归零，非 44px 窄条）
   bar.innerHTML = '<div class="ov-docx-outline-title">目录</div>';
@@ -1078,11 +1066,11 @@ async function _ovDocxOutline(body, container, conn, buf) {
   });
   body.appendChild(bar);
   // 滚动高亮当前节（rAF 合并，同全站滚动优化惯例）
-  // a704：改用视口坐标判定。原来读 h.offsetTop —— docx-preview 的
-  // offsetParent 是各个 <section class="docx">，每页重新计数（实测同一文档
-  // 里后一个标题的 offsetTop 比前一个还小），而 scroller.scrollTop 是整篇
-  // 文档的累计滚动量，两者不同坐标系 → 高亮永远错位（点 3.1.1 会高亮到
-  // 第 8 章）。getBoundingClientRect 与 offsetParent 无关，一并对齐。
+  // 判定用视口坐标：docx-preview 的 offsetParent 是各个 <section class="docx">，
+  // offsetTop 每页重新计数（实测同一文档里后一个标题的 offsetTop 比前一个还
+  // 小），而 scroller.scrollTop 是整篇文档的累计滚动量——两套坐标系混用高亮
+  // 永远错位（点 3.1.1 会高亮到第 8 章）。getBoundingClientRect 与 offsetParent
+  // 无关，一并对齐。
   let raf = 0;
   const onScroll = () => {
     if (raf) return;
@@ -1099,31 +1087,19 @@ async function _ovDocxOutline(body, container, conn, buf) {
   // 关 tab 时监听随 conn 清理（office-viewer 关闭钩子若无须手动——scroller 是 body 随 wrap 移除，监听自动失效）
 }
 
-// 2026-11-26 用户令（D02）：xlsx 自研可编辑网格整段删除（用户评价「效果极差」）。
-// 换代：pptx / xlsx 一律走 office-engine.js 的只读渲染引擎（D01）；
-// 唯一的编辑途径是 OnlyOffice（D03 要求其接口原样保留，见 _ovOnlyOfficeEdit）。
-// 2026-11-27：随之停用的后端端点 `/api/office/write` 也已删除（a704 评审 P2）。
+// 用户令：xlsx 自研可编辑网格已删（用户评价「效果极差」）。
+// pptx / xlsx 一律走 office-engine.js 的只读渲染引擎；
+// 唯一的编辑途径是 OnlyOffice（其接口原样保留，见 _ovOnlyOfficeEdit）。
 
-// 模块化一期（js-modularization 分支）：转 ES module——裸顶层声明转为模块
-// 作用域，当时把跨文件消费名补挂 window（全盘模块化阶段 3 已撤销：改为 ES module
-// 导出；消费者均 typeof 守卫运行时；openOfficeFile
-// 的既有挂载 :133 不变）。
-// 全盘模块化阶段 3（M3）：_officeKindOf / _ovRevokeBlobs 不再对外——前者由
-// 下面的文件打开器登记承接，后者改经 tab 注册表的关闭通知（见文件末尾）
+// 在文件分发注册表（core/file-open.js）登记「Office
+// 文件归我开」。match 是同步判定（按扩展名），
+// run 返回 Promise（真值 / 假值），调用方据此决定跳转是否记历史
 // （打开器的方法叫 run 不叫 open：漏挂守卫按行匹配裸调用，ai-browser.js
 //   有个同名顶层函数 open，会误判成跨文件引用）
-
-// 全盘模块化阶段 3（M3）：在文件分发注册表（core/file-open.js）登记「Office
-// 文件归我开」。原来是 editor.js 的 openFileSmart 里直接调本文件的
-// _officeKindOf 判定、再调 openOfficeFile 打开——编辑器因此依赖文档域，
-// 而侧栏 / 导航又都经 openFileSmart 回到编辑器。match 是同步判定（按扩展名），
-// run 返回 Promise（真值 / 假值），调用方据此决定跳转是否记历史
 registerFileOpener({ match: _officeKindOf, run: openOfficeFile });
 
-// 全盘模块化阶段 3（M3）：tab 移除前回收 docx 的 blob URL（a449：图片挂 blob
-// 引用，不随 DOM 移除自动释放）。原来是 editor.js 的 _edCloseNow 里对所有类型
-// 的 tab 直接调本文件的 _ovRevokeBlobs；改为在 tab 注册表登记关闭通知
+// tab 移除前回收 docx 的 blob URL（图片挂 blob
+// 引用，不随 DOM 移除自动释放）
 addTabDisposed((conn) => { try { _ovRevokeBlobs(conn.wrap); } catch(e){} });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { openOfficeFile };

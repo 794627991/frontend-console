@@ -44,9 +44,11 @@ console.log(JSON.stringify(out));
 _CLEANUP_JS = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const a0 = src.indexOf('// a122（用户实锤「子代理明明结束了');
-const a1 = src.indexOf('_HG.agents = agents;', a0);
-if (a0 < 0 || a1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
+// 起点只认代码：清理逻辑是一个 IIFE，锚在它自己的首个声明上（别拿注释定位）
+const b = src.indexOf('const bestBy = {};');
+const a0 = src.lastIndexOf('(function () {', b);
+const a1 = src.indexOf('_HG.agents = agents;', b);
+if (b < 0 || a0 < 0 || a1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
 const block = src.slice(a0, a1);
 const cases = JSON.parse(process.argv[2]);
 const out = {};

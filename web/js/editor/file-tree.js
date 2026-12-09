@@ -72,20 +72,18 @@ const _TV = {
   cache: new Map(),     // path -> {entries, truncated} | {err}
   rows: [],             // 扁平行 [{t, path, name, dir, depth, open, n, msg}]
   idx: new Map(),       // path -> 行号（对焦 O(1)）
-  idxLower: new Map(),  // a382R：path.toLowerCase() -> 真实 path（大小写兜底 O(1)）
+  idxLower: new Map(),  // path.toLowerCase() -> 真实 path（大小写兜底 O(1)）
   seq: new Map(),       // path -> fetch 序号（防乱序，v2 的 children 级同款）
   active: '',           // 当前选中文件行（虚拟化后 class 态必须进数据）
   rendered: [-1, -1],
-  decos: new Map(),    // a209批1：path -> {open, dirty}（编辑器联动装饰，paint 前现算）
-  focus: '',           // a209批4 预留：键盘导航焦点行
-  wMax: 0,             // 全树最宽行估算（rebuild 算一次；对抗审 a205R：原在
-                       // paint 每帧全扫 rows，6301 行树滚动即每帧 O(n) 白耗）
+  decos: new Map(),    // path -> {open, dirty}（编辑器联动装饰，paint 前现算）
+  focus: '',           // 预留：键盘导航焦点行
+  wMax: 0,             // 全树最宽行估算（rebuild 算一次；别改回 paint 每帧
+                       // 全扫 rows：6301 行树滚动即每帧 O(n) 白耗）
   crumbsKey: '',       // 面包屑当前渲染的祖先链签名（变化才碰 DOM）
   ROW_H: 22, BUF: 12,
   raf: 0,
 };
-                    // tree-search 读 window._TV 全 undefined（键盘/相对路径/
-                    // 全根搜索三链死读的根因，三审计交叉实锤）
 
 function _tvPad(depth) { return 6 + depth * 14; }
 
@@ -99,9 +97,8 @@ function _tvRebuild() {
   }
   _TV.rows = rows;
   _TV.idx = new Map(rows.map((r, i) => [r.path, i]));
-  // a382R（第3轮审计 P3-2）：大小写不敏感索引。treeReveal 的兜底查找原先
-  // 每次全表遍历 + 逐键 toLowerCase（万级行 × 每次切编辑器 tab 都触发），
-  // 建表后是 O(1)。
+  // 大小写不敏感索引。treeReveal 的兜底查找别每次全表遍历 + 逐键
+  // toLowerCase（万级行 × 每次切编辑器 tab 都触发），建表后 O(1)。
   _TV.idxLower = new Map();
   for (const r of rows) {
     const _l = String(r.path).toLowerCase();
@@ -110,7 +107,7 @@ function _tvRebuild() {
   _TV.wMax = 0;
   for (const r of rows) {
     if (!r.name) continue;
-    const w = _tvPad(r.depth) + Math.min(r.name.length, 4096) * 7.2 + 60;   // a235: 敌意超长名封顶（5MB 名曾致 907ms 布局逼近红线）
+    const w = _tvPad(r.depth) + Math.min(r.name.length, 4096) * 7.2 + 60;   // 敌意超长名封顶（5MB 名一次布局 907ms，逼近红线）
     if (w > _TV.wMax) _TV.wMax = w;
   }
   _tvTops();
@@ -118,13 +115,12 @@ function _tvRebuild() {
   _tvPaint();
 }
 
-// ---- 重建后钩子 + 对外的重建入口（全盘模块化阶段 3，M3）----
+// ---- 重建后钩子 + 对外的重建入口 ----
 // 所有结构变更必经 _tvRebuild；tree-fileops.js 要在每次重建后同步「展开 /
-// 收起」按钮的图标与提示态——原来是它在自己求值时用 window._tvRebuild 包
-// 一层（猴补），本文件内部也因此全都经由全局名去调它、好走到包装版。
-// 真 ES module 的导出绑定只读，覆盖不成立；改为登记回调：对外的重建入口
+// 收起」按钮的图标与提示态。别包装覆盖 _tvRebuild：真 ES module 的导出绑定
+// 只读，覆盖不成立；联动走登记回调（onTreeRebuilt），对外的重建入口
 // = 内核 + 重建后钩子，本文件内部与外部调用方拿到的恒为这一个。钩子异常
-// 不吞（与原包装体同语义）
+// 不吞
 const _treeRebuiltHooks = [];
 function onTreeRebuilt(fn) { _treeRebuiltHooks.push(fn); }
 function _tvRebuildAll() {
@@ -133,7 +129,7 @@ function _tvRebuildAll() {
   return r;
 }
 
-// a225：累计高度数组（根行=36px 含路径子行，其余 22px）。top(i)=tops[i]，
+// 累计高度数组（根行=36px 含路径子行，其余 22px）。top(i)=tops[i]，
 // 总高=末项+末行高；scrollTop→行号用二分（_tvPaint）
 function _tvTops() {
   const n = _TV.rows.length;
@@ -153,15 +149,15 @@ function _tvPush(rows, path, depth) {
   if (!c) { rows.push({ t: 'loading', path, depth }); return; }
   if (c.err) { rows.push({ t: 'err', depth, msg: c.err }); return; }
   if (!c.entries.length) { rows.push({ t: 'empty', depth }); return; }
-  // a236 fuzz P2: 后端重复 path（嵌套根天然产生）曾致 48 行同 active+跳转
+  // 后端重复 path（嵌套根天然产生）会让同一路径出现多行、active/跳转
   // /操作目标分裂——入缓存前按 path 去重（保持后写胜并入语义）；
-  // P1 纵深：name 强转 String（非字符串曾致 fileIconHtml TypeError）
+  // name 强转 String（非字符串会让 fileIconHtml 抛 TypeError）
   const seen = new Set();
   const entries = [];
   for (const raw of c.entries) {
     if (!raw || raw.path === undefined || seen.has(raw.path)) continue;
     seen.add(raw.path);
-    let _nm = raw.name;   // a239 B4-P3: 敌意 toString() 副作用防护（String(raw.name) 可被劫持抛出穿透 rebuild）
+    let _nm = raw.name;   // 敌意 toString() 副作用防护（String(raw.name) 可被劫持抛出穿透 rebuild）
     if (typeof _nm !== 'string') { try { _nm = String(_nm == null ? '' : _nm); } catch (_) { _nm = ''; } }
     entries.push({ dir: !!raw.dir, name: _nm,
                    path: String(raw.path) });
@@ -175,7 +171,7 @@ function _tvPush(rows, path, depth) {
 }
 
 // ---- 窗口渲染（hex-diff 同款窗口模式：innerHTML 重建，行数 ~50 成本可忽略）----
-// a225：行高不恒定（根行=名字行+路径小字行共 36px）——top 取累计高度数组
+// 行高不恒定（根行=名字行+路径小字行共 36px）——top 取累计高度数组
 // _TV.tops（rebuild 时 O(n) 算一次）；scrollTop→行号换算在 _tvPaint 二分
 function _tvRowHtml(r, i) {
   const top = _TV.tops ? _TV.tops[i] : i * _TV.ROW_H;
@@ -199,9 +195,9 @@ function _tvRowHtml(r, i) {
   const dot = deco.dirty ? '<span class="tree-dot-dirty" title="未保存修改">●</span>' : '';
   const rootX = r.t === 'root'
     ? `<span class="root-x" title="从文件树移除该文件夹（不删除磁盘文件）">✕</span>` : '';
-  // a225：根行=双行容器（名字行 + 路径小字行）——多根同名场景（两个 trunk
+  // 根行=双行容器（名字行 + 路径小字行）——多根同名场景（两个 trunk
   // 都叫 src 但实际路径不同）一眼可辨；路径灰显不抢焦点，hover 全路径
-  // a253（用户定调）：✕ 挪到 wrap 层、跨两行整体垂直居中——名字+路径是
+  // （用户定调）✕ 在 wrap 层、跨两行整体垂直居中——名字+路径是
   // 一个整体，✕ 只跟名字行居中时视觉上"跑到了上面"
   if (r.t === 'root') {
     return `<div class="tree-root-wrap tree-root-head" data-path="${esc(r.path)}" data-dir="1" style="top:${top}px;left:0;width:max-content;min-width:100%">` +
@@ -214,7 +210,7 @@ function _tvRowHtml(r, i) {
     ` style="${st}">${arrow}${icon}<span class="t-name" title="${esc(r.path)}">${esc(r.name)}</span>${dot}${rootX}</div>`;
 }
 
-// a209批1：编辑器联动装饰现算（editor conn 的 extPath/dirty）。dirty/保存变化
+// 编辑器联动装饰现算（editor conn 的 extPath/dirty）。dirty/保存变化
 // 走 treeDecoRefresh 轻刷新（只重算 decos + 失效窗口重渲，不动 rows/idx）
 function _tvDecosCalc() {
   const m = new Map();
@@ -236,7 +232,7 @@ function treeDecoRefresh() {
   _tvPaint();
 }
 
-// a209批2 预留：局部失效（文件操作后只重拉受影响目录，保留其余展开态）
+// 局部失效（文件操作后只重拉受影响目录，保留其余展开态）
 function treeInvalidate(dirPath) {
   const p = String(dirPath || '');
   if (!p) return;
@@ -247,7 +243,7 @@ function treeInvalidate(dirPath) {
     const i = Math.max(p.lastIndexOf('/'), p.lastIndexOf(String.fromCharCode(92)));
     const parent = i > 0 ? p.slice(0, i) : '';
     if (parent && _TV.cache.has(parent)) _TV.cache.delete(parent);
-    // a213 审计 P1：原 else 只清缓存不重拉——父目录展开态下 rebuild 后子层
+    // 别只清缓存不重拉：父目录展开态下 rebuild 后子层
     // 恒 loading 行无人 fetch，树卡「加载中」（未展开目录上新建即触发）。
     // 父展开则重拉；收起态清缓存即可（下次展开自然拉新）
     if (parent && _TV.open.has(parent)) _tvExpand(parent);
@@ -255,30 +251,30 @@ function treeInvalidate(dirPath) {
   }
 }
 
-// a209批3：reveal 到树（搜索结果点击文件头定位）——逐父段展开到目标，
+// reveal 到树（搜索结果点击文件头定位）——逐父段展开到目标，
 // 期间显示 loading（复用展开态）；目标不可达（截断/权限）时提示
 async function _treeRevealRaw(path, opts) {
-  // a336（用户需求1）：编辑器打开文件时同步定位到文件树。
+  // （用户需求）编辑器打开文件时同步定位到文件树。
   // 前提：该文件在已打开的根目录之下（else 直接返回，不打扰用户）。
-  // 调用方传 {scroll:true} 时才滚动到可见——搜索结果点击（旧调用方）
-  // 本来就靠这个定位，一并受益；不传时保持原行为（仅高亮）。
+  // 调用方传 {scroll:true} 时才滚动到可见（搜索结果点击也靠这个定位）；
+  // 不传时仅高亮。
   const o = opts || {};
   if (!path) return false;
-  // a375R（第1轮审计 P1-2/P2-1）：路径形态必须**先归一成树键形态**再判。
+  // 路径形态必须**先归一成树键形态**再判。
   // 树键来自 os.scandir 的 e.path，恒为「反斜杠 + 无尾分隔符」；而真实入口
   // 会给正斜杠（tree-fileops 的 joinPath）或混合形态（rg 输出的
-  // `D:/AI/proj/src\file.py`）。此前 inRoot 归一了、下游 chain/idx/active
-  // 没有 → 门开了但定位全失效，表现为「有时灵有时不灵」。
+  // `D:/AI/proj/src\file.py`）。只归一 inRoot 不归一下游 chain/idx/active
+  // → 门开了但定位全失效，表现为「有时灵有时不灵」。
   const _np = _tvNormPath(path);
   // 盘根 / UNC 根必须有尾分隔符才能拼接比较：后端 abspath('D:\\') 保留尾
-  // 分隔符，`rp + '\\'` 会变成 'D:\\\\'，任何子文件都不匹配（P1-2 实锤）。
+  // 分隔符，`rp + '\\'` 会变成 'D:\\\\'，任何子文件都不匹配。
   const inRoot = (_TV.roots || []).some(function (r) {
     const rp = _tvNormPath(r.path).replace(/\\+$/, '');
     return _np.toLowerCase() === rp.toLowerCase() ||
            _np.toLowerCase().startsWith(rp.toLowerCase() + '\\');
   });
   if (!inRoot) return false;
-  // a382R（第3轮审计 P2-3）/ a384R（第4轮审计 P2 实锤）：父目录逐级展开必须
+  // 父目录逐级展开必须
   // 用**磁盘真实大小写**，否则后端 _under_roots 的大小写敏感前缀比较会 400。
   // 但起点不能取 chain[0]——那是盘符层 `d:` 或 UNC 前缀 `\\`，`_tvExpand('d:')`
   // 在后端经 abspath 会落到**当前进程 cwd**，拿到完全无关的目录列表。
@@ -292,11 +288,11 @@ async function _treeRevealRaw(path, opts) {
     // 嵌套根时取更深的那个（长匹配优先）
     return _tvNormPath(b.path).length - _tvNormPath(a.path).length;
   })[0];
-  // a385R（第5轮审计 P1 实锤）：这里**不能**去掉尾分隔符。盘根注册为
+  // 这里**不能**去掉尾分隔符。盘根注册为
   // `D:\` 时，`_tvNormPath` 特意保留尾分隔符（否则 'D:\' 与 'D:' 同形），
   // 而下面无条件 `.replace(/\\+$/,'')` 又把它剥成 `D:` —— 后端
   // `os.path.abspath('D:')` 会解析成**当前进程 cwd**，第一轮就展开完全
-  // 无关的目录列表，本轮要修的小写定位在盘根场景 100% 复现。
+  // 无关的目录列表。
   // 保留原样后 `segs = _np.slice(rootReal.length)` 对 `D:\AI\x.py` 得
   // `AI\x.py`，切分正确；普通根本就无尾分隔符，不受影响。
   const rootReal = _tvNormPath(_root.path);
@@ -311,15 +307,15 @@ async function _treeRevealRaw(path, opts) {
       const t0 = Date.now();
       while (!_TV.cache.has(parent) && Date.now() - t0 < 2000) {
         await new Promise(r => setTimeout(r, 80));
-        // a375R（审计 P2-2）：并发 reveal 时后发先至——被更新的请求取代就
+        // 并发 reveal 时后发先至——被更新的请求取代就
         // 丢弃本次（否则先发慢完成的会把高亮/滚动覆盖回旧的）
         if (o._seq !== undefined && o._seq !== _tvRevealSeq) return false;
       }
     }
     const seg = segs[si];
     const c = _TV.cache.get(parent);
-    // a384R：按大小写不敏感找真实名；**找不到就不改**（不能用猜测的段名
-    // 拼出无关路径去展开——第4轮审计 P3 提到 cwd 同名目录会被误匹配）
+    // 按大小写不敏感找真实名；**找不到就不改**（不能用猜测的段名
+    // 拼出无关路径去展开——cwd 同名目录会被误匹配）
     const ent = (c && c.entries && !c.err) ? c.entries.filter(function (e) {
       return e && String(e.name).toLowerCase() === seg.toLowerCase();
     })[0] : null;
@@ -332,9 +328,9 @@ async function _treeRevealRaw(path, opts) {
     parent = ent.path;                 // 真实大小写
   }
   const _npReal = parent || _np;
-  // a375R（审计 P2-2）：落笔前再比一次序号
+  // 落笔前再比一次序号
   if (o._seq !== undefined && o._seq !== _tvRevealSeq) return false;
-  // a380R（第2轮审计 P3-3）：_TV.idx 的键来自 os.scandir（磁盘真实大小写），
+  // _TV.idx 的键来自 os.scandir（磁盘真实大小写），
   // 而归一路径的盘符/目录大小写可能与之不同（Monaco 的 modelFilePath 给的是
   // 小写盘符）。直接 get 会扑空 → 高亮画不出来还弹「不在树中」的误报。
   // 先精确命中（用逐层纠正后的真实大小写），再退回大小写不敏感索引。
@@ -346,7 +342,7 @@ async function _treeRevealRaw(path, opts) {
   _TV.rendered = [-1, -1];
   _tvPaint();
   if (o.scroll) _tvScrollToPath(_key);
-  // a375R（审计 P2-8）：目标行不在当前树视图（父目录被截断/文件被隐藏/
+  // 目标行不在当前树视图（父目录被截断/文件被隐藏/
   // 形态不匹配）时，连高亮都画不出来——用户会觉得「点了没反应」。明说。
   if (!_TV.idx.has(_key)) {
     showBanner('该文件不在当前文件树视图中（可能被截断、隐藏或未在已打开的根下）', 3200);
@@ -358,7 +354,7 @@ async function _treeRevealRaw(path, opts) {
 // 只做形态归一，不动盘符大小写（比较处单独 toLowerCase）。
 function _tvNormPath(p) {
   let s = String(p || '').replace(/\//g, '\\');
-  // a377R（第2轮审计实锤）：UNC 前缀 `\\server\share` 的开头两个反斜杠是
+  // UNC 前缀 `\\server\share` 的开头两个反斜杠是
   // 语义，不是重复分隔符——无脑 `\\{2,}` → `\` 会把 UNC 压成根相对路径，
   // UNC 项目下文件树定位整个失效。先摘出前缀，折叠完再拼回。
   const unc = /^\\\\/.test(s);
@@ -367,17 +363,15 @@ function _tvNormPath(p) {
   if (s.length > 1 && !/^[A-Za-z]:\\$/.test(s)) s = s.replace(/\\+$/, '');
   return unc ? '\\\\' + s : s;
 }
-// a375R：并发 reveal 序号（见 _treeRevealRaw 内的比对）。
-// 全盘模块化阶段 3（M3）：原来是「先声明 treeReveal，再把 window.treeReveal
-// 覆盖成包装版」的同文件自包装——真 ES module 的导出绑定只读、也没有 window
-// 可覆盖。改成两段式：原始实现 _treeRevealRaw + 对外的 treeReveal（序号 +
-// 统一吞 rejection），调用方拿到的恒为后者
+// 并发 reveal 序号（见 _treeRevealRaw 内的比对）。两段式：原始实现
+// _treeRevealRaw + 对外的 treeReveal（序号 + 统一吞 rejection），调用方
+// 拿到的恒为后者
 let _tvRevealSeq = 0;
 function treeReveal(path, opts) {
   _tvRevealSeq++;
   const _o = Object.assign({}, opts || {});
   _o._seq = _tvRevealSeq;
-  // a375R（审计 P2-2）：返回值是 Promise，调用方（_edOnSwitchEditor）不 await
+  // 返回值是 Promise，调用方（_edOnSwitchEditor）不 await
   // ——内部 rejection 会变成 unhandled rejection。这里统一吞掉并留日志。
   try {
     const r = _treeRevealRaw(path, _o);
@@ -391,14 +385,14 @@ function treeReveal(path, opts) {
   }
 }
 
-// a336：把目标行滚到可视区中部（VSCode 资源管理器 reveal 同款观感）。
+// 把目标行滚到可视区中部（VSCode 资源管理器 reveal 同款观感）。
 // 虚拟列表自行管理 scrollTop，这里直接写滚动位置并让 _tvPaint 重绘窗口。
 function _tvScrollToPath(path) {
   const host = $('treeRoots');
   if (!host) return;
   const i = _TV.idx.get(path);
   if (i === undefined || !_TV.tops) return;
-  // a336：侧栏 sheet 可能没切到「文件树」（pane display:none → clientHeight=0）。
+  // 侧栏 sheet 可能没切到「文件树」（pane display:none → clientHeight=0）。
   // 此时先算出 desirable scrollTop，等可见时再补一次——否则这次定位的滚动
   // 白丢，用户切过去只能看到高亮在视口外。
   const apply = function () {
@@ -423,7 +417,7 @@ function _tvScrollToPath(path) {
 function _tvPaint() {
   const host = $('treeRoots');
   if (!host) return;
-  if (host.dataset.editing) return;   // a231: 内联编辑中不冲掉 input（否则 editing 锁死）
+  if (host.dataset.editing) return;   // 内联编辑中不冲掉 input（否则 editing 锁死）
   const total = _TV.rows.length;
   let sizer = host.querySelector('.tree-sizer');
   if (!sizer) {
@@ -431,7 +425,7 @@ function _tvPaint() {
     sizer.className = 'tree-sizer';
     host.appendChild(sizer);
   }
-  // a244（用户实锤截图）：空态提示是 refreshTree 用 innerHTML 塞进 host 的
+  // （用户实锤截图）空态提示是 refreshTree 用 innerHTML 塞进 host 的
   // 兄弟节点，添加首个根后 sizer 重建渲染，但残留的 .tree-empty 无人清
   // ——树与"点击上方打开文件夹"共存。所有渲染路径必经此处，统一拔除。
   if (total) { const e = host.querySelector('.tree-empty'); if (e) e.remove(); }
@@ -440,7 +434,7 @@ function _tvPaint() {
   // 语义：不许省略号裁名）
   sizer.style.height = (_TV.totalH || total * _TV.ROW_H) + 'px';
   sizer.style.minWidth = Math.max(100, Math.round(_TV.wMax)) + 'px';
-  // a225：scrollTop→行号二分 tops（行高不恒定）
+  // scrollTop→行号二分 tops（行高不恒定）
   const tops = _TV.tops || [];
   let lo = 0, hi = total - 1, from = 0;
   while (lo <= hi) {
@@ -479,7 +473,7 @@ function _tvCrumbsPaint() {
   const wrap = el.closest('.tree-scroll-wrap');
   const show = () => {
     const wasHidden = el.hidden || !wrap || !wrap.classList.contains('has-crumbs');
-    // a438（审计 P2）：让位式会让视口矮 22px、maxScroll 涨 22px。浏览器不会
+    // 让位式会让视口矮 22px、maxScroll 涨 22px。浏览器不会
     // 自动补这段差值——「End 键 / 拖滚动条到底」这类一次性跳到底的路径会
     // 停在旧 max 上，末行下沿被裁 10px，要再滚一次才真到底。
     // 只在「切换前就已贴底」时补，其它位置一律不动用户视野（短树里刚滚
@@ -550,13 +544,11 @@ async function _tvExpand(path) {
 }
 
 function _tvCollapse(path) {
-  // a208 实锤修复（用户报「展开后点不回去」）：原 a206C 版两个坑——
-  // ①[..._TV.cache] 把 Map 展开成 [key, value] 二元组数组（Set 展开才是
-  // 元素），k.startsWith 直接 TypeError 中断收起整链；②尾部斜杠正则在
-  // 转义损耗下只匹配 / 不匹配 \（Windows 尾分隔符不吃）。改为
-  // .keys() 迭代 + 零正则循环去尾
-  // a213 审计 P3（a208 遗留）：pre 拼的是 '/' 而树键反斜杠——后代清理在
-  // Windows 恒空转（只删本级）。归一化比较（双斜杠统一正斜杠）
+  // 收起必须清后代（用户报「展开后点不回去」的根源在只清本级）。两个坑别
+  // 回潮：①[..._TV.cache] 把 Map 展开成 [key, value] 二元组数组（Set 展开
+  // 才是元素），k.startsWith 直接 TypeError 中断收起整链；②尾部斜杠正则
+  // 只匹配 / 不匹配 \（Windows 尾分隔符不吃）——用 .keys() 迭代 + 归一化
+  // 比较（pre 拼 '/' 而树键是反斜杠，不归一在 Windows 恒空转只删本级）
   const _BS = String.fromCharCode(92);
   const _nk = (x) => String(x).split(_BS).join('/');
   const _self = _nk(path);
@@ -567,9 +559,8 @@ function _tvCollapse(path) {
   _tvRebuildAll();
 }
 
-// a3xx（用户定调「跟随我都说了，全删，说全删就要全删，别留」）：
-// _tvFocus 整套删除——点树项/展开/折叠后的自动滚动跟随全部去掉。
-// 原来纵横向都跟随；用户两次明确要求删干净，不留半套。
+// （用户定调「跟随我都说了，全删，说全删就要全删，别留」）：
+// _tvFocus 整套删除——点树项/展开/折叠后的自动滚动跟随全部去掉，不留半套。
 
 // ---- 根列表 ----
 async function refreshTree() {
@@ -592,7 +583,7 @@ async function refreshTree() {
     _tvCrumbsPaint();
     return;
   }
-  // v2.59 同语义：刷新 = 收起态复位（展开集/缓存清空）
+  // 刷新 = 收起态复位（展开集/缓存清空）
   _TV.roots = roots.map(p => ({ path: p, name: (p.split(/[\\/]/).pop() || p) }));
   _TV.open.clear();
   _TV.cache.clear();
@@ -603,7 +594,7 @@ async function refreshTree() {
 
 // ---- 显示隐藏文件开关（展开集整体重拉，全部落账后一次重建）----
 let _treeShowHidden = false;
-// a258：眼睛图标两态（工具条 SVG 统一——文字钮退役）
+// 眼睛图标两态（工具条统一用 SVG 图标）
 const _EYE_SVG = (on) => '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
   (on
     ? '<path d="M1.8 8s2.4-4.2 6.2-4.2S14.2 8 14.2 8s-2.4 4.2-6.2 4.2S1.8 8 1.8 8z"/><circle cx="8" cy="8" r="2.1"/>'
@@ -640,14 +631,14 @@ $('treeRoots').addEventListener('scroll', () => {
   if (_TV.raf) return;
   _TV.raf = requestAnimationFrame(() => { _TV.raf = 0; _tvPaint(); });
 }, { passive: true });
-// 对抗审 a206C：sheet 隐藏期 clientHeight=0（首绘兜底 24 行）→ 切回/
+// sheet 隐藏期 clientHeight=0（首绘兜底 24 行）→ 切回/
 // 窗口 resize 时无 scroll 事件，窗口不重算出现空带。ResizeObserver 一次
 // 挂载兜住两类容器尺寸变化（幂等 paint，守卫挡重复）
 try {
   new ResizeObserver(() => _tvPaint()).observe($('treeRoots'));
 } catch (_) {}
 
-// ---- 事件委托（click/contextmenu 语义与 v2 一致）----
+// ---- 事件委托（click/contextmenu）----
 $('treePane').addEventListener('click', async e => {
   const x = e.target.closest('.root-x');
   if (x) {
@@ -670,10 +661,10 @@ $('treePane').addEventListener('click', async e => {
     else _tvExpand(path);
     return;
   }
-  // 全盘模块化阶段 3（M3）：经文件分发注册表的智能打开入口（editor.js 登记）
-  // ——原来直接调 openFileSmart，文件树因此依赖编辑器，而编辑器又要调本文件
+  // 经文件分发注册表的智能打开入口（editor.js 登记；文件树与编辑器
+  // 互相取用，不直接 import）
   if (smartOpen) {
-    // 对抗审 a206C P1（CDP 实证）：active 写数据后 _tvPaint 的窗口判重
+    // active 写数据后 _tvPaint 的窗口判重
     // 守卫早退（from/to 未变）→ 高亮到不了 DOM；滚动/展开时才跳现且滞后
     // 一拍。active-only 变更必须失效窗口强制重渲
     _TV.active = path;
@@ -683,7 +674,7 @@ $('treePane').addEventListener('click', async e => {
     }
 });
 
-// a209批2：contextmenu/快捷键/文件操作移驻 tree-fileops.js（命令层独立）
+// contextmenu/快捷键/文件操作在 tree-fileops.js（命令层独立）
 
 // 面包屑点击：把该目录行滚回视口顶部（VSCode 点面包屑跳回父级的同款语义）
 $('treeCrumbs').addEventListener('click', e => {
@@ -704,19 +695,11 @@ $('treeRefresh').onclick = () => {
   showBanner('目录已刷新', 1600);
 };
 _treeSyncHiddenBtn();
-_tvDecosCalc();          // a209批1：初始装饰（后续由 editor.js 调 treeDecoRefresh）
+_tvDecosCalc();          // 初始装饰（后续由 editor.js 调 treeDecoRefresh）
 
 refreshTree();
 
-// 模块化一期（js-modularization 分支）：转 ES module——裸顶层声明转为
-// 模块作用域，当时把跨文件消费名统一挂 window（_tvRebuild / _tvExpand /
-// _tvPad / _tvPaint / refreshTree）。注意 _tvRebuild 当时要挂：tree-fileops
-// （加载序在本文件之后）在模块尾部包装它（图标态同步猴补），挂载缺失会让
-// typeof 守卫静默跳过 = 结构变更不再刷新。
-// 全盘模块化阶段 3（M3）：不再挂 window，改为下面的 ES module 导出；猴补
-// 包装换成 onTreeRebuilt 钩子（tree-fileops.js 经它登记 syncToggleIcon），
-// 对外的 _tvRebuild 是带「重建后钩子」的 _tvRebuildAll。
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出（对外的 _tvRebuild 是带「重建后钩子」的
+// _tvRebuildAll，重建后联动经 onTreeRebuilt 登记）
 export { _TV, treeDecoRefresh, treeInvalidate, _tvRebuildAll as _tvRebuild, onTreeRebuilt, treeReveal, _tvExpand, _tvPad };
 export { _tvPaint, refreshTree, addTreeRoot };

@@ -1,7 +1,7 @@
 import { ICO } from '../core/icons.js';
 import { $, activePortId, connections, esc, showBanner } from '../core/util.js';
 let _cmdLibCache = null;
-let _cmdDragFrom = -1;   // a239 B3-P2: 拖拽源索引（模块级——旧闭包残留会按陈旧索引错序保存）
+let _cmdDragFrom = -1;   // 拖拽源索引（模块级：重渲染后旧闭包里的残留索引会错序保存）
 async function loadCmdLib() {
   if (_cmdLibCache) return _cmdLibCache;
   try {
@@ -20,9 +20,8 @@ async function saveCmdLib(lib) {
       body: JSON.stringify({ lib })
     });
     const j = await r.json().catch(() => ({}));
-    // a645：后端对「清空/大幅删减」会 409 拒绝。必须如实报出来并把本地
-    // 缓存回滚——否则界面显示删干净了、磁盘上其实没动，下次刷新又冒回来
-    // （正是命令库被洗那次的前端表现：乐观更新 + 静默失败）。
+    // 后端对「清空/大幅删减」会 409 拒绝。必须如实报出来并把本地
+    // 缓存回滚——否则界面显示删干净了、磁盘上其实没动，下次刷新又冒回来。
     if (!r.ok || j.ok === false) {
       _cmdLibCache = prev;
       showBanner(j.err || '命令库保存失败', 5000, true);
@@ -69,13 +68,13 @@ async function renderCmdPane() {
     libEl.querySelectorAll('.cmd-edit-trigger').forEach(el => el.onclick = () => openEdit(parseInt(el.dataset.i)));
     libEl.querySelectorAll('.edit').forEach(b => b.onclick = () => openEdit(parseInt(b.dataset.i)));
     // ---- 拖拽排序 ----
-    // 之前在 dragover 里实时移动 DOM：dragover 高频触发 + 移动被拖元素本身又
-    // 改变鼠标下元素 → 移动-触发-再移动循环，UI 疯狂抖动且最终落点错位。
-    // 正确做法：拖动过程中完全不动 DOM，只高亮当前悬停条目标记落点方向；
-    // drop 时按鼠标位置（条目中线判断前/后）一次性重排数组并保存。
-    // a239 B3-P2: 拖拽状态提为模块级 + 容器监听单例化——原每次渲染都往持久
-    // 容器 libEl 追加一套 dragover/drop/dragleave（10 次渲染=每帧 10 份全列表
-    // 布局查询），且旧闭包 dragFrom 残留会在重渲染后按陈旧索引二次 splice
+    // 拖动过程中完全不动 DOM，只高亮当前悬停条目标记落点方向；drop 时按
+    // 鼠标位置（条目中线判断前/后）一次性重排数组并保存。dragover 里实时
+    // 移动 DOM 行不通：dragover 高频触发 + 移动被拖元素本身又改变鼠标下
+    // 元素 → 移动-触发-再移动循环，UI 抖动且最终落点错位。
+    // 拖拽状态在模块级（_cmdDragFrom）+ 容器监听只绑一套：渲染会重建条目，
+    // 往持久容器 libEl 重复追加监听会叠出每帧多份全列表布局查询，旧闭包
+    // 里的 dragFrom 残留还会在重渲染后按陈旧索引二次 splice
     libEl.querySelectorAll('.cmd-item').forEach((item, i) => {
       item.draggable = true;
       item.addEventListener('dragstart', e => {
@@ -90,8 +89,8 @@ async function renderCmdPane() {
         _cmdDragFrom = -1;
       });
     });
-    // a239 B3-P2：先卸上一套容器监听再绑（引用存 libEl._cmdDragHandlers）——
-    // 状态已提为模块级 _cmdDragFrom，新一套闭包无过时引用
+    // 先卸上一套容器监听再绑（引用存 libEl._cmdDragHandlers），保证容器上
+    // 始终只有一套监听、无旧闭包引用
     if (libEl._cmdDragHandlers) {
       libEl._cmdDragHandlers.forEach(([ev, fn]) => libEl.removeEventListener(ev, fn));
     }
@@ -201,7 +200,7 @@ function sendCmd(cmd) {
   if (!activePortId) { showBanner('无活动连接', 3000, true); return; }
   fetch('/api/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ port_id: activePortId, cmd }) });
   showBanner('已发送：' + cmd);
-  // v3.5.116（用户实锤「点命令库发送后焦点被右侧面板占据，必须手点回
+  // （用户实锤「点命令库发送后焦点被右侧面板占据，必须手点回
   // 终端才能输入」）：发送完把焦点还给活动终端的 xterm——继续敲命令不用
   // 再点一次窗口。非终端 tab（harness 等）无 term，静默跳过
   const conn = connections[activePortId];
@@ -237,8 +236,6 @@ document.querySelectorAll('.cmd-sheet-tab').forEach(tab => {
 // ============================================================
 // 日志查看 tab（G 级虚拟列表 + 底部查找分栏）
 // ============================================================
-// 复用 connections[port_id] 模型，kind='log'。每个日志 tab 独立 logState（替代旧全局 histState）。
+// 复用 connections[port_id] 模型，kind='log'。每个日志 tab 独立 logState。
 // 虚拟列表算法不变：inner 钳制 MAX_SCROLL_H 突破 Chrome 33.5M 上限，viewport 跟随 scrollTop 平移。
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { renderCmdPane, sendCmd };

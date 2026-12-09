@@ -1,8 +1,8 @@
-/* Claude 子系统 worker 直连层（进程隔离，v4.0.0 串口卡顿根治）。
+/* Claude 子系统 worker 直连层（进程隔离）。
  *
  * 背景：harness v4 feed 投影/子代理 watcher/会话 ingest 与串口终端同进程
  * 抢 GIL + pywebview 全 URL 拦截走 UI 线程——Claude 一跑，串口敲键回显
- * 实测冻结 10~20s（trace/串口日志双实锤）。已把 harness 与可选域移驻
+ * 实测冻结 10~20s（trace/串口日志双实锤）。harness 与可选域驻
  * 独立 worker 进程（src/worker_app.py），本脚本把这些族的 API 直连 worker：
  * Claude 后端再忙也烧不到主进程（用户铁律：流畅第一）。
  *
@@ -12,13 +12,13 @@
  * EventSource；其余请求（串口 send_raw/终端 SSE/静态资源）原样走主进程。
  * 必须在任何业务脚本之前加载（index.html 头部第二个 script）。*/
 (function () {
-  // P1-4 修复（a116）：基址必须是合法 loopback URL。dev 模式（前端从磁盘
+  // 基址必须是合法 loopback URL。dev 模式（前端从磁盘
   // 直读）+ 旧后端时，__HG_WORKER__ 残留占位符字面量 '__HG_WBASE__'
   // （非空字符串 → 旧判真），改写后 fetch('<占位符>/api/harness/sessions')
   // 被浏览器解析成 /__HG_WBASE__/api/... → 静态兜底 404，整条 harness 链挂。
   var _W = window.__HG_WORKER__ || '';
   var B = /^https?:\/\/127\.0\.0\.1:\d+$/.test(_W) ? _W : '';
-  // a668：worker 拉起改为后台异步（主进程不再等 READY 握手才开窗），极端
+  // worker 拉起是后台异步（主进程不等 READY 握手才开窗），极端
   // 情况下页面先于 worker 就绪加载，注入基址是空串。这里补一个轻量轮询：
   // 拿到基址后自动接上，后续请求直连 worker，用户无需刷新页面。
   // 未分离（CLAUDE_INLINE）时后端恒返回空 base，轮询 20 次后停止。
@@ -58,8 +58,8 @@
 
   function hit(u) {
     if (typeof u !== 'string' || u.charAt(0) !== '/') return false;
-    // 对抗审修：EXACT 先剥查询串再比对（'/api/claude/api_config?full=1'
-    // 曾漏匹配→退回主进程 307 兜底——功能不坏但白绕一跳，未来加参数即踩中）
+    // EXACT 必须先剥查询串再比对——带查询串会漏匹配 → 退回主进程 307
+    // 兜底（功能不坏但白绕一跳，加参数即踩中）
     if (EXACT.indexOf(u.split('?')[0]) !== -1) return true;
     for (var i = 0; i < PRE.length; i++) {
       var p = PRE[i];

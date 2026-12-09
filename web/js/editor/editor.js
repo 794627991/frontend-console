@@ -1,6 +1,6 @@
 // ============================================================
 // 块笔记编辑器（Editor.js）：files/ 目录下 .note（块笔记）与 .txt（纯文本）
-// v0.6.21：新建文件默认 .note——块式编辑（类 OneNote/Notion），可粘贴图片、
+// 新建文件默认 .note——块式编辑（类 OneNote/Notion），可粘贴图片、
 // 插表格/清单/代码块/引用，标题/分隔线，行内标记（粗体用内联 tool）。
 // .note 数据 = Editor.js JSON（{time, blocks:[...]}），图片经 /api/ed/upload_img
 // 存 files/images/，渲染走 /api/ed/img/ 静态路由。
@@ -30,8 +30,7 @@ import { onUiAction } from '../core/sense.js';
 import { TS_LANG_EXT_HAS, tsOutline } from './ts-outline.js';
 import { addTreeRoot, treeDecoRefresh, treeReveal } from './file-tree.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：提升为模块顶层的 let（undefined 起步），函数体内直接 `X = …` 赋值
 let __dragProbeT;
 let __dragT0;
 let _edLastUsedEnc;
@@ -74,7 +73,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   // content：.note 传 Editor.js JSON 对象；.txt 传字符串；草稿传 null
   // extPath：外部绝对路径（拖入文件）——保存写回原路径，不走 files/ 目录
   // fileMtime：打开时磁盘 mtime（后台改动检测基准；null=草稿/旧调用不检测）
-  // draftExt：草稿默认后缀（v2.27「新建文件」下拉；'.note'/'.txt'/'.md'/自定义，
+  // draftExt：草稿默认后缀（「新建文件」下拉；'.note'/'.txt'/'.md'/自定义，
   //           默认 '.note'）——决定块编辑/纯文本形态与首次落盘的默认后缀
   const isNote = name ? name.toLowerCase().endsWith('.note')
                       : ((draftExt || '.note').toLowerCase() === '.note');
@@ -84,17 +83,17 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   if (isNote && typeof content === 'string' && content.trim()) {
     try { content = JSON.parse(content); } catch (_) {
       content = null;
-      _noteCorrupted = true;   // a238 P2-4：损坏的 .note（截断/手改坏）不能静默空开——条件反射 Ctrl+S 会把可救内容覆盖成空笔记
+      _noteCorrupted = true;   // 损坏的 .note（截断/手改坏）不能静默空开——条件反射 Ctrl+S 会把可救内容覆盖成空笔记
     }
     if (content && (typeof content !== 'object' || Array.isArray(content))) {
       content = null; _noteCorrupted = true;   // JSON 合法但非笔记对象（数组/数字）同样按损坏处理
     }
   }
   // 已打开同名文件 → 切过去
-  // a238 P1-5（第5轮A2）：外部文件去重必须「全路径相等」——原先只比 label
-  // （=basename），E:\proj2\a.c 会被 D:\bsp\a.c 的旧 tab 劫持：用户以为打开了
-  // 新文件，编辑后 Ctrl+S 内容写进第一个文件（写错文件，无任何视觉征兆）
-  // a374（用户实锤：引用面板跳转概率性"漂移"）：精确比对被斜杠形态击穿——
+  // 外部文件去重必须「全路径相等」：只比 label（=basename）时 E:\proj2\a.c
+  // 会被 D:\bsp\a.c 的旧 tab 劫持——用户以为打开了新文件，编辑后 Ctrl+S
+  // 内容写进第一个文件（写错文件，无任何视觉征兆）
+  // （用户实锤：引用面板跳转概率性"漂移"）精确比对还会被斜杠形态击穿——
   // 文件树/拖拽入口传 D:/ 正斜杠，引用/定义面板的 path 来自后端（D:\ 反
   // 斜杠）——去重失效偷开同名双胞胎 tab，两个 tab 各记各的光标，跳转在
   // 双胞胎间横跳=「点了 2174 停在 469」假象。归一化（反斜杠→正斜杠+小写）
@@ -108,7 +107,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
           if (_normPath(c.extPath) === _normPath(extPath)) { switchTab(pid); return c; }
           continue;   // 同名不同路径：不劫持，新开 tab
         }
-        switchTab(pid); return c;   // a209批1：去重分支也返回 conn（openFileSmart 行号跳转需要拿到实例）
+        switchTab(pid); return c;   // 去重分支也返回 conn（openFileSmart 行号跳转需要拿到实例）
       }
     }
   }
@@ -117,7 +116,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   tab.className = 'tab';
   tab.dataset.portId = portId;
   tab.innerHTML = `<span class="led"></span><span class="tab-ico">${fileIconHtml(name || '.note', 14)}</span><span class="label">${esc(name || '未命名')}</span><span class="baud"></span><span class="close" title="关闭">✕</span>`;
-  if (extPath) tab.title = extPath;   // a209批4：悬浮显完整路径
+  if (extPath) tab.title = extPath;   // 悬浮显完整路径
   tab.onclick = (e) => { if (e.target.classList.contains('close')) { e.stopPropagation(); closeEditorTab(portId); return; } switchTab(portId); };
   // 双击 tab 标题 → 快捷改名（外部文件禁用——保持原路径）
   tab.querySelector('.label').ondblclick = (e) => {
@@ -215,7 +214,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   const es = termArea.querySelector('.empty-state');
   if (es) es.remove();
   tabs.insertBefore(tab, tabs.querySelector('.tab-bar-actions'));
-  _initTabDrag(tab);   // 拖拽排序（tab-drag.js）
+  _initTabDrag(tab);   // 拖拽排序（core/tabs.js）
   termArea.appendChild(wrap);
   const conn = {
     portId,
@@ -237,8 +236,8 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     dirty: false,
     extPath: extPath || null,  // 外部绝对路径：保存写回原文件，另存为/重命名禁用
     usedEnc: null,             // 打开文件实际用的编码（编码下拉切换时重读）
-    langSel: wrap.querySelector('[data-ed-lang]'),   // a376：语言下拉（手动覆盖高亮）
-    langOverride: null,        // a376：null=自动（后缀/shebang）；字符串=用户手选 Monaco 语言 ID
+    langSel: wrap.querySelector('[data-ed-lang]'),   // 语言下拉（手动覆盖高亮）
+    langOverride: null,        // null=自动（后缀/shebang）；字符串=用户手选 Monaco 语言 ID
     fileMtime: fileMtime || null,   // 磁盘 mtime 基准（后台改动检测，_edWatchDisk 用）
     diskWatchTimer: null,      // 检测定时器（tab 可见才开，切走停——流畅守则）
     diskWatchAsked: null,      // 已弹窗提醒的 mtime（同一次外部改动不重复弹）
@@ -252,9 +251,9 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   if (_isMd) {
     wrap.querySelector('.ed-md-preview').style.display = '';
     // 分隔条必须显式设 'block'——inline 起始是 display:none，设 '' 会回落到
-    // inline 的 none（不走 CSS），永远不可见（上一轮拖不动的根因）
+    // inline 的 none（不走 CSS），永远不可见
     wrap.querySelector('.ed-md-splitter').style.display = 'block';
-    // a303：预览按钮改三态下拉（用户令：只显示原文 / 只显示预览 / 同步显示）
+    // 预览按钮改三态下拉（用户令：只显示原文 / 只显示预览 / 同步显示）
     const pvSel = document.createElement('select');
     pvSel.className = 'lv-btn';
     pvSel.dataset.edAction = 'mdmode';
@@ -288,7 +287,6 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       encSel.title = '当前编码：' + (_ue || '自动探测') + '（切换后按所选编码重新读取原文件；保存按当前编码回写）';
       if (_ue === 'gb18030' || _ue === 'gbk') encSel.value = 'gbk';
       encSel.onchange = async () => {
-        // （编码切换逻辑续，见下方）
         if (conn.dirty) {
           const ok = await _edConfirm('切换编码会放弃未保存的修改，继续？');
           if (!ok) { encSel.value = encSel.dataset.cur || ''; return; }
@@ -299,8 +297,8 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
                     (enc ? '&enc=' + encodeURIComponent(enc) : '');
           const r = await fetch(q);
           const j = await r.json();
-          if (connections[conn.portId] !== conn) return;   // B-F2 终审：open 窗口内关 tab——后续写点对已死 conn 无意义
-          // a246 P3（a238复审）：重读失败回拨下拉——文件仍是旧编码，下拉
+          if (connections[conn.portId] !== conn) return;   // open 窗口内关 tab：后续写点对已死 conn 无意义
+          // 重读失败回拨下拉——文件仍是旧编码，下拉
           // 却停在新选择上=状态失同步
           if (!j.ok) {
             encSel.value = encSel.dataset.cur || '';
@@ -315,8 +313,8 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
             conn.monaco.setValue(j.text);
             try { conn.monaco.setPosition(pos); conn.monaco.revealLineInCenter(pos.lineNumber); } catch (_) {}
           } else if (conn.ta) conn.ta.value = j.text;
-          _edSetBase(conn, j.text);   // a238：EOL 基线归一 + _eol 探测
-          conn.hasBom = !!j.has_bom;  // a238 P1-3：切编码后 BOM 状态跟随重读结果
+          _edSetBase(conn, j.text);   // EOL 基线归一 + _eol 探测
+          conn.hasBom = !!j.has_bom;  // 切编码后 BOM 状态跟随重读结果
           conn.fileMtime = j.mtime || conn.fileMtime;   // 重读了磁盘：基准同步，防误报
           encSel.dataset.cur = enc;
           showBanner('已按 ' + (j.used_enc || '自动探测') + ' 重新读取', 2500);
@@ -324,7 +322,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       };
     }
   }
-  // a281：MD 预览配色下拉——.md 显示；a377（用户需求）：笔记同款可选预览配色
+  // MD 预览配色下拉——.md 显示；（用户需求）笔记同款可选预览配色
   // （.ed-scroll 消费同一批 --note-* 变量，md-pv-<id> 类直接生效）
   if ((name || '').toLowerCase().endsWith('.md') || isNote) {
     const mdSel = wrap.querySelector('[data-ed-mdtheme]');
@@ -338,7 +336,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
         showBanner('预览配色：' + (_MD_PV_THEMES.find(t => t.id === mdSel.value) || {}).name, 1800);
       };
       if (isNote) {
-        // a377：链接/导出 .md 是笔记专属功能（用户令：编辑器等其他形态不显示）
+        // 链接/导出 .md 是笔记专属功能（用户令：编辑器等其他形态不显示）
         ['[data-ed-action="links"]', '[data-ed-action="exportmd"]'].forEach(q => {
           const b = wrap.querySelector(q);
           if (b) b.style.display = '';
@@ -350,14 +348,14 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     }
   }
   // 初始化编辑区（异步：Editor.js 实例化）
-  // v3.5.297：.note 正文 Ctrl+点击 [[双链]] 跳转（notes-nav.js，捕获期委托）
+  // .note 正文 Ctrl+点击 [[双链]] 跳转（notes-nav.js，捕获期委托）
   const _nnBind = nnHook('nnBindWikiClick'); if (_nnBind) { try { _nnBind(conn); } catch (_) {} }
-  // a376：高亮语言决策——手动记忆（按路径 localStorage）> shebang 探测
+  // 高亮语言决策——手动记忆（按路径 localStorage）> shebang 探测
   // （仅后缀判不出真语言=plaintext 时启用，有后缀文件行为不变）> 后缀自动
   if (!conn.isNote) {
     let _ov = null;
     if (conn.extPath) {
-      try { _ov = (JSON.parse(localStorage.getItem('hg-ed-lang-override') || '{}') || {})[_edNormPath(conn.extPath)] || null; } catch (_) {}   // R31-1：记忆键归一（斜杠形态免疫）
+      try { _ov = (JSON.parse(localStorage.getItem('hg-ed-lang-override') || '{}') || {})[_edNormPath(conn.extPath)] || null; } catch (_) {}   // 记忆键归一（斜杠形态免疫）
     }
     if (!_ov && typeof content === 'string'
         && monacoLangFor(conn.meta.label) === 'plaintext') {
@@ -366,7 +364,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
     conn.langOverride = _ov || null;
   }
   _edInitContent(conn, content);
-  // a238 P2-4：损坏的 .note 以空笔记打开后强制置脏（关闭/切换时必弹确认）+
+  // 损坏的 .note 以空笔记打开后强制置脏（关闭/切换时必弹确认）+
   // 显式警示——否则条件反射 Ctrl+S 会原子覆盖掉磁盘上可救的半截 JSON
   if (_noteCorrupted) {
     conn.dirty = true;
@@ -403,14 +401,14 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       else if (act === 'rename') { if (conn.extPath) showBanner('外部文件不支持重命名（保持原路径）', 3000, true); else edRenamePrompt(conn); }
       else if (act === 'delete') { if (conn.extPath) showBanner('外部文件不提供删除（请到文件管理器操作）', 3000, true); else edDelete(conn); }   // 按钮已移除，防御保留
       else if (act === 'outline') edToggleOutline(conn);
-      else if (act === 'links') { const _f = nnHook('nnToggleLinks'); if (_f) _f(conn); }   // v3.5.297 双链反链面板
-      else if (act === 'exportmd') { const _f = nnHook('nnExportMd'); if (_f) _f(conn); }   // v3.5.299 导出 .md
+      else if (act === 'links') { const _f = nnHook('nnToggleLinks'); if (_f) _f(conn); }   // 双链反链面板
+      else if (act === 'exportmd') { const _f = nnHook('nnExportMd'); if (_f) _f(conn); }   // 导出 .md
     };
   });
-  // 快捷键 Ctrl+S / Ctrl+Shift+S：挂 document 全局生效——
-  // 之前挂 wrap 上，焦点必须落在编辑区（block 内）keydown 才冒泡到 wrap，
+  // 快捷键 Ctrl+S / Ctrl+Shift+S：挂 document 全局生效——别挂 wrap 上：
+  // 焦点必须落在编辑区（block 内）keydown 才冒泡到 wrap，
   // 点了工具栏/大纲后按 Ctrl+S 失灵。全局监听只在「当前活动 tab 是本编辑器」时处理。
-  // a237 P0：handler 必须存 conn——匿名闭包会把整个 conn 图（savedData 全文/
+  // handler 必须存 conn——匿名闭包会把整个 conn 图（savedData 全文/
   // undo 快照栈/脱离的 wrap）钉到 document 上，关闭 tab 后无从移除，开关
   // 大文件 ×N 次即数百 MB 永久驻留（_edCloseNow 统一摘除）
   conn._docKey = e => {
@@ -421,7 +419,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       else edSave(conn);
       return;
     }
-    // 文档内搜索（v3.5.310 可配置，默认 Ctrl+F；loose 保持原宽松）：编辑器全局搜索分栏
+    // 文档内搜索（可配置，默认 Ctrl+F；loose 口径）：编辑器全局搜索分栏
     if (hkMatch(e, _HK && _HK.docSearch, true)) {
       e.preventDefault();
       edToggleSearchPane(conn, true);
@@ -454,31 +452,31 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
   document.addEventListener('keydown', conn._docKey);
   switchTab(portId);
   refreshSidebar();
-  treeDecoRefresh();   // a213 P2：打开即着色
+  treeDecoRefresh();   // 打开即着色
   return conn;
 }
 
 // ---- 编辑区初始化：.note 建 Editor.js；.txt 建 textarea ----
-// a376：语法高亮语言下拉——手动覆盖按后缀的自动判定（无后缀脚本场景）。
+// 语法高亮语言下拉——手动覆盖按后缀的自动判定（无后缀脚本场景）。
 // 切换即 setModelLanguage 生效（不重建编辑器）；按 extPath 记忆
 // （localStorage hg-ed-lang-override），「自动」清记忆。幂等：显示态即已绑
-// R31-1：路径归一化（模块级——buildEditorTab 去重 _normPath 与语言记忆键共用口径）
+// 路径归一化（模块级——buildEditorTab 去重 _normPath 与语言记忆键共用口径）
 function _edNormPath(p) { return String(p || '').replace(/\\/g, '/').toLowerCase(); }
 
 function _edBindLangSel(conn) {
   const sel = conn.langSel;
   if (!sel || !conn.monaco) return;
-  if (sel.dataset.bound) { sel.value = conn.langOverride || ''; if (sel.value && sel.selectedIndex < 0) sel.value = ''; return; }   // P-22 顺手修
+  if (sel.dataset.bound) { sel.value = conn.langOverride || ''; if (sel.value && sel.selectedIndex < 0) sel.value = ''; return; }   // 已绑过只同步显示值
   sel.dataset.bound = '1';
   sel.style.display = '';
   sel.value = conn.langOverride || '';
-  if (sel.value && sel.selectedIndex < 0) sel.value = '';   // P-22 顺手修：记忆值不在选项回退自动
+  if (sel.value && sel.selectedIndex < 0) sel.value = '';   // 记忆值不在选项回退自动
   sel.onchange = () => {
     conn.langOverride = sel.value || null;
     if (conn.extPath) {
       try {
         const m = JSON.parse(localStorage.getItem('hg-ed-lang-override') || '{}') || {};
-        const k = _edNormPath(conn.extPath);   // R31-1：读写同键归一
+        const k = _edNormPath(conn.extPath);   // 读写同键归一
         if (sel.value) m[k] = sel.value; else delete m[k];
         localStorage.setItem('hg-ed-lang-override', JSON.stringify(m));
       } catch (_) {}
@@ -502,7 +500,7 @@ async function _edInitContent(conn, content) {
         minHeight: 60,
         // 核心与插件 UI 文案汉化（Editor.js 默认英文）。
         // 注意：词典必须包在 i18n.messages 里——Editor.js 只读 config.i18n.messages
-        // 喂给 setDictionary，直接放 i18n 下整份词典不生效（曾因此全英文）。
+        // 喂给 setDictionary，直接放 i18n 下整份词典不生效。
         i18n: {
           messages: {
             toolNames: { Text: '文本', Heading: '标题', List: '列表', Checklist: '清单',
@@ -576,10 +574,10 @@ async function _edInitContent(conn, content) {
             };
           }
           _edUpdateInfo(conn);
-          // v3.5.302：.note 撤销/重做（Editor.js 核心不含 undo，官方
+          // .note 撤销/重做（Editor.js 核心不含 undo，官方
           // editorjs-undo 插件未 vendor 化=Ctrl+Z 从来无效——自研轻量快照栈）
           if (typeof _edUndoInit === 'function') { try { _edUndoInit(conn); } catch (_) {} }
-          // v3.5.308（全审F3）：初始渲染不产生 onChange——打开笔记时补一次
+          // 初始渲染不产生 onChange——打开笔记时补一次
           // 染色调度，否则「阅读态染色」主场景缺席（须先编辑才染色）
           const _nnHl = nnHook('nnHlSchedule'); if (_nnHl) { try { _nnHl(conn); } catch (_) {} }
         },
@@ -602,7 +600,7 @@ async function _edInitContent(conn, content) {
         try { conn._m = conn.monaco.getModel(); } catch(_) {}
         conn.monaco.onDidChangeModelContent(() => { _edMarkDirty(conn); conn._edSrcVer = (conn._edSrcVer || 0) + 1; });
         conn.monaco.onDidChangeCursorPosition(() => _edUpdateInfo(conn));
-        _edBindLangSel(conn);   // a376：语言下拉显示+绑定（幂等）
+        _edBindLangSel(conn);   // 语言下拉显示+绑定（幂等）
       } catch(e) {
         showBanner('Monaco 加载失败，已降级纯文本：' + e, 6000, true);
         conn.monaco = null;
@@ -615,9 +613,9 @@ async function _edInitContent(conn, content) {
         try { conn._m = conn.monaco.getModel(); } catch(_) {}
         conn.monaco.onDidChangeModelContent(() => { _edMarkDirty(conn); conn._edSrcVer = (conn._edSrcVer || 0) + 1; _mdRenderPreview(conn); });
         conn.monaco.onDidChangeCursorPosition(() => _edUpdateInfo(conn));
-        _edBindLangSel(conn);   // a376：语言下拉显示+绑定（幂等）
+        _edBindLangSel(conn);   // 语言下拉显示+绑定（幂等）
         conn.monaco.onDidScrollChange(() => {   // 源码滚动 → 预览跟着滚
-          // v2.25：这次源码滚动若是「预览→源码」同步自己写的，别再回灌预览——
+          // 这次源码滚动若是「预览→源码」同步自己写的，别再回灌预览——
           // 回灌按标题锚点定位，会把用户在两锚之间的自由位置拽回锚点顶
           // （用户实测：预览里往下翻一些就被拽回来。预览端才是主阅口）
           if (conn._mdPvDriven && Date.now() - conn._mdPvDriven < 150) return;
@@ -639,7 +637,7 @@ async function _edInitContent(conn, content) {
       conn.ta.addEventListener('input', () => { _edMarkDirty(conn); conn._edSrcVer = (conn._edSrcVer || 0) + 1; _mdRenderPreview(conn); });
       conn.ta.addEventListener('scroll', () => {
         if (!isMd || _mdRaf) return;
-        if (conn._mdPvDriven && Date.now() - conn._mdPvDriven < 150) return;   // v2.25：预览驱动的滚动勿回灌
+        if (conn._mdPvDriven && Date.now() - conn._mdPvDriven < 150) return;   // 预览驱动的滚动勿回灌
         _mdRaf = requestAnimationFrame(() => { _mdRaf = 0; _mdSyncScroll(conn); });
       }, { passive: true });
       conn.ta.addEventListener('keyup', () => _edUpdateInfo(conn));
@@ -647,7 +645,7 @@ async function _edInitContent(conn, content) {
       if (isMd) _mdRenderPreview(conn);
     }
     _edSetBase(conn, typeof content === 'string' ? content
-      : (conn.monaco ? conn.monaco.getValue() : conn.ta.value));   // a238：EOL 基线（草稿 null→空串）
+      : (conn.monaco ? conn.monaco.getValue() : conn.ta.value));   // EOL 基线（草稿 null→空串）
   }
   _edUpdateInfo(conn);
 }
@@ -662,7 +660,7 @@ async function _edGetContent(conn) {
 }
 
 // ---- 脏检测：当前内容 vs 上次保存 ----
-// a238 P1-2（第5轮A2）：EOL 基线管理——后端读侧已 newline='' 保留 \r\n；
+// EOL 基线管理——后端读侧已 newline='' 保留 \r\n；
 // Monaco 的 model EOL 跟随内容、getValue 按 model EOL 返回，textarea 的
 // value 被浏览器归一为 \n（HTML 规范）。统一策略：基线（savedData）与比对
 // 都归一为 \n，保存发送前按打开时探测的 _eol 重展开——CRLF 文件保存后
@@ -688,16 +686,16 @@ function _edMarkDirty(conn) {
     const dirty = _edNormEol(cur) !== conn.savedData;
     if (dirty !== conn.dirty) {
       conn.dirty = dirty; _edMarkTab(conn);
-      treeDecoRefresh();   // a231 去重（原相邻双调）   // a213 审计 P2：.note 分支联动
+      treeDecoRefresh();   // 去重调用 + .note 分支联动
     }
     _edUpdateInfo(conn);
     return;
   }
-  // v3.5.309（复审N1）：.note 脏判定改内容比对——染色包 span 等视觉层 DOM
+  // .note 脏判定用内容比对——染色包 span 等视觉层 DOM
   // 变更同样触发 onChange，但 save() 经 sanitizer 提纯后数据不变，不能置脏
-  // （旧实现恒 true：打开含双链/标签的笔记 ~1.2s 后假「未保存」，保存后点击
-  // 染色块又变脏=保存链路语义被打断）。blocks-only JSON 比对（键序由同一
-  // 引擎生成稳定；undo 的 snap 已证明此成本可接受）+ 300ms 去抖合并；save
+  // （按 onChange 置脏会在打开含双链/标签的笔记 ~1.2s 后假「未保存」，
+  // 保存链路语义被打断）。blocks-only JSON 比对（键序由同一
+  // 引擎生成稳定）+ 300ms 去抖合并；save
   // 失败保守置脏。残余：外部工具手写的老 .note 键序可能不同→首开显示脏，
   // 保存一次即自愈（键序归一为引擎输出）。
   clearTimeout(conn._dirtyT);
@@ -712,7 +710,7 @@ function _edMarkDirty(conn) {
       _edUpdateInfo(conn);
     } catch (_) {
       if (!conn.dirty) { conn.dirty = true; _edMarkTab(conn);
-        treeDecoRefresh(); }   // a213 P2
+        treeDecoRefresh(); }   // 保守置脏联动
       _edUpdateInfo(conn);
     }
   }, 300);
@@ -767,15 +765,15 @@ function _edHideLightbox() {
 // ---- 状态栏：块数/字符数 + 保存态 ----
 function _edUpdateInfo(conn) {
   conn.infoEl.textContent = _edStatText(conn) + _edStateText(conn);
-  // a222（用户批注「希望显示文件的路径」）：工具栏右侧常显完整路径——
+  // （用户批注「希望显示文件的路径」）工具栏右侧常显完整路径——
   // 站内 files/ 显示相对名；外部文件显绝对路径。hover title 同值
   if (conn.pathEl) {
     const p = conn.extPath || '';
     conn.pathEl.textContent = p;
-    // a229 自检 E1：站内文件无路径——空 span 仍吃 margin-left:auto 会抢
+    // 站内文件无路径——空 span 仍吃 margin-left:auto 会抢
     // lv-info 的右贴位（统计信息错位左移）。无路径即隐（display 收放）
     conn.pathEl.style.display = p ? '' : 'none';
-    // 2026-12-01（用户需求「文件树打开的文件路径，点击就可以复制」）：
+    // （用户需求「文件树打开的文件路径，点击就可以复制」）：
     // 路径条就是一个完整路径（如 D:\AI\前端控制台\docs\README.md），点一下
     // 复制比手动划选（还被 ellipsis 截断）方便。title 同时说明可点。
     if (p && !conn.pathEl.dataset.copyBound) {
@@ -784,7 +782,7 @@ function _edUpdateInfo(conn) {
       conn.pathEl.onclick = () => {
         const cur = conn.extPath || '';
         if (!cur) return;
-        // 2026-12-01（对抗审 P1）：原来 .then(done, done) 成功失败都弹
+        // 别用 .then(done, done) 成功失败都弹
         // 「已复制路径」——写入被拒/无权限时是谎报。项目既有约定
         // （vcs-panel.js / harness/panel.js / backend-log.js）都区分成败，
         // 照办。降级分支也走 execCommand 兜底，不是直接报成功。
@@ -821,15 +819,15 @@ function edToggleOutline(conn) {
 // ---- 代码文件大纲：按语言语法结构解析（class/def/函数名层级导航）----
 // Monaco basic-languages 只是着色器、没有 symbol provider（那是 LSP 的事），
 // 所以轻量正则解析常见语言的定义行。# 井号规则只用于 md/txt——
-// 代码文件的 # 是注释，曾被整当 md 标题列出 56 条注释（大纲异常）。
+// 代码文件的 # 是注释，整当 md 标题会把几十条注释列进大纲。
 const _CODE_OUTLINE = {
   // Python：class / def，缩进映射层级（1 级=顶格，2 级=一层缩进内）
   py: [
     { re: /^(class)\s+([A-Za-z_]\w*)/, lv: 1, kind: '类' },
     { re: /^(\s*)def\s+([A-Za-z_]\w*)/, lv: 2, kind: '函数', indent: true },
   ],
-  // a220：Shell（.sh/.bash 强需求）——tree-sitter bash 失败时的正则兜底。
-  // 此前 .sh 不在表内：ts 偶发失败（wasm 加载竞态/异常）即回落井号规则，
+  // Shell（.sh/.bash 强需求）——tree-sitter bash 失败时的正则兜底。
+  // 缺了它：ts 偶发失败（wasm 加载竞态/异常）即回落井号规则，
   // #!/bin/sh 与 # 注释全变「标题」条目——函数全丢（用户实锤「解析异常」）
   sh: [
     // 三种形式：foo() 独行（{ 下行）/ foo() { 同行 / function bar { 无括号
@@ -911,7 +909,7 @@ function _edRenderOutline(conn) {
       const _actions = conn.outline.querySelector('.ed-outline-actions');
       if (_actions && !foldable) _actions.style.display = 'none';   // 代码/md 大纲无折叠按钮
       // 折叠状态存 conn（跨渲染保留）：光标移动/保存等会反复触发 _edRenderOutline，
-      // _folded 挂在条目对象上会被重渲染清掉 → 全部折叠后点单项跳转就整树弹开（曾现 bug）
+      // _folded 挂在条目对象上会被重渲染清掉 → 全部折叠后点单项跳转就整树弹开
       if (!conn._edFold) conn._edFold = {};
       entries.forEach(e => { if (e.kids !== undefined) e._folded = conn._edFold[e.text + '@' + e.line]; });
       conn.outlineList.innerHTML = entries.map((e, i) => {
@@ -986,7 +984,7 @@ function _edRenderOutline(conn) {
     if (TS_LANG_EXT_HAS(ext)) {
       tsOutline(src, ext).then(entries => {
         if (entries && entries.err) {
-          // 语法树失败：面板显示原因（不再无声回落——上次 Language 导出写错就无声了）
+          // 语法树失败：面板显示原因（无声回落时排障无门）
           conn.outlineList.innerHTML = `<div class="ed-outline-empty">语法树解析失败<br>${esc(entries.err)}</div>`;
           conn.outlineStats.innerHTML = '';
           return;
@@ -1000,9 +998,9 @@ function _edRenderOutline(conn) {
       return;
     }
     if (_CODE_OUTLINE_EXT[ext]) { finishCode(); return; }
-    // md/txt：a282 大纲重写——markdown-it 令牌化替代正则手写
-    // （旧法三大缺陷：代码块内 # 误判/setext 标题不识别/层级嵌套不可折叠。
-    // markdown-it 的 token 有 type+tag+map+level，天然正确处理以上全部）
+    // md/txt：markdown-it 令牌化解析——正则手写会代码块内 # 误判/
+    // setext 标题不识别/层级嵌套不可折叠；markdown-it 的 token 有
+    // type+tag+map+level，天然正确处理以上全部
     const mdOutline = (() => {
       const md = _mdInstance();
       if (!md) return null;
@@ -1025,8 +1023,8 @@ function _edRenderOutline(conn) {
       return entries;
     })();
     if (mdOutline && mdOutline.length) {
-      // a282R2：直接渲染（不走 renderEntries 闭包——其生成守卫/折叠逻辑
-      // 与 md 条目形状不完全兼容导致空渲染 IAB 实锤两次）
+      // 直接渲染（不走 renderEntries 闭包——其生成守卫/折叠逻辑
+      // 与 md 条目形状不兼容，会空渲染）
       conn.outlineList.innerHTML = mdOutline.map((e, i) =>
         `<div class="ed-outline-item" data-i="${i}" style="padding-left:${(e.level-1)*12+8}px">${esc(e.text || '(无标题)')}</div>`
       ).join('');
@@ -1088,7 +1086,7 @@ function _edStatText(conn) {
     return `${blocks} 块`;
   }
   if (conn.monaco) {
-    // Monaco getPosition() 返回 {lineNumber, column}——字段是 lineNumber 不是 line（曾中招）
+    // Monaco getPosition() 返回 {lineNumber, column}——字段是 lineNumber 不是 line
     const pos = conn.monaco.getPosition() || { lineNumber: 1, column: 1 };
     const len = conn.monaco.getModel() ? conn.monaco.getModel().getValueLength() : 0;
     return `行 ${pos.lineNumber}，列 ${pos.column} · ${len} 字符`;
@@ -1128,7 +1126,7 @@ async function openEditorFile(nameOrPath) {
     _recentAdd({type:'file', key:'file:'+name, label:name, data:{kind:'edit', name:name, path:nameOrPath, extPath: isExtPath ? nameOrPath : ''}});
     _edLastUsedEnc = isExtPath ? (j.used_enc || null) : null;
     const _c = buildEditorTab(name, content, isExtPath ? nameOrPath : null, j.mtime || null);
-    if (_c) { _c.usedEnc = j.used_enc || null; _c.hasBom = !!j.has_bom; }   // a238：BOM 状态随打开结果记录（保存回补依据）
+    if (_c) { _c.usedEnc = j.used_enc || null; _c.hasBom = !!j.has_bom; }   // BOM 状态随打开结果记录（保存回补依据）
   } catch(e) { notifyTaskDone(nid, {ok:false, title:'打开失败', detail:String(e), ms:5000}); }
 }
 
@@ -1140,7 +1138,7 @@ async function edSave(conn, _forceOverwrite) {
   const text = _edOutText(conn, conn.isNote ? JSON.stringify(content) : content);
   try {
     // 外部文件（拖入）：写回原绝对路径；站内文件：按名写 files/
-    // a238（第5轮A2）：enc/bom 按打开时的编码状态回写（GBK 文件不再被静默
+    // enc/bom 按打开时的编码状态回写（GBK 文件不再被静默
     // 转 UTF-8）；expect_mtime = 打开基准 mtime，磁盘被外部改动时后端 409
     const body = conn.extPath
       ? {path: conn.extPath, text,
@@ -1148,9 +1146,9 @@ async function edSave(conn, _forceOverwrite) {
          bom: !!conn.hasBom && !conn.isNote,
          expect_mtime: (_forceOverwrite || conn.fileMtime == null) ? undefined : conn.fileMtime}
       : {name: conn.meta.label, text,
-         // a245 P2（a238复审）：站内 files/ 分支同样回传 enc/bom——后端早已
-         // 接收（_write_text_atomic 按 enc 回写），此前漏发=GBK 站内文件保存
-         // 被静默转 UTF-8。笔记（editorjs JSON）恒 utf-8，与 extPath 分支同排除
+         // 站内 files/ 分支同样回传 enc/bom——后端按 enc 回写
+         //（_write_text_atomic），漏发会把 GBK 站内文件保存成 UTF-8。笔记
+         // （editorjs JSON）恒 utf-8，与 extPath 分支同排除
          enc: (conn.usedEnc && !conn.isNote) ? conn.usedEnc : undefined,
          bom: !!conn.hasBom && !conn.isNote};
     const r = await fetch('/api/ed/save', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
@@ -1160,7 +1158,7 @@ async function edSave(conn, _forceOverwrite) {
       // reload=丢弃内存取磁盘版 / keep=用内存覆盖磁盘（强制） / ignore=放弃保存
       const pick = await _edDiskChangedModal(conn, null);
       if (pick === 'reload') { _edReloadFromDisk(conn); return; }
-      // a246 P3（a238复审）：不再置 fileMtime=null——_forceOverwrite 已让 body
+      // 别置 fileMtime=null——_forceOverwrite 已让 body
       // 跳过 expect_mtime（CAS），null 反而有害：强制保存失败后基准丢失，
       // 磁盘改动检测对该 tab 永久失效。成功路径下方 j.mtime 会刷新基准
       if (pick === 'keep') { return edSave(conn, true); }
@@ -1168,15 +1166,15 @@ async function edSave(conn, _forceOverwrite) {
     }
     if (!j.ok) { showBanner(j.err || '保存失败', 4000, true); return; }
     _edSetBase(conn, content);
-    // a238 P2-3：不再硬写 dirty=false——保存往返期间的新击键会被误标干净，
+    // 别硬写 dirty=false——保存往返期间的新击键会被误标干净，
     // 关 tab 时 dirty=false 不弹确认直接丢字。以刚保存内容为基线重比对
     _edMarkDirty(conn);
     treeDecoRefresh(); _edMarkTab(conn); _edUpdateInfo(conn);
-    // a238 P3-1：保存响应直接带新 mtime（原二次异步 stat 失败会让下轮轮询
+    // 保存响应直接带新 mtime（二次异步 stat 失败会让下轮轮询
     // 把自己的保存误判为外部改动）
     if (j.mtime) { conn.fileMtime = j.mtime; conn.diskWatchAsked = null; conn._fileGoneWarned = false; }
     showBanner('已保存 ' + (conn.extPath || conn.meta.label), 1500);
-    // v3.5.297：保存后反链面板自动刷新（链入/链出与磁盘内容保持一致）
+    // 保存后反链面板自动刷新（链入/链出与磁盘内容保持一致）
     const _nnRefresh = nnHook('nnRefreshLinksIfOpen'); if (_nnRefresh) { try { _nnRefresh(conn); } catch (_) {} }
     // 保存成功即入最近列表（草稿定名/已有文件覆盖保存都会走到这）
     _recentAdd({type:'file', key:'file:'+conn.meta.label, label:conn.meta.label, data:{kind:'edit', name:conn.meta.label, path:conn.meta.label, extPath: conn.extPath || ''}});
@@ -1232,7 +1230,7 @@ async function _edCheckDiskChanged(conn) {
       : '/api/ed/stat?name=' + encodeURIComponent(conn.meta.label);
     const r = await fetch(q);
     const j = await r.json();
-    if (connections[conn.portId] !== conn) return;   // R4-F2：stat 窗口内关 tab
+    if (connections[conn.portId] !== conn) return;   // stat 窗口内关 tab
     if (!j.ok) {
       // 文件被外部删除/不可访问：一次性提示（不弹选择——没有可重载的东西）
       if (conn.fileMtime && !conn._fileGoneWarned) {
@@ -1256,7 +1254,7 @@ async function _edCheckDiskChanged(conn) {
       // 保留内存版：标记 dirty（有改动状态），用户之后自行覆盖保存（写回时
       // mtime 基准更新）或另存为。不动 savedData——脏检测基准仍是打开时内容。
       conn.dirty = true; _edMarkTab(conn); _edUpdateInfo(conn);
-      treeDecoRefresh();   // a213 P2：保留内存版
+      treeDecoRefresh();   // 保留内存版
       showBanner('已保留内存版并标记改动——可「保存」覆盖磁盘或「另存为」保留两版', 4000);
     }
     // ignore：什么都不动，diskWatchAsked 已记录本次 mtime，同一改动不再弹
@@ -1264,7 +1262,7 @@ async function _edCheckDiskChanged(conn) {
 }
 
 // 重读磁盘（同编码切换链路）：内容/基准/脏标志一起刷新。
-// a238：从 _edCheckDiskChanged 抽出——保存撞外部改动（409）选「重载」时复用
+// 调用方：编码切换与保存撞外部改动（409）选「重载」
 async function _edReloadFromDisk(conn) {
   try {
     const enc = conn.usedEnc || '';
@@ -1275,7 +1273,7 @@ async function _edReloadFromDisk(conn) {
     const r2 = await fetch(oq);
     const j2 = await r2.json();
     if (!j2.ok) { showBanner('重读失败：' + (j2.err || ''), 4000, true); return; }
-    if (connections[conn.portId] !== conn) return;   // R3-4：open 窗口内关 tab
+    if (connections[conn.portId] !== conn) return;   // open 窗口内关 tab
     let content = j2.text;
     if (conn.isNote) { try { content = JSON.parse(j2.text); } catch(_) { content = { blocks: [] }; } }
     if (conn.editor) { conn.editor.render(content); }
@@ -1295,7 +1293,7 @@ async function _edReloadFromDisk(conn) {
   } catch(e) { showBanner('重读失败: ' + e, 4000, true); }
 }
 
-// a343（用户实锤：引用/跳转落点概率性错位无高亮）：已打开 tab 的内容是
+// （用户实锤：引用/跳转落点概率性错位无高亮）已打开 tab 的内容是
 // 打开时点的旧版本，磁盘后续被改（外部工具/构建/另一会话）——引用面板
 // 的行号来自 rg 搜磁盘新版，jump 按行号盲跳旧版 tab = 落点内容错位
 // （旧版 2174 行是新版 469 行的内容），selectLine 高亮落在不相关的行。
@@ -1309,7 +1307,7 @@ async function _edJumpFresh(conn) {
     const r = await fetch('/api/ed/stat?path=' + encodeURIComponent(conn.extPath));
     const j = await r.json();
     const changed = !!(j.ok && Math.abs(j.mtime - conn.fileMtime) >= 0.001);
-    if (connections[conn.portId] !== conn) return;   // S-B7：跳转窗口内 tab 已关
+    if (connections[conn.portId] !== conn) return;   // 跳转窗口内 tab 已关
     if (!changed) return;
     if (!conn.dirty) { await _edReloadFromDisk(conn); return; }
     if (!conn._jfWarned) {
@@ -1323,7 +1321,7 @@ async function _edJumpFresh(conn) {
 function edSaveAs(conn) { edRenamePrompt(conn); }
 
 // 编辑器 tab 的磁盘检测调度：切到该 tab 时启动 5s 轮询，切走暂停。
-// _edOnSwitchEditor 在 terminal-core.js switchTab 里调（kind==='editor' 分支）。
+// 经本文件 registerTabKind('editor') 的 onActivate 调（切到编辑器 tab 时）。
 function _edStartDiskWatch(conn) {
   if (!conn.onDisk || !conn.fileMtime) return;
   if (!conn.diskWatchTimer) {
@@ -1339,7 +1337,7 @@ function _edStopDiskWatch(conn) {
 function _edOnSwitchEditor(conn) {
   if (!conn || !conn.meta || conn.meta.kind !== 'editor' || conn.isDiff) return;
   if (conn.fileMtime) _edStartDiskWatch(conn);
-  // a336（用户需求1，VSCode 同款）：切到编辑器 tab 时，文件树同步定位到
+  // （用户需求，VSCode 同款）：切到编辑器 tab 时，文件树同步定位到
   // 该文件——已打开的根目录逐级展开并滚动到可见。
   // 只对「在树根之下」的绝对路径生效：treeReveal 内部先判 inRoot，不在任何
   // 根下的独立文件直接返回 false，不会去动树（用户明确要求：单独打开的
@@ -1407,7 +1405,7 @@ function edRenamePrompt(conn) {
         const j = await r.json();
         if (!j.ok) { showBanner(j.err || '保存失败', 4000, true); _edMarkTab(conn); return; }
         conn.meta.label = j.name;
-        _edSetBase(conn, content);   // a238：EOL 基线（新名落盘沿用当前 EOL/编码状态）
+        _edSetBase(conn, content);   // EOL 基线（新名落盘沿用当前 EOL/编码状态）
         conn.onDisk = true;
         conn.dirty = false;
     treeDecoRefresh();
@@ -1451,9 +1449,8 @@ async function edDelete(conn) {
 
 // ---- 关闭 tab：脏则确认（确定=丢弃修改直接关，取消=留在编辑器）----
 async function closeEditorTab(portId) {
-  // 全盘模块化阶段 3（M1）：关闭前守卫（web-panel.js 登记「关网页 tab →
-  // dispose 控件」）。原是 web-panel.js 读走 window.closeEditorTab 再覆盖——
-  // 包装体在脏确认**之前** dispose，这里保持同样的位置
+  // 关闭前守卫（web-panel.js 登记「关网页 tab → dispose 控件」）：
+  // 在脏确认之前跑——网页 tab 无脏态，先摘控件再走关闭链
   runEditorCloseGuards(portId);
   const conn = connections[portId];
   if (!conn) return;
@@ -1467,9 +1464,9 @@ async function closeEditorTab(portId) {
   _edCloseNow(conn);
 }
 function _edCloseNow(conn) {
-  // 2026-11-26：文档渲染引擎实例（pptx / xlsx）——必须在 tab 脱离 DOM 之前
+  // 文档渲染引擎实例（pptx / xlsx）——必须在 tab 脱离 DOM 之前
   // dispose。pptx-renderer 内部挂了 ResizeObserver 与 window resize 监听，
-  // 不释放会随打开次数累积（AC-1.12 要求关掉标签后无残留定时器与监听）。
+  // 不释放会随打开次数累积（关掉标签后无残留定时器与监听）。
   if (conn.officeHandle && typeof conn.officeHandle.dispose === 'function') {
     try { conn.officeHandle.dispose(); } catch (_) {}
     conn.officeHandle = null;
@@ -1491,12 +1488,11 @@ function _edCloseNow(conn) {
   if (conn.editor) { try { conn.editor.destroy(); } catch(e){} }
   // Monaco 同理（停掉 onDidChangeModelContent，防关 tab 后仍触发脏检测）
   if (conn.monaco) { try { conn.monaco.dispose(); } catch(e){} }
-  // R15-2（实锤：model 陈旧覆盖磁盘）：a333 起带 uri 的 model 在全局
-  // registry 复用——关 tab 必须 dispose，否则重开时 getModel 拿旧内容、
-  // 外部修改被旧值覆盖（数据丢失链）。md 分栏/其他实例同 uri 亦然。
-  // 内存诊断实锤补刀：无 extPath 的 inmemory model（新建文件/.bat 等）
-  // 此前永不 dispose——connections 清空后 model registry 仍残留（实测
-  // 0 tab 存活 2 model），长会话下 Monaco model/worker 累积。统一：uri
+  // 带 uri 的 model 在全局 registry 复用——关 tab 必须 dispose，否则重开时
+  // getModel 拿旧内容、外部修改被旧值覆盖（数据丢失链）。md 分栏/其他实例
+  // 同 uri 亦然。无 extPath 的 inmemory model（新建文件/.bat 等）也要
+  // dispose——不收则 model registry 残留（实测 0 tab 存活 2 model），
+  // 长会话下 Monaco model/worker 累积。统一：uri
   // model 按 extPath dispose；inmemory model 按实例当前 model dispose
   if (conn.monaco || conn.extPath) {
     try {
@@ -1513,7 +1509,7 @@ function _edCloseNow(conn) {
   // 查找分栏 splitter 的 document 级拖拽监听移除（防泄漏，同 closeLogViewer）
   if (conn._edSplitMove) document.removeEventListener('mousemove', conn._edSplitMove);
   if (conn._edSplitUp) document.removeEventListener('mouseup', conn._edSplitUp);
-  // a237 P0/P1/P2（第5轮A4）：per-tab 的 document 级监听器统一摘除——
+  // per-tab 的 document 级监听器统一摘除——
   // keydown（编辑器 Ctrl+S/Ctrl+F/slash；diff/bindiff 的 F7/导航）与
   // hex 的拖选 mouseup。匿名挂载无从移除，会把 conn 图（全文/字节缓冲/
   // 脱离 wrap）永久钉死在 document 上，开关 tab ×N 即累积驻留
@@ -1521,7 +1517,7 @@ function _edCloseNow(conn) {
   if (conn._dvKey) document.removeEventListener('keydown', conn._dvKey);
   if (conn._bdKey) document.removeEventListener('keydown', conn._bdKey);
   if (conn._hxUp) document.removeEventListener('mouseup', conn._hxUp);
-  // a237 P2：hex 只读大文件的后台分块拉取中止（关 tab 即停，防 2000+ 串行 fetch 空转到文件尾）
+  // hex 只读大文件的后台分块拉取中止（关 tab 即停，防 2000+ 串行 fetch 空转到文件尾）
   if (conn._hxAbort) { try { conn._hxAbort.abort(); } catch(e){} }
   // DiffEditor（diff tab）：编辑器与两侧 model 一并销毁（防泄漏 + 关 tab 后仍触发 onDidUpdateDiff）
   if (conn.diffEd) {
@@ -1531,22 +1527,19 @@ function _edCloseNow(conn) {
       if (m) { m.original.dispose(); m.modified.dispose(); }
     } catch(e){}
   }
-  // a309R3 M8（第2轮审查）：office tab 资源清理（参照 hex/editor 同模式）——
+  // office tab 资源清理（参照 hex/editor 同模式）——
   // _dsEditor：OnlyOffice 编辑器实例（内部 iframe/websocket 不销毁即常驻）；
   // _pdfTask/_pdfDoc：pdf.js 文档与 worker（100MB 级 PDF 关 tab 不清即驻留）；
   // _pdfIO：页面虚拟化 IntersectionObserver；_outlineRO：docx 大纲栏
-  // ResizeObserver（a313 自绘条已删，_ovSbV/H 挂载点不再产生——清理段保留
-  // 防御旧引用，无害）
+  // ResizeObserver（挂载点已不产生，保留防御旧引用，无害）
   if (conn._dsEditor) { try { conn._dsEditor.destroyEditor(); } catch(e){} conn._dsEditor = null; }
   if (conn._pdfTask) { try { conn._pdfTask.destroy(); } catch(e){} conn._pdfTask = null; conn._pdfDoc = null; }
   if (conn._pdfIO) { try { conn._pdfIO.disconnect(); } catch(e){} conn._pdfIO = null; }
   if (conn._outlineRO) { try { conn._outlineRO.disconnect(); } catch(e){} conn._outlineRO = null; }
-  // a449：docx blob URL 回收——useBase64URL:false 后图片挂 blob
-  // 引用，不随 DOM 移除自动释放；不收则反复开关大图文档累积泄漏
-  // 全盘模块化阶段 3（M3）：各类型的收尾清理由各自模块在 tab 注册表登记
-  // （addTabDisposed）——原来是这里直接调 office-viewer 的 _ovRevokeBlobs、
-  // vcs-panel 的 vcsPanelTeardown、可选模块面板的 teardown，编辑器因此
-  // 反向依赖三个域。通知在移除 DOM 之前发出（与原三处调用的位置一致）
+  // docx blob URL 由各类型自行回收（useBase64URL:false 后图片挂 blob
+  // 引用，不随 DOM 移除自动释放；不收则反复开关大图文档累积泄漏）。
+  // 各类型的收尾清理由各自模块在 tab 注册表登记（addTabDisposed），
+  // 编辑器不反向依赖各域。通知在移除 DOM 之前发出
   runTabDisposed(conn);
   if (conn.wrap) {
     conn.wrap.querySelectorAll('[data-ov-body], [data-ov-pages]').forEach(h => {
@@ -1556,21 +1549,20 @@ function _edCloseNow(conn) {
   }
   conn.tab.remove(); conn.wrap.remove();
   delete connections[conn.portId];
-  treeDecoRefresh();   // a209批1：树 open/dirty 装饰联动
+  treeDecoRefresh();   // 树 open/dirty 装饰联动
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
     if (ka[0] !== kb[0]) return ka[0] - kb[0];
     return ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0;
   });
-  // v4.1：关闭的是当前活动 tab → 优先回「来时的 tab」（switchTab 记录），
+  // 关闭的是当前活动 tab → 优先回「来时的 tab」（switchTab 记录），
   // 来路已关/无来路才回排序首位。claude 会话开对比的流：claude → diff →
-  // 关 diff 应回 claude，旧逻辑回排序首位会被已开的文件 tab 顶掉（用户实锤）。
-  // 关的不是活动 tab：不动激活态（旧逻辑无条件切排序首位，关后台 tab 也把
-  // 用户拽走）
+  // 关 diff 应回 claude——回排序首位会被已开的文件 tab 顶掉（用户实锤）。
+  // 关的不是活动 tab：不动激活态（无条件切排序首位会把用户拽走）
   const back = takeTabBack();
   if (remaining.length) {
     if (activePortId === conn.portId) {
-      // a455：自动回切不计 MRU（与 harness 关 tab 同约定）
+      // 自动回切不计 MRU（与 harness 关 tab 同约定）
       switchTab(back && connections[back] ? back : remaining[0], true);
     }
   }
@@ -1586,8 +1578,8 @@ function newEditorFile() {
   buildEditorTab(null, null);
 }
 
-// ---- v2.27「新建文件」下拉：笔记 / .txt / .md / 自定义后缀 ----
-// 草稿只定形态与默认后缀，落盘仍发生在首次保存/改名（原保存模型不动）。
+// ---- 「新建文件」下拉：笔记 / .txt / .md / 自定义后缀 ----
+// 草稿只定形态与默认后缀，落盘仍发生在首次保存/改名。
 function newFileMenuShow(anchor) {
   const old = document.querySelector('.nf-menu');
   if (old) { old.remove(); return; }
@@ -1670,12 +1662,12 @@ async function showFilesModal() {
     if (!j.ok) { listEl.innerHTML = '<div style="padding:20px;color:var(--muted);">加载失败</div>'; return; }
     if (!j.files.length) { listEl.innerHTML = '<div style="padding:20px;color:var(--muted);">暂无笔记，点击「新建笔记」创建</div>'; return; }
     listEl.innerHTML = '';
-    // v3.5.298：标签 chips 行注入（notes-nav.js——#tag 聚合筛选，点选过滤列表）
+    // 标签 chips 行注入（notes-nav.js——#tag 聚合筛选，点选过滤列表）
     const _nnTags = nnHook('nnRenderTagFilter'); if (_nnTags) { try { _nnTags(modal, listEl); } catch (_) {} }
     j.files.forEach(f => {
       const d = document.createElement('div');
       d.className = 'item';
-      d.dataset.name = f.name;   // v3.5.298：标签筛选按文件名过滤（notes-nav.js）
+      d.dataset.name = f.name;   // 标签筛选按文件名过滤（notes-nav.js）
       const dt = new Date(f.mtime*1000);
       const kb = f.size >= 1024 ? (f.size/1024).toFixed(1) + ' KB' : f.size + ' B';
       const icon = f.name.toLowerCase().endsWith('.note') ? ICO16.note : ICO16.file;
@@ -1830,7 +1822,7 @@ let _mdIt = null;   // markdown-it 实例单例（延迟建）
 function _mdInstance() {
   if (_mdIt) return _mdIt;
   // markdown-it.min.js（vendor，index.html 已引）暴露 window.markdownit。
-  // v2.27.22：linkify 关闭——裸词（.py/.js 是合法顶级域）会被补成 http://
+  // linkify 关闭——裸词（.py/.js 是合法顶级域）会被补成 http://
   // 外链，预览里点击就把 WebView 导航出工具（同 harness 修复）
   _mdIt = window.markdownit ? window.markdownit({ html: false, linkify: false, typographer: false, breaks: false }) : null;
   if (_mdIt) {
@@ -1879,8 +1871,8 @@ function _mdBindSplitter(wrap) {
     document.addEventListener('mouseup', up);
   });
 }
-// a279 批1：MD 预览主题色独立配置（auto/dark/light/paper）
-// a281：MD 预览配色方案（工具栏下拉，比设置面板的 4 档更丰富）
+// MD 预览主题色独立配置（auto/dark/light/paper）
+// MD 预览配色方案（工具栏下拉，比设置面板的 4 档更丰富）
 const _MD_PV_THEMES = [
   { id: 'auto',       name: '跟随全局' },
   { id: 'dark',       name: '暗色' },
@@ -1894,7 +1886,7 @@ const _MD_PV_THEMES = [
   { id: 'mint',       name: '薄荷绿' },
 ];
 let _mdPvTheme = '';
-// a303：MD 布局三态（用户令）：src=只原文（预览藏）/ pv=只预览（编辑器藏）/
+// MD 布局三态（用户令）：src=只原文（预览藏）/ pv=只预览（编辑器藏）/
 // both=同步分栏（默认）。编辑器列 ed-scroll 与预览列 ed-md-preview 显隐切换
 function _mdApplyMode(conn, mode) {
   conn._mdMode = mode;
@@ -1933,7 +1925,7 @@ function _mdApplyMode(conn, mode) {
 }
 function _mdPvApplyTheme(pv) {
   const t = _mdPvTheme || 'auto';
-  // a281：清所有主题类再挂当前（新增配色全部走 .md-pv-<id>）
+  // 清所有主题类再挂当前（新增配色全部走 .md-pv-<id>）
   pv.className = pv.className.replace(/\s*md-pv-\S+/g, '');
   if (t === 'auto') {
     const th = document.documentElement.getAttribute('data-theme') || 'deepblue';
@@ -1987,12 +1979,12 @@ _mdLoadPrefs();
 const _mdPvSetTheme = (t, persist) => {
   _mdPvTheme = t;
   document.querySelectorAll('.ed-md-preview').forEach(_mdPvApplyTheme);
-  // S-B2（P3）：.ed-scroll 是所有编辑器形态共有的滚动容器——全量广播把
+  // .ed-scroll 是所有编辑器形态共有的滚动容器——全量广播把
   // 预览配色染到代码/文本 tab（且新开 tab 不受影响=tab 间不一致）。
   // 收敛到笔记 tab（conn.isNote 的 wrap 才有 .ed-scroll 主题消费语义）
   document.querySelectorAll('.term-area').forEach(w => {
     const c = connections[w.dataset.portId];
-    const isMd = c && c.meta && (c.meta.label || '').toLowerCase().endsWith('.md');   // 干跑修正 4：c.meta 判空
+    const isMd = c && c.meta && (c.meta.label || '').toLowerCase().endsWith('.md');   // c.meta 判空
     if (c && (c.isNote || isMd)) { const sc = w.querySelector('.ed-scroll'); if (sc) _mdPvApplyTheme(sc); }
   });
   // 同步所有工具栏下拉
@@ -2005,7 +1997,7 @@ const _mdPvSetTheme = (t, persist) => {
 function _mdRenderPreview(conn) {
   const pv = conn.wrap.querySelector('.ed-md-preview');
   if (!pv) return;
-  _mdPvApplyTheme(pv);   // a279：每次渲染同步主题类
+  _mdPvApplyTheme(pv);   // 每次渲染同步主题类
   _mdBindPvScroll(conn, pv);   // 预览自身滚动 → 源码跟随（只绑一次）
   const src = conn.monaco ? conn.monaco.getValue() : (conn.ta ? conn.ta.value : '');
   const ps = pv.scrollTop, psL = pv.scrollLeft;   // 重建前的位置：重建后还原，避免预览跳回顶部
@@ -2019,7 +2011,7 @@ function _mdRenderPreview(conn) {
   // 高亮是异步的、图片又无固有尺寸——两者落地都会改变布局，故分两步：
   // 先只放一行占位（同步返回，输入不卡），下一帧再贴正文并校准滚动
   // 上一版已高亮的代码块：源码 → 高亮后的 HTML。重建后源码没变的块直接贴回结果。
-  // 原实现把整页 HTML 合成一串再去比单块，永远不相等，等于每次按键全量重高亮。
+  // 别把整页 HTML 合成一串再去比单块——永远不相等，等于每次按键全量重高亮。
   const prevHl = new Map();
   pv.querySelectorAll('pre code').forEach(el => { if (el.querySelector('span')) prevHl.set(el.textContent, el.innerHTML); });
   const raw = md.render(src || '');
@@ -2037,7 +2029,7 @@ function _mdRenderPreview(conn) {
       const href = a.getAttribute('href') || '';
       if (!/^https?:/i.test(href)) { a.addEventListener('click', e => e.preventDefault()); a.title = '工具内不支持跳转内部链接'; }
     });
-    // v3.5.297：[[双链]] 渲染为可点击链接（notes-nav.js，无 href 不与上方拦截冲突）
+    // [[双链]] 渲染为可点击链接（notes-nav.js，无 href 不与上方拦截冲突）
     const _nnLinkify = nnHook('nnLinkifyPreview'); if (_nnLinkify) { try { _nnLinkify(pv, conn); } catch (_) {} }
     if (typeof hljs !== 'undefined' && hljs.highlightElement) {
       pv.querySelectorAll('pre code').forEach(el => {
@@ -2053,7 +2045,7 @@ function _mdRenderPreview(conn) {
     requestAnimationFrame(() => { conn._mdSyncAt = 0; _mdSyncScroll(conn); });   // 图片/高亮落地后二次校准
   };
   // 只有大文档才值得插占位等一帧（重排代价高，先给个接近的高度免得滚动位跳）；
-  // 小文档直接同步贴正文——原来每键都清空闪一次「渲染中…」，输入观感很差。
+  // 小文档直接同步贴正文（每键全清重贴会闪「渲染中…」）。
   if (slots > 400) {
     const ph = document.createElement('div');
     ph.className = 'md-preview-ph';
@@ -2088,13 +2080,13 @@ function _mdPinBlockImages(root) {
 // 锚点：源码标题行号（Monaco 行号 / textarea 行号）↔ 预览里对应标题元素，
 // 行号由 _mdInstance 给 heading_open 挂的 data-md-line 提供。锚点区间内线性插值，平滑不跳。
 //
-// 两条硬约束（原实现都踩了）：
+// 两条硬约束：
 // 1) 位置一律用「相对预览内容顶（含 padding）」的坐标：anchor.offsetTop 依赖
 //    offsetParent，而 .ed-md-preview / .ed-main 都没有 position，offsetParent 会跑到
 //    更外层，算出来根本不是滚动容器的坐标 → 直接换成 clientHeight/scrollTop 自洽的算式。
 // 2) 防回环只在「程序化滚动后的极短窗口」内生效，且两个方向共用同一个窗口时间戳；
-//    原实现把 240ms 的静默期写在同步入口，用户连续滚源码时 240ms 内的滚动全被丢弃，
-//    预览只有 ~4 次/秒 → 这就是「一点不流畅」的来源。
+//    静默期写长了（如 240ms 挡在同步入口）用户连续滚源码时的滚动全被丢弃，
+//    预览只有 ~4 次/秒 → 一点不流畅。
 const _MD_SYNC_GUARD = 80;    // ms：程序化滚动后忽略反向回传的窗口，只够挡住回声，不挡用户手势
 let _mdRaf = 0;               // rAF 节流句柄：源码滚动每帧最多同步一次
 
@@ -2169,9 +2161,9 @@ function _mdLineHeight(conn) {
   } catch(_) {}
   return (conn._mdLh = lh);
 }
-// 预览 → 源码：连续插值跟随（v2.25 重写）。旧实现「吸附最近标题行」——
+// 预览 → 源码：连续插值跟随。别「吸附最近标题行」——
 // 锚点之间/尾部区间全靠猜，预览拉到底源码还差十几行（用户实测「已经拉到
-// 底部了」源码没跟上）。现在与「源码→预览」对称：找包住预览视口顶的锚
+// 底部了」源码没跟上）。与「源码→预览」对称：找包住预览视口顶的锚
 // 区间，按比例插值源码 scrollTop；区间端点天然对齐（预览顶=源码顶、
 // 预览底=源码底），到底/到顶严格同步。
 function _mdSrcViewportH(conn) {
@@ -2190,7 +2182,7 @@ function _mdSyncFromPv(conn, pv) {
   const lh = conn.monaco
     ? (function () { try { return conn.monaco.getOption(monaco.editor.EditorOption.lineHeight) || 19; } catch(_) { return 19; } })()
     : _mdLineHeight(conn);
-  // v2.25 关键修：Monaco 开 wordWrap 时「逻辑行 × 行高」与实际 y 系统性偏差
+  // Monaco 开 wordWrap 时「逻辑行 × 行高」与实际 y 系统性偏差
   // （长段落折成多个视觉行，越往后偏得越多——预览 85% 源码 55% 即此）。
   // getTopForLineNumber 返回折行后的真实 y，必须用它。
   const srcYof = (ln) => {
@@ -2236,7 +2228,7 @@ function _mdBindPvScroll(conn, pv) {
     if (raf) return;   // 每帧最多定位一次，连续滚动不刷 Monaco
     raf = requestAnimationFrame(() => {
       raf = 0;
-      conn._mdPvDriven = Date.now();   // v2.25：标方向——下面的源码滚动是预览引起的，禁止回灌预览
+      conn._mdPvDriven = Date.now();   // 标方向——下面的源码滚动是预览引起的，禁止回灌预览
       _mdSyncFromPv(conn, pv);
     });
   }, { passive: true });
@@ -2245,7 +2237,7 @@ function _mdBindPvScroll(conn, pv) {
 
 // .log 特殊：小文件（<20MB）也进编辑器可编辑；超限后端报错自动回落只读查看器。
 // ---- 拖放文件分发：文本类后缀 → 编辑器（可编辑）；其余 → 日志查看器（只读）----
-// 后缀白名单与后端 _EXT_TEXT 保持同步（.pyw 等曾漏——手列白名单补齐）
+// 后缀白名单与后端 _EXT_TEXT 保持同步（手列清单，漏项即分发错）
 const _DROP_TEXT_EXT = new Set(['.txt','.note','.md','.json','.csv','.ini','.cfg','.conf','.yaml','.yml',
   '.c','.h','.cpp','.hpp','.py','.bat','.cmd','.sh','.ps1','.js','.ts','.html','.css','.xml','.sql',
   '.dts','.dtsi','.mak','.mk','.s','.lds','.te','.fc','.log',
@@ -2256,8 +2248,7 @@ const _DROP_TEXT_EXT = new Set(['.txt','.note','.md','.json','.csv','.ini','.cfg
   '.bashrc','.zshrc','.profile','.dockerignore']);
 // ---- 文件打开方式选择弹窗（20~30M 提示用；小于 20M 用户主动选阅读器也复用）----
 // mode: 'ask' 弹窗让选（含二进制选项）；'edit' 直接编辑器；'view' 直接阅读器；'hex' 直接二进制
-// a242：大小显示复用全局 _fmtSize（tftp.js 定义，加载序在后覆盖同名）——
-// GB 档已在 tftp.js 侧补齐，此处不再重复定义
+// 大小显示复用 core/util.js 导出的 _fmtSize，此处不重复定义
 function _showOpenModeDialog(path, sizeBytes, withHex, why) {
   return new Promise(resolve => {
     let m = $('openModeModal');
@@ -2307,17 +2298,14 @@ function _showOpenModeDialog(path, sizeBytes, withHex, why) {
 }
 
 // ============================================================
-// v3.5.302 .note 撤销/重做（自研轻量快照栈）
-// Editor.js 核心不含 undo，官方 editorjs-undo 插件未 vendor 化=Ctrl+Z 从来
-// 无效（DevTools 构造复证实锤）。快照栈方案：onChange → 400ms 去抖存
+// .note 撤销/重做（自研轻量快照栈）
+// Editor.js 核心不含 undo，官方 editorjs-undo 插件未 vendor 化（Ctrl+Z 无效）。
+// 快照栈方案：onChange → 400ms 去抖存
 // editor.save() 全量快照（上限 100，覆盖打字/粘贴/回车/工具栏块操作全部
 // 变更源）；Ctrl+Z / Ctrl+Y|Ctrl+Shift+Z 在 holder 捕获期接管（preventDefault
 // 压掉 contenteditable 的半残原生栈，块级操作原生栈本就会断）；恢复走
 // blocks.render 全量重渲，恢复态与栈顶相同不重复压栈（render 触发的
 // onChange 被busy 标志+同串比对双保险跳过）。
-// v3.5.306（designer 补档风险1实锤）：本函数曾被误插进 openFileSmart 函数体
-// 内部=顶层 typeof 检查恒 false=落盘版死代码（热注入验证掩盖作用域错误）——
-// 上提到文件顶层，教训：插入位置必须核对外层函数边界
 // ============================================================
 function _edUndoInit(conn) {
   if (!conn.editor || conn._edUndo) return;
@@ -2337,7 +2325,7 @@ function _edUndoInit(conn) {
   };
   conn._edUndoHook = () => { clearTimeout(st.timer); st.timer = setTimeout(snap, 400); };
   const apply = async dir => {
-    // v3.5.308（全审F11b）：冲刷 400ms 去抖 pending——打字后 400ms 内按
+    // 冲刷 400ms 去抖 pending——打字后 400ms 内按
     // Ctrl+Z，把当前内容立即入栈再退，否则最近输入丢失且无 redo
     if (st.timer) { clearTimeout(st.timer); st.timer = null; await snap(); }
     const ni = st.idx + dir;
@@ -2353,7 +2341,7 @@ function _edUndoInit(conn) {
   };
   conn.holder.addEventListener('keydown', e => {
     if (!(e.ctrlKey || e.metaKey)) return;
-    // v3.5.308（全审F11a）：行内工具条输入框（链接 URL 等）焦点在 INPUT/
+    // 行内工具条输入框（链接 URL 等）焦点在 INPUT/
     // TEXTAREA——放行其原生撤销，不整机回滚块
     const tg = e.target;
     if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA')) return;
@@ -2364,15 +2352,14 @@ function _edUndoInit(conn) {
   snap();                                                // 初始快照（undo 底）
 }
 
-// ---- 各查看器的构建入口（全盘模块化阶段 3，M3）----
-// hex / 日志 / 对比查看器复用编辑器的 tab 框架，它们的构建入口原来在本文件
-// 里直接调（智能打开的 hex / 阅读器分流、后端拒收后的降级、「最近」重开）；
-// 而它们加载失败时又要回头调编辑器的关闭链——互相依赖。现在各查看器把
-// 入口挂在自己的类型扩展点上（extendTabKind），这里查表取用。查看器没登记
-// 时**照样抛**（与原来「函数未定义」的失败语义相同——配对失败是结构错误，静默
-// 跳过只会把问题藏起来），只是错误信息点名是哪个类型的扩展点没人登记。
-// 配对本身由分析器钉着（tabKindExt：extendTabKind 的 kind 必须有宿主的
-// registerTabKind，循环清单会展开；2026-12-03 对抗审计 A：此前没有测试会报）
+// ---- 各查看器的构建入口 ----
+// hex / 日志 / 对比查看器复用编辑器的 tab 框架：智能打开的 hex / 阅读器分流、
+// 后端拒收后的降级、「最近」重开要调它们的构建入口，而它们加载失败时又要
+// 回头调编辑器的关闭链——互相依赖，各查看器把入口挂在自己的类型扩展点上
+//（extendTabKind），这里查表取用。查看器没登记
+// 时**照样抛**（配对失败是结构错误，静默跳过只会把问题藏起来），错误信息
+// 点名是哪个类型的扩展点没人登记。配对本身由分析器钉着（tabKindExt：
+// extendTabKind 的 kind 必须有宿主的 registerTabKind，循环清单会展开）
 function _viewerApi(kind) {
   const api = tabKindApi(kind, 'viewer');
   if (!api) throw new Error('[editor] ' + kind + ' 查看器没有登记到 tab 类型扩展点（extendTabKind 缺宿主的 registerTabKind）');
@@ -2383,10 +2370,9 @@ function _openLogViewer(path, gotoLine) { return _viewerApi('log').build(path, g
 function _openDiffViewer(a, b) { return _viewerApi('diff').build(a, b); }
 
 // 笔记扩展（notes-nav.js）的钩子：双链绑定 / 导出 .md / 标题高亮 / 链接化
-// 预览 / 反链刷新 / 标签过滤 / 双链开关。原来上面各处都是
-// `typeof nnXxx === 'function'` 探测后直接调——编辑器因此依赖笔记导航，而
-// 笔记导航又要取编辑器的内容与打开函数。现在 notes-nav.js 把这组函数挂在
-// editor 类型的扩展点上；没登记返回 null（与 typeof 守卫同义）
+// 预览 / 反链刷新 / 标签过滤 / 双链开关。编辑器与笔记导航互相取用
+// （这里要笔记功能，笔记导航要编辑器的内容与打开函数），notes-nav.js 把
+// 这组函数挂在 editor 类型的扩展点上；没登记返回 null（与 typeof 守卫同义）
 function nnHook(name) {
   const api = tabKindApi('editor', 'note');
   return (api && typeof api[name] === 'function') ? api[name] : null;
@@ -2396,14 +2382,14 @@ function nnHook(name) {
 // mode: 'auto'（默认按大小规则）| 'edit' | 'view' | 'hex'
 // 规则：未知/二进制类型 → 弹窗让选（二进制/阅读器/编辑器）；
 //       已知文本：<20M 编辑器；20~30M 弹窗提示选（默认建议阅读器）；>30M 强制阅读器。
-// a209批1：第三参 opts（可选，6 个既有调用点零感知）：{line, col}——打开后落点
+// 第三参 opts（可选，既有调用点零感知）：{line, col}——打开后落点
 // 到指定行列（文件树搜索跳转/树 reveal 用）。Monaco revealLineNearTop +
 // setPosition 语义与 notes-nav nnJumpLine 同源（4 处先例）；col 缺省 1
 async function openFileSmart(path, mode, opts) {
-  if (typeof path !== 'string' || !path) return false;   // a239 B4-P3: null/undefined 原在 .split 抛未捕获 rejection
+  if (typeof path !== 'string' || !path) return false;   // null/undefined 会在 .split 抛未捕获 rejection
   const jump = (conn, o) => {
-    // a213 审计 P1：新开分支 buildEditorTab 同步返回时 monaco 尚未创建
-    // （_edInitContent 异步）——原实现恒 no-op。轮询等待就绪（80ms 步进，
+    // 新开分支 buildEditorTab 同步返回时 monaco 尚未创建
+    // （_edInitContent 异步），直接跳恒 no-op。轮询等待就绪（80ms 步进，
     // 3s 兜底——与 notes-nav nnOpenAndJump 同思路）
     if (!conn || !o || !o.line || conn.isNote) return;   // .note 无 monaco，白轮 3s
     const t0 = Date.now();
@@ -2413,7 +2399,7 @@ async function openFileSmart(path, mode, opts) {
         try {
           m.revealLineNearTop(o.line);
           m.setPosition({ lineNumber: o.line, column: o.col || 1 });
-          // a365（用户实锤：跳转后看不到落点）：selectLine=true 时整行选中
+          // （用户实锤：跳转后看不到落点）selectLine=true 时整行选中
           // 高亮——跳转/引用点击后第一眼可见（VSCode 同款）
           if (o.selectLine) {
             try {
@@ -2426,13 +2412,13 @@ async function openFileSmart(path, mode, opts) {
         } catch (_) {}
         return;
       }
-      // a231 审计 P3：conn.isConnected 从未被赋值（恒真死代码）——改按
+      // 别用 conn.isConnected（无人赋值，恒真）——按
       // connections 注册表存活性判（关 tab 即停轮询）
       if (Date.now() - t0 < 3000 && connections[conn.portId] === conn) setTimeout(tryJump, 80);
     };
     tryJump();
   };
-  const name = path.split(/[\/\\]/).pop().toLowerCase();   // R31-2：反斜杠路径（面板条目）也能切出文件名
+  const name = path.split(/[\/\\]/).pop().toLowerCase();   // 反斜杠路径（面板条目）也能切出文件名
   const dot = name.lastIndexOf('.');
   const ext = dot > 0 ? name.slice(dot) : name;
   const isText = _DROP_TEXT_EXT.has(ext) || name === 'makefile' || name === 'readme';
@@ -2442,35 +2428,34 @@ async function openFileSmart(path, mode, opts) {
     const r = await fetch('/api/file_info', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path})});
     const j = await r.json();
     if (j.ok) { size = j.size; isTextSrv = j.is_text; kindSrv = j.kind || ''; }
-    // a382R（第3轮审计 P3-1）：设备名/空路径的报错文案不含「不存在」，
+    // 设备名/空路径的报错文案不含「不存在」，
     // 会漏过这个闸门继续走后面的降级链，最后误弹「该文件是二进制」。
     // 后端 /api/file_info 的失败文案只有这四种，一并认。
     else if (/不存在|not found|保留设备名|路径为空/i.test(j.err || '')) {
       existsSrv = false;
     }
   } catch(e) {}
-  // a380R（第2轮审计 P1-1 补充）：文件不存在时上面探测会失败（size=0、
+  // 文件不存在时上面探测会失败（size=0、
   // 无 kind），继续走决策只会弹一个无意义的「选择打开方式」再失败。
   // 这里直接判失败——导航历史据此跳过该项，普通打开则提示一声。
   if (!existsSrv) {
     if (!(opts && opts.noFallback)) showBanner('文件不存在或已被删除：' + path, 4000, true);
     return false;
   }
-  // a280→a281R：Office 文件分发——先同步判扩展名（match 返回非空才是
-  // Office 文件），再调 async 的 openOfficeFile。原写法直接调
-  // openOfficeFile(path) 当同步用——async 函数返回 Promise 恒真，导致
-  // 所有文件都被拦截、编辑器路径永远不可达（用户实锤 .md 都打不开）
-  // a382R（第3轮审计 P2-1）：本分支**必须放在存在性检查之后**。原先它排
-  // 在 file_info 探测前，于是「导航历史回退到已删除的 .docx」根本走不到
-  // 上面那道 existsSrv 闸门 —— 照样建一个 error tab 并返回 true。
-  // 全盘模块化阶段 3（M3）：判定与打开由 office-viewer.js 在文件分发注册表
-  // 登记（{ match: _officeKindOf, run: openOfficeFile }）——原来这里直接调
-  // 它的两个函数，编辑器因此依赖文档域
+  // Office 文件分发——先同步判扩展名（match 返回非空才是
+  // Office 文件），再调 async 的 openOfficeFile。别把 openOfficeFile(path)
+  // 当同步调用——async 函数返回 Promise 恒真，会把所有文件都拦截、
+  // 编辑器路径永远不可达（用户实锤 .md 都打不开）。
+  // 本分支**必须放在存在性检查之后**：排在 file_info 探测前的话，
+  // 「导航历史回退到已删除的 .docx」走不到 existsSrv 闸门——
+  // 照样建一个 error tab 并返回 true。
+  // 判定与打开由 office-viewer.js 在文件分发注册表
+  // 登记（{ match: _officeKindOf, run: openOfficeFile }），编辑器不依赖文档域
   const _fo = fileOpenerFor(path);
   if (_fo) {
-    // a375R：必须返回真值——否则 _jumpOpen 把 undefined 当失败，Office 文件的
+    // 必须返回真值——否则 _jumpOpen 把 undefined 当失败，Office 文件的
     // 跳转永远不记历史（回到上一个定义时无法用 Alt+←）。
-    // a380R：透明传 openOfficeFile 的 Promise，别写死 true。
+    // 透明传 openOfficeFile 的 Promise，别写死 true。
     const _op = _fo.run(path);
     if (_op && typeof _op.then === 'function') {
       return _op.then(function (ok) { return !!ok; })
@@ -2479,7 +2464,7 @@ async function openFileSmart(path, mode, opts) {
     return true;
   }
   const MB = size / 1024 / 1024;
-  // a357R（用户定调）：打开方式的选择权交给用户。
+  // （用户定调）打开方式的选择权交给用户。
   //   text   → 直接进编辑器（少量坏字节不影响阅读）
   //   mixed  → 弹窗让用户选（可识别与不可识别都不少，猜不准就别替用户猜）
   //   binary → 默认十六进制，但弹窗仍给阅读器/编辑器（结构文件除外）
@@ -2493,7 +2478,7 @@ async function openFileSmart(path, mode, opts) {
     else if (MB > 20) how = await _showOpenModeDialog(path, size, false);  // 20~30M 提示选
     else how = 'edit';                                     // <20M 默认编辑器
     if (!how) {
-      // a380R（第2轮审计 P3-2）：用户主动关掉「选择打开方式」≠ 文件不可达。
+      // 用户主动关掉「选择打开方式」≠ 文件不可达。
       // 返回 'cancelled' 让调用方区分：导航历史遇到取消应**原地不动**
       // （游标回退），而不是报「目标位置已不可达，已跳过」继续跳。
       return 'cancelled';
@@ -2501,10 +2486,10 @@ async function openFileSmart(path, mode, opts) {
   }
 
   if (how === 'hex') { _openHexViewer(path, name); return true; }
-  if (how === 'view') { _openLogViewer(path, opts && opts.line); return true; }   // R28-5：行号透传
+  if (how === 'view') { _openLogViewer(path, opts && opts.line); return true; }   // 行号透传
   // edit：未知类型用户硬选编辑器——超 20M 后端会拒（大小前提由后端硬上限兜底），拒则降级
   try {
-    // force=1：无后缀/未知类型按内容探测放行（去后缀的 json 等曾直接被白名单拒）
+    // force=1：无后缀/未知类型按内容探测放行（否则去后缀的 json 会被白名单拒）
     const r = await fetch('/api/ed/open?force=1&path=' + encodeURIComponent(path));
     const j = await r.json();
     if (j.ok) {
@@ -2513,20 +2498,20 @@ async function openFileSmart(path, mode, opts) {
       const _c = buildEditorTab(j.name, j.text, path, j.mtime || null);
       if (_c) {
         _c.usedEnc = j.used_enc || null;
-        // a343：去重分支拿到的是已打开 tab（内容可能是旧版）——跳前校验
+        // 去重分支拿到的是已打开 tab（内容可能是旧版）——跳前校验
         // 磁盘 mtime，不 dirty 先重读（行号=磁盘新版口径，落点才对得上）
         await _edJumpFresh(_c);
         jump(_c, opts);   // 新开即跳；去重分支（switchTab 已返回 conn）同跳
       }
       return true;
     }
-    // a380R（第2轮审计 P1-1 实锤）：noFallback 必须**早于**降级分支。
+    // noFallback 必须**早于**降级分支。
     // /api/ed/open 对不存在的文件返回的文案是「不支持的文件类型或文件不存在」
     // ——含「类型」二字，会被下面的 `/类型|二进制/` 直接命中，于是：
     //   · 弹「该文件是二进制（含 NUL 字节）」误报（实际只是文件没了）
     //   · buildHexViewerTab 因 /api/hex/meta 失败静默不开 tab
     //   · 返回 true → navJumpTo 判成功 → _navStep 不跳过，游标停在死条目
-    // 导航历史「跳过不可达项」这条修复等于完全没生效。
+    // 导航历史「跳过不可达项」就完全失效了。
     if (opts && opts.noFallback) return false;
     // 后端仍拒（真二进制/超限/不存在）：二进制改切 hex（阅读器看乱码没意义），其余降级阅读器
     if (j.err && /类型|二进制/.test(j.err)) {
@@ -2537,13 +2522,13 @@ async function openFileSmart(path, mode, opts) {
     showBanner('编辑器无法打开（' + (j.err || '未知错误') + '），已切换阅读器', 4000, true);
   } catch(e) {
     showBanner('打开失败: ' + e, 4000, true);
-    return false;   // a375R：失败（含 noFallback 场景）一律返回 false
+    return false;   // 失败（含 noFallback 场景）一律返回 false
   }
-  _openLogViewer(path, opts && opts.line);   // R28-5：降级阅读器同款行号透传
+  _openLogViewer(path, opts && opts.line);   // 降级阅读器同款行号透传
   return true;
 }
 
-// v3.5.76（拖附件 4s+ 根修）：pywebview 的 on('drop') 只注册 drop 不取消
+// pywebview 的 on('drop') 只注册 drop 不取消
 // dragover——按 HTML 规范 dragover 未被 preventDefault 则页面不是合法落点，
 // drop 事件不会正常触发；WebView2 宿主只能按导航消化 OS 拖放、拖放会话超时
 // 后才回灌 web 内容 = 4~12s 变长延迟。这里全局取消 Files 类 dragover（文本
@@ -2556,10 +2541,10 @@ async function openFileSmart(path, mode, opts) {
       e.preventDefault();
   }, true);
 });
-// v3.5.76：拖拽计时探针（右上角浮层，20s 自隐）——html-drop→py-drop→js→done
-// 各跳时刻，一屏定位延迟段。v3.5.78（用户要求「只有 debug 打开才显示」）：
+// 拖拽计时探针（右上角浮层，20s 自隐）——html-drop→py-drop→js→done
+// 各跳时刻，一屏定位延迟段。（用户要求「只有 debug 打开才显示」）：
 // 默认 no-op；开启=URL 带 ?debug 或 localStorage hg-dbg=1。
-// v3.5.79：①Ctrl+Shift+D 随时切换 debug（banner 反馈）②慢拖（全程>1.5s）
+// Ctrl+Shift+D 随时切换 debug（banner 反馈）；慢拖（全程>1.5s）
 // 自动现形——健康时永远不弹，出问题自带证据（各跳时刻自动上屏）
 const __dragProbeShow = (tag) => {
   try {
@@ -2593,7 +2578,7 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('drop', (e) => { __dragT0 = Date.now(); __dragProbe && __dragProbe('html-drop'); }, true);
 
 
-// 拖到左侧栏时的视觉反馈（2026-11-26 用户令：「拖到打开侧边栏直接工具打开，
+// 拖到左侧栏时的视觉反馈（用户令：「拖到打开侧边栏直接工具打开，
 // 包括侧边栏收起时窄框（拖入也生效）」）。收起态只有 44px 图标条，必须高亮
 // 才看得出「落这里能接」。dragover 高频，只做幂等的 class 切换。
 // 离开侧栏（dragleave 且 relatedTarget 不在侧栏内）与 drop 结束都要清。
@@ -2622,7 +2607,7 @@ window.addEventListener('drop', (e) => {
   if (!shell.available || !shell.has('pathForFile')) return;
   const files = e.dataTransfer && e.dataTransfer.files;
   if (!files || !files.length) return;
-  // **落点在文档面板上时，这套全局分发必须让路**（2026-11-26 用户实测：
+  // **落点在文档面板上时，这套全局分发必须让路**（用户实测：
   // 「拖拽无效，直接被 claude 全覆盖了，直接拖成了附件」）。
   // 本监听器是 capture 阶段挂在 window 上的，比元素自己的冒泡监听器先跑；
   // 只要不放行，`harnessActive` 分支就会把文件挂成对话附件，文档的 drop 区
@@ -2636,7 +2621,7 @@ window.addEventListener('drop', (e) => {
     catch (_) {}
   }
   if (!paths.length) return;
-  // **落点在左侧栏 → 一律用工具打开，且不当作对话附件**（2026-11-26 用户令：
+  // **落点在左侧栏 → 一律用工具打开，且不当作对话附件**（用户令：
   // 「拖到打开侧边栏 直接工具打开，包括侧边栏收起时窄框（拖入也生效），并且
   // 能够自适应收起和展开」）。
   // 只有 harness 会话页里才需要区分落点——不在 harness 时拖进窗口本来就走
@@ -2652,13 +2637,13 @@ window.addEventListener('drop', (e) => {
   }
   openDroppedFiles(paths);
 }, true);
-// v3.5.73：原生拖拽多文件入口（main.py 全量透传）——harness 活动时全部
+// 原生拖拽多文件入口（main.py 全量透传）——harness 活动时全部
 // 加为对话附件（用户拖 5 个文件就该进 5 个附件）；其余 tab 保持首文件行为
 // （编辑器/阅读器一次开一个是合理交互），旧码在 Python 侧 break 只发第一个
 async function openDroppedFiles(paths, opt) {
   if (!Array.isArray(paths) || !paths.length) return;
   opt = opt || {};
-  // v3.5.85：双发去重（快通道+兜底慢路万一并发）——同路径清单 2s 内只处理
+  // 双发去重（快通道+兜底慢路万一并发）——同路径清单 2s 内只处理
   // 一次（对齐单文件时代 openDroppedFile._last 的既有语义）
   const _sig = paths.slice().sort().join('\u0001');
   const _now = Date.now();
@@ -2666,33 +2651,30 @@ async function openDroppedFiles(paths, opt) {
   openDroppedFiles._last = { s: _sig, t: _now };
   __dragProbe && __dragProbe('js-recv ' + paths.length + '个');
   // forceTool：落点在左侧栏 / 非 harness 场景，一律「工具打开」，绝不挂成
-  // 对话附件（2026-11-26 用户令：「拖到打开侧边栏 直接工具打开……只有在
+  // 对话附件（用户令：「拖到打开侧边栏 直接工具打开……只有在
   // harness 中，才这样生效，因为不在 harness 界面时候，拖入都是工具打开的」）。
   if (opt.forceTool) {
     for (const p of paths) await openDroppedFile(p, false, true);
     return;
   }
-  // 对比弹窗优先（对齐 openDroppedFile 既有语义，v3.5.73 建多文件通道时
-  // 漏抄此分支）：弹窗在开，拖入文件填 A/B 栏——否则下一行 harness 判定
+  // 对比弹窗优先（对齐 openDroppedFile 既有语义）：弹窗在开，拖入文件填
+  // A/B 栏——否则下一行 harness 判定
   // 抢跑，claude 会话活动时拖对比文件会被整组挂成对话附件（用户实锤）
   const dm = typeof $ === 'function' && $('diffPickModal');
-  // 全盘模块化阶段 3（M3）：填栏回调由 diff-viewer.js 挂在自己的类型扩展点
-  // 上（弹窗建出来才登记）——原来 typeof 探测 window._diffPickDrop
+  // 填栏回调由 diff-viewer.js 挂在自己的类型扩展点上（弹窗建出来才登记）
   const _dp = tabKindApi('diff', 'viewer');
   if (dm && dm.classList.contains('show') && _dp && _dp.pickDrop) {
     for (const p of paths.slice(0, 2)) _dp.pickDrop(p);   // 依次填 A/B，多出的丢弃
     return;
   }
-  // v2.2.1：拖到 Claude 对话 tab（界面化 harness）上的多份文件 → 整组作为
-  // 对话附件。全盘模块化阶段 3（M3）：处理函数由该类型在 tab 注册表登记
-  //（onDropFiles）——原来这里写死 `kind === 'harness'` 调 window.
-  // harnessAddFilesByPath，编辑器因此依赖对话域
+  // 拖到 Claude 对话 tab（界面化 harness）上的多份文件 → 整组作为
+  // 对话附件。处理函数由该类型在 tab 注册表登记（onDropFiles）
   const _dropConn = activePortId && connections[activePortId];
   const _dropSpec = _dropConn && _dropConn.meta && tabKindSpec(_dropConn.meta.kind);
   if (_dropSpec && typeof _dropSpec.onDropFiles === 'function' &&
       await _dropSpec.onDropFiles(_dropConn, paths) !== false) {
     __dragProbe && __dragProbe('atts-done');
-    // v3.5.79：慢拖自动现形（非 debug 也不吞证据）——html-drop→完成超 1.5s
+    // 慢拖自动现形（非 debug 也不吞证据）——html-drop→完成超 1.5s
     // 强制上屏，各跳时刻可见即定位延迟段
     const _d = Date.now() - (__dragT0 || Date.now());
     if (_d > 1500) __dragProbeShow('慢拖 ' + (_d / 1000).toFixed(1) + 's（drop→完成）');
@@ -2701,7 +2683,7 @@ async function openDroppedFiles(paths, opt) {
   return openDroppedFile(paths[0], false);
 }
 async function openDroppedFile(path, fromRecent, forceTool) {
-  // v2.24：双拖放通道去重（.NET 原生 DragDrop 即时 + pywebview 兜底延迟
+  // 双拖放通道去重（.NET 原生 DragDrop 即时 + pywebview 兜底延迟
   // ~12s 可能先后到达）——同路径 2s 内只处理一次
   const _now = Date.now();
   if (openDroppedFile._last && openDroppedFile._last.p === path && _now - openDroppedFile._last.t < 2000)
@@ -2710,13 +2692,13 @@ async function openDroppedFile(path, fromRecent, forceTool) {
   // 对比弹窗开着：拖入的文件填 A/B 栏（不打开、不灌 claude/笔记）。
   // drop_handler 只回调这里（唯一原生路径通道），弹窗在开就归它。
   const dm = typeof $ === 'function' && $('diffPickModal');
-  // 全盘模块化阶段 3（M3）：同上，经 diff 类型的扩展点取填栏回调
+  // 同上，经 diff 类型的扩展点取填栏回调
   const _dp = tabKindApi('diff', 'viewer');
   if (dm && dm.classList.contains('show') && _dp && _dp.pickDrop) {
     if (_dp.pickDrop(path)) return;
   }
-  // 拖入的是【文件夹】：设为文件树根（不弹打开方式——之前对目录弹的
-  // "选择打开方式"三种全失败）。is_dir 由 /api/file_info 探测，目录名
+  // 拖入的是【文件夹】：设为文件树根（对目录弹的"选择打开方式"三种全不可用）。
+  // is_dir 由 /api/file_info 探测，目录名
   // 任意后缀不影响判定（isdir 是唯一判据）。
   try {
     const r = await fetch('/api/file_info', {method:'POST',
@@ -2735,18 +2717,13 @@ async function openDroppedFile(path, fromRecent, forceTool) {
     connections[activePortId].hashFile(path);
     return;
   }
-  // v2.2.1：拖到 Claude 对话 tab（界面化 harness）上的文件 → 直接作为对话
+  // 拖到 Claude 对话 tab（界面化 harness）上的文件 → 直接作为对话
   // 附件（发送时随消息带上，Claude Read 原路径）。没有这个分支时 harness tab
-  // 拖文件会掉到 openFileSmart 变"打开文件"（用户实锤回归：最开始拖进对话
-  // 就是给 claude 的）。
+  // 拖文件会掉到 openFileSmart 变"打开文件"（用户实锤：拖进对话就是给 claude 的）。
   // fromRecent=true（「最近」快捷打开）时跳过：点快捷项的意图是打开文件本身，
   // 不该被当前恰好活动的对话 tab 截走。
-  // （它上面原有「拖到 CLI 终端 tab → 把路径当文本打进终端」的分支，2026-12-01
-  //   随 CLI 终端那种方式一起退役。）
-  // 全盘模块化阶段 3（M3）：处理函数由该类型在 tab 注册表登记（onDropFiles）
-  // ——原来这里写死 `kind === 'harness'` 调 window.harnessAddFilesByPath，
-  // 且有「闭包不存在就当普通文件继续打开」的守卫：登记方**同步**返回 false
-  // 表示没接住，这里照样往下走。不 await：与原来一样发了就走
+  // 处理函数由该类型在 tab 注册表登记（onDropFiles）：登记方**同步**返回
+  // false 表示没接住，这里照样往下走。不 await：发了就走
   if (!fromRecent && !forceTool) {
     const ac = activePortId && connections[activePortId];
     const spec = ac && ac.meta && tabKindSpec(ac.meta.kind);
@@ -2785,7 +2762,7 @@ async function _edInsertImageFromPath(path) {
     const j2 = await (await fetch('/api/ed/proxy_img', {method:'POST',
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({path})})).json();
     if (!j2.ok) { showBanner('读取图片失败：' + (j2.err || path), 4000, true); return true; }
-    blob = await (await fetch('/api/ed/img/' + j2.url.split('/').pop())).blob();   // a238 P2-7：原 img_data 路由不存在（404 JSON 被当 Blob 上传→魔数必拒→拖图恒失败），正确路由是 /api/ed/img/
+    blob = await (await fetch('/api/ed/img/' + j2.url.split('/').pop())).blob();   // 正确路由是 /api/ed/img/（错误响应被当 Blob 上传必被魔数拒）
   }
   const ext = (path.split('.').pop() || '').toLowerCase();
   const file = new File([blob], 'img.' + ext, {type: 'image/' + (ext === 'jpg' ? 'jpeg' : ext)});
@@ -2818,16 +2795,10 @@ if (btnOpen) {
   };
 }
 
-// 模块化一期：转 ES module——当时把跨文件/Python 裸引用消费名挂 window（全盘模块化
-// 阶段 3 已撤销：消费名一律改为 ES module 导出，见文件尾）。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3（M1）：编辑器类型在 tab 注册表上登记自己的联动。
-// 激活段原写在 switchTab 里（终端核心因此反向依赖本文件）；分组关闭的分派
-// 原是 util.js 里 `isEd → _edCloseNow` 的类型清单——跳过逐 tab 脏确认，因为
-// 分组关闭已给过一次总确认。编辑器族里由别的域复用编辑器 tab 框架的类型
-// 一并在这里登记（registerTabKind 对同一 kind 是合并，各域登记自己的钩子
-// 互不覆盖）。
+// 编辑器类型在 tab 注册表上登记自己的联动（终端核心 / util.js 不反向依赖
+// 本文件）。分组关闭跳过逐 tab 脏确认：分组关闭已给过一次总确认。
+// 编辑器族里由别的域复用编辑器 tab 框架的类型一并在这里登记
+// （registerTabKind 对同一 kind 是合并，各域登记自己的钩子互不覆盖）。
 registerTabKind('editor', {
   onActivate(conn) {
     // 编辑器 tab：.note 聚焦 Editor.js 区，.txt 聚焦 textarea
@@ -2850,26 +2821,21 @@ for (const _k of ['hex', 'diff', 'bindiff', 'office', 'vcs', 'proxy', 'bitcalc']
   registerTabKind(_k, { closeForGroup(pid, conn) { _edCloseNow(conn); } });
 }
 
-// 全盘模块化阶段 3（M2）：后端指令「打开文件」的处理者登记到指令总线
-// （core/sense.js）。原来是总线里的 if 链直接调 openFileSmart，底层总线因此
-// 反向依赖编辑器。
+// 后端指令「打开文件」的处理者登记到指令总线（core/sense.js）
 onUiAction('open_file', (it) => openFileSmart(it.path, 'auto'));
 // 文件关联双击（壳 IPC 通道）：第二实例 / 首启 did-finish-load 后送达
 if (shell.available && shell.has('onOpenFile')) {
   shell.onOpenFile((p) => openFileSmart(p, 'auto'));
 }
 
-// 全盘模块化阶段 3（M3）：登记「编辑器族通用关闭」。hex / diff / office / vcs /
-// proxy / bitcalc / web 的 tab 都复用编辑器 tab 框架，它们的 ✕ 原来
-// 直接调本文件的 closeEditorTab；现在都走注册表的 tabClose，由这里兜底
+// 登记编辑器族通用关闭：hex / diff / office / vcs /
+// proxy / bitcalc / web 的 tab 都复用编辑器 tab 框架，✕ 走注册表的
+// tabClose，由这里兜底
 setEditorClose(closeEditorTab);
 
-// 全盘模块化阶段 3（M3）：侧栏「最近」列表里文件类条目的重开——原来写在
-// sidebar.js 的 openRecentItem 里，逐个直接调 diff / hex / log / office 各
-// 查看器与本文件的打开函数（侧栏因此依赖编辑器域与文档域）。分支顺序与
-// 各分支的判定条件逐字搬来；Office 一项改经文件分发注册表查打开器——
-// 后缀已不在 office-viewer.js 认识的范围里时（旧最近项）落到下面的通用
-// 打开，而不是让查看器报「不支持的类型」
+// 侧栏「最近」列表里文件类条目的重开。Office 一项经文件分发注册表查
+// 打开器——后缀不在 office-viewer.js 认识的范围里时（旧最近项）落到下面
+// 的通用打开，而不是让查看器报「不支持的类型」
 onRecentOpen('file', function (it) {
   // 文件分发：外部文件（extPath 绝对路径，含拖入）统一走 openDroppedFile 智能分发
   // （文本类含小 .log → 编辑器，超大 .log/未知 → 查看器）；
@@ -2878,7 +2844,7 @@ onRecentOpen('file', function (it) {
   const d = it.data || {};
   if ((d.kind === 'diff' || d.kind === 'bindiff') && d.a && d.b) return _openDiffViewer(d.a, d.b);   // 文件对比（文本/二进制）：A/B 两份快速重开
   if (d.kind === 'office' && d.path) {
-    const op = fileOpenerFor(d.path);   // a302：word/excel/ppt 快速重开（office viewer tab）
+    const op = fileOpenerFor(d.path);   // word/excel/ppt 快速重开（office viewer tab）
     if (op) return op.run(d.path);
   }
   if (d.kind === 'hex' && d.path) return _openHexViewer(d.path, d.name || it.label);   // bin/二进制：hex 模式快速重开
@@ -2887,15 +2853,15 @@ onRecentOpen('file', function (it) {
   return openEditorFile(d.name || d.path);
 });
 
-// 侧栏列表里编辑器族 tab 的字符数 / 行列文本（原 sidebar.js 直接调 _edStatText）
+// 侧栏列表里编辑器族 tab 的字符数 / 行列文本
 setEditorStatText(_edStatText);
 
-// 全盘模块化阶段 3（M3）：登记「智能打开」入口。文件树 / 树搜索 / 代码
+// 登记「智能打开」入口。文件树 / 树搜索 / 代码
 // 跳转 / 导航都要经 openFileSmart 打开文件，而本文件又要调它们的树函数
-// 与跳转函数——原来是它们直接调 openFileSmart，依赖图成环。现在一律经
-// 文件分发注册表（core/file-open.js）的 smartOpen
+// 与跳转函数——依赖成环，一律经文件分发注册表（core/file-open.js）的
+// smartOpen 解开
 registerSmartOpener(openFileSmart);
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { _mdPvSetTheme, __dragDbg, __dragProbe, _edCloseNow, _edGetContent, _edOnSwitchEditor, _edStatText, newFileMenuShow };
 export { openDroppedFile, openEditorFile, openFileSmart, showFilesModal, closeEditorTab, openDroppedFiles, _mdPvTheme };

@@ -1,7 +1,6 @@
 ﻿// ============================================================
-// 笔记库导航（notes-nav.js）：全局全文搜索（第 1 步）；双链/反链/标签/导出
-// 随后续步骤长成。设计来源：designer 方案 v3.5.296（/api/notes/* 只读扫描，
-// 与 /api/ed/* 零接触）。
+// 笔记库导航（notes-nav.js）：全局全文搜索、双链/反链/标签/导出。
+// /api/notes/* 只读扫描，与 /api/ed/* 零接触。
 // 快捷键 Ctrl+Alt+F 全库搜索——Ctrl+F 已是「当前文档内搜索」（sidebar.js），
 // Ctrl+Shift+F 会被它一并吃掉（未排除 shiftKey），故取三键组合。
 // ============================================================
@@ -13,8 +12,7 @@ import { extendTabKind } from '../core/tabs.js';
 import { _edConfirm } from '../core/dialog.js';
 import { _edGetContent, openEditorFile } from './editor.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：提升为模块顶层的 let（undefined 起步），函数体内直接 `X = …` 赋值
 let _nnLseq;
 function nnSearchShow() {
   let ov = document.getElementById('nnSearchOv');
@@ -64,7 +62,7 @@ async function nnDoSearch() {
   const q = ov.querySelector('#nnSearchQ').value.trim();
   if (!q) return;
   res.innerHTML = '<div class="nn-search-empty">搜索中…</div>';
-  const _myReq = ++_nnLseq || (_nnLseq = 1);   // a239 B3-P3: 连续两次搜索旧响应晚到不再覆盖新结果
+  const _myReq = ++_nnLseq || (_nnLseq = 1);   // 连续两次搜索旧响应晚到不再覆盖新结果
   let j;
   try {
     const r = await fetch('/api/notes/search', { method: 'POST',
@@ -117,8 +115,8 @@ async function nnOpenAndJump(name, line) {
     if (c && c.meta && c.meta.kind === 'editor' && c.meta.label === name) { conn = c; break; }
   }
   if (!conn) return;
-  // .note 的 Editor.js 实例化同步、块渲染异步（全审 G2：旧条件恒零等待）——
-  // 等 .ce-block 首块渲染出来再跳（上限 3s 兜底；Monaco/ta 同步就绪直接过）
+  // .note 的 Editor.js 实例化同步、块渲染异步——等 .ce-block 首块渲染出来再跳
+  // （上限 3s 兜底；Monaco/ta 同步就绪直接过）
   const deadline = Date.now() + 3000;
   while (Date.now() < deadline) {
     if (conn.monaco || conn.ta) break;
@@ -159,7 +157,7 @@ function nnJumpLine(conn, line) {
   }
 }
 
-// ---- 全局快捷键（全库搜索，v3.5.310 可配置，默认 Ctrl+Alt+F，严格三键匹配）----
+// ---- 全局快捷键（全库搜索，可配置，默认 Ctrl+Alt+F，严格三键匹配）----
 // 注：文档内搜索默认 Ctrl+F（sidebar.js 等，可配置）。两键若被用户设成相同
 // 组合，本监听（页面捕获层）先于冒泡层命中=全库搜索优先——设置页帮助文如实
 // 提示勿设同键，无自动撞键检测。
@@ -171,7 +169,7 @@ document.addEventListener('keydown', e => {
 }, true);
 
 // ============================================================
-// v3.5.297 双链 [[]] + 反链面板
+// 双链 [[]] + 反链面板
 // ============================================================
 
 // 反链面板开关（editor.js 工具栏 🔗 链接按钮 → 这里）
@@ -270,7 +268,7 @@ function nnBindWikiClick(conn) {
     if (!m) return;
     e.preventDefault(); e.stopPropagation();
     const target = m[1].trim();
-    // 全审 S1：面板数据（conn._nnLinks）只在面板开过才有——默认态不能依赖它
+    // 面板数据（conn._nnLinks）只在面板开过才有——默认态不能依赖它
     // 判「不存在」。先候选名探测（命中已存在文件即打开），全失败才走新建确认。
     const hit = conn._nnLinks && conn._nnLinks.outgoing
       && conn._nnLinks.outgoing.find(x => x.target === target);
@@ -350,7 +348,7 @@ function nnLinkifyPreview(pv, conn) {
       if (!a) return;
       e.preventDefault();
       const t = a.dataset.nnw;
-      // 全审 L2：候选名直接探测打开（旧死请求 backlinks 响应未用，删）
+      // 候选名直接探测打开（backlinks 面板数据只在面板开过才有，不依赖它）
       nnTryOpen([t, t + '.note', t + '.md', t + '.txt'], t, conn);
     });
   }
@@ -375,7 +373,7 @@ async function nnTryOpen(cands, label, conn) {
 }
 
 // ============================================================
-// v3.5.301 图片右键复制（用户需求）：库内图片（/api/ed/img/*）右键直接复制
+// 图片右键复制（用户需求）：库内图片（/api/ed/img/*）右键直接复制
 // 图片本体到剪贴板——非 png 先经 canvas 转 png（剪贴板只收位图，gif 取静帧）；
 // 外部图片不拦（保留原生菜单）。document 级事件委托，零挂点不碰 Editor.js。
 // ============================================================
@@ -410,7 +408,7 @@ async function nnCopyImage(url) {
 }
 
 // ============================================================
-// v3.5.305 双链/标签 输入补全 + 阅读态染色（用户实锤「没有特殊化显示，
+// 双链/标签 输入补全 + 阅读态染色（用户实锤「没有特殊化显示，
 // 没有快捷键快速打标签快速引入」）
 // ============================================================
 
@@ -505,7 +503,7 @@ function _nnSugApply() {
   const node = rng.startContainer;
   if (node.nodeType !== 3) return;
   const off = rng.startOffset;
-  // v3.5.308（全审F7）：应用前复验触发串仍在光标前——浮层开着按 Home/End/
+  // 应用前复验触发串仍在光标前——浮层开着按 Home/End/
   // PgUp 移了光标（无 input 事件不触发重检测）时，按旧 triggerLen 盲删会错乱
   const det = _nnSugDetect(ce);
   if (!det || det.kind !== kind) return;
@@ -562,20 +560,20 @@ document.addEventListener('click', e => {
 });
 
 // ---- 阅读态染色（非聚焦块包 span.nn-hl，聚焦即还原；编辑中块不处理避免
-// caret 扰动）。零污染真实机制（全审F9修正）：Editor.js paragraph save() 取
+// caret 扰动）。染色零污染落盘：Editor.js paragraph save() 取
 // innerHTML，但 Saver 落盘前走 sanitizer 白名单——span 非白名单被 unwrap 保
-// 文本（vendor 偏移 ~50478 实证）。注意：未来任何工具写 sanitize:{text:true}
+// 文本。注意：未来任何工具写 sanitize:{text:true}
 // 这类放行配置即破此防线——新内联工具必须走对象形 sanitize。
 function _nnUnwrapHl(scope) {
   scope.querySelectorAll('span.nn-hl').forEach(sp => {
     sp.parentNode.replaceChild(document.createTextNode(sp.textContent), sp);
   });
-  // v3.5.308（全审F6）：合并拆散的相邻文本节点——Ctrl+点击的落点窗口检测
+  // 合并拆散的相邻文本节点——Ctrl+点击的落点窗口检测
   // 只读单节点文本，不合并则相邻片段里的 [[..]] 找不到
   try { scope.normalize(); } catch (_) {}
 }
 const _NN_HL_TEXT = /(\[\[[^\[\]\n]{1,120}\]\])|(#[\p{L}_][\p{L}\p{N}_]{0,39}?(?=$|[\s，。、；：！？（）【】《》「」"'`,;:!?.\-(){}[\]|*=+&%$@~^<>/]))/gu;
-const _nnHlSig = new WeakMap();   // 块文本签名——打断「染色DOM变更→onChange→再染色」自激环（designer补档风险2）
+const _nnHlSig = new WeakMap();   // 块文本签名——打断「染色DOM变更→onChange→再染色」自激环
 function _nnHlBlock(blk) {
   if (blk.contains(document.activeElement)) return;   // 编辑中块不动
   const hasHl = !!blk.querySelector('span.nn-hl');
@@ -629,7 +627,7 @@ document.addEventListener('focusin', e => {
 }, true);
 
 // ============================================================
-// v3.5.298 标签 #tag 聚合（📝 笔记弹窗顶部 chips，点选过滤文件列表）
+// 标签 #tag 聚合（📝 笔记弹窗顶部 chips，点选过滤文件列表）
 // ============================================================
 let _nnTagMap = null;    // name -> [tags]（过滤用，随 chips 一起拉）
 
@@ -668,7 +666,7 @@ function nnFilterListByTag(modal, listEl, tag) {
 }
 
 // ============================================================
-// v3.5.299 导出 .md（仅 .note；当前编辑内容所见即所得，409 确认覆盖）
+// 导出 .md（仅 .note；当前编辑内容所见即所得，409 确认覆盖）
 // ============================================================
 async function nnExportMd(conn) {
   if (!conn.isNote) { showBanner('仅块笔记（.note）支持导出 .md', 3000, true); return; }
@@ -693,16 +691,13 @@ async function nnExportDo(conn, content, overwrite) {
   } catch (e) { showBanner('导出失败: ' + e, 4000, true); }
 }
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-// 全盘模块化阶段 3（M3）：这组函数挂到 editor 类型的扩展点上——原来是
-// editor.js 里 `typeof nnXxx === 'function'` 探测后直接调，编辑器因此依赖
-// 本文件，而本文件又要取编辑器的内容与打开函数。editor.js 经 nnHook 查表
-// 取用；上面的 window 挂载留给回归入口
+// 这组函数挂到 editor 类型的扩展点上：编辑器与本文件互相取用（editor.js
+// 要笔记功能，这里要编辑器的内容与打开函数），经注册表解耦，editor.js
+// 经 nnHook 查表取用
 extendTabKind('editor', 'note', {
   nnBindWikiClick, nnExportMd, nnHlSchedule, nnLinkifyPreview,
   nnRefreshLinksIfOpen, nnRenderTagFilter, nnToggleLinks,
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面改为 ES module 导出
 export { nnBindWikiClick, nnExportMd, nnHlSchedule, nnLinkifyPreview, nnRefreshLinksIfOpen, nnRenderTagFilter, nnToggleLinks };

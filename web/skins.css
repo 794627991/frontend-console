@@ -1,15 +1,15 @@
 /* ============================================================
-   风格桥接层（v4.1 批次1 · 瑞士排版）
+   风格桥接层（瑞士排版）
    ============================================================
    架构（用户拍板「桥接」）：style.css 主体零改动，全部风格样式以
    html[data-style="X"] 高优先级覆盖实现，本文件承载全部增量。
    与 data-theme（配色维度）正交：skin.js 仅在「点击切风格」那一刻
    联动配套配色（走 applyTheme 现成通道），此后换色完全自由——
-   「任意配色 × 本风格形态」都必须自洽（用户实锤教训：调色微调
-   曾 !important 锁死在 data-style 上，切深色配色后红 accent/
+   「任意配色 × 本风格形态」都必须自洽（用户实锤：调色微调
+   !important 锁死在 data-style 上，切深色配色后红 accent/
    白终端底不跟随 → 全窗不统一）。
 
-   两条铁律（桥接层的税，维护者必读）：
+   四条铁律（桥接层的税，维护者必读）：
    ①调色微调只准挂 html[data-style="X"][data-theme="配套"] 组合
      选择器（specificity 0,2,2 稳压主题块 0,1,1，无需 !important）；
      data-style 单挂的块只准放形态/装饰，颜色一律 var(--*) 跟随
@@ -43,7 +43,7 @@
    直角纪律自洽，无例外名单；功能性 mask-image 不受影响 */
 html[data-style="swiss"] * { border-radius: 0 !important; box-shadow: none !important; }
 
-/* 聚焦补偿（铁律②）：原光环是 box-shadow，已被通配清掉 */
+/* 聚焦补偿（铁律②）：原 box-shadow 聚焦光环被通配清掉，这里补轮廓 */
 html[data-style="swiss"] *:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
 
 /* 背景：科技感 accent 网格 → 细竖线网格（结构线色 5% 混入，深浅
@@ -107,15 +107,15 @@ html[data-style="swiss"][data-theme="paper"] {
 }
 
 /* ============================================================
-   风格 · 极光玻璃（Aurora Glass）  批次2 · 配套 onedark
+   风格 · 极光玻璃（Aurora Glass） · 配套 onedark
    深空底 + 流动极光 + 玻璃卡片（半透明/blur/高光描边）
    性能红线：backdrop-filter 只上侧栏/弹窗/横幅卡片层——
    终端区（.xterm-wrap 系）永不模糊；极光动画只用 transform
    （合成器层），无 background-position 类逐帧重绘
-   a278 性能模式（data-perf）：虚机 GPU 上 backdrop-filter 是每帧
+   性能模式（data-perf）：虚机 GPU 上 backdrop-filter 是每帧
    大头（用户 devtools 追踪实锤 GPUTask 1331ms），关 blur 保流畅
    ============================================================ */
-html[data-style="aurora"] body::before { display: none; }   /* 科技网格退场 */
+html[data-style="aurora"] body::before { display: none; }   /* 关掉默认科技网格 */
 /* 极光层：双光斑 blur 缓移（rgba 白系高光为跨主题装饰色，
    铁律④：图形级可见即可，非文字载体） */
 html[data-style="aurora"] body::after {
@@ -127,7 +127,7 @@ html[data-style="aurora"] body::after {
     radial-gradient(520px 360px at 45% 105%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%);
   animation: sk-aurora 26s ease-in-out infinite alternate;
 }
-/* a278 性能模式：极光光斑也停（每帧合成 64px blur 的全屏层=虚机 GPU 大户） */
+/* 性能模式：极光光斑也停（每帧合成 64px blur 的全屏层=虚机 GPU 大户） */
 html[data-style="aurora"][data-perf] body::after { display: none; }
 @keyframes sk-aurora {
   from { transform: translate(0, 0) scale(1); }
@@ -141,7 +141,7 @@ html[data-style="aurora"] .banner {
   backdrop-filter: blur(14px);
   border-color: rgba(255, 255, 255, 0.16);
 }
-/* a278 性能模式：关 backdrop-filter，背景提高到不透明度补偿 */
+/* 性能模式：关 backdrop-filter，背景提高到不透明度补偿 */
 html[data-style="aurora"][data-perf] .sidebar,
 html[data-style="aurora"][data-perf] .modal,
 html[data-style="aurora"][data-perf] .banner {
@@ -154,14 +154,14 @@ html[data-style="aurora"] .banner {
 }
 
 /* ============================================================
-   风格 · 磷光终端（Phosphor CRT）  批次2 · 配套 darkgreen
+   风格 · 磷光终端（Phosphor CRT） · 配套 darkgreen
    静态扫描线 + CRT 暗角 + 等宽 UI + 磷光辉光（小范围）
    性能红线：扫描线/暗角全静态（background-position 动画是逐帧
    重绘核弹，工作界面长亮不做）；text-shadow 只上标题/选中态等
    小面积元素，绝不全局通配
    ============================================================ */
 html[data-style="crt"] { --font-ui: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
-/* body::before（原科技网格）→ 扫描线；body::after → 暗角 */
+/* body::before（默认科技网格位）→ 扫描线；body::after → 暗角 */
 html[data-style="crt"] body::before {
   background-image: repeating-linear-gradient(0deg,
     transparent 0 2px, rgba(0, 0, 0, 0.16) 2px 4px);
@@ -183,9 +183,9 @@ html[data-style="crt"] * { border-radius: 2px !important; }
 html[data-style="crt"] *:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ============================================================
-   风格 · 合成波 '84（Synthwave）  批次2 v2 重做 · 配套 onedark
+   风格 · 合成波 '84（Synthwave） · 配套 onedark
    暗夜紫底 + 底缘渐隐网格 + 霓虹辉光点缀
-   v1 教训（用户实锤「太丑」）：海报式大装饰（34% 高透视旋转
+   用户实锤「太丑」：海报式大装饰（34% 高透视旋转
    网格横穿工作区）在工作界面是噪声——装饰只许贴底缘渐隐、
    霓虹只上按钮/边框辉光，底色交给 onedark 暗紫夜
    ============================================================ */
@@ -223,13 +223,13 @@ html[data-style="synth"] .logo .ver {
 }
 
 /* ============================================================
-   风格 · 航电 HUD（Avionics）  批次2 · 配套 amber
+   风格 · 航电 HUD（Avionics） · 配套 amber
    琥珀单色纪律 + 等宽全 UI + 左缘刻度尺 + 缓扫琥珀带
    扫描带动画用 transform（合成器层）；角括号只上横幅
    （banner 伪元素空闲已核）
    ============================================================ */
 html[data-style="hud"] { --font-ui: "Cascadia Code", "JetBrains Mono", Consolas, monospace; }
-/* body::before（原网格）→ 左缘刻度尺 */
+/* body::before（默认科技网格位）→ 左缘刻度尺 */
 html[data-style="hud"] body::before {
   background-image: repeating-linear-gradient(180deg,
     color-mix(in srgb, var(--accent) 45%, transparent) 0 1px, transparent 1px 12px);
@@ -262,7 +262,7 @@ html[data-style="hud"] .dd-label,
 html[data-style="hud"] .sidebar-sheet-tab { letter-spacing: 2px; }
 
 /* ============================================================
-   风格 · 新粗野（Neo-Brutalism）  批次3 · 配套 apricot
+   风格 · 新粗野（Neo-Brutalism） · 配套 apricot
    全直角 + 近黑粗边 + 硬位移阴影（正面清单）+ 黄底黑字主按钮
    硬阴影全静态；:active 位移是 transform（不触发重排）
    ============================================================ */
@@ -282,7 +282,7 @@ html[data-style="brutal"] .btn.primary { background: #ffd23f; color: #1a1a1a; }
 html[data-style="brutal"] .cmd-add button { background: #ffd23f; color: #1a1a1a; }
 
 /* ============================================================
-   风格 · 仪器面板（Instrument Panel）  批次3 · 配套 warmgray
+   风格 · 仪器面板（Instrument Panel） · 配套 warmgray
    金属渐变面板 + LED 呼吸 + 物理按压 + 丝印字
    LED 动画 opacity（合成器层）；按压 translateY
    ============================================================ */
@@ -314,7 +314,7 @@ html[data-style="instrument"] .sidebar-sheet-tab {
 }
 
 /* ============================================================
-   风格 · 墨韵（Ink Wabi-sabi）  批次3 · 配套 paper
+   风格 · 墨韵（Ink Wabi-sabi） · 配套 paper
    近直角微圆 + 淡墨边 + 按钮宽字距 + 朱印 logo
    ============================================================ */
 html[data-style="ink"] * { border-radius: 3px !important; }

@@ -1,5 +1,5 @@
-// 回放核心：不再把全量行拉到前端（G 级日志会几百 MB 内存 + 每次拖拽全量重建
-// DOM 百万节点，直接卡死）。改为：打开只拉元信息；播放按需分页拉行；拖拽
+// 回放核心：全量行不拉到前端（G 级日志会几百 MB 内存 + 每次拖拽全量重建
+// DOM 百万节点，直接卡死）。打开只拉元信息；播放按需分页拉行；拖拽
 // 用 /api/replay_seek 二分定位行号；replayBody DOM 节点数设上限，超出裁掉
 // 头部旧行——回放只看"最新输出"，裁头不影响体验却保住内存。
 import { $, fmtTs } from '../core/util.js';
@@ -121,7 +121,7 @@ $('replaySpeed').onchange = () => {
   playReplay();                   // 已停则启动；播放中 rAF 循环自然用新速
 };
 // 拖拽进度条：input 只更新时间标签（廉价），change（松手）才真正 seek——
-// 旧版 oninput 每帧全量重建 DOM，G 级日志拖几下就卡死。
+// 别在 oninput 里全量重建 DOM：G 级日志拖几下就卡死。
 $('replaySeek').oninput = function() {
   $('replayTime').textContent = fmtDur(parseInt(this.value));
 };
@@ -148,7 +148,7 @@ $('replaySeek').onchange = async function() {
 // ============================================================
 // 右侧工具面板（搜索 / 感知 / 分析 / 命令）
 // ============================================================
-// a444：折叠态改为「面板 0 宽 + 标签栏右上角图标按钮」——完全让出横向空间。
+// 折叠态 =「面板 0 宽 + 标签栏右上角图标按钮」——完全让出横向空间。
 // 展开入口 = #aiPanelBtn（折叠时显示）；折叠入口 = 面板头部的 › 按钮。
 function _aiPanelSyncBtn() {
   const p = $('aiPanel'), b = $('aiPanelBtn');
@@ -164,9 +164,9 @@ function _aiPanelRefit() {
   requestAnimationFrame(fire);        // 过渡起点先适配一次
   setTimeout(fire, 340);              // 过渡（width .3s）结束后按最终宽度再适配
 }
-// a59x（用户令「默认状态下终端助手收起」）：启动默认折叠；用户展开则记忆
+// （用户令「默认状态下终端助手收起」）：启动默认折叠；用户展开则记忆
 // （localStorage ai_panel_open），下次启动跟随上次选择；无记录恒收起。
-// 写点收口在 _aiPanelSet（三处点击全走它）。
+// 写点收口在 _aiPanelRemember（三处点击全走它）。
 const _AI_PANEL_KEY = 'ai_panel_open';
 function _aiPanelRemember(open) {
   try { localStorage.setItem(_AI_PANEL_KEY, open ? '1' : '0'); } catch (_) {}
@@ -200,7 +200,7 @@ $('aiPanel').querySelector('.ai-icon').addEventListener('click', () => {
     _aiPanelRefit();
   }
 });
-// a59x 默认态：无「用户上次展开」记录 → 折叠起步（复用折叠链保按钮/-refit 同步）
+// 默认态：无「用户上次展开」记录 → 折叠起步（复用折叠链保按钮/-refit 同步）
 (function () {
   let open = false;
   try { open = localStorage.getItem(_AI_PANEL_KEY) === '1'; } catch (_) {}
@@ -223,10 +223,5 @@ document.querySelectorAll('.panel-tab').forEach(tab => {
   };
 });
 
-// ---- 搜索（v0.3.0：用 xterm SearchAddon + decoration 高亮） ----
-
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// ---- 搜索（xterm SearchAddon + decoration 高亮） ----
 export { _aiPanelSyncBtn, openReplay };

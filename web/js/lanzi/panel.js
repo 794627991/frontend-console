@@ -1,10 +1,9 @@
-// lanzi/panel.js — Lanzi 专栏宿主（a672 建栏；a673 模块化拆分）
+// lanzi/panel.js — Lanzi 域宿主
 //
-// 为什么单独一个 tab：原来额度挤在代理面板里、登录/机器人挤在 harness 侧栏
-// 小浮层里，三样都跟「代理转发」没直接关系，只是历史上都挂在代理模块下。
-// 现在集中成一个专栏，代理面板回到纯粹转发职责。
+// 独立 tab 的理由：额度/登录/机器人跟「代理转发」没有直接关系，
+// 集中到本域后，代理面板只留纯粹转发职责。
 //
-// 生效范围（用户定调）：额度/负载只在**上游 host 是 lanz.hikvision.com**
+// 生效范围（用户定调）：额度/负载只在**上游 host 是 lanzi 网关**
 // 时才有意义。判据取后端下发的 lanz_active（认上游、不认 base_url——代理
 // 会改 base_url，上游不会）。非 lanzi 网关时额度区显示占位提示，登录与
 // 机器人照常可用。
@@ -34,7 +33,7 @@ import { addFaqItem } from '../sys/settings.js';
 //   · 抽屉分组「全部关闭」的分派：本域的页签是编辑器系的通用页签，出册走 _edCloseNow
 //     （portId 必填——它用 delete connections[conn.portId] 出册）
 //   · harness 侧栏的「机器人 / 登录」入口按钮（bot-button.js）
-//   · 公司内部技能的中文说明（harness 的技能列表用）
+//   · 企业技能的中文说明（harness 的技能列表用）
 //   · 设置里常见问题速查的一条
 import './style.js';
 import { styleReady } from './style.js';
@@ -58,8 +57,7 @@ registerSkillZh({
   'sso-login': '自动化 SSO 登录，取可复用的会话 cookie',
 });
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// _lzConn / _lzTeardown 在下方函数里赋值，先在模块顶层声明占位（undefined 起步）
 let _lzConn;
 let _lzTeardown;
 
@@ -365,10 +363,9 @@ document.addEventListener('click', (ev) => {
   }
 }, true);
 
-// 全盘模块化阶段 3（M3）：Lanzi 专栏收尾（停 3s 轮询 + 收起模型负载悬浮卡并停
-// 其 20s tick）——原来是 editor.js 的 _edCloseNow 按 kind 直接调 window._lzTeardown；
-// 改为在 tab 注册表登记关闭通知。_lzTeardown 是 buildLanziTab 里生成的闭包，
-// 没 Lanzi tab 时不在线，保持原来的 typeof 守卫
+// Lanzi 域收尾（停 3s 轮询 + 收起模型负载悬浮卡并停
+// 其 20s tick）经 tab 注册表登记关闭通知。_lzTeardown 是 buildLanziTab 里
+// 生成的闭包，没 Lanzi tab 时不在线，调用处需 typeof 守卫
 addTabDisposed((conn) => {
   if (conn.meta && conn.meta.kind === 'lanzi') {
     try { if (typeof _lzTeardown === 'function') _lzTeardown(); } catch(e){}

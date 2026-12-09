@@ -1,4 +1,4 @@
-// harness main(v3.0):buildClaudeHarnessTab 语句体+壳——DOM 拼装/事件绑定/散落赋值。
+// harness main():buildClaudeHarnessTab 语句体+壳——DOM 拼装/事件绑定/散落赋值。
 import { ICO, ICO16 } from '../core/icons.js';
 import { apiPost, connections, esc, showBanner, tabs, termArea } from '../core/util.js';
 import { _initTabDrag, registerTabKind, switchTab } from '../core/tabs.js';
@@ -8,13 +8,13 @@ import { DocView, _subDocOpenTids } from '../doc/view/index.js';
 import { HgState } from './hgstate.js';
 import { _hgActEl, _hgAskDockEl, _hgAttsEl, _hgConn, _hgFileEl, _hgFlow, _hgInput,
   _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
-  _hgScrollBottom, _hgSearchEl, _hgSendBtn, _hgTitleEl, _hgWrap, _histBusy, _railRaf,
+  _hgScrollBottom, _hgSearchEl, _hgSendBtn, _hgTitleEl, _hgWrap, _railRaf,
   _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl,
   set__codeIO, set__dynRaf, set__hgActEl, set__hgAskDockEl, set__hgAttsEl, set__hgConn,
   set__hgCostEl, set__hgCtxInFlight, set__hgCwdEl, set__hgFileEl, set__hgFlow,
   set__hgInput, set__hgJumpBtm, set__hgLeftNearBottom, set__hgListEl, set__hgMentionEl,
   set__hgOverlayEl, set__hgQ, set__hgRailEl, set__hgScrollBottom, set__hgSearchEl,
-  set__hgSendBtn, set__hgStateEl, set__hgTitleEl, set__hgWrap, set__histBusy,
+  set__hgSendBtn, set__hgStateEl, set__hgTitleEl, set__hgWrap,
   set__railRaf, set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
   set_dynEl, set_qDrag, set_queueEl, set_quoteBodyEl, set_quoteEl, set_visBtnEl,
   set_visIndEl, visIndEl } from './state.js';
@@ -47,8 +47,8 @@ import { skRepoOpen } from './skills.js';
 import { teamMount, teamOf } from './teampanel.js';
 import { mentionList, teamRowClick } from './teamdirect.js';
 
-// ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
-// window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
+// ---- 闭包内赋值的导出：ESM 的 import 绑定只读，跨文件写入经这里提升为
+// 模块顶层的 let（赋值处直接 `X = …`；读走下方 export 的 live binding）
 let _APP_VER;
 let _hgDiag;
 let _hgDynTick;
@@ -203,15 +203,15 @@ function buildClaudeHarnessTab(opts = {}) {
   _HG.conn = _hgConn;
   _HG.cache = {};
   _HG.atts = [];
-  _HG.attsBy = {};   // v2.3.0：未发送附件按会话暂存（切走存/切回恢复，用户实锤丢图）
+  _HG.attsBy = {};   // 未发送附件按会话暂存（切走存/切回恢复，用户实锤丢图）
   _HG.sid = null;
-  _HG.rowById = {}; _HG.uidN = 0; _HG.run = null;
+  _HG.rowById = {}; _HG.uidN = 0;
   _HG.think = null; _HG.grp = null; _HG.histNav = null; _HG.mention = null;
   switchTab(portId);
 
   set__hgQ((s) => _hgWrap.querySelector(s));
   set__hgFlow(_hgQ('[data-hg-flow]')), set__hgInput(_hgQ('[data-hg-input]')),
-        set__hgAskDockEl(_hgQ('[data-hg-askdock]')),   // v3.4.61：ask 面板 dock（输入卡上方）
+        set__hgAskDockEl(_hgQ('[data-hg-askdock]')),   // ask 面板 dock（输入卡上方）
         set__hgJumpBtm(_hgQ('[data-hg-jumpbtm]')), set__hgRailEl(_hgQ('[data-hg-rail]')),
         set__hgStateEl(_hgQ('[data-hg-state]')), set__hgCostEl(_hgQ('[data-hg-cost]')),
         set__hgSendBtn(_hgQ('[data-hg-send]')), set__hgTitleEl(_hgQ('[data-hg-title]')),
@@ -219,22 +219,22 @@ function buildClaudeHarnessTab(opts = {}) {
         set__hgListEl(_hgQ('[data-hg-sessions]')), set__hgSearchEl(_hgQ('[data-hg-search]')),
         set__hgFileEl(_hgQ('[data-hg-file]')), set__hgOverlayEl(_hgQ('[data-hg-overlay]')),
         set__hgMentionEl(_hgQ('[data-hg-mention]')), set__hgActEl(_hgQ('[data-hg-activity]'));
-  // Agent Teams（2026-12-07）：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
+  // Agent Teams：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
   // 的模板里，布线与登记在 teampanel.js
   teamMount();
-  _hgRailBind();   // v3.2.10：轨道点击绑定（builder 内元素就绪后）
-  // v3.5.296（用户实锤「两个会话都在活跃，但看不出来该会话活跃」）：会话行
+  _hgRailBind();   // 轨道点击绑定（builder 内元素就绪后）
+  // （用户实锤「两个会话都在活跃，但看不出来该会话活跃」）：会话行
   // busy ● 只在 SSE 特定时机随 refreshSessions 重渲——非当前会话的 busy
   // 变化根本不触发列表刷新。10s 周期对账（本地亚秒级接口，开销可忽略），
   // 配合行首 spinner（renderList）让活跃态可见
-  // a676：待答徽章最多滞后 10s——只在本会话收到 ask 事件时立刷一次（见
+  // 待答徽章最多滞后 10s——只在本会话收到 ask 事件时立刷一次（见
   // ask-md.js 的 askRender 尾部），跨会话仍靠这一拍兜底。
   setInterval(() => { try { refreshSessions(); } catch (_) {} }, 10000);
-  // v2.24 大会话 DOM 卸载（见 _hgFlowUnloadInit）：切走 tab 快照清空、切回恢复
+  // 大会话 DOM 卸载（见 _hgFlowUnloadInit）：切走 tab 快照清空、切回恢复
   _HG.flowEl = _hgFlow;
   _HG.flowSnap = '';
 
-  // v3.4.67（用户实锤「如果我已经在底，所有输出都必须渲染到底」）：粘底跟读。
+  // （用户实锤「如果我已经在底，所有输出都必须渲染到底」）：粘底跟读。
   // 旧判据「渲染后量距 >150px=在看历史」有个致命时序：Edit/MultiEdit diff 卡
   // 生而展开一次 append 数百 px，渲染后量距必超 150——贴底跟读被误判成看
   // 历史，从此每条增量都不再拽底（用户被甩下，手动滚才能跟上）。改 scroll
@@ -242,7 +242,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 前的贴底状态被记住，渲染后无条件拽底；用户真翻上去（>150）才放权，拉回
   // 底部（<120）自动恢复跟随。
   _HG.stickBtm = true;
-  // v3.4.69e（用户实锤「F12 没反应」）：WebView2 无 DevTools——页面内诊断
+  // （用户实锤「F12 没反应」）：WebView2 无 DevTools——页面内诊断
   // 系统。全局环形日志（最近 60 条，时间+标签+消息），顶栏 ⓘ 钮点击弹出。
   // 重建/重渲/审计/自愈全路径埋点，替代控制台排查切回丢失问题
   _HG.diag = [];
@@ -255,7 +255,7 @@ function buildClaudeHarnessTab(opts = {}) {
     } catch (_) {}
   };
   _hgDiag('boot', (window._HG_VER || 'v?') + ' 会话页构建完成');
-  // v3.5.0+（用户拍板「harness 版本与工具版本分离」）：静态 _HG_VER 仅首屏
+  // +（用户拍板「harness 版本与工具版本分离」）：静态 _HG_VER 仅首屏
   // 兜底，启动即拉单一源覆盖（bump 只改 src/harness/__init__.py 一处）；
   // 工具发版版本（APP_VERSION）一并取回供 ⓘ 双行显示
   fetch('/api/harness/version').then(r => r.json()).then(j => {
@@ -263,11 +263,11 @@ function buildClaudeHarnessTab(opts = {}) {
     window._HG_VER = 'v' + j.harness;
     _APP_VER = j.app || '';
   }).catch(() => {});
-  // a628（用户令「harness 的这个完全由 log 系统取代，ⓘ 标记可以删了」）：
+  // （用户令「harness 的这个完全由 log 系统取代，ⓘ 标记可以删了」）：
   // 顶栏 ⓘ 诊断按钮删除——职能由后端 log 系统取代（启动行打 harness+工具
   // 双版本，流水经 console hook/worker 回传进 backend_log）。_hgDiag 环形
   // 缓冲与版本 fetch 保留（其余埋点/_HG_VER 消费者仍依赖）。
-  // a271（性能追踪实锤：滚动 handler 同步读 scrollHeight/scrollTop → 419 次
+  // （性能追踪实锤：滚动 handler 同步读 scrollHeight/scrollTop → 419 次
   // Layout 中 262 次被滚动事件强制同步触发 = 翻页一卡一卡真身）。rAF 合帧：
   // 读几何挪进 requestAnimationFrame（与渲染同帧合并，多次 scroll 一帧只算一次）
   let _scrollRaf = 0;
@@ -281,7 +281,7 @@ function buildClaudeHarnessTab(opts = {}) {
       else if (gap > 150) _HG.stickBtm = false;
     });
   });
-  // a671（用户实锤两个现象：①发消息后「工作中」转圈看不见；②切会话不贴底，
+  // （用户实锤两个现象：①发消息后「工作中」转圈看不见；②切会话不贴底，
   // 底部一片空白、上方的模型名等内容被顶出视口）——同一根因：`.h-grp` 是
   // `content-visibility:auto` + `contain-intrinsic-size:auto 600px`，屏幕外
   // 的组先按 600px **估高**。`scrollTop = scrollHeight` 一次写入只能滚到
@@ -292,15 +292,15 @@ function buildClaudeHarnessTab(opts = {}) {
   //（约 130ms，用户来不及手动滚动）；高度稳定即停，零额外开销。
   let _hgSbRaf = 0, _hgSbN = 0, _hgSbH = -1;
   set__hgScrollBottom((force) => {
-    if (_HG.noScroll) return;   // v2.16：历史重建期间不滚（几百行逐行 append 会反复重排）
-    // v2.20：用户翻上去看历史时不抢滚动条（用户实测「看之前思考时 AI 一回复
+    if (_HG.noScroll) return;   // 历史重建期间不滚（几百行逐行 append 会反复重排）
+    // 用户翻上去看历史时不抢滚动条（用户实测「看之前思考时 AI 一回复
     // 就被拉到最下面」）。force=true（自己发消息、切会话回底）不受限。
-    // v3.4.67：粘底跟读优先——stickBtm（渲染前在底）时无条件拽底，大块渲染
+    // 粘底跟读优先——stickBtm（渲染前在底）时无条件拽底，大块渲染
     // 把底推远也不再误判；仅用户真翻上去（scroll 判 >150 置假）才回旧判据。
     if (!force && !_HG.stickBtm &&
         _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight > 150) return;
     _hgFlow.scrollTop = _hgFlow.scrollHeight;
-    // 布局二次兜底（v2.5）+ 物化追真底（a671，见上）
+    // 布局二次兜底+ 物化追真底（见上）
     if (_hgSbRaf) cancelAnimationFrame(_hgSbRaf);
     _hgSbN = 0;
     _hgSbH = -1;
@@ -318,69 +318,68 @@ function buildClaudeHarnessTab(opts = {}) {
     _hgSbRaf = requestAnimationFrame(step);
   });
 
-  // ==================== 交互式提问卡片（v2.17）====================
+  // ==================== 交互式提问卡片====================
   // 模型调 mcp__harness__ask_user → 后端 emit kind:'ask' → 这里渲染成可点选项。
   // 提交后 POST /ask/answer，后端唤醒阻塞中的 MCP 工具调用，模型拿到选择继续。
 
   // 卡片状态存在 dataset 而非 JS 属性：切走再切回走的是 innerHTML 快照路径
   // （_HG.cache），元素被重建、JS 属性全丢，但 dataset 随 HTML 一起回来。
-  // 这与 v2.12 把抽屉开合委托化是同一个坑。
+  // 这与 把抽屉开合委托化是同一个坑。
 
-  // 每题作答齐备判定：选项选中 or 自由输入有内容（v2.24.3 输入也算作答）
+  // 每题作答齐备判定：选项选中 or 自由输入有内容（输入也算作答）
 
   // 点击选项（flow 委托调用）：单选置换、多选切换
-
 
   // 用户提交后定稿卡片：显示已选、禁用交互
 
   // ==================== markdown / 代码块 ====================
-  // v2.24 懒高亮：代码块进视口才增强+高亮（IntersectionObserver 单例，滚到
+  // 懒高亮：代码块进视口才增强+高亮（IntersectionObserver 单例，滚到
   // 哪亮到哪；懒抽屉点开时其内容也经此通道——挂在视口内的即刻触发）
   set__codeIO(null);
 
   // ==================== 附件 chip / 图片预览 ====================
 
-  // ==================== 过程抽屉（v2.7：非回答过程全部收进折叠抽屉）====
-  // v2.11：双抽屉——「思考」（thinking 段）与「执行」（工具调用）各一个，
+  // ==================== 过程抽屉（：非回答过程全部收进折叠抽屉）====
+  // 双抽屉——「思考」（thinking 段）与「执行」（工具调用）各一个，
   // 都靠 AI 侧（左）对齐放 AI 气泡上方；busy 且 AI 尚未输出文本时，思考
   // 抽屉组头动画显示「AI 正在思考中…」，回复结束才定稿收尾。
-  // v2.12：抽屉开合改为 flow 级事件委托——innerHTML 快照恢复（切会话再切回）
+  // 抽屉开合改为 flow 级事件委托——innerHTML 快照恢复（切会话再切回）
   // 不丢监听器；多个抽屉各自独立开合互不影响。
   // ==================== 抽屉/工具展开状态的持久化 ====================
   // 用户诉求：关掉 tab 再打开历史会话，「思考/工具展开情况不能丢」。
   // 同一 tab 内切走再切回走 innerHTML 快照，DOM 状态本来就保真；关 tab 后
-  // 只能按 transcript 重建，默认值全会复位。v3.2.1：位置键开合记忆已整体
-  // 退役（跨代际同键碰撞误开新行，用户实锤「终端默认全部不收起」；详见
-  // 03-ask-md.js _hgLoadOpen 注）——重建统一默认收起，用户点开过的经快照
+  // 只能按 transcript 重建，默认值全会复位。位置键开合记忆不用
+  // （跨代际同键碰撞误开新行，用户实锤「终端默认全部不收起」；详见
+  // ask-md.js _hgLoadOpen 注）——重建统一默认收起，用户点开过的经快照
   // dataset（userToggled）忠实保留。hg-open:<sid> 仓仅剩 sub:<agentId>
   // 语义键（agentId 稳定，不受扩段/收缩重渲的行号漂移影响）。
-  // 动机（v2.46 原始记录）：扩段/收缩是全量重渲，renderHistSub 建段恒默认
+  // 动机：扩段/收缩是全量重渲，renderHistSub 建段恒默认
   // 折叠，用户已展开的段被收回——不只是观感，段区高度突变直接破坏扩段锚
   // 定精度（Playwright 实测：展开态 8858px 重渲后自行收回 5931px，锚定落点
   // 漂 2900+px）。重建期由 renderHistSub 读取恢复。
 
-  // ---- 消息组基元（v2.18）----
+  // ---- 消息组基元----
   // 组 = .h-grp{ .h-grp-proc{ .h-turn-head(已工作 Ns ›) + .h-turn-body{ .h-drawer.think
-  // + .h-tl 工具时间线 } } + AI 气泡们 }（v3.2：ZCode 式回合闭合结构——工作区
-  // 整体可收成一行「已工作 X」，正文永远可见；.h-drawer.exec 为 v3.1 前旧快照
-  // 兼容形态）。
+  // + .h-tl 工具时间线 } } + AI 气泡们 }（ZCode 式回合闭合结构——工作区
+  // 整体可收成一行「已工作 X」，正文永远可见；.h-drawer.exec 兼容
+  // 早期存的快照）。
   // 每轮 renderUser 开新组，思考/工具归属自己的消息组（用户点名：所有思考
   // 挤一个抽屉里分不清是哪次思考、哪个消息触发的执行）。活状态（counts/
   // segCount/t0）存 dataset——innerHTML 快照恢复后 JS 属性全丢，dataset 随
-  // HTML 回来（与 v2.12 userToggled 进 dataset 同一个坑的对策）。
+  // HTML 回来（与 userToggled 进 dataset 同一个坑的对策）。
   // 占位气泡：AI 消息泡未输出内容时的活泼文案轮换（用户明确要求，每轮独立）
-  // v2.20（3.png）：切回 busy 会话后占位气泡复活。快照恢复的 grpFromDom
+  // 切回 busy 会话后占位气泡要能复活。快照恢复的 grpFromDom
   // ph:null 不认 DOM 里的 ph 元素（timer 轮换永久丢失，文案冻结）；transcript
   // 重建的 renderUser(live=false) 压根不建 ph——两条路径切回「正在回复」的
   // 会话都看不到「AI 正在思考中…」。恢复条件收紧到尾部未定稿组且尚无正文，
   // 已有正文/已定稿的会话不补（避免凭空多出气泡）。
   // flow 级事件委托：抽屉组头/工具折叠行点击 → 只切自己
-  // （v2.12 修「点一个全展开」+「切会话再切回后点不开」——innerHTML 快照恢复
+  // （修「点一个全展开」+「切会话再切回后点不开」——innerHTML 快照恢复
   //   不丢监听器，每行每抽屉独立开合）
-  // v2.24.3：提问卡片自由输入——输入即视为该题已作答（放行提交）；回车直接提交
+  // 提问卡片自由输入——输入即视为该题已作答（放行提交）；回车直接提交
   _hgFlow.addEventListener('input', (e) => {
     if (e.target.classList && e.target.classList.contains('h-ask-x')) {
-      // v3.4.60：草稿写回 value attribute——innerHTML 快照才带得走（.value 是
+      // 草稿写回 value attribute——innerHTML 快照才带得走（.value 是
       // DOM property 不序列化），切会话往返草稿不丢
       e.target.setAttribute('value', e.target.value);
       const card = e.target.closest('.h-ask');
@@ -395,7 +394,7 @@ function buildClaudeHarnessTab(opts = {}) {
       if (sb && !sb.disabled) askSubmit(card.dataset.hgAsk);
     }
   });
-  // v3.4.61：ask 面板 dock 委托三件套（dock 在 _hgFlow 外，flow 委托物理收不到
+  // ask 面板 dock 委托三件套（dock 在 _hgFlow 外，flow 委托物理收不到
   // ——队列条 :1030 同款容器自绑；快照恢复 innerHTML 不丢监听器）。
   // flow 上的原 ask 分支保留作老代卡安全网（老快照 pending 卡迁移后已入 dock，
   // 纯老 done 卡仍在 flow）
@@ -426,9 +425,9 @@ function buildClaudeHarnessTab(opts = {}) {
       }
     });
   }
-  // 2026-11-26（Step 2，文档 6.3.4）：打开聊天流里点到的文档路径。
+  // 打开聊天流里点到的文档路径。
   //   · 相对路径按当前会话的项目目录解析（_HG.cwd）
-  //   · 先 /api/file_info 确认存在，不存在就提示、不开标签（AC-2.3）
+  //   · 先 /api/file_info 确认存在，不存在就提示、不开标签
   async function _hgDocLinkOpen(el) {
     let path = '', at = '';
     try { path = decodeURIComponent(el.getAttribute('data-doc-open') || ''); } catch (_) { return; }
@@ -455,7 +454,7 @@ function buildClaudeHarnessTab(opts = {}) {
   }
 
   function _hgFlowClick(e) {
-    // 2026-11-26（Step 2，文档 6.3.4）：聊天流里的文档路径。必须排在所有分支
+    // 聊天流里的文档路径。必须排在所有分支
     // 之前——否则会被下面的行级点击（子代理卡/工具行折叠等）抢走。
     // 链路：解出路径与锚点 → 相对路径按会话项目目录解析 → /api/file_info
     // 确认存在 → DocView.openInHarness。
@@ -466,36 +465,35 @@ function buildClaudeHarnessTab(opts = {}) {
       _hgDocLinkOpen(docLink);
       return;
     }
-    // 批2（迁出主窗）：段头/结论行/段内行三分支退役——主窗零 .h-subblock，
+    // 段头/结论行/段内行分支已退役——主窗零 .h-subblock，
     // 子过程唯一入口=单行卡（agRow 分支）+胶囊/目录（各自入口）；旧快照
-    // 残留的段 DOM 由批3 switchTo 剥离，不在此兼容
-    // v2.35（P0-2）：子代理消息行/工具行点击 → 重开实时窗格并切到对应
+    // 残留的段 DOM 由 switchTo 剥离，不在此兼容
+    // 子代理消息行/工具行点击 → 重开实时窗格并切到对应
     // tab（✕ 收起后同一子代理还在跑时的重开入口；窗格已开=切 tab）
-    // v2.35.1（F1/F7）：行内交互子元素放行——折叠头(.h-tool-head 展开/收起)、
+    // （F1/F7）：行内交互子元素放行——折叠头(.h-tool-head 展开/收起)、
     // 复制钮(.h-tool-copy 与气泡内 .hg-code-copy)、折叠体(.h-tool-coll)是
-    // 既有交互（v2.12 起委托在此链后段），不得被整行重开劫持
+    // 既有交互（起委托在此链后段），不得被整行重开劫持
     const subRow = e.target.closest('[data-hg-sub]');
     if (subRow && !e.target.closest('.h-tool-head, .h-tool-copy, .h-tool-coll, .hg-code-copy')) {
       _subReopen(subRow.dataset.hgSub); return;
     }
-    // 批3（迁出主窗）：协作回传通知行点击 → 开对端窗格（转写全量；miss 走漏斗）
+    // 协作回传通知行点击 → 开对端窗格（转写全量；miss 走漏斗）
     const ntRow = e.target.closest('.h-sub-notify[data-hg-peer]');
     if (ntRow) { _subReopen(ntRow.dataset.hgPeer); return; }
-    // v2.35（P1-5）：「已转交」线点击 → 说明（线只标记转交本身——协作过程
-    // v2.47 起聚在紧随其后的「协作 · …」段，点段头「▣ 回放」可围观；回传
+    // 「已转交」线点击 → 说明（线只标记转交本身——协作过程
+    // 起聚在紧随其后的「协作 · …」段，点段头「▣ 回放」可围观；回传
     // 以 📥 气泡呈现）
     if (e.target.closest('.h-switch[data-peer]')) {
-      // v2.37R6：stale 线点击给核实口径
+      // stale 线点击给核实口径
       const swp = e.target.closest('.h-switch[data-peer]');
       if (swp.dataset.stale === '1') {
         showBanner('该等待线超 30 分钟未回传，疑似残留——回传若到达会自动定格', 3200);
         return;
       }
-      // v3.5.160（v3.5.159 引入、本轮修订）：id 形态 peer（=真实 agentId）点击直达该
-      // 子代理全链回放（原 Task+历次续派同文件天然全链）。v3.5.160 全审F6：
-      // 名字形态撤 peerSent 反查——键域歧义（同名多收信方反查到首个任意
-      // 包装 tid，跳错档案比不跳更糟），落回说明 banner（段头回放走完整
-      // 解析漏斗，身份可靠）；识图/真跨会话协作同走 banner
+      // id 形态 peer（=真实 agentId）点击直达该子代理全链回放（原 Task +
+      // 历次续派同文件，天然全链）。名字形态不做 id 反查——同名多收信方会
+      // 跳错档案（跳错比不跳更糟），落回说明 banner；识图 / 真跨会话协作
+      // 同走 banner
       const _peer = swp.dataset.peer || '';
       if (/^[0-9a-zA-Z_-]{8,64}$/.test(_peer)) {
         _subReplay('peer:' + _peer, 'SendMessage',
@@ -506,7 +504,7 @@ function buildClaudeHarnessTab(opts = {}) {
       showBanner('此线只标记转交——协作过程聚在下方「协作」段（段头「▣ 回放」可围观），回传到达将归入其协作段', 3200);
       return;
     }
-    // v3.5.233b（自测矩阵实锤「点归档条进不去只读」）：快照恢复的归档条
+    // （自测矩阵实锤「点归档条进不去只读」）：快照恢复的归档条
     // 无 onclick（innerHTML 序列化不带事件）——改 flow 级事件委托，无论
     // hint 来自渲染器还是快照恢复都可点
     const _arch = e.target.closest('.h-archive-hint');
@@ -514,15 +512,15 @@ function buildClaudeHarnessTab(opts = {}) {
       document.dispatchEvent(new CustomEvent('hg-ro-enter'));
       return;
     }
-    // v3.5.161（用户需求「后台任务点不开，看不到在执行什么」）：任务卡点击
-    // → v3.5.182 回退：该分支调用的 _taskOutToggle 已随后台任务功能整体
+    // （用户需求「后台任务点不开，看不到在执行什么」）：任务卡点击
+    // → 回退：该分支调用的 _taskOutToggle 已随后台任务功能整体
     // 回退（c806f01）不存在，点击即抛 ReferenceError——分支整体移除
-    // 交互提问卡片（v2.17）：选项点击 / 提交
-    // v3.4.60（ZCode 方案）：多题分页翻页——必须排在 done 折叠分支之前，
+    // 交互提问卡片：选项点击 / 提交
+    // （ZCode 方案）：多题分页翻页——必须排在 done 折叠分支之前，
     // 否则展开回看时点翻页会被折叠 toggle 吞掉
     const aPg = e.target.closest('.h-ask-pgv');
     if (aPg) { const c = aPg.closest('.h-ask'); if (c) askPage(c, parseInt(aPg.dataset.hgPg || '0', 10)); return; }
-    // v3.3.2(D8)：已提交 ask 卡点击开合——折叠态看摘要，点开回看选择情况
+    // 已提交 ask 卡点击开合——折叠态看摘要，点开回看选择情况
     // （pgr=分页器区域排除：点「1/2」数字不触发折叠）
     const _aDone = e.target.closest('.h-ask.done');
     if (_aDone && !e.target.closest('.h-ask-opt') && !e.target.closest('.h-ask-pgr')) { _aDone.classList.toggle('collapsed'); return; }
@@ -532,10 +530,10 @@ function buildClaudeHarnessTab(opts = {}) {
     if (aSend) { askSubmit(aSend.dataset.hgAskSend); return; }
     const aIgn = e.target.closest('.h-ask-ignore');
     if (aIgn) { askSubmit(aIgn.dataset.hgAskSend, true); return; }
-  // a115R（用户实锤「刷新后展开仍 10fps 级卡顿」）：重内容跳过 max-height
+  // （用户实锤「刷新后展开仍 10fps 级卡顿」）：重内容跳过 max-height
   // 动画——展开动画期间重体内容每帧全量布局（content-visibility 只救
   // 「不相交」的折叠态，动画中相交救不了）。
-  // a120Q（用户实锤「思考/bash 展开掉帧没解决」）：旧判据读 body.
+  // （用户实锤「思考/bash 展开掉帧没解决」）：旧判据读 body.
   // scrollHeight——两个坑：①折叠体在 CV 估高下恒 240px 占位（真高从未
   // 布局），1600px 阈值**从未触发过**＝跳动画一直空转；②实测该读在
   // 「流内已物化内容多」的状态下付一次全流强制布局（56-86ms 的展开
@@ -551,7 +549,7 @@ function buildClaudeHarnessTab(opts = {}) {
     if (!body) return;
     let heavy = false;
     try { heavy = (body.textContent || '').length > 6000; } catch (_) {}
-    // a120R（新档案实锤「轻卡展开还是有点卡」）：展开动画期间卡高度逐帧
+    // （新档案实锤「轻卡展开还是有点卡」）：展开动画期间卡高度逐帧
     // 变化 → .h-tl flex 容器每帧重走 flex 算法（LayoutNG 逐子测量）——
     // 档案里动画帧 Layout 42-46ms×2/帧，与卡内容大小无关（241 字符的小卡
     // 一样 25fps），纯容器规模税。主时间线（.h-tl 直系子行）或所在查阅组
@@ -578,12 +576,12 @@ function buildClaudeHarnessTab(opts = {}) {
         if (!box.classList.contains('open')) _hgHeavySkip(box);
         box.classList.toggle('open');
         box.dataset.userToggled = '1';       // 写进 DOM——快照恢复后依然记得用户碰过
-        // v3.2.1：撤 _hgSaveOpen 位置键持久化（跨代际碰撞误开新行，用户定调
+        // 撤 _hgSaveOpen 位置键持久化（跨代际碰撞误开新行，用户定调
         // 重建统一默认收起）；开合在当前 DOM 生命周期内有效
       }
       return;
     }
-    // 思考段条目（v2.18）：段头点击 → 只切该段（开=懒渲染填 / 合=丢弃清空）
+    // 思考段条目：段头点击 → 只切该段（开=懒渲染填 / 合=丢弃清空）
     const sHead = e.target.closest('.h-think-seg-head');
     if (sHead) {
       const seg = sHead.closest('.h-think-seg');
@@ -594,26 +592,26 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v2.21：段尾右下角「收起 ⌄」→ 收该段（读完整段后原地收，不用滚回顶部）
+    // 段尾右下角「收起 ⌄」→ 收该段（读完整段后原地收，不用滚回顶部）
     const sFold = e.target.closest('.h-think-seg-fold');
     if (sFold) {
       const seg = sFold.closest('.h-think-seg');
       if (seg) { _histLazyDrop(seg); seg.classList.remove('open'); }
       return;
     }
-    // 代码块/Bash 命令复制钮（v2.12 委托化——快照恢复后行内绑定会失活）。
-    // v2.44R：本分支必须在 .h-tool-head 分支之前——段内抽屉的复制钮是 head
+    // 代码块/Bash 命令复制钮（委托化——快照恢复后行内绑定会失活）。
+    // 本分支必须在 .h-tool-head 分支之前——段内抽屉的复制钮是 head
     // 内的 span，后置会被 head 开合分支先截走（点了变开合不变复制）
     const cp = e.target.closest('.hg-code-copy, .h-tool-copy');
     if (cp) {
       // 复制内容就近取：代码块取同容器 pre>code 文本；Bash 行取 .h-tool-arg 文本
       const codeBox = cp.closest('.hg-code');
-      // v3.5.249：open 态优先取折叠体内的 .h-tool-arg——hist 行头部 arg 是
+      // open 态优先取折叠体内的 .h-tool-arg——hist 行头部 arg 是
       // slice(0,80) 真截断，复制必须取体部 summary 全文；live 行体部无 arg
       // 自然回落行首（live arg 本就是全文）
       const _cpBox = cp.closest('.h-tool');
-      // a63：体部候选加 .h-tool-cmd（bash 命令纯文本 pre 全文）——否则
-      // bash 复制回落行首摘要（80 字真截断，v3.5.249 同坑）
+      // 体部候选加 .h-tool-cmd（bash 命令纯文本 pre 全文）——否则
+      // bash 复制回落行首摘要（80 字真截断，同一坑）
       const _cpArg = (_cpBox && _cpBox.classList.contains('open')
         && _cpBox.querySelector('.h-tool-coll .h-tool-arg, .h-tool-coll .h-tool-cmd'))
         || (_cpBox && _cpBox.querySelector('.h-tool-arg'));
@@ -625,13 +623,13 @@ function buildClaudeHarnessTab(opts = {}) {
       });
       return;
     }
-    // v3.2：回合折叠头（已工作 X ›）——点开/收起整段工作区（思考+时间线）
+    // 回合折叠头（已工作 X ›）——点开/收起整段工作区（思考+时间线）
     const tnHead = e.target.closest('.h-turn-head');
     if (tnHead) {
       const proc = tnHead.closest('.h-grp-proc');
       const body = proc && proc.querySelector('.h-turn-body');
       if (body) {
-        // a120Q：回合体开合=百级工具行的 grid 过渡逐帧物化（大会话最重的
+        // 回合体开合=百级工具行的 grid 过渡逐帧物化（大会话最重的
         // 展开卡顿）——重体跳动画（textContent 判，展开前体还在场）
         if (body.classList.contains('closed')) _hgHeavySkip(proc || body);
         body.classList.toggle('closed');
@@ -640,7 +638,7 @@ function buildClaudeHarnessTab(opts = {}) {
           // 展开时懒回填顺带触发（组内折叠行仍各自懒加载，这里只管布局态）
           _hgScrollBottom();
         }
-        // a120P：回合体开合=组高巨变（百级工具行）——开合动画（grid 1fr→0fr
+        // 回合体开合=组高巨变（百级工具行）——开合动画（grid 1fr→0fr
         // 过渡 300ms）落地后重钉该组 CV 估高种子，防下次反物化→物化时按
         // 旧种子再修一帧（滚动条跳变）
         const _gp = proc && proc.closest('.h-grp');
@@ -649,9 +647,9 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v3.2：查阅聚组头（🔍 查阅 · N 搜索 · M 文件）——切换子行树开合
-    // v3.2.1：撤 _hgSaveOpen 位置键持久化——键按 DOM 位置索引链编，跨代际
-    // （回滚截断/扩段窗移/v3.1↔v3.2 结构差）同键指向不同元素，旧记录误开
+    // 查阅聚组头（🔍 查阅 · N 搜索 · M 文件）——切换子行树开合
+    // 撤 _hgSaveOpen 位置键持久化——键按 DOM 位置索引链编，跨代际
+    // （回滚截断/扩段窗移/↔ 结构差）同键指向不同元素，旧记录误开
     // 新行还误标 userToggled（用户实锤「终端默认全部不收起」）。开合只在
     // 当前 DOM 生命周期内有效，重建统一默认收起（用户定调）
     const expHead = e.target.closest('.h-tl-grp-head');
@@ -666,36 +664,36 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v3.2：oneclick 工具行（Bash 终端卡）——整行点击展开/收起输出
-    // v3.2R1(P1)：输出体（.h-tool-coll）内的点击不折叠——展开后用户要在
+    // oneclick 工具行（Bash 终端卡）——整行点击展开/收起输出
+    // 输出体（.h-tool-coll）内的点击不折叠——展开后用户要在
     // 输出文本里点选/定位，整行命中会把卡片收起来打断选词
     const ocRow = e.target.closest('.h-tool.oneclick');
     if (ocRow && !e.target.closest('.h-tool-coll')) {
       const opening = !ocRow.classList.contains('open');
-      // a120R（用户实锤「bash 展开还是卡」）：oneclick 专属通道漏挂
+      // （用户实锤「bash 展开还是卡」）：oneclick 专属通道漏挂
       // heavy-skip——bash 终端卡全走本分支且早退，tHead 分支的跳动画
       // 永远轮不到；大会话巨时间线（flex 逐帧重走）里 bash 卡动画照样
       // 25fps。补挂同款判定（textContent>6k 或时间线>80 行=直达开合）
       if (opening) { _histLazyFill(ocRow); _hgHeavySkip(ocRow); }
       else _histLazyDrop(ocRow);
-      // v3.4.88：识图卡展开时懒填折叠体（完整 prompt+回传全文——不入
+      // 识图卡展开时懒填折叠体（完整 prompt+回传全文——不入
       // _histLazyFill 的 hi/raw 账，独立体）
       if (opening && ocRow.classList.contains('h-vision')) _hgVisionFillBody(ocRow);
       ocRow.classList.toggle('open');
       return;
     }
-    // v3.2.6（ZCode 子智能体模式）：单行任务卡（.h-tool.agentline）——整行
+    // （ZCode 子智能体模式）：单行任务卡（.h-tool.agentline）——整行
     // 点击=开右侧窗格（live 实况 / 已结束回放），不再折叠展开（对照 ZCode
     // canToggle=false 产品边界：过程细节统一在窗格时间线查看）
-    // v3.2.6R2（审计F1+用户实锤）：agentId 三源兜底——agents 档案 → 行自带
+    // （审计F1+用户实锤）：agentId 三源兜底——agents 档案 → 行自带
     // hgSubr → 面板回放档（agentsRpl 按 type+desc 匹配）
-    // v3.2.31（bug5② 终态兜底）：全 miss 不再只弹 banner（用户实锤「点了没
+    // （bug5② 终态兜底）：全 miss 不再只弹 banner（用户实锤「点了没
     // 反应」）——打开子智能体目录 tab（常驻伪 tab，任何状态必有可见响应），
     // banner 降为目录内的辅助提示。任何子代理行点击必开窗格
     const agRow = e.target.closest('.h-tool.agentline');
     if (agRow) {
       const pid = agRow.dataset.tid || '';
-      // v4.0.1（用户硬性要求「无条件能点开任意子代理」）：原先只在档案
+      // （用户硬性要求「无条件能点开任意子代理」）：原先只在档案
       // （_HG.agents[pid]）存在时才走 _subReopen，档案缺失就直接弹
       // 「没有 agentId 记录」——但 _subReopen 自己就有完整漏斗
       //（regSync 重查 → 后端 subagent_resolve 扫转写）。档案缺失恰恰是
@@ -709,7 +707,7 @@ function buildClaudeHarnessTab(opts = {}) {
           r && r.agentId && (r.type || '') === _ty && String(r.desc || '').slice(0, 40) === _ds);
         if (_hit) { aid = _hit.agentId; agRow.dataset.hgSubr = aid; }
       }
-      // 批2（迁出主窗）：点击统一收敛 _subReopen（内含 done/running 分诊
+      // 点击统一收敛 _subReopen（内含 done/running 分诊
       //（_subReplay/_subReplay(force,alive)）+miss 时 regSync→resolve 漏斗）
       if (aid) { _subReopen(aid); return; }
       _subDirOpen();
@@ -729,23 +727,23 @@ function buildClaudeHarnessTab(opts = {}) {
     // 附件图片 chip → Lightbox
     const img = e.target.closest('[data-img]');
     if (img) openLightbox(img.dataset.img);
-    // v3.1h：用户消息复制（原文，含 markdown 源）
+    // 用户消息复制（原文，含 markdown 源）
     const uc = e.target.closest('.h-ucopy');
     if (uc) {
       const m = uc.closest('.h-msg.user');
-      // v3.1h(F6):纯图消息 rtext 为空——取气泡渲染文本(占位文案),不复制空串
+      // (F6):纯图消息 rtext 为空——取气泡渲染文本(占位文案),不复制空串
       const ut = (m?.dataset.rtext || '').trim() ||
                  ((m?.querySelector('.h-bubble') || m)?.textContent || '').trim();
       Promise.resolve(copyText(ut)).then(okFlag => {
-        if (!okFlag) return;   // v3.1h(F5):复制失败不亮 ✓
+        if (!okFlag) return;   // (F5):复制失败不亮 ✓
         uc.textContent = '✓';
         setTimeout(() => { uc.innerHTML = ICO16.clipboard; }, 900);
       });
       return;
     }
-    // v2.22：用户消息重发（气泡右上刷新钮）——同内容再走一遍发送管线
+    // 用户消息重发（气泡右上刷新钮）——同内容再走一遍发送管线
     const rb = e.target.closest('.h-resend');
-    // v3.5.51：只读模式无变更类操作（重发/编辑走输入态，RO 内拦截）
+    // 只读模式无变更类操作（重发/编辑走输入态，RO 内拦截）
     if (rb && _HG.readonly) { showBanner('只读模式下不能重发', 2000, true); return; }
     if (rb) {
       // Agent Teams：成员会话只听负责人的——重发是 send 与 dispatch 之外的第三个入口
@@ -759,22 +757,22 @@ function buildClaudeHarnessTab(opts = {}) {
       else dispatch(text, atts?.images || [], atts?.files || [], true);
       return;
     }
-    // v3.1h：AI 消息复制（渲染后纯文本走剪贴板）——hover 下方浮现的 📋
+    // AI 消息复制（渲染后纯文本走剪贴板）——hover 下方浮现的 📋
     const cb = e.target.closest('.h-acopy');
     if (cb) {
       const m = cb.closest('.h-msg.asst');
       const t = ((m?.querySelector('.h-bubble') || m)?.textContent || m?.dataset.rtext || '').trim();
-      if (!t) return;   // v3.1h(F6):无可复制内容不动作
+      if (!t) return;   // (F6):无可复制内容不动作
       Promise.resolve(copyText(t)).then(okFlag => {
-        if (!okFlag) return;   // v3.1h(F5):复制失败不亮 ✓
+        if (!okFlag) return;   // (F5):复制失败不亮 ✓
         cb.textContent = '✓';
         setTimeout(() => { cb.innerHTML = ICO16.clipboard; }, 900);
       });
       return;
     }
-    // v2.22：编辑后重发——原文与附件填回输入框，改完正常发送
+    // 编辑后重发——原文与附件填回输入框，改完正常发送
     const eb = e.target.closest('.h-edit');
-    // v3.5.51：只读模式拦截（编辑后重发属变更态）
+    // 只读模式拦截（编辑后重发属变更态）
     if (eb && _HG.readonly) { showBanner('只读模式下不能编辑重发', 2000, true); return; }
     if (eb) {
       const m = eb.closest('.h-msg.user');
@@ -794,12 +792,12 @@ function buildClaudeHarnessTab(opts = {}) {
       _hgScrollBottom();
     }
   }
-  // v3.5.50：click 委托绑定（handler 提取为命名函数——只读层 RO flow 复用同款交互）
+  // click 委托绑定（handler 提取为命名函数——只读层 RO flow 复用同款交互）
   _hgFlow.addEventListener('click', _hgFlowClick);
   // 组定稿（result / 新一轮 renderUser / 正文切组）：徽章 + 未手动碰过时自动收
 
   // ==================== 气泡基元 ====================
-  // ==================== v2.24.5 微信式时间条 ====================
+  // ==================== 微信式时间条 ====================
   // 距上一条时间 >5 分钟才插（微信同款），插在触发消息前；格式分级：
   // 今天 HH:mm / 昨天 HH:mm / 今年 M月d日 HH:mm / 跨年 yyyy年M月d日。
 
@@ -807,10 +805,10 @@ function buildClaudeHarnessTab(opts = {}) {
   // 的原始动机（快照里已有乐观气泡，重放 echo 双画）随之消失——但保留为
   // 通用防线：与最后一条用户气泡同文同附件=已画过（任何来源的重复 echo，
   // 如重放窗边界，仍被拦）。
-  // v2.37（P1-C）：头像色板哈希——纯 CSS 语义变量（--hgd-*/--accent），零写死
+  // 头像色板哈希——纯 CSS 语义变量（--hgd-*/--accent），零写死
   // 色零外部资源；同名恒同色（按首字符 charCode 取模）
 
-  // ==================== v2.43 子代理会话段（主 flow 化）====================
+  // ==================== 子代理会话段（主 flow 化）====================
   // 用户定调：子代理的会话要和主会话一样——有气泡、有思考、有工具调用，
   // 段头标「头像名+角色 · 模型」；子代理的操作不再整合进主会话的组统计
   // （组头胶囊只剩主链动作；Agent 派发卡本身仍属主链）。
@@ -818,11 +816,11 @@ function buildClaudeHarnessTab(opts = {}) {
   // 续写的内容 append 在段之后，时序不乱；段不参与主链组管线（grpFinalize/
   // 回滚锚点/grpEnsure 回扫均不感知段）。段的 DOM 即持久源：innerHTML 快照
   // 携带全部行与 dataset，切回按 data-hg-subblock 认回（内存档丢失不重建）。
-  // v2.43.1（R-FAIL1/次要③）：段认回——DOM 里有段则建档 + 回收段内工具行
+  // 段认回——DOM 里有段则建档 + 回收段内工具行
   // id 映射。不新建、不重启计时、不改状态（认回语义中性）；段不在返回 null。
   // 供 _subBlkGet / 完成信号兜底 / 快照重扫共用。
   // 段头绘制：头像（取色字符=类型优先，同型恒同色）+「角色 · 模型」+悬浮说明
-  // ==================== v2.45 子代理段两层收纳 / v2.48 时序节 ====================
+  // ==================== 子代理段两层收纳 / 时序节 ====================
   // 用户实测（CDP）：主 flow 2419 节点中两个子代理段占 1788（74%），每轮协作
   // +800~1000 节点线性涨；段内「思考/Bash/思考/Bash…」交替平铺不像主会话的
   // 「思考+工具收纳」。两层收纳：
@@ -830,7 +828,7 @@ function buildClaudeHarnessTab(opts = {}) {
   //   （.h-subblock-sum，最后一条 text 前 120 字灰小结）；点段头/结论行 toggle，
   //   展开态段头右侧「▣ 回放」「⧉ 窗格」小按钮走原窗格动作；运行中段也可
   //   手动收起（后台继续跑，秒表照走）。
-  //   第二层（v2.48 重设计）：段体**按时序切节**——用户实锤 v2.45「全段两类
+  // 第二层（重设计）：段体**按时序切节**——用户实锤 「全段两类
   //   各一大抽屉」丢失时序（回放窗格有时序、主窗口段没有），定调「和主会话
   //   一样！思考+工具和会话气泡联系起来」。节（.h-subsec）=两次 text 气泡
   //   之间的过程行聚合：连续 thinking 行进「💭 思考 N 次」抽屉 + 其后连续
@@ -840,7 +838,7 @@ function buildClaudeHarnessTab(opts = {}) {
   //   （实时追加进「当前节」=body 最后一个 .h-subsec，无节则新建），不再
   //   等完成一次性聚合。
   // 铁律：段 DOM 是唯一持久源——节结构（.h-subsec/抽屉节点）与折叠态
-  // （.collapsed 类 + CSS）都随 innerHTML 快照携带；旧 v2.45 两抽屉快照与
+  // （.collapsed 类 + CSS）都随 innerHTML 快照携带；旧 两抽屉快照与
   // 平铺快照恢复时由 _subSecNormalize 按行序重排为节结构（幂等）；折叠
   // display:none 不影响 DOM 操作，运行段实时追加照常。
   // 节内抽屉（cls='think'|'exec'）：缺则建（思考抽屉排在工具抽屉前——节的
@@ -851,33 +849,33 @@ function buildClaudeHarnessTab(opts = {}) {
   // 落 body 尾，天然断节——下一行再走本函数时最后孩子是气泡，开新节）；
   // 否则新建节落 body 尾。「追加进当前节」与「text 断节」由此一对位置规则
   // 闭环，无需额外状态位
-  // 段头右侧动作钮（v2.47 需求1：不限完成段——运行段也画；数据源=段头
+  // 段头右侧动作钮（需求1：不限完成段——运行段也画；数据源=段头
   // dataset：hgSubr=回放、hgSub=实况窗格）。hgSubr 在实时路径由
   // _subBlkFinish 后补（协作段建段即落）——补后需重画（幂等）。钮态由
   // dataset 自决：协作段无 hgSub 不画窗格钮（无实况流）、未落 hgSubr 无回放钮
   // 节化落点路由：think/tool 行进当前节的对应抽屉并刷新计数；text/note 落
   // body 尾（气泡=节间边界）。实时 SSE、历史 renderHistSub、轮询全喂三路共用
   // 段体节化归一（幂等）：三种历史形态 → 节结构。
-  // ① v2.45 两抽屉快照（body 直子 .h-drawer.sub）：抽屉行按 v2.45 自身呈现序
+  // ① 两抽屉快照（body 直子 .h-drawer.sub）：抽屉行按 自身呈现序
   //   （先思考块后工具块、气泡在后）抽出平铺到体首，再走②；交错序在该形态
   //   落盘时已丢，重排只保呈现序不变（不编造）。
-  // ② 平铺行（v2.44 运行快照/上一步产物）：按 body 子序遍历，连续 think/tool
+  // ② 平铺行（运行快照/上一步产物）：按 body 子序遍历，连续 think/tool
   //   行就地裹进节（节插在该行原位置——时序精确），text/note 原地断节。
   // ③ 已节化：无动作。节结构是此后唯一增量形态，②只会来自旧快照。
   // 段体聚合入口（_subBlkState done 语义唯一调用）：确保结论行/箭头/动作钮
-  // 铁件在位 + 节化归一。v2.48 运行期已逐节成形，这里对节化体是幂等空转；
+  // 铁件在位 + 节化归一。 运行期已逐节成形，这里对节化体是幂等空转；
   // 旧快照恢复后完成（认回路径不经过 _subSecNormalize 的兜底）由此补齐
   // 段头运行态 + 秒表（子代理一跑几分钟，主流不动——秒表是「还活着」的判据；
   // 与主链 Agent 派发卡的秒表同源职责）。计时器自守：段 DOM 脱离 flow 即停
   // 段头定格（Task tool_result / task_notification / 历史段）：✓/✗ + 用时。
   // 不依赖窗格 tab 存活（tab 被上限逐出/✕ 关闭都不断档）。
-  // v2.44：用户定调「完成的话，记录完成用时」——t0（段建时刻，认回恢复后
+  // 用户定调「完成的话，记录完成用时」——t0（段建时刻，认回恢复后
   // 为真实起点）→ 定格时刻的时长随状态落文案；历史段（b.hist，无真实 t0）
   // 标「历史」不编造数字；t0 缺失（认回已完成段）只显状态
   // 段内活动思考段收口（时长定格）。段边界=段内下一条非思考行（与主链
   // endThinking 的调用点对偶，但只关段内自己的段，不碰主链 _HG.think）
   // ---- 段内行（实时路径；历史 sub_* 行的构建逻辑同源复用）----
-  // v2.44：段内折叠行工厂——用户实锤段内形态割裂（Read/Grep 单行无展开体、
+  // 段内折叠行工厂——用户实锤段内形态割裂（Read/Grep 单行无展开体、
   // Bash 展开带全文），定调段内一律「默认收起一行：图标+名+摘要+状态徽章
   // [+耗时]，点开看输入详情/结果全文」。text 行保持气泡（没被否定）。
   // 抽屉头构建与历史段行（renderHistSub）共用本函数——两条路径的头结构
@@ -885,126 +883,65 @@ function buildClaudeHarnessTab(opts = {}) {
   // 实时段内工具行：不管 cfg 是 one-line 还是 collapsible 都进抽屉（主链行
   // 不受影响，沿用各自形态）。body 初始放输入详情；结果到达由 _subToolResult
   // 追加进折叠体——「点开才展开」展开的就是输入+结果全文
-  // v2.44：col 类工具的输入详情体（主链 col 分支与段内抽屉共用，避免两处
+  // col 类工具的输入详情体（主链 col 分支与段内抽屉共用，避免两处
   // 维护 diff/todo/question/md 四种渲染口径）
   // 段内思考段壳工厂：实时（_subThink，流式计时）/ 历史（renderHistSub，
   // hi 懒渲）/ 回填（_subBlkMergeThinks，raw 懒渲）三路同构——差异只在
   // dataset（t0/hi/raw），结构零分叉（快照/委托/样式都吃同一形态）
   // 思考：段内思考段（.h-think-seg.sub，同主链分段结构/折叠交互——flow 级
-  // 委托天然覆盖段内段头/收起钮）。v2.44 默认收起（用户原话「思考…也压成
-  // 抽屉，点开才展开」）。数据源（v2.46 起）：SSE 不转发子代理 thinking
+  // 委托天然覆盖段内段头/收起钮）。 默认收起（用户原话「思考…也压成
+  // 抽屉，点开才展开」）。数据源（起）：SSE 不转发子代理 thinking
   // （实测落盘 146 块上流 0 块）——实时思考由 .output 增量轮询喂入本函数，
   // 完成回填（_subBlkMergeThinks）兜轮询未起跑的段
-  // v2.55R：窗格思考行工厂（镜像与 _subFeed 共用——两处内联必然漂移）
-  // v2.57R：窗格工具行工厂——折叠气泡（头行=状态点+工具名+摘要，点开才
+  // 窗格思考行工厂（镜像与 _subFeed 共用——两处内联必然漂移）
+  // 窗格工具行工厂——折叠气泡（头行=状态点+工具名+摘要，点开才
   // 显示输入/结果详情，与思考行同交互）；tuid 供结果回点、done 定格
-  // v2.55：轮询喂入的思考/文本同步镜像到实况窗格 tab（tab 存在才镜像）——
+  // 轮询喂入的思考/文本同步镜像到实况窗格 tab（tab 存在才镜像）——
   // SSE 不转发子代理 thinking/text，旧窗格只剩工具行（用户实锤「窗格只有
   // 工具」）；协作段窗格钮放开后此处是窗格全量数据的增量来源
   // 文本：段内 md 气泡（归属已在段头，行内不再重复头像/徽章）
   // 工具行入段（renderToolUse 的 isSub 分支调用——行本体仍由 renderToolUse
   // 构建，保证与主链工具行同构，只是落点从主链执行抽屉改到段体）
   // 段内工具结果：徽章+耗时进头部，结果全文进折叠体（成功默认藏、错误自动
-  // 展开——与历史段行/主链错误口径一致）。v2.44：旧版只亮徽章、错误补行外
-  // 挂文本，段内点开也看不到结果全文——用户定调「点开才展开」展开的必须
-  // 是详情+结果，不再是「成功只亮徽章」
-  // v2.28.16：「回滚」按钮授予（用户定调三连，终版语义）：按钮挂在
+  // 展开——与历史段行/主链错误口径一致）。别只亮徽章、错误补行外
+  // 挂文本：段内点开看不到结果全文——用户定调「点开才展开」展开的必须
+  // 是详情+结果，不是「成功只亮徽章」
+  // 「回滚」按钮授予（用户定调三连，终版语义）：按钮挂在
   // 【每个定下来的 AI 回合的最后一条消息】上——回合完成（result）授予，
   // 之后不摘（每个回合边界都是合法回滚点；生成中的回合没有按钮）。
   // can-rewind 类随 innerHTML 快照序列化；点击走 flow 级事件委托——
   // 快照克隆丢 onclick 的既有解法（同 h-macts）。
-  // v2.28.12：回滚后重拉转写重建消息流（丢弃的回合从界面消失）
-  // v2.20：模型切换分割线（会话内换模型即时生效的可见反馈）
-  // v2.27.23：超窗续命分割线——[系统] 历史注入后台化的可见标记（一行带过）
-  // v2.34：审计警示气泡——light 形态回合结算审计的可见出口（warn 档唯一
-  // 动作；auto 档续发补审指令时也先出这条）。红色居中卡片，区别于用户/
-  // AI 气泡与灰色 raw 行：这是 harness 的裁决信息，用户必须知情。回放路径
-  // （role='audit' 行）与实时（kind='audit' 事件）共用，切会话形态一致。
-  // v2.27.3：识图/跨会话协作的过程可见性（用户定调：全程要有反馈）——
-  // 转交 = 分割线；回传 = 专属气泡。原实现回传内容直接被丢弃（user 事件
-  // 只处理 tool_result），结论"凭空消失"，只有主会话转述才可见。
-  // v2.28.3：定格指定识图分割线（多调用并发时 peerWait 单槽不够用——
-  // 每条线按 tool_use_id 对应自己的元素，各自定格互不干扰）
-  // v2.35：定格时落 data-done（epoch ms）——面板「协作代理」行与输入框
-  // 「等待协作回传」态都从线的 dataset 派生，随 innerHTML 快照序列化
-  // v2.28.3：回合终结（result/中断/进程退出）仍未回传的识图线——停表并
-  // 标注，不让秒表空转到天荒地老
-  // v2.28：识图 MCP 转交线历史回看——静态渲染（后端已算好 dur），无计时器
-  // v2.35.1（观察项补齐）：与实时线同构落 dataset（peer/t0/done/psum）——面板
-  // 「协作」行与输入框等待态对两条路径一致。历史行一律定格：dur 有值用真实
-  // 完成时刻（t0+dur，60s 窗自然滤掉旧行）；无值=历史未完成，不冒充在等
-  // v2.3.2：等待计时器独立函数——快照恢复（switchTo innerHTML 重建）后
-  // 原 interval 已死、计时冻结在快照时刻；恢复路径对未定格线重挂 interval。
-  // v2.35.2（P1 多槽）：计时器挂线元素（d._peerTimer）——每条线独立停/走，
-  // 重挂防叠（快照恢复连点/重复恢复场景）；_HG.peerWait 仍指向最新一条
-  //（识图 sweep 等旧调用方的兼容单槽）。
-  // v2.35.2（P1 多槽）：停单条线的计时器（并释放指向它的 peerWait 单槽）
-  // v2.35.2（P1 多槽）：定格单条转交线（文案/耗时/dataset，面板与等待态收口）
-  // v2.35.2（P1 多槽）：回传到达按**协作方名**配对定格——回传事件只有发信方
-  // 名（renderPeer 的 name / 代播的 from-name），与转交线的 data-peer（收信
-  // 方名）同名对上；同名多条按 FIFO 取最早未定格；无匹配退最早未定格
-  //（与旧单槽行为等价的兜底）。交错时序（relay1,relay2,peer1,peer2）自此
-  // 各对各的线，不再串。
-  // v2.37R6（陈旧 pending 自愈）：①兜底复核——回合终结时对仍 pending 的
-  // 线批量核实其 peer 转写是否存在 final result：有=定格「已回传」，无=
-  // 标「状态未知」而非永久「等待中」；②显示上限——pending 超 30 分钟在
-  // 秒表 tick 里标 stale（疑似残留），停表防无限秒表误导。均落 dataset
-  //（随快照序列化，切会话往返不复发）。
-  // v2.49：协作段定位——回传全文入段的第一步。四锚合并（SendMessage 续派的
-  // 段 pid 有两个键域：实时段=CLI 包装 tool_use_id、历史段（后端
-  // _inject_subagent_blocks 经 resumedAgentId 注入）=真实 agentId——单查必漏，
-  // 必须双源）：
-  // ① 段头 data-hg-subr===name：实时协作段建段即落（peerSent 反查真实 id）、
-  //    完成段 _subBlkFinish 补落、历史段恒落——三路同键（真实 agentId）
-  // ② peerSent 映射反查：to===name 的键=包装 tool_use_id → 段 data-hg-subblock
-  //    （实时键域，快照恢复后 peerSent 已丢但段 DOM 在，由①③④兜）
-  // ③ pid 直配 .h-subblock[data-hg-subblock=name]（历史键域：name=真实
-  //    agentId 时命中后端注入段）
-  // ④ .h-subblock[data-hg-collab] 段名文案全等 '协作 · '+name 前 24 字
-  //    （名字形态——实时建段 label 用 to 原文，name 与 to 同名即中）
-  // 识图名显式 return null——识图转交/回传形态原样保留（需求唯一例外）。
-  // 多候选取舍：未完成（运行中段优先承接）> data-hg-collab > DOM 序
-  // v2.49：回传全文落段体尾——结论行覆写「📥 回传：…」（与 _subText 同截断
-  // 口径：前 120 字 + title 400；折叠态段体不可见时回传摘要仍露在段头下），
-  // 段体尾追加 tag 行 + md 气泡。全程 textContent/mdBubble，无 innerHTML 拼
-  // 接用户串（回传正文是对端会话产物，按不可信输入处理）
-  // v2.49R1（复审2）：fullFeed 段（SendMessage 续派全喂持久标记）完成 drain
-  // 会把转写全部 text 喂进段——含对端最后一条 text，它与本路回传正文同源
-  // 同文；直接追加=同文双份。入段前比对段体尾最后一个 .h-msg.sub（renderMd
-  // 确定性渲染，两路 textContent 归一后等价即同文）——等价则原位包裹复用
-  // 该气泡（不追加第二份，保留其一）；不等价照常追加
-  // v2.20：压缩过程动态分割线。CLI 只给「开始/结束」两个信号，没有进度
-  // 百分比——给真实信息：耗时秒表 + 被压缩的上下文规模，不编假数字。
+  // 回滚后重拉转写重建消息流（丢弃的回合从界面消失）
+  // 模型切换分割线（会话内换模型即时生效的可见反馈）
+  // 超窗续命分割线——[系统] 历史注入后台化的可见标记（一行带过）
 
   // ==================== 历史重建（切回会话时按 transcript 行还原气泡/抽屉）====
-  // v2.16：从 switchTo 里抽出来，并补上 thinking 行——history 里的「思考过程」
-  // 抽屉此前完全丢失（后端 transcript_for 不产出，前端也不认 role='thinking'）。
-  // v2.18：重建与流式走同一条路径（renderUser(live=false) / startThinking /
-  // endThinking / renderHistTool）——旧 renderHistThinking 把一轮多段 thinking
-  // 合并进一个 holder 的分叉删掉，思考分段两条路径一致。
-  // v2.43：历史子代理段行渲染。sub_open 建段（历史段恒 done——jsonl 里
+  // 历史重建补 thinking 行——「思考过程」抽屉由 transcript 的 role='thinking'
+  // 行还原。重建与流式走同一条路径（renderUser(live=false) / startThinking /
+  // endThinking / renderHistTool），思考分段两条路径一致。
+  // 历史子代理段行渲染。sub_open 建段（历史段恒 done——jsonl 里
   // 出现即已完结）；其余行进段体。段头数据后端注入（agent/type/model/desc），
   // 点击段头开回放窗格（与面板回放入口同源同款）。
 
-  // ==================== v2.24.1 气泡视口化（已回退）====================
+  // ==================== 气泡视口化（已回退）====================
   // 曾实现「壳+滚入渲染/滚出销毁」，但 renderUser/renderAsst 承担组管线边界
   // （定稿/开组/asstText 判定），壳化绕过管线 → 思考/工具挂错组。正确性
   // 优先回退；未来重做必须保留管线调用、只懒填 bubble 内容。
-  // v2.24 懒抽屉：展开时按 dataset.hi 从 _HG.histAll 取原始数据现渲染
+  // 懒抽屉：展开时按 dataset.hi 从 _HG.histAll 取原始数据现渲染
   // （快照恢复后 dataset 仍在、histAll 同生命周期在——两条路径都成立）。
   // 用户定调「闭合即丢弃」：收起时清空 body 并重置懒标记——开才消耗、
   // 合即零占用（反复开关重渲染单段 markdown ~几十 ms，可接受）。
-  // v2.43.2（R2-缺口A/限制B）：懒填行点校验——行角色/归属与行所在容器对得
+  // （R2-缺口A/限制B）：懒填行点校验——行角色/归属与行所在容器对得
   // 上才允许填。覆盖边界（与 _histPrefixFp 互补）：指纹只保 [0..histStart)
   // 不可见前缀的中插变更；可见窗口（尾 50 行）内的塌缩/插入不动前缀，旧
   // dataset.hi 对新 histAll 仍会错位——本校验在填错之前拦下。
 
-  // ==================== thinking 分段条目（v2.18：用户点名重写）====
-  // 旧版一轮所有 thinking 挤一个抽屉正文里，分不清哪次思考；
-  // 现在每段 thinking 一个可折叠条目（.h-think-seg），组头统计「思考 N 次」。
+  // ==================== thinking 分段条目（用户点名重写）====
+  // 每段 thinking 一个可折叠条目（.h-think-seg），组头统计「思考 N 次」
+  // ——一轮所有 thinking 挤一个抽屉正文里分不清哪次思考。
   // 段边界：text / tool_use 块到来（handleEvent 里 endThinking，调用点不变）。
   // 段起始时间存 seg.dataset.t0——快照恢复后可续算，JS 属性会丢。
-  // ==================== v2.27：后台回复后切回，焦点不在最新回复 ====================
+  // ==================== 后台回复后切回，焦点不在最新回复 ====================
   // 根因：切走 tab 后容器 display:none，后台 SSE 照常收事件渲染，但
   // display:none 容器里 scrollBottom 全部失效（scrollHeight=0，scrollTop 写
   // 不进）——切回时视口停在离开瞬间的偏移，而内容已长出一大截。修法：
@@ -1019,7 +956,7 @@ function buildClaudeHarnessTab(opts = {}) {
       set__hgLeftNearBottom(false);
       requestAnimationFrame(() => requestAnimationFrame(() => _hgScrollBottom(true)));
     }
-    // a272（用户实锤「打开终端再切回 claude 导轨立即异常」）：claude 容器
+    // （用户实锤「打开终端再切回 claude 导轨立即异常」）：claude 容器
     // display:none 期间 layout 全部归零——切回瞬间 _hgRailActive 的 offsetTop
     // 二分全读到 0/stale 值，act 判定错乱（贴底特判也可能读到旧 scrollHeight）。
     // 切回显示后双 rAF（等布局回填）重算一次活动刻度
@@ -1030,33 +967,29 @@ function buildClaudeHarnessTab(opts = {}) {
     }
   }).observe(_hgWrap, { attributes: true, attributeFilter: ['style'] });
   // 活动思考段组头状态：本组尚无 AI 正文时脉动「思考中…」，其余实时计时
-  // v2.18.1：组级判据（全局 asstText 在正文切组后语义漂移——新组思考该重新脉动）
+  // 组级判据（全局 asstText 在正文切组后语义漂移——新组思考该重新脉动）
   // 段头计时文案（_hgFmtDur）
 
   // ==================== 工具调用渲染（源 toolConfigs + ToolRenderer + BashCommandDisplay）====================
-
-
 
   // 连续同名工具分组（源 toolGrouping.ts：run≥2 → 折叠为一行 ×N + preview）。
   // 流式场景 tool_result 事件只往已有行上挂状态、不新增行，所以 run 的边界
   // 是"新视觉元素"：文本/thinking 块、异名或折叠类工具、用户消息、result。
   // 分组成员（第 2 个起）不单独渲染，其结果状态聚合到组头（错误显红）。
 
-
   // 工具结果挂接（源 shouldHideToolResult：成功藏、错误永远显）
 
-
   // ==================== 活动指示（源 ActivityIndicator）====================
-  // v2.19：原来它是一条独立的横栏，杵在输入卡上方（带边框、停止钮），用户
+  // 原来它是一条独立的横栏，杵在输入卡上方（带边框、停止钮），用户
   // 点名「这个栏不要了」——改成输入卡底部行里的一个小胶囊，和上下文环并排。
   // 停止钮一并删除：右下角那颗圆钮本就是停止态（setBusy 已切成 ■ + stopGen），
   // 同一动作两个入口，留着只是噪音。
   let _actWordIdx = 0;
-  // v2.7：压缩等特殊状态覆盖活动词（word=null 恢复轮换）
+  // 压缩等特殊状态覆盖活动词（word=null 恢复轮换）
 
-  // ==================== 上下文用量环（v2.3 问题4：替代金额显示）====================
-  // v2.16 口径修正：旧实现把 result 事件 usage 的 input+cache_read+cache_creation
-  // +output 相加当作「上下文用量」，但那算的是**本轮消耗量**——cache_read 是缓存
+  // ==================== 上下文用量环（问题4：替代金额显示）====================
+  // 口径：别把 result 事件 usage 的 input+cache_read+cache_creation
+  // +output 相加当「上下文用量」——那算的是**本轮消耗量**；cache_read 是缓存
   // 命中的读取量，一轮十几万属正常且便宜，多轮对话里它必然累积撞满窗口，于是
   // 环恒为满环、橙色警示恒亮（用户实测标题「上下文 5941.0K / 200.0K tokens（100%）」,
   // 5941K ≈ 本会话 30 轮的 Σ）。一个恒满的指标等于没有指标。
@@ -1065,16 +998,15 @@ function buildClaudeHarnessTab(opts = {}) {
   // 窗口取 modelUsage.<model>.contextWindow（CLI 权威值），缺失回退 256K。
   // 切回旧会话/重开 tab 时 result 事件不重放，故按 sid 持久化恢复。
 
-  // v2.20：每轮结束（result/interrupted/exit 任意原因）拉一次真实上下文用量。
-  // v2.21：改为 5s 定时轮询（用户要求实时刷新）——后端 /ctx 是 jsonl 尾部
+  // 每轮结束（result/interrupted/exit 任意原因）与每 5s 定时各拉一次真实
+  // 上下文用量（用户要求实时刷新）——后端 /ctx 是 jsonl 尾部
   // 1MB 倒扫，单次几毫秒，5s 一次无性能感；生成中 jsonl 也在流式落盘，
   // 能看到上下文实时增长。页面隐藏时跳过、上一请求未回时不再叠加。
   set__hgCtxInFlight(false);
   setInterval(() => { if (!document.hidden) _hgCtxPoll(); }, 5000);
 
-  // busy 自愈（a142 复装·v4 版）：事件丢失/竞态让 _HG.busy 与后端脱节时
-  // 5s 轮询会话列表纠偏（v2.26 原版；其 `!_HG.sse` 门在 v4 下恒死随批G
-  // 删除，对抗审 P3-3 裁定恢复安全网——门改为 v4 投影 store 在场，只读
+  // busy 自愈：事件丢失/竞态让 _HG.busy 与后端脱节时
+  // 5s 轮询会话列表纠偏——安全网门用 v4 投影 store 在场判定，只读
   // 期/无会话期照旧不跑）
   setInterval(() => {
     if (_HG.readonly) return;
@@ -1091,7 +1023,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== SSE ====================
 
   // ==================== 会话切换 ====================
-  // ==================== v2.24 滚动窗口式历史加载（大会话 DOM 瘦身）====================
+  // ==================== 滚动窗口式历史加载（大会话 DOM 瘦身）====================
   // 根因（对照实验闭环）：大会话数千条消息全量渲染 → 数万 DOM 节点，即便
   // harness tab 切走（display:none）仍拖累渲染进程（内存/GC）——所有拖动
   // （文件拖入/命令库排序/tab 换位）卡 ~12s；空会话不卡、关 tab 恢复。
@@ -1099,10 +1031,10 @@ function buildClaudeHarnessTab(opts = {}) {
   // 上滑到顶自动扩一段；拉回底部自动收缩回尾部段——DOM 恒定 1~2 段。
   // 扩/收都从新起点全量重渲（renderHistLine 顺序敏感：thinking/工具归组依赖
   // 时序，prepend 乱序会组错乱），扩段锚定滚动、收缩回贴底。
-  // v2.43.1（R-FAIL3）/ v2.43.2（R2）：histAll 前缀指纹——[0..n) 行的
+  // histAll 前缀指纹——[0..n) 行的
   // role/text/agent 长度滚动哈希。主链转写是尾追加，但三类中插变更会移动
   // 既有索引：①子代理段 stub 塌缩（「最近 3 段全量」窗口随新派发后移，
-  // 早前全量段缩成单行段头）②审计警示卡按 ts 并入（v2.34.1 既有机制）
+  // 早前全量段缩成单行段头）②审计警示卡按 ts 并入（既有机制）
   // ③他窗回滚截断。快照恢复沿用旧 DOM 的 dataset.hi/histStart 账目，遇
   // 中插变更即错位。
   // 覆盖边界（三层互补）：本指纹只保 [0..histStart) 不可见前缀——恢复拉
@@ -1111,35 +1043,34 @@ function buildClaudeHarnessTab(opts = {}) {
   // 由 _histLazyLineOk 懒填点校验兜底（填错之前拦下）；降级态下的懒填走
   // 同款指纹/stale 校验，绝不喂错位账目。
 
-  set__histBusy(false);   // 重渲期间防 scroll 重入
-  // v2.37R4（DOM 收缩）：增量摘头——目标保留尾部 HIST_PAGE 行。按行尾戳
+  // （DOM 收缩）：增量摘头——目标保留尾部 HIST_PAGE 行。按行尾戳
   // （dataset.hEnd，_histRender 逐行落）划组：无戳孩子属于下一个带戳孩子
   // （同一条线的先导元素），整组同进退。无任何戳（旧快照 DOM）=安全放弃。
   // 视口用 scrollHeight 差回锚 scrollTop——可见内容一个像素都不动。
   // 账目联动：histStart 同步前移（saveCache 存的就是收缩后的窗口值，
   // rewind 双钳制不受影响）；扩段（上滑）仍走 _histRefresh 全量重渲，
   // 账目由 _histRender 重建，往复互逆不漂移
-  // v2.25：只拉 transcript 存 histAll、不重渲——快照恢复路径补数据用
+  // 只拉 transcript 存 histAll、不重渲——快照恢复路径补数据用
   // （切会话时 histAll 被清防串会话，快照里「已点开」的懒段要补填就得有数据）
-  // v2.24.11 扩/收缩前必须重拉 transcript：histAll 是切会话时拉的快照，
+  // 扩/收缩前必须重拉 transcript：histAll 是切会话时拉的快照，
   // 流式期间的新消息（用户刚发的+AI 回复）不在里面——直接用旧快照重渲会
   // 把它们从界面上抹掉（用户实测「消息突然没了」；jsonl 完好=纯显示层丢失）
-  // v3.2.8：一键跳底——离底浮现的浮动钮，点击直跳 flow 底（贴底即触发
+  // 一键跳底——离底浮现的浮动钮，点击直跳 flow 底（贴底即触发
   // 既有增量收缩，DOM 顺带瘦身；瞬时跳：长距离 smooth 滚动慢且晕）
   if (_hgJumpBtm) _hgJumpBtm.onclick = () => {
     _hgFlow.scrollTop = _hgFlow.scrollHeight;
     _hgJumpBtm.classList.remove('show');
   };
-  // v3.5.172（用户澄清）：上滑自动扩段不需要——更早历史的唯一入口是顶部
+  // （用户澄清）：上滑自动扩段不需要——更早历史的唯一入口是顶部
   // 「前 N 轮已归档」条 → 点击进只读模式（全历史都在那里看）。主流保持
   // 最近 20 回合，轻且稳
-  // v2.28.16：回滚按钮事件委托——按消息文本锚点回滚（每个定下的回合边界
+  // 回滚按钮事件委托——按消息文本锚点回滚（每个定下的回合边界
   // 都可回滚到那里）。按钮 innerHTML 随气泡生成/随快照克隆，直绑 onclick
   // 会丢（同 h-macts 既有解法），flow 级委托一次永在
   async function _hgFlowClick2(e) {
     // Agent Teams：直达行上的「展开」、回显行上的「查看完整过程」——同样是委托
     if (teamRowClick(e, switchTo)) return;
-    // v3.5.11：超长用户消息折叠切换——委托绑一次（快照恢复 onclick 不
+    // 超长用户消息折叠切换——委托绑一次（快照恢复 onclick 不
     // 序列化），按钮文案随态换（▾ 展开 / ▴ 收起）
     const fbtn = e.target.closest('[data-hg-fold]');
     if (fbtn && _hgFlow.contains(fbtn)) {
@@ -1151,7 +1082,7 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v3.4.95（用户需求）：全部收起——所有回合折叠体（含活跃组）一口气
+    // （用户需求）：全部收起——所有回合折叠体（含活跃组）一口气
     // add('closed')；定稿组本就收着，实际生效的是用户展开过+当前活跃组
     const _cbtn = e.target.closest('[data-hg-collapse]');
     if (_cbtn && _hgFlow.contains(_cbtn)) {
@@ -1164,14 +1095,14 @@ function buildClaudeHarnessTab(opts = {}) {
       return;
     }
     const btn = e.target.closest('[data-hg-rewind]');
-    // v3.5.51：只读模式拦截回滚（历史查看态严禁变更操作）
+    // 只读模式拦截回滚（历史查看态严禁变更操作）
     if (btn && _HG.readonly) { showBanner('只读模式下不能回滚', 2000, true); return; }
     if (!btn || !_hgFlow.contains(btn)) return;
     e.stopPropagation();
     if (_HG.busy) { showBanner('AI 正在回复，结束后再回滚', 2400, true); return; }
     if (!_HG.sid) { showBanner('当前没有活动会话', 2000, true); return; }
     const host = btn.closest('.h-msg.asst');
-    // v3.4.40：只有回合末结论（can-rewind 授予）可回滚——中间正文无资格，
+    // 只有回合末结论（can-rewind 授予）可回滚——中间正文无资格，
     // 防 hover 显条/其它路径误触把过程中之后的全部截断
     if (!host || !host.classList.contains('can-rewind')) return;
     const anchor = host && host.dataset.rwa;
@@ -1194,9 +1125,9 @@ function buildClaudeHarnessTab(opts = {}) {
     } catch(err) { showBanner('回滚失败：' + err, 3000, true); }
     btn.disabled = false;
   }
-  // v3.5.50：同上（async 变更类 handler）
+  // 同上（async 变更类 handler）
   _hgFlow.addEventListener('click', _hgFlowClick2);
-  // a271：rAF 合帧（同 236 行处追踪实锤——scroll 事件里同步读 scrollHeight
+  // rAF 合帧（同 236 行处追踪实锤——scroll 事件里同步读 scrollHeight
   // = 强制同步布局；本 handler 原 passive:true 只解掉了 preventDefault 警告，
   // 几何读仍逐事件同步。合帧后 60Hz 滚动每帧至多 1 次读）
   let _scrollRaf2 = 0;
@@ -1204,38 +1135,32 @@ function buildClaudeHarnessTab(opts = {}) {
     if (_scrollRaf2) return;
     _scrollRaf2 = requestAnimationFrame(() => {
       _scrollRaf2 = 0;
-      // v3.2.8：一键跳底钮显隐——离底 >350px 浮现（任何渲染态都要刷新）
+      // 一键跳底钮显隐——离底 >350px 浮现（任何渲染态都要刷新）
       if (_hgJumpBtm) {
         const _dj = _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight;
         _hgJumpBtm.classList.toggle('show', _dj > 350);
       }
-      _hgRailActiveRaf();   // v3.2.10：轨当前项跟随视口
-      // v2.35.2（P0 切会话信息丢失根因）：histLive 门（语义同前，详见 git 史）
-      if (!_HG.histAll || !_HG.histLive || _HG.busy || _histBusy) return;
-      const shown = _HG.histAll.length - _HG.histStart;
-      // v3.2.12：扩段/收缩分支随分页退役——恒全量渲染（详见 git 史）
+      _hgRailActiveRaf();   // 轨当前项跟随视口
     });
   }, { passive: true });
-  // v3.5.61（用户拍板「入口重复了，按钮不要」）：顶栏「📖 只读模式」按钮已撤
-  // ——唯一入口=归档提示点击（04-groups 经全局事件转发，fc/fc2 闭包内私有）
+  // 顶栏不放「📖 只读模式」按钮（用户拍板「入口重复了，按钮不要」）
+  // ——唯一入口=归档提示点击（groups.js 经全局事件转发，fc/fc2 闭包内私有）
   document.addEventListener('hg-ro-enter', () => {
     if (_HG.readonly || !_HG.sid) return;
     HgRO && HgRO.enter(_HG.sid, { fc: _hgFlowClick, fc2: _hgFlowClick2 });
   });
 
-  // ==================== v2.3.11 只读模式（独立积木 harness-readonly.js）====================
+  // ==================== 只读模式（独立积木 harness-readonly.js）====================
   // ZCode 方案完整重构：默认只显结论，「已工作 Xs」总开关分级展开过程（思考/
   // 工具行二级折叠）。实现全部在 web/js/harness-readonly.js（window.HgReadonly），
   // 这里只做依赖注入薄适配——闭包助手打包传过去，零全局耦合。
 
-
-
-  // v2.19：多模态判定（口径与后端 /models 的 mm 一致；会话列表打 👁 用）
+  // 多模态判定（口径与后端 /models 的 mm 一致；会话列表打 👁 用）
   fetch('/api/harness/models').then(r => r.json())
     .then(j => {
       if (!j || !j.ok) return;
       _HG.models = j; renderList();
-      // v2.20：预取回来时当前会话若已切入且 model=None（跑的是默认模型），
+      // 预取回来时当前会话若已切入且 model=None（跑的是默认模型），
       // 补显示默认名——switchTo 时 _HG.models 可能还没到，chip 空过一次
       const s = _HG.sessions.find(x => x.sid === _HG.sid);
       const sm = (s && s.model) || j.default;
@@ -1248,13 +1173,13 @@ function buildClaudeHarnessTab(opts = {}) {
 
   // ==================== 会话列表 ====================
 
-  // ==================== 消息排队（v2.20，参考 ZCode 交互）====================
+  // ==================== 消息排队（，参考 ZCode 交互）====================
   // 当前回复执行中继续输入 → 不再被「正在回复中」拦下，而是排进队列：
   // 输入卡上方出现排队条（⠿ 草稿缩略 + ↑立即 / ✎编辑 / 🗑删除），当前
   // 回复结束（result/interrupted → setBusy(false)）自动依序发送。
   // 队列按 sid 隔离，切会话各看各的。
   set_queueEl(_hgQ('[data-hg-queue]'));
-  // ==================== 引用消息（v2.27，微信同款）====================
+  // ==================== 引用消息（，微信同款）====================
   // 右键消息气泡 → 「引用」→ 输入卡上方出引用条（只读，✕ 取消）→ 发送时
   // 拼成「[引用 xx 的消息]…[我的问题]…」——引用内容随消息落转写，AI 能
   // 同时看到被引原文和用户新表达，历史回看也完整。
@@ -1265,7 +1190,7 @@ function buildClaudeHarnessTab(opts = {}) {
   _hgFlow.addEventListener('contextmenu', (e) => {
     // 命中范围：正文气泡(.h-msg)，或右键思考/执行抽屉(.h-drawer)时落到
     // 所在消息组的 AI 正文——用户视角「右键这条回复」不分抽屉还是正文
-    // v3.1h（用户实锤「离老远都能出现」）：只认右键命中正文气泡本身——
+    // （用户实锤「离老远都能出现」）：只认右键命中正文气泡本身——
     // 组内思考段/工具行/空白不再回落引用首条 AI 正文
     const m = e.target.closest('.h-msg');
     if (!m || !_hgFlow.contains(m)) return;
@@ -1289,7 +1214,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const menu = document.createElement('div');
     menu.className = 'hg-ctxmenu';
     menu.innerHTML = `<div class="hg-ctx-item" data-hg-ctx-quote>❝ 引用此消息</div>`;
-    // v2.27.2：fixed 定位直接用视口坐标挂 body——之前 absolute 挂 flow 换算
+    // fixed 定位直接用视口坐标挂 body——之前 absolute 挂 flow 换算
     // 内容坐标，实测会随滚动/祖先定位飞走（用户截图菜单贴顶）。fixed 永远
     // 贴鼠标，与滚动无关（微信同款）。
     menu.style.position = 'fixed';
@@ -1315,10 +1240,10 @@ function buildClaudeHarnessTab(opts = {}) {
       window.addEventListener('resize', close, true);
     }, 0);
   });
-  // v2.25：拖动排序状态。拖拽中挂起 renderQueue 重建——重建会把被抓住的
+  // 拖动排序状态。拖拽中挂起 renderQueue 重建——重建会把被抓住的
   // 元素从文档摘下，pointer capture 随之失效，拖到一半掉链子。
   set_qDrag(null);               // {from, i, after, item}
-  // v2.25：排队条拖动排序。用 pointer 事件而非 HTML5 dnd——dnd 在 WebView2
+  // 排队条拖动排序。用 pointer 事件而非 HTML5 dnd——dnd 在 WebView2
   // 里要额外处理 drop 目标判定，pointer 直接按行中线算落点更稳。
   // 抓手是唯一拖动入口（data-i 标在抓手上，不靠 closest 反查，避免点到
   // 按钮时误判）。
@@ -1357,10 +1282,10 @@ function buildClaudeHarnessTab(opts = {}) {
     const key = _hgQueueKey(), arr = _HG.queues[key] || [];
     const i = +b.dataset.i;
     if (i >= arr.length) return;
-    // v3.1（#10）：队列条目操作全部走服务端账本（本地删只是乐观 UI，
+    // （#10）：队列条目操作全部走服务端账本（本地删只是乐观 UI，
     // input_discarded/input_promoted 事件会按 id 对账；无 id=POST 未返回
     // 的窄窗口，本地直接删，后端账本里它还在——事件晚到再对齐）
-    // v3.4.78（用户实锤「编辑掉的测试1 复活在待发送区又被发出」）：
+    // （用户实锤「编辑掉的测试1 复活在待发送区又被发出」）：
     // **原始 bug**——旧 _qact 在 splice 之后重读 arr[i]，读到的是被删条目的
     // 下一条或 undefined：单条队列 del/edit 空转不发（服务端条目残留→复活
     // →被泵发出，即用户 repro）、多条队列误发下一条的 id（静默误杀无辜
@@ -1379,7 +1304,7 @@ function buildClaudeHarnessTab(opts = {}) {
     };
     const _qact = (act, it, extra, killFallback) => {
       if (it && it.id) {
-        // v3.5.109：迁移 apiPost 统一写包装（失败 banner 义务化）
+        // 迁移 apiPost 统一写包装（失败 banner 义务化）
         apiPost('/api/harness/queue_act',
                 Object.assign({ sid: _HG.sid, id: it.id, act }, extra || {}),
                 { label: '队列操作失败' }).then(res => {
@@ -1401,59 +1326,54 @@ function buildClaudeHarnessTab(opts = {}) {
         showBanner('附件不随草稿返回，请重新添加', 3000, true);
       _hgInput.focus();
     } else if (b.dataset.qact === 'now') {
-      // v3.1：立即发送=提到队首+中断当前回合（后端回合终结泵自然先发它）
+      // 立即发送=提到队首+中断当前回合（后端回合终结泵自然先发它）
       const it = arr.splice(i, 1)[0];
       arr.unshift(it); renderQueue();
-      _qact('now', it);   // v3.4.78：显式传条目（旧代码 splice 后回读 arr[i] 发错对象）
+      _qact('now', it);   // 显式传条目（旧代码 splice 后回读 arr[i] 发错对象）
       stopGen();               // interrupted → 后端 _turn_end → 800ms 泵发队首
     }
   });
-  // ==================== v2.32 会话动态（六分区监视器；v3.3 分屏化）====================
-  // 设计文档 docs/设计历史/设计_2026-09-20_右侧会话动态面板.md。监视器=纯派生：
-  // 不持状态机，一切从 _HG + sessions + localStorage 派生；骨架 v3.3 起改为
-  // 分屏伪 tab __dyn__ 懒建（14-subpane _subDynOpen，旧 index.html 静态节点/
-  // #aiPanel 换装形态整体废止）——dynEl 在 _subDynOpen 里赋值，此处不绑。
+  // ==================== 会话动态（六分区监视器）====================
+  // 监视器=纯派生：
+  // 不持状态机，一切从 _HG + sessions + localStorage 派生；骨架是分屏伪 tab
+  // __dyn__，由 subpane.js 的 _subDynOpen / _subDynEnsure 懒建——dynEl 在
+  // _subDynEnsure 里赋值，此处不绑。
   // 事件驱动 rAF 合并全量重渲；秒表是全局单例 interval 只改 textContent。
 
   // ---- 派生态与入口 ----
   set__dynRaf(0);
 
-  // ==================== v2.35 运行派生态（P0-1②③ / P1-4 / P1-5）====================
+  // ==================== 运行派生态 ====================
   // 输入框/面板的「等待类」状态全部派生自已有事实（agents 档案 + 转交线
   // dataset），不另持状态机——快照往返后从 DOM 即可重建，零序列化负担。
-  // v2.37（P1-E）：协作包装判定——CLI 对 SendMessage 委托的独立会话会包装
+  // 协作包装判定——CLI 对 SendMessage 委托的独立会话会包装
   // 成后台 Task（subagent_type 非本工具角色名）。后台 + 非角色类型一律按
   // 协作对待：不开实况窗格 tab（独立会话事件流不经过本会话，开了必是空白
   // tab），归面板 C 区协作行。宁可误杀真实后台通用代理的可围观性（罕见，
   // 主 flow 仍有灰行），不再伪装能点开实况。
-  // （v2.53：「重」角标已按用户要求移除，_HEAVY_AGENTS 随之删除）
-  // ---- P1-4：子代理模型名（起跑预显示；实跑模型由子代理 assistant 事件覆盖）----
+  // （：「重」角标已按用户要求移除，_HEAVY_AGENTS 随之删除）
+  // ---- 子代理模型名（起跑预显示；实跑模型由子代理 assistant 事件覆盖）----
   HgState.set('agentModelsTried', false);   // 只拉一次（失败允许重试）
-  // P0-2：手动重开子代理实时窗格（面板运行中条目 / 消息流子代理行点击入口）
-  // v2.38：已完成且带 agentId 的代理 → 回放窗格（数据源转写，历史也能看）；
+  // 手动重开子代理实时窗格（面板运行中条目 / 消息流子代理行点击入口）
+  // 已完成且带 agentId 的代理 → 回放窗格（数据源转写，历史也能看）；
   // 切会话后档案丢失 → 提示语更新为回放口径
-  // v2.37（P1-E）：摘除一个窗格 tab（协作包装误开/超限让位共用）——内容、
+  // 摘除一个窗格 tab（协作包装误开/超限让位共用）——内容、
   // 序表、激活态一并清；最后一个 tab 顺带收起窗格
 
-  // v2.39：详情卡构建抽纯函数——_dynAgents 重渲（秒表 tick/SSE 都触发
-  // renderSideStatus）是 innerHTML 全量覆盖，插入在行后的详情卡每次都被
-  // 冲掉（用户实锤「点击展开后不一会又缩回去」）。展开态记 dyn.agentDetailOpen，
-  // _dynAgents 重建后按 id 恢复插回。
-  // a640/a641：动态页的子代理区块已整体删除（a640 删内容、a641 删掉剩下的
-  // 目录入口）——_dynAgents 函数与详情卡/回放按钮/行列表全部移除。子代理唯一
-  // 入口 = 胶囊（点了开目录/动态）。上面这条注释仅存历史。
-  // v3.3：动态页点击委托迁至 13-panel _hgDynClick（骨架随 _subDynOpen 懒建，绑定随骨架走）
+  // 动态页不放子代理区块（用户定调「动态中的子代理协作整个删除」）：详情卡、
+  // 回放按钮、行列表都没有，子代理入口只有胶囊（点了开目录/动态）
+  // 动态页点击委托在 panel.js 的 _hgDynClick（骨架随 subpane.js 的 _subDynEnsure 懒建，sc.onclick 随骨架覆盖式绑定）
 
   // ---- 渲染（分区独立重建，空区 hidden）----
-  // v2.37（P0-B）：分区隔离——任何一区抛异常不再饿死后续区（旧实现单 rAF
+  // 分区隔离——任何一区抛异常不得饿死后续区（单 rAF
   // 回调内顺序执行，首区异常=后面全部保持初始 hidden，「面板只剩 A 区」的
   // 形态）；异常落 console 带 [hg-dyn] 标记供现场取证
   // 秒级计时：全局单例 interval（闭包随 tab 重开重执行，直接 setInterval 会
-  // 叠加）；仅分屏展开且动态页激活时可见才动（v3.3：旧 hg-mode 守卫随换装废止），且只改 textContent 不重建 DOM。
+  // 叠加）；仅分屏展开且动态页激活时可见才动，且只改 textContent 不重建 DOM。
   if (!_hgDynTick) {
     _hgDynTick = setInterval(() => {
-      // v2.37（P0-B/F③）：自愈先于可见性守卫（v3.3 改分屏口径）——①动态页
-      // sc 被重建后 dynEl 失联（ detached 节点真值仍为真，渲染进死节点=动态
+      // 自愈先于可见性守卫——①动态页
+      // sc 被重建后 dynEl 失联（detached 节点真值仍为真，渲染进死节点=动态
       // 页只见初始态）→ 重联重渲；②消息流里未定格转交线的秒表计时器丢失
       //（快照恢复遗漏/异常路径清掉）→ 按 dataset 重挂。两者都是每秒一次的
       // 廉价扫描。
@@ -1464,15 +1384,15 @@ function buildClaudeHarnessTab(opts = {}) {
         }
       } catch(_) {}
       try {
-        _hgPeerStaleSweep();   // v2.37R6：>30min 标疑似残留并停表
+        _hgPeerStaleSweep();   // >30min 标疑似残留并停表
         _hgFlow.querySelectorAll('.h-switch[data-peer]:not([data-done]):not([data-stale]):not([data-unknown]), .h-tool.h-vision[data-peer]:not([data-done]):not([data-stale]):not([data-unknown])').forEach(rl => {
           if (!rl._peerTimer) _hgPeerTimerStart(rl, +(rl.dataset.t0 || 0) || Date.now());
         });
       } catch(_) {}
-      // v3.2.31：胶囊计时秒表走字（先于可见性守卫——分屏收起时胶囊仍可见，
+      // 胶囊计时秒表走字（先于可见性守卫——分屏收起时胶囊仍可见，
       // 其计时/脉冲必须活着）
       try { _hgDynCapsulePaint(); } catch(_) {}
-      // v3.3 守卫改分屏口径：分屏展开且动态页激活才走字（胶囊 paint 在守卫前
+      // 守卫改分屏口径：分屏展开且动态页激活才走字（胶囊 paint 在守卫前
       // 无条件执行，计时不受影响）；dynEl 并入守卫——动态页未建时不查
       if (document.hidden || !_subPaneEl || _subPaneEl.style.display !== 'flex'
           || _sub.active !== _SUB_DYN || !dynEl) return;
@@ -1487,11 +1407,9 @@ function buildClaudeHarnessTab(opts = {}) {
       }
     }, 1000);
   }
-  // v3.3：_hgPanelEnterHook 随换装面板废止——roles/agentModels 拉取移到
-  // _subDynOpen（用户点开动态页才拉，点击天然节流）
   renderSideStatus();                    // 闭包（重）执行完先刷一遍（如重开 tab 恢复现场）
 
-  // ==================== v2.33 子代理实时窗格 ====================
+  // ==================== 子代理实时窗格 ====================
   // 主会话派 Agent(dev/reviewer/executor…) 时，聊天区右侧自动弹出可调宽窗格，
   // 按 parent_tool_use_id 精确分流显示各子代理的实时文本/工具调用（并行多开
   // 分 tab）。定位：临时实时镜像视图——主 flow 的灰色 sub 行照旧保留（历史
@@ -1499,7 +1417,7 @@ function buildClaudeHarnessTab(opts = {}) {
   set__subPaneEl(_hgQ('[data-hg-subpane]'));
   set__subTabsEl(_hgQ('[data-hg-subtabs]'));
   set__subBodyEl(_hgQ('[data-hg-subbody]'));
-  // a93（用户实锤「tab 多时只能手动拖滚动条」）：子窗格 tab 条滚轮横向
+  // （用户实锤「tab 多时只能手动拖滚动条」）：子窗格 tab 条滚轮横向
   // 滚动——滚动容器是父级 .hg-sub-head（overflow-x:auto）。无溢出/已到
   // 边时不吞滚轮（放行页面滚动）
   if (_subTabsEl) {
@@ -1514,58 +1432,58 @@ function buildClaudeHarnessTab(opts = {}) {
       e.preventDefault();
     }, { passive: false });
   }
-  // v2.35（P0-3）：manual=用户手动打开/重开的窗格——回合终结不自动收起，
+  // manual=用户手动打开/重开的窗格——回合终结不自动收起，
   // 只有 ✕ 手动关；自动弹出的窗格（Task 起跑）保持原行为（回合终结收起）。
-  // v2.38：历史子代理回放窗格——数据源是子代理自己的转写（独立 session
+  // 历史子代理回放窗格——数据源是子代理自己的转写（独立 session
   // jsonl，经 /subagent_replay 按 agentId 取），不是内存事件流；切会话快照
   // 往返后内容随 DOM 保留，仍可重开重拉（源在转写，永远可重建）
-  // v2.41：不可回放结论记忆（agentId 全局唯一作键）——found=false 即转写
+  // 不可回放结论记忆（agentId 全局唯一作键）——found=false 即转写
   // 文件不存在（旧会话/被清理/跨会话协作），重拉永远同结果；记入本集后
   // 再点「回放该子代理过程」直接出示结论不发请求。同 tab 防重由既有
   // sc.dataset.replayed 承担（fetch 前写入、found=false 不清除即早退），本集
   // 补 tab 被上限逐出/_subDrop 后重开的场景（新 sc 无标记，否则会重拉）。
-  // v2.42：后端已加新版 CLI tasks 转写兜底源，found=false 场景收窄但仍有
+  // 后端已加新版 CLI tasks 转写兜底源，found=false 场景收窄但仍有
   // （转写被清理等），文案同步改中性不再断言具体原因
   // force=true：协作段「⧉ 窗格」路径——每次点击强制重拉全量（清防重标记），
   // 关掉再打开都有数据（用户实锤：途中关掉再开就空了）
-  // 窗格重设计 P1-4：cap 删首不再静默——首删插「⬆ 已省略 N 行」提示条占住
+  // cap 删首不再静默——首删插「⬆ 已省略 N 行」提示条占住
   // 头部，其后每删一条只累进计数（不重复插）；提示条自身占 1 个行名额。
   // 回放路径 noCap 绕过本函数，语义不变
-  // 窗格重设计 P1-3（复审勘误）：元素直挂的必要性只在懒高亮——
+  // 元素直挂的必要性只在懒高亮——
   // _codeLazyEnhance 的 IO observe 的是元素实例，字符串通道（outerHTML→
   // innerHTML 克隆）进 DOM 的新节点永不被 observe、永不增强。链接拦截不
   // 构成理由：renderMd 自身就 return t.innerHTML，直绑监听器每次渲染必丢
   // （与通道无关），窗格链接点击实际由 init.js 的 document 捕获阶段全局
   // 拦截器兜底。窗格不进快照（无 innerHTML 重建），IO 绑定随元素存活到
   // tab 关闭
-  // 窗格重设计 P1-3：窗格 md 行工厂——renderMd 内核 + 复用 .h-bubble 全局
+  // 窗格 md 行工厂——renderMd 内核 + 复用 .h-bubble 全局
   // 排版规则（p/pre/code/ul），窗格窄列字号由 .hg-sub-msgmd 收敛（.h-msg
   // 作用域的气泡 padding 不命中本行）；高亮走懒增强——子代理长代码白高亮
   // 是 CPU 大户，滚到视口才亮
-  // v2.43：段头收尾共用（_subClose 常规收尾 + _hgAgentsSweep 中断/退出兜底）
+  // 段头收尾共用（_subClose 常规收尾 + _hgAgentsSweep 中断/退出兜底）
   // ——定格态 + 补回放入口（agentId 已落档时）：快照恢复后实时档案
   // （_HG.agents）丢失，段头凭 hgSubr 仍可开回放窗格（转写数据源永远可
   // 重建）；运行态段头只有 hgSub（live 入口），语义由 .done 类分派。
-  // v2.43.1（R-FAIL1）：adopt 先行——切会话往返后 _HG.subBlk 已清而段 DOM
+  // adopt 先行——切会话往返后 _HG.subBlk 已清而段 DOM
   // 在（快照恢复），完成信号直达本函数也能定格；aidForce=完成信号自带的
   // agentId（tool_result 文本提取 / task_notification.task_id），档案缺失时
   // hgSubr 靠它补上。
   // 思考回填取数：subagent_replay 端点（与段头回放窗格/历史注入同源）。会话
   // 切走即弃（段 DOM 已随快照冻结，切回由历史路径重渲接管，不重复插）
-  // v2.47（需求2）：协作段无转写占位（幂等，hgCollabNote 防重）——只在段体
+  // （需求2）：协作段无转写占位（幂等，hgCollabNote 防重）——只在段体
   // 确无任何过程行时插一句说明；完成状态仍以段头定格为准
-  // 思考行归节（v2.48 大简化）：replay 行序=时序，段内 text 气泡=节边界——
-  // 每条思考归入它「右侧最近边界气泡」之前的节（v2.44 分桶定位算法退役：
+  // 思考行归节（大简化）：replay 行序=时序，段内 text 气泡=节边界——
+  // 每条思考归入它「右侧最近边界气泡」之前的节（分桶定位算法退役：
   // 不再按工具行名对位，思考进节的 think 抽屉而非插在具体工具行前）。
   // 边界映射：replay text 行序 ↔ 段内气泡序。uncapped 恒等；capped（note
   // 截断）头区从 0 顺数、尾区对齐段内**最后 tailTextN 张**气泡；中段省略区
   // 的思考右侧边界=首张尾区气泡（归入其前节——时序上确在其前，成立）。
-  // 无边界可归（无 text / 尾随思考）→ body 尾部的节（尾非节则尾建——v2.48R
+  // 无边界可归（无 text / 尾随思考）→ body 尾部的节（尾非节则尾建——
   // 修正：尾随思考的时序在最后一条 text 之后）。note 省略行落段尾。
   // 段内已有任何思考段即整体跳过（「全有或全无」——轮询喂过/未来 CLI 直转
   // 场景防混插重复；正文走 dataset.raw 懒渲，_histLazyFill raw 分支接管）
-  // ==================== v2.46 运行中实时思考（.output 增量轮询） ====================
-  // 背景（v2.44 实证）：CLI stream-json 不转发子代理 thinking（112 事件 0 块），
+  // ==================== 运行中实时思考（.output 增量轮询） ====================
+  // 背景（实证）：CLI stream-json 不转发子代理 thinking（112 事件 0 块），
   // 但 tasks\<agentId>.output 实时落盘含全部思考块——运行期从后端
   // /subagent_tail 增量读（offset 只读新增字节，按行边界切防截断半行/多字节），
   // 解析新增 thinking 块插段内思考折叠行（_subThink，与历史/回填三路同构）。
@@ -1575,36 +1493,36 @@ function buildClaudeHarnessTab(opts = {}) {
   // 「段内已有思考整体跳过」已覆盖两套布局（b.body 后代查询）。
   // 注：轮询插的思考行无 dataset.hi/raw（增量流式内容，快照/lazyDrop 语义
   // 下不可复原也不可丢——_histLazyDrop 对无标记行不动，一致）。
-  // v2.47（需求2）：协作段纳入轮询且全喂——SendMessage 续派的独立会话过程
-  // 不经过本会话事件流（collab 的实况空白正是 v2.37 不开段的原因），轮询
+  // （需求2）：协作段纳入轮询且全喂——SendMessage 续派的独立会话过程
+  // 不经过本会话事件流（collab 的实况空白正是 不开段的原因），轮询
   // 转写是其唯一实时来源：thinking 之外 text/tool_use/tool_result 也喂
   //（_subText/renderToolUse(isSub)/_subToolResult，行序=到达序 FIFO 配对
   // 成立）。真实子代理维持 think-only——其 text/tool 已由 SSE 事件流覆盖，
   // 轮询再喂必重复。
-  _HG.subTail = {};        // agentId → 已消费字节 offset（复审#5：subTailSeg 初始化随段删）
+  _HG.subTail = {};        // agentId → 已消费字节 offset
   // collab 全喂判定：档案 collab 且其派发行确为 SendMessage（peerSent 在档）
   // ——只有 SendMessage 续派才保证「独立会话、本会话无事件流」（轮询是唯一
-  // 源，全喂不重复）。被 v2.37「宁可误杀」收进 collab 的真实后台代理事件流
+  // 源，全喂不重复）。被 「宁可误杀」收进 collab 的真实后台代理事件流
   // 照常到达（text/tool 已由 SSE 覆盖），全喂必重复——它们维持 think-only。
   // 档案缺失（切会话往返）：读建段时落的持久标记 hgFullfeed（peerSent 真实
-  // id 命中才落，随快照携带）。v2.47R（复审2）：不能看 hgSubr/data-hg-collab
+  // id 命中才落，随快照携带）。不能看 hgSubr/data-hg-collab
   // 双证——_subBlkFinish 对所有段落 hgSubr（误杀形态完成瞬间也落），双证
   // 会被误杀形态攻破致 drain 全量重插
-  // v2.47（需求2）：协作段 DOM 兜底轮询——段 dataset 即全部所需（随快照
+  // （需求2）：协作段 DOM 兜底轮询——段 dataset 即全部所需（随快照
   // 携带）：data-hg-collab 标记 + 段头 hgSubr（建段时 peerSent 反查的真实
   // agentId）。切会话往返（agents 清空）后由此续喂；认回复活秒表（t0 从
   // 段头「运行中 Ns」还原）。offset 续账在消费点 _subTailFetch 入口统一做
-  //（复审1：不依赖轮询节拍，drain 直达也能续对位置防双份插入）
-  // v2.46R（P2）：定格 drain——等在途拉取收敛（定格前 tick 的最后一发）后
+  //（不依赖轮询节拍，drain 直达也能续对位置防双份插入）
+  // 定格 drain——等在途拉取收敛（定格前 tick 的最后一发）后
   // 连拉到文件尾无推进为止（≤6 轮防异常循环），随后回填。完成兜底：轮询
   // 从未插过思考（subTail 无档）时 drain 空转、回填照常全量
-  // v2.46R（P5）：单例防护——关-开 tab 重建会叠加 interval（N 倍请求+并发
+  // 单例防护——关-开 tab 重建会叠加 interval（N 倍请求+并发
   // 同 offset 双份插入，_hgDynTick 同款教训先例）；重建时先清旧的再挂当前
   // 闭包的（只保最新的，防旧闭包 flow 引用已脱离 DOM 的元素）
   if (_hgSubTailTick) clearInterval(_hgSubTailTick);
   _hgSubTailTick = setInterval(_subThinkPollTick, 2000);
   if (_subTabsEl) _subTabsEl.onclick = (e) => {
-    // 窗格重设计 P1-1/P1-2：单-tab ✕——✕ 在 [data-hg-subtab] 容器内部，
+    // 单-tab ✕——✕ 在 [data-hg-subtab] 容器内部，
     // 分支必须放在激活分支之前并 return（否则点 ✕ 变切 tab）。运行态要在
     // drop 之前取（drop 后 tab 档案即散）；运行中给去向 toast——任务在后台
     // 继续，面板子代理区/主 flow 子代理行随时可重开（_subReopen）
@@ -1619,14 +1537,14 @@ function buildClaudeHarnessTab(opts = {}) {
     }
     const t = e.target.closest('[data-hg-subtab]');
     if (t) {
-      // v3.3R（全审 P3）：伪 tab（动态/目录/AI 浏览器/文档）点击入口与
+      // 伪 tab（动态/目录/AI 浏览器/文档）点击入口与
       // _subDynOpen/_subDirOpen 同口径置 manual——分屏若是 Task 自动开的
       // （manual=false），用户点 tab 条切过来阅读，回合终结不该把整个分屏收走
-      // a704（6.2.3）：判据改成 _subIsPseudo，不再逐个点名
+      // （6.2.3）：判据改成 _subIsPseudo，不再逐个点名
       const _tidClicked = t.dataset.hgSubtab;
       const _isPseuClicked = _subIsPseudo(_tidClicked);
       if (_isPseuClicked) _sub.manual = true;
-      // 2026-11-26 用户令：文档面板的伪 tab 由 docview 懒建——_subActivate
+      // （用户令）文档面板的伪 tab 由 docview 懒建——_subActivate
       // 对未注册的 tid 静默早退。注册表里没有就先让模块建出来。
       if (_subDocOpenTids && _subDocOpenTids.indexOf(_tidClicked) >= 0
           && !_sub.tabs[_tidClicked]) {
@@ -1639,17 +1557,17 @@ function buildClaudeHarnessTab(opts = {}) {
     }
   };
   // 窗格重设计：窗格体行内交互全走 body 级事件委托——行是流式动态 append +
-  // cap 删首，逐行直绑不可维护且 innerHTML 重建即丢（主 flow v2.12 的坑）。
+  // cap 删首，逐行直绑不可维护且 innerHTML 重建即丢（主 flow 的坑）。
   // md 代码块复制钮本在 flow 委托里，但窗格在 flow 外够不着，此处补一条
   // 同款分支。onclick 覆盖式绑定（闭包随 harness tab 重开重执行）
   if (_subBodyEl) _subBodyEl.onclick = (e) => {
-    // v3.2：子代理目录行——点行开该代理视图（live 实况/已结束回放）
+    // 子代理目录行——点行开该代理视图（live 实况/已结束回放）
     const dirRow = e.target.closest('[data-hg-dir]');
     if (dirRow && dirRow.dataset.hgDir) {
       _subDirRowClick(dirRow.dataset.hgDir, dirRow.dataset.hgDirRpl === '1');
       return;
     }
-    // v2.37R6+：回放长文本行折叠切换（展开 ∨ / 收起 ∧）——纯视觉层
+    // 6+：回放长文本行折叠切换（展开 ∨ / 收起 ∧）——纯视觉层
     const foldTog = e.target.closest('.hg-sub-fold-tog');
     if (foldTog) {
       const wrap = foldTog.closest('.hg-sub-fold-wrap');
@@ -1670,7 +1588,7 @@ function buildClaudeHarnessTab(opts = {}) {
       });
       return;
     }
-    // P2-6（v3.2.6 时间线化）：窗格思考段——首展懒渲染（dataset.raw →
+    // 窗格思考段——首展懒渲染（dataset.raw →
     // renderMd，_histLazyFill 同款），再点收起清体（与主链开合同出口）
     const thHead = e.target.closest('.h-think-seg-head');
     if (thHead) {
@@ -1682,7 +1600,7 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v3.2.6：窗格回合头（工作中/已工作 X ›）——切时间线体开合（定稿默认
+    // 窗格回合头（工作中/已工作 X ›）——切时间线体开合（定稿默认
     // 收起；手动开合记 userToggled，防定稿时把用户正看着的体收走）
     const stgl = e.target.closest('.h-turn-head[data-hg-subtgl]');
     if (stgl) {
@@ -1694,7 +1612,7 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v3.2.6：窗格查阅聚组头——子行树开合（组内工具行无 hi，开合即布局态）
+    // 窗格查阅聚组头——子行树开合（组内工具行无 hi，开合即布局态）
     const sgrp = e.target.closest('.h-tl-grp-head');
     if (sgrp) {
       const grpEl = sgrp.closest('.h-tl-grp');
@@ -1704,7 +1622,7 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // v3.2.6：窗格工具行头——展开/收起详情（结果文本在折叠体内）
+    // 窗格工具行头——展开/收起详情（结果文本在折叠体内）
     const pTool = e.target.closest('.h-tool-head');
     if (pTool) {
       const trow = pTool.closest('.h-tool');
@@ -1717,11 +1635,11 @@ function buildClaudeHarnessTab(opts = {}) {
   set__subX(_hgQ('[data-hg-subx]'));
   if (_subX) _subX.onclick = () => {
     if (_subPaneEl) _subPaneEl.style.display = 'none';
-    _sub.manual = false;   // v2.35（P0-3）：手动关即退出「回合终结不自动收起」模式
-    // a638：用户亲手收起 = 本会话明确要关着（切回来不得自动弹）
+    _sub.manual = false;   // 手动关即退出「回合终结不自动收起」模式
+    // 用户亲手收起 = 本会话明确要关着（切回来不得自动弹）
     try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
   };
-  // ==================== v3.3：会话动态胶囊绑定（分屏化）====================
+  // ==================== 会话动态胶囊绑定（分屏化）====================
   // 胶囊=分屏唯一开关，四分支状态机：
   // ① 有运行中子代理 → 直达最新派发代理的实况 tab（联动保留，_subReopen 内
   //    自带 _subShow+manual=true）；
@@ -1736,17 +1654,17 @@ function buildClaudeHarnessTab(opts = {}) {
         const _runTids = Object.keys(_HG.agents || {})
           .filter(k => !((_HG.agents || {})[k] || {}).done)
           .sort((a, b) => ((_HG.agents[a].t0 || 0) - (_HG.agents[b].t0 || 0)));
-        // v3.5.324（用户批注「多个子代理时，点一下 全部打开(所有子代理)」）：
+        // （用户批注「多个子代理时，点一下 全部打开(所有子代理)」）：
         // 运行中的全部逐个 _subReopen（每个全量铺底+续流），最终激活最新
         // 派发的（循环内逐次 activate，最后一个胜出）；tab 上限 6 逐出旧照旧
-        // a93T：状态（动态页）也要在场——此前此分支只建目录/版本漏状态
+        // 状态（动态页）也要在场——只建目录/版本会漏状态
         if (_runTids.length) { for (const t of _runTids) _subReopen(t); _subDirEnsure(); _subDynEnsure(); return; }
         const _open = _subPaneEl && _subPaneEl.style.display === 'flex';
         if (!_open) { _subDynOpen(); _subDirEnsure(); return; }
         if (_sub.active === _SUB_DYN) {
           _subPaneEl.style.display = 'none';
           _sub.manual = false;
-          // a638：胶囊二次点击 = 用户收起，记关闭意图
+          // 胶囊二次点击 = 用户收起，记关闭意图
           try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
           return;
         }
@@ -1758,15 +1676,15 @@ function buildClaudeHarnessTab(opts = {}) {
       } catch(_) {}
       _hgDynCapsulePaint();              // 兜底路径也收敛视觉态（open/attn 派生）
     };
-    try { localStorage.removeItem('hg-dyn-caps'); } catch(_) {}   // v3.3：旧面板偏好废止，清残留（不再读取，残留本无害）
+    try { localStorage.removeItem('hg-dyn-caps'); } catch(_) {}   // 清旧面板偏好残留（不再读取，残留本无害）
     _hgDynCapsulePaint();
   } catch(_) {}
 
-  // 2026-11-26（用户令）：胶囊展开后的「打开文件」是一个**伪 tab**
+  // 胶囊展开后的「打开文件」是一个**伪 tab**（用户令）
   // （__docopen__，与动态/目录同级），面板内容在 web/js/doc/view/harness-pane.js
   // 的 _subDocOpenEnsure。胶囊的展开链由 subpane.js 的 _subDynOpen 负责补建它。
 
-  // v2.3.9 组头点击：折叠/展开（localStorage 记忆），不影响选会话
+  // 组头点击：折叠/展开（localStorage 记忆），不影响选会话
   _hgListEl.addEventListener('click', (e) => {
     const grp = e.target.closest('.hg-grp');
     if (grp) {
@@ -1777,10 +1695,10 @@ function buildClaudeHarnessTab(opts = {}) {
       renderList();
     }
   });
-  // v2.2.1：相对时间随钟表 tick 且对话中实时刷新（用户实锤：对话进行中
+  // 相对时间随钟表 tick 且对话中实时刷新（用户实锤：对话进行中
   // 列表仍定格旧时间——refreshSessions 只在回复结束才拉，60s 只重渲旧数据
-  // 没用）。v3.5.296b2（全审 G1）：旧 60s interval 收编删除——builder 内
-  // 10s 周期对账（v3.5.296）已完整覆盖其职责，双周期并存只多打重复请求。
+  // 没用）。旧的 60s interval 已收编删除——builder 内
+  // 10s 周期对账已完整覆盖其职责，双周期并存只多打重复请求。
   _hgListEl.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]');
     if (act) {
@@ -1794,20 +1712,20 @@ function buildClaudeHarnessTab(opts = {}) {
 
         if (_HG.tasksBy) delete _HG.tasksBy[sid];      // A组T2：v216 桶随删清
         if (_HG.liveAgentsBy) delete _HG.liveAgentsBy[sid];
-        delete _HG.attsBy[sid];   // v2.3.0：暂存附件随会话清
-        delete _HG.queues[sid];   // v2.25：排队草稿随会话清（审计 §三.9）
+        delete _HG.attsBy[sid];   // 暂存附件随会话清
+        delete _HG.queues[sid];   // 排队草稿随会话清
         // 上下文窗口/坏数据阈值是按 sid 的两张映射，删除会话不回收会随
         // 会话总数单调增长（同 sid 被重新 attach 还会命中已删遗留值）
         if (_HG.ctxWinBy) delete _HG.ctxWinBy[sid];
         if (_HG.ctxBadMaxBy) delete _HG.ctxBadMaxBy[sid];
         if (_HG.modelBySid) delete _HG.modelBySid[sid];
-        // a612：子代理 tab 记忆也按 sid 存，删除会话时回收（同 ctxWinBy，
+        // 子代理 tab 记忆也按 sid 存，删除会话时回收（同 ctxWinBy，
         // 不删会随会话总数单调增长，且同 sid 重建时认领到已删的旧 tab）
         try { _subActiveBySidForget(sid); } catch (_) {}
-        // 二轮 P1-2：v4 权威快照垫片键随会话删清（数十~数百 KB/会话，
-        // WebView2 同源 ~5MB 配额，不删则 a60R 冷启垫片静默失效）
+        // v4 权威快照垫片键随会话删清（数十~数百 KB/会话，
+        // WebView2 同源 ~5MB 配额，不删则冷启垫片静默失效）
         try { localStorage.removeItem('hg_v4snap:' + sid + ':main'); } catch(_) {}
-        try { localStorage.removeItem('hg-open:' + sid); localStorage.removeItem('hg-ctx:' + sid); } catch(_) {}   // v2.16：连开合/用量记录一起清
+        try { localStorage.removeItem('hg-open:' + sid); localStorage.removeItem('hg-ctx:' + sid); } catch(_) {}   // 连开合/用量记录一起清
         if (_HG.sid === sid) switchTo(null); else refreshSessions();
       } else if (act.dataset.act === 'rename') {
         const s = _HG.sessions.find(x => x.sid === sid);
@@ -1827,37 +1745,34 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== 发送 ====================
   _hgQ('[data-hg-new]').onclick = newChat;
 
-
-  // v2.20：发送核心从 send() 抽出——排队泵（queuePump）发送队列项走同一
+  // 发送核心从 send() 抽出——排队泵（queuePump）发送队列项走同一
   // 条路（乐观渲染 + POST + 回滚）。restoreInput=true 时失败把文本放回
   // 输入框（手动发送场景）；排队项失败只 banner（文本无处可回）。
-  // ==================== 内建斜杠命令（v2.21）====================
+  // ==================== 内建斜杠命令====================
   // harness 跑的是 claude -p headless：CLI 的交互式命令（/resume /clear…）
   // 到不了进程。输入 / 开头且命中下表 → 前端本地执行（不排队、不发后端，
   // busy 时也即时生效）；其余 /xxx 照常发送，技能/项目自定义命令不受影响。
-  // v2.25：CLI 纯交互命令——harness 跑的是 claude -p（headless 无 TTY），
+  // CLI 纯交互命令——harness 跑的是 claude -p（headless 无 TTY），
   // 这些命令进去没有渲染面，直接发送只会被模型当普通文本白白消费一轮
   // 回复。本地拦下说明去向，不进对话。
-  // v2.21：从模型菜单点击分支抽出——/model 名 复用同一条切换路径
+  // 从模型菜单点击分支抽出——/model 名 复用同一条切换路径
   // 输入 / 前缀即弹 CLI 式命令菜单：内建命令 + 技能一起过滤，↑↓ 选择、
   // Enter/Tab 执行、Esc 关闭；继续打字收窄，出现空格/其他内容即关
-  // ==================== 技能中文描述（v2.27「技能需要翻译」）====================
-  // 菜单此前一直空白：后端 /skills 给的是 desc 字段，前端读的却是
-  // s.description——字段名对不上，描述从没渲染出来过。这里顺带给常见
+  // ==================== 技能中文描述（「技能需要翻译」）====================
+  // 菜单文案读后端 /skills 的 desc 字段——接错字段名（description）时
+  // 描述整体落空，菜单只剩命令名。这里顺带给常见
   // 英文技能配中文一句话说明（命中优先显示；未命中的显示原 desc，
   // 用户自装的中文技能天然中文）。
-  // v2.27「技能需要翻译」长期方案：静态映射兜底常见技能；新装技能的英文
+  // 「技能需要翻译」长期方案：静态映射兜底常见技能；新装技能的英文
   // desc 由后端调 settings.json 配的模型翻译，落数据目录的
   // skill_zh_cache.json 持久缓存——零人工维护，缓存命中后零延迟。
-
-
 
   _hgSendBtn.onclick = () => { _HG.busy ? stopGen() : send(); };
 
   // ---- 键盘链（源 useChatComposerState：命令菜单 → mention → 历史 → Enter）----
   _hgInput.addEventListener('keydown', (e) => {
     if (handleMentionKey(e)) return;                    // @ 下拉优先
-    if (handleSlashKey(e)) return;                      // / 命令菜单次之（v2.21）
+    if (handleSlashKey(e)) return;                      // / 命令菜单次之
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault(); send(); return;
     }
@@ -1870,14 +1785,14 @@ function buildClaudeHarnessTab(opts = {}) {
     const team = teamOf(_HG.sessions, _HG.sid);
     updateMention(team);
     renderOverlay(_hgInput.value, team);   // 高亮层按当前会话的团队位置标「会被送达的 @ 记号」
-    slashMenuUpdate();          // v2.21：/ 前缀弹内建命令+技能菜单
+    slashMenuUpdate();          // / 前缀弹内建命令+技能菜单
   });
 
   // ---- 输入历史（源 useInputHistory：空框 ↑ 回溯、到底恢复 draft）----
 
   // ---- @ 文件引用（源 useFileMentions：触发/下拉/键盘/插入/高亮）----
-  // v2.15：跨会话要清空。它是闭包常量，switchTo/newChat/_harnessClose 都够不到，
-  // 旧实现下在会话 A 用 @ 引用过文件后切到 cwd 完全不同的会话 B，overlay 的
+  // 跨会话要清空。它是闭包常量，switchTo/newChat/_harnessClose 都够不到，
+  // 不清空的话：在会话 A 用 @ 引用过文件后切到 cwd 完全不同的会话 B，overlay 的
   // 路径高亮仍按 A 的路径匹配（串味）。所有切会话/新建入口统一调它。
   _hgMentionEl.addEventListener('mousedown', (e) => {
     const it = e.target.closest('.hg-mention-item');
@@ -1889,17 +1804,17 @@ function buildClaudeHarnessTab(opts = {}) {
   _hgInput.addEventListener('scroll', () => { _hgOverlayEl.scrollTop = _hgInput.scrollTop; _hgOverlayEl.scrollLeft = _hgInput.scrollLeft; });
 
   // ==================== 附件 ====================
-  // v2.19：缩略图原来直接拿本地绝对路径当 <img src>（http 页面加载不了盘符路径）
+  // 缩略图别直接拿本地绝对路径当 <img src>：http 页面加载不了盘符路径
   // → 破图占位符，且破图时浏览器把文件名当 alt 渲染出来，紧跟着又拼了一遍
-  // a.name，于是显示成「🖼 2.png 2.png」。改走 /api/harness/file 只读路由；
+  // a.name，于是显示成「🖼 2.png 2.png」。走 /api/harness/file 只读路由；
   // alt 留空、onerror 直接隐藏图片（宁可只剩文件名，也不出破图框）。
   _hgAttsEl.addEventListener('click', (e) => {
     const x = e.target.closest('.hg-att-x');
     if (x) { _HG.atts.splice(+x.dataset.i, 1); renderAtts(); }
   });
   _hgQ('[data-hg-att]').onclick = () => _hgFileEl.click();
-  // v2.3.12 内置截图：公共入口 window.harnessSnipStart 已升级为工具级模块
-  // web/js/harness/snip.js（用户定调：截图不局限 Claude——确认后复制剪贴板必有，
+  // 内置截图：公共入口是工具级模块 web/js/harness/snip.js 导出的
+  // harnessSnipStart（用户定调：截图不局限 Claude——确认后复制剪贴板必有，
   // Claude 对话在场才顺带挂附件）。📷 按钮走等比适配路径（不切窗口）。
   _hgQ('[data-hg-snip]').onclick = () => harnessSnipStart && harnessSnipStart(false);
   _hgFileEl.addEventListener('change', () => { uploadFiles([..._hgFileEl.files]); _hgFileEl.value = ''; });
@@ -1907,7 +1822,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const fs = [...(e.clipboardData?.files || [])].filter(f => f && f.size);
     if (fs.length) { e.preventDefault(); uploadFiles(fs); }
   });
-  // v2.2.1：按磁盘路径直接加附件（拖拽进对话 tab 的文件走这——文件已在盘上，
+  // 按磁盘路径直接加附件（拖拽进对话 tab 的文件走这——文件已在盘上，
   // 无需上传复制，Claude 直接 Read 原路径）。图片限 20MB（防撑爆上下文），
   // 其他类型不限（大日志让 Claude 自己 Read 更合理）。
   harnessAddFilesByPath = async (paths) => {
@@ -1957,8 +1872,8 @@ function buildClaudeHarnessTab(opts = {}) {
     if (_HG.pop === 'skill') { closePop(); return; }
     await skillPopOpen(e.currentTarget);
   };
-  // MCP（2026-12-01 用户令）：终端助手的 Claude 页签整个退役，原来的 MCP 子页
-  // （后端地址 / 已注册工具 / 最近调用）挪到输入卡「技能」旁边，与技能、模型
+  // MCP（用户令）：MCP 弹层（后端地址 / 已注册工具 / 最近调用）放输入卡
+  // 「技能」旁边，与技能、模型
   // 走同一套弹层。拉取与填充在 sense.js（mcpPopOpen / refreshMcpInfo），这里只管
   // 开关与锚点；按钮上的运行状态由 sense.js 低频刷新，建 tab 时先刷一次。
   _hgQ('[data-hg-mcp]').onclick = (e) => {
@@ -1966,10 +1881,10 @@ function buildClaudeHarnessTab(opts = {}) {
     mcpPopOpen(e.currentTarget);
   };
   try { mcpStateRefresh(); } catch (_) {}
-  // v2.25：每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
-  // 旧实现只在 tab 存续期拉一次，切方案后模型下拉仍显示旧网关的模型
+  // 每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
+  // 只在 tab 存续期拉一次的话，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
-  // 多方案并存（用户令 2026-12-06）：菜单按方案分组——任一会话可以切到任一方案的任一
+  // 多方案并存（用户令）：菜单按方案分组——任一会话可以切到任一方案的任一
   // 模型。后端 groups 的每一项是一个方案 {name, active, models: [{id, ctx, vision, default}]}
   function _hgModelMenu() {
     const groups = (_HG.models.groups || []).filter(g => (g.models || []).length);
@@ -2007,8 +1922,8 @@ function buildClaudeHarnessTab(opts = {}) {
     await modelPopOpen(e.currentTarget);
   };
   // 程序化打开（/model 命令、斜杠菜单）——窄屏下 [data-hg-model] 被收进
-  // 「⋯」菜单、display:none，`.click()` 弹层会定位到 (0,0)（2026-11-30
-  // 评审 P3）。统一从可用的锚点里挑：chip 可见就用它，否则用「⋯」按钮。
+  // 「⋯」菜单、display:none，`.click()` 弹层会定位到 (0,0)。统一从可用的
+  // 锚点里挑：chip 可见就用它，否则用「⋯」按钮。
   _hgOpenModelPop = () => {
     const chip = _hgQ('[data-hg-model]');
     const more = _hgQ('[data-hg-more]');
@@ -2017,7 +1932,7 @@ function buildClaudeHarnessTab(opts = {}) {
     modelPopOpen(anchor);
   };
   _hgWrap.addEventListener('click', async (e) => {
-    // v2.21：命令菜单点选（内建命令直接执行，技能插入待补参）
+    // 命令菜单点选（内建命令直接执行，技能插入待补参）
     const sit = e.target.closest('.hg-pop.slash .hg-pop-item');
     if (sit) {
       e.stopPropagation();
@@ -2030,7 +1945,7 @@ function buildClaudeHarnessTab(opts = {}) {
       renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       closePop(); _hgInput.focus(); return;
     }
-    // v2.20：项目目录下拉（最近目录 + 浏览）
+    // 项目目录下拉（最近目录 + 浏览）
     const di = e.target.closest('[data-dir]');
     if (di) {
       const d = di.dataset.dir;
@@ -2071,15 +1986,15 @@ function buildClaudeHarnessTab(opts = {}) {
     }
     const mi = e.target.closest('[data-model]');
     if (mi) {
-      // v2.20（强需求）：会话内直接换模型——后端 quiet 杀进程 + --resume
+      // （强需求）：会话内直接换模型——后端 quiet 杀进程 + --resume
       // 同 session 重启，上下文连续，新模型下次回复即生效；SSE 回
       // model_switched 事件在消息流里渲染分割线。不再要求新建会话。
-      // v2.21：逻辑抽到 applyModel，/model 名 命令复用同一条路
+      // 逻辑抽到 applyModel，/model 名 命令复用同一条路
       // 多方案并存：带上这个模型属于哪个方案（data-conn）
       applyModel(mi.dataset.model, mi.dataset.conn || '');
       closePop(); return;
     }
-    // v2.20 修复：.hg-proj 也持有自己的 popover（原豁免只认 .hg-chip，
+    // 修复：.hg-proj 也持有自己的 popover（原豁免只认 .hg-chip，
     // 点项目选择器 → onclick 刚 openPop → 冒泡到这里又 closePop，
     // 菜单闪一下就没了，表现为「项目下拉无效」）
     if (!e.target.closest('.hg-pop') && !e.target.closest('.hg-chip')
@@ -2087,8 +2002,8 @@ function buildClaudeHarnessTab(opts = {}) {
   });
   if (_HG.model) _hgQ('[data-hg-model]').innerHTML = esc(_HG.model) + ' ▾';
 
-  // ==================== 项目目录（v2.7；v2.20 改版）====
-  // 参考 ZCode 布局：选择器挪到输入卡顶部（📁 目录名 ▾），下拉给最近
+  // ==================== 项目目录 ====================
+  // 参考 ZCode 布局：选择器在输入卡顶部（📁 目录名 ▾），下拉给最近
   // 目录 + 浏览。持久化 + 最近目录列表（localStorage）；切回历史会话时
   // cwd 同步过来——同项目连续开会话不必每轮重选。
   try { _HG.cwd = localStorage.getItem('hg-last-cwd') || null; } catch(_) {}
@@ -2105,7 +2020,7 @@ function buildClaudeHarnessTab(opts = {}) {
   };
   projChipLabel();
 
-  // ==================== 权限 / 思考等级（v2.20，参考 ZCode）====
+  // ==================== 权限 / 思考等级（，参考 ZCode）====
   // 权限：auto=工具直接执行（现状）；confirm=写操作前用 ask_user 卡片确认。
   // 思考等级：→ 后端 MAX_THINKING_TOKENS。都是新会话参数（同模型 chip 语义）。
   function permPopOpen(anchor) {
@@ -2129,13 +2044,13 @@ function buildClaudeHarnessTab(opts = {}) {
   };
   permChipLabel(); thinkChipLabel();
 
-  // ==================== 窄屏「⋯」收纳菜单（2026-11-27 用户需求）====
+  // ==================== 窄屏「⋯」收纳菜单（用户需求）====
   // 用户原话：「缩到很小时，有换行，很丑…左边的 UI 全部收起到一个列表中，
   // 右边只保留停止，和上下文环，其他也收到左侧同一个列表中」。
   // 用户补充令：「默认状态下，布局不应该改变，只有缩小时候按照我说的布局」。
   // 所以**不用 CSS 容器查询**——`container-type` 会让 `.hg-input-card` 成为
   // 绝对定位后代的包含块，把 `.hg-mention-drop` / `.hg-pop` 的锚点从
-  // `.hg-card-wrap` 挪到卡片上，那是默认状态下的真实布局改动。
+  // `.hg-card-wrap` 变成卡片，那是默认状态下的真实布局改动。
   // 改由 ResizeObserver 按卡片实际宽度加 `.hg-narrow` 类：宽屏时类不存在，
   // 底栏结构与样式与改动前逐像素一致（`.hg-more` 是 display:none 不占位）。
   // 交互部分：
@@ -2150,7 +2065,7 @@ function buildClaudeHarnessTab(opts = {}) {
   const _hgInputCard = _hgQ('.hg-input-card');
   // 阀值 600 是算出来的：左侧五个 28 宽的钮（附件、截图、权限、技能、MCP；
   // 「⋯」默认不占位）+ 思考 60 + 模型上限 200 + 6 个 gap 48 ≈ 448，右侧 flex1
-  // + 圆环/百分比 + 发送 32 ≈ 130，合计 ~578，在 600 以内。（2026-12-01 底栏
+  // + 圆环/百分比 + 发送 32 ≈ 130，合计 ~578，在 600 以内。（底栏
   // 多了「MCP」一钮：28 + 8，算下来仍有余量，阀值不动。）
   const _HG_NARROW_W = 600, _HG_NARROW_W2 = 300;
   function _hgNarrowSync() {
@@ -2182,7 +2097,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const mv = _hgQ('[data-hg-more-modelval]');
     if (mv) mv.textContent = _HG.model || (_HG.models && _HG.models.default) || '模型';
     // 窄屏下权限 chip 被藏起来，「变更前确认」的橙色警示改由「⋯」按钮承载
-    // （2026-11-30 评审 P2）。用户改权限时会走 [data-hg-perm] 的分支后
+    // 用户改权限时会走 [data-hg-perm] 的分支后
     // 调 permChipLabel()，那条路也要刷这个类——见 chips.js 的同名同步。
     if (_hgInputCard) {
       _hgInputCard.classList.toggle('hg-perm-confirm', _HG.perm === 'confirm');
@@ -2190,7 +2105,7 @@ function buildClaudeHarnessTab(opts = {}) {
   }
   function _hgMoreOpen() {
     _hgMoreSync();
-    // **先关掉同类弹层**（2026-11-30 评审 P2）：`.hg-more-menu` 与 `openPop`
+    // **先关掉同类弹层**：`.hg-more-menu` 与 `openPop`
     // 的 `.hg-pop` 同为 z-index 30，弹层由 `openPop` 追加到 `.hg-card-wrap`
     // 末尾、树序在后，于是它会盖住菜单下半部分，两个浮层叠在一起。
     try { closePop(); } catch (_) {}
@@ -2229,9 +2144,10 @@ function buildClaudeHarnessTab(opts = {}) {
     }
   }
 
-  // ==================== 识图状态指示（v2.28.2 简化）====================
-  // 识图会话退役、MCP 接管后，识图过程直接显示在对话流里（📤 转交线+秒表 →
-  // 📥 回传气泡），无需 3s 轮询/冒泡/状态机——按钮只静态反映开关态。
+  // ==================== 识图状态指示（简化）====================
+  // 识图会话退役、MCP 接管后，识图过程直接显示在对话流里（识图折叠卡：
+  // 转交 + 等待秒表，回传到达后定格并把结论写进卡里），无需 3s 轮询/冒泡/
+  // 状态机——按钮只静态反映开关态。
   set_visIndEl(_hgQ('[data-hg-visind]'));
   set_visBtnEl(_hgQ('[data-hg-vision]'));
   if (visIndEl) visIndEl.style.display = 'none';   // 顶栏指示器退役
@@ -2239,8 +2155,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // 保存/开关变化后由面板流程刷新——简单起见每 30s 兜底刷一次
   setInterval(paintVisionBtn, 30000);
 
-  // ==================== 识图配置（v2.28.2：MCP 后端）====================
-  // 识图双通道（v2.28.5）：主通道=网关内置 mcp__4_5v_mcp__analyze_image
+  // ==================== 识图配置（：MCP 后端）====================
+  // 识图双通道：主通道=网关内置 mcp__4_5v_mcp__analyze_image
   // （服务端执行）；兜底=本地 mcp__vision__analyze_image（harness_vision_mcp，
   // 主通道失败后传本地路径）。此处配置的是兜底通道的模型/端点映射/提示词。
   // 这里配置 MCP 的识图模型/端点映射/提示词——多方案适配：不同 base_url
@@ -2257,7 +2173,7 @@ function buildClaudeHarnessTab(opts = {}) {
         headers:{'Content-Type':'application/json'}, body: JSON.stringify(saved)});
       const jr = await r.json();
       if (!jr.ok) { showBanner(jr.err || '保存失败', 3000, true); return; }
-      // v3.5.101：后端已同步激活方案快照的识图配置（来回切方案不再还原）；
+      // 后端已同步激活方案快照的识图配置（来回切方案不再还原）；
       // 同步失败显式告警。
       const vs = (jr.vision || {});
       showBanner((saved.enabled ? '识图配置已保存（MCP 通道，即刻生效）' : '识图已关闭')
@@ -2265,7 +2181,7 @@ function buildClaudeHarnessTab(opts = {}) {
       if (vs.sync_err) showBanner(vs.sync_err, 7000, true);
     } catch(e) { showBanner('保存失败：' + e, 3000, true); }
   };
-  // 识图配置界面（v2.28.2）：开关 + MCP 识图模型 + 端点映射 + 提示词 +
+  // 识图配置界面：开关 + MCP 识图模型 + 端点映射 + 提示词 +
   // 真多模态名单（可恢复默认）。返回对象=保存；null=取消。
 
   // ==================== 子代理模型配置（三角色面板退役后只剩这一项）====================
@@ -2276,11 +2192,11 @@ function buildClaudeHarnessTab(opts = {}) {
   // 事件对象会被当成第一个参数（方案名），请求里就成了 ?name=[object PointerEvent]
   _hgQ('[data-hg-subagent-cfg]').onclick = () => openSubagentCfg();
 
-  // ==================== 自定义提示词（v2.8：多条目 + 全局/项目作用域）====
+  // ==================== 自定义提示词（：多条目 + 全局/项目作用域）====
   // 每个会话进程启动时后端 --append-system-prompt 注入（新会话/复活同路径）：
   // 启用的全局条目对全部会话生效；项目条目只对 cwd 目录名匹配的会话生效。
   // 入口在左栏最底部（用户指定位置）；管理界面 = 条目列表 + 每条
-  // v2.27：恢复会话——列表唯一来源是注册表 claude_harness.json，它一旦被
+  // 恢复会话——列表唯一来源是注册表 claude_harness.json，它一旦被
   // 清（写入撕裂/多开覆盖）会话就"看不见"了，但转写还在磁盘上。这里扫出
   // 注册表里没有的 jsonl 让用户手动找回（异常丢失/误删都能自救）。
   _hgQ('[data-hg-recover]').onclick = async () => {
@@ -2300,8 +2216,8 @@ function buildClaudeHarnessTab(opts = {}) {
       <div class="hg-recover-list"></div>
       <div class="hg-modal-acts"><button class="btn ghost" data-hg-r-close>关闭</button></div></div>`;
     const _hgListEl = ov.querySelector('.hg-recover-list');
-    // a459：关闭必须走 hgModalTrack 包过的 close（先退册再摘 DOM）——绑裸
-    // close 会让收口表条目连着 detached DOM 一直留到 tab 销毁（a453 声称
+    // 关闭必须走 hgModalTrack 包过的 close（先退册再摘 DOM）——绑裸
+    // close 会让收口表条目连着 detached DOM 一直留到 tab 销毁（曾误判
     // 修掉的泄漏在唯一调用点上其实没修到）。注册在下方 appendChild 后，
     // 拿到返回的 tracked close 再绑按钮。
     const close = () => ov.remove();
@@ -2338,7 +2254,7 @@ function buildClaudeHarnessTab(opts = {}) {
     }
     render();
     document.body.appendChild(ov);
-    // a452（审计 P1）：自建弹窗也要进收口表——关 Claude tab 时统一关掉，
+    // 自建弹窗也要进收口表——关 Claude tab 时统一关掉，
     // 否则弹窗盖在全窗上，点\"恢复\"还会对已销毁面板发 /api/harness/recover
     try {
       const _tc = hgModalTrack(ov, close);
@@ -2352,12 +2268,12 @@ function buildClaudeHarnessTab(opts = {}) {
 
   // ==================== 轻量模态（铁律2）====================
 
-  // a272R（用户实锤刷新后仍复现）：switchTab 切回走的是 conn.onResumePoll——
+  // （用户实锤刷新后仍复现）：switchTab 切回走的是 conn.onResumePoll——
   // 这里是切回时的权威钩子。双 rAF 等布局回填后重算活动刻度（display:none
   // 期间 offsetTop 全归零，立即算必错）
   _hgConn.onResumePoll = () => {
     if (_HG.conn === _hgConn) _hgInput.focus();
-    // a273R2：切回不再清缓存——保留 tab 可见期间建立的可信 offsetTop，
+    // 切回不再清缓存——保留 tab 可见期间建立的可信 offsetTop，
     // 布局没变（没新消息）缓存依然正确；有新消息 railSync 自然失效重建。
     // 双 rAF 后只重算活动刻度
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -2377,25 +2293,25 @@ function buildClaudeHarnessTab(opts = {}) {
   return _hgConn;
 }
 
-  // ==================== v3.2.10：回合导航轨（ZCode ConversationTurnNavigator 同款）====================
+  // ==================== 回合导航轨（ZCode ConversationTurnNavigator 同款）====================
   // 会话左缘竖向刻度轨：每条用户提问一枚刻度，悬停 title 预览、点击跳转到该
   // 回合；当前视口所在回合高亮 + 轨自滚跟随。未渲染回合（在 histStart 之上）
   // 按行号先扩窗（_histRefresh 到该行）再凭 data-turn-hi 定位——**无封顶**，
   // 任何回合任何时候可达（DOM 防爆=折叠回合+懒抽屉+渐进加载，非封顶）
   function _hgRailSync() {
-    // v3.5.79（用户实锤「回滚按钮历史会话不出现」）：所有渲染完成路径
+    // （用户实锤「回滚按钮历史会话不出现」）：所有渲染完成路径
     //（历史/快照恢复/重建/实时）都过这里——逐组授予回滚钮（结论=每组根区
     // 末条正文；组内中间输出不授的约束在 grpFinalize turnEnd，幂等安全）
     try { _hgGrantRewind(); } catch (_) {}
     const rail = _hgRailEl;
     if (!rail) return;
     const items = [];
-    // v3.5.191r1（用户实锤「导航轨乱」）：v3.5.191 渲染窗口化后 histStart>0
-    // 是常态——原①区把窗口外全部回合列成无 DOM 死刻度（165 枚点了没反应），
-    // 轨被灌爆。窗口外回合的入口是归档条→只读模式，轨只显示 DOM 在场的回合。
+    // （用户实锤「导航轨乱」）：渲染窗口化后 histStart>0
+    // 是常态——别把窗口外回合列成无 DOM 死刻度（165 枚点了没反应），
+    // 轨会被灌爆。窗口外回合的入口是归档条→只读模式，轨只显示 DOM 在场的回合。
     // ② 已渲染区：flow 里的 user 气泡（盖章或快照旧 DOM 都认）
     _hgFlow.querySelectorAll('.h-msg.user').forEach(el => {
-      // 评审修复（P1）：turnHi 是可重定位的稳定标识——v4 重建 DOM 后
+      // turnHi 是可重定位的稳定标识——v4 重建 DOM 后
       // el 引用失联时按 data-turn-hi 重找（见 _hgRailBind），不再存死引用
       items.push({ hi: +(el.dataset.turnHi || -1), key: el.dataset.turnHi || '',
         el, txt: (el.textContent || '').replace(/\s+/g, ' ').trim() });
@@ -2404,10 +2320,10 @@ function buildClaudeHarnessTab(opts = {}) {
       rail.classList.remove('show'); rail.innerHTML = '';
       _HG.railItems = null; return;
     }
-    // v3.5.210（用户定调「回退最开始的均匀轨最美观；装不下加上下指示
+    // （用户定调「回退最开始的均匀轨最美观；装不下加上下指示
     // 翻页」）：均匀刻度（原版形态），轨自滚跟随 act 既有（_hgRailActive
     // 居中），上下翻页钮由 _hgRailPagers 挂顶/尾（溢出才显示）
-    // v3.5.210b（用户实锤「重合了」——sticky 翻页钮与刻度叠压）：轨重构
+    // （用户实锤「重合了」——sticky 翻页钮与刻度叠压）：轨重构
     // 为「▲ + 刻度滚动区 + ▼」三段——按钮固定轨顶/尾（flex 首尾元素），
     // 刻度在独立 .hg-rail-scroll 内滚动，物理上不可能与按钮重叠
     rail.innerHTML = '<button class="hg-rail-pg up" title="更早" hidden>▲</button>' +
@@ -2417,11 +2333,11 @@ function buildClaudeHarnessTab(opts = {}) {
       '<button class="hg-rail-pg dn" title="更近" hidden>▼</button>';
     _hgRailPagers(rail);
     _HG.railItems = items;
-    _HG.railCacheTops = null;   // a273R：条目重建，位置缓存同步失效
+    _HG.railCacheTops = null;   // 条目重建，位置缓存同步失效
     rail.classList.add('show');
     _hgRailActive();
   }
-  // v3.5.210b：翻页钮显隐+滚动（刻度区 .hg-rail-scroll 独立滚动，按钮
+  // 翻页钮显隐+滚动（刻度区 .hg-rail-scroll 独立滚动，按钮
   // 固定轨首尾 flex 元素——不 sticky 不叠刻度）
   function _hgRailPagers(rail) {
     const sc = rail.querySelector('.hg-rail-scroll');
@@ -2443,7 +2359,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const rail = _hgRailEl;
     const items = _HG.railItems;
     if (!rail || !items || !items.length) return;
-    // a273R（用户精确描述「只在最上和最下」）：切 tab 后 offsetTop 在
+    // （用户精确描述「只在最上和最下」）：切 tab 后 offsetTop 在
     // content-visibility:auto 元素上返回估高（contain-intrinsic-size）而非
     // 真实位置——中间刻度估高 > scrollTop+80，二分全不命中=兜底 act=0。
     // 修：预计算 offsetTop 缓存（_hgRailCacheTops），二分在纯数值上跑。
@@ -2458,7 +2374,7 @@ function buildClaudeHarnessTab(opts = {}) {
     let act = -1;
     if (_atBtm) act = items.length - 1;
     else {
-      // a273R2：offsetTop 在 content-visibility:auto + display:none 切换后
+      // offsetTop 在 content-visibility:auto + display:none 切换后
       // 不可信（估高≠真高）。双轨策略：有**可信缓存**（tab 可见期间建的）
       // 用缓存二分；无缓存/缓存可疑（结果落 0 但 scrollTop 不小）用
       // scroll 比例近似定位——近似保证中间跟随，宁可偏差不丢跟随
@@ -2513,7 +2429,7 @@ function buildClaudeHarnessTab(opts = {}) {
     if (!t) return;
     let it = _HG.railItems && _HG.railItems[+t.dataset.rk];
     if (!it) return;
-    // 评审修复（P1）：失联不静默——①按稳定标识重找（v4 重建 DOM 后
+    // 失联不静默——①按稳定标识重找（v4 重建 DOM 后
     // el 失联但 data-turn-hi 还在）②重找失败再全量重同步一次按序号重取
     // ③仍失败给可见反馈（「点了没反应」是这类缺陷最难自助定位的形态）
     if ((!it.el || !it.el.isConnected) && it.key) {
@@ -2533,14 +2449,14 @@ function buildClaudeHarnessTab(opts = {}) {
         return;
       }
     }
-    // v3.5.207b（用户要求「点导轨点到底部就到底部，点到中间就到中间」）：
+    // （用户要求「点导轨点到底部就到底部，点到中间就到中间」）：
     // ①末刻度=视口贴 flow 底（原 block:'start' 只把最后回合头对齐视口顶，
     // 实测尾差 339px=「点了底部没到底」）；②RO 只读长内容（193 轮/10 万
     // px）smooth 动画慢且长距观感失控——即时跳转（主窗口保留 smooth）
     if (it.el && it.el.isConnected) {
       const _last = +t.dataset.rk === _HG.railItems.length - 1;
       if (_last) {
-        // v3.5.212b（用户实锤「点末条动画没了直接跳底」）：末刻度同样走
+        // （用户实锤「点末条动画没了直接跳底」）：末刻度同样走
         // 平滑滚动（RO 即时/主窗口 smooth），与中间刻度体验一致
         _hgFlow.scrollTo({ top: _hgFlow.scrollHeight, behavior: _HG.readonly ? 'auto' : 'smooth' });
         return;
@@ -2550,12 +2466,11 @@ function buildClaudeHarnessTab(opts = {}) {
       return;
     }
     // v4-only：未渲染回合（20 回合窗口外）由归档条入口承载——不再走
-    // V3 的 _histRefresh 扩窗重拉（v4 下恒 no-op，已随批G 退役）
+    // V3 的 _histRefresh 扩窗重拉（v4 下恒 no-op，已退役）
   });
   }
 
-
-// 全盘模块化阶段 3（M2）：后端广播的「截图完成」指令登记到指令总线
+// 后端广播的「截图完成」指令登记到指令总线
 // （core/sense.js）——挂为当前会话附件。harnessAddFilesByPath 是 buildClaudeHarnessTab
 // 里生成的闭包（捕获该会话的 portId），harness tab 没开过时还不存在：保持原来的
 // typeof 守卫，不在就空转
@@ -2563,11 +2478,9 @@ onUiAction('snip_done', (it) => {
   if (typeof harnessAddFilesByPath === 'function') harnessAddFilesByPath([it.path]);
 });
 
-// 全盘模块化阶段 3（M3）：文件拖到 Claude 对话 tab 上 → 作为对话附件（v2.2.1，
-// Claude 直接 Read 原路径）。登记到 tab 注册表（onDropFiles）——原来是
-// editor.js 的拖放分发里写死 `kind === 'harness'` 调 window.harnessAddFilesByPath，
-// 编辑器因此依赖对话域。闭包不在（对话 tab 没开过）时同步返回 false：调用方
-// 按原来的 typeof 守卫语义继续走通用打开，不是把文件吞掉
+// 文件拖到 Claude 对话 tab 上 → 作为对话附件（Claude 直接 Read 原路径）。
+// 登记到 tab 注册表（onDropFiles）：编辑器不直接依赖对话域。闭包不在
+//（对话 tab 没开过）时同步返回 false：调用方继续走通用打开，不是把文件吞掉
 registerTabKind('harness', {
   onDropFiles(conn, paths) {
     if (typeof harnessAddFilesByPath !== 'function') return false;
@@ -2575,5 +2488,4 @@ registerTabKind('harness', {
   },
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _hgRailActiveRaf, _hgRailSync, buildClaudeHarnessTab, _hgOpenModelPop, _hgDiag };

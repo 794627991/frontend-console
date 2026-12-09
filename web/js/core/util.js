@@ -8,9 +8,9 @@ const portList = $('portList');
 const tabs = $('tabs');
 const termArea = $('termArea');
 
-// a275 批1c（ZCode #33 DOM 泄漏防线）：页面不可见时全局禁 CSS 动画——
+// 页面不可见时全局禁 CSS 动画——
 // Chromium 隐藏期不出帧，CSSTransition 无法结算，被虚拟列表/折叠收起的
-// 元素被 DocumentTimeline 强引用拖住整棵子树无法 GC（ZCode 实测隐藏期
+// 元素被 DocumentTimeline 强引用拖住整棵子树无法 GC（实测隐藏期
 // 23.5 万节点不回收）。hidden 时加 <html data-document-hidden>，
 // CSS 侧全局 transition:none/animation:none
 document.addEventListener('visibilitychange', () => {
@@ -23,17 +23,16 @@ let activePortId = null;
 
 let aiSse = null;
 
-// banner 已改右下角悬浮冒泡，不占布局空间，无需再重 fit 终端。
-// （保留函数引用兼容旧调用点。）
+// banner 走右下角悬浮冒泡，不占布局空间，无需重 fit 终端；函数保留为
+// 空壳兼容既有调用点
 function refitAllTerms() {}
 
 // ============================================================
-// 通知栈（v1.1.2）：右下角向上堆叠的多条冒泡，支持并发长任务各自一条。
-// 旧 showBanner(msg,ms,isErr) 是单例 DOM，多个并发操作互相覆盖——多个 SSH
-// 同时快捷打开时只剩最后一条。任务型 API：
+// 通知栈：右下角向上堆叠的多条冒泡，支持并发长任务各自一条（单例 DOM
+// 会互相覆盖——多个 SSH 同时快捷打开时只剩最后一条）。任务型 API：
 //   const nid = notifyTask({icon, title, detail})      → 进行中（转圈）
 //   notifyTaskDone(nid, {ok, title, detail, ms})       → ✓/✗ 后自动消失
-//   notifyPop(msg, ms, isErr)                          → 普通一次性冒泡（等价旧 showBanner）
+//   notifyPop(msg, ms, isErr)                          → 普通一次性冒泡
 // 样式见 style.css .notify-* 区块；栈容器 #notifyStack 动态创建不占布局。
 // ============================================================
 function _notifyStack() {
@@ -67,16 +66,15 @@ function _notifyBuild(o) {
 function _notifyMount(d, ms) {
   const stack = _notifyStack();
   // 栈封顶 6 条：超出丢最旧（FIFO）——连环点 20 个快捷打开时不能让转圈
-  // 通知盖满半屏（铁律①流畅/可用性）。被丢的条若是常驻任务(无 timer)，
+  // 通知盖满半屏。被丢的条若是常驻任务(无 timer)，
   // 后续 notifyTaskDone 会静默 no-op（DOM 已 remove，_closed 检查兜住）
-  // a231 审计 P0：原 while 靠 _notifyDismiss 的 200ms 异步 remove 减计数——
-  // 同步循环里定时器不派发、live HTMLCollection 长度不变 → 无限循环整页冻结
-  // （第 5 条并发通知必触发）。同步摘除；DOM 首位才是最旧（column-reverse
-  // 只反转视觉不反转 DOM 序——旧注释判错，原代码丢的是最新通知）
-  // a610：强制摘除（栈满 FIFO）必须走完整收口——原来直接 remove()，
-  // 被挤掉的常驻任务/倒计时通知不会经过 _notifyDismiss：它的 interval 会
-  // 一直跑到 120s 到点，还会对被挤掉的任务再发一次取消请求（审计实测：
-  // 并发 5 条倒计时通知 → 5 个 interval 存活、第 0 条 1.5s 后仍触发）。
+  // 强制摘除必须同步做（异步 remove 在同步 while 里不减计数——定时器
+  // 不派发、live HTMLCollection 长度不变 → 无限循环整页冻结）；DOM 首位
+  // 才是最旧（column-reverse 只反转视觉不反转 DOM 序）。
+  // 摘除要走完整收口（停 interval + 标 _closed），不能裸 remove()——
+  // 被挤掉的倒计时通知的 interval 会一直跑到 120s 到点，还会对被挤掉的
+  // 任务再发一次取消请求（实测：并发 5 条倒计时通知 → 5 个 interval
+  // 存活、第 0 条 1.5s 后仍触发）。
   while (stack.children.length >= 4) {
     const victim = stack.children[0];
     if (victim._stopCountdown) {
@@ -110,7 +108,7 @@ function notifyTask({type, icon, title, detail, countdown, onCancel}) {
   const d = _notifyBuild({icon, type, title, detail});
   d.querySelector('.n-state').innerHTML = '<span class="n-spin"></span>';
   d.querySelector('.n-close').onclick = () => _notifyDismiss(d);
-  d.onclick = (e) => { if (!e.target.closest('.n-close')) _notifyDismiss(d); };   // a233 P2: 点体即关（a226 漏任务型）
+  d.onclick = (e) => { if (!e.target.closest('.n-close')) _notifyDismiss(d); };   // 点体即关（与 notifyPop 一致）
   _notifyMount(d, 0);   // 常驻直到 done
   if (countdown > 0) {
     // 倒计时：让用户知道还要等多久，而不是无限转圈。带「取消」按钮。
@@ -174,9 +172,9 @@ function notifyTaskDone(nid, {ok, title, detail, ms=5000}) {
   d._timer = setTimeout(() => _notifyDismiss(d), ok ? Math.min(ms, 4000) : ms);
 }
 
-// 一次性冒泡（旧 showBanner 等价，但走堆叠栈不覆盖其他通知）
+// 一次性冒泡（showBanner 转发到它；走堆叠栈不覆盖其他通知）
 function notifyPop(msg, ms=4000, isErr=false, type) {
-  // v3.2.20（用户实锤同文案提示连刷 7~8 条）：同文去重——栈内在场的相同
+  // 同文去重（用户实锤同文案提示连刷 7~8 条）：栈内在场的相同
   // 文案+相同级别不再重复弹，仅重置其驻留计时（重要信息不被刷屏淹没）
   try {
     const dup = [..._notifyStack().children].find(n =>
@@ -191,15 +189,15 @@ function notifyPop(msg, ms=4000, isErr=false, type) {
   const d = _notifyBuild({title: msg, isErr, type});
   d.querySelector('.n-state').innerHTML = isErr ? '✗' : '✓';
   d.querySelector('.n-close').onclick = () => _notifyDismiss(d);
-  // a226（用户实锤「ⓘ 连点卡死、通知不消失、点哪都没反应」）：通知体
-  // 点击即关——12s 常驻通知墙曾盖住右下功能区且只有小 ✕ 可点，误以为
-  // 工具死锁；现在点通知任意处即消失
+  // 通知体点击即关（用户实锤「ⓘ 连点卡死、通知不消失、点哪都没反应」）
+  // ——常驻通知墙会盖住右下功能区且只有小 ✕ 可点，误以为工具死锁；
+  // 点通知任意处即消失
   d.onclick = (e) => { if (!e.target.closest('.n-close')) _notifyDismiss(d); };
   _notifyMount(d, ms || 4000);
   return d;
 }
 
-// 旧 API 兼容层：全部转发到通知栈（153 个既有调用点不动）
+// 兼容层：全部转发到通知栈
 function showBanner(msg, ms=4000, isErr=false) {
   notifyPop(msg, ms, isErr);
 }
@@ -210,37 +208,10 @@ function showBanner(msg, ms=4000, isErr=false) {
 // （CSS 已给六容器配好）。内容不溢出自动隐藏；拖拽锁 sb-drag 防拖出面板
 // 时条闪没；400ms 周期兜底（列表增删不触发 scroll 事件）。返回清理函数
 const _HG_FADE_SB_VER = 14;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
-                             // v7：补横向条（用户实锤「文件树横向滚动条没有」）
-                             // v8：修鼠标上条抽搐（宿主/条互相触发 enter/leave 死循环）
-                             // v9：修 v8 引入的「渐隐消失」——lastPt 陈旧坐标致条永不隐藏
-                             // v10：纵向条按宿主右缘定位（原来贴锚点右缘，窄宿主时飞走）
-                             // v11：向上弹的宿主（@ 提及下拉 bottom:100%+4px）纵坐标
-                             //   允许为负+条层级跟宿主走。a610~a614 只管了横向，
-                             //   纵向 Math.max(0,…) 钳位把整个在锚点上方的宿主的
-                             //   条钉死在锚点顶部往下延伸（用户实锤截图：条悬在
-                             //   输入卡右缘、跟下拉隔了个卡头）。且条 z-index:5 <
-                             //   下拉 z-index:35（不透明背景），位置修对也会被盖没
-                             //   ——两处必须同改才见效果
-                             // v12：条的水平定位也放开下限（v11 放的是纵坐标）。
-                             //   宿主比锚点**宽**时（.hg-pop.mcp/.skill 窄窗口下
-                             //   560px，锚点 .hg-card-wrap 只有一百多像素），
-                             //   ar.right - er.right 与 er.left - ar.left 为负，
-                             //   原来 Math.max(0,…) 钳成 0 → 条贴在锚点边缘、
-                             //   落在弹层旁边的空白里（用户实锤「技能和MCP在变窄
-                             //   显示的情况下滚动条显示异常」）
-                             // v13：锚点自己也是滚动容器时，把它的滚动量补回去，锚点
-                             //   一滚就重绘。条是锚点（宿主的父元素）的后代，「挂非
-                             //   滚动的父级锚点」这个前提并不总成立——工具卡的输出框
-                             //   挂在展开的卡体里，卡体限高 42vh、自己能滚；滚轮在
-                             //   输出框上滚到底再往上回，卡体停在一个没回顶的位置，
-                             //   条随卡体内容上移、而 paint 按视口差值算的位置没补
-                             //   这一段，每重绘一次就把条钉在高出「卡体滚动距离」的地方
-                             //   （用户实锤截图：Bash 输出框的滑块跑到了卡头那一行）
-                             // v14：清理函数真的有人调了。它一直由 _hgFadeSb 返回、却没人
-                             //   接：宿主断连时全局循环只摘条本体，挂在锚点上的 scroll
-                             //   监听（v13 加的）与宿主自己的监听都不摘——卡体复用、内容
-                             //   反复重渲时同一个锚点上的死监听越积越多。现在出册与
-                             //   版本重建两条路都调它（2026-12-07 审计）
+                             // （页面 JS 半新半旧的第三层是函数实例本身：服务端文件
+                             // 再新，页面内存里跑的还是旧函数，旧实例占位新挂载
+                             // 永不重入，用户实锤「修了效果一样」——递增版本号
+                             // 即生效。定位与显隐规则见 _hgFadeSb 函数内注释）
 function _hgFadeSb(el) {
   if (el && el._hgFadeSb && el._hgFadeSb.ver !== _HG_FADE_SB_VER) {
     // 旧版本实例在位（页面 JS 缓存半新半旧的第三层：函数实例本身——服务端
@@ -249,7 +220,7 @@ function _hgFadeSb(el) {
     if (el._hgFadeSb.dispose) {
       try { el._hgFadeSb.dispose(); } catch (_) { delete el._hgFadeSb; }
     } else {
-      // v14 之前的实例没有清理函数：照它自己那个版本的办法拆
+      // 更旧实例没有清理函数：手工拆（interval + 条本体）
       clearInterval(el._hgFadeSb.timer);
       if (el._hgFadeSb.sb) el._hgFadeSb.sb.remove();
       if (el._hgFadeSb.sbh) el._hgFadeSb.sbh.remove();
@@ -257,11 +228,11 @@ function _hgFadeSb(el) {
     }
   }
   if (!el || el._hgFadeSb) return () => {};
-  el.classList.add('hg-fade-sb-host');   // v5：CSS 通配标记（隐藏原生条）
-  // v4 结构修正（用户实锤「条随内容滚出去/消失」）：absolute 子元素放在
+  el.classList.add('hg-fade-sb-host');   // CSS 通配标记（隐藏原生条）
+  // （用户实锤「条随内容滚出去/消失」）：absolute 子元素放在
   // 滚动容器**内部**会随内容一起被滚走（CSS 经典坑；终端条无此问题是挂
-  // 在不滚的 .xterm-wrap 上）。改为挂「非滚动的父级锚点」，按宿主 rect
-  // 动态定位——锚点不滚,条稳定悬浮。显隐改 JS mouseenter/leave 挂
+  // 在不滚的 .xterm-wrap 上）。条挂「非滚动的父级锚点」，按宿主 rect
+  // 动态定位——锚点不滚,条稳定悬浮。显隐走 JS mouseenter/leave 挂
   // sb-drag 类（借既有显形规则,不依赖新 CSS 到达）
   const anchor = el.parentElement || el;
   if (anchor === el) return () => {};   // 无父级（不该发生）放弃托管
@@ -273,14 +244,14 @@ function _hgFadeSb(el) {
   th.className = 'hg-fade-sb-th';
   sb.appendChild(th);
   anchor.appendChild(sb);
-  // v7 横向条：同一锚点上的第二条（class 换 hg-fade-sbh，CSS 走横排）
+  // 横向条：同一锚点上的第二条（class 换 hg-fade-sbh，CSS 走横排）
   const sbh = document.createElement('div');
   sbh.className = 'hg-fade-sb hg-fade-sbh';
   const thh = document.createElement('div');
   thh.className = 'hg-fade-sb-th';
   sbh.appendChild(thh);
   anchor.appendChild(sbh);
-  // v11：条层级跟宿主走。CSS 基础 z-index:5 只够压过普通容器内容；宿主
+  // 条层级跟宿主走：CSS 基础 z-index:5 只够压过普通容器内容；宿主
   // 自己带数值 z-index 且背景不透明时（@ 提及下拉 z-index:35），条会被
   // 盖在下面——位置再对也隐形。取宿主 computed z-index，数值则两条各+1
   // 压过宿主；auto（绝大多数容器）不动，维持 CSS 的 5
@@ -300,8 +271,10 @@ function _hgFadeSb(el) {
     if (!el.isConnected || !anchor.isConnected) return;
     ensureInDom();
     const er = el.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
-    // 锚点自己也是滚动容器时（见文件上方 v13）：条是它的后代，随它的内容一起滚；
-    // 下面按视口差值算出来的位置要再补回它自己的滚动量，才是贴着宿主的位置
+    // 锚点自己也是滚动容器时（「挂非滚动的父级锚点」并不总成立——工具卡
+    // 输出框挂在展开的卡体里，卡体限高自己能滚）：条是它的后代，随它的
+    // 内容一起滚；下面按视口差值算出来的位置要再补回它自己的滚动量，
+    // 才是贴着宿主的位置（不然卡体停在没回顶的位置，条钉在高出滚动距离处）
     const asy = anchor.scrollTop, asx = anchor.scrollLeft;
     // ---- 纵向 ----
     const sh = el.scrollHeight, ch = el.clientHeight;
@@ -309,7 +282,7 @@ function _hgFadeSb(el) {
     else {
       sb.style.display = '';
       // 条相对锚点定位：宿主可视区映射（每拍校准,布局变化自适应）。
-      // v11：不钳 0——宿主可能整个在锚点上方（@ 提及下拉 bottom:100%+4px
+      // 坐标不钳 0——宿主可能整个在锚点上方（@ 提及下拉 bottom:100%+4px
       // 向上弹，er.top - ar.top ≈ -260），钳了条就钉死在锚点顶部往下延伸，
       // 跟下拉隔几百 px（用户实锤）。锚点无 overflow 裁剪（.hg-input-card
       // 只有 border-radius），负坐标照常渲染在锚点外，正对下拉
@@ -318,17 +291,14 @@ function _hgFadeSb(el) {
       sb.style.top = top + 'px';
       sb.style.bottom = 'auto';
       sb.style.height = trackH + 'px';
-      // a614（用户实锤「这个滚动条位置了」）：纵向条也必须按**宿主**右缘
-      // 定位。原来只靠 CSS right:2px = 贴锚点右缘——宿主比锚点窄时条就飞
-      // 到锚点边上。典型：@ 提及下拉（.hg-mention-drop，300px）挂在整张
-      // 输入卡宽的 .hg-input-stack 里，条跑到了输入卡最右侧，跟下拉隔了
-      // 几百 px。横向条一直是显式按 er 算的，纵向此前漏了。
-      // 2026-12-04（用户实锤「技能和MCP在变窄显示的情况下滚动条显示异常」）：
-      // 宿主比锚点**宽**时（.hg-pop.mcp 窄窗口下宽 560 > card-wrap 的一百多
-      // 像素），ar.right - er.right 为负，原来 Math.max(0, …) 把它钳成 0 →
-      // 条贴锚点右缘，落在弹层右侧的空白里，看上去像飘在弹层中间。下限按
-      // 宿主自身宽度给（算出的负值绝不会超过它），负值方向照常生效。
-      // v13：末尾减去锚点自己的水平滚动量，道理同上（条随锚点内容走）
+      // 纵向条按**宿主**右缘定位（用户实锤「这个滚动条位置了」）：贴锚点
+      // 右缘的话，宿主比锚点窄时条就飞到锚点边上（典型：@ 提及下拉
+      // .hg-mention-drop 300px 挂在整张输入卡宽的 .hg-input-stack 里）。
+      // 宿主比锚点**宽**时（用户实锤「技能和MCP在变窄显示的情况下滚动条
+      // 显示异常」），ar.right - er.right 为负，钳 0 会让条贴锚点右缘、落在
+      // 弹层右侧的空白里——下限按宿主自身宽度给（算出的负值绝不会超过
+      // 它），负值方向照常生效。末尾减去锚点自己的水平滚动量（条随锚点
+      // 内容走，道理同上）
       sb.style.right = (Math.max(-er.width, ar.right - er.right + 2) - asx) + 'px';
       sb.style.left = 'auto';
       const thH = Math.max(32, Math.round(ch / sh * trackH));
@@ -340,9 +310,9 @@ function _hgFadeSb(el) {
     const sw = el.scrollWidth, cw = el.clientWidth;
     if (sw <= cw + 4) { sbh.style.display = 'none'; return; }
     sbh.style.display = '';
-    // 2026-12-04：同一处钳位问题（宿主比锚点宽时 er.left - ar.left 为负，
-    // 原来被钳成 0 → 横向条贴在锚点左缘、落在弹层左边界外的空白里）。v13：加上锚点
-    // 自己的水平滚动量（同上）
+    // 同一处钳位问题：宿主比锚点宽时 er.left - ar.left 为负，钳 0 会把
+    // 横向条钉在锚点左缘、落在弹层左边界外的空白里；末尾加上锚点自己的
+    // 水平滚动量（同上）
     const left = Math.max(-er.width, er.left - ar.left + asx + 2);
     // 有纵向条时右缘让开它，两条不打架
     const trackW = Math.max(40, er.width - 4 - (sb.style.display === 'none' ? 0 : 8));
@@ -411,23 +381,22 @@ function _hgFadeSb(el) {
       el.scrollLeft += (x < cur ? -1 : 1) * el.clientWidth * 0.9;
     }
   });
-  // v8 抽搐修复（用户实锤「鼠标放上去抽搐、时隐时现、拉不动」）：
-  // 只看宿主的 mouseenter/leave 是死循环——条**覆盖在宿主上方**（挂在
-  // 锚点里、z-index:5），鼠标移到条上 → 宿主触发 mouseleave → 摘 sb-drag
-  // → 条变 pointer-events:none → 鼠标穿透回宿主 → mouseenter → 条再出来
-  // → 再 mouseleave…… 一帧一循环。
+  // 显隐不能只看宿主的 mouseenter/leave（用户实锤「鼠标放上去抽搐、时隐
+  // 时现、拉不动」）：条**覆盖在宿主上方**（挂在锚点里、z-index:5），鼠标
+  // 移到条上 → 宿主触发 mouseleave → 摘 sb-drag → 条变 pointer-events:none
+  // → 鼠标穿透回宿主 → mouseenter → 条再出来 → 再 mouseleave…… 一帧一循环。
   // 正解：进条/出条也要算「还在悬停区」。条是宿主的兄弟位（同在锚点上），
   // 用条的 mouseenter/leave 续命；另外用 mousemove 兜底（鼠标直接从宿主
   // 划到条上时，宿主的 leave 先到，条自己的 enter 可能因 pointer-events
   // 已关而收不到）。
   let hovering = false;
   let hideTimer = 0;
-  // v9（用户实锤「渐隐效果又没了」）：v8 用 lastPt（最后一次 mousemove 坐标）
-  // 做几何复查是错的——mousemove 只挂在宿主/条上，鼠标一旦移出就再没有新
-  // 坐标，lastPt 永远停在离开前那个「在宿主内」的位置，定时器到点恒判
-  // isOverAny()=true，条永不隐藏（实测 12 容器里 6 个 hovered:false 却
-  // sbDrag:true）。改用浏览器自己维护的 :hover 真值：它随真实指针位置变，
-  // 鼠标移出窗口/Alt+Tab 也会清，且不依赖任何事件记录。
+  // 隐藏复查用浏览器自己维护的 :hover 真值（用户实锤「渐隐效果又没了」）
+  // 别用最后一次 mousemove 坐标做几何复查：mousemove 只挂在宿主/
+  // 条上，鼠标一旦移出就再没有新坐标，坐标永远停在离开前那个「在宿主内」
+  // 的位置，定时器到点恒判在宿主内，条永不隐藏（实测 12 容器里 6 个
+  // hovered:false 却 sbDrag:true）。:hover 随真实指针位置变，鼠标移出窗口/
+  // Alt+Tab 也会清，不依赖任何事件记录。
   // 注意条在非 drag 态是 pointer-events:none（不参与命中测试→:hover 恒假），
   // 但那时条本就该藏，无碍；drag 态条 pointer-events:auto，:hover 可判。
   const _hov = (n) => !!(n && n.matches && n.matches(':hover'));
@@ -456,14 +425,14 @@ function _hgFadeSb(el) {
   sbh.addEventListener('mouseenter', show);
   sbh.addEventListener('mouseleave', hideSoon);
   el.addEventListener('scroll', paint, { passive: true });
-  // v13：锚点自己滚动（卡体被滚走）时宿主跟着动，条要立刻跟上——不等 600ms 的全局
+  // 锚点自己滚动（卡体被滚走）时宿主跟着动，条要立刻跟上——不等 600ms 的全局
   // 循环；锚点不可滚动时这个事件永远不会来，没有开销
   anchor.addEventListener('scroll', paint, { passive: true });
   // wheel 处理需要从「条」反查宿主（条在锚点上、不在宿主里），挂个反向指针
   sb._hgFadeCtrl = { host: el };
   sbh._hgFadeCtrl = { host: el };
-  // v6 性能事故复盘（trace 实锤 44500 次 paint/145s）：每容器独立 400ms
-  // interval 废除——改由全局单 600ms 循环统一刷（托管 IIFE）+scroll 即时
+  // 每容器独立 interval 是性能事故（trace 实锤 44500 次 paint/145s）——
+  // 全局单 600ms 循环统一刷（托管 IIFE）+ scroll 即时
   paint();
   const dispose = () => {
     if (hideTimer) clearTimeout(hideTimer);
@@ -479,29 +448,27 @@ function _hgFadeSb(el) {
 }
 
 // ---- 渐隐滚动条全局托管（用户拍板全站统一）--------------------------------
-// 性能事故复盘（用户 trace 铁证：145s 窗 Layout 100.9s/1 万次,scanAll 单次
-// 18.5s×5 + paint 44500 次——主动扫描三宗罪：全 DOM getComputedStyle、每
-// 容器独立 interval、observer 增量逐节点样式读）→ 惰性事件驱动。
-// v7 补启动粗条闪变（用户截图实锤：启动时原生粗条可见,悬浮才换细条——
-// 惰性挂载的固有窗口期）：scroll/capture 委托零成本发现溢出容器——任何
-// 容器「滚动或内容增删引发 scroll 信号」即被捕获挂条,启动即接管,粗条
-// 窗口只在「从未滚动且鼠标未到」的面板残留（此时它也无从被看见,无感）。
-// pointerover 保留兜底（纯 hover 未滚场景）。
+// 惰性事件驱动，别主动扫描（用户 trace 铁证：145s 窗 Layout 100.9s/1 万次,
+// scanAll 单次 18.5s×5 + paint 44500 次——主动扫描三宗罪：全 DOM
+// getComputedStyle、每容器独立 interval、observer 增量逐节点样式读）。
+// 启动粗条闪变（用户截图实锤：启动时原生粗条可见,悬浮才换细条——惰性
+// 挂载的固有窗口期）由 scroll/capture 委托压到无感：任何容器「滚动或内容
+// 增删引发 scroll 信号」即被捕获挂条,启动即接管,粗条窗口只在「从未滚动
+// 且鼠标未到」的面板残留（此时它也无从被看见）。pointerover 兜底
+// （纯 hover 未滚场景）。
 (function () {
   const EXCLUDE = '.xterm-viewport, .hg-fade-sb, .hg-fade-sb-th, .hg-term-sb';
   const _hosts = new Set();
   const tryMount = (n) => {
-    // v9：这里原先 `|| n._hgFadeSb` 直接 return，把 _hgFadeSb() 内部的版本
-    // 拆重建逻辑彻底挡死——已挂载容器永远停在旧 ver（实测页面里全是 ver:8，
-    // 改了代码毫无效果）。改为只放过「已是最新 ver」的，旧 ver 放进去重建。
+    // 只放过「已是最新 ver」的——若已有实例直接 return，_hgFadeSb 内部的
+    // 版本拆重建逻辑会被挡死，容器永远停在旧 ver（改了代码毫无效果）。
     if (!n || n.nodeType !== 1) return false;
     if (n._hgFadeSb && n._hgFadeSb.ver === _HG_FADE_SB_VER) return false;
     if (n.matches && n.matches(EXCLUDE)) return false;
     let cs;
     try { cs = getComputedStyle(n); } catch (_) { return false; }
-    // v7：横向也要接管——早前只认 overflowY，overflow-x:auto 的容器
-    // （文件树 .tree-roots / 搜索列表 .ts-results）永远挂不上，横向条
-    // 自然没有
+    // 横向也要接管：只认 overflowY 的话，overflow-x:auto 的容器
+    // （文件树 .tree-roots / 搜索列表 .ts-results）挂不上横向条
     const oy = cs.overflowY, ox = cs.overflowX;
     const okY = (oy === 'auto' || oy === 'scroll');
     const okX = (ox === 'auto' || ox === 'scroll');
@@ -517,8 +484,8 @@ function _hgFadeSb(el) {
   }, { capture: true, passive: true });
   // 静态区填充捕获（启动粗条窗口的第二路径）：目录文件/最近列表是启动期
   // innerHTML 填充——只涨 scrollHeight 不发 scroll 事件。轻量 observer 只盯
-  // 侧栏子树（低频区,终端热区不observe）;查询范围=侧栏内（O(数百)）——
-  // 对抗审修正:曾误写 document.querySelectorAll 全局扫（O(全文档)×每秒）
+  // 侧栏子树（低频区,终端热区不observe）;查询范围=侧栏内（O(数百)），
+  // 别全局扫（O(全文档)×每秒）
   const _bootMo = new MutationObserver(() => {
     const side = document.querySelector('.sidebar');
     if (!side) return;
@@ -540,7 +507,7 @@ function _hgFadeSb(el) {
       n = n.parentElement;
     }
   }, { passive: true });
-  // v7 鼠标靠近横条即横向滚动（用户需求：鼠标贴在底部横条附近时滚轮横滚，
+  // 鼠标靠近横条即横向滚动（用户需求：鼠标贴在底部横条附近时滚轮横滚，
   // 离开就恢复竖向正常滚动）。
   // 为什么不用 hover 区域的 CSS/元素判据：横条默认 opacity:0 + pointer-events:
   // none，鼠标「靠近」时它还没显形，必须自己算距离。判据用**锚点矩形底部
@@ -585,10 +552,9 @@ function _hgFadeSb(el) {
   setInterval(() => {
     for (const el of _hosts) {
       if (!el.isConnected || !el._hgFadeSb || !el._hgFadeSb.paint) {
-        // a237 P3：出册同时摘自绘条本体——宿主被单独 remove（而非父层
-        // innerHTML 重建）时，条以内联样式残留在 anchor 上成幽灵可见
-        // v7：竖条与横条都要摘，漏了横条会在旧锚点上留一条孤儿
-        // v14：连监听一起摘（锚点还在时，挂在它上面的 scroll 监听不会随宿主消失）
+        // 出册同时走 dispose 摘条与监听——宿主被单独 remove（而非父层
+        // innerHTML 重建）时，条以内联样式残留在 anchor 上成幽灵可见；
+        // 竖条横条都要摘，锚点还在时挂在它上面的 scroll 监听不会随宿主消失
         if (el._hgFadeSb) {
           if (el._hgFadeSb.dispose) {
             try { el._hgFadeSb.dispose(); } catch (_) {}
@@ -610,11 +576,11 @@ function fmtTs(ms) {
 }
 function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
-// v3.5.109（designer 方案 O1）：写操作统一包装——义务化响应校验，替代各
-// 调用点裸 .catch(()=>{})（order 400 静默 3 年的教训：写操作不看响应码，
-// 失败无声丢失）。非 2xx 也尝试解析 JSON；j.ok 不真/解析失败/网络错一律
-// 失败路径并 banner（label 前缀调用方定文案）。返回 {ok, j} 供调用方做
-// 回滚/后续逻辑；成功静默不弹（调用方需要成功提示的自己发）。
+// 写操作统一包装——义务化响应校验，别用裸 .catch(()=>{})（写操作不看
+// 响应码，失败会无声丢失）。非 2xx 也尝试解析
+// JSON；j.ok 不真/解析失败/网络错一律失败路径并 banner（label 前缀调用方
+// 定文案）。返回 {ok, j} 供调用方做回滚/后续逻辑；成功静默不弹（调用方
+// 需要成功提示的自己发）。
 async function apiPost(path, body, opt) {
   opt = opt || {};
   try {
@@ -644,20 +610,20 @@ function registerSortBucket(prefix, bucket) {
   const b = Number(bucket);
   _sortBuckets.set(prefix, Number.isFinite(b) ? b : 9);
 }
-// 连接排序：串口[0] < SSH[1] < 日志[2] < 编辑器[3] < claude[4]，同类内按自然序
+// 连接排序：串口[0] < SSH[1] < 日志[2] < 编辑器[3] < 对话[5] < 代理[6] <
+// 网页[8]，同类内按自然序
 function sortKeyFn(pid) {
   const m = /^COM(\d+)$/i.exec(pid);
   if (m) return [0, parseInt(m[1], 10)];  // 串口：COM 号数字序
   if (pid.startsWith('log:')) return [2, pid];  // 日志：字典序
   if (pid.startsWith('diff:')) return [3, 'd' + pid];  // 对比：编辑器组，字典序排最前（log/编辑器都是数字段后缀）
   if (pid.startsWith('edit:')) return [3, pid];  // 编辑器：字典序（排在日志后）
-  if (pid.startsWith('harness:')) return [5, pid];  // claude harness 对话：字典序（排在 claude 终端后）
-  // 第8轮盲测缺陷2：bitcalc/proxy 原落默认桶（SSH 前）与 ⋮ 列表组序
-  // （编辑器类/代理）矛盾——补齐桶位对齐 _GROUP_ORDER
+  if (pid.startsWith('harness:')) return [5, pid];  // claude 对话（harness）：字典序
+  // bitcalc/proxy 的桶位与 ⋮ 列表组序（_GROUP_ORDER）对齐，别落默认桶（SSH 前）
   if (pid.startsWith('bitcalc:')) return [3, pid];  // 计算器：编辑器类桶
-  if (pid.startsWith('vcs:')) return [3, pid];      // 版本控制：编辑器类桶（a435）
-  if (pid.startsWith('web:')) return [8, pid];      // 网页：独立桶（a473 审计修，与抽屉分组序对齐）
-  if (pid.startsWith('proxy:')) return [6, pid];    // 代理面板：最后
+  if (pid.startsWith('vcs:')) return [3, pid];      // 版本控制：编辑器类桶
+  if (pid.startsWith('web:')) return [8, pid];      // 网页：独立桶（与抽屉分组序对齐）
+  if (pid.startsWith('proxy:')) return [6, pid];    // 代理面板
   // 可选功能模块登记过的前缀（内置类型都排在前面的显式分支里）
   const ci = pid.indexOf(':');
   if (ci > 0) {
@@ -668,27 +634,16 @@ function sortKeyFn(pid) {
 }
 
 // ============================================================
-// 关键字高亮（error/warning/info 等）
-// v0.3.0：改用 xterm decoration 实现（见下方 highlightNewKw），
-// 旧的 DOM textNode 高亮函数 highlightKeywords 已废弃移除。
+// 关键字高亮（error/warning/info 等）：xterm decoration 实现，
+// 规则在 editor/highlight.js（KW_RULES / highlightNewKw）。
 // ============================================================
-// （KW_RULES / KW_COLOR 已移至下方 xterm decoration 区块统一定义）
 
 // ============================================================
-// 终端标签页 & 输出区管理
-// ============================================================
-// 注：实际终端元素由 buildTerminal() 创建，此处不再保留死代码。
-
-// 重新设计：每个连接有自己的 xterm 终端容器
-
-// ============================================================
-// v3.5.310 可配置快捷键（设置页录制式）：文档内搜索（原 Ctrl+F）/ 全库
-// 笔记搜索（原 Ctrl+Alt+F）。_HK 由启动 GET /api/theme 填充，设置页改键
-// 后热更新 window._HK。
-// hkMatch(e, combo, loose)：loose=true（文档内搜索——原 sidebar/editor 条件
-// 不排 Shift/Alt，宽松保持）；loose 缺省=严格（三修饰键精确匹配，全库搜索
-// 原语义）。轻审 F2：strict 语义不可放宽到 docSearch，否则 ctrl+f 吞掉
-// ctrl+alt+f。
+// 可配置快捷键（设置页录制式）：文档内搜索 / 全库笔记搜索。
+// _HK 由启动 GET /api/theme 填充，设置页改键后热更新（本模块导出）。
+// hkMatch(e, combo, loose)：loose=true（文档内搜索，不排 Shift/Alt，
+// 宽松）；loose 缺省=严格（三修饰键精确匹配）。strict 语义不可放宽到
+// docSearch，否则 ctrl+f 吞掉 ctrl+alt+f。
 // ============================================================
 function hkMatch(e, combo, loose) {
   if (!combo) return false;
@@ -696,7 +651,7 @@ function hkMatch(e, combo, loose) {
   if (!parts.length) return false;
   const key = parts[parts.length - 1];
   if ((e.key || '').toLowerCase() !== key) return false;
-  // 纵深防御（复审 R2）：直连 POST 塞 'win+f' 类脏配置时，未知修饰段使按键
+  // 纵深防御：直连 POST 塞 'win+f' 类脏配置时，未知修饰段使按键
   // 永不命中——比「退化成裸键触发」安全（UI 录制器产不出此类值）
   if (parts.slice(0, -1).some(mm => !['ctrl', 'alt', 'shift'].includes(mm))) return false;
   const chk = (want, got) => (loose ? (!want || got) : want === got);
@@ -716,19 +671,17 @@ const _HK = { docSearch: 'ctrl+f', notesSearch: 'ctrl+alt+f' };
   }).catch(() => {});
 })();
 
-// 字节数格式化（全盘模块化阶段 3 M3：自 tftp.js 迁入）——editor.js 的文件
-// 打开方式弹窗也用它（a242 起就跨文件复用），放在 tftp.js 里让编辑器反向
-// 依赖 TFTP 面板；它是纯函数，归 util
+// 字节数格式化——editor.js 的文件打开方式弹窗也用它；纯函数，归 util
+// （放某个面板模块里会让别的消费方反向依赖那个面板）
 function _fmtSize(n) {
   if (n == null) return '';
-  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + 'GB';   // a242：GB 档（全局共享函数，打开方式弹窗同用）
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + 'GB';   // GB 档（全局共享函数，打开方式弹窗同用）
   if (n >= 1048576) return (n / 1048576).toFixed(1) + 'MB';
   if (n >= 1024) return (n / 1024).toFixed(1) + 'KB';
   return n + 'B';
 }
 
-// 数字缩写（全盘模块化阶段 3 M3：自 proxy-panel.js 迁入）——代理面板与代理
-// 用量积木（proxy-usage.js）共用，留在面板里两个文件互相依赖；纯函数，归 util
+// 数字缩写——代理面板与代理用量积木（proxy-usage.js）共用；纯函数，归 util
 function _pxFnum(n) {
   // 数字缩写（后端 _fnum 同款）：12345 → 12.3k
   n = Number(n) || 0;
@@ -746,14 +699,12 @@ function _pxTok(n) {
   return String(n);
 }
 
-// 拖放落点的统一判据（2026-11-26）。三处必须用**同一个**判据：
+// 拖放落点的统一判据。三处必须用**同一个**判据：
 //   ① editor.js 的全局 drop 分发（决定走附件还是走工具）
 //   ② log-viewer.js 的遮罩文案（决定说「添加为附件」还是「打开文件」）
 //   ③ 文档面板自己的 drop 处理
-// 分三份写就会漂——第一版就把 `.hg-docopen-pane` 误写成 `.dv-open-pane`，
-// 结果拖到右侧「打开文件」面板仍被当附件（用户实测）。所以只定义一份。
-// 全盘模块化阶段 3（M3）：原在 editor.js；日志查看器的遮罩文案也要用它，
-// 留在编辑器里日志查看器就依赖编辑器——它是纯 DOM 判据，迁入 util。
+// 分三份写就会漂（选择器抄错一个字符，拖到「打开文件」面板仍被当附件）
+// ——只定义这一份，别复制。
 //
 // 返回值：''=普通区域（按活跃 tab 分发） / 'sidebar'=左侧栏 / 'doc'=文档面板
 const DOC_DROP_SEL = '[data-dv-drop], .hg-docopen-msgs, .hg-docopen-pane, ' +
@@ -765,14 +716,14 @@ function _dropZoneOf(el) {
   return '';
 }
 
-// ---- 共享可变状态的写入口（全盘模块化阶段 3）----
-// 原 classic 全局 let 被别的文件直接赋值；ESM 的 import 绑定只读，写入必须经
-// 这些函数。读取走上面的 export（live binding）。setter 名 = set_ + 变量名；返回 v——
-// 赋值表达式出现在逗号表达式 / if 条件里时，表达式的值与原来相同
+// ---- 共享可变状态的写入口 ----
+// ESM 的 import 绑定只读，别处要写共享状态必须经这些 setter；读取走
+// export（live binding）。setter 名 = set_ + 变量名；返回 v——赋值表达式
+// 出现在逗号表达式 / if 条件里时，表达式的值不变
 export function set_activePortId(v) { activePortId = v; return v; }
 export function set_aiSse(v) { aiSse = v; return v; }
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
+// 对外表面只有 ES module 导出
 export { $, _HK, _fmtSize, _pxFnum, _pxTok, _dropZoneOf as fcDropZoneOf, activePortId, connections };
 export { esc, showBanner, termArea, tabs, aiSse, portList, notifyTask, notifyTaskDone };
 export { hkMatch, sortKeyFn, registerSortBucket, _dropZoneOf, apiPost, fmtTs, notifyPop, _notifyDismiss };

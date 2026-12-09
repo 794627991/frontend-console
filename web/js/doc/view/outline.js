@@ -1,17 +1,17 @@
 // ============================================================
 // docview / outline —— 各格式的块文本、大纲、分页文本产出规则
 //
-// 译自 ZCode 的 OR/src/adapters/parse/*.ts。这里只放**不依赖 DOM 渲染**的
+// 这里只放**不依赖 DOM 渲染**的
 // 纯逻辑：从解析出来的结构算大纲条目和 units（分页文本单元）。
 // 渲染器各自负责 DOM，本文件负责「给 AI 读的那份文本」和「给面板的大纲」。
 //
-// units 的格式见 4.2.7：每个单元一组「带锚点前缀的行」。read_document 逐块
+// units 的格式：每个单元一组「带锚点前缀的行」。read_document 逐块
 // 回传，块与块之间的边界就是 unit。
 // ============================================================
 
 import { normalize, normalizeKeepLines, truncate } from './text.js';
 
-const BLOCK_TEXT_CAP = 400;   // docx.ts:231-234：对齐用的块文本截到这个长度
+const BLOCK_TEXT_CAP = 400;   // 对齐用的块文本截到这个长度
 
 /**
  * 从段落/表格的原始文本产出 blocks：[{ at, text }]。
@@ -46,7 +46,7 @@ export function docxOutline(headEntries) {
     .map(h => ({ label: String(h.text || '').trim().slice(0, 80), at: h.at, level: h.level }));
 }
 
-/** docx units：每块一个单元，前缀是它的锚点（4.2.7）。 */
+/** docx units：每块一个单元，前缀是它的锚点。 */
 export function docxUnits(blocks) {
   return blocks.map(b => ({
     at: b.at,
@@ -123,7 +123,7 @@ export function imageOutline(path) {
 
 // ---------- 文本类（md / txt / json）----------
 //
-// 2026-12-04 用户令：AI 在工具内产出最多的就是 md，面板却整类不认（「特别不应该」）；
+// 用户令：AI 在工具内产出最多的就是 md，面板却整类不认（「特别不应该」）；
 // 范围用户拍板 = md + txt + json。三种的锚点同形：p:N = 第 N 块。
 
 /** 一块最多多少行：超过就按行再切。AI 的 read_document 单次 24KiB，一行几十字符，
@@ -145,7 +145,7 @@ function fenceOf(line) {
 
 /** 这一行能不能结束 fence 这个围栏：同种字符、不短于开头，**后面不能再带内容**。
  *  CommonMark 的闭合行没有 info string——```md 围栏里出现等长的 ```js，那不是闭合行
- *  （2026-12-05 评审发现提前闭合：块从那一行断开，与 markdown-it 的分块对不上）。 */
+ *  （提前闭合的话块从那一行断开，与 markdown-it 的分块对不上）。 */
 function closesFence(f, fence) {
   return !!f && !f[1] && f[0].charAt(0) === fence.charAt(0) && f[0].length >= fence.length;
 }
@@ -244,7 +244,7 @@ export function blockAtLine(blocks, line) {
   return null;
 }
 
-/** 文本类 units：每块一个单元，锚点前缀 [p:N] 由后端拼（4.2.7）。 */
+/** 文本类 units：每块一个单元，锚点前缀 [p:N] 由后端拼。 */
 export function textUnits(blocks) {
   return blocks.map(b => ({ at: b.at, text: b.text }));
 }

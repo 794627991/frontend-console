@@ -10,8 +10,8 @@ const SEARCH_DECOR = {
   activeMatchBackground: 'rgba(0,212,255,0.45)',
   activeMatchColor: '#ffffff',
 };
-// 面板搜索框已按用户要求移除（终端分栏搜索是更好的替代）。
-// searchInput/searchCount/searchPrev/searchNext 不再存在，所有引用改判空。
+// 面板搜索框已按用户要求移除（终端分栏搜索是唯一入口）。
+// searchInput/searchCount/searchPrev/searchNext 的残留引用一律判空。
 function _srEl(id) { return document.getElementById(id); }
 function clearSearchHighlights() {
   // 清掉搜索 decoration（带 class 的）
@@ -66,14 +66,13 @@ function gotoSearchMark(idx) {
   }
   const c = _srEl('searchCount'); if (c) c.textContent = searchState.total ? (searchState.idx + '/' + searchState.total) : '无';
 }
-// 面板搜索框已移除：input/prev/next 事件绑定全部撤（无元素可绑）
 
 // ---- Ctrl+右键上下文菜单 ----
 // 原生读剪贴板粘贴到连接（Ctrl+V 与菜单「粘贴到终端」共用）。
 // 走 pywebview js_api 的 Win32 读剪贴板，绕开 navigator.clipboard.readText
 // 首次触发的 WebView2「允许粘贴吗」权限弹窗。
 async function _pasteToConn(conn, notify) {
-  // v2.27.15：进行中锁——读剪贴板是异步的，锁内重复触发（连击/自动重复/
+  // 进行中锁——读剪贴板是异步的，锁内重复触发（连击/自动重复/
   // 多入口同时点）直接忽略，防止同一段内容叠发多遍（用户实锤偶发重复粘贴）
   if (conn._pasting) return;
   conn._pasting = true;
@@ -160,7 +159,7 @@ function showCtxMenu(x, y, conn) {
     };
   });
 }
-// hideCtxMenu（关闭菜单 + 全局关闭监听）已归位到 ctx-menu.js——全盘模块化阶段 3 M1
+// hideCtxMenu（关闭菜单 + 全局关闭监听）在 ctx-menu.js
 
 // ---- 串口搜索分栏（仿日志查看器） ----
 function toggleTermSearchPane(conn, show) {
@@ -295,21 +294,13 @@ function initTermSplitter(conn) {
 
 // ---- 感知标签：实时数据流（全局 SSE） ----
 
-// 模块化一期：转 ES module——跨文件/Python 裸引用消费名挂 window。
-// 清单由 eslint no-undef 神谕反推（零启发式）：本文件转模块后，其余
-
 // ============================================================
-// 终端扩展功能的接线（全盘模块化阶段 3，M3：自 terminal-core.js 的 buildTerminal
-// 原样搬入）
-// ------------------------------------------------------------
-// 原来下面几段直接写在建终端的流程里：终端核心认识搜索分栏的每一个输入框
-// 与本文件的 _pasteToConn / showCtxMenu，而本文件的 _pasteToConn 又要调核心
-// 的 termSendRaw——两个文件互相依赖。现在接线归本文件，经核心的终端扩展点
-// （addTermInit / addTermKeyHook）登记，依赖方向变成单向（扩展 → 核心）。
+// 终端扩展功能的接线：经核心的终端扩展点（addTermInit / addTermKeyHook）
+// 登记，依赖方向单向（扩展 → 核心）；核心不认识搜索分栏的输入框与
+// 本文件的 _pasteToConn / showCtxMenu。
 // ============================================================
 
 // 建终端末段的接线：conn 已建好并插入 DOM、SSE 已连之后，加载历史缓冲之前
-// （与原来在 buildTerminal 里的位置一致）
 addTermInit(function (conn) {
   // 串口搜索分栏：拖分隔条 + 回车搜索 + 折叠按钮
   initTermSplitter(conn);
@@ -360,20 +351,20 @@ addTermInit(function (conn) {
 });
 
 // 按键：粘贴（Ctrl+V / Shift+Insert）与查找分栏开关（Ctrl+F）。核心的 xterm
-// 自定义按键处理里，「Ctrl+C 复制」之后、「断连时按 R 重连」之前调用——与
-// 原来的分支顺序一致。返回 true = 已处理（核心返回 false 吞掉按键）
+// 自定义按键处理里，「Ctrl+C 复制」之后、「断连时按 R 重连」之前调用。
+// 返回 true = 已处理（核心返回 false 吞掉按键）
 addTermKeyHook(function (e, conn) {
   if (e.ctrlKey && (e.key === 'v' || e.key === 'V')) {
-    // v2.27.15：吞掉按键自动重复（e.repeat）——按住 Ctrl+V 稍久 OS 会重报
-    // keydown，旧实现每次都触发一次粘贴 → 内容发两遍（用户实锤偶发重复）。
+    // 吞掉按键自动重复（e.repeat）：按住 Ctrl+V 稍久 OS 会重报 keydown，
+    // 不拦会让同一段内容发两遍（用户实锤偶发重复）。
     // _pasteToConn 内另有进行中锁，双保险。
     if (e.repeat) return true;
     // 异步读剪贴板（原生 Win32，无 WebView2 权限弹窗），拿到文本后编码为字节发给串口
     _pasteToConn(conn);
     return true;  // 阻止 xterm 默认行为
   }
-  // v2.27.16：Shift+Insert 粘贴也接统一通道（xterm 原生 paste 已被拦截，
-  // 不接管它就彻底失效）
+  // Shift+Insert 粘贴也走统一通道：xterm 原生 paste 已被拦截，
+  // 不接管它就彻底失效
   if (e.shiftKey && !e.ctrlKey && !e.altKey && e.key === 'Insert') {
     if (e.repeat) return true;
     _pasteToConn(conn);
@@ -387,5 +378,4 @@ addTermKeyHook(function (e, conn) {
   return false;
 });
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { _pasteToConn, doTermSearch, highlightTermHit, initTermSplitter, jumpToTermHit, showCtxMenu, toggleTermSearchPane };

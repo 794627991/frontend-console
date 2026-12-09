@@ -1,16 +1,11 @@
 // ============================================================
 // 代理用量统计积木（前端）——独立文件，proxy-panel.js 只留挂载点
 //  - 后端 src/proxy_usage.py（GET /api/usage/summary?range=hour|7d|30d）
-//  - 堆叠柱状图纯 CSS 实现，无外部库；依赖 util.js 的全局
-//    _pxFnum/_pxTok/esc（两个缩写函数全盘模块化阶段 3 M3 自 proxy-panel.js 迁入 util）
+//  - 堆叠柱状图纯 CSS 实现，无外部库；依赖 util.js 的 _pxFnum/_pxTok/esc
 // 挂载接口：
 //  - pxUsageInit(wrap)   绑定范围切换按钮（面板创建时调一次）
 //  - pxUsageLoad(wrap)   切到用量页时拉数据渲染
 // ============================================================
-// 模块化一期（js-modularization 分支）：已转 ES module——IIFE 壳已剥。
-// 对外表面仅 window.pxUsageInit / pxUsageLoad（proxy-panel.js:199-202 的
-// window 守卫调用，面板创建/切页时触发，均为运行时）；_pxFnum/_pxTok/esc
-// 等 util 的全局在函数体内晚解析，模块 defer 语义无碍。
 import { _pxFnum, _pxTok, esc } from '../core/util.js';
   let wrap = null;
   let uRange = 'hour';
@@ -22,7 +17,7 @@ import { _pxFnum, _pxTok, esc } from '../core/util.js';
     return Object.keys(models).sort().map((m, i) => [m, U_COLORS[i % U_COLORS.length]]);
   }
 
-  // v2.27：柱子按用量高度取色（用户要求「越高越鲜艳，比如蓝->红」）——
+  // 柱子按用量高度取色（用户要求「越高越鲜艳，比如蓝->红」）——
   // r∈[0,1]，0=蓝(220°) → 绿黄过渡 → 1=深红(0°)，高度越高色相越暖、明度越深
   function _heatColor(r) {
     r = Math.max(0, Math.min(1, r));
@@ -62,8 +57,8 @@ import { _pxFnum, _pxTok, esc } from '../core/util.js';
     uTotalEl.innerHTML = [['请求数', _pxFnum(tReq)], ['输入 tokens', _pxTok(tIn)], ['输出 tokens', _pxTok(tOut)]]
       .map(([k, v]) => `<div class="px-card"><div class="px-card-k">${k}</div><div class="px-card-v">${v}</div></div>`).join('');
     // 柱状图：堆叠柱，每柱=item（小时/日），段=模型 tokens(in+out)。
-    // v2.27：段色不再按模型，改为按柱用量高度取「蓝→红」热度色（图例同步
-    // 改色标条）；模型区分移到悬浮明细里给。
+    // 段色按柱用量高度取「蓝→红」热度色（图例是色标条）；
+    // 模型区分在悬浮明细里给。
     const palette = Object.fromEntries(_uColor(tot));
     uLegendEl.innerHTML = (items.length ?
       `<span class="px-lg-item">低</span>` +
@@ -119,8 +114,7 @@ import { _pxFnum, _pxTok, esc } from '../core/util.js';
   }
 
   // ---- 挂载接口 ----
-  // a672：概览与用量统计合并为同一页后，不再有「切到用量页才拉」的时机，
-  // 挂载即拉一次（可见性由外层轮询的 tab 检测兜底）。
+  // 概览与用量统计同页，挂载即拉一次（可见性由外层轮询的 tab 检测兜底）。
   const pxUsageInit = function (w) {
     wrap = w;
     wrap.querySelectorAll('[data-px-u-range]').forEach(btn => {
@@ -134,5 +128,4 @@ import { _pxFnum, _pxTok, esc } from '../core/util.js';
   };
   const pxUsageLoad = function () { loadUsage(); };
 
-// 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
 export { pxUsageInit, pxUsageLoad };
