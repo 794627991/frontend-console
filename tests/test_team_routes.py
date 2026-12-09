@@ -36,6 +36,7 @@ from src.harness import meta as META                        # noqa: E402
 from src.harness import routes as RT                        # noqa: E402
 from src.harness import session as SM                       # noqa: E402
 from src.harness import team_routes as TR                   # noqa: E402
+from src.harness.team import roster as R                     # noqa: E402
 from src.harness.team import service as SVC                 # noqa: E402
 from src.harness.team import store as ST                    # noqa: E402
 
@@ -151,6 +152,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(TR, "_waiting", {})
     monkeypatch.setattr(TR, "_delivered", {})
     monkeypatch.setattr(TR, "_win_cache", {})
+    # 编队默认打成空的：这些用例钉的是没有岗位时的行为（岗位相关的用例自己设编队）。
+    # 不桩的话读的是真实的 config.json，且默认编队会让负责人建任务时去拉四个岗位成员
+    monkeypatch.setattr(TR, "_roster", lambda: [])
+    monkeypatch.setattr(TR, "_muster_noted", {})
     monkeypatch.setattr(CD, "active_scheme_name", lambda: "默认")
     # 会话档案只写这一个内存字典：meta / routes / session / lifecycle 四个模块绑的名字
     # 指向同一个对象（与真实情况一致——sync_meta 写进去的，/sessions 读得出来）
@@ -1782,3 +1787,542 @@ def test_the_lead_and_ordinary_sessions_still_take_user_messages(env, app):
         r = app.post("/api/harness/send", json={"sid": s.sid, "text": "开始吧"})
         assert r.status_code == 200 and r.get_json() == {"ok": True}, s.sid
     assert [len(s.sent) for s in (lead, plain, bot)] == [1, 1, 1]
+
+
+# ================================================================ 编队与岗位
+
+def _set_roster(monkeypatch, posts=None):
+    """这些用例自己的编队（None = 默认四个岗位），返回归一后的岗位列表。后台就位一律
+    打桩：用例要么直接调 _muster 看同步结果，要么只关心「有没有被触发」。"""
+    clean = R.default_roster() if posts is None else R.clean_roster(posts)
+    monkeypatch.setattr(TR, "_roster", lambda: [dict(p) for p in clean])
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: None)
+    return clean
+
+
+def _launch_schemes(monkeypatch):
+    """方案表替身：方案A（负责人用的）有 m-a、m-a2；方案B 只有 m-b。"""
+    table = {"方案A": {"name": "方案A", "models": [{"id": "m-a"}, {"id": "m-a2"}],
+                       "default_model": "m-a"},
+             "方案B": {"name": "方案B", "models": [{"id": "m-b"}], "default_model": "m-b"}}
+    monkeypatch.setattr(TR, "_profile_for_conn",
+                        lambda conn, cached=True: table.get(str(conn or "")) or None)
+
+
+def _lead_s():
+    return SM._sessions[LEAD_SID]
+
+
+def _kinds(sid=LEAD_SID):
+    return [e["kind"] for e in _board(sid)["events"]]
+
+
+def _review_on_b(**kw):
+    """默认编队，审核岗配到方案B。kw 并进审核岗。"""
+    return [dict(p, **kw) if p["id"] == "reviewer" else p for p in R.default_roster()]
+
+
+# ---- 拉起与启动参数 ----
+
+def test_spawn_into_a_post_seats_that_post(env, app, monkeypatch):
+    _lead(env, model="m-lead", conn="方案A")
+    _set_roster(monkeypatch)
+    r = _spawn(app, post="审核", brief="把 task-1 审一遍")
+    assert r["ok"] and (r["member"], r["archetype"], r["post"]) == ("审核", "reviewer", "审核")
+    assert (r["tasks"], r["sent"]) == ([], True)
+    m = _board()["members"][0]
+    assert (m["name"], m["archetype"], m["post"]) == ("审核", "reviewer", "reviewer")
+    ms = _sessions()[r["sid"]]
+    assert (ms.team_name, ms.team_archetype, ms.title) == ("审核", "reviewer", "审核")
+    assert (ms.model, ms.conn) == ("m-lead", "方案A"), "岗位没配：跟负责人"
+    text = ms.sent[0][0]
+    assert text.startswith("【就位说明】你是本团队「审核」岗的成员（原型：审核者）")
+    assert text.endswith("\n\n把 task-1 审一遍") and "【现在做什么】" not in text
+    assert _kinds() == ["spawn"], "负责人自己拉的，不记系统事件"
+
+
+def test_a_post_configured_with_a_scheme_and_model_launches_on_them(env, app, monkeypatch):
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(scheme="方案B", model="m-b"))
+    r = _spawn(app, post="审核", brief="审")
+    assert r["ok"], r
+    ms = _sessions()[r["sid"]]
+    assert (ms.model, ms.conn, ms.scheme) == ("m-b", "方案B", "方案B"), "用的是岗位配的那一家"
+
+
+def test_a_post_with_only_a_scheme_gets_that_schemes_default_model(env, app, monkeypatch):
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(scheme="方案B"))
+    r = _spawn(app, post="审核", brief="审")
+    assert (_sessions()[r["sid"]].model, _sessions()[r["sid"]].conn) == ("m-b", "方案B")
+
+
+def test_spawning_by_archetype_uses_the_model_configured_for_that_archetypes_post(env, app, monkeypatch):
+    """负责人多半只写原型不点名岗位：用户给审核配的模型不能因此被绕过去。只取模型，不占席位。"""
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(scheme="方案B", model="m-b"))
+    r = _spawn(app, archetype="reviewer", brief="审")
+    assert r["ok"] and (r["member"], r["post"]) == ("reviewer#1", None)
+    assert "post" not in _board()["members"][0], "不占席位"
+    ms = _sessions()[r["sid"]]
+    assert (ms.model, ms.conn) == ("m-b", "方案B")
+    assert ms.sent == [("审", True)], "临时成员的首条说明照旧，不带就位说明"
+
+
+def test_a_post_that_is_not_configured_leaves_the_lead_model_rule_as_it_was(env, app, monkeypatch):
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch)
+    r = _spawn(app, post="审核", brief="审", model="m-a2")
+    assert r["ok"] and _sessions()[r["sid"]].model == "m-a2", "岗位没配：负责人仍能在自己方案内换档位"
+
+
+def test_the_lead_cannot_override_a_model_the_user_set_for_a_post(env, app, monkeypatch):
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(scheme="方案B", model="m-b"))
+    for how in ({"post": "审核"}, {"archetype": "reviewer"}):
+        r = _spawn(app, brief="审", model="m-a", **how)
+        assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "编队" in r["err"], (how, r)
+    assert env.made == [] and _board()["members"] == []
+
+
+@pytest.mark.parametrize("how", [{"post": "审核"}, {"archetype": "reviewer"}])
+@pytest.mark.parametrize("kw", [{"scheme": "没有这个方案", "model": "m"},
+                                {"scheme": "方案B", "model": "表里没有的"}])
+def test_a_post_whose_launch_is_unusable_refuses_instead_of_falling_back(env, app, monkeypatch, how, kw):
+    """配了却用不了（方案被删、模型被移出表）不回落到负责人——回落等于把活交给另一家。"""
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(**kw))
+    r = _spawn(app, brief="审", **how)
+    assert _code(r) == (False, "TEAM_POST_LAUNCH_INVALID"), r
+    assert "「审核」岗" in r["err"] and "编队" in r["err"] and "清空" in r["err"]
+    assert env.made == [] and _board()["members"] == []
+
+
+def test_a_post_that_already_has_a_member_refuses_a_second_spawn(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    assert _spawn(app, post="审核", brief="审")["ok"]
+    r = _spawn(app, post="审核", brief="再审")
+    assert _code(r) == (False, "TEAM_POST_TAKEN") and "reassign" in r["err"] and "team_send" in r["err"]
+    assert len(_board()["members"]) == 1 and len(env.made) == 1
+
+
+def test_spawning_a_post_that_is_not_in_the_roster_is_refused(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    r = _spawn(app, post="没有这个岗位", brief="审")
+    assert _code(r) == (False, "TEAM_POST_UNKNOWN") and env.made == []
+
+
+def test_a_temporary_member_cannot_take_a_post_name(env, app, monkeypatch):
+    """席位名被临时成员占了，用户 @ 这个岗位时只能报错——所以一开始就不许用。"""
+    _lead(env)
+    _set_roster(monkeypatch)
+    r = _spawn(app, archetype="worker", brief="做", name="执行")
+    assert _code(r) == (False, "TEAM_NAME_RESERVED") and env.made == []
+    assert _spawn(app, archetype="worker", brief="做", name="执行二")["ok"], "不是岗位名就行"
+    assert _code(_spawn(app, archetype="worker", brief="做", name="user"))[1] == "TEAM_INVALID_ARGUMENT"
+
+
+# ---- 开团队时全编队就位 ----
+
+def test_the_whole_roster_is_seated_and_then_only_what_is_missing(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    assert TR._muster(LEAD_SID, _lead_s()) == 4
+    assert [(m["name"], m["post"]) for m in _board()["members"]] == [
+        ("审核", "reviewer"), ("设计", "designer"), ("执行", "worker"), ("探查", "explorer")]
+    for m in _board()["members"]:
+        text = _sessions()[m["sid"]].sent[0][0]
+        assert text.startswith("【就位说明】你是本团队「%s」岗的成员" % m["name"])
+        assert "【现在做什么】你暂时没有具体任务" in text and text.endswith("会送到这里。")
+    assert [(e["kind"], e["actor"], e["member"]) for e in _board()["events"] if e["kind"] == "muster"] == [
+        ("muster", "system", n) for n in ("审核", "设计", "执行", "探查")]
+    assert TR._muster(LEAD_SID, _lead_s()) == 0, "都有人了：什么都不做"
+    assert len(_board()["members"]) == 4 and _kinds().count("muster") == 4
+
+
+def test_the_standup_note_carries_the_posts_brief_and_the_leads_recent_messages(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch, [{"name": "审核", "archetype": "reviewer", "brief": "看得细一点"}])
+    import src.harness.transcript as TX
+    rows = [{"role": "user", "text": "把登录页改一下"},
+            {"role": "assistant", "text": "好的，我先看现有代码"},
+            {"role": "tool", "text": "Read"},
+            {"role": "thinking", "text": "……"},
+            {"role": "user", "text": "[系统说明：本会话已切换模型。]"},
+            {"role": "sysnote", "kind": "team-note", "text": "[团队] worker#1 完成了任务"},
+            {"role": "assistant", "text": "改完了"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: rows)
+    TR._muster(LEAD_SID, _lead_s())
+    text = _sessions()[_board()["members"][0]["sid"]].sent[0][0]
+    assert "岗位的常设交代（用户写给这个岗位的，每次都算数）：\n看得细一点" in text
+    assert "用户：把登录页改一下\n负责人：好的，我先看现有代码\n负责人：改完了" in text
+    assert "[系统说明" not in text and "[团队]" not in text and "Read" not in text, "只摘用户与负责人的话"
+
+
+def test_the_background_keeps_the_newest_messages_within_the_cap(env, app, monkeypatch):
+    """单条最多 600 字，从最新往前摘到总量上限为止：更早的不要。"""
+    _lead(env)
+    _set_roster(monkeypatch, [{"name": "审核", "archetype": "reviewer"}])
+    import src.harness.transcript as TX
+    rows = [{"role": "user", "text": c * 700} for c in "甲乙丙丁"] + [{"role": "user", "text": "最新一条"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: rows)
+    TR._muster(LEAD_SID, _lead_s())
+    text = _sessions()[_board()["members"][0]["sid"]].sent[0][0]
+    background = text.split("【背景】")[1].split("【现在做什么】")[0]
+    assert "最新一条" in background
+    for kept in "乙丙丁":
+        assert kept * 600 in background and kept * 601 not in background, kept
+    assert "甲" not in background
+    assert len(background) <= TR.BACKGROUND_MAX + 120, "只剩说明性的那几行字"
+
+
+def test_a_seat_member_with_no_background_gets_no_background_section(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch, [{"name": "审核", "archetype": "reviewer"}])
+    import src.harness.transcript as TX
+    monkeypatch.setattr(TX, "transcript_for", lambda s: (_ for _ in ()).throw(OSError("转写读不了")))
+    assert TR._muster(LEAD_SID, _lead_s()) == 1
+    text = _sessions()[_board()["members"][0]["sid"]].sent[0][0]
+    assert "【背景】" not in text and "【现在做什么】" in text
+
+
+def test_building_a_task_or_dispatching_work_is_what_starts_the_team(env, app, monkeypatch):
+    """团队开关默认开，所以「开团队」落在负责人的动作上：建任务、拉成员、指派算开工；
+    只看板不算；成员建任务也不算（用户拍板「开团队时自动拉起全编队」）。"""
+    _set_roster(monkeypatch)
+    _lead(env)
+    calls = []
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: calls.append((root, s.sid, only)))
+    _call(app, LEAD_SID, "team_task_list")
+    _call(app, LEAD_SID, "team_task_create", subject="做", description="把登录页改一下")
+    _call(app, LEAD_SID, "team_task_get", task_id="task-1")
+    _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=1,
+          action="reassign", owner="lead")
+    _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=2,
+          action="edit", subject="改名")
+    assert calls == [(LEAD_SID, LEAD_SID, None)] * 2, "建任务、指派算开工；看板、改说明不算"
+    _spawn(app, archetype="explorer", brief="查")
+    assert len(calls) == 3
+    _member(env)
+    _call(app, MEM_SID, "team_task_create", subject="成员建的", description="d")
+    assert len(calls) == 3, "成员建任务不算负责人开工"
+
+
+def test_a_failed_tool_call_does_not_start_the_team(env, app, monkeypatch):
+    _set_roster(monkeypatch)
+    _lead(env)
+    calls = []
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: calls.append(root))
+    r = _call(app, LEAD_SID, "team_task_create", subject="缺说明")
+    assert not r["ok"] and calls == []
+
+
+def test_the_muster_runs_in_a_thread_and_the_empty_roster_starts_none(env, monkeypatch):
+    _lead(env)
+    done, ran = threading.Event(), []
+    monkeypatch.setattr(TR, "_roster", lambda: [])
+    monkeypatch.setattr(TR, "_muster", lambda root, s, only=None: ran.append((root, only)) or done.set())
+    TR._muster_later(LEAD_SID, _lead_s())
+    assert ran == [], "编队是空的：连线程都不起"
+    monkeypatch.setattr(TR, "_roster", lambda: R.default_roster())
+    TR._muster_later(LEAD_SID, _lead_s(), only={"rev"})
+    assert done.wait(5) and ran == [(LEAD_SID, {"rev"})]
+
+
+def test_a_crash_inside_the_muster_thread_is_contained(env, monkeypatch):
+    _lead(env)
+    monkeypatch.setattr(TR, "_roster", lambda: R.default_roster())
+    done = threading.Event()
+    boom = RuntimeError("起进程时炸了")
+
+    def _bad(root, s, only=None):
+        done.set()
+        raise boom
+    monkeypatch.setattr(TR, "_muster", _bad)
+    TR._muster_later(LEAD_SID, _lead_s())       # 不抛、不打断调用它的请求
+    assert done.wait(5)
+
+
+def test_turning_the_team_on_triggers_the_muster_and_turning_it_off_does_not(env, app, monkeypatch):
+    _set_roster(monkeypatch)
+    _lead(env, team=False)
+    calls = []
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: calls.append(root))
+    assert _mode(app, LEAD_SID, on=True)["ok"] and calls == [LEAD_SID]
+    assert _mode(app, LEAD_SID, on=False)["ok"] and calls == [LEAD_SID]
+    assert _mode(app, LEAD_SID, on=True)["ok"] and calls == [LEAD_SID, LEAD_SID]
+
+
+def test_a_post_that_cannot_launch_is_left_empty_and_said_once(env, app, monkeypatch):
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(scheme="没有这个方案", model="m"))
+    assert TR._muster(LEAD_SID, _lead_s()) == 3, "别的岗位照常就位"
+    assert "审核" not in [m["name"] for m in _board()["members"]]
+    blocked = [e for e in _board()["events"] if e["kind"] == "muster_blocked"]
+    assert [(e["actor"], e["member"]) for e in blocked] == [("system", "审核")]
+    assert blocked[0]["text"].startswith("「审核」岗没能就位：编队里「审核」岗配的方案「没有这个方案」已经不存在")
+    assert TR._muster(LEAD_SID, _lead_s()) == 0
+    assert _kinds().count("muster_blocked") == 1, "同一个岗位不刷屏"
+
+
+def test_mustering_stops_at_the_active_limit_says_so_once_and_catches_up_later(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    busy = []
+    for _ in range(TR.MAX_ACTIVE_MEMBERS - 2):
+        r = _spawn(app, archetype="worker", brief="做")
+        busy.append(r["sid"])                    # 收到 brief 的成员本来就在跑回合
+    lead = _lead_s()
+    assert TR._muster(LEAD_SID, lead) == 2, "只剩两个名额：排在前面的两个岗位就位"
+    assert [m["post"] for m in _board()["members"] if m.get("post")] == ["reviewer", "designer"]
+    blocked = [e for e in _board()["events"] if e["kind"] == "muster_blocked"]
+    assert len(blocked) == 1 and blocked[0]["actor"] == "system" and "上限" in blocked[0]["text"]
+    assert TR._muster(LEAD_SID, lead) == 0 and _kinds().count("muster_blocked") == 1, "到上限只说一次"
+    for sid in busy[:2]:
+        _sessions()[sid].busy = False          # 两个人干完了：名额放出来两个
+    assert TR._muster(LEAD_SID, lead) == 2
+    assert [m["post"] for m in _board()["members"] if m.get("post")] == [
+        "reviewer", "designer", "worker", "explorer"], "后两个岗位补齐"
+    assert _kinds().count("muster_blocked") == 1
+
+
+def test_a_post_added_to_the_roster_later_is_seated_on_the_next_muster(env, app, monkeypatch):
+    _lead(env)
+    posts = _set_roster(monkeypatch, [{"name": "审核", "archetype": "reviewer"}])
+    assert TR._muster(LEAD_SID, _lead_s()) == 1
+    _set_roster(monkeypatch, posts + [{"name": "执行", "archetype": "worker"}])
+    assert TR._muster(LEAD_SID, _lead_s()) == 1
+    assert sorted(m["name"] for m in _board()["members"]) == ["审核", "执行"]
+
+
+def test_mustering_stops_when_the_lead_is_gone_or_the_team_is_off(env, app, monkeypatch):
+    _set_roster(monkeypatch)
+    lead = _lead(env)
+    lead.team = False
+    assert TR._muster(LEAD_SID, lead) == 0 and _board()["members"] == []
+    lead.team = True
+    with SM._sessions_lock:
+        SM._sessions.pop(LEAD_SID)
+    assert TR._muster(LEAD_SID, lead) == 0 and _board()["members"] == [], "负责人会话没了：停手"
+
+
+# ---- 点名必应 ----
+
+def test_assigning_a_task_to_a_post_seats_it_with_the_task_in_its_first_message(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    tid = _task(archetype="reviewer")[0]
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="reassign", owner="审核")
+    assert r["ok"] and (r["owner"], r["status"]) == ("审核", "in_progress")
+    m = _board()["members"][0]
+    assert (m["name"], m["post"]) == ("审核", "reviewer")
+    ms = _sessions()[m["sid"]]
+    assert len(ms.sent) == 1, "就位说明与任务说明是同一条消息"
+    text = ms.sent[0][0]
+    assert text.startswith("【就位说明】你是本团队「审核」岗的成员") and "【现在做什么】" not in text
+    assert text.endswith("【岗位任务】task-1《任务1》已指派给你。用 team_task_get 读完整说明后开始；"
+                         "审核类任务的结论首行写 PASS 或 FAIL；做不了就 "
+                         "team_task_update(action=\"release\") 放回。")
+    assert _kinds() == ["create", "spawn", "muster", "reassign"]
+
+
+def test_assigning_to_a_post_that_is_already_seated_just_tells_the_member(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    TR._muster(LEAD_SID, _lead_s())
+    ms = next(_sessions()[m["sid"]] for m in _board()["members"] if m["post"] == "reviewer")
+    ms.busy, before = False, len(ms.sent)
+    tid = _task(2)
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid[0], expected_revision=1,
+              action="reassign", owner="审核")
+    assert r["ok"] and len(_board()["members"]) == 4 and len(env.made) == 4, "不重复建"
+    assert len(ms.sent) == before + 1 and ms.sent[-1][0].startswith(
+        "【岗位任务】task-1《任务1》已指派给你。")
+    assert "PASS 或 FAIL" not in ms.sent[-1][0], "不是审核类任务，不提结论格式"
+    ms.busy = True
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid[1], expected_revision=1,
+              action="reassign", owner="审核")
+    assert r["ok"] and len(ms.sent) == before + 1
+    assert len(ms.inbox) == 1 and ms.inbox[0].startswith("【岗位任务】task-2"), "它在忙：排进收件箱"
+
+
+def test_assigning_a_task_that_does_not_exist_to_a_post_seats_nobody(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-9", expected_revision=1,
+              action="reassign", owner="审核")
+    assert _code(r) == (False, "TEAM_TASK_NOT_FOUND") and _board()["members"] == []
+
+
+def test_assigning_to_a_name_that_is_not_a_post_behaves_as_before(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    tid = _task()[0]
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="reassign", owner="worker#1")
+    assert _code(r) == (False, "TEAM_MEMBER_NOT_FOUND") and _board()["members"] == []
+
+
+def test_assigning_to_a_temporary_member_does_not_message_it(env, app, monkeypatch):
+    """临时成员照旧：任务板是账本，要它动得负责人自己 team_send。"""
+    _lead(env)
+    _member(env)
+    tid = _task()[0]
+    m = SM._sessions[MEM_SID]
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="reassign", owner="worker#1")
+    assert r["ok"] and m.sent == [] and m.inbox == []
+
+
+def test_a_seat_member_whose_process_was_collected_is_told_when_revived(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    tid = _task()[0]
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="reassign", owner="审核")
+    ms = _sessions()[_board()["members"][0]["sid"]]
+    ms.busy, ms.alive, ms.sent = False, False, []
+    tid2 = _task()[0]
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid2, expected_revision=1,
+              action="reassign", owner="审核")
+    assert r["ok"] and ms.revives and ms.sent[0][0].startswith("【岗位任务】task-2"), "先复活再告诉它"
+
+
+# ---- 面板数据、编队接口、切模型 ----
+
+def test_overview_lists_the_roster_and_who_seats_each_post(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    r = _overview(app, LEAD_SID)
+    assert [(p["name"], p["trigger"], p["member"]) for p in r["posts"]] == [
+        ("审核", "task", None), ("设计", "task", None), ("执行", "named", None), ("探查", "task", None)]
+    assert r["posts"][0]["configured"] is False and "resolved" not in r["posts"][0]
+    _spawn(app, post="审核", brief="审")
+    assert [p["member"] for p in _overview(app, LEAD_SID)["posts"]] == ["审核", None, None, None]
+
+
+def test_the_roster_endpoint_gives_the_default_roster_when_nothing_is_configured(env, app, monkeypatch):
+    monkeypatch.setattr(TR, "_roster", lambda: R.default_roster())
+    r = app.get(BASE + "/roster").get_json()
+    assert r["ok"] and [p["name"] for p in r["posts"]] == ["审核", "设计", "执行", "探查"]
+    assert all(p["resolved"] == {"scheme": "", "model": "", "ok": True, "why": ""} for p in r["posts"])
+    assert [p["id"] for p in r["defaults"]] == ["reviewer", "designer", "worker", "explorer"]
+    assert [a["id"] for a in r["archetypes"]] == ["reviewer", "designer", "explorer", "worker"]
+
+
+def test_the_roster_endpoint_flags_a_post_whose_launch_is_unusable(env, app, monkeypatch):
+    _launch_schemes(monkeypatch)
+    posts = R.clean_roster(_review_on_b(scheme="方案B", model="表里没有的")[:2])
+    posts[1]["scheme"] = "方案B"
+    monkeypatch.setattr(TR, "_roster", lambda: posts)
+    r = app.get(BASE + "/roster").get_json()
+    assert [p["resolved"] for p in r["posts"]] == [
+        {"scheme": "方案B", "model": "表里没有的", "ok": False,
+         "why": "模型「表里没有的」不在方案「方案B」的模型表里"},
+        {"scheme": "方案B", "model": "m-b", "ok": True, "why": ""}]
+
+
+def test_saving_the_roster_normalises_validates_and_stores_it(env, app, monkeypatch):
+    written = []
+    monkeypatch.setattr(CD, "_team_roster_write",
+                        lambda posts: written.append([dict(p) for p in posts]))
+    monkeypatch.setattr(TR, "_muster_noted", {LEAD_SID: {"rev"}})
+    body = {"posts": [{"name": "审核", "archetype": "reviewer"},
+                      {"name": "执行", "archetype": "worker", "trigger": "task"}]}
+    r = app.post(BASE + "/roster", json=body)
+    assert r.status_code == 200 and r.get_json()["ok"]
+    assert [p["id"] for p in written[0]] == ["post-1", "post-2"]
+    assert written[0][0]["trigger"] == "task" and written[0][1]["trigger"] == "task"
+    assert TR._muster_noted == {}, "编队变了：之前没就位成的岗位可以再试"
+    for bad, needle in (({"posts": [{"name": "lead", "archetype": "worker"}]}, "保留名"),
+                        ({"posts": "不是列表"}, "岗位列表"), ({}, "岗位列表"),
+                        ({"posts": [{"name": "审核", "archetype": "reviewer", "model": "m"}]}, "没给方案")):
+        r = app.post(BASE + "/roster", json=bad)
+        assert r.status_code == 400 and r.get_json()["code"] == "TEAM_ROSTER_INVALID", (bad, r)
+        assert needle in r.get_json()["err"], (bad, r)
+    assert len(written) == 1, "不合法的一律不写"
+
+
+def test_saving_a_roster_whose_launch_is_unusable_is_refused(env, app, monkeypatch):
+    _launch_schemes(monkeypatch)
+    written = []
+    monkeypatch.setattr(CD, "_team_roster_write", lambda posts: written.append(posts))
+    r = app.post(BASE + "/roster", json={"posts": [
+        {"name": "审核", "archetype": "reviewer", "scheme": "没有这个方案"},
+        {"name": "设计", "archetype": "designer", "scheme": "方案B", "model": "表里没有的"}]})
+    assert r.status_code == 400 and written == []
+    assert r.get_json()["err"] == ("「审核」岗：方案「没有这个方案」已经不存在；"
+                                   "「设计」岗：模型「表里没有的」不在方案「方案B」的模型表里")
+
+
+def test_a_roster_that_cannot_be_written_is_reported_not_swallowed(env, app, monkeypatch):
+    def _boom(posts):
+        raise RuntimeError("config.json 暂时不可读，本次未写入")
+    monkeypatch.setattr(CD, "_team_roster_write", _boom)
+    r = app.post(BASE + "/roster", json={"posts": []})
+    assert r.status_code == 500 and r.get_json()["code"] == "TEAM_ROSTER_SAVE_FAILED"
+    assert "本次未写入" in r.get_json()["err"]
+
+
+def test_resetting_the_roster_puts_the_default_four_back(env, app, monkeypatch):
+    written = []
+    monkeypatch.setattr(CD, "_team_roster_write", lambda posts: written.append(posts))
+    r = app.post(BASE + "/roster", json={"reset": True})
+    assert r.status_code == 200
+    assert [p["name"] for p in written[0]] == ["审核", "设计", "执行", "探查"]
+    assert all(p["scheme"] == "" for p in written[0])
+
+
+def test_a_seated_post_member_cannot_switch_models_at_all(env, app, monkeypatch):
+    """席位成员的方案与模型归编队管：在它的会话里切了，下次就位又按编队来，两头对不上。"""
+    _lead(env, model="kimi-k3", conn="Kimi")
+    _set_roster(monkeypatch)
+    r = _spawn(app, post="审核", brief="审")
+    m = _sessions()[r["sid"]]
+    m.busy, m.session_id, m.emit = False, None, (lambda ev: None)
+    monkeypatch.setattr(RT, "_pick_model", lambda conn, model: ({"name": conn or "Kimi"}, {"id": model}, ""))
+
+    def _set(s, model, conn=None):
+        return app.post("/api/harness/set_model",
+                        json={"sid": s.sid, "model": model, "conn": conn}).get_json()
+
+    r = _set(m, "kimi-k2.6", "Kimi")
+    assert r["ok"] is False and "编队" in r["err"] and m.model == "kimi-k3", "同方案内也不许"
+    assert _set(m, "kimi-k3", "Kimi")["ok"], "切回它正在用的：什么都没变，照常幂等放行"
+
+
+def test_which_post_a_member_seats_comes_from_the_board(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    r = _spawn(app, post="审核", brief="审")
+    t = _spawn(app, archetype="worker", brief="做")
+    assert TR._post_of_member(_sessions()[r["sid"]]) == "reviewer"
+    assert TR._post_of_member(_sessions()[t["sid"]]) is None
+    assert TR._post_of_member(_lead_s()) is None
+    assert TR._post_of_member(FakeSession("x", team_root=LEAD_SID)) is None
+
+
+def test_the_lead_rules_name_the_posts_and_tell_the_lead_to_dispatch(env, monkeypatch):
+    """用户拍板「负责人一直处理，从来不分派任务」：引导词开头就讲它是指挥的人。"""
+    from src.harness import bridges as B
+    posts = R.clean_roster(_review_on_b(scheme="方案A", model="m-a"))
+    monkeypatch.setattr(B, "_roster_summary", lambda: R.lead_summary_text(posts))
+    text = B.team_lead_bridge_text()
+    assert "你是指挥的人" in text and "自己从头做到尾只限于小活" in text
+    assert "- 审核（审核者）：方案A / m-a / 自动接任务" in text
+    assert "- 执行（实施者）：跟负责人 / 点名才动" in text
+    assert 'team_task_update(action="reassign", owner="岗位名")' in text
+    assert 'team_spawn(post="岗位名", task_ids=[…])' in text
+    assert "你不用也不能另给 model" in text
+    assert "任务就绪不会自动开始" in text
+    assert "不直接和用户对话" in B.team_member_bridge_text(), "成员版这一批没动"

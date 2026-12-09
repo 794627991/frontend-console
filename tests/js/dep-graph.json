@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 57,
+   "core": 59,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -87,13 +87,13 @@
   "js/core/ctx-menu.js": 6,
   "js/core/dialog.js": 11,
   "js/core/file-open.js": 9,
-  "js/core/icons.js": 49,
+  "js/core/icons.js": 50,
   "js/core/sense.js": 14,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/tabs.js": 22,
   "js/core/theme.js": 6,
-  "js/core/util.js": 71,
+  "js/core/util.js": 72,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -142,7 +142,7 @@
   "js/harness/main.js": 11,
   "js/harness/managers.js": 3,
   "js/harness/mcp-pop.js": 3,
-  "js/harness/modal.js": 6,
+  "js/harness/modal.js": 7,
   "js/harness/panel.js": 14,
   "js/harness/readonly.js": 3,
   "js/harness/reducer.js": 6,
@@ -152,11 +152,12 @@
   "js/harness/shell.js": 4,
   "js/harness/skills.js": 2,
   "js/harness/snip.js": 2,
-  "js/harness/state.js": 25,
+  "js/harness/state.js": 26,
   "js/harness/store.js": 4,
   "js/harness/subblk.js": 4,
   "js/harness/subpane.js": 14,
   "js/harness/teampanel.js": 3,
+  "js/harness/teamroster.js": 1,
   "js/harness/tools.js": 13,
   "js/harness/v4bridge.js": 2,
   "js/harness/v4main.js": 8,
@@ -269,7 +270,8 @@
   "js/harness/store.js": 12,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 14,
-  "js/harness/teampanel.js": 7,
+  "js/harness/teampanel.js": 8,
+  "js/harness/teamroster.js": 4,
   "js/harness/tools.js": 12,
   "js/harness/v4bridge.js": 18,
   "js/harness/v4main.js": 11,
@@ -341,12 +343,13 @@
     "js/harness/subblk.js",
     "js/harness/subpane.js",
     "js/harness/teampanel.js",
+    "js/harness/teamroster.js",
     "js/harness/tools.js",
     "js/harness/v4bridge.js",
     "js/harness/v4main.js"
    ],
    "foreign": [],
-   "size": 28
+   "size": 29
   }
  ],
  "files": {
@@ -3155,6 +3158,31 @@
      "_subPseudoOnRebuild",
      "_subShow",
      "_subTabsPaint"
+    ],
+    "js/harness/teamroster.js": [
+     "openTeamRoster",
+     "rosterLabel"
+    ]
+   }
+  },
+  "js/harness/teamroster.js": {
+   "exports": [
+    "openTeamRoster",
+    "rosterLabel"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/util.js": [
+     "esc",
+     "showBanner"
+    ],
+    "js/harness/modal.js": [
+     "hgModalTrack"
+    ],
+    "js/harness/state.js": [
+     "_hgWrap"
     ]
    }
   },

@@ -39,6 +39,8 @@ NAME_MAX = 40
 MAX_MEMBERS = 32           # 成员登记表硬上限（活跃成员的上限在拉起成员的地方判）
 
 LEAD = "lead"              # Lead 自己认领时 owner 的保留名；成员不许叫这个名字
+USER = "user"              # 板上「用户直达」事件的 actor；同样不许当成员名
+RESERVED_NAMES = (LEAD, USER)
 
 _RE_TASK_ID = re.compile(r"^task-([1-9][0-9]*)$")
 _RE_NAME = re.compile(r"^[\w#-]{1,%d}$" % NAME_MAX)
@@ -81,9 +83,14 @@ def new_task(tid, subject, description, blocked_by, write_scopes, archetype, now
             "started_at": 0, "completed_at": 0}
 
 
-def new_member(name, sid, archetype, now=None):
-    return {"name": name, "sid": str(sid), "archetype": archetype or None,
-            "created_at": now_ms() if now is None else int(now)}
+def new_member(name, sid, archetype, now=None, post=None):
+    """成员登记。post 是它占的岗位 id（编队里的岗位，成员名就是岗位名）；临时成员
+    不带这个键——旧板读回来也都没有，用 .get("post") 认席位。"""
+    m = {"name": name, "sid": str(sid), "archetype": archetype or None,
+         "created_at": now_ms() if now is None else int(now)}
+    if post:
+        m["post"] = str(post)
+    return m
 
 
 # ---- 输入归一（照 DSH validation.ts：必填文本 trim 后非空且不超长）----
@@ -138,8 +145,8 @@ def clean_name(value, field="成员名"):
     if not _RE_NAME.match(s):
         raise TeamError("%s不合法：%r（1~%d 个字符，字母、数字、下划线、连字符、#、中文）"
                         % (field, s, NAME_MAX), "TEAM_INVALID_ARGUMENT")
-    if s.lower() == LEAD:
-        raise TeamError("%s不能用保留名 %s" % (field, LEAD), "TEAM_INVALID_ARGUMENT")
+    if s.lower() in RESERVED_NAMES:
+        raise TeamError("%s不能用保留名 %s" % (field, s.lower()), "TEAM_INVALID_ARGUMENT")
     return s
 
 
@@ -231,6 +238,9 @@ def validate_board(d):
             bad.append(where + "的会话 sid 重复")
         seen_names.add(m["name"])
         seen_sids.add(m["sid"])
+        post = m.get("post")
+        if post is not None and (not isinstance(post, str) or not post):
+            bad.append(where + "的岗位标记不合法")
 
     last = 0
     for e in d["events"]:

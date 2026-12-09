@@ -6,11 +6,14 @@
 //   · 输入卡：负责人会话上有团队开关；成员会话整卡置灰（成员由负责人派活，用户要
 //     交代事情回负责人的会话说——后端 /send 与 /queue 对成员会话同样拒收，前端的
 //     发送 / 重发 / 排队入口也各拦一次，见 chatctl.sendRefusedByTeam）；
-//   · 左栏会话列表不列成员会话（chatctl.renderList）。
+//   · 左栏会话列表不列成员会话（chatctl.renderList）；
+//   · 面板头上的「编队」按钮：打开岗位表的配置弹窗（teamroster.js——编队的读写请求都
+//     在那边，面板自己对任务板仍然只读）。
 //
 // 数据只有两个来源：/api/harness/sessions（10 秒一轮）里的 team / team_locked / team_root /
 // team_name，够画 tab 条、判断当前会话的身份、显示开关；/api/harness/team/overview?sid=（面板
-// 在场时 2 秒一轮）给成员运行态、任务板、后台命令。面板不在场时不发这个请求。
+// 在场时 2 秒一轮）给成员运行态、任务板、后台命令、编队里各岗位的就位情况。面板不在场时
+// 不发这个请求。
 //
 // 接进分屏的做法与 AI 浏览器一致（ai-browser.js）：伪 tab 的内容与生命周期在这里，
 // subpane.js 只管档位键、tab 条画法、切回会话时按登记重建（_subPseudoOnRebuild）。
@@ -25,6 +28,7 @@ import { _HG, _hDrawerName } from './base.js';
 import { _hgInput, _hgSendBtn, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
 import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { refreshSessions, switchTo } from './sessions.js';
+import { openTeamRoster, rosterLabel } from './teamroster.js';
 
 // <team-panel>
 // 纯函数：tab 条与面板的视图模型。不碰 DOM、不碰模块状态——tests/js/team-panel.test.mjs
@@ -228,6 +232,8 @@ const EVENT_KIND = {
   set_dependencies: '改了任务的依赖', complete: '完成了任务', reopen: '重新打开了任务',
   reassign: '改了任务的负责人', delete: '删了任务', report: '汇报了进展',
   spawn: '拉起了成员', member_removed: '移除了成员', corrupt: '任务板文件损坏，已隔离并从空板重来',
+  // 岗位就位 / 没就位成：后端给的 text 已经是完整的一句话（「审核」岗已就位），前面不再接动作
+  muster: '', muster_blocked: '',
 };
 
 /** 流水的一行：谁 · 对哪个任务 · 做了什么。 */
@@ -235,7 +241,11 @@ function eventLine(e) {
   if (!e) return '';
   const who = e.actor === 'lead' ? '负责人' : e.actor === 'system' ? '系统' : (e.actor || '?');
   const what = e.task ? '任务 ' + String(e.task).replace(/^task-/, '#') + ' ' : '';
-  return who + ' ' + what + (EVENT_KIND[e.kind] || e.kind || '') + (e.text ? '：' + e.text : '');
+  const kind = e.kind in EVENT_KIND ? EVENT_KIND[e.kind] : (e.kind || '');
+  const text = e.text || '';
+  // 「谁」与后面那一段按空格拼；动作是空的（就位事件）时只剩「谁」加它说的那句话
+  const act = (what + kind + (text ? (kind ? '：' + text : ' ' + text) : '')).trim();
+  return [who, act].filter(Boolean).join(' ');
 }
 
 /** 面板头部的一句话：几个成员、几个在干活、上限多少。 */
@@ -448,6 +458,7 @@ function _skeleton() {
   return '<div class="hg-team-head">' +
       '<span class="hg-team-lead" data-team-lead></span>' +
       '<span class="hg-team-live" data-team-live></span>' +
+      '<button class="hg-team-switch" data-team-roster title="编队：团队有哪些岗位、各用什么方案与模型"></button>' +
       '<button class="hg-team-switch" data-team-switch></button>' +
     '</div>' +
     '<div class="hg-team-sec">' +
@@ -518,6 +529,7 @@ function _refs() {
   const q = (sel) => _T.sc.querySelector(sel);
   _T.el = {
     lead: q('[data-team-lead]'), live: q('[data-team-live]'), sw: q('[data-team-switch]'),
+    roster: q('[data-team-roster]'),
     view: q('[data-team-view]'), tree: q('[data-team-tree]'), pct: q('[data-team-pct]'),
     layout: q('[data-team-layout]'), mcount: q('[data-team-mcount]'), tcount: q('[data-team-tcount]'),
     unrev: q('[data-team-unrev]'), filters: q('[data-team-filters]'), tasksBox: q('[data-team-tasks]'),
@@ -638,10 +650,12 @@ function _cardHtml(who, v, tag, isLead) {
   const sid = esc(who.sid || '');
   const ctxCls = ctxClass(v.pct);
   const name = isLead ? (who.title || '负责人') : who.name;
+  // 占着编队里某个岗位的成员（席位成员，成员名就是岗位名）：卡片上标出来
+  const seat = !isLead && who.post ? '<span class="hg-team-seat" title="编队里的岗位成员：成员名就是岗位名">岗位</span>' : '';
   return '<div class="hg-team-card ' + v.state + (isLead ? ' lead' : '') + '" data-sid="' + sid + '">' +
     '<div class="hg-team-role">' + ICO16.robot +
       '<span class="hg-team-tag">' + esc(tag) + '</span>' +
-      '<span class="hg-team-name" title="' + esc(name) + '">' + esc(name) + '</span>' +
+      '<span class="hg-team-name" title="' + esc(name) + '">' + esc(name) + '</span>' + seat +
       (who.model ? '<span class="hg-team-model" title="模型：' + esc(who.model) + '">' + esc(who.model) + '</span>' : '') +
       (v.state === 'running' && !isLead
         ? '<button class="hg-team-stop" data-team-stop="' + sid + '" data-team-name="' + esc(who.name) + '" title="中断这个成员">停止</button>' : '') +
@@ -732,6 +746,11 @@ function _render() {
     el.live.textContent = j ? headText(j.members, j.limits)
       : (_T.errAt ? '读不到任务板：' + (_T.errText || '后端没响应') : '读取中…');
     el.live.classList.toggle('err', !j && !!_T.errAt);
+  }
+  // 编队按钮对成员也显示（岗位表是全局的，看一眼无妨）；读不到数据时只写「编队」
+  if (el.roster) {
+    const label = rosterLabel(j && j.posts);
+    if (el.roster._sig !== label) { el.roster._sig = label; el.roster.textContent = label; }
   }
   if (el.sw) {
     const cur = teamOf(_HG.sessions, _HG.sid);
@@ -844,6 +863,7 @@ function _onPane(e) {
   const hit = (sel) => e.target.closest(sel);
   let x;
   if ((x = hit('[data-team-switch]'))) return teamToggle();
+  if ((x = hit('[data-team-roster]'))) return openTeamRoster();
   if ((x = hit('[data-team-stop]'))) return _stopMember(x.dataset.teamStop, x.dataset.teamName || '');
   if ((x = hit('[data-team-open]'))) { if (x.dataset.teamOpen !== _HG.sid) switchTo(x.dataset.teamOpen); return; }
   if ((x = hit('[data-team-flt]'))) { _T.flt = x.dataset.teamFlt; _T.el.tasksBox._sig = ''; _render(); return; }

@@ -27,6 +27,12 @@ function cutTag(src, tag) {
   assert.ok(a >= 0 && b > a, `源码里找不到标记段 <${tag}>`);
   return src.slice(a, b);
 }
+/** 变异对照：把 from 换成 to 必须真的换到（没命中就是测试自己失效了）。 */
+const mutateSrc = (src, from, to) => {
+  const bad = src.replace(from, to);
+  assert.notEqual(bad, src, '变异没有命中：' + String(from).slice(0, 60));
+  return bad;
+};
 const PURE = cutTag(TEAM, 'team-panel');
 
 const NAMES = ['teamOf', 'teamTabs', 'hasNewMember', 'shouldAutoOpen', 'memberState', 'ctxPct', 'ctxClass',
@@ -331,6 +337,15 @@ test('流水的一行与面板头部的一句话', () => {
                'worker#1 任务 #3 完成了任务：做完了');
   assert.equal(M.eventLine({ kind: 'whatever', actor: 'x' }), 'x whatever', '不认识的种类原样给');
   assert.equal(M.eventLine(null), '');
+  // 岗位就位 / 没就位成：后端给的 text 已经是完整的一句话（「审核」岗已就位），前面不再接动作
+  assert.equal(M.eventLine({ kind: 'muster', actor: 'system', text: '「审核」岗已就位' }), '系统 「审核」岗已就位');
+  assert.equal(M.eventLine({ kind: 'muster_blocked', actor: 'system', text: '编队没能全就位（在干活的成员到了上限）' }),
+    '系统 编队没能全就位（在干活的成员到了上限）');
+  assert.equal(M.eventLine({ kind: 'muster', actor: 'system' }), '系统', '没有 text 就只剩是谁');
+  // 对照（变异）：这两种没登记进 EVENT_KIND，种类名会原样插在句子前面
+  const unlisted = mutateSrc(PURE, "muster: '', muster_blocked: '',", '');
+  assert.equal(load(unlisted).eventLine({ kind: 'muster', actor: 'system', text: '「审核」岗已就位' }), '系统 muster：「审核」岗已就位');
+  assert.equal(load(unlisted).eventLine({ kind: 'muster', actor: 'system' }), '系统 muster');
 
   assert.equal(M.headText([], {}), '还没有成员');
   assert.equal(M.headText([{ busy: false }], {}), '1 个成员，都没在干活');
@@ -571,10 +586,40 @@ test('面板：只在看得见的时候轮询；切走会话后迟到的数据�
   assert.match(stop, /clearInterval\(_T\.tick\)/);
   assert.match(stop, /_T\.data = null;/, '切会话后不留上一个团队的板');
   // 面板只读：用户在面板上只做切会话 / 中断 / 开关 / 视图四类操作，没有任何写任务板的请求
+  // （编队的读写请求在 teamroster.js，面板只把按钮画出来、把点击交出去——见下面「编队入口」一条）
   const writes = [...TEAM.matchAll(/fetch\('([^']+)'/g)].map(m => m[1]);
   assert.deepEqual([...new Set(writes)].sort(), ['/api/harness/interrupt', '/api/harness/team/overview?sid=']);
   assert.match(TEAM, /const _MODE = '\/api\/harness\/team\/mode';/);
   assert.ok(!/team\/call|team\/poll/.test(TEAM), '面板不经工具接口改板');
+});
+
+test('编队入口：面板头上的按钮 → 编队弹窗；按钮文字跟着就位情况走；读写编队的请求都在 teamroster.js', () => {
+  assert.match(TEAM, /import \{ openTeamRoster, rosterLabel \} from '\.\/teamroster\.js';/);
+  assert.match(cutFn(TEAM, 'function _skeleton()'),
+    /<button class="hg-team-switch" data-team-roster title="编队：团队有哪些岗位、各用什么方案与模型"><\/button>/);
+  assert.match(cutFn(TEAM, 'function _refs()'), /roster: q\('\[data-team-roster\]'\),/);
+  assert.match(cutFn(TEAM, 'function _onPane(e)'), /if \(\(x = hit\('\[data-team-roster\]'\)\)\) return openTeamRoster\(\);/,
+    '点按钮就是打开编队弹窗，面板自己不发请求');
+  // 按钮文字：每轮渲染都按 overview 的 posts 算，变了才写 DOM；不挂在开关的判断底下（成员会话上开关是藏着的）
+  const render = cutFn(TEAM, 'function _render()');
+  const labelled = (src) => {
+    const block = src.slice(src.indexOf('if (el.roster) {'), src.indexOf('if (el.sw) {'));
+    return /const label = rosterLabel\(j && j\.posts\);/.test(block) &&
+      /if \(el\.roster\._sig !== label\) \{ el\.roster\._sig = label; el\.roster\.textContent = label; \}/.test(block);
+  };
+  assert.equal(labelled(render), true);
+  // 对照（变异）：读不到任务板（j 为空）时按钮文字不更新
+  assert.equal(labelled(mutateSrc(render, 'rosterLabel(j && j.posts)', 'rosterLabel(j.posts)')), false);
+  // 对照（变异）：每次渲染都重写按钮文字
+  assert.equal(labelled(mutateSrc(render, 'el.roster._sig = label;', 'el.roster._sig = label + Math.random();')), false);
+  // 编队弹窗那一头：只读编队与模型表、只写编队
+  const ROSTER = read('web/js/harness/teamroster.js');
+  const urls = [...new Set([...ROSTER.matchAll(/fetch\('([^']+)'/g)].map(m => m[1]))].sort();
+  assert.deepEqual(urls, ['/api/harness/models', '/api/harness/team/roster']);
+  assert.ok(!/team\/call|team\/poll|interrupt/.test(ROSTER), '编队弹窗不碰任务板的工具接口');
+  // 子代理模型弹窗的指引：团队成员的模型在编队里配
+  assert.match(read('web/js/harness/managers.js'),
+    /团队里派出的成员会话不在这里配——按「任务管理 → 编队」里岗位配的方案与模型走，没配的跟负责人。/);
 });
 
 test('拖拽与点击不打架：没动够 5px 还是点击，拖过就吞掉紧随的那一次 click', () => {
@@ -643,7 +688,7 @@ function problems(html) {
 const sample = () => ({
   lead: { sid: 'L' + EVIL, name: 'lead', title: EVIL, busy: true, busy_since: EVIL, model: EVIL,
     tool: { name: 'Bash', brief: EVIL }, ctx_used: 91000, ctx_window: 100000 },
-  members: [{ sid: 'M1' + EVIL, name: EVIL, archetype: 'worker', busy: true, busy_since: EVIL, model: EVIL,
+  members: [{ sid: 'M1' + EVIL, name: EVIL, archetype: 'worker', post: EVIL, busy: true, busy_since: EVIL, model: EVIL,
     tool: { name: 'Edit', brief: EVIL }, ctx_used: 20000, ctx_window: 100000 }],
   archetypes: [{ id: 'worker', title: EVIL, brief: EVIL }],
   board: {
@@ -681,6 +726,8 @@ test('渲染层：拼进 HTML 的后端值一律转义——恶意样本画出�
     assert.ok(html.includes('&lt;img') && html.includes('&quot;') && html.includes('&amp;'),
       k + '：转义后的原文要在——样本得真的走到这');
   }
+  // 占着岗位的成员（样本里的 post 也是脏串）：卡片上只有一枚写死的「岗位」标记，岗位 id 不进 HTML
+  assert.match(out.tree, /<span class="hg-team-seat" title="[^"]+">岗位<\/span>/, '样本里的成员是席位成员：标记要在');
   // 不过 esc 的那几个插值只能是枚举或数字（由纯函数段收口）——对脏输入也一样
   const R = loadRender(RENDER), j = sample();
   const v = R.cardView(j.members[0], j.board.tasks, 1700000000000, false, (n) => String(n));

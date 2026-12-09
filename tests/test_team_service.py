@@ -650,3 +650,55 @@ def test_overview_and_changes_since(board):
     assert ov["root_sid"] == "root1"
     assert sorted(m["name"] for m in ov["members"]) == ["explorer#1", "reviewer#1", "worker#1"]
     assert ov["summary"]["total"] == 1
+
+
+# ---- 编队里的岗位（席位成员）----
+
+def test_a_seat_member_is_registered_with_its_post_and_only_one_can_hold_it(td):
+    m = SV.add_member("root1", LEAD, "s-1", "reviewer", "审核", post="rev")
+    assert (m["name"], m["archetype"], m["post"]) == ("审核", "reviewer", "rev")
+    assert SV.member_on_post(S.load("root1"), "rev")["sid"] == "s-1"
+    assert SV.member_on_post(S.load("root1"), "别的岗位") is None
+    assert SV.member_on_post(S.load("root1"), None) is None
+    with _err("TEAM_POST_TAKEN") as e:
+        SV.add_member("root1", LEAD, "s-2", "reviewer", "审核2", post="rev")
+    assert e.exc.data == {"post": "rev"}
+    assert [x["name"] for x in S.load("root1")["members"]] == ["审核"], "被拒的不留登记"
+
+
+def test_a_temporary_member_cannot_be_registered_under_a_post_name(td):
+    with _err("TEAM_NAME_RESERVED") as e:
+        SV.add_member("root1", LEAD, "s-1", "worker", "执行", reserved={"执行", "审核"})
+    assert e.exc.data == {"member": "执行"} and S.load("root1")["members"] == []
+    m = SV.add_member("root1", LEAD, "s-1", "worker", "执行", reserved={"执行"}, post="wk")
+    assert m["post"] == "wk", "席位成员的名字本来就是岗位名：reserved 不管它"
+
+
+def test_temporary_members_have_no_post_key_so_old_boards_read_back_unchanged(board):
+    assert all("post" not in m for m in S.load("root1")["members"])
+
+
+def test_a_bad_post_marker_makes_the_board_corrupt(td):
+    SV.add_member("root1", LEAD, "s-1", "reviewer", "审核", post="rev")
+    assert T.validate_board(S.load("root1")) == []
+    for bad in (42, "", ["rev"]):
+        d = S.load("root1")
+        d["members"][0]["post"] = bad
+        assert any("岗位标记" in p for p in T.validate_board(d)), bad
+    d = S.load("root1")
+    d["members"][0].pop("post")
+    assert T.validate_board(d) == [], "没有这个键也合法"
+
+
+def test_a_system_note_moves_the_log_but_touches_no_task(board):
+    _task("task-1")
+    before = S.load("root1")
+    SV.note("root1", "muster", "「审核」岗已就位", member="审核")
+    after = S.load("root1")
+    ev = after["events"][-1]
+    assert (ev["kind"], ev["actor"], ev["member"], ev["text"]) == (
+        "muster", "system", "审核", "「审核」岗已就位")
+    assert (after["seq"], after["rev"]) == (before["seq"] + 1, before["rev"] + 1)
+    assert after["tasks"] == before["tasks"] and "task" not in ev
+    newer = SV.changes_since("root1", before["seq"])["events"]
+    assert [e["kind"] for e in newer] == ["muster"], "负责人 team_wait 读得到"

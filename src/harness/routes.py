@@ -865,13 +865,21 @@ def harness_set_model():
     target_conn = str(prof.get("name") or "") or None
     from src.harness.claude_default import active_scheme_name
     _cur_conn = (s.conn or "").strip() or active_scheme_name()
+    _same = _cur_conn == (target_conn or "") and _lc.same_model(s.model, target)
+    # 编队里岗位的成员：方案与模型由用户在编队里定。在它的会话里切了，下次就位又按
+    # 编队来，两头对不上（team_routes 经 register_team_post_lookup 登记查询）
+    if (getattr(s, "team_root", None) and not _same
+            and _TEAM_POST_LOOKUP is not None and _TEAM_POST_LOOKUP(s)):
+        return jsonify({"ok": False,
+                        "err": "这是编队里岗位的成员，方案与模型由用户在「任务管理 → 编队」里定——"
+                               "要换，去那里换"}), 400
     # Agent Teams：成员一律用负责人的方案（用户拍板）。派出去之后成员的方案就不
     # 动了；界面上成员的模型按钮是置灰的，这里是接口直调的兜底——只许在本方案内换模型
     if getattr(s, "team_root", None) and _cur_conn != (target_conn or ""):
         return jsonify({"ok": False,
                         "err": "这是团队成员的会话，只能用派它时负责人的那一家方案——要换方案，"
                                "回负责人的会话切，再重新派成员"}), 400
-    if _cur_conn == (target_conn or "") and _lc.same_model(s.model, target):
+    if _same:
         # 已经在用它：幂等返回（也让「切回当前模型」不被下面的容量预检拦住）
         return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
                         "window": _session_ctx_window(s)})
@@ -1915,6 +1923,19 @@ def register_delete_hook(fn):
     """登记删会话前的级联处理。fn(sid) 返回必须一并删掉的会话 sid；重复登记不叠加。"""
     if callable(fn) and fn not in _delete_hooks:
         _delete_hooks.append(fn)
+    return fn
+
+
+# 同上，登记方也是 team_routes：「这个成员会话占的是编队里的哪个岗位」。
+# /set_model 据此不许在岗位成员的会话里切模型——席位的唯一依据是任务板，本模块不读板
+_TEAM_POST_LOOKUP = None
+
+
+def register_team_post_lookup(fn):
+    """登记岗位查询：fn(会话对象) → 它占的岗位 id，不占返回 None。后登记的覆盖先登记的。"""
+    global _TEAM_POST_LOOKUP
+    if callable(fn):
+        _TEAM_POST_LOOKUP = fn
     return fn
 
 

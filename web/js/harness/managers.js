@@ -239,7 +239,7 @@ import { hgModalTrack } from './modal.js';
       ov.innerHTML = `<div class="hg-modal hg-modal-vision hg-subagent"><div class="hg-modal-title"><span style="vertical-align:-2.5px">${ICO16.robot}</span> 子代理模型${vendorSel}</div>
         <div class="hg-modal-body">
           ${scoped ? `<div class="hg-subagent-note" data-hg-sa-scope>这是方案「${esc(init.name)}」自己的子代理模型——用着它的会话按这里派的模型走。</div>` : ''}
-          <div class="hg-vision-hint">通用子代理 = 会话用 Task 派出去、定义里没写 model 的那一类（探查 / 搜索 / 并行小任务）。这里指定它用的模型，<b>保存后活着的会话从下条消息起生效</b>。团队里派出的成员会话不在这里配——默认跟随负责人的模型，由负责人派发时指定。</div>
+          <div class="hg-vision-hint">通用子代理 = 会话用 Task 派出去、定义里没写 model 的那一类（探查 / 搜索 / 并行小任务）。这里指定它用的模型，<b>保存后活着的会话从下条消息起生效</b>。团队里派出的成员会话不在这里配——按「任务管理 → 编队」里岗位配的方案与模型走，没配的跟负责人。</div>
           <label class="hg-vision-prompt-lab">通用子代理的模型
             <select name="hg_sa_model" data-hg-sa-model class="hg-subagent-model" title="Task 派出去的通用子代理（探查 / 搜索 / 并行任务，定义里没写 model 的那一类）用的模型。留空 = 这一家方案自带的子代理档位，没有就跟随主会话模型">${opts}</select>
           </label>

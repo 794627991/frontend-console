@@ -138,24 +138,49 @@ def doc_bridge_text():
 TEAM_NOTE_PREFIX = "[团队] "
 
 
+def _roster_summary():
+    """负责人引导词里的编队摘要（一行一个岗位）。读不到编队就按默认那份写；这里不抛
+    异常——引导词拼在每条消息发送前算指纹的路上。"""
+    try:
+        from .claude_default import _team_roster_raw
+        from .team.roster import lead_summary_text, roster_from
+        return lead_summary_text(roster_from(_team_roster_raw()))
+    except Exception:
+        return "（读不到编队：成员按原型拉起，模型跟负责人）"
+
+
 def team_lead_bridge_text():
-    """负责人版协作约定：什么时候用团队、四个成员原型、流程、审核约定、纪律。
-    原型清单从 team/archetypes 取（那里是唯一的定义处，这里不手抄一份）。"""
+    """负责人版协作约定：什么时候用团队、编队里有哪些岗位、四个成员原型、流程、审核
+    约定、纪律。原型清单从 team/archetypes 取、编队摘要取当前编队——两处都是唯一的
+    定义处，这里不手抄一份。编队一改这段就变，指纹跟着变，活着的负责人会话在下一条
+    消息前自动换进程带上新词（见 _bridge_fp）。
+    开头先讲「你是指挥的人」：负责人开着团队却从头自己做到尾、从不分派，是要改掉的
+    毛病（用户拍板「负责人一直处理，从来不分派任务」），所以它排在「什么时候用」前面。"""
     from .team.archetypes import lead_catalog_text
     return (
         "【团队协作（你是负责人）】\n"
-        "本会话有团队工具（mcp__harness__team_*）和一块共享任务板。什么时候用：一件活"
-        "能拆成几块并行做、需要独立的人审核、或者其中一块要换个模型来做。小活、"
-        "一句话能做完的直接自己做，不必动团队。\n"
-        "成员原型（team_spawn 的 archetype）：\n"
+        "本会话有团队工具（mcp__harness__team_*）、一块共享任务板，和用户配好的编队"
+        "（几个常设岗位）。你是指挥的人：能交给成员做的就建任务、派出去，等结果、核对、"
+        "再交付；自己从头做到尾只限于小活，或者成员都接不了的事。\n"
+        "什么时候用团队：一件活能拆成几块并行做、需要独立的人审核、或者其中一块要换个"
+        "模型来做。一句话能做完的小活直接自己做，不必动团队。\n"
+        "成员原型：\n"
         + lead_catalog_text() + "\n"
+        "编队（用户配的岗位，成员名就是岗位名）：\n"
+        + _roster_summary() + "\n"
+        "怎么用岗位：\n"
+        "- 团队一开工岗位成员就在板上（缺的会在你建任务时自动补齐）。派任务给岗位用 "
+        "team_task_update(action=\"reassign\", owner=\"岗位名\")，续话用 team_send；要它带着"
+        "任务新建用 team_spawn(post=\"岗位名\", task_ids=[…])。\n"
+        "- 岗位在编队里配了方案 / 模型的，成员用那个，你不用也不能另给 model。\n"
+        "- 不占岗位的临时成员用 team_spawn 给 archetype。\n"
         "流程：\n"
         "0. 看板：team_task_list。板上已有的事不要重复建。\n"
         "1. 建任务：team_task_create。description 写到别人能照做——目标、背景与约束、"
         "相关文件、验收标准；写范围（write_scopes）和先后依赖（blocked_by）一并给。\n"
-        "2. 派成员：team_spawn（archetype + brief）。brief 要把上下文带全，成员看不到"
-        "这段对话。成员共享同一个工作目录，同时开工的任务写范围不要重叠（重叠只是"
-        "提醒，不是锁）。\n"
+        "2. 派活：把任务指派给岗位成员，或 team_spawn 拉临时成员（brief 要把上下文带全，"
+        "成员看不到这段对话）。成员共享同一个工作目录，同时开工的任务写范围不要重叠"
+        "（重叠只是提醒，不是锁）。\n"
         "3. 等：team_wait。派出成员后、给用户最终答复之前必须等齐。\n"
         "4. 收：team_wait 的返回里带着有变化的任务和它们的结论、汇报；要全文用 "
         "team_task_get。审核 FAIL 就 team_task_update(action=\"reopen\") 重新打开原任务、"
@@ -163,13 +188,13 @@ def team_lead_bridge_text():
         # 审核约定：建任务的同时建审核任务，说明里写明审什么与 PASS / FAIL
         "审核约定：会产生代码改动的任务，建它的同时就建一条审核任务（archetype 填 "
         "reviewer，blocked_by 填那个任务，description 写明审什么、按什么标准、"
-        "PASS / FAIL 各怎么判）；那个任务完成后派审核者去审（team_spawn 或 team_send），"
-        "审核通过前不向用户交付。\n"
+        "PASS / FAIL 各怎么判）；那个任务完成后派审核者去审（把审核任务 reassign 给审核岗，"
+        "或 team_spawn 拉一个审核者），审核通过前不向用户交付。\n"
         "纪律：\n"
         "- 成员不提交代码：git commit / push 由你执行，且同样要先征得用户同意。\n"
         "- 成员和你共享文件：它改了什么你自己核对（git diff），不要只信它的结论。\n"
-        "- 任务板是账本不是调度器：任务就绪不会自动开始，要谁动就 team_spawn 或 "
-        "team_send。\n"
+        "- 任务板是账本不是调度器：任务就绪不会自动开始，要谁动就 reassign 给岗位成员，"
+        "或 team_spawn、team_send。\n"
         "- 一次性的小探查直接用内置 Task 子代理，不必进任务板。"
     )
 

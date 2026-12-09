@@ -2685,6 +2685,9 @@
   border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .hg-team-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--fg); font-weight: 600; }
+/* 占着编队里岗位的成员：名字后跟一个小标记 */
+.hg-team-seat { flex: none; font-size: 10px; padding: 0 5px; border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent-2) 45%, transparent); color: var(--accent-2); }
 .hg-team-stop { position: relative; z-index: 2; margin-left: auto; flex: none;
   border: 1px solid var(--border); border-radius: 5px; background: var(--bg-input);
   color: var(--muted); font-size: 10px; padding: 0 7px; line-height: 17px; cursor: pointer;
@@ -2786,3 +2789,40 @@
 /* 分屏 tab 条上的「任务管理」图标（ICO16 成员） */
 .hg-sub-tab.team .hg-sub-dir-tabico { display: inline-flex; align-items: center; color: var(--accent); }
 .hg-sub-tab.team .hg-sub-dir-tabico svg { width: 13px; height: 13px; }
+
+/* ---- 编队（岗位表）弹窗：入口是面板头上的「编队」按钮。一行一个岗位，交代与原因另起一行 ---- */
+.hg-modal.hg-modal-vision.hg-roster { width: 780px; }
+.hg-roster .hg-modal-title { display: flex; align-items: center; gap: 8px; }
+.hg-roster-tico { display: inline-flex; color: var(--accent); }
+.hg-roster-tico svg { width: 16px; height: 16px; }
+.hg-roster-table { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
+.hg-roster-head, .hg-roster-row { display: grid;
+  grid-template-columns: 118px 92px 104px minmax(0, 1fr) minmax(0, 1fr) 78px;
+  gap: 4px 8px; align-items: center; padding: 6px 8px; }
+.hg-roster-head { font-size: var(--fs-2xs, 10px); color: var(--muted); background: var(--bg-card);
+  border-bottom: 1px solid var(--border); }
+.hg-roster-rows { max-height: 46vh; overflow-y: auto; }
+.hg-roster-row { border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.hg-roster-row:last-child { border-bottom: 0; }
+.hg-roster-row.bad { background: color-mix(in srgb, var(--hgd-fail, var(--neon-red)) 7%, transparent); }
+/* 格子里的控件比弹窗通用的输入框矮一截：一行要放得下六个。:where 把特异性归零，
+   弹窗通用的那条输入框规则靠文件顺序被这里盖过 */
+.hg-roster-row :where(input, select, textarea) { width: 100%; min-width: 0; box-sizing: border-box;
+  padding: 3px 6px; font-size: 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 6px; color: var(--fg); font-family: inherit; }
+.hg-roster-row :where(input, select, textarea):focus { outline: none; border-color: var(--accent); }
+.hg-roster-row select { cursor: pointer; }
+.hg-roster-follow { font-size: var(--fs-sm, 11px); color: var(--muted); }
+.hg-roster-ops { display: inline-flex; gap: 4px; }
+.hg-roster-op { border: 1px solid var(--border); border-radius: 5px; background: transparent;
+  color: var(--muted); font-size: var(--fs-2xs, 10px); padding: 1px 6px; cursor: pointer; font-family: inherit; }
+.hg-roster-op:hover { color: var(--accent); border-color: var(--border-glow); }
+.hg-roster-why { grid-column: 1 / -1; font-size: var(--fs-2xs, 10px); color: var(--hgd-fail, var(--neon-red));
+  overflow-wrap: anywhere; }
+.hg-roster-brief { grid-column: 1 / -1; display: block; resize: vertical; min-height: 46px;
+  max-height: 160px; line-height: 1.5; }
+.hg-roster-brief[hidden] { display: none; }
+.hg-roster-empty { padding: 14px 10px; font-size: var(--fs-sm, 11px); color: var(--muted); line-height: 1.7; }
+.hg-roster-foot { display: flex; gap: 8px; margin-top: 8px; }
+.hg-roster-foot .btn { padding: 4px 10px; font-size: var(--fs-sm, 11px); }
+.hg-roster-note { font-size: var(--fs-2xs, 10px); color: var(--muted); margin-top: 8px; line-height: 1.6; }

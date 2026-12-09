@@ -25,6 +25,12 @@
 前两条路的交界不丢事件的依据：poll 返回前先撤「正在等」的标记、再读最后一次板。
 标记还在的时候成员写入不投递——那一刻 poll 的最后一次读一定发生在这次写入之后。
 
+编队与岗位（岗位表在 team/roster.py，用户在界面上配）：开团队时全编队就位（用户拍板
+「开团队时自动拉起全编队」）。团队开关默认开，所以「开团队」落在三个时刻：用户手动开
+开关、负责人动用团队干活（建任务 / 拉成员 / 指派）、用户 @ 岗位。前两个补齐缺的岗位，
+后一个只补被点名的。点名必应：任务指派给岗位名、team_spawn 点名岗位，岗位没有成员
+就先按编队建一个。
+
 这个模块不进 team/ 子包：它要碰 HarnessSession，子包顶层不 import session。
 """
 import logging
@@ -40,6 +46,7 @@ from .lifecycle import _get_or_create
 from .session import HarnessSession, _profile_for_conn
 from .team import graph as _G
 from .team import mcp as _M
+from .team import roster as _R
 from .team import service as _SVC
 from .team import store as _STORE
 from .team import types as _T
@@ -51,13 +58,18 @@ team_bp = Blueprint("harness_team", __name__, url_prefix="/api/harness/team")
 
 MAX_ACTIVE_MEMBERS = 6      # 同时在干活的成员上限（每个成员是一个 CLI 进程加它的 MCP 子进程）
 MAX_LIVE_MEMBERS = 12       # 活着的成员进程上限：超过就先回收闲置的（上下文保留，续聊时复活）
-POLL_SLEEP = 0.4            # poll 两次读板之间睡多久
+POLL_SLEEP = 0.4            # poll 两次读板之间睡多少秒
 POLL_MAX_WAIT = 4.0         # 单次 poll 最多挂多久——必须短于后端请求看门狗的转储线
+BACKGROUND_MAX = 2000       # 岗位就位时带给它的负责人会话背景（原文摘录）的总字数上限
 
 _wait_lock = threading.Lock()
 _waiting = {}       # root_sid -> 此刻挂着几个 team_wait（成员写入时不投递，见模块说明）
 _delivered = {}     # root_sid -> 已经交到负责人手里的流水水位（team_wait 第一次不带 since_seq 时从这里起）
 _win_cache = {}     # sid -> (时间, 窗口)：面板两秒一轮，窗口不必每次现算
+_muster_lock = threading.Lock()      # 就位串行做：同一岗位被两个请求同时建，靠它不撞
+_muster_noted = {}   # root_sid -> 已经为「没就位成」记过事件的岗位 id（同一个岗位不刷屏）
+# 负责人动了这些工具，就算团队开工了：编队里缺的岗位补上
+_MUSTER_TOOLS = ("team_task_create", "team_spawn")
 
 _now = time.time    # 取当前时间。测试替换这一个名字来拨时钟——不动进程级的 time.time
 
@@ -293,74 +305,84 @@ def _wait_view(root, events, task_ids):
     return views, _G.unreviewed_count(board["tasks"])
 
 
-# ---- 工具后端 ----
+# ---- 编队与岗位 ----
 
-def _spawn(s, root, caller, args):
-    """team_spawn：登记成员、拉起它的会话、把任务指过去、把 brief 发给它。
-    任何一步失败都把前面的撤回，不留半截登记。"""
-    try:
-        arch = clean_archetype(args.get("archetype"))
-    except ValueError as e:
-        raise _T.TeamError(str(e), "TEAM_INVALID_ARGUMENT")
-    brief = str(args.get("brief") or "").strip()
-    if not brief:
-        raise _T.TeamError("brief 不能为空：成员看不到这段对话，目标、背景与验收标准要写全",
-                           "TEAM_INVALID_ARGUMENT")
-    raw = args.get("task_ids")
-    task_ids = []
-    for x in (raw if isinstance(raw, list) else []):
-        t = str(x or "").strip()
-        if t and t not in task_ids:
-            task_ids.append(t)
-    model = str(args.get("model") or "").strip() or None
-    conn = str(args.get("conn") or "").strip() or None
+def _roster():
+    """当前编队（岗位列表）。没配过、读不出来、不合法都给默认编队——读路径不写盘。"""
+    from .claude_default import _team_roster_raw
+    return _R.roster_from(_team_roster_raw())
 
-    board = _STORE.load(root)
-    members = [dict(m) for m in board["members"]]
-    active = [m["name"] for m in members if _is_busy(m["sid"])]
-    if len(active) >= MAX_ACTIVE_MEMBERS:
-        raise _T.TeamError(
-            "已有 %d 个成员在干活，到了上限（%d）——等它们完成，或用 team_send 让现成的成员接着做"
-            % (len(active), MAX_ACTIVE_MEMBERS), "TEAM_SPAWN_LIMIT", {"active": active})
-    reclaimed = []
-    # 点名的任务先验一遍：拉起之后才发现任务不存在，就成了没人管的成员
-    subjects, revisions = {}, {}
-    for tid in task_ids:
-        t = _SVC.get(root, caller, tid)
-        subjects[tid] = t["subject"]
-        revisions[tid] = t["revision"]
-    # 成员一律用负责人的方案（用户拍板）：工作目录和代码交给哪家服务商，
-    # 由用户在负责人的模型菜单里定，负责人不该替用户决定。model 可以给，但只能是
-    # 负责人这个方案模型表里的（换个档位）；conn 只在就是负责人的方案时才收
-    # （不给也行）。校验排在登记成员与拉进程之前：出错不留半截
-    if model or conn:
+
+def _post_launch_now(scheme, want):
+    """岗位配的方案与模型此刻解析成什么 → {"scheme", "model", "ok", "why"}。
+    没配（跟负责人）时 ok 为 True、两项为空。"""
+    if not scheme and not want:
+        return {"scheme": "", "model": "", "ok": True, "why": ""}
+    prof = _profile_for_conn(scheme) if scheme else None
+    if prof is None:
+        return {"scheme": scheme, "model": want, "ok": False,
+                "why": "方案「%s」已经不存在" % scheme}
+    from .model_table import catalog_entry, default_model
+    mid = want or default_model(prof)
+    ent = catalog_entry(prof, mid) if mid else None
+    if ent is None:
+        return {"scheme": scheme, "model": mid, "ok": False,
+                "why": "模型「%s」不在方案「%s」的模型表里" % (mid, prof.get("name") or scheme)}
+    return {"scheme": scheme, "model": ent["id"], "ok": True, "why": ""}
+
+
+def _member_launch(s, arch, post_id=None, model=None):
+    """成员该用哪个方案与模型 → (conn, model)。顺序：编队（点名的岗位，其次同原型第一个
+    配了的岗位）→ 负责人给的 model（限负责人方案内）→ 跟负责人。
+    编队里配了的排在负责人给的前面：工作目录和代码交给哪家由用户定（用户拍板
+    「成员一律用负责人的方案」，防的是负责人的模型替用户挑服务商；编队是用户自己配的
+    入口）。岗位配了却用不了的报 TEAM_POST_LAUNCH_INVALID，不回落到负责人——回落等于
+    把活交给另一家，用户没同意。"""
+    scheme, want, rule, post = _R.launch_choice(_roster(), arch, post_id)
+    if rule:
+        if model:
+            raise _T.TeamError(
+                "「%s」岗的方案与模型是用户在编队里定的，你不用也不能另给 model" % post["name"],
+                "TEAM_INVALID_ARGUMENT", {"lead_scheme": scheme})
+        got = _post_launch_now(scheme, want)
+        if not got["ok"]:
+            raise _T.TeamError(
+                "编队里「%s」岗配的%s——请用户到「任务管理 → 编队」里改一下，或把它清空"
+                "（清空 = 跟负责人）" % (post["name"], got["why"]),
+                "TEAM_POST_LAUNCH_INVALID", {"post": post["name"]})
+        return scheme, got["model"]
+    if model:
         lead_prof = _profile_for_conn(s.conn)
         if lead_prof is None:
             raise _T.TeamError("读不到你当前用的方案，没法核对成员的模型——model / conn 先别给，"
                                "成员会跟你用同一个", "TEAM_INVALID_ARGUMENT")
         lead_name = str(lead_prof.get("name") or "")
-        if conn:
-            given = _profile_for_conn(conn)
-            if given is None or str(given.get("name") or "") != lead_name:
-                raise _T.TeamError(
-                    "成员只能用负责人的方案：你用的是「%s」，不能把成员派到「%s」——要在别的"
-                    "方案下干活，请用户在负责人的模型菜单里切换" % (lead_name, conn),
-                    "TEAM_INVALID_ARGUMENT", {"lead_scheme": lead_name})
-        if model:
-            from .model_table import catalog_entry
-            ent = catalog_entry(lead_prof, model)
-            if ent is None:
-                raise _T.TeamError(
-                    "模型「%s」不在你这个方案「%s」的模型表里——成员只能用负责人的方案里的模型"
-                    % (model, lead_name),
-                    "TEAM_INVALID_ARGUMENT", {"lead_scheme": lead_name})
-            model = ent["id"]
-    conn = s.conn
-    if not model:
-        model = s.model
+        from .model_table import catalog_entry
+        ent = catalog_entry(lead_prof, model)
+        if ent is None:
+            raise _T.TeamError(
+                "模型「%s」不在你这个方案「%s」的模型表里——成员只能用负责人的方案里的模型"
+                % (model, lead_name), "TEAM_INVALID_ARGUMENT", {"lead_scheme": lead_name})
+        model = ent["id"]
+    return s.conn, (model or s.model)
 
+
+def _check_active(root):
+    board = _STORE.load(root)
+    active = [m["name"] for m in board["members"] if _is_busy(m["sid"])]
+    if len(active) >= MAX_ACTIVE_MEMBERS:
+        raise _T.TeamError(
+            "已有 %d 个成员在干活，到了上限（%d）——等它们完成，或用 team_send 让现成的成员接着做"
+            % (len(active), MAX_ACTIVE_MEMBERS), "TEAM_SPAWN_LIMIT", {"active": active})
+
+
+def _start_member(s, root, caller, arch, name, conn, model, post=None):
+    """登记一个成员并把它的会话起起来。任何一步失败都把前面的撤回。
+    返回 (成员登记, 会话对象, 为了腾地方回收掉的闲置成员名)。"""
+    posts = _roster()
     new_sid = uuid.uuid4().hex
-    m = _SVC.add_member(root, caller, new_sid, arch, args.get("name"))
+    m = _SVC.add_member(root, caller, new_sid, arch, name,
+                        post=post, reserved=_R.reserved_names(posts))
     # 到这里才算真的要拉进程：活着的成员进程到上限了，先回收几个闲置的
     reclaimed = _reclaim_idle(list(_STORE.load(root)["members"]))
     ms = HarnessSession(new_sid, cwd=s.cwd, model=model, conn=conn,
@@ -383,6 +405,237 @@ def _spawn(s, root, caller, args):
         raise _T.TeamError("成员会话没起来：%s" % e, "TEAM_SPAWN_FAILED")
     with _sessions_lock:
         _sessions[new_sid] = ms
+    return m, ms, reclaimed
+
+
+def _background_text(s):
+    """岗位就位时带给它的背景：负责人会话最近的几条用户与负责人消息原文，从尾部摘到
+    总字数上限为止。只摘原文、不调模型做摘要（摘要要多花一轮，还会走样）。
+    系统性的前缀（[系统说明…] 这类）不是对话内容，跳过。读不到转写给空串。"""
+    try:
+        from .transcript import transcript_for
+        rows = transcript_for(s) or []
+    except Exception:
+        return ""
+    picked, used = [], 0
+    for row in reversed(rows):
+        role = row.get("role") if isinstance(row, dict) else None
+        if role not in ("user", "assistant"):
+            continue
+        text = str(row.get("text") or "").strip()
+        if not text or text.startswith(("[系统", "[团队] ")):
+            continue
+        text = text[:600]
+        if used + len(text) > BACKGROUND_MAX and picked:
+            break
+        picked.append("%s：%s" % ("用户" if role == "user" else "负责人", text))
+        used += len(text)
+        if used >= BACKGROUND_MAX:
+            break
+    return "\n".join(reversed(picked))
+
+
+def _standup_text(s, post, standby=True):
+    """席位成员的就位说明：它是哪个岗位、岗位的常设交代、负责人的背景，以及现在该
+    干什么。standby：还没有具体任务，让它回一句就待命。"""
+    title = ARCHETYPES[post["archetype"]]["title"]
+    lines = ["【就位说明】你是本团队「%s」岗的成员（原型：%s），这个岗位由用户在编队里配置。"
+             % (post["name"], title)]
+    if post["brief"]:
+        lines += ["", "岗位的常设交代（用户写给这个岗位的，每次都算数）：", post["brief"]]
+    background = _background_text(s)
+    if background:
+        lines += ["", "【背景】你看不到负责人和用户的对话。下面是负责人会话最近的几条消息原文，"
+                      "供你了解当前在做什么（只摘了最近的一部分，需要更多就 team_task_list 看板、"
+                      "或直接读代码）：", background]
+    if standby:
+        lines += ["", "【现在做什么】你暂时没有具体任务。回复一句「已就位」即可，不要调用工具、"
+                      "不要开始任何工作。之后任务板上指派给你的任务会送到这里。"]
+    return "\n".join(lines)
+
+
+def _seat(root, s, caller, post, first_text):
+    """让一个岗位就位，返回 (成员登记, 会话对象, 是不是新建的)。板上已有它的席位成员
+    就直接返回那个——会话对象可能不在内存（闲置回收了），用的时候再复活。"""
+    m = _SVC.member_on_post(_STORE.load(root), post["id"])
+    if m is not None:
+        return m, _peek(m["sid"]), False
+    _check_active(root)
+    conn, model = _member_launch(s, post["archetype"], post_id=post["id"])
+    try:
+        m, ms, _ = _start_member(s, root, caller, post["archetype"], post["name"],
+                                 conn, model, post=post["id"])
+    except _T.TeamError as e:
+        if e.code != "TEAM_POST_TAKEN":
+            raise
+        m = _SVC.member_on_post(_STORE.load(root), post["id"])   # 另一个请求先建成了
+        if m is None:
+            raise
+        return m, _peek(m["sid"]), False
+    _muster_noted.get(root, set()).discard(post["id"])
+    _SVC.note(root, "muster", "「%s」岗已就位" % post["name"], member=post["name"])
+    if first_text:
+        ok, err = ms.send_message(first_text)
+        if not ok:
+            log.warning("岗位「%s」已就位，但就位说明没发出去：%s", post["name"], err)
+    return m, ms, True
+
+
+def _muster_allowed(root, s):
+    """后台补岗位时负责人会话还在不在、团队还开没开：中途被删或关了就停手。"""
+    cur = _peek(root)
+    return (cur is s and cur is not None and not getattr(cur, "_closed", False)
+            and getattr(cur, "team", True))
+
+
+def _muster(root, s, only=None):
+    """让编队里的岗位就位，缺谁补谁。only 给了只管这几个岗位 id。一个岗位没就位成不
+    影响别的：记一条系统事件，同一个岗位在编队再变之前只记一次。到了「在干活的成员」
+    上限就停（那是全局的，后面的岗位也进不来）。返回这一轮新就位了几个。"""
+    posts = _roster()
+    if only is not None:
+        posts = [p for p in posts if p["id"] in only]
+    caller = {"sid": root, "lead": True}
+    noted = _muster_noted.setdefault(root, set())
+    done = 0
+    with _muster_lock:
+        for post in posts:
+            if not _muster_allowed(root, s):
+                break
+            try:
+                _m, _ms, created = _seat(root, s, caller, post, _standup_text(s, post))
+            except _T.TeamError as e:
+                if e.code == "TEAM_SPAWN_LIMIT":
+                    if "_limit" not in noted:
+                        _SVC.note(root, "muster_blocked",
+                                  "编队没能全就位（在干活的成员到了上限）：%s" % e.message)
+                        noted.add("_limit")
+                    break
+                if post["id"] not in noted:
+                    _SVC.note(root, "muster_blocked",
+                              "「%s」岗没能就位：%s" % (post["name"], e.message), member=post["name"])
+                    noted.add(post["id"])
+                continue
+            except Exception:
+                log.exception("岗位「%s」就位时出错", post["name"])
+                continue
+            if created:
+                done += 1
+                noted.discard("_limit")     # 有岗位就位了：下次再撞上限要重新说一声
+    return done
+
+
+def _muster_later(root, s, only=None):
+    """后台线程里让岗位就位：起进程要好几秒，不能拖在工具调用的请求里。编队是空的
+    就什么都不做。"""
+    if not _roster():
+        return
+
+    def _run():
+        try:
+            _muster(root, s, only)
+        except Exception:
+            log.exception("编队就位时出错")
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _seat_named_post(root, s, caller, name, task=None):
+    """reassign 的 owner 是编队里的岗位名时，保证这个岗位有成员（点名必应），返回
+    (它实际的成员名——岗位改过名的话老成员还是旧名, 任务有没有随就位说明一并告诉它)。
+    不是岗位名就原样返回、没告诉。"""
+    post = _R.post_by_name(_roster(), name)
+    if post is None:
+        return name, False
+    m = _SVC.member_on_post(_STORE.load(root), post["id"])
+    if m is not None:
+        return m["name"], False
+    # 岗位还没有成员、这次点名又带着任务：任务说明并进它的就位说明——先说「你暂时没有
+    # 任务」、紧跟着再派一个任务，是自相矛盾的两条消息。任务先读出来：读不到（不存在、
+    # 已删）就停在建成员之前
+    note = _task_note(_SVC.get(root, caller, task)) if task else ""
+    first = _standup_text(s, post, standby=not note)
+    if note:
+        first += "\n\n" + note
+    m, _ms, _created = _seat(root, s, caller, post, first)
+    return m["name"], bool(note)
+
+
+def _post_of_member(s):
+    """一个成员会话占的是哪个岗位 id；不占（临时成员、不是成员）返回 None。
+    席位的唯一依据是板上的登记，会话对象自己不存。"""
+    root = getattr(s, "team_root", None)
+    name = getattr(s, "team_name", None)
+    if not root or not name:
+        return None
+    try:
+        return (_SVC.member_named(root, name) or {}).get("post")
+    except Exception:
+        return None
+
+
+# ---- 工具后端 ----
+
+def _spawn(s, root, caller, args):
+    """team_spawn：登记成员、拉起它的会话、把任务指过去、把 brief 发给它。
+    任何一步失败都把前面的撤回，不留半截登记。
+    post 点名了编队里的岗位时，这个成员占那个岗位的席位：成员名、原型、方案与模型
+    都取岗位的（用户配的），brief 照旧由负责人给。"""
+    post, post_id = None, None
+    raw_post = str(args.get("post") or "").strip()
+    if raw_post:
+        post = _R.post_by_name(_roster(), raw_post)
+        if post is None:
+            raise _T.TeamError("编队里没有叫「%s」的岗位" % raw_post, "TEAM_POST_UNKNOWN",
+                               {"post": raw_post})
+    try:
+        arch = clean_archetype(args.get("archetype"))
+    except ValueError as e:
+        raise _T.TeamError(str(e), "TEAM_INVALID_ARGUMENT")
+    if post is not None:
+        arch, post_id = post["archetype"], post["id"]
+        if _SVC.member_on_post(_STORE.load(root), post_id) is not None:
+            raise _T.TeamError(
+                "岗位「%s」已经有成员了：派任务用 team_task_update 的 reassign，续话用 team_send"
+                % post["name"], "TEAM_POST_TAKEN", {"post": post["name"]})
+    brief = str(args.get("brief") or "").strip()
+    if not brief:
+        raise _T.TeamError("brief 不能为空：成员看不到这段对话，目标、背景与验收标准要写全",
+                           "TEAM_INVALID_ARGUMENT")
+    raw = args.get("task_ids")
+    task_ids = []
+    for x in (raw if isinstance(raw, list) else []):
+        t = str(x or "").strip()
+        if t and t not in task_ids:
+            task_ids.append(t)
+    model = str(args.get("model") or "").strip() or None
+    conn_arg = str(args.get("conn") or "").strip() or None
+
+    _check_active(root)
+    # 点名的任务先验一遍：拉起之后才发现任务不存在，就成了没人管的成员
+    subjects, revisions = {}, {}
+    for tid in task_ids:
+        t = _SVC.get(root, caller, tid)
+        subjects[tid] = t["subject"]
+        revisions[tid] = t["revision"]
+    # conn 只在就是负责人的方案时才收：负责人不能把成员派到别的方案（要在别的方案下
+    # 干活，由用户在编队里给岗位配）。校验排在登记成员与拉进程之前：出错不留半截
+    if conn_arg:
+        lead_prof = _profile_for_conn(s.conn)
+        if lead_prof is None:
+            raise _T.TeamError("读不到你当前用的方案，没法核对成员的模型——model / conn 先别给，"
+                               "成员会跟你用同一个", "TEAM_INVALID_ARGUMENT")
+        lead_name = str(lead_prof.get("name") or "")
+        given = _profile_for_conn(conn_arg)
+        if given is None or str(given.get("name") or "") != lead_name:
+            raise _T.TeamError(
+                "成员只能用负责人的方案：你用的是「%s」，不能把成员派到「%s」——要在别的"
+                "方案下干活，请用户在编队里给岗位配" % (lead_name, conn_arg),
+                "TEAM_INVALID_ARGUMENT", {"lead_scheme": lead_name})
+    conn, model = _member_launch(s, arch, post_id=post_id, model=model)
+    m, ms, reclaimed = _start_member(
+        s, root, caller, arch, post["name"] if post is not None else args.get("name"),
+        conn, model, post=post_id)
 
     assigned, deferred = [], []
     for tid in task_ids:
@@ -392,7 +645,7 @@ def _spawn(s, root, caller, args):
         except _T.TeamError as e:
             deferred.append("%s（%s）" % (tid, e.message))
 
-    lines = [brief]
+    lines = ([_standup_text(s, post, standby=False), ""] if post is not None else []) + [brief]
     if assigned or deferred:
         lines += ["", "【负责人分配给你的任务】先用 team_task_get 读完整说明；做完用 "
                   "team_task_update 的 complete 写结论（审核类任务结论首行写 PASS 或 FAIL）。"]
@@ -401,35 +654,70 @@ def _spawn(s, root, caller, args):
         for d in deferred:
             lines.append("- %s：现在还轮不到你，先别做" % d)
     ok, _err = ms.send_message("\n".join(lines))
-    return {"member": m["name"], "sid": new_sid, "archetype": arch,
+    return {"member": m["name"], "sid": ms.sid, "archetype": arch,
             "tasks": assigned, "deferred": deferred, "sent": bool(ok),
-            "reclaimed": reclaimed,
+            "reclaimed": reclaimed, "post": post["name"] if post is not None else None,
             "note": "" if ok else "成员已拉起但首条说明没发出去（%s）——用 team_send 重发" % _err}
 
 
-def _send(root, args):
-    """team_send：负责人给成员续话。成员在忙就排进它的收件箱（它看得见这条队列）。"""
-    name = str(args.get("member") or "").strip()
-    text = str(args.get("text") or "").strip()
-    if not text:
-        raise _T.TeamError("text 不能为空", "TEAM_INVALID_ARGUMENT")
+def _deliver(ms, text, name=None):
+    """把一条消息交给成员：在忙就排进它的收件箱（它看得见这条队列）；进程被回收了
+    先复活；否则直接发。返回 "queued" / "sent"；续不上、发不出去抛 TeamError。"""
+    who = name or getattr(ms, "team_name", None) or "成员"
+    if ms.busy:
+        ms.queue_admit(text)
+        return "queued"
+    if not ms.alive and not ms.revive_if_dead():
+        raise _T.TeamError("成员 %s 的会话续不上了（没有可恢复的上下文）" % who,
+                           "TEAM_MEMBER_UNAVAILABLE")
+    ok, err = ms.send_message(text)
+    if not ok:
+        raise _T.TeamError("发给 %s 没发出去：%s" % (who, err), "TEAM_SEND_FAILED")
+    return "sent"
+
+
+def _member_session(root, name):
+    """按成员名取它的登记与会话对象（被闲置回收过就从档案重建）；取不到抛对应的错。"""
     m = _SVC.member_named(root, name)
     if m is None:
         raise _T.TeamError("成员 %s 不存在（team_spawn 拉起的才算）" % (name or "?"),
                            "TEAM_MEMBER_NOT_FOUND", {"member": name})
-    ms = _get_or_create(m["sid"])      # 被闲置回收过就从档案重建
+    ms = _get_or_create(m["sid"])
     if ms is None or getattr(ms, "_closed", False):
         raise _T.TeamError("成员 %s 的会话已经不在了" % name, "TEAM_MEMBER_UNAVAILABLE")
-    if ms.busy:
-        ms.queue_admit(text)
-        return {"member": name, "queued": True}
-    if not ms.alive and not ms.revive_if_dead():
-        raise _T.TeamError("成员 %s 的会话续不上了（没有可恢复的上下文）" % name,
-                           "TEAM_MEMBER_UNAVAILABLE")
-    ok, err = ms.send_message(text)
-    if not ok:
-        raise _T.TeamError("发给 %s 没发出去：%s" % (name, err), "TEAM_SEND_FAILED")
-    return {"member": name, "queued": False}
+    return m, ms
+
+
+def _send(root, args):
+    """team_send：负责人给成员续话。"""
+    name = str(args.get("member") or "").strip()
+    text = str(args.get("text") or "").strip()
+    if not text:
+        raise _T.TeamError("text 不能为空", "TEAM_INVALID_ARGUMENT")
+    _m, ms = _member_session(root, name)
+    return {"member": name, "queued": _deliver(ms, text, name) == "queued"}
+
+
+def _task_note(task):
+    """「这个任务指派给你了」的一句话（给席位成员的消息）。"""
+    extra = "；审核类任务的结论首行写 PASS 或 FAIL" if task.get("archetype") == "reviewer" else ""
+    return ("【岗位任务】%s《%s》已指派给你。用 team_task_get 读完整说明后开始%s；"
+            "做不了就 team_task_update(action=\"release\") 放回。"
+            % (task["id"], task.get("subject") or "", extra))
+
+
+def _tell_task(root, task):
+    """任务指派给了席位成员：告诉它一声——成员不会盯着板看，不告诉它就一直闲着。
+    发不出去只记日志：任务已经在它名下，负责人用 team_send 补一句也行。"""
+    m = _SVC.member_named(root, task.get("owner") or "")
+    if not m or not m.get("post"):
+        return None
+    try:
+        _m, ms = _member_session(root, m["name"])
+        return _deliver(ms, _task_note(task), m["name"])
+    except _T.TeamError as e:
+        log.warning("任务 %s 指派给了 %s，但没能通知它：%s", task.get("id"), m["name"], e.message)
+        return None
 
 
 _UNSET = _SVC.UNSET     # 「这个字段没给」：改任务靠它区分没给与给了空
@@ -456,12 +744,19 @@ def _dispatch(s, root, caller, name, args):
         return _SVC.get(root, caller, o("task_id"))
     if name == "team_task_update":
         action = o("action")
+        owner = a("owner")
+        told = False
+        # owner 是编队里的岗位名：岗位没有成员就先按编队建一个（点名必应）
+        if action == "reassign" and owner is not _UNSET and owner:
+            owner, told = _seat_named_post(root, s, caller, str(owner), task=o("task_id"))
         r = _SVC.update(root, caller, a("task_id"), a("expected_revision"), action,
                         subject=a("subject"), description=a("description"),
                         blocked_by=a("blocked_by"), write_scopes=a("write_scopes"),
-                        owner=a("owner"), result=a("result"))
+                        owner=owner, result=a("result"))
         if not caller["lead"]:
             _after_member_change(root, caller, action, r)
+        elif action == "reassign" and r.get("owner") and not told:
+            _tell_task(root, r)     # 席位成员不会盯着板看：指派给了它就说一声
         return r
     if name == "team_report":
         r = _SVC.report(root, caller, o("task_id"), o("text"))
@@ -485,6 +780,16 @@ def _after_member_change(root, caller, action, r):
     _mark_delivered(root)
 
 
+def _starts_team(name, args):
+    """负责人这次的工具调用算不算「团队开工」：建任务、拉成员、指派。编队里缺的岗位
+    在这之后补上（用户拍板「开团队时自动拉起全编队」——开关默认开，所以开工落在
+    这些动作上，而不是落在拨开关上）。"""
+    if name in _MUSTER_TOOLS:
+        return True
+    return (name == "team_task_update" and isinstance(args, dict)
+            and args.get("action") == "reassign")
+
+
 @team_bp.route("/call", methods=["POST"])
 def team_call():
     """MCP server 转来的工具调用。body: {sid, tool, args}。成功 {ok, …工具结果}，
@@ -506,6 +811,8 @@ def team_call():
     except Exception as e:      # 不把 traceback 交给模型，但日志里要有
         log.exception("团队工具 %s 出错", name)
         return _err("TEAM_INTERNAL", "团队工具 %s 出错：%s" % (name, e))
+    if caller["lead"] and _starts_team(name, args):
+        _muster_later(root, s)
     return jsonify(dict(r, ok=True))
 
 
@@ -594,11 +901,65 @@ def team_overview():
     shells = list(lead["bg_shells"])
     for m in members:
         shells += [dict(x, member=m["name"]) for x in m["bg_shells"]]
+    seated = {m.get("post"): m["name"] for m in ov["members"] if m.get("post")}
     return jsonify({"ok": True, "board": ov, "lead": lead, "members": members,
                     "bg_shells": shells[:40],
                     "archetypes": [{"id": k, "title": v["title"], "brief": v["brief"]}
                                    for k, v in ARCHETYPES.items()],
+                    # 编队里的岗位，以及这个团队里谁占着它（没人占为 null）
+                    "posts": [dict(_R.public_post(p), member=seated.get(p["id"]))
+                              for p in _roster()],
                     "limits": {"active": MAX_ACTIVE_MEMBERS, "live": MAX_LIVE_MEMBERS}})
+
+
+@team_bp.route("/roster", methods=["GET"])
+def team_roster_get():
+    """编队（岗位表）：全局一份，不需要 sid。每个岗位带 resolved——此刻解析出来的方案
+    与模型，以及配了的方案 / 模型还用不用得了（用不了 ok 为 false、why 写原因），
+    界面据此标红。"""
+    return jsonify({"ok": True, "posts": _roster_view(_roster()),
+                    "defaults": [_R.public_post(p) for p in _R.default_roster()],
+                    "archetypes": [{"id": k, "title": v["title"], "brief": v["brief"]}
+                                   for k, v in ARCHETYPES.items()]})
+
+
+def _roster_view(posts):
+    out = []
+    for p in posts:
+        got = _post_launch_now(p["scheme"], p["model"])
+        out.append(_R.public_post(p, got))
+    return out
+
+
+@team_bp.route("/roster", methods=["POST"])
+def team_roster_set():
+    """保存编队：body {posts: [...]} 整份替换，或 {reset: true} 恢复默认。后端重新归一与
+    校验；岗位配的方案 / 模型此刻必须用得了——不让一份用不了的配置被存成「已保存」。"""
+    from .claude_default import _team_roster_write
+    data = request.get_json(force=True, silent=True) or {}
+    if data.get("reset"):
+        posts = _R.default_roster()
+    else:
+        if not isinstance(data.get("posts"), list):
+            return _err("TEAM_ROSTER_INVALID", "posts 必须是岗位列表", status=400)
+        try:
+            posts = _R.clean_roster({"posts": data["posts"]})
+        except _T.TeamError as e:
+            return jsonify(e.to_dict()), 400
+        bad = []
+        for p in posts:
+            got = _post_launch_now(p["scheme"], p["model"])
+            if not got["ok"]:
+                bad.append("「%s」岗：%s" % (p["name"], got["why"]))
+        if bad:
+            return _err("TEAM_ROSTER_INVALID", "；".join(bad), status=400)
+    try:
+        _team_roster_write(posts)
+    except Exception as e:
+        log.exception("编队没有保存上")
+        return _err("TEAM_ROSTER_SAVE_FAILED", "编队没有保存上：%s" % e, status=500)
+    _muster_noted.clear()      # 编队变了：之前没就位成的岗位可以再试
+    return jsonify({"ok": True, "posts": _roster_view(posts)})
 
 
 # ---- 开关 ----
@@ -657,6 +1018,9 @@ def team_mode():
             s.kill_proc(quiet=True)
             s.revive_if_dead(fresh=True)
     s.sync_meta()
+    if on:
+        # 开团队：编队里的岗位全部就位（用户拍板「开团队时自动拉起全编队」）
+        _muster_later(sid, s)
     return jsonify({"ok": True, "on": on, "stopped": stopped})
 
 
@@ -717,4 +1081,11 @@ def _register_delete_hook():
     register_delete_hook(delete_cascade)
 
 
+def _register_post_lookup():
+    """同一个方向的另一样登记：「成员会话占的是哪个岗位」给 /set_model 用。"""
+    from .routes import register_team_post_lookup
+    register_team_post_lookup(_post_of_member)
+
+
 _register_delete_hook()
+_register_post_lookup()

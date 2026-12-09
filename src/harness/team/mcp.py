@@ -79,17 +79,21 @@ _LEAD_TOOLS = [
        "拉起一个团队成员（独立会话）去干活。brief 是给它的完整说明：目标、背景与约束、相关文件、"
        "验收标准——它看不到这段对话，上下文要给足。可以同时把几个任务指派给它：依赖还没完成的"
        "会列在 deferred（已告诉它先别做），等依赖完成后用 team_send 让它认领。"
+       "post 点名编队里的岗位（用户配的角色，成员名就是岗位名）：它用岗位的原型与模型；岗位已经"
+       "有成员时不要再用它建——派任务用 team_task_update 的 reassign，续话用 team_send。"
        "同时最多 6 个成员在干活；成员共享同一个工作目录。",
        {"archetype": {"type": "string", "enum": ["reviewer", "designer", "explorer", "worker"],
-                      "description": "成员原型：reviewer 只读审核 / designer 只出方案 / "
+                      "description": "成员原型（不点岗位时必填）：reviewer 只读审核 / designer 只出方案 / "
                                      "explorer 只读探查 / worker 实施"},
+        "post": {"type": "string",
+                 "description": "编队里的岗位名。给了就以岗位为准（原型、成员名、方案与模型）"},
         "brief": _OPT_STR,
         "task_ids": {"type": "array", "items": _REQ, "description": "一并指派给它的任务 id"},
-        "name": {"type": "string", "description": "成员名，不给就按原型自动起"},
+        "name": {"type": "string", "description": "成员名，不给就按原型自动起；岗位名是保留的，临时成员不能用"},
         "model": {"type": "string",
-                  "description": "成员用的模型，不给就跟负责人的一样；只能是你当前这个方案模型表里的"
-                                 "（成员一律用负责人的方案，要换方案得由用户在你的模型菜单里切）"}},
-       ("archetype", "brief")),
+                  "description": "成员用的模型，不给就跟编队 / 负责人的一样。岗位在编队里配了模型时不许给"
+                                 "（那是用户定的）；没配时只能是你当前这个方案模型表里的"}},
+       ("brief",)),
     _t("team_send",
        "给一个成员续话（它保留着上下文）：让它复审、追加指示、回答它的提问。"
        "它在忙时这条会排到它当前回合结束之后。",

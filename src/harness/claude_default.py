@@ -985,6 +985,51 @@ def _subagent_model_write(model):
         raise RuntimeError(err or "config.json 写入失败")
 
 
+# 团队编队（岗位表）：全局一份，存在 config.json 的顶层键里。不放进方案快照的
+# harness_roles 节——那一节随方案走、同步时只认通用子代理模型一个键；编队里的岗位
+# 引用的是「哪个方案的哪个模型」，跨方案，不跟任何单个方案走
+TEAM_ROSTER_KEY = "team_roster"
+
+
+def _team_roster_raw():
+    """config.json 里的团队编队，原样返回（归一在 team.roster）。没配过、文件读不出来
+    都返回 None——调用方按默认编队用，读路径不写盘。"""
+    try:
+        from src.app_state import CONFIG_FILE
+        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
+            return json.load(f).get(TEAM_ROSTER_KEY)
+    except Exception:
+        return None
+
+
+def _team_roster_write(posts):
+    """整份编队写进 config.json（只动 team_roster 一个键）。写失败上抛给接口显式
+    报错——静默吞会让用户以为保存上了。posts 必须已经过 team.roster.clean_roster。"""
+    from src.app_state import cfg_commit
+
+    def _mut(d):
+        d[TEAM_ROSTER_KEY] = {"posts": posts}
+    ok, err = cfg_commit(_mut)
+    if not ok:
+        raise RuntimeError(err or "config.json 写入失败")
+
+
+def _team_roster_rename_scheme(old, new):
+    """方案改名后同步编队里引用它的岗位，返回改了几处（0 = 没写盘）。写失败上抛，
+    由调用方如实报给界面——没同步到的岗位会按「方案已删」用不了。"""
+    from src.harness.team import roster as _roster
+
+    posts = _roster.roster_from(_team_roster_raw())
+    hit = 0
+    for p in posts:
+        if p["scheme"] == old:
+            p["scheme"] = new
+            hit += 1
+    if hit:
+        _team_roster_write(posts)
+    return hit
+
+
 def _clear_stale_subagent_model():
     """切到一个没存过子代理模型的方案：清掉 config.json 里上一方案残留的指定，回落
     这一家的子代理档位。节不存在就不建空节。返回 (ok, err, cleared)——cleared =
@@ -1556,7 +1601,14 @@ def claude_profiles_rename():
                             "重启后它们会回落到默认方案（看后端日志里的原因）")
         finally:
             _RENAMING.pop(name, None)
-    out = {"ok": True, "name": new, "sessions": moved}
+    # 编队里的岗位引用的是方案名：不同步的话，配了这个方案的岗位按「方案已删」用不了
+    roster_hit = 0
+    try:
+        roster_hit = _team_roster_rename_scheme(name, new)
+    except Exception as e:
+        warn = warn or ("方案已改名，但团队编队没有同步（%s: %s）——配了这个方案的岗位会提示"
+                        "模型不可用，到「任务管理 → 编队」里重新选一次" % (type(e).__name__, e))
+    out = {"ok": True, "name": new, "sessions": moved, "roster": roster_hit}
     if warn:
         out["warning"] = warn
     return jsonify(out)

@@ -313,6 +313,8 @@
   ["/api/harness/team/mode", ["POST"], "team_mode"],
   ["/api/harness/team/overview", ["GET"], "team_overview"],
   ["/api/harness/team/poll", ["POST"], "team_poll"],
+  ["/api/harness/team/roster", ["GET"], "team_roster_get"],
+  ["/api/harness/team/roster", ["POST"], "team_roster_set"],
   ["/api/harness/transcript", ["GET"], "harness_transcript"],
   ["/api/harness/upload", ["POST"], "harness_upload"],
   ["/api/harness/v4/stream", ["GET"], "harness_v4_stream"],

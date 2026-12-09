@@ -74,6 +74,7 @@ js/harness/store.js
 js/harness/subblk.js
 js/harness/subpane.js
 js/harness/teampanel.js
+js/harness/teamroster.js
 js/harness/tools.js
 js/harness/v4bridge.js
 js/harness/v4main.js

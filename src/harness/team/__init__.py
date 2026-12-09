@@ -11,8 +11,10 @@
 - store.py       落盘：<数据目录>/team/<Lead 会话 sid>.json，一个 Lead 一块板
 - service.py     八个动作、权限、成员登记、操作流水
 - archetypes.py  成员原型（提示词与工具限制）
+- roster.py      编队（岗位表）：默认值、归一、成员用哪个方案与模型的推导（纯数据）
 - mcp.py         给模型用的工具定义、按角色裁剪、结果紧凑化（挂在 ask_mcp 里）
 
 成员的拉起、等待、消息投递要碰 HarnessSession，在 team_routes.py（不在子包里）——
-子包顶层不 import session / routes，不给后端导入图添环。
+子包顶层不 import session / routes，不给后端导入图添环。编队的存取（config.json）也在
+子包外（claude_default），子包只认传进来的值。
 """

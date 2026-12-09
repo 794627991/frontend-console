@@ -62,9 +62,10 @@ def _authorize(board, caller):
     return {"role": "member", "name": name, "sid": sid}
 
 
-def _event(board, kind, actor, task=None, text=None):
+def _event(board, kind, actor, task=None, text=None, member=None):
     """记一条操作流水。有事件必有变化：板的 rev（等的人看它）与流水 seq 一起 +1。
-    流水环形保留最近 EVENTS_MAX 条。"""
+    流水环形保留最近 EVENTS_MAX 条。member：事件涉及的那个成员（系统事件用——岗位
+    就位、没就位成；成员自己动的时候 actor 就是它，不必再带）。"""
     board["rev"] += 1
     board["seq"] += 1
     ev = {"seq": board["seq"], "at": _T.now_ms(), "kind": kind, "actor": actor["name"]}
@@ -72,6 +73,8 @@ def _event(board, kind, actor, task=None, text=None):
         ev["task"] = task
     if text:
         ev["text"] = _T.clip_text(text, _T.EVENT_TEXT_MAX)
+    if member:
+        ev["member"] = member
     board["events"].append(ev)
     over = len(board["events"]) - _T.EVENTS_MAX
     if over > 0:
@@ -376,9 +379,12 @@ def suggest_name(board, archetype):
     return "%s#%d" % (base, n)
 
 
-def add_member(root_sid, caller, sid, archetype=None, name=None):
+def add_member(root_sid, caller, sid, archetype=None, name=None, post=None, reserved=()):
     """登记一个成员（仅 Lead）。name 不给就按原型自动取。会话的拉起在
-    team_routes 里做——这里只管账本，先登记拿到名字，拉起失败再 remove_member。"""
+    team_routes 里做——这里只管账本，先登记拿到名字，拉起失败再 remove_member。
+    post：让它占编队里的某个岗位（席位成员，成员名就是岗位名）；一个岗位只有一个
+    席位。reserved：编队里的岗位名，临时成员不许用——席位名被临时成员占了，
+    用户 @ 这个岗位时只能报错。"""
     def _fn(board):
         actor = _authorize(board, caller)
         if actor["role"] != "lead":
@@ -391,15 +397,36 @@ def add_member(root_sid, caller, sid, archetype=None, name=None):
             else suggest_name(board, arch)
         if _member(board, nm) is not None:
             raise TeamError("成员名已被占用：%s" % nm, "TEAM_NAME_TAKEN")
+        if post is None and nm in reserved:
+            raise TeamError("「%s」是编队里的岗位名，留给岗位成员用——临时成员换个名字"
+                            % nm, "TEAM_NAME_RESERVED", {"member": nm})
+        if post is not None and any(m.get("post") == post for m in board["members"]):
+            raise TeamError("这个岗位已经有成员了", "TEAM_POST_TAKEN", {"post": post})
         if any(m["sid"] == str(sid) for m in board["members"]):
             raise TeamError("这个会话已经是团队成员了", "TEAM_NAME_TAKEN")
         if len(board["members"]) >= _T.MAX_MEMBERS:
             raise TeamError("成员登记已满（%d）：先删掉不再需要的成员会话" % _T.MAX_MEMBERS,
                             "TEAM_MEMBER_LIMIT")
-        m = _T.new_member(nm, sid, arch)
+        m = _T.new_member(nm, sid, arch, post=post)
         board["members"].append(m)
         _event(board, "spawn", actor, text="%s（%s）" % (nm, arch or "通用"))
         return dict(m)
+    return _S.transact(root_sid, _fn)
+
+
+def member_on_post(board, post_id):
+    """占着某个岗位的成员登记；没人占返回 None。"""
+    pid = str(post_id or "")
+    if not pid:
+        return None
+    return next((m for m in board["members"] if m.get("post") == pid), None)
+
+
+def note(root_sid, kind, text, member=None):
+    """记一条系统事件（岗位就位、没就位成）：actor 是 system，不算谁的操作，也不改
+    任何任务——只推进流水，让负责人 team_wait 时读得到、面板的动态里看得见。"""
+    def _fn(board):
+        _event(board, kind, {"name": "system"}, text=text, member=member)
     return _S.transact(root_sid, _fn)
 
 
