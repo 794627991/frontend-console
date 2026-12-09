@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 59,
+   "core": 61,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -87,13 +87,13 @@
   "js/core/ctx-menu.js": 6,
   "js/core/dialog.js": 11,
   "js/core/file-open.js": 9,
-  "js/core/icons.js": 50,
+  "js/core/icons.js": 51,
   "js/core/sense.js": 14,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/tabs.js": 22,
   "js/core/theme.js": 6,
-  "js/core/util.js": 72,
+  "js/core/util.js": 73,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -156,6 +156,7 @@
   "js/harness/store.js": 4,
   "js/harness/subblk.js": 4,
   "js/harness/subpane.js": 14,
+  "js/harness/teamdirect.js": 5,
   "js/harness/teampanel.js": 3,
   "js/harness/teamroster.js": 1,
   "js/harness/tools.js": 13,
@@ -245,15 +246,15 @@
   "js/harness/ai-browser.js": 5,
   "js/harness/ask-md.js": 11,
   "js/harness/base.js": 1,
-  "js/harness/chatctl.js": 19,
+  "js/harness/chatctl.js": 20,
   "js/harness/chips.js": 6,
   "js/harness/fx.js": 7,
   "js/harness/groups.js": 8,
   "js/harness/hgstate.js": 0,
   "js/harness/hist.js": 12,
   "js/harness/histcache.js": 12,
-  "js/harness/input-fx.js": 5,
-  "js/harness/main.js": 27,
+  "js/harness/input-fx.js": 6,
+  "js/harness/main.js": 28,
   "js/harness/managers.js": 5,
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 2,
@@ -267,11 +268,12 @@
   "js/harness/skills.js": 4,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 7,
-  "js/harness/store.js": 12,
+  "js/harness/store.js": 13,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 14,
+  "js/harness/teamdirect.js": 2,
   "js/harness/teampanel.js": 8,
-  "js/harness/teamroster.js": 4,
+  "js/harness/teamroster.js": 5,
   "js/harness/tools.js": 12,
   "js/harness/v4bridge.js": 18,
   "js/harness/v4main.js": 11,
@@ -1716,6 +1718,10 @@
     "js/harness/subpane.js": [
      "_subEnd"
     ],
+    "js/harness/teamdirect.js": [
+     "directOutcome",
+     "mayDirect"
+    ],
     "js/harness/teampanel.js": [
      "TEAM_MEMBER_NO_SEND",
      "teamOf",
@@ -2033,6 +2039,13 @@
      "_hgMentionEl",
      "_hgOverlayEl",
      "_hgWrap"
+    ],
+    "js/harness/teamdirect.js": [
+     "applyPostMention",
+     "atMentionable",
+     "mentionList",
+     "mentionPosts",
+     "rosterPosts"
     ]
    }
   },
@@ -2280,8 +2293,13 @@
      "_subThinkPollTick",
      "_subUserOpenMark"
     ],
+    "js/harness/teamdirect.js": [
+     "mentionList",
+     "teamRowClick"
+    ],
     "js/harness/teampanel.js": [
-     "teamMount"
+     "teamMount",
+     "teamOf"
     ]
    }
   },
@@ -2931,6 +2949,7 @@
      "setBusy"
     ],
     "js/harness/groups.js": [
+     "addRow",
      "grpEnsure",
      "grpFinalize",
      "phResume",
@@ -2964,6 +2983,10 @@
     ],
     "js/harness/state.js": [
      "_hgFlow"
+    ],
+    "js/harness/teamdirect.js": [
+     "renderTeamDirect",
+     "renderTeamReply"
     ],
     "js/harness/tools.js": [
      "closeRun"
@@ -3116,6 +3139,34 @@
     ]
    }
   },
+  "js/harness/teamdirect.js": {
+   "exports": [
+    "applyPostMention",
+    "atMentionable",
+    "attachText",
+    "directOutcome",
+    "directView",
+    "mayDirect",
+    "mentionList",
+    "mentionPosts",
+    "renderTeamDirect",
+    "renderTeamReply",
+    "replyView",
+    "rosterForget",
+    "rosterPosts",
+    "teamRowClick",
+    "teamRowHtml"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/util.js": [
+     "esc",
+     "showBanner"
+    ]
+   }
+  },
   "js/harness/teampanel.js": {
    "exports": [
     "TEAM_MEMBER_NO_SEND",
@@ -3183,6 +3234,9 @@
     ],
     "js/harness/state.js": [
      "_hgWrap"
+    ],
+    "js/harness/teamdirect.js": [
+     "rosterForget"
     ]
    }
   },

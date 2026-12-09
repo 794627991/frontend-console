@@ -445,6 +445,26 @@ class TestMainReducer(_HWMTestCase):
         self.assertEqual(rows[1]["name"], "识图会话A")
         self.assertEqual(rows[1]["text"], "回传结论全文")
 
+    def test_team_direct_and_team_reply_rows(self):
+        # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的送达
+        # 情况）、成员对用户的答复回显（team_reply，带成员名与会话号——「查看完整
+        # 过程」切过去用）。负责人会话流里的标记行：不建回合——CLI 没收到这些
+        f = self._feed()
+        f.ingest(_env(1, "team_direct", turn="", data={
+            "text": "帮我看下登录页", "to": ["审核"],
+            "results": [{"post": "审核", "sent": True}], "n_images": 2, "files": ["b.txt"]}))
+        f.ingest(_env(2, "team_reply", turn="", data={
+            "text": "没有越界", "member": "审核", "msid": "member-session-01"}))
+        rows = [r for r in f.snap["rows"] if r["kind"] == "marker"]
+        self.assertEqual([r["mkind"] for r in rows], ["team_direct", "team_reply"])
+        self.assertEqual((rows[0]["text"], rows[0]["to"], rows[0]["results"]),
+                         ("帮我看下登录页", ["审核"], [{"post": "审核", "sent": True}]))
+        self.assertEqual((rows[0]["n_images"], rows[0]["files"]), (2, ["b.txt"]))
+        self.assertEqual((rows[1]["text"], rows[1]["member"], rows[1]["msid"]),
+                         ("没有越界", "审核", "member-session-01"))
+        self.assertEqual([r["kind"] for r in f.snap["rows"] if r["kind"] != "marker"], [],
+                         "不建回合头、不进模型上下文")
+
 
 class TestHubDedup(_HWMTestCase):
     """复审G3 回归缺口：坑②（ISO ts 解析死代码）的直接覆盖——

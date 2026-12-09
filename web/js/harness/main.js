@@ -44,7 +44,8 @@ import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
 import { HgRO } from './readonly.js';
 import { skRepoOpen } from './skills.js';
-import { teamMount } from './teampanel.js';
+import { teamMount, teamOf } from './teampanel.js';
+import { mentionList, teamRowClick } from './teamdirect.js';
 
 // ---- 闭包内赋值的导出（全盘模块化阶段 3）：原来是函数体内 `window.X = …`，赋值前
 // window 上是 undefined；这里提升为模块顶层的 let（同样是 undefined 起步），原赋值处改成 `X = …`
@@ -1136,6 +1137,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // 都可回滚到那里）。按钮 innerHTML 随气泡生成/随快照克隆，直绑 onclick
   // 会丢（同 h-macts 既有解法），flow 级委托一次永在
   async function _hgFlowClick2(e) {
+    // Agent Teams：直达行上的「展开」、回显行上的「查看完整过程」——同样是委托
+    if (teamRowClick(e, switchTo)) return;
     // v3.5.11：超长用户消息折叠切换——委托绑一次（快照恢复 onclick 不
     // 序列化），按钮文案随态换（▾ 展开 / ▴ 收起）
     const fbtn = e.target.closest('[data-hg-fold]');
@@ -1880,7 +1883,7 @@ function buildClaudeHarnessTab(opts = {}) {
     _hgInput.style.height = 'auto';
     _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
     renderOverlay(_hgInput.value);
-    updateMention();
+    updateMention(teamOf(_HG.sessions, _HG.sid));
     slashMenuUpdate();          // v2.21：/ 前缀弹内建命令+技能菜单
   });
 
@@ -1892,7 +1895,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 路径高亮仍按 A 的路径匹配（串味）。所有切会话/新建入口统一调它。
   _hgMentionEl.addEventListener('mousedown', (e) => {
     const it = e.target.closest('.hg-mention-item');
-    if (it && _HG.mention) { e.preventDefault(); selectMention(_HG.mention.files[+it.dataset.mi]); }
+    if (it && _HG.mention) { e.preventDefault(); selectMention(mentionList(_HG.mention)[+it.dataset.mi]); }
   });
   // 高亮 overlay：与 textarea 同字体同 padding 的镜像层，只画 @ 引用路径的
   // 底色高亮，文字本身透明；textarea 文字正常显示叠在其上（源 renderInputWithMentions，

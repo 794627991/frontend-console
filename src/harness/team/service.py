@@ -233,20 +233,7 @@ def update(root_sid, caller, task_id, expected_revision, action,
         if action not in _T.ACTIONS:
             raise TeamError("不支持的动作 %r（可选：%s）" % (action, "、".join(_T.ACTIONS)),
                             "TEAM_INVALID_ARGUMENT")
-        cur = _find(board, task_id)
-        if cur is None:
-            raise TeamError("任务 %s 不存在" % (task_id or "?"), "TEAM_TASK_NOT_FOUND")
-        if not isinstance(expected_revision, int) or isinstance(expected_revision, bool):
-            raise TeamError("expected_revision 必须是整数（改之前先 team_task_get 拿当前 revision）",
-                            "TEAM_INVALID_ARGUMENT")
-        if cur["revision"] != expected_revision:
-            raise TeamError(
-                "任务 %s 已被别人改过：你拿的是 revision %s，现在是 %d——重新读取后再改"
-                % (task_id, expected_revision, cur["revision"]),
-                "TEAM_TASK_STALE_REVISION",
-                {"task_id": task_id, "current_revision": cur["revision"]})
-        if cur["status"] == "deleted":
-            raise TeamError("任务 %s 已删除" % task_id, "TEAM_TASK_DELETED")
+        cur = _current(board, task_id, expected_revision)
         lead = actor["role"] == "lead"
         is_owner = cur["owner"] is not None and cur["owner"] == actor["name"]
 
@@ -310,9 +297,7 @@ def update(root_sid, caller, task_id, expected_revision, action,
             nxt = dict(cur, status="pending", owner=None, result="", started_at=0,
                        completed_at=0)
         elif action == "reassign":
-            if cur["status"] not in ("pending", "in_progress"):
-                raise TeamError("只有待处理或进行中的任务能重新指派",
-                                "TEAM_TASK_INVALID_TRANSITION")
+            _check_in_play(cur)
             if owner is _UNSET or owner is None or not str(owner).strip():
                 nxt = dict(cur, status="pending", owner=None, started_at=0)   # 不给 = 取消指派
             else:
@@ -322,9 +307,7 @@ def update(root_sid, caller, task_id, expected_revision, action,
                 elif _member(board, name) is None:
                     raise TeamError("成员 %s 不存在（team_spawn 拉起的成员才算）" % name,
                                     "TEAM_MEMBER_NOT_FOUND", {"member": name})
-                if not _G.task_ready(board["tasks"], cur):
-                    raise TeamError("任务 %s 的依赖还没全部完成，不能指派" % task_id,
-                                    "TEAM_TASK_BLOCKED", {"task_id": task_id})
+                _check_ready(board, cur)
                 nxt = dict(cur, status="in_progress", owner=name, started_at=now)
         elif action == "delete":
             _need_owner()
@@ -345,6 +328,50 @@ def update(root_sid, caller, task_id, expected_revision, action,
         _event(board, action, actor, task=task_id, text=_event_text(action, nxt))
         return _G.task_view(nxt, board["tasks"])
     return _S.transact(root_sid, _fn)
+
+
+def _current(board, task_id, expected_revision):
+    """改任务之前先把它找出来并核对：在不在、调用方拿的 revision 是不是整数、旧没旧、
+    删没删。先后顺序就是报错的优先级，别处要「先看一眼能不能改」也走这里。"""
+    cur = _find(board, task_id)
+    if cur is None:
+        raise TeamError("任务 %s 不存在" % (task_id or "?"), "TEAM_TASK_NOT_FOUND")
+    if not isinstance(expected_revision, int) or isinstance(expected_revision, bool):
+        raise TeamError("expected_revision 必须是整数（改之前先 team_task_get 拿当前 revision）",
+                        "TEAM_INVALID_ARGUMENT")
+    if cur["revision"] != expected_revision:
+        raise TeamError(
+            "任务 %s 已被别人改过：你拿的是 revision %s，现在是 %d——重新读取后再改"
+            % (task_id, expected_revision, cur["revision"]),
+            "TEAM_TASK_STALE_REVISION",
+            {"task_id": task_id, "current_revision": cur["revision"]})
+    if cur["status"] == "deleted":
+        raise TeamError("任务 %s 已删除" % task_id, "TEAM_TASK_DELETED")
+    return cur
+
+
+def _check_in_play(cur):
+    if cur["status"] not in ("pending", "in_progress"):
+        raise TeamError("只有待处理或进行中的任务能重新指派", "TEAM_TASK_INVALID_TRANSITION")
+
+
+def _check_ready(board, cur):
+    if not _G.task_ready(board["tasks"], cur):
+        raise TeamError("任务 %s 的依赖还没全部完成，不能指派" % cur["id"], "TEAM_TASK_BLOCKED",
+                        {"task_id": cur["id"]})
+
+
+def check_assignable(root_sid, caller, task_id, expected_revision):
+    """把任务指派给成员之前先看一眼能不能成：_current 的那几条，加上任务还在局里（待处理
+    或进行中）、依赖齐了。条件与 update 的 reassign 分支是同一组函数，所以这里过了指派
+    就成。返回任务的当前视图。给「指派之前先要做事」的调用方用——岗位没有成员时得先把
+    成员建起来，建完才发现指派不了，成员就被白叫起来了。"""
+    board = _S.load(root_sid)
+    _authorize(board, caller)
+    cur = _current(board, str(task_id or "").strip(), expected_revision)
+    _check_in_play(cur)
+    _check_ready(board, cur)
+    return _G.task_view(cur, board["tasks"])
 
 
 def report(root_sid, caller, task_id, text):
@@ -422,11 +449,13 @@ def member_on_post(board, post_id):
     return next((m for m in board["members"] if m.get("post") == pid), None)
 
 
-def note(root_sid, kind, text, member=None):
-    """记一条系统事件（岗位就位、没就位成）：actor 是 system，不算谁的操作，也不改
-    任何任务——只推进流水，让负责人 team_wait 时读得到、面板的动态里看得见。"""
+def note(root_sid, kind, text, member=None, task=None, actor="system"):
+    """记一条不是「谁改了任务」的流水：系统事件（岗位就位、没就位成、岗位自动接了
+    任务）、用户直达（actor 是 user）、成员答复用户（actor 是那个成员的名字）。不改任何
+    任务——只推进流水，让负责人 team_wait 时读得到、面板的动态里看得见。task：事件
+    说的是哪个任务（带了它，team_wait 的返回里才有这个任务的现状）。"""
     def _fn(board):
-        _event(board, kind, {"name": "system"}, text=text, member=member)
+        _event(board, kind, {"name": str(actor or "system")}, task=task, text=text, member=member)
     return _S.transact(root_sid, _fn)
 
 

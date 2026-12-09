@@ -11,6 +11,7 @@ import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _hgWrap } from './state.js';
 import { hgModalTrack } from './modal.js';
+import { rosterForget } from './teamdirect.js';
 
 // <team-roster>
 // 纯函数：行视图、收集、保存前的检查。不碰 DOM、不碰模块状态——tests/js/team-roster.test.mjs
@@ -288,6 +289,7 @@ async function openTeamRoster() {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ posts: saved }) });
     const jr = await r.json();
     if (!jr.ok) { showBanner(jr.err || '编队没有保存上', 6000, true); return; }
+    rosterForget();                     // @ 候选缓存的还是旧岗位表
     showBanner('编队已保存：下一次拉起成员按新编队来；开团队的会话从下一条消息起知道新岗位', 4600);
   } catch (e) { showBanner('保存失败：' + e, 3000, true); }
 }

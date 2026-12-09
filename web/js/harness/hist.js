@@ -112,6 +112,13 @@ import { _hgDispatch } from './store.js';
       // 分支静默丢弃——dispatch 进 entries 由 renderRaw 渲染（live/回放同路）
       _hgDispatch({ t: 'raw', text: l.text });
     }
+    else if (l.role === 'team_direct') {   // Agent Teams：用户 @ 成员的那一行
+      _hgDispatch({ t: 'team_direct', text: l.text, to: l.to || [], results: l.results || [],
+                    nImages: l.nImages || 0, files: l.files || [] });
+    }
+    else if (l.role === 'team_reply') {    // Agent Teams：成员对用户的答复回显
+      _hgDispatch({ t: 'team_reply', text: l.text, member: l.member || '', msid: l.msid || '' });
+    }
     else if (l.role === 'sysnote') {  // v3.3.2(D6)：机器注入弱化行历史回看
       // 不定稿不 renderUser——历史侧回合合并自动成立（历史组只在 user 行定稿）
       // F7（全审）：接线 dispatch——R1「七类进 entries」至此真七类（此前

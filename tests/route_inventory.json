@@ -310,6 +310,7 @@
   ["/api/harness/subagent_resolve", ["GET"], "harness_subagent_resolve"],
   ["/api/harness/subagent_tail", ["GET"], "harness_subagent_tail"],
   ["/api/harness/team/call", ["POST"], "team_call"],
+  ["/api/harness/team/direct", ["POST"], "team_direct"],
   ["/api/harness/team/mode", ["POST"], "team_mode"],
   ["/api/harness/team/overview", ["GET"], "team_overview"],
   ["/api/harness/team/poll", ["POST"], "team_poll"],

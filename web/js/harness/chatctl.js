@@ -19,6 +19,7 @@ import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from '.
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
 import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
+import { directOutcome, mayDirect } from './teamdirect.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
     // Agent Teams（2026-12-07）：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
@@ -670,21 +671,65 @@ import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
     showBanner(TEAM_MEMBER_NO_SEND, 3000, true);
     return true;
   }
+  /** 引用消息拼在正文前面的那一段（发送与「排队」共用一份写法）。 */
+  function quoteHead(q) {
+    const qt = q.text.length > 2000 ? q.text.slice(0, 2000) + '…（引用已截断）' : q.text;
+    return `[引用 ${q.who} 的消息]\n${qt}\n\n[我的问题]\n`;
+  }
+  /** Agent Teams：行首「@岗位名 …」先问后端是不是直达（POST /api/harness/team/direct）。
+   *  是 → 后端直接投给成员，负责人会话流里的那一行由后端的事件画回来（这里不先画）；
+   *  不是 → 返回 false，调用方照常往下发。
+   *  返回 true = 这一条处理完了（送到了成员，或者被后端拒了、原因已经提示、原文留在
+   *  输入框里）。网络异常按「不确定」处理：返回 false 走普通发送——宁可多问负责人一句，
+   *  不能让这句话无声消失。不看负责人忙不忙：直达不进负责人的队列。 */
+  async function sendDirect(text) {
+    const sid = _HG.sid;
+    const quote = _HG.quote && text ? quoteHead(_HG.quote) : '';
+    const images = _HG.atts.filter(a => a.isImg).map(a => a.path);
+    const files = _HG.atts.filter(a => !a.isImg).map(a => a.path);
+    let j = null;
+    try {
+      const r = await fetch('/api/harness/team/direct', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({sid, text, prefix: quote, images, files})});
+      j = await r.json();
+    } catch (_) { return false; }
+    if (!j) return false;
+    if (!j.direct) {
+      // 后端说不算直达：是岗位规则判的就照常发；是「这个会话此刻用不了团队」的也照常发
+      // （前端的会话列表慢半拍才会出现），其余的拒收留话给用户看
+      if (j.ok === false && j.code !== 'TEAM_DISABLED' && j.code !== 'TEAM_CALLER_UNKNOWN') {
+        showBanner(j.err || '发送失败', 4200, true);
+        return true;
+      }
+      return false;
+    }
+    _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
+    clearAtts();
+    if (sid) delete _HG.attsBy[sid];
+    if (quote) setQuote(null);
+    _hgHistAppend(sid, text);          // 输入历史记用户原话（带 @）
+    _HG.histNav = null;
+    const out = directOutcome(j.results);
+    if (out) showBanner(out.text, out.warn ? 5200 : 2600, !!out.warn);
+    refreshSessions();                 // 可能有岗位是刚被 @ 起来的：成员条要跟上
+    return true;
+  }
   async function send() {
     // Agent Teams：成员会话只听负责人的——输入框是禁用的，但附件、截图还有路可走；
     // 也要排在「忙时改成排队」之前（排队的条目由后端在回合结束时真发）
     if (sendRefusedByTeam()) return;
     let text = _hgInput.value.trim();
     if (!text && !_HG.atts.length) return;
+    // Agent Teams（用户拍板「@ 就是给该角色发消息」）：行首 @ 的先看是不是直达——排在
+    // 拼引用之前（引用另走 prefix）与忙时排队之前（直达不等负责人）
+    if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === 'lead' && await sendDirect(text)) return;
     // v3.5.33（用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
     // 上移到发送入口（dispatch 与 busy 排队共用）——旧实现在 dispatch 内，
     // busy 分支直接把裸 text 入队，服务端泵发出的是无引用裸文本，且引用条
     // 无人清=永久堆积。此处拼好完整文本再分发，两路同享；泵逐条 dispatch
     // 时只有第一条带引用的既定语义不变（后续排队项是新输入的独立消息）
     if (_HG.quote && text) {
-      const qt = _HG.quote.text.length > 2000
-        ? _HG.quote.text.slice(0, 2000) + '…（引用已截断）' : _HG.quote.text;
-      text = `[引用 ${_HG.quote.who} 的消息]\n${qt}\n\n[我的问题]\n${text}`;
+      text = quoteHead(_HG.quote) + text;
       setQuote(null);
     }
     // v2.21：内建斜杠命令本地执行（附件与命令互斥，命令不需要附件）

@@ -141,6 +141,35 @@ def test_single_task_results_carry_the_full_text(name):
     assert t["description"].startswith("很长") and t["result"] == "做完了" and t["reports"]
 
 
+def test_a_task_taken_by_a_post_as_it_was_created_tells_the_lead_who_took_it():
+    """建好就被岗位接走了：返回的是接走之后的样子，另带是谁接的。"""
+    t = _cj(M.compact("team_task_create", _task(taken_by="审核", owner="审核", revision=2)))
+    assert t["taken_by"] == "审核" and (t["owner"], t["revision"]) == ("审核", 2)
+    assert "taken_by" not in _cj(M.compact("team_task_create", _task())), "没人接的不带这个字段"
+    assert "taken_by" not in _cj(M.compact("team_task_get", _task(taken_by="审核"))), \
+        "只有建任务那一下有"
+
+
+def test_the_lead_sees_dispatches_and_the_users_direct_messages_in_wait_results():
+    r = {"timeout": False, "seq": 13, "events": [
+        {"seq": 10, "kind": "dispatch", "actor": "system", "task": "task-1", "member": "审核",
+         "text": "「审核」岗自动接了这个任务", "at": 1},
+        {"seq": 11, "kind": "dispatch_blocked", "actor": "system", "task": "task-2", "member": "审核",
+         "text": "「审核」岗没能接下这个任务：任务 task-2 已被别人改过", "at": 1},
+        {"seq": 12, "kind": "direct", "actor": "user", "text": "→ 「审核」：看一下", "at": 1},
+        {"seq": 13, "kind": "reply", "actor": "审核", "member": "审核", "text": "答复了用户：没有越界",
+         "at": 1, "extra": "丢掉"}],
+        "tasks": [], "unreviewed": 0}
+    out = _cj(M.compact("team_wait", r))
+    assert out["events"] == [
+        {"seq": 10, "kind": "dispatch", "actor": "system", "task": "task-1", "text": "「审核」岗自动接了这个任务",
+         "member": "审核"},
+        {"seq": 11, "kind": "dispatch_blocked", "actor": "system", "task": "task-2",
+         "text": "「审核」岗没能接下这个任务：任务 task-2 已被别人改过", "member": "审核"},
+        {"seq": 12, "kind": "direct", "actor": "user", "text": "→ 「审核」：看一下"},
+        {"seq": 13, "kind": "reply", "actor": "审核", "text": "答复了用户：没有越界", "member": "审核"}]
+
+
 def test_wait_results_carry_results_and_reports_but_not_descriptions():
     r = {"timeout": False, "seq": 9, "events": [
         {"seq": 9, "kind": "complete", "actor": "worker#1", "task": "task-1",

@@ -839,6 +839,17 @@ class V4Feed(object):
                 # 记录最近 exit marker 行（interrupted 合并锚；新 exit 覆盖）
                 if t == "exit":
                     self._exit_marker_row = rid
+            elif t in ("team_direct", "team_reply"):
+                # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的
+                # 送达情况）、成员对用户的答复回显（team_reply，带成员名与会话号——
+                # 「查看完整过程」切过去用）。都是负责人会话流里的行，不建回合、不进
+                # 模型上下文（CLI 没收到这些）
+                d, _ = self._row("", "marker", ts, seq, mkind=t,
+                                 text=data.get("text") or "",
+                                 to=data.get("to") or [], results=data.get("results") or [],
+                                 n_images=data.get("n_images") or 0, files=data.get("files") or [],
+                                 member=data.get("member") or "", msid=data.get("msid") or "")
+                ds.append(d)
             elif t == "ask":
                 # 交互提问进 A 区（V3 形态=挂 dock 的 askRender 面板，非消息行）；
                 # 前端 v4bridge paintState 消费。幂等：askRender 同 req_id 查重。

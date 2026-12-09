@@ -260,6 +260,9 @@ class HarnessSession:
         # 只在内存里，不随档案落盘——重启后通知恢复照常驱动（那时成员进程也不在了）
         self._team_halt = False
         self._team_held = ""
+        # 用户 @ 了这个成员（团队：用户直接下达）：这一回合是那条消息触发的，收尾时把
+        # 最终文字回显给用户。只在内存里
+        self.team_direct_turn = False
 
     # ---- 元数据同步 ----
     @property
@@ -1276,14 +1279,16 @@ class HarnessSession:
 
     # ---- durable 输入账本 ----
     def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
-                    machine=False, key=None):
+                    machine=False, key=None, direct=False):
         """busy 期输入入队（服务端真源）。事件流同步 input_admitted，前端
         队列 UI 与本地状态由事件驱动——连接在别的设备也能看到同一条队列。
         eid：客户端预生成 id（POST 与 SSE 事件赛跑的防双画锚点），合法即
         采用；缺省/非法由服务端发号。
         machine / key：机器消息（Agent Teams 的团队通知）——同一个账本、同一个
         泵，但不发 input_admitted、不进给前端的队列视图（用户没排过它，见
-        _inbox_user_view）。要「同 key 合并」用 queue_machine。"""
+        _inbox_user_view）。要「同 key 合并」用 queue_machine。
+        direct：这条是用户 @ 成员时给的——泵发出它时在会话上记一笔，那一回合的最终
+        文字回显给用户（见 _turn_end）。"""
         import uuid as _uuid
         if not (isinstance(eid, str) and 6 <= len(eid) <= 32
                 and all(c in "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -1300,6 +1305,8 @@ class HarnessSession:
             if machine:
                 entry["machine"] = True
                 entry["key"] = key or "machine"
+            if direct:
+                entry["direct"] = True
             self._inbox.append(entry)
         if not machine:    # 机器条目不进队列界面：不发 admitted
             self.emit({"kind": "input_admitted", "id": entry["id"],
@@ -1364,6 +1371,11 @@ class HarnessSession:
         self._team_halt, self._team_held = False, ""
         if held:
             self.queue_machine(held)
+        if _TEAM_RESUME_HOOK is not None:
+            try:
+                _TEAM_RESUME_HOOK(self)
+            except Exception:
+                log.exception("负责人解除叫停之后的团队处理失败")
 
     def _inbox_user_view(self):
         """给前端的队列视图：只列用户输入。机器条目（团队通知）与用户输入共用
@@ -1532,6 +1544,9 @@ class HarnessSession:
                                 e.get("files"), boundary=not _mach)
                     except Exception:
                         pass
+                # 用户 @ 过这个成员的那条：发出去才算它触发的回合，收尾时最终文字回显给
+                # 用户。没发出去就没有这一回合——标记不能留给它的下一个
+                self.team_direct_turn = bool(e.get("direct")) and bool(ok)
                 if not ok:
                     # 失败回插队首 + 重发 admitted 事件——前端把条目加回队列 UI
                     # （可见可删）；不 emit input_discarded（「作废」语义会在竞态
@@ -2408,6 +2423,16 @@ class HarnessSession:
         # 注：_interrupt_async 在 reader 线程之外调；_run 泵事务持锁重入 _turn_end
         # 的路径已随泵改造移除（防 AB-BA 死锁），RLock 保守保留——勿依赖重入
         # 语义新增持锁调用
+        # 用户 @ 过这个成员：这一回合的最终文字回显给用户（被中断的那一轮没有文字）。
+        # 排在收尾的最前面：回显只认这一回合的 result，晚一步 last_result 可能已经是
+        # 下一回合的
+        if getattr(self, "team_direct_turn", False):
+            self.team_direct_turn = False
+            if _TEAM_REPLY_HOOK is not None:
+                try:
+                    _TEAM_REPLY_HOOK(self, None if err else self.last_result)
+                except Exception:
+                    log.exception("成员答复的回显失败")
         had = bool(self._turn_id)
         if had:
             self.emit({"kind": "turn_error" if err else "turn_complete",
@@ -2695,6 +2720,30 @@ def _merge_note(old, new):
         total += len(line) + 1
     kept.reverse()
     return (_NOTE_OMITTED + "\n" if dropped else "") + "\n".join(kept)
+
+
+# ---- Agent Teams 的两个接线点 ----
+# 都由 team_routes 经登记挂上来（它要碰会话对象，本模块不 import 它——方向只有它 → 这里）：
+#   · 成员答复了用户 @ 它的那一轮（_turn_end 调）：(会话, 这一回合的 result) → 回显给用户
+#   · 负责人被叫停之后用户又开口了（_team_resume 调）：(会话) → 叫停期间没做的补一遍
+_TEAM_REPLY_HOOK = None
+_TEAM_RESUME_HOOK = None
+
+
+def register_team_reply_hook(fn):
+    """登记「成员答复了用户」的回调；后登记的覆盖先登记的。"""
+    global _TEAM_REPLY_HOOK
+    if callable(fn):
+        _TEAM_REPLY_HOOK = fn
+    return fn
+
+
+def register_team_resume_hook(fn):
+    """登记「负责人解除叫停」的回调；后登记的覆盖先登记的。"""
+    global _TEAM_RESUME_HOOK
+    if callable(fn):
+        _TEAM_RESUME_HOOK = fn
+    return fn
 
 
 def _scheme_capacity_block(s, used, cur_win, text=""):

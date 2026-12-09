@@ -79,6 +79,14 @@ const root = window;
       L.role = (row.mkind === 'exit' || row.mkind === 'interrupted') ? 'exit'
         : row.mkind;                        // renew/sysnote/audit
       L.text = row.text || '';
+      if (row.mkind === 'team_direct') {
+        // Agent Teams：用户 @ 成员的那一行——收件的岗位、各自的送达情况、附件
+        L.to = row.to || []; L.results = row.results || [];
+        L.nImages = row.nImages || 0; L.files = row.files || [];
+      } else if (row.mkind === 'team_reply') {
+        // 成员对用户的答复回显——成员名与它的会话号（「查看完整过程」切过去用）
+        L.member = row.member || ''; L.msid = row.msid || '';
+      }
     } else if (k === 'peer_notify') {
       // 用户拍板（a17 二次裁决，推翻 423/424 的通知行约定）：协作回传胶囊
       // 「📥 协作回传·xx：」整体退役——主窗消息流不画（结论载体=Agent 工具

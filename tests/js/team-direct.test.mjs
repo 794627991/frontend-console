@@ -1,0 +1,650 @@
+// Agent Teams：用户在负责人输入框里 @ 岗位——@ 候选、发送分流、负责人消息流里的两行
+// （用户拍板「@ 就是给该角色发消息」「负责人流里回显一行，点一下切到成员页签看全程」）。
+//
+// 做法同 team-panel.test.mjs：按标记从真实的 teamdirect.js 里切出纯函数段放进 vm 直接测
+// 行为，每条带变异对照（把源码改回「修好之前的写法」，断言必须红）。接线（投影行 →
+// 消息行 → entries → 渲染、@ 下拉、发送分流、点击委托）读源码钉住——真界面上的表现
+// 另由浏览器验证。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+/** 行尾统一成 LF：工作区里有的文件是 CRLF，跨行的 includes 不该看行尾的脸色。 */
+const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
+const TD = read('web/js/harness/teamdirect.js');
+const BRIDGE = read('web/js/harness/v4bridge.js');
+const HIST = read('web/js/harness/hist.js');
+const REDUCER = read('web/js/harness/reducer.js');
+const STORE = read('web/js/harness/store.js');
+const INPUT = read('web/js/harness/input-fx.js');
+const CHAT = read('web/js/harness/chatctl.js');
+const MAIN = read('web/js/harness/main.js');
+const ROSTER = read('web/js/harness/teamroster.js');
+const CSS = read('web/style/harness.css');
+
+function cutTag(src, tag) {
+  const a = src.indexOf(`// <${tag}>`);
+  const b = src.indexOf(`// </${tag}>`);
+  assert.ok(a >= 0 && b > a, `源码里找不到标记段 <${tag}>`);
+  return src.slice(a, b);
+}
+/** 变异对照：把 from 换成 to 必须真的换到（没命中就是测试自己失效了）。 */
+const mutateSrc = (src, from, to) => {
+  const bad = src.replace(from, to);
+  assert.notEqual(bad, src, '变异没有命中：' + String(from).slice(0, 60));
+  return bad;
+};
+const PURE = cutTag(TD, 'team-direct');
+
+const NAMES = ['mayDirect', 'atMentionable', 'mentionList', 'mentionPosts', 'applyPostMention',
+  'directOutcome', 'directState', 'attachText', 'directView', 'replyView', 'teamRowHtml',
+  'TEAM_STATE_TXT', 'TEAM_BODY_FOLD', 'TEAM_BODY_LINES'];
+/** esc 由调用方给：这里给一个够用的（与 core/util.js 的 esc 同样的五个字符）。 */
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const load = (src) => {
+  const ctx = {};
+  vm.runInNewContext(src + '\nthis.M = {' + NAMES.join(', ') + '};', ctx);
+  return ctx.M;
+};
+const M = load(PURE);
+/** vm 那边造出来的对象原型跟这边不一样：化成本 realm 的普通值再比。 */
+const plain = (v) => JSON.parse(JSON.stringify(v));
+const ICO = '<svg data-i="1"></svg>';
+
+// ---- 样板：编队四个岗位（审核、设计已就位）----
+const POSTS = [{ id: 'reviewer', name: '审核' }, { id: 'designer', name: '设计' },
+  { id: 'worker', name: '执行' }, { id: 'explorer', name: '探查' }];
+const SEATED = new Set(['审核', '设计']);
+
+test('纯函数段是纯的：不 import、不 export、不碰 DOM、不碰模块状态', () => {
+  assert.ok(!/^\s*import\s/m.test(PURE) && !/\bexport\s/.test(PURE), '标记段里不该有 import / export');
+  for (const name of ['document', 'window', '_HG', 'localStorage', 'fetch(', 'ICO16']) {
+    assert.ok(!new RegExp('(^|[^\\w.])' + name.replace(/[.(]/g, '\\$&') + '\\b').test(PURE), '标记段里不该出现 ' + name);
+  }
+});
+
+test('teamdirect.js 只 import core：渲染要的 addRow、切会话的函数都由调用方传进来', () => {
+  const imports = [...TD.matchAll(/^import\s[^;]*from\s+'([^']+)'/gm)].map(m => m[1]);
+  assert.ok(imports.length >= 2, '总得 import 点什么');
+  for (const spec of imports) assert.ok(spec.startsWith('../core/'), '不该 import 域内模块：' + spec);
+});
+
+test('mayDirect：以 @ 开头才去问后端，别的一律照常发给负责人', () => {
+  assert.equal(M.mayDirect('@审核 看一下'), true);
+  assert.equal(M.mayDirect('   @审核 前面有空白'), true);
+  assert.equal(M.mayDirect('@'), true, '只打了一个 @ 也问：是不是直达由后端判');
+  assert.equal(M.mayDirect('帮我 @审核 说得对'), false);
+  assert.equal(M.mayDirect('叫审核 看一下'), false);
+  assert.equal(M.mayDirect(''), false);
+  assert.equal(M.mayDirect(null), false);
+  const bad = load(mutateSrc(PURE, 'return /^\\s*@/.test(', 'return /@/.test('));
+  assert.equal(bad.mayDirect('帮我 @审核 说得对'), true, '变异之后行中间的 @ 也会去问');
+});
+
+test('atMentionable：@ 在行首或空白后面才带岗位候选', () => {
+  assert.equal(M.atMentionable('@审', 0), true);
+  assert.equal(M.atMentionable('你好 @审', 3), true);
+  assert.equal(M.atMentionable('你好\n@审', 3), true, '换行也算空白');
+  assert.equal(M.atMentionable('a@b', 1), false, '邮箱里的 @ 不算');
+  assert.equal(M.atMentionable('路径@文件', 2), false);
+  assert.equal(M.atMentionable('@审', -1), false);
+  const bad = load(mutateSrc(PURE, 'return at >= 0 && (at === 0 || /\\s/.test(before.charAt(at - 1)));',
+    'return at >= 0;'));
+  assert.equal(bad.atMentionable('a@b', 1), true, '变异之后邮箱里的 @ 也会带出岗位');
+});
+
+test('mentionPosts：按已打的字筛，已就位的在前、其余按编队顺序', () => {
+  assert.deepEqual(plain(M.mentionPosts(POSTS, '', SEATED)).map(p => p.name), ['审核', '设计', '执行', '探查']);
+  assert.deepEqual(plain(M.mentionPosts(POSTS, '', SEATED)).map(p => p.seated), [true, true, false, false]);
+  assert.deepEqual(plain(M.mentionPosts(POSTS, '审', SEATED)).map(p => p.name), ['审核']);
+  assert.deepEqual(plain(M.mentionPosts(POSTS, '查', SEATED)).map(p => p.name), ['探查']);
+  assert.deepEqual(plain(M.mentionPosts(POSTS, '没有这个岗位', SEATED)), [], '对不上就没有候选');
+  assert.deepEqual(plain(M.mentionPosts(POSTS, '', null)).map(p => p.seated), [false, false, false, false],
+    '不知道谁就位：都算没就位');
+  assert.deepEqual(plain(M.mentionPosts(null, '', SEATED)), []);
+  assert.deepEqual(plain(M.mentionPosts([{ id: 'x' }, null, { name: '审核' }], '', SEATED)).map(p => p.name), ['审核'],
+    '坏数据跳过');
+  const bad = load(mutateSrc(PURE, '.sort((a, b) => (b.seated ? 1 : 0) - (a.seated ? 1 : 0));', ''));
+  const order = bad.mentionPosts([{ name: '执行' }, { name: '审核' }], '', new Set(['审核']));
+  assert.deepEqual(plain(order).map(p => p.name), ['执行', '审核'], '变异之后已就位的不再排前面');
+});
+
+test('mentionList：岗位一组在前、文件一组在后，上下键按这个顺序走', () => {
+  const posts = [{ kind: 'post', name: '审核' }], files = [{ path: 'D:/a.js', name: 'a.js' }];
+  assert.deepEqual(plain(M.mentionList({ posts, files })), [{ kind: 'post', name: '审核' }, { path: 'D:/a.js', name: 'a.js' }]);
+  assert.deepEqual(plain(M.mentionList({ files })), files, '没有岗位候选时就是文件');
+  assert.deepEqual(plain(M.mentionList({ posts: null, files: null })), []);
+  assert.deepEqual(plain(M.mentionList(null)), []);
+});
+
+test('applyPostMention：「@已打的字」换成「@岗位名 」，记号到下一个空白为止', () => {
+  assert.deepEqual(plain(M.applyPostMention('@审 看一下', 0, '审核')), { value: '@审核 看一下', caret: 4 });
+  assert.deepEqual(plain(M.applyPostMention('@审核', 0, '审核')), { value: '@审核 ', caret: 4 });
+  assert.deepEqual(plain(M.applyPostMention('你好 @审核\n帮我看看', 3, '审核')),
+    { value: '你好 @审核 帮我看看', caret: 7 }, '记号后面的空白收成一个空格');
+  assert.deepEqual(plain(M.applyPostMention('帮我看下 @设 这个接口', 5, '设计')),
+    { value: '帮我看下 @设计 这个接口', caret: 9 });
+  const bad = load(mutateSrc(PURE, "const after = sp === -1 ? '' : rest.slice(sp + 1);",
+    "const after = sp === -1 ? '' : rest.slice(sp);"));
+  assert.equal(bad.applyPostMention('@审 看一下', 0, '审核').value, '@审核  看一下', '变异之后多出一个空格');
+});
+
+test('directOutcome：全都送到不提示；在排队说一声；没送到逐个说原因', () => {
+  assert.equal(M.directOutcome([{ post: '审核', sent: true }]), '');
+  assert.equal(M.directOutcome([{ post: '审核', sent: true }, { post: '设计', queued: true }]), '',
+    '一部分在排队：那一行上逐个写着，不用再弹');
+  assert.deepEqual(plain(M.directOutcome([{ post: '审核', queued: true }])),
+    { text: '成员在忙，这句话排进了它的队列', warn: false });
+  assert.deepEqual(plain(M.directOutcome([{ post: '审核', err: '成员会话没起来：端口被占' },
+    { post: '设计', err: '发给 设计 没发出去' }])),
+  { text: '「审核」没送到：成员会话没起来：端口被占；「设计」没送到：发给 设计 没发出去', warn: true });
+  assert.equal(M.directOutcome([]), '');
+  assert.equal(M.directOutcome(null), '');
+  const bad = load(mutateSrc(PURE, 'if (rs.length && rs.every(r => r.queued))', 'if (rs.length)'));
+  assert.ok(bad.directOutcome([{ post: '审核', sent: true }]).text, '变异之后全都送到也弹提示');
+});
+
+test('attachText：附件的一句话，路径只留文件名', () => {
+  assert.equal(M.attachText(2, ['D:/docs/b.txt', 'c.md']), '附：2 张图、b.txt、c.md');
+  assert.equal(M.attachText(0, ['x.py']), '附：x.py');
+  assert.equal(M.attachText(1, []), '附：1 张图');
+  assert.equal(M.attachText(0, []), '');
+  assert.equal(M.attachText(undefined, undefined), '');
+  assert.equal(M.attachText('3', null), '附：3 张图');
+});
+
+test('directView：各岗位状态一样就合写，不一样逐个写', () => {
+  const one = plain(M.directView({ text: '看一下登录页', to: ['审核'],
+    results: [{ post: '审核', sent: true }], nImages: 1, files: ['D:/a.png'] }));
+  assert.deepEqual(one, { to: ['审核'], state: 'sent', who: '审核', bad: [], body: '看一下登录页', att: '附：1 张图、a.png' });
+  const two = plain(M.directView({ text: '看一下', to: ['审核', '设计'],
+    results: [{ post: '审核', sent: true }, { post: '设计', sent: true }] }));
+  assert.equal(two.state, 'sent');
+  assert.equal(two.who, '审核、设计');
+  const mixed = plain(M.directView({ text: '看一下', to: ['审核', '设计'],
+    results: [{ post: '审核', err: '端口被占' }, { post: '设计', queued: true }] }));
+  assert.equal(mixed.state, '', '状态不一样：不合写');
+  assert.equal(mixed.who, '审核（没送到）、设计（排队中）');
+  assert.deepEqual(mixed.bad, [{ post: '审核', err: '端口被占' }]);
+  assert.deepEqual(plain(M.directView(null)), { to: [], state: '', who: '', bad: [], body: '', att: '' }, '坏数据不崩');
+  const bad = load(mutateSrc(PURE, "const same = states.length > 0 && states.every(s => s === states[0]);",
+    'const same = states.length > 0;'));
+  assert.equal(bad.directView({ to: ['审核', '设计'], results: [{ post: '审核', sent: true }, { post: '设计', err: 'x' }] }).state,
+    'sent', '变异之后有没送到的也写成「已送达」');
+});
+
+test('replyView：哪个成员、答了什么；没有文字如实说', () => {
+  assert.deepEqual(plain(M.replyView({ member: '审核', msid: 'm1', text: '没有越权' })),
+    { member: '审核', msid: 'm1', body: '没有越权', empty: false });
+  assert.equal(M.replyView({ member: '审核', text: '  \n ' }).empty, true);
+  assert.equal(M.replyView({}).member, '成员');
+  assert.equal(M.replyView(null).msid, '');
+});
+
+test('teamRowHtml：直达那一行——谁收、送到没有、正文、附件、没送到的原因', () => {
+  const html = M.teamRowHtml('direct', M.directView({ text: '看一下登录页 <b>越权</b>', to: ['审核'],
+    results: [{ post: '审核', sent: true }], nImages: 2, files: ['D:/docs/b.txt'] }), esc, ICO);
+  assert.ok(html.startsWith('<div class="h-team-row h-team-direct" data-hg-team="direct">'), html);
+  assert.ok(html.includes('<b class="h-team-who">→ 审核</b>'));
+  assert.ok(html.includes('<span class="h-team-state sent">已送达</span>'));
+  assert.ok(html.includes('<div class="h-team-body">看一下登录页 &lt;b&gt;越权&lt;/b&gt;</div>'), '正文按纯文本转义');
+  assert.ok(html.includes('<div class="h-team-att">附：2 张图、b.txt</div>'));
+  assert.ok(!html.includes('data-hg-team-fold'), '短正文不折叠');
+  const mixed = M.teamRowHtml('direct', M.directView({ text: '', to: ['审核', '设计'],
+    results: [{ post: '审核', err: '端口被占' }, { post: '设计', queued: true }] }), esc, ICO);
+  assert.ok(mixed.includes('→ 审核（没送到）、设计（排队中）'));
+  assert.ok(mixed.includes('<div class="h-team-bad">「审核」没送到：端口被占</div>'));
+  assert.ok(!mixed.includes('h-team-body'), '没有正文就不画正文');
+  assert.ok(mixed.includes('<span class="h-team-state "></span>'), '状态不合写时这一格留空');
+});
+
+test('teamRowHtml：回显那一行——成员名、「查看完整过程」带着成员的会话号', () => {
+  const html = M.teamRowHtml('reply', M.replyView({ member: '审核', msid: 'member-1', text: '没有越权' }), esc, ICO);
+  assert.ok(html.startsWith('<div class="h-team-row h-team-reply" data-hg-team="reply">'));
+  assert.ok(html.includes('<b class="h-team-who">审核</b>'));
+  assert.ok(html.includes('<span class="h-team-state reply">答复了用户</span>'));
+  assert.ok(html.includes('<button class="h-team-go" data-hg-team-go="member-1"'), '按钮上带成员的会话号');
+  assert.ok(!html.includes('→ '), '回显行是成员在答，没有箭头');
+  const none = M.teamRowHtml('reply', M.replyView({ member: '审核', text: '' }), esc, ICO);
+  assert.ok(none.includes('（这一轮没有文字答复）'));
+  assert.ok(none.includes('data-hg-team-go=""'), '不知道是哪个会话也不崩');
+});
+
+test('teamRowHtml：名字、原因、会话号都转义；正文长了先收着', () => {
+  const html = M.teamRowHtml('direct', M.directView({ text: 'x', to: ['<img src=x onerror=1>'],
+    results: [{ post: '<img src=x onerror=1>', err: '"引号" & <标签>' }] }), esc, ICO);
+  assert.ok(html.includes('&lt;img src=x onerror=1&gt;') && !html.includes('<img'), '岗位名转义');
+  assert.ok(html.includes('没送到：&quot;引号&quot; &amp; &lt;标签&gt;'), '原因转义');
+  const go = M.teamRowHtml('reply', M.replyView({ member: 'a', msid: '"><script>', text: 'x' }), esc, ICO);
+  assert.ok(go.includes('data-hg-team-go="&quot;&gt;&lt;script&gt;"'), '会话号转义');
+  const bad = load(mutateSrc(PURE, "E(v.who || v.member)", "String(v.who || v.member)"));
+  assert.ok(bad.teamRowHtml('direct', bad.directView({ text: 'x', to: ['<b>'], results: [{ post: '<b>', sent: true }] }), esc, ICO)
+    .includes('<b class="h-team-who">→ <b></b>'), '变异之后岗位名原样进 HTML');
+  const long = M.teamRowHtml('direct', M.directView({ text: '长'.repeat(M.TEAM_BODY_FOLD + 1), to: ['审核'], results: [] }),
+    esc, ICO);
+  assert.ok(long.includes('h-team-direct longfold"') && long.includes('<button class="h-team-fold" data-hg-team-fold="1">展开 ▾</button>'));
+  assert.ok(!M.teamRowHtml('direct', M.directView({ text: '长'.repeat(M.TEAM_BODY_FOLD), to: ['a'], results: [] }), esc, ICO)
+    .includes('longfold'), '正好到线不折叠');
+  const lines = M.teamRowHtml('reply', M.replyView({ member: 'a', text: '一\n二\n三\n四\n五\n六\n七' }), esc, ICO);
+  assert.ok(lines.includes('longfold'), '行数多了也折叠');
+});
+
+test('两行的界面文本里没有彩色 emoji（铁律：图标只用 ICO16，其余纯文字与单色字形）', () => {
+  const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u;
+  const rows = [M.teamRowHtml('direct', M.directView({ text: '看一下', to: ['审核'], results: [{ post: '审核', sent: true }] }), esc, ''),
+    M.teamRowHtml('reply', M.replyView({ member: '审核', msid: 'm', text: '好的' }), esc, '')].join('\n');
+  assert.ok(!emoji.test(rows), rows);
+  for (const needle of ['团队角色', '已就位', '还没就位，@ 它的时候自动拉起']) {
+    assert.ok(INPUT.includes(needle), '候选下拉的文案：' + needle);
+    assert.ok(!emoji.test(needle), needle);
+  }
+  for (const needle of ['查看完整过程 ▸', '展开 ▾', '收起 ▴', '答复了用户', '（这一轮没有文字答复）', '成员在忙，这句话排进了它的队列']) {
+    assert.ok(TD.includes(needle), '界面上的原话：' + needle);
+    assert.ok(!emoji.test(needle), needle);
+  }
+});
+
+// ---- 接线（读源码钉住）----
+
+test('投影行 → 消息行：两种标记行的字段都带到消息行上', () => {
+  const bridge = BRIDGE.slice(BRIDGE.indexOf("} else if (k === 'marker') {"), BRIDGE.indexOf("} else if (k === 'peer_notify') {"));
+  for (const f of ['L.to = row.to || []', 'L.results = row.results || []', 'L.nImages = row.nImages || 0', 'L.files = row.files || []'])
+    assert.ok(bridge.includes(f), f);
+  assert.ok(bridge.includes("if (row.mkind === 'team_direct') {") && bridge.includes("} else if (row.mkind === 'team_reply') {"));
+  assert.ok(bridge.includes("L.member = row.member || ''; L.msid = row.msid || '';"));
+  assert.ok(!/L\.sid = row\.sid/.test(bridge), '成员的会话号不叫 sid：信封自带的 sid 是负责人的，同名会被盖掉');
+  const hist = HIST.slice(HIST.indexOf("else if (l.role === 'team_direct')"), HIST.indexOf("else if (l.role === 'sysnote')"));
+  assert.ok(hist.includes("{ t: 'team_direct', text: l.text, to: l.to || [], results: l.results || [],"));
+  assert.ok(hist.includes("nImages: l.nImages || 0, files: l.files || [] }"));
+  assert.ok(hist.includes("{ t: 'team_reply', text: l.text, member: l.member || '', msid: l.msid || '' }"));
+});
+
+test('消息行 → entries → 渲染：两种都进 entries，由 teamdirect 的两个函数画进根区', () => {
+  const red = REDUCER.slice(REDUCER.indexOf('team_direct(p, it, fx) {'), REDUCER.indexOf('sysnote(p, it, fx) {'));
+  assert.ok(red.includes("{ t: 'team_direct', text: it.text || '', to: it.to || [],"));
+  assert.ok(red.includes("results: it.results || [], nImages: it.nImages || 0,"));
+  assert.ok(red.includes("{ t: 'team_reply', text: it.text || '', member: it.member || '',"));
+  assert.ok(red.includes("msid: it.msid || '' }, fx);"));
+  assert.ok(STORE.includes("import { renderTeamDirect, renderTeamReply } from './teamdirect.js';"));
+  assert.ok(STORE.includes("case 'team_direct': renderTeamDirect(e, addRow); break;"));
+  assert.ok(STORE.includes("case 'team_reply': renderTeamReply(e, addRow); break;"));
+  // 两个渲染函数把行交给调用方给的 addRow（根区），不自己找回合组塞进去
+  assert.ok(TD.includes('function renderTeamDirect(e, addRow) {') && TD.includes('if (d.firstElementChild) addRow(d.firstElementChild);'));
+  assert.ok(!/_sysRowIntoGroup|_HG\.grp/.test(TD), '两行不折进回合时间线');
+  assert.ok(CSS.includes('.hg-flow > .h-team-row'), '根区那一行的宽度与气泡同列');
+});
+
+test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位排在文件前面', () => {
+  assert.ok(INPUT.includes("import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts } from './teamdirect.js';"));
+  assert.ok(INPUT.includes("if (team && team.role === 'lead' && atMentionable(before, at)) {"), '成员 / 关了团队的会话不带');
+  assert.ok(INPUT.includes("mentionPosts(posts, query, new Set(team.members.map(m => m.team_name)))"), '谁已就位看成员会话');
+  assert.ok(INPUT.includes('if (!_HG.mention || _HG.mention.at !== at) return;\n        _HG.mention.posts'), '这一格 @ 已经关了或挪了位的迟到响应丢掉');
+  const html = INPUT.slice(INPUT.indexOf('_hgMentionEl.innerHTML =\n      (posts.length'), INPUT.indexOf('function handleMentionKey'));
+  assert.ok(html.indexOf('>团队角色<') < html.indexOf('>文件<') && html.indexOf('>团队角色<') > 0, '两组都在时各带组名，角色在前');
+  assert.ok(html.includes("item(i, '@' + p.name, p.seated ? '已就位' : '还没就位，@ 它的时候自动拉起')"));
+  assert.ok(html.includes('item(posts.length + i, f.name, f.path)'), '文件的序号接在岗位后面');
+  assert.ok(INPUT.includes('const all = m ? mentionList(m) : [];') && INPUT.includes('selectMention(all[m.sel >= 0 ? m.sel : 0]);'),
+    '上下键走合并后的那张表');
+  assert.ok(INPUT.includes("if (it.kind === 'post') {") && INPUT.includes('const got = applyPostMention(_hgInput.value, m.at, it.name);'));
+  assert.ok(MAIN.includes('updateMention(teamOf(_HG.sessions, _HG.sid));'), '当前会话在团队里的位置由调用方给');
+  assert.ok(MAIN.includes('selectMention(mentionList(_HG.mention)[+it.dataset.mi]);'), '鼠标点也走合并后的那张表');
+  assert.ok(!MAIN.includes('selectMention(_HG.mention.files['), '只认 files 的话点岗位会点出 undefined');
+});
+
+test('点击委托：「查看完整过程」切会话、「展开」收放——在消息流的委托里，不直绑 onclick', () => {
+  assert.ok(MAIN.includes("import { mentionList, teamRowClick } from './teamdirect.js';"));
+  const fn = MAIN.slice(MAIN.indexOf('async function _hgFlowClick2(e) {'), MAIN.indexOf('async function _hgFlowClick2(e) {') + 300);
+  assert.ok(fn.indexOf('if (teamRowClick(e, switchTo)) return;') > 0 && fn.indexOf('if (teamRowClick(e, switchTo)) return;') < 200);
+  assert.ok(!/\.onclick\s*=/.test(TD), 'innerHTML 随快照恢复时直绑的 onclick 会丢');
+  assert.ok(TD.includes("const btn = e.target.closest('[data-hg-team-go],[data-hg-team-fold]');"));
+  assert.ok(TD.includes("btn.hasAttribute('data-hg-team-fold')") && TD.includes("row.classList.toggle('open');"));
+  assert.ok(TD.includes('go(btn.dataset.hgTeamGo);'), '切到成员的会话');
+});
+
+test('发送分流：排在拼引用与忙时排队之前；是不是直达由后端说了算', () => {
+  const send = CHAT.slice(CHAT.indexOf('  async function send() {'), CHAT.indexOf('  async function stopGen() {'));
+  const at = (s) => { const i = send.indexOf(s); assert.ok(i > 0, 'send() 里找不到：' + s); return i; };
+  assert.ok(at('if (sendRefusedByTeam()) return;') < at('if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === \'lead\' && await sendDirect(text)) return;'),
+    '成员会话先被拦下');
+  assert.ok(at('await sendDirect(text)) return;') < at('text = quoteHead(_HG.quote) + text;'), '排在拼引用之前');
+  assert.ok(at('await sendDirect(text)) return;') < at('if (_HG.busy) {'), '排在忙时排队之前：直达不等负责人');
+  const dir = CHAT.slice(CHAT.indexOf('  async function sendDirect(text) {'), CHAT.indexOf('  async function send() {'));
+  assert.ok(dir.includes("fetch('/api/harness/team/direct',"));
+  assert.ok(dir.includes('body: JSON.stringify({sid, text, prefix: quote, images, files})'), '引用走 prefix、附件跟着走');
+  assert.ok(dir.includes('} catch (_) { return false; }'), '网络异常：不确定就按普通消息再发一次');
+  assert.ok(dir.includes("j.ok === false && j.code !== 'TEAM_DISABLED' && j.code !== 'TEAM_CALLER_UNKNOWN') {"),
+    '这个会话此刻用不了团队：照常发');
+  assert.ok(dir.includes('return false;') && dir.includes('if (!j.direct) {'), '后端说不是直达：照常发');
+  assert.ok(dir.includes("_hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');"), '送到了才清输入框');
+  assert.ok(dir.includes('if (quote) setQuote(null);') && dir.includes('_hgHistAppend(sid, text);'));
+  assert.ok(dir.includes('const out = directOutcome(j.results);'), '没送到 / 在排队要提示');
+  assert.ok(dir.includes('refreshSessions();'), '可能有岗位是刚被 @ 起来的');
+  assert.ok(CHAT.includes("import { directOutcome, mayDirect } from './teamdirect.js';"));
+  // 普通发送的引用拼法与 prefix 是同一个函数：两条路给成员 / 负责人看的引用一个样
+  assert.ok(CHAT.includes('text = quoteHead(_HG.quote) + text;') && CHAT.includes("return `[引用 ${q.who} 的消息]\\n${qt}\\n\\n[我的问题]\\n`;"));
+});
+
+test('编队弹窗保存之后作废 @ 候选的岗位表缓存', () => {
+  assert.ok(ROSTER.includes("import { rosterForget } from './teamdirect.js';"));
+  const save = ROSTER.slice(ROSTER.indexOf('const jr = await r.json();'), ROSTER.indexOf('export { openTeamRoster'));
+  assert.ok(save.indexOf('if (!jr.ok) {') < save.indexOf('rosterForget();'), '没保存上不作废');
+  assert.ok(TD.includes("fetch('/api/harness/team/roster')") && TD.includes('function rosterForget() { _roster = { at: 0, posts: null, pending: null }; }'));
+  assert.ok(TD.includes('.catch(() => { _roster.pending = null; return []; });'), '取不到岗位表：没有候选而已，不挡发送');
+});
+
+// ---- 接线函数体配假 DOM 真跑（这一批没有条件在真界面上看，DOM 这几步至少真执行一遍）----
+
+function cutFn(src, head) {
+  const a = src.indexOf(head);
+  assert.ok(a >= 0, '源码里找不到 ' + head);
+  const b = src.indexOf('\n  }\n', a);
+  assert.ok(b > a, head + ' 的结尾找不到');
+  return src.slice(a, b + '\n  }\n'.length);
+}
+const tick = () => new Promise((r) => setImmediate(r));
+const mkDoc = () => ({
+  createElement: () => ({ html: '',
+    set innerHTML(v) { this.html = v; this.firstElementChild = { html: v }; },
+    get innerHTML() { return this.html; } }),
+});
+/** 整个 teamdirect.js（去掉 import / export）放进 vm：core 的两样与 document、fetch 用假的。 */
+function loadTd(fx) {
+  const src = TD.replace(/^import[^\n]*\n/gm, '').replace(/^export \{[\s\S]*?\};\n/m, '');
+  const ctx = { ICO16: { send: '<svg id="send"></svg>', users: '<svg id="users"></svg>' }, esc,
+    showBanner: (t) => fx.banners.push(t), document: mkDoc(), fetch: fx.fetch };
+  if (fx.clock) ctx.Date = { now: () => fx.clock.at };       // 拨时钟：缓存过期用
+  vm.runInNewContext(src + '\nthis.M = { renderTeamDirect, renderTeamReply, teamRowClick, rosterPosts, rosterForget };', ctx);
+  return ctx.M;
+}
+const mkBtn = (attrs, row) => ({ dataset: {}, html: '', _attrs: attrs,
+  set innerHTML(v) { this.html = v; },
+  hasAttribute(n) { return n in this._attrs; },
+  closest(sel) { return sel === '.h-team-row' ? row : null; } });
+const mkRow = () => { const cl = { open: false, toggle() { this.open = !this.open; }, contains() { return this.open; } };
+  return { classList: cl }; };
+const mkEv = (btn) => ({ stopped: false, stopPropagation() { this.stopped = true; }, target: { closest: () => btn } });
+
+test('真跑：两行交给调用方的 addRow，内容与纯函数算出来的逐字一致', () => {
+  const added = [];
+  const T = loadTd({ banners: [], fetch: () => Promise.reject(new Error('不发请求')) });
+  const direct = { text: '看一下', to: ['审核'], results: [{ post: '审核', sent: true }] };
+  const reply = { member: '审核', msid: 'm1', text: '好的' };
+  T.renderTeamDirect(direct, (el) => added.push(['direct', el.html]));
+  T.renderTeamReply(reply, (el) => added.push(['reply', el.html]));
+  assert.equal(added.length, 2, '各画一行，都交给 addRow');
+  assert.equal(added[0][1], M.teamRowHtml('direct', M.directView(direct), esc, '<svg id="send"></svg>'));
+  assert.equal(added[1][1], M.teamRowHtml('reply', M.replyView(reply), esc, '<svg id="users"></svg>'));
+  assert.ok(added[1][1].includes('data-hg-team-go="m1"'));
+});
+
+test('真跑：岗位表取一次用一分钟；编队改了作废它；取不到给空表、下一次照常再取', async () => {
+  const urls = [];
+  const okFetch = (url) => { urls.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: [{ name: '审核' }] }) }); };
+  const T = loadTd({ banners: [], fetch: okFetch });
+  assert.deepEqual(plain(await T.rosterPosts()), [{ name: '审核' }]);
+  assert.deepEqual(plain(await T.rosterPosts()), [{ name: '审核' }]);
+  assert.equal(urls.length, 1, '一分钟内不重复取');
+  T.rosterForget();
+  await T.rosterPosts();
+  assert.equal(urls.length, 2, '编队保存之后重新取');
+  // 过了一分钟就过期，重新取；没到一分钟不取
+  const clock = { at: 1000000 };
+  const aged = loadTd({ banners: [], fetch: okFetch, clock });
+  await aged.rosterPosts();
+  assert.equal(urls.length, 3);
+  clock.at += 59000;
+  await aged.rosterPosts();
+  assert.equal(urls.length, 3, '没到一分钟：还用缓存');
+  clock.at += 2000;
+  await aged.rosterPosts();
+  assert.equal(urls.length, 4, '过了一分钟：重新取');
+  assert.equal(urls[0], '/api/harness/team/roster');
+  const bad = loadTd({ banners: [], fetch: () => Promise.reject(new Error('断网')) });
+  assert.deepEqual(plain(await bad.rosterPosts()), []);
+  assert.deepEqual(plain(await bad.rosterPosts()), [], '失败不卡死：下一次照常再取');
+});
+
+test('真跑：点「查看完整过程」切到成员的会话；点「展开」收放；别的点击不接', () => {
+  const T = loadTd({ banners: [], fetch: () => Promise.reject(new Error('不发请求')) });
+  const went = [];
+  const go = mkBtn({ 'data-hg-team-go': 1 }, null);
+  go.dataset.hgTeamGo = 'member-1';
+  assert.equal(T.teamRowClick(mkEv(go), (sid) => went.push(sid)), true);
+  assert.deepEqual(went, ['member-1']);
+  const none = mkEv(null);
+  assert.equal(T.teamRowClick(none, () => went.push('x')), false, '不是这两行上的按钮');
+  assert.equal(none.stopped, false);
+  const row = mkRow();
+  const ev = mkEv(mkBtn({ 'data-hg-team-fold': 1 }, row));
+  const btn = ev.target.closest();
+  assert.equal(T.teamRowClick(ev, () => went.push('x')), true);
+  assert.equal(row.classList.contains('open'), true);
+  assert.equal(btn.html, '收起 ▴');
+  assert.equal(ev.stopped, true, '不让这一击再冒泡到消息流的别的委托');
+  T.teamRowClick(mkEv(btn), () => went.push('x'));
+  assert.equal(row.classList.contains('open'), false);
+  assert.equal(btn.html, '展开 ▾');
+  const lost = mkEv(mkBtn({ 'data-hg-team-go': 1 }, null));
+  lost.target.closest().dataset.hgTeamGo = '';
+  assert.equal(T.teamRowClick(lost, () => went.push('不该来')), true);
+  assert.deepEqual(went, ['member-1'], '没有会话号的按钮点了也不切');
+  assert.equal(T.teamRowClick(mkEv(go), null), true, '没给切会话的函数也不崩');
+});
+
+/** input-fx.js 的候选下拉五个函数 + teamdirect 的纯函数段，配假输入框真跑。 */
+function loadMention(fx) {
+  const ctx = { _hgInput: fx.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: fx.el,
+    _HG: fx.hg, fetch: (...a) => fx.fetch(...a), rosterPosts: (...a) => fx.rosterPosts(...a), esc,
+    renderOverlay: (t) => fx.calls.push(['overlay', t]), requestAnimationFrame: (fn) => fn(),
+    _HG_MENTION_FILES: [] };
+  const fns = ['function closeMention() {', 'function updateMention(team) {', 'function renderMention(loading) {',
+    'function handleMentionKey(e) {', 'function selectMention(it) {'].map((h) => cutFn(INPUT, h)).join('\n');
+  vm.runInNewContext(PURE + '\n' + fns + '\nthis.M = { updateMention, renderMention, handleMentionKey, selectMention, closeMention };', ctx);
+  return ctx.M;
+}
+const mkInput = (value, caret) => ({ value, style: {}, sel: null,
+  selectionStart: caret == null ? value.length : caret,
+  focus() { this.focused = true; }, setSelectionRange(a, b) { this.sel = [a, b]; } });
+const LEAD = { role: 'lead', members: [{ team_name: '审核' }, { team_name: 'worker#1' }] };
+const POSTS4 = [{ name: '审核' }, { name: '设计' }, { name: '执行' }];
+const FILES1 = [{ name: 'a.js', path: 'D:/w/a.js' }];
+function mkFx(value, team, posts) {
+  const fx = { input: mkInput(value), el: { style: { display: 'none' }, innerHTML: '' }, hg: { mention: null },
+    calls: [], team, posts: posts === undefined ? POSTS4 : posts,
+    fetch: () => Promise.resolve({ json: () => Promise.resolve({ ok: true, files: FILES1 }) }),
+    rosterPosts: () => Promise.resolve(fx.posts) };
+  fx.M = loadMention(fx);
+  return fx;
+}
+
+test('真跑 @ 下拉：团队负责人的输入框里，岗位一组排在文件前面，标出谁已就位', async () => {
+  const fx = mkFx('@审', LEAD);
+  fx.input.selectionStart = 2;
+  fx.M.updateMention(fx.team);
+  assert.equal(fx.el.style.display, 'block');
+  assert.equal(fx.el.innerHTML, '<div class="hg-pop-empty">搜索文件…</div>', '先画 loading');
+  await tick(); await tick();
+  assert.equal(fx.hg.mention.posts.length, 1);
+  const html = fx.el.innerHTML;
+  const a = html.indexOf('>团队角色<'), b = html.indexOf('@审核'), c = html.indexOf('>文件<'), d = html.indexOf('<b>a.js</b>');
+  assert.ok(0 <= a && a < b && b < c && c < d, [a, b, c, d].join(','));
+  assert.ok(html.includes('<span>已就位</span>'));
+  assert.ok(html.includes('data-mi="0"') && html.includes('data-mi="1"'), '岗位 0、文件 1：上下键按这个序号走');
+  assert.ok(!html.includes('无匹配文件'));
+
+  // 换一个岗位没就位的负责人：写「还没就位」
+  const g = mkFx('@执', { role: 'lead', members: [] });
+  g.M.updateMention(g.team);
+  await tick(); await tick();
+  assert.ok(g.el.innerHTML.includes('<b>@执行</b><span>还没就位，@ 它的时候自动拉起</span>'));
+  assert.ok(!g.el.innerHTML.includes('@审核'), '只列对得上已打的字的');
+});
+
+test('真跑 @ 下拉：不是团队负责人、或者 @ 不在行首 / 空白后面，就没有岗位这一组', async () => {
+  for (const team of [{ role: 'member', members: [] }, { role: 'none', off: true, members: [] }, null]) {
+    const fx = mkFx('@审', team);
+    fx.M.updateMention(team);
+    await tick(); await tick();
+    assert.ok(fx.el.innerHTML.includes('<b>a.js</b>') && !fx.el.innerHTML.includes('团队角色'), '只列文件');
+    assert.equal(fx.hg.mention.posts, null);
+  }
+  const mail = mkFx('x@审', LEAD);
+  mail.input.selectionStart = 3;
+  mail.M.updateMention(mail.team);
+  await tick(); await tick();
+  assert.ok(!mail.el.innerHTML.includes('团队角色'), '紧跟在字后面的 @ 不带岗位——哪怕后面打的字对得上岗位名');
+  assert.equal(mail.el.style.display, 'block', '文件那一组照常：对不上的 @ 还是文件引用');
+  // 负责人打了一个对不上任何岗位的 @：岗位那一组是空的、先回来——不能因此把下拉关掉，
+  // 晚到的文件那一组还要画出来
+  const miss = mkFx('@zz', LEAD);
+  miss.M.updateMention(miss.team);
+  await tick(); await tick();
+  assert.equal(miss.el.style.display, 'block', '下拉没关');
+  assert.ok(miss.el.innerHTML.includes('<b>a.js</b>') && !miss.el.innerHTML.includes('团队角色'));
+  // 岗位、文件都对不上：关掉
+  const none2 = mkFx('@zz', LEAD);
+  none2.fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true, files: [] }) });
+  none2.M.updateMention(none2.team);
+  await tick(); await tick();
+  assert.equal(none2.el.style.display, 'none');
+  const mid = mkFx('看下 @审 这个', LEAD);
+  mid.input.selectionStart = 5;
+  mid.M.updateMention(mid.team);
+  await tick(); await tick();
+  assert.ok(mid.el.innerHTML.includes('团队角色'), '空白后面的 @ 带');
+  // 对照（变异）：门拿掉，成员会话也带岗位
+  const ungated = INPUT.replace("if (team && team.role === 'lead' && atMentionable(before, at)) {", 'if (true) {');
+  assert.notEqual(ungated, INPUT);
+  const bad = mkFx('x@审', { role: 'member', members: [] });
+  const src2 = PURE + '\n' + ['function updateMention(team) {', 'function renderMention(loading) {', 'function closeMention() {']
+    .map((h) => cutFn(ungated, h)).join('\n') + '\nthis.M = { updateMention };';
+  const c2 = { _hgInput: bad.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: bad.el,
+    _HG: bad.hg, fetch: (...a) => bad.fetch(...a), rosterPosts: (...a) => bad.rosterPosts(...a), esc };
+  vm.runInNewContext(src2, c2);
+  bad.input.selectionStart = 3;
+  c2.M.updateMention({ role: 'member', members: [] });
+  await tick(); await tick();
+  assert.ok(bad.el.innerHTML.includes('团队角色'), '变异之后成员会话、字后面的 @ 也带岗位');
+});
+
+test('真跑 @ 下拉：上下键跨着两组走；选中岗位插入「@岗位名 」，选中文件还是老样子', async () => {
+  const fx = mkFx('@', LEAD);
+  fx.M.updateMention(fx.team);
+  await tick(); await tick();
+  assert.equal(fx.hg.mention.posts.length, 3);
+  const key = (k) => fx.M.handleMentionKey({ key: k, preventDefault() { fx.calls.push(['pd', k]); } });
+  assert.equal(key('ArrowDown'), true);
+  assert.equal(fx.hg.mention.sel, 0);
+  assert.ok(fx.el.innerHTML.includes('<div class="hg-mention-item sel" data-mi="0"><b>@审核</b>'));
+  key('ArrowDown'); key('ArrowDown'); key('ArrowDown');
+  assert.equal(fx.hg.mention.sel, 3, '走到文件那一项');
+  assert.ok(fx.el.innerHTML.includes('<div class="hg-mention-item sel" data-mi="3"><b>a.js</b>'));
+  key('ArrowDown');
+  assert.equal(fx.hg.mention.sel, 0, '到底回头');
+  key('ArrowUp');
+  assert.equal(fx.hg.mention.sel, 3);
+  key('ArrowDown');
+  assert.equal(fx.M.selectMention(fx.hg.mention.posts[0]), undefined);
+  assert.equal(fx.input.value, '@审核 ');
+  assert.deepEqual(fx.input.sel, [4, 4]);
+  assert.equal(fx.input.focused, true);
+  assert.equal(fx.hg.mention, null, '选完就关');
+  assert.equal(fx.el.style.display, 'none');
+  assert.deepEqual(fx.calls, [['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'],
+    ['pd', 'ArrowDown'], ['pd', 'ArrowUp'], ['pd', 'ArrowDown']], '选中岗位不走文件高亮');
+  // 选文件：插入路径、登记高亮
+  const fy = mkFx('看 @a', LEAD, []);
+  fy.input.selectionStart = 4;
+  fy.M.updateMention(fy.team);
+  await tick(); await tick();
+  fy.M.handleMentionKey({ key: 'Tab', preventDefault() {} });
+  assert.equal(fy.input.value, '看 D:/w/a.js ');
+  assert.deepEqual(fy.calls, [['overlay', '看 D:/w/a.js ']], '文件才走高亮');
+  // 这一来 @ 已经关了 / 挪了位：迟到的岗位表响应丢掉
+  const late = mkFx('@审', LEAD);
+  let give;
+  late.rosterPosts = () => new Promise((r) => { give = r; });
+  late.M.updateMention(late.team);
+  late.M.closeMention();
+  give(POSTS4);
+  await tick(); await tick();
+  assert.equal(late.hg.mention, null);
+  assert.equal(late.el.style.display, 'none');
+});
+
+/** chatctl.js 的发送分流那一段（quoteHead + sendDirect），配假的输入框、附件、请求真跑。 */
+function mkSend(reply) {
+  const calls = [];
+  const fx = { calls, hg: { sid: 'L', attsBy: { L: [1] }, histNav: { i: 1 },
+    quote: { who: '负责人', text: '上一条回复' },
+    atts: [{ isImg: true, path: 'D:/a.png' }, { isImg: false, path: 'D:/b.txt' }] },
+    input: mkInput('  @审核 看一下  '), sent: [] };
+  fx.fetch = (url, opt) => { fx.sent.push([url, JSON.parse(opt.body)]); return reply(opt); };
+  const ctx = { _HG: fx.hg, _hgInput: fx.input, directOutcome: M.directOutcome,
+    clearAtts: () => calls.push(['clearAtts']), renderOverlay: (t) => calls.push(['overlay', t]),
+    setQuote: (q) => calls.push(['setQuote', q]), _hgHistAppend: (sid, text) => calls.push(['hist', sid, text]),
+    showBanner: (t, ms, warn) => calls.push(['banner', t, ms, warn]), refreshSessions: () => calls.push(['refresh']),
+    fetch: (url, opt) => fx.fetch(url, opt) };
+  vm.runInNewContext(cutFn(CHAT, 'function quoteHead(q) {') + '\n' + cutFn(CHAT, 'async function sendDirect(text) {') +
+    '\nthis.M = { sendDirect, quoteHead };', ctx);
+  fx.M = ctx.M;
+  return fx;
+}
+const json = (data) => () => Promise.resolve({ json: () => Promise.resolve(data) });
+const TEXT = '@审核 看一下';
+
+test('真跑发送分流：请求带着原文、引用（另走 prefix）与附件；送到了才清输入框', async () => {
+  const fx = mkSend(json({ ok: true, direct: true, results: [{ post: '审核', sent: true }] }));
+  assert.equal(await fx.M.sendDirect(TEXT), true);
+  assert.deepEqual(fx.sent, [['/api/harness/team/direct', { sid: 'L', text: TEXT,
+    prefix: '[引用 负责人 的消息]\n上一条回复\n\n[我的问题]\n', images: ['D:/a.png'], files: ['D:/b.txt'] }]]);
+  assert.equal(fx.input.value, '');
+  assert.equal(fx.input.style.height, 'auto');
+  assert.deepEqual(fx.calls, [['overlay', ''], ['clearAtts'], ['setQuote', null], ['hist', 'L', TEXT], ['refresh']],
+    '全送到了不弹提示（那一行上写着呢）');
+  assert.deepEqual(fx.hg.attsBy, {}, '附件的暂存一并带走');
+  assert.equal(fx.hg.histNav, null);
+  // 引用太长照旧截断；没有引用就没有 prefix
+  assert.equal(fx.M.quoteHead({ who: 'a', text: 'x'.repeat(2001) }), '[引用 a 的消息]\n' + 'x'.repeat(2000) + '…（引用已截断）\n\n[我的问题]\n');
+  const noq = mkSend(json({ ok: true, direct: true, results: [{ post: '审核', queued: true }] }));
+  noq.hg.quote = null;
+  assert.equal(await noq.M.sendDirect(TEXT), true);
+  assert.equal(noq.sent[0][1].prefix, '');
+  assert.deepEqual(noq.calls.filter((c) => c[0] !== 'overlay' && c[0] !== 'clearAtts' && c[0] !== 'hist' && c[0] !== 'refresh'),
+    [['banner', '成员在忙，这句话排进了它的队列', 2600, false]]);
+});
+
+test('真跑发送分流：不是直达、被拒、网络异常各自怎么办——话不许无声消失', async () => {
+  const untouched = (fx) => { assert.equal(fx.input.value, '  @审核 看一下  '); assert.deepEqual(fx.calls, []); };
+  const notDirect = mkSend(json({ ok: true, direct: false }));
+  assert.equal(await notDirect.M.sendDirect(TEXT), false, '后端说不是直达：照常往下发');
+  untouched(notDirect);
+  assert.equal(notDirect.hg.quote.text, '上一条回复', '引用留给普通发送去拼');
+  const off = mkSend(json({ ok: false, code: 'TEAM_DISABLED', err: '这个会话没有开启团队' }));
+  assert.equal(await off.M.sendDirect(TEXT), false, '会话列表慢半拍：照常往下发');
+  untouched(off);
+  const gone = mkSend(json({ ok: false, code: 'TEAM_CALLER_UNKNOWN', err: '认不出调用者' }));
+  assert.equal(await gone.M.sendDirect(TEXT), false);
+  const net = mkSend(() => Promise.reject(new Error('断网')));
+  assert.equal(await net.M.sendDirect(TEXT), false, '网络异常：按普通消息再试一次');
+  untouched(net);
+  const void0 = mkSend(() => Promise.resolve({ json: () => Promise.resolve(null) }));
+  assert.equal(await void0.M.sendDirect(TEXT), false, '后端没给出话：也按普通消息发');
+  for (const code of ['TEAM_POST_LAUNCH_INVALID', 'TEAM_INVALID_ARGUMENT', 'TEAM_LEAD_REQUIRED']) {
+    const refused = mkSend(json({ ok: false, code, err: '「审核」岗配的方案已经不存在' }));
+    assert.equal(await refused.M.sendDirect(TEXT), true, '被后端拒了：这一条到此为止');
+    assert.equal(refused.input.value, '  @审核 看一下  ', '原文留在输入框里');
+    assert.deepEqual(refused.calls, [['banner', '「审核」岗配的方案已经不存在', 4200, true]], code);
+    assert.equal(refused.hg.quote.text, '上一条回复', '引用也没被吃掉');
+  }
+  const part = mkSend(json({ ok: true, direct: true,
+    results: [{ post: '审核', err: '成员会话没起来：端口被占' }, { post: '设计', sent: true }] }));
+  assert.equal(await part.M.sendDirect(TEXT), true);
+  assert.equal(part.input.value, '', '另一个送到了：输入框照清');
+  assert.ok(part.calls.some((c) => c[0] === 'banner' && c[1] === '「审核」没送到：成员会话没起来：端口被占' && c[3] === true));
+});

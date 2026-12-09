@@ -342,6 +342,25 @@ test('流水的一行与面板头部的一句话', () => {
   assert.equal(M.eventLine({ kind: 'muster_blocked', actor: 'system', text: '编队没能全就位（在干活的成员到了上限）' }),
     '系统 编队没能全就位（在干活的成员到了上限）');
   assert.equal(M.eventLine({ kind: 'muster', actor: 'system' }), '系统', '没有 text 就只剩是谁');
+  // 岗位自动接 / 没接成、用户 @ 成员、成员答复用户：后端给的 text 同样是完整的一句话；
+  // 直达的 actor 是 user（后端 types.USER），面板上写「用户」
+  assert.equal(M.eventLine({ kind: 'dispatch', actor: 'system', task: 'task-1', member: '审核',
+    text: '「审核」岗自动接了这个任务' }), '系统 任务 #1 「审核」岗自动接了这个任务');
+  assert.equal(M.eventLine({ kind: 'dispatch_blocked', actor: 'system', task: 'task-2', member: '审核',
+    text: '「审核」岗没能接下这个任务：任务 task-2 已被别人改过' }),
+    '系统 任务 #2 「审核」岗没能接下这个任务：任务 task-2 已被别人改过');
+  assert.equal(M.eventLine({ kind: 'direct', actor: 'user', text: '→ 「审核」：看一下登录页' }),
+    '用户 → 「审核」：看一下登录页');
+  assert.equal(M.eventLine({ kind: 'reply', actor: '审核', member: '审核', text: '答复了用户：没有越权' }),
+    '审核 答复了用户：没有越权');
+  // 对照（变异）：这四种没登记进 EVENT_KIND，种类名会原样插在句子前面
+  const unlisted2 = mutateSrc(PURE, "dispatch: '', dispatch_blocked: '', direct: '', reply: '',", '');
+  assert.equal(load(unlisted2).eventLine({ kind: 'dispatch', actor: 'system', task: 'task-1',
+    text: '「审核」岗自动接了这个任务' }), '系统 任务 #1 dispatch：「审核」岗自动接了这个任务');
+  // 对照（变异）：actor 是 user 的那一支拿掉，会原样显示成英文
+  const noUser = mutateSrc(PURE, "    : e.actor === 'user' ? '用户' : (e.actor || '?');", "    : (e.actor || '?');");
+  assert.equal(load(noUser).eventLine({ kind: 'direct', actor: 'user', text: '→ 「审核」：看一下' }),
+    'user → 「审核」：看一下');
   // 对照（变异）：这两种没登记进 EVENT_KIND，种类名会原样插在句子前面
   const unlisted = mutateSrc(PURE, "muster: '', muster_blocked: '',", '');
   assert.equal(load(unlisted).eventLine({ kind: 'muster', actor: 'system', text: '「审核」岗已就位' }), '系统 muster：「审核」岗已就位');
@@ -382,7 +401,8 @@ test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶�
                       '<span class="hg-member-tag" data-hg-membertag style="display:none"></span>']) {
     assert.ok(MAIN.includes(frag), 'main.js 的模板里找不到：' + frag);
   }
-  assert.match(MAIN, /import \{ teamMount \} from '\.\/teampanel\.js';/);
+  // teamOf 也从这里走：@ 候选下拉要知道当前会话在团队里的位置（见 team-direct.test.mjs）
+  assert.match(MAIN, /import \{ teamMount, teamOf \} from '\.\/teampanel\.js';/);
   assert.match(MAIN, /\n  teamMount\(\);\n/, '面板 DOM 就位后布线');
   // 顶层只声明：登记伪 tab 重建、布线都在函数里（缩进两格），不在模块顶层。
   // 允许的顶层行：import（含续行）、注释（// 与 /* * */）、const / let / function、

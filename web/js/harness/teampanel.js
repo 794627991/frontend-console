@@ -232,19 +232,22 @@ const EVENT_KIND = {
   set_dependencies: '改了任务的依赖', complete: '完成了任务', reopen: '重新打开了任务',
   reassign: '改了任务的负责人', delete: '删了任务', report: '汇报了进展',
   spawn: '拉起了成员', member_removed: '移除了成员', corrupt: '任务板文件损坏，已隔离并从空板重来',
-  // 岗位就位 / 没就位成：后端给的 text 已经是完整的一句话（「审核」岗已就位），前面不再接动作
-  muster: '', muster_blocked: '',
+  // 岗位就位 / 没就位成、岗位自动接了任务 / 没接成、用户 @ 成员、成员答复用户：后端给的
+  // text 已经是完整的一句话（「审核」岗已就位），前面不再接动作
+  muster: '', muster_blocked: '', dispatch: '', dispatch_blocked: '', direct: '', reply: '',
 };
 
 /** 流水的一行：谁 · 对哪个任务 · 做了什么。 */
 function eventLine(e) {
   if (!e) return '';
-  const who = e.actor === 'lead' ? '负责人' : e.actor === 'system' ? '系统' : (e.actor || '?');
+  const who = e.actor === 'lead' ? '负责人' : e.actor === 'system' ? '系统'
+    : e.actor === 'user' ? '用户' : (e.actor || '?');
   const what = e.task ? '任务 ' + String(e.task).replace(/^task-/, '#') + ' ' : '';
   const kind = e.kind in EVENT_KIND ? EVENT_KIND[e.kind] : (e.kind || '');
   const text = e.text || '';
-  // 「谁」与后面那一段按空格拼；动作是空的（就位事件）时只剩「谁」加它说的那句话
-  const act = (what + kind + (text ? (kind ? '：' + text : ' ' + text) : '')).trim();
+  // 「谁」与后面那一段按空格拼；动作是空的（就位、自动接这类系统事件）时只剩「谁」加
+  // 它说的那句话——带任务号的，句子紧跟在任务号后面
+  const act = (what + (kind ? kind + (text ? '：' + text : '') : text)).trim();
   return [who, act].filter(Boolean).join(' ');
 }
 

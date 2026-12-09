@@ -433,6 +433,27 @@ def test_reassign_rejects_completed_task(board):
         SV.update("root1", LEAD, "task-1", cur["revision"], "reassign", owner="worker#1")
 
 
+def test_check_assignable_refuses_what_reassign_would_refuse_without_changing_a_thing(board):
+    """给「指派之前先要做事」的调用方看一眼用的：与 reassign 同一组条件，且只读。"""
+    a = _task()
+    b = _task("task-2", blocked_by=["task-1"], archetype="reviewer")
+    for tid, rev, code in (("task-2", b["revision"], "TEAM_TASK_BLOCKED"),
+                           ("task-2", 99, "TEAM_TASK_STALE_REVISION"),
+                           ("task-2", "1", "TEAM_INVALID_ARGUMENT"),
+                           ("task-9", 1, "TEAM_TASK_NOT_FOUND")):
+        with _err(code):
+            SV.check_assignable("root1", LEAD, tid, rev)
+        assert SV.get("root1", LEAD, "task-2")["revision"] == b["revision"], "只读：不记流水、不增 revision"
+    SV.update("root1", board["W"], "task-1", a["revision"], "claim")
+    cur = SV.update("root1", board["W"], "task-1", 2, "complete")
+    with _err("TEAM_TASK_INVALID_TRANSITION"):
+        SV.check_assignable("root1", LEAD, "task-1", cur["revision"])
+    got = SV.check_assignable("root1", LEAD, "task-2", b["revision"])
+    assert (got["id"], got["ready"]) == ("task-2", True), "依赖齐了：返回任务的当前视图"
+    with _err("TEAM_MEMBER_NOT_FOUND"):          # 成员身份不在这块板上：与读任务同一道门
+        SV.check_assignable("root1", _member("s-nobody", "nobody#1"), "task-2", b["revision"])
+
+
 # ---- 汇报 ----
 
 def test_report_appends_without_bumping_task_revision(board):

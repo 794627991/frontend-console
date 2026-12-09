@@ -11,9 +11,14 @@
     原型不点名岗位，没有这一条，用户给审核配的模型就被绕过去了；
   3 编队没规定（返回空，由调用方按「负责人给的 model → 跟负责人」定）。
 方案与模型此刻还用不用得了（方案被删、模型被移出表）不在这里判：那要读方案表。
+
+另有两份规则也在这里（都是纯函数）：用户 @ 岗位的写法（parse_direct）与岗位自动接
+任务的范围（due_posts）。范围由用户在编队里定——只有触发方式是「自动接」的岗位、任务
+又显式标了原型才自动；其余任务照旧就绪也不开始（用户拍板「任务板是账本不是调度器」）。
 """
 import re
 
+from . import graph as _G
 from . import types as _T
 from .archetypes import ARCHETYPES, clean_archetype
 
@@ -205,4 +210,110 @@ def public_post(post, resolved=None):
     out["configured"] = _configured(post)
     if resolved:
         out["resolved"] = dict(resolved)
+    return out
+
+
+# ---- 用户 @ 岗位 ----
+
+def parse_direct(text, posts):
+    """用户在负责人输入框里打的「@岗位 正文」→ (去重后的岗位列表, 正文)。
+
+    消息 trim 后以 @ 开头才算直达；逐个吃开头的 @名字 记号，名字到下一个空白为止，
+    必须与岗位名精确相符。第一个记号就不是岗位 → ([], 原文)，这条不是直达，照常发给
+    负责人。后面的记号对不上 → 从它开始全是正文，不报错（正文里本来就可能有 @）。
+    同一个岗位出现两次只算一次。规则只有这一份，前端的候选下拉只做提示。"""
+    s = str(text or "").strip()
+    if not s.startswith("@") or not isinstance(posts, (list, tuple)):
+        return [], s
+    targets, seen = [], set()
+    body_at = len(s)            # 只有记号、没有正文
+    at = 0                      # 当前这个记号的 @ 在哪
+    while True:
+        j = at + 1              # 名字到下一个空白为止
+        while j < len(s) and not s[j].isspace():
+            j += 1
+        post = post_by_name(posts, s[at + 1:j])
+        if post is None:
+            body_at = at        # 从这个对不上的记号开始全是正文
+            break
+        if post["id"] not in seen:
+            seen.add(post["id"])
+            targets.append(post)
+        k = j                   # 跳过记号之间的空白
+        while k < len(s) and s[k].isspace():
+            k += 1
+        if k >= len(s):
+            break
+        if s[k] != "@":
+            body_at = k
+            break
+        at = k
+    if not targets:
+        return [], s
+    return targets, s[body_at:].strip()
+
+
+# ---- 自动接 ----
+
+def _seat_of(board, post_id):
+    """占着某个岗位的成员登记；没人占返回 None。"""
+    return next((m for m in board["members"] if m.get("post") == post_id), None)
+
+
+def _held_back(board):
+    """被放回之后没人再动过的任务：不自动接。放回有三种——成员做不了放回（release）、
+    负责人重新打开（reopen）、负责人取消指派（流水里也是 reassign，但任务回到了没人持有）。
+
+    成员做不了把任务放回去，岗位转头又把它接走，它再做不了、再放回——成了一个自己
+    转圈的循环，每圈都花一轮模型。负责人取消指派是明摆着不想让这个岗位做它（多半是要
+    派给别人），接回去等于取消不了。要让它重新自动接，得有人动它一下：指派、改依赖、
+    改说明都会在流水里留下新的一条。"""
+    last = {}
+    for e in board["events"]:
+        if e.get("task"):
+            last[e["task"]] = e["kind"]
+    held = {tid for tid, kind in last.items() if kind in ("release", "reopen")}
+    held |= {t["id"] for t in board["tasks"]
+             if last.get(t["id"]) == "reassign" and t.get("owner") is None}
+    return held
+
+
+def due_posts(board, posts, is_busy):
+    """板上哪些任务该由哪个岗位自动接 → [(岗位, 任务)]，按板上的任务顺序。
+
+    一个任务该被自动接，要同时满足四条：待处理、依赖全部完成、没有人持有、标了原型；
+    并且编队里有原型相同、触发方式是「自动接」的岗位；被放回 / 重新打开 / 取消指派之后
+    没人再动过的不算（_held_back）。挑岗位按编队顺序：先挑手上没有活的、这一轮还没接活、
+    而且当前不忙的；只剩在忙的就给它（消息排进它的收件箱）。一个岗位手上同时只有一件：
+    它的席位成员名下还有进行中的任务就不再接，排着的任务等它做完，下一次改板时再接——
+    一口气把几件都压给它，它自己排不出先后。同原型配两个岗位就能两个一起接。
+    is_busy(成员名) 由调用方给（看会话对象是调用方的事）。"""
+    holding = {t.get("owner") for t in board["tasks"] if t.get("status") == "in_progress"}
+
+    def idle(post):
+        m = _seat_of(board, post["id"])
+        return m is None or (m["name"] not in holding and not is_busy(m["name"]))
+
+    def free(post):
+        m = _seat_of(board, post["id"])
+        return m is None or m["name"] not in holding
+
+    out, taken = [], set()
+    held = _held_back(board)
+    tasks = board["tasks"]
+    for task in tasks:
+        if task.get("status") != "pending" or task.get("owner") is not None:
+            continue
+        arch = task.get("archetype")
+        if (not arch or task["id"] in held
+                or not _G.task_ready(tasks, task)):
+            continue
+        able = [p for p in posts
+                if p["archetype"] == arch and p["trigger"] == "task"
+                and p["id"] not in taken and free(p)]
+        if not able:
+            continue
+        pick = next((p for p in able if idle(p)), able[0])
+        out.append((pick, task))
+        taken.add(pick["id"])
     return out

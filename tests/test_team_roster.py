@@ -346,3 +346,206 @@ def test_a_seat_member_carries_its_post_and_a_temporary_one_does_not():
         "name": "审核", "sid": "s1", "archetype": "reviewer", "created_at": 7, "post": "rev"}
     assert "post" not in T.new_member("worker#1", "s2", "worker", now=7)
     assert "post" not in T.new_member("worker#1", "s2", "worker", post=None, now=7)
+
+
+# ================================================================ 用户 @ 岗位的写法
+
+def _by_name(posts, *names):
+    return [next(p for p in posts if p["name"] == n) for n in names]
+
+
+@pytest.mark.parametrize("text, names, body", [
+    ("@审核 帮我看下刚才的改动有没有越界", ["审核"], "帮我看下刚才的改动有没有越界"),
+    ("@设计 @执行 接口按 v2 来", ["设计", "执行"], "接口按 v2 来"),
+    ("@审核 @张三 再看一眼", ["审核"], "@张三 再看一眼"),
+    ("@审核\n帮我看看", ["审核"], "帮我看看"),
+    ("@审核\u3000全角空格也算空白", ["审核"], "全角空格也算空白"),
+    ("   @审核 前后有空白   ", ["审核"], "前后有空白"),
+    ("@审核 @审核 重复点名只算一次", ["审核"], "重复点名只算一次"),
+    ("@审核", ["审核"], ""),
+    ("@设计 @不存在正文紧挨着它", ["设计"], "@不存在正文紧挨着它"),
+    ("你好 @审核", [], "你好 @审核"),
+    ("叫审核 看一下", [], "叫审核 看一下"),          # 没有 @：头一个字去掉恰好是岗位名也不算
+    ("@x.y 是配置文件", [], "@x.y 是配置文件"),
+    ("@审核审核 帮我", [], "@审核审核 帮我"),
+    ("@审 核 帮我", [], "@审 核 帮我"),
+    ("@张三 @审核 你看", [], "@张三 @审核 你看"),
+    ("", [], ""),
+    ("@@审核 帮我", [], "@@审核 帮我"),
+])
+def test_a_message_whose_first_token_is_a_post_goes_to_that_post(text, names, body):
+    """规则只有这一份：trim 后以 @ 开头才算直达；逐个吃开头的 @岗位 记号，名字到空白
+    为止、要与岗位名精确相符；第一个记号就不是岗位 → 整条照常发给负责人；后面的记号
+    对不上 → 从它开始全是正文。"""
+    posts = R.default_roster()
+    assert R.parse_direct(text, posts) == (_by_name(posts, *names), body)
+
+
+def test_direct_parsing_never_crashes_on_odd_input():
+    posts = R.default_roster()
+    assert R.parse_direct(None, posts) == ([], "")
+    assert R.parse_direct(42, posts) == ([], "42")
+    assert R.parse_direct("@审核 帮我", []) == ([], "@审核 帮我"), "编队是空的：没有直达这回事"
+    assert R.parse_direct("@审核 帮我", None) == ([], "@审核 帮我")
+
+
+def test_a_post_whose_name_is_ascii_is_still_matched_exactly():
+    posts = R.clean_roster([_post("Rev", "reviewer"), _post("审核", "designer")])
+    assert [p["name"] for p in R.parse_direct("@Rev 看一下", posts)[0]] == ["Rev"]
+    assert R.parse_direct("@rev 看一下", posts) == ([], "@rev 看一下"), "大小写精确"
+
+
+# ================================================================ 岗位自动接的范围
+
+def _board(tasks, members=(), events=()):
+    return {"tasks": list(tasks), "members": list(members), "events": list(events)}
+
+
+def _task(tid, arch=None, status="pending", owner=None, blocked_by=()):
+    t = T.new_task(tid, "任务" + tid, "说明", list(blocked_by), [], arch)
+    if status != "pending":
+        t["status"], t["started_at"] = status, 5
+    t["owner"] = owner
+    return t
+
+
+def _ev(kind, task=None, actor="lead"):
+    e = {"seq": 1, "at": 1, "kind": kind, "actor": actor}
+    if task:
+        e["task"] = task
+    return e
+
+
+def _names(plan):
+    return [(p["name"], t["id"]) for p, t in plan]
+
+
+def test_a_ready_unowned_task_marked_for_an_auto_post_is_taken_by_it():
+    posts = R.default_roster()
+    board = _board([_task("task-1", "reviewer")])
+    assert _names(R.due_posts(board, posts, lambda name: False)) == [("审核", "task-1")]
+    assert _names(R.due_posts(board, posts, lambda name: True)) == [("审核", "task-1")], \
+        "成员在忙照常指派：消息排进它的收件箱"
+
+
+@pytest.mark.parametrize("task, why", [
+    (_task("task-1", "reviewer", status="in_progress", owner="worker#1"), "已有人持有"),
+    (_task("task-1", "reviewer", status="completed"), "已完成"),
+    (_task("task-1", None), "没标原型"),
+    (_task("task-1", "worker"), "执行岗默认点名才动"),
+    (_task("task-1", "reviewer", blocked_by=["task-9"]), "依赖没完成"),
+])
+def test_anything_else_is_left_alone(task, why):
+    posts = R.default_roster()
+    assert R.due_posts(_board([task]), posts, lambda name: False) == [], why
+
+
+def test_a_task_becomes_due_when_its_blocker_completes():
+    posts = R.default_roster()
+    done = dict(_task("task-1", "worker", status="completed"), completed_at=9)
+    review = _task("task-2", "reviewer", blocked_by=["task-1"])
+    assert _names(R.due_posts(_board([done, review]), posts, lambda name: False)) == [("审核", "task-2")]
+
+
+def test_a_task_put_back_or_reopened_is_not_taken_again_until_someone_touches_it():
+    """成员做不了把任务放回去，岗位转头又接走就成了自己转圈的循环；要它重新自动接，
+    得有人在流水里再动它一下。"""
+    posts = R.default_roster()
+    task = _task("task-1", "reviewer")
+    for kind in ("release", "reopen"):
+        assert R.due_posts(_board([task], events=[_ev("create", "task-1"), _ev(kind, "task-1")]),
+                           posts, lambda name: False) == [], kind
+    # 动过之后（改说明、改依赖——指派给别人的 reassign 会让任务有人持有，本来就不接）
+    # 重新算该接的
+    for kind in ("edit", "set_dependencies"):
+        board = _board([task], events=[_ev("release", "task-1"), _ev(kind, "task-1")])
+        assert _names(R.due_posts(board, posts, lambda name: False)) == [("审核", "task-1")], kind
+    # 别的任务的流水不算动它
+    board = _board([task], events=[_ev("release", "task-1"), _ev("complete", "task-2")])
+    assert R.due_posts(board, posts, lambda name: False) == []
+
+
+def test_a_task_the_lead_unassigned_is_not_taken_back():
+    """负责人取消指派 = 把任务放回没人持有：多半是不想让这个岗位做（要派给别人）。
+    接回去的话「先取消指派、再 team_spawn 派给别人」这条路永远走不通。"""
+    posts = R.default_roster()
+    task = _task("task-1", "reviewer")
+    board = _board([task], events=[_ev("create", "task-1"),
+                                   _ev("reassign", "task-1"), _ev("reassign", "task-1")])
+    assert R.due_posts(board, posts, lambda name: False) == [], "最后一下是取消指派：不接"
+    # 之后有人动过它（改说明）就重新算该接的
+    board = _board([task], events=[_ev("reassign", "task-1"), _ev("edit", "task-1")])
+    assert _names(R.due_posts(board, posts, lambda name: False)) == [("审核", "task-1")]
+    # 流水里最后一条是「指派给某人」的 reassign 时任务有人持有，本来就不该接——不被上一条误伤
+    held = dict(task, status="in_progress", owner="worker#1")
+    assert R.due_posts(_board([held], events=[_ev("reassign", "task-1")]), posts,
+                       lambda name: False) == []
+
+
+def test_the_post_is_chosen_in_roster_order_preferring_one_that_is_free():
+    posts = R.clean_roster([_post("复审甲", "reviewer"), _post("复审乙", "reviewer")])
+    members = [T.new_member(p["name"], "s%d" % i, "reviewer", now=1, post=p["id"])
+               for i, p in enumerate(posts)]
+    busy = {"复审甲"}
+    is_busy = lambda name: name in busy
+    task = _task("task-1", "reviewer")
+    assert _names(R.due_posts(_board([task], members), posts, is_busy)) == [("复审乙", "task-1")], \
+        "甲正忙、乙空着：给乙"
+    busy.add("复审乙")
+    assert _names(R.due_posts(_board([task], members), posts, is_busy)) == [("复审甲", "task-1")], \
+        "都在忙：给编队顺序最前的那个"
+    busy.clear()
+    assert _names(R.due_posts(_board([task], members), posts, is_busy)) == [("复审甲", "task-1")]
+
+
+def test_one_post_takes_one_task_a_round_and_two_posts_take_two():
+    posts = R.clean_roster([_post("复审甲", "reviewer"), _post("复审乙", "reviewer")])
+    members = [T.new_member(p["name"], "s%d" % i, "reviewer", now=1, post=p["id"])
+               for i, p in enumerate(posts)]
+    tasks = [_task("task-1", "reviewer"), _task("task-2", "reviewer"), _task("task-3", "reviewer")]
+    assert _names(R.due_posts(_board(tasks, members), posts, lambda name: False)) == [
+        ("复审甲", "task-1"), ("复审乙", "task-2")], "第三件留着，等谁做完手上的再接"
+    assert _names(R.due_posts(_board(tasks), posts, lambda name: False)) == [
+        ("复审甲", "task-1"), ("复审乙", "task-2")], "岗位还没就位的照样算它接（调用方补建之后再指派）"
+
+
+def test_a_post_whose_member_still_holds_a_task_waits_until_that_is_done():
+    """一次建两件、分两次建两件，结果要一样：岗位手上同时只有一件。"""
+    posts = R.clean_roster([_post("复审甲", "reviewer"), _post("复审乙", "reviewer")])
+    members = [T.new_member(p["name"], "s%d" % i, "reviewer", now=1, post=p["id"])
+               for i, p in enumerate(posts)]
+    doing = _task("task-1", "reviewer", status="in_progress", owner="复审甲")
+    waiting = _task("task-2", "reviewer")
+    assert _names(R.due_posts(_board([doing, waiting], members), posts, lambda name: False)) == [
+        ("复审乙", "task-2")], "甲手上有一件：给乙"
+    doing2 = _task("task-3", "reviewer", status="in_progress", owner="复审乙")
+    assert R.due_posts(_board([doing, doing2, waiting], members), posts, lambda name: False) == [], \
+        "两个手上都有活：等着，不往任何人的收件箱里压"
+    done = dict(doing, status="completed")
+    assert _names(R.due_posts(_board([done, doing2, waiting], members), posts, lambda name: False)) == [
+        ("复审甲", "task-2")], "甲做完了：它接"
+    # 是别人（临时成员）拿着进行中的任务，不算这个岗位忙
+    others = _task("task-1", "reviewer", status="in_progress", owner="worker#1")
+    assert _names(R.due_posts(_board([others, waiting], members), posts, lambda name: False)) == [
+        ("复审甲", "task-2")]
+
+
+def test_whether_a_seated_member_is_busy_is_asked_by_its_member_name():
+    posts = R.clean_roster([_post("复审甲", "reviewer"), _post("复审乙", "reviewer")])
+    asked = []
+    members = [T.new_member("甲", "s1", "reviewer", now=1, post=posts[0]["id"])]
+
+    def is_busy(name):
+        asked.append(name)
+        return True
+    task = _task("task-1", "reviewer")
+    assert _names(R.due_posts(_board([task], members), posts, is_busy)) == [("复审乙", "task-1")]
+    assert asked == ["甲"], "问的是席位成员的成员名；乙还没就位，不用问、也不在忙"
+    asked.clear()
+    assert _names(R.due_posts(_board([task], []), posts, is_busy)) == [("复审甲", "task-1")]
+    assert asked == [], "一个都还没就位：都算不忙"
+
+
+def test_an_empty_roster_or_board_dispatches_nothing():
+    assert R.due_posts(_board([]), R.default_roster(), lambda name: False) == []
+    assert R.due_posts(_board([_task("task-1", "reviewer")]), [], lambda name: False) == []

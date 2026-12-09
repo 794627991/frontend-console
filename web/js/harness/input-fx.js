@@ -4,6 +4,7 @@ import { esc, showBanner } from '../core/util.js';
 import { _hgAttsEl, _hgConn, _hgInput, _hgMentionEl, _hgOverlayEl, _hgWrap } from './state.js';
 import { _HARNESS_IMG_EXT, _HG } from './base.js';
 import { openLightbox } from './ask-md.js';
+import { applyPostMention, atMentionable, mentionList, mentionPosts, rosterPosts } from './teamdirect.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
   function _hgMentionReset() { _HG_MENTION_FILES.length = 0; }
   function closeMention() {
@@ -13,14 +14,25 @@ import { openLightbox } from './ask-md.js';
     if (_hgMentionEl) _hgMentionEl.style.display = 'none';
     _HG.mention = null;
   }
-  function updateMention() {
+  /** team 是当前会话在团队里的位置（teampanel.teamOf）：只有「团队开着的负责人」
+   *  才带岗位候选——成员会话的输入框是禁用的，@ 岗位也只在负责人的输入框里有意义。 */
+  function updateMention(team) {
     const pos = _hgInput.selectionStart;
     const before = _hgInput.value.slice(0, pos);
     const at = before.lastIndexOf('@');
     if (at === -1) { closeMention(); return; }
     const query = before.slice(at + 1);
     if (query.includes(' ')) { closeMention(); return; }
-    _HG.mention = { at, query, sel: -1, files: null };
+    _HG.mention = { at, query, sel: -1, files: null, posts: null };
+    // Agent Teams：@ 在行首或空白后面时，编队里的岗位也当候选（排在文件前面）。
+    // 岗位表带缓存；这一格 @ 已经关了或挪了位的迟到响应丢掉
+    if (team && team.role === 'lead' && atMentionable(before, at)) {
+      rosterPosts().then(posts => {
+        if (!_HG.mention || _HG.mention.at !== at) return;
+        _HG.mention.posts = mentionPosts(posts, query, new Set(team.members.map(m => m.team_name)));
+        renderMention();
+      }).catch(() => {});
+    }
     const cwd = (_hgConn.meta.cwd) || '';
     fetch(`/api/harness/files?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(query)}`)
       .then(r => r.json())
@@ -38,28 +50,57 @@ import { openLightbox } from './ask-md.js';
     // 直接放弃本次渲染（下一条 mention 输入会重建）。
     if (!_hgMentionEl) { _HG.mention = null; return; }
     const files = m.files || [];
-    if (!files.length && !loading) { closeMention(); return; }
+    const posts = m.posts || [];
+    // 文件那一组还没回来（files 是 null）时算还在等：岗位先到了也不能当成「什么都没有」
+    // 把下拉关掉——关了之后文件那一组的迟到响应就没人接了
+    const waiting = loading || m.files === null;
+    if (!files.length && !posts.length && !waiting) { closeMention(); return; }
     _hgMentionEl.style.display = 'block';
-    _hgMentionEl.innerHTML = loading && !files.length ? '<div class="hg-pop-empty">搜索文件…</div>'
-      : files.map((f, i) => `<div class="hg-mention-item${i === m.sel ? ' sel' : ''}" data-mi="${i}"><b>${esc(f.name)}</b><span>${esc(f.path)}</span></div>`).join('')
-        || '<div class="hg-pop-empty">无匹配文件</div>';
+    if (!files.length && !posts.length) {
+      _hgMentionEl.innerHTML = '<div class="hg-pop-empty">搜索文件…</div>';
+      return;
+    }
+    const all = mentionList(m);
+    const item = (i, name, sub) =>
+      `<div class="hg-mention-item${i === m.sel ? ' sel' : ''}" data-mi="${i}"><b>${esc(name)}</b><span>${esc(sub)}</span></div>`;
+    // 两组都在时各带一行组名；只有文件一组时维持原样（不加组名）
+    const group = posts.length && files.length;
+    _hgMentionEl.innerHTML =
+      (posts.length
+        ? (group ? '<div class="hg-mention-group">团队角色</div>' : '')
+          + posts.map((p, i) => item(i, '@' + p.name, p.seated ? '已就位' : '还没就位，@ 它的时候自动拉起')).join('')
+        : '')
+      + (files.length
+        ? (group ? '<div class="hg-mention-group">文件</div>' : '')
+          + files.map((f, i) => item(posts.length + i, f.name, f.path)).join('')
+        : (posts.length ? '' : '<div class="hg-pop-empty">无匹配文件</div>'));
   }
   function handleMentionKey(e) {
     const m = _HG.mention;
-    if (!m || !m.files || !m.files.length) return false;
-    if (e.key === 'ArrowDown') { e.preventDefault(); m.sel = m.sel < m.files.length - 1 ? m.sel + 1 : 0; renderMention(); return true; }
-    if (e.key === 'ArrowUp') { e.preventDefault(); m.sel = m.sel > 0 ? m.sel - 1 : m.files.length - 1; renderMention(); return true; }
+    const all = m ? mentionList(m) : [];
+    if (!m || !all.length) return false;
+    if (e.key === 'ArrowDown') { e.preventDefault(); m.sel = m.sel < all.length - 1 ? m.sel + 1 : 0; renderMention(); return true; }
+    if (e.key === 'ArrowUp') { e.preventDefault(); m.sel = m.sel > 0 ? m.sel - 1 : all.length - 1; renderMention(); return true; }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
       e.preventDefault();
-      selectMention(m.files[m.sel >= 0 ? m.sel : 0]);
+      selectMention(all[m.sel >= 0 ? m.sel : 0]);
       return true;
     }
     if (e.key === 'Escape') { e.preventDefault(); closeMention(); return true; }
     return false;
   }
-  function selectMention(f) {
-    if (!f) return;
+  function selectMention(it) {
+    if (!it) return;
     const m = _HG.mention;
+    if (it.kind === 'post') {          // Agent Teams：插入「@岗位名 」，不走文件高亮
+      const got = applyPostMention(_hgInput.value, m.at, it.name);
+      _hgInput.value = got.value;
+      closeMention();
+      _hgInput.focus();
+      requestAnimationFrame(() => _hgInput.setSelectionRange(got.caret, got.caret));
+      return;
+    }
+    const f = it;
     const before = _hgInput.value.slice(0, m.at);
     const rest = _hgInput.value.slice(m.at);
     const sp = rest.indexOf(' ');

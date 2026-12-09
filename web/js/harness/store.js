@@ -9,7 +9,7 @@ import { apiPost, showBanner } from '../core/util.js';
 import { _hgFlow } from './state.js';
 import { _HG } from './base.js';
 import { askDone, askRender } from './ask-md.js';
-import { grpEnsure, grpFinalize, phResume, renderAsst, renderUser } from './groups.js';
+import { addRow, grpEnsure, grpFinalize, phResume, renderAsst, renderUser } from './groups.js';
 import { _hgVisionResult, renderAudit, renderExit, renderPeer, renderRaw, renderRenew,
   renderSwitch, renderSysNote } from './relay.js';
 import { appendThinking, endThinking, startThinking } from './hist.js';
@@ -18,6 +18,7 @@ import { setBusy } from './fx.js';
 import { renderQueue } from './sessions.js';
 import { renderSideStatus } from './panel.js';
 import { _hgProjInit, _hgReduce } from './reducer.js';
+import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
   const _HG_STORE = {
     subs: [],            // 订阅回调列表 fn(dirtyKeys[])
     _raf: 0,
@@ -98,6 +99,10 @@ import { _hgProjInit, _hgReduce } from './reducer.js';
         case 'renew': renderRenew(e.text); break;
         case 'audit': renderAudit(e.text); break;
         case 'raw': renderRaw(e.text); break;
+        // Agent Teams：两行都落在根区（和用户气泡同级）——它们是用户与成员之间的
+        // 一问一答，不属于负责人任何一个回合
+        case 'team_direct': renderTeamDirect(e, addRow); break;
+        case 'team_reply': renderTeamReply(e, addRow); break;
         case 'sysnote': renderSysNote(e.kind, e.text); break;
         case 'model_switched': renderSwitch(e.text || '默认模型'); break;
         case 'turn_exit': renderExit(e.text); break;

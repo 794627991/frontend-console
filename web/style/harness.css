@@ -1217,6 +1217,8 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hg-mention-item:hover, .hg-mention-item.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .hg-mention-item.sel b { color: var(--accent); }
+/* @ 下拉里的组名（团队角色 / 文件）：两组都在时才画 */
+.hg-mention-group { padding: 4px 10px 2px; font-size: var(--fs-2xs, 10px); color: var(--muted); }
 
 /* ---- Lightbox ---- */
 .hg-lightbox { position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.82);
@@ -2789,6 +2791,35 @@
 /* 分屏 tab 条上的「任务管理」图标（ICO16 成员） */
 .hg-sub-tab.team .hg-sub-dir-tabico { display: inline-flex; align-items: center; color: var(--accent); }
 .hg-sub-tab.team .hg-sub-dir-tabico svg { width: 13px; height: 13px; }
+
+/* ---- 用户 @ 岗位：负责人消息流里的两行（用户直达的那一行、成员答复的回显那一行）。
+   落在根区、与气泡同宽；它是用户与成员之间的一问一答，不属于负责人任何一个回合，
+   所以不折进回合时间线。正文纯文本按原样换行；长了先收着，点「展开」看全文 ---- */
+.hg-flow > .h-team-row { width: min(820px, 100%); margin: 6px 0 2px; padding: 7px 12px 8px;
+  border: 1px solid var(--border); border-left: 2px solid var(--accent); border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-card) 70%, transparent); font-size: var(--fs-base); }
+.h-team-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h-team-ico { display: inline-flex; flex: none; color: var(--accent); }
+.h-team-ico svg { width: 14px; height: 14px; }
+.h-team-who { color: var(--fg-bright); font-weight: 600; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.h-team-state { flex: none; font-size: var(--fs-xs); color: var(--muted); }
+.h-team-state.sent { color: var(--heop-ok); }
+.h-team-state.queued { color: var(--neon-orange); }
+.h-team-state.bad { color: var(--heop-fail); }
+.h-team-go { margin-left: auto; flex: none; padding: 1px 8px; border: 1px solid var(--border);
+  border-radius: 10px; background: transparent; color: var(--accent); font-size: var(--fs-xs);
+  cursor: pointer; }
+.h-team-go:hover { border-color: var(--accent); }
+.h-team-body { margin-top: 4px; color: var(--fg); line-height: 1.65; white-space: pre-wrap;
+  word-break: break-word; }
+.h-team-row.longfold .h-team-body { max-height: 8.6em; overflow: hidden; }
+.h-team-row.longfold.open .h-team-body { max-height: none; overflow: visible; }
+.h-team-att { margin-top: 2px; font-size: var(--fs-xs); color: var(--muted); }
+.h-team-bad { margin-top: 4px; font-size: var(--fs-xs); color: var(--heop-fail); }
+.h-team-fold { margin-top: 4px; padding: 1px 10px; border: 1px solid var(--border); border-radius: 10px;
+  background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+.h-team-fold:hover { color: var(--accent); border-color: var(--accent); }
 
 /* ---- 编队（岗位表）弹窗：入口是面板头上的「编队」按钮。一行一个岗位，交代与原因另起一行 ---- */
 .hg-modal.hg-modal-vision.hg-roster { width: 780px; }

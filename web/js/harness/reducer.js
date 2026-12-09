@@ -88,6 +88,17 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
     raw(p, it, fx) {
       _hgEntryPush(p, { t: 'raw', text: it.text }, fx);
     },
+    // Agent Teams：负责人会话流里的两行——用户 @ 成员的那一行、成员答复的回显。
+    // 信封字段在顶层（team_direct）或在 it 里（hist 回放）都读得到：同一个形状
+    team_direct(p, it, fx) {
+      _hgEntryPush(p, { t: 'team_direct', text: it.text || '', to: it.to || [],
+                         results: it.results || [], nImages: it.nImages || 0,
+                         files: it.files || [] }, fx);
+    },
+    team_reply(p, it, fx) {
+      _hgEntryPush(p, { t: 'team_reply', text: it.text || '', member: it.member || '',
+                         msid: it.msid || '' }, fx);
+    },
     sysnote(p, it, fx) {
       _hgEntryPush(p, { t: 'sysnote', kind: it.kind || '', text: it.text }, fx);
     },

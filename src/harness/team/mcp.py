@@ -47,7 +47,9 @@ _LEAD_TOOLS = [
     _t("team_task_create",
        "在共享任务板上建一个任务（待认领、无负责人）。会产生代码改动的任务，建它的同时再建一条"
        "审核任务（archetype 填 reviewer，blocked_by 填那个任务，description 写明审什么、"
-       "按什么标准、PASS / FAIL 各怎么判），审核通过前不要向用户交付。",
+       "按什么标准、PASS / FAIL 各怎么判），审核通过前不要向用户交付。标了 archetype 的任务："
+       "编队里有同原型、自动接任务的岗位时，它一就绪就被那个岗位接走，返回里 taken_by "
+       "告诉你接走的是哪个岗位——不用再为它 team_spawn。",
        dict(_TASK_FIELDS, archetype={"type": "string", "enum": ["reviewer", "designer",
                                                                 "explorer", "worker"]}),
        ("subject", "description")),
@@ -81,6 +83,7 @@ _LEAD_TOOLS = [
        "会列在 deferred（已告诉它先别做），等依赖完成后用 team_send 让它认领。"
        "post 点名编队里的岗位（用户配的角色，成员名就是岗位名）：它用岗位的原型与模型；岗位已经"
        "有成员时不要再用它建——派任务用 team_task_update 的 reassign，续话用 team_send。"
+       "task_ids 点到的任务已经被岗位接走时报告 TEAM_TASK_TAKEN_BY_POST，不悄悄改派。"
        "同时最多 6 个成员在干活；成员共享同一个工作目录。",
        {"archetype": {"type": "string", "enum": ["reviewer", "designer", "explorer", "worker"],
                       "description": "成员原型（不点岗位时必填）：reviewer 只读审核 / designer 只出方案 / "
@@ -186,7 +189,10 @@ def compact(name, r):
             out["next_cursor"] = r["next_cursor"]
         return _dumps(out)
     if name in ("team_task_create", "team_task_get", "team_task_update"):
-        return _dumps(_pick(r, _FULL_KEYS))
+        out = _pick(r, _FULL_KEYS)
+        if name == "team_task_create" and "taken_by" in r:
+            out["taken_by"] = r["taken_by"]      # 建好就被岗位接走了：告诉负责人是谁
+        return _dumps(out)
     if name == "team_wait":
         out = {"timeout": bool(r.get("timeout")), "seq": r.get("seq"),
                "events": _strip(r.get("events") or []),

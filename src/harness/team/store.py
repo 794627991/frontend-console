@@ -108,6 +108,31 @@ def _mtime_ms(p):
         return _T.now_ms()
 
 
+_READ_TRIES = 8            # 读撞上「刚换上来的板正被别的程序占着」时最多试这么多次
+_READ_WAIT = 0.01          # 第一次等多久（秒），之后翻倍、封顶 0.08
+_sleep = time.sleep        # 测试替换这一个名字来快进等待——不动进程级的 time.sleep
+
+
+def _read_text(p):
+    """把板文件读成字符串；文件不存在返回 None。
+    PermissionError 重试一小会儿：写方刚把新板换上来，安全软件 / 索引正扫着它（默认的
+    open 不带 FILE_SHARE_DELETE，被独占持有的那一下打开就是拒绝访问）。写方那一侧有
+    replace_retry；读方不等的话，同一瞬间的每一次轮询、每一次工具调用都会白报一个
+    「读不出来」。真被占用（权限）重试完照旧抛。"""
+    wait = _READ_WAIT
+    for i in range(_READ_TRIES):
+        try:
+            with open(p, "r", encoding="utf-8-sig") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if i == _READ_TRIES - 1:
+                raise
+            _sleep(wait)
+            wait = min(wait * 2, 0.08)
+
+
 def _read(root_sid):
     """读盘并校验，不写盘。返回 (板, 路径, 损坏原因)：
     合法 → 盘上那份；文件不存在 → 新板；损坏 → 一块只在内存里的重建板（流水里
@@ -117,10 +142,7 @@ def _read(root_sid):
     root_sid = "" if root_sid is None else str(root_sid)
     p = board_path(root_sid)
     try:
-        with open(p, "r", encoding="utf-8-sig") as f:
-            raw = f.read()
-    except FileNotFoundError:
-        return _T.new_board(root_sid), p, ""
+        raw = _read_text(p)
     except OSError as e:
         raise _T.TeamError("任务板读不出来：%s" % e, "TEAM_STORE_IO")
     except UnicodeDecodeError as e:
@@ -130,6 +152,8 @@ def _read(root_sid):
         why = "文件不是 UTF-8 文本（%s）" % e
         _note_corrupt(board, why, at=_mtime_ms(p))
         return board, p, why
+    if raw is None:
+        return _T.new_board(root_sid), p, ""
     try:
         d = json.loads(raw)
         problems = _T.validate_board(d)

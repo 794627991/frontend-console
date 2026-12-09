@@ -17,6 +17,10 @@ HarnessSession 换成返回替身的工厂。任务板落在 pytest 的临时目
     读板的先后（两条路的交界上不丢事件）
   · team_spawn：登记、拉起、指派、首条说明；任何一步失败都撤回前面留下的东西
   · team_send、面板数据、开关（在跑的成员要先确认）、删会话的级联、会话列表
+  · 用户 @ 岗位（POST /direct）：不经负责人的模型直投成员；没就位的先补建；一个岗位
+    用不了整条拒、起不来逐项报；负责人怎么知道（三条路）与成员答复的回显
+  · 岗位自动接：哪些任务接、被谁接、放回的与取消指派的不接回、叫停期间不接、指派不了
+    记在板上
 """
 import json
 import os
@@ -39,12 +43,14 @@ from src.harness import team_routes as TR                   # noqa: E402
 from src.harness.team import roster as R                     # noqa: E402
 from src.harness.team import service as SVC                 # noqa: E402
 from src.harness.team import store as ST                    # noqa: E402
+from src.harness.team import types as T                     # noqa: E402
 
 LEAD_SID, MEM_SID = "lead-session-0001", "member-session-01"
 MEM2 = "member-session-02"
 BASE = "/api/harness/team"
 LEAD = {"sid": LEAD_SID, "lead": True}
 NOTE = SM.TEAM_NOTE_PREFIX
+REAL_MUSTER_LATER = TR._muster_later     # _set_roster 会把它桩掉：要走真后台线程的用例从这里取回去
 
 
 class FakeSession:
@@ -75,6 +81,11 @@ class FakeSession:
         self.ctx_used_live = kw.get("ctx_used_live", 0)
         self._tool = kw.get("tool")
         self.machine, self.inbox, self.sent = [], [], []
+        self.direct_flags = []           # 与 inbox 对齐：入队的每一条是不是用户 @ 的直达
+        self.admitted = []               # 与 inbox 对齐：入队时带的 (图片, 文件)
+        self.sent_args = []              # 发消息时带的 (图片, 文件)——附件跟着直达走
+        self.team_direct_turn = False
+        self.emitted = []                # emit 出去的事件（负责人会话流里的行）
         self._gen = 0                    # 世代号：/queue 入账的响应带上它
         self.killed, self.revives, self.starts = [], [], 0
         self._team_halt = False          # 用户叫停过；叫停、中断各记一笔（halts / interrupts）
@@ -84,6 +95,10 @@ class FakeSession:
         self.revive_ok = kw.get("revive_ok", True)
         self.start_error = kw.get("start_error")
         self._start_lock = threading.RLock()
+
+    def emit(self, item):
+        self.emitted.append(dict(item))
+        return item
 
     def start(self):
         self.starts += 1
@@ -99,13 +114,16 @@ class FakeSession:
         return "m%d" % len(self.machine)
 
     def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
-                    machine=False, key=None):
+                    machine=False, key=None, direct=False):
         self.inbox.append(text)
+        self.direct_flags.append(bool(direct))     # 这条是不是用户 @ 给它的
+        self.admitted.append((list(image_paths or []), list(file_paths or [])))
         return "u%d" % len(self.inbox)
 
     def send_message(self, text, image_paths=None, file_paths=None, boundary=True,
                      cmd=None, skip_capacity=False):
         self.sent.append((text, boundary))
+        self.sent_args.append((list(image_paths or []), list(file_paths or [])))
         if not self.send_ok:
             return False, self.send_err
         self.busy, self.busy_since = True, 222
@@ -1796,7 +1814,7 @@ def _set_roster(monkeypatch, posts=None):
     打桩：用例要么直接调 _muster 看同步结果，要么只关心「有没有被触发」。"""
     clean = R.default_roster() if posts is None else R.clean_roster(posts)
     monkeypatch.setattr(TR, "_roster", lambda: [dict(p) for p in clean])
-    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: None)
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None, then_dispatch=False: None)
     return clean
 
 
@@ -2000,7 +2018,7 @@ def test_building_a_task_or_dispatching_work_is_what_starts_the_team(env, app, m
     _set_roster(monkeypatch)
     _lead(env)
     calls = []
-    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: calls.append((root, s.sid, only)))
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None, then_dispatch=False: calls.append((root, s.sid, only)))
     _call(app, LEAD_SID, "team_task_list")
     _call(app, LEAD_SID, "team_task_create", subject="做", description="把登录页改一下")
     _call(app, LEAD_SID, "team_task_get", task_id="task-1")
@@ -2020,7 +2038,7 @@ def test_a_failed_tool_call_does_not_start_the_team(env, app, monkeypatch):
     _set_roster(monkeypatch)
     _lead(env)
     calls = []
-    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: calls.append(root))
+    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None, then_dispatch=False: calls.append(root))
     r = _call(app, LEAD_SID, "team_task_create", subject="缺说明")
     assert not r["ok"] and calls == []
 
@@ -2029,7 +2047,7 @@ def test_the_muster_runs_in_a_thread_and_the_empty_roster_starts_none(env, monke
     _lead(env)
     done, ran = threading.Event(), []
     monkeypatch.setattr(TR, "_roster", lambda: [])
-    monkeypatch.setattr(TR, "_muster", lambda root, s, only=None: ran.append((root, only)) or done.set())
+    monkeypatch.setattr(TR, "_muster", lambda root, s, only=None, then_dispatch=False: ran.append((root, only)) or done.set())
     TR._muster_later(LEAD_SID, _lead_s())
     assert ran == [], "编队是空的：连线程都不起"
     monkeypatch.setattr(TR, "_roster", lambda: R.default_roster())
@@ -2055,10 +2073,11 @@ def test_turning_the_team_on_triggers_the_muster_and_turning_it_off_does_not(env
     _set_roster(monkeypatch)
     _lead(env, team=False)
     calls = []
-    monkeypatch.setattr(TR, "_muster_later", lambda root, s, only=None: calls.append(root))
-    assert _mode(app, LEAD_SID, on=True)["ok"] and calls == [LEAD_SID]
-    assert _mode(app, LEAD_SID, on=False)["ok"] and calls == [LEAD_SID]
-    assert _mode(app, LEAD_SID, on=True)["ok"] and calls == [LEAD_SID, LEAD_SID]
+    monkeypatch.setattr(TR, "_muster_later",
+                        lambda root, s, only=None, then_dispatch=False: calls.append((only, then_dispatch)))
+    assert _mode(app, LEAD_SID, on=True)["ok"] and calls == [(None, True)], "开团队：补齐全编队，再看板上攒下的任务"
+    assert _mode(app, LEAD_SID, on=False)["ok"] and calls == [(None, True)]
+    assert _mode(app, LEAD_SID, on=True)["ok"] and calls == [(None, True)] * 2
 
 
 def test_a_post_that_cannot_launch_is_left_empty_and_said_once(env, app, monkeypatch):
@@ -2325,4 +2344,665 @@ def test_the_lead_rules_name_the_posts_and_tell_the_lead_to_dispatch(env, monkey
     assert 'team_spawn(post="岗位名", task_ids=[…])' in text
     assert "你不用也不能另给 model" in text
     assert "任务就绪不会自动开始" in text
-    assert "不直接和用户对话" in B.team_member_bridge_text(), "成员版这一批没动"
+    assert "放回的、和你取消指派的，不会自己再被接走" in text
+    assert "任务板上 actor 是 user 的 direct 事件" in text
+    member = B.team_member_bridge_text()
+    assert "例外是消息开头带【用户直接指示】" in member and "不是负责人转述" in member
+    assert "照常 team_report" in member, "它仍然知道有事要报给负责人"
+
+
+# ================================================================ 用户 @ 岗位
+
+def _direct(app, text="@审核 看一下登录页", sid=LEAD_SID, **body):
+    return app.post(BASE + "/direct", json=dict({"sid": sid, "text": text}, **body)).get_json()
+
+
+def _seated(post_id="reviewer"):
+    """已经就位的岗位：返回 (成员登记, 会话替身)。"""
+    m = next(m for m in _board()["members"] if m.get("post") == post_id)
+    return m, _sessions()[m["sid"]]
+
+
+def _review_team(env, monkeypatch, posts=None):
+    """默认编队全员就位（posts 可换成别的岗位表），四个成员都改成空闲——替身收到
+    就位说明后算在忙。返回第一个岗位的会话。"""
+    _lead(env)
+    _set_roster(monkeypatch, posts)
+    TR._muster(LEAD_SID, _lead_s())
+    for m in _board()["members"]:
+        _sessions()[m["sid"]].busy = False
+    return _sessions()[_board()["members"][0]["sid"]]
+
+
+def _wait_until(cond, timeout=5.0):
+    """等后台线程（告诉成员「任务派给你了」、后台补岗位）把事做完。"""
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.005)
+    return bool(cond())
+
+
+def _owner(tid):
+    return SVC.get(LEAD_SID, LEAD, tid)["owner"]
+
+
+# ---- 投给谁、怎么投 ----
+
+def test_a_message_that_starts_with_a_post_name_goes_straight_to_that_member(env, app, monkeypatch):
+    """不经负责人的模型转达：用户在负责人输入框里写「@审核 …」，工具直接投给审核。"""
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    r = _direct(app, "@审核 登录页有没有越权？帮我看一下")
+    assert r == {"ok": True, "direct": True, "results": [
+        {"post": "审核", "member": "审核", "sid": ms.sid, "created": False, "queued": False,
+         "sent": True}]}
+    assert ms.sent[-1] == ("【用户直接指示】\n\n登录页有没有越权？帮我看一下", True)
+    assert ms.team_direct_turn is True, "这一轮结束时的最终文字要回显给用户"
+    # 负责人要知道（用户拍板「要知情」）：负责人会话流里有一行，板上有这笔账，它在等
+    # 之外的时候另走叫醒那条路
+    row = {"kind": "team_direct", "text": "登录页有没有越权？帮我看一下", "to": ["审核"],
+           "results": r["results"], "n_images": 0, "files": []}
+    assert lead.emitted[-1] == row
+    ev = _board()["events"][-1]
+    assert (ev["kind"], ev["actor"], ev["text"]) == (
+        "direct", "user", "→ 「审核」：登录页有没有越权？帮我看一下")
+    assert lead.sent[-1] == (NOTE + "用户直接向「审核」下达了：登录页有没有越权？帮我看一下"
+                                     "（已经送到，你不用转达；与你之后的安排冲突时以用户的为准）", False)
+
+
+def test_a_busy_member_gets_it_queued_with_its_attachments(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    ms.busy = True
+    r = _direct(app, "@审核 看一下这张图", images=["D:/shots/a.png"], files=["D:/docs/b.txt"])
+    assert (r["results"][0]["queued"], r["results"][0]["sent"]) == (True, False)
+    assert ms.inbox == ["【用户直接指示】\n\n看一下这张图"]
+    assert ms.admitted == [(["D:/shots/a.png"], ["D:/docs/b.txt"])]
+    assert ms.direct_flags[-1] is True and ms.team_direct_turn is False, "泵把它发出去时才标记这一回合"
+
+
+def test_attachments_travel_with_a_direct_message(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    _direct(app, "@审核 看一下这些", images=["D:/shots/a.png", "D:/shots/b.png"], files=["D:/docs/c.txt"])
+    assert ms.sent_args[-1] == (["D:/shots/a.png", "D:/shots/b.png"], ["D:/docs/c.txt"])
+
+
+@pytest.mark.parametrize("state", ["busy", "halted", "waiting"])
+def test_how_the_lead_hears_of_a_direct_message_follows_the_three_paths(env, app, monkeypatch, state):
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    since = _board()["seq"]
+    if state == "busy":
+        lead.busy = True
+    elif state == "halted":
+        lead.team_halt()
+    else:
+        with TR._wait_lock:
+            TR._waiting[LEAD_SID] = 1
+    _direct(app, "@审核 看一下")
+    assert len(ms.sent) == 2 and ms.sent[-1][0] == "【用户直接指示】\n\n看一下"
+    note = "用户直接向「审核」下达了：看一下（已经送到，你不用转达；与你之后的安排冲突时以用户的为准）"
+    if state == "waiting":
+        assert lead.sent == [] and lead.machine == [], "它在 team_wait 里：什么都不投，它自己读板"
+        with TR._wait_lock:
+            TR._waiting.pop(LEAD_SID, None)
+        r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=since, task_ids=["task-1"])
+        assert [(e["kind"], e["actor"]) for e in r["events"]] == [("direct", "user")], \
+            "与任务无关的整队事件：带了 task_ids 也留得下"
+    else:
+        assert lead.sent == [] and lead.machine == [(note, "team")], \
+            "在忙并进收件箱；叫停期间压着——都不为这个把它拉起来"
+
+
+def test_a_post_that_is_not_seated_yet_is_seated_first_with_the_message_in_its_first_turn(
+        env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    r = _direct(app, "@审核 登录页有没有越权？", images=["D:/shots/a.png"], files=["D:/docs/b.txt"])
+    got = r["results"][0]
+    assert (r["direct"], got["created"], got["sent"]) == (True, True, True)
+    assert [(m["name"], m["post"]) for m in _board()["members"]] == [("审核", "reviewer")], \
+        "只补被点名的岗位，不全编队拉起"
+    ms = _sessions()[got["sid"]]
+    assert len(env.made) == 1 and len(ms.sent) == 1, "就位说明与这句话是同一条消息"
+    text = ms.sent[0][0]
+    assert text.startswith("【就位说明】你是本团队「审核」岗的成员（原型：审核者）")
+    assert "【现在做什么】" not in text, "带着用户的话就位，不再说「你暂时没有具体任务」"
+    assert text.endswith("\n\n【用户直接指示】\n\n登录页有没有越权？")
+    assert ms.sent_args == [(["D:/shots/a.png"], ["D:/docs/b.txt"])]
+    assert ms.team_direct_turn is True and _kinds() == ["spawn", "muster", "direct"]
+
+
+def test_a_seated_member_whose_first_message_does_not_go_out_says_so_and_wakes_nobody(
+        env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+
+    def make(sid, **kw):
+        s = FakeSession(sid, send_ok=False, **kw)
+        env.made.append(s)
+        return s
+    env.make = make
+    lead = _lead_s()
+    r = _direct(app, "@审核 看一下")
+    got = r["results"][0]
+    assert (got["created"], "sent" in got, "queued" in got) == (True, False, False)
+    assert got["err"] == "成员已就位，但这句话没发出去（claude 正在回复中，请稍候）——再 @ 一次"
+    assert lead.sent == [] and lead.machine == [], "一个都没送到：不为这个叫醒负责人"
+    assert lead.emitted[-1]["kind"] == "team_direct" and _kinds()[-1] == "direct", \
+        "负责人会话里照样有这一行、板上有这笔账"
+    assert _seated()[1].team_direct_turn is False
+
+
+def test_a_message_that_does_not_start_with_a_post_name_is_not_a_direct_message(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    n, seq = len(ms.sent), _board()["seq"]
+    assert _direct(app, "我觉得 @审核 说得对，帮我看下") == {"ok": True, "direct": False}
+    assert _direct(app, "@没有这个岗位 看一下") == {"ok": True, "direct": False}
+    assert _direct(app, "叫审核 看一下") == {"ok": True, "direct": False}, "没有 @ 就不是直达"
+    assert (len(ms.sent), ms.inbox, lead.sent, lead.emitted) == (n, [], [], [])
+    assert _board()["seq"] == seq, "一个字都没动：前端照常把它发给负责人"
+
+
+def test_a_direct_message_to_a_post_that_cannot_launch_is_refused_before_anything_moves(
+        env, app, monkeypatch):
+    _lead(env, model="m-a", conn="方案A")
+    _launch_schemes(monkeypatch)
+    _set_roster(monkeypatch, _review_on_b(scheme="没有这个方案", model="m"))
+    lead = _lead_s()
+    r = _direct(app, "@审核 @设计 看一下")
+    assert _code(r) == (False, "TEAM_POST_LAUNCH_INVALID")
+    assert env.made == [] and _board()["members"] == [] and lead.sent == [] and lead.emitted == [], \
+        "先全部解析再动手：一个岗位用不了，另一个也不动"
+
+
+def test_one_post_that_cannot_start_does_not_stop_the_others(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+
+    def make(sid, **kw):
+        s = FakeSession(sid, **kw)
+        s.start_error = RuntimeError("端口被占") if kw.get("title") == "审核" else None
+        env.made.append(s)
+        return s
+    env.make = make
+    r = _direct(app, "@审核 @设计 看一下")
+    bad, good = r["results"]
+    assert (bad["post"], bad["code"]) == ("审核", "TEAM_SPAWN_FAILED") and "成员会话没起来" in bad["err"]
+    assert (good["post"], good["created"], good["sent"]) == ("设计", True, True)
+    assert [(m["name"], m["post"]) for m in _board()["members"]] == [("设计", "designer")], \
+        "没起来的撤回登记"
+    assert _seated("designer")[1].sent[0][0].endswith(
+        "【用户直接指示】（这一条同时发给了：审核）\n\n看一下"), "每个成员知道这一条还发给了谁"
+    assert _lead_s().sent[-1][0] == NOTE + (
+        "用户直接向「审核」、「设计」下达了：看一下（已经送到，你不用转达；与你之后的安排冲突时以用户的为准）")
+
+
+def test_an_unexpected_error_on_one_post_is_reported_and_the_others_still_go(env, app, monkeypatch):
+    _review_team(env, monkeypatch)
+    real = TR._member_session
+
+    def flaky(root, name):
+        if name == "审核":
+            raise RuntimeError("会话表读炸了")
+        return real(root, name)
+    monkeypatch.setattr(TR, "_member_session", flaky)
+    r = _direct(app, "@审核 @设计 看一下")
+    bad, good = r["results"]
+    assert (bad["post"], bad["code"], bad["err"]) == ("审核", "TEAM_SPAWN_FAILED", "这一条没送到（会话表读炸了）")
+    assert good["sent"] is True and len(env.made) == 4, "已经在位的成员不重复建"
+
+
+def test_a_bare_mention_without_a_message_is_refused(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    n, seq = len(ms.sent), _board()["seq"]
+    for text in ("@审核", "@审核   "):
+        r = _direct(app, text)
+        assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "写上要对它说的话" in r["err"], repr(text)
+    assert (len(ms.sent), ms.inbox, _board()["seq"]) == (n, [], seq)
+    assert _direct(app, "@审核", images=["D:/shots/a.png"])["direct"] is True, "只带附件也算有话"
+
+
+def test_a_direct_message_longer_than_the_cap_is_refused(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    n, lead = len(ms.sent), _lead_s()
+    r = _direct(app, "@审核 " + "长" * TR.DIRECT_TEXT_MAX)
+    assert _code(r) == (False, "TEAM_INVALID_ARGUMENT") and "太长" in r["err"]
+    assert len(ms.sent) == n and ms.inbox == [] and lead.emitted == [] and lead.sent == []
+
+
+def test_a_quoted_message_goes_in_front_of_the_body(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    quote = "> 引用负责人：登录页已经改完了\n\n"
+    _direct(app, "@审核 这个呢", prefix=quote)
+    assert ms.sent[-1][0] == "【用户直接指示】\n\n" + quote + "这个呢"
+    assert _board()["events"][-1]["text"] == "→ 「审核」：" + quote.strip() + "\n\n这个呢"
+
+
+@pytest.mark.parametrize("who, code", [("member", "TEAM_LEAD_REQUIRED"), ("stranger", "TEAM_CALLER_UNKNOWN"),
+                                      ("team_off", "TEAM_DISABLED"), ("closed", "TEAM_CALLER_UNKNOWN")])
+def test_only_the_lead_of_a_team_can_send_a_direct_message(env, app, monkeypatch, who, code):
+    lead = _lead(env)
+    _set_roster(monkeypatch)
+    sid = LEAD_SID
+    if who == "member":
+        _member(env)
+        sid = MEM_SID
+    elif who == "stranger":
+        sid = "no-such-session"
+    elif who == "team_off":
+        lead.team = False
+    else:
+        lead._closed = True
+    assert _code(_direct(app, "@审核 看一下", sid=sid))[1] == code
+    assert env.made == [] and lead.emitted == []
+
+
+def test_the_lead_is_woken_only_when_something_was_delivered_and_only_while_the_switch_is_on(
+        env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    ms.send_ok = False
+    lead = _lead_s()
+    r = _direct(app, "@审核 看一下")
+    assert r["results"][0]["code"] == "TEAM_SEND_FAILED" and "没发出去" in r["results"][0]["err"]
+    assert ms.team_direct_turn is False, "没发出去就没有这一回合：标记不留给它的下一个回合"
+    assert lead.sent == [] and lead.machine == [], "没送到的不叫醒：用户已经在这一行上看到原因了"
+    assert _kinds()[-1] == "direct" and lead.emitted[-1]["kind"] == "team_direct"
+    ms.send_ok = True
+    monkeypatch.setattr(TR, "TELL_LEAD_DIRECT", False)
+    assert _direct(app, "@审核 再看一下")["results"][0]["sent"] is True
+    assert lead.sent == [] and lead.machine == [], "关掉「要知情」：只投递、不叫醒"
+    assert _kinds()[-1] == "direct", "板上的账照记"
+
+
+# ---- 成员答复的回显与知情 ----
+
+def test_a_members_answer_to_the_user_is_echoed_into_the_leads_stream(env, app, monkeypatch):
+    """用户拍板「负责人流里回显一行，点一下切到成员页签看全程」。"""
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    TR._member_replied(ms, {"result": "登录页没有越权，但有一处没判空", "is_error": False})
+    assert lead.emitted[-1] == {"kind": "team_reply", "member": "审核", "msid": ms.sid,
+                                "text": "登录页没有越权，但有一处没判空"}
+    ev = _board()["events"][-1]
+    assert (ev["kind"], ev["actor"], ev["member"], ev["text"]) == (
+        "reply", "审核", "审核", "答复了用户：登录页没有越权，但有一处没判空")
+    assert lead.sent[-1] == (NOTE + "「审核」答复了用户：登录页没有越权，但有一处没判空", False)
+
+
+@pytest.mark.parametrize("result", [None, {"result": "", "is_error": False},
+                                    {"result": "报错了", "is_error": True}])
+def test_an_answer_with_no_text_says_so(env, app, monkeypatch, result):
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    TR._member_replied(ms, result)
+    assert lead.emitted[-1]["text"] == ""
+    assert _board()["events"][-1]["text"] == "答复了用户：（这一轮没有文字答复）"
+    assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：（这一轮没有文字答复）"
+
+
+def test_a_long_answer_is_cut_for_the_echo_and_the_note(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    TR._member_replied(ms, {"result": "长" * 9000, "is_error": False})
+    assert lead.emitted[-1]["text"] == "长" * TR.REPLY_ECHO_MAX, "完整过程在成员的页签里"
+    assert _board()["events"][-1]["text"] == ("答复了用户：" + "长" * T.EVENT_TEXT_MAX)[:T.EVENT_TEXT_MAX]
+    assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：" + "长" * 300
+
+
+@pytest.mark.parametrize("state", ["busy", "waiting", "halted", "gone"])
+def test_how_the_lead_hears_of_the_answer_follows_the_same_three_paths(env, app, monkeypatch, state):
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    if state == "busy":
+        lead.busy = True
+    elif state == "halted":
+        lead.team_halt()
+    elif state == "waiting":
+        with TR._wait_lock:
+            TR._waiting[LEAD_SID] = 1
+    else:
+        with SM._sessions_lock:
+            SM._sessions.pop(LEAD_SID)
+    TR._member_replied(ms, {"result": "没有越权", "is_error": False})
+    assert _board()["events"][-1]["kind"] == "reply", "板上的账照记"
+    if state in ("busy", "halted"):
+        assert lead.sent == [] and lead.machine == [("「审核」答复了用户：没有越权", "team")]
+    else:
+        assert lead.sent == [] and lead.machine == []
+    if state == "gone":
+        assert lead.emitted == [], "负责人会话没了：无处回显，也不报错"
+    else:
+        assert lead.emitted[-1]["kind"] == "team_reply"
+
+
+def test_the_session_calls_back_into_the_team_routes_at_the_right_moments():
+    assert SM._TEAM_REPLY_HOOK is TR._member_replied
+    assert SM._TEAM_RESUME_HOOK is TR._lead_resumed
+
+
+def test_with_a_real_lead_session_resuming_calls_the_team_hook_once_it_is_no_longer_halted(env, monkeypatch):
+    """真会话走一遍：用户点「停止」的那一下不补（用户还没开口）；再开口解除叫停时补。"""
+    lead = env.put(SM.HarnessSession(LEAD_SID, cwd="D:/work/proj"))
+    seen = []
+    monkeypatch.setattr(SM, "_TEAM_RESUME_HOOK", lambda s: seen.append((s.sid, s._team_halt)))
+    lead._team_resume()
+    assert seen == [(LEAD_SID, False)]
+    seen.clear()
+    lead.team_halt()
+    assert seen == [], "叫停的那一下不触发岗位自动接"
+    lead._team_resume()
+    assert seen == [(LEAD_SID, False)], "先解除叫停、再回调：回调里看到的已经是正常状态"
+
+
+def test_resuming_only_catches_up_for_the_lead_of_a_team(monkeypatch):
+    calls = []
+    monkeypatch.setattr(TR, "_auto_dispatch", lambda root, s: calls.append((root, s.sid)))
+    TR._lead_resumed(FakeSession(MEM_SID, team_root=LEAD_SID, team_name="worker#1"))
+    TR._lead_resumed(FakeSession("plain-1", team=False))
+    TR._lead_resumed(FakeSession(LEAD_SID))
+    assert calls == [(LEAD_SID, LEAD_SID)]
+
+
+def test_with_a_real_member_session_only_the_turn_a_direct_message_started_is_echoed(env, monkeypatch):
+    """真会话走一遍：回显只认「用户 @ 触发的那一回合」的最终文字。"""
+    ms = env.put(SM.HarnessSession("member-real-1", cwd="D:/work/proj", team_root=LEAD_SID,
+                                   team_name="worker#1", team_archetype="worker"))
+    ms.alive = True
+    seen, sent = [], []
+    ok = {"on": True}
+
+    def _send(text, images=None, files=None, boundary=True, cmd=None, skip_capacity=False):
+        sent.append(text)
+        return (True, None) if ok["on"] else (False, "会话进程已退出")
+    monkeypatch.setattr(ms, "send_message", _send)
+    monkeypatch.setattr(SM, "_TEAM_REPLY_HOOK", lambda s, result: seen.append((s.sid, result)))
+
+    def answer(text):
+        ms.last_result = {"result": text, "is_error": False}
+        ms._turn_end()
+
+    answer("任务做完了")
+    assert seen == [], "平时的回合（负责人派的活）不回显"
+    assert TR._deliver(ms, "【用户直接指示】\n\n看一下", "worker#1", direct=True) == "sent"
+    answer("看完了，没有问题")
+    ms._turn_end()
+    assert seen == [(ms.sid, {"result": "看完了，没有问题", "is_error": False})], "只回显一次"
+    # 发不出去就没有这一回合：标记不留给它之后的回合
+    ok["on"] = False
+    with pytest.raises(T.TeamError):
+        TR._deliver(ms, "【用户直接指示】\n\n再看一次", "worker#1", direct=True)
+    answer("无关的回合")
+    assert len(seen) == 1
+    # 被中断的那一轮：如实说没有文字
+    ok["on"] = True
+    TR._deliver(ms, "【用户直接指示】\n\n第三问", "worker#1", direct=True)
+    ms._turn_end(err=True)
+    assert seen[-1] == (ms.sid, None)
+    # 成员在忙时排队的那条：泵把它发出去之后才标记，这一轮结束照样回显
+    ms.busy = True
+    TR._deliver(ms, "【用户直接指示】\n\n排队的问", "worker#1", direct=True)
+    ms.busy, ms._PUMP_DELAY = False, 0.01
+    ms._queue_pump()
+    assert _wait_until(lambda: len(sent) == 4 and ms.team_direct_turn), "发出去才标记这一回合"
+    answer("排队的答")
+    assert seen[-1] == (ms.sid, {"result": "排队的答", "is_error": False})
+    # 排队的那条发不出去：条目回插队列，不标记，之后的回合不被当成答复
+    ms.busy = True
+    TR._deliver(ms, "【用户直接指示】\n\n发不出去的问", "worker#1", direct=True)
+    ok["on"] = False
+    ms.busy = False
+    ms._queue_pump()
+    assert _wait_until(lambda: len(sent) == 5 and ms._pumpFailN == 1), "泵试过了，没发出去"
+    assert ms.team_direct_turn is False and len(ms._inbox) == 1
+    assert ms._inbox[0]["text"] == "【用户直接指示】\n\n发不出去的问", "条目回插队列"
+    n = len(seen)
+    answer("又一个无关的回合")
+    assert len(seen) == n, "没发出去的那条不算：这一轮不是对用户的答复"
+    # 用例收尾：撤掉泵的重试链，别让它在本用例之外再跑
+    with ms._inbox_lock:
+        timer, ms._pump_timer = ms._pump_timer, None
+    if timer is not None:
+        timer.cancel()
+
+
+# ================================================================ 岗位自动接
+
+def _create_review(app, subject="审登录页"):
+    return _call(app, LEAD_SID, "team_task_create", subject=subject,
+                 description="看有没有越权", archetype="reviewer")
+
+
+def test_a_review_task_is_taken_by_the_review_post_as_soon_as_the_lead_creates_it(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    n = len(ms.sent)
+    r = _create_review(app)
+    assert r["ok"] and (r["owner"], r["status"], r["taken_by"]) == ("审核", "in_progress", "审核")
+    assert _kinds()[-3:] == ["create", "reassign", "dispatch"]
+    ev = _board()["events"][-1]
+    assert (ev["actor"], ev["member"], ev["task"], ev["text"]) == ("system", "审核", r["id"], "「审核」岗自动接了这个任务")
+    assert _wait_until(lambda: len(ms.sent) == n + 1)
+    assert ms.sent[n][0] == ("【岗位任务】%s《审登录页》已指派给你。用 team_task_get 读完整说明后开始；"
+                             "审核类任务的结论首行写 PASS 或 FAIL；做不了就 "
+                             "team_task_update(action=\"release\") 放回。" % r["id"])
+    assert lead.sent == [] and lead.machine == [], "负责人自己建的：返回里已经告诉它是谁接的，不再叫醒"
+
+
+def test_a_busy_reviewer_is_assigned_anyway_and_gets_the_note_through_its_queue(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    ms.busy = True
+    r = _create_review(app)
+    assert r["taken_by"] == "审核"
+    assert _wait_until(lambda: len(ms.inbox) == 1)
+    assert ms.inbox[0].startswith("【岗位任务】%s" % r["id"]) and len(ms.sent) == 1
+
+
+def test_when_two_posts_can_take_it_the_one_that_is_free_gets_it(env, app, monkeypatch):
+    _review_team(env, monkeypatch, [{"name": "复审甲", "archetype": "reviewer"},
+                                    {"name": "复审乙", "archetype": "reviewer"}])
+    a, b = _seated("post-1")[1], _seated("post-2")[1]
+    a.busy = True
+    first = _create_review(app, "第一件")
+    assert first["taken_by"] == "复审乙", "甲在忙、乙空着：给乙"
+    assert _call(app, b.sid, "team_task_update", task_id=first["id"],
+                 expected_revision=first["revision"], action="complete", result="PASS")["ok"]
+    a.busy = b.busy = True
+    second = _create_review(app, "第二件")
+    assert second["taken_by"] == "复审甲", "都在忙、手上都没活：给编队顺序最前的那个"
+    assert _wait_until(lambda: a.inbox), "它在忙：任务说明排进它的收件箱"
+    assert a.inbox[-1].startswith("【岗位任务】%s" % second["id"])
+
+
+def test_a_post_without_a_member_is_seated_in_the_background_and_takes_the_task_afterwards(
+        env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+    monkeypatch.setattr(TR, "_muster_later", REAL_MUSTER_LATER)
+    r = _create_review(app)
+    assert r["ok"] and "taken_by" not in r and (r["owner"], r["status"]) == (None, "pending"), \
+        "岗位还没就位：这次调用先回，补建在后台"
+    assert _wait_until(lambda: _owner(r["id"]) == "审核" and len(_board()["members"]) == 4)
+    assert [(m["name"], m["post"]) for m in _board()["members"]] == [
+        ("审核", "reviewer"), ("设计", "designer"), ("执行", "worker"), ("探查", "explorer")], \
+        "建任务也算开工：全编队顺带补齐"
+    assert _kinds().count("dispatch") == 1, "两个后台线程都看到了这个任务：只指派一次"
+    ms = _seated()[1]
+    assert _wait_until(lambda: ms.inbox) and ms.inbox[-1].startswith("【岗位任务】%s" % r["id"])
+
+
+def test_a_task_marked_for_a_post_that_only_moves_when_named_is_left_alone(env, app, monkeypatch):
+    _review_team(env, monkeypatch)
+    r = _call(app, LEAD_SID, "team_task_create", subject="改登录页", description="d", archetype="worker")
+    assert r["ok"] and "taken_by" not in r and (r["owner"], r["status"]) == (None, "pending")
+    assert _kinds()[-1] == "create" and len(env.made) == 4, "不接、也不拉人"
+
+
+def test_a_task_the_member_put_back_is_not_taken_again_until_someone_touches_it(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    r = _create_review(app)
+    tid, rev = r["id"], r["revision"]
+    assert _wait_until(lambda: len(ms.sent) == 2), "前提：任务说明送到了它手上"
+    r = _call(app, ms.sid, "team_task_update", task_id=tid, expected_revision=rev, action="release")
+    assert r["ok"] and (r["owner"], r["status"], r["revision"]) == (None, "pending", rev + 1)
+    assert _kinds().count("dispatch") == 1, "放回的不接回：不然它做不了、放回、又被接走，自己转圈"
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=rev + 1,
+              action="edit", description="补充：重点看空值")
+    assert r["ok"] and _owner(tid) == "审核" and _kinds()[-3:] == ["edit", "reassign", "dispatch"], \
+        "有人动过它（负责人改了说明）：重新算该接的。工具的返回是改完那一刻的样子，接走这件事下一轮 team_wait 看得到"
+
+
+def test_a_task_the_lead_unassigns_is_not_taken_straight_back(env, app, monkeypatch):
+    """不然「先取消指派、再 team_spawn 派给别人」这条路永远走不通。"""
+    _review_team(env, monkeypatch)
+    r = _create_review(app)
+    r = _call(app, LEAD_SID, "team_task_update", task_id=r["id"], expected_revision=r["revision"],
+              action="reassign", owner="")
+    assert r["ok"] and (r["owner"], r["status"]) == (None, "pending")
+    assert _kinds().count("dispatch") == 1, "取消指派的那一下不被接回去"
+    made = len(env.made)
+    sp = _spawn(app, archetype="worker", brief="按审核意见改", task_ids=[r["id"]])
+    assert sp["ok"] and sp["tasks"] == [r["id"]] and len(env.made) == made + 1
+
+
+def test_nothing_is_dispatched_while_the_lead_is_stopped_and_it_catches_up_when_the_user_speaks_again(
+        env, app, monkeypatch):
+    _review_team(env, monkeypatch)
+    lead = _lead_s()
+    _member(env)
+    _task(1)
+    tid = _task(1, archetype="reviewer", blocked_by=[["task-1"]])[0]
+    lead.team_halt()
+    assert _claim(app, MEM_SID, "task-1")["ok"]
+    assert _complete(app, MEM_SID, "task-1")["ok"], "被审的任务做完了，审核任务就绪"
+    assert "dispatch" not in _kinds() and _owner(tid) is None, "负责人被叫停期间不触发"
+    lead._team_halt = False
+    TR._lead_resumed(lead)
+    assert _owner(tid) == "审核" and _kinds()[-2:] == ["reassign", "dispatch"]
+
+
+def test_nothing_is_dispatched_when_the_team_is_off_or_the_lead_is_gone(env, app, monkeypatch):
+    lead = _lead(env)
+    _set_roster(monkeypatch)
+    TR._muster(LEAD_SID, lead)
+    for m in _board()["members"]:
+        _sessions()[m["sid"]].busy = False
+    tid = _task(1, archetype="reviewer")[0]
+    lead.team = False
+    assert TR._auto_dispatch(LEAD_SID, lead) == [] and _owner(tid) is None
+    lead.team = True
+    with SM._sessions_lock:
+        SM._sessions.pop(LEAD_SID)
+    assert TR._auto_dispatch(LEAD_SID, lead) == [] and _owner(tid) is None
+    env.put(lead)
+    assert [p["name"] for p, _ in TR._auto_dispatch(LEAD_SID, lead)] == ["审核"] and _owner(tid) == "审核", \
+        "对照：负责人在、团队开着，同一个任务就被接走"
+
+
+def test_spawning_a_member_onto_a_task_a_post_already_took_is_refused(env, app, monkeypatch):
+    _review_team(env, monkeypatch)
+    r = _create_review(app)
+    made = len(env.made)
+    sp = _spawn(app, archetype="worker", brief="做", task_ids=[r["id"]])
+    assert _code(sp) == (False, "TEAM_TASK_TAKEN_BY_POST")
+    assert sp["data"] == {"task_id": r["id"], "post": "审核"}
+    assert len(env.made) == made and len(_board()["members"]) == 4, "不留成员"
+
+
+def test_a_dispatch_that_fails_is_written_on_the_board_and_tried_again_later(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    real = SVC.update
+    tried = []
+
+    def flaky(root, caller, task_id, rev, action, **kw):
+        if action == "reassign":
+            tried.append(task_id)
+            if len(tried) == 1:
+                raise T.TeamError("任务 %s 已被别人改过" % task_id, "TEAM_TASK_STALE_REVISION")
+        return real(root, caller, task_id, rev, action, **kw)
+    monkeypatch.setattr(SVC, "update", flaky)
+    r = _create_review(app)
+    assert r["ok"] and "taken_by" not in r and (r["owner"], r["status"]) == (None, "pending"), \
+        "任务留在待处理"
+    ev = _board()["events"][-1]
+    assert (ev["kind"], ev["actor"], ev["member"], ev["task"], ev["text"]) == (
+        "dispatch_blocked", "system", "审核", r["id"], "「审核」岗没能接下这个任务：任务 %s 已被别人改过" % r["id"])
+    poll = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=0, task_ids=[r["id"]])
+    assert [e["kind"] for e in poll["events"]] == ["dispatch_blocked"], "负责人在 team_wait 里等得到这条"
+    tid = r["id"]
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=1,
+              action="edit", subject="改个标题")
+    assert r["ok"] and _owner(tid) == "审核" and tried == [tid] * 2, \
+        "下一次改板（负责人改了标题）重试，这回成了"
+    assert _wait_until(lambda: len(ms.sent) == 2)
+
+
+def test_a_task_a_member_creates_is_dispatched_too(env, app, monkeypatch):
+    _review_team(env, monkeypatch)
+    _member(env)
+    r = _call(app, MEM_SID, "team_task_create", subject="成员建的审核", description="d", archetype="reviewer")
+    assert r["ok"] and "taken_by" not in r
+    assert _owner(r["id"]) == "审核" and _kinds()[-2:] == ["reassign", "dispatch"]
+
+
+def test_a_post_takes_one_task_at_a_time_and_the_next_one_when_it_is_done(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch, [{"name": "审核", "archetype": "reviewer"}])
+    first = _create_review(app, "第一件")
+    second = _create_review(app, "第二件")
+    assert first["taken_by"] == "审核" and "taken_by" not in second and second["status"] == "pending", \
+        "它手上还有一件没做完：第二件等着"
+    assert _wait_until(lambda: len(ms.sent) == 2)
+    ms.busy = False
+    assert _call(app, ms.sid, "team_task_update", task_id=first["id"],
+                 expected_revision=first["revision"], action="complete", result="PASS")["ok"]
+    assert _owner(second["id"]) == "审核" and _kinds().count("dispatch") == 2
+
+
+def test_turning_the_team_on_seats_the_posts_and_dispatches_what_piled_up(env, app, monkeypatch):
+    _lead(env, team=False)
+    _set_roster(monkeypatch)
+    monkeypatch.setattr(TR, "_muster_later", REAL_MUSTER_LATER)
+    tid = _task(1, archetype="reviewer")[0]
+    assert _mode(app, LEAD_SID, on=True)["ok"]
+    assert _wait_until(lambda: _owner(tid) == "审核")
+    assert [m["name"] for m in _board()["members"]] == ["审核", "设计", "执行", "探查"]
+
+
+# ---- 点名指派之前先看一眼能不能成 ----
+
+def test_assigning_a_task_that_cannot_be_assigned_seats_nobody(env, app, monkeypatch):
+    """建完成员才发现指派不了（依赖没齐、已完成、revision 旧了），成员已经被那句
+    「任务派给你了」叫起来干活了。"""
+    _lead(env)
+    _set_roster(monkeypatch)
+    _task(1)
+    tid = _task(1, archetype="reviewer", blocked_by=[["task-1"]])[0]
+    for task_id, rev, code in ((tid, 1, "TEAM_TASK_BLOCKED"), ("task-1", 7, "TEAM_TASK_STALE_REVISION"),
+                               ("task-1", "1", "TEAM_INVALID_ARGUMENT"), ("task-9", 1, "TEAM_TASK_NOT_FOUND")):
+        r = _call(app, LEAD_SID, "team_task_update", task_id=task_id, expected_revision=rev,
+                  action="reassign", owner="审核")
+        assert _code(r) == (False, code) and env.made == [] and _board()["members"] == [], (task_id, rev)
+    assert _claim(app, LEAD_SID, "task-1")["ok"]
+    assert _complete(app, LEAD_SID, "task-1")["ok"]
+    r = _call(app, LEAD_SID, "team_task_update", task_id="task-1", expected_revision=3,
+              action="reassign", owner="审核")
+    assert _code(r) == (False, "TEAM_TASK_INVALID_TRANSITION") and env.made == [], "已完成的任务指派不了"
+    r = _call(app, LEAD_SID, "team_task_update", task_id=tid, expected_revision=1, action="reassign", owner="审核")
+    assert r["ok"] and r["owner"] == "审核" and len(env.made) == 1, "依赖齐了：照旧建成员、把任务并进就位说明"
+    assert _sessions()[env.made[0].sid].sent[0][0].endswith(
+        "【岗位任务】%s《任务1》已指派给你。用 team_task_get 读完整说明后开始；"
+        "审核类任务的结论首行写 PASS 或 FAIL；做不了就 team_task_update(action=\"release\") 放回。" % tid)
+
+
+def test_a_member_whose_session_object_cannot_even_be_built_leaves_no_registration(env, app, monkeypatch):
+    _lead(env)
+    _set_roster(monkeypatch)
+
+    def make(sid, **kw):
+        raise RuntimeError("建会话对象时就炸了")
+    env.make = make
+    r = _spawn(app, post="审核", brief="审")
+    assert _code(r) == (False, "TEAM_SPAWN_FAILED") and "成员会话没起来" in r["err"]
+    assert _board()["members"] == [], "登记撤回：不留一个认得出、却找不着会话的席位（那个岗位从此建不了）"

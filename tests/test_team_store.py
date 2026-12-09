@@ -339,11 +339,36 @@ def test_unreadable_board_is_store_io_not_an_empty_board(td, monkeypatch):
 
     with monkeypatch.context() as m:
         m.setattr(S, "open", _no_read, raising=False)
+        m.setattr(S, "_READ_WAIT", 0)          # 真被占用：不等，直接看结果
         for call in (lambda: S.load("root1"), lambda: SV.create("root1", LEAD, "任务二", "说明")):
             with pytest.raises(T.TeamError) as ei:
                 call()
             assert ei.value.code == "TEAM_STORE_IO"
     assert _files(td) == before and _bad_files(td) == [], "读不出来时不许动盘"
+
+
+def test_a_board_that_is_held_for_a_moment_is_read_after_a_short_wait(td, monkeypatch):
+    """写方刚把新板换上来、别的程序正扫着它：读方等一下再读，不白报一个「读不出来」。"""
+    SV.create("root1", LEAD, "任务一", "说明")
+    before = _files(td)
+    real_open, waits, held = open, [], {"n": 2}
+
+    def _held(p, *a, **kw):
+        if os.path.basename(str(p)) == "root1.json" and held["n"] > 0:
+            held["n"] -= 1
+            raise PermissionError("被占用（测试替身）")
+        return real_open(p, *a, **kw)
+    monkeypatch.setattr(S, "open", _held, raising=False)
+    monkeypatch.setattr(S, "_sleep", lambda s: waits.append(s))
+    assert [t["id"] for t in S.load("root1")["tasks"]] == ["task-1"]
+    assert waits == [S._READ_WAIT, S._READ_WAIT * 2], "等两次、一次比一次长"
+    assert _files(td) == before and _bad_files(td) == [], "只读：不动盘"
+    held["n"] = 99
+    with pytest.raises(T.TeamError) as ei:
+        S.load("root1")
+    assert ei.value.code == "TEAM_STORE_IO" and len(waits) == 2 + S._READ_TRIES - 1, \
+        "一直被占着：等满了照旧如实报读不出来"
+    assert max(waits) <= 0.08
 
 
 class _FailOnce(_FakeSt):

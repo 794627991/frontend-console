@@ -31,6 +31,14 @@
 后一个只补被点名的。点名必应：任务指派给岗位名、team_spawn 点名岗位，岗位没有成员
 就先按编队建一个。
 
+用户 @ 岗位（POST /direct）：负责人输入框里行首写「@岗位 正文」，工具直接投给成员，不经
+负责人的模型转达（规则只有 roster.parse_direct 一份）。负责人要知道这件事（用户拍板
+「要知情」）：直达与成员的答复都走上面三条路，成员答复的文字另回显到负责人会话流。
+
+岗位自动接（_auto_dispatch）：编队里触发方式是「自动接」的岗位，在板上出现标了它原型
+的待处理任务（依赖齐、没人持有）时自己接走。每次改板之后看一眼，不加轮询器；范围只
+限用户在编队里授权的岗位，其余任务照旧就绪也不开始（用户拍板「任务板是账本不是调度器」）。
+
 这个模块不进 team/ 子包：它要碰 HarnessSession，子包顶层不 import session。
 """
 import logging
@@ -61,12 +69,16 @@ MAX_LIVE_MEMBERS = 12       # 活着的成员进程上限：超过就先回收�
 POLL_SLEEP = 0.4            # poll 两次读板之间睡多少秒
 POLL_MAX_WAIT = 4.0         # 单次 poll 最多挂多久——必须短于后端请求看门狗的转储线
 BACKGROUND_MAX = 2000       # 岗位就位时带给它的负责人会话背景（原文摘录）的总字数上限
+DIRECT_TEXT_MAX = 20000     # 用户 @ 成员的一条消息的长度上限（附件路径行不计）
+REPLY_ECHO_MAX = 4000       # 成员答复回显到负责人会话流的字数上限（完整过程在成员的页签里）
+TELL_LEAD_DIRECT = True     # 直达与成员的答复要不要走三条路让负责人知道（用户拍板「要知情」）
 
 _wait_lock = threading.Lock()
 _waiting = {}       # root_sid -> 此刻挂着几个 team_wait（成员写入时不投递，见模块说明）
 _delivered = {}     # root_sid -> 已经交到负责人手里的流水水位（team_wait 第一次不带 since_seq 时从这里起）
 _win_cache = {}     # sid -> (时间, 窗口)：面板两秒一轮，窗口不必每次现算
 _muster_lock = threading.Lock()      # 就位串行做：同一岗位被两个请求同时建，靠它不撞
+_dispatch_lock = threading.Lock()    # 自动接也串行：两个触发点同时看上同一个任务，后到的会拿旧 revision 撞出一条假的「没接成」
 _muster_noted = {}   # root_sid -> 已经为「没就位成」记过事件的岗位 id（同一个岗位不刷屏）
 # 负责人动了这些工具，就算团队开工了：编队里缺的岗位补上
 _MUSTER_TOOLS = ("team_task_create", "team_spawn")
@@ -276,7 +288,8 @@ def _change_text(who, action, r):
 
 def _relevant(events, task_ids):
     """team_wait 该叫醒负责人的流水：负责人自己的操作不算（它等的是成员）；
-    给了 task_ids 就只留这些任务的，外加与任务无关的整队事件。"""
+    给了 task_ids 就只留这些任务的，外加与任务无关的整队事件（成员来了走了、板坏过、
+    岗位没接成任务、用户直达、成员答复用户）。"""
     out = []
     for e in events:
         if e.get("actor") == _T.LEAD:
@@ -285,7 +298,8 @@ def _relevant(events, task_ids):
             if e.get("task"):
                 if e["task"] not in task_ids:
                     continue
-            elif e.get("kind") not in ("spawn", "member_removed", "corrupt"):
+            elif e.get("kind") not in ("spawn", "member_removed", "corrupt",
+                                       "dispatch_blocked", "direct", "reply"):
                 continue
         out.append(e)
     return out
@@ -383,11 +397,17 @@ def _start_member(s, root, caller, arch, name, conn, model, post=None):
     new_sid = uuid.uuid4().hex
     m = _SVC.add_member(root, caller, new_sid, arch, name,
                         post=post, reserved=_R.reserved_names(posts))
+    try:
+        ms = HarnessSession(new_sid, cwd=s.cwd, model=model, conn=conn,
+                            permission=s.permission, think=s.think, title=m["name"],
+                            team_root=root, team_name=m["name"], team_archetype=arch)
+    except Exception as e:
+        # 登记在先、建对象在后：对象没建出来，登记也得撤——留着的登记认得出、却没有
+        # 会话可找（档案也没落），这个岗位从此 @ 不到、也建不了
+        _SVC.remove_member(root, m["name"])
+        raise _T.TeamError("成员会话没起来：%s" % e, "TEAM_SPAWN_FAILED")
     # 到这里才算真的要拉进程：活着的成员进程到上限了，先回收几个闲置的
     reclaimed = _reclaim_idle(list(_STORE.load(root)["members"]))
-    ms = HarnessSession(new_sid, cwd=s.cwd, model=model, conn=conn,
-                        permission=s.permission, think=s.think, title=m["name"],
-                        team_root=root, team_name=m["name"], team_archetype=arch)
     try:
         from .claude_default import active_scheme_name
         ms.scheme = (conn or active_scheme_name()) or None
@@ -454,12 +474,14 @@ def _standup_text(s, post, standby=True):
     return "\n".join(lines)
 
 
-def _seat(root, s, caller, post, first_text):
-    """让一个岗位就位，返回 (成员登记, 会话对象, 是不是新建的)。板上已有它的席位成员
-    就直接返回那个——会话对象可能不在内存（闲置回收了），用的时候再复活。"""
+def _seat(root, s, caller, post, first_text, images=None, files=None):
+    """让一个岗位就位，返回 (成员登记, 会话对象, 是不是新建的, 首条消息没发出去的原因)。
+    板上已有它的席位成员就直接返回那个、不发首条消息（调用方按「不是新建的」自己走
+    投递）——会话对象可能不在内存（闲置回收了），用的时候再复活。images / files：首条
+    消息带的附件（用户 @ 一个还没就位的岗位时）。"""
     m = _SVC.member_on_post(_STORE.load(root), post["id"])
     if m is not None:
-        return m, _peek(m["sid"]), False
+        return m, _peek(m["sid"]), False, None
     _check_active(root)
     conn, model = _member_launch(s, post["archetype"], post_id=post["id"])
     try:
@@ -471,14 +493,16 @@ def _seat(root, s, caller, post, first_text):
         m = _SVC.member_on_post(_STORE.load(root), post["id"])   # 另一个请求先建成了
         if m is None:
             raise
-        return m, _peek(m["sid"]), False
+        return m, _peek(m["sid"]), False, None
     _muster_noted.get(root, set()).discard(post["id"])
     _SVC.note(root, "muster", "「%s」岗已就位" % post["name"], member=post["name"])
+    first_err = None
     if first_text:
-        ok, err = ms.send_message(first_text)
+        ok, err = ms.send_message(first_text, images, files)
         if not ok:
+            first_err = err
             log.warning("岗位「%s」已就位，但就位说明没发出去：%s", post["name"], err)
-    return m, ms, True
+    return m, ms, True, first_err
 
 
 def _muster_allowed(root, s):
@@ -503,7 +527,7 @@ def _muster(root, s, only=None):
             if not _muster_allowed(root, s):
                 break
             try:
-                _m, _ms, created = _seat(root, s, caller, post, _standup_text(s, post))
+                _m, _ms, created, _ = _seat(root, s, caller, post, _standup_text(s, post))
             except _T.TeamError as e:
                 if e.code == "TEAM_SPAWN_LIMIT":
                     if "_limit" not in noted:
@@ -525,22 +549,25 @@ def _muster(root, s, only=None):
     return done
 
 
-def _muster_later(root, s, only=None):
+def _muster_later(root, s, only=None, then_dispatch=False):
     """后台线程里让岗位就位：起进程要好几秒，不能拖在工具调用的请求里。编队是空的
-    就什么都不做。"""
+    就什么都不做。then_dispatch：补完接着看板上有没有该由岗位自动接的任务（岗位刚才
+    不在才没接成的，现在能接了）。"""
     if not _roster():
         return
 
     def _run():
         try:
             _muster(root, s, only)
+            if then_dispatch:
+                _auto_dispatch(root, s)
         except Exception:
             log.exception("编队就位时出错")
 
     threading.Thread(target=_run, daemon=True).start()
 
 
-def _seat_named_post(root, s, caller, name, task=None):
+def _seat_named_post(root, s, caller, name, task=None, expected_revision=None):
     """reassign 的 owner 是编队里的岗位名时，保证这个岗位有成员（点名必应），返回
     (它实际的成员名——岗位改过名的话老成员还是旧名, 任务有没有随就位说明一并告诉它)。
     不是岗位名就原样返回、没告诉。"""
@@ -552,12 +579,13 @@ def _seat_named_post(root, s, caller, name, task=None):
         return m["name"], False
     # 岗位还没有成员、这次点名又带着任务：任务说明并进它的就位说明——先说「你暂时没有
     # 任务」、紧跟着再派一个任务，是自相矛盾的两条消息。任务先读出来：读不到（不存在、
-    # 已删）就停在建成员之前
-    note = _task_note(_SVC.get(root, caller, task)) if task else ""
+    # 已删）、指派不了（依赖没齐、已经完成、revision 旧了）就停在建成员之前——建完才
+    # 发现指派不了，成员已经被那句「派给你了」叫起来干活了
+    note = _task_note(_SVC.check_assignable(root, caller, task, expected_revision)) if task else ""
     first = _standup_text(s, post, standby=not note)
     if note:
         first += "\n\n" + note
-    m, _ms, _created = _seat(root, s, caller, post, first)
+    m, _ms, _created, _ = _seat(root, s, caller, post, first)
     return m["name"], bool(note)
 
 
@@ -616,6 +644,13 @@ def _spawn(s, root, caller, args):
     subjects, revisions = {}, {}
     for tid in task_ids:
         t = _SVC.get(root, caller, tid)
+        holder = _SVC.member_named(root, t.get("owner") or "")
+        if holder is not None and holder.get("post"):
+            # 不悄悄改派：任务已经在岗位成员手上（多半是它自动接的），负责人未必知道
+            raise _T.TeamError(
+                "任务 %s 已经在岗位「%s」手上——要改派，先 team_task_update 的 reassign "
+                "不带 owner 取消指派，再派给别人" % (tid, holder["name"]),
+                "TEAM_TASK_TAKEN_BY_POST", {"task_id": tid, "post": holder["name"]})
         subjects[tid] = t["subject"]
         revisions[tid] = t["revision"]
     # conn 只在就是负责人的方案时才收：负责人不能把成员派到别的方案（要在别的方案下
@@ -660,17 +695,23 @@ def _spawn(s, root, caller, args):
             "note": "" if ok else "成员已拉起但首条说明没发出去（%s）——用 team_send 重发" % _err}
 
 
-def _deliver(ms, text, name=None):
+def _deliver(ms, text, name=None, images=None, files=None, direct=False):
     """把一条消息交给成员：在忙就排进它的收件箱（它看得见这条队列）；进程被回收了
-    先复活；否则直接发。返回 "queued" / "sent"；续不上、发不出去抛 TeamError。"""
+    先复活；否则直接发。返回 "queued" / "sent"；续不上、发不出去抛 TeamError。
+    direct：这条是用户 @ 给它的——在成员会话上记一笔，这一轮结束时的最终文字回显给
+    用户（排队的记在账本条目上，泵发出时带过来）。"""
     who = name or getattr(ms, "team_name", None) or "成员"
     if ms.busy:
-        ms.queue_admit(text)
+        ms.queue_admit(text, images, files, direct=direct)
         return "queued"
     if not ms.alive and not ms.revive_if_dead():
         raise _T.TeamError("成员 %s 的会话续不上了（没有可恢复的上下文）" % who,
                            "TEAM_MEMBER_UNAVAILABLE")
-    ok, err = ms.send_message(text)
+    ok, err = ms.send_message(text, images, files)
+    if direct and ok:
+        # 发出去才算：这一回合已经起了，收尾时回显。发之前就记的话，没发出去的那次
+        # 会把这个标记留给成员的下一个回合——那一轮的话就被当成「答复用户」回显了
+        ms.team_direct_turn = True
     if not ok:
         raise _T.TeamError("发给 %s 没发出去：%s" % (who, err), "TEAM_SEND_FAILED")
     return "sent"
@@ -722,6 +763,64 @@ def _tell_task(root, task):
 
 _UNSET = _SVC.UNSET     # 「这个字段没给」：改任务靠它区分没给与给了空
 
+# 每次改板之后要看一眼有没有该由岗位自动接的任务的工具（汇报不改任务状态，不用看）
+_DISPATCH_AFTER = ("team_task_create", "team_task_update", "team_spawn")
+
+
+def _assign_to_post(root, caller, post, member, task_id):
+    """把任务指派给岗位的席位成员（自动接）。指派是板事务，当场做完任务就「有人持有」
+    了，不会被重复触发；告诉成员的那条消息放后台——触发的时机常常是成员调工具完成了
+    一件任务，发消息要碰它的会话，不能拖在那次工具调用的请求里。指派不成就记一条
+    dispatch_blocked，任务留在待处理，下一次改板重试。返回指派后的任务，没成返回 None。"""
+    try:
+        cur = _SVC.get(root, caller, task_id)
+        r = _SVC.update(root, caller, task_id, cur["revision"], "reassign", owner=member)
+    except _T.TeamError as e:
+        _SVC.note(root, "dispatch_blocked",
+                  "「%s」岗没能接下这个任务：%s" % (post["name"], e.message),
+                  member=post["name"], task=task_id)
+        return None
+    _SVC.note(root, "dispatch", "「%s」岗自动接了这个任务" % post["name"],
+              member=member, task=task_id)
+    threading.Thread(target=_tell_task, args=(root, r), daemon=True).start()
+    return r
+
+
+def _auto_dispatch(root, s=None):
+    """板上有该由岗位自动接的任务就接走，返回 [(岗位, 指派后的任务)]。
+    判定是 roster.due_posts（纯函数）。岗位有席位成员的当场指派；还没有的交给后台补建，
+    建成了再指派（补建失败它自己会记 muster_blocked，这里不重复记）。负责人被用户点了
+    「停止」期间不触发——用户再开口后补一遍（session 的 team_resume 钩子）。
+    s 是负责人的会话对象，不给就用负责人此刻在内存里的那个；后台线程里给触发那一刻
+    捕获的那个——负责人会话换了对象（删了重建）就停手。"""
+    if s is None:
+        s = _peek(root)
+    posts = _roster()
+    if not posts or getattr(s, "_team_halt", False) or not _muster_allowed(root, s):
+        return []
+    with _dispatch_lock:
+        board = _STORE.load(root)
+        sids = {m["name"]: m["sid"] for m in board["members"]}
+
+        def is_busy(name):        # due_posts 按成员名问「忙不忙」
+            return _is_busy(sids.get(name))
+        plan = _R.due_posts(board, posts, is_busy)
+        if not plan:
+            return []
+        caller = {"sid": root, "lead": True}
+        done, later = [], []
+        for post, task in plan:
+            m = _SVC.member_on_post(_STORE.load(root), post["id"])
+            if m is None:
+                later.append(post["id"])
+                continue
+            r = _assign_to_post(root, caller, post, m["name"], task["id"])
+            if r is not None:
+                done.append((post, r))
+    if later:
+        _muster_later(root, s, only=later, then_dispatch=True)
+    return done
+
 
 def _dispatch(s, root, caller, name, args):
     def a(key):          # 改任务的字段：没给 = 不动
@@ -735,6 +834,11 @@ def _dispatch(s, root, caller, name, args):
                         o("write_scopes"), o("archetype"))
         if not caller["lead"]:
             _after_member_change(root, caller, "create", r)
+            return r
+        # 建好的任务可能当场被岗位接走：返回接走之后的样子，另带是谁接的
+        for post, taken in _auto_dispatch(root, s):
+            if taken["id"] == r["id"]:
+                return dict(taken, taken_by=post["name"])
         return r
     if name == "team_task_list":
         return _SVC.list_tasks(root, caller, status=o("status"), owner=o("owner"),
@@ -748,7 +852,8 @@ def _dispatch(s, root, caller, name, args):
         told = False
         # owner 是编队里的岗位名：岗位没有成员就先按编队建一个（点名必应）
         if action == "reassign" and owner is not _UNSET and owner:
-            owner, told = _seat_named_post(root, s, caller, str(owner), task=o("task_id"))
+            owner, told = _seat_named_post(root, s, caller, str(owner), task=o("task_id"),
+                                           expected_revision=a("expected_revision"))
         r = _SVC.update(root, caller, a("task_id"), a("expected_revision"), action,
                         subject=a("subject"), description=a("description"),
                         blocked_by=a("blocked_by"), write_scopes=a("write_scopes"),
@@ -811,8 +916,16 @@ def team_call():
     except Exception as e:      # 不把 traceback 交给模型，但日志里要有
         log.exception("团队工具 %s 出错", name)
         return _err("TEAM_INTERNAL", "团队工具 %s 出错：%s" % (name, e))
+    # 改了板：看一眼有没有该由岗位自动接的任务。负责人建任务那条路在 _dispatch 里已经
+    # 看过（它的返回要带上「被谁接走」），不在这里重复；其余（成员建任务、有人完成了
+    # 被审的任务）照旧走这里——看的是负责人的会话，不是调用方这个成员的
+    if name in _DISPATCH_AFTER and not (name == "team_task_create" and caller["lead"]):
+        try:
+            _auto_dispatch(root)
+        except Exception:
+            log.exception("岗位自动接时出错")
     if caller["lead"] and _starts_team(name, args):
-        _muster_later(root, s)
+        _muster_later(root, s, then_dispatch=True)
     return jsonify(dict(r, ok=True))
 
 
@@ -962,6 +1075,134 @@ def team_roster_set():
     return jsonify({"ok": True, "posts": _roster_view(posts)})
 
 
+# ---- 用户 @ 岗位 ----
+
+# 用户 @ 成员时那条消息开头的一行标记；它的含义（不是负责人转述、优先级同用户的指示、
+# 回答用户看得到）写在成员版协作约定里。这里只放一行：这条消息在成员的页签里是按用户
+# 气泡画的，长篇说明会原样出现在那儿。还没就位的成员，它接在就位说明后面
+DIRECT_TAG = "【用户直接指示】"
+
+
+def _tell_lead(root, text):
+    """用户 @ 成员的事让负责人知道（用户拍板「要知情」）：走三条路（在等 → 板上的
+    流水它自己读到；在忙 → 入账；空闲 → 叫醒；叫停期间压着）。"""
+    if not TELL_LEAD_DIRECT:
+        return
+    _wake_lead(root, text)
+    _mark_delivered(root)
+
+
+def _paths(value):
+    return [str(x).strip() for x in (value if isinstance(value, list) else []) if str(x).strip()]
+
+
+def _member_replied(ms, result):
+    """成员答复了用户 @ 它的那一轮（session 在回合收尾时调）：最终文字回显到负责人会话流，
+    记一条流水，并让负责人知道。没有文字（被中断、只有工具调用）就如实说没有。"""
+    root = getattr(ms, "team_root", None)
+    name = getattr(ms, "team_name", None) or "成员"
+    if not root:
+        return
+    text = ""
+    if isinstance(result, dict) and not result.get("is_error"):
+        text = str(result.get("result") or "").strip()
+    try:
+        lead = _peek(root)
+        if lead is not None and not getattr(lead, "_closed", False):
+            # 成员的会话号叫 msid：信封自带一个 sid（发事件的这个会话——负责人），
+            # 同名的字段会被它盖掉
+            lead.emit({"kind": "team_reply", "member": name, "msid": ms.sid,
+                       "text": text[:REPLY_ECHO_MAX]})
+        _SVC.note(root, "reply", "答复了用户：%s" % (text[:_T.EVENT_TEXT_MAX] or "（这一轮没有文字答复）"),
+                  member=name, actor=name)
+        _tell_lead(root, "「%s」答复了用户：%s" % (name, text[:300] or "（这一轮没有文字答复）"))
+    except Exception:
+        log.exception("成员 %s 的答复没能回显给用户", name)
+
+
+@team_bp.route("/direct", methods=["POST"])
+def team_direct():
+    """用户在负责人输入框里 @ 岗位：消息直接投给成员，不经负责人的模型转达。
+    body: {sid: 负责人 sid, text: 整条原文（行首「@岗位 …」）, prefix?: 要接在正文前面的话
+    （引用的消息）, images?: [路径], files?: [路径]}。
+    第一个记号不是编队里的岗位 → {ok: true, direct: false}，前端照常发给负责人。
+    是直达：先把每个目标岗位此刻的启动参数解析一遍，有一个用不了就整条拒、一个成员
+    都不动；再逐个投递，这一步的失败逐项返回（这个岗位没起来不影响别的）。
+    返回 {ok, direct: true, results: [{post, member, sid, created, queued, sent, err?}]}。"""
+    data = request.get_json(force=True, silent=True) or {}
+    s, root, caller, err = _resolve(data.get("sid"))
+    if err:
+        return _err(*err)
+    if not caller["lead"]:
+        return _err("TEAM_LEAD_REQUIRED", "只有团队负责人的输入框里能 @ 成员")
+    text = str(data.get("text") or "")
+    if len(text) > DIRECT_TEXT_MAX:
+        return _err("TEAM_INVALID_ARGUMENT", "消息太长了（上限 %d 字）" % DIRECT_TEXT_MAX)
+    images, files = _paths(data.get("images")), _paths(data.get("files"))
+    targets, body = _R.parse_direct(text, _roster())
+    if not targets:
+        return jsonify({"ok": True, "direct": False})
+    body = str(data.get("prefix") or "") + body
+    if not body.strip() and not images and not files:
+        return _err("TEAM_INVALID_ARGUMENT", "@ 了岗位，后面写上要对它说的话")
+    try:        # 先全部解析，再动手：配了却用不了的岗位在这里就报，不留半截
+        for post in targets:
+            _member_launch(s, post["archetype"], post_id=post["id"])
+    except _T.TeamError as e:
+        return jsonify(e.to_dict())
+    results = []
+    for post in targets:
+        head = DIRECT_TAG
+        others = [p["name"] for p in targets if p is not post]
+        if others:
+            head += "（这一条同时发给了：%s）" % "、".join(others)
+        msg = head + "\n\n" + body if body.strip() else head
+        try:
+            m = _SVC.member_on_post(_STORE.load(root), post["id"])
+            if m is not None:
+                _m, ms = _member_session(root, m["name"])
+                state = _deliver(ms, msg, m["name"], images, files, direct=True)
+                results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
+                                "created": False, "queued": state == "queued", "sent": state == "sent"})
+                continue
+            m, ms, created, first_err = _seat(
+                root, s, caller, post, _standup_text(s, post, standby=False) + "\n\n" + msg,
+                images, files)
+            if not created:       # 等到锁的时候别的请求已经把它建起来了：走投递
+                _m, ms = _member_session(root, m["name"])
+                state = _deliver(ms, msg, m["name"], images, files, direct=True)
+                results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
+                                "created": False, "queued": state == "queued", "sent": state == "sent"})
+            elif first_err:
+                results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
+                                "created": True,
+                                "err": "成员已就位，但这句话没发出去（%s）——再 @ 一次" % first_err})
+            else:
+                ms.team_direct_turn = True
+                results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
+                                "created": True, "sent": True})
+        except _T.TeamError as e:
+            results.append({"post": post["name"], "err": e.message, "code": e.code})
+        except Exception as e:      # 意外错误：这个岗位报出来，别的照送
+            log.exception("用户 @「%s」岗时出错", post["name"])
+            results.append({"post": post["name"], "err": "这一条没送到（%s）" % e,
+                            "code": "TEAM_SPAWN_FAILED"})
+    told = "、".join("「%s」" % p["name"] for p in targets)
+    # 用户在负责人会话里的记录要完整（CLI 没收到这条）：负责人会话流里画一行
+    try:
+        s.emit({"kind": "team_direct", "text": body[:REPLY_ECHO_MAX],
+                "to": [p["name"] for p in targets], "results": [dict(r) for r in results],
+                "n_images": len(images), "files": list(files)})
+    except Exception:
+        log.exception("用户直达的那一行没能画进负责人会话流")
+    _SVC.note(root, "direct", "→ %s：%s" % (told, body.strip()), actor=_T.USER)
+    # 没有一个送到的，用户已经在状态行里看到原因了，不为这个叫醒负责人
+    if any(r.get("sent") or r.get("queued") for r in results):
+        _tell_lead(root, "用户直接向%s下达了：%s（已经送到，你不用转达；与你之后的安排冲突时"
+                         "以用户的为准）" % (told, body.strip()[:300]))
+    return jsonify({"ok": True, "direct": True, "results": results})
+
+
 # ---- 开关 ----
 
 @team_bp.route("/mode", methods=["POST"])
@@ -1019,8 +1260,9 @@ def team_mode():
             s.revive_if_dead(fresh=True)
     s.sync_meta()
     if on:
-        # 开团队：编队里的岗位全部就位（用户拍板「开团队时自动拉起全编队」）
-        _muster_later(sid, s)
+        # 开团队：编队里的岗位全部就位（用户拍板「开团队时自动拉起全编队」），顺带看一眼
+        # 板上攒下的任务有没有该由岗位自动接的
+        _muster_later(sid, s, then_dispatch=True)
     return jsonify({"ok": True, "on": on, "stopped": stopped})
 
 
@@ -1087,5 +1329,25 @@ def _register_post_lookup():
     register_team_post_lookup(_post_of_member)
 
 
+def _lead_resumed(s):
+    """负责人被用户叫停之后又开口了（session 在解除叫停时调）：叫停期间没做的岗位
+    自动接补一遍。只管负责人会话。"""
+    if getattr(s, "team_root", None) or not getattr(s, "team", True):
+        return
+    try:
+        _auto_dispatch(s.sid, s)
+    except Exception:
+        log.exception("负责人恢复后岗位自动接时出错")
+
+
+def _register_session_hooks():
+    """同一个方向的第三样登记：成员答复了用户 @ 它的那一轮、负责人叫停后又开口了，
+    都由 session 在那一刻回调这里（session 不 import 本模块）。"""
+    from .session import register_team_reply_hook, register_team_resume_hook
+    register_team_reply_hook(_member_replied)
+    register_team_resume_hook(_lead_resumed)
+
+
 _register_delete_hook()
 _register_post_lookup()
+_register_session_hooks()

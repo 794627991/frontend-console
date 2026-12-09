@@ -73,6 +73,7 @@ js/harness/state.js
 js/harness/store.js
 js/harness/subblk.js
 js/harness/subpane.js
+js/harness/teamdirect.js
 js/harness/teampanel.js
 js/harness/teamroster.js
 js/harness/tools.js
