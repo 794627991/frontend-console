@@ -27,6 +27,8 @@ const _XLSX_URL = new URL('../../../vendor/xlsx-engine/vanilla.js', import.meta.
 
 // 两个库都是几 MB 的 ES module：并发打开两个文档时只 import 一次
 let _pptxMod = null, _xlsxMod = null;
+// 开着的 PPT 宿主：拖分屏时要把它们的宽度冻住（<pptx-freeze>）
+const _pptxHosts = new Set();
 
 function _loadPptx() {
   if (!_pptxMod) _pptxMod = import(/* @vite-ignore */ _PPTX_URL);
@@ -79,6 +81,7 @@ export async function openPptx(container, buf, opts) {
 
   await viewer.open(new Uint8Array(buf));
   container.__pptxViewer = viewer;
+  _pptxHosts.add(container);
 
   return {
     kind: 'pptx',
@@ -114,9 +117,37 @@ export async function openPptx(container, buf, opts) {
       try { if (typeof viewer.destroy === 'function') viewer.destroy(); } catch (_) {}
       try { container.innerHTML = ''; } catch (_) {}
       try { delete container.__pptxViewer; } catch (_) {}
+      _pptxHosts.delete(container);
     },
   };
 }
+
+// <pptx-freeze>
+/** 拖分屏分隔条期间把开着的 PPT 宿主的宽度冻住（on 为假时放开）。渲染库一见宿主宽度变了
+ *  就把整份文档从头重建（清空、再按新宽度重排每一页）——它不是 CSS 缩放。拖动的每一帧
+ *  宽度都在变，就是每一帧都在重建整个 PPT。宿主宽度不变，库就不会动；松手后放开，它才
+ *  按新宽度重建一次。冻住的时候宿主可能比面板宽，那一段由样式裁掉（docview.css）。 */
+function freezePptxHosts(hosts, on) {
+  for (const host of hosts) {
+    if (!host || !host.style) continue;
+    if (on) {
+      if (host.dataset.fcFrozen) continue;       // 已经冻着：别拿现在的宽度再冻一次
+      host.dataset.fcFrozen = '1';
+      host.dataset.fcFrozenWas = host.style.width;   // 冻结前的内联宽度：放开时原样还回去
+      host.style.width = host.getBoundingClientRect().width + 'px';
+    } else if (host.dataset.fcFrozen) {          // 只放开自己冻的
+      host.style.width = host.dataset.fcFrozenWas || '';
+      delete host.dataset.fcFrozen;
+      delete host.dataset.fcFrozenWas;
+    }
+  }
+}
+// </pptx-freeze>
+
+// 拖分屏的开始 / 结束由 subpane.js 发在 document 上（fc-split-drag）：开始冻住、结束放开
+document.addEventListener('fc-split-drag', (e) => {
+  freezePptxHosts(_pptxHosts, !!(e.detail && e.detail.on));
+});
 
 // ---------------------------------------------------------------
 // xlsx：createXlsxViewer（vanilla 入口，不依赖 React）

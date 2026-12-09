@@ -116,6 +116,9 @@
 /* ---------- xlsx / pptx ---------- */
 .dv-xlsx-host { position: relative; width: 100%; height: 100%; }
 .dv-pptx-host { width: 100%; }
+/* 拖分屏分隔条期间 PPT 宿主的宽度是冻住的（office-engine.js 的 <pptx-freeze>）：窗格拖窄时
+   它比面板宽，宽出去的那一段裁掉，别出横向滚动条 */
+body.fc-split-drag .dv-body { overflow-x: hidden; }
 
 /* ---------- image ---------- */
 .dv-image-body { display: flex; align-items: center; justify-content: center;

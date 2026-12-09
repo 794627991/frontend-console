@@ -46,7 +46,13 @@ stream-json），文档一落盘就由这里发现并打开。AI 主动调 open_
 桌面 / 文档 / 下载，用户自己存的文件会被当成 AI 的产物打开。Office 锁文件、隐藏
 文件、构建输出目录（dist 等）也不算。
 
-候选必须存在、不是网络路径（UNC 与映射盘）/ 设备名、体积在面板上限内。只认 doc 域
+候选必须存在、体积在面板上限内。UNC 写法（反斜杠双斜开头的主机共享路径）与设备名不碰。
+**映射的网络盘（盘符形态）照常核实**（用户令「无条件在旁边使用AI文件打开让用户看到」
+——项目常就放在网络盘上，整个关掉等于那儿永远不自动打开）：只是访问它的那一下放到后台
+线程里做，事件线程只等一小会儿——盘符断了，stat 会等满一轮 SMB 超时，而核实跑在会话的
+事件线程上。超时就当这一级没核实到，并给那个位置记一笔、一阵子内不再去碰（连续超时
+越久不碰得越久，跑成一次就清零）；UNC 不放是因为面板那一侧本来就不收（doc_store.validate_path）。
+只认 doc 域
 说的自动打开的类型（注入的 exts：`doc_tools.AUTO_OPEN_EXTS`——底表 doc_anchor.EXT_KIND
 减去面板渲染不了的旧格式与 CSV，再减去纯文本类 txt / json：面板能显示它们，但一律不
 自动打开，用户令「太容易误报」）。类型里没有的，这里从抽路径到扫目录都
@@ -107,6 +113,8 @@ MAX_BYTES = 100 * 1024 * 1024    # 与面板的单文件上限一致（doc_store
                                  # → validate_path），判不上只记日志、不动面板。本模块不 import doc 域，
                                  # 别为了这件事去读那边的常量
 SCAN_BUDGET = 0.25          # 会话目录限时扫描的秒数
+NET_WAIT = 0.6              # 事件线程等一次网络位置访问最多多久（秒）
+NET_BACKOFF = (2.0, 10.0, 60.0)   # 网络位置连续超时之后不再去碰它的时长：第 1、2、3 次起
 # 不进的目录：依赖与版本库（名字原样）、构建输出（dist / coverage——`npm run build` 出来的
 # 图标与截图不是给用户看的产物）。以点开头的隐藏目录另判
 SKIP_DIRS = frozenset(("node_modules", "__pycache__", "venv", ".venv", ".svn", ".hg",
@@ -438,10 +446,11 @@ class DocWatch:
         self._busy = 0
         self._thread = None
         self._stopping = False         # 会话已关闭：不再打开
-        # doc 域不在（exts 为空）、没有打开入口、会话目录在网络位置：整块关闭，零成本空转。
-        # 映射盘也是网络位置（盘符形态，_net 看不出来）：列目录 / stat 会去连 SMB
-        self._enabled = (bool(self._exts) and callable(opener) and not _net(self._cwd)
-                         and not _remote_drive(self._cwd))
+        # doc 域不在（exts 为空）、没有打开入口：整块关闭，零成本空转。会话目录在映射的
+        # 网络盘上照常监视（文件头「映射的网络盘」）；UNC 写法在 _resolve 与 _scan 里各挡一道
+        self._enabled = bool(self._exts) and callable(opener)
+        self._net_wait = NET_WAIT
+        self._net_bad = {}           # 网络位置 → [连续超时的次数, 到什么时候不再去碰]
         self._patterns = _patterns(self._exts) if self._exts else ()
         # 用户主目录：会话目录就是它（新建会话不选项目时是这样）时不扫目录，见 _scan
         self._home = _user_home()
@@ -722,7 +731,7 @@ class DocWatch:
         所在盘的根下（`D:\\tmp\\x.pdf`）。Git Bash 里 /tmp 其实在家目录的 Temp 下，
         这里不去猜那种映射——多半不存在，不会误开；真要认得，让 AI 写盘符形态。"""
         if _net(raw):
-            return []                                  # 网络路径不去 stat（会去连 SMB）
+            return []                                  # UNC：不碰（stat 会去连 SMB，面板也不收）
         raw = self._expand(raw)
         if _net(raw):
             return []
@@ -730,14 +739,15 @@ class DocWatch:
         # 组件是设备名的过不了它——不去赌「中间的 CON 不是设备」，整条不碰
         if any(reject_win_devpath(part) for part in _SPLIT.split(raw)):
             return []
-        if _remote_drive(raw):
-            return []                                  # 映射的网络盘：stat 会去连 SMB
+        # 映射的网络盘照常给出去：去不去 stat、等多久由 _fresh 管（_net_io）
         if os.path.isabs(raw):
             return [os.path.normpath(raw)]
         roots = [self._cwd] + list(bases or ())
         out, seen = [], set()
         for b in roots:
             p = os.path.normpath(os.path.join(b, raw))
+            if _net(p):
+                continue                           # 基准目录是 UNC：拼出来的也是，不碰
             k = os.path.normcase(p)
             if k not in seen:
                 seen.add(k)
@@ -754,18 +764,89 @@ class DocWatch:
             return None
 
     def _fresh(self, cands, since):
-        """候选里修改时间不早于 since 的 → [(原样路径, 修改时间)]。"""
-        out, seen = [], set()
+        """候选里修改时间不早于 since 的 → [(原样路径, 修改时间)]。本地盘的直接 stat；
+        映射的网络盘上的放后台线程里 stat、这里只等一小会儿（_fresh_net）。"""
+        out, seen, net = [], set(), []
         for c in cands:
             for p in self._resolve(c.raw, c.bases):
                 k = os.path.normcase(p)
                 if k in seen:
                     continue
                 seen.add(k)
-                m = self._mtime(p)
-                if m is not None and m >= since - MTIME_EPS:
-                    out.append((p, m))
-        return out
+                place = _net_place(p)
+                if place is None:
+                    m = self._mtime(p)
+                    if m is not None and m >= since - MTIME_EPS:
+                        out.append((p, m))
+                else:
+                    net.append((p, place))
+        return out + self._fresh_net(net, since)
+
+    def _fresh_net(self, net, since):
+        """网络位置上的候选 [(原样路径, 位置)]：一趟放后台线程里 stat（调用方持锁）。刚超时过
+        的位置不碰也不等——那里的文档这一级就算没核实到，之后回合候选与回合兜底还会再来。"""
+        todo, places = [], []
+        for p, place in net:
+            if self._net_down(place):
+                continue
+            if place not in places:
+                places.append(place)
+            todo.append((p, place))
+        if not todo:
+            return []
+
+        def stat_all():
+            return [(p, self._mtime(p)) for p, _place in todo]
+
+        got = self._net_io(places, stat_all)
+        if got is None:
+            return []
+        return [(p, m) for p, m in got if m is not None and m >= since - MTIME_EPS]
+
+    def _net_io(self, places, fn):
+        """把 fn 放到后台线程里跑一次，调用方（事件线程，持着锁）最多等 self._net_wait 秒。
+        等到了返回 fn 的结果；超时 / 起不了线程 / fn 抛了异常，返回 None。
+
+        fn 里只有文件系统调用，**不取 self._lock**——调用方正持着它。超时了那个线程还卡在
+        SMB 上，它不再碰这里的任何状态；places 各记一笔（_net_trip），一阵子内不再去碰。
+        跑成了把它们的记录清掉：盘恢复正常了。"""
+        box, done = [], threading.Event()
+
+        def run():
+            try:
+                box.append((True, fn()))
+            except BaseException as e:      # 后台线程里的异常没人接：带回去
+                box.append((False, e))
+            done.set()
+
+        try:
+            threading.Thread(target=run, daemon=True, name="doc-watch-net").start()
+        except Exception as e:
+            log.warning("文档监视起不了访问网络位置的线程：%s", e)
+            return None
+        if not done.wait(self._net_wait):
+            for place in places:
+                self._net_trip(place)
+            log.info("文档监视：网络位置 %s 没在 %.1f 秒内应答，这一级先不算，一阵子内不再去碰",
+                     "、".join(places), self._net_wait)
+            return None
+        ok, got = box[0]
+        if not ok:
+            log.warning("文档监视：访问网络位置出错（%s）：%s", "、".join(places), got)
+            return None
+        for place in places:
+            self._net_bad.pop(place, None)
+        return got
+
+    def _net_down(self, place):
+        """这个网络位置刚超时过、还没到再试的时候（调用方持锁）。"""
+        bad = self._net_bad.get(place)
+        return bool(bad) and self._now() < bad[1]
+
+    def _net_trip(self, place):
+        """网络位置超时了一次：连续的次数加一，按次数定这一阵多久不碰（调用方持锁）。"""
+        n = (self._net_bad.get(place) or [0, 0.0])[0] + 1
+        self._net_bad[place] = [n, self._now() + NET_BACKOFF[min(n, len(NET_BACKOFF)) - 1]]
 
     def _scan(self, since):
         """会话目录及其一级子目录里，修改时间不早于 since 的受支持类型文件。限时；
@@ -773,17 +854,30 @@ class DocWatch:
 
         **会话目录就是用户主目录时不扫**（新建会话不选项目时就是这样）：那等于盯着
         桌面 / 文档 / 下载，用户自己存的、浏览器刚下载的一份文件会被当成 AI 的产物
-        打开。这时只剩文本候选那两级。Office 的锁文件（`~$xxx.pptx`）与带隐藏属性的
-        文件也跳过。"""
+        打开。这时只剩文本候选那两级。UNC 不扫；会话目录在映射的网络盘上时整个扫描
+        放后台线程里做、这里只等一小会儿（_net_io）。Office 的锁文件（`~$xxx.pptx`）与
+        带隐藏属性的文件也跳过。"""
         root = self._cwd
         cwd = os.path.normcase(root)                 # 比较用小写键；路径本身保留原样写法
         # 取不到用户主目录时同样不扫（宁可少开，不去猜）：下面那条判定的前提是「知道家
         # 在哪」，不知道就等于对「会话目录是不是家目录」不设防
         if not self._home or cwd == self._home or self._home.startswith(cwd + os.sep):
             return []
+        if _net(root):
+            return []
+        place = _net_place(root)
+        if place is None:
+            return self._scan_dir(since)
+        if self._net_down(place):
+            return []
+        got = self._net_io([place], lambda: self._scan_dir(since))
+        return got or []
+
+    def _scan_dir(self, since):
         out = []
         deadline = time.perf_counter() + SCAN_BUDGET
         exts = self._ext_set
+        cwd = os.path.normcase(self._cwd)
 
         def walk(d):
             """扫一个目录；超时返回 False（调用方据此停）。"""
@@ -945,8 +1039,7 @@ def _net(path):
 
 def _remote_drive(path):
     r"""「盘符 + 分隔符」开头的路径落在映射的网络盘上（DRIVE_REMOTE）。映射盘是盘符
-    形态，_net 看不出来；对它 stat / 列目录会去连 SMB，盘符断了还要等满一轮超时，
-    这可是在会话的事件线程上。只对带盘符的路径查，其余一律不算。"""
+    形态，_net 看不出来。只对带盘符的路径查，其余一律不算。"""
     s = str(path or "")
     if len(s) < 3 or s[1] != ":" or s[2] not in "\\/" or not s[0].isalpha():
         return False
@@ -954,6 +1047,16 @@ def _remote_drive(path):
         return ctypes.windll.kernel32.GetDriveTypeW(s[:3]) == 4      # DRIVE_REMOTE
     except Exception:
         return False
+
+
+def _net_place(path):
+    r"""路径落在哪个网络位置上：映射的网络盘给盘符（小写），UNC 给共享根，本地路径给
+    None。同一个位置上的访问一起等、超时了一起记（_net_io）。"""
+    s = str(path or "")
+    if _net(s):
+        parts = s.replace("/", "\\")[2:].split("\\")[:2]
+        return "\\\\" + "\\".join(p.lower() for p in parts)
+    return s[:2].lower() + "\\" if _remote_drive(s) else None     # 两种分隔符算同一个位置
 
 
 _MAX_STRINGS = 500            # 一次工具调用的输入里最多看多少个字符串值

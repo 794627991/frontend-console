@@ -576,12 +576,10 @@ def test_network_paths_and_device_names_are_never_touched(tmp_path, monkeypatch)
     assert os.path.normcase(local) in _norm(stated) and rec.paths == [local]   # 对照
 
 
-def test_mixed_separator_unc_and_mapped_drives_are_never_touched(tmp_path, monkeypatch):
-    r"""两种 _net 的字面前缀看不出来的网络位置。
-    · 混用分隔符的 UNC：`/\srv\share\a.pptx`、`\/srv/share/a.pptx`——Windows 一样认，
-      normpath 之后就是 UNC，os.path.isfile 会去连 SMB（doc_store._net_path 的老教训）；
-    · 映射的网络盘：盘符形态，Z:\out\a.pptx，stat 照样去连 SMB，盘符断了还要等满
-      一轮超时——而这跑在会话的事件线程上。"""
+def test_mixed_separator_unc_is_never_touched(tmp_path):
+    r"""`_net` 的字面前缀看不出来的 UNC：`/\srv\share\a.pptx`、`\/srv/share/a.pptx`——Windows
+    一样认，normpath 之后就是 UNC，os.path.isfile 会去连 SMB（doc_store.validate_path 的
+    老教训）。映射的网络盘另有用例：那是照常核实的，只是不占着事件线程。"""
     rec = Recorder()
     w = _watch(tmp_path, rec)
     mixed = "/\\srv\\share\\a.pptx"
@@ -589,20 +587,179 @@ def test_mixed_separator_unc_and_mapped_drives_are_never_touched(tmp_path, monke
     assert w._resolve(mixed, None) == []
     assert w._resolve("\\/srv/share/a.pptx", None) == []
     assert dw._remote_drive("deck.pptx") is False and dw._remote_drive("out/a.png") is False
-    assert dw._remote_drive("C:\\x") is False           # 本机盘（对照：函数不是恒真）
     assert dw._remote_drive("C:relative.pptx") is False  # 盘符相对路径：没有分隔符，不算
-    monkeypatch.setattr(dw, "_remote_drive", lambda p: str(p).startswith("Z:"))
-    stated = []
-    real = os.path.isfile
-    monkeypatch.setattr(os.path, "isfile", lambda p: stated.append(p) or real(p))
-    assert w._resolve("Z:\\out\\a.pptx", None) == []
+
+
+def _fake_drive(monkeypatch, letter="Z"):
+    """把一个盘符当成映射的网络盘（DRIVE_REMOTE）。本机未必有映射盘，测试也不许去映射
+    一个：换成判定的函数。"""
+    pre = letter + ":"
+    monkeypatch.setattr(dw, "_remote_drive", lambda p: str(p).upper().startswith(pre))
+    return pre
+
+
+def test_net_place_groups_paths_by_location(tmp_path, monkeypatch):
+    """同一个网络位置上的访问一起等、超时了一起记：映射盘按盘符，UNC 按共享根，本地路径没有。"""
+    _fake_drive(monkeypatch)
+    assert dw._net_place("Z:\\out\\a.pptx") == "z:\\"
+    assert dw._net_place("z:/x/y.docx") == "z:\\"
+    assert dw._net_place("\\\\Srv\\Share\\x\\a.pptx") == "\\\\srv\\share"
+    assert dw._net_place(str(tmp_path / "a.pptx")) is None
+    assert dw._net_place("deck.pptx") is None and dw._net_place(None) is None
+
+
+def test_a_document_on_a_mapped_drive_is_opened_and_stated_off_the_event_thread(tmp_path, monkeypatch):
+    r"""映射的网络盘（盘符形态）照常核实、照常打开（用户令「无条件在旁边使用AI文件打开让
+    用户看到」——项目常就放在网络盘上，整个关掉等于那儿永远不自动打开）。stat 放在后台线程
+    里：盘符断了它会等满一轮 SMB 超时，而核实跑在会话的事件线程上。本地盘的还是当场做。"""
+    _fake_drive(monkeypatch)
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    deck = "Z:\\out\\deck.pptx"
+    assert w._resolve(deck, None) == [deck]                 # 对照：不再当成不碰的网络路径
+    stated, real = [], w._mtime
+
+    def mtime(path):
+        low = os.path.normcase(path)
+        stated.append((low, threading.current_thread().name))
+        return time.time() if low.startswith("z:") else real(path)
+    monkeypatch.setattr(w, "_mtime", mtime)
     w.on_tool_use("b1", "Bash", ["build"])
-    w.on_tool_result("b1", '"Z:\\out\\a.pptx" deck.pptx')
+    w.on_tool_result("b1", '"%s"' % deck)
     assert w.wait_idle()
-    assert not any(os.path.normcase(p).startswith("z:") for p in stated), stated
-    assert os.path.join(str(tmp_path), "deck.pptx") in stated          # 对照：别的候选照常核实
-    remote = dw.DocWatch("Z:\\proj", OFFICE + IMAGES, IMAGES, rec)     # 会话目录在映射盘上
-    assert remote._enabled is False
+    assert rec.paths == [deck]
+    assert [t for p, t in stated if p == os.path.normcase(deck)] == ["doc-watch-net"], stated
+    local = _write(tmp_path / "local.pptx")
+    w.on_tool_result("b2", '"%s"' % local)
+    assert w.wait_idle()
+    assert rec.paths == [deck, local]                      # 对照：本地盘的照常
+    assert [t for p, t in stated if p == os.path.normcase(local)] == [threading.current_thread().name]
+
+
+def test_a_working_directory_on_a_mapped_drive_is_watched(tmp_path, monkeypatch):
+    """会话目录在映射盘上：监视不再整块关闭；目录扫描也放到后台线程里做。命令行里没有
+    产物路径（soffice --convert-to …），只有目录扫描能发现它。"""
+    _fake_drive(monkeypatch)
+    monkeypatch.setattr(dw, "_user_home", lambda: os.path.normcase(str(tmp_path.parent / "nowhere-home")))
+    rec = Recorder()
+    w = dw.DocWatch("Z:\\proj", OFFICE + IMAGES, IMAGES, rec)
+    assert w._enabled                                   # 对照：以前这里是整块关闭
+    threads, deck = [], "Z:\\proj\\deck.pptx"
+
+    def scan(since):
+        threads.append(threading.current_thread().name)
+        return [(deck, time.time())]
+    monkeypatch.setattr(w, "_scan_dir", scan)
+    w.on_tool_use("b1", "Bash", ["soffice --convert-to pdf a.pptx"])
+    w.on_tool_result("b1", "convert done")
+    assert w.wait_idle()
+    assert rec.paths == [deck] and threads == ["doc-watch-net"], threads
+
+
+def test_a_hanging_network_location_is_abandoned_without_holding_the_event_thread(tmp_path, monkeypatch):
+    """盘符断了：stat 会卡到 SMB 超时。事件线程只等一小会儿就放手，这一级算没核实到，并给
+    那个位置记一笔——一阵子内再来的候选不等、也不再去碰它。别的盘上的照常。"""
+    _fake_drive(monkeypatch)
+    clock = [1000.0]
+    rec = Recorder()
+    w = _watch(tmp_path, rec, now=lambda: clock[0])
+    w._net_wait = 0.05
+    stated, real = [], w._mtime
+
+    def mtime(path):
+        low = os.path.normcase(path)
+        stated.append((low, threading.current_thread().name))
+        if low.startswith("z:"):
+            time.sleep(1.0)                  # 模拟断开的盘符：这一下要等很久才返回
+            return None
+        return real(path)
+    monkeypatch.setattr(w, "_mtime", mtime)
+    deck = "Z:\\out\\deck.pptx"
+    w.on_tool_use("b1", "Bash", ["build"])
+    z_calls = lambda: sum(1 for p, _t in stated if p.startswith("z:"))    # noqa: E731
+    t0 = time.perf_counter()
+    w.on_tool_result("b1", '"%s"' % deck)
+    took = time.perf_counter() - t0
+    assert took < 0.6, "事件线程被占住了 %.2f 秒" % took   # 慢机器上线程起停也远到不了卡住的那 1 秒
+    assert w._net_down("z:\\") and rec.paths == []
+    assert [t for p, t in stated if p.startswith("z:")] == ["doc-watch-net"]
+    # 对照：不是这条链路本来就打不开——同一个位置应答的时候它是开的（上面那条用例）
+    t0 = time.perf_counter()
+    w.on_tool_result("b2", '"%s"' % deck)            # 还在熔断里：不等
+    assert time.perf_counter() - t0 < 0.02 and z_calls() == 1, "熔断里还去碰了"
+    w.on_result_text("已生成 %s" % deck)             # 回合兜底的点名同理
+    assert z_calls() == 1
+    local = _write(tmp_path / "local.pptx")
+    w.on_tool_result("b3", '"%s" "%s"' % (deck, local))
+    assert w.wait_idle() and rec.paths == [local]     # 同一条结果里本地盘的照常开
+    assert w._net_down("z:\\") and z_calls() == 1
+
+
+def test_backoff_grows_while_a_network_location_keeps_hanging_and_clears_once_it_answers(
+        tmp_path, monkeypatch):
+    """连续超时：2 秒、10 秒、60 秒内不再去碰；到点了再试；应答一次就清零，下次从头数。"""
+    _fake_drive(monkeypatch)
+    clock = [1000.0]
+    w = _watch(tmp_path, Recorder(), now=lambda: clock[0])
+    w._net_wait = 0.25
+    hanging, tries, real = [True], [], w._mtime
+
+    def mtime(path):
+        if not os.path.normcase(path).startswith("z:"):
+            return real(path)
+        tries.append(clock[0])
+        if hanging[0]:
+            time.sleep(1.0)
+        return None if hanging[0] else 1234.0
+    monkeypatch.setattr(w, "_mtime", mtime)
+    deck = "Z:\\out\\deck.pptx"
+
+    def ping():
+        w.on_tool_result("n", '"%s"' % deck)
+        return len(tries)
+
+    assert ping() == 1 and w._net_down("z:\\")             # 第 1 次：卡 → 2 秒
+    clock[0] += 1.0
+    assert ping() == 1                                    # 还没到点：不碰
+    clock[0] += 1.5
+    assert ping() == 2 and w._net_bad["z:\\"][0] == 2     # 到点了再试，又卡 → 10 秒
+    clock[0] += 5.0
+    assert ping() == 2
+    clock[0] += 5.5
+    assert ping() == 3 and w._net_bad["z:\\"][0] == 3     # → 60 秒
+    clock[0] += 30.0
+    assert ping() == 3
+    clock[0] += 30.5
+    hanging[0] = False
+    assert ping() == 4 and w._net_bad == {}               # 应答了：记录清零
+    hanging[0] = True
+    assert ping() == 5 and w._net_bad["z:\\"][0] == 1     # 再卡：从第一档重新数
+    clock[0] += 2.5
+    assert ping() == 6
+
+
+def test_a_hanging_scan_of_a_network_working_directory_is_abandoned_too(tmp_path, monkeypatch):
+    """会话目录在映射盘上、盘符断了：列目录同样会卡，同样只等一小会儿。"""
+    _fake_drive(monkeypatch)
+    monkeypatch.setattr(dw, "_user_home", lambda: os.path.normcase(str(tmp_path.parent / "nowhere-home")))
+    clock = [1000.0]
+    rec = Recorder()
+    w = dw.DocWatch("Z:\\proj", OFFICE + IMAGES, IMAGES, rec, now=lambda: clock[0])
+    w._net_wait = 0.05
+    calls = []
+
+    def scan(since):
+        calls.append(threading.current_thread().name)
+        time.sleep(1.0)
+        return []
+    monkeypatch.setattr(w, "_scan_dir", scan)
+    w.on_tool_use("b1", "Bash", ["build"])
+    t0 = time.perf_counter()
+    w.on_tool_result("b1", "done")
+    assert time.perf_counter() - t0 < 0.6 and calls == ["doc-watch-net"]
+    assert w._net_down("z:\\") and rec.paths == []
+    w.on_result_text("done")                               # 回合兜底的扫描也在熔断里：不再去列
+    assert len(calls) == 1
 
 
 def test_mapped_drive_lookup_matches_windows(tmp_path):
@@ -1380,7 +1537,7 @@ def test_boundary_starts_a_new_turn(tmp_path):
     assert rec.paths == [deck, png, deck]
 
 
-def test_disabled_without_types_opener_or_on_a_network_dir(tmp_path):
+def test_disabled_without_types_or_opener(tmp_path):
     """doc 域不在（exts 为空）整块关闭：三种事件都喂、文件照写，opener 一次不调。"""
     def feed(w, tag):
         w.on_tool_use("b1", "Bash", ["build"])
@@ -1399,11 +1556,31 @@ def test_disabled_without_types_opener_or_on_a_network_dir(tmp_path):
     assert not w2._enabled
     feed(w2, "b")
     assert off2.paths == []
-    w3 = dw.DocWatch("\\\\srv\\share\\proj", OFFICE, IMAGES, Recorder())
-    assert not w3._enabled
     on = Recorder()                                      # 对照：同一套喂法在启用时开了
     feed(_watch(tmp_path, on), "c")
     assert _norm(on.paths) == _norm([tmp_path / "off-c.pptx"])   # 兜底遇到同一版不重开
+
+
+def test_a_unc_working_directory_is_watched_but_nothing_on_it_is_touched(tmp_path, monkeypatch):
+    r"""会话目录是 UNC（\\主机\共享）：监视照常开着——本地盘上的文档还是要开——但 UNC 上
+    的一样不碰：不列目录、相对路径不往上拼、UNC 的绝对路径不 stat（面板那一侧本来也
+    不收，doc_store.validate_path）。"""
+    rec = Recorder()
+    w = _watch("\\\\srv\\share\\proj", rec)
+    assert w._enabled
+    touched, real_file, real_dir = [], os.path.isfile, os.scandir
+    monkeypatch.setattr(os.path, "isfile", lambda p: touched.append(os.path.normcase(p)) or real_file(p))
+    monkeypatch.setattr(os, "scandir", lambda p: touched.append(os.path.normcase(p) + os.sep) or real_dir(p))
+    assert w._resolve("deck.pptx", None) == []          # 相对路径按 UNC 的会话目录拼出来：不碰
+    w.on_tool_use("b1", "Bash", ["build"])
+    w.on_tool_result("b1", '"deck.pptx" "\\\\srv\\share\\x.pptx" "//srv/share/y.pptx"')
+    w.on_result_text("done")
+    assert w.wait_idle()
+    assert rec.paths == []
+    assert not any(p.startswith("\\\\") for p in touched), touched
+    local = _write(tmp_path / "local.pptx")
+    w.on_tool_result("b2", '"%s"' % local)
+    assert w.wait_idle() and rec.paths == [local]       # 对照：本地盘的照常开
 
 
 def test_opener_errors_do_not_propagate(tmp_path, caplog):

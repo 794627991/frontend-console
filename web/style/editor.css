@@ -104,11 +104,16 @@
   .monaco-editor .diff-hidden-lines .center > div:last-child { flex: 1; }
 
   /* ---- .md 分栏预览（markdown-it 渲染列）---- */
-  /* a305：只显示预览模式（_mdApplyMode 'pv'）预览列须撑满全宽——原固定
-     width:50% 在编辑器列隐藏后右侧留 50% 空洞（黑块）。加 .mdpv-full 模式类 */
+  /* 分栏时预览列占一半；只显示预览（_mdApplyMode 'pv'，挂 .mdpv-full）时占这一行剩下的
+     宽度，而不是 100%：大纲、双链面板和预览同在一行、各占一份又都不让，写 100% 就把
+     预览整块顶出面板右边（用户实锤「预览会被大纲顶出屏幕外一部分」）。min-width: 0 是
+     让它真收得下去。这一档里正文放不下就从任意位置断行（用户令「自适应，文字不能丢」）：
+     长链接、长单词自己不会断，窄了会整段伸到可视区外面，而横向滚动条在这个工程里是
+     不占宽、看不见的；代码块是 pre，不折行，长行靠块内自己的滚动 */
   .ed-md-preview { width: 50%; flex-shrink: 0; border-left: 1px solid var(--border);
     overflow-y: auto; background: var(--note-bg); padding: 16px 20px; }
-  .ed-md-preview.mdpv-full { width: 100%; border-left: none; }
+  .ed-md-preview.mdpv-full { flex: 1 1 0; min-width: 0; width: auto; border-left: none;
+    overflow-wrap: anywhere; }
   .ed-md-preview.mdpv-full .md-preview-body { max-width: 900px; margin: 0 auto; }
   .ed-md-splitter:hover { background: var(--accent); }
   .md-preview-err { color: var(--neon-orange); font-size: 12px; padding: 12px; }

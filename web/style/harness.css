@@ -775,9 +775,9 @@
   overflow: hidden; text-overflow: ellipsis; }
 .hg-input-card:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); }
-.hg-input { display: block; width: 100%; box-sizing: border-box; border: none; background: transparent; padding: 4px 6px;
-  color: var(--fg); font-size: 13.5px; line-height: 1.6; resize: none; outline: none;
-  min-height: 44px; max-height: 200px; font-family: inherit; }
+.hg-input { display: block; width: 100%; box-sizing: border-box; background: transparent;
+  color: var(--fg); resize: none; outline: none; min-height: 44px; max-height: 200px; }
+  /* 字号、行高、内外边距这些排版属性不写在这里：输入框与镜像层共用一条规则，见「输入框堆叠」 */
 .hg-card-foot { display: flex; align-items: center; gap: 8px; padding-top: 6px;
   flex-wrap: wrap; }   /* v2.25：窄窗口下 chip 换行，不再溢出输入卡 */
 /* 窄屏收纳（2026-11-27 用户需求：「缩到很小时有换行，很丑」）。
@@ -1197,18 +1197,30 @@
 
 /* ---- 输入框堆叠（textarea + mention 高亮镜像层）---- */
 .hg-input-stack { position: relative; }
-.hg-input-overlay { position: absolute; inset: 0; padding: 2px 4px;
-  font-size: 13px; line-height: 1.6; font-family: inherit; color: transparent;
-  pointer-events: none; white-space: pre-wrap; word-break: break-word;
-  overflow: hidden; }
+/* 镜像层的文字要和输入框里的文字逐字重合，着色的底才衬得准。决定文字排版的属性两层只从
+   这一条规则拿：字号差一点，一行几十个字下来底色块就滑出去十几个像素，连换行位置都会
+   不同。也不靠继承——输入框的浏览器默认样式不继承字重与字距，镜像层继承，各写各的迟早
+   错开。 */
+.hg-input, .hg-input-overlay {
+  font: inherit; font-size: 13.5px; line-height: 1.6;
+  letter-spacing: normal; word-spacing: normal; text-transform: none; text-indent: 0; text-align: start;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+  margin: 0; border: 0; padding: 4px 6px;
+}
+.hg-input-overlay { position: absolute; inset: 0; color: transparent;
+  pointer-events: none; overflow: hidden; }
 .hg-input-overlay .hg-mention-hl { color: transparent;
   background: color-mix(in srgb, var(--h-sky) 25%, transparent); border-radius: 3px; }
 /* 会被送达的「@岗位名」记号（用户拍板「只有满足条件的，要标记不同颜色，让用户知道，我
    真的@成功了」）：强调色的底加一条底线，与文件引用的天空色底分开。镜像层里的文字是
-   透明的，只能靠底色标——textarea 里的文字没法局部改色 */
+   透明的，只能靠底色标——textarea 里的文字没法局部改色。底线是文字的装饰线而不是记号
+   盒子的内阴影：它跟着字走，记号被折成两行时两行各有一条。装饰线默认跟随文字色、并在
+   下伸的字母（g / y / p）底下断开让位——这里文字是透明的，颜色必须单独给；线要连着，
+   不让位 */
 .hg-input-overlay .hg-mention-post { color: transparent;
   background: color-mix(in srgb, var(--accent) 34%, transparent); border-radius: 3px;
-  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 85%, transparent); }
+  text-decoration: underline; text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px; text-underline-offset: 3px; text-decoration-skip-ink: none; }
 .hg-input { position: relative; z-index: 1; }
 
 /* ---- @ 引用下拉 ---- */
@@ -1876,6 +1888,11 @@
   border-left: 1px solid var(--border); background: var(--bg-panel);
   min-height: 0; font-variant-numeric: tabular-nums;
 }
+/* 拖分屏分隔条期间（subpane.js 的 bindSubResize 给 body 加的类）：窗格宽度不要过渡——
+   不然每写一次宽度都从过渡中的值再起一段，宽度一直在追鼠标，鼠标停了还在变；全局保持
+   调宽光标、不选中文字 */
+body.fc-split-drag { cursor: col-resize; user-select: none; }
+body.fc-split-drag .hg-subpane { transition: none; }
 .hg-sub-resizer { width: 5px; flex: none; cursor: col-resize; background: transparent;
   transition: background .15s; }
 .hg-sub-resizer:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }

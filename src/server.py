@@ -814,11 +814,13 @@ def api_theme():
       term_font_size: int 10-24（终端字号，默认 13）
     计算器历史（calc_history）也在此兼职读写：[{expr, res}] 上限 50 条。
       ui_zoom: int 80-130（界面缩放百分比，默认 100）
+      md_preview_mode: md 预览的布局，both（同步分栏）/ src（只原文）/ pv（只预览）。
     """
     if request.method == "GET":
         cfg = _load_config()
         tk = cfg.get("term_keys", {})
         _aibr_v = cfg.get("aibr_view")
+        _md_pm = cfg.get("md_preview_mode")
         return jsonify({"ok": True, "theme": cfg.get("theme", "deepblue"),
                         "style": cfg.get("style", "default"),
                         "sidebar_w": int(cfg.get("sidebar_w") or 0),
@@ -867,6 +869,8 @@ def api_theme():
                         # web_cdp_live 探活字段已随前端 CDP 状态卡退役删除，
                         # 别再加回——每次 GET /api/theme 白跑 0.5s 探活
                         "md_preview_theme": cfg.get("md_preview_theme", "auto"),
+                        # md 预览的布局：形状不对的旧配置回落 both，前端读到后还会再校验一次
+                        "md_preview_mode": _md_pm if _md_pm in ("both", "src", "pv") else "both",
                         # 代码跳转快捷键（nav.js 消费；形如 'f12'/'ctrl+t'，
                         # back/fwd=导航历史后退/前进）
                         "nav_keys": cfg.get("nav_keys", {"def": "f12",
@@ -908,6 +912,12 @@ def api_theme():
         if v in ("auto", "dark", "light", "paper", "github", "dracula",
                  "solarized", "nord", "sepia", "mint"):
             _save_config({**_load_config(), "md_preview_theme": v})
+    if "md_preview_mode" in data:
+        # 白名单：只认三个布局，防脏配置
+        v = str(data["md_preview_mode"]).strip()
+        if v in ("both", "src", "pv"):
+            with _theme_fields_lock:       # 读改写整段进锁（见上方 _theme_fields_lock）
+                _save_config({**_load_config(), "md_preview_mode": v})
     if "data_dir_prompted" in data:
         # 仅写引导标记的轻请求（不带 theme 字段）
         _save_config({**_load_config(), "data_dir_prompted": bool(data["data_dir_prompted"])})

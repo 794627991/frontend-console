@@ -561,6 +561,65 @@ import { _hgAg } from './registry.js';
       : (_k === 'hg-subpane-aibr-pct' || _k === 'hg-subpane-doc-pct') ? 100000 : 620);
     _subPaneEl.style.width = px + 'px';
   }
+
+// <sub-resize>
+/** 给分隔条装拖动：按住后左右拖，窗格宽度按聊天区总宽的 25%~75% 记（deps = { pane, region,
+ *  apply, key }：窗格、聊天区总宽、写宽度、当前档位的记忆键）。拖动期间三件事：
+ *  · 开始、结束各发一条 fc-split-drag（document 上）：窗格里开着 PPT 时这条最要紧——渲染库
+ *    一见宿主宽度变了就把整份文档从头重建，拖动的每一帧都在重建，巨卡。文档视图收到
+ *    「开始」把自己的宽度冻住，收到「结束」才按新宽度重建一次（office-engine.js）。
+ *  · 给 body 加 fc-split-drag：样式据此关掉窗格宽度的过渡（不然每写一次宽度都从过渡中的
+ *    值再起一段，宽度一直在追鼠标）、全局保持调宽光标、不选中文字。
+ *  · 几个 pointermove 合成一帧只写一次宽度；记忆只在松手时写一次。
+ *  指针捕获在分隔条上：鼠标划进网页视图（它里面的鼠标事件不冒泡）或移出窗口后，照样
+ *  收得到 move 与 up；窗口失焦也算松手。 */
+function bindSubResize(el, deps) {
+  let dragging = false;
+  // 只拦默认动作（夺焦点、选中文字），不在 pointerdown 上拦：那里 preventDefault 会把后面的
+  // mousedown 一起吞掉，别的模块挂在 mousedown 上的拖动保护就收不到了（AI 浏览器面板
+  // 让网页舞台不吃鼠标，ai-browser.js）
+  el.addEventListener('mousedown', (e) => e.preventDefault());
+  el.addEventListener('pointerdown', (e) => {
+    if (dragging) return;
+    dragging = true;
+    const right = deps.pane.getBoundingClientRect().right;
+    const region = deps.region() || 1;
+    let x = e.clientX, pct = 0, moved = false, frame = 0;
+    const apply = () => {
+      frame = 0;
+      pct = Math.min(75, Math.max(25, (right - x) / region * 100));
+      deps.apply(pct);
+    };
+    const move = (ev) => {
+      x = ev.clientX;
+      moved = true;
+      if (!frame) frame = requestAnimationFrame(apply);
+    };
+    const end = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', end);
+      document.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', end);
+      if (frame) cancelAnimationFrame(frame);
+      if (moved) apply();                      // 最后一下还没轮到那一帧就松手了：补上
+      dragging = false;
+      document.body.classList.remove('fc-split-drag');
+      document.dispatchEvent(new CustomEvent('fc-split-drag', { detail: { on: false } }));
+      if (moved) { try { localStorage.setItem(deps.key(), pct.toFixed(2)); } catch (_) {} }
+    };
+    document.body.classList.add('fc-split-drag');
+    document.dispatchEvent(new CustomEvent('fc-split-drag', { detail: { on: true } }));
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', end);
+    document.addEventListener('pointercancel', end);
+    window.addEventListener('blur', end);
+  });
+}
+// </sub-resize>
+  function _subBindResize(el) {
+    bindSubResize(el, { pane: _subPaneEl, region: _hgSubRegion, apply: _hgSubPctApply, key: _subPanePctKey });
+  }
   function _subShow(pendingTid, userIntent) {
     if (!_subPaneEl || _subPaneEl.style.display !== 'none') return;
     // a638：只有用户动作才记「想让它开着」——自动派发（manual=false 的
@@ -1496,6 +1555,6 @@ import { _hgAg } from './registry.js';
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };
 export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };
 export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subOpen, _subPanePctKey, _subPaneScaffold };
-export { _subPaneStick, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };
+export { _subPaneStick, _subBindResize, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };
 export { _subTlAppendTool, _subTlFinalize, _subTlFinalizeT, _subTlHeadPaint, _subTlSegFreeze, _subTlTextRow, _subTlThinkRow, _subTurnNew };
 export { _subUserOpenMark, _subUserOpenGet, _subUserQueue, _subPseudoOnRebuild };

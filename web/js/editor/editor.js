@@ -264,18 +264,17 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       '<option value="src">☐ 只显示原文</option>' +
       '<option value="pv">☐ 只显示预览</option>';
     wrap.querySelector('[data-ed-action="search"]').after(pvSel);
-    // 2026-12-01（用户需求「md 预览方式要求有记忆」）：上次选的布局落到
-    // localStorage，新开 .md 沿用。key 全局一个——用户要的是「我的习惯」，
-    // 不是按文件记（每篇文档各用一套反而乱）。取值非法时回落 both。
-    let _savedMode = 'both';
-    try { _savedMode = localStorage.getItem('ed-md-mode') || 'both'; } catch (_) {}
-    if (!['both', 'src', 'pv'].includes(_savedMode)) _savedMode = 'both';
-    pvSel.value = _savedMode;
-    conn._mdMode = _savedMode;
-    pvSel.onchange = () => _mdApplyMode(conn, pvSel.value);
+    pvSel.onchange = () => _mdPickMode(conn, pvSel.value);
+    conn.isMd = true;
+    conn._mdPicked = false;
+    // 上次选的布局（用户需求「md 预览方式要求有记忆」，关了工具再开也记得）记在后端
+    // 配置里，新开 .md 沿用；全局一个值——用户要的是「我的习惯」，不是按文件记（每篇
+    // 文档各用一套反而乱）。配置还没取到时先按默认的 both 摆着，取回来再补套
+    conn._mdMode = 'both';
+    pvSel.value = _mdModePref || 'both';
     _mdBindSplitter(wrap);
     // 立即套用（否则首帧仍是 both 的形态，下拉却显示 src/pv，自相矛盾）
-    if (_savedMode !== 'both') _mdApplyMode(conn, _savedMode);
+    if (_mdModePref && _mdModePref !== 'both') _mdApplyMode(conn, _mdModePref);
   }
   connections[portId] = conn;
   // 编码下拉（仅外部文件——站内 files/ 永远 UTF-8）：切换 = 脏检查后
@@ -1899,9 +1898,6 @@ let _mdPvTheme = '';
 // both=同步分栏（默认）。编辑器列 ed-scroll 与预览列 ed-md-preview 显隐切换
 function _mdApplyMode(conn, mode) {
   conn._mdMode = mode;
-  // 2026-12-01（用户需求「md 预览方式要求有记忆」）：与配色同理，布局选择
-  // 全局持久化，下次开 .md 沿用（见 buildEditorTab 的 ed-md-mode 读取）。
-  try { localStorage.setItem('ed-md-mode', mode); } catch (_) {}
   const wrap = conn.wrap;
   const pv = wrap.querySelector('.ed-md-preview');
   const sp = wrap.querySelector('.ed-md-splitter');
@@ -1913,14 +1909,23 @@ function _mdApplyMode(conn, mode) {
     if (sp) sp.style.display = 'none';
     scroll.style.display = '';
   } else if (mode === 'pv') {
+    // 分隔条拖出来的内联宽度会盖过「占满剩下宽度」的样式：先收起来，切回分栏时还回去
+    conn._mdPvDrag = { width: pv.style.width, shrink: pv.style.flexShrink };
+    pv.style.width = '';
+    pv.style.flexShrink = '';
     pv.style.display = '';
-    pv.classList.add('mdpv-full');   // a305：撑满全宽（原 50% 定宽留右侧黑块）
+    pv.classList.add('mdpv-full');
     if (sp) sp.style.display = 'none';
     scroll.style.display = 'none';
     _mdRenderPreview(conn);
   } else {
     pv.style.display = '';
-    pv.classList.remove('mdpv-full');   // both 模式回 50% 分栏
+    pv.classList.remove('mdpv-full');
+    if (conn._mdPvDrag) {   // 进只预览时收起来的拖动宽度，还给分栏
+      pv.style.width = conn._mdPvDrag.width;
+      pv.style.flexShrink = conn._mdPvDrag.shrink;
+      conn._mdPvDrag = null;
+    }
     if (sp) sp.style.display = 'block';
     scroll.style.display = '';
     _mdRenderPreview(conn);
@@ -1939,12 +1944,46 @@ function _mdPvApplyTheme(pv) {
   }
   // paper = 不挂类（走默认 --note-* 恒亮护眼）
 }
-(async () => {
+// 布局选择记在后端配置里（用户需求「md 预览方式要求有记忆」，关了工具再开也记得），与
+// 配色同一个请求取回。不记浏览器本地存储：页面地址带着后端的端口，端口每次启动都变，
+// 本地存储按地址隔离，上一次存的读不到。
+const _MD_MODES = ['both', 'src', 'pv'];
+let _mdModePref = '';      // 后端配置里记的布局；'' = 还没取到
+let _mdPrefEdits = 0;      // 用户手选布局的次数
+/** 把后端记的布局套到一个 md 标签上；这个标签里用户自己选过的不动。 */
+function _mdModeApplyPref(conn) {
+  if (!conn.isMd || conn._mdPicked) return;
+  const sel = conn.wrap.querySelector('[data-ed-action="mdmode"]');
+  if (sel) sel.value = _mdModePref;
+  _mdApplyMode(conn, _mdModePref);
+}
+/** 用户在下拉里选了布局：套到这个标签上，并记进后端配置，下次开工具沿用。 */
+function _mdPickMode(conn, mode) {
+  conn._mdPicked = true;
+  // 内存里同步改：取配置的请求要是还没回来，带回来的会是旧值，不能让它盖掉这一选
+  _mdModePref = mode;
+  _mdPrefEdits++;
+  _mdApplyMode(conn, mode);
+  try { fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ md_preview_mode: mode }) }); } catch (_) {}
+}
+/** 取回后端记的 md 预览偏好（配色与布局同一个请求），并给已经打开着的 md 补套布局。 */
+async function _mdLoadPrefs() {
+  let mode = '';
   try {
     const j = await (await fetch('/api/theme')).json();
-    if (j.ok && j.md_preview_theme) _mdPvTheme = j.md_preview_theme;
+    if (j.ok) {
+      if (j.md_preview_theme) _mdPvTheme = j.md_preview_theme;
+      mode = j.md_preview_mode;
+    }
   } catch (_) {}
-})();
+  // 等请求的这段时间里用户手选过：以他选的为准
+  if (_mdPrefEdits === 0) _mdModePref = _MD_MODES.includes(mode) ? mode : 'both';
+  else if (!_mdModePref) _mdModePref = 'both';
+  // 请求回来之前就打开着的 md：现在补套
+  Object.values(connections).forEach(_mdModeApplyPref);
+}
+_mdLoadPrefs();
 const _mdPvSetTheme = (t, persist) => {
   _mdPvTheme = t;
   document.querySelectorAll('.ed-md-preview').forEach(_mdPvApplyTheme);

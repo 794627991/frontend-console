@@ -28,9 +28,9 @@ import { _hgPinIntrinsicHeights } from './histcache.js';
 import { _hgQueueKey, _peerDesc, qEndDrag, queuePush, refreshSessions, renderQueue,
   setQuote, showWelcome, switchTo } from './sessions.js';
 import { _hgDynCapsulePaint, _subDrop, _subReopen, renderSideStatus } from './panel.js';
-import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _hgSubPctApply, _hgSubRegion, _sub,
-  _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirRowClick,
-  _subDynEnsure, _subDynOpen, _subIsPseudo, _subPanePctKey, _subReplay,
+import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _sub,
+  _subActivate, _subActiveBySidForget, _subBindResize, _subDirEnsure, _subDirOpen, _subDirRowClick,
+  _subDynEnsure, _subDynOpen, _subIsPseudo, _subReplay,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
 import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
   handleSlashKey, newChat, renderList, send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
@@ -1713,22 +1713,7 @@ function buildClaudeHarnessTab(opts = {}) {
     }
   };
   set__subRes(_hgQ('[data-hg-subres]'));
-  if (_subRes) _subRes.addEventListener('mousedown', (e) => {
-    e.preventDefault();
-    const right = _subPaneEl.getBoundingClientRect().right;
-    // v3.2.31：分屏拖拽升级——百分比口径（25%~75% 聊天区总宽），localStorage
-    // 记忆 hg-subpane-pct（14-subpane _hgSubPctGet/_hgSubPctApply 同源）。
-    // 拖拽中 .hg-main flex 收缩、聊天区总宽（=hg 宽−会话栏）恒定，分母稳定
-    const region = _hgSubRegion() || 1;
-    const move = (ev) => {
-      const pct = Math.min(75, Math.max(25, (right - ev.clientX) / region * 100));
-      _hgSubPctApply(pct);
-      try { localStorage.setItem(_subPanePctKey(), pct.toFixed(2)); } catch(_) {}   // v3.4.22：写入当前档位键（窄/宽分档记忆）
-    };
-    const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
-  });
+  if (_subRes) _subBindResize(_subRes);       // 拖动怎么做（合帧、关过渡、通知文档视图冻住宽度）在 subpane.js
   set__subX(_hgQ('[data-hg-subx]'));
   if (_subX) _subX.onclick = () => {
     if (_subPaneEl) _subPaneEl.style.display = 'none';
