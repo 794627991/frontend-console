@@ -537,6 +537,10 @@ NODE_TEST_FILES = [
     # 形态的窗缘热区与最大化越界补偿，三钮与顶栏拖拽区只在壳形态下生效。纯副作用模块，直接
     # 加载真的它来测；每条关键行为带变异对照（先验模块确实重新执行过）
     "tests/js/win-controls.test.mjs",
+    # 代次凭据的接入（editor/logs-modal.js、editor/notes-nav.js、harness/sessions.js）：从真实源码切出
+    # 那一段，配上可控的假请求真跑「乱序回来」——后发先到时界面是后发那趟的结果、先发那趟迟到
+    # 不覆盖（成功与失败两个分支）、最新那趟失败照常提示；每处带变异对照
+    "tests/js/guard-wiring.test.mjs",
     # 代次凭据（core/guard.js）：新的一趟开始旧的那趟过期、宿主销毁即全不作数（销毁前取的与销毁后
     # 取的都一样）、没取过凭据时什么都不作数、停了不可逆。直接加载真的它来测，每条规矩带变异对照
     "tests/js/guard.test.mjs",

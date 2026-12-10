@@ -22,6 +22,7 @@ import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.
 import { paintVisionBtn } from './managers.js';
 import { _hgQueueSeed } from './reducer.js';
 import { _hgRegSync } from './registry.js';
+import { guard } from '../core/guard.js';
   async function switchTo(sid, keepInput) {
     // （用户实测「主窗口乱套」根因）：v4 的同会话再入判据不能用 DOM——
     // 快照是网络往返，flow 空窗期（rebuild 前）判据失效→再入走进清场块把
@@ -288,14 +289,14 @@ import { _hgRegSync } from './registry.js';
       + `${near ? ' ⇄' : ' '}${esc(lbl)}</span>`;
   }
   // 乱序守卫——10s 轮询/SSE/重命名多触发源并发时，
-  // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）。自增序号守卫：
-  // 响应到达时序号已过期即丢弃（_sessSeq 由最近的调用持有真值）
-  let _sessSeq = 0;
+  // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）：哪一次还作数走 core/guard.js
+  // 的代次凭据，响应到达时已过期即丢弃
+  const _sessReq = guard();
   async function refreshSessions() {
-    const seq = ++_sessSeq;
+    const my = _sessReq.claim();
     try {
       const j = await (await fetch('/api/harness/sessions')).json();
-      if (seq !== _sessSeq) return;   // 已有更新请求在途/完成——本次作废
+      if (!_sessReq.live(my)) return;   // 已有更新请求在途/完成——本次作废
       if (j.ok) { _HG.sessions = j.sessions || []; _HG.scheme = j.scheme || '';
                   _HG.schemeWindow = j.schemeWindow || 0;
                   // 多方案并存：每个会话选的方案随列表下发——记下（模型菜单打「当前」用）

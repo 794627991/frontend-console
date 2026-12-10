@@ -160,8 +160,8 @@ import { renderSideStatus } from './panel.js';
       if (!j || !j.ok || _HG.sid !== sid || seq !== _regSyncSeq) return;
       _HG.tidMap = j.tidMap || {};
       // aidKey 反查索引随 Sync 重建——Sync 后档案键=
-      // agentId（自指），live 期键=首见 tid（tidMap 写点在 reducer 的
-      // subagent_started/subagent_result，aidKey 只在此重建）
+      // agentId（自指），live 期键=首见 tid（tidMap 在 live 期的写点在
+      // v4bridge.js 建档的那几处，aidKey 只在此重建）
       const ak = {};
       for (const t in _HG.tidMap) {
         const aid2 = _HG.tidMap[t];

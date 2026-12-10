@@ -11,9 +11,10 @@ import { _HK, connections, esc, hkMatch, showBanner } from '../core/util.js';
 import { extendTabKind } from '../core/tabs.js';
 import { _edConfirm } from '../core/dialog.js';
 import { _edGetContent, openEditorFile } from './editor.js';
+import { guard } from '../core/guard.js';
 
-// ---- 闭包内赋值的导出：提升为模块顶层的 let（undefined 起步），函数体内直接 `X = …` 赋值
-let _nnLseq;
+// 哪一次搜索还作数：连续两次搜索，旧响应晚到不再覆盖新结果
+const _nnReq = guard();
 function nnSearchShow() {
   let ov = document.getElementById('nnSearchOv');
   if (!ov) {
@@ -62,7 +63,7 @@ async function nnDoSearch() {
   const q = ov.querySelector('#nnSearchQ').value.trim();
   if (!q) return;
   res.innerHTML = '<div class="nn-search-empty">搜索中…</div>';
-  const _myReq = ++_nnLseq || (_nnLseq = 1);   // 连续两次搜索旧响应晚到不再覆盖新结果
+  const my = _nnReq.claim();
   let j;
   try {
     const r = await fetch('/api/notes/search', { method: 'POST',
@@ -71,8 +72,8 @@ async function nnDoSearch() {
         case: ov.querySelector('#nnSearchCase').checked,
         regex: ov.querySelector('#nnSearchRe').checked }) });
     j = await r.json();
-  } catch (e) { if (_myReq === _nnLseq) res.innerHTML = '<div class="nn-search-empty">搜索失败: ' + esc(String(e)) + '</div>'; return; }
-  if (_myReq !== _nnLseq) return;
+  } catch (e) { if (_nnReq.live(my)) res.innerHTML = '<div class="nn-search-empty">搜索失败: ' + esc(String(e)) + '</div>'; return; }
+  if (!_nnReq.live(my)) return;
   if (!j.ok) { res.innerHTML = '<div class="nn-search-empty">' + esc(j.err || '搜索失败') + '</div>'; return; }
   if (!j.files.length) { res.innerHTML = '<div class="nn-search-empty">没有命中</div>'; return; }
   const _hl = (sn, marks) => {

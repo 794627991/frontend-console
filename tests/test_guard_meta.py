@@ -142,7 +142,7 @@ def test_lifecycle_guards_scan_is_empty_goes_red():
 
 
 def test_state_guards_scan_is_empty_goes_red():
-    """状态层两条守卫共用一步空转对照（_scan_all，每个扫描器单独验文件数）：单独验它。"""
+    """状态层三条守卫共用一步空转对照（_scan_all，每个扫描器单独验文件数）：单独验它。"""
     mod = importlib.import_module("tests.test_state_guards")
     old = mod.ROOT
     try:

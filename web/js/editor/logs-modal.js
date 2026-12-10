@@ -2,9 +2,11 @@ import { ICO16 } from '../core/icons.js';
 import { $, esc, showBanner } from '../core/util.js';
 import { openReplay } from '../term/replay.js';
 import { buildLogViewer } from './log-viewer.js';
+import { guard } from '../core/guard.js';
+
+const _logsReq = guard();     // 哪一次列表请求还作数：连续切排序时旧响应晚到不再覆盖新结果
 
 // ---- 闭包内赋值的导出：提升为模块顶层的 let（undefined 起步），函数体内直接 `X = …` 赋值
-let _logsLseq;
 let logsDirPath = '';
 async function loadLogDir() {
   // 加载当前日志目录到输入框
@@ -36,16 +38,16 @@ async function openLogFile(name) {
 async function loadLogsList() {
   const list = $('logsList');
   list.innerHTML = '加载中…';
-  // 令牌必须在 try 外声明：const 放 try 块内时 catch 引用必抛
+  // 凭据必须在 try 外声明：const 放 try 块内时 catch 引用必抛
   // ReferenceError，「加载失败」提示永远显示不出来。
-  let _myReq = 0;
+  let my = 0;
   try {
     const sortSel = $('logsSort');
     const sort = sortSel ? sortSel.value : 'time_desc';
-    _myReq = ++_logsLseq || (_logsLseq = 1);   // 响应乱序令牌——连续切排序时旧响应晚到不再覆盖新结果
+    my = _logsReq.claim();
     const r = await fetch('/api/logs?sort=' + encodeURIComponent(sort));
     const j = await r.json();
-    if (_myReq !== _logsLseq) return;
+    if (!_logsReq.live(my)) return;
     logsDirPath = j.dir || '';
     list.innerHTML = '';
     if (!j.logs.length) { list.innerHTML = '<div style="padding:20px;color:var(--muted);">暂无日志</div>'; return; }
@@ -64,7 +66,7 @@ async function loadLogsList() {
       d.querySelector('[data-view]').onclick = (ev) => { ev.stopPropagation(); $('logsModal').classList.remove('show'); buildLogViewer(l.name); };
       list.appendChild(d);
     });
-  } catch(e) { if (_myReq === _logsLseq) list.innerHTML = '加载失败'; }   // 旧请求失败晚到不覆盖新结果
+  } catch(e) { if (_logsReq.live(my)) list.innerHTML = '加载失败'; }   // 旧请求失败晚到不覆盖新结果
 }
 $('btnLogs').onclick = async () => {
   $('logsModal').classList.add('show');
