@@ -537,9 +537,11 @@ NODE_TEST_FILES = [
     # 形态的窗缘热区与最大化越界补偿，三钮与顶栏拖拽区只在壳形态下生效。纯副作用模块，直接
     # 加载真的它来测；每条关键行为带变异对照（先验模块确实重新执行过）
     "tests/js/win-controls.test.mjs",
-    # 代次凭据的接入（editor/logs-modal.js、editor/notes-nav.js、harness/sessions.js）：从真实源码切出
-    # 那一段，配上可控的假请求真跑「乱序回来」——后发先到时界面是后发那趟的结果、先发那趟迟到
-    # 不覆盖（成功与失败两个分支）、最新那趟失败照常提示；每处带变异对照
+    # 代次凭据的接入（editor/logs-modal.js、editor/notes-nav.js、harness/sessions.js、editor/log-viewer.js）：
+    # 从真实源码切出那一段，配上可控的假请求真跑「乱序回来」——后发先到时界面是后发那趟的结果、
+    # 先发那趟迟到不覆盖（成功与失败两个分支）、最新那趟失败照常提示；日志全文搜索另钉「只作废、
+    # 不取号」（revoke()）：清空输入复位之后在途的那趟不动界面，过期的那趟不许顺手摘掉「搜索中」；
+    # 每处带变异对照
     "tests/js/guard-wiring.test.mjs",
     # 补上的三处过期保护（net/proxy-usage.js 连点档位、tools/bit-calc-hash.js 连拖两个文件、harness/
     # skills.js 连点榜单标签）：从真实源码来被测的那一段（切出来、整模块去掉 import、或整个模块
@@ -548,8 +550,9 @@ NODE_TEST_FILES = [
     # 每处带变异对照。哈希面板模块依赖的 core/util.js 顶层碰界面，经 load-web.mjs 的 stubWeb
     # 换成替身
     "tests/js/guard-gaps.test.mjs",
-    # 代次凭据（core/guard.js）：新的一趟开始旧的那趟过期、宿主销毁即全不作数（销毁前取的与销毁后
-    # 取的都一样）、没取过凭据时什么都不作数、停了不可逆。直接加载真的它来测，每条规矩带变异对照
+    # 代次凭据（core/guard.js）：新的一趟开始旧的那趟过期、只作废不取号（不发号、不是永久作废、
+    # 取号才解除）、宿主销毁即全不作数（销毁前取的与销毁后取的都一样）、没取过凭据时什么都不作数、
+    # 停了不可逆。直接加载真的它来测，每条规矩带变异对照
     "tests/js/guard.test.mjs",
 ]
 

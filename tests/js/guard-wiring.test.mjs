@@ -3,6 +3,8 @@
 // 从真实源码里切出那一段（模块级的声明 + 那个函数），配上可控的假请求与假的界面元素真跑。
 // 钉的是「乱序回来」：两趟异步、后发先到，界面是后发那趟的结果；先发那趟迟到不覆盖；
 // 失败分支同理；最新那趟失败照常提示。断言只用可观察的行为，不读内部变量。
+// 日志全文搜索那一组另钉「只作废、不取号」（revoke()）：清空输入复位之后在途的那趟回来不动界面；
+// 过期的那趟不许顺手摘掉「搜索中」，否则零命中的词反复回车会并发重发全量扫描。
 // 每处带变异对照（把过期判定拆掉，断言必须红）。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,10 +41,10 @@ function fakeFetch() {
   };
 }
 
-/** 假元素：innerHTML 每次赋值都记下来，子元素记得住。 */
+/** 假元素：innerHTML 与 textContent 每次赋值都记下来，子元素记得住。 */
 function el(tag) {
   const e = {
-    tag, html: [], children: [], dataset: {}, style: {}, value: '', checked: false,
+    tag, html: [], text: [], children: [], dataset: {}, style: {}, value: '', checked: false,
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     appendChild: (c) => { e.children.push(c); },
     querySelector: () => el('span'),
@@ -51,6 +53,10 @@ function el(tag) {
   Object.defineProperty(e, 'innerHTML', {
     set: (v) => { e.html.push(String(v)); },
     get: () => e.html[e.html.length - 1] || '',
+  });
+  Object.defineProperty(e, 'textContent', {
+    set: (v) => { e.text.push(String(v)); },
+    get: () => e.text[e.text.length - 1] || '',
   });
   return e;
 }
@@ -214,6 +220,205 @@ test('会话列表：请求失败什么都不动', async () => {
   assert.equal(r.rendered(), 0);
 });
 
+// ---- 日志全文搜索（editor/log-viewer.js）：首扫 G 级文件要数秒，换词重搜不能取消请求 ----
+
+function logSearchRig(src) {
+  const fns = cut(src, 'async function doLogSearch(conn) {', '\n}\n') + '\n' +
+              cut(src, 'function resetLogSearch(conn) {', '\n}\n');
+  const fx = fakeFetch();
+  const ls = { name: 'a.log', searchQ: '', searchExcludeQ: '', searchIdx: 0, curRow: -1,
+    resultData: {}, resWinStart: 0, resWinEnd: 0, searchTotal: 0, resRenderStart: -1, resRenderEnd: -1 };
+  ls.searchReq = guard(new AbortController().signal);
+  const conns = {};
+  const conn = { portId: 'p', logState: ls, searchInput: el('input'), searchExclude: el('input'),
+    searchResults: el('div'), searchCount: el('span') };
+  conns.p = conn;
+  const jumped = [];
+  const api = run(fns, {
+    connections: conns, fetch: fx.fetch,
+    toggleLogSearchPane() {}, resEnsureRange() {}, renderLogResults() {}, renderLogSlice() {},
+    jumpToLogRow: (c, row) => { jumped.push(row); }, highlightLogSearchResult() {},
+  }, 'return { enter: c => doLogSearch(c), reset: c => resetLogSearch(c) };');
+  return {
+    fx, ls, jumped, count: () => conn.searchCount.textContent,
+    typing: (word) => { conn.searchInput.value = word; },
+    enter: () => api.enter(conn),
+    reset: () => api.reset(conn),                      // 输入框清空时的复位（真的那个函数）
+  };
+}
+
+const LOGVIEWER = 'js/editor/log-viewer.js';
+const hits = (total, firstRow) => ({ ok: true, total, lines: [{ row: firstRow }] });
+
+test('日志搜索：连着搜两个词，先发后到的旧结果不覆盖新结果', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const slow = r.enter();
+  r.typing('乙'); const fast = r.enter();
+  assert.equal(r.fx.queue.length, 2);
+  await r.fx.reply(1, hits(2, 20));
+  await fast;
+  assert.equal(r.count(), '命中 2 处');
+  assert.deepEqual(r.jumped, [20]);
+  await r.fx.reply(0, hits(1, 10));
+  await slow;
+  assert.equal(r.count(), '命中 2 处', '旧词那趟迟到：计数没被改');
+  assert.deepEqual(r.jumped, [20], '旧词那趟迟到：没有跳到它的命中行');
+});
+
+test('日志搜索：旧的那趟失败晚到，不把新结果盖成「失败」', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const slow = r.enter();
+  r.typing('乙'); const fast = r.enter();
+  await r.fx.reply(1, hits(2, 20));
+  await fast;
+  await r.fx.fail(0, new Error('网络断了'));
+  await slow;
+  assert.equal(r.count(), '命中 2 处', '旧的那趟失败晚到：计数没被盖成「失败」');
+});
+
+test('日志搜索：新搜索还在途，旧的那趟失败先回来——计数仍是「搜索中…」，不变成「失败」', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const slow = r.enter();
+  r.typing('乙'); const fast = r.enter();
+  await r.fx.fail(0, new Error('网络断了'));
+  await slow;
+  assert.equal(r.count(), '', '旧的那趟失败晚到：新搜索还在途，计数没被写');
+  await r.fx.reply(1, hits(3, 30));
+  await fast;
+  assert.equal(r.count(), '命中 3 处');
+});
+
+test('日志搜索：零命中的词反复回车——旧词那趟迟到之后，重复回车仍然不重发全量扫描', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const stale = r.enter();        // 旧词那趟（慢）
+  r.typing('乙'); const first = r.enter();
+  await r.fx.reply(1, hits(0, 0));                // 「乙」零命中
+  await first;
+  const inflight = r.enter();                     // 「乙」再搜一次（在途）
+  r.enter();                                      // 同词重复回车：忽略
+  assert.equal(r.fx.queue.length, 3, '重复回车没有重发');
+  await r.fx.reply(0, hits(5, 50));               // 旧词「甲」那趟这才回来
+  await stale;
+  assert.equal(r.count(), '命中 0 处', '旧词那趟迟到：计数没被改');
+  r.enter();                                      // 新的那趟还在途：同词回车仍然要挡住
+  assert.equal(r.fx.queue.length, 3, '旧的那趟迟到把「搜索中」摘掉了——重复回车又发了一趟');
+  await r.fx.reply(2, hits(0, 0));
+  await inflight;
+});
+
+test('日志搜索：输入改来改去，被换掉的那趟回来时输入恰好又等于它的词——照样丢弃', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const slow = r.enter();
+  r.typing('乙'); const fast = r.enter();
+  r.typing('甲');                                  // 改回去了，但没回车：输入和被换掉的那趟一样了
+  await r.fx.reply(0, hits(9, 90));
+  await slow;
+  assert.equal(r.count(), '', '被换掉的那趟迟到：结果没落地');
+  assert.deepEqual(r.jumped, []);
+  await r.fx.reply(1, hits(2, 20));
+  await fast;
+  assert.equal(r.count(), '', '在途那趟的词和输入对不上：结果也不落地（输入没回车就不算数）');
+  r.typing('丙'); const next = r.enter();
+  await r.fx.reply(2, hits(1, 3));
+  await next;
+  assert.equal(r.count(), '命中 1 处', '之后回车的照常');
+});
+
+test('日志搜索：清空输入复位之后，在途的那趟回来不动界面', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const p = r.enter();
+  r.reset();
+  r.typing('');
+  await r.fx.fail(0, new Error('网络断了'));
+  await p;
+  assert.equal(r.count(), '', '复位之后：不写「失败」');
+  assert.equal(r.ls.searchQ, '');
+  r.typing('乙'); const next = r.enter();
+  await r.fx.reply(1, hits(1, 7));
+  await next;
+  assert.equal(r.count(), '命中 1 处', '复位之后再搜照常');
+});
+
+test('日志搜索：输入改了词但没回车——这一趟回来被丢弃、「搜索中」摘掉，新词回车照常发', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const p = r.enter();
+  r.typing('乙');
+  await r.fx.reply(0, hits(4, 40));
+  await p;
+  assert.equal(r.count(), '', '结果对不上输入：丢弃');
+  r.enter();
+  assert.equal(r.fx.queue.length, 2, '「搜索中」已摘：新词回车照常发');
+});
+
+test('日志搜索：最新那趟失败，照常提示「失败」', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const p = r.enter();
+  await r.fx.fail(0, new Error('网络断了'));
+  await p;
+  assert.equal(r.count(), '失败：Error: 网络断了');
+});
+
+// ---- 日志可视区切片渲染（editor/log-viewer.js）：滚动中一拍接一拍，回载有快有慢 ----
+
+function sliceRig(src) {
+  const fn = cut(src, 'async function renderLogSlice(conn) {', '\n}\n');
+  const fx = fakeFetch();                          // 每一拍的回载，由测试决定谁先回来
+  const vp = el('div');
+  const ac = new AbortController();
+  const ls = { name: 'a.log', total: 5000, rows: new Map(), renderedStart: -1, renderedEnd: -1,
+    curRow: -1, searchQ: '' };
+  ls.renderReq = guard(ac.signal);
+  for (let r = 0; r < 5000; r++) ls.rows.set(r, { text: '第' + r + '行', tag: 'info', ts: 0 });
+  const conn = { logState: ls, vlist: { scrollTop: 0, clientHeight: 180 },
+    vlistInner: { querySelector: () => vp } };
+  const render = run(fn, {
+    HIST_ROW_H: 18, HIST_BUF: 10, HIST_CACHE_MAX: 5000,
+    logScrollToRow: (c, st) => Math.floor(st / 18),
+    ensureLogRange: (c, s) => new Promise((resolve) => { fx.queue.push({ url: String(s), resolve }); }),
+    hlSearchText: (t) => t, fmtTs: String, esc: String, refreshLogStatus() {},
+  }, 'return renderLogSlice;');
+  return {
+    fx, vp, ls, ac,
+    scrollTo: (row) => { conn.vlist.scrollTop = row * 18; },
+    render: () => render(conn),
+  };
+}
+
+test('日志可视区：滚动中连续两拍回载，后发先到——界面是后一拍的区间，前一拍迟到不覆盖', async () => {
+  const r = sliceRig(read(LOGVIEWER));
+  r.scrollTo(0); const slow = r.render();
+  r.scrollTo(1000); const fast = r.render();
+  assert.equal(r.fx.queue.length, 2);
+  r.fx.queue[1].resolve(); await fast;
+  assert.match(r.vp.innerHTML, /data-row="1000"/);
+  assert.equal(r.vp.style.top, (1000 * 18) + 'px');
+  r.fx.queue[0].resolve(); await slow;
+  assert.doesNotMatch(r.vp.innerHTML, /data-row="0"/, '前一拍迟到：区间没被换回去');
+  assert.match(r.vp.innerHTML, /data-row="1000"/);
+  assert.equal(r.vp.style.top, (1000 * 18) + 'px', '前一拍迟到：视口没被挪回去');
+});
+
+test('日志可视区：标签页关了之后回载才回来，不渲染', async () => {
+  const r = sliceRig(read(LOGVIEWER));
+  r.scrollTo(0); const p = r.render();
+  r.ac.abort();                                    // 宿主销毁
+  r.fx.queue[0].resolve(); await p;
+  assert.equal(r.vp.innerHTML, '', '宿主销毁之后回来：没渲染');
+});
+
+test('日志可视区：一拍回来后再滚照常渲染；区间没变不回载', async () => {
+  const r = sliceRig(read(LOGVIEWER));
+  r.scrollTo(0); const first = r.render();
+  r.fx.queue[0].resolve(); await first;
+  assert.match(r.vp.innerHTML, /data-row="0"/);
+  await r.render();                               // 没滚动：区间没变
+  assert.equal(r.fx.queue.length, 1, '区间没变：不回载');
+  r.scrollTo(2000); const second = r.render();
+  assert.equal(r.fx.queue.length, 2);
+  r.fx.queue[1].resolve(); await second;
+  assert.match(r.vp.innerHTML, /data-row="2000"/);
+});
+
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须看得见坏结果 ----
 
 /** 改坏一处源码；没命中就说明对照自己失效了。 */
@@ -286,4 +491,70 @@ test('对照（变异）：会话列表不认过期——旧列表盖掉新列�
   await slow;
   assert.equal(r.HG.sessions[0].sid, '旧', '变异体：旧的那趟迟到把列表改了回去');
   assert.equal(r.rendered(), 2, '变异体：多重画了一次');
+});
+
+const LOG_STALE = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词但没回车';
+const LOG_FAIL = '  } catch(e) {\n    // 过期的失败同样什么都不动：复位之后、新搜索还在途时，都不该冒出一条「失败」\n    if (!ls.searchReq.live(mine)) return;';
+const LOG_ORDER = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」摘掉。\n    if (conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }';
+const LOG_REVOKE = "  ls.searchReq.revoke();\n  ls.searching = false;\n  ls.searchQ = ''; ls.searchExcludeQ";
+
+test('对照（变异）：日志搜索的成功分支不认过期——被换掉的那趟回来时输入恰好等于它的词，旧结果照样落地', async () => {
+  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_STALE, '    // 输入框改了词但没回车'));
+  r.typing('甲'); const slow = r.enter();
+  r.typing('乙'); const fast = r.enter();
+  r.typing('甲');
+  await r.fx.reply(0, hits(9, 90));
+  await slow;
+  assert.equal(r.count(), '命中 9 处', '变异体：被换掉的那趟把旧词的结果落了地');
+  assert.deepEqual(r.jumped, [90], '变异体：还跳到了旧词的命中行');
+  await r.fx.reply(1, hits(2, 20));
+  await fast;
+});
+
+test('对照（变异）：日志搜索的失败分支不认过期——旧的那趟失败晚到盖成「失败」；复位之后也冒出一条「失败」', async () => {
+  const src = read(LOGVIEWER);
+  const a = logSearchRig(mutant(src, LOG_FAIL, '  } catch(e) {'));
+  a.typing('甲'); const slow = a.enter();
+  a.typing('乙'); const fast = a.enter();
+  await a.fx.reply(1, hits(2, 20));
+  await fast;
+  await a.fx.fail(0, new Error('网络断了'));
+  await slow;
+  assert.equal(a.count(), '失败：Error: 网络断了', '变异体：旧的那趟失败晚到盖掉了新结果');
+
+  const b = logSearchRig(mutant(src, LOG_REVOKE, "  ls.searching = false;\n  ls.searchQ = ''; ls.searchExcludeQ"));
+  b.typing('甲'); const p = b.enter();
+  b.reset();
+  await b.fx.fail(0, new Error('网络断了'));
+  await p;
+  assert.equal(b.count(), '失败：Error: 网络断了', '变异体：复位不作废在途的，复位之后冒出一条「失败」');
+});
+
+test('对照（变异）：过期的时候顺手把「搜索中」摘掉——重复回车又发了一趟全量扫描', async () => {
+  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_ORDER,
+    '    if (!ls.searchReq.live(mine) || conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }'));
+  r.typing('甲'); const stale = r.enter();
+  r.typing('乙'); const first = r.enter();
+  await r.fx.reply(1, hits(0, 0));
+  await first;
+  const inflight = r.enter();
+  r.enter();
+  assert.equal(r.fx.queue.length, 3);
+  await r.fx.reply(0, hits(5, 50));
+  await stale;
+  r.enter();
+  assert.equal(r.fx.queue.length, 4, '变异体：旧的那趟迟到摘掉了「搜索中」，同词回车又发了一趟');
+  await r.fx.fail(2, new Error('收尾'));
+  await inflight;
+});
+
+test('对照（变异）：日志可视区不认过期——前一拍迟到把区间换回去', async () => {
+  const r = sliceRig(mutant(read(LOGVIEWER), '  if (!ls.renderReq.live(mine)) return;', ''));
+  r.scrollTo(0); const slow = r.render();
+  r.scrollTo(1000); const fast = r.render();
+  r.fx.queue[1].resolve(); await fast;
+  assert.match(r.vp.innerHTML, /data-row="1000"/);
+  r.fx.queue[0].resolve(); await slow;
+  assert.match(r.vp.innerHTML, /data-row="0"/, '变异体：前一拍迟到把区间换回了起点');
+  assert.equal(r.vp.style.top, '0px', '变异体：视口被挪了回去');
 });

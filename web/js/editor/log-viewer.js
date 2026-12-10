@@ -3,6 +3,7 @@ import { $, activePortId, connections, esc, fcDropZoneOf, fmtTs, set_activePortI
   showBanner, sortKeyFn, tabs, termArea } from '../core/util.js';
 import { _initTabDrag, extendTabKind, registerTabKind, removeConn, runTabDisposed, switchTab,
   takeTabBack, tabSignal } from '../core/tabs.js';
+import { guard } from '../core/guard.js';
 import { vSplitter } from '../core/splitter.js';
 import { interval } from '../core/timers.js';
 import { fileIconHtml } from './file-icons.js';
@@ -246,7 +247,7 @@ function buildLogViewer(path, gotoLine) {   // gotoLine 行定位（大文件跳
     jumpInput: wrap.querySelector('.log-jump-input'),
     logState: {
       name: path, total: 0, scaled: false, rows: new Map(),
-      renderedStart: -1, renderedEnd: -1, renderSeq: 0,
+      renderedStart: -1, renderedEnd: -1,
       searchQ: '', searchExcludeQ: '', searchIdx: 0, curRow: -1,
       // 搜索结果：稀疏窗口缓存（命中序号→行对象），只留浏览位置附近 RES_WIN 条；
       // 总数 searchTotal 撑满滚动条，缺口按序号向后端精准回载，无上限无损失
@@ -255,6 +256,10 @@ function buildLogViewer(path, gotoLine) {   // gotoLine 行定位（大文件跳
     },
   };
   connections[portId] = conn;
+  // 哪一趟还作数：搜索、可视区渲染各一个。每个标签页只建这一个、引用不再换：在途的请求回来时
+  // 认的是它，换了一个新的，旧请求手里的号就可能撞上新号的
+  conn.logState.searchReq = guard(tabSignal(conn));
+  conn.logState.renderReq = guard(tabSignal(conn));
   // 工具栏按钮
   wrap.querySelectorAll('.lv-btn').forEach(btn => {
     btn.onclick = () => {
@@ -306,22 +311,9 @@ function buildLogViewer(path, gotoLine) {   // gotoLine 行定位（大文件跳
   wrap.querySelector('.log-search-input').addEventListener('keydown', e => { if (e.key === 'Enter') doLogSearch(conn); });
   // 排除框回车同样触发搜索；内容变化时也整体复位（与关键字框一致）
   wrap.querySelector('.log-search-exclude').addEventListener('keydown', e => { if (e.key === 'Enter') doLogSearch(conn); });
-  // 输入清空时复位整个搜索状态（染色/列表/计数/高亮/跳转框），保持一致
+  // 输入清空时复位整个搜索状态，保持一致
   wrap.querySelector('.log-search-input').addEventListener('input', e => {
-    if (!e.target.value.trim() && conn.logState.searchQ) {
-      const ls = conn.logState;
-      ls.searchGen = (ls.searchGen || 0) + 1;  // 作废在途全量搜索：响应到达即丢弃，防旧词结果复活
-      ls.searching = false;
-      ls.searchQ = ''; ls.searchExcludeQ = ''; ls.searchIdx = 0; ls.searchTotal = 0;
-      ls.resultData = {}; ls.resWinStart = 0; ls.resWinEnd = 0;
-      if (ls.resPending) ls.resPending.clear();
-      ls.curRow = -1;
-      ls.resRenderStart = -1; ls.resRenderEnd = -1;
-      conn.searchResults.innerHTML = ''; conn.searchResults._spacer = null; conn.searchResults._spacerH = null;
-      conn.searchCount.textContent = '';
-      ls.renderedStart = -1; ls.renderedEnd = -1;
-      renderLogSlice(conn);
-    }
+    if (!e.target.value.trim() && conn.logState.searchQ) resetLogSearch(conn);
   });
   wrap.querySelector('.log-search-collapse').onclick = () => {
     const isShown = conn.searchPane.style.display !== 'none';
@@ -334,6 +326,23 @@ function buildLogViewer(path, gotoLine) {   // gotoLine 行定位（大文件跳
   syncOpenLogs();  // 通知后端已打开此日志（total 索引完后再同步一次）
 }
 
+// 输入框清空：复位整个搜索状态（染色/列表/计数/高亮/跳转框）。先作废在途的那一趟——
+// 清空取消不了请求，它的响应回来会把旧词的结果复活
+function resetLogSearch(conn) {
+  const ls = conn.logState;
+  ls.searchReq.revoke();
+  ls.searching = false;
+  ls.searchQ = ''; ls.searchExcludeQ = ''; ls.searchIdx = 0; ls.searchTotal = 0;
+  ls.resultData = {}; ls.resWinStart = 0; ls.resWinEnd = 0;
+  if (ls.resPending) ls.resPending.clear();
+  ls.curRow = -1;
+  ls.resRenderStart = -1; ls.resRenderEnd = -1;
+  conn.searchResults.innerHTML = ''; conn.searchResults._spacer = null; conn.searchResults._spacerH = null;
+  conn.searchCount.textContent = '';
+  ls.renderedStart = -1; ls.renderedEnd = -1;
+  renderLogSlice(conn);
+}
+
 // 打开日志：建索引 + 初始化虚拟列表
 async function openLogInViewer(conn) {
   const ls = conn.logState;
@@ -341,7 +350,7 @@ async function openLogInViewer(conn) {
   ls.renderedStart = -1; ls.renderedEnd = -1;
   ls.searchQ = ''; ls.searchExcludeQ = ''; ls.resultData = {}; ls.searchIdx = 0;
   ls.searchTotal = 0; ls.resWinStart = 0; ls.resWinEnd = 0; ls.curRow = -1;
-  ls.searchGen = (ls.searchGen || 0) + 1; ls.searching = false;  // 作废在途搜索
+  ls.searchReq.revoke(); ls.searching = false;   // 作废在途搜索
   ls.resRenderStart = -1; ls.resRenderEnd = -1;
   conn.searchInput.value = '';
   conn.vlist.scrollTop = 0;
@@ -487,9 +496,9 @@ async function renderLogSlice(conn) {
   const renderStart = startRow;
   const endRow = Math.min(ls.total, startRow + viewportRows + HIST_BUF);
   if (renderStart === ls.renderedStart && endRow === ls.renderedEnd) return;
-  const mySeq = ++ls.renderSeq;
+  const mine = ls.renderReq.claim();
   await ensureLogRange(conn, renderStart, endRow);
-  if (mySeq !== ls.renderSeq) return;
+  if (!ls.renderReq.live(mine)) return;
   let vp = inner.querySelector('.vlist-viewport');
   if (!vp) { vp = document.createElement('div'); vp.className = 'vlist-viewport'; inner.appendChild(vp); }
   vp.style.top = scrollTop + 'px';
@@ -573,27 +582,28 @@ async function doLogSearch(conn) {
     highlightLogSearchResult(conn, ls.searchIdx);
     return;
   }
-  // 新搜索进行中（首扫 G 级文件要数秒）：代次令牌作废在途请求——
-  // 清空输入框复位/换词重搜不能取消 fetch，响应无条件写回会复活旧词结果。
+  // 新搜索进行中（首扫 G 级文件要数秒）：请求取消不了，响应无条件写回会复活旧词结果，
+  // 所以在途的那一趟交给下面的取号作废——当前输入成为最新请求。
   if (ls.searching) {
-    // 新词回车：作废旧代次，当前输入成为最新请求，旧响应到达即丢弃
     if (ls.searchQ !== q || ls.searchExcludeQ !== ex) {
-      ls.searchGen = (ls.searchGen || 0) + 1;
       ls.searching = false;
     } else {
       return;  // 同词重复回车：忽略，防并发重发全量扫描
     }
   }
   ls.searching = true;
-  const myGen = (ls.searchGen = (ls.searchGen || 0) + 1);
+  const mine = ls.searchReq.claim();
   const myInput = conn.searchInput.value.trim();
   toggleLogSearchPane(conn, true);
   conn.searchCount.innerHTML = '<span class="spin">✳</span> 搜索中…';
   try {
     const r = await fetch('/api/log_search?name=' + encodeURIComponent(ls.name) + '&q=' + encodeURIComponent(q) + '&exclude=' + encodeURIComponent(ex) + '&limit=500');
     const j = await r.json();
-    // 代次/输入不一致即丢弃：清空输入复位（gen++）与换词重搜都在此拦下旧响应
-    if (myGen !== ls.searchGen || conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }
+    // 过期：被换词重搜、清空输入复位、打开别的日志作废了——什么都不动。「搜索中」归现在
+    // 在途的那一趟管，这里摘掉的话它再回车就会并发重发全量扫描。
+    if (!ls.searchReq.live(mine)) return;
+    // 输入框改了词但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」摘掉。
+    if (conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }
     ls.searching = false;
     if (!j.ok) { conn.searchCount.textContent = '失败：' + (j.err || ''); return; }
     if (connections[conn.portId] !== conn) return;  // 索引期间 tab 已关
@@ -614,9 +624,11 @@ async function doLogSearch(conn) {
     ls.renderedStart = -1; ls.renderedEnd = -1;
     if (ls.resultData[0]) { jumpToLogRow(conn, ls.resultData[0].row, ls.resultData[0].row); highlightLogSearchResult(conn, 0); }
     else renderLogSlice(conn);
-  } catch(e) { ls.searching = false; conn.searchCount.textContent = '失败：' + e; }
-  // 注意：清空输入框的复位逻辑（searchInput 的 input/change 事件）需同步
-  // ls.searchGen++ 作废在途搜索，见 initLogSearchEvents。
+  } catch(e) {
+    // 过期的失败同样什么都不动：复位之后、新搜索还在途时，都不该冒出一条「失败」
+    if (!ls.searchReq.live(mine)) return;
+    ls.searching = false; conn.searchCount.textContent = '失败：' + e;
+  }
 }
 // 确保命中序号 [s, s+RES_WIN) 内可视区附近的数据在窗口缓存里；缺段精准回载，
 // 窗口外丢弃（换窗）。scroll 驱动，异步回载后自动重渲染。

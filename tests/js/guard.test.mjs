@@ -1,7 +1,8 @@
 // 代次凭据（web/js/core/guard.js）：异步回来时认「这一趟是不是已经过期」。
 //
 // 直接按 ES 模块加载真的它来测（helpers/load-web.mjs）。钉的是：新的一趟开始，旧的过期；
-// 永久作废之后全不作数；宿主的销毁信号作废即永久作废；各面板各用各的互不影响。
+// 只作废、不取号（作废不发号、不是永久作废，取号才解除）；永久作废之后全不作数；宿主的
+// 销毁信号作废即永久作废；各面板各用各的互不影响。
 // 每条带变异对照（拆掉一处，对应断言必须红）。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,10 +97,46 @@ test('作废的监听只挂一次：宿主销毁之后信号上不留监听', ()
   assert.ok(listeners.every(([, , o]) => o && o.once === true), '只听一次');
 });
 
+test('只作废、不取号：在途的全部过期；之后取的照常作数', () => {
+  const g = guard();
+  const a = g.claim();
+  const b = g.claim();
+  g.revoke();
+  assert.equal(g.live(a), false, '作废：在途的那一趟回来不许再动界面');
+  assert.equal(g.live(b), false);
+  const c = g.claim();
+  assert.equal(g.live(c), true, '作废不是永久作废：之后取的照常');
+});
+
+test('没取过凭据时作废：什么都不变，之后取的照常作数', () => {
+  const g = guard();
+  g.revoke();
+  assert.equal(g.live(1), false, '作废不产生凭据');
+  assert.equal(g.live(g.claim()), true);
+});
+
+test('已经永久作废的，再作废也还是全不作数', () => {
+  const g = guard();
+  g.kill();
+  g.revoke();
+  assert.equal(g.live(g.claim()), false, '作废不能把永久作废的救活');
+  const ac = new AbortController();
+  const h = guard(ac.signal);
+  const mine = h.claim();
+  ac.abort();
+  h.revoke();
+  assert.equal(h.live(mine), false);
+  assert.equal(h.live(h.claim()), false, '宿主已经没了：之后取的也不作数');
+});
+
 // ---- 对照（变异）：拆掉一处，对应断言必须红 ----
 
+const LIVE = '    live(ticket) { return !dead && !revoked && cur > 0 && ticket === cur; },';
+const CLAIM = '    claim() { cur++; revoked = false; return cur; },';
+const REVOKE = '    revoke() { revoked = true; },';
+
 test('对照（变异）：取凭据不换号——取到的永远不等于当前号，什么都不作数', async () => {
-  const bad = await mutant('    claim() { return ++cur; },', '    claim() { return cur + 1; },');
+  const bad = await mutant(CLAIM, '    claim() { return cur + 1; revoked = false; },');
   const g = bad();
   const a = g.claim();
   assert.equal(a, 1);
@@ -109,8 +146,7 @@ test('对照（变异）：取凭据不换号——取到的永远不等于当�
 });
 
 test('对照（变异）：过期判定不严格——旧凭据也算作数', async () => {
-  const bad = await mutant('    live(ticket) { return !dead && cur > 0 && ticket === cur; },',
-                           '    live(ticket) { return !dead && ticket <= cur; },');
+  const bad = await mutant(LIVE, '    live(ticket) { return !dead && !revoked && ticket <= cur; },');
   const g = bad();
   const a = g.claim();
   g.claim();
@@ -119,8 +155,7 @@ test('对照（变异）：过期判定不严格——旧凭据也算作数', as
 });
 
 test('对照（变异）：过期判定不看作废——永久作废之后在途的那一趟仍然作数', async () => {
-  const bad = await mutant('    live(ticket) { return !dead && cur > 0 && ticket === cur; },',
-                           '    live(ticket) { return cur > 0 && ticket === cur; },');
+  const bad = await mutant(LIVE, '    live(ticket) { return !revoked && cur > 0 && ticket === cur; },');
   const g = bad();
   const a = g.claim();
   g.kill();
@@ -138,7 +173,7 @@ test('对照（变异）：不盯销毁信号——宿主销毁了，凭据照�
 });
 
 test('对照（变异）：没取过凭据时 0 也当凭据', async () => {
-  const bad = await mutant('return !dead && cur > 0 && ticket === cur;', 'return !dead && ticket === cur;');
+  const bad = await mutant(LIVE, '    live(ticket) { return !dead && !revoked && ticket === cur; },');
   const g = bad();
   assert.equal(g.live(0), true, '变异体：没发起过，却有一张「有效凭据」');
 });
@@ -149,4 +184,28 @@ test('对照（变异）：建出来时信号已经作废也不管——宿主�
   gone.abort();
   const g = bad(gone.signal);
   assert.equal(g.live(g.claim()), true, '变异体：宿主已经没了，取到的凭据还作数');
+});
+
+test('对照（变异）：只作废是空的——在途的那一趟回来还能动界面', async () => {
+  const bad = await mutant(REVOKE, '    revoke() {},');
+  const g = bad();
+  const mine = g.claim();
+  g.revoke();
+  assert.equal(g.live(mine), true, '变异体：复位之后，在途的那一趟仍作数');
+});
+
+test('对照（变异）：只作废做成了永久作废——复位之后再搜索，界面永远等不到结果', async () => {
+  const bad = await mutant(REVOKE, '    revoke() { dead = true; },');
+  const g = bad();
+  g.claim();
+  g.revoke();
+  assert.equal(g.live(g.claim()), false, '变异体：复位之后取的凭据不作数');
+});
+
+test('对照（变异）：取号不解除作废——作废过一次的面板再也等不到结果', async () => {
+  const bad = await mutant(CLAIM, '    claim() { cur++; return cur; },');
+  const g = bad();
+  g.claim();
+  g.revoke();
+  assert.equal(g.live(g.claim()), false, '变异体：复位之后新发起的那一趟不作数');
 });
