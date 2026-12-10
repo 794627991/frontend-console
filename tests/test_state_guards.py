@@ -49,14 +49,12 @@ TICKET_INCR = tuple(re.compile(p) for p in (
 TICKET_SUFFIX = ("seq", "gen", "epoch", "token", "ticket", "lseq")
 _WORD_IN_LINE = re.compile(r"(?<![\w$.])(" + _IDENT + r")(?![\w$])")
 HOW_TO_FIX_TICKET = ("异步回来认过期走 core/guard.js：发起前 const mine = g.claim()，回来 if (!g.live(mine)) return；"
-                     "只作废在途的走 g.revoke()；宿主会销毁的建 guard(tabSignal(conn))")
-# 自己维护「最新一次的号」的存量，按文件登记处数，只许减少（改到哪换哪）。这里登记的不是
-# 「可以照着写的写法」。扫描器认不出的四种写法不在这个数里：拿定时器句柄当号、按路径分键的号、
+                     "只作废在途的走 g.revoke()；同一代的几个回调都要有效的（分区界面那种）按代取 g.stamp()；"
+                     "宿主会销毁的建 guard(tabSignal(conn))")
+# 自己维护「最新一次的号」的存量，按文件登记处数：只许减少，新冒出来的不许登记进来。这里登记的
+# 不是「可以照着写的写法」。扫描器认不出的四种写法不在这个数里：拿定时器句柄当号、按路径分键的号、
 # 拿 Symbol 当凭据、比较放在后端做的号
-HAND_TICKET_LEFT = {
-    "js/core/backend-log.js": 4,
-    "js/sys/settings.js": 1,
-}
+HAND_TICKET_LEFT = {}
 
 
 def _scan(root, pattern, home=None):

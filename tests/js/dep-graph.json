@@ -57,7 +57,7 @@
    "vcs": 5
   },
   "sys": {
-   "core": 16,
+   "core": 17,
    "editor": 2,
    "harness": 1,
    "net": 1,
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 20,
+  "js/core/guard.js": 22,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/sense.js": 14,
@@ -205,7 +205,7 @@
  },
  "fanout": {
   "js/core/a11y.js": 0,
-  "js/core/backend-log.js": 4,
+  "js/core/backend-log.js": 5,
   "js/core/ctx-menu.js": 1,
   "js/core/dialog.js": 1,
   "js/core/drag.js": 0,
@@ -313,7 +313,7 @@
   "js/res/resources.js": 3,
   "js/sys/api-connect.js": 3,
   "js/sys/profile-models.js": 2,
-  "js/sys/settings.js": 16,
+  "js/sys/settings.js": 17,
   "js/sys/updater-ui.js": 4,
   "js/term/analyze.js": 2,
   "js/term/cmd-lib.js": 2,
@@ -382,6 +382,9 @@
    "imports": {
     "js/core/drag.js": [
      "dragable"
+    ],
+    "js/core/guard.js": [
+     "guard"
     ],
     "js/core/icons.js": [
      "ICO16"
@@ -4086,6 +4089,9 @@
    "imports": {
     "js/core/dialog.js": [
      "_ddConfirm"
+    ],
+    "js/core/guard.js": [
+     "guard"
     ],
     "js/core/icons.js": [
      "ICO16"

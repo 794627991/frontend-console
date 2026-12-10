@@ -631,10 +631,10 @@ test('resources.js 确实把这些导出给设置页、自动准备走后端的�
   const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
   // 全盘模块化阶段 3：ResPanel 是 resources.js 的导出，设置页经 import 取用
   assert.ok(s.includes("import { ResPanel } from '../res/resources.js';"));
-  assert.ok(s.includes('ResPanel.follow(_installUi(mode));'));   // 分区重建时接回
+  assert.ok(s.includes('ResPanel.follow(ctx.installUi(mode));'));   // 分区重建时接回
   assert.ok(!s.includes('window.ResPanel'));
-  assert.ok(s.includes('_rsAttach();'));
-  assert.ok(s.includes('const alive = () => myGen === _rsGen'));        // 旧代的回调静默
+  assert.ok(s.includes('_rsAttachTask(rsCtx());'));
+  assert.ok(s.includes("const alive = () => _rsReq.live(mine) && !!ctx.$q('#rsGo');"));   // 旧代的回调静默
   // 「代变了就直接 return」那个写法不许回来：轮询器一被接管旧回调就不触发，能走到
   // onDone 的都是没人接管的，恰恰需要横幅（对抗审 E7）
   assert.ok(!s.includes('if (myGen !== _rsGen) return;'));

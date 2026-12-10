@@ -1,8 +1,8 @@
 // 代次凭据（web/js/core/guard.js）：异步回来时认「这一趟是不是已经过期」。
 //
 // 直接按 ES 模块加载真的它来测（helpers/load-web.mjs）。钉的是：新的一趟开始，旧的过期；
-// 只作废、不取号（作废不发号、不是永久作废，取号才解除）；永久作废之后全不作数；宿主的
-// 销毁信号作废即永久作废；各面板各用各的互不影响。
+// 只作废、不取号（作废不发号、不是永久作废，取号才解除）；按代取凭据（同一代的多个回调都有效，
+// 作废即换代）；永久作废之后全不作数；宿主的销毁信号作废即永久作废；各面板各用各的互不影响。
 // 每条带变异对照（拆掉一处，对应断言必须红）。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -129,11 +129,114 @@ test('已经永久作废的，再作废也还是全不作数', () => {
   assert.equal(h.live(h.claim()), false, '宿主已经没了：之后取的也不作数');
 });
 
+// ---- 按代取凭据：同一个分区界面的代际，属于某一代的回调各自取一张，同一代里都有效 ----
+
+test('按代取凭据：同一代里取到的都作数，互相不让对方过期；第一代就作数', () => {
+  const g = guard();
+  const a = g.stamp();
+  const b = g.stamp();
+  assert.equal(a, b, '同一代取到同一张');
+  assert.equal(g.live(a), true, '第一代就作数，不用先取号');
+  assert.equal(g.live(b), true, '后取的不让先取的过期');
+});
+
+test('按代取凭据：作废即换代——旧代的全不作数，之后取到的是新的一代', () => {
+  const g = guard();
+  const a1 = g.stamp(), a2 = g.stamp();
+  g.revoke();
+  assert.equal(g.live(a1), false, '作废：旧代的回调回来不许再动界面');
+  assert.equal(g.live(a2), false);
+  const b1 = g.stamp();
+  assert.notEqual(b1, a1, '新的一代');
+  assert.equal(g.live(b1), true);
+  assert.equal(g.live(a1), false, '旧代的还是不作数');
+  assert.equal(g.stamp(), b1, '新一代里再取还是同一张');
+});
+
+test('按代取凭据时作废同样不发号：作废之后、下一次取之前，没有任何有效凭据', () => {
+  const g = guard();
+  const a = g.stamp();
+  g.revoke();
+  assert.equal(g.live(a + 1), false, '作废不凭空多出一张有效凭据');
+  const b = g.stamp();
+  assert.equal(b, a + 1);
+  assert.equal(g.live(b), true);
+});
+
+test('两种取法共用一个凭据空间：取号是「新的一趟」，之前的都过期；之后按代取接到当前这一代上', () => {
+  const g = guard();
+  const a = g.stamp();
+  const c = g.claim();
+  assert.equal(c, 2);
+  assert.equal(g.live(a), false, '取号：之前按代取的那张过期');
+  const s = g.stamp();
+  assert.equal(s, c, '按代取不另起一代');
+  assert.equal(g.live(s), true);
+  assert.equal(g.live(c), true, '同一代：取号那一趟也还作数');
+});
+
+test('按代取凭据遇到永久作废：取到的也不作数；宿主销毁同理', () => {
+  const g = guard();
+  const a = g.stamp();
+  g.kill();
+  assert.equal(g.live(a), false);
+  assert.equal(g.live(g.stamp()), false, '永久作废之后取的也不作数');
+  const ac = new AbortController();
+  const h = guard(ac.signal);
+  const b = h.stamp();
+  assert.equal(h.live(b), true);
+  ac.abort();
+  assert.equal(h.live(b), false, '宿主销毁了：这一代的回调不作数');
+  assert.equal(h.live(h.stamp()), false);
+});
+
 // ---- 对照（变异）：拆掉一处，对应断言必须红 ----
 
 const LIVE = '    live(ticket) { return !dead && !revoked && cur > 0 && ticket === cur; },';
 const CLAIM = '    claim() { cur++; revoked = false; return cur; },';
 const REVOKE = '    revoke() { revoked = true; },';
+const STAMP = '    stamp() { if (revoked || cur === 0) { cur++; revoked = false; } return cur; },';
+
+test('对照（变异）：按代取每次都换号——同一代的回调只剩最后一个作数', async () => {
+  const bad = await mutant(STAMP, '    stamp() { cur++; revoked = false; return cur; },');
+  const g = bad();
+  const a = g.stamp();
+  const b = g.stamp();
+  assert.equal(g.live(a), false, '变异体：先取的那张不作数');
+  assert.equal(g.live(b), true);
+});
+
+test('对照（变异）：按代取不看作废——作废之后再也取不到有效凭据', async () => {
+  const bad = await mutant(STAMP, '    stamp() { if (cur === 0) { cur++; revoked = false; } return cur; },');
+  const g = bad();
+  g.stamp();
+  g.revoke();
+  assert.equal(g.live(g.stamp()), false, '变异体：新一代的回调永远等不到结果');
+});
+
+test('对照（变异）：第一代不开号——第一次按代取到的不作数', async () => {
+  const bad = await mutant(STAMP, '    stamp() { if (revoked) { cur++; revoked = false; } return cur; },');
+  const g = bad();
+  assert.equal(g.live(g.stamp()), false, '变异体：没作废过的时候取到的凭据不作数');
+});
+
+test('对照（变异）：按代取只解除作废、不换代——旧代的回调又活了', async () => {
+  const bad = await mutant(STAMP, '    stamp() { if (cur === 0) cur++; revoked = false; return cur; },');
+  const g = bad();
+  const a = g.stamp();
+  g.revoke();
+  assert.equal(g.live(a), false);
+  g.stamp();
+  assert.equal(g.live(a), true, '变异体：别的回调一取，旧代的这张又作数了');
+});
+
+test('对照（变异）：作废不置标记——按代取的凭据作废之后仍然作数', async () => {
+  const bad = await mutant(REVOKE, '    revoke() {},');
+  const g = bad();
+  const a = g.stamp();
+  g.revoke();
+  assert.equal(g.live(a), true, '变异体：分区重建之后，旧一代的回调回来还能动界面');
+});
 
 test('对照（变异）：取凭据不换号——取到的永远不等于当前号，什么都不作数', async () => {
   const bad = await mutant(CLAIM, '    claim() { return cur + 1; revoked = false; },');

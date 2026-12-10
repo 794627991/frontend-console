@@ -17,6 +17,7 @@ import { onUiAction } from '../core/sense.js';
 import { _mdPvSetTheme, _mdPvTheme, openFileSmart } from '../editor/editor.js';
 import { NavJump } from '../editor/nav.js';
 import { ResPanel } from '../res/resources.js';
+import { guard } from '../core/guard.js';
 import { mountAutoPrepare } from '../res/auto-prepare.js';
 import { FC_UPDATE } from './updater-ui.js';
 import { mountConnectWizard, nudgeIfNotConnected } from './api-connect.js';
@@ -829,8 +830,149 @@ function _stNoGpuCard(pane) {
   sync();
 }
 
-// 外部依赖分区的界面代际计数：设置页每显示一次这个分区，界面就整体重建一次
-let _rsGen = 0;
+// 外部依赖分区的界面代际凭据：设置页每显示一次这个分区，界面就整体重建一次——重建只作废，
+// 属于某一代界面的回调用 stamp() 取这一代的凭据，同一代里交出去的几套都有效
+const _rsReq = guard();
+// 一个安装任务的界面回调。doInstall 发起时用，_rsAttachTask 接回进行中的任务时也用
+// ——同一套，所以重开后看到的进度、日志、结束提示与不关页面时一模一样。
+// ctx 是这一套界面的入口：$q 现查、syncGo 同步按钮、loadStatus 重新检测
+function _rsInstallUi(online, ctx) {
+  // 我属于这一代界面：分区每重建一次就换一代，旧代的回调从此静默
+  const mine = _rsReq.stamp();
+  const alive = () => _rsReq.live(mine) && !!ctx.$q('#rsGo');
+  _rsFollowing = true;          // 这套回调只会交给一次跟随：交出去时它就是在场的那一个
+  // DOM 更新一律「现查 + 判空」：安装中切到别的设置分区时 #stPane 被整体替换
+  // （实锤：回调里 .style 抛 TypeError，该轮 .then 中断，轮询空转不收尾）
+  return {
+    onLog: function (msg) {
+      if (!alive()) return;
+      const logEl = ctx.$q('#rsLog');
+      if (!logEl) return;
+      const d = document.createElement('div');
+      d.textContent = msg;
+      logEl.appendChild(d);
+      logEl.scrollTop = logEl.scrollHeight;
+    },
+    onTick: function (s) {
+      if (!alive()) return;
+      const bar = ctx.$q('#rsProgBar'), txt = ctx.$q('#rsProgTxt'), wrap = ctx.$q('#rsProgWrap');
+      // 不确定进度（跑外部安装器/复制上万小文件）——百分比
+      // 无意义，用流动条纹 + 文案里的等待秒数。否则用户看到一条不动的 0%
+      // 进度条，以为卡死（实测 OnlyOffice 静默安装 10 分钟）。
+      if (s.indeterminate) {
+        if (wrap) wrap.classList.add('indeterminate');
+        if (bar) bar.style.width = '100%';
+        if (txt) txt.textContent = (s.phase || '正在安装') +
+          (s.cancelling ? ' · 正在取消…' : '');
+        return;
+      }
+      if (wrap) wrap.classList.remove('indeterminate');
+      const tot = s.total || 0, cur = s.bytes || 0;
+      const pct = tot ? Math.min(100, Math.round(cur * 100 / tot)) : 0;
+      if (bar) bar.style.width = pct + '%';
+      // 在线模式 done/total 是 kind 计数——按「x / n 项」展示，
+      // 不走字节格式化（离线模式才是字节数）
+      const sizeTxt = online
+        ? (cur + ' / ' + tot + ' 项')
+        : (_ddFmtSize(cur) + ' / ' + _ddFmtSize(tot));
+      if (txt) txt.textContent = (s.phase || '') +
+        (tot ? ' · ' + sizeTxt + ' (' + pct + '%)' : '') +
+        (s.cancelling ? ' · 正在取消…' : '');
+    },
+    onDone: function (r) {
+      // 先弹横幅，再管界面。这个回调只在
+      // 「没人接管」时才会触发——轮询器一被接管就 stop，迟到的回应作废。页面不
+      // 在了（切到别的分区；或分区重建过、新实例还没接管——它正在读状态，或
+      // 读取失败）就只弹横幅，不碰界面；界面上「没人接管」才收尾，别提前 return。
+      // lost：与任务的连接断了（后端重启、一次非 JSON 响应），不是任务失败——
+      // 任务多半还在后台跑，不能说成「安装失败」
+      _rsFollowing = false;
+      const lost = !!r.lost;
+      const lostMsg = '与安装任务的连接中断了，任务可能仍在后台进行（稍后重开设置页可接回进度）';
+      // 无网跳过的那一轮（自动准备）：后端报 ok 但什么都没装——不说「完成」，只说原因
+      const doneMsg = () => (r.no_net ? (r.note || '网络不通，这次没有下载')
+                                      : (r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成'));
+      if (!alive()) {
+        if (r.ok)
+          showBanner(doneMsg(), r.note ? 9000 : 4500);
+        else if (lost)
+          showBanner(lostMsg, 8000, true);
+        else
+          showBanner(r.cancelled ? '已取消安装' : ('安装失败：' + (r.err || '')),
+                     r.cancelled ? 4000 : 6000, !r.cancelled);
+        return;
+      }
+      ctx.$q('#rsGo').dataset.busy = '';
+      const cancelBtn = ctx.$q('#rsCancel');
+      if (cancelBtn) cancelBtn.style.display = 'none';
+      ctx.syncGo();
+      const prog = ctx.$q('#rsProg'), errEl = ctx.$q('#rsErr');
+      if (prog) prog.style.display = 'none';
+      if (!r.ok && errEl) {
+        errEl.style.display = '';
+        errEl.textContent = lost ? lostMsg : (r.err || '安装失败');
+      }
+      if (r.ok) {
+        // 软项缺失不判失败，但必须如实告知
+        showBanner(doneMsg(), r.note ? 9000 : 4500);
+      } else if (lost) {
+        showBanner(lostMsg, 8000, true);
+      } else if (r.cancelled) {
+        showBanner('已取消安装', 4000);
+      }
+      ctx.loadStatus(false);
+    }
+  };
+}
+
+// 分区每次重建都来接一次「当前那一个」安装任务（用户报过：关一次页面就再也
+// 查不到「刚才为什么失败」）。任务在
+// 后端后台跑，关掉设置页不会停它：还在跑就把进度条和已有的日志从头接上，继续
+// 跟随到结束；刚跑完的那一次把结果和日志摆出来——别让人关一次页面就再也查不
+// 到「刚才为什么失败」。自动准备发起的安装也是任务，同样在这里接上。
+async function _rsAttachTask(ctx) {
+  if (!ResPanel.follow) return;
+  const mine = _rsReq.stamp();
+  let s;
+  try { s = await (await fetch('/api/resources/poll')).json(); } catch (_) { return; }
+  // 没跑过任务；或者等接口的这会儿分区又重建了——那一代自己会再接
+  if (!s || !s.ts || !_rsReq.live(mine) || !ctx.$q('#rsLog')) return;
+  const logEl = ctx.$q('#rsLog'), errEl = ctx.$q('#rsErr'), prog = ctx.$q('#rsProg');
+  logEl.style.display = ''; logEl.innerHTML = '';
+  errEl.style.display = 'none';
+  const mode = s.mode === 'online' ? 'online' : 'offline';
+  if (s.running) {
+    prog.style.display = '';
+    ctx.$q('#rsProgWrap').classList.add('indeterminate');
+    ctx.$q('#rsProgBar').style.width = '100%';
+    ctx.$q('#rsProgTxt').textContent = '安装进行中，已接上进度…';
+    ctx.$q('#rsGo').dataset.busy = '1'; ctx.syncGo();
+    const cancelBtn = ctx.$q('#rsCancel');
+    if (cancelBtn) cancelBtn.style.display = '';
+    ResPanel.follow(ctx.installUi(mode));
+    return;
+  }
+  prog.style.display = 'none';
+  // 结束超过半小时的不再翻旧账：日志最多 400 条，早先的那次多半已被后来的覆盖
+  const age = Date.now() / 1000 - (s.ended_at || 0);
+  if (!s.ended_at || age > 1800) { logEl.style.display = 'none'; return; }
+  const head = document.createElement('div');
+  head.style.color = s.ok_done ? 'var(--accent)' : 'var(--neon-red)';
+  head.textContent = '上一次安装（' + new Date(s.ended_at * 1000).toLocaleTimeString() + '）'
+    + (s.cancelled ? '已取消' : s.ok_done ? '完成' : '没有成功');
+  logEl.appendChild(head);
+  for (const l of (s.log || [])) {
+    if (!l) continue;
+    const d = document.createElement('div');
+    d.textContent = l.msg || '';
+    logEl.appendChild(d);
+  }
+  logEl.scrollTop = logEl.scrollHeight;
+  if (!s.ok_done && s.err) {
+    errEl.style.display = '';
+    errEl.textContent = s.err;
+  }
+}
 // 这个分区此刻是不是「当前那一个安装任务」的跟随者（进度条与日志在跟着它刷新）。
 // 自动准备的状态卡发现任务开始后要接上进度；而已经在跟随时再调一次 follow，日志会
 // 从头重放一遍（新跟随者一接管就从头投递），所以先问它
@@ -842,8 +984,8 @@ let _rsFollowing = false;
 // 勾选语义 = 「这一项本次要处理」，不是「跳过」：默认勾选的只有没装好的，
 // 免得一次点击把全部项覆盖（.NET 要 UAC，Claude 是 270MB 拷贝）。
 async function _stRenderResourcesPane(pane) {
-  // 界面代际：分区每重建一次 +1。安装的界面回调只认自己这一代（见 _installUi）
-  _rsGen += 1;
+  // 换一代界面：安装的界面回调只认自己这一代（见 _rsInstallUi）
+  _rsReq.revoke();
   pane.innerHTML = `
     <div class="dd-body">
       <div class="dd-label">外部依赖安装</div>
@@ -1219,7 +1361,7 @@ async function _stRenderResourcesPane(pane) {
       prog.style.display = 'none';
       return;
     }
-    // 回调只认自己这一代界面（分区每重建一次，代际 +1）。旧代的回调一律静默：
+    // 回调只认自己这一代界面（分区每重建一次就换一代）。旧代的回调一律静默：
     // 只探「#rsGo 在不在」拦不住——重开设置页后新界面里也有 #rsGo，旧安装的回调
     // 照样跑，往已经不在页面上的旧节点里写日志，结束时还再弹一次横幅
     // （用户报过：安装中关掉设置页再打开，进度和日志都没了）
@@ -1229,145 +1371,10 @@ async function _stRenderResourcesPane(pane) {
       _installUi(online)));
   }
 
-  // 一个安装任务的界面回调。doInstall 发起时用，_rsAttach 接回进行中的任务时也用
-  // ——同一套，所以重开后看到的进度、日志、结束提示与不关页面时一模一样。
-  function _installUi(online) {
-    // 记下自己属于哪一代界面：分区每重建一次 _rsGen 就 +1，旧代的回调从此静默
-    const myGen = _rsGen;
-    const alive = () => myGen === _rsGen && !!$q('#rsGo');
-    _rsFollowing = true;          // 这套回调只会交给一次跟随：交出去时它就是在场的那一个
-    // DOM 更新一律「现查 + 判空」：安装中切到别的设置分区时 #stPane 被整体替换
-    // （实锤：回调里 .style 抛 TypeError，该轮 .then 中断，轮询空转不收尾）
-    return {
-      onLog: function (msg) {
-        if (!alive()) return;
-        const logEl = $q('#rsLog');
-        if (!logEl) return;
-        const d = document.createElement('div');
-        d.textContent = msg;
-        logEl.appendChild(d);
-        logEl.scrollTop = logEl.scrollHeight;
-      },
-      onTick: function (s) {
-        if (!alive()) return;
-        const bar = $q('#rsProgBar'), txt = $q('#rsProgTxt'), wrap = $q('#rsProgWrap');
-        // 不确定进度（跑外部安装器/复制上万小文件）——百分比
-        // 无意义，用流动条纹 + 文案里的等待秒数。否则用户看到一条不动的 0%
-        // 进度条，以为卡死（实测 OnlyOffice 静默安装 10 分钟）。
-        if (s.indeterminate) {
-          if (wrap) wrap.classList.add('indeterminate');
-          if (bar) bar.style.width = '100%';
-          if (txt) txt.textContent = (s.phase || '正在安装') +
-            (s.cancelling ? ' · 正在取消…' : '');
-          return;
-        }
-        if (wrap) wrap.classList.remove('indeterminate');
-        const tot = s.total || 0, cur = s.bytes || 0;
-        const pct = tot ? Math.min(100, Math.round(cur * 100 / tot)) : 0;
-        if (bar) bar.style.width = pct + '%';
-        // 在线模式 done/total 是 kind 计数——按「x / n 项」展示，
-        // 不走字节格式化（离线模式才是字节数）
-        const sizeTxt = online
-          ? (cur + ' / ' + tot + ' 项')
-          : (_ddFmtSize(cur) + ' / ' + _ddFmtSize(tot));
-        if (txt) txt.textContent = (s.phase || '') +
-          (tot ? ' · ' + sizeTxt + ' (' + pct + '%)' : '') +
-          (s.cancelling ? ' · 正在取消…' : '');
-      },
-        onDone: function (r) {
-          // 先弹横幅，再管界面。这个回调只在
-          // 「没人接管」时才会触发——轮询器一被接管就 stop，迟到的回应作废。页面不
-          // 在了（切到别的分区；或分区重建过、新实例还没接管——它正在读状态，或
-          // 读取失败）就只弹横幅，不碰界面；界面上「没人接管」才收尾，别提前 return。
-          // lost：与任务的连接断了（后端重启、一次非 JSON 响应），不是任务失败——
-          // 任务多半还在后台跑，不能说成「安装失败」
-          _rsFollowing = false;
-          const lost = !!r.lost;
-          const lostMsg = '与安装任务的连接中断了，任务可能仍在后台进行（稍后重开设置页可接回进度）';
-          // 无网跳过的那一轮（自动准备）：后端报 ok 但什么都没装——不说「完成」，只说原因
-          const doneMsg = () => (r.no_net ? (r.note || '网络不通，这次没有下载')
-                                          : (r.note ? ('资源安装完成 · ' + r.note) : '资源安装完成'));
-          if (!alive()) {
-            if (r.ok)
-              showBanner(doneMsg(), r.note ? 9000 : 4500);
-            else if (lost)
-              showBanner(lostMsg, 8000, true);
-            else
-              showBanner(r.cancelled ? '已取消安装' : ('安装失败：' + (r.err || '')),
-                         r.cancelled ? 4000 : 6000, !r.cancelled);
-            return;
-          }
-          $q('#rsGo').dataset.busy = '';
-          const cancelBtn = $q('#rsCancel');
-          if (cancelBtn) cancelBtn.style.display = 'none';
-          syncGo();
-          const prog = $q('#rsProg'), errEl = $q('#rsErr');
-          if (prog) prog.style.display = 'none';
-          if (!r.ok && errEl) {
-            errEl.style.display = '';
-            errEl.textContent = lost ? lostMsg : (r.err || '安装失败');
-          }
-          if (r.ok) {
-            // 软项缺失不判失败，但必须如实告知
-            showBanner(doneMsg(), r.note ? 9000 : 4500);
-          } else if (lost) {
-            showBanner(lostMsg, 8000, true);
-          } else if (r.cancelled) {
-            showBanner('已取消安装', 4000);
-          }
-          loadStatus(false);
-      }
-    };
-  }
+  // 安装的界面回调与「接回进行中任务」是模块级的 _rsInstallUi / _rsAttachTask，靠这个上下文摸到本分区的界面
+  const rsCtx = () => ({ $q, syncGo, loadStatus, installUi: (online) => _rsInstallUi(online, rsCtx()) });
+  const _installUi = (online) => _rsInstallUi(online, rsCtx());
 
-  // 分区每次重建都来接一次「当前那一个」安装任务（用户报过：关一次页面就再也
-  // 查不到「刚才为什么失败」）。任务在
-  // 后端后台跑，关掉设置页不会停它：还在跑就把进度条和已有的日志从头接上，继续
-  // 跟随到结束；刚跑完的那一次把结果和日志摆出来——别让人关一次页面就再也查不
-  // 到「刚才为什么失败」。自动准备发起的安装也是任务，同样在这里接上。
-  async function _rsAttach() {
-    if (!ResPanel.follow) return;
-    const myGen = _rsGen;
-    let s;
-    try { s = await (await fetch('/api/resources/poll')).json(); } catch (_) { return; }
-    // 没跑过任务；或者等接口的这会儿分区又重建了——那一代自己会再接
-    if (!s || !s.ts || myGen !== _rsGen || !$q('#rsLog')) return;
-    const logEl = $q('#rsLog'), errEl = $q('#rsErr'), prog = $q('#rsProg');
-    logEl.style.display = ''; logEl.innerHTML = '';
-    errEl.style.display = 'none';
-    const mode = s.mode === 'online' ? 'online' : 'offline';
-    if (s.running) {
-      prog.style.display = '';
-      $q('#rsProgWrap').classList.add('indeterminate');
-      $q('#rsProgBar').style.width = '100%';
-      $q('#rsProgTxt').textContent = '安装进行中，已接上进度…';
-      $q('#rsGo').dataset.busy = '1'; syncGo();
-      const cancelBtn = $q('#rsCancel');
-      if (cancelBtn) cancelBtn.style.display = '';
-      ResPanel.follow(_installUi(mode));
-      return;
-    }
-    prog.style.display = 'none';
-    // 结束超过半小时的不再翻旧账：日志最多 400 条，早先的那次多半已被后来的覆盖
-    const age = Date.now() / 1000 - (s.ended_at || 0);
-    if (!s.ended_at || age > 1800) { logEl.style.display = 'none'; return; }
-    const head = document.createElement('div');
-    head.style.color = s.ok_done ? 'var(--accent)' : 'var(--neon-red)';
-    head.textContent = '上一次安装（' + new Date(s.ended_at * 1000).toLocaleTimeString() + '）'
-      + (s.cancelled ? '已取消' : s.ok_done ? '完成' : '没有成功');
-    logEl.appendChild(head);
-    for (const l of (s.log || [])) {
-      if (!l) continue;
-      const d = document.createElement('div');
-      d.textContent = l.msg || '';
-      logEl.appendChild(d);
-    }
-    logEl.scrollTop = logEl.scrollHeight;
-    if (!s.ok_done && s.err) {
-      errEl.style.display = '';
-      errEl.textContent = s.err;
-    }
-  }
 
   // ---- 事件 ----
   $q('#rsPkgPick').onclick = async function () {
@@ -1410,11 +1417,11 @@ async function _stRenderResourcesPane(pane) {
   loadMirror();
   loadClaudeLatest();
   // 接回「当前那一个」安装任务：还在跑就续上进度与日志，刚跑完的把结果摆出来
-  _rsAttach();
+  _rsAttachTask(rsCtx());
   // 首启自动准备的状态卡（最上面那块）：每一项的状态与原因、下载进度、
   // 暂停 / 继续 / 跳过 / 重试、总开关。任务开始后由它提醒本分区去跟随
   // 任务开始后（或发现已有任务在跑）由状态卡提醒本分区去接上它。已经在跟随就不重复
-  // （新跟随者一接管，日志会从头再投递一遍）。进度条 / 日志 / 按钮状态与 _rsAttach
+  // （新跟随者一接管，日志会从头再投递一遍）。进度条 / 日志 / 按钮状态与 _rsAttachTask
   // 的「还在跑」分支一致：不管任务是从哪儿发起的，这个分区看到的都一样
   const followTask = () => {
     if (_rsFollowing) return;

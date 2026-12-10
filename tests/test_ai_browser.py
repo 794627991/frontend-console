@@ -2683,7 +2683,8 @@ def test_settings_install_banner_comes_before_the_panel_check():
 
     对抗审的更正：中间曾加过「分区重建过就 return」，理由是防横幅弹两次——但轮询器
     一被接管旧回调就不再触发，能走到这里的都是没人接管的，那行恰好堵住了唯一需要
-    横幅的窗口。行为由 tests/js/res-follow.test.mjs 测，这里只钉顺序和那行不许回来。"""
+    横幅的窗口。收尾那一段的行为由 tests/js/guard-settings.test.mjs 测、「被接管后旧回调
+    不再触发」由 tests/js/res-follow.test.mjs 测，这里只钉顺序和那行不许回来。"""
     s = _read("web", "js", "sys", "settings.js")
     body = s[s.index("// 先弹横幅，再管界面"):][:3000]
     a = body.index("if (!alive()) {")              # 先判「页面还在不在」
@@ -2694,8 +2695,7 @@ def test_settings_install_banner_comes_before_the_panel_check():
     for want in ("'资源安装完成'", "'已取消安装'", "'安装失败：'", "r.lost"):
         assert want in body[:d], want
     # 连接断了不说成安装失败：resources.js 给 onDone 带 lost 标记，设置页据此改口——
-    # 页面不在、页面在这两条路各一处（这段只有字符串守卫，没有行为测试：_installUi
-    # 是设置页大函数里的闭包，依赖太多，切不出来单测）
+    # 页面不在、页面在这两条路各一处（行为在 tests/js/guard-settings.test.mjs）
     r = _read("web", "js", "res", "resources.js")
     assert "_safe(onDone, { ok: false, err: '轮询失败：' + e, lost: true });" in r
     assert body[:d].count("showBanner(lostMsg") == 2 and "errEl.textContent = lost ? lostMsg" in body

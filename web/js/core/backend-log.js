@@ -19,6 +19,7 @@ import { dragable } from './drag.js';
 import { shell } from './shell.js';
 import { ICO16 } from './icons.js';
 import { esc, showBanner } from './util.js';
+import { guard } from './guard.js';
 let panel = null;
   let timer = null;
   let lastSeq = 0;
@@ -27,9 +28,10 @@ let panel = null;
   let tagFilter = '';
   let allRows = [];               // 本地全量（最多保留一个上限，防 DOM/内存无界）
   let droppedLocal = false;       // 本地因上限截断过（界面提示用）
-  let gen = 0;
+  // 拉取的代次凭据：一次「会话」一张。关闭再打开、点了「清空」都换会话——上一次会话还在途的
+  // 响应回来必须丢弃，否则会把刚清掉的行「复活」、或者让游标回退
+  const req = guard();
   let _verLabel = '';   // 导出/复制头部追溯用（界面不显示）
-  // 会话代际：show/clear 递增，丢弃在途旧响应
   let inFlight = false;           // 同一时刻只允许一个请求在途（背压）
   let catchUpMs = 0;              // truncated 追赶的退避间隔
   let tagEvicted = false;         // 所选来源已被本地窗口淘汰（提示用）
@@ -111,12 +113,12 @@ let panel = null;
     panel.querySelector('[data-bl="copy"]').onclick = doCopy;
     panel.querySelector('[data-bl="export"]').onclick = doExport;
     panel.querySelector('[data-bl="clear"]').onclick = () => {
-      // 代际递增：在途的旧响应回来后要丢弃，否则会把刚清掉的行「复活」。
+      // 换会话：在途的旧响应回来后要丢弃，否则会把刚清掉的行「复活」。
       // allRows/lastSeq **必须在这里同步复位**——放进 POST .then 会留出
-      // 窗口：2s 轮询以旧 lastSeq 发 GET、响应带着新代际通过检查、在复位
-      // 之后处理 → 清空前的行整批塞回。同步复位后在途响应要么被旧代际
+      // 窗口：2s 轮询以旧 lastSeq 发 GET、响应带着新会话的凭据通过检查、在复位
+      // 之后处理 → 清空前的行整批塞回。同步复位后在途响应要么因会话已换而
       // 丢弃，要么之后的拉取以 since=0 重来。
-      gen++;
+      req.revoke();
       inFlight = false;
       catchUpMs = 0;
       allRows = [];
@@ -126,11 +128,11 @@ let panel = null;
       fetch('/api/backend_log/clear', { method: 'POST' })
         .then(() => {
           // 同步复位之外**再断根一次**——同步复位与后端 clear 落地之间，
-          // truncated 追赶链（无句柄的 setTimeout refresh）可能以新代际 +
+          // truncated 追赶链（无句柄的 setTimeout refresh）可能以新会话 +
           // since=0 拉到清空前整批（后端还没处理完 clear），响应在 .then
-          // 之后到达就永久滞留。这里 gen++ 使全部在途响应作废，再复位 +
+          // 之后到达就永久滞留。这里再换一次会话，使全部在途响应作废，再复位 +
           // 重拉——以 clear 落地为终态。
-          gen++;
+          req.revoke();
           allRows = [];
           lastSeq = 0;
           droppedLocal = false;
@@ -477,7 +479,7 @@ let panel = null;
     // 10 行重复）。
     if (inFlight) return;
     inFlight = true;
-    const myGen = gen;
+    const mine = req.claim();
     // 首屏只取尾部一段（理由见 FIRST_LIMIT），往上翻历史请用「导出」。
     const lim = lastSeq === 0 ? FIRST_LIMIT : 20000;
     fetch('/api/backend_log?since=' + lastSeq + '&limit=' + lim)
@@ -485,8 +487,8 @@ let panel = null;
       .then(j => {
         inFlight = false;
         if (!j || !j.ok) return;
-        // 会话代际：期间发生过 show()/clear()，这个响应属于旧会话，丢弃
-        if (myGen !== gen) return;
+        // 期间关闭再打开过、或点过清空：这个响应属于上一次会话，丢弃
+        if (!req.live(mine)) return;
         const incoming = j.lines || [];
         if (incoming.length) {
           // 只接受比游标新的行（乱序/重放防护），并按 seq 去重
@@ -503,7 +505,7 @@ let panel = null;
         } else if (!allRows.length) {
           render();
         }
-        // 游标只允许前进（旧响应即使漏过代际检查也不会让它回退）
+        // 游标只允许前进（旧响应即使漏过过期检查也不会让它回退）
         if (j.last_seq > lastSeq) lastSeq = j.last_seq;
         const drop = j.dropped ? ' · 已丢弃 ' + j.dropped + ' 条（超容量）' : '';
         panel.querySelector('.bl-meta').textContent =
@@ -533,9 +535,9 @@ let panel = null;
   function show() {
     ensurePanel();
     panel.style.display = 'flex';
-    // 代际递增：关闭再开时，上一次会话还在途的响应必须作废，否则会往新
+    // 换会话：关闭再开时，上一次会话还在途的响应必须作废，否则会往新
     // 会话的 allRows 里塞旧数据（实测 5 行变 9 行、游标回退到 since=4）。
-    gen++;
+    req.revoke();
     inFlight = false;
     catchUpMs = 0;
     lastSeq = 0;
