@@ -23,6 +23,7 @@ import { docxOutline, docxUnits, pdfOutline, pdfUnits, pptxOutline, pptxUnits,
 import { findTextRange, paintRanges, clearHighlight, scrollRangeIntoView } from './hl.js';
 import { httpErrorText } from './text.js';
 import { esc } from './esc.js';
+import { guard } from '../../core/guard.js';
 
 const POLL_MS = 4000;
 const MAX_BYTES = 100 * 1024 * 1024;   // 统一 100MiB
@@ -76,6 +77,7 @@ class DocInstance {
                   bytes: 0, revision: '', units: [], outline: [] };
     this._listeners = {};
     this._destroyed = false;
+    this._findReq = guard();          // 哪一次查找还作数：关键字连着改，先发的那次回来不许覆盖
     this._pollTimer = 0;
     this._pollWarm = 0;
     this._reloadingNow = false;
@@ -567,7 +569,7 @@ class DocInstance {
     // 查询词变了 → 结果作废，必须重算（否则挪位置是在老结果上转圈）
     if (this._findQ !== q) { this._findIdx = null; }
     this._findQ = q;
-    const token = (this._findToken = (this._findToken || 0) + 1);
+    const mine = this._findReq.claim();
     clearHighlight('dv-hit');
     // **锚点式查找**（xlsx）：网格是 canvas，没有 DOM Range 可信手涂。
     // 渲染器提供 `findAnchors(q)` 时走这条：结果是一串锚点字符串，
@@ -578,7 +580,7 @@ class DocInstance {
     if (R0 && typeof R0.findAnchors === 'function') {
       let ats = [];
       try { ats = R0.findAnchors(q, this) || []; } catch (_) { ats = []; }
-      if (this._destroyed || token !== this._findToken) return { found: false, count: 0 };
+      if (this._destroyed || !this._findReq.live(mine)) return { found: false, count: 0 };
       if (!ats.length) {
         if (this._findN) this._findN.textContent = '无匹配';
         this._findIdx = null;
@@ -599,7 +601,7 @@ class DocInstance {
     if (R && typeof R.findAsync === 'function') {
       try { hits = (await R.findAsync(q, this)) || []; } catch (_) { hits = []; }
       // 期间用户又改了关键字 → 这次结果作废
-      if (this._destroyed || token !== this._findToken) return { found: false, count: 0 };
+      if (this._destroyed || !this._findReq.live(mine)) return { found: false, count: 0 };
     } else if (R && typeof R.findAll === 'function') {
       try {
         const rs = R.findAll(q, this) || [];

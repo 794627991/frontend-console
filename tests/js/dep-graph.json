@@ -15,16 +15,16 @@
  ],
  "domainEdges": {
   "doc": {
-   "core": 8,
+   "core": 10,
    "harness": 4,
    "term": 1
   },
   "editor": {
-   "core": 50,
+   "core": 53,
    "term": 6
   },
   "harness": {
-   "core": 66,
+   "core": 70,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 8,
+  "js/core/guard.js": 17,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/sense.js": 14,
@@ -226,11 +226,11 @@
   "js/doc/office-engine.js": 0,
   "js/doc/office-viewer.js": 6,
   "js/doc/view/anchor.js": 1,
-  "js/doc/view/core.js": 7,
+  "js/doc/view/core.js": 8,
   "js/doc/view/docx-parse.js": 0,
   "js/doc/view/docx.js": 4,
   "js/doc/view/esc.js": 0,
-  "js/doc/view/harness-pane.js": 9,
+  "js/doc/view/harness-pane.js": 10,
   "js/doc/view/hl.js": 1,
   "js/doc/view/image.js": 1,
   "js/doc/view/index.js": 12,
@@ -243,9 +243,9 @@
   "js/doc/view/text.js": 0,
   "js/doc/view/xlsx.js": 4,
   "js/editor/diff-viewer.js": 7,
-  "js/editor/editor.js": 14,
+  "js/editor/editor.js": 15,
   "js/editor/file-icons.js": 0,
-  "js/editor/file-tree.js": 3,
+  "js/editor/file-tree.js": 4,
   "js/editor/hex-diff.js": 4,
   "js/editor/hex-viewer.js": 5,
   "js/editor/highlight.js": 2,
@@ -255,12 +255,12 @@
   "js/editor/nav.js": 6,
   "js/editor/notes-nav.js": 6,
   "js/editor/tree-fileops.js": 8,
-  "js/editor/tree-search.js": 3,
+  "js/editor/tree-search.js": 4,
   "js/editor/ts-outline.js": 0,
   "js/harness/ai-browser.js": 5,
   "js/harness/ask-md.js": 11,
   "js/harness/base.js": 1,
-  "js/harness/chatctl.js": 20,
+  "js/harness/chatctl.js": 21,
   "js/harness/chips.js": 6,
   "js/harness/fx.js": 7,
   "js/harness/groups.js": 8,
@@ -274,9 +274,9 @@
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 2,
   "js/harness/panel.js": 11,
-  "js/harness/readonly.js": 13,
+  "js/harness/readonly.js": 14,
   "js/harness/reducer.js": 4,
-  "js/harness/registry.js": 4,
+  "js/harness/registry.js": 5,
   "js/harness/relay.js": 10,
   "js/harness/sessions.js": 21,
   "js/harness/shell.js": 11,
@@ -287,7 +287,7 @@
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 15,
   "js/harness/teamdirect.js": 2,
-  "js/harness/teampanel.js": 9,
+  "js/harness/teampanel.js": 10,
   "js/harness/teamroster.js": 5,
   "js/harness/tools.js": 12,
   "js/harness/v4bridge.js": 18,
@@ -738,6 +738,9 @@
     "js/core/file-open.js": [
      "smartOpen"
     ],
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/doc/office-viewer.js": [
      "openOfficeFile"
     ],
@@ -829,6 +832,9 @@
     "setActiveDoc"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/shell.js": [
      "shell"
     ],
@@ -1183,6 +1189,9 @@
      "onRecentOpen",
      "registerSmartOpener"
     ],
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],
@@ -1275,6 +1284,9 @@
    "imports": {
     "js/core/file-open.js": [
      "smartOpen"
+    ],
+    "js/core/guard.js": [
+     "guard"
     ],
     "js/core/util.js": [
      "$",
@@ -1570,6 +1582,9 @@
     "js/core/file-open.js": [
      "smartOpen"
     ],
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/util.js": [
      "esc"
     ],
@@ -1725,6 +1740,9 @@
    "imports": {
     "js/core/dialog.js": [
      "_ddConfirm"
+    ],
+    "js/core/guard.js": [
+     "guard"
     ],
     "js/core/icons.js": [
      "ICO"
@@ -2560,6 +2578,9 @@
     "HgRO"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],
@@ -2641,6 +2662,9 @@
     "_regInterruptedStale"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/harness/base.js": [
      "_HG"
     ],
@@ -3275,6 +3299,9 @@
     ],
     "js/core/drag.js": [
      "dragable"
+    ],
+    "js/core/guard.js": [
+     "guard"
     ],
     "js/core/icons.js": [
      "ICO16"

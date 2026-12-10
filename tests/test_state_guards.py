@@ -55,17 +55,7 @@ HOW_TO_FIX_TICKET = ("异步回来认过期走 core/guard.js：发起前 const m
 # 拿 Symbol 当凭据、比较放在后端做的号
 HAND_TICKET_LEFT = {
     "js/core/backend-log.js": 4,
-    "js/doc/view/core.js": 1,
-    "js/doc/view/harness-pane.js": 1,
-    "js/editor/editor.js": 1,
-    "js/editor/file-tree.js": 1,
     "js/editor/nav.js": 5,
-    "js/editor/tree-search.js": 1,
-    "js/harness/chatctl.js": 1,
-    "js/harness/readonly.js": 4,
-    "js/harness/registry.js": 1,
-    "js/harness/sessions.js": 1,
-    "js/harness/teampanel.js": 2,
     "js/net/web-panel.js": 1,
     "js/sys/settings.js": 1,
     "js/vcs/vcs-panel.js": 10,

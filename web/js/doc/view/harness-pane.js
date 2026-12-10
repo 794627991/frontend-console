@@ -26,6 +26,7 @@ let __dvActiveTid;
 import { mount } from './core.js';
 import { parseAnchor, kindOfPath } from './anchor.js';
 import { esc } from './esc.js';
+import { guard } from '../../core/guard.js';
 
 const DOCA = '__doca__';
 const DOCU_PREFIX = '__docu';
@@ -98,8 +99,8 @@ export async function ensureTab(tid, path, opt) {
     existing.at = opt.at || '';
     existing.sc.innerHTML = '';
     existing._loaded = false;
-    // 换内容时作废可能在途的装载（_loadInto 完成时比对代次）
-    existing._gen = (existing._gen || 0) + 1;
+    // 换内容时作废可能在途的装载（_loadInto 完成时认凭据）
+    _docLoadReq(existing).revoke();
     existing._loadP = null;
   } else {
     _createTabShell(tid, path, opt);
@@ -152,6 +153,11 @@ function _bindPaneDrop(sc) {
   });
 }
 
+// 哪一趟装载还作数：每个标签一个，头一回装载时建、之后引用不再换
+function _docLoadReq(tb) {
+  return tb._loadReq || (tb._loadReq = guard());
+}
+
 /** 把文档装进标签的容器。
  *  **防重入**：靠 `_loaded` 布尔标志防不住——两个调用方先后进到这里时，第二次
  *  看到 `_loaded` 为真、`tb.inst` 还是 null，直接返回 null；两个 mount 都跑完
@@ -167,7 +173,7 @@ async function _loadInto(tid, opt) {
     return tb.inst;
   }
   tb._loadP = (async () => {
-    const gen = tb._gen || 0;
+    const mine = _docLoadReq(tb).claim();
     const host = document.createElement('div');
     host.className = 'dv-pane-host';
     tb.sc.innerHTML = '';
@@ -176,7 +182,7 @@ async function _loadInto(tid, opt) {
       // session：视图状态上报要带「面板当前属于哪个会话」，读取函数由宿主交进去
       const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness', session: sid });
       // 装载期间标签被换内容 / 关闭：丢弃这个实例
-      if (S.tabs[tid] !== tb || (tb._gen || 0) !== gen) {
+      if (S.tabs[tid] !== tb || !_docLoadReq(tb).live(mine)) {
         try { inst.destroy(); } catch (_) {}
         return null;
       }

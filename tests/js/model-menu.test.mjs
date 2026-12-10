@@ -203,9 +203,9 @@ test('快速连切：回调只认最后一次（先点 A 再点 B，A 的响应�
   const body = c.slice(c.indexOf('function applyModel(m, conn, retry) {'),
                        c.indexOf("} else { _HG.vendor = conn || ''; showBanner('模型 '"));
   assert.ok(body.length > 0, '找不到 applyModel');
-  assert.ok(body.indexOf('const seq = (_HG.modelSeq = (_HG.modelSeq || 0) + 1);') >= 0);
+  assert.ok(body.indexOf('const mine = _modelReq.claim();') >= 0);
   // 两处：then 的入口（成功与失败都先过它）与 catch
-  assert.equal((body.match(/if \(seq !== _HG\.modelSeq\) return;/g) || []).length, 2,
+  assert.equal((body.match(/if \(!_modelReq\.live\(mine\)\) return;/g) || []).length, 2,
     'then 入口与 catch 都要有');
   // 「先压缩再切」：压缩没发出去时说清楚没有切换，不再静默
   assert.ok(c.indexOf("showBanner('压缩没有发出去——「' + name + '」没有切换，仍用 ' + (prev || '默认')") >= 0);

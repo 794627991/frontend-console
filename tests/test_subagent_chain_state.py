@@ -634,11 +634,15 @@ console.log(JSON.stringify(out));
         """
         script = r"""
 const fs = require('fs');
+const path = require('path');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const a0 = src.indexOf('var _REG_STALE_MS');
 const a1 = src.indexOf('async function _hgRegSync(', a0);
 if (a0 < 0 || a1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
 const helpers = src.slice(a0, a1);
+// 这一段带着注册表同步的凭据声明（顶层就调 guard()）：把公共件本身传进去，不另写替身
+const guardSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), '..', 'core', 'guard.js'), 'utf8');
+const guardFn = new Function(guardSrc.replace(/^export /m, '') + '\nreturn guard;')();
 const b0 = src.indexOf('      const sendBy = {};');
 const b1 = src.indexOf('      const agents = {};', b0);
 if (b0 < 0 || b1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
@@ -651,12 +655,12 @@ function regCid(k, a) {
   if (key.indexOf('pending:') === 0) key = key.slice(8);
   return String((a && (a.taskId || a.agentId)) || tidMap[key] || key || '');
 }
-const fn = new Function('_HG', 'live', '_regCid', '_regLiveOf',
+const fn = new Function('_HG', 'live', '_regCid', '_regLiveOf', 'guard',
   helpers + '\n' + sendBlock + '\nreturn _sendAtFor;');
 const out = {};
 for (const n in c) {
   const cc = c[n];
-  const g = fn({ tidMap: {}, aidKey: {} }, cc.live, regCid, regLiveOf);
+  const g = fn({ tidMap: {}, aidKey: {} }, cc.live, regCid, regLiveOf, guardFn);
   out[n] = { sAt: g(cc.key, cc.entry) };
 }
 console.log(JSON.stringify(out));

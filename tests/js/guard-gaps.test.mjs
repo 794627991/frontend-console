@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { projectRoot, web, loadSource, stubWeb } from './helpers/load-web.mjs';
+import { cut, el, fakeFetch, mutant, tick } from './helpers/async-rig.mjs';
 
 const { guard } = await web('core/guard.js');
 // 哈希面板模块依赖 core/util.js（顶层碰界面，测试里加载不进来）：换成只给被用到的那两个导出的替身
@@ -19,53 +20,6 @@ export function showBanner(text) { (globalThis.__banners = globalThis.__banners 
 const { buildHashPanel } = await web('tools/bit-calc-hash.js');
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web', rel), 'utf8');
-
-/** 从 from 起、到其后第一处 end 为止，切出一段源码（含首尾）。 */
-function cut(src, from, end) {
-  const a = src.indexOf(from);
-  assert.ok(a >= 0, '找不到 ' + from);
-  const b = src.indexOf(end, a + from.length);
-  assert.ok(b > a, '找不到收尾 ' + JSON.stringify(end));
-  return src.slice(a, b + end.length);
-}
-
-/** 让微任务排空。 */
-const tick = () => new Promise((r) => setImmediate(r));
-
-/** 可控的请求：每一趟都挂起，测试决定谁先回来、回什么。 */
-function fakeFetch() {
-  const queue = [];
-  const fetch = (url, opts) => new Promise((resolve, reject) => {
-    queue.push({ url: String(url), body: opts && opts.body, resolve, reject });
-  });
-  const settle = async (i, fn) => { fn(queue[i]); await tick(); await tick(); };
-  return {
-    fetch, queue,
-    reply: (i, payload) => settle(i, (q) => q.resolve({ json: async () => payload })),
-    fail: (i, err) => settle(i, (q) => q.reject(err)),
-    raw: (i, value) => settle(i, (q) => q.resolve(value)),       // 请求封装自己 json 过了：直接回结果对象
-  };
-}
-
-/** 假元素：innerHTML 与 textContent 每次赋值都记下来；监听与事件回调都留着可点。 */
-function el() {
-  const e = {
-    html: [], texts: [], dataset: {}, style: {}, listeners: {}, found: {},
-    classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
-    querySelector: () => el(),
-    querySelectorAll: (sel) => e.found[sel] || [],
-    addEventListener: (type, fn) => { (e.listeners[type] = e.listeners[type] || []).push(fn); },
-  };
-  Object.defineProperty(e, 'innerHTML', {
-    set: (v) => { e.html.push(String(v)); },
-    get: () => e.html[e.html.length - 1] || '',
-  });
-  Object.defineProperty(e, 'textContent', {
-    set: (v) => { e.texts.push(String(v)); },
-    get: () => e.texts[e.texts.length - 1] || '',
-  });
-  return e;
-}
 
 // ---- 代理用量（net/proxy-usage.js）：连点档位 ----
 
@@ -394,12 +348,6 @@ test('技能榜单：中文搜索词的英译还没回来就换了请求——�
 });
 
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须看得见坏结果 ----
-
-/** 改坏一处源码；没命中就说明对照自己失效了。 */
-function mutant(src, from, to) {
-  assert.ok(src.includes(from), '变异没有命中：' + JSON.stringify(from.slice(0, 60)));
-  return src.replace(from, to);
-}
 
 const USAGE_STALE = '      if (!_uReq.live(my)) return;\n      if (j.ok)';
 const USAGE_FAIL = '    } catch (e) {\n      if (!_uReq.live(my)) return;';

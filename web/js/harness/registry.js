@@ -19,6 +19,7 @@ import { _HG } from './base.js';
 import { _hgAgentRowBindAid } from './tools.js';
 import { _hgAgentRowFindByDesc, _hgAgentRowTimerRestart } from './sessions.js';
 import { renderSideStatus } from './panel.js';
+import { guard } from '../core/guard.js';
   var _REG_STALE_MS = 30 * 60 * 1000;
   // sAt（可选）= 本轮续派发出的时刻。给了就带轮次栅栏：服务端时间早于它
   // = 看到的是**上一轮**的终态（续派新轮刚起、投影没追上），不得落定。
@@ -82,7 +83,8 @@ import { renderSideStatus } from './panel.js';
     if (aid && ag[aid]) return ag[aid];
     return null;
   }
-  let _regSyncSeq = 0;
+  // 哪一次注册表同步还作数：同步在途时又同步了一次、或者切到了别的会话
+  const _regSyncReq = guard();
   // 轮次栅栏判定（纯函数，便于行为级回归）。
   // 返回 true = 投影的终态属于**上一轮**，不得落定、要翻回运行中。
   // 三道保险：
@@ -151,13 +153,23 @@ import { renderSideStatus } from './panel.js';
     }
     return best ? best.a : null;
   }
-  async function _hgRegSync(sid, opts) {
-    if (!sid) return;
-    const seq = ++_regSyncSeq;
+  // 取回这个会话的子代理注册表。期间切到别的会话、或者又发起了一次同步：这次的结果不要了，
+  // 返回 null——后面的归并不许拿旧的注册表去覆盖
+  async function _regFetchAgents(sid) {
+    const mine = _regSyncReq.claim();
     try {
       const r = await fetch('/api/harness/agents?sid=' + encodeURIComponent(sid));
       const j = await r.json();
-      if (!j || !j.ok || _HG.sid !== sid || seq !== _regSyncSeq) return;
+      return (!j || !j.ok || _HG.sid !== sid || !_regSyncReq.live(mine)) ? null : j;
+    } catch (_) {
+      return null;
+    }
+  }
+  async function _hgRegSync(sid, opts) {
+    if (!sid) return;
+    const j = await _regFetchAgents(sid);
+    if (!j) return;
+    try {
       _HG.tidMap = j.tidMap || {};
       // aidKey 反查索引随 Sync 重建——Sync 后档案键=
       // agentId（自指），live 期键=首见 tid（tidMap 在 live 期的写点在

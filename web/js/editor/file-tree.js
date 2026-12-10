@@ -11,6 +11,7 @@
 // ---- 添加根（登记 + 刷新）----
 import { $, connections, esc, showBanner } from '../core/util.js';
 import { smartOpen } from '../core/file-open.js';
+import { guard } from '../core/guard.js';
 import { dirIconHtml, fileIconHtml } from './file-icons.js';
 async function addTreeRoot(path) {
   if (!path) return;
@@ -309,7 +310,7 @@ async function _treeRevealRaw(path, opts) {
         await new Promise(r => setTimeout(r, 80));
         // 并发 reveal 时后发先至——被更新的请求取代就
         // 丢弃本次（否则先发慢完成的会把高亮/滚动覆盖回旧的）
-        if (o._seq !== undefined && o._seq !== _tvRevealSeq) return false;
+        if (o._mine !== undefined && !_tvRevealReq.live(o._mine)) return false;
       }
     }
     const seg = segs[si];
@@ -328,8 +329,8 @@ async function _treeRevealRaw(path, opts) {
     parent = ent.path;                 // 真实大小写
   }
   const _npReal = parent || _np;
-  // 落笔前再比一次序号
-  if (o._seq !== undefined && o._seq !== _tvRevealSeq) return false;
+  // 落笔前再认一次
+  if (o._mine !== undefined && !_tvRevealReq.live(o._mine)) return false;
   // _TV.idx 的键来自 os.scandir（磁盘真实大小写），
   // 而归一路径的盘符/目录大小写可能与之不同（Monaco 的 modelFilePath 给的是
   // 小写盘符）。直接 get 会扑空 → 高亮画不出来还弹「不在树中」的误报。
@@ -363,14 +364,13 @@ function _tvNormPath(p) {
   if (s.length > 1 && !/^[A-Za-z]:\\$/.test(s)) s = s.replace(/\\+$/, '');
   return unc ? '\\\\' + s : s;
 }
-// 并发 reveal 序号（见 _treeRevealRaw 内的比对）。两段式：原始实现
-// _treeRevealRaw + 对外的 treeReveal（序号 + 统一吞 rejection），调用方
+// 并发 reveal 的代次凭据（见 _treeRevealRaw 内的比对）：后发的 reveal 一开始，前一个就作废。
+// 两段式：原始实现 _treeRevealRaw + 对外的 treeReveal（取号 + 统一吞 rejection），调用方
 // 拿到的恒为后者
-let _tvRevealSeq = 0;
+const _tvRevealReq = guard();
 function treeReveal(path, opts) {
-  _tvRevealSeq++;
   const _o = Object.assign({}, opts || {});
-  _o._seq = _tvRevealSeq;
+  _o._mine = _tvRevealReq.claim();
   // 返回值是 Promise，调用方（_edOnSwitchEditor）不 await
   // ——内部 rejection 会变成 unhandled rejection。这里统一吞掉并留日志。
   try {

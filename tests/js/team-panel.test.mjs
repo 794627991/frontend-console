@@ -23,6 +23,7 @@ const SESS = read('web/js/harness/sessions.js');
 const MAIN = read('web/js/harness/main.js');
 const UTIL = read('web/js/core/util.js');
 const { dragable } = await web('core/drag.js');
+const { guard } = await web('core/guard.js');
 
 function cutTag(src, tag) {
   const a = src.indexOf(`// <${tag}>`);
@@ -582,11 +583,11 @@ test('面板：只在看得见的时候轮询；切走会话后迟到的数据�
     '后端给了原因就留着（会话不存在 / 读不出来），面板头上照它说，不一律说「后端没响应」');
   assert.match(cutFn(TEAM, 'function _render()'), /'读不到任务板：' \+ \(_T\.errText \|\| '后端没响应'\)/);
   // 迟到的响应不许动新面板：面板被关掉又打开后，旧请求回来时清掉的是新请求的在途标记——
-  // 下一轮又能再发一个。用请求序号挡：只有最新那一次的结果被采纳
-  assert.match(poll, /const my = \+\+_T\.pollSeq;\n  _T\.inflight = true;/);
-  assert.match(poll, /if \(my !== _T\.pollSeq\) return;[^\n]*\n  _T\.inflight = false;\n  if \(_HG\.sid !== sid \|\| !_T\.sc\) return;/,
+  // 下一轮又能再发一个。用代次凭据挡：只有最新那一次的结果被采纳
+  assert.match(poll, /const my = _T\.pollReq\.claim\(\);\n  _T\.inflight = true;/);
+  assert.match(poll, /if \(!_T\.pollReq\.live\(my\)\) return;[^\n]*\n  _T\.inflight = false;\n  if \(_HG\.sid !== sid \|\| !_T\.sc\) return;/,
     '先判「我这一作废了吗」，再清在途标记');
-  assert.match(cutFn(TEAM, 'function _stopPoll()'), /_T\.pollSeq\+\+;/, '面板一销毁，在途的请求全部作废');
+  assert.match(cutFn(TEAM, 'function _stopPoll()'), /_T\.pollReq\.revoke\(\);/, '面板一销毁，在途的请求全部作废');
   // 请求带超时：挂住的话在途标记一直不清，面板停在旧数据上直到切会话
   assert.match(poll, /AbortSignal\.timeout\(POLL_TIMEOUT_MS\)/);
   assert.match(TEAM, /const POLL_TIMEOUT_MS = 8000;/);
@@ -856,18 +857,20 @@ test('渲染层：每一处 esc 都有测试盯着——逐处拿掉，直接包
 test('面板被销毁时是谁销毁的，当场分清：用户关页签算「关过」，切会话清场不算', () => {
   const SRC = cutFn(TEAM, 'function _stopPoll()');
   const run = (src, resetting, root) => {
-    const T = { root, autoOff: {}, pollSeq: 3, reopen: false, sc: {}, el: {}, poll: 7, tick: 9, ro: null };
+    const T = { root, autoOff: {}, pollReq: guard(), reopen: false, sc: {}, el: {}, poll: 7, tick: 9, ro: null };
+    const mine = T.pollReq.claim();                // 正在途的那一次拉取
     const ctx = { _T: T, _sub: { resetting, active: '__team__' }, _SUB_TEAM: '__team__',
       _paneShown: () => true, _teamStopDrag: () => {}, setTimeout: () => {}, clearInterval: () => {} };
     vm.runInNewContext(src + '\nthis.f = _stopPoll;', ctx);
     ctx.f();
+    T.revoked = !T.pollReq.live(mine);             // 在途的那一次作废了
     return T;
   };
   assert.deepEqual(run(SRC, false, 'L').autoOff, { L: true }, '用户亲手关页签：这个团队的面板不再自动弹');
   assert.deepEqual(run(SRC, true, 'L').autoOff, {}, '切会话清场：不算用户关过');
   assert.deepEqual(run(SRC, false, '').autoOff, {}, '还没有会话：没什么可记的');
   const t = run(SRC, true, 'L');
-  assert.ok(t.pollSeq === 4 && t.sc === null && t.poll === 0 && t.tick === 0 && t.reopen,
+  assert.ok(t.revoked && t.sc === null && t.poll === 0 && t.tick === 0 && t.reopen,
     '停轮询、卸拖拽、在途请求作废、清场那一刻正被看着——这些照做');
   // 对照（变异）：来路不分、一律记成用户关过，上面「切会话清场」那条必须红
   const bad = SRC.replace('if (!_sub.resetting && _T.root)', 'if (_T.root)');

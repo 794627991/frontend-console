@@ -28,8 +28,9 @@ import { _hgLiveAgentsRestore } from './sessions.js';
 import { renderSideStatus } from './panel.js';
 import { _subDirOpen } from './subpane.js';
 import { _hgRailActiveRaf, _hgRailSync } from './main.js';
+import { guard } from '../core/guard.js';
 
-let _ro = null;   // {sid, gen, root, drawer, drawerList, fw, flow, rail, busyTimer, fc, fc2}
+let _ro = null;   // {sid, viewReq, drawerReq, root, drawer, drawerList, fw, flow, rail, busyTimer, fc, fc2}
 
 function RO_enter(sid, deps) {
   if (!sid || _HG.readonly) return;
@@ -40,7 +41,7 @@ function RO_enter(sid, deps) {
   _HG.readonly = sid;
   // anchorSid=进入只读时的主会话——退出
   // rebuild 判定用锚（浏览过多档会话后 readonly 已非锚值，不能拿它判定）
-  _ro = { sid, anchorSid: sid, gen: 1, dgen: 1, fc, fc2 };
+  _ro = { sid, anchorSid: sid, viewReq: guard(), drawerReq: guard(), fc, fc2 };
   // v4 下 _HG.sse 恒 null，无旧 SSE 流可断
   // 投影 store 同步断开（否则 delta 持续画进 RO 视图）；RO_exit 由
   // V4Main.switch 重建
@@ -132,12 +133,14 @@ function RO_enter(sid, deps) {
 // RO 内切换查看的会话（抽屉跳转）：同场重渲（不回主视图）
 function RO_view(sid) {
   if (!_ro) return;
-  const gen = ++_ro.gen;
+  // 凭据在等待期间不换引用：退出只读再进来会换一个新的 _ro，手里这张靠 RO_exit 里的作废
+  const req = _ro.viewReq;
+  const mine = req.claim();
   fetch('/api/harness/transcript?sid=' + encodeURIComponent(sid))
     .then(r => r.json())
     .then(j => {
-      // 守卫：readonly 已退 / 已切别的会话（gen 变）——迟到渲染弃
-      if (!j || !j.ok || _HG.readonly !== sid || !_ro || _ro.sid !== sid || _ro.gen !== gen) return;
+      // 守卫：readonly 已退 / 已切别的会话 / 被更新的查看取代——迟到渲染弃
+      if (!j || !j.ok || _HG.readonly !== sid || !_ro || _ro.sid !== sid || !req.live(mine)) return;
       set__hgFlow(_ro.flow);
       _hgSseResetLocal();
       _HG.histAll = null; _HG.histStart = 0; _HG.histCursor = 0;
@@ -164,13 +167,14 @@ function RO_view(sid) {
 
 function RO_drawerRender() {
   if (!_ro || !_ro.drawerList) return;
-  // 抽屉独立 dgen——共用 _ro.gen 时 RO_view
-  // 的 ++gen 会把在途抽屉 fetch 判过期丢掉（drawerRender 先发、RO_view 随即
-  // ++gen，响应回来守卫必弃=抽屉恒空白「会话框没了」）
-  const gen = ++_ro.dgen;
+  // 抽屉用自己的凭据——和 RO_view 共用一张的话，RO_view 的取号
+  // 会把在途抽屉 fetch 判过期丢掉（drawerRender 先发、RO_view 随即
+  // 取号，响应回来守卫必弃=抽屉恒空白「会话框没了」）
+  const req = _ro.drawerReq;
+  const mine = req.claim();
   fetch('/api/harness/sessions').then(r => r.json()).then(j => {
-    // 世代守卫：退出/重进后在途旧响应不渲染进新抽屉
-    if (!j || !j.ok || !_ro || _ro.dgen !== gen) return;
+    // 守卫：退出/重进后在途旧响应不渲染进新抽屉
+    if (!j || !j.ok || !_ro || !req.live(mine)) return;
     const list = (j.sessions || []).slice().sort((a, b) =>
       (b.last_active || 0) - (a.last_active || 0));
     _ro.drawerList.innerHTML = list.map(s =>
@@ -222,6 +226,9 @@ function RO_exit(force) {
   if (_ro.root) _ro.root.remove();
   const anchor = _ro.anchorSid;   // 进入只读时的主会话（退出 rebuild 判定锚）
   const roSub = _ro.subpaneEl, roSubDisp = _ro.subpaneDisp;
+  // 在途的查看、抽屉那几趟从此作废：下一回进来的是一个新的 _ro、新的凭据
+  _ro.viewReq.kill();
+  _ro.drawerReq.kill();
   _ro = null;
   // 恢复布局
   const side = document.querySelector('.hg-side');

@@ -11,60 +11,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { projectRoot, web } from './helpers/load-web.mjs';
+import { cut, el, fakeFetch, mutant, run, tick } from './helpers/async-rig.mjs';
 
 const { guard } = await web('core/guard.js');
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web', rel), 'utf8');
-
-/** 从 from 起、到其后第一处 end 为止，切出一段源码（含首尾）。 */
-function cut(src, from, end) {
-  const a = src.indexOf(from);
-  assert.ok(a >= 0, '找不到 ' + from);
-  const b = src.indexOf(end, a + from.length);
-  assert.ok(b > a, '找不到收尾 ' + JSON.stringify(end));
-  return src.slice(a, b + end.length);
-}
-
-/** 让微任务排空。 */
-const tick = () => new Promise((r) => setImmediate(r));
-
-/** 可控的请求：每一趟都挂起，测试决定谁先回来、回什么。 */
-function fakeFetch() {
-  const queue = [];
-  const fetch = (url) => new Promise((resolve, reject) => {
-    queue.push({ url: String(url), resolve, reject });
-  });
-  const settle = async (i, fn) => { fn(queue[i]); await tick(); await tick(); };
-  return {
-    fetch, queue,
-    reply: (i, payload) => settle(i, (q) => q.resolve({ json: async () => payload })),
-    fail: (i, err) => settle(i, (q) => q.reject(err)),
-  };
-}
-
-/** 假元素：innerHTML 与 textContent 每次赋值都记下来，子元素记得住。 */
-function el(tag) {
-  const e = {
-    tag, html: [], text: [], children: [], dataset: {}, style: {}, value: '', checked: false,
-    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    appendChild: (c) => { e.children.push(c); },
-    querySelector: () => el('span'),
-    querySelectorAll: () => [],
-  };
-  Object.defineProperty(e, 'innerHTML', {
-    set: (v) => { e.html.push(String(v)); },
-    get: () => e.html[e.html.length - 1] || '',
-  });
-  Object.defineProperty(e, 'textContent', {
-    set: (v) => { e.text.push(String(v)); },
-    get: () => e.text[e.text.length - 1] || '',
-  });
-  return e;
-}
-
-/** 把切出来的源码当函数体执行；deps 的每个键是函数体里能直接用的名字。 */
-function run(body, deps, tail) {
-  return new Function(...Object.keys(deps), body + '\n' + tail)(...Object.values(deps));
-}
 
 // ---- 日志库列表（editor/logs-modal.js）----
 
@@ -420,13 +370,6 @@ test('日志可视区：一拍回来后再滚照常渲染；区间没变不回�
 });
 
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须看得见坏结果 ----
-
-/** 改坏一处源码；没命中就说明对照自己失效了。 */
-function mutant(src, from, to) {
-  const bad = src.replace(from, to);
-  assert.notEqual(bad, src, '变异没有命中：' + from.slice(0, 60));
-  return bad;
-}
 
 const LOGS_STALE = '    if (!_logsReq.live(my)) return;';
 const LOGS_FAIL = 'if (_logsReq.live(my)) list.innerHTML = \'加载失败\';';

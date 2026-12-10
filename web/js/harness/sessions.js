@@ -331,14 +331,14 @@ import { guard } from '../core/guard.js';
   // 加回；该事件若因 SSE 丢帧/竞速没到 → 后端队列有条目、前台显示无
   // =「消息消失」（后端仍在按泵节奏重试，最终发出——用户视角「莫名到达」）。
   // 回合终结（setBusy(false)）时拉服务端真源校准渲染缓存，id 序不同才重渲
-  let _qSyncSeq = 0;
+  const _qSyncReq = guard();    // 哪一次对账还作数：回合接连终结、或者中途切了会话
   function _hgQueueSync() {
-    const sid = _HG.sid, seq = ++_qSyncSeq;
+    const sid = _HG.sid, mine = _qSyncReq.claim();
     if (!sid) return;
     fetch('/api/harness/queue?sid=' + encodeURIComponent(sid))
       .then(r => r.json())
       .then(j => {
-        if (!j.ok || seq !== _qSyncSeq || _HG.sid !== sid) return;
+        if (!j.ok || !_qSyncReq.live(mine) || _HG.sid !== sid) return;
         const key = _hgQueueKey();
         const cur = (_HG.queues[key] || []).map(x => x.id).join(',');
         const srv = (j.queue || []).map(e => e.id).join(',');

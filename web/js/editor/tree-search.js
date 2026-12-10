@@ -13,6 +13,7 @@
 import { esc } from '../core/util.js';
 import { smartOpen } from '../core/file-open.js';
 import { _TV, treeReveal } from './file-tree.js';
+import { guard } from '../core/guard.js';
   const $s = (sel) => document.querySelector(sel);
   const qEl = document.querySelector('[data-ts-q]');
   const caseEl = document.querySelector('[data-ts-case]');
@@ -23,7 +24,7 @@ import { _TV, treeReveal } from './file-tree.js';
   const resEl = document.querySelector('[data-ts-results]');
   const statEl = document.querySelector('[data-ts-stat]');
 
-  let runSeq = 0;       // 重搜竞态：旧 run 收尾不得覆写新状态
+  const runReq = guard();   // 重搜竞态：旧 run 收尾不得覆写新状态
   let lastTruncated = false;
   const st = {
     scope: '',          // '' = 全部根
@@ -198,7 +199,7 @@ import { _TV, treeReveal } from './file-tree.js';
     st.ctrl = new AbortController();
     st.files = 0; st.hits = 0; st.domMatches = 0;
     lastTruncated = false;
-    const mySeq = ++runSeq;
+    const mine = runReq.claim();
     st.errMsg = '';
     clearTimeout(_deb);   // 立即 run 前清残留防抖，否则同词双搜
     resEl.innerHTML = '';
@@ -215,9 +216,12 @@ import { _TV, treeReveal } from './file-tree.js';
       // 会 N 根=N 倍总时长），与 VSCode 全仓搜索同语义
       await Promise.all(scopes.map(sc => one(sc, q, () => aborted)));
     } catch (e) {
-      if (!aborted) statEl.textContent = '搜索失败: ' + e;
+      // 失败要经 st.errMsg 交给下面的收尾统一展示：直接写状态行会被收尾无条件盖掉。
+      // 过期的失败不许碰 errMsg——它是共享的，会跟着现在在途的那一趟一起显示出来
+      if (!runReq.live(mine)) return;
+      st.errMsg = st.errMsg || String(e);
     }
-    if (mySeq !== runSeq) return;   // 已被更新搜索取代——不覆写新状态
+    if (!runReq.live(mine)) return;   // 已被更新搜索取代——不覆写新状态
     statEl.classList.remove('run');
     statEl.textContent = st.errMsg ? ('错误：' + st.errMsg) : ((aborted ? '已取消 · ' : '') +
       st.files + ' 文件 / ' + st.hits + ' 命中 · ' +

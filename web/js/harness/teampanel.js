@@ -30,6 +30,7 @@ import { _hgInput, _hgSendBtn, _hgWrap, _subBodyEl, _subPaneEl } from './state.j
 import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { refreshSessions, switchTo } from './sessions.js';
 import { openTeamRoster, rosterLabel } from './teamroster.js';
+import { guard } from '../core/guard.js';
 
 // <team-panel>
 // 纯函数：tab 条与面板的视图模型。不碰 DOM、不碰模块状态——tests/js/team-panel.test.mjs
@@ -273,7 +274,7 @@ const _T = {
   dom: null,                   // 标题行 tab 条 / 开关按钮 / 成员标记条 / 输入卡 / 标题行
   root: '',                    // 当前会话所属团队的负责人 sid
   sc: null, el: {},            // 面板的根与各区
-  data: null, errAt: 0, errText: '', inflight: false, pollSeq: 0,
+  data: null, errAt: 0, errText: '', inflight: false, pollReq: guard(),   // pollReq：哪一次拉取还作数
   poll: 0, tick: 0, ro: null,
   flt: 'all', open: {},
   layout: 'tree', scale: 1, tx: 0, ty: 0, drag: null, touched: false,
@@ -552,7 +553,7 @@ function _stopPoll() {
   // 记成「这个团队的面板用户不想让它自己弹了」。当场记，不等后面的 teamPaint 来结算：
   // 关了页签赶在下一次列表刷新之前切会话的话，那种结算会被切会话这一步冲掉
   if (!_sub.resetting && _T.root) _T.autoOff[_T.root] = true;
-  _T.pollSeq++;                // 在途的那次请求作废：它回来时不许动新面板的状态
+  _T.pollReq.revoke();         // 在途的那次请求作废：它回来时不许动新面板的状态
   if (_T.poll) { clearInterval(_T.poll); _T.poll = 0; }
   if (_T.tick) { clearInterval(_T.tick); _T.tick = 0; }
   if (_T.ro) { try { _T.ro.disconnect(); } catch (_) {} _T.ro = null; }
@@ -579,7 +580,7 @@ async function _poll() {
   if (_T.inflight || !_T.sc) return;
   const sid = _HG.sid;
   if (!sid) { _T.data = null; _T.errAt = 0; _render(); return; }
-  const my = ++_T.pollSeq;
+  const my = _T.pollReq.claim();
   _T.inflight = true;
   // 带上超时：请求挂住的话在途标记一直不清，面板停在旧数据上直到切会话（后端自己的
   // 看门狗要到 15 秒才打断）。老运行环境没有 AbortSignal.timeout 就不带超时
@@ -591,7 +592,7 @@ async function _poll() {
     j = await r.json();
     if (!j || !j.ok) { err = (j && j.err) || ''; j = null; }
   } catch (_) { j = null; }
-  if (my !== _T.pollSeq) return;              // 期间面板被重建过：这一次的作废，不碰新面板的状态
+  if (!_T.pollReq.live(my)) return;           // 期间面板被重建过：这一次的作废，不碰新面板的状态
   _T.inflight = false;
   if (_HG.sid !== sid || !_T.sc) return;     // 等待期间切走了：这份数据不是当前会话的
   if (j) _T.data = j;

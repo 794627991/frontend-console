@@ -550,6 +550,15 @@ NODE_TEST_FILES = [
     # 每处带变异对照。哈希面板模块依赖的 core/util.js 顶层碰界面，经 load-web.mjs 的 stubWeb
     # 换成替身
     "tests/js/guard-gaps.test.mjs",
+    # 代次凭据的迁移——编辑器域（editor/editor.js 大纲渲染、file-tree.js 文件树定位、tree-search.js 文件树搜索）：
+    # 从真实源码切出那一段真跑「乱序回来」，每处带变异对照。大纲渲染的成功结果、解析失败、标签页关了
+    # 之后回来，这三种都要认凭据
+    "tests/js/guard-editor.test.mjs",
+    # 代次凭据的迁移——文档面板域（doc/view/core.js 文档查找、harness-pane.js 分屏文档标签）
+    "tests/js/guard-doc.test.mjs",
+    # 代次凭据的迁移——会话页域（chatctl.js 切模型、sessions.js 排队对账、registry.js 注册表取回、
+    # teampanel.js 面板轮询、readonly.js 只读视图与抽屉）；每处带变异对照
+    "tests/js/guard-harness.test.mjs",
     # 代次凭据（core/guard.js）：新的一趟开始旧的那趟过期、只作废不取号（不发号、不是永久作废、
     # 取号才解除）、宿主销毁即全不作数（销毁前取的与销毁后取的都一样）、没取过凭据时什么都不作数、
     # 停了不可逆。直接加载真的它来测，每条规矩带变异对照

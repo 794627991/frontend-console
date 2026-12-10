@@ -17,6 +17,7 @@
 import { dragable } from '../core/drag.js';
 import { shell } from '../core/shell.js';
 import { vSplitter } from '../core/splitter.js';
+import { guard } from '../core/guard.js';
 import { ICO16 } from '../core/icons.js';
 import { detectLangByShebang, monacoCreate, monacoLangFor } from './monaco-bridge.js';
 import { $, _HK, _dropZoneOf, _fmtSize, activePortId, connections, esc, hkMatch,
@@ -884,6 +885,87 @@ function _outlineCodeEntries(src, ext) {
   return entries;
 }
 
+// 大纲渲染的代次凭据：每个编辑器连接一个，头一回渲染时建、之后引用不再换
+function _edOutlineReq(conn) {
+  return conn._edOutlineReq || (conn._edOutlineReq = guard(tabSignal(conn)));
+}
+
+/** 把语法树给出的大纲条目画出来。mine 是这一次渲染的凭据：已被更新的渲染取代就什么都不画。
+ *  返回 false 表示没画成，调用方据此回落到正则版。 */
+function _edOutlineRenderEntries(conn, mine, entries) {
+  if (!_edOutlineReq(conn).live(mine)) return false;   // 已被更新的渲染取代
+  if (!entries || !entries.length) return false;
+  // json 大纲：条目带 kids 字段（tsOutline 递归键标记），按嵌套关系可折叠
+  const foldable = entries.some(e => e.kids !== undefined);
+  const _actions = conn.outline.querySelector('.ed-outline-actions');
+  if (_actions && !foldable) _actions.style.display = 'none';   // 代码/md 大纲无折叠按钮
+  // 折叠状态存 conn（跨渲染保留）：光标移动/保存等会反复触发 _edRenderOutline，
+  // _folded 挂在条目对象上会被重渲染清掉 → 全部折叠后点单项跳转就整树弹开
+  if (!conn._edFold) conn._edFold = {};
+  entries.forEach(e => { if (e.kids !== undefined) e._folded = conn._edFold[e.text + '@' + e.line]; });
+  conn.outlineList.innerHTML = entries.map((e, i) => {
+    const arrow = foldable && e.kids
+      ? `<span class="ed-outline-fold" data-i="${i}">${e._folded ? '▸' : '▾'}</span>` : (foldable ? '<span class="ed-outline-fold" style="visibility:hidden">▾</span>' : '');
+    return `<div class="ed-outline-item${foldable ? ' ed-outline-foldable' : ''}" data-i="${i}" style="padding-left:${(e.level-1)*12+8}px">${arrow}${esc(foldable ? (e.text || '') : (e.kind ? e.kind + ' ' : '') + e.text)}</div>`;
+  }).join('');
+  // 折叠状态：隐藏所有 depth > 折叠键 depth 的后续条目，直到遇到 depth <= 该值的键
+  const applyFold = () => {
+    const items = conn.outlineList.querySelectorAll('.ed-outline-item');
+    const hidden = new Set();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      items[i].classList.toggle('ed-outline-hidden', hidden.has(i));
+      if (e.kids && e._folded) {
+        for (let j = i + 1; j < entries.length && entries[j].depth > e.depth; j++) hidden.add(j);
+      }
+    }
+  };
+  if (foldable) {
+    conn.outlineList.querySelectorAll('.ed-outline-fold:not([style])').forEach(f => {
+      f.onclick = ev => {
+        ev.stopPropagation();
+        const e = entries[+f.dataset.i];
+        if (!e) return;
+        e._folded = !e._folded;
+        conn._edFold[e.text + '@' + e.line] = e._folded;   // 状态写回 conn，重渲染后还原
+        f.textContent = e._folded ? '▸' : '▾';
+        applyFold();
+      };
+    });
+    applyFold();
+    // 标题栏「全部折叠/展开」按钮：只对 json 树大纲显示（代码大纲无折叠）
+    const actions = conn.outline.querySelector('.ed-outline-actions');
+    if (actions) {
+      actions.style.display = 'inline-flex';
+      actions.querySelectorAll('.ed-outline-act').forEach(btn => {
+        btn.onclick = () => {
+          const collapse = btn.dataset.act === 'collapseAll';
+          entries.forEach(e => {
+            if (e.kids) {
+              e._folded = collapse;
+              conn._edFold[e.text + '@' + e.line] = collapse;
+            }
+          });
+          conn.outlineList.querySelectorAll('.ed-outline-fold:not([style])').forEach(f => { f.textContent = collapse ? '▸' : '▾'; });
+          applyFold();
+        };
+      });
+    }
+  }
+  conn.outlineList.querySelectorAll('.ed-outline-item').forEach(item => {
+    item.onclick = () => {
+      const e = entries[+item.dataset.i];
+      if (!e) return;
+      if (conn.monaco) { conn.monaco.revealLineInCenter(e.line); conn.monaco.setPosition({ lineNumber: e.line, column: 1 }); }
+    };
+  });
+  const kinds = {};
+  entries.forEach(e => { kinds[e.kind || '定义'] = (kinds[e.kind || '定义'] || 0) + 1; });
+  conn.outlineStats.innerHTML = Object.entries(kinds)
+    .map(([k, v]) => `<span class="ed-outline-stat">${esc(k)} ${v}</span>`).join('');
+  return true;
+}
+
 function _edRenderOutline(conn) {
   if (!conn.outline || conn.outline.style.display === 'none') return;
   // Monaco/textarea 纯文本：代码文件（c/sh/py/json 系）优先 tree-sitter 真语法树解析，
@@ -900,84 +982,11 @@ function _edRenderOutline(conn) {
     const dotI = label.lastIndexOf('.');
     const ext = dotI > 0 ? label.slice(dotI) : '';
     const isMd = ext === '.md';
-    // 异步渲染代际守卫：tsOutline 异步返回前若又触发了重渲染（光标移动/保存），
-    // 旧 promise 的结果要丢弃——否则旧结果晚到覆盖新渲染（竞态闪烁）
-    const gen = (conn._edOutlineGen = (conn._edOutlineGen || 0) + 1);
-    const renderEntries = entries => {
-      if (gen !== conn._edOutlineGen) return false;   // 已被更新的渲染取代
-      if (!entries || !entries.length) return false;
-      // json 大纲：条目带 kids 字段（tsOutline 递归键标记），按嵌套关系可折叠
-      const foldable = entries.some(e => e.kids !== undefined);
-      const _actions = conn.outline.querySelector('.ed-outline-actions');
-      if (_actions && !foldable) _actions.style.display = 'none';   // 代码/md 大纲无折叠按钮
-      // 折叠状态存 conn（跨渲染保留）：光标移动/保存等会反复触发 _edRenderOutline，
-      // _folded 挂在条目对象上会被重渲染清掉 → 全部折叠后点单项跳转就整树弹开
-      if (!conn._edFold) conn._edFold = {};
-      entries.forEach(e => { if (e.kids !== undefined) e._folded = conn._edFold[e.text + '@' + e.line]; });
-      conn.outlineList.innerHTML = entries.map((e, i) => {
-        const arrow = foldable && e.kids
-          ? `<span class="ed-outline-fold" data-i="${i}">${e._folded ? '▸' : '▾'}</span>` : (foldable ? '<span class="ed-outline-fold" style="visibility:hidden">▾</span>' : '');
-        return `<div class="ed-outline-item${foldable ? ' ed-outline-foldable' : ''}" data-i="${i}" style="padding-left:${(e.level-1)*12+8}px">${arrow}${esc(foldable ? (e.text || '') : (e.kind ? e.kind + ' ' : '') + e.text)}</div>`;
-      }).join('');
-      // 折叠状态：隐藏所有 depth > 折叠键 depth 的后续条目，直到遇到 depth <= 该值的键
-      const applyFold = () => {
-        const items = conn.outlineList.querySelectorAll('.ed-outline-item');
-        const hidden = new Set();
-        for (let i = 0; i < entries.length; i++) {
-          const e = entries[i];
-          items[i].classList.toggle('ed-outline-hidden', hidden.has(i));
-          if (e.kids && e._folded) {
-            for (let j = i + 1; j < entries.length && entries[j].depth > e.depth; j++) hidden.add(j);
-          }
-        }
-      };
-      if (foldable) {
-        conn.outlineList.querySelectorAll('.ed-outline-fold:not([style])').forEach(f => {
-          f.onclick = ev => {
-            ev.stopPropagation();
-            const e = entries[+f.dataset.i];
-            if (!e) return;
-            e._folded = !e._folded;
-            conn._edFold[e.text + '@' + e.line] = e._folded;   // 状态写回 conn，重渲染后还原
-            f.textContent = e._folded ? '▸' : '▾';
-            applyFold();
-          };
-        });
-        applyFold();
-        // 标题栏「全部折叠/展开」按钮：只对 json 树大纲显示（代码大纲无折叠）
-        const actions = conn.outline.querySelector('.ed-outline-actions');
-        if (actions) {
-          actions.style.display = 'inline-flex';
-          actions.querySelectorAll('.ed-outline-act').forEach(btn => {
-            btn.onclick = () => {
-              const collapse = btn.dataset.act === 'collapseAll';
-              entries.forEach(e => {
-                if (e.kids) {
-                  e._folded = collapse;
-                  conn._edFold[e.text + '@' + e.line] = collapse;
-                }
-              });
-              conn.outlineList.querySelectorAll('.ed-outline-fold:not([style])').forEach(f => { f.textContent = collapse ? '▸' : '▾'; });
-              applyFold();
-            };
-          });
-        }
-      }
-      conn.outlineList.querySelectorAll('.ed-outline-item').forEach(item => {
-        item.onclick = () => {
-          const e = entries[+item.dataset.i];
-          if (!e) return;
-          if (conn.monaco) { conn.monaco.revealLineInCenter(e.line); conn.monaco.setPosition({ lineNumber: e.line, column: 1 }); }
-        };
-      });
-      const kinds = {};
-      entries.forEach(e => { kinds[e.kind || '定义'] = (kinds[e.kind || '定义'] || 0) + 1; });
-      conn.outlineStats.innerHTML = Object.entries(kinds)
-        .map(([k, v]) => `<span class="ed-outline-stat">${esc(k)} ${v}</span>`).join('');
-      return true;
-    };
+    // 哪一次渲染还作数：tsOutline 异步返回前若又触发了重渲染（光标移动/保存），旧的那次要
+    // 丢弃——成功的结果晚到会盖掉新渲染（竞态闪烁），失败的晚到会把新大纲盖成「解析失败」
+    const mine = _edOutlineReq(conn).claim();
     const finishCode = () => {
-      if (!renderEntries(_outlineCodeEntries(src, ext))) {
+      if (!_edOutlineRenderEntries(conn, mine, _outlineCodeEntries(src, ext))) {
         conn.outlineList.innerHTML = '<div class="ed-outline-empty">未解析到类/函数定义<br>（大纲按语法结构生成：class/def/函数签名）</div>';
         conn.outlineStats.innerHTML = '';
       }
@@ -985,15 +994,17 @@ function _edRenderOutline(conn) {
     // tree-sitter 支持 4 类语言（c/sh/py/json 系）：异步解析，结果回来再渲染
     if (TS_LANG_EXT_HAS(ext)) {
       tsOutline(src, ext).then(entries => {
+        if (!_edOutlineReq(conn).live(mine)) return;
         if (entries && entries.err) {
           // 语法树失败：面板显示原因（无声回落时排障无门）
           conn.outlineList.innerHTML = `<div class="ed-outline-empty">语法树解析失败<br>${esc(entries.err)}</div>`;
           conn.outlineStats.innerHTML = '';
           return;
         }
-        if (entries && entries.length) renderEntries(entries);
+        if (entries && entries.length) _edOutlineRenderEntries(conn, mine, entries);
         else finishCode();
       }).catch(e => {
+        if (!_edOutlineReq(conn).live(mine)) return;
         conn.outlineList.innerHTML = `<div class="ed-outline-empty">语法树解析失败<br>${esc(String(e))}</div>`;
         conn.outlineStats.innerHTML = '';
       });
@@ -1025,7 +1036,7 @@ function _edRenderOutline(conn) {
       return entries;
     })();
     if (mdOutline && mdOutline.length) {
-      // 直接渲染（不走 renderEntries 闭包——其生成守卫/折叠逻辑
+      // 直接渲染（不走 _edOutlineRenderEntries——它的生成守卫/折叠逻辑
       // 与 md 条目形状不兼容，会空渲染）
       conn.outlineList.innerHTML = mdOutline.map((e, i) =>
         `<div class="ed-outline-item" data-i="${i}" style="padding-left:${(e.level-1)*12+8}px">${esc(e.text || '(无标题)')}</div>`

@@ -21,6 +21,7 @@ import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
 import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
 import { directOutcome, mayDirect } from './teamdirect.js';
+import { guard } from '../core/guard.js';
   function renderList() {
     const kw = (_hgSearchEl.value || '').trim().toLowerCase();
     // Agent Teams：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
@@ -322,6 +323,10 @@ import { directOutcome, mayDirect } from './teamdirect.js';
         + '；回复结束后重新切换一次', 6000, true);
     }
   }
+  // 快速连切（先点 A 再点 B）：两次请求的响应可能乱序回来，A 的回调会把芯片 / 模型
+  // 改成 A 之前的值或 A，而会话实际在 B 上。回调发现自己不是最后一次就什么都不动
+  //（界面以后来的那次为准）
+  const _modelReq = guard();
   function applyModel(m, conn, retry) {
     // 乐观更新失败必须回滚芯片——切模型被拒（回复中 409）时
     // 芯片已显示新模型而会话实际还是旧模型（用户实锤：以为切到多模态
@@ -330,10 +335,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
     // 新进程的端点、密钥、子代理模型、窗口都跟着换（后端按「方案 · 模型」下发），
     // 历史保留，重试代理不重启。放不下目标窗口时后端回 409 over——先压缩再切
     const prev = _HG.model;
-    // 快速连切（先点 A 再点 B）：两次请求的响应可能乱序回来，A 的回调会把芯片 / 模型
-    // 改成 A 之前的值或 A，而会话实际在 B 上。每次切换一个序号，回调发现自己不是最后
-    // 一次就什么都不动（界面以后来的那次为准）
-    const seq = (_HG.modelSeq = (_HG.modelSeq || 0) + 1);
+    const mine = _modelReq.claim();
     const chip = _hgQ('[data-hg-model]');
     const setChip = (mm) => { chip.innerHTML = esc(mm || '默认') + ' ▾'; };   // 纯值形态（切模型路径不带图标）
     _HG.model = m;
@@ -349,7 +351,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
         body: JSON.stringify({sid: msid, model: m, conn: conn || ''})})
         .then(r => r.json())
         .then(j => {
-          if (seq !== _HG.modelSeq) return;     // 之后又切过：这次的结果作废
+          if (!_modelReq.live(mine)) return;     // 之后又切过：这次的结果作废
           if (!j.ok) {
             _HG.model = prev; setChip(prev);   // 回滚：芯片如实反映会话模型
             _HG.vendor = prevConn;
@@ -398,7 +400,7 @@ import { directOutcome, mayDirect } from './teamdirect.js';
           }
         })
         .catch(() => {
-          if (seq !== _HG.modelSeq) return;     // 之后又切过：这次的结果作废
+          if (!_modelReq.live(mine)) return;     // 之后又切过：这次的结果作废
           _HG.model = prev; setChip(prev); _HG.vendor = prevConn; showBanner('切换模型失败', 3000, true);
         });
     } else { _HG.vendor = conn || ''; showBanner('模型 ' + m + ' 将用于新会话', 2200); }
