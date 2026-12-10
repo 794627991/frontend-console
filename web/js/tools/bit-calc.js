@@ -12,8 +12,9 @@
 // 字面量支持 0x 0X(hex) 0b 0B(bin) 0o 0O(oct) 与纯 dec
 import { ICO16 } from '../core/icons.js';
 import { connections, esc, showBanner, tabs, termArea } from '../core/util.js';
-import { _initTabDrag, addTabDisposed, switchTab, tabClose } from '../core/tabs.js';
+import { _initTabDrag, addTabDisposed, switchTab, tabClose, tabSignal } from '../core/tabs.js';
 import { refreshSidebar } from '../term/sidebar.js';
+import { buildHashPanel } from './bit-calc-hash.js';
 // 关 tab 时断开位格的尺寸观察（见 buildBitCalcTab 里的 conn._bcRo）：不断开的话
 // observer 连同它盯着的整棵位格 DOM、conn 闭包一起留在内存里，开关一次积一份
 addTabDisposed((conn) => {
@@ -1250,51 +1251,9 @@ function buildBitCalcTab() {
     } catch(_) {}
   })();
 
-  // ---- 文件哈希面板：拖入 / 打开 → /api/hash_file → 全套哈希（点值复制） ----
-  const hashBox = wrap.querySelector('[data-bc-hash]');
-  const hashFileEl = wrap.querySelector('[data-bc-hash-file]');
-  const hashRowsEl = wrap.querySelector('[data-bc-hash-rows]');
-  const hashResultEl = wrap.querySelector('[data-bc-hash-result]');
-  const HASH_NAMES = [['md5','MD5'],['sha1','SHA1'],['sha256','SHA256'],['sha512','SHA512'],['crc32','CRC32']];
-  const _hashFmtSize = (n) => n >= 1024*1024*1024 ? (n/1024/1024/1024).toFixed(2)+' GB'
-    : n >= 1024*1024 ? (n/1024/1024).toFixed(1)+' MB' : n >= 1024 ? (n/1024).toFixed(1)+' KB' : n + ' B';
-  async function _hashFile(path) {
-    if (!path) return;
-    hashFileEl.textContent = path.split(/[\\/]/).pop() + '（计算中…）';
-    hashResultEl.style.display = 'none';
-    try {
-      const r = await fetch('/api/hash_file', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({path})});
-      const j = await r.json();
-      if (!j.ok) { hashFileEl.textContent = '计算失败：' + (j.err || ''); return; }
-      hashFileEl.textContent = `${path} （${_hashFmtSize(j.size)}）`;
-      hashRowsEl.innerHTML = HASH_NAMES.map(([k, n]) =>
-        `<div style="display:flex;gap:8px;align-items:baseline;">
-           <span style="color:var(--muted);width:56px;flex-shrink:0;">${n}</span>
-           <span data-bc-hash-v="${esc(j[k])}" style="word-break:break-all;cursor:pointer;" title="点击复制">${esc(j[k])}</span>
-         </div>`).join('');
-      hashResultEl.style.display = '';
-      hashRowsEl.querySelectorAll('[data-bc-hash-v]').forEach(el => {
-        el.onclick = () => {
-          try { navigator.clipboard.writeText(el.dataset.bcHashV); showBanner('已复制 ' + el.textContent.slice(0, 16) + '…'); } catch(_){}
-        };
-      });
-    } catch(e) { hashFileEl.textContent = '请求失败: ' + e; }
-  }
-  wrap.querySelector('[data-bc-hash-pick]').onclick = async () => {
-    try {
-      const p = await pywebview.api.pick_any();
-      if (p) _hashFile(p);
-    } catch(e) { showBanner('文件选择器不可用: ' + e, 3000, true); }
-  };
-  conn.hashFile = _hashFile;   // 挂到 conn：openDroppedFile 拖到计算器 tab 时分发用
-  // 拖入视觉反馈：dragover 高亮边框。真实路径处理不在这里——WebView2 拖文件
-  // File.path 恒空（安全模型），pywebview 原生全局 drop_handler 独立于 JS 事件
-  // 流（stopPropagation 阻不断），它拿 pywebviewFullPath 转 openDroppedFile，
-  // 计算器 tab 激活时分发回 _hashFile（editor.js 分发头）。
-  hashBox.addEventListener('dragover', e => { e.preventDefault(); e.stopPropagation(); hashBox.style.borderColor = 'var(--accent)'; });
-  hashBox.addEventListener('dragleave', () => { hashBox.style.borderColor = 'var(--border)'; });
-  hashBox.addEventListener('drop', e => { e.preventDefault(); hashBox.style.borderColor = 'var(--border)'; });
+  // 文件哈希面板整块在 bit-calc-hash.js。挂到 conn 是给 openDroppedFile 用：
+  // 文件拖到计算器 tab 时由 editor.js 的分发头调它
+  conn.hashFile = buildHashPanel(wrap, tabSignal(conn));
 
   render();
   switchTab(portId);

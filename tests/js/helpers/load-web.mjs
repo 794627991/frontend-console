@@ -13,13 +13,15 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const WEB = pathToFileURL(path.join(ROOT, 'web', 'js')).href + '/';
+const STUBS = new Map();   // web/js 下的绝对路径 → 替身源码
 
 registerHooks({
   load(url, context, nextLoad) {
     if (url.startsWith(WEB) && url.endsWith('.js') && !url.includes('/vendor/')) {
+      const stub = STUBS.get(fileURLToPath(url));
       return {
         format: 'module',
-        source: fs.readFileSync(fileURLToPath(url), 'utf8'),
+        source: stub !== undefined ? stub : fs.readFileSync(fileURLToPath(url), 'utf8'),
         shortCircuit: true,
       };
     }
@@ -29,6 +31,11 @@ registerHooks({
 
 /** 加载 web/js 下的模块：`await web('core/drag.js')`。 */
 export const web = (rel) => import(pathToFileURL(path.join(ROOT, 'web', 'js', rel)).href);
+
+/** 把 web/js 下的某个模块换成替身（只影响本测试进程、不落盘）：被测模块照常 import 它。
+ *  给被测模块依赖的、顶层碰界面的模块用（如 core/util.js）——替身只写被用到的那几个导出。
+ *  要在加载被测模块之前调；同一个模块加载过一次之后换不掉了（拿到的是缓存）。 */
+export const stubWeb = (rel, source) => { STUBS.set(path.join(ROOT, 'web', 'js', rel), source); };
 
 /** 把一段源码当模块加载（变异对照用：改坏的那一份不能落盘，也不能改真实文件）。
  *  rel 是这段源码在 web/js 下的位置（如 'harness/hgpoll.js'）：给了就把源码里的相对

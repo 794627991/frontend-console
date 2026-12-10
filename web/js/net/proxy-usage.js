@@ -7,8 +7,11 @@
 //  - pxUsageLoad(wrap)   切到用量页时拉数据渲染
 // ============================================================
 import { _pxFnum, _pxTok, esc } from '../core/util.js';
+import { guard } from '../core/guard.js';
   let wrap = null;
   let uRange = 'hour';
+  // 哪一次用量请求还作数：连点档位时先发的后到，不许拿旧档的数据配新档的标题
+  const _uReq = guard();
 
   const U_COLORS = ['#4e8fd0', '#43a06e', '#c9873a', '#c75d68', '#7a68c9', '#4fa8b8', '#b0689e', '#8a9a3e'];
 
@@ -30,11 +33,14 @@ import { _pxFnum, _pxTok, esc } from '../core/util.js';
     if (!wrap) return;
     const uTotalEl = wrap.querySelector('[data-px-u-total]');
     const uChartEl = wrap.querySelector('[data-px-u-chart]');
+    const my = _uReq.claim();
     try {
       const r = await fetch('/api/usage/summary?range=' + uRange);
       const j = await r.json();
+      if (!_uReq.live(my)) return;
       if (j.ok) _renderUsage(j);
     } catch (e) {
+      if (!_uReq.live(my)) return;
       uChartEl.innerHTML = '<div class="px-hint">加载失败: ' + esc(String(e)) + '</div>';
     }
   }

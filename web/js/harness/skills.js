@@ -6,6 +6,7 @@ import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _hgWrap } from './state.js';
 import { hgModal } from './modal.js';
+import { guard } from '../core/guard.js';
 
 const SK = {
   root: null, view: 'home', tab: 'top', topic: '全部', q: '', qEn: '',
@@ -153,15 +154,20 @@ function skLoadSource() {
   });
 }
 
+// 哪一次榜单请求还作数：外网慢的时候连点标签，先发的后到不许盖掉后点的那个榜
+const _skReq = guard();
 function skLoadHome() {
   SK.loading = true;
   skRenderHome();
   _skZhRounds = 0;   // 新一批榜单——汉化续跑轮数重置
+  const my = _skReq.claim();
   const q = SK.q;
   const zh = /[一-鿿]/.test(q);
   const go = en => {
+    if (!_skReq.live(my)) return;   // 中文词的英译还没回来就已换了请求：不再往下发
     _skFetch('/api/skills/registry?tab=' + encodeURIComponent(SK.tab) +
              '&q=' + encodeURIComponent(en || q)).then(r => {
+      if (!_skReq.live(my)) return;
       SK.loading = false;
       SK.rows = r.ok ? r.rows : null;
       if (r.ok) {
