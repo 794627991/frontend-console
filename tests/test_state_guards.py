@@ -56,7 +56,6 @@ HOW_TO_FIX_TICKET = ("异步回来认过期走 core/guard.js：发起前 const m
 HAND_TICKET_LEFT = {
     "js/core/backend-log.js": 4,
     "js/sys/settings.js": 1,
-    "js/vcs/vcs-panel.js": 10,
 }
 
 

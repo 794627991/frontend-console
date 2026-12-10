@@ -6,7 +6,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 19,
+  "js/core/guard.js": 20,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/sense.js": 14,
@@ -245,7 +245,7 @@
   "js/tools/bit-calc-hash.js": 2,
   "js/tools/bit-calc.js": 5,
   "js/vcs/vcs-git-ops.js": 2,
-  "js/vcs/vcs-panel.js": 7
+  "js/vcs/vcs-panel.js": 8
  },
  "generated_note": "check_graph --update-baseline 生成；扇出/扇入趋势基线"
 }

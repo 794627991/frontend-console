@@ -72,7 +72,7 @@
    "term": 1
   },
   "vcs": {
-   "core": 4,
+   "core": 5,
    "editor": 1,
    "harness": 2,
    "term": 1
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 19,
+  "js/core/guard.js": 20,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/sense.js": 14,
@@ -327,7 +327,7 @@
   "js/tools/bit-calc-hash.js": 2,
   "js/tools/bit-calc.js": 5,
   "js/vcs/vcs-git-ops.js": 2,
-  "js/vcs/vcs-panel.js": 7
+  "js/vcs/vcs-panel.js": 8
  },
  "fileCycles": [
   {
@@ -4484,6 +4484,9 @@
     "buildVcsPanelTab"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],

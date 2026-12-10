@@ -17,6 +17,7 @@ import { refreshSidebar } from '../term/sidebar.js';
 import { buildDiffViewerTab } from '../editor/diff-viewer.js';
 import { _HG } from '../harness/base.js';
 import { _hgModalReg, hgModal, hgModalTrack } from '../harness/modal.js';
+import { guard } from '../core/guard.js';
 const VCS = { root: '', data: null, log: null, out: '', busy: false, sel: new Set(), ts: 0,
   // 最近提交里「已展开改动清单」的 rev 集合 + 清单缓存——展开态不能只放
   // 在 DOM 上，_vcsPaint 重建 innerHTML 会全折叠。
@@ -34,9 +35,11 @@ const VP_PORTID = 'vcs:panel';    // 主区 tab 的单例 portId
 let _vpEl = null;                 // 面板根（主区 tab 内），tab 关闭时置空
 let _vpAlive = false;             // tab 是否在场（60s 轻轮询的存活判据）
 let _vcsLogBusy = false;          // log 拉取防连点
-// 回补响应竞态令牌——_vcsReloadLog 与 _vcsHistFetch 共
-// 写 hg.vcs.log，后到的整体替换会覆盖翻页追加（新增消失/页码回跳）
-let _vcsLogSeq = 0;
+// 回补的代次凭据——_vcsReloadLog 与 _vcsHistFetch 共写最近提交那个数组，后到的整体替换
+// 会覆盖翻页追加（新增消失/页码回跳）：回补取号；弹窗取数一开始，在途的回补只作废
+const _vcsLogReq = guard();
+// 改动扫描的代次凭据：每开始一条扫描链取号；写操作成功、切工程只作废在途的那条
+const _vcsChgReq = guard();
 let _vcsTs = 0;                   // 上次 status 拉取时刻（30s 激活缓存）
 let _vcsTick = null;              // 60s 轻轮询定时器
 const _VCS_ST_CLS = { M: 'm', A: 'a', D: 'd', R: 'r', '?': 'u', C: 'c', '!': 'd' };
@@ -159,8 +162,10 @@ function _vpModalHost() { return document.body; }
 // 打开时后台补刷新；点文件 → commit_diff → buildDiffViewerTab 主区 diff tab
 //（harness tab 隐藏不销毁，回切弹窗原样）；Esc/遮罩/按钮/reset 四路关闭
 // 全走 _vcsHistClose 唯一收口。
-let _vcsHist = null;               // {ov, sel, seq, files:Map, escFn, q, qlog, ...}
-let _vcsHistLseq = 0;              // L2：模块级单调——重开窗口期间旧响应不可穿透
+let _vcsHist = null;               // {ov, sel, detailReq, files:Map, escFn, q, qlog, ...}
+// 弹窗取数的代次凭据：模块级一个——关窗只作废（revoke），重开窗口取新号，重开窗口那一瞬
+// 旧响应回来也拦得住
+const _vcsHistReq = guard();
 
 // （用户实锤「前缀太长把内容挤走」）：deco 原文（如
 // "(HEAD → js-modularization, origin/js-modularization)"）在窄行里挤掉
@@ -248,13 +253,14 @@ function _vcsHistTotal() {
   return _vcsHist.querying ? _vcsHist.qtotal : VCS.total;
 }
 
-// 列表数据入口（浏览/查询路由 + lseq/指纹双竞态校验）
-// cb 参数——跳页（_vcsHistGoto）串行补拉用；所有收尾路径必达
+// 列表数据入口（浏览/查询路由 + 代次凭据/查询指纹双竞态校验）
+// cb 参数——跳页（_vcsHistGoto）串行补拉用：落地与失败的那一趟都会收尾；被取代或作废
+// 而丢弃的那一趟不收尾（跳页的补拉就此停住，等下一次取数再推进）
 function _vcsHistFetch(reset, cb) {
   const H = _vcsHist;
   if (!H) { if (cb) cb(); return; }
-  const lseq = (H.lseq = ++_vcsHistLseq);   // L2：模块级单调令牌
-  _vcsLogSeq++;   // 作废在途回补响应（同数组双写者互斥）
+  const mine = _vcsHistReq.claim();
+  _vcsLogReq.revoke();   // 作废在途回补响应（同数组双写者互斥）
   const fp = _vcsHistQfp();
   if (H.querying) H.qbusy = true;
   const arr = H.querying ? H.qlog
@@ -272,7 +278,8 @@ function _vcsHistFetch(reset, cb) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body) })
     .then(r => r.json()).then(j => {
-      if (!H || H.lseq !== lseq || _vcsHistLseq !== lseq || _vcsHistQfp() !== fp) return;   // 竞态：旧响应丢弃（活读模块级单调——关窗重开窗口期旧响应双保险拦截）
+      // 竞态：旧响应丢弃——凭据认「关窗、被更新的取数取代」，指纹认「筛选条件变了」
+      if (!H || !_vcsHistReq.live(mine) || _vcsHistQfp() !== fp) return;
       if (H.querying) H.qbusy = false;
       if (!j.ok) {
         H.fetchErr = j.err || '获取失败';
@@ -339,7 +346,7 @@ function _vcsHistFetch(reset, cb) {
       if (!H.querying) _vcsPaint();   // 面板共享源同步
       if (cb) cb();
     }).catch(e => {
-      if (H && H.lseq === lseq) {
+      if (H && _vcsHistReq.live(mine)) {
         if (H.querying) H.qbusy = false;
         H.fetchErr = String(e);
         _vcsHistPaintList(true);
@@ -375,10 +382,10 @@ function _vcsHistOpen() {
     }
   };
   document.addEventListener('keydown', escFn);
-  _vcsHist = { ov, sel: null, seq: 0, files: new Map(), escFn,
+  _vcsHist = { ov, sel: null, files: new Map(), escFn, detailReq: guard(),
                q: { text: '', author: '', since: '', until: '' },
                qlog: [], qbusy: false, qtotal: undefined, querying: false, exhausted: false,
-               page: 1, size, lseq: 0, rounds: 0, fetchErr: null, debT: null,
+               page: 1, size, rounds: 0, fetchErr: null, debT: null,
                graph: false };   // 图形视图（--graph --all，合并分叉可见）
   const dateInp = (k, ph) =>
     `<input type="date" name="hg_vcs_hdate_${k}" class="hg-vcs-hdate" data-vcs-hq="${k}" title="${ph}">`;
@@ -522,7 +529,8 @@ function _vcsHistOpen() {
 
 function _vcsHistClose() {
   if (!_vcsHist) return;
-  _vcsHistLseq++;   // 关窗即失效在途令牌——重开瞬间的 RTT 窗口也拦
+  _vcsHistReq.revoke();   // 关窗即作废在途的取数——重开瞬间的 RTT 窗口也拦
+  _vcsHist.detailReq.kill();   // 在途的详情请求：这个窗口不会再开了
   clearTimeout(_vcsHist.debT);
   try { document.removeEventListener('keydown', _vcsHist.escFn); } catch (_) {}
   const _ovC = _vcsHist.ov;
@@ -631,7 +639,7 @@ function _vcsHistPager() {
 }
 
 // （用户批注「没有页跳转」）：跳到第 p 页——已载内直跳；不足自动
-// 串行补拉（每轮 100 条，guard 12 轮封顶防巨仓长拉；svn 无 total 按
+// 串行补拉（每轮 100 条，12 轮封顶防巨仓长拉；svn 无 total 按
 // exhausted/非整百启发式判到底）；deepseek 首次跳远页会有 1~2s 补拉延迟
 function _vcsHistGoto(p) {
   const H = _vcsHist; if (!H) return;
@@ -646,13 +654,13 @@ function _vcsHistGoto(p) {
     H.page = p; _vcsHistPaintList(true); return;
   }
   if (_vcsHistBusy()) return;
-  let guard = 0;
+  let rounds = 0;
   const _step = () => {
     const a2 = _vcsHistActive();
     const t2 = _vcsHistTotal();
     const endKnown = t2 != null ? a2.length >= t2
       : (H.exhausted || !(a2.length && a2.length % 100 === 0));
-    if (a2.length >= need || endKnown || ++guard > 12 || !H.ov.isConnected) {
+    if (a2.length >= need || endKnown || ++rounds > 12 || !H.ov.isConnected) {
       H.page = Math.min(p, Math.max(1, Math.ceil(a2.length / H.size)));
       _vcsHistPaintList(true);
       return;
@@ -676,8 +684,9 @@ function _vcsHistDetail(rev) {
   if (!dEl) return;
   const c = _vcsHistActive().find(x => x.rev === rev);
   if (!c) { dEl.innerHTML = '<div class="hg-vcs-empty">提交不在当前视图（可能被筛选/翻页移出）</div>'; return; }
-  const seq = ++_vcsHist.seq;
-  const cached = _vcsHist.files.get(rev);
+  // 详情的凭据建在弹窗对象上：认「这个窗口里点过的最新一个提交」，之外还要叠「选中的还是它」
+  const H = _vcsHist, mine = H.detailReq.claim();
+  const cached = H.files.get(rev);
   const _meta = () =>
     `<div class="hg-vcs-hmeta"><b title="${esc(c.rev)}">${esc(c.short || c.rev)}</b>` +
     _vcsDecoBadge(c.deco) +
@@ -709,12 +718,12 @@ function _vcsHistDetail(rev) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ root: VCS.root, rev }) })
     .then(r => r.json()).then(j => {
-      if (!_vcsHist || _vcsHist.sel !== rev || _vcsHist.seq !== seq) return;
+      if (_vcsHist !== H || H.sel !== rev || !H.detailReq.live(mine)) return;
       if (!j.ok) {
-        _vcsHist.files.set(rev, new Error(j.err || '获取失败'));
+        H.files.set(rev, new Error(j.err || '获取失败'));
       } else {
         const fl = j.files || [];
-        _vcsHist.files.set(rev, fl);
+        H.files.set(rev, fl);
         dEl.innerHTML = _meta() + (fl.length
           ? fl.map(_cfRow).join('')
             + (fl.length >= 200 ? '<div class="hg-vcs-hlfoot">至多显示前 200 个文件</div>' : '')
@@ -725,8 +734,8 @@ function _vcsHistDetail(rev) {
       }
       _vcsHistDetail(rev);
     }).catch(e => {
-      if (!_vcsHist || _vcsHist.sel !== rev || _vcsHist.seq !== seq) return;
-      _vcsHist.files.set(rev, new Error(String(e)));
+      if (_vcsHist !== H || H.sel !== rev || !H.detailReq.live(mine)) return;
+      H.files.set(rev, new Error(String(e)));
       _vcsHistDetail(rev);
     });
 }
@@ -795,12 +804,12 @@ function _vcsReload(lite) {
 function _vcsReloadChanges() {
   if (VCS.chgBusy || !VCS.root) return;
   VCS.chgBusy = true; _vcsPaint();
-  // 世代计数——切工程/写操作成功都 ++chgGen
-  // 作废在途链（旧链收尾只清 busy 不写已 stale 数据），并按 pending 重臂
-  // 新扫描（不重臂的话旧链占死新工程的补拉门）
-  const _gen0 = (VCS.chgGen = (VCS.chgGen || 0) + 1);
+  // 这一条扫描链取号。写操作成功、切工程只作废在途的链（旧链收尾只清 busy，
+  // 不写已 stale 的数据），并按 pending 重臂新扫描（不重臂的话旧链占死
+  // 新工程的补拉门）。之外叠「工程根还是不是发起时那个」
+  const mine = _vcsChgReq.claim();
   const _root0 = VCS.root;
-  const _stale = () => (VCS.chgGen || 0) !== _gen0 || VCS.root !== _root0;
+  const _stale = () => !_vcsChgReq.live(mine) || VCS.root !== _root0;
   const _rearm = () => {   // 旧链收尾后新态仍待扫且无人扫→重臂（限2次防死循环）
     if (VCS.chgBusy || !VCS.data || !VCS.data.changes_pending) return;
     // 重试耗尽置失败叙事——封顶直 return 会留
@@ -895,8 +904,8 @@ function _vcsReloadLog() {
   // 浏览态回补（reset 语义，弹窗/面板双视图同步）
   if (_vcsLogBusy) return;           // 防连点重复 fetch
   _vcsLogBusy = true;
-  const myseq = (_vcsLogSeq = ++_vcsLogSeq);
-  _vcsHistLseq++;   // 同时作废翻页在途响应（同数组双写者互斥）
+  const mine = _vcsLogReq.claim();
+  _vcsHistReq.revoke();   // 同时作废翻页在途响应（同数组双写者互斥）
   fetch('/api/vcs/log', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // 回补语义=头部增量——固定拉最新 100 去重后拼到已载数组头，不动尾部
@@ -905,9 +914,9 @@ function _vcsReloadLog() {
     body: JSON.stringify({ root: VCS.root, limit: 100 }) })
     .then(r => r.json()).then(j => {
       _vcsLogBusy = false;
-      // 翻页/重开窗口后迟到的回补响应丢弃——别覆盖 _vcsHistFetch 已 push
-      // 的更早条目
-      if (myseq !== _vcsLogSeq) return;
+      // 弹窗取数一开始，在途的回补就作废了——迟到的回补不许覆盖 _vcsHistFetch
+      // 已 push 的更早条目
+      if (!_vcsLogReq.live(mine)) return;
       if (!j.ok) { VCS.log = null; VCS.total = undefined; }
       else if (j.head && VCS.head_fp && j.head !== VCS.head_fp) {
         // 上下文已切换（换分支等）——旧数组是另一条线的，拼头会把
@@ -964,9 +973,9 @@ function _vcsApi(path, body, label, done) {
         showBanner(label + '失败：' + why, 6000, true);
         if (j && j.out) { VCS.out = j.out; }
       }
-      // gen++ 在 ok 公共层做——update/commit 走 done 回调也要作废在途链，
-      // 漏了的话提交前扫描快照照样回盖
-      if (ok) VCS.chgGen = (VCS.chgGen || 0) + 1;
+      // 写操作成功就作废在途的扫描链——update/commit 走 done 回调的也要作废，
+      // 漏了的话提交前扫出的快照照样回盖
+      if (ok) _vcsChgReq.revoke();
       if (done) done(ok, j || {});
       else if (ok) _vcsReload();
       else _vcsPaint();
@@ -1231,7 +1240,7 @@ function _vcsBind(paintRoots) {
           || '<option value="">（文件树为空）</option>';
       }).catch(() => {});
       sel.onchange = () => {
-        VCS.chgGen = (VCS.chgGen || 0) + 1;   // 作废在途扫描链
+        _vcsChgReq.revoke();   // 作废在途扫描链
         VCS.root = sel.value; localStorage.setItem('hg-vcs-root', sel.value);
         VCS.data = null; VCS.log = null; VCS.sel = new Set();
         VCS.exp = new Set(); VCS.cfCache = new Map(); VCS.cfPending = new Set();   // 换工程，展开态/缓存在途都属于旧工程（换新 Map 即作废）
