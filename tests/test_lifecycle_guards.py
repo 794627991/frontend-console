@@ -12,6 +12,10 @@
 ③ 标签连接出册只走 web/js/core/tabs.js 的 removeConn：它先通知（各域登记的清理 + 作废
    销毁信号）再出册。连接表是各处都拿得到的对象，谁都能自己 delete——漏了通知的那一次，
    就是监听与定时器跟着一个已经不在表里的连接继续活下去。
+④ 原生的周期定时器（setInterval）只许出现在 web/js/core/timers.js：周期性向后端要数据走
+   web/js/core/poll.js 的 poller（可见才发、在途不叠、过期的那一拍不作数、随销毁信号停），
+   不发请求的界面计时走 timers.js 的 interval。各处自己写 setInterval 的，在途保护、
+   可见性、销毁清理全凭各处自己记得——关一次开一次就多挂一份。
 """
 import os
 import re
@@ -35,11 +39,55 @@ NATIVE_TIMER = re.compile(r"\bset(?:Timeout|Interval)\(")
 # 出册的两种写法都算；注释里写了这句也算——守卫不做语法分析，宁多报，写注释换个说法即可
 UNREGISTER = re.compile(r"\bdelete\s+connections\s*\[|Reflect\.deleteProperty\(\s*connections\b")
 UNREGISTER_HOME = "js/core/tabs.js"
+NATIVE_INTERVAL = re.compile(r"\bsetInterval\s*\(")
+# 周期定时器的公共件只有 timers.js 的 interval 这一处用原生 setInterval（poller 是拿
+# setTimeout 自己排下一拍的）；别的文件一律不许新写
+INTERVAL_HOME = "js/core/timers.js"
+# 还在自己用原生周期定时器的，按文件登记处数，只许减少（改到哪换哪）。这里登记的不是
+# 「可以照着写的写法」：其中向后端发请求的该换成 poller，不发请求的该换成 timers.js 的 interval
+NATIVE_INTERVAL_LEFT = {
+    "js/core/backend-log.js": 1,
+    "js/core/tabs.js": 1,
+    "js/core/util.js": 2,
+    "js/doc/office-viewer.js": 1,
+    "js/doc/view/core.js": 1,
+    "js/editor/editor.js": 1,
+    "js/editor/nav.js": 3,
+    "js/harness/fx.js": 3,
+    "js/harness/groups.js": 3,
+    "js/harness/histcache.js": 1,
+    "js/harness/main.js": 1,
+    "js/harness/mcp-pop.js": 1,
+    "js/harness/readonly.js": 1,
+    "js/harness/relay.js": 1,
+    "js/harness/sessions.js": 1,
+    "js/harness/shell.js": 1,
+    "js/harness/subpane.js": 1,
+    "js/harness/teampanel.js": 2,
+    "js/harness/tools.js": 2,
+    "js/harness/v4bridge.js": 3,
+    "js/harness/v4store.js": 1,
+    "js/init.js": 4,
+    "js/lanzi/bot-button.js": 1,
+    "js/lanzi/loads-tip.js": 1,
+    "js/lanzi/panel.js": 1,
+    "js/net/downloads.js": 1,
+    "js/net/proxy-panel.js": 1,
+    "js/net/tftp.js": 4,
+    "js/net/web-panel.js": 3,
+    "js/res/resources.js": 3,
+    "js/sys/settings.js": 1,
+    "js/sys/updater-ui.js": 2,
+    "js/term/terminal-core.js": 1,
+    "js/vcs/vcs-panel.js": 1,
+}
 HOW_TO_FIX_DRAG = ("分隔条、浮动面板的拖动走 core/drag.js 的 dragable（纵向分隔条直接用 "
                    "core/splitter.js 的 vSplitter）")
 HOW_TO_FIX_TIMER = ("随宿主消失的定时器走 core/timers.js 的 interval(fn, ms, signal) / "
                     "timeout(fn, ms, signal)；浏览器原生的定时器不认 signal")
 HOW_TO_FIX_UNREGISTER = "标签连接出册走 core/tabs.js 的 removeConn(conn)：出册之前一定通知过"
+HOW_TO_FIX_INTERVAL = ("周期性向后端要数据走 core/poll.js 的 poller(fn, { ms, signal, … })；"
+                       "不发请求的界面计时走 core/timers.js 的 interval(fn, ms, signal)")
 
 
 def _files(root):
@@ -216,28 +264,45 @@ def scan_unregister(root):
     return found, len(files)
 
 
+def scan_native_interval(root):
+    """同 scan_drag 的口径：原生 setInterval 的调用，注释与字符串里写到的也算。不做语法分析：
+    试着「只留代码」再数的话，数的人得先会读 JS——正则字面量里的引号会让它错位，后面整段
+    代码被当成字符串跳过，真调用就漏了（宁可多报，不能漏报）。"""
+    found = {}
+    files = _files(root)
+    for path in files:
+        src = _read(path)
+        hits = []
+        for m in NATIVE_INTERVAL.finditer(src):
+            hits.append((_lineno(src, m.start()), src[m.start():m.start() + 90].split("\n")[0].strip()))
+        if hits:
+            found[_rel(path, root)] = hits
+    return found, len(files)
+
+
 def _fmt(d):
-    return "\n".join("  %s：%s" % (p, "、".join("第 %d 行" % ln for ln, _ in v))
+    return "\n".join("  %s：%s" % (p, "、".join("第 %d 行 %s" % (ln, text) for ln, text in v))
                      for p, v in sorted(d.items()))
 
 
 def _scan_all():
-    drag, n1 = scan_drag(ROOT)
-    timers, n2 = scan_timer_signal(ROOT)
-    found, n3 = scan_unregister(ROOT)
-    for n in (n1, n2, n3):
+    """四个扫描各扫一遍，每个都先确认不是空转；返回 (拖动, 带信号的原生定时器, 自己出册, 原生周期定时器)。"""
+    out = []
+    for scan in (scan_drag, scan_timer_signal, scan_unregister, scan_native_interval):
+        found, n = scan(ROOT)
         assert n >= MIN_FILES, (
-            "扫描器空转：web/js 下只数到 %d 个文件（应不少于 %d）——路径搬走了还是解析坏了？"
-            % (n, MIN_FILES))
-    return drag, timers, found
+            "扫描器空转：%s 在 web/js 下只数到 %d 个文件（应不少于 %d）——路径搬走了还是解析坏了？"
+            % (scan.__name__, n, MIN_FILES))
+        out.append(found)
+    return tuple(out)
 
 
 # ---- 守卫本体 ----
 
 def test_no_hand_rolled_drag():
-    drag, _, _ = _scan_all()
+    drag, _, _, _ = _scan_all()
     extra = {p: v for p, v in drag.items() if len(v) > HAND_ROLLED_LEFT.get(p, 0)}
-    assert not extra, ("这些地方手写了拖动（document / window 上挂 move）：%s\n%s"
+    assert not extra, ("这些地方手写了拖动（document / window 上挂 move）：\n%s\n%s"
                        % (_fmt(extra), HOW_TO_FIX_DRAG))
     loose = {p: (left, len(drag.get(p, []))) for p, left in HAND_ROLLED_LEFT.items()
              if left > len(drag.get(p, []))}
@@ -246,19 +311,35 @@ def test_no_hand_rolled_drag():
 
 
 def test_no_signal_on_native_timers():
-    _, timers, _ = _scan_all()
+    _, timers, _, _ = _scan_all()
     assert not timers, ("这些原生定时器带了销毁信号——这个运行环境里它们不认 signal，"
-                        "信号作废之后照跑：%s\n%s" % (_fmt(timers), HOW_TO_FIX_TIMER))
+                        "信号作废之后照跑：\n%s\n%s" % (_fmt(timers), HOW_TO_FIX_TIMER))
 
 
 def test_conns_leave_through_remove_conn():
-    _, _, found = _scan_all()
+    _, _, found, _ = _scan_all()
     stray = {p: v for p, v in found.items() if p != UNREGISTER_HOME}
     assert not stray, ("这些地方自己把标签连接从连接表里删掉了——出册之前没有人通知："
-                      "%s\n%s" % (_fmt(stray), HOW_TO_FIX_UNREGISTER))
+                      "\n%s\n%s" % (_fmt(stray), HOW_TO_FIX_UNREGISTER))
     home = found.get(UNREGISTER_HOME, [])
     assert len(home) == 1, ("出册的口子只有 removeConn 一个；%s 里现在有 %d 处删除连接表的语句"
                             % (UNREGISTER_HOME, len(home)))
+
+
+def test_periodic_timers_live_in_core():
+    """原生周期定时器：公共件里一处，别处只剩登记过的存量。"""
+    _, _, _, native = _scan_all()
+    home = len(native.get(INTERVAL_HOME, []))
+    assert home == 1, ("周期定时器的公共件只有 %s 里的一处用原生 setInterval，现在那里有 %d 处——"
+                       "多出来的搬进 poller 或 interval" % (INTERVAL_HOME, home))
+    left = {p: v for p, v in native.items() if p != INTERVAL_HOME}
+    extra = {p: v for p, v in left.items() if len(v) > NATIVE_INTERVAL_LEFT.get(p, 0)}
+    assert not extra, ("这些地方自己用了原生周期定时器（setInterval）：\n%s\n%s"
+                       % (_fmt(extra), HOW_TO_FIX_INTERVAL))
+    loose = {p: (n, len(left.get(p, []))) for p, n in NATIVE_INTERVAL_LEFT.items()
+             if n > len(left.get(p, []))}
+    assert not loose, ("原生周期定时器的存量比登记的少了——把 NATIVE_INTERVAL_LEFT 收紧到现状（%s），"
+                      "别留着宽松的额度" % loose)
 
 
 # ---- 变异自检：扫描器在沙箱样本上「该报的报、不该报的不报」 ----
@@ -344,14 +425,23 @@ def test_unregister_scan_catches_both_spellings(tmp_path):
 
 
 def test_scan_is_empty_goes_red(tmp_path, monkeypatch):
-    """空转对照：web/js 搬走后「没扫到手写拖动」不是结论。"""
-    monkeypatch.setattr(sys.modules[__name__], "ROOT", str(tmp_path))
-    try:
-        _scan_all()
-    except AssertionError as e:
-        assert "扫描器空转" in str(e)
-    else:
-        raise AssertionError("扫描器空转却通过了")
+    """空转对照：web/js 搬走后「没扫到」不是结论。四个扫描器挨个验——只留一个真的去扫空目录，
+    其余垫上「文件数够」的假结果；_scan_all 必须因为留下的那一个而红。"""
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    scans = (scan_drag, scan_timer_signal, scan_unregister, scan_native_interval)
+    for alone in scans:
+        for real in scans:                           # 上一轮垫过假的，先都恢复成真的
+            monkeypatch.setattr(mod, real.__name__, real)
+        for other in scans:
+            if other is not alone:
+                monkeypatch.setattr(mod, other.__name__, lambda root: ({}, MIN_FILES))
+        try:
+            _scan_all()
+        except AssertionError as e:
+            assert alone.__name__ in str(e), "红是因为别的扫描器：%s" % e
+        else:
+            raise AssertionError("%s 扫了空目录却通过了" % alone.__name__)
 
 
 def test_guards_go_red_in_a_sandbox(tmp_path, monkeypatch):
@@ -429,3 +519,86 @@ def test_registered_leftovers_may_only_shrink(tmp_path, monkeypatch):
         assert "收紧" in str(e)
     else:
         raise AssertionError("存量降下去了，清单却留着宽松的额度")
+
+
+def test_native_interval_scan_reads_every_spelling(tmp_path):
+    _put(tmp_path / "web" / "js" / "a.js", '''
+const a = setInterval(tick, 1000);             // 该报
+const b = window.setInterval(tick, 1000);      // 该报：挂在 window 上的同一个
+const c = globalThis.setInterval (tick, 1);    // 该报：括号前有空格
+// 以前这里是 setInterval(tick, 1000)           // 该报：注释里写到的也算
+/* 换掉的是 setInterval(tick, 1000) */          // 该报
+const d = setInterval (tick, 1); /* setInterval(x, 1) */
+const e = clearInterval(a);                    // 不报
+const f = interval(tick, 1000, signal);        // 不报：走公共的
+const g = poller(tick, { ms: 1000 });          // 不报
+const h = setTimeout(tick, 1000);              // 不报：一次性的不归这条管
+const s = 'setInterval(tick, 1)';              // 该报：字符串里的也算（宁多报）
+''')
+    _put(tmp_path / "web" / "js" / "vendor" / "lib.js", "setInterval(tick, 1);\n")
+    p = tmp_path / "web" / "js" / "bom.js"
+    _put(p, "setInterval(tick, 1);\n")
+    p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())                     # 带 BOM 的照扫
+    found, n = scan_native_interval(str(tmp_path))
+    assert n == 2, "vendor 不扫"
+    assert _lines(found) == {"js/a.js": [2, 3, 4, 5, 6, 7, 7, 12], "js/bom.js": [1]}
+
+
+def test_periodic_timer_guard_goes_red_in_a_sandbox(tmp_path, monkeypatch):
+    """对照：沙箱里放一处原生周期定时器，守卫本体要红；换成 poller 之后绿回来。公共件里多出
+    一处、登记过的存量涨了都要红，降了要提示收紧。"""
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    monkeypatch.setattr(mod, "MIN_FILES", 0)
+    monkeypatch.setattr(mod, "NATIVE_INTERVAL_LEFT", {})
+    js = tmp_path / "web" / "js"
+    home = "export function interval(fn, ms) {\n  const t = setInterval(fn, ms);\n}\n"
+    _put(js / "core" / "timers.js", home)
+    _put(js / "ok.js", "const p = poller(fn, { ms: 1000, signal });\nconst t = interval(fn, 1000, signal);\n")
+    test_periodic_timers_live_in_core()            # 原样：绿
+
+    _put(js / "p1.js", "const t = setInterval(tick, 1000);\n")
+    try:
+        test_periodic_timers_live_in_core()
+    except AssertionError as e:
+        assert "原生周期定时器" in str(e) and "js/p1.js" in str(e)
+    else:
+        raise AssertionError("原生周期定时器没被报出来")
+    _put(js / "p1.js", "const p = poller(tick, { ms: 1000, signal });\n")
+    test_periodic_timers_live_in_core()            # 改掉：绿回来
+
+    _put(js / "core" / "timers.js", home + "export function other(fn, ms) { return setInterval(fn, ms); }\n")
+    try:
+        test_periodic_timers_live_in_core()
+    except AssertionError as e:
+        assert "公共件只有" in str(e)
+    else:
+        raise AssertionError("公共件里多出的那处没被报出来")
+    _put(js / "core" / "timers.js", home)
+    test_periodic_timers_live_in_core()
+
+    two = "const a = setInterval(a, 1);\nconst b = setInterval(b, 1);\n"
+    monkeypatch.setattr(mod, "NATIVE_INTERVAL_LEFT", {"js/old.js": 2})
+    _put(js / "old.js", two)
+    test_periodic_timers_live_in_core()            # 正好等于登记的：绿
+    _put(js / "old.js", two + "const c = setInterval(c, 1);\n")
+    try:
+        test_periodic_timers_live_in_core()
+    except AssertionError as e:
+        assert "js/old.js" in str(e), "登记过的文件里多出一处，必须报"
+    else:
+        raise AssertionError("登记过的文件里多写了周期定时器却通过了")
+    _put(js / "old.js", "const a = setInterval(a, 1);\n")
+    try:
+        test_periodic_timers_live_in_core()
+    except AssertionError as e:
+        assert "收紧" in str(e)
+    else:
+        raise AssertionError("存量降下去了，清单却留着宽松的额度")
+    _put(js / "old.js", "const a = 1;\n")
+    try:
+        test_periodic_timers_live_in_core()
+    except AssertionError as e:
+        assert "收紧" in str(e), "登记的文件里一处都不剩了，这条也该从清单里删掉"
+    else:
+        raise AssertionError("存量清零了，清单却还留着这一条")

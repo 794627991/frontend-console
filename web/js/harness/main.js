@@ -1,11 +1,12 @@
 // harness main():buildClaudeHarnessTab 语句体+壳——DOM 拼装/事件绑定/散落赋值。
 import { ICO, ICO16 } from '../core/icons.js';
 import { apiPost, connections, esc, showBanner, tabs, termArea } from '../core/util.js';
-import { _initTabDrag, registerTabKind, switchTab } from '../core/tabs.js';
+import { _initTabDrag, registerTabKind, switchTab, tabSignal } from '../core/tabs.js';
 import { onUiAction } from '../core/sense.js';
 import { harnessSnipStart } from './snip.js';
 import { DocView, _subDocOpenTids } from '../doc/view/index.js';
 import { HgState } from './hgstate.js';
+import { _hgPollStart } from './hgpoll.js';
 import { _hgActEl, _hgAskDockEl, _hgAttsEl, _hgConn, _hgFileEl, _hgFlow, _hgInput,
   _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
   _hgScrollBottom, _hgSearchEl, _hgSendBtn, _hgTitleEl, _hgWrap, _railRaf,
@@ -53,8 +54,23 @@ let _APP_VER;
 let _hgDiag;
 let _hgDynTick;
 let _hgOpenModelPop;
-let _hgSubTailTick;
 let harnessAddFilesByPath;
+// 会话页的周期请求：要做的事散在各模块里，这里把真身交给 hgpoll.js 去排；
+// 全部挂在标签页的销毁信号上，关标签页即全停
+function _hgPollBoot() {
+  _hgPollStart(tabSignal(_hgConn), {
+    sessions: () => refreshSessions(),
+    ctx: () => _hgCtxPoll(),
+    vision: () => paintVisionBtn(),
+    subTail: () => _subThinkPollTick(),
+    busyWanted: () => !_HG.readonly && !!_HG.sid && !!_HG.v4Cur,
+    fetch: () => fetch('/api/harness/sessions').then((r) => r.json()),
+    sid: () => _HG.sid,
+    busy: () => _HG.busy,
+    setBusy: (on, since) => setBusy(on, since),
+  });
+}
+
 function buildClaudeHarnessTab(opts = {}) {
   for (const pid in connections) {
     const c = connections[pid];
@@ -223,13 +239,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 的模板里，布线与登记在 teampanel.js
   teamMount();
   _hgRailBind();   // 轨道点击绑定（builder 内元素就绪后）
-  // （用户实锤「两个会话都在活跃，但看不出来该会话活跃」）：会话行
-  // busy ● 只在 SSE 特定时机随 refreshSessions 重渲——非当前会话的 busy
-  // 变化根本不触发列表刷新。10s 周期对账（本地亚秒级接口，开销可忽略），
-  // 配合行首 spinner（renderList）让活跃态可见
-  // 待答徽章最多滞后 10s——只在本会话收到 ask 事件时立刷一次（见
-  // ask-md.js 的 askRender 尾部），跨会话仍靠这一拍兜底。
-  setInterval(() => { try { refreshSessions(); } catch (_) {} }, 10000);
   // 大会话 DOM 卸载（见 _hgFlowUnloadInit）：切走 tab 快照清空、切回恢复
   _HG.flowEl = _hgFlow;
   _HG.flowSnap = '';
@@ -872,25 +881,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // 窗口取 modelUsage.<model>.contextWindow（CLI 权威值），缺失回退 256K。
   // 切回旧会话/重开 tab 时 result 事件不重放，故按 sid 持久化恢复。
 
-  // 每轮结束（result/interrupted/exit 任意原因）与每 5s 定时各拉一次真实
-  // 上下文用量（用户要求实时刷新）——后端 /ctx 是 jsonl 尾部
-  // 1MB 倒扫，单次几毫秒，5s 一次无性能感；生成中 jsonl 也在流式落盘，
-  // 能看到上下文实时增长。页面隐藏时跳过、上一请求未回时不再叠加。
+  // 上下文用量的在途标志归零；每 5 秒的拉取与忙闲自愈在 _hgPollBoot
   set__hgCtxInFlight(false);
-  setInterval(() => { if (!document.hidden) _hgCtxPoll(); }, 5000);
-
-  // busy 自愈：事件丢失/竞态让 _HG.busy 与后端脱节时
-  // 5s 轮询会话列表纠偏——安全网门用 v4 投影 store 在场判定，只读
-  // 期/无会话期照旧不跑）
-  setInterval(() => {
-    if (_HG.readonly) return;
-    if (document.hidden || !_HG.sid || !_HG.v4Cur) return;
-    fetch('/api/harness/sessions').then(r => r.json()).then(j => {
-      if (!j || !j.ok) return;
-      const s = (j.sessions || []).find(x => x.sid === _HG.sid);
-      if (s && !!s.busy !== _HG.busy) setBusy(!!s.busy, s.busy_since);
-    }).catch(() => {});
-  }, 5000);
 
   // ==================== CLI 事件 → 渲染 ====================
 
@@ -1362,11 +1354,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 定格 drain——等在途拉取收敛（定格前 tick 的最后一发）后
   // 连拉到文件尾无推进为止（≤6 轮防异常循环），随后回填。完成兜底：轮询
   // 从未插过思考（subTail 无档）时 drain 空转、回填照常全量
-  // 单例防护——关-开 tab 重建会叠加 interval（N 倍请求+并发
-  // 同 offset 双份插入，_hgDynTick 同款教训先例）；重建时先清旧的再挂当前
-  // 闭包的（只保最新的，防旧闭包 flow 引用已脱离 DOM 的元素）
-  if (_hgSubTailTick) clearInterval(_hgSubTailTick);
-  _hgSubTailTick = setInterval(_subThinkPollTick, 2000);
   if (_subTabsEl) _subTabsEl.onclick = (e) => {
     // 单-tab ✕——✕ 在 [data-hg-subtab] 容器内部，
     // 分支必须放在激活分支之前并 return（否则点 ✕ 变切 tab）。运行态要在
@@ -1998,8 +1985,7 @@ function buildClaudeHarnessTab(opts = {}) {
   set_visBtnEl(_hgQ('[data-hg-vision]'));
   if (visIndEl) visIndEl.style.display = 'none';   // 顶栏指示器退役
   paintVisionBtn();
-  // 保存/开关变化后由面板流程刷新——简单起见每 30s 兜底刷一次
-  setInterval(paintVisionBtn, 30000);
+  _hgPollBoot();   // 周期请求：会话列表、上下文用量、忙闲自愈、识图按钮、子代理转写尾部
 
   // ==================== 识图配置（：MCP 后端）====================
   // 识图双通道：主通道=网关内置 mcp__4_5v_mcp__analyze_image

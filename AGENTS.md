@@ -109,11 +109,16 @@
   （卡片、按钮）时**必须 `capture: false`**——指针捕获会把点击的目标改成把手本身。
 - **随宿主消失的监听与定时器靠销毁信号，不靠各处自己记得清**：监听写
   `addEventListener(…, { signal: tabSignal(conn) })`；定时器走 `core/timers.js` 的
-  `interval` / `timeout`。**浏览器原生的 setTimeout / setInterval 不认 signal，不许给它传**。
+  `interval` / `timeout`（周期性向后端要数据的见下一条）。**浏览器原生的 setTimeout /
+  setInterval 不认 signal，不许给它传**。
+- **周期性向后端要数据只走 `core/poll.js` 的 `poller`**，不许自己「`setInterval` + fetch」：
+  可见才发、在途不叠、过期的那一拍不作数、随销毁信号停——这四项由公共件负责，各处不许
+  再各写一套；请求回来时 `live()` 为 false 的那一拍不许动界面。
 - **标签连接出册只走 `core/tabs.js` 的 `removeConn(conn)`**（出册之前一定通知过：各域登记的
   清理 + 作废销毁信号）；别处不许 `delete connections[…]`。要在拆 DOM 之前就让各域收尾的
   关闭链，自己先调 `runTabDisposed(conn)`——同一个连接只通知一次。
-- 守卫 `tests/test_lifecycle_guards.py`；手写拖动的存量清单在守卫里，只许减少。
+- 守卫 `tests/test_lifecycle_guards.py`：原生 `setInterval` 只许出现在 `core/timers.js`；
+  手写拖动与原生周期定时器的存量清单在守卫里，只许减少。
 
 ## UI 禁 emoji 铁律
 - 前端控制台**渲染到界面的文本**绝对禁止彩色 emoji（⚠❌✅🟢 等）。

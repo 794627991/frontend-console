@@ -31,8 +31,17 @@ registerHooks({
 export const web = (rel) => import(pathToFileURL(path.join(ROOT, 'web', 'js', rel)).href);
 
 /** 把一段源码当模块加载（变异对照用：改坏的那一份不能落盘，也不能改真实文件）。
- *  只适用于没有相对 import 的模块——有依赖的模块，变异时把 import 行换成从
- *  globalThis 取（见各测试文件里的做法）。 */
-export const loadSource = (src) => import('data:text/javascript;base64,' + Buffer.from(src, 'utf8').toString('base64'));
+ *  rel 是这段源码在 web/js 下的位置（如 'harness/hgpoll.js'）：给了就把源码里的相对
+ *  import 按那里的真文件解析，带依赖的模块也能原样变异；不给则只适用于没有相对
+ *  import 的模块。 */
+export const loadSource = (src, rel) => {
+  let code = src;
+  if (rel) {
+    const base = pathToFileURL(path.join(ROOT, 'web', 'js', rel)).href;
+    code = src.replace(/(\bfrom\s*|\bimport\s*\()(['"])(\.{1,2}\/[^'"]+)\2/g,
+                       (_m, head, q, spec) => head + q + new URL(spec, base).href + q);
+  }
+  return import('data:text/javascript;base64,' + Buffer.from(code, 'utf8').toString('base64'));
+};
 
 export const projectRoot = ROOT;

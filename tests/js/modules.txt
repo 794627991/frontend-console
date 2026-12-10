@@ -5,6 +5,7 @@ js/core/dialog.js
 js/core/drag.js
 js/core/file-open.js
 js/core/icons.js
+js/core/poll.js
 js/core/sense.js
 js/core/shell.js
 js/core/skin.js
@@ -55,6 +56,7 @@ js/harness/chatctl.js
 js/harness/chips.js
 js/harness/fx.js
 js/harness/groups.js
+js/harness/hgpoll.js
 js/harness/hgstate.js
 js/harness/hist.js
 js/harness/histcache.js
