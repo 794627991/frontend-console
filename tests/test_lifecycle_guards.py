@@ -21,8 +21,12 @@ import os
 import re
 import sys
 
+from tests.helpers import fe_scan
+
+# 列模块、读文件、算行号的口径与其他守卫共用一份（tests/helpers/fe_scan.py）
+_files, _rel, _read, _lineno = fe_scan.files, fe_scan.rel, fe_scan.read, fe_scan.lineno
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP_DIRS = {"vendor", "node_modules", "__pycache__"}
 # 扫描器空转的对照：web/js 下有一百多个模块，突然少到下限以下说明路径搬走了——那时
 # 「没有手写拖动」不是结论
 MIN_FILES = 100
@@ -88,30 +92,6 @@ HOW_TO_FIX_TIMER = ("随宿主消失的定时器走 core/timers.js 的 interval(
 HOW_TO_FIX_UNREGISTER = "标签连接出册走 core/tabs.js 的 removeConn(conn)：出册之前一定通知过"
 HOW_TO_FIX_INTERVAL = ("周期性向后端要数据走 core/poll.js 的 poller(fn, { ms, signal, … })；"
                        "不发请求的界面计时走 core/timers.js 的 interval(fn, ms, signal)")
-
-
-def _files(root):
-    base = os.path.join(root, "web", "js")
-    out = []
-    for dp, dns, fns in os.walk(base):
-        dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith("."))
-        for fn in sorted(fns):
-            if fn.endswith(".js"):
-                out.append(os.path.join(dp, fn))
-    return out
-
-
-def _rel(path, root):
-    return os.path.relpath(path, os.path.join(root, "web")).replace("\\", "/")
-
-
-def _read(path):
-    with open(path, encoding="utf-8-sig") as f:      # 带 BOM 的文件照读
-        return f.read()
-
-
-def _lineno(src, pos):
-    return src.count("\n", 0, pos) + 1
 
 
 def _call_args(src, start):

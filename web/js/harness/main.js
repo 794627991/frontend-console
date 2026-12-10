@@ -981,13 +981,11 @@ function buildClaudeHarnessTab(opts = {}) {
       const j = await r.json();
       if (!j.ok) { showBanner('回滚失败：' + (j.err || '未知'), 3600, true); return; }
       showBanner(j.msg, 3600);
-      // v4-only：回滚换代走 epoch——不再跑 V3 重渲链，携水位强制重订阅让
-      // 服务端裁决 snapshot 接管（换代提示行由后端 emit 落新 feed，随快照到达）
+      // v4-only：回滚换代走 epoch——不再跑 V3 重渲链，强制重对齐（重订阅
+      // 不带水位）让服务端用快照接管（换代提示行由后端 emit 落新 feed，随
+      // 快照到达）
       var _c = _HG.v4Cur;
-      if (_c && _c.sid === _HG.sid && !_c.store._closed) {
-        _c.store._forceSnapshot = true;
-        _c.store._scheduleReconnect();
-      }
+      if (_c && _c.sid === _HG.sid && !_c.store._closed) _c.store.realign();
     } catch(err) { showBanner('回滚失败：' + err, 3000, true); }
     btn.disabled = false;
   }

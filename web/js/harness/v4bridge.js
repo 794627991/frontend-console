@@ -1574,7 +1574,8 @@ const root = window;
       }
       if (!self._t.done && hp) { try { hp(self._t); } catch (e) {} }
       // 防定格看门狗（用户实测「窗格定格在 45s，代理还在跑」）：运行中
-      // 且 >15s 无新行 → 强制携权威快照重订阅整窗重对齐。
+      // 且 >15s 无新行 → 强制重对齐（重订阅不带水位，等服务端的权威快照
+      // 整窗接管）。
       // （用户实锤「拉到底部，子代理一来消息滚动跳回工作中标头，
       // 必现」根修）：加**连接健康闸**——ka/帧还在流（store._lastFrameAt
       // 持续刷新）就证明服务端推送循环活着、游标取帧零丢失，行静默=子代理
@@ -1586,19 +1587,15 @@ const root = window;
         self._lastRowAt = Date.now();
         if (self.store && !self.store._closed
             && Date.now() - (self.store._lastFrameAt || 0) > 12000) {
-          self.store._forceSnapshot = true;
-          self.store._scheduleReconnect();
+          self.store.realign();
         }
       }
       // 保险带：空态注记超 20s 仍零行（连接绑孤儿 feed/静默残滞）——
-      // 强制携水位重订阅拿服务端权威（后端 5s 对账为主修，此处兜底）
+      // 强制重对齐拿服务端权威（后端 5s 对账为主修，此处兜底）
       if (self._emptyAt && Date.now() - self._emptyAt > 20000
           && self._t.tl && !self._t.tl.children.length) {
         self._emptyAt = 0;
-        if (self.store && !self.store._closed) {
-          self.store._forceSnapshot = true;
-          self.store._scheduleReconnect();
-        }
+        if (self.store && !self.store._closed) self.store.realign();
       }
     }, 1000);
   };
@@ -2176,10 +2173,7 @@ const root = window;
           self._subFinish({ done: self._agentDone() });
           self._subScrollBottom();
           // feed 后续有数据时以服务端快照整体接管（防兜底行与 delta 双源重复）
-          if (self.store && !self.store._closed) {
-            self.store._forceSnapshot = true;
-            self.store._scheduleReconnect();
-          }
+          if (self.store && !self.store._closed) self.store.realign();
           return;
         }
         self._subEmptyNote(!!(j && j.found), '');

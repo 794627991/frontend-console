@@ -120,6 +120,17 @@
 - 守卫 `tests/test_lifecycle_guards.py`：原生 `setInterval` 只许出现在 `core/timers.js`；
   手写拖动与原生周期定时器的存量清单在守卫里，只许减少。
 
+## 状态层
+- 后端推来的帧怎么落成前端状态，公共写法在 `web/js/core/`，各处不许再各写一套（用户拍板
+  「状态层统一 … 都搞」）。
+- **带序号的状态推进只走 `core/seqstate.js` 的 `seqState()`**：快照整体替换（`land`）、增量
+  只在区间衔接时才落（`advance`——断档即转为不可信，不猜、不缓存补偿）、序号严格前进（重复
+  与落后丢弃）、先落状态后走游标；重订阅带不带水位看 `resumable()`。别处不许自己比较
+  `fromSeq` / `toSeq`。
+- **会话投影仓库（`harness/v4store.js`）的强制重对齐只走 `realign()`**：别处不置标志、不调
+  它私有的重连。
+- 守卫 `tests/test_state_guards.py`。
+
 ## UI 禁 emoji 铁律
 - 前端控制台**渲染到界面的文本**绝对禁止彩色 emoji（⚠❌✅🟢 等）。
 - 图标一律用 ICO16 SVG 图标库（`web/js/core/icons.js`）；不适合图标的用纯文字。

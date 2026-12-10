@@ -2,18 +2,21 @@
  *
  * 对照 ZCode conversationProjectionStore.ts 的四条铁律（原生 JS 版）：
  *   1. snapshot → 整体替换，绝不 merge；
- *   2. deltas 帧仅在区间衔接（fromSeq === 本地 seq）时 apply，断档不猜、
- *      不缓存补偿——携水位重订阅，由服务端裁决 resume/snapshot；
+ *   2. deltas 帧仅在区间衔接时 apply，断档不猜、不缓存补偿——重订阅（不带
+ *      水位），由服务端裁决 resume/snapshot；
  *   3. 连接与状态同生共死——断档时状态未被污染，重订阅即可恢复；
  *   4. 除 overlay（pending 命令对账登记，不渲染任何气泡）外，本 store
  *      不产生任何会话事实。DOM 永远是投影的纯函数。
  *
+ * 第 1、2 条的判定（这一帧落不落、落下之后游标走到哪、游标可不可信）在
+ * core/seqstate.js；这里只管连接、垫片、对账与通知。
  * 依赖：v4proto.js（V4P，applyDeltas 唯一状态推进器；v4proto 无 export，
  * 走运行时 root.V4P，import 副作用保证它先挂载）。
  * 导出：V4Store（构造器）。渲染层 subscribe 监听两种通知：
  *   {kind:'status'} / {kind:'snapshot'} / {kind:'deltas', deltas, snap}
  */
 import './v4proto.js';
+import { seqState } from '../core/seqstate.js';
 const root = window;
 
   var ACK_MS = 15000;         // 连接建立后未收到首帧的判死窗
@@ -27,15 +30,14 @@ const root = window;
     this.topic = topic || 'main';
     this.status = 'idle';     // idle|connecting|live|reconnecting|closed
     this.epoch = '';
-    this.seq = 0;
     // feed 实例身份——游标只在同一实例内有效。
     // 服务端换实例（重建/TTL/重启）即回 ``，游标一律作废走快照。
     this.inc = '';
     this.snap = root.V4P.newSnapshot('');
     this.overlay = [];        // [{cmdId, at}] 只喂 watchdog，不渲染
+    this._cur = seqState();   // 游标：落到第几号、可不可信（重订阅带不带水位看它）
     this._es = null;
     this._listeners = [];
-    this._forceSnapshot = false;
     this._lastFrameAt = 0;
     this._ackTimer = null;
     this._silentTimer = null;
@@ -43,6 +45,9 @@ const root = window;
     this._closed = false;
     this._paused = false;      // 后台 tab 断流标记（subFocus 语义）
   }
+
+  // 本地游标，只读：改它只经 _cur 的那几个动作
+  Object.defineProperty(V4Store.prototype, 'seq', { get: function () { return this._cur.seq; } });
 
   V4Store.prototype.subscribe = function (fn) {
     var self = this;
@@ -66,19 +71,19 @@ const root = window;
     if (this._closed || this._paused) return;
     var self = this;
     this._teardown();
-    this.status = this.seq > 0 && !this._forceSnapshot
+    this.status = this._cur.resumable()
       ? 'reconnecting' : 'connecting';
     // （用户实测 reload 后主窗只剩 live 行，数秒空窗）：冷连接先垫显
     // 本地持久快照（上一会话期的权威快照，可能过期）——服务端 hydration
     // 需数秒构建 21 回合窗，空窗期用户看到「只剩当前回合」；垫片立现旧内
     // 容，权威 snapshot 到达按规则 1 整体覆盖（垫片永不与增量混写）
-    if (!this.seq && this.topic === 'main') {
+    if (!this._cur.seq && this.topic === 'main') {
       try {
         var _c = JSON.parse(localStorage.getItem(
           'hg_v4snap:' + this.sid + ':main') || 'null');
         if (_c && _c.snapshot && (_c.snapshot.rows || []).length) {
           this.snap = _c.snapshot;
-          this.seq = _c.toSeq || 0;
+          this._cur.adopt(_c.toSeq || 0);
           this.inc = _c.inc || '';
           this._notify({ kind: 'snapshot', snap: this.snap });
         }
@@ -87,8 +92,8 @@ const root = window;
     this._notify();
     var qs = 'sid=' + encodeURIComponent(this.sid) +
       '&topic=' + encodeURIComponent(this.topic);
-    if (this.epoch && this.seq > 0 && !this._forceSnapshot) {
-      qs += '&epoch=' + encodeURIComponent(this.epoch) + '&seq=' + this.seq +
+    if (this.epoch && this._cur.resumable()) {
+      qs += '&epoch=' + encodeURIComponent(this.epoch) + '&seq=' + this._cur.seq +
         '&inc=' + encodeURIComponent(this.inc || '');
     }
     var es = this._es = new EventSource('/api/harness/v4/stream?' + qs);
@@ -103,10 +108,9 @@ const root = window;
           // 撕裂态：ack 与 snapshot frame 之间若断线，状态会成
           // 「inc=新实例、seq=旧游标」——下次重连身份判据放行，旧投影吃
           // 新实例增量 = 花屏且永不回退快照。故 ack 一到就**作废本地游标**：
-          // seq 归零 + 强制快照，直到 snapshot frame 落账（_onFrame 里恢复
-          // seq 并清标志）为止。
-          self.seq = 0;
-          self._forceSnapshot = true;
+          // 归零 + 转为不可信，直到 snapshot frame 落账（_onFrame 里恢复
+          // 游标并重新取信）为止。
+          self._cur.reset();
         }
         // resume 零帧（安静 feed 续传）也算连上——否则 status 停在
         // connecting，15s ACK 判死窗反复重连（服务端对安静 feed 只 ack
@@ -115,7 +119,7 @@ const root = window;
           self.status = 'live';
           // 服务端判定可续传 → 以它为准，清掉本地「强制快照」意图
           // （否则安静 feed 只 ack 不发帧时该标志会一直挂着）
-          self._forceSnapshot = false;
+          self._cur.trust();
           self._notify();
         }
       } catch (err) { /* ack 损坏：等 frame 或判死 */ }
@@ -194,9 +198,8 @@ const root = window;
       // 规则 1：整体替换，绝不 merge
       this.snap = f.snapshot;
       this.epoch = f.snapshot.epoch || this.epoch;
-      this.seq = f.toSeq;
+      this._cur.land(f.toSeq);
       this.status = 'live';
-      this._forceSnapshot = false;
       this._reconcile();
       // 持久化权威快照（下一轮冷连接的垫片；main topic 限定防超限）
       if (this.topic === 'main') {
@@ -213,20 +216,15 @@ const root = window;
         // 本地 snap 即权威延续，直接进入应用
         if (this.status !== 'connecting') return;
         this.status = 'live';
-        this._forceSnapshot = false;
+        this._cur.trust();
       }
-      if (f.fromSeq !== this.seq) {
-        // 规则 2：断档不猜——重订阅让服务端裁决
-        this._forceSnapshot = true;
-        this._scheduleReconnect();
-        return;
-      }
-      // toSeq 必须严格前进：只校验 fromSeq 时，重连/慢消费导致的重复帧会被
-      // 照单累加（实测同帧连发 3 次 → 文本叠成 XYYYYYY、seq 不变=无限增殖）。
-      // toSeq <= seq 一律视为重复帧丢弃，等下一帧。
-      if (!(f.toSeq > this.seq)) return;
-      root.V4P.applyDeltas(this.snap, f.deltas);
-      this.seq = f.toSeq;
+      var applied = this._cur.advance(f.fromSeq, f.toSeq, () => {
+        root.V4P.applyDeltas(this.snap, f.deltas);
+      });
+      // 规则 2：断档不猜——重订阅让服务端裁决（游标已转为不可信，重订阅不带水位）
+      if (applied === 'gap') this._scheduleReconnect();
+      // 重复的、落后的那一帧已经丢了：等下一帧
+      if (applied !== 'applied') return;
       this._reconcile();
       this._notify({ kind: 'deltas', deltas: f.deltas, snap: this.snap });
     }
@@ -234,18 +232,24 @@ const root = window;
 
   // ---- overlay 对账（发送链路红线：绝不伪造消息行） -----------------------
 
+  // 强制重对齐：不再信任本地游标——重订阅不带水位，由服务端给一份权威快照。回滚换代、
+  // 投影长时间不动、命令发出后投影迟迟不更新，都走这里；连接已关、已暂停、已在重连
+  // 途中时不重连（与 _scheduleReconnect 同一道门）
+  V4Store.prototype.realign = function () {
+    this._cur.distrust();
+    this._scheduleReconnect();
+  };
+
   V4Store.prototype.markPending = function (cmdId) {
     var self = this;
     this.overlay.push({ cmdId: cmdId, at: Date.now() });
     setTimeout(function () {
       var still = self.overlay.some(function (o) { return o.cmdId === cmdId; });
       if (!still) return;
-      // ACK 后投影静默超窗：不重放不伪造，携水位重订阅恢复权威投影
-      self._forceSnapshot = true;
-      // connecting 态卡死同样重连——_scheduleReconnect
-      // 自带 closed/paused/防重入门；只放行 live 的话极端竞速下首帧要等满
-      // ACK_MS
-      self._scheduleReconnect();
+      // ACK 后投影静默超窗：不重放不伪造，重订阅恢复权威投影。
+      // connecting 态卡死同样要重连——realign 自带 closed/paused/防重入门；
+      // 只放行 live 的话极端竞速下首帧要等满 ACK_MS
+      self.realign();
     }, WATCHDOG_MS);
   };
 

@@ -141,6 +141,17 @@ def test_lifecycle_guards_scan_is_empty_goes_red():
         mod.ROOT = old
 
 
+def test_state_guards_scan_is_empty_goes_red():
+    """状态层两条守卫共用一步空转对照（_scan_all，每个扫描器单独验文件数）：单独验它。"""
+    mod = importlib.import_module("tests.test_state_guards")
+    old = mod.ROOT
+    try:
+        mod.ROOT = BAD_ROOT
+        _expect_red("test_state_guards._scan_all", mod._scan_all)
+    finally:
+        mod.ROOT = old
+
+
 def _load_l0():
     import importlib.util
     p = os.path.join(ROOT, "tests", "regression", "test_l0_static.py")
