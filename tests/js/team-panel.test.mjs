@@ -517,7 +517,7 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
   assert.match(sendFn, /if \(_HG\.busy\) \{\n\s+queuePush\(/, '忙时的分支还是排队（别的会话不受影响）');
   // 对照（变异）：把拦截挪到排队之后（只剩 dispatch 兜底），同一个判据必须报
   const moved = sendFn.replace('if (sendRefusedByTeam()) return;', '')
-    .replace('dispatch(text, images, files, true);', 'if (sendRefusedByTeam()) return;\n    dispatch(text, images, files, true);');
+    .replace('dispatch(text, images, files, true, atts);', 'if (sendRefusedByTeam()) return;\n    dispatch(text, images, files, true, atts);');
   assert.ok(moved.includes('if (sendRefusedByTeam()) return;'), '变异没有命中：拦截要真的挪过去，不是删掉了事');
   assert.equal(refuseFirst(moved), false);
   assert.equal(refuseFirst(sendFn.replace('if (sendRefusedByTeam()) return;', '')), false, '删掉拦截也要报');
@@ -527,9 +527,9 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
   assert.equal(refuseFirst(resend.replace('if (sendRefusedByTeam()) return;', '')), false);
   assert.match(MAIN, /import \{[^}]*\bsendRefusedByTeam\b[^}]*\} from '\.\/chatctl\.js';/);
 
-  const dispatchFn = cutFn(CHAT, 'async function dispatch(text, images, files, restoreInput)');
+  const dispatchFn = cutFn(CHAT, 'async function dispatch(text, images, files, restoreInput, atts)');
   const at = dispatchFn.indexOf('if (sendRefusedByTeam(sid)) return false;');
-  assert.ok(at > dispatchFn.indexOf('if (!sid) return false;') && at < dispatchFn.indexOf("fetch('/api/harness/send'"),
+  assert.ok(at > dispatchFn.indexOf('if (!sid) { undo(); return false; }') && at < dispatchFn.indexOf("fetch('/api/harness/send'"),
     'dispatch：会话号定下来之后、发请求之前（拿要发的那个会话判）');
   assert.equal(dispatchFn.split('if (sendRefusedByTeam(sid)) return false;').length, 2, '只拦一次');
   assert.match(CHAT, /export \{ send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen \};/);

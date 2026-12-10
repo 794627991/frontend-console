@@ -1802,6 +1802,7 @@
      "clearAtts",
      "closePop",
      "openPop",
+     "renderAtts",
      "renderOverlay"
     ],
     "js/harness/main.js": [

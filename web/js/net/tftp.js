@@ -402,12 +402,29 @@ $('tftpToggle').onclick = async () => {
     refreshTftp();
   } catch(e) { showBanner('TFTP/HFS 操作失败', 4000, true); }
 };
+// 运行中改端口：停了再按新端口起。等起的结果回来再提示——新端口被占用时起不来，不等的话
+// 界面说「已切换」、后端其实停着。起不来就把端口退回原值
+async function _hfsRestartOn(port, back) {
+  try {
+    await fetch('/api/httpfile/stop', {method:'POST'});
+    const r = await fetch('/api/httpfile/start', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({port})});
+    const j = await r.json();
+    if (!j || j.ok === false) throw new Error((j && j.msg) || '启动失败');
+    showBanner('HFS 端口已切换为 ' + port);
+  } catch (e) {
+    _httpFilePort = back;
+    $('httpFilePort').textContent = ' : ' + back;   // 轮询在途时刷新会被跳过，这里先摆正
+    showBanner('HFS 端口切换失败：' + (e && e.message ? e.message : e), 5000, true);
+  }
+  refreshTftp();
+}
 // 端口内联编辑（仿 _tftpInlineDirInput）：回车提交 / Esc 取消 / 失焦中止
 $('httpFilePort').addEventListener('click', e => {
   e.stopPropagation();
   const span = $('httpFilePort');
   if (span.dataset.editing) return;
-  const old = span.textContent.replace(/^:/, '') || '8081';
+  const old = String(span.textContent).replace(/\D+/g, '') || String(_httpFilePort);   // 显示是「 : 8081」，只取数字
   span.dataset.editing = '1';
   const input = document.createElement('input');
   input.type = 'text'; input.value = old;
@@ -423,17 +440,11 @@ $('httpFilePort').addEventListener('click', e => {
     if (apply && v && v !== old) {
       const n = parseInt(v, 10);
       if (n >= 1 && n <= 65535) {
+        const prev = _httpFilePort;
         _httpFilePort = n;
         span.textContent = ' : ' + n;
-        if (_tftpRunning) {  // 运行中改端口：只重启 HFS（TFTP 不受影响）
-          fetch('/api/httpfile/stop', {method:'POST'}).then(() =>
-            fetch('/api/httpfile/start', {method:'POST',
-              headers:{'Content-Type':'application/json'}, body: JSON.stringify({port: n})})
-          ).then(() => refreshTftp()).catch(() => {});
-          showBanner('HFS 端口已切换为 ' + n);
-        } else {
-          showBanner('HFS 端口已设为 ' + n + '，启动后生效');
-        }
+        if (_tftpRunning) _hfsRestartOn(n, prev);  // 运行中改端口：只重启 HFS（TFTP 不受影响）
+        else showBanner('HFS 端口已设为 ' + n + '，启动后生效');
         return;
       }
       showBanner('端口号无效（1-65535）', 4000, true);

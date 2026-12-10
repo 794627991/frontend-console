@@ -15,7 +15,7 @@ import { V4Main } from './v4main.js';
 import { _hgMm, _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
 import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
 import { _subEnd } from './subpane.js';
-import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
+import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderAtts, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
@@ -183,17 +183,27 @@ import { guard } from '../core/guard.js';
     refreshSessions();
     return j.sid;
   }
-  async function dispatch(text, images, files, restoreInput) {
-    // ensureSession 的 fetch 必须自带 catch（在主 try 之外）——否则网络
-    // 失败成无 catch 的 rejection，而 send() 先清了输入框：文本就此无声丢失
+  /** 发送没成，把话与附件放回输入卡。输入框里已经有字（等结果的这会儿又写了、或者并发失败的那
+   *  几条先后回来）就接在后面，别把人家的字盖掉 */
+  function _hgRestoreInput(text, atts) {
+    if (text) _hgInput.value = _hgInput.value ? (_hgInput.value + '\n' + text) : text;
+    if (atts && atts.length) { _HG.atts = atts.concat(_HG.atts); renderAtts(); }
+  }
+  async function dispatch(text, images, files, restoreInput, atts) {
+    // 建会话没成（网络失败，或者后端拒了——没装命令行、目录没了……）：send 已经把输入框和附件
+    // 条清掉了，这里不放回去（atts 是清掉之前的那些），那一句话和附件就无声丢失。
+    // 泵与重发入口传的 restoreInput 是 false：它们有自己的回队
+    const undo = () => { if (restoreInput) _hgRestoreInput(text, atts); };
+    // 建会话的 catch 必须在下面主 try 之外：并进去的话它的失败会走「发送失败」的收尾
+    // （拆一个根本没建过的回合、把空闲态清掉）
     let sid = null;
     try { sid = await ensureSession(); }
     catch (e) {
       showBanner('连接失败：' + e, 3000, true);
-      if (restoreInput) _hgInput.value = text;
+      undo();
       return false;
     }
-    if (!sid) return false;
+    if (!sid) { undo(); return false; }
     // Agent Teams：所有上行路径在这里汇合，成员会话兜底拦住（send 与重发入口各已拦过一次）
     if (sendRefusedByTeam(sid)) return false;
     // 引用拼装在 send() 入口做（排队路径同享），此处不重复
@@ -228,7 +238,7 @@ import { guard } from '../core/guard.js';
         }
         else {
           setBusy(false);
-          if (restoreInput) _hgInput.value = text;
+          undo();
         }
         showBanner(j.err || '发送失败', 3000, true);
         return false;
@@ -245,7 +255,7 @@ import { guard } from '../core/guard.js';
     } catch(e) {
       dispatch.rej = 'network';
       endThinking(); _hgRollbackTurn(el); setBusy(false);   // 同上：空组随气泡拆
-      if (restoreInput) _hgInput.value = text;
+      undo();
       showBanner('发送失败：' + e, 3000, true);
       return false;
     }
@@ -721,6 +731,8 @@ import { guard } from '../core/guard.js';
     refreshSessions();                 // 可能有岗位是刚被 @ 起来的：成员条要跟上
     return true;
   }
+  // 有一次发送还在「等后端判定行首的 @ 是不是直达」
+  let _hgDirectAsking = false;
   async function send() {
     // Agent Teams：成员会话只听负责人的——输入框是禁用的，但附件、截图还有路可走；
     // 也要排在「忙时改成排队」之前（排队的条目由后端在回合结束时真发）
@@ -738,8 +750,15 @@ import { guard } from '../core/guard.js';
     let text = _hgInput.value.trim();
     if (!text && !_HG.atts.length) return;
     // Agent Teams（用户拍板「@ 就是给该角色发消息」）：行首 @ 的先看是不是直达——排在
-    // 拼引用之前（引用另走 prefix）与忙时排队之前（直达不等负责人）
-    if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === 'lead' && await sendDirect(text)) return;
+    // 拼引用之前（引用另走 prefix）与忙时排队之前（直达不等负责人）。
+    // 等后端判定的这会儿输入框还没取走：再按回车会把同一句再判一次、再发一次
+    if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === 'lead') {
+      if (_hgDirectAsking) return;
+      _hgDirectAsking = true;
+      let direct = false;
+      try { direct = await sendDirect(text); } finally { _hgDirectAsking = false; }
+      if (direct) return;
+    }
     // （用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
     // 上移到发送入口（dispatch 与 busy 排队共用）——只在 dispatch 内拼的
     // 话 busy 分支直接把裸 text 入队，服务端泵发出的是无引用裸文本，且引用
@@ -761,6 +780,7 @@ import { guard } from '../core/guard.js';
     }
     const images = _HG.atts.filter(a => a.isImg).map(a => a.path);
     const files = _HG.atts.filter(a => !a.isImg).map(a => a.path);
+    const atts = _HG.atts.slice();       // 没发成时要放回去的那些（clearAtts 之后就取不到了）
     // 回复执行中不拦「正在回复中」——排进队列（ZCode 式），
     // 结束后自动发送；排队条上可 ↑立即 / ✎编辑 / 🗑丢弃
     if (_HG.busy) {
@@ -773,7 +793,7 @@ import { guard } from '../core/guard.js';
     _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
     clearAtts();
     if (_HG.sid) delete _HG.attsBy[_HG.sid];
-    dispatch(text, images, files, true);
+    dispatch(text, images, files, true, atts);
   }
   async function stopGen() {
     if (!_HG.sid) return;

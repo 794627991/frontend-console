@@ -322,10 +322,13 @@ test('点击委托：「查看完整过程」切会话、「展开」收放—�
 test('发送分流：排在拼引用与忙时排队之前；是不是直达由后端说了算', () => {
   const send = CHAT.slice(CHAT.indexOf('  async function send() {'), CHAT.indexOf('  async function stopGen() {'));
   const at = (s) => { const i = send.indexOf(s); assert.ok(i > 0, 'send() 里找不到：' + s); return i; };
-  assert.ok(at('if (sendRefusedByTeam()) return;') < at('if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === \'lead\' && await sendDirect(text)) return;'),
-    '成员会话先被拦下');
-  assert.ok(at('await sendDirect(text)) return;') < at('text = quoteHead(_HG.quote) + text;'), '排在拼引用之前');
-  assert.ok(at('await sendDirect(text)) return;') < at('if (_HG.busy) {'), '排在忙时排队之前：直达不等负责人');
+  const DIRECT_ASK = "if (mayDirect(text) && teamOf(_HG.sessions, _HG.sid).role === 'lead') {";
+  assert.ok(at('if (sendRefusedByTeam()) return;') < at(DIRECT_ASK), '成员会话先被拦下');
+  assert.ok(at('try { direct = await sendDirect(text); }') < at('text = quoteHead(_HG.quote) + text;'), '排在拼引用之前');
+  assert.ok(at('if (direct) return;') < at('if (_HG.busy) {'), '排在忙时排队之前：直达不等负责人');
+  // 等后端判定的这会儿输入框还没取走：再按回车不许把同一句再判一次
+  assert.ok(at('if (_hgDirectAsking) return;') < at('try { direct = await sendDirect(text); }'), '进去之前先问有没有一次在判');
+  assert.ok(send.includes('finally { _hgDirectAsking = false; }'), '判定完了（成了、抛了都算）才放下');
   const dir = CHAT.slice(CHAT.indexOf('  async function sendDirect(text) {'), CHAT.indexOf('  async function send() {'));
   assert.ok(dir.includes("fetch('/api/harness/team/direct',"));
   assert.ok(dir.includes('body: JSON.stringify({sid, text, prefix: quote, images, files})'), '引用走 prefix、附件跟着走');

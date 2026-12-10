@@ -41,7 +41,9 @@ function sessionRig(src) {
   const fx = fakeFetch();
   const banners = [], switched = [], refreshed = [];
   const hg = { sid: null, model: 'm', cwd: 'D:/w', perm: 'auto', thinkLv: '', vendor: '', models: { groups: [] } };
-  const api = run(until(src, '  function _hgConnForModel(m) {', '  async function dispatch(text, images, files, restoreInput) {'), {
+  const api = run(until(src, '  function _hgConnForModel(m) {',
+    src.includes('restoreInput, atts) {') ? '  async function dispatch(text, images, files, restoreInput, atts) {'
+      : '  async function dispatch(text, images, files, restoreInput) {'), {
     _HG: hg, fetch: fx.fetch, fetchModels: async () => {}, showBanner: (...a) => banners.push(a),
     _hgSaveCwd() {}, projChipLabel() {}, dispatchUi() {},
     _hgTitleEl: el('span'), _hgCwdEl: el('span'),
@@ -289,7 +291,7 @@ test('附件：上传失败——文字照发（不带它），失败原因已�
 });
 
 test('接线：发送从输入卡那个模块取「还有没有附件在传」；进附件的几条路照旧调 uploadFiles', () => {
-  assert.ok(CHAT.includes("import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';"));
+  assert.ok(CHAT.includes("import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderAtts, renderOverlay } from './input-fx.js';"));
   assert.ok(INPUT.includes('export { attsUploaded, attsUploading, selectMention, updateMention, uploadFiles };'));
   const MAIN = readWeb('harness/main.js');
   assert.equal(MAIN.split('uploadFiles(').length - 1, 2, '选文件、粘贴两处');

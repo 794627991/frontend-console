@@ -1,17 +1,34 @@
 import { ICO } from '../core/icons.js';
 import { $, activePortId, connections, esc, showBanner } from '../core/util.js';
-let _cmdLibCache = null;
+let _cmdLibCache = null;     // 成功加载过的那一份；没加载成功过就是 null
+let _cmdLibLoading = null;   // 在途的加载：来要的共用同一趟
 let _cmdDragFrom = -1;   // 拖拽源索引（模块级：重渲染后旧闭包里的残留索引会错序保存）
 async function loadCmdLib() {
   if (_cmdLibCache) return _cmdLibCache;
-  try {
-    const r = await fetch('/api/cmd_lib');
-    const j = await r.json();
-    _cmdLibCache = j.lib || [];
-  } catch (e) { _cmdLibCache = []; }
-  return _cmdLibCache;
+  // 失败不缓存：缓存了「空」，之后往里加一条再保存，就把磁盘上的整库盖掉了（用户实锤过）。
+  // 这一次先给一份空的让界面画得出来，下一次来要重新拉
+  if (!_cmdLibLoading) {
+    _cmdLibLoading = (async () => {
+      try {
+        const r = await fetch('/api/cmd_lib');
+        const j = await r.json();
+        if (!r.ok || !j || j.ok === false || !Array.isArray(j.lib)) throw new Error('bad');
+        _cmdLibCache = j.lib;
+      } catch (e) { _cmdLibCache = null; }
+      return _cmdLibCache || [];
+    })();
+    const done = () => { _cmdLibLoading = null; };
+    _cmdLibLoading.then(done, done);
+  }
+  return _cmdLibLoading;
 }
 async function saveCmdLib(lib) {
+  // 保存是拿加载到的那一份改了再整库覆盖。没成功加载过就保存，依据是失败时给的那份空的——
+  // 存下去就是把磁盘上的整库盖掉
+  if (!_cmdLibCache) {
+    showBanner('命令库还没加载成功，这一次没有保存——请稍后重试', 5000, true);
+    return false;
+  }
   const prev = _cmdLibCache;
   _cmdLibCache = lib;          // 乐观更新（界面立即反映）
   try {
@@ -190,7 +207,7 @@ $('cmdEditSave').onclick = async () => {
   if (_cmdEditIndex < 0 || !lib[_cmdEditIndex]) { closeCmdEditModal(); return; }
   lib[_cmdEditIndex].name = name;
   lib[_cmdEditIndex].cmd = cmd;
-  await saveCmdLib(lib);
+  if (!(await saveCmdLib(lib))) return;   // 没存上：编辑框留着，改过的还在里面
   closeCmdEditModal();
   renderCmdPane();
 };
@@ -206,16 +223,19 @@ function sendCmd(cmd) {
   const conn = connections[activePortId];
   if (conn && conn.term) { try { conn.term.focus(); } catch (_) {} }
 }
+// 往库里加一条（命令内容已经有了就只改名）。存没存上由调用方看返回值
+async function addCmdToLib(name, cmd) {
+  const lib = await loadCmdLib();
+  const exist = lib.findIndex(c => c.cmd === cmd);
+  if (exist >= 0) { lib[exist].name = name || lib[exist].name; }
+  else { lib.push({ name, cmd }); }
+  return saveCmdLib(lib);
+}
 $('cmdAddBtn').onclick = async () => {
   const name = $('cmdAddName').value.trim();
   const cmd = $('cmdAddInput').value.trim();
   if (!cmd) return;
-  const lib = await loadCmdLib();
-  // 去重：命令内容相同则更新名称（不重复添加）
-  const exist = lib.findIndex(c => c.cmd === cmd);
-  if (exist >= 0) { lib[exist].name = name || lib[exist].name; }
-  else { lib.push({ name, cmd }); }
-  await saveCmdLib(lib);
+  if (!(await addCmdToLib(name, cmd))) return;   // 没存上：输入留着，不用重打
   $('cmdAddName').value = '';
   $('cmdAddInput').value = '';
   renderCmdPane();
