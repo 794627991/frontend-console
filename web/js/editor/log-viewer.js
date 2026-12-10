@@ -1,8 +1,8 @@
 import { ICO16 } from '../core/icons.js';
 import { $, activePortId, connections, esc, fcDropZoneOf, fmtTs, set_activePortId,
   showBanner, sortKeyFn, tabs, termArea } from '../core/util.js';
-import { _initTabDrag, extendTabKind, registerTabKind, runTabDisposed, switchTab, takeTabBack,
-  tabSignal } from '../core/tabs.js';
+import { _initTabDrag, extendTabKind, registerTabKind, removeConn, runTabDisposed, switchTab,
+  takeTabBack, tabSignal } from '../core/tabs.js';
 import { vSplitter } from '../core/splitter.js';
 import { interval } from '../core/timers.js';
 import { fileIconHtml } from './file-icons.js';
@@ -817,7 +817,7 @@ function closeLogViewer(portId) {
     // 各域登记的清理 + 作废这个标签页的销毁信号（挂在它上面的分隔条、定时器随之消失）；
     // 必须在移除 DOM 之前
     runTabDisposed(conn);
-    conn.tab.remove(); conn.wrap.remove(); delete connections[portId];
+    conn.tab.remove(); conn.wrap.remove(); removeConn(conn);
   }
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);

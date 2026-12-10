@@ -1,19 +1,22 @@
-// 拖分屏分隔条：拖动本身怎么做（harness subpane.js 的 <sub-resize>），以及拖动期间 PPT
-// 宿主的宽度怎么冻住（doc office-engine.js 的 <pptx-freeze>）。
+// 拖分屏分隔条：分隔条自己的几何与接线（harness subpane.js 的 <sub-resize>），以及拖动期间
+// PPT 宿主的宽度怎么冻住（doc office-engine.js 的 <pptx-freeze>）。
 //
 // 起因（用户报的「有 PPT 在旁边开着时，调整 PPT 和对话区的大小，巨卡」）：PPT 渲染库一见
-// 宿主宽度变了就把整份文档从头重建；分隔条原来每个 mousemove 都直接写一次宽度，窗格宽度
+// 宿主宽度变了就把整份文档从头重建；分隔条每个 mousemove 都直接写一次宽度，窗格宽度
 // 还带着 .25s 过渡——拖动的每一帧宽度都在变，就是每一帧都在重建整个 PPT。
 //
-// 做法同 team-direct.test.mjs：按标记从真实的源文件里切出那段放进 vm，配假的 document /
-// window / 按帧回调 / localStorage 真跑；接线（主模块怎么调、样式怎么配合）读源码钉住。
-// 真界面上的帧率另由真机验证，这里证明的是「拖动期间宿主宽度不变、松手后才变一次」。
+// 拖动本身（合帧、补最后一帧、指针捕获、失焦收场）在 core/drag.js，由 drag.test.mjs 守；
+// 这里把标记段切出来、配上真的拖动器真跑，守的是分隔条自己的事：宽度按 25%~75% 钳制、
+// 记忆只在松手时写、body 的样式类成对、前后各发一条信号、接线对得上。真界面上的帧率
+// 另由真机验证，这里证明的是「拖动期间宿主宽度不变、松手后才变一次」。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { web } from './helpers/load-web.mjs';
+import { ev, install, liveDragListeners, Target } from './helpers/fake-dom.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 /** 行尾统一成 LF：工作区里有的文件是 CRLF，跨行的 includes 不该看行尾的脸色。 */
@@ -24,6 +27,7 @@ const ENG = read('web/js/doc/office-engine.js');
 const PPTX = read('web/js/doc/view/pptx.js');
 const HCSS = read('web/style/harness.css');
 const DCSS = read('web/style/docview.css');
+const { dragable } = await web('core/drag.js');
 
 function cutTag(src, tag) {
   const a = src.indexOf(`// <${tag}>`);
@@ -40,191 +44,150 @@ const mutateSrc = (src, from, to) => {
 const RESIZE = cutTag(SUB, 'sub-resize');
 const FREEZE = cutTag(ENG, 'pptx-freeze');
 
-/** 能挂监听、能触发的假目标（分隔条、document、window 共用）。 */
-class Target {
-  constructor() { this.ls = new Map(); this.on = { added: [], removed: [] }; }
-  addEventListener(type, fn) {
-    if (!this.ls.has(type)) this.ls.set(type, new Set());
-    this.ls.get(type).add(fn);
-    this.on.added.push(type);
-  }
-  removeEventListener(type, fn) {
-    if (this.ls.has(type)) this.ls.get(type).delete(fn);
-    this.on.removed.push(type);
-  }
-  count(type) { return (this.ls.get(type) || new Set()).size; }
-  fire(type, ev) { for (const fn of [...(this.ls.get(type) || [])]) fn(ev); }
-}
 const classList = () => { const o = { added: [], removed: [], _has: false }; return {
   added: o.added, removed: o.removed,
   add(c) { o.added.push(c); o._has = true; },
   remove(c) { o.removed.push(c); o._has = false; },
   has: () => o._has }; };
+const noop = () => {};
 
-/** 假的一套宿主 + 真跑 bindSubResize。窗格右缘在 1200、聊天区总宽 1000。 */
-function mkWorld(src = RESIZE) {
+/** 假的一套宿主 + 真跑 bindSubResize（用的是真的拖动器）。窗格右缘在 1200、聊天区总宽 1000。 */
+function mkWorld(t, src = RESIZE) {
+  const w = install();
+  w.doc.body.classList = classList();
+  t.after(() => w.restore());
+  const store = [];
+  globalThis.localStorage = { setItem: (k, v) => { store.push([k, v]); } };
+  t.after(() => { delete globalThis.localStorage; });
   const el = new Target();
   el.captured = [];
   el.setPointerCapture = (id) => { el.captured.push(id); };
-  const doc = new Target();
-  doc.body = { classList: classList() };
-  doc.events = [];
-  doc.dispatchEvent = (e) => { doc.events.push(e); };
-  const win = new Target();
-  const frames = new Map();
-  let fid = 0;
-  const cancelled = [];
-  const store = [];
-  const ctx = { document: doc, window: win, localStorage: { setItem: (k, v) => { store.push([k, v]); } },
-    requestAnimationFrame: (f) => { frames.set(++fid, f); return fid; },
-    cancelAnimationFrame: (id) => { cancelled.push(id); frames.delete(id); },
-    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } } };
-  vm.runInNewContext(src + '\nthis.bindSubResize = bindSubResize;', ctx);
+  const bind = new Function('dragable', src + '\nreturn bindSubResize;')(dragable);
   const applied = [];
-  ctx.bindSubResize(el, { pane: { style: {}, getBoundingClientRect: () => ({ right: 1200 }) },
-                          region: () => 1000, apply: (p) => applied.push(p), key: () => 'hg-subpane-pct' });
-  const flush = () => { const fs2 = [...frames.values()]; frames.clear(); fs2.forEach((f) => f()); };
-  return { el, doc, win, frames, cancelled, flush, store, applied, cls: doc.body.classList,
-           signals: () => doc.events.map((e) => [e.type, e.detail.on]) };
+  bind(el, { pane: { style: {}, getBoundingClientRect: () => ({ right: 1200 }) },
+             region: () => 1000, apply: (p) => applied.push(p), key: () => 'hg-subpane-pct' });
+  return { ...w, el, store, applied, cls: w.doc.body.classList,
+           signals: () => w.doc.events.map((e) => [e.type, e.detail.on]) };
 }
-const noop = () => {};
+const down = (w, x = 700) => w.el.fire('pointerdown', ev({ clientX: x, pointerId: 1, button: 0, clientY: 0 }));
 
-test('拖动：按住 → 拖 → 松手。宽度按帧写，记忆只在松手时写一次，前后各发一条信号', () => {
-  const w = mkWorld();
-  let moused = 0;
-  w.el.fire('mousedown', { preventDefault: () => { moused++; } });
-  assert.equal(moused, 1, 'mousedown 上拦掉默认动作（不夺焦点、不选中文字）');
-  let pd = 0;
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 127, preventDefault: () => { pd++; } });
-  assert.equal(pd, 0, 'pointerdown 上不拦：拦了会把后面的 mousedown 一起吞掉（ai-browser.js 的拖动保护挂在它上面）');
+test('拖动：按住 → 拖 → 松手。宽度按帧写，记忆只在松手时写一次，前后各发一条信号', (t) => {
+  const w = mkWorld(t);
+  const md = ev({ button: 0 });
+  w.el.fire('mousedown', md);
+  assert.equal(md.prevented(), 1, 'mousedown 上拦掉默认动作（不夺焦点、不选中文字）');
+  const pd = ev({ clientX: 700, pointerId: 127, button: 0, clientY: 0 });
+  w.el.fire('pointerdown', pd);
+  assert.equal(pd.prevented(), 0, 'pointerdown 上不拦：拦了会把后面的 mousedown 一起吞掉（ai-browser.js 的拖动保护挂在它上面）');
   assert.deepEqual(w.cls.added, ['fc-split-drag'], '拖动期间 body 带着类：样式据此关掉窗格宽度的过渡');
   assert.deepEqual(w.signals(), [['fc-split-drag', true]], '开始：通知文档视图把自己的宽度冻住');
   assert.deepEqual(w.el.captured, [127], '指针捕获在分隔条上：划进网页视图 / 移出窗口后照样收得到 move 与 up');
-  assert.equal(w.doc.count('pointermove') + w.doc.count('pointerup') + w.doc.count('pointercancel'), 3);
-  assert.equal(w.win.count('blur'), 1, '窗口失焦也算松手');
-  for (const x of [650, 600, 550, 500]) w.doc.fire('pointermove', { clientX: x });
+  for (const x of [650, 600, 550, 500]) w.doc.fire('pointermove', ev({ clientX: x, clientY: 0 }));
   assert.deepEqual(w.applied, [], '还没到下一帧：不写宽度');
   assert.equal(w.frames.size, 1, '四个 move 只排一帧');
   w.flush();
   assert.deepEqual(w.applied, [70], '(1200 − 500) / 1000');
-  w.doc.fire('pointerup', {});
+  w.doc.fire('pointerup', ev({}));
   assert.deepEqual(w.applied.slice(-1), [70], '松手时把最后的位置落到窗格上');
   assert.equal(w.cls.has(), false, '松手：类去掉，宽度过渡恢复');
   assert.deepEqual(w.signals(), [['fc-split-drag', true], ['fc-split-drag', false]], '结束：文档视图才按新宽度重建一次');
   assert.deepEqual(w.store, [['hg-subpane-pct', '70.00']], '记忆只在松手时写一次');
-  for (const t of ['pointermove', 'pointerup', 'pointercancel']) assert.equal(w.doc.count(t), 0, '松手后卸掉 ' + t);
-  assert.equal(w.win.count('blur'), 0, '松手后卸掉 blur');
-  assert.deepEqual(w.store.length, 1);
+  assert.equal(liveDragListeners(w, w.el), 0, '松手后拖动监听全摘');
 });
 
-test('拖动：最后一下来不及等到那一帧就松手——取消那一帧，位置照样落准', () => {
-  const w = mkWorld();
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: noop });
-  w.doc.fire('pointermove', { clientX: 640 });
-  w.doc.fire('pointermove', { clientX: 610 });
+test('拖动：最后一下来不及等到那一帧就松手——取消那一帧，位置照样落准', (t) => {
+  const w = mkWorld(t);
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 640, clientY: 0 }));
+  w.doc.fire('pointermove', ev({ clientX: 610, clientY: 0 }));
   assert.equal(w.frames.size, 1);
-  w.doc.fire('pointerup', {});
+  w.doc.fire('pointerup', ev({}));
   assert.equal(w.frames.size, 0, '排着的那一帧取消掉');
   assert.equal(w.cancelled.length, 1);
   assert.deepEqual(w.applied, [59]);
   assert.deepEqual(w.store, [['hg-subpane-pct', '59.00']]);
 });
 
-test('拖动：宽度夹在聊天区总宽的 25%~75% 之间', () => {
-  const w = mkWorld();
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: noop });
-  for (const x of [10, 2000]) { w.doc.fire('pointermove', { clientX: x }); w.flush(); }
-  w.doc.fire('pointerup', {});
+test('拖动：宽度夹在聊天区总宽的 25%~75% 之间', (t) => {
+  const w = mkWorld(t);
+  down(w);
+  for (const x of [10, 2000]) { w.doc.fire('pointermove', ev({ clientX: x, clientY: 0 })); w.flush(); }
+  w.doc.fire('pointerup', ev({}));
   assert.deepEqual(w.applied, [75, 25, 25]);
 });
 
-test('拖动：按住没动就松手，什么也不改', () => {
-  const w = mkWorld();
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: noop });
+test('拖动：按住没动（或者只抖了两三像素）就松手，什么也不改', (t) => {
+  const w = mkWorld(t);
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 701, clientY: 0, clientY: 0 }));
   assert.deepEqual(w.signals(), [['fc-split-drag', true]]);
-  w.doc.fire('pointerup', {});
+  w.doc.fire('pointerup', ev({}));
   assert.deepEqual(w.applied, []);
   assert.deepEqual(w.store, [], '没动过不写记忆');
   assert.equal(w.cls.has(), false);
   assert.deepEqual(w.signals(), [['fc-split-drag', true], ['fc-split-drag', false]], '信号成对：冻了就一定放开');
   // 再按一次照样能拖（上一次的结束把状态清干净了）
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: noop });
-  w.doc.fire('pointermove', { clientX: 500 });
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 500, clientY: 0 }));
   w.flush();
   assert.deepEqual(w.applied, [70]);
 });
 
-test('拖动：窗口失焦也算松手——类、监听、信号都要收干净', () => {
-  const w = mkWorld();
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: noop });
-  w.doc.fire('pointermove', { clientX: 500 });
-  w.win.fire('blur', {});
+test('拖动：窗口失焦也算松手——类、监听、信号都要收干净', (t) => {
+  const w = mkWorld(t);
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 500, clientY: 0 }));
+  w.win.fire('blur', ev({}));
   assert.equal(w.cls.has(), false, '失焦了类还留着：窗格从此没有宽度过渡、PPT 一直冻着宽度');
   assert.deepEqual(w.signals(), [['fc-split-drag', true], ['fc-split-drag', false]]);
-  assert.equal(w.doc.count('pointermove'), 0, '失焦后卸掉 pointermove');
-  assert.equal(w.doc.count('pointerup'), 0, '失焦后卸掉 pointerup');
-  assert.equal(w.win.count('blur'), 0, '失焦后卸掉 blur');
-  assert.deepEqual(w.applied, [70]);
+  assert.equal(liveDragListeners(w, w.el), 0, '失焦后拖动监听全摘');
+  assert.deepEqual(w.applied, [70], '最后一下照样落下');
+  assert.deepEqual(w.store, [['hg-subpane-pct', '70.00']], '拖过的位置照记');
 });
 
-test('拖动：指针捕获不了（旧环境 / 指针已经抬起）照样能拖', () => {
-  const w = mkWorld();
+test('拖动：指针捕获不了（旧环境 / 指针已经抬起）照样能拖', (t) => {
+  const w = mkWorld(t);
   w.el.setPointerCapture = () => { throw new Error('NotFoundError'); };
-  w.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: noop });
-  w.doc.fire('pointermove', { clientX: 500 });
-  w.doc.fire('pointerup', {});
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 500, clientY: 0 }));
+  w.doc.fire('pointerup', ev({}));
   assert.deepEqual(w.applied, [70]);
 });
 
-test('拖动：拆掉一处，结果必须变（变异对照）', () => {
-  const down = (w, x = 700) => w.el.fire('pointerdown', { clientX: x, pointerId: 1, preventDefault: noop });
-  // 不按帧合并：每个 move 立刻写宽度
-  const noFrame = mkWorld(mutateSrc(RESIZE, 'if (!frame) frame = requestAnimationFrame(apply);', 'apply();'));
-  down(noFrame);
-  noFrame.doc.fire('pointermove', { clientX: 600 });
-  assert.deepEqual(noFrame.applied, [60], '变异之后 move 一来就写宽度');
-  // 在 pointerdown 上拦默认动作
-  const pdSrc = mutateSrc(RESIZE, 'if (dragging) return;', 'if (dragging) return;\n    e.preventDefault();');
-  let pd = 0;
-  const world = mkWorld(pdSrc);
-  world.el.fire('pointerdown', { clientX: 700, pointerId: 1, preventDefault: () => { pd++; } });
-  assert.equal(pd, 1, '变异之后 pointerdown 也拦默认动作了');
-  // 不发开始信号
-  const noSig = mkWorld(mutateSrc(RESIZE,
-    "document.dispatchEvent(new CustomEvent('fc-split-drag', { detail: { on: true } }));", ''));
-  down(noSig);
-  assert.deepEqual(noSig.signals(), [], '变异之后文档视图不知道拖动开始了');
-  // 不加类（宽度过渡关不掉）
-  const noCls = mkWorld(mutateSrc(RESIZE, "document.body.classList.add('fc-split-drag');", ''));
-  down(noCls);
-  assert.deepEqual(noCls.cls.added, []);
-  // 拖动过程中就写记忆
-  const earlyStore = mkWorld(mutateSrc(RESIZE, 'moved = true;', "moved = true; localStorage.setItem(deps.key(), 'x');"));
-  down(earlyStore);
-  earlyStore.doc.fire('pointermove', { clientX: 600 });
-  earlyStore.doc.fire('pointermove', { clientX: 650 });
-  earlyStore.doc.fire('pointerup', {});
-  assert.equal(earlyStore.store.length, 3, '变异之后每个 move 都写一次 localStorage');
-  // 不捕获指针
-  const noCap = mkWorld(mutateSrc(RESIZE, 'try { el.setPointerCapture(e.pointerId); } catch (_) {}', ''));
-  down(noCap);
-  assert.deepEqual(noCap.el.captured, []);
-  // 不挂失焦
-  const noBlur = mkWorld(mutateSrc(RESIZE, "window.addEventListener('blur', end);", ''));
-  down(noBlur);
-  noBlur.win.fire('blur', {});
-  assert.equal(noBlur.cls.has(), true, '变异之后失焦了拖动收不了场');
-  // 结束时不补最后一下
-  const noTail = mkWorld(mutateSrc(RESIZE, 'if (moved) apply();', ''));
-  down(noTail);
-  noTail.doc.fire('pointermove', { clientX: 500 });
-  noTail.doc.fire('pointerup', {});
-  assert.deepEqual(noTail.applied, [], '变异之后最后一下来不及等到那一帧就丢了');
-  // 结束时不清类
-  const keepCls = mkWorld(mutateSrc(RESIZE, "document.body.classList.remove('fc-split-drag');", ''));
-  down(keepCls);
-  keepCls.doc.fire('pointerup', {});
-  assert.equal(keepCls.cls.has(), true);
+test('拖动：拆掉一处，结果必须变（变异对照）', (t) => {
+  // 假宿主全局只有一份：换下一份之前先把上一份还原掉
+  let w = mkWorld(t, mutateSrc(RESIZE, "    event: 'fc-split-drag',\n", ''));        // 不发信号
+  down(w);
+  assert.deepEqual(w.signals(), [], '变异之后文档视图不知道拖动开始了');
+  w.restore();
+  w = mkWorld(t, mutateSrc(RESIZE, "      document.body.classList.add('fc-split-drag');\n", ''));   // 不加类
+  down(w);
+  assert.deepEqual(w.cls.added, [], '变异之后宽度过渡关不掉');
+  w.restore();
+  w = mkWorld(t, mutateSrc(RESIZE, "      document.body.classList.remove('fc-split-drag');\n", ''));   // 结束时不去类
+  down(w);
+  w.doc.fire('pointerup', ev({}));
+  assert.equal(w.cls.has(), true, '变异之后松手了类还在');
+  w.restore();
+  w = mkWorld(t, mutateSrc(RESIZE, 'g.pct = Math.min(75, Math.max(25, (g.right - e.clientX) / g.region * 100));',
+                           'g.pct = (g.right - e.clientX) / g.region * 100;'));                        // 钳制去掉
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 10, clientY: 0 }));
+  w.doc.fire('pointerup', ev({}));
+  assert.deepEqual(w.applied, [119], '变异之后拖出聊天区也不钳');
+  w.restore();
+  w = mkWorld(t, mutateSrc(RESIZE, 'if (moved) { try { localStorage.setItem(deps.key(), g.pct.toFixed(2)); } catch (_) {} }',
+                           "try { localStorage.setItem(deps.key(), g.pct.toFixed(2)); } catch (_) {}"));   // 没动也写记忆
+  down(w);
+  w.doc.fire('pointerup', ev({}));
+  assert.deepEqual(w.store, [['hg-subpane-pct', '0.00']], '变异之后没动过也把 0% 写进记忆');
+  w.restore();
+  w = mkWorld(t, mutateSrc(RESIZE, 'localStorage.setItem(deps.key(), g.pct.toFixed(2))',
+                           "localStorage.setItem('x', g.pct.toFixed(2))"));                               // 记忆键写死
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 500, clientY: 0 }));
+  w.doc.fire('pointerup', ev({}));
+  assert.deepEqual(w.store, [['x', '70.00']], '变异之后写到了别的键上');
 });
 
 test('标记段不依赖模块状态：窗格、量宽、写宽度、记忆键都从 deps 来', () => {
@@ -232,13 +195,16 @@ test('标记段不依赖模块状态：窗格、量宽、写宽度、记忆键�
     assert.ok(!new RegExp('(^|[^\\w.])' + name.replace(/[.(]/g, '\\$&') + '\\b').test(RESIZE), '标记段里不该出现 ' + name);
   }
   assert.ok(!/^\s*import\s/m.test(RESIZE) && !/\bexport\s/.test(RESIZE), '标记段里不该有 import / export');
+  assert.ok(!/document\.addEventListener\('(pointermove|mousemove|mouseup|pointerup)'/.test(RESIZE),
+    '分隔条自己不挂拖动监听——那是 core/drag.js 的事');
 });
 
-test('接线：主模块把分隔条交给窗格模块装拖动；样式在拖动期间关过渡、保持调宽光标', () => {
+test('接线：主模块把分隔条交给窗格模块装拖动；拖动器从公共模块来；样式在拖动期间关过渡、保持调宽光标', () => {
   assert.ok(MAIN.includes('if (_subRes) _subBindResize(_subRes);'), '主模块只负责把分隔条交出去');
   assert.ok(MAIN.includes("_subActivate, _subActiveBySidForget, _subBindResize, _subDirEnsure"),
     '_subBindResize 得从 subpane.js import 进来');
   assert.ok(!MAIN.includes("document.addEventListener('mousemove', move)"), '旧的拖动实现（每个 move 直接写宽度）不许还在');
+  assert.ok(SUB.includes("import { dragable } from '../core/drag.js';"), '拖动器是 core/drag.js 的那一个');
   const at = SUB.indexOf('function _subBindResize(el) {');
   assert.ok(at >= 0);
   const bind = SUB.slice(at, SUB.indexOf('\n  }\n', at));

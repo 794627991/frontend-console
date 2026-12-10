@@ -1,3 +1,4 @@
+import { dragable } from '../core/drag.js';
 import { ICO } from '../core/icons.js';
 import { $, _fmtSize, esc, showBanner } from '../core/util.js';
 import { __webUiIsOwner } from './web-panel.js';
@@ -117,6 +118,49 @@ async function refreshTftp() {
     refreshTftp();
   });
 });
+// <tftp-resize>
+/** TFTP 面板拖分隔条调高度。拖动本身（按下、合帧、失焦与 Esc 收场）在 core/drag.js 的
+ *  dragable；这里只管几何与判定，面板的状态都从 deps 来：
+ *    bounds()         [下限, 上限]；父容器不可测时 null（这一帧跳过）
+ *    isCollapsed()    现在是不是折叠态
+ *    setCollapsed(on) 折叠 / 展开并落盘
+ *    setDragging(on)  拖动开始 / 结束（面板的让位判断与把手样式靠它）
+ *    save()           一次正常拖完之后保存高度
+ *  三条规矩：
+ *  · 向上拖增大；上下限与恢复同一口径（硬编码的常量在小窗口下会和恢复逻辑打架）
+ *  · 拖到阈值以下 → 预览贴标题栏，松手折叠（VSCode 面板语义）
+ *  · 纯点击（按下-抬起没挪够）不是拖拽：折叠态轻点分隔条 = 展开 */
+function tftpDrag(resizer, pane, deps) {
+  const COLLAPSE_TH = 90;      // 拖到 90px 以下 → 松手折叠
+  let y = 0, h = 0, collapse = false;   // 按下点的纵坐标、按下时的高度、本次是否将折叠
+  dragable(resizer, {
+    start(e) { y = e.clientY; h = pane.offsetHeight; collapse = false; deps.setDragging(true); },
+    move(e) {
+      const b = deps.bounds();
+      if (!b) return;
+      const raw = h + (y - e.clientY);
+      if (raw < COLLAPSE_TH) {
+        collapse = true;
+        const headEl = pane.querySelector('.tftp-head');
+        pane.style.height = (headEl ? headEl.offsetHeight : 34) + 'px';
+        return;
+      }
+      collapse = false;
+      pane.style.height = Math.max(b[0], Math.min(raw, b[1])) + 'px';
+    },
+    end(e, moved, reason) {
+      deps.setDragging(false);
+      if (reason !== 'up') return;       // 失焦 / Esc：这次拖动不作数（不折叠、不保存）
+      if (!moved) {
+        if (deps.isCollapsed()) deps.setCollapsed(false);
+        return;
+      }
+      if (collapse) { deps.setCollapsed(true); return; }
+      deps.save();
+    },
+  });
+}
+// </tftp-resize>
 // TFTP 面板高度拖拽调节 + localStorage 记忆
 (function initTftpResizer() {
   const resizer = $('tftpResizer');
@@ -127,11 +171,8 @@ async function refreshTftp() {
   // 存的值本身保留，窗口再变大仍能恢复原高度（整个丢弃的话，最大化里
   // 拖到 900px、下次小窗口启动就等于没存）。
   let _savedH = 0;
-  let dragging = false, startY = 0, startH = 0;   // 声明上移（_applySaved 让位判断需要，避免 TDZ）
+  let dragging = false;        // 声明上移（_applySaved 让位判断需要，避免 TDZ）
   let _collapsed = false;      // 折叠态（只剩标题栏，VSCode 面板语义）
-  let _dragCollapse = false;   // 拖拽过程中「本次将折叠」预判
-  let _dragMoved = false;      // 纯点击（无位移）≠拖拽
-  const COLLAPSE_TH = 90;      // 拖到 90px 以下 → 松手折叠
   try { _savedH = parseInt(localStorage.getItem('tftpPaneH') || '', 10) || 0; } catch(e) {}
   try { _collapsed = localStorage.getItem('tftpPaneCollapsed') === '1'; } catch(e) {}
 
@@ -192,6 +233,27 @@ async function refreshTftp() {
     const hi = Math.max(0, Math.min(window.innerHeight - 200, avail - 60));
     const lo = Math.max(0, Math.min(60, hi));
     return [lo, hi];
+  }
+  // 一次拖拽正常松手之后：从折叠态拖开的先摘折叠类（不走 _setCollapsed 的
+  // _applySaved，保住本次拖出来的高度），再按常规保存。
+  // 摘类必须同步本地折叠键（残留 '1' 会导致同端口重启闪跳/三态错乱）
+  function _saveDraggedH() {
+    if (_collapsed) {
+      _collapsed = false;
+      pane.classList.remove('collapsed');
+      try { localStorage.setItem('tftpPaneCollapsed', '0'); } catch (e) {}
+    }
+    try {
+      // 保存侧加值域守卫——父容器异常压缩态下 offsetHeight 可能
+      // 落到离谱小值，别把坏值写进记忆（<60 一律不存，保留旧值）
+      const h = pane.offsetHeight;
+      if (h >= 60) {
+        localStorage.setItem('tftpPaneH', h);
+        _savedH = h;   // 同步内存值，resize 才有正确意图高度
+        _uploadSaved();   // 服务端持久化（跨启动端口变化不丢）
+        try { console.debug('[tftp-pane] 记忆高度', h); } catch (e) {}
+      }
+    } catch(e) {}
   }
   function _clampPaneH(h) {
     const b = _paneBounds();
@@ -310,81 +372,12 @@ async function refreshTftp() {
   try {
     new ResizeObserver(_coalesced).observe(pane.parentElement || pane);
   } catch (e) {}
-  resizer.addEventListener('mousedown', e => {
-    dragging = true; startY = e.clientY; startH = pane.offsetHeight;
-    resizer.classList.add('dragging');
-    document.body.style.userSelect = 'none';
-    e.preventDefault();
-  });
-  document.addEventListener('mousemove', e => {
-    if (!dragging) return;
-    _dragMoved = true;                 // 有位移才算拖拽
-    // 向上拖增大：clientY 减小 → 高度增加。上下限与恢复同一口径
-    // （硬编码 180 / innerHeight-200 会在小窗口下与恢复逻辑打架）。
-    // _paneBounds 可测性守卫（父容器隐藏时 null，跳过该帧）
-    const b = _paneBounds();
-    if (!b) return;
-    const raw = startH + (startY - e.clientY);
-    // （VSCode 语义）：拖到阈值以下 → 预览贴标题栏，松手折叠
-    if (raw < COLLAPSE_TH) {
-      _dragCollapse = true;
-      const headEl = pane.querySelector('.tftp-head');
-      pane.style.height = (headEl ? headEl.offsetHeight : 34) + 'px';
-      return;
-    }
-    _dragCollapse = false;
-    const h = Math.max(b[0], Math.min(raw, b[1]));
-    pane.style.height = h + 'px';
-  });
-  // mouseup 丢失（系统弹窗/切窗）也不能粘手+残留折叠判定
-  const _dragReset = () => {
-    dragging = false;
-    _dragCollapse = false;
-    _dragMoved = false;
-    resizer.classList.remove('dragging');
-    document.body.style.userSelect = '';
-  };
-  window.addEventListener('blur', _dragReset);
-  document.documentElement.addEventListener('mouseleave', _dragReset);
-  document.addEventListener('mouseup', () => {
-    if (!dragging) return;
-    dragging = false;
-    resizer.classList.remove('dragging');
-    document.body.style.userSelect = '';
-    // 纯点击（按下-抬起无位移）≠拖拽——折叠态轻点
-    // 分隔条按「点击展开」处理（走 _setCollapsed 的记忆/默认高度），
-    // 绝不读 CSS 50% 的瞬时 offsetHeight 污染高度记忆；展开态轻点=无操作
-    if (!_dragMoved) {
-      _dragCollapse = false;
-      if (_collapsed) _setCollapsed(false);
-      return;
-    }
-    _dragMoved = false;
-    // 本次拖拽判定折叠 → 折叠（保留 _savedH=上次展开高度，VSCode 同款）
-    if (_dragCollapse) {
-      _dragCollapse = false;
-      _setCollapsed(true);
-      return;
-    }
-    // 从折叠态拖开 → 摘折叠类（不走红 _setCollapsed 的 _applySaved，
-    // 保住本次拖出来的高度），再按常规保存。
-    // 摘类必须同步本地折叠键（残留 '1' 会导致同端口重启闪跳/三态错乱）
-    if (_collapsed) {
-      _collapsed = false;
-      pane.classList.remove('collapsed');
-      try { localStorage.setItem('tftpPaneCollapsed', '0'); } catch (e) {}
-    }
-    try {
-      // 保存侧加值域守卫——父容器异常压缩态下 offsetHeight 可能
-      // 落到离谱小值，别把坏值写进记忆（<60 一律不存，保留旧值）
-      const h = pane.offsetHeight;
-      if (h >= 60) {
-        localStorage.setItem('tftpPaneH', h);
-        _savedH = h;   // 同步内存值，resize 才有正确意图高度
-        _uploadSaved();   // 服务端持久化（跨启动端口变化不丢）
-        try { console.debug('[tftp-pane] 记忆高度', h); } catch (e) {}
-      }
-    } catch(e) {}
+  tftpDrag(resizer, pane, {
+    bounds: _paneBounds,
+    isCollapsed: () => _collapsed,
+    setCollapsed: _setCollapsed,
+    setDragging: (on) => { dragging = on; if (on) resizer.classList.add('dragging'); else resizer.classList.remove('dragging'); },
+    save: _saveDraggedH,
   });
 })();
 

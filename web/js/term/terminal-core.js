@@ -198,7 +198,6 @@ function buildTerminal(portId, meta) {
     termSearchResults: wrap.querySelector('.term-search-results'),
     termSearchCount: wrap.querySelector('.term-search-count'),
     termSearchState: { q: '', ex: '', results: [], idx: 0 },
-    termSplitMove: null, termSplitUp: null,
   };
 
   // ---- 创建 xterm 实例 ----

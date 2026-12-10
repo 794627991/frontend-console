@@ -15,6 +15,7 @@
 // console 里 import('./web/js/core/backend-log.js')
 // .then(m => m.__backendLogToggle())）；ICO16/showBanner 经静态 import
 // 解析，模块执行时依赖方一定已求值完。
+import { dragable } from './drag.js';
 import { shell } from './shell.js';
 import { ICO16 } from './icons.js';
 import { esc, showBanner } from './util.js';
@@ -265,46 +266,27 @@ let panel = null;
   function makeDraggable(el) {
     const head = el.querySelector('.bl-head');
     head.style.cursor = 'move';
-    let sx = 0, sy = 0, ox = 0, oy = 0, dragging = false;
-    head.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button, select')) return;   // 别拖到按钮上
-      dragging = true;
-      const r = el.getBoundingClientRect();
-      // left/top 绝对定位：拖动按像素写，先把当前几何固化下来
-      el.style.left = r.left + 'px';
-      el.style.top = r.top + 'px';
-      el.style.width = r.width + 'px';
-      el.style.height = r.height + 'px';
-      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
-      e.preventDefault();
-      document.body.style.userSelect = 'none';
-      const move = (ev) => {
-        if (!dragging) return;
-        let nx = ox + (ev.clientX - sx);
-        let ny = oy + (ev.clientY - sy);
+    let sx = 0, sy = 0, ox = 0, oy = 0;
+    dragable(head, {
+      skip: (e) => !!(e.target.closest && e.target.closest('button, select')),   // 标题栏里的按钮与筛选框不拖
+      start(e) {
+        const r = el.getBoundingClientRect();
+        // left/top 绝对定位：拖动按像素写，先把当前几何固化下来
+        el.style.left = r.left + 'px';
+        el.style.top = r.top + 'px';
+        el.style.width = r.width + 'px';
+        el.style.height = r.height + 'px';
+        sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+      },
+      move(e) {
         // 钳在视口内，别拖到看不见的地方
-        nx = Math.max(-el.offsetWidth + 60, Math.min(nx, window.innerWidth - 60));
-        ny = Math.max(0, Math.min(ny, window.innerHeight - 40));
+        const nx = Math.max(-el.offsetWidth + 60, Math.min(ox + (e.clientX - sx), window.innerWidth - 60));
+        const ny = Math.max(0, Math.min(oy + (e.clientY - sy), window.innerHeight - 40));
         el.style.left = nx + 'px';
         el.style.top = ny + 'px';
-      };
-      const up = () => {
-        dragging = false;
-        document.body.style.userSelect = '';
-        document.removeEventListener('mousemove', move);
-        document.removeEventListener('mouseup', up);
-        window.removeEventListener('blur', up);
-        document.removeEventListener('keydown', onEsc);
-        savePos();
-      };
-      // Alt+Tab / 窗口失焦时 mouseup 可能永远收不到——会留下
-      // body.userSelect='none' 永久锁死（全站文字选不中）且位置不落盘：
-      // blur + Esc 双兜底（与 web/js/term/sidebar-resize.js 的既有兜底一致）。
-      const onEsc = (ev) => { if (ev.key === 'Escape') up(); };
-      document.addEventListener('mousemove', move);
-      document.addEventListener('mouseup', up);
-      window.addEventListener('blur', up);
-      document.addEventListener('keydown', onEsc);
+      },
+      // 窗口失焦时松手事件可能永远收不到，位置照样要落盘：哪一路结束都存
+      end: savePos,
     });
   }
 

@@ -3,6 +3,8 @@ import { $, _HK, connections, esc, hkMatch, showBanner } from '../core/util.js';
 import { _edConfirm } from '../core/dialog.js';
 import { addTermInit, addTermKeyHook, termSendRaw } from './terminal-core.js';
 import { hideCtxMenu } from '../core/ctx-menu.js';
+import { vSplitter } from '../core/splitter.js';
+import { tabSignal } from '../core/tabs.js';
 // 面板搜索框已按用户要求移除（终端分栏搜索是唯一入口）。
 // searchInput/searchCount/searchPrev/searchNext 的残留引用一律判空。
 function _srEl(id) { return document.getElementById(id); }
@@ -208,26 +210,13 @@ function jumpToTermHit(conn, idx) {
 function highlightTermHit(conn, idx) {
   conn.termSearchResults.querySelectorAll('.hline').forEach((el, i) => el.classList.toggle('active', i === idx));
 }
-// 拖分隔条调分栏高度（仿 initLogSplitter）
+// 拖分隔条调分栏高度：怎么拖在 core/splitter.js 的 vSplitter（往上拖变高、钳制范围）
 function initTermSplitter(conn) {
-  const splitter = conn.wrap.querySelector('.term-search-splitter');
-  const pane = conn.termSearchPane;
-  let dragging = false, startY = 0, startH = 0;
-  splitter.addEventListener('mousedown', e => {
-    dragging = true; startY = e.clientY; startH = pane.offsetHeight;
-    document.body.style.cursor = 'row-resize'; e.preventDefault();
+  vSplitter(conn.wrap.querySelector('.term-search-splitter'), conn.termSearchPane, conn.wrap, {
+    signal: tabSignal(conn),
+    // 分栏高度变了，终端跟着重量一次尺寸
+    onEnd: () => { try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch (e) {} },
   });
-  conn.termSplitMove = e => {
-    if (!dragging) return;
-    const dh = e.clientY - startY;
-    const newH = Math.max(60, Math.min(startH - dh, conn.wrap.clientHeight - 100));
-    pane.style.height = newH + 'px';
-  };
-  conn.termSplitUp = () => {
-    if (dragging) { dragging = false; document.body.style.cursor = ''; try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){} }
-  };
-  document.addEventListener('mousemove', conn.termSplitMove);
-  document.addEventListener('mouseup', conn.termSplitUp);
 }
 
 // ---- 感知标签：实时数据流（全局 SSE） ----

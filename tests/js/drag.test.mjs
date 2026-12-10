@@ -109,6 +109,11 @@ test('死区与方向：抖两像素不算拖；只看一个方向的把手，�
   down(both, 100, 100);
   move(both, 100, 103);
   assert.equal(both.frames.size, 1, '没给方向：哪个方向过线都算');
+  const nan = swap(t, prev);
+  prev = nan;
+  down(nan, 100, 100);
+  nan.doc.fire('pointermove', ev({}));
+  assert.equal(nan.frames.size, 0, '拿不到坐标（位移不是数值）：不算拖，宁可不拖');
   const still = swap(t, prev);
   down(still, 100, 100);
   move(still, 102, 100);
@@ -271,6 +276,49 @@ test('unbind：摘掉把手上的监听；拖到一半先收干净', (t) => {
   assert.deepEqual(mid.log.at(-1), ['end', true, 'cancel']);
   assert.equal(liveDragListeners(mid, mid.el), 0);
   mid.unbind();                                    // 重复解绑不抛
+});
+
+test('capture: false——把手里有可点的东西时不捕获指针（捕获会把点击的目标改成把手）', (t) => {
+  const w = world(t, { capture: false });
+  down(w);
+  assert.deepEqual(w.el.captured, [], '没有调 setPointerCapture');
+  assert.equal(w.el.count('lostpointercapture'), 0, '没捕获就没有「捕获丢失」这一路，不挂那个监听');
+  move(w, 150, 50);
+  w.flush();
+  assert.deepEqual(w.log.at(-1), ['move', 50, 0], '不捕获照样能拖');
+  w.doc.fire('pointerup', ev({}));
+  assert.deepEqual(w.log.at(-1), ['end', true, 'up']);
+});
+
+test('对照（变异）：capture: false 照样捕获——把手里的东西就点不到了', async (t) => {
+  const bad = await mutant('    if (o.capture !== false) {', '    if (true) {');
+  const w = world(t, { capture: false }, bad);
+  down(w);
+  assert.deepEqual(w.el.captured, [7], '变异体无视 capture: false');
+  assert.equal(w.el.count('lostpointercapture'), 1);
+});
+
+test('movedPx：死区按把手定（任务板要挪过 5 像素才算拖，没挪过松开算点击）', (t) => {
+  let prev = world(t, { movedPx: 5 });
+  down(prev, 100, 100);
+  move(prev, 104, 104);
+  assert.equal(prev.frames.size, 0, '没挪过 5 像素：不排帧');
+  prev.doc.fire('pointerup', ev({}));
+  assert.deepEqual(prev.log, [['start', 100, 100], ['end', false, 'up']], '算点击：没拖过');
+  prev = swap(t, prev, { movedPx: 5 });
+  down(prev, 100, 100);
+  move(prev, 106, 100);
+  assert.equal(prev.frames.size, 1, '挪过 5 像素才排帧');
+  prev.doc.fire('pointerup', ev({}));
+  assert.deepEqual(prev.log.at(-1), ['end', true, 'up']);
+});
+
+test('对照（变异）：movedPx 不生效——死区退回 2 像素，任务板上手一抖就被当成拖动', async (t) => {
+  const bad = await mutant("const movedPx = o.movedPx == null ? MOVED_PX : o.movedPx;", "const movedPx = MOVED_PX;");
+  const w = world(t, { movedPx: 5 }, bad);
+  down(w, 100, 100);
+  move(w, 104, 100);
+  assert.equal(w.frames.size, 1, '变异体挪 4 像素就排帧了');
 });
 
 test('start 抛错：当没按——不留进行中的状态，下一次照常', (t) => {

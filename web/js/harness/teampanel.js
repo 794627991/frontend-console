@@ -22,6 +22,7 @@
 // 模块求值顺序（对方的 const 还没初始化）。登记与布线都在 teamMount 里，由 main.js 的
 // buildClaudeHarnessTab 在面板 DOM 就位后调。
 import { _ddConfirm } from '../core/dialog.js';
+import { dragable } from '../core/drag.js';
 import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { _HG, _hDrawerName } from './base.js';
@@ -519,7 +520,7 @@ function _ensurePane() {
   sc.addEventListener('click', _onPane);
   const view = _T.el.view;
   view.addEventListener('wheel', _onWheel, { passive: false });
-  view.addEventListener('mousedown', _onDown);
+  _T.unbindDrag = _teamDrag(view);
   // 面板从隐藏变可见（切 tab / 展开窗格）时成员树的连线要重算：隐藏时量不到尺寸；
   // 视图尺寸变了（拖分隔条 / 窗口大小变了）也重新适配一次
   _T.ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => { _fit(); _trunks(); }) : null;
@@ -555,9 +556,9 @@ function _stopPoll() {
   if (_T.poll) { clearInterval(_T.poll); _T.poll = 0; }
   if (_T.tick) { clearInterval(_T.tick); _T.tick = 0; }
   if (_T.ro) { try { _T.ro.disconnect(); } catch (_) {} _T.ro = null; }
-  _onUp();
+  _teamStopDrag();
   _T.sc = null; _T.el = {}; _T.data = null; _T.errAt = 0; _T.errText = ''; _T.inflight = false;
-  _T.drag = null; _T.touched = false; _T.layout = 'tree'; _T.scale = 1; _T.tx = 0; _T.ty = 0;
+  _T.touched = false; _T.layout = 'tree'; _T.scale = 1; _T.tx = 0; _T.ty = 0;
 }
 
 function _paneShown() {
@@ -926,37 +927,29 @@ function _onWheel(e) {
   _zoom(e.deltaY > 0 ? -0.1 : 0.1, e.clientX, e.clientY);
 }
 
-function _onDown(e) {
-  if (e.button !== 0) return;
-  _onUp();                                    // 上一次没收到 mouseup（窗口失焦）
-  _T.drag = { x0: e.clientX, y0: e.clientY, tx0: _T.tx, ty0: _T.ty, moved: false };
-  window.addEventListener('mousemove', _onMove);
-  window.addEventListener('mouseup', _onUp);
+/** 按住画布拖动 = 平移任务板；没挪过 5 像素就松开算点击（卡片上按下再松开 = 切会话）。 */
+function _teamDrag(view) {
+  let g = null;                 // 进行中的那一次：按下点与按下时的平移量
+  return dragable(view, {
+    movedPx: 5,
+    // 卡片靠点击（滚动容器上委托、按 e.target 找）：捕获会把点击的目标改成画布，不能开
+    capture: false,
+    start(e) { g = { x0: e.clientX, y0: e.clientY, tx0: _T.tx, ty0: _T.ty }; },
+    move(e) {
+      view.classList.add('dragging');
+      _T.tx = g.tx0 + (e.clientX - g.x0); _T.ty = g.ty0 + (e.clientY - g.y0);
+      _T.touched = true;
+      _apply(false);
+    },
+    end(e, moved) {
+      view.classList.remove('dragging');
+      // 拖过就把紧随其后的那一次 click 吞掉（鼠标在卡片上松开时浏览器还会补一次 click）
+      if (moved) view.addEventListener('click', _swallow, { capture: true, once: true });
+    },
+  });
 }
-
-function _onMove(e) {
-  const g = _T.drag;
-  if (!g) return;
-  const dx = e.clientX - g.x0, dy = e.clientY - g.y0;
-  if (!g.moved) {
-    if (dx * dx + dy * dy < 25) return;      // 没动够 5px 还是点击（卡片上按下再松开 = 切会话）
-    g.moved = true;
-    if (_T.el.view) _T.el.view.classList.add('dragging');
-  }
-  _T.tx = g.tx0 + dx; _T.ty = g.ty0 + dy;
-  _T.touched = true;
-  _apply(false);
-}
-
-function _onUp() {
-  const g = _T.drag;
-  _T.drag = null;
-  window.removeEventListener('mousemove', _onMove);
-  window.removeEventListener('mouseup', _onUp);
-  if (!_T.el.view) return;
-  _T.el.view.classList.remove('dragging');
-  // 拖过就把紧随其后的那一次 click 吞掉（鼠标在卡片上松开时浏览器还会补一次 click）
-  if (g && g.moved) _T.el.view.addEventListener('click', _swallow, { capture: true, once: true });
+function _teamStopDrag() {
+  if (_T.unbindDrag) { _T.unbindDrag(); _T.unbindDrag = null; }
 }
 
 function _swallow(e) { e.stopPropagation(); e.preventDefault(); }

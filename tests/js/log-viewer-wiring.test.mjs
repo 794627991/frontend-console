@@ -66,13 +66,15 @@ function splitWorld(t, opts = {}) {
   return { ...w, handle, top, pane, conn, ac, rendered, drag };
 }
 
-test('接线：三样都从公共模块来；关闭走统一通知且在移除 DOM 之前，不再手删监听和定时器', () => {
+test('接线：三样都从公共模块来；关闭走统一通知且在移除 DOM 之前，出册走 removeConn，不再手删监听和定时器', () => {
   assert.match(SRC, /import \{ vSplitter \} from '\.\.\/core\/splitter\.js';/);
   assert.match(SRC, /import \{ interval \} from '\.\.\/core\/timers\.js';/);
-  assert.match(SRC, /registerTabKind, runTabDisposed, switchTab, takeTabBack,\n  tabSignal \} from '\.\.\/core\/tabs\.js';/);
+  assert.match(SRC, /import \{ _initTabDrag, extendTabKind, registerTabKind, removeConn, runTabDisposed, switchTab,\n  takeTabBack, tabSignal \} from '\.\.\/core\/tabs\.js';/);
   assert.ok(CLOSE.indexOf('runTabDisposed(conn)') > 0
     && CLOSE.indexOf('runTabDisposed(conn)') < CLOSE.indexOf('conn.wrap.remove()'),
     '先通知、后移除 DOM：各域的清理要在这个标签页的界面还在的时候做');
+  assert.ok(CLOSE.includes('conn.wrap.remove(); removeConn(conn);'), '出册走 removeConn：出册之前一定通知过');
+  assert.ok(!/delete connections\[/.test(SRC), '不再自己删连接表的项');
   assert.ok(!/_splitMove|_splitUp|_jumpTimer/.test(CLOSE), '分隔条与轮询器随销毁信号消失，不用在这里手删');
   assert.ok(!/document\.addEventListener\('(mousemove|pointermove)'/.test(SRC), '这个文件里不再手写拖动');
 });

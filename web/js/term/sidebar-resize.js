@@ -6,6 +6,7 @@
 // 零对外表面（无挂载、无引用方）；自带 _wzInit 幂等守卫。
 // defer 语义下 #sidebar 必然已存在。
 'use strict';
+import { dragable } from '../core/drag.js';
   const sb = document.getElementById('sidebar');
   // 顶层裸 return 在 ESM 里非法，用守卫块包裹，行为等价。
   if (sb && !sb._wzInit) {
@@ -43,34 +44,24 @@
     if (j && j.sidebar_w) apply(+j.sidebar_w);
   }).catch(() => {});
 
-  let dragging = false, startX = 0, startW = 0;
-  bar.addEventListener('mousedown', e => {
-    dragging = true; startX = e.clientX; startW = sb.offsetWidth;
-    bar.classList.add('dragging');
-    document.body.style.userSelect = 'none';
-    e.preventDefault();
+  // 只看横向位移。失焦 / Esc 也算一次拖动的结束，照常落盘
+  let startW = 0;
+  dragable(bar, {
+    axis: 'x',
+    skip: (e) => !!(e.target.closest && e.target.closest('button')),   // 收放手柄是条里的按钮
+    start() { startW = sb.offsetWidth; bar.classList.add('dragging'); },
+    move(_e, dx) { apply(startW + dx); },
+    end() {
+      bar.classList.remove('dragging');
+      // mini 态（44px !important）拖不出视觉变化但 offsetWidth=44 会被
+      // 持久化污染 config（下次展开虽被 MIN 钳制自愈，仍不存脏值）——直接跳过
+      if (document.body.classList.contains('sb-mini')) return;
+      try {
+        fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sidebar_w: sb.offsetWidth }) });
+      } catch (_) {}
+    },
   });
-  document.addEventListener('mousemove', e => {
-    if (!dragging) return;
-    apply(startW + (e.clientX - startX));
-  });
-  const endDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    bar.classList.remove('dragging');
-    document.body.style.userSelect = '';
-    // mini 态（44px !important）拖不出视觉变化但 offsetWidth=44 会被
-    // 持久化污染 config（下次展开虽被 MIN 钳制自愈，仍不存脏值）——直接跳过
-    if (document.body.classList.contains('sb-mini')) return;
-    try {
-      fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sidebar_w: sb.offsetWidth }) });
-    } catch (_) {}
-  };
-  document.addEventListener('mouseup', endDrag);
-  // mouseup 被吞（Alt+Tab）→ dragging 永真+userSelect 锁死——Escape/失焦双兜底
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && dragging) endDrag(); });
-  window.addEventListener('blur', () => { if (dragging) endDrag(); });
   // 窗口 resize 时钳回上限内
   window.addEventListener('resize', () => {
     // 窄窗时按视口钳回：只钳屏宽 1/3 上限的话，innerWidth 缩小时

@@ -4,7 +4,7 @@
 // document 上常驻 move / up」：那样每处各写各的，漏掉失焦兜底就是 Alt+Tab 后光标与文字
 // 选择被锁死，漏掉合帧就是拖一下重排几十次。它管的事：
 //   · 只认主键；监听只在拖动期间存在，结束即摘
-//   · 松手、窗口失焦、Esc、指针捕获丢失都算结束，且只收尾一次
+//   · 松手、窗口失焦、Esc、指针被取消、指针捕获丢失都算结束，且只收尾一次
 //   · 指针捕获在把手上：鼠标划进网页视图（它里面的鼠标事件不冒泡）或移出窗口后照样
 //     收得到 move 与 up；捕获不了（旧环境 / 指针已经抬起）也照样能拖
 //   · 几个 move 合成一帧只调一次 move；松手时最后一下还没轮到那一帧就补上
@@ -22,9 +22,14 @@
 //     signal  宿主的销毁信号：作废即解绑（标签页用 core/tabs.js 的 tabSignal(conn)）；
 //             拖到一半作废也算一次取消
 //     skip(e) 返回 true 的那次按下不发起拖动（按在把手里的按钮上）
+//     capture false 时不做指针捕获（默认做）。把手里面还有可点的东西时必须关掉：捕获之后
+//            pointerup 与 click 的目标都变成把手本身（隔离的 Electron 里实测），委托在
+//            祖先上的点击按 e.target 就找不到里面被点的那一个了。代价是鼠标移出窗口后
+//            收不到 move 与 up，靠失焦兜底收场
+//     movedPx 位移超过多少像素算「拖动了」（默认 2）；把手兼作点击面、要挪够一段才算拖的调大
 //     start(e)               按下时；这里抛错就当没按
 //     move(e, dx, dy)        按帧合并后调；dx / dy 是相对按下点的位移
-//     end(e, moved, reason)  松手 / 失焦 / Esc / 捕获丢失；moved = 位移超过 2 像素，
+//     end(e, moved, reason)  松手 / 失焦 / Esc / 捕获丢失；moved = 位移超过死区，
 //                            reason = 'up'（松手）或 'cancel'（其余）。e 是触发结束的
 //                            那个事件，类型不定
 //
@@ -36,6 +41,7 @@ const MOVED_PX = 2;      // 死区：手按下去总会抖一两像素，不算�
 export function dragable(handle, opts) {
   const o = opts || {};
   const axis = o.axis || 'xy';
+  const movedPx = o.movedPx == null ? MOVED_PX : o.movedPx;
   let cur = null;        // 进行中的那一次拖动；同一把把手同时只有一次
 
   function flush(st) {
@@ -52,7 +58,8 @@ export function dragable(handle, opts) {
       const off = axis === 'y' ? Math.abs(st.dy)
         : axis === 'x' ? Math.abs(st.dx)
         : Math.max(Math.abs(st.dx), Math.abs(st.dy));
-      if (off <= MOVED_PX) return;
+      // 写成「不大于死区就不算」：位移不是数值（拿不到坐标）时也不算拖，宁可不拖
+      if (!(off > movedPx)) return;
       st.moved = true;
     }
     if (!st.frame) st.frame = requestAnimationFrame(() => { st.frame = 0; flush(st); });
@@ -67,7 +74,7 @@ export function dragable(handle, opts) {
     document.removeEventListener('pointerup', onUp);
     document.removeEventListener('pointercancel', onCancel);
     document.removeEventListener('keydown', onKey);
-    handle.removeEventListener('lostpointercapture', onCancel);
+    handle.removeEventListener('lostpointercapture', onCancel);   // 没挂过时是空操作
     window.removeEventListener('blur', onCancel);
     const body = document.body.style;
     body.userSelect = st.prevSel;
@@ -95,12 +102,14 @@ export function dragable(handle, opts) {
     st.prevSel = body.userSelect;
     body.userSelect = 'none';
     if (o.cursor) { st.prevCursor = body.cursor; body.cursor = o.cursor; }
-    try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+    if (o.capture !== false) {
+      // 捕获丢了要收场，所以这两个绑在一起挂；捕获不了（旧环境 / 指针已经抬起）就都不挂
+      try { handle.setPointerCapture(e.pointerId); handle.addEventListener('lostpointercapture', onCancel); } catch (_) {}
+    }
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onCancel);
     document.addEventListener('keydown', onKey);
-    handle.addEventListener('lostpointercapture', onCancel);
     window.addEventListener('blur', onCancel);
     if (o.event) document.dispatchEvent(new CustomEvent(o.event, { detail: { on: true } }));
   }

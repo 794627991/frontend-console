@@ -20,11 +20,11 @@
    "term": 1
   },
   "editor": {
-   "core": 45,
+   "core": 47,
    "term": 6
   },
   "harness": {
-   "core": 61,
+   "core": 63,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -37,7 +37,7 @@
    "term": 1
   },
   "net": {
-   "core": 12,
+   "core": 13,
    "harness": 1,
    "term": 2
   },
@@ -64,7 +64,7 @@
    "res": 2
   },
   "term": {
-   "core": 22,
+   "core": 25,
    "editor": 3
   },
   "tools": {
@@ -86,14 +86,14 @@
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
   "js/core/dialog.js": 11,
-  "js/core/drag.js": 1,
+  "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
   "js/core/icons.js": 51,
   "js/core/sense.js": 14,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
-  "js/core/splitter.js": 1,
-  "js/core/tabs.js": 22,
+  "js/core/splitter.js": 3,
+  "js/core/tabs.js": 23,
   "js/core/theme.js": 6,
   "js/core/timers.js": 1,
   "js/core/util.js": 73,
@@ -200,7 +200,7 @@
  },
  "fanout": {
   "js/core/a11y.js": 0,
-  "js/core/backend-log.js": 3,
+  "js/core/backend-log.js": 4,
   "js/core/ctx-menu.js": 1,
   "js/core/dialog.js": 1,
   "js/core/drag.js": 0,
@@ -235,7 +235,7 @@
   "js/doc/view/text.js": 0,
   "js/doc/view/xlsx.js": 4,
   "js/editor/diff-viewer.js": 7,
-  "js/editor/editor.js": 12,
+  "js/editor/editor.js": 14,
   "js/editor/file-icons.js": 0,
   "js/editor/file-tree.js": 3,
   "js/editor/hex-diff.js": 4,
@@ -276,9 +276,9 @@
   "js/harness/state.js": 6,
   "js/harness/store.js": 12,
   "js/harness/subblk.js": 5,
-  "js/harness/subpane.js": 14,
+  "js/harness/subpane.js": 15,
   "js/harness/teamdirect.js": 2,
-  "js/harness/teampanel.js": 8,
+  "js/harness/teampanel.js": 9,
   "js/harness/teamroster.js": 5,
   "js/harness/tools.js": 12,
   "js/harness/v4bridge.js": 18,
@@ -297,7 +297,7 @@
   "js/net/downloads.js": 3,
   "js/net/proxy-panel.js": 4,
   "js/net/proxy-usage.js": 1,
-  "js/net/tftp.js": 3,
+  "js/net/tftp.js": 4,
   "js/net/web-panel.js": 7,
   "js/regress.js": 17,
   "js/res/auto-prepare.js": 2,
@@ -310,9 +310,9 @@
   "js/term/cmd-lib.js": 2,
   "js/term/history.js": 2,
   "js/term/replay.js": 3,
-  "js/term/search.js": 5,
+  "js/term/search.js": 7,
   "js/term/sense-panel.js": 3,
-  "js/term/sidebar-resize.js": 0,
+  "js/term/sidebar-resize.js": 1,
   "js/term/sidebar.js": 8,
   "js/term/terminal-core.js": 6,
   "js/tools/bit-calc.js": 4,
@@ -370,6 +370,9 @@
     "__backendLogToggle"
    ],
    "imports": {
+    "js/core/drag.js": [
+     "dragable"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],
@@ -503,6 +506,7 @@
     "pathTail",
     "registerTabGroup",
     "registerTabKind",
+    "removeConn",
     "runEditorCloseGuards",
     "runSwitchFollows",
     "runSwitchGuards",
@@ -1141,6 +1145,9 @@
     "js/core/dialog.js": [
      "_edConfirm"
     ],
+    "js/core/drag.js": [
+     "dragable"
+    ],
     "js/core/file-open.js": [
      "fileOpenerFor",
      "onRecentOpen",
@@ -1155,9 +1162,13 @@
     "js/core/shell.js": [
      "shell"
     ],
+    "js/core/splitter.js": [
+     "vSplitter"
+    ],
     "js/core/tabs.js": [
      "_initTabDrag",
      "registerTabKind",
+     "removeConn",
      "runEditorCloseGuards",
      "runTabDisposed",
      "setEditorClose",
@@ -1165,6 +1176,7 @@
      "switchTab",
      "tabKindApi",
      "tabKindSpec",
+     "tabSignal",
      "takeTabBack"
     ],
     "js/core/util.js": [
@@ -1340,6 +1352,7 @@
      "_initTabDrag",
      "extendTabKind",
      "registerTabKind",
+     "removeConn",
      "runTabDisposed",
      "switchTab",
      "tabSignal",
@@ -2772,6 +2785,8 @@
     "js/core/tabs.js": [
      "addSwitchGuard",
      "registerTabKind",
+     "removeConn",
+     "runTabDisposed",
      "switchTab"
     ],
     "js/core/util.js": [
@@ -3093,6 +3108,9 @@
     "_subUserQueue"
    ],
    "imports": {
+    "js/core/drag.js": [
+     "dragable"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],
@@ -3206,6 +3224,9 @@
    "imports": {
     "js/core/dialog.js": [
      "_ddConfirm"
+    ],
+    "js/core/drag.js": [
+     "dragable"
     ],
     "js/core/icons.js": [
      "ICO16"
@@ -3766,6 +3787,9 @@
   "js/net/tftp.js": {
    "exports": [],
    "imports": {
+    "js/core/drag.js": [
+     "dragable"
+    ],
     "js/core/icons.js": [
      "ICO"
     ],
@@ -4144,6 +4168,12 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/splitter.js": [
+     "vSplitter"
+    ],
+    "js/core/tabs.js": [
+     "tabSignal"
+    ],
     "js/core/util.js": [
      "$",
      "_HK",
@@ -4181,7 +4211,11 @@
   },
   "js/term/sidebar-resize.js": {
    "exports": [],
-   "imports": {}
+   "imports": {
+    "js/core/drag.js": [
+     "dragable"
+    ]
+   }
   },
   "js/term/sidebar.js": {
    "exports": [
@@ -4207,6 +4241,8 @@
     "js/core/tabs.js": [
      "editorStatText",
      "pathTail",
+     "removeConn",
+     "runTabDisposed",
      "setDefaultTabGroupClose",
      "switchTab",
      "tabClose",

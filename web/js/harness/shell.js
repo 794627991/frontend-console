@@ -8,7 +8,7 @@
 // innerHTML 快照到内存并清空 DOM，切回恢复。busy 时不卸载（后台流式
 // append 依赖 flow 在场，快照覆盖会丢消息）。
 import { activePortId, connections, set_activePortId, showBanner, sortKeyFn, termArea } from '../core/util.js';
-import { addSwitchGuard, registerTabKind, switchTab } from '../core/tabs.js';
+import { addSwitchGuard, registerTabKind, removeConn, runTabDisposed, switchTab } from '../core/tabs.js';
 import { refreshSidebar } from '../term/sidebar.js';
 import { _aiPanelSyncBtn } from '../term/replay.js';
 import { buildProxyTab } from '../net/proxy-panel.js';
@@ -61,6 +61,8 @@ function _hgPanelMode(on) {
 function _harnessClose(portId) {
   const _hgConn = connections[portId];
   if (!_hgConn) return;
+  // 各域登记的清理 + 作废这个标签页的销毁信号；要在拆 DOM、清会话状态之前
+  runTabDisposed(_hgConn);
   // 只读模式中关 tab——清 readonly 残留态
   //（否则重开 tab 后 setBusy 守卫永久早退）+ 拆 RO 层（force=濒死不 rebuild）
   if (_HG.readonly) {
@@ -112,7 +114,7 @@ function _harnessClose(portId) {
   try { _subReset(); } catch(_) {}
   _hgConn.tab.remove();
   _hgConn.wrap.remove();
-  delete connections[portId];
+  removeConn(_hgConn);
   _hgPanelMode(false);   // 关 harness tab 还原右侧工具面板（剩余 tab 的 switchTab 会再兜一次）
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);

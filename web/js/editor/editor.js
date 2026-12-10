@@ -14,14 +14,16 @@
 // Editor.js 工具集（.note 用）。行内：Marker 高亮 + InlineCode 代码。
 // Image 走 upload_img 上传。/ 键唤出块菜单。
 // toolbox.title 汉化（Editor.js 默认文案是英文：Heading/List/…）。
+import { dragable } from '../core/drag.js';
 import { shell } from '../core/shell.js';
+import { vSplitter } from '../core/splitter.js';
 import { ICO16 } from '../core/icons.js';
 import { detectLangByShebang, monacoCreate, monacoLangFor } from './monaco-bridge.js';
 import { $, _HK, _dropZoneOf, _fmtSize, activePortId, connections, esc, hkMatch,
   notifyTask, notifyTaskDone, portList, set_activePortId, showBanner, sortKeyFn, tabs,
   termArea } from '../core/util.js';
-import { _initTabDrag, registerTabKind, runEditorCloseGuards, runTabDisposed,
-  setEditorClose, setEditorStatText, switchTab, tabKindApi, tabKindSpec, takeTabBack } from '../core/tabs.js';
+import { _initTabDrag, registerTabKind, removeConn, runEditorCloseGuards, runTabDisposed,
+  setEditorClose, setEditorStatText, switchTab, tabKindApi, tabKindSpec, tabSignal, takeTabBack } from '../core/tabs.js';
 import { _edConfirm } from '../core/dialog.js';
 import { fileOpenerFor, onRecentOpen, registerSmartOpener } from '../core/file-open.js';
 import { fileIconHtml } from './file-icons.js';
@@ -1506,9 +1508,6 @@ function _edCloseNow(conn) {
       }
     } catch(e) {}
   }
-  // 查找分栏 splitter 的 document 级拖拽监听移除（防泄漏，同 closeLogViewer）
-  if (conn._edSplitMove) document.removeEventListener('mousemove', conn._edSplitMove);
-  if (conn._edSplitUp) document.removeEventListener('mouseup', conn._edSplitUp);
   // per-tab 的 document 级监听器统一摘除——
   // keydown（编辑器 Ctrl+S/Ctrl+F/slash；diff/bindiff 的 F7/导航）与
   // hex 的拖选 mouseup。匿名挂载无从移除，会把 conn 图（全文/字节缓冲/
@@ -1548,7 +1547,7 @@ function _edCloseNow(conn) {
     });
   }
   conn.tab.remove(); conn.wrap.remove();
-  delete connections[conn.portId];
+  removeConn(conn);
   treeDecoRefresh();   // 树 open/dirty 装饰联动
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
@@ -1696,28 +1695,11 @@ function edToggleSearchPane(conn, show) {
   if (btn) btn.textContent = toShow ? '▾' : '▴';
   if (toShow) conn.wrap.querySelector('.ed-search-q').focus();
 }
-// 拖分隔条调查找分栏高度（仿 initLogSplitter；Monaco automaticLayout 自适应免手动 layout）
+// 拖分隔条调查找分栏高度（Monaco automaticLayout 自适应免手动 layout）
 function initEdSplitter(conn) {
   const splitter = conn.wrap.querySelector('.ed-search-splitter');
   if (!splitter) return;
-  const pane = conn.wrap.querySelector('.ed-search-pane');
-  let dragging = false, startY = 0, startH = 0;
-  splitter.addEventListener('mousedown', e => {
-    dragging = true; startY = e.clientY; startH = pane.offsetHeight;
-    document.body.style.cursor = 'row-resize'; e.preventDefault();
-  });
-  conn._edSplitMove = e => {
-    if (!dragging) return;
-    const dh = e.clientY - startY;
-    // 往上拖（dh<0）pane 变大；钳到 60px ~ 编辑器区高-100
-    const newH = Math.max(60, Math.min(startH - dh, conn.wrap.clientHeight - 100));
-    pane.style.height = newH + 'px';
-  };
-  conn._edSplitUp = () => {
-    if (dragging) { dragging = false; document.body.style.cursor = ''; }
-  };
-  document.addEventListener('mousemove', conn._edSplitMove);
-  document.addEventListener('mouseup', conn._edSplitUp);
+  vSplitter(splitter, conn.wrap.querySelector('.ed-search-pane'), conn.wrap, { signal: tabSignal(conn) });
 }
 async function doEdSearch(conn) {
   const qEl = conn.wrap.querySelector('.ed-search-q');
@@ -1844,31 +1826,22 @@ function _mdBindSplitter(wrap) {
   const preview = wrap.querySelector('.ed-md-preview');
   const main = wrap.querySelector('.ed-main');
   if (!splitter || !preview) return;
-  splitter.addEventListener('mousedown', e => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const total = main.getBoundingClientRect().width;
-    // 拖拽前预览列宽度（比例基准）
-    const startW = preview.getBoundingClientRect().width;
-    let moved = false;
-    const move = ev => {
-      const dx = ev.clientX - startX;
-      if (Math.abs(dx) > 2) moved = true;
+  let startW = 0, total = 0;       // 拖拽前预览列宽度（比例基准）、两列总宽
+  dragable(splitter, {
+    axis: 'x',
+    cursor: 'col-resize',
+    start() {
+      total = main.getBoundingClientRect().width;
+      startW = preview.getBoundingClientRect().width;
+    },
+    move(e, dx) {
       // 方向修正：预览列在右侧、随 .ed-scroll(flex:1) 伸缩锚定左缘。
       // 往左拖鼠标 dx<0，分隔条应左移 dx —— 预览宽变化是位移的相反数（-dx），
       // 所以这里用 startW - dx。曾用 startW + dx 导致分隔条与鼠标反向跑（往左拖它往右）。
-      const w = Math.max(total * 0.15, Math.min(total * 0.85, startW - dx));
-      preview.style.width = w + 'px';
+      preview.style.width = Math.max(total * 0.15, Math.min(total * 0.85, startW - dx)) + 'px';
       preview.style.flexShrink = '0';
       // Monaco 容器宽随分栏变化由 automaticLayout 接管
-    };
-    const up = () => {
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
-      splitter._dragging = false;
-    };
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
+    },
   });
 }
 // MD 预览主题色独立配置（auto/dark/light/paper）

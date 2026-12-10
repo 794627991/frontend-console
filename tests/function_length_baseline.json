@@ -128,7 +128,7 @@
   "buildProxyTab": 667
  },
  "web/js/net/tftp.js": {
-  "initTftpResizer": 269
+  "initTftpResizer": 218
  },
  "web/js/res/auto-prepare.js": {
   "mountAutoPrepare": 210
@@ -139,7 +139,7 @@
   "_stRenderTermKeysPane": 263
  },
  "web/js/term/terminal-core.js": {
-  "buildTerminal": 384
+  "buildTerminal": 383
  },
  "web/js/tools/bit-calc.js": {
   "buildBitCalcTab": 948

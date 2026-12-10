@@ -101,6 +101,20 @@
 - **改到哪个超线函数，就把要改的那一段搬出来**成独立的小函数（依赖显式传参、能直接
   调用），原处只留一次调用；测试直接调用它，不靠剪源码。
 
+## 生命周期
+- 拖动、随宿主消失的东西、标签页的关闭与出册，各有**唯一的公共写法**（用户拍板「生命周期
+  统一 … 都搞」）。
+- **拖动只走 `web/js/core/drag.js` 的 `dragable`**，不许手写「按下置标志、document / window
+  上挂 move」；纵向分隔条直接用 `core/splitter.js` 的 `vSplitter`。把手里面还有可点的东西
+  （卡片、按钮）时**必须 `capture: false`**——指针捕获会把点击的目标改成把手本身。
+- **随宿主消失的监听与定时器靠销毁信号，不靠各处自己记得清**：监听写
+  `addEventListener(…, { signal: tabSignal(conn) })`；定时器走 `core/timers.js` 的
+  `interval` / `timeout`。**浏览器原生的 setTimeout / setInterval 不认 signal，不许给它传**。
+- **标签连接出册只走 `core/tabs.js` 的 `removeConn(conn)`**（出册之前一定通知过：各域登记的
+  清理 + 作废销毁信号）；别处不许 `delete connections[…]`。要在拆 DOM 之前就让各域收尾的
+  关闭链，自己先调 `runTabDisposed(conn)`——同一个连接只通知一次。
+- 守卫 `tests/test_lifecycle_guards.py`；手写拖动的存量清单在守卫里，只许减少。
+
 ## UI 禁 emoji 铁律
 - 前端控制台**渲染到界面的文本**绝对禁止彩色 emoji（⚠❌✅🟢 等）。
 - 图标一律用 ICO16 SVG 图标库（`web/js/core/icons.js`）；不适合图标的用纯文字。

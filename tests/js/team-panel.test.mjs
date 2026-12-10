@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { web } from './helpers/load-web.mjs';
+import { ev, install, liveDragListeners, Target } from './helpers/fake-dom.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -20,6 +22,7 @@ const CHAT = read('web/js/harness/chatctl.js');
 const SESS = read('web/js/harness/sessions.js');
 const MAIN = read('web/js/harness/main.js');
 const UTIL = read('web/js/core/util.js');
+const { dragable } = await web('core/drag.js');
 
 function cutTag(src, tag) {
   const a = src.indexOf(`// <${tag}>`);
@@ -642,13 +645,61 @@ test('编队入口：面板头上的按钮 → 编队弹窗；按钮文字跟着
     /团队里派出的成员会话不在这里配——按「任务管理 → 编队」里岗位配的方案与模型走，没配的跟负责人。/);
 });
 
-test('拖拽与点击不打架：没动够 5px 还是点击，拖过就吞掉紧随的那一次 click', () => {
-  const move = cutFn(TEAM, 'function _onMove(e)');
-  assert.match(move, /if \(dx \* dx \+ dy \* dy < 25\) return;/);
-  assert.match(move, /g\.moved = true;/);
-  const up = cutFn(TEAM, 'function _onUp()');
-  assert.match(up, /if \(g && g\.moved\) _T\.el\.view\.addEventListener\('click', _swallow, \{ capture: true, once: true \}\);/);
-  assert.match(up, /window\.removeEventListener\('mousemove', _onMove\);/, '松手后卸掉 window 上的监听');
+test('拖拽与点击不打架：没挪过 5px 还是点击（不吞），拖过就吞掉紧随的那一次 click；卡片靠点击，所以不做指针捕获', async (t) => {
+  const FN = cutFn(TEAM, 'function _teamDrag(view)');
+  const apply = [];
+  let prev = null;
+  /** 假宿主全局只有一份：换下一份之前先把上一份还原掉。真跑 _teamDrag，用的是真的拖动器。 */
+  const world = (src = FN, mod = dragable) => {
+    if (prev) prev.restore();
+    const w = install();
+    prev = w;
+    t.after(() => w.restore());
+    const view = new Target();
+    view.classList = { add: () => {}, remove: () => {} };
+    view.captured = [];
+    view.setPointerCapture = (id) => { view.captured.push(id); };
+    const T = { tx: 10, ty: 20, touched: false };
+    new Function('dragable', '_T', '_apply', '_swallow', 'view', src + '\n_teamDrag(view);')(
+      mod, T, (withTrunks) => apply.push(withTrunks), () => {}, view);
+    return { ...w, view, T, apply };
+  };
+  const down = (w, x = 100, y = 100) => w.view.fire('pointerdown', ev({ clientX: x, clientY: y, button: 0, pointerId: 3 }));
+  const up = (w) => w.doc.fire('pointerup', ev({}));
+  const w = world();
+  assert.deepEqual(w.view.captured, [], '不捕获指针：卡片靠点击（滚动容器上委托），捕获会把点击的目标改成画布');
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 104, clientY: 103 }));
+  w.flush();
+  up(w);
+  assert.deepEqual(w.apply, [], '没挪过 5 像素：画布不动');
+  assert.equal(w.view.count('click'), 0, '算点击：不吞');
+  down(w);
+  w.doc.fire('pointermove', ev({ clientX: 150, clientY: 90 }));
+  w.flush();
+  assert.deepEqual(w.T, { tx: 60, ty: 10, touched: true }, '挪过 5 像素：画布跟着平移');
+  assert.deepEqual(w.apply, [false], '拖动中只重画，不重排连线');
+  assert.equal(liveDragListeners(w, w.view), 5, '拖动期间：document 上四个、window 失焦一个；没捕获就没有「捕获丢失」那一路');
+  up(w);
+  assert.equal(w.view.count('click'), 1, '拖过：吞掉紧随其后的那一次 click（鼠标在卡片上松开时浏览器还会补一次）');
+  // 对照（变异）三处，上面的断言各红一条
+  const grabs = world(mutateSrc(FN, '    capture: false,\n', ''));
+  down(grabs);
+  assert.deepEqual(grabs.view.captured, [3], '变异体捕获了指针——卡片就点不到了');
+  const eager = world(mutateSrc(FN, 'if (moved) view.addEventListener', 'view.addEventListener'));
+  down(eager);
+  up(eager);
+  assert.equal(eager.view.count('click'), 1, '变异体没挪过也吞点击——卡片切不了会话');
+  const drew = apply.length;
+  const touchy = world(mutateSrc(FN, 'movedPx: 5,', 'movedPx: 2,'));
+  down(touchy);
+  touchy.doc.fire('pointermove', ev({ clientX: 104, clientY: 100 }));
+  touchy.flush();
+  assert.equal(apply.length, drew + 1, '变异体挪 4 像素就算拖动');
+  // 面板建好时挂上、销毁时解掉
+  assert.match(TEAM, /_T\.unbindDrag = _teamDrag\(view\);/);
+  const stop = cutFn(TEAM, 'function _stopPoll()');
+  assert.ok(stop.includes('_teamStopDrag();'), '面板销毁时把拖动解掉');
 });
 
 // ---------------------------------------------------------------- 渲染层：拼进 HTML 的后端值一律转义
@@ -807,7 +858,7 @@ test('面板被销毁时是谁销毁的，当场分清：用户关页签算「�
   const run = (src, resetting, root) => {
     const T = { root, autoOff: {}, pollSeq: 3, reopen: false, sc: {}, el: {}, poll: 7, tick: 9, ro: null };
     const ctx = { _T: T, _sub: { resetting, active: '__team__' }, _SUB_TEAM: '__team__',
-      _paneShown: () => true, _onUp: () => {}, setTimeout: () => {}, clearInterval: () => {} };
+      _paneShown: () => true, _teamStopDrag: () => {}, setTimeout: () => {}, clearInterval: () => {} };
     vm.runInNewContext(src + '\nthis.f = _stopPoll;', ctx);
     ctx.f();
     return T;

@@ -130,6 +130,17 @@ def test_function_length_scan_is_empty_goes_red():
         mod.ROOT = old
 
 
+def test_lifecycle_guards_scan_is_empty_goes_red():
+    """生命周期三条守卫共用一步空转对照（_scan_all，三处扫描都验）：单独验它。"""
+    mod = importlib.import_module("tests.test_lifecycle_guards")
+    old = mod.ROOT
+    try:
+        mod.ROOT = BAD_ROOT
+        _expect_red("test_lifecycle_guards._scan_all", mod._scan_all)
+    finally:
+        mod.ROOT = old
+
+
 def _load_l0():
     import importlib.util
     p = os.path.join(ROOT, "tests", "regression", "test_l0_static.py")

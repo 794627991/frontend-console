@@ -465,7 +465,7 @@ NODE_TEST_FILES = [
     "tests/js/bit-calc-hex.test.mjs",
     # 2026-12-07 用户令「三角色不要，完全升级成 Agent Teams」：任务管理面板与标题行成员
     # tab 条的视图模型（纯函数 + 变异对照），分屏伪 tab 的四个接缝、左栏不列成员、
-    # 切会话即刷、团队开关的确认与 force、轮询只在看得见时发
+    # 切会话即刷、团队开关的确认与 force、轮询只在看得见时发；画布的拖或点配真的拖动器真跑
     "tests/js/team-panel.test.mjs",
     # 团队编队：岗位表编辑器的行视图、保存前的检查、收集（纯函数 + 变异对照），渲染层的
     # 转义逐处盯；读编队 → 编辑 → 保存、取消不写、打字不重画的接线读源码钉住
@@ -480,8 +480,9 @@ NODE_TEST_FILES = [
     # 模型名与方案名的配对（建会话带哪个方案、新建会话保留上次选的方案）与子代理段头
     # 带模型名——纯函数真跑 + 变异对照；入口接线读源码钉住
     "tests/js/scheme-pairing.test.mjs",
-    # 拖分屏分隔条：拖动本身（合帧、关过渡、前后发信号；配假的一套宿主真跑）与拖动期间
-    # PPT 宿主宽度的冻结；主模块的调用、三处样式、宿主的记账读源码钉住
+    # 拖分屏分隔条：分隔条自己的事（宽度钳在 25%~75%、记忆只在松手时写、body 的样式类成对、
+    # 前后发信号；切出来配真的拖动器真跑）与拖动期间 PPT 宿主宽度的冻结；主模块的调用、
+    # 样式、宿主的记账读源码钉住
     "tests/js/split-drag.test.mjs",
     # 输入框的着色镜像层：决定文字排版的属性与输入框同出一条规则（各写各的，底色块就和
     # 文字错开）、岗位记号的底线是文字的装饰线；读真实样式表，每条带变异对照
@@ -494,19 +495,24 @@ NODE_TEST_FILES = [
     # 切出来真跑，每条带变异对照
     "tests/js/v4-bridge.test.mjs",
     # 指针拖动器（web/js/core/drag.js）：监听只在拖动期间存在、合帧、四条收尾路只收一次、
-    # 死区与方向、销毁信号；默认动作拦在 mousedown 不拦 pointerdown。直接按 ES 模块加载真的
-    # 它来测（helpers/load-web.mjs），不剪源码；每条关键行为带变异对照
+    # 死区与方向、销毁信号；默认动作拦在 mousedown 不拦 pointerdown；capture: false 与 movedPx。
+    # 直接按 ES 模块加载真的它来测（helpers/load-web.mjs），不剪源码；每条关键行为带变异对照
     "tests/js/drag.test.mjs",
     # 纵向分隔条（core/splitter.js）：往上拖变高、钳制范围、onMove / onEnd 的时机、销毁信号
     "tests/js/splitter.test.mjs",
-    # 标签页的销毁信号（core/tabs.js 的 tabSignal / runTabDisposed）：钩子先跑、信号后作废，
-    # 关闭后不再发新信号；从源码切出那一段真跑，带变异对照
+    # 标签页的销毁信号与出册（core/tabs.js 的 tabSignal / runTabDisposed / removeConn）：钩子先跑、
+    # 信号后作废，关闭后不再发新信号，同一个连接只通知一次，出册之前一定通知过；从源码切出
+    # 那一段真跑，带变异对照
     "tests/js/tab-signal.test.mjs",
     # 随宿主消失的定时器（core/timers.js）：信号作废即停 / 取消、已作废的不排、跑完不留监听
     "tests/js/timers.test.mjs",
     # 日志查看器接入生命周期三件套的接线：分隔条走公共封装（真跑，用的是真的分隔条与拖动器）、
     # 轮询器挂销毁信号（定时器换成假的观察）、关闭走统一通知且在移除 DOM 之前（读源码钉住）
     "tests/js/log-viewer-wiring.test.mjs",
+    # 其余面板接入公共拖动器的接线：编辑器查找分栏、Markdown 分栏、串口搜索分栏、侧栏分隔条、
+    # 后端日志浮动面板、TFTP 面板分隔条——各自的几何与判定切出来配真的拖动器真跑；四条关闭链
+    # 怎么收口读源码钉住。每条关键行为带变异对照
+    "tests/js/drag-wiring.test.mjs",
 ]
 
 

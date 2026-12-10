@@ -1,8 +1,8 @@
 import { ICO16 } from '../core/icons.js';
 import { $, _HK, activePortId, connections, esc, hkMatch, notifyTask, notifyTaskDone,
   portList, set_activePortId, showBanner, sortKeyFn, termArea } from '../core/util.js';
-import { editorStatText, pathTail, setDefaultTabGroupClose, switchTab, tabClose,
-  tabKindSpec, takeTabBack } from '../core/tabs.js';
+import { editorStatText, pathTail, removeConn, runTabDisposed, setDefaultTabGroupClose, switchTab,
+  tabClose, tabKindSpec, takeTabBack } from '../core/tabs.js';
 import { openRecent } from '../core/file-open.js';
 import { fileIconHtml } from '../editor/file-icons.js';
 import { buildTerminal, triggerReconnect } from './terminal-core.js';
@@ -210,6 +210,8 @@ function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完
   fetch('/api/disconnect', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({port_id: portId})});
   const conn = connections[portId];
   if (conn) {
+    // 各域登记的清理 + 作废这个标签页的销毁信号；要在拆 DOM 之前
+    runTabDisposed(conn);
     if (conn.sse) conn.sse.close();
     if (conn._webgl) { try { conn._webgl.dispose(); } catch(e){} }  // 释放 GPU 资源
     if (conn.term) { try { conn.term.dispose(); } catch(e){} }
@@ -217,9 +219,6 @@ function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完
     if (conn._sendTimer) { clearTimeout(conn._sendTimer); conn._sendTimer = null; }
     // 自绘滚动条清理（terminal-core _termSbInit 的周期兜底计时器；DOM 随 wrap.remove 走）
     if (conn._sb) { clearInterval(conn._sb.timer); conn._sb = null; }
-    // 移除串口搜索分栏的 document 级监听器，避免泄漏
-    if (conn.termSplitMove) document.removeEventListener('mousemove', conn.termSplitMove);
-    if (conn.termSplitUp) document.removeEventListener('mouseup', conn.termSplitUp);
     // 面板类 tab（proxy 等）从侧栏 ✕ 关闭也落本函数，轮询定时器必须清——
     // proxy 的 pollTimer（3s /api/proxy/status）+ tickTimer（1s）不清会
     // 空转到退出，脱离 DOM 的 display 残留让面板自停条件永不成立。
@@ -234,7 +233,7 @@ function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完
     if (conn._kwTimer) { clearTimeout(conn._kwTimer); conn._kwTimer = null; }
     conn.tab.remove();
     conn.wrap.remove();
-    delete connections[portId];
+    removeConn(conn);
   }
   // 切换到第一个可用标签（复用全局 sortKeyFn）
   const remaining = Object.keys(connections).sort((a, b) => {

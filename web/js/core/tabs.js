@@ -167,8 +167,10 @@ const _disposedHooks = [];       // (conn) => void：任何 tab 被移除前的�
 // 每个标签连接一把销毁信号：挂在它上面的监听随标签页一起消失，各面板不必自己记得清——
 //   el.addEventListener('x', fn, { signal: tabSignal(conn) })
 //   interval(fn, ms, tabSignal(conn))          // 定时器走 core/timers.js：浏览器原生的不认信号
-// 关标签页的三条链（编辑器族、日志查看器、会话页）都经 runTabDisposed，作废就在那里
+// 通知与出册是同一件事的两步：出册只走下面的 removeConn，它先通知再出册。想早一点通知的
+// 关闭链（拆 DOM 之前就让各域收尾）自己先调 runTabDisposed——同一个连接只通知一次
 const _signals = new WeakMap();  // conn → AbortController
+const _notified = new WeakSet(); // 通知过的连接
 
 function setEditorClose(fn) { _editorClose = fn; }
 
@@ -189,11 +191,33 @@ function tabSignal(conn) {
 }
 
 function runTabDisposed(conn) {
+  if (_notified.has(conn)) return;         // 只通知一次
+  _notified.add(conn);
   for (let i = 0; i < _disposedHooks.length; i++) _disposedHooks[i](conn);
   // 钩子跑完再作废：各域登记的清理先于它。作废的那把留在表里不删——关闭之后再对着这个
   // 连接取信号，拿到的仍是这把已作废的，挂上去的监听不生效、定时器不排
   const ac = _signals.get(conn);
   if (ac) { try { ac.abort(); } catch (_) {} }
+}
+
+/** 这个连接对象登记在连接表的哪个键上；不在表里返回 null。 */
+function _connKey(conn) {
+  if (connections[conn.portId] === conn) return conn.portId;
+  const keys = Object.keys(connections);
+  for (let i = 0; i < keys.length; i++) {
+    if (connections[keys[i]] === conn) return keys[i];
+  }
+  return null;
+}
+
+/** 标签连接出册只走这里：出册之前一定通知过（各域登记的清理 + 作废销毁信号）。
+ *  按连接对象本身出册，键以连接表里登记的为准：连接对象漏写 portId、或者 portId 与登记的
+ *  键对不上时，照它删会删到别的键上——真正的那个留在表里成了摘了界面的幽灵项，下次打开
+ *  命中它就是一片空白。 */
+function removeConn(conn) {
+  runTabDisposed(conn);
+  const key = _connKey(conn);
+  if (key !== null) delete connections[key];
 }
 
 function setTabBack(pid) { _tabBack = pid; }
@@ -1227,6 +1251,6 @@ onPinChanged(_tabManualOrder);
 // 对外表面只有 ES module 导出
   export { registerTabKind, registerTabGroup, switchTab, _initTabDrag, _tabManualOrder, tabKindSpec, addSwitchGuard, addSwitchFollow, addEditorCloseGuard };
 export { addTabMenuItems, onPinChanged as onTabPinChanged, runSwitchGuards, runSwitchFollows, runEditorCloseGuards, runPinListeners as runTabPinListeners, groupClose as tabGroupClose, tabMenuItems };
-export { setDefaultGroupClose as setDefaultTabGroupClose, setEditorClose, tabClose, addTabDisposed, runTabDisposed, tabSignal, setTabBack, takeTabBack, setEditorStatText };
+export { setDefaultGroupClose as setDefaultTabGroupClose, setEditorClose, tabClose, addTabDisposed, runTabDisposed, tabSignal, removeConn, setTabBack, takeTabBack, setEditorStatText };
 export { editorStatText, setPathTail, pathTail, extendTabKind, tabKindApi, tabDispose, _tabSetMode, _tabGetMode };
 export { groupClose };

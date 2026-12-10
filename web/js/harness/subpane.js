@@ -1,5 +1,6 @@
 // harness subpane.js：右侧分屏窗格——子代理实况/回放 tab、目录/动态等伪 tab、
 // 窗格时间线（ZCode 子智能体会话模式）、分屏拖宽与按会话的侧边记忆。
+import { dragable } from '../core/drag.js';
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.js';
@@ -556,50 +557,26 @@ import { _hgAg } from './registry.js';
  *    「开始」把自己的宽度冻住，收到「结束」才按新宽度重建一次（office-engine.js）。
  *  · 给 body 加 fc-split-drag：样式据此关掉窗格宽度的过渡（不然每写一次宽度都从过渡中的
  *    值再起一段，宽度一直在追鼠标）、全局保持调宽光标、不选中文字。
- *  · 几个 pointermove 合成一帧只写一次宽度；记忆只在松手时写一次。
- *  指针捕获在分隔条上：鼠标划进网页视图（它里面的鼠标事件不冒泡）或移出窗口后，照样
- *  收得到 move 与 up；窗口失焦也算松手。 */
+ *  · 记忆只在松手时写一次。
+ *  怎么拖（几个 move 合成一帧、松手补最后一帧、指针捕获在分隔条上、窗口失焦也算松手）
+ *  在 core/drag.js 的 dragable；这里只管几何、样式类、信号与记忆。 */
 function bindSubResize(el, deps) {
-  let dragging = false;
-  // 只拦默认动作（夺焦点、选中文字），不在 pointerdown 上拦：那里 preventDefault 会把后面的
-  // mousedown 一起吞掉，别的模块挂在 mousedown 上的拖动保护就收不到了（AI 浏览器面板
-  // 让网页舞台不吃鼠标，ai-browser.js）
-  el.addEventListener('mousedown', (e) => e.preventDefault());
-  el.addEventListener('pointerdown', (e) => {
-    if (dragging) return;
-    dragging = true;
-    const right = deps.pane.getBoundingClientRect().right;
-    const region = deps.region() || 1;
-    let x = e.clientX, pct = 0, moved = false, frame = 0;
-    const apply = () => {
-      frame = 0;
-      pct = Math.min(75, Math.max(25, (right - x) / region * 100));
-      deps.apply(pct);
-    };
-    const move = (ev) => {
-      x = ev.clientX;
-      moved = true;
-      if (!frame) frame = requestAnimationFrame(apply);
-    };
-    const end = () => {
-      document.removeEventListener('pointermove', move);
-      document.removeEventListener('pointerup', end);
-      document.removeEventListener('pointercancel', end);
-      window.removeEventListener('blur', end);
-      if (frame) cancelAnimationFrame(frame);
-      if (moved) apply();                      // 最后一下还没轮到那一帧就松手了：补上
-      dragging = false;
+  let g = null;                 // 进行中的那一次：按下时窗格的右缘与聊天区总宽
+  dragable(el, {
+    event: 'fc-split-drag',
+    start() {
+      g = { right: deps.pane.getBoundingClientRect().right, region: deps.region() || 1, pct: 0 };
+      document.body.classList.add('fc-split-drag');
+    },
+    move(e) {
+      g.pct = Math.min(75, Math.max(25, (g.right - e.clientX) / g.region * 100));
+      deps.apply(g.pct);
+    },
+    end(e, moved) {
       document.body.classList.remove('fc-split-drag');
-      document.dispatchEvent(new CustomEvent('fc-split-drag', { detail: { on: false } }));
-      if (moved) { try { localStorage.setItem(deps.key(), pct.toFixed(2)); } catch (_) {} }
-    };
-    document.body.classList.add('fc-split-drag');
-    document.dispatchEvent(new CustomEvent('fc-split-drag', { detail: { on: true } }));
-    try { el.setPointerCapture(e.pointerId); } catch (_) {}
-    document.addEventListener('pointermove', move);
-    document.addEventListener('pointerup', end);
-    document.addEventListener('pointercancel', end);
-    window.addEventListener('blur', end);
+      if (moved) { try { localStorage.setItem(deps.key(), g.pct.toFixed(2)); } catch (_) {} }
+      g = null;
+    },
   });
 }
 // </sub-resize>
