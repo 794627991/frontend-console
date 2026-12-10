@@ -33,7 +33,9 @@ export const web = (rel) => import(pathToFileURL(path.join(ROOT, 'web', 'js', re
 /** 把一段源码当模块加载（变异对照用：改坏的那一份不能落盘，也不能改真实文件）。
  *  rel 是这段源码在 web/js 下的位置（如 'harness/hgpoll.js'）：给了就把源码里的相对
  *  import 按那里的真文件解析（静态 import、副作用 import、动态 import 的字面量、from 再导出），
- *  带依赖的模块也能原样变异；不给则只适用于没有相对 import 的模块。 */
+ *  带依赖的模块也能原样变异；不给则只适用于没有相对 import 的模块。
+ *  同样的源码落在同一个地址上：第二次加载拿到的是缓存，import 即执行的那种模块不会
+ *  重新执行——要在多个用例里各跑一遍，给每份源码缀一个不同的尾注。 */
 export const loadSource = (src, rel) => {
   let code = src;
   if (rel) {

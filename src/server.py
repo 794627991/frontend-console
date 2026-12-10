@@ -133,8 +133,8 @@ DEBUG_WEB_PAGE = DEBUG_CAPS
 CLAUDE_OFFLOAD = os.environ.get("CLAUDE_INLINE") != "1"
 WORKER_BASE = ""
 # Electron 壳形态（main.py --headless 启动时置 True）：index 注入
-# __HG_HEADLESS__='1'，前端据此停掉旧窗体专属调用（窗控路由/
-# 背景上报/窗态轮询——headless 不注册这些路由，调了只剩 404/405 日志噪音）
+# __HG_HEADLESS__='1'。窗控不看它，只看 preload 桥在不在
+#（web/js/core/win-controls.js）；现在它只让启动日志标出 [electron-shell]
 HEADLESS_FORM = False
 # 真应用实例判定：main.py 入口（含打包 exe，frozen）或 worker 进程
 #（worker_app 以 __main__ 运行时自设）。测试/临时实例（python -c 起 server、
@@ -434,7 +434,7 @@ def index():
             data = data.replace(b"__HG_WFAMFLAG__", b"proxy" if CLAUDE_OFFLOAD else b"")
             # 带引号注入：前端 __HG_DBGF__==='1' 字符串严格比较，裸 1 会
             # 1==='1' 恒 false、钩子永不注册。__HG_HEADF__ 同款
-            # （win-controls.js 壳形态守卫）
+            # （index.html 的内联启动脚本按字符串严格比较）
             data = data.replace(b"__HG_DBGF__",
                                 b"'1'" if DEBUG_WEB_PAGE else b"''")
             return data.replace(b"__HG_HEADF__",

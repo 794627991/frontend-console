@@ -2448,12 +2448,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .tab-drawer-bar { display: flex; align-items: center; gap: 4px;
   flex: 0 1 auto; min-width: 0; overflow: hidden; margin-left: 4px; }
 
-  /* ---- 边缘 resize 热区 ----
-     inset 带与 WebView2 有固有白框，命中改走页面层：
-     四边+四角 6px 隐形条，cursor 提示拖拽方向；is-max 态隐藏 */
-  .edge-hot { position: fixed; z-index: 12; background: transparent;
-    pointer-events: auto; }
-
 /* ---- AI 浏览器（用户需求：AI 用 CDP 操作网页时显示在 AI 会话右侧分屏）----
    分屏里的「AI 浏览器」伪 tab = 工具栏 + 占位框 + 状态条；真正的 <webview> 在挂在
    主区域 .main 里的常驻舞台上（web/js/harness/ai-browser.js 的 _stageHost）。舞台两态：

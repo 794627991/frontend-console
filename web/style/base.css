@@ -529,10 +529,14 @@
   /* ---- 自绘窗控（zcode DesktopWindowControls 逐值复刻）----
      原生标题栏已摘除，顶栏即窗顶。
      28×28 圆角钮 / 16px 图形 / 2px 间距 / 关闭红 hover = zcode 原值；
-     颜色全走变量（skins 铁律③），无标题栏后拖拽区在 topbar 上由
-     win-controls.js 托管（WebView2 不认 app-region: drag）。 */
-  .win-controls { display: flex; align-items: center; gap: 2px;
+     颜色全走变量（skins 铁律③）。拖拽区在壳形态下交给原生（见本文件末尾
+     body.hg-shell 那一段）。 */
+  /* 没有壳的页面（AI 浏览器、网页标签里打开的工具界面）没有窗口可控，三钮不显示。
+     body.hg-shell 由 win-controls.js 在有壳时加上（用户拍板「本身最小化拖拽也没用，
+     我们已经走壳方案了」） */
+  .win-controls { display: none; align-items: center; gap: 2px;
     margin-left: 4px; flex-shrink: 0; }
+  body.hg-shell .win-controls { display: flex; }
   .win-controls .wc-btn { width: 28px; height: 28px; padding: 0;
     border: none; border-radius: 6px; background: transparent;
     color: var(--fg); cursor: pointer; user-select: none;
@@ -547,20 +551,10 @@
   .win-controls .wc-btn[data-max="true"] .ic-max { display: none; }
   .win-controls .wc-btn[data-max="true"] .ic-restore { display: block; }
 
-  /* 顶栏即标题栏：整条可拖拽（交互元素由 win-controls.js 放行），
-     禁选防拖拽时拖出蓝选区（pywebview text_select=True 的反制） */
+  /* 顶栏在壳形态下就是标题栏（拖拽区）：禁选，免得拖拽时拖出蓝选区 */
   .topbar { user-select: none; -webkit-user-select: none; }
   .topbar input, .topbar textarea { user-select: text; -webkit-user-select: text; }
 
-  /* 最大化越界补偿（main.py 实测下发 --wv-overhang）：无题窗最大化时
-     边框被推到屏外会裁掉顶栏/两侧，Electron 内部做了这事，我们自理 */
-  /* padding 补偿与 is-max 拆类（别混一类：snap 残留会误补）——
-     .hg-overhang 由 overhang>0 驱动（最大化经 MaximizedBounds 钉 workarea
-     后恒 0；Aero snap 半屏等非 max 越界态也补），body.is-max 专管 logo 定调 */
-  body.hg-overhang { padding-top: var(--wv-overhang, 0px);
-    padding-left: var(--wv-overhang, 0px);
-    padding-right: var(--wv-overhang, 0px);
-    padding-bottom: var(--wv-overhang, 0px); }
   .topbar select, .topbar input {
     background: var(--bg-input); color: var(--fg); border: 1px solid var(--border);
     border-radius: 6px; padding: 6px 10px; font-size: 12px; font-family: var(--font-ui);
@@ -2599,15 +2593,6 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
   display: inline-block; color: var(--accent); }
 @keyframes web-spin { to { transform: rotate(360deg); } }
 @keyframes web-pulse { 50% { border-color: var(--border); } }
-  .edge-hot[data-edge="n"]  { top: 0; left: 0; right: 0; height: 6px; cursor: ns-resize; }
-  .edge-hot[data-edge="s"]  { bottom: 0; left: 0; right: 0; height: 6px; cursor: ns-resize; }
-  .edge-hot[data-edge="e"]  { right: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
-  .edge-hot[data-edge="w"]  { left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
-  .edge-hot[data-edge="ne"] { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; }
-  .edge-hot[data-edge="nw"] { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; }
-  .edge-hot[data-edge="se"] { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
-  .edge-hot[data-edge="sw"] { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; }
-  body.is-max .edge-hot { display: none; }
 
 /* ---- 后端日志面板（2.4.4，用户需求）：点标题栏版本号查看 ----
    日志只驻内存不写盘（src/backend_log.py），这里只负责展示。
@@ -2705,8 +2690,7 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 /* ===== Electron 壳形态（body.hg-shell）=====
  * 无边框窗的顶栏拖拽区：整条 topbar 交给 -webkit-app-region: drag（原生
  * 拖拽 + 双击最大化，Windows NCL 语义），交互元素逐类豁免 no-drag。
- * 仅在壳形态 body 类下生效——pywebview 形态（无此类）零影响，其 JS 拖拽
- * 桥（win-controls.js）照旧。 */
+ * 没有壳的页面没有这个类：顶栏不是拖拽区，移动与调整大小都归它所在的浏览器窗。 */
 body.hg-shell .topbar { -webkit-app-region: drag; }
 body.hg-shell .topbar button,
 body.hg-shell .topbar input,
@@ -2722,9 +2706,3 @@ body.hg-shell .topbar [aria-label],
 body.hg-shell .topbar [aria-label] *,
 body.hg-shell .topbar [title],
 body.hg-shell .topbar [title] * { -webkit-app-region: no-drag; }
-
-
-/* 壳形态隐藏自研边缘 resize 热区（index.html .edge-hot 六个 div + win-controls
- * 的 resize_* 路由链）：Electron frameless 原生 resize 边接管，热区留着会
- * 与原生边打架（preventDefault 抢事件）。旧 pywebview 形态不受影响。 */
-body.hg-shell .edge-hot { display: none !important; }

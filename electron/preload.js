@@ -1,7 +1,7 @@
 'use strict';
-// 壳形态前端桥：win-controls.js 壳分支经此走 IPC（contextBridge 受控
-// 面，页面拿不到完整 ipcRenderer）。旧 pywebview 形态下本文件不加载
-//（页面无 fcShell，win-controls 自动走旧链）
+// 壳形态前端桥：窗口三钮等经此走 IPC（contextBridge 受控面，页面拿不到完整
+// ipcRenderer）。没有壳的页面（AI 浏览器、网页标签里打开的工具界面）不加载
+// 本文件——页面上没有 fcShell
 //
 // ⚠ 网页 tab：外站内容的 WebContentsView **绝不能配本 preload**——
 // pywebview 兼容层会给任意页面文件对话框能力（本机单用户信任模型只覆盖

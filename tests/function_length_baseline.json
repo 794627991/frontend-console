@@ -71,9 +71,6 @@
  "web/js/core/util.js": {
   "_hgFadeSb": 234
  },
- "web/js/core/win-controls.js": {
-  "init": 202
- },
  "web/js/doc/view/docx.js": {
   "createDocxInstance": 282
  },

@@ -1,4 +1,4 @@
-// 文档面板的请求分发 + 两个「打向不存在的后端路由」的治理
+// 文档面板的请求分发 +「打向不存在的后端路由」的治理
 //
 // 做法同 html2pdf-shell.test.mjs：从**真实的**源码里切出代码段，放进 vm 上下文
 // 真的执行，注入假的 window / fetch。只依赖 Node 内置模块，不需要 node_modules。
@@ -17,8 +17,7 @@
 //   · 分屏模块补齐前到达的文档请求排队，补齐后重放（原来是直接丢）。
 //   · harness-pane.js onOpenRequest：缓存命中的打开（后端 push_ui，带
 //     cached）没有等待方，只打开不回传。
-//   · win-controls.js：既没有壳桥也没有 pywebview 桥的页面，不对
-//     /api/window/bg、/api/window/state 发请求（后端早已没有这些路由）。
+//   （窗口控制的同类治理——没有壳的页面不发旧窗控路由的请求——见 win-controls.test.mjs）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -424,73 +423,6 @@ test('onOpenRequest：有人等的打开失败了，回传失败（既有行为�
   assert.equal(h.calls.report[0][1].ok, false);
   assert.equal(h.calls.report[0][1].code, 'open_failed');
   assert.equal(h.calls.report[0][1].req_id, 'wait-1');
-});
-
-// ---------------------------------------------------------------------
-// win-controls.js：没有窗控桥的页面不发旧窗控路由的请求
-// ---------------------------------------------------------------------
-
-/** 从 init() 里切出一个嵌套函数（按名字），单独执行。 */
-function cutNested(name) {
-  const src = read('web/js/core/win-controls.js');
-  const a = src.indexOf('function ' + name + '(');
-  assert.ok(a >= 0, 'win-controls.js 里找不到 ' + name);
-  // 嵌套函数的右花括号缩进 4 格
-  const close = src.indexOf('\n    }\n', a);
-  assert.ok(close > a, name + ' 没有按预期收尾');
-  return src.slice(a, close + '\n    }'.length + 1);
-}
-
-function winCtlFn(name, legacyWinCtl) {
-  const body = cutNested(name);
-  const calls = [];
-  const ctx = {
-    _legacyWinCtl: legacyWinCtl, _lastBg: '',
-    _apply: () => calls.push(['apply']),
-    document: { querySelector: () => ({}) },
-    getComputedStyle: () => ({ backgroundColor: 'rgb(10, 20, 30)' }),
-    fetch: async (url) => { calls.push(['fetch', url]); return { ok: true, json: async () => ({ ok: true }) }; },
-  };
-  vm.createContext(ctx);
-  vm.runInContext(body + '\n__fn = ' + name + ';', ctx);
-  // fetch 的回调（.then 链）要等微任务跑完才看得到：调用后让出一拍再断言
-  const run = async () => {
-    vm.runInContext('__fn()', ctx);
-    await new Promise((r) => setImmediate(r));
-  };
-  return { run, calls };
-}
-
-test('win-controls：没有窗控桥的页面，背景上报与窗态拉取都不发请求', async () => {
-  const bg = winCtlFn('_syncBg', false);
-  await bg.run();
-  const st = winCtlFn('_pullState', false);
-  await st.run();
-  assert.equal(bg.calls.length, 0, JSON_OUT(bg.calls));
-  assert.equal(st.calls.length, 0, JSON_OUT(st.calls));
-});
-
-test('win-controls：旧 pywebview 形态下照发（对照，证明上一条测得到）', async () => {
-  const bg = winCtlFn('_syncBg', true);
-  await bg.run();
-  assert.deepEqual(bg.calls, [['fetch', '/api/window/bg']]);
-  const st = winCtlFn('_pullState', true);
-  await st.run();
-  assert.deepEqual(st.calls, [['fetch', '/api/window/state'], ['apply']]);
-});
-
-test('win-controls：三个发送点都归 _legacyWinCtl 管，判据是「没有壳桥、但有 pywebview 桥」', () => {
-  const src = read('web/js/core/win-controls.js');
-  assert.ok(src.includes('var _legacyWinCtl = !fcShell && !!window.pywebview;'));
-  assert.match(cutNested('_syncBg'), /^\s*function _syncBg\(\) \{\n\s*if \(!_legacyWinCtl\) return;/);
-  assert.match(cutNested('_pullState'), /^\s*function _pullState\(\) \{\n\s*if \(!_legacyWinCtl\) return;/);
-  // 初态兜底：壳走 IPC，旧形态才拉 /api/window/state，别的什么都不做
-  assert.ok(src.includes('} else if (_legacyWinCtl) {'), '初态兜底的 else 分支没有受 _legacyWinCtl 保护');
-  assert.equal(src.includes('} else {\n      try {\n        fetch(\'/api/window/state\')'), false);
-  // 壳形态下早退靠的是 fcShell，这一点没变
-  assert.ok(src.includes('var _HG_HEADLESS = !!fcShell;'));
-  assert.equal((src.match(/fetch\('\/api\/window\/state'\)/g) || []).length, 2);
-  assert.equal((src.match(/fetch\('\/api\/window\/bg'/g) || []).length, 1);
 });
 
 // ---------------------------------------------------------------------

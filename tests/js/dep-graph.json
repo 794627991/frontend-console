@@ -644,9 +644,7 @@
    }
   },
   "js/core/win-controls.js": {
-   "exports": [
-    "_hgWinState"
-   ],
+   "exports": [],
    "imports": {
     "js/core/shell.js": [
      "shell"

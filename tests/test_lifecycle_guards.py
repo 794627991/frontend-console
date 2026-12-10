@@ -31,12 +31,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 「没有手写拖动」不是结论
 MIN_FILES = 100
 DRAG_OWNED_BY = "js/core/drag.js"        # 拖动器自己就是在 document 上挂 move 的那一个
-# 还在手写的拖动，按文件登记处数，只许减少。这里登记的不是「可以照着写的写法」，是
-# 没法验证所以不动的存量：
-#   core/win-controls.js：旧 pywebview 窗控形态的拖标题栏移窗、拖窗缘缩窗。那个形态的
-#   后端窗体与窗控路由已经摘除，这两段是跟着旧壳留下的残留；替换它们既没有能验证的环境，
-#   也换不来任何运行时的好处。要不要把这段旧形态整体清掉是砍功能的决定，得用户拍板
-HAND_ROLLED_LEFT = {"js/core/win-controls.js": 2}
+# 手写拖动的存量清单，按文件登记处数，只许减少。现在是空的：旧窗控形态的那两处
+#（拖顶栏移窗、拖窗缘缩窗）随那个形态一起清掉了。再有手写拖动不许进这张表，改用 dragable
+HAND_ROLLED_LEFT = {}
 MOVE_ON_GLOBAL = re.compile(
     r"\b(?:document|window)\.addEventListener\(\s*['\"](?:mousemove|pointermove|touchmove)['\"]")
 NATIVE_TIMER = re.compile(r"\bset(?:Timeout|Interval)\(")

@@ -727,8 +727,8 @@ def main():
         app = _server_mod["app"]
         start_background = _server_mod["start_background"]
         start_background()
-        # 壳形态旗标（index 注入 __HG_HEADLESS__='1'，win-controls.js 据此
-        # 停掉窗控路由族调用——headless 无这些路由，只剩 404/405 日志噪音）
+        # 壳形态旗标（index 注入 __HG_HEADLESS__='1'）。窗控不看它——只看 preload
+        # 桥在不在（web/js/core/win-controls.js）；现在它只让启动日志标出 [electron-shell]
         from src import server as _srv_headless
         _srv_headless.HEADLESS_FORM = True
 

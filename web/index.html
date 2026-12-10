@@ -184,8 +184,8 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
   <button class="btn ghost icon-btn" data-bl-open title="日志流" aria-label="后端日志"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2.5px;" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></button>
   <!-- 自绘窗控（复刻 zcode DesktopWindowControls）：28×28 钮 + 16px
        lucide 字形（path 原样抄 windowIcons.ts，线宽 1.5 = DEFAULT_LUCIDE_
-       STROKE_WIDTH）；最小化→最大化/还原→关闭紧贴最右。拖拽区由
-       win-controls.js 在 topbar 上托管（WebView2 不认 app-region）。 -->
+       STROKE_WIDTH）；最小化→最大化/还原→关闭紧贴最右。没有壳的页面不显示
+      （style/base.css 的 body.hg-shell .win-controls）。 -->
   <div class="win-controls" role="group" aria-label="窗口控制">
     <button id="wcMin" class="wc-btn" title="最小化" aria-label="最小化">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M5 12h14"/></svg>
@@ -692,17 +692,6 @@ window.process = window.process || { env: { NODE_ENV: 'production' } };
   });
 })();
 </script>
-<!-- 边缘 resize 热区（自绘窗控的 inset=0 白框方案配套）：四边+四角 6px
-     隐形条，mousedown 报方向/鼠标起点，mousemove 报绝对坐标，后端 GUI
-     批次 SetWindowPos（幂等无累积误差）。is-max 态隐藏（最大化不可缩放） -->
-<div class="edge-hot" data-edge="n"></div>
-<div class="edge-hot" data-edge="s"></div>
-<div class="edge-hot" data-edge="e"></div>
-<div class="edge-hot" data-edge="w"></div>
-<div class="edge-hot" data-edge="ne"></div>
-<div class="edge-hot" data-edge="nw"></div>
-<div class="edge-hot" data-edge="se"></div>
-<div class="edge-hot" data-edge="sw"></div>
 <script>
 /* 启动壳退场：三个条件都满足才淡出。
    ① 本脚本在 body 尾执行 → DOM 骨架（顶栏/主布局/弹窗）已解析完
