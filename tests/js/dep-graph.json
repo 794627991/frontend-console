@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 65,
+   "core": 64,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -99,7 +99,7 @@
   "js/core/tabs.js": 23,
   "js/core/theme.js": 6,
   "js/core/timers.js": 1,
-  "js/core/util.js": 73,
+  "js/core/util.js": 72,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -135,7 +135,7 @@
   "js/editor/tree-search.js": 3,
   "js/editor/ts-outline.js": 2,
   "js/harness/ai-browser.js": 1,
-  "js/harness/ask-md.js": 14,
+  "js/harness/ask-md.js": 13,
   "js/harness/base.js": 31,
   "js/harness/chatctl.js": 7,
   "js/harness/chips.js": 4,
@@ -155,7 +155,7 @@
   "js/harness/reducer.js": 6,
   "js/harness/registry.js": 6,
   "js/harness/relay.js": 10,
-  "js/harness/sessions.js": 19,
+  "js/harness/sessions.js": 18,
   "js/harness/shell.js": 4,
   "js/harness/skills.js": 2,
   "js/harness/snip.js": 2,
@@ -282,7 +282,7 @@
   "js/harness/skills.js": 4,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 6,
-  "js/harness/store.js": 12,
+  "js/harness/store.js": 9,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 15,
   "js/harness/teamdirect.js": 2,
@@ -3021,14 +3021,6 @@
     "_hgEntryCursorReset"
    ],
    "imports": {
-    "js/core/util.js": [
-     "apiPost",
-     "showBanner"
-    ],
-    "js/harness/ask-md.js": [
-     "askDone",
-     "askRender"
-    ],
     "js/harness/base.js": [
      "_HG"
     ],
@@ -3062,11 +3054,7 @@
      "renderPeer",
      "renderRaw",
      "renderRenew",
-     "renderSwitch",
      "renderSysNote"
-    ],
-    "js/harness/sessions.js": [
-     "renderQueue"
     ],
     "js/harness/state.js": [
      "_hgFlow"

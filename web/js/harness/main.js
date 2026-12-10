@@ -1146,17 +1146,15 @@ function buildClaudeHarnessTab(opts = {}) {
     const key = _hgQueueKey(), arr = _HG.queues[key] || [];
     const i = +b.dataset.i;
     if (i >= arr.length) return;
-    // （#10）：队列条目操作全部走服务端账本（本地删只是乐观 UI，
-    // input_discarded/input_promoted 事件会按 id 对账；无 id=POST 未返回
-    // 的窄窗口，本地直接删，后端账本里它还在——事件晚到再对齐）
-    // （用户实锤「编辑掉的测试1 复活在待发送区又被发出」）：
-    // **原始 bug**——旧 _qact 在 splice 之后重读 arr[i]，读到的是被删条目的
-    // 下一条或 undefined：单条队列 del/edit 空转不发（服务端条目残留→复活
-    // →被泵发出，即用户 repro）、多条队列误发下一条的 id（静默误杀无辜
-    // 条目）。作废可靠性三层修：①条目对象显式传参（不再按下标回读）；
-    // ②POST 响应校验（非 ok/异常 → 指纹追杀兜底）；③指纹按 sid 分域
-    // （30s 有效，cap 20），input_admitted 迟到回号时命中补杀（reducer
-    // input_admitted 分支内联消费）
+    // 队列条目操作全部走服务端账本（本地删只是乐观 UI）：对账靠投影状态帧里的
+    // 全量队列（v4bridge.js 整份覆盖 _HG.queues）——POST 没成功时账本里条目还在，
+    // 之后哪个状态帧带全量队列，它就跟着回到列表里。条目对象显式传参，不按下标
+    // 回读：splice 之后再读 arr[i]，读到的是下一条或 undefined（单条队列的删除
+    // 空转不发，多条队列误发下一条的 id）（用户实锤「编辑掉的测试1 复活在待发送区
+    // 又被发出」）
+    // 删除/编辑没成功时记下这条的指纹（按会话分桶，30 秒有效，最多 20 条），
+    // 意图是等它再出现时补杀。现在没有代码读这份指纹——补杀尚未在投影状态帧
+    // 那条链上重建，删除失败的条目回到列表里时没有人拦
     const _qKillMark = (it) => {
       const fp = String((it && it.text) || '').slice(0, 200)
         .replace(/\s+/g, ' ').trim().slice(0, 80);

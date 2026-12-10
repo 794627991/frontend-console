@@ -1,8 +1,9 @@
-// harness reducer.js：前端事件投影——live/重放共用，对照 ZCode event-reducer
-  // ==================== 前端投影（进程面板/回合摘要的单一状态源）====================
-  // 纪律与后端 src/eventlog/reducer.py 同款：_HG.proj 只由事件信封归约得到，
-  // SSE live 流与 /events proj 种子走同一入口；本文件不碰 DOM 状态机（面板
-  // 渲染仍归 panel.js 的 rAF 合并器，这里只管状态+触发 renderSideStatus）。
+// harness reducer.js：前端事件投影——实时流与回放共用，对照 ZCode event-reducer
+  // ==================== 前端投影（进程面板读它）====================
+  // 纪律与后端 src/eventlog/reducer.py 同款：_HG.proj 只由事件信封归约得到；入口只有
+  // store.js 的 _hgDispatch——消息流里的每一行（实时的与回放的）先变成转写行
+  //（hist.js 的 renderHistLine），识图回传的实时代播（v4bridge.js）直接派发。本文件
+  // 不碰 DOM 状态机（这里只管状态 + 触发 renderSideStatus）。
 import { esc } from '../core/util.js';
 import { _hgFlow, _hgScrollBottom } from './state.js';
 import { _HG } from './base.js';
@@ -10,74 +11,29 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
   function _hgEmptyTools() {
     return { calls: 0, reads: 0, searches: 0, edits: 0, bash: 0, agents: 0 };
   }
-  const _HG_T_READ = new Set(['Read', 'NotebookEdit']);
-  const _HG_T_SEARCH = new Set(['Grep', 'Glob', 'WebSearch', 'WebFetch', 'TodoRead']);
-  const _HG_T_EDIT = new Set(['Edit', 'MultiEdit', 'Write', 'NotebookEdit']);
-  function _hgTally(bucket, name) {
-    bucket.calls++;
-    if (_HG_T_READ.has(name)) bucket.reads++;
-    if (_HG_T_SEARCH.has(name)) bucket.searches++;
-    if (_HG_T_EDIT.has(name)) bucket.edits++;
-    if (name === 'Bash') bucket.bash++;
-    if (name === 'Task' || name === 'Agent') bucket.agents++;
-  }
   function _hgProjInit(sid) {
-    return { sid: sid || _HG.sid || '', status: 'idle', turnCount: 0,
-             agents: {}, inbox: [], turnTools: _hgEmptyTools(),
-             toolsTotal: _hgEmptyTools(), lastTurnTools: null, lastErr: null };
+    // 进程面板（panel.js）读 status / turnTools / lastTurnTools 画「本回合活动计数行」。
+    // 现在没有任何事件会把它们改成别的值，计数行因此不画；字段留着是因为有人读
+    return { sid: sid || _HG.sid || '', status: 'idle',
+             turnTools: _hgEmptyTools(), lastTurnTools: null };
   }
   function _hgReduce(p, it, fx) {
     // 分派走 handlers map（对位 event-reducer.ts 的 this.handlers[event.type]）。
     // 与 ZCode 的环境适配两处：
     // · ZCode immutable spread（{...p} 每 handler）——本工程大状态 mutate
-    //   +dirty 标记（WebView2 性能优先，语义仍「视图只从投影派生」）
     // · ZCode reducer 零副作用——本工程副作用走 fx 出参描述（_hgRunFx 执行）
     const t = it.type || it.kind || it.t;
     const h = _HG_REDUCERS[t];
-    if (h) {
-      h(p, it, fx);
-    } else if (t === 'cli_stream') {
-      const d = it.data || {};
-      if (d.type === 'assistant' && !d.parent_tool_use_id) {
-        const c = (d.message || {}).content;
-        if (Array.isArray(c)) {
-          for (const b of c)
-            if (b && b.type === 'tool_use') {
-              _hgTally(p.turnTools, String(b.name || ''));
-              _hgTally(p.toolsTotal, String(b.name || ''));
-              fx.push({ op: 'render_side' });
-            }
-        }
-      }
-    }
+    if (h) h(p, it, fx);
   }
   const _HG_REDUCERS = {
-    turn_started(p, it, fx) {
-      // ZCode TurnStarted 同款：新一轮接受即清旧错（旧错误不再是当前任务
-      // 事实，反反复复恢复旧横幅）
-      p.status = 'running'; p.turnCount++; p.turnTools = _hgEmptyTools();
-      p.lastErr = null;
-      fx.push({ op: 'render_side' });
-    },
-    turn_complete(p, it, fx) {
-      p.status = 'idle'; p.lastTurnTools = Object.assign({}, p.turnTools);
-      fx.push({ op: 'render_side' });
-    },
-    turn_error(p, it, fx) {
-      p.status = 'idle'; p.lastErr = it.text || 'turn aborted';
-      fx.push({ op: 'render_side' });
-    },
     turn_interrupted(p, it, fx) {
-      p.status = 'idle';
       _hgEntryPush(p, { t: 'turn_interrupted', text: it.text,
                          hist: !!it.hist }, fx);
       fx.push({ op: 'render_side' });
     },
     turn_exit(p, it, fx) {
       _hgEntryPush(p, { t: 'turn_exit', text: it.text, hist: !!it.hist }, fx);
-    },
-    model_switched(p, it, fx) {
-      _hgEntryPush(p, { t: 'model_switched', text: it.text || '' }, fx);
     },
     renew(p, it, fx) {
       _hgEntryPush(p, { t: 'renew', text: it.text }, fx);
@@ -118,101 +74,16 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
                          ts: it.ts || 0, live: !!it.live }, fx);
     },
     peer_return(p, it, fx) {
-      // 跨会话回传（识图结论/协作回传）——渲染订阅 case 消费；ZCode 无
+      // 跨会话回传（识图结论/协作回传）——由 store.js 的渲染 case 消费；ZCode 无
       // 转交对位（识图转交为本产品特有形态）
       _hgEntryPush(p, { t: 'peer_return', name: it.name || '', text: it.text || '',
                          to: it.to, tid: it.tid,
                          hist: !!it.hist, live: !!it.live }, fx);
     },
-    ask(p, it, fx) {
-      // 交互提问（ZCode PermissionRequested 对位——瞬态 dock，hist 只
-      // 计数不重建面板，快照恢复走 ask-md 服务端拉取路径）
-      p.ask = { req_id: it.req_id || '', title: it.title || '',
-                questions: it.questions || [] };
-      fx.push({ op: 'ask_render', it: it });
-    },
-    ask_done(p, it, fx) {
-      p.ask = null;
-      fx.push({ op: 'ask_done', it: it });
-    },
-    subagent_started(p, it, fx) {
-      p.agents[it.tid] = { type: it.agent_type || 'Task', desc: it.desc || '',
-                           bg: !!it.bg, taskId: it.task_id || '',
-                           t0: it.ts || 0, done: false,
-                           err: false, tokens: 0, toolN: 0 };
-      // 镜像事件附 aid——即收即更 tidMap（_subTid 归一零延迟）
-      if (it.aid && it.tid) { _HG.tidMap = _HG.tidMap || {}; _HG.tidMap[it.tid] = it.aid; }
-      fx.push({ op: 'render_side' });
-    },
-    subagent_result(p, it, fx) {
-      if (it.aid && it.tid) { _HG.tidMap = _HG.tidMap || {}; _HG.tidMap[it.tid] = it.aid; }
-      const a = p.agents[it.tid];
-      // 被停≠失败——err 只在「非 ok 且非 stopped」时置位，
-      // 否则目录/行卡会把用户主动停止画成红叉。
-      if (a) Object.assign(a, { done: true,
-                                stopped: !!it.stopped,
-                                err: !it.ok && !it.stopped,
-                                tokens: it.tokens || a.tokens || 0,
-                                toolN: it.tool_n || a.toolN || 0,
-                                brief: String(it.brief || '').slice(0, 200) });
-      fx.push({ op: 'render_side' });
-    },
-    input_admitted(p, it, fx) {
-      // 服务端账本入队（本窗乐观 push 过同 id 则跳过——POST 响应与 SSE 事件
-      // 双路到达是常态，id 客户端预生成保证两路同号）
-      // 本地已摘除（edit/del）但作废未达的
-      // 条目——admit 事件此刻才到（迟到回号），命中指纹即补发 del，不入 UI
-      // （命中给 banner 可见——用户 30s 内有意重发同文被拦时能看到原因）
-      const _qk = (_HG.qKill || {})[_HG.sid];
-      if (_qk && _qk.length) {
-        const fp = String(it.text || '').slice(0, 200)
-          .replace(/\s+/g, ' ').trim().slice(0, 80);
-        const now = Date.now();
-        const live = _qk.filter(k => now - k.at < 30000);
-        _HG.qKill[_HG.sid] = live;
-        const hit = fp ? live.findIndex(k => k.fp === fp) : -1;
-        if (hit >= 0) {
-          live.splice(hit, 1);
-          // 补杀失败必须可见，否则用户以为拦住了、消息
-          // 实际还会复活发出——经 fx 描述（api_queue_del）
-          if (it.id) fx.push({ op: 'api_queue_del', id: it.id });
-          p.inbox = (p.inbox || []).filter(x => x.id !== it.id);
-          fx.push({ op: 'banner',
-                    text: '已拦截一条误复活的排队消息（此前编辑/删除未生效），如需发送请重新输入',
-                    ms: 4000, warn: true });
-          fx.push({ op: 'render_side' });
-          return;
-        }
-      }
-      const key = _hgQueueKey();
-      const arr = _HG.queues[key] = _HG.queues[key] || [];
-      if (it.id && !arr.some(x => x.id === it.id))
-        arr.push({ id: it.id, text: it.text || '', images: [], files: [],
-                   att: it.att || 0 });
-      p.inbox = arr.map(x => ({ id: x.id, text: x.text || '' }));
-      fx.push({ op: 'render_queue' });
-      fx.push({ op: 'render_side' });
-    },
-    input_promoted(p, it, fx) { _hgQueueRemove(p, it, fx, false); },
-    input_discarded(p, it, fx) { _hgQueueRemove(p, it, fx, true); },
   };
-  function _hgQueueRemove(p, it, fx, discarded) {
-    // promoted：后端已真发（user_echo 随后到达画气泡）；discarded：作废
-    //（rewind 换代/用户删/发送失败）。两态都从队列摘除
-    const key = _hgQueueKey();
-    const arr = _HG.queues[key] || [];
-    const i = arr.findIndex(x => x.id === it.id);
-    if (i >= 0) { arr.splice(i, 1); fx.push({ op: 'render_queue' }); }
-    p.inbox = p.inbox.filter(x => x.id !== it.id);
-    if (discarded && it.reason === 'rewind')
-      fx.push({ op: 'banner',
-                text: '回退已作废 ' + (p.inbox.length + 1) + ' 条排队输入（旧世代）',
-                ms: 2600 });
-    fx.push({ op: 'render_side' });
-  }
   function _hgEntryPush(p, entry, fx) {
-    // entries=行级读模型（ZCode entries 对位）。渲染由 _HG_STORE 订阅消费
-    //（renderEntries）
+    // entries=行级读模型（ZCode entries 对位）。渲染由 store.js 的副作用执行器
+    // 消费（render_entries → _hgRenderEntries）
     p.entries = p.entries || [];
     entry.i = p.entries.length;
     p.entries.push(entry);

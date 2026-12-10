@@ -103,8 +103,8 @@ import { _hgDispatch } from './store.js';
     // 入序铁律），其余任何行到达即清（防隔行错绑到更早的 Agent 行）
     if (l.role !== 'sub_open') _HG.lastAgRow = null;
     if (l.role === 'peer') {          // 跨会话回传（识图结论）历史回看
-      // R4：走 dispatch（live/hist 同一 handlers 同一渲染订阅）——识图卡
-      // 配对/回落逻辑整迁订阅 case（对齐补丁退役）
+      // 走 dispatch（live/hist 同一 handlers、同一渲染 case）——识图卡
+      // 配对/回落逻辑都在 store.js 的 _hgRenderEntries
       _hgDispatch({ t: 'peer_return', name: l.name, text: l.text,
                     to: l.to, tid: l.tid, hist: true });
     }
@@ -122,16 +122,15 @@ import { _hgDispatch } from './store.js';
     }
     else if (l.role === 'sysnote') {  // 机器注入弱化行历史回看
       // 不定稿不 renderUser——历史侧回合合并自动成立（历史组只在 user 行定稿）
-      // 走 dispatch——store「七类进 entries」至此真七类（不接线的话
-      // sysnote handler 零构造点=死 handler）
+      // 走 dispatch——不接线的话 sysnote handler 没有派发点，就成了死代码
       _hgDispatch({ t: 'sysnote', kind: l.kind || '', text: l.text });
     }
     else if (l.role === 'vision_relay') {  // 识图 MCP 转交线（历史回看）
       renderVisionRelayHist(l);
     }
     else if (l.role === 'exit') {    // 中断/退出痕迹回放（事件账本补行）
-      // 走 dispatch——exit 行+interrupted 建组定稿翻头的编排在
-      // 订阅 case（口径保留）
+      // 走 dispatch——exit 行+interrupted 建组定稿翻头的编排在 store.js 的
+      // _hgRenderEntries（回放形态才建组定稿）
       _hgDispatch(String(l.text || '').indexOf('已中断回复') === 0
         ? { t: 'turn_interrupted', text: l.text, hist: true }
         : { t: 'turn_exit', text: l.text, hist: true });
@@ -175,7 +174,7 @@ import { _hgDispatch } from './store.js';
       }
     }
     // 气泡域归一：assistant/thinking 走 FEV dispatch——live/hist 同一
-    // handlers 同一渲染订阅（store.js _hgRenderEntries），懒抽屉/pend 上下文
+    // handlers 同一渲染 case（store.js _hgRenderEntries），懒抽屉/pend 上下文
     // 随事件携带（hi/ts/prevTs）
     else if (l.role === 'assistant') _hgDispatch({ t: 'assistant_text', text: l.text, model: l.model || '', live: !!l.live });
     else if (l.role === 'thinking') {
@@ -190,7 +189,7 @@ import { _hgDispatch } from './store.js';
       // 工具/正文到达时 _closeThink 照常收段；回放侧语义不变
       if (!l.live) _HG.think = null;
       // 懒抽屉：历史思考段只建壳（默认收起），点开才渲染 markdown——
-      // 大会话重建的大头就是几十 K 字符的 thinking 渲染（渲染体在订阅 case）
+      // 大会话重建的大头就是几十 K 字符的 thinking 渲染（渲染体在 store.js 的 _hgRenderEntries）
       _hgDispatch({ t: 'assistant_thinking', text: l.text,
                     hi: hi, ts: _ts, prevTs: _prevTs, live: !!l.live });
     }

@@ -1,52 +1,19 @@
-// harness store.js：流式/重渲统一管线——dispatch/订阅/rAF 合并 + 副作用执行器
-  // ==================== store（ZCode useSyncExternalStore 的 vanilla 对位）====================
+// harness store.js：流式/重渲统一管线——dispatch + 副作用执行器
+  // ==================== 派发（ZCode useSyncExternalStore 的 vanilla 对位）====================
   // 纪律：reducer 纯函数化——归约过程中**只产 effect 描述**
-  // （fx 数组），dispatch 尾部统一执行（renderQueue/apiPost/showBanner 等
-  // 全部是 effect，不进 reducer）。订阅回调 rAF 合并（renderSideStatus 同款）。
+  // （fx 数组），dispatch 尾部统一执行（渲染函数全部是 effect，不进 reducer）。
   // live 与冷读（coldAdapter 产同一 FEV）共用 dispatch——
   // 「流式和重渲完全统一」的落点。
-import { apiPost, showBanner } from '../core/util.js';
 import { _hgFlow } from './state.js';
 import { _HG } from './base.js';
-import { askDone, askRender } from './ask-md.js';
 import { addRow, grpEnsure, grpFinalize, phResume, renderAsst, renderUser } from './groups.js';
 import { _hgVisionResult, renderAudit, renderExit, renderPeer, renderRaw, renderRenew,
-  renderSwitch, renderSysNote } from './relay.js';
+  renderSysNote } from './relay.js';
 import { appendThinking, endThinking, startThinking } from './hist.js';
 import { setBusy } from './fx.js';
-import { renderQueue } from './sessions.js';
 import { renderSideStatus } from './panel.js';
 import { _hgProjInit, _hgReduce } from './reducer.js';
 import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
-  const _HG_STORE = {
-    subs: [],            // 订阅回调列表 fn(dirtyKeys[])
-    _raf: 0,
-    _dirty: new Set(),
-    subscribe(fn) {
-      if (typeof fn === 'function' && this.subs.indexOf(fn) < 0) this.subs.push(fn);
-    },
-    unsubscribe(fn) {
-      const i = this.subs.indexOf(fn);
-      if (i >= 0) this.subs.splice(i, 1);
-    },
-    mark() {   // 标脏（键名自由约定，订阅方按需过滤）；rAF 合并触发
-      for (let i = 0; i < arguments.length; i++) this._dirty.add(arguments[i]);
-      if (this._raf) return;
-      this._raf = requestAnimationFrame(() => {
-        this._raf = 0;
-        const d = Array.from(this._dirty);
-        this._dirty.clear();
-        for (const fn of this.subs) { try { fn(d); } catch (_) {} }
-      });
-    },
-    flush() {   // 立即触发（冷读全量渲染等场景；合并语义同 mark）
-      if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
-      if (!this._dirty.size) return;
-      const d = Array.from(this._dirty);
-      this._dirty.clear();
-      for (const fn of this.subs) { try { fn(d); } catch (_) {} }
-    },
-  };
 
   // ---- 副作用执行器（reducer 产的 fx 描述 → 现有渲染函数；集中一处，
   //      替换实现不动 reducer）----
@@ -56,27 +23,8 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
       case 'render_side':
         try { renderSideStatus(); } catch (_) {}
         return;
-      case 'render_queue':
-        try { renderQueue(); } catch (_) {}
-        return;
       case 'render_entries':
         try { _hgRenderEntries(); } catch (_) {}
-        return;
-      case 'banner':
-        try { showBanner(String(f.text || ''), f.ms || 3000, !!f.warn); } catch (_) {}
-        return;
-      case 'api_queue_del':
-        try {
-          if (f.id) apiPost('/api/harness/queue_act',
-            { sid: _HG.sid, id: f.id, act: 'del' },
-            { label: '拦截补杀失败——该消息可能复活，请手动删除' });
-        } catch (_) {}
-        return;
-      case 'ask_render':
-        try { askRender(f.it); } catch (_) {}
-        return;
-      case 'ask_done':
-        try { askDone(f.it); } catch (_) {}
         return;
       default:
         return;
@@ -103,7 +51,6 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
         case 'team_direct': renderTeamDirect(e, addRow); break;
         case 'team_reply': renderTeamReply(e, addRow); break;
         case 'sysnote': renderSysNote(e.kind, e.text); break;
-        case 'model_switched': renderSwitch(e.text || '默认模型'); break;
         case 'turn_exit': renderExit(e.text); break;
         // 中断痕迹：回放侧 interrupted 建组+定稿翻头「已停止」，空打断回合
         // 也有头有停态；hist 形态才做定稿（live 的收尾编排在 sse 分支——
@@ -186,16 +133,14 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
   }
   function _hgEntryCursorReset() { _hgEntryCursor = 0; }
 
-  // ---- dispatch：FEV → 纯归约 → 副作用/通知（live 与冷读唯一入口）----
-  // _hgReduce 是纯函数（fx 出参）；dispatch = _hgReduce + fx 执行 +
-  // store.mark。sse 的 onmessage 先过 dispatch 再走 legacy 分派。
+  // ---- dispatch：FEV → 纯归约 → 副作用（live 与冷读唯一入口）----
+  // _hgReduce 是纯函数（fx 出参）；dispatch = _hgReduce + fx 执行
   function _hgDispatch(ev) {
     if (!ev || !ev.t) return;
     if (!_HG.proj) _HG.proj = _hgProjInit(_HG.sid);
     const fx = [];
     try { _hgReduce(_HG.proj, ev, fx); } catch (_) {}
     for (let i = 0; i < fx.length; i++) _hgRunFx(fx[i]);
-    if (fx.length) _HG_STORE.mark('proj');
   }
 
 export { _hgDispatch, _hgEntryCursorReset };
