@@ -20,7 +20,7 @@
    "term": 1
   },
   "editor": {
-   "core": 55,
+   "core": 57,
    "term": 6
   },
   "harness": {
@@ -64,7 +64,7 @@
    "res": 2
   },
   "term": {
-   "core": 25,
+   "core": 28,
    "editor": 3
   },
   "tools": {
@@ -88,9 +88,10 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 24,
+  "js/core/guard.js": 25,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
+  "js/core/raf.js": 5,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 16,
@@ -213,12 +214,13 @@
   "js/core/guard.js": 0,
   "js/core/icons.js": 0,
   "js/core/poll.js": 1,
+  "js/core/raf.js": 0,
   "js/core/sense.js": 2,
   "js/core/seqstate.js": 0,
   "js/core/shell.js": 0,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 1,
-  "js/core/tabs.js": 3,
+  "js/core/tabs.js": 4,
   "js/core/theme.js": 2,
   "js/core/timers.js": 0,
   "js/core/util.js": 1,
@@ -243,13 +245,13 @@
   "js/doc/view/text.js": 0,
   "js/doc/view/xlsx.js": 4,
   "js/editor/diff-viewer.js": 7,
-  "js/editor/editor.js": 15,
+  "js/editor/editor.js": 16,
   "js/editor/file-icons.js": 0,
   "js/editor/file-tree.js": 4,
   "js/editor/hex-diff.js": 4,
   "js/editor/hex-viewer.js": 6,
   "js/editor/highlight.js": 2,
-  "js/editor/log-viewer.js": 8,
+  "js/editor/log-viewer.js": 9,
   "js/editor/logs-modal.js": 5,
   "js/editor/monaco-bridge.js": 1,
   "js/editor/nav.js": 7,
@@ -318,12 +320,12 @@
   "js/term/analyze.js": 2,
   "js/term/cmd-lib.js": 2,
   "js/term/history.js": 2,
-  "js/term/replay.js": 3,
-  "js/term/search.js": 7,
+  "js/term/replay.js": 4,
+  "js/term/search.js": 8,
   "js/term/sense-panel.js": 3,
   "js/term/sidebar-resize.js": 1,
   "js/term/sidebar.js": 8,
-  "js/term/terminal-core.js": 6,
+  "js/term/terminal-core.js": 7,
   "js/tools/bit-calc-hash.js": 2,
   "js/tools/bit-calc.js": 5,
   "js/vcs/vcs-git-ops.js": 2,
@@ -462,6 +464,13 @@
     ]
    }
   },
+  "js/core/raf.js": {
+   "exports": [
+    "raf",
+    "rafSlot"
+   ],
+   "imports": {}
+  },
   "js/core/sense.js": {
    "exports": [
     "connectAiSSE",
@@ -568,6 +577,9 @@
     ],
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/core/raf.js": [
+     "raf"
     ],
     "js/core/util.js": [
      "activePortId",
@@ -1198,6 +1210,10 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/raf.js": [
+     "raf",
+     "rafSlot"
+    ],
     "js/core/sense.js": [
      "onUiAction"
     ],
@@ -1396,6 +1412,9 @@
     ],
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/core/raf.js": [
+     "raf"
     ],
     "js/core/splitter.js": [
      "vSplitter"
@@ -4243,6 +4262,9 @@
     "openReplay"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/util.js": [
      "$",
      "fmtTs"
@@ -4274,6 +4296,9 @@
     ],
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/core/raf.js": [
+     "raf"
     ],
     "js/core/splitter.js": [
      "vSplitter"
@@ -4397,11 +4422,15 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/raf.js": [
+     "raf"
+    ],
     "js/core/tabs.js": [
      "_initTabDrag",
      "groupClose",
      "switchTab",
-     "tabKindSpec"
+     "tabKindSpec",
+     "tabSignal"
     ],
     "js/core/theme.js": [
      "_termThemeFor",

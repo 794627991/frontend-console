@@ -7,7 +7,8 @@
 // 动区高度按总行数铺，scrollTop 直写即滚（terminal-core 既有跳底同路）
 import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, notifyPop, showBanner, tabs, termArea } from '../core/util.js';
-import { _initTabDrag, groupClose, switchTab, tabKindSpec } from '../core/tabs.js';
+import { raf } from '../core/raf.js';
+import { _initTabDrag, groupClose, switchTab, tabKindSpec, tabSignal } from '../core/tabs.js';
 import { _termThemeFor, applyFontSettings, termFontSize, uiZoom } from '../core/theme.js';
 import { scheduleKwHighlight } from '../editor/highlight.js';
 import { jumpToBottom, loadBuffer } from './history.js';
@@ -264,8 +265,7 @@ function buildTerminal(portId, meta) {
     } catch (e) { conn._fitRan = false; }
   };
   conn._safeFit();
-  // 初次 open 时布局可能尚未结算（面板刚插入 DOM），一帧后补一次。
-  requestAnimationFrame(() => { conn._safeFit(); });
+  _fitNextFrame(conn);
 
   // ---- PTY 尺寸同步（claude 终端）：xterm onResize → /api/resize → ConPTY setwinsize。
   // debounce 200ms（拖拽窗口 fit 高频触发）；尺寸未变短路。初始 fit 也会触发一次——
@@ -469,6 +469,11 @@ function runTermKeyHooks(e, conn) {
   return false;
 }
 
+// 初次 open 时布局可能尚未结算（面板刚插入 DOM），一帧后补一次；这一帧里标签页关了就不补
+function _fitNextFrame(conn) {
+  raf(() => { conn._safeFit(); }, tabSignal(conn));
+}
+
 // 窗口/面板尺寸变化时重新 fit 活动 xterm
 window.addEventListener('resize', () => {
   const conn = connections[activePortId];
@@ -501,7 +506,8 @@ function _refitActiveTerminal() {
   const spec = conn.meta && tabKindSpec(conn.meta.kind);
   if (spec && typeof spec.onRestore === 'function') { spec.onRestore(conn); return; }
   if (!conn.term || !conn.fit) return;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
+  // 这两帧里标签页关了就不做
+  raf(() => {
     const c0 = conn.term.cols, r0 = conn.term.rows;
     try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch (e) {}
     // 只在尺寸真的变了才强制重绘：FitAddon 对同尺寸短路（不触发 resize），
@@ -511,7 +517,7 @@ function _refitActiveTerminal() {
     if (conn.term.cols !== c0 || conn.term.rows !== r0) {
       try { conn.term.refresh(0, conn.term.rows - 1); } catch (e) {}
     }
-  }));
+  }, tabSignal(conn), 2);
 }
 function _refitSettled() {
   _refitTimers.forEach(clearTimeout);

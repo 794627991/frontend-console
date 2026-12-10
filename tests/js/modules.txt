@@ -7,6 +7,7 @@ js/core/file-open.js
 js/core/guard.js
 js/core/icons.js
 js/core/poll.js
+js/core/raf.js
 js/core/sense.js
 js/core/seqstate.js
 js/core/shell.js

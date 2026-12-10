@@ -4,6 +4,7 @@ import { _edConfirm } from '../core/dialog.js';
 import { addTermInit, addTermKeyHook, termSendRaw } from './terminal-core.js';
 import { hideCtxMenu } from '../core/ctx-menu.js';
 import { vSplitter } from '../core/splitter.js';
+import { raf } from '../core/raf.js';
 import { tabSignal } from '../core/tabs.js';
 // 面板搜索框已按用户要求移除（终端分栏搜索是唯一入口）。
 // searchInput/searchCount/searchPrev/searchNext 的残留引用一律判空。
@@ -113,7 +114,7 @@ function toggleTermSearchPane(conn, show) {
   // fit 拿到的已是收缩后高度。但 WebGL canvas 的 style 高度更新是异步的
   // （xterm resize 链内部走 addRefreshCallback），保险起见 fit 后再补一次。
   try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){}
-  requestAnimationFrame(() => { try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){} });
+  raf(() => { try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){} }, tabSignal(conn));
   if (show) conn.termSearchInput.focus();
 }
 async function doTermSearch(conn) {

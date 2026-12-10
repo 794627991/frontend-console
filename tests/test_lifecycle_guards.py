@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""生命周期三条写法的静态守卫（只扫 web/js，不含 vendor）。
+"""生命周期五条写法的静态守卫（只扫 web/js，不含 vendor）。
 
 ① 拖动一律走公共拖动器（web/js/core/drag.js 的 dragable），不许手写「按下置标志、
    document / window 上挂 move」。手写的每处各管各的：漏掉失焦兜底，Alt+Tab 之后光标与
@@ -16,6 +16,10 @@
    web/js/core/poll.js 的 poller（可见才发、在途不叠、过期的那一拍不作数、随销毁信号停），
    不发请求的界面计时走 timers.js 的 interval。各处自己写 setInterval 的，在途保护、
    可见性、销毁清理全凭各处自己记得——关一次开一次就多挂一份。
+⑤ 原生的一帧回调（requestAnimationFrame）只许出现在两个公共件里：web/js/core/raf.js（等帧）
+   与 web/js/core/drag.js（拖动器自己的合帧）。浏览器的一帧回调不认销毁信号，排下去就一定
+   会在某个渲染帧里执行，标签页关了也照跑；窗口在后台时帧不发，排着的能挂到回前台才跑。
+   「下一帧再做」走 raf(fn, signal) / rafSlot(fn, signal)，挂在标签页上的带上 tabSignal(conn)。
 """
 import os
 import re
@@ -89,6 +93,39 @@ HOW_TO_FIX_TIMER = ("随宿主消失的定时器走 core/timers.js 的 interval(
 HOW_TO_FIX_UNREGISTER = "标签连接出册走 core/tabs.js 的 removeConn(conn)：出册之前一定通知过"
 HOW_TO_FIX_INTERVAL = ("周期性向后端要数据走 core/poll.js 的 poller(fn, { ms, signal, … })；"
                        "不发请求的界面计时走 core/timers.js 的 interval(fn, ms, signal)")
+# 一帧回调的两个公共件，各许几处原生排帧：raf.js 是 raf 的首排、隔帧的重排、槽的排；drag.js
+# 是拖动器的合帧（它松手时要当场撤销并补上最后一下，不经过 raf.js）
+NATIVE_RAF = re.compile(r"\brequestAnimationFrame\s*\(")
+RAF_HOMES = {"js/core/raf.js": 3, "js/core/drag.js": 1}
+# 还在自己排原生帧的，按文件登记处数，只许减少（改到哪换哪）。这里登记的不是「可以照着写
+# 的写法」：挂在标签页连接上的该换成 raf / rafSlot 并带上 tabSignal(conn)；常驻面板的换成
+# 不带信号的 raf / rafSlot。注释与字符串里写到的也算（宁多报，写注释换个说法即可）
+NATIVE_RAF_LEFT = {
+    "js/core/tabs.js": 1,
+    "js/doc/office-viewer.js": 2,
+    "js/doc/view/core.js": 2,
+    "js/editor/file-tree.js": 1,
+    "js/editor/hex-diff.js": 1,
+    "js/harness/ai-browser.js": 1,
+    "js/harness/chatctl.js": 1,
+    "js/harness/hist.js": 2,
+    "js/harness/input-fx.js": 2,
+    "js/harness/main.js": 14,
+    "js/harness/panel.js": 2,
+    "js/harness/sessions.js": 1,
+    "js/harness/subpane.js": 1,
+    "js/harness/teampanel.js": 3,
+    "js/harness/v4bridge.js": 3,
+    "js/net/tftp.js": 3,
+    "js/net/web-panel.js": 5,
+    "js/sys/updater-ui.js": 1,
+    "js/term/replay.js": 3,
+    "js/term/search.js": 1,
+    "js/term/terminal-core.js": 1,
+    "js/tools/bit-calc.js": 1,
+}
+HOW_TO_FIX_RAF = ("「下一帧再做」走 core/raf.js 的 raf(fn, signal, frames) / rafSlot(fn, signal)，"
+                  "挂在标签页上的带上 tabSignal(conn)；浏览器原生的一帧回调不认销毁信号")
 
 
 def _call_args(src, start):
@@ -257,15 +294,30 @@ def scan_native_interval(root):
     return found, len(files)
 
 
+def scan_native_raf(root):
+    """同 scan_drag 的口径：原生一帧回调（requestAnimationFrame）的调用，注释与字符串里写到的也算。"""
+    found = {}
+    files = _files(root)
+    for path in files:
+        src = _read(path)
+        hits = []
+        for m in NATIVE_RAF.finditer(src):
+            hits.append((_lineno(src, m.start()), src[m.start():m.start() + 90].split("\n")[0].strip()))
+        if hits:
+            found[_rel(path, root)] = hits
+    return found, len(files)
+
+
 def _fmt(d):
     return "\n".join("  %s：%s" % (p, "、".join("第 %d 行 %s" % (ln, text) for ln, text in v))
                      for p, v in sorted(d.items()))
 
 
 def _scan_all():
-    """四个扫描各扫一遍，每个都先确认不是空转；返回 (拖动, 带信号的原生定时器, 自己出册, 原生周期定时器)。"""
+    """五个扫描各扫一遍，每个都先确认不是空转；返回 (拖动, 带信号的原生定时器, 自己出册,
+    原生周期定时器, 原生一帧回调)。"""
     out = []
-    for scan in (scan_drag, scan_timer_signal, scan_unregister, scan_native_interval):
+    for scan in (scan_drag, scan_timer_signal, scan_unregister, scan_native_interval, scan_native_raf):
         found, n = scan(ROOT)
         assert n >= MIN_FILES, (
             "扫描器空转：%s 在 web/js 下只数到 %d 个文件（应不少于 %d）——路径搬走了还是解析坏了？"
@@ -277,7 +329,7 @@ def _scan_all():
 # ---- 守卫本体 ----
 
 def test_no_hand_rolled_drag():
-    drag, _, _, _ = _scan_all()
+    drag, _, _, _, _ = _scan_all()
     extra = {p: v for p, v in drag.items() if len(v) > HAND_ROLLED_LEFT.get(p, 0)}
     assert not extra, ("这些地方手写了拖动（document / window 上挂 move）：\n%s\n%s"
                        % (_fmt(extra), HOW_TO_FIX_DRAG))
@@ -288,13 +340,13 @@ def test_no_hand_rolled_drag():
 
 
 def test_no_signal_on_native_timers():
-    _, timers, _, _ = _scan_all()
+    _, timers, _, _, _ = _scan_all()
     assert not timers, ("这些原生定时器带了销毁信号——这个运行环境里它们不认 signal，"
                         "信号作废之后照跑：\n%s\n%s" % (_fmt(timers), HOW_TO_FIX_TIMER))
 
 
 def test_conns_leave_through_remove_conn():
-    _, _, found, _ = _scan_all()
+    _, _, found, _, _ = _scan_all()
     stray = {p: v for p, v in found.items() if p != UNREGISTER_HOME}
     assert not stray, ("这些地方自己把标签连接从连接表里删掉了——出册之前没有人通知："
                       "\n%s\n%s" % (_fmt(stray), HOW_TO_FIX_UNREGISTER))
@@ -305,7 +357,7 @@ def test_conns_leave_through_remove_conn():
 
 def test_periodic_timers_live_in_core():
     """原生周期定时器：公共件里一处，别处只剩登记过的存量。"""
-    _, _, _, native = _scan_all()
+    _, _, _, native, _ = _scan_all()
     home = len(native.get(INTERVAL_HOME, []))
     assert home == 1, ("周期定时器的公共件只有 %s 里的一处用原生 setInterval，现在那里有 %d 处——"
                        "多出来的搬进 poller 或 interval" % (INTERVAL_HOME, home))
@@ -316,6 +368,23 @@ def test_periodic_timers_live_in_core():
     loose = {p: (n, len(left.get(p, []))) for p, n in NATIVE_INTERVAL_LEFT.items()
              if n > len(left.get(p, []))}
     assert not loose, ("原生周期定时器的存量比登记的少了——把 NATIVE_INTERVAL_LEFT 收紧到现状（%s），"
+                      "别留着宽松的额度" % loose)
+
+
+def test_frame_callbacks_live_in_core():
+    """原生一帧回调：只在两个公共件里，别处只剩登记过的存量。"""
+    _, _, _, _, native = _scan_all()
+    for home, want in sorted(RAF_HOMES.items()):
+        got = len(native.get(home, []))
+        assert got == want, ("一帧回调的公共件 %s 里该有 %d 处原生排帧，现在有 %d 处——"
+                             "多出来的收进已有的那几个函数里" % (home, want, got))
+    left = {p: v for p, v in native.items() if p not in RAF_HOMES}
+    extra = {p: v for p, v in left.items() if len(v) > NATIVE_RAF_LEFT.get(p, 0)}
+    assert not extra, ("这些地方自己排了原生的一帧回调（requestAnimationFrame）：\n%s\n%s"
+                       % (_fmt(extra), HOW_TO_FIX_RAF))
+    loose = {p: (n, len(left.get(p, []))) for p, n in NATIVE_RAF_LEFT.items()
+             if n > len(left.get(p, []))}
+    assert not loose, ("原生一帧回调的存量比登记的少了——把 NATIVE_RAF_LEFT 收紧到现状（%s），"
                       "别留着宽松的额度" % loose)
 
 
@@ -402,11 +471,11 @@ def test_unregister_scan_catches_both_spellings(tmp_path):
 
 
 def test_scan_is_empty_goes_red(tmp_path, monkeypatch):
-    """空转对照：web/js 搬走后「没扫到」不是结论。四个扫描器挨个验——只留一个真的去扫空目录，
+    """空转对照：web/js 搬走后「没扫到」不是结论。五个扫描器挨个验——只留一个真的去扫空目录，
     其余垫上「文件数够」的假结果；_scan_all 必须因为留下的那一个而红。"""
     mod = sys.modules[__name__]
     monkeypatch.setattr(mod, "ROOT", str(tmp_path))
-    scans = (scan_drag, scan_timer_signal, scan_unregister, scan_native_interval)
+    scans = (scan_drag, scan_timer_signal, scan_unregister, scan_native_interval, scan_native_raf)
     for alone in scans:
         for real in scans:                           # 上一轮垫过假的，先都恢复成真的
             monkeypatch.setattr(mod, real.__name__, real)
@@ -575,6 +644,93 @@ def test_periodic_timer_guard_goes_red_in_a_sandbox(tmp_path, monkeypatch):
     _put(js / "old.js", "const a = 1;\n")
     try:
         test_periodic_timers_live_in_core()
+    except AssertionError as e:
+        assert "收紧" in str(e), "登记的文件里一处都不剩了，这条也该从清单里删掉"
+    else:
+        raise AssertionError("存量清零了，清单却还留着这一条")
+
+
+def test_frame_scan_reads_every_spelling(tmp_path):
+    _put(tmp_path / "web" / "js" / "a.js", '''
+const a = requestAnimationFrame(tick);          // 该报
+const b = window.requestAnimationFrame (tick);  // 该报：挂在 window 上的同一个，括号前有空格
+// 以前这里是 requestAnimationFrame(tick)        // 该报：注释里写到的也算
+const c = cancelAnimationFrame(a);              // 不报：撤销不归这条管
+const d = raf(tick, tabSignal(conn));           // 不报：走公共的
+const e = rafSlot(tick).ask();                  // 不报
+const f = setTimeout(tick, 16);                 // 不报：定时器归②
+const s = 'requestAnimationFrame(tick)';        // 该报：字符串里的也算（宁多报）
+''')
+    _put(tmp_path / "web" / "js" / "vendor" / "lib.js", "requestAnimationFrame(tick);\n")
+    p = tmp_path / "web" / "js" / "bom.js"
+    _put(p, "requestAnimationFrame(tick);\n")
+    p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())                     # 带 BOM 的照扫
+    found, n = scan_native_raf(str(tmp_path))
+    assert n == 2, "vendor 不扫"
+    assert _lines(found) == {"js/a.js": [2, 3, 4, 9], "js/bom.js": [1]}
+
+
+def test_frame_callback_guard_goes_red_in_a_sandbox(tmp_path, monkeypatch):
+    """对照：沙箱里放一处原生帧回调，守卫本体要红；换成 raf 之后绿回来。两个公共件里多出一处、
+    登记过的存量涨了都要红，降了要提示收紧。"""
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    monkeypatch.setattr(mod, "MIN_FILES", 0)
+    monkeypatch.setattr(mod, "NATIVE_RAF_LEFT", {})
+    js = tmp_path / "web" / "js"
+    raf_home = ("export function raf(fn) { return requestAnimationFrame(step); }\n"
+                "export function step(fn) { return requestAnimationFrame(fn); }\n"
+                "export function slot(fn) { return { ask() { requestAnimationFrame(fn); } }; }\n")
+    drag_home = "export function dragable(h) { return requestAnimationFrame(flush); }\n"
+    _put(js / "core" / "raf.js", raf_home)
+    _put(js / "core" / "drag.js", drag_home)
+    _put(js / "ok.js", "const a = raf(tick, tabSignal(conn));\nconst s = rafSlot(tick);\n")
+    test_frame_callbacks_live_in_core()            # 原样：绿
+
+    _put(js / "f1.js", "requestAnimationFrame(tick);\n")
+    try:
+        test_frame_callbacks_live_in_core()
+    except AssertionError as e:
+        assert "原生的一帧回调" in str(e) and "js/f1.js" in str(e)
+    else:
+        raise AssertionError("原生帧回调没被报出来")
+    _put(js / "f1.js", "const a = raf(tick, tabSignal(conn));\n")
+    test_frame_callbacks_live_in_core()            # 改掉：绿回来
+
+    # 公共件里多出一处也算：排帧的口子只有那几个函数
+    for home in ("raf.js", "drag.js"):
+        base = raf_home if home == "raf.js" else drag_home
+        _put(js / "core" / home, base + "export function other(fn) { return requestAnimationFrame(fn); }\n")
+        try:
+            test_frame_callbacks_live_in_core()
+        except AssertionError as e:
+            assert "js/core/" + home in str(e), "红是因为别的文件：%s" % e
+        else:
+            raise AssertionError("%s 里多出的那处没被报出来" % home)
+        _put(js / "core" / home, base)
+        test_frame_callbacks_live_in_core()
+
+    two = "const a = requestAnimationFrame(a);\nconst b = requestAnimationFrame(b);\n"
+    monkeypatch.setattr(mod, "NATIVE_RAF_LEFT", {"js/old.js": 2})
+    _put(js / "old.js", two)
+    test_frame_callbacks_live_in_core()            # 正好等于登记的：绿
+    _put(js / "old.js", two + "const c = requestAnimationFrame(c);\n")
+    try:
+        test_frame_callbacks_live_in_core()
+    except AssertionError as e:
+        assert "js/old.js" in str(e), "登记过的文件里多出一处，必须报"
+    else:
+        raise AssertionError("登记过的文件里多写了帧回调却通过了")
+    _put(js / "old.js", "const a = requestAnimationFrame(a);\n")
+    try:
+        test_frame_callbacks_live_in_core()
+    except AssertionError as e:
+        assert "收紧" in str(e)
+    else:
+        raise AssertionError("存量降下去了，清单却留着宽松的额度")
+    _put(js / "old.js", "const a = 1;\n")
+    try:
+        test_frame_callbacks_live_in_core()
     except AssertionError as e:
         assert "收紧" in str(e), "登记的文件里一处都不剩了，这条也该从清单里删掉"
     else:

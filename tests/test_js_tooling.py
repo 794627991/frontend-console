@@ -596,6 +596,15 @@ NODE_TEST_FILES = [
     # 销毁后取的都一样）、没取过凭据时什么都不作数、停了不可逆。直接加载真的它来测，每条规矩带
     # 变异对照
     "tests/js/guard.test.mjs",
+    # 等渲染帧（core/raf.js）：下一帧跑一次、隔一帧跑一次、宿主销毁即撤销且之后不再排不再调、同一帧里
+    # 排在前面的回调销毁了宿主也照拦、跑完不在信号上留监听；槽的合帧、取消、fn 里再排。帧函数换成假的，
+    # 每条规矩带变异对照
+    "tests/js/raf.test.mjs",
+    # 等渲染帧的接入：挂在标签页连接上的十处原生排帧（core/tabs.js 切标签页、term/terminal-core.js 打开
+    # 与窗口恢复、term/search.js 搜索栏、editor/log-viewer.js 激活、editor/editor.js 激活聚焦与 Markdown
+    # 预览的三条同步）——帧到之前宿主销毁那一帧不做，没销毁时序不变；另钉日志回放面板（term/replay.js）
+    # 等元信息 / 等定位时关了面板、回来不许再起帧链，连着打开两个日志先发的迟到不盖后发的；带对照
+    "tests/js/raf-wiring.test.mjs",
 ]
 
 

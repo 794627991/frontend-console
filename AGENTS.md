@@ -111,14 +111,19 @@
   `addEventListener(…, { signal: tabSignal(conn) })`；定时器走 `core/timers.js` 的
   `interval` / `timeout`（周期性向后端要数据的见下一条）。**浏览器原生的 setTimeout /
   setInterval 不认 signal，不许给它传**。
+- **等渲染帧只走 `core/raf.js`**，不许直接调 `requestAnimationFrame`（拖动器自己的合帧
+  除外）：下一帧（或隔一帧）做一次用 `raf(fn, signal, frames)`，连续事件合帧用
+  `rafSlot(fn, signal)` 的 `ask()` / `cancel()`。原生的一帧回调不认销毁信号——排下去的帧
+  标签页关了也照跑，窗口在后台时能挂到回前台才执行；挂在标签页上的带上 `tabSignal(conn)`。
 - **周期性向后端要数据只走 `core/poll.js` 的 `poller`**，不许自己「`setInterval` + fetch」：
   可见才发、在途不叠、过期的那一拍不作数、随销毁信号停——这四项由公共件负责，各处不许
   再各写一套；请求回来时 `live()` 为 false 的那一拍不许动界面。
 - **标签连接出册只走 `core/tabs.js` 的 `removeConn(conn)`**（出册之前一定通知过：各域登记的
   清理 + 作废销毁信号）；别处不许 `delete connections[…]`。要在拆 DOM 之前就让各域收尾的
   关闭链，自己先调 `runTabDisposed(conn)`——同一个连接只通知一次。
-- 守卫 `tests/test_lifecycle_guards.py`：原生 `setInterval` 只许出现在 `core/timers.js`；
-  手写拖动与原生周期定时器的存量清单在守卫里，只许减少。
+- 守卫 `tests/test_lifecycle_guards.py`：原生 `setInterval` 只许出现在 `core/timers.js`，原生
+  `requestAnimationFrame` 只许出现在 `core/raf.js` 与 `core/drag.js`；手写拖动、原生周期
+  定时器、原生一帧回调的存量清单在守卫里，只许减少。
 
 ## 状态层
 - 后端推来的帧怎么落成前端状态，公共写法在 `web/js/core/`，各处不许再各写一套（用户拍板

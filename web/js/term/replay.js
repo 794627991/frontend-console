@@ -3,6 +3,7 @@
 // 用 /api/replay_seek 二分定位行号；replayBody DOM 节点数设上限，超出裁掉
 // 头部旧行——回放只看"最新输出"，裁头不影响体验却保住内存。
 import { $, fmtTs } from '../core/util.js';
+import { guard } from '../core/guard.js';
 import { renderAnalyze } from './analyze.js';
 import { renderCmdPane } from './cmd-lib.js';
 let replayData = null, replayTimer = null, replayIdx = 0, replayStartTs = 0, replayBaseReal = 0;
@@ -10,10 +11,13 @@ let replayName = null, replayLoading = false, replayEOF = false;
 let replayPaused = false;         // 暂停态。播放头 = replayStartTs，不随真实时间走。
 let replaySpeedVal = 1;           // 当前生效倍速。onchange 触发时下拉框已是新值，
                                   // 播放头必须用旧速冻结后才能读新速，故独立存一份。
+// 最新那一趟打开 / 定位才作数：等请求的这会儿面板关了、或者又开了别的日志，旧的那趟回来什么都不动
+const replayReq = guard();
 const REPLAY_DOM_MAX = 2000;      // replayBody 最大保留节点数
 const REPLAY_PAGE = 2000;         // 单次分页拉取行数
 async function openReplay(name) {
   const panel = $('replayPanel');
+  const mine = replayReq.claim();
   $('replayTitle').textContent = '回放：' + name;
   stopReplay();
   replayName = name; replayIdx = 0; replayEOF = false;
@@ -24,6 +28,7 @@ async function openReplay(name) {
   panel.classList.add('show');
   const r = await fetch('/api/replay/' + encodeURIComponent(name));
   const j = await r.json();
+  if (!replayReq.live(mine)) return;   // 面板已经关了：关掉时链还没起、停不了，这里不能再起
   if (!j.ok) { $('replayInfo').textContent = j.err || '加载失败'; return; }
   replayData = { first_ts: j.first_ts, last_ts: j.last_ts, total: j.total };
   replayStartTs = j.first_ts || 0;   // 元信息到手即定播放起点
@@ -113,7 +118,11 @@ $('btnReplayPlay').onclick = () => {
   playReplay();
 };
 $('btnReplayPause').onclick = stopReplay;
-$('btnReplayClose').onclick = () => { stopReplay(); $('replayPanel').classList.remove('show'); };
+$('btnReplayClose').onclick = () => {
+  stopReplay();
+  replayReq.revoke();   // 在途的打开 / 定位回来后不许再起链：链还没起，停不了它
+  $('replayPanel').classList.remove('show');
+};
 $('replaySpeed').onchange = () => {
   freezeReplayHead();            // 先用旧速把播放头冻结在当前真实位置
   replaySpeedVal = parseFloat($('replaySpeed').value) || 1;  // 再切新速
@@ -126,6 +135,7 @@ $('replaySeek').oninput = function() {
 };
 $('replaySeek').onchange = async function() {
   if (!replayName || !replayData) return;
+  const mine = replayReq.claim();
   stopReplay();
   const v = parseInt(this.value);
   const target = (replayData.first_ts||0) + v*1000;
@@ -137,6 +147,7 @@ $('replaySeek').onchange = async function() {
     const j = await r.json();
     if (j.ok) replayIdx = j.row;
   } catch(e) {}
+  if (!replayReq.live(mine)) return;   // 面板已经关了：回来再起链，会在藏着面板里把整个日志拉完
   replayStartTs = target;
   replayBaseReal = Date.now();
   replayPaused = false;

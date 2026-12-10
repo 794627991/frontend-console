@@ -18,6 +18,7 @@ import { dragable } from '../core/drag.js';
 import { shell } from '../core/shell.js';
 import { vSplitter } from '../core/splitter.js';
 import { guard } from '../core/guard.js';
+import { raf, rafSlot } from '../core/raf.js';
 import { ICO16 } from '../core/icons.js';
 import { detectLangByShebang, monacoCreate, monacoLangFor } from './monaco-bridge.js';
 import { $, _HK, _dropZoneOf, _fmtSize, activePortId, connections, esc, hkMatch,
@@ -622,8 +623,7 @@ async function _edInitContent(conn, content) {
           // 回灌按标题锚点定位，会把用户在两锚之间的自由位置拽回锚点顶
           // （用户实测：预览里往下翻一些就被拽回来。预览端才是主阅口）
           if (conn._mdPvDriven && Date.now() - conn._mdPvDriven < 150) return;
-          if (_mdRaf) return;                    // 每帧最多一次，连续滚动不挤压主线程
-          _mdRaf = requestAnimationFrame(() => { _mdRaf = 0; _mdSyncScroll(conn); });
+          _mdAskSyncScroll(conn);
         });
         _mdRenderPreview(conn);
       } catch(e) {
@@ -639,9 +639,9 @@ async function _edInitContent(conn, content) {
       conn.holder.appendChild(conn.ta);
       conn.ta.addEventListener('input', () => { _edMarkDirty(conn); conn._edSrcVer = (conn._edSrcVer || 0) + 1; _mdRenderPreview(conn); });
       conn.ta.addEventListener('scroll', () => {
-        if (!isMd || _mdRaf) return;
+        if (!isMd) return;
         if (conn._mdPvDriven && Date.now() - conn._mdPvDriven < 150) return;   // 预览驱动的滚动勿回灌
-        _mdRaf = requestAnimationFrame(() => { _mdRaf = 0; _mdSyncScroll(conn); });
+        _mdAskSyncScroll(conn);
       }, { passive: true });
       conn.ta.addEventListener('keyup', () => _edUpdateInfo(conn));
       conn.ta.addEventListener('click', () => _edUpdateInfo(conn));
@@ -2026,7 +2026,7 @@ function _mdRenderPreview(conn) {
     // 内容高度变了，这一帧的同步必须放行（否则会被刚发生的按键同步的静默期挡掉）
     conn._mdSyncAt = 0;
     _mdSyncScroll(conn);
-    requestAnimationFrame(() => { conn._mdSyncAt = 0; _mdSyncScroll(conn); });   // 图片/高亮落地后二次校准
+    raf(() => { conn._mdSyncAt = 0; _mdSyncScroll(conn); }, tabSignal(conn));   // 图片/高亮落地后二次校准
   };
   // 只有大文档才值得插占位等一帧（重排代价高，先给个接近的高度免得滚动位跳）；
   // 小文档直接同步贴正文（每键全清重贴会闪「渲染中…」）。
@@ -2072,7 +2072,13 @@ function _mdPinBlockImages(root) {
 //    静默期写长了（如 240ms 挡在同步入口）用户连续滚源码时的滚动全被丢弃，
 //    预览只有 ~4 次/秒 → 一点不流畅。
 const _MD_SYNC_GUARD = 80;    // ms：程序化滚动后忽略反向回传的窗口，只够挡住回声，不挡用户手势
-let _mdRaf = 0;               // rAF 节流句柄：源码滚动每帧最多同步一次
+
+// 源码滚动 → 预览同步：一帧最多一次（连续滚动不挤压主线程）。槽跟着标签页走：排着的那一帧
+// 在标签页关掉之后不做；几个 Markdown 标签页各排各的，谁也不挡谁
+function _mdAskSyncScroll(conn) {
+  const slot = conn._mdSyncSlot || (conn._mdSyncSlot = rafSlot(() => _mdSyncScroll(conn), tabSignal(conn)));
+  slot.ask();
+}
 
 // 预览的 padding-top：内容偏移 A（相对内容顶）落到视口顶时，scrollTop = A + pt
 function _mdPvPad(pv) { return parseFloat(getComputedStyle(pv).paddingTop) || 0; }
@@ -2206,16 +2212,15 @@ function _mdSyncFromPv(conn, pv) {
 function _mdBindPvScroll(conn, pv) {
   if (conn._mdPvBound) return;
   conn._mdPvBound = true;
-  let raf = 0;
+  const sig = tabSignal(conn);
+  const slot = rafSlot(() => {
+    conn._mdPvDriven = Date.now();   // 标方向——下面的源码滚动是预览引起的，禁止回灌预览
+    _mdSyncFromPv(conn, pv);
+  }, sig);
   pv.addEventListener('scroll', () => {
     if (conn._mdSyncAt && Date.now() - conn._mdSyncAt < _MD_SYNC_GUARD) return;   // 程序化滚动回传，忽略
-    if (raf) return;   // 每帧最多定位一次，连续滚动不刷 Monaco
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      conn._mdPvDriven = Date.now();   // 标方向——下面的源码滚动是预览引起的，禁止回灌预览
-      _mdSyncFromPv(conn, pv);
-    });
-  }, { passive: true });
+    slot.ask();   // 每帧最多定位一次，连续滚动不刷 Monaco
+  }, { passive: true, signal: sig });
 }
 
 
@@ -2787,15 +2792,15 @@ if (btnOpen) {
 // （registerTabKind 对同一 kind 是合并，各域登记自己的钩子互不覆盖）。
 registerTabKind('editor', {
   onActivate(conn) {
-    // 编辑器 tab：.note 聚焦 Editor.js 区，.txt 聚焦 textarea
-    requestAnimationFrame(() => {
+    // 编辑器 tab：.note 聚焦 Editor.js 区，.txt 聚焦 textarea；这一帧里标签页关了就不聚焦
+    raf(() => {
       try {
         if (conn.editor && conn.holder) {
           const ce = conn.holder.querySelector('.codex-editor [contenteditable]');
           if (ce) ce.focus();
         } else if (conn.ta) conn.ta.focus();
       } catch(e){}
-    });
+    }, tabSignal(conn));
     // 启动磁盘改动检测（5s 轮询 mtime；切走时定时器自惰——不可见跳过）
     if (typeof _edOnSwitchEditor === 'function') _edOnSwitchEditor(conn);
   },

@@ -4,6 +4,7 @@ import { $, activePortId, connections, esc, fcDropZoneOf, fmtTs, set_activePortI
 import { _initTabDrag, extendTabKind, registerTabKind, removeConn, runTabDisposed, switchTab,
   takeTabBack, tabSignal } from '../core/tabs.js';
 import { guard } from '../core/guard.js';
+import { raf } from '../core/raf.js';
 import { vSplitter } from '../core/splitter.js';
 import { interval } from '../core/timers.js';
 import { fileIconHtml } from './file-icons.js';
@@ -862,9 +863,10 @@ extendTabKind('log', 'viewer', {
 
 // 本类型在 tab 注册表上登记自己的联动（终端核心 / 底层枢纽不反向依赖本文件）
 registerTabKind('log', {
-  // 日志 tab：重渲染虚拟列表（display:flex 后尺寸才正确）
+  // 日志 tab：重渲染虚拟列表（display:flex 后尺寸才正确）。标签页在这两帧里关了就不渲——
+  // 那时量到的高是 0，渲的范围是错的，还会为这个范围去拉日志行
   onActivate(conn) {
-    requestAnimationFrame(() => requestAnimationFrame(() => renderLogSlice(conn)));
+    raf(() => renderLogSlice(conn), tabSignal(conn), 2);
   },
   closeForGroup(pid) { closeLogViewer(pid); },
   // 通用关闭入口（侧栏 ✕ 等处经 tabClose 走到这里）

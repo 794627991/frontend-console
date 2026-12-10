@@ -30,6 +30,7 @@
 // ============================================================
 
 import { ICO16 } from './icons.js';
+import { raf } from './raf.js';
   import { activePortId, connections, esc, portList, registerSortBucket, set_activePortId, showBanner, tabs,
     termArea } from './util.js';
 import { buildCtxMenu } from './ctx-menu.js';
@@ -1047,10 +1048,11 @@ function switchTab(portId, auto) {
     if (spec && typeof spec.onActivate === 'function') {
       spec.onActivate(conn);
     } else {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
+      // 这两帧里标签页关了就不做：对着已经出册的连接 fit、聚焦没有意义
+      raf(() => {
         try { conn._safeFit ? conn._safeFit() : conn.fit.fit(); } catch(e){}
         try { conn.term.focus(); } catch(e){}
-      }));
+      }, tabSignal(conn), 2);
     }
     // harness tab：无 xterm（纯 DOM 聊天流），切回时聚焦输入框（claude-harness.js 注入 onResumePoll）
     if (conn.meta.kind === 'harness' && typeof conn.onResumePoll === 'function')
