@@ -483,6 +483,8 @@ function _skPackModal(token, skills) {
 
 // ==================== 详情页 ====================
 
+// 哪一篇详情还作数：连点两个技能、或者等详情的这会儿回了首页——先发的那趟回来不许动界面
+const _skDetReq = guard();
 function skOpenDetail(key) {
   const parts = String(key).split('/');
   if (parts.length !== 3) return;
@@ -491,9 +493,11 @@ function skOpenDetail(key) {
   SK.homeScroll = el.scrollTop;   // 返回时恢复列表位置（innerHTML 重建归零）
   el.innerHTML = '<div class="sk-empty">加载详情…</div>';
   SK.root.querySelector('#skSearch').blur();
+  const my = _skDetReq.claim();
   _skFetch('/api/skills/detail?owner=' + encodeURIComponent(parts[0]) +
     '&repo=' + encodeURIComponent(parts[1]) + '&skill=' + encodeURIComponent(parts[2]))
     .then(r => {
+      if (!_skDetReq.live(my)) return;
       if (!r.ok) { el.innerHTML = '<div class="sk-empty">详情拉取失败</div>'; return; }
       SK.det = r.detail;
       skRenderDetail();
@@ -504,6 +508,7 @@ function skOpenDetail(key) {
 }
 
 function skShowHome() {
+  _skDetReq.revoke();   // 回了首页：在途的详情回来不许动界面
   SK.view = 'home';
   skRenderHome();
   const el = SK.root.querySelector('#skBody');
@@ -572,7 +577,9 @@ function skOpenLocal(name) {
   const el = SK.root.querySelector('#skBody');
   SK.homeScroll = el.scrollTop;   // 同上
   el.innerHTML = '<div class="sk-empty">读取本地技能…</div>';
+  const my = _skDetReq.claim();
   _skFetch('/api/skills/local_detail?name=' + encodeURIComponent(name)).then(r => {
+    if (!_skDetReq.live(my)) return;
     if (!r.ok) { el.innerHTML = '<div class="sk-empty">' + _skEsc(r.err || '读取失败') + '</div>'; return; }
     SK.det = { key: 'local:' + name, name: r.name, md: r.md, desc: r.desc,
                disabled: r.disabled, dir: r.dir, local: true };

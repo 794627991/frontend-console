@@ -88,7 +88,7 @@ test('建会话带哪个方案：对照（变异）——不落到默认方案 /
 });
 
 test('接线：建会话先按模型表定方案再发请求；新建会话保留上次选的方案', () => {
-  const ensure = cutFn(CHAT, 'async function ensureSession()');
+  const ensure = cutFn(CHAT, 'async function _hgSessionNew()');
   assert.match(ensure, /const _conn = _hgConnForModel\(_HG\.model \|\| ''\);/);
   assert.ok(ensure.indexOf('const _conn = _hgConnForModel(') < ensure.indexOf('conn: _conn,'), '先定方案再发请求');
   assert.ok(!/conn: _HG\.vendor \|\| ''/.test(ensure), '老的「照搬当前方案」不在了');

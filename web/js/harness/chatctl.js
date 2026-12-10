@@ -15,7 +15,7 @@ import { V4Main } from './v4main.js';
 import { _hgMm, _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
 import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
 import { _subEnd } from './subpane.js';
-import { clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
+import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
@@ -132,8 +132,18 @@ import { guard } from '../core/guard.js';
     const act = owners.find(g => g.active);
     return (act && act.name) || owners[0].name;
   }
-  async function ensureSession() {
-    if (_HG.sid) return _HG.sid;
+  // 建会话的请求在途时又有人来要（还没回来，用户又发了一条）：共用同一趟。各发各的会建出
+  // 两个会话，先发的那条消息留在没人看的那个里。在途标记跟着这一趟结束——失败不过夜，
+  // 下一次来要重新发
+  let _hgSessionReq = null;
+  function ensureSession() {
+    if (_HG.sid) return Promise.resolve(_HG.sid);
+    if (!_hgSessionReq) {
+      _hgSessionReq = _hgSessionNew().finally(() => { _hgSessionReq = null; });
+    }
+    return _hgSessionReq;
+  }
+  async function _hgSessionNew() {
     if (!_HG.models) {        // 冷启动还没拉到模型表时补一次，配对才有依据
       try { await fetchModels(); } catch (_) {}
     }
@@ -150,7 +160,7 @@ import { guard } from '../core/guard.js';
       if (j.err && j.err.includes('目录不存在') && _HG.cwd) {
         showBanner('上次的项目目录已不存在：' + _HG.cwd, 3500, true);
         _HG.cwd = null; _hgSaveCwd(null); projChipLabel();
-        return ensureSession();
+        return _hgSessionNew();     // 重试是新的一趟，不经在途标记——此刻在途的就是自己
       }
       // 经指令总线发 open_settings（settings.js 登记处理者）——对话域不直接
       // 依赖设置页
@@ -715,6 +725,16 @@ import { guard } from '../core/guard.js';
     // Agent Teams：成员会话只听负责人的——输入框是禁用的，但附件、截图还有路可走；
     // 也要排在「忙时改成排队」之前（排队的条目由后端在回合结束时真发）
     if (sendRefusedByTeam()) return;
+    // 附件还在上传（贴图、选文件之后立刻回车是常事）：等它传完再取，不然这条消息发出去时
+    // 不带它。等的时候不快照输入框——传完按当下的内容发；这会儿切走了会话就不发了。
+    // 等待中再按回车也只是多一个在等的：先醒的那个同步把输入框取走，后醒的读到空的就退出
+    if (attsUploading()) {
+      const sid0 = _HG.sid;
+      while (attsUploading()) {
+        await attsUploaded();
+        if (_HG.sid !== sid0) return;
+      }
+    }
     let text = _hgInput.value.trim();
     if (!text && !_HG.atts.length) return;
     // Agent Teams（用户拍板「@ 就是给该角色发消息」）：行首 @ 的先看是不是直达——排在

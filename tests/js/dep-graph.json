@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 70,
+   "core": 71,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 22,
+  "js/core/guard.js": 23,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/sense.js": 14,
@@ -268,7 +268,7 @@
   "js/harness/hgstate.js": 0,
   "js/harness/hist.js": 12,
   "js/harness/histcache.js": 12,
-  "js/harness/input-fx.js": 6,
+  "js/harness/input-fx.js": 7,
   "js/harness/main.js": 29,
   "js/harness/managers.js": 5,
   "js/harness/mcp-pop.js": 3,
@@ -1793,6 +1793,8 @@
      "endThinking"
     ],
     "js/harness/input-fx.js": [
+     "attsUploaded",
+     "attsUploading",
      "clearAtts",
      "closePop",
      "openPop",
@@ -2129,6 +2131,8 @@
   "js/harness/input-fx.js": {
    "exports": [
     "_hgMentionReset",
+    "attsUploaded",
+    "attsUploading",
     "clearAtts",
     "closeMention",
     "closePop",
@@ -2141,6 +2145,9 @@
     "uploadFiles"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/icons.js": [
      "ICO16"
     ],

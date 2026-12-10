@@ -6,12 +6,16 @@ import { _HARNESS_IMG_EXT, _HG } from './base.js';
 import { openLightbox } from './ask-md.js';
 import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,
   rosterNames, rosterPosts } from './teamdirect.js';
+import { guard } from '../core/guard.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
   let _hgTeam = null;             // 上一次输入事件带来的团队位置：高亮层标「会被送达的 @ 记号」要用
   function _hgMentionReset() {
     _HG_MENTION_FILES.length = 0;
     _hgTeam = null;               // 换了会话：上个会话的团队位置不能带过来
   }
+  // 哪一次 @ 查询还作数：同一个 @ 上连着敲，先发的后到不许盖掉后发的——只认「@ 还在不在
+  // 这个位置」拦不住它
+  const _mentionReq = guard();
   function closeMention() {
     // 页面早期/切换会话时 _hgMentionEl 可能尚未构建（黑匣子实锤
     // newChat→switchTo→closeMention 必抛 Cannot read properties of
@@ -30,11 +34,13 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
     const query = before.slice(at + 1);
     if (query.includes(' ')) { closeMention(); return; }
     _HG.mention = { at, query, sel: -1, files: null, posts: null };
+    // 文件与岗位两路结果都属于这一次查询；查完了下拉还没关（_HG.mention 还在）才画
+    const mine = _mentionReq.claim();
     // Agent Teams：@ 在行首或空白后面时，编队里的岗位也当候选（排在文件前面）。
-    // 岗位表带缓存；这一格 @ 已经关了或挪了位的迟到响应丢掉
+    // 岗位表带缓存
     if (team && team.role === 'lead' && atMentionable(before, at)) {
       rosterPosts().then(posts => {
-        if (!_HG.mention || _HG.mention.at !== at) return;
+        if (!_HG.mention || !_mentionReq.live(mine)) return;
         _HG.mention.posts = mentionPosts(posts, query, new Set(team.members.map(m => m.team_name)));
         renderMention();
       }).catch(() => {});
@@ -43,7 +49,7 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
     fetch(`/api/harness/files?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(query)}`)
       .then(r => r.json())
       .then(j => {
-        if (!_HG.mention || _HG.mention.at !== at) return;   // 闭包校验防过期响应
+        if (!_HG.mention || !_mentionReq.live(mine)) return;
         _HG.mention.files = (j.ok && j.files) || [];
         renderMention();
       }).catch(() => {});
@@ -180,7 +186,23 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
     _hgAttsEl.querySelectorAll('[data-img]').forEach(t => t.onclick = () => openLightbox(t.dataset.img));
   }
   function clearAtts() { _HG.atts = []; renderAtts(); }
-  async function uploadFiles(list) {
+  // 在途的上传。贴图、选文件之后立刻回车是常事：发送前要等它传完，不然这条消息发出去时
+  // 不带这个附件，它留到下一条。几批同时在传时等最后一批传完。
+  // 批数与「传完的那一下」放在同一个对象里：有在途就一定带着一个还没完成的等待点——
+  // 分开记的话，万一两者对不上，等它的那个循环等到的永远是「已经完了」，会把页面转死
+  let _hgUploads = null;
+  const attsUploading = () => !!_hgUploads;
+  const attsUploaded = () => (_hgUploads ? _hgUploads.done : Promise.resolve());
+  function uploadFiles(list) {
+    const u = _hgUploads || (_hgUploads = { left: 0, done: null, settle: null });
+    u.left++;
+    if (!u.done) u.done = new Promise((res) => { u.settle = res; });
+    const settle = () => {
+      if (!--u.left) { _hgUploads = null; u.settle(); }
+    };
+    return _hgUploadAll(list).then(settle, (e) => { settle(); throw e; });
+  }
+  async function _hgUploadAll(list) {
     for (const f of list) {
       if (f.size > 20 * 1024 * 1024) { showBanner(`「${f.name}」超过 20MB，跳过`, 3000, true); continue; }
       try {
@@ -231,4 +253,4 @@ import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, 
   }
 
 export { _hgMentionReset, clearAtts, closeMention, closePop, handleMentionKey, openPop, renderAtts, renderOverlay };
-export { selectMention, updateMention, uploadFiles };
+export { attsUploaded, attsUploading, selectMention, updateMention, uploadFiles };

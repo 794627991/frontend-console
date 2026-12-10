@@ -21,6 +21,8 @@ const HIST = read('web/js/harness/hist.js');
 const REDUCER = read('web/js/harness/reducer.js');
 const STORE = read('web/js/harness/store.js');
 const INPUT = read('web/js/harness/input-fx.js');
+// 下拉的五个函数认「这一次查询」的凭据（顶层就调 guard()）：把公共件本身带进脚本，不另写替身
+const GUARD = read('web/js/core/guard.js').replace(/^export /m, '');
 const CHAT = read('web/js/harness/chatctl.js');
 const MAIN = read('web/js/harness/main.js');
 const ROSTER = read('web/js/harness/teamroster.js');
@@ -294,7 +296,7 @@ test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位
   assert.ok(INPUT.includes("import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,\n  rosterNames, rosterPosts } from './teamdirect.js';"));
   assert.ok(INPUT.includes("if (team && team.role === 'lead' && atMentionable(before, at)) {"), '成员 / 关了团队的会话不带');
   assert.ok(INPUT.includes("mentionPosts(posts, query, new Set(team.members.map(m => m.team_name)))"), '谁已就位看成员会话');
-  assert.ok(INPUT.includes('if (!_HG.mention || _HG.mention.at !== at) return;\n        _HG.mention.posts'), '这一格 @ 已经关了或挪了位的迟到响应丢掉');
+  assert.ok(INPUT.includes('if (!_HG.mention || !_mentionReq.live(mine)) return;\n        _HG.mention.posts'), '已经作废的那一次查询，迟到响应丢掉');
   const html = INPUT.slice(INPUT.indexOf('_hgMentionEl.innerHTML =\n      (posts.length'), INPUT.indexOf('function handleMentionKey'));
   assert.ok(html.indexOf('>团队角色<') < html.indexOf('>文件<') && html.indexOf('>团队角色<') > 0, '两组都在时各带组名，角色在前');
   assert.ok(html.includes("item(i, '@' + p.name, p.seated ? '已就位' : '还没就位，@ 它的时候自动拉起')"));
@@ -468,7 +470,8 @@ function loadMention(fx) {
     _HG_MENTION_FILES: [] };
   const fns = ['function closeMention() {', 'function updateMention(team) {', 'function renderMention(loading) {',
     'function handleMentionKey(e) {', 'function selectMention(it) {'].map((h) => cutFn(INPUT, h)).join('\n');
-  vm.runInNewContext('let _hgTeam = null;\n' + PURE + '\n' + fns + '\nthis.M = { updateMention, renderMention, handleMentionKey, selectMention, closeMention };', ctx);
+  vm.runInNewContext('let _hgTeam = null;\n' + GUARD + '\nconst _mentionReq = guard();\n' + PURE + '\n' + fns +
+    '\nthis.M = { updateMention, renderMention, handleMentionKey, selectMention, closeMention };', ctx);
   return ctx.M;
 }
 const mkInput = (value, caret) => ({ value, style: {}, sel: null,
@@ -545,7 +548,7 @@ test('真跑 @ 下拉：不是团队负责人、或者 @ 不在行首 / 空白�
   const ungated = INPUT.replace("if (team && team.role === 'lead' && atMentionable(before, at)) {", 'if (true) {');
   assert.notEqual(ungated, INPUT);
   const bad = mkFx('x@审', { role: 'member', members: [] });
-  const src2 = PURE + '\n' + ['function updateMention(team) {', 'function renderMention(loading) {', 'function closeMention() {']
+  const src2 = GUARD + '\nconst _mentionReq = guard();\n' + PURE + '\n' + ['function updateMention(team) {', 'function renderMention(loading) {', 'function closeMention() {']
     .map((h) => cutFn(ungated, h)).join('\n') + '\nthis.M = { updateMention };';
   const c2 = { _hgInput: bad.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: bad.el,
     _HG: bad.hg, fetch: (...a) => bad.fetch(...a), rosterPosts: (...a) => bad.rosterPosts(...a), esc };
