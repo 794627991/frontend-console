@@ -6,7 +6,7 @@ import { $, fmtTs } from '../core/util.js';
 import { renderAnalyze } from './analyze.js';
 import { renderCmdPane } from './cmd-lib.js';
 let replayData = null, replayTimer = null, replayIdx = 0, replayStartTs = 0, replayBaseReal = 0;
-let replayName = null, replayMeta = null, replayLoading = false, replayEOF = false;
+let replayName = null, replayLoading = false, replayEOF = false;
 let replayPaused = false;         // 暂停态。播放头 = replayStartTs，不随真实时间走。
 let replaySpeedVal = 1;           // 当前生效倍速。onchange 触发时下拉框已是新值，
                                   // 播放头必须用旧速冻结后才能读新速，故独立存一份。
@@ -16,7 +16,7 @@ async function openReplay(name) {
   const panel = $('replayPanel');
   $('replayTitle').textContent = '回放：' + name;
   stopReplay();
-  replayName = name; replayMeta = null; replayIdx = 0; replayEOF = false;
+  replayName = name; replayIdx = 0; replayEOF = false;
   replayStartTs = 0; replayBaseReal = 0; replayPaused = false;
   replaySpeedVal = parseFloat($('replaySpeed').value) || 1;  // 跟随当前下拉框
   $('replayBody').innerHTML = '';
@@ -25,7 +25,6 @@ async function openReplay(name) {
   const r = await fetch('/api/replay/' + encodeURIComponent(name));
   const j = await r.json();
   if (!j.ok) { $('replayInfo').textContent = j.err || '加载失败'; return; }
-  replayMeta = j;
   replayData = { first_ts: j.first_ts, last_ts: j.last_ts, total: j.total };
   replayStartTs = j.first_ts || 0;   // 元信息到手即定播放起点
   replayBaseReal = Date.now();

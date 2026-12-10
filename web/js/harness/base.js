@@ -262,7 +262,6 @@ const _HG = {
   compactTimer: null,   // 秒表 tick
   dyn: null,            // 右侧面板派生态 {acts,turns,turnN,turnTools,todoSeen,todoRowId}（_hgDyn 惰建，切会话/关 tab 置 null）
   agentModels: null,    // /agent_models 缓存 {类型: 模型名}（Task 起跑时预显示子代理模型；实跑模型以子代理事件 message.model 覆盖）
-  peerNames: {},        // task_id/原始名 → 友好名映射（task_started 的 subagent_type 翻译；协作行显示用，完整 id 收 title）
   tasks: null,          // 后台任务档案 tid→{desc,t0,done,doneAt,err,cancelled,result,el}
                         // 与 agents 彻底分离（后台 shell 无转写，不进子代理体系）
   scheme: '',           // 当前激活 API 方案名（refreshSessions 刷新）

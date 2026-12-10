@@ -305,6 +305,37 @@ class TestMainReducer(_HWMTestCase):
         f.ingest(_env(6, "cli_stream", data={"type": "result"}))
         self.assertEqual(f.snap["rows"][-1]["state"], "success")
 
+    def test_held_flag_ships_with_state(self):
+        """hold 旗随 state 帧下发并进快照：turn_hold 置位，完成时清零。
+
+        输入框的「大回合执行中」占位只认这个键；不下发文案出不来，不清则
+        挂到下一回合。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started"))
+        self.assertIsNone(f.snap["state"].get("held"), "还没 hold 过不下发这个键")
+        f.ingest(_env(2, "turn_hold", data={"n": 1}))
+        self.assertIs(f.snap["state"]["held"], True)
+        self.assertIs(f.snap["state"]["busy"], True, "hold 期间回合仍在跑")
+        # hold 期间页面刷新 / 切走再切回：前端拿的是快照
+        self.assertIs(P.wire_snapshot(f.snap, tail_turns=21)["state"]["held"], True)
+        f.ingest(_env(3, "turn_complete"))
+        self.assertIs(f.snap["state"]["held"], False)
+        self.assertIs(f.snap["state"]["busy"], False)
+
+    def test_held_flag_cleared_on_error_and_interrupt(self):
+        """报错与中断两种收尾同样清 hold，且清的是状态源自己那面旗。"""
+        for tail in ("turn_error", "interrupted"):
+            f = self._feed()
+            f.ingest(_env(1, "turn_started"))
+            f.ingest(_env(2, "turn_hold", data={"n": 1}))
+            f.ingest(_env(3, tail, data={"brief": "x", "text": "stop"}))
+            self.assertIs(f.snap["state"]["held"], False, tail)
+            self.assertIs(f.snap["state"]["busy"], False, tail)
+            # 旗清干净了：下一回合的 result 照常收口
+            f.ingest(_env(4, "turn_started", turn="t2"))
+            f.ingest(_env(5, "cli_stream", turn="t2", data={"type": "result"}))
+            self.assertEqual(f.snap["rows"][-1]["state"], "success", tail)
+
     def test_header_lazy_created(self):
         """turn_started 缺失时，任何带 turn 的行到达都要补建组头——
         「工作组头不出现」红线的构造性防线。"""

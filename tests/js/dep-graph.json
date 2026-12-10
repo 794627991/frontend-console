@@ -3299,7 +3299,6 @@
      "_toolInputBodyHtml"
     ],
     "js/harness/subpane.js": [
-     "_subDirPaint",
      "_subTid",
      "_subUserQueue"
     ]
@@ -3355,6 +3354,7 @@
      "_hgAgentModelPre",
      "_hgAgentsSweep",
      "_hgDynCapsulePaint",
+     "_hgInputState",
      "_hgTurnEnd",
      "_hgTurnMend",
      "renderSideStatus"
@@ -4109,7 +4109,6 @@
     "js/core/util.js": [
      "$",
      "_HK",
-     "activePortId",
      "connections",
      "esc",
      "hkMatch",
@@ -4233,7 +4232,6 @@
      "activePortId",
      "connections",
      "esc",
-     "fmtTs",
      "notifyPop",
      "showBanner",
      "tabs",

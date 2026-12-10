@@ -387,11 +387,10 @@ import { _hgAg } from './registry.js';
     // （用户硬性要求「无条件能点开任意子代理」）：档案缺失交给统一的解析
     // 漏斗，行上有 tid 就一定尝试解析到真实 agentId（静默 return = 点了毫无反应）
     if (!a) { _subReopen(tid); return; }
-    // 幻影档案（unresolved=降级 taskId 无转写）**不分 done/运行**一律走解析
-    // 漏斗——notification 到达即 done:true 而 unresolved 保留，done 分支拿
-    // 包装 taskId 硬开回放=「未找到」+noreplay 锁（用户实锤 b7xvfmyip 形态
-    // 在已结束入口存活）。与 _subReopen 的幻影分支收口到同一函数，避免两处
-    // 漏斗分叉
+    // 幻影档案（unresolved=只有包装 tid、没有真身转写）不分 done/运行，一律
+    // 走解析漏斗——终态帧就地建档却拿不到真身时标 unresolved，若在 done
+    // 分支拿包装 tid 硬开回放，会落进「未找到」+ noreplay 锁。与 _subReopen 的
+    // 幻影分支收口到同一函数，避免两处漏斗分叉
     if (a.unresolved && !a.agentId) { _subResolveOpen(tid, a.type, a.desc); return; }
     if (!a.done) {
       // 协作代理运行中——段卡已隐、过程唯一可看面=窗格，

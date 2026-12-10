@@ -76,7 +76,7 @@ async function connectPort(port, baud, quiet) {
   } catch(e) { if (nid) notifyTaskDone(nid, {ok:false, title:'串口连接请求失败', detail:String(e), ms:8000}); return {ok: false, err: '连接请求失败：' + e}; }
 }
 
-async function connectSSH(host, port, username, password, key_path, quiet) {
+async function connectSSH(host, port, username, password, key_path, _quiet) {
   // 嵌入式设备的 dropbear 可能 15~20 秒才发 SSH banner（实测
   // 某台 dropbear 设备要 20.2s）。上限 120s，等待过程做成倒计时 + 取消。
   // 取消用**逐次令牌**——后端按 token 打标记，本次连接结束即作废。
@@ -416,15 +416,6 @@ document.addEventListener('keydown', (e) => {
   // 只在 xterm 未获焦点时拦截这些全局快捷键，避免与 xterm 输入冲突
   if (e.ctrlKey && e.key === 'End') { e.preventDefault(); jumpToBottom(pid); return; }
 });
-
-async function loadHistory(portId) {
-  try {
-    const r = await fetch('/api/history?port_id=' + encodeURIComponent(portId));
-    const j = await r.json();
-    const conn = connections[portId];
-    if (conn) conn.history = j.history || [];
-  } catch(e) {}
-}
 
 // 点击终端区聚焦 xterm（但点击搜索分栏/输入框时不抢焦点，让用户能正常输入）
 document.addEventListener('click', (e) => {

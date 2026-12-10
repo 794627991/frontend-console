@@ -299,7 +299,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
   function _hgInputState() {             // 输入框占位文案：运行态/子代理/协作等待联动
     let ph;
     if (_HG.busy && _HG.hold)
-      ph = '大回合执行中（后台子代理/审计在跑）——输入将排队，全部完成后自动发送';
+      ph = '大回合执行中（后台子代理在跑）——输入将排队，全部完成后自动发送';
     else if (_HG.busy && _hgAgentsRunning())
       ph = '子代理执行中——回复进行中，继续输入将排队，结束后自动发送';
     else if (_HG.busy)
@@ -394,9 +394,8 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     tid = _subTid(tid);   // 续派包装 id 归一——永远接回原子代理的 tab
     if (!_sub.tabs[tid]) {
       const a = (_HG.agents || {})[tid];
-      // 幻影档案（兜底建档时拿不到真实 agentId，taskId 降级为包装
-      // task_id，unresolved 标记）——拿降级 id 硬开回放会陷入「转写尚未
-      // 生成」重试循环，统一走解析漏斗拿真实 agentId 重建真档案
+      // 幻影档案（兜底建档拿不到真实 agentId、只剩包装 tid）：拿降级 id
+      // 硬开回放会陷入「转写尚未生成」的重试循环，走解析漏斗去转写里找真身
       if (a && a.unresolved && !a.agentId) {
         const _uType = a.type || 'Task', _uDesc = a.desc || '';
         delete (_HG.agents || {})[tid];
@@ -413,12 +412,11 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
       // 派发」，真实 id 仍在转写里——和「档案缺失」是同一类问题，必须
       // 走同一条解析漏斗，不能开空壳。
       if (!aid) { _subResolveOpen(tid, a.type, a.desc); return; }
-      // SendMessage 档案 label 溯源（tab 不叫「SendMessage」）——taskId
-      // 反查友好名（peerNames），查不到落 id 尾缀
+      // SendMessage 档案 label 溯源（tab 不叫「SendMessage」）——taskId 反查
+      // 会话档案的 desc / 类型中文名，都查不到才落 id 尾缀
       let _desc = a.desc || '';
       if ((a.type || '') === 'SendMessage' && !_desc) {
-        _desc = _peerDesc(aid, '')
-          || ((_HG.peerNames || {})[aid] || String(aid).slice(-6));
+        _desc = _peerDesc(aid, '') || String(aid).slice(-6);
       }
       // 实测修复（用户实锤「结论不对板」）：done 路径也 force 重铺——tab 已在
       // 时旧码只切换不重建，窗格留的是旧版双通道喂数的乱序残留 DOM（铺底行

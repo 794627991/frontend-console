@@ -31,8 +31,6 @@ import { _hgRailActiveRaf, _hgRailSync } from './main.js';
 
 let _ro = null;   // {sid, gen, root, drawer, drawerList, fw, flow, rail, busyTimer, fc, fc2}
 
-function RO_active() { return !!_HG.readonly; }
-
 function RO_enter(sid, deps) {
   if (!sid || _HG.readonly) return;
   const fc = (deps && deps.fc) || null;
@@ -218,7 +216,6 @@ function RO_exit(force) {
   // rail 救回 flowwrap（RO 销毁前——节点在 RO 子树里会一起没）；摘 .show
   // 交回主窗口 _hgRailSync 按回合数决定显隐（RO 期间被强制 show 过）
   if (rail && flowwrap) { rail.classList.remove('show'); flowwrap.insertBefore(rail, flowwrap.firstChild); }
-  const sid = _HG.readonly;
   // 清守卫在前——退出流程内的 rebuild/setBusy 要恢复工作
   _HG.readonly = null;
   if (_ro.busyTimer) { clearInterval(_ro.busyTimer); _ro.busyTimer = null; }

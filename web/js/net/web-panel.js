@@ -1189,12 +1189,10 @@ const __webTabDead = function (tabId, err) {
   } catch (_) {}
 };
 
-// 右键分区放行。pywebview 非 debug 全局禁右键，全局开在 main.py
-// on_loaded 置 AreDefaultContextMenusEnabled=True——本页除网页 tab 外的
-// 全部区域在捕获阶段 preventDefault 恢复屏蔽；.web-body 内放行原生菜单
-// （刷新/后退/复制/查看源码/检查等；网页控件内右键由控件自身处理，
-// 事件不达父页，天然放行）。各模块自建右键菜单（文件树/tab/
-// 终端等）本就自带 preventDefault + stopPropagation，不受影响。
+// 右键分区放行：宿主把控件级上下文菜单打开，本页除网页 tab 外的全部区域
+// 在捕获阶段 preventDefault 恢复屏蔽；.web-body 内放行原生菜单（刷新/后退/
+// 复制/查看源码/检查等，网页控件内右键不达父页、天然放行）。各模块自建的
+// 右键菜单本就自带 preventDefault + stopPropagation，不受影响。
 document.addEventListener('contextmenu', (e) => {
   // （用户令）：主 UI 文档一律不放行原生菜单（其「重新加载」= 整工具
   // 刷新；「web 上刷新刷掉整个工具」的根因：阅读态控件隐藏后
@@ -1289,8 +1287,8 @@ function _webPwMgr() {
     return __fcPwTokenPromise;
   };
   const api = (body) => {
-    // 壳形态不显示旧管理入口（自动保存 + 点击候选弹层）；
-    // 旧 pywebview 形态仍走后端 /api/web/tabs（原生 WebView2 Login Data）。
+    // 壳形态不显示管理入口（自动保存 + 点击候选弹层交给壳自己）；
+    // 非壳形态走后端 /api/web/tabs（读原生 WebView2 Login Data）。
     // 每次调用都先确保 token 就位（并发调用共享同一个 in-flight promise）
     return ensurePwToken().then(() => {
       const headers = { 'Content-Type': 'application/json' };

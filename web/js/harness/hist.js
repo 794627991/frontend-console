@@ -238,14 +238,10 @@ import { _hgDispatch } from './store.js';
     }
   }
   function _histLazyLineOk(el, l) {
+    // 主窗不建子代理段：懒填行只可能是主链的思考段/工具行
     if (!l) return false;
-    const blk = el.closest('.h-subblock');
-    if (el.classList.contains('h-think-seg'))
-      return blk ? (l.role === 'sub_think' && l.agent === blk.dataset.hgSubblock)
-                 : l.role === 'thinking';
-    if (el.classList.contains('h-tool'))
-      return blk ? (l.role === 'sub_tool' && l.agent === blk.dataset.hgSubblock)
-                 : l.role === 'tool';
+    if (el.classList.contains('h-think-seg')) return l.role === 'thinking';
+    if (el.classList.contains('h-tool')) return l.role === 'tool';
     return false;
   }
   function _histLazyFill(el) {

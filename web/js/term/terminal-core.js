@@ -6,7 +6,7 @@
 // 自绘 14px 可拖拽条：宽高/颜色/拖拽全自控。xterm 虚拟滚动=viewport 滚
 // 动区高度按总行数铺，scrollTop 直写即滚（terminal-core 既有跳底同路）
 import { ICO16 } from '../core/icons.js';
-import { activePortId, connections, esc, fmtTs, notifyPop, showBanner, tabs, termArea } from '../core/util.js';
+import { activePortId, connections, esc, notifyPop, showBanner, tabs, termArea } from '../core/util.js';
 import { _initTabDrag, groupClose, switchTab, tabKindSpec } from '../core/tabs.js';
 import { _termThemeFor, applyFontSettings, termFontSize, uiZoom } from '../core/theme.js';
 import { scheduleKwHighlight } from '../editor/highlight.js';
@@ -654,24 +654,6 @@ function exitScreen(portId, conn) {
   conn.inScreen = false;
   if (conn.screenOverlay) conn.screenOverlay.classList.remove('show');
 }
-
-// 构建一行 DOM（仅回放面板仍用 DOM 行渲染，主终端已改用 xterm）
-function buildLineDiv(item) {
-  const div = document.createElement('div');
-  div.className = 'line tag-' + (item.tag || 'text');
-  if (item.seq != null) div.dataset.seq = item.seq;
-  const ts = document.createElement('span');
-  ts.className = 'ts';
-  ts.textContent = item.ts ? fmtTs(item.ts) : '';
-  div.appendChild(ts);
-  div.appendChild(document.createTextNode(item.text || ''));
-  return div;
-}
-
-// DOM 节点上限：裁剪已废弃（xterm 自管缓冲）；保留空壳避免引用报错
-function trimDom(conn) {}
-
-function renderTermInput(conn) {}
 
 function termSendRaw(portId, bytes) {
   // 微批合并：连续按键（打字/粘贴）攒 ≤8ms 一批一次 POST——每键一次 fetch

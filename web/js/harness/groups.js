@@ -524,7 +524,6 @@ import { _hgRailSync } from './main.js';
     const _oldTips = g.root.querySelectorAll('.h-grp-notext');
     for (let _ti = 1; _ti < _oldTips.length; _ti++) _oldTips[_ti].remove();
     if (!_oldTips.length && !g.root.querySelector('.h-msg.asst:not(.ph)') &&
-        !g.root.querySelector(':scope > .h-subblock') &&
         ((_segN > 0) || (g.counts && Object.keys(g.counts).length))) {
       const tip = document.createElement('div');
       tip.className = 'h-grp-notext';
@@ -555,7 +554,7 @@ import { _hgRailSync } from './main.js';
     if (!g || !g.root || !g.root.isConnected) return;
     const _empty = !(g.think.body && g.think.body.children.length)
       && !(g.tl && g.tl.children.length)
-      && !g.root.querySelector('.h-msg.asst:not(.ph), .h-subblock');
+      && !g.root.querySelector('.h-msg.asst:not(.ph)');
     if (_empty) {
       if (g.headTimer) {
         clearInterval(g.headTimer);

@@ -646,19 +646,6 @@
   border: 1px solid rgba(224, 108, 117, 0.55); background: rgba(224, 108, 117, 0.08);
   color: var(--neon-red, #e06c75); border-radius: 8px; padding: 6px 12px;
   font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-/* 跨会话回传气泡（识图结论等，区别于 user/AI 消息） */
-.h-peer { align-self: flex-start; width: min(820px, 100%); }
-.h-peer-head { font-size: var(--fs-sm); color: var(--accent); margin-bottom: 3px; font-weight: 600; }
-/* 协作回传通知行——回传消息的单行通知（点击开对端窗格） */
-.h-sub-notify { align-self: flex-start; display: flex; align-items: center; gap: 6px;
-  max-width: min(820px, 100%); padding: 4px 10px; border: 1px solid var(--border);
-  border-left: 3px solid var(--accent); border-radius: 8px; cursor: pointer;
-  font-size: var(--fs-sm); color: var(--ink); background: var(--bg2, rgba(127,127,127,.06));
-  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.h-sub-notify:hover { border-color: var(--accent); }
-.h-sub-notify .h-ava { flex: 0 0 auto; }
-.h-sub-notify-txt { color: var(--ink2, var(--ink)); opacity: .85; overflow: hidden;
-  text-overflow: ellipsis; }
 
 /* ---- 模型标识与头像徽标 ----
    色板全走主题/语义变量（--hgd-* 与 --accent），零写死色；头像=首字母圆标，
@@ -1458,7 +1445,7 @@
    展开轮体（.hg-ro-turn）里的行是孙级不命中 → 通栏拉满（用户嫌「边框太长」）。
    内容行统一 680px 紧凑条（贴 ZCode），h-switch 分割线保持通栏。 */
 .hg-ro-turn > .h-think-seg, .hg-ro-turn > .h-tool,
-.hg-ro-turn > .h-msg, .hg-ro-turn > .h-peer { margin-left: 10px; width: min(680px, 100%); }
+.hg-ro-turn > .h-msg { margin-left: 10px; width: min(680px, 100%); }
 .h-think-seg-t { color: var(--muted); font-size: var(--fs-cap); }
 /* 只读层子代理段：段头一行（头像字符+角色+说明+状态计数）——
    busy 会话重开后只读层是唯一历史入口，段可见但保持轻量（过程行

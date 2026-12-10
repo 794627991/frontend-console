@@ -600,11 +600,13 @@ class V4Feed(object):
                         ds.append(d)
                 self._held = False
                 self._merge_turn = False   # 收尾即清（旗不跨回合残留）
-                ds.append(P.d_state({"busy": False}))
+                ds.append(P.d_state({"busy": False, "held": False}))
             elif t == "turn_hold":
                 # 后台子代理在飞：result 已到但回合未完（session 不发
-                # turn_complete）——标记后 _reduce_cli 的 result 兜底不收口
+                # turn_complete）——标记后 _reduce_cli 的 result 兜底不收口。
+                # 下发给前端：输入框据此出「大回合执行中」的占位文案
                 self._held = True
+                ds.append(P.d_state({"held": True}))
             elif t == "turn_error":
                 # 报错的回合没有 result 帧，估值账必须在这里清，否则下一
                 # 回合旁注串上一回合的「生成中 +X」。
@@ -617,7 +619,8 @@ class V4Feed(object):
                     if d:
                         ds.append(d)
                 # 清零必须随 state 帧下发（见 turn_started 同条注释）
-                ds.append(P.d_state({"busy": False, "tps": dict(self._tps)}))
+                ds.append(P.d_state({"busy": False, "held": False,
+                                     "tps": dict(self._tps)}))
                 self._held = False    # 与 turn_complete 对称：hold 不跨回合残留
             elif t == "subagent_started":
                 # 镜像不复活终态链（用户实锤「出错的子代理刷新后复活成
@@ -800,7 +803,8 @@ class V4Feed(object):
                         d2, _ = self._upsert(rid, state="cancelled", endedAt=ts)
                         if d2:
                             ds.append(d2)
-                ds.append(P.d_state({"busy": False}))
+                ds.append(P.d_state({"busy": False, "held": False}))
+                self._held = False    # 中断也不留 hold（否则输入框一直挂大回合文案）
                 # 中断的回合没有 result 帧，估值账在这里清，
                 # 否则下一回合旁注显示上一回合的「生成中 +X」。
                 self._live_chars = 0

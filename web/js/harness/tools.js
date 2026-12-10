@@ -10,7 +10,7 @@ import { _toolInputBodyHtml } from './subblk.js';
 import { _hgFmtDur, isNearBottom } from './hist.js';
 import { _AGENT_LABEL } from './sessions.js';
 import { _hgActDone, _hgActPush } from './panel.js';
-import { _subDirPaint, _subTid, _subUserQueue } from './subpane.js';
+import { _subTid, _subUserQueue } from './subpane.js';
 import { _hgToolBadges } from './reducer.js';
 import { _hgAg } from './registry.js';
   function _hgBadgeFlip(el) {
@@ -1062,7 +1062,6 @@ function _taskStart(tid, desc) {
   t.el = card;
   drawerAppend(card);
   _taskCardTick(card);
-  _subDirPaint && _HG.active === '__dir__' && _subDirPaint();   // 目录开着即时刷
   return card;
 }
 // task_notification / exit sweep：定格（state: done/err/stop）
@@ -1083,7 +1082,6 @@ function _taskFinish(tid, state, summary) {
       - (+(card.dataset.t0 || 0) || Date.now())) / 1000) || '';
     _taskCardPaint(card, state, dur);
   }
-  _subDirPaint && _HG.active === '__dir__' && _subDirPaint();
 }
 
 export { _hgAgentRowBindAid, _hgAgentRowState, _hgAgentSlotPaint, _hgBriefDupDesc, _hgDiffLineMemo, _hgExpBucket, _hgExpKey, _hgExpLiveTxt };

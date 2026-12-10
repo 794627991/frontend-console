@@ -34,8 +34,8 @@ import { _hgCtxKey, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _hgRowAdd, _histRender } from './histcache.js';
 import { _hgAgentRowTimerRestart, _hgQueueKey, renderQueue } from './sessions.js';
-import { _hgAgentModelPre, _hgAgentsSweep, _hgDynCapsulePaint, _hgTurnEnd, _hgTurnMend,
-  renderSideStatus } from './panel.js';
+import { _hgAgentModelPre, _hgAgentsSweep, _hgDynCapsulePaint, _hgInputState, _hgTurnEnd,
+  _hgTurnMend, renderSideStatus } from './panel.js';
 import { _sub, _subEnsure, _subPaneScaffold, _subPaneStick, _subTabsPaint,
   _subTlAppendRow, _subTlAppendTool, _subTlFinalizeT, _subTlHeadPaint,
   _subTlSegFreeze, _subTlTextRow, _subTlThinkRow, _subTurnNew, _subUserQueue } from './subpane.js';
@@ -1176,9 +1176,11 @@ const root = window;
           var _aidC = String(row.childTopic).replace(/^sub:/, '');
           if (_aidC && _HG.agents[_aidC]) a = _HG.agents[_aidC];
         }
+        var _born = false;
         if (!a && row.childTopic) {
           // 完成太快时 running 中间帧可能没触发建档（点不开+假运行
           // 实测根因）——终态帧就地建/补档案
+          _born = true;
           a = _HG.agents[row.tid] = {};
         }
         if (a && !a.done) {
@@ -1207,6 +1209,11 @@ const root = window;
                                       String(row.summary || '').slice(0, 400));
               } catch (e) {}
             }
+          } else if (_born) {
+            // 就地建档却拿不到真身（childTopic 不是合法 agentId）：标 unresolved，
+            // 点开时走解析漏斗去转写里找真身，而不是拿包装 tid 硬开回放
+            //（那会陷入「转写尚未生成」的重试循环）
+            a.unresolved = true;
           }
           // tab 停转（v4 下旧完成链不跑，tb.run 无人清=tab 永挂运行态绿点）
           // ——就地清+重绘。tab 键是归一后 agentId（row.tid 是 call tid，
@@ -1348,6 +1355,16 @@ const root = window;
         this._lastBusy = b;
         var sb = setBusy;
         if (sb) { try { sb(b); } catch (e) {} }
+      }
+    }
+    // 快照同理：hold 期间刷新 / 切走再切回，输入框文案要跟着回来
+    if (typeof patch.held === 'boolean' || isSnapshot) {
+      var _held = typeof patch.held === 'boolean' ? patch.held : !!st.held;
+      if (_HG.hold !== _held) {
+        _HG.hold = _held;
+        // 输入框占位随 hold 变——占位文案由 panel 的 _hgInputState 统一算
+        var ph = _hgInputState;
+        if (ph) { try { ph(); } catch (e) {} }
       }
     }
     if (patch.ask !== undefined) {

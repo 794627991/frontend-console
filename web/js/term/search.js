@@ -1,72 +1,11 @@
 import { ICO16 } from '../core/icons.js';
-import { $, _HK, activePortId, connections, esc, hkMatch, showBanner } from '../core/util.js';
+import { $, _HK, connections, esc, hkMatch, showBanner } from '../core/util.js';
 import { _edConfirm } from '../core/dialog.js';
 import { addTermInit, addTermKeyHook, termSendRaw } from './terminal-core.js';
 import { hideCtxMenu } from '../core/ctx-menu.js';
-let searchState = { q: '', idx: -1, total: 0 };
-const SEARCH_DECOR = {
-  matchBackground: 'rgba(255,214,102,0.35)',
-  matchOverviewRuler: '#ff9d00',
-  activeMatchBackground: 'rgba(0,212,255,0.45)',
-  activeMatchColor: '#ffffff',
-};
 // 面板搜索框已按用户要求移除（终端分栏搜索是唯一入口）。
 // searchInput/searchCount/searchPrev/searchNext 的残留引用一律判空。
 function _srEl(id) { return document.getElementById(id); }
-function clearSearchHighlights() {
-  // 清掉搜索 decoration（带 class 的）
-  if (activePortId && connections[activePortId] && connections[activePortId].search) {
-    try { connections[activePortId].search.clearDecorations(); } catch(e){}
-  }
-  searchState.idx = -1;
-  searchState.total = 0;
-  const c = _srEl('searchCount'); if (c) c.textContent = '';
-}
-function applySearchHighlights(q) {
-  clearSearchHighlights();
-  if (!q || !activePortId) return;
-  const conn = connections[activePortId];
-  if (!conn || !conn.term || !conn.search) return;
-  // 统计总数：遍历 buffer 行匹配（与 search addon 的大小写设置一致）
-  let total = 0;
-  const buf = conn.term.buffer.active;
-  const low = q.toLowerCase();
-  for (let r = 0; r < buf.length; r++) {
-    const ln = buf.getLine(r);
-    if (!ln) continue;
-    const t = ln.translateToString(true).toLowerCase();
-    let pos = 0;
-    while ((pos = t.indexOf(low, pos)) !== -1) { total++; pos += low.length; }
-  }
-  searchState.total = total;
-  searchState.idx = total ? 1 : -1;
-  const c = _srEl('searchCount'); if (c) c.textContent = total ? (total + ' 处') : '无';
-  if (!total) return;
-  // findNext 会用 SEARCH_DECOR 高亮所有匹配，并定位到第一个
-  conn.search.findNext(q, {
-    caseSensitive: false, wholeWord: false, incremental: false,
-    decorations: SEARCH_DECOR,
-  });
-}
-function gotoSearchMark(idx) {
-  if (!activePortId) return;
-  const conn = connections[activePortId];
-  if (!conn || !conn.search) return;
-  const q = searchState.q;
-  if (!q) return;
-  const opts = { caseSensitive: false, wholeWord: false, incremental: false, decorations: SEARCH_DECOR };
-  if (idx < 0) {
-    conn.search.findPrevious(q, opts);
-    if (searchState.idx > 1) searchState.idx--;
-    else searchState.idx = searchState.total;
-  } else {
-    conn.search.findNext(q, opts);
-    if (searchState.idx < searchState.total) searchState.idx++;
-    else searchState.idx = 1;
-  }
-  const c = _srEl('searchCount'); if (c) c.textContent = searchState.total ? (searchState.idx + '/' + searchState.total) : '无';
-}
-
 // ---- Ctrl+右键上下文菜单 ----
 // 原生读剪贴板粘贴到连接（Ctrl+V 与菜单「粘贴到终端」共用）。
 // 走 pywebview js_api 的 Win32 读剪贴板，绕开 navigator.clipboard.readText
@@ -273,7 +212,6 @@ function highlightTermHit(conn, idx) {
 function initTermSplitter(conn) {
   const splitter = conn.wrap.querySelector('.term-search-splitter');
   const pane = conn.termSearchPane;
-  const top = conn.wrap.querySelector('.xterm-wrap');
   let dragging = false, startY = 0, startH = 0;
   splitter.addEventListener('mousedown', e => {
     dragging = true; startY = e.clientY; startH = pane.offsetHeight;
