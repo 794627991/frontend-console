@@ -18,7 +18,7 @@ const { poller } = await web('core/poll.js');
 async function mutant(from, to) {
   const bad = SRC.replace(from, to);
   assert.notEqual(bad, SRC, '变异没有命中：' + String(from).slice(0, 60));
-  return (await loadSource(bad)).poller;
+  return (await loadSource(bad, 'core/poll.js')).poller;
 }
 
 test('第一拍立刻发；一拍回来之后过一个间隔才发下一拍', async (t) => {
@@ -209,8 +209,8 @@ test('对照（变异）：在途不叠——退回 setInterval 的行为，请�
 });
 
 test('对照（变异）：第一拍排到微任务里——建出来立刻销毁，那一拍还是出去了', async (t) => {
-  const bad = await mutant("    try { r = fn(() => !stopped && my === gen); } catch (_) { done(); return; }\n    Promise.resolve(r).then(done, done);",
-                           "    r = Promise.resolve().then(() => fn(() => !stopped && my === gen));\n    Promise.resolve(r).then(done, done);");
+  const bad = await mutant("    try { r = fn(() => ticket.live(my)); } catch (_) { done(); return; }\n    Promise.resolve(r).then(done, done);",
+                           "    r = Promise.resolve().then(() => fn(() => ticket.live(my)));\n    Promise.resolve(r).then(done, done);");
   clock(t);
   let calls = 0;
   bad(() => { calls++; }, { ms: 1000 }).stop();
@@ -230,7 +230,7 @@ test('对照（变异）：可见才发——藏着也发', async (t) => {
 });
 
 test('对照（变异）：看门狗——请求挂死，轮询就此卡住', async (t) => {
-  const bad = await mutant('    guard = setTimeout(done, maxWait);', '');
+  const bad = await mutant('    watchdog = setTimeout(done, maxWait);', '');
   const c = clock(t);
   let calls = 0;
   const p = bad(() => { calls++; return deferred().promise; }, { ms: 1000, maxWait: 3000 });
@@ -239,8 +239,8 @@ test('对照（变异）：看门狗——请求挂死，轮询就此卡住', as
   p.stop();
 });
 
-test('对照（变异）：过期判定不看代次——旧一拍回来仍算作数，会拿旧结果盖掉新的', async (t) => {
-  const bad = await mutant('fn(() => !stopped && my === gen)', 'fn(() => !stopped)');
+test('对照（变异）：过期判定不看期号——旧一拍回来仍算作数，会拿旧结果盖掉新的', async (t) => {
+  const bad = await mutant('fn(() => ticket.live(my))', 'fn(() => !stopped)');
   const c = clock(t);
   const first = deferred(), second = deferred();
   const waits = [first, second];
@@ -256,7 +256,7 @@ test('对照（变异）：过期判定不看代次——旧一拍回来仍算�
 });
 
 test('对照（变异）：过期判定不看停没停——面板销毁了，在途那一拍回来还能动界面', async (t) => {
-  const bad = await mutant('fn(() => !stopped && my === gen)', 'fn(() => my === gen)');
+  const bad = await mutant('fn(() => ticket.live(my))', 'fn(() => my === my)');
   clock(t);
   const wait = deferred();
   let late = null;

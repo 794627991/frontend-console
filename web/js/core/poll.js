@@ -20,8 +20,10 @@
 //   stop()          停。之后不再发，在途那一拍的 live() 变成 false
 //   poke()          立刻补一拍（面板从藏着变成看得见、标签回到前台时调）；在途中或已停就不发
 //
-// 一拍抛错、请求失败，都不影响后面的拍。这个模块只在函数里取全局的定时器，测试可以把它们
-// 换成假的直接调用。
+// 一拍抛错、请求失败，都不影响后面的拍。哪一拍还作数走 core/guard.js 的代次凭据。这个模块
+// 只在函数里取全局的定时器，测试可以把它们换成假的直接调用。
+import { guard } from './guard.js';
+
 const MIN_WAIT = 8000;
 
 export function poller(fn, opts) {
@@ -30,17 +32,17 @@ export function poller(fn, opts) {
   const visible = o.visible;
   const maxWait = o.maxWait || Math.max(ms * 4, MIN_WAIT);
   let timer = 0;            // 排着还没发的下一拍
-  let guard = 0;            // 在途那一拍的看门狗
+  let watchdog = 0;         // 在途那一拍的看门狗
   let running = false;      // 有一拍在途
   let stopped = false;
-  let gen = 0;              // 发过几拍：旧一拍回来时靠它认出自己已经过期
+  const ticket = guard(o.signal);   // 期号：哪一拍还作数；宿主销毁即全不作数
 
   function schedule(delay) {
     timer = setTimeout(tick, delay == null ? ms : delay);
   }
   function settle() {
-    clearTimeout(guard);
-    guard = 0;
+    clearTimeout(watchdog);
+    watchdog = 0;
     running = false;
     if (!stopped) schedule();
   }
@@ -49,13 +51,13 @@ export function poller(fn, opts) {
     if (stopped) return;
     if (hidden()) { schedule(); return; }
     running = true;
-    const my = ++gen;
+    const my = ticket.claim();       // 新的一拍：在途的旧一拍从此过期
     let settled = false;
     const done = () => { if (settled) return; settled = true; settle(); };
-    guard = setTimeout(done, maxWait);
+    watchdog = setTimeout(done, maxWait);
     // 同步就发：建出来立刻销毁的那一瞬间不发请求，排到微任务里就拦不住了
     let r;
-    try { r = fn(() => !stopped && my === gen); } catch (_) { done(); return; }
+    try { r = fn(() => ticket.live(my)); } catch (_) { done(); return; }
     Promise.resolve(r).then(done, done);
   }
   function hidden() {
@@ -64,10 +66,11 @@ export function poller(fn, opts) {
   }
   function stop() {
     stopped = true;
+    ticket.kill();
     clearTimeout(timer);
-    clearTimeout(guard);
+    clearTimeout(watchdog);
     timer = 0;
-    guard = 0;
+    watchdog = 0;
   }
   function poke() {
     if (stopped || running) return;

@@ -4,6 +4,7 @@ js/core/ctx-menu.js
 js/core/dialog.js
 js/core/drag.js
 js/core/file-open.js
+js/core/guard.js
 js/core/icons.js
 js/core/poll.js
 js/core/sense.js

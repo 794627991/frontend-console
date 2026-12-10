@@ -1,0 +1,152 @@
+// 代次凭据（web/js/core/guard.js）：异步回来时认「这一趟是不是已经过期」。
+//
+// 直接按 ES 模块加载真的它来测（helpers/load-web.mjs）。钉的是：新的一趟开始，旧的过期；
+// 永久作废之后全不作数；宿主的销毁信号作废即永久作废；各面板各用各的互不影响。
+// 每条带变异对照（拆掉一处，对应断言必须红）。只依赖 Node 内置模块，不落盘。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
+
+const SRC = fs.readFileSync(path.join(projectRoot, 'web/js/core/guard.js'), 'utf8');
+const { guard } = await web('core/guard.js');
+
+/** 改坏一处源码再加载；没命中就说明对照自己失效了。 */
+async function mutant(from, to) {
+  const bad = SRC.replace(from, to);
+  assert.notEqual(bad, SRC, '变异没有命中：' + String(from).slice(0, 60));
+  return (await loadSource(bad)).guard;
+}
+
+test('还没取过凭据：什么都不作数；取一张，它作数', () => {
+  const g = guard();
+  assert.equal(g.live(0), false);
+  assert.equal(g.live(1), false, '凭据只能来自 claim()');
+  assert.equal(g.live(undefined), false);
+  const first = g.claim();
+  assert.equal(first, 1);
+  assert.equal(g.live(first), true);
+});
+
+test('新的一趟开始，之前开始的那些过期', () => {
+  const g = guard();
+  const a = g.claim();
+  const b = g.claim();
+  assert.equal(b, 2);
+  assert.equal(g.live(b), true);
+  assert.equal(g.live(a), false, '旧的那一趟不再作数');
+  assert.equal(g.live(1), false);
+});
+
+test('两趟异步乱序回来：先发后到的那一趟过期，后发先到的作数', () => {
+  const g = guard();
+  const slow = g.claim();              // 先发、慢
+  const fast = g.claim();              // 后发、快
+  assert.equal(g.live(fast), true, '后发的先回：作数');
+  assert.equal(g.live(slow), false, '先发的后回：过期，不许拿旧结果盖掉新的');
+});
+
+test('永久作废：现有的全部失效，之后取的也不作数', () => {
+  const g = guard();
+  const a = g.claim();
+  g.kill();
+  assert.equal(g.live(a), false);
+  const b = g.claim();
+  assert.equal(b, 2);
+  assert.equal(g.live(b), false, '作废之后取的也不作数');
+});
+
+test('宿主的销毁信号：作废即永久作废；建出来时已经作废的，从头就是死的', () => {
+  const ac = new AbortController();
+  const g = guard(ac.signal);
+  const a = g.claim();
+  assert.equal(g.live(a), true);
+  ac.abort();
+  assert.equal(g.live(a), false, '宿主销毁了：在途的那一趟不作数');
+  assert.equal(g.live(g.claim()), false, '之后也不许再发起有效的');
+
+  const gone = new AbortController();
+  gone.abort();
+  const g2 = guard(gone.signal);
+  assert.equal(g2.live(g2.claim()), false);
+});
+
+test('各用各的：一个面板作废，不影响另一个；不给信号的不受销毁影响', () => {
+  const ac = new AbortController();
+  const a = guard(ac.signal);
+  const b = guard();
+  const c = guard(ac.signal);
+  const ta = a.claim();
+  const tb = b.claim();
+  const tc = c.claim();
+  ac.abort();
+  assert.equal(a.live(ta), false);
+  assert.equal(b.live(tb), true);
+  assert.equal(c.live(tc), false, '挂在同一个信号上的都作废');
+});
+
+test('作废的监听只挂一次：宿主销毁之后信号上不留监听', () => {
+  const ac = new AbortController();
+  const listeners = [];
+  ac.signal.addEventListener = (type, fn, opts) => { listeners.push([type, fn, opts]); };
+  guard(ac.signal);
+  guard(ac.signal);
+  assert.equal(listeners.length, 2);
+  assert.ok(listeners.every(([, , o]) => o && o.once === true), '只听一次');
+});
+
+// ---- 对照（变异）：拆掉一处，对应断言必须红 ----
+
+test('对照（变异）：取凭据不换号——取到的永远不等于当前号，什么都不作数', async () => {
+  const bad = await mutant('    claim() { return ++cur; },', '    claim() { return cur + 1; },');
+  const g = bad();
+  const a = g.claim();
+  assert.equal(a, 1);
+  assert.equal(g.live(a), false, '变异体：取到的凭据不作数——界面永远等不到结果');
+  g.claim();
+  assert.equal(g.live(a), false);
+});
+
+test('对照（变异）：过期判定不严格——旧凭据也算作数', async () => {
+  const bad = await mutant('    live(ticket) { return !dead && cur > 0 && ticket === cur; },',
+                           '    live(ticket) { return !dead && ticket <= cur; },');
+  const g = bad();
+  const a = g.claim();
+  g.claim();
+  assert.equal(g.live(a), true, '变异体：旧的那一趟作数');
+  assert.equal(g.live(0), true, '变异体：没取过凭据的 0 也作数');
+});
+
+test('对照（变异）：过期判定不看作废——永久作废之后在途的那一趟仍然作数', async () => {
+  const bad = await mutant('    live(ticket) { return !dead && cur > 0 && ticket === cur; },',
+                           '    live(ticket) { return cur > 0 && ticket === cur; },');
+  const g = bad();
+  const a = g.claim();
+  g.kill();
+  assert.equal(g.live(a), true, '变异体：面板没了，在途的那一趟回来还能动界面');
+});
+
+test('对照（变异）：不盯销毁信号——宿主销毁了，凭据照旧有效', async () => {
+  const bad = await mutant("    else signal.addEventListener('abort', () => { dead = true; }, { once: true });\n",
+                           '');
+  const ac = new AbortController();
+  const g = bad(ac.signal);
+  const a = g.claim();
+  ac.abort();
+  assert.equal(g.live(a), true, '变异体：信号作废之后仍作数');
+});
+
+test('对照（变异）：没取过凭据时 0 也当凭据', async () => {
+  const bad = await mutant('return !dead && cur > 0 && ticket === cur;', 'return !dead && ticket === cur;');
+  const g = bad();
+  assert.equal(g.live(0), true, '变异体：没发起过，却有一张「有效凭据」');
+});
+
+test('对照（变异）：建出来时信号已经作废也不管——宿主已经没了还能发起有效的', async () => {
+  const bad = await mutant('    if (signal.aborted) dead = true;\n    else ', '');
+  const gone = new AbortController();
+  gone.abort();
+  const g = bad(gone.signal);
+  assert.equal(g.live(g.claim()), true, '变异体：宿主已经没了，取到的凭据还作数');
+});

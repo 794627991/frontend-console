@@ -88,6 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 7,
   "js/core/file-open.js": 9,
+  "js/core/guard.js": 1,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/sense.js": 14,
@@ -208,8 +209,9 @@
   "js/core/dialog.js": 1,
   "js/core/drag.js": 0,
   "js/core/file-open.js": 0,
+  "js/core/guard.js": 0,
   "js/core/icons.js": 0,
-  "js/core/poll.js": 0,
+  "js/core/poll.js": 1,
   "js/core/sense.js": 2,
   "js/core/seqstate.js": 0,
   "js/core/shell.js": 0,
@@ -432,6 +434,12 @@
    ],
    "imports": {}
   },
+  "js/core/guard.js": {
+   "exports": [
+    "guard"
+   ],
+   "imports": {}
+  },
   "js/core/icons.js": {
    "exports": [
     "ICO",
@@ -443,7 +451,11 @@
    "exports": [
     "poller"
    ],
-   "imports": {}
+   "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ]
+   }
   },
   "js/core/sense.js": {
    "exports": [
