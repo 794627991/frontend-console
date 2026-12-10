@@ -11,6 +11,7 @@ import { monacoInit } from './monaco-bridge.js';
 import { showBanner } from '../core/util.js';
 import { _ddConfirm } from '../core/dialog.js';
 import { smartOpen } from '../core/file-open.js';
+import { guard } from '../core/guard.js';
 
   // 本会话已发起取消的推荐 run_id（跨弹层共享）
   const _deadRuns = new Set();
@@ -84,8 +85,8 @@ import { smartOpen } from '../core/file-open.js';
       // 字符（限 8 格防无限滑）：只看落点列会落在 '()' 或 '():' 上直接空词
       // 静默。$:JS 词合法字符
       let i = Math.max(0, position.column - 1);
-      let guard = 8;
-      while (!ISW(line[i]) && i > 0 && guard-- > 0) i -= 1;
+      let budget = 8;
+      while (!ISW(line[i]) && i > 0 && budget-- > 0) i -= 1;
       if (!ISW(line[i])) return '';
       let s = i, e = i;
       while (s > 0 && ISW(line[s - 1])) s--;
@@ -221,13 +222,13 @@ import { smartOpen } from '../core/file-open.js';
   // 目标必须在**真正打开成功之后**才入栈——用户在
   // 「选择打开方式」弹窗里点取消时，会留下一个从未去过的幽灵历史项。
   // openFileSmart 是异步的，连续快速跳转 A→B→C 时三个 Promise 可能
-  // 乱序 resolve → 历史顺序错乱。加序号，只有最新的那次跳转才写栈。
-  let _jumpSeq = 0;
+  // 乱序 resolve → 历史顺序错乱。只有最新的那次跳转才写栈。
+  const _jumpReq = guard();
   function _jumpOpen(fromEditor, path, opts) {
     const from = _navPos(fromEditor);
-    const mine = ++_jumpSeq;
+    const mine = _jumpReq.claim();
     const commit = function () {
-      if (mine !== _jumpSeq) return;   // 已被更新的跳转取代，丢弃
+      if (!_jumpReq.live(mine)) return;   // 已被更新的跳转取代，丢弃
       navPush(from);
       navPush({ path: path, line: (opts && opts.line) || 1,
                 col: (opts && opts.col) || 1 });
@@ -1497,6 +1498,127 @@ import { smartOpen } from '../core/file-open.js';
     return box;
   }
 
+  // 目录选择弹层的「推荐分析」：请后端起一个任务、定时看进度、结果交给弹层去应用。
+  // 推荐槽是全局的——被取代或作废的那一趟要是真把任务起起来了，必须把它取消掉，否则它白占着
+  // 槽、别的工程起不了。deadRuns 是模块级 Set——必须跨弹层共享，否则关掉 A 再开 B 时 B 会
+  // 接管一个已被取消的任务，用户没做任何操作却看到「推荐失败：已取消」。
+  function _scopeRecommend(deps) {
+    const root = deps.root, setBusy = deps.setBusy, setProgress = deps.setProgress;
+    const apply = deps.apply, deadRuns = deps.deadRuns;
+    const req = guard();            // 哪一次推荐还作数：重新推荐取号，清除、关闭只作废
+    let pollT = null;
+    let pollErr = 0;
+    let runId = '';                 // 这一轮任务的 run_id：放弃时带着它去取消
+    const stopPoll = () => { if (pollT) { clearInterval(pollT); pollT = null; } };
+    const cancel = (id) => {
+      deadRuns.add(id);
+      fetch('/api/nav/scope_recommend_cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root: root, run_id: id }),
+      }).catch(() => {});
+    };
+    const poll = (mine) => {
+      stopPoll();
+      pollErr = 0;
+      pollT = setInterval(async () => {
+        if (!req.live(mine)) { stopPoll(); return; }
+        try {
+          const r = await fetch('/api/nav/scope_recommend_poll?root=' +
+            encodeURIComponent(root)).then(x => x.json());
+          // await 期间用户可能点了「全部清除」或关了弹层——只在 await 之前认会漏掉
+          // 这次响应，结果照旧填满树。这里再认一次，作废的响应直接丢弃。
+          if (!req.live(mine)) { stopPoll(); return; }
+          if (!r.ok) {
+            // 响应体 ok=false（版本错配的
+            // 全局 404/500 JSON）也要计入连续失败——先清零再 return 的话，
+            // 20 次上限永远触发不了，UI 永久 busy。
+            pollErr++;
+            if (pollErr >= 20) {
+              stopPoll();
+              setBusy(false, '推荐轮询失败（后端返回错误）——请点「重新推荐」重试');
+            }
+            return;
+          }
+          pollErr = 0;      // 正常响应才清零
+          // 槽是全局的，若结果属于别的工程必须停——
+          // 否则会把 A 的 dirs 当 B 的建库范围（跨工程静默剪错目录）
+          if (r.mine === false) {
+            stopPoll();
+            setBusy(false, '推荐任务属于其他工程（' + (r.root || '') +
+              '），请稍后重试');
+            return;
+          }
+          if (r.running) {
+            if (!runId && r.run_id) runId = r.run_id;   // 接管别人同 root 的在途任务
+            setProgress('推荐分析中：' + (r.cur || r.phase || '') +
+              (r.total ? ' (' + Math.min(r.total, (r.percent || 0) / 100 * r.total | 0) + '/' + r.total + ')' : ''));
+            return;
+          }
+          stopPoll();
+          if (!r.ok_done) {
+            setBusy(false, '推荐失败：' + (r.err || ''));
+            return;
+          }
+          apply(r.result || {});
+        } catch (_) {
+          // 持续失败会永久 busy——加计数上限，超限后恢复按钮并提示重试。
+          // 必须是**连续**失败（成功即清零）：按累计算，间歇抖动累计 20 次
+          // 就会把正常任务判成失败。
+          pollErr++;
+          if (pollErr >= 20) {
+            stopPoll();
+            setBusy(false, '推荐轮询失败（网络/后端异常）——请点「重新推荐」重试');
+          }
+        }
+      }, 600);
+    };
+    const run = async (force) => {
+      const mine = req.claim();
+      setBusy(true, '推荐分析中…（首次需扫描全树，约 20~60 秒）');
+      try {
+        const r = await fetch('/api/nav/scope_recommend', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ root: root, force: !!force }),
+        }).then(x => x.json());
+        if (!req.live(mine)) {
+          // 期间被「全部清除」或弹层关闭作废；若本次启动真的成功，
+          // 必须把后端任务取消掉，别白占全局推荐槽。
+          if (r.ok && r.run_id) cancel(r.run_id);
+          return;
+        }
+        if (!r.ok) {
+          if (r.err && r.err.indexOf('进行中') >= 0) {
+            // 快速双击「选择目录…」时，弹层 1 的迟到成功会取消它自己刚启动的任务，
+            // 弹层 2 收到「进行中」若直接接管，就会被那次取消打成「推荐失败：已取消」
+            // ——用户没做任何取消动作。已作废的 run_id 不接管。
+            if (r.run_id && deadRuns.has(r.run_id)) {
+              setBusy(false, '上一个推荐任务正在退出——请再点一次「重新推荐」');
+              return;
+            }
+            poll(mine);
+            return;
+          }
+          setBusy(false, '推荐启动失败：' + (r.err || ''));
+          return;
+        }
+        runId = r.run_id || '';
+        poll(mine);
+      } catch (e) {
+        // 被取代的那一趟，失败迟到时不许改写现在这一次的状态栏与按钮——
+        // 否则用户可点「建库」、按不完整的范围落库
+        if (!req.live(mine)) return;
+        setBusy(false, '推荐启动失败：' + e);
+      }
+    };
+    // 放弃：在途的那一趟与它的轮询从此作废。cancelTask 为真时把当前任务也取消掉
+    const abandon = (cancelTask = true) => {
+      req.revoke();
+      stopPoll();
+      if (cancelTask && runId) cancel(runId);
+    };
+    return { run, abandon };
+  }
+
   // 目录树多选弹层——懒加载（SMB 大目录不整树拉）、勾父=子随父
   // 收录（继承态锁定）、最小顶集语义零歧义；顶层去重复渲染、折叠根隐藏
   // 子项、勾整根后子项继承锁定（inh!==null 判空串）、条目超限提示。
@@ -1504,9 +1626,8 @@ import { smartOpen } from '../core/file-open.js';
     // 单实例：连点两次「选择目录…」会叠出两个弹层共享同一后端任务，关闭
     // 任一个都会取消该 root 的推荐；且切工程时旧弹层不会被 _closePanel
     // 摘除，配置会静默落到旧 card。
-    // 移除旧弹层必须**同时停它的轮询**——
-    // `_pollT` 是每个 _scopePick 各自的闭包变量，光 removeChild 会让旧
-    // interval 继续每 600ms 打后端、并对 detached 节点 render，还把全局
+    // 移除旧弹层必须**同时放弃它的推荐**——轮询归每个弹层自己的推荐任务管，
+    // 光 removeChild 会让旧 interval 继续每 600ms 打后端、并对 detached 节点 render，还把全局
     // 推荐槽占着（B 弹层只能看到「属于其他工程」）。
     // 旧弹层在创建时把清理函数挂到元素上，这里统一调用。
     const _prev = document.getElementById('navScopePick');
@@ -1578,27 +1699,13 @@ import { smartOpen } from '../core/file-open.js';
     card.appendChild(foot);
 
     ov.appendChild(card);
-    // 本弹层这一轮推荐任务的 run_id。关闭时
-    // 带着它取消——同工程快速关/开时，旧弹层的 cancel 不会误杀新任务。
-    let _runId = '';
-    // 关闭弹层必须停轮询并请求后端取消——否则推荐任务
-    // 会继续跑完（最长 300s/顶层目录），把槽霸占住让别的工程无法推荐，
-    // 且 orphan interval 一直对已脱离 DOM 的节点执行 render。
-    // 关闭时必须递增 epoch——否则启动 POST
-    // 还在途时关闭，POST 返回后 `_myEpoch === _recEpoch` 成立，`_poll()` 会
-    // 被重新拉起来（每 600ms 打后端、对已脱离 DOM 的树 render），而用户再
-    // 没有取消入口，只能等后端守护超时。
+    // 关闭弹层必须放弃在途的推荐——否则推荐任务会继续跑完（最长 300s/顶层目录），
+    // 把槽霸占住让别的工程无法推荐，且 orphan interval 一直对已脱离 DOM 的节点
+    // 执行 render。启动请求还在途时关闭也一样：不许它返回后把轮询重新拉起来，
+    // 那时用户再没有取消入口，只能等后端守护超时。
+    // 同工程快速关/开时，带着旧弹层这一轮的任务号去取消——不会误杀新弹层的任务。
     const _closePick = (doCancel) => {
-      _stopPoll();
-      _recEpoch++;
-      if (doCancel && _runId) {
-        _deadRuns.add(_runId);
-        fetch('/api/nav/scope_recommend_cancel', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ root: root, run_id: _runId }),
-        }).catch(() => {});
-      }
+      _rec.abandon(doCancel);
       if (ov.parentNode) ov.parentNode.removeChild(ov);
     };
     // 供「单实例守卫」在移除旧弹层时调用（停轮询 + 取消该 root 的任务）
@@ -1925,122 +2032,10 @@ import { smartOpen } from '../core/file-open.js';
     };
 
     // ---- 推荐 ----------
-    let _pollT = null;
-    // 推荐在途时用户点「全部清除」，结果到达会把树重新填满且无提示——
-    // 用户以为已清空，建库却按推荐收全树。每次推荐带 epoch，清除动作递增
-    // epoch 使在途结果作废。
-    let _recEpoch = 0;
-    // `_deadRuns` 是模块级 Set（文件
-    // 顶部声明）——必须跨弹层共享，否则关掉 A 再开 B 时 B 会接管一个
-    // 已被取消的任务，用户没做任何操作却看到「推荐失败：已取消」。
-    const _stopPoll = () => { if (_pollT) { clearInterval(_pollT); _pollT = null; } };
     const _setBusy = (busy, txt) => {
       bRec.disabled = busy;
       bOk.disabled = busy;
       stLab.textContent = txt || '';
-    };
-    const _runRecommend = async (force) => {
-      const _myEpoch = ++_recEpoch;
-      _setBusy(true, '推荐分析中…（首次需扫描全树，约 20~60 秒）');
-      try {
-        const r = await fetch('/api/nav/scope_recommend', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ root: root, force: !!force }),
-        }).then(x => x.json());
-        if (_myEpoch !== _recEpoch) {
-          // 期间被「全部清除」或弹层关闭作废；若本次启动真的成功，
-          // 必须把后端任务取消掉，别白占全局推荐槽。
-          if (r.ok && r.run_id) {
-            _deadRuns.add(r.run_id);
-            fetch('/api/nav/scope_recommend_cancel', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ root: root, run_id: r.run_id }),
-            }).catch(() => {});
-          }
-          return;
-        }
-        if (!r.ok) {
-          if (r.err && r.err.indexOf('进行中') >= 0) {
-            // 快速双击「选择目录…」时，
-            // 弹层 1 的迟到成功会取消它自己刚启动的任务，弹层 2 收到
-            // 「进行中」若直接接管，就会被那次取消打成「推荐失败：已取消」
-            // ——用户没做任何取消动作。已作废的 run_id 不接管。
-            if (r.run_id && _deadRuns.has(r.run_id)) {
-              _setBusy(false, '上一个推荐任务正在退出——请再点一次「重新推荐」');
-              return;
-            }
-            _poll(_myEpoch);
-            return;
-          }
-          _setBusy(false, '推荐启动失败：' + (r.err || ''));
-          return;
-        }
-        _runId = r.run_id || '';
-        _poll(_myEpoch);
-      } catch (e) {
-        // 旧请求的 reject 迟到时不能改写
-        // 新推荐的状态栏/按钮（否则用户可点「建库」按不完整范围落库）。
-        if (_myEpoch !== _recEpoch) return;
-        _setBusy(false, '推荐启动失败：' + e);
-      }
-    };
-    let _pollErr = 0;
-    const _poll = (_myEpoch) => {
-      _stopPoll();
-      _pollErr = 0;
-      _pollT = setInterval(async () => {
-        if (_myEpoch !== _recEpoch) { _stopPoll(); return; }
-        try {
-          const r = await fetch('/api/nav/scope_recommend_poll?root=' +
-            encodeURIComponent(root)).then(x => x.json());
-          // await 期间用户可能点了「全部清除」
-          // （_recEpoch++）——只在 await 之前查会漏掉这次响应，结果照旧
-          // 填满树。这里补第二次比对，作废的响应直接丢弃。
-          if (_myEpoch !== _recEpoch) { _stopPoll(); return; }
-          if (!r.ok) {
-            // 响应体 ok=false（版本错配的
-            // 全局 404/500 JSON）也要计入连续失败——先清零再 return 的话，
-            // 20 次上限永远触发不了，UI 永久 busy。
-            _pollErr++;
-            if (_pollErr >= 20) {
-              _stopPoll();
-              _setBusy(false, '推荐轮询失败（后端返回错误）——请点「重新推荐」重试');
-            }
-            return;
-          }
-          _pollErr = 0;      // 正常响应才清零
-          // 槽是全局的，若结果属于别的工程必须停——
-          // 否则会把 A 的 dirs 当 B 的建库范围（跨工程静默剪错目录）
-          if (r.mine === false) {
-            _stopPoll();
-            _setBusy(false, '推荐任务属于其他工程（' + (r.root || '') +
-              '），请稍后重试');
-            return;
-          }
-          if (r.running) {
-            if (!_runId && r.run_id) _runId = r.run_id;   // 接管别人同 root 的在途任务
-            stLab.textContent = '推荐分析中：' + (r.cur || r.phase || '') +
-              (r.total ? ' (' + Math.min(r.total, (r.percent || 0) / 100 * r.total | 0) + '/' + r.total + ')' : '');
-            return;
-          }
-          _stopPoll();
-          if (!r.ok_done) {
-            _setBusy(false, '推荐失败：' + (r.err || ''));
-            return;
-          }
-          const res = r.result || {};
-          _applyRec(res);
-        } catch (_) {
-          // 持续失败会永久 busy——加计数上限，超限后恢复按钮并提示重试。
-          // 必须是**连续**失败（成功即清零）：按累计算，间歇抖动累计 20 次
-          // 就会把正常任务判成失败。
-          _pollErr++;
-          if (_pollErr >= 20) {
-            _stopPoll();
-            _setBusy(false, '推荐轮询失败（网络/后端异常）——请点「重新推荐」重试');
-          }
-        }
-      }, 600);
     };
     // 把推荐结果应用到树（「确认弹窗 -> 调整范围」直通复用——那条路径已
     // 拿到推荐结果，不该再花 20~60 秒重扫一遍）。
@@ -2090,7 +2085,12 @@ import { smartOpen } from '../core/file-open.js';
       render();
     };
 
-    bRec.onclick = () => _runRecommend(true);
+    // 推荐任务：发起、看进度、认过期、取消都在 _scopeRecommend 里
+    const _rec = _scopeRecommend({
+      root, setBusy: _setBusy, apply: _applyRec, deadRuns: _deadRuns,
+      setProgress: (txt) => { stLab.textContent = txt; },
+    });
+    bRec.onclick = () => _rec.run(true);
     bExpand.onclick = async () => {
       // 只展开已加载的一层；不递归（大工程防爆）。
       // expanded 初值含 ''（根）：先 add 全部再把根交给 _toggleExpand 的
@@ -2121,15 +2121,7 @@ import { smartOpen } from '../core/file-open.js';
       dirsCleared.clear();   // 与 artsOff 同理，全部清除即从头再来
       // 在途推荐结果作废（否则几秒后树被重新填满，用户以为清空失败），
       // 同时把后端任务取消掉，别白占全局推荐槽。
-      _recEpoch++;
-      _stopPoll();
-      if (_runId) {
-        _deadRuns.add(_runId);
-        fetch('/api/nav/scope_recommend_cancel', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ root: root, run_id: _runId }),
-        }).catch(() => {});
-      }
+      _rec.abandon();
       _setBusy(false, '已清除（在途推荐结果不再回填）');
       render();
     };
@@ -2156,7 +2148,7 @@ import { smartOpen } from '../core/file-open.js';
     if (preset && preset.nodes && preset.nodes.length) {
       _applyRec(preset);
     } else {
-      _runRecommend(false);
+      _rec.run(false);
     }
   }
 

@@ -222,8 +222,8 @@ def test_frontend_state_button_can_revert_to_inherit():
 def test_frontend_clear_also_clears_arts_off_and_invalidates_poll():
     seg = _extract("bClr.onclick", "bCancel.onclick")
     assert "artsOff.clear()" in seg, "全部清除必须清掉显式取消的产物源"
-    assert "_recEpoch++" in seg, "全部清除必须作废在途推荐结果"
-    assert "scope_recommend_cancel" in seg
+    assert "_rec.abandon();" in seg, "全部清除必须作废在途推荐结果"
+    assert "scope_recommend_cancel" in _extract("const cancel = (id)", "const poll = (mine)")
 
 
 def test_frontend_expand_does_not_mark_root_on_failure():
@@ -256,9 +256,9 @@ def test_frontend_import_validates_backslash_mode_arch_lists():
 
 def test_frontend_cancel_carries_run_id():
     js = _js()
-    assert "let _runId = '';" in js
-    assert "run_id: _runId" in js
-    assert "_runId = r.run_id || '';" in js
+    assert "let runId = '';" in js
+    assert "run_id: id" in js
+    assert "runId = r.run_id || '';" in js
 
 
 def test_frontend_shows_timeout_items_and_scope_saved():

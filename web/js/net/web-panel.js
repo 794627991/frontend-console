@@ -24,7 +24,8 @@ import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, showBanner, tabs, termArea } from '../core/util.js';
 import { _initTabDrag, addEditorCloseGuard, addSwitchFollow, addSwitchGuard,
-  switchTab, tabClose } from '../core/tabs.js';
+  switchTab, tabClose, tabSignal } from '../core/tabs.js';
+import { guard } from '../core/guard.js';
 import { refreshSidebar } from '../term/sidebar.js';
 import { _HG } from '../harness/base.js';
 import { DL } from './downloads.js';
@@ -96,7 +97,7 @@ let _webActivePid = null;                  // 当前激活的网页 tab portId
 let _webCtlSeq = 0;                        // show 命令序号（乱序丢弃，见 _webCtlVisible）
 
 function _mkNav() { return { stack: [], idx: -1 }; }
-function _mkUi() { return { reader: false, zoom: 1, rseq: 0 }; }
+function _mkUi() { return { reader: false, zoom: 1 }; }
 
 // 会话恢复：启动时读上次栈（重开网页 tab 无显式 URL 时回到上次页）
 let _webSavedNav = null;                   // 恢复用（首开时消费）
@@ -985,6 +986,10 @@ function _webNavigate(url, c) {
 // _blanked 的 about:blank 链保留（属阅读模式）
 
 // ---- 阅读模式 ----
+// 哪一次取正文还作数：每个连接一个，头一回进阅读时建、之后引用不再换
+function _webReaderReq(c) {
+  return c._readerReq || (c._readerReq = guard(tabSignal(c)));
+}
 function _webReaderToggle(on, skipRestore, c) {
   c = c || _webCur();        // 可指定所属 tab
   if (!c) return;
@@ -1017,12 +1022,12 @@ function _webReaderToggle(on, skipRestore, c) {
     _webCtl(c, { act: 'nav', url: 'about:blank' });
   }
   _webReconcileVis();   // 阅读进入=状态变化 → 推演
-  // 序号守卫：连点 back/fwd 旧响应晚归不覆盖新正文
-  const mySeq = (c._ui.rseq = (c._ui.rseq || 0) + 1);
+  // 阅读态下连点 back/fwd 会连着重取正文：旧响应晚归不覆盖新正文
+  const mine = _webReaderReq(c).claim();
   fetch('/api/web/fetch_text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url }) })
     .then(r => r.json()).then(j => {
-      if (!c._ui.reader || mySeq !== c._ui.rseq) return;
+      if (!c._ui.reader || !_webReaderReq(c).live(mine)) return;
       if (!j || !j.ok) {
         rd.innerHTML = '<div class="web-reader-err">取正文失败：'
           + esc(((j && j.err) || '未知')) + '</div>';
@@ -1033,7 +1038,7 @@ function _webReaderToggle(on, skipRestore, c) {
         + '<span class="web-reader-url">' + esc(url) + '</span></div>'
         + '<div class="web-reader-body">' + esc(j.text).replace(/\n/g, '<br>') + '</div>';
     }).catch(e => {
-      if (c._ui.reader && mySeq === c._ui.rseq)
+      if (c._ui.reader && _webReaderReq(c).live(mine))
         rd.innerHTML = '<div class="web-reader-err">取正文失败：' + esc(String(e)) + '</div>';
     });
 }

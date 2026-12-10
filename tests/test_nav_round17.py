@@ -119,24 +119,28 @@ def test_frontend_timeout_items_renders_rel():
 
 # ---- P2：关闭弹层后轮询不得复活 ---------------------------------------
 
-def test_close_pick_increments_epoch():
+def test_close_pick_abandons_recommend():
     seg = _seg("const _closePick", "ov._cleanup")
-    assert "_recEpoch++" in seg, \
+    assert "_rec.abandon(doCancel)" in seg, \
         "关闭后启动 POST 返回会重新拉起轮询，用户再没有取消入口"
+    a = _seg("const abandon = (cancelTask = true) => {", "return { run, abandon };")
+    assert "req.revoke()" in a and "stopPoll()" in a, "放弃必须作废在途的那一趟、停掉轮询"
 
 
-def test_run_recommend_cancels_when_epoch_stale():
-    seg = _seg("const _runRecommend", "let _pollErr")
-    assert "r.run_id" in seg and "scope_recommend_cancel" in seg, \
+def test_run_recommend_cancels_when_stale():
+    seg = _seg("const run = async (force) => {", "const abandon = (cancelTask = true)")
+    i = seg.find("if (!req.live(mine)) {")
+    assert i > 0, "启动回来必须先认凭据"
+    assert "cancel(r.run_id)" in seg[i:i + 400], \
         "作废时必须把已启动的后端任务取消掉"
 
 
-def test_poll_checks_epoch_after_await():
+def test_poll_checks_stale_after_await():
     js = _js()
     i = js.find("const r = await fetch('/api/nav/scope_recommend_poll")
     assert i > 0
     seg = js[i:i + 400]
-    assert "_myEpoch !== _recEpoch" in seg, \
+    assert "if (!req.live(mine)) { stopPoll(); return; }" in seg, \
         "await 期间被清除的响应必须丢弃（只查 await 之前不够）"
 
 

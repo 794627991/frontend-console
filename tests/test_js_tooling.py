@@ -559,6 +559,13 @@ NODE_TEST_FILES = [
     # 代次凭据的迁移——会话页域（chatctl.js 切模型、sessions.js 排队对账、registry.js 注册表取回、
     # teampanel.js 面板轮询、readonly.js 只读视图与抽屉）；每处带变异对照
     "tests/js/guard-harness.test.mjs",
+    # 代次凭据的迁移——导航域（editor/nav.js）：跳转历史入栈；目录选择弹层里的「推荐分析」是独立函数
+    # _scopeRecommend，直接调用它测「重新推荐在途时又点一次、全部清除、关闭弹层」，关闭那一段从弹层
+    # 函数里切出来真跑；每处带变异对照
+    "tests/js/guard-nav.test.mjs",
+    # 代次凭据的迁移——网页控件（net/web-panel.js 阅读模式取正文）：凭据之外叠「阅读态还在不在」，
+    # 并绑标签页的销毁信号（标签页关了之后回来不写）
+    "tests/js/guard-net.test.mjs",
     # 代次凭据（core/guard.js）：新的一趟开始旧的那趟过期、只作废不取号（不发号、不是永久作废、
     # 取号才解除）、宿主销毁即全不作数（销毁前取的与销毁后取的都一样）、没取过凭据时什么都不作数、
     # 停了不可逆。直接加载真的它来测，每条规矩带变异对照

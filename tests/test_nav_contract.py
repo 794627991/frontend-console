@@ -166,13 +166,19 @@ def test_frontend_root_row_has_state_buttons_but_no_art_checkbox():
 def test_frontend_closepick_stops_poll_and_cancels():
     js = _js()
     assert "_closePick" in js
-    # 关闭路径必须停轮询 + 带 root 的 cancel
+    # 关闭路径走推荐任务的放弃入口：停轮询、作废在途、带 root 的 cancel 都在那里面
     idx = js.find("const _closePick")
     assert idx > 0
-    seg = js[idx:idx + 900]
-    assert "_stopPoll()" in seg
-    assert "scope_recommend_cancel" in seg
-    assert "root: root" in seg
+    seg = js[idx:idx + 300]
+    assert "_rec.abandon(doCancel)" in seg
+    a = js.find("const abandon = (cancelTask = true) => {")
+    assert a > 0
+    aseg = js[a:a + 300]
+    assert "req.revoke()" in aseg and "stopPoll()" in aseg and "cancel(runId)" in aseg
+    c = js.find("const cancel = (id) => {")
+    assert c > 0
+    assert "scope_recommend_cancel" in js[c:c + 400]
+    assert "root: root" in js[c:c + 400]
 
 
 def test_frontend_poll_checks_root_ownership():

@@ -29,22 +29,26 @@ def _seg(start, end):
     return js[i:j]
 
 
-def test_run_recommend_catch_checks_epoch():
+def test_run_recommend_catch_checks_stale():
     """旧请求的 reject 迟到不能改写新推荐的状态栏/按钮。"""
-    seg = _seg("const _runRecommend", "let _pollErr")
+    seg = _seg("const run = async (force) => {", "const abandon = (cancelTask = true)")
     i = seg.find("} catch (e) {")
     assert i > 0
     tail = seg[i:]
-    assert "_myEpoch !== _recEpoch" in tail,         "catch 分支必须比对 epoch，否则旧请求失败会解禁「建库」按钮"
+    assert "if (!req.live(mine)) return;" in tail, \
+        "catch 分支必须先认凭据，否则旧请求失败会解禁「建库」按钮"
 
 
 def test_409_takeover_skips_dead_runs():
     js = _js()
     assert "const _deadRuns = new Set();" in js
-    seg = _seg("const _runRecommend", "let _pollErr")
-    assert "_deadRuns.has(r.run_id)" in seg,         "已作废的 run_id 不能接管（双击选择目录会被自己的取消打成「已取消」）"
-    # 三处 cancel 都要登记
-    assert js.count("_deadRuns.add(") >= 3
+    seg = _seg("const run = async (force) => {", "const abandon = (cancelTask = true)")
+    assert "deadRuns.has(r.run_id)" in seg,         "已作废的 run_id 不能接管（双击选择目录会被自己的取消打成「已取消」）"
+    assert "deadRuns: _deadRuns" in js,             "推荐任务用的就是模块级那一份（跨弹层共享）"
+    # 登记只此一处：被取代的那一趟起出来的任务、放弃时的当前任务，都经同一个 cancel
+    assert js.count("deadRuns.add(id)") == 1
+    assert "cancel(r.run_id)" in seg
+    assert "cancel(runId)" in _seg("const abandon = (cancelTask = true) => {", "return { run, abandon };")
 
 
 def test_backend_409_exposes_run_id():
