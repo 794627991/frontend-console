@@ -2235,7 +2235,10 @@ const _DROP_TEXT_EXT = new Set(['.txt','.note','.md','.json','.csv','.ini','.cfg
 // 大小显示复用 core/util.js 导出的 _fmtSize，此处不重复定义
 function _showOpenModeDialog(path, sizeBytes, withHex, why) {
   return new Promise(resolve => {
+    // 四个按钮每次打开都重新绑到这一趟的收尾上：弹窗只建一次，收尾却是每一趟各自的——只在建
+    // 弹窗时绑一回的话，之后点关闭键结束的是第一趟，这一趟永远没人收尾，调用方一直等在这里
     let m = $('openModeModal');
+    const finish = v => { m.classList.remove('show'); resolve(v); };
     if (!m) {
       m = document.createElement('div');
       m.className = 'modal';
@@ -2261,9 +2264,8 @@ function _showOpenModeDialog(path, sizeBytes, withHex, why) {
           </div>
         </div>`;
       document.body.appendChild(m);
-      m.querySelector('#openModeClose').onclick = () => { m.classList.remove('show'); resolve(null); };
     }
-    const finish = v => { m.classList.remove('show'); resolve(v); };
+    m.querySelector('#openModeClose').onclick = () => finish(null);
     m.querySelector('#openModeEdit').onclick = () => finish('edit');
     m.querySelector('#openModeView').onclick = () => finish('view');
     m.querySelector('#openModeHex').onclick = () => finish('hex');

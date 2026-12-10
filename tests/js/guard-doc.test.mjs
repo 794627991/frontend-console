@@ -17,7 +17,8 @@ function docFindRig(src) {
   const method = cut(src, '  async find(quote, step, dir) {', '\n  }\n');
   const fx = fakeFetch();                          // 每一趟异步查找，由测试决定谁先回来
   const count = el('span');
-  const frames = [];
+  const frames = [];                               // 「等一帧再滚」排进去的那些帧
+  const scrolls = [];                              // 每一帧滚动到的那一处
   const self = {
     _destroyed: false, _findReq: guard(),
     _findN: count, _findIdx: null, _findQ: '', _findAt: null,
@@ -25,12 +26,14 @@ function docFindRig(src) {
     bodyEl: { querySelectorAll: () => [] },
   };
   const find = run('', {
-    clearHighlight() {}, paintRanges() {}, findTextRange: () => null, scrollRangeIntoView() {},
+    clearHighlight() {}, paintRanges() {}, findTextRange: () => null,
+    scrollRangeIntoView: (cur) => { scrolls.push(cur.id); },
     requestAnimationFrame: (fn) => { frames.push(fn); },
   }, 'return ({\n' + method + '\n}).find;');
   const settle = async (i, fn) => { fn(fx.queue[i]); await tick(); await tick(); };
   return {
-    fx, self, count: () => count.textContent, frames: () => frames.length,
+    fx, self, count: () => count.textContent, frames: () => frames.length, scrolls,
+    runFrame: (i) => { frames[i](); },
     find: (word) => find.call(self, word, false, 1),
     hits: (i, n) => settle(i, (q) => q.resolve(Array.from({ length: n }, (_, k) => ({ id: q.q + k, startContainer: null })))),
     fail: (i, e) => settle(i, (q) => q.reject(e)),
@@ -70,6 +73,19 @@ test('文档查找：最新那次失败当作没找到；没匹配显示「无�
   const res = await r.hits(1, 2).then(() => next);
   assert.deepEqual(res, { found: true, count: 2 });
   assert.equal(r.count(), '1/2');
+});
+
+test('文档查找：结果回来后排的那一帧还没到就换了词——旧的那一帧不再滚过去', async () => {
+  const r = docFindRig(readWeb(DOC_CORE));
+  const first = r.find('甲');
+  await r.hits(0, 2).then(() => first);
+  const second = r.find('乙');
+  await r.hits(1, 1).then(() => second);
+  assert.equal(r.frames(), 2, '两次查找各排了一帧');
+  r.runFrame(0);                                   // 「甲」那一帧迟到了
+  assert.deepEqual(r.scrolls, [], '换了词之后，旧的那一处不再滚过去');
+  r.runFrame(1);
+  assert.deepEqual(r.scrolls, ['乙0'], '现在的词照常滚到它那一处');
 });
 
 // ---- 分屏里的文档标签（doc/view/harness-pane.js）：装载在途时给同一个标签换了内容 ----
@@ -187,4 +203,17 @@ test('对照（变异）：文档标签不认「换了内容」——被换掉�
   assert.notEqual(older, null, '变异体：被换掉的那一趟也交出了实例');
   assert.notEqual(r.tab().inst, newer, '变异体：标签上的实例被换成被换掉的那一趟的');
   assert.deepEqual(r.destroyed, [], '变异体：后一趟先装好的实例没人销毁——泄漏了');
+});
+
+test('对照（变异）：文档查找等的那一帧不认过期——换了词之后，旧的那一处照样滚过去', async () => {
+  const src = mutant(readWeb(DOC_CORE),
+    '      if (this._destroyed || !this._findReq.live(mine)) return;\n      scrollRangeIntoView(cur, this.bodyEl);',
+    '      scrollRangeIntoView(cur, this.bodyEl);');
+  const r = docFindRig(src);
+  const first = r.find('甲');
+  await r.hits(0, 2).then(() => first);
+  const second = r.find('乙');
+  await r.hits(1, 1).then(() => second);
+  r.runFrame(0);
+  assert.deepEqual(r.scrolls, ['甲0'], '变异体：换了词之后，旧的那一处还是滚过去了');
 });

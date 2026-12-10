@@ -554,7 +554,8 @@ NODE_TEST_FILES = [
     # 从真实源码切出那一段真跑「乱序回来」，每处带变异对照。大纲渲染的成功结果、解析失败、标签页关了
     # 之后回来，这三种都要认凭据
     "tests/js/guard-editor.test.mjs",
-    # 代次凭据的迁移——文档面板域（doc/view/core.js 文档查找、harness-pane.js 分屏文档标签）
+    # 代次凭据的迁移——文档面板域（doc/view/core.js 文档查找、harness-pane.js 分屏文档标签）；查找结果
+    # 回来后「等一帧再滚」的那一帧同样认凭据
     "tests/js/guard-doc.test.mjs",
     # 代次凭据的迁移——会话页域（chatctl.js 切模型、sessions.js 排队对账、registry.js 注册表取回、
     # teampanel.js 面板轮询、readonly.js 只读视图与抽屉）；每处带变异对照
@@ -580,6 +581,11 @@ NODE_TEST_FILES = [
     # 同一个 @ 上连着敲先发的后到不许盖掉后发的（input-fx.js）、附件还在上传时按了回车等它传完再发
     # （input-fx.js + chatctl.js）、技能详情连点两个与等详情时回了首页（skills.js）；每处带变异对照
     "tests/js/guard-harness-gaps.test.mjs",
+    # 编辑器域四处补「异步回来认过期 / 在途没挡住」：打开方式弹窗第二次打开之后点关闭键这一趟也要有始有终
+    # （editor.js）、十六进制查看器大文件搜索换词重搜先发的后到不许动界面、同词连按共用一趟不重复全扫、
+    # 关搜索栏与标签页关了之后回来不动（hex-viewer.js）、转到定义与查找引用连着按两次先查的后到不许把
+    # 编辑器带走（nav.js）；每处带变异对照
+    "tests/js/guard-editor-gaps.test.mjs",
     # 代次凭据（core/guard.js）：新的一趟开始旧的那趟过期、只作废不取号（不发号、不是永久作废、
     # 取号才解除）、按代取（同一代里取到的都作数、作废即换代）、宿主销毁即全不作数（销毁前取的与
     # 销毁后取的都一样）、没取过凭据时什么都不作数、停了不可逆。直接加载真的它来测，每条规矩带

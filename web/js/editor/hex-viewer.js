@@ -11,9 +11,10 @@
 import { ICO16 } from '../core/icons.js';
 import { _HK, connections, esc, hkMatch, notifyTask, notifyTaskDone, showBanner, tabs,
   termArea } from '../core/util.js';
-import { _initTabDrag, extendTabKind, switchTab, tabClose, tabDispose } from '../core/tabs.js';
+import { _initTabDrag, extendTabKind, switchTab, tabClose, tabDispose, tabSignal } from '../core/tabs.js';
 import { fileIconHtml } from './file-icons.js';
 import { _recentAdd } from '../term/sidebar.js';
+import { guard } from '../core/guard.js';
 const HEX_CHUNK = 512 * 1024;      // 分块大小（与后端 /api/hex/read 上限一致）
 const HEX_EDIT_MAX = 16 * 1024 * 1024;  // 可编辑上限，超过只读
 
@@ -310,7 +311,7 @@ async function buildHexViewerTab(path, name) {
     else if (act === 'find') { conn.findBar.style.display = 'flex'; conn.findInput.focus(); }
     else if (act === 'findNext') _hxFindNext(conn);
     else if (act === 'findAll') _hxFindAll(conn);
-    else if (act === 'findCancel') { conn.findBar.style.display = 'none'; conn.findHits = []; conn._findQ = null; conn.findCount.textContent = ''; _hxRenderRows(conn, conn.renderedFrom, conn.renderedTo, true); }
+    else if (act === 'findCancel') { conn.findBar.style.display = 'none'; conn.findHits = []; conn._findQ = null; conn.findCount.textContent = ''; _hxFindReq(conn).revoke(); _hxRenderRows(conn, conn.renderedFrom, conn.renderedTo, true); }
   });
   conn.gotoInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); conn.gotoInput.blur(); wrap.querySelector('[data-hx-action="gotoOk"]').click(); } });
   conn.findInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); _hxFindNext(conn); } });
@@ -692,15 +693,38 @@ function _hxJumpHit(conn, off) {
   _hxPaintSel(conn);
   _hxUpdateInfo(conn);
 }
+// 哪一趟搜索还作数：大文件要一块一块地拉，全扫一遍要很久——换了词重搜，先发的那趟回来不许动
+// 界面（结果、查询词、光标都会被它换成旧的）；关搜索栏、标签页关了同理。凭据建在连接上、绑标签页
+// 的销毁信号
+function _hxFindReq(conn) {
+  return conn._findReq || (conn._findReq = guard(tabSignal(conn)));
+}
+// 开始（或者接上）一趟搜索：同一个词的搜索还在途就共用它——连着按回车不把文件再扫一遍
+function _hxFindStart(conn, pat, q) {
+  if (conn._findRun && conn._findRun.q === q) return conn._findRun;
+  const run = { q, mine: _hxFindReq(conn).claim(), hits: _hxSearchAll(conn, pat) };
+  conn._findRun = run;
+  const done = () => { if (conn._findRun === run) conn._findRun = null; };
+  run.hits.then(done, done);
+  return run;
+}
 async function _hxFindNext(conn) {
   const q = conn.findInput.value;
   const pat = _hxParseQuery(q);
   if (!pat) { conn.findCount.textContent = ''; return; }
   if (conn._findQ !== q || !conn.findHits.length) {
-    conn.findHits = await _hxSearchAll(conn, pat);
-    conn._findQ = q; conn.findIdx = -1;
-    _hxRenderRows(conn, conn.renderedFrom, conn.renderedTo, true);
-    _hxPaintHits(conn);
+    // 换了词才进来重搜的，连着按的那几下共用一趟：先醒的已经把结果落地了，后面的只管往前走，
+    // 别把位置重置回第一处。因为「没命中再搜一遍」进来的不在此列——文件改过时这次的结果才算数
+    const switched = conn._findQ !== q;
+    const run = _hxFindStart(conn, pat, q);
+    const hits = await run.hits;
+    if (!_hxFindReq(conn).live(run.mine)) return;
+    if (!switched || conn._findQ !== q) {
+      conn.findHits = hits;
+      conn._findQ = q; conn.findIdx = -1;
+      _hxRenderRows(conn, conn.renderedFrom, conn.renderedTo, true);
+      _hxPaintHits(conn);
+    }
   }
   if (!conn.findHits.length) { conn.findCount.textContent = '无命中'; return; }
   conn.findIdx = (conn.findIdx + 1) % conn.findHits.length;
@@ -708,10 +732,14 @@ async function _hxFindNext(conn) {
   _hxJumpHit(conn, conn.findHits[conn.findIdx]);
 }
 async function _hxFindAll(conn) {
-  const pat = _hxParseQuery(conn.findInput.value);
+  const q = conn.findInput.value;
+  const pat = _hxParseQuery(q);
   if (!pat) return;
-  conn.findHits = await _hxSearchAll(conn, pat);
-  conn._findQ = conn.findInput.value; conn.findIdx = -1;
+  const run = _hxFindStart(conn, pat, q);
+  const hits = await run.hits;
+  if (!_hxFindReq(conn).live(run.mine)) return;
+  conn.findHits = hits;
+  conn._findQ = q; conn.findIdx = -1;
   conn.findCount.textContent = conn.findHits.length ? (conn.findHits.length + ' 处') : '无命中';
   _hxRenderRows(conn, conn.renderedFrom, conn.renderedTo, true);
   _hxPaintHits(conn);

@@ -258,6 +258,10 @@ import { guard } from '../core/guard.js';
     return j;
   }
 
+  // 哪一次「查定义 / 查引用」还作数：连着按两次，先查的后到不许把编辑器带走、不许盖掉后查的面板。
+  // 两个入口共用一个凭据空间——最后按的那个优先
+  const _navQueryReq = guard();
+
   // 自定义跳转主入口（Ctrl+Click / F12 / Ctrl+F12 都走这）
   async function gotoDefinition(editor) {
     let model = null, pos = null;
@@ -266,8 +270,10 @@ import { guard } from '../core/guard.js';
       pos = editor.getPosition();
     } catch (_) { return; }
     if (!model || !pos) return;
+    const mine = _navQueryReq.claim();
     let j = null;
     try { j = await queryDefinition(model, pos); } catch (_) { return; }
+    if (!_navQueryReq.live(mine)) return;
     if (!j) {
       showBanner('未找到定义（无索引或符号不在库内）——文件树右键可建索引', 2600);
       return;
@@ -512,12 +518,17 @@ import { guard } from '../core/guard.js';
     if (!word || word.length < 2) return;
     const file = modelFilePath(model);
     if (!/^[A-Za-z]:/.test(file)) return;
+    const mine = _navQueryReq.claim();
     let j = null;
     try {
       const r = await fetch('/api/nav/references?file=' + encodeURIComponent(file) +
                             '&symbol=' + encodeURIComponent(word));
       j = await r.json();
-    } catch (e) { showBanner('引用查询失败: ' + e, 3000, true); return; }
+    } catch (e) {
+      if (!_navQueryReq.live(mine)) return;      // 已经被后一次查询取代：失败也不提示
+      showBanner('引用查询失败: ' + e, 3000, true); return;
+    }
+    if (!_navQueryReq.live(mine)) return;
     _closeCands();
     const ov = document.createElement('div');
     ov.id = 'navCandsPanel';   // 复用候选面板关闭链

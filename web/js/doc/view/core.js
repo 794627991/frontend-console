@@ -636,6 +636,8 @@ class DocInstance {
     const cur = hits[this._findIdx];
     this.bodyEl.querySelectorAll('.dv-hit-cur').forEach(el => el.classList.remove('dv-hit-cur'));
     requestAnimationFrame(() => {
+      // 等这一帧的这会儿又查了别的词：旧的那一处不再滚过去、不再标成「当前命中」
+      if (this._destroyed || !this._findReq.live(mine)) return;
       scrollRangeIntoView(cur, this.bodyEl);
       try {
         // 标记「当前这一处」：落点常是行内 span，描边套在它上面会碎成一条条。
