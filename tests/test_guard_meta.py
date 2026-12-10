@@ -118,6 +118,18 @@ def test_ui_no_emoji_backend_scan_is_empty_goes_red():
         mod.ROOT = old
 
 
+def test_function_length_scan_is_empty_goes_red():
+    """函数长度守卫的空转对照是单独一步（_scan_all）：单独验它，免得被「基线比扫描
+    结果多」那条红盖过去、看不出空转自检有没有在工作。"""
+    mod = importlib.import_module("tests.test_function_length")
+    old = mod.ROOT
+    try:
+        mod.ROOT = BAD_ROOT
+        _expect_red("test_function_length._scan_all", mod._scan_all)
+    finally:
+        mod.ROOT = old
+
+
 def _load_l0():
     import importlib.util
     p = os.path.join(ROOT, "tests", "regression", "test_l0_static.py")

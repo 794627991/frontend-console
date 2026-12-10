@@ -1,0 +1,386 @@
+# -*- coding: utf-8 -*-
+"""单个函数的长度守卫：150 行以内是常规，弹性到 200 行，再长不许（用户拍板「函数行数
+上限取 150，弹性到 200 都可以，再长就不行」）。
+
+为什么盯函数不盯文件：前端最长的一个函数两千多行——整个对话页就是一个函数，里面又
+套着一百多个小函数；后端最长的一千三百多行。这种函数里的东西外面够不着，测试只能把
+源码文字剪一段出来单独跑（剪出来的片段和真实页面里跑的不是同一份调用关系），改一个
+小功能要在两千行里找上下文。文件可以长——一个大文件里全是小函数没有问题，函数不行。
+
+扫 src、tools、tests 下的 Python（按语法树）与 web/js、electron 下的 JS（调
+tools/js-tooling/fn-length.mjs）。行数 = 函数首行到末行，含注释与空行；函数名带父链，
+同一个外层里同名的加序号。
+
+tests/function_length_baseline.json 是超线的存量（{文件: {函数: 行数}}），必须与扫描
+结果一致：新增或变长即红；缩短或拆掉之后要收紧基线——
+    python tests/test_function_length.py --update-baseline
+基线文件不存在时这条命令是初始化（登记现存的全部超线函数）；存在时只收紧——只会让
+基线变小，新冒出来的超线函数不会被它收进基线（那是守卫本体该报的）。看现状用
+    python tests/test_function_length.py --report
+"""
+import ast
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASELINE = os.path.join(ROOT, "tests", "function_length_baseline.json")
+JS_TOOL = os.path.join(ROOT, "tools", "js-tooling", "fn-length.mjs")
+PY_DIRS = ("src", "tools", "tests")
+SKIP_DIRS = {"__pycache__", "node_modules", "vendor", ".temp", ".git"}
+SOFT, HARD = 150, 200
+# 扫描器空转的对照：真实工程里函数远多于这两个数，突然少于此说明路径搬走了或解析
+# 坏了——那时「没有超线函数」不是结论
+MIN_PY_FUNCTIONS, MIN_JS_FUNCTIONS = 2000, 4000
+HOW_TO_FIX = ("把要改的那一段从超线函数里搬出来：成独立的小函数（依赖显式传参、能直接"
+              "调用和测试），原处只留一次调用；新写的函数超过 %d 行就拆。只是改了名字、"
+              "行数没变：手工把基线里的旧名换成新名，提交信息里写明" % SOFT)
+
+
+def _py_functions(path, src):
+    """[(函数键, 行数)]。父链记外层函数与类；装饰器那一行不算进函数。"""
+    tree = ast.parse(src, filename=path)
+    out = []
+    seen = {}
+
+    def visit(node, trail):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                base = trail + "/" + child.name if trail else child.name
+                if isinstance(child, ast.ClassDef):
+                    visit(child, base)
+                    continue
+                n = seen.get(base, 0)
+                seen[base] = n + 1
+                out.append((base + ("#%d" % (n + 1) if n else ""),
+                            child.end_lineno - child.lineno + 1))
+                visit(child, base)
+            else:
+                visit(child, trail)
+
+    visit(tree, "")
+    return out
+
+
+def scan_python(root):
+    """({相对路径(正斜杠): {函数键: 行数}}, 函数总数)——只读扫描，不改任何文件。
+
+    源码里有带 UTF-8 BOM 的文件：读取必须用 utf-8-sig；解析失败不能静默跳过——那等于
+    整个文件不设防。"""
+    found = {}
+    total = 0
+    for sub in PY_DIRS:
+        base = os.path.join(root, sub)
+        if not os.path.isdir(base):
+            continue
+        for dp, dns, fns in os.walk(base):
+            dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith(".")]
+            for fn in sorted(fns):
+                if not fn.endswith(".py"):
+                    continue
+                path = os.path.join(dp, fn)
+                with open(path, encoding="utf-8-sig") as f:
+                    src = f.read()
+                try:
+                    items = _py_functions(path, src)
+                except SyntaxError as e:
+                    raise AssertionError("守卫读不懂这个文件，不能跳过（否则它不设防）："
+                                         "%s\n%s" % (path, e)) from None
+                total += len(items)
+                if items:
+                    found[os.path.relpath(path, root).replace("\\", "/")] = dict(items)
+    return found, total
+
+
+def scan_js(root):
+    """同 scan_python 的口径；JS 靠 node 解析。没有 node、脚本不在、脚本报错都直接
+    抛——不许退成「没扫到」。"""
+    if not shutil.which("node"):
+        raise AssertionError("找不到 node：函数长度守卫要靠它解析 JS，不能跳过")
+    if not os.path.isfile(JS_TOOL):
+        raise AssertionError("找不到 JS 扫描脚本，不能跳过：" + JS_TOOL)
+    proc = subprocess.run(["node", JS_TOOL, "--root", os.path.abspath(root)],
+                          capture_output=True)
+    if proc.returncode != 0:
+        raise AssertionError("JS 函数长度扫描失败，不能跳过：\n%s"
+                             % proc.stderr.decode("utf-8", "replace")[:2000])
+    data = json.loads(proc.stdout.decode("utf-8"))
+    return data["result"], data["functions"]
+
+
+def _over(found):
+    """只留超过绝对上限的。"""
+    out = {}
+    for path, fns in found.items():
+        kept = {k: n for k, n in fns.items() if n > HARD}
+        if kept:
+            out[path] = kept
+    return out
+
+
+def _diff(base, got):
+    """(新增或变长的, 该收紧的)。该收紧的记 [基线里的行数, 现在的行数或 None]。
+    基线里 `_` 开头的键是注解，不参与比较。"""
+    new, gone = {}, {}
+    for path, fns in got.items():
+        for key, n in fns.items():
+            old = base.get(path, {}).get(key)
+            if old is None or n > old:
+                new.setdefault(path, {})[key] = (n, old)
+    for path, fns in base.items():
+        if path.startswith("_"):
+            continue
+        for key, old in fns.items():
+            now = got.get(path, {}).get(key)
+            if now is None or now < old:
+                gone.setdefault(path, {})[key] = [old, now]
+    return new, gone
+
+
+def _tighten(base, got):
+    """收紧后的基线：只留还在的条目，行数取更小的那个。新出现的、变长的一律不收。"""
+    out = {}
+    for path, fns in base.items():
+        if path.startswith("_"):
+            continue
+        kept = {key: min(old, got[path][key]) for key, old in fns.items()
+                if key in got.get(path, {})}
+        if kept:
+            out[path] = kept
+    return out
+
+
+def _fmt_new(d):
+    return "\n".join("  %s：%s" % (p, "、".join(
+        "`%s` %d 行%s" % (k, n, "（基线 %d 行，变长了）" % old if old is not None else "")
+        for k, (n, old) in sorted(v.items()))) for p, v in sorted(d.items()))
+
+
+def _fmt_gone(d):
+    return "\n".join("  %s：%s" % (p, "、".join(
+        "`%s` 基线 %d 行%s" % (k, old, "，现在 %d 行" % now if now is not None else "，已不在超线名单里")
+        for k, (old, now) in sorted(v.items()))) for p, v in sorted(d.items()))
+
+
+def _load_baseline():
+    with open(BASELINE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _write_baseline(counts):
+    """按给定内容重写基线。`_notes`（人工写的「这个函数为什么暂时不拆」）原样带过去，
+    只丢掉已经不在名单里的文件的注解。"""
+    try:
+        old_notes = _load_baseline().get("_notes", {})
+    except (OSError, ValueError):
+        old_notes = {}
+    if not isinstance(old_notes, dict):
+        old_notes = {}
+    ordered = {p: dict(sorted(v.items())) for p, v in sorted(counts.items())}
+    notes = {"_notes": {p: why for p, why in sorted(old_notes.items()) if p in ordered}}
+    with open(BASELINE, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(dict(notes, **ordered), f, ensure_ascii=False, indent=1)
+        f.write("\n")
+
+
+# ---- 守卫本体 ----
+
+def _scan_all():
+    """全量扫描里超过绝对上限的那部分。带空转对照：数到的函数总数突然少到下限以下，
+    说明路径搬走了或解析坏了——这时「没有超线函数」不是结论，直接抛。"""
+    py, n_py = scan_python(ROOT)
+    js, n_js = scan_js(ROOT)
+    assert n_py >= MIN_PY_FUNCTIONS and n_js >= MIN_JS_FUNCTIONS, (
+        "扫描器空转：Python 只数到 %d 个函数、JS 只数到 %d 个（应不少于 %d / %d）——"
+        "路径搬走了还是解析坏了？这时「没有超线函数」不是结论"
+        % (n_py, n_js, MIN_PY_FUNCTIONS, MIN_JS_FUNCTIONS))
+    return _over(dict(py, **js))
+
+
+def test_no_function_grows_past_the_limit():
+    new, gone = _diff(_load_baseline(), _scan_all())
+    assert not new, ("有函数超过 %d 行（新写的，或者存量变长了）：\n%s\n%s"
+                     % (HARD, _fmt_new(new), HOW_TO_FIX))
+    assert not gone, ("这些超线函数已经拆短或不在名单里了，基线要收紧——"
+                      "python tests/test_function_length.py --update-baseline\n%s"
+                      % _fmt_gone(gone))
+
+
+# ---- 变异自检：扫描器在沙箱样本上「该报的报、不该报的不报」 ----
+
+def _put(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _lines(head, body, times, tail=""):
+    """拼一个函数：首行 + 重复的体 + 收尾，返回 (源码, 函数行数)。"""
+    return head + body * times + tail, 1 + times + (1 if tail else 0)
+
+
+def test_python_scan_counts_each_function_on_its_own(tmp_path):
+    """类的方法、嵌套函数各算各的；装饰器那一行不算；同名嵌套函数加序号。"""
+    _put(tmp_path / "src" / "a.py",
+         "import functools\n"
+         "class A:\n"
+         "    @functools.cache\n"                   # 装饰器：不算进函数
+         "    def big(self):\n"                      # big：1 + 205 + 13 + 2 + 1
+         + "        x = 1\n" * 205
+         + "        def inner():\n"                  # 第一个 inner：13 行
+         + "            return 2\n" * 12
+         + "        def inner():\n"                  # 第二个 inner：2 行
+         "            pass\n"
+         "        return inner\n"
+         "\n"
+         "def small():\n"
+         "    pass\n")
+    found, total = scan_python(str(tmp_path))
+    assert found == {"src/a.py": {"A/big": 222, "A/big/inner": 13, "A/big/inner#2": 2,
+                                  "small": 2}}
+    assert total == 4
+
+
+def test_python_scan_reads_bom_and_refuses_to_skip_unparsable_ones(tmp_path):
+    """带 UTF-8 BOM 的照扫；读不懂的文件不许静默跳过；依赖与缓存目录里的不扫。"""
+    p = tmp_path / "src" / "bom.py"
+    _put(p, "def f():\n    pass\n")
+    p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())
+    _put(tmp_path / "src" / "node_modules" / "k" / "z.py", "def h():\n    pass\n")
+    _put(tmp_path / "tests" / "__pycache__" / "y.py", "def i():\n    pass\n")
+    found, total = scan_python(str(tmp_path))
+    assert found == {"src/bom.py": {"f": 2}} and total == 1
+    _put(tmp_path / "tools" / "broken.py", "def f(:\n")
+    with pytest.raises(AssertionError, match="不能跳过"):
+        scan_python(str(tmp_path))
+
+
+def test_js_scan_counts_every_kind_of_function(tmp_path):
+    """声明的、箭头的、对象里的、类方法、原型上挂的都算，名字带父链（含类名）；
+    vendor 不扫。"""
+    arrow, n_arrow = _lines("  const arrow = () => {\n", "    x += 1;\n", 12, "  };\n")
+    _put(tmp_path / "web" / "js" / "a.js",
+         "function outer() {\n  let x = 0;\n" + arrow
+         + "  const obj = { onX() { return 1; } };\n"
+           "  class K { method() { return 2; } }\n"
+           "  X.prototype.y = function () {};\n"
+           "  return obj;\n}\n"
+           "function dup() { return 1; }\n{ function dup() { return 2; } }\n")   # 块级同名：加序号
+    _put(tmp_path / "web" / "js" / "vendor" / "lib.js",
+         "function v() {\n" + "  return 1;\n" * 300 + "}\n")
+    found, total = scan_js(str(tmp_path))
+    assert total == 7
+    assert found["web/js/a.js"] == {
+        "outer": 7 + n_arrow, "outer/arrow": n_arrow, "outer/onX": 1,
+        "outer/K/method": 1, "outer/X.prototype.y": 1, "dup": 1, "dup#2": 1}
+
+
+def test_js_scan_refuses_to_run_without_the_tool(tmp_path, monkeypatch):
+    """JS 这一半不许退成「没扫到」：脚本不在、脚本读不懂文件，都要报。"""
+    _put(tmp_path / "web" / "js" / "a.js", "function f() {}\n")
+    monkeypatch.setattr(sys.modules[__name__], "JS_TOOL", str(tmp_path / "nope.mjs"))
+    with pytest.raises(AssertionError, match="找不到 JS 扫描脚本"):
+        scan_js(str(tmp_path))
+    monkeypatch.setattr(sys.modules[__name__], "JS_TOOL",
+                        os.path.join(ROOT, "tools", "js-tooling", "fn-length.mjs"))
+    _put(tmp_path / "electron" / "bad.js", "function f( {\n")
+    with pytest.raises(AssertionError, match="不能跳过"):
+        scan_js(str(tmp_path))
+
+
+def test_diff_and_tighten_report_both_directions():
+    base = {"_notes": {"a.py": "为什么暂时不拆"},
+            "a.py": {"build": 300, "old": 250}, "gone.py": {"x": 220}}
+    got = {"a.py": {"build": 320, "old": 240, "fresh": 201}}
+    new, gone = _diff(base, got)
+    assert new == {"a.py": {"build": (320, 300), "fresh": (201, None)}}
+    assert gone == {"a.py": {"old": [250, 240]}, "gone.py": {"x": [220, None]}}
+    assert _diff({}, {}) == ({}, {})      # 两边都空：没有差异（空转的对照在下面）
+    assert _tighten(base, got) == {"a.py": {"build": 300, "old": 240}}
+
+
+def test_guard_fails_on_a_new_or_grown_function_in_a_sandbox(tmp_path, monkeypatch):
+    """对照：在沙箱里新增一个超线函数、让存量变长、把存量拆短，守卫本体都要有反应
+    （证明不是空转）。"""
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", str(tmp_path))
+    monkeypatch.setattr(sys.modules[__name__], "BASELINE", str(tmp_path / "b.json"))
+    monkeypatch.setattr(sys.modules[__name__], "MIN_PY_FUNCTIONS", 0)
+    monkeypatch.setattr(sys.modules[__name__], "MIN_JS_FUNCTIONS", 0)
+    src, n = _lines("def f():\n", "    x = 1\n", 220)
+    assert n > HARD
+    _put(tmp_path / "src" / "a.py", src)
+    _write_baseline(_over(scan_python(str(tmp_path))[0]))
+    assert _load_baseline() == {"_notes": {}, "src/a.py": {"f": n}}
+    test_no_function_grows_past_the_limit()                      # 原样：绿（存量在基线里）
+
+    just_under, _ = _lines("def g():\n", "    y = 1\n", HARD - 1)
+    _put(tmp_path / "src" / "new.py", just_under)                 # 正好 200 行：弹性区内
+    test_no_function_grows_past_the_limit()
+    _put(tmp_path / "src" / "new.py", just_under + "    z = 1\n")
+    with pytest.raises(AssertionError, match="新写的，或者存量变长了"):
+        test_no_function_grows_past_the_limit()
+    _put(tmp_path / "src" / "new.py", "def g():\n    return 1\n")
+    test_no_function_grows_past_the_limit()
+
+    _put(tmp_path / "src" / "a.py", src + "    x = 2\n")         # 存量变长
+    with pytest.raises(AssertionError, match="`f` %d 行（基线 %d 行，变长了）" % (n + 1, n)):
+        test_no_function_grows_past_the_limit()
+    _put(tmp_path / "src" / "a.py", src)
+
+    js = "function h() {\n  let z = 0;\n" + "  z += 1;\n" * HARD + "}\n"   # JS 这一半同样拦
+    _put(tmp_path / "web" / "js" / "k.js", js)
+    with pytest.raises(AssertionError, match="web/js/k.js"):
+        test_no_function_grows_past_the_limit()
+    _put(tmp_path / "web" / "js" / "k.js", "function h() {}\n")
+    test_no_function_grows_past_the_limit()
+
+    _put(tmp_path / "src" / "a.py", "def f():\n" + "    x = 1\n" * 100)   # 存量拆到线下
+    with pytest.raises(AssertionError, match="基线要收紧"):
+        test_no_function_grows_past_the_limit()
+    _write_baseline(_tighten(_load_baseline(), _scan_all()))
+    assert _load_baseline() == {"_notes": {}}, "收紧之后基线是空的"
+    test_no_function_grows_past_the_limit()                      # 收紧之后回到绿
+
+
+def test_update_baseline_never_takes_in_a_new_one(tmp_path, monkeypatch):
+    """更新基线只会变小：新增的超线函数不会被它收进去（收了就等于没有守卫）。"""
+    monkeypatch.setattr(sys.modules[__name__], "BASELINE", str(tmp_path / "b.json"))
+    base = {"_notes": {"a.py": "为什么暂时不拆"}, "a.py": {"f": 230}}
+    _write_baseline(base)
+    got = {"a.py": {"f": 250, "fresh": 400}, "b.py": {"g": 300}}
+    _write_baseline(_tighten(_load_baseline(), got))
+    assert _load_baseline() == {"_notes": {"a.py": "为什么暂时不拆"}, "a.py": {"f": 230}}
+
+
+def _report():
+    """现状一览：超线存量按行数从大到小，外加弹性区（常规上限到绝对上限之间）的数量。"""
+    py, n_py = scan_python(ROOT)
+    js, n_js = scan_js(ROOT)
+    allf = dict(py, **js)
+    over = _over(allf)
+    soft = sum(1 for m in allf.values() for n in m.values() if SOFT < n <= HARD)
+    print("函数 %d 个（Python %d、JS %d）" % (n_py + n_js, n_py, n_js))
+    print("超过 %d 行：%d 个；%d 到 %d 行（弹性区）：%d 个"
+          % (HARD, sum(len(m) for m in over.values()), SOFT, HARD, soft))
+    for n, key, path in sorted(((n, k, p) for p, m in over.items() for k, n in m.items()),
+                               reverse=True):
+        print("  %5d  %-46s %s" % (n, key[:46], path))
+
+
+if __name__ == "__main__":
+    import pytest
+    if "--report" in sys.argv:
+        _report()
+        sys.exit(0)
+    if "--update-baseline" in sys.argv:
+        if os.path.exists(BASELINE):
+            _write_baseline(_tighten(_load_baseline(), _scan_all()))
+            print("基线已收紧：%s" % BASELINE)
+        else:
+            _write_baseline(_scan_all())
+            print("基线已初始化（登记现存的超线函数）：%s" % BASELINE)
+        sys.exit(0)
+    sys.exit(pytest.main([__file__, "-q"] + [a for a in sys.argv[1:]]))

@@ -1,0 +1,147 @@
+{
+ "_notes": {},
+ "electron/main.js": {
+  "_fcHtml2PdfMake": 304
+ },
+ "src/build.py": {
+  "build": 278
+ },
+ "src/editor/nav_api.py": {
+  "nav_build": 306
+ },
+ "src/editor/nav_index.py": {
+  "_resolve_includes": 209,
+  "_walk_files": 805,
+  "build": 1377
+ },
+ "src/harness/routes.py": {
+  "harness_v4_stream": 314
+ },
+ "src/harness/session.py": {
+  "HarnessSession/_reader_loop": 217,
+  "HarnessSession/send_message": 225
+ },
+ "src/harness/subagent_projection.py": {
+  "project": 323
+ },
+ "src/harness/transcript.py": {
+  "transcript_for": 523,
+  "transcript_for/_parse_one": 374
+ },
+ "src/harness/v4feed.py": {
+  "V4Feed/_reduce_cli": 223,
+  "V4Feed/ingest": 387
+ },
+ "src/harness/v4hub.py": {
+  "v4_main_feed": 241
+ },
+ "src/main.py": {
+  "main": 417
+ },
+ "src/net/proxy_core.py": {
+  "RetryProxyHandler/_forward": 235
+ },
+ "src/res/data_routes.py": {
+  "_do_data_dir_migrate": 433
+ },
+ "src/server.py": {
+  "api_theme": 285
+ },
+ "src/term/routes.py": {
+  "api_connect": 275
+ },
+ "tests/regression/test_l2_vcs.py": {
+  "run": 293
+ },
+ "tests/test_ai_browser.py": {
+  "test_cross_component_contract_literals": 270
+ },
+ "tests/test_fcpk.py": {
+  "main": 213
+ },
+ "tests/test_mcp_self_register.py": {
+  "main": 296
+ },
+ "tests/test_vcs_git_ops.py": {
+  "main": 264
+ },
+ "web/js/core/tabs.js": {
+  "_tabOverflowInit": 742
+ },
+ "web/js/core/util.js": {
+  "_hgFadeSb": 234
+ },
+ "web/js/core/win-controls.js": {
+  "init": 202
+ },
+ "web/js/doc/view/docx.js": {
+  "createDocxInstance": 282
+ },
+ "web/js/doc/view/markdown.js": {
+  "createMarkdownInstance": 314
+ },
+ "web/js/doc/view/pdf.js": {
+  "createPdfInstance": 329
+ },
+ "web/js/doc/view/pptx.js": {
+  "createPptxInstance": 218
+ },
+ "web/js/doc/view/xlsx.js": {
+  "createXlsxInstance": 359
+ },
+ "web/js/editor/diff-viewer.js": {
+  "buildDiffViewerTab": 205
+ },
+ "web/js/editor/editor.js": {
+  "buildEditorTab": 386
+ },
+ "web/js/editor/hex-diff.js": {
+  "buildHexDiffTab": 303
+ },
+ "web/js/editor/hex-viewer.js": {
+  "buildHexViewerTab": 345
+ },
+ "web/js/editor/nav.js": {
+  "_renderProgress": 235,
+  "_scopePick": 659,
+  "_scopeRow": 491
+ },
+ "web/js/harness/histcache.js": {
+  "_histRender": 294
+ },
+ "web/js/harness/main.js": {
+  "buildClaudeHarnessTab": 2083,
+  "buildClaudeHarnessTab/_hgFlowClick": 334
+ },
+ "web/js/harness/v4bridge.js": {
+  "V4Bridge.prototype._applyOne": 324,
+  "V4Bridge.prototype._subAppendRow": 211,
+  "V4Bridge.prototype._upsert": 258
+ },
+ "web/js/lanzi/panel.js": {
+  "buildLanziTab": 275
+ },
+ "web/js/net/downloads.js": {
+  "(匿名)": 248
+ },
+ "web/js/net/proxy-panel.js": {
+  "buildProxyTab": 667
+ },
+ "web/js/net/tftp.js": {
+  "initTftpResizer": 269
+ },
+ "web/js/res/auto-prepare.js": {
+  "mountAutoPrepare": 210
+ },
+ "web/js/sys/settings.js": {
+  "_stRenderApiPane": 564,
+  "_stRenderResourcesPane": 632,
+  "_stRenderTermKeysPane": 263
+ },
+ "web/js/term/terminal-core.js": {
+  "buildTerminal": 384
+ },
+ "web/js/tools/bit-calc.js": {
+  "buildBitCalcTab": 948
+ }
+}
