@@ -2,13 +2,16 @@ js/core/a11y.js
 js/core/backend-log.js
 js/core/ctx-menu.js
 js/core/dialog.js
+js/core/drag.js
 js/core/file-open.js
 js/core/icons.js
 js/core/sense.js
 js/core/shell.js
 js/core/skin.js
+js/core/splitter.js
 js/core/tabs.js
 js/core/theme.js
+js/core/timers.js
 js/core/util.js
 js/core/win-controls.js
 js/doc/office-engine.js

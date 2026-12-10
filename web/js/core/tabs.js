@@ -164,6 +164,11 @@ function setDefaultGroupClose(fn) { _defaultGroupClose = fn; }
 // 否则走 editor.js 登记的「编辑器族通用关闭」。
 let _editorClose = null;         // (pid) => void，由 editor.js 登记
 const _disposedHooks = [];       // (conn) => void：任何 tab 被移除前的清理通知
+// 每个标签连接一把销毁信号：挂在它上面的监听随标签页一起消失，各面板不必自己记得清——
+//   el.addEventListener('x', fn, { signal: tabSignal(conn) })
+//   interval(fn, ms, tabSignal(conn))          // 定时器走 core/timers.js：浏览器原生的不认信号
+// 关标签页的三条链（编辑器族、日志查看器、会话页）都经 runTabDisposed，作废就在那里
+const _signals = new WeakMap();  // conn → AbortController
 
 function setEditorClose(fn) { _editorClose = fn; }
 
@@ -176,8 +181,19 @@ function tabClose(pid) {
 }
 
 function addTabDisposed(fn) { _disposedHooks.push(fn); }
+
+function tabSignal(conn) {
+  let ac = _signals.get(conn);
+  if (!ac) { ac = new AbortController(); _signals.set(conn, ac); }
+  return ac.signal;
+}
+
 function runTabDisposed(conn) {
   for (let i = 0; i < _disposedHooks.length; i++) _disposedHooks[i](conn);
+  // 钩子跑完再作废：各域登记的清理先于它。作废的那把留在表里不删——关闭之后再对着这个
+  // 连接取信号，拿到的仍是这把已作废的，挂上去的监听不生效、定时器不排
+  const ac = _signals.get(conn);
+  if (ac) { try { ac.abort(); } catch (_) {} }
 }
 
 function setTabBack(pid) { _tabBack = pid; }
@@ -1211,6 +1227,6 @@ onPinChanged(_tabManualOrder);
 // 对外表面只有 ES module 导出
   export { registerTabKind, registerTabGroup, switchTab, _initTabDrag, _tabManualOrder, tabKindSpec, addSwitchGuard, addSwitchFollow, addEditorCloseGuard };
 export { addTabMenuItems, onPinChanged as onTabPinChanged, runSwitchGuards, runSwitchFollows, runEditorCloseGuards, runPinListeners as runTabPinListeners, groupClose as tabGroupClose, tabMenuItems };
-export { setDefaultGroupClose as setDefaultTabGroupClose, setEditorClose, tabClose, addTabDisposed, runTabDisposed, setTabBack, takeTabBack, setEditorStatText };
+export { setDefaultGroupClose as setDefaultTabGroupClose, setEditorClose, tabClose, addTabDisposed, runTabDisposed, tabSignal, setTabBack, takeTabBack, setEditorStatText };
 export { editorStatText, setPathTail, pathTail, extendTabKind, tabKindApi, tabDispose, _tabSetMode, _tabGetMode };
 export { groupClose };

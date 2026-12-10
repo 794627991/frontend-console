@@ -493,6 +493,20 @@ NODE_TEST_FILES = [
     # 标幻影走解析）与回合 hold 旗（增量帧、快照两条路）——从 v4bridge.js / subpane.js
     # 切出来真跑，每条带变异对照
     "tests/js/v4-bridge.test.mjs",
+    # 指针拖动器（web/js/core/drag.js）：监听只在拖动期间存在、合帧、四条收尾路只收一次、
+    # 死区与方向、销毁信号；默认动作拦在 mousedown 不拦 pointerdown。直接按 ES 模块加载真的
+    # 它来测（helpers/load-web.mjs），不剪源码；每条关键行为带变异对照
+    "tests/js/drag.test.mjs",
+    # 纵向分隔条（core/splitter.js）：往上拖变高、钳制范围、onMove / onEnd 的时机、销毁信号
+    "tests/js/splitter.test.mjs",
+    # 标签页的销毁信号（core/tabs.js 的 tabSignal / runTabDisposed）：钩子先跑、信号后作废，
+    # 关闭后不再发新信号；从源码切出那一段真跑，带变异对照
+    "tests/js/tab-signal.test.mjs",
+    # 随宿主消失的定时器（core/timers.js）：信号作废即停 / 取消、已作废的不排、跑完不留监听
+    "tests/js/timers.test.mjs",
+    # 日志查看器接入生命周期三件套的接线：分隔条走公共封装（真跑，用的是真的分隔条与拖动器）、
+    # 轮询器挂销毁信号（定时器换成假的观察）、关闭走统一通知且在移除 DOM 之前（读源码钉住）
+    "tests/js/log-viewer-wiring.test.mjs",
 ]
 
 

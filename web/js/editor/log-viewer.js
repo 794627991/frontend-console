@@ -1,7 +1,10 @@
 import { ICO16 } from '../core/icons.js';
 import { $, activePortId, connections, esc, fcDropZoneOf, fmtTs, set_activePortId,
   showBanner, sortKeyFn, tabs, termArea } from '../core/util.js';
-import { _initTabDrag, extendTabKind, registerTabKind, switchTab, takeTabBack } from '../core/tabs.js';
+import { _initTabDrag, extendTabKind, registerTabKind, runTabDisposed, switchTab, takeTabBack,
+  tabSignal } from '../core/tabs.js';
+import { vSplitter } from '../core/splitter.js';
+import { interval } from '../core/timers.js';
 import { fileIconHtml } from './file-icons.js';
 import { _recentAdd, refreshGlobalStatus, refreshSidebar } from '../term/sidebar.js';
 const HIST_ROW_H = 18;
@@ -692,22 +695,21 @@ async function resFetchRange(conn, start, count) {
 // 轮询等待某命中序号回载到窗口缓存后跳主视图（上限 3s，60ms 间隔）。
 // 代次校验 + 去重：轮询前撤销上一个轮询器（ls._jumpTimer），轮询体校验
 // searchQ/searchIdx 未被改变——3s 窗口内再回车会双轮询，后到者覆盖落点。
+// 定时器挂在标签页的销毁信号上：关 tab 即停。
 function waitResHitThenJump(conn, hitIdx) {
   const ls = conn.logState;
   if (ls._jumpTimer) { clearInterval(ls._jumpTimer); ls._jumpTimer = null; }
   const myQ = ls.searchQ, myEx = ls.searchExcludeQ || '', myIdx = hitIdx;
   const t0 = Date.now();
-  const timer = setInterval(() => {
-    if (connections[conn.portId] !== conn) { clearInterval(timer); ls._jumpTimer = null; return; }  // tab 已关
+  ls._jumpTimer = interval(() => {
     // 期间已换词/换序号：本次跳转作废（新调用会带自己的轮询器）
     if (ls.searchQ !== myQ || (ls.searchExcludeQ || '') !== myEx || ls.searchIdx !== myIdx) {
-      clearInterval(timer); ls._jumpTimer = null; return;
+      clearInterval(ls._jumpTimer); ls._jumpTimer = null; return;
     }
     const d = ls.resultData[hitIdx];
-    if (d) { clearInterval(timer); ls._jumpTimer = null; jumpToLogRow(conn, d.row, d.row); }
-    else if (Date.now() - t0 > 3000) { clearInterval(timer); ls._jumpTimer = null; showBanner('跳转超时：数据回载未完成'); }
-  }, 60);
-  ls._jumpTimer = timer;
+    if (d) { clearInterval(ls._jumpTimer); ls._jumpTimer = null; jumpToLogRow(conn, d.row, d.row); }
+    else if (Date.now() - t0 > 3000) { clearInterval(ls._jumpTimer); ls._jumpTimer = null; showBanner('跳转超时：数据回载未完成'); }
+  }, 60, tabSignal(conn));
 }
 // 搜索结果虚拟渲染：只渲染可视区 ± 5 行（窗口缓存 ls.resultData{命中序号: 行}）
 function renderLogResults(conn) {
@@ -793,46 +795,28 @@ function toggleLogSearchPane(conn, show) {
 
 // 拖分隔条调分栏高度
 function initLogSplitter(conn) {
-  const splitter = conn.wrap.querySelector('.log-search-splitter');
-  const pane = conn.searchPane;
   const top = conn.wrap.querySelector('.log-viewer-top');
-  let dragging = false, startY = 0, startH = 0;
-  splitter.addEventListener('mousedown', e => {
-    dragging = true; startY = e.clientY; startH = pane.offsetHeight;
-    document.body.style.cursor = 'row-resize'; e.preventDefault();
-  });
-  // 存到 conn 以便 closeLogViewer 移除，避免 document 级监听器泄漏
-  conn._splitMove = e => {
-    if (!dragging) return;
-    const dh = e.clientY - startY;
-    const newH = Math.max(60, Math.min(startH - dh, conn.wrap.clientHeight - 100));
-    pane.style.height = newH + 'px';
-    top.style.flex = '1';
-  };
-  conn._splitUp = () => {
-    if (dragging) {
-      dragging = false; document.body.style.cursor = '';
+  vSplitter(conn.wrap.querySelector('.log-search-splitter'), conn.searchPane, conn.wrap, {
+    signal: tabSignal(conn),
+    onMove: () => { top.style.flex = '1'; },
+    onEnd: () => {
       renderLogSlice(conn);
       // 分栏高度变化：搜索结果列表可视区变大，renderLogResults 的
       // 相等性短路（start===resRenderStart && end===resRenderEnd）会跳过
       // 重渲染 → 底部新增区域空白。复位渲染游标强制重算。
       const ls = conn.logState;
       if (ls && ls.searchTotal) { ls.resRenderStart = -1; ls.resRenderEnd = -1; renderLogResults(conn); }
-    }
-  };
-  document.addEventListener('mousemove', conn._splitMove);
-  document.addEventListener('mouseup', conn._splitUp);
+    },
+  });
 }
 
 // 关闭日志 tab
 function closeLogViewer(portId) {
   const conn = connections[portId];
   if (conn) {
-    // 移除 document 级拖拽监听器，避免泄漏
-    if (conn._splitMove) document.removeEventListener('mousemove', conn._splitMove);
-    if (conn._splitUp) document.removeEventListener('mouseup', conn._splitUp);
-    const ls = conn.logState;
-    if (ls && ls._jumpTimer) clearInterval(ls._jumpTimer);  // 防关 tab 后轮询器残留
+    // 各域登记的清理 + 作废这个标签页的销毁信号（挂在它上面的分隔条、定时器随之消失）；
+    // 必须在移除 DOM 之前
+    runTabDisposed(conn);
     conn.tab.remove(); conn.wrap.remove(); delete connections[portId];
   }
   const remaining = Object.keys(connections).sort((a, b) => {
