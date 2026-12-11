@@ -20,14 +20,19 @@ export function clock(t) {
   put('setTimeout', (fn, ms) => { timers.set(++seq, { fn, at: now + ms }); return seq; });
   put('clearTimeout', (id) => { timers.delete(id); });
   const drain = () => new Promise((ok) => realImmediate(ok));
+  // 一次推进最多触发这么多到期定时器。到了还没排完就是被测代码在自己排自己（忙轮询）：
+  // 必须抛出来——悄悄停下的话，后面那一串定时器没跑，用例却照常通过
+  const LIMIT = 1000;
   const c = {
     pending: () => timers.size,
     async advance(ms) {
       await drain();                        // 先让「上一拍回来、排出下一拍」走完
       const end = now + ms;
-      for (let guard = 0; guard < 1000; guard++) {
+      for (let fired = 0; ; fired++) {
         const due = [...timers].filter(([, x]) => x.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
         if (!due) break;
+        if (fired >= LIMIT) throw new Error(
+          `advance(${ms}) 触发了 ${LIMIT} 个到期定时器还没排完：被测代码在自己排自己（忙轮询）`);
         now = due[1].at;
         timers.delete(due[0]);
         due[1].fn();

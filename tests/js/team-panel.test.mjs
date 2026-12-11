@@ -207,6 +207,34 @@ test('fmtClock：分秒 / 时分秒，负数与脏输入不炸', () => {
   assert.equal(M.fmtClock('abc'), '0:00');
 });
 
+test('cardView：成员正在处理用户 @ 它下的指示——标题写那一句，不说「还没有分到任务」', () => {
+  const label = (n) => n, now = 1000000;
+  // 用户 @ 成员下的指示不在任务板上（用户：「审核者一直显示还没有分到任务——我明明@了」）
+  const v = M.cardView({ name: '审核', busy: true, direct: true, direct_text: '审计一下登录页有没有越权', tool: null },
+                       [], now, false, label);
+  assert.equal(v.state, 'running');
+  assert.equal(v.title, '处理用户的直接指示：审计一下登录页有没有越权');
+  // 这一句排进了它的收件箱、还没轮到：不算在处理
+  assert.equal(M.cardView({ name: '审核', busy: false, direct: false, direct_text: '排着的那句' }, [], now, false, label).title, '');
+  // 名下同时有任务：此刻在干的是用户直接下的那一件
+  assert.equal(M.cardView({ name: '审核', busy: true, direct: true, direct_text: '看一眼' },
+    [{ id: 'task-1', subject: '名下的任务', status: 'in_progress', owner: '审核' }], now, false, label).title,
+    '处理用户的直接指示：看一眼');
+  // 摘要没带过来：只有前半句
+  assert.equal(M.cardView({ name: '审核', busy: true, direct: true, direct_text: '' }, [], now, false, label).title,
+    '处理用户的直接指示');
+  // 负责人卡不吃这一套
+  assert.equal(M.cardView({ name: 'lead', busy: true, direct: true, direct_text: 'x' }, [], now, true, label).title, '');
+});
+
+test('对照（变异）：成员卡只认任务板——用户 @ 它下的指示，再忙也显示成「还没有分到任务」', () => {
+  const bad = load(mutateSrc(PURE,
+    "  const direct = !isLead && who.busy && !!who.direct;\n", '  const direct = false;\n'));
+  const label = (n) => n;
+  assert.equal(bad.cardView({ name: '审核', busy: true, direct: true, direct_text: '审计一下' }, [], 1, false, label).title, '',
+    '变异体：标题是空的，卡片上回落成「还没有分到任务」');
+});
+
 test('cardView：卡片上的标题、动作、时长、用量', () => {
   const label = (n) => n;
   const now = 1000000;

@@ -1243,7 +1243,9 @@
     padding: 1px 4px; outline: none; min-width: 8ch; max-width: 240px;
   }
   .tab .close:hover { opacity: 1; color: var(--neon-red); }
-  .tab-bar-actions { margin-left: auto; display: flex; gap: 5px; padding-right: 8px; padding-bottom: 6px; align-items: center; }
+  /* 右缘按钮组：左边距 auto 把它推到最右。组员之间 2px + 各自的左边距 2px；它自己不设内边距——
+     右边距与上边距由 .tabs 的内边距给，再设一层按钮就离右缘远一截 */
+  .tab-bar-actions { margin-left: auto; display: flex; gap: 2px; align-items: center; flex-shrink: 0; }
   /* 终端快捷按钮组（暂停/清屏/^C/^D/跳底）—— 紧凑科技风 */
   .tab-bar-actions .icon-btn {
     padding: 5px 9px; min-width: 28px; font-size: 12px; border-radius: 7px;
@@ -2428,23 +2430,26 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .office-body, .ov-pdf-main, .xlsx-table-wrap { scrollbar-width: auto; }
 
 /* ===== Tab 栏溢出优化 ===== */
-/* tab-bar-actions 钉右缘：tab 溢出时按钮不消失 */
+/* 右缘按钮组（工具面板 / 网页收藏夹 / 全部标签，都住在 .tab-bar-actions 里）整组钉在右缘：tab 溢出时
+   按钮不消失。钉的只能是这一个容器——组员各自 sticky 的话互不推让，标签一多就叠成一摞，
+   只有最上面那个点得到。背景不透明（bg-panel 同色）+ 左缘阴影：平铺模式下最右被裁的 tab
+   从它下面过去，是 Chrome 式"有意遮挡"（可点区=可见区），透明叠字会误导 */
 .tab-bar-actions { position: sticky; right: 0; z-index: 5;
-  background: var(--bg-panel); box-shadow: -4px 0 8px -4px var(--bg-panel); }
-/* 溢出下拉按钮 */
-/* 背景不透明（bg-panel 同色）+ 左缘阴影——平铺模式 sticky 滚动时覆盖最右
-   被裁 tab 是 Chrome 式"有意遮挡"（可点区=可见区），透明叠字会误导 */
-.tab-overflow-btn { position: sticky; right: 0; z-index: 5;
+  background: var(--bg-panel); box-shadow: -8px 0 10px -6px rgba(0,0,0,.45); }
+.tab-overflow-btn {
   background: var(--bg-panel); border: 1px solid var(--border); border-radius: 5px;
-  color: var(--muted); font-size: 13px; cursor: pointer; padding: 3px 8px;
+  color: var(--muted); font-size: 13px; cursor: pointer; padding: 0;
   margin-left: 2px; flex-shrink: 0; white-space: nowrap;
-  box-shadow: -8px 0 10px -6px rgba(0,0,0,.45); }
-/* 抽屉模式下 ⋮/actions 的 sticky right + z-index 会浮在抽屉
-   胶囊上方——最右胶囊被 ⋮ 整个盖住不可点。抽屉模式 tab 行不滚动（全部收进
+  /* 三个按钮同一个尺寸：16 的图标 + 左右各 8 + 边框 2；高度里多出的 3 是行盒撑出来的。不定下来的话，
+     装 SVG 的两个与装文字的那个各按内容撑开，高矮胖瘦对不齐（用户拍板「该下拉明显大小和另外两个不一致」） */
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 27px; line-height: 1; }
+.tab-overflow-btn svg { flex-shrink: 0; }
+/* 抽屉模式下按钮组的 sticky right + z-index 会浮在抽屉
+   胶囊上方——最右胶囊被它整个盖住不可点。抽屉模式 tab 行不滚动（全部收进
    胶囊，无溢出滚动语义），sticky 无意义——改 static 消除覆盖，空间不足时由
    .tabs overflow:hidden 裁剪 + ⋮ 列表兜底访问 */
-.tabs.drawer-mode .tab-overflow-btn,
-.tabs.drawer-mode .tab-bar-actions { position: static; box-shadow: none; }
+.tabs.drawer-mode .tab-bar-actions { position: static; box-shadow: none; gap: 4px; }
 .tab-overflow-btn:hover { color: var(--accent); border-color: var(--accent); }
 /* tab 栏滚动条可见（薄但不隐形） */
 /* 文件树横向滚动条可见 */

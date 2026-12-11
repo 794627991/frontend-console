@@ -155,7 +155,7 @@ function hfsPiece(src) {
 
 function tftpRig(src) {
   const fx = fakeFetch();
-  const banners = [], span = { textContent: ' : 8081' };
+  const banners = [], span = { textContent: ' : 8081', dataset: {} };
   let refreshed = 0;
   const api = run(decl(src, /^let _httpFilePort = .*$/m) + '\n' + hfsPiece(src), {
     fetch: fx.fetch, showBanner: (...a) => banners.push(a), span,
@@ -258,6 +258,96 @@ test('改端口起不来：按原端口把服务起回来——状态刷新之�
   assert.equal(r.port(), 8081);
   assert.equal(r.span.textContent, ' : 8081', '状态刷新之后界面上还是原端口，不是没起成的那个');
   assert.deepEqual(r.banners, [['HFS 端口切换失败：端口 9090 占用，已退回 8081', 5000, true]]);
+});
+
+test('改端口起不来时那一格正在编辑——不动它：变量照退回，编辑结束后那一拍刷新再把数字摆正', async () => {
+  // 提交之后、这条链收尾之前，用户又点开了那一格。重写它会把输入框连同没敲完的端口一起清掉，
+  // 失焦又把半成品当成一次提交
+  const be = hfsBackend([9090], true);
+  const r = hfsShowRig(TFTP, be);
+  r.setPort(9090);
+  const p = r.restart(9090, 8081);
+  r.span.dataset.editing = '1';                    // 链刚发出请求就点开了：早于它任何一步收尾
+  r.span.textContent = '';                         // 编辑中这一格里装的是输入框，不是数字
+  await p;
+  await tick();                                   // 状态刷新是另起的一趟：等它走完再看
+  assert.equal(r.port(), 8081, '变量照退回');
+  assert.deepEqual(be.st.calls, [9090, 8081], '服务照样按原端口起回来');
+  assert.equal(r.span.textContent, '', '正在编辑：这一格没被重写');
+  assert.equal(r.span.dataset.editing, '1', '编辑态没被动过');
+  delete r.span.dataset.editing;                   // 编辑结束
+  await r.show(); await tick();
+  assert.equal(r.span.textContent, ' : 8081', '之后的状态刷新把数字摆正');
+});
+
+test('对照（变异）：改端口起不来时不看编辑态——正在输入的那一格被重写', async () => {
+  const bad = mutant(TFTP, "    if (!cell.dataset.editing) cell.textContent = ' : ' + _httpFilePort;",
+    "    cell.textContent = ' : ' + _httpFilePort;");
+  const be = hfsBackend([9090], true);
+  const r = hfsShowRig(bad, be);
+  r.setPort(9090);
+  const p = r.restart(9090, 8081);
+  r.span.dataset.editing = '1';
+  r.span.textContent = '';
+  await p;
+  await tick();
+  assert.equal(r.span.textContent, ' : 8081', '变异体：编辑中的那一格被重写了');
+});
+
+/** 端口内联编辑的收尾函数，从真实源码里切出来真跑。shown 是进编辑时那一格显示的数字。 */
+function portEditRig(src, value, port, shown) {
+  // 开头认「done」守卫那一行（目录编辑的收尾函数也长这样），结尾切到回车监听之前。
+  // 行尾按源码自己的来：CRLF 的文件里多行标记带 \n 对不上
+  const nl = src.includes('\r\n') ? '\r\n' : '\n';
+  const a = src.indexOf('  const finish = (apply) => {' + nl + '    if (done) return; done = true;');
+  const k = src.indexOf("  input.addEventListener('keydown', ev => {", a);
+  assert.ok(a >= 0 && k > a, '找不到端口内联编辑的收尾函数');
+  const body = src.slice(a, k);
+  const banners = [], calls = [];
+  const span = { textContent: '', dataset: { editing: '1' } };
+  const input = { value };
+  const finish = run('let done = false; const old = ' + JSON.stringify(String(shown)) + ';\n' + body, {
+    span, input, _httpFilePort: port, _tftpRunning: true,
+    showBanner: (...a) => banners.push(a), _hfsRestartOn: (n, back) => calls.push([n, back]),
+  }, 'return finish;');
+  return { finish, span, banners, calls };
+}
+
+test('端口编辑收尾：取消、无效、没改——显示回到变量里的现行端口；改了才切', () => {
+  const esc = portEditRig(TFTP, '9090', 8081, '9090');
+  esc.finish(false);
+  assert.equal(esc.span.textContent, ' : 8081', '取消：显示的是现行端口，不是进编辑时看到的那个');
+  assert.deepEqual(esc.calls, []);
+  const badNo = portEditRig(TFTP, '70000', 8081, '8081');
+  badNo.finish(true);
+  assert.deepEqual(badNo.banners, [['端口号无效（1-65535）', 4000, true]]);
+  assert.equal(badNo.span.textContent, ' : 8081');
+  const same = portEditRig(TFTP, '8081', 8081, '8081');
+  same.finish(true);
+  assert.deepEqual(same.calls, [], '没改：不切');
+  assert.equal(same.span.textContent, ' : 8081');
+  const ok = portEditRig(TFTP, '9090', 8081, '8081');
+  ok.finish(true);
+  assert.deepEqual(ok.calls, [[9090, 8081]], '改了：按新端口切，退回端口是提交前的那个');
+  assert.equal(ok.span.textContent, ' : 9090');
+  ok.finish(true);
+  assert.equal(ok.calls.length, 1, '再收尾一次不作数');
+  assert.equal(ok.span.dataset.editing, undefined, '编辑态清掉');
+});
+
+test('端口编辑期间链失败退回了：原样回车是「再试一次」，不是「没改」', () => {
+  const again = portEditRig(TFTP, '9090', 8081, '9090');     // 进编辑时看到 9090，这会儿变量已退回 8081
+  again.finish(true);
+  assert.deepEqual(again.calls, [[9090, 8081]], '输入框里的不等于现行端口：照样提交');
+});
+
+test('对照（变异）：比的是进编辑时显示的端口——链失败退回后原样回车被当成「没改」，再试一次试不了', () => {
+  const bad = mutant(TFTP, '    if (apply && v && v !== String(_httpFilePort)) {',
+    '    if (apply && v && v !== old) {');
+  const again = portEditRig(bad, '9090', 8081, '9090');
+  again.finish(true);
+  assert.deepEqual(again.calls, [], '变异体：没提交');
+  assert.equal(again.span.textContent, ' : 8081', '变异体：显示退回现行端口，用户想切的端口就这样没了');
 });
 
 test('改端口起不来、原端口也起不回来——说清楚文件服务已经停了', async () => {

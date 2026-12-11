@@ -391,7 +391,7 @@ function _stRenderAppearancePane(pane) {
         <button class="btn ghost style-chip" id="apTabFlat" style="flex:1;"></button>
         <button class="btn ghost style-chip" id="apTabDrawer" style="flex:1;"></button>
       </div>
-      <div class="dd-sub">平铺=Chrome 式自动收缩+溢出分组下拉；抽屉=同类 tab 收进一个抽屉（点开选择），常用 tab 可右键固定常驻。</div>
+      <div class="dd-sub">平铺=Chrome 式自动收缩，标签多时收窄，全部标签都在右上的「全部标签」下拉里；抽屉=同类 tab 收进一个抽屉（点开选择），常用 tab 可右键固定常驻。</div>
     </div>
     <div class="dd-cur" style="margin-top:8px;">
       <div class="dd-label">MD 预览主题</div>

@@ -94,6 +94,13 @@ def main():
         check("zip 即使 force 也拒",
               not _safe_ext_path(_mk(d, "k8.zip", b"PK\x03\x04" + b"\x00" * 500),
                                  force=True))
+        # Office 的宏启用 / 模板 / 放映变体（用户原话「允许打开xlsm 以及其他类似的拓展
+        # 文件」）：查看器认它们，编辑器照样拒——也是 zip 包，写成文本一样毁文件
+        for ext in ("xlsm", "xltx", "xltm", "docm", "dotx", "dotm",
+                    "pptm", "potx", "potm", "ppsx", "ppsm"):
+            check(".%s 即使 force 也拒" % ext,
+                  not _safe_ext_path(_mk(d, "k9." + ext, b"PK\x03\x04" + b"\x00" * 500),
+                                     force=True))
 
         # ---- 真实二进制样本（仓库自带）----
         # **文件不存在必须失败**（2026-11-30 评审 P3）：原来 `if isfile` 包住整条

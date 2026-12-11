@@ -14,18 +14,50 @@ import { OfficeEngine } from './office-engine.js';
 let _dsApiReady;
 const _OFFICE_EXTS = {
   docx: 'word', doc: 'word',
+  // 宏启用 / 模板 / 放映的变体与基础格式同构，进同一个只读查看器（用户拍板「允许打开xlsm
+  // 以及其他类似的拓展文件」）。这里漏一种，文件树双击就落到编辑器那边去了
+  docm: 'word', dotx: 'word', dotm: 'word',
   pdf: 'pdf',
   xlsx: 'excel', xls: 'excel', csv: 'excel',
+  xlsm: 'excel', xltx: 'excel', xltm: 'excel',
   pptx: 'ppt', ppt: 'ppt',
+  pptm: 'ppt', potx: 'ppt', potm: 'ppt', ppsx: 'ppt', ppsm: 'ppt',
   // 图片也走文档预览。目的不是「看图」（编辑器已有图片预览），而是
   // **统一缩放/适应窗口/背景**，并给聊天流的「路径可点」提供统一的打开入口。
   png: 'image', jpg: 'image', jpeg: 'image', gif: 'image',
   webp: 'image', bmp: 'image', ico: 'image', svg: 'image',
 };
 
+/** OnlyOffice 直接编辑的扩展名，与后端编辑配置（api_office_ds_config）认的一致。宏启用 /
+ *  模板 / 放映的变体只读查看：后端不给它们出编辑配置，按钮留着就是点了报错。 */
+const _DS_EDIT_EXTS = new Set(['docx', 'doc', 'xlsx', 'xls', 'csv', 'pptx', 'ppt']);
+
+function _extOf(path) {
+  const m = String(path).toLowerCase().match(/\.([a-z0-9]+)$/);
+  return m ? m[1] : '';
+}
+
 function _officeKindOf(path) {
-  const m = path.toLowerCase().match(/\.([a-z0-9]+)$/);
-  return m ? _OFFICE_EXTS[m[1]] : null;
+  const ext = _extOf(path);
+  return ext ? _OFFICE_EXTS[ext] : null;
+}
+
+function _officeEditable(path) {
+  return _DS_EDIT_EXTS.has(_extOf(path));
+}
+
+/** 「全功能编辑」按钮：只读格式的文件不给。 */
+function _ovEditBtn(path) {
+  if (!_officeEditable(path)) return '';
+  return '<button class="btn ghost" data-ov-dsedit title="OnlyOffice 全功能编辑（需本机安装，未装给安装指引）">✎ 全功能编辑</button>';
+}
+
+/** 「只读」标签的悬停说明：能编辑的说去哪儿编辑，不能的说怎么才能改。 */
+function _ovRoTitle(path) {
+  if (_officeEditable(path)) {
+    return 'title="文档预览为只读。需要编辑请用右侧「全功能编辑」（需本机安装 OnlyOffice）"';
+  }
+  return 'title="这种文件只读查看，不进全功能编辑：要改内容，先用对应的软件另存为普通格式（如 .xlsm 另存为 .xlsx）"';
 }
 
 // Luckysheet（AMD loader / 全局 $ 冲突连环坑）与自建编辑网格都已退役，
@@ -94,8 +126,8 @@ async function openOfficeFile(path) {
           <span class="office-title">${esc(name)}</span>
           <span class="office-info" data-ov-info>加载中…</span>
           <span style="flex:1"></span>
-          <span class="office-readonly-tag" title="文档预览为只读。需要编辑请用右侧「全功能编辑」（需本机安装 OnlyOffice）">只读</span>
-          <button class="btn ghost" data-ov-dsedit title="OnlyOffice 全功能编辑（需本机安装，未装给安装指引）">✎ 全功能编辑</button>
+          <span class="office-readonly-tag" ${_ovRoTitle(path)}>只读</span>
+          ${_ovEditBtn(path)}
         </div>
         <div class="office-body ov-doc-stage" data-ov-body>
           <div class="office-loading">正在加载文件…</div>
@@ -128,7 +160,7 @@ async function openOfficeFile(path) {
           <span class="office-info" data-ov-info>加载中…</span>
           <span style="flex:1"></span>
           <button class="btn ghost" data-ov-outline-btn title="显示/隐藏目录大纲" style="display:none;">☰ 大纲</button>
-          <button class="btn ghost" data-ov-dsedit title="OnlyOffice 全功能编辑（需本机安装，未装给安装指引）">✎ 全功能编辑</button>
+          ${_ovEditBtn(path)}
         </div>
         <div class="office-body" data-ov-body><div class="office-loading">正在加载文件…</div></div>
       </div>`;
@@ -473,7 +505,7 @@ function _ovPdfBuildUI(wrap, conn, path, name) {
         <span data-ov-zoom style="font-size:10px;color:var(--muted);min-width:36px;text-align:center;font-family:var(--font-monospace;">100%</span>
         <button class="btn ghost lv-btn" data-ov-zoomin title="放大">＋</button>
         <button class="btn ghost lv-btn" data-ov-outline-btn title="目录/书签">☰</button>
-        ${conn.officeKind === 'ppt' ? '<button class="btn ghost lv-btn" data-ov-dsedit title="OnlyOffice 全功能编辑（需本机安装）">✎ 编辑</button>' : ''}
+        ${conn.officeKind === 'ppt' && _officeEditable(path) ? '<button class="btn ghost lv-btn" data-ov-dsedit title="OnlyOffice 全功能编辑（需本机安装）">✎ 编辑</button>' : ''}
       </div>
       <div class="ov-pdf-main">
         <div class="ov-pdf-outline" style="display:none;">

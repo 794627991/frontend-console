@@ -497,6 +497,46 @@ test('十六进制搜索：大文件搜到一半有一块拉不下来——这�
   assert.equal(all.jumps.length, 0, '没有可跳的命中');
 });
 
+test('十六进制搜索：同一个词连按两下、共用的那一趟中途有一块拉不下来——两下都以「搜索失败」收场', async () => {
+  const r = hexRig(HEX, 'abc');
+  const p1 = r.findNext(r.conn);
+  const p2 = r.findNext(r.conn);
+  assert.equal(r.chunks.length, 1, '第二下接的是在途的同一趟');
+  await r.failBlock(0, new Error('读文件失败'));
+  const first = await settle(p1), second = await settle(p2);
+  assert.equal(first.e, undefined, '第一下正常收场');
+  assert.equal(second.e, undefined, '第二下同样不往外抛');
+  assert.deepEqual([r.state().count, r.state().hits, r.state().q], ['搜索失败', [], null],
+    '第二下同样如实写失败：没有半截结果，查询词也没被记成搜过的');
+  assert.deepEqual(r.jumps, [], '没有可跳的命中');
+  const retry = r.findNext(r.conn);                   // 之后重试是新一趟
+  assert.equal(r.chunks.length, 2);
+  await r.block(1, '.abc');
+  await r.block(2, '');
+  assert.equal(await settle(retry).then((x) => x.e), undefined);
+  assert.deepEqual(r.state(), { q: 'abc', hits: [1], idx: 0, count: '1/1' }, '重试成功');
+
+  const all = hexRig(HEX, 'abc');                     // 「全部」那一条路同样
+  const q1 = all.findAll(all.conn), q2 = all.findAll(all.conn);
+  assert.equal(all.chunks.length, 1);
+  await all.failBlock(0, new Error('读文件失败'));
+  assert.equal(await settle(q1).then((x) => x.e), undefined);
+  assert.equal(await settle(q2).then((x) => x.e), undefined);
+  assert.deepEqual([all.state().count, all.state().hits], ['搜索失败', []]);
+  assert.deepEqual(all.jumps, []);
+});
+
+test('对照（变异）：连按共用的那一趟失败——后一下不认失败，把「搜索失败」说成「无命中」', async () => {
+  const r = hexRig(mutant(HEX, RUN_LIVE_NEXT, '    if (!switched || conn._findQ !== q) {'), 'abc');
+  const p1 = r.findNext(r.conn);
+  const p2 = r.findNext(r.conn);
+  await r.failBlock(0, new Error('读文件失败'));
+  await settle(p1); await settle(p2);
+  // 变异体把失败标记当成结果存了下来（不是数组），所以这里不经 state() 读
+  assert.equal(r.conn.findCount.textContent, '无命中', '变异体：拉不下来被说成文件里没有');
+  assert.deepEqual(r.conn.findHits, { failed: true });
+});
+
 test('对照（变异）：十六进制搜索失败照样往外抛——按键处理里不接，冒成没人接的异常', async () => {
   const r = hexRig(mutant(HEX, '    hits: _hxSearchAll(conn, pat).catch(() => ({ failed: true })) };',
                          '    hits: _hxSearchAll(conn, pat) };'), 'abc');
@@ -643,4 +683,260 @@ test('接线：关搜索栏那一处作废在途的搜索；凭据建在连接�
   assert.equal(NAV.split('_navQueryReq.claim()').length - 1, 2);
   assert.ok(EDITOR.includes("    m.querySelector('#openModeClose').onclick = () => finish(null);\n    m.querySelector('#openModeEdit').onclick = () => finish('edit');"),
     '关闭键与三个打开方式按钮并排，每次打开都绑');
+});
+
+// ---- 改名输入框挂哪儿 ----
+// 用户：「抽屉模式下，已打开多编辑器情况下，新建任意txt文件，点击保存，另存为，重命名无效」。
+// 保存一个还没落盘的文件，第一站就是改名；改名输入框原来只往标签标题里挂，抽屉模式把同类标签
+// 收进了胶囊，挂进去的输入框看不见——拿不到焦点，失焦也永远不来，「正在改名」就卡住了。
+
+/** 两种宿主：标签标题看得见就挂标签里；标签被收进胶囊（量出来宽是 0）就挂工具栏。
+ *  假 DOM 照浏览器的规矩：宿主看不见的输入框，focus() 不生效。 */
+function renameRig(src, o = {}) {
+  const mk = (tag) => {
+    const e = el(tag);
+    e.parentNode = null;
+    e.remove = () => {
+      if (!e.parentNode) return;
+      const i = e.parentNode.children.indexOf(e);
+      if (i >= 0) e.parentNode.children.splice(i, 1);
+      e.parentNode = null;
+    };
+    return e;
+  };
+  const put = (parent, node, before) => {
+    const at = before ? parent.children.indexOf(before) : -1;
+    parent.children.splice(at < 0 ? parent.children.length : at, 0, node);
+    node.parentNode = parent;
+  };
+  const label = mk('span');
+  const tab = mk('div');
+  tab.offsetWidth = o.tabHidden ? 0 : 120;            // 被抽屉收走的标签：量出来宽是 0
+  tab.querySelector = (sel) => (sel === '.label' ? label : null);
+  const renameBtn = mk('button');
+  const bar = mk('div');
+  put(bar, renameBtn);
+  bar.insertBefore = (node, before) => put(bar, node, before);
+  label.appendChild = (c) => put(label, c);
+  bar.appendChild = (c) => put(bar, c);
+  const wrap = mk('div');
+  wrap.querySelector = (sel) => (sel === '[data-ed-action="rename"]' && !o.noRenameBtn ? renameBtn : null);
+  const made = [];
+  let active = null;
+  const r = { fx: fakeFetch(), banners: [], marks: [] };
+  const api = run([
+    cut(src, 'function _edExt(label) {', '\n}\n'),
+    src.includes('function _edRenameHost(conn) {') ? cut(src, 'function _edRenameHost(conn) {', '\n}\n') : '',
+    src.includes('function _edRenameAbort(conn) {') ? cut(src, 'function _edRenameAbort(conn) {', '\n}\n') : '',
+    cut(src, 'function edRenamePrompt(conn) {', '\n}\n'),
+  ].join('\n'), {
+    document: {
+      createElement: (tag) => {
+        const e = mk(tag);
+        e.focus = () => { if (e.parentNode !== label || tab.offsetWidth > 0) active = e; };
+        e.select = () => {};
+        made.push(e);
+        return e;
+      },
+      get activeElement() { return active; },
+    },
+    fetch: r.fx.fetch, showBanner: (...a) => r.banners.push(a),
+    _edBaseName: (s) => String(s).replace(/\.[^.]*$/, ''),
+    _edGetContent: async () => '正文',
+    _edOutText: (_c, t) => t, _edSetBase() {}, treeDecoRefresh() {},
+    _edMarkTab: (c) => r.marks.push(!!c._renaming), _edUpdateInfo() {},
+  }, 'return edRenamePrompt;');
+  r.prompt = api;
+  r.conn = { meta: { kind: 'editor', label: o.label || '未命名' }, tab, wrap,
+             onDisk: !!o.onDisk, draftExt: o.onDisk ? '' : '.txt', extPath: null, dirty: false };
+  Object.assign(r, {
+    label, tab, bar, wrap, inputs: () => made.filter((e) => e.tag === 'input'),
+    active: () => active,
+    key: (inp, key) => { for (const f of inp.listeners.keydown || []) f({ key, preventDefault() {}, stopPropagation() {} }); },
+    // 残局：输入框挂进了看不见的标签（拿不到焦点，也就没有失焦来收尾），「正在改名」一直挂着
+    ghostInLabel: () => {
+      const ghost = mk('input');
+      put(label, ghost);
+      r.conn._renaming = true;
+      r.conn._renameInp = ghost;
+      return ghost;
+    },
+  });
+  return r;
+}
+
+test('改名：标签看得见——输入框挂进标签标题，回车照常命名保存', async () => {
+  const r = renameRig(EDITOR);
+  r.prompt(r.conn);
+  const inp = r.inputs()[0];
+  assert.equal(r.label.children[0], inp, '挂进了标签标题');
+  assert.equal(r.active(), inp, '拿得到焦点');
+  assert.equal(r.fx.queue[0].url, '/api/ed/default_name?ext=.txt');
+  inp.value = 'a.txt';
+  r.key(inp, 'Enter');
+  await tick(); await tick();
+  assert.equal(r.fx.queue[1] && r.fx.queue[1].url, '/api/ed/save_as');
+  assert.equal(JSON.parse(r.fx.queue[1].body).new_name, 'a.txt');
+  await r.fx.reply(1, { ok: true, name: 'a.txt' });
+  await tick(); await tick();
+  assert.equal(r.conn.onDisk, true);
+  assert.equal(r.conn._renaming, false);
+});
+
+test('改名：标签被抽屉收进了胶囊——输入框挂到这个编辑器的工具栏上，拿得到焦点，回车照常命名保存', async () => {
+  const r = renameRig(EDITOR, { tabHidden: true });
+  r.prompt(r.conn);                                    // 保存 / 另存为 / 重命名的第一站都是它
+  const inp = r.inputs()[0];
+  assert.equal(r.bar.children[0], inp, '挂到了工具栏上「重命名」按钮前面');
+  assert.equal(r.label.children.length, 0, '没往看不见的标签里塞');
+  assert.equal(r.active(), inp, '拿得到焦点——失焦才收得了场');
+  inp.value = 'b.txt';
+  r.key(inp, 'Enter');
+  await tick(); await tick();
+  assert.equal(r.fx.queue[1] && r.fx.queue[1].url, '/api/ed/save_as', '保存的请求发出去了');
+  await r.fx.reply(1, { ok: true, name: 'b.txt' });
+  await tick(); await tick();
+  assert.equal(r.conn.onDisk, true);
+  assert.equal(r.bar.children.length, 1, '输入框收走了，工具栏还原');
+  assert.equal(r.conn._renaming, false);
+});
+
+test('改名：失焦就是确认——工具栏里改到一半点了别处，照旧按输入的名字存', async () => {
+  const r = renameRig(EDITOR, { tabHidden: true });
+  r.prompt(r.conn);
+  const inp = r.inputs()[0];
+  inp.value = 'c.txt';
+  for (const f of inp.listeners.blur || []) f();       // 点了别处
+  await tick(); await tick();
+  assert.equal(r.fx.queue[1] && r.fx.queue[1].url, '/api/ed/save_as');
+  assert.equal(r.conn._renaming, false, '这一趟结束了');
+});
+
+test('改名：上一次挂在看不见的地方、卡住了——再点保存，收掉残局重开，这次挂到工具栏上', async () => {
+  const r = renameRig(EDITOR, { tabHidden: true });
+  const ghost = r.ghostInLabel();
+  r.prompt(r.conn);                                    // 用户又点了一次保存
+  assert.equal(r.label.children.includes(ghost), false, '残局收掉了');
+  const inp = r.inputs()[0];
+  assert.equal(r.active(), inp, '这一次拿得到焦点');
+  r.key(inp, 'Enter');
+  await tick(); await tick();
+  assert.equal(r.fx.queue[r.fx.queue.length - 1].url, '/api/ed/save_as', '保存的请求发出去了');
+});
+
+test('改名：正在改的时候再点重命名——不重复开，也不动它', () => {
+  const r = renameRig(EDITOR, { tabHidden: true });
+  r.prompt(r.conn);
+  r.prompt(r.conn);
+  assert.equal(r.inputs().length, 1, '只开了一个');
+  assert.equal(r.active(), r.inputs()[0], '焦点还在原来那个上');
+});
+
+test('对照（变异）：改名输入框只往标签标题里挂——抽屉模式下拿不到焦点，保存的请求发不出去，再点也没用', async () => {
+  const bad = mutant(EDITOR, '  if (conn.tab && conn.tab.offsetWidth > 0) {', '  if (conn.tab) {');
+  const r = renameRig(bad, { tabHidden: true });
+  r.prompt(r.conn);
+  assert.equal(r.active(), null, '变异体：挂进看不见的标签，拿不到焦点');
+  r.prompt(r.conn);                                    // 用户再点一次保存
+  assert.equal(r.fx.queue.filter((q) => q.url === '/api/ed/save_as').length, 0, '变异体：保存的请求一直发不出去');
+});
+
+test('对照（变异）：「正在改名」一律挡住后来的——残局永远收不掉', () => {
+  const bad = mutant(EDITOR,
+    '    if (document.activeElement === stuck) return;\n    _edRenameAbort(conn);\n', '    return;\n');
+  const r = renameRig(bad, { tabHidden: true });
+  const ghost = r.ghostInLabel();
+  r.prompt(r.conn);
+  assert.equal(r.label.children.includes(ghost), true, '变异体：残局还在');
+  assert.equal(r.fx.queue.filter((q) => q.url === '/api/ed/save_as').length, 0);
+});
+
+test('改名：工具栏上找不到「重命名」按钮——不开改名，也不拿整个面板当宿主', () => {
+  const r = renameRig(EDITOR, { tabHidden: true, noRenameBtn: true });
+  r.prompt(r.conn);
+  assert.equal(r.inputs().length, 0, '没开');
+  assert.equal(r.conn._renaming, undefined, '「正在改名」没挂上');
+  assert.equal(r.fx.queue.length, 0, '没有任何请求');
+  assert.equal(r.wrap.text.length, 0, '面板没被清空');
+  assert.ok(r.banners.some((b) => /没有放改名输入框的位置/.test(b[0])), '说了一声');
+});
+
+test('对照（变异）：按钮找不到就拿整个面板当宿主——清空宿主那一步把编辑器正文也清了', () => {
+  const bad = mutant(EDITOR, '  return btn ? { box: btn.parentNode, before: btn } : null;',
+    '  return { box: (btn && btn.parentNode) || conn.wrap, before: btn };');
+  const r = renameRig(bad, { tabHidden: true, noRenameBtn: true });
+  r.prompt(r.conn);
+  assert.equal(r.wrap.text.length, 1, '变异体：往整个面板上写了 textContent（清空）');
+  assert.equal(r.inputs().length, 1, '变异体：输入框开在了整个面板里');
+});
+
+/** 标签右键菜单「重命名」那一项的真跑环境：记下切标签与开改名各自的调用。 */
+function renameMenu(src, activePortId) {
+  assert.ok(src.includes('addTabMenuItems(function (pid, conn) {'), '编辑器域往标签右键菜单登记了贡献项');
+  const seg = cut(src, 'addTabMenuItems(function (pid, conn) {', '\n});\n');
+  const calls = [];
+  let contrib = null;
+  run(seg, {
+    addTabMenuItems: (fn) => { contrib = fn; }, ICO16: { pencil: 'p' },
+    activePortId,
+    switchTab: (pid) => calls.push('switch:' + pid),
+    edRenamePrompt: (c) => calls.push('rename:' + c.meta.label),
+  });
+  return { calls, contrib, item: (pid, conn) => contrib(pid, conn)[0] };
+}
+const DRAFT_CONN = { meta: { kind: 'editor', label: '未命名' }, extPath: null, onDisk: false };
+const SAVED_CONN = { meta: { kind: 'editor', label: 'a.txt' }, extPath: null, onDisk: true };
+
+test('标签右键菜单里有「重命名」：抽屉模式下标签标题看不见，这是另一处进得来的入口；右键的不是当前标签就先切过去，是当前标签就不切', () => {
+  // 切标签会让正文在下一帧抢焦点，改名输入框一失焦就是「确认」——右键的就是当前标签时没必要切
+  const m = renameMenu(EDITOR, 'edit:a');
+  assert.equal(m.item('edit:a', DRAFT_CONN).label, '命名并保存…', '还没落盘的：说清这是给它定名并保存');
+  m.item('edit:a', DRAFT_CONN).action();
+  assert.deepEqual(m.calls, ['rename:未命名'], '右键的就是当前标签：只开改名');
+  m.calls.length = 0;
+  m.item('edit:b', SAVED_CONN).action();
+  assert.deepEqual(m.calls, ['switch:edit:b', 'rename:a.txt'], '右键的是别的标签：先切过去再开');
+  assert.equal(m.item('edit:b', SAVED_CONN).label, '重命名');
+  assert.deepEqual(m.contrib('x', { meta: { kind: 'hex' }, extPath: null }), [], '别的类型的标签没有这一项');
+  assert.deepEqual(m.contrib('x', { meta: { kind: 'editor' }, extPath: 'D:/w/a.txt' }), [], '外部文件不支持重命名');
+  assert.deepEqual(m.contrib('x', null), []);
+});
+
+test('对照（变异）：右键「重命名」一律先切标签——右键的就是当前标签也切', () => {
+  const bad = mutant(EDITOR, '      action: () => { if (pid !== activePortId) switchTab(pid); edRenamePrompt(conn); } },',
+    '      action: () => { switchTab(pid); edRenamePrompt(conn); } },');
+  const m = renameMenu(bad, 'edit:a');
+  m.item('edit:a', DRAFT_CONN).action();
+  assert.deepEqual(m.calls, ['switch:edit:a', 'rename:未命名'], '变异体：当前标签也切了一下');
+});
+
+/** 切到编辑器标签时的激活回调（真跑）：返回它聚焦了谁。 */
+function focusOnActivate(src, renaming, kind) {
+  const a = src.indexOf('  onActivate(conn) {', src.indexOf("registerTabKind('editor', {"));
+  const b = src.indexOf('    }, tabSignal(conn));', a);
+  assert.ok(a >= 0 && b > a, '找不到激活回调里聚焦正文那一段');
+  const body = src.slice(a, b);
+  assert.ok(body.includes('ce.focus();') && body.includes('conn.ta.focus();'), '切出来的那段里得有两处聚焦');
+  const focuses = [];
+  const conn = { _renaming: renaming, editor: kind === 'ta' ? null : {},
+    holder: { querySelector: () => ({ focus: () => focuses.push('正文') }) },
+    ta: { focus: () => focuses.push('文本框') } };
+  const spec = run('const spec = {\n' + body + '}, tabSignal(conn));\n  }\n};', {
+    raf: (fn) => { fn(); }, tabSignal: () => ({}),
+  }, 'return spec;');
+  spec.onActivate(conn);
+  return focuses;
+}
+
+test('切到一个正在改名的编辑器标签：正文不去抢焦点——改名输入框一失焦就是「确认」', () => {
+  assert.deepEqual(focusOnActivate(EDITOR, true), [], '正在改名：不聚焦正文');
+  assert.deepEqual(focusOnActivate(EDITOR, true, 'ta'), [], '正在改名：不聚焦文本框');
+  assert.deepEqual(focusOnActivate(EDITOR, false), ['正文'], '平时照常聚焦正文');
+  assert.deepEqual(focusOnActivate(EDITOR, false, 'ta'), ['文本框'], '平时照常聚焦文本框');
+});
+
+test('对照（变异）：正在改名也聚焦正文——改名输入框被抢走焦点，一闪就被「确认」', () => {
+  const bad = mutant(EDITOR, '      if (conn._renaming) return;\n', '');
+  assert.deepEqual(focusOnActivate(bad, true), ['正文'], '变异体：正文抢了焦点');
+  assert.deepEqual(focusOnActivate(bad, true, 'ta'), ['文本框'], '变异体：文本框抢了焦点');
 });

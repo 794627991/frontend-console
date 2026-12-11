@@ -1240,6 +1240,7 @@
     ],
     "js/core/tabs.js": [
      "_initTabDrag",
+     "addTabMenuItems",
      "registerTabKind",
      "removeConn",
      "runEditorCloseGuards",

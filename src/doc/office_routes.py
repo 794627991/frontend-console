@@ -224,7 +224,9 @@ def api_office_ds_callback():
     if reject_win_devpath(q) or not os.path.isfile(q):
         return jsonify({"error": 1}), 400
     # 本端点无鉴权，可被任意本地页面 POST——
-    # ① 扩展名白名单（与 read/write 对齐），此前 canary.txt 任意文件可被覆写；
+    # ① 扩展名白名单，与编辑器配置（api_office_ds_config）认的那几种一致，此前 canary.txt
+    #    任意文件可被覆写。查看用的宏启用 / 模板变体不在里面，也不许加：这个端点会覆写
+    #    文件，白名单不跟着查看的那一份扩大
     # ② url 必须 http(s)：urlretrieve 收 file:// 即任意本地文件读取→覆写目标
     _ext = os.path.splitext(q)[1].lower().lstrip(".")
     if _ext not in ("docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt"):
@@ -310,7 +312,13 @@ def api_office_read():
                 return f.read(), 200, {"Content-Type": "application/octet-stream"}
         except OSError as e:
             return jsonify({"ok": False, "err": "读取失败: %s" % e}), 400
-    if _ext not in ("docx", "pdf", "xlsx", "xls", "csv", "pptx"):
+    # 宏启用 / 模板 / 放映的变体与基础格式同构，前端走同一条只读渲染链（用户拍板「允许打开xlsm
+    # 以及其他类似的拓展文件」）。只有这一条读文件的分支认它们：COM 转 PDF 与 OnlyOffice
+    # 编辑写回不认——不让 Word / PowerPoint 的自动化去打开带宏的文件，也不扩大那个无鉴权
+    # 就能覆写文件的白名单。二进制的 .xlsb 引擎读不了，不在里面
+    if _ext not in ("docx", "pdf", "xlsx", "xls", "csv", "pptx",
+                    "docm", "dotx", "dotm", "xlsm", "xltx", "xltm",
+                    "pptm", "potx", "potm", "ppsx", "ppsm"):
         return jsonify({"ok": False, "err": f"不支持的文件类型: .{_ext}"}), 400
     try:
         size = os.path.getsize(q)

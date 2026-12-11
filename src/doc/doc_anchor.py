@@ -49,11 +49,18 @@ HINTS = {
 }
 
 # 扩展名 → kind（大小写不敏感）。图片八种按 A10。
+# 宏启用 / 模板 / 放映的变体与基础格式同构（多一个 vbaProject.bin，或只差内容类型），
+# 按基础格式的 kind 走同一条只读渲染链（用户拍板「允许打开xlsm 以及其他类似的拓展文件」）。
+# 只管查看：OnlyOffice 编辑写回、COM 转 PDF 两条链不认它们（见 office_routes）。
 EXT_KIND = {
     "docx": KIND_DOCX, "doc": KIND_DOCX,
+    "docm": KIND_DOCX, "dotx": KIND_DOCX, "dotm": KIND_DOCX,
     "pdf": KIND_PDF,
     "xlsx": KIND_XLSX, "xls": KIND_XLSX, "csv": KIND_XLSX,
+    "xlsm": KIND_XLSX, "xltx": KIND_XLSX, "xltm": KIND_XLSX,
     "pptx": KIND_PPTX, "ppt": KIND_PPTX,
+    "pptm": KIND_PPTX, "potx": KIND_PPTX, "potm": KIND_PPTX,
+    "ppsx": KIND_PPTX, "ppsm": KIND_PPTX,
     "png": KIND_IMAGE, "jpg": KIND_IMAGE, "jpeg": KIND_IMAGE,
     "gif": KIND_IMAGE, "webp": KIND_IMAGE, "bmp": KIND_IMAGE,
     "ico": KIND_IMAGE, "svg": KIND_IMAGE,
@@ -359,7 +366,7 @@ def split_anchor(anchor):
     s = "" if anchor is None else str(anchor)
     # 与 EXT_KIND 的键逐项对应——**这边是手写的正则，不从底表派生**：底表加一种类型，
     # 这里必须跟着加，否则 `a.md#p:3` 不会在 .md 处切开，整串被当成路径报「文件不存在」
-    ext = "(?:docx|doc|pdf|xlsx|xls|csv|pptx|ppt|png|jpe?g|gif|webp|bmp|ico|svg|md|txt|json)"
+    ext = "(?:docx|doc|docm|dotx|dotm|pdf|xlsx|xls|xlsm|xltx|xltm|csv|pptx|ppt|pptm|potx|potm|ppsx|ppsm|png|jpe?g|gif|webp|bmp|ico|svg|md|txt|json)"
     m = re.search(r"\." + ext + r"(?=#|$)", s, re.I)
     if not m:
         i = s.find("#")

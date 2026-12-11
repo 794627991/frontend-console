@@ -34,6 +34,6 @@ description: 和用户一起看 Excel 工作簿（.xlsx）时用。用户想打�
 
 ## 注意
 
-- 只支持 .xlsx。.xlsm、.csv、.tsv 不能在分屏里打开，但可以用 `fc-xlsx` 技能读（预置的 openpyxl、pandas 就能读）。.xls 是旧格式，本工具没有预置读它的库：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .xlsx——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to xlsx --outdir out 文件.xls`；没装就请用户在 Excel 里另存为 .xlsx。
+- 支持 .xlsx，以及与它同构的 .xlsm（启用宏的工作簿）、.xltx / .xltm（模板）；分屏里只读显示，宏不会运行。.csv、.tsv 和二进制的 .xlsb 不能在分屏里打开，但可以用 `fc-xlsx` 技能读（预置的 openpyxl、pandas 就能读）。.xls 是旧格式，本工具没有预置读它的库：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .xlsx——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to xlsx --outdir out 文件.xls`；没装就请用户在 Excel 里另存为 .xlsx。
 - 不要把整张表贴进对话；只引用要讨论的那几格，用 `show_in_viewer` 指过去。
 - 工具报「文档面板没有响应」时如实告诉用户（AI 会话页需要开着），不要反复重试。

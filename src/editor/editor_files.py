@@ -223,6 +223,10 @@ _EXT_BIN = {
     ".zip", ".7z", ".rar", ".gz", ".tgz", ".bz2", ".xz", ".cab", ".msi", ".iso",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tif", ".tiff",
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    # 宏启用 / 模板 / 放映的变体：查看器认它们（只读），编辑器照样拒写——这些也是 zip 包，
+    # 写成文本一样毁文件
+    ".docm", ".dotx", ".dotm", ".xlsm", ".xltx", ".xltm",
+    ".pptm", ".potx", ".potm", ".ppsx", ".ppsm",
     ".mp3", ".mp4", ".avi", ".mkv", ".wav", ".flac",
     ".pyc", ".pyd", ".class", ".jar", ".woff", ".woff2", ".ttf", ".otf",
     ".fcpk", ".db", ".sqlite", ".dat",

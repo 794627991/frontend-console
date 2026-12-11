@@ -32,6 +32,20 @@ test('asDocPath：md / txt / json 在名单里（2026-12-04 用户令：AI 回�
   assert.equal(L.asDocPath('a/b.jsonl').ok, false);
 });
 
+test('asDocPath：Office 的宏启用 / 模板 / 放映变体在名单里（用户原话「允许打开xlsm 以及其他类似的拓展文件」）', () => {
+  assert.deepEqual(L.asDocPath('D:\\docs\\book.xlsm#明细!B2'), { path: 'D:\\docs\\book.xlsm', at: '明细!B2', ok: true });
+  for (const ext of ['docm', 'dotx', 'dotm', 'xltx', 'xltm', 'pptm', 'potx', 'potm', 'ppsx', 'ppsm']) {
+    assert.equal(L.asDocPath('D:\\a\\b.' + ext).ok, true, ext);
+  }
+  // 二进制的旧格式与 .xlsb 不在名单里
+  for (const ext of ['xlsb', 'xlt', 'dot', 'pot', 'pps']) {
+    assert.equal(L.asDocPath('D:\\a\\b.' + ext).ok, false, ext);
+  }
+  // 裸路径里也认
+  const hits = L.findBarePaths('见 D:\\docs\\book.xlsm 和 D:\\a\\deck.pptm');
+  assert.deepEqual(hits.map(h => h.path), ['D:\\docs\\book.xlsm', 'D:\\a\\deck.pptm']);
+});
+
 test('asDocPath：剥掉行号后缀', () => {
   assert.equal(L.asDocPath('D:\\a\\b.docx:12').path, 'D:\\a\\b.docx');
   assert.equal(L.asDocPath('/a/b.pdf:12:5').path, '/a/b.pdf');

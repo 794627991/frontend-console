@@ -254,12 +254,16 @@ const CHAIN_FILES = {
 
 /** 一条关闭链的真跑环境：销毁段是真的（上面切出的那一段），连接表里放着 conn，它的标签头与
  *  面板一拆就记进 calls；关闭链后面用到的全局都是替身。mutate 为 true 时把「拆 DOM 之前先通知」
- *  那一句拿掉（出册时 removeConn 还是会通知，只是晚了）。 */
+ *  那一句拿掉（出册时 removeConn 还是会通知，只是晚了）；是函数时就用它改这一段源码。 */
 function closeChain(what, portId, mutate) {
   const [file, head, name, byConn] = CHAIN_FILES[what];
   let fn = cutFn(fs.readFileSync(path.join(ROOT, file), 'utf8'), head);
-  if (mutate) {
+  if (mutate === true) {
     const bad = fn.replace(/^ +runTabDisposed\((?:conn|_hgConn)\);\n/m, '');
+    assert.notEqual(bad, fn, '变异没有命中：' + what);
+    fn = bad;
+  } else if (typeof mutate === 'function') {
+    const bad = mutate(fn);
     assert.notEqual(bad, fn, '变异没有命中：' + what);
     fn = bad;
   }
@@ -308,6 +312,62 @@ for (const [what, portId] of [['编辑器族', 'edit:a'], ['日志查看器', 'l
     w.close();
     assert.deepEqual(seen, [['tab.remove', 'wrap.remove']], '变异体：通知拖到了拆 DOM 之后');
     assert.equal(portId in w.conns, false, '变异体照样出册、信号照样作废——出入只在时机');
+  });
+}
+
+// ---- 清理到一半有一步抛错：那一步自己兜住，后面的通知、拆 DOM、出册照常 ----
+// 关闭链里的清理多是 try { … } catch {}：替身都是空函数的话，这些保护有没有都一样绿。
+// 这里让受保护的那几步真的抛，钉住「抛了也不挡后面的」。每项是 [让哪些步骤抛, 拆掉其中一步的保护]。
+const FAULTS = {
+  '编辑器族': [
+    (w) => {
+      w.conn.officeHandle = { dispose() { throw new Error('引擎已经销毁过'); } };
+      w.conn.editor = { destroy() { throw new Error('实例已被别的代码销毁'); } };
+      w.conn.monaco = { dispose() { throw new Error('控件已经释放'); } };
+    },
+    (fn) => fn.replace('if (conn.editor) { try { conn.editor.destroy(); } catch(e){} }',
+                       'if (conn.editor) { conn.editor.destroy(); }'),
+  ],
+  '会话页': [
+    (w) => {
+      w.r.ctx._HG.readonly = {};
+      w.r.ctx.HgRO = { exit() { throw new Error('只读层已经拆了'); } };
+      w.r.ctx.V4Main = { close() { throw new Error('流早就断了'); } };
+      w.r.ctx._hgModalReg = { closeAll() { throw new Error('弹窗表已清'); } };
+      w.r.ctx._subReset = () => { throw new Error('分屏窗格已销毁'); };
+    },
+    (fn) => fn.replace('try { _subReset(); } catch(_) {}', '_subReset();'),
+  ],
+  '终端与面板': [
+    (w) => {
+      w.conn._webgl = { dispose() { throw new Error('上下文已丢失'); } };
+      w.conn.term = { dispose() { throw new Error('终端已经销毁'); } };
+    },
+    (fn) => fn.replace('if (conn.term) { try { conn.term.dispose(); } catch(e){} }',
+                       'if (conn.term) { conn.term.dispose(); }'),
+  ],
+};
+const FAULT_PID = { '编辑器族': 'edit:a', '会话页': 'harness:gui', '终端与面板': 'serial:a' };
+for (const [what, [fault, unguard]] of Object.entries(FAULTS)) {
+  const portId = FAULT_PID[what];
+
+  test(`${what}的关闭链：清理到一半有一步抛错——通知、拆 DOM、出册照常`, () => {
+    const w = closeChain(what, portId);
+    const seen = [];
+    w.r.hook(() => seen.push(w.calls.slice()));
+    fault(w);
+    w.close();
+    assert.deepEqual(seen, [[]], '钩子照常跑了一次，跑的时候 DOM 还在');
+    assert.deepEqual(w.calls, ['tab.remove', 'wrap.remove'], '清理抛错没挡住拆 DOM');
+    assert.equal(portId in w.conns, false, '出册了');
+  });
+
+  test(`对照（变异）：${what}的关闭链不兜住那一步——清理到一半就断了，标签页拆不掉、连接出不了册`, () => {
+    const w = closeChain(what, portId, unguard);
+    fault(w);
+    assert.throws(() => w.close(), '变异体：异常冒了出来');
+    assert.deepEqual(w.calls, [], '变异体：DOM 没拆');
+    assert.equal(portId in w.conns, true, '变异体：没出册——连接成了僵尸');
   });
 }
 

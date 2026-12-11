@@ -140,9 +140,14 @@ function cardView(who, tasks, now, isLead, label) {
   const mine = (tasks || []).filter(t => t && t.owner === who.name);
   const doing = mine.filter(t => t.status === 'in_progress');
   const lastDone = mine.filter(t => t.status === 'completed').slice(-1)[0];
-  const title = doing.length
-    ? doing[0].subject + (doing.length > 1 ? '（另 ' + (doing.length - 1) + ' 个）' : '')
-    : (lastDone ? lastDone.subject : '');
+  // 用户 @ 成员下的指示不在任务板上：它正忙着处理那一句的时候，标题写那一句——不然名下没任务的
+  // 它会被卡片写成「还没有分到任务」（用户：「审核者一直显示还没有分到任务——我明明@了」）
+  const direct = !isLead && who.busy && !!who.direct;
+  const title = direct
+    ? '处理用户的直接指示' + (who.direct_text ? '：' + who.direct_text : '')
+    : doing.length
+      ? doing[0].subject + (doing.length > 1 ? '（另 ' + (doing.length - 1) + ' 个）' : '')
+      : (lastDone ? lastDone.subject : '');
   const state = isLead ? (who.busy ? 'running' : 'free') : memberState(who, tasks);
   const pct = ctxPct(who.ctx_used, who.ctx_window);
   let act, spin = false;

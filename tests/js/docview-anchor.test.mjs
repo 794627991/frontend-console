@@ -146,6 +146,35 @@ test('kindOfPath 认扩展名，剥锚点与行号', () => {
   assert.equal(A.kindOfPath('a/b.docx:12'), 'docx');
 });
 
+test('Office 的宏启用 / 模板 / 放映变体：按基础格式的 kind 认，锚点语法也跟着走', () => {
+  // 用户原话「允许打开xlsm 以及其他类似的拓展文件」。与 tests/test_doc_anchor.py 是同一组用例
+  const VARIANTS = { docm: 'docx', dotx: 'docx', dotm: 'docx',
+    xlsm: 'xlsx', xltx: 'xlsx', xltm: 'xlsx',
+    pptm: 'pptx', potx: 'pptx', potm: 'pptx', ppsx: 'pptx', ppsm: 'pptx' };
+  for (const [ext, kind] of Object.entries(VARIANTS)) {
+    assert.equal(A.kindOfPath('a/b.' + ext), kind, ext);
+    assert.equal(A.kindOfPath('a/b.' + ext.toUpperCase()), kind, ext);
+    assert.equal(A.kindOfPath('a/b.' + ext + '#p:3'), kind, ext);
+  }
+  // 二进制的旧格式与 .xlsb：渲染引擎读不了，不在名单里
+  for (const ext of ['xlsb', 'xlt', 'dot', 'pot', 'pps']) {
+    assert.equal(A.kindOfPath('a/b.' + ext), null, ext);
+  }
+  assert.deepEqual(A.splitAnchor('D:\\docs\\book.xlsm#明细!B2'), { path: 'D:\\docs\\book.xlsm', at: '明细!B2' });
+  assert.deepEqual(A.splitAnchor('D:\\a\\deck.PPTM#slide:3'), { path: 'D:\\a\\deck.PPTM', at: 'slide:3' });
+  assert.deepEqual(A.splitAnchor('D:\\a\\notes.docm#p:3-9'), { path: 'D:\\a\\notes.docm', at: 'p:3-9' });
+  // 变体后面还跟着别的字符的不算切点
+  assert.deepEqual(A.splitAnchor('D:\\a\\my.xlsm.bak'), { path: 'D:\\a\\my.xlsm.bak', at: '' });
+  assert.deepEqual(A.splitAnchor('D:\\a\\my.pptm1'), { path: 'D:\\a\\my.pptm1', at: '' });
+  const r = A.parseAnchor('D:\\docs\\book.xlsm#明细!B2');
+  assert.equal(r.kind, 'xlsx');
+  assert.equal(r.path, 'D:\\docs\\book.xlsm');
+  assert.deepEqual(r.loc, { kind: 'xlsx', sheet: '明细', range: { from: { row: 2, col: 2 }, to: { row: 2, col: 2 } } });
+  const p = A.parseAnchor('deck.pptm#slide:3/shape:7');
+  assert.equal(p.kind, 'pptx');
+  assert.deepEqual(p.loc, { kind: 'pptx', slide: 3, shape: 7 });
+});
+
 test('text：归一化统一空白与换行', () => {
   assert.equal(T.normalize('  a\r\n\tb\u3000c  '), 'a b c');
   assert.equal(T.normalizeKeepLines(' a  b \n c '), 'a b\nc');

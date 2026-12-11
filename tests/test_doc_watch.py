@@ -2123,8 +2123,11 @@ def test_the_real_hook_hands_over_the_panel_types_and_the_opener(tmp_path, monke
     assert not text & set(exts)                         # txt / json：一律不自动打开
     assert tuple(sorted(images)) == tuple(sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE))
     assert dt.AUTO_OPEN_IMAGE_EXTS == tuple(sorted(images))
-    # 办公文档、图片与 md 在名单里；真不在名单里的仍不认
+    # 办公文档、图片与 md 在名单里；真不在名单里的仍不认。宏启用 / 模板 / 放映的变体
+    # （用户原话「允许打开xlsm 以及其他类似的拓展文件」）面板能渲染，所以也在里面
     assert {"pptx", "docx", "pdf", "png", "svg", "md"} <= set(exts)
+    assert {"xlsm", "xltx", "xltm", "docm", "dotx", "dotm",
+            "pptm", "potx", "potm", "ppsx", "ppsm"} <= set(exts)
     assert not {"py", "zip", "csv", "txt", "json"} & set(exts)
     assert set(images) <= set(exts)
     seen = []

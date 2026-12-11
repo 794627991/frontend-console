@@ -34,7 +34,7 @@ description: 和用户一起看 Word（.docx）文档时用。用户想打开、
 
 ## 注意
 
-- 只支持 .docx。旧格式 .doc 不能直接打开：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .docx 再打开——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to docx --outdir out 文件.doc`；没装就请用户在 Word 里另存为 .docx。
+- 支持 .docx，以及与它同构的 .docm（启用宏的文档）、.dotx / .dotm（模板）；分屏里只读显示，宏不会运行。旧格式 .doc 不能直接打开：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .docx 再打开——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to docx --outdir out 文件.doc`；没装就请用户在 Word 里另存为 .docx。
 - 分屏里的排版接近、但不完全等于 Microsoft Word（分页是按渲染结果算的）。评论细微的版式之前先确认。
 - 不要把整份文档贴进对话；简短引用，用 `show_in_viewer` 指过去。
 - 工具报「文档面板没有响应」时如实告诉用户（AI 会话页需要开着），不要反复重试。

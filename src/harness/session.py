@@ -261,8 +261,10 @@ class HarnessSession:
         self._team_halt = False
         self._team_held = ""
         # 用户 @ 了这个成员（团队：用户直接下达）：这一回合是那条消息触发的，收尾时把
-        # 最终文字回显给用户。只在内存里
+        # 最终文字回显给用户。只在内存里。team_direct_text 是那句话的摘要（任务面板的卡片
+        # 标题用：用户直接下的指示不在任务板上，名下没任务也别说它「还没有分到任务」）
         self.team_direct_turn = False
+        self.team_direct_text = ""
 
     # ---- 元数据同步 ----
     @property
@@ -1279,7 +1281,7 @@ class HarnessSession:
 
     # ---- durable 输入账本 ----
     def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
-                    machine=False, key=None, direct=False):
+                    machine=False, key=None, direct=False, direct_note=""):
         """busy 期输入入队（服务端真源）。事件流同步 input_admitted，前端
         队列 UI 与本地状态由事件驱动——连接在别的设备也能看到同一条队列。
         eid：客户端预生成 id（POST 与 SSE 事件赛跑的防双画锚点），合法即
@@ -1288,7 +1290,8 @@ class HarnessSession:
         泵，但不发 input_admitted、不进给前端的队列视图（用户没排过它，见
         _inbox_user_view）。要「同 key 合并」用 queue_machine。
         direct：这条是用户 @ 成员时给的——泵发出它时在会话上记一笔，那一回合的最终
-        文字回显给用户（见 _turn_end）。"""
+        文字回显给用户（见 _turn_end）。direct_note：用户那句话的摘要，跟着这条走——
+        排着几条时，泵发出的那一条带哪句，面板卡片上就是哪句。"""
         import uuid as _uuid
         if not (isinstance(eid, str) and 6 <= len(eid) <= 32
                 and all(c in "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -1307,6 +1310,7 @@ class HarnessSession:
                 entry["key"] = key or "machine"
             if direct:
                 entry["direct"] = True
+                entry["direct_note"] = str(direct_note or "")
             self._inbox.append(entry)
         if not machine:    # 机器条目不进队列界面：不发 admitted
             self.emit({"kind": "input_admitted", "id": entry["id"],
@@ -1547,6 +1551,9 @@ class HarnessSession:
                 # 用户 @ 过这个成员的那条：发出去才算它触发的回合，收尾时最终文字回显给
                 # 用户。没发出去就没有这一回合——标记不能留给它的下一个
                 self.team_direct_turn = bool(e.get("direct")) and bool(ok)
+                if self.team_direct_turn:
+                    # 摘要跟着发出去的这一条走：排着的几条里，别的条的不能留到这一轮的卡片上
+                    self.team_direct_text = str(e.get("direct_note") or "")
                 if not ok:
                     # 失败回插队首 + 重发 admitted 事件——前端把条目加回队列 UI
                     # （可见可删）；不 emit input_discarded（「作废」语义会在竞态

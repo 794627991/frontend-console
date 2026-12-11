@@ -27,7 +27,7 @@ description: 和用户一起看演示文稿（.pptx）时用。用户想打开�
 
 ## 注意
 
-- 只支持 .pptx。旧格式 .ppt 不能直接打开：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .pptx 再打开——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to pptx --outdir out 文件.pptx`；没装就请用户在 PowerPoint 里另存为 .pptx。
+- 支持 .pptx，以及与它同构的 .pptm（启用宏的演示文稿）、.potx / .potm（模板）、.ppsx / .ppsm（放映）；分屏里只读显示，宏不会运行。旧格式 .ppt 不能直接打开：装了 LibreOffice（设置 → 外部依赖安装）时，用启动器转成 .pptx 再打开——`fc-python "${FC_SKILLS_DIR}/_shared/fc_libreoffice.py" run -- --convert-to pptx --outdir out 文件.pptx`；没装就请用户在 PowerPoint 里另存为 .pptx。
 - 读到的是文字。图表里的数据、图片的内容读不出来；需要看画面时，装了 LibreOffice 才能把幻灯片转成图片：先用启动器转成 PDF（`… run -- --convert-to pdf --outdir out deck.pptx`），再用预置的 PyMuPDF 渲染——`fc-python -c "import fitz,sys; d=fitz.open(sys.argv[1]); d[int(sys.argv[2])-1].get_pixmap(dpi=110).save(sys.argv[3])" out/deck.pdf 3 slide3.png`。没装 LibreOffice 就如实告诉用户你看不到画面。
 - 分屏里的排版接近、但不完全等于 PowerPoint；这台机器上没有的字体会被替换成相近的。评论细微的版式之前先确认，并说明差异可能来自渲染器。
 - 分屏的定位和高亮只到幻灯片这一级；要指到某个形状，`quote` 给出那句话的原文，它会在这张幻灯片里被标出来，或者用文字说明它在画面上的位置。

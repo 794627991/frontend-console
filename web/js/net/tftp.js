@@ -438,7 +438,10 @@ async function _hfsRestartChain(port) {
     // 端口起回来，随后那一条链接着往用户要的端口切
     const stay = _hfsRestartWant;
     _httpFilePort = stay ? stay.port : _hfsRestartSafe;
-    $('httpFilePort').textContent = ' : ' + _httpFilePort;   // 轮询在途时刷新会被跳过，这里先摆正
+    // 正在编辑就不动这一格（与状态刷新同一道判定）：重写会把输入框连同没敲完的端口一起清掉，
+    // 失焦又把它当成一次提交。编辑自己收尾时显示的是变量里的现行值
+    const cell = $('httpFilePort');
+    if (!cell.dataset.editing) cell.textContent = ' : ' + _httpFilePort;   // 轮询在途时刷新会被跳过，这里先摆正
     await _hfsBackOn(_hfsRestartSafe, e, stay ? stay.port : 0);
   }
   refreshTftp();
@@ -459,7 +462,7 @@ async function _hfsBackOn(back, why, next) {
   showBanner('HFS 端口切换失败：' + reason +
     (lost || (next ? '，先退回 ' + back + '，接着改往 ' + next : '，已退回 ' + back)), 5000, true);
 }
-// 端口内联编辑（仿 _tftpInlineDirInput）：回车提交 / Esc 取消 / 失焦中止
+// 端口内联编辑（仿 _tftpInlineDirInput）：回车提交 / Esc 取消 / 失焦时按回车算（点到别处就算提交）
 $('httpFilePort').addEventListener('click', e => {
   e.stopPropagation();
   const span = $('httpFilePort');
@@ -477,7 +480,9 @@ $('httpFilePort').addEventListener('click', e => {
     if (done) return; done = true;
     delete span.dataset.editing;
     const v = input.value.trim();
-    if (apply && v && v !== old) {
+    // 比的是变量里的现行端口，不是进编辑时显示的那个：编辑期间改端口的链可能已经失败退回，
+    // 这时原样回车就是「再试一次」
+    if (apply && v && v !== String(_httpFilePort)) {
       const n = parseInt(v, 10);
       if (n >= 1 && n <= 65535) {
         const prev = _httpFilePort;
@@ -489,7 +494,8 @@ $('httpFilePort').addEventListener('click', e => {
       }
       showBanner('端口号无效（1-65535）', 4000, true);
     }
-    span.textContent = ' : ' + old;
+    // 显示回到变量里的现行端口，不是进编辑时看到的那个：编辑期间改端口的链可能已经失败退回了
+    span.textContent = ' : ' + _httpFilePort;
   };
   input.addEventListener('keydown', ev => {
     ev.stopPropagation();

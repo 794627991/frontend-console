@@ -32,8 +32,10 @@
 就先按编队建一个。
 
 用户 @ 岗位（POST /direct）：负责人输入框里行首写「@岗位 正文」，工具直接投给成员，不经
-负责人的模型转达（规则只有 roster.parse_direct 一份）。负责人要知道这件事（用户拍板
-「要知情」）：直达与成员的答复都走上面三条路，成员答复的文字另回显到负责人会话流。
+负责人的模型转达（规则只有 roster.parse_direct 一份）。这件事不叫醒负责人：负责人空闲时不发、
+在忙时不入账、在 team_wait 里也不推给它——那是用户跟那个成员说的，不是对负责人说的；负责人
+会话流里画一行、板上有这笔账，它主动看板时读得到。成员对用户的答复仍走上面三条路让负责人
+知道（用户拍板「要知情」），回显的文字另落在负责人会话流里。
 
 岗位自动接（_auto_dispatch）：编队里触发方式是「自动接」的岗位，在板上出现标了它原型
 的待处理任务（依赖齐、没人持有）时自己接走。每次改板之后看一眼，不加轮询器；范围只
@@ -71,7 +73,8 @@ POLL_MAX_WAIT = 4.0         # 单次 poll 最多挂多久——必须短于后�
 BACKGROUND_MAX = 2000       # 岗位就位时带给它的负责人会话背景（原文摘录）的总字数上限
 DIRECT_TEXT_MAX = 20000     # 用户 @ 成员的一条消息的长度上限（附件路径行不计）
 REPLY_ECHO_MAX = 4000       # 成员答复回显到负责人会话流的字数上限（完整过程在成员的页签里）
-TELL_LEAD_DIRECT = True     # 直达与成员的答复要不要走三条路让负责人知道（用户拍板「要知情」）
+TELL_LEAD_DIRECT = True     # 成员对用户的答复要不要走三条路让负责人知道（用户拍板「要知情」）；
+                            # 用户的直达不走这三条路，不受它管
 
 _wait_lock = threading.Lock()
 _waiting = {}       # root_sid -> 此刻挂着几个 team_wait（成员写入时不投递，见模块说明）
@@ -151,7 +154,8 @@ def _run_state(s):
     调用方在请求线程，会话的 reader 线程在改那些结构。"""
     if s is None:
         return {"alive": False, "busy": False, "busy_since": None, "tool": None,
-                "bg_shells": [], "ctx_used": 0, "ctx_window": 0, "model": None}
+                "bg_shells": [], "ctx_used": 0, "ctx_window": 0, "model": None,
+                "direct": False, "direct_text": ""}
     try:
         shells = [dict(x) for x in list(dict(getattr(s, "_bg_shells", {})).values())[:20]]
     except Exception:
@@ -167,7 +171,10 @@ def _run_state(s):
             "busy_since": (s.busy_since if s.busy else None),
             "tool": s.tool_now(), "bg_shells": shells,
             "ctx_used": used if 0 < used <= win else 0, "ctx_window": win,
-            "model": s.live_model or s.model or None}
+            "model": s.live_model or s.model or None,
+            # 这一轮是用户 @ 出来的（用户直接下的指示不在任务板上，卡片标题另有来处）
+            "direct": bool(getattr(s, "team_direct_turn", False)),
+            "direct_text": str(getattr(s, "team_direct_text", "") or "")}
 
 
 def _window_of(s):
@@ -287,19 +294,20 @@ def _change_text(who, action, r):
 
 
 def _relevant(events, task_ids):
-    """team_wait 该叫醒负责人的流水：负责人自己的操作不算（它等的是成员）；
-    给了 task_ids 就只留这些任务的，外加与任务无关的整队事件（成员来了走了、板坏过、
-    岗位没接成任务、用户直达、成员答复用户）。"""
+    """team_wait 该叫醒负责人的流水：负责人自己的操作不算（它等的是成员）；用户 @ 成员也不算
+    （用户拍板「我让审核审计代码，负责人也开始了审计！这是明显的错误」——那是用户跟那个成员
+    说的，推给负责人就是让它以为这句话是对它说的）；给了 task_ids 就只留这些任务的，外加与
+    任务无关的整队事件（成员来了走了、板坏过、岗位没接成任务、成员答复用户）。"""
     out = []
     for e in events:
-        if e.get("actor") == _T.LEAD:
+        if e.get("actor") == _T.LEAD or e.get("kind") == "direct":
             continue
         if task_ids:
             if e.get("task"):
                 if e["task"] not in task_ids:
                     continue
             elif e.get("kind") not in ("spawn", "member_removed", "corrupt",
-                                       "dispatch_blocked", "direct", "reply"):
+                                       "dispatch_blocked", "reply"):
                 continue
         out.append(e)
     return out
@@ -705,14 +713,16 @@ def _spawn(s, root, caller, args):
             "note": "" if ok else "成员已拉起但首条说明没发出去（%s）——用 team_send 重发" % _err}
 
 
-def _deliver(ms, text, name=None, images=None, files=None, direct=False):
+def _deliver(ms, text, name=None, images=None, files=None, direct=False, direct_note=""):
     """把一条消息交给成员：在忙就排进它的收件箱（它看得见这条队列）；进程被回收了
     先复活；否则直接发。返回 "queued" / "sent"；续不上、发不出去抛 TeamError。
     direct：这条是用户 @ 给它的——在成员会话上记一笔，这一轮结束时的最终文字回显给
-    用户（排队的记在账本条目上，泵发出时带过来）。"""
+    用户（排队的记在账本条目上，泵发出时带过来）。direct_note：用户那句话的摘要，
+    任务面板的卡片标题用；它同样记在条目上——连着 @ 两条，成员在答前一条的时候
+    卡片上不能是后一条的摘要。"""
     who = name or getattr(ms, "team_name", None) or "成员"
     if ms.busy:
-        ms.queue_admit(text, images, files, direct=direct)
+        ms.queue_admit(text, images, files, direct=direct, direct_note=direct_note)
         return "queued"
     if not ms.alive and not ms.revive_if_dead():
         raise _T.TeamError("成员 %s 的会话续不上了（没有可恢复的上下文）" % who,
@@ -722,6 +732,7 @@ def _deliver(ms, text, name=None, images=None, files=None, direct=False):
         # 发出去才算：这一回合已经起了，收尾时回显。发之前就记的话，没发出去的那次
         # 会把这个标记留给成员的下一个回合——那一轮的话就被当成「答复用户」回显了
         ms.team_direct_turn = True
+        ms.team_direct_text = direct_note
     if not ok:
         raise _T.TeamError("发给 %s 没发出去：%s" % (who, err), "TEAM_SEND_FAILED")
     return "sent"
@@ -1091,11 +1102,15 @@ def team_roster_set():
 # 回答用户看得到）写在成员版协作约定里。这里只放一行：这条消息在成员的页签里是按用户
 # 气泡画的，长篇说明会原样出现在那儿。还没就位的成员，它接在就位说明后面
 DIRECT_TAG = "【用户直接指示】"
+# 成员答复的知情通知后面跟着的那一段：说清这是回显、不是给负责人的任务——负责人被叫醒之后
+# 读到的是成员对用户说的话，不说清它会当成自己要接的活
+ECHO_NOTE = "（这是回显给你知情的，不是给你的任务：用户在直接跟它说，不要替它做、不要复述，等用户的下一条）"
+DIRECT_NOTE_MAX = 80       # 任务面板的卡片标题上「处理用户的直接指示：…」带的那句摘要的上限
 
 
 def _tell_lead(root, text):
-    """用户 @ 成员的事让负责人知道（用户拍板「要知情」）：走三条路（在等 → 板上的
-    流水它自己读到；在忙 → 入账；空闲 → 叫醒；叫停期间压着）。"""
+    """成员对用户的答复让负责人知道（用户拍板「要知情」）：走三条路（在等 → 板上的流水它
+    自己读到；在忙 → 入账；空闲 → 叫醒；叫停期间压着）。用户的直达不走它。"""
     if not TELL_LEAD_DIRECT:
         return
     _wake_lead(root, text)
@@ -1125,7 +1140,7 @@ def _member_replied(ms, result):
                        "text": text[:REPLY_ECHO_MAX]})
         _SVC.note(root, "reply", "答复了用户：%s" % (text[:_T.EVENT_TEXT_MAX] or "（这一轮没有文字答复）"),
                   member=name, actor=name)
-        _tell_lead(root, "「%s」答复了用户：%s" % (name, text[:300] or "（这一轮没有文字答复）"))
+        _tell_lead(root, "「%s」答复了用户：%s%s" % (name, text[:300] or "（这一轮没有文字答复）", ECHO_NOTE))
     except Exception:
         log.exception("成员 %s 的答复没能回显给用户", name)
 
@@ -1155,6 +1170,9 @@ def team_direct():
     body = str(data.get("prefix") or "") + body
     if not body.strip() and not images and not files:
         return _err("TEAM_INVALID_ARGUMENT", "@ 了岗位，后面写上要对它说的话")
+    # 任务面板用：这一轮是用户 @ 出来的，名下没有任务也不能显示成「还没有分到任务」。
+    # 摘要记在消息上（_deliver）：成员在答哪一句，卡片上就是哪一句
+    note = " ".join(body.split())[:DIRECT_NOTE_MAX]      # 卡片标题是一行：换行压成空格
     try:        # 先全部解析，再动手：配了却用不了的岗位在这里就报，不留半截
         for post in targets:
             _member_launch(s, post["archetype"], post_id=post["id"])
@@ -1171,7 +1189,7 @@ def team_direct():
             m = _SVC.member_on_post(_STORE.load(root), post["id"])
             if m is not None:
                 _m, ms = _member_session(root, m["name"])
-                state = _deliver(ms, msg, m["name"], images, files, direct=True)
+                state = _deliver(ms, msg, m["name"], images, files, direct=True, direct_note=note)
                 results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
                                 "created": False, "queued": state == "queued", "sent": state == "sent"})
                 continue
@@ -1180,7 +1198,7 @@ def team_direct():
                 images, files)
             if not created:       # 等到锁的时候别的请求已经把它建起来了：走投递
                 _m, ms = _member_session(root, m["name"])
-                state = _deliver(ms, msg, m["name"], images, files, direct=True)
+                state = _deliver(ms, msg, m["name"], images, files, direct=True, direct_note=note)
                 results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
                                 "created": False, "queued": state == "queued", "sent": state == "sent"})
             elif first_err:
@@ -1189,6 +1207,7 @@ def team_direct():
                                 "err": "成员已就位，但这句话没发出去（%s）——再 @ 一次" % first_err})
             else:
                 ms.team_direct_turn = True
+                ms.team_direct_text = note
                 results.append({"post": post["name"], "member": m["name"], "sid": ms.sid,
                                 "created": True, "sent": True})
         except _T.TeamError as e:
@@ -1206,10 +1225,9 @@ def team_direct():
     except Exception:
         log.exception("用户直达的那一行没能画进负责人会话流")
     _SVC.note(root, "direct", "→ %s：%s" % (told, body.strip()), actor=_T.USER)
-    # 没有一个送到的，用户已经在状态行里看到原因了，不为这个叫醒负责人
-    if any(r.get("sent") or r.get("queued") for r in results):
-        _tell_lead(root, "用户直接向%s下达了：%s（已经送到，你不用转达；与你之后的安排冲突时"
-                         "以用户的为准）" % (told, body.strip()[:300]))
+    # 不叫醒负责人（用户拍板「我让审核审计代码，负责人也开始了审计！这是明显的错误」）：这句话
+    # 是用户对那个成员说的，推给负责人的模型就是让它以为是对它说的。负责人会话流里上面那一行、
+    # 板上这笔账就是它的知情，team_wait 也不把 direct 当成员的动态推给它（_relevant）
     return jsonify({"ok": True, "direct": True, "results": results})
 
 

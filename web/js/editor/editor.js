@@ -24,7 +24,7 @@ import { detectLangByShebang, monacoCreate, monacoLangFor } from './monaco-bridg
 import { $, _HK, _dropZoneOf, _fmtSize, activePortId, connections, esc, hkMatch,
   notifyTask, notifyTaskDone, portList, set_activePortId, showBanner, sortKeyFn, tabs,
   termArea } from '../core/util.js';
-import { _initTabDrag, registerTabKind, removeConn, runEditorCloseGuards, runTabDisposed,
+import { _initTabDrag, addTabMenuItems, registerTabKind, removeConn, runEditorCloseGuards, runTabDisposed,
   setEditorClose, setEditorStatText, switchTab, tabKindApi, tabKindSpec, tabSignal, takeTabBack } from '../core/tabs.js';
 import { _edConfirm } from '../core/dialog.js';
 import { fileOpenerFor, onRecentOpen, registerSmartOpener } from '../core/file-open.js';
@@ -139,7 +139,7 @@ function buildEditorTab(name, content, extPath, fileMtime, draftExt) {
       <div class="log-viewer-toolbar">
         <button class="lv-btn" data-ed-action="save" title="Ctrl+S"><span>${ICO16.save}</span> 保存</button>
         <button class="lv-btn" data-ed-action="saveas" title="Ctrl+Shift+S">另存为…</button>
-        <button class="lv-btn" data-ed-action="rename" title="双击标签页标题可快捷改名">重命名</button>
+        <button class="lv-btn" data-ed-action="rename" title="给这个文件改名（标签页右键菜单里也有；标签看得见时双击标题也行）">重命名</button>
         <button class="lv-btn" data-ed-action="search" title="Ctrl+F 全局搜索（支持正则/排除）">${ICO16.search} 搜索</button>
         <button class="lv-btn" data-ed-action="outline" title="显示/隐藏右侧大纲面板">${ICO16.note} 大纲</button>
         <button class="lv-btn" data-ed-action="links" title="显示/隐藏双链面板（链入/链出/标签）" style="display:none;">${ICO16.link} 链接</button>
@@ -1373,12 +1373,42 @@ function _edExt(label) {
   const i = label.lastIndexOf('.');
   return i > 0 ? label.slice(i) : '';
 }
+// 改名输入框挂哪儿：标签标题看得见就挂标签里（原样）；标签被抽屉收了起来（抽屉模式下同类标签
+// 两个以上时标题不显示，宽度量出来是 0）就挂到这个编辑器的工具栏上。往看不见的标签里挂的话
+// focus() 不生效、blur 也永远不来，「正在改名」的标记就卡死了，之后保存、另存为、重命名、
+// Ctrl+S 全都没反应（用户拍板「抽屉模式下，已打开多编辑器情况下，新建任意txt文件，点击保存，
+// 另存为，重命名无效」）
+function _edRenameHost(conn) {
+  if (conn.tab && conn.tab.offsetWidth > 0) {
+    const label = conn.tab.querySelector('.label');
+    if (label) return { box: label };
+  }
+  // 查不到重命名按钮就不开：清空宿主那一步会把宿主里的东西全清掉，宿主不能是整个面板
+  const btn = conn.wrap ? conn.wrap.querySelector('[data-ed-action="rename"]') : null;
+  return btn ? { box: btn.parentNode, before: btn } : null;
+}
+function _edRenameAbort(conn) {
+  const inp = conn._renameInp;
+  conn._renaming = false;
+  conn._renameInp = null;
+  if (inp) inp.remove();
+  _edMarkTab(conn);
+}
 function edRenamePrompt(conn) {
-  if (!conn || conn._renaming) return;
-  const label = conn.tab.querySelector('.label');
+  if (!conn) return;
+  // 上一次改名还挂着、输入框却没拿着焦点：它挂的地方看不见，focus() 没生效、失焦也就永远
+  // 不来——这是卡住的残局，收掉重开；拿着焦点的是正在改，不重复开
+  const stuck = conn._renameInp;
+  if (stuck) {
+    if (document.activeElement === stuck) return;
+    _edRenameAbort(conn);
+  }
+  const host = _edRenameHost(conn);
+  if (!host) { showBanner('这个编辑器里没有放改名输入框的位置', 4000, true); return; }
   conn._renaming = true;
   const curExt = conn.onDisk ? _edExt(conn.meta.label) : (conn.draftExt || '.note');  // 后缀：草稿按「新建文件」所选，落盘保留原后缀
   const inp = document.createElement('input');
+  conn._renameInp = inp;
   inp.type = 'text';
   inp.className = 'tab-rename-input';
   // 宽度跟随内容自适应（ch 单位近似等宽字符宽度）
@@ -1393,14 +1423,15 @@ function edRenamePrompt(conn) {
       }
     }).catch(() => {});
   }
-  label.textContent = '';
-  label.appendChild(inp);
+  if (host.before) host.box.insertBefore(inp, host.before);
+  else { host.box.textContent = ''; host.box.appendChild(inp); }
   inp.focus(); inp.select();
   fit();
   inp.addEventListener('input', () => { inp._userEdited = true; fit(); });
   const finish = async (commit) => {
     if (!conn._renaming) return;
     conn._renaming = false;
+    conn._renameInp = null;
     const base = inp.value.trim();
     inp.remove();
     // 输入只输入了新后缀形式（如 '.md'）→ 主名沿用原值只换后缀
@@ -2798,6 +2829,18 @@ if (btnOpen) {
   };
 }
 
+// 标签右键菜单里的「重命名」：抽屉模式把同类标签收进了胶囊，标签标题（双击改名的那一处）看不见，
+// 这里是另一处进得来的入口。列表里右键的多半不是当前标签：先切过去，输入框才有看得见的地方挂
+addTabMenuItems(function (pid, conn) {
+  if (!conn || !conn.meta || conn.meta.kind !== 'editor' || conn.extPath) return [];
+  return [
+    { icon: ICO16.pencil, label: conn.onDisk ? '重命名' : '命名并保存…',
+      // 右键的已是当前标签就不再切：切标签会让正文在下一帧抢焦点，改名输入框一闪就被「确认」
+      action: () => { if (pid !== activePortId) switchTab(pid); edRenamePrompt(conn); } },
+    { sep: true },
+  ];
+});
+
 // 编辑器类型在 tab 注册表上登记自己的联动（终端核心 / util.js 不反向依赖
 // 本文件）。分组关闭跳过逐 tab 脏确认：分组关闭已给过一次总确认。
 // 编辑器族里由别的域复用编辑器 tab 框架的类型一并在这里登记
@@ -2806,6 +2849,8 @@ registerTabKind('editor', {
   onActivate(conn) {
     // 编辑器 tab：.note 聚焦 Editor.js 区，.txt 聚焦 textarea；这一帧里标签页关了就不聚焦
     raf(() => {
+      // 正在改名：焦点在改名输入框上。这时把焦点挪回正文，输入框一失焦就是「确认」
+      if (conn._renaming) return;
       try {
         if (conn.editor && conn.holder) {
           const ce = conn.holder.querySelector('.codex-editor [contenteditable]');

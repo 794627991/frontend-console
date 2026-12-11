@@ -269,6 +269,12 @@ function pathTail(p) {
 // 本文件只依赖 util / icons。
 // ============================================================
 
+/** 「全部标签」按钮上写什么。按钮宽度是定死的，文字得留出余量：三位数贴着边框，封在 99，
+ *  确切的数目在 title 里。 */
+function _tabOverflowLabel(count) {
+  return { text: '⋮ ' + (count > 99 ? 99 : count), title: count ? '所有标签页（' + count + '）' : '所有标签页' };
+}
+
 // Tab 栏双模式（Chrome 平铺 / Edge 分组抽屉）+ Pin
 ;(function _tabOverflowInit() {
   const tabsEl = document.getElementById('tabs');
@@ -614,17 +620,16 @@ function pathTail(p) {
 
   // ===== 平铺模式（Chrome）：自动收缩 + ⋮ 溢出 =====
   function checkOverflow() {
-    const has = tabsEl.scrollWidth > tabsEl.clientWidth;
-    // flex 压缩能把 tab 全压到 28px 图标态而不触发 scrollWidth
-    // 溢出——无标题无 ✕ 又无 ⋮ 兜底，用户完全无法辨识 tab。tab 压破 50px
-    // （标题将不可读）即视为需要 ⋮
-    const tight = [...tabsEl.querySelectorAll('.tab')].some(t => {
-      const w = t.getBoundingClientRect().width;
-      return w > 0 && w < 50;
-    });
+    // 「全部标签」常驻：两种模式下都从它看到全部标签（用户拍板「平铺模式反而没有红框的下拉」）——
+    // 平铺模式下光看有没有溢出会漏掉「标签被压成图标态、看不到标题」
     const count = Object.keys(connections).filter(k => connections[k] && connections[k].tab).length;
-    btn.style.display = has || tight || (_tabMode === 'drawer' && count > 0) ? '' : 'none';
-    btn.textContent = '⋮ ' + count;
+    btn.style.display = count > 0 ? '' : 'none';
+    // 只在数字变了的时候重写内容：这里定时跑，正按着按钮的那一下赶上重写，click 就丢了
+    if (btn._count === count) return;
+    btn._count = count;
+    const label = _tabOverflowLabel(count);
+    btn.textContent = label.text;
+    btn.title = label.title;
   }
 
   // ===== 分组下拉 =====
@@ -854,8 +859,8 @@ function pathTail(p) {
       btn.draggable = true;
       drawerBar.appendChild(btn);
     });
-    // 插到右缘 sticky 区（tab-bar-actions/⋮）之前——与所有 tab 的插入位一致
-    const anchor = tabsEl.querySelector('.tab-bar-actions') || btn;
+    // 插到右缘按钮组之前（与所有 tab 的插入位一致）；按钮组不在就追加到末尾——别拿「全部标签」按钮兜底，它不是标签栏的直接子元素
+    const anchor = tabsEl.querySelector('.tab-bar-actions');
     // 一个可分组都没有时不建空抽屉栏——空 bar 虽 0x0
     // 不可见，但 flex margin 仍占 4px 幽灵间隙，且选择器语义污染
     if (!order.length) { drawerBar = null; checkOverflow(); return; }

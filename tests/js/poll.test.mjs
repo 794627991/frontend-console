@@ -341,7 +341,28 @@ test('对照（变异）：不查间隔——间隔为 0 的轮询悄悄成了�
   const c = clock(t);
   let calls = 0;
   const p = bad(() => { calls++; }, { ms: 0 });
-  await c.advance(10);                        // 间隔按 0 算：10 毫秒里一拍接一拍
-  assert.ok(calls > 100, '变异体：忙轮询（10 毫秒里发了 ' + calls + ' 拍）');
+  // 间隔按 0 算：一拍接一拍排不完，假时钟到上限就抛（不是悄悄停下——那的话这条对照永远绿）
+  await assert.rejects(c.advance(10), /忙轮询/, '变异体：一拍接一拍排不完');
+  assert.ok(calls > 100, '变异体：忙轮询（抛之前已经发了 ' + calls + ' 拍）');
   p.stop();
+});
+
+test('假时钟：被测代码自己排自己——推进时抛错，不悄悄停下', async (t) => {
+  const c = clock(t);
+  let fired = 0;
+  const loop = () => { fired++; setTimeout(loop, 0); };
+  setTimeout(loop, 0);
+  // 悄悄停下的话，后面那一串定时器没跑，用例却照常通过
+  await assert.rejects(c.advance(5), /忙轮询/, '到上限还没排完必须抛');
+  assert.ok(fired > 900, '抛之前确实触发了这么多（' + fired + '）');
+});
+
+test('假时钟：排得完的就不抛——自己排自己但有限次', async (t) => {
+  const c = clock(t);
+  let fired = 0;
+  const step = () => { fired++; if (fired < 900) setTimeout(step, 0); };
+  setTimeout(step, 0);
+  await c.advance(5);
+  assert.equal(fired, 900);
+  assert.equal(c.pending(), 0, '都跑完了');
 });

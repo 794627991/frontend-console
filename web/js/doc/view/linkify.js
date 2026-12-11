@@ -24,7 +24,7 @@
 // 用户令：md / txt / json 也进文档面板，这里跟着认（否则 AI 回复里的
 // `docs/报告.md` 仍不可点）。与 doc/view/anchor.js 的 EXT_KIND、src/doc/doc_anchor.py
 // 的 EXT_KIND 与 split_anchor 正则逐项对应——四处都是手写名单，加一种类型四处一起改
-const EXT = 'docx|doc|pdf|xlsx|xls|csv|pptx|ppt|png|jpe?g|gif|webp|bmp|ico|svg|md|txt|json';
+const EXT = 'docx|doc|docm|dotx|dotm|pdf|xlsx|xls|xlsm|xltx|xltm|csv|pptx|ppt|pptm|potx|potm|ppsx|ppsm|png|jpe?g|gif|webp|bmp|ico|svg|md|txt|json';
 const EXT_RE = new RegExp('\\.(?:' + EXT + ')$', 'i');
 
 /**

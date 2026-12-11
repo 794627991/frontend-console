@@ -628,6 +628,12 @@ NODE_TEST_FILES = [
     # 技能面板的技能库弹层（harness/skills.js）：定时续跑与在途结果认「弹层还开着没」——开着照常续跑、
     # 关了不再往下跑、关了再开或标签页关了之后不写、在途的「已安装」回来不补译；带变异对照
     "tests/js/skills-close.test.mjs",
+    # 标签栏右上的「全部标签」按钮（core/tabs.js 的 checkOverflow）：两种模式下有标签就显示、数字是
+    # 打开的标签数、数字没变不重写内容；它和旁边两个按钮的尺寸同出一条规则（读真实的样式表）
+    "tests/js/tab-overflow.test.mjs",
+    # 文档查看器的「全功能编辑」按钮（doc/office-viewer.js）：只给 OnlyOffice 真能编辑的格式，
+    # 宏启用 / 模板 / 放映的变体不给；带变异对照
+    "tests/js/office-viewer-edit.test.mjs",
 ]
 
 

@@ -100,7 +100,10 @@ def test_file_info_rejects_unc_path(unc):
 
 def test_validate_accepts_all_kinds(tmp_path):
     for name, kind in [("a.docx", "docx"), ("a.pdf", "pdf"), ("a.xlsx", "xlsx"),
-                       ("a.pptx", "pptx"), ("a.png", "image"), ("a.SVG", "image")]:
+                       ("a.pptx", "pptx"), ("a.png", "image"), ("a.SVG", "image"),
+                       ("a.docm", "docx"), ("a.dotx", "docx"), ("a.DOTM", "docx"),
+                       ("a.XLSM", "xlsx"), ("a.xltx", "xlsx"), ("a.xltm", "xlsx"),
+                       ("a.pptm", "pptx"), ("a.potx", "pptx"), ("a.ppsm", "pptx")]:
         p = tmp_path / name
         p.write_bytes(b"x")
         _, k = st.validate_path(str(p))
@@ -370,6 +373,72 @@ def test_panel_read_still_rejects_unknown_types(text_client, tmp_path):
     r = _read(text_client, p)
     assert r.status_code == 400
     assert "不支持的文件类型" in r.get_json()["err"]
+
+
+# ---------------- Office 的宏启用 / 模板 / 放映变体 ----------------
+# 用户原话：「允许打开xlsm 以及其他类似的拓展文件」。它们与基础格式同构，面板按基础格式的 kind
+# 只读显示。读文件的接口有一份独立手写的白名单——漏了的话，AI 让面板打开一份 .xlsm 就停在 400 上。
+
+OFFICE_VARIANTS = ("docm", "dotx", "dotm", "xlsm", "xltx", "xltm",
+                   "pptm", "potx", "potm", "ppsx", "ppsm")
+
+
+def test_panel_reads_office_variants(text_client, tmp_path):
+    for ext in OFFICE_VARIANTS:
+        body = b"PK\x03\x04" + ext.encode("ascii")
+        p = tmp_path / ("a." + ext)
+        p.write_bytes(body)
+        r = _read(text_client, p)
+        assert r.status_code == 200, ext
+        assert r.data == body, ext      # 原样返回字节，怎么渲染是引擎的事
+    # 对照：二进制的旧格式、二进制工作簿与无关类型照样拒
+    for name in ("a.xlsb", "a.xlt", "a.dot", "a.pot", "a.pps", "a.py"):
+        p = tmp_path / name
+        p.write_bytes(b"x")
+        r = _read(text_client, p)
+        assert r.status_code == 400 and "不支持的文件类型" in r.get_json()["err"], name
+
+
+def test_the_editor_its_save_callback_and_the_pdf_conversion_do_not_take_the_variants(
+        text_client, tmp_path, monkeypatch):
+    """变体只开查看：OnlyOffice 编辑器的配置、保存写回、Word / PowerPoint 转 PDF 这三条不认
+    它们。写回那个端点无鉴权、会覆写文件，白名单不跟着查看的那份扩大；带宏的文件也不交给
+    Office 的自动化去打开。这里的三条都打桩——不探测、不连文档服务、不拉起外部命令。"""
+    from src.doc import office_routes as OR
+    monkeypatch.setattr(OR, "_ds_probe", lambda: "http://127.0.0.1:1/")
+    monkeypatch.setattr(OR, "_ds_jwt_secret", lambda: "")
+    booms = []
+
+    def _boom(path):
+        booms.append(path)
+        raise AssertionError("不许走到转 PDF：那会拉起 PowerShell 和 Office")
+    monkeypatch.setattr(OR, "_office_topdf", _boom)
+    monkeypatch.setattr("urllib.request.urlretrieve", lambda *a, **k: booms.append("urlretrieve"))
+    for ext in OFFICE_VARIANTS:
+        p = tmp_path / ("a." + ext)
+        p.write_bytes(b"PK\x03\x04")
+        q = urllib.parse.quote(str(p))
+        r = text_client.get("/api/office/ds/config?path=" + q)
+        assert r.status_code == 400 and "不支持" in r.get_json()["err"], ext
+        r = text_client.post("/api/office/ds/callback?path=" + q,
+                             json={"status": 2, "url": "http://127.0.0.1:1/x"})
+        assert r.status_code == 400, "写回的白名单把它挡在外面"
+        r = text_client.get("/api/office/read?path=" + q + "&aspdf=1")
+        assert r.status_code == 200 and r.data == b"PK\x03\x04", "带上转 PDF 的参数也只是原样读"
+        assert p.read_bytes() == b"PK\x03\x04", "文件没被动"
+    assert booms == [], "转 PDF、取文件都没被调到"
+    # 对照：基础格式照旧——配置认得出类型，写回过了白名单那一关
+    for ext, kind in (("docx", "word"), ("xlsx", "cell"), ("pptx", "slide")):
+        p = tmp_path / ("a." + ext)
+        p.write_bytes(b"PK\x03\x04")
+        q = urllib.parse.quote(str(p))
+        r = text_client.get("/api/office/ds/config?path=" + q)
+        assert r.status_code == 200 and r.get_json()["ok"] is True, ext
+        cfg = r.get_json()["config"]
+        assert (cfg["documentType"], cfg["document"]["fileType"]) == (kind, ext)
+        r = text_client.post("/api/office/ds/callback?path=" + q, json={"status": 2})
+        assert r.status_code == 200 and r.get_json() == {"error": 0}, ext
+    assert booms == [], "对照这几下也没碰转 PDF、没取文件"
 
 
 def test_panel_read_caps_text_files(text_client, tmp_path):

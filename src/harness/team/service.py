@@ -452,8 +452,9 @@ def member_on_post(board, post_id):
 def note(root_sid, kind, text, member=None, task=None, actor="system"):
     """记一条不是「谁改了任务」的流水：系统事件（岗位就位、没就位成、岗位自动接了
     任务）、用户直达（actor 是 user）、成员答复用户（actor 是那个成员的名字）。不改任何
-    任务——只推进流水，让负责人 team_wait 时读得到、面板的动态里看得见。task：事件
-    说的是哪个任务（带了它，team_wait 的返回里才有这个任务的现状）。"""
+    任务——只推进流水，面板的动态里看得见；负责人 team_wait 时读得到的是除用户直达
+    以外的（那句话不是对它说的，不推给它）。task：事件说的是哪个任务（带了它，
+    team_wait 的返回里才有这个任务的现状）。"""
     def _fn(board):
         _event(board, kind, {"name": str(actor or "system")}, task=task, text=text, member=member)
     return _S.transact(root_sid, _fn)

@@ -193,6 +193,46 @@ def test_text_format_and_roundtrip():
         assert format_locator(parse_locator(k, raw)) == raw, "往返失败：%s|%s" % (k, raw)
 
 
+# ---------------- Office 的宏启用 / 模板 / 放映变体 ----------------
+# 用户原话：「允许打开xlsm 以及其他类似的拓展文件」。它们与基础格式同构，按基础格式的 kind
+# 走同一条只读渲染链，锚点语法也跟着基础格式。与 tests/js/docview-anchor.test.mjs 是同一组
+# 用例（AC-3.10）。
+
+OFFICE_VARIANTS = {
+    "docm": KIND_DOCX, "dotx": KIND_DOCX, "dotm": KIND_DOCX,
+    "xlsm": KIND_XLSX, "xltx": KIND_XLSX, "xltm": KIND_XLSX,
+    "pptm": KIND_PPTX, "potx": KIND_PPTX, "potm": KIND_PPTX,
+    "ppsx": KIND_PPTX, "ppsm": KIND_PPTX,
+}
+
+
+def test_office_variants_follow_their_base_kind():
+    for ext, kind in OFFICE_VARIANTS.items():
+        assert EXT_KIND[ext] == kind, ext
+        assert kind_of_path("a/b." + ext) == kind, ext
+        assert kind_of_path("a/b." + ext.upper()) == kind, ext
+        assert kind_of_path("a/b." + ext + "#p:3") == kind, ext
+    # 二进制的旧格式与 .xlsb：渲染引擎读不了，认了就是一句「打开失败」
+    for ext in ("xlsb", "xlt", "dot", "pot", "pps"):
+        assert ext not in EXT_KIND, ext
+        assert kind_of_path("a/b." + ext) is None, ext
+
+
+def test_office_variants_split_and_locate_like_their_base_kind():
+    assert split_anchor("D:\\docs\\book.xlsm#明细!B2") == ("D:\\docs\\book.xlsm", "明细!B2")
+    assert split_anchor("D:\\a\\deck.PPTM#slide:3") == ("D:\\a\\deck.PPTM", "slide:3")
+    assert split_anchor("D:\\a\\notes.docm#p:3-9") == ("D:\\a\\notes.docm", "p:3-9")
+    # 变体后面还跟着别的字符的不算切点
+    assert split_anchor("D:\\a\\my.xlsm.bak") == ("D:\\a\\my.xlsm.bak", "")
+    assert split_anchor("D:\\a\\my.pptm1") == ("D:\\a\\my.pptm1", "")
+    kind, path, _at, loc = parse_anchor("D:\\docs\\book.xlsm#明细!B2")
+    assert kind == "xlsx" and path == "D:\\docs\\book.xlsm"
+    assert loc == {"kind": "xlsx", "sheet": "明细",
+                   "range": {"from": {"row": 2, "col": 2}, "to": {"row": 2, "col": 2}}}
+    kind, _path, _at, loc = parse_anchor("deck.pptm#slide:3/shape:7")
+    assert kind == "pptx" and loc == {"kind": "pptx", "slide": 3, "shape": 7}
+
+
 def test_text_paths_and_anchors():
     assert kind_of_path("a/b.md") == "md"
     assert kind_of_path("a/README.MD#p:3") == "md"
@@ -221,6 +261,14 @@ def test_text_paths_and_anchors():
 # 「文件不存在」；③ 漏了 → 面板提示「不支持的文件类型」；⑤ 漏了 → AI 回复里的路径点不了；
 # ⑥ 漏了 → 面板「打开失败：文件读取失败（HTTP 400）」。加 md / txt / json 时这些是逐个
 # 找出来的——这里把它们钉在一起。
+# 另有两处名单不要求与底表相等，只要求盖住三族 Office 文档（docx / xlsx / pptx）：
+#   ⑦ web/js/doc/office-viewer.js 的 _OFFICE_EXTS（主界面文件树双击进哪个查看器）
+#   ⑧ editor/editor_files.py 的 _EXT_BIN（编辑器拒写的结构文件）
+# ⑦ 漏了 → 双击落到编辑器、弹出「选择打开方式」；⑧ 漏了 → 另存时把 zip 包写成文本，文件就毁了。
+# 还有一对名单要求彼此相等，与查看名单无关：
+#   ⑨ web/js/doc/office-viewer.js 的 _DS_EDIT_EXTS（给不给「全功能编辑」按钮）
+#      与 office_routes.py 的 api_office_ds_config 里认得出类型的扩展名
+# ⑨ 两边不一致 → 前端多一种点了就报错，后端多一种能编辑的文件不给按钮。
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PY = os.path.join(_ROOT, "src", "doc", "doc_anchor.py")
@@ -228,6 +276,8 @@ _ANCHOR_JS = os.path.join(_ROOT, "web", "js", "doc", "view", "anchor.js")
 _LINKIFY_JS = os.path.join(_ROOT, "web", "js", "doc", "view", "linkify.js")
 _OFFICE_ROUTES = os.path.join(_ROOT, "src", "doc", "office_routes.py")
 _VIEW_INDEX_JS = os.path.join(_ROOT, "web", "js", "doc", "view", "index.js")
+_OFFICE_VIEWER_JS = os.path.join(_ROOT, "web", "js", "doc", "office-viewer.js")
+_EDITOR_FILES = os.path.join(_ROOT, "src", "editor", "editor_files.py")
 
 
 def _read(path):
@@ -246,13 +296,51 @@ def _py_dict_keys(src, name="EXT_KIND"):
     raise AssertionError("源码里找不到 %s 的赋值" % name)
 
 
+def _py_set_items(src, name="_EXT_BIN"):
+    """`_EXT_BIN = { ".exe", … }` 的元素（带着点，原样），按 AST 认。认不出就报，不许静默返回空。"""
+    import ast
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            assert isinstance(node.value, ast.Set) and node.value.elts, \
+                "%s 不是有元素的集合字面量（写法变了要同步这个守卫）" % name
+            return {e.value for e in node.value.elts}
+    raise AssertionError("源码里找不到 %s 的赋值" % name)
+
+
 def _js_object_keys(src, name="EXT_KIND"):
     """`const EXT_KIND = { docx: KIND_DOCX, … }` 的键。认不出就报，不许静默返回空。"""
     m = re.search(r"\b%s\s*=\s*\{([^{}]*)\}" % re.escape(name), src)
     assert m, "源码里找不到 %s 的对象字面量" % name
-    keys = set(re.findall(r"(?:^|,)\s*([a-z0-9]+)\s*:", m.group(1)))
+    # 整行的注释先剥掉：紧跟在注释后面的那个键，前面不是逗号
+    body = re.sub(r"(?m)^[ \t]*//[^\n]*", "", m.group(1))
+    keys = set(re.findall(r"(?:^|,)\s*([a-z0-9]+)\s*:", body))
     assert keys, "%s 的对象字面量里一个键都没认出来（写法变了要同步这个守卫）" % name
     return keys
+
+
+def _js_set_items(src, name):
+    """`const NAME = new Set([ 'docx', … ]);` 的元素。认不出就报，不许静默返回空。"""
+    m = re.search(r"\b%s\s*=\s*new Set\(\[([^)]*)\]\)" % re.escape(name), src)
+    assert m, "源码里找不到 %s 的集合字面量" % name
+    items = set(re.findall(r"'([a-z0-9]+)'", m.group(1)))
+    assert items, "%s 的集合字面量里一个元素都没认出来（写法变了要同步这个守卫）" % name
+    return items
+
+
+def _ds_config_doc_types(src):
+    """api_office_ds_config 里 `doc_type = {…}.get(ext)` 那张表的键（OnlyOffice 认得出、能编辑的
+    扩展名），按 AST 认。认不出就报。"""
+    import ast
+    fn = next((n for n in ast.walk(ast.parse(src))
+               if isinstance(n, ast.FunctionDef) and n.name == "api_office_ds_config"), None)
+    assert fn is not None, "源码里找不到 api_office_ds_config"
+    for node in ast.walk(fn):
+        value = node.value if isinstance(node, ast.Assign) else None
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) \
+                and value.func.attr == "get" and isinstance(value.func.value, ast.Dict):
+            return {k.value for k in value.func.value.keys}
+    raise AssertionError("api_office_ds_config 里认不出 doc_type 那张表（写法变了要同步这个守卫）")
 
 
 def _alternation_names(text):
@@ -283,6 +371,66 @@ def test_extension_lists_agree_everywhere():
     assert m, "linkify.js 的 EXT 认不出来"
     assert _alternation_names(m.group(1)) == truth        # ⑤
     assert _route_read_exts(_read(_OFFICE_ROUTES)) == truth   # ⑥
+
+
+def test_office_kinds_are_covered_by_the_viewer_and_refused_by_the_editor():
+    """三族 Office 文档（docx / xlsx / pptx）的每个扩展名：文件树双击要进只读查看器（⑦），
+    编辑器要拒写（⑧；csv 除外——它是文本，本来就能编辑）。"""
+    office = {e for e, k in EXT_KIND.items() if k in ("docx", "xlsx", "pptx")}
+    assert office == {"docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt"} | set(OFFICE_VARIANTS)
+    assert office <= _js_object_keys(_read(_OFFICE_VIEWER_JS), "_OFFICE_EXTS")    # ⑦
+    refused = {e.lstrip(".") for e in _py_set_items(_read(_EDITOR_FILES))}        # ⑧（元素带点）
+    assert office - {"csv"} <= refused
+
+
+def test_the_edit_button_list_is_the_backend_editor_list():
+    """前端给不给「全功能编辑」按钮的那份扩展名（⑨），与后端编辑配置认的必须是同一份：前端多
+    一种，点了就是报错；后端多一种，能编辑的文件白白不给按钮。变体在查看名单里、不在这份里。"""
+    both = {"docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt"}
+    front = _js_set_items(_read(_OFFICE_VIEWER_JS), "_DS_EDIT_EXTS")
+    back = _ds_config_doc_types(_read(_OFFICE_ROUTES))
+    assert front == both, "前端给按钮的名单变了"
+    assert back == both, "后端编辑配置认的名单变了"
+    assert not (set(OFFICE_VARIANTS) & (front | back)), "变体只读查看，哪一边都不许认"
+
+
+def test_list_guards_catch_a_name_missing_from_any_single_list(monkeypatch):
+    """守卫自己要证明会报：①～⑧ 任何一处少一种扩展名、或底表多一种而别处没跟上，上面的守卫
+    必须红。在内存里改文本（不碰源码）：每处拿掉一个名字，逐个跑守卫，至少要有一个报；
+    两个守卫各自都得报过——有一个从头到尾没报，它就是空的。"""
+    import tests.test_doc_anchor as me
+    real = _read
+    xlsx_row = '"xlsm": KIND_XLSX, "xltx": KIND_XLSX, "xltm": KIND_XLSX,'
+    cases = [
+        ("① 底表少 xlsm", _PY, xlsx_row, ""),
+        ("② 切锚点的正则少 xlsm", _PY, "|xlsm|xltx|xltm|", "|xltx|xltm|"),
+        ("③ 前端类型表少 xlsm", _ANCHOR_JS, "  xlsm: KIND_XLSX, xltx: KIND_XLSX, xltm: KIND_XLSX,\n", ""),
+        ("④ 前端切锚点的正则少 xlsm", _ANCHOR_JS, "|xlsm|xltx|xltm|", "|xltx|xltm|"),
+        ("⑤ 路径可点的名单少 pptm", _LINKIFY_JS, "|pptm|potx|potm|ppsx|ppsm|", "|potx|potm|ppsx|ppsm|"),
+        ("⑥ 读文件接口少 pptm", _OFFICE_ROUTES,
+         '"pptm", "potx", "potm", "ppsx", "ppsm")', '"potx", "potm", "ppsx", "ppsm")'),
+        ("⑦ 查看器的名单少 xlsm", _OFFICE_VIEWER_JS,
+         "  xlsm: 'excel', xltx: 'excel', xltm: 'excel',\n", ""),
+        ("⑧ 编辑器拒写的名单少 .xlsm", _EDITOR_FILES,
+         '".xlsm", ".xltx", ".xltm",', '".xltx", ".xltm",'),
+        ("底表多一种（xlsb）、别处没跟上", _PY, xlsx_row, xlsx_row + ' "xlsb": KIND_XLSX,'),
+    ]
+    guards = [me.test_extension_lists_agree_everywhere,
+              me.test_office_kinds_are_covered_by_the_viewer_and_refused_by_the_editor]
+    fired = [set(), set()]
+    for label, path, old, new in cases:
+        text = real(path)
+        assert text.count(old) == 1, "%s：要改的那一处没找到或不唯一（源码写法变了要同步这个用例）" % label
+        for gi, guard in enumerate(guards):
+            def fake(p, _path=path, _new=text.replace(old, new)):
+                return _new if os.path.abspath(p) == os.path.abspath(_path) else real(p)
+            monkeypatch.setattr(me, "_read", fake)
+            try:
+                guard()
+            except AssertionError:
+                fired[gi].add(label)
+        assert any(label in f for f in fired), "%s：两个守卫都没报" % label
+    assert len(fired[0]) >= 7 and len(fired[1]) >= 2, fired    # 两个守卫都真的报过
 
 
 def _route_read_exts(src):
@@ -343,11 +491,19 @@ def test_extension_list_extractors_are_not_vacuous():
         with pytest.raises(AssertionError):
             _alternation_names(bad)
     assert _js_object_keys("const EXT_KIND = {\n  docx: KIND_DOCX,\n  md: KIND_MD,\n};") == {"docx", "md"}
+    # 紧跟在整行注释后面的键也要认出来（它的前面不是逗号）
+    assert _js_object_keys("const X = {\n  a: 1,\n  // 说明\n  b: 2,\n};", "X") == {"a", "b"}
     with pytest.raises(AssertionError):
         _js_object_keys("const EXT_KIND = Object.create(null);")
     assert _py_dict_keys("EXT_KIND = {'pdf': 'pdf', 'md': 'md'}\n") == {"pdf", "md"}
     with pytest.raises(AssertionError):
         _py_dict_keys("KIND_X = {}\n")
+    # 编辑器拒写的名单：漏一种就与完整的对不上；空集合、换了写法、名字不对都要报
+    assert _py_set_items('_EXT_BIN = {".exe", ".zip"}\n') == {".exe", ".zip"}
+    assert _py_set_items('_EXT_BIN = {".exe"}\n') != _py_set_items('_EXT_BIN = {".exe", ".zip"}\n')
+    for bad in ('_EXT_BIN = set()\n', 'KIND_X = {".exe"}\n', '_EXT_BIN = [".exe"]\n'):
+        with pytest.raises(AssertionError):
+            _py_set_items(bad)
     # /api/office/read 的分支白名单：in / not in 都认，并集；漏一种就与完整的对不上
     route = ("def api_office_read():\n    if _ext in ('md', 'pdf'):\n        return 1\n"
              "    if _ext not in ('docx',):\n        return 2\n"

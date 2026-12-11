@@ -50,6 +50,8 @@ MEM2 = "member-session-02"
 BASE = "/api/harness/team"
 LEAD = {"sid": LEAD_SID, "lead": True}
 NOTE = SM.TEAM_NOTE_PREFIX
+# 成员答复的知情通知后面跟着的那一段：说清这是回显、不是给负责人的任务
+ECHO_NOTE = "（这是回显给你知情的，不是给你的任务：用户在直接跟它说，不要替它做、不要复述，等用户的下一条）"
 REAL_MUSTER_LATER = TR._muster_later     # _set_roster 会把它桩掉：要走真后台线程的用例从这里取回去
 
 
@@ -82,6 +84,7 @@ class FakeSession:
         self._tool = kw.get("tool")
         self.machine, self.inbox, self.sent = [], [], []
         self.direct_flags = []           # 与 inbox 对齐：入队的每一条是不是用户 @ 的直达
+        self.direct_notes = []           # 与 inbox 对齐：入队的直达条目带的摘要（卡片标题用）
         self.admitted = []               # 与 inbox 对齐：入队时带的 (图片, 文件)
         self.sent_args = []              # 发消息时带的 (图片, 文件)——附件跟着直达走
         self.team_direct_turn = False
@@ -114,9 +117,10 @@ class FakeSession:
         return "m%d" % len(self.machine)
 
     def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
-                    machine=False, key=None, direct=False):
+                    machine=False, key=None, direct=False, direct_note=""):
         self.inbox.append(text)
         self.direct_flags.append(bool(direct))     # 这条是不是用户 @ 给它的
+        self.direct_notes.append(direct_note)
         self.admitted.append((list(image_paths or []), list(file_paths or [])))
         return "u%d" % len(self.inbox)
 
@@ -1314,6 +1318,8 @@ def test_overview_gives_the_board_the_lead_and_its_members(env, app):
     mem = r["members"][0]
     assert (mem["name"], mem["sid"], mem["archetype"]) == ("worker#1", MEM_SID, "worker")
     assert mem["busy"] is True and mem["busy_since"] == 111 and mem["tool"]["brief"] == "npm test"
+    assert mem.get("direct") is False and mem.get("direct_text") == "", "这一轮不是用户 @ 出来的：面板数据里照旧"
+    assert r["lead"].get("direct") is False, "负责人没有「用户直接指示」这一说"
     assert r["bg_shells"] == [{"t0": 5, "desc": "pytest", "cmd": "pytest -q"},
                               {"t0": 6, "desc": "build", "cmd": "npm run build",
                                "member": "worker#1"}], "后台任务聚合负责人与成员的"
@@ -1328,6 +1334,49 @@ def test_overview_for_a_member_shows_its_leads_board(env, app):
     _task()
     r = _overview(app, MEM_SID)
     assert r["board"]["root_sid"] == LEAD_SID and r["lead"]["sid"] == LEAD_SID
+
+
+def test_overview_says_when_a_member_is_working_on_a_users_direct_message(env, app, monkeypatch):
+    """用户 @ 成员下的指示不在任务板上：面板的卡片不能因为它名下没有任务就说「还没有分到任务」
+    （用户：「审核者一直显示还没有分到任务——我明明@了」）。"""
+    ms = _review_team(env, monkeypatch)
+    assert _direct(app, "@审核 审计一下登录页有没有越权")["results"][0]["sent"] is True
+    mem = _overview(app, LEAD_SID)["members"][0]
+    assert (mem["name"], mem["busy"]) == ("审核", True), "它确实在干活"
+    assert mem.get("direct") is True, "面板数据要认得出：这一轮是用户 @ 出来的，不是名下的任务"
+    assert mem.get("direct_text") == "审计一下登录页有没有越权", "带上用户那句话，卡片上有东西可写"
+    ms.team_direct_turn = False                                 # 这一轮收尾了
+    assert _overview(app, LEAD_SID)["members"][0]["direct"] is False
+    # 成员正忙、这句话排进了它的收件箱：还没轮到它，不算在处理
+    busy = _review_team(env, monkeypatch)
+    busy.busy = True
+    assert _direct(app, "@审核 排着的那一句")["results"][0]["queued"] is True
+    assert _overview(app, LEAD_SID)["members"][0]["direct"] is False
+    # 很长的一句话只带前面 80 个字，一个不多一个不少；换行压成空格（卡片标题是一行）
+    _review_team(env, monkeypatch)
+    _direct(app, "@审核 " + "长" * 300)
+    assert _overview(app, LEAD_SID)["members"][0]["direct_text"] == "长" * 80
+    _review_team(env, monkeypatch)
+    _direct(app, "@审核 第一行\n第二行")
+    assert _overview(app, LEAD_SID)["members"][0]["direct_text"] == "第一行 第二行"
+
+
+def test_the_card_summary_rides_on_each_direct_message_instead_of_sitting_on_the_member(env, app, monkeypatch):
+    """摘要记在每一条消息上，不是投递时写到成员会话上就完：成员在答前一条的时候又排进
+    后一条，卡片上不能是后一条的摘要；排着的几条也各带各的，等泵发出去再用。"""
+    ms = _review_team(env, monkeypatch)
+    assert _direct(app, "@审核 第一句")["results"][0]["sent"] is True
+    assert (ms.team_direct_turn, ms.team_direct_text) == (True, "第一句")
+    assert _direct(app, "@审核 第二句")["results"][0]["queued"] is True, "替身发完消息算在忙"
+    assert ms.team_direct_text == "第一句", "它还在答第一句：摘要不许被排着的第二条冲掉"
+    assert ms.direct_notes == ["第二句"], "第二条带着自己的摘要在排着"
+    _direct(app, "@审核 排着的第三句")
+    _direct(app, "@审核 排着的第四句")
+    assert ms.direct_notes == ["第二句", "排着的第三句", "排着的第四句"], "各带各的"
+    assert ms.team_direct_text == "第一句", "排着几条都不动它：卡片上仍是它正在答的那一句"
+    ms.team_direct_text = ""                            # 当它还没答过直达：纯排着的几条不留摘要
+    _direct(app, "@审核 排着的第五句")
+    assert ms.team_direct_text == "", "都还没轮到：会话上不留摘要"
 
 
 def test_overview_without_a_sid_is_not_a_board(env, app):
@@ -2366,6 +2415,11 @@ def test_the_lead_rules_name_the_posts_and_tell_the_lead_to_dispatch(env, monkey
     assert "任务就绪不会自动开始" in text
     assert "放回的、和你取消指派的，不会自己再被接走" in text
     assert "任务板上 actor 是 user 的 direct 事件" in text
+    # 用户 @ 成员被负责人抢着做过（用户拍板「我让审核审计代码，负责人也开始了审计！这是明显的错误」）：
+    # 引导词把「那是用户对那个成员说的」写明
+    assert "那是用户对那个成员说的，不是对你说的" in text
+    assert "不要替它做、不要重复转达、不要插手" in text
+    assert "它不会叫醒你" in text
     member = B.team_member_bridge_text()
     assert "例外是消息开头带【用户直接指示】" in member and "不是负责人转述" in member
     assert "照常 team_report" in member, "它仍然知道有事要报给负责人"
@@ -2420,16 +2474,15 @@ def test_a_message_that_starts_with_a_post_name_goes_straight_to_that_member(env
          "sent": True}]}
     assert ms.sent[-1] == ("【用户直接指示】\n\n登录页有没有越权？帮我看一下", True)
     assert ms.team_direct_turn is True, "这一轮结束时的最终文字要回显给用户"
-    # 负责人要知道（用户拍板「要知情」）：负责人会话流里有一行，板上有这笔账，它在等
-    # 之外的时候另走叫醒那条路
+    # 用户 @ 成员的事不叫醒负责人（用户拍板「责任人竟然被唤醒了 … 这是明显的错误」）：负责人
+    # 会话流里有一行、板上有这笔账，负责人自己看板时读得到
     row = {"kind": "team_direct", "text": "登录页有没有越权？帮我看一下", "to": ["审核"],
            "results": r["results"], "n_images": 0, "files": []}
     assert lead.emitted[-1] == row
     ev = _board()["events"][-1]
     assert (ev["kind"], ev["actor"], ev["text"]) == (
         "direct", "user", "→ 「审核」：登录页有没有越权？帮我看一下")
-    assert lead.sent[-1] == (NOTE + "用户直接向「审核」下达了：登录页有没有越权？帮我看一下"
-                                     "（已经送到，你不用转达；与你之后的安排冲突时以用户的为准）", False)
+    assert lead.sent == [] and lead.machine == [], "空闲的负责人没有被叫醒：这句话不是对它说的"
 
 
 def test_a_busy_member_gets_it_queued_with_its_attachments(env, app, monkeypatch):
@@ -2449,7 +2502,9 @@ def test_attachments_travel_with_a_direct_message(env, app, monkeypatch):
 
 
 @pytest.mark.parametrize("state", ["busy", "halted", "waiting"])
-def test_how_the_lead_hears_of_a_direct_message_follows_the_three_paths(env, app, monkeypatch, state):
+def test_a_direct_message_never_reaches_the_lead_whatever_it_is_doing(env, app, monkeypatch, state):
+    """用户 @ 成员是用户跟那个成员之间的事：负责人在忙、被叫停、在 team_wait 里等，都不为这一条
+    动——不叫醒、不入账、不压着、也不经 team_wait 推给它（用户拍板「这是明显的错误」）。"""
     ms = _review_team(env, monkeypatch)
     lead = _lead_s()
     since = _board()["seq"]
@@ -2462,17 +2517,27 @@ def test_how_the_lead_hears_of_a_direct_message_follows_the_three_paths(env, app
             TR._waiting[LEAD_SID] = 1
     _direct(app, "@审核 看一下")
     assert len(ms.sent) == 2 and ms.sent[-1][0] == "【用户直接指示】\n\n看一下"
-    note = "用户直接向「审核」下达了：看一下（已经送到，你不用转达；与你之后的安排冲突时以用户的为准）"
+    assert lead.sent == [] and lead.machine == [], "成员照常收到；负责人这边什么都不发"
     if state == "waiting":
-        assert lead.sent == [] and lead.machine == [], "它在 team_wait 里：什么都不投，它自己读板"
         with TR._wait_lock:
             TR._waiting.pop(LEAD_SID, None)
+        r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=since)
+        assert r["events"] == [] and r["timeout"] is True, "用户 @ 成员不是成员的动态：team_wait 不为它返回"
         r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=since, task_ids=["task-1"])
-        assert [(e["kind"], e["actor"]) for e in r["events"]] == [("direct", "user")], \
-            "与任务无关的整队事件：带了 task_ids 也留得下"
-    else:
-        assert lead.sent == [] and lead.machine == [(note, "team")], \
-            "在忙并进收件箱；叫停期间压着——都不为这个把它拉起来"
+        assert r["events"] == [], "不带 task_ids 也一样"
+    assert _board()["events"][-1]["kind"] == "direct", "板上的账照记：负责人自己看板时读得到"
+
+
+def test_a_direct_message_does_not_hide_the_members_later_activity_from_team_wait(env, app, monkeypatch):
+    """用户的直达不推给负责人，但成员之后在板上的动作照常推：不能把水位一起带走。"""
+    ms = _review_team(env, monkeypatch)
+    since = _board()["seq"]
+    _direct(app, "@审核 看一下")
+    SVC.create(LEAD_SID, {"sid": ms.sid, "name": "审核"}, "成员自己建的任务", "d")   # actor 是成员名
+    with TR._wait_lock:
+        TR._waiting.pop(LEAD_SID, None)
+    r = _poll(app, sid=LEAD_SID, wait_s=0, since_seq=since)
+    assert [e["kind"] for e in r["events"]] == ["create"], "直达那一笔不推，成员建任务那一笔照常推"
 
 
 def test_a_post_that_is_not_seated_yet_is_seated_first_with_the_message_in_its_first_turn(
@@ -2584,8 +2649,8 @@ def test_one_post_that_cannot_start_does_not_stop_the_others(env, app, monkeypat
         "没起来的撤回登记"
     assert _seated("designer")[1].sent[0][0].endswith(
         "【用户直接指示】（这一条同时发给了：审核）\n\n看一下"), "每个成员知道这一条还发给了谁"
-    assert _lead_s().sent[-1][0] == NOTE + (
-        "用户直接向「审核」、「设计」下达了：看一下（已经送到，你不用转达；与你之后的安排冲突时以用户的为准）")
+    assert _lead_s().sent == [] and _lead_s().machine == [], "有一个送到了也不叫醒负责人"
+    assert _seated("designer")[1].team_direct_text == "看一下", "面板用的摘要记在送到的那个成员名下"
 
 
 def test_an_unexpected_error_on_one_post_is_reported_and_the_others_still_go(env, app, monkeypatch):
@@ -2648,7 +2713,7 @@ def test_only_the_lead_of_a_team_can_send_a_direct_message(env, app, monkeypatch
     assert env.made == [] and lead.emitted == []
 
 
-def test_the_lead_is_woken_only_when_something_was_delivered_and_only_while_the_switch_is_on(
+def test_a_direct_message_is_booked_whether_or_not_it_arrived_and_never_wakes_the_lead(
         env, app, monkeypatch):
     ms = _review_team(env, monkeypatch)
     ms.send_ok = False
@@ -2659,10 +2724,20 @@ def test_the_lead_is_woken_only_when_something_was_delivered_and_only_while_the_
     assert lead.sent == [] and lead.machine == [], "没送到的不叫醒：用户已经在这一行上看到原因了"
     assert _kinds()[-1] == "direct" and lead.emitted[-1]["kind"] == "team_direct"
     ms.send_ok = True
-    monkeypatch.setattr(TR, "TELL_LEAD_DIRECT", False)
     assert _direct(app, "@审核 再看一下")["results"][0]["sent"] is True
-    assert lead.sent == [] and lead.machine == [], "关掉「要知情」：只投递、不叫醒"
+    assert lead.sent == [] and lead.machine == [], "送到了也不叫醒：这句话不是对负责人说的"
     assert _kinds()[-1] == "direct", "板上的账照记"
+
+
+def test_the_knowing_switch_now_only_governs_a_members_answer(env, app, monkeypatch):
+    """开关原先同时管「用户的直达」与「成员的答复」；直达不再走叫醒那三条路，开关只剩答复这一头。"""
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    monkeypatch.setattr(TR, "TELL_LEAD_DIRECT", False)
+    _direct(app, "@审核 看一下")
+    TR._member_replied(ms, {"result": "没有越权", "is_error": False})
+    assert lead.sent == [] and lead.machine == [], "关掉：答复也不叫醒"
+    assert _board()["events"][-1]["kind"] == "reply", "板上的账照记"
 
 
 # ---- 成员答复的回显与知情 ----
@@ -2677,7 +2752,7 @@ def test_a_members_answer_to_the_user_is_echoed_into_the_leads_stream(env, app, 
     ev = _board()["events"][-1]
     assert (ev["kind"], ev["actor"], ev["member"], ev["text"]) == (
         "reply", "审核", "审核", "答复了用户：登录页没有越权，但有一处没判空")
-    assert lead.sent[-1] == (NOTE + "「审核」答复了用户：登录页没有越权，但有一处没判空", False)
+    assert lead.sent[-1] == (NOTE + "「审核」答复了用户：登录页没有越权，但有一处没判空" + ECHO_NOTE, False)
 
 
 @pytest.mark.parametrize("result", [None, {"result": "", "is_error": False},
@@ -2688,7 +2763,7 @@ def test_an_answer_with_no_text_says_so(env, app, monkeypatch, result):
     TR._member_replied(ms, result)
     assert lead.emitted[-1]["text"] == ""
     assert _board()["events"][-1]["text"] == "答复了用户：（这一轮没有文字答复）"
-    assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：（这一轮没有文字答复）"
+    assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：（这一轮没有文字答复）" + ECHO_NOTE
 
 
 def test_a_long_answer_is_cut_for_the_echo_and_the_note(env, app, monkeypatch):
@@ -2697,7 +2772,7 @@ def test_a_long_answer_is_cut_for_the_echo_and_the_note(env, app, monkeypatch):
     TR._member_replied(ms, {"result": "长" * 9000, "is_error": False})
     assert lead.emitted[-1]["text"] == "长" * TR.REPLY_ECHO_MAX, "完整过程在成员的页签里"
     assert _board()["events"][-1]["text"] == ("答复了用户：" + "长" * T.EVENT_TEXT_MAX)[:T.EVENT_TEXT_MAX]
-    assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：" + "长" * 300
+    assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：" + "长" * 300 + ECHO_NOTE
 
 
 @pytest.mark.parametrize("state", ["busy", "waiting", "halted", "gone"])
@@ -2718,7 +2793,7 @@ def test_how_the_lead_hears_of_the_answer_follows_the_same_three_paths(env, app,
     TR._member_replied(ms, {"result": "没有越权", "is_error": False})
     assert _board()["events"][-1]["kind"] == "reply", "板上的账照记"
     if state in ("busy", "halted"):
-        assert lead.sent == [] and lead.machine == [("「审核」答复了用户：没有越权", "team")]
+        assert lead.sent == [] and lead.machine == [("「审核」答复了用户：没有越权" + ECHO_NOTE, "team")]
     else:
         assert lead.sent == [] and lead.machine == []
     if state == "gone":
@@ -2830,6 +2905,45 @@ def test_with_a_real_member_session_only_the_turn_a_direct_message_started_is_ec
         timer, ms._pump_timer = ms._pump_timer, None
     if timer is not None:
         timer.cancel()
+
+
+def test_with_a_real_member_session_the_card_summary_is_the_message_being_answered(env, monkeypatch):
+    """真会话走一遍：成员忙时连着 @ 两条，泵发出哪一条，面板数据里的摘要就是哪一句。"""
+    ms = env.put(SM.HarnessSession("member-real-2", cwd="D:/work/proj", team_root=LEAD_SID,
+                                   team_name="worker#2", team_archetype="worker"))
+    ms.alive = True
+    sent = []
+
+    def _send(text, images=None, files=None, boundary=True, cmd=None, skip_capacity=False):
+        sent.append(text)
+        return True, None
+    monkeypatch.setattr(ms, "send_message", _send)
+    ms.busy = True
+    TR._deliver(ms, "【用户直接指示】\n\n第一句", "worker#2", direct=True, direct_note="第一句")
+    TR._deliver(ms, "【用户直接指示】\n\n第二句", "worker#2", direct=True, direct_note="第二句")
+    assert (ms.team_direct_turn, ms.team_direct_text) == (False, ""), "都还没发出去：不算在处理，也没有摘要"
+    ms.busy, ms._PUMP_DELAY = False, 0.01
+    try:
+        ms._queue_pump()
+        assert _wait_until(lambda: len(sent) == 1), "泵发出了第一条"
+        assert ms.team_direct_text == "第一句", "在答第一句：卡片上是第一句"
+        assert ms._inbox[0]["direct_note"] == "第二句", "第二条带着它的摘要还在排着"
+        ms._queue_pump()
+        assert _wait_until(lambda: len(sent) == 2), "泵发出了第二条"
+        assert ms.team_direct_text == "第二句", "轮到第二条：卡片上换成第二句"
+        # 没带摘要的一条：宁可卡片上没有摘要，也不把上一条的留在那儿冒充
+        ms.busy = True
+        TR._deliver(ms, "【用户直接指示】\n\n没带摘要的", "worker#2", direct=True)
+        ms.busy = False
+        ms._queue_pump()
+        assert _wait_until(lambda: len(sent) == 3), "泵发出了第三条"
+        assert ms.team_direct_text == "", "没带摘要的那一条：不许把上一条的摘要留在卡片上"
+    finally:
+        # 用例收尾：撤掉泵的重试链，别让它在本用例之外再跑
+        with ms._inbox_lock:
+            timer, ms._pump_timer = ms._pump_timer, None
+        if timer is not None:
+            timer.cancel()
 
 
 # ================================================================ 岗位自动接
