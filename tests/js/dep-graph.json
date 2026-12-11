@@ -137,7 +137,7 @@
   "js/editor/tree-search.js": 3,
   "js/editor/ts-outline.js": 2,
   "js/harness/ai-browser.js": 1,
-  "js/harness/ask-md.js": 13,
+  "js/harness/ask-md.js": 14,
   "js/harness/base.js": 31,
   "js/harness/chatctl.js": 7,
   "js/harness/chips.js": 4,
@@ -287,7 +287,7 @@
   "js/harness/skills.js": 6,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 6,
-  "js/harness/store.js": 9,
+  "js/harness/store.js": 10,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 15,
   "js/harness/teamdirect.js": 2,
@@ -3118,6 +3118,10 @@
     "_hgEntryCursorReset"
    ],
    "imports": {
+    "js/harness/ask-md.js": [
+     "codeBlockEnhance",
+     "renderMd"
+    ],
     "js/harness/base.js": [
      "_HG"
     ],

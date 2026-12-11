@@ -14,6 +14,7 @@ import { setBusy } from './fx.js';
 import { renderSideStatus } from './panel.js';
 import { _hgProjInit, _hgReduce } from './reducer.js';
 import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
+import { codeBlockEnhance, renderMd } from './ask-md.js';
 
   // ---- 副作用执行器（reducer 产的 fx 描述 → 现有渲染函数；集中一处，
   //      替换实现不动 reducer）----
@@ -49,7 +50,8 @@ import { renderTeamDirect, renderTeamReply } from './teamdirect.js';
         // Agent Teams：两行都落在根区（和用户气泡同级）——它们是用户与成员之间的
         // 一问一答，不属于负责人任何一个回合
         case 'team_direct': renderTeamDirect(e, addRow); break;
-        case 'team_reply': renderTeamReply(e, addRow); break;
+        // 成员答复是模型写的 Markdown：正文交给会话流画 AI 气泡的那一个
+        case 'team_reply': renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;
         case 'sysnote': renderSysNote(e.kind, e.text); break;
         case 'turn_exit': renderExit(e.text); break;
         // 中断痕迹：回放侧 interrupted 建组+定稿翻头「已停止」，空打断回合

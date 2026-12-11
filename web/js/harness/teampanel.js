@@ -623,6 +623,25 @@ function _hms(ms) {
   return two(d.getHours()) + ':' + two(d.getMinutes());
 }
 
+/** 最近动态行首的时间怎么写：今天的只写时分，不是今天的带上是哪天——跨了天以后只看时分，
+ *  分不出哪些是今天做的、哪些是昨天的（用户：「时间没有日期」）。昨天写「昨天」，今年别的
+ *  日子写「月-日」，不是今年的再带年份。now 是「现在几点」，由调用方给、与 _logSig 用的
+ *  是同一个时刻；过了午夜同一条就从时分翻成「昨天」 */
+function _stamp(ms, now) {
+  const n = Number(ms);
+  const d = new Date(n);
+  if (!n || isNaN(d.getTime())) return '';
+  const two = (x) => (x < 10 ? '0' : '') + x;
+  const hm = two(d.getHours()) + ':' + two(d.getMinutes());
+  const ref = new Date(Number(now) || Date.now());
+  const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((midnight(ref) - midnight(d)) / 86400000);
+  if (days === 0) return hm;
+  if (days === 1) return '昨天 ' + hm;
+  const md = two(d.getMonth() + 1) + '-' + two(d.getDate());
+  return (d.getFullYear() === ref.getFullYear() ? md : two(d.getFullYear() % 100) + '-' + md) + ' ' + hm;
+}
+
 function _tline(t) {
   const out = [];
   if (t.created_at) out.push('创建 ' + _hms(t.created_at));
@@ -737,11 +756,20 @@ function _jobsHtml(j) {
   }).join('');
 }
 
-function _logHtml(j) {
+function _logHtml(j, now) {
   const evs = ((j && j.board && j.board.events) || []).slice(-30).reverse();
   if (!evs.length) return '<div class="hg-team-empty">还没有动态</div>';
-  return evs.map(e => '<div class="hg-team-ev"><span class="hg-team-evat">' + esc(_hms(e.at)) + '</span>' +
+  const ref = now === undefined ? Date.now() : now;
+  return evs.map(e => '<div class="hg-team-ev"><span class="hg-team-evat">' + esc(_stamp(e.at, ref)) + '</span>' +
     '<span class="hg-team-evtxt">' + esc(eventLine(e)) + '</span></div>').join('');
+}
+
+/** 最近动态这一块按什么签名重画：板上有新动态算一次，过了午夜也算一次——不带日子的话，工具
+ *  开着跨过午夜、之后一直没新动态时，昨晚做的那几条会一直显示成时分，要等下一条动态进来才翻
+ *  成「昨天」。日子按本地时间算，与 _stamp 认「今天」是同一个口径 */
+function _logSig(seq, now) {
+  const d = new Date(Number(now) || Date.now());
+  return String(seq) + '|' + d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
 }
 // </team-render>
 
@@ -791,8 +819,10 @@ function _render() {
     el.jobs.innerHTML = _jobsHtml(j);
     if (el.jcount) el.jcount.textContent = ((j && j.bg_shells) || []).length ? String(j.bg_shells.length) : '';
   }
-  // 流水
-  if (el.log._sig !== String(board.seq)) { el.log._sig = String(board.seq); el.log.innerHTML = _logHtml(j); }
+  // 流水：签名里带日子（_logSig）——过了午夜、板没动也得重画；签名与画进去的时间用同一个时刻
+  const lnow = Date.now();
+  const lsig = _logSig(board.seq, lnow);
+  if (el.log._sig !== lsig) { el.log._sig = lsig; el.log.innerHTML = _logHtml(j, lnow); }
   _tick();
 }
 

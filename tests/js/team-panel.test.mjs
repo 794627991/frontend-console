@@ -743,7 +743,10 @@ const loadRender = (renderSrc) => {
   vm.runInNewContext(PURE + '\n' + escSrc + '\n' +
     "const ICO16 = { robot: '<svg class=\"ico\"></svg>', users: '<svg class=\"ico\"></svg>' };\n" +
     "const _hDrawerName = (n) => String(n);\n" +
-    renderSrc + '\nthis.R = { _hms, _tline, _tabsHtml, _memberTagHtml, _cardHtml, _treeHtml, _tasksHtml, _jobsHtml, _logHtml, cardView };', ctx);
+    renderSrc + '\nthis.R = { _hms, _tline, _tabsHtml, _memberTagHtml, _cardHtml, _treeHtml, _tasksHtml, _jobsHtml, _logHtml, cardView };' +
+    // 旧一份源码里没有的新函数：有才带上，这样对着旧代码跑时新用例红在它的行为断言上，不红在「函数不存在」
+    (/\bfunction _stamp\(/.test(renderSrc) ? 'this.R._stamp = _stamp;' : '') +
+    (/\bfunction _logSig\(/.test(renderSrc) ? 'this.R._logSig = _logSig;' : ''), ctx);
   return ctx.R;
 };
 const RAW = '<img src=x onerror=alert(1)>';
@@ -803,7 +806,7 @@ const renderAll = (R) => {
   const tabs = [{ sid: 'L' + EVIL, label: EVIL, tip: EVIL, dot: 'run', lead: true },
     { sid: 'M1' + EVIL, label: EVIL, tip: '', dot: '', lead: false }];
   return { tree: R._treeHtml(j, now), tasks: R._tasksHtml([task], [task], { [task.id]: true }),
-    jobs: R._jobsHtml(j), log: R._logHtml(j), tabs: R._tabsHtml(tabs),
+    jobs: R._jobsHtml(j), log: R._logHtml(j, now), tabs: R._tabsHtml(tabs),
     tag: R._memberTagHtml({ team_name: EVIL, team_archetype: EVIL, title: EVIL }, { title: EVIL }) };
 };
 
@@ -849,12 +852,17 @@ test('渲染层：每一处 esc 都有测试盯着——逐处拿掉，直接包
   assert.ok(hits.length >= 30, '渲染段的转义调用数：' + hits.length);
   // 这些 esc 包的是本模块自己算出来的串（时刻、时间线、用量、行名、审核标记的文字）：
   // 对任意脏输入它们的实参也只产出安全串——下面逐个验，所以拿掉 esc 原文也不会裸露
-  const SAFE_ARG = /^\besc\((_hms\(|_tline\(|v\.ctx\)|r\.k\)|mark\.text\))/;
+  const SAFE_ARG = /^\besc\((_hms\(|_stamp\(|_tline\(|v\.ctx\)|r\.k\)|mark\.text\))/;
   const onlyOwn = (s) => !/[<>"'&]/.test(String(s));
   const R = loadRender(RENDER), task = sample().board.tasks[0];
-  assert.equal(R._hms(EVIL), '', '脏时间戳不显示');
-  for (const x of [0, '', null, undefined, {}, [EVIL], 'Infinity', '12:30'])
-    assert.equal(R._hms(x), '', '脏输入 ' + String(x));
+  // 两种时间的写法都走这里（旧一份源码里只有 _hms）
+  for (const name of ['_hms', '_stamp']) {
+    const f = R[name];
+    if (!f) continue;
+    assert.equal(f(EVIL, 1700000000000), '', name + '：脏时间戳不显示');
+    for (const x of [0, '', null, undefined, {}, [EVIL], 'Infinity', '12:30'])
+      assert.equal(f(x, 1700000000000), '', name + '：脏输入 ' + String(x));
+  }
   assert.equal(R._hms(1700000000000).length, 5, '正常的时刻照常显示');
   assert.ok(onlyOwn(R._tline({ created_at: EVIL, started_at: EVIL, completed_at: EVIL })));
   assert.equal(R.cardView({ ctx_used: EVIL, ctx_window: EVIL }, [], 1, false, 'x').ctx, '');
@@ -964,6 +972,163 @@ test('滚轮照常滚动面板，Ctrl / ⌘ + 滚轮才缩放；成员放不下�
                '树重绘后先同步适配一次，rAF 那次只是补充');
   const fit = cutFn(TEAM, 'function _fit()');
   assert.match(fit, /_T\.touched\) return;/, '用户动过视图就尊重用户');
+});
+
+test('成员卡与负责人卡上的模型名不截成「前半截 + 省略号」：角色行放得下就一行，放不下的才挪到下一行；「停止」钉在卡片右上角', () => {
+  // 用户标注「显示不全」：模型名原先被限到 72px，十几个字符的型号只剩前半截。样式怎么落地的量不了，
+  // 这里守四条规则（沙箱里对着真实样式表量过：放得下的卡片高度不变，放不下的多一行）
+  const CSS = read('web/style/harness.css');
+  const ok = (css) => {
+    const body = (sel) => {
+      const m = css.match(new RegExp('(?:^|\\n)' + sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\{([^}]*)\\}'));
+      return m ? m[1] : '';
+    };
+    const role = body('.hg-team-role'), model = body('.hg-team-model'), stop = body('.hg-team-stop');
+    const room = body('.hg-team-card:has(.hg-team-stop) .hg-team-role');
+    return /flex-wrap: wrap;/.test(role) && /max-width: 100%;/.test(model) && !/max-width: 72px/.test(model) &&
+      /position: absolute; right: 9px; top: 7px; z-index: 2;/.test(stop) && !/margin-left: auto/.test(stop) &&
+      /padding-right: 44px; min-height: 19px;/.test(room);
+  };
+  assert.equal(ok(CSS), true, '现状：四条规则缺一不可');
+  // 对照（变异）：逐条改回旧写法或拿掉，同一个判据必须报
+  const backs = [
+    ['角色行不许换行', '.hg-team-role { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;',
+      '.hg-team-role { display: flex; align-items: center; gap: 6px;'],
+    ['模型名又限回 72px', '.hg-team-model { flex: none; max-width: 100%;', '.hg-team-model { flex: none; max-width: 72px;'],
+    ['「停止」回到角色行里（模型名挪行时它跟着跑）', '.hg-team-stop { position: absolute; right: 9px; top: 7px; z-index: 2;',
+      '.hg-team-stop { position: relative; z-index: 2; margin-left: auto; flex: none;'],
+    ['角色行不给「停止」让位（它压在模型名上）',
+      '.hg-team-card:has(.hg-team-stop) .hg-team-role { padding-right: 44px; min-height: 19px; }', ''],
+  ];
+  for (const [what, from, to] of backs) {
+    assert.equal(CSS.split(from).length, 2, what + '：要改的那一处没找到或不唯一（样式写法变了要同步这个用例）');
+    assert.equal(ok(CSS.replace(from, to)), false, what + '：判据没报');
+  }
+});
+
+test('成员树放大后字不虚：卡片树平时不提升为合成层，只在拖动平移的那一小会儿才提', () => {
+  // 用户：「放大后虚了」。常驻的 will-change: transform 会让浏览器在放大之后不重画内容，只把原来
+  // 那张位图拉大；缩放是改一下就停的，用不着这层。这里量不了清晰度（要看真机），守的是三处写法
+  const CSS = read('web/style/harness.css');
+  const treeRule = (css) => { const m = css.match(/(?:^|\n)\.hg-team-tree \{([^}]*)\}/); return m ? m[1] : ''; };
+  const ok = (css, src) => {
+    const drag = cutFn(src, 'function _teamDrag(view)');
+    return !/will-change/.test(treeRule(css)) &&
+      /(?:^|\n)\.hg-team-view\.dragging \.hg-team-tree \{ will-change: transform; \}/.test(css) &&
+      /move\(e\) \{\n      view\.classList\.add\('dragging'\);/.test(drag) &&
+      /end\(e, moved\) \{\n      view\.classList\.remove\('dragging'\);/.test(drag);
+  };
+  assert.equal(ok(CSS, TEAM), true, '现状：三处缺一不可');
+  // 对照（变异）：逐处改回去，同一个判据必须报
+  const backs = [
+    ['卡片树又常驻提层（放大后还是虚）', '.hg-team-tree { position: absolute; left: 16px; top: 14px; transform-origin: 0 0; }',
+      '.hg-team-tree { position: absolute; left: 16px; top: 14px; transform-origin: 0 0; will-change: transform; }'],
+    ['拖动中也不提层', '.hg-team-view.dragging .hg-team-tree { will-change: transform; }', ''],
+    ['拖完了不放手（之后缩放又是位图拉大）', "    end(e, moved) {\n      view.classList.remove('dragging');\n", "    end(e, moved) {\n"],
+    ['拖动中不挂「拖动中」的类', "      view.classList.add('dragging');\n", ''],
+  ];
+  for (const [what, from, to] of backs) {
+    const inCss = CSS.split(from).length === 2, inJs = TEAM.split(from).length === 2;
+    assert.equal(inCss || inJs, true, what + '：要改的那一处没找到或不唯一（写法变了要同步这个用例）');
+    assert.equal(ok(inCss ? CSS.replace(from, to) : CSS, inJs ? TEAM.replace(from, to) : TEAM), false, what + '：判据没报');
+  }
+});
+
+test('最近动态的时间带日期：今天的只写时分，昨天的写「昨天」，更早的写月-日——跨了天也分得清', () => {
+  // 用户：「时间没有日期」——原来一律只写时分，今天的和昨晚的挤在一起看不出来
+  const CSS = read('web/style/harness.css');
+  const R = loadRender(RENDER);
+  const at = (d, h, m) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime();
+  const today = new Date(2026, 11, 11);                      // 按本地时间构造：与跑测试的机器在哪个时区无关
+  const yesterday = new Date(2026, 11, 10);
+  const NOW = at(today, 16, 30);
+  // 画到面板上：混着今天与昨天的几条，各写各的
+  const j = { board: { events: [
+    { seq: 1, kind: 'spawn', actor: 'lead', text: '审核 拉起了成员', at: at(yesterday, 19, 56) },
+    { seq: 2, kind: 'direct', actor: 'user', text: '→ 「审核」：审计一下', at: at(today, 16, 20) },
+  ] } };
+  const stamps = (html) => [...html.matchAll(/<span class="hg-team-evat">([^<]*)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(stamps(R._logHtml(j, NOW)), ['16:20', '昨天 19:56'], '今天的只写时分；昨天的带上「昨天」');
+  assert.deepEqual(stamps(R._logHtml(j, at(new Date(2026, 11, 12), 9, 0))), ['昨天 16:20', '12-10 19:56'],
+    '第二天再看：前天那条写月-日');
+  assert.deepEqual(stamps(R._logHtml(j, at(new Date(2026, 11, 13), 9, 0))), ['12-11 16:20', '12-10 19:56'],
+    '隔了两天：都不写「昨天」');
+  const stamp = (ms, now) => R._stamp(ms, now);
+  assert.equal(stamp(at(today, 0, 5), NOW), '00:05', '今天凌晨也算今天');
+  assert.equal(stamp(at(yesterday, 23, 50), NOW), '昨天 23:50');
+  assert.equal(stamp(new Date(2026, 11, 9, 10, 56).getTime(), NOW), '12-09 10:56', '今年更早的：月-日');
+  assert.equal(stamp(new Date(2025, 11, 31, 23, 50).getTime(), NOW), '25-12-31 23:50', '不是今年的：带年份');
+  // 跨年：1 月 1 日看去年 12 月 31 日是「昨天」，不是「去年」
+  const ny = new Date(2026, 0, 1);
+  assert.equal(stamp(new Date(2025, 11, 31, 23, 50).getTime(), at(ny, 0, 10)), '昨天 23:50');
+  assert.equal(stamp(new Date(2025, 11, 30, 9, 0).getTime(), at(ny, 0, 10)), '25-12-30 09:00');
+  // 过了午夜：同一条从时分翻成「昨天」
+  assert.equal(stamp(at(today, 23, 59), at(today, 23, 59)), '23:59');
+  assert.equal(stamp(at(today, 23, 59), at(new Date(2026, 11, 12), 0, 1)), '昨天 23:59');
+  // 画到面板上：把 _render 里写最近动态的那几行切出来真跑，时钟拨过午夜。板没动（seq 不变）
+  // 也得重画——不这样的话，工具开着跨过午夜、之后没新动态，昨晚那条一直是「16:20」
+  const crossesMidnight = (renderSrc, teamSrc) => {
+    const fn = cutFn(teamSrc, 'function _render()');
+    const a = fn.indexOf('  // 流水'), b = fn.indexOf('  _tick();', a);
+    if (a < 0 || b < 0) return null;
+    const R2 = loadRender(renderSrc), log = { _sig: '' }, clock = { t: 0 }, seen = [];
+    const run = new Function('el', 'j', 'board', '_logHtml', '_logSig', 'Date',
+      fn.slice(a, b) + '\nreturn el.log.innerHTML;');
+    const draw = (t) => {
+      clock.t = t;
+      return run({ log }, j, { seq: 2 }, (jj, now) => { seen.push(now); return R2._logHtml(jj, now); },
+        R2._logSig, { now: () => clock.t });
+    };
+    const before = at(today, 23, 59), after = at(new Date(2026, 11, 12), 0, 0);
+    const h1 = draw(before), h2 = draw(before), h3 = draw(after), h4 = draw(after);
+    return [seen.length, stamps(h1)[0], stamps(h3)[0], stamps(h3)[1], h3 === h4,
+      seen.every((x) => x === before || x === after)];
+  };
+  // 午夜前画两次只画一次；过了午夜、板没动，再画一次；之后不重画
+  const CROSS = [2, '16:20', '昨天 16:20', '12-10 19:56', true, true];
+  assert.deepEqual(crossesMidnight(RENDER, TEAM), CROSS, '过了午夜、板没动也重画');
+  // 签名本身：同一天不变、板动了变、过了午夜变；时刻是脏的也不抛
+  const sig = (seq, now) => R._logSig(seq, now);
+  assert.equal(sig(7, NOW), sig(7, at(today, 9, 0)), '同一天里签名不变：板没动就不重画');
+  assert.notEqual(sig(7, NOW), sig(8, NOW), '板上有新动态：签名变');
+  assert.notEqual(sig(7, at(today, 23, 59)), sig(7, at(new Date(2026, 11, 12), 0, 0)), '过了午夜：签名变');
+  assert.equal(typeof sig(7, undefined), 'string', '时刻是脏的也不抛');
+  // 对照（变异）：签名只看板、不带日子
+  const seqOnly = TEAM.replace('const lsig = _logSig(board.seq, lnow);', 'const lsig = String(board.seq);');
+  assert.notEqual(seqOnly, TEAM, '变异没有命中');
+  assert.deepEqual(crossesMidnight(RENDER, seqOnly), [1, '16:20', '16:20', '昨天 19:56', true, true],
+    '变异体：过了午夜、板没动就不重画，今晚那条到了明天还写时分');
+  // 对照（变异）：签名算出来不带日子
+  const noDay = RENDER.replace(" + '|' + d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate()", '');
+  assert.notEqual(noDay, RENDER, '变异没有命中');
+  assert.deepEqual(crossesMidnight(noDay, TEAM), [1, '16:20', '16:20', '昨天 19:56', true, true], '变异体：签名里没有日子');
+  // 对照（变异）：一律只写时分（原来的写法）
+  const back = RENDER.replace('esc(_stamp(e.at, ref))', 'esc(_hms(e.at))');
+  assert.notEqual(back, RENDER, '变异没有命中');
+  assert.deepEqual(stamps(loadRender(back)._logHtml(j, NOW)), ['16:20', '19:56'], '变异体：昨天的也只写时分');
+  // 对照（变异）：不认「昨天」，隔天的直接写月-日
+  const noY = RENDER.replace("  if (days === 1) return '昨天 ' + hm;\n", '');
+  assert.notEqual(noY, RENDER, '变异没有命中');
+  assert.equal(loadRender(noY)._stamp(at(yesterday, 23, 50), NOW), '12-10 23:50');
+  // 样式：两列、时间列按最宽的一条对齐、时间靠右；空状态独占一行
+  const body = (css, sel) => {
+    const m = css.match(new RegExp('(?:^|\\n)' + sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\{([^}]*)\\}'));
+    return m ? m[1] : '';
+  };
+  const laid = (css) => /display: grid; grid-template-columns: max-content minmax\(0, 1fr\);/.test(body(css, '.hg-team-log')) &&
+    /display: contents;/.test(body(css, '.hg-team-ev')) && /text-align: right;/.test(body(css, '.hg-team-evat')) &&
+    /grid-column: 1 \/ -1;/.test(body(css, '.hg-team-log > .hg-team-empty'));
+  assert.equal(laid(CSS), true, '现状：四条规则缺一不可');
+  const backs = [
+    ['动态区不是两列（各行的时分与正文各排各的）', '.hg-team-log { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 8px; row-gap: 4px; }', ''],
+    ['行自己占了格子（时间与正文挤在一格）', '.hg-team-ev { display: contents;', '.hg-team-ev { display: block;'],
+    ['时间靠左（离正文远，长短不一的右边参差）', '.hg-team-evat { text-align: right;', '.hg-team-evat { text-align: left;'],
+    ['空状态只占时间那一格', '.hg-team-log > .hg-team-empty { grid-column: 1 / -1; }', ''],
+  ];
+  for (const [what, from, to] of backs) {
+    assert.equal(CSS.split(from).length, 2, what + '：要改的那一处没找到或不唯一（样式写法变了要同步这个用例）');
+    assert.equal(laid(CSS.replace(from, to)), false, what + '：判据没报');
+  }
 });
 
 /** 从函数头切到同一个缩进的右花括号（harness 域里既有文件函数体缩进两格，

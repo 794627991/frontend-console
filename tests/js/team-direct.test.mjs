@@ -201,7 +201,7 @@ test('teamRowHtml：直达那一行——谁收、送到没有、正文、附件
   assert.ok(html.startsWith('<div class="h-team-row h-team-direct" data-hg-team="direct">'), html);
   assert.ok(html.includes('<b class="h-team-who">→ 审核</b>'));
   assert.ok(html.includes('<span class="h-team-state sent">已送达</span>'));
-  assert.ok(html.includes('<div class="h-team-body">看一下登录页 &lt;b&gt;越权&lt;/b&gt;</div>'), '正文按纯文本转义');
+  assert.ok(html.includes('<div class="h-team-body plain">看一下登录页 &lt;b&gt;越权&lt;/b&gt;</div>'), '正文按纯文本转义');
   assert.ok(html.includes('<div class="h-team-att">附：2 张图、b.txt</div>'));
   assert.ok(!html.includes('data-hg-team-fold'), '短正文不折叠');
   const mixed = M.teamRowHtml('direct', M.directView({ text: '', to: ['审核', '设计'],
@@ -241,6 +241,53 @@ test('teamRowHtml：名字、原因、会话号都转义；正文长了先收着
     .includes('longfold'), '正好到线不折叠');
   const lines = M.teamRowHtml('reply', M.replyView({ member: 'a', text: '一\n二\n三\n四\n五\n六\n七' }), esc, ICO);
   assert.ok(lines.includes('longfold'), '行数多了也折叠');
+});
+
+test('回显卡的正文是 Markdown：交给画正文的那一个；用户直达的那一行是用户自己的话，不走它', () => {
+  // 用户标注「没有被md渲染」：原来一律照纯文本画，** 与反引号原样露着
+  const seen = [];
+  const md = (t) => { seen.push(t); return '<p><strong>' + esc(t.replace(/\*/g, '')) + '</strong></p>\n'; };
+  const reply = { member: '审核', msid: 'm1', text: '**PASS**' };
+  const html = M.teamRowHtml('reply', M.replyView(reply), esc, ICO, md);
+  assert.deepEqual(seen, ['**PASS**'], '正文原文交给 md，一次');
+  assert.ok(html.includes('<div class="h-team-body md"><p><strong>PASS</strong></p></div>'), '画出来的是 md 的产物，首尾空白去掉');
+  assert.ok(!html.includes('**PASS**') && !html.includes('h-team-body plain'), '星号不再露出来');
+  assert.ok(html.includes('<button class="h-team-go" data-hg-team-go="m1"'), '其余部分照旧');
+  // 用户直达的那一行：不走 md，照转义、按原样换行
+  seen.length = 0;
+  const own = M.teamRowHtml('direct', M.directView({ text: '**不是** Markdown # 也不是标题', to: ['审核'],
+    results: [{ post: '审核', sent: true }] }), esc, ICO, md);
+  assert.deepEqual(seen, [], '用户的话不交给 md');
+  assert.ok(own.includes('<div class="h-team-body plain">**不是** Markdown # 也不是标题</div>'));
+  // 没给 md：照旧纯文本
+  assert.ok(M.teamRowHtml('reply', M.replyView(reply), esc, ICO).includes('<div class="h-team-body plain">**PASS**</div>'));
+  // md 抛了、画出空白、根本不是函数：退回纯文本，卡片还在
+  for (const broken of [() => { throw new Error('渲染器坏了'); }, () => '', () => '  \n', () => null, '不是函数']) {
+    const out = M.teamRowHtml('reply', M.replyView(reply), esc, ICO, broken);
+    assert.ok(out.includes('<div class="h-team-body plain">**PASS**</div>'), 'md ' + String(broken).slice(0, 30) + '：照纯文本画');
+    assert.ok(out.includes('data-hg-team-go="m1"'), '卡片还在');
+  }
+  // 没有文字答复的那一句不交给 md
+  seen.length = 0;
+  const none = M.teamRowHtml('reply', M.replyView({ member: '审核', text: '  ' }), esc, ICO, md);
+  assert.deepEqual(seen, []);
+  assert.ok(none.includes('<div class="h-team-body plain">（这一轮没有文字答复）</div>'));
+  // 长了照旧先收着：按原文算，不按画出来的 HTML 算
+  const long = M.teamRowHtml('reply', M.replyView({ member: 'a', text: '长'.repeat(M.TEAM_BODY_FOLD + 1) }), esc, ICO, md);
+  assert.ok(long.includes('h-team-reply longfold"') && long.includes('<div class="h-team-body md">'));
+  // md 的产物原样进正文（它是渲染器给出的 HTML，不该再转义一遍）
+  const out = M.teamRowHtml('reply', M.replyView({ member: 'a', text: 'x' }), esc, ICO, () => '<ul><li>一</li></ul>');
+  assert.ok(out.includes('<div class="h-team-body md"><ul><li>一</li></ul></div>'), 'md 的产物原样进正文');
+  // 对照（变异）：md 的产物再过一遍转义（标签全成了文字）
+  const twice = load(mutateSrc(PURE, '(rich || E(body))', '(E(rich) || E(body))'));
+  assert.ok(twice.teamRowHtml('reply', twice.replyView({ member: 'a', text: 'x' }), esc, ICO, () => '<ul><li>一</li></ul>')
+    .includes('&lt;ul&gt;&lt;li&gt;一&lt;/li&gt;&lt;/ul&gt;'), '变异之后标签成了文字');
+  // 对照（变异）：用户直达的那一行也交给 md（行首 # 会被排成大标题）
+  const all = load(mutateSrc(PURE, "const rich = kind === 'reply' && !v.empty &&", 'const rich = !v.empty &&'));
+  const shown = [];
+  assert.ok(all.teamRowHtml('direct', all.directView({ text: '# 标题', to: ['a'], results: [] }), esc, ICO,
+    (t) => { shown.push(t); return '<h1>' + esc(t) + '</h1>'; }).includes('<h1># 标题</h1>') && shown.length === 1,
+  '变异之后用户的话也交给了 md');
 });
 
 test('两行的界面文本里没有彩色 emoji（铁律：图标只用 ICO16，其余纯文字与单色字形）', () => {
@@ -285,11 +332,87 @@ test('消息行 → entries → 渲染：两种都进 entries，由 teamdirect �
   assert.ok(red.includes("msid: it.msid || '' }, fx);"));
   assert.ok(STORE.includes("import { renderTeamDirect, renderTeamReply } from './teamdirect.js';"));
   assert.ok(STORE.includes("case 'team_direct': renderTeamDirect(e, addRow); break;"));
-  assert.ok(STORE.includes("case 'team_reply': renderTeamReply(e, addRow); break;"));
+  assert.ok(STORE.includes("case 'team_reply': renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;"),
+    '回显卡带着画 Markdown 正文的那两个');
   // 两个渲染函数把行交给调用方给的 addRow（根区），不自己找回合组塞进去
   assert.ok(TD.includes('function renderTeamDirect(e, addRow) {') && TD.includes('if (d.firstElementChild) addRow(d.firstElementChild);'));
+  assert.ok(TD.includes('addRow(row);'), '回显卡也是把行交给 addRow');
   assert.ok(!/_sysRowIntoGroup|_HG\.grp/.test(TD), '两行不折进回合时间线');
   assert.ok(CSS.includes('.hg-flow > .h-team-row'), '根区那一行的宽度与气泡同列');
+});
+
+test('回显卡画正文用的是会话流的那一个：与 AI 气泡同一个函数，渲染器不认原始 HTML', () => {
+  const BASE = read('web/js/harness/base.js');
+  const ASK = read('web/js/harness/ask-md.js');
+  const wired = (store, base, ask) =>
+    store.includes("import { codeBlockEnhance, renderMd } from './ask-md.js';") &&
+    store.includes("case 'team_reply': renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;") &&
+    // AI 气泡走的也是它——两处是同一套画法，不是各写一份
+    ask.includes('function mdBubble(text) {') && ask.includes('b.innerHTML = renderMd(text);') &&
+    // renderMd 只经那一个渲染器实例；实例关着原始 HTML（成员的答复是模型写的，不许它带标签进来）
+    ask.includes('const md = _harnessMdInstance();') &&
+    ask.includes("const html = md.render(_hgNormalizeFences(text || ''));") &&
+    /window\.markdownit \? window\.markdownit\(\{ html: false, linkify: false, typographer: false, breaks: false \}\)/.test(base) &&
+    // 没有渲染器可用时的兜底也得转义
+    ask.includes("return '<p>' + esc(text).replace(/\\n/g, '<br>') + '</p>';");
+  assert.equal(wired(STORE, BASE, ASK), true, '现状');
+  const noMd = mutateSrc(STORE, 'renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;',
+    'renderTeamReply(e, addRow); break;');
+  for (const [what, store, base, ask] of [
+    ['分发处没把渲染器传给回显卡（回显卡退回纯文本）', noMd, BASE, ASK],
+    ['渲染器打开原始 HTML', STORE, mutateSrc(BASE, 'html: false', 'html: true'), ASK],
+    ['renderMd 绕开那个实例、自己另开一个', STORE, BASE,
+      mutateSrc(ASK, 'const md = _harnessMdInstance();', 'const md = window.markdownit({ html: true });')],
+    ['没有渲染器时的兜底不转义', STORE, BASE,
+      mutateSrc(ASK, "return '<p>' + esc(text).replace(/\\n/g, '<br>') + '</p>';", "return '<p>' + text + '</p>';")],
+    ['气泡另走一份画法（回显卡与气泡不是同一套）', STORE, BASE,
+      mutateSrc(ASK, 'b.innerHTML = renderMd(text);', 'b.innerHTML = esc(text);')],
+  ]) assert.equal(wired(store, base, ask), false, what + '：判据没报');
+});
+
+test('回显卡的 Markdown 正文与气泡同一套排法；用户的话照原样换行，Markdown 那一种不写死换行', () => {
+  const bare = (css) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (css, sel) => {
+    const m = bare(css).match(new RegExp('(?:^|\\n)' + sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\{([^}]*)\\}'));
+    return m ? m[1] : '';
+  };
+  // 容器自己不写 pre-wrap：Markdown 产物里标签之间的换行会变成空行。按原样换行只给纯文本那一种
+  const wraps = (css) => !/white-space: pre-wrap/.test(body(css, '.h-team-body')) &&
+    /white-space: pre-wrap;/.test(body(css, '.h-team-body.plain'));
+  assert.equal(wraps(CSS), true, '现状：容器不写死换行，纯文本那一种才写');
+  assert.equal(wraps(mutateSrc(CSS, 'word-break: break-word;\n  overflow-wrap: anywhere; }\n.h-team-body.plain',
+    'word-break: break-word; white-space: pre-wrap;\n  overflow-wrap: anywhere; }\n.h-team-body.plain')), false,
+  '变异（容器又写死了换行）：判据没报');
+  assert.equal(wraps(mutateSrc(CSS, '.h-team-body.plain { white-space: pre-wrap; }', '')), false,
+  '变异（用户的话不按原样换行了）：判据没报');
+  // 气泡里排 Markdown 正文元素的每一条规则，都得把回显卡的正文带上
+  const items = (s) => s.split(',').map((x) => x.replace(/\s+/g, ' ').trim());
+  const isMd = (s) => /^\.h-bubble (?:p|pre|code|table|th|td|a|ul|ol)(?![\w-])/.test(s);
+  const scan = (css) => {
+    const src = bare(css), seen = [], missing = [];
+    for (const m of src.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+      const sels = items(m[1]);
+      for (const s of sels) {
+        if (!isMd(s)) continue;
+        seen.push(s);
+        if (!sels.includes('.h-team-body.md ' + s.slice('.h-bubble '.length))) missing.push(s);
+      }
+    }
+    // 数一遍总数：有规则长在扫描看不见的地方（嵌套块里），总数对不上，也得报
+    const total = (src.match(/\.h-bubble (?:p|pre|code|table|th|td|a|ul|ol)(?![\w-])/g) || []).length;
+    return missing.concat(seen.length === total ? [] : ['有 ' + (total - seen.length) + ' 条规则扫描没看到']);
+  };
+  assert.deepEqual(scan(CSS), [], '气泡的 Markdown 正文规则都带上了回显卡');
+  for (const [what, from, to] of [
+    ['段落不留间距', '.h-bubble p, .h-team-body.md p {', '.h-bubble p {'],
+    ['列表不带回显卡', '.h-bubble ul, .h-bubble ol, .h-team-body.md ul, .h-team-body.md ol {', '.h-bubble ul, .h-bubble ol {'],
+    ['行内代码不带回显卡', '.h-bubble code, .h-team-body.md code { font-family', '.h-bubble code { font-family'],
+    ['代码块不折长行', '.h-bubble pre, .h-team-body.md pre, .h-tool-coll pre { white-space: pre-wrap; }',
+      '.h-bubble pre, .h-tool-coll pre { white-space: pre-wrap; }'],
+  ]) {
+    const bad = mutateSrc(CSS, from, to);
+    assert.ok(scan(bad).length > 0, what + '：判据没报');
+  }
 });
 
 test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位排在文件前面', () => {
@@ -398,6 +521,20 @@ test('真跑：两行交给调用方的 addRow，内容与纯函数算出来的�
   assert.equal(added[0][1], M.teamRowHtml('direct', M.directView(direct), esc, '<svg id="send"></svg>'));
   assert.equal(added[1][1], M.teamRowHtml('reply', M.replyView(reply), esc, '<svg id="users"></svg>'));
   assert.ok(added[1][1].includes('data-hg-team-go="m1"'));
+});
+
+test('真跑：回显卡带着画 Markdown 的那两个——代码块增强在交给 addRow 之前做；增强抛了卡片照出', () => {
+  const T = loadTd({ banners: [], fetch: () => Promise.reject(new Error('不发请求')) });
+  const order = [];
+  const md = (t) => '<p>' + esc(t) + '</p>';
+  T.renderTeamReply({ member: '审核', msid: 'm1', text: '**PASS**' }, (el) => order.push(['addRow', el.html]), md,
+    (row) => order.push(['enhance', row.html]));
+  assert.deepEqual(order.map((x) => x[0]), ['enhance', 'addRow'], '先增强、后入列：入列时复制钮就得在');
+  assert.ok(order[0][1].includes('<div class="h-team-body md"><p>**PASS**</p></div>'), '增强的时候正文已经是画好的 Markdown');
+  const added = [];
+  T.renderTeamReply({ member: '审核', msid: 'm2', text: 'x' }, (el) => added.push(el.html), md, () => { throw new Error('增强坏了'); });
+  assert.equal(added.length, 1, '增强抛了卡片照出');
+  assert.ok(added[0].includes('<div class="h-team-body md"><p>x</p></div>'));
 });
 
 test('真跑：岗位表取一次用一分钟；编队改了作废它；取不到给空表、过一阵才重取', async () => {

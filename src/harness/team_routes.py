@@ -1136,6 +1136,8 @@ def _member_replied(ms, result):
         if lead is not None and not getattr(lead, "_closed", False):
             # 成员的会话号叫 msid：信封自带一个 sid（发事件的这个会话——负责人），
             # 同名的字段会被它盖掉
+            # 这张回显卡用户点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，
+            # 务必保留」）：它只记在账本里、不进 CLI 转写，主投影冷建取不回（见 team_direct）
             lead.emit({"kind": "team_reply", "member": name, "msid": ms.sid,
                        "text": text[:REPLY_ECHO_MAX]})
         _SVC.note(root, "reply", "答复了用户：%s" % (text[:_T.EVENT_TEXT_MAX] or "（这一轮没有文字答复）"),
@@ -1217,7 +1219,10 @@ def team_direct():
             results.append({"post": post["name"], "err": "这一条没送到（%s）" % e,
                             "code": "TEAM_SPAWN_FAILED"})
     told = "、".join("「%s」" % p["name"] for p in targets)
-    # 用户在负责人会话里的记录要完整（CLI 没收到这条）：负责人会话流里画一行
+    # 用户在负责人会话里的记录要完整（CLI 没收到这条）：负责人会话流里画一行。这一行用户
+    # 点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）。它只记在账本里、
+    # 不进 CLI 转写，而主投影冷建只补放水位之后的账本事件（v4hub.v4_main_feed）：负责人会话
+    # 空闲久了、投影被回收之后再切回来，这一行会没了——已知缺口，动会话流的重建之前先补它
     try:
         s.emit({"kind": "team_direct", "text": body[:REPLY_ECHO_MAX],
                 "to": [p["name"] for p in targets], "results": [dict(r) for r in results],

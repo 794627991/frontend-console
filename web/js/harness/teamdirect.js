@@ -11,10 +11,11 @@
 //     一份（roster.parse_direct），这里只做「以 @ 开头才问」；为了着色把那段切分照着写了
 //     一份，两份由 tests/test_team_direct_parity.py 对拍；
 //   · 负责人会话流里的两行：用户直达的那一行（谁收、送到没有）、成员答复的回显那一行
-//     （「查看完整过程」切到成员的页签）。
+//     （「查看完整过程」切到成员的页签）。这两行用户点名要留着（用户拍板「这个红框内的
+//     回来的通知卡我很喜欢，务必保留」）：动会话流的重建、重对齐、归一之前，先保证它们还在。
 //
-// 只 import core：域内模块互相 import 成网会撞上模块求值顺序，渲染要的 addRow、切会话
-// 要的函数都由调用方传进来。本模块顶层只声明、不调用。
+// 只 import core：域内模块互相 import 成网会撞上模块求值顺序，渲染要的 addRow、画正文的
+// md、切会话要的函数都由调用方传进来。本模块顶层只声明、不调用。
 // 标记段 <team-direct> 里是纯函数，tests/js/team-direct.test.mjs 切出来直接测。
 import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
@@ -114,11 +115,24 @@ function replyView(e) {
 const TEAM_BODY_FOLD = 200;        // 正文超过这个字数、或超过这么多行，先收着
 const TEAM_BODY_LINES = 6;
 
-/** 两行的 HTML。kind 是 direct / reply；esc 由调用方给（纯函数段不 import）。 */
-function teamRowHtml(kind, v, esc, ico) {
+/** 成员答复经 md 画出来的正文。md 抛了、或者画出一片空白，给空串——调用方照纯文本画，
+ *  卡片不能因为画不出来就没了。 */
+function replyMd(body, md) {
+  try {
+    return String(md(body) || '').trim();
+  } catch (_) { return ''; }
+}
+
+/** 两行的 HTML。kind 是 direct / reply；esc、ico 由调用方给（纯函数段不 import）。md 是会话流
+ *  画 Markdown 正文的那一个（ask-md 的 renderMd）：成员的答复是模型写的 Markdown，照纯文本
+ *  画会把 ** 和反引号原样露出来（用户标注「没有被md渲染」）；没给、画不出来，就还按纯文本画。
+ *  用户直达的那一行是用户自己的话，不走 md（用户拍板「忽略用户消息的一切特殊字符，不做
+ *  显示变化和排版」）。 */
+function teamRowHtml(kind, v, esc, ico, md) {
   const E = esc;
   const body = kind === 'reply' && v.empty ? '（这一轮没有文字答复）' : v.body;
   const fold = body.length > TEAM_BODY_FOLD || body.split('\n').length > TEAM_BODY_LINES;
+  const rich = kind === 'reply' && !v.empty && typeof md === 'function' ? replyMd(body, md) : '';
   const state = kind === 'direct'
     ? '<span class="h-team-state ' + v.state + '">' + E(TEAM_STATE_TXT[v.state] || '') + '</span>'
     : '<span class="h-team-state reply">答复了用户</span>'
@@ -128,7 +142,7 @@ function teamRowHtml(kind, v, esc, ico) {
   return '<div class="h-team-row h-team-' + kind + (fold ? ' longfold' : '') + '" data-hg-team="' + kind + '">'
     + '<div class="h-team-head"><span class="h-team-ico">' + ico + '</span>'
     + '<b class="h-team-who">' + (kind === 'direct' ? '→ ' : '') + E(v.who || v.member) + '</b>' + state + '</div>'
-    + (body.trim() ? '<div class="h-team-body">' + E(body) + '</div>' : '')
+    + (body.trim() ? '<div class="h-team-body ' + (rich ? 'md' : 'plain') + '">' + (rich || E(body)) + '</div>' : '')
     + (v.att ? '<div class="h-team-att">' + E(v.att) + '</div>' : '')
     + bad
     + (fold ? '<button class="h-team-fold" data-hg-team-fold="1">展开 ▾</button>' : '')
@@ -233,10 +247,16 @@ function renderTeamDirect(e, addRow) {
   if (d.firstElementChild) addRow(d.firstElementChild);
 }
 
-function renderTeamReply(e, addRow) {
+/** md 与 enhance 是会话流画 AI 气泡的那两个（ask-md 的 renderMd、codeBlockEnhance），由调用方
+ *  给：回显卡的正文与气泡同一套画法——代码块加外壳与复制钮。 */
+function renderTeamReply(e, addRow, md, enhance) {
   const d = document.createElement('div');
-  d.innerHTML = teamRowHtml('reply', replyView(e), esc, ICO16.users);
-  if (d.firstElementChild) addRow(d.firstElementChild);
+  d.innerHTML = teamRowHtml('reply', replyView(e), esc, ICO16.users, md);
+  const row = d.firstElementChild;
+  if (!row) return;
+  // 增强没成只是代码块没有外壳，卡片照出
+  if (typeof enhance === 'function') { try { enhance(row); } catch (_) {} }
+  addRow(row);
 }
 
 /** 消息流点击委托里的那一段（main.js 调）：返回 true = 这一击是两行上的按钮，处理完了。

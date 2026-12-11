@@ -37,7 +37,8 @@ function spies(names, calls) {
 const RENDERERS = ['addRow', 'grpEnsure', 'grpFinalize', 'phResume', 'renderAsst', 'renderUser', '_hgVisionResult',
                    'renderAudit', 'renderExit', 'renderPeer', 'renderRaw', 'renderRenew',
                    'renderSysNote', 'appendThinking', 'endThinking', 'startThinking', 'setBusy',
-                   'renderSideStatus', 'renderTeamDirect', 'renderTeamReply'];
+                   'renderSideStatus', 'renderTeamDirect', 'renderTeamReply',
+                   'renderMd', 'codeBlockEnhance'];   // 回显卡画 Markdown 正文的那两个
 
 /** 一套独立的归约器 + 派发器：返回 { dispatch, resetCursor, calls, HG, proj, w }。 */
 async function rig(t, o = {}) {
@@ -54,7 +55,7 @@ async function rig(t, o = {}) {
     _hgProjInit: red._hgProjInit, _hgReduce: red._hgReduce,
   }));
   return {
-    w, calls, HG, addRow: deps.addRow,
+    w, calls, HG, addRow: deps.addRow, md: deps.renderMd, enhance: deps.codeBlockEnhance,
     dispatch: st._hgDispatch,
     resetCursor: st._hgEntryCursorReset,
     proj: () => HG.proj,
@@ -75,7 +76,9 @@ test('十二种现役事件：各归约出一条行、调到各自的渲染函�
     ['turn_exit', { t: 'turn_exit', text: '退出原因', hist: true }, () => [['renderExit', '退出原因']]],
     ['team_direct', { t: 'team_direct', text: '@甲 看一下', to: ['甲'], results: [{ ok: true }], nImages: 2, files: ['a.txt'] },
       (e, r) => [['renderTeamDirect', e, r.addRow]]],
-    ['team_reply', { t: 'team_reply', text: '答复', member: '甲', msid: 'ms9' }, (e, r) => [['renderTeamReply', e, r.addRow]]],
+    // 回显卡带着会话流画 Markdown 正文的那两个（正文是成员写的 Markdown）；直达那一行是用户的话，不带
+    ['team_reply', { t: 'team_reply', text: '答复', member: '甲', msid: 'ms9' },
+      (e, r) => [['renderTeamReply', e, r.addRow, r.md, r.enhance]]],
     ['sysnote', { t: 'sysnote', kind: '', text: '提示' }, () => [['renderSysNote', '', '提示']]],
     ['assistant_text', { t: 'assistant_text', text: '回答', model: 'm1', live: true }, () => [['renderAsst', '回答', 'm1']]],
     ['assistant_text（没带模型）', { t: 'assistant_text', text: '' }, () => [['renderAsst', '', 'm0']]],
