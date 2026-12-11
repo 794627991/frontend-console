@@ -55,6 +55,7 @@ from .consts import _sessions, _sessions_lock
 from .lifecycle import _get_or_create
 from .session import HarnessSession, _profile_for_conn
 from .team import graph as _G
+from .team import marks as _MARKS
 from .team import mcp as _M
 from .team import roster as _R
 from .team import service as _SVC
@@ -1133,13 +1134,17 @@ def _member_replied(ms, result):
         text = str(result.get("result") or "").strip()
     try:
         lead = _peek(root)
+        # 成员的会话号叫 msid：信封自带一个 sid（发事件的这个会话——负责人），
+        # 同名的字段会被它盖掉
+        card = {"kind": "team_reply", "member": name, "msid": ms.sid,
+                "text": text[:REPLY_ECHO_MAX]}
+        # 这张回显卡用户点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）：
+        # 它不进 CLI 转写，所以同时落一份持久记录——投影重建、后端重启之后靠它放回会话流。
+        # 负责人不在内存时没法画进会话流，持久记录照落（见 team_direct）
         if lead is not None and not getattr(lead, "_closed", False):
-            # 成员的会话号叫 msid：信封自带一个 sid（发事件的这个会话——负责人），
-            # 同名的字段会被它盖掉
-            # 这张回显卡用户点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，
-            # 务必保留」）：它只记在账本里、不进 CLI 转写，主投影冷建取不回（见 team_direct）
-            lead.emit({"kind": "team_reply", "member": name, "msid": ms.sid,
-                       "text": text[:REPLY_ECHO_MAX]})
+            _MARKS.record(root, "team_reply", card, lead.emit(card))
+        else:
+            _MARKS.record(root, "team_reply", card)
         _SVC.note(root, "reply", "答复了用户：%s" % (text[:_T.EVENT_TEXT_MAX] or "（这一轮没有文字答复）"),
                   member=name, actor=name)
         _tell_lead(root, "「%s」答复了用户：%s%s" % (name, text[:300] or "（这一轮没有文字答复）", ECHO_NOTE))
@@ -1220,13 +1225,13 @@ def team_direct():
                             "code": "TEAM_SPAWN_FAILED"})
     told = "、".join("「%s」" % p["name"] for p in targets)
     # 用户在负责人会话里的记录要完整（CLI 没收到这条）：负责人会话流里画一行。这一行用户
-    # 点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）。它只记在账本里、
-    # 不进 CLI 转写，而主投影冷建只补放水位之后的账本事件（v4hub.v4_main_feed）：负责人会话
-    # 空闲久了、投影被回收之后再切回来，这一行会没了——已知缺口，动会话流的重建之前先补它
+    # 点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）。它不进 CLI
+    # 转写，所以同时落一份持久记录——投影被回收后重建、后端重启之后，靠它放回会话流
+    line = {"kind": "team_direct", "text": body[:REPLY_ECHO_MAX],
+            "to": [p["name"] for p in targets], "results": [dict(r) for r in results],
+            "n_images": len(images), "files": list(files)}
     try:
-        s.emit({"kind": "team_direct", "text": body[:REPLY_ECHO_MAX],
-                "to": [p["name"] for p in targets], "results": [dict(r) for r in results],
-                "n_images": len(images), "files": list(files)})
+        _MARKS.record(s.sid, "team_direct", line, s.emit(line))
     except Exception:
         log.exception("用户直达的那一行没能画进负责人会话流")
     _SVC.note(root, "direct", "→ %s：%s" % (told, body.strip()), actor=_T.USER)
@@ -1339,6 +1344,7 @@ def delete_cascade(sid):
         members += [x for x in _archived_members(sid) if x not in members]
         # 盘上是坏件时先改名留档再删（读路径是纯读的，坏件平时一直原样留在盘上）
         _STORE.discard(sid)
+        _MARKS.drop(sid)          # 负责人会话流里那两张卡的持久记录随会话删
         _delivered.pop(sid, None)
         _win_cache.pop(sid, None)
         with _wait_lock:

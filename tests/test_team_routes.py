@@ -40,6 +40,7 @@ from src.harness import meta as META                        # noqa: E402
 from src.harness import routes as RT                        # noqa: E402
 from src.harness import session as SM                       # noqa: E402
 from src.harness import team_routes as TR                   # noqa: E402
+from src.harness.team import marks as M                     # noqa: E402
 from src.harness.team import roster as R                     # noqa: E402
 from src.harness.team import service as SVC                 # noqa: E402
 from src.harness.team import store as ST                    # noqa: E402
@@ -1654,6 +1655,23 @@ def test_deleting_an_ordinary_session_touches_nothing(env, app):
     assert TR.delete_cascade("no-such-session") == []
 
 
+def test_deleting_the_lead_takes_its_cards_with_it(env, app):
+    """负责人会话流里那两张卡的持久记录随会话删（它们是给这个会话流看的）。"""
+    _lead(env)
+    assert M.record(LEAD_SID, "team_reply", {"kind": "team_reply", "text": "x"}, {"ts": 5})
+    assert os.path.exists(M.path(LEAD_SID))
+    assert _delete(app, LEAD_SID) == {"ok": True}
+    assert not os.path.exists(M.path(LEAD_SID))
+
+
+def test_deleting_a_member_leaves_the_leads_cards_alone(env, app):
+    _lead(env)
+    _member(env)
+    M.record(LEAD_SID, "team_reply", {"kind": "team_reply", "text": "x"}, {"ts": 5})
+    assert _delete(app, MEM_SID)["ok"]
+    assert [r["text"] for r in M.load(LEAD_SID)] == ["x"]
+
+
 def test_a_members_registration_is_withdrawn_even_if_it_is_not_in_memory(env, app):
     _lead(env)
     _member(env)
@@ -2773,6 +2791,39 @@ def test_a_long_answer_is_cut_for_the_echo_and_the_note(env, app, monkeypatch):
     assert lead.emitted[-1]["text"] == "长" * TR.REPLY_ECHO_MAX, "完整过程在成员的页签里"
     assert _board()["events"][-1]["text"] == ("答复了用户：" + "长" * T.EVENT_TEXT_MAX)[:T.EVENT_TEXT_MAX]
     assert lead.sent[-1][0] == NOTE + "「审核」答复了用户：" + "长" * 300 + ECHO_NOTE
+
+
+# ---- 两张卡的持久记录：发事件的同时落盘，投影重建、后端重启之后靠它放回会话流
+#      （重建那头见 tests/test_team_marks.py）。用户拍板「这个红框内的回来的通知卡我很喜欢，
+#      务必保留」「希望一直在」 ----
+
+def test_a_direct_message_is_written_down_as_it_is_echoed(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    before = M.now_ms()
+    _direct(app, "@审核 看一下这些", images=["D:/shots/a.png", "D:/shots/b.png"], files=["D:/docs/c.txt"])
+    rows = M.load(LEAD_SID)
+    assert [(r["kind"], r["text"], r["n_images"], r["files"]) for r in rows] == [
+        ("team_direct", "看一下这些", 2, ["D:/docs/c.txt"])]
+    assert [r["post"] for r in rows[0]["results"]] == ["审核"]
+    assert before <= rows[0]["at"] <= M.now_ms(), "会话替身的 emit 不给信封：记下落盘的这一刻"
+
+
+def test_a_members_answer_is_written_down_as_it_is_echoed(env, app, monkeypatch):
+    ms = _review_team(env, monkeypatch)
+    TR._member_replied(ms, {"result": "登录页没有越权", "is_error": False})
+    assert [(r["kind"], r["text"], r["member"], r["msid"]) for r in M.load(LEAD_SID)] == [
+        ("team_reply", "登录页没有越权", "审核", ms.sid)]
+
+
+def test_an_answer_is_written_down_even_when_the_lead_is_not_in_memory(env, app, monkeypatch):
+    """负责人不在内存时画不进会话流；持久记录照落——重建的时候它自己回来。"""
+    ms = _review_team(env, monkeypatch)
+    lead = _lead_s()
+    with SM._sessions_lock:
+        SM._sessions.pop(LEAD_SID)
+    TR._member_replied(ms, {"result": "做完了", "is_error": False})
+    assert lead.emitted == []
+    assert [(r["kind"], r["text"]) for r in M.load(LEAD_SID)] == [("team_reply", "做完了")]
 
 
 @pytest.mark.parametrize("state", ["busy", "waiting", "halted", "gone"])

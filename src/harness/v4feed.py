@@ -436,6 +436,7 @@ class V4Feed(object):
         # 首尾增减（含循环内换 feed 的配对迁移）；last_ingest_at 由 _commit
         # 推进（活跃 feed 永不满足闲置判据，运行中代理零误收）
         self._subs_n = 0
+        self._subs_zero_at = 0.0     # 订阅计数最近一次归零的时刻；0 = 没有归零过
         self.last_ingest_at = time.time()
         self._pending_tools = {}       # tool_use id -> rowId（终态配对）
         self._pending_agents = {}      # Task tool_use id -> (sub行, tool行)
@@ -1490,16 +1491,29 @@ class V4Feed(object):
         """/v4/stream 生成器入场 +1（含循环内换 feed 的迁入）。"""
         with self._lock:
             self._subs_n += 1
+            self._subs_zero_at = 0.0
 
     def sub_release(self):
-        """生成器退场 -1（下限 0：防御性配对，早退路径多 release 不致负）。"""
+        """生成器退场 -1（下限 0：防御性配对，早退路径多 release 不致负）。
+        归零的那一刻记下来——刷新页面 / 判死重连都会让订阅断开一两秒再回来，
+        回收判据要认得「刚断开」和「早就没人看」（见 subs_quiet_s）。"""
         with self._lock:
             if self._subs_n > 0:
                 self._subs_n -= 1
+            if self._subs_n == 0 and not self._subs_zero_at:
+                self._subs_zero_at = time.time()
 
     def subs_n(self):
         with self._lock:
             return self._subs_n
+
+    def subs_quiet_s(self, now=None):
+        """订阅计数归零至今多少秒。有人订阅、或者从没归零过（从没被订阅的 feed）给
+        None：回收判据对这两种不设重连宽限。"""
+        with self._lock:
+            if self._subs_n > 0 or not self._subs_zero_at:
+                return None
+            return (time.time() if now is None else now) - self._subs_zero_at
 
     def wait_frames(self, ver, timeout):
         """阻塞等 ver 之后的新帧（超时返回当时的版本号）。SSE 生成器的

@@ -198,7 +198,7 @@ def v4_main_feed(s, acquire=False):
             # 越过本回合全部事件，turn_started/user_echo/ask/turn_complete
             # 永久不可恢复（state 空、ask 丢、行只剩三条）。零产出时
             # h 不能被用作前置门：置 0 后 `if h > 0:` 会把整个补放块跳过。
-            _zero = not feed.snap["rows"] and h > 0
+            _zero = not _has_rows(feed) and h > 0
             if _zero:
                 log.info("v4 主投影 hydration 零产出(账本全量重放) "
                          "sid=%s seq=%s", sid, h)
@@ -281,7 +281,7 @@ def v4_main_feed(s, acquire=False):
                 # 产出且账本有历史（last_seq>0）=定位失败——空投影**不缓存**
                 # （否则此后每次重连都发空 snapshot，前端整窗重建抹成空白）。
                 # 本次请求仍返回（前端有空快照防御），下次冷建重试 hydration
-                if not feed.snap["rows"] and (s.log.last_seq or 0) > 0:
+                if not _has_rows(feed) and (s.log.last_seq or 0) > 0:
                     log.warning("v4 主投影 hydration 零产出(不缓存) sid=%s "
                                 "seq=%s", sid, s.log.last_seq)
                     # 严重8/MAJOR-4：TTL 窗内复用本次结果，避免循环全量水化
@@ -382,8 +382,10 @@ def _reconcile_live(feed, s):
         rows = feed.snap["rows"]
         # 翻转条件：转写已覆盖当前回合（末行时刻 ≥ 回合起点-2s 容差）。CLI
         # 尚未落盘当前回合时不翻——上一轮的定稿组头不能误伤，当前回合组头
-        # 由后续带 turn 的行 _ensure_header 懒建。
-        last_at = max([int(r.get("at") or 0) for r in rows] or [0])
+        # 由后续带 turn 的行 _ensure_header 懒建。直插的卡不作数：成员答复的
+        # 回显卡就贴着被它叫醒的那个回合的起点，算进去等于恒满足。
+        last_at = max([int(r.get("at") or 0) for r in rows
+                       if not _is_placed_mark(r)] or [0])
         hdr = None
         if rows and (not bs or last_at >= bs - 2000):
             for r in reversed(rows):
@@ -467,36 +469,16 @@ def v4_drop_main(sid):
     # wseq 高水位已在 store 的 setter 里同步落盘，drop 时无需兜底写。
 
 
-def _hydrate_main(feed, s):
-    """transcript_for lines → 行（历史全终态；sub_* 段不进主投影——
-    子内容走子 pane 是红线）。user 行开新轮。"""
-    from .transcript import transcript_for
-    try:
-        lines = transcript_for(s)
-    except Exception:
-        log.exception("v4 hydrate main 失败 sid=%s", s.session_id)
-        return
-    if not lines:
-        return
-    # Edit/MultiEdit 真实行号注入（用户实锤「所有编辑的代码行数又都不对了」）
-    # ——_dln_inject 只挂在 V3 /transcript 端点，v4 hydration 直接调
-    # transcript_for 漏了这一步的话 Edit 行 dln 全空=回放行号全错。
-    # 懒导入避循环（routes 也 import 本模块）；注入逻辑/缓存与 V3 同源同口径
-    try:
-        from .routes import _dln_inject
-        _dln_inject(lines)
-    except Exception:
-        pass
-    # hand-back 扫盘必须**在 feed._lock 之外**做：整个块（glob + 逐行扫大转写）
-    # 持锁执行的话（112MB 会话实测扫盘 0.44s + transcript_for 1.12s），冷建
-    # 期间所有 frames_after/snapshot_wire 阻塞（首帧延迟、订阅者空转）。
-    # 现改为：锁外扫出 {aid: 正文}，锁内只做短回填。按 sid 精确路径，不 glob。
+def _handback_texts(s):
+    """扫主转写，取 hand-back 报告正文 {aid: 正文}，给 _hydrate_main 回填 Task 行用。
+    扫盘（逐行扫大转写，112MB 会话实测 0.44s）必须**在 feed._lock 之外**做：持锁执行的
+    话冷建期间所有 frames_after/snapshot_wire 阻塞（首帧延迟、订阅者空转）。所以单成
+    一个函数，锁外调完再把结果带进锁里。"""
     _hb = {}
     try:
         import glob as _g
-        # 新会话 session_id 为 None：拼接会 TypeError 被 except 吞掉、
-        # 每次冷建打一条栈。无 sid 时
-        # 无路径可扫，直接跳过（hand-back 回填由 live 事件路径覆盖）。
+        # 新会话 session_id 为 None：拼接会 TypeError 被 except 吞掉、每次冷建打一条栈。
+        # 无 sid 时无路径可扫，直接跳过（hand-back 回填由 live 事件路径覆盖）。
         if not s.session_id:
             _cands = []
         else:
@@ -529,11 +511,112 @@ def _hydrate_main(feed, s):
     except Exception:
         log.exception("v4 hydration hand-back 扫描失败 sid=%s", s.session_id)
         _hb = {}
+    return _hb
+
+
+# 负责人会话流里的两张卡：用户 @ 成员的那一行、成员答复的回显那一行。它们不进 CLI 转写
+# （用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）——转写打底的重建靠
+# 账本里还留着的、和 team/marks 的持久记录把它们放回来
+_TEAM_MARKS = ("team_direct", "team_reply")     # 与 team.marks.KINDS 是同一份（测试对拍）
+
+
+def _team_marks_before(s, h, with_ledger=True):
+    """重建时要放回转写行之间的两张卡，按时刻升序。账本里还留着的水位 h 及之前的那些
+    最权威；盘上的持久记录补账本里已经没有的（后端重启过、或被新事件挤出）。两条记录
+    是不是同一张卡由 team.marks.key 判，两者同源于事件信封上的时刻。哪一路读失败都
+    只是这次重建少几张卡，不挡重建本身。
+
+    with_ledger=False 只给盘上独有的那几张（见 _bare_marks）：账本来源的仍要扫——
+    盘上有、账本里也有的那几张得靠它认出来，否则同一个会重画。"""
+    from src.harness.team import marks as _M
+    out, seen = [], set()
+    try:
+        for env in s.log.events_after(0):
+            seq = int(env.get("seq") or 0)
+            m = _M.from_ledger(env) if seq <= h else None
+            if m is None:
+                continue
+            seen.add(_M.key(m))
+            if with_ledger:
+                m["seq"] = seq
+                out.append(m)
+    except Exception:
+        log.exception("v4 重建取两张卡的账本记录失败 sid=%s", s.sid)
+    try:
+        for m in _M.load(s.sid):
+            if _M.key(m) not in seen:
+                out.append(m)
+    except Exception:
+        log.exception("v4 重建读两张卡的持久记录失败 sid=%s", s.sid)
+    out.sort(key=lambda m: m["at"])
+    return out
+
+
+def _place_marks(feed, marks, upto):
+    """把时刻不晚于 upto 的卡（upto 为 None = 剩下的全部）接在投影行末尾——与转写行同
+    一种直插写法：它们来自账本水位之前或盘上的记录，没有可重放的投递序号。调用方持
+    feed._lock。账本里还在的那几条顺手登记为已见：补放再碰到同一个序号不会画第二遍。"""
+    from src.harness.team import marks as _M
+    while marks and (upto is None or marks[0]["at"] <= upto):
+        m = marks.pop(0)
+        feed._row_id += 1
+        feed.snap["rows"].append(F.P.mk_row(
+            feed._row_id, "", "marker", m["at"], 0, mkind=m["kind"], text=m["text"],
+            **{k: m[k] for k in _M.FIELDS[m["kind"]]}))
+        feed.snap["total"] += 1
+        if m.get("seq"):
+            feed._remember_seq(m["seq"])
+
+
+def _is_placed_mark(r):
+    """转写打底时直插进去的那张卡：没有投递序号（账本重放画的带）。"""
+    return r.get("mkind") in _TEAM_MARKS and not r.get("atSeq")
+
+
+def _has_rows(feed):
+    """冷建到这一步有没有产出：直插的卡不算——它们既不来自转写也不来自账本重放，
+    算进去的话零产出的判据就被破坏（转写还没落盘时会话里只有这两张卡是常态）。"""
+    return any(not _is_placed_mark(r) for r in feed.snap["rows"])
+
+
+def _bare_marks(feed, s):
+    """转写读不出来、或是空的：没有行可以穿插，只把盘上独有的卡按时刻接在前头。这种
+    投影按零产出走账本全量重放（v4_main_feed）——账本里还留着的卡由重放按序号画出来，
+    直插的话会排到更早的事件前面。"""
+    with feed._lock:
+        _place_marks(feed, _team_marks_before(s, s.log.last_seq, False), None)
+
+
+def _hydrate_main(feed, s):
+    """transcript_for lines → 行（历史全终态；sub_* 段不进主投影——
+    子内容走子 pane 是红线）。user 行开新轮。"""
+    from .transcript import transcript_for
+    try:
+        lines = transcript_for(s)
+    except Exception:
+        log.exception("v4 hydrate main 失败 sid=%s", s.session_id)
+        lines = []
+    if not lines:
+        _bare_marks(feed, s)
+        return
+    # Edit/MultiEdit 真实行号注入（用户实锤「所有编辑的代码行数又都不对了」）
+    # ——_dln_inject 只挂在 V3 /transcript 端点，v4 hydration 直接调
+    # transcript_for 漏了这一步的话 Edit 行 dln 全空=回放行号全错。
+    # 懒导入避循环（routes 也 import 本模块）；注入逻辑/缓存与 V3 同源同口径
+    try:
+        from .routes import _dln_inject
+        _dln_inject(lines)
+    except Exception:
+        pass
+    _hb = _handback_texts(s)
+    # 两张卡（team_direct / team_reply）不进转写，光靠转写打底会没：按时刻穿插回转写行之间
+    _marks = _team_marks_before(s, s.log.last_seq)
     with feed._lock:
         turn_n = 0
         for l in lines:
             role = l.get("role")
             ts = _ts_ms(l.get("ts"))
+            _place_marks(feed, _marks, ts)      # 时刻不晚于这一行的卡，排在它前面
             if turn_n == 0 and role != "user":
                 # 开场非 user 行（sysnote/renew/开场白）归入 t1——先建 t1
                 # header。否则该组无 turn_header（实测 a12：189 行挤无头组，
@@ -629,6 +712,7 @@ def _hydrate_main(feed, s):
                     dur=l.get("dur") or 0, status="done"))
                 feed.snap["total"] += 1
             # sub_open/sub_text/... 不进主投影（红线：子内容只在子 pane）
+        _place_marks(feed, _marks, None)         # 比转写最后一行还晚的，放末尾
         # hand-back 回填：重启后历史 Task 卡摘要永远显示「This agent's
         # report was delivered…」投递元数据（用户实锤）——live 事件路径的
         # 回填覆盖不到 hydration 重建的行，而主转写里 hand-back 注入行
@@ -662,9 +746,11 @@ def _hydrate_main(feed, s):
             feed._hyd_keys = set(
                 (r.get("kind"), (r.get("text") or "")[:200])
                 for r in feed.snap["rows"])
-            # 补放去重的单向上界：hydration 已呈现行的最大时刻
+            # 补放去重的单向上界：hydration 已呈现行的最大时刻。直插的卡不算——它们不
+            # 参与补放去重，算进去会把上界抬到最近一张卡的时刻
             feed._hyd_max_at = max(
-                [int(r.get("at") or 0) for r in feed.snap["rows"]] or [0])
+                [int(r.get("at") or 0) for r in feed.snap["rows"]
+                 if not _is_placed_mark(r)] or [0])
         except Exception:
             pass
 
@@ -788,14 +874,26 @@ def v4_drop_session(sid):
 _SUB_FEED_GRACE_S = 600.0     # 子 feed：无订阅者且 10 分钟无落账
 _MAIN_FEED_GRACE_S = 900.0    # 主 feed：无订阅者且 15 分钟无落账（大会话
                               # 冷建贵，宽限放长）
+# 主 feed 订阅刚归零的重连宽限。刷新页面 / 判死重连会让订阅断开一两秒再回来，「无落账」
+# 的宽限挡不住这个：空闲会话早就满足了它，订阅一断、恰逢本循环扫描就被收走，页面回来
+# 只能冷建（用户实锤「刚才还在，突然就没了，没切会话」）。归零不满这段一律不收
+_MAIN_RESUB_GRACE_S = 120.0
+
+
+def _resub_over(fd, now):
+    """主 feed 的订阅归零是否已过重连宽限。没归零过（从没被订阅）不适用，算过。"""
+    q = fd.subs_quiet_s(now)
+    return q is None or q > _MAIN_RESUB_GRACE_S
 
 
 def v4_reap_idle(now=None):
     """闲置 feed 回收（lifecycle._gc_loop 每 60s 调用一次）。
 
     回收判据（同时成立才收）：
-      ① feed 当前无 SSE 订阅者（_subs_n==0——pane 关/页切走/无 v4 客户端；
-         连接中的 pane 恒受保护，重连窗口远小于宽限）
+      ① feed 当前无 SSE 订阅者（_subs_n==0——pane 关/页切走/无 v4 客户端）；
+         主 feed 另要求归零已满重连宽限（_MAIN_RESUB_GRACE_S）——刷新页面 /
+         判死重连的那一两秒里订阅是断开的，恰好撞上本循环就收走的话，页面回来只能
+         冷建
       ② 距最后一次落账超过宽限——运行中代理的 feed 持续被 watcher 喂入
          增量、busy 会话的主 feed 持续被 emit 喂，天然免收（零抖动）
       ③ 主 feed 额外要求会话不在 busy（busy 期事件在流，天然不满足 ②；
@@ -827,7 +925,8 @@ def v4_reap_idle(now=None):
                     and now - fd.last_ingest_at > _SUB_FEED_GRACE_S]
         cand_main = [sid for sid, fd in _main_feeds.items()
                      if fd.subs_n() == 0
-                     and now - fd.last_ingest_at > _MAIN_FEED_GRACE_S]
+                     and now - fd.last_ingest_at > _MAIN_FEED_GRACE_S
+                     and _resub_over(fd, now)]
         stale_empty = [sid for sid, e in _empty_feeds.items()
                        if now - e[1] > _MAIN_FEED_GRACE_S]
     if not cand_sub and not cand_main and not stale_empty:
@@ -853,7 +952,8 @@ def v4_reap_idle(now=None):
         for sid in idle_main:
             fd = _main_feeds.get(sid)
             if fd is None or fd.subs_n() > 0 \
-                    or now - fd.last_ingest_at <= _MAIN_FEED_GRACE_S:
+                    or now - fd.last_ingest_at <= _MAIN_FEED_GRACE_S \
+                    or not _resub_over(fd, now):
                 continue
             _main_feeds.pop(sid, None)
             # 注意：**不 discard `_main_wanted`**——迟到的转写外镜像事件
