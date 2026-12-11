@@ -605,6 +605,14 @@ NODE_TEST_FILES = [
     # 预览的三条同步）——帧到之前宿主销毁那一帧不做，没销毁时序不变；另钉日志回放面板（term/replay.js）
     # 等元信息 / 等定位时关了面板、回来不许再起帧链，连着打开两个日志先发的迟到不盖后发的；带对照
     "tests/js/raf-wiring.test.mjs",
+    # 页面与 worker 进程的直连层（web/js/workerbase.js，页面头部的普通脚本）：worker 比页面晚就绪时
+    # 轮询等到为止、之后请求恢复直连；未分离时不白等；问就绪的请求失败不算数；不归 worker 的请求
+    # 不改写。定时器由测试推进；带变异对照
+    "tests/js/worker-base.test.mjs",
+    # 会话页顶栏的代理状态徽标（harness/shell.js）：worker 还没就绪时接口回 503，徽标标「启动中」
+    # 并 2 秒后再问，不照着 503 的应答显示「未运行」；请求失败标「状态未知」、正常回答显示未运行；
+    # 带变异对照
+    "tests/js/proxy-badge.test.mjs",
 ]
 
 

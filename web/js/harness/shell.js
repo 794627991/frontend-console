@@ -175,6 +175,12 @@ function hgProxyRefreshState() {
       try {
         const r = await fetch('/api/proxy/status', { signal: _ac.signal });
         j = await r.json();
+        // worker 还没起来时回的是 503：不拦的话下面的判定会把它当成「没运行」
+        if (!r.ok) {
+          const bad = new Error((j && j.err) || ('HTTP ' + r.status));
+          bad.status = r.status;
+          throw bad;
+        }
       } finally { clearTimeout(_to); }
       let txt = '· 未运行', cls = ' off';
       if (j.already_running || j.running) {
@@ -192,9 +198,11 @@ function hgProxyRefreshState() {
       // **失败不能静默**（用户实测：代理一直在跑，徽标却长期显示
       // 「未运行」）：请求超时/后端忙时若保持上一次的值，上一次恰好是
       // 「未运行」就会一直挂着。徽标标成「状态未知」而不是假装确定，
-      // 并退避重试。
+      // 并退避重试。worker 比页面晚就绪（启动时最长几十秒）的那一阵不算
+      // 未知——它正在起，标成「启动中」。
+      const starting = !!(e && e.status === 503);
       document.querySelectorAll('[data-hg-proxy-state]').forEach(el => {
-        el.textContent = '· 状态未知';
+        el.textContent = starting ? '· 启动中' : '· 状态未知';
         el.className = 'hg-proxy-state off';
       });
       if (window.console) console.warn('[proxy] 状态拉取失败，2s 后重试', e);

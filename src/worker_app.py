@@ -848,6 +848,10 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
     跑在后台线程，主线程立即返回去开窗，用户不用盯着空白桌面等 worker。
     握手完成前 /api/harness 与可裁剪域的接口由 server.py 的 307 兜底转发
     （WORKER_BASE 为空时返回 503，前端 workerbase.js 早已按「未就绪」处理）。
+
+    首次握手超时不算完：冷启动慢过握手时限时 worker 会被杀掉，这时同样进监护，
+    由它按退避重拉——只在首次成功后才进监护的话，超时那一次之后没有任何东西会再拉，
+    Claude 相关功能一直不可用到重启工具。
     blocking=True 保留同步语义（诊断/测试用）。
     """
     global _proc, _last_port, _MAIN_PORT
@@ -883,14 +887,16 @@ def manage_start(prefer_port=0, main_port=0, blocking=False):
                     _proc = p
                 _last_port = port
                 _apply_base(port, p.pid)
-                threading.Thread(target=_supervisor, args=(prefer_port,),
-                                 daemon=True,
-                                 name="claude-worker-supervisor").start()
             except Exception as e:
                 logging.getLogger("claude_worker").warning(
-                    "worker 拉起失败（Claude 对话功能将不可用，串口不受影响）: %s", e)
+                    "worker 首次拉起失败，转入监护按退避重试（拉起来之前 Claude 相关功能不可用，"
+                    "串口不受影响）: %s", e)
             finally:
                 _initial_done.set()
+            # 成败都进监护：失败那条路靠它重拉；拉起来之前就要求退出的，上面已经 return
+            threading.Thread(target=_supervisor, args=(prefer_port,),
+                             daemon=True,
+                             name="claude-worker-supervisor").start()
 
         import atexit
         atexit.register(manage_stop)

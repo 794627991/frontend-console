@@ -18,22 +18,28 @@
   // 被浏览器解析成 /__HG_WBASE__/api/... → 静态兜底 404，整条 harness 链挂。
   var _W = window.__HG_WORKER__ || '';
   var B = /^https?:\/\/127\.0\.0\.1:\d+$/.test(_W) ? _W : '';
-  // worker 拉起是后台异步（主进程不等 READY 握手才开窗），极端
-  // 情况下页面先于 worker 就绪加载，注入基址是空串。这里补一个轻量轮询：
-  // 拿到基址后自动接上，后续请求直连 worker，用户无需刷新页面。
-  // 未分离（CLAUDE_INLINE）时后端恒返回空 base，轮询 20 次后停止。
+  // worker 拉起是后台异步（主进程不等 READY 握手才开窗），页面常常先于 worker
+  // 就绪加载，注入基址是空串。这里补一个轻量轮询：拿到基址后自动接上，后续请求
+  // 直连 worker，用户无需刷新页面。
+  // 等到为止，但只等真有 worker 可等的：未分离（CLAUDE_INLINE）时后端回报
+  // offload=false、base 恒空，那种就不等（后端没说分不分离的，只等前 20 次）。
+  // worker 可能比页面晚十几秒才就绪（冷启动更慢；首次握手超时被杀之后主进程还要
+  // 按退避重拉），所以前 20 次每 300ms 一次、之后每 2s 一次——早停的话，之后的
+  // 请求一直绕主进程转发，每个多一跳。
   if (!B) {
     var _tries = 0;
     var _probe = function () {
-      if (B || ++_tries > 20) return;
+      if (B || _tries >= 450) return;      // 约一刻钟还没就绪：当它起不来了
       setTimeout(function () {
         fetch('/api/worker_endpoint').then(function (r) { return r.json(); })
           .then(function (j) {
+            var offload = j && j.ok && typeof j.offload === 'boolean' ? j.offload : null;
+            if (offload === false || (offload !== true && _tries >= 20)) return;
             var b = (j && j.base) || '';
             if (/^https?:\/\/127\.0\.0\.1:\d+$/.test(b)) B = b;
             else _probe();
           }).catch(_probe);
-      }, 300);
+      }, _tries++ < 20 ? 300 : 2000);
     };
     _probe();
   }

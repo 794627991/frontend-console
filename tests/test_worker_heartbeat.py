@@ -372,3 +372,57 @@ def test_supervisor_only_checks_heartbeat_at_threshold_and_kills_on_third_episod
     assert wa._hb_episodes == 0
 
 
+def test_supervisor_respawns_when_no_worker_ever_came_up(monkeypatch):
+    """首次拉起握手超时被杀之后 _proc 是 None、_last_port 是 0：监护必须把它当「没有 worker
+    在跑」重拉一个（这正是首次拉起失败后转入监护所依赖的），端口用传进来的那个。"""
+    import threading
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+            self.killed = False
+
+        def poll(self):
+            return -9 if self.killed else None
+
+        def kill(self):
+            self.killed = True
+
+    class FakeStop:
+        def __init__(self, max_waits):
+            self._n = 0
+            self._max = max_waits
+            self._set = False
+
+        def is_set(self):
+            return self._set
+
+        def wait(self, _sec):
+            self._n += 1
+            if self._n > self._max:
+                self._set = True
+            return self._set
+
+    p2 = FakeProc(pid=4002)
+    spawned = []
+
+    def fake_spawn(port):
+        spawned.append(port)
+        return p2, port
+
+    monkeypatch.setattr(wa, "_proc", None)
+    monkeypatch.setattr(wa, "_last_port", 0)
+    monkeypatch.setattr(wa, "_hung", 3)             # 上一代留下的计数不许带进新进程
+    monkeypatch.setattr(wa, "_hb_episodes", 2)
+    monkeypatch.setattr(wa, "_stop", FakeStop(max_waits=2))
+    monkeypatch.setattr(wa, "_lock", threading.Lock())
+    monkeypatch.setattr(wa, "_health_ok", lambda: True)
+    monkeypatch.setattr(wa, "_spawn_once", fake_spawn)
+    monkeypatch.setattr(wa, "_apply_base", lambda port, pid: None)
+
+    wa._supervisor(18999)
+
+    assert spawned == [18999], "没有 worker 在跑：按传进来的端口重拉一次"
+    assert wa._proc is p2 and wa._last_port == 18999
+    assert wa._hung == 0 and wa._hb_episodes == 0, "新进程以零计数起步"
+    assert p2.killed is False
