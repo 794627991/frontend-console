@@ -350,8 +350,10 @@ function _vcsHistFetch(reset, cb) {
         if (H.querying) H.qbusy = false;
         H.fetchErr = String(e);
         _vcsHistPaintList(true);
+        // 收尾也只认作数的那一趟：被取代的补拉那趟在这里收尾，会再发一趟补拉，把用户刚发起的
+        // 那趟（改筛选、点重置）顶掉
+        if (cb) cb();
       }
-      if (cb) cb();
     });
 }
 
@@ -905,7 +907,9 @@ function _vcsReloadLog() {
   if (_vcsLogBusy) return;           // 防连点重复 fetch
   _vcsLogBusy = true;
   const mine = _vcsLogReq.claim();
-  _vcsHistReq.revoke();   // 同时作废翻页在途响应（同数组双写者互斥）
+  // 同时作废翻页在途响应（同数组双写者互斥）。查询态在途的那一趟写的是另一个数组，不冲突，
+  // 不作废——作废了没有人再收尾，查询态就永远停在「搜索中…」
+  if (!(_vcsHist && _vcsHist.querying)) _vcsHistReq.revoke();
   fetch('/api/vcs/log', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     // 回补语义=头部增量——固定拉最新 100 去重后拼到已载数组头，不动尾部

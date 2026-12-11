@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 71,
+   "core": 72,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -64,7 +64,7 @@
    "res": 2
   },
   "term": {
-   "core": 28,
+   "core": 29,
    "editor": 3
   },
   "tools": {
@@ -86,12 +86,13 @@
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
   "js/core/dialog.js": 11,
-  "js/core/drag.js": 7,
+  "js/core/drag.js": 8,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 25,
   "js/core/icons.js": 51,
   "js/core/poll.js": 1,
   "js/core/raf.js": 5,
+  "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 16,
@@ -99,7 +100,7 @@
   "js/core/splitter.js": 3,
   "js/core/tabs.js": 23,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 1,
+  "js/core/timers.js": 2,
   "js/core/util.js": 73,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -215,6 +216,7 @@
   "js/core/icons.js": 0,
   "js/core/poll.js": 1,
   "js/core/raf.js": 0,
+  "js/core/scroll-thumb.js": 1,
   "js/core/sense.js": 2,
   "js/core/seqstate.js": 0,
   "js/core/shell.js": 0,
@@ -223,7 +225,7 @@
   "js/core/tabs.js": 4,
   "js/core/theme.js": 2,
   "js/core/timers.js": 0,
-  "js/core/util.js": 1,
+  "js/core/util.js": 2,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 0,
   "js/doc/office-viewer.js": 6,
@@ -282,7 +284,7 @@
   "js/harness/relay.js": 10,
   "js/harness/sessions.js": 21,
   "js/harness/shell.js": 11,
-  "js/harness/skills.js": 5,
+  "js/harness/skills.js": 6,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 6,
   "js/harness/store.js": 9,
@@ -325,7 +327,7 @@
   "js/term/sense-panel.js": 3,
   "js/term/sidebar-resize.js": 1,
   "js/term/sidebar.js": 8,
-  "js/term/terminal-core.js": 7,
+  "js/term/terminal-core.js": 8,
   "js/tools/bit-calc-hash.js": 2,
   "js/tools/bit-calc.js": 5,
   "js/vcs/vcs-git-ops.js": 2,
@@ -470,6 +472,16 @@
     "rafSlot"
    ],
    "imports": {}
+  },
+  "js/core/scroll-thumb.js": {
+   "exports": [
+    "bindThumbDrag"
+   ],
+   "imports": {
+    "js/core/drag.js": [
+     "dragable"
+    ]
+   }
   },
   "js/core/sense.js": {
    "exports": [
@@ -657,6 +669,9 @@
    "imports": {
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/core/scroll-thumb.js": [
+     "bindThumbDrag"
     ]
    }
   },
@@ -2343,6 +2358,7 @@
     ],
     "js/harness/sessions.js": [
      "_hgQueueKey",
+     "_hgSessBind",
      "_peerDesc",
      "qEndDrag",
      "queuePush",
@@ -2790,6 +2806,7 @@
     "_hgQueueKey",
     "_hgQueueSync",
     "_hgSchemeBadge",
+    "_hgSessBind",
     "_peerDesc",
     "qEndDrag",
     "queuePump",
@@ -2954,6 +2971,9 @@
     ],
     "js/core/icons.js": [
      "ICO16"
+    ],
+    "js/core/timers.js": [
+     "timeout"
     ],
     "js/core/util.js": [
      "esc",
@@ -4267,7 +4287,8 @@
     ],
     "js/core/util.js": [
      "$",
-     "fmtTs"
+     "fmtTs",
+     "showBanner"
     ],
     "js/term/analyze.js": [
      "renderAnalyze"
@@ -4424,6 +4445,9 @@
     ],
     "js/core/raf.js": [
      "raf"
+    ],
+    "js/core/scroll-thumb.js": [
+     "bindThumbDrag"
     ],
     "js/core/tabs.js": [
      "_initTabDrag",

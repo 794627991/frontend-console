@@ -172,7 +172,10 @@ async function _loadInto(tid, opt) {
     if (opt.at) { try { tb.inst.locate(opt.at); } catch (_) {} }
     return tb.inst;
   }
-  tb._loadP = (async () => {
+  // 在途标记跟着「这一趟」走：换内容时 ensureTab 把标记清了、新的一趟已经排上——这一趟迟到的
+  // 收尾不许把人家的标记清掉（清了会有第三趟挤进来，把正在装的那一趟作废重装一遍）
+  let load = null;
+  tb._loadP = load = (async () => {
     const mine = _docLoadReq(tb).claim();
     const host = document.createElement('div');
     host.className = 'dv-pane-host';
@@ -200,10 +203,13 @@ async function _loadInto(tid, opt) {
       // 命中一个**失败**的实例并且永远不重试（`catch` 只管 `mount()` 同步抛）。
       // 这里把它标成「装载中」，成功才置 ok；失败清掉，下次重试会重建。
       tb._ready = 'pending';
+      // 装好之后标签换了内容：这一份的成败就不归标签了（新内容的装载自己会标），只认
+      // 「还是不是这个标签」挡不住——换内容不换标签对象
       inst.ready.then(() => {
-        if (S.tabs[tid] === tb) tb._ready = 'ok';
+        if (S.tabs[tid] !== tb || !_docLoadReq(tb).live(mine)) return;
+        tb._ready = 'ok';
       }, (e) => {
-        if (S.tabs[tid] !== tb) return;
+        if (S.tabs[tid] !== tb || !_docLoadReq(tb).live(mine)) return;
         tb._ready = 'failed';
         tb._loaded = false;          // 复用分支不再命中 → 重试走重建
         const d = document.createElement('div');
@@ -224,6 +230,9 @@ async function _loadInto(tid, opt) {
       _paintTabs();
       return inst;
     } catch (e) {
+      // 建实例这一步失败之前标签被换了内容：这一趟的成败不归标签（新内容那一趟自己会标），
+      // 错误框也不往它的容器里塞
+      if (!_docLoadReq(tb).live(mine)) return null;
       tb._loaded = false;
       tb._ready = 'failed';
       const d = document.createElement('div');
@@ -232,7 +241,7 @@ async function _loadInto(tid, opt) {
       if (S.tabs[tid] === tb) tb.sc.appendChild(d);
       return null;
     } finally {
-      tb._loadP = null;
+      if (tb._loadP === load) tb._loadP = null;
     }
   })();
   return await tb._loadP;

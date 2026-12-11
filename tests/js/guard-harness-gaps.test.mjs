@@ -290,6 +290,32 @@ test('附件：上传失败——文字照发（不带它），失败原因已�
   assert.equal(plain.sent.length, 1);
 });
 
+test('附件：传完之前切走了会话——它记到原来那个会话的暂存里，不落进眼前这个会话的附件条', async () => {
+  const r = sendRig(INPUT, CHAT, '');
+  r.uploadFiles([pendingFile(r, 'b.png')]);
+  r.reads[0]();
+  await tick(); await tick();
+  r.hg.sid = 's2'; r.hg.atts = [];                    // 上传在途时切到别的会话：眼前是它自己的（空）附件条
+  await r.fx.reply(0, { ok: true, name: 'b.png', path: 'D:/up/b.png', size: 10 });
+  await tick(); await tick();
+  assert.deepEqual(r.hg.atts, [], '眼前这个会话的附件条不多出一张图');
+  assert.deepEqual(r.hg.attsBy.s1.map((a) => a.name), ['b.png'], '回到发起上传的那个会话名下：切回去还在');
+});
+
+test('对照（变异）：传完的附件不分会话——落进切过去的那个会话的附件条', async () => {
+  const bad = mutant(INPUT,
+    '        if (sid0 && _HG.sid !== sid0) (_HG.attsBy[sid0] || (_HG.attsBy[sid0] = [])).push(att);\n        else { _HG.atts.push(att); renderAtts(); }',
+    '        _HG.atts.push(att); renderAtts();');
+  const r = sendRig(bad, CHAT, '');
+  r.uploadFiles([pendingFile(r, 'b.png')]);
+  r.reads[0]();
+  await tick(); await tick();
+  r.hg.sid = 's2'; r.hg.atts = [];
+  await r.fx.reply(0, { ok: true, name: 'b.png', path: 'D:/up/b.png', size: 10 });
+  await tick(); await tick();
+  assert.deepEqual(r.hg.atts.map((a) => a.name), ['b.png'], '变异体：图进了另一个会话的附件条');
+});
+
 test('接线：发送从输入卡那个模块取「还有没有附件在传」；进附件的几条路照旧调 uploadFiles', () => {
   assert.ok(CHAT.includes("import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderAtts, renderOverlay } from './input-fx.js';"));
   assert.ok(INPUT.includes('export { attsUploaded, attsUploading, selectMention, updateMention, uploadFiles };'));

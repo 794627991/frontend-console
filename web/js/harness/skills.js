@@ -7,6 +7,7 @@ import { esc, showBanner } from '../core/util.js';
 import { _hgWrap } from './state.js';
 import { hgModal } from './modal.js';
 import { guard } from '../core/guard.js';
+import { timeout } from '../core/timers.js';
 
 const SK = {
   root: null, view: 'home', tab: 'top', topic: '全部', q: '', qEn: '',
@@ -34,6 +35,12 @@ function _skFetch(url, opts) {
 
 // ==================== 开关与骨架 ====================
 
+// 技能面板自己的销毁信号：开着时翻译才续跑（榜单描述是后端慢慢补的），关了就停——关了之后
+// 接着翻没人看，只是白耗翻译额度；重开时 skLoadHome 重新起链，翻过的命中缓存。会话页的标签页
+// 关掉时面板的根节点跟着离开页面，同样算关了
+let _skAc = null;
+function _skLive() { return !!(_skAc && !_skAc.signal.aborted && SK.root && SK.root.isConnected); }
+
 function skRepoOpen() {
   if (!_hgWrap) { showBanner('请先进入 Claude 对话页', 2500, true); return; }
   // isConnected：关 Claude 页会连 root 一起摘走，重开后旧 root 成游离节点，
@@ -57,6 +64,8 @@ function skRepoOpen() {
     SK.root.addEventListener('change', _skOnChange);
     SK.root.addEventListener('keydown', _skOnKey);
   }
+  if (_skAc) _skAc.abort();
+  _skAc = new AbortController();
   SK.root.classList.add('show');
   skLoadStatus();
   _skInstZhRounds = 0;   // 每次打开面板重置——计数器只增不减会拦住二次打开的补译
@@ -65,6 +74,7 @@ function skRepoOpen() {
 }
 
 function skRepoClose() {
+  if (_skAc) _skAc.abort();
   if (SK.root) SK.root.classList.remove('show');
 }
 
@@ -161,6 +171,7 @@ function skLoadHome() {
   skRenderHome();
   _skZhRounds = 0;   // 新一批榜单——汉化续跑轮数重置
   const my = _skReq.claim();
+  const ac = _skAc;                   // 这一批榜单属于这一次打开：面板关了就不再往下排
   const q = SK.q;
   const zh = /[一-鿿]/.test(q);
   const go = en => {
@@ -174,8 +185,8 @@ function skLoadHome() {
         skZhPatch();
         // desc 后台补齐是异步串行（可达数十秒）——定时补跑汉化，
         // desc 陆续到位陆续翻（幂等：命中缓存的零消耗）
-        setTimeout(skZhPatch, 6000);
-        setTimeout(skZhPatch, 15000);
+        timeout(skZhPatch, 6000, ac && ac.signal);
+        timeout(skZhPatch, 15000, ac && ac.signal);
       }
       skRenderHome();
       if (r.ok && r.source && r.source !== 'skills.sh')
@@ -198,12 +209,13 @@ function skLoadHome() {
 // 自续下一批（desc 陆续补齐陆续翻，封顶 4 轮防长转）
 let _skZhRounds = 0;
 function skZhPatch() {
-  if (SK.view !== 'home') return;
+  if (SK.view !== 'home' || !_skLive()) return;
   const need = (SK.rows || [])
     .filter(r => r.desc && !r.zh_desc)
     .slice(0, 8)
     .map(r => ({ key: r.key, name: r.name, desc: r.desc }));
   if (!need.length) return;
+  const ac = _skAc;
   _skZhRounds++;
   _skFetch('/api/skills/translate', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -213,10 +225,10 @@ function skZhPatch() {
       const m = r.map[row.key];
       if (m) { row.zh_name = m.zh_name; row.zh_desc = m.zh_desc; }
     }
-    if (SK.view === 'home') skRenderHome();
+    if (SK.view === 'home' && _skLive()) skRenderHome();
     // 还有饿着的卡（desc 刚补齐的）→ 续跑（封顶 4 轮）
     if ((SK.rows || []).some(x => x.desc && !x.zh_desc) && _skZhRounds < 4) {
-      setTimeout(skZhPatch, 4000);
+      timeout(skZhPatch, 4000, ac && ac.signal);
     }
   }).catch(() => {});
 }
@@ -309,24 +321,27 @@ function _skRefreshInst() {
 // 命中走 installed() 附带的 zh_desc，未命中的批量 8 条补译一轮）
 let _skInstZhRun = false, _skInstZhRounds = 0;
 function skInstZhPatch() {
-  if (_skInstZhRun || SK.view !== 'home') return;
+  if (_skInstZhRun || SK.view !== 'home' || !_skLive()) return;
   const need = (SK.inst || []).filter(s => s.desc && !s.zh_desc)
     .slice(0, 8).map(s => ({ key: 'local:' + s.name, name: s.name, desc: s.desc }));
   if (!need.length) return;
   if (_skInstZhRounds >= 4) return;   // 封顶防空翻译投毒后无限循环
+  _skInstZhRun = true;   // 这一批在途：它回来之前再进来的不叠着发，等它回来接着排
   _skInstZhRounds++;
   _skFetch('/api/skills/translate', { method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ kind: 'meta', items: need }) }).then(r => {
-    _skInstZhRun = false;
-    if (!r.ok || !r.map) return;
-    for (const row of SK.inst || []) {
-      const m = r.map['local:' + row.name];
-      if (m && m.zh_desc) row.zh_desc = m.zh_desc;
-    }
-    if (SK.view === 'home') skRenderHome();
-    if ((SK.inst || []).some(x => x.desc && !x.zh_desc)) setTimeout(skInstZhPatch, 4000);
-  }).catch(() => { _skInstZhRun = false; });
+      _skInstZhRun = false;
+      if (!r.ok || !r.map) return;
+      for (const row of SK.inst || []) {
+        const m = r.map['local:' + row.name];
+        if (m && m.zh_desc) row.zh_desc = m.zh_desc;
+      }
+      if (SK.view === 'home' && _skLive()) skRenderHome();
+      // 续跑认「排的时候」的信号，不认这一批发出去时那一把：面板关了马上又开，这一批回来时
+      // 旧信号已经作废、新的一把活着——照旧信号排的话这次续跑不生效，链就断在这里
+      if ((SK.inst || []).some(x => x.desc && !x.zh_desc)) timeout(skInstZhPatch, 4000, _skAc && _skAc.signal);
+    }).catch(() => { _skInstZhRun = false; });
 }
 
 function skInstall(key, btn, confirmIntegrity) {

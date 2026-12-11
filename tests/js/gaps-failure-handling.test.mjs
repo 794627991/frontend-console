@@ -3,7 +3,8 @@
 //
 //   命令库（term/cmd-lib.js）：加载失败一次就把「空」缓存下来——之后往里加一条再保存，是把磁盘上的
 //     整库盖掉。失败不缓存、没加载成功不许保存、没存上不清输入
-//   文件服务改端口（net/tftp.js）：运行中改端口要先停再起，起的结果没回来就提示「已切换」
+//   文件服务改端口（net/tftp.js）：运行中改端口要先停再起，起的结果没回来就提示「已切换」；起不来
+//     按原端口把服务起回来——状态刷新之后，界面上的端口不许是没起成的那个
 //   发送（harness/chatctl.js）：后端拒了建会话时输入框里的话和附件不放回去；行首 @ 等后端判定的
 //     这会儿再按回车会把同一句再发一次
 import test from 'node:test';
@@ -141,13 +142,22 @@ test('命令库：保存被后端拒了——本地退回原来的那一份', as
 
 // ==================== 文件服务改端口 ====================
 
+/** 「运行中改端口」那一段，连同它的在途标记、失败后按原端口把服务起回来的那个函数。 */
+function hfsPiece(src) {
+  const fnAt = src.indexOf('async function _hfsRestartOn(port, back) {');
+  assert.ok(fnAt >= 0, '找不到「停了再按新端口起」的函数');
+  const a = src.lastIndexOf('let _hfsRestartBusy = false;', fnAt);   // 在途标记紧跟在函数前面
+  assert.ok(a >= 0 && a < fnAt, '找不到改端口的在途标记');
+  const b = src.indexOf('// 端口内联编辑', fnAt);
+  assert.ok(b > fnAt, '找不到改端口那一段的收尾');
+  return src.slice(a, b);
+}
+
 function tftpRig(src) {
   const fx = fakeFetch();
   const banners = [], span = { textContent: ' : 8081' };
   let refreshed = 0;
-  const api = run(decl(src, /^let _httpFilePort = .*$/m) + '\n' +
-    (src.includes('async function _hfsRestartOn(port, back) {')
-      ? cut(src, 'async function _hfsRestartOn(port, back) {', '\n}\n') : ''), {
+  const api = run(decl(src, /^let _httpFilePort = .*$/m) + '\n' + hfsPiece(src), {
     fetch: fx.fetch, showBanner: (...a) => banners.push(a), span,
     $: () => span, refreshTftp: () => { refreshed++; },
   }, 'return { restart: typeof _hfsRestartOn === "function" ? _hfsRestartOn : null, port: () => _httpFilePort,\n' +
@@ -179,8 +189,13 @@ test('改端口：新端口被占用、或者请求本身出错——说失败�
   const p = busy.restart(80, 8081);
   await busy.fx.reply(0, { ok: true });
   await busy.fx.reply(1, { ok: false, msg: '端口被占用' });
+  await tick();
+  assert.equal(busy.fx.queue.length, 3, '起不来：停都停了，按原端口再起一次');
+  assert.equal(JSON.parse(busy.fx.queue[2].body).port, 8081);
+  assert.deepEqual(busy.banners, [], '重起的结果还没回：先不说');
+  await busy.fx.reply(2, { ok: true });
   await p;
-  assert.deepEqual(busy.banners, [['HFS 端口切换失败：端口被占用', 5000, true]], '不许说成「已切换」');
+  assert.deepEqual(busy.banners, [['HFS 端口切换失败：端口被占用，已退回 8081', 5000, true]], '不许说成「已切换」');
   assert.equal(busy.port(), 8081, '端口退回原值');
   assert.equal(busy.span.textContent, ' : 8081', '界面上的端口也摆正');
   assert.equal(busy.refreshed(), 1);
@@ -188,10 +203,180 @@ test('改端口：新端口被占用、或者请求本身出错——说失败�
   dead.setPort(80);
   const q = dead.restart(80, 8081);
   await dead.fx.fail(0, new Error('网络断了'));
+  await dead.fx.reply(1, { ok: true });             // 停的请求没到后端：原端口的服务本来就在
   await q;
-  assert.match(dead.banners[0][0], /^HFS 端口切换失败：/);
+  assert.deepEqual(dead.banners, [['HFS 端口切换失败：网络断了，已退回 8081', 5000, true]]);
   assert.equal(dead.port(), 8081);
   assert.equal(dead.span.textContent, ' : 8081');
+});
+
+/** 假的文件服务后端：端口在 busy 里就起不来。poison 为真时模仿「绑定之前就记下了端口」的后端。 */
+function hfsBackend(busy, poison) {
+  const st = { port: 8081, running: true, calls: [] };
+  const handle = (url, body) => {
+    if (url === '/api/httpfile/stop') { st.running = false; return { ok: true }; }
+    if (url === '/api/httpfile/start') {
+      const port = JSON.parse(body).port;
+      st.calls.push(port);
+      if (busy.includes(port)) { if (poison) st.port = port; return { ok: false, msg: '端口 ' + port + ' 占用' }; }
+      st.port = port; st.running = true;
+      return { ok: true, msg: 'ok', running: true, port };
+    }
+    return { ok: true, port: st.port, running: st.running };     // status
+  };
+  // 请求一发出后端就处理了：不等被测代码读不读响应体（停服务那一行就不读）
+  const fetch = (url, opts) => {
+    const payload = handle(url, opts && opts.body);
+    return Promise.resolve({ json: async () => payload });
+  };
+  return { st, fetch };
+}
+
+/** 连「状态刷新时盖写端口显示」那一行一起跑：改完之后界面上显示几，最终由它说了算。 */
+function hfsShowRig(src, backend) {
+  const line = cut(src, "      if (hj.ok && !$('httpFilePort').dataset.editing)", "\n");
+  const span = { textContent: ' : 8081', dataset: {} };
+  const banners = [];
+  let api;
+  api = run(decl(src, /^let _httpFilePort = .*$/m) + '\n' + hfsPiece(src) + '\n' +
+    "async function _refreshShow() {\n  const hr = await fetch('/api/httpfile/status');\n  const hj = await hr.json();\n" +
+    line + '\n}\n', {
+    fetch: backend.fetch, showBanner: (...a) => banners.push(a), $: () => span, refreshTftp: () => api.show(),
+  }, 'return { restart: _hfsRestartOn, port: () => _httpFilePort, show: _refreshShow,\n' +
+    '  setPort: (n) => { _httpFilePort = n; $(\'httpFilePort\').textContent = " : " + n; } };');
+  return { ...api, span, banners };
+}
+
+test('改端口起不来：按原端口把服务起回来——状态刷新之后，界面上的端口与变量对得上', async () => {
+  const be = hfsBackend([9090], true);            // 起失败时把端口记坏了的后端：前端也得收得住
+  const r = hfsShowRig(TFTP, be);
+  r.setPort(9090);                                  // 调用方先把端口改好、界面摆好
+  await r.restart(9090, 8081);
+  await tick();                                   // 状态刷新是另起的一趟：等它走完再看界面
+  assert.deepEqual(be.st.calls, [9090, 8081], '新端口起不来：按原端口又起了一次');
+  assert.equal(be.st.running, true, '服务没有停在那儿');
+  assert.equal(r.port(), 8081);
+  assert.equal(r.span.textContent, ' : 8081', '状态刷新之后界面上还是原端口，不是没起成的那个');
+  assert.deepEqual(r.banners, [['HFS 端口切换失败：端口 9090 占用，已退回 8081', 5000, true]]);
+});
+
+test('改端口起不来、原端口也起不回来——说清楚文件服务已经停了', async () => {
+  const be = hfsBackend([9090, 8081], false);
+  const r = hfsShowRig(TFTP, be);
+  r.setPort(9090);
+  await r.restart(9090, 8081);
+  await tick();                                   // 状态刷新是另起的一趟：等它走完再看界面
+  assert.deepEqual(be.st.calls, [9090, 8081]);
+  assert.equal(be.st.running, false);
+  assert.deepEqual(r.banners, [['HFS 端口切换失败：端口 9090 占用，按端口 8081 重起也没起来（端口 8081 占用）：文件服务已停，请重新启动', 5000, true]]);
+  assert.equal(r.span.textContent, ' : 8081');
+});
+
+test('改端口在途时又改了一次——两次的停与起不交错：前一条链收尾后，按最后改的那个再切一次', async () => {
+  const r = tftpRig(TFTP);
+  r.setPort(9090);
+  const first = r.restart(9090, 8081);
+  r.setPort(7070);                                  // 第一条链还在途，又改了一次
+  const second = r.restart(7070, 9090);
+  await second;
+  assert.deepEqual(r.fx.queue.map((q) => q.url), ['/api/httpfile/stop'], '在途：第二条链不并发发请求');
+  await r.fx.reply(0, { ok: true });
+  assert.equal(JSON.parse(r.fx.queue[1].body).port, 9090, '前一条链照自己的目标走完');
+  await r.fx.reply(1, { ok: true });
+  await tick(); await tick();
+  assert.deepEqual(r.fx.queue.slice(2).map((q) => q.url), ['/api/httpfile/stop'],
+    '前一条收尾了，排着的那一次接着做（先停）');
+  await r.fx.reply(2, { ok: true });
+  assert.equal(r.fx.queue.length, 4, '停了才起');
+  assert.equal(JSON.parse(r.fx.queue[3].body).port, 7070);
+  await r.fx.reply(3, { ok: true });
+  await first;
+  assert.deepEqual(r.banners.map((b) => b[0]), ['HFS 端口已切换为 9090', 'HFS 端口已切换为 7070'], '两次各说各的，说的都是真的');
+  assert.equal(r.port(), 7070);
+});
+
+test('改端口在途时又改了一次、前一次没起成——服务先按原端口起回来，端口与界面停在用户最后改的那个，随后再切', async () => {
+  const r = tftpRig(TFTP);
+  r.setPort(9090);
+  const first = r.restart(9090, 8081);
+  r.setPort(7070);
+  r.restart(7070, 9090);
+  await r.fx.reply(0, { ok: true });
+  await r.fx.reply(1, { ok: false, msg: '端口 9090 占用' });
+  await tick();
+  assert.equal(JSON.parse(r.fx.queue[2].body).port, 8081, '起不来：按原端口把服务起回来');
+  assert.equal(r.port(), 7070, '排着的那一次才是用户现在要的：变量不退回改之前的');
+  assert.equal(r.span.textContent, ' : 7070');
+  await r.fx.reply(2, { ok: true });
+  await tick(); await tick();
+  assert.deepEqual(r.banners.map((b) => b[0]), ['HFS 端口切换失败：端口 9090 占用，先退回 8081，接着改往 7070'],
+    '这一条说清两件事：此刻服务在原端口、还要接着往 7070 切——界面上显示的是 7070');
+  assert.deepEqual(r.fx.queue.slice(3).map((q) => q.url), ['/api/httpfile/stop'], '接着做排着的那一次（先停）');
+  await r.fx.reply(3, { ok: true });
+  assert.equal(JSON.parse(r.fx.queue[4].body).port, 7070);
+  await r.fx.reply(4, { ok: true });
+  await first;
+  assert.equal(r.banners[1][0], 'HFS 端口已切换为 7070');
+  assert.equal(r.port(), 7070);
+});
+
+test('改端口在途时又改、两次都没起成——每次都按服务最后一次在听的端口起回来，不是没起来过的中间那个', async () => {
+  const be = hfsBackend([9090, 7070], false);
+  const r = hfsShowRig(TFTP, be);
+  r.setPort(9090);
+  const first = r.restart(9090, 8081);
+  r.setPort(7070);
+  r.restart(7070, 9090);                             // 调用方给的「退回端口」是 9090：它从没起来过
+  await first;
+  await tick();                                   // 状态刷新是另起的一趟：等它走完再看界面
+  assert.deepEqual(be.st.calls, [9090, 8081, 7070, 8081], '两次都没起成：两次都按原端口起回来');
+  assert.equal(be.st.running, true, '服务没有停在坏端口上');
+  assert.equal(r.port(), 8081);
+  assert.deepEqual(r.banners.map((b) => b[0]), [
+    'HFS 端口切换失败：端口 9090 占用，先退回 8081，接着改往 7070',
+    'HFS 端口切换失败：端口 7070 占用，已退回 8081']);
+  assert.equal(r.span.textContent, ' : 8081');
+});
+
+test('改端口在途时又改、中间那一次起成了、最后那次没起成——按起成的那个起回来，端口也停在它上面', async () => {
+  const be = hfsBackend([7070], false);
+  const r = hfsShowRig(TFTP, be);
+  r.setPort(9090);
+  const first = r.restart(9090, 8081);
+  r.setPort(7070);
+  r.restart(7070, 9090);
+  await first;
+  await tick();                                   // 状态刷新是另起的一趟：等它走完再看界面
+  assert.deepEqual(be.st.calls, [9090, 7070, 9090], '9090 起成了：它就是服务最后一次在听的端口，按它起回来');
+  assert.equal(be.st.running, true);
+  assert.equal(r.port(), 9090);
+  assert.deepEqual(r.banners.map((b) => b[0]), ['HFS 端口已切换为 9090', 'HFS 端口切换失败：端口 7070 占用，已退回 9090']);
+});
+
+test('对照（变异）：排着的那一次带着调用方给的「退回端口」——两次都没起成时按没起来过的中间端口起回来，服务停在坏端口上', async () => {
+  // 变异体 = 退回端口跟着调用方走：链在途时调用方给的 back 是上一次的目标端口
+  let bad = TFTP;
+  for (const [from, to] of [
+    ['if (_hfsRestartBusy) { _hfsRestartWant = { port }; return; }', 'if (_hfsRestartBusy) { _hfsRestartWant = { port, back }; return; }'],
+    ['await _hfsRestartChain(port);', 'await _hfsRestartChain(port, back);'],
+    ['await _hfsRestartChain(want.port);', 'await _hfsRestartChain(want.port, want.back);'],
+    ['async function _hfsRestartChain(port) {', 'async function _hfsRestartChain(port, back) {'],
+    ['_httpFilePort = stay ? stay.port : _hfsRestartSafe;', '_httpFilePort = stay ? stay.port : back;'],
+    ['await _hfsBackOn(_hfsRestartSafe, e, stay ? stay.port : 0);', 'await _hfsBackOn(back, e, stay ? stay.port : 0);'],
+  ]) bad = mutant(bad, from, to);
+  const be = hfsBackend([9090, 7070], false);
+  const r = hfsShowRig(bad, be);
+  r.setPort(9090);
+  const first = r.restart(9090, 8081);
+  r.setPort(7070);
+  r.restart(7070, 9090);
+  await first;
+  await tick();
+  assert.deepEqual(be.st.calls, [9090, 8081, 7070, 9090], '变异体：第二次按 9090 起回来——它从没起来过');
+  assert.equal(be.st.running, false, '变异体：服务停了');
+  assert.equal(r.port(), 9090, '变异体：端口停在坏的那个上，下次启动还是起不来');
+  assert.equal(r.banners[r.banners.length - 1][0], 'HFS 端口切换失败：端口 7070 占用，按端口 9090 重起也没起来（端口 9090 占用）：文件服务已停，请重新启动',
+    '变异体：说「已退回 9090」是假的——它也起不来');
 });
 
 test('改端口：点端口时输入框里只放数字——显示是「 : 8081」这个样子', () => {
@@ -208,11 +393,14 @@ function chatRig(text, atts, opts) {
   const fx = fakeFetch();                            // /api/harness/send
   const banners = [], queued = [], hist = [];
   const directs = [];                                // 每一次「行首的 @ 是不是直达」都挂起
-  const input = { value: text, style: {} };
+  const input = { value: text, style: {}, scrollHeight: 60 };
+  const overlays = [];                                // 高亮层每次重画时的全文
   const hg = { sid: o.sid === undefined ? 's1' : o.sid, busy: false, atts: (atts || []).slice(), attsBy: {}, quote: null };
   const renders = [];
   const src = o.src || CHAT;
-  const heads = ['  function _hgRestoreInput(text, atts) {', '  function sendRefusedByTeam(sid) {', '  async function send() {'];
+  const heads = [src.includes('  function _hgRestoreInput(text, atts, sid) {')
+    ? '  function _hgRestoreInput(text, atts, sid) {' : '  function _hgRestoreInput(text, atts) {',
+    '  function sendRefusedByTeam(sid) {', '  async function send() {'];
   const fns = decl(src, /^  let _hgDirectAsking = .*$/m) + '\n' +
     heads.filter((h) => src.includes(h)).map((h) => cut(src, h, '\n  }\n')).join('\n') + '\n' +
     cut(src, src.includes('restoreInput, atts) {') ? '  async function dispatch(text, images, files, restoreInput, atts) {'
@@ -226,12 +414,15 @@ function chatRig(text, atts, opts) {
     queuePush: (item) => { queued.push(item); }, refreshSessions() {},
     attsUploading: () => false, attsUploaded: () => Promise.resolve(),
     clearAtts: () => { hg.atts = []; }, renderAtts: () => { renders.push(hg.atts.map((a) => a.name).join(',')); },
-    renderOverlay() {}, teamOf: () => ({ role: o.lead ? 'lead' : 'none' }), TEAM_MEMBER_NO_SEND: 'x',
+    renderOverlay: (t) => overlays.push(t), teamOf: () => ({ role: o.lead ? 'lead' : 'none' }), TEAM_MEMBER_NO_SEND: 'x',
     mayDirect: () => !!o.direct, quoteHead: () => '', setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
-    sendDirect: () => new Promise((resolve) => { directs.push(resolve); }),
+    sendDirect: () => {                             // directThrows：只有下一趟判定抛，之后的照常挂起
+      const e = o.directThrows; o.directThrows = null;
+      return e ? Promise.reject(e) : new Promise((resolve) => { directs.push(resolve); });
+    },
   }, 'return { send, dispatch };');
-  return { ...api, fx, banners, queued, hist, directs, input, hg, renders,
+  return { ...api, fx, banners, queued, hist, directs, input, hg, renders, overlays,
     sends: () => fx.queue.filter((q) => q.url === '/api/harness/send') };
 }
 const IMG = { name: 'a.png', path: 'D:/up/a.png', size: 1, isImg: true };
@@ -301,6 +492,45 @@ test('发送：两条消息赶在同一个没建完的会话上、一起没成�
   assert.equal(r.input.value, '第一句\n第二句');
 });
 
+test('发送：话放回输入框时高亮层与高度一起回来——发送那一刻清掉的都还原', async () => {
+  const r = chatRig('看一下 D:/src/a.js', [], refused);
+  r.send();
+  await tick(); await tick();
+  assert.equal(r.input.value, '看一下 D:/src/a.js');
+  assert.deepEqual(r.overlays, ['', '看一下 D:/src/a.js'], '发送时清空高亮层，放回时按放回后的全文重画');
+  assert.equal(r.input.style.height, '60px', '高度按放回后的文字重量');
+});
+
+test('发送：话放回输入框时会话页正藏着（量不到文字的高度）——不把输入框压成 0', async () => {
+  const r = chatRig('藏着的页面', [], refused);
+  r.input.scrollHeight = 0;                          // 标签页藏着：容器量出来是 0
+  r.send();
+  await tick(); await tick();
+  assert.equal(r.input.value, '藏着的页面', '文字照旧放回');
+  assert.equal(r.input.style.height, 'auto', '高度没被钉成 0：发送那一刻设的留着，一打字它自己重算');
+});
+
+test('对照（变异）：放回时不管量不量得到文字的高度——藏着的页面里输入框被压成 0', async () => {
+  const src = mutant(CHAT, '      const h = _hgInput.scrollHeight;\n      if (h > 0) {', '      const h = _hgInput.scrollHeight;\n      if (true) {');
+  const r = chatRig('藏着的页面', [], Object.assign({ src }, refused));
+  r.input.scrollHeight = 0;
+  r.send();
+  await tick(); await tick();
+  assert.equal(r.input.style.height, '0px', '变异体：切回去输入框是一条线');
+});
+
+test('发送：等结果的这会儿切走了会话——附件回到原来那个会话的暂存，不落进眼前这个会话', async () => {
+  const r = chatRig('带图的话', [IMG], { session: () => Promise.resolve('s1') });
+  r.send();
+  await tick();
+  r.hg.sid = 's2'; r.hg.atts = [];                    // 切到别的会话：眼前是这个会话自己的（空）附件条
+  await r.fx.reply(0, { ok: false, err: '会话已经关了' });
+  assert.deepEqual(r.hg.atts, [], '眼前这个会话的附件条不多出一张图');
+  assert.deepEqual(r.hg.attsBy.s1, [IMG], '回到发起时的那个会话名下：切回去还在');
+  assert.deepEqual(r.renders, [], '没有为它重画眼前的附件条');
+  assert.equal(r.input.value, '带图的话', '文字照旧放回输入框（输入框的文字本来就跟着输入框走）');
+});
+
 test('发送：泵与重发入口说「不用放回」——什么都不动', async () => {
   const r = chatRig('输入框里现成的字', [], refused);
   const p = r.dispatch('排队泵发的', [], [], false, [IMG]);
@@ -325,6 +555,33 @@ test('发送：行首的 @ 等后端判定的这会儿又按了回车——不�
   after.directs[0](false);
   await a;
   assert.equal(after.sends().length, 1, '后端说不算直达：照常往下发，一次');
+});
+
+test('发送：判定 @ 直达的那一趟抛了异常——在途标记照样复位（下一次回车不会被永久挡住），异常交给调用方', async () => {
+  const boom = new Error('判定的请求拼不出来');
+  const r = chatRig('@审核 看一下', [], { lead: true, direct: true, session: () => Promise.resolve('s1'), directThrows: boom });
+  const blew = assert.rejects(r.send(), (e) => e === boom);   // 先挂上：它注定要抛
+  await blew;
+  r.send();                                                    // 再按一次回车
+  await tick();
+  assert.equal(r.directs.length, 1, '在途标记已经复位：这一下照常去判定');
+  r.directs[0](false);
+  await tick();
+  assert.equal(r.sends().length, 1, '照常往下发');
+});
+
+test('对照（变异）：判定抛了异常就不复位在途标记——之后按回车永远没反应', async () => {
+  const boom = new Error('判定的请求拼不出来');
+  const src = mutant(CHAT, '      try { direct = await sendDirect(text); } finally { _hgDirectAsking = false; }',
+                     '      direct = await sendDirect(text); _hgDirectAsking = false;');
+  const r = chatRig('@审核 看一下', [], { src, lead: true, direct: true, session: () => Promise.resolve('s1'), directThrows: boom });
+  const blew = assert.rejects(r.send());
+  await blew;
+  r.send();
+  r.send();
+  await tick();
+  assert.equal(r.directs.length, 0, '变异体：标记卡在「在途」，回车再也不去判定');
+  assert.equal(r.sends().length, 0, '变异体：也不往下发');
 });
 
 // ==================== 对照（变异）：把某一道保护拆掉，坏结果必须发生 ====================
@@ -365,13 +622,63 @@ test('对照（变异）：改端口不等起的结果、也不看它成没成�
 });
 
 test('对照（变异）：改端口起不来不退回端口——界面留着起不来的那个', async () => {
-  const r = tftpRig(mutant(TFTP, '    _httpFilePort = back;\n', ''));
+  const r = tftpRig(mutant(TFTP, '    _httpFilePort = stay ? stay.port : _hfsRestartSafe;\n', ''));
   r.setPort(80);
   const p = r.restart(80, 8081);
   await r.fx.reply(0, { ok: true });
   await r.fx.reply(1, { ok: false, msg: '端口被占用' });
+  await r.fx.reply(2, { ok: true });
   await p;
   assert.equal(r.port(), 80, '变异体：下次启动还是用这个起不来的端口');
+});
+
+test('对照（变异）：改端口起不来不把服务起回来——状态刷新之后，界面显示成没起成的那个端口', async () => {
+  const be = hfsBackend([9090], true);
+  const r = hfsShowRig(mutant(TFTP, '    await _hfsBackOn(_hfsRestartSafe, e, stay ? stay.port : 0);\n', ''), be);
+  r.setPort(9090);
+  await r.restart(9090, 8081);
+  await tick();                                   // 状态刷新是另起的一趟：等它走完再看界面
+  assert.deepEqual(be.st.calls, [9090], '变异体：没有按原端口重起，服务停着');
+  assert.equal(be.st.running, false);
+  assert.equal(r.port(), 8081);
+  assert.equal(r.span.textContent, ' : 9090', '变异体：变量是原端口，界面显示的是没起成的那个');
+});
+
+test('对照（变异）：两条「停了再起」的链并发——后端对「已在运行」回成功，横幅说的端口和实际监听的对不上', async () => {
+  const QUEUE = '  if (_hfsRestartBusy) { _hfsRestartWant = { port }; return; }\n';
+  const r = tftpRig(mutant(TFTP, QUEUE, ''));
+  r.setPort(9090);
+  const p1 = r.restart(9090, 8081);
+  r.setPort(7070);
+  const p2 = r.restart(7070, 9090);
+  assert.deepEqual(r.fx.queue.map((q) => q.url), ['/api/httpfile/stop', '/api/httpfile/stop'], '变异体：两条链各停各的');
+  // 两趟的停都先到，起乱序：7070 那趟先到（服务起在 7070）、9090 那趟后到（后端：已在运行，照回成功）
+  await r.fx.reply(0, { ok: true });
+  await r.fx.reply(1, { ok: true });
+  assert.deepEqual(r.fx.queue.slice(2).map((q) => JSON.parse(q.body).port), [9090, 7070]);
+  await r.fx.reply(3, { ok: true, msg: 'ok', port: 7070 });
+  await r.fx.reply(2, { ok: true, msg: 'HTTP 下载已在运行，端口 7070' });
+  await Promise.all([p1, p2]);
+  assert.ok(r.banners.some((b) => b[0] === 'HFS 端口已切换为 9090'),
+    '变异体：说「已切换为 9090」，实际监听的是 7070');
+});
+
+test('对照（变异）：前一次没起成时不看排着的那一次——端口与界面被退回改之前的，最后切成的那个对不上', async () => {
+  const r = tftpRig(mutant(TFTP, '    _httpFilePort = stay ? stay.port : _hfsRestartSafe;\n', '    _httpFilePort = _hfsRestartSafe;\n'));
+  r.setPort(9090);
+  const first = r.restart(9090, 8081);
+  r.setPort(7070);
+  r.restart(7070, 9090);
+  await r.fx.reply(0, { ok: true });
+  await r.fx.reply(1, { ok: false, msg: '端口 9090 占用' });
+  await r.fx.reply(2, { ok: true });
+  await tick(); await tick();
+  await r.fx.reply(3, { ok: true });
+  await r.fx.reply(4, { ok: true });
+  await first;
+  assert.equal(r.banners[r.banners.length - 1][0], 'HFS 端口已切换为 7070', '服务最后切到了 7070');
+  assert.equal(r.port(), 8081, '变异体：变量停在改之前的 8081——下次启停用错端口');
+  assert.equal(r.span.textContent, ' : 8081', '变异体：界面也退回了改之前的');
 });
 
 test('对照（变异）：后端拒了建会话不放回——话和附件就这样没了', async () => {
@@ -384,8 +691,8 @@ test('对照（变异）：后端拒了建会话不放回——话和附件就�
 });
 
 test('对照（变异）：放回的话直接盖进输入框——并发失败的后一条把前一条盖掉', async () => {
-  const src = mutant(CHAT, "    if (text) _hgInput.value = _hgInput.value ? (_hgInput.value + '\\n' + text) : text;",
-    '    if (text) _hgInput.value = text;');
+  const src = mutant(CHAT, "      _hgInput.value = _hgInput.value ? (_hgInput.value + '\\n' + text) : text;",
+    '      _hgInput.value = text;');
   const one = onePendingSession();
   const r = chatRig('第一句', [], Object.assign({ src }, one.opts));
   r.send();
@@ -396,6 +703,30 @@ test('对照（变异）：放回的话直接盖进输入框——并发失败�
   one.refuse();
   await tick(); await tick();
   assert.equal(r.input.value, '第二句', '变异体：第一句没了');
+});
+
+test('对照（变异）：放回的话不重画高亮层——@ 引用的底色从此消失，直到下一次击键', async () => {
+  const src = mutant(CHAT,
+    "      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));\n    }\n    if (atts && atts.length) {",
+    "    }\n    if (atts && atts.length) {");
+  const r = chatRig('看一下 D:/src/a.js', [], { src, session: () => Promise.resolve(null) });
+  r.send();
+  await tick(); await tick();
+  assert.equal(r.input.value, '看一下 D:/src/a.js', '变异体：文字倒是放回来了');
+  assert.deepEqual(r.overlays, [''], '变异体：高亮层停在发送时清空的那个样子');
+});
+
+test('对照（变异）：切走了会话也把附件放回眼前——被这个会话的下一条消息带走', async () => {
+  const src = mutant(CHAT,
+    '      if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);\n      else { _HG.atts = atts.concat(_HG.atts); renderAtts(); }',
+    '      _HG.atts = atts.concat(_HG.atts); renderAtts();');
+  const r = chatRig('带图的话', [IMG], { src, session: () => Promise.resolve('s1') });
+  r.send();
+  await tick();
+  r.hg.sid = 's2'; r.hg.atts = [];
+  await r.fx.reply(0, { ok: false, err: '会话已经关了' });
+  assert.deepEqual(r.hg.atts, [IMG], '变异体：图落进了另一个会话的附件条');
+  assert.equal(r.hg.attsBy.s1, undefined);
 });
 
 test('对照（变异）：直达判定期间不设防——同一句判了两次', async () => {
@@ -414,6 +745,6 @@ test('接线：三处的调用点与声明都在', () => {
   assert.ok(CMD.includes('if (!(await saveCmdLib(lib))) return;   // 没存上：编辑框留着，改过的还在里面'), '编辑命令：没存上不关编辑框');
   assert.ok(TFTP.includes('        if (_tftpRunning) _hfsRestartOn(n, prev);'), '运行中改端口走「停了再起」');
   assert.equal(CHAT.split('_hgInput.value = text;').length - 1, 0, '放回输入框只走 _hgRestoreInput 一处');
-  assert.equal(CHAT.split('_hgRestoreInput(text, atts)').length - 1, 2, '一处定义、一处调用');
+  assert.equal(CHAT.split('_hgRestoreInput(text, atts, sid)').length - 1, 2, '一处定义、一处调用');
   assert.ok(CHAT.includes('    dispatch(text, images, files, true, atts);'), '发送入口把清掉之前的附件交给派发');
 });

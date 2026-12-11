@@ -2,17 +2,19 @@
 // DOM 百万节点，直接卡死）。打开只拉元信息；播放按需分页拉行；拖拽
 // 用 /api/replay_seek 二分定位行号；replayBody DOM 节点数设上限，超出裁掉
 // 头部旧行——回放只看"最新输出"，裁头不影响体验却保住内存。
-import { $, fmtTs } from '../core/util.js';
+import { $, fmtTs, showBanner } from '../core/util.js';
 import { guard } from '../core/guard.js';
 import { renderAnalyze } from './analyze.js';
 import { renderCmdPane } from './cmd-lib.js';
 let replayData = null, replayTimer = null, replayIdx = 0, replayStartTs = 0, replayBaseReal = 0;
-let replayName = null, replayLoading = false, replayEOF = false;
+let replayName = null, replayLoadingMine = 0, replayEOF = false;
 let replayPaused = false;         // 暂停态。播放头 = replayStartTs，不随真实时间走。
 let replaySpeedVal = 1;           // 当前生效倍速。onchange 触发时下拉框已是新值，
                                   // 播放头必须用旧速冻结后才能读新速，故独立存一份。
 // 最新那一趟打开 / 定位才作数：等请求的这会儿面板关了、或者又开了别的日志，旧的那趟回来什么都不动
 const replayReq = guard();
+// 分页属于「发它的时候面板里的那一份」：打开、定位都会清空面板正文，那之前发出去的那一页回来不许再往里画
+const replayPages = guard();
 const REPLAY_DOM_MAX = 2000;      // replayBody 最大保留节点数
 const REPLAY_PAGE = 2000;         // 单次分页拉取行数
 async function openReplay(name) {
@@ -20,16 +22,23 @@ async function openReplay(name) {
   const mine = replayReq.claim();
   $('replayTitle').textContent = '回放：' + name;
   stopReplay();
+  replayPages.revoke();   // 上一个日志还有一页在路上：回来不许画进这一份
   replayName = name; replayIdx = 0; replayEOF = false;
+  // 新日志的元信息到手之前没有可用的时间轴，上一个日志的不留：留着的话，这会儿拖一下进度条
+  // 会按旧时间轴去定位，还把读元信息这一趟作废掉
+  replayData = null;
   replayStartTs = 0; replayBaseReal = 0; replayPaused = false;
   replaySpeedVal = parseFloat($('replaySpeed').value) || 1;  // 跟随当前下拉框
   $('replayBody').innerHTML = '';
   $('replayInfo').textContent = '加载中…';
   panel.classList.add('show');
-  const r = await fetch('/api/replay/' + encodeURIComponent(name));
-  const j = await r.json();
+  let j = null;
+  try {
+    const r = await fetch('/api/replay/' + encodeURIComponent(name));
+    j = await r.json();
+  } catch (e) {}
   if (!replayReq.live(mine)) return;   // 面板已经关了：关掉时链还没起、停不了，这里不能再起
-  if (!j.ok) { $('replayInfo').textContent = j.err || '加载失败'; return; }
+  if (!j || !j.ok) { $('replayInfo').textContent = (j && j.err) || '加载失败'; return; }
   replayData = { first_ts: j.first_ts, last_ts: j.last_ts, total: j.total };
   replayStartTs = j.first_ts || 0;   // 元信息到手即定播放起点
   replayBaseReal = Date.now();
@@ -58,12 +67,16 @@ function renderReplayLine(item) {
 }
 // 分页拉取 replayIdx 起的行，渲染所有 ts <= 播放头的行并推进 replayIdx。
 // 未到播放头的行不渲染也不推进（下次再拉同一页）——否则行会整页跳失。
+// 回来先认这一页还属不属于面板里现在这一份：换了日志、重新定位过、面板关了，都不画、不推游标。
 async function _fetchReplayLines() {
-  if (replayLoading || !replayName) return;
-  replayLoading = true;
+  // 同一份里只许一页在途；换了之后旧的那页还在路上，不挡新的
+  if (!replayName || (replayLoadingMine && replayPages.live(replayLoadingMine))) return;
+  const mine = replayPages.stamp();
+  replayLoadingMine = mine;
   try {
     const r = await fetch(`/api/replay_page?name=${encodeURIComponent(replayName)}&offset=${replayIdx}&limit=${REPLAY_PAGE}`);
     const j = await r.json();
+    if (!replayPages.live(mine)) return;
     if (!j.ok) return;
     const total = j.total || 0;
     const lines = (j.lines || []).filter(l => (l.ts||0) > 0);  // 过滤脏行（ts=0）
@@ -76,7 +89,7 @@ async function _fetchReplayLines() {
       shown++;
     }
     replayIdx += shown;
-  } catch(e) {} finally { replayLoading = false; }
+  } catch(e) {} finally { if (replayLoadingMine === mine) replayLoadingMine = 0; }
 }
 // 冻结播放头到当前真实位置：以当前生效倍速把 elapsed 折算进 replayStartTs，
 // 然后重置基准。换速/暂停/再播放前必须先调，否则播放头会向后跳（表现为
@@ -99,7 +112,7 @@ function playReplay() {
     if (cur >= replayData.last_ts && replayEOF) { stopReplay(); return; }
     $('replaySeek').value = Math.floor((cur - replayData.first_ts)/1000);
     $('replayTime').textContent = fmtDur((cur - replayData.first_ts)/1000);
-    _fetchReplayLines();  // 内部防重入（replayLoading），未到播放头的行留待下帧
+    _fetchReplayLines();  // 同一份里防重入，未到播放头的行留待下帧
     replayTimer = requestAnimationFrame(tick);
   };
   replayTimer = requestAnimationFrame(tick);
@@ -121,6 +134,7 @@ $('btnReplayPause').onclick = stopReplay;
 $('btnReplayClose').onclick = () => {
   stopReplay();
   replayReq.revoke();   // 在途的打开 / 定位回来后不许再起链：链还没起，停不了它
+  replayPages.revoke(); // 在途的那一页回来后不许再画
   $('replayPanel').classList.remove('show');
 };
 $('replaySpeed').onchange = () => {
@@ -135,19 +149,33 @@ $('replaySeek').oninput = function() {
 };
 $('replaySeek').onchange = async function() {
   if (!replayName || !replayData) return;
+  const wasPlaying = !replayPaused;
   const mine = replayReq.claim();
   stopReplay();
   const v = parseInt(this.value);
   const target = (replayData.first_ts||0) + v*1000;
-  $('replayBody').innerHTML = '';
-  replayIdx = 0; replayEOF = false;
   // 二分定位目标行号，前端零扫描
+  let j = null;
   try {
     const r = await fetch(`/api/replay_seek?name=${encodeURIComponent(replayName)}&ts=${target}`);
-    const j = await r.json();
-    if (j.ok) replayIdx = j.row;
+    j = await r.json();
   } catch(e) {}
-  if (!replayReq.live(mine)) return;   // 面板已经关了：回来再起链，会在藏着面板里把整个日志拉完
+  // 面板已经关了：回来再起链，会在藏着面板里把整个日志拉完
+  if (!replayReq.live(mine)) return;
+  // 没定位成：播放头、游标、已经画出来的行都留在原地，进度条拨回去。硬把播放头拨到目标上的话
+  // 游标还在文件头，会一页一页全量快进到目标位置（G 级日志能把界面和后端刷死）
+  if (!j || !j.ok) {
+    const at = Math.max(0, Math.floor((replayStartTs - (replayData.first_ts||0))/1000));
+    this.value = at;
+    $('replayTime').textContent = fmtDur(at);
+    // 原因走横幅：信息行写的是「N 行 · 时长」，拿它报错的话这一句会一直挂到重开日志
+    showBanner('回放定位失败：' + ((j && j.err) || '请求没成功'), 3200, true);
+    if (wasPlaying) { replayPaused = false; replayBaseReal = Date.now(); playReplay(); }
+    return;
+  }
+  $('replayBody').innerHTML = '';
+  replayPages.revoke(); // 清空之前发出去的那一页回来不许再画
+  replayIdx = j.row; replayEOF = false;
   replayStartTs = target;
   replayBaseReal = Date.now();
   replayPaused = false;

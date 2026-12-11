@@ -67,6 +67,7 @@ function splitWorld(t, opts = {}) {
 }
 
 test('接线：三样都从公共模块来；关闭走统一通知且在移除 DOM 之前，出册走 removeConn，不再手删监听和定时器', () => {
+  // 关闭链「真的先通知、后拆 DOM」另在 tab-signal.test.mjs 里配真的销毁段跑；这里钉的是 import 的来处
   assert.match(SRC, /import \{ vSplitter \} from '\.\.\/core\/splitter\.js';/);
   assert.match(SRC, /import \{ interval \} from '\.\.\/core\/timers\.js';/);
   assert.match(SRC, /import \{ _initTabDrag, extendTabKind, registerTabKind, removeConn, runTabDisposed, switchTab,\n  takeTabBack, tabSignal \} from '\.\.\/core\/tabs\.js';/);

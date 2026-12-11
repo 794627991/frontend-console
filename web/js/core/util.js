@@ -2,6 +2,7 @@
 // 全局状态
 // ============================================================
 import { ICO16 } from './icons.js';
+import { bindThumbDrag } from './scroll-thumb.js';
 const $ = id => document.getElementById(id);
 const banner = $('banner');
 const portList = $('portList');
@@ -207,7 +208,7 @@ function showBanner(msg, ms=4000, isErr=false) {
 // 不吃 transition,渐隐只能自绘 DOM 才能做）。面板需 position:relative
 // （CSS 已给六容器配好）。内容不溢出自动隐藏；拖拽锁 sb-drag 防拖出面板
 // 时条闪没；400ms 周期兜底（列表增删不触发 scroll 事件）。返回清理函数
-const _HG_FADE_SB_VER = 14;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
+const _HG_FADE_SB_VER = 15;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
                              // （页面 JS 半新半旧的第三层是函数实例本身：服务端文件
                              // 再新，页面内存里跑的还是旧函数，旧实例占位新挂载
                              // 永不重入，用户实锤「修了效果一样」——递增版本号
@@ -327,59 +328,29 @@ function _hgFadeSb(el) {
     thh.style.width = thW + 'px';
     thh.style.left = (maxLeft > 0 ? el.scrollLeft / (sw - cw) * maxLeft : 0) + 'px';
   };
+  // 拖拇指走公共件（core/scroll-thumb.js）：窗口失焦、Esc 都会收场。按住期间条保持显示
+  const unbindThumb = bindThumbDrag(el, th, sb, {
+    onDrag() { dragging = true; sb.classList.add('sb-drag'); },
+    onEnd() { dragging = false; if (!hovering) sb.classList.remove('sb-drag'); },
+  });
   sb.addEventListener('mousedown', (e) => {
     e.preventDefault();
-    const trackH = sb.clientHeight, thH = th.offsetHeight;
-    const maxTop = trackH - thH;
-    if (e.target === th) {
-      dragging = true;
-      sb.classList.add('sb-drag');
-      const startY = e.clientY, startScroll = el.scrollTop;
-      const move = (ev) => {
-        if (maxTop <= 0) return;
-        el.scrollTop = startScroll +
-          (ev.clientY - startY) / maxTop * (el.scrollHeight - el.clientHeight);
-      };
-      const up = () => {
-        dragging = false;
-        if (!hovering) sb.classList.remove('sb-drag');
-        removeEventListener('mousemove', move);
-        removeEventListener('mouseup', up);
-      };
-      addEventListener('mousemove', move);
-      addEventListener('mouseup', up);
-    } else {
-      const y = e.clientY - sb.getBoundingClientRect().top;
-      const cur = parseFloat(th.style.top) || 0;
-      el.scrollTop += (y < cur ? -1 : 1) * el.clientHeight * 0.9;
-    }
+    if (e.target === th) return;   // 按在拇指上：拖动归公共件管
+    const y = e.clientY - sb.getBoundingClientRect().top;
+    const cur = parseFloat(th.style.top) || 0;
+    el.scrollTop += (y < cur ? -1 : 1) * el.clientHeight * 0.9;
+  });
+  const unbindThumbH = bindThumbDrag(el, thh, sbh, {
+    horizontal: true,
+    onDrag() { draggingH = true; sbh.classList.add('sb-drag'); },
+    onEnd() { draggingH = false; if (!hovering) sbh.classList.remove('sb-drag'); },
   });
   sbh.addEventListener('mousedown', (e) => {
     e.preventDefault();
-    const trackW = sbh.clientWidth, thW = thh.offsetWidth;
-    const maxLeft = trackW - thW;
-    if (e.target === thh) {
-      draggingH = true;
-      sbh.classList.add('sb-drag');
-      const startX = e.clientX, startScroll = el.scrollLeft;
-      const move = (ev) => {
-        if (maxLeft <= 0) return;
-        el.scrollLeft = startScroll +
-          (ev.clientX - startX) / maxLeft * (el.scrollWidth - el.clientWidth);
-      };
-      const up = () => {
-        draggingH = false;
-        if (!hovering) sbh.classList.remove('sb-drag');
-        removeEventListener('mousemove', move);
-        removeEventListener('mouseup', up);
-      };
-      addEventListener('mousemove', move);
-      addEventListener('mouseup', up);
-    } else {
-      const x = e.clientX - sbh.getBoundingClientRect().left;
-      const cur = parseFloat(thh.style.left) || 0;
-      el.scrollLeft += (x < cur ? -1 : 1) * el.clientWidth * 0.9;
-    }
+    if (e.target === thh) return;  // 按在拇指上：拖动归公共件管
+    const x = e.clientX - sbh.getBoundingClientRect().left;
+    const cur = parseFloat(thh.style.left) || 0;
+    el.scrollLeft += (x < cur ? -1 : 1) * el.clientWidth * 0.9;
   });
   // 显隐不能只看宿主的 mouseenter/leave（用户实锤「鼠标放上去抽搐、时隐
   // 时现、拉不动」）：条**覆盖在宿主上方**（挂在锚点里、z-index:5），鼠标
@@ -436,6 +407,7 @@ function _hgFadeSb(el) {
   paint();
   const dispose = () => {
     if (hideTimer) clearTimeout(hideTimer);
+    unbindThumb(); unbindThumbH();
     el.removeEventListener('scroll', paint);
     el.removeEventListener('mouseenter', show);
     el.removeEventListener('mouseleave', hideSoon);

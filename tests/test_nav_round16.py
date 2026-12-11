@@ -223,6 +223,13 @@ def test_frontend_clear_also_clears_arts_off_and_invalidates_poll():
     seg = _extract("bClr.onclick", "bCancel.onclick")
     assert "artsOff.clear()" in seg, "全部清除必须清掉显式取消的产物源"
     assert "_rec.abandon();" in seg, "全部清除必须作废在途推荐结果"
+    # 全部清除是裸调 abandon：取消后端任务这一环全靠默认值——默认值被改掉，清除之后
+    # 任务照跑到结束，白占全局推荐槽（别的工程推荐不了）
+    abandon = _extract("const abandon = (cancelTask", "return { run, abandon };")
+    assert "const abandon = (cancelTask = true)" in abandon, \
+        "裸调 abandon 必须默认连任务一起取消"
+    assert "if (cancelTask && runId) cancel(runId);" in abandon, \
+        "要求取消时带着这一轮的任务号去取消"
     assert "scope_recommend_cancel" in _extract("const cancel = (id)", "const poll = (mine)")
 
 

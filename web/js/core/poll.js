@@ -15,10 +15,12 @@
 //                   拉过一次的用它，免得重复
 //   opts.visible()  返回 false 的那一拍跳过不发（面板藏着、标签在后台）；不给就每拍都发
 //   opts.maxWait    一拍最多等多久（默认间隔的四倍，不少于 8000 毫秒）：请求挂死也不卡住
-//                   后面的拍
+//                   后面的拍。放开的那一刻挂死的那一拍就不作数了——它过一会儿才回来也不动界面
 //   opts.signal     宿主的销毁信号：作废即停（标签页用 core/tabs.js 的 tabSignal(conn)）
 //   stop()          停。之后不再发，在途那一拍的 live() 变成 false
-//   poke()          立刻补一拍（面板从藏着变成看得见、标签回到前台时调）；在途中或已停就不发
+//   poke()          立刻补一拍（面板从藏着变成看得见、标签回到前台时调）；在途中或已停就不发。
+//                   工程里现在还没有调用它的地方：各处的轮询按间隔自己走，回到前台最多等
+//                   一个间隔
 //
 // 一拍抛错、请求失败，都不影响后面的拍。哪一拍还作数走 core/guard.js 的代次凭据。这个模块
 // 只在函数里取全局的定时器，测试可以把它们换成假的直接调用。
@@ -29,6 +31,10 @@ const MIN_WAIT = 8000;
 export function poller(fn, opts) {
   const o = opts || {};
   const ms = o.ms;
+  // 间隔必须给、且是正数：不给的话排下一拍按 0 毫秒算，成了忙轮询
+  if (!(typeof ms === 'number' && ms > 0)) {
+    throw new TypeError('poller：opts.ms（间隔，毫秒）必须给、且是正数');
+  }
   const visible = o.visible;
   const maxWait = o.maxWait || Math.max(ms * 4, MIN_WAIT);
   let timer = 0;            // 排着还没发的下一拍
@@ -54,7 +60,11 @@ export function poller(fn, opts) {
     const my = ticket.claim();       // 新的一拍：在途的旧一拍从此过期
     let settled = false;
     const done = () => { if (settled) return; settled = true; settle(); };
-    watchdog = setTimeout(done, maxWait);
+    watchdog = setTimeout(() => {
+      // 等不到了：这一拍从此不作数——它过一会儿才回来，不许再动界面。排着的下一拍自己取新号
+      ticket.revoke();
+      done();
+    }, maxWait);
     // 同步就发：建出来立刻销毁的那一瞬间不发请求，排到微任务里就拦不住了
     let r;
     try { r = fn(() => ticket.live(my)); } catch (_) { done(); return; }

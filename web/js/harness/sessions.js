@@ -290,13 +290,17 @@ import { guard } from '../core/guard.js';
   }
   // 乱序守卫——10s 轮询/SSE/重命名多触发源并发时，
   // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）：哪一次还作数走 core/guard.js
-  // 的代次凭据，响应到达时已过期即丢弃
-  const _sessReq = guard();
-  async function refreshSessions() {
-    const my = _sessReq.claim();
+  // 的代次凭据，响应到达时已过期即丢弃。凭据跟着会话页的销毁信号走：建页时
+  // _hgSessBind 绑一次，关了面板之后在途的那一拍回来不动界面
+  let _sessReqHome = guard();
+  function _hgSessBind(signal) { _sessReqHome = guard(signal); }
+  async function refreshSessions(live) {
+    const req = _sessReqHome;
+    const my = req.claim();
     try {
       const j = await (await fetch('/api/harness/sessions')).json();
-      if (!_sessReq.live(my)) return;   // 已有更新请求在途/完成——本次作废
+      // 已有更新请求在途/完成——本次作废；轮询叫来的那一拍过期了同样不动界面
+      if (!req.live(my) || (live && !live())) return;
       if (j.ok) { _HG.sessions = j.sessions || []; _HG.scheme = j.scheme || '';
                   _HG.schemeWindow = j.schemeWindow || 0;
                   // 多方案并存：每个会话选的方案随列表下发——记下（模型菜单打「当前」用）
@@ -480,5 +484,5 @@ import { guard } from '../core/guard.js';
   }
 
 export { _AGENT_LABEL, _hgAgentRowFindByDesc, _hgAgentRowTimerRestart, _hgLiveAgentRunning, _hgLiveAgentsRestore, _hgMm, _hgQueueKey, _hgQueueSync };
-export { _hgSchemeBadge, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, setQuote };
+export { _hgSchemeBadge, _hgSessBind, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, setQuote };
 export { showWelcome, switchTo };

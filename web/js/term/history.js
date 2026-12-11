@@ -13,10 +13,6 @@ async function loadBuffer(portId, conn) {
       // 历史行是"逻辑行"（后端已按 \n 切分、\r 覆盖处理过），用 \r\n 写入 xterm
       const text = lines.map(l => l.text || '').join('\r\n');
       if (text) conn.term.write(text + '\r\n');
-      conn.oldestSeq = lines[0].seq;
-      conn.hasMore = j.has_more !== false;
-    } else {
-      conn.hasMore = false;
     }
     conn.kwDecorLastRow = 0;
     scheduleKwHighlight(conn);

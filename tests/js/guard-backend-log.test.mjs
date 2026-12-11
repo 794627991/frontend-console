@@ -21,6 +21,8 @@ function logRig(src) {
   const meta = el('span');                         // 面板顶部的容量行
   const timers = [];                               // 退避续拉的定时器
   const hasReq = src.includes('const req = guard();');
+  // 「清空」按钮对拉取做的那一段（按钮在界面搭建里，这一段赋值语句可以单独拿出来跑）
+  const clearSrc = cut(src, "panel.querySelector('[data-bl=\"clear\"]').onclick = ", '        .catch(() => {});\n    };');
   const api = run([
     'let panel = null;', 'let timer = null;', 'let lastSeq = 0;', 'let autoScroll = true;',
     'let allRows = [];', 'let droppedLocal = false;', 'let inFlight = false;', 'let catchUpMs = 0;',
@@ -28,6 +30,7 @@ function logRig(src) {
     decl[0], fns,
     // 假面板：真面板是一大段界面搭建，这里只留拉取会摸到的两样
     'function ensurePanel() { if (!panel) panel = { style: { display: \'none\' }, querySelector: () => meta }; }',
+    'function _wireClear() {\n' + clearSrc + '\n}',
   ].join('\n'), {
     guard, fetch: fx.fetch, meta, render: () => { renders.push(1); },
     syncTagOptions() {}, restorePos() {}, fmtBytes: (n) => n + 'B',
@@ -41,6 +44,8 @@ function logRig(src) {
       cursor: () => lastSeq,
       // 「清空」按钮对拉取做的事：换会话 + 同步复位（按钮本身在界面搭建那一段里，没法单独跑）
       clear: () => { ${hasReq ? 'req.revoke();' : 'gen++;'} inFlight = false; catchUpMs = 0; allRows = []; lastSeq = 0; droppedLocal = false; render(); },
+      // 真的「清空」按钮：同步复位 + 请后端清空 + 落地后再换一次会话
+      clickClear: () => { ensurePanel(); _wireClear(); return panel.querySelector('[data-bl="clear"]').onclick(); },
     };`);
   const at = (nth = 0) => fx.queue.map((q, i) => (q.url.startsWith('/api/backend_log?') ? i : -1)).filter((i) => i >= 0)[nth];
   return { ...api, fx, renders, timers, meta, at };
@@ -111,6 +116,49 @@ test('后端日志：响应失败或不是有效结果——游标不动、下�
   assert.deepEqual(r.rows(), []);
   r.refresh();
   assert.equal(r.at(2) >= 0, true, '失败之后背压解除，能再发');
+});
+
+test('后端日志：点清空到后端落地之间，追赶链以 since=0 拉到清空前的整批——落地时再换一次会话，这一批作废', async () => {
+  const r = logRig(readWeb(FILE));
+  r.show();
+  await r.fx.reply(r.at(), PAGE([line(1), line(2), line(3)], 3, { truncated: true }));
+  assert.deepEqual(r.rows(), [1, 2, 3]);
+  const clearAt = r.fx.queue.length;
+  r.clickClear();                                   // 真按钮：同步复位 + 请后端清空
+  assert.deepEqual(r.rows(), [], '点了就清');
+  assert.equal(r.fx.queue[clearAt].url, '/api/backend_log/clear');
+  r.timers[0].fn();                                 // 追赶链的那一拍：后端还没清完，拉到清空前的整批
+  const raced = r.at(1);
+  assert.ok(r.fx.queue[raced].url.includes('since=0'), '以新会话、从头拉');
+  await r.fx.raw(clearAt, {});                      // 清空在后端落地
+  await tick();
+  assert.deepEqual(r.rows(), [], '落地：再复位一次');
+  assert.equal(r.at(2), undefined, '落地：追赶链那一趟还在途，不叠着发');
+  await r.fx.reply(raced, PAGE([line(1), line(2), line(3)], 3));   // 追赶链那一批这才回来
+  assert.deepEqual(r.rows(), [], '清空前的整批：作废，没有滞留');
+  assert.equal(r.cursor(), 0);
+  r.refresh();                                      // 在途的回来了：下一次轮询照常
+  assert.ok(r.at(2) >= 0, '丢弃的那一趟没有把背压卡死');
+  await r.fx.reply(r.at(2), PAGE([line(9)], 9));
+  assert.deepEqual(r.rows(), [9], '之后拉到的照常落地');
+});
+
+test('对照（变异）：清空落地后不再换会话——追赶链拉到的清空前那一批滞留下来', async () => {
+  const src = readWeb(FILE);
+  const i = src.indexOf("fetch('/api/backend_log/clear'");      // 只删落地之后的那一处
+  const bad = src.slice(0, i) + src.slice(i).replace('          req.revoke();\n', '');
+  assert.notEqual(bad, src, '变异没有命中');
+  const r = logRig(bad);
+  r.show();
+  await r.fx.reply(r.at(), PAGE([line(1), line(2), line(3)], 3, { truncated: true }));
+  r.clickClear();
+  r.timers[0].fn();
+  const raced = r.at(1);
+  await r.fx.raw(r.fx.queue.findIndex((q) => q.url === '/api/backend_log/clear'), {});
+  await tick();
+  await r.fx.reply(raced, PAGE([line(1), line(2), line(3)], 3));
+  assert.deepEqual(r.rows(), [1, 2, 3], '变异体：清掉的行又回来了');
+  assert.equal(r.cursor(), 3);
 });
 
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须红 ----

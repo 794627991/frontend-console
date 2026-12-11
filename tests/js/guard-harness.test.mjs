@@ -20,13 +20,15 @@ function applyModelRig(src) {
   const chip = el('span');
   const HG = { model: '旧模型', sid: 's1', vendor: '', connBySid: {}, ctxWinBy: {}, ctxBadMaxBy: {}, modelBySid: {} };
   const banners = [];
+  const overs = [];                                  // 「放不下窗口 → 先压缩再切」弹了几次
   const apply = run(fns, {
     _HG: HG, guard, fetch: fx.fetch, esc: (s) => String(s),
     showBanner: (t) => banners.push(String(t)),
-    _hgQ: () => chip, _hgOverWindow() {}, _hgDrawCtxRing() {}, _hgCtxPoll() {}, refreshSessions() {},
+    _hgQ: () => chip, _hgOverWindow: (...a) => overs.push(a), _hgDrawCtxRing() {}, _hgCtxPoll() {}, refreshSessions() {},
     localStorage: { getItem: () => null, setItem() {} },
   }, 'return applyModel;');
-  return { fx, HG, banners, apply: (m) => apply(m, '', false), chip: () => chip.innerHTML, model: () => HG.model };
+  return { fx, HG, banners, overs, apply: (m) => apply(m, '', false), chip: () => chip.innerHTML, model: () => HG.model,
+    paint: (t) => { chip.innerHTML = t; } };         // 切会话时别处把芯片改成本会话的模型
 }
 const switched = (model) => ({ ok: true, conn: 'c-' + model, model });
 
@@ -66,6 +68,54 @@ test('切模型：B 失败——照常回滚到 A 并提示；被拒且放不下
   await r.fx.reply(2, { ok: false, over: true, err: '上下文放不下' });
   assert.equal(r.chip(), 'A ▾', '要先压缩：同样回滚');
   assert.equal(r.banners.some((t) => t.includes('切换模型失败')), false);
+});
+
+/** 等结果的这会儿切到了别的会话：眼前的芯片、模型、方案都成了乙会话的。 */
+function switchedAway(r) {
+  r.HG.sid = 's2'; r.HG.model = '乙会话的模型'; r.HG.vendor = '乙家的'; r.paint('乙会话的模型 ▾');
+}
+
+test('切模型：等结果的这会儿切到了别的会话、这次失败了——眼前会话的芯片与方案不动，只提示一声', async () => {
+  const r = applyModelRig(readWeb('harness/chatctl.js'));
+  r.apply('A');
+  await tick();
+  switchedAway(r);
+  await r.fx.reply(0, { ok: false, err: '后端拒了' });
+  assert.equal(r.chip(), '乙会话的模型 ▾', '眼前会话的芯片没被回滚成别的会话的模型');
+  assert.equal(r.model(), '乙会话的模型');
+  assert.equal(r.HG.vendor, '乙家的', '方案也没被改掉');
+  assert.deepEqual(r.banners, ['后端拒了（那个会话仍用 旧模型）'], '结果照说，但说清是「那个会话」');
+  assert.equal(r.overs.length, 0, '不弹「先压缩再切」——它会去压缩眼前这个会话');
+
+  const net = applyModelRig(readWeb('harness/chatctl.js'));
+  net.apply('A');
+  await tick();
+  switchedAway(net);
+  await net.fx.fail(0, new Error('网络断了'));
+  assert.equal(net.chip(), '乙会话的模型 ▾', '网络异常那一路同样不动');
+  assert.equal(net.HG.vendor, '乙家的');
+  assert.deepEqual(net.banners, ['切换模型失败（那个会话仍用 旧模型）']);
+});
+
+test('对照（变异）：切走了会话也回滚——眼前那个会话的芯片与方案被改成别的会话的', async () => {
+  const src = readWeb('harness/chatctl.js');
+  const THEN = "            if (_HG.sid !== msid) {\n" +
+    "              showBanner((j.err || '切换模型失败') + '（那个会话仍用 ' + (prev || '默认') + '）', 3500, true);\n" +
+    "              return;\n            }\n";
+  const CATCH = "          if (_HG.sid !== msid) { showBanner('切换模型失败（那个会话仍用 ' + (prev || '默认') + '）', 3000, true); return; }\n";
+  const r = applyModelRig(mutant(mutant(src, THEN, ''), CATCH, ''));
+  r.apply('A');
+  await tick();
+  switchedAway(r);
+  await r.fx.reply(0, { ok: false, err: '后端拒了' });
+  assert.equal(r.chip(), '旧模型 ▾', '变异体：乙会话的芯片被改成了甲会话的旧模型');
+  assert.equal(r.HG.vendor, '', '变异体：方案也被改掉了——乙会话下一条消息会按错的那家发');
+  const o = applyModelRig(mutant(mutant(src, THEN, ''), CATCH, ''));
+  o.apply('A');
+  await tick();
+  switchedAway(o);
+  await o.fx.reply(0, { ok: false, over: true, err: '上下文放不下' });
+  assert.equal(o.overs.length, 1, '变异体：弹了「先压缩再切」，确认下去压缩的是眼前这个会话');
 });
 
 // ---- 排队账本对账（harness/sessions.js）：回合终结时拉服务端真源校准渲染缓存 ----

@@ -3,7 +3,9 @@
 // 用法：node tools/js-tooling/fn-length.mjs [--root <工程根>] [--json]
 //   扫 <工程根>/web/js（不含 vendor）与 <工程根>/electron。工程根默认是本工程，也认
 //   FC_FE_ROOT（守卫的变异自检拿它指沙箱副本）。
-//   输出 {文件: {函数: 行数}}：函数名带父链（外层/内层），同一个外层里同名的加序号。
+//   输出 { files, fileCounts: {目录: 文件数}, functions, result }；result 是 {文件: {函数: 行数}}：
+//   函数名带父链（外层/内层），同一个外层里同名的加序号。fileCounts 按根目录分着数、不在的
+//   目录记 0：守卫的空转对照据此认出「目录整个搬走了」。
 // 行数 = 函数首行到末行（含注释与空行，与语法检查类工具的默认口径一致）。
 // 解析不了的文件直接报错退出：静默跳过等于那个文件不设防。
 import fs from 'fs';
@@ -106,9 +108,12 @@ function measure(file) {
 }
 
 const result = {};
+const fileCounts = {};
 let files = 0;
 for (const d of DIRS) {
-  for (const f of walk(path.join(ROOT, d), [])) {
+  const list = walk(path.join(ROOT, d), []);
+  fileCounts[d] = list.length;
+  for (const f of list) {
     files++;
     const rel = path.relative(ROOT, f).split(path.sep).join('/');
     const m = measure(f);
@@ -117,6 +122,7 @@ for (const d of DIRS) {
 }
 const summary = {
   files,
+  fileCounts,
   functions: Object.values(result).reduce((n, m) => n + Object.keys(m).length, 0),
   result,
 };

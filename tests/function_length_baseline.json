@@ -69,7 +69,7 @@
   "_tabOverflowInit": 742
  },
  "web/js/core/util.js": {
-  "_hgFadeSb": 234
+  "_hgFadeSb": 205
  },
  "web/js/doc/view/docx.js": {
   "createDocxInstance": 282
@@ -116,7 +116,7 @@
   "V4Bridge.prototype._upsert": 258
  },
  "web/js/lanzi/panel.js": {
-  "buildLanziTab": 275
+  "buildLanziTab": 274
  },
  "web/js/net/downloads.js": {
   "(匿名)": 248
@@ -136,7 +136,7 @@
   "_stRenderTermKeysPane": 263
  },
  "web/js/term/terminal-core.js": {
-  "buildTerminal": 382
+  "buildTerminal": 378
  },
  "web/js/tools/bit-calc.js": {
   "buildBitCalcTab": 906

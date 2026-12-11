@@ -2243,7 +2243,17 @@ function _showOpenModeDialog(path, sizeBytes, withHex, why) {
     // 四个按钮每次打开都重新绑到这一趟的收尾上：弹窗只建一次，收尾却是每一趟各自的——只在建
     // 弹窗时绑一回的话，之后点关闭键结束的是第一趟，这一趟永远没人收尾，调用方一直等在这里
     let m = $('openModeModal');
-    const finish = v => { m.classList.remove('show'); resolve(v); };
+    // Esc 关掉 = 取消。挂在 document 的捕获阶段：弹出后焦点还在外面的输入框 / 编辑器上，
+    // 挂在弹窗自己身上收不到
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); finish(null); } };
+    const finish = v => {
+      m.classList.remove('show');
+      document.removeEventListener('keydown', onKey, true);
+      resolve(v);
+    };
+    // 弹窗还开着就又来了一趟（跳转历史、查定义这些键盘入口不看弹窗）：前一趟按「取消」收尾，
+    // 别让它一直悬着——它的按钮马上要改绑到这一趟上，从此没有人能结束它
+    if (m && m.classList.contains('show')) m._openModeFinish(null);
     if (!m) {
       m = document.createElement('div');
       m.className = 'modal';
@@ -2285,6 +2295,8 @@ function _showOpenModeDialog(path, sizeBytes, withHex, why) {
                 ? '检测到大量无法识别的字节，多半是二进制文件。编辑器打开通常会显示乱码，脚本/文档类文件反而可能是编码问题——按需要选。'
                 : (withHex ? '未知类型文件，选择打开方式：' : '选择打开方式：'))));
     m.classList.add('show');
+    m._openModeFinish = finish;
+    document.addEventListener('keydown', onKey, true);
   });
 }
 

@@ -327,7 +327,7 @@ import { _hgSpinShow } from './reducer.js';
                (typeof o.badMax === 'number' && o.badMax > 0 ? o.badMax : 0), '',
                o.usedSource || '');
   }
-  function _hgCtxPoll() {
+  function _hgCtxPoll(live) {
     if (!_HG.sid) return;
     // 在途时不丢请求，记 pending，完成后补跑一次——applyModel 作废旧分母
     // 后靠这次立即拉取恢复，撞上定时轮询就会白等满 5s
@@ -337,6 +337,9 @@ import { _hgSpinShow } from './reducer.js';
     fetch('/api/harness/ctx?sid=' + encodeURIComponent(sid))
       .then(r => r.json())
       .then(j => {
+        // 轮询叫来的那一拍过期了（面板关了、后面又发过一拍）：不动界面。在途与待补的标志
+        // 在 finally 里照常收
+        if (live && !live()) return;
         if (!j || !j.ok || j.sid !== _HG.sid) return;
         // 变橙的预警线随会话走：后端按这个会话的方案算好的压缩基准（方案自己设了压缩
         // 阈值的话，预警线要落在它前面）。切会话后到这次返回之前，用的是会话列表里

@@ -134,7 +134,8 @@ test('笔记搜索：最新那趟失败，照常提示「搜索失败」', async
 // ---- 会话列表（harness/sessions.js）----
 
 function sessionsRig(src) {
-  const seg = cut(src, '  const _sessReq = guard();', '\n  }\n');
+  const now = src.includes('  let _sessReqHome = guard();');   // 凭据建在标签页的销毁信号上之后换了这个名字
+  const seg = cut(src, now ? '  let _sessReqHome = guard();' : '  const _sessReq = guard();', '\n  }\n');
   const fx = fakeFetch();
   const HG = { sid: '', connBySid: {} };
   let rendered = 0;
@@ -180,8 +181,16 @@ function logSearchRig(src) {
     resultData: {}, resWinStart: 0, resWinEnd: 0, searchTotal: 0, resRenderStart: -1, resRenderEnd: -1 };
   ls.searchReq = guard(new AbortController().signal);
   const conns = {};
+  // 计数元素：写文字会清掉里面「转圈」的那一段——与真元素一致（helpers 的假元素不清）
+  const count = {
+    _text: [], _html: '',
+    get textContent() { return this._text[this._text.length - 1] || ''; },
+    set textContent(v) { this._text.push(String(v)); this._html = ''; },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); },
+  };
   const conn = { portId: 'p', logState: ls, searchInput: el('input'), searchExclude: el('input'),
-    searchResults: el('div'), searchCount: el('span') };
+    searchResults: el('div'), searchCount: count };
   conns.p = conn;
   const jumped = [];
   const api = run(fns, {
@@ -191,7 +200,9 @@ function logSearchRig(src) {
   }, 'return { enter: c => doLogSearch(c), reset: c => resetLogSearch(c) };');
   return {
     fx, ls, jumped, count: () => conn.searchCount.textContent,
+    spinning: () => /spin/.test(count.innerHTML),       // 「搜索中…」的转圈还在不在
     typing: (word) => { conn.searchInput.value = word; },
+    exclude: (s) => { conn.searchExclude.value = s; },
     enter: () => api.enter(conn),
     reset: () => api.reset(conn),                      // 输入框清空时的复位（真的那个函数）
   };
@@ -289,15 +300,29 @@ test('日志搜索：清空输入复位之后，在途的那趟回来不动界�
   assert.equal(r.count(), '命中 1 处', '复位之后再搜照常');
 });
 
-test('日志搜索：输入改了词但没回车——这一趟回来被丢弃、「搜索中」摘掉，新词回车照常发', async () => {
+test('日志搜索：输入改了词但没回车——这一趟回来被丢弃、「搜索中」的转圈摘掉，新词回车照常发', async () => {
   const r = logSearchRig(read(LOGVIEWER));
   r.typing('甲'); const p = r.enter();
+  assert.equal(r.spinning(), true, '搜的时候转着圈');
   r.typing('乙');
   await r.fx.reply(0, hits(4, 40));
   await p;
   assert.equal(r.count(), '', '结果对不上输入：丢弃');
+  assert.equal(r.spinning(), false, '没有别的在途：转圈摘掉，不留一个永远转着的「搜索中」');
   r.enter();
   assert.equal(r.fx.queue.length, 2, '「搜索中」已摘：新词回车照常发');
+});
+
+test('日志搜索：在途时改了排除框没回车——这一趟回来同样丢弃（结果对不上排除串）', async () => {
+  const r = logSearchRig(read(LOGVIEWER));
+  r.typing('甲'); const p = r.enter();
+  r.exclude('debug');                               // 排除框在途时被改了，没回车
+  await r.fx.reply(0, hits(4, 40));
+  await p;
+  assert.equal(r.count(), '', '按旧排除串搜出来的结果：不落地');
+  assert.equal(r.spinning(), false);
+  assert.equal(r.ls.searchTotal, 0, '状态里也没落下结果');
+  assert.deepEqual(r.jumped, []);
 });
 
 test('日志搜索：最新那趟失败，照常提示「失败」', async () => {
@@ -376,6 +401,7 @@ const LOGS_FAIL = 'if (_logsReq.live(my)) list.innerHTML = \'加载失败\';';
 const NOTES_STALE = '  if (!_nnReq.live(my)) return;';
 const NOTES_FAIL = "if (_nnReq.live(my)) res.innerHTML = '<div class=\"nn-search-empty\">搜索失败: '";
 const SESS_STALE = '      if (!_sessReq.live(my)) return;';
+const SESS_STALE_NOW = '      if (!req.live(my) || (live && !live())) return;';
 
 test('对照（变异）：日志库列表不认过期——旧结果盖掉新结果；旧请求失败晚到把界面盖成「加载失败」', async () => {
   const src = read(LOGS);
@@ -425,7 +451,8 @@ test('对照（变异）：笔记搜索不认过期——旧结果盖掉新结�
 });
 
 test('对照（变异）：会话列表不认过期——旧列表盖掉新列表，还多重画一次', async () => {
-  const r = sessionsRig(mutant(read(SESSIONS), SESS_STALE, ''));
+  const src = read(SESSIONS);
+  const r = sessionsRig(mutant(src, src.includes(SESS_STALE_NOW) ? SESS_STALE_NOW : SESS_STALE, ''));
   const slow = r.refresh();
   const fast = r.refresh();
   await r.fx.reply(1, { ok: true, sessions: [{ sid: '新' }] });
@@ -436,13 +463,17 @@ test('对照（变异）：会话列表不认过期——旧列表盖掉新列�
   assert.equal(r.rendered(), 2, '变异体：多重画了一次');
 });
 
-const LOG_STALE = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词但没回车';
+const LOG_STALE = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词、排除框改了串，但没回车';
 const LOG_FAIL = '  } catch(e) {\n    // 过期的失败同样什么都不动：复位之后、新搜索还在途时，都不该冒出一条「失败」\n    if (!ls.searchReq.live(mine)) return;';
-const LOG_ORDER = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」摘掉。\n    if (conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }';
+const LOG_ORDER = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词、排除框改了串，但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」\n' +
+  '    // 摘掉——不摘它就一直转着\n' +
+  "    if (conn.searchInput.value.trim() !== myInput\n        || (conn.searchExclude ? conn.searchExclude.value.trim() : '') !== ex) {";
+const LOG_DROP = LOG_ORDER + "\n      ls.searching = false;\n      conn.searchCount.textContent = '';\n      return;\n    }";   // 整个丢弃分支（头 + 体）
+const LOG_DROP_BODY = "      ls.searching = false;\n      conn.searchCount.textContent = '';\n      return;\n    }\n    ls.searching = false;";
 const LOG_REVOKE = "  ls.searchReq.revoke();\n  ls.searching = false;\n  ls.searchQ = ''; ls.searchExcludeQ";
 
 test('对照（变异）：日志搜索的成功分支不认过期——被换掉的那趟回来时输入恰好等于它的词，旧结果照样落地', async () => {
-  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_STALE, '    // 输入框改了词但没回车'));
+  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_STALE, '    // 输入框改了词、排除框改了串，但没回车'));
   r.typing('甲'); const slow = r.enter();
   r.typing('乙'); const fast = r.enter();
   r.typing('甲');
@@ -474,8 +505,8 @@ test('对照（变异）：日志搜索的失败分支不认过期——旧的�
 });
 
 test('对照（变异）：过期的时候顺手把「搜索中」摘掉——重复回车又发了一趟全量扫描', async () => {
-  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_ORDER,
-    '    if (!ls.searchReq.live(mine) || conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }'));
+  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_DROP,
+    "    if (!ls.searchReq.live(mine) || conn.searchInput.value.trim() !== myInput) { ls.searching = false; conn.searchCount.textContent = ''; return; }"));
   r.typing('甲'); const stale = r.enter();
   r.typing('乙'); const first = r.enter();
   await r.fx.reply(1, hits(0, 0));
@@ -489,6 +520,27 @@ test('对照（变异）：过期的时候顺手把「搜索中」摘掉——�
   assert.equal(r.fx.queue.length, 4, '变异体：旧的那趟迟到摘掉了「搜索中」，同词回车又发了一趟');
   await r.fx.fail(2, new Error('收尾'));
   await inflight;
+});
+
+test('对照（变异）：日志搜索丢弃时不摘「搜索中」——转圈永远转着', async () => {
+  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_DROP_BODY,
+    "      ls.searching = false;\n      return;\n    }\n    ls.searching = false;"));
+  r.typing('甲'); const p = r.enter();
+  r.typing('乙');
+  await r.fx.reply(0, hits(4, 40));
+  await p;
+  assert.equal(r.count(), '', '变异体：结果照样丢弃');
+  assert.equal(r.spinning(), true, '变异体：「搜索中…」的转圈没人摘');
+});
+
+test('对照（变异）：日志搜索丢弃时只比关键字——排除框改了串，按旧排除串搜出来的结果照样落地', async () => {
+  const r = logSearchRig(mutant(read(LOGVIEWER), LOG_ORDER,
+    "    if (!ls.searchReq.live(mine)) return;\n    if (conn.searchInput.value.trim() !== myInput) {"));
+  r.typing('甲'); const p = r.enter();
+  r.exclude('debug');
+  await r.fx.reply(0, hits(4, 40));
+  await p;
+  assert.equal(r.count(), '命中 4 处', '变异体：排除框里是 debug，列表却是不排除 debug 的结果');
 });
 
 test('对照（变异）：日志可视区不认过期——前一拍迟到把区间换回去', async () => {

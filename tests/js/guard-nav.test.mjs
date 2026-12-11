@@ -14,7 +14,7 @@ const NAV = 'editor/nav.js';
 
 // ---- 跳转历史入栈：连续跳转 A→甲、B→乙，打开文件的两趟可能乱序回来，只有最新那次写栈 ----
 
-function jumpRig(src) {
+function jumpRig(src, open) {
   const decl = src.match(/^  (?:let _jumpSeq = 0;|const _jumpReq = guard\(\);)$/m);
   assert.ok(decl, '找不到跳转入栈的号 / 凭据声明');
   const fn = cut(src, 'function _jumpOpen(fromEditor, path, opts) {', '\n  }\n');
@@ -23,7 +23,7 @@ function jumpRig(src) {
   const jump = run(decl[0] + '\n' + fn, {
     guard,
     _navPos: (ed) => ({ path: ed + '.txt', line: 7, col: 1 }),
-    smartOpen: (path) => new Promise((resolve) => { opens.push({ path, resolve }); }),
+    smartOpen: open || ((path) => new Promise((resolve) => { opens.push({ path, resolve }); })),
     navPush: (pos) => { hist.push(pos); },
   }, 'return _jumpOpen;');
   const opened = async (i, ok) => { opens[i].resolve(ok); await tick(); await tick(); };
@@ -47,7 +47,7 @@ test('跳转历史：连着跳两次，后一次先打开——栈里只有后�
   assert.deepEqual(r.paths(), ['B.txt', 'D:/乙.js'], '前一次迟到：没写');
 });
 
-test('跳转历史：一次回来后再跳下一次照常；取消与失败都不入栈；同步打开立即入栈', async () => {
+test('跳转历史：一次回来后再跳下一次照常；取消与失败都不入栈', async () => {
   const r = jumpRig(readWeb(NAV));
   const a = r.jump('A', 'D:/甲.js');
   await r.opened(0, true);
@@ -66,6 +66,29 @@ test('跳转历史：一次回来后再跳下一次照常；取消与失败都�
   await r.opened(4, true);
   await e;
   assert.equal(r.paths().length, 6, '取消与失败各一次都没入栈，之后的一次照常');
+});
+
+test('跳转历史：打开当场就完成的（没登记打开器时 smartOpen 同步返回）——当场入栈，不等任何一趟', async () => {
+  let asked = 0;
+  const r = jumpRig(readWeb(NAV), () => { asked++; return undefined; });
+  r.jump('A', 'D:/甲.js');
+  assert.deepEqual(r.paths(), ['A.txt', 'D:/甲.js'], '同步打开：当场入栈');
+  await tick();
+  await tick();
+  assert.deepEqual(r.paths(), ['A.txt', 'D:/甲.js'], '之后没有第二遍');
+  assert.equal(asked, 1);
+  assert.deepEqual(r.opens, [], '没有等任何一趟');
+});
+
+test('对照（变异）：同步打开那一支不入栈——跳过去了，历史里却没有这一笔', async () => {
+  const bad = mutant(readWeb(NAV),
+                     '    } else {\n      commit();                          // 同步路径兜底\n    }\n', '    }\n');
+  let asked = 0;
+  const r = jumpRig(bad, () => { asked++; return undefined; });
+  r.jump('A', 'D:/甲.js');
+  await tick();
+  assert.equal(asked, 1, '变异体照样打开了文件');
+  assert.deepEqual(r.paths(), [], '变异体：历史里没有这一笔——回不去、也前进不到');
 });
 
 // ---- 推荐分析：请后端起任务、定时看进度、结果交给弹层 ----
@@ -181,6 +204,32 @@ test('推荐：轮询在途时清除——这一拍回来丢弃，不回填结�
   assert.deepEqual(r.applied, [], '清除之后到达的推荐结果没有回填');
   assert.equal(r.label(), '已清除（在途推荐结果不再回填）');
   assert.deepEqual(r.cleared, [1], '轮询停了');
+});
+
+test('推荐：轮询期间点「全部清除」——放弃时不带参数，当前任务照样取消掉，不白占全局推荐槽', async () => {
+  const r = recRig(readWeb(NAV));
+  const p = r.run(false);
+  await r.fx.reply(0, { ok: true, run_id: 'r1' });
+  await p;
+  const beat = r.tick();
+  r.clear();                                      // 「全部清除」就是这样放弃的：不带参数
+  assert.deepEqual(r.cancels(), ['r1'], '默认连当前任务一起取消');
+  assert.deepEqual(r.cleared, [1], '轮询停了');
+  await r.fx.reply(pollAt(r.fx), { ok: true, running: true, cur: '扫描' });
+  await beat;
+  assert.deepEqual(r.applied, [], '清除之后到达的这一拍不回填');
+});
+
+test('对照（变异）：放弃的默认值不带取消——全部清除之后任务没人取消，白占全局推荐槽', async () => {
+  const src = readWeb(NAV);
+  const bad = mutant(src, 'const abandon = (cancelTask = true) => {', 'const abandon = (cancelTask = false) => {');
+  assert.notEqual(bad, src, '变异没有命中');
+  const r = recRig(bad);
+  const p = r.run(false);
+  await r.fx.reply(0, { ok: true, run_id: 'r1' });
+  await p;
+  r.clear();
+  assert.deepEqual(r.cancels(), [], '变异体：没有发取消请求');
 });
 
 test('推荐：轮询期间关闭弹层——当前任务取消掉；只收尾不取消任务时，在途的照样作废', async () => {

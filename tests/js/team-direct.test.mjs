@@ -926,7 +926,7 @@ test('着色的接线：条件、过期响应、每次重画都带着团队位�
   // 按输入框当前文本重画高亮的调用点都带着当前会话的团队位置；不带的那一处（选中文件后）用上一次输入事件带来的
   const all = MAIN + '\n' + CHAT + '\n' + INPUT;
   assert.equal((all.match(/renderOverlay\(_hgInput\.value\)/g) || []).length, 1, '不带 team 的调用多了：那里就不标了');
-  assert.equal((all.match(/renderOverlay\(_hgInput\.value, /g) || []).length, 8, 'main.js 四处、chatctl.js 四处');
+  assert.equal((all.match(/renderOverlay\(_hgInput\.value, /g) || []).length, 9, 'main.js 四处、chatctl.js 五处');
   assert.ok(INPUT.includes("renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键"));
   const onInput = MAIN.slice(MAIN.indexOf("_hgInput.addEventListener('input', () => {"), MAIN.indexOf("_hgInput.addEventListener('input', () => {") + 420);
   assert.ok(onInput.indexOf('const team = teamOf(_HG.sessions, _HG.sid);\n    updateMention(team);') > 0 &&

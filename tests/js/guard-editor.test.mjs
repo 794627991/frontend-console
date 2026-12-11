@@ -263,6 +263,66 @@ test('对照（变异）：文件树搜索不认过期——前一次完成后�
   assert.equal(b.stat(), '错误：Error: 网络断了', '变异体：前一次的失败跟着后一次显示出来了');
 });
 
+/** 真跑「一个根的请求」（one）：fetch 换成可控的假请求，看它把什么记进 st.errMsg。 */
+function oneRig(src) {
+  const fx = fakeFetch();
+  const stat = el('span');
+  const st = { ctrl: new AbortController(), caseOn: false, regexOn: false, wordOn: false, fnOn: false, errMsg: '' };
+  const one = run(cut(src, '  function one(scope, q, isAborted) {', '\n  }\n'), {
+    fetch: fx.fetch, st, statEl: stat, TextDecoder, onEvent() {},
+  }, 'return one;');
+  return { fx, st, stat: () => stat.textContent, one: (isAborted) => one('D:\\proj', '甲', isAborted || (() => false)) };
+}
+
+test('文件树搜索：一个根的请求网络级失败（断网、后端没起）——记成错误，不当成「这个根 0 命中」', async () => {
+  const r = oneRig(readWeb(TREE_SEARCH));
+  const p = r.one();
+  await r.fx.fail(0, new TypeError('Failed to fetch'));
+  assert.equal(await p, undefined, '不往外抛：收尾交给 run');
+  assert.equal(r.st.errMsg, 'Failed to fetch', '记下了：终态是「错误：…」，不是一句正常的「0 文件 / 0 命中」');
+});
+
+test('文件树搜索：读流读到一半断了同样记错；HTTP 非 200 照旧记状态码；被取消而断的不算错', async () => {
+  const cut_ = oneRig(readWeb(TREE_SEARCH));
+  const p = cut_.one();
+  await cut_.fx.raw(0, { ok: true, body: { getReader: () => ({ read: () => Promise.reject(new Error('流断了')) }) } });
+  await p;
+  assert.equal(cut_.st.errMsg, '流断了', '流中断：记成错误');
+
+  const http = oneRig(readWeb(TREE_SEARCH));
+  const p2 = http.one();
+  await http.fx.raw(0, { ok: false, status: 500 });
+  await p2;
+  assert.equal(http.st.errMsg, 'HTTP 500');
+  assert.equal(http.stat(), '部分根搜索失败: HTTP 500');
+
+  let aborted = false;
+  const gone = oneRig(readWeb(TREE_SEARCH));
+  const p3 = gone.one(() => aborted);
+  aborted = true;                                  // 用户点了取消，或者被新的一次搜索取代
+  await gone.fx.fail(0, new Error('The user aborted a request.'));
+  await p3;
+  assert.equal(gone.st.errMsg, '', '取消不是错误：不跟着现在在途的那一趟显示出来');
+});
+
+const TS_ERR_LINE = "if (!isAborted()) st.errMsg = st.errMsg || String((e && e.message) || e);";
+const TS_NET_FETCH = '        ' + TS_ERR_LINE + '\n        resolve();';     // 请求本身失败那一处
+const TS_NET_STREAM = '          ' + TS_ERR_LINE + '\n          resolve();';   // 读流中断那一处
+
+test('对照（变异）：文件树搜索的网络级失败静默吞掉——终态显示成正常的「0 命中」', async () => {
+  const src = readWeb(TREE_SEARCH);
+  const r = oneRig(mutant(src, TS_NET_FETCH, '        resolve();'));
+  const p = r.one();
+  await r.fx.fail(0, new TypeError('Failed to fetch'));
+  await p;
+  assert.equal(r.st.errMsg, '', '变异体：断网被当成了「这个根 0 命中」');
+  const silent = oneRig(mutant(src, TS_NET_STREAM, '          resolve();'));
+  const p2 = silent.one();
+  await silent.fx.raw(0, { ok: true, body: { getReader: () => ({ read: () => Promise.reject(new Error('流断了')) }) } });
+  await p2;
+  assert.equal(silent.st.errMsg, '', '变异体：流中断也被吞了');
+});
+
 // ---- 文件树定位（editor/file-tree.js）：编辑器切换文件时定位到文件树，要等目录列表 ----
 
 function revealRig(src) {

@@ -241,9 +241,11 @@ function skillsRig(src) {
   const banners = [];
   // _skFetch 自己把响应 json 过、把异常兜成 { ok:false }：假的请求封装照这个口径
   const _skFetch = (url) => new Promise((resolve) => { fx.queue.push({ url, resolve }); });
-  const load = new Function('SK', '_skFetch', 'skRenderHome', 'skZhPatch', 'showBanner', 'setTimeout', 'guard',
-    head + 'let _skZhRounds = 0;\n' + fn + '\nreturn skLoadHome;')(
-    SK, _skFetch, () => {}, () => {}, (t) => banners.push(t), () => 0, guard);
+  // 榜单属于哪一次打开（弹层的销毁信号，关面板即作废）；这里当成一直开着。续跑的定时器不执行
+  // ——面板开着照常续跑、关了不续跑由 skills-close.test.mjs 守
+  const load = new Function('SK', '_skFetch', 'skRenderHome', 'skZhPatch', 'showBanner', 'guard', 'timeout',
+    head + 'let _skAc = new AbortController();\nlet _skZhRounds = 0;\n' + fn + '\nreturn skLoadHome;')(
+    SK, _skFetch, () => {}, () => {}, (t) => banners.push(t), guard, () => 0);
   return { load, SK, fx, banners };
 }
 

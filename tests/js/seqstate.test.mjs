@@ -1,7 +1,8 @@
 // 带序号的状态推进（web/js/core/seqstate.js）：游标判定的规则本体。
 //
 // 直接按 ES 模块加载真的它来测（helpers/load-web.mjs）。钉的是四条规矩：快照整体落账、增量只在
-// 区间衔接时才落（断档转为不可信）、序号必须严格前进（重复与落后丢弃）、先落状态后走游标。
+// 区间衔接时才落（区间头对不上游标的——断档、重复到的、落在后面的——转为不可信）、序号
+// 必须严格前进（区间头对上了但区间不前进的丢弃）、先落状态后走游标。
 // 每条带变异对照（拆掉一条，对应断言必须红）。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,14 +56,31 @@ test('断档：不落状态、游标不动、转为不可信（重订阅不带�
   // 跳到前面去的也不算衔接：中间少了一截
   const two = at5();
   assert.equal(two.cur.advance(7, 9, two.apply), 'gap');
+  // 同一帧原样再来、落在后面的帧：区间头都已经走过，同样按断档处理——宁可贵一次重连，
+  // 不把同一段内容叠上去
+  const again = at5();
+  again.cur.advance(5, 6, again.apply);
+  assert.equal(again.cur.advance(5, 6, again.apply), 'gap', '同一帧原样再来一次');
+  assert.equal(again.applied.length, 1, '没有叠上去');
+  assert.equal(again.cur.seq, 6, '游标不动');
+  assert.equal(again.cur.resumable(), false, '转为不可信：重订阅不带水位，让服务端给一份快照');
 });
 
-test('重复的、落后的增量：丢弃，不动状态、不动游标、不动可信与否', () => {
+test('对照（变异）：区间头对不上游标时不转不可信，只丢帧——重复到的帧被当成没事，永远对不齐', async () => {
+  const { cur, applied, apply } = at5(await mutant(
+    "      if (fromSeq !== seq) { trusted = false; return 'gap'; }\n", "      if (fromSeq !== seq) return 'dropped';\n"));
+  cur.advance(5, 6, apply);
+  assert.equal(cur.advance(5, 6, apply), 'dropped', '变异体：重复到的那一帧被丢弃');
+  assert.equal(cur.resumable(), true, '变异体：游标还当是可信的，不会重订阅去对齐');
+  assert.equal(applied.length, 1);
+});
+
+test('区间头对上了、但区间不前进的增量（空的、倒退的）：丢弃，不动状态、不动游标、不动可信与否', () => {
   const { cur, applied, apply } = at5();
   cur.advance(5, 8, apply);
   applied.length = 0;
-  assert.equal(cur.advance(8, 8, apply), 'dropped', '同一帧又来一次');
-  assert.equal(cur.advance(8, 7, apply), 'dropped', '比本地游标还旧');
+  assert.equal(cur.advance(8, 8, apply), 'dropped', '空区间');
+  assert.equal(cur.advance(8, 7, apply), 'dropped', '区间倒着走');
   assert.deepEqual(applied, []);
   assert.equal(cur.seq, 8);
   assert.equal(cur.resumable(), true, '丢弃不算断档');
@@ -120,7 +138,7 @@ test('以一份现成状态为起点（adopt）：只认它的序号，可信与
 
 // ---- 对照（变异）：拆掉一条规矩，对应断言必须红 ----
 
-test('对照（变异）：序号不要求严格前进——重复帧被累加', async () => {
+test('对照（变异）：序号不要求严格前进——不前进的区间被累加', async () => {
   const { cur, applied, apply } = at5(await mutant("      if (!(toSeq > seq)) return 'dropped';\n", ''));
   cur.advance(5, 8, apply);
   cur.advance(8, 8, apply);

@@ -137,6 +137,9 @@ import { guard } from '../core/guard.js';
   function _navPathOk(p) {
     return !!p && (/^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p));
   }
+  // 查定义、查引用是按文件路径查索引的：没存过盘的（未命名）、不是盘符路径的查不了。两处入口
+  // 都在这里说清楚——放到查完之后再说，报出来的是「没有索引、去建索引」，指错了路
+  function _navIndexedPath(file) { return /^[A-Za-z]:/.test(file || '') ? file : ''; }
 
   function navPush(pos) {
     if (!pos || !_navPathOk(pos.path)) return;
@@ -249,8 +252,8 @@ import { guard } from '../core/guard.js';
   async function queryDefinition(model, position) {
     const word = monacoWordAt(model, position);
     if (!word || word.length < 2) return null;
-    const file = modelFilePath(model);
-    if (!/^[A-Za-z]:/.test(file)) return null;   // inmemory/未命名文件
+    const file = _navIndexedPath(modelFilePath(model));
+    if (!file) return null;   // inmemory/未命名文件
     const r = await fetch('/api/nav/definition?file=' + encodeURIComponent(file) +
                           '&symbol=' + encodeURIComponent(word));
     const j = await r.json();
@@ -270,6 +273,9 @@ import { guard } from '../core/guard.js';
       pos = editor.getPosition();
     } catch (_) { return; }
     if (!model || !pos) return;
+    if (!_navIndexedPath(modelFilePath(model))) {
+      showBanner('当前文件不在本地磁盘上（未命名或网络路径），查不了定义', 3200); return;
+    }
     const mine = _navQueryReq.claim();
     let j = null;
     try { j = await queryDefinition(model, pos); } catch (_) { return; }
@@ -516,8 +522,8 @@ import { guard } from '../core/guard.js';
     if (!model || !pos) return;
     const word = monacoWordAt(model, pos);
     if (!word || word.length < 2) return;
-    const file = modelFilePath(model);
-    if (!/^[A-Za-z]:/.test(file)) return;
+    const file = _navIndexedPath(modelFilePath(model));
+    if (!file) { showBanner('当前文件不在本地磁盘上（未命名或网络路径），查不了引用', 3200); return; }
     const mine = _navQueryReq.claim();
     let j = null;
     try {

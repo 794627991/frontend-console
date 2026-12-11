@@ -31,7 +31,7 @@ import { addFaqItem } from '../sys/settings.js';
 //   · 样式（web/style/lanzi.css，随域裁掉）
 //   · 页签分组元数据：组序 6 = 与代理同组位；单例 = 不收进抽屉、平铺直达
 //   · 抽屉分组「全部关闭」的分派：本域的页签是编辑器系的通用页签，出册走 _edCloseNow
-//     （portId 必填——它经 removeConn 出册，按 conn.portId 删）
+//     （portId 必填——关闭时按它找到这个连接；出册本身按连接对象走，不靠它）
 //   · harness 侧栏的「机器人 / 登录」入口按钮（bot-button.js）
 //   · 企业技能的中文说明（harness 的技能列表用）
 //   · 设置里常见问题速查的一条
@@ -187,9 +187,8 @@ export function buildLanziTab() {
   const autoReloginEl = wrap.querySelector('[data-lz-autologin]');
 
   const conn = {
-    // portId 必填：editor.js 的 _edCloseNow 经 removeConn 出册，按 conn.portId
-    // 删，缺它会删到 undefined 键——连接表残留幽灵项，侧栏/抽屉多一行，
-    // 再次打开时单例命中已摘 DOM 的僵尸 conn，主区永久空白（必须刷页）。
+    // portId 必填：编辑器族的关闭链与各处查找都按它找连接（connections[portId]），缺了就
+    // 关不掉、也定位不到这个页签。出册本身按连接对象走（core/tabs.js 的 removeConn），不靠它
     portId: LANZI_ID,
     meta: { kind: 'lanzi', label: 'Lanzi' },
     tab, wrap,

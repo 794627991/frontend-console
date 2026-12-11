@@ -310,7 +310,8 @@ function buildLogViewer(path, gotoLine) {   // gotoLine 行定位（大文件跳
   // 结果列表：滚动虚拟渲染 + 到底续载 + 点击跳转（事件委托）
   initLogResultsEvents(conn);
   wrap.querySelector('.log-search-input').addEventListener('keydown', e => { if (e.key === 'Enter') doLogSearch(conn); });
-  // 排除框回车同样触发搜索；内容变化时也整体复位（与关键字框一致）
+  // 排除框回车同样触发搜索。它的内容变化不自动复位：排除串只在回车时生效（关键字框清空
+  // 才整体复位，见下）
   wrap.querySelector('.log-search-exclude').addEventListener('keydown', e => { if (e.key === 'Enter') doLogSearch(conn); });
   // 输入清空时复位整个搜索状态，保持一致
   wrap.querySelector('.log-search-input').addEventListener('input', e => {
@@ -603,8 +604,14 @@ async function doLogSearch(conn) {
     // 过期：被换词重搜、清空输入复位、打开别的日志作废了——什么都不动。「搜索中」归现在
     // 在途的那一趟管，这里摘掉的话它再回车就会并发重发全量扫描。
     if (!ls.searchReq.live(mine)) return;
-    // 输入框改了词但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」摘掉。
-    if (conn.searchInput.value.trim() !== myInput) { ls.searching = false; return; }
+    // 输入框改了词、排除框改了串，但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」
+    // 摘掉——不摘它就一直转着
+    if (conn.searchInput.value.trim() !== myInput
+        || (conn.searchExclude ? conn.searchExclude.value.trim() : '') !== ex) {
+      ls.searching = false;
+      conn.searchCount.textContent = '';
+      return;
+    }
     ls.searching = false;
     if (!j.ok) { conn.searchCount.textContent = '失败：' + (j.err || ''); return; }
     if (connections[conn.portId] !== conn) return;  // 索引期间 tab 已关

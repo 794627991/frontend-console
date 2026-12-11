@@ -134,7 +134,8 @@ CLAUDE_OFFLOAD = os.environ.get("CLAUDE_INLINE") != "1"
 WORKER_BASE = ""
 # Electron 壳形态（main.py --headless 启动时置 True）：index 注入
 # __HG_HEADLESS__='1'。窗控不看它，只看 preload 桥在不在
-#（web/js/core/win-controls.js）；现在它只让启动日志标出 [electron-shell]
+#（web/js/core/win-controls.js）；它现在只让页面控制台的启动行
+#（web/index.html 的「[harness] boot …」）标出 [electron-shell]
 HEADLESS_FORM = False
 # 真应用实例判定：main.py 入口（含打包 exe，frozen）或 worker 进程
 #（worker_app 以 __main__ 运行时自设）。测试/临时实例（python -c 起 server、

@@ -221,9 +221,10 @@ const root = window;
       var applied = this._cur.advance(f.fromSeq, f.toSeq, () => {
         root.V4P.applyDeltas(this.snap, f.deltas);
       });
-      // 规则 2：断档不猜——重订阅让服务端裁决（游标已转为不可信，重订阅不带水位）
+      // 规则 2：断档不猜——重订阅让服务端裁决（游标已转为不可信，重订阅不带水位）。
+      // 重复到的、落在后面的帧也算断档：宁可贵一次重连，不出现错误内容
       if (applied === 'gap') this._scheduleReconnect();
-      // 重复的、落后的那一帧已经丢了：等下一帧
+      // 头对上了但区间不前进的（空的、倒退的）直接丢，什么都不做；两种都没落，等下一帧
       if (applied !== 'applied') return;
       this._reconcile();
       this._notify({ kind: 'deltas', deltas: f.deltas, snap: this.snap });

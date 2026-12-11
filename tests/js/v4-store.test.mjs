@@ -124,17 +124,34 @@ test('衔接的增量：应用、游标前进、通知带上线性与整份状�
   assert.equal(w.events[0].snap, held);
 });
 
-test('重复的、落后的增量一律丢弃：不应用、游标不动、不通知', (t) => {
+test('区间头对上了、但区间不前进的增量（空的、倒退的）：不应用、游标不动、不通知，也不重连', (t) => {
   const w = world(t);
   const f = live(w);
   f.deltas(5, 8, 'a');
   w.events.length = 0;
-  f.deltas(8, 8, 'repeat');            // 同一帧又来一次
-  f.deltas(8, 7, 'behind');            // 比本地游标还旧
+  f.deltas(8, 8, 'repeat');            // 空区间
+  f.deltas(8, 7, 'behind');            // 区间倒着走
   f.deltas(8, 8, 'repeat2');
   assert.deepEqual(appliedTags(w), ['a']);
   assert.equal(w.store.seq, 8);
   assert.deepEqual(w.events, []);
+  assert.equal(w.store.status, 'live', '区间不前进不是断档：还在线上，不去重订阅');
+  assert.equal(w.feeds.length, 1, '没有新开事件流');
+});
+
+test('同一帧原样再来一次：按断档处理——不叠上去，重订阅不带水位', async (t) => {
+  const w = world(t);
+  const f = live(w);
+  f.deltas(5, 8, 'a');
+  w.events.length = 0;
+  w.feeds.length = 0;
+  f.deltas(5, 8, 'a');                 // 游标已经在 8：这一帧的区间头已经走过
+  assert.deepEqual(appliedTags(w), ['a'], '同一段内容没有叠成两遍');
+  assert.equal(w.store.seq, 8);
+  assert.equal(w.store.status, 'reconnecting');
+  await w.c.advance(1000);
+  assert.equal(w.feeds.length, 1);
+  assert.deepEqual(query(w.feeds[0].url), { sid: 'sid1', topic: 'sub:a' }, '不带水位：让服务端给一份快照对齐');
 });
 
 test('坏帧（不是 JSON）不动状态', (t) => {
@@ -432,6 +449,18 @@ test('对照（变异）：断档后只丢帧、不重订阅', async (t) => {
   assert.equal(w.store.status, 'live', '变异体：断档之后还装作连着');
   await w.c.advance(1000);
   assert.equal(w.feeds.length, 0, '变异体：没有重订阅');
+});
+
+test('对照（变异）：区间不前进也当断档——一个空区间一来就去重订阅', async (t) => {
+  const Bad = await mutant("if (applied === 'gap') this._scheduleReconnect();",
+                           "if (applied !== 'applied') this._scheduleReconnect();");
+  const w = world(t, {}, Bad);
+  const f = live(w);
+  w.feeds.length = 0;
+  f.deltas(8, 8, 'repeat');
+  assert.equal(w.store.status, 'reconnecting', '变异体：空区间把还连着的连接判成了断档');
+  await w.c.advance(1000);
+  assert.equal(w.feeds.length, 1, '变异体：去重订阅了');
 });
 
 test('对照（变异）：重订阅带不带水位只看有没有游标、不看可不可信', async (t) => {

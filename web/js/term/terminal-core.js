@@ -8,6 +8,7 @@
 import { ICO16 } from '../core/icons.js';
 import { activePortId, connections, esc, notifyPop, showBanner, tabs, termArea } from '../core/util.js';
 import { raf } from '../core/raf.js';
+import { bindThumbDrag } from '../core/scroll-thumb.js';
 import { _initTabDrag, groupClose, switchTab, tabKindSpec, tabSignal } from '../core/tabs.js';
 import { _termThemeFor, applyFontSettings, termFontSize, uiZoom } from '../core/theme.js';
 import { scheduleKwHighlight } from '../editor/highlight.js';
@@ -37,31 +38,17 @@ function _termSbInit(conn) {
     th.style.top = (maxTop > 0 ? v.scrollTop / (sh - ch) * maxTop : 0) + 'px';
   };
   conn._sb = { el: sb, th: th, timer: 0, paint: paint };
+  // 拖拇指走公共件（core/scroll-thumb.js）：窗口失焦、Esc 都会收场，标签页关了自动解绑
+  bindThumbDrag(null, th, sb, { view: vp, signal: tabSignal(conn) });
   sb.addEventListener('mousedown', (e) => {
     const v = vp();
     if (!v) return;
     e.preventDefault();
-    const trackH = sb.clientHeight, thH = th.offsetHeight;
-    const maxTop = trackH - thH;
-    if (e.target === th) {
-      const startY = e.clientY, startScroll = v.scrollTop;
-      const move = (ev) => {
-        if (maxTop <= 0) return;
-        v.scrollTop = startScroll +
-          (ev.clientY - startY) / maxTop * (v.scrollHeight - v.clientHeight);
-      };
-      const up = () => {
-        removeEventListener('mousemove', move);
-        removeEventListener('mouseup', up);
-      };
-      addEventListener('mousemove', move);
-      addEventListener('mouseup', up);
-    } else {
-      // 点轨道空白处：向该方向翻 ~90% 视口
-      const y = e.clientY - sb.getBoundingClientRect().top;
-      const cur = parseFloat(th.style.top) || 0;
-      v.scrollTop += (y < cur ? -1 : 1) * v.clientHeight * 0.9;
-    }
+    if (e.target === th) return;   // 按在拇指上：拖动归公共件管
+    // 点轨道空白处：向该方向翻 ~90% 视口
+    const y = e.clientY - sb.getBoundingClientRect().top;
+    const cur = parseFloat(th.style.top) || 0;
+    v.scrollTop += (y < cur ? -1 : 1) * v.clientHeight * 0.9;
   });
   // scroll 不冒泡但捕获相位经过祖先——wrap 上接住即时刷；
   // 400ms 周期兜底（xterm 滚动区高度变化不总伴随 scroll 事件）
@@ -179,10 +166,6 @@ function buildTerminal(portId, meta) {
     paused: false,
     autoScroll: true,
     pendingRaw: '',   // 历史加载期间缓冲的实时 raw，loadBuffer 完成后 flush
-    // 历史分页（基于后端 buf，xterm 滚动到底即实时流；向上翻历史用分页 API）
-    hasMore: true,
-    oldestSeq: null,
-    loadingMore: false,
     loadingHistory: false,
     // 全屏模式（top/htop）：仅用于显示提示条
     inScreen: false,

@@ -403,8 +403,28 @@ $('tftpToggle').onclick = async () => {
   } catch(e) { showBanner('TFTP/HFS 操作失败', 4000, true); }
 };
 // 运行中改端口：停了再按新端口起。等起的结果回来再提示——新端口被占用时起不来，不等的话
-// 界面说「已切换」、后端其实停着。起不来就把端口退回原值
+// 界面说「已切换」、后端其实停着。起不来就按「服务最后一次确认在听的端口」把服务起回来
+let _hfsRestartBusy = false;   // 有一条「停了再起」的链在跑
+let _hfsRestartWant = null;    // 在途时又改的那一次：{ port }
+let _hfsRestartSafe = null;    // 这条链还在跑的期间：服务最后一次确认在听的端口（起失败按它起回来）
 async function _hfsRestartOn(port, back) {
+  // 任何时刻只跑一条链：两趟的停与起会交错，后端对「已在运行」一律回成功——后到的那趟会被告知
+  // 「切换成功」，实际监听的是另一个端口。在途时又改的这一次排着，这条收尾了接着做。
+  // 排队的那一次不带「退回端口」：调用方给的 back 是它提交那一刻的变量值，链在途时那已经是
+  // 上一次的目标端口——它可能从没起来过，按它起回来会把服务卡在坏端口上
+  if (_hfsRestartBusy) { _hfsRestartWant = { port }; return; }
+  _hfsRestartBusy = true;
+  _hfsRestartSafe = back;
+  try {
+    await _hfsRestartChain(port);
+    while (_hfsRestartWant) {
+      const want = _hfsRestartWant;
+      _hfsRestartWant = null;
+      await _hfsRestartChain(want.port);
+    }
+  } finally { _hfsRestartBusy = false; _hfsRestartSafe = null; }
+}
+async function _hfsRestartChain(port) {
   try {
     await fetch('/api/httpfile/stop', {method:'POST'});
     const r = await fetch('/api/httpfile/start', {method:'POST',
@@ -412,12 +432,32 @@ async function _hfsRestartOn(port, back) {
     const j = await r.json();
     if (!j || j.ok === false) throw new Error((j && j.msg) || '启动失败');
     showBanner('HFS 端口已切换为 ' + port);
+    _hfsRestartSafe = port;   // 起来了：之后再起失败，按它起回来
   } catch (e) {
-    _httpFilePort = back;
-    $('httpFilePort').textContent = ' : ' + back;   // 轮询在途时刷新会被跳过，这里先摆正
-    showBanner('HFS 端口切换失败：' + (e && e.message ? e.message : e), 5000, true);
+    // 排着的那一次才是用户现在要的端口：变量与界面不退回改之前的。服务先按最后一次确认在听的
+    // 端口起回来，随后那一条链接着往用户要的端口切
+    const stay = _hfsRestartWant;
+    _httpFilePort = stay ? stay.port : _hfsRestartSafe;
+    $('httpFilePort').textContent = ' : ' + _httpFilePort;   // 轮询在途时刷新会被跳过，这里先摆正
+    await _hfsBackOn(_hfsRestartSafe, e, stay ? stay.port : 0);
   }
   refreshTftp();
+}
+// 按 back 把服务起回来。它在改之前就是在用的，起得回来就只剩一条「已退回」的提示（排着下一次
+// 的时候说清楚还要接着切）；起不回来要说清楚服务已经停了
+async function _hfsBackOn(back, why, next) {
+  const reason = why && why.message ? why.message : why;
+  let lost = '';
+  try {
+    const r = await fetch('/api/httpfile/start', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({port: back})});
+    const j = await r.json();
+    if (!j || j.ok === false) throw new Error((j && j.msg) || '启动失败');
+  } catch (e2) {
+    lost = '，按端口 ' + back + ' 重起也没起来（' + (e2 && e2.message ? e2.message : e2) + '）：文件服务已停，请重新启动';
+  }
+  showBanner('HFS 端口切换失败：' + reason +
+    (lost || (next ? '，先退回 ' + back + '，接着改往 ' + next : '，已退回 ' + back)), 5000, true);
 }
 // 端口内联编辑（仿 _tftpInlineDirInput）：回车提交 / Esc 取消 / 失焦中止
 $('httpFilePort').addEventListener('click', e => {

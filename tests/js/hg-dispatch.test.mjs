@@ -152,15 +152,12 @@ test('识图回传：按编号配对识图卡；没有编号就配最早还没�
 
 // ---- 投影 ----
 
-test('投影初值：状态是空闲、本回合工具计数是零、上一回合还没有——进程面板读的就是这几个字段', async (t) => {
+test('投影初值：只有会话号与条目列表——回合状态、工具计数那些字段，连着读它们的面板那一段一起删了', async (t) => {
   const r = await rig(t);
   r.dispatch({ t: 'raw', text: 'a' });
   const p = r.proj();
-  assert.deepEqual(Object.keys(p).sort(), ['entries', 'lastTurnTools', 'sid', 'status', 'turnTools']);
+  assert.deepEqual(Object.keys(p).sort(), ['entries', 'sid']);
   assert.equal(p.sid, 's1');
-  assert.equal(p.status, 'idle');
-  assert.deepEqual(p.turnTools, { calls: 0, reads: 0, searches: 0, edits: 0, bash: 0, agents: 0 });
-  assert.equal(p.lastTurnTools, null);
 });
 
 // 没人派发的十一种类型：全工程只有两处派发（消息流逐行、识图回传的实时代播），都不派这些。
@@ -237,14 +234,25 @@ test('没有类型的条目跳过不画，但占一个行号', async (t) => {
   assert.deepEqual(r.proj().entries.map((e) => e.i), [undefined, 1]);
 });
 
-test('坏事件（空的、没有类型）什么都不做；没有登记的类型也什么都不做', async (t) => {
+test('坏事件（空的、没有类型）什么都不做——也不凭空建出一份投影；没有登记的类型也什么都不做', async (t) => {
   const r = await rig(t);
-  r.dispatch(null);
-  r.dispatch(undefined);
-  r.dispatch({});
-  r.dispatch({ t: 'no_such_event', text: 'x' });
+  for (const bad of [null, undefined, {}, { text: '没有类型' }, 0, '']) {
+    r.dispatch(bad);
+    assert.equal(r.proj(), undefined, '空事件不建投影：' + String(bad));
+  }
+  r.dispatch({ t: 'no_such_event', text: 'x' });      // 没登记的类型：有投影，但什么都不画
   assert.deepEqual(r.calls, []);
   assert.equal(r.proj().entries, undefined);
+  r.dispatch({ t: 'raw', text: '真事件' });
+  assert.deepEqual(r.calls, [['renderRaw', '真事件']], '真事件照常');
+});
+
+test('对照（变异）：派发不挡空事件——凭空建出一份空投影', async (t) => {
+  const bad = STORE.replace('    if (!ev || !ev.t) return;\n', '');
+  assert.notEqual(bad, STORE, '变异没有命中');
+  const r = await rig(t, { store: bad });
+  r.dispatch(null);
+  assert.notEqual(r.proj(), undefined, '变异体：空事件也建了投影');
 });
 
 test('事件类型按「type、kind、t」的顺序认：事件自带的 kind 字段会被当成类型——带类别的系统备注因此不归约', async (t) => {

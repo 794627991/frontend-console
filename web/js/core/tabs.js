@@ -193,8 +193,14 @@ function tabSignal(conn) {
 
 function runTabDisposed(conn) {
   if (_notified.has(conn)) return;         // 只通知一次
+  // 记账在跑钩子之前：钩子里再对着这个连接调一次（域自己的关闭链先通知、出册处还会再调）
+  // 不会重入。哪一个钩子抛错都不拦后面的钩子、也不拦作废信号——拦了的话，这个标签页的监听
+  // 与定时器留在那儿，再点一次关闭又被上面的「只通知一次」跳过，谁也不会再收拾它
   _notified.add(conn);
-  for (let i = 0; i < _disposedHooks.length; i++) _disposedHooks[i](conn);
+  for (let i = 0; i < _disposedHooks.length; i++) {
+    try { _disposedHooks[i](conn); }
+    catch (e) { if (typeof console !== 'undefined' && console.error) console.error('[tabs] 清理钩子抛错', e); }
+  }
   // 钩子跑完再作废：各域登记的清理先于它。作废的那把留在表里不删——关闭之后再对着这个
   // 连接取信号，拿到的仍是这把已作废的，挂上去的监听不生效、定时器不排
   const ac = _signals.get(conn);

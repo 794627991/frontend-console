@@ -699,10 +699,15 @@ function _hxJumpHit(conn, off) {
 function _hxFindReq(conn) {
   return conn._findReq || (conn._findReq = guard(tabSignal(conn)));
 }
-// 开始（或者接上）一趟搜索：同一个词的搜索还在途就共用它——连着按回车不把文件再扫一遍
+// 开始（或者接上）一趟搜索：同一个词的搜索还在途就共用它——连着按回车不把文件再扫一遍。
+// 已经作废的那趟不接（关过搜索栏）：接上它，这一下回车就白按了
 function _hxFindStart(conn, pat, q) {
-  if (conn._findRun && conn._findRun.q === q) return conn._findRun;
-  const run = { q, mine: _hxFindReq(conn).claim(), hits: _hxSearchAll(conn, pat) };
+  const old = conn._findRun;
+  if (old && old.q === q && _hxFindReq(conn).live(old.mine)) return old;
+  // 这一趟永远以「落地」收场：中途有一块拉不下来就交出 failed，不往外抛——接它的两处是按键
+  // 处理里不接返回值的，抛出去就是个没人接的异常，计数栏还停在旧值
+  const run = { q, mine: _hxFindReq(conn).claim(),
+    hits: _hxSearchAll(conn, pat).catch(() => ({ failed: true })) };
   conn._findRun = run;
   const done = () => { if (conn._findRun === run) conn._findRun = null; };
   run.hits.then(done, done);
@@ -719,6 +724,7 @@ async function _hxFindNext(conn) {
     const run = _hxFindStart(conn, pat, q);
     const hits = await run.hits;
     if (!_hxFindReq(conn).live(run.mine)) return;
+    if (hits.failed) { conn.findCount.textContent = '搜索失败'; return; }
     if (!switched || conn._findQ !== q) {
       conn.findHits = hits;
       conn._findQ = q; conn.findIdx = -1;
@@ -738,6 +744,7 @@ async function _hxFindAll(conn) {
   const run = _hxFindStart(conn, pat, q);
   const hits = await run.hits;
   if (!_hxFindReq(conn).live(run.mine)) return;
+  if (hits.failed) { conn.findCount.textContent = '搜索失败'; return; }
   conn.findHits = hits;
   conn._findQ = q; conn.findIdx = -1;
   conn.findCount.textContent = conn.findHits.length ? (conn.findHits.length + ' 处') : '无命中';

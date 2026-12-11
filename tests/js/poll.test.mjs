@@ -166,6 +166,30 @@ test('乱序：后面又发过一拍之后，旧一拍回来 live() 为 false', 
   p.stop();
 });
 
+test('看门狗放开之后、下一拍还没发：挂死的那一拍这时候回来，live() 为 false', async (t) => {
+  const c = clock(t);
+  const hang = deferred();
+  let late = null;
+  const p = poller((live) => hang.promise.then(() => { late = live(); }), { ms: 5000, maxWait: 3000 });
+  await c.advance(3000);                     // 到上限：放开，下一拍排在 5 秒之后
+  assert.equal(c.pending(), 1, '下一拍排着，还没发');
+  hang.ok();                                 // 挂死的那一拍偏偏这时候回来了
+  await tick0();
+  assert.equal(late, false, '已经放开的那一拍不作数：不动界面');
+  p.stop();
+});
+
+test('间隔必须给、且是正数：不给就抛，不许悄悄变成忙轮询', (t) => {
+  clock(t);
+  let calls = 0;
+  const fn = () => { calls++; };
+  for (const opts of [undefined, {}, { ms: 0 }, { ms: -1 }, { ms: NaN }, { ms: '1000' }]) {
+    assert.throws(() => poller(fn, opts), TypeError, 'opts=' + JSON.stringify(opts));
+  }
+  assert.equal(calls, 0, '抛在发第一拍之前');
+  poller(fn, { ms: 1000 }).stop();
+});
+
 test('一拍抛错、请求失败，都不影响后面的拍', async (t) => {
   const c = clock(t);
   let calls = 0;
@@ -230,7 +254,7 @@ test('对照（变异）：可见才发——藏着也发', async (t) => {
 });
 
 test('对照（变异）：看门狗——请求挂死，轮询就此卡住', async (t) => {
-  const bad = await mutant('    watchdog = setTimeout(done, maxWait);', '');
+  const bad = await mutant(/    watchdog = setTimeout\(\(\) => \{[\s\S]*?\}, maxWait\);/, '    watchdog = 0;');
   const c = clock(t);
   let calls = 0;
   const p = bad(() => { calls++; return deferred().promise; }, { ms: 1000, maxWait: 3000 });
@@ -295,5 +319,29 @@ test('对照（变异）：poke 不看在途', async (t) => {
   const p = bad(() => { calls++; return calls === 1 ? deferred().promise : undefined; }, { ms: 60000 });
   p.poke();
   assert.equal(calls, 2, '变异体：在途中 poke 又发了一拍');
+  p.stop();
+});
+
+test('对照（变异）：看门狗只放开、不作废——挂死的那一拍在下一拍发出前回来，还当作数', async (t) => {
+  const bad = await mutant('      ticket.revoke();\n', '');
+  const c = clock(t);
+  const hang = deferred();
+  let late = null;
+  const p = bad((live) => hang.promise.then(() => { late = live(); }), { ms: 5000, maxWait: 3000 });
+  await c.advance(3000);
+  hang.ok();
+  await tick0();
+  assert.equal(late, true, '变异体：下一拍还没发，旧的那一拍还作数');
+  p.stop();
+});
+
+test('对照（变异）：不查间隔——间隔为 0 的轮询悄悄成了忙轮询', async (t) => {
+  const bad = await mutant("  if (!(typeof ms === 'number' && ms > 0)) {\n" +
+                           "    throw new TypeError('poller：opts.ms（间隔，毫秒）必须给、且是正数');\n  }\n", '');
+  const c = clock(t);
+  let calls = 0;
+  const p = bad(() => { calls++; }, { ms: 0 });
+  await c.advance(10);                        // 间隔按 0 算：10 毫秒里一拍接一拍
+  assert.ok(calls > 100, '变异体：忙轮询（10 毫秒里发了 ' + calls + ' 拍）');
   p.stop();
 });

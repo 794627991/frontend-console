@@ -68,6 +68,8 @@ function mount(env) {
     cleared: [],                       // clearInterval 的记账（拆旧版本实例时用）
     clearInterval: (id) => { ctx.cleared.push(id); },
     addEventListener() {}, removeEventListener() {},
+    // 拖拇指在 core/scroll-thumb.js，由 scroll-thumb.test.mjs 守；这里守的是条的位置怎么算
+    bindThumbDrag: () => () => {},
   };
   vm.runInNewContext(cutFadeSb() + '\nthis.mount = _hgFadeSb;', ctx);
   const dispose = ctx.mount(host);

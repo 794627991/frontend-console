@@ -216,8 +216,9 @@ import { guard } from '../core/guard.js';
       // 会 N 根=N 倍总时长），与 VSCode 全仓搜索同语义
       await Promise.all(scopes.map(sc => one(sc, q, () => aborted)));
     } catch (e) {
-      // 失败要经 st.errMsg 交给下面的收尾统一展示：直接写状态行会被收尾无条件盖掉。
-      // 过期的失败不许碰 errMsg——它是共享的，会跟着现在在途的那一趟一起显示出来
+      // one() 把失败记进 st.errMsg、不往外抛，所以平时到不了这里——拼请求那一步同步炸了
+      //（没有 fetch 之类）才走这条。过期的失败不许碰 errMsg：它是共享的，会跟着现在在途的
+      // 那一趟一起显示出来
       if (!runReq.live(mine)) return;
       st.errMsg = st.errMsg || String(e);
     }
@@ -260,9 +261,18 @@ import { guard } from '../core/guard.js';
             }
           }
           pump();
-        }).catch(() => resolve());
+        }).catch((e) => {
+          // 流读到一半断了：与 HTTP 错误同一条通道。静默当成「这个根 0 命中」的话，终态是一句
+          // 正常的「N 文件 / 0 命中」，用户以为真的没有。被取消、被新搜索取代而断的不算错
+          if (!isAborted()) st.errMsg = st.errMsg || String((e && e.message) || e);
+          resolve();
+        });
         pump();
-      }).catch(() => resolve());
+      }).catch((e) => {
+        // 网络级失败（断网、后端没起）：同上
+        if (!isAborted()) st.errMsg = st.errMsg || String((e && e.message) || e);
+        resolve();
+      });
     });
   }
 

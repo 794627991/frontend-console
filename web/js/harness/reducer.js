@@ -8,14 +8,10 @@ import { esc } from '../core/util.js';
 import { _hgFlow, _hgScrollBottom } from './state.js';
 import { _HG } from './base.js';
 import { _hgQueueKey, renderQueue } from './sessions.js';
-  function _hgEmptyTools() {
-    return { calls: 0, reads: 0, searches: 0, edits: 0, bash: 0, agents: 0 };
-  }
   function _hgProjInit(sid) {
-    // 进程面板（panel.js）读 status / turnTools / lastTurnTools 画「本回合活动计数行」。
-    // 现在没有任何事件会把它们改成别的值，计数行因此不画；字段留着是因为有人读
-    return { sid: sid || _HG.sid || '', status: 'idle',
-             turnTools: _hgEmptyTools(), lastTurnTools: null };
+    // 只有会话号与条目列表：回合状态、工具计数那些字段没有人写（能改它们的事件处理没有派发点），
+    // 读它们的面板那一段一起删了（用户拍板「本回合活动计数行 … 删」）
+    return { sid: sid || _HG.sid || '' };
   }
   function _hgReduce(p, it, fx) {
     // 分派走 handlers map（对位 event-reducer.ts 的 this.handlers[event.type]）。

@@ -131,7 +131,7 @@ def test_function_length_scan_is_empty_goes_red():
 
 
 def test_lifecycle_guards_scan_is_empty_goes_red():
-    """生命周期四条守卫共用一步空转对照（_scan_all，每个扫描器单独验文件数）：单独验它。"""
+    """生命周期五条守卫共用一步空转对照（_scan_all，每个扫描器单独验文件数）：单独验它。"""
     mod = importlib.import_module("tests.test_lifecycle_guards")
     old = mod.ROOT
     try:

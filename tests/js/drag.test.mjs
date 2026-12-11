@@ -75,6 +75,39 @@ test('对照（变异）：去掉合帧——一帧内的三次移动各调一�
   assert.equal(w.log.filter((x) => x[0] === 'move').length, 3, '变异体每来一个 move 就调一次');
 });
 
+test('松手前最后那一帧已经跑过了——同一个位置不再调第二遍（move 一帧只调一次）', (t) => {
+  const w = world(t);
+  down(w);
+  move(w, 110, 50);
+  w.flush();                                  // 这一帧已经跑过了
+  w.doc.fire('pointerup', ev({ clientX: 110, clientY: 50 }));
+  assert.deepEqual(w.log, [['start', 100, 50], ['move', 10, 0], ['end', true, 'up']], '松手：没有第二个 move(10)');
+  // 连着两帧都跑过了再松手：同样只收尾、不补
+  const y = swap(t, w);
+  down(y);
+  move(y, 110, 50); y.flush();
+  move(y, 130, 50); y.flush();
+  y.doc.fire('pointerup', ev({}));
+  assert.deepEqual(y.log.filter((x) => x[0] === 'move'), [['move', 10, 0], ['move', 30, 0]]);
+});
+
+test('对照（变异）：松手无条件补一遍——同一个位置连着调两回', async (t) => {
+  const bad = await mutant("      if (st.moved) { try { flush(st); } catch (_) {} }\n    }\n",
+    "      if (st.moved) { try { flush(st); } catch (_) {} }\n    }\n    if (st.moved) { try { flush(st); } catch (_) {} }\n");
+  const w = world(t, {}, bad);
+  down(w);
+  move(w, 110, 50);
+  w.flush();
+  w.doc.fire('pointerup', ev({}));
+  assert.deepEqual(w.log.map((x) => x[0]), ['start', 'move', 'move', 'end'], '变异体：同一下调了两回');
+  // 排着没跑的那一帧照样补：这条不能被上面的改动带坏
+  const still = swap(t, w, {}, bad);
+  down(still);
+  move(still, 110, 50);
+  still.doc.fire('pointerup', ev({}));
+  assert.deepEqual(still.log.filter((x) => x[0] === 'move'), [['move', 10, 0], ['move', 10, 0]], '变异体补了两回');
+});
+
 test('对照（变异）：松手不补最后一下——最终位置停在上一帧', async (t) => {
   const bad = await mutant("if (st.moved) { try { flush(st); } catch (_) {} }", '');
   const w = world(t, {}, bad);

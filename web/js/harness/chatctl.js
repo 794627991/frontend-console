@@ -184,16 +184,30 @@ import { guard } from '../core/guard.js';
     return j.sid;
   }
   /** 发送没成，把话与附件放回输入卡。输入框里已经有字（等结果的这会儿又写了、或者并发失败的那
-   *  几条先后回来）就接在后面，别把人家的字盖掉 */
-  function _hgRestoreInput(text, atts) {
-    if (text) _hgInput.value = _hgInput.value ? (_hgInput.value + '\n' + text) : text;
-    if (atts && atts.length) { _HG.atts = atts.concat(_HG.atts); renderAtts(); }
+   *  几条先后回来）就接在后面，别把人家的字盖掉。附件回到发它的那个会话名下（sid 是发起时的
+   *  会话）：等结果的这会儿切走了会话，放进眼前的附件条会被这个会话的下一条消息带走 */
+  function _hgRestoreInput(text, atts, sid) {
+    if (text) {
+      _hgInput.value = _hgInput.value ? (_hgInput.value + '\n' + text) : text;
+      // 输入卡要真的「回来了」：高度跟着文字走、@ 引用的高亮层重画（发送那一刻都清掉了）。
+      // 会话页藏着的时候量不到文字的高度（读到 0）：高度不动，切回去一打字它自己会重算
+      const h = _hgInput.scrollHeight;
+      if (h > 0) {
+        _hgInput.style.height = 'auto';
+        _hgInput.style.height = Math.min(h, 200) + 'px';
+      }
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
+    }
+    if (atts && atts.length) {
+      if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);
+      else { _HG.atts = atts.concat(_HG.atts); renderAtts(); }
+    }
   }
   async function dispatch(text, images, files, restoreInput, atts) {
     // 建会话没成（网络失败，或者后端拒了——没装命令行、目录没了……）：send 已经把输入框和附件
     // 条清掉了，这里不放回去（atts 是清掉之前的那些），那一句话和附件就无声丢失。
     // 泵与重发入口传的 restoreInput 是 false：它们有自己的回队
-    const undo = () => { if (restoreInput) _hgRestoreInput(text, atts); };
+    const undo = () => { if (restoreInput) _hgRestoreInput(text, atts, sid); };
     // 建会话的 catch 必须在下面主 try 之外：并进去的话它的失败会走「发送失败」的收尾
     // （拆一个根本没建过的回合、把空闲态清掉）
     let sid = null;
@@ -373,6 +387,12 @@ import { guard } from '../core/guard.js';
         .then(j => {
           if (!_modelReq.live(mine)) return;     // 之后又切过：这次的结果作废
           if (!j.ok) {
+            // 等结果的这会儿切走了会话：眼前的芯片与方案是别的会话的，不回滚；「先压缩再切」
+            // 也不弹——它会去压缩眼前这个会话。发起时那个会话的模型本来就没变，只把结果说一声
+            if (_HG.sid !== msid) {
+              showBanner((j.err || '切换模型失败') + '（那个会话仍用 ' + (prev || '默认') + '）', 3500, true);
+              return;
+            }
             _HG.model = prev; setChip(prev);   // 回滚：芯片如实反映会话模型
             _HG.vendor = prevConn;
             if (j.over) { _hgOverWindow(j, prev, retry); return; }
@@ -421,6 +441,7 @@ import { guard } from '../core/guard.js';
         })
         .catch(() => {
           if (!_modelReq.live(mine)) return;     // 之后又切过：这次的结果作废
+          if (_HG.sid !== msid) { showBanner('切换模型失败（那个会话仍用 ' + (prev || '默认') + '）', 3000, true); return; }
           _HG.model = prev; setChip(prev); _HG.vendor = prevConn; showBanner('切换模型失败', 3000, true);
         });
     } else { _HG.vendor = conn || ''; showBanner('模型 ' + m + ' 将用于新会话', 2200); }

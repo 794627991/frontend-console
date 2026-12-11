@@ -69,7 +69,13 @@ export function dragable(handle, opts) {
     const st = cur;
     if (!st) return;                     // 只收尾一次：松手之后浏览器自己放开捕获，还会再来一次
     cur = null;
-    if (st.frame) { cancelAnimationFrame(st.frame); st.frame = 0; }
+    // 最后一下还没轮到那一帧：补上。那一帧已经跑过了就不再调——move 一帧只该调一次
+    //（排着才补；无条件补的话同一下会连着调两回，数次数的调用方就多出一拍）
+    if (st.frame) {
+      cancelAnimationFrame(st.frame);
+      st.frame = 0;
+      if (st.moved) { try { flush(st); } catch (_) {} }
+    }
     document.removeEventListener('pointermove', onMove);
     document.removeEventListener('pointerup', onUp);
     document.removeEventListener('pointercancel', onCancel);
@@ -79,7 +85,6 @@ export function dragable(handle, opts) {
     const body = document.body.style;
     body.userSelect = st.prevSel;
     if (st.prevCursor !== null) body.cursor = st.prevCursor;
-    if (st.moved) { try { flush(st); } catch (_) {} }   // 最后一下还没轮到那一帧：补上
     if (o.end) o.end(e, st.moved, reason);
     if (o.event) document.dispatchEvent(new CustomEvent(o.event, { detail: { on: false } }));
   }

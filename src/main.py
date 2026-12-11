@@ -728,7 +728,7 @@ def main():
         start_background = _server_mod["start_background"]
         start_background()
         # 壳形态旗标（index 注入 __HG_HEADLESS__='1'）。窗控不看它——只看 preload
-        # 桥在不在（web/js/core/win-controls.js）；现在它只让启动日志标出 [electron-shell]
+        # 桥在不在（web/js/core/win-controls.js）；它只让页面控制台的启动行标出 [electron-shell]
         from src import server as _srv_headless
         _srv_headless.HEADLESS_FORM = True
 

@@ -692,26 +692,10 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
   function _dynTodos() {                 // B 进程（ZCode 式重做）：分组清单——进行中 → / 待处理 ○ / 已完成 ✓，两组可折叠
     const sec = _sec('todos');
     const todos = _HG.todos || [];
-    // 数据面扩容——todo 清单缺席但投影有活（回合计数/子代理）也出区
-    //（「进程」的语义从 TodoWrite 清单扩为回合过程总览）
-    const P = _HG.proj;
-    const tt = (P && (P.status === 'running' ? P.turnTools : P.lastTurnTools)) || null;
-    sec.hidden = !todos.length && !tt;
+    sec.hidden = !todos.length;
     if (sec.hidden) return;
     const d = _hgDyn();
     let html = '';
-    // ---- 本回合活动计数行（投影 turnTools：N 工具 · N 搜索 · N 文件 …）----
-    if (tt && tt.calls) {
-      const bits = [tt.calls + ' 工具'];
-      if (tt.searches) bits.push(tt.searches + ' 搜索');
-      if (tt.reads) bits.push(tt.reads + ' 文件');
-      if (tt.edits) bits.push(tt.edits + ' 编辑');
-      if (tt.agents) bits.push(tt.agents + ' 子代理');
-      html += '<div class="hg-proc-turn" title="'
-        + (P.status === 'running' ? '本回合实时计数' : '上一回合计数') + '">'
-        + (P.status === 'running' ? '<span class="hg-proc-live"></span>' : '')
-        + esc(bits.join(' · ')) + '</div>';
-    }
     if (todos.length) {
       const done = todos.filter(t => t.status === 'completed');
       const prog = todos.filter(t => t.status === 'in_progress');

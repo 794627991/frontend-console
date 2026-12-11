@@ -203,6 +203,9 @@ import { guard } from '../core/guard.js';
     return _hgUploadAll(list).then(settle, (e) => { settle(); throw e; });
   }
   async function _hgUploadAll(list) {
+    // 附件记到发起上传时的那个会话名下：传完之前切走了会话，不许落进眼前这个会话的附件条
+    //（会被它下一条消息带走）——进原来那个会话的暂存，切回去还在
+    const sid0 = _HG.sid;
     for (const f of list) {
       if (f.size > 20 * 1024 * 1024) { showBanner(`「${f.name}」超过 20MB，跳过`, 3000, true); continue; }
       try {
@@ -215,8 +218,9 @@ import { guard } from '../core/guard.js';
         const j = await (await fetch('/api/harness/upload', {method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({name: f.name, data_b64: b64})})).json();
         if (!j.ok) { showBanner(`上传「${f.name}」失败：${j.err}`, 3000, true); continue; }
-        _HG.atts.push({name: j.name, path: j.path, size: j.size, isImg: _HARNESS_IMG_EXT.test(j.name)});
-        renderAtts();
+        const att = {name: j.name, path: j.path, size: j.size, isImg: _HARNESS_IMG_EXT.test(j.name)};
+        if (sid0 && _HG.sid !== sid0) (_HG.attsBy[sid0] || (_HG.attsBy[sid0] = [])).push(att);
+        else { _HG.atts.push(att); renderAtts(); }
       } catch(e) { showBanner(`上传「${f.name}」失败：${e}`, 3000, true); }
     }
   }

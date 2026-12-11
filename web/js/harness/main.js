@@ -26,7 +26,7 @@ import { _hgGrantRewind, _hgPeerStaleSweep, _hgPeerTimerStart, _hgVisionFillBody
 import { _hgFmtDur, _histLazyDrop, _histLazyFill, isNearBottom } from './hist.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { _hgPinIntrinsicHeights } from './histcache.js';
-import { _hgQueueKey, _peerDesc, qEndDrag, queuePush, refreshSessions, renderQueue,
+import { _hgQueueKey, _hgSessBind, _peerDesc, qEndDrag, queuePush, refreshSessions, renderQueue,
   setQuote, showWelcome, switchTo } from './sessions.js';
 import { _hgDynCapsulePaint, _subDrop, _subReopen, renderSideStatus } from './panel.js';
 import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _sub,
@@ -58,10 +58,12 @@ let harnessAddFilesByPath;
 // 会话页的周期请求：要做的事散在各模块里，这里把真身交给 hgpoll.js 去排；
 // 全部挂在标签页的销毁信号上，关标签页即全停
 function _hgPollBoot() {
-  _hgPollStart(tabSignal(_hgConn), {
-    sessions: () => refreshSessions(),
-    ctx: () => _hgCtxPoll(),
-    vision: () => paintVisionBtn(),
+  const signal = tabSignal(_hgConn);
+  _hgSessBind(signal);   // 会话列表的刷新（轮询与各处事件触发的都走它）认同一把销毁信号
+  _hgPollStart(signal, {
+    sessions: (live) => refreshSessions(live),
+    ctx: (live) => _hgCtxPoll(live),
+    vision: (live) => paintVisionBtn(live),
     subTail: () => _subThinkPollTick(),
     busyWanted: () => !_HG.readonly && !!_HG.sid && !!_HG.v4Cur,
     fetch: () => fetch('/api/harness/sessions').then((r) => r.json()),

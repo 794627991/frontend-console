@@ -150,6 +150,34 @@ test('提交历史：一路正常——追加翻页、漂移补齐再发一趟�
   assert.match(String(h.fetchErr), /网络断了/);
 });
 
+test('提交历史：跳页的补拉在途时改了筛选——补拉那趟哪怕走的是网络异常，也不收尾补拉', async () => {
+  const r = vcsRig(readWeb(VCS_FILE));
+  const h = r.open();
+  r.VCS.log = [{ rev: 'a1' }];
+  let done = 0;
+  r.histFetch(false, () => { done++; });           // 跳页：补拉一趟
+  r.histFetch(true);                               // 这会儿用户改了筛选：重置取数，取代了补拉
+  await r.fx.fail(r.histAt(0), new Error('网络断了'));   // 补拉那趟走的是异常分支
+  assert.equal(done, 0, '被取代的那趟不收尾：收尾里会再发一趟补拉，把用户刚发起的那趟顶掉');
+  assert.equal(h.fetchErr, null, '异常也不往窗口上写：这一趟已经不作数');
+  assert.equal(r.fx.queue.length, 2, '没有多出那一趟补拉');
+  await r.fx.reply(r.histAt(1), LOG([{ rev: '新' }], 1));
+  assert.deepEqual(r.revs(), ['新'], '改筛选那趟照常落地');
+});
+
+test('对照（变异）：补拉走异常分支时不看这一趟还作不作数——照样收尾，又发一趟补拉顶掉用户那趟', async () => {
+  const HEAD = "        if (cb) cb();\n      }\n    });";
+  const bad = mutant(readWeb(VCS_FILE), HEAD, "      }\n      if (cb) cb();\n    });");
+  const r = vcsRig(bad);
+  r.open();
+  r.VCS.log = [{ rev: 'a1' }];
+  let done = 0;
+  r.histFetch(false, () => { done++; });
+  r.histFetch(true);
+  await r.fx.fail(r.histAt(0), new Error('网络断了'));
+  assert.equal(done, 1, '变异体：被取代的那趟也收尾了');
+});
+
 // ---- 日志回补与弹窗取数写的是同一个数组：两边的在途互斥 ----
 
 test('回补在途时弹窗翻页取数——回补迟到丢弃，不拼头', async () => {
@@ -179,6 +207,25 @@ test('弹窗翻页在途时触发回补——翻页迟到丢弃，回补照常�
   r.reloadLog();                                    // 上一趟回补已收尾：能再发
   await r.fx.reply(r.backAt(1), { ok: false, err: '仓库坏了' });
   assert.equal(r.VCS.log, null, '回补失败：按原样清空');
+});
+
+test('查询态在途时触发回补（写操作刚完成）——查询写的不是回补那个数组，在途的查询照常落地，不永远停在「搜索中…」', async () => {
+  const r = vcsRig(readWeb(VCS_FILE));
+  const h = r.open();
+  h.querying = true; h.q = { text: '修' };          // 用户正按关键字查
+  r.VCS.log = [{ rev: 'a1' }];
+  r.histFetch(true);
+  assert.equal(h.qbusy, true, '这一趟在途');
+  r.reloadLog();
+  await r.fx.reply(r.backAt(), LOG([{ rev: 'n1' }], 9));
+  await tick();
+  assert.deepEqual(r.revs(), ['n1', 'a1'], '回补照常拼头');
+  await r.fx.reply(r.histAt(), LOG([{ rev: '命中的' }], 1));
+  await tick(); await tick();
+  assert.deepEqual(h.qlog.map((c) => c.rev), ['命中的'], '在途的查询落地了');
+  assert.equal(h.qtotal, 1);
+  assert.equal(h.qbusy, false, '忙闲复位：翻页键不再被「搜索中…」挡着');
+  assert.equal(r.listPaints.length, 1, '只有查询回来重绘了一次弹窗（回补不动查询态的列表）');
 });
 
 // ---- 提交详情 ----
@@ -330,7 +377,7 @@ test('改动扫描：一段成功二段失败——保留顶层次并标超时�
 
 const HIST_LIVE = "if (!H || !_vcsHistReq.live(mine) || _vcsHistQfp() !== fp) return;";
 const HIST_CLOSE = /^ {2}_vcsHistReq\.revoke\(\);.*\n/m;
-const HIST_IN_LOG = /^ {2}_vcsHistReq\.revoke\(\);.*\n/m;
+const HIST_IN_LOG = /^ {2}(?:if \(!\(_vcsHist && _vcsHist\.querying\)\) )?_vcsHistReq\.revoke\(\);.*\n/m;   // 认「不分查询态」的旧写法
 const LOG_LIVE = "if (!_vcsLogReq.live(mine)) return;";
 const LOG_IN_HIST = /^ {2}_vcsLogReq\.revoke\(\);.*\n/m;
 const DETAIL_LIVE = "if (_vcsHist !== H || H.sel !== rev || !H.detailReq.live(mine)) return;";
@@ -400,6 +447,22 @@ test('对照（变异）：回补不认过期——被弹窗取数取代的回�
     await r.fx.reply(r.backAt(), LOG([{ rev: 'n1' }], 9));
     assert.deepEqual(r.revs(), ['n1', 'a1'], '变异体：迟到的回补拼了头');
   }
+});
+
+test('对照（变异）：回补不分查询态，把在途的查询也作废——查询回来被丢，查询态永远「搜索中…」', async () => {
+  const r = vcsRig(mutant(readWeb(VCS_FILE),
+    '  if (!(_vcsHist && _vcsHist.querying)) _vcsHistReq.revoke();', '  _vcsHistReq.revoke();'));
+  const h = r.open();
+  h.querying = true; h.q = { text: '修' };
+  r.VCS.log = [{ rev: 'a1' }];
+  r.histFetch(true);
+  r.reloadLog();
+  await r.fx.reply(r.backAt(), LOG([{ rev: 'n1' }], 9));
+  await tick();
+  await r.fx.reply(r.histAt(), LOG([{ rev: '命中的' }], 1));
+  await tick(); await tick();
+  assert.deepEqual(h.qlog, [], '变异体：查询结果被丢了');
+  assert.equal(h.qbusy, true, '变异体：没有人收尾，一直「搜索中…」');
 });
 
 test('对照（变异）：详情不认过期——切走又切回同一个提交，先发的那趟迟到把详情换回去', async () => {

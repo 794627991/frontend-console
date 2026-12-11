@@ -123,17 +123,21 @@ class HttpFileServer:
         if self.running:
             return True, f"HTTP 下载已在运行，端口 {self.port}"
         # 允许自定义端口（默认 8081 被别的工具占用时——比如本机跑着 HFS 2.4）
+        want = self.port
         if port:
             try:
                 port = int(port)
                 if not (1 <= port <= 65535): raise ValueError
             except ValueError:
                 return False, "端口号无效"
-            self.port = port
+            want = port
         try:
-            self.server = _ThreadingHTTPServer(("0.0.0.0", self.port), _Handler)
+            server = _ThreadingHTTPServer(("0.0.0.0", want), _Handler)
         except OSError as e:
-            return False, f"端口 {self.port} 占用: {e}"
+            # 起不来就不算数，端口留在原值：先记后绑的话，状态接口会把没起成的端口当现行值报出去
+            return False, f"端口 {want} 占用: {e}"
+        self.server = server
+        self.port = want
         self.running = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         return True, f"HTTP 下载已启动，端口 {self.port}，目录随 TFTP"

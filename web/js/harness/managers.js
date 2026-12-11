@@ -5,10 +5,11 @@ import { esc, showBanner } from '../core/util.js';
 import { _hgWrap, visBtnEl } from './state.js';
 import { _HG, _HG_EYE } from './base.js';
 import { hgModalTrack } from './modal.js';
-  async function paintVisionBtn() {
+  async function paintVisionBtn(live) {
     let j = null;
     try { j = await (await fetch('/api/harness/vision_status' +
       (_HG.sid ? '?sid=' + encodeURIComponent(_HG.sid) : ''))).json(); } catch(_) {}
+    if (live && !live()) return;   // 轮询叫来的那一拍过期了：不动界面
     if (!visBtnEl) return;
     // （用户实锤「识图 MCP 还显示开着」误导）：后端按当前会话模型
     // 形态回 mode——多模态（inline）会话没有 MCP 识图工具，徽章显示

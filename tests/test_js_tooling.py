@@ -613,6 +613,21 @@ NODE_TEST_FILES = [
     # 并 2 秒后再问，不照着 503 的应答显示「未运行」；请求失败标「状态未知」、正常回答显示未运行；
     # 带变异对照
     "tests/js/proxy-badge.test.mjs",
+    # 自绘滚动条的拇指拖动（core/scroll-thumb.js，底下是 dragable）：位移按轨道可拖范围换算成
+    # 视图滚动量、范围为 0 不动、视图没了不发起、拖完解绑、宿主销毁即解绑、横竖两个方向；
+    # 另钉会话页侧栏与终端滚动条接的是它。每条规矩带变异对照
+    "tests/js/scroll-thumb.test.mjs",
+    # 会话页五条轮询回来落地（harness/sessions.js 列表、harness/fx.js 会话上下文、harness/managers.js
+    # 识图按钮）：过期的那一拍不落地、不重画、不写按钮，关了标签页回来不写；直接加载真的它们来测，
+    # 每处带变异对照
+    "tests/js/hg-poll-landing.test.mjs",
+    # 日志回放面板（term/replay.js）：打开失败与关了面板不再停在「加载中…」、新日志的元信息没到手前
+    # 不留上一份的时间轴、连着打开两个日志先发的迟到不盖后发的、分页回来认「还是不是这个日志、
+    # 面板还开着没」、定位迟到不挪播放头。每条带变异对照
+    "tests/js/replay-gaps.test.mjs",
+    # 技能面板的技能库弹层（harness/skills.js）：定时续跑与在途结果认「弹层还开着没」——开着照常续跑、
+    # 关了不再往下跑、关了再开或标签页关了之后不写、在途的「已安装」回来不补译；带变异对照
+    "tests/js/skills-close.test.mjs",
 ]
 
 

@@ -1692,10 +1692,6 @@
   font-size: 10px; transform: rotate(-90deg); }
 .hg-proc-grp .h-chev.open { transform: rotate(0deg); }
 .hg-proc-grp-name { font-weight: 600; letter-spacing: .02em; }
-.hg-proc-turn { display: flex; align-items: center; gap: 6px; margin: 1px 5px 3px;
-  font-size: var(--fs-2xs); color: var(--muted); font-family: var(--font-mono); }
-.hg-proc-live { width: 6px; height: 6px; border-radius: 50%; background: var(--h-run);
-  animation: hg-proc-pulse 1.2s ease-in-out infinite; }
 
 /* ----  ZCode 式回合摘要行（「🔍 查阅 · 1 搜索 · 1 文件」）+ 流底 spinner ---- */
 /* （用户实锤「怎么还单独出来了」）：摘要胶囊归时间线轴——旧规则

@@ -33,8 +33,10 @@ JS_TOOL = os.path.join(ROOT, "tools", "js-tooling", "fn-length.mjs")
 PY_DIRS = ("src", "tools", "tests")
 SKIP_DIRS = {"__pycache__", "node_modules", "vendor", ".temp", ".git"}
 SOFT, HARD = 150, 200
-# 扫描器空转的对照：真实工程里函数远多于这两个数，突然少于此说明路径搬走了或解析
-# 坏了——那时「没有超线函数」不是结论
+# 扫描器空转的对照，两道：每个根目录读到的文件数、各语言的函数总数。真实工程里 src / tests /
+# web/js 都有上百个文件，tools 与 electron 只有几个到十几个；突然少到下限以下说明路径搬走了
+# 或解析坏了——那时「没有超线函数」不是结论。目录整个不在了同样要报，不许悄悄跳过它
+MIN_FILES = {"src": 50, "tools": 8, "tests": 50, "web/js": 60, "electron": 4}
 MIN_PY_FUNCTIONS, MIN_JS_FUNCTIONS = 2000, 4000
 HOW_TO_FIX = ("把要改的那一段从超线函数里搬出来：成独立的小函数（依赖显式传参、能直接"
               "调用和测试），原处只留一次调用；新写的函数超过 %d 行就拆。只是改了名字、"
@@ -67,14 +69,17 @@ def _py_functions(path, src):
 
 
 def scan_python(root):
-    """({相对路径(正斜杠): {函数键: 行数}}, 函数总数)——只读扫描，不改任何文件。
+    """({相对路径(正斜杠): {函数键: 行数}}, 函数总数, {目录: 读到的文件数})——只读扫描，不改
+    任何文件。目录不在也记 0：空转对照据此把它报出来。
 
     源码里有带 UTF-8 BOM 的文件：读取必须用 utf-8-sig；解析失败不能静默跳过——那等于
     整个文件不设防。"""
     found = {}
     total = 0
+    files = {}
     for sub in PY_DIRS:
         base = os.path.join(root, sub)
+        files[sub] = 0
         if not os.path.isdir(base):
             continue
         for dp, dns, fns in os.walk(base):
@@ -83,6 +88,7 @@ def scan_python(root):
                 if not fn.endswith(".py"):
                     continue
                 path = os.path.join(dp, fn)
+                files[sub] += 1
                 with open(path, encoding="utf-8-sig") as f:
                     src = f.read()
                 try:
@@ -93,23 +99,26 @@ def scan_python(root):
                 total += len(items)
                 if items:
                     found[os.path.relpath(path, root).replace("\\", "/")] = dict(items)
-    return found, total
+    return found, total, files
 
 
 def scan_js(root):
-    """同 scan_python 的口径；JS 靠 node 解析。没有 node、脚本不在、脚本报错都直接
+    """同 scan_python 的口径；JS 靠 node 解析。没有 node、脚本不在、脚本报错、跑不完都直接
     抛——不许退成「没扫到」。"""
     if not shutil.which("node"):
         raise AssertionError("找不到 node：函数长度守卫要靠它解析 JS，不能跳过")
     if not os.path.isfile(JS_TOOL):
         raise AssertionError("找不到 JS 扫描脚本，不能跳过：" + JS_TOOL)
-    proc = subprocess.run(["node", JS_TOOL, "--root", os.path.abspath(root)],
-                          capture_output=True)
+    try:
+        proc = subprocess.run(["node", JS_TOOL, "--root", os.path.abspath(root)],
+                              capture_output=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("JS 函数长度扫描超时（180 秒），不能跳过") from None
     if proc.returncode != 0:
         raise AssertionError("JS 函数长度扫描失败，不能跳过：\n%s"
                              % proc.stderr.decode("utf-8", "replace")[:2000])
     data = json.loads(proc.stdout.decode("utf-8"))
-    return data["result"], data["functions"]
+    return data["result"], data["functions"], data["fileCounts"]
 
 
 def _over(found):
@@ -189,16 +198,27 @@ def _write_baseline(counts):
 
 # ---- 守卫本体 ----
 
-def _scan_all():
-    """全量扫描里超过绝对上限的那部分。带空转对照：数到的函数总数突然少到下限以下，
-    说明路径搬走了或解析坏了——这时「没有超线函数」不是结论，直接抛。"""
-    py, n_py = scan_python(ROOT)
-    js, n_js = scan_js(ROOT)
+def _assert_not_idle(py, js):
+    """空转对照：每个根目录读到的文件数、各语言的函数总数都要过下限——守卫本体与 --report
+    共用这一道，现状一览也不许在空转的结果上出数。"""
+    counts = dict(py[2])
+    counts.update(js[2])
+    low = ["%s（%d 个）" % (sub, counts.get(sub, 0))
+           for sub, want in sorted(MIN_FILES.items()) if counts.get(sub, 0) < want]
+    assert not low, ("扫描器空转：这些目录读到的文件太少或整个不在——%s——"
+                     "路径搬走了还是解析坏了？这时「没有超线函数」不是结论" % "、".join(low))
+    n_py, n_js = py[1], js[1]
     assert n_py >= MIN_PY_FUNCTIONS and n_js >= MIN_JS_FUNCTIONS, (
         "扫描器空转：Python 只数到 %d 个函数、JS 只数到 %d 个（应不少于 %d / %d）——"
         "路径搬走了还是解析坏了？这时「没有超线函数」不是结论"
         % (n_py, n_js, MIN_PY_FUNCTIONS, MIN_JS_FUNCTIONS))
-    return _over(dict(py, **js))
+
+
+def _scan_all():
+    """全量扫描里超过绝对上限的那部分，先过空转对照。"""
+    py, js = scan_python(ROOT), scan_js(ROOT)
+    _assert_not_idle(py, js)
+    return _over(dict(py[0], **js[0]))
 
 
 def test_no_function_grows_past_the_limit():
@@ -238,10 +258,11 @@ def test_python_scan_counts_each_function_on_its_own(tmp_path):
          "\n"
          "def small():\n"
          "    pass\n")
-    found, total = scan_python(str(tmp_path))
+    found, total, files = scan_python(str(tmp_path))
     assert found == {"src/a.py": {"A/big": 222, "A/big/inner": 13, "A/big/inner#2": 2,
                                   "small": 2}}
     assert total == 4
+    assert files == {"src": 1, "tools": 0, "tests": 0}, "不在的目录记 0，不悄悄跳过"
 
 
 def test_python_scan_reads_bom_and_refuses_to_skip_unparsable_ones(tmp_path):
@@ -251,8 +272,9 @@ def test_python_scan_reads_bom_and_refuses_to_skip_unparsable_ones(tmp_path):
     p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())
     _put(tmp_path / "src" / "node_modules" / "k" / "z.py", "def h():\n    pass\n")
     _put(tmp_path / "tests" / "__pycache__" / "y.py", "def i():\n    pass\n")
-    found, total = scan_python(str(tmp_path))
+    found, total, files = scan_python(str(tmp_path))
     assert found == {"src/bom.py": {"f": 2}} and total == 1
+    assert files == {"src": 1, "tools": 0, "tests": 0}, "依赖与缓存目录里的不读"
     _put(tmp_path / "tools" / "broken.py", "def f(:\n")
     with pytest.raises(AssertionError, match="不能跳过"):
         scan_python(str(tmp_path))
@@ -271,8 +293,9 @@ def test_js_scan_counts_every_kind_of_function(tmp_path):
            "function dup() { return 1; }\n{ function dup() { return 2; } }\n")   # 块级同名：加序号
     _put(tmp_path / "web" / "js" / "vendor" / "lib.js",
          "function v() {\n" + "  return 1;\n" * 300 + "}\n")
-    found, total = scan_js(str(tmp_path))
+    found, total, files = scan_js(str(tmp_path))
     assert total == 7
+    assert files == {"web/js": 1, "electron": 0}, "vendor 不读；不在的目录记 0"
     assert found["web/js/a.js"] == {
         "outer": 7 + n_arrow, "outer/arrow": n_arrow, "outer/onX": 1,
         "outer/K/method": 1, "outer/X.prototype.y": 1, "dup": 1, "dup#2": 1}
@@ -309,6 +332,7 @@ def test_guard_fails_on_a_new_or_grown_function_in_a_sandbox(tmp_path, monkeypat
     monkeypatch.setattr(sys.modules[__name__], "BASELINE", str(tmp_path / "b.json"))
     monkeypatch.setattr(sys.modules[__name__], "MIN_PY_FUNCTIONS", 0)
     monkeypatch.setattr(sys.modules[__name__], "MIN_JS_FUNCTIONS", 0)
+    monkeypatch.setattr(sys.modules[__name__], "MIN_FILES", {}, raising=False)
     src, n = _lines("def f():\n", "    x = 1\n", 220)
     assert n > HARD
     _put(tmp_path / "src" / "a.py", src)
@@ -345,6 +369,28 @@ def test_guard_fails_on_a_new_or_grown_function_in_a_sandbox(tmp_path, monkeypat
     test_no_function_grows_past_the_limit()                      # 收紧之后回到绿
 
 
+def test_scan_goes_red_when_a_whole_directory_is_missing(tmp_path, monkeypatch):
+    """对照：某个根目录整个不在了（一个文件都没读到）——扫描器要报空转，不能悄悄跳过它；
+    补上之后不报。下限按沙箱的现状设：每个目录一个文件。"""
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    monkeypatch.setattr(mod, "MIN_PY_FUNCTIONS", 0)
+    monkeypatch.setattr(mod, "MIN_JS_FUNCTIONS", 0)
+    monkeypatch.setattr(mod, "MIN_FILES", {"src": 1, "tools": 1, "tests": 1, "web/js": 1, "electron": 1},
+                        raising=False)
+    _put(tmp_path / "src" / "a.py", "def f():\n    pass\n")
+    _put(tmp_path / "tests" / "t.py", "def g():\n    pass\n")
+    _put(tmp_path / "web" / "js" / "a.js", "function h() {}\n")
+    _put(tmp_path / "electron" / "main.js", "function i() {}\n")
+    with pytest.raises(AssertionError, match="tools（0 个）"):      # 只有 tools 没有
+        _scan_all()
+    _put(tmp_path / "tools" / "x.py", "def k():\n    pass\n")
+    _scan_all()                                                     # 五个目录都读到了：不报
+    os.remove(tmp_path / "electron" / "main.js")
+    with pytest.raises(AssertionError, match="electron（0 个）"):
+        _scan_all()
+
+
 def test_update_baseline_never_takes_in_a_new_one(tmp_path, monkeypatch):
     """更新基线只会变小：新增的超线函数不会被它收进去（收了就等于没有守卫）。"""
     monkeypatch.setattr(sys.modules[__name__], "BASELINE", str(tmp_path / "b.json"))
@@ -357,9 +403,10 @@ def test_update_baseline_never_takes_in_a_new_one(tmp_path, monkeypatch):
 
 def _report():
     """现状一览：超线存量按行数从大到小，外加弹性区（常规上限到绝对上限之间）的数量。"""
-    py, n_py = scan_python(ROOT)
-    js, n_js = scan_js(ROOT)
-    allf = dict(py, **js)
+    py, js = scan_python(ROOT), scan_js(ROOT)
+    _assert_not_idle(py, js)
+    n_py, n_js = py[1], js[1]
+    allf = dict(py[0], **js[0])
     over = _over(allf)
     soft = sum(1 for m in allf.values() for n in m.values() if SOFT < n <= HARD)
     print("函数 %d 个（Python %d、JS %d）" % (n_py + n_js, n_py, n_js))

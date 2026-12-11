@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """生命周期五条写法的静态守卫（只扫 web/js，不含 vendor）。
 
-① 拖动一律走公共拖动器（web/js/core/drag.js 的 dragable），不许手写「按下置标志、
-   document / window 上挂 move」。手写的每处各管各的：漏掉失焦兜底，Alt+Tab 之后光标与
-   文字选择就锁死；漏掉合帧，拖一下重排几十次。判据：document 或 window 上挂
-   mousemove / pointermove / touchmove。
+① 拖动一律走公共拖动器（web/js/core/drag.js 的 dragable），不许手写「按下置标志、挂 move」。
+   手写的每处各管各的：漏掉失焦兜底，Alt+Tab 之后光标与文字选择就锁死；漏掉合帧，拖一下
+   重排几十次。判据：挂 mousemove / pointermove / touchmove 的地方——不认接收者，裸调用
+   （模块里等于挂在 window 上）与挂在某个元素上的都算。
 ② 不许给原生的 setTimeout / setInterval 传销毁信号。这个运行环境里它们不认 signal（隔离的
    Electron 里实测：写成第二个参数的对象、第三个参数、delay 不写，作废之后定时器都照跑）——
    写上去看着像随宿主消失，其实不会停。挂在标签页上的定时器走 web/js/core/timers.js 的
@@ -34,12 +34,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 扫描器空转的对照：web/js 下有一百多个模块，突然少到下限以下说明路径搬走了——那时
 # 「没有手写拖动」不是结论
 MIN_FILES = 100
-DRAG_OWNED_BY = "js/core/drag.js"        # 拖动器自己就是在 document 上挂 move 的那一个
-# 手写拖动的存量清单，按文件登记处数，只许减少。现在是空的：旧窗控形态的那两处
-#（拖顶栏移窗、拖窗缘缩窗）随那个形态一起清掉了。再有手写拖动不许进这张表，改用 dragable
-HAND_ROLLED_LEFT = {}
-MOVE_ON_GLOBAL = re.compile(
-    r"\b(?:document|window)\.addEventListener\(\s*['\"](?:mousemove|pointermove|touchmove)['\"]")
+# 拖动器自己就是在 document 上挂 move 的那一个：按处数钉死（它同时只有一次拖动在进行），多一处即红
+DRAG_MOVE_HOMES = {"js/core/drag.js": 1}
+# 手写拖动的存量清单，按文件登记处数，只许减少。登记的这两处都是「按下置标志 + 元素上挂 move +
+# 指针捕获」：迁到 dragable 要在真实界面上拖过才算数（合成事件测不了指针捕获），还没迁——
+#   js/harness/main.js      排队条目的拖动排序
+#   js/editor/hex-viewer.js 十六进制画布上按住拖选
+# 再有手写拖动不许进这张表，改用 dragable
+HAND_ROLLED_LEFT = {"js/editor/hex-viewer.js": 1, "js/harness/main.js": 1}
+# 不认接收者：带 document. / window. 前缀的、裸调用的、挂在某个元素上的，只要事件名是 move 就算。
+# 注释与字符串里写到的也算（宁多报，写注释换个说法即可）
+MOVE_LISTENER = re.compile(r"\baddEventListener\s*\(\s*['\"](?:mousemove|pointermove|touchmove)['\"]")
 NATIVE_TIMER = re.compile(r"\bset(?:Timeout|Interval)\(")
 # 出册的两种写法都算；注释里写了这句也算——守卫不做语法分析，宁多报，写注释换个说法即可
 UNREGISTER = re.compile(r"\bdelete\s+connections\s*\[|Reflect\.deleteProperty\(\s*connections\b")
@@ -87,7 +92,7 @@ NATIVE_INTERVAL_LEFT = {
     "js/vcs/vcs-panel.js": 1,
 }
 HOW_TO_FIX_DRAG = ("分隔条、浮动面板的拖动走 core/drag.js 的 dragable（纵向分隔条直接用 "
-                   "core/splitter.js 的 vSplitter）")
+                   "core/splitter.js 的 vSplitter）；自绘滚动条的拇指走 core/scroll-thumb.js")
 HOW_TO_FIX_TIMER = ("随宿主消失的定时器走 core/timers.js 的 interval(fn, ms, signal) / "
                     "timeout(fn, ms, signal)；浏览器原生的定时器不认 signal")
 HOW_TO_FIX_UNREGISTER = "标签连接出册走 core/tabs.js 的 removeConn(conn)：出册之前一定通知过"
@@ -163,19 +168,17 @@ def _call_args(src, start):
 
 
 def scan_drag(root):
-    """({相对路径: [(行号, 片段)]}, 扫到的文件数)——只读扫描，不改任何文件。"""
+    """({相对路径: [(行号, 片段)]}, 扫到的文件数)——只读扫描，不改任何文件。公共件也照扫：
+    它里面的处数由守卫本体钉死。"""
     found = {}
     files = _files(root)
     for path in files:
-        rel = _rel(path, root)
-        if rel == DRAG_OWNED_BY:
-            continue
         src = _read(path)
         hits = []
-        for m in MOVE_ON_GLOBAL.finditer(src):
+        for m in MOVE_LISTENER.finditer(src):
             hits.append((_lineno(src, m.start()), src[m.start():m.start() + 100].split("\n")[0]))
         if hits:
-            found[rel] = hits
+            found[_rel(path, root)] = hits
     return found, len(files)
 
 
@@ -329,12 +332,18 @@ def _scan_all():
 # ---- 守卫本体 ----
 
 def test_no_hand_rolled_drag():
+    """拖动：公共件里的处数钉死，别处只剩登记过的存量。"""
     drag, _, _, _, _ = _scan_all()
-    extra = {p: v for p, v in drag.items() if len(v) > HAND_ROLLED_LEFT.get(p, 0)}
-    assert not extra, ("这些地方手写了拖动（document / window 上挂 move）：\n%s\n%s"
+    for home, want in sorted(DRAG_MOVE_HOMES.items()):
+        got = len(drag.get(home, []))
+        assert got == want, ("拖动的公共件 %s 里该有 %d 处挂 move，现在有 %d 处——"
+                             "多出来的收进已有的那几个函数里" % (home, want, got))
+    left = {p: v for p, v in drag.items() if p not in DRAG_MOVE_HOMES}
+    extra = {p: v for p, v in left.items() if len(v) > HAND_ROLLED_LEFT.get(p, 0)}
+    assert not extra, ("这些地方手写了拖动（自己挂 move）：\n%s\n%s"
                        % (_fmt(extra), HOW_TO_FIX_DRAG))
-    loose = {p: (left, len(drag.get(p, []))) for p, left in HAND_ROLLED_LEFT.items()
-             if left > len(drag.get(p, []))}
+    loose = {p: (n, len(left.get(p, []))) for p, n in HAND_ROLLED_LEFT.items()
+             if n > len(left.get(p, []))}
     assert not loose, ("手写拖动的存量比登记的少了——把 HAND_ROLLED_LEFT 收紧到现状（%s），"
                       "别留着宽松的额度" % loose)
 
@@ -399,27 +408,35 @@ def _lines(found):
     return {k: [ln for ln, _ in v] for k, v in found.items()}
 
 
-def test_drag_scan_catches_move_on_global_and_spares_the_rest(tmp_path):
-    _put(tmp_path / "web" / "js" / "a.js",
-         "document.addEventListener('mousemove', onMove);\n"
-         "document.addEventListener(\"pointermove\", onMove);\n"
-         "window.addEventListener('pointermove', onMove);\n"
-         "document.addEventListener('touchmove', onMove);\n")
-    _put(tmp_path / "web" / "js" / "d" / "b.js", "el.addEventListener('mousemove', onMove);\n"
-         "document.addEventListener('mouseup', onUp);\n"
-         "document.addEventListener('mousedown', onDown);\n")
+def test_drag_scan_reads_every_spelling(tmp_path):
+    """挂 move 的几种写法都要认：带前缀的、括号前有空格的、裸调用的、挂在元素上的。只认带前缀的
+    那两种的话，自绘滚动条的拇指拖动（裸调用，等于挂在 window 上）就漏在守卫外面。"""
+    _put(tmp_path / "web" / "js" / "a.js", '''
+document.addEventListener('mousemove', onMove);          // 该报：挂在 document 上
+window.addEventListener ("pointermove", onMove);         // 该报：括号前有空格
+globalThis.addEventListener('touchmove', onMove);        // 该报：同一个的第三种写法
+addEventListener('mousemove', onMove);                   // 该报：裸调用，模块里等于挂在 window 上
+sb.addEventListener('pointermove', onMove);              // 该报：挂在元素上的同样各管各的收场
+// 以前这里是 el.addEventListener('touchmove', onMove)   // 该报：注释里写到的也算
+const s = "addEventListener('mousemove', f)";            // 该报：字符串里的也算（宁多报）
+const a = document.addEventListener('mouseup', onUp);    // 不报：只有 move 归这条管
+const b = document.addEventListener('mousedown', onDown);
+const c = el.addEventListener('pointerdown', onDown);
+const d = el.addEventListener('pointercancel', onCancel);
+const e = el.addEventListener('mousemoveend', x);        // 不报：别的事件名
+const f = el.removeEventListener('mousemove', onMove);    // 不报：摘监听不算
+''')
     _put(tmp_path / "web" / "js" / "core" / "drag.js",
-         "document.addEventListener('pointermove', onMove);\n")       # 拖动器自己
+         "document.addEventListener('pointermove', onMove);\n")       # 公共件也照扫
     _put(tmp_path / "web" / "js" / "vendor" / "lib.js",
          "document.addEventListener('mousemove', onMove);\n")
     p = tmp_path / "web" / "js" / "bom.js"
-    _put(p, "window.addEventListener('mousemove', onMove);\n")
+    _put(p, "addEventListener('pointermove', onMove);\n")
     p.write_bytes(b"\xef\xbb\xbf" + p.read_bytes())                     # 带 BOM 的照扫
     found, n = scan_drag(str(tmp_path))
-    assert n == 4, "vendor 与依赖目录不扫"
-    assert _lines(found) == {"js/a.js": [1, 2, 3, 4], "js/bom.js": [1]}
-    assert "js/d/b.js" not in found and "js/vendor/lib.js" not in found
-    assert "js/core/drag.js" not in found
+    assert n == 3, "vendor 与依赖目录不扫"
+    assert _lines(found) == {"js/a.js": [2, 3, 4, 5, 6, 7, 8], "js/bom.js": [1], "js/core/drag.js": [1]}
+    assert "js/vendor/lib.js" not in found
 
 
 def test_timer_scan_reads_across_lines_and_spares_comments_and_strings(tmp_path):
@@ -496,6 +513,7 @@ def test_guards_go_red_in_a_sandbox(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "MIN_FILES", 0)
     monkeypatch.setattr(sys.modules[__name__], "HAND_ROLLED_LEFT", {})
     js = tmp_path / "web" / "js"
+    _put(js / "core" / "drag.js", "document.addEventListener('pointermove', onMove);\n")   # 公共件里的一处
     _put(js / "core" / "tabs.js", "function removeConn(conn) {\n  delete connections[conn.portId];\n}\n")
     _put(js / "ok.js", "const a = interval(tick, 1000, signal);\n")
     test_no_hand_rolled_drag()                      # 原样：三条都绿
@@ -511,6 +529,16 @@ def test_guards_go_red_in_a_sandbox(tmp_path, monkeypatch):
         raise AssertionError("手写拖动没被报出来")
     _put(js / "drag1.js", "const a = 1;\n")
     test_no_hand_rolled_drag()                      # 改掉：绿回来
+
+    _put(js / "thumb.js", "addEventListener('mousemove', move);\n")     # 不带接收者：自绘滚动条拇指原来的写法
+    try:
+        test_no_hand_rolled_drag()
+    except AssertionError as e:
+        assert "手写了拖动" in str(e) and "js/thumb.js" in str(e)
+    else:
+        raise AssertionError("裸调用（等于挂在 window 上）的手写拖动没被报出来")
+    _put(js / "thumb.js", "bindThumbDrag(el, thumb, track, {});\n")
+    test_no_hand_rolled_drag()                      # 换成公共件：绿回来
 
     _put(js / "t1.js", "const t = setInterval(tick, { delay: 1000, signal });\n")
     try:
@@ -545,6 +573,7 @@ def test_registered_leftovers_may_only_shrink(tmp_path, monkeypatch):
     """存量清单：登记过的文件里处数不许涨；降下去了清单必须跟着收紧。"""
     monkeypatch.setattr(sys.modules[__name__], "ROOT", str(tmp_path))
     monkeypatch.setattr(sys.modules[__name__], "MIN_FILES", 0)
+    _put(tmp_path / "web" / "js" / "core" / "drag.js", "document.addEventListener('pointermove', onMove);\n")
     _put(tmp_path / "web" / "js" / "old.js",
          "window.addEventListener('mousemove', a);\nwindow.addEventListener('mousemove', b);\n")
     monkeypatch.setattr(sys.modules[__name__], "HAND_ROLLED_LEFT", {"js/old.js": 2})
@@ -565,6 +594,45 @@ def test_registered_leftovers_may_only_shrink(tmp_path, monkeypatch):
         assert "收紧" in str(e)
     else:
         raise AssertionError("存量降下去了，清单却留着宽松的额度")
+
+
+def test_drag_guard_pins_the_public_piece(tmp_path, monkeypatch):
+    """对照：往拖动公共件里再塞一处挂 move 的，守卫本体要红（它不整文件豁免，按处数钉死）；
+    公共件里一处不剩、登记过的存量涨了，同样要红。"""
+    mod = sys.modules[__name__]
+    monkeypatch.setattr(mod, "ROOT", str(tmp_path))
+    monkeypatch.setattr(mod, "MIN_FILES", 0)
+    monkeypatch.setattr(mod, "HAND_ROLLED_LEFT", {"js/old.js": 1})
+    js = tmp_path / "web" / "js"
+    home = "document.addEventListener('pointermove', onMove);\n"
+    _put(js / "core" / "drag.js", home)
+    _put(js / "old.js", "queueEl.addEventListener('pointermove', onMove);\n")
+    test_no_hand_rolled_drag()                      # 公共件一处、存量一处：绿
+
+    _put(js / "core" / "drag.js", home + "addEventListener('pointermove', other);\n")
+    try:
+        test_no_hand_rolled_drag()
+    except AssertionError as e:
+        assert "拖动的公共件" in str(e) and "js/core/drag.js" in str(e), e
+    else:
+        raise AssertionError("拖动公共件里多出的那处没被报出来")
+    _put(js / "core" / "drag.js", "const a = 1;\n")
+    try:
+        test_no_hand_rolled_drag()
+    except AssertionError as e:
+        assert "拖动的公共件" in str(e), e
+    else:
+        raise AssertionError("拖动公共件里一处挂 move 的都不剩了，守卫却没发现")
+
+    _put(js / "core" / "drag.js", home)
+    _put(js / "old.js", "queueEl.addEventListener('pointermove', onMove);\n"
+                        "canvas.addEventListener('mousemove', onMove);\n")
+    try:
+        test_no_hand_rolled_drag()
+    except AssertionError as e:
+        assert "js/old.js" in str(e), "登记过的文件里多出一处，必须报"
+    else:
+        raise AssertionError("登记过的文件里多写了拖动却通过了")
 
 
 def test_native_interval_scan_reads_every_spelling(tmp_path):

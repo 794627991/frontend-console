@@ -104,9 +104,11 @@
 ## 生命周期
 - 拖动、随宿主消失的东西、标签页的关闭与出册，各有**唯一的公共写法**（用户拍板「生命周期
   统一 … 都搞」）。
-- **拖动只走 `web/js/core/drag.js` 的 `dragable`**，不许手写「按下置标志、document / window
-  上挂 move」；纵向分隔条直接用 `core/splitter.js` 的 `vSplitter`。把手里面还有可点的东西
-  （卡片、按钮）时**必须 `capture: false`**——指针捕获会把点击的目标改成把手本身。
+- **拖动只走 `web/js/core/drag.js` 的 `dragable`**，不许手写「按下置标志、挂 move」（挂在
+  哪个对象上都算：裸调用等于挂在 window 上，挂在元素上的也一样）；纵向分隔条直接用
+  `core/splitter.js` 的 `vSplitter`，自绘滚动条的拇指直接用 `core/scroll-thumb.js` 的
+  `bindThumbDrag`。把手里面还有可点的东西（卡片、按钮）时**必须 `capture: false`**——指针
+  捕获会把点击的目标改成把手本身。
 - **随宿主消失的监听与定时器靠销毁信号，不靠各处自己记得清**：监听写
   `addEventListener(…, { signal: tabSignal(conn) })`；定时器走 `core/timers.js` 的
   `interval` / `timeout`（周期性向后端要数据的见下一条）。**浏览器原生的 setTimeout /
@@ -128,10 +130,11 @@
 ## 状态层
 - 后端推来的帧怎么落成前端状态，公共写法在 `web/js/core/`，各处不许再各写一套（用户拍板
   「状态层统一 … 都搞」）。
-- **带序号的状态推进只走 `core/seqstate.js` 的 `seqState()`**：快照整体替换（`land`）、增量
-  只在区间衔接时才落（`advance`——断档即转为不可信，不猜、不缓存补偿）、序号严格前进（重复
-  与落后丢弃）、先落状态后走游标；重订阅带不带水位看 `resumable()`。别处不许自己比较
-  `fromSeq` / `toSeq`。
+- **带区间的状态推进只走 `core/seqstate.js` 的 `seqState()`**：快照整体替换（`land`）、增量
+  只在区间衔接时才落（`advance`——区间头对不上游标的一律按断档处理，转为不可信，不猜、不
+  缓存补偿；头对上了但区间不前进的空区间、倒退区间直接丢弃）、先落状态后走游标；重订阅带
+  不带水位看 `resumable()`。别处不许自己比较 `fromSeq` / `toSeq`。只带尾序号的推进（`x.seq >
+  lastSeq` 这种）是登记在案的存量，见《实现说明》第 21 章，不在这一条里。
 - **会话投影仓库（`harness/v4store.js`）的强制重对齐只走 `realign()`**：别处不置标志、不调
   它私有的重连。
 - **异步回来时认「这一趟是不是已经过期」只走 `core/guard.js` 的 `guard()`**：发起前 `claim()`
