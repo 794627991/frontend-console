@@ -1,0 +1,257 @@
+// 会话流的一个回合里的各条目：用户气泡、助手正文、子代理行、待办条目、被叫醒回合的标题头、回合在跑时的
+// 运行指示，以及并进回合的分割线与团队的两张卡。DOM 是投影的纯函数：开合与展开
+// 从视图记忆读（每个组件自己订阅），点击写回视图记忆。条目的类型在回合那里逐个点名（turn.jsx）。
+//
+// 用户消息上的复制 / 重发 / 编辑、结论上的复制 / 回滚：按钮沿用公共点击委托认的类名（.h-ucopy 等）与数据位
+// （rtext / ratts / rwa）——发送与回滚要走后端，那条管线只在委托里，这里不另接。
+// 那个委托只挂在会话页的消息区上。子代理窗格不在它底下：窗格里重发、编辑、回滚本来就不该有（它们动的是主会话），
+// 复制在这里直接做。
+import { memo, useContext, useEffect, useMemo, useRef } from 'react';
+import { timeout } from '../../core/timers.js';
+import { ICO16 } from '../../core/icons.js';
+import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, renderMd } from '../ask-md.js';
+import { renderTeamDirect, renderTeamReply } from '../teamdirect.js';
+import { srcText } from './model.js';
+import { faceColor, FACE_HTML, paintFace, faceStop } from './face.js';
+import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from './toolmeta.js';
+import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } from './text.js';
+import { FlowCtx, Foreign, Html, Icon, MarkRow, useNow, useSource } from './bits.js';
+import { workOpen } from './viewmem.js';
+
+const FOLD_CHARS = 300;        // 超过这么多字的用户消息先折叠，点「展开全文」才看全
+const REWIND_ANCHOR = 60;      // 回滚锚点：回复正文的前 60 字（后端按它定位回合）
+const txt = (v) => String(v || '');
+/** 不订实况的那一头：做完的子代理行不跟着实况重画。 */
+const STILL_EMPTY = Object.freeze({ get: () => '', subscribe: () => () => {} });
+
+// 子代理窗格里的复制：亮一下 ✓ 再换回图标，样子与公共委托一样。那一下的定时器随视图的销毁信号停
+function copyHere(btn, text, signal) {
+  copyText(text.trim()).then((ok) => {
+    if (!ok) return;
+    btn.textContent = '✓';
+    timeout(() => { btn.innerHTML = ICO16.clipboard; }, 900, signal);
+  });
+}
+
+/** 用户气泡：右对齐，纯文本（用户拍板「忽略用户消息的一切特殊字符，不做显示变化和排版」）。 */
+export const UserBubble = memo(function UserBubble({ row }) {
+  const { vm, sub } = useContext(FlowCtx);
+  useSource(vm.version);
+  const text = txt(row.text);
+  const imgs = Array.isArray(row.images) ? row.images : [];
+  const files = Array.isArray(row.files) ? row.files : [];
+  const long = text.trim().length > FOLD_CHARS;
+  const open = vm.mem.fold.has(row.rowId);
+  const atts = imgs.length || files.length;
+  return (
+    <div className={long ? (open ? 'fl-row fl-user longfold open' : 'fl-row fl-user longfold') : 'fl-row fl-user'}
+         data-row={'r' + row.rowId} data-turn-hi={String(row.rowId)} data-rtext={text}
+         data-ratts={atts ? JSON.stringify({ images: imgs, files }) : undefined}>
+      {atts ? <Html as="div" className="fl-atts" html={attChipsHtml(imgs, files)} /> : null}
+      <div className="fl-bubble">{text}</div>
+      {long ? (
+        <button type="button" className="fl-fold" data-fl-fold="1" onClick={() => vm.flip('fold', row.rowId)}>
+          {open ? '收起 ▴' : '展开全文 ▾'}
+        </button>
+      ) : null}
+      {/* 子代理窗格里的「用户消息」是派给它的任务，不是这个人在这儿的输入：没有复制、重发、编辑 */}
+      {sub ? null : (
+        <div className="fl-acts">
+          <button className="h-ucopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }} />
+          <button className="h-resend" type="button" title="重新发送" dangerouslySetInnerHTML={{ __html: ICO16.refresh }} />
+          <button className="h-edit" type="button" title="编辑后重发" dangerouslySetInnerHTML={{ __html: ICO16.pencil }} />
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** 助手正文：Markdown 渲染出来的一块。代码块的增强与高亮挂在新出来的这一块上（滚到附近才亮）。 */
+const Markdown = memo(function Markdown({ text }) {
+  const ref = useRef(null);
+  const html = useMemo(() => renderMd(text), [text]);
+  useEffect(() => {
+    if (ref.current) _codeLazyEnhance(ref.current);
+  }, [html]);
+  return <div className="fl-md" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+/** 助手正文行：结论与夹在工具之间的中间说明都是它，各成一行、不折叠。isLast = 它是这个回合的结论：回合做完
+ *  了才有操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）。 */
+export const TextRow = memo(function TextRow({ item, unit, isLast }) {
+  const { vm, model, sub, signal } = useContext(FlowCtx);
+  useSource(vm.version);
+  // 今天是哪天单独订：定格的回合复用上一次装配的结果，不订的话过了午夜它上面的时刻不会改写成「昨天」；
+  // 订整个结构快照又会让挂着的结论行跟着每一帧重画
+  const dayAt = useSource(model.dayAt);
+  const row = item.row;
+  const done = isLast && !unit.running;        // 还在跑的时候这个位置是运行指示
+  const shown = workOpen(vm.mem, unit);        // 本回合的过程现在摊开着
+  const name = txt(row.model).split('[')[0];
+  // 回滚滚的是主会话：子代理窗格里的结论不带那个入口（类名与锚点都是公共委托认的）
+  const rewind = done && !sub;
+  return (
+    <div className={rewind ? 'fl-row fl-text can-rewind' : 'fl-row fl-text'} data-row={'r' + row.rowId}
+         data-rwa={rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : undefined}>
+      <Markdown text={txt(row.text)} />
+      {done ? (
+        <div className="fl-acts">
+          <button className="h-acopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
+                  onClick={sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal) : undefined} />
+          {sub ? null : (
+            <button type="button" data-hg-rewind="" title="回滚到这条回复之前"
+                    dangerouslySetInnerHTML={{ __html: ICO16.restore }} />
+          )}
+          {unit.workCount > 0 ? (
+            // 同一颗按钮两头的活都干：摊开着就全收起，都收着就全展开。只管它所在的那个回合——正在跑的、
+            // 出过事摊开给人看的回合过程区没有折叠头，别跟着动
+            <button type="button" className="wide" data-fl-collapse="1"
+                    title={(shown ? '收起过程' : '展开过程') + '本回合的过程'}
+                    onClick={() => vm.setAll(unit.items.filter((it) => it.type === 'work'), !shown)}>
+              {shown ? '收起过程' : '展开过程'}
+            </button>
+          ) : null}
+          {name ? <span className="fl-model">{name}</span> : null}
+          <time>{timeLabel(toMs(row.at), dayAt)}</time>
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+/** 子代理的头像：动作只改 SVG 的属性、不重建节点——壳由 React 出（一次），画与停走 face.js。 */
+function Face({ name, status }) {
+  const { signal, still } = useContext(FlowCtx);
+  const ref = useRef(null);
+  const ctx = useMemo(() => ({ signal, still }), [signal, still]);
+  useEffect(() => {
+    paintFace(ref.current, name, status, ctx);
+  }, [name, status, ctx]);
+  // 节点要在挂上的时候存进闭包：卸载时 React 已经把 ref 清成 null，收尾里再去读就什么都没有了
+  useEffect(() => {
+    const el = ref.current;
+    return () => faceStop(el);
+  }, []);
+  return <span className="fl-facebox" ref={ref} dangerouslySetInnerHTML={{ __html: FACE_HTML }} />;
+}
+
+/** 子代理条目：单独成行、不折叠。行首是头像，接着是名字（身份色）和这一趟在做什么；点一下打开它的会话窗格。
+ *  运行与做完由头像区分，只有等待、失败、停止才写状态词。 */
+export const AgentRow = memo(function AgentRow({ item }) {
+  const { vm, agents, hooks } = useContext(FlowCtx);
+  useSource(vm.version);
+  const b = agentBrief(item);
+  const aid = agentKey(item.row, item.sub);
+  const src = useMemo(() => agents.of(aid), [agents, aid]);
+  const end = useMemo(() => agents.state(aid), [agents, aid]);
+  // 档案比投影行先结束的（会话被打断、完成的通知丢了）行要跟着停：结束状态一直订着，不看这一刻是不是运行中——
+  //  只在运行中才订的话，这一行画出来之后才落定的那一回就没人通知它
+  const settled = useSource(end);
+  const st = agentStatus(item, settled);
+  const latest = useSource(st === 'running' ? src : STILL_EMPTY);
+  const line = agentText(item, st === 'running' ? latest : '', settled);
+  return (
+    <div className={'fl-agent' + (st === 'running' ? ' run' : '') + (st === 'failed' ? ' fail' : '')} data-row={item.key}>
+      <button type="button" className="fl-arow" data-fl-agent={aid} onClick={() => call(hooks, 'openAgent', aid)}>
+        <Face name={b.name} status={st} />
+        <span className="fl-aname" style={{ color: faceColor(b.name) }}>{agentDisplayName(b.name)}</span>
+        <span className="fl-atext" data-fl-alive={st === 'running' ? aid : undefined} title={line}>{line}</span>
+        <span className="fl-tstate" title={st === 'failed' ? oneLine(txt(item.sub && item.sub.summary) || txt(item.row.output), 400) : undefined}>
+          {agentStateWord(st)}
+        </span>
+      </button>
+    </div>
+  );
+});
+
+/** 待办条目：单独成行（用户拍板「zcode的代办是独立的一个…并且可以点开」）。行里写「待办」、当前做到的那一条、
+ *  做完了几条；点开是整张清单。 */
+export const TodoRow = memo(function TodoRow({ item }) {
+  const { vm } = useContext(FlowCtx);
+  useSource(vm.version);
+  const b = todoBrief(item.row);
+  const open = vm.mem.todo.has(item.key);
+  const failed = item.row.status === 'error';
+  return (
+    <div className={'fl-tool fl-todoitem' + (open ? ' open' : '') + (failed ? ' fail' : '')} data-row={item.key}>
+      <button type="button" className="fl-trow" data-fl-todo={item.key} onClick={() => vm.flip('todo', item.key)}>
+        <Icon n="todo" />
+        <span className="fl-tname">待办</span>
+        <span className="fl-ttext fl-todocur" title={b.current || undefined}>{b.current || '待办'}</span>
+        <span className="fl-stat fl-todocount">{b.total ? b.done + '/' + b.total : ''}</span>
+        <Icon n="chevD" />
+      </button>
+      {open && !failed && b.plan.length ? (
+        <div className="fl-tbody">
+          <div className="fl-todo">
+            {b.plan.map((p, i) => (
+              // 进行中的那项用 activeForm（「正在做某事」的说法），其余用 content
+              <div className={'fl-todo-row ' + p.status} key={i}>
+                <span className="fl-todo-ico" dangerouslySetInnerHTML={{ __html: todoMark(p.status) }} />
+                <span className="fl-todo-txt">{txt(p.status === 'in_progress' && p.active ? p.active : p.text)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+// 清单每一行的状态图标：做完打勾，进行中是箭头（静态的：这个状态会在页面上停很久，转圈会跟加载混在一起），没做的空心圆
+function todoMark(status) {
+  return status === 'completed' ? ICO16.checkCircle : status === 'in_progress' ? ICO16.arrowRight : ICO16.dotOff;
+}
+
+/** 被叫醒的回合开头的标题头：纯文字、次要色、不带图标——照 ZCode 的后台结果头。 */
+export const SourceHead = memo(function SourceHead({ unit }) {
+  return <div className="fl-src" data-row="src"><span>{srcText(unit)}</span></div>;
+});
+
+/** 回合在跑时跟在尾上的运行指示：小球 + 一句话 + 计时。一个字都还没说时轮换占位文案，说上了就写「工作中」。 */
+export function LiveRow({ unit }) {
+  const { signal } = useContext(FlowCtx);
+  const now = useNow(true, signal);
+  const ms = elapsedMs(unit, now);
+  const fresh = !unit.said;
+  return (
+    <div className="fl-live">
+      <span className="fl-orbs"><i></i><i></i><i></i></span>
+      <span className={fresh ? 'fl-flow fl-ph' : 'fl-flow'}>
+        {fresh ? placeholderText(ms, unit.rows.length ? unit.rows[0].rowId : 0) : '工作中'}
+      </span>
+      <time hidden={fresh}>{fresh ? '' : durationText(ms)}</time>
+    </div>
+  );
+}
+
+/** 回合里不属于 AI 过程的那几行：团队直达与成员答复两张卡（节点是团队那边的函数建的，见 Foreign）、分割线。
+ *  它们并进前面最近的那个回合、按原位单独成行，不随过程折叠（见 model.js）。 */
+export const CardRow = memo(function CardRow({ row }) {
+  if (row.mkind === 'team_direct') {
+    const e = { text: txt(row.text), to: row.to || [], results: row.results || [], nImages: row.n_images || 0, files: row.files || [] };
+    return <Foreign className="fl-card" sig={row} rowId={row.rowId} make={(add) => renderTeamDirect(e, add)} />;
+  }
+  if (row.mkind === 'team_reply') {
+    const e = { text: txt(row.text), member: row.member || '', msid: row.msid || '' };
+    return <Foreign className="fl-card" sig={row} rowId={row.rowId} make={(add) => renderTeamReply(e, add, renderMd, codeBlockEnhance)} />;
+  }
+  return <MarkRow row={row} />;
+});
+
+/** 手里没有回合可并的几行（快照从分割线或两卡开头）：按行序各成一截。 */
+export const Loose = memo(function Loose({ unit }) {
+  return (
+    <section className="fl-loose" data-turn={unit.key}>
+      {unit.rows.map((row) => <CardRow row={row} key={row.rowId} />)}
+    </section>
+  );
+});
+
+// 钩子是外面会话页的入口：它们抛错不许拖垮这一层，报到控制台就够
+function call(hooks, name, arg) {
+  const fn = hooks && hooks[name];
+  if (!fn) return;
+  try { fn(arg); }
+  catch (e) { console.error('[flow] 钩子出错', e); }
+}

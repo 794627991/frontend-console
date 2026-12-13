@@ -2,7 +2,7 @@
 //
 // 这两个模块的依赖闭包在顶层直接碰 document，没法整模块加载：这里把源码里的 import 行去掉、
 // 换成假的依赖再加载——归约与派发用真的，渲染函数换成记录器。钉的是现役那条链（消息流里的
-// 每一行、识图回传）：每种事件归约出什么、渲染调到了谁、行游标怎么防重；没有登记的事件类型
+// 每一行、协作回传）：每种事件归约出什么、渲染调到了谁、行游标怎么防重；没有登记的事件类型
 // 什么都不做。断言只用可观察的行为。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,7 +34,7 @@ async function loadWith(src, deps) {
 function spies(names, calls) {
   return Object.fromEntries(names.map((n) => [n, (...args) => { calls.push([n, ...args]); return n; }]));
 }
-const RENDERERS = ['addRow', 'grpEnsure', 'grpFinalize', 'phResume', 'renderAsst', 'renderUser', '_hgVisionResult',
+const RENDERERS = ['addRow', 'grpEnsure', 'grpFinalize', 'phResume', 'renderAsst', 'renderUser',
                    'renderAudit', 'renderExit', 'renderPeer', 'renderRaw', 'renderRenew',
                    'renderSysNote', 'appendThinking', 'endThinking', 'startThinking', 'setBusy',
                    'renderSideStatus', 'renderTeamDirect', 'renderTeamReply',
@@ -133,24 +133,10 @@ test('用户消息的实时行建立「工作中」的三件套；回放的行�
   assert.deepEqual(r.calls, [['renderUser', '回放', [], [], false, 0]]);
 });
 
-test('识图回传：按编号配对识图卡；没有编号就配最早还没定格的那张；都配不上只定格转交线', async (t) => {
-  const card = {};
-  const r = await rig(t, { HG: { visionCalls: { t9: card } } });
-  r.dispatch({ t: 'peer_return', name: '识图', text: '结论', tid: 't9' });
-  assert.deepEqual(r.calls, [['_hgVisionResult', card, '结论', false]]);
-  assert.equal(r.HG.visionCalls.t9, undefined, '配上了就销账');
-
-  const open = [{}, {}];
-  const r2 = await rig(t, { flow: { querySelectorAll: (sel) => {
-    assert.equal(sel, '.h-tool.h-vision:not([data-vres])');
-    return open;
-  } } });
-  r2.dispatch({ t: 'peer_return', name: '识图', text: '结论', tid: '' });
-  assert.deepEqual(r2.calls, [['_hgVisionResult', open[0], '结论', false]], '先进先出：最早那张');
-
-  const r3 = await rig(t);
-  r3.dispatch({ t: 'peer_return', name: '识图', text: '结论', tid: '' });
-  assert.deepEqual(r3.calls, [['renderPeer', '识图', '结论']], '卡已经不在场：只定格转交线');
+test('协作回传：只定格转交线，不画回传本体', async (t) => {
+  const r = await rig(t);
+  r.dispatch({ t: 'peer_return', name: '审核员', text: '结论' });
+  assert.deepEqual(r.calls, [['renderPeer', '审核员', '结论']]);
 });
 
 // ---- 投影 ----
@@ -163,7 +149,7 @@ test('投影初值：只有会话号与条目列表——回合状态、工具�
   assert.equal(p.sid, 's1');
 });
 
-// 没人派发的十一种类型：全工程只有两处派发（消息流逐行、识图回传的实时代播），都不派这些。
+// 没人派发的十一种类型：全工程只有一处派发（消息流逐行），不派这些。
 // 派到了也什么都不做——归约器里没有它们的处理（用户拍板「没用的可以处理」）
 const NO_DISPATCH = ['turn_started', 'turn_complete', 'turn_error', 'model_switched', 'ask', 'ask_done',
                      'subagent_started', 'subagent_result', 'input_admitted', 'input_promoted',

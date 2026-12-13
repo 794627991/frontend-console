@@ -15,6 +15,9 @@ web/js/regress.js 挂回（名单 = tests/regression/*.py 里 window.X 的取用
         仍失败后要有 #fcBootError 与重试钮（2026-12-03 对抗审计 B）
   M04d  启动壳不许抢在界面可用之前退场（每个静态请求加 300ms 延迟下观测两个
         时刻；2026-12-03 对抗审计 B）
+  M04e  超大会话在新画法的会话流上的表现（big_probe：合成的那份连续工作一整天的
+        会话经接口桩喂给真实页面）：切到首屏、往前取到头、从头滚到底三段的耗时与
+        挂着的行数都有上限，期间 0 异常
   M01r  连应用后端（cdp_lib.Page 的 headless 回归页）：回归名单在真实后端下可达，
         惰性状态（_hgFlow / _hgInput）在面板构建后要有值——探针页是空后端，
         验不到这一层
@@ -25,7 +28,7 @@ web/js/regress.js 挂回（名单 = tests/regression/*.py 里 window.X 的取用
         globalThis / 别名 / Object.assign 挂回去全链路全绿
   M04r  测试期无页面异常
 
-应用未运行时，M04 / M04b / M04c / M04d 之外用 SKIP 记录（这四条不依赖应用，也被
+应用未运行时，M04 / M04b / M04c / M04d / M04e 之外用 SKIP 记录（这五条不依赖应用，也被
 tests/test_regression_isolated.py 拉进全量 pytest 常跑）。M05r 要多开一个 headless
 页，起不来只记 CHECK（不影响其余各条的结论）。
 """
@@ -37,6 +40,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 from cdp_lib import Page, result, regress_names, regress_lazy, READY   # noqa: E402
 import boot_probe  # noqa: E402
+import big_probe  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(_HERE))
 
@@ -117,6 +121,85 @@ def m04d_splash_waits_for_ui():
                   "界面可用 %s ms，壳退场 %s ms，异常=%s 模块错误=%s"
                   % (sp.get("uiReadyAt"), sp.get("exitAt"), r.get("exceptions", [])[:2],
                      r.get("module_errors", [])[:2]))
+
+
+def _sub_line(r):
+    """探针结果里子窗格那一段：打开到画出来多久、几轮、挂着的最多多少行、滚到顶与贴底。"""
+    m = (r.get("measured") or {}).get("subPane") or {}
+    f, t, sc = m.get("first") or {}, m.get("top") or {}, m.get("scroll") or {}
+    if not m:
+        return "子窗格这一趟没跑"
+    return ("子窗格 %s 毫秒画出来、宽 %s 像素，%s 轮（最后一轮 %s），挂着的最多 %s 行、共 %s 轮；"
+            "滚到顶 %s（视口顶 %s），两帧之间最长 %s 毫秒、最长的长任务 %s 毫秒，%s"
+            % (m.get("open_ms"), (m.get("box") or {}).get("width"), f.get("turns"), f.get("to"),
+               m.get("rows_max"), m.get("vitems_max"), "到了" if t.get("reached") else "没到", t.get("turn"),
+               sc.get("worst_gap_ms"), sc.get("longest_task_ms"), "贴着底" if m.get("stuckBottom") else "没贴着底"))
+
+
+def _live_line(r):
+    """探针结果里实时那一段：几步、落定了几步、最慢的一步是第几步、用了多久；压缩提示跳一格用了多久；自愈检查跑过之后
+    窗格开过几次；逐字趟画上了几拍、到下一帧开头最慢多久、离底最多几像素、两帧之间最长多久。"""
+    lv = (r.get("measured") or {}).get("live") or {}
+    steps = lv.get("steps") or []
+    if not lv:
+        return "实时趟这一趟没跑"
+    slow = max(range(len(steps)), key=lambda i: steps[i].get("ms") or 0) if steps else -1
+    st = lv.get("stream") or {}
+    beats = [b for b in st.get("beats") or [] if b.get("ok")]
+    worst = lambda k: max([b.get(k) or 0 for b in beats] or [0])
+    return ("实时趟 %s 步、落定 %s 步，最慢第 %s 步 %s 毫秒，压缩提示跳一格 %s 毫秒，自愈检查跑过之后窗格共开过 %s 次；"
+            "逐字 %s 拍、画上 %s 拍，到下一帧开头最慢 %s 毫秒，离底最多 %s 像素，两帧之间最长 %s 毫秒"
+            % (len(steps), sum(1 for x in steps if x.get("ok")), slow + 1, steps[slow].get("ms") if slow >= 0 else None,
+               steps[12].get("ms") if len(steps) > 12 else None, (lv.get("heal") or {}).get("opens"),
+               len(st.get("beats") or []), len(beats), worst("frame"), worst("gap"), (st.get("frames") or {}).get("max")))
+
+
+def _m04e_line(label, r):
+    """一份探针结果的结论行：(哪个源, 过没过, 量到了什么)。"""
+    m = r.get("measured") or {}
+    sc = m.get("scroll") or {}
+    rf, fx, rl = m.get("rail_first") or {}, m.get("rail_far") or {}, m.get("rail") or {}
+    return (label, "PASS" if r.get("ok") else "FAIL",
+            "全量 %s 行；首屏 %s 毫秒，这一拍导轨 %s 枚（清单 %s 项、手里 %s 行）；取到头 %s 毫秒、%s 页；"
+            "滚到底 %s 步 %s 毫秒，两帧之间最长 %s 毫秒、最长的长任务 %s 毫秒，挂着的行最多 %s、回合最多 %s；"
+            "历史都在手里时导轨 %s 枚逐枚点最慢一跳 %s 毫秒；只有一窗时点窗口之外的第 %s 枚 %s 毫秒、"
+            "点第一问 %s 毫秒；%s；%s；分段计时 %s；问题=%s"
+            % (r.get("shape", {}).get("rows"), m.get("first_ms"), rf.get("ticks"), rf.get("list"), rf.get("proj"),
+               m.get("to_top_ms"), m.get("pages"),
+               sc.get("steps"), sc.get("ms"), sc.get("worst_gap_ms"), sc.get("longest_task_ms"),
+               sc.get("mounted_max"), sc.get("units_max"),
+               rl.get("ticks"), rl.get("slowest"), fx.get("k"), fx.get("ms"), (fx.get("first") or {}).get("ms"),
+               _sub_line(r), _live_line(r), r.get("clock"), r.get("problems")))
+
+
+def m04e_big_session(base=None, with_real=True):
+    """M04e：超大会话在新画法的会话流上的表现（big_probe：连续工作一整天的会话经接口桩喂给真实页面，不依赖应用）。
+    切到首屏、往前取到头、从头滚到底三段的耗时与挂着的行数都有上限，期间 0 异常；导轨在首屏这一拍就照快照带的清单
+    画齐，历史都在手里时逐枚点落点都对，只有尾部一窗时点窗口之外的那一枚先把历史取到那个回合再跳。两个数据源各跑一遍：合成的，
+    与本会话真实的回合清单（只留工程内 .temp，不在就只有合成的那份）。base：合成那一份已经跑过的结果（给了就
+    不再跑）；with_real 为假只要合成的那一份。
+    实时是第四趟：手里只有尾部一窗的时候接口桩一步一步推增量帧（回合起跑、工具与子代理起跑、注册表比投影先说它结束、
+    回合收尾、续派、点停止之后后端的中断帧、压缩），会话页跟着记的账逐笔对——最近工具、回合历史、子代理档案、发给
+    子代理的消息、待办清单；行跟着档案停，点停止之后消息区里没有游离的行。另量三笔：自愈检查跑过之后子代理窗格没被
+    重开；续派的消息在窗格关掉再开之后还在；逐字趟——单独开的回合里一条思考行点开着逐字流出，每一拍长高了到达的那一帧
+    就贴着底、动的只有这一行、每拍从帧进仓库到下一帧开头多久。"""
+    name = "超大会话：首屏 / 取到头 / 滚到底 / 实时"
+    lines, skips = [], []
+    for label, real in (("合成", None), ("本会话", big_probe.REAL_TURNS)):
+        if real and not (with_real and os.path.isfile(real)):
+            continue
+        try:
+            r = base if (base is not None and not real) else big_probe.probe(real=real)
+        except Exception as e:
+            return result("M04e", name, "L1", "P1", "SKIP", "%s：探针失败 %r" % (label, e))
+        if r.get("skip"):
+            skips.append("%s：%s" % (label, r["skip"]))
+            continue
+        lines.append(_m04e_line(label, r))
+    if not lines:
+        return result("M04e", name, "L1", "P1", "SKIP", "；".join(skips))
+    return result("M04e", name, "L1", "P1", "PASS" if all(s == "PASS" for _, s, _ in lines) else "FAIL",
+                  " | ".join("%s %s：%s" % (label, s, d) for label, s, d in lines))
 
 
 def _page(**kw):
@@ -203,7 +286,7 @@ def _skip_all(out, rows):
 
 def run():
     out = [m04_boot_clean(), m04b_cdp_paths_without_backend(),
-           m04c_boot_fault_shows_error(), m04d_splash_waits_for_ui()]
+           m04c_boot_fault_shows_error(), m04d_splash_waits_for_ui(), m04e_big_session()]
     pg = _page()
     if pg is None:
         return _skip_all(out, [

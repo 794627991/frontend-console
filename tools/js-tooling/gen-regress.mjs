@@ -91,8 +91,9 @@ function pyStrings(src) {
 // 弱形态对全小写的名字只提示不进名单——回归脚本把页面求值结果按键名取值
 // （`x.get("open")`、`x["kind"] == "shell"`）、注释里写文件路径（core/shell.js），
 // 这些 Python 字符串撞上工程的全小写短名（open / shell / state）不是取用；而
-// 工程的界面函数名都带下划线或大写字母（_vcsHistOpen / renderHistLine），对它们
-// 弱形态一样算数。新增的弱命中会在 stderr 提示，确认是误撞后登记进 BARE_IGNORE。
+// 工程的界面函数名基本都带下划线或大写字母（_vcsHistOpen / renderHistLine），对它们
+// 弱形态一样算数；个别全小写的短名（el / ico）撞上了就登记。新增的弱命中会在 stderr 提示，
+// 确认是误撞后登记进 BARE_IGNORE。
 const BARE_CALL = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;      // foo(          前面不是 . ：不是属性访问
 const BARE_TYPE = /\btypeof\s+([A-Za-z_$][\w$]*)/g;             // typeof foo
 const BARE_PROP = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\./g;        // foo.bar       对象型导出（_HG.flowEl）
@@ -104,6 +105,7 @@ const BARE_IGNORE = new Map([
   ['open', 'test_l2_extra.py / test_l2_vcs.py 的字典键 "open"'],
   ['root', 'test_l2_vcs.py 的字典键 "root"'],
   ['sid', 'test_l3_harness.py 的字典键 "sid"'],
+  ['el', 'test_l3_harness.py 内嵌脚本里自己声明的局部变量 el（输入框）；与 flow/kit.js 导出的同名建元素函数无关'],
 ]);
 
 const regDir = path.join(ROOT, 'tests', 'regression');

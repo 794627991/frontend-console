@@ -222,7 +222,7 @@ import { _hgAg } from './registry.js';
     const _runDescs = new Set();
     // （用户实锤「sendmessage 后变成 6 个子代理」）：档案级链去重——
     // 同 agentId/taskId 的多把键（原 tid/包装 tid/agentId 冷档）只留第一份
-    //（续派归并在源头：v4bridge _applyOne 并入原档；此处只兜注册表 Sync
+    //（续派归并在源头：flow/agentfile.js 的 resumeAgent 并入原档；此处只兜注册表 Sync
     // 与 live 归并的时序缝隙）。优先保 done=false 的一份：先扫一遍把运行中
     // 链键收进集合，第二遍产出行时让位
     const _chainLive = new Set();
@@ -275,11 +275,11 @@ import { _hgAg } from './registry.js';
   }
   let _dirExpanded = false;   // 已结束区折叠态（>20 条时默认收起）
   function _subDirRowHtml(r) {
-    // 状态三态（对照 StatusIcon）：运行 spinner / 成功 ✓ / 失败 ✗ / 中断 ⏹
+    // 状态三态（对照 StatusIcon）：运行 spinner / 成功 ✓ / 失败 ✗ / 叫停 ⏹
     const _run = !r.done;
     const st = _run ? 'run' : (r.interrupted ? 'stop' : (r.err ? 'err' : 'ok'));
     const stIco = { run: '◐', ok: '✓', err: '✗', stop: '⏹' }[st];
-    const stTxt = { run: '运行中', ok: '已完成', err: '已失败', stop: '已中断' }[st];
+    const stTxt = { run: '运行中', ok: '已完成', err: '已失败', stop: '已停止' }[st];
     const title = ((_AGENT_LABEL[r.type] || r.type || '子代理') +
       (r.desc ? ' · ' + r.desc : '')).slice(0, 80);
     const sum = String(r.result || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -675,7 +675,7 @@ function bindSubResize(el, deps) {
   // =旧轮定格（已工作 X）+开新轮，消息气泡插新轮前 → 消息N+已工作N+结论N 时序
   function _subUserInto(tb, text) {
     let t = tb.t;
-    // （双源合一，对向：v4bridge user 行同款）：子 feed 的 user 增量
+    // （双源合一，对向：与会话流窗格里来向消息的销账同款，见 flow/notelog.js）：子 feed 的 user 增量
     // （CLI 包装形文本）可能先到并已建轮插泡——原文队列后到时 60 字包含
     // 比对命中即跳过，不再二次切轮/插泡（防消息重复+幽灵空轮的反向时序）
     const _h60 = String(text || '').trim().slice(0, 60);
@@ -994,7 +994,7 @@ function bindSubResize(el, deps) {
           // 被逐出 tab 的 v4 子 store 同步关（el 随 sc.remove 脱离 DOM，
           // 此后无人能按 el 匹配到它——不关=EventSource 永久泄漏连接）
           try {
-            if (otb && V4Main.on() && otb.sc)
+            if (otb && otb.sc)
               V4Main.subClose(otb.sc);
           } catch (_) {}
           if (otb && otb.tick) { clearInterval(otb.tick); otb.tick = null; }
@@ -1010,10 +1010,10 @@ function bindSubResize(el, deps) {
       // 冲 live 来向消息队列（tid 键 + 已绑 agentId 键）
       _subUserFlush(tid);
       if (_ag.taskId) _subUserFlush(_ag.taskId);
-      // 定稿收口全由 v4bridge 子引擎驱动（自有 _subTick，快照整建
-      // 时接管），不起非 v4 tick（曾与 state.final 定稿打架）。即时头画
-      // 保留：run 态先按档案 t0 画一次头，消除首快照
-      // 到达前秒表冻结在 0s 的空窗——秒表跳动由 bridge 的 _subTick 接管
+      // 定稿收口全由会话流的窗格驱动（V4Main.subOpen 挂进来的那一套，见
+      // flow/convhost.js 的子窗格那一侧），这里不起自己的 tick（曾与定稿打架）。
+      // 即时头画保留：run 态先按档案 t0 画一次头，消除首快照到达前秒表冻结在
+      // 0s 的空窗——秒表跳动由会话流自己接管
       if (_sub.tabs[tid].run && _ag.t0) {
         // 档案 t0 才预置——miss 时保持 t0=0 让 _subRebuild 锚到
         // 首行真实 ts（t0 缺失不编造，编造=秒表虚起算）
@@ -1236,17 +1236,15 @@ function bindSubResize(el, deps) {
     // v4 归一管线：数据=子投影（快照铺底+delta 实时续流），
     // 渲染=bridge 子引擎（复用本文件 subpane kit，落点只在窗格容器——绝不
     // 触碰主窗 _histRender/_hgRowAdd，「子代理内容混进主窗」结构性根治）。
-    // 空快照时 bridge 自带三级兜底（/subagent_replay→未找到+档案结论）
+    // 空快照时宿主自己写「这个子代理还没有内容」并重对齐（store.realign）
     // ——打开必有内容（无条件显示）。
-    {  // 子代理数据=子投影（快照铺底+delta 续流），渲染=bridge 子引擎
+    {  // 子代理数据=子投影（快照铺底+delta 续流），渲染=会话流（与主窗同一套）
       sc.dataset.replayed = agentId;
-      // 传 conclusion 容器：只传 {tid,type,desc} 的话 v4main 兜底 null →
-      // v4bridge 的两段 conclEl 渲染恒为死代码。
-      // （当前结论由 _paintConcl→t.concl 承担，本传参是让两条通路同口径
-      // 收敛，避免下次改动误判哪条是活的。）
-      var _ctb = _sub.tabs[tid];
-      V4Main.subOpen(sc, agentId, { tid: tid, type: type, desc: desc,
-                                    conclEl: (_ctb && _ctb.t && _ctb.t.concl) || null });
+      V4Main.subOpen(sc, agentId, { tid: tid, type: type, desc: desc });
+      // 会话流画的窗格数据源是它自己的订阅连接：没有旧式 tick、不铺旧底、也不写 t.v4——给 tab
+      // 记上一笔，自愈检查才知道它是健康的（见 _subState）；认不出来的话每几秒当成空壳重开一次，每重开一次都是
+      // 重新取一份全量投影、视图整个重建
+      if (_sub.tabs[tid]) _sub.tabs[tid].conv = true;
       _sub.manual = true;
       return;
     }
@@ -1259,7 +1257,7 @@ function bindSubResize(el, deps) {
            CSS 的 display:flex 让它们全部可见 → 多份内容在窗格里堆叠）；
         ② 按激活 tab 的档位写宽度（伪 tab 窄档 / 实代理宽档）；
         ③ V4Main.subFocus（新 tab 的 store 起流，其余 pause——漏了会让
-           可见 tab 的 store 被 v4bridge 的 subOpen 副作用 pause 且永不恢复，
+           可见 tab 的 store 被 subOpen 的副作用 pause 且永不恢复，
            窗格再也收不到新内容）。
       silent 补建后调用它一次即可，不需要切 tab、不需要滚动、不需要重绘目录。
   */
@@ -1268,8 +1266,7 @@ function bindSubResize(el, deps) {
     _subBodyEl.querySelectorAll('.hg-sub-msgs').forEach(x =>
       x.style.display = x.dataset.tid === tid ? '' : 'none');
     _hgSubPctApply(_hgSubPctGet());
-    if (V4Main.on && V4Main.on()
-        && V4Main.subFocus) { try { V4Main.subFocus(tid); } catch (_) {} }
+    if (V4Main.subFocus) { try { V4Main.subFocus(tid); } catch (_) {} }
   }
 
   function _subActivate(tid) {
@@ -1424,8 +1421,9 @@ function bindSubResize(el, deps) {
     if (tb.t && tb.t.done) return 'final';
     // v4 pane 的健康源=store 连接（bridge 自带秒表+delta 续流），无
     // 旧式 tick 可停——按 live 判定且不触发 tick 死自愈（下方 tick 健康条件
-    // 同步放行 v4），4s ensure 重开循环构造性消失
-    if (tb.t && tb.t.v4) return 'live';
+    // 同步放行 v4），4s ensure 重开循环构造性消失。会话流画的窗格（React，tab 上的 conv）
+    // 同理：它没有旧式的时间线对象可查
+    if (tb.conv || (tb.t && tb.t.v4)) return 'live';
     if (!tb.t) return 'shell';
     if (!tb.rpN) return 'shell';
     return 'live';
@@ -1446,7 +1444,7 @@ function bindSubResize(el, deps) {
       const st = _subState(tb);
       // v4 pane 无旧式 tick——live+store 即健康（tick 死自愈只属旧管线）
       if (st === 'final' || st === 'none'
-          || (st === 'live' && (tb.tick || (tb.t && tb.t.v4)))) continue;
+          || (st === 'live' && (tb.tick || tb.conv || (tb.t && tb.t.v4)))) continue;
       try {
         // 自愈防线走 _subEnsure（唯一入口）；shell（空壳/从未铺底）
         // 或 tick 死的 live → ensure 管（铺底+复活，内置 3s 节流）；档案

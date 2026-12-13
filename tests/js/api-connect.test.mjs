@@ -72,7 +72,7 @@ function boot({ fetchImpl, ss = new Map(), hasAction = true } = {}) {
 const LIST = [
   { id: 'company-gateway', name: '公司网关', recommend: true, flagship: 'f0', fast: 'a0' },
   { id: 'deepseek', name: 'DeepSeek', recommend: true, flagship: 'deepseek-v4-pro', fast: 'deepseek-flash',
-    key_url: 'https://k.example', vision: 'deepseek-flash' },
+    key_url: 'https://k.example' },
 ];
 const body = (extra) => JSON.stringify(Object.assign(
   { ok: true, providers: LIST, default: 'deepseek', configured: false, active: '' }, extra || {}));

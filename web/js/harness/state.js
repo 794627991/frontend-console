@@ -4,7 +4,6 @@
 
 import { _HG } from './base.js';
 import { _turnHeadStop, phStopTimer } from './groups.js';
-import { _hgPeerLineStop } from './relay.js';
 import { endThinking } from './hist.js';
 import { _subReset } from './subpane.js';
 import { _hgDiag, _hgRailSync } from './main.js';
@@ -45,8 +44,6 @@ let _subTabsEl;
 let _subBodyEl;
 let _subRes;
 let _subX;
-let visIndEl;
-let visBtnEl;
 
   // （用户指路：走既有 ⓘ 诊断弹窗——顶栏小圆钮，点击显示版本+
   // 诊断日志流水）：子代理切会话同步观测写进 _hgDiag 环形日志，触发时
@@ -88,9 +85,6 @@ let visBtnEl;
     _HG.histAll = null; _HG.histStart = 0; _HG.histCursor = 0;
     _HG.archivedTurns = 0;   // 归档轮数随清场归零（切会话由 hist 重算）
     _HG.todos = null; _HG.agents = null; _HG.dyn = null;
-    // 识图 pending 线随清场收（switchTo 重置块同款——两处必须同步）
-    Object.values(_HG.visionCalls || {}).forEach(_hgPeerLineStop);
-    _HG.visionCalls = null;
     _HG.proj = null;   // 投影随清场作废（snapshot 重放将重建）
     _subReset();
     _HG.think = null; _HG.noScroll = false; _HG.openState = null;
@@ -162,12 +156,10 @@ export function set_qDrag(v) { qDrag = v; return v; }
 export function set_queueEl(v) { queueEl = v; return v; }
 export function set_quoteBodyEl(v) { quoteBodyEl = v; return v; }
 export function set_quoteEl(v) { quoteEl = v; return v; }
-export function set_visBtnEl(v) { visBtnEl = v; return v; }
-export function set_visIndEl(v) { visIndEl = v; return v; }
 
 export { _hgHasHistory, _hgSseResetLocal, _hgSyncAudit, saveCache, _codeIO, _dynRaf, _hgActEl, _hgAskDockEl };
 export { _hgAttsEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgCwdEl, _hgFileEl, _hgFlow };
 export { _hgInput, _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl };
 export { _hgScrollBottom, _hgSearchEl, _hgSendBtn, _hgStateEl, _hgTitleEl, _hgWrap, _railRaf };
 export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl };
-export { quoteBodyEl, quoteEl, visBtnEl, visIndEl };
+export { quoteBodyEl, quoteEl };

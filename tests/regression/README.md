@@ -6,6 +6,8 @@
 tests/regression/
 ├── run_all.py               # 统一入口（L0/L1/L2/L3 编排 + 报告）
 ├── cdp_lib.py               # CDP 公共库（连接/求值/轮询/异常/截图）+ 回归取用名的取法
+├── big_probe.py             # 超大会话探针（同一条路：合成的那份超大会话经接口桩喂给真实页面，
+│                            #   量首屏 / 取到头 / 滚到底，再一步一步推增量帧量实时；L1 的 M04e）
 ├── boot_probe.py            # 冷启动探针（headless Chrome + 静态服务，不依赖应用）
 │                            #   也是回归名单（regress.js 的 LIVE / WRITABLE）的解析处，
 │                            #   与「全部模块导出名」清单（all_export_names，有 node 现跑

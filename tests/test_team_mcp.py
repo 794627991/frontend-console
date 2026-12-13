@@ -517,7 +517,7 @@ def _cfg_file(sid, perm="auto", **kw):
 
 
 def test_mcp_config_names_the_lead_role():
-    cfg, _ = _cfg_file("lead-session-0001", "auto", include_vision=False, team_role="lead")
+    cfg, _ = _cfg_file("lead-session-0001", "auto", team_role="lead")
     env = cfg["mcpServers"]["harness"]["env"]
     assert env["HARNESS_TEAM_ROLE"] == "lead"
     assert env["HARNESS_SID"] == "lead-session-0001" and env["HARNESS_PERM"] == "auto"
@@ -525,7 +525,7 @@ def test_mcp_config_names_the_lead_role():
 
 
 def test_mcp_config_member_role_drops_ask_user():
-    cfg, _ = _cfg_file("member-session-01", "confirm", include_vision=False, team_role="member")
+    cfg, _ = _cfg_file("member-session-01", "confirm", team_role="member")
     env = cfg["mcpServers"]["harness"]["env"]
     assert env["HARNESS_TEAM_ROLE"] == "member" and env["HARNESS_ASK"] == "0"
     assert env["HARNESS_PERM"] == "confirm"
@@ -533,7 +533,7 @@ def test_mcp_config_member_role_drops_ask_user():
 
 @pytest.mark.parametrize("role", [None, "", "worker", "LEAD"])
 def test_mcp_config_without_a_team_role_has_no_team_variable(role):
-    cfg, _ = _cfg_file("plain-session-01", "auto", include_vision=False, team_role=role)
+    cfg, _ = _cfg_file("plain-session-01", "auto", team_role=role)
     env = cfg["mcpServers"]["harness"]["env"]
     assert "HARNESS_TEAM_ROLE" not in env and "HARNESS_ASK" not in env
     assert "HARNESS_SID" in env
@@ -543,7 +543,7 @@ def test_mcp_config_stays_in_the_state_dir_and_uses_forward_slashes():
     """文件路径用正斜杠（cmd.exe shim 会吞反斜杠转义）；文件落在数据目录的
     harness_ask 下（测试身份下就是隔离沙箱）。"""
     from src import app_state as st
-    cfg, p = _cfg_file("abcdef0123456789ffff", "auto", include_vision=False, team_role="lead")
+    cfg, p = _cfg_file("abcdef0123456789ffff", "auto", team_role="lead")
     assert "\\" not in p
     assert os.path.normcase(os.path.dirname(p)) == os.path.normcase(
         os.path.join(st.STATE_DIR, "harness_ask"))
@@ -556,7 +556,7 @@ def test_mcp_config_stays_in_the_state_dir_and_uses_forward_slashes():
 def test_mcp_config_returns_none_instead_of_raising_when_it_cannot_write(monkeypatch):
     """写不了（这里给一个带路径分隔符、落不进 harness_ask 的会话号）：返回 None，
     由调用方决定怎么办——不许抛，会话启动不能被它挡住。"""
-    assert AK._ask_mcp_cfg_path("slash\\session-01", "auto", include_vision=False) is None
+    assert AK._ask_mcp_cfg_path("slash\\session-01", "auto") is None
 
 
 def test_team_tool_names_match_the_tool_definitions():

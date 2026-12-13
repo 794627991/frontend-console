@@ -12,9 +12,8 @@
   // `interrupted` 是转写 mtime 启发式，只能落定、不能翻案——但
   // **长思考有物理上界**。超过 30min 无任何事件时「不落盘」不可能还是长
   // 思考，按失联落定（阈值与 relay._PEER_STALE_MS / panel stale 一致）。
-  // registry Sync 与 v4bridge._agentsColdSync 共用本判据，否则两条链拉
-  // 同一接口、谁后到谁赢：Sync 无闸会把长思考直接落 done（违反「后台还在
-  // 运行就无条件同步」）。
+  // registry Sync 的几个写点共用本判据：哪个写点没过闸，就会把长思考直接落
+  // done（违反「后台还在运行就无条件同步」）。
 import { _HG } from './base.js';
 import { _hgAgentRowBindAid } from './tools.js';
 import { _hgAgentRowFindByDesc, _hgAgentRowTimerRestart } from './sessions.js';
@@ -23,9 +22,8 @@ import { guard } from '../core/guard.js';
   var _REG_STALE_MS = 30 * 60 * 1000;
   // sAt（可选）= 本轮续派发出的时刻。给了就带轮次栅栏：服务端时间早于它
   // = 看到的是**上一轮**的终态（续派新轮刚起、投影没追上），不得落定。
-  // 三处写点（_hgRegToLocal 主路 / pending 分支 / v4bridge 冷同步）共用
-  // 同一个实现，否则「谁后到谁赢」——Sync 无栅栏会把刚复活的链落定，
-  // 而冷同步的栅栏因 `if (!a.done)` 永远没机会纠正。
+  // Sync 的两处写点（_hgRegToLocal 主路 / pending 分支）共用同一个实现，
+  // 否则 pending 那一处会把刚复活的链落定。
   function _regInterruptedStale(e, sAt) {
     if (!e || String(e.status || '') !== 'interrupted') return false;
     // 必须取**服务端**时间：本地 a.t0 常是补建时刻（_agentFile 的
@@ -173,7 +171,7 @@ import { guard } from '../core/guard.js';
       _HG.tidMap = j.tidMap || {};
       // aidKey 反查索引随 Sync 重建——Sync 后档案键=
       // agentId（自指），live 期键=首见 tid（tidMap 在 live 期的写点在
-      // v4bridge.js 建档的那几处，aidKey 只在此重建）
+      // flow/agentfile.js 建档的那几处，aidKey 只在此重建）
       const ak = {};
       for (const t in _HG.tidMap) {
         const aid2 = _HG.tidMap[t];
@@ -266,7 +264,7 @@ import { guard } from '../core/guard.js';
         // 后端条目仍报 running，整条替换会把 stopped 清成 false，目录/行卡
         // 重回「运行中」或「完成」。单向：本地 true 恒保留；后端 stopped
         // 由 _hgRegToLocal 自己带。
-        // **多键解析**：live 期档案以 tid 为键（v4bridge/reducer 建档），
+        // **多键解析**：live 期档案以 tid 为键（flow/agentfile.js 与旧消息流建档），
         // 投影键是 agentId——只有「上一次 Sync 已重建成 agentId 键」后才
         // 对齐。首个 Sync 前只用 live[k] 恒 undefined，本地 stopped 与
         // 保险② 双双失效（实测：用户主动停止的档被翻回运行中）。
@@ -340,24 +338,61 @@ import { guard } from '../core/guard.js';
         }
       })();
       _HG.agents = agents;
-      // 视图联动：行卡回绑（agentline 秒表复活/运行徽章覆写假完成）——
-      // 注册表 running 条目按 taskId 找行
-      for (const aid in agents) {
-        const a = agents[aid];
-        if (a.done || !a.taskId) continue;
-        const row = (_HG.rowById || {})[aid] || _hgAgentRowFindByDesc(a);
-        if (row && row.classList.contains('agentline')) {
-          row.dataset.tid = aid;
-          _HG.rowById[aid] = row;
-          if (!row.dataset.hgSubr) row.dataset.hgSubr = a.taskId;
-          try { _hgAgentRowBindAid(aid, row); } catch (_) {}
-          // 只传档案 t0，fresh now 兜底撤（行上 memo 在 restart 侧
-          // 兜底，秒表不被同步链重置）
-          _hgAgentRowTimerRestart(row, a.t0);
-        }
-      }
+      _regRowBind(agents);
+      _regRplBackfill(_HG.tidMap, j.agents || {});
+      notifyAgentFiles();
       if (!(opts && opts.quiet)) renderSideStatus();
     } catch (_) {}
+  }
+  // 视图联动：行卡回绑（agentline 秒表复活/运行徽章覆写假完成）——
+  // 注册表 running 条目按 taskId 找行
+  function _regRowBind(agents) {
+    for (const aid in agents) {
+      const a = agents[aid];
+      if (a.done || !a.taskId) continue;
+      const row = (_HG.rowById || {})[aid] || _hgAgentRowFindByDesc(a);
+      if (row && row.classList.contains('agentline')) {
+        row.dataset.tid = aid;
+        _HG.rowById[aid] = row;
+        if (!row.dataset.hgSubr) row.dataset.hgSubr = a.taskId;
+        try { _hgAgentRowBindAid(aid, row); } catch (_) {}
+        // 只传档案 t0，fresh now 兜底撤（行上 memo 在 restart 侧
+        // 兜底，秒表不被同步链重置）
+        _hgAgentRowTimerRestart(row, a.t0);
+      }
+    }
+  }
+  // 子智能体目录的回放档按「类型 + 描述」列历史子代理，有的带不上代理号（派发那一刻还不知道），点开窗格却要它。
+  // 按注册表的调用号对照补上：类型相同、描述的前 40 个字相同就算同一条路；已经有代理号的不动
+  function _regRplBackfill(tm, ags) {
+    const rpl = (_HG.dyn && _HG.dyn.agentsRpl) || [];
+    if (!rpl.length) return;
+    for (const tid in tm || {}) {
+      const aid = tm[tid];
+      const ent = ags[aid];
+      if (!ent) continue;
+      for (const r of rpl) {
+        if (!r.agentId && r.type === (ent.type || 'Task')
+            && String(r.desc || '').slice(0, 40) === String(ent.desc || '').slice(0, 40)) {
+          r.agentId = aid;
+          if (!r.taskId) r.taskId = aid;
+        }
+      }
+    }
+  }
+  // 档案整份换过之后要告诉会话流的视图：它按档案认哪些子代理已经结束，投影里还说是运行中的行不再显示在跑。
+  // 登记口只有一个，视图建的时候登记、拆的时候摘；没人登记就什么都不做
+  var _fileSink = null;
+  // 返回摘除自己的那一个：摘的时候只摘自己登记的这一份（视图换了之后，别的视图登记的不动）
+  function setAgentFileSink(fn) {
+    const mine = (typeof fn === 'function') ? fn : null;
+    _fileSink = mine;
+    return () => { if (_fileSink === mine) _fileSink = null; };
+  }
+  function notifyAgentFiles() {
+    if (!_fileSink) return;
+    try { _fileSink(); }
+    catch (e) { console.error('[registry] 档案的订阅者出错', e); }
   }
   let _regSyncTimer = null;
   function _hgRegSyncSoon(sid) {
@@ -372,4 +407,4 @@ import { guard } from '../core/guard.js';
     }, 2000);
   }
 
-export { _hgAg, _regInterruptedStale, _hgRegSync, _hgRegSyncSoon };
+export { _hgAg, _regInterruptedStale, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles, setAgentFileSink };

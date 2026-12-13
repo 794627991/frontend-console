@@ -113,6 +113,7 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
 <title>前端控制台</title>
 <link rel="stylesheet" href="web/style/base.css?v=__HG_VER__">
 <link rel="stylesheet" href="web/style/harness.css?v=__HG_VER__">
+<link rel="stylesheet" href="web/style/flow.css?v=__HG_VER__">
 <link rel="stylesheet" href="web/style/editor.css?v=__HG_VER__">
 <link rel="stylesheet" href="web/style/terminal.css?v=__HG_VER__">
 <link rel="stylesheet" href="web/style/vcs.css?v=__HG_VER__">
@@ -621,6 +622,9 @@ html.fc-ui-ready .startup-splash { opacity: 0; pointer-events: none; }
           （chunk-XUHSQ3GF.js 的 virtualizer），浏览器没有 process → ReferenceError。
        2. importmap —— xlsx-engine 的 dist 有裸模块引用（fflate 等），浏览器只认
           带 / ./ ../ 的说明符。实测：不补这两条必失败。
+       会话流组件（React、@tanstack/react-virtual）同理，表在 tools/web-build/bare-names.mjs，
+       这里必须与它一致（守卫 tests/test_web_build.py 比对）。React 只许有这一个实例：
+       组件与 react-dom 里的 "react" 必须解析到同一个文件。
      位置：必须早于本文件第一个 module 入口脚本（web/js/main.js）。 -->
 <script>
 window.process = window.process || { env: { NODE_ENV: 'production' } };
@@ -628,7 +632,13 @@ window.process = window.process || { env: { NODE_ENV: 'production' } };
 <script type="importmap">
 {
   "imports": {
-    "fflate": "/vendor/xlsx-engine/fflate/browser.js"
+    "fflate": "/vendor/xlsx-engine/fflate/browser.js",
+    "react": "/vendor/react/react.js",
+    "react/jsx-runtime": "/vendor/react/jsx-runtime.js",
+    "react-dom": "/vendor/react-dom/index.js",
+    "react-dom/client": "/vendor/react-dom/client.js",
+    "react-dom/server": "/vendor/react-dom/server.js",
+    "@tanstack/react-virtual": "/vendor/tanstack-virtual/react-virtual.js"
   }
 }
 </script>

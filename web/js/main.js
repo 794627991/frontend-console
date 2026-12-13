@@ -100,7 +100,6 @@ import './harness/fx.js';
 // 接口就是 window.V4P，不转 import / export；v4store 经副作用依赖它
 import './harness/v4proto.js';
 import './harness/v4store.js';
-import './harness/v4bridge.js';
 import './harness/v4main.js';
 import './harness/histcache.js';
 import './harness/sessions.js';

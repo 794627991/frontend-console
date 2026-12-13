@@ -7,6 +7,7 @@ import { attChipsHtml, mdBubble, plainBubble } from './ask-md.js';
 import { _hgFmtDur, _histLazyDrop, endThinking, isNearBottom } from './hist.js';
 import { _tlExpFlush } from './tools.js';
 import { _hgRailSync } from './main.js';
+import { turnSourceIcon, turnSourceText } from './turnsource.js';
   function grpFromDom(root, thinkBox, execBox) {
     // ZCode 式回合结构——.h-grp-proc{ .h-turn-head(已工作 Ns › 折叠头) +
     // .h-turn-body{ .h-drawer.think + .h-tl(内联工具时间线) } }。execBox 仅
@@ -153,16 +154,13 @@ import { _hgRailSync } from './main.js';
   function _turnHeadSubPaint(g) {
     if (!g || !g.headSub) return;
     const segN = thinkSegCount(g);
-    // visionN 单列「N 识图」（按 values 求和会把它并入工具数），其余 counts 合计为工具数
-    const visN = (g.counts && g.counts.visionN) || 0;
     const toolN = (g.counts ? Object.entries(g.counts)
-      // toolN 合计排除 visionN+askN——askN 单列「M 提问」（不排除会双计进工具数）
-      .filter(([k]) => k !== 'visionN' && k !== 'askN')
+      // toolN 合计排除 askN——askN 单列「M 提问」（不排除会双计进工具数）
+      .filter(([k]) => k !== 'askN')
       .reduce((a, [, b]) => a + b, 0) : 0);
     const parts = [];
     if (segN) parts.push(segN + ' 思考');
     if (toolN) parts.push(toolN + ' 工具');
-    if (visN) parts.push(visN + ' 识图');
     // （用户实锤「刷新又没了」）：改读组 counts.askN 持久计数
     // （live=askRender 建卡 +1；hist=renderHistTool 渲染转写 ask 行 +1，
     // 两路互斥），刷新/重渲后计数仍在；「待答」（dock 未答卡）与「N 提问」
@@ -758,9 +756,12 @@ import { _hgRailSync } from './main.js';
     } catch (_) { return 0; }
   }
 
-  function renderUser(text, images, files, live, tsMs) {
-    // 真新用户消息=真回合边界——撤销压缩续跑标志，压缩后紧跟的
-    // 新提问不许误接回旧组；只清归属本会话的标志（防误清别的会话的）。
+  // 回合边界——新的一个回合开始：此前展开的已完成组收起、上一组定稿、下一组的
+  // 起点与时间条、裁掉超额的旧回合。用户回合（renderUser）与被叫醒的回合
+  // （renderTurnSource）共用，区别只在谁给出这个边界的时刻
+  function turnBoundary(tsMs, live) {
+    // 撤销压缩续跑标志——新回合开始后不许误接回压缩前的旧组；只清归属本会话
+    // 的标志（防误清别的会话的）
     if (_HG.compactResume && _HG.compactResume === _HG.sid) _HG.compactResume = null;   // 真值前置
     // （用户实锤「多轮来回后已完成的工作不会自动收起」）：真新
     // 回合=注意力已转移——此前展开的已完成组（含用户点开过的 userToggled，
@@ -772,9 +773,9 @@ import { _hgRailSync } from './main.js';
         if (tb) tb.classList.add('closed');
       });
     // 定稿带回合终点——回放用该回合最后一次活动的行 ts
-    //（_HG.histActTs，renderHistLine 逐行维护；user 行自身不算活动）——
-    // 工时=回合真实工作窗，不含「回合结束到用户下一条消息」的阅读空闲
-    //（endTs 取下一条 user ts 会虚增工时）；live 用当下时刻
+    //（_HG.histActTs，renderHistLine 逐行维护；给出边界的那一行自身不算活动）——
+    // 工时=回合真实工作窗，不含「回合结束到下一回合开始」的空闲
+    //（endTs 取下一条边界的 ts 会虚增工时）；live 用当下时刻
     grpFinalize(false, {
       endTs: (live === false)
         ? ((_HG.histActTs > 0 ? _HG.histActTs : (tsMs > 0 ? tsMs : Date.now())))
@@ -783,16 +784,33 @@ import { _hgRailSync } from './main.js';
       turnEnd: true,            // 回合边界——上回合最终正文留在折叠头外
     });
     _HG.pendingTurnT0 = (tsMs > 0 && live === false) ? tsMs : 0;   // live 记 0（grpEnsure 取当下）；回放缺 ts 保持 0→undefined
-    _maybeTimeBar(tsMs || Date.now());        // 微信式时间条（气泡前）
+    _maybeTimeBar(tsMs || Date.now());        // 微信式时间条（回合前）
     endThinking();
     // （用户需求「单会话超 20 轮进只读」）：主窗口只保留最近 20 轮
     // ——超出的从 DOM 移除（转写仍完整，只读模式拉全量可看）。每次新回合
-    // 边界（用户发消息）时裁剪一次
+    // 边界时裁剪一次
     _trimOldTurns();
     _tlExpFlush(!!_HG.openState);   // 回合边界定稿上回合查阅组——思考不断组后，
-                                    // 开放组的头部定格必须由用户行兜底
+                                    // 开放组的头部定格必须由边界行兜底
                                     //（头部定格为桶汇总 + 回放态自动收起）
     _HG.asstText = false;                     // 本轮 AI 尚未输出文本（占位/组头判据）
+  }
+
+  // 被叫醒的回合的边界与来源行（用户拍板「独立回合，带来源头」）：成员回报、
+  // 后台任务完成开的回合没有用户气泡，上一组在这里定稿、之后的工作进新组，
+  // 这一弱化的系统行说明它由谁叫醒
+  function renderTurnSource(origin, tsMs, live) {
+    turnBoundary(tsMs, live);
+    const d = document.createElement('div');
+    d.className = 'h-switch hg-turnsrc';
+    d.innerHTML = '<span></span><i><span style="vertical-align:-2.5px">'
+      + (ICO16[turnSourceIcon(origin)] || '') + '</span> '
+      + esc(turnSourceText(origin)) + '</i><span></span>';
+    addRow(d);
+  }
+
+  function renderUser(text, images, files, live, tsMs) {
+    turnBoundary(tsMs, live);
     const d = document.createElement('div');
     d.className = 'h-msg user';
     if (images?.length || files?.length) {
@@ -930,4 +948,4 @@ import { _hgRailSync } from './main.js';
 
 export { _hgAvaCls, _hgRollbackTurn, _hgTailAdopt, _hgTurnDurTxt, _hgTurnReopen, _histCollapseOffscreen, _trimOldTurns, _turnHeadShow };
 export { _turnHeadStop, _turnHeadSubPaint, addRow, drawerAppend, drawerCount, grpEnsure, grpFinalize, phResume };
-export { phStopTimer, renderAsst, renderUser, thinkSegCount, thinkSegCountSet };
+export { phStopTimer, renderAsst, renderTurnSource, renderUser, thinkSegCount, thinkSegCountSet };

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""harness.routes —— harness 会话的 HTTP 路由（/api/harness/*）：连接与发送、回退与救援、上下文与模型、子代理投影与回放、识图配置、技能与附件。"""
+"""harness.routes —— harness 会话的 HTTP 路由（/api/harness/*）：连接与发送、回退与救援、上下文与模型、子代理投影与回放、技能与附件。"""
 import base64
 import json
 import os
@@ -18,8 +18,7 @@ from .consts import _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessio
 from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
 from .models import available_models
 from .session import HarnessSession, _profile_for_conn, _session_ctx_used, _session_ctx_window
-from .transcript import _subagent_rows_for, _subagent_transcript_candidates, transcript_for
-from .vision import _MM_PROBE_LOCK, _VISION_KEY, _mm_probe_key, _mm_probe_model, _mm_probed_load, _model_is_multimodal, _vision_load, _vision_save
+from .transcript import _dln_inject, _subagent_transcript_candidates, transcript_for
 from src.core import capability as _cap
 
 
@@ -46,7 +45,6 @@ def harness_connect():
             return jsonify({"ok": False, "err": "会话不存在"}), 404
         if not s.alive and not s.revive_if_dead():
             return jsonify({"ok": False, "err": "会话已失效（无法恢复上下文）"}), 400
-        # 识图走 MCP 通道（注入所有会话），连接时不再拉识图会话
         return jsonify({"ok": True, "port_id": s.port_id, "sid": s.sid, "kind": "harness",
                         "cwd": s.cwd, "model": s.model, "title": s.title,
                         "scheme": s.scheme or ""})
@@ -653,8 +651,8 @@ def harness_rewind():
     # 出 500 HTML（违反全路由 JSON 错误形态）。先杀，截断失败也返回 400
     s.kill_proc(quiet=True)
     s.invalidate_ctx_usage()                  # 用量读数与实报窗口作废（守卫/窗口判定重算）
-    # quiet 杀吞 exit/turn_error → _turn_id 悬挂会让 _reconcile_live 恒判 busy
-    # （末组头假「工作中」）且下回合 send 复用旧 tid 不发 turn_started——随杀即清
+    # quiet 杀吞 exit/turn_error → _turn_id 悬挂：下回合 send 复用旧 tid 不发
+    # turn_started，重建时那个回合也被当成还在飞——随杀即清
     try:
         s._turn_id = ""
     except Exception:
@@ -837,7 +835,7 @@ def harness_set_model():
 
     claude 进程的 --model 与端点配置都是启动参数，活进程改不了——做法是 quiet 杀掉 +
     --resume 同一 session_id 重启：上下文连续，新模型下次回复即生效。
-    引导词随 start() 按新模型重新生成（多模态直读/识图转交口径跟着变）。
+    引导词随 start() 重新生成。
     前端收 model_switched 事件渲染分割线。
 
     多方案并存：可以切到**任一方案的任一模型**——新进程的端点、
@@ -911,29 +909,93 @@ def harness_set_model():
         s.revive_if_dead(fresh=True)     # 失败无妨：下次 send 前仍会 revive
     s.scheme = target_conn or s.scheme
     s.sync_meta()
-    # 用户铁令「切模型必须确保提示词换对」：切换即把新模型的识图口径显性写进
-    # 对话流（进转写=进上下文）——盖掉历史里旧模型时代的 analyze_image 调用
-    # 惯性（resume 保留的历史会让新模型模仿旧工具调用，实测连环触发不存在的
-    # 工具）。文案与 session.py 的自动切换共用 _vision_note_for（两处各写一份
-    # 迟早漂移，导致模型收到的口径与工具列表不符）
-    try:
-        from .session import _vision_note_for
-        _way = _vision_note_for(s.model)
-        # 真注入标记——emit 只进前端事件流（模型看不到），首条消息前置声明才进
-        # CLI jsonl 上下文；两路并存（前端即时可见+模型首条消息起知情）
-        if _way:
-            s._model_switch_note = _way
-            s.emit({"kind": "sysnote",
-                    "text": "[模型切换] 已切换到 %s。识图方式：%s。"
-                            % (s.model or "默认模型", _way)})
-    except Exception:
-        pass
     s.emit({"kind": "model_switched", "text": s.model or "默认模型"})
     return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
                     "window": _session_ctx_window(s)})
 
 
 # ---- v4 投影流 ----
+
+
+def _v4_ack_text(f, mode, to):
+    """ack 帧文本。**循环内换 feed 也必须回 ack**：身份匹配（inc）落地后，
+    前端只认 ack 送来的 inc；循环内三处换 feed（越窗补快照/孤儿替换/epoch
+    换代）若只发 frame 不换 inc，前端就拿着旧实例的 inc 配新实例的 seq——
+    之后每次重连都被判「身份不匹配」→ 永久退化成一断线就整窗快照。"""
+    return "event:ack\ndata: %s\n\n" % json.dumps(
+        {"mode": mode, "epoch": f.epoch, "seq": to, "inc": f.incarnation},
+        ensure_ascii=False)
+
+
+def _v4_deltas_text(f, frm, to, deltas):
+    """deltas 帧文本（同 (from,to) 多订阅者共享一次序列化）。
+    缓存键带 **frame_version**——feed 每次 _commit 必 bump 版本，是
+    「内容已变」的充分判据；只比 (frm,to,len(deltas)) 的话，内容变但条数
+    不变即命中旧文本（实测缓存 {busy:true} vs 实际 {model:NEWER,busy:true}
+    键相同，第二订阅者永久缺 model）。"""
+    _sig = (frm, to, f.frame_version(), len(deltas))
+    c = f._frm_cache
+    if c and c[0] == _sig:
+        return c[1]
+    t = "event:frame\ndata: %s\n\n" % json.dumps(
+        {"kind": "deltas", "fromSeq": frm, "toSeq": to, "deltas": deltas},
+        ensure_ascii=False)
+    f._frm_cache = (_sig, t)
+    return t
+
+
+def _v4_snapshot(f, topic, first=0, tail_rows=0):
+    """snapshot 帧文本（seq、内容版本与范围都不变时复用上次序列化）。返回 (text, seq, 这一份的第一行)。
+    缓存键用 **frame_version**：feed 每次 _commit 后递增，
+    覆盖全部内容变更——只比 (seq, len(rows), …) 这类形态键的话，「迟到 seq
+    做 row upsert」时键完全不变（行数/seq/state 全同），下发快照仍是旧态
+    （实测服务端 tool 行已 success/DONE_OUTPUT，客户端还拿 running）。
+    缓存键 per-feed（f._snap_txt），feed 非 main 即 sub，两种形态不会串键；
+    范围也在键里——同一份 feed，冷连接要尾部一窗，带着范围来的要它那一段"""
+    seq = f.snap.get("seq", 0)
+    _sig = (seq, f.frame_version(), first, tail_rows)
+    c = f._snap_txt
+    if c and c[0] == _sig:
+        return c[1], seq, getattr(f, "_snap_first", 0)
+    # 子 topic 用**回合窗**（tail_turns=21，用户拍板「必须全有，性能优化
+    # 参考主窗口」）：行数尾窗会裁掉多轮代理首轮 user 行=轮次锚点（用户实测
+    # 「重开窗格续派消息正常、首条派发消息不见」）。轮内永不切，锚点天然
+    # 完整；大子会话的渲染开销由前端既有的 content-visibility（子窗格轮组
+    # 同享）+ 懒体（data-hg-lazy）承担，与主窗同一成本模型。
+    if topic.startswith("sub:"):
+        w = f.snapshot_wire(tail_turns=21)
+    elif first:
+        w = f.snapshot_wire(tail_turns=0, since_row=first)
+    elif tail_rows:
+        w = f.snapshot_wire(tail_turns=0, last_rows=tail_rows)
+    else:
+        w = f.snapshot_wire()
+    seq = w["seq"]
+    t = "event:frame\ndata: %s\n\n" % json.dumps(
+        {"kind": "snapshot", "fromSeq": 0, "toSeq": seq, "snapshot": w},
+        ensure_ascii=False)
+    f._snap_txt = (_sig, t)
+    f._snap_first = w["firstRowId"] or 0
+    return t, seq, f._snap_first
+
+
+@harness_bp.route("/v4/older")
+def harness_v4_older():
+    """某一行之前更早的一页（只读、无状态）：?sid=&before=&limit=。前端往上翻时取（v4store 的 loadOlder）。
+
+    投影里始终是全量行，出线快照只给尾部一窗；更早的从这里一页一页取，取到头为止——没有回合窗口，也没有
+    只读模式（用户拍板「全按照zcode来，只读模式可以退役」）。rows 都排在 before 之前，more 为真前面还有。
+    取到的是此刻的样子：前端只收行号比它已有的第一行还小的行，订阅流上在途的增量照常到达、互不覆盖。"""
+    s = _get_or_create(request.args.get("sid") or "")
+    if not s:
+        return jsonify({"ok": False, "err": "会话不存在"}), 404
+    before = request.args.get("before", 0, type=int) or 0
+    if before <= 0:
+        return jsonify({"ok": False, "err": "before 非法"}), 400
+    from . import v4hub
+    feed = v4hub.v4_main_feed(s, acquire=False)
+    limit = request.args.get("limit", 0, type=int) or 0
+    return jsonify({"ok": True, **feed.older_page(before, limit)})
 
 
 @harness_bp.route("/v4/stream")
@@ -944,6 +1006,7 @@ def harness_v4_stream():
       event:ack    {mode:resume|snapshot, epoch, seq}
       event:frame  data:{kind:"snapshot", fromSeq:0, toSeq, snapshot:{...}}
                    data:{kind:"deltas", fromSeq, toSeq, deltas:[封闭五操作]}
+    ?tail=N 是首屏只要最后 N 行，?from=行号 是从那一行起；更早的行经 /v4/older 取。
     服务端单方裁决续传或整窗：epoch 失配 / 落后越出保留窗 → snapshot。
     deltas 帧为 30ms 合并窗（coalesce）产物；空闲 5s 心跳 event:ka。"""
     s = _get_or_create(request.args.get("sid") or "")
@@ -1010,9 +1073,9 @@ def harness_v4_stream():
         except Exception:
             pass
     else:
-        # 登记必须在建 feed **之前**：顺序反了的话，hydration 的 1.5~4.2s 窗口
-        # 内落账的事件会被 ingest 门禁判「无订阅者」丢弃——实测 hydration 延时
-        # 0.4s 期间 emit 一条，消息行彻底消失。
+        # 登记必须在建 feed **之前**：顺序反了的话，重建窗口内落账的事件被
+        # 投递门禁判「无订阅者」跳过——它们在持久日志里不会丢，但要等下一次
+        # 重建才看得到，这一轮订阅的画面里就是缺的。
         try:
             v4hub.v4_main_want(s.sid)    # F5：主订阅意向（ingest 门禁放行）
         except Exception:
@@ -1025,70 +1088,21 @@ def harness_v4_stream():
     # （重建/TTL/重启/GC 复活）一律作废走快照。这样「旧游标落进新序号空间」
     # 在定义上不可能，不依赖任何可失效状态（持久化文件/时钟/并发取号）。
     base_inc = (request.args.get("inc") or "").strip()
-
-    def _deltas_text(f, frm, to, deltas):
-        """deltas 帧文本（同 (from,to) 多订阅者共享一次序列化）。
-        缓存键带 **frame_version**——feed 每次 _commit 必 bump 版本，是
-        「内容已变」的充分判据；只比 (frm,to,len(deltas)) 的话，内容变但条数
-        不变即命中旧文本（实测缓存 {busy:true} vs 实际 {model:NEWER,busy:true}
-        键相同，第二订阅者永久缺 model）。"""
-        _sig = (frm, to, f.frame_version(), len(deltas))
-        c = f._frm_cache
-        if c and c[0] == _sig:
-            return c[1]
-        t = "event:frame\ndata: %s\n\n" % json.dumps(
-            {"kind": "deltas", "fromSeq": frm, "toSeq": to, "deltas": deltas},
-            ensure_ascii=False)
-        f._frm_cache = (_sig, t)
-        return t
-
-    def _ack_text(f, mode, to):
-        """ack 帧文本。**循环内换 feed 也必须回 ack**：身份匹配（inc）落地后，
-        前端只认 ack 送来的 inc；循环内三处换 feed（越窗补快照/孤儿替换/epoch
-        换代）若只发 frame 不换 inc，前端就拿着旧实例的 inc 配新实例的 seq——
-        之后每次重连都被判「身份不匹配」→ 永久退化成一断线就整窗快照。"""
-        return "event:ack\ndata: %s\n\n" % json.dumps(
-            {"mode": mode, "epoch": f.epoch, "seq": to, "inc": f.incarnation},
-            ensure_ascii=False)
+    # 首屏只要尾部一窗、更早的由前端往上翻时另取（/v4/older）：新画法的主窗订阅带这两个参数。tail 是首屏
+    # 多少行；from 是前端已有的第一行——它带着垫片来、或者要求重对齐时，它有的范围照旧，快照落下来已有的画面不动
+    first = max(0, request.args.get("from", 0, type=int) or 0)
+    tail_rows = max(0, request.args.get("tail", 0, type=int) or 0)
 
     def _snap_pair(f):
         """snapshot 的 ack 与 frame **必须同批写出**（否则撕裂态）：两者分两次
         yield 会落进两个 TCP chunk（实测 99/208 字节）；客户端若在中间断线，
         状态成 (inc=新实例, seq=旧游标)，下次重连身份判据放行 → 旧投影 +
         新实例增量 → 花屏且不回退快照。返回 (ack_text, frame_text, sent)。"""
-        t, sent = _snap_text(f)
+        t, sent, _first = _v4_snapshot(f, topic, first, tail_rows)
         # sent 是 _gen() 的循环游标，必须一并返回给调用方解包——只在本函数
         # 内消化会让外层游标永久停在 0 → poll(0) 恒 None → 每次循环都走
         # 「越窗补快照」分支（实测 22 条事件 22 次 snapshot、deltas=0）。
-        return _ack_text(f, "snapshot", sent), t, sent
-
-    def _snap_text(f):
-        """snapshot 帧文本（seq 与内容版本不变时复用上次序列化）。返回 (text, seq)。
-        缓存键用 **frame_version**：feed 每次 _commit 与 _reconcile_live 后递增，
-        覆盖全部内容变更——只比 (seq, len(rows), …) 这类形态键的话，「迟到 seq
-        做 row upsert」时键完全不变（行数/seq/state 全同），下发快照仍是旧态
-        （实测服务端 tool 行已 success/DONE_OUTPUT，客户端还拿 running）。
-        缓存键 per-feed（f._snap_txt），feed 非 main 即 sub，两种形态不会串键"""
-        seq = f.snap.get("seq", 0)
-        _sig = (seq, f.frame_version())
-        c = f._snap_txt
-        if c and c[0] == _sig:
-            return c[1], seq
-        # 子 topic 用**回合窗**（tail_turns=21，用户拍板「必须全有，性能优化
-        # 参考主窗口」）：行数尾窗会裁掉多轮代理首轮 user 行=轮次锚点（用户实测
-        # 「重开窗格续派消息正常、首条派发消息不见」）。轮内永不切，锚点天然
-        # 完整；大子会话的渲染开销由前端既有的 content-visibility（子窗格轮组
-        # 同享）+ 懒体（data-hg-lazy）承担，与主窗同一成本模型。
-        if topic.startswith("sub:"):
-            w = f.snapshot_wire(tail_turns=21)
-        else:
-            w = f.snapshot_wire()
-        seq = w["seq"]
-        t = "event:frame\ndata: %s\n\n" % json.dumps(
-            {"kind": "snapshot", "fromSeq": 0, "toSeq": seq, "snapshot": w},
-            ensure_ascii=False)
-        f._snap_txt = (_sig, t)
-        return t, seq
+        return _v4_ack_text(f, "snapshot", sent), t, sent
 
     # 子 feed 可替换：订阅时转写未生成=零行不缓存，客户端绑在孤儿 feed 上；
     # watcher 按需 hydrate 建出正式 feed 后客户端收不到任何行，只能等偶然重连
@@ -1138,9 +1152,9 @@ def harness_v4_stream():
                 else:
                     deltas, to = [], _last
                 mode, sent = "resume", to
-                yield _ack_text(feed, mode, to)
+                yield _v4_ack_text(feed, mode, to)
                 if deltas:
-                    yield _deltas_text(feed, base_seq, to, deltas)
+                    yield _v4_deltas_text(feed, base_seq, to, deltas)
         if mode == "snapshot":
             # ack 与 frame 必须同批写出（否则撕裂态，见 _snap_pair）
             _a, _t, sent = _snap_pair(feed)
@@ -1177,7 +1191,7 @@ def harness_v4_stream():
                 frm_from = sent
                 sent = to
                 if deltas:
-                    yield _deltas_text(_f, frm_from, to, deltas)
+                    yield _v4_deltas_text(_f, frm_from, to, deltas)
                     _got = True
             elif not _f.can_resume(sent):
                 # 慢消费/长时间断线后游标越出保留窗 → poll 恒 None、can_resume
@@ -1422,72 +1436,6 @@ def harness_transcript():
                     "lines_seq": _seq0, "epoch": s.log.epoch})
 
 
-# ---- Edit 真实行号转写级注入 ----
-# 用户实锤「反反复复修不好，重开会话行号还是不对」：前端事后回填在任何重建
-# 路径上都要重新接线，竞态修不胜修。权威事实一次产生：transcript 响应前对
-# Edit/MultiEdit 行定位（当前文件定位 new_string——与 diff_lines 同逻辑同
-# 口径），写 l.dln。所有重建路径（快照/重渲/刷新/重开）读转写即得，前端
-# 零逻辑零竞态。
-_DLN_CACHE = {}
-
-
-def _dln_inject(lines):
-    try:
-        for l in lines:
-            if not isinstance(l, dict) or l.get("role") != "tool":
-                continue
-            nm = str(l.get("text") or "")
-            if nm not in ("Edit", "MultiEdit"):
-                continue
-            inp = l.get("input") or {}
-            fp = str(inp.get("file_path") or "")
-            if not fp or not os.path.isfile(fp):
-                continue
-            news = ([str(e.get("new_string") or "")
-                     for e in (inp.get("edits") or []) if isinstance(e, dict)]
-                    if nm == "MultiEdit" else [str(inp.get("new_string") or "")])
-            if not any(news):
-                continue
-            key = fp + "\x01" + str(news[0])[:120]
-            hit = _DLN_CACHE.get(key)
-            if hit is None:
-                hit = _dln_locate(fp, news)
-                _DLN_CACHE[key] = hit
-            l["dln"] = hit
-    except Exception:
-        pass
-
-
-def _dln_locate(fp, news):
-    """当前文件定位各 new_string 起始行（歧义/未命中给 None，不造假）。"""
-    try:
-        if os.path.getsize(fp) > 8 * 1024 * 1024:
-            return [None] * len(news)
-        with open(fp, "r", encoding="utf-8", errors="replace") as f:
-            fl = f.read().split("\n")
-    except OSError:
-        return [None] * len(news)
-    out, cur = [], 0
-    for s in news:
-        pat = str(s or "").split("\n")
-        if not pat or (len(pat) == 1 and pat[0] == ""):
-            out.append(None)
-            continue
-        hit = None
-        for i in range(cur, max(cur, len(fl) - len(pat) + 1)):
-            if fl[i] == pat[0] and fl[i:i + len(pat)] == pat:
-                hit = i
-                break
-        if hit is None:
-            out.append(None)
-            continue
-        amb = any(i != hit and fl[i] == pat[0] and fl[i:i + len(pat)] == pat
-                  for i in range(len(fl) - len(pat) + 1))
-        out.append(None if amb else hit + 1)
-        cur = hit + len(pat)
-    return out
-
-
 # Edit/MultiEdit diff 真实行号定位（用户需求「代码编辑看不到真实改动行号」）。
 # POST {sid?, path, news:[new_string,...]}。前端在 tool_result（文件已写盘）后
 # 调用——读改后文件按序（游标递增，MultiEdit 后续编辑在更后位置）定位各
@@ -1542,62 +1490,6 @@ def harness_diff_lines():
     return jsonify({"ok": True, "lines": lines})
 
 
-@harness_bp.route("/subagent_replay")
-def harness_subagent_replay():
-    """历史子代理回放数据源。?sid=&agent=<agentId(=task_started 的
-    task_id)>。子代理是独立 session，事件不在主会话 jsonl 里（实测主链
-    转写零 top-level parent_tool_use_id 行）。按 id 读转写、抽文本/工具调
-    用/结果序列供前端回放窗格重建。双源：源①（优先）projects/<proj>/
-    <agentId>.jsonl（与主会话同目录）；源②（兜底）新版 CLI（2.1.267+）的
-    子代理转写在 %LOCALAPPDATA%\\Temp\\claude\\<项目转码名>\\<主会话id>\\
-    tasks\\<taskId>.output（JSONL=完整子代理会话，行结构与①同构——真实
-    样例实测验证）。found=False = 两源均未命中（旧会话/已被 CLI 清理/
-    跨会话协作）。"""
-    s = _get_or_create(request.args.get("sid") or "")
-    if not s:
-        return jsonify({"ok": False, "err": "会话不存在"}), 404
-    agent = (request.args.get("agent") or "").strip()
-    if not agent or not re.match(r"^[0-9a-zA-Z_-]{8,64}$", agent):
-        return jsonify({"ok": False, "err": "agent 参数非法"}), 400
-    # 主会话 jsonl 定位（与 _check_peer_lines 同源逻辑：按 lineage+当前 id 找）
-    import glob as _g
-    csids = [x for x in (list(getattr(s, "lineage", None) or [])
-                         + [s.session_id]) if x]
-    main_dir = None
-    for csid in csids:
-        for cand in _g.glob(os.path.join(os.path.expanduser("~"), ".claude",
-                                         "projects", "*", csid + ".jsonl")):
-            main_dir = os.path.dirname(cand)
-            break
-        if main_dir:
-            break
-    if not main_dir:
-        return jsonify({"ok": True, "found": False, "rows": []})
-    # 双源查找抽共用 _subagent_rows_for（transcript_for 的子代理段注入同源
-    # 复用：①projects 同目录优先 ②新版 CLI tasks 目录按 lineage 全链兜底，
-    # 读失败继续试下一候选）。脏转写防御：进程死亡可致转写异型行（实测裸
-    # bool 行使解析抛 AttributeError=整接口 500），任何异常都降级为
-    # found:False（前端走中性「无可回放」分支），绝不 500
-    try:
-        rows = _subagent_rows_for(main_dir, csids, agent)
-    except Exception as _e:
-        log.warning("subagent_replay parse fail: %r", _e)
-        return jsonify({"ok": True, "found": False, "rows": []})
-    if rows is None:
-        return jsonify({"ok": True, "found": False, "rows": []})
-    # 响应附转写字节尾：前端铺底成功即写 tail 账本，消除「无账本 offset=0
-    # 全量重喂」通道（重铺后中途行重复插入乱序的根源）
-    _sz = 0
-    try:
-        for _c in _subagent_transcript_candidates(main_dir, csids, agent):
-            # 0 字节的 tasks .output 占位不算（现行 CLI 先落占位再写真转写，
-            # 占位先命中会让 _sz=0、账本不落=全量重喂通道复活）
-            if _c and os.path.isfile(_c) and os.path.getsize(_c) > 0:
-                _sz = os.path.getsize(_c)
-                break
-    except Exception:
-        _sz = 0
-    return jsonify({"ok": True, "found": True, "rows": rows, "size": _sz})
 
 
 # ---- SendMessage/胶囊点击 → 无条件直达子代理（解析接口） ----
@@ -1895,17 +1787,20 @@ def _delete_one(sid):
         _meta.pop(sid, None)
         _meta_tombstones.add(sid)   # 盘面上那条也别让 _meta_save 合并回来
     _meta_save()
-    # 会话删除 → wseq 高水位小文件一并清（否则每删一个会话就在
-    # 数据目录/v4wseq 留一个几十字节的孤儿，长期累积）
+    # 会话删除 → wseq 高水位小文件与持久日志一并清（否则每删一个会话就在
+    # 数据目录里留下孤儿，日志还会占着位）
     try:
-        from ..eventlog.store import drop_wseq_file
-        # 先关常开句柄再删文件（Windows 下打开的文件删不掉）
+        from ..eventlog.store import drop_journal, drop_wseq_file
+        # 先关常开句柄再删文件（Windows 下打开的文件删不掉）。两份都永久关停：读线程可能
+        # 还在途，只放手里的句柄的话，晚到的一条事件会把刚删掉的文件重建出来
         try:
             if s is not None:
                 s.log.store.close_wseq()
+                s.log.store.shutdown_journal()
         except Exception:
             pass
         drop_wseq_file(sid)
+        drop_journal(sid)
     except Exception:
         pass
     return s
@@ -1966,7 +1861,7 @@ def _recover_scan():
     取文件内的真实值。只读文件头，几十 MB 的转写也不会卡。
 
     无用会话直接屏蔽（用户定调：只留真正的会话）：
-    - 人工消息为 0 → 识图/跨会话协作的后台从会话，恢复出来只有陌生
+    - 人工消息为 0 → 跨会话协作的后台从会话，恢复出来只有陌生
       干活记录；
     - 首条人工消息命中测试句式（hi/只回复/从1数到/暗号/探测脚本指令
       等）→ 测代理/测工具留下的垃圾；
@@ -2034,11 +1929,10 @@ def _recover_scan():
                             txt = next((b.get("text", "") for b in c
                                         if isinstance(b, dict) and b.get("type") == "text"), "")
                         txt = txt.strip()
-                        # 跳过 CLI 命令包装/跨会话消息/识图图片转交——都不是人话标题；
-                        # 剩下的才算人工消息。识图/协作从会话一条人工都没有，
-                        # 恢复它们只会让用户点开看到一堆陌生干活记录（实测误导：
-                        # 把识图会话恢复出来，用户点开以为聊天历史全丢）。
-                        # 人工消息为 0 的不列出。
+                        # 跳过 CLI 命令包装/跨会话消息——都不是人话标题；剩下的才算
+                        # 人工消息。协作从会话一条人工都没有，恢复它们只会让用户点开
+                        # 看到一堆陌生干活记录（实测误导：把这种会话恢复出来，用户
+                        # 点开以为聊天历史全丢）。人工消息为 0 的不列出。
                         if not txt or txt.startswith(("<", "Another Claude", "[Image:")):
                             continue
                         human += 1
@@ -2124,26 +2018,20 @@ def harness_models():
     """模型清单。多方案并存：groups 按方案分组，列出所有已填方案
     的模型——任一会话可以切到任一方案的任一模型。
 
-    旧字段留给还在用它们的读者：models（扁平名单）与 mm（多模态名单）现在是全部方案
-    的并集，default 仍是默认方案的主模型名。没有方案时与原来完全一样。"""
+    旧字段留给还在用它们的读者：models（扁平名单）现在是全部方案的并集，
+    default 仍是默认方案的主模型名。没有方案时与原来完全一样。"""
     from src.harness import launch_cfg as _lc
     d = available_models()
-    # 附带多模态名单（前端下拉打 👁 标记；判定口径同 start() 注入）。
-    # 非真多模态一律走 MCP（默认态），无需枚举 mm_mcp 字段
     groups = _lc.model_catalog()
-    flat, mm = [], []
+    flat = []
     for g in groups:
         for m in g["models"]:
             if m["id"] not in flat:
                 flat.append(m["id"])
-    if flat:
-        mm = [m for m in flat if _model_is_multimodal(m)]
-    else:
+    if not flat:
         flat = d.get("models", [])
-        mm = [m for m in flat if _model_is_multimodal(m)]
     return jsonify({"ok": True, "models": flat,
                     "default": d.get("default"),
-                    "mm": mm,
                     "groups": groups,
                     "active": _lc.active_name()})
 
@@ -2168,167 +2056,6 @@ def harness_mcp_list():
     except Exception as e:
         return jsonify({"ok": False, "err": str(e)})
     return jsonify({"ok": True, "output": out.strip()})
-
-
-@harness_bp.route("/vision_status")
-def harness_vision_status():
-    """识图状态：识图会话已退役，本 API 只回静态形态。前端徽章按
-    needed=false + alive=false 显示「多模态直读/关闭」，不再有会话态。
-    保留端点是为兼容旧前端轮询（改字段会 JS 报错）。
-    带 ?sid= 时附当前会话模型的识图形态 mode（inline=多模态直读无 MCP 工具 /
-    mcp=MCP 通道挂载）——MCP 挂载按模型形态门控，徽章该反映的是会话真相
-    （用户实锤「徽章显示 MCP 还开着」误导）。"""
-    cfg = _vision_load()
-    mode = ""
-    sid = (request.args.get("sid") or "").strip()
-    if sid:
-        m = ""
-        with _sessions_lock:
-            s = _sessions.get(sid)
-        if s:
-            try:
-                from .vision import _model_vision_mode_dual
-                m = s._eff_model() or ""   # 守卫语义：内存查到才不读盘
-                mode = _model_vision_mode_dual(m, s.model)
-            except Exception:
-                m = ""
-                mode = ""
-        # 重启后 _sessions 内存为空（会话 lazy 建），?sid= 查不到 → mode 空 →
-        # 前端会先显示通用「已启用（MCP）」，等会话被 lazy 建后才纠正（用户实锤
-        # 「重启了还是显示 MCP，过一会才变」）。这里回退读落盘 meta
-        # （claude_harness.json 的 live_model/model）——重启丢失的只是内存，
-        # 档位事实在盘上
-        if not m:
-            try:
-                meta = json.load(open(os.path.join(
-                    _st.STATE_DIR,
-                    "claude_harness.json"), encoding="utf-8"))
-                mm = meta.get(sid) or {}
-                m = (mm.get("live_model") or "").strip()
-                mc = (mm.get("model") or "").strip()
-                if m or mc:
-                    from .vision import _model_vision_mode_dual
-                    mode = _model_vision_mode_dual(m, mc)
-            except Exception:
-                pass
-    return jsonify({"ok": True, "enabled": bool(cfg["enabled"]),
-                    "name": cfg["name"], "model": cfg["model"],
-                    "mode": mode,
-                    "alive": False, "busy": False, "needed": False,
-                    "sid": "", "last_seq": 0, "recent": [], "busy_since": None,
-                    "last_done": 0, "last_brief": ""})
-
-
-@harness_bp.route("/mm_probe", methods=["POST"])
-def harness_mm_probe():
-    """运行时探测一个模型的识图能力（单段式：只测真多模态直读）。
-    body: {model}。inline → 并入 mm_extra（👁）并记缓存 True；非 inline →
-    记缓存 False，分类自动落 mcp（默认通道，无需名单）。"""
-    data = request.get_json(force=True, silent=True) or {}
-    model = str(data.get("model") or "").strip()
-    if not model:
-        return jsonify({"ok": False, "err": "need model"})
-    pkey = _mm_probe_key(model)     # 按方案签名缓存，切方案自动重探
-    cached = _mm_probed_load().get(pkey)
-    if cached is not None:
-        mode = "inline" if cached else "mcp"
-        label = "真多模态（直读）" if cached else "非真多模态（走 MCP 通道）"
-        return jsonify({"ok": True, "model": model, "mode": mode,
-                        "cached": True, "msg": "缓存结果（当前方案）：" + label})
-    with _MM_PROBE_LOCK:          # 探测要起子进程，同时只跑一个
-        mode, msg = _mm_probe_model(model)
-    # merge 落盘（不整键替换，别把并发写进来的其他字段冲掉）；
-    # 走 cfg_commit 原子事务（五写方统一锁）
-    def _probe_cache(d):
-        v = d.get(_VISION_KEY)
-        if not isinstance(v, dict):
-            v = {}
-        p = v.get("mm_probed")
-        if not isinstance(p, dict):
-            p = {}
-        p[pkey] = (mode == "inline")   # 仅 inline 记 True；False = 走 MCP 通道
-        v["mm_probed"] = p
-        d[_VISION_KEY] = v
-    _st.cfg_commit(_probe_cache)
-    # 名单归位：inline → mm_extra（真多模态 👁 名单）；mcp 无需名单（默认态）
-    if mode == "inline":
-        cfg = _vision_load()
-        lname = model.lower()
-        if not any(lname == (x or "").lower() or lname.startswith((x or "").lower() + "[")
-                   for x in cfg["mm_extra"]):
-            cfg["mm_extra"] = list(cfg["mm_extra"]) + [model]
-            _vision_save(cfg)
-    return jsonify({"ok": True, "model": model, "mode": mode, "msg": msg})
-
-
-@harness_bp.route("/vision", methods=["GET"])
-def harness_get_vision():
-    """读识图配置（MCP 后端配置——模型/提示词）。
-    附带 defaults 供前端「恢复默认」按钮用（mcp_prompt 缺省取 MCP 内置）。
-    识图模型就是面板主选择框那一个（用户拍板「完全由用户选择多模态模型配置」）。"""
-    from .vision_mcp import MCP_DEFAULT_SYSTEM
-    cfg = _vision_load()
-    return jsonify({"ok": True, "vision": cfg,
-                    "defaults": {"mcp_prompt": MCP_DEFAULT_SYSTEM},
-                    "running": False,
-                    "models": available_models().get("models", []),
-                    "default_model": available_models().get("default")})
-
-
-@harness_bp.route("/vision", methods=["POST"])
-def harness_set_vision():
-    """写识图配置。body: {enabled, model, mcp_prompt?, mm_extra?}。
-    配置即 MCP 行为——MCP 每次调用时读盘，改完即刻生效，无需重启会话。
-    旧键 prompt/name、model_map 不再收不再存，存量值自然闲置。"""
-    data = request.get_json(force=True, silent=True) or {}
-    # 空 body 防御（用户实锤「识图配置自己关闭」：探测请求打了这个路由，
-    # enabled 落默认 False 写进 config、再经方案快照同步放大，用户开启的配置
-    # 被探测打回关闭态）。body 里一个有效键都没有 → 400 拒写，任何探测/误调用
-    # 都不落默认值。
-    if not any(k in data for k in ("enabled", "model", "mcp_prompt",
-                                   "base_url", "api_key",
-                                   "mm_extra", "mm_user")):
-        return jsonify({"ok": False, "err": "没有可写入的配置项"}), 400
-    cfg = {
-        "enabled": bool(data.get("enabled", False)),
-        "model": str(data.get("model") or "").strip(),
-        "mcp_prompt": str(data.get("mcp_prompt") or "").strip(),
-        # 识图专用端点/密钥（自建网关——有的网关的识图模型落不到
-        # settings.json，只配主端点会连接拒绝）
-        "base_url": str(data.get("base_url") or "").strip(),
-        "api_key": str(data.get("api_key") or "").strip(),
-    }
-    # mm_extra（多模态手补名单）/ mm_user（用户人工判定表 {模型名: bool}，
-    # 判定链最高优先级——用户实锤「探测抽风把多模态判 false，眼见为实优先」）。
-    # 带了才是整表替换（面板是全量表编辑）；**没带就不进保存内容，盘上的现值
-    # 保留**——拿旧快照整键写回会盖掉别人刚写进去的键（方案快照那几个写方
-    # 同款毛病）。
-    mm = data.get("mm_extra")
-    if isinstance(mm, list):
-        cfg["mm_extra"] = [str(x).strip() for x in mm if str(x).strip()]
-    mu = data.get("mm_user")
-    if isinstance(mu, dict):
-        cfg["mm_user"] = {str(k).strip().lower(): bool(v)
-                          for k, v in mu.items() if str(k).strip()}
-    ok, err = _vision_save(cfg)
-    if not ok:
-        return jsonify({"ok": False, "err": err or "写入失败"}), 500
-    if "mm_extra" not in cfg or "mm_user" not in cfg:
-        # 回给前端的仍是完整的一份：没带的两个键补上盘上的现值
-        _now = _vision_load()
-        cfg.setdefault("mm_extra", list(_now.get("mm_extra") or []))
-        cfg.setdefault("mm_user", dict(_now.get("mm_user") or {}))
-    # 同步激活方案快照的识图用户配置子集——面板保存只写 config、快照不跟的话
-    # 来回切方案时 apply 用旧值写回，改动被打回。失败不阻断保存——sync_err
-    # 带回前端告警。
-    try:
-        from src.harness.claude_default import sync_active_profile_vision
-        _vn = sync_active_profile_vision()
-        if _vn:
-            cfg["synced"] = _vn
-    except Exception as _e:
-        cfg["sync_err"] = "方案快照同步失败：%s——切方案可能还原本次修改" % _e
-    return jsonify({"ok": True, "vision": cfg})
 
 
 # ---- harness_version ----

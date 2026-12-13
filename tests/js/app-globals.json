@@ -45,6 +45,7 @@
   "_vcsReload",
   "_vcsStashDialog",
   "_vcsTagsDialog",
+  "buildClaudeHarnessTab",
   "buildDiffViewerTab",
   "buildHexViewerTab",
   "buildProxyTab",

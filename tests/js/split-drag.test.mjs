@@ -203,7 +203,7 @@ test('标记段不依赖模块状态：窗格、量宽、写宽度、记忆键�
 
 test('接线：主模块把分隔条交给窗格模块装拖动；拖动器从公共模块来；样式在拖动期间关过渡、保持调宽光标', () => {
   assert.ok(MAIN.includes('if (_subRes) _subBindResize(_subRes);'), '主模块只负责把分隔条交出去');
-  assert.ok(MAIN.includes("_subActivate, _subActiveBySidForget, _subBindResize, _subDirEnsure"),
+  assert.ok(MAIN.includes("_subActivate, _subBindResize, _subDirEnsure"),
     '_subBindResize 得从 subpane.js import 进来');
   assert.ok(!MAIN.includes("document.addEventListener('mousemove', move)"), '旧的拖动实现（每个 move 直接写宽度）不许还在');
   assert.ok(SUB.includes("import { dragable } from '../core/drag.js';"), '拖动器是 core/drag.js 的那一个');

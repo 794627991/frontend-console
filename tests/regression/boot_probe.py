@@ -36,6 +36,7 @@ REGRESS_JS = os.path.join(ROOT, "web", "js", "regress.js")
 # .temp\，要另指位置用 FC_TEST_TMP（与 app_state._fc_test_isolation 同口径）。
 # cdp_lib.Page（L1/L2 的 headless 页）经 tmp_base() 用同一个根
 _TMP_BASE = os.environ.get("FC_TEST_TMP") or os.path.join(ROOT, ".temp")
+_NT = os.name == "nt"       # 按进程号杀整棵树的写法只在 Windows 上有；测试里换成 True / False 把两条分支都走一遍
 
 
 def tmp_base():
@@ -50,29 +51,33 @@ def tmp_base():
 
 
 def kill_tree(proc):
-    """收掉自己起的 headless 浏览器：先正常终止，再按 PID 强杀整棵进程树。
+    """收掉自己起的 headless 浏览器：按进程号杀整棵进程树。
 
-    Popen.terminate() 只作用于启动器进程；Chrome 是多进程的，启动器先退、
-    渲染 / GPU / crashpad 子进程留着（2026-12-03 实锤：一次探针跑完 8 个
-    headless chrome 进程存活一小时，profile 目录被占着删不掉）。
-    taskkill /T 按父子关系杀整棵树；进程已经没了时它报错，忽略。
+    只终止启动器不够：浏览器是多进程的，启动器退了、渲染 / GPU / crashpad 子进程会留着，profile 目录被占着删不掉。
+    taskkill /T 顺着父子关系找子进程——启动器先退了这条关系就查不到（它报「没有找到进程」，子进程原样留着），
+    所以先杀树、再等退出。启动器已经退了就不再按号动：树已经查不到，这个号还可能已经分给了别的进程。
     本函数只对**自己 Popen 出来的** proc 调用——不按名字扫，绝不碰用户的浏览器。"""
     if proc is None:
         return
-    try:
-        proc.terminate()
-        proc.wait(timeout=5)
-    except Exception:
-        pass
-    if os.name != "nt":
+    if not _NT:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
         try:
             proc.kill()
         except Exception:
             pass
         return
+    if proc.poll() is None:
+        try:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        except Exception:
+            pass
     try:
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        proc.wait(timeout=10)
     except Exception:
         pass
 
@@ -220,6 +225,14 @@ def unreachable(types):
                   if t not in ("function", "object", "present"))
 
 
+def reply_error(msg, method):
+    """调试口对一条请求回的是错误包（上下文没了、目标被导走了之类）时，返回说得出是哪条请求、什么错的一句话；
+    正常应答返回 None。错误包里没有结果：当空结果往下走的话，等就绪的那一段只会哑等到超时，说不出出了什么事。"""
+    if "error" not in msg:
+        return None
+    return "%s 回了错误：%s" % (method, json.dumps(msg["error"], ensure_ascii=False)[:300])
+
+
 def _free_port():
     s = socket.socket()
     try:
@@ -293,6 +306,34 @@ def _make_handler(port, fault=(), delay=0.0, inline_worker=False, root=None):
     return H
 
 
+def _boot_failures(events):
+    """从 CDP 事件里挑出启动期的异常与模块加载失败，返回 (exceptions, module_errors)。
+
+    模块加载失败有两种报法：模块求值期抛错（进 exceptions），与文件根本没取到。后一种浏览器**不抛异常**——
+    入口模块图的某个依赖缺失时整张图链接失败、入口一行都不执行，只在网络层记一条带文件地址的失败。
+    那一条也算模块加载失败，不然探针只能说「没就绪」，说不出是哪个文件没加载上。"""
+    exceptions, module_errors = [], []
+    for ev in events:
+        m = ev["method"]
+        p = ev.get("params", {})
+        if m == "Runtime.exceptionThrown":
+            d = p.get("exceptionDetails", {})
+            exceptions.append({
+                "text": d.get("text", ""),
+                "desc": ((d.get("exception") or {}).get("description") or "")[:300],
+                "url": d.get("url", "")})
+        elif m == "Log.entryAdded":
+            e = p.get("entry", {})
+            txt = e.get("text", "") or ""
+            low = txt.lower()
+            if "module" in low and ("fail" in low or "error" in low):
+                module_errors.append(txt[:200])
+            elif e.get("source") == "network" and e.get("level") == "error" \
+                    and str(e.get("url", "")).split("?")[0].endswith(".js"):
+                module_errors.append(("%s %s" % (txt, e.get("url", "")))[:300])
+    return exceptions, module_errors
+
+
 def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
     """返回 {ok, exceptions, module_errors, mounts, regress_total, regress_missing, chrome}。
     ok = 就绪 + 0 异常 + 0 模块加载失败 + 回归名单全部可达。
@@ -359,7 +400,10 @@ def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
                 except Exception:
                     raise
                 if msg.get("id") == mid[0]:
-                    return msg.get("result", {})
+                    bad = reply_error(msg, method)
+                    if bad:
+                        raise RuntimeError(bad)
+                    return msg.get("result") or {}
                 if "method" in msg:
                     events.append(msg)      # 等应答期间收到的事件不能丢
             raise TimeoutError(method)
@@ -381,6 +425,7 @@ def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
         next_poll = time.time() + 1.0
         next_splash = 0.0
         fails = 0
+        last_err = None         # 最后一次求值没成的原因（没就绪的报告里带着，省得只会说「没就绪」）
         while time.time() < end:
             try:
                 msg = json.loads(ws.recv())
@@ -398,10 +443,11 @@ def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
                     fails = 0
                     if (r.get("result") or {}).get("value") is True:
                         ready_at = time.time()
-                except Exception:
+                except Exception as e:
                     # fault 模式下页面会自愈重载：撞上导航的那一次求值失败是正常的，
                     # 接着等新文档；连续失败才当作页面 / 连接坏了
                     fails += 1
+                    last_err = "%s %s" % (type(e).__name__, str(e)[:300])
                     if fails >= 4:
                         break
             if ready_at is not None:
@@ -419,26 +465,18 @@ def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
                 if (not splash and waited > 1.5) or \
                         (splash and ((splash_at is not None and now - splash_at > 0.5) or waited > 12)):
                     break
-        exceptions, module_errors = [], []
-        for ev in events:
-            m = ev["method"]; p = ev.get("params", {})
-            if m == "Runtime.exceptionThrown":
-                d = p.get("exceptionDetails", {})
-                exceptions.append({
-                    "text": d.get("text", ""),
-                    "desc": ((d.get("exception") or {}).get("description") or "")[:300],
-                    "url": d.get("url", "")})
-            elif m == "Log.entryAdded":
-                e = p.get("entry", {})
-                txt = e.get("text", "") or ""
-                if "module" in txt.lower() and ("fail" in txt.lower() or "error" in txt.lower()):
-                    module_errors.append(txt[:200])
+        exceptions, module_errors = _boot_failures(events)
+
         def _state(expr):
-            ev = send("Runtime.evaluate", {"expression": expr, "returnByValue": True})
+            try:
+                ev = send("Runtime.evaluate", {"expression": expr, "returnByValue": True})
+            except (RuntimeError, TimeoutError):
+                # 页面没起来的时候取不到状态是常态：报告照出，原因在 last_error 里
+                return None
             return json.loads((ev.get("result") or {}).get("value") or "null")
 
         out = {"exceptions": exceptions, "module_errors": module_errors, "chrome": chrome,
-               "ready": ready_at is not None, "regress_missing": []}
+               "ready": ready_at is not None, "regress_missing": [], "last_error": last_err}
         if fault:
             # 注入的 throw 本身会进 exceptions——这条检查的判据是「页面有没有把失败
             # 说出来」，不是「有没有异常」

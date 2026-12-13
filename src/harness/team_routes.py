@@ -131,8 +131,6 @@ def _resolve(sid):
     s = _peek(sid)
     if s is None or getattr(s, "_closed", False):
         return None, None, None, ("TEAM_CALLER_UNKNOWN", "认不出调用者（会话不在运行）")
-    if getattr(s, "is_vision", False):
-        return None, None, None, ("TEAM_DISABLED", "识图后台会话不属于任何团队")
     root = getattr(s, "team_root", None)
     if root:
         name = getattr(s, "team_name", None) or ""

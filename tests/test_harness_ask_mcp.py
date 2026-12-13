@@ -3,13 +3,13 @@
 一定好使，必须严查」）。
 
 查明的真相：这条链**存在且一直在**（src/harness/askmcp.py 写 --mcp-config，
-session.py 传给 claude），但 `ask_mcp.py` / `vision_mcp.py` 开头是
+session.py 传给 claude），但 `ask_mcp.py` 开头是
 `from src import app_state`，而 claude 以**会话工程目录**为 cwd 拉起它们
 （session.py 的 cwd=self.cwd），脚本模式下 sys.path[0] 只含 src/harness/，
 工具根不在搜索路径上 → ModuleNotFoundError → 进程秒退。MCP 起不来时 claude
 只表现为「少了这个工具」，不报错，于是静默失效。
 
-修复：_ask_mcp_cfg_path 给两个 server 都注入 PYTHONPATH=<工具根>，不赌 cwd。
+修复：_ask_mcp_cfg_path 给 server 注入 PYTHONPATH=<工具根>，不赌 cwd。
 
 直接 `python tests/test_harness_ask_mcp.py`。
 隔离（2026-11-25 审查补上）：拉起的子进程带 FC_TEST_CHILD + FC_STATE_DIR，主目录类
@@ -98,8 +98,8 @@ def _self_report(entry, cwd, state_dir, home):
 def main():
     from src.harness.askmcp import _ask_mcp_cfg_path
 
-    print("== 1. 配置里两个 server 都带 PYTHONPATH（工具根）==")
-    cfg = _ask_mcp_cfg_path("deadbeefcafe1234", "auto", include_vision=True)
+    print("== 1. 配置里的 server 带 PYTHONPATH（工具根）==")
+    cfg = _ask_mcp_cfg_path("deadbeefcafe1234", "auto")
     check("配置文件已生成", bool(cfg) and os.path.isfile(cfg), str(cfg))
     d = json.load(open(cfg, encoding="utf-8"))
     servers = d.get("mcpServers") or {}
@@ -161,18 +161,7 @@ def main():
         shutil.rmtree(fake2, ignore_errors=True)
         shutil.rmtree(box2, ignore_errors=True)
 
-    print("== 4. vision server 同样带 PYTHONPATH ==")
-    vs = servers.get("vision") or {}
-    if vs:
-        check("vision 有 PYTHONPATH",
-              bool((vs.get("env") or {}).get("PYTHONPATH")), str(vs.get("env")))
-        check("vision 的 env 里原有键没丢",
-              (vs.get("env") or {}).get("PYTHONIOENCODING") == "utf-8",
-              str(vs.get("env")))
-    else:
-        check("vision 未启用时跳过（识图关闭/多模态 inline 属正常）", True)
-
-    print("== 5. 打包形态不写 PYTHONPATH（exe 自带 --mcp-ask，无需路径）==")
+    print("== 4. 打包形态不写 PYTHONPATH（exe 自带 --mcp-ask，无需路径）==")
     src = open(os.path.join(ROOT, "src", "harness", "askmcp.py"),
                encoding="utf-8").read()
     check("frozen 分支把 _pyroot 置空",

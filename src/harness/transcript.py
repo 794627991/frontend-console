@@ -7,8 +7,23 @@ import re
 import time
 import logging
 log = logging.getLogger(__name__)
-from .bridges import TEAM_NOTE_PREFIX
-from .vision import _VISION_TOOLS, _iso_dur_sec
+from .bridges import RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX
+from .v4proto import CONTINUED_SUMMARY
+
+# 续命回合、中断痕迹与出错收尾原因的文案只在这里定义一处：发出的（session 实时发、这里回放转写时给）与重建路的
+# 判据、合成（v4rebuild）认的是同一句。各写一遍的话，改了一处另一处静默失配——续命回合被降成没有来源、中断的回合
+# 不收口、同一个回合刷新前后头上的出错原因不一样
+RENEW_TURN_PREFIX = "上下文超窗，已自动重开会话"     # 续命那条消息的开头
+# 中断痕迹的标识原文：写进痕迹文件、回放时原样给，重建路靠这句认出「这一回合是被叫停的」。它不是界面上的状态词——
+# 界面上写「已停止」（用户拍板「已中断」一并改成「已停止」）；盘上存着的历史会话也是这一句，所以不改它
+INTERRUPTED_TEXT = "已中断回复"
+# 回合异常收尾的原因：写在收尾事件上，投影把它写在回合头上。实时发的与从转写合成的是同一句
+TURN_ERROR_BRIEF = "回合异常收尾"
+
+
+def renew_turn_text(rounds):
+    """续命那条消息的全文（实时发的与转写回放给的同一句）。"""
+    return "%s（%d 轮历史已后台迁移）" % (RENEW_TURN_PREFIX, int(rounds or 0))
 
 
 # ---- 警示卡的落盘与回放（数据目录 harness_audit_log.jsonl）------------------
@@ -86,7 +101,8 @@ _NOISE_RE = re.compile(
     r"^(\[Request interrupted by user( for tool use)?\]"
     r"|Continue from where you left off\.)", re.I)
 # 自动续命摘要（英文 CLI 形态）——折叠成 renew 分割线（同 /compact 口径）
-_CONT_RE = re.compile(r"^This session is being continued from a previous conversation", re.I)
+# 续接总结认哪一句与出线协议是同一份（v4proto.CONTINUED_SUMMARY）：两处各写一遍的话，改了一处另一处不跟
+_CONT_RE = CONTINUED_SUMMARY
 # 用户贴图的路径占位回显——提取成 files 图片（前端出缩略图），文本不再裸显
 _IMG_ECHO_RE = re.compile(r"\[Image: source: ([^\]]+?)\]")
 # CLI 原生 Read 回图的 meta 标注串（"[Image: original …] Multiply
@@ -141,17 +157,16 @@ def _trace_read(sid):
 
 
 def _sysnote_of(t, ts):
-    """机器注入 → sysnote 弱化行（不渲染用户气泡、不分割回合）。返回 None=不是机器注入。
+    """机器注入 → sysnote 弱化行（不渲染用户气泡）。返回 None=不是机器注入。
 
     task-notification / system-reminder：完整开闭标签对才判（宽容半个标签会误伤
     真人粘贴的同名文本）；附件在场不判（真人粘贴带图不误伤——调用方守卫）。
 
     Agent Teams 的团队通知（TEAM_NOTE_PREFIX 开头：负责人空闲时成员的完成 / 汇报，
-    经 stdin 注入、和普通消息一样落进转写）也算。live 侧对它不画用户气泡、并回
-    原回合（session.send_message 的 _is_machine_note + machine_turn）；回放侧必须
-    同一口径——否则会话冷开后每条通知变成一句「用户说的」，还各开一个新回合
-    （用户铁律：闸不得拆分回合）。回放出来的这一行怎么显示由前端定：v4 投影
-    （v4hub 冷建落 marker 行）与 live 一样不画；/transcript 旧路径画一行弱化提示
+    经 stdin 注入、和普通消息一样落进转写）也算，否则会话冷开后每条通知变成一句
+    「用户说的」。叫醒回合的两种行（team-note、task-notification）重建时各开一个
+    带来源的回合，与实时一样（用户拍板「独立回合，带来源头」）；其余系统提示行
+    实时不产行，重建也不产。/transcript 旧路径画一行弱化提示
     （relay.renderSysNote，前缀「团队通知」）。"""
     s = (t or "").strip()
     if s.startswith(TEAM_NOTE_PREFIX):
@@ -163,6 +178,18 @@ def _sysnote_of(t, ts):
         return {"role": "sysnote", "kind": "system-reminder", "text": s[:8000],
                 "ts": ts or ""}
     return None
+
+
+def _continued_renew(text, ts):
+    """上下文压缩后客户端注入的续接总结 → 一行 renew 分割线。返回 None=不是续接总结。
+
+    转写里它照用户消息回放，会在那个还没跑完的回合中间多出一个只有气泡的空回合；摘要已经并入
+    模型记忆，画面上只留分割线、不出原文。消息内容是字符串与是列表的两个分支都走这里。"""
+    if not _CONT_RE.match((text or "").strip()):
+        return None
+    return {"role": "renew",
+            "text": "会话自动续命（上下文摘要已并入模型记忆）",
+            "ts": ts or ""}
 
 
 def transcript_for(s):
@@ -254,9 +281,8 @@ def transcript_for(s):
                                                        + "…（供模型参考，非用户消息）"),
                                               "ts": o.get("timestamp") or ""})
                                 continue
-                            # 跨会话消息（识图回传等）不能被 _SKIP_RE 静默吞掉：
-                            # 解析出发件人与正文，产 peer 行让前端渲染专属回传气泡
-                            # （用户定调：识图全程要有可见反馈，回传内容不能凭空消失）
+                            # 跨会话消息不能被 _SKIP_RE 静默吞掉：解析出发件人
+                            # 与正文，产 peer 行让前端定格转交线
                             # 第二形态：busy 期回传被 CLI 排队后内嵌注入下一轮用户
                             # 消息（system-reminder 包装、origin=human），startswith
                             # 口径识别不到，必须剥出——否则历史重建把它渲染成带原始
@@ -312,11 +338,11 @@ def transcript_for(s):
                             # "后台化，别让我看到"）：折叠成一行 renew 分割线，
                             # 记忆在新会话上下文里完整保留（注入真实发生），
                             # 只是 UI 不渲染原文。
-                            if t.lstrip().startswith("[系统] 上一会话上下文已超当前模型窗口"):
+                            if t.lstrip().startswith(RENEW_NOTE_PREFIX):
                                 rounds = sum(1 for _ln in t.splitlines()
                                              if _ln.startswith(("用户：", "助手：")))
                                 lines.append({"role": "renew",
-                                              "text": "上下文超窗，已自动重开会话（%d 轮历史已后台迁移）" % rounds,
+                                              "text": renew_turn_text(rounds),
                                               "ts": o.get("timestamp") or ""})
                                 continue
                               # 续发消息行按唯一句式前缀跳过不出——旧审计卡由
@@ -329,8 +355,10 @@ def transcript_for(s):
                                 continue
                             # 机器注入弱化行（独立成对才判）——历史重建不把它
                             # 渲染成完整用户气泡+切割回合（live 侧 handleEvent
-                            # 同口径 renderSysNote）
-                            _sn = _sysnote_of(t, o.get("timestamp"))
+                            # 同口径 renderSysNote）；续接总结折成分割线，其余
+                            # 折成系统提示行
+                            _sn = _continued_renew(t, o.get("timestamp")) or \
+                                _sysnote_of(t, o.get("timestamp"))
                             if _sn:
                                 lines.append(_sn)
                                 continue
@@ -389,21 +417,6 @@ def transcript_for(s):
                                 # 执行结果挂回对应 tool_use 行（前端详情弹层用）
                                 for b in trs:
                                     line = call_by_id.get(b.get("tool_use_id"))
-                                    # 识图 MCP 调用——结果落 peer 行（前端
-                                    # 📥 回传气泡），对应 vision_relay 分割线定格用时
-                                    if isinstance(line, dict) and "_vr" in line:
-                                        rc = b.get("content")
-                                        if isinstance(rc, list):
-                                            rc = chr(10).join(x.get("text", "") for x in rc
-                                                              if isinstance(x, dict) and x.get("type") == "text")
-                                        vrow = line["_vr"]
-                                        vrow["dur"] = _iso_dur_sec(vrow.get("ts"), o.get("timestamp"))
-                                        vrow["err"] = bool(b.get("is_error"))
-                                        lines.append({"role": "peer", "name": "识图",
-                                                      "text": (rc or "（识图失败，无返回内容）")[:8000],
-                                                      "ts": o.get("timestamp") or "",
-                                                      "tid": vrow.get("tid") or ""})   # tid 供 peer 行与 vision_relay 精确配对
-                                        continue
                                     # 同 tool_use_id 重试（先报错后成功）：成功
                                     # 结果覆盖报错结果——agentId 在成功结果里，
                                     # 保先到的错会把回放 id 一起丢掉
@@ -457,11 +470,9 @@ def transcript_for(s):
                             # 中断/续跑机器标记行整行丢弃
                             if _NOISE_RE.match((t or "").strip()):
                                 continue
-                            # 自动续命摘要折叠 renew 线
-                            if _CONT_RE.match((t or "").strip()):
-                                lines.append({"role": "renew",
-                                              "text": "会话自动续命（上下文摘要已并入模型记忆）",
-                                              "ts": o.get("timestamp") or ""})
+                            _rn = _continued_renew(t, o.get("timestamp"))
+                            if _rn:
+                                lines.append(_rn)
                                 continue
                             # 机器注入弱化行（纯文本+完整标签对才判；
                             # 带附件=真人粘贴，不误伤）
@@ -533,24 +544,6 @@ def transcript_for(s):
                                           "ts": o.get("timestamp") or "",
                                           "model": (o.get("message") or {}).get("model") or ""})
                         for tl in tools:
-                            if tl["name"] in _VISION_TOOLS:
-                                # 识图 MCP = vision_relay 分割线行（前端转交线+
-                                # 秒表），不出普通工具卡；结果由 tool_result
-                                # 分支挂回成 peer 行。prompt/src/tid/chan 四键：
-                                # 前端折叠卡展开要完整提示词与图片源；tid 供
-                                # peer 行精确配对；chan 标主/兜底通道（纯展示）
-                                _vin = tl.get("input") or {}
-                                row = {"role": "vision_relay", "dur": None,
-                                       "ts": tl.get("ts") or "",
-                                       "prompt": str(_vin.get("prompt") or "")[:4000],
-                                       "src": str(_vin.get("imageSource") or "")[:600],
-                                       "tid": tl.get("id") or "",
-                                       "chan": ("兜底" if "__vision__" in str(tl.get("name") or "")
-                                                else "主")}
-                                lines.append(row)
-                                if tl["id"]:
-                                    call_by_id[tl["id"]] = {"_vr": row}
-                                continue
                             row = {"role": "tool", "text": tl["name"], "summary": tl["summary"],
                                    "input": tl["input"], "result": None,
                                    "tid": tl["id"] or "",
@@ -585,7 +578,7 @@ def transcript_for(s):
         _xrows = []
         for _tr in _trace_read(s.sid):
             _xrows.append({"role": "exit",
-                           "text": ("已中断回复" if _tr["kind"] == "interrupted"
+                           "text": (INTERRUPTED_TEXT if _tr["kind"] == "interrupted"
                                     else (_tr["text"] or "会话进程已结束")),
                            "ts": _tr["ts"]})
         if _xrows:
@@ -680,7 +673,7 @@ def transcript_for(s):
         pass
     # 子代理会话主 flow 化——Agent/Task 派发行后注入子代理过程段行
     # （sub_open + sub_text/sub_think/sub_tool/sub_result/sub_note 序列，前端
-    # 聚段渲染）。数据源与回放接口同源（_subagent_rows_for 双源），容量护栏
+    # 聚段渲染）。数据源与子投影取页同源（_subagent_rows_for 双源），容量护栏
     # 见 _inject_subagent_blocks 头注释。异常吞掉——注入失败退化为原有形态
     # （Agent 卡+result），绝不影响主链回放。
     try:
@@ -1074,3 +1067,87 @@ def _map_subagent_rows(agent, rows):
                             "text": r.get("text") or "",
                             "err": bool(r.get("err"))})
     return out
+
+
+# ---- Edit 真实行号转写级注入 ----
+# 用户实锤「反反复复修不好，重开会话行号还是不对」：前端事后回填在任何重建
+# 路径上都要重新接线，竞态修不胜修。权威事实一次产生：transcript 响应前对
+# Edit/MultiEdit 行定位（当前文件定位 new_string——与 diff_lines 同逻辑同
+# 口径），写 l.dln。所有重建路径（快照/重渲/刷新/重开）读转写即得，前端
+# 零逻辑零竞态。
+# 放在转写模块、不放 routes：/transcript 端点与 v4 重建共用这一份，而 v4 重建经 v4hub
+# 被路由层引用，它回头 import routes 就成环。
+def _dln_inject(lines):
+    """转写里每条 Edit / MultiEdit 行的起始行（l.dln：各处编辑一个，定位不到是 None）。同一个文件只读一次、
+    一次定位它的全部编辑；每回都重新定位、不记缓存——文件改过之后再读，行号才是现在的位置（用户拍板「允许
+    一开始行号不对，后续取到真号再更新」）。"""
+    try:
+        groups = {}
+        for l in lines:
+            news, fp = _edit_target(l)
+            if news:
+                groups.setdefault(fp, []).append((l, news))
+        for fp, items in groups.items():
+            hits = _dln_locate(fp, [news for _l, news in items])
+            for (l, _news), hit in zip(items, hits):
+                l["dln"] = hit
+    except Exception:
+        pass
+
+
+def _edit_news(name, inp):
+    """一次编辑的各处新文本：多处编辑每处一条，其余一条。"""
+    if name == "MultiEdit":
+        return [str(e.get("new_string") or "") for e in (inp.get("edits") or []) if isinstance(e, dict)]
+    return [str(inp.get("new_string") or "")]
+
+
+def _edit_target(l):
+    """一条转写行是改文件的编辑时给出（各处新文本, 文件路径）；不是、文件不在或新文本全是空的不给。"""
+    if not isinstance(l, dict) or l.get("role") != "tool":
+        return None, ""
+    name = l.get("text")
+    inp = l.get("input")
+    if name not in ("Edit", "MultiEdit") or not isinstance(inp, dict):
+        return None, ""
+    fp = str(inp.get("file_path") or "")
+    news = _edit_news(name, inp)
+    if not fp or not os.path.isfile(fp) or not any(news):
+        return None, ""
+    return news, fp
+
+
+def _dln_locate(fp, groups):
+    """当前文件里每次编辑各处新文本的起始行。各次编辑、各处编辑各找各的——后面的编辑完全可能改在更上面。"""
+    try:
+        if os.path.getsize(fp) > 8 * 1024 * 1024:
+            return [[None] * len(news) for news in groups]
+        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return [[None] * len(news) for news in groups]
+    return [[_sole_line(text, str(s or "").split("\n")) for s in news] for news in groups]
+
+
+def _sole_line(text, pat):
+    """这几行在文件里恰好出现一次时的起始行号（从 1 起）；没出现、出现多次或只是一行空的都不给。
+
+    text 是文件全文，pat 是连续的几行：在全文上找这几行连成的串，出现的地方两头都得落在行界上。
+    不切成行再逐行比——那是纯 Python 的一整趟；找子串是一趟 C 的，重放一个大会话时这一步要做上万次。"""
+    if pat == [""]:
+        return None
+    needle = "\n".join(pat)
+    size, n = len(text), len(needle)
+    at = first = hits = 0
+    while True:
+        k = text.find(needle, at)
+        if k < 0:
+            break
+        end = k + n
+        if (k == 0 or text[k - 1] == "\n") and (end == size or text[end] == "\n"):
+            hits += 1
+            if hits > 1:
+                return None
+            first = k
+        at = k + 1                   # 挨着一个字符一个字符往后找：相邻两次出现共用一个换行也算两次
+    return text.count("\n", 0, first) + 1 if hits else None

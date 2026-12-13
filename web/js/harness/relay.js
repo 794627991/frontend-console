@@ -1,13 +1,11 @@
-// harness relay.js：识图折叠卡、协作转交线与回传配线、审计警示、
-// 压缩与退出提示行的渲染。
+// harness relay.js：协作转交线与回传配线、审计警示、压缩与退出提示行的渲染。
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { _hgFlow, _hgScrollBottom } from './state.js';
 import { _HG } from './base.js';
-import { renderMd } from './ask-md.js';
-import { _turnHeadSubPaint, addRow, grpEnsure } from './groups.js';
+import { addRow } from './groups.js';
 import { _hgFmtDur, endThinking } from './hist.js';
-import { _tlExpFlush, _tlPlace } from './tools.js';
+import { _tlExpFlush } from './tools.js';
 import { actWord } from './fx.js';
 import { _hgPeerLines, renderSideStatus } from './panel.js';
   function _hgGrantRewind() {
@@ -70,8 +68,11 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
     if (!_sysRowIntoGroup(d)) return;
     _hgScrollBottom();
   }
+  // 中断痕迹在账本里的原文是一句标识，不是给人看的话：界面上写「已停止」（用户拍板「已中断」一并改成「已停止」）
+  const STOP_TRACE = '已中断回复';
   function renderExit(text) {
-    const d = document.createElement('div'); d.className = 'h-exit'; d.textContent = text;
+    const d = document.createElement('div'); d.className = 'h-exit';
+    d.textContent = text === STOP_TRACE ? '已停止' : text;
     if (!_sysRowIntoGroup(d)) return;
     _hgScrollBottom();
   }
@@ -167,176 +168,8 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
     // 翻转/尾组回落同享，append 逻辑只此一份
     _sysRowIntoGroup(d);
   }
-  // ==================== 识图 MCP 调用折叠卡（统一工作组风格）====================
-  // 用户定调：识图对（转交+回传）与 Bash/思考同语言——emoji+名+摘要+状态徽章
-  // 折叠卡，入回合时间线，点开见完整 prompt 与回传全文。识图不走 .h-switch
-  // 转交线、回传也不画气泡——转交与回传都由卡承载。跨会话协作的过程同样要
-  // 看得见（用户定调：全程要有反馈）：转交 = 「已转交」线，回传 = 线定格收口
-  // （都不画回传本体，见 renderPeer）。卡承接转交线全部 dataset 契约
-  // （peer/t0/done/psum/vsid）+ .hg-peer-t 计时钩子——_hgPeerTimerStart/面板/
-  // 等待语义不变
-  function _hgVisionSeq() {
-    return _hgFlow.querySelectorAll('.h-tool.h-vision').length + 1;   // DOM 派生序（视窗内相对序）
-  }
-  function _hgVisionPaint(el, state, durTxt) {
-    const st = el && el.querySelector('.h-vision-state');
-    if (!st) return;
-    // 定格态隐藏 .hg-peer-t 秒表钩子——用时已并入徽章，双表并存叠压
-    const _tb = el.querySelector('.hg-peer-t');
-    if (_tb) _tb.style.display = (state === 'run') ? '' : 'none';
-    const _m = {
-      run: '<span class="h-tbadge b-run">识图中</span>',
-      done: '<span class="h-tbadge b-done">已回传' + (durTxt ? ' · 用时 ' + esc(durTxt) : '') + '</span>',
-      err: '<span class="h-tbadge b-err">识图失败' + (durTxt ? ' · 用时 ' + esc(durTxt) : '') + '</span>',
-      dead: '<span class="h-tbadge b-warn">未回传（回合已结束）</span>',
-      unfinished: '<span class="h-tbadge b-warn">历史未完成</span>',
-      stale: '<span class="h-tbadge b-warn">疑似残留</span>'
-    };
-    st.innerHTML = _m[state] || '';
-  }
-  function _hgVisionCardBuild(input) {
-    input = input || {};
-    const card = document.createElement('div');
-    card.className = 'h-tool col oneclick h-vision';
-    card.dataset.hgKind = 'vision';
-    card.dataset.peer = '识图';
-    card.dataset.vsid = _HG.sid || '';
-    card.dataset.t0 = String(Date.now());
-    const tid = input.__tid || '';
-    if (tid) card.dataset.tid = tid;
-    card.dataset.vseq = String(_hgVisionSeq());
-    card.dataset.vprompt = String(input.prompt || '').slice(0, 4000);
-    card.dataset.vsrc = String(input.imageSource || '').slice(0, 600);
-    card.dataset.vchan = input.__chan || '主';
-    const _pSum = String(input.prompt || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-    card.innerHTML =
-      '<button class="h-tool-head"><span class="h-chev h-tool-chev">▸</span>' +
-      '<span class="h-tool-name">识图 #' + esc(card.dataset.vseq) + '</span>' +
-      `<span class="h-tool-arg" title="${esc(card.dataset.vprompt)}">${esc(_pSum || '识图中…')}</span>` +
-      '<span class="h-vision-state"></span>' +
-      '<b class="hg-peer-t">0s</b></button>' +
-      '<div class="h-tool-coll"></div>';
-    _hgVisionPaint(card, 'run');
-    return card;
-  }
-  // 定格（转交线语义）：回传到达/失败/回放配对——
-  // 停表+徽章+全文懒存 dataset.vres（点开渲染，省快照体积）。
-  // 按传入的卡定格、不取「最新的那张」（_HG.peerWait 只是单槽）：多张
-  // 识图卡并发时各卡各对各的回传，互不干扰
-  function _hgVisionResult(el, text, err) {
-    // 回放渲染期卡在游离缓冲（isConnected=false）——histBuilding
-    // 双判放行（tools.js 同款解法）
-    if (!el || (!el.isConnected && !_HG.histBuilding)) return;
-    _hgPeerLineStop(el);
-    // dur 优先卡上已有的精确 done-t0（回放 relay 行的 l.dur 定格
-    // 值），墙钟差值仅 live 兜底；err 带过（relay 行 err 已落 dataset.verr）
-    const _d0 = +(el.dataset.t0 || 0), _d1 = +(el.dataset.done || 0);
-    const dur = (_d1 > _d0)
-      ? _hgFmtDur((_d1 - _d0) / 1000)
-      : _hgFmtDur((Date.now() - (_d0 || Date.now())) / 1000);
-    if (!(_d1 > _d0)) el.dataset.done = String(Date.now());
-    delete el.dataset.unknown;
-    delete el.dataset.stale;
-    el.dataset.vres = String(text || '');
-    if (err || el.dataset.verr === '1') el.dataset.verr = '1';
-    el.dataset.psum = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    _hgVisionPaint(el, (err || el.dataset.verr === '1') ? 'err' : 'done', dur);
-    // pending 期点开过的卡已落 filled='1'（「未回传」占位）——
-    // 回传到达必须破除守卫重填，否则正文永久停留占位与徽章矛盾
-    const _coll = el.querySelector('.h-tool-coll');
-    if (_coll) delete _coll.dataset.filled;
-    if (el.classList.contains('open')) _hgVisionFillBody(el);   // 已展开即刻填
-    renderSideStatus();
-  }
-  // 折叠体填充（懒渲染：prompt esc 直渲 + 回传 renderMd）
-  function _hgVisionFillBody(el) {
-    const coll = el.querySelector('.h-tool-coll');
-    if (!coll || coll.dataset.filled === '1') return;
-    coll.dataset.filled = '1';
-    const src = el.dataset.vsrc || '';
-    let srcChip = '';
-    if (src) {
-      let disp = src;
-      try { disp = decodeURIComponent(String(src).split('?')[0].split('/').pop() || src); } catch (_) {}
-      srcChip = `<div class="h-vision-src" title="${esc(src)}"><span style="vertical-align:-2.5px">${ICO16.clip}</span> ${esc(String(disp).slice(0, 60))}` +
-        ` <span class="h-vision-chan">${esc(el.dataset.vchan || '主')}</span></div>`;
-    }
-    const res = el.dataset.vres;
-    coll.innerHTML =
-      '<div class="h-vision-req"><div class="h-vision-lb"><span style="vertical-align:-2.5px">' + ICO16.upload + '</span> 发给 MCP 的提示词</div>' +
-      `<pre class="h-vision-pre">${esc(el.dataset.vprompt || '（旧转写未记录提示词）')}</pre>` + srcChip + '</div>' +
-      '<div class="h-vision-res"><div class="h-vision-lb"><span style="vertical-align:-2.5px">' + ICO16.download + '</span> 回传结论</div>' +
-      '<div class="h-vision-md"></div></div>';
-    const md = coll.querySelector('.h-vision-md');
-    if (md) {
-      if (res != null && res !== '') { try { md.innerHTML = renderMd(res); } catch (_) { md.textContent = res; } }
-      else md.innerHTML = '<span class="h-vision-empty">' +
-        (el.dataset.verr === '1' ? '<span style="vertical-align:-2.5px">' + ICO16.warn + '</span> 识图失败' : '（未回传）') + '</span>';
-    }
-  }
-  // 回合终结（result / 中断 / 进程退出）仍未回传的识图卡——停表并标注
-  // （未回传 / 历史未完成），不让秒表空转到天荒地老
-  function _hgVisionSweep(dead) {
-    const vc = _HG.visionCalls;
-    if (!vc) return;
-    // sid 归属校验——B 会话的 result/interrupted/exit 不算清
-    // A 的 pending 识图线（切回 A 靠事件重放重建追踪，重放建档路径同样校验）
-    for (const id in vc) {
-      const el = vc[id];
-      if (el && el.dataset.vsid !== (_HG.sid || '')) continue;
-      if (el) {
-        el.dataset.done = String(Date.now());   // 未回传也定格（面板协作行收口）
-        _hgVisionPaint(el, dead ? 'dead' : 'unfinished');
-        _hgPeerLineStop(el);              // 各线停各的计时器
-      }
-    }
-    _HG.visionCalls = null;
-  }
-  function renderVisionRelayHist(l) {
-    // （用户实锤「明确识图过的回合头部无识图计数」）：hist 路径
-    // （回合终重渲/切回重渲）同样计数 counts.visionN 并刷副位——
-    // live 侧（v4bridge 建档处）计的数不随重渲存续，重渲后组 counts 重建
-    // 时识图归零（转写 vision_relay 62 行，hist 回放是重渲后识图计数唯一来源）
-    try {
-      const _gv = _HG.grp || grpEnsure(true);
-      if (_gv) {
-        _gv.counts = _gv.counts || {};
-        _gv.counts.visionN = (_gv.counts.visionN || 0) + 1;
-        _turnHeadSubPaint(_gv);
-      }
-    } catch (_) {}
-    // 回放同构卡——静态渲染、默认不挂计时器（后端已算好 dur），dur 在手
-    // 直接定格；dataset 与实时卡同构（peer/t0/done/psum），面板「协作」行
-    // 与输入框等待态对两条路径一致。tid 注册进 visionCalls 供后续 peer
-    // 行精确配对（无 tid=旧转写，回落最早未定格的卡）
-    const card = _hgVisionCardBuild({
-      prompt: l.prompt || '', imageSource: l.src || '', __tid: l.tid || '', __chan: l.chan || ''
-    });
-    const t0 = l.ts ? (Date.parse(l.ts) || 0) : 0;
-    if (t0) card.dataset.t0 = String(t0);
-    if (l.tid) _HG.visionCalls = _HG.visionCalls || {},
-      _HG.visionCalls[l.tid] = card;
-    if (l.dur != null) {
-      card.dataset.done = String(t0 + Math.max(0, l.dur) * 1000);
-      card.dataset.psum = l.err ? '识图失败' : '已回传';
-      if (l.err) card.dataset.verr = '1';
-      _hgVisionPaint(card, l.err ? 'err' : 'done', _hgFmtDur(l.dur));
-    } else if (_HG.histBusy && l.tid) {
-      // （用户实锤「A 切 B 再切 A 显示历史未完成，实际还在识图」）：
-      // busy 活会话的未回传卡=识图仍在跑——复活 run 态+续表（tid 已注册
-      // visionCalls，回传经 SSE 到达即正路定格；不设 done/psum 防误判死案）
-      _hgPeerTimerStart(card, t0 || Date.now());
-    } else {
-      card.dataset.done = String(t0 || Date.now());
-      card.dataset.psum = '历史未完成（未回传）';
-      _hgVisionPaint(card, 'unfinished');
-    }
-    // 与 live 同挂组时间线（非 explore 名直挂）——形态统一
-    _tlPlace(card, '_vision', null);
-  }
-  // 「已转交」线。只在历史重建时画（hist.js 的 SendMessage 工具行）：非识图
-  // 的线隐藏，只作回传到达时按名定格的落点；旧版识图链路的线（to 缺席时
-  // 的回退名「识图会话」）保持可见
+  // 「已转交」线。只在历史重建时画（hist.js 的 SendMessage 工具行）：默认
+  // 隐藏，只作回传到达时按名定格的落点
   function renderPeerRelay(to, t0ms) {    // 📤 已转交分割线（带等待计时）
     // 每条线自己的计时器自己走——别让新线接管旧线的表：
     // 旧线读秒会冻死在半途；并发转交各对各的线
@@ -350,7 +183,7 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
     renderSideStatus();                   // 面板协作行 + 输入框等待态跟随
     _hgPeerTimerStart(d, t0);
     _hgScrollBottom();
-    return d;                             // 识图多调用并发时按 id 对线
+    return d;
   }
   // 计时器挂在每条线自己的元素上（d._peerTimer）：快照恢复（切会话
   // innerHTML 重建）后原 interval 已死、读数冻在快照时刻，恢复路径对未定格
@@ -394,11 +227,7 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
   // 收信人名——两者同名即同一条线；同名多条取最早未定格的一条，无名匹配
   // （或无名）时定格最早未定格线。交错时序（relay1,relay2,peer1,peer2）
   // 各对各的线，不串
-  // 排除仍被识图链路跟踪的线——并行多图各线 data-peer 同为
-  // 「识图」，按名配对会误冻还在跑的兄弟线；本线的回传到达时已从
-  // visionCalls 删掉（store 的 peer_return case），自身定格不受影响
-    const lines = _hgPeerLines().filter(el => !el.dataset.done
-        && !(_HG.visionCalls && Object.values(_HG.visionCalls).includes(el)));
+    const lines = _hgPeerLines().filter(el => !el.dataset.done);
     if (!lines.length) return null;
     const hit = name && lines.find(el => (el.dataset.peer || '') === name);
     if (!hit) {
@@ -413,7 +242,7 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
   }
   const _PEER_STALE_MS = 30 * 60 * 1000;   // 30 分钟显示上限
   function _hgPeerStaleSweep() {           // 秒表 tick 内逐秒巡检（cheap）
-    _hgFlow.querySelectorAll('.h-switch[data-peer]:not([data-done]):not([data-stale]), .h-tool.h-vision[data-peer]:not([data-done]):not([data-stale])').forEach(el => {
+    _hgFlow.querySelectorAll('.h-switch[data-peer]:not([data-done]):not([data-stale])').forEach(el => {
       const t0 = +(el.dataset.t0 || 0);
       if (t0 && Date.now() - t0 > _PEER_STALE_MS) {
         // 显示上限：等待超 30 分钟的线标 stale（疑似残留）并停表——不让
@@ -421,13 +250,10 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
         // 不复发）
         el.dataset.stale = '1';
         if (el._peerTimer) { clearInterval(el._peerTimer); el._peerTimer = null; }
-        if (el.classList.contains('h-vision')) _hgVisionPaint(el, 'stale');
-        else {
-          const i = el.querySelector('i');
-          if (i) {
-            const nm = el.dataset.peer || '其他会话';
-            i.innerHTML = '<span style="vertical-align:-2.5px">' + ICO16.upload + '</span> 已转交 ' + esc(nm) + ' · 疑似残留，点击核实（等待超 30 分钟）';
-          }
+        const i = el.querySelector('i');
+        if (i) {
+          const nm = el.dataset.peer || '其他会话';
+          i.innerHTML = '<span style="vertical-align:-2.5px">' + ICO16.upload + '</span> 已转交 ' + esc(nm) + ' · 疑似残留，点击核实（等待超 30 分钟）';
         }
       }
     });
@@ -445,8 +271,7 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
     // 对应的「已转交」线、收掉思考中状态。（用户拍板「平铺气泡路子彻底
     // 删掉」「协作回传胶囊彻底删除！这是屎山」）：.h-peer 平铺气泡与
     // .h-sub-notify 通知行都不画，结论的完整态在对端转写（点卡 _subReplay）
-    // 与 Agent 工具行卡里。识图回传先由 store 的 peer_return 配对识图卡
-    //（结论写进卡），配不上才落到这里——同样不画
+    // 与 Agent 工具行卡里。
     // 401 兜底：SubagentHandback 信封不进任何回传可视化（四重防线之末）
     if (String(text || '').indexOf('[Subagent hand-back]') >= 0
         || String(name || '').indexOf('[Subagent hand-back]') >= 0) return;
@@ -499,8 +324,8 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
     _HG.compactResume = _HG.compactSid || null;
     _HG.compacting = false;
     _HG.compactSid = null;
-    // 清完必须置 null——v4bridge 的 v4 秒表以 _HG.compactTimer 真值
-    // 判断是否需要重建，遗留陈旧 id 会让它误判「已在跑」而永不再起表
+    // 清完必须置 null——关库（v4main.js 的 v4Close）与这里都按 _HG.compactTimer
+    // 的真值判断有没有表在跑，遗留陈旧 id 会被当成还在跑
     clearInterval(_HG.compactTimer);
     _HG.compactTimer = null;
     renderCompaction(true);
@@ -523,6 +348,6 @@ import { _hgPeerLines, renderSideStatus } from './panel.js';
     }
   }
 
-export { _hgCompactionEnd, _hgGrantRewind, _hgPeerLineStop, _hgPeerStaleSweep, _hgPeerTimerStart, _hgPeerWaitStop, _hgVisionCardBuild, _hgVisionFillBody };
-export { _hgVisionResult, _hgVisionSweep, renderAudit, renderCompaction, renderExit, renderPeer, renderPeerRelay, renderRaw };
-export { renderRenew, renderSwitch, renderSysNote, renderVisionRelayHist };
+export { _hgCompactionEnd, _hgGrantRewind, _hgPeerLineStop, _hgPeerStaleSweep, _hgPeerTimerStart, _hgPeerWaitStop };
+export { renderAudit, renderCompaction, renderExit, renderPeer, renderPeerRelay, renderRaw };
+export { renderRenew, renderSwitch, renderSysNote };

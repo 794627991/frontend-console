@@ -12,17 +12,18 @@ from collections import deque
 log = logging.getLogger(__name__)
 from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
 from .askmcp import _ask_mcp_cfg_path, team_tool_names
-from .bridges import (TOKEN_RULES, LANGUAGE_RULES, TEAM_NOTE_PREFIX, _bridge_fp, ai_browser_bridge_text,
+from .bridges import (TOKEN_RULES, LANGUAGE_RULES, RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX, _bridge_fp,
+                      ai_browser_bridge_text,
                       ask_bridge_text, confirm_bridge_text, doc_bridge_text, team_lead_bridge_text,
-                      team_member_bridge_text, vision_bridge_text)
+                      team_member_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
 from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
 from .team.archetypes import WORKER_PERSONA, disallowed_tools
-from .transcript import _notice_log_append, _tool_summary, _trace_append, re_title
-from .vision import _cleanup_peer_reg, _model_vision_mode_dual, _vision_load
+from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _tool_summary,
+                        _trace_append, renew_turn_text, re_title)
 from src.core import capability as _capability
 
 
@@ -124,8 +125,6 @@ class HarnessSession:
         # 持久化，新会话 connect 时指定。
         self.permission = permission if permission in ("auto", "confirm") else "auto"
         self.think = think if think in ("low", "medium", "high", "max") else None
-        self.hidden = False         # 识图后台会话：不进用户会话列表（不 sync_meta）
-        self.is_vision = False      # 识图会话：start() 时用固定的基础提示词
         self.created = int(time.time() * 1000)
         self.last_active = self.created
         # ---- 运行时（进程相关，不持久化）----
@@ -150,7 +149,7 @@ class HarnessSession:
         self.alive = False
         self.busy = False
         self.busy_since = None   # 本轮处理计时起点 ms（busy 时有效，供前端恢复计时）
-        self.bridge_fp = None    # 注入时的识图引导词指纹（send 前热更检测，见 start()）
+        self.bridge_fp = None    # 注入时的引导词指纹（send 前热更检测，见 start()）
         # 本进程启动时注入的**网关配置指纹**（BASE_URL/TOKEN/模型映射/窗口键）。
         # env 是启动时快照——切 API 方案后活进程仍揣旧 token 打新网关（401/405）、
         # 拿旧模型名（glm-* vs DeepSeek-*）打新网关（400 model not found）。
@@ -168,14 +167,8 @@ class HarnessSession:
         # /ctx 回传给前端区分「合法超窗」与「累计口径坏数据」
         self._ctx_used_source = "none"
         self.renewed_at = 0      # 最近一次超窗续命的事件位点（HikLink 等待基准用）
-        # 切模型后的首条消息前置口径声明（set_model 写入；真正的上下文注入点——
-        # emit sysnote 只进前端事件流，CLI 模型上下文=jsonl 转写，只有发进 stdin
-        # 的消息才进）。发送即清（一次性）
-        self._model_switch_note = None
-        # CLI 实报模型名（assistant 事件 message.model）。引导词/窗口判定以它为
-        # 准——settings 默认名（如 glm-5.3-flash[1M]）与实跑名（glm-5.3）会错位，
-        # 三态分类按 settings 名算会把 MCP 类模型判成 inline/转交（实锤案例：
-        # 切方案后仍转交识图会话，白等 7m44s）
+        # CLI 实报模型名（assistant 事件 message.model）。窗口判定以它为准
+        # ——settings 默认名（如 glm-5.3-flash[1M]）与实跑名（glm-5.3）会错位
         self.live_model = None
         # peer 回传扫描态。_tr_sid 记路径归属的 session_id（续命/resume 换代后
         # 旧路径作废重找）；_tr_lock 防 reader 线程与回传兜底轮询线程并发扫同一
@@ -235,7 +228,7 @@ class HarnessSession:
         self._doc_watch_inst = None
         # ---- Agent Teams（用户拍板「三角色不要，整体换成 Agent Teams」）----
         # team：团队模式开关，会话级、默认开（用户拍板）。只对负责人会话有意义：
-        #   开着就带团队工具与负责人版协作约定。识图后台会话、机器人会话关。
+        #   开着就带团队工具与负责人版协作约定。机器人会话关。
         # team_root：本会话是团队成员时记负责人（Lead）会话的 sid；None = 不是成员。
         #   成员是独立会话（用户拍板）：身份随 MCP 配置文件走、可靠；能自动压缩、
         #   闲置回收后能续聊、可以有自己的模型与方案。
@@ -319,8 +312,6 @@ class HarnessSession:
                 "held": bool(self._held)}
 
     def sync_meta(self):
-        if getattr(self, "hidden", False):
-            return          # 识图后台会话不出现在用户会话列表
         with _meta_lock:
             _meta_load()
             _meta[self.sid] = self.to_meta()
@@ -337,10 +328,8 @@ class HarnessSession:
 
     def _team_role(self):
         """本会话的团队身份：member = 团队成员；lead = 团队负责人且团队开着；
-        None = 没开团队（或识图后台会话）。决定 MCP 配置里带哪版团队工具、
+        None = 没开团队。决定 MCP 配置里带哪版团队工具、
         系统提示里带哪段协作约定。"""
-        if getattr(self, "is_vision", False):
-            return None
         if getattr(self, "team_root", None):
             return "member"
         if getattr(self, "team", True):
@@ -373,16 +362,15 @@ class HarnessSession:
         if prof is None:
             return None
         entry, why = None, ""
-        if not self.hidden and not self.is_vision:
-            try:
-                proxy = _capability.lookup("net", "proxy")
-            except Exception:
-                proxy = None
-            if proxy is not None:
-                # 标签取方案自己存的那个：它不随方案改名变，所以改名之后这个会话算出来
-                # 的入口地址、指纹都与改名前一样——不用重启进程，在跑的回合也不断
-                entry, why = proxy.route_entry(_lc.profile_tag(prof), _lc.resolve_route,
-                                               allow_bili=_lc.is_default_conn(self.conn))
+        try:
+            proxy = _capability.lookup("net", "proxy")
+        except Exception:
+            proxy = None
+        if proxy is not None:
+            # 标签取方案自己存的那个：它不随方案改名变，所以改名之后这个会话算出来
+            # 的入口地址、指纹都与改名前一样——不用重启进程，在跑的回合也不断
+            entry, why = proxy.route_entry(_lc.profile_tag(prof), _lc.resolve_route,
+                                           allow_bili=_lc.is_default_conn(self.conn))
         via = "route" if entry else "direct"
         env = _lc.launch_env(prof, self.model, via, entry)
         return {"env": env, "via": via,
@@ -421,10 +409,13 @@ class HarnessSession:
             pass
         exe, is_shim = _resolve_claude_exe()
         argv = (["cmd.exe", "/c", exe] if is_shim else [exe])
+        # 思考 / 正文逐字流出：定稿的整条消息仍随后到达、以它为准，流式帧只推进
+        # 投影、不进事件日志（见 _on_stream_event）
         argv += ["-p",
                  "--input-format", "stream-json",
                  "--output-format", "stream-json",
                  "--verbose",
+                 "--include-partial-messages",
                  "--permission-mode", "auto"]
         # 多方案并存：本进程该用哪一家先算出来（端点、密钥、档位、窗口），后面的
         # 引导词都按它来。任何失败都不阻塞启动——算不出来就是「没有方案」，
@@ -436,66 +427,35 @@ class HarnessSession:
         except Exception:
             self._launch = None
         # Agent Teams 的成员会话：不带交互提问引导、按原型硬禁写工具（身份说明在团队
-        # 提示里，见 _team_text）。识图后台会话永远不是成员
-        _is_member = (not self.is_vision) and bool(getattr(self, "team_root", None))
+        # 提示里，见 _team_text）
+        _is_member = bool(getattr(self, "team_root", None))
         # 注册交互式提问 MCP（ask_user）。--permission-mode auto 下任何未预授权的
         # 工具都会被权限系统拦下并自动拒绝（headless 没有提示通道），所以必须用
         # --allowedTools 预授权，否则 ask_user 调用直接失败。--mcp-config 是追加式
         # 的（实测：内置 codegraph/headroom 等仍在），不会覆盖用户已有的 MCP。
-        if not self.is_vision:
-            # vision server（本地兜底 analyze_image）按主会话模型形态注入
-            # （用户拍板「多模态模型 MCP 直接不启用；非多模态默认启用」）——
-            # inline（多模态直读）连 server 都不配，analyze_image 从工具列表
-            # 彻底消失（模型连尝试入口都没有，比不预授权更干净）；非多模态
-            # 默认注入（那是它唯一的看图通道）。ask_user 始终在（交互提问与
-            # 识图无关）。双名判定：实报名（网关动态路由别名，会轮转）与
-            # 配置名（用户亲手选）任一判 inline 即 inline
-            _inline_mm = _model_vision_mode_dual(self._eff_model(), self.model) == "inline"
-            # Agent Teams：团队工具挂在 harness server 里，按本会话的身份给——成员会话
-            # 给成员版，开了团队的负责人会话给负责人版，没开的不带（省 token）
-            _team_role = self._team_role()
-            _cfg = _ask_mcp_cfg_path(self.sid, self.permission,
-                                     include_vision=not _inline_mm, team_role=_team_role)
-            if _cfg:
-                argv += ["--mcp-config", _cfg]
-                # allowedTools 与 server 注入同步：vision server 没配时两个
-                # 识图工具名也不预授权（网关主通道名同理——inline 时模型
-                # 不该看到任何识图入口）
-                # 成员会话没有 ask_user（见 askmcp._ask_mcp_cfg_path）；团队工具
-                # 全名从清单出，不手抄
-                _tools = [] if _team_role == "member" else ["mcp__harness__ask_user"]
-                _tools += ["mcp__harness__" + _n for _n in team_tool_names(_team_role)]
-                if _vision_load()["enabled"] and not _inline_mm:
-                    # 本地工具升主通道。只列 analyze_image：4_5v 除 BigModel 网关外
-                    # 无 server 注册，列进 allowedTools 只是每次会话的无效项
-                    _tools += ["mcp__vision__analyze_image"]
-                argv += ["--allowedTools", ",".join(_tools)]
-        # 识图后台会话用固定基础提示词；普通会话走用户提示词体系 + 识图转交引导
-        # （主会话默认不知道有识图同伴，必须显式告知）。
-        if self.is_vision:
-            sys_prompt = (_vision_load().get("prompt") or "").strip()
-            self.bridge_fp = None   # 识图会话自身不参与引导词热更
-        else:
-            # model=None 的会话实际跑 settings 默认模型——多模态判定必须按实际
-            # 模型来，否则默认多模态模型也被教去转交识图会话。实报名（live_model）
-            # 优先：revive 换词重启时按真实在跑模型注入（settings 名与实报名错位
-            # 是转交 bug 的真根因）
-            eff_model = self._eff_model()
-            parts = [LANGUAGE_RULES,
-                     TOKEN_RULES,
-                     self._team_text(),
-                     vision_bridge_text(eff_model, self.model),
-                     "" if _is_member else ask_bridge_text(),
-                     ai_browser_bridge_text(),   # 常驻功能：每条会话都带（无开关）
-                     doc_bridge_text()]          # 边做边看（用户拍板，常驻）
-            if self.permission == "confirm":
-                parts.append(confirm_bridge_text())
-            sys_prompt = "\n\n".join(p for p in parts if p)
-            # 记注入时的引导词指纹——系统提示是进程启动参数，活会话不会因代码
-            # 升级/名单调整换新词（实锤案例：MCP 类模型揣着旧「转交版」绕识图
-            # 会话白等 1m20s）。send 前对指纹热更。
-            self.bridge_fp = _bridge_fp(eff_model, self.model,
-                                        team_text=self._team_text())
+        # Agent Teams：团队工具挂在 harness server 里，按本会话的身份给——成员会话
+        # 给成员版，开了团队的负责人会话给负责人版，没开的不带（省 token）
+        _team_role = self._team_role()
+        _cfg = _ask_mcp_cfg_path(self.sid, self.permission, team_role=_team_role)
+        if _cfg:
+            argv += ["--mcp-config", _cfg]
+            # 成员会话没有 ask_user（见 askmcp._ask_mcp_cfg_path）；团队工具
+            # 全名从清单出，不手抄
+            _tools = [] if _team_role == "member" else ["mcp__harness__ask_user"]
+            _tools += ["mcp__harness__" + _n for _n in team_tool_names(_team_role)]
+            argv += ["--allowedTools", ",".join(_tools)]
+        parts = [LANGUAGE_RULES,
+                 TOKEN_RULES,
+                 self._team_text(),
+                 "" if _is_member else ask_bridge_text(),
+                 ai_browser_bridge_text(),   # 常驻功能：每条会话都带（无开关）
+                 doc_bridge_text()]          # 边做边看（用户拍板，常驻）
+        if self.permission == "confirm":
+            parts.append(confirm_bridge_text())
+        sys_prompt = "\n\n".join(p for p in parts if p)
+        # 记注入时的引导词指纹——系统提示是进程启动参数，活会话不会因代码
+        # 升级换新词。send 前对指纹热更。
+        self.bridge_fp = _bridge_fp(team_text=self._team_text())
 
         # --settings 启动覆盖文件 = 本会话的端点、密钥、档位与窗口（launch_cfg：会话的
         # 模型自带方案）。一个进程一个文件、每次 start 覆写、kill 时删
@@ -510,14 +470,14 @@ class HarnessSession:
                 self._launch_file_path = _p
                 argv += ["--settings", _p]
         # Agent Teams：成员按原型硬禁工具（审核者、探查者只读）。走启动参数比写在
-        # 身份说明里的约束硬；识图后台会话与负责人会话不禁
+        # 身份说明里的约束硬；负责人会话不禁
         _dis = disallowed_tools(getattr(self, "team_archetype", None)) if _is_member else []
         if _dis:
             argv += ["--disallowedTools", ",".join(_dis)]
         if sys_prompt:
             argv += ["--append-system-prompt", sys_prompt]
         if self.name:
-            argv += ["--name", self.name]     # peer 寻址名（识图会话靠它被找到）
+            argv += ["--name", self.name]     # peer 网络里的寻址名
         # 复活：claude 侧已有真实 session_id → --resume 续上下文
         if self.session_id:
             argv += ["--resume", self.session_id]
@@ -575,7 +535,7 @@ class HarnessSession:
         try:
             _L = self._launch
             if _L and _L["via"] == "direct" and _L["why"] \
-                    and _before_via != "direct" and not self.is_vision:
+                    and _before_via != "direct":
                 self.emit({"kind": "sysnote",
                            "text": "[重试代理] %s——这个会话暂时直连，没有自动重试；"
                                    "代理恢复后自动接回" % _L["why"]})
@@ -715,8 +675,7 @@ class HarnessSession:
             pass
 
     def _reconcile_vendor(self):
-        """会话用的方案已经不在了（被用户删了）→ 回到默认方案，并告诉用户：前端出一条
-        分割线，下一条消息前置新模型的识图口径（进 CLI 上下文的唯一通道）。
+        """会话用的方案已经不在了（被用户删了）→ 回到默认方案，并告诉用户：前端出一条分割线。
         返回被换掉的旧模型名，没换是 None。两处调用：发送前的配置检查（进程活着）、
         revive_if_dead（进程不在了的闲置会话）。"""
         try:
@@ -724,10 +683,6 @@ class HarnessSession:
         except Exception:
             return None
         if _swapped:
-            # _model_switch_note 是唯一进 jsonl 上下文的通道（emit 只到前端）——
-            # 否则新模型看不到识图口径，会模仿历史里旧工具的 analyze_image/Read
-            # 惯性（用户铁令）
-            self._model_switch_note = _vision_note_for(self.model)
             self.emit({"kind": "model_switched",
                        "text": "%s → %s（这个会话用的方案已被删除，"
                                "回落默认方案）" % (_swapped, self.model)})
@@ -775,9 +730,8 @@ class HarnessSession:
 
     def _eff_model(self):
         """有效模型名——CLI 实报（live_model）优先于会话 model
-        优先于 settings 默认。识图三态/上下文窗口判定统一走这里：实报名
-        才是真正在跑的模型（settings 名经网关映射后可能完全不同，实测
-        flash 名义 inline vs 实跑 glm-5.3 应为 mcp，错位导致错误引导词）。"""
+        优先于 settings 默认。上下文窗口判定走这里：实报名才是真正在跑的模型
+        （settings 名经网关映射后可能完全不同）。"""
         return self.live_model or self.model or available_models().get("default")
 
     # ---- 文档监视：AI 生成的文档自动在右侧面板打开（用户拍板）----
@@ -967,8 +921,6 @@ class HarnessSession:
         self 改指新 claude session_id（对外 sid 不变，用户无感），
         再把本条消息作为正常轮次发出。返回 True=已续命并已发送。
         失败路径返回 False 走原有拒发提示（别把用户消息吞了）。"""
-        if getattr(self, "is_vision", False):
-            return False   # 识图配角会话不续命
         try:
             from src.harness.claude_sessions import export_session_transcript
             lines, _cwd = export_session_transcript(self.session_id)
@@ -1006,7 +958,7 @@ class HarnessSession:
             except Exception as e:
                 log.warning("超窗续命：新会话启动失败 %s", e)
                 return False
-        seed = ("[系统] 上一会话上下文已超当前模型窗口，自动重开。以下是此前"
+        seed = (RENEW_NOTE_PREFIX + "，自动重开。以下是此前"
                 "对话历史记录，请据此延续原有任务脉络：\n\n%s\n\n[系统] 历史结束。"
                 % hist)
         ok, err = HarnessSession.send_message(self, seed, boundary=False)
@@ -1090,21 +1042,17 @@ class HarnessSession:
                             return False, "会话进程已退出（base_url 已恢复直连，请重发）"
             except Exception:
                 pass
-            # 识图引导词过期热更——系统提示是进程启动参数，代码升级 / mm_mcp
-            # 名单调整后活会话仍揣旧词（实锤案例：MCP 类模型被旧「转交版」带去
-            # 绕识图会话白等）。指纹变了就 kill+resume 静默换新（与切模型同款，
-            # 上下文保留），本条消息照常发。
+            # 引导词过期热更——系统提示是进程启动参数，代码升级后活会话仍揣旧词。
+            # 指纹变了就 kill+resume 静默换新（与切模型同款，上下文保留），本条消息照常发。
             if self.alive and self.bridge_fp is not None:
                 try:
-                    eff_model = self._eff_model()
                     # 团队开关、成员身份也在指纹里（team_text）：开关一切、或成员
                     # 被换了原型，活进程同样揣着旧词旧工具，下一条消息前换新
-                    if _bridge_fp(eff_model, self.model,
-                                  team_text=self._team_text()) != self.bridge_fp:
+                    if _bridge_fp(team_text=self._team_text()) != self.bridge_fp:
                         with self._start_lock:  # kill+revive 原子对（重入子调用同锁）
                             self.kill_proc(quiet=True)
                             if not self.revive_if_dead(fresh=True):
-                                return False, "会话进程已退出（识图引导词已更新，请重发）"
+                                return False, "会话进程已退出（引导词已更新，请重发）"
                 except Exception:
                     pass
             # 网关配置指纹热更（切 API 方案的兜底）——env 是启动时注入的，切方案
@@ -1179,16 +1127,6 @@ class HarnessSession:
                 except Exception:
                     continue
             full_text = text or ""
-            # 切模型后的首条消息前置口径声明——随用户消息进 stdin=jsonl=模型
-            # 上下文，新模型第一次被唤起就看到（盖掉 resume 历史里旧模型时代的
-            # analyze_image 调用惯性）。一次性，发完即清。斜杠命令**不消耗**这条
-            # 声明——加了前缀就再也不以 "/" 开头，CLI 侧不再当命令识别
-            # （/compact 失效），声明留给下一条真人消息；判据见
-            # _should_inject_switch_note（纯函数，可测）。
-            if _should_inject_switch_note(text, getattr(self, "_model_switch_note", None)):
-                full_text = ("[系统说明：本会话已切换模型。识图口径：%s]\n\n"
-                             % self._model_switch_note) + full_text
-                self._model_switch_note = None
             att = list(image_paths or []) + list(file_paths or [])
             if att:
                 att_lines = "\n".join(att)
@@ -1222,17 +1160,17 @@ class HarnessSession:
             # 不画用户气泡（团队通知不是用户说的）。前缀带方括号加句式，用户正常
             # 聊天不会这么开头
             _machine = _is_machine_note(text)
-            # 机器续发指令——先发 machine_turn 标记再 _turn_start，v4feed 据此把
-            # 即将开始的回合并回上一组头（用户铁律「闸不得拆分回合」）。
-            # 标记先于 turn_started 到达 feed
-            if _machine:
-                self.emit({"kind": "machine_turn"})
+            _renew = (not _machine
+                      and (text or "").lstrip().startswith(RENEW_NOTE_PREFIX))
             # stdin 写成功即回合起跑（turn_started 先于 user_echo/renew，
-            # 信封 turn 字段从本回合第一条事件起生效）
-            self._turn_start()
+            # 信封 turn 字段从本回合第一条事件起生效）。开回合时声明来源：
+            # 团队通知叫醒的回合、超窗续接的回合都自成一段，不并进上一个用户
+            # 回合（用户拍板「独立回合，带来源头」）
+            self._turn_start("team_notice" if _machine
+                             else ("renew" if _renew else "userInput"))
             # 文档监视的回合同一个边界（回合以用户的消息为界）。机器续发的消息
             # （boundary=False）不是用户边界，不清——Agent Teams 的团队通知就是
-            # 这样一条：它触发的回合仍在用户上一条消息的回合里
+            # 这样一条
             if boundary:
                 self._doc_watch_boundary()
                 # 用户开口了，叫停解除：压着的团队通知放回收件箱，这一回合结束时补投
@@ -1245,11 +1183,10 @@ class HarnessSession:
             # （用户定调"后台化"）。改推 renew 分割线事件，前端一行带过。
             if _machine:
                 pass
-            elif (text or "").lstrip().startswith("[系统] 上一会话上下文已超当前模型窗口"):
+            elif _renew:
                 rounds = sum(1 for _ln in text.splitlines()
                              if _ln.startswith(("用户：", "助手：")))
-                self.emit({"kind": "renew",
-                           "text": "上下文超窗，已自动重开会话（%d 轮历史已后台迁移）" % rounds})
+                self.emit({"kind": "renew", "text": renew_turn_text(rounds)})
             else:
                 self.emit({"kind": "user_echo", "text": text or "",
                            "images": list(image_paths or []), "files": list(file_paths or []),
@@ -1275,9 +1212,9 @@ class HarnessSession:
         # 别在这里加 stdin 空写探活：0 字节写对部分 CLI 会被当作 EOF/空行事件，
         # 且探活结果无人消费，紧随的 kill 已覆盖停机语义
         self.kill_proc()
-        self.emit({"kind": "interrupted", "text": "已中断回复"})
-        _trace_append(self.sid, "interrupted", "已中断回复")   # 痕迹持久化（重启后回放可见）
-        self._turn_end(err=True)
+        self.emit({"kind": "interrupted", "text": INTERRUPTED_TEXT})
+        _trace_append(self.sid, "interrupted", INTERRUPTED_TEXT)   # 痕迹持久化（重启后回放可见）
+        self._turn_end(stopped=True)
 
     # ---- durable 输入账本 ----
     def queue_admit(self, text, image_paths=None, file_paths=None, eid=None,
@@ -2042,40 +1979,12 @@ class HarnessSession:
                     with self._busy_lock:      # 置位同步入锁
                         self.busy = True
                         self.busy_since = int(time.time() * 1000)
-                    self._turn_start()
+                    self._turn_start("backgroundResult")
                 self.emit({"kind": "peer",
                            "name": nm.group(1) if nm else "其他会话",
                            "text": ((body.group(1) if body else t).strip())[:8000]})
         except Exception:
             log.exception("_check_peer_lines 失败（hand-back/peer 行可能丢失）")
-
-    def _relay_vision_reply(self, o):
-        """识图会话回传代播——它的 assistant 事件流里出现 SendMessage
-        tool_use 时，把结论（input.message）直接广播给所有主会话（emit kind='peer'
-        附 to=收件人 peer 名）。主会话 busy 时 CLI 运行时注入不留 jsonl 痕迹，
-        这是唯一可靠的观测点。前端按转交线收件人名匹配渲染，错发无污染。"""
-        try:
-            blocks = (o.get("message") or {}).get("content") or []
-            if not isinstance(blocks, list):
-                return
-            for b in blocks:
-                if not (isinstance(b, dict) and b.get("type") == "tool_use"
-                        and b.get("name") == "SendMessage"):
-                    continue
-                inp = b.get("input") or {}
-                to = str(inp.get("to") or "")
-                msg = str(inp.get("message") or "").strip()
-                if not msg:
-                    continue
-                name = getattr(self, "name", None) or "识图会话"
-                with _sessions_lock:
-                    targets = [s for s in _sessions.values()
-                               if not getattr(s, "is_vision", False)]
-                for s in targets:
-                    s.emit({"kind": "peer", "name": name, "to": to,
-                            "text": msg[:8000]})
-        except Exception:
-            pass
 
     def _track_ctx_usage(self, o):
         """随 CLI 事件流维护 ctx_used_live（此刻上下文有多大）。
@@ -2135,25 +2044,16 @@ class HarnessSession:
                 # 块）走完全不同的事件，不受影响。
                 if typ == "system" and o.get("subtype") == "thinking_tokens":
                     continue
+                if typ == "stream_event":
+                    # 逐字流式帧（思考 / 正文流出中的片段）一秒几十条，不进事件日志：
+                    # 条条落盘、广播会把日志刷满，它只在投影上逐字显示
+                    self._on_stream_event(o)
+                    continue
+                # 攒着的流式帧先冲进投影再处理别的帧。定稿帧尤其不能抢在自己的流式帧
+                # 前面：晚了的话定稿另起一行，迟到的新量再建一行
+                self._flush_stream()
                 if typ == "system" and o.get("session_id") and o.get("subtype") == "init":
-                    if o.get("session_id") != self.session_id:
-                        self.session_id = o.get("session_id")
-                        self.sync_meta()
-                    # CLI 自发回合（后台任务完成通知、协作回传续跑等）不经 send()，
-                    # busy 从未被置起——事件流里模型在干活、会话列表却报空闲，前端
-                    # 5s 自愈轮询据此把运行态徽章摘掉（用户实锤「AI 还在执行运行
-                    # 状态没了」），排队泵还会提前把队列消息打进正在跑的回合。
-                    # stream-json 实测（stdin 保持打开）：每回合起跑都发一条
-                    # system/init，首个 init 是进程待机（不能置，否则空转进程永远
-                    # 挂「回复中」），第 2 个起即新回合——此刻补置 busy，回合终结
-                    # 的 result 照常回落。revive/热更重启的「新进程首 init」不置：
-                    # 该路径随后必有 send() 占位，不靠这里。
-                    self._init_n = getattr(self, "_init_n", 0) + 1
-                    if self._init_n > 1 and self.alive and not self.busy:
-                        with self._busy_lock:  # 置位同步入锁
-                            self.busy = True
-                            self.busy_since = int(time.time() * 1000)
-                        self._turn_start()
+                    self._on_cli_init(o)
                 # 此刻上下文有多大：随流记（主链 assistant 行 / 压缩事件）。自身失败
                 # 不影响后面的处理
                 if typ == "assistant" or typ == "system":
@@ -2167,10 +2067,7 @@ class HarnessSession:
                 # 空闲、可以收新消息。
                 if typ == "assistant" and not o.get("parent_tool_use_id") \
                         and self.alive and not self.busy:
-                    with self._busy_lock:      # 置位同步入锁
-                        self.busy = True
-                        self.busy_since = int(time.time() * 1000)
-                    self._turn_start()
+                    self._adopt_turn()
                 if typ == "result":
                     # hold 期 busy 维持 True——busy=False 会让 ■中断闸（interrupt
                     # 要求 busy）失效、send CAS 放行（HikLink 排队分支变死代码+
@@ -2208,10 +2105,8 @@ class HarnessSession:
                     except Exception:
                         pass
                 if typ == "assistant":
-                    # 记录 CLI 实报模型名——引导词热更/窗口判定的第一依据
-                    # （settings 名会与实跑名错位，见 _eff_model）。只记录不打断：
-                    # 若与注入词的三态分类不一致，下一次 send 前的 bridge_fp 热更
-                    # 自然发现指纹变化并换词重启
+                    # 记录 CLI 实报模型名——窗口判定的第一依据（settings 名会与
+                    # 实跑名错位，见 _eff_model）。只记录不打断
                     _om = o.get("message")
                     if not isinstance(_om, dict):
                         _om = {}   # legacy 形态 message 为字符串时防崩
@@ -2219,14 +2114,6 @@ class HarnessSession:
                     if lm and lm != self.live_model:
                         self.live_model = lm
                         self.sync_meta()
-                    # 第三形态（用户实锤「识图跑完回传没显示」）：目标会话 busy 时，
-                    # CLI 把回传以运行时通知直接注入其当前回合，**jsonl 零痕迹**——
-                    # 主会话侧扫盘永远无解，只能在识图会话侧截获：它发出的
-                    # SendMessage tool_use（input.to/message 现成）→ 向全部非
-                    # vision 会话广播 kind='peer'（带 to 字段），前端按转交线上的
-                    # 收件人名对号入座渲染，无污染。
-                    if getattr(self, "is_vision", False):
-                        self._relay_vision_reply(o)
                     # 文档监视——记下这次调用的起点与输入里的候选路径
                     try:
                         self._doc_watch_tool_use(o)
@@ -2261,7 +2148,7 @@ class HarnessSession:
                         self.sync_meta()
                     except Exception:
                         pass
-                self.emit({"kind": "event", "data": o})
+                self._emit_cli(o)
                 # 仍有后台子代理在飞 → hold（用户拍板「子代理在飞不许结束大回合」）：
                 # busy 保持，回合不收（defer 到真终点——bg 集空后的唤醒回合
                 # result 才真收尾）
@@ -2283,6 +2170,7 @@ class HarnessSession:
             pass
         finally:
             was_busy = self.busy    # 进程死时回合是否仍在进行（下方日志与收尾用）
+            self._hand_over_stream(proc)
             # 进程死亡取证（用户实测「claude 进程 3 秒猝死，死因无据可查」）——
             # exit code + stderr 尾部随 exit 落日志。stderr 由独立线程持续排空
             # 入环形缓冲（防 PIPE 满憋死），此处快照最后 2KB
@@ -2326,6 +2214,16 @@ class HarnessSession:
                 self.emit({"kind": "exit", "text": "会话进程已结束（发送消息将自动恢复）"})
                 _trace_append(self.sid, "exit",
                               "会话进程已结束（发送消息将自动恢复）")   # 同上
+
+    def _hand_over_stream(self, proc):
+        """读线程退出前把攒着的流式帧交给投影（死前最后一窗的逐字文本不丢），赶在回合收尾之前——收尾会把流出的
+        行定稿。只认当代读线程：旧进程的残帧不许记到新一轮的行上。"""
+        if proc is not self._proc:
+            return
+        try:
+            self._flush_stream()
+        except Exception:
+            pass
 
     def _drain_stderr(self):
         proc = self._proc
@@ -2420,30 +2318,38 @@ class HarnessSession:
     # 回合显式化：起跑（send 占位/CLI 自发回合/peer 续跑）与收尾（result/中断/
     # 退出）都发 turn_* 事件，信封 turn 字段随行；前端未知类型静默跳过，
     # reducer 已消费。
-    def _turn_start(self):
+    def _turn_start(self, origin="userInput"):
+        """开一个新回合，并声明它由谁触发（词表见 v4feed.TURN_ORIGINS）。"""
         if self._turn_id:
             return
         self._turn_id = new_turn_id()
-        self.emit({"kind": "turn_started"})
+        self.emit({"kind": "turn_started", "origin": origin})
 
-    def _turn_end(self, err=False):
+    def _turn_end(self, err=False, stopped=False):
         # 注：_interrupt_async 在 reader 线程之外调；_run 泵事务持锁重入 _turn_end
         # 的路径已随泵改造移除（防 AB-BA 死锁），RLock 保守保留——勿依赖重入
         # 语义新增持锁调用
         # 用户 @ 过这个成员：这一回合的最终文字回显给用户（被中断的那一轮没有文字）。
         # 排在收尾的最前面：回显只认这一回合的 result，晚一步 last_result 可能已经是
         # 下一回合的
+        # stopped 是用户叫停：叫停不算出错，回合按「已停止」记（用户拍板「点击停止后，状态头显示已停止，
+        # 和zcode保持一致」）。事件仍是 turn_error——这一轮没有结论，收尾要做的事与出错相同；多带一个
+        # stopped 标记，投影据它把回合头记成已停止。出错的原因写在 brief 上：投影读的是它
         if getattr(self, "team_direct_turn", False):
             self.team_direct_turn = False
             if _TEAM_REPLY_HOOK is not None:
                 try:
-                    _TEAM_REPLY_HOOK(self, None if err else self.last_result)
+                    _TEAM_REPLY_HOOK(self, None if (err or stopped) else self.last_result)
                 except Exception:
                     log.exception("成员答复的回显失败")
         had = bool(self._turn_id)
         if had:
-            self.emit({"kind": "turn_error" if err else "turn_complete",
-                       "text": "回合异常收尾" if err else ""})
+            if stopped:
+                self.emit({"kind": "turn_error", "stopped": True})
+            elif err:
+                self.emit({"kind": "turn_error", "brief": TURN_ERROR_BRIEF})
+            else:
+                self.emit({"kind": "turn_complete", "text": ""})
             self._turn_id = None
         # Agent Teams：回合终结，「在跑的工具」整表清空——返回永远不来的调用（进程被
         # 杀/工具被拒）不许在面板上一直挂着。有没有 turn_id 都清：CLI 退出这类
@@ -2469,6 +2375,106 @@ class HarnessSession:
             self._queue_pump()
         except Exception:
             pass
+
+    def _on_cli_init(self, o):
+        """CLI 的 init 帧：认下会话号；第 2 个起说明 CLI 自己开了一个回合。"""
+        if o.get("session_id") != self.session_id:
+            self.session_id = o.get("session_id")
+            self.sync_meta()
+        # CLI 自发回合（后台任务完成通知、协作回传续跑等）不经 send()，
+        # busy 从未被置起——事件流里模型在干活、会话列表却报空闲，前端
+        # 5s 自愈轮询据此把运行态徽章摘掉（用户实锤「AI 还在执行运行
+        # 状态没了」），排队泵还会提前把队列消息打进正在跑的回合。
+        # stream-json 实测（stdin 保持打开）：每回合起跑都发一条
+        # system/init，首个 init 是进程待机（不能置，否则空转进程永远
+        # 挂「回复中」），第 2 个起即新回合——此刻补置 busy，回合终结
+        # 的 result 照常回落。revive/热更重启的「新进程首 init」不置：
+        # 该路径随后必有 send() 占位，不靠这里。
+        self._init_n = getattr(self, "_init_n", 0) + 1
+        if self._init_n > 1 and self.alive and not self.busy:
+            self._adopt_turn()
+
+    def _adopt_turn(self):
+        """事件流里模型在干活、会话却报空闲（这一回合的起点没观察到）：补置忙、
+        开回合。"""
+        with self._busy_lock:      # 置位同步入锁
+            self.busy = True
+            self.busy_since = int(time.time() * 1000)
+        self._turn_start("backgroundResult")
+
+    # ---- 逐字流式（--include-partial-messages）----
+    # 时间窗：读线程攒满一个窗口才进一次投影，块边界不等。时钟单独一个名字，用例只换它
+    STREAM_TICK = 0.05
+
+    @staticmethod
+    def _s_now():
+        return time.monotonic()
+
+    def _on_stream_event(self, o):
+        """逐字流式帧：记下各个块从什么时候开始、到什么时候停止流出，攒进时间窗。
+        子代理的帧不进主投影；会话报空闲说明回合的起点没观察到，照 assistant 帧
+        的办法补置。空转心跳（ping）没有内容，直接丢。"""
+        if o.get("parent_tool_use_id") or o.get("isSidechain") or o.get("isMeta"):
+            return
+        if not self.alive:
+            return
+        if not self.busy:
+            self._adopt_turn()
+        now = int(time.time() * 1000)
+        ev = o.get("event")
+        if not isinstance(ev, dict):
+            return
+        et = ev.get("type")
+        if et == "ping":
+            return
+        if et == "message_start":
+            self._stream_ms = {}       # 新的一条消息：上一条没等到定稿的作废
+        elif et == "content_block_delta":
+            d = ev.get("delta") or {}
+            if d.get("thinking") or d.get("text"):
+                ms = getattr(self, "_stream_ms", None)
+                if ms is None:
+                    ms = self._stream_ms = {}
+                # 首片的时刻：时长从第一个字起算
+                ms.setdefault(ev.get("index"), [now, 0])
+        elif et == "content_block_stop":
+            span = getattr(self, "_stream_ms", {}).get(ev.get("index"))
+            if span:
+                span[1] = now
+        q = getattr(self, "_sq", None)
+        if q is None:
+            q = self._sq = []
+        q.append((ev, now))
+        if et != "content_block_delta" \
+                or self._s_now() - getattr(self, "_s_at", 0.0) >= self.STREAM_TICK:
+            self._flush_stream()
+
+    def _flush_stream(self):
+        """把攒着的流式帧交给投影。没人订阅时枢纽直接丢弃——读线程这边只做了
+        追加和比时钟。"""
+        q = getattr(self, "_sq", None)
+        if not q:
+            return
+        self._sq = []
+        self._s_at = self._s_now()
+        try:
+            from . import v4hub
+            v4hub.v4_stream_main(self, q, self._turn_id)
+        except Exception:
+            pass                      # 投影失败不伤会话（枢纽自己记日志）
+
+    def _emit_cli(self, o):
+        """CLI 的一帧进事件日志。定稿的助手消息把它各个块逐字流出过的起止毫秒
+        一并记下（timing）：思考持续了多久只有实时看得到，不随帧落盘的话刷新、
+        重启之后又只能估。"""
+        item = {"kind": "event", "data": o}
+        if o.get("type") == "assistant" and not o.get("parent_tool_use_id"):
+            ms, self._stream_ms = getattr(self, "_stream_ms", None), {}
+            if ms:
+                now = int(time.time() * 1000)
+                item["timing"] = {str(k): [v[0], v[1] or now]
+                                  for k, v in ms.items()}
+        self.emit(item)
 
     def emit(self, item):
         """事件唯一出口：截断→锁内盖章→落 store→广播（对照 ZCode「先落
@@ -2680,7 +2686,8 @@ def _capacity_verdict(used, lwin, text, is_remote_bot, renew_ok):
 
 
 def _is_machine_note(text):
-    """这条消息是不是机器续发的（不画用户气泡、不定标题、发 machine_turn）。
+    """这条消息是不是机器续发的（不画用户气泡、不定标题；它拉起的回合来源记为
+    team_notice）。
     现在只有一种：Agent Teams 的团队通知（负责人不在 team_wait 里时，成员的完成与
     汇报从收件箱泵进来）。用户手打同样前缀的消息也会命中——前缀带方括号加句式，
     正常聊天不会这么开头。
@@ -2688,18 +2695,6 @@ def _is_machine_note(text):
     user 行的判定在 transcript（只读兼容）。"""
     t = (text or "").lstrip()
     return t.startswith(TEAM_NOTE_PREFIX)
-
-
-def _should_inject_switch_note(text, note):
-    """本条消息是否该被加上「已切换模型」前缀。
-
-    斜杠命令必须以 "/" 原样到达 CLI，加了前缀就不再被当命令识别（/compact 等
-    全废），所以斜杠命令不加前缀。纯函数：测试按行为覆盖。
-    note 为空 → 不加（没有待注入的声明）。
-    """
-    if not note:
-        return False
-    return not (text or "").lstrip().startswith("/")
 
 
 # 同 key 的机器通知合并后的总长上限（字符）。负责人随时能用 team_wait 拿到整块板，
@@ -2792,25 +2787,88 @@ def _scheme_capacity_block(s, used, cur_win, text=""):
             % (_mt.window_tag(used), model, _mt.window_tag(cur_win)))
 
 
-def _vision_note_for(model):
-    """模型切换时注入的识图口径声明（进 jsonl 上下文的唯一通道）。
+def _peer_reg_path():
+    return os.path.join(os.path.expanduser("~"), ".claude", "sessions")
 
-    与 routes.py::harness_set_model 共用同一套文案口径——两处若各写一份，迟早
-    漂移（一处改了另一处忘改，模型收到的口径与工具列表不符）。
-    计算失败返回空串（不阻断发送）。"""
+
+def _cleanup_peer_reg(pid=None, session_id=None):
+    """清理 claude 的 peer 注册条目（~/.claude/sessions/<pid>.json）。
+
+    为什么需要：kill_proc 是强杀（proc.kill()），claude 来不及自己摘注册，
+    残留条目指向死 pid —— 之后 ListAgents 会列出幽灵会话，主会话可能把
+    协作消息发给一个不存在的 peer。所以要主动摘。
+
+    匹配规则：已知 session_id 时只按 session_id 匹配，
+    pid 不能再作为独立命中条件 —— 本机 _resolve_claude_exe() 走的是直连
+    claude.exe（is_shim=False），proc.pid 就是 claude 自己的 pid，而 pid 会
+    被系统复用。旧写法下「新会话恰好拿到刚死会话的 pid」时，新会话关停会把
+    那条 *活着* 的注册删掉（_pid_alive 查的是条目自己的 pid，防不住这个），
+    导致主会话 --resume 时 peer 身份被摘、或子代理结果送不回来。
+    session_id 未知时才退回 pid 匹配（cmd.exe shim 场景），此时本会话注册
+    条目本来也带 pid，能对上。
+    删前先确认进程真的死了，避免误删尚在运行的会话注册。
+    """
+    d = _peer_reg_path()
+    if not os.path.isdir(d):
+        return
     try:
-        from .vision import _model_vision_mode_dual
-        _mm = _model_vision_mode_dual(model, model)
+        names = os.listdir(d)
+    except OSError:
+        return
+    for fn in names:
+        if not fn.endswith(".json"):
+            continue
+        p = os.path.join(d, fn)
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                o = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(o, dict):
+            continue
+        if session_id:
+            hit = o.get("sessionId") == session_id
+        else:
+            hit = bool(pid) and o.get("pid") == pid
+        if not hit:
+            continue
+        # 进程还活着就不动（防误删：pid 可能已被系统复用）
+        if _pid_alive(o.get("pid")):
+            continue
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def _pid_alive(pid):
+    """跨平台判活（只读探测，不发信号）。pid 无效返回 False。"""
+    if not pid:
+        return False
+    try:
+        pid = int(pid)
     except Exception:
-        return ""
-    if _mm == "inline":
-        return ("多模态直读：看图一律用 Read 工具直读图片路径；当前工具列表"
-                "中没有 analyze_image 类识图工具，历史里出现过的此类调用属于"
-                "旧模型时代，禁止模仿")
-    return ("MCP 识图通道：看图必须调用 mcp__vision__analyze_image（传图片"
-            "路径/链接）；对话历史里出现过的 Read 直读图片记录属于旧多模态"
-            "模型时代——你无法通过 Read 获得图片内容（只会拿到无意义的二进制/"
-            "编码文本），禁止模仿，看图一律走识图工具")
+        return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return False
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def _reconcile_model_with_live(s):

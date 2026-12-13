@@ -20,9 +20,9 @@ conversation-topic-publisher}.ts 的 SSE 化移植：
   子投影与主投影共用 V4Feed 的行模型与帧协议——子 pane 与主窗口同管线。
 
 行粒度对齐（.hg-unify-plan.md 核对结论）：assistant text/thinking 块级
-一行；tool_use 一行、tool_result 终态 upsert；CLI 不开 partial 流式，
-文本块一次到达（row.delta 预留流式能力，当前主要消费方是 coalesce 后
-的批量 append——协议位留足，CLI 开 partial 即生效）。
+一行；tool_use 一行、tool_result 终态 upsert。思考 / 正文逐字流出：流式帧
+经 stream() 追加到这一行（row.delta），定稿帧到了换成整行；流式帧不进事件
+日志，重放时只有定稿帧，行与实时一致（见 _final_text）。
 """
 import bisect
 import json
@@ -47,6 +47,22 @@ HB_AID_RE = re.compile(r'from[=\\" ]+([0-9a-zA-Z_-]{8,64})')
 
 FLUSH_MS = 30                  # 订阅帧合并窗口（ZCode continuous profile）
 LOG_RETAIN = 600               # delta log 保留条数（越窗订阅者转 snapshot）
+
+# CLI 逐字流式帧里哪些块在主投影上占行。工具块不占：它的行等定稿帧再建
+_STREAM_KINDS = {"thinking": "reasoning", "text": "assistant_text"}
+
+# 回合头上的来源（turn_header.origin）。谁开的这一回合由开回合的那一方声明，
+# 前端照着画来源头，不从消息文本里猜。词表外的值一律按用户输入。
+_EDIT_TOOLS = ("Edit", "MultiEdit")     # 改动类工具：行上带各处编辑在文件里的起始行
+_TURN_WINDOW = 21                       # 出线快照保最后这么多回合（20 回合窗 + 1 回合做归档条的锚）
+TURN_ORIGINS = (
+    "userInput",          # 用户手打的消息（排队后被发出的也是）
+    # Agent Teams 的团队通知叫醒了这个会话。被叫醒的回合自成一段、工时从它自己
+    # 的起点算，不并进触发它的那个用户回合（用户拍板「独立回合，带来源头」）
+    "team_notice",
+    "backgroundResult",   # CLI 自发：后台任务完成通知、协作回传续跑
+    "renew",              # 上下文超窗后的自动续接
+)
 # TAIL_ROWS 行数闸已删除（与回合窗并存必打架，见 snapshot_wire 注释）；
 # wire_snapshot 的 tail 参数保留仅供单测直接调用
 
@@ -76,7 +92,7 @@ def is_bg_ack(text):
     ② JSON 对象 `{"agentId": "...", "status": "success"}`。
     必须行首锚定：审计/复盘类结论里**提到** "launched successfully"、
     "for internal use" 的文本若按子串匹配会被误判成 ACK → 真完成卡
-    永久 running、秒表永跑。v4feed live 与 v4hub hydration 同用本函数。"""
+    永久 running、秒表永跑。"""
     return bool(_BG_ACK_RE.search(str(text or "")[:400]))
 
 
@@ -111,21 +127,45 @@ def hb_report_body(t):
     return body.strip()
 
 
-def _in_obj(inp, cap=4000):
-    """tool_use input → 可渲染对象（浅拷贝，超长字符串值截断防爆）。"""
+def _handback_text(m):
+    """user 帧的 message：正文是子代理结论回传（[Subagent hand-back]）时返回那段
+    原文，否则 None。正文是字符串与文本块数组两种形态都认。"""
+    c = m.get("content")
+    if isinstance(c, str):
+        return c if "[Subagent hand-back]" in c else None
+    if isinstance(c, list):
+        for b in c:
+            if (isinstance(b, dict) and b.get("type") == "text"
+                    and "[Subagent hand-back]" in str(b.get("text") or "")):
+                return str(b.get("text"))
+    return None
+
+
+def _in_obj(inp, cap=4000, cut=None):
+    """tool_use input → 可渲染对象：超长字符串值截断防爆，列表里的对象下到一层（多处编辑的每一处走同一条
+    规则，不然防爆防不到它们）。截过的字段在 cut 里记下原文的行数（键是字段路径），行上另带着——读的人要
+    知道自己看到的只是开头一段。"""
     if not isinstance(inp, dict):
         return {}
-    out = {}
-    for k, v in inp.items():
-        if isinstance(v, str) and len(v) > cap:
-            out[k] = v[:cap] + "…"
-        else:
-            try:
-                json.dumps(v, ensure_ascii=False)
-                out[k] = v
-            except Exception:
-                out[k] = str(v)
-    return out
+    return {k: _in_val(v, cap, cut, k, 1) for k, v in inp.items()}
+
+
+def _in_val(v, cap, cut, path, depth):
+    if isinstance(v, str):
+        if len(v) <= cap:
+            return v
+        if cut is not None:
+            cut[path] = v.count("\n") + 1
+        return v[:cap] + "…"
+    if depth < 3 and isinstance(v, list):
+        return [_in_val(x, cap, cut, "%s[%d]" % (path, i), depth + 1) for i, x in enumerate(v)]
+    if depth < 3 and isinstance(v, dict):
+        return {k: _in_val(x, cap, cut, "%s.%s" % (path, k), depth + 1) for k, x in v.items()}
+    try:
+        json.dumps(v, ensure_ascii=False)
+        return v
+    except Exception:
+        return str(v)
 
 
 def usage_input_side(u):
@@ -214,7 +254,7 @@ class V4Feed(object):
     _boot = None                # 进程内缓存的启动序号（None = 未初始化）
     _boot_lock = threading.Lock()
 
-    def __init__(self, epoch="", hydrate=None, wseq_base=0):
+    def __init__(self, epoch="", wseq_base=0):
         self._lock = threading.Lock()
         # 事件驱动订阅：帧版本号 + 条件变量——ingest 落账 bump 版本并广播，
         # SSE 生成器 wait_frames 阻塞等到有新帧（或对账/keepalive 到点），
@@ -222,7 +262,7 @@ class V4Feed(object):
         self._cv = threading.Condition()
         self._ver = 0
         self._wseq_base = self._claim_base(epoch, wseq_base)
-        self._reset(epoch, hydrate)
+        self._reset(epoch)
 
     @classmethod
     def _claim_base(cls, epoch="", floor_guess=0):
@@ -383,7 +423,7 @@ class V4Feed(object):
                 cls._hwm.pop(key, None)
                 cls._hwm[key] = w
 
-    def _reset(self, epoch, hydrate=None):
+    def _reset(self, epoch):
         self.epoch = epoch
         # feed 实例身份。客户端游标必须同时携带它——**身份匹配**取代
         # 「数值严格单调」：「起点永远大于旧游标」在「持久化可丢 + 时钟可
@@ -391,11 +431,14 @@ class V4Feed(object):
         # 换了实例就是换了空间，客户端游标一律作废走快照。
         self.incarnation = uuid.uuid4().hex[:16]
         self.snap = P.new_snapshot(epoch)
+        self._ix = P.Index()     # 投影的加速索引：推进、找行、算出线窗口起点都带着它
         # 快照 toSeq 必须从注入起点起步（不能是 0）——客户端拿到的
         # toSeq 就是它下一次续传的游标，若发 0 会让旧游标「合法」落进新
         # 空间（同上文丢历史）。
         self.snap["seq"] = self._wseq_base
         self._row_id = 0
+        # 逐字流式（见 stream）：这条助手消息里逐字流出中的块（块序号 → 块）
+        self._stream = {}
         self._log = []                 # [(wseq, [delta,...]), ...]
         self._seqs = []                # 与 _log 平行的 **wseq** 列表（bisect 游标用）
         # 投递序号（wire seq）与真实事件 seq 分离：
@@ -439,15 +482,12 @@ class V4Feed(object):
         self._subs_zero_at = 0.0     # 订阅计数最近一次归零的时刻；0 = 没有归零过
         self.last_ingest_at = time.time()
         self._pending_tools = {}       # tool_use id -> rowId（终态配对）
+        self._edit_inp = {}            # 改动类工具行 → 没截断的原始输入（结果到达时拿它定位起始行，用完即删）
+        self._edit_rows = {}           # 文件 → [(行号, 各处编辑的新文本)]：回合窗口里还在的编辑，文件再被改时跟着重新定位
+        self._dln_follow = []          # 重新定位时行号变了的行：调用方紧接着把它们发出去
         self._pending_agents = {}      # Task tool_use id -> (sub行, tool行)
         self._exit_marker_row = None   # 最近 exit marker 行（interrupted 合并锚）
         self._turn_rows = {}           # turnId -> turn_header rowId
-        # 机器续接回合并回原组头的账触发=send_message 对审计续发指令先发的
-        # machine_turn 标记（结算时 busy 已落、直发不走队列，借队列事件判定
-        # 是死路）——用户铁律「闸不得拆分回合」
-        self._merge_turn = False       # 下一 turn_started 并回上一回合
-        self._last_turn_rid = None     # 最近组头 rowId（并回目标）
-        self._merge_base_ms = {}       # rid -> 前段已记工时（多次续接链式）
         # TPS 账（上下文圆环悬浮展示）。口径：主窗 TPS=本回合
         # output_tokens/duration_ms（只算产出——total 含输入会虚高到无意义）；
         # 子代理 token 不进主窗 TPS（独立进程独立上下文，并行路数不固定，
@@ -460,18 +500,10 @@ class V4Feed(object):
         # 首回合必 miss 的单回合抖动
         self._cache_r = 0
         self._cache_n = 0
-        self._hydrate = hydrate        # 冷启动重建回调（snapshot 空时调用）
-        self._hydrated = False
-        self._hyd_keys = set()         # hydration 已呈现行的内容指纹（去重）
-        self._hyd_max_at = 0           # hydration 全部行的最大时刻（去重上界）
         self._held = False             # 后台子代理 hold（result 不提前收口）
-        self._replay = False           # 水位补放阶段（历史重复行过滤）
-        # 子 feed uuid 去重：watcher 增量与 hydrate 全量并发喂同一文件时
-        # 同一行会双画；CLI jsonl 行 uuid 是稳定键（主 feed 无此问题：
-        # 信封 seq 天然幂等）
+        # 子 feed uuid 去重：watcher 增量与全量重建并发喂同一文件时同一行会
+        # 双画；CLI jsonl 行 uuid 是稳定键（主 feed 无此问题：信封 seq 天然幂等）
         self._seen_uuid = set()
-        if hydrate:
-            hydrate(self)              # 重建路径直接填 snapshot（不发 delta）
         # reset 后让所有等待者重新对账（feed 重建=内容全变）
         with self._cv:
             self._ver += 1
@@ -487,12 +519,12 @@ class V4Feed(object):
 
     def _upsert(self, row_id, **fields):
         """按 rowId 换整行（保留行原有字段——从当前快照行取）。"""
-        for r in self.snap["rows"]:
-            if r["rowId"] == row_id:
-                nr = dict(r)
-                nr.update(fields)
-                return P.d_row_upserted(nr), nr
-        return None, None
+        i = P.row_at(self.snap, row_id, self._ix)
+        if i < 0:
+            return None, None
+        nr = dict(self.snap["rows"][i])
+        nr.update(fields)
+        return P.d_row_upserted(nr), nr
 
     # ------------------------------------------------------------------
     # ingest：信封事件 → deltas（主会话 reducer）
@@ -515,395 +547,444 @@ class V4Feed(object):
         seq = env.get("seq") or 0
         turn = env.get("turn") or ""
         ts = env.get("ts") or 0
-        ds = []
+        h = self._HANDLERS.get(t)
+        if h is None:
+            return
         with self._lock:
             # 判重必须在应用**之前**：重复摄入若先 apply 再丢弃，投影会
             # 二次应用（同一 env 喂两次 rows 两份 HELLO）。但**登记**必须
             # 在成功之后——`_commit` 里登记，异常时调用方回队重试仍能放行。
             if self._seen_seq(seq):
                 return
-            if t == "user_echo":
-                self._merge_turn = False   # 用户手打=回合边界（铁律），撤并回旗
-                self._exit_marker_row = None   # 新回合=合并锚失效
-                if self._dup_hist("user_input", data.get("text"), ts):
-                    return                # 补放与 hydration 重叠：不重画
-                hd, _hr = self._ensure_header(turn, ts, seq)
-                if hd:
-                    ds.append(hd)     # 组头先于用户气泡（顺序即渲染序）
-                d, _ = self._row(turn, "user_input", ts, seq,
-                                 text=data.get("text") or "",
-                                 files=data.get("files") or [],
-                                 images=data.get("images") or 0,
-                                 cmd=data.get("cmd") or "")
-                ds.append(d)
-            elif t == "cli_stream":
-                ds = self._reduce_cli(data, turn, ts, seq)
-            elif t == "turn_started":
-                if turn and turn not in self._turn_rows:
-                    if self._merge_turn and not self._last_turn_rid:
-                        # 并回旗在而目标头缺失（hydration 冷建不设
-                        # _last_turn_rid，machine_turn 与 turn_started 同窗
-                        # 重放）——扫快照末个组头作并回目标（与
-                        # _reconcile_live 同判据），回合仍不拆分
-                        _h = next((r for r in reversed(self.snap["rows"])
-                                   if r.get("kind") == "turn_header"), None)
-                        if _h is not None:
-                            self._last_turn_rid = _h["rowId"]
-                    if self._merge_turn and self._last_turn_rid:
-                        # 审计续发提升出的新回合并回原组头（用户铁律：回合
-                        # 不拆分）——un-finalize 重开（前端 _hgTurnReopen
-                        # 认回秒表）；工时链式累计（base=前段已记工时）
-                        self._turn_rows[turn] = self._last_turn_rid
-                        _prev = next((r for r in self.snap["rows"]
-                                      if r["rowId"] == self._last_turn_rid), None)
-                        # 行上 activeMs 已含前段总量（上次收尾写回 base+dur）
-                        # ——直接替换，防多次续接翻倍
-                        _pm = (_prev or {}).get("activeMs") or 0
-                        self._merge_base_ms[self._last_turn_rid] = _pm
-                        # reopened=机器续接背书：前端信任后端直接重开
-                        # （间隙重建后的新 bridge 无 _lastFinRoot 身份记忆）
-                        d, _ = self._upsert(self._last_turn_rid,
-                                            state="running", endedAt=0,
-                                            reopened=1)
-                        if d:
-                            ds.append(d)
-                    else:
-                        d, rid = self._row(turn, "turn_header", ts, seq,
-                                           state="running",
-                                           model=data.get("model") or "",
-                                           startedAt=ts)
-                        ds.append(d)
-                        self._turn_rows[turn] = rid
-                        self._last_turn_rid = rid
-                    self._merge_turn = False
-                self._live_chars = 0       # 新回合实时字符账归零
-                # 只清字符账不清估值：上回合被中断/报错（没有 result 帧）时
-                # liveToks 留着旧值，新回合若输出不足 32 档不刷新，整回合
-                # 旁注都显示上回合的「生成中 +X」。
-                self._tps["liveToks"] = 0
-                # 清零必须随 state 帧下发——只改内存，前端与快照都拿不到。
-                ds.append(P.d_state({"busy": True, "curTurn": turn,
-                                     "tps": dict(self._tps)}))
-            elif t == "turn_complete":
-                rid = self._turn_rows.get(turn)
-                if rid is None and turn:
-                    hd, rid = self._ensure_header(turn, ts, seq)
-                    if hd:
-                        ds.append(hd)
-                if rid:
-                    _flds = {"state": "success", "endedAt": ts}
-                    _ms = data.get("duration_ms")
-                    if _ms is not None:   # 生产 turn_complete 无 duration——
-                        _flds["activeMs"] = (self._merge_base_ms.get(rid, 0) + _ms
-                                             if rid in self._merge_base_ms else _ms)
-                    d, _ = self._upsert(rid, **_flds)
-                    if d:
-                        ds.append(d)
-                self._held = False
-                self._merge_turn = False   # 收尾即清（旗不跨回合残留）
-                ds.append(P.d_state({"busy": False, "held": False}))
-            elif t == "turn_hold":
-                # 后台子代理在飞：result 已到但回合未完（session 不发
-                # turn_complete）——标记后 _reduce_cli 的 result 兜底不收口。
-                # 下发给前端：输入框据此出「大回合执行中」的占位文案
-                self._held = True
-                ds.append(P.d_state({"held": True}))
-            elif t == "turn_error":
-                # 报错的回合没有 result 帧，估值账必须在这里清，否则下一
-                # 回合旁注串上一回合的「生成中 +X」。
-                self._live_chars = 0
-                self._tps["liveToks"] = 0
-                rid = self._turn_rows.get(turn)
-                if rid:
-                    d, _ = self._upsert(rid, state="error", endedAt=ts,
-                                        err=data.get("brief") or "")
-                    if d:
-                        ds.append(d)
-                # 清零必须随 state 帧下发（见 turn_started 同条注释）
-                ds.append(P.d_state({"busy": False, "held": False,
-                                     "tps": dict(self._tps)}))
-                self._held = False    # 与 turn_complete 对称：hold 不跨回合残留
-            elif t == "subagent_started":
-                # 镜像不复活终态链（用户实锤「出错的子代理刷新后复活成
-                # 运行中」）：readmodel 的 2s Sync 按 mtime 新鲜度重发
-                # running 镜像（刚死代理——上下文爆等——转写 mtime 还在
-                # 新鲜窗内即被判跑），若镜像携带的 tid 已有终态 SUB 行
-                # （error/success），即陈旧重发，整条丢弃。判 tid 不判
-                # childTopic：续派 resume（合法复活）带**新包装 tid**，
-                # 不命中终态行——放行
-                _tid0 = data.get("tid") or ""
-                if _tid0 and any(r.get("kind") == "subagent"
-                                 and r.get("tid") == _tid0
-                                 and r.get("status") not in (None, "", "running")
-                                 for r in self.snap["rows"]):
-                    return
-                hd, _hr = self._ensure_header(turn, ts, seq)
-                if hd:
-                    ds.append(hd)
-                agent = data.get("task_id") or data.get("aid") or ""
-                _tid = data.get("tid") or ""
-                _inp = data.get("input") or {}
-                _desc = (data.get("desc") or _inp.get("description") or "")
-                _prev = self._pending_agents.get(_tid) if _tid else None
-                if _prev:
-                    # readmodel 2s Sync 重发同 tid 镜像（aid 后到）：只
-                    # upsert subagent 行（summary/childTopic 补绑），**不建
-                    # tool_call 行**——转写里的 Task tool_use 才是权威卡，
-                    # 镜像建行=同子代理双卡且镜像行永无终态
-                    srid = _prev[0]
-                    _f = {"summary": _desc}
-                    if agent:
-                        _f["childTopic"] = "sub:" + agent
-                    d, _ = self._upsert(srid, **_f)
-                    if d:
-                        ds.append(d)
-                else:
-                    d, rid = self._row(turn, "subagent", ts, seq,
-                                       tid=_tid,
-                                       agentType=data.get("agent_type") or data.get("type") or "Agent",
-                                       status="running",
-                                       summary=_desc,
-                                       childTopic="sub:" + agent if agent else "")
-                    ds.append(d)
-                    # 不镜像建 tool_call 行：权威卡=转写 Task tool_use
-                    # （cli_stream 归约建行），镜像行是「永无终态的第二张
-                    # 卡」。档案回写由前端 bridge 终态帧 childTopic 直取
-                    if _tid:
-                        self._pending_agents[_tid] = (rid, None)
-            elif t == "subagent_result":
-                # 子代理 token 累计进 A 区（task_notification 的
-                # total_tokens 真源；不含主窗 TPS——见 _reset 口径注释）
-                _stoks = int(data.get("tokens") or 0)
-                if _stoks > 0:
-                    self._tps["sub"] += _stoks
-                    ds.append(P.d_state({"tps": dict(self._tps)}))
-                tid = data.get("tid") or ""
-                pair = self._pending_agents.pop(tid, None)
-                ok = bool(data.get("ok"))
-                # 停止 ≠ 失败（用户实锤「已停止的子代理胶囊还显示运行中」）。
-                # stopped 用 v4proto 词表里的 "cancelled" 表达「被主动停」
-                # ——伪装成 success 会被摘要/统计消费方误读成「有交付结论」。
-                _stopped = bool(data.get("stopped"))
-                _st = ("cancelled" if _stopped
-                       else ("success" if ok else "failed"))
-                _brief = (data.get("brief") or "").strip()
-                # 空 tid 的停止通知只按 aid 翻 SUB 行，
-                # 权威 Task tool 行（tid 非空）却永停 running——F5/切回按
-                # hydration 重建仍是假运行。反过来，空 tid 也不能直接拿去
-                # 查 tool_call 行（会误中 tid 为空的行）。这里用 **aid 反查
-                # 该子代理对应的 tool 行**：SUB 行的 childTopic==sub:<aid>，
-                # 同 aid 的 tool 行就是它的派发卡。
-                _tool_tid = tid
-                if not _tool_tid:
-                    _aid_t = str(data.get("task_id") or data.get("aid") or "")
-                    if _aid_t:
-                        for _r in self.snap["rows"]:
-                            if (_r.get("kind") == "subagent"
-                                    and str(_r.get("childTopic") or "")
-                                    .replace("sub:", "") == _aid_t
-                                    and _r.get("tid")):
-                                _tool_tid = _r.get("tid")
-                                break
-                if pair is None:
-                    # 空 tid 时上面 pop("") 落空，而该子代理的旧派发键
-                    # （_tool_tid）仍留在 _pending_agents——残留会跨会话
-                    # 累积，按反查到的 tid 补一次清理。
-                    if _tool_tid:
-                        self._pending_agents.pop(_tool_tid, None)
-                    # 兜底：停止通知可能不带 tool-use-id（session 侧已尽量
-                    # 反查 tid，但冷启动窗口内反查可能落空）——按
-                    # **agentId（task_id/aid）** 找本 feed 里 running 的
-                    # SUB 行，它就是同一个子代理。找不到就放弃（无行可翻）。
-                    # **不能 return**：reducer 的 return 语义是「本条变更
-                    # 生成完毕」而非「跳过剩余分支」——下面 tool 行回填与
-                    # 其它副作用仍需执行。用 _rid_x 是否命中决定是否 upsert。
-                    _aid_x = str(data.get("task_id") or data.get("aid") or "")
-                    _rid_x = None
-                    if _aid_x:
-                        for _r in self.snap["rows"]:
-                            if (_r.get("kind") != "subagent" or _r.get("status")
-                                    not in (None, "", "running")):
-                                continue
-                            if (str(_r.get("childTopic") or "")
-                                    .replace("sub:", "") == _aid_x):
-                                _rid_x = _r.get("rowId")
-                                break
-                    if _rid_x is not None:
-                        # brief 空时**不能**覆盖 summary——停止通知通常不带
-                        # 摘要，写成空串会把行卡标题抹掉（实测派发后变空）。
-                        _f = {"status": _st, "endedAt": ts}
-                        if _stopped:
-                            _f["stopped"] = True    # 前端据此画「已停止」
-                        if _brief:
-                            _f["summary"] = _brief
-                        d, _ = self._upsert(_rid_x, **_f)
-                        if d:
-                            ds.append(d)
-                if pair:
-                    srid = pair[0]
-                    _f2 = {"status": _st, "endedAt": ts}
-                    if _stopped:
-                        _f2["stopped"] = True
-                    if _brief:
-                        _f2["summary"] = _brief
-                    d, _ = self._upsert(srid, **_f2)
-                    if d:
-                        ds.append(d)
-                # 真结论回填权威 tool 行。CLI 的 task_notification.summary
-                # 本身就是投递元数据（"This agent's report was delivered…"），
-                # 真结论在 hand-back 注入消息正文（下方 user 分支处理）；
-                # 元数据 brief 不回填（还会误覆盖后台 Bash 行的真实输出——
-                # bg bash 完成也走 notification 镜像）。停止通知通常不带
-                # summary，门控 `_brief` 非空会让 Task 工具行永停 running、
-                # 切回重建后主窗 SUB 行又变绿「完成」——停止必须翻（用固定
-                # 文案）；正常完成仍按 brief 门控防元数据误覆盖。
-                _flip_tool = (_stopped and _tool_tid) or (
-                    _brief and _tool_tid and not hb_is_meta(_brief))
-                if _flip_tool:
-                    _trid = next((r["rowId"] for r in self.snap["rows"]
-                                  if r.get("kind") == "tool_call"
-                                  and r.get("tid") == _tool_tid), None)
-                    if _trid:
-                        # 真终态带 status/endedAt——ack 被抑制后 tool 行从
-                        # 派发起保持 running，此处是它的终态翻转点（回放/
-                        # 重建按 status 定形态，缺 status=假运行）；被停的
-                        # 行标 cancelled（不是 failed=出错，也不是
-                        # success=有交付）
-                        d3, _ = self._upsert(
-                            _trid,
-                            status=("cancelled" if _stopped
-                                    else ("success" if ok else "failed")),
-                            output=("⏹ 已停止" if _stopped
-                                    else _brief[:2000]),
-                            endedAt=ts)
-                        if d3:
-                            ds.append(d3)
-            elif t == "peer":
-                ds = self._reduce_peer(data, turn, ts, seq)
-            elif t == "interrupted":
-                # 中断与 exit 连发（杀进程中断=exit 先到 interrupted 后到）合并
-                # 为一行：双行会在回放侧触发 turn_interrupted 编排两次建组
-                #（store.js grpEnsure）——第二条凭空建空组定稿=「已工作 0 秒」
-                # 孤儿组（用户实测）。V3 转写侧本就只补一条中断痕迹行
-                text = data.get("text") or data.get("msg") or ""
-                rid_ex = self._exit_marker_row
-                if rid_ex:
-                    d, _ = self._upsert(rid_ex, mkind="interrupted", text=text)
-                else:
-                    d, _ = self._row("", "marker", ts, seq,
-                                     mkind="interrupted", text=text)
-                if d:
-                    ds.append(d)
-                # 组头只在本回合尚未定稿时才翻 cancelled——
-                # 已完成（success/error）的组不得被后到的中断信号改写。
-                rid = self._turn_rows.get(self.snap["state"].get("curTurn"))
-                if rid:
-                    cur = next((r for r in self.snap["rows"]
-                                if r["rowId"] == rid), None)
-                    if cur is None or cur.get("state") not in ("success", "error"):
-                        d2, _ = self._upsert(rid, state="cancelled", endedAt=ts)
-                        if d2:
-                            ds.append(d2)
-                ds.append(P.d_state({"busy": False, "held": False}))
-                self._held = False    # 中断也不留 hold（否则输入框一直挂大回合文案）
-                # 中断的回合没有 result 帧，估值账在这里清，
-                # 否则下一回合旁注显示上一回合的「生成中 +X」。
-                self._live_chars = 0
-                self._tps["liveToks"] = 0
-                # 清零必须随 state 帧下发（见 turn_started 同条注释）
-                ds.append(P.d_state({"tps": dict(self._tps)}))
-            elif t == "sysnote":
-                # 系统提示不占位（用户拍板）——skind 标记 task-notification
-                # （后台代理完成通知有摘要信息量，保留），纯注入提示行前端不画
-                text = data.get("text") or data.get("msg") or ""
-                _sk = ("task-notification"
-                       if ("<task-notification" in text or "任务通知" in text)
-                       else "")
-                d, _ = self._row("", "marker", ts, seq, mkind=t, text=text,
-                                 skind=_sk)
-                ds.append(d)
-            elif t == "raw":
-                # raw 提示行（/rewind 换代 ⏪ 行、CLI stderr 良性提示）必须
-                # 透传：marker(mkind='raw') 走 rowToLine L.role='raw' →
-                # renderHistLine → renderRaw 渲染，无分支即静默丢弃
-                text = data.get("text") or ""
-                if text:
-                    d, _ = self._row("", "marker", ts, seq, mkind="raw",
-                                     text=text)
-                    ds.append(d)
-            elif t in ("renew", "audit", "exit", "model_switched"):
-                text = data.get("text") or data.get("msg") or ""
-                # 后台保活探活卡（[保活]/[限流] 30/45/60 分钟催促）是监控
-                # 噪音不进消息流（用户定调「这个不显示」）——emit 与 audit
-                # log 保留（警示卡实时可见+审计存档），v4 投影不落行
-                # （live/刷新/回放全干净）
-                if t == "audit" and text.startswith(("[保活", "[限流")):
-                    return
-                d, rid = self._row("", "marker", ts, seq, mkind=t, text=text)
-                ds.append(d)
-                # 记录最近 exit marker 行（interrupted 合并锚；新 exit 覆盖）
-                if t == "exit":
-                    self._exit_marker_row = rid
-            elif t in ("team_direct", "team_reply"):
-                # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的
-                # 送达情况）、成员对用户的答复回显（team_reply，带成员名与会话号——
-                # 「查看完整过程」切过去用）。都是负责人会话流里的行，不建回合、不进
-                # 模型上下文（CLI 没收到这些）。每种行只带自己用的键：行上多一个别种行
-                # 的空键，「前端读的键 = 行上带的键」这条两头对上的约定就没法严着比
-                fields = ({"to": data.get("to") or [], "results": data.get("results") or [],
-                           "n_images": data.get("n_images") or 0, "files": data.get("files") or []}
-                          if t == "team_direct" else
-                          {"member": data.get("member") or "", "msid": data.get("msid") or ""})
-                d, _ = self._row("", "marker", ts, seq, mkind=t,
-                                 text=data.get("text") or "", **fields)
-                ds.append(d)
-            elif t == "ask":
-                # 交互提问进 A 区（V3 形态=挂 dock 的 askRender 面板，非消息行）；
-                # 前端 v4bridge paintState 消费。幂等：askRender 同 req_id 查重。
-                ds.append(P.d_state({"ask": {
-                    "req_id": data.get("req_id") or "",
-                    "title": data.get("title") or "",
-                    "questions": data.get("questions") or [],
-                }}))
-            elif t == "ask_done":
-                ds.append(P.d_state({
-                    "ask": None,
-                    "ask_done": {"req_id": data.get("req_id") or "",
-                                 "answer": data.get("answer")},
-                }))
-            elif t == "machine_turn":
-                # 机器续接标记（send_message 直发路径，先于本回合的
-                # turn_started）——下一回合不建新组头
-                self._merge_turn = True
-            elif t in ("input_admitted", "input_promoted", "input_discarded"):
-                # queue 真源在 durable 排队账本；仅当事件携带全量 queue 时才
-                # 更新 A 区（否则等路由订阅时冷填）
-                if isinstance(data.get("queue"), list):
-                    ds.append(P.d_state({"queue": data["queue"]}))
+            ds = h(self, t, data, turn, ts, seq)
             if not ds:
                 return
-            P.apply_deltas(self.snap, ds)
+            P.apply_deltas(self.snap, ds, self._ix)
             self._commit(seq, ds)          # F4：水位由 _commit 只增维护
 
-    def _dup_hist(self, kind, text, at=0):
-        # 补放期去重：该行是否已由 hydration 呈现。
-        #
-        # 单一方向边界（不是 ±5s 绝对值）：hydration 读的是「创建 feed 时刻
-        # 已落盘的转写」，其最大行时刻 = _hyd_max_at。同一条事件的 jsonl 行
-        # 与账本补放行的时刻同源，必然 at <= _hyd_max_at + 容差；而用户此后
-        # 重发同文本的新消息 at 必然更大 → 不会被误杀（round-2 的 ±5s 双向
-        # 窗口会误杀「5s 内原样重发」）。
-        # 容差 2s：jsonl 的 ts 由 CLI 打、env ts 由 harness emit 时打，同一条
-        # 事件两者可差数百毫秒。
-        # 已知残留：同文本且在 hydration 末行 2s 内的新消息仍会被当作重复
-        # （仅 feed 冷建的那一次补放窗内，窗口极窄）。
-        if not self._replay or not self._hyd_keys:
-            return False
-        if (kind, (text or "")[:200]) not in self._hyd_keys:
-            return False
-        if at and self._hyd_max_at:
-            return at <= self._hyd_max_at + 2000
-        return True
+    def _on_user_echo(self, t, data, turn, ts, seq):
+        """用户手打的消息：用户气泡行（先补回合头）。"""
+        ds = []
+        self._exit_marker_row = None   # 开口就是新的一轮：合并锚失效（进行中续话这类不开新头的开口也从这里清）
+        hd, _hr = self._ensure_header(turn, ts, seq)
+        if hd:
+            ds.append(hd)     # 组头先于用户气泡（顺序即渲染序）
+        d, _ = self._row(turn, "user_input", ts, seq,
+                         text=data.get("text") or "",
+                         files=data.get("files") or [],
+                         images=data.get("images") or 0,
+                         cmd=data.get("cmd") or "")
+        ds.append(d)
+        return ds
+
+    def _on_cli_stream(self, t, data, turn, ts, seq):
+        """CLI 的一帧。"""
+        return self._reduce_cli(data, turn, ts, seq)
+
+    def _on_turn_started(self, t, data, turn, ts, seq):
+        """回合起跑：建回合头（带来源）、置忙、清上一回合的估值账。"""
+        ds = []
+        if turn and turn not in self._turn_rows:
+            # 开了新的回合：上一回合留下的退出痕迹行不再当合并锚（锚见 _on_marker）。它只管「退出之后
+            # 紧跟的中断」这一种同回合的连发；被叫醒的回合没有人开口、不经 user_echo，不清的话它被中断时
+            # 会把上一回合的退出痕迹行就地改成中断
+            self._exit_marker_row = None
+            origin = data.get("origin")
+            d, rid = self._row(turn, "turn_header", ts, seq,
+                               state="running",
+                               origin=origin if origin in TURN_ORIGINS
+                               else "userInput",
+                               model=data.get("model") or "",
+                               startedAt=ts)
+            ds.append(d)
+            self._turn_rows[turn] = rid
+        self._live_chars = 0       # 新回合实时字符账归零
+        # 只清字符账不清估值：上回合被中断/报错（没有 result 帧）时
+        # liveToks 留着旧值，新回合若输出不足 32 档不刷新，整回合
+        # 旁注都显示上回合的「生成中 +X」。
+        self._tps["liveToks"] = 0
+        # 清零必须随 state 帧下发——只改内存，前端与快照都拿不到。
+        ds.append(P.d_state({"busy": True, "curTurn": turn,
+                             "tps": dict(self._tps)}))
+        return ds
+
+    def _on_turn_complete(self, t, data, turn, ts, seq):
+        """回合正常收口：回合头翻 success、记权威工时、置闲。"""
+        ds = self.seal_streaming()
+        rid = self._turn_rows.get(turn)
+        if rid is None and turn:
+            hd, rid = self._ensure_header(turn, ts, seq)
+            if hd:
+                ds.append(hd)
+        if rid:
+            _flds = {"state": "success", "endedAt": ts}
+            _ms = data.get("duration_ms")
+            if _ms is not None:   # 生产 turn_complete 无 duration——
+                _flds["activeMs"] = _ms   # 不带时长则保真 result 帧刚写的值
+            d, _ = self._upsert(rid, **_flds)
+            if d:
+                ds.append(d)
+        self._held = False
+        ds.append(P.d_state({"busy": False, "held": False}))
+        return ds
+
+    def _on_turn_hold(self, t, data, turn, ts, seq):
+        """后台子代理还在飞：标记 hold，result 兜底不收口。"""
+        ds = []
+        # 后台子代理在飞：result 已到但回合未完（session 不发
+        # turn_complete）——标记后 _reduce_cli 的 result 兜底不收口。
+        # 下发给前端：输入框据此出「大回合执行中」的占位文案
+        self._held = True
+        ds.append(P.d_state({"held": True}))
+        return ds
+
+    def _on_turn_error(self, t, data, turn, ts, seq):
+        """回合报错收口。带 stopped 的是用户叫停：回合头记「已停止」，不记出错。"""
+        ds = self.seal_streaming()
+        # 报错的回合没有 result 帧，估值账必须在这里清，否则下一
+        # 回合旁注串上一回合的「生成中 +X」。
+        self._live_chars = 0
+        self._tps["liveToks"] = 0
+        rid = self._turn_rows.get(turn)
+        if rid:
+            stopped = bool(data.get("stopped"))
+            d, _ = self._upsert(rid,
+                                state="cancelled" if stopped else "error",
+                                endedAt=ts,
+                                err="" if stopped else (data.get("brief") or ""))
+            if d:
+                ds.append(d)
+        # 清零必须随 state 帧下发（见 turn_started 同条注释）
+        ds.append(P.d_state({"busy": False, "held": False,
+                             "tps": dict(self._tps)}))
+        self._held = False    # 与 turn_complete 对称：hold 不跨回合残留
+        return ds
+
+    def _on_subagent_started(self, t, data, turn, ts, seq):
+        """子代理起跑镜像 → subagent 行。"""
+        ds = []
+        # 镜像不复活终态链（用户实锤「出错的子代理刷新后复活成
+        # 运行中」）：readmodel 的 2s Sync 按 mtime 新鲜度重发
+        # running 镜像（刚死代理——上下文爆等——转写 mtime 还在
+        # 新鲜窗内即被判跑），若镜像携带的 tid 已有终态 SUB 行
+        # （error/success），即陈旧重发，整条丢弃。判 tid 不判
+        # childTopic：续派 resume（合法复活）带**新包装 tid**，
+        # 不命中终态行——放行
+        _tid0 = data.get("tid") or ""
+        if _tid0 and any(r.get("kind") == "subagent"
+                         and r.get("tid") == _tid0
+                         and r.get("status") not in (None, "", "running")
+                         for r in self.snap["rows"]):
+            return None
+        hd, _hr = self._ensure_header(turn, ts, seq)
+        if hd:
+            ds.append(hd)
+        agent = data.get("task_id") or data.get("aid") or ""
+        _tid = data.get("tid") or ""
+        _inp = data.get("input") or {}
+        _desc = (data.get("desc") or _inp.get("description") or "")
+        _prev = self._pending_agents.get(_tid) if _tid else None
+        if _prev:
+            # readmodel 2s Sync 重发同 tid 镜像（aid 后到）：只
+            # upsert subagent 行（summary/childTopic 补绑），**不建
+            # tool_call 行**——转写里的 Task tool_use 才是权威卡，
+            # 镜像建行=同子代理双卡且镜像行永无终态
+            srid = _prev[0]
+            _f = {"summary": _desc}
+            if agent:
+                _f["childTopic"] = "sub:" + agent
+            d, _ = self._upsert(srid, **_f)
+            if d:
+                ds.append(d)
+        else:
+            d, rid = self._row(turn, "subagent", ts, seq,
+                               tid=_tid,
+                               agentType=data.get("agent_type") or data.get("type") or "Agent",
+                               status="running",
+                               summary=_desc,
+                               childTopic="sub:" + agent if agent else "")
+            ds.append(d)
+            # 不镜像建 tool_call 行：权威卡=转写 Task tool_use
+            # （cli_stream 归约建行），镜像行是「永无终态的第二张
+            # 卡」。档案回写由前端 bridge 终态帧 childTopic 直取
+            if _tid:
+                self._pending_agents[_tid] = (rid, None)
+        return ds
+
+    def _on_subagent_result(self, t, data, turn, ts, seq):
+        """子代理收尾镜像：subagent 行与权威工具行翻终态。"""
+        ds = []
+        # 子代理 token 累计进 A 区（task_notification 的
+        # total_tokens 真源；不含主窗 TPS——见 _reset 口径注释）
+        _stoks = int(data.get("tokens") or 0)
+        if _stoks > 0:
+            self._tps["sub"] += _stoks
+            ds.append(P.d_state({"tps": dict(self._tps)}))
+        tid = data.get("tid") or ""
+        pair = self._pending_agents.pop(tid, None)
+        ok = bool(data.get("ok"))
+        # 停止 ≠ 失败（用户实锤「已停止的子代理胶囊还显示运行中」）。
+        # stopped 用 v4proto 词表里的 "cancelled" 表达「被主动停」
+        # ——伪装成 success 会被摘要/统计消费方误读成「有交付结论」。
+        _stopped = bool(data.get("stopped"))
+        _st = ("cancelled" if _stopped
+               else ("success" if ok else "failed"))
+        _brief = (data.get("brief") or "").strip()
+        # 空 tid 的停止通知只按 aid 翻 SUB 行，
+        # 权威 Task tool 行（tid 非空）却永停 running——刷新后重建
+        # 仍是假运行。反过来，空 tid 也不能直接拿去
+        # 查 tool_call 行（会误中 tid 为空的行）。这里用 **aid 反查
+        # 该子代理对应的 tool 行**：SUB 行的 childTopic==sub:<aid>，
+        # 同 aid 的 tool 行就是它的派发卡。
+        _tool_tid = tid
+        if not _tool_tid:
+            _aid_t = str(data.get("task_id") or data.get("aid") or "")
+            if _aid_t:
+                for _r in self.snap["rows"]:
+                    if (_r.get("kind") == "subagent"
+                            and str(_r.get("childTopic") or "")
+                            .replace("sub:", "") == _aid_t
+                            and _r.get("tid")):
+                        _tool_tid = _r.get("tid")
+                        break
+        if pair is None:
+            # 空 tid 时上面 pop("") 落空，而该子代理的旧派发键
+            # （_tool_tid）仍留在 _pending_agents——残留会跨会话
+            # 累积，按反查到的 tid 补一次清理。
+            if _tool_tid:
+                self._pending_agents.pop(_tool_tid, None)
+            # 兜底：停止通知可能不带 tool-use-id（session 侧已尽量
+            # 反查 tid，但冷启动窗口内反查可能落空）——按
+            # **agentId（task_id/aid）** 找本 feed 里 running 的
+            # SUB 行，它就是同一个子代理。找不到就放弃（无行可翻）。
+            # **不能 return**：reducer 的 return 语义是「本条变更
+            # 生成完毕」而非「跳过剩余分支」——下面 tool 行回填与
+            # 其它副作用仍需执行。用 _rid_x 是否命中决定是否 upsert。
+            _aid_x = str(data.get("task_id") or data.get("aid") or "")
+            _rid_x = None
+            if _aid_x:
+                for _r in self.snap["rows"]:
+                    if (_r.get("kind") != "subagent" or _r.get("status")
+                            not in (None, "", "running")):
+                        continue
+                    if (str(_r.get("childTopic") or "")
+                            .replace("sub:", "") == _aid_x):
+                        _rid_x = _r.get("rowId")
+                        break
+            if _rid_x is not None:
+                # brief 空时**不能**覆盖 summary——停止通知通常不带
+                # 摘要，写成空串会把行卡标题抹掉（实测派发后变空）。
+                _f = {"status": _st, "endedAt": ts}
+                if _stopped:
+                    _f["stopped"] = True    # 前端据此画「已停止」
+                if _brief:
+                    _f["summary"] = _brief
+                d, _ = self._upsert(_rid_x, **_f)
+                if d:
+                    ds.append(d)
+        if pair:
+            srid = pair[0]
+            _f2 = {"status": _st, "endedAt": ts}
+            if _stopped:
+                _f2["stopped"] = True
+            if _brief:
+                _f2["summary"] = _brief
+            d, _ = self._upsert(srid, **_f2)
+            if d:
+                ds.append(d)
+        # 真结论回填权威 tool 行。CLI 的 task_notification.summary
+        # 本身就是投递元数据（"This agent's report was delivered…"），
+        # 真结论在 hand-back 注入消息正文（下方 user 分支处理）；
+        # 元数据 brief 不回填（还会误覆盖后台 Bash 行的真实输出——
+        # bg bash 完成也走 notification 镜像）。停止通知通常不带
+        # summary，门控 `_brief` 非空会让 Task 工具行永停 running、
+        # 切回重建后主窗 SUB 行又变绿「完成」——停止必须翻（用固定
+        # 文案）；正常完成仍按 brief 门控防元数据误覆盖。
+        _flip_tool = (_stopped and _tool_tid) or (
+            _brief and _tool_tid and not hb_is_meta(_brief))
+        if _flip_tool:
+            _trid = next((r["rowId"] for r in self.snap["rows"]
+                          if r.get("kind") == "tool_call"
+                          and r.get("tid") == _tool_tid), None)
+            if _trid:
+                # 真终态带 status/endedAt——ack 被抑制后 tool 行从
+                # 派发起保持 running，此处是它的终态翻转点（回放/
+                # 重建按 status 定形态，缺 status=假运行）；被停的
+                # 行标 cancelled（不是 failed=出错，也不是
+                # success=有交付）
+                d3, _ = self._upsert(
+                    _trid,
+                    status=("cancelled" if _stopped
+                            else ("success" if ok else "failed")),
+                    output=("⏹ 已停止" if _stopped
+                            else _brief[:2000]),
+                    endedAt=ts)
+                if d3:
+                    ds.append(d3)
+        return ds
+
+    def _on_peer(self, t, data, turn, ts, seq):
+        """跨会话回传。"""
+        return self._reduce_peer(data, turn, ts, seq)
+
+    def _on_interrupted(self, t, data, turn, ts, seq):
+        """中断：与 exit 合并成一行，未定稿的回合头翻 cancelled。"""
+        ds = self.seal_streaming()
+        # 中断与 exit 连发（杀进程中断=exit 先到 interrupted 后到）合并
+        # 为一行：双行会在回放侧触发 turn_interrupted 编排两次建组
+        #（store.js grpEnsure）——第二条凭空建空组定稿=「已工作 0 秒」
+        # 孤儿组（用户实测）。V3 转写侧本就只补一条中断痕迹行
+        text = data.get("text") or data.get("msg") or ""
+        rid_ex = self._exit_marker_row
+        if rid_ex:
+            d, _ = self._upsert(rid_ex, mkind="interrupted", text=text)
+        else:
+            d, _ = self._row("", "marker", ts, seq,
+                             mkind="interrupted", text=text)
+        if d:
+            ds.append(d)
+        # 组头只在本回合尚未定稿时才翻 cancelled——
+        # 已完成（success/error）的组不得被后到的中断信号改写。
+        rid = self._turn_rows.get(self.snap["state"].get("curTurn"))
+        if rid:
+            cur = next((r for r in self.snap["rows"]
+                        if r["rowId"] == rid), None)
+            if cur is None or cur.get("state") not in ("success", "error"):
+                d2, _ = self._upsert(rid, state="cancelled", endedAt=ts)
+                if d2:
+                    ds.append(d2)
+        ds.append(P.d_state({"busy": False, "held": False}))
+        self._held = False    # 中断也不留 hold（否则输入框一直挂大回合文案）
+        # 中断的回合没有 result 帧，估值账在这里清，
+        # 否则下一回合旁注显示上一回合的「生成中 +X」。
+        self._live_chars = 0
+        self._tps["liveToks"] = 0
+        # 清零必须随 state 帧下发（见 turn_started 同条注释）
+        ds.append(P.d_state({"tps": dict(self._tps)}))
+        return ds
+
+    def _on_sysnote(self, t, data, turn, ts, seq):
+        """系统提示 → marker 行。"""
+        ds = []
+        # 系统提示不占位（用户拍板）——skind 标记 task-notification
+        # （后台代理完成通知有摘要信息量，保留），纯注入提示行前端不画
+        text = data.get("text") or data.get("msg") or ""
+        _sk = ("task-notification"
+               if ("<task-notification" in text or "任务通知" in text)
+               else "")
+        d, _ = self._row("", "marker", ts, seq, mkind=t, text=text,
+                         skind=_sk)
+        ds.append(d)
+        return ds
+
+    def _on_raw(self, t, data, turn, ts, seq):
+        """raw 提示行 → marker 行。"""
+        ds = []
+        # raw 提示行（/rewind 换代 ⏪ 行、CLI stderr 良性提示）必须
+        # 透传：marker(mkind='raw') 走 rowToLine L.role='raw' →
+        # renderHistLine → renderRaw 渲染，无分支即静默丢弃
+        text = data.get("text") or ""
+        if text:
+            d, _ = self._row("", "marker", ts, seq, mkind="raw",
+                             text=text)
+            ds.append(d)
+        return ds
+
+    def _on_marker(self, t, data, turn, ts, seq):
+        """renew / audit / exit / 模型切换 → marker 行。"""
+        ds = []
+        text = data.get("text") or data.get("msg") or ""
+        # 后台保活探活卡（[保活]/[限流] 30/45/60 分钟催促）是监控
+        # 噪音不进消息流（用户定调「这个不显示」）——emit 与 audit
+        # log 保留（警示卡实时可见+审计存档），v4 投影不落行
+        # （live/刷新/回放全干净）
+        if t == "audit" and text.startswith(("[保活", "[限流")):
+            return None
+        d, rid = self._row("", "marker", ts, seq, mkind=t, text=text)
+        ds.append(d)
+        # 记录最近 exit marker 行（interrupted 合并锚；新 exit 覆盖）
+        if t == "exit":
+            self._exit_marker_row = rid
+        return ds
+
+    def _on_team_card(self, t, data, turn, ts, seq):
+        """Agent Teams 的两张卡 → marker 行。"""
+        ds = []
+        # Agent Teams：用户在负责人输入框里 @ 了成员（team_direct，带每个目标的
+        # 送达情况）、成员对用户的答复回显（team_reply，带成员名与会话号——
+        # 「查看完整过程」切过去用）。都是负责人会话流里的行，不建回合、不进
+        # 模型上下文（CLI 没收到这些）。每种行只带自己用的键：行上多一个别种行
+        # 的空键，「前端读的键 = 行上带的键」这条两头对上的约定就没法严着比
+        fields = ({"to": data.get("to") or [], "results": data.get("results") or [],
+                   "n_images": data.get("n_images") or 0, "files": data.get("files") or []}
+                  if t == "team_direct" else
+                  {"member": data.get("member") or "", "msid": data.get("msid") or ""})
+        d, _ = self._row("", "marker", ts, seq, mkind=t,
+                         text=data.get("text") or "", **fields)
+        ds.append(d)
+        return ds
+
+    def _on_ask(self, t, data, turn, ts, seq):
+        """交互提问进 A 区（面板，不是消息行）。"""
+        ds = []
+        # 交互提问进会话状态区（面板，不是消息行）：前端由 v4paint 的 paintSessionState 交给 askRender 画，
+        # 新旧两套画法共用；同一个请求重复到达只留一份（askRender 按请求号查重）
+        ds.append(P.d_state({"ask": {
+            "req_id": data.get("req_id") or "",
+            "title": data.get("title") or "",
+            "questions": data.get("questions") or [],
+        }}))
+        return ds
+
+    def _on_ask_done(self, t, data, turn, ts, seq):
+        """提问已作答。"""
+        ds = []
+        ds.append(P.d_state({
+            "ask": None,
+            "ask_done": {"req_id": data.get("req_id") or "",
+                         "answer": data.get("answer")},
+        }))
+        return ds
+
+    def _on_queue_event(self, t, data, turn, ts, seq):
+        """排队输入的变化：仅当事件携带全量 queue 时更新 A 区。"""
+        ds = []
+        # queue 真源在 durable 排队账本；仅当事件携带全量 queue 时才
+        # 更新 A 区（否则等路由订阅时冷填）
+        if isinstance(data.get("queue"), list):
+            ds.append(P.d_state({"queue": data["queue"]}))
+        return ds
+
+    # 事件分派表：每类事件一个方法（对位 ZCode ProductProjection 的事件分派）。
+    # 方法返回本条事件的 delta 列表；空列表 / None = 本条不产生变更、整条丢弃。
+    # 新增一类事件只在这里登记一个方法，不在 ingest 里加分支。查不到处理方法的
+    # 类型直接丢弃——machine_turn（机器续接并回上一回合的标记）就是这样：并回
+    # 机制随「被叫醒的回合独立成段」退役，存量日志里还有它，丢掉即无效果。
+    _HANDLERS = {
+        "user_echo": _on_user_echo,
+        "cli_stream": _on_cli_stream,
+        "turn_started": _on_turn_started,
+        "turn_complete": _on_turn_complete,
+        "turn_hold": _on_turn_hold,
+        "turn_error": _on_turn_error,
+        "subagent_started": _on_subagent_started,
+        "subagent_result": _on_subagent_result,
+        "peer": _on_peer,
+        "interrupted": _on_interrupted,
+        "sysnote": _on_sysnote,
+        "raw": _on_raw,
+        "renew": _on_marker,
+        "audit": _on_marker,
+        "exit": _on_marker,
+        "model_switched": _on_marker,
+        "team_direct": _on_team_card,
+        "team_reply": _on_team_card,
+        "ask": _on_ask,
+        "ask_done": _on_ask_done,
+        "input_admitted": _on_queue_event,
+        "input_promoted": _on_queue_event,
+        "input_discarded": _on_queue_event,
+    }
 
     @staticmethod
     def _is_sub_mirror(o):
@@ -922,15 +1003,33 @@ class V4Feed(object):
             return True
         return o.get("type") == "system" and bool(o.get("agent_id"))
 
+    def _handback_tool_row(self, aid):
+        """按报告里的身份找它的派发工具行（Task / Agent）。
+
+        常规路径靠子代理行把报告和工具行对上；但子代理行只来自实时的镜像事件，
+        从转写合成的历史里没有。这时看工具行自己的输出：后台派发的回执
+        （投递元数据）里带着同一个身份。只认元数据形态的输出，结论正文里
+        **提到**一个身份不算。"""
+        pat = re.compile(r'delivered to you as a message from .'
+                         + re.escape(aid) + r'(?![0-9A-Za-z_-])')
+        for r in self.snap["rows"]:
+            if (r.get("kind") != "tool_call"
+                    or r.get("tool") not in ("Task", "Agent")):
+                continue
+            out = str(r.get("output") or "")
+            if hb_is_meta(out) and pat.search(out):
+                return r["rowId"]
+        return None
+
     def _ensure_header(self, turn, ts, seq, model=""):
         """组头懒建（turn_started 缺失兜底）：任何带 turn 的行到达时补建，
         否则组头永远不出现（「工作组头不出现」红线的构造性防线）。"""
         if not turn or turn in self._turn_rows:
             return None, None
         d, rid = self._row(turn, "turn_header", ts, seq,
-                           state="running", model=model, startedAt=ts)
+                           state="running", origin="userInput",
+                           model=model, startedAt=ts)
         self._turn_rows[turn] = rid
-        self._last_turn_rid = rid
         return d, rid
 
     def _reduce_cli(self, data, turn, ts, seq):
@@ -943,100 +1042,15 @@ class V4Feed(object):
             m = data.get("message")
             if not isinstance(m, dict):
                 m = {}   # 防 str（CLI legacy 形态）——裸 .get 崩则整流断
-            model = m.get("model") or ""
-            hd, _hr = self._ensure_header(turn, ts, seq, model)
-            if hd:
-                ds.append(hd)
-            # 实时上下文——assistant 事件自带这次请求的 usage（输入侧=此刻
-            # 真实上下文），比 5s 轮询的 jsonl 尾扫更即时；同回合逐块累计字符给
-            # 「生成中」估值（result 到达即清估值；result 自己的 usage 是整回合的
-            # 累加值，不进 ctxLive，见 _settle_result_usage）
-            _uu = m.get("usage") or {}
-            _in = (_uu.get("input_tokens") or 0)                 + (_uu.get("cache_read_input_tokens") or 0)                 + (_uu.get("cache_creation_input_tokens") or 0)
-            if isinstance(_in, int) and _in > 0:
-                self._tps["ctxLive"] = _in
-                ds.append(P.d_state({"tps": dict(self._tps)}))
-            for b in (m.get("content") or []):
-                if not isinstance(b, dict):
-                    continue
-                bt = b.get("type")
-                if bt == "text" and (b.get("text") or "").strip():
-                    self._live_chars += len(b["text"])
-                    d, _ = self._row(turn, "assistant_text", ts, seq,
-                                     text=b["text"], model=model)
-                    ds.append(d)
-                elif bt == "thinking" and (b.get("thinking") or "").strip():
-                    self._live_chars += len(b["thinking"])
-                    d, _ = self._row(turn, "reasoning", ts, seq,
-                                     text=b["thinking"])
-                    ds.append(d)
-                elif bt == "tool_use":
-                    try:
-                        self._live_chars += len(json.dumps(
-                            b.get("input") or {}, ensure_ascii=False))
-                    except Exception:
-                        pass
-                    name = b.get("name") or ""
-                    d, rid = self._row(turn, "tool_call", ts, seq,
-                                       tool=name, status="running",
-                                       input=_in_obj(b.get("input") or {}),
-                                       startedAt=ts,
-                                       tid=b.get("id") or "")
-                    ds.append(d)
-                    if b.get("id"):
-                        self._pending_tools[b["id"]] = rid
-            # 流式估値入 A 区（4 字符≈1 token，中英混合口径）——
-            # 在内容循环**之后**发射（含本块字符，不滞后一拍）；32 token
-            # 一档防抖（行级事件天然限频，无需定时器）
-            _est = self._live_chars // 4
-            if _est >= 32 and _est != self._tps.get("liveToks"):
-                self._tps["liveToks"] = _est
-                ds.append(P.d_state({"tps": dict(self._tps)}))
+            ds.extend(self._assistant_deltas(m, turn, ts, seq,
+                                             data.get("timing")))
         elif typ == "user":
             m = data.get("message")
             if not isinstance(m, dict):
                 m = {}
-            # 子代理结论回传（CLI 新版 hand-back）——注入消息含
-            # [Subagent hand-back] 标记+from aid+报告全文。全文不进消息流，
-            # 提取正文回填对应子代理的 tool 行（卡摘要）+
-            # subagent 行（summary）——「结论回传」的正道数据源
-            _hb = None
-            _c0 = m.get("content")
-            if isinstance(_c0, str) and "[Subagent hand-back]" in _c0:
-                _hb = _c0
-            elif isinstance(_c0, list):
-                for _b in _c0:
-                    if (isinstance(_b, dict) and _b.get("type") == "text"
-                            and "[Subagent hand-back]" in str(_b.get("text") or "")):
-                        _hb = str(_b.get("text"))
-                        break
+            _hb = _handback_text(m)
             if _hb is not None:
-                _am = HB_AID_RE.search(_hb)
-                _aid = _am.group(1) if _am else ""
-                _body = hb_report_body(_hb)
-                _tid = next((r.get("tid") for r in self.snap["rows"]
-                             if r.get("kind") == "subagent"
-                             and r.get("childTopic") == "sub:" + _aid), "") if _aid else ""
-                if _tid:
-                    _trid = next((r["rowId"] for r in self.snap["rows"]
-                                  if r.get("kind") == "tool_call"
-                                  and r.get("tid") == _tid), None)
-                    if _trid:
-                        # hand-back 真结论回填同带终态翻转（bg 代理 ack 被抑制
-                        # 后，这里是 tool 行的另一个终态来源）
-                        d, _ = self._upsert(_trid, status="success",
-                                            output=_body[:4000],
-                                            endedAt=ts)
-                        if d:
-                            ds.append(d)
-                    _srid = next((r["rowId"] for r in self.snap["rows"]
-                                  if r.get("kind") == "subagent"
-                                  and r.get("childTopic") == "sub:" + _aid), None)
-                    if _srid:
-                        d, _ = self._upsert(_srid, summary=_body[:400],
-                                            status="success", endedAt=ts)
-                        if d:
-                            ds.append(d)
+                ds.extend(self._handback_deltas(_hb, ts))
                 if not ds:
                     return ds
             for b in (m.get("content") or []):
@@ -1046,8 +1060,8 @@ class V4Feed(object):
                         continue
                     err = bool(b.get("is_error"))
                     out = _txt(b.get("content"))[:8000]
-                    _tr = next((r for r in self.snap["rows"]
-                                if r["rowId"] == rid), None)
+                    _i = P.row_at(self.snap, rid, self._ix)
+                    _tr = self.snap["rows"][_i] if _i >= 0 else None
                     # run_in_background 的 Task/Agent 派发后 CLI 立即回一条
                     # tool_result（"agent launched successfully… for internal
                     # use…"）——那是「已派出」内部回执，不是任务结果：无条件
@@ -1095,9 +1109,11 @@ class V4Feed(object):
                     d, _ = self._upsert(
                         rid, status="error" if err else "success",
                         output=out,
-                        endedAt=ts)
+                        endedAt=ts, **self._edit_dln(rid, _tr))
                     if d:
                         ds.append(d)
+                    # 同一个文件里在它之前的各次编辑：位置被这次改动挪了的已经换过行，增量在这里发出去
+                    ds.extend(self._dln_follow)
         elif typ == "system":
             # 压缩状态事件（{"type":"system","subtype":"status",
             # "status":"compacting"|"requesting"}）进 A 区 state——per-sid
@@ -1130,6 +1146,7 @@ class V4Feed(object):
             # CLI）时也要有组头终态——否则前端组永远停在「工作中」。hold 期
             # （后台子代理在飞）session 不发 turn_complete，结果帧照常到达，
             # 此时**不**收口（避免组头提前 success 而 busy 仍 True）。
+            ds.extend(self.seal_streaming())
             if getattr(self, "_held", False):
                 # 早退只该跳过「组头收口」，账务必须照做：跳过结算的话
                 # 主链回合已结束，容量卡下方仍挂「生成中 +X（估值）」，且
@@ -1148,8 +1165,7 @@ class V4Feed(object):
                 _flds = {"state": "error" if data.get("is_error") else "success",
                          "endedAt": ts}
                 if _ms is not None:   # 不带时长则保真（CLI result 兜底刚写的值）
-                    _flds["activeMs"] = (self._merge_base_ms.get(rid, 0) + _ms
-                                         if rid in self._merge_base_ms else _ms)
+                    _flds["activeMs"] = _ms
                 d, _ = self._upsert(rid, **_flds)
                 if d:
                     ds.append(d)
@@ -1157,16 +1173,285 @@ class V4Feed(object):
             ds.append(P.d_state({"tps": dict(self._tps)}))
         return ds
 
+    def _assistant_deltas(self, m, turn, ts, seq, timing=None):
+        """assistant 帧：补回合头（带模型名），正文 / 思考 / 工具调用各落一行，
+        顺带记这一刻的上下文读数与「生成中」估值。timing 是各个块逐字流出过的
+        起止毫秒，随这条帧落在日志里（HarnessSession._emit_cli）。"""
+        ds = []
+        timing = timing if isinstance(timing, dict) else {}
+        model = m.get("model") or ""
+        hd, _hr = self._ensure_header(turn, ts, seq, model)
+        if hd:
+            ds.append(hd)
+        # 实时上下文——assistant 事件自带这次请求的 usage（输入侧=此刻
+        # 真实上下文），比 5s 轮询的 jsonl 尾扫更即时；同回合逐块累计字符给
+        # 「生成中」估值（result 到达即清估值；result 自己的 usage 是整回合的
+        # 累加值，不进 ctxLive，见 _settle_result_usage）
+        _uu = m.get("usage") or {}
+        _in = ((_uu.get("input_tokens") or 0)
+               + (_uu.get("cache_read_input_tokens") or 0)
+               + (_uu.get("cache_creation_input_tokens") or 0))
+        if isinstance(_in, int) and _in > 0:
+            self._tps["ctxLive"] = _in
+            ds.append(P.d_state({"tps": dict(self._tps)}))
+        for i, b in enumerate(m.get("content") or []):
+            if not isinstance(b, dict):
+                continue
+            bt = b.get("type")
+            if bt == "text" and (b.get("text") or "").strip():
+                self._live_chars += len(b["text"])
+                d, _ = self._final_text("assistant_text", turn, ts, seq,
+                                        b["text"], timing.get(str(i)), model=model)
+                ds.append(d)
+            elif bt == "thinking" and (b.get("thinking") or "").strip():
+                self._live_chars += len(b["thinking"])
+                d, _ = self._final_text("reasoning", turn, ts, seq,
+                                        b["thinking"], timing.get(str(i)))
+                ds.append(d)
+            elif bt == "tool_use":
+                ds.extend(self._tool_call_deltas(b, turn, ts, seq))
+        ds.extend(self._stream_retire())
+        # 流式估値入 A 区（4 字符≈1 token，中英混合口径）——
+        # 在内容循环**之后**发射（含本块字符，不滞后一拍）；32 token
+        # 一档防抖（行级事件天然限频，无需定时器）
+        _est = self._live_chars // 4
+        if _est >= 32 and _est != self._tps.get("liveToks"):
+            self._tps["liveToks"] = _est
+            ds.append(P.d_state({"tps": dict(self._tps)}))
+        return ds
+
+    def _final_text(self, kind, turn, ts, seq, text, span, **fields):
+        """助手消息定稿：一个思考 / 正文块落成一行。这一块逐字流出过的话，实时
+        路径上它已经占了一行（stream 建的）——换成定稿全文，不另起一行；重建
+        路径重放时没有那一行，按同样的字段新建。span 是它逐字流出的起止毫秒，
+        只有实时看得到：行上的时刻、思考时长都取自它，刷新后秒数才不丢。"""
+        if span:
+            at, at_seq, dur = int(span[0]), 0, max(0, int(span[1]) - int(span[0]))
+        else:
+            at, at_seq, dur = ts, seq, 0
+        rid = self._stream_take(kind)
+        if rid is not None:
+            return self._upsert(rid, text=text, at=at, atSeq=at_seq, durMs=dur,
+                                streaming=False, **fields)
+        return self._row(turn, kind, at, at_seq, text=text, durMs=dur,
+                         streaming=False, **fields)
+
+    def _stream_take(self, kind):
+        """认领下一个逐字流出时建了行的块（按块序）。调用方持锁。"""
+        for idx in sorted(self._stream):
+            s = self._stream[idx]
+            if s["rid"] is not None and not s["taken"] and s["kind"] == kind:
+                s["taken"] = True
+                return s["rid"]
+        return None
+
+    def _stream_retire(self):
+        """定稿帧处理完：逐字流出时建了行、定稿里却没有这一块的（流式帧与定稿
+        对不上时才会这样）原样留着，只标成不再流。调用方持锁。"""
+        ds = []
+        for idx in sorted(self._stream):
+            s = self._stream[idx]
+            if s["rid"] is not None and not s["taken"]:
+                d, _ = self._upsert(s["rid"], streaming=False)
+                if d:
+                    ds.append(d)
+        self._stream = {}
+        return ds
+
+    def stream(self, frames, turn):
+        """一批 CLI 的逐字流式帧（stream_event，[(事件, 毫秒), …]）：只推进投影，
+        不进事件日志、不占真实序号。定稿的整条助手消息随后照常经 ingest 到达，
+        以它为准。
+
+        调用方按时间窗攒（HarnessSession._on_stream_event）：一次提交占保留窗
+        一条，逐字一提交的话越窗的订阅者要整窗重拉快照。定稿帧到达前必须先把
+        它之前的流式帧冲进来——晚了的话定稿另起一行，迟到的新量再建一行。"""
+        with self._lock:
+            for ev, ts in frames:
+                if isinstance(ev, dict):
+                    self._stream_step(ev, ts)
+            ds = self._stream_flush(turn or "")
+            if not ds:
+                return
+            P.apply_deltas(self.snap, ds, self._ix)
+            self._commit(0, ds)         # 真实序号 0：不判重、不登记
+
+    def _stream_step(self, ev, ts):
+        """一帧流式事件归到块上。调用方持锁。"""
+        et = ev.get("type")
+        idx = ev.get("index")
+        if et == "message_start":
+            self._stream = {}       # 新的一条助手消息：上一条没等到定稿的块作废
+        elif et == "content_block_start":
+            cb = ev.get("content_block") or {}
+            kind = _STREAM_KINDS.get(cb.get("type"))
+            if kind and isinstance(idx, int):
+                self._stream[idx] = {"kind": kind, "buf": "", "rid": None,
+                                     "at": ts, "taken": False}
+        elif et == "content_block_delta":
+            s = self._stream.get(idx)
+            d = ev.get("delta") or {}
+            piece = d.get("thinking" if s and s["kind"] == "reasoning" else "text")
+            if s is not None and piece:
+                if not s["buf"]:
+                    s["at"] = ts      # 行的时刻 = 第一个字的时刻，与读线程记的起点是同一帧
+                s["buf"] += piece
+
+    def _stream_flush(self, turn):
+        """把攒下的字符落成增量：块的第一批字符建成行，之后的追加到那一行。
+        整块都是空白的不建行——定稿时这样的块也不落行，两条路径才对得上。
+        调用方持锁。"""
+        ds = []
+        for idx in sorted(self._stream):
+            s = self._stream[idx]
+            if not s["buf"]:
+                continue
+            if s["rid"] is None:
+                if not s["buf"].strip():
+                    continue
+                hd, _hr = self._ensure_header(turn, s["at"], 0)   # 回合头缺失时补建，头在行前
+                if hd:
+                    ds.append(hd)
+                d, s["rid"] = self._row(turn, s["kind"], s["at"], 0,
+                                        text=s["buf"], streaming=True)
+            else:
+                d = P.d_row_delta(s["rid"], "text", s["buf"])
+            ds.append(d)
+            s["buf"] = ""
+        return ds
+
+    def seal_streaming(self):
+        """回合收口：还标着「逐字流出中」的行一律封口——没等到定稿帧（被中断、
+        进程退出）的思考 / 正文不许一直显示成正在流。调用方持锁。"""
+        ds = []
+        for r in self.snap["rows"]:
+            if r.get("streaming"):
+                d, _ = self._upsert(r["rowId"], streaming=False)
+                if d:
+                    ds.append(d)
+        self._stream = {}
+        self._edit_inp = {}       # 回合收口：结果没到的改动不再等
+        return ds
+
+    def _tool_call_deltas(self, b, turn, ts, seq):
+        """一个 tool_use 块 → 一条运行中的工具行。块上带 _dln（重建时合成的帧
+        才有：转写里记着这次编辑的真实行号）就落到行上。"""
+        try:
+            self._live_chars += len(json.dumps(
+                b.get("input") or {}, ensure_ascii=False))
+        except Exception:
+            pass
+        _extra = {"dln": b["_dln"]} if b.get("_dln") else {}
+        _cut = {}
+        _inp = _in_obj(b.get("input") or {}, 4000, _cut)
+        if _cut:
+            _extra["trunc"] = _cut     # 截过的字段连同原文行数随行下发
+        d, rid = self._row(turn, "tool_call", ts, seq,
+                           tool=b.get("name") or "", status="running",
+                           input=_inp,
+                           startedAt=ts,
+                           tid=b.get("id") or "", **_extra)
+        if b.get("id"):
+            self._pending_tools[b["id"]] = rid
+        # 行上的输入是截过防爆的，拿它去文件里对不上原文；起始行要等结果到了用原文定位，先留一份
+        if (b.get("name") or "") in _EDIT_TOOLS:
+            self._edit_inp[rid] = b.get("input")
+        return [d]
+
+    def _edit_dln(self, rid, tr):
+        """编辑的起始行，随结果的终态一起落到行上：结果刚到、文件刚写完，这一刻读文件定位最准。与重建路
+        用同一个定位函数（transcript._dln_locate），两条路上的行才一样（用户令「完全参考 ZCode，反反复复修
+        不好」）。同一个文件再被改，窗口里它之前的那些编辑的位置可能被挪了：一并重新定位，行号变了的直接
+        换行，增量留在 _dln_follow、调用方紧接着发出去（用户拍板「允许一开始行号不对，后续取到真号再更新」）。
+        整份写出自己不带起始行，但它改完也要把这个文件之前的编辑重新定位。重建合成的帧带着行号，重放时
+        只入册、不重算。定位要读文件，是在归约线程里做的：它只认八兆以内的文件。
+        返回给随后那次 upsert 的字段，没有就是空。调用方持锁。"""
+        self._dln_follow = []
+        raw = self._edit_inp.pop(rid, None)
+        if not isinstance(tr, dict) or tr.get("tool") not in _EDIT_TOOLS + ("Write",):
+            return {}
+        try:
+            return self._relocate_edits(rid, tr, raw)
+        except Exception:
+            return {}
+
+    def _relocate_edits(self, rid, tr, raw):
+        """文件再被改之后，它在回合窗口里的每一次编辑重新定位起始行。本条自己的行号交给调用方，其余行号
+        变了的直接换行。调用方持锁。"""
+        # 函数内导入：转写模块的依赖不压到归约器的加载链上
+        from .transcript import _dln_locate, _edit_news
+        inp = raw if isinstance(raw, dict) else tr.get("input")
+        fp = str(inp.get("file_path") or "") if isinstance(inp, dict) else ""
+        if not fp or not os.path.isfile(fp):
+            return {}
+        rows = self._edit_rows.setdefault(fp, [])
+        if tr.get("tool") in _EDIT_TOOLS:
+            rows.append((rid, _edit_news(tr.get("tool"), inp)))
+        if tr.get("dln") or not rows:
+            return {}           # 行号是重建时注入的；这个文件窗口里没有别的编辑
+        # 出线窗口之外的行、已经不在投影里的行，前端看不到了，不再跟着定位
+        first = P.wire_first(self.snap["rows"], _TURN_WINDOW, self._ix)
+        live = {}
+        for rid2, _news in rows:
+            i = P.row_at(self.snap, rid2, self._ix)
+            if i >= 0:
+                live[rid2] = self.snap["rows"][i]
+        rows[:] = [x for x in rows if x[0] >= first and x[0] in live]
+        mine = {}
+        hits = _dln_locate(fp, [news for _rid, news in rows])
+        for (rid2, _news), hit in zip(rows, hits):
+            if rid2 == rid:
+                mine = {"dln": hit}
+            elif live[rid2].get("dln") != hit:
+                d, _ = self._upsert(rid2, dln=hit)
+                if d:
+                    self._dln_follow.append(d)
+        return mine
+
+    def _handback_deltas(self, hb, ts):
+        """子代理结论回传（CLI 新版 hand-back，注入消息含标记 + from aid + 报告
+        全文）：全文不进消息流，提取正文回填到对应子代理的派发行（卡摘要）与
+        子代理行（summary）——「结论回传」的正道数据源。"""
+        ds = []
+        _am = HB_AID_RE.search(hb)
+        _aid = _am.group(1) if _am else ""
+        _body = hb_report_body(hb)
+        _tid = next((r.get("tid") for r in self.snap["rows"]
+                     if r.get("kind") == "subagent"
+                     and r.get("childTopic") == "sub:" + _aid), "") if _aid else ""
+        _trid = None
+        if _tid:
+            _trid = next((r["rowId"] for r in self.snap["rows"]
+                          if r.get("kind") == "tool_call"
+                          and r.get("tid") == _tid), None)
+        elif _aid:
+            _trid = self._handback_tool_row(_aid)
+        if _trid:
+            # hand-back 真结论回填同带终态翻转（bg 代理 ack 被抑制
+            # 后，这里是 tool 行的另一个终态来源）
+            d, _ = self._upsert(_trid, status="success",
+                                output=_body[:4000],
+                                endedAt=ts)
+            if d:
+                ds.append(d)
+            _srid = next((r["rowId"] for r in self.snap["rows"]
+                          if r.get("kind") == "subagent"
+                          and r.get("childTopic") == "sub:" + _aid), None)
+            if _srid:
+                d, _ = self._upsert(_srid, summary=_body[:400],
+                                    status="success", endedAt=ts)
+                if d:
+                    ds.append(d)
+        return ds
+
     def _reduce_peer(self, data, turn, ts, seq):
-        """peer 族（session.py emit {kind:'peer', name, text, to}——name 含
-        「识图」=识图会话回传代播）。字段按后端真身取（name/text/to）；
-        识图发起不在此处——走 cli_stream 的识图 tool_use（live 侧双通道
-        工具名分支建卡起表）。
+        """peer 族（session.py emit {kind:'peer', name, text, to}）。字段按后端真身取
+        （name/text/to）。
 
         hand-back 回传（子代理结论，session.py 跨会话捕获 emit）——text 含
         [Subagent hand-back] 标记：提取 from aid+报告正文，回填对应子代理的
         tool 行（卡摘要+正文）+subagent 行（summary），**不建 peer_notify 行**
-        （非识图回传不进消息流，结论只回填卡片）。"""
+        （回传不进消息流，结论只回填卡片）。"""
         ds = []
         _text = str(data.get("text") or "")
         if "[Subagent hand-back]" in _text:
@@ -1375,7 +1660,7 @@ class V4Feed(object):
                                 ds.append(d)
             if not ds:
                 return False
-            P.apply_deltas(self.snap, ds)
+            P.apply_deltas(self.snap, ds, self._ix)
             self._commit(seq, ds)          # F4：水位由 _commit 只增维护
             return True
 
@@ -1399,18 +1684,16 @@ class V4Feed(object):
                     n += 1
                     if n % 512 == 0:
                         time.sleep(0.002)
-            self._hydrated = True
             return True
         except OSError:
             return False
         except Exception:
             # 分片水合中途异常会留下半成品 feed，而 v4_sub_feed 只判「rows
-            # 非空就缓存」→ 半成品被永久固化。显式标记未水合 + 清空，让
-            # 调用方丢弃重来。uuid 去重集也必须清空：它在 feed_jsonl_line
-            # 里**先于落账**登记，失败重试时前半段行会被判「已见过」整段
-            # 跳过，且返回 True/_hydrated=True → 半成品被永久缓存。
+            # 非空就缓存」→ 半成品被永久固化。返回 False 并清空，让调用方
+            # 丢弃重来。uuid 去重集也必须清空：它在 feed_jsonl_line 里**先于
+            # 落账**登记，失败重试时前半段行会被判「已见过」整段跳过，
+            # 重试成功了也只剩后半段。
             log.exception("hydrate_jsonl 中途失败 path=%s", path)
-            self._hydrated = False
             with self._lock:
                 self.snap["rows"] = []
                 self.snap["total"] = 0
@@ -1645,7 +1928,18 @@ class V4Feed(object):
                 return True, None, last
             return True, (P.coalesce(ds), last), last
 
-    def snapshot_wire(self, tail_turns=21, tail=0):
+    def older_page(self, before, limit=0):
+        """这一行之前更早的一页（v4proto.older_rows），给前端往上翻时取（/v4/older）。limit 不传取默认的，
+        最大不超过协议上限。在锁内取，取到的就是此刻的样子；行是深拷的，不与投影共享引用。"""
+        with self._lock:
+            page, more = P.older_rows(self.snap["rows"], before,
+                                      max(1, min(limit or P.OLDER_PAGE_ROWS, P.OLDER_MAX_ROWS)))
+            return {"before": before, "more": more, "atSeq": self.snap["seq"], "epoch": self.epoch,
+                    "rows": [P._deepcopy_json(r) for r in page]}
+
+    def snapshot_wire(self, tail_turns=_TURN_WINDOW, tail=0, since_row=None, last_rows=0):
+        """出线快照。since_row / last_rows 是按范围出（见 v4proto.wire_snapshot）：主窗的首屏只要尾部一窗，
+        或者从前端已有的第一行起；都不给就是整个回合窗。"""
         with self._lock:
             # 回合窗是唯一裁剪（用户定调「放大不是办法」）：投影「行」有天然
             # 上界（一轮=思考段+工具调用+正文，工具输出截断在字段级非行级），
@@ -1655,7 +1949,8 @@ class V4Feed(object):
             # 回合窗仍全量下发，前端渲染完又裁回 220 行＝白干——子 topic 由
             # routes 传 tail=220（与前端时间线上限 _subTlCap 同值），主流不传
             # 维持回合窗唯一裁剪。
-            _w = P.wire_snapshot(self.snap, tail_turns=tail_turns, tail=tail)
+            _w = P.wire_snapshot(self.snap, tail_turns=tail_turns, tail=tail,
+                                 since_row=since_row, last_rows=last_rows)
             # 任何裁剪（行数尾窗/回合窗）都不得丢 user_input 轮次锚点（用户
             # 实锤「重开窗格：续派消息正常，首条派发消息不见」→ 拍板「必须
             # 全有」）——锚一丢，前端按 user 行切轮的渲染就整轮消失。锚点

@@ -1815,15 +1815,14 @@
 /* 多方案并存：设置页方案卡下方展开的模型表（web/js/sys/profile-models.js）。
    卡片本身沿用原来那套行内样式；展开区是卡片的一部分，网格对齐五列 */
 .prof-models { padding: 4px 12px 10px; }
-/* 展开区只有 400px 出头宽：前三列按比例分、允许收缩（最小宽度写死会把「默认」与删除两列
+/* 展开区只有 400px 出头宽：前两列按比例分、允许收缩（最小宽度写死会把「默认」与删除两列
    挤出卡片）。行内不重复写「默认」两个字——列名在表头，行里只留单选钮 */
-.pm-head, .pm-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1.3fr) 46px 30px;
+.pm-head, .pm-row { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 46px 30px;
   gap: 6px; align-items: center; }
 .pm-head { font-size: 11px; color: var(--muted); padding: 2px 0 4px; }
-.pm-head > span:nth-child(4) { text-align: center; }
+.pm-head > span:nth-child(3) { text-align: center; }
 .pm-row { padding: 3px 0; }
 .pm-row .dd-input { padding: 5px 6px; flex: none; min-width: 0; width: 100%; box-sizing: border-box; }
-.pm-row select.dd-input { font-family: var(--font-ui, var(--font-sans)); }
 .pm-dflt { display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted);
   white-space: nowrap; cursor: pointer; }
 .pm-dflt > span { display: none; }
@@ -2065,7 +2064,7 @@ html {
    背景」之前，被祖先 .hg 的背景（background: var(--bg)）整块盖掉。用户
    实测「气泡尾巴修了吗？现在还是圆的」即此：尖角一直在，只是被盖住了 */
 .h-msg { max-width: 88%; position: relative; z-index: 0; }
-@keyframes hgVisionPulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }   /* （用户实锤「AI回复气泡直接顶到头了」）：100% 长文泡贴死面板右缘，收 92% 留右距（主流 88% 同思路，窗格窄留少一档） */
+/* （用户实锤「AI回复气泡直接顶到头了」）：100% 长文泡贴死面板右缘，收 92% 留右距（主流 88% 同思路，窗格窄留少一档） */
 /* 窗格 AI 回复自适应气泡——主流 .h-grp 靠 align-items:
    flex-start 把 AI 泡收缩到内容宽，窗格时间线 .h-tl 无此设定（flex 默认
    stretch 拉满整行），气泡被拉成通栏矩形=观感「无边框裸文本」。fit-content

@@ -656,7 +656,7 @@ def test_gateway_constants_are_pinned():
     import ast
     from src.lanzi import gateway
     assert gateway.BASE_URL == "http://lanz.hikvision.com/v3/anthropic/model"
-    # 2026-12-07 用户令：网关上真实的中间档是 Lanz-Medium-V（带 -V）、支持识图，与用户
+    # 2026-12-07 用户令：网关上真实的中间档是 Lanz-Medium-V（带 -V），与用户
     # 方案表里配对的一致；旧值 "Lanz-Medium" 在网关上不存在。引脚随用户实测的正确值
     # 更新——这条守卫的目的是「值不许被悄悄改坏」，改值要显式过这里。
     assert gateway.MODELS == {

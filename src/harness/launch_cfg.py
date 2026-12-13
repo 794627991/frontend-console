@@ -26,8 +26,7 @@
 本模块顶层只 import 域内的 model_table（模型表的纯函数，它不 import 任何域内模块）；
 方案表在函数内取——claude_default 顶层 import model_table，本模块再在函数内 import
 claude_default 读方案表，两边之间只有这一条延迟边。不许反过来让 claude_default
-import 本模块（那是环，tests/test_module_graph.py 钉着）。识图 server 是独立进程，
-也 import 这里，不能把 Flask 那一套顺着顶层导入拖过去。
+import 本模块（那是环，tests/test_module_graph.py 钉着）。
 密钥只在返回值里经过，不落日志、不进指纹（env_fp 只出摘要）。"""
 import hashlib
 import json
@@ -36,8 +35,8 @@ import os
 
 from src.core import capability as _cap
 
-# 模型表的纯函数与常量在 model_table；这里原样转发调用方在用的那些——会话 / 路由 /
-# 识图沿用 launch_cfg 这一个入口，不各自去认底座
+# 模型表的纯函数与常量在 model_table；这里原样转发调用方在用的那些——会话 / 路由
+# 沿用 launch_cfg 这一个入口，不各自去认底座
 from .model_table import (SLOT_KEYS, WINDOW_KEYS, FALLBACK_WINDOW,   # noqa: F401
                           COMPACT_LINE_PCT, CLI_WINDOW_MAX, WINDOW_1M, clamp_window,
                           bare, tag_of, profile_tag, same_model, _snapshot_env, _template_of,
@@ -119,7 +118,7 @@ def find_profile(name, cached=False):
 def is_default_conn(conn, cached=False):
     """会话档案里的 conn 是不是「默认方案」。没选过（空）= 跟着默认方案走；显式选的
     正好是当前默认那一家也算。默认方案的会话走原来那条路（端点以全局 settings.json
-    现值为准、压缩层可用、识图与通用子代理模型用全局那一份），别的方案的会话各走各的。"""
+    现值为准、压缩层可用、通用子代理模型用全局那一份），别的方案的会话各走各的。"""
     conn = str(conn or "").strip()
     return (not conn) or conn == active_name(cached)
 
@@ -311,7 +310,7 @@ def resolve_route(tag):
 
 def model_catalog():
     """全部方案的模型清单（给 /api/harness/models 与设置页）：
-    [{"name", "tag", "active", "models": [{"id", "ctx", "vision", "default"}]}]。"""
+    [{"name", "tag", "active", "models": [{"id", "ctx", "default"}]}]。"""
     active = active_name()
     out = []
     for prof in _profiles().get("profiles") or []:

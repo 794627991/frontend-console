@@ -1064,9 +1064,6 @@ def _sync_active_profile_snapshot():
             if p.get("name") == name:
                 prof = {"name": name, "settings": _settings_snapshot_for_profile(),
                         _ROLES_SECTION: _subagent_model_section(p.get(_ROLES_SECTION))}
-                vcfg = _harness_vision_user_read()   # 识图配置同随
-                if vcfg is not None:
-                    prof["harness_vision"] = vcfg
                 _keep_model_fields(p, prof)
                 d["profiles"][i] = prof
                 _write_profiles(d)
@@ -1089,92 +1086,6 @@ def sync_active_profile_subagent():
         for p in d["profiles"]:
             if p.get("name") == name:
                 p[_ROLES_SECTION] = _subagent_model_section(p.get(_ROLES_SECTION))
-                _write_profiles(d)
-                _last_applied_profile["name"] = None
-                return name
-    return None
-
-
-# 识图用户配置子集——随方案快照走（对称 harness_roles 链路）。
-# 只含面板用户配置；mm_extra/mm_user/mm_probed 是跨方案的用户判定表与
-# 按方案签名（base_url|model）的探测缓存，设计上全局共享，不进快照。
-_VISION_USER_KEYS = ("enabled", "model", "mcp_prompt", "base_url", "api_key")
-
-
-def _harness_vision_user_read():
-    """读 config.json harness_vision 节的用户配置子集。节不存在返回
-    None（调用方按「无配置」处理）。"""
-    try:
-        from src.app_state import CONFIG_FILE
-        with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
-            v = json.load(f).get("harness_vision")
-        if not isinstance(v, dict):
-            return None
-        return {
-            "enabled": bool(v.get("enabled", False)),
-            "model": str(v.get("model") or "").strip(),
-            "mcp_prompt": str(v.get("mcp_prompt") or "").strip(),
-            "base_url": str(v.get("base_url") or "").strip(),
-            "api_key": str(v.get("api_key") or "").strip(),
-        }
-    except Exception:
-        return None
-
-
-def _harness_vision_write(vcfg):
-    """把方案携带的识图用户配置写回 config.json harness_vision 节
-    （merge 只动 _VISION_USER_KEYS，mm_* 判定表/缓存原样保留）。
-      写失败上抛给调用方显式告警（同 _subagent_model_write 口径）。"""
-    from src.app_state import cfg_commit
-
-    def _mut(d):
-        cur = d.get("harness_vision")
-        if not isinstance(cur, dict):
-            cur = {}
-        cur.update({k: vcfg.get(k) for k in _VISION_USER_KEYS})
-        d["harness_vision"] = cur
-    ok, err = cfg_commit(_mut)
-    if not ok:
-        raise RuntimeError(err or "config.json 写入失败")
-
-
-def _clear_stale_vision_cfg():
-    """清 config.json harness_vision 节里残留的用户配置键
-      （apply 到「未存过识图配置」的无节方案时用——语义同
-      _clear_stale_subagent_model：无节=本方案从没配过，残留值全是上一方案的）。
-    清 enabled/model/base_url/api_key 四键回落「settings 同源端点 + 默认
-    模型」（切方案后 settings 已是新方案的，识图自动跟新网关）；mcp_prompt
-    是用户提示词偏好，保留。节不存在则不建空节。返回 (ok, err, n_cleared)
-    ——n_cleared 计数供调用方区分「空清静默」。"""
-    from src.app_state import cfg_commit
-    cleared = []
-
-    def _mut(dd):
-        v = dd.get("harness_vision")
-        if isinstance(v, dict):
-            for k in ("enabled", "model", "base_url", "api_key"):
-                if k in v:
-                    v.pop(k, None)
-                    cleared.append(k)
-    ok, err = cfg_commit(_mut)
-    return ok, err, len(cleared)
-
-
-def sync_active_profile_vision():
-    """识图面板保存后的同步：把激活方案快照的 harness_vision 子集刷成
-      config.json 现值（对称 sync_active_profile_subagent——面板保存
-    只写 config，快照不跟的话来回切方案时 apply 用旧值写回/清空回落，
-    改动被打回或错乱）。返回同步的方案名 / None。"""
-    _proxy = _cap.require("net", "proxy")
-    with _proxy.switch_lock():
-        d = _read_profiles()
-        name = str(d.get("active") or "").strip()
-        vcfg = _harness_vision_user_read()
-        if not name or vcfg is None:
-            return None
-        for p in d["profiles"]:
-            if p.get("name") == name:
-                p["harness_vision"] = vcfg
                 _write_profiles(d)
                 _last_applied_profile["name"] = None
                 return name
@@ -1261,7 +1172,7 @@ def claude_profiles_save():
     快照制——不同网关不止 TOKEN/BASE_URL 不同，模型映射
     （ANTHROPIC_MODEL / ANTHROPIC_DEFAULT_*_MODEL）也随网关变，
     只切两键会得到「新网关 + 旧模型名」的废配置（用户实测）。
-    快照还挂 harness_roles 节（通用子代理模型一个键）与识图配置，
+    快照还挂 harness_roles 节（通用子代理模型一个键），
     仍然随方案走，存方案时一并带上。body: {name}"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
@@ -1269,9 +1180,6 @@ def claude_profiles_save():
         return jsonify({"ok": False, "err": "方案名不能为空"}), 400
     prof = {"name": name, "settings": _settings_snapshot_for_profile(),
             _ROLES_SECTION: _subagent_model_section()}
-    vcfg = _harness_vision_user_read()     # 识图配置随方案带走
-    if vcfg is not None:
-        prof["harness_vision"] = vcfg
     # 读-改-写段包 switch_lock——sync/apply 等持锁
     # 写方已增到 4 个，本路由裸写交错时会整份覆盖丢一侧更新（RLock 可重入）
     _proxy = _cap.require("net", "proxy")
@@ -1300,7 +1208,7 @@ _last_applied_profile = {"name": None}
 
 
 def _apply_profile_locked(d, prof, name):
-    """把方案快照写回 settings.json 并收尾（子代理模型 / 识图 / 激活标记 / 代理联动 / 会话续命）。
+    """把方案快照写回 settings.json 并收尾（子代理模型 / 激活标记 / 代理联动 / 会话续命）。
 
     调用方必须已持有 switch_lock，并已做过「方案存在 / 幂等短路 / 上一方案未稳定」检查；
     d 是调用方读出的方案表（本函数会改它并落盘），prof 是要切过去的那一条。
@@ -1377,27 +1285,7 @@ def _apply_profile_locked(d, prof, name):
             sub_warn = ("方案「%s」没存过子代理模型——已清掉上一方案指定的模型，回落本方案的"
                         "子代理档位" % name)
         # 空清（config 本无残留）→ 静默：无残留可清不算事件
-    # 识图用户配置随方案走（对称 roles 链）——用户实锤
-    # 「来回切 API 方案识图配置变未启用」：识图配置原是 config 单份，
-    # 从没进方案快照，两方案各配各的识图模型只剩最后一次保存的值。
-    # 快照带节 → 写回（merge 只动用户配置 5 键，mm_* 判定表/缓存保留）；
-    # 无节 → 本方案从没配过识图，清残留四键回落「settings 同源端点 +
-    # 默认模型」（切方案后 settings 已是本方案的，识图自动跟新网关）。
-    vision_warn = ""
-    if isinstance(prof.get("harness_vision"), dict):
-        try:
-            _harness_vision_write(prof["harness_vision"])
-        except Exception as _e:
-            vision_warn = "（识图配置写回失败：%s——请到识图面板重配）" % _e
-    else:
-        ok, err, nclr = _clear_stale_vision_cfg()
-        if not ok:
-            vision_warn = ("（残留识图配置清除失败：%s——请到识图面板手动"
-                           "重配）" % (err or "config.json 写入失败"))
-        elif nclr:
-            vision_warn = ("方案「%s」未存过识图配置——已清残留的上一方案"
-                          "识图配置，回落跟随本方案网关" % name)
-    warn = "；".join(w for w in (sub_warn, vision_warn) if w)
+    warn = sub_warn
     d["active"] = name
     _write_profiles(d)
     _sync_proxy_upstream(prof_base, was_proxy)
@@ -1658,12 +1546,10 @@ def _rename_sessions_conn(old, new):
 
 @claude_default_bp.route("/api/claude/profiles/models", methods=["POST"])
 def claude_profiles_models():
-    """改一个方案的模型表与默认模型（多方案并存：窗口大小、是否识图按模型可改）。
-    body: {name, models: [{id, ctx?, vision?}], default_model?}
+    """改一个方案的模型表与默认模型（多方案并存：窗口大小按模型可改）。
+    body: {name, models: [{id, ctx?}], default_model?}
     只动这个方案自己的记录，不碰 settings.json——别的会话正在用的配置不受影响；
-    用着这个方案的会话在下次发送时按新配置重启进程（配置指纹变了）。
-    识图结论同步到人工判定表 harness_vision.mm_user（判定链最高优先级、全局按模型名）：
-    vision 为 null 的模型 = 没说，删掉表里它的键、回到自动判定。"""
+    用着这个方案的会话在下次发送时按新配置重启进程（配置指纹变了）。"""
     data = request.get_json(force=True, silent=True) or {}
     name = (data.get("name") or "").strip()
     if not name:
@@ -1686,32 +1572,8 @@ def claude_profiles_models():
         prof["models"] = models
         prof["default_model"] = dflt
         _write_profiles(d)
-    mm_err = _sync_mm_user(models)
-    out = {"ok": True, "models": models,
-           "default_model": _mt.default_model(prof)}
-    if mm_err:
-        out["warning"] = mm_err
-    return jsonify(out)
-
-
-def _sync_mm_user(models):
-    """把模型表里的识图结论并进人工判定表（只动表里这些模型名的键，别的不碰）。
-    返回空串 = 成功；否则是给界面看的说明（识图仍可靠探测与名单，不算保存失败）。"""
-    try:
-        from . import vision as _v
-
-        def _merge(cur):
-            # cur 是锁内现读的整表：只动表里这些模型名的键（与 _write_mm_user 同一个口）
-            for m in models:
-                k = _mt.bare(m["id"]).lower()
-                if m.get("vision") is None:
-                    cur.pop(k, None)
-                else:
-                    cur[k] = bool(m["vision"])
-        _v._vision_update("mm_user", _merge)
-        return ""
-    except Exception as e:
-        return "模型的识图设置没能写进判定表（%s: %s）——其余已保存" % (type(e).__name__, e)
+    return jsonify({"ok": True, "models": models,
+                   "default_model": _mt.default_model(prof)})
 
 
 def update_profile_subagent(name, model):

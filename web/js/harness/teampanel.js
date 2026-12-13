@@ -433,7 +433,7 @@ async function _afterMode(j, on) {
   showBanner(on ? '团队已开启：这个会话可以派成员、用共享任务板了'
                 : '团队已关闭：任务板保留，重新打开后还在', 3500);
   if (!on && j.stopped && j.stopped.length)
-    showBanner('已中断：' + j.stopped.join('、'), 4000, true);
+    showBanner('已停止：' + j.stopped.join('、'), 4000, true);
   await refreshSessions();
   teamPaint(true);
 }

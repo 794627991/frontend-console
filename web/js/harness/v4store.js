@@ -12,11 +12,17 @@
  * core/seqstate.js；这里只管连接、垫片、对账与通知。
  * 依赖：v4proto.js（V4P，applyDeltas 唯一状态推进器；v4proto 无 export，
  * 走运行时 root.V4P，import 副作用保证它先挂载）。
- * 导出：V4Store（构造器）。渲染层 subscribe 监听两种通知：
- *   {kind:'status'} / {kind:'snapshot'} / {kind:'deltas', deltas, snap}
+ * 导出：V4Store（构造器）。渲染层 subscribe 监听这些通知：
+ *   {kind:'status'} / {kind:'snapshot'} / {kind:'deltas', deltas, snap} / {kind:'older', snap}
+ *
+ * 首屏：带 tail 的（主窗）只先拿尾部一窗，更早的行由 loadOlder 一页一页往前取（照 ZCode：没有回合窗口，
+ * 也没有只读）。订阅时报它已有的第一行，服务端照这个范围出快照、只补它缺的那一段——带着垫片来、要求
+ * 重对齐时，已经往上翻到的页不用重取。不带 tail 的（子窗）照旧一次拿整个回合窗口。
  */
 import './v4proto.js';
 import { seqState } from '../core/seqstate.js';
+import { timeout } from '../core/timers.js';
+import { guard } from '../core/guard.js';
 const root = window;
 
   var ACK_MS = 15000;         // 连接建立后未收到首帧的判死窗
@@ -24,10 +30,13 @@ const root = window;
   var WATCHDOG_MS = 2000;     // 命令 ACK 后投影静默的自愈窗
   var OVERLAY_TTL = 20000;    // overlay 对账放弃窗
   var RETRY_MS = 1000;        // 断线重连退避
+  var PAD_DELAY_MS = 300;     // 权威快照落定后隔这么一会儿再写本地垫片
+  var _padWait = {};          // 排着写垫片的仓库，按会话号收成一组：删会话的时候要把它们排着的那一回收回来
 
-  function V4Store(sid, topic) {
+  function V4Store(sid, topic, opt) {
     this.sid = sid;
     this.topic = topic || 'main';
+    this.tail = (opt && opt.tail) || 0;   // 首屏至少这么多行；0 = 不分首屏，一次拿整个回合窗口
     this.status = 'idle';     // idle|connecting|live|reconnecting|closed
     this.epoch = '';
     // feed 实例身份——游标只在同一实例内有效。
@@ -42,8 +51,11 @@ const root = window;
     this._ackTimer = null;
     this._silentTimer = null;
     this._retryTimer = null;
+    this._padTimer = null;    // 排着的那一回「写本地垫片」
     this._closed = false;
     this._paused = false;      // 后台 tab 断流标记（subFocus 语义）
+    this._older = null;        // 在途的那一趟取页（单飞：谁要都是同一张回执）
+    this._olderGuard = guard();   // 取页的代次凭据：快照到达、重对齐、切走之后，在途的那一趟不作数
   }
 
   // 本地游标，只读：改它只经 _cur 的那几个动作
@@ -92,6 +104,11 @@ const root = window;
     this._notify();
     var qs = 'sid=' + encodeURIComponent(this.sid) +
       '&topic=' + encodeURIComponent(this.topic);
+    if (this.tail && this.snap.rows.length) {
+      qs += '&from=' + this.snap.rows[0].rowId;
+    } else if (this.tail) {
+      qs += '&tail=' + this.tail;
+    }
     if (this.epoch && this._cur.resumable()) {
       qs += '&epoch=' + encodeURIComponent(this.epoch) + '&seq=' + this._cur.seq +
         '&inc=' + encodeURIComponent(this.inc || '');
@@ -160,6 +177,7 @@ const root = window;
 
   V4Store.prototype.close = function () {
     this._closed = true;
+    this._olderGuard.kill();
     this._teardown();
     if (this._retryTimer) { clearTimeout(this._retryTimer); this._retryTimer = null; }
     this.status = 'closed';
@@ -173,6 +191,7 @@ const root = window;
   V4Store.prototype.pause = function () {
     if (this._closed || this._paused) return;
     this._paused = true;
+    this._olderGuard.revoke();
     this._teardown();
     if (this._retryTimer) { clearTimeout(this._retryTimer); this._retryTimer = null; }
     this.status = 'paused';
@@ -195,19 +214,15 @@ const root = window;
   V4Store.prototype._onFrame = function (f) {
     this._lastFrameAt = Date.now();
     if (f.kind === 'snapshot') {
-      // 规则 1：整体替换，绝不 merge
+      // 规则 1：整体替换，绝不 merge。在途的取页取的是换掉之前的那一份，它回来时一页都不许叠上来
+      this._olderGuard.revoke();
       this.snap = f.snapshot;
       this.epoch = f.snapshot.epoch || this.epoch;
       this._cur.land(f.toSeq);
       this.status = 'live';
       this._reconcile();
-      // 持久化权威快照（下一轮冷连接的垫片；main topic 限定防超限）
-      if (this.topic === 'main') {
-        try { localStorage.setItem('hg_v4snap:' + this.sid + ':main',
-          JSON.stringify({ snapshot: f.snapshot, toSeq: f.toSeq,
-            inc: this.inc })); } catch (e) {}
-      }
       this._notify({ kind: 'snapshot', snap: this.snap });
+      this._savePad();
       return;
     }
     if (f.kind === 'deltas') {
@@ -232,6 +247,43 @@ const root = window;
   };
 
   // ---- overlay 对账（发送链路红线：绝不伪造消息行） -----------------------
+
+  // 本地垫片晚点写（下一轮冷连接靠它垫显；只写主会话的，子窗不写防超限）。整份快照的序列化与写盘是同步的，
+  // 长会话上有几十毫秒，跟同一拍里视图的重建挤在一起就是切过来时的一顿。
+  // 写的是到点那一刻的投影与游标——这期间落下的增量也算在内，两者对得上，下次垫着它续传才不会把落过的
+  // 增量再落一遍。游标到点时不可信（断档了、在等重订阅给的快照）就不写：宁可这次没有垫片，不留一份内容与
+  // 游标对不上的。连接关闭不取消它：切走之前刚到的那份快照照样留下，切回来才有得垫；会话删掉了才收回（forgetPad）
+  V4Store.prototype._savePad = function () {
+    if (this.topic !== 'main') return;
+    var self = this;
+    if (this._padTimer) clearTimeout(this._padTimer);
+    var group = _padWait[this.sid];
+    if (!group) group = _padWait[this.sid] = [];
+    if (group.indexOf(this) < 0) group.push(this);
+    this._padTimer = timeout(function () {
+      self._padTimer = 0;
+      var list = _padWait[self.sid];
+      if (list) {
+        var i = list.indexOf(self);
+        if (i >= 0) { if (list.length === 1) delete _padWait[self.sid]; else list.splice(i, 1); }
+      }
+      if (!self._cur.resumable()) return;
+      try { localStorage.setItem('hg_v4snap:' + self.sid + ':main',
+        JSON.stringify({ snapshot: self.snap, toSeq: self.seq, inc: self.inc })); } catch (e) {}
+    }, PAD_DELAY_MS);
+  };
+
+  // 会话删掉了：它排着的那一回写垫片收回来。删会话的回收刚把垫片键删掉，不收的话它到点又写回去，
+  // 留下一份没人认的——每删一个会话攒一个。同一个会话切走又切回，新旧两个仓库可能都排着，按会话号一起收
+  V4Store.forgetPad = function (sid) {
+    var group = _padWait[sid];
+    if (!group) return;
+    delete _padWait[sid];
+    for (var i = 0; i < group.length; i++) {
+      if (group[i]._padTimer) clearTimeout(group[i]._padTimer);
+      group[i]._padTimer = 0;
+    }
+  };
 
   // 强制重对齐：不再信任本地游标——重订阅不带水位，由服务端给一份权威快照。回滚换代、
   // 投影长时间不动、命令发出后投影迟迟不更新，都走这里；连接已关、已暂停、已在重连
@@ -266,6 +318,68 @@ const root = window;
       }
       return true;
     });
+  };
+
+  // ---- 往上翻：某一行之前更早的一页（/v4/older，只读、无状态）----
+
+  var OLDER_BIG_PAGE = 200;    // 要一路往前取、补齐开头被截断的回合时一页要多少行：服务端的上限，要多了也被夹到这儿
+
+  // 往前取页接在投影最前面，返回它有没有接上。不给 until 只取一页（滚到顶时往前翻）：一页多少行用服务端的默认页。
+  // until 给了行号：一路取到那一行在手里为止（导轨点了窗口之外的一个回合）——一页 200 行、取完只通知一次，
+  // 取的过程中界面不动。want 是这一趟每页要多少行，不给按上面两种各自的开头。
+  // 同一时刻只有一趟在途，谁要都是同一张回执。快照到达、重对齐、切走、转后台都作废在途的那一趟，在途期间
+  // 投影的开头换了也一样：它取的是那时的投影，回来时对不上手里这一份。取不到就照旧停在这一页，不进错误态——
+  // 下次滚到顶再取。只收排在它已有的第一行之前的：服务端重复给的、已经不在的不叠上去
+  V4Store.prototype.loadOlder = function (until, want) {
+    if (this._older) return this._older;
+    if (this._closed || this._paused || !this.snap.older || !this.snap.rows.length) return Promise.resolve(false);
+    var first = this.snap.rows[0].rowId;
+    var far = until > 0;        // 要一直取到那一行在手里
+    if (far && until >= first) return Promise.resolve(true);      // 要的那一行已经在手里：不用取
+    var self = this;
+    var ticket = this._olderGuard.claim();
+    var limit = want > 0 ? want : (far ? OLDER_BIG_PAGE : 0);
+    var fresh = function () {
+      return self._olderGuard.live(ticket) && self.snap.rows[0].rowId === first;
+    };
+    var page = function (before) {
+      return fetch('/api/harness/v4/older?sid=' + encodeURIComponent(self.sid) + '&before=' + before
+        + (limit ? '&limit=' + limit : '')).then(function (r) { return r.json(); });
+    };
+    this._older = (async function () {
+      try {
+        var pages = [];
+        var before = first;
+        var more = true;
+        for (;;) {
+          var j = await page(before);
+          if (!fresh() || !j || !j.ok) return false;
+          var rows = j.rows || [];
+          // 服务端说前面还有、给出来的却是空的：不空转
+          if (!rows.length) { more = false; break; }
+          pages.push(rows);
+          before = rows[0].rowId;
+          more = !!j.more;
+          if (!far || !more) break;                      // 只要一页，或者已经到头
+          if (rows[0].rowId <= until) break;             // 要的那一行已经取回来了
+        }
+        if (!fresh()) return false;
+        var add = [];
+        for (var i = pages.length - 1; i >= 0; i--) add = add.concat(pages[i]);
+        add = add.filter(function (r) { return r.rowId < first; });
+        self.snap.rows = add.concat(self.snap.rows);
+        if (add.length) self.snap.firstRowId = add[0].rowId;
+        self.snap.older = more;          // 前头还有没有页：视图照它决定还要不要取
+        self._notify({ kind: 'older', snap: self.snap });
+        self._savePad();
+        return add.length > 0;
+      } catch (e) {
+        return false;
+      } finally {
+        self._older = null;
+      }
+    })();
+    return this._older;
   };
 
 export { V4Store };

@@ -21,6 +21,7 @@ import threading as _threading
 
 _log = _logging.getLogger(__name__)
 
+from .journal import SessionJournal
 from .types import (SessionEventType, make_envelope, new_epoch,
                     TurnWindowRetention)
 
@@ -29,6 +30,8 @@ from .types import (SessionEventType, make_envelope, new_epoch,
 # 每条事件都同步会让流式 token 变成磁盘风暴。
 from src import app_state as _st
 _WSEQ_DIR = os.path.join(_st.STATE_DIR, "v4wseq")
+# 会话持久日志的目录（每会话每代一个文件，见 journal.py）
+_JOURNAL_DIR = os.path.join(_st.DATA_DIR, "journal")
 
 # `_save_wseq` 的句柄/游标是**跨对象**共享的底层资源
 # （`_commit` 持 feed._lock，`restore` 持 store._lock——两把不同的锁，
@@ -50,6 +53,37 @@ def drop_wseq_file(sid):
     except Exception:
         pass
 
+
+def drop_journal(sid):
+    """会话删除时清掉它的全部日志文件——含换代留下的旧代（它们到这一步
+    才清：回退之后旧代文件还占着位，但读侧按当前代际找文件，不会读错）。
+    幂等。"""
+    import glob as _glob
+    try:
+        for p in _glob.glob(os.path.join(_JOURNAL_DIR,
+                                         "%s.*.jsonl" % _safe_name(sid))):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+        # 还留着的就是没删掉的（文件被占用）：说一声，别让它悄悄留在数据目录里
+        left = _glob.glob(os.path.join(_JOURNAL_DIR, "%s.*.jsonl" % _safe_name(sid)))
+        if left:
+            _log.warning("会话删除之后持久日志没删掉（文件被占用？）：%s", left)
+    except Exception:
+        pass
+
+
+def _bind_journal(store, epoch, rewound=False):
+    """给账本换一份日志。新建、按 meta 续代、换代三种情形都只走这里——
+    开写号在这一个点定下来：之后才新建文件的话，标记行写的就是这个号。"""
+    old = getattr(store, "journal", None)
+    if old is not None:
+        old.close()
+    store._journal_head = store._last_seq
+    store.journal = SessionJournal(store.sid, epoch, _JOURNAL_DIR,
+                                   rewound=rewound)
+
 # microcompact 阈值：保留窗字节总量超过 COMPACT_BYTES 且新回合
 # 已开跑时，把**旧回合**的超大 cli_stream 负载就地折叠（正文/工具输出留
 # 头尾各 200 字符）。只影响后来者（断线重连 replay / 慢订阅者回放）——已
@@ -69,7 +103,9 @@ def _fold_text(s, keep=COMPACT_KEEP):
 
 
 class SessionEventStore(object):
-    """单会话 append-only 事件日志（内存态；持久真源仍是 CLI 转写 jsonl）。"""
+    """单会话 append-only 事件日志：内存里一个保留窗（续传、轮询用）+ 盘上
+    一份逐条追加的持久日志（SessionJournal，重建用）。窗口会丢掉旧事件，
+    盘上那份不会。"""
 
     def __init__(self, sid, retention=2000, epoch=None, start_seq=0):
         self.sid = sid
@@ -81,7 +117,7 @@ class SessionEventStore(object):
         self.epoch = epoch or new_epoch()
         self.retention_policy = TurnWindowRetention()
         self.evicted_events = 0
-        self._bytes = 0                 # 保留窗字节估算（append 累加）
+        self._bytes = 0                 # 保留窗的字节账（append 累加落盘的字节数；写不成的那条按字符数粗估）
         # v4 投影投递序号的高水位。v4 客户端的续传游标
         # 是「投递序号 wseq」而不是事件 seq，两者空间独立。重建 feed 时
         # 新起点必须严格大于**上一代发过的任何 wseq**，否则旧游标会合法
@@ -102,6 +138,8 @@ class SessionEventStore(object):
         self._wseq_closed = False       # 会话删除后置位：拒绝重建孤儿文件
         self._load_wseq()
         self.compacted_events = 0       # microcompact 命中计数（stats/测试观测）
+        self.journal = None
+        _bind_journal(self, self.epoch)
 
     # ---- wseq 高水位持久化 ----
     @property
@@ -140,7 +178,18 @@ class SessionEventStore(object):
                     pass
 
     def _read_disk_wseq(self):
-        """读盘上当前高水位（供跨对象单调守卫用）。失败返回 0。"""
+        """读盘上当前高水位（供跨对象单调守卫用）。失败返回 0。
+
+        有常开句柄就在它上面读：每条事件提交都会走到这里，另开一次文件要两三百微秒，句柄上定位加读
+        只有几微秒——重放一个上万条事件的会话，光这一项就差两三秒。调用方持 _WSEQ_FD_LOCK，
+        这里的定位不会和写交错。"""
+        fd = self._wseq_fd
+        if fd is not None:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                return int(os.read(fd, 64).strip() or b"0")
+            except Exception:
+                return 0
         try:
             with open(self._wseq_path, encoding="utf-8") as f:
                 return int((f.read() or "0").strip() or 0)
@@ -225,6 +274,14 @@ class SessionEventStore(object):
                     "bytes": self._bytes, "compacted": self.compacted_events}
 
     # ---- 写入 ----
+    def envelope_for(self, item, seq=0, turn=None):
+        """只盖章、不落账、不占号：重建投影时合成出来的历史事件靠它变成信封。
+        与落账的事件走同一个盖章函数——信封长什么样只有一处说了算。"""
+        with self._lock:
+            env = make_envelope(item, self.sid, self.epoch, turn)
+        env["seq"] = seq
+        return env
+
     def append(self, item, turn=None, now_ms=None):
         """信封注入 + 锁内分配 seq + 落缓冲 + 瞬态淘汰 + 投影归约。
 
@@ -240,10 +297,17 @@ class SessionEventStore(object):
             env = make_envelope(item, self.sid, self.epoch, turn)
             env["seq"] = self._last_seq
             self._events.append(env)
-            try:
-                self._bytes += len(_json.dumps(env, ensure_ascii=False))
-            except Exception:
-                self._bytes += 256       # 不可序列化事件的粗估兜底
+            # 持久日志在锁内写：seq 是这里发的，落盘次序必须与它一致。
+            # 写失败不抛（见 SessionJournal）——会话不能因为磁盘出问题说不了话
+            # 字节账记它实际落盘的字节数：那一份已经序列化过了，不再序列化第二遍
+            written = self.journal.append(env, self._journal_head)
+            if written is None:
+                try:
+                    self._bytes += len(_json.dumps(env, ensure_ascii=False))
+                except Exception:
+                    self._bytes += 256   # 不可序列化事件的粗估兜底
+            else:
+                self._bytes += written
             if len(self._events) == self.retention:
                 # deque 满后再 append 会自动丢最老；这里同步推进 floor
                 self._floor_seq = self._events[0]["seq"] - 1
@@ -347,6 +411,26 @@ class SessionEventStore(object):
             res = [e for e in self._events if e["seq"] > after_seq]
         return res[-limit:] if limit else res
 
+    def journal_events(self, after_seq=0):
+        """盘上 seq 大于 after_seq 的全部事件（旧 → 新），不受内存保留窗限制。
+        文件不存在或不可读即空列表。"""
+        j = self.journal
+        return list(j.iter_after(after_seq)) if j is not None else []
+
+    def journal_scan(self):
+        """持久日志的完整性与盘上的事件（见 SessionJournal.scan）；没有绑定时报缺失。"""
+        j = self.journal
+        return j.scan() if j is not None else {
+            "exists": False, "complete": False, "reason": "missing",
+            "count": 0, "first_seq": 0, "last_seq": 0, "head_seq": 0,
+            "rewound": False}
+
+    def shutdown_journal(self):
+        """会话删除时关停持久日志：之后再来的事件不写、不重开文件（见 SessionJournal.shutdown）。"""
+        j = self.journal
+        if j is not None:
+            j.shutdown()
+
     def snapshot(self):
         """事件缓冲浅拷贝（测试/巡检访问器；旧 SSE 订阅协议的
         resume_mode 三态判定已随批G 退役，v4 客户端由 /v4/stream 的
@@ -364,6 +448,9 @@ class SessionEventStore(object):
             self._events.clear()
             self._bytes = 0                 # 缓冲清空，字节估算归零（#13）
             self._floor_seq = self._last_seq
+            # 日志换代：另开一份，标记行注明是换代新开的——它的开写号不是 0，
+            # 但同样覆盖换代之后的全程
+            _bind_journal(self, self.epoch, rewound=True)
 
     def restore(self, epoch, seq, wseq_hwm=0):
         """会话对象被重建（闲置回收/重启后 _get_or_create）时续号续代。
@@ -379,3 +466,6 @@ class SessionEventStore(object):
             # v4 投递序号高水位跨重启续用（见 __init__ 注释）
             self.wseq_hwm = max(self.wseq_hwm, int(wseq_hwm or 0))
             self._save_wseq(self.wseq_hwm)
+            # 日志绑到沿用下来的那一代上；还没写过文件的老会话从这里接着写，
+            # 开写号就是续上的水位
+            _bind_journal(self, self.epoch)

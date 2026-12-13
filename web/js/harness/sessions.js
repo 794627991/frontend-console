@@ -9,20 +9,51 @@ import { _hgCostEl, _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, _hgSyncAu
 import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
 import { _hgAskDockRestore } from './ask-md.js';
 import { _turnHeadStop, phStopTimer } from './groups.js';
-import { _hgPeerLineStop, _hgPeerWaitStop } from './relay.js';
+import { _hgPeerWaitStop } from './relay.js';
 import { endThinking, isNearBottom } from './hist.js';
 import { _hgAgentSlotPaint, _taskStop } from './tools.js';
 import { _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { renderSideStatus } from './panel.js';
-import { _subReset, _subRestoreForSession } from './subpane.js';
+import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpane.js';
 import { renderList } from './chatctl.js';
 import { teamPaint } from './teampanel.js';
 import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.js';
-import { paintVisionBtn } from './managers.js';
 import { _hgQueueSeed } from './reducer.js';
 import { _hgRegSync } from './registry.js';
 import { guard } from '../core/guard.js';
+import { forgetSession } from './flow/memory.js';
+  // 删会话之后，前端各处按会话号存着的记录一并回收：不回收会随会话总数单调增长，同一个会话号重建时还会
+  // 认领到已删的旧记录。会话流的视图记忆（点开过的、读到的位置）也按会话存，一并清。删会话的四个入口都走这里
+  function dropSessionRecords(sid) {
+    delete _HG.cache[sid];
+    if (_HG.tasksBy) delete _HG.tasksBy[sid];
+    if (_HG.liveAgentsBy) delete _HG.liveAgentsBy[sid];
+    delete _HG.attsBy[sid];   // 暂存附件随会话清
+    delete _HG.queues[sid];   // 排队草稿随会话清
+    // 上下文窗口与坏数据阈值的映射、子代理 tab 的记忆、会话流的视图记忆：同上，一并回收
+    if (_HG.ctxWinBy) delete _HG.ctxWinBy[sid];
+    if (_HG.ctxBadMaxBy) delete _HG.ctxBadMaxBy[sid];
+    if (_HG.modelBySid) delete _HG.modelBySid[sid];
+    try { _subActiveBySidForget(sid); } catch (_) {}
+    // 权威快照的本地垫片（数十~数百 KB / 会话）不删，同源配额满了之后冷启动的垫片就静默失效。排着还没写的那一回
+    // 也收回来：只删键的话它到点又写回去，留下一份没人认的
+    try { localStorage.removeItem('hg_v4snap:' + sid + ':main'); } catch (_) {}
+    V4Main.forgetPad(sid);
+    try { localStorage.removeItem('hg-open:' + sid); localStorage.removeItem('hg-ctx:' + sid); } catch (_) {}   // 连开合 / 用量记录一起清
+    try { forgetSession(sid); } catch (_) {}
+  }
+
+  // 没开口的新会话直接丢掉（在它上面改权限 / 思考档 / 项目目录等于换一个新会话）：后端删掉、本地记录回收、
+  // 回到欢迎页
+  function dropFreshSession() {
+    if (!_HG.sid) return;
+    fetch('/api/harness/delete', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({sid: _HG.sid})}).catch(() => {});
+    dropSessionRecords(_HG.sid);
+    switchTo(null);
+  }
+
   async function switchTo(sid, keepInput) {
     // （用户实测「主窗口乱套」根因）：v4 的同会话再入判据不能用 DOM——
     // 快照是网络往返，flow 空窗期（rebuild 前）判据失效→再入走进清场块把
@@ -67,10 +98,6 @@ import { guard } from '../core/guard.js';
       else delete _HG.liveAgentsBy[prevSid];
     }
     _HG.todos = null; _HG.agents = null;     // 会话动态随会话切换重置（todos 由回放重建）
-    // 识图 pending 线随切会话清场（切走后 sweep 的 sid 校验兜底，切回靠
-    // 事件重放重建；DOM 随 flow 销毁，桶存无意义）
-    Object.values(_HG.visionCalls || {}).forEach(_hgPeerLineStop);
-    _HG.visionCalls = null;
     // （用户定调「重渲规整但要保留流式细节——后台/子代理等显示
     // 全没了，统一」）：tasks 随切会话**暂存**。CLI 不落转写是事实，
     // 但档案在内存（跨切换保留即可）；notification 到达时档案在场=正常定格
@@ -110,9 +137,6 @@ import { guard } from '../core/guard.js';
     // 不让上一个会话那个方案的阈值留在圆环 / 胶囊上
     { const me = sid && (_HG.sessions || []).find(x => x.sid === sid);
       _HG.compactBase = Number(me && me.compactPct) || 90; }
-    // 识图徽章——切会话即刻刷：只靠启动+30s 兜底刷的话，首刷不带 sid
-    // 恒显「已启用（MCP）」，要等半个轮询周期才变「多模态直读」
-    paintVisionBtn();
     // Agent Teams：换了会话，标题行的成员 tab 条与输入卡（成员会话置灰、
     // 负责人会话上的团队开关）立刻对上，不等下一次列表刷新。与上面的「切会话即刷」
     // 放一起：排在后面的重建步骤万一抛错，这一步已经做过
@@ -123,7 +147,7 @@ import { guard } from '../core/guard.js';
     // `if (!_HG.dirty)` 分支把这条历史会话 DELETE 掉并杀掉其进程（实测可
     // 复现：打开历史会话、不发消息、点模型 → 会话从列表消失）。
     // v4 模式快照缓存不写入（saveCache 门禁），cache 项保护基本不生效——
-    // v4 的 dirty 由 v4bridge._rebuild 在数据到达时（快照有行）补置 true，
+    // v4 的 dirty 由渲染层在数据到达时（快照有行）补置 true，
     // 比切换时刻判定更准（首条消息已发、jsonl 尚未 flush 的窄窗内
     // has_history 仍 false，但快照必有行）
     _HG.dirty = !!(sid && (_HG.cache[sid] || _hgHasHistory(sid)));
@@ -249,9 +273,6 @@ import { guard } from '../core/guard.js';
         <div class="hg-welcome-title">你好，我是 Claude</div>
         <div class="hg-welcome-desc">直接输入开始新对话，或从左侧选择历史会话继续。<br>支持 <span style="vertical-align:-2.5px">${ICO16.clip}</span> 附件、@ 文件引用、<span style="vertical-align:-2.5px">${ICO16.zap}</span> 技能、<span style="vertical-align:-2.5px">${ICO16.brain}</span> 模型切换。</div>
       </div>`;
-  }
-  function _hgMm(m) {
-    return !!(_HG.models && (_HG.models.mm || []).includes(m));
   }
   // 会话卡上的窗口徽章：显示**上下文窗口容量**，不显示 API 方案名
   //（用户定调：方案名对使用者无意义，还容易误读成「这个会话属于某个 API」）
@@ -483,6 +504,6 @@ import { guard } from '../core/guard.js';
     return _peerLabel(to);
   }
 
-export { _AGENT_LABEL, _hgAgentRowFindByDesc, _hgAgentRowTimerRestart, _hgLiveAgentRunning, _hgLiveAgentsRestore, _hgMm, _hgQueueKey, _hgQueueSync };
+export { _AGENT_LABEL, _hgAgentRowFindByDesc, _hgAgentRowTimerRestart, _hgLiveAgentRunning, _hgLiveAgentsRestore, _hgQueueKey, _hgQueueSync };
 export { _hgSchemeBadge, _hgSessBind, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, setQuote };
-export { showWelcome, switchTo };
+export { dropFreshSession, dropSessionRecords, showWelcome, switchTo };

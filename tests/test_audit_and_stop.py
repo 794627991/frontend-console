@@ -107,13 +107,13 @@ class TestStoppedSubagentCloses(unittest.TestCase):
 
     def test_frontend_terminal_frame_uses_single_lookup(self):
         """终态帧收口不得只直查 agents[tid]（Sync 后键是 agentId）。"""
-        src = open(os.path.join(ROOT, "web/js/harness/v4bridge.js"),
-                   encoding="utf-8").read()
-        # 2026-12-03 恒真 import 守卫清理：`(typeof _hgAg === 'function' ? … : null)`
-        # 折成直接调用（_hgAg 是静态导入的函数，恒有定义）；单点解析的意图不变
-        i = src.index("var a = _hgAg(row.tid)")
-        seg = src[i:i + 800]
-        self.assertIn("childTopic", seg, "缺 agentId 直配兜底")
+        src = open(os.path.join(ROOT, "web/js/harness/flow/agentfile.js"),
+                   encoding="utf-8-sig").read()
+        i = src.index("export function closeAgent(f, env) {")
+        seg = src[i:i + 700]
+        self.assertIn("env.byAid(f.aid)", seg, "缺按代理号找档案的那一条")
+        # 真身从终态帧带来的代理号上取（合法的才认）：拿到就记进档案与键桥
+        self.assertIn("AID.test(f.aid)", seg, "缺代理号直配")
 
     def test_stopped_without_brief_still_flips_tool_row(self):
         """v4.0.6（复审实锤）：停止通知通常不带 summary——tool 行也必须翻。
@@ -185,37 +185,44 @@ class TestStoppedSubagentCloses(unittest.TestCase):
 
     def test_v4_sub_row_terminal_passes_stopped(self):
         """v4.0.5/v4.0.6：SUB 行终态行卡收口与子窗格收口都要传 stopped。"""
-        src = open(os.path.join(ROOT, "web/js/harness/v4bridge.js"),
-                   encoding="utf-8").read()
-        i = src.index("ars(row.tid, row.status === 'failed'")
-        seg = src[i:i + 300]
-        self.assertIn("stopped", seg, "SUB 行终态未传 stopped")
-        self.assertIn("cancelled", seg, "未识别 cancelled 状态")
-        # 子窗格 _subFinish 收口（复审实锤的第二处漏传）
-        j = src.index("_ars2(_rowSt.dataset.tid || _tidM")
-        seg2 = src[j:j + 400]
-        self.assertIn("stopped", seg2,
-                      "_subFinish 未传 stopped → 2.5s 后行卡翻回「完成」")
+        src = open(os.path.join(ROOT, "web/js/harness/flow/agentfile.js"),
+                   encoding="utf-8-sig").read()
+        i = src.index("export function finalAgents(deltas) {")
+        seg = src[i:i + 600]
+        self.assertIn("stopped: !!row.stopped || row.status === 'cancelled'", seg,
+                      "子代理行的终态未带 stopped、未认 cancelled 状态")
+        # 子窗格收口（复审实锤的第二处漏传）：会话页把它原样交给窗格
+        main = open(os.path.join(ROOT, "web/js/harness/v4main.js"),
+                    encoding="utf-8-sig").read()
+        self.assertIn("v4SubNotify(f.aid, f.err, f.summary, f.stopped);", main,
+                      "子窗格终态未传 stopped → 窗格头把被叫停的写成完成")
 
 
     def test_v4_compaction_ticker(self):
-        """a122（用户实锤「压缩不读秒，一直 0s」）：v4 管线必须自建秒表。
+        """用户实锤「压缩不读秒，一直 0s」：会话流里压缩中的提示行必须有人起秒表。
 
-        v4bridge 原先只置 compactT0 渲染一次，1s 定时器只有 V3 sse.js 的
-        status 分支建 → v4 下秒数恒 0。断言：v4 分支必须起 setInterval，
-        且离开压缩态必须 clearInterval（否则定时器泄漏、rAF 永跑）。
+        提示行（flow/timeline.jsx 的 CompactRow）经 useNow 每秒取一次此刻；不在压缩态了这一行
+        就不画，卸载即清定时器（否则定时器泄漏、每秒白重画）。压缩开始 / 结束由宿主报给
+        展示模型仓库，提示行才知道出不出现。
         """
-        src = open(os.path.join(ROOT, "web/js/harness/v4bridge.js"),
-                   encoding="utf-8").read()
-        i = src.index("if (typeof patch.compacting === 'boolean'")
-        seg = src[i:i + 1400]
-        self.assertIn("setInterval", seg,
-                      "v4 压缩分支未起 1s 秒表 → 秒数冻在 0")
-        self.assertIn("clearInterval", seg,
-                      "v4 压缩结束未清定时器 → 泄漏")
-        self.assertIn("compactTimer", seg)
-        # 清定时器必须置 null：主清点在 relay._hgCompactionEnd（a142 起
-        # v4 压缩收口统一走它）；v4bridge 定时器体内另有自清（不在本守卫）
+        timeline = open(os.path.join(ROOT, "web/js/harness/flow/timeline.jsx"),
+                        encoding="utf-8-sig").read()
+        i = timeline.index("function CompactRow({ compact }) {")
+        seg = timeline[i:i + 700]
+        self.assertIn("const now = useNow(true, signal);", seg,
+                      "压缩提示行没起秒表 → 秒数冻在 0")
+        bits = open(os.path.join(ROOT, "web/js/harness/flow/bits.jsx"),
+                    encoding="utf-8-sig").read()
+        j = bits.index("export function useNow(active, signal) {")
+        seg2 = bits[j:bits.index("\n}\n", j)]
+        self.assertIn("interval(() => setNow(Date.now()), 1000, signal)", seg2)
+        self.assertIn("return () => clearInterval(id);", seg2,
+                      "卸载未清定时器 → 泄漏")
+        host = open(os.path.join(ROOT, "web/js/harness/flow/convhost.js"),
+                    encoding="utf-8-sig").read()
+        self.assertIn("model.setCompact(!!active, _HG.compactT0, _HG.compactUsed);", host,
+                      "宿主没把压缩状态报给视图 → 提示行不出、也不撤")
+        # 旧消息流那边清定时器必须置 null：主清点在 relay._hgCompactionEnd
         for rel, anchor in (("web/js/harness/relay.js", "function _hgCompactionEnd()"),):
             s2 = open(os.path.join(ROOT, rel), encoding="utf-8").read()
             j = s2.index(anchor)
@@ -244,14 +251,13 @@ class TestStoppedSubagentCloses(unittest.TestCase):
         self.assertIn("best", seg)
         self.assertIn("at === prev.at", seg,
                       "平局未做 done 优先（终态档 doneAt 可为 0）")
-        # 前提事实防漂移：复活只写 sendAt，绝不动 t0
-        vb = open(os.path.join(ROOT, "web/js/harness/v4bridge.js"),
-                  encoding="utf-8").read()
-        k = vb.index("_orig.done = false; _orig.doneAt = 0;")
-        self.assertIn("_orig.sendAt", vb[k:k + 500],
-                      "复活未写 sendAt → 轮次栅栏失效")
-        self.assertNotIn("_orig.t0 =", vb[k:k + 500],
-                         "复活改了 t0 → 判据前提失效")
+        # 前提事实防漂移：有原档的复活只写 sendAt，绝不动 t0
+        af = open(os.path.join(ROOT, "web/js/harness/flow/agentfile.js"),
+                  encoding="utf-8-sig").read()
+        k = af.index("a.done = false; a.doneAt = 0; a.err = false;")
+        revived = af[k:af.index("} else {", k)]
+        self.assertIn("a.sendAt = now;", revived, "复活未写 sendAt → 轮次栅栏失效")
+        self.assertNotIn("a.t0 =", revived, "复活改了 t0 → 判据前提失效")
         # Sync 侧同口径清理幽灵档（否则目录/计数仍见假运行条目）
         reg = open(os.path.join(ROOT, "web/js/harness/registry.js"),
                    encoding="utf-8").read()

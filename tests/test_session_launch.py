@@ -175,8 +175,7 @@ def boot(tmp_path, monkeypatch):
     from src.doc import doc_tools as _dt
     monkeypatch.setattr(_dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
     cd._last_applied_profile["name"] = None
-    _cfg({"harness_vision": {"enabled": False, "model": "glm-5.3-flash"},
-          "harness_roles": None})
+    _cfg({"harness_roles": None})
     yield ns
     cd._last_applied_profile["name"] = None
     with sm._sessions_lock:
@@ -305,6 +304,8 @@ def test_start_puts_everything_the_process_needs_in_the_settings_file(boot):
     # 三角色退役：没有 --agents 角色定义，也没有审计钩子；启动参数里只有这一个文件
     assert "--agents" not in argv and argv.count("--settings") == 1
     assert "hooks" not in cfg
+    # 思考 / 正文逐字流出（用户拍板「我们也要这种效果」）：不带这个参数 CLI 只发定稿帧
+    assert "--include-partial-messages" in argv
     assert s._env_fp == s._launch["fp"]
     s._launch_files_cleanup()
     assert not os.path.exists(p) and s._launch_file_path is None
@@ -360,14 +361,6 @@ def test_a_session_that_starts_on_a_direct_link_says_why_once(boot, monkeypatch)
     s.alive = False
     s.start()                                       # 还是直连：不重复说
     assert len(notes) == 1
-    # 识图后台会话不发（它的提示没人看）
-    v = sm.HarnessSession(SID, cwd=str(boot.tmp), model=BIG, conn="Kimi")
-    v.is_vision = True
-    vnotes = []
-    monkeypatch.setattr(v, "emit", lambda ev: vnotes.append(ev))
-    v.start()
-    assert vnotes == []
-    v._launch_files_cleanup()
 
 
 def test_a_session_started_behind_the_compaction_layer_leaves_it_once_it_stops(boot, monkeypatch):
@@ -887,9 +880,16 @@ def _kinds(s):
     return [e.get("kind") for e in s.log.store.snapshot()]
 
 
+def _last_turn_origin(s):
+    started = [e for e in s.log.store.snapshot()
+               if e.get("kind") == "turn_started"]
+    return started[-1].get("origin") if started else None
+
+
 def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, monkeypatch):
-    """团队通知是机器消息：发 machine_turn、起回合，但不画用户气泡、不定标题、
-    不算用户的回合边界（文档监视的回合状态不清）。消息本身进 stdin（模型看得到）。"""
+    """团队通知是机器消息：起一个来源为 team_notice 的回合，但不画用户气泡、不定
+    标题、不算用户的回合边界（文档监视的回合状态不清）。消息本身进 stdin（模型
+    看得到）。"""
     _two_vendors(boot)
     s, stdin = _sendable(boot)
     boundaries = []
@@ -898,8 +898,9 @@ def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, mo
     ok, err = sm.HarnessSession.send_message(s, text, boundary=False)
     assert (ok, err) == (True, None)
     ks = _kinds(s)
-    assert "machine_turn" in ks and "turn_started" in ks and "user_echo" not in ks
-    assert ks.index("machine_turn") < ks.index("turn_started"), "标记先于回合开始（v4feed 靠这个并回上一组）"
+    assert "turn_started" in ks and "user_echo" not in ks
+    assert "machine_turn" not in ks, "并回上一回合的标记已随「被叫醒的回合独立成段」退役"
+    assert _last_turn_origin(s) == "team_notice"
     assert s.title == "" and boundaries == []
     assert s.busy is True, "机器消息同样占回合（否则并发发送会交叠写管道）"
     assert b"".join(stdin.chunks).decode("utf-8").count("\n") == 1
@@ -916,7 +917,8 @@ def test_user_message_still_makes_a_bubble_a_title_and_a_doc_boundary(boot, monk
     ok, _ = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
     assert ok
     ks = _kinds(s)
-    assert "user_echo" in ks and "machine_turn" not in ks
+    assert "user_echo" in ks
+    assert _last_turn_origin(s) == "userInput"
     assert s.title and boundaries == [1]
     s.busy = False
     boundaries.clear()

@@ -15,28 +15,23 @@
   "build": 1377
  },
  "src/harness/routes.py": {
-  "harness_v4_stream": 314
+  "harness_v4_stream": 266
  },
  "src/harness/session.py": {
-  "HarnessSession/_reader_loop": 217,
-  "HarnessSession/send_message": 225
+  "HarnessSession/send_message": 210
  },
  "src/harness/subagent_projection.py": {
   "project": 323
  },
  "src/harness/transcript.py": {
-  "transcript_for": 523,
-  "transcript_for/_parse_one": 374
- },
- "src/harness/v4feed.py": {
-  "V4Feed/_reduce_cli": 223,
-  "V4Feed/ingest": 387
+  "transcript_for": 489,
+  "transcript_for/_parse_one": 340
  },
  "src/harness/v4hub.py": {
-  "v4_main_feed": 241
+  "v4_main_feed": 217
  },
  "src/main.py": {
-  "main": 417
+  "main": 413
  },
  "src/net/proxy_core.py": {
   "RetryProxyHandler/_forward": 235
@@ -104,16 +99,11 @@
   "_scopeRow": 491
  },
  "web/js/harness/histcache.js": {
-  "_histRender": 294
+  "_histRender": 289
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 2049,
-  "buildClaudeHarnessTab/_hgFlowClick": 334
- },
- "web/js/harness/v4bridge.js": {
-  "V4Bridge.prototype._applyOne": 324,
-  "V4Bridge.prototype._subAppendRow": 211,
-  "V4Bridge.prototype._upsert": 258
+  "buildClaudeHarnessTab": 1883,
+  "buildClaudeHarnessTab/_hgFlowClick": 265
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

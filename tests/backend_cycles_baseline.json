@@ -16,9 +16,6 @@
    "res.res_install"
   ],
   [
-   "harness.lifecycle",
-   "harness.routes",
-   "harness.session",
    "harness.subagent_watch",
    "harness.v4hub"
   ],

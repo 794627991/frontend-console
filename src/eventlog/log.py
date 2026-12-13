@@ -42,9 +42,22 @@ class SessionEventLog(object):
         env = self.store.append(item, turn=turn)
         return env
 
-    # ---- 旧接口兼容（hiklink 轮询 / v4hub hydration 补放沿用）----
+    def envelope_for(self, item, seq=0, turn=None):
+        """给一条没有落过账的事件盖章（不落账、不占号）。信封的形态与落账的事件
+        由同一个函数决定。"""
+        return self.store.envelope_for(item, seq=seq, turn=turn)
+
+    # ---- 旧接口兼容（hiklink 轮询沿用；只看得到内存保留窗内的那一段）----
     def events_after(self, after_seq=0, limit=None):
         return self.store.events_after(after_seq, limit=limit)
+
+    def journal_events(self, after_seq=0):
+        """盘上 seq 大于 after_seq 的全部事件——不受内存保留窗限制，进程重启
+        后照样读得到。重建投影只认它。"""
+        return self.store.journal_events(after_seq)
+
+    def journal_scan(self):
+        return self.store.journal_scan()
 
     # ---- 日志重写 / 对象重建 ----
     def bump_epoch(self):

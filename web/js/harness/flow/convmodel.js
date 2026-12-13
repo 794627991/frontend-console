@@ -1,0 +1,251 @@
+// 会话流的展示模型仓库：订阅读影 store，把「投影行 + 会话状态」变成展示单元，给视图当外部数据源。
+// 纯数据，不碰界面，也不依赖 React——视图用订阅接口拿快照（core 的公共件之外，这里就是视图唯一的数据源）。
+//
+// 快照、取页、不是逐字追加的增量都重算展示单元。展示模型自己记着定格回合的装配结果（见 model.js 的 buildUnits）：
+// 这一帧没点名的回合直接复用，会话越长越只贵在动到的那一两处。
+// 只有逐字追加的一帧不重算——思考一秒几十拍，每拍都重算的话会话越长越慢，而变的只是最后一轮里正在流出的那几行。
+// 这一帧只把「逐字的拍数」加一：视图里跟着它重画的只有最后一轮里正在流出的行，其余的都不动（带了翻译层的，
+// 先让它把译文上就地追加的字段跟上——译文是投影行的拷贝）。
+//
+// 空快照防御：这个会话已经有内容、快照却零行（投影重建失败、重连竞速）时保留现有的，等下一份权威快照来覆盖。
+import { buildUnits, newMemo } from './model.js';
+import { newAsk, railTicks, sameTicks, tickOf } from './railmodel.js';
+
+/** 这一帧动到哪些回合：新增的、改了的行所在的回合。拿不准的返回 null——整趟重算（删了行、不认得的操作、
+ *  没有回合号的行：它可能是自己换整块的散段，也可能是并进相邻回合的标记，这一层分不清）。 */
+export function touchedTurns(deltas, rowUnit) {
+  const out = new Set();
+  for (const d of deltas || []) {
+    if ((d.op === 'row.appended' || d.op === 'row.upserted') && d.row) {
+      if (!d.row.turnId) return null;
+      out.add(d.row.turnId);
+    } else if (d.op === 'row.delta') {
+      const key = rowUnit.get(d.rowId);
+      if (!key) return null;
+      out.add(key);
+    } else if (d.op !== 'state.updated') {
+      return null;
+    }
+  }
+  return out;
+}
+
+/** 这一帧是不是只有最后一轮里的逐字追加（可以不重算展示单元，见文件头）。 */
+export function streamingOnly(deltas, tail, rowUnit) {
+  if (!tail || tail.loose) return false;
+  for (const d of deltas) {
+    if (d.op !== 'row.delta' || !d.append) return false;
+    if (rowUnit.get(d.rowId) !== tail.key) return false;
+  }
+  return true;
+}
+
+/** 展示单元的开头在手里不完整（快照从回合中间截断、没有头；或者从一截分割线开头，它所属的回合还没到）：
+ *  要不要再取一页把它补齐。 */
+function leadingTurnCut(units, hasOlder) {
+  const first = units[0];
+  return !!(hasOlder && first && (first.loose || !first.header));
+}
+
+/** 补齐开头那个被截断的回合时每页取多少行（服务端的上限）。 */
+export const FILL_PAGE_ROWS = 200;
+
+/** 这一刻所在那一天的开头（毫秒）：同一天恒等，视图按它判断时刻写「今天」还是「昨天」。 */
+const midnight = (now) => {
+  const d = new Date(now);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+};
+const dayStamp = (dayAt) => {
+  const d = new Date(dayAt);
+  return d.getFullYear() + '/' + d.getMonth() + '/' + d.getDate();
+};
+
+/** 仓库：convModel(store, opt)。opt.now 给了就由它报当前时刻（测试用）。opt.shape 是投影与展示单元之间的一层翻译
+ *  （子窗格用，见 subshape.js）：每次重算之前，快照经它翻成主投影的行形态，之后再算展示单元。 */
+export function convModel(store, opt) {
+  const o = opt || {};
+  const shape = o.shape || null;
+  const memo = newMemo();
+  const subs = new Set();
+  const rowUnit = new Map();     // 行号 → 它所在的展示单元：逐字追加的那一行属于哪个回合
+  let out = null;                // 当前这份快照：变了才换对象（订阅接口按引用比）
+  let view = null;               // 上一次结构变化的快照：逐字帧只换 out、不换它（时间线订的是它）
+  let live = 0;                  // 逐字的拍数
+  let hasSnap = false;           // 收到过有内容的快照
+  let loading = null;            // 在途的那一趟取页
+  let compact = null;            // { active, t0 }：上下文正在压缩
+  let fillFor = null;            // 开头被截断、正在补齐的那个回合：补到它的头为止
+  let filledAt = 0;              // 补齐收工时投影的首行号：同一份开头不反复判（页到达与这一趟收尾各判一回）
+  let disposed = false;
+  let ticks = [];                 // 回合导航轨的刻度：快照带来的回合清单（服务端从全量投影里归的）加上之后新到的提问，见 syncTicks
+  const fresh = [];               // 快照之后新到的提问：{ key 回合号, rowId 提问行, text 预览 }
+
+  const now = () => (o.now ? o.now() : Date.now());
+  const emit = () => {
+    for (const fn of subs) {
+      try { fn(); }
+      catch (e) { if (!o.quiet) console.error('[conv] 订阅者出错', e); }
+    }
+  };
+  const on = (fn) => { subs.add(fn); return () => subs.delete(fn); };
+
+  function rebuild(stale) {
+    const snap = store.snap || {};
+    const at = now();
+    const sh = shape ? shape.snapshot(snap) : null;
+    const units = buildUnits(sh ? sh.rows : (snap.rows || []), sh ? sh.state : snap.state, at, memo, stale || undefined);
+    const dayAt = midnight(at);
+    // 索引每一趟都重建：对账之后不在了的行不再留着
+    rowUnit.clear();
+    for (const u of units) for (const r of u.rows || []) rowUnit.set(r.rowId, u.key);
+    syncTicks(units, sh);
+    out = {
+      units, snap,
+      state: sh ? sh.state : (snap.state || {}),   // 会话状态：经翻译的以翻译后的为准
+      // 前头还有没有页。子代理的投影一次全给、更早的页也没有接口，翻译层在就不往前取
+      older: shape ? false : !!snap.older,
+      loading: !!loading,
+      hasSnap,                                 // 头一份快照到没到：没到时视图画「正在加载」
+      empty: hasSnap && !units.length,         // 这个会话还没有消息
+      compact,
+      live,
+      day: dayStamp(dayAt),                    // 跨了天，做完的回合上的时刻要改写成「昨天」
+      dayAt,
+      epoch: snap.epoch || '',
+      firstRowId: (snap.rows && snap.rows[0] && snap.rows[0].rowId) || 0,
+    };
+    view = out;
+  }
+
+  // 导轨的刻度 = 快照带来的回合清单 + 之后新到的提问。补上的那一枚记那个回合在手里从哪一行起（它的头一到就认得出）；
+  // 没变不换对象：订阅接口按引用比，每趟重算都换的话刻度没变也要重画导轨
+  function syncTicks(units, sh) {
+    const turns = sh ? sh.turns : ((store.snap && store.snap.turns) || []);
+    const next = railTicks(turns).concat(fresh.map((a) => {
+      const u = units.find((x) => x.key === a.key);
+      return tickOf(a.key, (u && u.rows[0] && u.rows[0].rowId) || a.rowId, a.rowId, a.text);
+    }));
+    if (!sameTicks(ticks, next)) ticks = next;
+  }
+
+  // 结构变了：换快照、记成视图订的那一份、通知
+  function publish(patch) {
+    out = Object.assign({}, out, patch);
+    view = out;
+    emit();
+  }
+
+  function recompute(stale) {
+    rebuild(stale);
+    emit();
+  }
+
+  // 往前取页。单飞在这一层：在途时谁要都是同一张回执。取不到就照旧，下一次滚到顶再取。
+  // until 给了行号就一路取到那一行在手里（导轨点了窗口之外的一个回合）；page 是每页行数（不给用服务端的默认值）
+  function loadOlder(until, page) {
+    if (loading) return loading;
+    const snap = store.snap || {};
+    // 带了翻译层的视图不往前取：子代理的投影一次全给，更早的页也没有接口（取回来的是主会话的行）
+    if (shape || !snap.older || !(snap.rows || []).length) return Promise.resolve(false);
+    const p = store.loadOlder(until, page);
+    loading = p;
+    publish({ loading: true });
+    // 这一页到了之后接着看开头还截不截断：页到达的通知先于这一趟收尾，「older」那一步里连锁是接不上的（在途的单飞挡着）
+    const done = (got) => {
+      if (loading !== p) return;
+      loading = null;
+      if (out) publish({ loading: false });
+      if (got) fillLeading();
+    };
+    p.then(done, () => done(false));
+    return p;
+  }
+
+  const onEv = (ev) => {
+    if (disposed) return;                // 切走了这个视图的帧一概不理
+    const kind = ev && ev.kind;
+    if (kind === 'snapshot') {
+      const rows = (ev.snap && ev.snap.rows) || [];
+      if (!rows.length && out && out.units.length) return;      // 空快照防御，见文件头
+      hasSnap = true;
+      fresh.length = 0;            // 换了一份快照：清单以它带的为准
+      // 压缩提示先清：重订阅之后的忙闲与压缩状态由调仓库的一方按快照里的会话状态经 setCompact 再给一遍
+      compact = null;
+      fillFor = null;             // 换了一份快照：开头截没截断重新判
+      filledAt = 0;
+      recompute();
+      return fillLeading();
+    }
+    if (kind === 'older') { recompute(); return fillLeading(); }
+    if (kind !== 'deltas') return;
+    const deltas = ev.deltas || [];
+    if (!deltas.length) return;
+    // 新到的提问（回合刚开口）补一枚刻度：服务端的清单只在快照里给。重算时一道同步。带了翻译层的清单是全量给的，
+    // 不用补（行上的回合号是翻译层重算时才给的，这一处认不出）
+    for (const d of shape ? [] : deltas) {
+      if (newAsk(d) && !ticks.some((t) => t.key === d.row.turnId) && !fresh.some((t) => t.key === d.row.turnId))
+        fresh.push({ key: d.row.turnId, rowId: d.row.rowId, text: d.row.text });
+    }
+    // 压缩提示怎么画是视图的事；压缩中的那几个公共状态照公共的做法置（由调仓库的一方经 setCompact 告诉这里）
+    if (streamingOnly(deltas, out && out.units[out.units.length - 1], rowUnit)) {
+      if (shape && shape.sync) shape.sync(deltas);
+      live++;
+      out = Object.assign({}, out, { live });
+      emit();
+      return;
+    }
+    recompute(touchedTurns(deltas, rowUnit) || undefined);
+  };
+  // 快照从回合中间截断：开头那个回合在手里没有头，补到它的头为止。锁定的是最初被截断的那一个：这一页越过了它的头、
+  // 顺带带回更早那个回合的尾巴（也没有头）就收工——定格的回合在窗口顶上缺个头只少一行来源，滚到顶预取时再补齐它。
+  // 照「首行所在的回合有没有头」一路判下去是不行的：页按行数切，起点几乎总落在某个回合中间，会一直取到投影的
+  // 第一行，长会话一打开就是全量。收工时记下那时的首行号：页到达与这一趟收尾各判一回，同一份开头只处理一次；
+  // 之后再往前翻露出来新的截断，照样补。补齐用大页；取不到（没有更早的了、接口没给行）就停，下一次滚到顶照常再试
+  function fillLeading() {
+    if (!leadingTurnCut(out.units, out.older)) { fillFor = null; filledAt = 0; return; }
+    if (out.firstRowId === filledAt) return;
+    if (!fillFor) fillFor = out.units[0].turnId;
+    if (out.units.some((u) => u.turnId === fillFor && u.header)) { fillFor = null; filledAt = out.firstRowId; return; }
+    loadOlder(0, FILL_PAGE_ROWS);
+  }
+
+  const unsub = store.subscribe(onEv);
+
+  // 先按手里已有的投影出一版：冷连接的本地垫片在 connect() 里同步到达，也可能先于订阅
+  rebuild();
+  fillLeading();
+
+  return {
+    /** 订阅：快照变了调一次。 */
+    subscribe: on,
+    /** 当前快照（引用稳定，变了才换）。 */
+    get: () => out,
+    /** 结构（展示单元、取页状态、压缩提示、日期）：逐字帧不换，时间线订它。 */
+    view: { get: () => view, subscribe: on },
+    /** 逐字的拍数：单独一份数据源——视图里只有正在流出的那几行订它，每拍只重画它们。 */
+    live: { get: () => live, subscribe: on },
+    /** 回合导航轨的刻度（见 railmodel 的 railTicks）：按行序，一回合一枚。 */
+    ticks: { get: () => ticks, subscribe: on },
+    /** 今天是哪天（这一天的开头，毫秒）：结论上的完成时刻按它写「14:05」「昨天 14:05」。单独一个源——
+     *  只在跨天时变，订它的行不跟着别的帧重画；定格的回合是复用的，视图不订它过了午夜时刻就不会改写。 */
+    dayAt: { get: () => (out && out.dayAt) || 0, subscribe: on },
+    /** 正在压缩上下文：active 为真从 t0 起计时，used 是压缩前的规模（提示里带一句）。 */
+    setCompact(active, t0, used) {
+      // 又来一次「开始」：给了起点就以它为准（重订阅后的快照给的是权威值），没给就沿用原来的
+      const next = !active ? null : { active: true, t0: t0 || (compact ? compact.t0 : now()), used: used || 0 };
+      if ((next === null) === (compact === null) && (!next || (next.t0 === compact.t0 && next.used === compact.used))) return;
+      compact = next;
+      if (out) publish({ compact });
+    },
+    loadOlder,
+    /** 翻译层给出的东西变了（主窗告知的终态、来向消息、窗格里的注记）而投影没动：照此刻的投影重算一遍。 */
+    reshape() { if (out) recompute(); },
+    /** 日期变了（过了午夜）就让视图重画一遍：做完的回合上的时刻要改写。 */
+    tick() {
+      const dayAt = midnight(now());
+      if (!out || dayAt === out.dayAt) return;
+      publish({ dayAt, day: dayStamp(dayAt) });
+    },
+    dispose() { disposed = true; unsub(); subs.clear(); },
+  };
+}

@@ -1,0 +1,428 @@
+// 会话流的展示模型：投影行 → 回合单元。纯函数，不碰 DOM、不读全局。
+//
+// 回合是行上的标签：turn_header 给出边界、来源、状态与工时，其余行按 turnId 归进各自的回合。这里只做
+// 装配，不补任何投影没写的事实——头说这个回合是什么状态它就是什么状态；被叫醒的回合没有用户气泡，
+// 是因为它本来就没有 user_input 行。快照从回合中间截断时那个回合没有头：进行中与否看会话状态，别的
+// 字段留空。
+//
+// 回合号是空的行：分割线只画三种（用户拍板「分割只有，上下文压缩，或者手动中断」，另加模型切换）。它们说的
+// 都是行序上前面那一段的事，一律并进前面最近的那个回合（用户定调「中断/退出散行全部整合进回合」）：中断是
+// 回合尾上的痕迹；模型切换在过程区里按原位；压缩续接与团队直达、成员答复两卡按原位单独成行、不随过程折叠，
+// 把前后的过程切成两段——回合跑到一半压缩续接是常态，不并进的话同一个回合会被分割线隔成前后两段，画出来
+// 行序就乱了，正在跑的那一段也不在最后。快照从这样的行开头（手里还没有回合可并）才自成一截散段。其余标记行
+// （警示、原始提示、进程退出）不画。后台任务完成的通知不画成行：它叫醒的那个回合另起一个标题头，标题
+// 就是它（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行会话」）。协作回传的
+// 通知行不画（用户拍板：通知行是冗余通道）。
+//
+// 压缩续接的总结不是回合：上下文压缩之后客户端往会话里注入一条很长的消息（以固定的一句英文开头），它在
+// 投影里自带一个回合号、下面只有头和这一条消息——那时前面的回合还没跑完，用户后来说的话、AI 后面的输出
+// 都还在原来的回合号下。照回合画，一个长回合中间就夹着一个只有气泡的空回合，气泡里还是一大段系统文字；
+// 所以并进前面那个回合、画成一条「上下文压缩」的分割线，原文不上画面。
+//
+// 结论之前的条目归进过程段：连续的思考与归了类的工具（查阅、执行命令、改文件）是一段，一段一个折叠头
+// （照 ZCode 的归组：思考与工具同为一组的成员，夹在执行之间的思考折叠进去）；段里只有一条的不套头、直接画
+// 这一条——单独的思考不折叠（用户拍板「单独的思考不折叠，但是执行+思考+执行，思考是折叠进去的」）。
+// 子代理、待办、没归到这三类里的工具和正文单独成行、不折叠，并把前后的过程切成两段（用户令「zcode的
+// 子代理是单独出来的」「zcode的代办是独立的一个」；正文是 AI 说给人听的实际输出，用户拍板「这是实际输出，
+// 不应该被折叠」）。每次写待办各是一行、各在它被写下的位置、显示那一次的清单，一个回合里写几次就有几行
+// （用户拍板「待办是随时可以出现在消息流中更新的」）。做完了、没出事的回合，最后一条正文是结论，与前后的
+// 正文一样各成一行；还在跑、出了事或被停的回合没有结论，已有的正文照原位各成一行。进行中续话的气泡留在原位，
+// 它是前后两段过程的界。
+// 过程段无论进行中还是做完了都收成一行（照 ZCode，用户拍板「无论是正在进行态，还是定格态，都是一样」
+// 「点开正在思考，才是展开状态」）：进行中的那一行头上写它此刻在干什么——正在思考、正在执行——并跟着变
+// （用户拍板「正在运行态，是能动态看到正在运行的状态的」）；做完了写这一段的汇总。
+
+import { isWokenTurn, turnSourceText } from '../turnsource.js';
+import { isAgentTool, isQuietTool, isTodoTool, summaryCategory } from './toolmeta.js';
+import { oneLine, toMs } from './text.js';
+
+// 画成分割线的标记，就这三种
+const isDivider = (row) => row.kind === 'marker'
+  && (row.mkind === 'renew' || row.mkind === 'interrupted' || row.mkind === 'model_switched');
+const isCard = (row) => row.mkind === 'team_direct' || row.mkind === 'team_reply';
+const isTaskNote = (row) => row.kind === 'marker' && row.mkind === 'sysnote' && row.skind === 'task-notification';
+/** 压缩续接的总结消息的开头（与后端回放认的是同一句）。 */
+const CONTINUED = /^This session is being continued from a previous conversation/i;
+export function isContinued(row) {
+  return row.kind === 'user_input' && CONTINUED.test(String(row.text || '').trim());
+}
+
+/** 回合号里哪些是压缩续接的总结：头之后恰好一条消息、就是那一段总结（见文件头）。只有头、还没消息的
+ *  回合不算——那是刚起跑。 */
+function continuedTurns(rows) {
+  const pure = new Map();          // 回合号 → 'head'（到此刻只有头）/ true（头之后来了那一段总结）/ false（不是）
+  for (const row of rows || []) {
+    const tid = row.turnId || '';
+    if (!tid || pure.get(tid) === false) continue;
+    if (row.kind === 'turn_header') { if (!pure.has(tid)) pure.set(tid, 'head'); continue; }
+    pure.set(tid, pure.get(tid) === 'head' && isContinued(row));
+  }
+  return new Set([...pure].filter(([, v]) => v === true).map(([tid]) => tid));
+}
+
+/** 回合的状态：头在就以头为准；没有头（快照截断）时只有「会话正忙且当前回合就是它」能说明它在跑。 */
+export function turnState(header, turnId, state) {
+  if (header) return header.state || 'success';
+  if (state && state.busy && state.curTurn === turnId) return 'running';
+  return '';
+}
+
+function newUnit(turnId) {
+  return { key: turnId, loose: false, turnId, rows: [], header: null, origin: 'userInput',
+    woken: false, state: '', running: false, abnormal: false, stopped: false,
+    startedAt: 0, endedAt: 0, activeMs: 0, user: null, note: '', items: [], tail: [],
+    workCount: 0, hasText: false, said: false };
+}
+
+/** 这一行此刻算不算还在跑：工具与子代理看自己的状态，思考看它是不是进行中回合里这个过程的最后一行
+ *  （逐字流出要好几拍，那几拍里它都是这一段的最后一条）。 */
+function rowRunning(row, unit, isLast) {
+  if (row.kind === 'tool_call') return row.status === 'running' || row.status === 'streaming_input';
+  if (row.kind === 'subagent') return row.status === 'running';
+  if (row.kind === 'reasoning') return unit.running && isLast;
+  return false;
+}
+
+// 这一行单独成行、不进过程段吗：子代理、待办、没归到三类里的工具都是。它们还把前后的过程切成两段。
+// 待办显式点名：它单独成行是产品行为，不靠配置表恰好没把它归到某一类里
+function standsAlone(row) {
+  if (row.kind === 'subagent') return true;
+  if (row.kind !== 'tool_call') return false;
+  return isAgentTool(row.tool) || isTodoTool(row.tool) || !summaryCategory(row.tool, row.input);
+}
+
+// 一条工具行成了什么条目：子代理与待办自成一类，其余是工具行。子代理行按调用号并进对应的工具行
+function toolItem(row, subs) {
+  const key = 'r' + row.rowId;
+  if (isAgentTool(row.tool)) return { type: 'agent', key, row, sub: subs.get(row.tid) || null };
+  if (isTodoTool(row.tool)) return { type: 'todo', key, row };
+  return { type: 'tool', key, row, sub: subs.get(row.tid) || null };
+}
+
+// 过程段里的行细分成条目：思考、工具行、标记各一项；连续的查阅类工具压成一个统计组（展开才见各行）。
+// 出过错的工具行不进组——失败必须留在面上，不能藏进折叠里。正文、子代理与待办不在这里（切段时各自
+// 单独成行了）
+function buildWork(seg, unit, subs, nextAt, now) {
+  const rows = seg.rows;
+  const items = [];
+  let group = null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const isLast = i === rows.length - 1;
+    seg.running = seg.running || rowRunning(row, unit, isLast);
+    if (row.kind === 'tool_call') {
+      const item = toolItem(row, subs);
+      if (isQuietTool(row.tool, row.input) && row.status !== 'error') {
+        if (!group) {
+          group = { type: 'group', key: 'g' + row.rowId, rows: [] };
+          items.push(group);
+        }
+        group.rows.push(item);
+      } else {
+        group = null;
+        items.push(item);
+      }
+      continue;
+    }
+    group = null;
+    if (row.kind === 'reasoning') items.push(thinkItem(row, unit, nextAt, now));
+    else if (row.kind !== 'subagent') {
+      items.push({ type: 'mark', key: 'r' + row.rowId, row });
+    }
+  }
+  // 只有一条不成组：压成「查阅 1 命令」反而要多点一下才看得见是哪条
+  seg.items = items.flatMap((it) => (it.type === 'group' && it.rows.length < 2 ? it.rows : it));
+}
+
+// 思考行成了什么条目：逐字流出中是行上带的记号。进行中回合末尾的思考多半是「想完了、下一条还没到」，不算
+function thinkItem(row, unit, nextAt, now) {
+  return { type: 'think', key: 'r' + row.rowId, row, streaming: row.streaming === true,
+    // 持续了多久：行上记着的（实时看到的起止）优先，没有再按回合里下一条行什么时候到的估
+    ms: (Number(row.durMs) || 0) || thinkMs([row], 0, unit, nextAt.get(row.rowId), now) };
+}
+
+// 思考持续了多久：到过程区里的下一行为止，它是这个过程区的最后一行就到回合里的下一条行为止。这是
+// 「后面那条行什么时候到的」估出来的，不是记下来的时长——隔得太久（后面那条行属于很久以后的一批）
+// 就不报，宁可只写「思考」。
+const THINK_MS_CAP = 10 * 60 * 1000;
+
+function thinkMs(rows, i, unit, afterSeg, now) {
+  const at = toMs(rows[i].at);
+  if (!at) return 0;
+  let end = 0;
+  for (let j = i + 1; j < rows.length; j++) {
+    end = toMs(rows[j].at);
+    if (end) break;
+  }
+  if (!end) end = afterSeg || (unit.running ? now : unit.endedAt);
+  const ms = end - at;
+  return (ms > 0 && ms <= THINK_MS_CAP) ? ms : 0;
+}
+
+// 回合里的子代理行：调用号对得上一条工具行的那些已经并进工具行（merged），不再单独成项
+function subagentsByTid(rows) {
+  const byTid = new Map();
+  const tools = new Set();
+  for (const row of rows) {
+    if (row.kind === 'tool_call' && row.tid) tools.add(row.tid);
+  }
+  const merged = new Set();
+  for (const row of rows) {
+    if (row.kind !== 'subagent' || !row.tid) continue;
+    if (!tools.has(row.tid)) continue;
+    merged.add(row);
+    // 同一个调用号的子代理行留最后一个：它可能是后来补绑了代理号或终态的那一份
+    if (!byTid.has(row.tid) || row.status !== 'running') byTid.set(row.tid, row);
+  }
+  return { get: (tid) => byTid.get(tid), merged };
+}
+
+/** 每条行之后回合里的下一条行什么时候到的（思考时长要用到它）。 */
+function nextAtByRow(rows) {
+  const out = new Map();
+  let next = 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === 'turn_header' || row.kind === 'peer_notify') continue;
+    out.set(row.rowId, next);
+    next = toMs(row.at) || next;
+  }
+  return out;
+}
+
+// 做完了、没出事的回合才有结论：它的最后一条正文
+function hasFinal(unit) {
+  return !unit.running && !unit.abnormal && unit.hasText;
+}
+
+// 过程归进过程段，单独成行的那些（正文、子代理、待办、没归类的工具）把段切开；结论前后一视同仁——结论之后
+// 还有过程是有的（回合头不在手里的截断回合、迟来的行），那一段照同样规则切，单独成行的才不会被折进段里；
+// 回合做完前后同一段的归法也一样，不会在结论落定那一刻重排。过程里一条过程行都没有（纯说话的回合）时正文
+// 直接平铺——否则回合一做完、结论落定，正文要从过程区里挪出来，闪一下
+function fold(flow, unit, subs, nextAt, now) {
+  if (!flow.some((it) => it.type === 'work')) return flow.slice();
+  const out = [];
+  let seg = null;
+  for (const it of flow) {
+    if (it.type === 'user' || it.solo) {
+      seg = null;
+      out.push(it);
+      continue;
+    }
+    if (it.type === 'text') {
+      // 正文是 AI 说给人听的话：单独成行、不折叠，前后的过程各成一段
+      seg = null;
+      out.push(it);
+      continue;
+    }
+    for (const row of it.rows) {
+      if (row.kind === 'subagent' && subs.merged.has(row)) continue;      // 并进了它那一行工具条目，不单独画
+      if (standsAlone(row)) {
+        seg = null;
+        out.push(row.kind === 'tool_call' ? toolItem(row, subs) : { type: 'agent', key: 'r' + row.rowId, row, sub: null });
+        continue;
+      }
+      if (!seg) {
+        seg = { type: 'work', key: 'w' + row.rowId, rows: [], items: [], running: false };
+        out.push(seg);
+      }
+      seg.rows.push(row);
+    }
+  }
+  // 段里只有一条的不套汇总头，照 ZCode 直接画这一条：单独的思考不折叠；单独的一条工具也不必多点一下才看得见
+  return out.map((it) => {
+    if (it.type !== 'work' || it.rows.length !== 1) return it;
+    const row = it.rows[0];
+    if (row.kind === 'reasoning') return thinkItem(row, unit, nextAt, now);
+    return row.kind === 'tool_call' ? toolItem(row, subs) : { type: 'mark', key: 'r' + row.rowId, row };
+  });
+}
+
+function assemble(unit, state, now) {
+  const rows = unit.rows;
+  const subs = subagentsByTid(rows);
+  const nextAt = nextAtByRow(rows);
+  for (const row of rows) {
+    if (row.kind === 'turn_header') unit.header = row;
+  }
+  unit.state = turnState(unit.header, unit.turnId, state);
+  unit.running = unit.state === 'running';
+  unit.origin = unit.header ? (unit.header.origin || 'userInput') : 'userInput';
+  unit.woken = isWokenTurn(unit.origin);
+  unit.startedAt = unit.header ? toMs(unit.header.startedAt) : 0;
+  unit.endedAt = unit.header ? toMs(unit.header.endedAt) : 0;
+  unit.activeMs = unit.header ? (Number(unit.header.activeMs) || 0) : 0;
+  const flow = [];
+  let seenUser = false;
+  for (const row of rows) {
+    const k = row.kind;
+    if (k === 'turn_header' || k === 'peer_notify') continue;
+    if (k === 'user_input') {
+      // 压缩续接的总结并进来的是消息行：画成一条分割线，原文不上画面
+      if (isContinued(row)) {
+        flow.push({ type: 'mark', key: 'r' + row.rowId, row: { rowId: row.rowId, at: row.at, kind: 'marker', mkind: 'renew', text: '' }, solo: true });
+        continue;
+      }
+      // 回合里的第一条用户消息是回合的开口；之后再有（进行中续话）按原位画成气泡
+      if (!seenUser) { unit.user = row; seenUser = true; } else flow.push({ type: 'user', key: 'r' + row.rowId, row });
+      continue;
+    }
+    if (k === 'assistant_text') {
+      // 逐字流出中的记号跟着行走：结论位置上的正文（纯说话的回合、做完的回合）同样看它
+      flow.push({ type: 'text', key: 'r' + row.rowId, row, streaming: row.streaming === true });
+      unit.hasText = true;
+      continue;
+    }
+    // 压缩续接与两卡按原位单独成行，不随过程折叠，把前后的过程切成两段
+    if (row.kind === 'marker' && (row.mkind === 'renew' || isCard(row))) {
+      flow.push({ type: isCard(row) ? 'card' : 'mark', key: 'r' + row.rowId, row, solo: true });
+      continue;
+    }
+    // 并进来的两种：中断留到回合尾（收着过程也要看得出这一回合停在那儿），模型切换在过程区里按原位画
+    if (row.kind === 'marker' && row.mkind === 'interrupted') { unit.tail.push(row); continue; }
+    if (row.kind === 'marker' && row.mkind !== 'model_switched') continue;
+    let seg = flow.length ? flow[flow.length - 1] : null;
+    if (!seg || seg.type !== 'work') {
+      seg = { type: 'work', key: 'w' + row.rowId, rows: [], items: [], running: false };
+      flow.push(seg);
+    }
+    seg.rows.push(row);
+  }
+  unit.stopped = unit.state === 'cancelled' || unit.tail.some((r) => r.mkind === 'interrupted');
+  unit.abnormal = unit.state === 'error' || unit.stopped || unit.tail.length > 0;
+  unit.items = fold(flow, unit, subs, nextAt, now);
+  const segs = unit.items.filter((it) => it.type === 'work');
+  unit.workCount = segs.length;
+  for (let i = 0; i < segs.length; i++) {
+    const it = segs[i];
+    buildWork(it, unit, subs, nextAt, now);
+    // 默认开合照 ZCode：过程无论进行中还是做完了都收成一行（用户拍板「无论是正在进行态，还是定格态，
+    // 都是一样」），进行中的那一行头上写它此刻在干什么；出过事（失败、被停）的回合过程摊开给人看；
+    // 做完了、没出事也没有任何正文的回合也摊开——收起之后
+    // 这个回合就什么都看不到了
+    it.open = unit.abnormal || (!unit.running && !unit.hasText);
+    // 回合停在这一段上（它是最后一段）：头的文字里说明
+    it.tail = i === segs.length - 1;
+  }
+  for (const it of unit.items) {
+    if (it.type === 'agent' || it.type === 'tool' || it.type === 'todo') it.running = rowRunning(it.row, unit, true);
+  }
+  // 回合里 AI 有没有任何输出：正文、思考、工具都算。运行指示的占位文案只在一个字都还没有时轮换，有了
+  // 任何一样就写「工作中」
+  unit.said = unit.hasText || unit.items.some((it) => it.type !== 'user');
+}
+
+/** 展示模型的记忆：视图持有一份，交给 buildUnits。 */
+export function newMemo() {
+  return { turns: new Map() };
+}
+
+const sameRows = (a, b) => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
+
+/** 投影行 → 展示单元（回合与散段，按行序）。同一份行与状态永远给出同一份结果。
+ *
+ *  memo 给了就按回合记着上一次装配好的单元，这一帧没点名的定格回合直接复用、不重新装配。每一帧都要重算
+ *  一遍展示模型，而动的只有一两处——会话越长，这一遍越贵。复用是稳的：在跑的、出过事的回合和 stale 里
+ *  的回合每一遍都重新装配（运行指示、思考的计时跟着时间走；点名到的回合它的行可能就地改过）；剩下的是
+ *  做完、没出事、这一帧没有它的行的回合，它们的行还是上次那批对象，会话的忙闲也没变。这一遍没出现的回合
+ *  不再记着。
+ *  stale：这一帧点名的回合（视图按增量算的），给了就一律重新装配 */
+export function buildUnits(rows, state, now, memo, stale) {
+  const st = state || {};
+  const t0 = typeof now === 'number' ? now : 0;
+  const byTurn = new Map();
+  const units = [];
+  let loose = null;
+  let last = null;        // 行序上最近的一个回合：没有回合号的标记行并进它
+  let note = '';          // 后台任务完成的通知：它叫醒的那个回合还没到，标题先拿着
+  const cont = continuedTurns(rows);
+  for (const row of rows || []) {
+    if (row.kind === 'peer_notify') continue;
+    const tid = row.turnId || '';
+    if (tid && cont.has(tid)) {
+      // 压缩续接的总结不是回合：头不画，那条消息并进前面正在进行的那个回合
+      if (last && row.kind === 'user_input') { last.rows.push(row); loose = null; }
+      continue;
+    }
+    if (!tid) {
+      if (row.kind === 'marker') {
+        if (isTaskNote(row)) { note = row.text || ''; continue; }
+        if (!isCard(row) && !isDivider(row)) continue;
+        if (last) {
+          last.rows.push(row);
+          loose = null;
+          continue;
+        }
+      }
+      if (!loose) {
+        loose = { key: '@' + row.rowId, loose: true, rows: [] };
+        units.push(loose);
+      }
+      loose.rows.push(row);
+      continue;
+    }
+    let unit = byTurn.get(tid);
+    if (!unit) {
+      unit = newUnit(tid);
+      byTurn.set(tid, unit);
+      units.push(unit);
+    }
+    if (note) { unit.note = note; note = ''; }
+    unit.rows.push(row);
+    last = unit;
+    loose = null;
+  }
+  if (!memo) {
+    for (const unit of units) if (!unit.loose) assemble(unit, st, t0);
+    return units;
+  }
+  // 没有回合头的回合在不在跑看会话忙闲，所以忙闲进了记的键；now 只用在在跑的回合上，而它们不复用
+  const busy = st.busy ? 1 : 0;
+  const cur = st.curTurn || '';
+  const seen = new Set();                 // 这一遍出现的回合：没出现的（被挤出窗口、换了会话）不再记着
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i];
+    if (unit.loose) continue;
+    seen.add(unit.turnId);
+    const prev = memo.turns.get(unit.turnId);
+    if (prev && !prev.unit.running && !prev.unit.abnormal && !(stale && stale.has(unit.turnId))
+        && prev.busy === busy && prev.cur === cur && prev.note === unit.note
+        && sameRows(prev.rows, unit.rows)) {
+      units[i] = prev.unit;
+      continue;
+    }
+    assemble(unit, st, t0);
+    memo.turns.set(unit.turnId, { rows: unit.rows, busy, cur, note: unit.note, unit });
+  }
+  memo.turns.forEach((entry, key) => { if (!seen.has(key)) memo.turns.delete(key); });
+  return units;
+}
+
+/** 回合的结论：做完了、没出事的回合的最后一条正文，带操作栏的就是它。还在跑、出了事或被停的回合没有
+ *  结论——它们的正文照原位各成一行，不带操作栏。 */
+export function lastTextItem(unit) {
+  if (!hasFinal(unit)) return null;
+  for (let i = unit.items.length - 1; i >= 0; i--) {
+    if (unit.items[i].type === 'text') return unit.items[i];
+  }
+  return null;
+}
+
+/** 后台任务完成通知里带的标题：取 <summary>（没有就取 <result>）里的文字压成一行截 80 字。 */
+export function noteSummary(text) {
+  const t = String(text || '');
+  const m = t.match(/<summary>([\s\S]*?)<\/summary>/i) || t.match(/<result>([\s\S]*?)<\/result>/i);
+  return oneLine(m ? m[1] : '', 80);
+}
+
+/** 被叫醒的回合的标题头写什么（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行
+ *  会话」）：后台任务完成的就是那个任务——通知里带的，后端给什么写什么，不加别的前缀，通知里没带
+ *  可写的就写「后台任务完成」；成员回报与自动续接写明来源。 */
+export function srcText(unit) {
+  if (unit.origin === 'backgroundResult') return (unit.note && noteSummary(unit.note)) || '后台任务完成';
+  return turnSourceText(unit.origin);
+}

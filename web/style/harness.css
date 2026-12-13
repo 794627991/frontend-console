@@ -367,7 +367,7 @@
 .h-think-dot { display: none; color: var(--muted); flex: 0 0 auto; }
 .h-think-seg-head:has(.h-think-prev:not(:empty)) .h-think-dot { display: inline; }
 .h-think-seg-t { font-size: var(--fs-xs); color: var(--muted); font-family: var(--font-mono); }
-.h-think-seg-t { flex: 0 0 auto; white-space: nowrap; }   /* 识图实测「秒」字掉行/「思考」竖排——ZCode shrink-0 nowrap 对位 */
+.h-think-seg-t { flex: 0 0 auto; white-space: nowrap; }   /* 实测「秒」字掉行/「思考」竖排——ZCode shrink-0 nowrap 对位 */
 /* 流式思考纯文本路径（对照 ZCode reasoning 的 whitespace-pre-wrap）：
    textNode 直插无 md 包裹，plain 修饰类期间保换行；定稿升级移除该类，
    md 内容回到正常空白折叠（pre-wrap 挂基类会被 <p> 继承破坏 md 排版） */
@@ -467,7 +467,7 @@
 .h-msg.asst { align-self: flex-start; }
 .h-msg .h-bubble { padding: 10px 14px; font-size: 13.5px; line-height: 1.7;
   /* 去 overflow-x:auto——尾巴伪元素越界被它裁掉（尖没了）还撑出
-     横向滚动条（识图会话读图实锤「多出拖动条/尾巴没了」）。长内容换行
+     横向滚动条（实锤「多出拖动条/尾巴没了」）。长内容换行
      由 word-break 兜底，代码块 pre 自带 overflow-x:auto 不受影响 */
   word-break: break-word; position: relative; }
 /* 气泡尾巴：旋转方块伪元素画真尖角（用户泡朝右下、AI 泡朝左下），
@@ -521,38 +521,6 @@
 /* 分屏工具行与思考段强制同内距（10px）——两套 DOM 结构各自
    的 padding 差异不再依赖巧合对齐（用户实锤「还没对齐」） */
 .hg-sub-body .h-tl > .h-tool { padding-left: 10px; }
-.h-tool.h-vision .h-vision-state { flex: none; white-space: nowrap; }
-.h-tool.h-vision .h-vision-state .h-tbadge { flex: none; white-space: nowrap; }
-.h-tool.h-vision .h-tbadge.b-run { animation: hgVisionPulse 1.6s ease-in-out infinite; }
-.h-vision-chan { flex: none; font-size: 9.5px; color: var(--muted);
-  border: 1px solid var(--border); border-radius: 999px; padding: 0 7px; }
-.h-vision-lb { font-size: var(--fs-2xs); color: var(--muted); margin: 6px 0 4px;
-  font-family: var(--font-ui); }
-.h-vision-pre { margin: 0; padding: 6px 8px; background: var(--code-bg, rgba(127,127,127,.08));
-  border-radius: 6px; font-family: var(--font-mono); font-size: var(--fs-xs);
-  white-space: pre-wrap; word-break: break-word; color: var(--fg); max-height: 220px; overflow-y: auto; }
-.h-vision-src { font-size: var(--fs-2xs); color: var(--muted); margin-top: 4px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
-.h-vision-md { font-size: var(--fs-sm); line-height: 1.6; color: var(--fg);
-  max-height: 320px; overflow-y: auto; }
-.h-vision-md :first-child { margin-top: 0; }
-.h-vision-md :last-child { margin-bottom: 0; }
-/* （用户实锤「回传粗体/表格看不出来」）：识图回传不在 .h-bubble 里，md
-   元素样式单独作用到 .h-vision-md——别只写在 .h-bubble 作用域：回传容器
-   会裸奔（表格无边框=一坨文字）。分级与 .h-bubble 同款 */
-.h-vision-md table { border-collapse: collapse; margin: .5em 0; }
-.h-vision-md th, .h-vision-md td { border: 1px solid var(--border); padding: 4px 8px; }
-.h-vision-md th { background: var(--bg, rgba(127,127,127,.08)); }
-.h-vision-md strong { font-weight: 700; color: var(--fg-bright, var(--fg)); }
-.h-vision-md code { font-family: var(--font-mono); font-size: var(--fs-xs);
-  background: var(--code-bg, rgba(127,127,127,.08)); padding: 1px 4px; border-radius: 4px; }
-.h-vision-md ul, .h-vision-md ol { margin: .3em 0; padding-left: 1.4em; }
-.h-vision-md h1, .h-vision-md h2, .h-vision-md h3, .h-vision-md h4 {
-  font-size: 1.05em; font-weight: 700; margin: .6em 0 .3em; }
-.h-vision-md a { color: var(--accent); }
-.h-vision-md blockquote { border-left: 3px solid var(--border); padding-left: 8px;
-  color: var(--muted); margin: .4em 0; }
-.h-vision-empty { color: var(--muted); font-style: italic; }
 .h-tbadge.b-warn { color: var(--h-warn); font-weight: 600;
   background: color-mix(in srgb, var(--h-warn) 14%, transparent); }
 /* （用户实锤「未对齐」）：exit 行归组后左对齐——.h-exit 基类是
@@ -596,10 +564,6 @@
    随「子智能体」类别词一并退役——行 title 悬浮保留类型全文；新增过程计数
    「N思 M工」（运行中挂在秒表尾，数据来自 agents 档案） */
 /* 撤「N思M工」计数后 .h-ag-cnt 唯一生产者已撤（清孤儿） */
-/* （徽章一律对齐收口）：识图卡空槽隐藏（state margin:auto 推右后
-   残余 2px 消除）+已回传徽章推右 */
-.h-tool.h-vision .h-tslots:empty { display: none; }
-.h-tool.h-vision .h-vision-state { margin-left: auto; }
 /* （用户实锤「查阅组内完成徽章显示不全」）：head 空间不足时徽章
    被压缩成残条（无 shrink:0 保护）——状态槽与徽章永不压缩，空间不足由
    name/arg 收敛承担（两者 min-width:0 已就位）；组内行 max-width 100%
@@ -634,12 +598,14 @@
   font-size: 11px; white-space: nowrap; }
 .h-switch span { flex: 1; border-top: 1px dashed var(--border); }
 .h-switch i { font-style: normal; color: var(--accent); }
-/* （用户实测「压缩分割线把会话分成两个工作区」）：压缩线弱化——
-   左对齐单行小字（与时间条/系统提示同视觉层级），去掉全宽居中分割线
-   形态；信息（压缩中秒表/完成规模耗时）全保留 */
-.h-switch[data-hg-compact] { align-self: stretch; width: auto; gap: 6px;
+/* 弱化的系统行（用户实测「压缩分割线把会话分成两个工作区」）：左对齐单行小字
+   （与时间条/系统提示同视觉层级），去掉全宽居中分割线形态。
+   压缩线（信息：压缩中秒表/完成规模耗时全保留）与被叫醒回合的来源行
+   （这一回合由谁叫醒——它没有用户气泡，这一行就是它的开头）同一层级 */
+.h-switch[data-hg-compact], .h-switch.hg-turnsrc { align-self: stretch; width: auto; gap: 6px;
   padding: 2px 0 2px 14px; margin: 2px 0; font-size: var(--fs-2xs); }
-.h-switch[data-hg-compact] span { border-top: none; flex: 0; }
+.h-switch[data-hg-compact] span, .h-switch.hg-turnsrc span { border-top: none; flex: 0; }
+.h-switch.hg-turnsrc i { color: var(--muted); }
 /* 警示卡——light 形态回合结算违规（直改超线/跳过 reviewer）。
    红边红字居中卡片：区别于用户/AI 气泡（这是 harness 的裁决）与 h-raw
    噪音行（那条更小更轻）；warn 档唯一出口，auto 档续发前先出这条。 */
@@ -880,7 +846,7 @@
 .hg-pop-group + .hg-pop-group { margin-top: 4px; border-top: 1px solid var(--border); }
 .hg-pop-group span { font-size: var(--fs-cap); }
 /* 模型菜单：模型名可能很长（各家网关的完整名）。弹层原先不限宽、名字又不收缩，
-   「1M 窗口 / 多模态 / 默认」那几个标签被挤成 0 宽，弹层还横向溢出（收尾
+   「1M 窗口 / 默认」那几个标签被挤成 0 宽，弹层还横向溢出（收尾
    ）。名字可收缩出省略号，标签不收缩 */
 .hg-pop.model { max-width: min(420px, calc(100vw - 24px)); }
 .hg-pop.model .hg-pop-item { align-items: center; }
@@ -950,40 +916,19 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hg-r-meta { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
 .hg-r-btn { flex-shrink: 0; font-size: var(--fs-sm); padding: 4px 12px; }
-/* ---- 识图会话配置（：左栏提示词上方入口）---- */
-.hg-modal.hg-modal-vision { width: 640px; max-width: 92%;
-  max-height: 84vh; display: flex; flex-direction: column; }   /* 弹窗整体不超屏（识图 / 子代理模型等弹窗共用） */
-.hg-modal.hg-modal-vision .hg-modal-body { overflow-y: auto; flex: 1; min-height: 0; }
-.hg-vision-hint { font-size: var(--fs-cap); color: var(--muted); margin-bottom: 10px;
+/* ---- 配置类弹窗的通用件（子代理模型 / 编队）---- */
+.hg-modal.hg-modal-cfg { width: 640px; max-width: 92%;
+  max-height: 84vh; display: flex; flex-direction: column; }   /* 弹窗整体不超屏（子代理模型 / 编队等弹窗共用） */
+.hg-modal.hg-modal-cfg .hg-modal-body { overflow-y: auto; flex: 1; min-height: 0; }
+.hg-cfg-hint { font-size: var(--fs-cap); color: var(--muted); margin-bottom: 10px;
   line-height: 1.7; border: none; }
-.hg-vision-hint b { color: var(--fg); font-weight: 600; }
-.hg-vision-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.hg-vision-switch { display: flex; align-items: center; gap: 6px; font-size: 12.5px;
-  color: var(--fg); cursor: pointer; user-select: none; }
-.hg-vision-switch input { width: auto; margin: 0; cursor: pointer; }
-.hg-vision-state { font-size: var(--fs-cap); color: var(--muted); }
-.hg-vision-state.on { color: var(--neon-green, #4ade80); }
-.hg-vision-grid { display: flex; gap: 10px; margin-bottom: 10px; }
-/* label 纵排 flex：说明文字行数不一时控件仍贴底对齐（gap=文字与控件保底间距，
-   auto margin 吸收剩余——三槽说明长短不一也不错位） */
-.hg-vision-grid > label { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
-  gap: 5px; font-size: 11.5px; color: var(--muted); margin-bottom: 0; }
-.hg-vision-grid input, .hg-vision-grid select { margin-top: auto; width: 100%;
-  box-sizing: border-box; padding: 6px 9px; font-size: 12.5px; background: var(--bg);
-  border: 1px solid var(--border); border-radius: 6px; color: var(--fg); }
-.hg-vision-grid input:focus, .hg-vision-grid select:focus { outline: none; border-color: var(--accent); }
-.hg-vision-prompt-lab { display: block; font-size: var(--fs-cap); color: var(--muted); margin-bottom: 0; }
-/* 多模态名单是单行输入，别套 hg-vision-prompt（那是提示词 textarea，
-   min-height 200px——用户实测「框太大，有点丑」） */
-.hg-vision-mm { display: block; width: 100%; box-sizing: border-box; margin-top: 5px;
-  padding: 6px 9px; font-size: 12px; background: var(--bg);
-  border: 1px solid var(--border); border-radius: 6px; color: var(--fg); }
-.hg-vision-mm:focus { outline: none; border-color: var(--accent); }
-.hg-vision-prompt { display: block; width: 100%; box-sizing: border-box; margin-top: 5px;
+.hg-cfg-hint b { color: var(--fg); font-weight: 600; }
+.hg-cfg-label { display: block; font-size: var(--fs-cap); color: var(--muted); margin-bottom: 0; }
+.hg-cfg-textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 5px;
   min-height: 200px; max-height: 42vh; resize: vertical; padding: 8px 10px; font-size: 12px;
   line-height: 1.65; font-family: inherit; background: var(--bg);
   border: 1px solid var(--border); border-radius: 8px; color: var(--fg); }
-.hg-vision-prompt:focus { outline: none; border-color: var(--accent); }
+.hg-cfg-textarea:focus { outline: none; border-color: var(--accent); }
 /* ===== 通用子代理模型面板（多方案并存 ）：三角色面板退役后只剩这一项 ===== */
 .hg-modal.hg-subagent { width: 520px; }
 .hg-subagent .hg-modal-title { display: flex; align-items: center; gap: 8px; }
@@ -991,7 +936,7 @@
    （行内排版下 auto 外边距不生效，下拉只是跟在标题后面） */
 .hg-subagent-vendor { margin-left: auto; max-width: 46%; padding: 2px 6px; font-size: var(--fs-sm);
   color: var(--fg); background: var(--bg-card); border: 1px solid var(--border); border-radius: 6px; }
-/* 模型下拉占满一行（说明在上，与识图面板的模型行同款）；窄弹窗里名字与下拉并排会把
+/* 模型下拉占满一行（说明在上）；窄弹窗里名字与下拉并排会把
    说明挤成三行贴着下拉（浏览器实测） */
 .hg-subagent-model { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 8px;
   padding: 6px 9px; font-size: 12.5px; background: var(--bg);
@@ -1044,20 +989,18 @@
 .h-tool.col { display: block; padding: 0; }
 /* →283（用户铁令「所有徽章以子代理完成位置为基准一律对齐，流式
    +重渲全部」）：状态槽推广到全部 col head 恒推右（margin-left:auto）——
-   实测三行 gap：bash 23/agentline 13/vision 27（各 head 内容排布差异），
+   实测三行 gap：bash 23/agentline 13（各 head 内容排布差异），
    slots 恒推 head 右缘后 gap 统一=head padding-right，全行一列 */
 .h-tool.col .h-tool-head .h-tslots { margin-left: auto; }
 /* （用户铁令「所有完成/错误/已回传徽章一律无条件对齐，流式+重渲
    全形态」）：①head 内 name 收敛——SendMessage 等 Default 行的长标题
    （JSON 全文）无收敛把行撑爆，徽章被推出容器越界裁切（用户实锤图1 行2）；
-   短名行零影响（shrink 只在挤时生效）②识图卡状态位同推右保险（无 slots
-   结构，已回传徽章所在）——三路合围后所有徽章右缘一列对齐 */
+   短名行零影响（shrink 只在挤时生效）——两路合围后所有徽章右缘一列对齐 */
 .h-tool.col .h-tool-head .h-tool-name {
   min-width: 0; flex-shrink: 1; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-.h-tool-head .h-vision-state { margin-left: auto; flex-shrink: 0; }
 /* 交互提问卡（h-askcard）——askuser 从 mcp 工具行（原始 JSON
-   参数+结果平铺置底）改为识图同款折叠卡。卡件复用 .h-tool col 全套样式
+   参数+结果平铺置底）改为折叠卡。卡件复用 .h-tool col 全套样式
    （头部/徽章/折叠体/点开委托零新增），此处只补折叠体内部排版 */
 .h-askcard-q { padding: 8px 12px; border-bottom: 1px dashed var(--border); }
 .h-askcard-q:last-of-type { border-bottom: none; }
@@ -1075,10 +1018,10 @@
   font-size: var(--fs-sm); color: var(--fg); }
 .h-askcard-ans { padding: 8px 12px; background: color-mix(in srgb, var(--accent) 5%, transparent);
   border-top: 1px solid var(--border); font-size: var(--fs-sm); white-space: pre-wrap; }
-/* 行头文本基线统一（用户实测「识图 #x 与提示词水平不对齐」）：
+/* 行头文本基线统一（用户实测行头文字水平不对齐）：
    emoji 图标 span 的字体度量把行盒撑到 17-19px、纯文本 15px，center
    对齐下两种盒的文字基线漂移 1-2px。固定行高后同排文本 span 等高同
-   基线（实测识图/agent/思考/组头/查阅五类行头全中招，一并修） */
+   基线（实测 agent/思考/组头/查阅等行头全中招，一并修） */
 .h-tool-head > span, .h-think-seg-head > span, .h-turn-head > span,
 .h-tl-grp-head > span { line-height: 1.35; }
 .h-tool.col .h-tool-head { display: flex; align-items: center; gap: 6px; width: 100%;
@@ -1126,7 +1069,7 @@
   font-family: var(--font-mono); white-space: pre-wrap; word-break: break-word;
   max-height: 260px; overflow-y: auto; margin-top: 6px; border-top: 1px solid var(--border);
   padding-top: 6px; }
-/* 展开卡内的参数 JSON 限高（识图长 prompt 撑爆卡片）——行内摘要不受影响 */
+/* 展开卡内的参数 JSON 限高（长参数撑爆卡片）——行内摘要不受影响 */
 .h-tool-coll > .h-tool-arg { max-height: 200px; overflow-y: auto; }
 /* 段内/抽屉头摘要：单行省略——「默认收起一行」的承诺不能被长命令/长
    路径换行破坏（主链行内工具行保持可换行，仅限 col 抽屉头）；全文靠 title
@@ -1245,32 +1188,6 @@
   flex-shrink: 0; animation: hg-pulse 1.2s ease-in-out infinite; }
 .hg-act-word { color: var(--fg-bright); font-weight: 600; }
 .hg-act-t { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--hgd-run); }
-
-/* ---- 识图会话工作指示（：顶栏常驻 + 跃迁冒泡）
-   ：眼睛图标换描边 SVG（emoji 随系统字形，用户嫌丑） ---- */
-.hg-vis-ind { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
-  font-size: 10.5px; color: var(--muted); font-family: var(--font-mono);
-  white-space: nowrap; cursor: default; }
-.hg-eye { width: 12px; height: 12px; flex-shrink: 0; fill: none;
-  stroke: currentColor; stroke-width: 1.7; }
-.hg-pop-item .hg-eye { width: 11px; height: 11px; vertical-align: -1.5px; margin-right: 2px; }
-.hg-item-sub .hg-eye { width: 11px; height: 11px; vertical-align: -1.5px; margin-left: 2px; }
-.hg-vis-ind.busy { color: var(--accent); }
-.hg-vis-ind.busy::before { content: ''; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent); flex-shrink: 0; animation: hg-pulse 1.2s ease-in-out infinite; }
-/* 侧栏「识图会话」按钮的状态徽标 */
-.hg-vstat { font-size: var(--fs-xs); }
-.hg-vstat.ok { color: var(--neon-green, #3fb950); }
-.hg-vstat.busy { color: var(--accent); }
-.hg-vstat.wait { color: var(--neon-orange, #d29922); }
-.hg-vstat.off { color: var(--muted); }
-.hg-vis-toast { position: absolute; top: -36px; right: 36px; z-index: 35;
-  max-width: min(320px, 60%); padding: 6px 12px; font-size: 11.5px;
-  color: var(--fg); background: var(--bg-card); border: 1px solid var(--accent);
-  border-radius: 999px; box-shadow: 0 4px 18px rgba(0,0,0,.35);
-  opacity: 0; transform: translateY(6px);
-  transition: opacity .25s, transform .25s; pointer-events: none; }
-.hg-vis-toast.on { opacity: 1; transform: none; }
 
 /* ---- 交互式提问卡片（：mcp__harness__ask_user 的可点选项）----
    模型问用户要选择时，答案不能靠打字——卡片给出选项，点选后提交，
@@ -1948,7 +1865,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-dyn-amdl { flex: none; font-size: 9.5px; color: var(--muted);
   padding: 0 4px; border-radius: 3px;
   background: color-mix(in srgb, var(--fg) 6%, transparent); }
-/* 协作代理行（SendMessage peer/识图转交）——「协作」徽章（accent 标
+/* 协作代理行（SendMessage peer）——「协作」徽章（accent 标
    种类）+ 等待蓝点（标状态，与面板/输入框等待语义一致；完成后回灰） */
 .hg-dyn-pbadge { flex: none; font-size: 9px; color: var(--accent);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
@@ -2380,7 +2297,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 /* （用户四图定调：收起=不换行+复制不暴露；点开=流式风格全文+复制键）
    ① live bash 卡（_tlOneclickify 升级行，无 head 结构）收起单行——.h-tool 的
    flex-wrap:wrap 让长命令把徽章挤落第二行（换行实锤）；:not(:has) 排除
-   hist/识图卡（它们有 head button，本就单行形态） */
+   hist 行（它们有 head button，本就单行形态） */
 /* （用户定调「保持后台任务行这个宽度，bash 才是要改的」）：live
    bash 行 max-width 88%→100% 与后台任务行同宽——arg 拉伸填满、状态徽章
    贴行右端（旧 88% 让徽章悬在 88% 处留一截空白） */
@@ -2802,8 +2719,8 @@ body.fc-split-drag .hg-subpane { transition: none; }
    落在根区、与气泡同宽；它是用户与成员之间的一问一答，不属于负责人任何一个回合，
    所以不折进回合时间线。用户直达那一行的正文是用户自己的话，纯文本按原样换行；成员
    答复是 Markdown，排法与气泡同一套（上面的 .h-team-body.md 各条）；长了先收着，点
-   「展开」看全文 ---- */
-.hg-flow > .h-team-row { width: min(820px, 100%); margin: 6px 0 2px; padding: 7px 12px 8px;
+   「展开」看全文。会话流的新画法（flow.css）把卡套在一个壳里、并进前面的回合，壳认同一套外观 ---- */
+:is(.hg-flow, .fl-card) > .h-team-row { width: min(820px, 100%); margin: 6px 0 2px; padding: 7px 12px 8px;
   border: 1px solid var(--border); border-left: 2px solid var(--accent); border-radius: 8px;
   background: color-mix(in srgb, var(--bg-card) 70%, transparent); font-size: var(--fs-base); }
 .h-team-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -2815,7 +2732,9 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .h-team-state.sent { color: var(--heop-ok); }
 .h-team-state.queued { color: var(--neon-orange); }
 .h-team-state.bad { color: var(--heop-fail); }
-.h-team-go { margin-left: auto; flex: none; padding: 1px 8px; border: 1px solid var(--border);
+/* 「查看完整过程」说的是「答复了用户」这一行的事，紧贴着它排；甩到行尾最右就离了十万八千里
+   （用户拍板「靠近，不要远离」） */
+.h-team-go { flex: none; margin-left: 2px; padding: 1px 8px; border: 1px solid var(--border);
   border-radius: 10px; background: transparent; color: var(--accent); font-size: var(--fs-xs);
   cursor: pointer; }
 .h-team-go:hover { border-color: var(--accent); }
@@ -2832,7 +2751,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .h-team-fold:hover { color: var(--accent); border-color: var(--accent); }
 
 /* ---- 编队（岗位表）弹窗：入口是面板头上的「编队」按钮。一行一个岗位，交代与原因另起一行 ---- */
-.hg-modal.hg-modal-vision.hg-roster { width: 780px; }
+.hg-modal.hg-modal-cfg.hg-roster { width: 780px; }
 .hg-roster .hg-modal-title { display: flex; align-items: center; gap: 8px; }
 .hg-roster-tico { display: inline-flex; color: var(--accent); }
 .hg-roster-tico svg { width: 16px; height: 16px; }

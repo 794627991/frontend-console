@@ -1,0 +1,473 @@
+// 会话流的一个回合画出来是什么样（web/js/harness/flow/ 的 turn.jsx、items.jsx、work.jsx 的思考行与段头、bits.jsx 的分割线、
+// conv.jsx 的空会话）：运行指示、思考行、过程段的折叠头、用户气泡、正文行与操作栏、待办、子代理条目、被叫醒回合的
+// 标题头、分割线。工具行的详情体另见 flow-tools.test.mjs。
+//
+// 用 helpers/flow-rig.mjs 把投影行装成展示单元，再按 ES 模块加载真的组件渲染成 HTML 串（react-dom/server）。
+// 每条带变异对照（改坏一处产物源码再加载，对应断言必须红）。只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { flowRig, mutantOf, watchErrors } from './helpers/flow-rig.mjs';
+import { web } from './helpers/load-web.mjs';
+
+const rig = await flowRig();
+const { world, draw, turnHtml, items, work, bits, conv } = rig;
+const text = await web('harness/flow/text.js');
+const T0 = 1790000000000;
+let rid = 0;
+const R = (turnId, kind, at, f) => Object.assign({ rowId: ++rid, turnId, kind, at, atSeq: rid }, f);
+const head = (state, extra) => R('t', 'turn_header', T0, Object.assign({ state, origin: 'userInput', startedAt: Date.now(),
+  endedAt: state === 'running' ? undefined : T0 + 9000 }, extra));
+const ask = (txt, extra) => R('t', 'user_input', T0 + 10, Object.assign({ text: txt, files: [], images: 0 }, extra));
+const tool = (id, name, status, input, extra) => R('t', 'tool_call', T0 + 1000 + id * 100,
+  Object.assign({ tool: name, status, input, startedAt: T0 + 1000 + id * 100, endedAt: status === 'running' ? undefined : T0 + 1090 + id * 100,
+    tid: 'call_' + id }, extra));
+const think = (id, txt, streaming, extra) => R('t', 'reasoning', T0 + 1000 + id * 100, Object.assign({ text: txt, streaming }, extra));
+const said = (id, txt, extra) => R('t', 'assistant_text', T0 + 2000 + id * 100, Object.assign({ text: txt, model: 'm[1m]' }, extra));
+const RUNNING = { busy: true, curTurn: 't' };
+/** 把 svg 与图标槽去掉：断言只看结构与文字。 */
+const strip = (html) => html.replace(/<i><svg[\s\S]*?<\/svg><\/i>/g, '').replace(/<svg[\s\S]*?<\/svg>/g, '');
+const itemOf = (unit, type) => {
+  const it = unit.items.find((x) => x.type === type);
+  if (!it) throw new Error('这个回合里没有 ' + type + ' 条目：' + unit.items.map((x) => x.type).join(','));
+  return it;
+};
+const segOf = (unit) => itemOf(unit, 'work');
+/** 段壳的类名与折叠头里面的内容。 */
+const segHead = (html) => (strip(html).match(/<div class="(fl-seg[^"]*)" data-seg="[^"]*"><button[^>]*>([\s\S]*?)<\/button>/) || []);
+const words = (html) => [...html.matchAll(/<span class="(fl-segword[^"]*)">([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
+const thinkItem = (w) => w.units()[0].items.find((x) => x.type === 'think');
+const SUB = { agent: 'agentabcd1234', type: 'reviewer', label: '审核', desc: '看看' };
+const withSub = (ctx) => Object.assign({}, ctx, { sub: SUB });
+
+// ---- 运行指示 ----
+
+test('占位文案：八句轮换、每三秒半换一句、每条回合从自己的第一句起；没有彩色 emoji', () => {
+  const P = text.PLACEHOLDERS;
+  assert.equal(P.length, 8);
+  assert.equal(new Set(P).size, 8, '八句各不相同');
+  for (const s of P) assert.ok(s && !/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(s), '占位文案里有彩色 emoji：' + s);
+  assert.equal(text.placeholderText(0, 0), P[0]);
+  assert.equal(text.placeholderText(3499, 0), P[0], '没到三秒半不换');
+  assert.equal(text.placeholderText(3500, 0), P[1]);
+  assert.equal(text.placeholderText(7300, 0), P[2]);
+  assert.equal(text.placeholderText(3500 * 8, 0), P[0], '转一圈回来');
+  assert.equal(text.placeholderText(0, 3), P[3], '每条回合从自己的第一句起');
+  assert.equal(text.placeholderText(0, 9), P[1], '超了八句绕回去');
+});
+
+test('回合在跑、一个字都还没说：尾上的运行指示轮换占位文案、不出计时', async (t) => {
+  watchErrors(t);
+  const w = world([head('running', { activeMs: 7300 }), ask('看看')], RUNNING);
+  const u = w.units()[0];
+  assert.equal(u.said, false);
+  const html = strip(turnHtml(w));
+  const at = html.indexOf('<div class="fl-live">');
+  assert.ok(at > 0, '尾上有运行指示');
+  assert.ok(html.endsWith('<div class="fl-live"><span class="fl-orbs"><i></i><i></i><i></i></span>'
+    + '<span class="fl-flow fl-ph">' + text.placeholderText(7300, u.rows[0].rowId) + '</span><time hidden=""></time></div></section>'),
+    '运行指示在回合的最后：小球、占位文案（按跑了多久与这是第几条回合轮换）、计时不显示');
+  // 对照：一个字没说也写「工作中」
+  const bad = await mutantOf('harness/flow/items.js', 'const fresh = !unit.said;', 'const fresh = false;');
+  assert.ok(strip(draw(w.ctx, bad.LiveRow, { unit: u })).includes('<span class="fl-flow">工作中</span>'), '对照自己失效了：恒写工作中');
+});
+
+test('有了思考或工具就算「说了」：运行指示写「工作中」加计时；只来了一帧思考也算', async (t) => {
+  watchErrors(t);
+  for (const [label, rows] of [
+    ['思考', [think(1, '先想想\n再想想', true)]],
+    ['工具', [tool(1, 'Bash', 'running', { command: 'npm test' })]],
+  ]) {
+    const w = world([head('running', { activeMs: 7300 }), ask('看看'), ...rows], RUNNING);
+    const html = strip(turnHtml(w));
+    assert.ok(html.endsWith('<div class="fl-live"><span class="fl-orbs"><i></i><i></i><i></i></span><span class="fl-flow">工作中</span>'
+      + '<time>7 秒</time></div></section>'), label + '：写了「工作中」加计时');
+    assert.equal(html.includes('fl-ph'), false, label + '：不再轮换占位');
+  }
+  // 对照：只认正文算「说了」——只有思考的回合还在轮换占位
+  const bad = await mutantOf('harness/flow/items.js', 'const fresh = !unit.said;', 'const fresh = !unit.hasText;');
+  const w = world([head('running', { activeMs: 7300 }), ask('看看'), think(1, '先想想', true)], RUNNING);
+  assert.ok(strip(draw(w.ctx, bad.LiveRow, { unit: w.units()[0] })).includes('fl-ph'), '对照自己失效了：只认正文时思考不算说了');
+});
+
+// ---- 思考行 ----
+
+test('思考行：流出中写「正在思考」带扫光，头里跟着最后一个非空行；正文收着、不填', async (t) => {
+  watchErrors(t);
+  const w = world([head('running'), ask('看看'), think(1, '先想想\n再想想\n\n', true)], RUNNING);
+  const item = thinkItem(w);
+  const html = strip(draw(w.ctx, work.ThinkRow, { item, unit: w.units()[0] }));
+  assert.equal(html, '<div class="fl-think" data-row="r' + item.row.rowId + '"><button type="button" class="fl-thead" data-fl-think="r'
+    + item.row.rowId + '"><span class="fl-thword fl-flow">正在思考</span><span class="fl-thdur" hidden=""></span>'
+    + '<span class="fl-thview"><span class="fl-thsum">再想想</span></span></button><div class="fl-thbody" hidden=""></div></div>');
+  // 对照：流出中的也写成定稿
+  const bad = await mutantOf('harness/flow/work.js', 'const on = item.streaming === true && !!(unit && unit.running);', 'const on = false;');
+  assert.ok(strip(draw(w.ctx, bad.ThinkRow, { item, unit: w.units()[0] })).includes('<span class="fl-thword">思考</span>'),
+    '对照自己失效了：流出中写成了定稿');
+});
+
+test('思考行：定稿写「思考」加「持续了 N 秒」，摘要不出；点开是全文', async (t) => {
+  watchErrors(t);
+  const w = world([head('success'), ask('看看'), think(1, '想完了\n第二行', false, { durMs: 4200 })]);
+  const item = thinkItem(w);
+  const shut = strip(draw(w.ctx, work.ThinkRow, { item }));
+  assert.equal(shut, '<div class="fl-think" data-row="r' + item.row.rowId + '"><button type="button" class="fl-thead" data-fl-think="r'
+    + item.row.rowId + '"><span class="fl-thword">思考</span><span class="fl-thdur">持续了 5 秒</span><span class="fl-thview" hidden=""></span>'
+    + '</button><div class="fl-thbody" hidden=""></div></div>');
+  w.vm.mem.think.add(item.row.rowId);
+  const open = strip(draw(w.ctx, work.ThinkRow, { item }));
+  assert.ok(open.startsWith('<div class="fl-think open" '), '点开：行标成展开');
+  assert.ok(open.endsWith('<div class="fl-thbody">想完了\n第二行</div></div>'), '点开：正文是全文、一个文本节点');
+  // 估不出来时长的写「持续了几秒」
+  const none = world([head('success'), ask('看看'), think(1, '想', false, { at: 0 })]);
+  assert.ok(strip(draw(none.ctx, work.ThinkRow, { item: thinkItem(none) })).includes('<span class="fl-thdur">持续了几秒</span>'));
+  // 对照：定稿也带着摘要
+  const bad = await mutantOf('harness/flow/work.js', 'jsx("span", { className: "fl-thview", hidden: !line,', 'jsx("span", { className: "fl-thview",');
+  const h = strip(draw(w.ctx, bad.ThinkRow, { item }));
+  assert.equal(h.includes('<span class="fl-thview" hidden="">'), false, '对照自己失效了：定稿也出了摘要的视口');
+});
+
+// ---- 过程段的折叠头 ----
+
+test('进行中的段收成一行：工具在跑——头上「正在执行 + 命令」（写文件、读文件各用各的词）；类别词不扫光；段里不装条目', (t) => {
+  watchErrors(t);
+  const mk = (rows) => strip(turnHtml(world([head('running'), ask('看看'), ...rows], RUNNING)));
+  const bash = mk([tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'running', { command: 'npm test' })]);
+  const [, cls, inner] = segHead(bash);
+  assert.equal(cls, 'fl-seg closed', '进行中的段照旧收着');
+  assert.deepEqual(words(inner), [['fl-segword', '正在执行']], '类别词是进行中的说法、不带扫光');
+  assert.ok(inner.includes('<span class="fl-segdetail fl-ttext" title="npm test">npm test</span>'), '头里跟着命令');
+  assert.ok(bash.includes('<div class="fl-segin"></div>'), '收着的段里一个条目都不装');
+  const edit = mk([tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Edit', 'running', { file_path: '/p/b.py', old_string: 'a', new_string: 'b' })]);
+  assert.deepEqual(words(segHead(edit)[2]), [['fl-segword', '正在编辑']], '写文件的词');
+  const read = mk([tool(1, 'Bash', 'success', { command: 'npm test' }), tool(2, 'Read', 'running', { file_path: '/p/b.py' })]);
+  assert.deepEqual(words(segHead(read)[2]), [['fl-segword', '正在读取']], '读文件的词');
+  assert.ok(segHead(read)[2].includes('<span class="fl-segdetail fl-ttext" title="/p/b.py">b.py</span>'), '读文件的头里是文件名');
+});
+
+test('进行中的段：思考正流出——头上「正在思考 + 此刻想到的那一行」，类别词扫光', (t) => {
+  watchErrors(t);
+  const w = world([head('running'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
+    think(2, '读到啦\n正在想下一行', true)], RUNNING);
+  const [, cls, inner] = segHead(turnHtml(w));
+  assert.equal(cls, 'fl-seg closed');
+  assert.deepEqual(words(inner), [['fl-segword fl-flow', '正在思考']]);
+  assert.ok(inner.includes('<span class="fl-segdetail fl-thview"><span class="fl-thsum">正在想下一行</span></span>'), '头里跟着最后一个非空行');
+});
+
+test('做完的段头写这一段的汇总（只列不为零的；修改按去重后的文件数；只有思考写「思考」）；想完了、下一条还没到也写汇总', (t) => {
+  watchErrors(t);
+  const mk = (state, rows, extra) => strip(turnHtml(world([head(state, extra), ask('看看'), ...rows], state === 'running' ? RUNNING : undefined)));
+  const sum = (html) => words(segHead(html)[2])[0][1];
+  assert.equal(sum(mk('success', [tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' }),
+    tool(3, 'Edit', 'success', { file_path: '/p/a.py', old_string: 'a', new_string: 'b' }),
+    tool(4, 'Edit', 'success', { file_path: '/p/c.py', old_string: 'a', new_string: 'b' }), said(5, '好')])),
+  '已查阅 1 项，已执行 1 命令，已修改 2 文件');
+  assert.equal(sum(mk('success', [tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Edit', 'success', { file_path: '/p/a.py', old_string: 'a', new_string: 'b' }),
+    tool(3, 'Edit', 'success', { file_path: '/p/a.py', old_string: 'c', new_string: 'd' }), said(4, '好')])), '已查阅 1 项，已修改 1 文件', '同一个文件改两处算一个');
+  assert.equal(sum(mk('success', [tool(1, 'Grep', 'success', { pattern: 'x' }), tool(2, 'Glob', 'success', { pattern: '*.py' }), said(3, '好')])),
+    '已查阅 2 项', '只有查阅的段：按条数');
+  assert.equal(sum(mk('success', [tool(1, 'Bash', 'success', { command: 'npm test' }), tool(2, 'Bash', 'success', { command: 'npm run build' }), said(3, '好')])), '已执行 2 命令');
+  assert.equal(sum(mk('running', [tool(1, 'Read', 'success', { file_path: '/p/a.py' }), think(2, '想完了', false)])), '已查阅 1 项',
+    '想完了、下一条还没到：写汇总（思考不计）');
+  assert.equal(sum(mk('success', [think(1, '先想', false), think(2, '再想', false), said(3, '好')])), '思考');
+});
+
+test('出过事的回合例外：过程摊开给人看，头写「已停止」「执行出错」；被停的回合里流到一半的思考不再写「正在思考」', async (t) => {
+  watchErrors(t);
+  const mk = (state, extra) => world([head(state, extra), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), think(2, '想了一半', true),
+    R('t', 'marker', T0 + 3000, { mkind: 'interrupted', text: '已中断回复' })]);
+  const stopped = mk('cancelled');
+  const su = stopped.units()[0];
+  const sh = strip(turnHtml(stopped));
+  const [, cls, inner] = segHead(sh);
+  assert.equal(cls, 'fl-seg', '被停的回合：过程摊开（没有 closed）');
+  assert.deepEqual(words(inner), [['fl-segword', '已停止 · 已查阅 1 项']]);
+  assert.equal((sh.match(/正在思考/g) || []).length, 0, '流到一半的思考不写正在思考');
+  assert.ok(sh.includes('<span class="fl-thword">思考</span>'), '写定稿的说法');
+  const tail = su.tail[0];
+  assert.ok(sh.endsWith('<div class="fl-mark stop" data-row="r' + tail.rowId + '" title="已中断回复"><span>已停止</span></div></section>'),
+    '回合尾上有痕迹行（原文留着给悬停看）');
+  const failed = world([head('error'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'error', { command: 'x' })]);
+  const fh = strip(turnHtml(failed));
+  assert.deepEqual(words(segHead(fh)[2]), [['fl-segword', '执行出错 · 已查阅 1 项，已执行 1 命令']]);
+  assert.equal(segHead(fh)[1], 'fl-seg', '出错的回合：过程摊开');
+  assert.equal((fh.match(/正在执行/g) || []).length, 0, '出错的行也不写进行中的说法');
+  // 思考行自己也一样：摊开的过程里，流到一半的那一行写定稿的说法
+  assert.equal((strip(draw(stopped.ctx, work.ThinkRow, { item: su.items[0].items.find((x) => x.type === "think"), unit: su })).match(/正在思考|fl-flow/g) || []).length, 0,
+    '思考行不写正在思考、不带扫光');
+  // 对照一：段头不看回合停没停——被停的回合里流到一半的思考还写「正在思考」
+  const running = await mutantOf('harness/flow/work.js', 'const live = unit.running ? segLive(seg) : null;', 'const live = segLive(seg);');
+  const seg = segOf(su);
+  assert.deepEqual(words(strip(draw(stopped.ctx, running.WorkSeg, { seg, unit: su })))[0], ['fl-segword fl-flow', '正在思考'],
+    '对照自己失效了：不看回合在不在跑时写成了正在思考');
+  // 对照二：头里不写「已停止」的前缀
+  const plain = await mutantOf('harness/flow/toolmeta.js',
+    "const bad = !seg.tail ? '' : (unit.stopped ? '已停止 · ' : (unit.state === 'error' ? '执行出错 · ' : ''));", "const bad = '';");
+  assert.equal(plain.workSummary(seg, su), '已查阅 1 项', '对照自己失效了：不写前缀时汇总函数只剩汇总');
+  // 对照三：思考行不看回合在不在跑——被停的回合里它还写「正在思考」
+  const live = await mutantOf('harness/flow/work.js', 'const on = item.streaming === true && !!(unit && unit.running);',
+    'const on = item.streaming === true;');
+  assert.ok(strip(draw(stopped.ctx, live.ThinkRow, { item: su.items[0].items.find((x) => x.type === "think"), unit: su })).includes('<span class="fl-thword fl-flow">正在思考</span>'),
+    '对照自己失效了：不看回合在不在跑时写成了正在思考');
+});
+
+test('段点开才装条目；做完却一句正文都没有的回合过程默认摊开；文字太多的段标成重段（不做高度动画）', async (t) => {
+  watchErrors(t);
+  const w = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' }), said(3, '好')]);
+  const u = w.units()[0];
+  const seg = segOf(u);
+  assert.equal(strip(turnHtml(w)).includes('<div class="fl-segin"></div>'), true, '做完、有正文：默认收着、不装');
+  w.vm.mem.open.set(seg.key, true);
+  const open = strip(turnHtml(w));
+  assert.equal((open.match(/ class="fl-tool" data-row="r\d+"/g) || []).length, 2, '点开：两条都在');
+  assert.equal(open.includes('fl-seg closed'), false);
+  const quiet = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' })]);
+  assert.equal(segHead(turnHtml(quiet))[1], 'fl-seg', '做完却一句正文都没有：摊开');
+  const heavy = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(2, 'Bash', 'success', { command: 'npm test' }, { output: 'x'.repeat(6100) }), said(3, '好')]);
+  assert.equal(segHead(turnHtml(heavy))[1], 'fl-seg closed heavy', '有正文的做完回合：收着，并标成重段');
+  // 对照一：收着的段也装条目
+  const stuffed = await mutantOf('harness/flow/work.js',
+    'children: ever.current ? seg.items.map((it) => /* @__PURE__ */ jsx(WorkItem, { it, unit }, it.key)) : null',
+    'children: seg.items.map((it) => /* @__PURE__ */ jsx(WorkItem, { it, unit }, it.key))');
+  assert.equal(strip(draw(w.ctx, stuffed.WorkSeg, { seg, unit: u })).includes('<div class="fl-segin"></div>'), false, '对照自己失效了：收着也装了');
+  // 对照二：不标重段
+  const lite = await mutantOf('harness/flow/work.js', 'segChars(seg) > HEAVY_CHARS ? " heavy" : ""', '""');
+  const hu = heavy.units()[0];
+  assert.equal(strip(draw(heavy.ctx, lite.WorkSeg, { seg: segOf(hu), unit: hu })).includes('fl-seg heavy'), false, '对照自己失效了：不标重段');
+});
+
+// ---- 用户气泡 ----
+
+test('用户气泡是纯文字：消息里的标记不成标签；超过 300 字先折叠，点开换「收起」；恰好 300 字或只多空白的不折', async (t) => {
+  watchErrors(t);
+  const bubble = (w) => strip(draw(w.ctx, items.UserBubble, { row: w.units()[0].user }));
+  const plain = world([head('success'), ask('<b>加粗</b> & <img src=x onerror=alert(1)>'), said(1, '好')]);
+  assert.ok(bubble(plain).includes('<div class="fl-bubble">&lt;b&gt;加粗&lt;/b&gt; &amp; &lt;img src=x onerror=alert(1)&gt;</div>'), '标记原样成文字');
+  assert.equal(bubble(plain).includes('<b>'), false, '没有成标签');
+  assert.ok(bubble(plain).includes('data-rtext="&lt;b&gt;加粗&lt;/b&gt; &amp; &lt;img src=x onerror=alert(1)&gt;"'), '发送用的数据位记着原文');
+  const long = world([head('success'), ask('字'.repeat(301))]);
+  assert.match(bubble(long), /^<div class="fl-row fl-user longfold" /);
+  assert.ok(bubble(long).includes('<button type="button" class="fl-fold" data-fl-fold="1">展开全文 ▾</button>'), '超了出展开全文');
+  long.vm.mem.fold.add(long.units()[0].user.rowId);
+  assert.match(bubble(long), /^<div class="fl-row fl-user longfold open" /);
+  assert.ok(bubble(long).includes('>收起 ▴</button>'), '点开换收起');
+  for (const [label, txt] of [['恰好 300 字', '字'.repeat(300)], ['301 个字符里只多出空白', '字'.repeat(300) + ' \n\n ']]) {
+    const w = world([head('success'), ask(txt)]);
+    assert.match(bubble(w), /^<div class="fl-row fl-user" /, label + '：不折');
+    assert.equal(bubble(w).includes('fl-fold'), false);
+  }
+  // 对照：按原长度算、不去空白
+  const bad = await mutantOf('harness/flow/items.js', 'const long = text.trim().length > FOLD_CHARS;', 'const long = text.length > FOLD_CHARS;');
+  const w = world([head('success'), ask('字'.repeat(300) + ' \n\n ')]);
+  assert.match(strip(draw(w.ctx, bad.UserBubble, { row: w.units()[0].user })), /^<div class="fl-row fl-user longfold" /,
+    '对照自己失效了：不去空白时只多空白的也折了');
+});
+
+test('带附件的用户消息出附件片，重发用的数据位记着清单；复制、重发、编辑三颗只出现在会话流里，子代理窗格里没有', async (t) => {
+  watchErrors(t);
+  const w = world([head('success'), ask('带附件', { files: ['a.txt'], images: ['i.png'] })]);
+  const html = strip(draw(w.ctx, items.UserBubble, { row: w.units()[0].user }));
+  assert.ok(html.includes('<div class="fl-atts"><span class="hg-att-mini" data-img="/api/harness/file?path=i.png" title="i.png"> i.png</span>'
+    + '<span class="hg-att-mini"> a.txt</span></div><div class="fl-bubble">带附件</div>'), '附件片在前、气泡在后；图片片带着看大图用的地址，文件片不带');
+  assert.ok(html.includes('data-rtext="带附件"'), '发送原文');
+  assert.ok(html.includes('data-ratts="{&quot;images&quot;:[&quot;i.png&quot;],&quot;files&quot;:[&quot;a.txt&quot;]}"'), '附件清单（重发时原样带回）');
+  assert.deepEqual([...html.matchAll(/<button class="(h-[a-z]+)"/g)].map((m) => m[1]), ['h-ucopy', 'h-resend', 'h-edit'],
+    '三颗操作钮沿用公共委托认的类名');
+  const bare = world([head('success'), ask('没有附件')]);
+  const bh = strip(draw(bare.ctx, items.UserBubble, { row: bare.units()[0].user }));
+  assert.equal(bh.includes('fl-atts'), false);
+  assert.equal(bh.includes('data-ratts'), false, '没有附件就不带数据位');
+  const sub = strip(draw(withSub(w.ctx), items.UserBubble, { row: w.units()[0].user }));
+  assert.equal(sub.includes('h-ucopy'), false, '子代理窗格里：派给它的任务，没有复制 / 重发 / 编辑');
+  assert.ok(sub.includes('<div class="fl-atts">'), '附件片照出');
+  // 对照：子窗格里也出操作钮
+  const bad = await mutantOf('harness/flow/items.js', 'sub ? null : /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [',
+    '/* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [');
+  assert.equal(strip(draw(withSub(w.ctx), bad.UserBubble, { row: w.units()[0].user })).includes('h-resend'), true, '对照自己失效了：子窗格里也出了');
+});
+
+// ---- 正文行与操作栏 ----
+
+test('正文各成一行、不折叠；只有结论带操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）', async (t) => {
+  watchErrors(t);
+  const w = world([head('success'), ask('看看'), said(1, '中间说明'), tool(2, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(3, 'Grep', 'success', { pattern: 'x' }), said(4, '结论' + 'x'.repeat(80), { model: 'glm-5[1m]' })]);
+  const u = w.units()[0];
+  const texts = u.items.filter((x) => x.type === 'text');
+  const row = (item, isLast, mod, unit) => strip(draw(w.ctx, (mod || items).TextRow, { item, unit: unit || u, isLast }));
+  assert.equal(row(texts[0], false), '<div class="fl-row fl-text" data-row="r' + texts[0].row.rowId + '"><div class="fl-md"><p>中间说明</p></div></div>',
+    '中间说明：只有正文');
+  const final = row(texts[1], true);
+  const acts = '<div class="fl-acts"><button class="h-acopy" type="button" title="复制"></button>'
+    + '<button type="button" data-hg-rewind="" title="回滚到这条回复之前"></button>'
+    + '<button type="button" class="wide" data-fl-collapse="1" title="展开过程本回合的过程">展开过程</button>'
+    + '<span class="fl-model">glm-5</span><time>\\d\\d:\\d\\d</time></div></div>';
+  assert.match(final, new RegExp('^<div class="fl-row fl-text can-rewind" data-row="r' + texts[1].row.rowId
+    + '" data-rwa="结论x{58}"><div class="fl-md"><p>结论x{80}</p></div>' + acts + '$'),
+    '结论：回滚资格、锚点是前 60 字、复制、回滚、展开过程、实跑的模型（去掉窗口后缀）、完成时刻');
+  w.vm.mem.open.set(segOf(u).key, true);
+  assert.ok(row(texts[1], true).includes('title="收起过程本回合的过程">收起过程</button>'), '本回合的过程摊开着：按钮换字');
+  assert.equal(row(texts[0], false).includes('fl-acts'), false, '中间说明始终没有操作栏');
+  // 纯说话的回合：结论没有「展开过程」那颗按钮，回滚还在
+  const chat = world([head('success'), ask('你好'), said(1, '你好呀')]);
+  const cu = chat.units()[0];
+  const chatHtml = strip(draw(chat.ctx, items.TextRow, { item: itemOf(cu, 'text'), unit: cu, isLast: true }));
+  assert.equal(chatHtml.includes('data-fl-collapse'), false, '没有过程就没有那颗按钮');
+  assert.ok(chatHtml.includes('data-hg-rewind'), '回滚还在');
+  assert.equal(chatHtml.includes('data-rwa="你好呀"'), true, '不到 60 字的锚点是全文');
+  // 对照三条：锚点不截 / 在跑也出操作栏 / 不看过程开合
+  const noAnchor = await mutantOf('harness/flow/items.js', '"data-rwa": rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : void 0,',
+    '"data-rwa": rewind ? txt(row.text).trim() : void 0,');
+  assert.ok(row(texts[1], true, noAnchor).includes('data-rwa="结论' + 'x'.repeat(80) + '"'), '对照自己失效了：不截时锚点是全文');
+  const always = await mutantOf('harness/flow/items.js', 'const done = isLast && !unit.running;', 'const done = isLast;');
+  const run = world([head('running'), ask('看看'), said(1, '在跑时说的话')], RUNNING);
+  assert.equal(strip(draw(run.ctx, always.TextRow, { item: itemOf(run.units()[0], 'text'), unit: run.units()[0], isLast: true })).includes('fl-acts'), true,
+    '对照自己失效了：在跑也出操作栏');
+  const never = await mutantOf('harness/flow/items.js', 'const shown = workOpen(vm.mem, unit);', 'const shown = false;');
+  assert.equal(row(texts[1], true, never).includes('>收起过程</button>'), false, '对照自己失效了：不看开合时按钮不换字');
+});
+
+test('回合在跑：结论位置是运行指示、正文不带操作栏；逐字流出中的正文不画、等定稿一次渲染（也不会画成用户气泡）', async (t) => {
+  watchErrors(t);
+  const w = world([head('running'), ask('看看'), said(1, '在跑时说的话'), said(2, '流出中的一半', { streaming: true })], RUNNING);
+  const html = strip(turnHtml(w));
+  assert.equal((html.match(/ class="fl-row fl-user"/g) || []).length, 1, '只有开口的那一个气泡');
+  assert.equal(html.includes('流出中的一半'), false, '流出中的正文不画');
+  assert.equal((html.match(/ class="fl-row fl-text/g) || []).length, 1, '在跑时说的那句画成一行正文');
+  assert.ok(html.includes('<div class="fl-row fl-text" data-row="r'), '在跑的正文没有操作栏的资格');
+  assert.equal(html.includes('fl-acts"></div><div class="fl-live">'), false);
+  assert.ok(/<\/div><\/div><div class="fl-live">/.test(html), '正文后面就是运行指示');
+  // 定稿后画出来
+  const done = world([head('success'), ask('看看'), said(1, '在跑时说的话'), said(2, '流出中的一半')]);
+  assert.ok(strip(turnHtml(done)).includes('<p>流出中的一半</p>'));
+  // 对照：流出中的也画
+  const bad = await mutantOf('harness/flow/turn.js', 'return it.streaming ? null : /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });',
+    'return /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });');
+  assert.equal(strip(draw(w.ctx, bad.Turn, { unit: w.units()[0] })).includes('流出中的一半'), true, '对照自己失效了：流出中也画了');
+});
+
+test('子代理窗格里的结论没有回滚、没有复制委托（复制在这里直接做）：回滚滚的是主会话', (t) => {
+  watchErrors(t);
+  const w = world([head('success'), ask('看看'), said(1, '结论')]);
+  const u = w.units()[0];
+  const html = strip(draw(withSub(w.ctx), items.TextRow, { item: itemOf(u, 'text'), unit: u, isLast: true }));
+  assert.equal(html.includes('data-hg-rewind'), false, '没有回滚');
+  assert.equal(html.includes('can-rewind'), false);
+  assert.ok(html.includes('<button class="h-acopy" type="button" title="复制">'), '复制还在');
+});
+
+// ---- 待办、子代理、来源头、分割线、空会话 ----
+
+test('待办条目：单独一行写「待办」、当前做到的那一条（进行中用「正在做某事」的说法）、做完了几条；点开是整张清单', async (t) => {
+  watchErrors(t);
+  const todo = () => tool(1, 'TodoWrite', 'success', { todos: [{ content: '做甲', activeForm: '正在做甲', status: 'in_progress' },
+    { content: '做乙', status: 'completed' }, { content: '做丙', status: 'pending' }] });
+  const w = world([head('success'), ask('看看'), todo(), said(2, '好')]);
+  const it = itemOf(w.units()[0], 'todo');
+  const shut = strip(draw(w.ctx, items.TodoRow, { item: it }));
+  assert.ok(shut.startsWith('<div class="fl-tool fl-todoitem" data-row="r' + it.row.rowId + '"><button'), '单独成行');
+  assert.ok(shut.includes('<span class="fl-tname">待办</span><span class="fl-ttext fl-todocur" title="正在做甲">正在做甲</span>'
+    + '<span class="fl-stat fl-todocount">1/3</span>'), '行里三样');
+  assert.equal(shut.includes('fl-tbody'), false, '收着');
+  w.vm.mem.todo.add(it.key);
+  const open = strip(draw(w.ctx, items.TodoRow, { item: it }));
+  assert.ok(open.startsWith('<div class="fl-tool fl-todoitem open" '), '点开：行标成展开');
+  assert.ok(open.endsWith('<div class="fl-tbody"><div class="fl-todo">'
+    + '<div class="fl-todo-row in_progress"><span class="fl-todo-ico"></span><span class="fl-todo-txt">正在做甲</span></div>'
+    + '<div class="fl-todo-row completed"><span class="fl-todo-ico"></span><span class="fl-todo-txt">做乙</span></div>'
+    + '<div class="fl-todo-row pending"><span class="fl-todo-ico"></span><span class="fl-todo-txt">做丙</span></div>'
+    + '</div></div></div>'), '整张清单：按状态各一行，进行中的用 activeForm');
+  // 对照：进行中的那项不用 activeForm
+  const bad = await mutantOf('harness/flow/items.js', 'children: txt(p.status === "in_progress" && p.active ? p.active : p.text)',
+    'children: txt(p.text)');
+  assert.equal(strip(draw(w.ctx, bad.TodoRow, { item: it })).includes('>做甲</span>'), true, '对照自己失效了：进行中的写回了 content');
+});
+
+test('子代理条目：单独一行——头像、名字（身份色）、这一趟在做什么；只有等待、失败、停止才写状态词；在跑的写实况', async (t) => {
+  watchErrors(t);
+  const AID = 'agentabcd1234';
+  const mk = (sub) => {
+    const w = world([head('success'), ask('看看'), tool(1, 'Task', 'success', { subagent_type: 'general-purpose', description: '去看看' }),
+      ...(sub ? [R('t', 'subagent', T0 + 2000, Object.assign({ tid: 'call_1' }, sub))] : [])]);
+    const it = itemOf(w.units()[0], 'agent');
+    return { w, it };
+  };
+  const row = (x, mod) => strip(draw(x.w.ctx, (mod || items).AgentRow, { item: x.it }));
+  const waiting = mk(null);
+  assert.match(row(waiting), /^<div class="fl-agent" data-row="r\d+"><button/);
+  assert.ok(row(waiting).includes('<span class="fl-facebox">'), '头像的壳');
+  assert.ok(row(waiting).includes('<span class="fl-aname" style="color:#3C82F6">General Purpose</span>'), '名字按身份上色、照 ZCode 的写法');
+  assert.ok(row(waiting).includes('<span class="fl-atext" title="去看看">去看看</span>'), '派它去做的事');
+  assert.ok(row(waiting).includes('<span class="fl-tstate">等待中</span>'), '还没派出去：等待中');
+  assert.ok(row(waiting).includes('data-fl-agent="call_1"'), '没有代理号：按调用号认');
+  const run = mk({ status: 'running', childTopic: 'sub:' + AID, agentType: 'reviewer' });
+  run.w.ctx.agents.put(AID, '正在读文件');
+  assert.match(row(run), /^<div class="fl-agent run" /);
+  assert.ok(row(run).includes('<span class="fl-aname" style="color:#EB4699">Reviewer</span>'), '名字换了颜色跟着换');
+  assert.ok(row(run).includes('<span class="fl-atext" data-fl-alive="' + AID + '" title="正在读文件">正在读文件</span>'), '在跑：写它此刻在做什么');
+  assert.ok(row(run).includes('<span class="fl-tstate"></span>'), '在跑不写状态词');
+  const done = mk({ status: 'success', childTopic: 'sub:' + AID, agentType: 'reviewer' });
+  assert.ok(row(done).includes('<span class="fl-tstate"></span>'), '做完不写状态词');
+  assert.equal(row(done).includes(' fl-agent fail'), false);
+  assert.ok(row(done).includes('<span class="fl-atext" title="去看看">去看看</span>'), '做完写回派它去做的事');
+  const failed = mk({ status: 'failed', childTopic: 'sub:' + AID, agentType: 'reviewer', summary: '炸了' });
+  assert.match(row(failed), /^<div class="fl-agent fail" /);
+  assert.ok(row(failed).includes('<span class="fl-tstate" title="炸了">失败</span>'), '失败：写状态词，悬停是原因');
+  const stopped = mk({ status: 'cancelled', childTopic: 'sub:' + AID, agentType: 'reviewer' });
+  assert.ok(row(stopped).includes('<span class="fl-tstate">已停止</span>'));
+  assert.ok(row(stopped).includes('data-fl-agent="' + AID + '"'), '有代理号：按代理号认');
+  // 对照：做完也写状态词
+  const loud = await mutantOf('harness/flow/items.js', 'children: agentStateWord(st)', 'children: "完成"');
+  assert.ok(row(done, loud).includes('<span class="fl-tstate">完成</span>'), '对照自己失效了：做完也写了状态词');
+});
+
+test('被叫醒的回合：顶上一行来源头（纯文字、不带图标）；没有用户气泡；后台任务完成的那一回合写任务自己的标题', async (t) => {
+  watchErrors(t);
+  const w = world([head('success', { origin: 'team_notice' }), said(1, '好的')]);
+  const html = strip(turnHtml(w));
+  assert.ok(html.startsWith('<section class="fl-turn" data-turn="t"><div class="fl-src" data-row="src"><span>'), '顶上是来源头');
+  assert.equal(html.includes('<i>'), false, '来源头里没有图标槽');
+  assert.equal((html.match(/ class="fl-row fl-user"/g) || []).length, 0, '没有用户气泡');
+  const noted = world([head('success', { origin: 'backgroundResult' }), said(1, '好了')]);
+  noted.units()[0].note = '<summary>跑完测试了</summary><result>x</result>';
+  assert.ok(strip(turnHtml(noted)).includes('<div class="fl-src" data-row="src"><span>跑完测试了</span></div>'), '写通知里带的标题');
+  // 对照：不画来源头
+  const bad = await mutantOf('harness/flow/turn.js', 'unit.woken ? /* @__PURE__ */ jsx(SourceHead, { unit }) : null,', 'null,');
+  assert.equal(strip(draw(w.ctx, bad.Turn, { unit: w.units()[0] })).includes('fl-src'), false, '对照自己失效了：不画来源头');
+});
+
+test('分割线：上下文压缩、用户叫停、切换模型各是一行「图标 + 文字」，压成一行、超长截断、悬停是原文；叫停只写状态词；名单之外的不画', async (t) => {
+  watchErrors(t);
+  const line = (row, mod) => strip(draw(world([]).ctx, (mod || bits).MarkRow, { row: R('', 'marker', T0, row) }));
+  const raw = '上下文已压缩\n\n' + '长'.repeat(200);
+  const renew = line({ mkind: 'renew', text: raw });
+  assert.match(renew, /^<div class="fl-mark" data-row="r\d+" title="上下文已压缩\n\n长{200}"><span>上下文已压缩 长{153}…<\/span><\/div>$/,
+    '压成一行、截到 160 字加省略号；悬停是原文');
+  const stop = line({ mkind: 'interrupted', text: '已中断回复' });
+  assert.match(stop, /^<div class="fl-mark stop" data-row="r\d+" title="已中断回复"><span>已停止<\/span><\/div>$/,
+    '叫停只写状态词（用户拍板「点击停止后，状态头显示已停止，和zcode保持一致」），悬停仍是原文');
+  assert.match(line({ mkind: 'model_switched', text: 'glm-5' }), /^<div class="fl-mark" data-row="r\d+" title="glm-5"><span>已切换模型 · glm-5<\/span><\/div>$/);
+  assert.match(line({ mkind: 'model_switched', text: '' }), /<span>已切换模型<\/span>/);
+  assert.match(line({ mkind: 'renew', text: '' }), /^<div class="fl-mark" data-row="r\d+" title=""><span>上下文压缩<\/span><\/div>$/,
+    '压缩续接没带文字的也画一行');
+  for (const mkind of ['exit', 'sysnote', 'warn', '以后新加的']) {
+    assert.equal(line({ mkind, text: 'x' }), '', mkind + '：不画');
+  }
+  // 对照：叫停把原文拼上去 / 名单之外也画
+  const leak = await mutantOf('harness/flow/bits.js', 'text = "已停止";', 'text = "已停止 " + raw;');
+  assert.ok(line({ mkind: 'interrupted', text: '已中断回复' }, leak).includes('<span>已停止 已中断回复</span>'), '对照自己失效了：拼了原文');
+  const any = await mutantOf('harness/flow/bits.js', 'if (!icon) return null;', 'if (!icon) icon = "next";');
+  assert.notEqual(line({ mkind: 'exit', text: 'x' }, any), '', '对照自己失效了：名单之外的也画了');
+});
+
+test('会话流的根：快照到了、一行都没有是「这个会话还没有消息」；有内容就画时间线', (t) => {
+  watchErrors(t);
+  const empty = world([]);
+  assert.equal(draw(empty.ctx, conv.Conversation), '<div class="fl-empty">这个会话还没有消息</div>');
+  const full = world([head('success'), ask('看看'), said(1, '好')]);
+  const html = draw(full.ctx, conv.Conversation);
+  assert.equal(html.includes('fl-empty'), false);
+  assert.equal(html.includes('fl-loading'), false);
+  assert.ok(html.includes('data-turn="t"'), '有内容：回合在');
+});

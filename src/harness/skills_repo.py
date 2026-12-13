@@ -34,7 +34,7 @@ _log = logging.getLogger("skills_repo")
 UA = "frontend-console-skills/1.0"
 # 网关按 UA 白名单放行 Anthropic 协议（仅 claude-cli/*，其余一律
 # 403 "Anthropic protocol is restricted to Claude clients"——这是技能仓库
-# 翻译恒失败的真因）；vision_mcp._API_UA 同源同因。
+# 翻译恒失败的真因；别处同款 UA 同源同因）。
 _API_UA = "claude-cli/2.0.0 (external, cli)"
 _SKILLS_DIR = os.path.join(os.path.expanduser("~"), ".claude", "skills")
 # 技能数据一律落数据目录（用户令：不考虑旧位置，不搬不借）
@@ -1399,7 +1399,7 @@ def light_model():
 
 
 def _claude_env():
-    """API 端点（与主会话同源——settings.json env，同 vision_mcp 读法）。"""
+    """API 端点（与主会话同源——settings.json env）。"""
     try:
         p = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
         with open(p, "r", encoding="utf-8") as f:
@@ -1418,7 +1418,7 @@ _ZH_SYS = ("你是技能文档翻译引擎。按用户指定字段把 Claude 技
 
 def _llm(system, user, max_tokens=4096):
     """调轻主力模型（Anthropic 兼容 /v1/messages，单次非流式）。
-    网关对长输入偶发 200 空正文（vision_mcp._call_vision 同款已知行为）
+    网关对长输入偶发 200 空正文（已知行为）
     ——空 content 补发一次再降级，不当场判死。"""
     base, key = _claude_env()
     if not base or not key:

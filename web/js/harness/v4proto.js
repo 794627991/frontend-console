@@ -14,7 +14,7 @@ const root = (typeof window !== 'undefined' ? window : globalThis);
   'use strict';
 
   var ROW_KINDS = ['turn_header', 'user_input', 'assistant_text', 'reasoning',
-    'tool_call', 'subagent', 'vision', 'peer_notify', 'marker'];
+    'tool_call', 'subagent', 'peer_notify', 'marker'];
   var TOOL_STATUS = ['streaming_input', 'running', 'success', 'error', 'cancelled'];
   // 契约白名单：必须是**自有属性**判断。用对象当集合时 'constructor' /
   // 'toString' 等原型链名字会命中真值（实测把字符串拼进行字段），而后端

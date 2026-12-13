@@ -17,20 +17,19 @@ import { _hgActEl, _hgAskDockEl, _hgAttsEl, _hgConn, _hgFileEl, _hgFlow, _hgInpu
   set__hgOverlayEl, set__hgQ, set__hgRailEl, set__hgScrollBottom, set__hgSearchEl,
   set__hgSendBtn, set__hgStateEl, set__hgTitleEl, set__hgWrap,
   set__railRaf, set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
-  set_dynEl, set_qDrag, set_queueEl, set_quoteBodyEl, set_quoteEl, set_visBtnEl,
-  set_visIndEl, visIndEl } from './state.js';
-import { _HARNESS_IMG_EXT, _HG, _HG_EYE, _harnessRelTime, _hgModelIsCurrent,
+  set_dynEl, set_qDrag, set_queueEl, set_quoteBodyEl, set_quoteEl } from './state.js';
+import { _HARNESS_IMG_EXT, _HG, _harnessRelTime, _hgModelIsCurrent,
   _hgWinTag } from './base.js';
 import { askCheckDone, askPage, askPick, askSubmit, copyText, openLightbox } from './ask-md.js';
-import { _hgGrantRewind, _hgPeerStaleSweep, _hgPeerTimerStart, _hgVisionFillBody } from './relay.js';
+import { _hgGrantRewind, _hgPeerStaleSweep, _hgPeerTimerStart } from './relay.js';
 import { _hgFmtDur, _histLazyDrop, _histLazyFill, isNearBottom } from './hist.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { _hgPinIntrinsicHeights } from './histcache.js';
-import { _hgQueueKey, _hgSessBind, _peerDesc, qEndDrag, queuePush, refreshSessions, renderQueue,
-  setQuote, showWelcome, switchTo } from './sessions.js';
+import { _hgQueueKey, _hgSessBind, _peerDesc, dropFreshSession, dropSessionRecords, qEndDrag, queuePush, refreshSessions,
+  renderQueue, setQuote, showWelcome, switchTo } from './sessions.js';
 import { _hgDynCapsulePaint, _subDrop, _subReopen, renderSideStatus } from './panel.js';
 import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _sub,
-  _subActivate, _subActiveBySidForget, _subBindResize, _subDirEnsure, _subDirOpen, _subDirRowClick,
+  _subActivate, _subBindResize, _subDirEnsure, _subDirOpen, _subDirRowClick,
   _subDynEnsure, _subDynOpen, _subIsPseudo, _subReplay,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
 import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
@@ -40,7 +39,7 @@ import { closePop, handleMentionKey, openPop, renderAtts, renderOverlay,
 import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels, permChipLabel,
   projChipLabel, setProj, thinkChipLabel } from './chips.js';
 import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
-import { hgVisionManager, openSubagentCfg, paintVisionBtn } from './managers.js';
+import { openSubagentCfg } from './managers.js';
 import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
 import { HgRO } from './readonly.js';
@@ -55,6 +54,13 @@ let _hgDiag;
 let _hgDynTick;
 let _hgOpenModelPop;
 let harnessAddFilesByPath;
+
+// 消息的宿主与正文容器：旧画法（.h-msg / .h-bubble）和新画法（.fl-*）的类名都列上——流级委托、
+// 回合导航轨、消息上的动作都按它找，新旧两套画法同屏只会有一套的 DOM，另一套的选择器落空。
+// 新画法的回复宿主上还挂着操作栏（复制、回滚、模型名、时刻），正文只能取正文那一块。
+const _MSG_USER = '.h-msg.user, .fl-user';
+const _MSG_ASST = '.h-msg.asst, .fl-text';
+const _asstBody = (m) => (m && m.querySelector('.h-bubble, .fl-md')) || m;
 // 会话页的周期请求：要做的事散在各模块里，这里把真身交给 hgpoll.js 去排；
 // 全部挂在标签页的销毁信号上，关标签页即全停
 function _hgPollBoot() {
@@ -63,7 +69,6 @@ function _hgPollBoot() {
   _hgPollStart(signal, {
     sessions: (live) => refreshSessions(live),
     ctx: (live) => _hgCtxPoll(live),
-    vision: (live) => paintVisionBtn(live),
     subTail: () => _subThinkPollTick(),
     busyWanted: () => !_HG.readonly && !!_HG.sid && !!_HG.v4Cur,
     fetch: () => fetch('/api/harness/sessions').then((r) => r.json()),
@@ -98,7 +103,6 @@ function buildClaudeHarnessTab(opts = {}) {
         </div>
         <div class="hg-search-wrap"><input autocomplete="off" class="hg-search" data-hg-search placeholder="搜索会话" spellcheck="false" name="hg_search"></div>
         <div class="hg-sessions" data-hg-sessions></div>
-        <button class="hg-prompt-btn" data-hg-vision title="识图配置（MCP 识图模型/端点映射/提示词）">${ICO16.eye} 识图配置</button>
         <button class="hg-prompt-btn" data-hg-subagent-cfg title="子代理模型：会话用 Task 派出去的通用子代理（定义里没写 model 的那一类）用哪个模型——每个 API 方案一份，保存后活着的会话从下条消息起生效">${ICO16.robot} 子代理模型</button>
         <button class="hg-prompt-btn" data-hg-skills-btn title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">${ICO16.puzzle} 技能仓库</button>
           <button class="hg-prompt-btn" data-hg-proxy-btn title="Claude 代理：重试代理（429/5xx 自动重试）+ 用量统计。点开代理面板">
@@ -116,7 +120,6 @@ function buildClaudeHarnessTab(opts = {}) {
           <!-- Agent Teams：负责人与成员会话的 tab 条（teampanel.js 画）。没有团队时整条隐藏 -->
           <div class="hg-mtabs" data-hg-mtabs style="display:none"></div>
           <span class="hg-flex1"></span>
-          <span class="hg-vis-ind" data-hg-visind style="display:none"></span>
           <span class="hg-top-state" data-hg-state></span>
         </div>
         <div class="hg-flowwrap">
@@ -436,34 +439,6 @@ function buildClaudeHarnessTab(opts = {}) {
       }
     });
   }
-  // 打开聊天流里点到的文档路径。
-  //   · 相对路径按当前会话的项目目录解析（_HG.cwd）
-  //   · 先 /api/file_info 确认存在，不存在就提示、不开标签
-  async function _hgDocLinkOpen(el) {
-    let path = '', at = '';
-    try { path = decodeURIComponent(el.getAttribute('data-doc-open') || ''); } catch (_) { return; }
-    try { at = decodeURIComponent(el.getAttribute('data-doc-at') || ''); } catch (_) {}
-    if (!path) return;
-    // 相对路径 → 绝对（Windows 盘符或 UNC 开头的视为已经是绝对路径）
-    if (!/^[A-Za-z]:[\\/]/.test(path) && !/^\\\\/.test(path) && !/^\//.test(path)) {
-      const cwd = (_HG && _HG.cwd) || '';
-      if (cwd) path = cwd.replace(/[\\/]$/, '') + '\\' + path.replace(/^[\\/]+/, '');
-    }
-    const DV = DocView;
-    if (!DV || !DV.openInHarness) { showBanner('文档预览模块未加载', 3000); return; }
-    try {
-      const r = await fetch('/api/file_info', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path }),
-      });
-      const j = await r.json();
-      if (!j || !j.ok) { showBanner('文件不存在或已被删除', 3200); return; }
-      await DV.openInHarness(path, { at, by: 'user' });
-    } catch (err) {
-      showBanner('打开失败：' + String((err && err.message) || err).slice(0, 120), 4000);
-    }
-  }
-
   function _hgFlowClick(e) {
     // 聊天流里的文档路径。必须排在所有分支
     // 之前——否则会被下面的行级点击（子代理卡/工具行折叠等）抢走。
@@ -499,7 +474,7 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       // id 形态 peer（=真实 agentId）点击直达该子代理全链回放（原 Task +
       // 历次续派同文件，天然全链）。名字形态不做 id 反查——同名多收信方会
-      // 跳错档案（跳错比不跳更糟），落回说明 banner；识图 / 真跨会话协作
+      // 跳错档案（跳错比不跳更糟），落回说明 banner；真跨会话协作
       // 同走 banner
       const _peer = swp.dataset.peer || '';
       if (/^[0-9a-zA-Z_-]{8,64}$/.test(_peer)) {
@@ -682,9 +657,6 @@ function buildClaudeHarnessTab(opts = {}) {
       // 25fps。补挂同款判定（textContent>6k 或时间线>80 行=直达开合）
       if (opening) { _histLazyFill(ocRow); _hgHeavySkip(ocRow); }
       else _histLazyDrop(ocRow);
-      // 识图卡展开时懒填折叠体（完整 prompt+回传全文——不入
-      // _histLazyFill 的 hi/raw 账，独立体）
-      if (opening && ocRow.classList.contains('h-vision')) _hgVisionFillBody(ocRow);
       ocRow.classList.toggle('open');
       return;
     }
@@ -730,73 +702,7 @@ function buildClaudeHarnessTab(opts = {}) {
       }
       return;
     }
-    // 附件图片 chip → Lightbox
-    const img = e.target.closest('[data-img]');
-    if (img) openLightbox(img.dataset.img);
-    // 用户消息复制（原文，含 markdown 源）
-    const uc = e.target.closest('.h-ucopy');
-    if (uc) {
-      const m = uc.closest('.h-msg.user');
-      // (F6):纯图消息 rtext 为空——取气泡渲染文本(占位文案),不复制空串
-      const ut = (m?.dataset.rtext || '').trim() ||
-                 ((m?.querySelector('.h-bubble') || m)?.textContent || '').trim();
-      Promise.resolve(copyText(ut)).then(okFlag => {
-        if (!okFlag) return;   // (F5):复制失败不亮 ✓
-        uc.textContent = '✓';
-        setTimeout(() => { uc.innerHTML = ICO16.clipboard; }, 900);
-      });
-      return;
-    }
-    // 用户消息重发（气泡右上刷新钮）——同内容再走一遍发送管线
-    const rb = e.target.closest('.h-resend');
-    // 只读模式无变更类操作（重发/编辑走输入态，RO 内拦截）
-    if (rb && _HG.readonly) { showBanner('只读模式下不能重发', 2000, true); return; }
-    if (rb) {
-      // Agent Teams：成员会话只听负责人的——重发是 send 与 dispatch 之外的第三个入口
-      //（忙时直接进排队账本），进来先拦（chatctl.sendRefusedByTeam）
-      if (sendRefusedByTeam()) return;
-      const m = rb.closest('.h-msg.user');
-      let atts = null;
-      try { atts = JSON.parse(m?.dataset.ratts || 'null'); } catch(_) {}
-      const text = m?.dataset.rtext || '';
-      if (_HG.busy) queuePush({ text, images: atts?.images || [], files: atts?.files || [] });
-      else dispatch(text, atts?.images || [], atts?.files || [], true);
-      return;
-    }
-    // AI 消息复制（渲染后纯文本走剪贴板）——hover 下方浮现的 📋
-    const cb = e.target.closest('.h-acopy');
-    if (cb) {
-      const m = cb.closest('.h-msg.asst');
-      const t = ((m?.querySelector('.h-bubble') || m)?.textContent || m?.dataset.rtext || '').trim();
-      if (!t) return;   // (F6):无可复制内容不动作
-      Promise.resolve(copyText(t)).then(okFlag => {
-        if (!okFlag) return;   // (F5):复制失败不亮 ✓
-        cb.textContent = '✓';
-        setTimeout(() => { cb.innerHTML = ICO16.clipboard; }, 900);
-      });
-      return;
-    }
-    // 编辑后重发——原文与附件填回输入框，改完正常发送
-    const eb = e.target.closest('.h-edit');
-    // 只读模式拦截（编辑后重发属变更态）
-    if (eb && _HG.readonly) { showBanner('只读模式下不能编辑重发', 2000, true); return; }
-    if (eb) {
-      const m = eb.closest('.h-msg.user');
-      let atts = null;
-      try { atts = JSON.parse(m?.dataset.ratts || 'null'); } catch(_) {}
-      _hgInput.value = m?.dataset.rtext || '';
-      _hgInput.style.height = 'auto';
-      _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
-      _HG.atts = [];
-      (atts?.images || []).forEach(p => _HG.atts.push(
-        { name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg: true }));
-      (atts?.files || []).forEach(p => _HG.atts.push(
-        { name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg: false }));
-      renderAtts();
-      _hgInput.focus();
-      _hgScrollBottom();
-    }
+    _hgMsgAct(e);
   }
   // click 委托绑定（handler 提取为命名函数——只读层 RO flow 复用同款交互）
   _hgFlow.addEventListener('click', _hgFlowClick);
@@ -819,7 +725,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 行还原。重建与流式走同一条路径（renderUser(live=false) / startThinking /
   // endThinking / renderHistTool），思考分段两条路径一致。
   // 历史子代理过程行（sub_* 序列）只消费 sub_open 做单行任务卡回绑；过程
-  // 回看走 subagent_replay（与 live 同路），主窗不建段容器。
+  // 回看走子代理窗格（与 live 同路），主窗不建段容器。
 
   // ==================== thinking 分段条目（用户点名重写）====
   // 每段 thinking 一个可折叠条目（.h-think-seg），组头统计「思考 N 次」
@@ -969,7 +875,7 @@ function buildClaudeHarnessTab(opts = {}) {
     e.stopPropagation();
     if (_HG.busy) { showBanner('AI 正在回复，结束后再回滚', 2400, true); return; }
     if (!_HG.sid) { showBanner('当前没有活动会话', 2000, true); return; }
-    const host = btn.closest('.h-msg.asst');
+    const host = btn.closest(_MSG_ASST);
     // 只有回合末结论（can-rewind 授予）可回滚——中间正文无资格，
     // 防 hover 显条/其它路径误触把过程中之后的全部截断
     if (!host || !host.classList.contains('can-rewind')) return;
@@ -1021,7 +927,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 工具行二级折叠）。实现全部在 web/js/harness-readonly.js（window.HgReadonly），
   // 这里只做依赖注入薄适配——闭包助手打包传过去，零全局耦合。
 
-  // 多模态判定（口径与后端 /models 的 mm 一致；会话列表打 👁 用）
   fetch('/api/harness/models').then(r => r.json())
     .then(j => {
       if (!j || !j.ok) return;
@@ -1149,7 +1054,7 @@ function buildClaudeHarnessTab(opts = {}) {
     const i = +b.dataset.i;
     if (i >= arr.length) return;
     // 队列条目操作全部走服务端账本（本地删只是乐观 UI）：对账靠投影状态帧里的
-    // 全量队列（v4bridge.js 整份覆盖 _HG.queues）——POST 没成功时账本里条目还在，
+    // 全量队列（v4paint.js 整份覆盖 _HG.queues）——POST 没成功时账本里条目还在，
     // 之后哪个状态帧带全量队列，它就跟着回到列表里。条目对象显式传参，不按下标
     // 回读：splice 之后再读 arr[i]，读到的是下一条或 undefined（单条队列的删除
     // 空转不发，多条队列误发下一条的 id）（用户实锤「编辑掉的测试1 复活在待发送区
@@ -1249,7 +1154,7 @@ function buildClaudeHarnessTab(opts = {}) {
       } catch(_) {}
       try {
         _hgPeerStaleSweep();   // >30min 标疑似残留并停表
-        _hgFlow.querySelectorAll('.h-switch[data-peer]:not([data-done]):not([data-stale]):not([data-unknown]), .h-tool.h-vision[data-peer]:not([data-done]):not([data-stale]):not([data-unknown])').forEach(rl => {
+        _hgFlow.querySelectorAll('.h-switch[data-peer]:not([data-done]):not([data-stale]):not([data-unknown])').forEach(rl => {
           if (!rl._peerTimer) _hgPeerTimerStart(rl, +(rl.dataset.t0 || 0) || Date.now());
         });
       } catch(_) {}
@@ -1299,7 +1204,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // manual=用户手动打开/重开的窗格——回合终结不自动收起，
   // 只有 ✕ 手动关；自动弹出的窗格（Task 起跑）保持原行为（回合终结收起）。
   // 历史子代理回放窗格——数据源是子代理自己的转写（独立 session
-  // jsonl，经 /subagent_replay 按 agentId 取），不是内存事件流；切会话快照
+  // jsonl，经子代理自己的投影按代理号取），不是内存事件流；切会话快照
   // 往返后内容随 DOM 保留，仍可重开重拉（源在转写，永远可重建）
   // 不可回放结论记忆（agentId 全局唯一作键）——found=false 即转写
   // 文件不存在（旧会话/被清理/跨会话协作），重拉永远同结果；记入本集后
@@ -1332,9 +1237,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // 在（快照恢复），完成信号直达本函数也能定格；aidForce=完成信号自带的
   // agentId（tool_result 文本提取 / task_notification.task_id），档案缺失时
   // hgSubr 靠它补上。
-  // 运行中子代理的思考增量轮询：CLI 的 stream-json 不转发子代理 thinking，
-  // 只能按 2 秒节奏去转写里追新增字节（_subThinkPollTick 走 subagent_replay）。
-  // subTail 存每个 agentId 已消费到的 offset，防重复喂
+  // 旧窗格的自愈轮询（_subThinkPollTick）：冻住的旧窗格补行数校对重建。会话流的窗格
+  // 不靠它——子代理的思考经子投影的帧逐字到，不用去转写里追字节
   _HG.subTail = {};        // agentId → 已消费字节 offset
   // collab 全喂判定：档案 collab 且其派发行确为 SendMessage（peerSent 在档）
   // ——只有 SendMessage 续派才保证「独立会话、本会话无事件流」（轮询是唯一
@@ -1539,24 +1443,7 @@ function buildClaudeHarnessTab(opts = {}) {
         const ok = await hgConfirm('删除会话', '删除后该会话从列表移除（~/.claude 转写保留）。确定删除？');
         if (!ok) return;
         await fetch('/api/harness/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sid})});
-        delete _HG.cache[sid];
-
-        if (_HG.tasksBy) delete _HG.tasksBy[sid];      // A组T2：v216 桶随删清
-        if (_HG.liveAgentsBy) delete _HG.liveAgentsBy[sid];
-        delete _HG.attsBy[sid];   // 暂存附件随会话清
-        delete _HG.queues[sid];   // 排队草稿随会话清
-        // 上下文窗口/坏数据阈值是按 sid 的两张映射，删除会话不回收会随
-        // 会话总数单调增长（同 sid 被重新 attach 还会命中已删遗留值）
-        if (_HG.ctxWinBy) delete _HG.ctxWinBy[sid];
-        if (_HG.ctxBadMaxBy) delete _HG.ctxBadMaxBy[sid];
-        if (_HG.modelBySid) delete _HG.modelBySid[sid];
-        // 子代理 tab 记忆也按 sid 存，删除会话时回收（同 ctxWinBy，
-        // 不删会随会话总数单调增长，且同 sid 重建时认领到已删的旧 tab）
-        try { _subActiveBySidForget(sid); } catch (_) {}
-        // v4 权威快照垫片键随会话删清（数十~数百 KB/会话，
-        // WebView2 同源 ~5MB 配额，不删则冷启垫片静默失效）
-        try { localStorage.removeItem('hg_v4snap:' + sid + ':main'); } catch(_) {}
-        try { localStorage.removeItem('hg-open:' + sid); localStorage.removeItem('hg-ctx:' + sid); } catch(_) {}   // 连开合/用量记录一起清
+        dropSessionRecords(sid);
         if (_HG.sid === sid) switchTo(null); else refreshSessions();
       } else if (act.dataset.act === 'rename') {
         const s = _HG.sessions.find(x => x.sid === sid);
@@ -1716,7 +1603,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 只在 tab 存续期拉一次的话，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
   // 多方案并存（用户令）：菜单按方案分组——任一会话可以切到任一方案的任一
-  // 模型。后端 groups 的每一项是一个方案 {name, active, models: [{id, ctx, vision, default}]}
+  // 模型。后端 groups 的每一项是一个方案 {name, active, models: [{id, ctx, default}]}
   function _hgModelMenu() {
     const groups = (_HG.models.groups || []).filter(g => (g.models || []).length);
     const cur = _HG.model || _HG.models.default;
@@ -1726,15 +1613,13 @@ function buildClaudeHarnessTab(opts = {}) {
       const win = _hgWinTag(m.ctx);
       return `<div class="hg-pop-item${on ? ' on' : ''}" data-model="${esc(m.id)}" data-conn="${esc(g.name)}"><b>${esc(m.id)}</b>${
         win ? `<span>${esc(win)} 窗口</span>` : ''}${
-        m.vision === true ? `<span title="多模态：可直接读图">${_HG_EYE} 多模态</span>` : ''}${
         m.default ? '<span>默认</span>' : ''}</div>`;
     };
     if (!groups.length) {
       // 后端没给分组（没有方案、只有手填的 settings.json）：与原来一样平铺
       return (_HG.models.models || []).map(m =>
         `<div class="hg-pop-item${m === cur ? ' on' : ''}" data-model="${esc(m)}"><b>${esc(m)}</b>${
-          (_HG.models.mm || []).includes(m) ? `<span title="多模态：可直接读图">${_HG_EYE} 多模态</span>` : ''
-        }${m === _HG.models.default ? '<span>默认</span>' : ''}</div>`).join('')
+        m === _HG.models.default ? '<span>默认</span>' : ''}</div>`).join('')
         || '<div class="hg-pop-empty">读取 settings.json 模型映射失败</div>';
     }
     return groups.map(g => {
@@ -1794,10 +1679,7 @@ function buildClaudeHarnessTab(opts = {}) {
       _HG.perm = pe.dataset.perm || 'auto';
       permChipLabel();
       if (!_HG.dirty) {
-        if (_HG.sid) {
-          fetch('/api/harness/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sid: _HG.sid})}).catch(() => {});
-          switchTo(null);
-        }
+        dropFreshSession();
         showBanner('权限「' + _HG_PERMS[_HG.perm] + '」将用于当前新会话', 2400);
       } else showBanner('当前会话已有对话，权限将在新建会话生效', 2800);
       closePop(); return;
@@ -1807,10 +1689,7 @@ function buildClaudeHarnessTab(opts = {}) {
       _HG.thinkLv = tk.dataset.think || null;
       thinkChipLabel();
       if (!_HG.dirty) {
-        if (_HG.sid) {
-          fetch('/api/harness/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sid: _HG.sid})}).catch(() => {});
-          switchTo(null);
-        }
+        dropFreshSession();
         showBanner('思考等级「' + (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + '」将用于当前新会话', 2400);
       } else showBanner('当前会话已有对话，思考等级将在新建会话生效', 2800);
       closePop(); return;
@@ -1975,44 +1854,7 @@ function buildClaudeHarnessTab(opts = {}) {
     }
   }
 
-  // ==================== 识图状态指示（简化）====================
-  // 识图会话退役、MCP 接管后，识图过程直接显示在对话流里（识图折叠卡：
-  // 转交 + 等待秒表，回传到达后定格并把结论写进卡里），无需 3s 轮询/冒泡/
-  // 状态机——按钮只静态反映开关态。
-  set_visIndEl(_hgQ('[data-hg-visind]'));
-  set_visBtnEl(_hgQ('[data-hg-vision]'));
-  if (visIndEl) visIndEl.style.display = 'none';   // 顶栏指示器退役
-  paintVisionBtn();
-  _hgPollBoot();   // 周期请求：会话列表、上下文用量、忙闲自愈、识图按钮、子代理转写尾部
-
-  // ==================== 识图配置（：MCP 后端）====================
-  // 识图双通道：主通道=网关内置 mcp__4_5v_mcp__analyze_image
-  // （服务端执行）；兜底=本地 mcp__vision__analyze_image（harness_vision_mcp，
-  // 主通道失败后传本地路径）。此处配置的是兜底通道的模型/端点映射/提示词。
-  // 这里配置 MCP 的识图模型/端点映射/提示词——多方案适配：不同 base_url
-  // 方案可各配各的识图模型（网关端点配网关自己的模型系、bigmodel 配 glm 系）。
-  // 配置即行为：MCP 每次调用时读盘，改完即刻生效，无需重启会话。
-  _hgQ('[data-hg-vision]').onclick = async () => {
-    let j = null;
-    try { j = await (await fetch('/api/harness/vision')).json(); } catch(_) {}
-    if (!j || !j.ok) { showBanner('读取识图配置失败', 3000, true); return; }
-    const saved = await hgVisionManager(j);
-    if (saved === null) return;                 // 取消不动
-    try {
-      const r = await fetch('/api/harness/vision', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify(saved)});
-      const jr = await r.json();
-      if (!jr.ok) { showBanner(jr.err || '保存失败', 3000, true); return; }
-      // 后端已同步激活方案快照的识图配置（来回切方案不再还原）；
-      // 同步失败显式告警。
-      const vs = (jr.vision || {});
-      showBanner((saved.enabled ? '识图配置已保存（MCP 通道，即刻生效）' : '识图已关闭')
-        + (vs.synced ? '，方案「' + vs.synced + '」快照已同步' : ''), vs.sync_err ? 7000 : 3000);
-      if (vs.sync_err) showBanner(vs.sync_err, 7000, true);
-    } catch(e) { showBanner('保存失败：' + e, 3000, true); }
-  };
-  // 识图配置界面：开关 + MCP 识图模型 + 端点映射 + 提示词 +
-  // 真多模态名单（可恢复默认）。返回对象=保存；null=取消。
+  _hgPollBoot();   // 周期请求：会话列表、上下文用量、忙闲自愈、子代理转写尾部
 
   // ==================== 子代理模型配置（三角色面板退役后只剩这一项）====================
   // 通用子代理（会话用 Task 派出去、定义里没写 model 的那一类）用哪个模型——每个
@@ -2114,14 +1956,119 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== 初始 ====================
   showWelcome();
   _hgDrawCtxRing(0, 0);   // 启动占位：分母未知（0=等 /ctx），放 256K 会被实时链当分母画假百分比
-  (async () => {
-    await refreshSessions();
-    const last = _HG.sessions.find(s => s.has_history);
-    if (last) switchTo(last.sid);
-    else _hgInput.focus();
-  })();
+  // 启动停在欢迎界面、不自动选中会话（用户拍板「不在自动选中一个会话，默认显示claude的欢迎界面」）：
+  // 点哪个会话，哪个走首屏那条路——先出尾部一窗，更早的随后补
+  refreshSessions().catch(() => {}).finally(() => _hgInput.focus());
   return _hgConn;
 }
+
+  // 打开聊天流里点到的文档路径。单独放在外面：buildClaudeHarnessTab 已经超线，不再往里加。
+  //   · 相对路径按当前会话的项目目录解析（_HG.cwd）
+  //   · 先 /api/file_info 确认存在，不存在就提示、不开标签。提示里写明实际去找的是哪个完整路径（用户在另一台
+  //     电脑遇到过「AI出的文档路径是相对路径，我还反倒点不开」：光说「文件不存在」看不出是目录不对还是路径被吃坏）
+  //   · 带备选的（路径前面紧贴的汉字被当成目录名剥掉之前的那一个，见 doc/view/linkify.js 的 hanLead）主路径
+  //     找不到再试它
+  async function _hgDocLinkOpen(el) {
+    const attr = (n) => { try { return decodeURIComponent(el.getAttribute(n) || ''); } catch (_) { return null; } };
+    const path = attr('data-doc-open');
+    if (!path) return;
+    const at = attr('data-doc-at') || '';
+    const alt = attr('data-doc-open-alt') || '';
+    // 相对路径 → 绝对（Windows 盘符、UNC、根路径开头的视为已经是绝对路径）；分隔符统一成反斜杠
+    const toAbs = (p) => (/^[A-Za-z]:[\\/]/.test(p) || /^\\\\/.test(p) || /^\//.test(p)) ? p
+      : ((_HG && _HG.cwd) ? _HG.cwd.replace(/[\\/]+$/, '').replace(/\//g, '\\') + '\\' + p.replace(/^[\\/]+/, '').replace(/\//g, '\\') : p);
+    const tries = [toAbs(path)];
+    if (alt) tries.push(toAbs(alt));
+    const DV = DocView;
+    if (!DV || !DV.openInHarness) { showBanner('文档预览模块未加载', 3000); return; }
+    try {
+      let found = '';
+      for (const p of tries) {
+        const r = await fetch('/api/file_info', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: p }),
+        });
+        const j = await r.json();
+        if (j && j.ok) { found = p; break; }
+      }
+      if (!found) { showBanner('文件不存在：' + tries.join('；也没有：'), 4200); return; }
+      await DV.openInHarness(found, { at, by: 'user' });
+    } catch (err) {
+      showBanner('打开失败：' + String((err && err.message) || err).slice(0, 120), 4000);
+    }
+  }
+
+  // 消息上的动作：图片 chip 预览、用户消息的复制 / 重发 / 编辑、回复的复制。从流级点击委托里搬出来——
+  // 那个函数太长，而这一段要跟着两种画法一起改。
+  function _hgMsgAct(e) {
+    // 附件图片 chip → Lightbox
+    const img = e.target.closest('[data-img]');
+    if (img) openLightbox(img.dataset.img);
+    // 用户消息复制（原文，含 markdown 源）
+    const uc = e.target.closest('.h-ucopy');
+    if (uc) {
+      const m = uc.closest(_MSG_USER);
+      // (F6):纯图消息 rtext 为空——取气泡渲染文本(占位文案),不复制空串
+      const ut = (m?.dataset.rtext || '').trim() ||
+                 ((m?.querySelector('.h-bubble, .fl-bubble') || m)?.textContent || '').trim();
+      Promise.resolve(copyText(ut)).then(okFlag => {
+        if (!okFlag) return;   // (F5):复制失败不亮 ✓
+        uc.textContent = '✓';
+        setTimeout(() => { uc.innerHTML = ICO16.clipboard; }, 900);
+      });
+      return;
+    }
+    // 用户消息重发（气泡右上刷新钮）——同内容再走一遍发送管线
+    const rb = e.target.closest('.h-resend');
+    // 只读模式无变更类操作（重发/编辑走输入态，RO 内拦截）
+    if (rb && _HG.readonly) { showBanner('只读模式下不能重发', 2000, true); return; }
+    if (rb) {
+      // Agent Teams：成员会话只听负责人的——重发是 send 与 dispatch 之外的第三个入口
+      //（忙时直接进排队账本），进来先拦（chatctl.sendRefusedByTeam）
+      if (sendRefusedByTeam()) return;
+      const m = rb.closest(_MSG_USER);
+      let atts = null;
+      try { atts = JSON.parse(m?.dataset.ratts || 'null'); } catch(_) {}
+      const text = m?.dataset.rtext || '';
+      if (_HG.busy) queuePush({ text, images: atts?.images || [], files: atts?.files || [] });
+      else dispatch(text, atts?.images || [], atts?.files || [], true);
+      return;
+    }
+    // AI 消息复制（渲染后纯文本走剪贴板）——hover 下方浮现的 📋
+    const cb = e.target.closest('.h-acopy');
+    if (cb) {
+      const m = cb.closest(_MSG_ASST);
+      const t = (_asstBody(m)?.textContent || m?.dataset.rtext || '').trim();
+      if (!t) return;   // (F6):无可复制内容不动作
+      Promise.resolve(copyText(t)).then(okFlag => {
+        if (!okFlag) return;   // (F5):复制失败不亮 ✓
+        cb.textContent = '✓';
+        setTimeout(() => { cb.innerHTML = ICO16.clipboard; }, 900);
+      });
+      return;
+    }
+    // 编辑后重发——原文与附件填回输入框，改完正常发送
+    const eb = e.target.closest('.h-edit');
+    // 只读模式拦截（编辑后重发属变更态）
+    if (eb && _HG.readonly) { showBanner('只读模式下不能编辑重发', 2000, true); return; }
+    if (eb) {
+      const m = eb.closest(_MSG_USER);
+      let atts = null;
+      try { atts = JSON.parse(m?.dataset.ratts || 'null'); } catch(_) {}
+      _hgInput.value = m?.dataset.rtext || '';
+      _hgInput.style.height = 'auto';
+      _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
+      _HG.atts = [];
+      (atts?.images || []).forEach(p => _HG.atts.push(
+        { name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg: true }));
+      (atts?.files || []).forEach(p => _HG.atts.push(
+        { name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg: false }));
+      renderAtts();
+      _hgInput.focus();
+      _hgScrollBottom();
+    }
+  }
 
   // ==================== 回合导航轨（ZCode ConversationTurnNavigator 同款）====================
   // 会话左缘竖向刻度轨：每条用户提问一枚刻度，悬停 title 预览、点击跳转到该
@@ -2140,11 +2087,14 @@ function buildClaudeHarnessTab(opts = {}) {
     // 是常态——别把窗口外回合列成无 DOM 死刻度（165 枚点了没反应），
     // 轨会被灌爆。窗口外回合的入口是归档条→只读模式，轨只显示 DOM 在场的回合。
     // ② 已渲染区：flow 里的 user 气泡（盖章或快照旧 DOM 都认）
-    _hgFlow.querySelectorAll('.h-msg.user').forEach(el => {
+    _hgFlow.querySelectorAll(_MSG_USER).forEach(el => {
       // turnHi 是可重定位的稳定标识——v4 重建 DOM 后
       // el 引用失联时按 data-turn-hi 重找（见 _hgRailBind），不再存死引用
       items.push({ hi: +(el.dataset.turnHi || -1), key: el.dataset.turnHi || '',
-        el, txt: (el.textContent || '').replace(/\s+/g, ' ').trim() });
+        el,
+        // 新画法的用户气泡上还挂着附件 chip 与操作按钮，悬停预览只取气泡里的字
+        txt: ((el.querySelector('.h-bubble, .fl-bubble') || el).textContent || '')
+          .replace(/\s+/g, ' ').trim() });
     });
     if (items.length < 2) {
       rail.classList.remove('show'); rail.innerHTML = '';
@@ -2263,7 +2213,7 @@ function buildClaudeHarnessTab(opts = {}) {
     // el 失联但 data-turn-hi 还在）②重找失败再全量重同步一次按序号重取
     // ③仍失败给可见反馈（「点了没反应」是这类缺陷最难自助定位的形态）
     if ((!it.el || !it.el.isConnected) && it.key) {
-      const rel = _hgFlow.querySelector(`.h-msg.user[data-turn-hi="${it.key}"]`);
+      const rel = _hgFlow.querySelector(`.h-msg.user[data-turn-hi="${it.key}"], .fl-user[data-turn-hi="${it.key}"]`);
       if (rel) it.el = rel;   // 顺手修缓存
     }
     if (!it.el || !it.el.isConnected) {
@@ -2271,7 +2221,7 @@ function buildClaudeHarnessTab(opts = {}) {
       it = (_HG.railItems || [])[+t.dataset.rk];
       if (!it) return;
       if ((!it.el || !it.el.isConnected) && it.key) {
-        const rel2 = _hgFlow.querySelector(`.h-msg.user[data-turn-hi="${it.key}"]`);
+        const rel2 = _hgFlow.querySelector(`.h-msg.user[data-turn-hi="${it.key}"], .fl-user[data-turn-hi="${it.key}"]`);
         if (rel2) it.el = rel2;
       }
       if (!it.el || !it.el.isConnected) {

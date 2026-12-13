@@ -23,6 +23,7 @@ import { nnBindWikiClick, nnExportMd } from './editor/notes-nav.js';
 import { tsSearchIn } from './editor/tree-search.js';
 import { _HG } from './harness/base.js';
 import { newChat, send, stopGen } from './harness/chatctl.js';
+import { buildClaudeHarnessTab } from './harness/main.js';
 import { switchTo } from './harness/sessions.js';
 import { _hgFlow, _hgInput } from './harness/state.js';
 import { set__hgFlow, set__hgInput } from './harness/state.js';
@@ -45,6 +46,7 @@ const LIVE = [
   '_vcsReload',
   '_vcsStashDialog',
   '_vcsTagsDialog',
+  'buildClaudeHarnessTab',
   'buildDiffViewerTab',
   'buildHexViewerTab',
   'buildProxyTab',
@@ -83,6 +85,7 @@ const REG = {
   _vcsReload: () => _vcsReload,
   _vcsStashDialog: () => _vcsStashDialog,
   _vcsTagsDialog: () => _vcsTagsDialog,
+  buildClaudeHarnessTab: () => buildClaudeHarnessTab,
   buildDiffViewerTab: () => buildDiffViewerTab,
   buildHexViewerTab: () => buildHexViewerTab,
   buildProxyTab: () => buildProxyTab,

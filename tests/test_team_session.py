@@ -78,9 +78,6 @@ def test_team_role_is_lead_member_or_none():
     assert _mk(team=False)._team_role() is None, "关了团队：什么都不带"
     m = _mk(team=False, team_root="root-1", team_name="worker#1")
     assert m._team_role() == "member" and m.team is True, "是成员就一定是团队会话"
-    v = _mk()
-    v.is_vision = True
-    assert v._team_role() is None, "识图后台会话永远不是团队成员"
 
 
 def test_member_flags_are_normalised():
@@ -493,11 +490,13 @@ def test_replayed_team_notes_stay_team_notes_even_when_marked_as_meta(tmp_path, 
         note + "worker#1 完成了任务 task-1", note + "reviewer#1 审核任务 task-2：FAIL"]
 
 
-def test_replay_projection_gives_system_notes_their_subtype(tmp_path, monkeypatch):
-    """v4 投影冷建（刷新 / 重开会话）把回放行落成 marker：系统提示行要带子类型——
-    前端只画 task-notification（用户拍板 a39，实时侧就带着），别的注入提示不画。
-    不带的话刷新之后任务通知行会消失。团队通知在实时侧就不画，回放侧同样不画。"""
-    from src.harness import v4hub as VH
+def test_rebuilt_projection_opens_a_sourced_turn_for_each_waking_note(tmp_path, monkeypatch):
+    """刷新 / 重开会话后，历史里的系统提示行按「它叫醒的是哪一种回合」落成带来源的
+    回合头（用户拍板「独立回合，带来源头」）：后台任务完成开 backgroundResult 回合，
+    成员答复的团队通知开 team_notice 回合；纯注入的系统提醒不占位。被叫醒那一轮的
+    助手回复归在最后一个回合里。这个会话没有日志、水位也是 0——历史只在转写上，
+    照样要重建出来。"""
+    from src.harness import v4rebuild as RB
     from src.harness.v4feed import V4Feed
     note = S.TEAM_NOTE_PREFIX
 
@@ -515,12 +514,13 @@ def test_replay_projection_gives_system_notes_their_subtype(tmp_path, monkeypatc
          "message": {"content": [{"type": "text", "text": "收到。"}]}}))
     assert [ln.get("kind") for ln in lines if ln["role"] == "sysnote"] == [
         "task-notification", "system-reminder", "team-note"], "前提：三条都是系统提示行"
+    assert s.log.last_seq == 0 and not s.log.journal_scan()["exists"], "前提：没有日志"
     feed = V4Feed(epoch="E1", wseq_base=0)
-    VH._hydrate_main(feed, s)
-    proj = feed.snap["rows"]
-    assert [(r["mkind"], r.get("skind")) for r in proj if r["kind"] == "marker"] == [
-        ("sysnote", "task-notification"), ("sysnote", ""), ("sysnote", "")]
-    assert len([r for r in proj if r["kind"] == "turn_header"]) == 1, "系统提示行都不新开回合"
+    assert RB.rebuild_main(feed, s), "转写上有历史，重建就该有产出"
+    assert [(r["kind"], r["turnId"], r.get("origin")) for r in feed.snap["rows"]] == [
+        ("turn_header", "h1", "userInput"), ("user_input", "h1", None),
+        ("turn_header", "h2", "backgroundResult"),
+        ("turn_header", "h3", "team_notice"), ("assistant_text", "h3", None)]
 
 
 def test_merge_note_dedups_lines_and_keeps_the_order_of_arrival():
@@ -958,10 +958,10 @@ def test_the_stop_button_halts_the_team_but_send_now_does_not(mem, monkeypatch):
 # ---------------------------------------------------------------- 引导词指纹
 
 def test_bridge_fp_changes_with_the_team_text():
-    base = B._bridge_fp("glm-5.3", "glm-5.3")
-    assert base == B._bridge_fp("glm-5.3", "glm-5.3", team_text="")
-    assert base != B._bridge_fp("glm-5.3", "glm-5.3", team_text=B.team_lead_bridge_text())
-    assert (B._bridge_fp("glm-5.3", "glm-5.3", team_text=B.team_lead_bridge_text())
-            != B._bridge_fp("glm-5.3", "glm-5.3", team_text=B.team_member_bridge_text()))
-    assert (B._bridge_fp("glm-5.3", "glm-5.3", team_text="甲")
-            == B._bridge_fp("glm-5.3", "glm-5.3", team_text="甲")), "同样的词同一个指纹"
+    base = B._bridge_fp()
+    assert base == B._bridge_fp(team_text="")
+    assert base != B._bridge_fp(team_text=B.team_lead_bridge_text())
+    assert (B._bridge_fp(team_text=B.team_lead_bridge_text())
+            != B._bridge_fp(team_text=B.team_member_bridge_text()))
+    assert (B._bridge_fp(team_text="甲")
+            == B._bridge_fp(team_text="甲")), "同样的词同一个指纹"

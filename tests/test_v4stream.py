@@ -1,0 +1,741 @@
+# -*- coding: utf-8 -*-
+"""逐字流式（思考 / 正文打字机）的后端。
+
+被测三块：
+  1. V4Feed.stream：CLI 的逐字流式帧归到思考 / 正文行上（row.delta），按批提交、不占
+     真实序号；定稿帧到了把这一行换成全文——实时逐字流出时占的行不另起一行。
+  2. HarnessSession 读线程：流式帧攒时间窗、不进事件日志；别的帧处理前先冲；定稿的
+     助手消息带着各个块流出过的起止毫秒落日志（timing），重放时思考时长不丢。
+  3. v4hub.v4_stream_main：没人订阅不归约；冷建进行中丢弃。
+
+核心判据是「实时 = 重建」：同一段会话，实时逐字看完的投影与重启后从日志重放出来的投影
+逐字段相等。
+
+写盘：只在本文件的沙箱（tmp_path，测试身份下钉在工程内的 .temp）里建持久日志与投递
+序号文件，落盘位置由被测模块自己报出来核对。不起 CLI、不起外部命令、不联网。
+"""
+import inspect
+import io
+import json
+import os
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+os.environ.setdefault("FC_TEST_CHILD", "1")
+# 必须是本文件的第一处 src 导入：app_state 的测试自隔离在导入期把临时目录钉进
+# 工程内的 .temp（conftest.py 只设了标记，不触发它）
+import src.app_state as _app_state  # noqa: E402,F401
+import src.eventlog.store as ES  # noqa: E402
+from src.eventlog.log import SessionEventLog  # noqa: E402
+import src.harness.session as hs  # noqa: E402
+from src.harness import v4feed as F  # noqa: E402
+from src.harness import v4hub as H  # noqa: E402
+from src.harness import v4rebuild as RB  # noqa: E402
+from src.harness.session import HarnessSession  # noqa: E402
+
+TICK = 0.05          # 读线程的时间窗（秒），与 HarnessSession.STREAM_TICK 同值
+
+
+# ---------------------------------------------------------------- 夹具
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    """持久日志与投递序号文件的落盘位置全钉进本用例的沙箱。被测代码从哪写盘由它自己
+    报出来核对，不看这里设过的变量。"""
+    root = os.path.realpath(str(tmp_path))
+    assert not root.lower().startswith("c:"), root       # 测试的任何产物都不落 C 盘
+    wseq, journal = os.path.join(root, "wseq"), os.path.join(root, "journal")
+    os.makedirs(wseq)
+    os.makedirs(journal)
+    monkeypatch.setattr(ES, "_WSEQ_DIR", wseq)
+    monkeypatch.setattr(ES, "_JOURNAL_DIR", journal)
+    monkeypatch.setattr(F.V4Feed, "_boot_path",
+                        staticmethod(lambda: os.path.join(wseq, "BOOT")))
+    monkeypatch.setattr(F.V4Feed, "_boot", 0)
+    with F.V4Feed._hwm_lock:
+        F.V4Feed._hwm.clear()
+    used = []
+
+    def want(sid):
+        """登记订阅意向；用例结束把这个会话在枢纽里的东西全部摘掉。"""
+        H.v4_main_want(sid)
+        used.append(sid)
+        return sid
+
+    yield types.SimpleNamespace(root=root, want=want)
+    for sid in used:
+        H.v4_drop_session(sid)
+    for table in (H._main_feeds, H._main_wanted, H._building, H._building_pending,
+                  H._empty_feeds):
+        table.clear()
+    with F.V4Feed._hwm_lock:
+        F.V4Feed._hwm.clear()
+
+
+def _assert_writes_stay_in(box):
+    """落盘位置自报：被测模块此刻认的两个目录都在沙箱内、都不在 C 盘。"""
+    for p in (os.path.realpath(ES._WSEQ_DIR), os.path.realpath(ES._JOURNAL_DIR)):
+        assert p.startswith(box.root) and not p.lower().startswith("c:"), p
+
+
+def _differ(a, b):
+    """两份投影逐字段比。"""
+    return json.dumps(a, sort_keys=True, ensure_ascii=False) != \
+        json.dumps(b, sort_keys=True, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- 帧的形态
+# 与 CLI 本体里的构造逐字对得上：content_block_start 的思考块 / 正文块初始都是空串，
+# delta 的键是 thinking / text / partial_json。
+
+THINK0 = {"type": "thinking", "thinking": "", "signature": ""}
+TEXT0 = {"type": "text", "text": "", "citations": None}
+
+
+def _start(i, cb):
+    return {"type": "content_block_start", "index": i, "content_block": cb}
+
+
+def _think(i, text):
+    return {"type": "content_block_delta", "index": i,
+            "delta": {"type": "thinking_delta", "thinking": text,
+                      "estimated_tokens": None}}
+
+
+def _text(i, text):
+    return {"type": "content_block_delta", "index": i,
+            "delta": {"type": "text_delta", "text": text}}
+
+
+def _json(i, piece):
+    return {"type": "content_block_delta", "index": i,
+            "delta": {"type": "input_json_delta", "partial_json": piece}}
+
+
+def _stop(i):
+    return {"type": "content_block_stop", "index": i}
+
+
+MSG_START = {"type": "message_start",
+             "message": {"id": "msg_1", "type": "message", "role": "assistant",
+                         "model": "m", "content": [], "stop_reason": None}}
+MSG_STOP = {"type": "message_stop"}
+PING = {"type": "ping"}
+
+
+def _think_run(pieces, t0=1000, step=10):
+    """一个思考块逐字流出的全部帧 [(事件, 毫秒), …]，与它流出过的起止毫秒。"""
+    frames = [(MSG_START, t0), (_start(0, THINK0), t0 + 1)]
+    first = t0 + 2
+    for k, p in enumerate(pieces):
+        frames.append((_think(0, p), first + step * k))
+    end = first + step * (len(pieces) - 1) + 50
+    frames += [(_stop(0), end), (MSG_STOP, end + 1)]
+    return frames, [first, end]
+
+
+def _final(*blocks, model="m"):
+    return {"type": "assistant", "message": {"model": model, "content": list(blocks)}}
+
+
+def _env(seq, typ, turn="t1", data=None, ts=1000, **top):
+    env = {"seq": seq, "ts": ts, "epoch": "e1", "sid": "s1", "turn": turn,
+           "kind": "event" if typ == "cli_stream" else typ, "type": typ}
+    if data is not None:
+        env["data"] = data
+    env.update(top)
+    return env
+
+
+def _reasoning(feed):
+    return [r for r in feed.snap["rows"] if r["kind"] == "reasoning"]
+
+
+# ---------------------------------------------------------------- 归约器
+
+def test_streaming_text_takes_one_row_and_appends_to_it(box):
+    feed = F.V4Feed(epoch="e1")
+    frames, span = _think_run(["先看", "一下"])
+    feed.stream(frames, turn="t1")
+    assert [r["kind"] for r in feed.snap["rows"]] == ["turn_header", "reasoning"]   # 头在行前
+    row, = _reasoning(feed)
+    assert (row["kind"], row["turnId"], row["text"], row["streaming"]) == \
+        ("reasoning", "t1", "先看一下", True)
+    assert (row["at"], row["atSeq"]) == (span[0], 0)     # 时刻 = 第一个字；流式帧不占真实序号
+    assert not feed._seq_set
+    before = feed.snap["seq"]
+    feed.stream([(_think(0, "。"), span[1] + 5)], turn="t1")
+    row, = _reasoning(feed)                             # 还是那一行，没有另起一行
+    assert row["text"] == "先看一下。"
+    assert feed.snap["seq"] == before + 1               # 每一批占一条投递序号
+    assert not feed._seq_set                            # 真实序号的判重集始终没被碰
+    # 对照：真实事件照旧登记判重——上面那句「判重集是空的」不是恒真
+    feed.ingest(_env(7, "turn_complete"))
+    assert feed._seen_seq(7)
+
+
+def test_final_frame_replaces_the_streamed_row_and_keeps_how_long_it_streamed(box):
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "turn_started", data={"origin": "userInput"}))
+    frames, span = _think_run(["想"] * 5)
+    feed.stream(frames, turn="t1")
+    final = _final({"type": "thinking", "thinking": "想想想想想", "signature": "sig"})
+    feed.ingest(_env(2, "cli_stream", data=final, ts=span[1] + 100, timing={"0": span}))
+    assert [r["kind"] for r in feed.snap["rows"]] == ["turn_header", "reasoning"]   # 没再添一行
+    row = feed.snap["rows"][1]
+    assert (row["text"], row["streaming"]) == ("想想想想想", False)
+    assert (row["at"], row["atSeq"], row["durMs"]) == (span[0], 0, span[1] - span[0])
+    assert feed._stream == {}                           # 这一条消息的块表清掉了
+    # 订阅帧里这一行是「整行替换」：迟到的客户端从起点拉，拉到的也是定稿后的样子
+    deltas, _to = feed.frames_after(feed._wseq_base)
+    assert deltas[-1]["op"] == "row.upserted" and deltas[-1]["row"]["text"] == "想想想想想"
+
+
+def test_final_frame_without_timing_looks_like_it_always_did(box):
+    """日志开始记之前的历史、合成出来的事件没有 timing：行的时刻与序号是定稿帧的，
+    时长不知道。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "cli_stream", ts=5000,
+                     data=_final({"type": "thinking", "thinking": "旧会话的思考"})))
+    row, = _reasoning(feed)
+    assert (row["text"], row["streaming"], row["durMs"]) == ("旧会话的思考", False, 0)
+    assert (row["at"], row["atSeq"]) == (5000, 1)
+    # 对照：带 timing 的同一帧，时刻与时长取自它——上一条断言不是「恒等于定稿帧」
+    feed2 = F.V4Feed(epoch="e2")
+    feed2.ingest(_env(1, "cli_stream", ts=5000,
+                      data=_final({"type": "thinking", "thinking": "旧会话的思考"}),
+                      timing={"0": [4000, 4900]}))
+    row2, = _reasoning(feed2)
+    assert (row2["at"], row2["atSeq"], row2["durMs"]) == (4000, 0, 900)
+
+
+def test_whitespace_only_block_never_takes_a_row(box):
+    """整块都是空白的不占行——定稿时这样的块也不落行，两条路径才对得上。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream([(MSG_START, 1), (_start(0, THINK0), 2), (_think(0, "  \n"), 3),
+                 (_think(0, " "), 4), (_stop(0), 5)], turn="t1")
+    assert feed.snap["rows"] == []                     # 一个字都没有：不建行，也不建回合头
+    feed.ingest(_env(1, "cli_stream", data=_final({"type": "thinking", "thinking": "  \n "})))
+    assert _reasoning(feed) == []
+    # 对照：中间出现一个字就建行，空白前缀跟着落进去
+    feed.stream([(MSG_START, 10), (_start(0, THINK0), 11), (_think(0, "\n"), 12)], turn="t1")
+    assert _reasoning(feed) == []
+    feed.stream([(_think(0, "字"), 13)], turn="t1")
+    assert [r["text"] for r in _reasoning(feed)] == ["\n字"]
+
+
+def test_tool_input_is_not_streamed(box):
+    """工具块不逐字：它的行等定稿帧再建。"""
+    feed = F.V4Feed(epoch="e1")
+    tool0 = {"type": "tool_use", "id": "call_1", "name": "Bash", "input": {}}
+    feed.stream([(MSG_START, 1), (_start(0, THINK0), 2), (_think(0, "查"), 3), (_stop(0), 4),
+                 (_start(1, tool0), 5), (_json(1, '{"command": "ls"}'), 6), (_stop(1), 7)],
+                turn="t1")
+    assert [r["text"] for r in _reasoning(feed)] == ["查"]
+    feed.ingest(_env(1, "cli_stream", data=_final(
+        {"type": "thinking", "thinking": "查"},
+        {"type": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "ls"}}),
+        timing={"0": [3, 4]}))
+    think, = _reasoning(feed)
+    tool, = [r for r in feed.snap["rows"] if r["kind"] == "tool_call"]
+    assert (think["text"], think["streaming"]) == ("查", False)
+    assert (tool["kind"], tool["tool"], tool["status"], tool["input"]) == \
+        ("tool_call", "Bash", "running", {"command": "ls"})
+    assert feed._pending_tools.get("call_1") == tool["rowId"]     # 终态配对照旧登记上了
+
+
+def test_interrupt_seals_a_row_that_is_still_streaming(box):
+    feed = F.V4Feed(epoch="e1")
+    frames, _span = _think_run(["想到", "一半"])
+    feed.stream(frames[:4], turn="t1")                # 没等到块结束就被打断
+    assert _reasoning(feed)[0]["streaming"] is True   # 对照：没被打断时它一直是流出中
+    feed.ingest(_env(1, "interrupted", data={"text": ""}))
+    row, = _reasoning(feed)
+    assert (row["streaming"], row["text"]) == (False, "想到一半")     # 半截留着，不再显示成流出中
+
+
+def test_turn_end_seals_streaming_rows_too(box):
+    """没等到定稿帧的行，回合一收口就不再显示成流出中（结果帧、报错收口各一条路）。"""
+    for closer in (_env(9, "cli_stream", data={"type": "result", "subtype": "success"}),
+                   _env(9, "turn_error", data={"brief": "x"})):
+        feed = F.V4Feed(epoch="e1")
+        feed.ingest(_env(1, "turn_started", data={"origin": "userInput"}))
+        frames, _span = _think_run(["半", "截"])
+        feed.stream(frames[:4], turn="t1")
+        assert _reasoning(feed)[0]["streaming"] is True
+        feed.ingest(closer)
+        assert _reasoning(feed)[0]["streaming"] is False
+
+
+def test_streamed_row_left_over_by_a_mismatched_final_frame_is_kept_but_sealed(box):
+    """流式帧与定稿对不上（定稿里没有这一块）：那一行原样留着，只标成不再流。"""
+    feed = F.V4Feed(epoch="e1")
+    frames, _span = _think_run(["对", "不", "上"])
+    feed.stream(frames, turn="t1")
+    feed.ingest(_env(1, "cli_stream", data=_final(
+        {"type": "tool_use", "id": "call_9", "name": "Read", "input": {"file_path": "a"}})))
+    think, = _reasoning(feed)
+    tool, = [r for r in feed.snap["rows"] if r["kind"] == "tool_call"]
+    assert (think["text"], think["streaming"]) == ("对不上", False)
+    assert (tool["kind"], tool["tool"]) == ("tool_call", "Read")
+    assert feed._stream == {}
+
+
+# ---------------------------------------------------------------- 实时 = 重建
+
+def _live(box, sid):
+    """真账本 + 真归约器。emit 是 HarnessSession.emit 里「先落日志、再喂投影」的那一半。"""
+    _assert_writes_stay_in(box)
+    log = SessionEventLog(sid)
+    feed = F.V4Feed(epoch=log.epoch, wseq_base=0)
+    feed.log_store = log
+
+    def emit(item, turn="t1"):
+        feed.ingest(log.emit(item, turn=turn))
+
+    return emit, feed, log
+
+
+def _rebuild(log, sid):
+    """重启之后的形态：新账本续号续代，事件体已经不在了，只能从盘上的日志重放。"""
+    reborn = SessionEventLog(sid)
+    reborn.restore(log.epoch, log.last_seq, log.wseq_hwm)
+    assert reborn.events_after(0) == [], "前提：账本里的事件体已经不在了"
+    cold = F.V4Feed(epoch=reborn.epoch, wseq_base=reborn.wseq_hwm)
+    cold.log_store = reborn
+    sess = types.SimpleNamespace(sid=sid, session_id=None, _turn_id="", busy=False,
+                                 queue_list=lambda self: [], log=reborn)
+    assert RB.rebuild_main(cold, sess), "重建没有产出"
+    return cold, reborn
+
+
+def _one_turn(emit, feed):
+    """一个回合：思考 → 工具 → 工具返回 → 正文，思考与正文各逐字流出。"""
+    emit({"kind": "turn_started", "origin": "userInput"})
+    emit({"kind": "user_echo", "text": "看看这个目录"})
+    frames, span0 = _think_run(["先", "想", "一", "想"], t0=2000)
+    feed.stream(frames, "t1")
+    emit({"kind": "event", "data": _final(
+        {"type": "thinking", "thinking": "先想一想"},
+        {"type": "text", "text": "我来看看"},
+        {"type": "tool_use", "id": "call_1", "name": "Bash", "input": {"command": "ls"}}),
+        "timing": {"0": span0, "1": [span0[1] + 2, span0[1] + 30]}})
+    emit({"kind": "event", "data": {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "call_1", "content": "a.txt\nb.txt"}]}}})
+    body = [(MSG_START, 9000), (_start(0, TEXT0), 9001)]
+    body += [(_text(0, w), 9010 + 40 * k) for k, w in enumerate(["目录", "里有", "两个", "文件。"])]
+    body += [(_stop(0), 9200), (MSG_STOP, 9201)]
+    feed.stream(body, "t1")
+    emit({"kind": "event", "data": _final(
+        {"type": "text", "text": "目录里有两个文件。"}, model="m2"),
+        "timing": {"0": [9010, 9200]}})
+    emit({"kind": "turn_complete"})
+
+
+def _diff_fields(a, b):
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def test_rebuild_from_the_journal_equals_what_was_seen_live(box):
+    emit, feed, log = _live(box, "st-live")
+    _one_turn(emit, feed)
+    seen = feed.snap["rows"]
+    assert [r["text"] for r in _reasoning(feed)] == ["先想一想"]     # 实时确实逐字看到了
+    think = _reasoning(feed)[0]
+    assert (think["durMs"], think["streaming"]) == (2002 + 30 + 50 - 2002, False)
+    assert [r["kind"] for r in seen] == [
+        "turn_header", "user_input", "reasoning", "assistant_text", "tool_call",
+        "assistant_text"]
+    log.store.journal.close()
+
+    cold, _reborn = _rebuild(log, "st-live")
+    assert _differ(seen, [dict(seen[0], rowId=-1)] + seen[1:]), "比对函数失效：改了行号还报相同"
+    bad = [(a.get("rowId"), a.get("kind"), _diff_fields(a, b))
+           for a, b in zip(seen, cold.snap["rows"]) if _differ(a, b)]
+    assert not bad and len(cold.snap["rows"]) == len(seen), bad
+    assert not _differ(feed.snap["state"], cold.snap["state"]), _diff_fields(
+        feed.snap["state"], cold.snap["state"])
+    assert _reasoning(cold)[0]["durMs"] == think["durMs"] > 0          # 时长活过了重启
+
+
+def test_the_rebuilt_duration_comes_from_the_journal(box):
+    """对照：重建出的时长确实来自落盘的那一份——把日志里的 timing 去掉再重放，时长就没了，
+    行的其它字段不变。"""
+    emit, feed, log = _live(box, "st-strip")
+    _one_turn(emit, feed)
+    log.store.journal.close()
+    on_disk = list(log.journal_events(0))                # 盘上的事件
+    stripped = []
+    for env in on_disk:
+        env = dict(env)
+        env.pop("timing", None)
+        stripped.append(env)
+    assert sum(1 for a, b in zip(on_disk, stripped) if "timing" in a) == 2   # 抹掉的是 2 条定稿帧的
+    plain = F.V4Feed(epoch=log.epoch, wseq_base=log.wseq_hwm)
+    for env in stripped:
+        plain.ingest(env)
+    cold, _reborn = _rebuild(log, "st-strip")
+    plain_rows, cold_rows, seen_rows = plain.snap["rows"], cold.snap["rows"], feed.snap["rows"]
+    timed = [r for r in seen_rows if r["kind"] in ("reasoning", "assistant_text")]
+    assert len(timed) == 3                             # 思考一行、正文两行都带 timing
+    for a, b in zip(plain_rows, cold_rows):
+        fields = _diff_fields(a, b)
+        if a["kind"] in ("reasoning", "assistant_text"):
+            assert fields == ["at", "atSeq", "durMs"], fields      # 没有时长、时刻退回定稿帧的
+        else:
+            assert fields == [], fields
+
+
+def test_journal_never_contains_stream_frames(box):
+    """流式帧一条都不进事件日志：盘上只有定稿帧。"""
+    emit, feed, log = _live(box, "st-journal")
+    _one_turn(emit, feed)
+    log.store.journal.close()
+    on_disk = list(log.journal_events(0))
+    types_ = [(x.get("data") or {}).get("type") for x in on_disk if x.get("data")]
+    assert "stream_event" not in types_
+    assert types_.count("assistant") == 2 and "user" in types_      # 对照：定稿帧确实在盘上
+    timing = [x["timing"] for x in on_disk if x.get("timing")]      # 每条定稿的助手消息带着
+    assert len(timing) == 2 and len(timing[0]) == 2                  # 各块的起止毫秒
+    assert all(isinstance(k, str) and len(v) == 2 and 0 <= v[1] - v[0] < 5000
+               for t in timing for k, v in t.items())
+
+
+# ---------------------------------------------------------------- 读线程
+
+class _Script(object):
+    """假的子进程输出：按行吐帧；每读走一行调一次 on_read（用例借此拨时钟）。"""
+
+    def __init__(self, rows, on_read=None):
+        self.rows, self.i, self.on_read = rows, 0, on_read
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.i >= len(self.rows):
+            raise StopIteration
+        row = (json.dumps(self.rows[self.i], ensure_ascii=False) + "\n").encode("utf-8")
+        self.i += 1
+        if self.on_read:
+            self.on_read()
+        return row
+
+
+def _se_frame(ev, **extra):
+    o = {"type": "stream_event", "event": ev}
+    o.update(extra)
+    return o
+
+
+def _loop_session(tmp_path, monkeypatch, rows, on_read=None):
+    """能跑真实 _reader_loop 的最小会话。枢纽的流式挂接点换成记录器：这里要证的是读线程
+    递过来了什么、什么时候递，归约由上面的用例管。"""
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid, s.session_id, s.cwd = "st-loop", "sess-loop", str(tmp_path)
+    s.alive, s.busy, s._busy_lock = True, True, threading.RLock()
+    s.live_model, s.last_result, s.scheme = None, None, None
+    s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
+    s._init_n, s._turn_id = 0, "t-loop"
+    s._doc_watch_inst = None
+    rec = types.SimpleNamespace(emitted=[], batches=[], turns=[], order=[])
+
+    def _emit(o):
+        rec.emitted.append(o)
+        rec.order.append(("emit", (o.get("data") or {}).get("type") or o.get("kind")))
+
+    noop = lambda *a, **k: None      # noqa: E731
+    for name in ("sync_meta", "_turn_end", "_check_peer_lines", "_emit_task_mirror",
+                 "bg_in_flight_clear"):
+        monkeypatch.setattr(s, name, noop, raising=False)
+    monkeypatch.setattr(s, "emit", _emit, raising=False)
+    monkeypatch.setattr(s, "_turn_start", lambda origin="userInput": rec.turns.append(origin),
+                        raising=False)
+    monkeypatch.setattr(hs, "_trace_append", noop)                     # 不落取证日志
+    monkeypatch.setattr(s, "_s_now", lambda: 1000.0, raising=False)    # 时钟不走
+    monkeypatch.setattr(H, "v4_stream_main", lambda sess, frames, turn: (
+        rec.batches.append(list(frames)), rec.order.append(("stream", len(frames)))))
+    s._proc = types.SimpleNamespace(stdout=_Script(rows, on_read), stderr=io.BytesIO(b""),
+                                    poll=lambda: 0)
+    return s, rec
+
+
+def _assistant_frame(rec):
+    return [e for e in rec.emitted if (e.get("data") or {}).get("type") == "assistant"][0]
+
+
+_LOOP_FINAL = _final({"type": "thinking", "thinking": "想好了"}, {"type": "text", "text": "好"})
+
+
+def _loop_rows(extra=(), tail=True):
+    rows = [{"type": "system", "subtype": "init", "session_id": "sess-loop"}] + list(extra)
+    if tail:
+        rows.append({"type": "result", "subtype": "success", "session_id": "sess-loop",
+                     "result": "好"})
+    return rows
+
+
+def _deltas_handed(rec):
+    return [sum(1 for ev, _ts in frames if ev["type"] == "content_block_delta")
+            for frames in rec.batches]
+
+
+def test_reader_flushes_streamed_frames_before_the_final_frame(box, tmp_path, monkeypatch):
+    """定稿帧不许抢在自己的流式帧前面；流式帧不进事件日志；定稿的助手消息带着各块的
+    起止毫秒。"""
+    rows = [_se_frame(MSG_START), _se_frame(_start(0, THINK0))]
+    rows += [_se_frame(_think(0, w)) for w in ["想", "好", "了"]]
+    rows += [_se_frame(_stop(0)), _se_frame(MSG_STOP), _LOOP_FINAL]
+    s, rec = _loop_session(tmp_path, monkeypatch, _loop_rows(rows))
+    s._reader_loop()
+    # 进事件日志的只有 init、定稿帧、结果帧、收口、进程退出（对照：定稿帧在）——流式帧一条都不在
+    assert [kind for tag, kind in rec.order if tag == "emit"] == \
+        ["system", "assistant", "result", "turn_complete", "exit"]
+    last_stream = max(i for i, x in enumerate(rec.order) if x[0] == "stream")
+    first_final = rec.order.index(("emit", "assistant"))
+    assert last_stream < first_final                    # 流式帧全部先于定稿帧进了投影
+    handed = [(ev, ts) for frames in rec.batches for ev, ts in frames]
+    assert [ev for ev, _ts in handed] == [r["event"] for r in rows if "event" in r]   # 一帧不少
+    assert s._sq == []                                  # 冲干净了
+    final = _assistant_frame(rec)
+    stamps = {json.dumps(ev, sort_keys=True): ts for ev, ts in handed}
+    think = [_think(0, w) for w in ["想", "好", "了"]]
+    first = stamps[json.dumps(think[0], sort_keys=True)]
+    last = stamps[json.dumps(_stop(0), sort_keys=True)]
+    assert final["timing"] == {"0": [first, last]} and last >= first
+
+
+def test_reader_waits_for_a_tick_between_flushes(box, tmp_path, monkeypatch):
+    """时间窗：块边界立刻递，片段攒满一个窗口才递一次。"""
+    six = [_se_frame(_think(0, "字")) for _ in range(6)]
+    head = [_se_frame(MSG_START), _se_frame(_start(0, THINK0))]
+    # 时钟不走：两个边界各递一批（都不带片段），6 片攒成一批，是被块结束（边界）带出去的
+    s, rec = _loop_session(tmp_path, monkeypatch, _loop_rows(head + six + [_se_frame(MSG_STOP)]))
+    s._reader_loop()
+    assert _deltas_handed(rec) == [0, 0, 6]
+    # 对照：后面没有任何别的帧，时钟也不走——读着的时候一片都不递，全攒在读线程里；读完了（输出到头）才整批交出去
+    s2, rec2 = _loop_session(tmp_path, monkeypatch, _loop_rows(head + six, tail=False))
+    s2._reader_loop()
+    assert _deltas_handed(rec2) == [0, 0, 6] and s2._sq == []
+    # 再对照：后面来一个结果帧（不是流式帧）——处理它之前先把攒着的冲出去
+    s4, rec4 = _loop_session(tmp_path, monkeypatch, _loop_rows(head + six))
+    s4._reader_loop()
+    assert _deltas_handed(rec4) == [0, 0, 6] and s4._sq == []
+    # 时钟每读一行走满一个窗口：每片一到就递
+    clock = [1000.0]
+    s3, rec3 = _loop_session(tmp_path, monkeypatch,
+                             _loop_rows(head + [_se_frame(_think(0, "字"))]),
+                             on_read=lambda: clock.__setitem__(0, clock[0] + TICK))
+    monkeypatch.setattr(s3, "_s_now", lambda: clock[0], raising=False)
+    s3._reader_loop()
+    assert _deltas_handed(rec3) == [0, 0, 1] and s3._sq == []
+
+
+def test_reader_hands_over_what_it_was_still_holding_before_the_turn_is_closed(box, tmp_path, monkeypatch):
+    """进程死在读到一半：死前最后攒着的那几片（最多一个时间窗的逐字文本）也要交给投影，而且赶在回合收尾之前
+    ——收尾会把流出的行定稿。只认当代读线程：旧进程的残片不许记到新一轮的行上。"""
+    six = [_se_frame(_think(0, "字")) for _ in range(6)]
+    head = [_se_frame(MSG_START), _se_frame(_start(0, THINK0))]
+    s, rec = _loop_session(tmp_path, monkeypatch, _loop_rows(head + six, tail=False))
+    held_when_closed = []
+    monkeypatch.setattr(s, "_turn_end", lambda err=False: held_when_closed.append(list(s._sq)),
+                        raising=False)
+    s._reader_loop()                       # 输出到头，进程没了（poll 说它退了），会话还忙着
+    assert len(held_when_closed) == 1 and held_when_closed[0] == [], "回合收尾的时候残片已经交出去了"
+    assert _deltas_handed(rec) == [0, 0, 6] and rec.order[-2][0] == "stream"
+    # 对照：读着的时候进程已经换成了新的（切模型后立即重启）——旧读线程的残片不交，留给新一轮的账是干净的
+    newer = types.SimpleNamespace(stdout=None, stderr=None, poll=lambda: None)
+    s2, rec2 = _loop_session(tmp_path, monkeypatch, _loop_rows(head + six, tail=False),
+                             on_read=lambda: setattr(s2, "_proc", newer))
+    s2._reader_loop()
+    assert _deltas_handed(rec2) == [0, 0] and len(s2._sq) == 6
+
+
+def test_reader_ignores_subagent_frames_and_idle_pings(box, tmp_path, monkeypatch):
+    rows = [_se_frame(MSG_START, parent_tool_use_id="toolu_sub"), _se_frame(PING),
+            _se_frame(MSG_START), _se_frame(_start(0, THINK0)), _se_frame(_think(0, "主链")),
+            _se_frame(MSG_STOP), _LOOP_FINAL]
+    s, rec = _loop_session(tmp_path, monkeypatch, _loop_rows(rows))
+    s._reader_loop()
+    handed = [ev for frames in rec.batches for ev, _ts in frames]
+    assert handed.count(MSG_START) == 1                # 对照：主链的那一帧在
+    assert PING not in handed
+    assert list(_assistant_frame(rec)["timing"]) == ["0"]   # 子代理的帧没把块表弄乱
+
+
+def test_reader_adopts_an_untracked_turn(box, tmp_path, monkeypatch):
+    """会话报空闲时流式帧到了（这一回合的起点没观察到）：补置忙、开回合。剧本里不放
+    定稿帧——它自己也会补置，放进去就分不清是哪一帧补的。"""
+    rows = [_se_frame(MSG_START), _se_frame(_start(0, THINK0)), _se_frame(_think(0, "想"))]
+    s, rec = _loop_session(tmp_path, monkeypatch, _loop_rows(rows))
+    s.busy = False
+    s._reader_loop()
+    assert not [e for e in rec.emitted if (e.get("data") or {}).get("type") == "assistant"]
+    assert rec.turns == ["backgroundResult"]
+    # 对照：会话本来就忙的话不开回合
+    s2, rec2 = _loop_session(tmp_path, monkeypatch, _loop_rows(rows))
+    s2._reader_loop()
+    assert rec2.turns == []
+
+
+# ---------------------------------------------------------------- 枢纽
+
+def test_hub_ignores_stream_frames_when_nobody_subscribes(box):
+    """没人订阅：连日志都不查（冷建不触发），投影不建。探针账本记下被查过没有。"""
+    scans = []
+    log = types.SimpleNamespace(journal_scan=lambda: scans.append(1) or {"exists": False},
+                                journal_events=lambda after=0: [], last_seq=0, epoch="e1")
+    s = types.SimpleNamespace(sid="st-nobody", session_id=None, _turn_id="t1", busy=True,
+                              queue_list=lambda self: [], log=log)
+    H.v4_stream_main(s, [(_think(0, "想"), 1)], "t1")
+    assert scans == [] and not H.v4_main_has("st-nobody")
+    # 对照：登记了订阅意向之后同一帧就进投影了（下一条用例）
+
+
+def test_hub_hands_stream_frames_to_the_feed_and_drops_them_while_rebuilding(box):
+    sid = box.want("st-sub")
+    log = SessionEventLog(sid)
+    env = log.emit({"kind": "turn_started", "origin": "userInput"}, turn="t1")
+    s = types.SimpleNamespace(sid=sid, session_id=None, _turn_id="t1", busy=True,
+                              queue_list=lambda self: [], log=log)
+    H.v4_ingest_main(s, env)                        # 首条事件：触发冷建
+    feed = H._main_feeds[sid]
+    H.v4_stream_main(s, [(_start(0, THINK0), 10), (_think(0, "想"), 11)], "t1")
+    assert [r["text"] for r in _reasoning(feed)] == ["想"]
+    H._building.add(sid)
+    H.v4_stream_main(s, [(_think(0, "。"), 12)], "t1")     # 冷建进行中：丢弃
+    assert [r["text"] for r in _reasoning(feed)] == ["想"]
+    H._building.discard(sid)
+    H.v4_stream_main(s, [(_think(0, "。"), 13)], "t1")
+    assert [r["text"] for r in _reasoning(feed)] == ["想。"]    # 对照：不在冷建里就照常追加
+
+
+# ---------------------------------------------------------------- 性能
+
+def _fill(feed, n):
+    """先灌到 n 行，量的是长会话里每一批的成本。"""
+    seq = 0
+    while len(feed.snap["rows"]) < n:
+        seq += 1
+        feed.ingest(_env(seq, "cli_stream", ts=seq,
+                         data=_final({"type": "tool_use", "id": "c%d" % seq,
+                                      "name": "Read", "input": {"file_path": "f%d" % seq}})))
+
+
+def test_stream_cost_per_batch_stays_small(box, capsys):
+    """投影这一侧收一批流式帧 + 提交的耗时上界。时间窗 50ms 一批，一批的归约必须远小于
+    一个窗口，流式才不可能把读线程拖住。"""
+    emit, feed, log = _live(box, "st-perf")
+    emit({"kind": "turn_started", "origin": "userInput"})
+    _fill(feed, 400)
+    rows_before = len(feed.snap["rows"])
+    feed.stream([(MSG_START, 1), (_start(0, THINK0), 1)], "t1")
+    costs = []
+    for b in range(200):                 # 200 批 = 10 秒的输出；每批 5 片
+        batch = [(_think(0, "字"), 10 + 50 * b + k) for k in range(5)]
+        t0 = time.perf_counter()
+        feed.stream(batch, "t1")
+        costs.append((time.perf_counter() - t0) * 1000)
+    costs.sort()
+    mid, worst = costs[len(costs) // 2], costs[-1]
+    with capsys.disabled():
+        print("\n投影收一批流式帧（%d 行的会话，含提交与序号落盘）：中位 %.3fms，最慢 %.3fms"
+              % (rows_before, mid, worst))
+    assert mid < 1.0 and worst < 10.0, (mid, worst)
+    assert len(feed.snap["rows"]) == rows_before + 1
+    assert feed.snap["rows"][-1]["text"] == "字" * 1000
+    log.store.journal.close()
+
+
+def test_pressing_stop_ends_the_turn_as_stopped(box, monkeypatch):
+    """点「停止」：杀进程、留一条中断痕迹、按「已停止」收尾——收尾事件带 stopped，不按出错（用户拍板
+    「点击停止后，状态头显示已停止，和zcode保持一致」）。会碰盘、碰队列的几步换成不做事，只看发出去了什么。"""
+    calls, sent = [], []
+    s = HarnessSession.__new__(HarnessSession)
+    s.sid, s._turn_id = "st-stop", "t1"
+    monkeypatch.setattr(s, "kill_proc", lambda: calls.append("kill"), raising=False)
+    monkeypatch.setattr(s, "emit", lambda o: (calls.append(o["kind"]), sent.append(o)), raising=False)
+    monkeypatch.setattr(hs, "_trace_append", lambda *a, **k: None)      # 不落痕迹文件
+    monkeypatch.setattr(s, "sync_meta", lambda: None, raising=False)
+    monkeypatch.setattr(s, "_queue_pump", lambda: None, raising=False)
+    s._interrupt_async()
+    assert calls == ["kill", "interrupted", "turn_error"]
+    assert sent[-1] == {"kind": "turn_error", "stopped": True}, "收尾带的是 stopped 标记"
+    assert s._turn_id is None, "回合收了"
+    # 对照：进程死掉的收尾是出错，原因写在 brief 上（投影读的是它）
+    s._turn_id = "t2"
+    s._turn_end(err=True)
+    assert sent[-1] == {"kind": "turn_error", "brief": "回合异常收尾"}
+    # 用户 @ 过成员的一轮被叫停：这一轮没有结论，不回显
+    shown = []
+    monkeypatch.setattr(hs, "_TEAM_REPLY_HOOK", lambda sess, text: shown.append(text))
+    s.team_direct_turn, s._turn_id, s.last_result = True, "t3", "上一轮留下的文字，不是这一轮的"
+    s._turn_end(stopped=True)
+    assert shown == [None] and s.team_direct_turn is False
+
+
+def test_a_stopped_turn_reads_the_same_live_and_after_a_restart(box):
+    """同一回合实时看到的与重启后从日志重建出来的逐字段相等：被叫停的那一回也一样。"""
+    emit, feed, log = _live(box, "st-stopped")
+    emit({"kind": "turn_started", "origin": "userInput"})
+    emit({"kind": "user_echo", "text": "一"})
+    feed.stream([(MSG_START, 2000), (_start(0, THINK0), 2001), (_think(0, "想"), 2010)], "t1")
+    emit({"kind": "interrupted", "text": hs.INTERRUPTED_TEXT})
+    emit({"kind": "turn_error", "stopped": True})
+    head, = [r for r in feed.snap["rows"] if r["kind"] == "turn_header"]
+    assert (head["state"], head.get("err") or "") == ("cancelled", ""), "实时：已停止，不带出错原因"
+    cold, reborn = _rebuild(log, "st-stopped")
+    cold_head, = [r for r in cold.snap["rows"] if r["kind"] == "turn_header"]
+    assert _diff_fields(head, cold_head) == [], "重建出来的回合头与实时看到的相同"
+    assert (cold_head["state"], cold_head.get("err") or "") == ("cancelled", "")
+
+
+def test_a_renewed_turn_reads_the_same_live_and_synthesized(box, monkeypatch):
+    """续命拉起的回合：实时发的续命帧与从转写合成的，信封布局不同——实时的字段在顶层（会话直接发），合成的在 data 里、
+    盖着合成回合的号；投影入口把顶层字段与 data 并成一份再消费，两路成了同样的行。这里钉住这个等价：哪一路改了布局，
+    刷新前后就分叉。"""
+    emit, feed, log = _live(box, "st-renew-shape")
+    text = hs.renew_turn_text(12)
+    emit({"kind": "turn_started", "origin": "renew"}, turn="t1")
+    live = log.emit({"kind": "renew", "text": text}, turn="t1")
+    feed.ingest(live)
+    assert (live["turn"], "data" in live) == ("t1", False), "实时：盖着本回合的号、字段在顶层"
+    # 实时路自己发的时候：先开回合、再发续命；事件出口盖的是当前回合的号
+    sent = inspect.getsource(hs.HarnessSession.send_message)
+    assert sent.index('self._turn_start("team_notice" if _machine') < sent.index('self.emit({"kind": "renew"'), "续命帧发出之前回合要先开"
+    assert "self.log.emit(item, turn=self._turn_id)" in inspect.getsource(hs.HarnessSession.emit)
+    log.store.journal.close()
+    # 合成那一半：转写解析出来只有一个续命回合
+    monkeypatch.setattr(RB, "_history_rows", lambda s, u, head: [
+        {"role": "renew", "text": text, "ts": "2026-01-01T00:00:30.000Z"}])
+    made_log = SessionEventLog("st-renew-shape-made")
+    s = types.SimpleNamespace(sid="st-renew-shape-made", session_id=None, _turn_id="", busy=False, log=made_log)
+    made = RB.synthesize_history(s, None, (), "")
+    assert made_log.last_seq == 0, "合成不许落账"
+    head, = [e for e in made if e["kind"] == "turn_started"]
+    renew, = [e for e in made if e["kind"] == "renew"]
+    assert (renew["data"], renew["turn"], "text" in renew) == ({"text": text}, "h1", False), "合成：字段在 data 里、盖着合成回合的号"
+    assert (head["data"]["origin"], live["kind"]) == ("renew", "renew")
+    made_log.store.journal.close()
+
+    def rows(events):
+        f = F.V4Feed(epoch="e", wseq_base=0)
+        for i, e in enumerate(events, 1):
+            f.ingest(dict(e, seq=i))
+        return f.snap["rows"]
+
+    def differ(x, y):
+        # 回合号与时刻两路本来不同：实时是当下这一套号，合成取转写里的时刻
+        return {k for k in set(x) | set(y) if x.get(k) != y.get(k)} - {"rowId", "seq", "turn", "ts", "at", "startedAt", "turnId"}
+
+    seen, cold = feed.snap["rows"], rows([head, renew])
+    bad = [(a["kind"], differ(a, b)) for a, b in zip(seen, cold) if differ(a, b)]
+    assert not bad and len(seen) == len(cold) == 2, bad
+    assert [r["kind"] for r in seen] == ["turn_header", "marker"] and seen[1]["mkind"] == "renew"
+    assert differ({"text": "a"}, {"text": "b"}) == {"text"}, "比对函数失效"

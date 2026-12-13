@@ -13,6 +13,8 @@ import { _hgActDone, _hgActPush } from './panel.js';
 import { _subTid, _subUserQueue } from './subpane.js';
 import { _hgToolBadges } from './reducer.js';
 import { _hgAg } from './registry.js';
+import { diffHtml } from './diffview.js';
+import { agentLiveTo } from './agentslot.js';
   function _hgBadgeFlip(el) {
     if (!el || !el.classList) return;
     el.classList.remove('hg-flip');
@@ -124,95 +126,6 @@ import { _hgAg } from './registry.js';
     if (_ol * _nl > 4000 * 4000) return;
     row._dfp = String(input.file_path || '');
     row._dnews = _news;
-  }
-  function diffHtml(oldS, newS, ln0) {
-    // 真 LCS 行 diff：未变行作为上下文暗显，折叠展示改动段全貌；改动段外
-    // 超 3 行的未变区间折叠成「… N 行不变」（交集着色会把未变行整段吞掉）
-    const ol = String(oldS || '').split('\n'), nl = String(newS || '').split('\n');
-    const n = ol.length, m = nl.length;
-    // 权威行号：ln0=转写行携带的真实起始行——计数器
-    // 初值=ln0-1（Edit 原位替换新旧同偏移）；缺省 0=相对行号（live 回填
-    // 前的过渡态）。计数器与列模板必须前置声明（fallback 分支也要用——
-    // 挪用后置声明会 TDZ ReferenceError，被渲染 catch 吞掉=Edit 卡空体）
-    const _off = (typeof ln0 === 'number' && ln0 > 0) ? (ln0 - 1) : 0;
-    // 折叠未变区间也必须推进计数器，否则折叠段之后的行号整体偏小「折叠行数」
-    let lnOld = _off;
-    let lnNew = _off;
-    const ln = num => `<span class="d-ln">${num || ''}</span>`;
-    // LCS 动态规划（O(n*m) 内存；Edit 的 old/new 一般几十行，可承受，
-    // 超大输入（>4000 行）退回旧交集法防卡顿）
-    if (n * m > 4000 * 4000) {
-      let h = '';
-      nl.forEach(l => {
-        if (!ol.includes(l)) { lnNew++; h += `<div class="d-add">${ln(lnNew)}<span class="d-tx">+ ${esc(l)}</span></div>`; }
-        else lnNew++;
-      });
-      ol.forEach(l => {
-        if (!nl.includes(l)) { lnOld++; h += `<div class="d-del">${ln(lnOld)}<span class="d-tx">- ${esc(l)}</span></div>`; }
-        else lnOld++;
-      });
-      return h || '<div class="d-info">(无文本差异)</div>';
-    }
-    const dp = Array.from({length: n + 1}, () => new Uint32Array(m + 1));
-    for (let i = n - 1; i >= 0; i--)
-      for (let j = m - 1; j >= 0; j--)
-        dp[i][j] = ol[i] === nl[j] ? dp[i+1][j+1] + 1 : Math.max(dp[i+1][j], dp[i][j+1]);
-    // 回溯产出 op 序列：'=' 上下文 / '+' 增 / '-' 删
-    const ops = [];
-    let i = 0, j = 0;
-    while (i < n && j < m) {
-      if (ol[i] === nl[j]) { ops.push(['=', ol[i]]); i++; j++; }
-      else if (dp[i+1][j] >= dp[i][j+1]) { ops.push(['-', ol[i]]); i++; }
-      else { ops.push(['+', nl[j]]); j++; }
-    }
-    while (i < n) { ops.push(['-', ol[i++]]); }
-    while (j < m) { ops.push(['+', nl[j++]]); }
-    // 改动段外的长未变区间折叠（≤3 行直显，>3 行收成一行摘要）
-    // 行号列：+/= 显示新文件行号，- 显示旧文件行号（GitHub unified 惯例）；
-    // 折叠段不 emit 行但计数器照推；ln0 到位时行号族直接从文件真实行起数
-    //（Edit 原位替换旧新同位，两侧同偏移）；缺席保持相对。
-    let h = '';
-    const CTX = 3;
-    let k = 0;
-    const mark = (op, line) => {
-      if (op === '=') { lnOld++; lnNew++;
-        h += `<div class="d-ctx">${ln(lnNew)}<span class="d-tx">${esc(line)}</span></div>`;
-      } else if (op === '+') { lnNew++;
-        h += `<div class="d-add">${ln(lnNew)}<span class="d-tx">+ ${esc(line)}</span></div>`;
-      } else { lnOld++;
-        h += `<div class="d-del">${ln(lnOld)}<span class="d-tx">- ${esc(line)}</span></div>`;
-      }
-    };
-    while (k < ops.length) {
-      // 当前位置往前/后各留 CTX 行上下文；中间的长等值段折叠
-      if (ops[k][0] === '=') {
-        // 量出这段等值长度
-        let e = k;
-        while (e < ops.length && ops[e][0] === '=') e++;
-        const len = e - k;
-        const prevIsChange = k > 0;                      // 前面是改动段 → 头部留 CTX
-        const nextIsChange = e < ops.length;             // 后面是改动段 → 尾部留 CTX
-        let from = k, to = e;
-        if (prevIsChange && nextIsChange && len > CTX * 2) {
-          for (let x = k; x < k + CTX; x++) mark('=', ops[x][1]);
-          h += `<div class="d-info">… ${len - CTX * 2} 行不变 …</div>`;
-          lnOld += len - CTX * 2; lnNew += len - CTX * 2;   // 折叠段计数器照推
-          for (let x = e - CTX; x < e; x++) mark('=', ops[x][1]);
-        } else if (prevIsChange && !nextIsChange && len > CTX) {
-          for (let x = k; x < k + CTX; x++) mark('=', ops[x][1]);
-          h += `<div class="d-info">… ${len - CTX} 行不变 …</div>`;
-          lnOld += len - CTX; lnNew += len - CTX;
-        } else if (!prevIsChange && nextIsChange && len > CTX) {
-          h += `<div class="d-info">… ${len - CTX} 行不变 …</div>`;
-          lnOld += len - CTX; lnNew += len - CTX;
-          for (let x = e - CTX; x < e; x++) mark('=', ops[x][1]);
-        } else {
-          for (let x = k; x < e; x++) mark('=', ops[x][1]);
-        }
-        k = e;
-      } else { mark(ops[k][0], ops[k][1]); k++; }
-    }
-    return h || '<div class="d-info">(无文本差异)</div>';
   }
   function todoHtml(todos) {
     // emoji 状态符换库 SVG
@@ -344,7 +257,7 @@ import { _hgAg } from './registry.js';
   // 误排除出聚组——保守方向（断组为普通行，绝不把写命令聚进查阅组），
   // 两态不一致可接受；如需精确化，把 ">" 前缀限定为左值非引号包裹
   // MCP 只读探索白名单——仅收无副作用的检索类（codegraph_explore）；
-  // 识图/浏览器等其余 MCP 一律不聚组
+  // 浏览器等其余 MCP 一律不聚组
   const _HG_EXP_MCP_RE = /(^|_)codegraph_explore$/;
   function _hgIsExplore(name, input) {
     const n = name || '';
@@ -460,9 +373,9 @@ import { _hgAg } from './registry.js';
       }
     } else {
       _tlExpFlush(!!_HG.openState);   // 回放态断组必收
-      // （用户实锤「识图过程没显示」）：空组的 tl 是内联 display:none
-      //（grpFromDom 对 children=0 落的）——首行入列必须翻显，否则识图卡/
-      // 工具行困在隐藏容器（_sysRowIntoGroup 同修法的上游收口）
+      // 空组的 tl 是内联 display:none（grpFromDom 对 children=0 落的）
+      // ——首行入列必须翻显，否则工具行困在隐藏容器（_sysRowIntoGroup
+      // 同修法的上游收口）
       if (g.tl.style.display === 'none') g.tl.style.display = '';
       g.tl.appendChild(row);
     }
@@ -532,6 +445,8 @@ import { _hgAg } from './registry.js';
   // 行内实时活动流——子代理 think/text/tool 事件到达即刷新
   //（ZCode animateSummaryContent 的静态等价物：最新子动作单行摘要）
   function _subLivePaint(pid, txt) {
+    // 主窗里这一行不是旧渲染画的：先交给登记的写入口，它认领了就到这儿
+    if (agentLiveTo(pid, txt)) return;
     // pid 恒 agentId（taskId 归一后），rowById 键=
     // BindAid 后的 agentId；live 早期/键形态不一致时经 _hgAg 单点解析兜底
     const _rb = _HG.rowById || {};
@@ -1006,7 +921,7 @@ import { _hgAg } from './registry.js';
 // 数据面档案 _HG.tasks（与 _HG.agents 彻底分离——后台 shell 无转写无实况，
 // 进子代理体系必「未找到转写」）；消息流形态=任务行卡（⧗ 后台任务·desc·状态
 // 徽章·秒表），入当前组时间线与工具行同语言但视觉独立（样式/图标/徽章色）。
-// 状态机：运行中 → 已完成/已失败（task_notification，is_err）；已中断（exit
+// 状态机：运行中 → 已完成/已失败（task_notification，is_err）；已停止（exit
 // sweep）；主回合 interrupted 不动它（后台任务跨回合存活）。
 // 历史侧：CLI 不把 task_* 生命周期落转写（本会话实证），任务卡不回放——
 // 后台 Bash 的工具行历史形态照旧。
@@ -1032,7 +947,7 @@ function _taskCardPaint(card, state, durTxt) {
     run: '<span class="h-tbadge b-run">运行中</span>',
     done: '<span class="h-tbadge b-done">已完成' + (durTxt ? ' · 用时 ' + esc(durTxt) : '') + '</span>',
     err: '<span class="h-tbadge b-err">已失败' + (durTxt ? ' · 用时 ' + esc(durTxt) : '') + '</span>',
-    stop: '<span class="h-tbadge b-warn">已中断</span>'
+    stop: '<span class="h-tbadge b-warn">已停止</span>'
   };
   if (st) st.innerHTML = m[state] || '';
 }

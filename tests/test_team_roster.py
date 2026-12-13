@@ -320,7 +320,7 @@ def test_the_lead_rules_pick_up_the_configured_roster_and_the_fingerprint_follow
     text = B.team_lead_bridge_text()
     assert "- 审核（审核者）：方案A / m-a / 自动接任务" in text
     assert "- 设计（设计者）" not in text, "编队里删掉的岗位不再出现"
-    assert B._bridge_fp("m", "m", team_text=plain) != B._bridge_fp("m", "m", team_text=text), \
+    assert B._bridge_fp(team_text=plain) != B._bridge_fp(team_text=text), \
         "编队一改指纹就变：活着的负责人会话在下一条消息前换进程带上新词"
 
 

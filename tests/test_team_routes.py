@@ -66,7 +66,6 @@ class FakeSession:
         self.team_root = kw.get("team_root")
         self.team_name = kw.get("team_name")
         self.team_archetype = kw.get("team_archetype")
-        self.is_vision = kw.get("is_vision", False)
         self._closed = False
         self.alive = kw.get("alive", True)
         self.busy = kw.get("busy", False)
@@ -293,11 +292,6 @@ def test_a_session_with_the_team_off_cannot_use_team_tools(env, app):
     _lead(env, team=False)
     for tool in ("team_task_list", "team_task_create", "team_spawn"):
         assert _code(_call(app, LEAD_SID, tool)) == (False, "TEAM_DISABLED"), tool
-
-
-def test_a_vision_session_is_never_a_team_member(env, app):
-    env.put(FakeSession("vision-1", is_vision=True, hidden=True, team_root=LEAD_SID))
-    assert _code(_call(app, "vision-1", "team_task_list")) == (False, "TEAM_DISABLED")
 
 
 def test_member_identity_comes_from_the_session_not_from_the_request(env, app):

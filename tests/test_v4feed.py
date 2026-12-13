@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
-"""v4feed/v4hub 单测：主 reducer 事件序列、子 jsonl 喂入、hydration、
+"""v4feed/v4hub 单测：主 reducer 事件序列、子 jsonl 喂入、冷建窗口、
 订阅帧（resume/snapshot 裁决）。纯内存，不依赖真实 session/CLI。"""
+import builtins
+import contextlib
 import importlib.util
 import os
+import random
 import re
 import sys
 import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARNESS_DIR = os.path.join(ROOT, "src", "harness")
@@ -100,6 +104,46 @@ def _evlog(sid):
         sys.path.insert(0, ROOT)
     from src.eventlog.log import SessionEventLog
     return SessionEventLog(sid)
+
+
+class _Journal(object):
+    """冷建只读的替身账本：只有持久日志。events 是盘上的全部事件（按序号升序）；
+    这里一律造成「从会话第一条事件起都在」的形态。"""
+
+    def __init__(self, events=()):
+        self.epoch = 0
+        self._events = list(events)
+        self.last_seq = max([int(e.get("seq") or 0) for e in self._events] or [0])
+
+    def journal_scan(self):
+        seqs = [int(e.get("seq") or 0) for e in self._events]
+        return {"exists": True, "complete": True, "count": len(seqs),
+                "first_seq": seqs[0] if seqs else 0,
+                "last_seq": seqs[-1] if seqs else 0, "head_seq": 0,
+                "rewound": False, "events": list(self._events)}
+
+
+def _journal_session(sid, events):
+    """冷建只读持久日志的会话替身：日志从会话第一条事件起都在（覆盖全程）。"""
+    return types.SimpleNamespace(
+        sid=sid, session_id="x", _turn_id="", _held=False, busy=False,
+        busy_since=0, queue_list=lambda: [], log=_Journal(events))
+
+
+@contextlib.contextmanager
+def _emit_during_rebuild(env):
+    """让下一次冷建在「历史已重放、还没收尾」的那一刻收到一条 live 事件。"""
+    orig = H.RB.rebuild_main
+
+    def rebuild_then_emit(feed, s):
+        out = orig(feed, s)
+        H.v4_ingest_main(s, env)
+        return out
+    H.RB.rebuild_main = rebuild_then_emit
+    try:
+        yield
+    finally:
+        H.RB.rebuild_main = orig
 
 
 class _HWMTestCase(unittest.TestCase):
@@ -364,42 +408,6 @@ class TestMainReducer(_HWMTestCase):
         f._wseq_base = last + 1
         self.assertFalse(f.can_resume(last))
 
-    def test_replay_dedup_against_hydration(self):
-        """水位补放期与 hydration 重叠的用户行不重复渲染。"""
-        f = self._feed()
-        f.snap["rows"].append({"rowId": 1, "turnId": "t0",
-                               "kind": "user_input", "text": "历史一条"})
-        f.snap["total"] = 1
-        f._hyd_keys = {("user_input", "历史一条")}
-        f._replay = True
-        f.ingest(_env(1, "user_echo", data={"text": "历史一条"}))
-        self.assertEqual(len([r for r in f.snap["rows"]
-                              if r["kind"] == "user_input"]), 1)
-        # 补放期结束：真实新消息照常画
-        f._replay = False
-        f.ingest(_env(2, "user_echo", data={"text": "历史一条"}))
-        self.assertEqual(len([r for r in f.snap["rows"]
-                              if r["kind"] == "user_input"]), 2)
-
-    def test_replay_dedup末轮边界(self):
-        # 单调上界：只有 at <= hydration 最大时刻 + 2s 的同文本才去重；
-        # 显著更晚的同文本（用户真实重发）必须照常成行。
-        # 已知窄窗：2s 内原样重发仍会被当作补放重复（仅 feed 冷建那一次）。
-        f = self._feed()
-        f._hyd_keys = {("user_input", "复述这句话")}
-        f._hyd_max_at = 1_000_000
-        f._replay = True
-        # 同一时刻附近（补放重叠真实重复）→ 去重，不重画
-        f.ingest(_env(1, "user_echo", ts=1_000_500,
-                      data={"text": "复述这句话"}))
-        self.assertEqual(len([r for r in f.snap["rows"]
-                              if r["kind"] == "user_input"]), 0)
-        # 显著更晚（> 容差，真实新消息）→ 照常画
-        f.ingest(_env(2, "user_echo", ts=1_060_000,
-                      data={"text": "复述这句话"}))
-        self.assertEqual(len([r for r in f.snap["rows"]
-                              if r["kind"] == "user_input"]), 1)
-
     def test_frames_resume_and_snapshot(self):
         f = self._feed()
         for i in range(1, 6):
@@ -464,17 +472,16 @@ class TestMainReducer(_HWMTestCase):
         self.assertEqual(f.snap["state"]["ask_done"]["req_id"], "r1")
 
     def test_marker_and_peer(self):
-        # peer 事件按后端真身 {name,text,to}（session.py emit）；识图发起走
-        # cli_stream 的 tool_use（不产 vision 行——旧 vision 分支是死代码）
+        # peer 事件按后端真身 {name,text,to}（session.py emit）
         f = self._feed()
         f.ingest(_env(1, "renew", turn="", data={"text": "已续命"}))
-        f.ingest(_env(2, "peer", turn="", data={"name": "识图会话A",
+        f.ingest(_env(2, "peer", turn="", data={"name": "协作会话A",
                                                 "text": "回传结论全文"}))
         rows = f.snap["rows"]
         self.assertEqual(rows[0]["kind"], "marker")
         self.assertEqual(rows[0]["mkind"], "renew")
         self.assertEqual(rows[1]["kind"], "peer_notify")
-        self.assertEqual(rows[1]["name"], "识图会话A")
+        self.assertEqual(rows[1]["name"], "协作会话A")
         self.assertEqual(rows[1]["text"], "回传结论全文")
 
     def test_team_direct_and_team_reply_rows(self):
@@ -498,7 +505,8 @@ class TestMainReducer(_HWMTestCase):
                          "不建回合头、不进模型上下文")
 
     def test_the_front_end_reads_the_keys_the_team_rows_really_carry(self):
-        # 负责人流里那两行的字段名两头要对上：投影行是这里写的，读它的是 v4bridge.js。
+        # 负责人流里那两行的字段名两头要对上：投影行是这里写的，读它的是会话流的卡片行
+        # （web/js/harness/flow/items.jsx 的 CardRow）。
         # 两头各测各的测不出名字不一样（图片张数这边写 n_images、那边读 nImages，那一行上
         # 就永远不出「N 张图」，还不报错）。拿真投影出来的行，对着前端那两段分支里读的
         # 每一个 row.<键> 比：前端读的键行上必须有，行上带的键前端必须有人读
@@ -509,49 +517,29 @@ class TestMainReducer(_HWMTestCase):
         f.ingest(_env(2, "team_reply", turn="", data={
             "text": "没有越权", "member": "审核", "msid": "member-session-01"}))
         rows = {r["mkind"]: r for r in f.snap["rows"] if r["kind"] == "marker"}
-        with open(os.path.join(ROOT, "web", "js", "harness", "v4bridge.js"),
+        with open(os.path.join(ROOT, "web", "js", "harness", "flow", "items.jsx"),
                   encoding="utf-8-sig") as fh:
-            bridge = fh.read()
+            cards = fh.read()
         got = re.search(
-            r"if \(row\.mkind === 'team_direct'\) \{\r?\n(?P<direct>.*?)\r?\n\s*\} else if "
-            r"\(row\.mkind === 'team_reply'\) \{\r?\n(?P<reply>.*?)\r?\n\s*\} else if "
-            r"\(k === 'peer_notify'\)", bridge, re.S)
-        self.assertIsNotNone(got, "v4bridge.js 里找不到这两种标记行的分支（挪了位置就改这里）")
+            r"if \(row\.mkind === 'team_direct'\) \{\r?\n(?P<direct>.*?)\r?\n\s*\}\r?\n"
+            r"\s*if \(row\.mkind === 'team_reply'\) \{\r?\n(?P<reply>.*?)\r?\n\s*\}", cards, re.S)
+        self.assertIsNotNone(got, "items.jsx 里找不到这两种标记行的分支（挪了位置就改这里）")
         structural = {"rowId", "turnId", "kind", "at", "atSeq"}   # 每一行都有的
         for mkind, branch in (("team_direct", "direct"), ("team_reply", "reply")):
             self.assertIn(mkind, rows, "投影里没有 %s 这种标记行" % mkind)
             carried = set(rows[mkind]) - structural
             # 分支之前读的 mkind（定行类型）与 text（正文）两种行共用
-            read = set(re.findall(r"row\.([A-Za-z_]\w*)", got.group(branch))) | {"mkind", "text"}
+            read = (set(re.findall(r"row\.([A-Za-z_]\w*)", got.group(branch))) | {"mkind", "text"}) - structural
             self.assertEqual(read - carried, set(), "前端读了 %s 行上没有的键" % mkind)
             self.assertEqual(carried - read, set(), "%s 行带着、前端没人读的键" % mkind)
 
 
-class TestHubDedup(_HWMTestCase):
-    """复审G3 回归缺口：坑②（ISO ts 解析死代码）的直接覆盖——
-    _ts_ms 直测 + _hydrate_main 端到端断言 _hyd_max_at 非零。"""
+class TestRebuildTimeParsing(_HWMTestCase):
+    """合成历史要把转写行的时刻换算成毫秒：ISO 串的几种写法都得认，认不出的回落 0。"""
 
-    @classmethod
-    def setUpClass(cls):
-        import types
-        pkg = sys.modules.get("harness")
-        assert pkg is not None, "harness 包上下文由 test_v4feed 头部建立"
-        # v4hub import consts（牵连 app_state）——测试注入桩模块
-        if "harness.consts" not in sys.modules:
-            stub = types.ModuleType("harness.consts")
-            stub._sessions = {}
-            stub._sessions_lock = threading.Lock()
-            import logging
-            stub.log = logging.getLogger("test-v4hub")
-            sys.modules["harness.consts"] = stub
-        spec = importlib.util.spec_from_file_location(
-            "harness.v4hub", os.path.join(HARNESS_DIR, "v4hub.py"))
-        cls.H = importlib.util.module_from_spec(spec)
-        sys.modules["harness.v4hub"] = cls.H
-        spec.loader.exec_module(cls.H)
-
-    def test_ts_ms_iso_and_fallback(self):
-        f = self.H._ts_ms
+    def test_ms_iso_and_fallback(self):
+        import src.harness.v4rebuild as RB
+        f = RB._ms
         import datetime
         want = int(datetime.datetime(2026, 10, 20, 12, 0, 0,
                                      tzinfo=datetime.timezone.utc).timestamp() * 1000)
@@ -562,88 +550,6 @@ class TestHubDedup(_HWMTestCase):
         self.assertEqual(f(""), 0)
         self.assertEqual(f(None), 0)
         self.assertEqual(f("垃圾"), 0)                                # 垃圾回落 0
-
-    def test_hydrate_main_sets_max_at(self):
-        """端到端：ISO ts 的 transcript 行 hydration 后 _hyd_max_at 必须非零
-        （坑②回归：旧 int(x[:13]) 写法恒 0 → 去重上界死代码 → 同文本重发误杀）。"""
-        import tempfile
-        import time as _t
-        feed = F.V4Feed(epoch="e1")
-        with tempfile.TemporaryDirectory() as td:
-            # 假 transcript：transcript_for(s) 需要真 jsonl——直接单测
-            # _hydrate_main 的上界计算逻辑等价段（v4hub 同式）
-            rows = [{"kind": "user_input", "at": self.H._ts_ms(
-                "2026-10-20T12:00:00.500Z"), "text": "hi"}]
-            mx = max([int(r.get("at") or 0) for r in rows] or [0])
-            self.assertEqual(mx, self.H._ts_ms("2026-10-20T12:00:00.500Z"))
-            self.assertGreater(mx, 0)
-        # _ts_ms 对 CLI 真实格式的存活是上界单调性的前提——不重述旧坑
-        del feed, _t
-
-    # ---- a82：冷建对账（在飞回合的 busy/组头/_turn_rows/_held 回填） ----
-
-    def _hydrated_feed(self):
-        """hydration 形态的投影：末组头 state=success（无 startedAt/endedAt），
-        _turn_rows 空、state 空——v4_main_feed 冷建后 reconcile 前的真身。"""
-        feed = F.V4Feed(epoch="e1")
-        feed._row_id += 1
-        feed.snap["rows"].append(P.mk_row(
-            feed._row_id, "t1", "turn_header", 1000, 0, state="success"))
-        feed.snap["total"] += 1
-        feed._row_id += 1
-        feed.snap["rows"].append(P.mk_row(
-            feed._row_id, "t1", "user_input", 1000, 0, text="审"))
-        feed.snap["total"] += 1
-        feed._row_id += 1
-        feed.snap["rows"].append(P.mk_row(
-            feed._row_id, "t1", "tool_call", 1200, 0, tool="Bash",
-            status="success", tid="call_1"))
-        feed.snap["total"] += 1
-        return feed
-
-    def test_reconcile_live_flips_running_and_registers(self):
-        """busy 会话冷建：末组头翻 running + _turn_rows 登记 + A 区 busy/curTurn
-        （用户实测「定稿折叠藏 19 卡」的直接回归）。"""
-        import types
-        feed = self._hydrated_feed()
-        s = types.SimpleNamespace(busy=True, _turn_id="d784783e0000",
-                                  _held=True, busy_since=900)
-        self.H._reconcile_live(feed, s)
-        hdr = feed.snap["rows"][0]
-        self.assertEqual(hdr["state"], "running")
-        self.assertEqual(hdr.get("startedAt"), 1000)
-        self.assertNotIn("endedAt", hdr)
-        self.assertEqual(feed._turn_rows.get("d784783e0000"), hdr["rowId"])
-        self.assertTrue(feed.snap["state"].get("busy"))
-        self.assertEqual(feed.snap["state"].get("curTurn"), "d784783e0000")
-        self.assertTrue(feed._held)
-        # 链路闭环：真 turn_complete 到达 → 收口既有组头（非幽灵新组）+ busy 熄灭
-        feed.ingest(_env(300, "turn_complete", turn="d784783e0000", ts=5000))
-        self.assertEqual(feed.snap["rows"][0]["state"], "success")
-        self.assertFalse(feed.snap["state"].get("busy"))
-
-    def test_reconcile_live_idle_untouched(self):
-        """非 busy 会话冷建：不碰任何状态（历史会话回放不受影响）。"""
-        import types
-        feed = self._hydrated_feed()
-        s = types.SimpleNamespace(busy=False, _turn_id=None,
-                                  _held=False, busy_since=None)
-        self.H._reconcile_live(feed, s)
-        self.assertEqual(feed.snap["rows"][0]["state"], "success")
-        self.assertFalse(feed.snap["state"])
-        self.assertFalse(feed._turn_rows)
-
-    def test_reconcile_live_stale_transcript_no_flip(self):
-        """转写未覆盖当前回合（CLI 未落盘）：末组头不翻（上一轮定稿组头
-        不能误伤），A 区 busy 仍回填。"""
-        import types
-        feed = self._hydrated_feed()
-        s = types.SimpleNamespace(busy=True, _turn_id="aaaabbbbcccc",
-                                  _held=False, busy_since=9999)
-        self.H._reconcile_live(feed, s)
-        self.assertEqual(feed.snap["rows"][0]["state"], "success")
-        self.assertNotIn("aaaabbbbcccc", feed._turn_rows)
-        self.assertTrue(feed.snap["state"].get("busy"))
 
 
 class TestSubFeed(_HWMTestCase):
@@ -1019,43 +925,20 @@ class TestFullAuditRegressions(_HWMTestCase):
         n1 = len([r for r in f.snap["rows"] if r.get("kind") == "user_input"])
         self.assertEqual(n0, n1, "越窗真实 seq 未被判重挡住（多画一行）")
 
-    def test_zero_output_replays_ledger(self):
-        """致命3：hydration 零产出时必须从 0 重放账本。
-        旧实现置 h=0 后被前置门 `if h>0` 整个跳过——事件一条都不重放。"""
-        class _Log(object):
-            epoch = 0
-            last_seq = 3
-
-            def events_after(self, lo):
-                return [_env(s, "user_echo", data={"text": "M%d" % s})
-                        for s in range(1, 4) if s > lo]
-
-        class _S(object):
-            sid = "__t_zero__"
-            session_id = "x"
-            log = _Log()
-            _turn_id = ""
-            _held = False
-            busy = False
-            busy_since = 0
-
-            def queue_list(self):
-                return []
-
-        _orig_hyd = H._hydrate_main
-        H._hydrate_main = lambda feed, s: None   # 强制零产出
+    def test_a_session_whose_transcript_is_not_on_disk_yet_is_rebuilt_from_the_log(self):
+        """转写还没落盘（新会话的首回合）：日志从第一条事件起都在，原样重放。"""
+        feed = H.v4_main_feed(_journal_session(
+            "__t_zero__", [_env(k, "user_echo", data={"text": "M%d" % k})
+                           for k in range(1, 4)]))
         try:
-            feed = H.v4_main_feed(_S())
-            rows = [r for r in feed.snap["rows"]
+            rows = [r.get("text") for r in feed.snap["rows"]
                     if r.get("kind") == "user_input"]
-            self.assertEqual(len(rows), 3,
-                             "零产出未从账本全量重放：rows=%r" % rows)
+            self.assertEqual(rows, ["M1", "M2", "M3"], "没有从日志重放：%r" % rows)
         finally:
-            H._hydrate_main = _orig_hyd
             H.v4_drop_session("__t_zero__")
 
     def test_ingest_not_dropped_during_build(self):
-        """严重4：冷建窗口内（hydration 进行中、_main_wanted 未登记）
+        """严重4：冷建窗口内（重建进行中、_main_wanted 未登记）
         落账的事件不得被门禁丢弃。"""
         class _S(object):
             sid = "__t_gate__"
@@ -1081,175 +964,64 @@ class TestFullAuditRegressions(_HWMTestCase):
                 H._building.discard(s.sid)
 
     def test_pending_live_keeps_order(self):
-        """FATAL-4（a116 三次全审）：冷建窗口内的 live 事件必须并入**历史
-        之后**。旧实现直投投影，live 行先占 rowId、hydration 把历史 append
-        在其后 → 实时消息显示在历史之前（真实可达：多标签页/切回会话）。"""
-        class _Log(object):
-            epoch = 0
-            last_seq = 1
-
-            def events_after(self, lo):
-                return []
-
-        class _S(object):
-            sid = "__t_order__"
-            session_id = "x"
-            log = _Log()
-            _turn_id = ""
-            _held = False
-            busy = False
-
-            def queue_list(self):
-                return []
-
-        _orig = H._hydrate_main
-
-        def _hyd(feed, s):
-            feed.snap["rows"].append(
-                F.P.mk_row(1, "t1", "user_input", 500, 0, text="HIST"))
-            # 模拟水化进行中另一线程 emit
-            H.v4_ingest_main(_S(), {"seq": 3, "ts": 900, "turn": "t1",
-                                    "type": "user_echo",
-                                    "data": {"text": "LIVE3"}})
-
-        H._hydrate_main = _hyd
+        """冷建窗口内的 live 事件必须排在**历史之后**：它们先挂起，等历史落定再按
+        序号并入。直投的话 live 行先占行号、历史接在它后面——实时消息显示在历史
+        之前（多标签页 / 切回会话时真实可达）。"""
+        live = {"seq": 3, "ts": 900, "turn": "t1", "type": "user_echo",
+                "data": {"text": "LIVE3"}}
         try:
-            feed = H.v4_main_feed(_S())
+            with _emit_during_rebuild(live):
+                feed = H.v4_main_feed(_journal_session(
+                    "__t_order__", [{"seq": 1, "ts": 100, "turn": "t1",
+                                     "type": "user_echo", "data": {"text": "HIST"}}]))
             texts = [r.get("text") for r in feed.snap["rows"]
                      if r.get("kind") == "user_input"]
             self.assertEqual(texts, ["HIST", "LIVE3"],
                              "live 行排到了历史之前或丢失：%r" % texts)
         finally:
-            H._hydrate_main = _orig
             H.v4_drop_session("__t_order__")
 
-    def test_pending_does_not_break_zero_output(self):
-        """FATAL-5（a116 三次全审）：冷建期 live 事件不得让 `_zero` 判据
-        失效——否则账本里 seq<=h 的本回合前半段（turn_started/user_echo）
-        永不重放，用户消息永久丢失（P0-4 回退）。"""
-        class _Log(object):
-            epoch = 0
-            last_seq = 2
-
-            def events_after(self, lo):
-                evs = [{"seq": 1, "ts": 100, "turn": "t1",
-                        "type": "turn_started", "data": {}},
-                       {"seq": 2, "ts": 200, "turn": "t1",
-                        "type": "user_echo", "data": {"text": "用户的问题"}}]
-                return [e for e in evs if e["seq"] > lo]
-
-        class _S(object):
-            sid = "__t_zero_live__"
-            session_id = "x"
-            log = _Log()
-            _turn_id = ""
-            _held = False
-            busy = False
-
-            def queue_list(self):
-                return []
-
-        _orig = H._hydrate_main
-        H._hydrate_main = lambda feed, s: H.v4_ingest_main(
-            _S(), {"seq": 3, "ts": 900, "turn": "t1", "type": "user_echo",
-                   "data": {"text": "LIVE3"}})
+    def test_pending_live_does_not_hide_what_the_log_already_has(self):
+        """冷建期到了 live 事件，日志里这一回合前半段的回合开始与用户消息照样重放
+        出来（用户消息永久丢失是最坏的结果）。"""
+        live = {"seq": 3, "ts": 900, "turn": "t1", "type": "user_echo",
+                "data": {"text": "LIVE3"}}
         try:
-            feed = H.v4_main_feed(_S())
+            with _emit_during_rebuild(live):
+                feed = H.v4_main_feed(_journal_session("__t_zero_live__", [
+                    {"seq": 1, "ts": 100, "turn": "t1", "type": "turn_started",
+                     "data": {}},
+                    {"seq": 2, "ts": 200, "turn": "t1", "type": "user_echo",
+                     "data": {"text": "用户的问题"}}]))
             texts = [r.get("text") for r in feed.snap["rows"]
                      if r.get("kind") == "user_input"]
-            self.assertIn("用户的问题", texts,
-                          "账本前半段被 live 污染后未重放：%r" % texts)
-            self.assertIn("LIVE3", texts)
+            self.assertEqual(texts, ["用户的问题", "LIVE3"])
+            kinds = [r["kind"] for r in feed.snap["rows"]]
+            self.assertEqual(kinds.count("turn_header"), 1, kinds)
         finally:
-            H._hydrate_main = _orig
             H.v4_drop_session("__t_zero_live__")
 
-    def test_ttl_rebuild_keeps_history_and_live(self):
-        """FATAL-6（a116 四次全审）：TTL 到期后必须正常重建 + 从 0 重放，
-        既保住历史（转写已落盘）也保住临时 feed 里的 live 行。
-        旧修法「转正入册」在 hydration 之前 return → 该会话主窗**永久
-        没有历史**（刷新也无，只有后端重启/rewind 才恢复）。"""
-        class _Log(object):
-            epoch = 0
-            last_seq = 2
-
-            def events_after(self, lo):
-                evs = [{"seq": 1, "ts": 100, "turn": "t1",
-                        "type": "user_echo", "data": {"text": "HISTORY-1"}},
-                       {"seq": 2, "ts": 200, "turn": "t1",
-                        "type": "user_echo", "data": {"text": "LIVE2"}}]
-                return [e for e in evs if e["seq"] > lo]
-
-        class _S(object):
-            sid = "__t_ttl__"
-            session_id = "x"
-            log = _Log()
-            _turn_id = ""
-            _held = False
-            busy = False
-
-            def queue_list(self):
-                return []
-
-        _orig = H._hydrate_main
-        H._hydrate_main = lambda feed, s: None      # 零产出
-        try:
-            f1 = H.v4_main_feed(_S())
-            f1.ingest(_env(2, "user_echo", data={"text": "LIVE2"}))
-            with H._lock:                            # 强制 TTL 过期
-                _e = H._empty_feeds.get("__t_ttl__")
-                if _e:
-                    H._empty_feeds["__t_ttl__"] = (
-                        _e[0], time.time() - 40, _e[2])
-            f2 = H.v4_main_feed(_S())
-            texts = [r.get("text") for r in f2.snap["rows"]
-                     if r.get("kind") == "user_input"]
-            self.assertIn("HISTORY-1", texts,
-                          "TTL 重建后历史不可见：%r" % texts)
-            self.assertIn("LIVE2", texts, "live 行丢失：%r" % texts)
-        finally:
-            H._hydrate_main = _orig
-            H.v4_drop_session("__t_ttl__")
-
     def test_building_flag_not_leaked(self):
-        """全审（a116）：_building 的 add/discard 必须成对——泄漏会让门禁
-        对该 sid 永久放行（V3 会话每 emit 付一次完整投影开销）。"""
-        class _BadLog(object):
-            epoch = 0
-            last_seq = 1
+        """_building 的 add/discard 必须成对——泄漏会让门禁对该 sid 永久放行
+        （每条 emit 都付一次完整投影的开销），事件也会一直挂进没人消费的队列。
+        冷建本身抛异常是最容易漏掉的路径。"""
+        orig = H.RB.rebuild_main
 
-            def events_after(self, lo):
-                raise RuntimeError("boom")       # 逼异常路径
-
-        class _S(object):
-            sid = "__t_leak__"
-            session_id = "z"
-            log = _BadLog()
-            _turn_id = ""
-            _held = False
-            busy = False
-
-            def queue_list(self):
-                return []
-
-        _orig_hyd = H._hydrate_main
-        H._hydrate_main = lambda feed, s: None
-        origins = (H._replay_from, H._reconcile_live)
-        H._replay_from = lambda *a, **k: (_ for _ in ()).throw(
-            RuntimeError("boom"))
+        def boom(feed, s):
+            raise RuntimeError("boom")
+        H.RB.rebuild_main = boom
         try:
-            try:
-                H.v4_main_feed(_S())
-            except Exception:
-                pass
+            feed = H.v4_main_feed(_journal_session(
+                "__t_leak__", [{"seq": 1, "ts": 100, "turn": "t1",
+                                "type": "user_echo", "data": {"text": "x"}}]))
+            self.assertEqual(feed.snap["rows"], [], "冷建失败不许留半截投影")
             self.assertNotIn("__t_leak__", H._building,
                              "_building 泄漏：门禁将对该 sid 永久放行")
+            self.assertNotIn("__t_leak__", H._building_pending)
+            self.assertNotIn("__t_leak__", H._main_feeds, "失败的投影不许入册")
         finally:
-            H._replay_from, H._reconcile_live = origins
-            H._hydrate_main = _orig_hyd
+            H.RB.rebuild_main = orig
             H.v4_drop_session("__t_leak__")
-
-
     def test_wseq_base_prevents_history_loss_across_rebuild(self):
         """F1（a116 十次全审，致命）：feed 重建后 wseq **不得**从 1 重编。
 
@@ -1303,7 +1075,7 @@ class TestFullAuditRegressions(_HWMTestCase):
 
     def test_seen_seq_is_query_only(self):
         """F3（a116 十次全审）：`_seen_seq` 只查不登记——早退路径
-        （`_dup_hist` 命中 / 无 ds）不会把真实 seq 吃掉，随后同一事件经
+        （本条事件不产生变更）不会把真实 seq 吃掉，随后同一事件经
         pending 转投仍能正常落账。"""
         f = F.V4Feed()
         # 一条不产 ds 的事件（turn_complete 无对应 turn → 只补 header，
@@ -1452,7 +1224,7 @@ class TestFullAuditRegressions(_HWMTestCase):
 
         uuid 是在 `feed_jsonl_line` 里**先于落账**登记的；失败分支只清了
         rows/total → 重试时前半段行被判「已见过」整段跳过（实测 5 行只回填
-        2 行），且返回 True/_hydrated=True → 半成品 feed 被永久缓存，
+        2 行），且返回 True → 半成品 feed 被永久缓存，
         子代理窗格永久残缺。"""
         import json as _jj
         import tempfile
@@ -1554,6 +1326,69 @@ class TestFullAuditRegressions(_HWMTestCase):
                          "子 feed 重建后旧游标被误判可续传")
 
 
+def _markers(f):
+    return [(r["mkind"], r["text"]) for r in f.snap["rows"] if r["kind"] == "marker"]
+
+
+def test_exit_then_interrupt_in_the_same_turn_stay_one_line():
+    """杀进程中断：退出先到、中断后到，是同一次停机——合成一行。"""
+    f = _mkfeed("e1")
+    f.ingest(_env(1, "turn_started", turn="t1"))
+    f.ingest(_env(2, "exit", data={"text": "会话进程已结束"}))
+    f.ingest(_env(3, "interrupted", data={"text": "已中断回复"}))
+    assert _markers(f) == [("interrupted", "已中断回复")]
+
+
+def test_an_interrupt_in_a_later_turn_leaves_the_earlier_exit_line_alone():
+    """退出痕迹行留在它那一轮；之后被叫醒的一轮再被中断，中断是它自己的新一行。被叫醒的回合没有人开口
+    （团队通知、后台任务完成、续命）：合并锚原先只在用户开口时才作废，那一行退出痕迹会被就地改成中断。"""
+    for origin in ("team_notice", "backgroundResult", "renew"):
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_env(2, "exit", data={"text": "会话进程已结束"}))
+        f.ingest(_env(3, "turn_started", turn="t2", data={"origin": origin}))
+        f.ingest(_env(4, "interrupted", data={"text": "已中断回复"}))
+        assert _markers(f) == [("exit", "会话进程已结束"), ("interrupted", "已中断回复")], origin
+        heads = {r["turnId"]: r["state"] for r in f.snap["rows"] if r["kind"] == "turn_header"}
+        assert heads == {"t1": "running", "t2": "cancelled"}, origin
+
+
+def _heads(f):
+    return {r["turnId"]: (r["state"], r.get("err") or "") for r in f.snap["rows"] if r["kind"] == "turn_header"}
+
+
+def _end_event(seq, where, **fields):
+    """回合收尾的信封：实时发的字段在信封顶层，重建路合成的在 data 里。"""
+    if where == "data":
+        return _env(seq, "turn_error", turn="t1", data=dict(fields))
+    env = _env(seq, "turn_error", turn="t1")
+    env.update(fields)
+    return env
+
+
+def test_stopping_a_turn_records_it_as_stopped_not_failed():
+    """点「停止」：中断痕迹先到、收尾后到，回合头落成「已停止」，不带出错原因（用户拍板「点击停止后，
+    状态头显示已停止，和zcode保持一致」）。收尾事件带 stopped 的那一种才算叫停。"""
+    for where in ("top", "data"):
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_env(2, "user_echo", turn="t1", data={"text": "一"}))
+        f.ingest(_env(3, "interrupted", turn="t1", data={"text": "已中断回复"}))
+        f.ingest(_end_event(4, where, stopped=True, brief="不该写上来"))
+        assert _heads(f) == {"t1": ("cancelled", "")}, where
+        assert f.snap["state"]["busy"] is False, where
+
+
+def test_a_turn_that_died_is_recorded_as_failed_with_its_reason():
+    """对照：收尾不带 stopped 是出错——回合头是出错，原因写在头上。原因原先到不了头上：发出方写在 text 上，
+    这里读的是 brief。"""
+    for where in ("top", "data"):
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_end_event(2, where, brief="回合异常收尾"))
+        assert _heads(f) == {"t1": ("error", "回合异常收尾")}, where
+
+
 class TestWseqPersistence(unittest.TestCase):
     """F1/F2（a116 十五次全审）：投递序号高水位必须走**同一个对象**。
 
@@ -1643,6 +1478,33 @@ class TestSyncWseqPersist(unittest.TestCase):
         lg.wseq_hwm = 10                  # 回退尝试
         self.assertEqual(lg.wseq_hwm, 50)
         self.assertEqual(self._S.SessionEventStore("sw3").wseq_hwm, 50)
+
+    def test_an_older_object_cannot_write_its_smaller_value_over_a_newer_one(self):
+        """同一个会话短暂并存两个账本对象（旧的还被在途的提交拿着）：旧对象拿它自己记的小值来写，不许盖掉
+        盘上更新的值——每个对象只记得自己写过多少，落盘前得看盘上现在是多少。"""
+        a, b = _evlog("sw-old-over-new"), _evlog("sw-old-over-new")
+        a.wseq_hwm = 100
+        b.wseq_hwm = 500
+        a.wseq_hwm = 300
+        self.assertEqual(self._S.SessionEventStore("sw-old-over-new").wseq_hwm, 500,
+                         "旧对象的小值盖掉了盘上的大值")
+
+    def test_the_guard_reads_the_file_through_the_open_handle(self):
+        """每次落盘前的这道守卫有常开句柄时就在它上面读，不另开文件：另开一次要两三百微秒，重放一个上万条
+        事件的会话光这一项就是两三秒。"""
+        lg = _evlog("sw-open-handle")
+        lg.wseq_hwm = 5                   # 第一次：打开句柄并写
+        real_open, tid, opened = builtins.open, threading.get_ident(), []
+
+        def spy(file, *a, **k):
+            if threading.get_ident() == tid:      # 只记本线程的；别的线程照走真的
+                opened.append(str(file))
+            return real_open(file, *a, **k)
+        with mock.patch("builtins.open", spy):
+            lg.wseq_hwm = 6
+            self.assertEqual(lg.store._read_disk_wseq(), 6)
+        self.assertEqual(opened, [], "有常开句柄还另开了文件")
+        self.assertEqual(self._S.SessionEventStore("sw-open-handle").wseq_hwm, 6)
 
     def test_restore_persists_forward_value(self):
         lg = _evlog("sw4")
@@ -2258,10 +2120,10 @@ class TestTpsState(_HWMTestCase):
         self.assertEqual(tps["hit"], 97.0)
 
 
-class TestMachineTurnMerge(_HWMTestCase):
-    """a144R（用户铁律「闸不得拆分回合」）：审计/设计闸续发指令（send_message
-    直发、先发 machine_turn 标记）拉起的新回合并回原组头——不建第二个
-    turn_header，工时链式累计；用户手打（user_echo）撤旗照常新起组头。"""
+class TestWokenTurn(_HWMTestCase):
+    """被叫醒的回合（团队通知、后台结果）自成一段：开回合时声明的来源落在回合头
+    上，工时只算它自己那一段（用户拍板「独立回合，带来源头」）。完整的事件序列
+    样本在 test_v4_unify；这里守归约器的几条边角。"""
 
     def _t1_done(self, f):
         f.ingest(_env(1, "turn_started"))
@@ -2272,70 +2134,674 @@ class TestMachineTurnMerge(_HWMTestCase):
         self.assertEqual(heads[0]["state"], "success")
         self.assertEqual(heads[0]["activeMs"], 1000)
 
-    def test_machine_turn_merges_and_accumulates(self):
-        f = _mkfeed("e1")
-        self._t1_done(f)
-        # 续发：标记先于新回合的 turn_started（send_message 真实顺序）
-        f.ingest(_env(4, "machine_turn"))
-        f.ingest(_env(5, "turn_started", turn="t2"))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(len(heads), 1, "续审回合不得新建组头（回合不拆分）")
-        self.assertEqual(heads[0]["state"], "running", "并回后组头须重开")
-        self.assertEqual(heads[0]["endedAt"], 0)
-        f.ingest(_env(6, "cli_stream", turn="t2",
-                      data={"type": "assistant", "message": {"model": "m",
-                             "content": [{"type": "text", "text": "补审中"}]}}))
-        f.ingest(_env(7, "turn_complete", turn="t2", data={"duration_ms": 500}))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(len(heads), 1)
-        self.assertEqual(heads[0]["state"], "success")
-        self.assertEqual(heads[0]["activeMs"], 1500, "工时链式累计 1000+500")
-        # 二次续接：base 替换不翻倍（行上 activeMs 已含总量）
-        f.ingest(_env(8, "machine_turn"))
-        f.ingest(_env(9, "turn_started", turn="t3"))
-        f.ingest(_env(10, "turn_complete", turn="t3", data={"duration_ms": 300}))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(len(heads), 1)
-        self.assertEqual(heads[0]["activeMs"], 1800, "二次并接 1500+300 不翻倍")
+    @staticmethod
+    def _heads(f):
+        return [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
 
-    def test_cold_replay_fallback_merges(self):
-        """a147（深攻 P1·冷建重放窗）：并回旗在而 _last_turn_rid 缺失（hydration
-        冷建不设它，machine_turn 与 turn_started 同窗重放）——扫快照末组头
-        作并回目标，不拆分；upsert 带 reopened 背书字段。"""
+    def test_a_legacy_machine_turn_marker_is_ignored(self):
+        """存量日志里的 machine_turn 标记（并回机制退役前发的）：归约器查不到
+        它的处理方法，既不并回，也不拆坏后面的回合。"""
         f = _mkfeed("e1")
         self._t1_done(f)
-        f._last_turn_rid = None            # 模拟 hydration 冷建后的状态
         f.ingest(_env(4, "machine_turn"))
-        f.ingest(_env(5, "turn_started", turn="t2"))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(len(heads), 1, "冷建重放窗仍须并回（不拆分）")
-        self.assertEqual(heads[0]["state"], "running")
-        self.assertEqual(heads[0].get("reopened"), 1, "并回 upsert 须带背书字段")
+        f.ingest(_env(5, "turn_started", turn="t2",
+                      data={"origin": "team_notice"}))
         f.ingest(_env(6, "turn_complete", turn="t2", data={"duration_ms": 500}))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(len(heads), 1)
-        self.assertEqual(heads[0]["activeMs"], 1500)
+        heads = self._heads(f)
+        self.assertEqual(len(heads), 2, "被叫醒的回合自成一段")
+        self.assertEqual([h["activeMs"] for h in heads], [1000, 500])
+        self.assertEqual(heads[0]["state"], "success",
+                         "已定稿的上一回合不被改写")
+        self.assertEqual(heads[1]["origin"], "team_notice")
+        self.assertNotIn("reopened", heads[0])
 
-    def test_user_echo_cancels_merge_flag(self):
+    def test_an_origin_outside_the_vocabulary_is_treated_as_user_input(self):
         f = _mkfeed("e1")
-        self._t1_done(f)
-        f.ingest(_env(4, "machine_turn"))
-        # 标记与 turn_started 之间插入用户手打（铁律：用户手打=回合边界）
-        f.ingest(_env(5, "user_echo", turn="t2", data={"text": "用户插话"}))
-        f.ingest(_env(6, "turn_started", turn="t2"))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(len(heads), 2, "用户回合照常新起组头")
+        f.ingest(_env(1, "turn_started", data={"origin": "不认识的来源"}))
+        self.assertEqual(self._heads(f)[0]["origin"], "userInput")
 
     def test_complete_without_duration_preserves_activeMs(self):
+        """生产 turn_complete 不带 duration_ms——不得把 result 帧刚写的工时冲掉。"""
         f = _mkfeed("e1")
-        self._t1_done(f)
-        f.ingest(_env(4, "machine_turn"))
-        f.ingest(_env(5, "turn_started", turn="t2"))
-        # 生产 turn_complete 不带 duration_ms——不得把 activeMs 冲成 None
-        f.ingest(_env(6, "turn_complete", turn="t2"))
-        heads = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
-        self.assertEqual(heads[0]["activeMs"], 1000, "无时长时保真前段工时")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "result",
+                                              "duration_ms": 700}))
+        f.ingest(_env(3, "turn_complete"))
+        heads = self._heads(f)
+        self.assertEqual(heads[0]["activeMs"], 700)
         self.assertEqual(heads[0]["state"], "success")
+
+
+class TestSameListFrontAndBack(unittest.TestCase):
+    """前后端各写了一份的名单，必须是同一份：回合来源（后端开回合时声明、
+    前端照着画来源行）。哪一边加了名字另一边没跟上，界面上就多出一种认不出的东西。"""
+
+    WEB = os.path.join(ROOT, "web", "js", "harness")
+
+    def _js(self, name):
+        with open(os.path.join(self.WEB, name), encoding="utf-8-sig") as f:
+            return f.read()
+
+    def _py_literal(self, name, var):
+        import ast
+        with open(os.path.join(HARNESS_DIR, name), encoding="utf-8-sig") as f:
+            tree = ast.parse(f.read(), name)
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == var for t in node.targets):
+                return ast.literal_eval(node.value)
+        self.fail("%s 里没有 %s" % (name, var))
+
+    def _js_keys(self, src, block):
+        m = re.search(re.escape(block) + r"\s*=\s*\{([^}]*)\}", src)
+        self.assertTrue(m, "前端源码里找不到 " + block)
+        return re.findall(r"(\w+)\s*:", m.group(1))
+
+    def test_turn_origins_are_one_list(self):
+        src = self._js("turnsource.js")
+        text = self._js_keys(src, "TURN_SOURCE_TEXT")
+        icon = self._js_keys(src, "TURN_SOURCE_ICON")
+        self.assertEqual(text, icon, "文案与图标两张表的来源不一致")
+        # 用户开口的回合没有来源行，前端表里没有它
+        self.assertEqual(sorted(text), sorted(k for k in F.TURN_ORIGINS if k != "userInput"))
+
+
+class TestEditStartLine(_HWMTestCase):
+    """改动类工具的起始行在实时路上也要有（用户令「完全参考 ZCode，反反复复修不好」）：结果到达时读文件
+    定位、随终态一起落到行上，走的是重建路（转写注入）同一个函数——每处编辑一个起始行的列表，定位不到的
+    是 None。文件只能建在测试自己的临时目录里。"""
+
+    BODY = ["    value_%d = %d" % (i, i) for i in range(1, 31)]
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="dln_live_")
+        self.assertFalse(os.path.abspath(self.tmp).lower().startswith("c:"), self.tmp)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fp = os.path.join(self.tmp, "a.py")
+
+    def _file(self, lines):
+        with open(self.fp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def _turn(self):
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        return f
+
+    def _call(self, f, name, inp, blocks=None, seq=2):
+        f.ingest(_env(seq, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m1", "content": blocks or [
+                {"type": "tool_use", "id": "tu1", "name": name, "input": inp}]}}))
+        return [r for r in f.snap["rows"] if r["kind"] == "tool_call"][-1]
+
+    def _result(self, f, err=False, seq=3):
+        f.ingest(_env(seq, "cli_stream", data={"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "tu1",
+             "content": "没找到" if err else "ok", "is_error": err}]}}))
+
+    def _row(self, f, rid):
+        return [r for r in f.snap["rows"] if r["rowId"] == rid][0]
+
+    def _rebuilt(self, name, inp):
+        """重建路给同一编辑的起始行：转写行经注入函数。"""
+        from harness import transcript as TX
+        line = {"role": "tool", "text": name, "input": inp}
+        TX._dln_inject([line])
+        return line.get("dln")
+
+    def test_edit_gets_its_start_line_when_the_result_arrives(self):
+        lines = list(self.BODY)
+        lines[11] = "    return 2"                 # 第 12 行，文件里独一份
+        self._file(lines)
+        f = self._turn()
+        row = self._call(f, "Edit", {"file_path": self.fp, "old_string": "    return 1",
+                                     "new_string": "    return 2"})
+        self.assertNotIn("dln", row, "结果没到之前没有行号")
+        self._result(f)
+        self.assertEqual(self._row(f, row["rowId"])["dln"], [12])
+
+    def test_the_delta_that_ends_the_tool_row_carries_the_line(self):
+        lines = list(self.BODY)
+        lines[11] = "    return 2"
+        self._file(lines)
+        f = self._turn()
+        row = self._call(f, "Edit", {"file_path": self.fp, "old_string": "    return 1",
+                                     "new_string": "    return 2"})
+        ds = f._reduce_cli({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "tu1", "content": "ok"}]}}, "t1", 1000, 3)
+        ups = [d["row"] for d in ds
+               if d.get("op") == "row.upserted" and d["row"]["rowId"] == row["rowId"]]
+        self.assertEqual([r["dln"] for r in ups], [[12]], "订阅方拿到的那条 row.upserted 里就带着行号")
+
+    def test_long_edit_is_located_from_the_untruncated_input(self):
+        """行上的输入截过防爆（尾巴带省略号，拿它去文件里对不上）；起始行要拿原文定位，结果与重建路一样。"""
+        tail = ["    unique_line_%04d = %d" % (i, i) for i in range(160)]
+        lines = list(self.BODY) + tail + ["    closing = True"]
+        self._file(lines)
+        new = "\n".join(tail)
+        self.assertGreater(len(new), 4000)
+        f = self._turn()
+        row = self._call(f, "Edit", {"file_path": self.fp, "old_string": "    value_1 = 1",
+                                     "new_string": new})
+        self.assertTrue(row["input"]["new_string"].endswith("…"), "行上的输入是截过的")
+        self._result(f)
+        self.assertEqual(self._row(f, row["rowId"])["dln"], [31])
+        self.assertEqual(self._rebuilt("Edit", {"file_path": self.fp, "old_string": "    value_1 = 1",
+                                                "new_string": new}), [31])
+
+    def test_multi_edit_gets_one_line_per_edit(self):
+        lines = list(self.BODY)
+        lines[11] = "    first_new = 1"           # 第 12 行
+        lines[19] = "    second_new = 2"          # 第 20 行
+        self._file(lines)
+        inp = {"file_path": self.fp, "edits": [
+            {"old_string": "    first_old = 1", "new_string": "    first_new = 1"},
+            {"old_string": "    second_old = 2", "new_string": "    second_new = 2"}]}
+        f = self._turn()
+        row = self._call(f, "MultiEdit", inp)
+        self._result(f)
+        self.assertEqual(self._row(f, row["rowId"])["dln"], [12, 20])
+        self.assertEqual(self._rebuilt("MultiEdit", inp), [12, 20])
+
+    def test_failed_edit_locates_nothing_and_says_so(self):
+        lines = list(self.BODY)
+        lines[11] = "    return 1"                 # 没改成新内容：文件里找不到新的那行
+        self._file(lines)
+        f = self._turn()
+        row = self._call(f, "Edit", {"file_path": self.fp, "old_string": "    return 0",
+                                     "new_string": "    return 2"})
+        self._result(f, err=True)
+        done = self._row(f, row["rowId"])
+        self.assertEqual(done["status"], "error")
+        self.assertEqual(done["dln"], [None], "定位不到给 None，不造假；形态与重建路一样")
+
+    def test_a_failed_repeat_of_an_edit_that_already_landed_agrees_with_the_rebuilt_path(self):
+        """同一处编辑做过一遍之后又做一遍（第二遍旧文本已不在，失败）：文件里新文本还在，两条路给同一个行号。"""
+        lines = list(self.BODY)
+        lines[11] = "    return 2"
+        self._file(lines)
+        inp = {"file_path": self.fp, "old_string": "    return 1", "new_string": "    return 2"}
+        f = self._turn()
+        row = self._call(f, "Edit", inp)
+        self._result(f, err=True)
+        self.assertEqual(self._row(f, row["rowId"])["dln"], self._rebuilt("Edit", inp))
+
+    def test_missing_file_gets_nothing(self):
+        f = self._turn()
+        row = self._call(f, "Edit", {"file_path": os.path.join(self.tmp, "nope.py"),
+                                     "old_string": "x", "new_string": "y"})
+        self._result(f)
+        self.assertNotIn("dln", self._row(f, row["rowId"]))
+
+    def test_write_and_other_tools_are_left_alone(self):
+        self._file(self.BODY)
+        f = self._turn()
+        w = self._call(f, "Write", {"file_path": self.fp, "content": "a\nb"},
+                       blocks=[{"type": "tool_use", "id": "w1", "name": "Write",
+                                "input": {"file_path": self.fp, "content": "a\nb"}}])
+        f.ingest(_env(3, "cli_stream", data={"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]}}))
+        b = self._call(f, "Bash", {"command": "echo hi"},
+                       blocks=[{"type": "tool_use", "id": "b1", "name": "Bash",
+                                "input": {"command": "echo hi"}}], seq=4)
+        f.ingest(_env(5, "cli_stream", data={"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "b1", "content": "hi"}]}}))
+        self.assertNotIn("dln", self._row(f, w["rowId"]), "整份写出从第 1 行起，不需要起始行")
+        self.assertNotIn("dln", self._row(f, b["rowId"]))
+
+    def test_rebuilt_frame_keeps_the_line_it_brought(self):
+        """重建合成的帧自己带着行号：结果到了不再去读文件。文件在、重算会得到别的行号，也不许被盖掉。"""
+        self._file(self.BODY)                  # 新文本在第 5 行；帧里带的是别处编辑时记下的行号
+        f = self._turn()
+        row = self._call(f, "Edit", None, blocks=[
+            {"type": "tool_use", "id": "tu1", "name": "Edit", "_dln": [77],
+             "input": {"file_path": self.fp, "old_string": "a",
+                       "new_string": "    value_5 = 5"}}])
+        self.assertEqual(row["dln"], [77])
+        self._result(f)
+        self.assertEqual(self._row(f, row["rowId"])["dln"], [77])
+
+    def test_the_raw_input_does_not_outlive_the_turn(self):
+        self._file(self.BODY)
+        f = self._turn()
+        row = self._call(f, "Edit", {"file_path": self.fp, "old_string": "x", "new_string": "y"})
+        self.assertIn(row["rowId"], f._edit_inp)
+        self._result(f)
+        self.assertEqual(f._edit_inp, {}, "结果到了就用掉")
+        row2 = self._call(f, "Edit", {"file_path": self.fp, "old_string": "x", "new_string": "z"}, seq=4)
+        self.assertIn(row2["rowId"], f._edit_inp)
+        f.ingest(_env(5, "cli_stream", data={"type": "result", "duration_ms": 1}))
+        self.assertEqual(f._edit_inp, {}, "回合收口：结果没到的改动不再等")
+
+    def test_unreadable_input_does_not_break_the_tool_row(self):
+        self._file(self.BODY)
+        inp = {"file_path": self.fp, "old_string": 1, "new_string": ["x"]}
+        f = self._turn()
+        row = self._call(f, "Edit", inp)
+        self._result(f)
+        done = self._row(f, row["rowId"])
+        self.assertEqual(done["status"], "success")
+        self.assertEqual(done["dln"], self._rebuilt("Edit", inp))
+
+
+class TestEditLinesFollowTheFile(_HWMTestCase):
+    """行号跟着文件走（用户拍板「允许一开始行号不对，后续取到真号再更新」）。刷新走重建路：每回重新定位、
+    不记缓存；各次编辑、各处编辑各找各的。文件只能建在测试自己的临时目录里。"""
+
+    BODY = ["    value_%d = %d" % (i, i) for i in range(1, 31)]
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="dln_file_")
+        self.assertFalse(os.path.abspath(self.tmp).lower().startswith("c:"), self.tmp)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fp = os.path.join(self.tmp, "a.py")
+
+    def _file(self, lines):
+        with open(self.fp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def _line(self, name, inp):
+        """重建路给这一次编辑的起始行：没编是 None，编了找不到是 [None]。"""
+        from harness import transcript as TX
+        line = {"role": "tool", "text": name, "input": inp}
+        TX._dln_inject([line])
+        return line.get("dln")
+
+    def test_refreshing_follows_the_file_after_it_changes(self):
+        lines = list(self.BODY)
+        lines[19] = "    return 2"                  # 第 20 行
+        self._file(lines)
+        edit = ("Edit", {"file_path": self.fp, "old_string": "    value_20 = 20", "new_string": "    return 2"})
+        self.assertEqual(self._line(*edit), [20])
+        self._file(["    head_a = 0", "    head_b = 0"] + lines)       # 文件最前面多了两行
+        self.assertEqual(self._line(*edit), [22], "文件改过之后再刷新，行号是现在的位置")
+
+    def test_two_edits_whose_new_text_shares_a_long_prefix_get_their_own_lines(self):
+        head = '    x = "' + "a" * 118
+        lines = list(self.BODY)
+        lines[4] = head + '"  # one'            # 第 5 行
+        lines[24] = head + '"  # two'           # 第 25 行；两条新文本的前 120 个字一模一样
+        self._file(lines)
+        one = self._line("Edit", {"file_path": self.fp, "new_string": lines[4]})
+        two = self._line("Edit", {"file_path": self.fp, "new_string": lines[24]})
+        self.assertEqual([one, two], [[5], [25]])
+
+    def test_multi_edit_finds_a_later_edit_that_sits_above_an_earlier_one(self):
+        lines = list(self.BODY)
+        lines[11] = "    first_new = 1"          # 第 12 行
+        lines[4] = "    second_new = 2"          # 第 5 行：后一处编辑改在更上面
+        self._file(lines)
+        inp = {"file_path": self.fp, "edits": [
+            {"old_string": "    first_old = 1", "new_string": "    first_new = 1"},
+            {"old_string": "    second_old = 2", "new_string": "    second_new = 2"}]}
+        self.assertEqual(self._line("MultiEdit", inp), [12, 5])
+
+    def test_no_line_for_a_missing_file_blank_text_or_a_repeated_line(self):
+        lines = list(self.BODY)
+        lines[9] = "    return 2"
+        lines[29] = "    return 2"               # 文件里有两行相同：说不准是哪一处
+        self._file(lines)
+        at = {"file_path": self.fp, "new_string": "    return 2"}
+        self.assertEqual(self._line("Edit", at), [None], "出现多次给 None，不造假")
+        self._file(self.BODY)
+        self.assertEqual(self._line("Edit", at), [None], "没出现给 None")
+        self.assertEqual(self._line("Edit", {"file_path": self.fp, "new_string": ""}), None, "新文本是空的不编行号")
+        self.assertEqual(self._line("Edit", {"file_path": os.path.join(self.tmp, "nope.py"), "new_string": "x"}), None)
+        self.assertEqual(self._line("MultiEdit", {"file_path": self.fp, "edits": "不是列表"}), None)
+        self.assertEqual(self._line("Edit", {"file_path": self.fp, "new_string": "    value_3 = 3"}), [3])
+
+
+class TestEditLinesRelocate(_HWMTestCase):
+    """同一个文件再被改，回合窗口里它之前的编辑跟着重新定位：行号变了的另发增量，订阅方就地更新（用户拍板
+    「允许一开始行号不对，后续取到真号再更新」）；最后与刷新后的重建路一致。文件只能建在测试自己的临时目录里。"""
+
+    BODY = ["    value_%d = %d" % (i, i) for i in range(1, 31)]
+    NEW = "    return 2"            # 头一次编辑写进第 20 行的新文本
+
+    def setUp(self):
+        super().setUp()
+        import shutil
+        import tempfile
+        self.tmp = tempfile.mkdtemp(prefix="dln_live_")
+        self.assertFalse(os.path.abspath(self.tmp).lower().startswith("c:"), self.tmp)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fp = os.path.join(self.tmp, "a.py")
+        self.other = os.path.join(self.tmp, "b.py")
+        self.f = _mkfeed("e1")
+        self.f.ingest(_env(1, "turn_started"))
+        self.seq = 1
+
+    def _write(self, lines, fp=None):
+        with open(fp or self.fp, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+
+    def _file(self):
+        """头一次编辑刚写完的文件：新文本在第 20 行。"""
+        lines = list(self.BODY)
+        lines[19] = self.NEW
+        self._write(lines)
+
+    def _moved(self, heads):
+        """头一次编辑之后文件又变了：最前面多出 heads 这几行，它写进去的那一行跟着往下挪 len(heads) 行。"""
+        lines = list(self.BODY)
+        lines[19] = self.NEW
+        self._write(list(heads) + lines)
+
+    def _edit(self, inp, name="Edit", dln=None):
+        """一次改动类工具的调用连着它的结果。返回 (工具行号, 结果到达那一批增量)。"""
+        self.seq += 1
+        tid = "tu%d" % self.seq
+        block = {"type": "tool_use", "id": tid, "name": name, "input": inp}
+        if dln is not None:
+            block["_dln"] = dln
+        self.f.ingest(_env(self.seq, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m1", "content": [block]}}))
+        rid = [r["rowId"] for r in self.f.snap["rows"] if r["kind"] == "tool_call"][-1]
+        kept = len(self.f._log)
+        self.f.ingest(_env(self.seq + 100, "cli_stream", data={"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "ok"}]}}))
+        # 归约入口不返回增量：这一帧落了账的那一批就是订阅方续传时拿到的
+        ds = self.f._log[-1][1] if len(self.f._log) > kept else []
+        return rid, ds
+
+    def _first(self):
+        """头一次编辑：文件第 20 行写进 NEW。返回它的行号。"""
+        self._file()
+        first, _ = self._edit({"file_path": self.fp, "new_string": self.NEW})
+        self.assertEqual(self._dln(first), [20])
+        return first
+
+    def _dln(self, rid):
+        return [r for r in self.f.snap["rows"] if r["rowId"] == rid][0].get("dln")
+
+    def _follow(self, ds, rid):
+        """这一批增量里给某一行的换行（行号）。"""
+        return [d["row"].get("dln") for d in ds
+                if d.get("op") == "row.upserted" and d["row"]["rowId"] == rid]
+
+    def _rebuilt(self, texts):
+        from harness import transcript as TX
+        edits = [{"role": "tool", "text": "Edit", "input": {"file_path": self.fp, "new_string": t}} for t in texts]
+        TX._dln_inject(edits)
+        return [line["dln"] for line in edits]
+
+    def test_an_edit_above_moves_the_earlier_line_and_tells_the_subscriber(self):
+        first = self._first()
+        self._moved(["    head_a = 0", "    head_b = 0"])        # 第二次编辑改在它上面
+        second, ds = self._edit({"file_path": self.fp, "new_string": "    head_a = 0"})
+        self.assertEqual(self._dln(second), [1])
+        self.assertEqual(self._follow(ds, first), [[22]], "头一次编辑的行号被后一次挪了：订阅方拿到它的新行号")
+        self.assertEqual(self._dln(first), [22])
+        self.assertEqual([self._dln(first), self._dln(second)], self._rebuilt([self.NEW, "    head_a = 0"]),
+                         "刷新后的重建路给的是同一组行号")
+
+    def test_an_edit_that_rewrites_the_earlier_text_withdraws_its_line(self):
+        first = self._first()
+        lines = list(self.BODY)
+        lines[19] = "    return 3"           # 第二次编辑把头一次写进去的那一行改掉了
+        self._write(lines)
+        _second, ds = self._edit({"file_path": self.fp, "new_string": "    return 3"})
+        self.assertEqual(self._follow(ds, first), [[None]], "那段新文本已经不在文件里：行号撤掉，不留在原地骗人")
+        self.assertEqual(self._dln(first), [None])
+
+    def test_an_edit_to_another_file_leaves_it_alone(self):
+        first = self._first()
+        self._write(list(self.BODY), self.other)
+        _other, ds = self._edit({"file_path": self.other, "new_string": "    value_5 = 5"})
+        self.assertEqual(self._follow(ds, first), [], "别的文件被改，这一行不动")
+        self.assertEqual(self._dln(first), [20])
+
+    def test_a_whole_file_write_relocates_the_edits_before_it(self):
+        first = self._first()
+        self._moved(["    h1 = 0", "    h2 = 0", "    h3 = 0"])
+        write, ds = self._edit({"file_path": self.fp, "content": "整份重写"}, name="Write")
+        self.assertEqual(self._follow(ds, first), [[23]], "整份写出之后，之前那次编辑的位置跟着变")
+        self.assertNotIn("dln", [r for r in self.f.snap["rows"] if r["rowId"] == write][0], "整份写出自己不带起始行")
+
+    def test_two_edits_with_the_same_long_prefix_do_not_share_a_line(self):
+        head = '    x = "' + "a" * 118
+        lines = list(self.BODY)
+        lines[4] = head + '"  # one'
+        lines[24] = head + '"  # two'
+        self._write(lines)
+        one, _ = self._edit({"file_path": self.fp, "new_string": lines[4]})
+        two, _ = self._edit({"file_path": self.fp, "new_string": lines[24]})
+        self.assertEqual([self._dln(one), self._dln(two)], [[5], [25]])
+
+    def test_live_and_rebuilt_agree_after_a_series_of_edits(self):
+        lines = list(self.BODY)
+        self._write(lines)
+        rid_of, texts = [], []
+        for k, at in enumerate((25, 3, 15, 8)):      # 每次插在不同的高度：后面那次在前面插了行，之前那些的行号跟着挪
+            new = "    new_%d = %d" % (k, k)
+            lines.insert(at - 1, new)                # 这一次编辑往文件里写进一行
+            self._write(lines)
+            rid, _ = self._edit({"file_path": self.fp, "new_string": new})
+            rid_of.append(rid)
+            texts.append(new)
+        self.assertEqual([self._dln(r) for r in rid_of], self._rebuilt(texts))
+
+    def test_the_earlier_turn_is_still_followed(self):
+        first = self._first()
+        self.f.ingest(_env(90, "cli_stream", data={"type": "result", "duration_ms": 1}))       # 回合收口
+        self._moved(["    head_a = 0"])
+        _second, ds = self._edit({"file_path": self.fp, "new_string": "    head_a = 0"})
+        self.assertEqual(self._follow(ds, first), [[21]], "回合收口不清册：上一个回合的编辑照样跟着校正")
+
+    def test_rows_outside_the_turn_window_are_no_longer_followed(self):
+        first = self._first()
+        # 之后又聊了 22 个回合：头一次编辑被挤出了出线窗口
+        rid = self.f._row_id
+        for k in range(22):
+            rid += 1
+            self.f.snap["rows"].append({"rowId": rid, "turnId": "later%d" % k, "kind": "user_input",
+                                        "text": "继续", "at": 2000, "atSeq": rid})
+        self.f._row_id = rid
+        self._moved(["    head_a = 0"])
+        _second, ds = self._edit({"file_path": self.fp, "new_string": "    head_a = 0"})
+        self.assertEqual(self._follow(ds, first), [], "前端已经看不到那一行，不再给它发增量")
+        self.assertEqual(self._dln(first), [20])
+
+    def test_a_rebuilt_frame_keeps_its_line_while_replaying_and_joins_the_next_relocation(self):
+        self._file()
+        first, _ = self._edit({"file_path": self.fp, "new_string": self.NEW}, dln=[77])
+        self.assertEqual(self._dln(first), [77], "重放：行号是重建时注入的，不重算")
+        self._moved(["    head_a = 0"])
+        _second, ds = self._edit({"file_path": self.fp, "new_string": "    head_a = 0"})
+        self.assertEqual(self._follow(ds, first), [[21]], "之后文件被改，它跟着重新定位")
+
+    def test_a_failing_lookup_does_not_break_the_tool_row(self):
+        import unittest.mock
+        from harness import transcript as TX
+        self._write(list(self.BODY))
+        with unittest.mock.patch.object(TX, "_dln_locate", side_effect=RuntimeError("磁盘出错")):
+            rid, _ = self._edit({"file_path": self.fp, "new_string": "    value_5 = 5"})
+        done = [r for r in self.f.snap["rows"] if r["rowId"] == rid][0]
+        self.assertEqual(done["status"], "success", "工具行照常落定")
+        self.assertNotIn("dln", done, "行号是锦上添花，取不到就不带")
+
+
+class TestToolInputClipping(_HWMTestCase):
+    """工具输入里的长文本在投影里只留开头一段（防爆）。截过的字段要把原文的行数随行带上——读的人要知道看到的
+    只是开头一段；列表里的对象（多处编辑的每一处）走同一条截断，不许漏网。"""
+
+    LONG = "\n".join("    line_%04d = %d" % (i, i) for i in range(300))     # 300 行，一万多字符
+
+    def _row_of(self, name, inp):
+        self.f = _mkfeed("e1")
+        self.f.ingest(_env(1, "turn_started"))
+        self.f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "tool_use", "id": "tu1", "name": name, "input": inp}]}}))
+        return [r for r in self.f.snap["rows"] if r["kind"] == "tool_call"][-1]
+
+    def test_short_input_is_untouched_and_carries_no_mark(self):
+        row = self._row_of("Edit", {"file_path": "a.py", "old_string": "x\ny", "new_string": "x\nz"})
+        self.assertEqual(row["input"], {"file_path": "a.py", "old_string": "x\ny", "new_string": "x\nz"})
+        self.assertNotIn("trunc", row)
+
+    def test_long_value_is_clipped_and_its_original_line_count_rides_along(self):
+        row = self._row_of("Write", {"file_path": "a.py", "content": self.LONG})
+        content = row["input"]["content"]
+        self.assertTrue(content.endswith("…"))
+        self.assertLess(len(content), 4100)
+        self.assertEqual(row["trunc"], {"content": 300})
+
+    def test_edit_with_one_long_side_marks_only_that_side(self):
+        row = self._row_of("Edit", {"file_path": "a.py", "old_string": "short", "new_string": self.LONG})
+        self.assertEqual(row["trunc"], {"new_string": 300})
+        self.assertEqual(row["input"]["old_string"], "short")
+
+    def test_a_value_exactly_at_the_limit_is_not_clipped(self):
+        row = self._row_of("Write", {"file_path": "a.py", "content": "x" * 4000})
+        self.assertNotIn("trunc", row)
+        self.assertEqual(row["input"]["content"], "x" * 4000)
+        over = self._row_of("Write", {"file_path": "a.py", "content": "x" * 4001})
+        self.assertEqual(over["trunc"], {"content": 1})
+
+    def test_edits_inside_a_list_are_clipped_by_the_same_rule(self):
+        row = self._row_of("MultiEdit", {"file_path": "a.py", "edits": [
+            {"old_string": "a", "new_string": "b"},
+            {"old_string": self.LONG, "new_string": self.LONG + "\nend"}]})
+        second = row["input"]["edits"][1]
+        self.assertEqual(row["input"]["edits"][0], {"old_string": "a", "new_string": "b"})
+        self.assertTrue(second["old_string"].endswith("…") and second["new_string"].endswith("…"))
+        self.assertLess(len(second["new_string"]), 4100)
+        self.assertEqual(row["trunc"], {"edits[1].old_string": 300, "edits[1].new_string": 301})
+
+    def test_values_that_cannot_be_serialized_still_become_text(self):
+        row = self._row_of("Bash", {"command": "echo", "weird": {1, 2}, "list": [{1, 2}, "ok"], "deep": [[[{9}]]]})
+        self.assertEqual(row["input"]["command"], "echo")
+        self.assertEqual(row["input"]["list"][1], "ok")
+        self.assertIsInstance(row["input"]["weird"], str)
+        self.assertIsInstance(row["input"]["list"][0], str)
+        import json
+        json.dumps(self.f.snap, ensure_ascii=False)   # 整份快照能序列化
+
+    def test_rebuilt_frames_are_clipped_the_same_way(self):
+        """重建合成的帧走同一个入口：截断与行数标记两条路一样。"""
+        row = self._row_of("Edit", {"file_path": "a.py", "old_string": "x", "new_string": self.LONG})
+        self.f.ingest(_env(3, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "tool_use", "id": "tu2", "name": "Edit", "_dln": [12],
+                                        "input": {"file_path": "a.py", "old_string": "x",
+                                                  "new_string": self.LONG}}]}}))
+        again = [r for r in self.f.snap["rows"] if r["kind"] == "tool_call"][-1]
+        self.assertEqual(again["input"], row["input"])
+        self.assertEqual(again["trunc"], row["trunc"])
+        self.assertEqual(again["dln"], [12])
+
+class TestOlderPages(_HWMTestCase):
+    """首屏只给尾部一窗、往上翻时取更早的一页（routes 经这里出；用户拍板「全按照zcode来，只读模式可以退役」）。"""
+
+    def _feed(self, turns=26, seq=0):
+        """turns 个回合，每个：回合头、用户消息、助手回一句（三行）。返回 (feed, 各回合用户消息的行号, 用到的序号)。"""
+        f = _mkfeed("e1")
+        users = []
+        for t in range(1, turns + 1):
+            tid = "t%d" % t
+            for typ, data in (("turn_started", None), ("user_echo", {"text": "第 %d 句" % t}),
+                              ("cli_stream", {"type": "assistant", "message": {"model": "m", "content": [
+                                  {"type": "text", "text": "回 %d" % t}]}}),
+                              ("turn_complete", {"duration_ms": 5})):
+                seq += 1
+                f.ingest(_env(seq, typ, tid, data, 1000 + seq))
+            users.append([r for r in f.snap["rows"] if r["kind"] == "user_input"][-1]["rowId"])
+        return f, users, seq
+
+    def test_first_screen_is_the_tail_and_pages_walk_back_to_the_first_row(self):
+        f, _users, _seq = self._feed()
+        w = f.snapshot_wire(tail_turns=0, last_rows=4)
+        rows = w["rows"]
+        allrows = [r["rowId"] for r in f.snap["rows"]]
+        self.assertEqual([r["rowId"] for r in rows], allrows[-4:])         # 只看行数；窗口外的用户消息行也不混进来
+        self.assertTrue(w["older"])                                        # 前面还有
+        self.assertEqual(w["turnsTotal"], 26)
+        self.assertNotIn("windowTurns", w)
+        got, first, more, sizes = allrows[-4:], w["firstRowId"], True, []
+        while more:
+            page = f.older_page(first, 7)
+            self.assertEqual((page["before"], page["atSeq"], page["epoch"]), (first, f.snap["seq"], f.epoch))
+            self.assertLess(max(r["rowId"] for r in page["rows"]), first)
+            more = page["more"]
+            sizes.append(len(page["rows"]))
+            got = [r["rowId"] for r in page["rows"]] + got
+            first = page["rows"][0]["rowId"]
+        self.assertEqual((got, first, more), (allrows, allrows[0], False))   # 一直取到第一行，不重不漏
+        self.assertEqual((sizes, f.older_page(allrows[0])["rows"]), ([7] * 10 + [4], []))   # 78 行：10 页 7 行 + 4 行
+
+    def test_limit_defaults_and_is_clamped(self):
+        f, _users, _seq = self._feed(80)                                   # 240 行
+        page = f.older_page(10 ** 9, 999)
+        self.assertEqual((len(page["rows"]), page["more"]), (200, True))   # 一页最多 200 行
+        page = f.older_page(10 ** 9)
+        self.assertEqual((len(page["rows"]), page["more"]), (60, True))    # 不说取多少：默认 60 行
+        page = f.older_page(10 ** 9, -5)
+        self.assertEqual((len(page["rows"]), page["more"]), (1, True))     # 要得不合理的夹到 1
+        f, _users, _seq = self._feed()                                     # 78 行，不到一页的上限
+        page = f.older_page(10 ** 9, 10 ** 6)
+        self.assertEqual((len(page["rows"]), page["more"]), (78, False))   # 要的比有的多：有多少给多少
+
+    def test_a_page_is_what_the_rows_look_like_now_and_detached(self):
+        f, _users, _seq = self._feed()
+        first = f.snapshot_wire(tail_turns=0, last_rows=4)["firstRowId"]
+        early = [r for r in f.snap["rows"] if r["rowId"] < first][-1]      # 紧挨在首屏前面的一行，在第一页里
+        with f._lock:                                                      # 取页之前落账的改动：页里是改过之后的
+            d, _ = f._upsert(early["rowId"], text="改过了")
+            P.apply_deltas(f.snap, [d])
+            f._commit(9001, [d])
+        page = f.older_page(first)
+        got = [r for r in page["rows"] if r["rowId"] == early["rowId"]][0]
+        self.assertEqual(got["text"], "改过了")
+        got["text"] = "污染"                                               # 页里的行是拷出来的：改它不动投影
+        live = [r for r in f.snap["rows"] if r["rowId"] == early["rowId"]][0]
+        self.assertEqual((live["text"], got is live), ("改过了", False))
+
+    def test_the_plain_window_is_unchanged(self):
+        # 旧画法不带范围：照旧是整个回合窗口（最后 21 个用户回合，从最上面那个回合的用户消息行起）
+        f, users, _seq = self._feed()
+        whole = f.snapshot_wire()
+        self.assertEqual(([r["rowId"] for r in whole["rows"]][0], whole["older"], whole["turnsTotal"]),
+                         (users[len(users) - 22], True, 26))
+        self.assertEqual(whole["rows"][0]["kind"], "user_input")
+
+
+class TestSoleLineMatchesTheLineByLineWay(unittest.TestCase):
+    """起始行的判定与「把全文切成行、逐行比」的老写法逐个对拍：现在的写法只是在全文上找子串，判据没变。"""
+
+    @staticmethod
+    def _by_lines(text, pat):
+        """老写法。返回 (起始行号, 命中几次)。"""
+        fl = text.split("\n")
+        if pat == [""]:
+            return None, 0
+        hits = [i for i in range(len(fl) - len(pat) + 1)
+                if fl[i] == pat[0] and fl[i:i + len(pat)] == pat]
+        return (hits[0] + 1 if hits else None), len(hits)
+
+    def test_random_texts_and_patterns(self):
+        from harness import transcript as TX
+        rng = random.Random(5)
+        words = ["a", "b", "ab", "", " a", "a ", "代码"]
+        seen = [0, 0, 0]              # 没出现、恰好一次、多次
+        for _ in range(4000):
+            text = "\n".join(rng.choice(words) for _ in range(rng.randrange(0, 9)))
+            if "\n" in text and rng.random() < 0.3:
+                i = text.index("\n")
+                text = text[:i] + text[i + 1:]      # 抹掉一个换行：出现没有换行隔开的拼接
+            pat = rng.choice(words + ["\n", "a\n", "\nb", "c", "\n\n", "b\na", "a\na"])
+            if rng.random() < 0.4:
+                i = rng.randrange(len(text) + 1)    # 从全文里截一段，多半命中
+                pat = text[i:i + rng.randrange(0, 5)]
+            want, n = self._by_lines(text, pat.split("\n"))
+            got = TX._sole_line(text, pat.split("\n"))
+            self.assertEqual(got, want if n == 1 else None, (text, pat))
+            seen[min(n, 2)] += 1
+        self.assertEqual([x > 150 for x in seen], [True, True, True], "前提：三种结果都得出现过：%s" % seen)
 
 
 if __name__ == "__main__":

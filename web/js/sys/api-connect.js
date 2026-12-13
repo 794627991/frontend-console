@@ -6,7 +6,7 @@
 // 能用的模型；这里只让用户做两件事——选一家、粘贴密钥。
 //
 // 连接 = 一次 POST /api/claude/providers/connect：后端先拿密钥发一条最小的测试请求，
-// 通了才把端点、七个模型档位、上下文窗口、识图一起写好并存成方案激活。不通就一个字
+// 通了才把端点、七个模型档位、上下文窗口一起写好并存成方案激活。不通就一个字
 // 不写，把原因说成能照着做的话带回来。
 //
 // 本模块只依赖 core（util / icons / sense），挂载点由设置页给（mountConnectWizard(host, {onDone})）
@@ -97,7 +97,7 @@ export async function mountConnectWizard(host, opts = {}) {
       <span>${ICO16.key}</span><span>连接 AI</span>
       <span id="aiwNow" class="dd-sub" style="margin:0 0 0 auto;"></span>
     </div>
-    <div class="dd-sub">选一家服务商、粘贴密钥——接口地址、各档位用哪个模型、上下文窗口、识图全部自动配好，不用再填别的。</div>
+    <div class="dd-sub">选一家服务商、粘贴密钥——接口地址、各档位用哪个模型、上下文窗口全部自动配好，不用再填别的。</div>
     <div class="dd-label" style="margin-top:12px;">服务商</div>
     <select id="aiwProvider" class="dd-input" autocomplete="off" style="margin-top:6px;cursor:pointer;"></select>
     <div class="dd-sub" id="aiwNote"></div>
@@ -129,7 +129,7 @@ export async function mountConnectWizard(host, opts = {}) {
   const currentNames = () => list.filter(p => p.current).map(p => p.name);
   const renderMeta = () => {
     const p = pick;
-    note.textContent = [p.note, `主力模型 ${p.flagship}，小任务用 ${p.fast}` + (p.vision ? `，识图用 ${p.vision}` : '')]
+    note.textContent = [p.note, `主力模型 ${p.flagship}，小任务用 ${p.fast}`]
       .filter(Boolean).join('。');
     keyRow.style.display = p.key_url ? '' : 'none';
     keyLink.href = p.key_url || '#';

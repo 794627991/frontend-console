@@ -255,20 +255,6 @@ def _run_mcp_ask_mode():
     harness_ask_mcp.main()
 
 
-def _run_mcp_vision_mode():
-    """识图 MCP stdio 模式。
-    打包后 src/harness/vision_mcp.py 不在磁盘上，harness 会话 --mcp-config 里的
-    4_5v_mcp server 指向 `exe --mcp-vision`，就是这里。fd 重包装同 --mcp-ask。"""
-    if sys.stdin is None:
-        try: sys.stdin = open(0, 'r', encoding='utf-8')
-        except Exception: pass
-    if sys.stdout is None:
-        try: sys.stdout = open(1, 'w', encoding='utf-8')
-        except Exception: pass
-    from src.harness import vision_mcp as harness_vision_mcp
-    harness_vision_mcp.main()
-
-
 def _run_claude_worker_mode():
     """--claude-worker 模式：Claude 子系统独立进程。
 
@@ -519,7 +505,7 @@ def main():
     # （--mcp-ask 等）是短命子进程且走 stdio 协议，绝不能接管
     # 它们的 stdout/stderr——真实用户看日志只会用主实例。
     if not any(a in sys.argv for a in (
-            '--claude-worker', '--mcp-ask', '--mcp-vision',
+            '--claude-worker', '--mcp-ask',
             '--snip-grab', '--selftest')):
         try:
             from src.core import backend_log
@@ -620,10 +606,6 @@ def main():
     # --mcp-ask 模式：交互式提问 MCP server（harness 的 --mcp-config 指过来）
     if '--mcp-ask' in sys.argv:
         _run_mcp_ask_mode()
-        return
-    # --mcp-vision 模式：识图 MCP server（4_5v_mcp，analyze_image）
-    if '--mcp-vision' in sys.argv:
-        _run_mcp_vision_mode()
         return
     # --snip-grab 模式：截图子进程（内置截图）。独立进程开 DPI 感知后
     # ImageGrab 全屏——主进程不动 DPI 设置（动了主窗尺寸回归），详见 src/snip.py

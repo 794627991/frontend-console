@@ -471,7 +471,7 @@ NODE_TEST_FILES = [
     # 转义逐处盯；读编队 → 编辑 → 保存、取消不写、打字不重画的接线读源码钉住
     "tests/js/team-roster.test.mjs",
     # 用户 @ 岗位（用户拍板「@ 就是给该角色发消息」）：@ 候选、发送分流的结果提示、负责人
-    # 消息流里的两行（纯函数 + 变异对照）；投影行 → 消息行 → entries → 渲染、点击委托、
+    # 消息流里的两行（纯函数 + 变异对照）；投影行 → 会话流的卡片 / 消息行 → entries → 渲染、点击委托、
     # 发送分流的次序读源码钉住
     "tests/js/team-direct.test.mjs",
     # a734 审计整改：子代理模型面板问后端「按哪一家方案算」——还没发消息的新会话按它在
@@ -490,10 +490,6 @@ NODE_TEST_FILES = [
     # md 预览：布局偏好记在后端（本地存储的端口一变就读不到；偏好晚到补套、用户手选优先，
     # 这段逻辑从 editor.js 切出来真跑）、只显示预览时预览占剩下的宽度并收得住（读真实样式）
     "tests/js/md-preview.test.mjs",
-    # 会话投影落到界面的两个交接点：子代理终态帧就地建档（有真身直接回放、拿不到真身才
-    # 标幻影走解析）与回合 hold 旗（增量帧、快照两条路）——从 v4bridge.js / subpane.js
-    # 切出来真跑，每条带变异对照
-    "tests/js/v4-bridge.test.mjs",
     # 指针拖动器（web/js/core/drag.js）：监听只在拖动期间存在、合帧、四条收尾路只收一次、
     # 死区与方向、销毁信号；默认动作拦在 mousedown 不拦 pointerdown；capture: false 与 movedPx。
     # 直接按 ES 模块加载真的它来测（helpers/load-web.mjs），不剪源码；每条关键行为带变异对照
@@ -617,8 +613,8 @@ NODE_TEST_FILES = [
     # 视图滚动量、范围为 0 不动、视图没了不发起、拖完解绑、宿主销毁即解绑、横竖两个方向；
     # 另钉会话页侧栏与终端滚动条接的是它。每条规矩带变异对照
     "tests/js/scroll-thumb.test.mjs",
-    # 会话页五条轮询回来落地（harness/sessions.js 列表、harness/fx.js 会话上下文、harness/managers.js
-    # 识图按钮）：过期的那一拍不落地、不重画、不写按钮，关了标签页回来不写；直接加载真的它们来测，
+    # 会话页四条轮询回来落地（harness/sessions.js 列表、harness/fx.js 会话上下文、harness/hgpoll.js 的
+    # 忙态自愈与子代理巡检）：过期的那一拍不落地、不重画，关了标签页回来不写；直接加载真的它们来测，
     # 每处带变异对照
     "tests/js/hg-poll-landing.test.mjs",
     # 日志回放面板（term/replay.js）：打开失败与关了面板不再停在「加载中…」、新日志的元信息没到手前
@@ -634,6 +630,100 @@ NODE_TEST_FILES = [
     # 文档查看器的「全功能编辑」按钮（doc/office-viewer.js）：只给 OnlyOffice 真能编辑的格式，
     # 宏启用 / 模板 / 放映的变体不给；带变异对照
     "tests/js/office-viewer-edit.test.mjs",
+    # 回合头的来源（harness/turnsource.js）：被叫醒的回合（团队通知、后台任务完成、续命）带来源行，
+    # 用户开口的不带；每个来源有文案与图标库里的图标。接线读源码钉住：会话流的展示模型只走这一个
+    # 判据、旧消息流回放入画时按回合边界处理。每条带变异对照
+    "tests/js/turnsource.test.mjs",
+    # 会话流的展示模型（harness/flow/ 的 model / toolmeta / text）：投影行怎么归成回合与散段、
+    # 工作段默认开不开、哪些工具压成统计组、各状态写什么文案。直接按 ES 模块加载真的它们来测，
+    # 每条带变异对照
+    "tests/js/flow-model.test.mjs",
+    # 会话页里「按会话存的东西」怎么回收、启动停在哪一页（harness/sessions.js 的 dropSessionRecords /
+    # dropFreshSession 与 harness/main.js 的启动段）：没开口的新会话上改设置、删会话的四个入口都走同一处回收、
+    # 启动停在欢迎界面不自动选中会话。回收的两个函数从源码里切出来配上假的请求真跑，接线读源码钉住；带变异对照
+    "tests/js/session-records.test.mjs",
+    # 会话流的按钮与公共点击委托之间的契约（harness/main.js 的委托源码原样切出来跑 ↔ harness/flow/ 的 React
+    # 组件渲染出来的节点）：复制 / 重新发送 / 编辑后重发 / 回滚 / 附件图片靠沿用的类名与数据位接上；会话流自己的
+    # 按钮不带旧委托认的类名。委托认的选择器与数据位从源码里读、不手抄。带变异对照
+    "tests/js/flow-delegate.test.mjs",
+    # 会话流的展示模型仓库（harness/flow/convmodel.js）：投影的帧怎么变成展示单元的快照、最后一轮里的逐字追加
+    # 不重算、做完的回合迟来的整行只重装那一个回合、开头被截断的回合自动补齐、取页的单飞与状态、空快照防御、
+    # 压缩提示与跨天。store 换成假的。带变异对照
+    "tests/js/conv-model.test.mjs",
+    # 回合导航轨（harness/flow/ 的 railmodel、rail 与展示模型给的刻度）：刻度从快照带的回合清单来（窗口之外的回合也在，
+    # 不为画刻度取页）、之后新到的提问补一枚且没变不换对象、此刻高亮哪一枚、点一枚去哪儿（在手里的现在跳、最后一轮贴底、
+    # 窗口之外的那一枚先把历史取到它的第一行）、等历史取回来每一步做什么（趟数有上限）、落点的每帧校准、时间线交给
+    # 导轨的能力是数据源、刻度画出来是什么样。带变异对照
+    "tests/js/flow-rail.test.mjs",
+    # 会话流的跟随状态（harness/flow/follow.js）：用户往上翻不跟随、翻回底部重新跟随、内容自己变高不算翻上去、
+    # 滚轮与按键在滚动发生之前就撒手、贴底、销毁后摘监听。滚动容器与窗口换成假的。带变异对照
+    "tests/js/follow.test.mjs",
+    # 会话流的测高与前插 / 取页的滚动判定（harness/flow/ 的 measure、scrolling）：高度记在节点自己带的回合号上
+    # （往前取页后序号整体后移也不记错）、一批行重量的返回值、头一帧的位置怎么估、前插之后滚动位置只挪插进来的
+    # 那一段、哪一行量出新高度要按住视口。带上超长会话的形态（一个回合一万四千像素、首屏从它中间截断）。带变异对照
+    "tests/js/flow-measure.test.mjs",
+    # 读到的位置怎么回去（harness/flow/landing.js）：回到那儿之前一直留着、结构变了重新对；回合在页外的先滚过去
+    # 让它挂上；不在手里的往前取页、连着取不到才不回；换了一份快照把回合换掉不算完；页在途不算稳；最多回这么久。
+    # 带上超长会话切回来的形态。带变异对照
+    "tests/js/flow-landing.test.mjs",
+    # 子代理窗格（harness/flow/ 的 subshape、agentfile 与宿主里两侧的接线）：子代理的投影怎么翻成会话流的行形态
+    # （一条派发消息一个回合、回合开头补头、结论补成最后一条正文、同一行永远翻成同一个对象、续派之后上一轮的结论
+    # 从记着的补回来、主窗告知的终态）、带翻译层的展示模型仓库、子窗格这一侧（空窗格的说明、实况上交、看门狗、
+    # 主窗说它结束了）、会话流这一侧把子代理的起跑与终态交出去、子代理档案的落定、画出来是什么样。
+    # 宿主里碰界面的依赖换成替身，Markdown 用 vendor 里真的渲染器。带变异对照
+    "tests/js/flow-sub.test.mjs",
+    # 会话页的派生账（harness/flow/ledger.js）与子代理的续派（agentfile.js 的 resumeAgent）：最近工具记成什么、
+    # 子智能体目录的回放档怎么并、待办清单取哪一份、回合收尾记成哪一种（含点过「停止」的不记第二遍）、谁已经结束；
+    # 外加接线：panel.js 的 agentHost（从源码里切出来真跑）必须齐档案层要的每一个入口。纯函数按 ES 模块加载真的它们
+    # 来测，每条带变异对照
+    "tests/js/flow-ledger.test.mjs",
+    # 会话流的宿主交给会话页的几笔（harness/flow/convhost.js 的 createMainSide）：工具起跑与收尾、回合收尾、会话收场、
+    # 快照与取页里的派生账、档案换了之后重新对「谁已经结束」；实况那份登记（agtlive.js）与 React 的子代理条目读它
+    # （items.jsx，变异后走产品用的转译器）；点「停止」的本地收尾不往新画法的消息区放东西（chatctl.js 的 stopGen）；
+    # 注册表同步完给回放档补代理号、告诉视图（registry.js）；回合收尾收掉子代理之后也告诉（panel.js）。
+    # 后三处从源码里切出来真跑。带变异对照
+    "tests/js/flow-live.test.mjs",
+    # 超大会话的形态等价合成件（tests/helpers/big_session.py 生成，固定种子）走会话流的全链：合成帧自检、
+    # 整份快照落成视图模型、每一行都有着落、开头自动补齐、从首屏起逐页补到回合窗的第一行、逐字帧不重算、
+    # 定格回合迟来的行、带垫片的冷连接、一路取到某一行在手里为止、翻一页、垫片写盘、导轨的刻度与点了窗口之外的那一枚、
+    # 新的一问补刻度、逐回合渲染与耗时上界；整份会话照子代理投影的形态再走一遍（翻译层逐回合对得上、展示模型与
+    # 组件、在跑时每条增量重算多贵）。
+    # 真渲染（react-dom/server 的服务端渲染 + 真 markdown-it），投影仓库 / 事件流 / 取页接口 / 时钟换成假的。
+    # 这台机器没有 python 时整份跳过（skipped 必须为 0 才算过）。带对照
+    "tests/js/big-session.test.mjs",
+    # 会话流的视图记忆（harness/flow/viewmem.js 与 memory.js）：按会话各存一份、超了上限挤掉最久没看的；段、思考、
+    # 工具详情、查阅组、待办的开合规则与默认值；变了才通知；订阅者抛错不伤。直接按 ES 模块加载真的它来测，带变异对照
+    "tests/js/flow-viewmem.test.mjs",
+    # 读到哪儿了（harness/flow/reading.js）：贴着底的不记，读在中间记「视口顶落在哪个回合里、它的顶边离视口顶多远」，
+    # 切回来怎么找回那一个回合。纯函数直接加载来测，带变异对照
+    "tests/js/flow-reading.test.mjs",
+    # 头像的表情与徽标（harness/flow/face.js）：名字定色、表情跟状态走、状态没变不重起、做完定格；「减少动画」、
+    # 信号作废、行被摘掉时不排动作。带变异对照
+    "tests/js/face.test.mjs",
+    # 会话投影里的会话状态怎么落到会话页（harness/v4paint.js）：忙闲、hold 旗、提问、排队、模型名、压缩提示；
+    # 子窗格那一侧不交。依赖换成只记调用的替身，每条带变异对照
+    "tests/js/v4-paint.test.mjs",
+    # 会话流里改动类工具的 diff（harness/flow/diff.js）：先裁公共前后缀再逐行比对、超限走锚点切段、大文件只画
+    # 开头一段、折叠掉与没画出来的行照推行号、没定位到起始行的不编行号、整份写出大文件与出错的编辑各长什么样。
+    # 纯函数，多数条带变异对照
+    "tests/js/flow-diff.test.mjs",
+    # 会话流里的工具行（harness/flow/work.jsx 的 ToolRow / ToolDetail / GroupRow）：一行摘要写什么、详情体点开才建
+    # 且默认开合怎么定、各类详情体长什么样、被截过的输入怎么说明、查阅统计组怎么汇总与去重。React 组件经
+    # helpers/flow-rig.mjs 渲染成 HTML 串，每条带变异对照
+    "tests/js/flow-tools.test.mjs",
+    # 会话流的一个回合画出来是什么样（harness/flow/ 的 turn.jsx、items.jsx、work.jsx、bits.jsx、conv.jsx）：运行指示、
+    # 思考行、过程段的折叠头、用户气泡、正文行与操作栏、待办、子代理条目、被叫醒回合的标题头、分割线、空会话。
+    # 每条带变异对照
+    "tests/js/flow-turn.test.mjs",
+    # 会话流的宿主里不碰界面的两段（harness/flow/convhost.js 的 compactPaint 与时间线里的压缩提示行）：压缩开始 /
+    # 结束时会话页的公共状态怎么置、「先压缩再切」的接力怎么交出去。时刻与定时器走 node 的 mock.timers，带变异对照
+    "tests/js/conv-host.test.mjs",
+    # 测试用的极简 DOM（tests/js/helpers/minidom.mjs）自己那一层：解析与查询、监听带销毁信号、选择器认逗号分开的
+    # 几个候选、认不出的写法报错并指出位置。它自带自检，这一份是给自检本身立的对照
+    "tests/js/minidom.test.mjs",
+    # 子智能体目录里点一行（harness/subpane.js 的 _subDirRowClick）：有真身的直接回放、幻影档案走解析漏斗、档案
+    # 缺了的去重开、在跑的各走各的路、回放档的条目按档上记的真身开。从源码里切出来真跑，每条带变异对照
+    "tests/js/sub-dir-click.test.mjs",
 ]
 
 

@@ -1,8 +1,7 @@
-// 会话页三个周期请求落地之前认「这一拍还作不作数」（hgpoll.js 交出来的 live()）：
+// 会话页两个周期请求落地之前认「这一拍还作不作数」（hgpoll.js 交出来的 live()）：
 //   会话列表  harness/sessions.js 的 refreshSessions——凭据还跟着标签页的销毁信号走；
-//   上下文用量 harness/fx.js 的 _hgCtxPoll；
-//   识图按钮  harness/managers.js 的 paintVisionBtn。
-// 这三个模块顶层都碰界面，加载不了整份：把这三个函数原样切出来，配上可控的假请求真跑。
+//   上下文用量 harness/fx.js 的 _hgCtxPoll。
+// 这两个模块顶层都碰界面，加载不了整份：把这两个函数原样切出来，配上可控的假请求真跑。
 // 各处自己发起的同名调用不带 live()，照常落地。每条带变异对照。只依赖 Node 内置模块，不落盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +11,6 @@ import { cut, el, fakeFetch, readWeb, run, tick } from './helpers/async-rig.mjs'
 const { guard } = await web('core/guard.js');
 const SESS = readWeb('harness/sessions.js');
 const FX = readWeb('harness/fx.js');
-const MGR = readWeb('harness/managers.js');
 
 /** 从 head 那一行起，到按它的缩进收尾的 `}` 为止（模块级的函数或声明段）。 */
 function block(src, head) {
@@ -179,46 +177,4 @@ test('对照（变异）：上下文用量不认轮询给的 live——过期的
   await r.fx.reply(0, CTX);
   await tick(); await tick(); await tick();
   assert.equal(r.rings.length, 1, '变异体：过期的那一拍重画了');
-});
-
-// ==================== 识图按钮 ====================
-
-const VISION = { ok: true, enabled: true, mode: 'mcp' };
-
-function visionRig(src) {
-  const fx = fakeFetch();
-  const btn = el('button');
-  const api = run(block(src, headOf(src, 'async function paintVisionBtn(live) {', 'async function paintVisionBtn() {')), {
-    _HG: { sid: 's1' }, fetch: fx.fetch, visBtnEl: btn, _HG_EYE: '<svg></svg>',
-  }, 'return { paint: paintVisionBtn };');
-  return { ...api, fx, btn };
-}
-
-test('识图按钮：轮询叫来的那一拍过期了——按钮不动；作数的那一拍、各处自己发起的照常', async () => {
-  const stale = visionRig(MGR);
-  const a = stale.paint(() => false);
-  await stale.fx.reply(0, VISION);
-  await a; await tick();
-  assert.equal(stale.btn.html.length, 0, '过期的那一拍没写按钮');
-
-  const fresh = visionRig(MGR);
-  const b = fresh.paint(() => true);
-  await fresh.fx.reply(0, VISION);
-  await b; await tick();
-  assert.match(fresh.btn.innerHTML, /已启用（MCP）/, '作数的那一拍照常');
-  const own = visionRig(MGR);
-  const c = own.paint();                             // 保存或开关变化后由面板流程刷新：不带 live
-  await own.fx.reply(0, { ...VISION, enabled: false });
-  await c; await tick();
-  assert.match(own.btn.innerHTML, /未启用/);
-});
-
-test('对照（变异）：识图按钮不认轮询给的 live——过期的那一拍照样改按钮', async () => {
-  const bad = MGR.replace('    if (live && !live()) return;', '');
-  assert.notEqual(bad, MGR, '变异没有命中');
-  const r = visionRig(bad);
-  const p = r.paint(() => false);
-  await r.fx.reply(0, VISION);
-  await p; await tick();
-  assert.equal(r.btn.html.length, 1, '变异体：过期的那一拍改了按钮');
 });

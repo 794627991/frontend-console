@@ -211,7 +211,7 @@ test('快速连切：回调只认最后一次（先点 A 再点 B，A 的响应�
   assert.ok(c.indexOf("showBanner('压缩没有发出去——「' + name + '」没有切换，仍用 ' + (prev || '默认')") >= 0);
 });
 
-test('模型菜单：名字可收缩出省略号，窗口 / 多模态 / 默认标签不被挤掉', () => {
+test('模型菜单：名字可收缩出省略号，窗口 / 默认标签不被挤掉', () => {
   const css = read('web/style/harness.css');
   assert.ok(css.indexOf('.hg-pop.model { max-width: min(420px, calc(100vw - 24px)); }') >= 0);
   assert.ok(css.indexOf('.hg-pop.model .hg-pop-item b { flex-shrink: 1; min-width: 0; overflow: hidden;') >= 0);

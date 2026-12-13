@@ -219,8 +219,8 @@ def test_live_window_prefers_settings_then_1m(monkeypatch):
 
 # ------------------------------------------- 窗口按会话自己的模型算（多方案并存）
 _KIMI = {"name": "Kimi", "settings": {"env": {"ANTHROPIC_MODEL": "kimi-k3"}},
-         "models": [{"id": "kimi-k3", "ctx": 1048576, "vision": True},
-                    {"id": "kimi-k2.6", "ctx": 262144, "vision": True}]}
+         "models": [{"id": "kimi-k3", "ctx": 1048576},
+                    {"id": "kimi-k2.6", "ctx": 262144}]}
 
 
 def test_live_window_prefers_the_sessions_own_model(monkeypatch):
@@ -451,36 +451,6 @@ def test_window_hwm_not_reset_by_smaller_report():
     s.last_result = {"modelUsage": {"m": {"contextWindow": 262_144}}}
     assert S._ctx_window_hwm(s) == 1_000_000     # 保留历史最大
 
-
-def test_vision_note_returns_text_for_inline_model():
-    """识图口径声明对 inline 模型给出非空文案（P2-5）。
-
-    a591：原测试名 test_vision_note_for_both_modes 说「两态」，实际只测了
-    一个模型的非空断言。改名如实——「两态」应由 vision 模块自己的测试覆盖，
-    这里只管「注入通道不空」这一件事。
-    """
-    note_inline = S._vision_note_for("some-vision-model")
-    assert isinstance(note_inline, str)
-    assert note_inline            # 至少给出一种口径，不能是空串
-
-
-def test_slash_command_reaches_cli_unprefixed():
-    """斜杠命令不能被模型切换声明前缀污染（否则 CLI 不再当命令识别）。
-
-    a591：原测试对 send_message 源码做字符串 grep（断言 'startswith("/")' 存在），
-    那是源码签名比对——重构改名即碎，行为改烂照样绿。改为**行为**验证：
-    直接调 send_message 之前的注入口，断言 / 开头的文本不被加前缀。
-    """
-    # 行为层：判定逻辑是纯函数 _should_inject_switch_note(text, note)
-    fn = S._should_inject_switch_note
-    NOTE = "多模态直读"
-    for text in ("/compact", "  /rescue", "/clear"):
-        assert fn(text, NOTE) is False, "斜杠命令不该被加前缀：%r" % text
-    for text in ("hello", "请看这段代码", ""):
-        assert fn(text, NOTE) is True, "普通消息应加前缀：%r" % text
-    # 无待注入声明时一律不加（否则每条都挂一段空说明）
-    assert fn("hello", None) is False
-    assert fn("hello", "") is False
 
 
 # ------------------------------------------------- P0 续命 / P1 skip_capacity

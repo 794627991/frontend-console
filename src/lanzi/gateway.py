@@ -14,7 +14,7 @@ BASE_URL = "http://lanz.hikvision.com/v3/anthropic/model"
 
 # 写进 ~/.claude/settings.json env 的模型名映射（Claude Code 的档位 → 网关的模型）
 # 网关上的真实名字是 Lanz-Medium-V（**带 -V**，"Lanz-Medium" 在网关上不存在）；
-# Lanz-Medium-V 支持识图，窗口 500K。按用户在方案表里亲手配对的正确值同步
+# Lanz-Medium-V 的窗口是 500K。按用户在方案表里亲手配对的正确值同步
 # （用户原话：「我这个 lanzi 才是对的配置」）。
 MODELS = {
     "ANTHROPIC_DEFAULT_FLASH_MODEL": "Lanz-Flash",
@@ -27,13 +27,10 @@ MODELS = {
 # 「连接 AI」向导里 lanzi 那一条（harness/ai_providers 经能力表取本模块后读它；
 # base_url 用上面的 BASE_URL）。档位与 MODELS 一致：主模型用自动档、轻快档用 Flash。
 # recommend：它排在表首，向导默认选中它。
-# keep_vision：这家网关上哪个模型能识图由用户自己在识图面板定，模板不替他改——现识图
-# 配置的端点就是本网关（或留空、与主会话同源）时原样带走；指向别家时不带（带了等于
-# 切到网关之后，图片还带着外部密钥发往外部供应商）。判定在 ai_providers._vision_section。
 # ctx 按 statusline 的口径（256K）。
 PROVIDER = {
     # 名字用 lanzi（用户令）；模型与窗口按用户在方案表里配对好的正确值
-    # ——Lanz-Medium-V 是识图档、500K。
+    # ——Lanz-Medium-V 是 500K 档。
     "id": "lanzi", "name": "lanzi", "recommend": True,
     # 这一条以前的 id。向导把模板 id 记在它建的方案上（provider），别的机器的方案表里
     # 躺着的还是旧的：认不出的话，那些方案找不到模板（模型表退化）、重新连接也认不出
@@ -42,12 +39,10 @@ PROVIDER = {
     "was": ("company-gateway",),
     "key_url": "",
     "flagship": "Lanz-Auto", "mid": "Lanz-Medium-V", "fast": "Lanz-Flash",
-    # 小任务档用识图模型——与下面 MODELS 的 HAIKU 槽一致（用户方案表里就是这个配对）
+    # 小任务档与下面 MODELS 的 HAIKU 槽一致（用户方案表里就是这个配对）
     "haiku": "Lanz-Medium-V",
-    "vision": "Lanz-Medium-V", "keep_vision": True, "ctx": 256000,
-    # 每个模型的 (模型名, 上下文窗口, 是否识图)；识图那一项 None = 由用户在识图面板定。
-    # vision 给了具体模型时以它为准（keep_vision 仍然生效）。
-    "models": (("Lanz-Auto", 256000, False), ("Lanz-Medium-V", 500000, True),
-               ("Lanz-Flash", 256000, False)),
+    "ctx": 256000,
+    # 每个模型的 (模型名, 上下文窗口)
+    "models": (("Lanz-Auto", 256000), ("Lanz-Medium-V", 500000), ("Lanz-Flash", 256000)),
     "note": "本公司的模型网关（lanzi），用工号开通的那把密钥",
 }

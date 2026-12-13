@@ -491,8 +491,8 @@ test('左栏不列成员会话；列表每次重画、切会话之后都刷一�
   assert.match(list, /try \{ teamPaint\(\); \} catch \(_\) \{\}\n  \}/, 'renderList 末尾要刷（成员的忙闲、有没有成员）');
   assert.match(CHAT, /import \{ TEAM_MEMBER_NO_SEND, teamOf, teamPaint \} from '\.\/teampanel\.js';/);
   const sw = cutFn(SESS, 'async function switchTo(sid, keepInput)');
-  // 与「切会话即刷」的那处（识图徽章）放一起，排在后面的重建步骤之前（它们万一抛错，这一步已经做过）
-  assert.match(sw, /\n    paintVisionBtn\(\);\n    \/\/ Agent Teams[^\n]*\n[\s\S]{0,320}try \{ teamPaint\(true\); \} catch \(_\) \{\}\n/,
+  // 排在后面的重建步骤之前（它们万一抛错，这一步已经做过）
+  assert.match(sw, /\n    \/\/ Agent Teams[^\n]*\n[\s\S]{0,320}try \{ teamPaint\(true\); \} catch \(_\) \{\}\n/,
                '切会话后成员 tab 条与输入卡立刻对上');
   const at = sw.indexOf('teamPaint(true)');
   assert.ok(at > 0 && at < sw.indexOf('V4Main.switch(sid, keepInput);'), '排在会话内容重建之前');

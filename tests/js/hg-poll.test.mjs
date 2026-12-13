@@ -1,8 +1,8 @@
 // 会话页的周期请求（web/js/harness/hgpoll.js）与它在建页模块里的接线。
 //
 // hgpoll.js 只依赖公共轮询器，销毁信号与要做的事都由调用方传进来——所以直接按 ES 模块加载
-// 真的它、配上假时钟与假的依赖真跑。钉的是：五条请求各按各的间隔、页面藏着一拍都不发、关掉
-// 标签页全停（关一次开一次不再多挂一份）、会话列表 / 上下文用量 / 忙闲自愈 / 识图按钮四拍把
+// 真的它、配上假时钟与假的依赖真跑。钉的是：四条请求各按各的间隔、页面藏着一拍都不发、关掉
+// 标签页全停（关一次开一次不再多挂一份）、会话列表 / 上下文用量 / 忙闲自愈三拍把
 // 「这一拍还作不作数」交给要做的事（过期的那一拍不动界面）。接线：建页函数里的起法读源码钉住
 // （只起一次、在连接入册之后），接线那一段切出来配上假的依赖真跑。
 // 每条关键行为带变异对照。只依赖 Node 内置模块，不落盘。
@@ -39,14 +39,13 @@ function world(t, mod = { _hgPollStart }) {
   const w = install();
   t.after(() => w.restore());
   const ac = new AbortController();
-  const calls = { sessions: 0, ctx: 0, vision: 0, subTail: 0, fetch: 0 };
+  const calls = { sessions: 0, ctx: 0, subTail: 0, fetch: 0 };
   const state = { wanted: true, backendBusy: false, localBusy: false };
   const set = [];
   const lives = [];                    // 每一拍交出去的 live()：[哪一条, live]
   const deps = {
     sessions: (live) => { calls.sessions++; lives.push(['sessions', live]); },
     ctx: (live) => { calls.ctx++; lives.push(['ctx', live]); },
-    vision: (live) => { calls.vision++; lives.push(['vision', live]); },
     subTail: () => { calls.subTail++; },
     busyWanted: () => state.wanted,
     fetch: () => {
@@ -61,46 +60,45 @@ function world(t, mod = { _hgPollStart }) {
   return { ...w, c, ac, calls, state, set, deps, polls, lives };
 }
 
-test('五条周期请求：建出来先不发（建页时自己拉过）；之后各按各的间隔', async (t) => {
+test('四条周期请求：建出来先不发（建页时自己拉过）；之后各按各的间隔', async (t) => {
   const w = world(t);
-  assert.equal(w.polls.length, 5);
-  assert.deepEqual(w.calls, { sessions: 0, ctx: 0, vision: 0, subTail: 0, fetch: 0 });
+  assert.equal(w.polls.length, 4);
+  assert.deepEqual(w.calls, { sessions: 0, ctx: 0, subTail: 0, fetch: 0 });
   await w.c.advance(2000);
-  assert.deepEqual(w.calls, { sessions: 0, ctx: 0, vision: 0, subTail: 1, fetch: 0 }, '2 秒：只有子代理转写尾部');
+  assert.deepEqual(w.calls, { sessions: 0, ctx: 0, subTail: 1, fetch: 0 }, '2 秒：只有子代理转写尾部');
   await w.c.advance(3000);
-  assert.deepEqual(w.calls, { sessions: 0, ctx: 1, vision: 0, subTail: 2, fetch: 1 }, '5 秒：上下文用量、忙闲自愈各一拍');
+  assert.deepEqual(w.calls, { sessions: 0, ctx: 1, subTail: 2, fetch: 1 }, '5 秒：上下文用量、忙闲自愈各一拍');
   await w.c.advance(5000);
   assert.equal(w.calls.sessions, 1, '10 秒：会话列表一拍');
   assert.equal(w.calls.subTail, 5);
   assert.deepEqual(w.set, [], '忙闲与后端一致：不动界面');
   await w.c.advance(20000);
-  assert.deepEqual([w.calls.vision, w.calls.ctx, w.calls.fetch], [1, 6, 6], '30 秒：识图按钮一拍');
+  assert.deepEqual([w.calls.ctx, w.calls.fetch], [6, 6], '30 秒：上下文用量、忙闲自愈各 6 拍');
 });
 
-test('页面藏着：五条一拍都不发；回到前台，下一拍照常', async (t) => {
+test('页面藏着：四条一拍都不发；回到前台，下一拍照常', async (t) => {
   const w = world(t);
   w.doc.hidden = true;
   await w.c.advance(60000);
-  assert.deepEqual(w.calls, { sessions: 0, ctx: 0, vision: 0, subTail: 0, fetch: 0 }, '藏着的时候一拍都不发');
+  assert.deepEqual(w.calls, { sessions: 0, ctx: 0, subTail: 0, fetch: 0 }, '藏着的时候一拍都不发');
   w.doc.hidden = false;
   await w.c.advance(2000);
   assert.equal(w.calls.subTail, 1, '回到前台：子代理窗格的巡检 2 秒内就恢复');
   await w.c.advance(8000);
   assert.equal(w.calls.sessions, 1, '会话列表也照常');
-  assert.equal(w.calls.vision, 0, '识图按钮 30 秒才一拍：还没到');
 });
 
-test('会话列表、上下文用量、识图按钮三拍：把「这一拍还作不作数」交给要做的事', async (t) => {
+test('会话列表、上下文用量两拍：把「这一拍还作不作数」交给要做的事', async (t) => {
   const w = world(t);
-  await w.c.advance(30000);
+  await w.c.advance(10000);
   const given = (name) => w.lives.filter((x) => x[0] === name);
-  for (const name of ['sessions', 'ctx', 'vision']) {
+  for (const name of ['sessions', 'ctx']) {
     assert.ok(given(name).length >= 1, name + ' 发过');
     assert.equal(typeof given(name).at(-1)[1], 'function', name + ' 那一拍拿到了 live()');
   }
-  assert.equal(given('vision')[0][1](), true, '识图按钮 30 秒才发了一拍：它还作数');
-  await w.c.advance(30000);
-  assert.equal(given('vision')[0][1](), false, '后面又发过一拍：最早那一拍不作数了');
+  assert.equal(given('sessions')[0][1](), true, '会话列表 10 秒才发了一拍：它还作数');
+  await w.c.advance(10000);
+  assert.equal(given('sessions')[0][1](), false, '后面又发过一拍：最早那一拍不作数了');
   assert.equal(given('sessions')[0][1](), false);
   assert.equal(given('ctx')[0][1](), false);
   const latest = given('ctx').at(-1)[1];
@@ -117,13 +115,13 @@ test('对照（变异）：轮询不把 live 交给要做的事——过期的�
   assert.deepEqual(got, [undefined, undefined], '变异体：会话列表那一拍什么都没拿到');
 });
 
-test('对照（变异）：识图按钮不看页面藏没藏——藏着的时候照样发', async (t) => {
-  const bad = await mutant("poller((live) => deps.vision(live), Object.assign({}, base, { ms: 30000, visible: pageShown })),",
-                           'poller((live) => deps.vision(live), Object.assign({}, base, { ms: 30000 })),');
+test('对照（变异）：会话列表不看页面藏没藏——藏着的时候照样发', async (t) => {
+  const bad = await mutant("poller((live) => deps.sessions(live), Object.assign({}, base, { ms: 10000, visible: pageShown })),",
+                           'poller((live) => deps.sessions(live), Object.assign({}, base, { ms: 10000 })),');
   const w = world(t, bad);
   w.doc.hidden = true;
-  await w.c.advance(30000);
-  assert.equal(w.calls.vision, 1, '变异体：页面藏着，识图按钮那一拍照样发了');
+  await w.c.advance(10000);
+  assert.equal(w.calls.sessions, 1, '变异体：页面藏着，会话列表那一拍照样发了');
 });
 
 test('忙闲自愈只在该跑的时候发：只读期、没有会话、投影还没到', async (t) => {
@@ -162,15 +160,15 @@ test('关掉标签页再打开：旧的那份一个拍都不再发，后台不�
   await w.c.advance(10000);                           // 第一份跑 10 秒
   const first = { ...w.calls };
   w.ac.abort();                                       // 关标签页：销毁信号作废
-  assert.equal(w.c.pending(), 0, '五个轮询器全停，一个排着的拍都不剩');
+  assert.equal(w.c.pending(), 0, '四个轮询器全停，一个排着的拍都不剩');
   const again = new AbortController();
   _hgPollStart(again.signal, w.deps);                 // 再打开：又起一份
   await w.c.advance(10000);
   assert.deepEqual(w.calls, {
-    sessions: first.sessions * 2, ctx: first.ctx * 2, vision: first.vision * 2,
+    sessions: first.sessions * 2, ctx: first.ctx * 2,
     subTail: first.subTail * 2, fetch: first.fetch * 2,
   }, '第二个 10 秒里的拍数与第一个一样——没有翻倍');
-  assert.equal(w.c.pending(), 5, '只有新的一份排着下一拍');
+  assert.equal(w.c.pending(), 4, '只有新的一份排着下一拍');
 });
 
 test('对照（变异）：不挂销毁信号——关一次开一次，后台多挂一份', async (t) => {
@@ -180,23 +178,23 @@ test('对照（变异）：不挂销毁信号——关一次开一次，后台�
   const first = { ...w.calls };
   assert.equal(first.subTail, 5, '先确认计数会动：第一个 10 秒里发了 5 拍');
   w.ac.abort();
-  assert.equal(w.c.pending(), 5, '变异体：标签页关了，五个轮询器还各排着一拍');
+  assert.equal(w.c.pending(), 4, '变异体：标签页关了，四个轮询器还各排着一拍');
   bad._hgPollStart(new AbortController().signal, w.deps);
   await w.c.advance(10000);
   assert.equal(w.calls.subTail, first.subTail * 3, '变异体：旧的一份没停，第二个 10 秒里两份各跑各的（请求速率翻倍）');
-  assert.equal(w.c.pending(), 10);
+  assert.equal(w.c.pending(), 8);
 });
 
-test('接线：建页函数里只起一次、在连接入册之后；五条匿名定时器与那个靠人去清的句柄都不在了', () => {
+test('接线：建页函数里只起一次、在连接入册之后；四条匿名定时器与那个靠人去清的句柄都不在了', () => {
   assert.match(SRC, /^import \{ poller \} from '\.\.\/core\/poll\.js';$/m);
   assert.ok(!/^import (?!.*core\/)/m.test(SRC.replace(/^import \{ poller \} from '\.\.\/core\/poll\.js';$/m, '')),
     '这个模块只依赖 core：会话域的模块多半绕回建页模块，import 它们会成环');
   assert.match(MAIN, /import \{ _hgPollStart \} from '\.\/hgpoll\.js';/);
   const boot = cutFn(MAIN, 'function _hgPollBoot()');
   assert.ok(boot.includes('const signal = tabSignal(_hgConn);'), '取标签页连接的销毁信号');
-  assert.ok(boot.includes('_hgPollStart(signal, {'), '五条周期请求挂在它上面');
+  assert.ok(boot.includes('_hgPollStart(signal, {'), '四条周期请求挂在它上面');
   assert.ok(boot.includes('_hgSessBind(signal);'), '会话列表的刷新（各处事件触发的也算）认同一把信号');
-  for (const name of ['sessions:', 'ctx:', 'vision:', 'subTail:', 'busyWanted:', 'fetch:', 'sid:', 'busy:', 'setBusy:']) {
+  for (const name of ['sessions:', 'ctx:', 'subTail:', 'busyWanted:', 'fetch:', 'sid:', 'busy:', 'setBusy:']) {
     assert.ok(boot.includes('\n    ' + name), '要做的事没传全：' + name);
   }
   const build = cutFn(MAIN, 'function buildClaudeHarnessTab(');
@@ -220,29 +218,29 @@ test('接线段真跑：_hgPollBoot 把标签页的销毁信号与要做的事�
   let got = null;
   const run = new Function(
     '_hgPollStart', 'tabSignal', '_hgConn', '_HG', 'fetch', '_hgSessBind',
-    'refreshSessions', '_hgCtxPoll', 'paintVisionBtn', '_subThinkPollTick', 'setBusy',
+    'refreshSessions', '_hgCtxPoll', '_subThinkPollTick', 'setBusy',
     boot + '\nreturn _hgPollBoot;')(
       (s, deps) => { got = { s, deps }; return []; },
       (c) => { calls.push(['tabSignal', c === _hgConn]); return signal; },
       _hgConn, _HG,
       (url) => { calls.push(['fetch', url]); return { then: (fn) => fn({ json: () => 'json:' + url }) }; },
       (s) => { calls.push(['_hgSessBind', s === signal]); },
-      spy('refreshSessions'), spy('_hgCtxPoll'), spy('paintVisionBtn'), spy('_subThinkPollTick'), spy('setBusy'));
+      spy('refreshSessions'), spy('_hgCtxPoll'), spy('_subThinkPollTick'), spy('setBusy'));
   run();
   assert.deepEqual(calls, [['tabSignal', true], ['_hgSessBind', true]],
     '取标签页连接的销毁信号：交给会话列表的刷新一份，其余的交给 _hgPollStart');
   assert.equal(got.s, signal);
 
   assert.deepEqual(Object.keys(got.deps),
-    ['sessions', 'ctx', 'vision', 'subTail', 'busyWanted', 'fetch', 'sid', 'busy', 'setBusy']);
+    ['sessions', 'ctx', 'subTail', 'busyWanted', 'fetch', 'sid', 'busy', 'setBusy']);
   const live = () => true;
-  assert.deepEqual([got.deps.sessions(live), got.deps.ctx(live), got.deps.vision(live), got.deps.subTail()],
-    ['refreshSessions', '_hgCtxPoll', 'paintVisionBtn', '_subThinkPollTick'], '前四件各转到各的函数');
-  assert.equal(got.deps.fetch(), 'json:/api/harness/sessions', '识图回传拉的是会话列表接口，取的是 json');
+  assert.deepEqual([got.deps.sessions(live), got.deps.ctx(live), got.deps.subTail()],
+    ['refreshSessions', '_hgCtxPoll', '_subThinkPollTick'], '前三件各转到各的函数');
+  assert.equal(got.deps.fetch(), 'json:/api/harness/sessions', '忙闲自愈拉的是会话列表接口，取的是 json');
   assert.deepEqual(calls.slice(2), [
-    ['refreshSessions', live], ['_hgCtxPoll', live], ['paintVisionBtn', live], ['_subThinkPollTick'],
+    ['refreshSessions', live], ['_hgCtxPoll', live], ['_subThinkPollTick'],
     ['fetch', '/api/harness/sessions'],
-  ], '前三件原样拿到轮询给的 live()；识图回传的接口地址没变');
+  ], '前两件原样拿到轮询给的 live()；忙闲自愈的接口地址没变');
   got.deps.setBusy(true, 7);
   assert.deepEqual(calls.at(-1), ['setBusy', true, 7], '忙闲自愈改的是会话页那个 setBusy');
 
@@ -266,12 +264,12 @@ test('对照（变异）：接线段里有一件没转到真身——上面那�
   assert.notEqual(broken, boot, '变异没有命中');
   let got = null;
   const run = new Function('_hgPollStart', 'tabSignal', '_hgConn', '_HG', 'fetch', '_hgSessBind',
-                           'refreshSessions', '_hgCtxPoll', 'paintVisionBtn', '_subThinkPollTick', 'setBusy',
+                           'refreshSessions', '_hgCtxPoll', '_subThinkPollTick', 'setBusy',
                            broken + '\nreturn _hgPollBoot;')(
     (s, deps) => { got = deps; }, () => ({}), {}, { readonly: false, sid: 's1', v4Cur: {}, busy: false },
     () => ({ then: (fn) => fn({ json: () => 'json' }) }), () => {},
-    () => 'refreshSessions', () => '_hgCtxPoll', () => 'paintVisionBtn', () => '_subThinkPollTick', () => {});
+    () => 'refreshSessions', () => '_hgCtxPoll', () => '_subThinkPollTick', () => {});
   run();
   assert.equal(got.subTail(), 'refreshSessions', '变异体：子代理转写尾部那一拍拉成了会话列表');
-  assert.notEqual(got.subTail(), '_subThinkPollTick', '真跑的那条断言（四件各转到各的函数）会在这里红');
+  assert.notEqual(got.subTail(), '_subThinkPollTick', '真跑的那条断言（三件各转到各的函数）会在这里红');
 });

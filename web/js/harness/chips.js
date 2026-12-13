@@ -3,7 +3,7 @@ import { ICO } from '../core/icons.js';
 import { showBanner } from '../core/util.js';
 import { _hgQ, _hgWrap } from './state.js';
 import { _HG } from './base.js';
-import { switchTo } from './sessions.js';
+import { dropFreshSession } from './sessions.js';
 import { renderList } from './chatctl.js';
   function fetchModels() {
     return fetch('/api/harness/models').then(r => r.json())
@@ -29,10 +29,7 @@ import { renderList } from './chatctl.js';
   function setProj(dir) {
     _HG.cwd = dir; _hgSaveCwd(dir); _hgCwdPush(dir); projChipLabel();
     if (!_HG.dirty) {
-      if (_HG.sid) {
-        fetch('/api/harness/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sid: _HG.sid})}).catch(() => {});
-        switchTo(null);
-      }
+      dropFreshSession();
       showBanner('新会话将打开在 ' + dir, 2600);
     } else {
       showBanner('当前会话已有对话，新会话将打开在 ' + dir, 3200);

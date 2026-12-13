@@ -2,7 +2,7 @@
   // ==================== 前端投影（进程面板读它）====================
   // 纪律与后端 src/eventlog/reducer.py 同款：_HG.proj 只由事件信封归约得到；入口只有
   // store.js 的 _hgDispatch——消息流里的每一行（实时的与回放的）先变成转写行
-  //（hist.js 的 renderHistLine），识图回传的实时代播（v4bridge.js）直接派发。本文件
+  //（hist.js 的 renderHistLine）。本文件
   // 不碰 DOM 状态机（这里只管状态 + 触发 renderSideStatus）。
 import { esc } from '../core/util.js';
 import { _hgFlow, _hgScrollBottom } from './state.js';
@@ -70,8 +70,8 @@ import { _hgQueueKey, renderQueue } from './sessions.js';
                          ts: it.ts || 0, live: !!it.live }, fx);
     },
     peer_return(p, it, fx) {
-      // 跨会话回传（识图结论/协作回传）——由 store.js 的渲染 case 消费；ZCode 无
-      // 转交对位（识图转交为本产品特有形态）
+      // 跨会话协作回传——由 store.js 的渲染 case 消费；ZCode 无
+      // 转交对位（协作转交为本产品特有形态）
       _hgEntryPush(p, { t: 'peer_return', name: it.name || '', text: it.text || '',
                          to: it.to, tid: it.tid,
                          hist: !!it.hist, live: !!it.live }, fx);

@@ -10,8 +10,8 @@
   · 权威档 `a57ea…`     = {done:true, interrupted, doneAt:T+50073, t0:T}
   → 胶囊显示「子代理执行中」，而该代理早已终结。
 
-审计追加的关键场景：**续派是就地复活原档**（v4bridge.js:747-755 只写
-sendAt 不动 t0），所以判据漏 sendAt 会把刚复活的链判成上一轮已结束。
+审计追加的关键场景：**续派是就地复活原档**（会话流的档案层 flow/agentfile.js 的
+resumeAgent 只写 sendAt 不动 t0），所以判据漏 sendAt 会把刚复活的链判成上一轮已结束。
 """
 import json
 import os
@@ -148,31 +148,29 @@ class TestSyncCleanup(unittest.TestCase):
 
 
 class TestRenewStampCoverage(unittest.TestCase):
-    """a122 复审：sendAt 必须覆盖**全部**就地复活点，不只 v4 一条。
+    """a122 复审：sendAt 必须覆盖**全部**就地复活点。
 
-    a138：V4 唯一基准（sse.js 旧事件链随批G 退役）——复活点只剩 v4bridge
-    一处 + registry Sync（后者由 test_sync_fence_and_carry 单独守护）。
-    任何一处漏写 sendAt，同链残留 done 档就会压过刚复活的运行档 —— 真在
-    跑的代理不显示。这几处嵌在事件处理闭包里难以单独执行，退而用「复位
-    语句附近必须出现 sendAt」的形式守护（判据本身的行为已由 TestRunChains
-    行为级覆盖）。
+    复活点只剩会话流的档案层一处（flow/agentfile.js 的 resumeAgent）+ registry Sync
+    （后者由 test_sync_fence_and_carry 单独守护）。任何一处漏写 sendAt，同链残留 done 档
+    就会压过刚复活的运行档 —— 真在跑的代理不显示。这里用「复位语句附近必须出现 sendAt」
+    的形式守护（行为本身由 tests/js/flow-ledger.test.mjs 的续派用例行为级覆盖）。
     """
 
     def test_all_renew_sites_write_send_at(self):
-        vb = open(os.path.join(ROOT, "web/js/harness/v4bridge.js"),
-                  encoding="utf-8").read()
+        af = open(os.path.join(ROOT, "web/js/harness/flow/agentfile.js"),
+                  encoding="utf-8-sig").read()
         # 锚定**赋值形态**（不是裸 "sendAt"）：注释里出现「不写 sendAt」
         # 之类的字样不该让断言误通过——复审实锤过这个漏洞。
         import re as _re
         sites = [
-            (vb, "_orig.done = false; _orig.doneAt = 0;", "_orig", "v4bridge SendMessage 归并"),
+            (af, "a.done = false; a.doneAt = 0; a.err = false;", "a", "续派归并原档"),
         ]
         for src, anchor, var, label in sites:
             self.assertIn(anchor, src, "%s 定位锚点消失（源码被改写？）" % label)
             k = src.index(anchor)
             seg = src[k:k + 500]
             self.assertTrue(
-                _re.search(r"\b%s\.sendAt\s*=\s*Date\.now\(\)" % _re.escape(var), seg),
+                _re.search(r"\b%s\.sendAt\s*=\s*now;" % _re.escape(var), seg),
                 "%s 未写 sendAt 赋值 → 复活后被残留 done 档压制" % label)
 
     def test_sync_fence_and_carry(self):
@@ -256,7 +254,7 @@ console.log(JSON.stringify(out));
 class TestRegLiveOf(unittest.TestCase):
     """a122 四修：live 表多键解析。
 
-    live 期档案以 **tid 键**建立（sse/v4bridge 建档），投影键是 agentId；
+    live 期档案以 **tid 键**建立（会话流的档案层建档），投影键是 agentId；
     首个 Sync 之前 `live[k]` 恒 undefined → v4.0.6（本地 stopped 不得被抹）
     与保险② 同时失效，用户主动停止的档被翻回运行中（复审模拟实锤）。
     """
@@ -401,8 +399,8 @@ console.log(JSON.stringify(out));
 class TestInterruptedStale(unittest.TestCase):
     """a125（用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）。
 
-    两条链（registry Sync 与 v4bridge._agentsColdSync）都拉
-    /api/harness/agents 写 _HG.agents。判据必须**共用**
+    拉 /api/harness/agents 写档案的只有 registry Sync（主路与 pending 分支两处写点）。
+    判据必须**共用**
     `_regInterruptedStale`：不一致就会「谁后到谁赢」——原
     `_hgRegToLocal` 的 `done: e.status !== 'running'` 无条件把 interrupted
     落 done，5 分钟长思考被当成完成（a91 用户铁律被破）。
@@ -501,61 +499,6 @@ console.log(JSON.stringify(out));
         self.assertTrue(got["intr_stale"][2] > 1e11, "失联档 doneAt 量纲不对")
         self.assertTrue(got["done_now"][0], "正常 done 被误改")
         self.assertFalse(got["running"][0], "running 被落定")
-
-
-    def test_coldsync_sendat_fence(self):
-        """a124 复审：冷同步落定必须被 sendAt 栅栏挡住。
-
-        场景：续派后新轮刚起（sendAt=1 分钟前），后端投影还报 interrupted
-        （t0/lastActive 停在上一轮，52h 前）→ 若不看 sendAt，刚复活的链会被
-        当成 52h 死档落定（审计实测 resumed_1m 被误杀）。
-        """
-        script = r"""
-const fs = require('fs');
-const src = fs.readFileSync(process.argv[1], 'utf8');
-const i = src.indexOf('var _iStaleFn = _regInterruptedStale;');
-const j = src.indexOf('} else if (!a.err && ent.status === ', i);
-if (i < 0 || j < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
-const block = src.slice(i, j);
-const cases = JSON.parse(process.argv[2]);
-const out = {};
-for (const n in cases) {
-  const c = cases[n];
-  const a = Object.assign({ taskId: 'A' }, c.a);
-  const staleFn = (e) => !!c.__stale;
-  // 全盘模块化阶段 3：判据函数经 import 直接取用（原 _g('_regInterruptedStale')）
-  new Function('a', 'ent', '_regInterruptedStale', '_HG', block)(
-    a, c.ent, staleFn, { sid: 'S' });
-  out[n] = [!!a.done, !!a.interrupted, a.doneAt || 0];
-}
-console.log(JSON.stringify(out));
-"""
-        now = 1793169000000
-        H = 3600 * 1000
-        cases = {
-            # 无续派 + 失联 → 落定
-            "stale_no_send": {"a": {}, "__stale": True,
-                              "ent": {"status": "interrupted",
-                                      "lastActive": now - 52 * H}},
-            # 续派后（sendAt 比投影时间新）→ 不许落定
-            "resumed_1m": {"a": {"sendAt": now - 60 * 1000}, "__stale": True,
-                           "ent": {"status": "interrupted",
-                                   "lastActive": now - 52 * H}},
-            # 续派很久以前、投影也老旧 → 失联成立，可落定
-            "resumed_long_ago": {"a": {"sendAt": now - 60 * H}, "__stale": True,
-                                 "ent": {"status": "interrupted",
-                                         "lastActive": now - 52 * H}},
-            # 未过闸 → 不落定
-            "not_stale": {"a": {}, "__stale": False,
-                          "ent": {"status": "interrupted", "lastActive": now}},
-        }
-        got = _node_eval(script, "web/js/harness/v4bridge.js", cases)
-        self.assertTrue(got["stale_no_send"][0], "失联未落定")
-        self.assertFalse(got["resumed_1m"][0],
-                         "续派后被误落定 → 新轮被误杀")
-        self.assertTrue(got["resumed_long_ago"][0],
-                        "续派很久前、投影更旧时应可落定")
-        self.assertFalse(got["not_stale"][0], "未过闸却落定")
 
 
 class TestSyncSideConsistency(unittest.TestCase):

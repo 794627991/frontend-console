@@ -7,8 +7,7 @@
 import { _hgFlow } from './state.js';
 import { _HG } from './base.js';
 import { addRow, grpEnsure, grpFinalize, phResume, renderAsst, renderUser } from './groups.js';
-import { _hgVisionResult, renderAudit, renderExit, renderPeer, renderRaw, renderRenew,
-  renderSysNote } from './relay.js';
+import { renderAudit, renderExit, renderPeer, renderRaw, renderRenew, renderSysNote } from './relay.js';
 import { appendThinking, endThinking, startThinking } from './hist.js';
 import { setBusy } from './fx.js';
 import { renderSideStatus } from './panel.js';
@@ -87,27 +86,10 @@ import { codeBlockEnhance, renderMd } from './ask-md.js';
             try { setBusy(true); } catch (_) {}
           }
           break;
-        // 回传到达（live 与历史回放同一 case）。识图回传写进识图卡：按 tid 精确
-        // 配对，无 tid 回落最早未定格的卡（FIFO）——不走气泡（用户实锤「识图
-        // 回传怎么又变成这样了——最早的平铺方案早废弃」）。配不上（卡已不在场）
-        // 与其余回传一样交给 renderPeer：只定格转交线，不画回传本体
-        case 'peer_return': {
-          const _nm = String(e.name || '');
-          if (_nm.indexOf('识图') !== -1) {
-            let _vc = (e.tid && _HG.visionCalls && _HG.visionCalls[e.tid]) || null;
-            if (!_vc) {
-              const _open = [..._hgFlow.querySelectorAll('.h-tool.h-vision:not([data-vres])')];
-              _vc = _open[0] || null;   // FIFO 取最早未定格
-            }
-            if (_vc) {
-              _hgVisionResult(_vc, e.text || '', false);
-              if (e.tid && _HG.visionCalls) delete _HG.visionCalls[e.tid];
-              break;
-            }
-          }
+        // 回传到达（live 与历史回放同一 case）：只定格转交线，不画回传本体
+        case 'peer_return':
           renderPeer(e.name, e.text);
           break;
-        }
         case 'assistant_thinking':
           if (e.live) {
             // 续接段补 \n\n 分隔（连续思考行同段流式，原文是独立消息，

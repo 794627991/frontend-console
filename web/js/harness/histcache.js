@@ -78,10 +78,6 @@ import { _hgEntryCursorReset } from './store.js';
   function _histRender(lines, start, opt) {
     // 未落盘行保尾（抽 _hgMergeLive，fetch 赋值处同用）
     lines = _hgMergeLive(lines, _HG.histAll, _HG.fetchedSeq);
-    // （用户实锤「A 切 B 再切 A，识图中显示历史未完成」）：渲染期
-    // busy 标志——noFinalize 正是调用方的 !!j.busy（busy 活会话）。识图卡
-    // 回放据此把未回传卡复活为「识图中」（run 态+续表），不再误判死案
-    _HG.histBusy = !!(opt && opt.noFinalize);
     _HG.lastTs = 0;   // 重建期时间条从零起算（第一条 user 带时间）
     // 流式/重渲统一：重放前投影行级模型清零——hist 的 renew/audit 等
     // 行走 dispatch 进 entries，游标重置后随渲染循环重画（不清则游标
@@ -325,7 +321,6 @@ if (l && l.live) l.live = 0;   // 重放归一（live 动画/流式语义只在�
       const _allAsst = _realFlow.querySelectorAll('.h-msg.asst.can-rewind');
       _allAsst.forEach((m, i) => { if (i < _allAsst.length - 1) m.classList.remove("can-rewind"); });
       _HG.histBuilding = false;   // 连接性判据还原（见顶部注释）
-      _HG.histBusy = null;        // busy 标志随渲染收尾还原
       // （用户实锤「只读模式点击进不去了」）：渲染路径也走一次回合
       // 裁剪——恒全量渲染把全部 .h-grp 画进 flow，而 _trimOldTurns（>20 轮
       // 删旧组+插「前 N 轮已归档」条）别只在 live 发消息路径（renderUser
@@ -338,7 +333,7 @@ if (l && l.live) l.live = 0;   // 重放归一（live 动画/流式语义只在�
       if (start > 0) {
         let totalTurns = 0, winTurns = 0;
         // v4：尾窗重放时 lines 缺头部——totalTurns 优先读服务端全量
-        // 真源（v4bridge 从 snapshot.turnsTotal 挂 _HG.histArchiveTurns），
+        // 真源（_HG.histArchiveTurns；会话流不写它，读到的一直是空），
         // 否则「前 N 轮已归档」永远数出窗内裁剪量（实测恒「前 1 轮」）
         const _srcTotal = _HG.histArchiveTurns > 0
           ? _HG.histArchiveTurns : null;
@@ -407,9 +402,8 @@ _hgRailSync(); } catch (_) {}
   }
   // _hgShrinkHead（贴底收缩）随分页退役——恒全量渲染后无「窗口」可收
   async function _histFetch(sidAt) {
-    // 投影模式 histAll 只由 v4bridge 写——fetch 链覆盖 histAll
-    // 会把 transcript 语义（images=计数数字）混进投影语义（images=路径数组），
-    // 两套语义打架产「📄 1」假文件 chip（用户实测）
+    // 会话流开着的时候不拉转写：它不读 _HG.histAll（帧直接进投影仓库），
+    // 这条链写进去的行（images 是计数）也没人看
     if (_HG.v4Cur) return null;
     try {
       const r = await fetch(`/api/harness/transcript?sid=${encodeURIComponent(sidAt)}`);

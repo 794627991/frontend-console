@@ -1831,7 +1831,7 @@ async function _stRenderApiPane(pane) {
   // ---- 配置方案：每家一套（多方案并存 = 用户令）----
   // 「设为默认」：把这一家写回 settings.json——终端里的 claude、机器人、
   // 没选过模型的新会话读它。已有会话用哪一家在会话的模型菜单里选，不受这里影响。
-  // 方案卡下方可展开这一家的模型表（profile-models.js）：窗口、识图、默认模型、添加模型
+  // 方案卡下方可展开这一家的模型表（profile-models.js）：窗口、默认模型、添加模型
   const profListEl = pane.querySelector('#profList');
   // 收起正展开着的模型表：有未保存的修改先问，用户选了不收就返回 false（什么都不动）。
   // 只认 _stApiModelsOpen 指着的那一个方案的盒——同一时刻只展开一张（见「模型」按钮）
@@ -1866,7 +1866,7 @@ async function _stRenderApiPane(pane) {
           ${p.name === j.active
             ? '<span style="color:var(--neon-green);font-size:11px;flex-shrink:0;" title="终端里的 claude、机器人与没选过模型的新会话用它">● 默认</span>'
             : `<button class="btn ghost" data-prof="${esc(p.name)}" title="设为默认：终端里的 claude、机器人与没选过模型的新会话改用它；已有会话不变" style="flex-shrink:0;${j.switching ? 'opacity:.5;cursor:not-allowed;' : ''}"${j.switching ? ' disabled' : ''}>${j.switching ? '切换中…' : '设为默认'}</button>`}
-          <button class="btn ghost" data-profmodels="${esc(p.name)}" title="这一家的模型表：每个模型的窗口大小、能否识图、哪个是默认，可以添加模型" style="flex-shrink:0;">模型 ${(p.models || []).length} 个 ▾</button>
+          <button class="btn ghost" data-profmodels="${esc(p.name)}" title="这一家的模型表：每个模型的窗口大小、哪个是默认，可以添加模型" style="flex-shrink:0;">模型 ${(p.models || []).length} 个 ▾</button>
           <button class="btn ghost" data-profdel="${esc(p.name)}" title="删除方案（不影响当前 settings.json；正用着它的会话会回落到默认方案）" style="flex-shrink:0;">✕</button>
         </div>
         <div class="prof-models" data-profbox="${esc(p.name)}" hidden style="border-top:1px solid var(--border);"></div>

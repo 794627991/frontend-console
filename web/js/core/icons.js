@@ -39,6 +39,7 @@ const _D = {
   hex: '<path d="M4.5 3L8 1.5 11.5 3v4L8 8.5 4.5 7z"/><path d="M4.5 9L8 7.5 11.5 9v4L8 14.5 4.5 13z"/>',
   terminal: '<rect x="2" y="3" width="12" height="10" rx="1.2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8.5 10h3"/>',
   plug: '<path d="M5.5 2.5v3M10.5 2.5v3"/><path d="M4 5.5h8v2a4 4 0 0 1-8 0z"/><path d="M8 11.5v2"/>',
+  pointerBox: '<path d="M5.5 2H4a2 2 0 0 0-2 2v1.5M10.5 2H12a2 2 0 0 1 2 2v1.5M5.5 14H4a2 2 0 0 1-2-2v-1.5M10.5 14H12a2 2 0 0 0 2-2v-1.5"/><path d="M5.2 4.6l2.3 5.6.9-2.3 2.3-.9z"/>',
   link: '<path d="M6.5 9.5l3-3"/><path d="M9.8 6.2l1.4-1.4a2.1 2.1 0 0 1 3 3l-1.4 1.4"/><path d="M6.2 9.8L4.8 11.2a2.1 2.1 0 0 0 3 3l1.4-1.4"/>',
   monitor: '<rect x="2" y="3" width="12" height="8.5" rx="1"/><path d="M6 13.8h4M8 11.5v2.3"/>',
   gear: '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/>',
@@ -89,7 +90,12 @@ const _D = {
   devtools: '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.2"/><path d="M1.8 5.6h12.4"/><path d="M5.2 8.2L4 9.4l1.2 1.2"/><path d="M8.2 10.6h2.6"/>',
   // AI 浏览器工具栏的后退 / 前进
   back: '<path d="M9.5 3.5L5 8l4.5 4.5"/>',
-  forward: '<path d="M6.5 3.5L11 8l-4.5 4.5"/>'
+  forward: '<path d="M6.5 3.5L11 8l-4.5 4.5"/>',
+  // 会话流里单独成行的待办条目，与清单里做完的、进行中的那两种标记
+  todo: '<rect x="2.5" y="2.8" width="4.4" height="4.4" rx="1.1"/><path d="M3.7 5l1 1 1.9-2.1"/>'
+    + '<path d="M9.6 4.9h3.9M9.6 8h3.9M2.5 10.7h11M2.5 13.5h7.5"/>',
+  checkCircle: '<circle cx="8" cy="8" r="5.6"/><path d="M5.6 8.2l1.7 1.7 3.2-3.7"/>',
+  arrowRight: '<path d="M3 8h9.5M8.7 4.2l3.8 3.8-3.8 3.8"/>',
 };
 const ICO = {}, ICO16 = {};
 for (const k in _D) {

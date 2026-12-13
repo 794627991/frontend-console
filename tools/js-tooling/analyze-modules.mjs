@@ -45,6 +45,7 @@ import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import globals from 'globals';
 import eslintConfig, { EXTERNAL as EXTERNAL_LIST } from './eslint.config.mjs';
+import { isBare } from '../web-build/bare-names.mjs';
 
 const require = createRequire(import.meta.url);
 const espree = require('espree');
@@ -147,7 +148,7 @@ for (const f of disk) {
   let ast;
   try { ast = espree.parse(src, { ecmaVersion: 2024, sourceType: 'module', range: true, loc: true }); }
   catch (e) { prob('parse', f, e.message); continue; }
-  mods.set(f, { src, ast, deps: [], imports: new Map(), exports: new Map(), refs: [], topLevel: new Map() });
+  mods.set(f, { src, ast, deps: [], imports: new Map(), exports: new Map(), refs: [], topLevel: new Map(), externals: [] });
 }
 
 // ---- import / export 采集 ----
@@ -168,6 +169,15 @@ for (const [f, m] of mods) {
   }
   for (const s of m.ast.body) {
     if (s.type === 'ImportDeclaration') {
+      if (isBare(s.source.value)) {
+        // 登记过的裸名（React 等）：页面上由 importmap 指到 vendor。是外部模块——不进模块图，导出名也不校验
+        for (const sp of s.specifiers) {
+          if (sp.type !== 'ImportSpecifier') { prob('importForm', f, sp.type, s.loc.start.line); continue; }
+          m.imports.set(sp.local.name, { file: '@' + s.source.value, name: sp.imported.name, external: true, line: s.loc.start.line });
+        }
+        if (!m.externals.includes(s.source.value)) m.externals.push(s.source.value);
+        continue;
+      }
       const t = resolveSpec(f, s.source.value);
       if (!t) { prob('dangling', f, s.source.value); continue; }
       if (!m.deps.includes(t)) m.deps.push(t);
@@ -179,6 +189,10 @@ for (const [f, m] of mods) {
     }
     if (s.type === 'ExportNamedDeclaration') {
       if (s.source) {                                    // 再导出：本文件没有这些绑定，转给目标
+        if (isBare(s.source.value)) {
+          for (const sp of s.specifiers) m.exports.set(sp.exported.name, { kind: 'reexport', local: null, from: '@' + s.source.value, orig: sp.local.name, external: true });
+          continue;
+        }
         const t = resolveSpec(f, s.source.value);
         if (!t) { prob('dangling', f, s.source.value); continue; }
         if (!m.deps.includes(t)) m.deps.push(t);
@@ -196,7 +210,7 @@ for (const [f, m] of mods) {
         const kind = m.imports.has(sp.local.name) ? 'reexport' : (topLevel.get(sp.local.name) || null);
         if (!kind) prob('undefinedExport', f, sp.exported.name, sp.local.name, s.loc.start.line);
         const im = m.imports.get(sp.local.name);
-        m.exports.set(sp.exported.name, im ? { kind: 'reexport', local: null, from: im.file, orig: im.name } : { kind, local: sp.local.name });
+        m.exports.set(sp.exported.name, im ? { kind: 'reexport', local: null, from: im.file, orig: im.name, external: !!im.external } : { kind, local: sp.local.name });
       }
       continue;
     }
@@ -234,10 +248,11 @@ const finalDef = (file, name, seen = new Set()) => {
 };
 for (const [f, m] of mods) {
   for (const [local, im] of m.imports) {
+    if (im.external) continue;                           // 外部模块的导出不在模块图里，无从校验
     const d = finalDef(im.file, im.name);
     if (d.kind === 'missing') prob('missingExport', f, im.name, im.file, im.line);
   }
-  for (const [name, e] of m.exports) if (e.kind === 'reexport' && finalDef(e.from, e.orig).kind === 'missing') prob('missingExport', f, e.orig + ' (再导出 ' + name + ')', e.from);
+  for (const [name, e] of m.exports) if (e.kind === 'reexport' && !e.external && finalDef(e.from, e.orig).kind === 'missing') prob('missingExport', f, e.orig + ' (再导出 ' + name + ')', e.from);
 }
 
 // ---- 求值期 / 作用域类问题 ----
@@ -400,7 +415,7 @@ for (const [f, m] of mods) {
     }
   })(m.ast, null);
 
-  // classic 时代的动态取用不回潮：`_g('x')`（v4bridge 的全局取用器）与
+  // classic 时代的动态取用不回潮：`_g('x')`（全局取用器）与
   // `window['x']`（按名字取挂载）。模块导出不上 window 之后这两种取法取不到任何
   // 东西——名字在模块作用域里，必须 import。回归受控入口 regress.js 是唯一例外
   // （它本来就按名字挂回 window）
@@ -705,7 +720,7 @@ for (const [f, m] of mods) { fanout[f] = m.deps.length; for (const d of m.deps) 
 const graph = {};
 for (const [f, m] of mods) {
   const im = {};
-  for (const [, x] of m.imports) (im[x.file] = im[x.file] || []).push(x.name);
+  for (const [, x] of m.imports) { if (x.external) continue; (im[x.file] = im[x.file] || []).push(x.name); }
   graph[f] = { imports: Object.fromEntries(Object.entries(im).map(([k, v]) => [k, [...new Set(v)].sort()])), exports: [...m.exports.keys()].sort() };
 }
 // 各模块的顶层声明名（**含没导出的**）。不进 graph——那是 import 图的快照；给
@@ -731,6 +746,8 @@ const out = {
       foreign: c.filter((x) => domainOf(x) !== domainOf(c[0])) };
   }),
   fanout, fanin, graph, externalUnused, topLevelDecls,
+  // 谁依赖了哪些外部库（登记过的裸名）：依赖图不画它们，这里如实列出来
+  externals: Object.fromEntries([...mods].filter(([, m]) => m.externals.length).map(([f, m]) => [f, m.externals])),
   // 页面级全局（index.html 经典内联脚本的顶层声明 + 它挂到 window 的属性）与被白名单
   // 放行的 window 写入：tools/js_collect_globals.py 据此出清单，不再各抄一份
   pageGlobals: [...PAGE].sort(),

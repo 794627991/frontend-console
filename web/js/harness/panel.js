@@ -5,14 +5,14 @@ import { HgState } from './hgstate.js';
 import { _dynRaf, _hgFlow, _hgInput, _hgWrap, _subPaneEl, dynEl, set__dynRaf, set_dynEl } from './state.js';
 import { _HG, _hgAgentModelFor, _hgWarnPct, _hgWinTag } from './base.js';
 import { _hgFmtDur } from './hist.js';
-import { _hgAgentRowState } from './tools.js';
+import { _hgAgentRowBindAid, _hgAgentRowState } from './tools.js';
 import { _hgCtxDenomOk } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL, _peerDesc } from './sessions.js';
 import { _SUB_DIR, _SUB_DYN, _sub, _subActivate, _subDirOpen, _subDirPaint,
-  _subDirTickStop, _subOpen, _subReplay, _subShow, _subTabsPaint, _subTid,
+  _subDirTickStop, _subEnsure, _subOpen, _subReplay, _subShow, _subTabsPaint, _subTid,
   _subTlFinalize, _subUserOpenMark } from './subpane.js';
-import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
+import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.js';
   function _hgDyn() {
     return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, turnTools: 0,
       todoSeen: {}, todoRowId: null, agentsRpl: [] });
@@ -237,7 +237,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     // （done:true/interrupted）被遍历到，占住 cid 后把终态档挡在 seen 外
     // → 胶囊恒「子代理执行中」。
     // 判据：每条记录的「最近事件时刻」= max(doneAt||0, t0||0, sendAt||0)。
-    // 必须含 sendAt —— 生产续派是**就地复活原档**（见 v4bridge.js 的续派分支：
+    // 必须含 sendAt —— 生产续派是**就地复活原档**（见 flow/agentfile.js 的 resumeAgent：
     // done=false/doneAt=0，**不改 t0**，只写 sendAt=现在）。若只取
     // max(doneAt,t0)，首轮被 _hgAgentsSweep 落成 done 的档（doneAt=收尾时刻
     // 晚于 t0）会赢过刚复活的同一条记录，链被误判成已结束、胶囊不显示。
@@ -259,8 +259,8 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     best.forEach((v) => { if (!v.a.done) out.push(v.a); });
     return out;
   }
-  function _hgPeerLines() {              // 协作转交线（：识图卡 .h-vision 并入——面板/等待/胶囊同源）
-    return [..._hgFlow.querySelectorAll('.h-switch[data-peer], .h-tool.h-vision[data-peer]')];
+  function _hgPeerLines() {              // 协作转交线（面板/等待/胶囊同源）
+    return [..._hgFlow.querySelectorAll('.h-switch[data-peer]')];
   }
   // （用户定调「这个也不应该存在吧？等待啥呢？」）：本会话子代理的
   // SendMessage 续派复核不是跨会话协作——它的转交线一律不上动态页「子代理/
@@ -439,7 +439,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     // 同步关 v4 子 store——EventSource 不关就永久占一条同域连接（6 条上限），
     // 开关几个来回 POST/SSE 全排队。el 即将脱离 DOM，靠它匹配的唯一机会在此
     try {
-      if (V4Main.on() && tb.sc)
+      if (tb.sc)
         V4Main.subClose(tb.sc);
     } catch (_) {}
     // 停窗格秒表（tab 档案拆了 tick 闭包的自愈判据就没了——先停）
@@ -504,17 +504,11 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
       }
     }
     if (swept) renderSideStatus();
+    if (swept) notifyAgentFiles();   // 会话流的视图按档案停掉还在转的子代理行
     // sweep 是同步视觉收口（interrupted/exit/result/turn_complete
     // 四路即刻定格），冷查询是异步权威——fire-and-forget 一次 Sync 让权威态
     // 2s 内纠偏（bg 真跑被误收的场景由此翻正，A5 净改善；幂等拉取无副作用）
     if (swept) _hgRegSyncSoon(_HG.sid);
-  }
-  function _hgTurnMend(durMs) {         // 并回回合二次收口——ring 末条改全量工时
-    const d = _hgDyn();
-    const last = d.turns[d.turns.length - 1];
-    if (last && durMs > 0) last.dur = Math.round(durMs / 1000);
-    d.turnTools = 0;                    // 段尾工具数清零（防顺延污染下一回合条目）
-    renderSideStatus();
   }
   function _hgTurnEnd(st, durMs) {       // 回合记账 ring（≤10）；dur 优先事件值（网关常缺失→本地差值）
     const d = _hgDyn();
@@ -842,6 +836,51 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon } from './registry.js';
     if (ag) { _subDirOpen(); return; }
   }
 
+  // 子代理档案的几个入口：会话流的宿主收到帧，经主接线器交到这里（数据怎么落在 flow/agentfile.js，读档案表、
+  // 记键桥、开窗格、停 tab 是这一侧的事）。返回的每一样都自己兜错——帧的处理不许因为档案出事断掉。
+  // 这一份必须齐 flow/agentfile.js 的 AGENT_ENV：那儿少一个入口，真实页面一帧就抛
+  function agentHost() {
+    return {
+      file(tid) { _HG.agents = _HG.agents || {}; return _HG.agents[tid] || (_HG.agents[tid] = {}); },
+      resolve(key) { return _hgAg(key); },
+      byAid(aid) { return (_HG.agents || {})[aid] || null; },
+      bridge(tid, aid) {
+        _HG.tidMap = _HG.tidMap || {}; _HG.tidMap[tid] = aid;
+        _HG.aidKey = _HG.aidKey || {};
+        if (!_HG.aidKey[aid]) _HG.aidKey[aid] = tid;
+      },
+      // 把代理号写回主窗里它的那一行（那不是这一层画的；行不在就什么都不做）
+      bindRow(tid) { try { _hgAgentRowBindAid(tid, (_HG.rowById || {})[tid]); } catch (e) {} },
+      // 这个子代理的窗格该开就开（幂等）
+      open(tid) { try { _subEnsure(tid); } catch (e) {} },
+      // 它的 tab 不再是运行中：还在转的那一回才重画 tab 条
+      tabDone(f, err) {
+        const tabs = _sub.tabs || {};
+        const tb = tabs[f.tid] || tabs[(_HG.tidMap || {})[f.tid]] || null;
+        if (!tb || !tb.run) return;
+        tb.run = false;
+        tb.err = !!err;
+        try { _subTabsPaint(); } catch (e) {}
+      },
+      // 这条链的档案：按代理号找，找不到再按档案里记着的（代理号、调用号清单里有这一轮的包装号）
+      chain(aid, tid) {
+        const all = _HG.agents || {};
+        let a = _hgAg(aid) || all[aid] || null;
+        if (a) return a;
+        for (const k in all) {
+          const x = all[k];
+          if (x && (x.agentId === aid || x.taskId === aid || (x.tids || []).indexOf(tid) >= 0)) return x;
+        }
+        return null;
+      },
+      // 主代理发给它的消息进它的窗格：交给会话页记上账（窗格开着就立刻显示，没开的等它开了再交）
+      userQueue(aid, text) { try { V4Main.subNote(aid, text); } catch (e) {} },
+      now() { return Date.now(); },
+      paint() { try { renderSideStatus(); } catch (e) {} try { _hgDynCapsulePaint(); } catch (e) {} },
+      label(type) { return _AGENT_LABEL[type] || type || '子代理'; },
+    };
+  }
+
 export { _hgActDone, _hgActPush, _hgAgentModelPre, _hgAgentModelsFetch, _hgAgentsRunning, _hgBgShellsLive, _hgAgentsSweep, _hgDyn };
 export { _hgDynCapsulePaint, _hgDynClick, _hgDynDirty, _hgInputState, _hgLocalResendPeer, _hgPeerLines, _hgTurnEnd };
-export { _hgTurnMend, _subDrop, _subReopen, _subResolveOpen, renderSideStatus };
+export { _subDrop, _subReopen, _subResolveOpen, agentHost, renderSideStatus };

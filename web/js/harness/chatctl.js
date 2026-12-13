@@ -5,14 +5,13 @@ import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
 import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
   _hgSearchEl, _hgTitleEl, _hgWrap, saveCache } from './state.js';
-import { _HG, _HG_EYE, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
+import { _HG, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
 import { _hgAskDismiss } from './ask-md.js';
-import { _hgRollbackTurn, _hgTailAdopt, addRow, grpFinalize } from './groups.js';
-import { renderExit } from './relay.js';
+import { _hgRollbackTurn, addRow } from './groups.js';
 import { endThinking } from './hist.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
-import { _hgMm, _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
+import { _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
 import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
 import { _subEnd } from './subpane.js';
 import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderAtts, renderOverlay } from './input-fx.js';
@@ -77,7 +76,7 @@ import { guard } from '../core/guard.js';
               </span>
             </div>
             <div class="hg-item-row">
-              <span class="hg-item-sub">${s.model ? esc(s.model) + (_hgMm(s.model) ? ' ' + _HG_EYE : '') : ''}${_hgSchemeBadge(s)}</span>
+              <span class="hg-item-sub">${s.model ? esc(s.model) : ''}${_hgSchemeBadge(s)}</span>
             </div>
           </div>`).join('');
       }
@@ -825,7 +824,7 @@ import { guard } from '../core/guard.js';
     _HG._stopReqAt = Date.now();
     // （用户实锤「工作中 6s 头挂着点开空的」）本地收尾：与后端
     // interrupted 帧同构（exit 行入组+定稿中断态+子代理收尾+窗格收起），
-    // 防组头永挂「工作中 Ns」。时间戳供 v4bridge 侧迟到帧去重（_stopLocalAt）
+    // 防组头永挂「工作中 Ns」。时间戳供会话流的回合收尾去重（_stopLocalAt）
     function _stopLocalFinish(why) {
       // 停止请求后用户可能已续发（新回合活组已建立）——此时本地
       // 收尾绝不能定格/记账新回合，也不得把 stopLocalAt 设到未来（会误标
@@ -835,8 +834,7 @@ import { guard } from '../core/guard.js';
         const _g = _HG.grp;
         if (_reqAt && _g && _g.t0 && _g.t0 > _reqAt + 500) return;
       } catch (_) {}
-      try { renderExit('已中断回复'); } catch (_) {}
-      try { grpFinalize(true, { interrupted: true, hist: _hgTailAdopt(), turnEnd: true }); } catch (_) {}
+      // 消息区是会话流自己的：这里不往里放痕迹行、不定稿组——中断的痕迹行到了由宿主收场；只做后面几笔收尾
       _HG._stopLocalAt = _HG._stopReqAt || Date.now();
       _HG._stopLocalSid = _HG.sid;   // 闸按会话归属，跨会话不误吞
       setBusy(false);
@@ -851,7 +849,7 @@ import { guard } from '../core/guard.js';
     // 释放输入；后端 interrupt 只做后台通知，绝不 await 网络——先 fetch 再
     // 等事件兜底的话，主服务繁忙/连接卡死时按钮长时间无反应，busy 不释放，
     // 用户「既不能发也不能停」。迟到 interrupted 帧由
-    // _HG._stopLocalAt/_stopLocalSid 闸（v4bridge 终态收口）去重。
+    // _HG._stopLocalAt/_stopLocalSid 闸（会话流的回合收尾，见 v4main.js 的 turnEnd）去重。
     _stopLocalFinish('已请求');
     try {
       const r = await fetch('/api/harness/interrupt', {method:'POST', headers:{'Content-Type':'application/json'},

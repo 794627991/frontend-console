@@ -1,0 +1,232 @@
+// 转译产物：源是同目录的 items.jsx，别手改；改了源跑 node tools/web-build/build.mjs
+import { jsx, jsxs } from "react/jsx-runtime";
+import { memo, useContext, useEffect, useMemo, useRef } from "react";
+import { timeout } from "../../core/timers.js";
+import { ICO16 } from "../../core/icons.js";
+import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, renderMd } from "../ask-md.js";
+import { renderTeamDirect, renderTeamReply } from "../teamdirect.js";
+import { srcText } from "./model.js";
+import { faceColor, FACE_HTML, paintFace, faceStop } from "./face.js";
+import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from "./toolmeta.js";
+import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } from "./text.js";
+import { FlowCtx, Foreign, Html, Icon, MarkRow, useNow, useSource } from "./bits.js";
+import { workOpen } from "./viewmem.js";
+const FOLD_CHARS = 300;
+const REWIND_ANCHOR = 60;
+const txt = (v) => String(v || "");
+const STILL_EMPTY = Object.freeze({ get: () => "", subscribe: () => () => {
+} });
+function copyHere(btn, text, signal) {
+  copyText(text.trim()).then((ok) => {
+    if (!ok) return;
+    btn.textContent = "✓";
+    timeout(() => {
+      btn.innerHTML = ICO16.clipboard;
+    }, 900, signal);
+  });
+}
+const UserBubble = memo(function UserBubble2({ row }) {
+  const { vm, sub } = useContext(FlowCtx);
+  useSource(vm.version);
+  const text = txt(row.text);
+  const imgs = Array.isArray(row.images) ? row.images : [];
+  const files = Array.isArray(row.files) ? row.files : [];
+  const long = text.trim().length > FOLD_CHARS;
+  const open = vm.mem.fold.has(row.rowId);
+  const atts = imgs.length || files.length;
+  return /* @__PURE__ */ jsxs(
+    "div",
+    {
+      className: long ? open ? "fl-row fl-user longfold open" : "fl-row fl-user longfold" : "fl-row fl-user",
+      "data-row": "r" + row.rowId,
+      "data-turn-hi": String(row.rowId),
+      "data-rtext": text,
+      "data-ratts": atts ? JSON.stringify({ images: imgs, files }) : void 0,
+      children: [
+        atts ? /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-atts", html: attChipsHtml(imgs, files) }) : null,
+        /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }),
+        long ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: () => vm.flip("fold", row.rowId), children: open ? "收起 ▴" : "展开全文 ▾" }) : null,
+        sub ? null : /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [
+          /* @__PURE__ */ jsx("button", { className: "h-ucopy", type: "button", title: "复制", dangerouslySetInnerHTML: { __html: ICO16.clipboard } }),
+          /* @__PURE__ */ jsx("button", { className: "h-resend", type: "button", title: "重新发送", dangerouslySetInnerHTML: { __html: ICO16.refresh } }),
+          /* @__PURE__ */ jsx("button", { className: "h-edit", type: "button", title: "编辑后重发", dangerouslySetInnerHTML: { __html: ICO16.pencil } })
+        ] })
+      ]
+    }
+  );
+});
+const Markdown = memo(function Markdown2({ text }) {
+  const ref = useRef(null);
+  const html = useMemo(() => renderMd(text), [text]);
+  useEffect(() => {
+    if (ref.current) _codeLazyEnhance(ref.current);
+  }, [html]);
+  return /* @__PURE__ */ jsx("div", { className: "fl-md", ref, dangerouslySetInnerHTML: { __html: html } });
+});
+const TextRow = memo(function TextRow2({ item, unit, isLast }) {
+  const { vm, model, sub, signal } = useContext(FlowCtx);
+  useSource(vm.version);
+  const dayAt = useSource(model.dayAt);
+  const row = item.row;
+  const done = isLast && !unit.running;
+  const shown = workOpen(vm.mem, unit);
+  const name = txt(row.model).split("[")[0];
+  const rewind = done && !sub;
+  return /* @__PURE__ */ jsxs(
+    "div",
+    {
+      className: rewind ? "fl-row fl-text can-rewind" : "fl-row fl-text",
+      "data-row": "r" + row.rowId,
+      "data-rwa": rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : void 0,
+      children: [
+        /* @__PURE__ */ jsx(Markdown, { text: txt(row.text) }),
+        done ? /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              className: "h-acopy",
+              type: "button",
+              title: "复制",
+              dangerouslySetInnerHTML: { __html: ICO16.clipboard },
+              onClick: sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal) : void 0
+            }
+          ),
+          sub ? null : /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              "data-hg-rewind": "",
+              title: "回滚到这条回复之前",
+              dangerouslySetInnerHTML: { __html: ICO16.restore }
+            }
+          ),
+          unit.workCount > 0 ? (
+            // 同一颗按钮两头的活都干：摊开着就全收起，都收着就全展开。只管它所在的那个回合——正在跑的、
+            // 出过事摊开给人看的回合过程区没有折叠头，别跟着动
+            /* @__PURE__ */ jsx(
+              "button",
+              {
+                type: "button",
+                className: "wide",
+                "data-fl-collapse": "1",
+                title: (shown ? "收起过程" : "展开过程") + "本回合的过程",
+                onClick: () => vm.setAll(unit.items.filter((it) => it.type === "work"), !shown),
+                children: shown ? "收起过程" : "展开过程"
+              }
+            )
+          ) : null,
+          name ? /* @__PURE__ */ jsx("span", { className: "fl-model", children: name }) : null,
+          /* @__PURE__ */ jsx("time", { children: timeLabel(toMs(row.at), dayAt) })
+        ] }) : null
+      ]
+    }
+  );
+});
+function Face({ name, status }) {
+  const { signal, still } = useContext(FlowCtx);
+  const ref = useRef(null);
+  const ctx = useMemo(() => ({ signal, still }), [signal, still]);
+  useEffect(() => {
+    paintFace(ref.current, name, status, ctx);
+  }, [name, status, ctx]);
+  useEffect(() => {
+    const el = ref.current;
+    return () => faceStop(el);
+  }, []);
+  return /* @__PURE__ */ jsx("span", { className: "fl-facebox", ref, dangerouslySetInnerHTML: { __html: FACE_HTML } });
+}
+const AgentRow = memo(function AgentRow2({ item }) {
+  const { vm, agents, hooks } = useContext(FlowCtx);
+  useSource(vm.version);
+  const b = agentBrief(item);
+  const aid = agentKey(item.row, item.sub);
+  const src = useMemo(() => agents.of(aid), [agents, aid]);
+  const end = useMemo(() => agents.state(aid), [agents, aid]);
+  const settled = useSource(end);
+  const st = agentStatus(item, settled);
+  const latest = useSource(st === "running" ? src : STILL_EMPTY);
+  const line = agentText(item, st === "running" ? latest : "", settled);
+  return /* @__PURE__ */ jsx("div", { className: "fl-agent" + (st === "running" ? " run" : "") + (st === "failed" ? " fail" : ""), "data-row": item.key, children: /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-arow", "data-fl-agent": aid, onClick: () => call(hooks, "openAgent", aid), children: [
+    /* @__PURE__ */ jsx(Face, { name: b.name, status: st }),
+    /* @__PURE__ */ jsx("span", { className: "fl-aname", style: { color: faceColor(b.name) }, children: agentDisplayName(b.name) }),
+    /* @__PURE__ */ jsx("span", { className: "fl-atext", "data-fl-alive": st === "running" ? aid : void 0, title: line, children: line }),
+    /* @__PURE__ */ jsx("span", { className: "fl-tstate", title: st === "failed" ? oneLine(txt(item.sub && item.sub.summary) || txt(item.row.output), 400) : void 0, children: agentStateWord(st) })
+  ] }) });
+});
+const TodoRow = memo(function TodoRow2({ item }) {
+  const { vm } = useContext(FlowCtx);
+  useSource(vm.version);
+  const b = todoBrief(item.row);
+  const open = vm.mem.todo.has(item.key);
+  const failed = item.row.status === "error";
+  return /* @__PURE__ */ jsxs("div", { className: "fl-tool fl-todoitem" + (open ? " open" : "") + (failed ? " fail" : ""), "data-row": item.key, children: [
+    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-todo": item.key, onClick: () => vm.flip("todo", item.key), children: [
+      /* @__PURE__ */ jsx(Icon, { n: "todo" }),
+      /* @__PURE__ */ jsx("span", { className: "fl-tname", children: "待办" }),
+      /* @__PURE__ */ jsx("span", { className: "fl-ttext fl-todocur", title: b.current || void 0, children: b.current || "待办" }),
+      /* @__PURE__ */ jsx("span", { className: "fl-stat fl-todocount", children: b.total ? b.done + "/" + b.total : "" }),
+      /* @__PURE__ */ jsx(Icon, { n: "chevD" })
+    ] }),
+    open && !failed && b.plan.length ? /* @__PURE__ */ jsx("div", { className: "fl-tbody", children: /* @__PURE__ */ jsx("div", { className: "fl-todo", children: b.plan.map((p, i) => (
+      // 进行中的那项用 activeForm（「正在做某事」的说法），其余用 content
+      /* @__PURE__ */ jsxs("div", { className: "fl-todo-row " + p.status, children: [
+        /* @__PURE__ */ jsx("span", { className: "fl-todo-ico", dangerouslySetInnerHTML: { __html: todoMark(p.status) } }),
+        /* @__PURE__ */ jsx("span", { className: "fl-todo-txt", children: txt(p.status === "in_progress" && p.active ? p.active : p.text) })
+      ] }, i)
+    )) }) }) : null
+  ] });
+});
+function todoMark(status) {
+  return status === "completed" ? ICO16.checkCircle : status === "in_progress" ? ICO16.arrowRight : ICO16.dotOff;
+}
+const SourceHead = memo(function SourceHead2({ unit }) {
+  return /* @__PURE__ */ jsx("div", { className: "fl-src", "data-row": "src", children: /* @__PURE__ */ jsx("span", { children: srcText(unit) }) });
+});
+function LiveRow({ unit }) {
+  const { signal } = useContext(FlowCtx);
+  const now = useNow(true, signal);
+  const ms = elapsedMs(unit, now);
+  const fresh = !unit.said;
+  return /* @__PURE__ */ jsxs("div", { className: "fl-live", children: [
+    /* @__PURE__ */ jsxs("span", { className: "fl-orbs", children: [
+      /* @__PURE__ */ jsx("i", {}),
+      /* @__PURE__ */ jsx("i", {}),
+      /* @__PURE__ */ jsx("i", {})
+    ] }),
+    /* @__PURE__ */ jsx("span", { className: fresh ? "fl-flow fl-ph" : "fl-flow", children: fresh ? placeholderText(ms, unit.rows.length ? unit.rows[0].rowId : 0) : "工作中" }),
+    /* @__PURE__ */ jsx("time", { hidden: fresh, children: fresh ? "" : durationText(ms) })
+  ] });
+}
+const CardRow = memo(function CardRow2({ row }) {
+  if (row.mkind === "team_direct") {
+    const e = { text: txt(row.text), to: row.to || [], results: row.results || [], nImages: row.n_images || 0, files: row.files || [] };
+    return /* @__PURE__ */ jsx(Foreign, { className: "fl-card", sig: row, rowId: row.rowId, make: (add) => renderTeamDirect(e, add) });
+  }
+  if (row.mkind === "team_reply") {
+    const e = { text: txt(row.text), member: row.member || "", msid: row.msid || "" };
+    return /* @__PURE__ */ jsx(Foreign, { className: "fl-card", sig: row, rowId: row.rowId, make: (add) => renderTeamReply(e, add, renderMd, codeBlockEnhance) });
+  }
+  return /* @__PURE__ */ jsx(MarkRow, { row });
+});
+const Loose = memo(function Loose2({ unit }) {
+  return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => /* @__PURE__ */ jsx(CardRow, { row }, row.rowId)) });
+});
+function call(hooks, name, arg) {
+  const fn = hooks && hooks[name];
+  if (!fn) return;
+  try {
+    fn(arg);
+  } catch (e) {
+    console.error("[flow] 钩子出错", e);
+  }
+}
+export {
+  AgentRow,
+  CardRow,
+  LiveRow,
+  Loose,
+  SourceHead,
+  TextRow,
+  TodoRow,
+  UserBubble
+};

@@ -488,7 +488,7 @@ test('样式：一行六个格子、交代与原因各占一整行；收起的�
   // 类上写了 display，会盖过 hidden 属性自带的那条：不自己收掉，交代框就一直摊开着
   assert.match(CSS, /\.hg-roster-brief\[hidden\] \{ display: none; \}/);
   assert.match(CSS, /\.hg-roster-row\.bad \{ background:/, '配不了的行有底色');
-  assert.match(CSS, /\.hg-modal\.hg-modal-vision\.hg-roster \{ width: 780px; \}/, '六个格子比通用弹窗宽');
+  assert.match(CSS, /\.hg-modal\.hg-modal-cfg\.hg-roster \{ width: 780px; \}/, '六个格子比通用弹窗宽');
   assert.match(CSS, /\.hg-team-seat \{ flex: none; font-size: 10px;/);
   // 一行第一排的格子数要等于列数：多一个少一个都会错位
   const R = loadRender(RENDER);

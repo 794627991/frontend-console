@@ -1,0 +1,546 @@
+# -*- coding: utf-8 -*-
+"""主投影重建的合成那一段：日志开始记之前的历史只有转写，要把它翻回事件。
+
+翻得对不对只有一条标准——同一段经过，实时会发什么事件，合成出来的就得是什么
+事件。实时与重建共用一个归约器，归约器只认事件；事件对上了，刷新前后看到的才是
+同一份投影。这里逐种转写行对照，另钉住分界截断与行序。
+
+纯内存：历史行直接给到收集那一步，转写不读盘，不依赖真实 session / CLI。账本是真的
+对象（合成出来的事件由它盖章），但不落账。
+"""
+import os
+import sys
+import types
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from src.eventlog.log import SessionEventLog                 # noqa: E402
+from src.harness import v4rebuild as RB                    # noqa: E402
+
+T = 1_800_000_000_000
+EPOCH = [""]                   # 本条用例那个账本的代际（期望信封里要用）
+
+
+@pytest.fixture(autouse=True)
+def _gate(isolation_gate):
+    pass
+
+
+def at(sec):
+    return T + sec * 1000
+
+
+def iso(sec):
+    import datetime
+    return datetime.datetime.fromtimestamp(
+        at(sec) / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + (
+            "%03dZ" % (at(sec) % 1000))
+
+
+# ---- 期望：实时会发出的事件 ----
+
+def env(kind, sec, turn, **data):
+    out = {"seq": 0, "ts": at(sec), "epoch": EPOCH[0], "sid": "s1", "kind": kind,
+           # CLI 的帧落账时记作 cli_stream，其余类型与事件名同名
+           "type": "cli_stream" if kind == "event" else kind, "data": data}
+    if turn:
+        out["turn"] = turn
+    return out
+
+
+def frame(sec, turn, mtype, content, model=""):
+    message = {"role": mtype, "content": content}
+    if model:
+        message["model"] = model
+    return env("event", sec, turn, type=mtype, message=message)
+
+
+def opened(sec, turn, origin="userInput"):
+    return env("turn_started", sec, turn, origin=origin)
+
+
+def closed(sec, turn, worked, err=False):
+    return env("turn_error" if err else "turn_complete", sec, turn, duration_ms=worked,
+               **({"brief": "回合异常收尾"} if err else {}))
+
+
+def echoed(sec, turn, text, files=()):
+    return env("user_echo", sec, turn, text=text, files=list(files), images=[])
+
+
+def called(sec, turn, tid, name, inp):
+    return frame(sec, turn, "assistant",
+                 [{"type": "tool_use", "id": tid, "name": name, "input": inp}])
+
+
+def resulted(sec, turn, tid, content, is_error=False):
+    return frame(sec, turn, "user",
+                 [{"type": "tool_result", "tool_use_id": tid,
+                   "content": content, "is_error": is_error}])
+
+
+# ---- 输入：转写解析出来的行 ----
+
+def user(sec, text, **kw):
+    return dict({"role": "user", "ts": iso(sec), "text": text}, **kw)
+
+
+def said(sec, text, model=""):
+    return {"role": "assistant", "ts": iso(sec), "text": text, "model": model}
+
+
+def thought(sec, text):
+    return {"role": "thinking", "ts": iso(sec), "text": text}
+
+
+def call(sec, name, tid, inp, result=None, err=False):
+    return {"role": "tool", "ts": iso(sec), "text": name, "summary": "",
+            "input": inp, "result": result, "err": err, "tid": tid}
+
+
+def note(sec, kind, text="[团队] 审核 答复了你的 @"):
+    return {"role": "sysnote", "kind": kind, "text": text, "ts": iso(sec)}
+
+
+def exited(sec, text):
+    return {"role": "exit", "text": text, "ts": iso(sec)}
+
+
+def peer(sec, name, text):
+    return {"role": "peer", "name": name, "text": text, "ts": iso(sec)}
+
+
+
+def renewed(sec, text):
+    return {"role": "renew", "text": text, "ts": iso(sec)}
+
+
+@pytest.fixture
+def synthesize(monkeypatch):
+    """给定历史行 → 合成出来的信封列表。"""
+    def run(lines, upto=None, head_events=(), open_turn=""):
+        rows = [dict(x) for x in lines]
+        monkeypatch.setattr(RB, "_history_rows", lambda s, u, head: list(rows))
+        log = SessionEventLog("s1")
+        EPOCH[0] = log.epoch
+        s = types.SimpleNamespace(sid="s1", session_id=None, _turn_id="", busy=False,
+                                  log=log)
+        out = RB.synthesize_history(s, upto, head_events, open_turn)
+        assert log.last_seq == 0 and not log.journal_scan()["exists"], "合成不许落账"
+        return out
+    return run
+
+
+# ---- 用户回合与回合里的内容 ----
+
+def test_a_user_message_opens_a_turn_and_is_echoed_into_it(synthesize):
+    assert synthesize([user(10, "你好", files=["a.txt"], imageN=2)]) == [
+        opened(10, "h1"), echoed(10, "h1", "你好", files=["a.txt"]),
+        closed(10, "h1", worked=0)]
+
+
+def test_two_user_messages_are_two_turns(synthesize):
+    assert synthesize([user(10, "第一问"), said(12, "第一答", "m1"), user(20, "第二问")]) == [
+        opened(10, "h1"), echoed(10, "h1", "第一问"),
+        frame(12, "h1", "assistant", [{"type": "text", "text": "第一答"}], model="m1"),
+        closed(12, "h1", worked=2000),
+        opened(20, "h2"), echoed(20, "h2", "第二问"),
+        closed(20, "h2", worked=0)]
+
+
+def test_a_turn_ends_with_its_last_content_not_with_what_happened_after(synthesize):
+    """用户读完答复隔了十分钟才问下一句：这十分钟不是工作时间。进程在答复之后
+    很久才退出，同理。"""
+    assert synthesize([user(10, "问"), said(40, "答"), exited(900, "会话进程已结束"),
+                       user(1000, "再问")]) == [
+        opened(10, "h1"), echoed(10, "h1", "问"),
+        frame(40, "h1", "assistant", [{"type": "text", "text": "答"}]),
+        closed(40, "h1", worked=30000),
+        env("exit", 900, "", text="会话进程已结束"),
+        opened(1000, "h2"), echoed(1000, "h2", "再问"),
+        closed(1000, "h2", worked=0)]
+
+
+def test_thinking_text_and_tool_calls_belong_to_the_turn_that_is_open(synthesize):
+    lines = [user(10, "跑一下"), thought(11, "先看看目录"),
+             said(12, "我看一下", "m1"), call(13, "Bash", "tu1", {"command": "ls"}, "a.py"),
+             said(16, "有一个文件", "m1")]
+    assert synthesize(lines) == [
+        opened(10, "h1"), echoed(10, "h1", "跑一下"),
+        frame(11, "h1", "assistant", [{"type": "thinking", "thinking": "先看看目录"}]),
+        frame(12, "h1", "assistant", [{"type": "text", "text": "我看一下"}], model="m1"),
+        called(13, "h1", "tu1", "Bash", {"command": "ls"}),
+        resulted(16, "h1", "tu1", "a.py"),
+        frame(16, "h1", "assistant", [{"type": "text", "text": "有一个文件"}], model="m1"),
+        closed(16, "h1", worked=6000)]
+
+
+def test_a_tool_result_is_dated_by_the_row_after_the_call(synthesize):
+    """转写只给调用行记了时刻；结果回来的时刻只能取下一行的。调用是最后一行时
+    结果与调用同刻。"""
+    alone = synthesize([call(10, "Read", "tu1", {"file_path": "x"}, "内容")])
+    assert alone == [opened(10, "h1", "backgroundResult"), called(10, "h1", "tu1", "Read",
+                                                                  {"file_path": "x"}),
+                     resulted(10, "h1", "tu1", "内容"), closed(10, "h1", worked=0)]
+    followed = synthesize([call(10, "Read", "tu1", {"file_path": "x"}, "内容"),
+                           call(30, "Read", "tu2", {"file_path": "y"}, "内容2")])
+    assert followed[2:4] == [resulted(30, "h1", "tu1", "内容"),
+                             called(30, "h1", "tu2", "Read", {"file_path": "y"})]
+
+
+def test_a_tool_result_that_came_back_as_an_error_is_marked_so(synthesize):
+    got = synthesize([call(10, "Bash", "tu1", {"command": "x"}, "报错", err=True),
+                      said(20, "没跑成")])
+    assert got[2] == resulted(20, "h1", "tu1", "报错", is_error=True)
+
+
+def test_a_tool_call_with_no_result_gets_no_result_event(synthesize):
+    """进程在结果回来之前就被杀了：转写里这一行没有结果。不编一个结果出来。"""
+    got = synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "sleep 100"}),
+                      exited(14, "已中断回复")])
+    assert [e["kind"] for e in got] == [
+        "turn_started", "user_echo", "event", "interrupted", "turn_error"]
+
+
+def test_content_before_any_turn_is_given_a_turn_of_its_own(synthesize):
+    """开场白之类没有用户消息带头的输出：归到一个后台回合里，不丢。"""
+    assert synthesize([said(10, "你好，我能帮你做什么")]) == [
+        opened(10, "h1", "backgroundResult"),
+        frame(10, "h1", "assistant", [{"type": "text", "text": "你好，我能帮你做什么"}]),
+        closed(10, "h1", worked=0)]
+
+
+# ---- 被叫醒的回合：来源写在回合头上（用户拍板「独立回合，带来源头」） ----
+
+def test_a_team_note_opens_a_team_turn_with_no_user_bubble(synthesize):
+    assert synthesize([user(10, "帮我审一下"), note(20, "team-note"),
+                       said(25, "审完了", "m1")]) == [
+        opened(10, "h1"), echoed(10, "h1", "帮我审一下"), closed(10, "h1", worked=0),
+        opened(20, "h2", "team_notice"),
+        frame(25, "h2", "assistant", [{"type": "text", "text": "审完了"}], model="m1"),
+        closed(25, "h2", worked=5000)]
+
+
+def test_a_task_notification_opens_a_background_turn(synthesize):
+    got = synthesize([note(10, "task-notification", "<task-notification>好了</task-notification>"),
+                      said(15, "后台任务完成了")])
+    assert got == [opened(10, "h1", "backgroundResult"),
+                   frame(15, "h1", "assistant", [{"type": "text", "text": "后台任务完成了"}]),
+                   closed(15, "h1", worked=5000)]
+
+
+@pytest.mark.parametrize("kind", ["system-reminder", "skill-doc"])
+def test_an_injected_reminder_produces_nothing(synthesize, kind):
+    """实时侧系统提醒、注入的技能文档都不产行；重建也不产，也不另开回合。"""
+    assert synthesize([user(10, "问"), note(12, kind), said(15, "答")]) == [
+        opened(10, "h1"), echoed(10, "h1", "问"),
+        frame(15, "h1", "assistant", [{"type": "text", "text": "答"}]),
+        closed(15, "h1", worked=5000)]
+
+
+def test_a_message_from_another_session_opens_a_background_turn(synthesize):
+    got = synthesize([user(10, "问"), peer(20, "协作会话A", "回传内容")])
+    assert got == [opened(10, "h1"), echoed(10, "h1", "问"), closed(10, "h1", worked=0),
+                   opened(20, "h2", "backgroundResult"),
+                   env("peer", 20, "", name="协作会话A", text="回传内容"),
+                   closed(20, "h2", worked=0)]
+
+
+def test_a_peer_row_without_a_name_says_so(synthesize):
+    assert synthesize([peer(10, "", "回传内容")])[1] == env(
+        "peer", 10, "", name="其他会话", text="回传内容")
+
+
+
+
+# ---- 收尾 ----
+
+def test_an_interrupted_turn_is_closed_as_stopped(synthesize):
+    """被叫停的回合按「已停止」收口，不按出错：收尾事件的形态与实时相同（带 stopped）。"""
+    got = synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "sleep 100"}),
+                      exited(14, "已中断回复")])
+    assert got[3:] == [env("interrupted", 14, "", text="已中断回复"),
+                       env("turn_error", 12, "h1", duration_ms=2000, stopped=True)]
+
+
+def test_an_interrupt_with_no_turn_open_only_leaves_a_trace(synthesize):
+    assert synthesize([exited(10, "已中断回复")]) == [
+        env("interrupted", 10, "", text="已中断回复")]
+
+
+def test_a_process_exit_while_a_tool_was_still_running_closes_the_turn_as_an_error(synthesize):
+    """工具没等到结果进程就没了：这一回合是被打断的。顺序同实时——回合先收尾，
+    进程结束的痕迹在后。"""
+    assert synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "sleep 100"}),
+                       exited(30, "会话进程已结束")]) == [
+        opened(10, "h1"), echoed(10, "h1", "问"), called(12, "h1", "tu1", "Bash",
+                                                          {"command": "sleep 100"}),
+        closed(12, "h1", worked=2000, err=True),
+        env("exit", 30, "", text="会话进程已结束")]
+
+
+def test_the_error_reason_of_a_synthesized_turn_reaches_the_turn_head(synthesize):
+    """从转写合成的出错收尾帧喂进投影，回合头上的出错原因是那一句——与实时帧同一个口径（同一个回合刷新前后头上是
+    同一句话）。"""
+    from src.harness import v4feed as F
+    made = synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "sleep 100"}),
+                       exited(30, "会话进程已结束")])
+    feed = F.V4Feed(epoch="e", wseq_base=0)
+    for i, e in enumerate(made, 1):
+        feed.ingest(dict(e, seq=i))
+    head, = [r for r in feed.snap["rows"] if r["kind"] == "turn_header"]
+    assert (head["state"], head.get("err")) == ("error", "回合异常收尾"), head
+
+
+def test_a_process_exit_after_the_answer_came_back_closes_the_turn_as_done(synthesize):
+    """回答完之后进程才退出是常态：回合按做完算，不冤枉成出错。"""
+    assert synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "ls"}, "a.py"),
+                       said(20, "答完了"), exited(900, "会话进程已结束")])[-2:] == [
+        closed(20, "h1", worked=10000), env("exit", 900, "", text="会话进程已结束")]
+
+
+def test_the_last_turn_is_closed_when_nobody_closed_it(synthesize):
+    assert synthesize([user(10, "问"), said(50, "答")])[-1] == closed(50, "h1", worked=40000)
+
+
+def test_the_turn_still_running_is_left_open_under_its_real_id(synthesize):
+    """日志开始记的时候这一回合正开着，它的回合开始没记到。合成出来的那一段要
+    顶着自己的真实回合号、不收口——之后日志里带这个回合号的事件才接得上。"""
+    got = synthesize([user(10, "问"), said(50, "答")], open_turn="turn-live")
+    assert got == [opened(10, "turn-live"), echoed(10, "turn-live", "问"),
+                   frame(50, "turn-live", "assistant", [{"type": "text", "text": "答"}])]
+
+
+# ---- 续接 ----
+
+def test_a_context_overflow_continuation_opens_a_renew_turn(synthesize):
+    got = synthesize([user(10, "问"), said(20, "答"),
+                      renewed(30, "上下文超窗，已自动重开会话（12 轮历史已后台迁移）"),
+                      said(40, "接着说")])
+    assert got[3:5] == [closed(20, "h1", worked=10000), opened(30, "h2", "renew")]
+    assert got[5] == env("renew", 30, "h2",
+                         text="上下文超窗，已自动重开会话（12 轮历史已后台迁移）")
+    assert got[6]["turn"] == "h2"
+
+
+@pytest.mark.parametrize("text", ["上下文已压缩（/compact 摘要已并入模型记忆）",
+                                  "会话自动续命（上下文摘要已并入模型记忆）"])
+def test_a_compaction_only_leaves_a_marker_in_the_turn_that_is_open(synthesize, text):
+    got = synthesize([user(10, "问"), said(20, "答"), renewed(30, text)])
+    assert got == [opened(10, "h1"), echoed(10, "h1", "问"),
+                   frame(20, "h1", "assistant", [{"type": "text", "text": "答"}]),
+                   env("renew", 30, "h1", text=text), closed(20, "h1", worked=10000)]
+
+
+# ---- 其它行 ----
+
+def test_an_old_audit_card_is_just_a_marker(synthesize):
+    assert synthesize([user(10, "问"),
+                       {"role": "audit", "text": "审计结论", "ts": iso(12)}]) == [
+        opened(10, "h1"), echoed(10, "h1", "问"),
+        env("audit", 12, "", text="审计结论"), closed(10, "h1", worked=0)]
+
+
+@pytest.mark.parametrize("text", ["[保活] 后台任务还在跑", "[限流] 等一会儿再试"])
+def test_keepalive_and_rate_limit_notes_are_not_rebuilt(synthesize, text):
+    """后台保活、限流提示不进投影（用户定调「这个不显示」）。"""
+    assert synthesize([{"role": "audit", "text": text, "ts": iso(10)}]) == []
+
+
+def test_a_hand_back_that_followed_its_wake_up_belongs_to_the_same_turn(synthesize):
+    """同一次后台注入留了两行——任务通知、hand-back 正文——相隔几秒：是同一个回合。"""
+    hb = {"role": "handback", "text": "[Subagent hand-back] 报告正文", "at": at(14)}
+    got = synthesize([note(10, "task-notification", "<task-notification>好了</task-notification>"),
+                      hb, said(30, "收到")])
+    assert got == [opened(10, "h1", "backgroundResult"),
+                   frame(14, "h1", "user", [{"type": "text", "text": hb["text"]}]),
+                   frame(30, "h1", "assistant", [{"type": "text", "text": "收到"}]),
+                   closed(30, "h1", worked=20000)]
+
+
+def test_a_hand_back_on_its_own_opens_a_turn(synthesize):
+    hb = {"role": "handback", "text": "[Subagent hand-back] 报告正文", "at": at(10)}
+    assert synthesize([hb])[0] == opened(10, "h1", "backgroundResult")
+
+
+def test_a_team_card_is_its_own_event_with_its_own_seq_and_no_turn(synthesize):
+    card = {"role": "team_card", "kind": "team_reply", "text": "PASS", "at": at(15),
+            "seq": 901, "fields": {"member": "审核", "msid": "m1"}}
+    assert synthesize([user(10, "问"), card]) == [
+        opened(10, "h1"), echoed(10, "h1", "问"),
+        env("team_reply", 15, "", text="PASS", member="审核", msid="m1") | {"seq": 901},
+        closed(10, "h1", worked=0)]
+
+
+# ---- 历史行的收集：取哪些、按什么顺序 ----
+
+@pytest.fixture
+def collect(monkeypatch):
+    """给定转写行 / 日志开头的卡事件 / hand-back 注入行 → 收集出来的历史行。"""
+    from src.harness import transcript as TX
+    from src.harness.team import store as ST
+
+    def run(tmp_path, lines=(), head_events=(), handbacks=(), broken=False, upto=None):
+        monkeypatch.setattr(ST, "board_dir", lambda: str(tmp_path / "team"))
+        monkeypatch.setattr(TX, "transcript_for",
+                            (lambda s: (_ for _ in ()).throw(OSError("读不出来")))
+                            if broken else (lambda s: [dict(x) for x in lines]))
+        monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
+        monkeypatch.setattr(RB, "_handback_rows", lambda s: list(handbacks))
+        s = types.SimpleNamespace(sid="s1", session_id=None,
+                                  log=types.SimpleNamespace(epoch="e1"))
+        return RB._history_rows(s, upto, list(head_events))
+    return run
+
+
+def test_rows_are_ordered_by_time_and_subagent_process_rows_are_left_out(collect, tmp_path):
+    lines = [{"role": "sub_text", "agent": "a1", "text": "子代理的话", "ts": iso(5)},
+             said(20, "后说的"), user(10, "先说的")]
+    assert [r["text"] for r in collect(tmp_path, lines=lines)] == ["先说的", "后说的"]
+
+
+def test_a_broken_transcript_costs_only_the_transcript(collect, tmp_path):
+    """转写读不出来：日志开头那一段的卡照样放回。"""
+    card = {"seq": 901, "ts": at(15), "turn": "", "type": "team_reply",
+            "text": "PASS", "member": "审核", "msid": "m1"}
+    rows = collect(tmp_path, lines=[user(10, "问")], head_events=[card], broken=True)
+    assert [(r["role"], r["text"]) for r in rows] == [("team_card", "PASS")]
+
+
+def test_the_cut_keeps_only_what_is_earlier_than_the_first_logged_turn(collect, tmp_path):
+    """分界是日志里第一次回合开始的时刻：早于它的行才合成，其余留给重放。"""
+    lines = [user(10, "日志之前"), call(20, "Bash", "tu1", {}, "结果"), user(30, "日志之后")]
+    texts = lambda upto: [r["text"] for r in collect(tmp_path, lines=lines, upto=upto)]   # noqa: E731
+    assert texts(at(30)) == ["日志之前", "Bash"]
+    assert texts(at(20)) == ["日志之前"]
+    assert texts(None) == ["日志之前", "Bash", "日志之后"]
+
+
+def test_hand_back_rows_are_ordered_with_the_rest(collect, tmp_path):
+    hb = [(at(20), "[Subagent hand-back] 甲"), (at(10), "[Subagent hand-back] 乙")]
+    rows = collect(tmp_path, lines=[user(15, "问")], handbacks=hb)
+    assert [(r["role"], r["text"][-1]) for r in rows] == [
+        ("handback", "乙"), ("user", "问"), ("handback", "甲")]
+
+
+# ---- 分界：日志能重放多少、前面要合成多少 ----
+
+class _Log:
+    """冷建会摸到的账本：盘上的日志与账本水位。"""
+
+    epoch = "e1"
+
+    def __init__(self, events, last_seq=None, scan=None):
+        self.events = list(events)
+        self.last_seq = (max([int(e.get("seq") or 0) for e in self.events] or [0])
+                         if last_seq is None else last_seq)
+        self._scan = scan
+
+    def journal_scan(self):
+        """与真的 scan 同形：完整性连同盘上的事件一起给（重建只从扫描结果里拿事件，不另读一遍），
+        last_seq 是盘上最后一条的号。"""
+        if self._scan is not None:
+            out = dict(self._scan)
+            out.setdefault("last_seq", self.last_seq)
+            out["events"] = list(self.events)
+            return out
+        if not self.events:
+            return {"exists": False, "complete": False, "reason": "missing", "events": []}
+        return {"exists": True, "complete": True, "reason": "",
+                "last_seq": self.events[-1]["seq"], "events": list(self.events)}
+
+
+def logged(seq, kind, sec=None):
+    """日志里的一条信封。"""
+    return {"seq": seq, "ts": at(sec if sec is not None else 10 * seq), "epoch": "e1",
+            "sid": "s1", "turn": "t%d" % seq if kind.startswith(("turn_", "user_")) else "",
+            "type": kind, "data": {}}
+
+
+PARTIAL = {"exists": True, "complete": False, "reason": "partial"}
+USER_TURN = [logged(92, "turn_started"), logged(93, "user_echo")]
+
+
+def plan(log):
+    return RB.journal_plan(types.SimpleNamespace(sid="s1", log=log))
+
+
+def test_no_log_means_the_history_can_only_come_from_the_transcript():
+    """没记过日志的新会话和日志上线前的老会话在这里长得一样：都去合成，转写是
+    空的就什么都合成不出来。"""
+    assert plan(_Log([])) == ([], 0, False)
+    assert plan(_Log([], last_seq=900)) == ([], 0, False)
+
+
+def test_a_log_kept_from_the_first_event_is_replayed_whole():
+    events = [logged(1, "turn_started"), logged(2, "user_echo")] + USER_TURN
+    assert plan(_Log(events)) == (events, 0, True)
+
+
+def test_a_log_that_started_midway_is_replayed_from_its_first_turn_start():
+    """日志开始记之前的那一段不重放——它前面没有那个回合的开始，重放只会得到
+    半个回合；连同更早的历史一起交给合成。"""
+    events = [logged(91, "team_reply", sec=5)] + USER_TURN
+    assert plan(_Log(events, scan=PARTIAL)) == (events, 1, False)
+
+
+def test_a_log_with_no_turn_start_in_it_leaves_everything_to_the_transcript():
+    events = [logged(91, "team_reply", sec=5), logged(92, "team_direct", sec=8)]
+    assert plan(_Log(events, scan=PARTIAL)) == (events, 2, False)
+
+
+def test_a_log_that_has_not_caught_up_with_the_ledger_is_left_to_the_transcript():
+    """账本水位已经走过日志的最后一条：盘上缺了尾巴。缺的那几条哪里都没有——日志里没有，合成又只管
+    分界之前——重放它就是永久少行。整份不用，历史全走转写。"""
+    events = [logged(1, "turn_started"), logged(2, "user_echo")]
+    assert plan(_Log(events, last_seq=9)) == ([], 0, False)
+    assert RB.untrusted({"reason": "", "last_seq": 2}, _Log(events, last_seq=9)) == "behind"
+
+
+def test_a_broken_log_is_left_to_the_transcript_altogether():
+    """文件缺条、有残行、没有标记行、读不了、本进程写失败过：同样整份不用（缺的那条两边都没有）。"""
+    events = [logged(1, "turn_started"), logged(2, "user_echo")] + USER_TURN
+    for why in RB._BROKEN:
+        scan = {"exists": True, "complete": False, "reason": why, "last_seq": 93}
+        assert plan(_Log(events, scan=scan)) == ([], 0, False), why
+        assert RB.untrusted(scan, _Log(events)) == why, why
+    # 对照：同一段日志要是好的，整份重放；中途才开始记不是坏，照旧从它第一次回合开始起重放
+    assert plan(_Log(events)) == (events, 0, True)
+    assert RB.untrusted(dict(PARTIAL, last_seq=93), _Log(events)) == ""
+
+
+def test_the_plan_takes_the_events_from_the_scan():
+    """重建不把同一份日志读第二遍：事件从扫描结果里拿。"""
+    import inspect
+    assert "journal_events" not in inspect.getsource(RB.journal_plan)
+
+
+def test_the_words_that_open_a_renewed_turn_and_mark_an_interrupt_come_from_one_place():
+    """续命回合与中断痕迹的判据认的就是发出方写的那一句：文案只在 transcript 定义一处，发出方（session 实时发、
+    transcript 回放时给）与判据（v4rebuild）都从那里拿。各写一遍的话，改了一处另一处静默失配。"""
+    import glob
+    from src.harness import transcript as TR
+    assert TR.renew_turn_text(3) == "上下文超窗，已自动重开会话（3 轮历史已后台迁移）"
+    assert TR.renew_turn_text(3).startswith(RB.RENEW_TURN_PREFIX)
+    assert (TR.INTERRUPTED_TEXT, RB.INTERRUPTED_TEXT) == ("已中断回复", "已中断回复")
+    assert (TR.TURN_ERROR_BRIEF, RB.TURN_ERROR_BRIEF) == ("回合异常收尾", "回合异常收尾")
+    # 字面量全后端只出现一次（定义处）
+    for word in ("上下文超窗，已自动重开会话", "已中断回复", "回合异常收尾"):
+        hits = []
+        for p in sorted(glob.glob(os.path.join(ROOT, "src", "**", "*.py"), recursive=True)):
+            with open(p, encoding="utf-8-sig") as f:
+                if word in f.read():
+                    hits.append(os.path.relpath(p, ROOT).replace(os.sep, "/"))
+        assert hits == ["src/harness/transcript.py"], (word, hits)
+
+
+def test_a_rewound_generation_is_replayed_whole():
+    """回退换代另开的文件从中途起算，但换代之后的全在——换代之前的历史不要了。"""
+    events = [logged(6, "turn_started"), logged(7, "user_echo")]
+    scan = {"exists": True, "complete": True, "rewound": True, "head_seq": 5,
+            "last_seq": 7}
+    assert plan(_Log(events, scan=scan)) == (events, 0, True)

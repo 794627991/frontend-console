@@ -99,8 +99,8 @@ def type_for_kind(kind):
 # 瞬态事件照常分配 seq 进 live 流，但一个 turn 滞后地从内存淘汰——turn
 # 结束只标记 sealed，下一个 turn_started 才一次性淘汰（滞后原因：turn 刚
 # 结束时消息可能尚未落盘，冷恢复还要靠内存瞬态事件拼文本）。
-# 本期项目无逐 chunk delta 事件（CLI 不开 --include-partial-messages），
-# 集合暂空；机制完整保留，delta 化后把流式类型填进来即生效。
+# 逐字流式帧（CLI 的 stream_event）不进事件日志：它只在投影上逐字显示，落盘的
+# 是定稿的整条消息。所以这个集合始终是空的，机制完整保留。
 # ---------------------------------------------------------------------------
 TRANSIENT_SESSION_EVENT_TYPES = frozenset()
 

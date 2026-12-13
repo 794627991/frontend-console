@@ -3,8 +3,8 @@
 //
 // 做法同 team-panel.test.mjs：按标记从真实的 teamdirect.js 里切出纯函数段放进 vm 直接测
 // 行为，每条带变异对照（把源码改回「修好之前的写法」，断言必须红）。接线（投影行 →
-// 消息行 → entries → 渲染、@ 下拉、发送分流、点击委托）读源码钉住——真界面上的表现
-// 另由浏览器验证。
+// 会话流的卡片、旧消息流的消息行 → 渲染、@ 下拉、发送分流、点击委托）读源码钉住——
+// 真界面上的表现另由浏览器验证。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,7 +16,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 /** 行尾统一成 LF：工作区里有的文件是 CRLF，跨行的 includes 不该看行尾的脸色。 */
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
 const TD = read('web/js/harness/teamdirect.js');
-const BRIDGE = read('web/js/harness/v4bridge.js');
+const CARD = read('web/js/harness/flow/items.jsx');
+const MODEL = read('web/js/harness/flow/model.js');
 const HIST = read('web/js/harness/hist.js');
 const REDUCER = read('web/js/harness/reducer.js');
 const STORE = read('web/js/harness/store.js');
@@ -307,17 +308,23 @@ test('两行的界面文本里没有彩色 emoji（铁律：图标只用 ICO16�
 
 // ---- 接线（读源码钉住）----
 
-test('投影行 → 消息行：两种标记行的字段都带到消息行上', () => {
-  const bridge = BRIDGE.slice(BRIDGE.indexOf("} else if (k === 'marker') {"), BRIDGE.indexOf("} else if (k === 'peer_notify') {"));
-  // 投影行是后端写的，键名跟后端走：图片张数在行上是 n_images（消息行上才叫 nImages）——
-  // 读错名字不会有报错，只是那一行上永远不出「N 张图」；两头对不对得上由后端的
-  // tests/test_v4feed.py 拿真投影出来的行对着这里的源码比
-  for (const f of ['L.to = row.to || []', 'L.results = row.results || []', 'L.nImages = row.n_images || 0', 'L.files = row.files || []'])
-    assert.ok(bridge.includes(f), f);
-  assert.ok(!/row\.nImages/.test(bridge), '投影行上没有 nImages 这个键');
-  assert.ok(bridge.includes("if (row.mkind === 'team_direct') {") && bridge.includes("} else if (row.mkind === 'team_reply') {"));
-  assert.ok(bridge.includes("L.member = row.member || ''; L.msid = row.msid || '';"));
-  assert.ok(!/L\.sid = row\.sid/.test(bridge), '成员的会话号不叫 sid：信封自带的 sid 是负责人的，同名会被盖掉');
+test('投影行 → 会话流的卡片：两种标记行的字段原样交给团队那边的两个渲染函数', () => {
+  const card = CARD.slice(CARD.indexOf('export const CardRow = memo(function CardRow({ row }) {'),
+                           CARD.indexOf('export const Loose = memo('));
+  // 投影行是后端写的，键名跟后端走：图片张数在行上是 n_images（交给渲染函数的视图上才叫
+  // nImages）——读错名字不会有报错，只是那一行上永远不出「N 张图」；两头对不对得上由后端
+  // 的 tests/test_v4feed.py 拿真投影出来的行对着这里的源码比
+  for (const f of ['text: txt(row.text), to: row.to || []', 'results: row.results || []', 'nImages: row.n_images || 0', 'files: row.files || []'])
+    assert.ok(card.includes(f), f);
+  assert.ok(!/row\.nImages/.test(card), '投影行上没有 nImages 这个键');
+  assert.ok(card.includes("if (row.mkind === 'team_direct') {") && card.includes("if (row.mkind === 'team_reply') {"));
+  assert.ok(card.includes("member: row.member || '', msid: row.msid || ''"));
+  assert.ok(!/msid: row\.sid/.test(card), '成员的会话号不叫 sid：信封自带的 sid 是负责人的，同名会被盖掉');
+  assert.ok(card.includes('renderTeamDirect(e, add)') && card.includes('renderTeamReply(e, add, renderMd, codeBlockEnhance)'),
+    '两种卡交给团队那边的两个函数');
+  assert.ok(MODEL.includes("const isCard = (row) => row.mkind === 'team_direct' || row.mkind === 'team_reply';"),
+    '展示模型按这两个标记认卡：并进前面最近的那个回合、按原位单独成行');
+  // 旧消息流那一路（回放入画）照旧钉着
   const hist = HIST.slice(HIST.indexOf("else if (l.role === 'team_direct')"), HIST.indexOf("else if (l.role === 'sysnote')"));
   assert.ok(hist.includes("{ t: 'team_direct', text: l.text, to: l.to || [], results: l.results || [],"));
   assert.ok(hist.includes("nImages: l.nImages || 0, files: l.files || [] }"));
@@ -338,7 +345,8 @@ test('消息行 → entries → 渲染：两种都进 entries，由 teamdirect �
   assert.ok(TD.includes('function renderTeamDirect(e, addRow) {') && TD.includes('if (d.firstElementChild) addRow(d.firstElementChild);'));
   assert.ok(TD.includes('addRow(row);'), '回显卡也是把行交给 addRow');
   assert.ok(!/_sysRowIntoGroup|_HG\.grp/.test(TD), '两行不折进回合时间线');
-  assert.ok(CSS.includes('.hg-flow > .h-team-row'), '根区那一行的宽度与气泡同列');
+  // 根区那一行的宽度与气泡同列：手写根区与新会话流的卡片壳（卡画在回合里原位，壳上带 .fl-card）用的是同一条规则
+  assert.ok(CSS.includes(':is(.hg-flow, .fl-card) > .h-team-row { width: min(820px, 100%);'), '根区那一行的宽度与气泡同列');
 });
 
 test('回显卡画正文用的是会话流的那一个：与 AI 气泡同一个函数，渲染器不认原始 HTML', () => {

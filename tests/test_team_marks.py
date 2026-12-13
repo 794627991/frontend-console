@@ -2,22 +2,25 @@
 """负责人会话流里那两张卡——用户 @ 成员的那一行（team_direct）、成员答复的回显
 （team_reply）——为什么会在、怎么才一直在。
 
-它们不进 CLI 转写，只记在后端内存的账本里；主投影重建又是「转写打底 + 只补放水位之后
-的账本事件」。两头合起来：投影一被回收、重建出来的会话流里就没有它们；后端一重启，
-内存里也没有了（用户实锤「刚才还在，突然就没了，没切会话」；用户拍板「这个红框内的
-回来的通知卡我很喜欢，务必保留」「希望一直在」，含重启）。钉住：
+它们不进 CLI 转写：发出事件时记在后端的账本里（账本每一条都逐行落到持久日志），同时
+往盘上追加一行记录。主投影重建是「把事件再喂一遍归约器」：日志覆盖全程的会话直接重放，
+日志开始记之前的历史从转写合成。两处任一没接上，重建出来的会话流里就没有它们（用户实锤
+「刚才还在，突然就没了，没切会话」；用户拍板「这个红框内的回来的通知卡我很喜欢，务必
+保留」「希望一直在」，含重启）。钉住：
 
-  · 重建（转写打底）时两张卡按时刻放回转写行之间；比转写最后一行晚的放末尾
-  · 账本里还留着的、盘上的持久记录，同一张不重画；补放不会再画一遍
+  · 日志开始记之前的那段历史合成时，两张卡按时刻放回转写行之间；比转写最后一行晚的放末尾
+  · 盘上的持久记录、日志开头那一段里的卡事件，同一张不重画；同一条事件再投递不画第二遍
   · 账本里已经没有了（重启过 / 被新事件挤出）、只剩盘上的记录：照样放回
-  · 转写零产出走账本全量重放那条路：两张卡在（原有行为）
-  · 转写是空的（新开的负责人会话里直接 @ 成员：那条消息不进 CLI）+ 重启过：只剩盘上的
-    记录也照样回来；账本里还留着的仍由重放按序号画，直插的卡不算「有产出」
+  · 日志覆盖全程的会话（转写还没落盘的新会话、重启之后）：原样重放，两张卡在
+  · 日志开始记之后发的消息转写里也有：只由重放画一遍
+  · 转写是空的（新开的负责人会话里直接 @ 成员：那条消息不进 CLI）+ 重启过：照样回来；
+    只有盘上记录的卡不算「有产出」，复用窗到期后正常重建
   · 发事件的同时落盘；读回按时刻升序，坏行跳过；删会话时清掉
   · 订阅刚归零的投影不被回收（刷新页面 / 判死重连的那一两秒）
 
-任务板目录（记录文件在它下面）与 wseq 高水位文件都钉到 pytest 的临时目录（测试身份下
-是工程内 .temp）。转写不读盘：transcript_for 换成返回固定几行。会话是替身，账本是真的。
+任务板目录（记录文件在它下面）、wseq 高水位文件、持久日志都钉到 pytest 的临时目录
+（测试身份下是工程内 .temp）。转写不读盘：transcript_for 换成返回固定几行。会话是替身，
+账本是真的。
 """
 import datetime
 import inspect
@@ -25,6 +28,7 @@ import json
 import logging
 import os
 import sys
+import textwrap
 import time
 
 import pytest
@@ -40,12 +44,14 @@ from src.harness import team_routes as TR              # noqa: E402
 from src.harness import transcript as TX               # noqa: E402
 from src.harness import v4feed as F                    # noqa: E402
 from src.harness import v4hub as H                     # noqa: E402
+from src.harness import v4rebuild as RB                 # noqa: E402
 from src.harness import consts as CS                   # noqa: E402
 from src.harness.team import store as ST               # noqa: E402
 
 CARDS = ("team_direct", "team_reply")
 LEAD = "lead-session-0001"
 T0 = 1_800_000_000_000          # 转写行的基准时刻（毫秒）
+OLD_SEQ = 900                  # 「日志开始记之前就已经发过的事件」的账本水位
 
 
 def at(sec):
@@ -88,11 +94,14 @@ def _wseq(tmp_path_factory):
     """V4Feed 的 wseq 高水位文件与 BOOT 计数器都写到临时目录。"""
     old = ES._WSEQ_DIR
     ES._WSEQ_DIR = str(tmp_path_factory.mktemp("wseq_marks"))
+    old_journal = ES._JOURNAL_DIR
+    ES._JOURNAL_DIR = str(tmp_path_factory.mktemp("journal_marks"))
     old_boot = F.V4Feed._boot_path
     F.V4Feed._boot_path = staticmethod(lambda: os.path.join(ES._WSEQ_DIR, "BOOT"))
     F.V4Feed._boot = None
     yield
     ES._WSEQ_DIR = old
+    ES._JOURNAL_DIR = old_journal
     F.V4Feed._boot_path = old_boot
     F.V4Feed._boot = None
 
@@ -107,9 +116,9 @@ def hub(_wseq, monkeypatch):
     monkeypatch.setattr(RT, "_dln_inject", lambda lines: None)
     made = []
 
-    def mk(sid=LEAD):
+    def mk(sid=LEAD, old=True):
         H.v4_main_want(sid)                 # 真实流程：路由先登记订阅意向，再建投影
-        s = Sess(sid)
+        s = Sess(sid, old=old)
         with CS._sessions_lock:
             CS._sessions[sid] = s
         made.append(s)
@@ -124,12 +133,18 @@ def hub(_wseq, monkeypatch):
 
 
 class Sess:
-    """会话替身：v4hub 冷建会摸到的那几样。账本是真的；session_id 为空，不去扫任何转写。"""
+    """会话替身：v4hub 冷建会摸到的那几样。账本是真的；session_id 为空，不去扫任何转写。
 
-    def __init__(self, sid):
+    old=True 是「日志开始记之前就在用的会话」：账本水位已经走到 OLD_SEQ，那之前的事件体
+    没有、历史只在转写里。old=False 是日志开始记之后新开的会话：从第一条事件起都有日志。"""
+
+    def __init__(self, sid, old=False):
         self.sid = sid
+        self.old = old
         self.session_id = None
         self.log = SessionEventLog(sid)
+        if old:
+            self.log.restore(self.log.epoch, OLD_SEQ, 0)
         self.busy = False
         self._turn_id = ""
         self._held = False
@@ -146,9 +161,17 @@ class Sess:
 
     def restarted(self):
         """后端重启之后同一个会话的对象：序号与代际续上，账本里的事件体没了。"""
-        s = Sess(self.sid)
+        s = Sess(self.sid, old=self.old)
         s.log.restore(self.log.epoch, self.log.last_seq, self.log.wseq_hwm)
         return s
+
+    def say(self, sec, text, origin="userInput"):
+        """用户发了一条消息：照真实顺序——先开回合，再出用户气泡。返回这一回合的回合号。"""
+        turn = "turn-%d" % at(sec)
+        self._turn_id = turn
+        self.log.emit({"kind": "turn_started", "origin": origin, "ts": at(sec)}, turn=turn)
+        self.log.emit({"kind": "user_echo", "text": text, "ts": at(sec)}, turn=turn)
+        return turn
 
 
 DIRECT = dict(text="审计一下最新提交", to=["审核"], results=[{"post": "审核", "sent": True}],
@@ -266,10 +289,23 @@ def test_put_back_cards_are_not_drawn_again_by_the_ledger_replay(hub):
     assert len(feed.snap["rows"]) == n and cards(feed) == [("team_reply", "PASS")]
 
 
+def test_a_message_that_is_in_both_the_transcript_and_the_log_is_drawn_once(hub, monkeypatch):
+    """日志开始记之后发的消息，转写里也有它（CLI 落盘了）。合成只取早于日志里第一次
+    回合开始的行，这一条只由重放画——不靠文本或时刻去重，分界落在回合起点上。"""
+    lines = LINES + [{"role": "user", "ts": iso(at(410)), "text": "第三问"},
+                     {"role": "assistant", "ts": iso(at(420)), "text": "第三答", "model": "m"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
+    s = hub()                                   # 日志开始记之前就在用的会话
+    s.say(400, "第三问")                         # 日志里第一次回合开始；转写行晚 10 秒落盘
+    assert shape(H.v4_main_feed(s)) == [
+        "#", "user_input:第一问", "assistant_text:第一答",
+        "#", "user_input:第二问", "#", "user_input:第三问"]
+
+
 def test_zero_transcript_output_still_replays_the_whole_ledger(hub, monkeypatch):
-    """转写还没落盘（新会话的首回合）：走账本全量重放，两张卡在末尾——这条路原来就通。"""
+    """转写还没落盘（新会话的首回合）：日志从第一条事件起都在，原样重放，两张卡在。"""
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
-    s = hub()
+    s = hub(old=False)
     s.card("team_direct", 150, **DIRECT)
     s.card("team_reply", 250, **REPLY)
     feed = H.v4_main_feed(s)
@@ -283,7 +319,7 @@ def test_after_a_restart_the_cards_come_back_even_with_no_transcript(hub, M, mon
     def boom(s):
         raise OSError("转写读不出来")
     monkeypatch.setattr(TX, "transcript_for", boom if unreadable else (lambda s: []))
-    s = hub()
+    s = hub(old=False)
     e1 = s.card("team_direct", 150, **DIRECT)            # 发事件的同时落盘
     e2 = s.card("team_reply", 250, **REPLY)
     M.record(LEAD, "team_direct", {"kind": "team_direct", **DIRECT}, e1)
@@ -303,39 +339,39 @@ def test_a_card_recorded_while_the_lead_was_out_of_memory_comes_back_too(hub, M,
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     M.record(LEAD, "team_reply", {"kind": "team_reply", **REPLY}, {"ts": at(250)})
     s = hub()
-    assert s.log.last_seq == 0
+    assert s.log.journal_scan()["reason"] == "missing"       # 这个会话没记过任何事件
     assert cards(H.v4_main_feed(s)) == [("team_reply", "PASS")]
 
 
 def test_after_a_restart_old_cards_come_first_and_new_events_follow(hub, M, monkeypatch):
-    """重启前的卡（只在盘上）排在前面，重启后账本里的东西按序号跟在后面。"""
+    """重启前的卡（只在盘上）排在前面，重启后记进日志的回合跟在后面。"""
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     M.record(LEAD, "team_direct", {"kind": "team_direct", **DIRECT}, {"ts": at(50)})
-    s = hub()                                            # 重启之后的账本
-    s.card("user_echo", 120, text="重启后的第一问")
+    s = hub()                                            # 重启之后接着记日志
+    s.say(120, "重启后的第一问")
     s.card("team_reply", 250, **REPLY)
     feed = H.v4_main_feed(s)
-    assert shape(feed) == ["[team_direct]", "user_input:重启后的第一问", "[team_reply]"]
+    assert shape(feed) == ["[team_direct]", "#", "user_input:重启后的第一问", "[team_reply]"]
     marks = [r for r in feed.snap["rows"] if r.get("mkind") in CARDS]
-    assert [r.get("atSeq") for r in marks] == [0, s.log.last_seq]      # 前一张是直插的，后一张是重放画的
+    assert [r.get("atSeq") for r in marks] == [0, s.log.last_seq]      # 前一张是合成放回的，后一张是重放画的
 
 
 def test_with_no_transcript_cards_left_in_the_ledger_are_drawn_by_the_replay(hub, M, monkeypatch):
-    """账本里还留着的卡不由人直插：全量重放按序号画，排在它之前的事件后面。"""
+    """日志里记着的卡由重放按序号画，排在它之前的事件后面；盘上同一张不重画。"""
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     s = hub()
-    s.card("user_echo", 120, text="先问的")
+    s.say(120, "先问的")
     e1 = s.card("team_direct", 150, **DIRECT)
     e2 = s.card("team_reply", 250, **REPLY)
     M.record(LEAD, "team_direct", {"kind": "team_direct", **DIRECT}, e1)
     M.record(LEAD, "team_reply", {"kind": "team_reply", **REPLY}, e2)
-    assert shape(H.v4_main_feed(s)) == ["user_input:先问的", "[team_direct]", "[team_reply]"]
+    assert shape(H.v4_main_feed(s)) == ["#", "user_input:先问的", "[team_direct]", "[team_reply]"]
 
 
 def test_cards_alone_do_not_make_an_empty_transcript_count_as_output(hub, M, monkeypatch):
-    """「转写没产出」的判定不看直插的卡：只剩盘上记录的会话重启之后，投影照旧不缓存
-    （之后 CLI 落盘了才能重新打底，缓存了的话转写里的历史进不来），复用窗内拿到的是
-    同一个带卡的实例。"""
+    """「有没有产出」的判定不看只有盘上记录的卡：这种会话重启之后，投影照旧不缓存
+    （之后 CLI 落盘了才能重新合成，缓存了的话转写里的历史进不来），复用窗内拿到的
+    是同一个带卡的实例。"""
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     s = hub()
     e = s.card("team_reply", 250, **REPLY)
@@ -349,32 +385,70 @@ def test_cards_alone_do_not_make_an_empty_transcript_count_as_output(hub, M, mon
     assert H.v4_main_feed(s2) is feed
 
 
+def test_when_the_reuse_window_ends_the_session_is_rebuilt_not_promoted(hub, M, monkeypatch):
+    """复用窗到期后正常重建，不把那个只有卡的实例转正——转正之后这个会话不会再重建，
+    之后落盘的转写、记进日志的新回合都进不来。窗内到达的消息已经在持久日志里，
+    重建时连它一起出来。"""
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [])
+    s = hub()
+    e = s.card("team_reply", 250, **REPLY)
+    M.record(LEAD, "team_reply", {"kind": "team_reply", **REPLY}, e)
+    s2 = s.restarted()
+    with CS._sessions_lock:
+        CS._sessions[LEAD] = s2
+    spare = H.v4_main_feed(s2)
+    assert LEAD in H._empty_feeds and LEAD not in H._main_feeds
+    s2.say(400, "窗内到的消息")                     # 记进了持久日志
+    with H._lock:                                   # 复用窗到期
+        _e = H._empty_feeds[LEAD]
+        H._empty_feeds[LEAD] = (_e[0], time.time() - 40, _e[2])
+    feed = H.v4_main_feed(s2)
+    assert feed is not spare
+    assert shape(feed) == ["[team_reply]", "#", "user_input:窗内到的消息"]
+    assert LEAD in H._main_feeds and LEAD not in H._empty_feeds
+
+
 def _last_header(feed):
     return next(r for r in reversed(feed.snap["rows"]) if r.get("kind") == "turn_header")
 
 
-def test_a_card_right_before_a_woken_turn_does_not_reopen_the_finished_turn(hub):
-    """成员答复的回显卡紧跟着它叫醒负责人的那一回合。卡的时刻不作「转写已覆盖当前回合」
-    的证据——有卡没卡，上一轮定稿的组头冷建之后是同一个样子。"""
-    bs = at(350) + 500                               # 回合起点（毫秒）：卡之后半秒、转写末行之后 5.5 秒
-    plain = hub("lead-without-a-card")
-    plain.busy, plain.busy_since = True, bs
+def test_a_card_right_before_an_in_flight_turn_does_not_close_or_split_it(hub, monkeypatch):
+    """成员答复的回显卡紧跟着它叫醒负责人的那一回合。日志开始记的时候这一回合正开着
+    （它的回合开始没记到）：重建之后它还是开着的，之后的事件接在它上面，不另起一个头。"""
+    lines = LINES + [{"role": "sysnote", "kind": "team-note",
+                      "ts": iso(at(360)), "text": "[团队] 审核 答复了你的 @"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
     s = hub()
     s.card("team_reply", 350, **REPLY)
-    s.busy, s.busy_since = True, bs
-    want = _last_header(H.v4_main_feed(plain))
-    got = _last_header(H.v4_main_feed(s))
-    assert (got["state"], got.get("endedAt")) == (want["state"], want.get("endedAt")) == ("success", None)
-
-
-def test_the_dedup_ceiling_ignores_the_cards(hub):
-    """补放去重的上界只看转写行：最近一张卡比转写末行晚，不许把上界抬上去。"""
-    s = hub()
-    s.card("team_reply", 350, **REPLY)
+    s.busy, s._turn_id = True, "turn-live"
     feed = H.v4_main_feed(s)
-    assert feed._hyd_max_at == at(300)
-    plain = H.v4_main_feed(Sess("another-lead"))
-    assert plain._hyd_max_at == at(300)
+    head = _last_header(feed)
+    assert (head["turnId"], head["state"], head["origin"]) == ("turn-live", "running", "team_notice")
+    assert feed.snap["state"]["busy"] is True
+    assert [r["mkind"] for r in feed.snap["rows"] if r.get("mkind") in CARDS] == ["team_reply"]
+    # 之后这一回合的正文与收口到达：落在同一个回合上
+    feed.ingest({"seq": s.log.last_seq + 1, "ts": at(370), "turn": "turn-live",
+                 "type": "cli_stream", "data": {"type": "assistant", "message": {
+                     "model": "m", "content": [{"type": "text", "text": "收到"}]}}})
+    feed.ingest({"seq": s.log.last_seq + 2, "ts": at(380), "turn": "turn-live",
+                 "type": "turn_complete", "data": {"duration_ms": 9000}})
+    heads = [r for r in feed.snap["rows"] if r.get("kind") == "turn_header"]
+    assert len(heads) == 3 and heads[-1]["rowId"] == head["rowId"]
+    assert (heads[-1]["state"], heads[-1]["activeMs"]) == ("success", 9000)
+    assert [r.get("text") for r in feed.snap["rows"] if r.get("kind") == "assistant_text"][
+        -1] == "收到"
+
+
+def test_a_finished_session_is_rebuilt_with_every_turn_closed(hub, monkeypatch):
+    """对照：会话空闲时，合成出来的历史每个回合都是收口的（没有人会让它重新开着）。"""
+    lines = LINES + [{"role": "sysnote", "kind": "team-note",
+                      "ts": iso(at(360)), "text": "[团队] 审核 答复了你的 @"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
+    feed = H.v4_main_feed(hub())
+    heads = [r for r in feed.snap["rows"] if r.get("kind") == "turn_header"]
+    assert [h["origin"] for h in heads] == ["userInput", "userInput", "team_notice"]
+    assert all(h["state"] == "success" and h.get("endedAt") for h in heads)
+    assert not feed.snap["state"].get("busy")
 
 
 def test_the_snapshot_carries_the_cards(hub):
@@ -402,7 +476,7 @@ def test_a_broken_marks_file_does_not_stop_the_rebuild(hub, M):
 
 def test_a_disk_read_failure_costs_only_the_cards(hub, M, monkeypatch, caplog):
     s = hub()
-    with caplog.at_level(logging.WARNING, logger="src.harness.v4hub"):
+    with caplog.at_level(logging.WARNING, logger="src.harness.v4rebuild"):
         monkeypatch.setattr(M, "load", lambda sid: (_ for _ in ()).throw(OSError("被占用")))
         feed = H.v4_main_feed(s)
     assert feed.snap["rows"] and cards(feed) == []
@@ -580,7 +654,7 @@ def test_deleting_the_lead_session_drops_its_cards():
 
 def test_the_card_names_are_one_list():
     from src.harness.team import marks
-    assert H._TEAM_MARKS == marks.KINDS == CARDS
+    assert RB._TEAM_MARKS == marks.KINDS == CARDS
     assert set(marks.FIELDS) == set(marks.KINDS)
 
 
@@ -656,18 +730,21 @@ def test_an_extra_release_does_not_restart_the_grace(hub):
 # ---- 对照（变异）：把这些保护拿掉，上面盯的行为必须不成立 ----
 
 def _mutate(monkeypatch, mod, name, frm, to):
-    """把模块里某个函数的源码改一处，重新定义回模块里（用例结束自动还原）。"""
-    src = inspect.getsource(getattr(mod, name)).replace("\r\n", "\n")
+    """把模块或类里某个函数的源码改一处，重新定义回去（用例结束自动还原）。"""
+    src = textwrap.dedent(inspect.getsource(getattr(mod, name)).replace("\r\n", "\n"))
     assert frm in src, "变异没有命中：" + name
     monkeypatch.setattr(mod, name, getattr(mod, name))        # 记下原值，用例后还原
-    exec(compile(src.replace(frm, to), "<变异 " + name + ">", "exec"), mod.__dict__)
+    ns = dict(mod.__dict__ if inspect.ismodule(mod)
+              else sys.modules[mod.__module__].__dict__)
+    exec(compile(src.replace(frm, to), "<变异 " + name + ">", "exec"), ns)
+    setattr(mod, name, ns[name])
 
 
 def test_mutant_without_placing_the_cards_the_rebuild_loses_them(hub, monkeypatch):
     s = hub()
     s.card("team_direct", 150, **DIRECT)
     s.card("team_reply", 250, **REPLY)
-    monkeypatch.setattr(H, "_place_marks", lambda feed, marks, upto: None)
+    monkeypatch.setattr(RB, "_team_card_rows", lambda s, head: [])
     assert cards(H.v4_main_feed(s)) == []        # 修复前的样子：重建之后两张卡没了
 
 
@@ -675,7 +752,7 @@ def test_mutant_without_the_dedup_a_card_is_drawn_twice(hub, M, monkeypatch):
     s = hub()
     e = s.card("team_reply", 250, **REPLY)
     M.record(LEAD, "team_reply", {"kind": "team_reply", **REPLY}, e)
-    _mutate(monkeypatch, H, "_team_marks_before",
+    _mutate(monkeypatch, RB, "_team_card_rows",
             "if _M.key(m) not in seen:", "if True:")
     assert cards(H.v4_main_feed(s)) == [("team_reply", "PASS"), ("team_reply", "PASS")]
 
@@ -683,7 +760,8 @@ def test_mutant_without_the_dedup_a_card_is_drawn_twice(hub, M, monkeypatch):
 def test_mutant_without_registering_the_card_the_replay_draws_it_again(hub, monkeypatch):
     s = hub()
     e = s.card("team_reply", 250, **REPLY)
-    _mutate(monkeypatch, H, "_place_marks", "feed._remember_seq(m[\"seq\"])", "pass")
+    _mutate(monkeypatch, RB._Synth, "line",
+            'seq=l.get("seq") or 0,', "seq=0,")
     feed = H.v4_main_feed(s)
     feed.ingest(e)
     assert cards(feed) == [("team_reply", "PASS"), ("team_reply", "PASS")]
@@ -718,7 +796,7 @@ def test_mutant_bad_rows_not_skipped(board, M):
 
 
 def test_mutant_without_bare_marks_a_restart_loses_the_cards_of_an_empty_transcript(hub, M, monkeypatch):
-    """拿掉「转写是空的也放卡」这一步：只剩盘上记录的会话重启之后两张卡没了。"""
+    """拿掉「转写是空的也把卡放回来」这一步：只剩盘上记录的会话重启之后两张卡没了。"""
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     s = hub()
     e = s.card("team_reply", 250, **REPLY)
@@ -726,35 +804,68 @@ def test_mutant_without_bare_marks_a_restart_loses_the_cards_of_an_empty_transcr
     s2 = s.restarted()
     with CS._sessions_lock:
         CS._sessions[LEAD] = s2
-    monkeypatch.setattr(H, "_bare_marks", lambda feed, s: None)
+    monkeypatch.setattr(RB, "_team_card_rows", lambda s, head: [])
     assert cards(H.v4_main_feed(s2)) == []
 
 
-def test_mutant_counting_the_cards_as_output_skips_the_full_replay(hub, M, monkeypatch):
-    """直插的卡算作「有产出」：零产出的判据被破坏，账本不再从头重放，水位之前的事件
-    （这里那一问和那张新卡）永久不可恢复。"""
-    monkeypatch.setattr(TX, "transcript_for", lambda s: [])
-    M.record(LEAD, "team_direct", {"kind": "team_direct", **DIRECT}, {"ts": at(50)})
-    s = hub()
-    s.card("user_echo", 120, text="重启后的第一问")
-    s.card("team_reply", 250, **REPLY)
-    monkeypatch.setattr(H, "_has_rows", lambda feed: bool(feed.snap["rows"]))
-    assert shape(H.v4_main_feed(s)) == ["[team_direct]"]
-
-
-def test_mutant_putting_ledger_cards_in_by_hand_puts_them_before_earlier_events(hub, monkeypatch):
+def test_mutant_counting_the_cards_as_output_caches_an_empty_projection(hub, M, monkeypatch):
+    """只有盘上记录的卡算作「有产出」：这种空投影被缓存进注册表，之后转写落盘的历史
+    进不来。"""
     monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     s = hub()
-    s.card("user_echo", 120, text="先问的")
-    s.card("team_direct", 150, **DIRECT)
-    _mutate(monkeypatch, H, "_bare_marks", "s.log.last_seq, False)", "s.log.last_seq, True)")
-    assert shape(H.v4_main_feed(s)) == ["[team_direct]", "user_input:先问的"]
+    e = s.card("team_reply", 250, **REPLY)
+    M.record(LEAD, "team_reply", {"kind": "team_reply", **REPLY}, e)
+    s2 = s.restarted()
+    with CS._sessions_lock:
+        CS._sessions[LEAD] = s2
+    monkeypatch.setattr(RB, "has_substance", lambda feed, full: bool(feed.snap["rows"]))
+    H.v4_main_feed(s2)
+    assert LEAD in H._main_feeds
 
 
-def test_mutant_letting_the_card_vouch_for_the_turn_reopens_the_finished_turn(hub, monkeypatch):
-    bs = at(350) + 500
+def test_mutant_promoting_the_spare_instance_hides_what_came_later(hub, M, monkeypatch):
+    """复用窗一到就把只有卡的那个实例转正：之后记进日志的回合，在这个会话的投影里
+    再也看不到。"""
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [])
     s = hub()
-    s.card("team_reply", 350, **REPLY)
-    s.busy, s.busy_since = True, bs
-    monkeypatch.setattr(H, "_is_placed_mark", lambda r: False)
-    assert _last_header(H.v4_main_feed(s))["state"] == "running"
+    e = s.card("team_reply", 250, **REPLY)
+    M.record(LEAD, "team_reply", {"kind": "team_reply", **REPLY}, e)
+    s2 = s.restarted()
+    with CS._sessions_lock:
+        CS._sessions[LEAD] = s2
+    H.v4_main_feed(s2)
+    s2.say(400, "窗内到的消息")
+    with H._lock:
+        _e = H._empty_feeds[LEAD]
+        H._empty_feeds[LEAD] = (_e[0], time.time() - 40, _e[2])
+    _mutate(monkeypatch, H, "v4_main_feed",
+            "            _empty_feeds.pop(sid, None)\n        if blk is None:",
+            "            _empty_feeds.pop(sid, None)\n"
+            "            _main_feeds[sid] = _e[2]\n"
+            "            return _e[2]\n"
+            "        if blk is None:")
+    assert shape(H.v4_main_feed(s2)) == ["[team_reply]"]      # 修复前的样子：新回合不见了
+
+
+def test_mutant_without_the_cut_a_message_in_both_sources_is_drawn_twice(hub, monkeypatch):
+    """合成不按分界截断：转写里的行全部合成一遍，日志里的同一条再重放一遍。"""
+    lines = LINES + [{"role": "user", "ts": iso(at(410)), "text": "第三问"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
+    s = hub()
+    s.say(400, "第三问")
+    _mutate(monkeypatch, RB, "_history_rows", "if upto is not None:", "if False:")
+    assert [t for t in shape(H.v4_main_feed(s)) if t.endswith("第三问")] == [
+        "user_input:第三问"] * 2
+
+
+def test_mutant_without_aligning_the_in_flight_turn_it_comes_back_closed(hub, monkeypatch):
+    """拿掉「在飞回合对齐」：日志开始记时正开着的那个回合被合成收口，之后的事件
+    另起一个没有来源的头。"""
+    lines = LINES + [{"role": "sysnote", "kind": "team-note",
+                      "ts": iso(at(360)), "text": "[团队] 审核 答复了你的 @"}]
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
+    s = hub()
+    s.busy, s._turn_id = True, "turn-live"
+    monkeypatch.setattr(RB, "_live_turn", lambda s, events: "")
+    head = _last_header(H.v4_main_feed(s))
+    assert (head["turnId"], head["state"]) != ("turn-live", "running")

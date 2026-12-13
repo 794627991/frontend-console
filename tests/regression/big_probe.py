@@ -1,0 +1,1653 @@
+# -*- coding: utf-8 -*-
+"""超大会话冷启动探针：合成的那份超大会话经接口桩喂给真实页面（headless Chrome），量新画法的会话流。
+
+走的是冷启动探针（boot_probe）那条不依赖应用的路：静态服务 + headless Chrome + 隔离的调试口，不连正在运行的
+工具。与它不同的只有接口——这里认三条：
+  /api/harness/v4/stream    订阅流：先回 ack，再推首屏那一窗的快照，之后定时发心跳，连接一直开着
+  /api/harness/v4/older     往前补页：按 before / limit 从全量投影里切，取法与真后端相同
+  订阅流带 topic=sub:<代理号>   同一条订阅流，回的是子代理形态的那一份：整份一次给、没有更早的页
+  /api/harness/agents       子代理注册表：实时趟里按应答队列回（队列空了回 {"ok": false}）
+  /__probe/push、/__probe/reg    只给实时趟用的两个开关：把剧本的第 i 步推上订阅流 / 把第 i 份注册表应答放进队列
+其余接口一律回 {"ok": false}。数据由 tests/helpers/big_session.py 在子进程里出（固定种子，形态照连续工作一整天的
+会话），落在工程内 .temp；给了 real 就换成那份真实的回合清单（同一个归约器、同一套帧）。
+
+量三段，数都是页面自己报的（毫秒）：
+  首屏     切到这个会话，到时间线画出来；此刻挂着的行都在尾部一窗之内
+  取到头   从首屏起一路往前补页，到投影的第一行
+  导轨     回合导航轨出来了、历史也到了头；逐枚点过去，那个回合的顶边落在视口顶上（最后一枚贴底）——用户对导轨
+           只有一个要求（用户拍板「我只有一个要求，跳转准确就行，怎么做你看着办」）
+  滚到底   从头滚到底：挂着的行与回合最多到多少（屏外的不挂）、两帧之间最长的一段、最长的长任务
+  子窗格   同一份会话按子代理投影的形态开在子窗格里（第三趟）：打开到时间线画出来、头上写的是谁、轮数全在
+           手里、屏外的行不挂、滚到顶是最早那一轮、结论在最后一轮的最后、滚回底贴着
+  实时     只有一窗的那一趟接着推增量帧（第四趟）：回合起跑、工具起跑与收尾、派出子代理、注册表比投影先说它结束、
+           回合收尾、续派、点停止之后后端的中断帧、压缩——会话页跟着记的那几本账（最近工具、回合历史、子代理档案、
+           发给子代理的消息）逐笔对，行跟着档案停，消息区里没有多出游离的行
+  逐字     还是那一趟的后半（实时趟的剧本接到逐字上）：单独开一个回合，一条思考行点开着逐字流出——每一拍长高了，
+           到达的那一帧就贴着底；每一拍动的只有这一行；每一拍从帧进仓库到画完、到下一帧开头各多久、两帧之间最长
+           隔多久。另量回合在跑、一个字还没出的那一段：页面里动的全在运行指示里
+
+fault 给了就是变异自检：first（首屏帧给成空的）、older（补页接口一律回失败）——探针必须报 FAIL 并说出原因。
+
+落盘只有两处，都在工程内 .temp（boot_probe.tmp_base，要另指位置用 FC_TEST_TMP）：合成器的账本与出的帧——它自己
+核过；headless 浏览器的配置目录——由这里指定，浏览器自己报不出它的目录，与冷启动探针同一个口径。
+"""
+import datetime
+import json
+import os
+import re
+import shutil
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(_HERE))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import boot_probe  # noqa: E402
+
+SID = "big-probe"               # 页面切过去的会话号：接口桩按它应答，不看有没有这个会话
+WINDOW = (1280, 800)            # headless 的窗口
+LIMIT_MS = 60000                # 页面里每一段（出首屏、取到头、滚到底）各自的上限
+PAGE_LIMIT_MS = 15000           # 往前取页：一页等这么久还没接上就算卡住
+KA_SECONDS = 5                  # 订阅流的心跳间隔
+REAL_TURNS = os.path.join(ROOT, ".temp", "unify", "verify", "real_turns.json")   # 本会话真实的回合清单（不入库）
+MAX_FIRST_MS = 8000             # 首屏：切过去到时间线画出来
+MAX_TOP_MS = 40000              # 取到头：几十页，每页一个往返
+MAX_TASK_MS = 1000              # 滚动期间最长的一个长任务
+MAX_JUMP_MS = 5000              # 导轨点一枚到落定：窗口之外的那一枚要先取几十页历史（实测最慢 499 毫秒）
+SUB_AGENT = "probeagent0001"      # 子窗格那一趟：这个子代理的代理号（接口桩按它应答，不看有没有这个子代理）
+SUB_TID = "probe-sub-1"          # 它的 tab 键
+SUB_TYPE = "Task"
+SUB_LABEL = "子代理"             # 这个类型在窗格头上写出来的样子（sessions.js 的 _AGENT_LABEL 里 Task 那一项；那边改了这里跟着改）
+SUB_DESC = "看看超大会话在子窗格里是什么样"
+MAX_SUB_MS = 4000                 # 子窗格：打开到时间线画出来（全量一次到手）
+LIVE_AGENT = "probeagent0002"      # 实时趟：剧本里派出去的子代理的代理号
+LIVE_OLD_AGENT = "probeagent0009"  # 实时趟：只在注册表里有的一个做完了的子代理（回放档按类型 + 短题补代理号，对它）
+LIVE_DESC = "实时趟派出去的子代理"
+LIVE_OLD_DESC = "回放档里的老任务"
+LIVE_TURNS = ("turn_live1", "turn_live2", "turn_live3")   # 实时趟那三个回合的回合号
+LIVE_TODOS = ({"content": "实时趟的待办", "status": "in_progress", "activeForm": "正在跑实时趟"},
+              {"content": "已经做完的", "status": "completed"})   # 实时趟第二个回合里 AI 更新的待办清单
+MAX_LIVE_MS = 4000                 # 实时趟：一步帧推出去到页面上的账落定
+STREAM_TURN = "turn_live4"           # 逐字趟：单独开的一个回合
+STREAM_ROWS = 24                     # 逐字趟：思考行第一批字符之后逐字追加这么多拍
+STREAM_FIRST = "先想一步。\n"        # 思考行的第一批字符
+STREAM_LINE = "再往下想一步，把这一步的来龙去脉看清楚。\n"   # 之后每一拍追加的一行（带换行，展开的思考体才长高）
+MAX_BEAT_MS = 60                     # 逐字趟：一拍从帧进仓库到下一帧开头的上限
+MAX_FRAME_GAP_MS = 100               # 逐字趟：两帧之间最长隔多久
+MIN_GREW = 5                         # 逐字趟：展开的思考体至少长高这么多拍（长高了才量得到「到达那一帧就贴底」）
+AT_BOTTOM = 4                        # 离底不超过这么多像素算贴着底（与 flow/follow.js 的 AT_BOTTOM_PX 是同一个数）
+RACE_SHIFT = 100                 # 滚到底之后那一步：同一个帧回调里脚本把滚动位置往下挪多少
+RACE_GROW = 40                   # 同一步：视口上方挂着的那一行长高多少
+SUB_PUSH_TEXT = "切回这个 tab 之后到的一行"   # 子窗格趟：激活 tab 之后往它的流里推来的一行
+
+# 页面里跑的那一段：切到会话，量首屏、取到头、点导轨、滚到底，把数报回来。取用 window.switchTo / window._hgFlow /
+# window._HG / window.buildClaudeHarnessTab（都在回归名单里）。空后端的页面上会话面板还没建（消息区是惰性状态），
+# 先把它建出来；滚动容器就是消息区自己（_hgFlow）。分两趟（CFG.mode）：scroll 照旧从头走一遍；rail 只点导轨——
+# 手里只有尾部一窗的时候点窗口之外的那一枚，先把历史取到那个回合在手里再跳。滚到底之后有一步确定性实验：同一个帧
+# 回调里上方一行长高、脚本把滚动位置往下挪，脚本滚的量不许被盖掉（判据见 _race_problems）。
+# 子窗格是另一段（_DRIVE_SUB）：同一页上在头一趟之后跑，入口是会话页的 _subReplay；滚完之后点 tab 条上它自己那一格、
+# 再推来一行——窗格的流不许被停（判据见 _sub_problems）。
+# 实时是另一段（_DRIVE_LIVE）：点导轨那一趟之后、同一页上跑，接口桩一步一步推增量帧，页面每一步等账落定再读。
+_DRIVE = r'''async function (CFG) {
+  const out = {};
+  if (!window._hgFlow && typeof window.buildClaudeHarnessTab === 'function') {
+    try { window.buildClaudeHarnessTab({}); } catch (e) { out.buildError = String((e && e.message) || e); }
+  }
+  const host = window._hgFlow;
+  if (!host) { out.noHost = true; return out; }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const cur = () => (window._HG.v4Cur && window._HG.v4Cur.store) || null;
+  const firstRow = () => { const s = cur(); return s && s.snap.rows.length ? s.snap.rows[0].rowId : 0; };
+  const hasOlder = () => !!(cur() && cur().snap.older);
+  const query = (sel) => host.querySelectorAll('.fl-root ' + sel).length;
+  const units = () => query('.fl-vitem') + (host.querySelector('.fl-root .fl-vtail') ? 1 : 0);
+  const tasks = [];
+  try {
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) tasks.push(e.duration); })
+      .observe({ entryTypes: ['longtask'] });
+  } catch (e) { out.noLongTask = true; }
+
+  const t0 = performance.now();
+  window.switchTo(CFG.sid);
+  while (performance.now() - t0 < CFG.limit) {
+    if (host.querySelector('.fl-root .fl-vlist') && host.querySelector('.fl-root .fl-vtail')) break;
+    if (host.querySelector('.fl-root .fl-empty')) break;
+    await sleep(4);
+  }
+  out.first_ms = Math.round(performance.now() - t0);
+  out.timeline = !!(host.querySelector('.fl-root .fl-vlist') && host.querySelector('.fl-root .fl-vtail'));
+  const firstBox = host.querySelector('.fl-root');
+  out.painted = firstBox && firstBox.firstElementChild ? firstBox.firstElementChild.className : '';
+  if (!out.timeline) {
+    out.status = cur() ? cur().status : 'no store';
+    return out;
+  }
+  // 这一刻同步读：再晚一点，开头那个被截断的回合自动补齐的那一页就回来了。初次提交时虚拟行还没排上，
+  // 页面上挂着的是常驻文档流的最后一轮里的行
+  const ids0 = Array.from(host.querySelectorAll('.fl-root [data-row]'))
+    .map((el) => Number(el.getAttribute('data-row').slice(1)));
+  out.first = { proj: cur() ? cur().snap.rows.length : 0, from: firstRow(), older: hasOlder(),
+                rows: ids0.length, min: ids0.length ? Math.min.apply(null, ids0) : 0,
+                max: ids0.length ? Math.max.apply(null, ids0) : 0 };
+  // 导轨在首屏这一拍就画齐了：刻度是快照带的回合清单，不靠手里有多少行（此刻只有尾部一窗，更早的一页都还没取）
+  const rail = document.querySelector('[data-hg-rail]');
+  const turns = () => (cur() && cur().snap.turns) || [];
+  out.rail_first = { shown: !!(rail && rail.classList.contains('show')),
+                     ticks: rail ? rail.querySelectorAll('.fl-rail-t').length : 0,
+                     list: turns().length, proj: cur() ? cur().snap.rows.length : 0 };
+
+  // 导轨：量视口顶是不是那个回合的顶边。每一枚点下去等它落定（连着 8 帧停着不动、位置对）；wait 是最多等多久
+  const edge = () => host.getBoundingClientRect().top + host.clientTop;
+  const atTop = () => {
+    for (const n of host.querySelectorAll('.fl-root [data-turn]')) {
+      if (n.getBoundingClientRect().bottom > edge() + 1) return n;
+    }
+    return null;
+  };
+  const landed = (want, bottom, wait) => new Promise((done) => {
+    const t0 = performance.now();
+    let calm = 0, was = -1, best = 0;
+    const seen = new Set();
+    const step = () => {
+      const n = atTop();
+      const off = n ? Math.round((n.getBoundingClientRect().top - edge()) * 10) / 10 : null;
+      const still = host.scrollTop === was;
+      was = host.scrollTop;
+      seen.add(Math.round(host.scrollTop));
+      const gap = Math.round(host.scrollHeight - host.scrollTop - host.clientHeight);
+      const ok = bottom ? gap <= 4 : !!n && n.dataset.turn === want && Math.abs(off) < 1;
+      calm = ok && still ? calm + 1 : 0;
+      best = Math.max(best, calm);
+      if (calm >= 8 || performance.now() - t0 > wait) {
+        done({ ok: calm >= 8, turn: n ? n.dataset.turn : null, off, top: Math.round(host.scrollTop), gap,
+               best, spots: seen.size });
+        return;
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+
+  if (CFG.mode === 'rail') {
+    // 这一趟只验导轨点了窗口之外的那一枚——手里只有尾部一窗。先等开头那个被截断的回合自动补齐落地（首行号稳住一会儿）
+    let calmAt = performance.now(), was = firstRow();
+    while (performance.now() - calmAt < 300) {
+      if (firstRow() !== was) { was = firstRow(); calmAt = performance.now(); }
+      await sleep(10);
+    }
+    const list = Array.from(rail.querySelectorAll('.fl-rail-t'));
+    const far = { before: firstRow(), older_before: hasOlder(), k: -1, mismatch: false };
+    // 离窗口最近、但不在手里的那一枚：它的回合第一行排在手里第一行之前
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].dataset.turn !== (turns()[i] || {}).t) far.mismatch = true;
+      const f = (turns()[i] || {}).f;
+      if (f && f < far.before && far.k < 0) far.k = i;
+    }
+    if (far.k >= 0) {
+      // 点第 k 枚，记它落没落准、取到哪儿、用了多久。before 是点它那一刻手里的第一行；reach 是导轨发起的那一趟
+      // （为它取历史的第一趟）落地后的首行——之后自动补齐还会接着往前取，所以不看最后的首行
+      const pick = (name, k) => {
+        const at = firstRow(), older = hasOlder();
+        const lands = [];
+        const off = cur().subscribe((ev) => { if (ev && ev.kind === 'older' && ev.snap.rows.length) lands.push(ev.snap.rows[0].rowId); });
+        const t1 = performance.now();
+        list[k].click();
+        return landed(list[k].dataset.turn, false, CFG.jump).then((r) => {
+          off();
+          far[name] = { k, f: turns()[k].f, before: at, older_before: older, ok: r.ok, turn: r.turn, off: r.off,
+                        ms: Math.round(performance.now() - t1), reach: lands.length ? lands[0] : null, lands,
+                        after: firstRow(), older_after: hasOlder() };
+        });
+      };
+      await pick('near', far.k);
+      // 居中的那一枚：它前面的回合全没量过，按估高一步不到位，要一步一步逼近
+      const mid = list.length >> 1;
+      if (turns()[mid].f < firstRow()) await pick('mid', mid);
+      // 清单里第一问那一枚（离窗口最远）：一路取到它的第一行再跳
+      await pick('first', 0);
+    }
+    out.rail_far = far;
+    return out;
+  }
+
+  const t1 = performance.now();
+  const steps = [];
+  for (let i = 0; i < 600 && performance.now() - t1 < CFG.limit; i++) {
+    if (!hasOlder()) break;
+    const before = firstRow();
+    host.scrollTop = 0;
+    const t2 = performance.now();
+    while (performance.now() - t2 < CFG.page && firstRow() === before && hasOlder()) await sleep(4);
+    if (firstRow() === before && hasOlder()) { out.stuck = before; break; }
+    steps.push(firstRow());
+    await frame();
+  }
+  out.to_top_ms = Math.round(performance.now() - t1);
+  out.pages = steps.length;
+  out.top_row = firstRow();
+  out.rows = cur() ? cur().snap.rows.length : 0;
+
+  // 历史取到了头，全部回合都在手里：导轨逐枚点，每一枚都要落在它自己的回合上
+  const tR = performance.now();
+  const bad = [];
+  let ticks = 0, slowest = 0;
+  const shown = !!(rail && rail.classList.contains('show'));
+  if (shown) {
+    const list = Array.from(rail.querySelectorAll('.fl-rail-t'));
+    ticks = list.length;
+    // 常驻文档流的最后一个回合不进虚拟列表：它的刻度点下去是贴底；最后一个回合没有提问（没有刻度）时，末一枚照样对顶边
+    const tail = host.querySelector('.fl-root .fl-vtail [data-turn]');
+    for (let k = 0; k < list.length; k++) {
+      const t1 = performance.now();
+      list[k].click();
+      const r = await landed(list[k].dataset.turn, !!tail && list[k].dataset.turn === tail.dataset.turn, CFG.jump);
+      slowest = Math.max(slowest, performance.now() - t1);
+      if (!r.ok) bad.push(Object.assign({ k: k, tail: tail ? tail.dataset.turn : null }, r));
+    }
+  }
+  out.rail = { shown, ticks, bad, ms: Math.round(performance.now() - tR), slowest: Math.round(slowest) };
+
+  host.scrollTop = 0;
+  await frame();
+  await frame();
+  await frame();
+  tasks.length = 0;
+  const t3 = performance.now();
+  let last = t3, gap = 0, mountedMax = 0, unitsMax = 0, n = 0, bottom = false;
+  for (let i = 0; i < 6000 && performance.now() - t3 < CFG.limit; i++) {
+    const was = host.scrollTop;
+    host.scrollTop = was + Math.round(host.clientHeight * 0.8);
+    await frame();
+    const now = performance.now();
+    if (now - last > gap) gap = now - last;
+    last = now;
+    mountedMax = Math.max(mountedMax, query('[data-row]'));
+    unitsMax = Math.max(unitsMax, units());
+    n++;
+    if (host.scrollTop <= was) { bottom = true; break; }
+  }
+  await sleep(300);
+  out.scroll = {
+    ms: Math.round(performance.now() - t3), steps: n, bottom,
+    mounted_max: mountedMax, units_max: unitsMax,
+    worst_gap_ms: Math.round(gap), longest_task_ms: Math.round(Math.max.apply(null, [0].concat(tasks))),
+    view: host.clientHeight, total: host.scrollHeight,
+  };
+  // 滚到底之后的一步确定性实验：同一个帧回调里「视口上方挂着的那一行长高」+「脚本把滚动位置往下挪」。下一帧滚动位置该是
+  // 原位置 + 挪的量 + 长高的量（长高的那一行在视口上方，补上它视口里的内容才不动）。少掉挪的量就是被盖掉了——
+  // 滚动事件要到下一帧开头才派发，这一拍虚拟列表自己记的滚动位置还是旧的。四个高度各做一遍
+  const vlist = host.querySelector('.fl-root .fl-vlist');
+  out.race = { runs: [] };
+  for (let k = 0; k < 4; k++) {
+    host.scrollTop = Math.round((host.scrollHeight - host.clientHeight) * (0.3 + 0.1 * k));
+    for (let j = 0; j < 8; j++) await frame();
+    const above = Array.from(vlist.querySelectorAll('.fl-vitem')).find((n) => n.getBoundingClientRect().bottom <= edge());
+    if (!above) { out.race.runs.push({ skipped: true }); continue; }
+    const before = Math.round(host.scrollTop);
+    const h0 = Math.round(above.getBoundingClientRect().height);
+    await new Promise((done) => {
+      requestAnimationFrame(() => {
+        above.style.paddingBottom = CFG.grow + 'px';
+        host.scrollTop = before + CFG.shift;
+        requestAnimationFrame(() => done());
+      });
+    });
+    await frame();
+    out.race.runs.push({ before, after: Math.round(host.scrollTop), grew: Math.round(above.getBoundingClientRect().height - h0) });
+    above.style.paddingBottom = '';
+    for (let j = 0; j < 4; j++) await frame();
+  }
+  host.scrollTop = host.scrollHeight;
+  for (let j = 0; j < 3; j++) await frame();
+  return out;
+}'''
+
+
+_DRIVE_LIVE = r'''async function (CFG) {
+  const out = {steps: []};
+  const host = window._hgFlow, HG = window._HG;
+  if (!host) { out.noHost = true; return out; }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const panel = await import('./web/js/harness/panel.js');
+  const registry = await import('./web/js/harness/registry.js');
+  const subPane = await import('./web/js/harness/subpane.js');
+  const v4m = await import('./web/js/harness/v4main.js');
+  // 窗格被（重）开过几次、各在什么时候：子代理在跑的整段时间里它不该被反复重开（每重开一次都是重新取一份全量投影、
+  // 视图整个重建）
+  const t00 = performance.now();
+  const opened = [];
+  const origOpen = v4m.V4Main.subOpen;
+  v4m.V4Main.subOpen = function (el, key, opt) {
+    opened.push(Math.round(performance.now() - t00));
+    return origOpen.call(this, el, key, opt);
+  };
+  const A = CFG.agent;
+  const sendBtn = () => document.querySelector('[data-hg-send]');
+  const dyn = () => HG.dyn || { acts: [], turns: [], agentsRpl: [] };
+  // 最近工具里调用号是 tid 的那一笔
+  const act = (tid) => {
+    const list = dyn().acts.filter((x) => x.tid === tid);
+    const a = list.length ? list[list.length - 1] : null;
+    return a ? { n: list.length, kind: a.kind, preview: a.preview, done: !!a.done, err: !!a.err } : null;
+  };
+  // 这个子代理的档案：起跑阶段它以调用号为键，注册表同步之后才是代理号——按任意键形态找
+  const file = () => {
+    const all = HG.agents || {};
+    let a = null;
+    for (const k in all) if (k === A || (all[k] && (all[k].taskId === A || all[k].agentId === A))) a = all[k];
+    return { keys: Object.keys(all).length, done: a ? !!a.done : null, err: a ? !!a.err : null,
+             stopped: a ? !!a.stopped : null, rounds: a ? (a.rounds || 0) : 0, send: a ? !!a.sendAt : false };
+  };
+  // 它的窗格（这一页上实时趟之前没有别的窗格）
+  const paneEl = () => document.querySelector('.hg-sub-msgs[data-tid] .fl-sub');
+  const paneTid = () => { const n = paneEl(); return n && n.closest('.hg-sub-msgs') ? n.closest('.hg-sub-msgs').dataset.tid : ''; };
+  // 窗格在 tab 条上是不是还标着运行中
+  const tabRun = () => { const tb = subPane._sub.tabs[paneTid()]; return tb ? !!tb.run : null; };
+  // 窗格里的来向消息（会话流的用户消息行）写着的文字
+  const paneMsg = () => Array.from(document.querySelectorAll('.hg-sub-msgs[data-tid] .fl-user')).map((n) => n.textContent || '');
+  const paneHas = (text) => paneMsg().some((t) => t.indexOf(text) >= 0);
+  // 主窗里这个子代理的那一行：它在最后一个回合里，常驻文档流，一定挂着
+  const rowNow = () => {
+    const b = host.querySelector('.fl-root .fl-arow[data-fl-agent="' + A + '"]');
+    if (!b) return null;
+    const box = b.closest('.fl-agent');
+    const w = b.querySelector('.fl-tstate');
+    return { run: !!(box && box.classList.contains('run')), fail: !!(box && box.classList.contains('fail')),
+             word: w ? w.textContent : '' };
+  };
+  const liveRow = () => { const n = host.querySelector('.fl-root .fl-live'); return n ? n.textContent : ''; };
+  const compactRow = () => { const n = host.querySelector('.fl-root .fl-compact'); return n ? n.textContent : ''; };
+  const lastTurn = () => { const t = dyn().turns; return t.length ? { st: t[t.length - 1].st, dur: t[t.length - 1].dur } : null; };
+  const stOf = (r) => (r ? (r.state || r.status || '') : null);
+  const rowState = (id) => {
+    const s = HG.v4Cur && HG.v4Cur.store;
+    if (!s || !s.snap) return 'no store';
+    const r = s.snap.rows.filter((x) => x.rowId === id);
+    return r.length ? stOf(r[0]) : null;
+  };
+  const kids = () => Array.from(host.children).map((c) => c.className);
+  // 页面手里这一刻的投影：序号、连接状态、行数、末行的行号
+  const book = () => {
+    const s = HG.v4Cur && HG.v4Cur.store;
+    const rows = s && s.snap ? s.snap.rows : [];
+    return { seq: s ? s.seq : null, st: s ? s.status : null, rows: rows.length, last: rows.length ? rows[rows.length - 1].rowId : null };
+  };
+  // 一步：请接口桩把第 i 步的帧推过来，等到 until() 为真（最多 CFG.limit 毫秒），再等两帧把重画收尾
+  const step = async (i, until) => {
+    const t0 = performance.now();
+    await fetch('/__probe/push?i=' + i);
+    let ok = false;
+    while (performance.now() - t0 < CFG.limit) { if (until()) { ok = true; break; } await sleep(4); }
+    await frame(); await frame();
+    const r = { ok, ms: Math.round(performance.now() - t0), book: book() };
+    out.steps.push(r);
+    return r;
+  };
+  // 贴着底再开始：新回合排在最后，是常驻文档流里的最后一个回合
+  host.scrollTop = host.scrollHeight;
+  await frame(); await frame();
+  const base = CFG.base;
+  out.before = { todos: !!HG.todos, busy: !!HG.busy, files: file().keys, turns: dyn().turns.length,
+                 acts: dyn().acts.length, host: kids() };
+  // 1 新回合起跑：会话是忙的、尾上跟着运行指示、发送键成了停止
+  await step(0, () => HG.busy === true && !!host.querySelector('.fl-root .fl-live'));
+  out.s1 = { busy: HG.busy, live: liveRow(), send: sendBtn() ? sendBtn().title : '', head: rowState(base + 1) };
+  // 2 工具起跑、派出一个子代理：最近工具记了两笔、档案建出来并桥上代理号、主窗里它那一行在转、窗格自己亮了、
+  //   派出去的那一段话已经在窗格里
+  await step(1, () => !!act('probe-tool-1') && !!act('probe-task-1') && file().done === false
+                      && !!(rowNow() && rowNow().run) && paneHas('去看看'));
+  out.s2 = { bash: act('probe-tool-1'), task: act('probe-task-1'), file: file(), row: rowNow(),
+             tidMap: (HG.tidMap || {})['probe-task-1'] || '', pane: paneTid(), ask: paneHas('去看看'), tab: tabRun() };
+  // 用户正看着这个窗格：子代理做完之后，不是用户亲手打开的窗格会被自动收起——记成用户打开的，后面几步才量得到它
+  const seen = subPane._sub.tabs[paneTid()];
+  if (seen) seen._userOpened = true;
+  // 3 工具收尾：那一笔记成做完，派出子代理的那一笔不收
+  await step(2, () => !!act('probe-tool-1') && act('probe-tool-1').done === true);
+  out.s3 = { bash: act('probe-tool-1'), task: act('probe-task-1') };
+  // 4 自愈检查跑一轮：会话流画的窗格数据源是它自己的订阅连接，是健康的，不许被当成空壳重开（每重开一次都是重新取一份
+  //   全量投影、视图整个重建，没被子投影确认的来向消息也跟着丢）。它隔两秒一轮、三秒内不重入，这里把重入的那道闸拨开、
+  //   直接驱动它一轮
+  const tabNow = subPane._sub.tabs[paneTid()];
+  if (tabNow) tabNow._ensAt = 0;
+  const t3b = performance.now();
+  subPane._subThinkPollTick();
+  await frame(); await frame();
+  out.steps.push({ ok: true, ms: Math.round(performance.now() - t3b), book: book() });
+  out.heal = { opens: opened.length };
+  // 4 注册表先说它结束了（投影里它那一行还在跑）：档案落定、行跟着停；回放档里没有代理号的那一条按类型 + 短题补上
+  panel._hgDyn().agentsRpl.push({ type: 'Explore', desc: '回放档里的老任务', t0: 0, done: true, doneAt: 1, replay: true, agentId: '' });
+  const t4 = performance.now();
+  await fetch('/__probe/reg?i=0');
+  await registry._hgRegSync(CFG.sid);
+  await frame(); await frame();
+  out.steps.push({ ok: !!(file().done === true && rowNow() && !rowNow().run), ms: Math.round(performance.now() - t4), book: book() });
+  out.s4 = { file: file(), row: rowNow(),
+             back: (dyn().agentsRpl.filter((x) => x.desc === '回放档里的老任务')[0] || {}).agentId || '',
+             old: !!((HG.agents || {})[CFG.oldAgent] || {}).done };
+  // 5 投影里它的终态到了：档案与行都不变
+  await step(3, () => rowState(base + 5) === 'success' && tabRun() === false);
+  out.s5 = { file: file(), row: rowNow(), tab: tabRun() };
+  // 6 回合收尾：回合历史记一笔成功的、忙闲落下、运行指示收走
+  await step(4, () => HG.busy === false && !host.querySelector('.fl-root .fl-live'));
+  out.s6 = { busy: HG.busy, turn: lastTurn(), n: dyn().turns.length, head: rowState(base + 1) };
+  // 子代理做完之后，不是用户亲手打开的窗格会被自动收起。续派之前先看它在不在，不在就照用户点开的路子开出来
+  const paneOn = () => !!paneEl();
+  const wasOpen = paneOn();
+  if (!wasOpen) {
+    const tw = performance.now();
+    panel._subReopen(A);
+    while (!paneOn() && performance.now() - tw < CFG.limit) await sleep(4);
+    await frame(); await frame();
+  }
+  out.pane = { wasOpen };
+  // 7 第二个回合里给它续派、更新了待办清单：档案复活成两轮、那条消息立刻在窗格里（新一轮的派发消息）、待办区照新的这一份
+  await step(5, () => file().done === false && file().rounds === 2 && paneHas('再看一眼')
+                      && Array.isArray(HG.todos) && HG.todos.length === 2);
+  out.s7 = { file: file(), msg: paneHas('再看一眼'), todos: HG.todos, busy: HG.busy, again: null };
+  // 8 窗格关掉再开一次（用户点 ✕ 再点开）：视图是重建的、什么都记不得——账上还没销的来向消息要再交一遍，那条消息还在
+  const t7 = performance.now();
+  panel._subDrop(A);
+  panel._subReopen(A);
+  let again = false;
+  while (performance.now() - t7 < CFG.limit) { if (paneHas('再看一眼')) { again = true; break; } await sleep(4); }
+  await frame(); await frame();
+  out.steps.push({ ok: again, ms: Math.round(performance.now() - t7), book: book() });
+  out.s7.again = again;
+  // 8 用户点停止：本地收尾；随后后端的中断帧到——中断只记一笔、在跑的子代理落定、消息区里只有会话流一个孩子
+  const t8 = performance.now();
+  sendBtn().click();
+  while (HG.busy !== false && performance.now() - t8 < CFG.limit) await sleep(4);
+  await frame(); await frame();
+  out.steps.push({ ok: HG.busy === false, ms: Math.round(performance.now() - t8), book: book() });
+  out.s8a = { busy: HG.busy, n: dyn().turns.length, send: sendBtn() ? sendBtn().title : '' };
+  await step(6, () => rowState(base + 6) === 'cancelled');
+  out.s8 = { busy: HG.busy, interrupt: dyn().turns.filter((t) => t.st === 'interrupt').length,
+             ok: dyn().turns.filter((t) => t.st === 'ok').length, n: dyn().turns.length,
+             head: rowState(base + 6), marker: rowState(base + 10) === '', file: file(), row: rowNow(), host: kids() };
+  // 9 压缩：流里出现压缩提示、计时在走；压完收走
+  await step(7, () => HG.compacting === true && !!host.querySelector('.fl-root .fl-compact'));
+  // 时长按四舍五入：等到它跳到下一格，记跳这一格用了多久
+  out.s9a = compactRow();
+  const t9 = performance.now();
+  while (compactRow() === out.s9a && performance.now() - t9 < CFG.limit) await sleep(40);
+  out.steps.push({ ok: compactRow() !== out.s9a, ms: Math.round(performance.now() - t9) });
+  out.s9b = compactRow();
+  await step(8, () => HG.compacting === false && !host.querySelector('.fl-root .fl-compact'));
+  out.s9 = { compacting: HG.compacting, after: compactRow() };
+  // 12 再续派一次，然后会话在别处被打断（不是在这个页面上点的停止）：没有人做本地收尾，会话页靠流里的痕迹行收场——
+  //    忙闲落下、在跑的子代理落定、运行指示收走、回合历史再记一笔中断（上一回合点过停止，不吞这一笔）
+  await step(9, () => HG.busy === true && file().done === false && file().rounds === 3);
+  out.s10 = { busy: HG.busy, file: file() };
+  await step(10, () => rowState(base + 11) === 'cancelled' && file().done === true);
+  out.s11 = { busy: HG.busy, file: file(), head: rowState(base + 11), marker: rowState(base + 14) === '',
+              interrupt: dyn().turns.filter((t) => t.st === 'interrupt').length,
+              ok: dyn().turns.filter((t) => t.st === 'ok').length, live: host.querySelectorAll('.fl-root .fl-live').length };
+  out.pane.times = opened.slice();
+  v4m.V4Main.subOpen = origOpen;
+  out.after = { host: kids(), live: host.querySelectorAll('.fl-root .fl-live').length };
+  // 13 逐字趟：单独开的回合里一条思考行逐字流出（点开了看）。量三样——每一拍长高了，到达的那一帧就贴着底（不是下一帧
+  //   才贴）；每一拍动的只有这一行；每一拍从帧进仓库到画完、到下一帧开头各多久、两帧之间最长隔多久。另量回合在跑、
+  //   一个字还没出的那一段：页面里动的全在运行指示里
+  const store = () => HG.v4Cur.store;
+  const tail = () => host.querySelector('.fl-root .fl-vtail');
+  const gap = () => Math.round(host.scrollHeight - host.scrollTop - host.clientHeight);
+  const think = 'r' + (CFG.base + 17);
+  const thinkSel = '.fl-think[data-row="' + think + '"]';
+  const stream = { steps: [], beats: [], row: think };
+  out.stream = stream;
+  // 帧进仓库的时刻：耗时从这里起算，网络的往返不算
+  const clock = { in: 0 };
+  const orig = store()._onFrame;
+  store()._onFrame = function (f) { clock.in = performance.now(); return orig.call(this, f); };
+  // 页面里动了哪些地方：每一条带着它落在哪一行（新增、摘掉的节点按它们自己算）。这一行自己动了才算这一拍画上了
+  let muts = [], probe = null;
+  const node = (x) => {
+    const el = x && x.nodeType === 3 ? x.parentNode : x;
+    if (!el || !el.closest) return null;
+    const near = el.closest.bind(el);
+    const row = near('[data-row]');
+    return { row: row ? row.dataset.row : '', live: !!near('.fl-live'), mine: !!near(thinkSel) };
+  };
+  const where = (m) => [m.target].concat(Array.from(m.addedNodes || []), Array.from(m.removedNodes || []))
+    .map(node).filter(Boolean);
+  const mo = new MutationObserver((list) => {
+    const hit = list.flatMap(where);
+    muts = muts.concat(hit);
+    // 这一拍的帧进了仓库、这一行画上了：这一刻提交完，贴没贴底在这里读——在绘制之前；下一帧开头另记一个时刻
+    if (probe || !clock.in || !hit.some((x) => x.mine)) return;
+    const p = probe = { gap: gap(), commit: performance.now() - clock.in };
+    requestAnimationFrame(() => { p.frameAt = performance.now(); });
+  });
+  mo.observe(tail(), { childList: true, subtree: true, characterData: true });
+  // 每一帧的间隔：卡没卡看它
+  let frames = [], lastFrame = 0, watching = true;
+  (function loop() {
+    if (!watching) return;
+    const t = performance.now();
+    if (lastFrame) frames.push(t - lastFrame);
+    lastFrame = t;
+    requestAnimationFrame(loop);
+  })();
+  const worst = () => Math.round(Math.max.apply(null, [0].concat(frames)));
+  const touched = () => Array.from(new Set(muts.filter((x) => !x.live).map((x) => x.row)));
+  // 逐字趟的一步：推第 i 步，等到 until 为真（最多 CFG.limit 毫秒），再等两帧
+  const sStep = async (i, until) => {
+    const t0 = performance.now();
+    await fetch('/__probe/push?i=' + i);
+    let ok = false;
+    while (performance.now() - t0 < CFG.limit) { if (until()) { ok = true; break; } await sleep(4); }
+    await frame(); await frame();
+    stream.steps.push({ ok, ms: Math.round(performance.now() - t0), book: book() });
+    return ok;
+  };
+  await sStep(11, () => HG.busy === true && !!host.querySelector('.fl-root .fl-live'));
+  muts = []; frames = [];
+  await sleep(2300);
+  stream.timer = { ms: 2300, n: muts.length, live: muts.filter((x) => x.live).length, rows: touched(), max: worst() };
+  muts = []; probe = null; clock.in = 0;
+  await sStep(12, () => !!host.querySelector(thinkSel));
+  stream.arrive = { gap: probe ? probe.gap : -1, ms: probe ? Math.round(probe.commit) : -1 };
+  host.querySelector(thinkSel + ' .fl-thead').click();
+  await frame(); await frame();
+  frames = [];
+  for (let k = 0; k < CFG.streamRows; k++) {
+    muts = []; probe = null; clock.in = 0;
+    const t0 = performance.now();
+    await fetch('/__probe/push?i=' + (13 + k));
+    while (!probe && performance.now() - t0 < CFG.limit) await sleep(2);
+    const b = { ok: !!probe, commit: probe ? Math.round(probe.commit) : -1, frame: -1, gap: probe ? probe.gap : -1,
+                muts: muts.length, live: muts.filter((x) => x.live).length, rows: touched(),
+                h: Math.round(tail().getBoundingClientRect().height) };
+    stream.beats.push(b);
+    await frame();
+    b.frame = probe && probe.frameAt ? Math.round(probe.frameAt - clock.in) : -1;
+  }
+  watching = false;
+  stream.frames = { n: frames.length, max: worst(), slow: frames.filter((x) => x > 50).length };
+  const n = CFG.streamRows;
+  const calm = () => { const w = host.querySelector(thinkSel + ' .fl-thword'); return !!w && w.textContent.indexOf('正在') < 0; };
+  await sStep(13 + n, calm);
+  const word = host.querySelector(thinkSel + ' .fl-thword');
+  stream.done = { word: word ? word.textContent : '' };
+  await sStep(14 + n, () => HG.busy === false && !host.querySelector('.fl-root .fl-live'));
+  mo.disconnect();
+  store()._onFrame = orig;
+  stream.after = { busy: HG.busy, live: host.querySelectorAll('.fl-root .fl-live').length, gap: gap() };
+  return out;
+}'''
+
+
+_DRIVE_SUB = r'''async function (CFG) {
+  const out = {rows_max: 0, vitems_max: 0};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  // 子窗格的打开入口在会话页的模块里：按入口模块图里同一个地址取，拿到的是同一个实例
+  const subpaneMod = await import('./web/js/harness/subpane.js');
+  const t0 = performance.now();
+  try { subpaneMod._subReplay(CFG.tid, CFG.type, CFG.desc, CFG.agent, true, false, false); }
+  catch (e) { out.why = String((e && e.message) || e); }
+  const pane = document.querySelector('.hg-sub-msgs[data-tid="' + CFG.tid + '"]');
+  if (!pane) { out.noPane = true; return out; }
+  const drawn = () => !!(pane.querySelector('.fl-sub>.fl-col>.fl-vlist') && pane.querySelector('.fl-sub>.fl-col>.fl-vtail'));
+  while (!drawn() && performance.now() - t0 < CFG.limit) await sleep(4);
+  out.open_ms = Math.round(performance.now() - t0);
+  out.timeline = drawn();
+  out.inside = pane.firstElementChild ? pane.firstElementChild.className : '';
+  if (!out.timeline) return out;
+  await sleep(600);          // 窗格是展开出来的：等宽度稳住再量
+  const head = pane.querySelector('.fl-subhead');
+  const subHeadTextOf = (sel) => { const n = head.querySelector(sel); return n ? n.textContent : ''; };
+  out.head = { type: subHeadTextOf('.fl-subty'), desc: subHeadTextOf('.fl-subdesc'), state: subHeadTextOf('.fl-subst'), model: subHeadTextOf('.fl-submodel') };
+  out.box = { width: pane.clientWidth, height: pane.clientHeight, total: pane.scrollHeight };
+  // 挂着的轮（去重）与挂着的行（只认行号形态的）
+  const turnsNow = () => Array.from(new Set(Array.from(pane.querySelectorAll('.fl-sub [data-turn]')).map((n) => n.dataset.turn)));
+  const rowIds = () => Array.from(pane.querySelectorAll('.fl-sub [data-row]')).map((el) => el.getAttribute('data-row'))
+    .filter((v) => /^r\d/.test(v)).map((v) => Number(v.slice(1)));
+  const count = () => {
+    out.rows_max = Math.max(out.rows_max, rowIds().length);
+    out.vitems_max = Math.max(out.vitems_max, pane.querySelectorAll('.fl-sub>.fl-col>.fl-vlist .fl-vitem').length);
+  };
+  // 这一拍同步读：打开之后贴着底，挂着的是末尾几轮
+  const ts = turnsNow(), ii = rowIds();
+  out.first = { turns: ts.length, from: ts[0] || null, to: ts[ts.length - 1] || null,
+                rows: ii.length, min: ii.length ? Math.min.apply(null, ii) : 0, max: ii.length ? Math.max.apply(null, ii) : 0 };
+  out.stick = pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 4;
+  const texts = pane.querySelectorAll('.fl-sub>.fl-col>.fl-vtail .fl-text');
+  out.last_text = texts.length ? Number(texts[texts.length - 1].getAttribute('data-row').slice(1)) : null;
+  count();
+  const tasks = [];
+  try {
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) tasks.push(e.duration); })
+      .observe({ entryTypes: ['longtask'] });
+  } catch (e) { out.noLongTask = true; }
+  // 往上滚到顶：每步等一帧，记挂着的最多到多少、两帧之间最长的一段
+  let last = performance.now(), gap = 0, n = 0;
+  const t1 = last;
+  for (let i = 0; i < 4000 && performance.now() - t1 < CFG.limit; i++) {
+    pane.scrollTop = pane.scrollTop - Math.round(pane.clientHeight * 0.8);
+    await frame();
+    const now = performance.now();
+    if (now - last > gap) gap = now - last;
+    last = now; n++; count();
+    if (pane.scrollTop <= 0) break;
+  }
+  await sleep(400);         // 挂着的稳定下来再看视口顶是哪一轮
+  count();
+  last = performance.now();  // 等着的这一段不算帧间隔
+  const edge = pane.getBoundingClientRect().top + pane.clientTop;
+  let at = null;
+  for (const nd of pane.querySelectorAll('.fl-sub>.fl-col>.fl-vlist [data-turn]')) {
+    if (nd.getBoundingClientRect().bottom > edge + 1) { at = nd; break; }
+  }
+  out.top = { reached: pane.scrollTop <= 0, turn: at ? at.dataset.turn : null,
+              off: at ? Math.round((at.getBoundingClientRect().top - edge) * 10) / 10 : null };
+  // 滚回底
+  const t2 = performance.now();
+  let m = 0;
+  for (let i = 0; i < 4000 && performance.now() - t2 < CFG.limit; i++) {
+    const was = pane.scrollTop;
+    pane.scrollTop = was + Math.round(pane.clientHeight * 0.8);
+    await frame();
+    const now = performance.now();
+    if (now - last > gap) gap = now - last;
+    last = now; m++; count();
+    if (pane.scrollTop <= was) break;
+  }
+  await sleep(300);         // 等挂着的稳定下来、长任务的回调派发完再读
+  count();
+  out.alive = drawn();      // 滚完之后时间线还在（整棵树没了的话「贴底」是假象：没内容可滚了）
+  out.stuckBottom = out.alive && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 4;
+  out.scroll = { steps: n + m, up: n, ms: Math.round(performance.now() - t1), worst_gap_ms: Math.round(gap),
+                 longest_task_ms: Math.round(Math.max.apply(null, [0].concat(tasks))) };
+  // 激活一次这个 tab（点 tab 条上它自己那一格）：窗格的流不许被停——激活之后推来的一行要出现在窗格里
+  const tab = document.querySelector('.hg-sub-tab[data-hg-subtab="' + CFG.tid + '"]');
+  out.activate = { tab: !!tab };
+  if (tab) {
+    const tA = performance.now();
+    tab.click();
+    await frame();
+    await frame();
+    await fetch('/__probe/push?i=0&to=sub');
+    while (!pane.textContent.includes(CFG.subLine) && performance.now() - tA < CFG.limit) await sleep(4);
+    out.activate = { tab: true, got: pane.textContent.includes(CFG.subLine), ms: Math.round(performance.now() - tA) };
+  }
+  return out;
+}'''
+
+
+def _synth(out, real=None):
+    """让生成器出一份帧（real 给了就是真数据的）。它在子进程里落账本、归约、重建，自己先核过落盘位置都在
+    工程内 .temp；形态规则对不上就非零退出。"""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", FC_TEST_CHILD="1", PYTHONIOENCODING="utf-8")
+    cmd = [sys.executable, os.path.join(ROOT, "tests", "helpers", "big_session.py"), "--out", out]
+    if real:
+        cmd += ["--real", real]
+    r = subprocess.run(cmd,
+                       cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError("合成器失败了：%s" % r.stderr.decode("utf-8", "replace")[-600:])
+    return json.loads(r.stdout.decode("utf-8"))
+
+
+def _world(path):
+    """读合成器出的帧，只留接口桩要的：首屏那一窗、全量投影（回合窗之前的行接上回合窗）、纪元号，
+    与全量投影翻成子代理形态的那一份。"""
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+    head = d["head"]["data"]["snapshot"]
+    out = {"epoch": d["epoch"], "head": head, "rows": d["lead"] + d["full"]["data"]["snapshot"]["rows"],
+            "first_page": d["pages"][0] if d["pages"] else None}
+    out["subPane"] = _sub_form(out["rows"])
+    return out
+
+
+def _turns(w):
+    """快照带的回合清单每一项的第一行（行号），按行序——判「点了窗口之外的那一枚取到哪儿」要对的数。"""
+    return [t["f"] for t in w["head"].get("turns") or []]
+
+
+def _page(w, before, limit):
+    """照真后端的取法切一页（v4proto.older_rows，行数夹在 1~200、不给按 60）：行号小于 before 的行里，
+    从末尾往前取 limit 行。more：这页之前还有没有行。"""
+    rows, hi, n = w["rows"], 0, len(w["rows"])
+    while hi < n and rows[hi]["rowId"] < before:
+        hi += 1
+    limit = min(max(limit or 60, 1), 200)
+    lo = hi - limit if hi > limit else 0
+    # atSeq 取快照那一刻的序号：桩里投影不往前走，出页时就是它。字段与真后端的 older_page 同一套
+    return {"ok": True, "before": before, "more": lo > 0, "atSeq": w["head"]["seq"], "epoch": w["epoch"], "rows": rows[lo:hi]}
+
+
+def check_first_page(got, want):
+    """接口桩切出来的第一页（行号序列）与合成器给的那一页逐行相同。不同就抛——桩切错了，后面「取到头」的
+    结论全是假的。"""
+    if got != want:
+        raise RuntimeError("接口桩切出来的第一页（%d 行，%s…%s）与合成器给的那一页（%d 行，%s…%s）不一样"
+                           % (len(got), got[:1], got[-1:], len(want), want[:1], want[-1:]))
+
+
+def _shape(w):
+    """判据要对的那几个数：全量多少行、首屏多少行、首屏从哪一行起、投影的第一行与末行。"""
+    rows, tail = w["rows"], len(w["head"]["rows"])
+    return {"rows": len(rows), "tail": tail, "tail0": rows[-tail]["rowId"],
+            "first": rows[0]["rowId"], "last": rows[-1]["rowId"], "turns": _turns(w),
+            # 首屏那一窗里有没有待办清单：有的话快照带的待办区就该建出来（没有的不判）
+            "todo_tail": any(r.get("tool") == "TodoWrite" for r in w["head"]["rows"]),
+            "subPane": _sub_shape(w["subPane"])}
+
+
+_CONTINUED = re.compile(r"^This session is being continued from a previous conversation", re.I)
+
+
+def _opens(row):
+    """这一行是不是一轮的开头：一条派发消息。压缩续接的总结也是用户消息，但它并进所在的回合。"""
+    return row["kind"] == "user_input" and not _CONTINUED.match(str(row.get("text") or "").strip())
+
+
+def _ms(v):
+    """时刻统一成毫秒（照前端 text.js 的 toMs）：数字原样，认不出的算 0。"""
+    if isinstance(v, (int, float)):
+        return v
+    try:
+        return int(datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp() * 1000)
+    except Exception:
+        return 0
+
+
+def _squash(s):
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def _sub_form(rows):
+    """全量投影翻成子代理那一份投影的形态，照服务端给子代理的口径（v4feed 的子代理分支）：没有回合头、标记行与
+    子代理镜像行，行上的回合号都是同一个；派发消息压掉首尾空白、截到一千二百字（以「<」开头的、投递指令那一条
+    不进行流），正文与思考截到两千字；结论不进行流，只在状态里（最后一条正文的全文，最多八千字）。最后一轮一个字
+    都还没说的（只有派发消息）那一份是「在跑」——这里不看它，取做完了的样子。
+    返回 { snap（订阅流回的那一份）, rounds（每一轮的行号）, final_row }：final_row 是结论该画在哪一行——正文
+    就是结论的不另补，要补的排在末行之后（规则在 harness/flow/subshape.js，这里自己按规则算，不调被测的）。"""
+    out = []
+    for r in rows:
+        if r["kind"] in ("turn_header", "marker", "peer_notify", "subagent"):
+            continue
+        row = dict(r, turnId="s")
+        row.pop("streaming", None)
+        if row["kind"] == "user_input":
+            text = str(row.get("text") or "").strip()
+            if text[:1] == "<" or text.startswith("[handback-send-enforce]"):
+                continue
+            row["text"] = text[:1200]
+        if row["kind"] in ("assistant_text", "reasoning"):
+            row["text"] = str(row.get("text") or "")[:2000]
+        out.append(row)
+
+    def last_ask(rs, k):
+        while k > 0 and not _opens(rs[k]):
+            k -= 1
+        return k
+    at = last_ask(out, len(out) - 1)
+    if not any(r["kind"] == "assistant_text" for r in out[at + 1:]):
+        out = out[:at]
+        at = last_ask(out, at - 1)
+    rounds, cur = [], None
+    for r in out:
+        if cur is None or _opens(r):
+            cur = []
+            rounds.append(cur)
+        cur.append(r["rowId"])
+    texts = [r for r in out[at + 1:] if r["kind"] == "assistant_text"]
+    final = ""
+    if texts:
+        final = next(str(r.get("text") or "") for r in rows if r["rowId"] == texts[-1]["rowId"])[:8000]
+    state = {"done": bool(texts), "err": False, "final": final,
+             "_doneAt": _ms(out[-1].get("at")) if texts else 0}
+    same = bool(texts) and _squash(texts[-1]["text"]) == _squash(final)
+    return {"snap": {"seq": 1, "firstRowId": out[0]["rowId"], "rows": out, "older": False, "state": state},
+            "rounds": rounds, "final_row": texts[-1]["rowId"] if same else out[-1]["rowId"] + 0.25}
+
+
+def _sub_shape(f):
+    """子窗格那几条判据要对的数：全量多少行、分几轮、结论该画在哪一行。"""
+    return {"rows": len(f["snap"]["rows"]), "turns": len(f["rounds"]), "final_row": f["final_row"]}
+
+
+def _live_script(base):
+    """实时趟的剧本：前十一笔是会话页记账的那一段，后面接逐字趟（新回合、思考行的第一批字符、逐字若干拍、定稿与收尾）。
+    每一步在推的那一刻才求值（时刻就是它到达页面的时刻——点停止那一步的回合结束时刻要对得上用户点下去的那一刻），
+    返回这一步的增量清单。行的形态照后端出帧的地方（v4proto.mk_row、v4feed 里各处）：整行更新是换整行，所以更新的行
+    带全字段；痕迹行没有回合号；逐字追加是追加操作、不占行号。"""
+    t1, t2, t3 = LIVE_TURNS
+    bash = {"command": "npm test --silent"}
+    task = {"description": LIVE_DESC, "subagent_type": "Explore", "prompt": "去看看"}
+
+    def now():
+        return int(time.time() * 1000)
+
+    def row(i, turn, kind, **fields):
+        d = {"rowId": base + i, "turnId": turn, "kind": kind, "at": now(), "atSeq": 0}
+        d.update(fields)
+        return d
+
+    def head(i, turn, state, **fields):
+        at = fields.pop("at", None) or now()
+        return row(i, turn, "turn_header", at=at, state=state, origin="userInput", model="probe-model",
+                   startedAt=fields.pop("startedAt", None) or at, **fields)
+
+    def tool(i, turn, tid, name, status, inp, **fields):
+        at = fields.pop("at", None) or now()
+        return row(i, turn, "tool_call", at=at, tid=tid, tool=name, status=status, input=inp,
+                   startedAt=fields.pop("startedAt", None) or at, **fields)
+
+    def sub(i, turn, status, **fields):
+        return row(i, turn, "subagent", tid="probe-task-1", agentType="Explore", status=status,
+                   summary=fields.pop("summary", LIVE_DESC), childTopic="sub:" + LIVE_AGENT, **fields)
+
+    def ask(i, text):
+        return row(i, t1 if i < 6 else (t2 if i < 11 else t3), "user_input", text=text, files=[], images=0, cmd="")
+
+    def added(r):
+        return {"op": "row.appended", "row": r}
+
+    def updated(r):
+        return {"op": "row.upserted", "row": r}
+
+    def state(patch):
+        return {"op": "state.updated", "patch": patch}
+
+    return [
+        # 新回合起跑
+        lambda: [added(head(1, t1, "running")), added(ask(2, "派一个子代理出去看看")), state({"busy": True, "curTurn": t1})],
+        # 两个工具起跑，其中一个是派出子代理（镜像行跟着到）
+        lambda: [added(tool(3, t1, "probe-tool-1", "Bash", "running", bash)),
+                 added(tool(4, t1, "probe-task-1", "Task", "running", task)), added(sub(5, t1, "running"))],
+        lambda: [updated(tool(3, t1, "probe-tool-1", "Bash", "success", bash, output="ok: 3 passed", endedAt=now()))],
+        lambda: [updated(sub(5, t1, "success", summary="看完了，没问题", endedAt=now()))],
+        lambda: [updated(head(1, t1, "success", endedAt=now(), activeMs=4200)), state({"busy": False, "held": False})],
+        # 第二个回合里给它续派，顺手更新了待办清单
+        lambda: [added(head(6, t2, "running")), added(ask(7, "再让它看一眼")),
+                 added(tool(8, t2, "probe-send-1", "SendMessage", "running", {"to": LIVE_AGENT, "message": "再看一眼"})),
+                 added(tool(9, t2, "probe-todo-1", "TodoWrite", "success", {"todos": [dict(t) for t in LIVE_TODOS]})),
+                 state({"busy": True, "curTurn": t2})],
+        # 用户点了停止之后后端的中断：痕迹行、没定稿的回合头翻成被取消、置闲
+        lambda: [added(row(10, "", "marker", mkind="interrupted", text="已中断")),
+                 updated(head(6, t2, "cancelled", endedAt=now())), state({"busy": False, "held": False})],
+        lambda: [state({"compacting": True, "compactT0": now()})],
+        lambda: [state({"compacting": False})],
+        # 再续派一次，然后会话在别处被打断（不是用户在这个页面上点的停止）：没有人做本地收尾，后端的退出痕迹行到了
+        lambda: [added(head(11, t3, "running")), added(ask(12, "最后一件事")),
+                 added(tool(13, t3, "probe-send-2", "SendMessage", "running", {"to": LIVE_AGENT, "message": "收个尾"})),
+                 state({"busy": True, "curTurn": t3})],
+        lambda: [added(row(14, "", "marker", mkind="exit", text="")),
+                 updated(head(11, t3, "cancelled", endedAt=now())), state({"busy": False, "held": False})],
+        # 逐字趟：再开一个回合，一条思考行先想后答
+        lambda: [added(head(15, STREAM_TURN, "running")),
+                 added(row(16, STREAM_TURN, "user_input", text="想清楚再答", files=[], images=0, cmd="")),
+                 state({"busy": True, "curTurn": STREAM_TURN})],
+        # 思考行的第一批字符：建行，带上「流出中」的记号
+        lambda: [added(row(17, STREAM_TURN, "reasoning", text=STREAM_FIRST, streaming=True))],
+    ] + [
+        # 之后每一拍只往这一行追加一行字
+        lambda: [{"op": "row.delta", "rowId": base + 17, "path": "text", "append": STREAM_LINE}]
+        for _ in range(STREAM_ROWS)
+    ] + [
+        # 定稿：整行换掉，不再流出；回合收尾
+        lambda: [updated(row(17, STREAM_TURN, "reasoning", text=STREAM_FIRST + STREAM_LINE * STREAM_ROWS, durMs=1500))],
+        lambda: [updated(head(15, STREAM_TURN, "success", endedAt=now(), activeMs=3600)),
+                 state({"busy": False, "held": False})],
+    ]
+
+
+def _reg_answer(now):
+    """注册表的一份应答：实时趟派出去的那个子代理做完了（投影里它那一行还在跑），另一个是只在注册表里有的。"""
+    def one(aid, desc, tid, t0, end):
+        return {"agentId": aid, "found": True, "type": "Explore", "desc": desc, "status": "done", "t0": t0,
+                "doneAt": end, "rounds": 1, "lastActive": end, "tids": [tid], "bg": False}
+    return json.dumps({"ok": True, "rev": 1,
+                       "tidMap": {"probe-task-1": LIVE_AGENT, "toolu_old_1": LIVE_OLD_AGENT},
+                       "agents": {LIVE_AGENT: one(LIVE_AGENT, LIVE_DESC, "probe-task-1", now - 9000, now),
+                                  LIVE_OLD_AGENT: one(LIVE_OLD_AGENT, LIVE_OLD_DESC, "toolu_old_1",
+                                                      now - 60000, now - 50000)}}, ensure_ascii=False)
+
+
+def _live_world(w):
+    """给实时那一趟备好：剧本（行号接在全量投影的末行之后）、接口桩手里的增量帧队列与注册表应答队列、序号（接在
+    快照的序号之后，增量帧的区间才接得上页面的游标）。"""
+    w["liveBase"] = w["rows"][-1]["rowId"]
+    w["script"] = _live_script(w["liveBase"])
+    w["live"], w["regq"] = [], []
+    w["liveSeq"] = w["head"]["seq"]
+
+
+def _live_cfg(w):
+    return {"sid": SID, "limit": MAX_LIVE_MS, "base": w["liveBase"], "agent": LIVE_AGENT, "oldAgent": LIVE_OLD_AGENT,
+            "streamRows": STREAM_ROWS}
+
+
+def _live_problems(m, sh):
+    """实时趟的判据（m 是那一趟报回来的对象；sh 是该对的数），返回问题清单。十六步都要在上限之内落定：
+      快照带的待办清单建出来了（首屏那一窗里有清单的时候才判）；
+      回合起跑——会话置忙、尾上跟着运行指示、发送键成了停止；
+      工具与子代理起跑——最近工具记了两笔（那条命令、派出子代理）、档案建出来并桥上代理号、主窗里它那一行在转、
+      窗格自己亮了、派出去的那一段话已在窗格里；
+      工具收尾——那条命令记成做完，派出子代理的那一笔不收；
+      注册表比投影先说它结束——档案落定、行跟着停、回放档里没代理号的那一条补上；
+      投影的终态到了——档案与行都不变（不许翻回在跑）、窗格在 tab 条上不再标着运行中；
+      回合收尾——回合历史多一笔成功的、忙闲落下；
+      续派——档案复活成两轮、那条消息进了它的窗格、AI 刚更新的待办清单进了待办区；窗格关掉再开那条消息还在；
+      窗格——自愈检查跑过之后没被重开（会话流画的窗格不许被当成空壳）；
+      点停止——后端的中断帧到了之后中断只记一笔、成功的还是一笔、在跑的子代理落定、消息区里只有会话流一个孩子
+      （多出来的是游离的行）；
+      压缩——提示出来、计时在走（跳到下一格）、压完收走；
+      再续派——档案复活成三轮；
+      会话在别处被打断（不是用户点的停止）——忙闲落下、在跑的子代理落定、回合头翻成被取消、痕迹行到了、运行指示收走、
+      回合历史再记一笔中断（上一回合点过停止也不吞）。
+      逐字趟的四步与每一拍另有一份判据（_stream_problems），并在这里一起报。"""
+    if not m:
+        return ["实时趟这一趟没跑"]
+    if m.get("noHost"):
+        return ["实时趟：会话面板没建出来"]
+    bad, steps = [], m.get("steps") or []
+    if len(steps) != 16:
+        bad.append("实时趟记了 %s 步，该是 16 步" % len(steps))
+    for i, one in enumerate(steps):
+        if not one.get("ok"):
+            bad.append("实时趟第 %s 步没在 %s 毫秒内落定" % (i + 1, MAX_LIVE_MS))
+    show = lambda v: json.dumps(v, ensure_ascii=False)
+    before = m.get("before") or {}
+    if sh.get("todo_tail") and not before.get("todos"):
+        bad.append("快照带的待办清单没建出来（首屏那一窗里有清单）")
+    s = m.get("s1") or {}
+    if s.get("busy") is not True:
+        bad.append("回合起跑后会话还是%s的" % ("忙" if s.get("busy") else "闲"))
+    if not s.get("live"):
+        bad.append("回合起跑后尾上没有运行指示")
+    if s.get("send") != "停止生成":
+        bad.append("回合起跑后发送键写的是「%s」，该是「停止生成」" % s.get("send"))
+    if s.get("head") != "running":
+        bad.append("回合起跑后回合头是「%s」" % s.get("head"))
+    s = m.get("s2") or {}
+    bash, task = s.get("bash") or {}, s.get("task") or {}
+    if (bash.get("kind"), bash.get("preview"), bash.get("done"), bash.get("n")) != ("bash", "npm test --silent", False, 1):
+        bad.append("工具起跑后最近工具里那条命令是 %s，该是 bash、预览「npm test --silent」、没收、一笔" % show(bash))
+    if (task.get("kind"), task.get("done"), task.get("n")) != ("agent", False, 1):
+        bad.append("派出子代理后最近工具里那一笔是 %s，该是 agent、没收、一笔" % show(task))
+    f = s.get("file") or {}
+    if f.get("done") is not False or s.get("tidMap") != LIVE_AGENT:
+        bad.append("子代理起跑后档案是 %s、调用号桥到的是「%s」" % (show(f), s.get("tidMap")))
+    r = s.get("row")
+    if not r or not r.get("run"):
+        bad.append("子代理起跑后主窗里它那一行没在转：%s" % show(r))
+    if not s.get("pane"):
+        bad.append("子代理起跑后窗格没自己亮起来")
+    if s.get("tab") is not True:
+        bad.append("子代理起跑后窗格在 tab 条上没标着运行中")
+    if not s.get("ask"):
+        bad.append("派出去的那一段话没进窗格（窗格里是 %s）" % show((m.get("s2") or {}).get("ask")))
+    s = m.get("s3") or {}
+    bash, task = s.get("bash") or {}, s.get("task") or {}
+    if bash.get("done") is not True or bash.get("err") or bash.get("n") != 1:
+        bad.append("工具收尾后最近工具里那条命令是 %s，该是做完了、一笔" % show(bash))
+    if task.get("done"):
+        bad.append("工具收尾时把派出子代理的那一笔也收了")
+    s = m.get("s4") or {}
+    f, r = s.get("file") or {}, s.get("row") or {}
+    if f.get("done") is not True or f.get("keys") != (before.get("files") or 0) + 2:
+        bad.append("注册表说它结束之后档案是 %s，该是落定了、多出两个（它和注册表里那个老的）" % show(f))
+    if r.get("run") or r.get("word"):
+        bad.append("注册表说它结束之后主窗里它那一行还在转（%s）" % show(r))
+    if s.get("back") != LIVE_OLD_AGENT:
+        bad.append("回放档里那条没代理号的补成了「%s」，该是「%s」" % (s.get("back"), LIVE_OLD_AGENT))
+    if not s.get("old"):
+        bad.append("注册表里那个老的子代理没进档案")
+    s = m.get("s5") or {}
+    if (s.get("file") or {}).get("done") is not True or (s.get("row") or {}).get("run"):
+        bad.append("投影的终态到了之后档案或那一行变了：%s" % show(s))
+    if s.get("tab") is not False:
+        bad.append("投影的终态到了之后窗格在 tab 条上还标着运行中")
+    s = m.get("s6") or {}
+    t = s.get("turn") or {}
+    if (t.get("st"), t.get("dur")) != ("ok", 4):
+        bad.append("回合收尾后回合历史的最后一笔是 %s，该是成功、4 秒" % show(t))
+    if s.get("n") != (before.get("turns") or 0) + 1:
+        bad.append("回合收尾后回合历史共 %s 笔（之前 %s 笔），该只多一笔" % (s.get("n"), before.get("turns")))
+    if s.get("busy") is not False:
+        bad.append("回合收尾后会话还是忙的")
+    s = m.get("s7") or {}
+    f = s.get("file") or {}
+    if f.get("done") is not False or f.get("rounds") != 2 or not f.get("send"):
+        bad.append("续派之后档案是 %s，该是复活成两轮、带着本轮发出的时刻" % show(f))
+    if not s.get("msg"):
+        bad.append("续派之后那条消息没进它的窗格：%s" % show(s))
+    if s.get("again") is not True:
+        bad.append("窗格关掉再开之后，续派的那条消息不在窗格里了（视图是重建的，账上没销的消息要再交一遍）")
+    if (m.get("heal") or {}).get("opens") != 1:
+        bad.append("自愈检查跑过之后窗格被重开了：连同它自己亮起来的那一次共开了 %s 次，该只有一次"
+                   % (m.get("heal") or {}).get("opens"))
+    if [dict(t) for t in (s.get("todos") or [])] != [dict(t) for t in LIVE_TODOS]:
+        bad.append("实时回合里更新的待办清单没进待办区：%s" % show(s.get("todos")))
+    s = m.get("s8a") or {}
+    if s.get("busy") is not False or s.get("send") != "发送（Enter）":
+        bad.append("点了停止之后会话是%s的、发送键写的是「%s」" % ("忙" if s.get("busy") else "闲", s.get("send")))
+    if s.get("n") != (m.get("s6") or {}).get("n", 0) + 1:
+        bad.append("点了停止之后回合历史共 %s 笔，本地收尾该记一笔中断" % s.get("n"))
+    s = m.get("s8") or {}
+    if s.get("interrupt") != 1:
+        bad.append("中断的帧到了之后回合历史里中断记了 %s 笔，该只记一笔（点停止时本地记的那一笔）" % s.get("interrupt"))
+    if s.get("ok") != 1:
+        bad.append("回合历史里成功的记了 %s 笔，该是一笔" % s.get("ok"))
+    if s.get("head") != "cancelled" or s.get("marker") is not True:
+        bad.append("中断的帧到了之后回合头是「%s」、痕迹行%s" % (s.get("head"), "没到" if s.get("marker") is not True else "到了"))
+    f = s.get("file") or {}
+    if f.get("done") is not True or not (f.get("err") or f.get("stopped")):
+        bad.append("中断之后在跑的子代理没落定：%s" % show(f))
+    if (s.get("row") or {}).get("run"):
+        bad.append("中断之后主窗里它那一行还在转")
+    if s.get("host") != ["fl-root"]:
+        bad.append("点了停止之后消息区里是 %s：只该有会话流一个孩子，多出来的是游离的行" % show(s.get("host")))
+    a, b = (m.get("s9a") or ""), (m.get("s9b") or "")
+    if "正在压缩上下文" not in a:
+        bad.append("压缩开始后流里的提示是「%s」" % a)
+    if not b or b == a:
+        bad.append("压缩提示的计时没在走：「%s」→「%s」" % (a, b))
+    s = m.get("s9") or {}
+    if s.get("compacting") is not False or s.get("after"):
+        bad.append("压完之后压缩提示没收走：%s" % show(s))
+    s = m.get("s10") or {}
+    f = s.get("file") or {}
+    if s.get("busy") is not True or f.get("done") is not False or f.get("rounds") != 3:
+        bad.append("再续派之后会话是%s的、档案是 %s，该是在跑、复活成三轮" % ("忙" if s.get("busy") else "闲", show(f)))
+    s = m.get("s11") or {}
+    if s.get("busy") is not False or s.get("live"):
+        bad.append("被别处打断之后会话还是忙的、运行指示%s" % ("没收走" if s.get("live") else "收走了"))
+    f = s.get("file") or {}
+    if f.get("done") is not True or not (f.get("err") or f.get("stopped")):
+        bad.append("被别处打断之后在跑的子代理没落定：%s" % show(f))
+    if s.get("head") != "cancelled" or s.get("marker") is not True:
+        bad.append("被别处打断之后回合头是「%s」、痕迹行%s" % (s.get("head"), "没到" if s.get("marker") is not True else "到了"))
+    if s.get("interrupt") != 2 or s.get("ok") != 1:
+        bad.append("被别处打断之后回合历史里中断共 %s 笔、成功 %s 笔，该是两笔、一笔" % (s.get("interrupt"), s.get("ok")))
+    return bad + _stream_problems(m.get("stream"))
+
+
+def _stream_problems(m):
+    """逐字趟的判据（m 是那一趟报回来的对象），返回问题清单：
+      四步都落定——新回合起跑、思考行的第一批字符到了、定稿、回合收尾；
+      思考行出来的那一拍——提交完就贴着底（新行到了不等绘制之后再贴）；
+      回合在跑、一个字还没出的那一段——页面里动的全在运行指示里；
+      逐字每一拍——都画上了；长高了的那一帧就贴着底；动的只有这一行；从帧进仓库到下一帧开头不超时；
+      展开的思考体确实长高了足够的拍（不然「到达那一帧就贴底」量不到）；两帧之间没有隔得太久的；
+      定稿之后这一行不再写着正在思考；回合收尾之后会话闲下来、运行指示收走。"""
+    if not m:
+        return ["逐字趟这一趟没跑"]
+    bad = []
+    steps = m.get("steps") or []
+    if len(steps) != 4:
+        bad.append("逐字趟记了 %s 步，该是 4 步" % len(steps))
+    for i, one in enumerate(steps):
+        if not one.get("ok"):
+            bad.append("逐字趟第 %s 步没在 %s 毫秒内落定" % (i + 1, MAX_LIVE_MS))
+    arrive = m.get("arrive") or {}
+    if arrive.get("gap", -1) < 0 or arrive["gap"] > AT_BOTTOM:
+        bad.append("思考行出来的那一拍提交完没贴着底（离底 %s 像素）" % arrive.get("gap"))
+    timer = m.get("timer") or {}
+    if (timer.get("n") or 0) - (timer.get("live") or 0) != 0:
+        bad.append("回合在跑、一个字还没出的那一段页面里动了 %s 处，其中 %s 处不在运行指示里：%s"
+                   % (timer.get("n"), (timer.get("n") or 0) - (timer.get("live") or 0), timer.get("rows")))
+    beats = m.get("beats") or []
+    if len(beats) != STREAM_ROWS:
+        bad.append("逐字趟记了 %s 拍，该是 %s 拍" % (len(beats), STREAM_ROWS))
+    think = m.get("row")
+    shown = lambda i: ", ".join(str(x) for x in i[:8]) + ("…" if len(i) > 8 else "")
+    lost = [i + 1 for i, b in enumerate(beats) if not b.get("ok")]
+    if lost:
+        bad.append("逐字趟第 %s 拍没在 %s 毫秒内画上" % (shown(lost), MAX_LIVE_MS))
+    off = [(i + 1, b.get("gap")) for i, b in enumerate(beats) if b.get("ok") and b.get("gap", -1) > AT_BOTTOM]
+    if off:
+        bad.append("逐字趟第 %s 拍到达的那一帧没贴着底（离底 %s 像素）" % (shown([x[0] for x in off]), shown([x[1] for x in off])))
+    wide = [(i + 1, b.get("rows")) for i, b in enumerate(beats) if b.get("ok") and b.get("rows") != [think]]
+    if wide:
+        bad.append("逐字趟第 %s 拍动的不止这一行：%s" % (shown([x[0] for x in wide]), wide[0][1]))
+    grew = sum(1 for a, b in zip(beats, beats[1:]) if b.get("h", 0) - a.get("h", 0) >= 8)
+    if grew < MIN_GREW:
+        bad.append("展开的思考体只长高了 %s 拍，不到 %s 拍——「到达那一帧就贴底」量不到" % (grew, MIN_GREW))
+    slow = [b.get("frame") or 0 for b in beats]
+    if slow and max(slow) > MAX_BEAT_MS:
+        bad.append("逐字趟一拍从帧进仓库到下一帧开头最慢 %s 毫秒，超过 %s 毫秒" % (max(slow), MAX_BEAT_MS))
+    fr = m.get("frames") or {}
+    if (fr.get("max") or 0) > MAX_FRAME_GAP_MS:
+        bad.append("逐字趟两帧之间最长隔了 %s 毫秒" % fr.get("max"))
+    if ((m.get("done") or {}).get("word") or "").find("正在") >= 0:
+        bad.append("定稿之后这一行还写着「%s」" % (m.get("done") or {}).get("word"))
+    after = m.get("after") or {}
+    if after.get("busy") is not False or after.get("live"):
+        bad.append("逐字趟的回合收尾之后会话还是%s的、运行指示%s"
+                   % ("忙" if after.get("busy") else "闲", "没收走" if after.get("live") else "收走了"))
+    return bad
+
+
+def _streamOwns(w, mine, key="streamN"):
+    """这条订阅流的连接能不能把待推的增量帧拿走：只有最新的那一条连接能（mine 是它自己的号；不是这一路的连接是 0）。"""
+    return bool(mine) and mine == w.get(key)
+
+
+def _sse(event, obj):
+    return ("event:%s\ndata: %s\n\n" % (event, json.dumps(obj, ensure_ascii=False))).encode("utf-8")
+
+
+def _handler(port, root, w, stop, fault):
+    """静态服务：沿用冷启动探针的那个（其余接口一律回 {"ok": false}），加订阅流、补页、注册表三条，与只给实时趟用的两个开关。"""
+    Base = boot_probe._make_handler(port, root=root)
+
+    class H(Base):
+        def do_GET(self):
+            path, _, qs = self.path.partition("?")
+            if path == "/api/harness/v4/stream":
+                return self._stream()
+            if path == "/api/harness/v4/older":
+                return self._older(qs)
+            if path == "/api/harness/agents":
+                return self._reg()
+            if path == "/__probe/push":
+                return self._probe(qs, "push")
+            if path == "/__probe/reg":
+                return self._probe(qs, "reg")
+            return super().do_GET()
+
+        def _stream(self):
+            # 带子代理 topic 的订阅流回子代理形态的那一份；首屏帧给空的那个变异只作用在主窗上
+            topic = dict(urllib.parse.parse_qsl(self.path.partition("?")[2])).get("topic", "")
+            # 每条主窗连接一个递增的号：待推的帧只推给最新的那一条。上一趟页面留下的连接线程还活着的时候
+            # （它要往断掉的连接上写失败才退出），两条线程抢同一个队列，帧被旧的拿走就丢了
+            mine = 0
+            sub = topic.startswith("sub:")
+            if sub:
+                # 子窗格的连接也编号：待推的帧同样只给最新的那一条（流被停掉再起、关掉再开，都是新连接）
+                w["subN"] = mine = w.get("subN", 0) + 1
+                snap = w["subPane"]["snap"]
+            else:
+                w["streamN"] = mine = w.get("streamN", 0) + 1
+                snap = dict(w["head"], rows=[], older=False) if "first" in fault else w["head"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            try:
+                self.wfile.write(_sse("ack", {"mode": "snapshot", "epoch": w["epoch"], "seq": snap["seq"],
+                                              "inc": SID}))
+                self.wfile.write(_sse("frame", {"kind": "snapshot", "fromSeq": 0, "toSeq": snap["seq"],
+                                                "snapshot": snap}))
+                # 心跳照旧每 KA_SECONDS 一次；实时趟的增量帧排在队列里，只往最新的那条主窗连接上推
+                beat = time.time()
+                while not stop.wait(0.05):
+                    if sub:
+                        if w.get("subLive") and _streamOwns(w, mine, "subN"):
+                            self.wfile.write(_sse("frame", json.loads(w["subLive"].pop(0))))
+                    elif w["live"] and _streamOwns(w, mine, "streamN"):
+                        self.wfile.write(_sse("frame", json.loads(w["live"].pop(0))))
+                    if time.time() - beat >= KA_SECONDS:
+                        beat = time.time()
+                        self.wfile.write(b"event:ka\ndata: {}\n\n")
+            except Exception:
+                return                     # 页面关了、连接断了：这一条流到此为止
+
+        def _older(self, qs):
+            if "older" in fault:
+                return self._json(b'{"ok": false, "err": "big_probe: injected"}')
+            q = dict(urllib.parse.parse_qsl(qs))
+            try:
+                before, limit = int(q.get("before") or 0), int(q.get("limit") or 0)
+            except ValueError:
+                before, limit = 0, 0
+            if before <= 0:
+                return self._json(b'{"ok": false, "err": "before invalid"}')
+            return self._json(json.dumps(_page(w, before, limit), ensure_ascii=False).encode("utf-8"))
+
+        def _reg(self):
+            # 注册表按应答队列回；队列空了回失败（与其余接口一个口径）
+            return self._json(w["regq"].pop(0) if w["regq"] else b'{"ok": false}')
+
+        def _probe(self, qs, kind):
+            # 实时趟的两个开关。push：剧本的第 i 步在这一刻求值、编上序号（区间接页面手里的游标）排进订阅流的队列；
+            # reg：放一份注册表应答
+            q = dict(urllib.parse.parse_qsl(qs))
+            i = int(q.get("i") or 0)
+            if kind == "push" and q.get("to") == "sub":
+                # 往子窗格的流里追加一行正文（照子投影的形态：回合号都是同一个、没有回合头）
+                snap = w["subPane"]["snap"]
+                seq = w.setdefault("subSeq", snap["seq"]) + 1
+                row = {"rowId": int(max(r["rowId"] for r in snap["rows"])) + 1, "turnId": "s", "kind": "assistant_text",
+                       "text": SUB_PUSH_TEXT, "at": int(time.time() * 1000), "atSeq": seq}
+                w.setdefault("subLive", []).append(json.dumps(
+                    {"kind": "deltas", "fromSeq": seq - 1, "toSeq": seq, "deltas": [{"op": "row.appended", "row": row}]},
+                    ensure_ascii=False))
+                w["subSeq"] = seq
+            elif kind == "push":
+                seq, deltas = w["liveSeq"] + 1, w["script"][i]()
+                for d in deltas:
+                    if "row" in d:
+                        d["row"]["atSeq"] = seq
+                w["live"].append(json.dumps({"kind": "deltas", "fromSeq": w["liveSeq"], "toSeq": seq, "deltas": deltas},
+                                            ensure_ascii=False))
+                w["liveSeq"] = seq
+            else:
+                w["regq"].append(_reg_answer(int(time.time() * 1000)).encode("utf-8"))
+            return self._json(b'{"ok": true}')
+
+    return H
+
+
+class _Server(socketserver.ThreadingTCPServer):
+    """静态服务。页面被收掉时在途的请求（图标之类）写不出去，会报对端关了连接——那不是这里的问题，不打印：
+    打出来的是一整屏堆栈，会把真正的失败信息刷掉。别的异常照旧打印。"""
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        socketserver.ThreadingTCPServer.handle_error(self, request, client_address)
+
+
+class _Session(object):
+    """与 headless 页的调试会话：发一条、等它的应答，等的时候收到的事件都留着。"""
+
+    def __init__(self, ws):
+        self.ws, self.mid, self.events = ws, 0, []
+
+    def send(self, method, params=None, timeout=30):
+        self.mid += 1
+        self.ws.send(json.dumps({"id": self.mid, "method": method, "params": params or {}}))
+        end = time.time() + timeout
+        self.ws.settimeout(0.4)
+        while time.time() < end:
+            try:
+                msg = json.loads(self.ws.recv())
+            except Exception as e:
+                if type(e).__name__ != "WebSocketTimeoutException":
+                    raise
+                continue
+            if msg.get("id") == self.mid:
+                bad = boot_probe.reply_error(msg, method)
+                if bad:
+                    raise RuntimeError(bad)
+                return msg.get("result") or {}
+            if "method" in msg:
+                self.events.append(msg)
+        raise TimeoutError(method)
+
+
+def _connect(cdp_port):
+    """找到 headless 页的调试地址并连上；连不上返回 None。"""
+    import websocket
+    for _ in range(100):
+        try:
+            lst = json.load(urllib.request.urlopen("http://127.0.0.1:%d/json/list" % cdp_port, timeout=1))
+            pages = [t for t in lst if t.get("type") == "page"]
+            if pages:
+                return websocket.create_connection(pages[0]["webSocketDebuggerUrl"], timeout=5)
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return None
+
+
+def _wait(s, expr, seconds, note=None):
+    """轮询到页面上的表达式为真。给了 note（一个字典）就往里记最后一次求值的回包或抛的错误——
+    没等到的时候靠它说得出卡在哪：是页面没立起标志，还是调试口那头回了错。"""
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            r = s.send("Runtime.evaluate", {"expression": expr, "returnByValue": True}, timeout=5)
+            if note is not None:
+                note["last"] = "调试口回包 " + json.dumps(r, ensure_ascii=False)[:300]
+            if (r.get("result") or {}).get("value") is True:
+                return True
+        except Exception as e:
+            if note is not None:
+                note["last"] = "求值没成：%s %s" % (type(e).__name__, str(e)[:300])
+        time.sleep(0.4)
+    return False
+
+
+def _not_ready(note):
+    """「页面没就绪」后面跟着的那一句：最后一次求值那头是什么情况。"""
+    return "页面没就绪时最后一次求值那头：%s" % (note.get("last") or "一次都没求值")
+
+
+def _race_problems(race):
+    """滚到底之后那一步确定性实验：同一个帧回调里「视口上方挂着的那一行长高」+「脚本把滚动位置往下挪」，下一帧滚动位置
+    该是 原位置 + 挪的量 + 长高的量。少掉挪的量，是虚拟列表按过期的滚动位置补的——脚本刚滚的量被盖掉了。"""
+    runs = (race or {}).get("runs") or []
+    if not runs:
+        return ["「上方一行长高时脚本滚动」这一步没跑"]
+    done = [one for one in runs if not one.get("skipped")]
+    bad = []
+    for one in done:
+        want = one.get("before") + RACE_SHIFT + RACE_GROW
+        if one.get("after") != want:
+            bad.append("上方一行长高 %s 像素、脚本把滚动位置挪 %s 像素之后，滚动位置从 %s 落到 %s（该是 %s）："
+                       "脚本刚滚的量被盖掉了" % (one.get("grew"), RACE_SHIFT, one.get("before"), one.get("after"), want))
+        elif one.get("grew") != RACE_GROW:
+            bad.append("「上方一行长高时脚本滚动」没做成：那一行只长高了 %s 像素（该是 %s）" % (one.get("grew"), RACE_GROW))
+    if len(done) < 2:
+        bad.append("「上方一行长高时脚本滚动」只有 %s 个位置上方挂着行，实验没做成" % len(done))
+    return bad
+
+
+def _rail_problems(sh, m):
+    """导轨那几条判据，返回问题清单：
+      首屏这一拍——导轨出来了、刻度照快照带的清单画齐、而手里只有尾部一窗（刻度不靠手里有多少行）；
+      取到头之后——每一枚点过去落在它自己的回合上；
+      只有一窗的那一趟——点窗口之外的三枚（离窗口最近的、居中的、清单里第一问）：落点对、那个回合取到了手里、
+      为它取历史的那一趟只取到它第一行所在的那一页为止（没多取）、取到哪儿与前头还有没有页对得上、耗时都有上限。
+      三枚各自记在 near / mid / first 里。"""
+    bad = []
+    rf, rl, fx = m.get("rail_first") or {}, m.get("rail") or {}, m.get("rail_far")
+    if not rf.get("shown"):
+        bad.append("首屏这一拍导轨没出来（刻度 %s 枚，快照带的清单 %s 项）" % (rf.get("ticks"), rf.get("list")))
+    elif rf.get("ticks") != rf.get("list") or rf.get("ticks", 0) < 2:
+        bad.append("首屏导轨画了 %s 枚刻度，快照带的清单是 %s 项：刻度该照清单画齐" % (rf.get("ticks"), rf.get("list")))
+    elif rf.get("proj", 0) >= sh["rows"]:
+        bad.append("首屏这一拍手里已经有 %s 行（全量 %s 行）：不是只有尾部一窗，这一条没验到" % (rf.get("proj"), sh["rows"]))
+    if not rl.get("shown"):
+        bad.append("导轨没出来")
+    elif rl.get("bad"):
+        b = rl["bad"]
+        bad.append("导轨 %s 枚里有 %s 枚点过去落点不对：第 %s 枚落在 %s（偏差 %s 像素、视口顶 %s），该是那一枚自己的回合"
+                   % (rl.get("ticks"), len(b), b[0].get("k"), b[0].get("turn"), b[0].get("off"), b[0].get("top")))
+    if not fx:
+        return bad + ["导轨点了窗口之外的那一枚这一趟没跑"]
+    if fx.get("mismatch"):
+        bad.append("导轨上的刻度与快照带的清单对不上号")
+    if fx.get("k", -1) < 0:
+        return bad + ["没有窗口之外的刻度可点：点了窗口之外的那一枚没验到"]
+    # 三枚共用一套：落点对、那个回合取到了手里、为它取历史的那一趟只取到它第一行所在的那一页为止（没多取）、
+    # 取到哪儿与前头还有没有页对得上、耗时有上限
+    picks = (("点了窗口之外的第 %s 枚" % fx.get("k"), fx.get("near")),
+             ("点了居中的第 %s 枚" % (fx.get("mid") or {}).get("k"), fx.get("mid")),
+             ("点了清单里第一问那一枚", fx.get("first")))
+    for name, one in picks:
+        if not one:
+            bad.append("%s没点" % name)
+            continue
+        if one.get("lands") is None:
+            bad.append("%s：没记下取页落地后的首行" % name)
+            continue
+        if not one.get("ok"):
+            bad.append("%s落点不对：视口顶是 %s、偏差 %s 像素" % (name, one.get("turn"), one.get("off")))
+        if one.get("after", 0) > one.get("f", 0):
+            bad.append("%s，那个回合没取到手里：投影第一行是 %s，它的第一行是第 %s 行" % (name, one.get("after"), one.get("f")))
+        # 点它那一刻那个回合还不在手里：为它取历史的那一趟（第一趟）只取到它第一行所在的那一页为止，一页 200 行
+        if one["before"] > one.get("f", 0):
+            pages = -(-(one["before"] - one["f"]) // 200)
+            want = max(sh["first"], one["before"] - pages * 200)
+            if one.get("reach") != want:
+                bad.append("%s：为它取历史的那一趟取到第 %s 行，该取到第 %s 行为止（没多取）" % (name, one.get("reach"), want))
+        if one.get("ms", 0) > MAX_JUMP_MS:
+            bad.append("%s用了 %s 毫秒，超过上限 %s 毫秒" % (name, one.get("ms"), MAX_JUMP_MS))
+        if one.get("after") is not None and (one.get("after") == sh["first"]) != (not one.get("older_after")):
+            bad.append("%s之后投影第一行是 %s、前头%s，两头对不上" % (name, one.get("after"), "还有页" if one.get("older_after") else "没有页了"))
+    return bad
+
+
+def _sub_problems(sh, m):
+    """子窗格那一趟的判据（m 是那一趟报回来的对象；sh["subPane"] 是该对的数），返回问题清单：
+      打开到画出来有上限；头上写的是这个子代理（类型、短题）、做完了的状态词、实跑的模型；
+      最后一轮在手里（全部的轮一次到手）；屏外的行不挂在窗格上；滚到顶是最早那一轮；结论画在最后一轮的最后；
+      滚回底贴着底；滚完之后时间线还在；打开与滚动期间的长任务有上限；
+      激活一次这个 tab 之后再推来的一行出现在窗格里（窗格的流没有被激活 tab 停掉）。"""
+    if not m:
+        return ["子窗格这一趟没跑"]
+    want, bad = sh["subPane"], []
+    if m.get("noPane"):
+        return bad + ["子窗格没开出来（%s）" % (m.get("why") or "没报错")]
+    if not m.get("timeline"):
+        return bad + ["子窗格里时间线没画出来（等了 %s 毫秒，窗格里是「%s」）" % (m.get("open_ms"), m.get("inside"))]
+    h = m.get("head") or {}
+    if h.get("type") != SUB_LABEL:
+        bad.append("窗格头上写的类型是「%s」，该是「%s」（%s 的中文名）" % (h.get("type"), SUB_LABEL, SUB_TYPE))
+    if h.get("desc") != SUB_DESC:
+        bad.append("窗格头上的短题是「%s」，该是「%s」" % (h.get("desc"), SUB_DESC))
+    if not str(h.get("state") or "").startswith("已完成"):
+        bad.append("窗格头上写的是「%s」：这份子代理是做完了的，该写「已完成」" % h.get("state"))
+    if not h.get("model"):
+        bad.append("窗格头上没写实跑的模型")
+    f = m.get("first") or {}
+    if f.get("to") != "s%d" % want["turns"]:
+        bad.append("子窗格里最后一轮是 %s，这份有 %s 轮" % (f.get("to"), want["turns"]))
+    if not m.get("stick"):
+        bad.append("子窗格打开之后没贴着底")
+    if m.get("rows_max", 0) * 2 >= want["rows"]:
+        bad.append("挂着的行到过 %s 行，全量才 %s 行：屏外的也挂在窗格上" % (m.get("rows_max"), want["rows"]))
+    t = m.get("top") or {}
+    if not t.get("reached") or t.get("turn") != "s1":
+        bad.append("子窗格滚到顶%s，视口顶是 %s：该是最早那一轮 s1"
+                   % ("" if t.get("reached") else "没滚到", t.get("turn")))
+    if m.get("last_text") != want["final_row"]:
+        bad.append("子窗格最后一轮的最后一条正文是第 %s 行，结论该画在第 %s 行" % (m.get("last_text"), want["final_row"]))
+    if not m.get("alive"):
+        bad.append("子窗格滚完之后时间线不在了")
+    if not m.get("stuckBottom"):
+        bad.append("子窗格滚回底没贴着底")
+    if m.get("open_ms", 0) > MAX_SUB_MS:
+        bad.append("子窗格打开到画出来用了 %s 毫秒，超过上限 %s 毫秒" % (m.get("open_ms"), MAX_SUB_MS))
+    task = (m.get("scroll") or {}).get("longest_task_ms")
+    if task is not None and task > MAX_TASK_MS:
+        bad.append("子窗格滚动期间最长的长任务用了 %s 毫秒，超过上限 %s 毫秒" % (task, MAX_TASK_MS))
+    act = m.get("activate") or {}
+    if not act.get("tab"):
+        bad.append("tab 条上没有这个子代理的那一格，激活 tab 那一步没做成")
+    elif not act.get("got"):
+        bad.append("激活 tab（切回它自己）之后窗格里再也没来新行：这个窗格的流被停了（等了 %s 毫秒）" % act.get("ms"))
+    return bad
+
+
+def _verdict(shape, m, exceptions, module_errors):
+    """把量到的数对成结论：ok = 一条问题都没有。problems 逐条说清是哪一件、量到多少。"""
+    bad = []
+    sh, tail0 = shape, shape["tail0"]
+    if not m:
+        bad.append("页面里那一段没有报回结果")
+    elif m.get("noHost"):
+        bad.append("会话面板没建出来，消息区不在页面上（%s）" % (m.get("buildError") or "没报错"))
+    elif not m.get("timeline"):
+        bad.append("时间线没画出来（等了 %s 毫秒，消息区里是「%s」）" % (m.get("first_ms"), m.get("painted")))
+    else:
+        f = m.get("first") or {}
+        sc = m.get("scroll") or {}
+        if (f.get("proj"), f.get("from"), f.get("older")) != (sh["tail"], tail0, True):
+            bad.append("首屏投影是 %s 行、从第 %s 行起、前头%s：应该是尾部一窗（%s 行，从第 %s 行起）"
+                       % (f.get("proj"), f.get("from"), "还有" if f.get("older") else "没有了", sh["tail"], tail0))
+        if not f.get("rows") or f.get("max", 0) < tail0:
+            bad.append("时间线画出来了，页面上挂着的行是 %s~%s（%s 行），没停在尾部一窗（%s~%s）里"
+                       % (f.get("min"), f.get("max"), f.get("rows"), tail0, sh["last"]))
+        if m.get("stuck"):
+            bad.append("往前取页卡在第 %s 行之前，没取到头" % m.get("stuck"))
+        if (m.get("top_row"), m.get("rows")) != (sh["first"], sh["rows"]):
+            bad.append("没取到头：投影第一行是 %s、共 %s 行（全量 %s 行）" % (m.get("top_row"), m.get("rows"), sh["rows"]))
+        bad += _rail_problems(sh, m)
+        bad += _race_problems(m.get("race"))
+        if not sc.get("bottom"):
+            bad.append("没滚到底（滚了 %s 步）" % sc.get("steps"))
+        if sc.get("mounted_max", 0) * 3 >= sh["rows"]:
+            bad.append("挂着的行到过 %s 行，全量才 %s 行：屏外的也挂在页面上" % (sc.get("mounted_max"), sh["rows"]))
+        for name, got, cap in (("首屏", m.get("first_ms"), MAX_FIRST_MS), ("取到头", m.get("to_top_ms"), MAX_TOP_MS),
+                               ("滚动期间最长的长任务", sc.get("longest_task_ms"), MAX_TASK_MS)):
+            if got is not None and got > cap:
+                bad.append("%s用了 %s 毫秒，超过上限 %s 毫秒" % (name, got, cap))
+    # 子窗格与实时两趟自己判：主窗没画出来（首屏帧给空的那个变异）也照判
+    bad += _sub_problems(shape, m.get("subPane")) if m else []
+    bad += _live_problems(m.get("live"), shape) if m else []
+    bad += ["页面异常：%s" % e.get("desc", "")[:160] for e in exceptions]
+    bad += ["模块加载失败：%s" % e[:160] for e in module_errors]
+    return dict({"ok": not bad, "skip": None, "problems": bad, "exceptions": exceptions,
+                 "module_errors": module_errors, "shape": dict(shape), "measured": m})
+
+
+def _drive(s, cfg, mode, problems, drive=_DRIVE):
+    """让页面里那一段按 mode 跑一遍（drive 是页面里跑的那一段），把它报回来的对象还回去（没报回是 None；
+    页面里抛了、或这一条请求没跟调试口对上，都记进 problems）。"""
+    try:
+        r = s.send("Runtime.evaluate",
+                   {"expression": "(%s)(Object.assign(%s, {mode: %s}))" % (drive, cfg, json.dumps(mode)),
+                    "awaitPromise": True, "returnByValue": True},
+                   timeout=LIMIT_MS / 1000.0 * 3 + MAX_JUMP_MS / 1000.0 * 3 + 60)
+    except (RuntimeError, TimeoutError) as e:
+        problems.append("页面里那一段没跑成：%s" % str(e)[:300])
+        return None
+    if r.get("exceptionDetails"):
+        d = r["exceptionDetails"]
+        problems.append("页面里那一段抛了：%s" % ((d.get("exception") or {}).get("description") or d.get("text") or "")[:300])
+    # returnByValue：页面报回的那个对象到这里已经是解析好的
+    out = (r.get("result") or {}).get("value")
+    return json.loads(out) if isinstance(out, str) else out
+
+
+def _run(chrome, work, fault, page_ms, real, root=ROOT):
+    profile = os.path.join(work, "profile")
+    os.makedirs(profile)
+    clock = {}
+    t = time.time()
+    meta = _synth(os.path.join(work, "synth.json"), real)
+    clock["synth_s"] = round(time.time() - t, 1)
+    t = time.time()
+    w = _world(os.path.join(work, "synth.json"))
+    _live_world(w)
+    shape = _shape(w)
+    check_first_page([r["rowId"] for r in _page(w, w["head"]["firstRowId"], 200)["rows"]],
+                     [r["rowId"] for r in w["first_page"]["rows"]])
+    stop = threading.Event()
+    port, cdp_port = boot_probe._free_port(), boot_probe._free_port()
+    srv = _Server(("127.0.0.1", port), _handler(port, root, w, stop, fault))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    proc = subprocess.Popen(
+        [chrome, "--headless=new", "--remote-debugging-port=%d" % cdp_port,
+         "--user-data-dir=%s" % profile, "--window-size=%d,%d" % WINDOW, "--disable-gpu", "--no-first-run",
+         "--no-default-browser-check", "about:blank"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    measured, problems, events = None, [], []
+    try:
+        ws = _connect(cdp_port)
+        clock["connect_s"] = round(time.time() - t, 1)
+        t = time.time()
+        if ws is None:
+            return {"ok": False, "skip": "CDP 连接失败", "problems": [], "exceptions": [], "module_errors": []}
+        try:
+            s = _Session(ws)
+            events = s.events
+            for m in ("Runtime.enable", "Log.enable", "Page.enable"):
+                s.send(m)
+            s.send("Page.navigate", {"url": "http://127.0.0.1:%d/?regression=1" % port})
+            note = {}
+            if not _wait(s, boot_probe.READY, 60, note):
+                problems += ["页面没就绪", _not_ready(note)]
+                clock["ready_s"] = round(time.time() - t, 1)
+            else:
+                clock["ready_s"] = round(time.time() - t, 1)
+                t = time.time()
+                cfg = json.dumps({"sid": SID, "limit": LIMIT_MS, "page": page_ms, "jump": MAX_JUMP_MS,
+                     "shift": RACE_SHIFT, "grow": RACE_GROW})
+                measured = _drive(s, cfg, "scroll", problems)
+                clock["drive_s"] = round(time.time() - t, 1)
+                t = time.time()
+                # 子窗格那一趟接着在同一页上跑（主窗已经在底部）：同一个会话按子代理投影的形态开在窗格里
+                sub_out = _drive(s, json.dumps({"tid": SUB_TID, "type": SUB_TYPE, "desc": SUB_DESC,
+                                            "agent": SUB_AGENT, "limit": LIMIT_MS, "subLine": SUB_PUSH_TEXT}),
+                             "subPane", problems, _DRIVE_SUB)
+                if isinstance(measured, dict):
+                    measured["subPane"] = sub_out
+                clock["drive_sub_s"] = round(time.time() - t, 1)
+                t = time.time()
+                # 第二趟从干净的首屏起：本地存储里有上一趟留下的垫片，冷连接会直接垫出全量，先清掉
+                s.send("Runtime.evaluate", {"expression": "try{localStorage.clear()}catch(e){}"})
+                s.send("Page.navigate", {"url": "http://127.0.0.1:%d/?regression=1" % port})
+                note = {}
+                if not _wait(s, boot_probe.READY, 60, note):
+                    problems += ["第二趟（点导轨）页面没就绪", _not_ready(note)]
+                else:
+                    far = _drive(s, cfg, "rail", problems)
+                    if isinstance(measured, dict) and isinstance(far, dict):
+                        measured["rail_far"] = far.get("rail_far")
+                    elif measured is None:
+                        measured = far
+                    # 实时趟接着在这一页上跑（手里只有尾部一窗，最贴近刚切过来的样子）
+                    live_out = _drive(s, json.dumps(_live_cfg(w)), "live", problems, _DRIVE_LIVE)
+                    if isinstance(measured, dict):
+                        measured["live"] = live_out
+                clock["drive_rail_s"] = round(time.time() - t, 1)
+        finally:
+            try:
+                ws.close()
+            except Exception:
+                pass
+            exceptions, module_errors = boot_probe._boot_failures(events)
+    finally:
+        stop.set()
+        boot_probe.kill_tree(proc)
+        srv.shutdown()
+    out = _verdict(shape, measured, exceptions, module_errors)
+    out["problems"] = problems + out["problems"]
+    out["ok"] = out["ok"] and not problems
+    out["build"] = {k: meta.get(k) for k in ("reduceMs", "rebuildMs", "steps")}
+    out["clock"] = clock
+    return out
+
+
+def _never_got_up(out):
+    """页面根本没跑起来（连不上调试口、没就绪）——不是被测对象的结论，值得再起一次。
+    判的是「一拍都没量到、也没人说页面哪里坏了」：问题清单里跟着「页面没就绪」出来的那几句（没报回结果、
+    最后一次求值那头的情况）都是它的后果，不要求清单恰好只有一句。"""
+    if out.get("skip"):
+        return True
+    return (out.get("measured") is None and "页面没就绪" in (out.get("problems") or [])
+            and not out.get("exceptions") and not out.get("module_errors"))
+
+
+def _retry(run, reset):
+    """跑一遍；页面根本没起来（见 _never_got_up）就收拾一下重来一次。返回 (结果, 重来次数)；
+    重来过的话头一趟的问题留在结果的 first_try 里（偶发的「没就绪」靠它追）。"""
+    out = run()
+    retries, first = 0, None
+    while _never_got_up(out) and retries < 1:
+        retries += 1
+        first = out["problems"]
+        reset()
+        out = run()
+    if first is not None:
+        out["first_try"] = first
+    return out, retries
+
+
+def probe(fault=(), page_ms=None, real=None, root=ROOT):
+    """跑一遍（root：从哪个工程根起页面，变异自检传沙箱副本）。返回
+    {ok, skip, problems, shape, measured, exceptions, module_errors, build, source}。
+    没有 Chrome / Edge 时 ok 为 False、skip 说明原因。测试产生的东西（出好的帧、浏览器配置）都在工程内 .temp，
+    跑完删掉。page_ms：往前取页时一页等多久（不给用 PAGE_LIMIT_MS）。real：真实的回合清单（不给用合成的）。"""
+    chrome = boot_probe._find_chrome()
+    if not chrome:
+        return {"ok": False, "skip": "未找到 Chrome/Edge", "problems": [], "exceptions": [], "module_errors": []}
+    work = tempfile.mkdtemp(prefix="big-probe-", dir=boot_probe.tmp_base())
+    try:
+        out, retries = _retry(
+            lambda: _run(chrome, work, tuple(fault), page_ms or PAGE_LIMIT_MS, real, root),
+            lambda: shutil.rmtree(os.path.join(work, "profile"), ignore_errors=True))
+        out["retries"] = retries
+        out["source"] = "real" if real else "synthetic"
+        return out
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    print(json.dumps(probe(), ensure_ascii=False, indent=2))

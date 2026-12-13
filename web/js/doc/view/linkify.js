@@ -73,7 +73,7 @@ const BARE_RE = new RegExp(
   // 放在锚点之前——`:12` 与 `#p:3` 不会同时出现。
   '(?::\\d+(?::\\d+)?)?' +
   '(?:#[-\\w:.!/]+)?' +                                           // 可选锚点（含 #slide:3/shape:7）
-  '(?=[\\s,，。；;、)）\\]】"\'`「」『』《》]|$)',                    // 右边界（含全角标点）
+  '(?=[\\s,，。；;、)）\\]】"\'`「」『』《》！？：]|$)',                    // 右边界（含全角标点）
   'gi');
 
 /** 行号后缀：:12 或 :12:5（剥掉）。 */
@@ -109,25 +109,71 @@ export function asDocPath(text) {
   return { path: stripped, at, ok: true };
 }
 
+/** 能命中的一定有的形态：「.」紧跟白名单扩展名。
+ *
+ *  大正则的前缀全是可选的、主体又是懒惰的，文本的每个位置都会进去试一遍；中文正文没有空格、标点也算路径
+ *  字符，一次尝试要扫到行尾——整段正文扫下来是平方级的。所以先花一眼的工夫看有没有这个形态，没有就不跑
+ *  它。这道预筛以固定的「.」开头，每个位置一眼能否掉；它只可能多放（放进去的照旧由大正则判），不会漏：
+ *  凡是大正则能命中的，串里一定有这个形态 */
+const EXT_HIT = new RegExp('\\.(?:' + EXT + ')', 'i');
+export function mayHaveDocPath(text) {
+  return EXT_HIT.test(String(text || ''));
+}
+
+const WORD = /\S+/g;
+
 /**
- * 在纯文本里找裸路径。返回 [{ index, length, path, at }]。
+ * 在纯文本里找裸路径。返回 [{ index, length, path, at, alt? }]：alt 是路径前面紧贴的汉字被剥掉之前的
+ * 那一个整段（见 hanLead），打开的时候当备选。
  * 供文本节点切片用。
+ *
+ * 按空白切成词、逐词找，不拿大正则扫整段（为什么整段扫是平方级的见 mayHaveDocPath）：能命中的串里没有
+ * 空白（路径字符就不含它），词首的前一个字符是空白或者没有、词尾的后一个字符也是，所以大正则两头的断言
+ * 在词上与在整段上一个意思——逐词找出来的和整段找出来的一字不差。词里连「. + 扩展名」都没有的，正则不跑。
  */
+// 路径的硬起点：盘符、./ ../、根路径。匹配串以这些开头，前面就没有汉字可剥
+const HARD_START = /^(?:[A-Za-z]:[\\/]|[.\\/\\])/;
+const HAN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+
+/**
+ * 相对路径（前面没有硬起点）紧贴着前面的汉字时，汉字被当成了第一段目录名吃进来：「报告在docs/审计/报告.md」
+ * 整个成了路径，点开找不到。第一段里汉字后面还跟着一段的，从那里起算（「docs/审计/报告.md」）；第一段最后
+ * 一个字就是汉字的照旧当中文目录名（「文档/报告.md」「第3章/说明.md」）。两种写法语法上分不开——目录真叫
+ * 「我的docs」时会被切成「docs」，所以没切之前的整个形态留给打开的时候当备选。返回起点该往后挪几个字符。
+ */
+function hanLead(raw) {
+  if (HARD_START.test(raw)) return 0;
+  const seg = (raw.match(/^[^\\/]+/) || [''])[0];
+  let last = -1;
+  for (let i = 0; i < seg.length; i++) if (HAN.test(seg[i])) last = i;
+  return last >= 0 && last < seg.length - 1 ? last + 1 : 0;
+}
+
 export function findBarePaths(text) {
   const s = String(text || '');
   const out = [];
-  BARE_RE.lastIndex = 0;
-  let m;
-  while ((m = BARE_RE.exec(s)) !== null) {
-    const raw = m[0];
-    const idx = m.index;
-    // 再校验一次（正则宽松，可能吃到句尾标点）
-    const hashAt = raw.indexOf('#');
-    const bare = stripLineNo(hashAt < 0 ? raw : raw.slice(0, hashAt));
-    const at = hashAt < 0 ? '' : raw.slice(hashAt + 1);
-    if (!EXT_RE.test(bare)) continue;
-    if (!/[\\/]/.test(bare)) continue;
-    out.push({ index: idx, length: raw.length, path: bare, at });
+  WORD.lastIndex = 0;
+  let w;
+  while ((w = WORD.exec(s)) !== null) {
+    const word = w[0];
+    if (!mayHaveDocPath(word)) continue;
+    BARE_RE.lastIndex = 0;
+    let m;
+    while ((m = BARE_RE.exec(word)) !== null) {
+      let raw = m[0];
+      let index = m.index;
+      let alt = '';
+      const skip = hanLead(raw);
+      if (skip) { alt = raw; raw = raw.slice(skip); index += skip; }
+      // 再校验一次（正则宽松，可能吃到句尾标点）
+      const hashAt = raw.indexOf('#');
+      const bare = stripLineNo(hashAt < 0 ? raw : raw.slice(0, hashAt));
+      const at = hashAt < 0 ? '' : raw.slice(hashAt + 1);
+      if (!EXT_RE.test(bare) || !/[\\/]/.test(bare)) continue;
+      const hit = { index: w.index + index, length: raw.length, path: bare, at };
+      if (alt) hit.alt = stripLineNo(alt.split('#')[0]);
+      out.push(hit);
+    }
   }
   return out;
 }
@@ -203,6 +249,7 @@ export function linkifyNode(root) {
           a.setAttribute('tabindex', '0');
           a.setAttribute('data-doc-open', encodeURIComponent(h.path));
           if (h.at) a.setAttribute('data-doc-at', encodeURIComponent(h.at));
+          if (h.alt) a.setAttribute('data-doc-open-alt', encodeURIComponent(h.alt));
           a.textContent = n.nodeValue.slice(h.index, h.index + h.length);
           frag.appendChild(a);
           last = h.index + h.length;

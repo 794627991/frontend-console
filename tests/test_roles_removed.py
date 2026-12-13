@@ -72,7 +72,7 @@ KEPT = (
     ("kept", "src/harness/claude_default.py", "def sync_active_profile_subagent("),
     ("kept", "src/harness/routes.py", '@harness_bp.route("/subagent_model")'),
     ("kept", "src/harness/bridges.py",
-     'def _bridge_fp(model, configured=None, team_text=""):'),
+     'def _bridge_fp(team_text=""):'),
     ("kept", "tests/route_inventory.json", '"/api/harness/subagent_model"'),
     ("kept", "web/js/harness/managers.js", "async function openSubagentCfg("),
     ("kept", "web/style/harness.css", ".h-mmodel {"),

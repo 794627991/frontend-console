@@ -7,7 +7,7 @@
     都给值（写入是「只改给出的键」——上一家残留的档位不清掉会打到不存在的模型）
   · 公司网关那一条只来自可裁剪的域：那个域不在，表里就没有它
   · 验证把供应商的回答分类并翻译成能照着做的话；不通就一个字不写
-  · 连接 = settings.json 的 env + 识图 + 方案表 + 激活，走的是方案切换那同一套
+  · 连接 = settings.json 的 env + 方案表 + 激活，走的是方案切换那同一套
   · 方案切换路由本身在抽出临界区之后行为不变
 
 不联网：urlopen 一律换成替身；代理联动与会话续命换成记录器（真跑会碰用户数据）。
@@ -202,7 +202,7 @@ def test_company_gateway_comes_only_from_the_trimmed_domain(monkeypatch):
         assert ap.find("lanzi", cd) is None
         _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
         got = ap.find("lanzi", cd)
-        assert got and got["base_url"] == gateway.BASE_URL and got["keep_vision"] is True
+        assert got and got["base_url"] == gateway.BASE_URL
         assert [t["id"] for t in ap.all_providers(cd)][0] == "lanzi"
         assert ap.default_id(cd) == "lanzi"
         # 档位与网关自己那份映射一致（两条路配出来不能打架）
@@ -424,11 +424,7 @@ def test_connect_configures_everything_and_activates(env):
     prof = p["profiles"][1]
     assert prof["settings"]["env"]["ANTHROPIC_AUTH_TOKEN"] == "sk-new"
     assert prof["provider"] == "deepseek"
-    # 识图：模型用这家的轻快模型，端点与密钥**留空**——与主会话同源（vision_mcp._endpoints：
-    # 留空就去读 settings.json）。不再把密钥抄一份进 config.json
-    assert prof["harness_vision"]["enabled"] is True
-    assert prof["harness_vision"]["model"] == "deepseek-flash"
-    assert prof["harness_vision"]["base_url"] == "" and prof["harness_vision"]["api_key"] == ""
+    assert "harness_vision" not in prof          # 方案快照里不再带已退役的识图节
     # 子代理模型：向导建的方案不带节 → 上一家残留的指定被清（回落本方案的子代理档位），
     # 节里别的键不碰
     from src import app_state as st
@@ -455,30 +451,6 @@ def test_connect_clears_a_stale_api_key_left_in_settings(env):
     from src.harness import launch_cfg as lc
     prof = next(p for p in _read(env.profiles)["profiles"] if p["name"] == "DeepSeek")
     assert lc.credential(prof) == ("bearer", "sk-new")      # 空串的那把不参与判断
-
-
-def test_vision_answers_are_merged_under_the_lock(env, monkeypatch):
-    """人工判定表有几个写方（识图面板 / 连接向导 / 方案模型表），各改各的模型名。原来都是
-    锁外读整表、改完整键替换：读到旧快照的那个写方会把别人刚标的模型名盖掉。现在锁内
-    现读现改——这里让「锁外读」只能读到过时的空表，别人标的模型名照样还在（旧写法下
-    会被抹光）。"""
-    from src import app_state as st
-    from src.harness import vision as v
-    _cfg(monkeypatch, {"harness_vision": {"enabled": False,
-                                          "mm_user": {"someone-marked": True, "GLM-5.4": True}}})
-    orig = v._vision_load
-    monkeypatch.setattr(v, "_vision_load", lambda: dict(orig(), mm_user={}))   # 锁外读到的是过时的空快照
-    env.net.rules["v1/messages"] = ok_msg()
-    env.net.rules["v1/models"] = _Resp(200, b"{}")
-    assert env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "k"}).get_json()["ok"] is True
-    mu = json.load(open(st.CONFIG_FILE, encoding="utf-8-sig"))["harness_vision"]["mm_user"]
-    assert mu["someone-marked"] is True and mu["GLM-5.4"] is True             # 别人标的还在
-    # 模板的结论写进去了：DeepSeek 的主模型不识图、flash 识图
-    assert mu["deepseek-v4-pro"] is False and mu["deepseek-flash"] is True
-    # 方案模型表那个写方：同样只动表里这些模型名
-    assert cd._sync_mm_user([{"id": "deepseek-flash", "vision": None}]) == ""
-    mu = json.load(open(st.CONFIG_FILE, encoding="utf-8-sig"))["harness_vision"]["mm_user"]
-    assert "deepseek-flash" not in mu and mu["deepseek-v4-pro"] is False and mu["someone-marked"] is True
 
 
 def test_connect_refuses_on_a_bad_key_and_touches_nothing(env):
@@ -523,68 +495,20 @@ def test_connecting_to_another_provider_replaces_every_slot(env):
     assert cd._read_profiles()["profiles"][0]["name"] == "DeepSeek"     # 上一家留着，随时切回
 
 
-def test_the_company_gateway_keeps_vision_settings_that_point_at_itself(env, monkeypatch):
-    """公司网关上哪个模型能识图由用户在识图面板定：现配置的端点就是网关时原样带走。"""
+def test_connecting_to_the_company_gateway_configures_its_slots(env):
+    """可裁剪域在的时候，连公司网关走的是同一条连接链：档位与网关自己那份映射一致。"""
     from src.lanzi import gateway
     _cap.provide("lanzi", "gateway", gateway, owner="lanzi")     # 能力表的改动由夹具还原
-    for base in (gateway.BASE_URL, ""):                         # 显式指向网关 / 留空（与主会话同源）
-        _cfg(monkeypatch, {"harness_vision": {"enabled": True, "model": "my-vision-model",
-                                              "mcp_prompt": "看图", "base_url": base,
-                                              "api_key": "vk" if base else ""}})
-        _settings(env)
-        env.net.rules["v1/messages"] = ok_msg()
-        env.net.rules["v1/models"] = _http_error(404)
-        r = env.client.post("/api/claude/providers/connect", json={"id": "lanzi", "key": "k"})
-        assert r.get_json()["ok"] is True
-        e = _read(env.settings)["env"]
-        assert e["ANTHROPIC_BASE_URL"] == gateway.BASE_URL and all(e[k] == v for k, v in gateway.MODELS.items())
-        assert env.net.urls()[0] == gateway.BASE_URL + "/v1/messages"
-        prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "lanzi")
-        assert prof["harness_vision"]["model"] == "my-vision-model"
-        assert prof["harness_vision"]["base_url"] == base
-        assert prof["harness_vision"].get("api_key", "") == ("vk" if base else "")
-    # 现识图配置指向别家（外部供应商）：不带——带了等于切到网关之后，图片还带着外部的
-    # 密钥发往外部（对抗评审 2026-12-06 复现）。识图回落与主会话同源（网关）
-    _cfg(monkeypatch, {"harness_vision": {"enabled": True, "model": "deepseek-flash",
-                                          "mcp_prompt": "看图", "base_url": DEEPSEEK["base_url"],
-                                          "api_key": "sk-external"}})
-    env.net.rules["v1/messages"] = ok_msg()
-    assert env.client.post("/api/claude/providers/connect", json={"id": "lanzi", "key": "k"}
-                           ).get_json()["ok"] is True
-    prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "lanzi")
-    assert "harness_vision" not in prof
-    from src import app_state as st
-    v = json.load(open(st.CONFIG_FILE, encoding="utf-8-sig")).get("harness_vision", {})
-    assert v.get("base_url", "") == "" and v.get("api_key", "") == "", "外部的端点与密钥不许留下"
-
-
-def test_vision_follows_the_main_session_and_keeps_the_users_switch(env, monkeypatch):
-    """连上就能识图（从没配过的默认开）；用户在识图面板里关掉的，不替他打开；
-    识图的端点与密钥永远跟主会话同源，config.json 里不再多落一份密钥。"""
     _settings(env)
     env.net.rules["v1/messages"] = ok_msg()
     env.net.rules["v1/models"] = _http_error(404)
-    from src import app_state as st
-
-    def vision():
-        return json.load(open(st.CONFIG_FILE, encoding="utf-8-sig")).get("harness_vision", {})
-    # 用户关过识图：换一家之后还是关的，模型换成新家的
-    _cfg(monkeypatch, {"harness_vision": {"enabled": False, "model": "old-vision", "base_url": "", "api_key": ""}})
-    env.client.post("/api/claude/providers/connect", json={"id": "deepseek", "key": "sk-new"})
-    v = vision()
-    assert v["enabled"] is False and v["model"] == "deepseek-flash"
-    assert v["base_url"] == "" and v["api_key"] == "" and "sk-new" not in json.dumps(v)
-    # 从没配过识图（新用户）：默认开
-    _cfg(monkeypatch, {"harness_vision": None})
-    env.client.post("/api/claude/providers/connect", json={"id": "kimi", "key": "sk-kimi"})
-    v = vision()
-    assert v["enabled"] is True and v["model"] == ap.find("kimi")["vision"]
-    assert v["base_url"] == "" and v["api_key"] == "" and "sk-" not in json.dumps(v)
-    # 识图留空 = 与主会话同源：解析出来就是 settings.json 里的端点与密钥（vision_mcp 的口径）
-    from src.harness import vision_mcp
-    for k in ("HARNESS_VISION_BASE_URL", "HARNESS_VISION_KEY"):
-        monkeypatch.delenv(k, raising=False)
-    assert vision_mcp._endpoints() == [(ap.find("kimi")["base_url"], "sk-kimi")]
+    r = env.client.post("/api/claude/providers/connect", json={"id": "lanzi", "key": "k"})
+    assert r.get_json()["ok"] is True
+    e = _read(env.settings)["env"]
+    assert e["ANTHROPIC_BASE_URL"] == gateway.BASE_URL and all(e[k] == v for k, v in gateway.MODELS.items())
+    assert env.net.urls()[0] == gateway.BASE_URL + "/v1/messages"
+    prof = next(x for x in _read(env.profiles)["profiles"] if x["name"] == "lanzi")
+    assert prof["provider"] == "lanzi"
 
 
 def test_connect_waits_while_a_switch_is_in_flight(env, monkeypatch):
@@ -863,12 +787,6 @@ def test_an_api_key_alone_counts_as_connected(env):
     assert env.client.get("/api/claude/providers").get_json()["configured"] is True
 
 
-def test_same_origin_ignores_case_and_trailing_slash_but_not_the_host():
-    assert ap._same_origin("HTTPS://GW.example.com:8443/a/", "https://gw.example.com:8443/b")
-    assert not ap._same_origin("https://gw.example.com/a", "https://api.deepseek.com/anthropic")
-    assert not ap._same_origin("", "https://x") and not ap._same_origin("::::", "https://x")
-
-
 def test_notice_when_the_key_cannot_see_any_template_model(env):
     _settings(env)
     env.net.rules["v1/messages"] = ok_msg()
@@ -966,55 +884,6 @@ def test_leaving_a_wizard_profile_puts_its_own_address_back(env, monkeypatch):
     assert prof["settings"]["env"]["ANTHROPIC_BASE_URL"] == "https://other.example.com/anthropic"
 
 
-def test_saving_the_vision_panel_does_not_wipe_what_another_writer_just_marked(env, monkeypatch):
-    """收尾审计（2026-12-06）：识图面板保存时 body 不带人工判定表 / 多模态名单，原先拿
-    锁外读到的旧快照把这两个键整键写回——与向导、方案模型表那两个写方一前一后时，别人
-    刚写进去的模型名被这份旧快照盖掉。对抗审计 W1 修了那两个写方，这是换了个写方的
-    同一个毛病。没带的键不进保存内容，盘上现值保留；带了才是整表替换。"""
-    from flask import Flask
-    from src import app_state as st
-    from src.harness import routes as rt
-    from src.harness import vision as vi
-    app = Flask(__name__)
-    app.register_blueprint(rt.harness_bp)
-    app.config["TESTING"] = True
-    _cfg(monkeypatch, {"harness_vision": {"enabled": False, "model": "m",
-                                          "mm_user": {"someone-marked": True},
-                                          "mm_extra": ["someone-extra"]}})
-    # 保存之前读到的快照里还没有这两样（面板先读、向导后写）；保存之后再读就是现值
-    real_load, real_save, saved = vi._vision_load, vi._vision_save, []
-
-    def counting_save(cfg):
-        ok, err = real_save(cfg)
-        saved.append(1)
-        return ok, err
-
-    def load():
-        d = real_load()
-        if not saved:
-            d["mm_user"], d["mm_extra"] = {}, []
-        return d
-    monkeypatch.setattr(rt, "_vision_load", load)
-    monkeypatch.setattr(rt, "_vision_save", counting_save)
-
-    def on_disk():
-        with open(st.CONFIG_FILE, encoding="utf-8-sig") as f:
-            return json.load(f)["harness_vision"]
-    r = app.test_client().post("/api/harness/vision", json={"enabled": True, "model": "glm-x"})
-    j = r.get_json()
-    assert j["ok"], j
-    assert on_disk()["mm_user"] == {"someone-marked": True}, "面板保存把别人刚写的人工判定抹了"
-    assert on_disk()["mm_extra"] == ["someone-extra"]
-    # 回给前端的仍是完整的一份（取盘上的现值，不是那份旧快照）
-    assert j["vision"]["mm_user"] == {"someone-marked": True}
-    assert j["vision"]["mm_extra"] == ["someone-extra"]
-    # 面板真的提交了这两样：整表替换照旧
-    r = app.test_client().post("/api/harness/vision", json={
-        "enabled": True, "mm_user": {"a": True}, "mm_extra": ["b"]}).get_json()
-    assert r["vision"]["mm_user"] == {"a": True} and r["vision"]["mm_extra"] == ["b"]
-    assert on_disk()["mm_user"] == {"a": True} and on_disk()["mm_extra"] == ["b"]
-
-
 def test_apply_waits_while_a_switch_is_in_flight(env, monkeypatch):
     _settings(env)
     cd._write_profiles({"profiles": [{"name": "方案乙", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "b"}}}], "active": ""})
@@ -1050,7 +919,7 @@ def test_verify_sends_a_claude_client_user_agent(monkeypatch):
     内网 lanz 网关按 UA 白名单放行 Anthropic 协议：`Python-urllib/*` 一律
     403 `Anthropic protocol is restricted to Claude clients`。verify() 把所有
     403 归成 bad_key，于是**正确的密钥被报成「密钥不对或没有权限」**，用户没有任何
-    线索。vision_mcp / skills_repo / routes.py 三处早就是这个口径，本模块漏了。
+    线索。skills_repo / routes.py 两处早就是这个口径，本模块漏了。
 
     走真 `_open`（不换替身），拿一个假 HTTP handler 接住请求——断言的是实际发出去
     的请求头，不是实现里有没有写那行代码。"""
@@ -1388,7 +1257,7 @@ def test_reconnecting_updates_the_wizard_entry_even_after_a_rename(env):
     assert _rename(env, "DeepSeek", "我家")["ok"] is True
     m = env.client.post("/api/claude/profiles/models", json={
         "name": "我家", "default_model": "deepseek-flash",
-        "models": [{"id": "deepseek-flash", "ctx": 500000, "vision": True},
+        "models": [{"id": "deepseek-flash", "ctx": 500000},
                    {"id": "mine", "ctx": 128000}]}).get_json()
     assert m["ok"] is True, m
     tag = lc.model_catalog()[0]["tag"]

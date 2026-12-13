@@ -107,7 +107,7 @@ def panel(tmp_path, monkeypatch):
     from src.doc import doc_tools as _dt
     monkeypatch.setattr(_dt, "runtime_root", lambda: str(tmp_path / "offline_runtime"))
     cd._last_applied_profile["name"] = None
-    _cfg({"harness_vision": {"enabled": False, "model": "glm-5.3-flash"}, "harness_roles": None})
+    _cfg({"harness_roles": None})
     saved = dict(mt._meta)
     monkeypatch.setattr(mt, "_META_FILE", str(tmp_path / "claude_harness.json"))
     monkeypatch.setattr(mt, "_meta_loaded", False)

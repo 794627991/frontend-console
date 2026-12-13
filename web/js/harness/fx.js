@@ -6,7 +6,6 @@ import { _hgFmtDur } from './hist.js';
 import { _hgPatchMissingCmds } from './tools.js';
 import { _hgQueueSync, queuePump } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
-import { _hgSpinShow } from './reducer.js';
   const _ACT_WORDS = ['思考中', '处理中', '分析中', '执行中', '检索中', '推理中'];
   function actStart(sinceMs) {
     if (_HG.activity) {
@@ -277,7 +276,7 @@ import { _hgSpinShow } from './reducer.js';
     let ctxMax = 0, realWin = 0;
     const mu = o.modelUsage || {};
     for (const k in mu) {
-      // 网关可能把子代理/识图等小窗模型与主模型一起报上来，取最大
+      // 网关可能把子代理等小窗模型与主模型一起报上来，取最大
       if (mu[k] && typeof mu[k].contextWindow === 'number'
           && mu[k].contextWindow > realWin) realWin = mu[k].contextWindow;
     }
@@ -312,7 +311,7 @@ import { _hgSpinShow } from './reducer.js';
     // 来源是 jsonl 真值时**不做坏数据丢弃**——跨方案后
     // used 可能合法超过当前窗口（大窗会话切小窗），这是必须显示的状态
     // （用户要知道自己已被拦）。累计口径坏数据来源是 result usage，
-    // 由 v4bridge 的 ctxLive 守卫与后端 !found 分支继续拦住。
+    // 由 v4paint.js 的用量守卫与后端 !found 分支继续拦住。
     if (used > guardMax && o.usedSource !== 'jsonl') return;
     _hgDrawCtxRing(used, ctxMax);
     // 只把真权威 o.badMax 落进记忆：guardMax 在缺 o.badMax 时回落到显示
@@ -356,7 +355,7 @@ import { _hgSpinShow } from './reducer.js';
         if (j.window > 0 && sid) {
           (_HG.ctxWinBy || (_HG.ctxWinBy = {}))[sid] = j.window;
         }
-        // 坏数据阈值同样按会话存（v4bridge 的 ctxLive 判坏要用）
+        // 坏数据阈值同样按会话存（v4paint.js 的用量守卫判坏要用）
         if (j.badMax > 0 && sid) {
           (_HG.ctxBadMaxBy || (_HG.ctxBadMaxBy = {}))[sid] = j.badMax;
         }
@@ -415,7 +414,7 @@ import { _hgSpinShow } from './reducer.js';
                      j.badMax > 0 ? j.badMax : 0, j.model || '',
                      j.usedSource || '');
           // busy 期也要把圆环重画到新真值上：只改 _HG.ctxRing 不重画的话，
-          // DOM 要等下一拍 v4bridge 的 tps 帧才更新
+          // DOM 要等下一拍投影状态帧（tps）才更新
           // ——容量卡/胶囊每拍读内存值已是新数，圆环还停在旧值，同屏矛盾。
           // 注意：估值（liveToks）不参与，圆环口径与卡/胶囊一致。
           _hgDrawCtxRing(_HG.ctxRing.used, _HG.ctxRing.max);
@@ -543,7 +542,6 @@ import { _hgSpinShow } from './reducer.js';
     _hgSendBtn.setAttribute('aria-label', b ? '停止生成' : '发送');
     _hgStateEl.textContent = b ? '' : (_HG.alive ? '就绪' : '');
     _hgInputState();   // 输入框提示按运行态/子代理/协作等待派生
-    _hgSpinShow(b);    // 消息流底 ZCode 式 spinner 行（正在执行…）
     if (b) actStart(sinceMs);
     else {
       // 多方案并存：「先压缩再切」——压缩回合结束后重试那次被窗口拦下的切换。只取一次：

@@ -165,11 +165,11 @@ function rosterEditor(j, groups) {
     const defaults = j.defaults || [];
     const ov = document.createElement('div');
     ov.className = 'hg-modal-ov';
-    ov.innerHTML = '<div class="hg-modal hg-modal-vision hg-roster">' +
+    ov.innerHTML = '<div class="hg-modal hg-modal-cfg hg-roster">' +
         '<div class="hg-modal-title"><span class="hg-roster-tico">' + ICO16.users +
           '</span>编队 · 团队岗位</div>' +
         '<div class="hg-modal-body">' +
-          '<div class="hg-vision-hint">岗位是团队的常设角色。团队一开工，这里的岗位全部就位；' +
+          '<div class="hg-cfg-hint">岗位是团队的常设角色。团队一开工，这里的岗位全部就位；' +
             '岗位配了方案 / 模型的，成员用那一家，没配的跟负责人。<b>保存后，下一次拉起成员按新编队来</b>；' +
             '已经在跑的成员不变。</div>' +
           '<div class="hg-roster-table">' +

@@ -57,11 +57,11 @@ def test_doc_brief_is_injected_into_every_session():
 def test_doc_brief_is_in_bridge_fingerprint():
     """并进指纹——否则升级后本版之前启动的活会话不热更，规矩吃不到。"""
     from src.harness import bridges
-    a = bridges._bridge_fp("m")
+    a = bridges._bridge_fp()
     orig = bridges.doc_bridge_text
     try:
         bridges.doc_bridge_text = lambda: orig() + "X"
-        b = bridges._bridge_fp("m")
+        b = bridges._bridge_fp()
     finally:
         bridges.doc_bridge_text = orig
     assert a != b, "_bridge_fp 不含 doc_bridge_text：升级后活会话不会换新词"

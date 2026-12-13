@@ -70,8 +70,6 @@ def _get_or_create(sid):
 
 def _gc_loop():
     """闲置回收：活进程闲置超阈 kill（元数据/缓冲保留）。60s 一轮，daemon。
-    识图会话不参与回收——它是常驻配角，被回收后主会话发消息会
-    突然找不到人（peer 名字消失）。
     内存批（用户定调「可点开 ≠ 永久驻留」）：闲置会话的三份重缓冲在此
     延迟回收——① v4 投影 feed（v4hub.v4_reap_idle，无订阅者 + 宽限无
     落账才收，重开走既有冷建链）② readmodel 事实表（真源=磁盘，下次
@@ -92,8 +90,6 @@ def _gc_loop():
             with _sessions_lock:
                 objs = list(_sessions.values())
             for s in objs:
-                if getattr(s, "is_vision", False) or getattr(s, "hidden", False):
-                    continue
                 if s.alive and not s.busy and (now - s.last_active) > _IDLE_KILL_S * 1000:
                     s.kill_proc()
             # ① v4 feed 闲置回收（订阅者在场/活跃 feed 恒受保护）
@@ -112,9 +108,6 @@ def _gc_loop():
                 _now_s = time.time()
                 with _models_lock:
                     for s in objs:
-                        if getattr(s, "is_vision", False) \
-                                or getattr(s, "hidden", False):
-                            continue
                         if s.busy or s.alive:
                             continue
                         _sid = getattr(s, "sid", None)

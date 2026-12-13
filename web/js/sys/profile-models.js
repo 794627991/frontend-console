@@ -1,7 +1,7 @@
 // ============================================================
 // 设置页方案卡里的模型表（多方案并存，用户令）
 // ------------------------------------------------------------
-// 一个方案 = 一家供应商 + 它自己的模型表。这里改的是每个模型的窗口大小与是否识图，
+// 一个方案 = 一家供应商 + 它自己的模型表。这里改的是每个模型的窗口大小，
 // 可以添加模型、指定默认模型；保存走 POST /api/claude/profiles/models（只动这个方案
 // 自己的记录）。改了对新起的会话生效——用着这个方案的会话下次发送时按新配置重启。
 // 模型菜单、切换预检、上下文圆环用的窗口都读这份表。
@@ -13,8 +13,6 @@ import { _hgWinTag } from '../harness/base.js';
 // <profile-models-rules>
 // 纯函数（不碰 DOM）。tests/js/profile-models.test.mjs 按标记切出这一段直接测行为
 // （_hgWinTag 不在本段里，测试从 harness/base.js 的 <model-pick-rules> 段切出来一并注入）。
-const PM_VISION = [['', '未设置'], ['yes', '是'], ['no', '否']];   // 列宽不到 100px，文案要短；说明在 title 与表下的提示里
-
 // 窗口的写法：tokens 整数，或 1M / 256K / 500K 这类简写（M 按 1000×1000、K 按 1000，
 // 与模型表模板里多数值同一种进位）
 function pmParseWin(s) {
@@ -42,7 +40,7 @@ function _pmOrigStr(ctx) {
   return ctx == null || ctx === '' ? '' : String(ctx);
 }
 
-// rows：界面上一行一行读出来的 [{id, ctx, vision, dflt, orig?}] → 提交给后端的 body。
+// rows：界面上一行一行读出来的 [{id, ctx, dflt, orig?}] → 提交给后端的 body。
 // orig = 这一行的窗口在后端的原值（字符串），没有时按「用户填的就是要存的」走。
 // 返回 {name, models, default_model, err, focus}：err 非空 = 不能提交（focus 指出是哪一行）。
 function pmCollect(name, rows) {
@@ -64,10 +62,9 @@ function pmCollect(name, rows) {
     if (ctx < 0) { err = '模型「' + id + '」的窗口写法不认识——填 tokens 整数，或 1M / 256K 这种'; focus = i; return; }
     if (ctx && ctx < 1000) { err = '模型「' + id + '」的窗口太小了（不到 1000 tokens）——单位是 tokens，可以写 1M / 256K'; focus = i; return; }
     if (ctx > PM_WIN_MAX) { err = '模型「' + id + '」的窗口不能超过 1M（1000000）——这是 Claude Code 认的窗口上限，再大它也不按那个数运行'; focus = i; return; }
-    const vision = r.vision === 'yes' ? true : r.vision === 'no' ? false : null;
     if (!first) first = id;
     if (r.dflt) picked = id;
-    models.push({ id, ctx, vision });
+    models.push({ id, ctx });
   });
   if (!err && !models.length) err = '至少留一个模型——这个方案的模型菜单里要能选到东西';
   // 没勾默认（或勾的那行被删了）：取第一个
@@ -76,15 +73,11 @@ function pmCollect(name, rows) {
 // </profile-models-rules>
 
 function _pmRowHtml(r, i, seq) {
-  const v = r.vision === true ? 'yes' : r.vision === false ? 'no' : '';
   return `<div class="pm-row" data-pm-i="${i}">
     <input autocomplete="off" type="text" class="dd-input pm-id" data-pm-id value="${esc(r.id || '')}"
            placeholder="模型名（供应商给的 ID）" spellcheck="false">
     <input autocomplete="off" type="text" class="dd-input pm-ctx" data-pm-ctx data-orig="${esc(_pmOrigStr(r.ctx))}" value="${esc(pmFmtWin(r.ctx))}"
            placeholder="未设置" spellcheck="false" title="上下文窗口大小：tokens 整数，或 1M / 500K / 256K 这种（1M = 1000000，最大就是 1M）。留空 = 未设置（按保守值算，宁可早压缩）">
-    <select class="dd-input pm-vision" data-pm-vision title="这个模型能不能读图。未设置 = 自动判定；拿不准就别动">
-      ${PM_VISION.map(([val, txt]) => `<option value="${val}"${val === v ? ' selected' : ''}>${txt}</option>`).join('')}
-    </select>
     <label class="pm-dflt" title="这个方案新建会话、没选模型时用它"><input type="radio" name="pm-dflt-${seq}" data-pm-dflt${r.dflt ? ' checked' : ''}><span>默认</span></label>
     <button class="btn ghost icon-btn" data-pm-del title="从模型表里移除这一行" style="flex-shrink:0;">✕</button>
   </div>`;
@@ -98,7 +91,6 @@ function _pmRead(host) {
       id: row.querySelector('[data-pm-id]').value,
       ctx: ctxEl.value,
       orig: ctxEl.dataset.orig || '',
-      vision: row.querySelector('[data-pm-vision]').value,
       dflt: row.querySelector('[data-pm-dflt]').checked,
     };
   });
@@ -110,22 +102,22 @@ let _pmSeq = 0;
 // onSaved()：保存成功后的回调（settings.js 重拉方案列表）；onDirty()：用户改了表单（收起时要问）
 function mountProfileModels(host, p, onSaved, onDirty) {
   const seq = ++_pmSeq;
-  const rows = (p.models || []).map(m => ({ id: m.id, ctx: m.ctx, vision: m.vision, dflt: !!m.default }));
-  if (!rows.length) rows.push({ id: '', ctx: '', vision: null, dflt: true });
+  const rows = (p.models || []).map(m => ({ id: m.id, ctx: m.ctx, dflt: !!m.default }));
+  if (!rows.length) rows.push({ id: '', ctx: '', dflt: true });
   host.innerHTML = `<div class="pm-table" data-pm-host>
-    <div class="pm-head"><span>模型</span><span>窗口（tokens）</span><span>识图</span><span>默认</span><span></span></div>
+    <div class="pm-head"><span>模型</span><span>窗口（tokens）</span><span>默认</span><span></span></div>
     <div data-pm-rows>${rows.map((r, i) => _pmRowHtml(r, i, seq)).join('')}</div>
     <div class="pm-acts">
       <button class="btn ghost" data-pm-add>＋ 添加模型</button>
       <button class="btn primary" data-pm-save>保存模型表</button>
-      <span class="pm-tip">窗口留空 = 未设置（按保守值，宁可早压缩）；识图未设置 = 自动判定。保存后对新起的会话生效。</span>
+      <span class="pm-tip">窗口留空 = 未设置（按保守值，宁可早压缩）。保存后对新起的会话生效。</span>
     </div>
   </div>`;
   const table = host.querySelector('[data-pm-host]');
   const rowsEl = host.querySelector('[data-pm-rows]');
   const add = (r) => {
     const i = rowsEl.querySelectorAll('[data-pm-i]').length;
-    rowsEl.insertAdjacentHTML('beforeend', _pmRowHtml(r || { id: '', ctx: '', vision: null, dflt: false }, i, seq));
+    rowsEl.insertAdjacentHTML('beforeend', _pmRowHtml(r || { id: '', ctx: '', dflt: false }, i, seq));
     rowsEl.lastElementChild.querySelector('[data-pm-id]').focus();
   };
   host.querySelector('[data-pm-add]').onclick = () => { add(); if (onDirty) onDirty(); };
@@ -167,7 +159,6 @@ function mountProfileModels(host, p, onSaved, onDirty) {
       row.querySelector('[data-pm-id]').value = '';
       row.querySelector('[data-pm-ctx]').value = '';
       delete row.querySelector('[data-pm-ctx]').dataset.orig;   // 这一行已经不是原来那个模型了
-      row.querySelector('[data-pm-vision]').value = '';
       row.querySelector('[data-pm-id]').focus();
     } else {
       const idx = rowsNow.indexOf(row);

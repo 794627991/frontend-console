@@ -11,12 +11,12 @@ ZCode 的做法（它的内置表 resources/config/provider/zcode-builtin.json�
 
   · PROVIDERS  内置模板表。Claude Code 只认 Anthropic Messages 协议，所以只收提供
                Anthropic 兼容端点的国内供应商；地址、密钥页、模型清单取自 ZCode 内置表
-               （revision 47），上下文窗口与识图能力按它给各模型标的
+               （revision 47），上下文窗口按它给各模型标的
   · plan_env   档位映射规则：旗舰模型顶 主模型 / Opus，中档顶 Sonnet，轻快模型顶
                Haiku / Flash / Fable / 子代理（档位是别名，见 claude_default._MODEL_SLOTS）；
                上下文窗口按主模型。写出来就是一份完整的 env
   · 连接       先拿密钥对主模型发一条最小的消息请求，不通就不写（错误翻译成人话）；
-               通了才整份配好——settings.json 的 env、识图端点与密钥、存成一个方案
+               通了才整份配好——settings.json 的 env、存成一个方案
                并激活。切换本身复用 claude_default 的方案切换（代理联动、会话续命
                都在里面），不另写一套
 
@@ -37,13 +37,11 @@ import urllib.request
 #   key_url          密钥管理页（界面上「获取密钥」指过去）
 #   flagship / mid / fast / sub   旗舰 / 中档 / 轻快 / 子代理 四个档各用哪个模型；
 #                   mid、sub 缺省分别落到 flagship、fast
-#   vision           识图用哪个模型（空 = 这家不给识图配置）
 #   ctx              主模型的上下文窗口（tokens）
-#   models           这家每个模型的 (模型名, 上下文窗口, 是否识图)——ZCode 给各模型
-#                   标的属性；False 是它明确标了不支持。方案的模型表缺省从这里来
-#                   （launch_cfg.profile_models），用户可以按模型改
+#   models           这家每个模型的 (模型名, 上下文窗口)——ZCode 给各模型标的窗口；
+#                   方案的模型表缺省从这里来（launch_cfg.profile_models），用户可以按模型改
 #   recommend        界面上的推荐标记；note 是一句话介绍
-# 窗口与识图：ZCode 给各模型标的属性——1M 是它的缺省值；kimi-k2.7-code 与
+# 窗口：ZCode 给各模型标的——1M 是它的缺省值；kimi-k2.7-code 与
 # step-3.7-flash 是 262144，所以阶跃的子代理档不用轻快模型（子代理的上下文长短不可控）。
 # 1M 一律写十进制 1000000：ZCode 把 Kimi 的 1M 标成 1048576（二进制 1M）、豆包的标成
 # 1024000（1000×1024），这里不照抄——Claude Code 认的窗口上限是 1000000
@@ -54,74 +52,74 @@ PROVIDERS = (
      "base_url": "https://api.deepseek.com/anthropic",
      "key_url": "https://platform.deepseek.com/api_keys",
      "flagship": "deepseek-v4-pro", "mid": "", "fast": "deepseek-flash",
-     "vision": "deepseek-flash", "ctx": 1000000,
-     "models": (("deepseek-v4-pro", 1000000, False), ("deepseek-flash", 1000000, True)),
+     "ctx": 1000000,
+     "models": (("deepseek-v4-pro", 1000000), ("deepseek-flash", 1000000)),
      "note": "注册即送额度、价格便宜——第一次用推荐选它"},
 
     {"id": "bigmodel", "name": "智谱 BigModel",
      "base_url": "https://open.bigmodel.cn/api/anthropic",
      "key_url": "https://bigmodel.cn/coding-plan/personal/overview",
      "flagship": "GLM-5.4", "mid": "GLM-5.3", "fast": "GLM-5.3-Flash",
-     "vision": "GLM-5.3-Flash", "ctx": 1000000,
-     "models": (("GLM-5.4", 1000000, True), ("GLM-5.3", 1000000, True),
-                ("GLM-5.3-Flash", 1000000, True)),
+     "ctx": 1000000,
+     "models": (("GLM-5.4", 1000000), ("GLM-5.3", 1000000),
+                ("GLM-5.3-Flash", 1000000)),
      "note": "GLM 系列；有 Coding Plan 套餐（按量付费的密钥在 bigmodel.cn 的 API Keys 页）"},
 
     {"id": "kimi", "name": "Kimi",
      "base_url": "https://api.moonshot.cn/anthropic",
      "key_url": "https://platform.kimi.com/console/api-keys",
      "flagship": "kimi-k3.1-pro", "mid": "kimi-k3", "fast": "kimi-k2.7-code", "sub": "kimi-k3",
-     "vision": "kimi-k2.7-code", "ctx": 1000000,
+     "ctx": 1000000,
      # ZCode 内置表把 k3 / k3-256k / kimi-k2.7-code-highspeed 标为停用，不列
-     "models": (("kimi-k3.1-pro", 1000000, True), ("kimi-k3.1-pro-highspeed", 1000000, True),
-                ("kimi-k3", 1000000, True), ("kimi-k2.7-code", 262144, True),
-                ("kimi-k2.6", 262144, True)),
+     "models": (("kimi-k3.1-pro", 1000000), ("kimi-k3.1-pro-highspeed", 1000000),
+                ("kimi-k3", 1000000), ("kimi-k2.7-code", 262144),
+                ("kimi-k2.6", 262144)),
      "note": "月之暗面 Moonshot 的 Kimi 系列，长上下文"},
 
     {"id": "minimax", "name": "MiniMax",
      "base_url": "https://api.minimaxi.com/anthropic",
      "key_url": "https://platform.minimaxi.com/console/access?tab=api-keys",
      "flagship": "MiniMax-M3.1-Flash", "mid": "MiniMax-M3.1-Flash", "fast": "MiniMax-M3.1-Flash",
-     "vision": "MiniMax-M3.1-Flash", "ctx": 1000000,
-     "models": (("MiniMax-M3.1-Flash", 1000000, True),
-                ("MiniMax-M3.1-Flash-Preview", 1000000, True)),
+     "ctx": 1000000,
+     "models": (("MiniMax-M3.1-Flash", 1000000),
+                ("MiniMax-M3.1-Flash-Preview", 1000000)),
      "note": "MiniMax M 系列"},
 
     {"id": "qwen", "name": "阿里云百炼",
      "base_url": "https://dashscope.aliyuncs.com/apps/anthropic",
      "key_url": "https://bailian.console.aliyun.com/cn-beijing?tab=model",
      "flagship": "qwen3.8-max", "mid": "qwen3.8-max", "fast": "qwen3.8-flash",
-     "vision": "qwen3.8-flash", "ctx": 1000000,
-     "models": (("qwen3.8-max", 1000000, True), ("qwen3.8-flash", 1000000, True)),
+     "ctx": 1000000,
+     "models": (("qwen3.8-max", 1000000), ("qwen3.8-flash", 1000000)),
      "note": "通义千问 Qwen 系列；阿里云账号通用"},
 
     {"id": "volcengine", "name": "火山方舟",
      "base_url": "https://ark.cn-beijing.volces.com/api/compatible",
      "key_url": "https://ark.volcengine.com/region:cn-beijing/apikey",
      "flagship": "doubao-seed-2-1-pro-260915", "mid": "doubao-seed-2-1-pro-260915",
-     "fast": "doubao-seed-2-1-lite-260915", "vision": "doubao-seed-2-1-lite-260915",
+     "fast": "doubao-seed-2-1-lite-260915",
      "ctx": 1000000,
-     "models": (("doubao-seed-2-1-pro-260915", 1000000, True),
-                ("doubao-seed-2-1-lite-260915", 1000000, True),
-                ("doubao-seed-evolving", 1000000, True),
-                ("doubao-seed-2-1-turbo-260628", 256000, True)),
+     "models": (("doubao-seed-2-1-pro-260915", 1000000),
+                ("doubao-seed-2-1-lite-260915", 1000000),
+                ("doubao-seed-evolving", 1000000),
+                ("doubao-seed-2-1-turbo-260628", 256000)),
      "note": "字节跳动的豆包 Seed 系列（按量付费的 API Key）"},
 
     {"id": "stepfun", "name": "阶跃星辰",
      "base_url": "https://api.stepfun.com",
      "key_url": "https://platform.stepfun.com/interface-key",
      "flagship": "step-5-preview", "mid": "step-5-preview", "fast": "step-3.7-flash",
-     "sub": "step-5-preview", "vision": "step-3.7-flash", "ctx": 1000000,
-     "models": (("step-5-preview", 1000000, True), ("step-3.7-flash", 262144, True)),
+     "sub": "step-5-preview", "ctx": 1000000,
+     "models": (("step-5-preview", 1000000), ("step-3.7-flash", 262144)),
      "note": "Step 系列（按量付费的 API Key）"},
 
     {"id": "mimo", "name": "小米 MiMo",
      "base_url": "https://api.xiaomimimo.com/anthropic",
      "key_url": "https://platform.xiaomimimo.com/",
      "flagship": "mimo-v2.6-pro", "mid": "mimo-v2.6-pro", "fast": "mimo-v2.6-flash",
-     "vision": "mimo-v2.6-flash", "ctx": 1000000,
-     "models": (("mimo-v2.6-pro", 1000000, True), ("mimo-v2.6-flash", 1000000, True),
-                ("mimo-v2.5", 1000000, True), ("mimo-v2.5-pro", 1000000, False)),
+     "ctx": 1000000,
+     "models": (("mimo-v2.6-pro", 1000000), ("mimo-v2.6-flash", 1000000),
+                ("mimo-v2.5", 1000000), ("mimo-v2.5-pro", 1000000)),
      "note": "小米 MiMo 系列"},
 )
 
@@ -177,7 +175,7 @@ def find(pid, cd=None):
 def models_of(t):
     """这家用到的模型（去重，保持先后）。"""
     out = []
-    for m in (t.get("flagship"), t.get("mid"), t.get("fast"), t.get("sub"), t.get("vision")):
+    for m in (t.get("flagship"), t.get("mid"), t.get("fast"), t.get("sub")):
         m = str(m or "").strip()
         if m and m not in out:
             out.append(m)
@@ -193,8 +191,8 @@ def plan_env(t, key, slots=None):
     mid = str(t.get("mid") or "").strip() or flagship
     fast = str(t.get("fast") or "").strip() or flagship
     sub = str(t.get("sub") or "").strip() or fast
-    # haiku 默认跟 fast（内置模板全都这样）；模板可以单独给 "haiku" 覆盖——给了识图模型的模板
-    # 小任务档用识图模型 Lanz-Medium-V，与它那份 gateway.MODELS 的映射逐键一致
+    # haiku 默认跟 fast（内置模板全都这样）；模板可以单独给 "haiku" 覆盖——可裁剪域的
+    # 网关模板单独给了，与它那份 gateway.MODELS 的映射逐键一致
     # （两条路配出来不能打架，测试钉着）。
     haiku = str(t.get("haiku") or "").strip() or fast
     by = {"main": flagship, "opus": flagship, "sonnet": mid, "haiku": haiku,
@@ -244,7 +242,7 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 # **验证与列模型的请求必须自称 Claude 客户端**（用户实锤：网关粘贴
 # 正确密钥仍报「密钥不对或没有权限」）。网关按 UA 白名单放行 Anthropic
 # 协议——`Python-urllib/*` 一律 403 `Anthropic protocol is restricted to Claude
-# clients`（vision_mcp / skills_repo / routes.py 三处早已是这个口径，本模块漏了）。
+# clients`（skills_repo / routes.py 两处早已是这个口径，本模块漏了）。
 # verify() 把所有 403 归成 bad_key，于是正确密钥被报成错密钥，用户无从判断。
 # 同一个 UA 发给外部供应商也无害：Anthropic 兼容端点不按 UA 鉴权。
 _API_UA = "claude-cli/2.0.0 (external, cli)"
@@ -438,7 +436,7 @@ def _public(t, cur_base):
     return {"id": t["id"], "name": t["name"], "base_url": t["base_url"],
             "key_url": t.get("key_url") or "", "models": models_of(t),
             "flagship": t.get("flagship") or "", "fast": t.get("fast") or "",
-            "vision": t.get("vision") or "", "ctx": int(t.get("ctx") or 0),
+            "ctx": int(t.get("ctx") or 0),
             "note": t.get("note") or "", "recommend": bool(t.get("recommend")),
             "current": bool(cur) and cur == str(t["base_url"]).rstrip("/")}
 
@@ -449,81 +447,6 @@ def _free_name(base, profiles):
     while any(p.get("name") == "%s（%d）" % (base, n) for p in profiles):
         n += 1
     return "%s（%d）" % (base, n)
-
-
-def _same_origin(a, b):
-    """两个地址是不是同一台服务器（协议 + 主机 + 端口，不分大小写）。"""
-    try:
-        pa, pb = urllib.parse.urlparse(str(a or "")), urllib.parse.urlparse(str(b or ""))
-    except Exception:
-        return False
-    return bool(pa.netloc) and (pa.scheme.lower(), pa.netloc.lower()) == (pb.scheme.lower(), pb.netloc.lower())
-
-
-def _vision_section(cd, t):
-    """向导方案携带的识图配置；None = 不带节（切换时按「本方案从没配过识图」清残留、
-    回落 settings 同源 + 默认模型）。
-
-    模板给了识图模型：模型用它，端点与密钥**留空**——识图与主会话同源（vision_mcp._endpoints：
-    配置留空就去读 settings.json 的 ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN）。早前把
-    端点和密钥也抄一份进 config.json：密钥多落一处，换家时上一家的识图配置还会被带走
-    （实测：密钥多落一处，换家时上一家的识图配置还会被带走）。开关沿用用户现值——他在识图面板里关掉的，不替他打开；
-    从没配过识图的（新用户）默认开：连上就能识图。
-
-    keep_vision：网关上哪个模型能识图由用户在识图面板定，模板不替他改——
-    现配置的端点就是网关（或留空、同源）时原样带走；指向别家（外部供应商）就不带：
-    带了等于切到网关之后，图片还带着外部密钥发往外部。
-
-    **用户已经配过、且端点指向本网关时，用户那份优先**（用户令）：
-    模板给的识图模型只是个缺省；用户改过（如把识图模型换成别的一个、开了开关）就
-    照用户的来。keep_vision 的模板 vision 只用于「用户从没配过」时的起步。
-    **用户那份指向别家（外部供应商）时不带节**——带了等于切到网关之后，图片还带着
-    外部密钥发往外部（复现实锤）。"""
-    prev = cd._harness_vision_user_read()
-    prev_same = prev is not None and (not prev.get("base_url")
-                                      or _same_origin(prev["base_url"], t.get("base_url")))
-    if t.get("vision"):
-        if t.get("keep_vision"):
-            # 用户配过的、同源的：原样带走（他的模型与开关优先）
-            return prev if prev_same else (
-                None if prev is not None else
-                {"enabled": True, "model": str(t["vision"]), "mcp_prompt": "",
-                 "base_url": "", "api_key": ""})
-        return {"enabled": True if prev is None else bool(prev.get("enabled")),
-                "model": str(t["vision"]),
-                "mcp_prompt": (prev or {}).get("mcp_prompt", ""),
-                "base_url": "", "api_key": ""}
-    if t.get("keep_vision") and prev is not None:
-        return prev if prev_same else None
-    return None
-
-
-def _write_mm_user(t):
-    """把模板给各模型标的识图结论写进人工判定表（config.json 的 harness_vision.mm_user
-    ——判定链最高优先级，全局按模型名）。不写的话运行时只能靠起进程探测或名字正则，
-    GLM-5.3-Flash 这类名字里没有 vl 的识图模型会被判成不识图。keep_vision 的那一家
-    （keep_vision 那家）不写：那上面哪个模型能识图由用户在识图面板定。写失败静默（识图仍有
-    探测兜底，不该让连接失败）。"""
-    if t.get("keep_vision"):
-        return
-    ms = t.get("models")
-    if not isinstance(ms, (list, tuple)):
-        return
-    try:
-        from . import vision as _v
-
-        def _merge(cur):
-            # cur 是锁内现读的整表：只改模板点名的这些模型名，别的写方刚标的不碰
-            for m in ms:
-                try:
-                    mid, vision = str(m[0]).strip().lower(), m[2]
-                except (TypeError, IndexError):
-                    continue
-                if mid and vision is not None:
-                    cur[mid] = bool(vision)
-        _v._vision_update("mm_user", _merge)
-    except Exception:
-        pass
 
 
 def register(bp, cd):
@@ -594,9 +517,6 @@ def register(bp, cd):
             # 认不出的话，重连会多出一条、改过名的那条成孤儿。名字被用户手动存的方案
             # 占着、这家又没建过时不覆盖——「DeepSeek」「Kimi」正是人最爱起的名字
             prof = {"name": name, "settings": cur, "provider": t["id"]}
-            vs = _vision_section(cd, t)
-            if vs is not None:
-                prof["harness_vision"] = vs
             renamed = ""
             own = next((p for p in d["profiles"] if _same_vendor(p, t)), None)
             if own is not None:
@@ -634,7 +554,6 @@ def register(bp, cd):
             return cd.jsonify({"ok": False, "err": err})
         if applied:
             cd._last_applied_profile["name"] = name
-            _write_mm_user(t)
         notice = ("已有同名的手动方案，没有动它；这次的配置存成了「%s」" % renamed) if renamed else ""
         if verified:
             # 连上了再核一遍模型清单：清单里一个模板模型都没有时不拦（这个接口不一定准），

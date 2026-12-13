@@ -204,7 +204,7 @@ def test_every_plugin_declares_valid_exports():
     for priv in ("doc_api", "doc_anchor"):
         assert priv not in exports_map["doc"], f"doc 私有模块 {priv} 不应放进 EXPORTS"
     for priv in ("transcript", "v4hub", "v4feed", "v4proto", "bridges", "models", "prompts",
-                 "vision", "askmcp", "audit", "subagent_projection", "subagent_readmodel",
+                 "askmcp", "audit", "subagent_projection", "subagent_readmodel",
                  "devtools_cdp"):          # CDP 闸门只放 ai_browser，不对外导出
         assert priv not in exports_map["harness"], f"harness 私有模块 {priv} 不应放进 EXPORTS"
     for priv in ("config", "sso", "worker", "quota", "menu"):

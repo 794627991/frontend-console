@@ -45,7 +45,7 @@ PERM = (os.environ.get("HARNESS_PERM") or "auto").strip()
 # Agent Teams（用户令）：团队工具挂在本
 # server 里，不另起进程（原因见 team/mcp.py）。HARNESS_TEAM_ROLE 由 --mcp-config
 # 注入：lead = 团队负责人的会话（列负责人版工具），member = 团队成员的会话（列
-# 成员版），没开团队 / 识图后台会话不写。这里只决定列哪些工具，鉴权在后端按会话 sid 做。
+# 成员版），没开团队不写。这里只决定列哪些工具，鉴权在后端按会话 sid 做。
 # HARNESS_ASK=0：成员会话不提供 ask_user——用户看不到成员的输出，成员有要问的
 # 写进 team_report 由负责人转达。
 TEAM_ROLE = (os.environ.get("HARNESS_TEAM_ROLE") or "").strip()

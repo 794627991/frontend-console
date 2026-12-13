@@ -323,11 +323,11 @@ def test_mutation_cocktail_is_reported(sandbox):
 
 @needs_node
 def test_mutation_legacy_dynamic_accessor_is_reported(sandbox):
-    """`_g('x')`（classic 时代 v4bridge 的全局取用器）回来 → dynRefs；
+    """`_g('x')`（classic 时代的全局取用器）回来 → dynRefs；
     回归受控入口 regress.js 自己按名字挂 window，是唯一例外（不许被误报）。"""
-    _append(sandbox, "harness/v4bridge.js", "console.log(_g('esc'));")
+    _append(sandbox, "harness/legacy-probe.js", "console.log(_g('esc'));")
     p = js_graph.analyze(str(sandbox.parent))["problems"]
-    assert [x for x in p.get("dynRefs", []) if x[0] == "js/harness/v4bridge.js"], _fmt(p)
+    assert [x for x in p.get("dynRefs", []) if x[0] == "js/harness/legacy-probe.js"], _fmt(p)
     assert not [x for x in p.get("dynRefs", []) if x[0] == "js/regress.js"], _fmt(p)
 
 

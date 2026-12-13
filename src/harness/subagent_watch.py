@@ -107,7 +107,7 @@ def _push_file(s, fp, aid, force=False, reconcile=False):
     喂入必须全量行（子代理转写里 api-request-blob 单行可达数百 KB，
     截尾直接把增量起点跳到文件尾=整段业务行（工具/
     收尾 handback）永久丢失，feed 冻结在中途（state.final 永空、前端
-    秒表永跑）。V3 无此问题（回放走 /subagent_replay 全量文件）。
+    秒表永跑）。整份读转写文件的回放没有这个问题。
 
     force=True：绕过新鲜窗（订阅时刻的对账自愈用——冻结 feed 重开 pane
     时全量重推一轮，uuid 去重保证幂等）。

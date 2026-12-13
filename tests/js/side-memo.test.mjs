@@ -252,7 +252,7 @@ test('恢复入口的接线：每处都在，改掉任何一处上面跑的就�
   // 切回会话那一刻（switchTo 末尾）调它，排在文档标签的恢复之后
   const sessCall = /DocView\.restoreForSession\(sid\);\n    \} catch \(_\) \{\}\n[\s\S]*?\n    try \{ _subRestoreForSession\(sid\); \} catch \(_\) \{\}\n/;
   assert.match(SESS, sessCall);
-  assert.match(SESS, /import \{ _subReset, _subRestoreForSession \} from '\.\/subpane\.js';/);
+  assert.match(SESS, /import \{ _subActiveBySidForget, _subReset, _subRestoreForSession \} from '\.\/subpane\.js';/);
   const noCall = SESS.replace('    try { _subRestoreForSession(sid); } catch (_) {}\n', '');
   assert.notEqual(noCall, SESS);
   assert.doesNotMatch(noCall, sessCall);

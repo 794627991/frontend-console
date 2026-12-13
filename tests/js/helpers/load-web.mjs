@@ -10,12 +10,18 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BARE, isBare } from '../../../tools/web-build/bare-names.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const WEB = pathToFileURL(path.join(ROOT, 'web', 'js')).href + '/';
 const STUBS = new Map();   // web/js 下的绝对路径 → 替身源码
 
 registerHooks({
+  resolve(spec, context, nextResolve) {
+    // 登记过的裸名（React 等）：页面上由 importmap 指到 vendor，这里指到同一份文件
+    if (isBare(spec)) return { url: pathToFileURL(path.join(ROOT, BARE[spec].slice(1))).href, shortCircuit: true };
+    return nextResolve(spec, context);
+  },
   load(url, context, nextLoad) {
     if (url.startsWith(WEB) && url.endsWith('.js') && !url.includes('/vendor/')) {
       const stub = STUBS.get(fileURLToPath(url));

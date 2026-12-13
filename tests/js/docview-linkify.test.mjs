@@ -10,9 +10,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import vm from 'node:vm';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const L = await import(pathToFileURL(path.join(HERE, '..', '..', 'web', 'js', 'doc', 'view', 'linkify.js')).href);
+const SRC = path.join(HERE, '..', '..', 'web', 'js', 'doc', 'view', 'linkify.js');
+const MAIN = path.join(HERE, '..', '..', 'web', 'js', 'harness', 'main.js');
 
 test('asDocPath：带目录的路径才算，裸文件名不算', () => {
   assert.equal(L.asDocPath('D:\\docs\\报告.docx').ok, true);
@@ -117,6 +121,18 @@ test('findBarePaths：句末标点不被吃进路径', () => {
   assert.equal(hits[0].path, 'D:\\a\\b.docx');
 });
 
+test('findBarePaths：全角的「！」「？」「：」紧跟在路径后面也认得出，标点不吃进路径', async () => {
+  for (const mark of ['！', '？', '：']) {
+    assert.deepEqual(L.findBarePaths('见 D:\\a\\b.docx' + mark + '后面的话').map(h => h.path), ['D:\\a\\b.docx'], mark);
+  }
+  // 对照：右边界里没有这三个（原先的写法）——紧跟其后就一个都认不出
+  const src = fs.readFileSync(SRC, 'utf8');
+  const KEY = '《》！？：]|$)';
+  assert.ok(src.includes(KEY), '对照的前提：找到右边界');
+  const old = await import('data:text/javascript;base64,' + Buffer.from(src.replace(KEY, '《》]|$)')).toString('base64'));
+  assert.deepEqual(old.findBarePaths('见 D:\\a\\b.docx！后面的话'), [], '对照：原先的右边界');
+});
+
 test('findBarePaths：带锚点的路径连锚点一起给出', () => {
   const hits = L.findBarePaths('看 D:\\a\\b.docx#p:3 那段');
   assert.equal(hits.length, 1);
@@ -141,6 +157,53 @@ test('findBarePaths：md / json 路径能命中（2026-12-04 用户令）', () =
 test('findBarePaths：重复调用不因正则 lastIndex 漂移', () => {
   const s = 'D:\\a\\1.docx';
   for (let i = 0; i < 3; i += 1) assert.equal(L.findBarePaths(s).length, 1, '第 ' + (i + 1) + ' 次');
+});
+
+test('逐词找：很长的中文正文在限定时间内答「有没有」——整段扫是平方级的，三万字要跑上好几秒', { timeout: 1500 }, () => {
+  // 正文里一个「. + 扩展名」都没有的：这是 AI 回复里的大多数，原先每一段都要平方级扫一遍
+  const para = '这一段是在说明改动的前因后果，没有任何文档路径，只是把一件事情从头到尾讲清楚，顺便把标点也带上。'.repeat(500);
+  assert.ok(para.length > 20000, '对照的前提：够长（' + para.length + ' 字）');
+  const t0 = Date.now();
+  assert.deepEqual(L.findBarePaths(para), []);
+  assert.deepEqual(L.findBarePaths(para + '\n' + para + '\t' + para), []);
+  assert.equal(L.mayHaveDocPath(para), false, '对照的前提：预筛说的也是没有');
+  assert.ok(Date.now() - t0 < 1000, '三次加起来不到一秒（实测 ' + (Date.now() - t0) + 'ms）');
+  // 预筛只放不漏：凡是该命中的形态它都放行——各种扩展名、大小写、前后贴着别的字
+  for (const ext of ['docx', 'DOC', 'xlsx', 'pdf', 'PNG', 'jpeg', 'JPG', 'gif', 'webp', 'svg', 'md', 'MD', 'txt', 'json']) {
+    assert.equal(L.mayHaveDocPath('见 D:\\a\\b.' + ext + ' 第 3 节'), true, ext);
+    assert.equal(L.mayHaveDocPath(para + ' 与 ./out/x.' + ext), true, ext + '：长正文末尾的');
+  }
+  // 没有这个形态的：预筛说不放，结果也确实是空
+  for (const s of ['', '报告在 a.docx 里', '见 D:\\a\\b.log 与 /x/y.py', 'a/b.md5 out/x.jsonl', '……', '没有句点的中文']) {
+    assert.equal(L.findBarePaths(s).length, 0, JSON.stringify(s));
+  }
+  assert.deepEqual([L.mayHaveDocPath(''), L.mayHaveDocPath(null), L.mayHaveDocPath('见 D:\\a\\b.log'), L.mayHaveDocPath('报告在 a.docx 里')],
+    [false, false, false, true]);
+});
+
+test('逐词找与整段找一个结果：词里贴着前后文、隔着各种空白的，命中的位置都指向原文里那个路径', () => {
+  const cases = [
+    ['见 D:\\docs\\book.xlsm 和 D:\\a\\deck.pptm', ['D:\\docs\\book.xlsm', 'D:\\a\\deck.pptm']],
+    ['先 D:\\a\\1.docx 再 D:\\b\\2.pdf 最后 /c/3.xlsx', ['D:\\a\\1.docx', 'D:\\b\\2.pdf', '/c/3.xlsx']],
+    ['见 D:\\a\\b.docx。', ['D:\\a\\b.docx']],
+    ['（D:\\a\\b.docx）和「./x y」', ['D:\\a\\b.docx']],
+    ['a/D:b.pdf:3:4', ['a/D:b.pdf']],
+    ['js  e.txt「 \n x\\y\\c.md#p:3 :b.pdf:3:4', ['x\\y\\c.md']],          // e.txt、b.pdf 都没有目录，不认
+    ['\u3000/home/u/a.pdf\t报告在 docs/审计/报告.md，数据见 out/result.json\n', ['/home/u/a.pdf', 'docs/审计/报告.md', 'out/result.json']],
+    ['https://example.com/x.docx 和 s://example.com/x.docx 都不是', []],
+    ['贴着标点（D:\\a\\b.docx），贴着括号', ['D:\\a\\b.docx']],
+  ];
+  for (const [s, want] of cases) {
+    const hits = L.findBarePaths(s);
+    assert.deepEqual(hits.map(h => h.path), want, JSON.stringify(s));
+    // 每个命中：从起点取这么长，正是去掉行号与锚点之后的那个路径；起点是它在原文里的位置
+    for (const h of hits) {
+      const raw = s.slice(h.index, h.index + h.length);
+      assert.equal(raw.replace(/#.*$/, '').replace(/:\d+(?::\d+)?$/, ''), h.path, JSON.stringify(s) + '：位置指向原文');
+      assert.equal(s.indexOf(h.path), h.index, JSON.stringify(s) + '：起点是它在原文里的位置');
+    }
+  }
+  assert.deepEqual(L.findBarePaths('看 D:\\a\\b.docx#p:3 那段').map(h => h.at), ['p:3'], '锚点跟着给');
 });
 
 // ---------------- 评审 B6（2026-11-26 a704 评审）----------------
@@ -203,4 +266,98 @@ test('a706 P3：带行号后缀的裸路径能命中，且 path 不含行号', (
   const hits3 = L.findBarePaths('打开 D:\\work\\b.xlsx:88 看看');
   assert.equal(hits3.length, 1);
   assert.equal(hits3[0].path, 'D:\\work\\b.xlsx');
+});
+
+
+// ---------------- 路径紧贴着前面的汉字 ----------------
+
+/** 变异体：改坏一处源码再加载（片段必须恰好出现一次）。 */
+async function mutant(src, from, to) {
+  assert.equal(src.split(from).length, 2, '变异没有命中：' + from.slice(0, 40));
+  const bad = src.replace(from, to);
+  return import('data:text/javascript;base64,' + Buffer.from(bad, 'utf8').toString('base64'));
+}
+
+test('路径紧贴着前面的汉字：汉字不当成目录名（「报告在docs/审计/报告.md」认出 docs/审计/报告.md），没剥之前的留作备选', async () => {
+  const one = (s) => {
+    const h = L.findBarePaths(s);
+    assert.equal(h.length, 1, JSON.stringify(s) + ' → ' + JSON.stringify(h.map((x) => x.path)));
+    return h[0];
+  };
+  const hit = one('报告在docs/审计/报告.md');
+  assert.deepEqual([hit.path, hit.alt, hit.index, hit.length], ['docs/审计/报告.md', '报告在docs/审计/报告.md', 3, 13]);
+  const anchored = one('（详见docs/x.md#p:3）');
+  assert.deepEqual([anchored.path, anchored.at, anchored.alt], ['docs/x.md', 'p:3', '详见docs/x.md'], '锚点照旧');
+  assert.deepEqual([one('保存在a/b.md').path, one('见out/result.json，').path], ['a/b.md', 'out/result.json']);
+  // 第一段最后一个字就是汉字的照旧当中文目录名：没有备选
+  for (const s of ['文档/报告.md', '第3章/说明.md']) {
+    assert.deepEqual([one(s).path, one(s).alt], [s, undefined], s);
+  }
+  // 盘符、./ ../、根路径前面紧贴的汉字同样会被吃进去（「报告在D:」整个成了第一段目录名）：同样剥掉，剥之前的留作备选
+  for (const [s, want] of [['报告在D:\\x\\y.docx', 'D:\\x\\y.docx'], ['报告在./docs/x.md', './docs/x.md'],
+    ['报告在..\\up\\y.pptx', '..\\up\\y.pptx']]) {
+    assert.deepEqual([one(s).path, one(s).alt], [want, s], s);
+  }
+  // 汉字紧贴根路径（「报告在/x/y.pdf」）与中文目录名（「文档/报告.md」）语法上分不开：照旧，不剥
+  assert.deepEqual([one('报告在/x/y.pdf').path, one('报告在/x/y.pdf').alt], ['报告在/x/y.pdf', undefined]);
+  assert.deepEqual([one('报告在文档/x.md').path, one('报告在文档/x.md').alt], ['报告在文档/x.md', undefined]);
+  // 目录真叫「我的docs」：主路径被切成 docs，没剥之前的整个是备选
+  assert.deepEqual([one('我的docs/x.md').path, one('我的docs/x.md').alt], ['docs/x.md', '我的docs/x.md']);
+  // 对照：不剥汉字——整段成了路径
+  const src = await fs.promises.readFile(SRC, 'utf8');
+  const bad = await mutant(src, "      if (skip) { alt = raw; raw = raw.slice(skip); index += skip; }\n", '');
+  const whole = bad.findBarePaths('报告在docs/审计/报告.md')[0];
+  assert.deepEqual([whole.path, whole.alt], ['报告在docs/审计/报告.md', undefined], '变异体：汉字被当成目录名');
+});
+
+test('点开文档路径：相对路径按会话的项目目录拼；主路径找不到再试备选；都找不到时提示里写明实际去找的完整路径', async () => {
+  const main = await fs.promises.readFile(MAIN, 'utf8');
+  const a = main.indexOf('  async function _hgDocLinkOpen(el) {');
+  const b = main.indexOf('\n  }\n', a) + 5;      // 它单独放在外面，结尾是两个空格缩进的 }
+  assert.ok(a > 0 && b > a, '从 main.js 里切出点开文档路径的那个函数');
+  /** 一个假的界面：src 是那个函数的源码，files 是存在的文件，cwd 是会话的项目目录。记下问过的、打开的、提示的。 */
+  const rig = (src, files, cwd) => {
+    const asked = [], opened = [], banners = [];
+    const ctx = vm.createContext({
+      _HG: { cwd }, DocView: { openInHarness: async (p, o) => { opened.push([p, o.by, o.at]); } },
+      showBanner: (t) => banners.push(t),
+      fetch: async (url, init) => {
+        const p = JSON.parse(init.body).path;
+        asked.push([url, p]);
+        return { json: async () => (files.includes(p) ? { ok: true } : { ok: false }) };
+      },
+    });
+    vm.runInContext(src + '\nthis.open = _hgDocLinkOpen;', ctx);
+    const open = (attrs) => ctx.open({ getAttribute: (n) => (n in attrs ? encodeURIComponent(attrs[n]) : null) });
+    return { asked, opened, banners, open };
+  };
+  const code = main.slice(a, b);
+  // 主路径在：只问一次，开它
+  const ok = rig(code, ['D:\\proj\\docs\\a.md'], 'D:\\proj');
+  await ok.open({ 'data-doc-open': 'docs/a.md', 'data-doc-at': 'p:3' });
+  assert.deepEqual([ok.asked, ok.opened, ok.banners],
+    [[['/api/file_info', 'D:\\proj\\docs\\a.md']], [['D:\\proj\\docs\\a.md', 'user', 'p:3']], []]);
+  // 主路径不在、备选在：问两次，开备选
+  const alt = rig(code, ['D:\\proj\\我的docs\\a.md'], 'D:\\proj');
+  await alt.open({ 'data-doc-open': 'docs/a.md', 'data-doc-open-alt': '我的docs/a.md' });
+  assert.deepEqual([alt.asked.map((x) => x[1]), alt.opened.map((x) => x[0]), alt.banners],
+    [['D:\\proj\\docs\\a.md', 'D:\\proj\\我的docs\\a.md'], ['D:\\proj\\我的docs\\a.md'], []]);
+  // 都不在：不开，提示里写明实际去找过的两个完整路径（主路径与备选）
+  const none = rig(code, [], 'D:\\proj');
+  await none.open({ 'data-doc-open': 'docs/a.md', 'data-doc-open-alt': '我的docs/a.md' });
+  assert.deepEqual([none.opened, none.banners], [[], ['文件不存在：D:\\proj\\docs\\a.md；也没有：D:\\proj\\我的docs\\a.md']]);
+  // 会话的项目目录末尾带分隔符、或写成正斜杠：都拼成同一个完整路径；路径里的正斜杠统一成反斜杠
+  const slash = rig(code, ['D:\\proj\\docs\\a.md'], 'D:/proj/');
+  await slash.open({ 'data-doc-open': 'docs/a.md' });
+  assert.deepEqual(slash.asked.map((x) => x[1]), ['D:\\proj\\docs\\a.md']);
+  // 会话没有项目目录：相对路径原样去问；绝对路径不拼
+  const bare = rig(code, ['D:\\x\\y.pdf'], '');
+  await bare.open({ 'data-doc-open': 'docs/a.md' });
+  await bare.open({ 'data-doc-open': 'D:\\x\\y.pdf' });
+  assert.deepEqual(bare.asked.map((x) => x[1]), ['docs/a.md', 'D:\\x\\y.pdf']);
+  assert.deepEqual(bare.banners, ['文件不存在：docs/a.md']);
+  // 对照：不试备选——目录真叫「我的docs」的打不开
+  const weak = rig(main.slice(a, b).replace("    if (alt) tries.push(toAbs(alt));\n", ''), ['D:\\proj\\我的docs\\a.md'], 'D:\\proj');
+  await weak.open({ 'data-doc-open': 'docs/a.md', 'data-doc-open-alt': '我的docs/a.md' });
+  assert.deepEqual([weak.opened, weak.asked.length], [[], 1], '变异体：主路径不在就放弃了');
 });

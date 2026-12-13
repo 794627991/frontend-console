@@ -4,13 +4,12 @@
 用户令（2026-12-06）：填进去的每个方案里的任意模型，在任何会话里随时能切到用；
 多个会话同时各用各家；一个会话同一时刻只用一家；重试代理全程生效。这里钉住：
 
-  · 模板带每个模型的窗口与识图；方案的模型表从模板 / 快照档位派生，用户改过的优先
+  · 模板带每个模型的窗口；方案的模型表从模板 / 快照档位派生，用户改过的优先
   · 会话启动 env：经代理（入口地址 + 入口令牌）与直连两种形态都把两个凭据键写全
     （覆盖文件里没写的键沿用全局 settings——探针实测另一个凭据键会被一起发出去）
   · 窗口按模型下发；带窗口后缀的模型名在 env 里剥掉后缀
   · 代理路由回调：标签 → 这一家；不认识的标签不给任何端点
   · 方案表上的模型表接口只动那一个方案；存方案 / 同步激活方案不抹 provider 与模型表
-  · 向导连接把模板的识图结论写进人工判定表
 
 不联网、不起进程：方案表与 config 都落测试隔离的沙箱。
 """
@@ -32,7 +31,6 @@ from src.net import proxy as px  # noqa: E402
 
 DEEPSEEK = next(t for t in ap.PROVIDERS if t["id"] == "deepseek")
 KIMI = next(t for t in ap.PROVIDERS if t["id"] == "kimi")
-GLM = next(t for t in ap.PROVIDERS if t["id"] == "bigmodel")
 
 
 @pytest.fixture(autouse=True)
@@ -83,9 +81,7 @@ def env(tmp_path, monkeypatch):
     app.register_blueprint(cd.claude_default_bp)
     app.config["TESTING"] = True
     cd._last_applied_profile["name"] = None
-    _cfg(monkeypatch, {"harness_vision": {"enabled": True, "model": "glm-5.3-flash",
-                                          "mm_user": {"keep-me": True}},
-                       "harness_roles": None})
+    _cfg(monkeypatch, {"harness_roles": None})
     yield types.SimpleNamespace(tmp=tmp_path, home=home, client=app.test_client(),
                                 settings=home / ".claude" / "settings.json",
                                 profiles=tmp_path / "profiles.json")
@@ -101,10 +97,6 @@ def _read(p):
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def _vision_cfg():
-    from src import app_state as st
-    with open(st.CONFIG_FILE, encoding="utf-8-sig") as f:
-        return (json.load(f).get("harness_vision") or {})
 
 
 def _wiz(name, provider, base, key, slots, **extra):
@@ -118,26 +110,24 @@ def _wiz(name, provider, base, key, slots, **extra):
 
 # ---------------------------------------------------------------- 模板与常量
 
-def test_every_template_carries_per_model_window_and_vision():
+def test_every_template_carries_per_model_window():
     for t in ap.PROVIDERS:
         ms = t["models"]
         assert ms, t["id"]
         ids = [m[0] for m in ms]
         assert len(ids) == len(set(ids)), t["id"]
-        for mid, ctx, vision in ms:
-            assert mid and ctx > 0 and vision in (True, False, None), (t["id"], mid)
+        for mid, ctx in ms:
+            assert mid and ctx > 0, (t["id"], mid)
         # 模板顶到各个档位上的模型必须都在模型表里——否则方案模型表里选不到它们
         for used in ap.models_of(t):
             assert used in ids, (t["id"], used, ids)
 
 
-def test_knows_which_models_are_small_or_cannot_see():
-    by = {m[0]: (m[1], m[2]) for m in KIMI["models"]}
-    assert by["kimi-k3"][0] == lc.CLI_WINDOW_MAX == 1000000 and by["kimi-k2.7-code"][0] == 262144
+def test_knows_which_models_are_small():
+    by = {m[0]: m[1] for m in KIMI["models"]}
+    assert by["kimi-k3"] == lc.CLI_WINDOW_MAX == 1000000 and by["kimi-k2.7-code"] == 262144
     assert {m[0] for m in KIMI["models"]} == {
         "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k2.7-code", "kimi-k2.6"}
-    d = {m[0]: m[2] for m in DEEPSEEK["models"]}
-    assert d["deepseek-flash"] is True and d["deepseek-v4-pro"] is False
 
 
 def test_slot_keys_match_the_slot_table():
@@ -167,8 +157,7 @@ def test_wizard_profile_gets_the_template_models_first(env):
         "ANTHROPIC_MODEL": "deepseek-v4-pro", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "deepseek-flash"})
     ms = lc.profile_models(prof)
     assert [m["id"] for m in ms] == ["deepseek-v4-pro", "deepseek-flash"]
-    assert ms[0] == {"id": "deepseek-v4-pro", "ctx": 1000000, "vision": False}
-    assert ms[1]["vision"] is True
+    assert ms[0] == {"id": "deepseek-v4-pro", "ctx": 1000000}
 
 
 def test_template_models_nobody_mapped_to_a_slot_are_still_listed(env):
@@ -192,7 +181,6 @@ def test_manual_profile_is_derived_from_its_slots(env):
     assert [m["id"] for m in ms] == ["Relay-Big[1M]", "relay-small"]
     assert ms[0]["ctx"] == lc.CLI_WINDOW_MAX    # 名字里的 [1M]（CLI 的 1M 是十进制）优先于快照的窗口键
     assert ms[1]["ctx"] == 500000           # 没说过的模型沿用方案自己的窗口键
-    assert all(m["vision"] is None for m in ms)     # 手动方案没人说它识不识图
 
 
 def test_stored_models_win_and_get_normalised(env):
@@ -202,9 +190,10 @@ def test_stored_models_win_and_get_normalised(env):
                         {"id": "my-custom", "ctx": 0, "vision": None},
                         {"id": "deepseek-v4-pro", "ctx": 999, "vision": False},
                         {"id": "", "ctx": 1, "vision": None}])
+    # 存量方案表里存过已退役的 vision 键：照收，只是不再读
     assert lc.profile_models(prof) == [
-        {"id": "deepseek-v4-pro", "ctx": 200000, "vision": True},
-        {"id": "my-custom", "ctx": 0, "vision": None}]
+        {"id": "deepseek-v4-pro", "ctx": 200000},
+        {"id": "my-custom", "ctx": 0}]
 
 
 def test_empty_table_for_a_profile_with_nothing(env):
@@ -271,7 +260,7 @@ def test_every_template_window_reads_as_a_regular_size():
     （1000000 / 1024000 / 1048576 / 262144 / 256000），哪一个显示不成 1M / 256K 都算漏。"""
     seen = {}
     for t in ap.PROVIDERS:
-        for mid, ctx, _vision in t.get("models") or ():
+        for mid, ctx in t.get("models") or ():
             seen.setdefault(ctx, []).append(mid)
     assert seen, "模板里没读到模型表"
     for ctx, ids in sorted(seen.items()):
@@ -298,20 +287,12 @@ def test_proxy_entry_in_a_non_default_profile_falls_back_to_the_template(env):
     assert lc.real_base_url(prof) == "https://api.moonshot.cn/anthropic"
 
 
-def test_endpoint_needs_no_capability_table(env, monkeypatch):
-    """识图 server 是独立进程，那条链上没有 net/proxy 这个能力（它只挂在 worker）：
-    endpoint_of 不许查它。与 real_base_url 只差一种情况——默认方案、快照存着代理入口、
-    又没有模板地址。公司网关模板那种「查不到就降级」的可选查表不在此列。"""
-    real_lookup = _cap.lookup
-
-    def _lookup(domain, name=None):
-        if domain == "net" and name == "proxy":
-            pytest.fail("endpoint_of 不该查 net/proxy——识图 server 那条链上没有它")
-        return real_lookup(domain, name)
-    monkeypatch.setattr(_cap, "lookup", _lookup)
+def test_endpoint_of_reads_the_snapshot_the_template_and_the_remembered_direct_link(env):
+    """endpoint_of 是纯派生：只看方案自己的快照、模板地址与默认方案的直连记忆；
+    real_base_url 在同一张表上只多补「默认方案的直连记忆」那一种情况。"""
     manual = {"name": "手动", "settings": {"env": {
         "ANTHROPIC_BASE_URL": "http://127.0.0.1:37349", "ANTHROPIC_AUTH_TOKEN": "sk-1"}}}
-    assert lc.endpoint_of(manual) == ""                      # 默认方案的直连记忆要查表才拿得到
+    assert lc.endpoint_of(manual) == ""                      # 默认方案的直连记忆要查表才拿得到，这里不取
     real = {"name": "真实", "settings": {"env": {"ANTHROPIC_BASE_URL": "https://real.example.com/a"}}}
     assert lc.endpoint_of(real) == "https://real.example.com/a"
     kimi = _wiz("Kimi", "kimi", "http://127.0.0.1:37349", "sk-1", {})
@@ -319,8 +300,6 @@ def test_endpoint_needs_no_capability_table(env, monkeypatch):
     _write_profiles(env, [manual, real, kimi], active="手动")
     assert lc.endpoint_of(kimi) == KIMI["base_url"]
     assert lc.endpoint_of(real) == "https://real.example.com/a"
-    # real_base_url 在同一张表上只多补了那一种情况（它本来就要查 net/proxy）
-    monkeypatch.setattr(_cap, "lookup", real_lookup)
     assert lc.real_base_url(manual) == "https://remembered.example.com/anthropic"
     assert lc.real_base_url(kimi) == KIMI["base_url"]
     assert lc.real_base_url(real) == "https://real.example.com/a"
@@ -430,7 +409,7 @@ def test_compact_line_sits_at_90_percent_of_the_window_on_every_size():
             assert line == lc.compact_line(win, 90)        # 128K 档位：原来就压在封顶处，不变
     # 模板里每个模型的窗口都落在上面两条规则里
     for t in ap.PROVIDERS:
-        for mid, ctx, _vision in t.get("models") or ():
+        for mid, ctx in t.get("models") or ():
             want = (ctx * 0.9, 1) if ctx > 330000 else (ctx - 33000, 0)
             assert abs(lc.compact_line(ctx, lc.compact_pct(ctx)) - want[0]) <= want[1], (ctx, mid)
 
@@ -572,13 +551,13 @@ def test_model_catalog_lists_every_profile_with_its_models(env):
 # ---------------------------------------------------------------- 入参规整
 
 def test_clean_models_normalises_and_rejects():
+    # 旧页面提交里可能还带已退役的 vision 键：照收，只是不再校验、不再存
     ok, why = lc.clean_models([
         {"id": " a1 ", "ctx": 200000, "vision": True}, {"id": "a2", "ctx": "", "vision": None}])
-    assert ok == [{"id": "a1", "ctx": 200000, "vision": True}, {"id": "a2", "ctx": 0, "vision": None}]
+    assert ok == [{"id": "a1", "ctx": 200000}, {"id": "a2", "ctx": 0}]
     assert why == ""
     for bad, word in (([{"id": "a", "ctx": 999}], "窗口"),
                       ([{"id": "a", "ctx": "abc"}], "窗口"),
-                      ([{"id": "a", "vision": "yes"}], "识图"),
                       ([{"id": "a"}, {"id": "A"}], "重复"),
                       ([{"id": ""}], "至少"),
                       ("nope", "至少")):
@@ -604,10 +583,11 @@ def test_saving_a_model_table_touches_only_that_profile(env, monkeypatch):
     a = _wiz("DeepSeek", "deepseek", "b", "sk-a", {"ANTHROPIC_MODEL": "deepseek-v4-pro"})
     b = _wiz("Kimi", "kimi", "c", "sk-b", {"ANTHROPIC_MODEL": "kimi-k3"})
     _write_profiles(env, [a, b], active="Kimi")
+    cfg_before = (env.tmp / "config.json").read_text(encoding="utf-8")
     j = env.client.post("/api/claude/profiles/models", json={
         "name": "DeepSeek", "default_model": "deepseek-flash",
-        "models": [{"id": "deepseek-flash", "ctx": 500000, "vision": True},
-                   {"id": "deepseek-v4-pro", "ctx": 1000000, "vision": False},
+        "models": [{"id": "deepseek-flash", "ctx": 500000},
+                   {"id": "deepseek-v4-pro", "ctx": 1000000},
                    {"id": "mine", "ctx": 128000}]}).get_json()
     assert j["ok"], j
     assert j["default_model"] == "deepseek-flash"
@@ -624,32 +604,12 @@ def test_saving_a_model_table_touches_only_that_profile(env, monkeypatch):
     assert by["DeepSeek"]["provider"] == "deepseek"
     assert by["DeepSeek"]["default_model"] == "deepseek-flash"
     assert by["DeepSeek"]["settings"] == a["settings"]
-    # 派生结果跟着变：窗口与识图按用户改的来
+    # 派生结果跟着变：窗口按用户改的来
     ms = {m["id"]: m for m in lc.profile_models(by["DeepSeek"])}
-    assert ms["deepseek-flash"]["ctx"] == 500000 and ms["deepseek-flash"]["vision"] is True
-    assert ms["mine"] == {"id": "mine", "ctx": 128000, "vision": None}
-
-
-def test_saved_vision_answers_land_in_the_manual_table(env):
-    _write_profiles(env, [_wiz("Kimi", "kimi", "c", "sk-b", {})])
-    j = env.client.post("/api/claude/profiles/models", json={
-        "name": "Kimi", "models": [{"id": "kimi-k2.6", "vision": False},
-                                   {"id": "kimi-k3", "vision": True},
-                                   {"id": "GLM-5.3-Flash[1M]", "vision": True}]}).get_json()
-    assert j["ok"], j
-    mm = _vision_cfg()["mm_user"]
-    assert mm["kimi-k2.6"] is False and mm["kimi-k3"] is True
-    assert mm["glm-5.3-flash"] is True           # 存裸名：带窗口后缀的变体也命中
-    assert mm["keep-me"] is True                 # 别人的键不碰
-
-
-def test_clearing_a_vision_answer_returns_the_model_to_automatic(env, monkeypatch):
-    _cfg(monkeypatch, {"harness_vision": {"mm_user": {"kimi-k2.6": False}}})
-    _write_profiles(env, [_wiz("Kimi", "kimi", "c", "sk-b", {})])
-    j = env.client.post("/api/claude/profiles/models", json={
-        "name": "Kimi", "models": [{"id": "kimi-k2.6", "vision": None}]}).get_json()
-    assert j["ok"], j
-    assert "kimi-k2.6" not in _vision_cfg()["mm_user"]
+    assert ms["deepseek-flash"]["ctx"] == 500000
+    assert ms["mine"] == {"id": "mine", "ctx": 128000}
+    # 只写方案表：config.json 一个字没动
+    assert (env.tmp / "config.json").read_text(encoding="utf-8") == cfg_before
 
 
 def test_saving_a_model_table_rejects_bad_input(env):
@@ -710,199 +670,6 @@ def test_syncing_the_active_snapshot_keeps_its_provider(env):
     assert _read(env.profiles)["profiles"][0]["provider"] == "deepseek"
 
 
-# ---------------------------------------------------------------- 向导连接
-
-def _connect_env(e, monkeypatch, t, key="sk-new"):
-    """让 verify 与 list_models 都不通网：verify 通过（应答是非消耗式的，支持 with），清单接口不答。"""
-    class _Ok:
-        status = 200
-
-        def read(self, n=-1):
-            return (b'{"id":"msg_1","type":"message","role":"assistant",'
-                    b'"content":[{"type":"text","text":"hi"}],"model":"m","stop_reason":"end_turn"}')
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-    monkeypatch.setattr(ap, "_open", lambda req, timeout=None: _Ok())
-    monkeypatch.setattr(ap, "list_models", lambda *a, **k: None)
-    e.settings.write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "old-token"}}),
-                          encoding="utf-8")
-    return e.client.post("/api/claude/providers/connect",
-                         json={"id": t["id"], "key": key}).get_json()
-
-
-def test_connecting_a_vendor_records_which_of_its_models_can_see(env, monkeypatch):
-    j = _connect_env(env, monkeypatch, GLM)
-    assert j["ok"], j
-    mm = _vision_cfg()["mm_user"]
-    assert mm["glm-5.4"] is True and mm["glm-5.3"] is True and mm["glm-5.3-flash"] is True
-    assert mm["keep-me"] is True
-
-
-def test_connecting_leaves_the_vision_answer_of_other_models_alone(env, monkeypatch):
-    _connect_env(env, monkeypatch, KIMI)
-    mm = _vision_cfg()["mm_user"]
-    assert mm["kimi-k2.6"] is True and "glm-5.4" not in mm
-
-
-# ---------------------------------------------------------------- 识图同源
-
-_SID = "0123456789abcdef0123456789abcdef"
-_SID2 = "fedcba9876543210fedcba9876543210"
-
-
-def _serve_session(monkeypatch, conn, sid=_SID):
-    """识图 server 进程的视角：它只知道自己是哪个会话（HARNESS_SID）。会话档案落盘，
-    全局 settings.json 那一家固定成「默认方案」。返回 vision_mcp 模块。"""
-    from src.harness import consts, vision_mcp
-    from src import app_state as st
-    # 识图模块读的是它导入期拷下的那份 config 路径：钉到本文件自己那一份上（_own_config）
-    monkeypatch.setattr(vision_mcp, "CONFIG_FILE", st.CONFIG_FILE)
-    os.makedirs(st.STATE_DIR, exist_ok=True)
-    try:
-        with open(consts._META_FILE, "r", encoding="utf-8") as f:
-            meta = json.load(f) or {}
-    except Exception:
-        meta = {}
-    for s in (_SID, _SID2):
-        meta[s] = {"conn": "", "model": "whatever"}
-    meta[sid]["conn"] = conn
-    with open(consts._META_FILE, "w", encoding="utf-8") as f:
-        json.dump(meta, f)
-    monkeypatch.setenv("HARNESS_SID", sid)
-    monkeypatch.setattr(vision_mcp, "_claude_env",
-                        lambda: ("https://default.example.com/anthropic", "sk-default"))
-    return vision_mcp
-
-
-def _panel(monkeypatch, **over):
-    v = {"enabled": True, "model": "glm-5.3-flash", "base_url": "", "api_key": ""}
-    v.update(over)
-    _cfg(monkeypatch, {"harness_vision": v})
-
-
-def test_vision_follows_the_vendor_the_session_is_on(env, monkeypatch):
-    """识图配置是全局一份，里面写的是默认方案的识图模型名：会话用了别的方案时，
-    端点、密钥、模型都换成那一家的；默认方案的会话与原来一个字不变。"""
-    vm = _serve_session(monkeypatch, conn="")
-    _write_profiles(env, [_wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi", {}),
-                          _wiz("智谱", "bigmodel", GLM["base_url"], "sk-glm", {}),
-                          _wiz("DeepSeek", "deepseek", DEEPSEEK["base_url"], "sk-ds", {})],
-                    active="智谱")
-    _panel(monkeypatch)
-    dflt = ("https://default.example.com/anthropic", "sk-default")
-    # 走默认方案的会话：沿用原来的链（面板留空 → settings.json 同源 → 面板的模型）
-    assert vm._endpoints() == [dflt]
-    assert vm.resolve_model(dflt[0]) == "glm-5.3-flash"
-    # 这个会话在 Kimi 那一家：识图打 Kimi 的端点、带 Kimi 的密钥、用 Kimi 的识图模型
-    vm = _serve_session(monkeypatch, conn="Kimi")
-    assert vm._endpoints() == [(KIMI["base_url"], "sk-kimi")]
-    assert vm.resolve_model(KIMI["base_url"]) == KIMI["vision"]
-    assert vm.resolve_model(KIMI["base_url"]) != "glm-5.3-flash"
-    # 另一个会话同时在 DeepSeek 那一家：各打各的
-    vm = _serve_session(monkeypatch, conn="DeepSeek", sid=_SID2)
-    assert vm._endpoints() == [(DEEPSEEK["base_url"], "sk-ds")]
-    assert vm.resolve_model(DEEPSEEK["base_url"]) == DEEPSEEK["vision"]
-    # 显式选的正好是默认那一家：也算默认方案的会话，走原来的链
-    vm = _serve_session(monkeypatch, conn="智谱")
-    assert vm._endpoints() == [dflt] and vm.resolve_model(dflt[0]) == "glm-5.3-flash"
-
-
-def test_vision_uses_the_vision_model_stored_on_the_profile(env, monkeypatch):
-    vm = _serve_session(monkeypatch, conn="Kimi")
-    prof = _wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi", {},
-                harness_vision={"model": "my-mm"})
-    _write_profiles(env, [prof], active="智谱")
-    _panel(monkeypatch)
-    assert vm.resolve_model(KIMI["base_url"]) == "my-mm"
-
-
-def test_a_vendor_without_a_vision_model_keeps_the_default_chain(env, monkeypatch):
-    """对抗审计（2026-12-06）SES-P2：手动填的方案没有识图模型（没选服务商、快照里也没填
-    harness_vision.model）。原来照样把端点与密钥换成这一家的，模型名却落回默认方案的
-    ——拿默认方案的识图模型去打这一家的端点，必是「模型不存在」。现在整组不换：沿用
-    默认方案那条链（面板留空 → settings.json 同源 → 面板的识图模型）。"""
-    vm = _serve_session(monkeypatch, conn="手动")
-    manual = _wiz("手动", "", "https://manual.example.com/anthropic", "sk-manual", {})
-    _write_profiles(env, [manual], active="智谱")
-    _panel(monkeypatch)
-    dflt = ("https://default.example.com/anthropic", "sk-default")
-    assert vm._session_source() == ("", "", "")
-    assert vm._endpoints() == [dflt]
-    assert vm.resolve_model("https://manual.example.com/anthropic") == "glm-5.3-flash"
-    assert vm.resolve_model(dflt[0]) == "glm-5.3-flash"
-    # 这一家的识图模型填上了：才换成这一家的
-    manual["harness_vision"] = {"model": "my-mm"}
-    _write_profiles(env, [manual], active="智谱")
-    assert vm._endpoints() == [("https://manual.example.com/anthropic", "sk-manual")]
-    assert vm.resolve_model("https://manual.example.com/anthropic") == "my-mm"
-
-
-def test_a_broken_session_source_does_not_turn_into_a_truthy_tuple(env, monkeypatch):
-    """会话归属读不出来（档案坏了）：按「不知道」走原来的链。原先的异常分支写成
-    `_b = _sm = "", ""`——_b 拿到的是个元组（恒为真），只是碰巧被空模型名挡住。"""
-    vm = _serve_session(monkeypatch, conn="Kimi")
-
-    def _boom():
-        raise RuntimeError("档案读不出来")
-    monkeypatch.setattr(vm, "_session_source", _boom)
-    _panel(monkeypatch)
-    dflt = ("https://default.example.com/anthropic", "sk-default")
-    assert vm._endpoints() == [dflt] and vm.resolve_model(dflt[0]) == "glm-5.3-flash"
-
-
-def test_vision_panel_values_win_over_the_session_vendor(env, monkeypatch):
-    """识图面板显式填了端点与密钥：那是用户的明确指定，会话在哪家都不改它。"""
-    vm = _serve_session(monkeypatch, conn="Kimi")
-    _write_profiles(env, [_wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi", {})], active="智谱")
-    _panel(monkeypatch, model="my-mm", base_url="https://panel.example.com/anthropic",
-           api_key="sk-panel")
-    assert vm._endpoints() == [("https://panel.example.com/anthropic", "sk-panel")]
-    assert vm.resolve_model("https://panel.example.com/anthropic") == "my-mm"
-
-
-def test_vision_env_overrides_everything(env, monkeypatch):
-    vm = _serve_session(monkeypatch, conn="Kimi")
-    _write_profiles(env, [_wiz("Kimi", "kimi", KIMI["base_url"], "sk-kimi", {})], active="智谱")
-    _panel(monkeypatch)
-    monkeypatch.setenv("HARNESS_VISION_MODEL", "env-model")
-    monkeypatch.setattr(vm, "BASE_OVERRIDE", "https://env.example.com/anthropic")
-    monkeypatch.setattr(vm, "KEY_OVERRIDE", "sk-env")
-    assert vm._endpoints() == [("https://env.example.com/anthropic", "sk-env")]
-    assert vm.resolve_model(KIMI["base_url"]) == "env-model"
-
-
-def test_vision_falls_back_to_the_old_chain_when_the_vendor_is_unusable(env, monkeypatch):
-    _write_profiles(env, [_wiz("智谱", "bigmodel", GLM["base_url"], "sk-glm", {}),
-                          _wiz("NoKey", "kimi", KIMI["base_url"], "", {})], active="智谱")
-    _panel(monkeypatch)
-    dflt = ("https://default.example.com/anthropic", "sk-default")
-    for conn in ("已删除", "NoKey"):
-        vm = _serve_session(monkeypatch, conn=conn)
-        assert vm._session_source() == ("", "", ""), conn
-        assert vm._endpoints() == [dflt] and vm.resolve_model(dflt[0]) == "glm-5.3-flash", conn
-    # 不是识图 server 的进程（没有会话号）与档案读不出来：同样走原链
-    monkeypatch.delenv("HARNESS_SID")
-    assert vm._session_source() == ("", "", "")
-    from src.harness import consts
-    monkeypatch.setattr(consts, "_META_FILE", str(env.tmp / "nope.json"))
-    monkeypatch.setenv("HARNESS_SID", _SID)
-    assert vm._session_source() == ("", "", "") and vm._endpoints() == [dflt]
-
-
-def test_vision_server_is_told_which_session_it_serves(env, monkeypatch):
-    from src.harness import askmcp
-    p = askmcp._ask_mcp_cfg_path(_SID, "auto", include_vision=True)
-    with open(p, encoding="utf-8") as f:
-        servers = json.load(f)["mcpServers"]
-    assert servers["vision"]["env"]["HARNESS_SID"] == _SID
-    assert servers["harness"]["env"]["HARNESS_SID"] == _SID
-
-
 # ---------------------------------------------------------------- 窗口不超过 CLI 的上限
 
 def test_no_template_window_exceeds_the_cli_cap():
@@ -913,7 +680,7 @@ def test_no_template_window_exceeds_the_cli_cap():
     assert lc.CLI_WINDOW_MAX == 1000000 and lc.WINDOW_1M == lc.CLI_WINDOW_MAX
     for t in ap.PROVIDERS:
         assert 0 < t["ctx"] <= lc.CLI_WINDOW_MAX, (t["id"], t["ctx"])
-        for mid, ctx, _vision in t["models"]:
+        for mid, ctx in t["models"]:
             assert 0 < ctx <= lc.CLI_WINDOW_MAX, (t["id"], mid, ctx)
     assert lc.window_tag(lc.CLI_WINDOW_MAX) == "1M"
 

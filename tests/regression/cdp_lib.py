@@ -188,6 +188,7 @@ class Page(object):
                  "--no-first-run", "--no-default-browser-check", url],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             end = time.time() + 30
+            last = None
             while time.time() < end:
                 try:
                     pages = [t for t in dc.list_targets(self.port)
@@ -195,11 +196,11 @@ class Page(object):
                     if pages:
                         self.target = pages[0]
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    last = e
                 time.sleep(0.3)
             else:
-                raise RuntimeError("headless CDP 连接失败")
+                raise RuntimeError("headless CDP 连接失败（最后一次：%r）" % last)
         except Exception:
             self._cleanup_proc()
             raise
@@ -209,6 +210,7 @@ class Page(object):
         # classic 时代的全局词法绑定，现在 connections 是模块导出、不是全局，
         # 照原样判永远不就绪。
         end = time.time() + 25
+        state = None
         while time.time() < end:
             try:
                 cs = dc.CdpSession(self.port, self.target["id"], timeout=5)
@@ -222,6 +224,11 @@ class Page(object):
                         # 就绪后留一拍：首屏异步回调与 regress.js 之后的微任务跑完
                         time.sleep(1.0)
                         return
+                    # 没就绪：记下页面自己怎么说（没启动完，还是已经报了启动错误）——超时时报出来，
+                    # 不然「副本缺了入口模块图的依赖」这类原因全被一句「未就绪」盖住
+                    st = cs.send("Runtime.evaluate", {
+                        "expression": _bp.BOOT_ERROR_STATE, "returnByValue": True}, timeout=5)
+                    state = (st.get("result") or {}).get("value")
                 finally:
                     try:
                         cs.__exit__(None, None, None)
@@ -230,7 +237,7 @@ class Page(object):
             except Exception:
                 pass
             time.sleep(0.5)
-        raise RuntimeError("headless 页面未就绪（%s）" % url)
+        raise RuntimeError("headless 页面未就绪（%s）；页面状态=%s" % (url, state))
 
     # ---- 回归取用名（只在回归页有意义）----
     def regress_types(self):

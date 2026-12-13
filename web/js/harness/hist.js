@@ -6,9 +6,9 @@ import { _hgFlow, _hgScrollBottom } from './state.js';
 import { _HARNESS_IMG_EXT, _HG, _H_TOOL_CFG, _hCfg } from './base.js';
 import { _codeLazyEnhance, codeBlockEnhance, renderMd } from './ask-md.js';
 import { _hgTurnDurTxt, _turnHeadShow, _turnHeadSubPaint, drawerCount, grpEnsure,
-  thinkSegCount, thinkSegCountSet } from './groups.js';
+  renderTurnSource, thinkSegCount, thinkSegCountSet } from './groups.js';
 import { _toolInputBodyHtml } from './subblk.js';
-import { renderPeerRelay, renderVisionRelayHist } from './relay.js';
+import { renderPeerRelay } from './relay.js';
 import { _hgIsExplore, _hgPatchMissingCmds, _tlExpFlush, _tlPlace, hgToolCard } from './tools.js';
 import { _histFetch, _histRender } from './histcache.js';
 import { _hgLiveAgentRunning } from './sessions.js';
@@ -102,9 +102,9 @@ import { _hgDispatch } from './store.js';
     // lastAgRow 只活一行——sub_open 紧贴 Agent 派发行（transcript 注
     // 入序铁律），其余任何行到达即清（防隔行错绑到更早的 Agent 行）
     if (l.role !== 'sub_open') _HG.lastAgRow = null;
-    if (l.role === 'peer') {          // 跨会话回传（识图结论）历史回看
-      // 走 dispatch（live/hist 同一 handlers、同一渲染 case）——识图卡
-      // 配对/回落逻辑都在 store.js 的 _hgRenderEntries
+    if (l.role === 'peer') {          // 跨会话回传历史回看
+      // 走 dispatch（live/hist 同一 handlers、同一渲染 case）——定格
+      // 转交线的逻辑在 store.js 的 _hgRenderEntries
       _hgDispatch({ t: 'peer_return', name: l.name, text: l.text,
                     to: l.to, tid: l.tid, hist: true });
     }
@@ -124,9 +124,6 @@ import { _hgDispatch } from './store.js';
       // 不定稿不 renderUser——历史侧回合合并自动成立（历史组只在 user 行定稿）
       // 走 dispatch——不接线的话 sysnote handler 没有派发点，就成了死代码
       _hgDispatch({ t: 'sysnote', kind: l.kind || '', text: l.text });
-    }
-    else if (l.role === 'vision_relay') {  // 识图 MCP 转交线（历史回看）
-      renderVisionRelayHist(l);
     }
     else if (l.role === 'exit') {    // 中断/退出痕迹回放（事件账本补行）
       // 走 dispatch——exit 行+interrupted 建组定稿翻头的编排在 store.js 的
@@ -173,6 +170,10 @@ import { _hgDispatch } from './store.js';
                       images: imgs, files: files, ts: _ts, live: !!l.live });   // live 行透传（动画/滚播态）
       }
     }
+    else if (l.role === 'turn_source') {
+      // 被叫醒的回合没有用户气泡，边界由这一行给出（成员回报、后台任务完成）
+      renderTurnSource(l.origin, _ts, !!l.live);
+    }
     // 气泡域归一：assistant/thinking 走 FEV dispatch——live/hist 同一
     // handlers 同一渲染 case（store.js _hgRenderEntries），懒抽屉/pend 上下文
     // 随事件携带（hi/ts/prevTs）
@@ -200,12 +201,10 @@ import { _hgDispatch } from './store.js';
       // 对 SendMessage 恒空）；若后续有 peer 行，renderPeer 定格
       if (l.text === 'SendMessage' || (l.text || '').startsWith('⚙ SendMessage')) {
         // 历史重建同样隐藏 SendMessage 转交线（快照恢复走本分支——
-        // 不藏则刷新/切回后线复活）。to 缺席的回退名「识图会话」=旧版识图
-        // 链路，保持可见（识图例外）；to 在场但含「识图」同样保留
-        const _rElH = renderPeerRelay((l.input && l.input.to) || '识图会话',
+        // 不藏则刷新/切回后线复活）
+        const _rElH = renderPeerRelay((l.input && l.input.to) || '',
                         l.ts ? new Date(l.ts).getTime() : 0);
-        if (_rElH && l.input && l.input.to && !String(l.input.to).includes('识图'))
-          _rElH.style.display = 'none';
+        if (_rElH) _rElH.style.display = 'none';
       }
       renderHistTool(l, hi);
     }
@@ -216,13 +215,14 @@ import { _hgDispatch } from './store.js';
       renderHistSub(l, hi);
     }
     // 活动行 ts 后置入账——渲染中途的定稿（切组/审计）读到的是上一
-    // 次活动（=被定稿组的末活动行），本行渲染完才成为新的「最近活动」
-    if (_ts > 0 && l.role && l.role !== 'user') _HG.histActTs = _ts;
+    // 次活动（=被定稿组的末活动行），本行渲染完才成为新的「最近活动」。
+    // 边界行（用户消息、被叫醒回合的来源行）不算活动
+    if (_ts > 0 && l.role && l.role !== 'user' && l.role !== 'turn_source') _HG.histActTs = _ts;
   }
   function renderHistSub(l, hi) {
     // renderHistSub 缩减——段建/行渲染退役（主窗零
     // .h-subblock），sub_* 过程行只消费 sub_open 做单行卡回绑；过程回看
-    // =点单行卡走 subagent_replay（与 live 同路，天然一致）。后端注入不动
+    // =点单行卡开子代理窗格（与 live 同路，天然一致）。后端注入不动
     //（数据保留，头150+尾50 窗口护栏已有）
     if (l.role === 'sub_open') {
       // 单行任务卡回绑——agentId/类型/描述落派发行（点击开窗格

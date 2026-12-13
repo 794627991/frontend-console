@@ -13,7 +13,7 @@ import 本模块、再在函数内 import claude_default 读方案表——两�
 边。别让 claude_default 去 import launch_cfg：那是环（tests/test_module_graph.py
 钉着后端不许新引入环）。
 
-对外两个入口：claude_default 直接用本模块；会话 / 路由 / 识图沿用
+对外两个入口：claude_default 直接用本模块；会话 / 路由沿用
 launch_cfg（它原样转发这里的名字），不各自来认底座。"""
 import hashlib
 import math
@@ -144,8 +144,7 @@ def endpoint_of(prof):
     保存的方案都这样）——那不是端点：换成这一家模板的地址；没有模板返回空串。
     会话启动（launch_cfg.real_base_url）、代理路由回调、设置页的方案列表都从这里拿：
     界面上叫 base_url 的地方永远是真实上游，入口不上界面（用户令）。
-    识图 server（CLI 拉起的独立进程，vision_mcp）也走这里——那边没有能力表，而它只管
-    「用了别的方案的会话」，别的方案要么有真实地址、要么有模板，够用。"""
+    """
     base = str(_snapshot_env(prof).get("ANTHROPIC_BASE_URL") or "").strip()
     if not is_own_proxy_url(base):
         return base
@@ -154,7 +153,7 @@ def endpoint_of(prof):
 
 
 def _template_models(prof):
-    """模板带的 [(模型名, 窗口, 识图)]；模板没写 models 时按它的档位推一份。"""
+    """模板带的 [(模型名, 窗口)]；模板没写 models 时按它的档位推一份。"""
     t = _template_of(prof)
     if not t:
         return []
@@ -163,12 +162,12 @@ def _template_models(prof):
         out = []
         for m in ms:
             try:
-                mid, ctx, vision = m[0], m[1], m[2]
+                mid, ctx = m[0], m[1]
             except (TypeError, IndexError):
                 continue
             mid = str(mid or "").strip()
             if mid:
-                out.append((mid, _pos_int(ctx), _tri(vision)))
+                out.append((mid, _pos_int(ctx)))
         if out:
             return out
     try:
@@ -176,7 +175,7 @@ def _template_models(prof):
         ids = ap.models_of(t)
     except Exception:
         ids = []
-    return [(mid, _pos_int(t.get("ctx")) or 0, None) for mid in ids]
+    return [(mid, _pos_int(t.get("ctx")) or 0) for mid in ids]
 
 
 def _pos_int(v):
@@ -187,10 +186,6 @@ def _pos_int(v):
     return n if n > 0 else 0
 
 
-def _tri(v):
-    """识图三态：True / False / None（没说）。"""
-    return None if v is None else bool(v)
-
 
 def same_model(a, b):
     """两个模型名是不是同一个：完全相等，或去掉窗口后缀后相等（不分大小写）。"""
@@ -199,7 +194,7 @@ def same_model(a, b):
 
 
 def profile_models(prof):
-    """方案模型表 [{"id", "ctx", "vision"}]，顺序稳定。
+    """方案模型表 [{"id", "ctx"}]，顺序稳定。
     ① 方案里存了的（用户在设置页改过）→ 照用；
     ② 否则派生：快照七档位里出现的模型名（窗口：模板 → 名字后缀 → 快照窗口键），
        再补模板里有、没被顶到任何档位的模型。
@@ -213,13 +208,12 @@ def profile_models(prof):
                 continue
             seen.add(mid.lower())
             out.append({"id": mid,
-                        "ctx": clamp_window(m.get("ctx")) if isinstance(m, dict) else 0,
-                        "vision": _tri(m.get("vision")) if isinstance(m, dict) else None})
+                        "ctx": clamp_window(m.get("ctx")) if isinstance(m, dict) else 0})
         return out
     out, seen = [], set()
     tmpl = {}
-    for mid, ctx, vision in _template_models(prof):
-        tmpl.setdefault(bare(mid).lower(), (ctx, vision))
+    for mid, ctx in _template_models(prof):
+        tmpl.setdefault(bare(mid).lower(), ctx)
     env = _snapshot_env(prof)
     snap_win = _snapshot_window(env)
     for k in SLOT_KEYS:
@@ -229,13 +223,12 @@ def profile_models(prof):
         seen.add(v.lower())
         t = tmpl.get(bare(v).lower())
         out.append({"id": v,
-                    "ctx": clamp_window((t[0] if t else 0) or window_of_name(v) or snap_win),
-                    "vision": t[1] if t else None})
-    for mid, ctx, vision in _template_models(prof):
+                    "ctx": clamp_window((t or 0) or window_of_name(v) or snap_win)})
+    for mid, ctx in _template_models(prof):
         if mid.lower() in seen:
             continue
         seen.add(mid.lower())
-        out.append({"id": mid, "ctx": clamp_window(ctx), "vision": vision})
+        out.append({"id": mid, "ctx": clamp_window(ctx)})
     return out
 
 
@@ -421,7 +414,7 @@ def warn_pct(win, base=None):
 
 def clean_models(items):
     """设置页提交的模型表 → 规整后可存的形态；不合法返回 (None, 原因)。
-    每条 {"id" 必填, "ctx" 可选（tokens）, "vision" 可选（true/false/null = 没说）}。"""
+    每条 {"id" 必填, "ctx" 可选（tokens）}。"""
     out, seen = [], set()
     for raw in items if isinstance(items, list) else []:
         m = raw if isinstance(raw, dict) else {}
@@ -442,10 +435,7 @@ def clean_models(items):
                 return None, ("模型「%s」的窗口不能超过 %d：这是 Claude Code 认的窗口上限，"
                               "再大它也不按那个数运行（子代理定义整份被拒）" % (mid, CLI_WINDOW_MAX))
             n = int(ctx)
-        v = m.get("vision")
-        if v not in (True, False, None):
-            return None, "模型「%s」的识图只能是 是 / 否 / 未设置" % mid
-        out.append({"id": mid, "ctx": n, "vision": v})
+        out.append({"id": mid, "ctx": n})
     if not out:
         return None, "至少留一个模型"
     return out, ""

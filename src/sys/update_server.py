@@ -812,12 +812,11 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
     <div class="mn-grid">
       <div class="mn-card"><b>调试工具全家桶</b>串口 · SSH · Telnet · TFTP · HFS 文件服务，一个窗口全搞定</div>
       <div class="mn-card"><b>大文件友好</b>1GB+ 级日志阅读器（缩放虚拟列表，再大也不卡）、文本编辑器、二进制查看、文件对比、程序员计算器</div>
-      <div class="mn-card"><b>Claude AI 深度集成</b>AI 会话多开并行、子代理全程实况跟随、Agent Teams 团队任务管理面板，AI 直接帮你操作和排查</div>
+      <div class="mn-card"><b>Claude AI 深度集成</b>AI 会话多开并行、子代理全程实况跟随、Agent Teams 团队任务管理面板，截图和图片直接发给 AI 看，AI 直接帮你操作和排查</div>
       <div class="mn-card"><b>Agent Teams 团队协作</b>负责人会话在共享任务板上派活，每个成员是独立会话（实施 / 设计 / 审核 / 探查四种原型），任务板与成员进度实时可见</div>
-      <div class="mn-card"><b>内置 MCP 识图</b>截图发给 AI 即懂——真多模态模型直读，其余自动走内置识图通道，面板一键配置</div>
       <div class="mn-card"><b>稳定性基建</b>请求看门狗（超时自动打断+留证）、SSE 断线水位续传、会话恢复、热更新带备份回退</div>
     </div>
-    <div class="mn-sec"><b>快速上手 · 三个配置</b></div>
+    <div class="mn-sec"><b>快速上手 · 两个配置</b></div>
     <div class="mn-step">
       <div class="mn-step-t"><b>1.</b> 接入 Claude Code —— 让 AI 在工具里跑起来</div>
       <svg class="mn-svg" viewBox="0 0 720 96" xmlns="http://www.w3.org/2000/svg">
@@ -836,33 +835,11 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
         <text x="620" y="62" text-anchor="middle" fill="#8899aa" font-size="11">API Token 配好即用</text>
       </svg>
       <p><b>怎么配：</b>在「设置 → 外部依赖安装」里选资源包（.fcpk），勾选所需项一键装（无网机器把资源包拷过去即可）。装好即用。<br>
-      <b>API 接入：</b>打开「设置 → API 配置」，最上面是「<b>连接 AI</b>」向导——<b>选一家服务商、粘贴密钥</b>，点「连接并自动配置」。接口地址、各档位模型、上下文窗口、识图会自动配好并存成方案，不用再填别的。想用官方账号的，装好 CLI 后登录即可。<br>
-      <b>提示：</b>还没连接 AI 时，工具会弹一条可点的通知，点它直达这个向导。之后每个会话页签就是一个独立 AI，互不干扰。</p>
+      <b>API 接入：</b>打开「设置 → API 配置」，最上面是「<b>连接 AI</b>」向导——<b>选一家服务商、粘贴密钥</b>，点「连接并自动配置」。接口地址、各档位模型、上下文窗口会自动配好并存成方案，不用再填别的。想用官方账号的，装好 CLI 后登录即可。<br>
+      <b>提示：</b>还没连接 AI 时，工具会弹一条可点的通知，点它直达这个向导。之后每个会话页签就是一个独立 AI，互不干扰。截图或图片直接拖进输入框（或粘贴）发给 AI 即可——现在的模型基本都自带多模态，不用另外配置。</p>
     </div>
     <div class="mn-step">
-      <div class="mn-step-t"><b>2.</b> 配置识图 —— 让 AI 看懂你的截图</div>
-      <svg class="mn-svg" viewBox="0 0 720 96" xmlns="http://www.w3.org/2000/svg">
-        <rect x="10" y="18" width="170" height="56" rx="10" fill="none" stroke="#4f8fff" stroke-width="1.5"/>
-        <rect x="30" y="30" width="44" height="32" rx="4" fill="none" stroke="#4f8fff" stroke-width="1.2"/>
-        <circle cx="44" cy="40" r="4" fill="#4f8fff"/><path d="M 36 58 L 52 46 L 66 58" stroke="#4f8fff" stroke-width="1.2" fill="none"/>
-        <text x="95" y="50" text-anchor="middle" fill="currentColor" font-size="12">截图拖进会话</text>
-        <path d="M 190 46 H 300" stroke="#4f8fff" stroke-width="1.5"/>
-        <rect x="308" y="18" width="120" height="56" rx="28" fill="none" stroke="#8957e5" stroke-width="1.5"/>
-        <text x="368" y="50" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">AI 识图</text>
-        <path d="M 436 46 H 546" stroke="#8957e5" stroke-width="1.5"/>
-        <rect x="554" y="18" width="160" height="56" rx="10" fill="none" stroke="#3fb950" stroke-width="1.5"/>
-        <text x="634" y="50" text-anchor="middle" fill="currentColor" font-size="12">分析结论 / 修改建议</text>
-      </svg>
-      <p><b>怎么配：</b>工具页点 <b>识图配置</b> 按钮（Claude 会话页输入区上方）→<br>
-      ① 勾选「<b>启用识图</b>」；<br>
-      ② 「识图模型」下拉选择一个多模态模型（如 glm-5.3-flash，带识图标记的都是）；<br>
-      ③ 企业内网 / 自建网关用户：展开高级配置填专用 <b>端点 + 密钥</b>（留空自动跟随主会话 API）；<br>
-      ④ 点「保存」——即改即生效，无需重启。<br>
-      <b>智能通道：</b>真多模态模型（如 glm-5.3）AI 直接看图；非多模态模型自动走内置 MCP 识图通道——<b>切换模型无需改任何配置</b>，工具自动判定。<br>
-      <b>用法：</b>把截图拖进会话输入框（或粘贴），AI 直接分析图内内容。</p>
-    </div>
-    <div class="mn-step">
-      <div class="mn-step-t"><b>3.</b> 用 Agent Teams 派活 —— 一群 AI 帮你干活</div>
+      <div class="mn-step-t"><b>2.</b> 用 Agent Teams 派活 —— 一群 AI 帮你干活</div>
       <svg class="mn-svg" viewBox="0 0 720 110" xmlns="http://www.w3.org/2000/svg">
         <rect x="10" y="35" width="170" height="40" rx="8" fill="none" stroke="#4f8fff" stroke-width="1.5"/>
         <text x="95" y="60" text-anchor="middle" fill="currentColor" font-size="12">负责人会话（派活 · 汇总）</text>
@@ -889,7 +866,7 @@ _PORTAL_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
       <b>成员上限：</b>同时在干活的成员最多 6 个。团队开关在输入卡上，关掉后这个会话回到单干。</p>
     </div>
     <div class="mn-sec"><b>提示</b></div>
-    <p class="mn-tip">识图与子代理模型均支持按 API 方案独立配置（切方案各配各的）；识图配置即改即生效，子代理模型从下条消息起生效，都无需重启。</p>
+    <p class="mn-tip">子代理模型支持按 API 方案独立配置（切方案各配各的），从下条消息起生效，无需重启。</p>
   </div>
 </div>
 <script>

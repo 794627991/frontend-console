@@ -4,7 +4,7 @@
 // 执行。只依赖 Node 内置模块，不写盘。
 //
 // 钉的是提交给后端之前那一步：窗口的写法认不认、哪一行有问题指不指得出来、默认模型落空
-// 时取谁、识图三态怎么变成 true / false / null。
+// 时取谁。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -71,13 +71,13 @@ test('归过档的写法照字面读回去不是原来的数：所以窗口框�
   // 显示 1M 的原值有三种，照字面读只得到 1000000——没改过的行不能因此被存成别的数
   assert.notEqual(R.pmParseWin(R.pmFmtWin(1048576)), 1048576);
   for (const n of [1000000, 256000, 262144, 200000, 204800, 202752, 786432, 0]) {
-    const row = { id: 'm', ctx: R.pmFmtWin(n), orig: n ? String(n) : '', vision: '', dflt: true };
+    const row = { id: 'm', ctx: R.pmFmtWin(n), orig: n ? String(n) : '', dflt: true };
     assert.equal(R.pmCollect('X', [row]).models[0].ctx, n, 'n=' + n);
   }
   // 原值自己就超过上限的存量行（老数据里有 1024000 / 1048576；后端现在给出来的都已压到
   // 上限）：没动也压到上限再提交，不报错——它实际就是按上限运行的
   for (const n of [1024000, 1048576, 1500000]) {
-    const row = { id: 'm', ctx: R.pmFmtWin(n), orig: String(n), vision: '', dflt: true };
+    const row = { id: 'm', ctx: R.pmFmtWin(n), orig: String(n), dflt: true };
     const r = R.pmCollect('X', [row]);
     assert.equal(r.err, '', 'n=' + n);
     assert.equal(r.models[0].ctx, 1000000, 'n=' + n);
@@ -89,7 +89,7 @@ test('归过档的写法照字面读回去不是原来的数：所以窗口框�
 });
 
 test('窗口框改了就按写的算：盖掉原值；新加的行（没有原值）也一样', () => {
-  const one = (r) => R.pmCollect('X', [Object.assign({ id: 'm', vision: '', dflt: true }, r)]).models[0].ctx;
+  const one = (r) => R.pmCollect('X', [Object.assign({ id: 'm', dflt: true }, r)]).models[0].ctx;
   assert.equal(one({ ctx: '500K', orig: '1000000' }), 500000);     // 1M 的模型改成 500K
   assert.equal(one({ ctx: '1M', orig: '262144' }), 1000000);       // 256K 的模型改成 1M
   assert.equal(one({ ctx: '1M', orig: '' }), 1000000);
@@ -99,40 +99,40 @@ test('窗口框改了就按写的算：盖掉原值；新加的行（没有原�
 
 test('正常的表：原样交给后端，默认模型 = 勾上的那一行', () => {
   const r = R.pmCollect('Kimi', [
-    { id: 'kimi-k3', ctx: '1M', vision: 'yes', dflt: false },
-    { id: ' kimi-k2.6 ', ctx: '256K', vision: '', dflt: true },
-    { id: 'kimi-k3.1-pro', ctx: '', vision: 'no', dflt: false },
+    { id: 'kimi-k3', ctx: '1M', dflt: false },
+    { id: ' kimi-k2.6 ', ctx: '256K', dflt: true },
+    { id: 'kimi-k3.1-pro', ctx: '', dflt: false },
   ]);
   assert.equal(r.err, '');
   assert.equal(r.name, 'Kimi');
   assert.equal(r.default_model, 'kimi-k2.6');
   assert.deepEqual(same(r.models), [
-    { id: 'kimi-k3', ctx: 1000000, vision: true },
-    { id: 'kimi-k2.6', ctx: 256000, vision: null },      // 「未设置」= null = 交给自动判定
-    { id: 'kimi-k3.1-pro', ctx: 0, vision: false },      // 窗口留空 = 0 = 未设置
+    { id: 'kimi-k3', ctx: 1000000 },
+    { id: 'kimi-k2.6', ctx: 256000 },
+    { id: 'kimi-k3.1-pro', ctx: 0 },                     // 窗口留空 = 0 = 未设置
   ]);
 });
 
 test('没勾默认、或勾的那一行被删了：取第一行，不让方案没有默认模型', () => {
-  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '', vision: '', dflt: false },
-                                 { id: 'b', ctx: '', vision: '', dflt: false }]).default_model, 'a');
-  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '', vision: '', dflt: false }]).default_model, 'a');
+  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '', dflt: false },
+                                 { id: 'b', ctx: '', dflt: false }]).default_model, 'a');
+  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '', dflt: false }]).default_model, 'a');
 });
 
 test('哪一行有问题就指到哪一行：没填名字、重名、窗口写法不认识、窗口小得离谱', () => {
-  let r = R.pmCollect('X', [{ id: 'a', ctx: '', vision: '', dflt: true }, { id: '  ', ctx: '', vision: '' }]);
+  let r = R.pmCollect('X', [{ id: 'a', ctx: '', dflt: true }, { id: '  ', ctx: '' }]);
   assert.ok(r.err.includes('第 2 行') && r.err.includes('模型名'), r.err);
   assert.equal(r.focus, 1);
 
-  r = R.pmCollect('X', [{ id: 'a', ctx: '', vision: '' }, { id: 'A', ctx: '', vision: '' }]);
+  r = R.pmCollect('X', [{ id: 'a', ctx: '' }, { id: 'A', ctx: '' }]);
   assert.ok(r.err.includes('列了两次'), r.err);
   assert.equal(r.focus, 1);
 
-  r = R.pmCollect('X', [{ id: 'a', ctx: '1MB', vision: '' }]);
+  r = R.pmCollect('X', [{ id: 'a', ctx: '1MB' }]);
   assert.ok(r.err.includes('写法不认识'), r.err);
   assert.equal(r.focus, 0);
 
-  r = R.pmCollect('X', [{ id: 'a', ctx: '999', vision: '' }]);
+  r = R.pmCollect('X', [{ id: 'a', ctx: '999' }]);
   assert.ok(r.err.includes('太小'), r.err);
   assert.equal(r.focus, 0);
 });
@@ -140,13 +140,13 @@ test('哪一行有问题就指到哪一行：没填名字、重名、窗口写�
 test('窗口不能超过 1M（1000000）：Claude Code 认的上限——超了在这一行就说原因、指到这一行', () => {
   // 1048576 是二进制 1M（ZCode 给 Kimi 标过）：CLI 实际按 1000000 运行，所以也不收
   for (const bad of ['1.5M', '1048576', '1000001', '2000000']) {
-    const r = R.pmCollect('X', [{ id: 'a', ctx: '', vision: '', dflt: true }, { id: 'b', ctx: bad, vision: '' }]);
+    const r = R.pmCollect('X', [{ id: 'a', ctx: '', dflt: true }, { id: 'b', ctx: bad }]);
     assert.ok(r.err.includes('不能超过') && r.err.includes('b'), bad + ' → ' + r.err);
     assert.equal(r.focus, 1, bad);
   }
   // 上限本身可以填：简写与整数都行
-  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '1M', vision: '', dflt: true }]).models[0].ctx, 1000000);
-  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '1000000', vision: '', dflt: true }]).models[0].ctx, 1000000);
+  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '1M', dflt: true }]).models[0].ctx, 1000000);
+  assert.equal(R.pmCollect('X', [{ id: 'a', ctx: '1000000', dflt: true }]).models[0].ctx, 1000000);
   // 解析函数照旧认各种写法（显示、读回原值都靠它）；拦超限的是 pmCollect
   assert.equal(R.pmParseWin('1.5M'), 1500000);
 });
@@ -206,7 +206,7 @@ test('监听器挂在每次挂载新建的表上：同一个 host 重挂不叠�
     _hgWinTag: (n) => (n ? String(n) : ''), fetch: async () => { throw new Error('不该联网'); } };
   vm.runInNewContext(src + '\nthis.mount = mountProfileModels;', c);
   const host = el();
-  const p = { name: 'A 家', models: [{ id: 'a1', ctx: 1000000, vision: true, default: true },
+  const p = { name: 'A 家', models: [{ id: 'a1', ctx: 1000000, default: true },
                                     { id: 'a2', ctx: 256000 }, { id: 'a3', ctx: 200000 }] };
   let dirty = 0;
   c.mount(host, p, () => {}, () => { dirty++; });

@@ -14,7 +14,6 @@
        defineProperty / defineProperties、Reflect.set / Reflect.defineProperty。
        （2026-12-03 对抗审计 D：第一版只认 `window.X =`。）`self` 不在正则里——
        `var self = this` 太常见，逐行正则分不清局部；它归 M11 的 AST 检查
-  M02  原「v4bridge 内 _g 调用点全部有字面量名」。_g 已删——钉 v4bridge.js 里没有它。
   M03  原「defineProperty 存取器成对且带 configurable」。window 上的存取器只剩
        回归受控入口 regress.js——钉它的定义模板 get/set/configurable 齐全，且
        别处不再有。
@@ -30,7 +29,7 @@
        （循环变量登记的清单会展开）。
 
 M05 / M07 / M09 / M10 / M11 / M12 的数据来自同一份分析器输出（tools/js_graph.analyze，
-AST 级）；node 不可用时它们记 SKIP（M01 / M02 / M03 是纯正则，照跑）。
+AST 级）；node 不可用时它们记 SKIP（M01 / M03 是纯正则，照跑）。
 """
 import functools
 import os
@@ -48,7 +47,6 @@ if _TOOLS not in sys.path:
 import js_graph  # noqa: E402
 
 JS_DIR = os.path.join(ROOT, "web", "js")
-V4BRIDGE = os.path.join(JS_DIR, "harness", "v4bridge.js")
 REGRESS = os.path.join(JS_DIR, "regress.js")
 
 # M01：整文件豁免。workerbase 是 head 里最先执行的同步 classic（fetch / EventSource
@@ -154,17 +152,6 @@ def m01_mount_matrix():
     return result("M01", "动态取用 / window 挂载不回潮", "L0", "P0",
                   "PASS" if not bad else "FAIL",
                   "扫 %d 个文件，违规 %d 处：%s" % (n, len(bad), bad[:10]))
-
-
-def m02_dynamic_refs_source():
-    """M02 静态：v4bridge.js 里不再有 _g（classic 时代的全局取用器）。"""
-    text = _code(_read(V4BRIDGE)) if os.path.isfile(V4BRIDGE) else None
-    if text is None:
-        return result("M02", "v4bridge 无 _g 取用器", "L0", "P1", "FAIL", "找不到 web/js/harness/v4bridge.js")
-    hits = [i for i, ln in enumerate(text.splitlines(), 1) if _G_RE.search(ln)]
-    return result("M02", "v4bridge 无 _g 取用器", "L0", "P1",
-                  "PASS" if not hits else "FAIL",
-                  "残留行 %s" % hits[:5])
 
 
 def m03_accessor_matrix():
@@ -299,9 +286,8 @@ def m12_tab_kind_extension_pairing():
 
 
 def run():
-    return [m01_mount_matrix(), m02_dynamic_refs_source(),
-            m03_accessor_matrix(), m07_module_list_sync(),
-            m05_strict_no_implicit(), m09_graph_gate(),
+    return [m01_mount_matrix(), m03_accessor_matrix(),
+            m07_module_list_sync(), m05_strict_no_implicit(), m09_graph_gate(),
             m10_cycles_baseline(), m11_core_pure_and_shell_bridge(),
             m12_tab_kind_extension_pairing()]
 

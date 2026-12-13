@@ -44,9 +44,17 @@ const _H_TOOL_ICO = {
   TaskCreate: ICO16.pin, TaskUpdate: ICO16.pin, TaskList: ICO16.pin, TaskGet: ICO16.pin,
   Skill: ICO16.puzzle, EnterPlanMode: ICO16.map, ExitPlanMode: ICO16.map, exit_plan_mode: ICO16.map,
 };
-function _hToolIco(name) {
+/** 工具的图标本体，不带对齐：会话流的新画法用它——那边的图标槽自己居中，套上按文字基线对齐的那层反而会偏。 */
+function _hToolIcon(name) {
   const n = name || '';
-  const ico = _H_TOOL_ICO[n] || (n.indexOf('mcp__') === 0 ? ICO16.plug : ICO16.gear);
+  if (_H_TOOL_ICO[n]) return _H_TOOL_ICO[n];
+  // 浏览器脚本那一台 MCP 用方框里的指针（照 ZCode），其余 MCP 都是插头
+  if (n.indexOf('mcp__node_repl__') === 0) return ICO16.pointerBox;
+  return n.indexOf('mcp__') === 0 ? ICO16.plug : ICO16.gear;
+}
+
+function _hToolIco(name) {
+  const ico = _hToolIcon(name);
   // '✦' 等纯文本星符原样返回；SVG 图标包 inline 对齐 span（行头文本基线）
   return ico.charCodeAt(0) === 60   // '<'
     ? '<span style="vertical-align:-2.5px">' + ico + '</span>' : ico;
@@ -194,12 +202,6 @@ function _harnessRelTime(ts) {
 }
 
 const _HARNESS_IMG_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
-
-// ---- 多模态标记：描边眼睛 SVG。emoji 👁 随系统字形走，用户嫌丑；
-// SVG 跟随文字色（currentColor），尺寸/粗细可控。 ----
-const _HG_EYE = '<svg class="hg-eye" viewBox="0 0 24 24" aria-hidden="true">' +
-  '<path d="M2.2 12S6 5.6 12 5.6 21.8 12 21.8 12 18 18.4 12 18.4 2.2 12 2.2 12z"/>' +
-  '<circle cx="12" cy="12" r="3.1"/></svg>';
 
 // ---- 组件状态 ----
 const _HG = {
@@ -400,6 +402,6 @@ function _hgHistAppend(scope, text) {
   } catch(_) {}
 }
 
-export { _HARNESS_IMG_EXT, _HG, _HG_EYE, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName, _hgAgentModelFor };
-export { _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
+export { _HARNESS_IMG_EXT, _HG, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName, _hgAgentModelFor };
+export { _hToolIcon, _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
   _hgHistRead, _hgModelIsCurrent, _hgNormalizeFences, _hgWarnPct, _hgWinTag };
