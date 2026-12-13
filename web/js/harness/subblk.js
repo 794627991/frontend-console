@@ -1,13 +1,12 @@
-// harness subblk.js：共用工具行工厂 _subToolHeadHtml/_toolInputBodyHtml，
-// 窗格(subpane)与主链(hist/tools)共用。
+// harness subblk.js：工具行的头与各类详情体的 HTML 工厂，右侧子代理窗格的时间线在用。
 
   // ==================== 共用工具行工厂 ====================
 
-import { ICO16 } from '../core/icons.js';
+import { ICO, ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { _hToolIco, _hToolLabel } from './base.js';
 import { renderMd } from './ask-md.js';
-import { diffHtml, todoHtml } from './tools.js';
+import { diffHtml } from './diffview.js';
   function _subToolHeadHtml(name, summary, slotsHtml, opts) {
     // opts.sec（Grep/Glob 的 in path 等次级信息）并入 title 悬浮——头行保持
     // 单行摘要不被挤爆；opts.copy（Bash/PowerShell）产出复制钮：head 本体是
@@ -20,6 +19,11 @@ import { diffHtml, todoHtml } from './tools.js';
       (o.copy ? `<span class="h-tool-copy" role="button" title="复制命令">复制</span>` : '') +
       (slotsHtml != null ? `<span class="h-tslots">${slotsHtml}</span>` : '') +
       `</button>`;
+  }
+  function todoHtml(todos) {
+    const _TODO_ST = { completed: ICO.check, in_progress: ICO.refresh, pending: ICO.square };
+    return (todos || []).map(t =>
+      `<div class="t-item"><span>${_TODO_ST[t.status] || ICO.square}</span><span>${esc(t.activeForm || t.content || t.subject || '')}</span></div>`).join('');
   }
   function _toolInputBodyHtml(cfg, v) {
     // v.dln（转写权威行号）到位时 diff 行号从真实行起数

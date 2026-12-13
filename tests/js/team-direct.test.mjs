@@ -3,7 +3,7 @@
 //
 // 做法同 team-panel.test.mjs：按标记从真实的 teamdirect.js 里切出纯函数段放进 vm 直接测
 // 行为，每条带变异对照（把源码改回「修好之前的写法」，断言必须红）。接线（投影行 →
-// 会话流的卡片、旧消息流的消息行 → 渲染、@ 下拉、发送分流、点击委托）读源码钉住——
+// 会话流的卡片、@ 下拉、发送分流、点击委托）读源码钉住——
 // 真界面上的表现另由浏览器验证。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,9 +18,6 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\
 const TD = read('web/js/harness/teamdirect.js');
 const CARD = read('web/js/harness/flow/items.jsx');
 const MODEL = read('web/js/harness/flow/model.js');
-const HIST = read('web/js/harness/hist.js');
-const REDUCER = read('web/js/harness/reducer.js');
-const STORE = read('web/js/harness/store.js');
 const INPUT = read('web/js/harness/input-fx.js');
 // 下拉的五个函数认「这一次查询」的凭据（顶层就调 guard()）：把公共件本身带进脚本，不另写替身
 const GUARD = read('web/js/core/guard.js').replace(/^export /m, '');
@@ -324,37 +321,22 @@ test('投影行 → 会话流的卡片：两种标记行的字段原样交给团
     '两种卡交给团队那边的两个函数');
   assert.ok(MODEL.includes("const isCard = (row) => row.mkind === 'team_direct' || row.mkind === 'team_reply';"),
     '展示模型按这两个标记认卡：并进前面最近的那个回合、按原位单独成行');
-  // 旧消息流那一路（回放入画）照旧钉着
-  const hist = HIST.slice(HIST.indexOf("else if (l.role === 'team_direct')"), HIST.indexOf("else if (l.role === 'sysnote')"));
-  assert.ok(hist.includes("{ t: 'team_direct', text: l.text, to: l.to || [], results: l.results || [],"));
-  assert.ok(hist.includes("nImages: l.nImages || 0, files: l.files || [] }"));
-  assert.ok(hist.includes("{ t: 'team_reply', text: l.text, member: l.member || '', msid: l.msid || '' }"));
 });
 
-test('消息行 → entries → 渲染：两种都进 entries，由 teamdirect 的两个函数画进根区', () => {
-  const red = REDUCER.slice(REDUCER.indexOf('team_direct(p, it, fx) {'), REDUCER.indexOf('sysnote(p, it, fx) {'));
-  assert.ok(red.includes("{ t: 'team_direct', text: it.text || '', to: it.to || [],"));
-  assert.ok(red.includes("results: it.results || [], nImages: it.nImages || 0,"));
-  assert.ok(red.includes("{ t: 'team_reply', text: it.text || '', member: it.member || '',"));
-  assert.ok(red.includes("msid: it.msid || '' }, fx);"));
-  assert.ok(STORE.includes("import { renderTeamDirect, renderTeamReply } from './teamdirect.js';"));
-  assert.ok(STORE.includes("case 'team_direct': renderTeamDirect(e, addRow); break;"));
-  assert.ok(STORE.includes("case 'team_reply': renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;"),
-    '回显卡带着画 Markdown 正文的那两个');
-  // 两个渲染函数把行交给调用方给的 addRow（根区），不自己找回合组塞进去
+test('两个渲染函数把行交给调用方给的 addRow（卡片壳），不自己找回合组塞进去；行的宽度与气泡同列', () => {
+  // 两个渲染函数把行交给调用方给的 addRow（卡片壳），不自己找回合组塞进去
   assert.ok(TD.includes('function renderTeamDirect(e, addRow) {') && TD.includes('if (d.firstElementChild) addRow(d.firstElementChild);'));
   assert.ok(TD.includes('addRow(row);'), '回显卡也是把行交给 addRow');
   assert.ok(!/_sysRowIntoGroup|_HG\.grp/.test(TD), '两行不折进回合时间线');
-  // 根区那一行的宽度与气泡同列：手写根区与新会话流的卡片壳（卡画在回合里原位，壳上带 .fl-card）用的是同一条规则
-  assert.ok(CSS.includes(':is(.hg-flow, .fl-card) > .h-team-row { width: min(820px, 100%);'), '根区那一行的宽度与气泡同列');
+  // 卡片壳那一行的宽度与气泡同列：卡画在回合里原位，壳上带 .fl-card
+  assert.ok(CSS.includes(':is(.hg-flow, .fl-card) > .h-team-row { width: min(820px, 100%);'), '行的宽度与气泡同列');
 });
 
 test('回显卡画正文用的是会话流的那一个：与 AI 气泡同一个函数，渲染器不认原始 HTML', () => {
   const BASE = read('web/js/harness/base.js');
   const ASK = read('web/js/harness/ask-md.js');
-  const wired = (store, base, ask) =>
-    store.includes("import { codeBlockEnhance, renderMd } from './ask-md.js';") &&
-    store.includes("case 'team_reply': renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;") &&
+  const wired = (card, base, ask) =>
+    card.includes('renderTeamReply(e, add, renderMd, codeBlockEnhance)') &&
     // AI 气泡走的也是它——两处是同一套画法，不是各写一份
     ask.includes('function mdBubble(text) {') && ask.includes('b.innerHTML = renderMd(text);') &&
     // renderMd 只经那一个渲染器实例；实例关着原始 HTML（成员的答复是模型写的，不许它带标签进来）
@@ -363,19 +345,18 @@ test('回显卡画正文用的是会话流的那一个：与 AI 气泡同一个�
     /window\.markdownit \? window\.markdownit\(\{ html: false, linkify: false, typographer: false, breaks: false \}\)/.test(base) &&
     // 没有渲染器可用时的兜底也得转义
     ask.includes("return '<p>' + esc(text).replace(/\\n/g, '<br>') + '</p>';");
-  assert.equal(wired(STORE, BASE, ASK), true, '现状');
-  const noMd = mutateSrc(STORE, 'renderTeamReply(e, addRow, renderMd, codeBlockEnhance); break;',
-    'renderTeamReply(e, addRow); break;');
-  for (const [what, store, base, ask] of [
-    ['分发处没把渲染器传给回显卡（回显卡退回纯文本）', noMd, BASE, ASK],
-    ['渲染器打开原始 HTML', STORE, mutateSrc(BASE, 'html: false', 'html: true'), ASK],
-    ['renderMd 绕开那个实例、自己另开一个', STORE, BASE,
+  assert.equal(wired(CARD, BASE, ASK), true, '现状');
+  const noMd = mutateSrc(CARD, 'renderTeamReply(e, add, renderMd, codeBlockEnhance)', 'renderTeamReply(e, add)');
+  for (const [what, card, base, ask] of [
+    ['卡片壳没把渲染器传给回显卡（回显卡退回纯文本）', noMd, BASE, ASK],
+    ['渲染器打开原始 HTML', CARD, mutateSrc(BASE, 'html: false', 'html: true'), ASK],
+    ['renderMd 绕开那个实例、自己另开一个', CARD, BASE,
       mutateSrc(ASK, 'const md = _harnessMdInstance();', 'const md = window.markdownit({ html: true });')],
-    ['没有渲染器时的兜底不转义', STORE, BASE,
+    ['没有渲染器时的兜底不转义', CARD, BASE,
       mutateSrc(ASK, "return '<p>' + esc(text).replace(/\\n/g, '<br>') + '</p>';", "return '<p>' + text + '</p>';")],
-    ['气泡另走一份画法（回显卡与气泡不是同一套）', STORE, BASE,
+    ['气泡另走一份画法（回显卡与气泡不是同一套）', CARD, BASE,
       mutateSrc(ASK, 'b.innerHTML = renderMd(text);', 'b.innerHTML = esc(text);')],
-  ]) assert.equal(wired(store, base, ask), false, what + '：判据没报');
+  ]) assert.equal(wired(card, base, ask), false, what + '：判据没报');
 });
 
 test('回显卡的 Markdown 正文与气泡同一套排法；用户的话照原样换行，Markdown 那一种不写死换行', () => {

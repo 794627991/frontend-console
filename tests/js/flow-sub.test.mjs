@@ -633,7 +633,6 @@ function fakeFiles() {
     resolve(key) { calls.push(['resolve', key]); return files[key] || null; },
     byAid(aid) { calls.push(['byAid', aid]); return files[aid] || null; },
     bridge(tid, aid) { calls.push(['bridge', tid, aid]); },
-    bindRow(tid) { calls.push(['bindRow', tid]); },
     open(tid) { calls.push(['open', tid]); },
     tabDone(f, err) { calls.push(['tabDone', f.tid, err]); },
     now: () => 5000,
@@ -698,8 +697,8 @@ test('子代理终态：档案落定（错了、停了、结论摘要截到四�
   const done = { tid: 'call1', aid: 'agentabcd', err: false, stopped: true, summary: '  结论的摘要  ' };
   assert.equal(closeAgent(done, f.env), true);
   assert.deepEqual(f.files.call1, { type: 'Task', done: true, doneAt: 5000, err: false, stopped: true, interrupted: true, result: '结论的摘要', taskId: 'agentabcd' });
-  assert.deepEqual(f.calls.map((c) => c[0]), ['resolve', 'bridge', 'bindRow', 'tabDone']);
-  assert.equal(f.calls[3][2], false, 'tab 上不标出错');
+  assert.deepEqual(f.calls.map((c) => c[0]), ['resolve', 'bridge', 'tabDone']);
+  assert.equal(f.calls[2][2], false, 'tab 上不标出错');
   // 再来一回同一帧：档案不动；停 tab 的入口再交一次（已经在转的才重画）
   f.calls.length = 0;
   assert.equal(closeAgent(done, f.env), false);
@@ -709,7 +708,7 @@ test('子代理终态：档案落定（错了、停了、结论摘要截到四�
   f.files.agentabcd = { type: 'Task', taskId: 'agentabcd' };
   assert.equal(closeAgent({ tid: 'call7', aid: 'agentabcd', err: true, stopped: false, summary: 'x'.repeat(450) }, f.env), true);
   assert.deepEqual([f.files.agentabcd.done, f.files.agentabcd.err, f.files.agentabcd.result.length, f.files.agentabcd.interrupted], [true, true, 400, false]);
-  assert.deepEqual(f.calls.map((c) => c[0]), ['resolve', 'byAid', 'bridge', 'bindRow', 'tabDone']);
+  assert.deepEqual(f.calls.map((c) => c[0]), ['resolve', 'byAid', 'bridge', 'tabDone']);
   // 完成得太快，运行中的帧没来得及建档
   assert.equal(closeAgent({ tid: 'call5', aid: 'agentwxyz', err: false, stopped: false, summary: '' }, f.env), true);
   assert.deepEqual([f.files.call5.done, f.files.call5.taskId, f.files.call5.unresolved], [true, 'agentwxyz', undefined]);

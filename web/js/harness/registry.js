@@ -15,8 +15,6 @@
   // registry Sync 的几个写点共用本判据：哪个写点没过闸，就会把长思考直接落
   // done（违反「后台还在运行就无条件同步」）。
 import { _HG } from './base.js';
-import { _hgAgentRowBindAid } from './tools.js';
-import { _hgAgentRowFindByDesc, _hgAgentRowTimerRestart } from './sessions.js';
 import { renderSideStatus } from './panel.js';
 import { guard } from '../core/guard.js';
   var _REG_STALE_MS = 30 * 60 * 1000;
@@ -264,7 +262,7 @@ import { guard } from '../core/guard.js';
         // 后端条目仍报 running，整条替换会把 stopped 清成 false，目录/行卡
         // 重回「运行中」或「完成」。单向：本地 true 恒保留；后端 stopped
         // 由 _hgRegToLocal 自己带。
-        // **多键解析**：live 期档案以 tid 为键（flow/agentfile.js 与旧消息流建档），
+        // **多键解析**：live 期档案以 tid 为键（flow/agentfile.js 建档），
         // 投影键是 agentId——只有「上一次 Sync 已重建成 agentId 键」后才
         // 对齐。首个 Sync 前只用 live[k] 恒 undefined，本地 stopped 与
         // 保险② 双双失效（实测：用户主动停止的档被翻回运行中）。
@@ -338,29 +336,10 @@ import { guard } from '../core/guard.js';
         }
       })();
       _HG.agents = agents;
-      _regRowBind(agents);
       _regRplBackfill(_HG.tidMap, j.agents || {});
       notifyAgentFiles();
       if (!(opts && opts.quiet)) renderSideStatus();
     } catch (_) {}
-  }
-  // 视图联动：行卡回绑（agentline 秒表复活/运行徽章覆写假完成）——
-  // 注册表 running 条目按 taskId 找行
-  function _regRowBind(agents) {
-    for (const aid in agents) {
-      const a = agents[aid];
-      if (a.done || !a.taskId) continue;
-      const row = (_HG.rowById || {})[aid] || _hgAgentRowFindByDesc(a);
-      if (row && row.classList.contains('agentline')) {
-        row.dataset.tid = aid;
-        _HG.rowById[aid] = row;
-        if (!row.dataset.hgSubr) row.dataset.hgSubr = a.taskId;
-        try { _hgAgentRowBindAid(aid, row); } catch (_) {}
-        // 只传档案 t0，fresh now 兜底撤（行上 memo 在 restart 侧
-        // 兜底，秒表不被同步链重置）
-        _hgAgentRowTimerRestart(row, a.t0);
-      }
-    }
   }
   // 子智能体目录的回放档按「类型 + 描述」列历史子代理，有的带不上代理号（派发那一刻还不知道），点开窗格却要它。
   // 按注册表的调用号对照补上：类型相同、描述的前 40 个字相同就算同一条路；已经有代理号的不动

@@ -13,8 +13,7 @@
  * 没有开关（用户拍板「V4 唯一基准，不允许存在开关」）：?v4=0 / localStorage hg_v4 /
  * 服务端 __HG_V4__ 注入等回退通道不存在。
  *
- * 画法只有一种：React 组件树（flow/convhost.js）（用户拍板「全落地，不留回退」）。根元素上的 data-flow 是
- * 会话流样式的作用域，跟着会话走。
+ * 画法只有一种：React 组件树（flow/convhost.js）（用户拍板「全落地，不留回退」）。
  */
 import { esc } from '../core/util.js';
 import { refreshSidebar } from '../term/sidebar.js';
@@ -141,7 +140,8 @@ import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chip
 
   // ---- 主窗 store/render 单例 ----------------------------------------------
 
-  var FIRST_SCREEN_ROWS = 60;     // 首屏只给尾部这么多行（照 ZCode），更早的往上翻时再取
+  var FIRST_SCREEN_ROWS = 60;     // 首屏只给尾部这么多行（照 ZCode），更早的往上翻时一页一页取，一路取到头
+                                   // （用户定调「绝对不允许封顶」：任何会话都能翻到第一条）
   var _cur = null;      // {sid, store, render}
 
   function v4Switch(sid, keepInput, cwdHint) {
@@ -160,27 +160,16 @@ import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chip
       if (typeof _hgCwdEl !== 'undefined' && _hgCwdEl) _hgCwdEl.textContent = '';
       try { renderList(); } catch (e) {}
       try { renderQueue(); } catch (e) {}
-      // 导轨跟着会话走：没有会话就没有刻度（宿主已卸，容器里留着的是上一场会话的）
-      _HG.railItems = null;
-      if (typeof _hgRailEl !== 'undefined' && _hgRailEl) {
-        _hgRailEl.classList.remove('show');
-        _hgRailEl.innerHTML = '';
-      }
+      // 导轨跟着会话走：没有会话就没有刻度
+      if (typeof _hgRailEl !== 'undefined' && _hgRailEl) _hgRailEl.classList.remove('show');
       if (typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
       return;
     }
     var flow = (typeof _hgFlow !== 'undefined') ? _hgFlow : null;
     if (!flow) return;
-    // connect 前先失效旧导轨——旧刻度+旧 railItems 在
-    // 重建完成前是「可见但点了必失联」的窗口期，先撤下避免误导点击
-    _HG.railItems = null;
-    if (typeof _hgRailEl !== 'undefined' && _hgRailEl) {
-      _hgRailEl.classList.remove('show');
-      _hgRailEl.innerHTML = '';
-    }
+    // connect 前先把导轨收起：新视图的时间线挂上之前，容器里不该留着刻度
+    if (typeof _hgRailEl !== 'undefined' && _hgRailEl) _hgRailEl.classList.remove('show');
     var store = new V4Store(sid, 'main', { tail: FIRST_SCREEN_ROWS });
-    // 会话流样式的作用域要赶在首帧快照之前：冷连接的本地垫片在 connect() 里同步到达
-    document.documentElement.setAttribute('data-flow', 'on');
     var render = mountConversation(store, flow, flowHooks());
     _cur = { sid: sid, store: store, render: render };
     _HG.v4Cur = _cur;
@@ -252,16 +241,7 @@ import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chip
     }
     _cur = null;
     _HG.v4Cur = null;
-    // v4 不连旧流 → store.js 的 _hgCompactionEnd 兜底
-    // （压缩结束事件丢失时收口）在此路不可达。切会话/关库时若仍在压缩态，
-    // 1s 秒表会跨会话常驻自转，且回原会话恒显「正在压缩上下文 · 已 Nm」。
-    // 这里直接复位三字段+清表——**不调** _hgCompactionEnd：它会置
-    // compactResume（「压缩完回该会话要 reopen 回合组」的标记），而此刻
-    // 压缩并未结束，置了会让回原会话时误 reopen。
-    if (_HG.compactTimer) {
-      try { clearInterval(_HG.compactTimer); } catch (e) {}
-      _HG.compactTimer = null;
-    }
+    // 切会话或关库时若还在压缩态，压缩提示行不跟着过去
     _HG.compacting = false;
     _HG.compactSid = null;
   }

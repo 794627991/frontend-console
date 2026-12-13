@@ -2,8 +2,7 @@
 import { _hgActEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgSendBtn,
   _hgStateEl, set__hgCtxInFlight, set__hgCtxPollPending } from './state.js';
 import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
-import { _hgFmtDur } from './hist.js';
-import { _hgPatchMissingCmds } from './tools.js';
+import { _hgFmtDur } from './duration.js';
 import { _hgQueueSync, queuePump } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
   const _ACT_WORDS = ['思考中', '处理中', '分析中', '执行中', '检索中', '推理中'];
@@ -529,9 +528,6 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
     document.addEventListener('keydown', _hgCtxCardKey);
   }
   function setBusy(b, sinceMs) {
-    // 只读模式守卫——RO 期间主会话事件流已断（SSE close），主视图
-    // 藏于 flowwrap，任何 busy 态变更（5s 自愈轮询等）都不动活动条/输入卡
-    if (_HG.readonly) return;
     _HG.busy = b;
     // 面板尚未构建（页面早期/新会话切换竞态）时只记账面状态，
     // 不做 DOM 操作——实测 newChat→switchTo→setBusy 对 _hgConn.tab 空引用。
@@ -549,8 +545,7 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
       const idle = _HG.onIdle;
       if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
       actStop(); queuePump(); _hgCtxPoll();
-      try { _hgQueueSync(); } catch (_) {}   // 回合终结对账队列（promoted/回插事件断档兜底）
-      try { _hgPatchMissingCmds(); } catch(_) {} }   // 空闲即补缺令行（result 触发外的二道）
+      try { _hgQueueSync(); } catch (_) {} }   // 回合终结对账队列（promoted/回插事件断档兜底）
 
     _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随
   }

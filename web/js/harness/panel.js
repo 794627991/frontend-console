@@ -4,8 +4,7 @@ import { esc, showBanner } from '../core/util.js';
 import { HgState } from './hgstate.js';
 import { _dynRaf, _hgFlow, _hgInput, _hgWrap, _subPaneEl, dynEl, set__dynRaf, set_dynEl } from './state.js';
 import { _HG, _hgAgentModelFor, _hgWarnPct, _hgWinTag } from './base.js';
-import { _hgFmtDur } from './hist.js';
-import { _hgAgentRowBindAid, _hgAgentRowState } from './tools.js';
+import { _hgFmtDur } from './duration.js';
 import { _hgCtxDenomOk } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL, _peerDesc } from './sessions.js';
@@ -73,13 +72,8 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
     if (durEl) {
       let dur = '';
       if (_HG.busy) {
-        // （用户实锤「时间对不上」）：胶囊计时与回合组头**同源**——
-        // g.t0=回合真实起点（组头「工作中 16m34s」就是它算的）。别用
-        // _HG.actStart：hold 续挂等路径的 setBusy(true) 不带 sinceMs 会把
-        // 它重置成 now（胶囊 28s vs 组头 16m34s 实锤）；无组时才回落 actStart
-        const _gt0 = (_HG.grp && _HG.grp.t0) || 0;
-        const _t00 = _gt0 || _HG.actStart;
-        if (_t00) dur = _hgFmtDur(Math.max(1, Math.round((Date.now() - _t00) / 1000)));
+        // 计时与活动条同源：都取 _HG.actStart（后端的 busy_since）
+        if (_HG.actStart) dur = _hgFmtDur(Math.max(1, Math.round((Date.now() - _HG.actStart) / 1000)));
       } else if (agRun) {
         const t0 = Math.min(...Object.values(_HG.agents || {}).filter(a => !a.done).map(a => a.t0 || Date.now()));
         dur = _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000)));
@@ -476,7 +470,6 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       // 按 tabs 兜底定稿+行卡收口（防永卡「工作中」/秒表不死跑）
       for (const t in _sub.tabs) {
         try { _subTlFinalize(t, { err: !!markErr }); } catch (_) {}
-        try { _hgAgentRowState(t, !!markErr, ''); } catch (_) {}
       }
       return;
     }
@@ -492,14 +485,10 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       if (!a.done && !(a.bg && !markErr && !forceBg)) {
         a.done = true; a.doneAt = Date.now();
         if (markErr) { a.err = true; a.interrupted = true; }
-        // 段头定格已退役（段不存在）——两收口保留
+        // 段头定格已退役（段不存在）——窗格头的收口保留
         // 窗格时间线同路定稿（已工作 X + 结论上移）——单行任务卡
         // 的单行态靠档案，窗格头不能永卡「工作中」
         if (_sub.tabs[_subTid(id)]) _subTlFinalize(id, { err: !!a.err });   // tab 键归一（Sync 后 agents 键=agentId 而 tab 键=首见 tid）
-        // 主会话流单行卡同步终态收口（停秒表+徽章）——
-        // _hgAgentRowState 是终态唯一停表点，幂等（notification 已到时档案
-        // done 本分支不进；正常路 renderOneToolResult 先到已收，重入无害）
-        _hgAgentRowState(id, !!a.err, a.result || '', !!a.stopped);
         swept = true;
       }
     }
@@ -849,8 +838,6 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
         _HG.aidKey = _HG.aidKey || {};
         if (!_HG.aidKey[aid]) _HG.aidKey[aid] = tid;
       },
-      // 把代理号写回主窗里它的那一行（那不是这一层画的；行不在就什么都不做）
-      bindRow(tid) { try { _hgAgentRowBindAid(tid, (_HG.rowById || {})[tid]); } catch (e) {} },
       // 这个子代理的窗格该开就开（幂等）
       open(tid) { try { _subEnsure(tid); } catch (e) {} },
       // 它的 tab 不再是运行中：还在转的那一回才重画 tab 条

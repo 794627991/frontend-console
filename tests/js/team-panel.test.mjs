@@ -920,36 +920,6 @@ test('面板被销毁时是谁销毁的，当场分清：用户关页签算「�
   assert.match(reset, /\} finally \{\n\s*_sub\.resetting = false;\n\s*\}/, '复位放在 finally：onDestroy 抛错也不留着');
 });
 
-test('回放里的团队通知画成「团队通知 · 摘要」，摘要取去掉前缀后的第一行', () => {
-  const RELAY = read('web/js/harness/relay.js');
-  const FN = cutFn(RELAY, 'function _sysNoteLabel(kind, text)');
-  const ctx = {};
-  vm.runInNewContext(FN + '\nthis.f = _sysNoteLabel;', ctx);
-  const f = ctx.f;
-  assert.equal(f('team-note', '[团队] worker#1 完成了任务 task-3：登录接口补上了\n审核任务 task-4：FAIL'),
-    '团队通知 · worker#1 完成了任务 task-3：登录接口补上了');
-  assert.equal(f('team-note', '[团队] ' + '字'.repeat(100)), '团队通知 · ' + '字'.repeat(80) + '…');
-  assert.equal(f('team-note', '[团队] '), '团队通知');
-  // 既有两种的文案一字不变
-  assert.equal(f('task-notification', '<task-notification><summary>子代理 A 完成</summary></task-notification>'),
-    '任务通知 · 子代理 A 完成');
-  assert.equal(f('task-notification', '<task-notification></task-notification>'), '任务通知 · 已注入当前回合上下文');
-  assert.equal(f('system-reminder', '<system-reminder>别用 bash</system-reminder>'),
-    '系统提示 · 已注入当前回合上下文');
-  // 团队通知里有 <summary> 时优先用标签里的
-  assert.equal(f('team-note', '[团队] <summary>带标签的摘要</summary>'), '团队通知 · 带标签的摘要');
-  // 对照（变异）：团队通知的前缀落回「系统提示」（原来就是这样的误导文案：看不出是哪个成员干了什么）
-  const bad = FN.replace('if (team) return', 'if (false) return');
-  assert.notEqual(bad, FN, '变异没有命中');
-  const c2 = {};
-  vm.runInNewContext(bad + '\nthis.f = _sysNoteLabel;', c2);
-  assert.equal(c2.f('team-note', '[团队] worker#1 完成了任务 task-3'), '系统提示 · worker#1 完成了任务 task-3');
-  assert.equal(f('team-note', '[团队] worker#1 完成了任务 task-3'), '团队通知 · worker#1 完成了任务 task-3');
-  // 接线：renderSysNote 用它拼那一句话
-  const rn = cutFn(RELAY, 'function renderSysNote(kind, text)');
-  assert.match(rn, /d\.textContent = _sysNoteLabel\(kind, t\);/);
-});
-
 test('滚轮照常滚动面板，Ctrl / ⌘ + 滚轮才缩放；成员放不下时同步适配，不等 rAF', () => {
   const wheel = cutFn(TEAM, 'function _onWheel(e)');
   const gate = wheel.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');

@@ -223,54 +223,24 @@ const _HG = {
   modelBySid: {},
   skills: null,
   sessions: [],
-  seq: 0,
-  epoch: null,          // 日志代际水位（/rewind 换代即失效，SSE/轮询双通道校验）
-  proj: null,           // 前端事件投影（reducer.js 维护，进程面板/回合摘要的状态源）
-  cacheWarm: {},        // keep-warm 延迟销毁定时器（sid -> timer，切回即取消）
   cwd: null,            // 项目目录（新会话 cwd；null=默认 ~）
   perm: 'auto',         // 权限模式 auto|confirm（新会话 connect 带上）
-  thinkLv: null,        // 思考等级 null|low|medium|high|max（勿与 think 思考段混淆）
-  cache: {},            // sid -> {html, seq}（气泡快照）
+  thinkLv: null,        // 思考等级 null|low|medium|high|max
   busy: false, alive: false,
   atts: [],
   pop: null,            // 'skill' | 'model' | 'file' | null
-  rowById: {},          // tool_use_id -> 工具行 DOM（挂结果用）
-  uidN: 0,              // 无 id tool_use 的兜底计数
-  think: null,          // 当前活动思考段 {seg, grp}（分段条目制）
-  grp: null,            // 当前消息组（抽屉随组走）
-  asstText: false,      // 本轮 AI 是否已输出文本（占位动画/思考组头判据）
   histNav: null,        // 输入历史导航 {history, index, draft, recalled}
   mention: null,        // @ 引用状态 {at, files, sel}
-  HIST_PAGE: 50,        // 多段式历史：每段渲染条数（大会话 DOM 瘦身）
-  lastTs: 0,            // 微信式时间条：上一条时间（>5min 才插新条）
-  // （用户定调「绝对不允许封顶」）：HIST_CAP 是 Infinity——任何会话
-  // 都可完整翻阅到第一条。DOM 防爆不靠封顶，靠三件套：回合默认折叠（头+
-  // 结论行）+ 工具/思考懒抽屉（点开才渲染）+ 上滑渐进加载（不翻不载）；
-  // 回合间快速定位走左缘回合导航轨（hg-rail，ZCode ConversationTurnNavigator
-  // 同款——刻度悬停预览、点击跳转、未渲染回合先扩窗再定位）
-  HIST_CAP: Infinity,
-  histAll: null,        // 当前会话全量 transcript 行（多段渲染源）
-  histStart: 0,         // 已渲染起点 index（0=全量）
-  archivedTurns: 0,     // 主窗口已归档轮数（归档提示文案用，切会话清零重算）
   hold: false,          // 大回合保活旗——后台子代理在飞时后端发 turn_hold，
                         // busy 保持工作中（中间 result 不落 busy），turn_complete 清
-  histBuilding: false,  // 原子渲染（游离缓冲）进行中——isConnected 判据的缓冲期豁免（grpEnsure/_tlPlace/_tlExpFlush）
   activity: null,       // 活动指示 {start, verbTimer, tickTimer}
   actStart: 0,
   queues: {},           // 消息排队 sid -> [{text, images, files}]
   compacting: false,    // 压缩进行中（分割线只插一次，恢复时补「完成」）
   compactT0: 0,         // 压缩开始时刻（动态秒表）
   compactUsed: 0,       // 压缩开始时的上下文规模（分割线里展示规模用）
-  compactTimer: null,   // 秒表 tick
   dyn: null,            // 右侧面板派生态 {acts,turns,turnN,turnTools,todoSeen,todoRowId}（_hgDyn 惰建，切会话/关 tab 置 null）
   agentModels: null,    // /agent_models 缓存 {类型: 模型名}（Task 起跑时预显示子代理模型；实跑模型以子代理事件 message.model 覆盖）
-  tasks: null,          // 后台任务档案 tid→{desc,t0,done,doneAt,err,cancelled,result,el}
-                        // 与 agents 彻底分离（后台 shell 无转写，不进子代理体系）
-  scheme: '',           // 当前激活 API 方案名（refreshSessions 刷新）
-  schemeWindow: 0,      // 当前方案窗口 tokens。多方案并存（用户令）：会话卡徽章不对比
-                        // 「当前方案」——窗口是每个会话自己的模型的属性，预警是「已用量接近窗口」。
-                        // 这两个字段仍随后端下发保留（/sessions 的 scheme / schemeWindow），
-                        // 只是徽章不再读
   connBySid: null,      // 多方案并存：sid → 这个会话选的方案名（'' = 默认方案）。模型菜单给「当前
                         // 用的是哪一家的哪个模型」打标——同名模型可能好几家都有，光比模型名定不了
                         // （上面的 conn 是 SSE 连接对象，与此无关——别再拿 conn 当方案名用）
@@ -281,7 +251,6 @@ const _HG = {
   compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。
                         // 预警线（_hgWarnPct）跟着它走。后端随 /ctx 的 compactPct 下发
                         // （fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
-  modelSeq: 0,          // 切模型的请求序号（chatctl.js 的 applyModel）：回调只认最后一次
 };
 
 // <model-pick-rules>

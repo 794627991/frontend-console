@@ -98,12 +98,8 @@
   "_scopePick": 529,
   "_scopeRow": 491
  },
- "web/js/harness/histcache.js": {
-  "_histRender": 289
- },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 1883,
-  "buildClaudeHarnessTab/_hgFlowClick": 265
+  "buildClaudeHarnessTab": 1452
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

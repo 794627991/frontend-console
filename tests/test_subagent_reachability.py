@@ -9,7 +9,7 @@
 agentId（真实转写 94 个派发中 93 个可解析，唯一失败是真的任务不存在）。
 
 本检查钉三件事：
-  A. 前端所有「子代理入口」不得在没有解析尝试的情况下直接 return；
+  A. 前端所有「子代理入口」（会话流的子代理条目、目录、胶囊）不得在没有解析尝试的情况下直接 return；
   B. 后端 `subagent_resolve` 对真实转写有高命中率（实测口径）；
   C. `inc`/`_snap_pair` 等上一轮修复不被顺手改坏（冒烟）。
 
@@ -47,14 +47,24 @@ class TestNoDeadEndClick(unittest.TestCase):
         self.assertIn("/api/harness/subagent_resolve", s)
 
     def test_agentline_click_always_resolves(self):
-        s = _read("web/js/harness/main.js")
-        m = re.search(r"const agRow = e\.target\.closest\('\.h-tool\.agentline'\);"
-                      r"(.*?)\n    \}", s, re.S)
-        self.assertIsNotNone(m, "行卡点击分支不见了")
+        """会话流的子代理条目：点击一路走到 _subReopen，三条「认不出」的路都进解析漏斗。"""
+        item = _read("web/js/harness/flow/items.jsx")
+        self.assertRegex(
+            item, r'className="fl-arow" data-fl-agent=\{aid\} onClick=\{\(\) => call\(hooks, \'openAgent\', aid\)\}',
+            "子代理条目的点击没有交给 openAgent")
+        hooks = _read("web/js/harness/v4main.js")
+        self.assertIn("openAgent: function (key) { try { _subReopen(key); } catch (e) {} },", hooks,
+                      "openAgent 没有走到 _subReopen")
+        s = _read("web/js/harness/panel.js")
+        m = re.search(r"function _subReopen\(tid\) \{(.*?)\n  \}", s, re.S)
+        self.assertIsNotNone(m, "_subReopen 不见了")
         body = m.group(1)
-        # 有 tid 就必须无条件进漏斗（原缺陷：档案缺失就直接放弃）
-        self.assertIn("if (pid) { _subReopen(pid); return; }", body,
-                      "行卡点击又回到「档案缺失就放弃」的死路")
+        # 认不出代理号的三条路（档案缺失 / 幻影档案 / 档案在场但 id 全空）都必须进漏斗
+        self.assertIn("if (!a) { _subResolveOpen(tid); return; }", body,
+                      "档案缺失又回到「直接放弃」的死路")
+        self.assertIn("if (!aid) { _subResolveOpen(tid, a.type, a.desc); return; }", body,
+                      "档案在场但 id 全空时没有进漏斗")
+        self.assertIn("_subResolveOpen(tid, _uType, _uDesc);", body, "幻影档案没有进漏斗")
 
     def test_resolve_open_is_used_by_all_entries(self):
         """档案缺失 / id 为空 / 幻影 / 目录行 / 回放内部——五处都必须收敛。"""

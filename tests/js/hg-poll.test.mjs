@@ -214,7 +214,7 @@ test('接线段真跑：_hgPollBoot 把标签页的销毁信号与要做的事�
   const spy = (name) => (...args) => { calls.push([name, ...args]); return name; };
   const _hgConn = {};
   const signal = {};
-  const _HG = { readonly: false, sid: 's1', v4Cur: {}, busy: false };
+  const _HG = { sid: 's1', v4Cur: {}, busy: false };
   let got = null;
   const run = new Function(
     '_hgPollStart', 'tabSignal', '_hgConn', '_HG', 'fetch', '_hgSessBind',
@@ -248,9 +248,7 @@ test('接线段真跑：_hgPollBoot 把标签页的销毁信号与要做的事�
   assert.equal(got.deps.busy(), false);
   const wanted = () => got.deps.busyWanted();
   assert.equal(wanted(), true, '正常对话中：要跑忙闲自愈');
-  _HG.readonly = true;
-  assert.equal(wanted(), false, '只读期不跑');
-  _HG.readonly = false; _HG.sid = '';
+  _HG.sid = '';
   assert.equal(wanted(), false, '没有会话不跑');
   _HG.sid = 's1'; _HG.v4Cur = null;
   assert.equal(wanted(), false, '投影还没到不跑');
@@ -266,7 +264,7 @@ test('对照（变异）：接线段里有一件没转到真身——上面那�
   const run = new Function('_hgPollStart', 'tabSignal', '_hgConn', '_HG', 'fetch', '_hgSessBind',
                            'refreshSessions', '_hgCtxPoll', '_subThinkPollTick', 'setBusy',
                            broken + '\nreturn _hgPollBoot;')(
-    (s, deps) => { got = deps; }, () => ({}), {}, { readonly: false, sid: 's1', v4Cur: {}, busy: false },
+    (s, deps) => { got = deps; }, () => ({}), {}, { sid: 's1', v4Cur: {}, busy: false },
     () => ({ then: (fn) => fn({ json: () => 'json' }) }), () => {},
     () => 'refreshSessions', () => '_hgCtxPoll', () => '_subThinkPollTick', () => {});
   run();

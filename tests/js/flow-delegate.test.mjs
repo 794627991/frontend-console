@@ -164,7 +164,6 @@ function delegate(flowEl, over) {
     renderOverlay: spy('renderOverlay'), teamOf: () => null, renderAtts: spy('renderAtts'), _hgScrollBottom: spy('scrollBottom'),
     _hgDocLinkOpen: spy('docLinkOpen'), _subReopen: spy('subReopen'), _subReplay: spy('subReplay'), _peerDesc: spy('peerDesc'),
     askPage: spy('askPage'), askPick: spy('askPick'), askSubmit: spy('askSubmit'),
-    _histLazyFill: spy('lazyFill'), _histLazyDrop: spy('lazyDrop'), _hgPinIntrinsicHeights: spy('pinHeights'),
   });
   const userLine = over && over.MSG_USER ? "const _MSG_USER = '" + over.MSG_USER + "';" : HOST_USER;
   const asstLine = over && over.MSG_ASST ? "const _MSG_ASST = '" + over.MSG_ASST + "';" : HOST_ASST;
@@ -278,6 +277,37 @@ test('回复上的复制与回滚：委托从会话流的正文行上找到宿�
   assert.deepEqual(lost.log.copy, [], '变异体：找不到宿主，没有可复制的正文');
 });
 
+test('右键回复引用：右键用户气泡或 AI 正文行给得出「引用谁、引什么」——用户取发送原文、AI 取正文；右键工具行、思考行、待办、子代理、空白什么都不给', (t) => {
+  watchErrors(t);
+  const w = world(rich());
+  openAll(w);
+  const box = parse(w.units().map((u) => turnHtml(w, (x) => x === u)).join(''));
+  const qa = MAIN.indexOf('  function _hgQuoteOf(node) {');
+  assert.ok(qa >= 0, 'main.js 里找不到函数 _hgQuoteOf');
+  const QUOTE = MAIN.slice(qa, MAIN.indexOf('\n  }\n', qa) + '\n  }'.length);
+  const rig = (over) => {
+    const ctx = vm.createContext({ console });
+    const userLine = over && over.MSG_USER ? "const _MSG_USER = '" + over.MSG_USER + "';" : HOST_USER;
+    const asstLine = over && over.MSG_ASST ? "const _MSG_ASST = '" + over.MSG_ASST + "';" : HOST_ASST;
+    vm.runInContext([userLine, asstLine, ASST_BODY, QUOTE, 'this.quoteOf = _hgQuoteOf;'].join('\n'), ctx);
+    return (n) => { const q = ctx.quoteOf(n); return q && { who: q.who, text: q.text }; };
+  };
+  const of = rig();
+  const user = box.querySelector('.fl-user');
+  const text = '看看这张图' + '字'.repeat(300);
+  assert.deepEqual(of(user), { who: '我', text }, '用户气泡：引用的是发送原文（不是折叠后的样子）');
+  assert.deepEqual(of(user.querySelector('.fl-bubble')), { who: '我', text }, '右键点在气泡里也算这一行');
+  const mdOf = [...box.querySelectorAll('.fl-text')].map((n) => n.querySelector('.fl-md'));
+  const says = mdOf.map(of);
+  assert.deepEqual(says, [{ who: 'AI', text: '中间说明。' }, { who: 'AI', text: '最终结论。' }], 'AI 正文：引的是渲染出来的文字');
+  for (const sel of ['[data-fl-tool]', '[data-fl-think]', '.fl-todoitem', '.fl-arow'])
+    assert.equal(of(box.querySelector(sel)), null, '右键 ' + sel + ' 不给引用');
+  assert.equal(of(box), null, '右键空白不给');
+  // 对照：认宿主的两行不再理会话流的类名——右键哪一行都给不出引用
+  const lost = rig({ MSG_USER: '.h-msg.user', MSG_ASST: '.h-msg.asst' });
+  assert.deepEqual([lost(user), lost(mdOf[0])], [null, null], '变异体：右键用户气泡、AI 正文都没反应');
+});
+
 test('会话流自己的按钮不带旧委托认的类名：整列里能被公共委托接住的只有有意沿用的那几个；点段头、工具行、待办行，公共委托一处都不动手', async (t) => {
   watchErrors(t);
   const w = world(rich());
@@ -301,8 +331,8 @@ test('会话流自己的按钮不带旧委托认的类名：整列里能被公�
   for (const [, n] of targets) a.click(n);
   assert.deepEqual(a.log.called, [], '公共委托一处都没动');
   // 对照：会话流借用了一个旧类名——工具行的头上顶着旧委托认的类名，一下点击公共委托也动手
-  const bad = await mutantOf('harness/flow/work.js', 'className: "fl-trow", "data-fl-tool": item.key,', 'className: "fl-trow h-tool-head", "data-fl-tool": item.key,');
+  const bad = await mutantOf('harness/flow/work.js', 'className: "fl-trow", "data-fl-tool": item.key,', 'className: "fl-trow h-acopy", "data-fl-tool": item.key,');
   const u = w.units()[0];
   const one = parse(draw(w.ctx, bad.ToolRow, { item: flatOf(u).find((x) => x.type === 'tool'), unit: u }));
-  assert.deepEqual(borrowedIn(one).map((h) => h.sel), ['.h-tool-head'], '对照自己失效了：多出的旧类名没被认出来');
+  assert.deepEqual(borrowedIn(one).map((h) => h.sel), ['.h-acopy'], '对照自己失效了：多出的旧类名没被认出来');
 });

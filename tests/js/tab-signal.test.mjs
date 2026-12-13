@@ -272,22 +272,23 @@ function closeChain(what, portId, mutate) {
   const conn = conns[portId];
   conn.tab = { remove: () => { calls.push('tab.remove'); } };
   conn.wrap = { remove: () => { calls.push('wrap.remove'); }, querySelectorAll: () => [] };
+  const cleared = [];                                    // 清掉的定时器
   const r = registry(SRC, conns);
   const noop = () => {};
   const passed = { tabClose: [], fetched: 0 };
   Object.assign(r.ctx, {
-    clearInterval: noop, clearTimeout: noop,
+    clearInterval: (id) => { cleared.push(id); }, clearTimeout: noop,
     fetch: () => { passed.fetched++; return Promise.resolve({}); },
     document: { removeEventListener: noop }, window: {}, URL: { revokeObjectURL: noop },
     sortKeyFn: () => [0, 'a'], takeTabBack: () => null, activePortId: '别的标签',
     switchTab: noop, set_activePortId: noop, termArea: {},
     refreshSidebar: noop, refreshGlobalStatus: noop, syncOpenLogs: noop,
     tabClose: (pid) => { passed.tabClose.push(pid); }, treeDecoRefresh: noop,
-    _HG: { readonly: null, turnTicks: [] }, HgRO: undefined, V4Main: {}, _hgModalReg: undefined,
+    _HG: {}, V4Main: {}, _hgModalReg: undefined,
     _subReset: noop, _hgPanelMode: noop,
   });
   vm.runInContext(fn, r.ctx);
-  return { r, conn, conns, calls, passed, close: () => r.ctx[name](byConn ? conn : portId) };
+  return { r, conn, conns, calls, cleared, passed, close: () => r.ctx[name](byConn ? conn : portId) };
 }
 
 for (const [what, portId] of [['编辑器族', 'edit:a'], ['日志查看器', 'log:a'],
@@ -330,8 +331,6 @@ const FAULTS = {
   ],
   '会话页': [
     (w) => {
-      w.r.ctx._HG.readonly = {};
-      w.r.ctx.HgRO = { exit() { throw new Error('只读层已经拆了'); } };
       w.r.ctx.V4Main = { close() { throw new Error('流早就断了'); } };
       w.r.ctx._hgModalReg = { closeAll() { throw new Error('弹窗表已清'); } };
       w.r.ctx._subReset = () => { throw new Error('分屏窗格已销毁'); };
@@ -370,6 +369,22 @@ for (const [what, [fault, unguard]] of Object.entries(FAULTS)) {
     assert.equal(portId in w.conns, true, '变异体：没出册——连接成了僵尸');
   });
 }
+
+test('会话页的关闭链：活动条的两个定时器都清掉，状态不留——回合进行中关标签页，定时器不许空转到下一个标签页', () => {
+  const w = closeChain('会话页', 'harness:gui');
+  w.r.ctx._HG.activity = { verb: 101, tick: 102 };
+  w.close();
+  assert.deepEqual(w.cleared, [101, 102], '两个定时器各清一次');
+  assert.equal(w.r.ctx._HG.activity, null, '状态不留');
+  assert.deepEqual(w.calls, ['tab.remove', 'wrap.remove'], '拆 DOM 照常');
+  // 对照：只置空状态、不清定时器
+  const bad = closeChain('会话页', 'harness:gui', (fn) => fn.replace(
+    '    clearInterval(_HG.activity.verb); clearInterval(_HG.activity.tick);\n', ''));
+  bad.r.ctx._HG.activity = { verb: 101, tick: 102 };
+  bad.close();
+  assert.deepEqual(bad.cleared, [], '变异体：定时器没清');
+  assert.equal(bad.r.ctx._HG.activity, null, '变异体照样置空状态——红的只有定时器那一条');
+});
 
 test('侧栏的通用关闭入口：编辑器族的标签页不落通用清理，转给完整的关闭链', () => {
   const w = closeChain('终端与面板', 'edit:转出去的');

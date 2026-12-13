@@ -3,12 +3,10 @@
 import { ICO } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
-import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
-  _hgSearchEl, _hgTitleEl, _hgWrap, saveCache } from './state.js';
+import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgFlow, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
+  _hgSearchEl, _hgTitleEl, _hgWrap } from './state.js';
 import { _HG, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
 import { _hgAskDismiss } from './ask-md.js';
-import { _hgRollbackTurn, addRow } from './groups.js';
-import { endThinking } from './hist.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
@@ -108,7 +106,7 @@ import { guard } from '../core/guard.js';
     try { teamPaint(); } catch (_) {}
   }
   function newChat() {
-    saveCache(); switchTo(null);
+    switchTo(null);
     // 新建 = 无工程默认状态——上个会话的项目目录不继承（用户实测
     // 「点新建会话，打开的还是串口控制台Pro，不对」）。发消息时 cwd 为空
     // 即开在默认 ~；chip 回显「选择项目」。切回历史会话仍跟随恢复该会话的
@@ -169,7 +167,7 @@ import { guard } from '../core/guard.js';
       showBanner(j.err || '会话创建失败', 3500, true);
       return null;
     }
-    _HG.sid = j.sid; _HG.seq = 0; _HG.alive = true;
+    _HG.sid = j.sid; _HG.alive = true;
     // 多方案并存：以服务端落账的为准（同名模型好几家都有时，建会话前 conn 为空
     // 后端只在唯一命中时才认——它回了方案名就记下，免得下条消息重选）
     _HG.vendor = j.conn || _HG.vendor || '';
@@ -225,9 +223,7 @@ import { guard } from '../core/guard.js';
     // 纯 ZCode 式（用户拍板「接受延迟感，ZCode 实际无感」）：**不乐观
     // 渲染**——本地不先画气泡，user_echo 从后端事件流回来经 dispatch 渲
     // 染（唯一真相源=后端事件，ZCode zcodeSessionProjection 同款），乐观
-    // 渲染一族的蒸发/双画/守卫/兜底问题构造性消失。失败回滚分支
-    // 保留 el=null 传参（_hgRollbackTurn 幂等）
-    const el = null;
+    // 渲染一族的蒸发/双画/守卫/兜底问题构造性消失
     setBusy(true);
     // v4 归一管线：命令上行带 cmd 锚——成功 ACK 即 markPending，
     // 投影 2s 内未回显本命令则自动重订阅恢复权威投影（绝不重放/伪造）
@@ -238,7 +234,6 @@ import { guard } from '../core/guard.js';
       const j = await r.json();
       if (j.ok && _v4cmd) V4Main.markPending(_v4cmd);
       if (!j.ok) {
-        endThinking(); _hgRollbackTurn(el);    // 气泡+乐观空组一起拆（残空壳组=「两个工作区」）
         dispatch.rej = String(j.err || '');    // 失败原因外显（queuePump 据此判可回队）
         // 后端「正在回复」= 后端真忙（前端误判空闲的竞态）——
         // 同步置 busy 而非清空闲：清空闲会连锁触发泵链把整队消息逐条打进
@@ -267,7 +262,7 @@ import { guard } from '../core/guard.js';
       return true;
     } catch(e) {
       dispatch.rej = 'network';
-      endThinking(); _hgRollbackTurn(el); setBusy(false);   // 同上：空组随气泡拆
+      setBusy(false);
       undo();
       showBanner('发送失败：' + e, 3000, true);
       return false;
@@ -310,6 +305,17 @@ import { guard } from '../core/guard.js';
     ['/todos', '任务列表（模型回复中会展示任务进度）'],
     ['/export', '导出对话（暂不支持，可在 ~/.claude/projects 找转写）'],
   ];
+  // 斜杠命令的结果卡挂在消息区的末尾——会话流自己是 React 画的，这张卡排在它后面，刷新之后不在
+  function hideWelcome() {
+    const w = _hgFlow.querySelector('.hg-welcome');
+    if (w) w.remove();
+  }
+  function addRow(el) {
+    hideWelcome();
+    _hgFlow.appendChild(el);
+    _hgScrollBottom();
+    return el;
+  }
   function renderSysCard(title, rows) {
     const d = document.createElement('div');
     d.className = 'h-syscard';
@@ -826,14 +832,10 @@ import { guard } from '../core/guard.js';
     // interrupted 帧同构（exit 行入组+定稿中断态+子代理收尾+窗格收起），
     // 防组头永挂「工作中 Ns」。时间戳供会话流的回合收尾去重（_stopLocalAt）
     function _stopLocalFinish(why) {
-      // 停止请求后用户可能已续发（新回合活组已建立）——此时本地
-      // 收尾绝不能定格/记账新回合，也不得把 stopLocalAt 设到未来（会误标
-      // 下一回合）。stale 判定：当前组开始时刻晚于停止请求 500ms。
-      try {
-        const _reqAt = _HG._stopReqAt || 0;
-        const _g = _HG.grp;
-        if (_reqAt && _g && _g.t0 && _g.t0 > _reqAt + 500) return;
-      } catch (_) {}
+      // 停止请求后用户可能已续发（新回合已经在跑：活动条的起点晚于停止请求）——
+      // 此时本地收尾不动这一回合，也不把停止时刻记到它头上
+      const _reqAt = _HG._stopReqAt || 0;
+      if (_reqAt && _HG.actStart && _HG.actStart > _reqAt + 500) return;
       // 消息区是会话流自己的：这里不往里放痕迹行、不定稿组——中断的痕迹行到了由宿主收场；只做后面几笔收尾
       _HG._stopLocalAt = _HG._stopReqAt || Date.now();
       _HG._stopLocalSid = _HG.sid;   // 闸按会话归属，跨会话不误吞

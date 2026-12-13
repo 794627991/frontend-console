@@ -105,7 +105,6 @@ export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
   }
   if (Array.isArray(patch.queue)) {
     // 队列条真源=_HG.queues[_hgQueueKey()]（按会话分桶，renderQueue 读它）
-    // ——a19 写错字段 _HG.queue 从未生效（用户实测：promoted 后队列条不摘）
     var qk = _hgQueueKey();
     _HG.queues[qk] = patch.queue;
     var rq = renderQueue;

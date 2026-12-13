@@ -93,8 +93,10 @@ const isLayer = (cls) => cls === INPUT || cls === OVERLAY;
 /** 输入框与镜像层的排版是不是同出一条规则。返回问题清单，空数组就是没问题。 */
 function overlayProblems(css) {
   const rules = rulesOf(css);
-  if (rules.length < 1000 || !rules.some((r) => r.selectors.includes('.hg-input-stack'))) {
-    return [`样式表没解析出来（规则 ${rules.length} 条）：解析器坏了，「没有问题」不算数`];
+  // 解析器自检：源文件里每个左花括号对应一条规则或一个 @ 块，解析出来的条数不该比它少一截
+  const braces = (css.match(/\{/g) || []).length;
+  if (rules.length < braces * 0.9 || !rules.some((r) => r.selectors.includes('.hg-input-stack'))) {
+    return [`样式表没解析出来（规则 ${rules.length} 条，左花括号 ${braces} 个）：解析器坏了，「没有问题」不算数`];
   }
   const bad = [];
   const own = rules.filter((r) => r.selectors.some((s) => isLayer(subjectClass(s))));
@@ -169,6 +171,9 @@ test('输入框与镜像层的排版参数同出一条规则，别处不单独�
   assert.deepEqual(overlayProblems(CSS), []);
   // 解析不出规则时不许给「没有问题」
   assert.ok(overlayProblems('.hg-input, .hg-input-overlay { padding: 4px 6px; }')[0].includes('解析器坏了'));
+  // 条数比左花括号少一截（一大半的块没解析成规则）同样不算数
+  const manyBlocks = '.hg-input-stack { padding: 0; }' + ' @font-face { font-family: probe; }'.repeat(40);
+  assert.ok(overlayProblems(manyBlocks)[0].includes('解析器坏了'));
 
   const head = '\n.hg-input, .hg-input-overlay {\n';
   const a = CSS.indexOf(head);

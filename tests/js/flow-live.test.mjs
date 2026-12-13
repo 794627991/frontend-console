@@ -265,10 +265,9 @@ test('点「停止」的本地收尾：消息区是会话流自己的——不�
   assert.equal(/import \{[^}]*\b(renderExit|grpFinalize|_hgTailAdopt)\b[^}]*\} from/.test(src), false, '不再引这两个入口');
 });
 
-test('注册表同步完：目录的回放档补上代理号（同类型、描述前 40 字相同的），告诉视图档案换了，在跑的条目照旧回绑行卡', async () => {
+test('注册表同步完：目录的回放档补上代理号（同类型、描述前 40 字相同的），告诉视图档案换了', async () => {
   const REG = read('harness/registry.js');
   const src = cut(REG, '  async function _hgRegSync(sid, opts) {', '\n  }\n')
-    + '\n' + cut(REG, '  function _regRowBind(agents) {', '\n  }\n')
     + '\n' + cut(REG, '  function _regRplBackfill(tm, ags) {', '\n  }\n')
     + '\n' + cut(REG, '  function setAgentFileSink(fn) {', '\n  }\n')
     + '\n' + cut(REG, '  function notifyAgentFiles() {', '\n  }\n') + '\nvar _fileSink = null;\n';
@@ -292,9 +291,8 @@ test('注册表同步完：目录的回放档补上代理号（同类型、描�
   };
   /** 跑一遍注册表同步。code 给了就用它（变异对照）。 */
   const sync = async (list, code) => {
-    const row = { dataset: {}, classList: { contains: () => true } };
-    const HG = { sid: 's1', agents: {}, tidMap: {}, aidKey: {}, rowById: {}, dyn: { agentsRpl: list } };
-    const calls = { paint: 0, restart: [], told: 0, bind: 0 };
+    const HG = { sid: 's1', agents: {}, tidMap: {}, aidKey: {}, dyn: { agentsRpl: list } };
+    const calls = { paint: 0, told: 0 };
     const api = run(code || src, {
       _regFetchAgents: async () => ({ ok: true, tidMap: { toolu_1: 'agent0001', toolu_9: 'agent0001', toolu_2: 'agent0002', toolu_3: 'agent0003' }, agents: {
         agent0001: { status: 'done', type: 'Explore', desc: LONG + '。', doneAt: 5, agentId: 'agent0001', t0: 1 },
@@ -304,13 +302,11 @@ test('注册表同步完：目录的回放档补上代理号（同类型、描�
       _hgRegToLocal: (e, sid) => ({ type: e.type, desc: e.desc, t0: e.t0 || 0, done: e.status !== 'running', err: e.status === 'err',
         stopped: e.status === 'stopped', taskId: e.agentId, agentId: e.agentId, tids: [], sid }),
       _regCid: (k, a) => (a && (a.taskId || a.agentId)) || k, _regLiveOf: () => null, _regFence: () => false,
-      _regInterruptedStale: () => false, _hgAgentRowFindByDesc: () => row,
-      _hgAgentRowTimerRestart: (r, t0) => { calls.restart.push([r, t0]); },
-      _hgAgentRowBindAid: () => { calls.bind++; }, renderSideStatus: () => { calls.paint++; },
+      _regInterruptedStale: () => false, renderSideStatus: () => { calls.paint++; },
     }, 'return { sync: _hgRegSync, watch: setAgentFileSink };');
     api.watch(() => { calls.told++; });
     await api.sync('s1');
-    return { HG, calls, row };
+    return { HG, calls };
   };
   const list = mkList();
   const writes = list.map(counted);
@@ -320,13 +316,10 @@ test('注册表同步完：目录的回放档补上代理号（同类型、描�
   assert.deepEqual(list.slice(0, 3).map((x) => x.taskId), ['agent0003', 'agent0001', 'agent0002']);
   assert.deepEqual([writes[0](), writes[1](), writes[4](), r.calls.told, r.calls.paint],
     [1, 1, 0, 1, 1], '同一个代理号有两个调用号，匹配上的那条只写一回；早就有的没被碰；视图被告知一次，侧栏重画一次');
-  assert.deepEqual([r.calls.restart, r.calls.bind, r.HG.rowById.agent0002, r.row.dataset.hgSubr, r.HG.agents.agent0001.done],
-    [[[r.row, 9]], 1, r.row, 'agent0002', true], '在跑的条目照旧回绑行卡；已结束的不动行卡');
-  // 对照：不补代理号 / 不告诉视图 / 不回绑 / 描述整段比
+  // 对照：不补代理号 / 不告诉视图 / 描述整段比
   for (const [from, to, what, probe] of [
     ['          r.agentId = aid;\n', '', '回放档没补上代理号', (x) => x.list[0].agentId === ''],
     ['      notifyAgentFiles();\n', '', '视图不知道档案换了', (x) => x.calls.told === 0],
-    ['      _regRowBind(agents);\n', '', '在跑的没回绑', (x) => x.calls.restart.length === 0],
     ["String(r.desc || '').slice(0, 40) === String(ent.desc || '').slice(0, 40)", 'r.desc === ent.desc', '描述整段比', (x) => x.list[1].agentId === ''],
   ]) {
     const list2 = mkList();
@@ -341,7 +334,7 @@ test('回合收尾把在跑的子代理都收掉之后，告诉视图档案换�
   const sweep = (agents, src) => {
     const calls = { paint: 0, soon: 0, told: 0 };
     const f = run(cut(src, '  function _hgAgentsSweep(markErr, forceBg) {', '\n  }\n'), {
-      _HG: { sid: 's1', agents }, _sub: { tabs: {} }, _subTid: (x) => x, _subTlFinalize() {}, _hgAgentRowState() {},
+      _HG: { sid: 's1', agents }, _sub: { tabs: {} }, _subTid: (x) => x, _subTlFinalize() {},
       renderSideStatus: () => { calls.paint++; }, _hgRegSyncSoon: () => { calls.soon++; },
       notifyAgentFiles: () => { calls.told++; },
     }, 'return _hgAgentsSweep;');
@@ -408,23 +401,7 @@ test('被叫停的回合：尾巴上的痕迹行写「已停止」，不把账�
   assert.equal(/已中断 · 已中断回复/.test(render(createElement(bad.MarkRow, { row }))), true, '变异体：拼了原文');
 });
 
-test('旧画法的痕迹行入口：账本里的标识原文到界面上写「已停止」，别的原文（进程退出的那句）照写', () => {
-  const src = read('harness/relay.js');
-  const paint = (s, text) => {
-    const d = {};
-    const fn = run(cut(s, "  const STOP_TRACE = '已中断回复';", '\n  }\n'),
-      { document: { createElement: () => d }, _sysRowIntoGroup: () => true, _hgScrollBottom: () => {} }, 'return renderExit;');
-    fn(text);
-    return [d.className, d.textContent];
-  };
-  assert.deepEqual([paint(src, '已中断回复'), paint(src, '会话进程已结束（发送消息将自动恢复）')],
-    [['h-exit', '已停止'], ['h-exit', '会话进程已结束（发送消息将自动恢复）']]);
-  // 对照：不认这句标识——标识原文上了界面
-  const bad = mutant(src, "d.textContent = text === STOP_TRACE ? '已停止' : text;", 'd.textContent = text;');
-  assert.equal(paint(bad, '已中断回复')[1], '已中断回复', '变异体');
-});
-
-/** 前端源码里写给人看的「已中断」还有哪些：逐行看代码（行注释不算）。认账本里那句标识原文的判断不算——那不是写给人看的。 */
+/** 前端源码里写给人看的「已中断」还有哪些：逐行看代码（行注释不算）。 */
 function staleStopWords(override) {
   const hits = [];
   const base = path.join(projectRoot, 'web', 'js');
@@ -437,7 +414,6 @@ function staleStopWords(override) {
         if (/^\s*(\/\/|\*|\/\*)/.test(l)) return;        // 行注释、块注释里的引文不算
         const code = l;
         if (!code.includes('已中断')) return;
-        if (code.includes("STOP_TRACE = '已中断回复'") || code.includes("indexOf('已中断回复') === 0")) return;
         hits.push(path.relative(base, p).replace(/\\/g, '/') + ':' + (i + 1));
       });
     }
@@ -446,7 +422,7 @@ function staleStopWords(override) {
   return hits.sort();
 }
 
-test('界面上的状态词不再有「已中断」：全前端只剩认账本标识原文的两处判断（用户拍板「已中断」一并改成「已停止」）', () => {
+test('界面上的状态词不再有「已中断」：全前端一处不留（用户拍板「已中断」一并改成「已停止」）', () => {
   assert.deepEqual(staleStopWords(), []);
   // 对照：别处再写一个「已中断」——这条断言必须报
   const p = path.join(projectRoot, 'web', 'js', 'harness', 'subpane.js');

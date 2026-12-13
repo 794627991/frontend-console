@@ -27,7 +27,6 @@ const CHAT = read('web/js/harness/chatctl.js');
 const SESS = read('web/js/harness/sessions.js');
 const BASE = read('web/js/harness/base.js');
 const PANEL = read('web/js/harness/panel.js');
-const TOOLS = read('web/js/harness/tools.js');
 
 function cutFn(src, head) {
   const a = src.indexOf(head);
@@ -145,19 +144,10 @@ test('子代理行的标题：「类型 · 模型 · 描述」，没有的不占
                '没有模型时与原版一致');
 });
 
-test('接线：通用子代理的模型由面板数据存进来；段头、预显示、工具行都经同一个出口', () => {
+test('接线：通用子代理的模型由面板数据存进来；预显示经同一个出口', () => {
   assert.match(PANEL, /_HG\.agentModelsGeneric = String\(j\.generic \|\| ''\)\.trim\(\);/);
   const pre = cutFn(PANEL, 'function _hgAgentModelPre(type)');
   assert.match(pre, /return _hgAgentModelFor\(type\);/);
-  assert.match(TOOLS, /if \(!dsc\) \{\s*const mdl = _hgAgentModelFor\(ty\);\s*if \(mdl\) label \+= ' · ' \+ mdl;\s*\}/,
-    '有任务描述时不挤模型名');
-  assert.match(TOOLS, /row\.title = label \+ \(dsc \? ' · ' \+ dsc : ''\);/);
-  assert.match(TOOLS, /\$\{esc\(dsc \|\| label\)\}/, '模型名与描述都过转义');
-  // 同一个属性不留两次赋值（加新拼法时旧的那行曾留在上面，被覆盖的死赋值）
-  const at = TOOLS.indexOf('let label = _AGENT_LABEL[ty] || ty;');
-  assert.ok(at > 0, 'tools.js 里找不到段头拼标签的地方');
-  assert.ok(!/row\.title = \(_AGENT_LABEL\[ty\] \|\| ty\)/.test(TOOLS.slice(Math.max(0, at - 500), at)),
-    '旧的那行赋值回潮了');
   assert.match(BASE, /Agent:\s+\{[^\n]*title: _agentTitle,/);
   assert.match(BASE, /Task:\s+\{[^\n]*title: _agentTitle,/);
 });

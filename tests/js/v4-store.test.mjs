@@ -1049,8 +1049,7 @@ test('接线：画法只有 React 一种，没有开关（用户拍板「全落�
   const M = fs.readFileSync(path.join(dir, 'v4main.js'), 'utf8');
   assert.ok(M.includes('render = mountConversation(store, flow, flowHooks());'), '主窗是会话流');
   assert.ok(M.includes('var render = mountConversation(store, el, agentHooks, { sub: {'), '子窗格是同一套会话流');
-  assert.ok(M.includes("document.documentElement.setAttribute('data-flow', 'on');"), '样式的作用域跟着会话置上');
-  assert.equal(M.includes("removeAttribute('data-flow')"), false, '关库不摘样式的作用域');
+  assert.equal(M.includes('data-flow'), false, '会话流是唯一画法：样式不再靠根元素上的作用域属性');
   for (const name of ['V4Bridge', 'FlowView', 'flowMode', "localStorage.getItem('hg_flow')", 'railSync', "mode === '1'"]) {
     assert.equal(M.includes(name), false, '接线器里不该再有：' + name);
   }

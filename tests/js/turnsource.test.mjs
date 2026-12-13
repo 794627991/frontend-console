@@ -16,8 +16,6 @@ const SRC = flat('web/js/harness/turnsource.js');
 const src = await web('harness/turnsource.js');
 const { ICO16 } = await web('core/icons.js');
 const MODEL = flat('web/js/harness/flow/model.js');
-const HIST = flat('web/js/harness/hist.js');
-const GROUPS = flat('web/js/harness/groups.js');
 const PANEL = flat('web/js/harness/panel.js');
 
 /** 改坏一处源码再加载；没命中就说明对照自己失效了。 */
@@ -90,20 +88,6 @@ function mutate(text, from, to) {
   assert.notEqual(text.replace(from, to), text, '变异没有命中：' + String(from).slice(0, 60));
   return text.replace(from, to);
 }
-
-test('回放入画遇到来源行按回合边界处理，且不把它算作活动', () => {
-  assert.match(HIST, /l\.role === 'turn_source'[\s\S]{0,200}renderTurnSource\(l\.origin, _ts, !!l\.live\)/);
-  assert.match(HIST, /l\.role !== 'user' && l\.role !== 'turn_source'\) _HG\.histActTs = _ts/);
-});
-
-test('来源行先走回合边界（与用户消息同一个入口），再画弱化的系统行', () => {
-  const cut = GROUPS.slice(GROUPS.indexOf('function renderTurnSource('),
-                           GROUPS.indexOf('function renderUser('));
-  assert.match(cut, /turnBoundary\(tsMs, live\);[\s\S]*className = 'h-switch hg-turnsrc'/);
-  const user = GROUPS.slice(GROUPS.indexOf('function renderUser('),
-                            GROUPS.indexOf('function renderUser(') + 200);
-  assert.match(user, /turnBoundary\(tsMs, live\);/, '用户消息也要走同一个边界入口');
-});
 
 test('并回机制不留残迹：面板里没有只给它用的记账函数', () => {
   assert.ok(!PANEL.includes('_hgTurnMend'), 'panel.js 还有 _hgTurnMend');

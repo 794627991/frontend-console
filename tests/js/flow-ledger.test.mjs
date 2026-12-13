@@ -213,7 +213,7 @@ function fakeEnv(over) {
       resolve: (k) => files[k] || null,
       byAid: (aid) => Object.values(files).find((a) => a.taskId === aid) || null,
       bridge: (tid, aid) => { calls.bridge.push([tid, aid]); },
-      bindRow() {}, open() {}, tabDone() {},
+      open() {}, tabDone() {},
       chain: (aid, tid) => Object.values(files).find((a) => a && (a.taskId === aid || a.agentId === aid || (a.tids || []).indexOf(tid) >= 0)) || null,
       userQueue: (aid, text) => { calls.queue.push([aid, text]); },
       now: () => clock,
@@ -286,7 +286,7 @@ const cutOut = (from, keep) => {
 test('会话页交出来的档案入口是齐的：panel.js 的 agentHost 逐个键对得上档案层要的', () => {
   const { host } = realHost();
   assert.deepEqual(AGENT_ENV.slice().sort(),
-    ['bindRow', 'bridge', 'byAid', 'chain', 'file', 'now', 'open', 'resolve', 'tabDone', 'userQueue'], '清单本身变了要有意识地改这里');
+    ['bridge', 'byAid', 'chain', 'file', 'now', 'open', 'resolve', 'tabDone', 'userQueue'], '清单本身变了要有意识地改这里');
   for (const k of AGENT_ENV) assert.equal(typeof host[k], 'function', '缺入口：' + k + '——真实页面一帧就抛');
   assert.equal(host.label('Explore'), '探查');
   // 对照：少了「此刻」的入口

@@ -38,7 +38,7 @@ export function _hgBusyHeal(live, deps) {
  *                 一次，生成中也能看到用量在涨
  *    subTail()     子代理窗格的巡检：冻住的窗格自愈、给在跑的子代理追转写的尾部，每 2 秒一次。
  *                 它当场做完、不留异步，不用认 live
- *    busyWanted() 为 false 时忙闲自愈不发：只读期、没有会话、投影还没到
+ *    busyWanted() 为 false 时忙闲自愈不发：没有会话、投影还没到
  *    其余四个给 _hgBusyHeal
  *  页面藏着的时候一拍都不发（回到前台，下一拍照常）。返回四个轮询器（{ stop, poke }），
  *  一般不用管它们，关标签页自动停。 */

@@ -85,15 +85,9 @@
 .hg-item:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .hg-item.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .hg-item-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
-/* 项目名优先（第一行，accent 色），claude 会话名退居第二行 */
-.hg-item-proj { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600;
-  color: var(--fg-bright, var(--fg)); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-item.active .hg-item-proj { color: var(--accent); }
 .hg-item-title { flex: 1; min-width: 0; font-size: 12.5px; color: var(--fg);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hg-item.active .hg-item-title { color: var(--fg-bright, var(--fg)); font-weight: 600; }
-.hg-item-time { font-size: var(--fs-xs); color: var(--muted); flex-shrink: 0; }
 .hg-item-sub { flex: 1; min-width: 0; font-size: var(--fs-xs); color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 会话方案徽章——API 方案名标注
@@ -140,20 +134,6 @@
 .hg-flow > .h-msg.user { max-width: 410px; }
 .hg-rail::-webkit-scrollbar { display: none; }
 .hg-rail.show { display: flex; }
-.hg-rail-t { border: none; background: transparent; padding: 2px 5px;
-  display: flex; align-items: center; justify-content: center; height: 10px; cursor: pointer; }
-.hg-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  scrollbar-width: none; display: flex; flex-direction: column; }
-.hg-rail-scroll::-webkit-scrollbar { display: none; }
-.hg-rail-pg { flex: none; border: none; background: transparent; align-self: center;
-  width: 16px; text-align: center;
-  color: var(--muted); font-size: 8px; line-height: 11px; padding: 1px 0; cursor: pointer; }
-.hg-rail-pg:hover { color: var(--fg); }
-.hg-rail-t i { display: block; width: 9px; height: 2px; border-radius: 2px;
-  background: color-mix(in srgb, var(--fg) 22%, transparent);
-  transition: width .15s, background-color .15s; }
-.hg-rail-t:hover i { width: 17px; height: 3px; background: #ffb02e; }   /* hover 琥珀橙高亮（亮白暗主题不显眼）——宽+粗+暖色三重对比 act 蓝 */
-.hg-rail-t.act i { width: 15px; background: var(--accent); }
 .hg-jumpbtm.show { display: inline-flex; }
 .hg-jumpbtm:hover { transform: translateY(-2px); filter: brightness(1.1);
   box-shadow: 0 7px 20px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.22); }
@@ -169,12 +149,7 @@
    「我的消息根本就没这么长」短消息短泡，max-width 88% 限长）。
    AI 泡都在 .h-grp 内（组内 width:100% 全宽）不受影响。 */
 .hg-flow > .h-msg { max-width: min(820px, 88%); }
-.hg-flow > .h-tool, .hg-flow > .h-tool-res { width: min(820px, 100%); max-width: none; }
-.hg-flow > .h-tool-res { padding-left: 10px; }
-.hg-flow > .h-raw { width: min(820px, 100%); }
-/* 思考块入列（此前 width:88% 按 flow 全宽算，1400px 窗下 1176px，
-   比 820px 气泡列长一截——用户实测「虚线比气泡长」的根因） */
-.hg-flow > .h-exit { width: min(820px, 100%); }
+.hg-flow > .h-tool { width: min(820px, 100%); max-width: none; }
 /* 过程抽屉：一轮回复的非回答过程（工具行）收纳容器，消息流只留抽屉组头
    （「缩成一团/思考块压扁」根因 flex-shrink 已在 .hg-flow 全局禁压缩处理，见上）
    ：抽屉靠 AI 侧（左）对齐，放 AI 气泡上方，不再居中；
@@ -187,17 +162,17 @@
    overflow-x:hidden + visible 组合被 CSS 规范算成 overflow-y:auto——
    .h-grp/.h-bubble/.h-turn-body 等天生全是滚动容器,弹新消息布局换挡的
    一帧内容瞬时超高就顶出滚动条随即消失（用户窗 Edge 下是 Fluent 悬浮
-   条,闪现感极强）。真正要竖滚的只有 .hg-flow/.h-tool-coll/.h-drawer-
-   body（保留 hidden）；其余改 overflow-x:clip——裁剪但不构成滚动容器,
+   条,闪现感极强）。真正要竖滚的只有 .hg-flow/.h-tool-coll（保留 hidden）；
+   其余改 overflow-x:clip——裁剪但不构成滚动容器,
    overflow-y 恢复 visible,条从机制上不可能出现（视觉裁剪与 hidden 全
    同）。2321 行 .h-tl 系当年已用压条法修过同款,此处补齐并升级去容器 */
-.hg-flow, .h-tool-coll, .h-drawer-body { min-width: 0; max-width: 100%; overflow-x: hidden; }
+.hg-flow, .h-tool-coll { min-width: 0; max-width: 100%; overflow-x: hidden; }
 .h-grp, .h-grp-proc, .h-turn-body, .h-tl, .h-tl-grp-body, .h-bubble { min-width: 0; max-width: 100%; overflow-x: clip; }
 /* （用户实锤「超长会话所有点开动画掉帧」）：卡体级视口裁剪——折叠态
    （max-height:0/42vh 裁切）不与视口相交=跳过布局/样式，可见组内几百个
    折叠卡体不再是 max-height 动画每帧布局的基线税；展开相交即渲染，动画
    照常。与 .h-grp 组级裁剪同族，粒度到卡体 */
-.h-tool-coll, .h-think-seg-body, .h-drawer-body {
+.h-tool-coll, .h-think-seg-body {
   content-visibility: auto;
   contain-intrinsic-size: auto 240px; }
 /* （性能档案实锤「主窗 1000+ 消息翻动掉帧」，Layout 317 次×56ms 均
@@ -217,23 +192,13 @@
    到 #document，读布局只冲刷本容器（档案里 317 次全文档布局的主通道）。
    A/B 实测纯滚动帧率无回归（117→117ms 持平）＝零代价卫生层 */
 .hg-flow, .hg-sub-msgs { contain: layout; }
-/* 钉高期强制物化——_hgPinIntrinsicHeights 渲染收尾临时挂本类关
-   CV 量真高（首读一次付清全量布局，实测 449 元素 175ms），量完即摘 */
-.hg-pin-force .h-grp, .hg-pin-force .h-msg, .hg-pin-force .h-tl .h-tool
-  { content-visibility: visible !important; }
 /* （用户实锤「子窗格拉到底，一来新消息滚动跳回工作中标头，必现」）：
    子窗格豁免卡体视口裁剪——窗格时间线有 220 行硬上限（_subTlCap），布局
    零压力；CV 估高（240px/卡）却让 scrollHeight 与贴底判距（80px 窗）全
    失真：真高几千 px 的思考体按 240px 估，用户在真底时估高差远超 80px →
    判「不贴底」停止跟随；整窗重建的贴底恢复落在估高底 → 物化后视口停在
    当前轮「工作中」标头附近。主流大窗（无行数上限）保留 CV 性能红利不动 */
-.hg-sub-msgs .h-tool-coll, .hg-sub-msgs .h-think-seg-body,
-.hg-sub-msgs .h-drawer-body { content-visibility: visible; }
-/* 重内容开合跳过动画（_hgHeavySkip 点击时判定加类）——动画期间
-   重体每帧全量布局是 10fps 卡顿的真身，直达一次到位
-   ：覆盖回合体（grid 1fr→0fr 过渡）——百级工具行展开同治 */
-.no-anim, .no-anim .h-tool-coll, .no-anim .h-think-seg-body,
-.no-anim .h-drawer-body, .no-anim .h-turn-body { transition: none !important; }
+.hg-sub-msgs .h-tool-coll, .hg-sub-msgs .h-think-seg-body { content-visibility: visible; }
 /* （用户实锤「右缘竖条一闪而过，大丑」）：overflow-x:hidden 使纵向
    计算值变 auto——组时间线内容比分配高度多几 px（gap/行渲染抖动）就闪现
    满高滚动条 thumb。这几个布局容器的纵向滚动非设计意图，滚动条隐藏
@@ -254,70 +219,12 @@
 .h-bubble, .h-tool-coll pre, .h-bubble pre, .h-bubble code,
 .h-team-body.md pre, .h-team-body.md code { overflow-wrap: anywhere; word-break: break-word; }
 .h-bubble pre, .h-team-body.md pre, .h-tool-coll pre { white-space: pre-wrap; }
-/* 滚动窗口式历史加载：顶部提示条恒居中（列靠左后用户仍要提示条居中） */
-.hg-hist-more { align-self: center; width: auto; margin: 4px auto 8px; display: block;
-  font-size: 11.5px; color: var(--muted); background: var(--bg-card);
-  border: 1px dashed var(--border); border-radius: 14px; padding: 5px 16px; }
-/* 点击=扩段加载更早——无封顶（上滑同款，任何会话可翻到第一条） */
-.hg-hist-more { cursor: pointer; }
-.hg-hist-more b { color: var(--accent); }
-
-/* ====================  只读禅模式（超长会话历史归档查阅）====================
-   全屏覆盖：无侧栏/输入/一切入口，只剩居中历史流（VSCode 禅模式）。
-   退出即整层销毁。 */
-/* 只读模式 v2（主渲染管线复用）：RO 层替换 flowwrap 占同层位，
-   分屏 .hg-subpane 保持原位自动让位；flow 限宽居中两边留白 */
-.hg-ro { flex: 1; min-height: 0; display: flex; flex-direction: column;
-  background: var(--bg); }
-.hg-ro-bar { flex-shrink: 0; display: flex; align-items: center; gap: 14px;
-  padding: 10px 22px; border-bottom: 1px solid var(--border);
-  background: var(--bg-panel); }
-.hg-ro-title { font-size: var(--fs-lg); font-weight: 600; color: var(--fg-bright); }
-.hg-ro-busy { font-size: var(--fs-cap); color: var(--accent); animation: hg-think-blink 1.4s ease-in-out infinite; }
-.hg-ro-hint { flex: 1; font-size: var(--fs-sm); color: var(--muted); }
-.hg-ro-btn { flex-shrink: 0; font-size: var(--fs-base); color: var(--muted);
-  background: var(--bg-card); border: 1px solid var(--border); border-radius: 7px;
-  padding: 5px 14px; cursor: pointer; }
-.hg-ro-btn:hover { color: var(--accent); border-color: var(--accent); }
-.hg-ro-exit:hover { color: var(--neon-red); border-color: var(--neon-red); }
-.hg-ro-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
-.hg-ro-drawer { flex-shrink: 0; width: 250px; flex-direction: column;
-  overflow-y: auto; border-right: 1px solid var(--border);
-  background: var(--bg-card); padding: 6px 4px; }
-.hg-ro-drawer-head { font-size: var(--fs-cap); color: var(--muted);
-  padding: 4px 10px 6px; }
-.hg-ro-dlist { display: flex; flex-direction: column; gap: 2px; }
-.hg-ro-ditem { display: flex; flex-direction: column; gap: 1px; padding: 6px 10px;
-  border-radius: 7px; cursor: pointer; }
-.hg-ro-ditem:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.hg-ro-ditem.cur { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.hg-ro-dtitle { font-size: var(--fs-base); color: var(--fg);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-ro-dmeta { font-size: var(--fs-2xs); color: var(--muted); }
-/* RO flow：与主窗口完全一致（用户拍板「和主窗保持一致,左右间隔
-   一定间距即可」）——flow 占满 RO 区（导轨贴左缘/滚动条贴右缘），内容列
-   靠左 820 列（.hg-flow 自带 padding:20px 32px 即固定间距），零计算零变量 */
-.hg-rov-wrap { flex: 1; min-width: 0; display: flex; overflow: hidden; }
-.hg-rov-fw { width: 100%; position: relative;
-  display: flex; flex-direction: column; height: 100%; }
-.hg-rov-fw > .hg-flow { flex: 1; min-height: 0; }
 .h-grp-proc { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
-.h-grp-proc > .h-drawer { flex: 0 1 auto; min-width: 120px; max-width: 100%; }
-.h-grp-proc > .h-drawer.think { flex-shrink: 0; }
 .h-grp > .h-msg { width: auto; max-width: 100%; }
-/* 思考组头动画：活动思考脉动（思考次数/思考中字样挂载其上） */
-.hg-think-anim { display: inline-block;
-  animation: hg-think-blink 1.4s ease-in-out infinite; }
 /* 占位气泡：AI 未输出正文时的活泼文案 + 三点跳动 */
 .h-msg.ph .h-bubble { display: flex; align-items: center; gap: 10px;
   background: color-mix(in srgb, var(--bg-card) 60%, transparent);
   border-style: dashed; box-shadow: none; }
-.hg-ph-word { font-size: var(--fs-lg); color: var(--muted); }
-.hg-ph-dots { display: inline-flex; gap: 3px; align-items: flex-end; }
-.hg-ph-dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--accent);
-  animation: hg-ph-bounce 1.2s ease-in-out infinite; }
-.hg-ph-dots i:nth-child(2) { animation-delay: .15s; }
-.hg-ph-dots i:nth-child(3) { animation-delay: .3s; }
 /* 思考分段条目：一段一个可折叠行（结构仿 .h-tool.col） */
 .h-think-seg { border: 1px solid var(--border); border-left: 3px solid var(--h-violet, #8957e5);
   border-radius: 6px; overflow: hidden; background: color-mix(in srgb, var(--bg-card) 60%, transparent); }
@@ -325,54 +232,17 @@
   border: none; background: transparent; color: var(--muted); font-family: var(--font-ui);
   font-size: var(--fs-sm); padding: 4px 10px 4px 10px; cursor: pointer; text-align: left; }
 .h-think-seg-head:hover { color: var(--fg); background: color-mix(in srgb, var(--h-violet, #8957e5) 6%, transparent); }
-.h-think-seg .h-chev { transition: transform .15s; display: inline-block; font-size: 10px; align-self: center; }
-.h-think-prev { align-self: center; }   /* 摘要视口/箭头几何居中（非文本成员不参与基线） */
+.h-think-seg .h-chev { transition: transform .15s; display: inline-block; font-size: 10px; align-self: center; }   /* 摘要视口/箭头几何居中（非文本成员不参与基线） */
 .h-think-seg.open .h-chev { transform: rotate(90deg); }
 .h-think-seg-name { font-weight: 600; color: var(--fg); flex: 0 0 auto; white-space: nowrap; }
-/* 思考流③ ZCode reasoning.tsx 完整复刻：摘要视口=单行滚动（流水式）——
-   完成态 :empty 隐藏（时长回贴「思考 持续了N秒」整串贴排，不推右）；
-   流式态 flex:1 占位，内容 span min-w-max，JS scrollLeft=scrollWidth 推尾
-   （旧内容左移最新恒可见），两侧 16px 渐隐 mask；分隔点仅流式显示（:has） */
-.h-think-prev { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap;
-  color: var(--muted); font-size: var(--fs-xs); font-family: var(--font-ui);
-  -webkit-mask-image: linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%);
-  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; }
-.h-think-prev:empty { display: none; }
-.h-think-prev > span { display: inline-block; min-width: max-content; }
-/* 动画批C：live 新行进入淡入（ZCode 逐行渐显对位；hist 重建不打类不播） */
-.hg-enter { animation: hg-enter-kf var(--hg-dur, .3s) var(--hg-ease, cubic-bezier(.4,0,.2,1)) both; }
-/* 动画批D：徽章翻动（状态翻转纵向翻入） */
-.hg-flip { animation: hg-flip-kf var(--hg-dur, .3s) var(--hg-ease, cubic-bezier(.4,0,.2,1)); display: inline-flex; }
-
-/* 思考流换行翻转（ZCode QueuedSummaryContent motion 复刻）：旧行上翻淡出
-   （y:-0.8em）、新行自下滑入（y:0.8em→0），300ms cubic-bezier(.4,0,.2,1)；
-   exit 克隆 absolute 原位防布局跳动，animationend 自拆。
-   ：自拆不能只靠 animationend——prefers-reduced-motion 下动画被显式
-   设为 none，事件永不派发，克隆节点会永久堆叠（Electron 换壳后用户实锤
-   「思考框文字全叠在一起」）。JS 侧已有定时器兜底；本文件末尾的
-   reduced-motion 覆写让静态场景直接不显示旧行（就近定义，不依赖
-   misc.css 的加载顺序——）。 */
-.h-think-prev { position: relative; }
-.h-think-prev > .exit { position: absolute; inset: 0 auto auto 0;
-  animation: hg-think-line-out .3s cubic-bezier(.4, 0, .2, 1) forwards;
-  pointer-events: none; }
-.h-think-prev > .enter { animation: hg-think-line-in .3s cubic-bezier(.4, 0, .2, 1); }
 /* （，就近定义，不跨文件依赖源序）：无动画时旧行没有任何存在
    意义——`animation:none` 会连带丢掉 forwards 的 opacity:0 终态，克隆层会以
    完全不透明压在新行上。 */
 @media (prefers-reduced-motion: reduce) {
   .h-think-prev > .exit { display: none; }
 }
-.h-think-dot { display: none; color: var(--muted); flex: 0 0 auto; }
-.h-think-seg-head:has(.h-think-prev:not(:empty)) .h-think-dot { display: inline; }
 .h-think-seg-t { font-size: var(--fs-xs); color: var(--muted); font-family: var(--font-mono); }
 .h-think-seg-t { flex: 0 0 auto; white-space: nowrap; }   /* 实测「秒」字掉行/「思考」竖排——ZCode shrink-0 nowrap 对位 */
-/* 流式思考纯文本路径（对照 ZCode reasoning 的 whitespace-pre-wrap）：
-   textNode 直插无 md 包裹，plain 修饰类期间保换行；定稿升级移除该类，
-   md 内容回到正常空白折叠（pre-wrap 挂基类会被 <p> 继承破坏 md 排版） */
-.h-think-seg-body.hg-think-plain { white-space: pre-wrap; word-break: break-word;
-  overflow-wrap: anywhere; }
 /* 思考段开合动画（用户记录「思考点开没有平滑动画，编辑/查阅/bash都有」）
    ：display 硬切改 max-height 过渡（与工具卡同方案）——收起 0/展开 42vh
    可插值 */
@@ -392,43 +262,6 @@
   overflow-y: auto; max-width: 100%; overflow-x: auto; }
 .h-think-seg-body pre, .h-think-seg-body code { white-space: pre-wrap;
   word-break: break-word; overflow-wrap: anywhere; max-width: 100%; }
-.hg-sub-think.open .hg-sub-think-body { display: block; max-height: 40vh;
-  overflow-y: auto; max-width: 100%; overflow-x: auto; }
-.hg-sub-think-body pre, .hg-sub-think-body code { white-space: pre-wrap;
-  word-break: break-word; overflow-wrap: anywhere; max-width: 100%; }
-/* 展开态上限：不超会话一半，超出内部滚动（用户明确：最长不能超过会话一半） */
-.h-drawer.open .h-drawer-body { max-height: 42vh; overflow-y: auto; }
-.h-drawer { border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
-  background: color-mix(in srgb, var(--bg-card) 60%, transparent); }
-.h-drawer-head { display: flex; align-items: center; gap: 8px; width: 100%;
-  border: none; background: transparent; color: var(--muted); font-family: var(--font-ui);
-  font-size: 12px; padding: 7px 12px; cursor: pointer; text-align: left; }
-.h-drawer-head:hover { color: var(--fg); background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.h-drawer .h-chev { transition: transform .15s; }
-.h-drawer.open .h-chev { transform: rotate(90deg); }
-.h-drawer-title { flex-shrink: 0; font-weight: 600; }
-/* 思考抽屉「一键折叠」钮（组头最右，点击收抽屉+收全部思考段） */
-/* 思考段右下角「收起 ⌄」钮（组头右上角的 ⌃ 已删——位置丑且语义重复） */
-.h-think-seg-fold { display: block; text-align: right; font-style: normal;
-  color: var(--muted); font-size: 10.5px; line-height: 1; padding: 3px 8px 5px;
-  cursor: pointer; user-select: none; }
-.h-think-seg-fold:hover { color: var(--accent); }
-.h-think-seg:not(.open) .h-think-seg-fold { display: none; }
-.h-drawer-stats { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
-.h-drawer-chip { font-size: var(--fs-xs); font-family: var(--font-mono); color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
-  border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
-.h-drawer-body { padding: 4px 8px 8px;
-  display: none; flex-direction: column; gap: 6px; }
-.h-drawer.open .h-drawer-body { display: flex; }
-.h-drawer-body > .h-tool, .h-drawer-body > .h-tool-res { width: 100%; max-width: none; }
-/* 抽屉体子项禁止 flex 压缩——思考段多段时总高超 42vh，
-   flex 默认 shrink:1 会把每段压成几像素细条（2.png「缩成一团」根因：
-   .h-think-seg 自身 overflow:hidden 使 flex 项 min-height:auto 下限失效）。
-   内容超高由 .h-drawer.open .h-drawer-body 的 overflow-y:auto 滚动兜底。 */
-.h-drawer-body > * { flex-shrink: 0; }
-.h-drawer-body > .h-tool-res { padding-left: 10px; }
 /* 活动词压缩覆盖态（：正在压缩上下文…高亮） */
 .hg-act-word.hg-act-special { color: var(--neon-orange, #d29922); }
 .hg-welcome { margin: auto; text-align: center; color: var(--muted); }
@@ -451,19 +284,6 @@
     color-mix(in srgb, var(--accent) 18%, var(--bg-card))); pointer-events: none; z-index: 1; }
 .h-msg.user.longfold.open .h-bubble { max-height: none; overflow: visible; }
 .h-msg.user.longfold.open .h-bubble::before { display: none; }
-.h-fold-btn { align-self: flex-end; margin: 4px 6px 0 0; padding: 2px 10px;
-  border: 1px solid var(--border); border-radius: 10px; background: transparent;
-  color: var(--muted); font-size: 11px; cursor: pointer; }
-.h-fold-btn:hover { color: var(--accent); border-color: var(--accent); }
-.h-mico { width: 20px; height: 20px; border-radius: 50%;
-  border: 1px solid var(--border); background: var(--bg-card); color: var(--muted);
-  cursor: pointer; font-size: 11px; line-height: 1; }
-.h-mico:hover { color: var(--accent); border-color: var(--accent); }
-.h-mact { width: 20px; height: 20px; border-radius: 50%;
-  border: 1px solid var(--border); background: var(--bg-card);
-  color: var(--muted); font-size: 12px; line-height: 1; cursor: pointer;
-  display: flex; align-items: center; justify-content: center; padding: 0; }
-.h-mact:hover { color: var(--accent); border-color: var(--accent); }
 .h-msg.asst { align-self: flex-start; }
 .h-msg .h-bubble { padding: 10px 14px; font-size: 13.5px; line-height: 1.7;
   /* 去 overflow-x:auto——尾巴伪元素越界被它裁掉（尖没了）还撑出
@@ -503,9 +323,6 @@
 .h-bubble th, .h-bubble td, .h-team-body.md th, .h-team-body.md td { border: 1px solid var(--border); padding: 4px 8px; font-size: var(--fs-base); }
 .h-bubble a, .h-team-body.md a { color: var(--accent); }
 .h-bubble ul, .h-bubble ol, .h-team-body.md ul, .h-team-body.md ol { margin: .3em 0; padding-left: 1.4em; }
-.h-bubble-atts { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
-.hg-bubble-atts .hg-att-mini { font-size: var(--fs-sm); background: var(--bg); border: 1px solid var(--border);
-  border-radius: 5px; padding: 1px 6px; color: var(--muted); }
 
 /* 子代理消息：缩进 + 弱化 */
 
@@ -521,23 +338,8 @@
 /* 分屏工具行与思考段强制同内距（10px）——两套 DOM 结构各自
    的 padding 差异不再依赖巧合对齐（用户实锤「还没对齐」） */
 .hg-sub-body .h-tl > .h-tool { padding-left: 10px; }
-.h-tbadge.b-warn { color: var(--h-warn); font-weight: 600;
-  background: color-mix(in srgb, var(--h-warn) 14%, transparent); }
-/* （用户实锤「未对齐」）：exit 行归组后左对齐——.h-exit 基类是
-   居中分割线样式（align-self:center 配两侧横线），时间线内与思考/工具行
-   混排显得缩进；顶层散落形态（无组兜底）保留居中 */
-.h-tl .h-exit { align-self: flex-start; }
 .h-tool-name { color: var(--accent); font-weight: 600; margin-right: 6px; }
 .h-tool-arg { opacity: .8; }
-.h-tool-res { align-self: flex-start; font-family: var(--font-mono); font-size: var(--fs-sm);
-  color: var(--muted); padding: 1px 8px 1px 12px; max-width: 86%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* ---- （ZCode 子智能体模式）：主流单行任务卡 + 窗格时间线 ---- */
-/* 子代理段卡退役：主流唯一入口=Agent/Task 派发单行卡（下组），完整过程统一
-   在右侧窗格时间线查看（对照 ZCode agent.tsx 产品边界）。段根仍留在 DOM
-   （回填/收尾/轮询兜底扫描/快照恢复的机器挂点），视觉全隐 */
-.h-subblock { display: none !important; }
 /* Agent/Task 单行任务卡解剖：✦ 子智能体 | 类型 chip（按类型名哈希取色）|
    描述（单行省略）| 实时活动流（运行中活字）| 状态徽章/秒表/摘要 | 整行可点
    开窗格。无折叠体（canToggle=false 的等价物） */
@@ -555,10 +357,6 @@
    状态槽（完成徽章）贴行右端——与 bash 卡/后台任务行同几何 */
 .h-tool.agentline .h-tool-arg { white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; flex: 1 1 0; min-width: 0; }
-.h-ag-live { min-width: 0; flex: 0 1 auto; font-size: var(--fs-xs);
-  color: var(--accent); white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; animation: hg-sub-pulse 1.6s ease-in-out infinite; }
-.h-ag-live:empty { display: none; }
 .h-tool.agentline .h-tslots { margin-left: auto; }
 /* （用户批注「名字去掉，保留空间给过程显示」）：类型 chip（.h-ag-type）
    随「子智能体」类别词一并退役——行 title 悬浮保留类型全文；新增过程计数
@@ -568,7 +366,7 @@
    被压缩成残条（无 shrink:0 保护）——状态槽与徽章永不压缩，空间不足由
    name/arg 收敛承担（两者 min-width:0 已就位）；组内行 max-width 100%
    防行超组体被 overflow:hidden 裁切 */
-.h-tl .h-tslots, .h-tl .h-tbadge { flex-shrink: 0; }
+.h-tl .h-tslots { flex-shrink: 0; }
 /* 图6/7（用户令「所有带完成徽章的位置固定直接贴右边」）：全局工具行徽章
    槽右贴——.h-tool-arg 已 flex:1 占位（:3051），槽位 margin-left:auto 恒推
    右，不再依赖 agentline/col 特例 */
@@ -586,38 +384,12 @@
 .hg-sub-msgs .h-msg.asst { max-width: 92%; }
 .hg-sub-fold-wrap { width: fit-content; max-width: 100%; }
 .hg-sub-msgs .hg-sub-replay-note { margin: 0; }
-
-/* 杂音/退出行 */
-.h-raw { align-self: flex-start; font-family: var(--font-mono); font-size: var(--fs-sm);
-  color: var(--neon-red, #e06c75); padding: 2px 8px; word-break: break-all; }
-.h-exit { align-self: center; font-size: var(--fs-sm); color: var(--muted);
-  border: 1px dashed var(--border); border-radius: 6px; padding: 3px 12px; margin-top: 6px; }
 /* 模型切换分割线（会话内换模型即时生效的可见反馈） */
 .h-switch { align-self: center; display: flex; align-items: center; gap: 10px;
   width: min(560px, 80%); margin: 8px 0 2px; color: var(--muted);
   font-size: 11px; white-space: nowrap; }
 .h-switch span { flex: 1; border-top: 1px dashed var(--border); }
 .h-switch i { font-style: normal; color: var(--accent); }
-/* 弱化的系统行（用户实测「压缩分割线把会话分成两个工作区」）：左对齐单行小字
-   （与时间条/系统提示同视觉层级），去掉全宽居中分割线形态。
-   压缩线（信息：压缩中秒表/完成规模耗时全保留）与被叫醒回合的来源行
-   （这一回合由谁叫醒——它没有用户气泡，这一行就是它的开头）同一层级 */
-.h-switch[data-hg-compact], .h-switch.hg-turnsrc { align-self: stretch; width: auto; gap: 6px;
-  padding: 2px 0 2px 14px; margin: 2px 0; font-size: var(--fs-2xs); }
-.h-switch[data-hg-compact] span, .h-switch.hg-turnsrc span { border-top: none; flex: 0; }
-.h-switch.hg-turnsrc i { color: var(--muted); }
-/* 警示卡——light 形态回合结算违规（直改超线/跳过 reviewer）。
-   红边红字居中卡片：区别于用户/AI 气泡（这是 harness 的裁决）与 h-raw
-   噪音行（那条更小更轻）；warn 档唯一出口，auto 档续发前先出这条。 */
-.h-audit { align-self: center; width: min(680px, 92%); margin: 8px 0 2px;
-  border: 1px solid rgba(224, 108, 117, 0.55); background: rgba(224, 108, 117, 0.08);
-  color: var(--neon-red, #e06c75); border-radius: 8px; padding: 6px 12px;
-  font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-
-/* ---- 模型标识与头像徽标 ----
-   色板全走主题/语义变量（--hgd-* 与 --accent），零写死色；头像=首字母圆标，
-   按名字符哈希取色（同名恒同色）。纯 class 结构，随 innerHTML 快照序列化 */
-.h-mmeta { display: flex; align-items: center; gap: 5px; margin-top: 3px; padding-left: 2px; }
 .h-mmodel { font-size: var(--fs-2xs); color: var(--muted); font-family: var(--font-mono); }
 .h-ava {
   flex: none; width: 15px; height: 15px; border-radius: 50%;
@@ -630,7 +402,6 @@
 .h-ava-2 { background: var(--hgd-halt); }
 .h-ava-3 { background: var(--hgd-wait); }
 .h-ava-4 { background: var(--accent); }
-.h-switch .hg-peer-t { font-weight: 400; font-variant-numeric: tabular-nums; }
 /* 内建斜杠命令的系统卡片（/help /status 等在消息流里的回显） */
 .h-syscard { align-self: center; width: min(560px, 86%); margin: 8px 0 2px;
   border: 1px solid var(--border); border-radius: 10px; background: var(--bg-input);
@@ -640,10 +411,6 @@
 .h-syscard-r b { flex: 0 0 96px; color: var(--accent); font-family: Consolas, monospace; font-weight: 600; }
 .h-syscard-r span { flex: 1; min-width: 0;
   overflow-wrap: anywhere; word-break: break-all; }
-/* 子代理行——运行秒表 + 完成摘要 */
-.h-tsec { font-size: var(--fs-2xs); color: var(--muted); font-variant-numeric: tabular-nums; }
-.h-tagent-brief { font-size: var(--fs-sm); color: var(--muted); max-width: 340px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: help; }
 
 /* ---- 底部输入卡（ClaudeDesktop 式）----
     美化：限宽 760→820 与气泡列对齐；卡片加大留白、聚焦光晕阴影；
@@ -957,7 +724,6 @@
   /* live 终端行命令单行省略、全文悬浮 title（用户定调「不允许换行，
      必须一行显示，显示不全自行截断」） */
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.h-tool .h-tool-sec { flex-shrink: 0; color: var(--muted); opacity: .75; }
 .h-tool-copy { flex-shrink: 0; border: 1px solid var(--border); background: transparent;
   color: var(--muted); font-size: 10px; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
 /* 段内抽屉头的复制钮是 head <button> 内的 span（嵌套 button 非法）
@@ -967,14 +733,7 @@
 
 /* 状态徽章（源 deriveToolStatus：running 蓝 / completed 绿 / error 红 / denied 橙） */
 .h-tslots { flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; }
-/* 完成徽章与复制钮呼吸间距（用户实锤「贴的太紧」） */
-.h-tslots .h-tbadge { margin-right: 2px; }
 .h-tool .h-tool-copy { margin-left: 6px; }
-.h-tbadge { font-size: 9.5px; padding: 1px 7px; border-radius: 999px; font-family: inherit; }
-.h-tbadge.b-run { color: var(--h-run); background: color-mix(in srgb, var(--h-run) 14%, transparent); }
-.h-tbadge.b-done { color: var(--h-ok); background: color-mix(in srgb, var(--h-ok) 14%, transparent); }
-.h-tbadge.b-err { color: var(--h-err); background: color-mix(in srgb, var(--h-err) 14%, transparent); }
-.h-tbadge.b-deny { color: var(--h-warn); background: color-mix(in srgb, var(--h-warn) 14%, transparent); }
 .h-tool.err { border-color: var(--neon-red, #e06c75);
   border-left-color: var(--neon-red, #e06c75); }
 .h-tool.err .h-tool-arg { color: var(--neon-red, #e06c75); }
@@ -982,8 +741,6 @@
 /* 分组行（×N 折叠）：折叠体收起，点组头展开成员明细 */
 .h-tool.group { cursor: default; }
 .h-tool.group .h-tool-arg { color: var(--fg); }
-.h-tool.group .h-group-rows { display: none; margin-top: 4px; }
-.h-tool.group.open-group .h-group-rows { display: block; }
 
 /* ---- 折叠组（collapsible 工具：diff/todo/agent/plan）---- */
 .h-tool.col { display: block; padding: 0; }
@@ -999,25 +756,11 @@
 .h-tool.col .h-tool-head .h-tool-name {
   min-width: 0; flex-shrink: 1; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-/* 交互提问卡（h-askcard）——askuser 从 mcp 工具行（原始 JSON
-   参数+结果平铺置底）改为折叠卡。卡件复用 .h-tool col 全套样式
-   （头部/徽章/折叠体/点开委托零新增），此处只补折叠体内部排版 */
-.h-askcard-q { padding: 8px 12px; border-bottom: 1px dashed var(--border); }
-.h-askcard-q:last-of-type { border-bottom: none; }
-.h-askcard-q > b { display: block; margin-bottom: 6px; font-size: var(--fs-base); }
-.h-askcard-opt { display: flex; gap: 8px; align-items: baseline;
-  padding: 3px 0 3px 10px; font-size: var(--fs-sm); }
-.h-askcard-opt code { flex-shrink: 0; padding: 1px 6px;
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  border-radius: 4px; }
-.h-askcard-dsc { color: var(--muted); }
 /* ：bash/PowerShell 命令体纯文本 pre——命令不走 markdown（__x__ 粗体
    语法吞下划线=复制损坏，用户实锤）。等宽+保留空白+可换行 */
 .h-tool-cmd { margin: 0; padding: 6px 10px; white-space: pre-wrap;
   word-break: break-all; font-family: var(--font-mono);
   font-size: var(--fs-sm); color: var(--fg); }
-.h-askcard-ans { padding: 8px 12px; background: color-mix(in srgb, var(--accent) 5%, transparent);
-  border-top: 1px solid var(--border); font-size: var(--fs-sm); white-space: pre-wrap; }
 /* 行头文本基线统一（用户实测行头文字水平不对齐）：
    emoji 图标 span 的字体度量把行盒撑到 17-19px、纯文本 15px，center
    对齐下两种盒的文字基线漂移 1-2px。固定行高后同排文本 span 等高同
@@ -1035,8 +778,6 @@
 .h-tool.col .h-chev { transition: transform .15s; display: inline-block; font-size: 10px; }
 .h-tool.col.open .h-chev { transform: rotate(90deg); }
 .h-tool.col .h-tool-name { color: var(--fg); }
-.h-tool.col .h-tool-badge { font-size: 9.5px; color: var(--muted);
-  border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
 .h-tool.col { border-left-width: 3px;
   border-left-color: var(--h-accent, var(--accent)); }
 /* 动画批A：工具卡开合高度过渡（ZCode Radix Collapsible 300ms 同参）——
@@ -1065,10 +806,6 @@
 .h-tool-body { font-size: var(--fs-sm); color: var(--fg); line-height: 1.6;
   font-family: var(--font-mono); white-space: pre-wrap; word-break: break-word;
   max-height: 320px; overflow-y: auto; }
-.h-tool-out { font-size: var(--fs-sm); color: var(--muted); line-height: 1.55;
-  font-family: var(--font-mono); white-space: pre-wrap; word-break: break-word;
-  max-height: 260px; overflow-y: auto; margin-top: 6px; border-top: 1px solid var(--border);
-  padding-top: 6px; }
 /* 展开卡内的参数 JSON 限高（长参数撑爆卡片）——行内摘要不受影响 */
 .h-tool-coll > .h-tool-arg { max-height: 200px; overflow-y: auto; }
 /* 段内/抽屉头摘要：单行省略——「默认收起一行」的承诺不能被长命令/长
@@ -1079,12 +816,6 @@
   .h-tool.col .h-tool-head .h-tool-name { white-space: nowrap; flex-shrink: 0; }
 .h-tool.col .h-tool-head .h-tool-arg { flex: 1 1 auto; min-width: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; }
-
-/* 微信式时间条（>5 分钟才插，居中灰字） */
-.h-time { align-self: center; width: auto; margin: 10px auto 2px;
-  font-size: 10.5px; color: var(--muted); background: color-mix(in srgb, var(--bg-card) 70%, transparent);
-  border-radius: 10px; padding: 2px 10px; }
-.h-tool-out.err-txt { color: var(--neon-red, #e06c75); }
 
 /* diff（源 createDiff：绿增红删行；上下文行暗显 + 长等值段折叠摘要） */
 .h-diff { font-size: var(--fs-sm); font-family: var(--font-mono); line-height: 1.6;
@@ -1238,11 +969,6 @@
 .h-ask.done.collapsed { cursor: pointer; }
 .h-ask.done.collapsed .h-ask-opt:not(.on) { display: none; }
 .h-ask.done.collapsed .h-ask-extra { display: none; }
-/* 机器注入弱化行（task-notification/system-reminder）——单行
-   dim 入回合时间线，摘要 + 悬浮全文，不切割回合 */
-.h-sysnote { align-self: stretch; font-size: var(--fs-cap); color: var(--muted);
-  opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  cursor: help; }
 .h-ask-foot { display: flex; align-items: center; gap: 10px; padding: 9px 12px;
   border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg-card) 60%, transparent); }
 .h-ask-submit { border: 1px solid var(--accent); border-radius: 6px;
@@ -1252,10 +978,6 @@
 .h-ask-submit:not(:disabled):hover { filter: brightness(1.12); }
 .h-ask-hint { color: var(--muted); font-size: var(--fs-sm); }
 .h-ask-done { color: var(--neon-green, #3fb950); font-weight: 600; font-size: var(--fs-base); }
-  /* 提交态显式备注行（用户实锤「备注没体现」——disabled 输入框形态
-     视觉太弱像选项描述；单独一行列出自由输入，历史重放同走 askDone）
-     ：备注行退役——补充说明升格为选项列表内的同形态卡片（下） */
-  .h-ask-note { font-size: 11px; color: var(--acc, #4a9eff); margin-left: 8px; }
 /* （需求1）：补充说明选项卡——复用 .h-ask-opt 全套边框/内边距/radio，
    加「补充说明」徽章标识来源；.on 态与被选选项同染（它是提交作答的一部分）。
    div+cursor:default：展示锁定，不参与点击选择 */
@@ -1268,8 +990,8 @@
   font-weight: 600; color: var(--accent); border: 1px solid var(--accent);
   border-radius: 999px; padding: 0 6px; margin-right: 6px;
   vertical-align: 1px; white-space: nowrap; }
-/* ：ask 卡 ZCode 方案——序号 chip（替代 radio，老卡 radio 规则上方保留）、
-   多题分页器、忽略钮；done 折叠=单行摘要（summed 类限定新代卡，老快照不命中） */
+/* ask 卡 ZCode 方案——序号 chip（替代 radio，老卡 radio 规则上方保留）、
+   多题分页器、忽略钮 */
 .h-ask-num { flex-shrink: 0; width: 18px; height: 18px; margin-top: 1px;
   border: 1px solid var(--border); border-radius: 50%;
   display: grid; place-items: center; font-size: 10px; color: var(--muted);
@@ -1291,18 +1013,6 @@
   background: transparent; color: var(--fg); font-size: 12px; padding: 5px 14px;
   cursor: pointer; }
 .h-ask-ignore:hover { border-color: var(--accent); color: var(--accent); }
-.h-ask.done .h-ask-sum { display: none; }   /* 展开回看时摘要行让位 */
-.h-ask-sum { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px;
-  cursor: pointer; white-space: nowrap; min-width: 0; }
-.h-ask.done.collapsed .h-ask-sum { display: flex; }
-.h-ask.done.collapsed .h-ask-sum:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
-.h-ask-sum-ok { color: var(--neon-green, #3fb950); font-weight: 600; flex-shrink: 0; }
-.h-ask-sum-q { color: var(--muted); flex-shrink: 0; max-width: 40%;
-  overflow: hidden; text-overflow: ellipsis; }
-.h-ask-sum-arw { color: var(--muted); flex-shrink: 0; }
-.h-ask-sum-a { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  color: var(--fg-bright); font-weight: 600; }
-.h-ask-sum-n { color: var(--muted); flex-shrink: 0; }
 .hg-ask-dock { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0;
   width: min(820px, 100%); margin: 0 auto; z-index: 20; }
 .hg-ask-dock:not(.on) { display: none; }
@@ -1315,9 +1025,6 @@
   transition: max-height .2s ease, opacity .16s ease, transform .2s ease,
     margin .2s ease, border-width .2s ease; }
 .hg-ask-dock > .h-ask { animation: hgAskIn .15s ease; }
-/* flow 结果行：dim 单行 ellipsis、不可点，复用 .h-ask-sum 内部 span 族 */
-.h-ask-rs { align-self: center; width: min(820px, 100%); margin: 2px 0;
-  font-size: var(--fs-sm); color: var(--muted); }
 .hg-proxy-state { font-size: var(--fs-xs); font-family: var(--font-mono);
   color: var(--muted); }
 .hg-proxy-state.on { color: #34c77b; }
@@ -1340,88 +1047,8 @@
 .hg-grp-time { font-size: var(--fs-2xs); color: var(--muted); flex-shrink: 0; opacity: .8; }
 .hg-item.grp-child { margin-left: 14px; border-left: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   border-radius: 0 10px 10px 0; }
-
-/* 只读模式 ZCode 式大修：模式总开关 pill + 工具行内联命令 */
-.h-tool-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; font-family: var(--font-mono, monospace); font-size: 11px;
-  color: var(--muted); direction: rtl; text-align: left; }
-/* rtl 截断保尾部（命令尾部信息量大：文件名/参数在尾），hover 放大看全 */
-.h-tool-hint:hover { white-space: normal; direction: ltr; text-align: left; }
-
-/* 只读模式 ZCode 重构（harness-readonly.js）：轮总开关 + 轮体 */
-.hg-ro-switch { display: flex; align-items: center; gap: 8px; width: 100%;
-  background: none; border: none; cursor: pointer; padding: 6px 4px;
-  font-size: 13.5px; color: var(--fg); font-weight: 400; text-align: left; }
-.hg-ro-switch:hover { color: var(--fg-bright, var(--fg)); }
-.hg-ro-switch-t { flex: 1; min-width: 0; }
-.hg-ro-switch-a { font-size: 15px; color: var(--muted); flex-shrink: 0;
-  transition: transform .15s; display: inline-block; }
-.hg-ro-switch.open .hg-ro-switch-a { transform: rotate(90deg); }
-.hg-ro-turn { padding-left: 10px; border-left: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
-  margin: 2px 0 14px 6px; }
-/* 轮内行限宽：旧规则 .hg-ro-flow > .h-tool 只命中 roFlow 直接子级，
-   展开轮体（.hg-ro-turn）里的行是孙级不命中 → 通栏拉满（用户嫌「边框太长」）。
-   内容行统一 680px 紧凑条（贴 ZCode），h-switch 分割线保持通栏。 */
-.hg-ro-turn > .h-think-seg, .hg-ro-turn > .h-tool,
-.hg-ro-turn > .h-msg { margin-left: 10px; width: min(680px, 100%); }
 .h-think-seg-t { color: var(--muted); font-size: var(--fs-cap); }
-/* 只读层子代理段：段头一行（头像字符+角色+说明+状态计数）——
-   busy 会话重开后只读层是唯一历史入口，段可见但保持轻量（过程行
-   并入计数不逐行渲，守住海量会话 DOM 有界）；正文气泡走 .h-msg.asst.sub */
-.hg-ro-sub { display: flex; align-items: center; gap: 8px; margin: 6px 0 4px 10px;
-  width: min(680px, 100%); font-size: 11.5px; color: var(--muted);
-  border: 1px dashed var(--border); border-radius: 8px; padding: 4px 10px; }
-.hg-ro-sub-ava { flex-shrink: 0; width: 16px; height: 16px; border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent); font-size: 10px; font-weight: 700;
-  display: inline-flex; align-items: center; justify-content: center; }
-.hg-ro-sub b { color: var(--fg); font-size: var(--fs-cap); }
-.hg-ro-sub-desc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hg-ro-sub-stat { margin-left: auto; flex-shrink: 0; font-family: var(--font-mono); font-size: var(--fs-xs); }
-.hg-ro-sub.err b, .hg-ro-sub.err .hg-ro-sub-stat { color: var(--h-err); }
-.hg-ro-turn > .h-msg.asst.sub { margin-left: 10px; width: min(640px, 100%); opacity: .94; }
 
-/* 回滚按钮——只挂在「最后一个定下来的回合」的 AI 消息上
-   （can-rewind 类由 result 结算/历史重建授予，随 innerHTML 快照存活）；
-   未授予的消息连按钮都不显示，视觉干净 */
-.h-msg.asst .hg-msg-acts { display: none; margin-top: 2px; justify-content: flex-end; }
-/* 消息脚行——署名左、动作条右，一行贴住气泡（hover 显条不再撑高）
-   （用户实锤「回滚按钮被截断」）：按钮组宽度是固定的（两个圆钮 + 回滚
-   胶囊），气泡一宽或窗口一窄，space-between 单行布局就会把右端挤出 .h-msg
-   被 .hg-flow 的 overflow-x:hidden 裁掉。改 flex-wrap + 动作条 margin-left:auto
-   ——放得下时仍是一行贴右，放不下时动作条整体换到下一行且继续靠右，任何宽度
-   都不会被裁 */
-.h-msg-foot { display: flex; flex-wrap: wrap; align-items: center;
-  gap: 4px 8px; margin-top: 2px; min-width: 0; max-width: 100%; }
-.h-msg-foot .h-mmeta { min-width: 0; }
-/* （用户实锤「回滚到这里还是被截断」）：只让**整个按钮组**换行，组自身
-   也要允许换行 + 允许收缩，且 max-width:100% 把可用宽度钉死在脚行内——
-   别锁成不换行 + flex-shrink:0：窗口一窄三按钮总宽超气泡宽就整组溢出，
-   被 .hg-flow 的 overflow-x:hidden 从右缘裁掉（截图里的半截圆钮）；
-   放不下时组内按钮折行，绝不溢出气泡 */
-.h-msg-foot .hg-msg-acts { margin-top: 0; margin-left: auto; flex-shrink: 1;
-  flex-wrap: wrap; max-width: 100%; justify-content: flex-end; gap: 4px; }
-/* 全部 AI 消息 hover 浮现动作条（复制/编辑参考 ChatGPT 式消息下方
-   右对齐；回滚钮仍只在 can-rewind 授予后出现） */
-.h-msg.asst:hover .hg-msg-acts { display: flex; }
-/* （用户实锤「过程中回滚没有意义」）：hover 显条规则把回滚钮也带了
-   出来——中间正文 hover 即见即点。回滚钮单独上锁：只认 can-rewind 授予 */
-.h-msg.asst .hg-msg-acts .hg-mact[data-hg-rewind] { display: none; }
-.h-msg.asst.can-rewind .hg-msg-acts .hg-mact[data-hg-rewind] { display: inline-block; }
-.h-msg.asst.can-rewind .hg-msg-acts { display: flex; opacity: 0.4; transition: opacity 0.15s; }
-.h-msg.asst.can-rewind:hover .hg-msg-acts { opacity: 1; }
-.hg-mico { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--muted, #6d7f9d);
-  background: var(--bg-card); color: var(--muted); cursor: pointer; font-size: 12px;
-  line-height: 1; margin-right: 6px; display: inline-flex; align-items: center;
-  justify-content: center; padding: 0; }   /* flex 居中（SVG 图标）+ 边框加深一档（用户实锤「边框显示不全」观感——--border 在浅色系下过淡） */
-.hg-mico:hover { color: var(--accent); border-color: var(--accent); }
-.hg-mact {
-  border: 1px solid var(--bd, #4a4a4a); background: transparent;
-  color: var(--muted, #9a9a9a); font-size: 11px; line-height: 1.4;
-  padding: 2px 9px; border-radius: 10px; cursor: pointer;
-}
-.hg-mact:hover { color: var(--fg, #e6e6e6); border-color: var(--fg, #888); }
-.hg-mact:disabled { opacity: 0.5; cursor: default; }
 /* IDE 风大修（VS Code / Linear 参考）：面板六分区/窗格/输入状态区统一
    视觉语言——①状态色全部走 --hgd-* 语义变量（运行绿/完成灰/失败红/中断橙/
    等待蓝，见文件上方 html 块），替换写死的 #22A55F；②计时/计数继承
@@ -1546,7 +1173,6 @@
   text-overflow: ellipsis; white-space: nowrap; }
 .hg-dyn-kv .v.act { cursor: pointer; transition: color .15s; }
 .hg-dyn-kv .v.act:hover { color: var(--accent); }
-.hg-dyn-kv .v.mono { font-family: var(--font-mono); cursor: copy; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .hg-dyn-kv.ctx .v { color: var(--accent); font-family: var(--font-mono); }
 .hg-dyn-kv.ctx.warn .v { color: var(--h-warn); font-weight: 600; }
 
@@ -1557,19 +1183,6 @@
 .hg-dyn-bar i { display: block; height: 100%; width: 0; background: var(--hgd-run);
   border-radius: 2px; transition: width .4s ease; }
 .hg-dyn-todos { display: flex; flex-direction: column; gap: 1px; max-height: 180px; overflow-y: auto; }
-.hg-dyn-todo { display: flex; gap: 6px; font-size: var(--fs-cap); line-height: 1.45;
-  align-items: baseline; cursor: pointer; border-radius: 5px; padding: 2px 5px;
-  transition: background-color .15s; }
-.hg-dyn-todo:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.hg-dyn-todo .hg-dyn-ck { flex: none; width: 12px; text-align: center; }
-.hg-dyn-todo .hg-dyn-ts { flex: none; margin-left: auto; font-size: var(--fs-2xs); color: var(--muted); font-family: var(--font-mono); }
-.hg-dyn-todo.completed .hg-dyn-tt { text-decoration: line-through; color: var(--muted); }
-.hg-dyn-todo.completed .hg-dyn-ck { color: var(--hgd-run); }
-.hg-dyn-todo.in_progress .hg-dyn-ck { color: var(--h-warn); }
-.hg-dyn-todo.in_progress .hg-dyn-tt { color: var(--fg-bright); }
-.hg-dyn-todo.pending .hg-dyn-ck { color: var(--muted); }
-/* 任务文本 flex:1——时间戳贴右缘对齐成列（原随文本长度漂移） */
-.hg-dyn-tt { flex: 1; min-width: 0; color: var(--fg); word-break: break-all; }
 /* （用户需求「至少得知道有几个后台在执行、运行多久了」）：
    动态页「后台命令」区——每行一个在飞的 run_in_background Bash：
    状态点 + 命令摘要（省略）+ 已运行时长（右侧等宽字体） */
@@ -1610,109 +1223,15 @@
   font-size: 10px; transform: rotate(-90deg); }
 .hg-proc-grp .h-chev.open { transform: rotate(0deg); }
 .hg-proc-grp-name { font-weight: 600; letter-spacing: .02em; }
-
-/* ----  ZCode 式回合摘要行（「🔍 查阅 · 1 搜索 · 1 文件」）+ 流底 spinner ---- */
-/* （用户实锤「怎么还单独出来了」）：摘要胶囊归时间线轴——旧规则
-   居中悬在回合体顶，列居中后视觉上像凭空漂出的孤儿；左对齐 25px 与
-   时间线内容轴（bar 12px+缩进 13px）对齐，读作回合的一部分 */
-.h-turnsum { display: flex; justify-content: flex-start; padding: 4px 0 2px 25px; }
-.h-turnsum-pill { font-size: var(--fs-2xs); color: var(--muted);
-  border: 1px solid var(--border); border-radius: 999px; padding: 2px 12px;
-  background: color-mix(in srgb, var(--bg-card) 60%, transparent);
-  user-select: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  max-width: 90%; }
-.hg-spin-row { display: flex; align-items: center; gap: 8px; justify-content: center;
-  /* 视觉恒垫底——flow 是 flex 列，spinner 常在内容之前被 append（busy
-     快照/重建残留、乐观渲染时序），DOM 位置不可控，order 强制它永远在最下 */ 
-  order: 999999;
-  padding: 10px 0 6px; color: var(--muted); font-size: var(--fs-xs); }
-.hg-spin { width: 12px; height: 12px; border-radius: 50%;
-  border: 2px solid color-mix(in srgb, var(--muted) 35%, transparent);
-  border-top-color: var(--accent); animation: hg-spin-rot .8s linear infinite; }
-
-/* ----  工具行徽标：文件类型色块 + diff 增删计数 + 失败标记 ---- */
-/* （用户实锤「JS 黄色图标浅色下看不见」）：徽章文字改恒用前景色——
-   旧「同色系浅字+浅底」在浅色主题对比度归零；语言身份由底色 tint+左色条
-   （--badge-c）承担，双主题文字恒可读 */
-.hg-file-badge { flex: none; display: inline-block; min-width: 26px; text-align: center;
-  font-size: 9px; font-weight: 700; letter-spacing: .04em; line-height: 14px;
-  border-radius: 3px; padding: 0 3px 0 5px; margin: 0 2px; vertical-align: middle;
-  background: color-mix(in srgb, var(--badge-c, var(--muted)) 22%, transparent);
-  color: var(--fg); box-shadow: inset 2px 0 0 var(--badge-c, transparent);
-  font-family: var(--font-mono); text-transform: uppercase; }
-.hg-file-badge.ext-js { --badge-c: #f1e05a; }
-.hg-file-badge.ext-ts { --badge-c: #3178c6; }
-.hg-file-badge.ext-py { --badge-c: #3572a5; }
-.hg-file-badge.ext-md { --badge-c: #083fa1; }
-.hg-file-badge.ext-json { --badge-c: #df4e2f; }
-/* （用户实锤「C 的图标完全看不清」）：ext-css/html/yml/c/sh/go/rs/java
-   八个徽章仍是  前旧写法（浅字+浅底/灰底灰字，浅色主题对比度归零）——
-   统一迁入 --badge-c 体系（背景 tint+左色条担语言身份，文字恒前景色双主题可读）。
-   c/h/cpp 取 VSCode C 图标蓝灰 #a8b9cc（官方 #555 灰与无色 fallback 难区分） */
-.hg-file-badge.ext-css { --badge-c: #563d7c; }
-.hg-file-badge.ext-html { --badge-c: #e34c26; }
-.hg-file-badge.ext-yml { --badge-c: #cb171e; }
-.hg-file-badge.ext-c { --badge-c: #a8b9cc; }
-.hg-file-badge.ext-sh { --badge-c: #89e051; }
-.hg-file-badge.ext-go { --badge-c: #00add8; }
-.hg-file-badge.ext-rs { --badge-c: #de8c26; }
-.hg-file-badge.ext-java { --badge-c: #b07219; }
-.hg-diffstat { flex: none; font-family: var(--font-mono); font-size: 10px;
-  margin: 0 2px; vertical-align: middle; }
-.hg-diffstat .add { color: var(--h-ok); font-style: normal; font-weight: 600; }
-.hg-diffstat .del { color: var(--h-err); font-style: normal; font-weight: 600; }
-.h-tool-failmark { flex: none; font-size: 11px; line-height: 12px; color: var(--h-err);
-  border-bottom: 1px dotted var(--h-err); padding-bottom: 1px; margin-left: 4px; }
-
-/* ----  DOM 节省 →  撤除（用户实锤「上翻跳翻不连贯」）----
-   content-visibility:auto 的占位估高（72px）与真实高度差距过大，上翻时
-   元素进入视口被真实渲染导致高度跳变=滚动位置跳翻。会话规模下性能收益
-   不抵 UX 代价，行级撤除；代码块层保留（块高度较可控且不透明度低）。 */
-
-/* ---- C 子代理实况（E 工具行共用 adot/at/desc/el 内层类，状态色规则两处同写；
-   完成=灰点灰耗时——IDE 式「过去了就安静」，运行/失败/中断各自着色） ---- */
-.hg-dyn-agent { display: flex; align-items: center; gap: 6px; font-size: var(--fs-cap);
-  cursor: pointer; border-radius: 5px; padding: 2px 5px; flex-wrap: wrap;
-  transition: background-color .15s; }
-/* （用户定调「模型名太长挤一行，分两行显示」）：模型独立次行小字——
-   flex-basis:100% 强制换行，缩进对齐首行文字 */
-.hg-dyn-agent .hg-dyn-amdl { flex: 0 0 100%; order: 9; margin: -2px 0 0 17px;
-  font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-.hg-dyn-agent:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.hg-dyn-agent + .hg-dyn-agent { margin-top: 2px; }
-.hg-dyn-agent.run .hg-dyn-at { color: var(--fg-bright); font-weight: 600; }
-/* 描述列 flex:1+min-width:0——耗时/状态词贴右缘对齐成列 */
-.hg-dyn-agent .hg-dyn-desc { flex: 1; min-width: 0; color: var(--muted); overflow: hidden;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .hg-dyn-adot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--hgd-done); }
-.hg-dyn-agent.run .hg-dyn-adot, .hg-dyn-act.run .hg-dyn-adot { background: var(--hgd-run);
+.hg-dyn-act.run .hg-dyn-adot { background: var(--hgd-run);
   animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-dyn-agent.done, .hg-dyn-agent.hist { color: var(--muted); }
-.hg-dyn-agent.done .hg-dyn-adot, .hg-dyn-agent.hist .hg-dyn-adot { background: var(--hgd-done); }
-.hg-dyn-agent.fail .hg-dyn-adot, .hg-dyn-act.fail .hg-dyn-adot { background: var(--hgd-fail); }
-.hg-dyn-agent.halt .hg-dyn-adot { background: var(--hgd-halt); }
-.hg-dyn-agent.fail .hg-dyn-at { color: var(--hgd-fail); }
-.hg-dyn-agent.halt .hg-dyn-at { color: var(--hgd-halt); }
+.hg-dyn-act.fail .hg-dyn-adot { background: var(--hgd-fail); }
 .hg-dyn-el { margin-left: auto; flex: none; color: var(--hgd-done); font-size: var(--fs-sm);
   font-weight: 500; font-family: var(--font-mono); }
-.hg-dyn-agent.run .hg-dyn-el, .hg-dyn-act.run .hg-dyn-el { color: var(--hgd-run); font-weight: 600; }
-.hg-dyn-agent.done .hg-dyn-el, .hg-dyn-agent.hist .hg-dyn-el,
+.hg-dyn-act.run .hg-dyn-el { color: var(--hgd-run); font-weight: 600; }
 .hg-dyn-act.done .hg-dyn-el { color: var(--muted); font-weight: 400; }
-.hg-dyn-agent.fail .hg-dyn-el, .hg-dyn-act.fail .hg-dyn-el { color: var(--hgd-fail); }
-.hg-dyn-agent.halt .hg-dyn-el { color: var(--hgd-halt); }
-/* 详情卡：半透 inset 底 + accent 调左缘线；结果摘要等宽小字（机器
-   输出用 mono，与面板等宽场景统一） */
-.hg-dyn-agdetail {
-  margin: 4px 0 6px 13px; padding: 7px 9px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-  border-radius: 0 6px 6px 0;
-  background: color-mix(in srgb, var(--bg-panel) 55%, transparent);
-  font-size: 11px; color: var(--fg);
-}
-.hg-dyn-agres { max-height: 120px; overflow-y: auto; white-space: pre-wrap;
-  word-break: break-all; margin-top: 5px; color: var(--muted);
-  font-family: var(--font-mono); font-size: 10.5px; line-height: 1.6; }
+.hg-dyn-act.fail .hg-dyn-el { color: var(--hgd-fail); }
 
 /* ---- E 最近工具（唯一限高滚动列表；完成=灰点灰耗时，运行=绿点脉冲，
    失败=红——原完成态沿用绿底基色永绿，是状态语义漏洞） ---- */
@@ -1837,45 +1356,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-sub-turn + .hg-sub-turn { margin-top: 6px; padding-top: 6px;
   border-top: 1px dashed color-mix(in srgb, var(--border) 55%, transparent); }
 .hg-sub-body .h-tl { padding-right: 12px; }
-/* （用户实锤「分页子代理莫名其妙的换行」）：孤儿结果行恢复单行省略
-   —— 的折行把 JS 已归一的单段文本在窄列折成多行顶格错位；文本已
-   replace(/\s+/g,' ')，nowrap+hidden+ellipsis 三件套齐配（当年「断半字」是
-   overflow 未配齐的旧疾，不复发），全文走 title 悬浮（JS 已补） */
-.hg-sub-body .h-tl .h-tool-res { white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; word-break: keep-all; overflow-wrap: normal; }
-.hg-sub-msg { font-size: var(--fs-base); line-height: 1.65; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
-.hg-sub-tool {
-  font-size: 10.5px; color: var(--muted); font-family: var(--font-mono);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 1px 0 1px 8px; border-left: 2px solid color-mix(in srgb, var(--border) 80%, transparent);
-}
-.hg-sub-res {
-  font-size: 10.5px; color: var(--muted); font-family: var(--font-mono);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 1px 0 1px 8px; border-left: 2px solid color-mix(in srgb, var(--border) 80%, transparent);
-}
-.hg-sub-res.err { color: var(--hgd-fail); border-left-color: var(--hgd-fail); }
-
-/* ----  子代理模型角标（tab 内，悬浮看全名）/ 重开入口可点击提示 ----
-   ：角标描边框改淡染底胶囊（与面板 amdl 同款），去掉压灰的 opacity */
-.hg-sub-mdl { font-size: 9.5px; color: var(--muted); max-width: 90px;
-  overflow: hidden; text-overflow: ellipsis;
-  background: color-mix(in srgb, var(--fg) 6%, transparent);
-  border-radius: 3px; padding: 0 4px; }
-.hg-dyn-amdl { flex: none; font-size: 9.5px; color: var(--muted);
-  padding: 0 4px; border-radius: 3px;
-  background: color-mix(in srgb, var(--fg) 6%, transparent); }
-/* 协作代理行（SendMessage peer）——「协作」徽章（accent 标
-   种类）+ 等待蓝点（标状态，与面板/输入框等待语义一致；完成后回灰） */
-.hg-dyn-pbadge { flex: none; font-size: 9px; color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  border-radius: 3px; padding: 0 3px; opacity: .9; }
-/* （：.hg-dyn-hbadge/.hg-sub-hv「重」角标样式随角标一起移除——
-   设计者/者行名本身已直白标识身份，用户要求去掉「重」字样） */
-.hg-dyn-agent.peer .hg-dyn-adot { background: var(--hgd-wait); }
-.hg-dyn-agent.peer.done .hg-dyn-adot { background: var(--hgd-done); }
-.hg-dyn-agent.peer.run .hg-dyn-adot { animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-dyn-agent.peer.run .hg-dyn-el { color: var(--hgd-wait); }
 /* 子代理消息行/工具行、已转交线——点击重开窗格/说明，给手型提示
    ：hover 虚线框提亮为 accent 调（可点性更明显） */
 .h-msg.asst.sub[data-hg-sub], .h-tool.sub[data-hg-sub] { cursor: pointer; }
@@ -1934,64 +1414,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 /* 裁剪提示条：居中小字，替代静默删首 */
 .hg-sub-omit { flex: none; text-align: center; font-size: var(--fs-2xs); color: var(--muted);
   padding: 2px 0; opacity: .85; user-select: none; }
-/* thinking 折叠行：head 按钮 + 隐藏 body，.open 展开；chev 旋转指路 */
-.hg-sub-think {
-  padding-left: 8px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 35%, transparent); }
-.hg-sub-think-head { display: flex; align-items: center; gap: 5px; width: 100%;
-  border: none; background: none; cursor: pointer; padding: 1px 0;
-  font-size: 10.5px; color: var(--muted); font-family: inherit; text-align: left; }
-.hg-sub-think-head:hover { color: var(--fg); }
-.hg-sub-think-chev { display: inline-block; transition: transform .15s; }
-.hg-sub-think.open .hg-sub-think-chev { transform: rotate(90deg); }
-.hg-sub-think-body { display: none; font-size: var(--fs-cap); line-height: 1.6;
-  overflow-wrap: anywhere; min-width: 0;
-  color: var(--muted); padding: 4px 0 2px; }
-.hg-sub-think.open .hg-sub-think-body { display: block; max-height: 40vh;
-  overflow-y: auto; }
-/* ---- ：工具行折叠气泡（与思考行同交互——头行点开才显示输入/结果
-   详情；覆盖旧 .hg-sub-tool 一行式 nowrap 定义）---- */
-.hg-sub-tool { white-space: normal; overflow: visible; text-overflow: clip;
-  padding-left: 8px; }
-.hg-sub-tool.done { border-left-color: color-mix(in srgb, #4ade80 45%, transparent); }
-.hg-sub-tool.err { border-left-color: var(--hgd-fail); }
-.hg-sub-tool-head { display: flex; align-items: center; gap: 0; width: 100%;
-  border: none; background: none; cursor: pointer; padding: 1px 0;
-  font-size: 10.5px; color: var(--muted); font-family: var(--font-mono);
-  text-align: left; }
-.hg-sub-tool-head:hover { color: var(--fg); }
-.hg-sub-tool-head .hg-sub-tdot { margin-right: 5px; }
-.hg-sub-tool.err .hg-sub-tdot { background: var(--hgd-fail); }
-.hg-sub-tool-name { flex: none; margin-right: 5px; }
-.hg-sub-tool-hint { flex: 1 1 auto; min-width: 0; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
-.hg-sub-tool-chev { display: inline-block; margin-left: auto; flex: none;
-  transition: transform .15s; }
-.hg-sub-tool.open .hg-sub-tool-chev { transform: rotate(90deg); }
-.hg-sub-tool-body { display: none; font-size: var(--fs-sm); line-height: 1.55;
-  color: var(--muted); padding: 4px 0 2px; white-space: pre-wrap;
-  word-break: break-word; max-height: 200px; overflow: auto; }
-.hg-sub-tool.open .hg-sub-tool-body { display: block; }
-.hg-sub-tool-out.err { color: var(--hgd-fail); }
-/* 工具行状态点：进行中灰点脉冲（与 tab 绿点脉冲同节奏），结果回点
-   变绿定格 */
-.hg-sub-tdot { display: inline-block; flex: none; width: 6px; height: 6px;
-  border-radius: 50%; margin-right: 5px; vertical-align: 1px;
-  background: var(--muted); animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-sub-tool.done .hg-sub-tdot { background: var(--hgd-done); animation: none; }
-/* 结果行可点击展开全文：仅超 120 字的行带 data-hg-subfull（手型+hover
-   提亮，属性名避开拖宽条的 data-hg-subres 钩子）；展开态放开单行省略约束，
-   pre-wrap 保留原文换行 */
-.hg-sub-res[data-hg-subfull] { cursor: pointer; }
-.hg-sub-res[data-hg-subfull]:hover { color: var(--fg); }
-.hg-sub-res.open { white-space: pre-wrap; overflow: visible; text-overflow: clip; }
-.hg-dyn-replay-btn {
-  display: block; width: 100%; margin-top: 6px; padding: 3px 6px;
-  font-size: 10.5px; cursor: pointer; border-radius: 5px;
-  color: var(--fg); background: color-mix(in srgb, var(--fg) 6%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-}
-.hg-dyn-replay-btn:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
 
 /* ============================================================
@@ -2017,7 +1439,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 
 /* ---- 组内纵向布局（回合头+工作区纵排） ---- */
 .h-grp-proc { display: flex; flex-direction: column; gap: 6px; }
-.h-grp-proc > .h-drawer { flex: 1 1 auto; min-width: 0; max-width: 100%; }
 .h-turn-body { display: grid; grid-template-rows: 1fr; opacity: 1; gap: 6px;
   transition: grid-template-rows var(--hg-dur, .3s) var(--hg-ease, cubic-bezier(.4,0,.2,1)),
               opacity var(--hg-dur, .3s) var(--hg-ease, cubic-bezier(.4,0,.2,1)); }
@@ -2036,7 +1457,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 /* 插回时间线的中间正文——裸 md 气泡形态（头像/模型徽章只属于根区
    的最终结论），与工具行/思考段同轴 */
 .h-tl > .h-msg { margin: 2px 0; }
-.h-tl > .h-msg .h-mmeta { display: none; }
 .h-tl > .h-msg .h-bubble { font-size: var(--fs-base);
   border: 1px solid var(--border); border-radius: 10px; }
 .h-tl .h-think-seg.open .h-think-seg-body { padding: 2px 12px 8px 16px; }
@@ -2047,7 +1467,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
   margin: 0 0 0 12px; padding-left: 13px; }
 .h-tl::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px;
   width: 1px; background: color-mix(in srgb, var(--border) 90%, transparent); }
-.h-tl > .h-tool, .h-tl > .h-tool-res, .h-tl > .h-tl-grp { position: relative; }
+.h-tl > .h-tool, .h-tl > .h-tl-grp { position: relative; }
 /* （用户实锤「bash 未对齐」）：终端卡与思考段/查阅组同几何——工具行
    不再 shrink-to-content（align-self:flex-start 基类），stretch 全宽使所有
    时间线行共享同一左缘/右缘；收起态透明无边（开盒仅 .open 展开时出现） */
@@ -2085,26 +1505,17 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .h-tl .h-tool.col { border-left: 2px solid var(--h-accent, var(--accent)); }
 .h-tl .h-tool.err { border-left: 2px solid var(--neon-red, #e06c75); }
 .h-tl .h-tool .h-tool-coll { margin-left: 0; }
-.hg-flow .h-tl .h-tool.col:not(.open) .h-tool-head,
-.hg-flow .h-tl .h-tool.oneclick:not(.open) .h-tool-head { padding-block: 3px; }
+.hg-flow .h-tl .h-tool.col:not(.open) .h-tool-head { padding-block: 3px; }
 
 .hg-flow .h-tl .h-tool.col,
-.hg-flow .h-tl .h-tool.oneclick,
 /* 直角压扁扩到分屏（用户实锤「分屏 Bash 行左条带弧线，主窗口是
    直的」）——4093 只补了分屏 padding，直角/透明底这组漏罩，8px 圆角残留
    让 2px 左条两端成弧 */
 .hg-sub-body .h-tl .h-tool.col,
-.hg-sub-body .h-tl .h-tool.oneclick {
+.hg-sub-body .h-tl .h-tool.col {
   background: transparent; border-color: transparent;
   border-left: 2px solid var(--h-accent, var(--accent));
   border-radius: 0; box-shadow: none; padding-left: 10px;   /* ▸ 盒钉死后 30px=图标列 32px */
-}
-.hg-flow .h-tl .h-tool.oneclick.open,
-.hg-sub-body .h-tl .h-tool.oneclick.open {
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-  border-color: var(--border);
-  border-left: 2px solid var(--h-accent, var(--accent));
-  border-radius: 8px;
 }
 .hg-flow .h-tl .h-tool.col.err,
 .hg-flow .h-tl .h-tool.err,
@@ -2131,8 +1542,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
   max-height: 42vh; overflow-y: auto; }
 .hg-flow .h-tl .h-tool.col:not(.open)::before,
 .hg-sub-body .h-tl .h-tool.col:not(.open)::before,
-.hg-flow .h-tl .h-tool.oneclick:not(.open)::before,
-.hg-sub-body .h-tl .h-tool.oneclick:not(.open)::before {
+.hg-sub-body .h-tl .h-tool.col:not(.open)::before {
   content: ''; position: absolute; left: 0; top: calc(50% - 15px);
   width: 2px; height: 30px; border-radius: 1px;
   background: var(--h-accent, var(--accent));
@@ -2187,25 +1597,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .h-tool-coll .d-add .d-ln, .h-tool-coll .d-del .d-ln {
   margin-left: -3px; padding-right: 3px; }
 
-/* ---- oneclick 终端卡（Bash 行点开输出） ---- */
-.h-tool.oneclick { cursor: pointer; }
-/* （用户定调，对照 ZCode 终端卡 图2/图3）：终端卡两态形态——
-   收起=严格单行（▸ 图标 Bash 命令省略 徽章 复制），命令不再折行成第二行
-   碎片；展开=命令全文（pre-wrap 换行）+输出块（图2 样式）。
-   :not(.open) 保证展开态不被 flex 单行规则覆盖 */
-.h-tool.oneclick:not(.open) { display: flex; align-items: center; gap: 6px;
-  padding: 4px 10px; }
-.h-tool.oneclick:not(.open) > * { flex: none; }
-.h-tool.oneclick:not(.open) > .h-tool-arg { flex: 1 1 auto; min-width: 0;
-  display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.h-tool.oneclick.open > .h-tool-arg { white-space: pre-wrap; overflow: visible;
-  text-overflow: clip; }
-.h-tool.oneclick .h-tool-chev { font-size: 10px; color: var(--muted);
-  display: inline-block; transition: transform .15s; } /* 去掉 margin-right——flex gap 6px 已有,双叠导致图标间距比思考/查阅宽一倍 */
-.h-tool.oneclick.open .h-tool-chev { transform: rotate(90deg); }
-.h-tool.oneclick.open { background: color-mix(in srgb, var(--fg) 3%, transparent);
-  border-color: var(--border); }
-
 /* ---- 子代理目录（右栏伪 tab：正在运行/已结束两组列表） ---- */
 .hg-sub-dir { display: flex; flex-direction: column; }
 .hg-sub-dir-head { font-size: var(--fs-sm); font-weight: 600; color: var(--fg);
@@ -2236,10 +1627,6 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-sub-tab.dir, .hg-sub-tab.dyn { color: var(--muted); }
 .hg-sub-tab .hg-sub-dir-tabico { margin-right: 4px; font-size: 11px; }
 .hg-sub-tab.dir.active, .hg-sub-tab.dyn.active { color: var(--fg); }
-/* 面板 C 区目录入口（⏱ 已结束 N ›） */
-.hg-dyn-dirbtn { margin-left: auto; border: 0; background: none; cursor: pointer;
-  font-size: var(--fs-2xs); color: var(--muted); padding: 1px 4px; border-radius: 4px; }
-.hg-dyn-dirbtn:hover { color: var(--fg); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 
 /* 子代理窗格内来向消息（派发提示/追加消息）——右对齐窄气泡，
    与主会话 user 气泡同语言；时间线流内占一行 */
@@ -2264,7 +1651,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-sub-msgs .h-turn-body, .hg-sub-msgs .h-tl, .hg-sub-msgs .h-tl-grp,
 .hg-sub-msgs .h-tl-grp-body { min-width: 0; max-width: 100%; width: 100%; }
 .hg-sub-msgs .h-tool, .hg-sub-msgs .h-tl-grp-head,
-.hg-sub-msgs .h-tool-arg, .hg-sub-msgs .h-tool-out,
+  .hg-sub-msgs .h-tool-arg,
 .hg-sub-msgs .h-tool-head { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 
 /* （用户实锤「查阅」名称/命令换行）：聚组子行与时间线行头单行省略——
@@ -2274,44 +1661,8 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .h-tl-grp-body .h-tool-arg, .h-tl > .h-tool .h-tool-arg {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
-/* ----  后台任务卡（Task 与子代理区分；⧗ 图标+独立底色，视觉上
-   与工具行/子代理段明确分家）---- */
-.h-taskcard { display: flex; align-items: center; gap: 8px;
-  padding: 6px 10px; margin: 3px 0; border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
-  border: 1px dashed color-mix(in srgb, var(--accent) 38%, var(--border));
-  font-size: var(--fs-sm); }
-.h-task-ico { flex: none; color: var(--accent); }
-.h-task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--fg); }
-.h-task-t { flex: none; font-family: var(--font-mono); font-size: var(--fs-xs);
-  color: var(--muted); }
-
-/* ----  回合归档提示（主窗口只保留最近 20 轮，更早的进只读看）----
-   （用户拍板「保留这个，然后居中」）：flex 居中——flow 限宽内视觉居中 */
-.h-archive-hint { display: flex; align-items: center; justify-content: center;
-  width: 100%; box-sizing: border-box;   /* flow 是 align-items:flex-start 的 flex column——不拉满则 hint 收缩成窄条，「居中」只在条内生效 */
-  padding: 8px 12px; font-size: var(--fs-sm);
-  color: var(--muted); border-bottom: 1px dashed var(--border); cursor: pointer; }
-
-/* （用户四图定调：收起=不换行+复制不暴露；点开=流式风格全文+复制键）
-   ① live bash 卡（_tlOneclickify 升级行，无 head 结构）收起单行——.h-tool 的
-   flex-wrap:wrap 让长命令把徽章挤落第二行（换行实锤）；:not(:has) 排除
-   hist 行（它们有 head button，本就单行形态） */
-/* （用户定调「保持后台任务行这个宽度，bash 才是要改的」）：live
-   bash 行 max-width 88%→100% 与后台任务行同宽——arg 拉伸填满、状态徽章
-   贴行右端（旧 88% 让徽章悬在 88% 处留一截空白） */
-.h-tool.col.oneclick:not(:has(> .h-tool-head)) {
-  display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; max-width: 100%; }
-/* （用户实锤「流式bash点开一字一行」）：open 态转 wrap + arg basis 0——
-   收起态 coll 不参与布局 nowrap 单行正常；点开后 coll(flex:1 0 100%)独占整行
-   放输出，首行 arg 占剩余宽省略——旧规则 nowrap 下 coll 恒占满基准宽把 arg
-   (word-break:break-all 的 min-content=1字) 压成一字一行 */
-.h-tool.col.oneclick:not(:has(> .h-tool-head)).open { flex-wrap: wrap; }
-.h-tool.col.oneclick:not(:has(> .h-tool-head)) > .h-tool-coll { flex: 1 0 100%; min-width: 0; }
-.h-tool.col.oneclick:not(:has(> .h-tool-head)).open > .h-tool-arg { flex: 1 1 0; }
-/* ② 复制键默认藏（收起态不直接暴露），点开（open）才显示——live 升级行 /
-   hist 行 / sub 抽屉行统一此门控；后置同权覆盖上方 3106 的恒显规则 */
+/* 复制键默认藏（收起态不直接暴露），点开（open）才显示——子窗格里的工具行统一此门控；
+   后置同权覆盖上方的恒显规则 */
 .h-tool .h-tool-copy { display: none; }
 .h-tool.open .h-tool-copy { display: inline-block; margin-left: 6px; }
 
@@ -2323,9 +1674,8 @@ body.fc-split-drag .hg-subpane { transition: none; }
 /* （用户铁令「徽章以子代理完成位置为基准一律对齐，流式+重渲全部」）：
    行几何锁死 agentline 基准（pl10/pr0/bl2）——保底覆盖段压过任何历史变体 */
 .hg-flow .h-tl .h-tool.col,
-.hg-flow .h-tl .h-tool.oneclick,
 .hg-sub-body .h-tl .h-tool.col,
-.hg-sub-body .h-tl .h-tool.oneclick {
+.hg-sub-body .h-tl .h-tool.col {
   padding-left: 10px !important;
   padding-right: 0 !important;
 }

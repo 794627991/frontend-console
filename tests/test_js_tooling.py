@@ -142,8 +142,9 @@ def test_dep_graph_snapshot_matches_disk():
         for target, names in info["imports"].items():
             assert names and all(n == "default" or n in disk["files"][target]["exports"]
                                  for n in names), (f, target, names)
-    # 单入口形态的实质：入口直接 import 了 80+ 个模块（按原 index.html 的标签序）
-    assert disk["fanout"]["js/main.js"] >= 80 and disk["fanin"].get("js/main.js", 0) == 0
+    # 入口直接 import 着一大批模块。这一条只是粗筛：真守单入口的是上面「入口只有 js/main.js 一个」和这里「入口没有被
+    # 别人 import」两条，所以下限留得宽
+    assert disk["fanout"]["js/main.js"] >= 60 and disk["fanin"].get("js/main.js", 0) == 0
 
 
 @needs_node
@@ -524,10 +525,6 @@ NODE_TEST_FILES = [
     # 有代次、有游标、不在等快照）、冷启动垫片、命令对账的看门狗、强制重对齐。连接换成假的事件流、
     # 定时器换成假的来真跑，断言只用可观察的行为；每条关键行为带变异对照
     "tests/js/v4-store.test.mjs",
-    # 会话页的派发管线（harness/reducer.js + store.js）：十二种现役事件各归约出什么、渲染调到谁、
-    # 行游标怎么防重、没人派发的十一种类型与工具计数事件什么都不做、副作用当场执行不排动画帧。
-    # 归约与派发用真的、渲染函数换成记录器来真跑；两条新断言带变异对照
-    "tests/js/hg-dispatch.test.mjs",
     # 窗口控制（core/win-controls.js）：有壳时三钮走壳桥、壳推来的窗态与初态落到界面；没有壳的
     # 页面（AI 浏览器、网页标签里打开的工具界面）什么都不绑、不发请求；页面与样式里不许回潮旧
     # 形态的窗缘热区与最大化越界补偿，三钮与顶栏拖拽区只在壳形态下生效。纯副作用模块，直接
@@ -795,7 +792,7 @@ def test_dead_guards_check_blocks_regression_and_spares_let(tmp_path):
     assert base.returncode == 0, "沙箱基线不该红：" + base.stdout + base.stderr
 
     # 1) 注入两条死守卫：esc（function）+ ICO16（const）
-    target = sb / "web" / "js" / "harness" / "readonly.js"
+    target = sb / "web" / "js" / "harness" / "subblk.js"
     orig = target.read_text(encoding="utf-8")
     target.write_text(
         orig + "\nfunction _dgProbeDead() { return (typeof esc === 'function') && !ICO16; }\n",

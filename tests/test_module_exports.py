@@ -397,13 +397,13 @@ def test_mutation_new_file_cycle_is_reported(sandbox):
 def test_mutation_foreign_file_joining_the_harness_cycle_is_reported(sandbox):
     """外域的文件并进 harness 大环 → 三处判定都必须报（2026-12-03 对抗审计 D）。
 
-    让 net/proxy-panel.js import harness/state.js（大环成员），再让 harness/main.js
-    import proxy-panel——于是 main → proxy-panel → state → … → main 成环，大环多了
+    让 net/proxy-panel.js import harness/chatctl.js（大环成员），再让 harness/main.js
+    import proxy-panel——于是 main → proxy-panel → chatctl → main 成环，大环多了
     一个 net 的文件（现实中不用人手制造：哪个域的文件开始回依赖 harness 大环里的
     模块就会这样）。环的**首文件**还是 harness 的——旧判定（只看 `domain`）正是被
     这种形态骗过的；现在要看整个环的域集合。同时验证 test_module_exports /
     L0 M10 / check_graph 三处用的是同一个判定。"""
-    _append(sandbox, "net/proxy-panel.js", "import '../harness/state.js';")
+    _append(sandbox, "net/proxy-panel.js", "import '../harness/chatctl.js';")
     _append(sandbox, "harness/main.js", "import '../net/proxy-panel.js';")
     r = js_graph.analyze(str(sandbox.parent))
     big = [c for c in r["fileCycles"] if "js/harness/main.js" in c["files"]]

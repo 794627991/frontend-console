@@ -1963,11 +1963,15 @@ def test_net_check_probes_the_addresses_the_download_will_really_use(monkeypatch
                         git=["https://mirror/git.7z.exe", "https://github.com/git.7z.exe"],
                         codegraph=["https://mirror/cg.tgz", "https://github.com/cg.tgz"])
     out = ri.net_check(["node", "git", "codegraph"])
-    # 每个地址先 HEAD、被拒再发 Range 小 GET（同一个不通的地址会出现两次）：只看去重后的顺序
-    assert list(dict.fromkeys(seen)) == [
-        "https://mirror/node.zip", "https://nodejs.org/node.zip",
-        "https://mirror/git.7z.exe", "https://github.com/git.7z.exe",
-        "https://mirror/cg.tgz", "https://github.com/cg.tgz"]
+    # 每个地址先 HEAD、被拒再发 Range 小 GET（同一个不通的地址会出现两次）：只看去重后的。
+    # 各项是并行探的，项与项之间谁先谁后不定；每一项里面首选在前、官方兜底在后
+    uniq = list(dict.fromkeys(seen))
+    for first, fallback in (("https://mirror/node.zip", "https://nodejs.org/node.zip"),
+                            ("https://mirror/git.7z.exe", "https://github.com/git.7z.exe"),
+                            ("https://mirror/cg.tgz", "https://github.com/cg.tgz")):
+        assert uniq.count(first) == 1 and uniq.count(fallback) == 1, (first, uniq)
+        assert uniq.index(first) < uniq.index(fallback), (first, uniq)
+    assert len(uniq) == 6, uniq
     assert [out[k]["via"] for k in ("node", "git", "codegraph")] == [
         "https://nodejs.org/node.zip", "https://github.com/git.7z.exe", "https://github.com/cg.tgz"]
     assert all(out[k]["ok"] for k in ("node", "git", "codegraph"))

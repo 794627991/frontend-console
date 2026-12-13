@@ -1,25 +1,13 @@
 // harness ask-md.js：AI 消息气泡的 markdown 渲染（mdBubble）、Lightbox、
 // 交互提问 dock（askRender/askDone）与提问卡。
-  
-// （用户实测实锤「工作区没显示askuser的」）：副位非高频重绘——
-// 秒表 interval 只更新时长文本不重画 headSub，askRender/askDone/Dismiss
-// 后必须主动刷一次，否则「待答」永不出现（的查询式跟随推断错误）
 import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
-import { esc } from '../core/util.js';
+import { esc, showBanner } from '../core/util.js';
 import { __newWindow } from '../net/web-panel.js';
 import { DocView } from '../doc/view/index.js';
-import { _codeIO, _hgAskDockEl, _hgFlow, _hgScrollBottom, _hgWrap, set__codeIO } from './state.js';
+import { _codeIO, _hgAskDockEl, _hgFlow, _hgScrollBottom, _hgWrap, isNearBottom, set__codeIO } from './state.js';
 import { _HG, _harnessMdInstance, _hgNormalizeFences } from './base.js';
-import { _turnHeadSubPaint, grpEnsure } from './groups.js';
-import { renderRaw } from './relay.js';
-import { isNearBottom } from './hist.js';
 import { refreshSessions } from './sessions.js';
-function _hgAskHeadSync() {
-  try {
-    if (_HG.grp) _turnHeadSubPaint(_HG.grp);
-  } catch (_) {}
-}
 function askRender(it) {
     if (!it || !it.req_id) return;
     // （ZCode 形态）：幂等跳过——同 req_id 且未 done 的面板已在场
@@ -115,16 +103,6 @@ function askRender(it) {
     if (!_hgAskDockEl) return;
     _hgAskDockEl.appendChild(card);
     _hgAskDockEl.classList.add('on');
-    // live 提问即计入组 counts.askN（与 hist 路径同源——重渲后
-    // hist 建档重建 counts，两路互斥不叠加）
-    try {
-      const _ga = _HG.grp || grpEnsure(true);
-      if (_ga) {
-        _ga.counts = _ga.counts || {};
-        _ga.counts.askN = (_ga.counts.askN || 0) + 1;
-      }
-    } catch (_) {}
-    _hgAskHeadSync();   // ask 到达刷副位「待答」
     // 侧栏「待答」徽章数据源在 /sessions，本会话来了提问要立即可见
     // （否则要等 10s 轮询那一拍）。只刷数据不重画 flow。
     try { refreshSessions(); } catch (_) {}
@@ -233,11 +211,10 @@ function askRender(it) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({sid: _HG.sid, req_id: reqId, answer})
     }).then(r => r.json()).then(j => {
-      if (!j.ok) { _restore(); renderRaw('提交失败：' + (j.err || '')); }
+      if (!j.ok) { _restore(); showBanner('提交失败：' + (j.err || ''), 3000, true); }
     }).catch(() => { _restore(); });
   }
   function askDone(it) {
-    _hgAskHeadSync();   // 作答→刷副位去「待答」
     // 答完徽章要立刻消失（同上，不等 10s 轮询）
     try { refreshSessions(); } catch (_) {}
     const card = _hgWrap.querySelector(`[data-hg-ask="${CSS.escape(it.req_id || '')}"]`);   // 查重域扩到 dock
@@ -317,23 +294,14 @@ function askRender(it) {
       });
     }
     }   // if (card) 收口
-    // （ZCode 形态）：先落 flow 结果行（先留痕后消失——动画被打断也不
-    // 丢痕），面板随即收缩消失（不再折叠成卡占消息流）
-    // （用户实测「回答完问题后才出现的平铺行」）：结果行退役——
-    // 信息已由消息流提问卡（h-askcard）回答区承载；V3 无卡保留留痕行
+    // 答完的面板随即收缩消失（不再折叠成卡占消息流）
     if (card) _hgAskDismiss(card);
   }
-  // flow 结果行——dim 单行「✓ 问题 → 答案 [共 N 题]」复用 .h-ask-sum
-  // 的 span 族；按 req_id 幂等（data-hg-askr）；override 供失效路（已失效/已随
-  // 会话中断失效）改写文案。落点=当前活组根（ask 属回合中途暂停，答后续跑同
-  // 组），组不活兜底 flow 根
-  // 过渡必须有起点数值；none→0 不播动画），240ms 后 remove（setTimeout 不用
-  // transitionend——tab 后台 transitionend 不触发）；空 dock 收 .on；贴底联动
+  // 面板收起：先量下现在的高度当过渡的起点（none→0 不播动画），240ms 后 remove（setTimeout 不用
+  // transitionend——tab 后台 transitionend 不触发）；dock 空了收 .on；贴着底的话跟到底
   function _hgAskDismiss(panel, override) {
-    _hgAskHeadSync();   // 面板收缩→刷副位
     if (!panel || !panel.isConnected) return;
     panel.classList.add('done');
-    // 失效路结果行已随 v4 唯一基准退役
     try { panel.style.maxHeight = panel.offsetHeight + 'px'; void panel.offsetWidth; } catch (_) {}
     panel.classList.add('hg-out');
     setTimeout(() => {
@@ -342,14 +310,10 @@ function askRender(it) {
       if (isNearBottom()) _hgScrollBottom();
     }, 240);
   }
-  // 快照恢复 dock——面板 outerHTML 回填 + 老代迁移（flow 里恢复出的
-  // 待答卡 DOM 原样搬进 dock，dataset/半选/草稿/分页全保）；提交门槛是派生态
-  // 重算作保险。html 为空 = 清场（switchTo(null)）
+  // 换面板：html 给了就整份回填（dataset / 半选 / 草稿 / 分页都存在 DOM 上，跟着回来）；空串 = 清场（切到新会话）
   function _hgAskDockRestore(html) {
     if (!_hgAskDockEl) return;
     _hgAskDockEl.innerHTML = html || '';
-    const legacy = _hgFlow.querySelector('.h-ask:not(.done)');
-    if (legacy) _hgAskDockEl.appendChild(legacy);
     _hgAskDockEl.classList.toggle('on', !!_hgAskDockEl.querySelector('.h-ask:not(.done)'));
     const p = _hgAskDockEl.querySelector('.h-ask:not(.done)');
     if (p) { try { askCheckDone(p); } catch (_) {} }
@@ -472,20 +436,7 @@ function askRender(it) {
     const b = document.createElement('div');
     b.className = 'h-bubble';
     b.innerHTML = renderMd(text);
-    // 懒高亮：历史路径（histAll 在场=重建/懒填）延后到可视时才增强+
-    // 高亮（ChatGPT 式容器/复制钮/hljs 都是 CPU 大户，初始 50 条窗口里几十
-    // 个代码块白高亮——默认翻阅根本看不到）。流式路径保持即时（用户正看）。
-    if (_HG.histAll) _codeLazyEnhance(b); else codeBlockEnhance(b);
-    return b;
-  }
-  // （用户拍板「忽略用户消息的一切特殊字符，不做显示变化和排版」）：
-  // 用户气泡纯文本渲染——别走 mdBubble：贴 diff/注释（行首 #）会被解析
-  // 成一级标题变满屏大字（用户实锤「太难看了」）。esc + 换行→br + 连续
-  // 空格→nbsp 保缩进；AI 回复仍走 mdBubble 不受影响
-  function plainBubble(text) {
-    const b = document.createElement('div');
-    b.className = 'h-bubble';
-    b.innerHTML = '<p style="white-space:pre-wrap;">' + esc(String(text || '')) + '</p>';
+    codeBlockEnhance(b);
     return b;
   }
   function _codeLazyEnhance(container) {
@@ -548,11 +499,7 @@ function askRender(it) {
   // 新行还误标 userToggled（用户实锤「终端默认全部不收起」）。重建统一默认
   // 收起；开合在当前 DOM 生命周期内有效，用户意图经快照 dataset（userToggled）
   // 忠实序列化。段体系的 _hgSubSaveOpen 与 sub: 折叠键已随段退役删除
-  //——_hgLoadOpen 保留（openState 仍作「回放重建期」标志位被 groups 消费）
-  function _hgLoadOpen(sid) {
-    try { return JSON.parse(localStorage.getItem('hg-open:' + sid) || '{}') || {}; } catch(_) { return {}; }
-  }
 
-export { _codeLazyEnhance, _hgAskDismiss, _hgAskDockRestore, _hgLoadOpen, askCheckDone, askDone, askPage, askPick };
-export { askRender, askSubmit, attChipsHtml, codeBlockEnhance, copyText, mdBubble, openLightbox, plainBubble };
+export { _codeLazyEnhance, _hgAskDismiss, _hgAskDockRestore, askCheckDone, askDone, askPage, askPick };
+export { askRender, askSubmit, attChipsHtml, codeBlockEnhance, copyText, mdBubble, openLightbox };
 export { renderMd };

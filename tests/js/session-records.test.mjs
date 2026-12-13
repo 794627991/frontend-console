@@ -20,7 +20,7 @@ function dropRig(src) {
   const fns = cut(src, '  function dropSessionRecords(sid) {', '\n  }\n') + '\n' +
               cut(src, '  function dropFreshSession() {', '\n  }\n');
   const fx = fakeFetch();
-  const HG = { sid: 's1', cache: {}, attsBy: {}, queues: {}, tasksBy: {}, liveAgentsBy: {}, ctxWinBy: {}, ctxBadMaxBy: {}, modelBySid: {} };
+  const HG = { sid: 's1', attsBy: {}, queues: {}, ctxWinBy: {}, ctxBadMaxBy: {}, modelBySid: {} };
   const items = new Map();
   const gone = { pads: [], tabs: [], mem: [], went: [] };
   const two = run(fns, {
@@ -49,25 +49,25 @@ function deleteCalls() {
 
 test('没开口的新会话上改设置（权限 / 思考档 / 项目目录）：后端删掉它、本地记录回收、回到欢迎页', () => {
   const r = dropRig(flat('harness/sessions.js'));
-  Object.assign(r.HG, { cache: { s1: {}, s2: {} }, attsBy: { s1: [1] }, queues: { s1: [1] }, tasksBy: { s1: {} },
-    liveAgentsBy: { s1: {} }, ctxWinBy: { s1: 1 }, ctxBadMaxBy: { s1: 2 }, modelBySid: { s1: 'm' } });
+  Object.assign(r.HG, { attsBy: { s1: [1], s2: [2] }, queues: { s1: [1] },
+    ctxWinBy: { s1: 1 }, ctxBadMaxBy: { s1: 2 }, modelBySid: { s1: 'm' } });
   ['hg_v4snap:s1:main', 'hg-open:s1', 'hg-ctx:s1', 'hg_v4snap:s2:main', 'hg-open:s2'].forEach((k) => r.items.set(k, 'x'));
   r.dropFreshSession();
   assert.deepEqual([r.fx.queue.length, JSON.parse(r.fx.queue[0].body).sid], [1, 's1'], '向后端发了删除');
   const H = r.HG;
-  assert.deepEqual([H.cache.s1, H.attsBy.s1, H.queues.s1, H.tasksBy.s1, H.liveAgentsBy.s1, H.ctxWinBy.s1, H.ctxBadMaxBy.s1, H.modelBySid.s1],
-    [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined], '按会话号存的内存记录都回收了');
+  assert.deepEqual([H.attsBy.s1, H.queues.s1, H.ctxWinBy.s1, H.ctxBadMaxBy.s1, H.modelBySid.s1],
+    [undefined, undefined, undefined, undefined, undefined], '按会话号存的内存记录都回收了');
   assert.deepEqual([r.gone.pads, r.gone.tabs, r.gone.mem, r.gone.went], [['s1'], ['s1'], ['s1'], [null]],
     '排着的垫片收回、子代理 tab 的记忆与视图记忆清掉、回到欢迎页');
   assert.deepEqual([...r.items.keys()].sort(), ['hg-open:s2', 'hg_v4snap:s2:main'], '存储里只删这个会话的');
-  assert.deepEqual([H.cache.s2], [{}], '别的会话的记录不动');
+  assert.deepEqual([H.attsBy.s2], [[2]], '别的会话的记录不动');
   // 对照：丢会话时不回收——后端删了、页面切走了，本地的全留着
   const bad = dropRig(mutate(flat('harness/sessions.js'), '    dropSessionRecords(_HG.sid);\n', ''));
-  Object.assign(bad.HG, { cache: { s1: {} }, queues: { s1: [1] } });
+  Object.assign(bad.HG, { queues: { s1: [1] } });
   bad.items.set('hg_v4snap:s1:main', 'x');
   bad.dropFreshSession();
-  assert.deepEqual([bad.HG.cache.s1, bad.HG.queues.s1, bad.items.has('hg_v4snap:s1:main'), bad.gone.pads.length, bad.gone.went],
-    [{}, [1], true, 0, [null]], '变异体：本地的全留着');
+  assert.deepEqual([bad.HG.queues.s1, bad.items.has('hg_v4snap:s1:main'), bad.gone.pads.length, bad.gone.went],
+    [[1], true, 0, [null]], '变异体：本地的全留着');
 });
 
 test('本来就在欢迎页上改设置：没有会话可丢，不发删除、不切', () => {

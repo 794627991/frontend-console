@@ -31,12 +31,12 @@ function headOf(src, now, before) {
   assert.ok(src.includes(before), '源码里既没有 ' + now + '，也没有 ' + before);
   return before;
 }
-const LIST = { ok: true, sessions: [{ sid: 's1' }], scheme: '甲' };
+const LIST = { ok: true, sessions: [{ sid: 's1' }] };
 
 function sessRig(src, signal) {
   const fx = fakeFetch();
   const paints = [];
-  const HG = { sid: 's1', sessions: [], scheme: '' };
+  const HG = { sid: 's1', sessions: [] };
   const api = run(block(src, headOf(src, 'let _sessReqHome = guard();', 'const _sessReq = guard();')), {
     guard, _HG: HG, fetch: fx.fetch, renderList: () => { paints.push(1); },
     _hgSessConn: () => 'conn', renderSideStatus() {},
@@ -69,7 +69,6 @@ test('会话列表：轮询叫来的那一拍过期了——不动界面；各�
   await own.fx.reply(0, LIST);
   await b; await tick();
   assert.deepEqual(own.HG.sessions, [{ sid: 's1' }]);
-  assert.equal(own.HG.scheme, '甲');
   assert.equal(own.paints.length, 1);
 
   const fresh = sessRig(SESS);
@@ -83,12 +82,12 @@ test('会话列表：连着两次，后一次先回——后一次的落地，�
   const r = sessRig(SESS);
   const a = r.refresh();
   const b = r.refresh();
-  await r.fx.reply(1, { ...LIST, scheme: '乙', sessions: [{ sid: 's2' }] });
+  await r.fx.reply(1, { ...LIST, sessions: [{ sid: 's2' }] });
   await b; await tick();
-  assert.equal(r.HG.scheme, '乙');
+  assert.equal(r.HG.sessions[0].sid, 's2');
   await r.fx.reply(0, LIST);
   await a; await tick();
-  assert.equal(r.HG.scheme, '乙', '迟到的那一趟没把方案换回去');
+  assert.equal(r.HG.sessions[0].sid, 's2', '迟到的那一趟没把列表换回去');
 });
 
 test('会话列表：关了再打开——新面板绑新的信号，旧面板在途的那一拍不落进新面板', async () => {
@@ -98,11 +97,11 @@ test('会话列表：关了再打开——新面板绑新的信号，旧面板�
   ac.abort();
   r.bind(new AbortController().signal);              // 重新建页
   const cur = r.refresh();
-  await r.fx.reply(1, { ...LIST, scheme: '乙' });
+  await r.fx.reply(1, { ...LIST, sessions: [{ sid: 's2' }] });
   await cur; await tick();
   await r.fx.reply(0, LIST);
   await old; await tick();
-  assert.equal(r.HG.scheme, '乙', '旧面板那一趟迟到：没覆盖');
+  assert.equal(r.HG.sessions[0].sid, 's2', '旧面板那一趟迟到：没覆盖');
 });
 
 test('对照（变异）：会话列表的凭据不绑销毁信号——关了面板，在途的那一拍照样落列表、重画', async () => {

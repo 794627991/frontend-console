@@ -1,12 +1,6 @@
 // harness 外壳：tab 关闭链、右侧面板联动、代理状态徽标与侧栏扩展槽位。
 
 // ---- 关闭 tab ----
-// ==================== 大会话 DOM 卸载 ====================
-// harness 开大会话时消息流的巨大 DOM（数千条消息/数万节点，display:none
-// 仍占内存并拖累渲染进程 GC）会把所有拖动（文件拖入/命令库排序/tab 换位，
-// HTML5 与 OLE 两套机制）拖到全卡十几秒。所以：切走 harness tab 时把 flow
-// innerHTML 快照到内存并清空 DOM，切回恢复。busy 时不卸载（后台流式
-// append 依赖 flow 在场，快照覆盖会丢消息）。
 import { activePortId, connections, set_activePortId, showBanner, sortKeyFn, termArea } from '../core/util.js';
 import { addSwitchGuard, registerTabKind, removeConn, runTabDisposed, switchTab } from '../core/tabs.js';
 import { refreshSidebar } from '../term/sidebar.js';
@@ -17,29 +11,12 @@ import { V4Main } from './v4main.js';
 import { _subReset } from './subpane.js';
 import { _hgModalReg } from './modal.js';
 import { buildClaudeHarnessTab } from './main.js';
-import { HgRO } from './readonly.js';
-;(function _hgFlowUnloadInit() {
+;(function _hgPanelModeInit() {
   // 切换守卫登记在 tab 注册表上，在 switchTab 核心之前调用——此刻
   // activePortId 仍是旧值；auto 参数由核心函数自己持有，不经包装器转手。
   addSwitchGuard(function (portId) {
-    // isHg/wasHg 必须在 try 块外声明（const 块级作用域：定义在 try 内、
-    // 块外引用会每次切 tab 抛 ReferenceError，真正的切换动作永远不执行
-    // ——用户实锤「Claude 对话没反应/打开 settings 失败」）
     const isHg = portId === 'harness:gui';
     const wasHg = activePortId === 'harness:gui';
-    try {
-      if (wasHg && !isHg && !_HG.busy && _HG.flowEl && _HG.flowEl.innerHTML) {
-        _HG.flowSnap = _HG.flowEl.innerHTML;
-        _HG.flowEl.innerHTML = '';
-      } else if (isHg && !wasHg && _HG.flowSnap && _HG.flowEl) {
-        _HG.flowEl.innerHTML = _HG.flowSnap;
-        _HG.flowSnap = '';
-        _HG.flowEl.scrollTop = _HG.flowEl.scrollHeight;
-        // 本路写入意图=回底，但 wrap 仍 display:none 时 scrollTop
-        // 写入是 no-op 不触发 scroll 事件→粘底标志不会经事件回灌，显式置真
-        _HG.stickBtm = true;
-      }
-    } catch(_) {}
     // harness tab 激活时右侧「终端助手」面板整体隐藏——会话动态在 harness
     // 内部分屏，面板对 harness 零用处
     if (isHg !== wasHg) _hgPanelMode(isHg);
@@ -63,18 +40,11 @@ function _harnessClose(portId) {
   if (!_hgConn) return;
   // 各域登记的清理 + 作废这个标签页的销毁信号；要在拆 DOM、清会话状态之前
   runTabDisposed(_hgConn);
-  // 只读模式中关 tab——清 readonly 残留态
-  //（否则重开 tab 后 setBusy 守卫永久早退）+ 拆 RO 层（force=濒死不 rebuild）
-  if (_HG.readonly) {
-    _HG.readonly = null;
-    try { HgRO && HgRO.exit(true); } catch(_) {}
-  }
-  // 主 v4 store 随 tab 销毁关闭（EventSource/silentTimer 会泄漏；
-  // RO force 路径不得给垂死 tab 反向新开流——readonly.exit 有 !force 门）
+  // 主 v4 store 随 tab 销毁关闭（EventSource/silentTimer 会泄漏）
   if (V4Main.close) {
     try { V4Main.close(); } catch(_) {}
   }
-  _HG.conn = null; _HG.sid = null; _HG.cache = {};
+  _HG.conn = null; _HG.sid = null;
   // 关 tab 必须关掉本 tab 的弹窗：恢复会话/技能仓库/子代理模型等弹窗是
   // 自建 hg-modal-ov、挂 body 的，不随 wrap 移除——会盖在全窗上，误点
   // 「恢复」还会对已销毁面板发真实写请求。按**所有者**收口：表是全局单例，
@@ -86,26 +56,17 @@ function _harnessClose(portId) {
   // 负载悬浮卡在可选模块的面板（挂在它自己的 tab 上），harness tab 关闭无需清理它
   _HG.tps = null;
   _HG.ctxRing = null;   // 上下文圆环同属会话口径，随 tab 一起清
-  _HG.rowById = {};
   // 残留态复位必须齐：dirty/busy/activity 沿用上一轮的值时——dirty 漏复位
   // 会与「点 chip 删会话」叠加，重开后第一次点模型 chip 就可能删掉一条会话。
   // tab 即将销毁，这里只需清状态，不用走 setBusy 更新界面。
   _HG.dirty = false; _HG.busy = false;
   _HG.agentModels = null;   // 模型缓存随 tab 销毁（重开 tab 重新拉）
   _HG.dyn = null; _HG.todos = null; _HG.agents = null;   // 面板派生态随 tab 销毁
-  // phStopTimer 是闭包私有函数，顶层 _harnessClose 引用不到 → 组在场（回合
-  // 进行中）关 tab 会抛 ReferenceError，close 中途夭折：tab/wrap 不摘、
-  // connections 残留 → 再点按钮走「已存在即 switchTab」早退，留下 SSE 已死
-  // 的僵尸 tab。这里内联同款清理（clearInterval + 置空），不依赖闭包名
-  if (_HG.grp && _HG.grp.phTimer) {
-    try { clearInterval(_HG.grp.phTimer); } catch(_) {}
-    _HG.grp.phTimer = null;
+  // 活动条的两个定时器随 tab 销毁全收
+  if (_HG.activity) {
+    clearInterval(_HG.activity.verb); clearInterval(_HG.activity.tick);
+    _HG.activity = null;
   }
-  _HG.grp = null; _HG.activity = null;   // 组级抽屉
-  // 回合秒表随 tab 销毁全收（_turnHeadStop 是闭包私有，inline 同款清理）
-  (_HG.turnTicks || []).forEach(t => { try { clearInterval(t); } catch(_) {} });
-  _HG.turnTicks = [];
-  _HG.think = null; _HG.noScroll = false; _HG.openState = null;
   _HG.skills = null; _HG.models = null;   // 技能/模型映射下次进 tab 重新拉
   // 分屏窗格档随 tab 销毁全清（_subReset 全局函数）：关 tab 直接销毁时
   // _sub.tabs/dynEl 不清则残留游离 DOM，重开 tab 若无历史会话自动 switchTo

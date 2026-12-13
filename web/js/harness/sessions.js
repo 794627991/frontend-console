@@ -4,14 +4,10 @@
 import { ICO, ICO16 } from '../core/icons.js';
 import { apiPost, esc, showBanner } from '../core/util.js';
 import { DocView } from '../doc/view/index.js';
-import { _hgCostEl, _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, _hgSyncAudit,
-  qDrag, queueEl, quoteBodyEl, quoteEl, saveCache, set_qDrag } from './state.js';
+import { _hgCostEl, _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, isNearBottom,
+  qDrag, queueEl, quoteBodyEl, quoteEl, set_qDrag } from './state.js';
 import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
 import { _hgAskDockRestore } from './ask-md.js';
-import { _turnHeadStop, phStopTimer } from './groups.js';
-import { _hgPeerWaitStop } from './relay.js';
-import { endThinking, isNearBottom } from './hist.js';
-import { _hgAgentSlotPaint, _taskStop } from './tools.js';
 import { _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { renderSideStatus } from './panel.js';
@@ -19,16 +15,12 @@ import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpa
 import { renderList } from './chatctl.js';
 import { teamPaint } from './teampanel.js';
 import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.js';
-import { _hgQueueSeed } from './reducer.js';
 import { _hgRegSync } from './registry.js';
 import { guard } from '../core/guard.js';
 import { forgetSession } from './flow/memory.js';
   // 删会话之后，前端各处按会话号存着的记录一并回收：不回收会随会话总数单调增长，同一个会话号重建时还会
   // 认领到已删的旧记录。会话流的视图记忆（点开过的、读到的位置）也按会话存，一并清。删会话的四个入口都走这里
   function dropSessionRecords(sid) {
-    delete _HG.cache[sid];
-    if (_HG.tasksBy) delete _HG.tasksBy[sid];
-    if (_HG.liveAgentsBy) delete _HG.liveAgentsBy[sid];
     delete _HG.attsBy[sid];   // 暂存附件随会话清
     delete _HG.queues[sid];   // 排队草稿随会话清
     // 上下文窗口与坏数据阈值的映射、子代理 tab 的记忆、会话流的视图记忆：同上，一并回收
@@ -61,16 +53,11 @@ import { forgetSession } from './flow/memory.js';
     // →任何按账本的裁窗/重排把画面打乱。v4 下 store 归属即权威：同 sid 且
     // store 已连=纯早返回
     if (sid === _HG.sid && _HG.v4Cur && _HG.v4Cur.sid === sid) return;
-    saveCache();
     const prevSid = _HG.sid;            // 旧会话 id（未发送附件暂存归属）
     closePop(); closeMention();
     setQuote(null);                     // 引用属于当前输入草稿，切会话不跨带
-    _hgPeerWaitStop();                  // 转交等待计时器不跨会话残留
-    endThinking();
-    if (_HG.grp) phStopTimer(_HG.grp);   // 防御性清占位 timer（isConnected 自杀是兜底）
-    _turnHeadStop();   // 回合秒表随切会话全收
     _hgMentionReset();          // @ 引用高亮不跨会话残留
-    _HG.rowById = {}; _HG.uidN = 0; _HG.grp = null; _HG.histNav = null;   // 组级抽屉
+    _HG.histNav = null;   // 输入历史导航不跨会话
     // tps 里的 liveToks/toks/all/last/hit 都是**本会话**口径，
     // 切换必须清——否则新会话忙碌期旁注取到上一会话的「生成中 +X」，卡内
     // 「本会话累计」也还是别人的数。只在收到 tps patch 时才整体替换是不够的
@@ -81,48 +68,11 @@ import { forgetSession } from './flow/memory.js';
     // （5s）——两者一新一旧反而是明显的矛盾。
     _HG.ctxRing = null;
     _HG.subTail = {};   // tail 轮询 offset 随会话切换重置（防串会话读错文件位）
-    _HG.fetchedBusy = null;   // 随切会话清（防陈旧值误用）
-    _HG.histAll = null; _HG.histStart = 0;   // 多段历史渲染源不复用（防串会话）
-    _HG.histCursor = 0;   // 主切换清场（旧会话游标残留经快照路泵=异会话重渲/丢行）
-    // （致命双会话实锤「全部变成回放了但是实际是在工作的」）：运行中
-    // 子代理 live 档案随会话暂存——原样清空的话，切回走转写重渲会把运行中的
-    // 子代理当历史回放建档且 task_started 不会重放=永久假回放
-    if (prevSid && _HG.agents) {
-      const _lv = {};
-      for (const t in _HG.agents) {
-        const a = _HG.agents[t];
-        if (a && !a.done && (!a.sid || a.sid === prevSid)) _lv[t] = a;   // 无 sid=旧档案/当前会话派发，一并暂存
-      }
-      _HG.liveAgentsBy = _HG.liveAgentsBy || {};
-      if (Object.keys(_lv).length) _HG.liveAgentsBy[prevSid] = _lv;
-      else delete _HG.liveAgentsBy[prevSid];
-    }
-    _HG.todos = null; _HG.agents = null;     // 会话动态随会话切换重置（todos 由回放重建）
-    // （用户定调「重渲规整但要保留流式细节——后台/子代理等显示
-    // 全没了，统一」）：tasks 随切会话**暂存**。CLI 不落转写是事实，
-    // 但档案在内存（跨切换保留即可）；notification 到达时档案在场=正常定格
-    //（后端 events 接口 busy/事件流按 sid 路由，不跨会话误投）
-    if (_HG.tasks) {
-      Object.values(_HG.tasks).forEach(t => t.el && _taskStop(t.el));
-      if (prevSid) {
-        const _tk = {};
-        for (const k in _HG.tasks) { const t = _HG.tasks[k]; if (t && !t.done) _tk[k] = t; }
-        _HG.tasksBy = _HG.tasksBy || {};
-        if (Object.keys(_tk).length) _HG.tasksBy[prevSid] = _tk;
-        else delete _HG.tasksBy[prevSid];
-      }
-    }
-    _HG.tasks = null;
+    _HG.todos = null; _HG.agents = null;     // 会话动态随会话切换重置（todos 由会话流的快照重建）
     _HG.dyn = null;                          // 面板派生态不跨会话（活动流/回合史/打标全重建）
-    _HG.proj = null;                         // 前端投影不跨会话（/events 种子重建）
     _subReset();                             // 子代理实时窗格不跨会话
-    _HG.think = null; _HG.noScroll = false; _HG.openState = null;   // 重建态不跨会话残留
     _HG.stickBtm = true;   // 粘底跟读态随会话切换复位（新会话默认贴底）
-    // 行级 ts 账与回合起点随会话切换清零（对齐 _hgSseResetLocal；
-    // pendingTurnT0 残留会让下个会话 phResume 续跑组的秒表虚吃上会话时刻）
-    _HG.histLineTs = 0; _HG.histActTs = 0; _HG.pendingTurnT0 = null; _HG.thinkPend = null;
-    _HG.noInputTids = null; _HG.noInputMiss = 0;   // 缺令账不跨会话（防重试预算烧穿）
-    _HG.sid = sid; _HG.seq = 0; _HG.epoch = null; _HG.alive = false;
+    _HG.sid = sid; _HG.alive = false;
     // 「先压缩再切」只属于切走的那个会话，不带过来（下面那次 setBusy(false) 不许消费它）
     _HG.onIdle = null;
     // 多方案并存（用户令）：当前面板会话选的方案跟着切——切到某个
@@ -141,16 +91,12 @@ import { forgetSession } from './flow/memory.js';
     // 负责人会话上的团队开关）立刻对上，不等下一次列表刷新。与上面的「切会话即刷」
     // 放一起：排在后面的重建步骤万一抛错，这一步已经做过
     try { teamPaint(true); } catch (_) {}
-    // dirty 按「目标会话是否已落盘」判定：缓存里有 or 服务端标记 has_history
-    // 的会话，都不是可丢弃的新会话——按「发送过才 dirty」判的话，冷启动自动
-    // 进的历史会话 dirty 仍是 false，点一下模型/项目 chip 就会走
-    // `if (!_HG.dirty)` 分支把这条历史会话 DELETE 掉并杀掉其进程（实测可
-    // 复现：打开历史会话、不发消息、点模型 → 会话从列表消失）。
-    // v4 模式快照缓存不写入（saveCache 门禁），cache 项保护基本不生效——
-    // v4 的 dirty 由渲染层在数据到达时（快照有行）补置 true，
-    // 比切换时刻判定更准（首条消息已发、jsonl 尚未 flush 的窄窗内
+    // dirty 按「目标会话是否已落盘」判定：服务端标记 has_history 的会话不是可丢弃的新会话——
+    // 按「发送过才 dirty」判的话，冷启动自动进的历史会话 dirty 仍是 false，点一下模型/项目 chip
+    // 就会走 `if (!_HG.dirty)` 分支把这条历史会话 DELETE 掉并杀掉其进程。会话流的视图在数据
+    // 到达时（快照有行）再补置 true，比切换时刻判定更准（首条消息已发、jsonl 尚未 flush 的窄窗内
     // has_history 仍 false，但快照必有行）
-    _HG.dirty = !!(sid && (_HG.cache[sid] || _hgHasHistory(sid)));
+    _HG.dirty = !!(sid && _hgHasHistory(sid));
     // busy 不能跨会话沿用：靠 events 请求的 .then(setBusy) 纠偏、而 catch
     // 吞掉失败的话，请求失败/非 ok 时 busy 停在 true——发送键恒为 ■、
     // 活动条恒计时、send() 被拦下。先无条件清掉，真实值由 events 回填。
@@ -183,88 +129,17 @@ import { forgetSession } from './flow/memory.js';
     // 这一步按登记重建并展开窗格；真实代理 tab 由自愈链建出来后认领
     try { _subRestoreForSession(sid); } catch (_) {}
   }
-  // （致命双会话实锤「全部变成回放了但是实际是在工作的」）：切走时
-  // 暂存的运行中子代理 live 档案回填当前会话——转写重渲只会产出回放档案
-  // （task_started 不会重放），不回填=运行中子代理永久假回放。行卡同步回
-  // 运行态；桶内已完成的条目顺带清理
-  // 注册表为主路（_hgRegSync 拉 /agents 权威清单
-  // 重建 _HG.agents——刷新/切会话后的真状态/任务名/续派链全由此来），
-  // 下方内存桶逻辑保留为**同步降级**（/agents 请求在途/失败时先保运行态
-  // 显示，Sync 到达后收编覆盖）
-  function _hgLiveAgentsRestore(sid) {
-    // 主路=regSync（/agents 权威）。桶仅做
-    // Sync 在途/失败的降级显示：缺键并置，Sync 到达后收编覆盖
-    _hgRegSync(sid);
-    const lv = (_HG.liveAgentsBy || {})[sid];
-    if (!lv) return;
-    for (const t in lv) {
-      const a = lv[t];
-      // 桶 running 档即将被已落的冷查询终态条目顶掉——
-      // sendAt（轮次栅栏）随之丢失的入口，记 ⓘ 诊断日志
-      const _cur = (_HG.agents || {})[t];
-      if (!a.done && _cur && (_cur.done || _cur.err || _cur.stopped)) {
-        _hgSyncAudit('切回覆盖', t, '桶档running sendAt=' + (a.sendAt || 0)
-          + ' ← 冷查终态 doneAt=' + (_cur.doneAt || 0)
-          + ' err=' + !!_cur.err + ' stopped=' + !!_cur.stopped);
-      }
-      if (a.done || (_HG.agents || {})[t]) { delete lv[t]; continue; }
-      _HG.agents = _HG.agents || {};
-      _HG.agents[t] = a;
-    }
-    if (!Object.keys(lv).length) delete _HG.liveAgentsBy[sid];
-  }
-  // 按档案认回转写重渲的伪 tid 行。hgSubr===taskId 精确匹配优先
-  //（task_started 落的 id 与回放行回绑的 hgSubr 同源）；退化按 desc 等值
-  //（与 _hgLiveAgentRunning 同口径，hgSubDesc 工厂侧 slice(0,120) 对齐）。
-  // 未完成判据是 data-final 终态标记（三处完成落点统一标记）：brief 判据
-  // 不可靠——回放行恒无 brief、live 完成路径摘要与 desc 同文时也省略，
-  // 同名 desc 已完成历史行会被误绑
-  function _hgAgentRowFindByDesc(a) {
-    if (!a) return null;
-    const rows = _hgFlow.querySelectorAll('.h-tool.agentline');
-    if (a.taskId) {
-      for (const r of rows)
-        if (r.dataset.hgSubr === a.taskId && !r.dataset.final) return r;
-    }
-    const d = String(a.desc || '').trim().slice(0, 120);
-    if (!d) return null;
-    for (const r of rows) {
-      const tid = String(r.dataset.tid || '');
-      if ((!tid || tid.indexOf('ag') === 0) && !r.dataset.final) {   // 伪键/无键行才可认领
-        const rd = String(r.dataset.hgSubDesc || '').trim();
-        if (rd === d) return r;
-      }
-    }
-    return null;
-  }
-  // 秒表复活（ABA 回绑）——渲染单元与派发 interval 共用
-  // （_hgAgentSlotPaint），游离自杀守卫同款
-  function _hgAgentRowTimerRestart(r, t0) {
-    if (!r || !r.isConnected) return;
-    // （用户实锤「秒表永远 0s」）：v4 同步链每次事件都携 fresh now 重启
-    // 计时器——首见时刻记在行上（r._agT0），后续 restart 不再被重置，秒表
-    // 从首次绘制起正常走（同步开始后槽位切「同步中」，见 _hgAgentSlotPaint）
-    if (!t0) t0 = r._agT0 || Date.now();
-    if (!r._agT0) r._agT0 = t0;
-    if (r._agentTimer) { clearInterval(r._agentTimer); r._agentTimer = null; }
-    _hgAgentSlotPaint(r, t0);
-    r._agentTimer = setInterval(() => {
-      if (!r.isConnected) { clearInterval(r._agentTimer); r._agentTimer = null; return; }
-      _hgAgentSlotPaint(r, t0);
-    }, 1000);
-  }
-  // 转写重渲路行卡是伪 tid（'ag'+hi）不进 rowById——
-  // 回放工厂建行时按 desc 查桶判定「运行中」，直接画运行徽章
-  function _hgLiveAgentRunning(desc) {
-    const lv = (_HG.liveAgentsBy || {})[_HG.sid];
-    if (!lv) return false;
-    const d = String(desc || '').trim();
-    if (!d) return false;
-    for (const t in lv) {
-      const a = lv[t];
-      if (!a.done && a.desc && a.desc === d) return true;
-    }
-    return false;
+  // 切会话：拉服务端账本初始化本地队列（durable 队列的真源在后端，本地数组只是渲染缓存——事件驱动保持同步）
+  async function _hgQueueSeed(sid) {
+    if (!sid) { renderQueue(); return; }
+    try {
+      const j = await (await fetch('/api/harness/queue?sid=' + encodeURIComponent(sid))).json();
+      if (!j || !j.ok || _HG.sid !== sid) return;
+      const key = _hgQueueKey();
+      _HG.queues[key] = (j.queue || []).map(e =>
+        ({ id: e.id, text: e.text || '', images: e.images || [], files: e.files || [] }));
+      renderQueue();
+    } catch(_) {}
   }
   function showWelcome() {
     _hgFlow.innerHTML = `
@@ -322,8 +197,7 @@ import { forgetSession } from './flow/memory.js';
       const j = await (await fetch('/api/harness/sessions')).json();
       // 已有更新请求在途/完成——本次作废；轮询叫来的那一拍过期了同样不动界面
       if (!req.live(my) || (live && !live())) return;
-      if (j.ok) { _HG.sessions = j.sessions || []; _HG.scheme = j.scheme || '';
-                  _HG.schemeWindow = j.schemeWindow || 0;
+      if (j.ok) { _HG.sessions = j.sessions || [];
                   // 多方案并存：每个会话选的方案随列表下发——记下（模型菜单打「当前」用）
                   if (_HG.connBySid) j.sessions.forEach(s => { if (s.conn) _HG.connBySid[s.sid] = s.conn; });
                   if (_HG.sid) _HG.vendor = _hgSessConn(_HG.sid);
@@ -504,6 +378,6 @@ import { forgetSession } from './flow/memory.js';
     return _peerLabel(to);
   }
 
-export { _AGENT_LABEL, _hgAgentRowFindByDesc, _hgAgentRowTimerRestart, _hgLiveAgentRunning, _hgLiveAgentsRestore, _hgQueueKey, _hgQueueSync };
+export { _AGENT_LABEL, _hgQueueKey, _hgQueueSync };
 export { _hgSchemeBadge, _hgSessBind, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, setQuote };
 export { dropFreshSession, dropSessionRecords, showWelcome, switchTo };

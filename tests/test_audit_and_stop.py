@@ -99,11 +99,10 @@ class TestStoppedSubagentCloses(unittest.TestCase):
         self.assertEqual(m.aid_to_tid(""), "")
 
     def test_frontend_badge_has_stopped(self):
-        """前端徽章必须有「已停止」态（不是红叉也不是绿勾）。"""
-        src = open(os.path.join(ROOT, "web/js/harness/tools.js"),
-                   encoding="utf-8").read()
-        self.assertIn("stopped:", src, "statusBadge 缺 stopped 映射")
-        self.assertIn("已停止", src)
+        """被叫停的回合尾巴上的痕迹行必须有「已停止」态（不是红叉也不是绿勾）。"""
+        src = open(os.path.join(ROOT, "web/js/harness/flow/bits.jsx"),
+                   encoding="utf-8-sig").read()
+        self.assertIn("text = '已停止'; }", src, "痕迹行的状态词缺已停止")
 
     def test_frontend_terminal_frame_uses_single_lookup(self):
         """终态帧收口不得只直查 agents[tid]（Sync 后键是 agentId）。"""
@@ -222,12 +221,6 @@ class TestStoppedSubagentCloses(unittest.TestCase):
                     encoding="utf-8-sig").read()
         self.assertIn("model.setCompact(!!active, _HG.compactT0, _HG.compactUsed);", host,
                       "宿主没把压缩状态报给视图 → 提示行不出、也不撤")
-        # 旧消息流那边清定时器必须置 null：主清点在 relay._hgCompactionEnd
-        for rel, anchor in (("web/js/harness/relay.js", "function _hgCompactionEnd()"),):
-            s2 = open(os.path.join(ROOT, rel), encoding="utf-8").read()
-            j = s2.index(anchor)
-            self.assertIn("_HG.compactTimer = null", s2[j:j + 900],
-                          rel + " 清定时器未置 null → v4 秒表判定失效")
 
     def test_run_chains_picks_latest_not_first(self):
         """a122：胶囊假运行——同链幽灵档先被遍历到会占住 cid。
@@ -266,10 +259,9 @@ class TestStoppedSubagentCloses(unittest.TestCase):
         self.assertIn("a.sendAt", reg, "Sync 清理判据漏 sendAt")
 
     def test_v4_close_resets_compaction(self):
-        """a122（审计）：v4 不连旧流，压缩结束事件丢失时无人收口。
+        """压缩结束事件丢失时无人收口：关视图时必须直接复位压缩状态的两个字段。
 
-        必须在 v4Close 直接复位三字段——且**不能**调 _hgCompactionEnd
-        （它会置 compactResume，压缩未结束就置 = 回原会话误 reopen）。
+        提示行的秒表是 React 组件里的计时（认视图的销毁信号），关视图时卸载 React 根就跟着停，不在这里另清。
         """
         src = open(os.path.join(ROOT, "web/js/harness/v4main.js"),
                    encoding="utf-8").read()
@@ -277,9 +269,8 @@ class TestStoppedSubagentCloses(unittest.TestCase):
         seg = src[i:i + 900]
         self.assertIn("_HG.compacting = false", seg)
         self.assertIn("_HG.compactSid = null", seg)
-        self.assertIn("compactTimer = null", seg)
-        self.assertNotIn("_hgCompactionEnd()", seg,
-                         "误用 _hgCompactionEnd → 置 compactResume 致误 reopen")
+        self.assertIn("_cur.render.close()", seg,
+                     "关视图时不卸载 React 根，提示行的秒表就跟着留在别的会话里")
 
 
 if __name__ == "__main__":

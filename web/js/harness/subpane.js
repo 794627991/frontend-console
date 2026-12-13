@@ -7,9 +7,8 @@ import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.
 import { _hgWrap, _subBodyEl, _subPaneEl, _subTabsEl, set_dynEl } from './state.js';
 import { _HG, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hToolLabel, _harnessRelTime } from './base.js';
 import { mdBubble } from './ask-md.js';
-import { _hgAvaCls, _hgTurnDurTxt, _histCollapseOffscreen } from './groups.js';
 import { _subToolHeadHtml, _toolInputBodyHtml } from './subblk.js';
-import { _hgFmtDur } from './hist.js';
+import { _hgFmtDur, _hgTurnDurTxt } from './duration.js';
 import { _hgBriefDupDesc, _hgDiffLineMemo, _hgExpBucket, _hgExpKey, _hgExpLiveTxt,
   _hgExpSumTxt, _hgIsExplore, _subLivePaint } from './tools.js';
 import { V4Main } from './v4main.js';
@@ -212,7 +211,7 @@ import { _hgAg } from './registry.js';
   function _subDirRows() {
     // （用户拍板「task 不要显示在子智能体目录——点开也无法回放，
     // 没意义」）：后台任务不进目录（主会话流行卡+悬浮 title 已承载其结果），
-    // _HG.tasks 不混入。task 与子代理是两类（用户需求），分区/重绘条件已删
+    // 后台任务不混入：task 与子代理是两类（用户需求）
     // 不限当天（用户需求「不限当天，超 20 默认收起」）——全量进列表，
     // 渲染层负责折叠
     const _dayStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); })();
@@ -603,6 +602,11 @@ function bindSubResize(el, deps) {
     void _subPaneEl.offsetWidth;
     requestAnimationFrame(() => { if (_subPaneEl) _subPaneEl.style.transition = ''; });
   }
+  // 头像的底色按名字定：同一种类型永远是同一色
+  function _hgAvaCls(name) {
+    const c = (String(name || '?').charCodeAt(0) || 63) % 5;
+    return 'h-ava-' + c;
+  }
   // ==================== 窗格时间线（ZCode 子智能体会话模式）====================
   // 对照 ZCode SubagentSessionSidePane = 完整 SessionPane（readOnly）的产品事实：
   // 子代理自己的会话用与主会话同款的回合结构呈现——turn-head（工作中 Ns /
@@ -766,7 +770,8 @@ function bindSubResize(el, deps) {
     const seg = document.createElement('div');
     seg.className = 'h-think-seg';
     seg.dataset.raw = String(raw || '');
-    // 懒渲染三件套与主链同款（pane 委托 _histLazyFill/_histLazyDrop 处置）
+    // 思考段默认收着、正文不装（带懒装标记），展开后正文是空的：这个旧画法的窗格里没有装正文的那一段。
+    // 整个窗格随子窗格的管理一起换掉
     seg.dataset.hgLazy = '1';
     seg.innerHTML = '<button class="h-think-seg-head"><span class="h-chev">▸</span>' +
       '<span class="h-think-seg-name"><span style="vertical-align:-2.5px">' + ICO16.brain + '</span> 思考</span>' +
@@ -1429,8 +1434,6 @@ function bindSubResize(el, deps) {
     return 'live';
   }
   function _subThinkPollTick() {
-    // 只读模式早退（RO 期间 agents 已清空，本 tick 无有效工作）
-    if (_HG.readonly) return;
     if (!_HG.sid) return;
     // busy 门槛：busy 或任一代理在跑（协作后台代理跨回合续跑的常态时段）
     // 冻死窗格自愈（用户实锤「子代理窗格空 12h」根因）：后台 agent
@@ -1493,9 +1496,6 @@ function bindSubResize(el, deps) {
     // 用户手动打开的窗格不自动收——用户正在围观，收走就是
     // 「弹了出来一会又收回去了」；只有 ✕ 手动关。切会话/关 tab 清空不变。
     if (_subPaneEl && !_sub.manual) _subPaneEl.style.display = 'none';
-    // 内存治理：回合终结=离屏历史块自动收起（丢体保壳，
-    // 与用户手动折叠同机制；histAll 账无损，点开回填）
-    try { _histCollapseOffscreen(); } catch (_) {}
   }
 
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };

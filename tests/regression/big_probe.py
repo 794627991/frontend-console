@@ -25,6 +25,8 @@
   逐字     还是那一趟的后半（实时趟的剧本接到逐字上）：单独开一个回合，一条思考行点开着逐字流出——每一拍长高了，
            到达的那一帧就贴着底；每一拍动的只有这一行；每一拍从帧进仓库到画完、到下一帧开头各多久、两帧之间最长
            隔多久。另量回合在跑、一个字还没出的那一段：页面里动的全在运行指示里
+  切标签页 实时趟之后、同一页上：切到别的标签页再切回来（会话流是 React 根，切走时不许对它做快照、清空）——切回之后
+           内容还在，滚到顶、滚回底列表都跟着换
 
 fault 给了就是变异自检：first（首屏帧给成空的）、older（补页接口一律回失败）——探针必须报 FAIL 并说出原因。
 
@@ -87,6 +89,54 @@ AT_BOTTOM = 4                        # 离底不超过这么多像素算贴着�
 RACE_SHIFT = 100                 # 滚到底之后那一步：同一个帧回调里脚本把滚动位置往下挪多少
 RACE_GROW = 40                   # 同一步：视口上方挂着的那一行长高多少
 SUB_PUSH_TEXT = "切回这个 tab 之后到的一行"   # 子窗格趟：激活 tab 之后往它的流里推来的一行
+TAB_WAIT_MS = 400                # 切标签页那一趟：切走、切回之后各等这么久再读
+
+# 页面里跑的那一段（切标签页）：记下消息区的样子，切到别的标签页再切回来再记一次；然后滚到顶、滚回底各记一次。
+# 挂着的行、末尾的正文、最上面挂着的那一轮，都是页面自己报的数。
+_DRIVE_TAB = r'''async function (CFG) {
+  const out = {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const util = await import('./web/js/core/util.js');
+  const tabs = await import('./web/js/core/tabs.js');
+  const host = document.querySelector('[data-hg-flow]');
+  if (!host) { out.skip = '会话面板没建出来'; return out; }
+  out.active = util.activePortId;
+  // 空后端的页面上只有会话这一个标签页：往终端区里挂一个别的面板，切换才会把会话的面板藏起来
+  const wrap = host.closest('.term-area');
+  const area = document.createElement('div');
+  area.className = 'term-area';
+  area.dataset.portId = 'probe:other';
+  wrap.parentNode.appendChild(area);
+  const snap = () => {
+    const all = host.querySelectorAll('.fl-root [data-row]');
+    const n = all[all.length - 1];
+    const first = host.querySelector('.fl-root [data-key]');
+    return { root: !!host.querySelector('.fl-root'), items: host.querySelectorAll('.fl-root .fl-vitem').length,
+             rows: host.querySelectorAll('.fl-root [data-row]').length, last: n ? n.getAttribute('data-row') : '',
+             first: first ? first.getAttribute('data-key') : '', top: host.scrollTop,
+             gap: host.scrollHeight - host.scrollTop - host.clientHeight };
+  };
+  const settle = async () => { await frame(); await frame(); await sleep(CFG.wait); };
+  out.before = snap();
+  tabs.switchTab('probe:other');
+  await settle();
+  out.away = { active: util.activePortId, hidden: getComputedStyle(wrap).display === 'none',
+               root: !!host.querySelector('.fl-root'), items: host.querySelectorAll('.fl-root .fl-vitem').length };
+  tabs.switchTab('harness:gui');
+  await settle();
+  out.after = snap();
+  // 切回之后列表还得是活的：滚到顶再滚回底，挂着的回合要跟着换
+  host.scrollTop = 0;
+  await settle();
+  out.top = snap();
+  host.scrollTop = host.scrollHeight;
+  await settle();
+  out.bottom = snap();
+  area.remove();
+  return out;
+}'''
+
 
 # 页面里跑的那一段：切到会话，量首屏、取到头、点导轨、滚到底，把数报回来。取用 window.switchTo / window._hgFlow /
 # window._HG / window.buildClaudeHarnessTab（都在回归名单里）。空后端的页面上会话面板还没建（消息区是惰性状态），
@@ -96,6 +146,7 @@ SUB_PUSH_TEXT = "切回这个 tab 之后到的一行"   # 子窗格趟：激活 
 # 子窗格是另一段（_DRIVE_SUB）：同一页上在头一趟之后跑，入口是会话页的 _subReplay；滚完之后点 tab 条上它自己那一格、
 # 再推来一行——窗格的流不许被停（判据见 _sub_problems）。
 # 实时是另一段（_DRIVE_LIVE）：点导轨那一趟之后、同一页上跑，接口桩一步一步推增量帧，页面每一步等账落定再读。
+# 切标签页是另一段（_DRIVE_TAB）：实时趟之后、同一页上跑，切到别的标签页再切回来，列表还得是活的（判据见 _tab_problems）。
 _DRIVE = r'''async function (CFG) {
   const out = {};
   if (!window._hgFlow && typeof window.buildClaudeHarnessTab === 'function') {
@@ -1453,6 +1504,33 @@ def _sub_problems(sh, m):
     return bad
 
 
+def _tab_problems(t):
+    """切标签页那一趟：切回之后会话流还在、末尾的内容没变；滚到顶挂着的换成别的回合、滚回底贴着底。"""
+    if not isinstance(t, dict):
+        return ["切标签页那一趟没有报回结果"]
+    if t.get("skip"):
+        return []
+    bad = []
+    b, a = t.get("before") or {}, t.get("after") or {}
+    if not b.get("root") or not b.get("rows"):
+        bad.append("切走之前会话流就不在页面上（挂着的行 %s）" % b.get("rows"))
+    elif not a.get("root") or not a.get("rows"):
+        bad.append("切回标签页之后会话流没了（挂着的行 %s）" % a.get("rows"))
+    else:
+        if a.get("last") != b.get("last"):
+            bad.append("切回之后末尾的内容变了：%r → %r" % (b.get("last"), a.get("last")))
+        if not (t.get("away") or {}).get("hidden"):
+            bad.append("切走之后会话面板没被藏起来：切标签页这一步没做成")
+        top, bottom = t.get("top") or {}, t.get("bottom") or {}
+        if not top.get("first") or top.get("first") == a.get("first"):
+            bad.append("切回之后滚到顶，最上面挂着的还是切回时那一轮（%s）：列表不响应滚动" % top.get("first"))
+        if not bottom.get("first") or bottom.get("first") == top.get("first"):
+            bad.append("滚回底之后最上面挂着的还是顶部那一轮（%s）" % bottom.get("first"))
+        if bottom.get("gap", 999) > AT_BOTTOM:
+            bad.append("滚回底之后离底 %s 像素" % bottom.get("gap"))
+    return bad
+
+
 def _verdict(shape, m, exceptions, module_errors):
     """把量到的数对成结论：ok = 一条问题都没有。problems 逐条说清是哪一件、量到多少。"""
     bad = []
@@ -1489,6 +1567,7 @@ def _verdict(shape, m, exceptions, module_errors):
     # 子窗格与实时两趟自己判：主窗没画出来（首屏帧给空的那个变异）也照判
     bad += _sub_problems(shape, m.get("subPane")) if m else []
     bad += _live_problems(m.get("live"), shape) if m else []
+    bad += _tab_problems(m.get("tabSwitch")) if m else []
     bad += ["页面异常：%s" % e.get("desc", "")[:160] for e in exceptions]
     bad += ["模块加载失败：%s" % e[:160] for e in module_errors]
     return dict({"ok": not bad, "skip": None, "problems": bad, "exceptions": exceptions,
@@ -1585,6 +1664,10 @@ def _run(chrome, work, fault, page_ms, real, root=ROOT):
                     live_out = _drive(s, json.dumps(_live_cfg(w)), "live", problems, _DRIVE_LIVE)
                     if isinstance(measured, dict):
                         measured["live"] = live_out
+                    # 切标签页那一趟接着在这一页上跑（实时趟收尾之后，页面停在底部）
+                    tab_out = _drive(s, json.dumps({"limit": LIMIT_MS, "wait": TAB_WAIT_MS}), "tabSwitch", problems, _DRIVE_TAB)
+                    if isinstance(measured, dict):
+                        measured["tabSwitch"] = tab_out
                 clock["drive_rail_s"] = round(time.time() - t, 1)
         finally:
             try:

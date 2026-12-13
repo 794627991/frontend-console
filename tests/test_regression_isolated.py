@@ -367,7 +367,7 @@ def test_sub_pane_keeps_its_timeline_while_scrolling_up(tmp_path):
     css = os.path.join(str(tmp_path), "web", "style", "flow.css")
     with open(css, encoding="utf-8", newline="") as f:
         text = f.read()
-    head = 'html[data-flow="on"] .fl-root :is(.fl-vitem, .fl-vtail) :where(*) {'
+    head = '.fl-root :is(.fl-vitem, .fl-vtail) :where(*) {'
     assert text.count(head) == 1, "样式里那条修复不在了，这个对照失效了"
     i = text.index(head)
     with open(css, "w", encoding="utf-8", newline="") as f:
@@ -417,6 +417,34 @@ def test_sub_pane_keeps_its_stream_after_activating_its_tab(tmp_path):
     bad = bp.probe(root=str(tmp_path))
     assert bad["ok"] is False and any("这个窗格的流被停了" in p for p in bad["problems"]), bad["problems"]
     assert all("这个窗格的流被停了" in p for p in bad["problems"]), bad["problems"]
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_conversation_survives_switching_tabs_away_and_back(tmp_path):
+    """变异自检（沙箱副本）：切走标签页时对会话流的根做快照、清空，切回来再塞回静态页面的那段。会话流是 React 根，
+    塞回来的节点不归它管。副本是与真实页面一样的完整页面：切走再切回，挂着的行、最上面那一轮与切走前一致，滚到顶、
+    滚回底列表都跟着换；把那一段加回去，探针必须报出切回之后的问题。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    t = good["measured"].get("tabSwitch") or {}
+    assert not t.get("skip") and t.get("away", {}).get("hidden"), t
+    js = os.path.join(str(tmp_path), "web", "js", "harness", "shell.js")
+    with open(js, encoding="utf-8", newline="") as f:
+        text = f.read()
+    guard = "    if (isHg !== wasHg) _hgPanelMode(isHg);\n"
+    assert text.count(guard) == 1, "切换守卫里那一句不在了，这个对照失效了"
+    old = ("    const _fe = document.querySelector('[data-hg-flow]');\n"
+           "    if (wasHg && !isHg && !_HG.busy && _fe && _fe.innerHTML) { _HG.flowSnap = _fe.innerHTML; _fe.innerHTML = ''; }\n"
+           "    else if (isHg && !wasHg && _HG.flowSnap && _fe) { _fe.innerHTML = _HG.flowSnap; _HG.flowSnap = ''; }\n")
+    with open(js, "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace(guard, old + guard))
+    bad = bp.probe(root=str(tmp_path))
+    assert bad["ok"] is False, bad["problems"]
+    # 这条要证明的是「拿掉修复，切标签页那一趟会报」：那一趟自己的判据至少报出一条就算；探针别处的问题各有自己的用例
+    said = bp._tab_problems(bad["measured"].get("tabSwitch"))
+    assert said and any(p in said for p in bad["problems"]), bad["problems"]
 
 
 def test_sub_form_follows_the_subagent_feed_rules():

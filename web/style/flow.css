@@ -1,10 +1,9 @@
 /* 会话流的新画法：形态照 ZCode 桌面端——内容列居中、用户气泡右对齐无边框、过程收进「已工作 X」折叠组、
    工具行是无边框的一行摘要、思考默认收起、时间线是带文字的分隔线、没有日期分隔线。
-   只在 html[data-flow="on"] 时生效。
    颜色一律不写死：次级前景 / 最淡前景 / 边框 / 悬停底 / 气泡底都按比例从当前主题的前景色调出来，
    暗色主题一套比例、亮色主题一套比例，换主题消息流跟着走。 */
 
-html[data-flow="on"] {
+html:root {
   --fl-fg: var(--fg-bright);
   --fl-fg-sub: color-mix(in srgb, var(--fl-fg) 62%, transparent);
   --fl-fg-faint: color-mix(in srgb, var(--fl-fg) 34%, transparent);
@@ -27,14 +26,14 @@ html[data-flow="on"] {
 }
 
 /* 亮色主题：前景是深色，半透明叠加的方向反过来，比例照亮色那套 */
-html[data-theme="paper"][data-flow="on"],
-html[data-theme="dawn"][data-flow="on"],
-html[data-theme="mint"][data-flow="on"],
-html[data-theme="apricot"][data-flow="on"],
-html[data-theme="lilac"][data-flow="on"],
-html[data-theme="sakura"][data-flow="on"],
-html[data-theme="sage"][data-flow="on"],
-html[data-theme="sky"][data-flow="on"] {
+html:root[data-theme="paper"],
+html:root[data-theme="dawn"],
+html:root[data-theme="mint"],
+html:root[data-theme="apricot"],
+html:root[data-theme="lilac"],
+html:root[data-theme="sakura"],
+html:root[data-theme="sage"],
+html:root[data-theme="sky"] {
   --fl-fg-sub: color-mix(in srgb, var(--fl-fg) 72%, transparent);
   --fl-fg-faint: color-mix(in srgb, var(--fl-fg) 44%, transparent);
   --fl-border: color-mix(in srgb, var(--fl-fg) 13%, transparent);
@@ -45,15 +44,13 @@ html[data-theme="sky"][data-flow="on"] {
 
 /* ---- 滚动容器与内容列 ---- */
 
-html[data-flow="on"] .hg-flow {
+html:root .hg-flow {
   padding: 0;
   gap: 0;
   align-items: stretch;
   scrollbar-gutter: stable;
 }
-/* 运行指示由回合自己画；公共的忙碌转圈行是挂在滚动容器直下的，这里不显示 */
-html[data-flow="on"] .hg-flow > .hg-spin-row { display: none; }
-html[data-flow="on"] .fl-col {
+html:root .fl-col {
   width: 100%;
   max-width: 1152px;
   margin: 0 auto;
@@ -62,39 +59,39 @@ html[data-flow="on"] .fl-col {
   flex-direction: column;
 }
 @media (min-width: 760px) {
-  html[data-flow="on"] .fl-col { padding: 0 24px 24px; }
+  html:root .fl-col { padding: 0 24px 24px; }
 }
 /* 屏外的回合先不排版（估高 600px，滚到附近才量真高）——手写装配的那一层；React 那一层走虚拟列表，
    只有视口附近的回合挂在页面上，见下面「虚拟列表」 */
-html[data-flow="on"] .fl-turn {
+html:root .fl-turn {
   content-visibility: auto;
   contain-intrinsic-size: auto 600px;
 }
 
 /* ---- React 那一层：消息区里只有一个根，内容列在它里面；一轮一个占位行 ---- */
 
-html[data-flow="on"] .fl-root { position: relative; min-height: 100%; }
-html[data-flow="on"] .fl-root .fl-col { position: relative; }
-html[data-flow="on"] .fl-vlist { position: relative; flex: none; }
+html:root .fl-root { position: relative; min-height: 100%; }
+html:root .fl-root .fl-col { position: relative; }
+html:root .fl-vlist { position: relative; flex: none; }
 /* 占位行按量过的高度占着位置，回合绝对定位贴上去 */
-html[data-flow="on"] .fl-vitem { position: absolute; top: 0; left: 0; width: 100%; }
-html[data-flow="on"] .fl-vtail { flex: none; }
+html:root .fl-vitem { position: absolute; top: 0; left: 0; width: 100%; }
+html:root .fl-vtail { flex: none; }
 /* 挂在页面上的回合量的必须是真高：按屏外估高排的话，虚拟列表记下的就是估高 */
-html[data-flow="on"] :is(.fl-vitem, .fl-vtail) > .fl-turn {
+html:root :is(.fl-vitem, .fl-vtail) > .fl-turn {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
 /* 回合里面的东西也不做屏外跳过排版（代码块在旧层的样式里是跳过的）。跳过的东西多高取决于视口挪到了哪儿：一个上万像素的
    回合里，量一次变一次，时间线的「量 → 虚拟器重画 → 提交之后再量」就在同一拍里一层层嵌下去，直到 React 放弃整棵树。
    挂着的回合本来就在视口上下各两轮之内，全排版的代价只在它挂上的那一回 */
-html[data-flow="on"] .fl-root :is(.fl-vitem, .fl-vtail) :where(*) {
+html:root .fl-root :is(.fl-vitem, .fl-vtail) :where(*) {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }
 /* 虚拟列表里回合各自包在占位行里，不再是散段的下一个兄弟：紧跟在散段后面的回合不上那段间距，改按类名认 */
-html[data-flow="on"] .fl-turn.after-loose { padding-top: 24px; }
+html:root .fl-turn.after-loose { padding-top: 24px; }
 /* 往上取页在途时的那一条浮在内容列顶上、不占滚动位置：列表离滚动起点的距离才是恒定的 */
-html[data-flow="on"] .fl-more.fl-older {
+html:root .fl-more.fl-older {
   position: absolute;
   top: 12px;
   left: 50%;
@@ -104,36 +101,36 @@ html[data-flow="on"] .fl-more.fl-older {
 }
 /* 回到上次读到的地方：读在更早的回合里、首屏只有尾部一窗的，先把那一页取回来——取到之前不画列表
    （先画在底部、取到再跳上去会闪一下），位置照占着 */
-html[data-flow="on"] .fl-col.fl-waiting > :is(.fl-vlist, .fl-vtail) { visibility: hidden; }
+html:root .fl-col.fl-waiting > :is(.fl-vlist, .fl-vtail) { visibility: hidden; }
 
 /* ---- 回合导航轨：React 那一层自己画刻度（一回合一枚）。外壳是会话页的 .hg-rail（位置、尺寸、显隐在 base.css 与
    harness.css），这里只管往里面画的东西。刻度自己的类名不带旧导轨的那几个：容器上那条旧的点击委托认不出它们 ---- */
 
-html[data-flow="on"] .fl-rail-scroll {
+html:root .fl-rail-scroll {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   scrollbar-width: none; display: flex; flex-direction: column;
 }
-html[data-flow="on"] .fl-rail-scroll::-webkit-scrollbar { display: none; }
-html[data-flow="on"] .fl-rail-t {
+html:root .fl-rail-scroll::-webkit-scrollbar { display: none; }
+html:root .fl-rail-t {
   flex: none; border: none; background: transparent; padding: 2px 5px;
   display: flex; align-items: center; justify-content: center; height: 10px; cursor: pointer;
 }
-html[data-flow="on"] .fl-rail-t i {
+html:root .fl-rail-t i {
   display: block; width: 9px; height: 2px; border-radius: 2px;
   background: color-mix(in srgb, var(--fg) 22%, transparent);
   transition: width .15s, background-color .15s;
 }
 /* 悬停琥珀橙（亮白暗主题不显眼），与高亮的蓝对比 */
-html[data-flow="on"] .fl-rail-t:hover i { width: 17px; height: 3px; background: #ffb02e; }
-html[data-flow="on"] .fl-rail-t.act i { width: 15px; background: var(--accent); }
-html[data-flow="on"] .fl-rail-pg {
+html:root .fl-rail-t:hover i { width: 17px; height: 3px; background: #ffb02e; }
+html:root .fl-rail-t.act i { width: 15px; background: var(--accent); }
+html:root .fl-rail-pg {
   flex: none; border: none; background: transparent; align-self: center;
   width: 16px; text-align: center;
   color: var(--muted); font-size: 8px; line-height: 11px; padding: 1px 0; cursor: pointer;
 }
-html[data-flow="on"] .fl-rail-pg:hover { color: var(--fg); }
+html:root .fl-rail-pg:hover { color: var(--fg); }
 /* 顶部的「更早的 N 轮」 */
-html[data-flow="on"] .fl-more {
+html:root .fl-more {
   margin: 16px auto 0;
   padding: 4px 12px;
   border: 0;
@@ -144,17 +141,17 @@ html[data-flow="on"] .fl-more {
   cursor: pointer;
   align-self: center;
 }
-html[data-flow="on"] .fl-more:hover { background: var(--fl-chip); color: var(--fl-fg); }
+html:root .fl-more:hover { background: var(--fl-chip); color: var(--fl-fg); }
 /* 首屏之后的页还在路上：不是按钮 */
-html[data-flow="on"] .fl-more.loading { background: none; cursor: default; }
-html[data-flow="on"] .fl-empty {
+html:root .fl-more.loading { background: none; cursor: default; }
+html:root .fl-empty {
   margin: 56px auto;
   color: var(--fl-fg-faint);
   font-size: var(--fl-fs);
   align-self: center;
 }
 /* 还没有快照的视图：容器里只有这一句 */
-html[data-flow="on"] .fl-loading {
+html:root .fl-loading {
   margin: 56px auto;
   color: var(--fl-fg-faint);
   font-size: var(--fl-fs);
@@ -163,7 +160,7 @@ html[data-flow="on"] .fl-loading {
 
 /* ---- 回合 ---- */
 
-html[data-flow="on"] .fl-turn {
+html:root .fl-turn {
   display: flex;
   flex-direction: column;
   padding: 56px 16px 20px;
@@ -172,26 +169,26 @@ html[data-flow="on"] .fl-turn {
    都有间距、匀称，但不撑开（用户令「zcode执行，代办，正文，都有间距，但不是很（大）」「保持有一定间距，
    但是不要太大就好」）；用户气泡与来源头跟后面的隔 20px，回合的开口留出呼吸。ZCode 的条目自身不带上下留白，
    同一工作块里相邻 4px、块与块之间 20px，隔多少取决于数据怎么分块，这里不照搬 */
-html[data-flow="on"] .fl-turn > * + * { margin-top: 12px; }
-html[data-flow="on"] .fl-turn > :is(.fl-user, .fl-src) + * { margin-top: 20px; }
+html:root .fl-turn > * + * { margin-top: 12px; }
+html:root .fl-turn > :is(.fl-user, .fl-src) + * { margin-top: 20px; }
 /* 开头那一截（快照从分割线或两卡开头，手里还没有回合可并）：紧跟在它后面的回合不留大间距。
    两卡在手里没有别的行时也各成一截 */
-html[data-flow="on"] .fl-loose {
+html:root .fl-loose {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 0 16px 20px;
 }
-html[data-flow="on"] .fl-loose + .fl-turn { padding-top: 24px; }
+html:root .fl-loose + .fl-turn { padding-top: 24px; }
 /* 被叫醒的回合开头没有用户气泡，不留给气泡的那段呼吸空白（照 ZCode：没有气泡的轮去掉轮顶空白） */
-html[data-flow="on"] .fl-turn:has(> .fl-src) { padding-top: 24px; }
+html:root .fl-turn:has(> .fl-src) { padding-top: 24px; }
 /* 两卡自己的结构与外观照旧（外壳的规则在 harness.css），这里只管壳与间距 */
-html[data-flow="on"] .fl-card { min-width: 0; }
-html[data-flow="on"] .fl-card + .fl-card { margin-top: 4px; }
+html:root .fl-card { min-width: 0; }
+html:root .fl-card + .fl-card { margin-top: 4px; }
 /* 这一层的按钮都是「一行文字」的形态：全局按钮样式（高度、最小宽度、阴影）不带到这儿 */
-html[data-flow="on"] .fl-seghead,
-html[data-flow="on"] .fl-trow,
-html[data-flow="on"] .fl-thead {
+html:root .fl-seghead,
+html:root .fl-trow,
+html:root .fl-thead {
   height: auto;
   min-width: 0;
   box-shadow: none;
@@ -201,13 +198,13 @@ html[data-flow="on"] .fl-thead {
   -webkit-appearance: none;
 }
 @media (min-width: 760px) {
-  html[data-flow="on"] .fl-turn { padding-left: 24px; padding-right: 24px; }
-  html[data-flow="on"] .fl-loose { padding-left: 24px; padding-right: 24px; }
+  html:root .fl-turn { padding-left: 24px; padding-right: 24px; }
+  html:root .fl-loose { padding-left: 24px; padding-right: 24px; }
 }
 
 /* 标题头：被叫醒的回合没有用户气泡，这一行写明是什么叫醒的（后台任务完成的就是那个任务的标题）。
    纯文字、次要色，不带图标——照 ZCode 的后台结果头 */
-html[data-flow="on"] .fl-src {
+html:root .fl-src {
   color: var(--fl-fg-sub);
   font-size: var(--fl-fs);
   line-height: 1.5;
@@ -215,7 +212,7 @@ html[data-flow="on"] .fl-src {
 }
 
 /* 时间线标记：左右两条线夹一段文字 */
-html[data-flow="on"] .fl-mark {
+html:root .fl-mark {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -225,26 +222,26 @@ html[data-flow="on"] .fl-mark {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-html[data-flow="on"] .fl-mark::before,
-html[data-flow="on"] .fl-mark::after {
+html:root .fl-mark::before,
+html:root .fl-mark::after {
   content: "";
   height: 1px;
   flex: 1;
   min-width: 32px;
   background: var(--fl-border);
 }
-html[data-flow="on"] .fl-mark > i {
+html:root .fl-mark > i {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
-html[data-flow="on"] .fl-mark svg { width: 14px; height: 14px; flex: none; }
-html[data-flow="on"] .fl-mark.stop { color: var(--fl-fg-sub); }
+html:root .fl-mark svg { width: 14px; height: 14px; flex: none; }
+html:root .fl-mark.stop { color: var(--fl-fg-sub); }
 
 /* ---- 用户消息：右对齐的气泡，无边框 ---- */
 
-html[data-flow="on"] .fl-user {
+html:root .fl-user {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -256,9 +253,9 @@ html[data-flow="on"] .fl-user {
   line-height: 1.5;
 }
 @media (min-width: 700px) {
-  html[data-flow="on"] .fl-user { max-width: 576px; }
+  html:root .fl-user { max-width: 576px; }
 }
-html[data-flow="on"] .fl-bubble {
+html:root .fl-bubble {
   max-width: 100%;
   padding: 12px 16px;
   border-radius: var(--fl-r-xl);
@@ -267,19 +264,19 @@ html[data-flow="on"] .fl-bubble {
   overflow-wrap: anywhere;
 }
 /* 超长消息先露 120px，底部渐隐，点「展开全文」才看全 */
-html[data-flow="on"] .fl-user.longfold .fl-bubble {
+html:root .fl-user.longfold .fl-bubble {
   max-height: 120px;
   overflow: hidden;
   transition: max-height .3s ease-out;
   -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
           mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
 }
-html[data-flow="on"] .fl-user.longfold.open .fl-bubble {
+html:root .fl-user.longfold.open .fl-bubble {
   max-height: none;
   -webkit-mask-image: none;
           mask-image: none;
 }
-html[data-flow="on"] .fl-fold {
+html:root .fl-fold {
   border: 0;
   border-radius: 999px;
   padding: 2px 10px;
@@ -289,14 +286,14 @@ html[data-flow="on"] .fl-fold {
   cursor: pointer;
   box-shadow: 0 1px 2px color-mix(in srgb, var(--fl-fg) 12%, transparent);
 }
-html[data-flow="on"] .fl-atts {
+html:root .fl-atts {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }
 /* 附件 chip 的结构与交互沿用公共的那一套，这里只对齐配色 */
-html[data-flow="on"] .fl-atts .hg-att-mini {
+html:root .fl-atts .hg-att-mini {
   border: 0;
   border-radius: 999px;
   background: var(--fl-hover);
@@ -305,11 +302,11 @@ html[data-flow="on"] .fl-atts .hg-att-mini {
   font-weight: 500;
   color: var(--fl-fg);
 }
-html[data-flow="on"] .fl-atts .hg-att-mini:hover { background: var(--fl-chip); }
+html:root .fl-atts .hg-att-mini:hover { background: var(--fl-chip); }
 
 /* 消息上的操作：按钮的类名沿用公共点击委托认的那几个。两种摆法——结论下面的一行常驻（做完的回合才有：
    复制、回滚、收起过程、模型名、时刻）；用户气泡下面的浮层不占位，悬停才浮现 */
-html[data-flow="on"] .fl-acts {
+html:root .fl-acts {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -317,7 +314,7 @@ html[data-flow="on"] .fl-acts {
 }
 /* 浮层与气泡之间留的间隙必须算在悬停范围里（用户反馈「鼠标一靠近就消失」）：间隙露在外面的话，指针从
    气泡往按钮移的那几像素出了悬停区，浮层当场收起、再也点不到。间隙由一块透明的伪元素盖住，归浮层管。 */
-html[data-flow="on"] .fl-user > .fl-acts {
+html:root .fl-user > .fl-acts {
   position: absolute;
   top: 100%;
   right: 0;
@@ -332,7 +329,7 @@ html[data-flow="on"] .fl-user > .fl-acts {
   /* 走开时晚一点收：指针在气泡与按钮之间略过边缘也不闪 */
   transition: opacity .18s ease .22s;
 }
-html[data-flow="on"] .fl-user > .fl-acts::before {
+html:root .fl-user > .fl-acts::before {
   content: '';
   position: absolute;
   left: 0;
@@ -340,9 +337,9 @@ html[data-flow="on"] .fl-user > .fl-acts::before {
   top: -6px;
   height: 6px;
 }
-html[data-flow="on"] .fl-user:hover > .fl-acts,
-html[data-flow="on"] .fl-user > .fl-acts:focus-within { opacity: 1; pointer-events: auto; transition-delay: 0s; }
-html[data-flow="on"] .fl-acts button {
+html:root .fl-user:hover > .fl-acts,
+html:root .fl-user > .fl-acts:focus-within { opacity: 1; pointer-events: auto; transition-delay: 0s; }
+html:root .fl-acts button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -356,24 +353,24 @@ html[data-flow="on"] .fl-acts button {
   cursor: pointer;
   font-size: 12px;
 }
-html[data-flow="on"] .fl-acts button:hover { background: var(--fl-hover); color: var(--fl-fg); }
-html[data-flow="on"] .fl-acts button svg { width: 14px; height: 14px; }
+html:root .fl-acts button:hover { background: var(--fl-hover); color: var(--fl-fg); }
+html:root .fl-acts button svg { width: 14px; height: 14px; }
 /* 带字的按钮（收起过程）不占图标按钮的方格 */
-html[data-flow="on"] .fl-acts button.wide {
+html:root .fl-acts button.wide {
   width: auto;
   padding: 0 8px;
   font-size: 12px;
   color: var(--fl-fg-faint);
 }
 /* 这一回合实跑的模型名：正文不用它的名字开头，只在操作栏末尾留痕 */
-html[data-flow="on"] .fl-model {
+html:root .fl-model {
   margin-left: 6px;
   font-size: 12px;
   color: var(--fl-fg-faint);
   user-select: none;
   white-space: nowrap;
 }
-html[data-flow="on"] .fl-acts time {
+html:root .fl-acts time {
   margin-left: 6px;
   font-size: 12px;
   color: var(--fl-fg-faint);
@@ -383,43 +380,43 @@ html[data-flow="on"] .fl-acts time {
 
 /* ---- 助手正文 ---- */
 
-html[data-flow="on"] .fl-row {
+html:root .fl-row {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
-html[data-flow="on"] .fl-md {
+html:root .fl-md {
   font-size: var(--fl-fs);
   line-height: 1.75;
   letter-spacing: .01em;
   color: var(--fl-fg);
   overflow-wrap: anywhere;
 }
-html[data-flow="on"] .fl-md > :first-child { margin-top: 0; }
-html[data-flow="on"] .fl-md > :last-child { margin-bottom: 0; }
-html[data-flow="on"] .fl-md p { margin: 12px 0; }
-html[data-flow="on"] .fl-md strong { font-weight: 600; }
-html[data-flow="on"] .fl-md h1,
-html[data-flow="on"] .fl-md h2,
-html[data-flow="on"] .fl-md h3,
-html[data-flow="on"] .fl-md h4,
-html[data-flow="on"] .fl-md h5,
-html[data-flow="on"] .fl-md h6 { margin: 24px 0 16px; font-weight: 600; line-height: 1.4; }
-html[data-flow="on"] .fl-md h1 { font-size: 18px; }
-html[data-flow="on"] .fl-md h2 { font-size: 16px; }
-html[data-flow="on"] .fl-md h3,
-html[data-flow="on"] .fl-md h4,
-html[data-flow="on"] .fl-md h5,
-html[data-flow="on"] .fl-md h6 { font-size: var(--fl-fs); }
-html[data-flow="on"] .fl-md a {
+html:root .fl-md > :first-child { margin-top: 0; }
+html:root .fl-md > :last-child { margin-bottom: 0; }
+html:root .fl-md p { margin: 12px 0; }
+html:root .fl-md strong { font-weight: 600; }
+html:root .fl-md h1,
+html:root .fl-md h2,
+html:root .fl-md h3,
+html:root .fl-md h4,
+html:root .fl-md h5,
+html:root .fl-md h6 { margin: 24px 0 16px; font-weight: 600; line-height: 1.4; }
+html:root .fl-md h1 { font-size: 18px; }
+html:root .fl-md h2 { font-size: 16px; }
+html:root .fl-md h3,
+html:root .fl-md h4,
+html:root .fl-md h5,
+html:root .fl-md h6 { font-size: var(--fl-fs); }
+html:root .fl-md a {
   color: var(--fl-blue);
   font-weight: 500;
   text-decoration: none;
   border-bottom: 1px dotted currentColor;
 }
-html[data-flow="on"] .fl-md a:hover { text-decoration: underline; }
-html[data-flow="on"] .fl-md code {
+html:root .fl-md a:hover { text-decoration: underline; }
+html:root .fl-md code {
   margin: 0 2px;
   padding: 2px 6px;
   border-radius: var(--fl-r-md);
@@ -427,8 +424,8 @@ html[data-flow="on"] .fl-md code {
   font-family: var(--font-mono);
   font-size: 12px;
 }
-html[data-flow="on"] .fl-md pre { margin: 0; }
-html[data-flow="on"] .fl-md pre code {
+html:root .fl-md pre { margin: 0; }
+html:root .fl-md pre code {
   margin: 0;
   padding: 0;
   border-radius: 0;
@@ -436,21 +433,21 @@ html[data-flow="on"] .fl-md pre code {
   font-size: var(--fl-fs);
   line-height: 1.6;
 }
-html[data-flow="on"] .fl-md ul,
-html[data-flow="on"] .fl-md ol { margin: 12px 0; padding-left: 20px; }
-html[data-flow="on"] .fl-md ul { list-style: disc; }
-html[data-flow="on"] .fl-md ol { list-style: decimal; }
-html[data-flow="on"] .fl-md li { margin: 6px 0; padding-left: 4px; }
-html[data-flow="on"] .fl-md li > p { margin: 0; display: inline; }
-html[data-flow="on"] .fl-md li::marker { color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-md blockquote {
+html:root .fl-md ul,
+html:root .fl-md ol { margin: 12px 0; padding-left: 20px; }
+html:root .fl-md ul { list-style: disc; }
+html:root .fl-md ol { list-style: decimal; }
+html:root .fl-md li { margin: 6px 0; padding-left: 4px; }
+html:root .fl-md li > p { margin: 0; display: inline; }
+html:root .fl-md li::marker { color: var(--fl-fg-faint); }
+html:root .fl-md blockquote {
   margin: 16px 0;
   padding-left: 12px;
   border-left: 2px solid var(--fl-border);
   color: var(--fl-fg-sub);
 }
-html[data-flow="on"] .fl-md blockquote p { margin: 0; }
-html[data-flow="on"] .fl-md table {
+html:root .fl-md blockquote p { margin: 0; }
+html:root .fl-md table {
   display: block;
   max-width: 100%;
   margin: 16px 0;
@@ -459,28 +456,28 @@ html[data-flow="on"] .fl-md table {
   border-spacing: 0;
   font-size: var(--fl-fs);
 }
-html[data-flow="on"] .fl-md th,
-html[data-flow="on"] .fl-md td {
+html:root .fl-md th,
+html:root .fl-md td {
   padding: 8px 12px;
   border-bottom: 1px solid var(--fl-border);
   text-align: left;
   vertical-align: top;
   min-width: 64px;
 }
-html[data-flow="on"] .fl-md th { font-weight: 400; color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-md tr:hover td { background: var(--fl-border-soft); }
-html[data-flow="on"] .fl-md img { max-width: 100%; border-radius: var(--fl-r-lg); }
-html[data-flow="on"] .fl-md hr { margin: 16px 0; border: 0; border-top: 1px solid var(--fl-border); }
+html:root .fl-md th { font-weight: 400; color: var(--fl-fg-faint); }
+html:root .fl-md tr:hover td { background: var(--fl-border-soft); }
+html:root .fl-md img { max-width: 100%; border-radius: var(--fl-r-lg); }
+html:root .fl-md hr { margin: 16px 0; border: 0; border-top: 1px solid var(--fl-border); }
 /* 代码块外壳沿用公共增强器产出的结构，这里只把外形对齐 */
-html[data-flow="on"] .fl-md .hg-code {
+html:root .fl-md .hg-code {
   margin: 16px 0;
   border: 1px solid var(--fl-border);
   border-radius: var(--fl-r-xl);
   background: var(--fl-panel);
 }
-html[data-flow="on"] .fl-md .hg-code-head { padding: 8px 8px 0 12px; font-size: 12px; color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-md .hg-code pre { padding: 8px 12px 12px; background: none; }
-html[data-flow="on"] .fl-md .hg-code-copy {
+html:root .fl-md .hg-code-head { padding: 8px 8px 0 12px; font-size: 12px; color: var(--fl-fg-faint); }
+html:root .fl-md .hg-code pre { padding: 8px 12px 12px; background: none; }
+html:root .fl-md .hg-code-copy {
   border: 0;
   border-radius: var(--fl-r-md);
   background: none;
@@ -489,12 +486,12 @@ html[data-flow="on"] .fl-md .hg-code-copy {
   cursor: pointer;
   padding: 2px 8px;
 }
-html[data-flow="on"] .fl-md .hg-code-copy:hover { background: var(--fl-hover); color: var(--fl-fg); }
+html:root .fl-md .hg-code-copy:hover { background: var(--fl-hover); color: var(--fl-fg); }
 
 /* ---- 工作段：过程收进折叠组，头是一行（进行中写它此刻在干什么，做完了写汇总） ---- */
 
-html[data-flow="on"] .fl-seg { display: flex; flex-direction: column; }
-html[data-flow="on"] .fl-seghead {
+html:root .fl-seg { display: flex; flex-direction: column; }
+html:root .fl-seghead {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -511,50 +508,50 @@ html[data-flow="on"] .fl-seghead {
   cursor: pointer;
   overflow: hidden;
 }
-html[data-flow="on"] .fl-seghead > span {
+html:root .fl-seghead > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* 段头 = 图标、类别词、跟在后面的一段、展开箭头（进行中与做完了都是这一种，照 ZCode）：类别词不折行；
    后面那段是思考的摘要视口或者工具的摘要，撑开头的宽度、长了在它里面收 */
-html[data-flow="on"] .fl-seghead > .fl-segword { flex: none; white-space: nowrap; }
-html[data-flow="on"] .fl-seghead > .fl-segdetail { flex: 0 1 auto; min-width: 0; }
-html[data-flow="on"] .fl-seghead .fl-segdetail[hidden] { display: none; }
+html:root .fl-seghead > .fl-segword { flex: none; white-space: nowrap; }
+html:root .fl-seghead > .fl-segdetail { flex: 0 1 auto; min-width: 0; }
+html:root .fl-seghead .fl-segdetail[hidden] { display: none; }
 /* 进行中的段头「正在思考」的扫光沿用 .fl-flow 的动画，颜色跟头部的文字走（同思考行的头） */
-html[data-flow="on"] .fl-seghead .fl-segword.fl-flow {
+html:root .fl-seghead .fl-segword.fl-flow {
   background-image: linear-gradient(90deg, var(--fl-fg-sub) 0%,
       color-mix(in srgb, var(--fl-fg) 30%, transparent) 50%, var(--fl-fg-sub) 100%);
 }
 /* 段摊开着的时候头不带摘要：段里思考行自己的头上有 */
-html[data-flow="on"] .fl-seg:not(.closed) .fl-seghead .fl-segdetail.fl-thview { display: none; }
-html[data-flow="on"] .fl-seghead:hover { color: var(--fl-fg); }
-html[data-flow="on"] .fl-seghead > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
-html[data-flow="on"] .fl-seghead > i svg {
+html:root .fl-seg:not(.closed) .fl-seghead .fl-segdetail.fl-thview { display: none; }
+html:root .fl-seghead:hover { color: var(--fl-fg); }
+html:root .fl-seghead > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
+html:root .fl-seghead > i svg {
   width: 16px;
   height: 16px;
   color: var(--fl-fg-faint);
   opacity: .7;
 }
 /* 末位是展开箭头（照 ZCode）：收起朝右、展开朝下，平时不出，悬停才显 */
-html[data-flow="on"] .fl-seghead > i:last-child svg {
+html:root .fl-seghead > i:last-child svg {
   opacity: 0;
   transform: rotate(-90deg);
   transition: opacity .15s, transform .3s ease-in-out;
 }
-html[data-flow="on"] .fl-seghead:hover > i:last-child svg { opacity: .7; }
-html[data-flow="on"] .fl-seg:not(.closed) .fl-seghead > i:last-child svg { opacity: 1; transform: rotate(0deg); }
-html[data-flow="on"] .fl-segbody {
+html:root .fl-seghead:hover > i:last-child svg { opacity: .7; }
+html:root .fl-seg:not(.closed) .fl-seghead > i:last-child svg { opacity: 1; transform: rotate(0deg); }
+html:root .fl-segbody {
   display: grid;
   grid-template-rows: 1fr;
   transition: grid-template-rows .3s ease-in-out;
 }
-html[data-flow="on"] .fl-seg.closed .fl-segbody {
+html:root .fl-seg.closed .fl-segbody {
   grid-template-rows: 0fr;
   transition: grid-template-rows .3s ease-in-out;
 }
 /* 展开体相对折叠头缩进一级、左侧一条细导线（照 ZCode） */
-html[data-flow="on"] .fl-segbody > .fl-segin {
+html:root .fl-segbody > .fl-segin {
   min-height: 0;
   overflow: hidden;
   margin-top: 8px;
@@ -564,18 +561,18 @@ html[data-flow="on"] .fl-segbody > .fl-segin {
   transition: margin-top .3s ease-in-out;
 }
 /* 收起时上外边距和导线跟着收干净：留一点，头就和下面的结论隔出一段空白 */
-html[data-flow="on"] .fl-seg.closed .fl-segin { margin-top: 0; border-left-width: 0; }
-html[data-flow="on"] .fl-seg.heavy .fl-segin { transition: none; }
-html[data-flow="on"] .fl-seg.closed .fl-segin > * { content-visibility: hidden; }
+html:root .fl-seg.closed .fl-segin { margin-top: 0; border-left-width: 0; }
+html:root .fl-seg.heavy .fl-segin { transition: none; }
+html:root .fl-seg.closed .fl-segin > * { content-visibility: hidden; }
 /* 展开体很重时不做高度动画：动画期间每帧都要给整块内容排版，掉帧比没有动画更难看 */
-html[data-flow="on"] .fl-seg.heavy .fl-segbody { transition: none; }
+html:root .fl-seg.heavy .fl-segbody { transition: none; }
 /* 段里的条目彼此只隔 4px（照 ZCode 的工作项） */
-html[data-flow="on"] .fl-segin { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+html:root .fl-segin { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 
 /* ---- 工具行：无边框的一行摘要，点开才出详情 ---- */
 
-html[data-flow="on"] .fl-tool { display: flex; flex-direction: column; min-width: 0; }
-html[data-flow="on"] .fl-trow {
+html:root .fl-tool { display: flex; flex-direction: column; min-width: 0; }
+html:root .fl-trow {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -591,13 +588,13 @@ html[data-flow="on"] .fl-trow {
   cursor: pointer;
   min-width: 0;
 }
-html[data-flow="on"] .fl-trow:hover { color: var(--fl-fg); }
-html[data-flow="on"] .fl-trow > svg { width: 16px; height: 16px; flex: none; }
-html[data-flow="on"] .fl-trow > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
-html[data-flow="on"] .fl-trow > i svg { width: 16px; height: 16px; }
-html[data-flow="on"] .fl-tname { flex: none; white-space: nowrap; color: inherit; }
+html:root .fl-trow:hover { color: var(--fl-fg); }
+html:root .fl-trow > svg { width: 16px; height: 16px; flex: none; }
+html:root .fl-trow > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
+html:root .fl-trow > i svg { width: 16px; height: 16px; }
+html:root .fl-tname { flex: none; white-space: nowrap; color: inherit; }
 /* 摘要不撑满：后面的增删数、状态词贴着它排（照 ZCode），不甩到行尾最右 */
-html[data-flow="on"] .fl-ttext {
+html:root .fl-ttext {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -608,14 +605,14 @@ html[data-flow="on"] .fl-ttext {
   color: var(--fl-fg-sub);
 }
 /* 行里跟在类别词后面的普通文字（提问的「N 个问题」）：与类别词同字号同字体，次要色（照 ZCode） */
-html[data-flow="on"] .fl-tsub { flex: none; white-space: nowrap; color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-stat { flex: none; font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
-html[data-flow="on"] .fl-stat .add { color: var(--fl-add); }
-html[data-flow="on"] .fl-stat .del { color: var(--fl-del); margin-left: 4px; }
-html[data-flow="on"] .fl-tstate { flex: none; white-space: nowrap; font-size: 12px; color: var(--fl-fg-faint); }
+html:root .fl-tsub { flex: none; white-space: nowrap; color: var(--fl-fg-faint); }
+html:root .fl-stat { flex: none; font-family: var(--font-mono); font-size: 12px; white-space: nowrap; }
+html:root .fl-stat .add { color: var(--fl-add); }
+html:root .fl-stat .del { color: var(--fl-del); margin-left: 4px; }
+html:root .fl-tstate { flex: none; white-space: nowrap; font-size: 12px; color: var(--fl-fg-faint); }
 /* MCP 工具行：类别词后面是服务器的名字、再是这次调用的标题，都是次要色（照 ZCode）；标题太长省略 */
-html[data-flow="on"] .fl-tsrc { flex: none; white-space: nowrap; color: var(--fl-fg-sub); }
-html[data-flow="on"] .fl-ttitle {
+html:root .fl-tsrc { flex: none; white-space: nowrap; color: var(--fl-fg-sub); }
+html:root .fl-ttitle {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -624,11 +621,11 @@ html[data-flow="on"] .fl-ttitle {
   color: var(--fl-fg-sub);
 }
 /* 运行中的类别词扫光沿用 .fl-flow 的动画，颜色跟行上的文字走（同思考行与段头的「正在××」）；图标不动 */
-html[data-flow="on"] .fl-trow .fl-tname.fl-flow {
+html:root .fl-trow .fl-tname.fl-flow {
   background-image: linear-gradient(90deg, var(--fl-fg-sub) 0%,
       color-mix(in srgb, var(--fl-fg) 30%, transparent) 50%, var(--fl-fg-sub) 100%);
 }
-html[data-flow="on"] .fl-tool.fail .fl-tstate {
+html:root .fl-tool.fail .fl-tstate {
   color: var(--fl-del);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
@@ -636,8 +633,8 @@ html[data-flow="on"] .fl-tool.fail .fl-tstate {
 }
 /* ---- 子代理条目：单独成行，行首是头像，名字用身份色（照 ZCode 的 Agent 条目） ---- */
 
-html[data-flow="on"] .fl-agent { display: flex; flex-direction: column; min-width: 0; }
-html[data-flow="on"] .fl-arow {
+html:root .fl-agent { display: flex; flex-direction: column; min-width: 0; }
+html:root .fl-arow {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -653,15 +650,15 @@ html[data-flow="on"] .fl-arow {
   cursor: pointer;
   min-width: 0;
 }
-html[data-flow="on"] .fl-arow:hover .fl-atext { color: var(--fl-fg-sub); }
-html[data-flow="on"] .fl-aname {
+html:root .fl-arow:hover .fl-atext { color: var(--fl-fg-sub); }
+html:root .fl-aname {
   flex: none;
   max-width: 144px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-html[data-flow="on"] .fl-atext {
+html:root .fl-atext {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -670,7 +667,7 @@ html[data-flow="on"] .fl-atext {
   color: var(--fl-fg-faint);
   font-size: var(--fl-fs);
 }
-html[data-flow="on"] .fl-agent.fail .fl-tstate {
+html:root .fl-agent.fail .fl-tstate {
   color: var(--fl-del);
   text-decoration: underline dotted;
   text-underline-offset: 2px;
@@ -679,8 +676,8 @@ html[data-flow="on"] .fl-agent.fail .fl-tstate {
 
 /* 头像：一块圆角小方块加两只眼。机身色是身份（脚本按名字设 --fl-face-body），动作只作用于眼睛，
    机身始终静止；结果徽标垫一层页面底色，头像的颜色不从底下透出来 */
-html[data-flow="on"] .fl-facebox { flex: none; display: inline-flex; width: 16px; height: 16px; }
-html[data-flow="on"] .fl-face {
+html:root .fl-facebox { flex: none; display: inline-flex; width: 16px; height: 16px; }
+html:root .fl-face {
   --fl-face-eye: #fff;   /* 眼睛固定白色、不随主题前景色变：它压在按身份上色的机身上，任何机身色上对比都一样 */
   --fl-face-x: 0px;
   --fl-face-y: 0px;
@@ -689,28 +686,28 @@ html[data-flow="on"] .fl-face {
   height: 16px;
   overflow: visible;
 }
-html[data-flow="on"] .fl-face-eyes {
+html:root .fl-face-eyes {
   transform: translate(var(--fl-face-x), var(--fl-face-y));
   transition: transform 360ms ease-in-out;
 }
-html[data-flow="on"] .fl-face-lids { transform-box: fill-box; transform-origin: center; }
-html[data-flow="on"] .fl-face [data-eye] { display: none; }
-html[data-flow="on"] .fl-face[data-expression="dots"] [data-eye="dots"],
-html[data-flow="on"] .fl-face[data-expression="pill"] [data-eye="pill"],
-html[data-flow="on"] .fl-face[data-expression="happy"] [data-eye="happy"],
-html[data-flow="on"] .fl-face[data-expression="focused"] [data-eye="focused"],
-html[data-flow="on"] .fl-face[data-expression="sad"] [data-eye="sad"],
-html[data-flow="on"] .fl-face[data-expression="confused"] [data-eye="confused"] { display: inline; }
-html[data-flow="on"] .fl-face-closed { opacity: 0; }
+html:root .fl-face-lids { transform-box: fill-box; transform-origin: center; }
+html:root .fl-face [data-eye] { display: none; }
+html:root .fl-face[data-expression="dots"] [data-eye="dots"],
+html:root .fl-face[data-expression="pill"] [data-eye="pill"],
+html:root .fl-face[data-expression="happy"] [data-eye="happy"],
+html:root .fl-face[data-expression="focused"] [data-eye="focused"],
+html:root .fl-face[data-expression="sad"] [data-eye="sad"],
+html:root .fl-face[data-expression="confused"] [data-eye="confused"] { display: inline; }
+html:root .fl-face-closed { opacity: 0; }
 /* 眨眼与换脸：睁着的那组压扁淡出，同时闭眼的那组（单独画的横条）亮起来 */
-html[data-flow="on"] .fl-face[data-motion="blink"] .fl-face-lids {
+html:root .fl-face[data-motion="blink"] .fl-face-lids {
   animation: fl-face-blink var(--fl-face-blink-time, 230ms) ease-in-out var(--fl-face-blinks, 2);
 }
-html[data-flow="on"] .fl-face[data-motion="blink"] .fl-face-closed {
+html:root .fl-face[data-motion="blink"] .fl-face-closed {
   animation: fl-face-closed-blink var(--fl-face-blink-time, 230ms) ease-in-out var(--fl-face-blinks, 2);
 }
-html[data-flow="on"] .fl-face[data-motion="morph"] .fl-face-lids { animation: fl-face-morph 180ms ease-in-out; }
-html[data-flow="on"] .fl-face[data-motion="morph"] .fl-face-closed { animation: fl-face-closed-morph 180ms ease-in-out; }
+html:root .fl-face[data-motion="morph"] .fl-face-lids { animation: fl-face-morph 180ms ease-in-out; }
+html:root .fl-face[data-motion="morph"] .fl-face-closed { animation: fl-face-closed-morph 180ms ease-in-out; }
 @keyframes fl-face-blink {
   0%, 70%, 100% { transform: scaleY(1); opacity: 1; }
   35% { transform: scaleY(.333333); opacity: 0; }
@@ -728,8 +725,8 @@ html[data-flow="on"] .fl-face[data-motion="morph"] .fl-face-closed { animation: 
   40%, 50% { opacity: 1; }
 }
 /* 失败：上下漂浮、左右发抖；等待：三个点依次浮动 */
-html[data-flow="on"] .fl-face[data-motion="float"] .fl-face-bounce { animation: fl-face-float 600ms ease-in-out var(--fl-face-floats, 1); }
-html[data-flow="on"] .fl-face[data-motion="shake"] .fl-face-bounce { animation: fl-face-shake 90ms linear var(--fl-face-shakes, 3); }
+html:root .fl-face[data-motion="float"] .fl-face-bounce { animation: fl-face-float 600ms ease-in-out var(--fl-face-floats, 1); }
+html:root .fl-face[data-motion="shake"] .fl-face-bounce { animation: fl-face-shake 90ms linear var(--fl-face-shakes, 3); }
 @keyframes fl-face-float {
   0%, 100% { transform: translateY(0); }
   30% { transform: translateY(-.5px); }
@@ -740,23 +737,23 @@ html[data-flow="on"] .fl-face[data-motion="shake"] .fl-face-bounce { animation: 
   25% { transform: translate(-.9px, -.35px); }
   75% { transform: translate(.9px, .35px); }
 }
-html[data-flow="on"] .fl-face[data-motion="dots-wave"] [data-eye="dots"] circle { animation: fl-face-dot-float 500ms ease-in-out both; }
-html[data-flow="on"] .fl-face[data-motion="dots-wave"] [data-eye="dots"] circle:nth-child(2) { animation-delay: 200ms; }
-html[data-flow="on"] .fl-face[data-motion="dots-wave"] [data-eye="dots"] circle:nth-child(3) { animation-delay: 400ms; }
+html:root .fl-face[data-motion="dots-wave"] [data-eye="dots"] circle { animation: fl-face-dot-float 500ms ease-in-out both; }
+html:root .fl-face[data-motion="dots-wave"] [data-eye="dots"] circle:nth-child(2) { animation-delay: 200ms; }
+html:root .fl-face[data-motion="dots-wave"] [data-eye="dots"] circle:nth-child(3) { animation-delay: 400ms; }
 @keyframes fl-face-dot-float {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-1.5px); }
 }
 /* 结果徽标：做完是绿底勾，停止是灰底方块；其余时候整组不显示 */
-html[data-flow="on"] .fl-face-badge > * { display: none; }
-html[data-flow="on"] .fl-face[data-result="done"] .fl-face-badge-bg,
-html[data-flow="on"] .fl-face[data-result="stopped"] .fl-face-badge-bg { display: inline; fill: var(--fl-face-bg); }
-html[data-flow="on"] .fl-face[data-result="done"] .fl-face-badge-fill { display: inline; fill: var(--fl-add); }
-html[data-flow="on"] .fl-face[data-result="stopped"] .fl-face-badge-fill { display: inline; fill: var(--fl-fg-sub); }
-html[data-flow="on"] .fl-face[data-result="done"] .fl-face-badge-done { display: inline; stroke: #fff; }
-html[data-flow="on"] .fl-face[data-result="stopped"] .fl-face-badge-stopped { display: inline; fill: var(--bg-deep); }
+html:root .fl-face-badge > * { display: none; }
+html:root .fl-face[data-result="done"] .fl-face-badge-bg,
+html:root .fl-face[data-result="stopped"] .fl-face-badge-bg { display: inline; fill: var(--fl-face-bg); }
+html:root .fl-face[data-result="done"] .fl-face-badge-fill { display: inline; fill: var(--fl-add); }
+html:root .fl-face[data-result="stopped"] .fl-face-badge-fill { display: inline; fill: var(--fl-fg-sub); }
+html:root .fl-face[data-result="done"] .fl-face-badge-done { display: inline; stroke: #fff; }
+html:root .fl-face[data-result="stopped"] .fl-face-badge-stopped { display: inline; fill: var(--bg-deep); }
 /* 详情体：左导线缩进 */
-html[data-flow="on"] .fl-tbody {
+html:root .fl-tbody {
   margin: 8px 0 4px 8px;
   padding-left: 14px;
   border-left: 1px solid var(--fl-border);
@@ -767,8 +764,8 @@ html[data-flow="on"] .fl-tbody {
   font-size: 13px;
   color: var(--fl-fg-sub);
 }
-html[data-flow="on"] .fl-tbody[hidden] { display: none; }
-html[data-flow="on"] .fl-tout {
+html:root .fl-tbody[hidden] { display: none; }
+html:root .fl-tout {
   margin: 0;
   padding: 8px 10px;
   border-radius: var(--fl-r-md);
@@ -782,12 +779,12 @@ html[data-flow="on"] .fl-tout {
   max-height: 360px;
   overflow: auto;
 }
-html[data-flow="on"] .fl-tout.err { color: var(--fl-del); }
-html[data-flow="on"] .fl-tin { font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+html:root .fl-tout.err { color: var(--fl-del); }
+html:root .fl-tin { font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* diff 是一张圆角卡片（照 ZCode 的内联改动）：每行是「行号 | 文本」两格，长行就地换行。增删行靠底色和
    左缘的竖条区分，竖条画在盒子里，行号列不用另做对齐补偿。卡片限高内滚：整份写出的大文件画出来有
    好几百行，不许把后面的内容推远——限高写在卡片上，圆角与边框跟着内容一起滚 */
-html[data-flow="on"] .fl-tbody .h-diff {
+html:root .fl-tbody .h-diff {
   border: 1px solid var(--fl-border);
   border-radius: var(--fl-r-md);
   background: var(--fl-hover);
@@ -798,15 +795,15 @@ html[data-flow="on"] .fl-tbody .h-diff {
   max-height: 320px;
   overflow-y: auto;
 }
-html[data-flow="on"] .fl-tbody .h-diff > div { display: flex; align-items: baseline; padding: 0 10px 0 8px; }
-html[data-flow="on"] .fl-tbody .h-diff .d-ln { flex: none; width: 46px; margin-right: 10px; text-align: right; color: var(--fl-fg-faint); user-select: none; }
-html[data-flow="on"] .fl-tbody .h-diff .d-tx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-html[data-flow="on"] .fl-tbody .h-diff .d-add { color: var(--fl-fg); background: color-mix(in srgb, var(--fl-add) 12%, transparent); box-shadow: inset 3px 0 0 var(--fl-add); }
-html[data-flow="on"] .fl-tbody .h-diff .d-del { color: var(--fl-fg); background: color-mix(in srgb, var(--fl-del) 10%, transparent); box-shadow: inset 3px 0 0 var(--fl-del); }
-html[data-flow="on"] .fl-tbody .h-diff .d-del .d-tx { color: inherit; }
-html[data-flow="on"] .fl-tbody .h-diff .d-ctx { color: var(--fl-fg-sub); }
+html:root .fl-tbody .h-diff > div { display: flex; align-items: baseline; padding: 0 10px 0 8px; }
+html:root .fl-tbody .h-diff .d-ln { flex: none; width: 46px; margin-right: 10px; text-align: right; color: var(--fl-fg-faint); user-select: none; }
+html:root .fl-tbody .h-diff .d-tx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+html:root .fl-tbody .h-diff .d-add { color: var(--fl-fg); background: color-mix(in srgb, var(--fl-add) 12%, transparent); box-shadow: inset 3px 0 0 var(--fl-add); }
+html:root .fl-tbody .h-diff .d-del { color: var(--fl-fg); background: color-mix(in srgb, var(--fl-del) 10%, transparent); box-shadow: inset 3px 0 0 var(--fl-del); }
+html:root .fl-tbody .h-diff .d-del .d-tx { color: inherit; }
+html:root .fl-tbody .h-diff .d-ctx { color: var(--fl-fg-sub); }
 /* 输入被截过的说明：卡片顶上的一行小字 */
-html[data-flow="on"] .fl-tbody .h-diff .d-cut {
+html:root .fl-tbody .h-diff .d-cut {
   display: block;
   padding: 4px 10px 6px;
   margin-bottom: 4px;
@@ -816,16 +813,16 @@ html[data-flow="on"] .fl-tbody .h-diff .d-cut {
   text-align: center;
 }
 /* 折叠提示、多处编辑的「第几处」与片段之间的空隔 */
-html[data-flow="on"] .fl-tbody .h-diff .d-info,
-html[data-flow="on"] .fl-tbody .h-diff .d-head { display: block; padding: 2px 10px; text-align: center; color: var(--fl-fg-faint); opacity: 1; }
-html[data-flow="on"] .fl-tbody .h-diff .d-sep { display: block; height: 8px; padding: 0; }
+html:root .fl-tbody .h-diff .d-info,
+html:root .fl-tbody .h-diff .d-head { display: block; padding: 2px 10px; text-align: center; color: var(--fl-fg-faint); opacity: 1; }
+html:root .fl-tbody .h-diff .d-sep { display: block; height: 8px; padding: 0; }
 /* ---- 待办条目：单独成行，点开是整张清单（照 ZCode 的待办条目） ---- */
 
-html[data-flow="on"] .fl-todocur { font-family: var(--font-ui); font-size: var(--fl-fs); color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-todocount { color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-todoitem > .fl-trow > i:last-child svg { transition: transform 160ms ease; }
-html[data-flow="on"] .fl-todoitem.open > .fl-trow > i:last-child svg { transform: rotate(180deg); }
-html[data-flow="on"] .fl-todo-row {
+html:root .fl-todocur { font-family: var(--font-ui); font-size: var(--fl-fs); color: var(--fl-fg-faint); }
+html:root .fl-todocount { color: var(--fl-fg-faint); }
+html:root .fl-todoitem > .fl-trow > i:last-child svg { transition: transform 160ms ease; }
+html:root .fl-todoitem.open > .fl-trow > i:last-child svg { transform: rotate(180deg); }
+html:root .fl-todo-row {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -834,32 +831,32 @@ html[data-flow="on"] .fl-todo-row {
   font-size: 13px;
   line-height: 1.5;
 }
-html[data-flow="on"] .fl-todo-ico { flex: none; display: inline-flex; width: 14px; height: 14px; margin-top: 2px; }
-html[data-flow="on"] .fl-todo-ico svg { width: 14px; height: 14px; }
-html[data-flow="on"] .fl-todo-txt { min-width: 0; overflow-wrap: anywhere; color: var(--fl-fg-sub); }
+html:root .fl-todo-ico { flex: none; display: inline-flex; width: 14px; height: 14px; margin-top: 2px; }
+html:root .fl-todo-ico svg { width: 14px; height: 14px; }
+html:root .fl-todo-txt { min-width: 0; overflow-wrap: anywhere; color: var(--fl-fg-sub); }
 /* 做完的绿勾划掉，进行中的箭头是正文色，没做的空心圆最淡 */
-html[data-flow="on"] .fl-todo-row.completed .fl-todo-ico { color: var(--fl-add); }
-html[data-flow="on"] .fl-todo-row.completed .fl-todo-txt { color: var(--fl-fg-faint); text-decoration: line-through; }
-html[data-flow="on"] .fl-todo-row.in_progress .fl-todo-ico,
-html[data-flow="on"] .fl-todo-row.in_progress .fl-todo-txt { color: var(--fl-fg); }
-html[data-flow="on"] .fl-todo-row.pending .fl-todo-ico { color: var(--fl-fg-faint); }
+html:root .fl-todo-row.completed .fl-todo-ico { color: var(--fl-add); }
+html:root .fl-todo-row.completed .fl-todo-txt { color: var(--fl-fg-faint); text-decoration: line-through; }
+html:root .fl-todo-row.in_progress .fl-todo-ico,
+html:root .fl-todo-row.in_progress .fl-todo-txt { color: var(--fl-fg); }
+html:root .fl-todo-row.pending .fl-todo-ico { color: var(--fl-fg-faint); }
 /* 提问的展开体（照 ZCode）：每个问题一段——问题是正文色，答案是次要色 */
-html[data-flow="on"] .fl-ask-q { display: flex; flex-direction: column; gap: 4px; }
-html[data-flow="on"] .fl-ask-q > p { margin: 0; }
-html[data-flow="on"] .fl-ask-qtext { color: var(--fl-fg); font-weight: 500; font-size: var(--fl-fs); }
-html[data-flow="on"] .fl-ask-ans { color: var(--fl-fg-faint); font-size: var(--fl-fs); }
+html:root .fl-ask-q { display: flex; flex-direction: column; gap: 4px; }
+html:root .fl-ask-q > p { margin: 0; }
+html:root .fl-ask-qtext { color: var(--fl-fg); font-weight: 500; font-size: var(--fl-fs); }
+html:root .fl-ask-ans { color: var(--fl-fg-faint); font-size: var(--fl-fs); }
 
 /* 查阅统计组：一行汇总，展开是左导线里的各行；行末的箭头与别的折叠一致 */
-html[data-flow="on"] .fl-qgroup > .fl-trow > i:first-child { color: var(--fl-blue); }
-html[data-flow="on"] .fl-qgroup > .fl-trow > i:last-child svg {
+html:root .fl-qgroup > .fl-trow > i:first-child { color: var(--fl-blue); }
+html:root .fl-qgroup > .fl-trow > i:last-child svg {
   color: var(--fl-fg-faint);
   opacity: 0;
   transform: rotate(-90deg);
   transition: opacity .15s, transform .3s ease-in-out;
 }
-html[data-flow="on"] .fl-qgroup > .fl-trow:hover > i:last-child svg { opacity: .7; }
-html[data-flow="on"] .fl-qgroup:has(> .fl-qbody) > .fl-trow > i:last-child svg { opacity: 1; transform: rotate(0deg); }
-html[data-flow="on"] .fl-qbody {
+html:root .fl-qgroup > .fl-trow:hover > i:last-child svg { opacity: .7; }
+html:root .fl-qgroup:has(> .fl-qbody) > .fl-trow > i:last-child svg { opacity: 1; transform: rotate(0deg); }
+html:root .fl-qbody {
   margin: 8px 0 4px 8px;
   padding-left: 16px;
   border-left: 1px solid var(--fl-border);
@@ -867,12 +864,12 @@ html[data-flow="on"] .fl-qbody {
   flex-direction: column;
   gap: 8px;
 }
-html[data-flow="on"] .fl-qbody[hidden] { display: none; }
+html:root .fl-qbody[hidden] { display: none; }
 
 /* ---- 思考：默认收起 ---- */
 
-html[data-flow="on"] .fl-think { display: flex; flex-direction: column; min-width: 0; }
-html[data-flow="on"] .fl-thead {
+html:root .fl-think { display: flex; flex-direction: column; min-width: 0; }
+html:root .fl-thead {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -886,26 +883,26 @@ html[data-flow="on"] .fl-thead {
   text-align: left;
   cursor: pointer;
 }
-html[data-flow="on"] .fl-thead:hover { color: var(--fl-fg); }
-html[data-flow="on"] .fl-thead > svg { width: 16px; height: 16px; flex: none; }
-html[data-flow="on"] .fl-thead > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
-html[data-flow="on"] .fl-thead > i svg { width: 16px; height: 16px; }
+html:root .fl-thead:hover { color: var(--fl-fg); }
+html:root .fl-thead > svg { width: 16px; height: 16px; flex: none; }
+html:root .fl-thead > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
+html:root .fl-thead > i svg { width: 16px; height: 16px; }
 /* 末位是展开箭头：收起朝右、展开朝下，平时不出，悬停才显 */
-html[data-flow="on"] .fl-thead > i:last-child svg { opacity: 0; transform: rotate(-90deg); transition: opacity .15s, transform .3s ease-in-out; }
-html[data-flow="on"] .fl-think:hover .fl-thead > i:last-child svg { opacity: .7; }
-html[data-flow="on"] .fl-think.open .fl-thead > i:last-child svg { opacity: 1; transform: rotate(0deg); }
-html[data-flow="on"] .fl-thead .fl-thdur { flex: none; white-space: nowrap; color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-thead .fl-thword { flex: none; white-space: nowrap; }
+html:root .fl-thead > i:last-child svg { opacity: 0; transform: rotate(-90deg); transition: opacity .15s, transform .3s ease-in-out; }
+html:root .fl-think:hover .fl-thead > i:last-child svg { opacity: .7; }
+html:root .fl-think.open .fl-thead > i:last-child svg { opacity: 1; transform: rotate(0deg); }
+html:root .fl-thead .fl-thdur { flex: none; white-space: nowrap; color: var(--fl-fg-faint); }
+html:root .fl-thead .fl-thword { flex: none; white-space: nowrap; }
 /* 「正在思考」的扫光沿用 .fl-flow 的动画，颜色跟头部的文字走 */
-html[data-flow="on"] .fl-thead .fl-thword.fl-flow {
+html:root .fl-thead .fl-thword.fl-flow {
   background-image: linear-gradient(90deg, var(--fl-fg-sub) 0%,
       color-mix(in srgb, var(--fl-fg) 30%, transparent) 50%, var(--fl-fg-sub) 100%);
 }
-html[data-flow="on"] .fl-thead .fl-thdur[hidden],
-html[data-flow="on"] .fl-thead .fl-thview[hidden] { display: none; }
+html:root .fl-thead .fl-thdur[hidden],
+html:root .fl-thead .fl-thview[hidden] { display: none; }
 /* 摘要的单行视口（照 ZCode）：流出中的思考显示它最后一个非空行，比视口长了就推到末尾——最新的字
    始终看得见 */
-html[data-flow="on"] .fl-thview {
+html:root .fl-thview {
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
@@ -914,13 +911,13 @@ html[data-flow="on"] .fl-thview {
   color: var(--fl-fg-faint);
 }
 /* 比视口长了：两端各 16px 渐隐 */
-html[data-flow="on"] .fl-thview.over {
+html:root .fl-thview.over {
   -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
           mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
 }
-html[data-flow="on"] .fl-thsum { display: inline-block; white-space: nowrap; }
+html:root .fl-thsum { display: inline-block; white-space: nowrap; }
 /* 换行：新的一行从下面进来、旧的一行向上出去。退出的那一行脱离排版、叠在原位 */
-html[data-flow="on"] .fl-thsum.out {
+html:root .fl-thsum.out {
   position: absolute;
   left: 0;
   top: 0;
@@ -928,9 +925,9 @@ html[data-flow="on"] .fl-thsum.out {
   transform: translateY(-.8em);
   transition: transform .3s, opacity .3s;
 }
-html[data-flow="on"] .fl-thsum.in0 { opacity: 0; transform: translateY(.8em); }
-html[data-flow="on"] .fl-thsum.in { opacity: 1; transform: none; transition: transform .3s, opacity .3s; }
-html[data-flow="on"] .fl-thbody {
+html:root .fl-thsum.in0 { opacity: 0; transform: translateY(.8em); }
+html:root .fl-thsum.in { opacity: 1; transform: none; transition: transform .3s, opacity .3s; }
+html:root .fl-thbody {
   margin-top: 12px;
   margin-left: 8px;
   padding-left: 16px;
@@ -943,11 +940,11 @@ html[data-flow="on"] .fl-thbody {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-html[data-flow="on"] .fl-thbody[hidden] { display: none; }
+html:root .fl-thbody[hidden] { display: none; }
 
 /* ---- 运行指示：回合还在跑的时候顶在回合尾 ---- */
 
-html[data-flow="on"] .fl-live {
+html:root .fl-live {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -955,27 +952,27 @@ html[data-flow="on"] .fl-live {
   color: var(--fl-fg-sub);
   font-size: var(--fl-fs);
 }
-html[data-flow="on"] .fl-orbs { display: inline-flex; gap: 3px; align-items: center; width: 16px; height: 16px; }
-html[data-flow="on"] .fl-orbs i {
+html:root .fl-orbs { display: inline-flex; gap: 3px; align-items: center; width: 16px; height: 16px; }
+html:root .fl-orbs i {
   width: 4px;
   height: 4px;
   border-radius: 50%;
   background: currentColor;
   animation: fl-orb 1.2s ease-in-out infinite;
 }
-html[data-flow="on"] .fl-orbs i:nth-child(2) { animation-delay: .15s; }
-html[data-flow="on"] .fl-orbs i:nth-child(3) { animation-delay: .3s; }
-html[data-flow="on"] .fl-live time {
+html:root .fl-orbs i:nth-child(2) { animation-delay: .15s; }
+html:root .fl-orbs i:nth-child(3) { animation-delay: .3s; }
+html:root .fl-live time {
   font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--fl-fg-faint);
 }
 /* 占位文案：回合刚开始、一个字还没出的时候 */
-html[data-flow="on"] .fl-live .fl-ph { color: var(--fl-fg-faint); }
+html:root .fl-live .fl-ph { color: var(--fl-fg-faint); }
 
 /* 回到最新：贴着输入卡上沿居中的圆钮（位置由公共的滚动监听控制显隐） */
-html[data-flow="on"] .hg-jumpbtm {
+html:root .hg-jumpbtm {
   right: auto;
   left: 50%;
   bottom: 10px;
@@ -991,7 +988,7 @@ html[data-flow="on"] .hg-jumpbtm {
 
 /* ---- 动效 ---- */
 
-html[data-flow="on"] .fl-flow {
+html:root .fl-flow {
   background-image: linear-gradient(90deg, var(--fl-fg) 0%,
       color-mix(in srgb, var(--fl-fg) 22%, transparent) 50%, var(--fl-fg) 100%);
   background-size: 300% 100%;
@@ -1009,29 +1006,29 @@ html[data-flow="on"] .fl-flow {
   50% { transform: translateX(6px); opacity: .25; }
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-flow="on"] .fl-flow,
-  html[data-flow="on"] .fl-orbs i { animation: none; }
-  html[data-flow="on"] .fl-segbody,
-  html[data-flow="on"] .fl-seg.closed .fl-segbody,
-  html[data-flow="on"] .fl-seghead svg,
-  html[data-flow="on"] .fl-thsum,
-  html[data-flow="on"] .fl-face-eyes,
-  html[data-flow="on"] .fl-todoitem > .fl-trow > i:last-child svg,
-  html[data-flow="on"] .fl-user.longfold .fl-bubble { transition: none; }
+  html:root .fl-flow,
+  html:root .fl-orbs i { animation: none; }
+  html:root .fl-segbody,
+  html:root .fl-seg.closed .fl-segbody,
+  html:root .fl-seghead svg,
+  html:root .fl-thsum,
+  html:root .fl-face-eyes,
+  html:root .fl-todoitem > .fl-trow > i:last-child svg,
+  html:root .fl-user.longfold .fl-bubble { transition: none; }
   /* 头像：动作归零——表情本身照状态显示，它是信息不是装饰 */
-  html[data-flow="on"] .fl-face [data-eye="dots"] circle,
-  html[data-flow="on"] .fl-face-lids,
-  html[data-flow="on"] .fl-face-closed,
-  html[data-flow="on"] .fl-face-bounce { animation: none; }
+  html:root .fl-face [data-eye="dots"] circle,
+  html:root .fl-face-lids,
+  html:root .fl-face-closed,
+  html:root .fl-face-bounce { animation: none; }
 }
 
 /* ---- 子代理窗格：同一套会话流画在右侧分屏的窗格里。滚动容器是窗格自己的（.hg-sub-msgs，窄），这里只管多出来的
    那两样——头上一行是谁、什么状态；过程一行都没有时的那一句——和窄容器里的边距 ---- */
 
-html[data-flow="on"] .fl-sub { display: flex; flex-direction: column; min-height: 100%; }
-html[data-flow="on"] .hg-sub-msgs .fl-col { padding: 0 2px 16px; }
-html[data-flow="on"] .hg-sub-msgs .fl-loading { margin: 24px auto; }
-html[data-flow="on"] .fl-subhead {
+html:root .fl-sub { display: flex; flex-direction: column; min-height: 100%; }
+html:root .hg-sub-msgs .fl-col { padding: 0 2px 16px; }
+html:root .hg-sub-msgs .fl-loading { margin: 24px auto; }
+html:root .fl-subhead {
   /* 吸顶：窗格贴着底打开，不吸顶就看不到它是谁、什么状态 */
   position: sticky;
   top: 0;
@@ -1046,7 +1043,7 @@ html[data-flow="on"] .fl-subhead {
   color: var(--fl-fg-sub);
 }
 /* 吸顶之后内容从它底下冒出来：底下渐隐一截 */
-html[data-flow="on"] .fl-subhead::after {
+html:root .fl-subhead::after {
   content: '';
   position: absolute;
   left: 0;
@@ -1056,7 +1053,7 @@ html[data-flow="on"] .fl-subhead::after {
   background: linear-gradient(var(--bg), transparent);
   pointer-events: none;
 }
-html[data-flow="on"] .fl-subava {
+html:root .fl-subava {
   flex: none;
   width: 18px;
   height: 18px;
@@ -1068,18 +1065,18 @@ html[data-flow="on"] .fl-subava {
   font-size: 11px;
   font-weight: 600;
 }
-html[data-flow="on"] .fl-subty { flex: none; font-weight: 600; color: var(--fl-fg); }
-html[data-flow="on"] .fl-subdesc { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-flow="on"] .fl-subst { flex: none; margin-left: auto; color: var(--fl-fg-faint); }
-html[data-flow="on"] .fl-subhead.run .fl-subst { color: var(--accent); }
-html[data-flow="on"] .fl-subhead.fail .fl-subst { color: var(--h-err); }
-html[data-flow="on"] .fl-submodel {
+html:root .fl-subty { flex: none; font-weight: 600; color: var(--fl-fg); }
+html:root .fl-subdesc { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html:root .fl-subst { flex: none; margin-left: auto; color: var(--fl-fg-faint); }
+html:root .fl-subhead.run .fl-subst { color: var(--accent); }
+html:root .fl-subhead.fail .fl-subst { color: var(--h-err); }
+html:root .fl-submodel {
   flex: none;
   font-size: 11px;
   color: var(--fl-fg-faint);
   font-family: var(--font-mono);
 }
-html[data-flow="on"] .fl-subnote {
+html:root .fl-subnote {
   align-self: center;
   margin: 12px auto 20px;
   padding: 4px 12px;
