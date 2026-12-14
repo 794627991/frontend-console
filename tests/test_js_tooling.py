@@ -690,6 +690,10 @@ NODE_TEST_FILES = [
     # 真渲染（react-dom/server 的服务端渲染 + 真 markdown-it），投影仓库 / 事件流 / 取页接口 / 时钟换成假的。
     # 这台机器没有 python 时整份跳过（skipped 必须为 0 才算过）。带对照
     "tests/js/big-session.test.mjs",
+    # 团队的两张卡（harness/flow/teamcard.js 的视图算法与 items.jsx 的 CardRow / TeamCard）：附件的一句话、各岗位状态一样
+    # 就合写、正文长了先收着；画出来的样子（头、状态、正文、原因、「查看完整过程」带成员的会话号、长正文的展开记在视图
+    # 记忆里、并进回合不随过程折叠、标记都成文字、没有彩色 emoji）。纯函数与组件都按 ES 模块加载真的来测，带变异对照
+    "tests/js/flow-teamcard.test.mjs",
     # 会话流的视图记忆（harness/flow/viewmem.js 与 memory.js）：按会话各存一份、超了上限挤掉最久没看的；段、思考、
     # 工具详情、查阅组、待办的开合规则与默认值；变了才通知；订阅者抛错不伤。直接按 ES 模块加载真的它来测，带变异对照
     "tests/js/flow-viewmem.test.mjs",

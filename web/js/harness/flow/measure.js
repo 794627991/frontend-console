@@ -31,13 +31,25 @@ export function rowHeight(heights, units, fallback) {
 
 /** 回合估多高（返回「给一个单元、回它估的高度」的函数）：量过的按量到的，没量过的按它的行数。一个单元是一整轮，
  *  按一屏估的话上千行的回合会估矮几十倍：跳到窗口之外的回合时，按估高算出来的位置差出十来万像素，目标根本
- *  挂不到页面上。最小值 minH 是连视口都还量不出来时的底。 */
-export function sizeEstimate(heights, units, minH) {
+ *  挂不到页面上。最小值 minH 是连视口都还量不出来时的底。
+ *  est 是视图记忆里「没量过的回合估过多高」那一份（按回合号；不给就每次现算）：给了，没量过的回合就估一次就定，量到
+ *  真高才换，行数变了才重估。平均行高是随量过的回合变的——每量到一个新回合、每点开一颗按钮它都变；不记的话手里几百个
+ *  没量过的回合跟着一起伸缩：点开一颗编辑行，上面能长出一千多像素，收起又缩回去，滚动位置被夹到底（用户报「任意编辑
+ *  点击收起，在点击展开，直接跳底」）。 */
+export function sizeEstimate(heights, units, minH, est) {
   const row = rowHeight(heights, units, ROW_HEIGHT);
   return (u) => {
     const h = u && heights.get(u.key);
     if (h > 0) return h;
-    return Math.max(minH, ((u && u.rows && u.rows.length) || 0) * row);
+    const rows = (u && u.rows && u.rows.length) || 0;
+    const px = Math.max(minH, rows * row);
+    if (!u || !est) return px;
+    const old = est.get(u.key);
+    if (old && old.rows === rows) return old.px;
+    est.delete(u.key);
+    est.set(u.key, { rows, px });
+    if (est.size > HEIGHT_CACHE_MAX) est.delete(est.keys().next().value);
+    return px;
   };
 }
 
@@ -58,15 +70,18 @@ export function seekTo(hist, heights, nearIndex, targetIndex, nearTop) {
   return nearTop + rowsBetween(hist, nearIndex, targetIndex) * rowHeight(heights, hist, ROW_HEIGHT);
 }
 
-/** 量一个占位行：观察记录带了尺寸就用它，没有就现量。 */
-function heightOf(el, entry) {
-  const box = entry && entry.borderBoxSize && entry.borderBoxSize[0];
-  return Math.round(box ? box.blockSize : el.getBoundingClientRect().height);
+/** 量一个占位行多高：只取布局高度。占位行是靠位移排到位的，boundingClientRect 量的是位移之后的盒子——浏览器按 32 位
+ *  浮点算，位移到几千像素外时差出千分之一像素上下，一行恰好半像素高（1311.5）就会量成 1311 或 1312，位移的小数部分一变
+ *  就换一个数。时间线把它当成「高度变了」：重排、再量又变了，量与重画一层层嵌下去，直到 React 放弃整棵树（用户报
+ *  「鼠标滚轮快速翻滚，整个会话全部消失」）。offsetHeight 与位移无关。观察记录带的尺寸也不取：同一个数只许有一种量法，
+ *  两条路各量各的会在两个值之间来回。 */
+function heightOf(el) {
+  return el.offsetHeight;
 }
 
 /** 虚拟器挂载占位行时量的那一下：量到有效高度就记到它自己的回合上，返回高度。 */
-export function measureItem(el, entry, heights) {
-  const h = heightOf(el, entry);
+export function measureItem(el, heights) {
+  const h = heightOf(el);
   const key = el.dataset ? el.dataset.key : '';
   if (key && h > 0) remember(heights, key, h);
   return h;
@@ -79,7 +94,7 @@ export function applySizes(items, heights, notify) {
   let changed = 0;
   for (const it of items) {
     const el = it.target || it;
-    const h = heightOf(el, it.target ? it : null);
+    const h = heightOf(el);
     const key = el.dataset ? el.dataset.key : '';
     const i = Number(el.dataset ? el.dataset.index : NaN);
     if (!key || !(h > 0) || !Number.isInteger(i)) continue;

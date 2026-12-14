@@ -80,6 +80,7 @@ js/harness/flow/items.js
 js/harness/flow/kit.js
 js/harness/flow/landing.js
 js/harness/flow/ledger.js
+js/harness/flow/loading.js
 js/harness/flow/mdstream.js
 js/harness/flow/measure.js
 js/harness/flow/memory.js
@@ -92,6 +93,7 @@ js/harness/flow/reading.js
 js/harness/flow/scrolling.js
 js/harness/flow/subflow.js
 js/harness/flow/subshape.js
+js/harness/flow/teamcard.js
 js/harness/flow/text.js
 js/harness/flow/timeline.js
 js/harness/flow/toolmeta.js

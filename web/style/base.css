@@ -2007,11 +2007,12 @@ html {
 .hg-flowwrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }   /* 气泡上限减半（保留） */
 /* 回合导航轨（ZCode ConversationTurnNavigator 同款）——flowwrap
    左缘竖向刻度轨：每条用户提问一枚刻度，悬停 title 预览、点击跳转（未渲染
-   回合先扩窗再定位），当前视口回合高亮 + 轨自滚跟随；≥2 回合才显示 */
+   回合先扩窗再定位），当前视口回合高亮（冒出可见范围才滚入）；装不下时在轨自己的滚动区里滚、
+   不露滚动条（刻度在 flow.css）；≥2 回合才显示 */
 .hg-rail { position: absolute; left: 3px; top: 50%; transform: translateY(-50%);
   max-height: calc(100% - 5rem); width: 24px; z-index: 4;
   display: none; flex-direction: column; gap: 0; padding: 4px 0;
-  overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+  overflow: hidden; }
 /* 一键跳底浮动钮——离底 >350px 浮现（.show），贴底隐藏。
    别做幽灵态（用户定调「丑，修！」）：半透明底+淡描边+细文字箭头对比度低、
    观感单薄且图标/描边双色不一致；用实底 accent 填充 + 粗描边 SVG 箭头 +

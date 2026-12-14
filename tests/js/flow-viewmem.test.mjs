@@ -27,8 +27,6 @@ const badMem = (from, to) => mutantOf(MEM, 'harness/flow/memory.js', from, to);
 let n = 0;
 const sid = () => 'vm-test-' + (++n);
 const seg = (key, open) => ({ type: 'work', key, open, items: [{ type: 'think' }] });
-const row = (rowId, extra) => Object.assign({ rowId, endedAt: 9, tool: 'Edit' }, extra);
-const unit = (running) => ({ running, items: [] });
 
 // ---- memory.js ----
 
@@ -36,8 +34,8 @@ test('记忆按会话各存一份：同一个会话取到同一份；形状是�
   const a = mem.sessionMemory(sid());
   assert.equal(mem.sessionMemory('vm-shape'), mem.sessionMemory('vm-shape'));
   assert.notEqual(mem.sessionMemory(sid()), a, '别的会话是另一份');
-  assert.deepEqual(Object.keys(a).sort(), ['fold', 'groups', 'heights', 'open', 'read', 'think', 'todo', 'tools']);
-  assert.ok(a.open instanceof Map && a.tools instanceof Map && a.heights instanceof Map);
+  assert.deepEqual(Object.keys(a).sort(), ['est', 'fold', 'groups', 'heights', 'hist', 'open', 'read', 'think', 'todo', 'tools']);
+  assert.ok(a.open instanceof Map && a.hist instanceof Map && a.tools instanceof Map && a.heights instanceof Map && a.est instanceof Map);
   assert.ok(a.think instanceof Set && a.groups instanceof Set && a.todo instanceof Set && a.fold instanceof Set);
   assert.equal(a.read, null);
 });
@@ -99,47 +97,54 @@ test('过程段此刻摊开着没有：用户点过的听用户的，没点过�
   assert.equal(bad.segOpen(m, seg('a', true)), true, '对照自己失效了：不看点过的时默认摊开就摊');
 });
 
-test('这个回合的过程现在摊开着没有：有摊开的段才算', () => {
+test('回合的「已工作」收得起来吗、此刻摊开着没有：在跑、出了事、没有结论的收不起来（都摊开）；收得起来的做完后默认收着，点过的听用户；子代理窗格里一律不收', async () => {
+  const done = (extra) => Object.assign({ key: 't1', running: false, abnormal: false, final: {}, histCount: 3 }, extra);
   const m = mem.sessionMemory(sid());
-  assert.equal(vmMod.workOpen(m, { items: [seg('a', false), { type: 'text' }] }), false);
-  assert.equal(vmMod.workOpen(m, { items: [seg('a', false), seg('b', true)] }), true);
-  m.open.set('a', true);
-  assert.equal(vmMod.workOpen(m, { items: [seg('a', false)] }), true, '点开的也算');
-  assert.equal(vmMod.workOpen(m, { items: [] }), false);
-  assert.equal(vmMod.workOpen(m, {}), false, '没有条目的回合不抛');
+  assert.equal(vmMod.histFoldable(done()), true, '做完、没出事、有结论、结论之前有东西');
+  assert.equal(vmMod.histOpen(m, done()), false, '做完、没点过：收着');
+  m.hist.set('t1', true);
+  assert.equal(vmMod.histOpen(m, done()), true, '点开的听用户');
+  m.hist.set('t1', false);
+  assert.equal(vmMod.histOpen(m, done()), false, '点成收起的');
+  const SUB = { agent: 'a', type: 'Task' };
+  assert.equal(vmMod.histFoldable(done(), SUB), false, '子代理窗格里收不起来');
+  assert.equal(vmMod.histOpen(m, done(), SUB), true, '窗格里摊开');
+  for (const [label, extra] of [['在跑', { running: true }], ['出了事', { abnormal: true }], ['没有结论', { final: null }],
+    ['结论之前什么都没有', { histCount: 0 }]]) {
+    assert.equal(vmMod.histFoldable(done(extra)), false, label + '：收不起来');
+    assert.equal(vmMod.histOpen(mem.sessionMemory(sid()), done(extra)), true, label + '：摊开');
+  }
+  // 对照一：在跑的也算收得起来
+  const live = await badVm("  return !sub && !unit.running && !unit.abnormal && !!unit.final && unit.histCount > 0;\n",
+    "  return !sub && !unit.abnormal && !!unit.final && unit.histCount > 0;\n");
+  assert.equal(live.histFoldable(done({ running: true })), true, '对照自己失效了：在跑的也收得起来');
+  // 对照二：子代理窗格里也收
+  const anyWhere = await badVm("  return !sub && !unit.running", "  return !unit.running");
+  assert.equal(anyWhere.histFoldable(done(), SUB), true, '对照自己失效了：窗格里也收得起来');
+  // 对照三：做完之后默认摊开
+  const defaultOpen = await badVm("  return mem.hist.get(unit.key) === true;\n", "  return mem.hist.get(unit.key) !== false;\n");
+  assert.equal(defaultOpen.histOpen(mem.sessionMemory(sid()), done()), true, '对照自己失效了：没点过也摊开');
 });
 
-test('工具行的详情此刻该不该在：跑着的不出；做完的回合收着；进行中的回合里只有改动的详情默认摊开', async () => {
+test('工具行的详情此刻该不该在：没点过的一律收着，进行中的回合里改动的也一样；点过的听用户', async () => {
   const m = mem.sessionMemory(sid());
-  const diff = { kind: 'diff' }, bash = { kind: 'bash' };
-  assert.equal(vmMod.toolOpen(m, 1, row(1, { endedAt: undefined }), unit(true), diff), false, '还在跑：不出详情');
-  assert.equal(vmMod.toolOpen(m, 1, row(1), unit(true), bash), false, '在跑的回合里命令照旧收着');
-  assert.equal(vmMod.toolOpen(m, 1, row(1), unit(true), diff), true, '在跑的回合里改动的详情摊开');
-  assert.equal(vmMod.toolOpen(m, 1, row(1), unit(false), diff), false, '回合做完：改动的详情跟着收起');
+  assert.equal(vmMod.toolOpen(m, 1), false, '没点过：收着');
+  assert.equal(vmMod.toolOpen(m, 77), false, '连这一行都没见过：收着');
   m.tools.set(1, true);
-  assert.equal(vmMod.toolOpen(m, 1, row(1), unit(false), bash), true, '点过的听用户');
+  assert.equal(vmMod.toolOpen(m, 1), true, '点开的听用户');
   m.tools.set(2, false);
-  assert.equal(vmMod.toolOpen(m, 2, row(2), unit(true), diff), false, '点成收起的，默认摊开也不摊');
-  // 对照：去掉「跑着的不出」
-  const noRun = await badVm("  if (!row.endedAt) return false;\n", '');
-  assert.equal(noRun.toolOpen(mem.sessionMemory(sid()), 1, row(1, { endedAt: undefined }), unit(true), diff), true,
-    '对照自己失效了：不拦跑着的时它按 diff 摊开');
-  assert.equal(noRun.toolOpen(mem.sessionMemory(sid()), 1, row(1, { endedAt: undefined }), unit(true), bash), false);
-  assert.equal(noRun.toolOpen(mem.sessionMemory(sid()), 1, row(1, { endedAt: undefined }), unit(false), diff), false);
-  // 对照：进行中的条件写反（回合做完才摊开）
-  const flip = await badVm("  return unit.running && cfg.kind === 'diff';\n", "  return !unit.running && cfg.kind === 'diff';\n");
-  assert.equal(flip.toolOpen(mem.sessionMemory(sid()), 1, row(1), unit(false), diff), true,
-    '对照自己失效了：写反时做完的回合摊开');
-  assert.equal(flip.toolOpen(mem.sessionMemory(sid()), 1, row(1), unit(true), diff), false);
-  // 对照：不看类别（命令的详情也摊开）
-  const anyKind = await badVm("  return unit.running && cfg.kind === 'diff';\n", "  return unit.running;\n");
-  assert.equal(anyKind.toolOpen(mem.sessionMemory(sid()), 1, row(1), unit(true), bash), true,
-    '对照自己失效了：不看类别时命令也摊开');
+  assert.equal(vmMod.toolOpen(m, 2), false, '点成收起的');
+  // 对照：没点过的当作摊开
+  const anyOpen = await badVm("  return v === undefined ? false : v;\n", "  return v === undefined ? true : v;\n");
+  assert.equal(anyOpen.toolOpen(mem.sessionMemory(sid()), 1), true, '对照自己失效了：不拦没点过的');
+  // 对照：只看「点过」这一个事实，点成收起的也算开
+  const seen = await badVm("  const v = mem.tools.get(rowId);\n  return v === undefined ? false : v;\n", "  return mem.tools.has(rowId);\n");
+  assert.equal(seen.toolOpen(m, 2), true, '对照自己失效了：点成收起的也摊开');
 });
 
 // ---- viewmem.js：写与通知 ----
 
-test('视图记忆的写：过程段与工具详情存开没开，思考 / 查阅组 / 待办 / 超长消息存点开过没有；写的都是那个会话的那一份', () => {
+test('视图记忆的写：过程段、「已工作」与工具详情存开没开，思考 / 查阅组 / 待办 / 超长消息存点开过没有；写的都是那个会话的那一份', () => {
   const s = sid();
   const vm = vmMod.viewMem(s);
   assert.equal(vm.mem, mem.sessionMemory(s));
@@ -160,10 +165,8 @@ test('视图记忆的写：过程段与工具详情存开没开，思考 / 查�
   assert.equal(vm.mem.todo.has('t'), true);
   vm.flip('fold', 9);
   assert.equal(vm.mem.fold.has(9), true);
-  vm.setAll([seg('x', false), seg('y', false)], true);
-  assert.deepEqual([vm.mem.open.get('x'), vm.mem.open.get('y')], [true, true]);
-  vm.setAll([seg('x', false)], false);
-  assert.equal(vm.mem.open.get('x'), false);
+  vm.toggle('hist', 't1');
+  assert.equal(vm.mem.hist.get('t1'), true, '回合的「已工作」存开没开');
   assert.equal(mem.sessionMemory(sid()).open.size, 0, '别的会话没被写');
 });
 
@@ -180,8 +183,8 @@ test('变了就通知：每次写通知一回，没写不通知；摘了就不�
   a.flip('think', 1);
   assert.equal(a.version.get(), 2);
   assert.equal(b.version.get(), 0, '别的会话的改过几回不动');
-  a.setAll([], true);
-  assert.deepEqual(got, [1, 2, 3], '同一会话：每次写通知一回（没有段可设的那一次也算）；别的会话的订阅者不收');
+  a.toggle('hist', 't1');
+  assert.deepEqual(got, [1, 2, 3], '同一会话：每次写通知一回；别的会话的订阅者不收');
   off();
   a.toggle('open', 'k');
   assert.deepEqual(got, [1, 2, 3], '摘了之后不再收');

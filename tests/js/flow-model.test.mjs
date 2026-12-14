@@ -91,7 +91,7 @@ test('行按回合归组，顺序照行序；两卡并进前面最近的那个�
   assert.deepEqual(us[0].items.slice(4).map((it) => it.row.mkind), ['team_direct', 'team_reply']);
   assert.equal(us[0].items[0].row.kind, 'reasoning', '中间的说明不在过程里：它是 AI 说给人听的话，不折叠');
   assert.equal(us[0].items[2].row.tool, 'Read');
-  assert.equal(model.lastTextItem(us[0]).row.text, '有两处要改', '结论是最后一条正文，卡不算');
+  assert.equal(us[0].final.row.text, '有两处要改', '结论是最后一条正文，卡不算');
 });
 
 // 回合跑到一半压缩续接是常态：前后的过程各成一段，分割线夹在中间
@@ -325,7 +325,7 @@ test('被停掉、出过错的回合没有结论：过程摊开给人看，已�
   assert.equal(u.tail.length, 1, '中断痕迹留在回合尾');
   assert.deepEqual(kinds(u.items), ['work', 'text']);
   assert.deepEqual(kinds(u.items[0].items), ['group'], '两条只读命令并成一个查阅组');
-  assert.equal(model.lastTextItem(u), null);
+  assert.equal(u.final, null);
   assert.equal(meta.workSummary(u.items[0], u), '已停止 · 已查阅 2 项', 'ls / git status 是只读的，算查阅');
   const err = model.buildUnits([head('t', 'userInput', 'error', NOW - HOUR), user('t', NOW - HOUR, 'x'),
     think('t', NOW - HOUR + 10, 'y'), think('t', NOW - HOUR + 12, 'y2'), say('t', NOW - HOUR + 20, 'z')], {}, NOW)[0];
@@ -333,7 +333,7 @@ test('被停掉、出过错的回合没有结论：过程摊开给人看，已�
   assert.equal(err.items[0].open, true);
   assert.deepEqual(kinds(err.items), ['work', 'text']);
   assert.deepEqual(kinds(err.items[0].items), ['think', 'think']);
-  assert.equal(model.lastTextItem(err), null, '出错的回合同样没有结论：正文不带操作栏');
+  assert.equal(err.final, null, '出错的回合同样没有结论：正文不带操作栏');
   assert.equal(meta.workSummary(err.items[0], err), '执行出错 · 思考');
 });
 
@@ -367,7 +367,7 @@ test('中断、模型切换、压缩续接并进前面最近的回合；进程�
   assert.equal(us[0].stopped, true);
   assert.deepEqual(kinds(us[1].items), ['text', 'mark'], '压缩续接排在 t2 的结论后面');
   assert.equal(us[1].items[1].row.mkind, 'renew');
-  assert.equal(model.lastTextItem(us[1]).row.text, 'z', '结论还是最后一条正文');
+  assert.equal(us[1].final.row.text, 'z', '结论还是最后一条正文');
 });
 
 test('对照：进程退出也当分割线，并进了前面的回合', async () => {
@@ -445,12 +445,51 @@ test('对照：通知行进了散段，主窗里多出一条标记', async () =>
   assert.equal(us[1].loose, true);
 });
 
+test('回合的「已工作」里装什么：最后一条正文之前的一切（过程、中间说的话都算），用户续的话与团队的两张卡不收；一条正文都还没有时是全部；结论之后的过程留在外面', async () => {
+  const a = NOW - MIN;
+  const card = (at) => R('', 'marker', at, { mkind: 'team_direct', text: '卡' });
+  const marked = (u) => u.items.map((it) => it.type + (it.hist ? '*' : ''));
+  const rows = [head('t', 'userInput', 'success', a), user('t', a, 'q'), think('t', a + 10, '想'), say('t', a + 20, '中间说明'),
+    tool('t', a + 30, 'Bash', 'success', { input: { command: 'ls' }, endedAt: a + 40 }), user('t', a + 50, '继续'), card(a + 60),
+    tool('t', a + 70, 'Edit', 'success', { input: { file_path: '/p/a.py' }, endedAt: a + 80 }), say('t', a + 90, '结论')];
+  const u = model.buildUnits(rows, {}, NOW)[0];
+  assert.equal(u.final.row.text, '结论', '结论是最后一条正文');
+  assert.deepEqual(marked(u), ['think*', 'text*', 'tool*', 'user', 'card', 'tool*', 'text'],
+    '结论之前的过程与中间说明都收进去；续话的气泡与团队卡留在原位；结论留在外面');
+  assert.equal(u.histCount, 4);
+  // 记号按位置打、不看回合在不在跑：这一层从回合一开始就在，收不收另由 viewmem.js 定
+  const fresh = model.buildUnits([head('t', 'userInput', 'running', a), user('t', a, 'q'), think('t', a + 10, '想')], {}, NOW)[0];
+  assert.deepEqual(marked(fresh), ['think*'], '一条正文都还没有：全部在里面');
+  assert.equal(fresh.final, null, '在跑的回合没有结论');
+  const later = model.buildUnits([head('t', 'userInput', 'running', a), user('t', a, 'q'), think('t', a + 10, '想'),
+    say('t', a + 20, '在跑时说的话'), tool('t', a + 30, 'Bash', 'running', { input: { command: 'ls' } }),
+    tool('t', a + 32, 'Bash', 'running', { input: { command: 'pwd' } })], {}, NOW)[0];
+  assert.deepEqual(marked(later), ['think*', 'text', 'work'], '最后一条正文之后的过程留在外面');
+  const stopped = model.buildUnits([head('t', 'userInput', 'cancelled', a), user('t', a, 'q'), think('t', a + 10, '想'),
+    say('t', a + 20, 'x')], {}, NOW)[0];
+  assert.equal(stopped.final, null, '被停的回合没有结论');
+  assert.deepEqual(marked(stopped), ['think*', 'text']);
+  // 对照一：中间说的话不收
+  const noSay = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card';\n",
+    "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && it.type !== 'text';\n");
+  assert.deepEqual(marked(noSay.buildUnits(rows, {}, NOW)[0]), ['think*', 'text', 'tool*', 'user', 'card', 'tool*', 'text'],
+    '对照自己失效了：中间说明没被收进去');
+  // 对照二：团队卡也收
+  const withCard = await mutant('model', " && it.type !== 'card';\n", ";\n");
+  assert.equal(marked(withCard.buildUnits(rows, {}, NOW)[0])[4], 'card*', '对照自己失效了：卡被收进去了');
+  // 对照三：不看位置，结论之后的过程也收
+  const after = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card';\n",
+    "    it.hist = it.type !== 'user' && it.type !== 'card';\n");
+  assert.deepEqual(marked(after.buildUnits(rows, {}, NOW)[0]), ['think*', 'text*', 'tool*', 'user', 'card', 'tool*', 'text*'],
+    '对照自己失效了：结论本身也被收进去了');
+});
+
 test('纯说话的回合不设过程区：进行中正文直接平铺，做完原地成为结论、不挪动', () => {
   const a = NOW - MIN;
   const live = model.buildUnits([head('t', 'userInput', 'running', a), user('t', a, 'q'),
     say('t', a + 100, '正在说')], {}, NOW)[0];
   assert.deepEqual(kinds(live.items), ['text']);
-  assert.equal(live.workCount, 0);
+  assert.equal(live.histCount, 0, '结论之前什么都没有：「已工作」收不起来');
   const done = model.buildUnits([head('t', 'userInput', 'success', a), user('t', a, 'q'),
     say('t', a + 100, '说完了')], {}, NOW)[0];
   assert.deepEqual(kinds(done.items), ['text']);
@@ -1016,6 +1055,22 @@ test('对照：摘要不再从末尾往回找——整段都当成了「最后�
   const bad = await mutant('text',
     "t.lastIndexOf('\\n', end - 1), t.lastIndexOf('\\r', end - 1)", '-1, -1');
   assert.equal(bad.thinkLine('一\n二'), '一\n二');
+});
+
+test('摘要这一拍算不算换了行：新的一行是接着上一行写的（同一行长了一点）就不算', () => {
+  assert.equal(text.sameLineGrew('先看这里', '先看这里，再看那里'), true, '同一行接着写');
+  assert.equal(text.sameLineGrew('先看这里', '先看那里'), false, '内容换了：算换行');
+  assert.equal(text.sameLineGrew('先看这里', '先看'), false, '变短了：不是接着写');
+  assert.equal(text.sameLineGrew('先看这里', '先看这里'), false, '一模一样');
+  assert.equal(text.sameLineGrew('', '刚起头'), false, '上一拍还没有字');
+  assert.equal(text.sameLineGrew('先看这里', ''), false, '这一拍没有字');
+});
+
+test('摘要的换行滚动认「同一行接着长」：换行的那个条件必须带上它（不带的话不换行的长思考每一拍都在上下滚）', () => {
+  const work = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/work.js'), 'utf8');
+  assert.match(work, /const animated = [^\n]*!sameLineGrew\(prev\.line, line\);/);
+  // 转译产物里的字符串是双引号（源文件才是单引号）
+  assert.match(work, /import \{[^}]*\bsameLineGrew\b[^}]*\} from ["']\.\/text\.js["'];/, '从 text.js 进来');
 });
 
 test('思考持续了多久：行上记着的（实时看到的起止）优先，没记或者估不出来的再按后面的行估', () => {

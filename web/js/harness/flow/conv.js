@@ -5,6 +5,7 @@ import { FlowCtx, useSource } from "./bits.js";
 import { Timeline } from "./timeline.js";
 import { Rail } from "./rail.js";
 import { SubFlow } from "./subflow.js";
+import { Loading } from "./loading.js";
 function FlowApp({ ctx }) {
   return /* @__PURE__ */ jsxs(FlowCtx.Provider, { value: ctx, children: [
     ctx.sub ? /* @__PURE__ */ jsx(SubFlow, {}) : /* @__PURE__ */ jsx(Conversation, {}),
@@ -23,7 +24,7 @@ function Conversation() {
     }
     if (hooks.following()) hooks.scrollBottom(false);
   }, [opened]);
-  if (!snap.hasSnap) return /* @__PURE__ */ jsx("div", { className: "fl-loading", children: "正在加载…" });
+  if (!snap.hasSnap) return /* @__PURE__ */ jsx(Loading, {});
   if (!snap.units.length) return /* @__PURE__ */ jsx("div", { className: "fl-empty", children: "这个会话还没有消息" });
   return /* @__PURE__ */ jsx(Timeline, {});
 }

@@ -122,7 +122,7 @@ function rich() {
     R('t2', 'turn_header', T0 + 5000, { state: 'running', origin: 'renew', startedAt: T0 + 5000 }),
     R('t2', 'tool_call', T0 + 5100, { tool: 'Bash', status: 'running', input: { command: 'npm run build' }, startedAt: Date.now() - 5000, tid: 'call_run' })];
 }
-/** 能点开的都点开：过程段、思考、工具详情、查阅组、待办——里面画的按钮才在。 */
+/** 能点开的都点开：「已工作」、过程段、思考、工具详情、查阅组、待办——里面画的按钮才在。 */
 function openAll(w) {
   const one = (x) => {
     if (x.type === 'think') w.vm.mem.think.add(x.row.rowId);
@@ -131,6 +131,7 @@ function openAll(w) {
     else if (x.type === 'group') w.vm.mem.groups.add(x.key);
   };
   for (const u of w.units()) {
+    w.vm.mem.hist.set(u.key, true);
     for (const it of u.items) {
       if (it.type !== 'work') { one(it); continue; }
       w.vm.mem.open.set(it.key, true);
@@ -232,6 +233,7 @@ test('用户消息上的复制 / 重新发送 / 编辑后重发、附件图片�
 test('回复上的复制与回滚：委托从会话流的正文行上找到宿主；回滚只认带资格的结论，拿到的锚点是结论的前 60 字', async (t) => {
   watchErrors(t);
   const w = world(withAtts());
+  w.vm.mem.hist.set(w.units()[0].key, true);      // 中间说明收在「已工作」里：点开它才在页面上
   const u = w.units()[0];
   const box = parse(turnHtml(w));
   const [middle, last] = box.querySelectorAll('.fl-text');
@@ -311,7 +313,7 @@ test('右键回复引用：右键用户气泡或 AI 正文行给得出「引用�
   assert.deepEqual([lost(user), lost(mdOf[0])], [null, null], '变异体：右键用户气泡、AI 正文都没反应');
 });
 
-test('会话流自己的按钮不带旧委托认的类名：整列里能被公共委托接住的只有有意沿用的那几个；点段头、工具行、待办行，公共委托一处都不动手', async (t) => {
+test('会话流自己的按钮不带旧委托认的类名：整列里能被公共委托接住的只有有意沿用的那几个；点「已工作」的头、段头、工具行、待办行，公共委托一处都不动手', async (t) => {
   watchErrors(t);
   const w = world(rich());
   openAll(w);
@@ -326,11 +328,11 @@ test('会话流自己的按钮不带旧委托认的类名：整列里能被公�
   // 会话流自己处理的那些：公共委托一路走到末尾也不动手
   const a = delegate(box);
   const targets = [];
-  for (const sel of ['[data-fl-seg]', '[data-fl-group]', '[data-fl-tool]', '[data-fl-fold]', '[data-fl-todo]', '[data-fl-think]', '[data-fl-collapse]']) {
+  for (const sel of ['[data-fl-histhead]', '[data-fl-seg]', '[data-fl-group]', '[data-fl-tool]', '[data-fl-fold]', '[data-fl-todo]', '[data-fl-think]', '[data-fl-collapse]']) {
     for (const n of box.querySelectorAll(sel)) targets.push([sel, n]);
   }
-  assert.equal(targets.length >= 7, true, '前提：这些按钮都在（' + targets.length + ' 个）');
-  assert.deepEqual([...new Set(targets.map((x) => x[0]))].length, 7, '七种自己处理的按钮都画了出来');
+  assert.equal(targets.length >= 8, true, '前提：这些按钮都在（' + targets.length + ' 个）');
+  assert.deepEqual([...new Set(targets.map((x) => x[0]))].length, 8, '八种自己处理的按钮都画了出来');
   for (const [, n] of targets) a.click(n);
   assert.deepEqual(a.log.called, [], '公共委托一处都没动');
   // 对照：会话流借用了一个旧类名——工具行的头上顶着旧委托认的类名，一下点击公共委托也动手

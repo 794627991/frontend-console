@@ -24,13 +24,20 @@
 // 这一条——单独的思考不折叠（用户拍板「单独的思考不折叠，但是执行+思考+执行，思考是折叠进去的」）。
 // 子代理、待办、没归到这三类里的工具和正文单独成行、不折叠，并把前后的过程切成两段（用户令「zcode的
 // 子代理是单独出来的」「zcode的代办是独立的一个」；正文是 AI 说给人听的实际输出，用户拍板「这是实际输出，
-// 不应该被折叠」）。每次写待办各是一行、各在它被写下的位置、显示那一次的清单，一个回合里写几次就有几行
+// 不应该被折叠」——不折进过程段；回合做完后随「已工作」收起是外面那一层，见下）。每次写待办各是一行、
+// 各在它被写下的位置、显示那一次的清单，一个回合里写几次就有几行
 // （用户拍板「待办是随时可以出现在消息流中更新的」）。做完了、没出事的回合，最后一条正文是结论，与前后的
 // 正文一样各成一行；还在跑、出了事或被停的回合没有结论，已有的正文照原位各成一行。进行中续话的气泡留在原位，
 // 它是前后两段过程的界。
 // 过程段无论进行中还是做完了都收成一行（照 ZCode，用户拍板「无论是正在进行态，还是定格态，都是一样」
 // 「点开正在思考，才是展开状态」）：进行中的那一行头上写它此刻在干什么——正在思考、正在执行——并跟着变
 // （用户拍板「正在运行态，是能动态看到正在运行的状态的」）；做完了写这一段的汇总。
+//
+// 过程段的外面、回合整体还有一层「已工作」：最后一条正文之前的一切——过程段、单独成行的子代理与待办、中间说
+// 过的话——都在它里面。回合在跑的时候它不收、也没有头，过程全部摊开给人看；回合一结束自动收成一行「已工作 N」，
+// 留在外面的只有结论（用户拍板「zcode在AI回复最后一个消息时，会将中间所有执行过程全部收起，只保留已工作和最后
+// 的结论」）。出了事（失败、被停）与没有结论的回合不收：过程摊开给人看。用户在回合里续的话与团队的两张卡不收，
+// 留在原位，它们可能把「已工作」隔成几段——几段同开同合。
 
 import { isWokenTurn, turnSourceText } from '../turnsource.js';
 import { isAgentTool, isQuietTool, isTodoTool, summaryCategory } from './toolmeta.js';
@@ -71,7 +78,7 @@ function newUnit(turnId) {
   return { key: turnId, loose: false, turnId, rows: [], header: null, origin: 'userInput',
     woken: false, state: '', running: false, abnormal: false, stopped: false,
     startedAt: 0, endedAt: 0, activeMs: 0, user: null, note: '', items: [], tail: [],
-    workCount: 0, hasText: false, said: false };
+    hasText: false, said: false, final: null, histCount: 0 };
 }
 
 /** 这一行此刻算不算还在跑：工具与子代理看自己的状态，思考看它是不是进行中回合里这个过程的最后一行
@@ -292,7 +299,6 @@ function assemble(unit, state, now) {
   unit.abnormal = unit.state === 'error' || unit.stopped || unit.tail.length > 0;
   unit.items = fold(flow, unit, subs, nextAt, now);
   const segs = unit.items.filter((it) => it.type === 'work');
-  unit.workCount = segs.length;
   for (let i = 0; i < segs.length; i++) {
     const it = segs[i];
     buildWork(it, unit, subs, nextAt, now);
@@ -310,6 +316,27 @@ function assemble(unit, state, now) {
   // 回合里 AI 有没有任何输出：正文、思考、工具都算。运行指示的占位文案只在一个字都还没有时轮换，有了
   // 任何一样就写「工作中」
   unit.said = unit.hasText || unit.items.some((it) => it.type !== 'user');
+  markHistory(unit);
+}
+
+// 回合的「已工作」里装什么（见文件头）：最后一条正文之前的一切，用户续的话与团队的两张卡除外；一条正文都还没有
+// 的时候是全部（照 ZCode）。记号按位置打、不看回合在不在跑——这一层从回合一开始就在，条目一出来就归进去，回合一结束
+// 只是收拢，不用挪窝
+function markHistory(unit) {
+  const items = unit.items;
+  let last = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].type === 'text') { last = i; break; }
+  }
+  // 结论：做完了、没出事的回合的最后一条正文，带操作栏的就是它。还在跑、出了事或被停的回合没有结论——
+  // 它们的正文照原位各成一行，不带操作栏
+  unit.final = last >= 0 && hasFinal(unit) ? items[last] : null;
+  unit.histCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card';
+    if (it.hist) unit.histCount++;
+  }
 }
 
 /** 展示模型的记忆：视图持有一份，交给 buildUnits。 */
@@ -400,16 +427,6 @@ export function buildUnits(rows, state, now, memo, stale) {
   }
   memo.turns.forEach((entry, key) => { if (!seen.has(key)) memo.turns.delete(key); });
   return units;
-}
-
-/** 回合的结论：做完了、没出事的回合的最后一条正文，带操作栏的就是它。还在跑、出了事或被停的回合没有
- *  结论——它们的正文照原位各成一行，不带操作栏。 */
-export function lastTextItem(unit) {
-  if (!hasFinal(unit)) return null;
-  for (let i = unit.items.length - 1; i >= 0; i--) {
-    if (unit.items[i].type === 'text') return unit.items[i];
-  }
-  return null;
 }
 
 /** 后台任务完成通知里带的标题：取 <summary>（没有就取 <result>）里的文字压成一行截 80 字。 */

@@ -1,16 +1,19 @@
 // 会话流的一个回合画出来是什么样（web/js/harness/flow/ 的 turn.jsx、items.jsx、work.jsx 的思考行与段头、bits.jsx 的分割线、
-// conv.jsx 的空会话）：运行指示、思考行、过程段的折叠头、用户气泡、正文行与操作栏、待办、子代理条目、被叫醒回合的
-// 标题头、分割线。工具行的详情体另见 flow-tools.test.mjs。
+// conv.jsx 的空会话、loading.jsx 的加载态）：运行指示、思考行、过程段的折叠头、回合整体的「已工作」、用户气泡、正文行与操作栏、待办、
+// 子代理条目、被叫醒回合的标题头、分割线。工具行的详情体另见 flow-tools.test.mjs。
 //
 // 用 helpers/flow-rig.mjs 把投影行装成展示单元，再按 ES 模块加载真的组件渲染成 HTML 串（react-dom/server）。
 // 每条带变异对照（改坏一处产物源码再加载，对应断言必须红）。只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { flowRig, mutantOf, watchErrors } from './helpers/flow-rig.mjs';
-import { web } from './helpers/load-web.mjs';
+import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
 
 const rig = await flowRig();
-const { world, draw, turnHtml, items, work, bits, conv } = rig;
+const { world, draw, turnHtml, items, work, bits, conv, turn } = rig;
 const text = await web('harness/flow/text.js');
 const T0 = 1790000000000;
 let rid = 0;
@@ -38,6 +41,49 @@ const words = (html) => [...html.matchAll(/<span class="(fl-segword[^"]*)">([^<]
 const thinkItem = (w) => w.units()[0].items.find((x) => x.type === 'think');
 const SUB = { agent: 'agentabcd1234', type: 'reviewer', label: '审核', desc: '看看' };
 const withSub = (ctx) => Object.assign({}, ctx, { sub: SUB });
+
+// ---- 加载态 ----
+
+/** 加载态的对照：改坏一处 loading.jsx 的源码，走产品用的那个转译器（与 tools/web-build/build.mjs 同一个取法、同一组参数）。 */
+const esbuild = await (await import(pathToFileURL(path.join(projectRoot, 'tools', 'web-build', 'esbuild.mjs')).href)).loadEsbuild(projectRoot);
+const badLoading = async (from, to) => {
+  const src = fs.readFileSync(path.join(projectRoot, 'web/js/harness/flow/loading.jsx'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(src.includes(from), '变异没有命中：' + from.slice(0, 60));
+  const { code } = await esbuild.transform(src.replace(from, to),
+    { loader: 'jsx', jsx: 'automatic', format: 'esm', target: 'es2024', charset: 'utf8', sourcefile: 'loading.jsx' });
+  return loadSource(code + '\n// ' + Math.random() + '\n', 'harness/flow/loading.js').then((m) => m.Loading);
+};
+
+test('加载态：一圈十二个小点加一行小字，角度与亮起的先后写在每个点上；快照没到时会话流的根画它；三处用的是同一个组件', async (t) => {
+  watchErrors(t);
+  const { Loading } = await web('harness/flow/loading.js');
+  const html = draw(world([]).ctx, Loading);
+  assert.ok(html.startsWith('<div class="fl-loading" role="status">'), html.slice(0, 80));
+  assert.equal((html.match(/<i style="/g) || []).length, 12, '十二个小点');
+  assert.ok(html.includes('--dot-turn:0deg') && html.includes('--dot-turn:330deg'), '首尾两个点的角度');
+  assert.ok(html.includes('--dot-wait:0.000s') && html.includes('--dot-wait:0.917s'), '首尾两个点亮起的先后（十二分之一圈一拍）');
+  assert.ok(html.includes('<span class="fl-loading-text">正在加载…</span>'), '默认的那一句');
+  assert.equal(html.includes('<svg'), false, '没有图形：只有点与字');
+  assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html), '没有彩色 emoji');
+  assert.ok(draw(world([]).ctx, Loading, { text: '正在回到上次读到的地方…' }).includes('正在回到上次读到的地方…'), '文字可以换');
+  // 会话流的根：快照没到时画的就是它
+  const base = world([]).ctx;
+  const pending = Object.assign({}, base, { model: Object.assign({}, base.model, {
+    view: { get: () => ({ hasSnap: false, units: [] }), subscribe: () => () => {} } }) });
+  assert.ok(draw(pending, conv.Conversation).includes('class="fl-loading" role="status"'), '会话流的根');
+  // 对照：点数改了
+  const eight = await badLoading('const DOTS = 12;', 'const DOTS = 8;');
+  assert.equal((draw(base, eight).match(/<i style="/g) || []).length, 8, '对照：八个点');
+  // 三处用的是同一个组件，不再手写；转圈的环退役；淡入晚 120 毫秒才开始；减少动画时点不转
+  const src = (n) => fs.readFileSync(path.join(projectRoot, 'web/js/harness/flow', n), 'utf8');
+  for (const f of ['conv.jsx', 'subflow.jsx', 'timeline.jsx']) assert.equal((src(f).match(/className="fl-loading"/g) || []).length, 0, f + '：不再手写加载态');
+  assert.ok(src('conv.jsx').includes('<Loading />') && src('subflow.jsx').includes('<Loading />') && src('timeline.jsx').includes('<Loading text='),
+    '会话流的根、子代理窗格、「回到上次读到的地方」用的都是它');
+  const css = fs.readFileSync(path.join(projectRoot, 'web/style/flow.css'), 'utf8');
+  assert.ok(css.includes('animation: fl-fadein .22s ease-out .12s backwards;'), '淡入晚 120 毫秒才开始：快的加载不闪');
+  assert.equal(css.includes('hg-spin-rot'), false, '转圈的环退役');
+  assert.ok(/\.fl-dots i \{ animation: none; opacity: \.5; \}/.test(css), '减少动画时点不转、一律半亮');
+});
 
 // ---- 运行指示 ----
 
@@ -162,7 +208,12 @@ test('进行中的段：思考正流出——头上「正在思考 + 此刻想�
 
 test('做完的段头写这一段的汇总（只列不为零的；修改按去重后的文件数；只有思考写「思考」）；想完了、下一条还没到也写汇总', (t) => {
   watchErrors(t);
-  const mk = (state, rows, extra) => strip(turnHtml(world([head(state, extra), ask('看看'), ...rows], state === 'running' ? RUNNING : undefined)));
+  // 做完的回合过程收在「已工作」里（见下面那几条用例）：先点开，才看得到里面过程段的头
+  const mk = (state, rows, extra) => {
+    const w = world([head(state, extra), ask('看看'), ...rows], state === 'running' ? RUNNING : undefined);
+    w.vm.mem.hist.set('t', true);
+    return strip(turnHtml(w));
+  };
   const sum = (html) => words(segHead(html)[2])[0][1];
   assert.equal(sum(mk('success', [tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' }),
     tool(3, 'Edit', 'success', { file_path: '/p/a.py', old_string: 'a', new_string: 'b' }),
@@ -222,25 +273,129 @@ test('段点开才装条目；做完却一句正文都没有的回合过程默�
   const w = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' }), said(3, '好')]);
   const u = w.units()[0];
   const seg = segOf(u);
-  assert.equal(strip(turnHtml(w)).includes('<div class="fl-segin"></div>'), true, '做完、有正文：默认收着、不装');
+  assert.ok(strip(turnHtml(w)).includes('<div class="fl-hist closed" data-fl-hist="t"><button'), '做完、有正文：过程收在「已工作」里');
+  w.vm.mem.hist.set('t', true);
+  assert.equal(strip(turnHtml(w)).includes('<div class="fl-segin"></div>'), true, '点开「已工作」：里面的过程段还收着、不装');
   w.vm.mem.open.set(seg.key, true);
   const open = strip(turnHtml(w));
-  assert.equal((open.match(/ class="fl-tool" data-row="r\d+"/g) || []).length, 2, '点开：两条都在');
+  assert.equal((open.match(/ class="fl-tool" data-row="r\d+"/g) || []).length, 2, '再点开过程段：两条都在');
   assert.equal(open.includes('fl-seg closed'), false);
   const quiet = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' })]);
   assert.equal(segHead(turnHtml(quiet))[1], 'fl-seg', '做完却一句正文都没有：摊开');
   const heavy = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
     tool(2, 'Bash', 'success', { command: 'npm test' }, { output: 'x'.repeat(6100) }), said(3, '好')]);
-  assert.equal(segHead(turnHtml(heavy))[1], 'fl-seg closed heavy', '有正文的做完回合：收着，并标成重段');
-  // 对照一：收着的段也装条目
+  heavy.vm.mem.hist.set('t', true);
+  assert.equal(segHead(turnHtml(heavy))[1], 'fl-seg closed heavy', '有正文的做完回合：点开「已工作」后过程段收着，并标成重段');
+  // 对照一：收着的段也装条目。拿一个没收开的现场直接画过程段（它不经过「已工作」那一层），先证明没收开的确实不装
+  const shutW = world([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(2, 'Bash', 'success', { command: 'npm test' }), said(3, '好')]);
+  const su = shutW.units()[0];
+  assert.equal(strip(draw(shutW.ctx, work.WorkSeg, { seg: segOf(su), unit: su })).includes('<div class="fl-segin"></div>'), true, '前提：没收开的过程段不装');
   const stuffed = await mutantOf('harness/flow/work.js',
     'children: ever.current ? seg.items.map((it) => /* @__PURE__ */ jsx(WorkItem, { it, unit }, it.key)) : null',
     'children: seg.items.map((it) => /* @__PURE__ */ jsx(WorkItem, { it, unit }, it.key))');
-  assert.equal(strip(draw(w.ctx, stuffed.WorkSeg, { seg, unit: u })).includes('<div class="fl-segin"></div>'), false, '对照自己失效了：收着也装了');
+  assert.equal(strip(draw(shutW.ctx, stuffed.WorkSeg, { seg: segOf(su), unit: su })).includes('<div class="fl-segin"></div>'), false, '对照自己失效了：收着也装了');
   // 对照二：不标重段
   const lite = await mutantOf('harness/flow/work.js', 'segChars(seg) > HEAVY_CHARS ? " heavy" : ""', '""');
   const hu = heavy.units()[0];
   assert.equal(strip(draw(heavy.ctx, lite.WorkSeg, { seg: segOf(hu), unit: hu })).includes('fl-seg heavy'), false, '对照自己失效了：不标重段');
+});
+
+// ---- 回合整体的「已工作」 ----
+
+test('回合整体的「已工作」：做完、有结论的回合默认收成一行头（已工作、时长，没有图标），中间说的话与过程都收在里面、只留结论在外面；点头展开，里面的过程段各收各的', async (t) => {
+  watchErrors(t);
+  const rows = () => [head('success', { activeMs: 65000 }), ask('看看'), said(1, '中间说明'), tool(2, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(3, 'Edit', 'success', { file_path: '/p/b.py', old_string: 'a', new_string: 'b' }), said(4, '结论')];
+  const w = world(rows());
+  const u = w.units()[0];
+  const mid = u.items.find((x) => x.type === 'text' && x !== u.final);
+  const shut = strip(turnHtml(w));
+  assert.ok(shut.includes('<div class="fl-hist closed" data-fl-hist="t"><button type="button" class="fl-seghead fl-histhead" data-fl-histhead="t">'
+    + '<span class="fl-segword">已工作</span><span class="fl-segdetail">1 分 5 秒</span></button>'
+    + '<div class="fl-histbody"><div class="fl-histin"></div></div></div>'), '收着：只有一行头（已工作 + 回合用了多久），里面一个条目都不装');
+  const headSvg = (turnHtml(w).match(/<button[^>]*data-fl-histhead="t">([\s\S]*?)<\/button>/) || [null, ''])[1].match(/<svg/g) || [];
+  assert.equal(headSvg.length, 1, '头里只有一枚折叠箭头，没有图标（用户拍板「zcode的已工作，前面没有笔状svg图标」）');
+  assert.deepEqual([shut.includes('中间说明'), shut.includes('已读取'), shut.includes('已编辑')], [false, false, false], '中间说的话与过程都不在外面');
+  assert.ok(shut.includes('<div class="fl-row fl-text can-rewind" data-row="r' + u.final.row.rowId + '" data-rwa="结论"><div class="fl-md"><p>结论</p></div>'),
+    '只留结论在外面，带操作栏');
+  // 点开：中间说的话与过程段都在里面；过程段自己还收着
+  w.vm.mem.hist.set('t', true);
+  const open = strip(turnHtml(w));
+  assert.ok(open.includes('<div class="fl-hist" data-fl-hist="t"><button type="button" class="fl-seghead fl-histhead" data-fl-histhead="t">'), '点开：不带 closed');
+  assert.ok(open.includes('<div class="fl-histin"><div class="fl-row fl-text" data-row="r' + mid.row.rowId + '"><div class="fl-md"><p>中间说明</p></div></div>'
+    + '<div class="fl-seg closed"'), '中间说的话排在最前，后面是过程段');
+  assert.equal((open.match(/ class="fl-seg closed"/g) || []).length, 1, '过程段各收各的：外层摊开了它还是收着的');
+  // 里面条目超过一打的标成重的（不做高度动画，理由同过程段）；恰好一打不标
+  const many = (n) => [head('success', { activeMs: 65000 }), ask('看看'),
+    ...Array.from({ length: n }, ( _, i) => tool(i + 1, 'mcp__demo__ping', 'success', { n: i + 1 })), said(99, '结论')];
+  assert.ok(strip(turnHtml(world(many(13)))).includes('<div class="fl-hist closed heavy" data-fl-hist="t">'), '十三条：重的');
+  assert.ok(strip(turnHtml(world(many(12)))).includes('<div class="fl-hist closed" data-fl-hist="t">'), '恰好一打：不重');
+  // 对照一：做完的也不收
+  const flat = await mutantOf('harness/flow/turn.js', '  const open = !foldable || histOpen(vm.mem, unit, sub);\n', '  const open = true;\n');
+  const shutW = world(rows());
+  assert.equal(strip(draw(shutW.ctx, flat.Turn, { unit: shutW.units()[0] })).includes('fl-hist closed'), false, '对照自己失效了：做完的回合也摊着');
+  // 对照二：收着的也装条目
+  const stuffed = await mutantOf('harness/flow/turn.js',
+    'children: ever.current ? items.map((it) => /* @__PURE__ */ jsx(TurnItem, { it, unit }, it.key)) : null',
+    'children: items.map((it) => /* @__PURE__ */ jsx(TurnItem, { it, unit }, it.key))');
+  assert.equal(strip(draw(shutW.ctx, stuffed.Turn, { unit: shutW.units()[0] })).includes('<div class="fl-histin"></div>'), false, '对照自己失效了：收着也装了');
+  // 对照三：头里不写时长
+  const noTime = await mutantOf('harness/flow/turn.js', 'children: durationText(elapsedMs(unit, 0))', 'children: null');
+  assert.equal(strip(draw(shutW.ctx, noTime.Turn, { unit: shutW.units()[0] })).includes('<span class="fl-segdetail">1 分 5 秒</span>'), false,
+    '对照自己失效了：头里没有时长');
+  // 对照四：不标重
+  const lite = await mutantOf('harness/flow/turn.js', '(foldable && unit.histCount > HIST_HEAVY ? " heavy" : "")', '""');
+  const fat = world(many(13));
+  assert.equal(strip(draw(fat.ctx, lite.Turn, { unit: fat.units()[0] })).includes('fl-hist closed heavy'), false, '对照自己失效了：不标重');
+});
+
+test('「已工作」收不起来的时候不带样式：在跑、出了事、没有结论的回合没有头，条目都还在；被续话的气泡隔成几段时头只有第一段有；子代理窗格里一律摊开', async (t) => {
+  watchErrors(t);
+  const bare = (rows, state) => strip(turnHtml(world(rows, state)));
+  const open_ = '<div class="fl-hist bare" data-fl-hist="t"><div class="fl-histbody"><div class="fl-histin"><';
+  const run = bare([head('running'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), said(2, '先说一句')], RUNNING);
+  assert.ok(run.includes(open_ + 'div class="fl-tool" data-row="r'), '在跑：不收、没有头，条目都还在');
+  assert.ok(run.includes('<p>先说一句</p>'), '说过的话各成一行');
+  // 先说话、后干活的：活都在最后一条正文之后，本来就不进「已工作」，照旧直接摊在回合里
+  const later = bare([head('running'), ask('看看'), said(1, '先说一句'), tool(2, 'Read', 'success', { file_path: '/p/a.py' })], RUNNING);
+  assert.equal(later.includes('fl-hist'), false, '最后一条正文之后的过程不进「已工作」');
+  const err = bare([head('error'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(2, 'Bash', 'error', { command: 'x' }), said(3, '说了一半')]);
+  assert.ok(err.includes(open_), '出了事：不收');
+  assert.ok(err.includes('<div class="fl-tool fail" data-row="r'), '出错的工具行照样摊在外面、标红');
+  assert.ok(err.includes('<p>说了一半</p>'), '已有的正文各成一行');
+  const quiet = bare([head('success'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'success', { command: 'npm test' })]);
+  assert.ok(quiet.includes('<div class="fl-hist bare"'), '没有结论：不收');
+  assert.equal((run + err + quiet).includes('fl-histhead'), false, '三种都没有头');
+  // 续话的气泡留在原位，把「已工作」隔成两段：头只在第一段；点头两段同开同合
+  const w = world([head('success', { activeMs: 65000 }), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), ask('继续'),
+    tool(2, 'Bash', 'success', { command: 'npm test' }), said(3, '结论')]);
+  const again = w.units()[0].items.find((x) => x.type === 'user');
+  const two = strip(turnHtml(w));
+  assert.equal((two.match(/ class="fl-hist closed"/g) || []).length, 2, '两段都收着');
+  assert.equal((two.match(/data-fl-histhead="/g) || []).length, 1, '头只有第一段有');
+  assert.ok(two.includes('<div class="fl-row fl-user" data-row="r' + again.row.rowId + '" data-turn-hi="' + again.row.rowId + '" data-rtext="继续">'),
+    '续话的气泡在两段之间、留在原位');
+  w.vm.mem.hist.set('t', true);
+  assert.equal((strip(turnHtml(w)).match(/ class="fl-hist closed"/g) || []).length, 0, '点头：两段同开');
+  // 子代理窗格：那个窗格是点开来看它干了什么的，过程就是主体——一律摊开，结论上也没有「展开过程」那颗按钮
+  const done = world([head('success', { activeMs: 65000 }), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), said(2, '结论')]);
+  const sub = strip(draw(withSub(done.ctx), turn.Turn, { unit: done.units()[0] }));
+  assert.ok(sub.includes('<div class="fl-hist bare"'), '窗格里不收');
+  assert.ok(sub.includes('已读取'), '过程直接看得到');
+  assert.equal(sub.includes('data-fl-collapse'), false, '结论上没有「展开过程」那颗按钮');
+  // 对照一：收不起来的也收
+  const force = await mutantOf('harness/flow/turn.js', '  const open = !foldable || histOpen(vm.mem, unit, sub);\n', '  const open = false;\n');
+  const ru = world([head('running'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), said(2, '先说一句')], RUNNING);
+  assert.ok(strip(draw(ru.ctx, force.Turn, { unit: ru.units()[0] })).includes('<div class="fl-hist bare closed" data-fl-hist="t">'),
+    '对照自己失效了：在跑的也收起来了');
+  // 对照二：子代理窗格里也按会话流的规矩收
+  const anyWhere = await mutantOf('harness/flow/turn.js',
+    '  const foldable = histFoldable(unit, sub);\n  const open = !foldable || histOpen(vm.mem, unit, sub);\n',
+    '  const foldable = histFoldable(unit);\n  const open = !foldable || histOpen(vm.mem, unit, sub);\n');
+  assert.equal(strip(draw(withSub(done.ctx), anyWhere.Turn, { unit: done.units()[0] })).includes('fl-hist bare'), false,
+    '对照自己失效了：窗格里也按会话流的规矩来了');
 });
 
 // ---- 用户气泡 ----
@@ -313,7 +468,7 @@ test('带附件的用户消息出附件片，重发用的数据位记着清单�
 
 // ---- 正文行与操作栏 ----
 
-test('正文各成一行、不折叠；只有结论带操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）', async (t) => {
+test('正文各成一行、不进过程段（做完后中间说的话随「已工作」收起）；只有结论带操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）', async (t) => {
   watchErrors(t);
   const w = world([head('success'), ask('看看'), said(1, '中间说明'), tool(2, 'Read', 'success', { file_path: '/p/a.py' }),
     tool(3, 'Grep', 'success', { pattern: 'x' }), said(4, '结论' + 'x'.repeat(80), { model: 'glm-5[1m]' })]);
@@ -330,7 +485,9 @@ test('正文各成一行、不折叠；只有结论带操作栏（复制、回�
   assert.match(final, new RegExp('^<div class="fl-row fl-text can-rewind" data-row="r' + texts[1].row.rowId
     + '" data-rwa="结论x{58}"><div class="fl-md"><p>结论x{80}</p></div>' + acts + '$'),
     '结论：回滚资格、锚点是前 60 字、复制、回滚、展开过程、实跑的模型（去掉窗口后缀）、完成时刻');
-  w.vm.mem.open.set(segOf(u).key, true);
+  assert.equal(strip(turnHtml(w)).includes('中间说明'), false, '做完的回合：中间说明收在「已工作」里，留在外面的只有结论');
+  w.vm.mem.hist.set('t', true);
+  assert.ok(strip(turnHtml(w)).includes('<p>中间说明</p>'), '点开「已工作」：中间说明出来了');
   assert.ok(row(texts[1], true).includes('title="收起过程本回合的过程">收起过程</button>'), '本回合的过程摊开着：按钮换字');
   assert.equal(row(texts[0], false).includes('fl-acts'), false, '中间说明始终没有操作栏');
   // 纯说话的回合：结论没有「展开过程」那颗按钮，回滚还在
@@ -348,7 +505,7 @@ test('正文各成一行、不折叠；只有结论带操作栏（复制、回�
   const run = world([head('running'), ask('看看'), said(1, '在跑时说的话')], RUNNING);
   assert.equal(strip(draw(run.ctx, always.TextRow, { item: itemOf(run.units()[0], 'text'), unit: run.units()[0], isLast: true })).includes('fl-acts'), true,
     '对照自己失效了：在跑也出操作栏');
-  const never = await mutantOf('harness/flow/items.js', 'const shown = workOpen(vm.mem, unit);', 'const shown = false;');
+  const never = await mutantOf('harness/flow/items.js', 'const shown = histOpen(vm.mem, unit, sub);', 'const shown = false;');
   assert.equal(row(texts[1], true, never).includes('>收起过程</button>'), false, '对照自己失效了：不看开合时按钮不换字');
 });
 

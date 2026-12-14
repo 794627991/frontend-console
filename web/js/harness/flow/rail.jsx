@@ -1,5 +1,6 @@
-// 回合导航轨：会话页左缘的竖向刻度轨，一回合一枚；悬停预览提问、点击跳到那个回合、视口所在的回合高亮并摆到正中。
-// 外壳是会话页自己的那个容器（在 React 树外面，位置与尺寸归会话页的样式），这里只往里面画刻度。
+// 回合导航轨：会话页左缘的竖向刻度轨，一回合一枚；悬停预览提问、点击跳到那个回合、视口所在的回合高亮。
+// 外壳是会话页自己的那个容器（在 React 树外面，位置与尺寸归会话页的样式），这里只往里面画刻度；外壳上的几个类名
+// 也由这里管：show（有刻度才出）、dense（刻度多，排密）、more-up / more-dn（那一头还有刻度没露出来，样式据此渐隐）。
 //
 // 刻度是展示模型给的清单（railmodel 文件头）：不要求全部历史都在手里。点窗口之外的那一枚，先把历史取到那个回合在
 // 手里为止，到了再跳；取的过程中那一枚亮着等。跳转与「视口现在在哪个回合」都由时间线提供（上下文里的 nav，时间线
@@ -9,10 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { raf, rafSlot } from '../../core/raf.js';
 import { useFlow, useSource } from './bits.js';
-import { RAIL_MIN_TICKS, railActive, railTarget, waitStep } from './railmodel.js';
-
-const PAGE = 0.8;            // 翻页钮一次滚多少个刻度区的高
-const EDGE = 8;              // 刻度区离两头不到这么多就算到头
+import { RAIL_DENSE, RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from './railmodel.js';
 
 export function Rail({ el }) {
   const { model, nav, scrollEl, signal } = useFlow();
@@ -21,22 +19,18 @@ export function Rail({ el }) {
   const ticks = useSource(model.ticks);
   const count = ticks.length;
   const [at, setAt] = useState({ at: 0, bottom: true });
-  const [flip, setFlip] = useState({ up: false, dn: false });
   const [wait, setWait] = useState(null);       // 正在为哪一枚取历史：{ key 回合号, tries 发起过几趟 }
   const scRef = useRef(null);
   const active = railActive(ticks, at.at, at.bottom);
 
   /** 视口此刻在哪个回合：导航能力还没交出来（时间线没挂上）就不动。 */
   const look = () => { if (api) setAt(api.where()); };
-  /** 翻页钮按刻度区此刻溢出多少显隐。每次提交之后都会量：值没变就把原来的那份还回去，不再排一次提交。 */
-  const pager = () => {
+  /** 轨的两头还有没有刻度没露出来：写在外壳的类名上。 */
+  const more = () => {
     const sc = scRef.current;
     if (!sc) return;
-    const over = sc.scrollHeight - sc.clientHeight > EDGE;
-    setFlip((old) => {
-      const next = { up: over && sc.scrollTop > EDGE, dn: over && sc.scrollTop + sc.clientHeight < sc.scrollHeight - EDGE };
-      return old.up === next.up && old.dn === next.dn ? old : next;
-    });
+    el.classList.toggle('more-up', sc.scrollTop > 1);
+    el.classList.toggle('more-dn', sc.scrollTop + sc.clientHeight < sc.scrollHeight - 1);
   };
   // 贴底的那一跳也经时间线发起：它会作废还在跑的上一跳校准（连点两枚时，后一跳不被前一跳拽回去）
   const pick = (k) => {
@@ -62,9 +56,22 @@ export function Rail({ el }) {
     return undefined;
   }, [wait, snap, ticks, api, model]);
 
-  // 显隐归外壳：没有刻度就不出导轨；拆的时候收起来
-  useLayoutEffect(() => { el.classList.toggle('show', count >= RAIL_MIN_TICKS); }, [el, count]);
-  useEffect(() => () => el.classList.remove('show'), [el]);
+  // 显隐与排密归外壳：没有刻度就不出导轨；拆的时候收起来
+  useLayoutEffect(() => {
+    el.classList.toggle('show', count >= RAIL_MIN_TICKS);
+    el.classList.toggle('dense', count > RAIL_DENSE);
+  }, [el, count]);
+  useEffect(() => () => el.classList.remove('show', 'dense', 'more-up', 'more-dn'), [el]);
+
+  // 高亮换了一枚：它冒出刻度区的可见范围才滚进来。只在换了一枚的时候问——用户正在轨上翻的时候高亮没换，
+  // 翻到哪儿就停在哪儿（每次提交都拽的话轨等于翻不动）
+  useLayoutEffect(() => {
+    const sc = scRef.current;
+    const t = active >= 0 ? sc && sc.children[active] : null;
+    if (!t) return;
+    const to = railBring(t.offsetTop, t.offsetHeight, sc.scrollTop, sc.clientHeight);
+    if (to !== null) sc.scrollTop = to;
+  }, [active, count]);
 
   // 视口在哪个回合：滚动时看（一帧合一次）；导航能力交出来了、刻度数变了也看一次
   useEffect(() => {
@@ -75,51 +82,37 @@ export function Rail({ el }) {
     return () => slot.cancel();
   }, [api, scrollEl, signal, count]);
 
-  // 每次提交之后：高亮的那一枚摆到刻度区正中，翻页钮重量一次（挂上去那一拍还没排好版，下一帧再量一次）
+  // 两头还有没有刻度：每次提交之后量（挂上去那一拍还没排好版，下一帧再量一次）；轨上滚动时也量（一帧合一次）
   useLayoutEffect(() => {
-    const sc = scRef.current;
-    if (!sc) return undefined;
-    pager();
-    const t = active >= 0 ? sc.children[active] : null;
-    if (t) {
-      const want = t.offsetTop - sc.clientHeight / 2;
-      if (Math.abs(want - sc.scrollTop) > 40) sc.scrollTop = want;
-    }
-    raf(pager, signal);
+    more();
+    raf(more, signal);
     return undefined;
   });
+  useEffect(() => {
+    const sc = scRef.current;
+    if (!sc) return undefined;
+    const slot = rafSlot(more, signal);
+    sc.addEventListener('scroll', () => slot.ask(), { signal, passive: true });
+    return () => slot.cancel();
+  }, [signal]);
 
   if (!el) return null;
-  return createPortal(
-    <RailTicks ticks={ticks} active={active} wait={wait ? wait.key : ''} flip={flip} onPick={pick} onScroll={pager} scrollRef={scRef} />,
-    el,
-  );
+  return createPortal(<RailTicks ticks={ticks} active={active} wait={wait ? wait.key : ''} onPick={pick} scrollRef={scRef} />, el);
 }
 
-/** 刻度本身：翻页钮在两头、刻度在中间的滚动区里（装不下时滚动）。只管画，不管它挂在哪儿、数据从哪儿来。
+/** 刻度本身：装在轨内的滚动区里（装不下时滚动，滚动条不露）。只管画，不管它挂在哪儿、数据从哪儿来。
  *  wait 是正在等历史的那一枚的回合号：它亮着，告诉用户点上了。 */
-export function RailTicks({ ticks, active, wait, flip, onPick, onScroll, scrollRef }) {
-  const page = (dir) => {
-    const sc = scrollRef.current;
-    if (sc) sc.scrollTop += dir * sc.clientHeight * PAGE;
-  };
-  const cls = (t, k) => {
-    if (k === active) return 'fl-rail-t act';
-    return t.key === wait ? 'fl-rail-t wait' : 'fl-rail-t';
-  };
+export function RailTicks({ ticks, active, wait, onPick, scrollRef }) {
+  const cls = (t, k) => 'fl-rail-t d' + (t.grade || 0) + (k === active ? ' act' : t.key === wait ? ' wait' : '');
   return (
-    <>
-      <button type="button" className="fl-rail-pg up" title="更早" hidden={!flip.up} onClick={() => page(-1)}>▲</button>
-      <div className="fl-rail-scroll" ref={scrollRef} onScroll={onScroll}>
-        {ticks.map((t, k) => (
-          <button type="button" key={t.key} className={cls(t, k)}
-                  data-turn={t.key} title={t.text || '跳转'} aria-label={'跳转到第 ' + (k + 1) + ' 条提问'}
-                  onClick={() => onPick(k)}>
-            <i />
-          </button>
-        ))}
-      </div>
-      <button type="button" className="fl-rail-pg dn" title="更近" hidden={!flip.dn} onClick={() => page(1)}>▼</button>
-    </>
+    <div className="fl-rail-scroll" ref={scrollRef}>
+      {ticks.map((t, k) => (
+        <button type="button" key={t.key} className={cls(t, k)}
+                data-turn={t.key} title={t.text || '跳转'} aria-label={'跳转到第 ' + (k + 1) + ' 条提问'}
+                onClick={() => onPick(k)}>
+          <i />
+        </button>
+      ))}
+    </div>
   );
 }

@@ -7,7 +7,7 @@ import { _hCfg, _hToolIcon } from "../base.js";
 import { diffHtmlFor } from "./diff.js";
 import { HEAVY_CHARS, icoSvg } from "./kit.js";
 import { askAnswers, isAskTool, quietKey, quietSummary, segLive, summaryIcon, toolBrief, workSummary } from "./toolmeta.js";
-import { durationText, rowElapsedMs, thinkDuration, thinkLine, thinkWord, toolStatusText } from "./text.js";
+import { durationText, rowElapsedMs, sameLineGrew, thinkDuration, thinkLine, thinkWord, toolStatusText } from "./text.js";
 import { FlowCtx, Icon, MarkRow, STILL, useNow, usePress, useSource } from "./bits.js";
 import { segOpen, toolOpen } from "./viewmem.js";
 const ROLL_MS = 300;
@@ -28,7 +28,7 @@ function ThinkSummary({ line, signal, still }) {
     const prev = last.current;
     const at = performance.now();
     last.current = { line, at };
-    const animated = prev.line !== "" && !still && at - prev.at >= ROLL_MS;
+    const animated = prev.line !== "" && !still && at - prev.at >= ROLL_MS && !sameLineGrew(prev.line, line);
     setRoll(animated ? { old: prev.line, enter: false } : null);
     if (!animated) return void 0;
     const id = timeout(() => setRoll(null), ROLL_MS + 50, signal);
@@ -198,7 +198,7 @@ const ToolRow = memo(function ToolRow2({ item, unit }) {
   const fail = row.status === "error";
   const now = useNow(running, signal);
   useSource(running ? model.live : STILL);
-  const open = toolOpen(vm.mem, row.rowId, row, unit, cfg);
+  const open = toolOpen(vm.mem, row.rowId);
   const b = toolBrief(row);
   const state = toolStatusText(row, item.sub) + (running ? " · " + durationText(rowElapsedMs(row, now)) : "");
   return /* @__PURE__ */ jsxs("div", { className: "fl-tool" + (running ? " run" : "") + (fail ? " fail" : ""), "data-row": item.key, children: [

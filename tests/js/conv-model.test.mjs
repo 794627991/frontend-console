@@ -434,7 +434,7 @@ test('取页：在途时谁要都是同一张回执；状态报给视图；前�
   const p2 = m.loadOlder(1);
   assert.equal(p2, p1, '同一张回执');
   assert.equal(m.get().loading, true);
-  assert.deepEqual(w.calls, [0], '在途时导轨要的「一路取到某一行」也并进同一趟');
+  assert.deepEqual(w.calls, [0], '在途时导轨要的「一路取到某一行」不另发起：拿同一张回执；那一行已经在手里，收尾后也不再取');
   assert.equal(w.wants[0], undefined, '滚到顶取的那种：每页行数用服务端的默认值');
   await p1;
   assert.equal(m.get().loading, false);
@@ -449,7 +449,7 @@ test('取页：在途时谁要都是同一张回执；状态报给视图；前�
 });
 
 test('对照（变异）：取页不单飞——滚到顶连着要几回，同一页叠上来好几遍', async (t) => {
-  const Bad = await mutant('if (loading) return loading;', '');
+  const Bad = await mutant("if (loading) {\n      if (until) want.add(until);\n      return loading;\n    }\n", '');
   const r = R();
   let n = 0;
   const w = world(t, turn(r, 't1'), { snap: { older: true },

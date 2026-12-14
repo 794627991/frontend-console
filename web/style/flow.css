@@ -112,13 +112,29 @@ html:root .fl-more.fl-older {
 html:root .fl-col.fl-waiting > :is(.fl-vlist, .fl-vtail) { visibility: hidden; }
 
 /* ---- 回合导航轨：React 那一层自己画刻度（一回合一枚）。外壳是会话页的 .hg-rail（位置、尺寸、显隐在 base.css 与
-   harness.css），这里只管往里面画的东西。刻度自己的类名不带旧导轨的那几个：容器上那条旧的点击委托认不出它们 ---- */
+   harness.css），这里只管往里面画的东西。刻度自己的类名不带旧导轨的那几个：容器上那条旧的点击委托认不出它们。
+   装不下时轨在自己的滚动区里滚：滚动条不露、两头渐隐（外壳带 more-up / more-dn）；刻度多时排密（外壳带 dense）。
+   长短按回合的行数分三档（d0 / d1 / d2），整条轨是起伏的轮廓 ---- */
 
 html:root .fl-rail-scroll {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
   scrollbar-width: none; display: flex; flex-direction: column;
+  overscroll-behavior: contain;
 }
 html:root .fl-rail-scroll::-webkit-scrollbar { display: none; }
+/* 高亮的那一枚滚进来时离沿 20 像素（railmodel 的 RAIL_EDGE_PX），比渐隐的高度大：亮的那枚不压在渐隐里 */
+html:root .hg-rail.more-up .fl-rail-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px);
+  mask-image: linear-gradient(to bottom, transparent, #000 16px);
+}
+html:root .hg-rail.more-dn .fl-rail-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+}
+html:root .hg-rail.more-up.more-dn .fl-rail-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+}
 html:root .fl-rail-t {
   flex: none; border: none; background: transparent; padding: 2px 5px;
   display: flex; align-items: center; justify-content: center; height: 10px; cursor: pointer;
@@ -126,17 +142,15 @@ html:root .fl-rail-t {
 html:root .fl-rail-t i {
   display: block; width: 9px; height: 2px; border-radius: 2px;
   background: color-mix(in srgb, var(--fg) 22%, transparent);
-  transition: width .15s, background-color .15s;
+  transition: width .15s, height .15s, background-color .15s;
 }
-/* 悬停琥珀橙（亮白暗主题不显眼），与高亮的蓝对比 */
-html:root .fl-rail-t:hover i { width: 17px; height: 3px; background: #ffb02e; }
-html:root .fl-rail-t.act i { width: 15px; background: var(--accent); }
-html:root .fl-rail-pg {
-  flex: none; border: none; background: transparent; align-self: center;
-  width: 16px; text-align: center;
-  color: var(--muted); font-size: 8px; line-height: 11px; padding: 1px 0; cursor: pointer;
-}
-html:root .fl-rail-pg:hover { color: var(--fg); }
+html:root .fl-rail-t.d1 i { width: 13px; }
+html:root .fl-rail-t.d2 i { width: 17px; }
+/* 悬停与等历史是琥珀橙（亮白暗主题不显眼），与高亮的蓝对比 */
+html:root .fl-rail-t:hover i { width: 20px; height: 3px; background: #ffb02e; }
+html:root .fl-rail-t.wait i { background: #ffb02e; }
+html:root .fl-rail-t.act i { width: 18px; background: var(--accent); }
+html:root .hg-rail.dense .fl-rail-t { height: 7px; padding: 1px 4px; }
 /* 顶部的「更早的 N 轮」 */
 html:root .fl-more {
   margin: 16px auto 0;
@@ -158,46 +172,40 @@ html:root .fl-empty {
   font-size: var(--fl-fs);
   align-self: center;
 }
-/* 还没有快照的视图：容器里只有这一句 */
+/* 还没有快照的视图：容器里只有这一块（loading.jsx）——一圈小点加一行小字 */
 html:root .fl-loading {
-  margin: 56px auto;
-  color: var(--fl-fg-faint);
-  font-size: var(--fl-fs);
-  align-self: center;
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+  margin: 56px auto; align-self: center;
+  color: var(--fl-fg-sub); font-size: 12px; line-height: 1;
 }
-/* 整条流还没内容时（首份快照在路上 / 空会话），这句话是消息区里唯一的东西：
-   原来按普通块排在左上角、紧贴顶栏，像一块漏进来的残字（用户截图「太丑了」）。
-   落在消息区偏上的视觉中心，淡入一次不闪。加了 respinner 之后另有轮转的小圈 */
+/* 整条流还没内容时（首份快照在路上 / 空会话），这一块是消息区里唯一的东西：落在消息区偏上的视觉中心 */
 html:root .fl-root > .fl-loading,
 html:root .fl-root > .fl-empty {
-  position: absolute;
-  top: 34%;
-  left: 0;
-  right: 0;
-  margin: 0;
-  text-align: center;
-  align-self: auto;
+  position: absolute; top: 34%; left: 0; right: 0; margin: 0; text-align: center; align-self: auto;
   animation: fl-fadein .18s ease-out;
 }
+/* 加载态的淡入晚 120 毫秒才开始（backwards：等的那一会儿是透明的）——快的加载看不见它，不闪 */
+html:root .fl-root > .fl-loading { animation: fl-fadein .22s ease-out .12s backwards; }
 @media (prefers-reduced-motion: reduce) {
   html:root .fl-root > .fl-loading,
   html:root .fl-root > .fl-empty { animation: none; }
 }
 @keyframes fl-fadein { from { opacity: 0; } to { opacity: 1; } }
-/* 在路上的首份快照：文字上面一个小圈转着，好认出是在等而不是空了 */
-html:root .fl-root > .fl-loading::before {
-  content: "";
-  display: block;
-  width: 18px;
-  height: 18px;
-  margin: 0 auto 12px;
-  border: 2px solid var(--fl-border);
-  border-top-color: var(--fl-fg-sub);
-  border-radius: 50%;
-  animation: hg-spin-rot .8s linear infinite;
+/* 一圈十二个小点：各自转到位（--dot-turn 给角度），依次亮一下（--dot-wait 给先后的延迟），亮的时候稍大 */
+html:root .fl-dots { position: relative; width: 28px; height: 28px; }
+html:root .fl-dots i {
+  position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; border-radius: 50%;
+  background: var(--fl-fg); opacity: .2;
+  transform: rotate(var(--dot-turn)) translateY(-12px);
+  animation: fl-dot 1s linear infinite;
+  animation-delay: var(--dot-wait);
+}
+@keyframes fl-dot {
+  0%, 55%, 100% { opacity: .2; transform: rotate(var(--dot-turn)) translateY(-12px) scale(.85); }
+  25% { opacity: 1; transform: rotate(var(--dot-turn)) translateY(-12px) scale(1.25); }
 }
 @media (prefers-reduced-motion: reduce) {
-  html:root .fl-root > .fl-loading::before { animation: none; }
+  html:root .fl-dots i { animation: none; opacity: .5; }
 }
 
 /* ---- 回合 ---- */
@@ -224,9 +232,7 @@ html:root .fl-loose {
 html:root .fl-loose + .fl-turn { padding-top: 24px; }
 /* 被叫醒的回合开头没有用户气泡，不留给气泡的那段呼吸空白（照 ZCode：没有气泡的轮去掉轮顶空白） */
 html:root .fl-turn:has(> .fl-src) { padding-top: 24px; }
-/* 两卡自己的结构与外观照旧（外壳的规则在 harness.css），这里只管壳与间距 */
-html:root .fl-card { min-width: 0; }
-html:root .fl-card + .fl-card { margin-top: 4px; }
+/* 两张卡并进回合、按原位单独成行，与别的条目一样隔 12px（上面的行距规则管），自己的样子见下面「团队的两张卡」 */
 /* 这一层的按钮都是「一行文字」的形态：全局按钮样式（高度、最小宽度、阴影）不带到这儿 */
 html:root .fl-seghead,
 html:root .fl-trow,
@@ -615,7 +621,7 @@ html:root .fl-seghead .fl-segword.fl-flow {
       color-mix(in srgb, var(--fl-fg) 30%, transparent) 50%, var(--fl-fg-sub) 100%);
 }
 /* 段摊开着的时候头不带摘要：段里思考行自己的头上有 */
-html:root .fl-seg:not(.closed) .fl-seghead .fl-segdetail.fl-thview { display: none; }
+html:root :is(.fl-seg, .fl-hist):not(.closed) > .fl-seghead .fl-segdetail.fl-thview { display: none; }
 html:root .fl-seghead:hover { color: var(--fl-fg); }
 html:root .fl-seghead > i { display: inline-flex; flex: none; width: 16px; height: 16px; align-items: center; }
 html:root .fl-seghead > i svg {
@@ -631,17 +637,18 @@ html:root .fl-seghead > i:last-child svg {
   transition: opacity .15s, transform .3s ease-in-out;
 }
 html:root .fl-seghead:hover > i:last-child svg { opacity: .7; }
-html:root .fl-seg:not(.closed) .fl-seghead > i:last-child svg { opacity: 1; transform: rotate(0deg); }
-html:root .fl-segbody {
+html:root :is(.fl-seg, .fl-hist):not(.closed) > .fl-seghead > i:last-child svg { opacity: 1; transform: rotate(0deg); }
+/* 折叠体：过程段与回合整体的「已工作」共用这一套 */
+html:root :is(.fl-segbody, .fl-histbody) {
   display: grid;
   grid-template-rows: 1fr;
   transition: grid-template-rows .3s ease-in-out;
 }
-html:root .fl-seg.closed .fl-segbody {
+html:root :is(.fl-seg, .fl-hist).closed > :is(.fl-segbody, .fl-histbody) {
   grid-template-rows: 0fr;
   transition: grid-template-rows .3s ease-in-out;
 }
-/* 展开体相对折叠头缩进一级、左侧一条细导线（照 ZCode） */
+/* 过程段的展开体相对折叠头缩进一级、左侧一条细导线（照 ZCode）；回合整体的「已工作」不缩进、不带导线（见下面那一段） */
 html:root .fl-segbody > .fl-segin {
   min-height: 0;
   overflow: hidden;
@@ -652,13 +659,124 @@ html:root .fl-segbody > .fl-segin {
   transition: margin-top .3s ease-in-out;
 }
 /* 收起时上外边距和导线跟着收干净：留一点，头就和下面的结论隔出一段空白 */
-html:root .fl-seg.closed .fl-segin { margin-top: 0; border-left-width: 0; }
-html:root .fl-seg.heavy .fl-segin { transition: none; }
-html:root .fl-seg.closed .fl-segin > * { content-visibility: hidden; }
+html:root .fl-seg.closed > .fl-segbody > .fl-segin {
+  margin-top: 0;
+  border-left-width: 0;
+}
+html:root :is(.fl-seg, .fl-hist).heavy > :is(.fl-segbody, .fl-histbody) > :is(.fl-segin, .fl-histin) { transition: none; }
+html:root :is(.fl-seg, .fl-hist).closed > :is(.fl-segbody, .fl-histbody) > :is(.fl-segin, .fl-histin) > * {
+  content-visibility: hidden;
+}
 /* 展开体很重时不做高度动画：动画期间每帧都要给整块内容排版，掉帧比没有动画更难看 */
-html:root .fl-seg.heavy .fl-segbody { transition: none; }
+html:root :is(.fl-seg, .fl-hist).heavy > :is(.fl-segbody, .fl-histbody) { transition: none; }
 /* 段里的条目彼此只隔 4px（照 ZCode 的工作项） */
 html:root .fl-segin { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+
+/* ---- 已工作：过程段外面、回合整体的那一层（照 ZCode）——做完后收成一行「已工作 N」，只留结论在外面 ---- */
+
+html:root .fl-hist { display: flex; flex-direction: column; }
+/* 头：整行宽，一行弱色的文字（已工作、用了多久）加一枚折叠箭头，底下一条分隔线；箭头平时就在（过程段的头那一颗
+   是悬停才出），没有图标（用户拍板「zcode的已工作，前面没有笔状svg图标」「ZCode 的头下面有分隔线…保持一致，
+   都保持一致」） */
+html:root .fl-histhead {
+  align-self: stretch;
+  justify-content: flex-start;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--fl-border);
+}
+html:root .fl-histhead > i:last-child svg { opacity: .7; }
+/* 展开体与头隔 20px，收起时归零；不缩进、不带导线——里面的条目与结论同一级（用户拍板「是和最后结论是同缩进的
+   (同级别)，没有前面的指引线」）。这段空白不做过渡：收起时里面的条目是瞬间不见的，只让它一个慢慢合上，看起来是
+   内容没了还空着一截 */
+html:root .fl-histbody > .fl-histin {
+  min-height: 0;
+  overflow: hidden;
+  margin-top: 20px;
+}
+html:root .fl-hist.closed > .fl-histbody > .fl-histin { margin-top: 0; }
+/* 收不起来的（在跑、出了事、没有结论）没有头，不留与头之间的那段空白：条目看起来与直接摊在回合里一样 */
+html:root .fl-hist.bare > .fl-histbody > .fl-histin { margin-top: 0; }
+/* 里面的条目是各种整行（过程段、子代理、待办、中间说的话），彼此隔多少与直接摊在回合里一样 */
+html:root .fl-histin { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+/* 头与后面的结论之间也是 20px，开合都一样；bare 是收不起来的（在跑、出了事、没有结论），没有头，照回合的行距 */
+html:root .fl-turn > .fl-hist:has(> .fl-seghead) + * { margin-top: 20px; }
+/* 被续话的气泡或卡片隔开的后面几段没有头：收着的时候高度是零，上外边距也得是零——不然两段气泡之间凭空宽出一截 */
+html:root .fl-turn > .fl-hist.closed:not(:has(> .fl-seghead)) { margin-top: 0; }
+
+/* ---- 团队的两张卡：用户 @ 岗位的直达、成员答复的回显。与回合里的条目同一套——一条淡边、圆角、头是一行弱色的小字，
+   没有强调色的侧条、按钮是无边框的一行字（用户批注「风格严重不符修改一下风格？现在格格不入！」） ---- */
+
+html:root .fl-tcard {
+  width: min(820px, 100%);
+  min-width: 0;
+  padding: 10px 12px 11px;
+  border: 1px solid var(--fl-border);
+  border-radius: var(--fl-r-xl);
+  background: var(--fl-panel);
+  font-size: var(--fl-fs);
+  line-height: 1.5;
+}
+html:root .fl-tchead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fl-fg-sub);
+}
+html:root .fl-tchead > i { display: inline-flex; flex: none; }
+html:root .fl-tchead > i svg { width: 14px; height: 14px; color: var(--fl-fg-faint); }
+html:root .fl-tcwho {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fl-fg);
+}
+html:root .fl-tcstate { flex: none; }
+html:root .fl-tcstate.sent { color: var(--fl-add); }
+html:root .fl-tcstate.queued { color: var(--neon-orange); }
+html:root .fl-tcstate.bad { color: var(--fl-del); }
+/* 「查看完整过程」说的是「答复了用户」这一行的事，紧贴着它排（用户拍板「靠近，不要远离」）；悬停才亮 */
+html:root .fl-tcgo {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--fl-fg-sub);
+  font-size: var(--fl-fs);
+  cursor: pointer;
+}
+html:root .fl-tcgo:hover { color: var(--fl-fg); }
+html:root .fl-tcgo i { display: inline-flex; }
+html:root .fl-tcgo i svg { width: 14px; height: 14px; }
+/* 正文。容器不写 pre-wrap（Markdown 产物里标签之间的换行会变成空行）；按原样换行只给纯文本那一种（用户自己的话） */
+html:root .fl-tcbody {
+  margin-top: 6px;
+  color: var(--fl-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+html:root .fl-tcard > .fl-md { margin-top: 6px; }
+html:root .fl-tcatt { margin-top: 4px; color: var(--fl-fg-faint); font-size: 12px; }
+html:root .fl-tcbad { margin-top: 4px; color: var(--fl-del); font-size: 12px; }
+/* 正文太长先露九行上下，底部渐隐；点「展开」才看全（长了多少按原文算，见 teamcard.js） */
+html:root .fl-tcard.longfold > :is(.fl-tcbody, .fl-md) {
+  max-height: 158px;
+  overflow: hidden;
+  transition: max-height .3s ease-out;
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
+          mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
+}
+html:root .fl-tcard.longfold.open > :is(.fl-tcbody, .fl-md) {
+  max-height: none;
+  -webkit-mask-image: none;
+          mask-image: none;
+}
+html:root .fl-tcard > .fl-fold { margin-top: 6px; }
 
 /* ---- 工具行：无边框的一行摘要，点开才出详情 ---- */
 
@@ -1100,13 +1218,15 @@ html:root .fl-flow {
 @media (prefers-reduced-motion: reduce) {
   html:root .fl-flow,
   html:root .fl-orbs i { animation: none; }
-  html:root .fl-segbody,
-  html:root .fl-seg.closed .fl-segbody,
+  html:root :is(.fl-segbody, .fl-histbody),
+  html:root :is(.fl-seg, .fl-hist).closed > :is(.fl-segbody, .fl-histbody),
+  html:root .fl-segin,
   html:root .fl-seghead svg,
   html:root .fl-thsum,
   html:root .fl-face-eyes,
   html:root .fl-todoitem > .fl-trow > i:last-child svg,
-  html:root .fl-user.longfold .fl-bubble { transition: none; }
+  html:root .fl-user.longfold .fl-bubble,
+  html:root .fl-tcard.longfold > :is(.fl-tcbody, .fl-md) { transition: none; }
   /* 头像：动作归零——表情本身照状态显示，它是信息不是装饰 */
   html:root .fl-face [data-eye="dots"] circle,
   html:root .fl-face-lids,

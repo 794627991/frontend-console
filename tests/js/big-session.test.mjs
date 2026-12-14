@@ -1,9 +1,12 @@
 // 超大会话进前端测试面：投影仓库、展示模型仓库、会话流的 React 组件，拿一份「连续工作一整天」形态的会话跑一遍。
 //
-// 同一组用例按两个数据源各跑一遍，数据都由 tests/helpers/big_session.py 出（同一个归约器、同一套出线帧）：
-//   合成    形态照那种会话逐段定的（两千八百多行、二十来个用户回合、最大的一个回合上千行、思考上万字、工具输出顶到
-//           上限），固定种子，入库的数据源只有它；
-//   本会话  真实的回合清单换掉合成的剧本——只留工程内 .temp，不入库；不在的时候就只有合成的那一份。
+// 同一组用例按三个数据源各跑一遍，数据都由 tests/helpers/big_session.py 出（同一个归约器、同一套出线帧）：
+//   合成    「一整天」剧本：形态照那种会话逐段定的（两千八百多行、二十来个用户回合、最大的一个回合上千行、思考
+//           上万字、工具输出顶到上限），固定种子；
+//   回合多  「回合多」剧本：一百五十个回合、近万行、规模照真实的长会话量的分档抽——做完的回合过程收进「已工作」
+//           之后全篇还有几十屏；它的回合窗只有最后二十二个用户回合，生成器自报的形态是对着整份投影量的。入库的数据源
+//           是这两个；
+//   本会话  真实的回合清单换掉合成的剧本——只留工程内 .temp，不入库；不在的时候就只有合成的两份。
 // 用例里不写合成数据的精确数目：期望由这里按规则自己分一遍（expected），或者从帧里推出来。生成器经子进程跑，落盘
 // 由它自己的测试身份隔到工程内 .temp；它自报形态有问题就非零退出，这里整份起不来。
 //
@@ -29,7 +32,9 @@ import { serverRenderer } from './helpers/react-server.mjs';
 const ROOT = projectRoot;
 const OUT = path.join(ROOT, '.temp', 'big-session', 'synth.json');
 const REAL_TURNS = path.join(ROOT, '.temp', 'unify', 'verify', 'real_turns.json');
+const MANY_OUT = path.join(ROOT, '.temp', 'big-session', 'many.json');
 const REAL_OUT = path.join(ROOT, '.temp', 'big-session', 'real.json');
+const MANY = '合成·回合多';       // 「回合多」那个源的名字（下面几处按它分支：窗口的规模、形态对着谁量）
 const SID = 'big-session';
 const TAIL = 60;                // 首屏行数：与会话页的首屏行数、生成器的首屏行数是同一个数
 const PAGE = 200;               // 补页的上限（服务端的）：补齐全部、补齐开头被截断的回合时一页要这么多
@@ -38,10 +43,11 @@ const PAD = 'hg_v4snap:' + SID + ':main';
 class NoPython extends Error {}
 
 /** 跑生成器，拿它写出的帧。生成器自报形态有问题时自己就退不出去（非零），这里只管转述。 */
-function make(file, real) {
+function make(file, real, script) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const args = ['tests/helpers/big_session.py', '--out', file];
   if (real) args.push('--real', real);
+  if (script) args.push('--script', script);
   const r = spawnSync(process.env.PYTHON || 'python', args, {
     cwd: ROOT, encoding: 'utf8', maxBuffer: 32 << 20,
     env: Object.assign({}, process.env, { PYTHONDONTWRITEBYTECODE: '1', PYTHONIOENCODING: 'utf-8' }),
@@ -102,7 +108,6 @@ stubWeb('harness/ask-md.js',
   + '}\n'
   + 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
   + "export function attChipsHtml() { return ''; }\nexport function copyText() { return Promise.resolve(true); }\n");
-stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 
 // 裸名 react 要等加载器装好才解析得了（静态 import 解析得比它早），所以在这儿动态取
 const { createElement } = await import('react');
@@ -113,11 +118,11 @@ const { convModel } = await web('harness/flow/convmodel.js');
 const { FlowCtx } = await web('harness/flow/bits.js');
 const { Turn } = await web('harness/flow/turn.js');
 const { TextRow } = await web('harness/flow/items.js');
-const { viewMem, segOpen } = await web('harness/flow/viewmem.js');
+const { viewMem, segOpen, histOpen } = await web('harness/flow/viewmem.js');
 const { agentLive } = await web('harness/flow/agtlive.js');
-const { buildUnits, lastTextItem, newMemo } = await web('harness/flow/model.js');
+const { buildUnits, newMemo } = await web('harness/flow/model.js');
 const { toMs } = await web('harness/flow/text.js');
-const { railActive, railTarget } = await web('harness/flow/railmodel.js');
+const { railActive, railTarget, tickGrade } = await web('harness/flow/railmodel.js');
 const { createSubShape } = await web('harness/flow/subshape.js');
 const { renderMd } = await web('harness/ask-md.js');
 
@@ -296,10 +301,12 @@ function watchErrors(t) {
 }
 
 const DIVIDERS = ['renew', 'interrupted', 'model_switched'];
-/** 这一个单元在画面上该有哪些行、什么顺序：照展示模型逐个点名（过程段的条目只在摊开时出；查阅组自己是一行）。 */
-function laid(unit, open) {
+/** 这一个单元在画面上该有哪些行、什么顺序：照展示模型逐个点名（过程段的条目只在摊开时出；查阅组自己是一行；打了记号
+ *  的条目收在回合的「已工作」里，它收着的时候也不出）。 */
+function laid(unit, open, hist = true) {
   const out = [];
   const one = (it) => {
+    if (it.hist && !hist) return;
     if (it.type === 'work') {
       if (open(it)) for (const x of it.items) out.push(x.key);
     } else if (!(it.type === 'text' && it.streaming)) out.push(it.key);
@@ -320,11 +327,12 @@ function laid(unit, open) {
 T('帧自检：生成器报的形态问题为空，各份快照的行数、首行、补的页都对得上；前端自己切的页与后端给的真页一致', () => {
   const m = data.meta;
   assert.deepEqual(m.problems, []);
-  assert.equal(m.shape.rows, full().rows.length, '生成器自报的窗口行数就是帧里整份快照的行数');
+  // 生成器自报的形态：「回合多」对着整份投影量（它的窗口只有全量的一个零头），其余两个源对着回合窗
+  assert.equal(m.shape.rows, (SRC_NAME === MANY ? whole() : full().rows).length, '生成器自报的行数就是帧里那一份的行数');
   assert.ok(m.shape.maxTurnRows >= 1000 && m.shape.userTurns >= 22 && m.shape.bytes >= 7 * 1024 * 1024, '最大的回合、用户回合与体量到了');
-  assert.deepEqual([full().rows.length, head().rows.length, data.lead.length],
-    [m.shape.rows, TAIL, whole().length - m.shape.rows]);
+  assert.deepEqual([head().rows.length, whole().length - full().rows.length], [TAIL, data.lead.length]);
   assert.equal(data.meta.source === 'real', SRC_NAME === '本会话', '来的是这个源的那一份');
+  assert.equal(data.meta.script === 'many', SRC_NAME === MANY, '来的是这个剧本的那一份');
   assert.equal(head().firstRowId, ids(full().rows).at(-TAIL));
   assert.equal(head().older, true, '首屏之前还有');
   assert.equal(full().older, true, '回合窗之外投影里还有更早的');
@@ -664,7 +672,10 @@ T('导轨的刻度：快照带的回合清单一项一枚、按行序，窗口�
     assert.deepEqual([rows[x.at - 1].turnId, rows[x.rowId - 1].kind], [x.key, 'user_input'], '行号指的就是投影里的那一行');
     const plain = oneLine(ask.text);
     assert.ok(x.text === plain || (plain.length > 160 && x.text === plain.slice(0, 160) + '…'), '预览是提问压成一行（太长截到 160 加省略号）');
+    const n = rows.filter((r) => r.turnId === x.key).length;          // 这里自己数：这个回合号在全量投影里有多少行
+    assert.deepEqual([x.rows, x.grade], [n, tickGrade(n)], '行数与按它分的档对着全量投影');
   }
+  assert.ok(ticks.some((x) => x.grade === 0) && ticks.some((x) => x.grade > 0), '这份会话里大回合与小回合都有：刻度分得出长短');
   const units = m.get().units;
   // 一个回合的开头在不在手里：窗口常常正是从一个回合中间截断的，那个回合的后半截在手里、那一问不在
   const held = (x) => units.some((u) => u.turnId === x.key && u.rows.length && u.rows[0].rowId <= x.at);
@@ -742,35 +753,47 @@ T('会话接着往下走，新的一问补一枚刻度：记那个回合的第�
   add(headRow);
   assert.equal(m.ticks.get(), before, '只到了回合头');
   add(ask);
-  assert.deepEqual(m.ticks.get(), before.concat([{ key: 't-new', at: base + 1, rowId: base + 2, text: '接着做 第二行' }]));
+  assert.deepEqual(m.ticks.get(), before.concat([{ key: 't-new', at: base + 1, rowId: base + 2, text: '接着做 第二行', rows: 2, grade: 0 }]),
+    '头与提问两行、最小的一档');
   add(Object.assign({}, ask, { rowId: base + 3, text: '进行中续话' }));
   assert.equal(m.ticks.get().length, before.length + 1, '一个回合里的第二条提问不另列');
 });
 
 // ====================================================================== React 组件
 
-T('逐回合渲染：每一行都有节点、顺序与展示模型一致（默认、过程全摊开、过程全收起），没有一行画两遍', (t) => {
+T('逐回合渲染：每一行都有节点、顺序与展示模型一致（默认、全摊开、过程段全收起、「已工作」也收起），没有一行画两遍', (t) => {
   watchErrors(t);
   const m = world(t, full()).mk();
   const { ctx, vm } = view(m);
   const units = m.get().units;
-  const states = [['默认', null], ['全摊开', true], ['全收起', false]];
-  for (const [label, want] of states) {
-    for (const u of units) for (const it of u.items || []) if (it.type === 'work' && want !== null) vm.mem.open.set(it.key, want);
+  // 两样开合各动一样：过程段与回合整体的「已工作」；null 是这一态不动它，沿用上一态留下的
+  const states = [['默认', null, null], ['全摊开', true, true], ['过程段全收起', false, null], ['已工作也收起', null, false]];
+  for (const [label, seg, hist] of states) {
+    for (const u of units) {
+      if (seg !== null) for (const it of u.items || []) if (it.type === 'work') vm.mem.open.set(it.key, seg);
+      if (hist !== null) vm.mem.hist.set(u.key, hist);
+    }
     const all = [];
     for (const u of units) {
       const got = rowsIn(draw(ctx, u));
-      assert.deepEqual(got, laid(u, (seg) => segOpen(vm.mem, seg)), u.key + '（' + label + '）');
-      if (want === true) all.push(...got);
+      assert.deepEqual(got, laid(u, (x) => segOpen(vm.mem, x), histOpen(vm.mem, u)), u.key + '（' + label + '）');
+      if (seg === true && hist === true) all.push(...got);
     }
-    if (want === true) {
+    if (seg === true && hist === true) {
       assert.equal(new Set(all).size, all.length, '没有一行画两遍');
-      assert.ok(all.length > 2500, '摊开来画的有两千多行');
+      // 「回合多」的回合窗只有最后二十二个用户回合，行数天然少；下界按源给，别放水
+      assert.ok(all.length > (SRC_NAME === MANY ? 400 : 2500), `摊开来画的行数到了（${all.length}）`);
     }
-    if (want === false) {
+    if (seg === false) {
       // 对照：镜像里过程段的条目照出，收着的段就对不上
       const u = units.find((x) => x.items.some((it) => it.type === 'work'));
-      assert.notDeepEqual(rowsIn(draw(ctx, u)), laid(u, () => true));
+      assert.notDeepEqual(rowsIn(draw(ctx, u)), laid(u, () => true, histOpen(vm.mem, u)));
+    }
+    if (hist === false) {
+      // 对照：镜像里打了记号的条目照出，「已工作」收着就对不上
+      const u = units.find((x) => x.histCount > 0);
+      assert.ok(u, '前提：有收得起来的回合');
+      assert.notDeepEqual(rowsIn(draw(ctx, u)), laid(u, (x) => segOpen(vm.mem, x), true));
     }
   }
 });
@@ -780,6 +803,7 @@ T('最大的那个回合摊开来画：工具行、思考行、正文、用户�
   const m = world(t, full()).mk();
   const { ctx, vm } = view(m);
   const unit = m.get().units.find((u) => u.rows.length === expBig());
+  vm.mem.hist.set(unit.key, true);
   for (const it of unit.items) if (it.type === 'work') vm.mem.open.set(it.key, true);
   const flat = unit.items.flatMap((it) => (it.type === 'work' ? it.items : [it]));
   const nOf = (type) => flat.filter((it) => it.type === type).length;
@@ -815,9 +839,9 @@ function tools(flat) {
 
 T('结论上的完成时刻：当天的只写时刻，过了午夜改写成「昨天」', async (t) => {
   watchErrors(t);
-  const unit = world(t, full()).mk().get().units.find((u) => !u.loose && !u.running && lastTextItem(u));
+  const unit = world(t, full()).mk().get().units.find((u) => !u.loose && !u.running && u.final);
   assert.ok(unit, '有一个做完的、有结论的回合');
-  const item = lastTextItem(unit);
+  const item = unit.final;
   const done = new Date(toMs(item.row.at));
   const hm = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   const day = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -855,9 +879,12 @@ T('耗时的上界（Node 里渲染成 HTML 串）：默认、过程全摊开、
     t.diagnostic(`${label}：${units.length} 个回合合计 ${total.toFixed(0)} 毫秒，最慢的一个 ${worst.toFixed(0)} 毫秒，HTML ${(bytes / 1024).toFixed(0)} KB`);
     assert.ok(total < cap, `${label}：合计 ${total.toFixed(0)} 毫秒，超过 ${cap}`);
   };
-  run('默认（过程收着）', 1500);
-  for (const u of units) for (const it of u.items || []) if (it.type === 'work') vm.mem.open.set(it.key, true);
-  run('过程全摊开', 2000);
+  run('默认（「已工作」收着）', 1500);
+  for (const u of units) {
+    vm.mem.hist.set(u.key, true);
+    for (const it of u.items || []) if (it.type === 'work') vm.mem.open.set(it.key, true);
+  }
+  run('全摊开', 2000);
   let n = 0;
   for (const u of units) {
     for (const it of u.items.flatMap((x) => (x.type === 'work' ? x.items : [x]))) {
@@ -1004,7 +1031,7 @@ T('子代理窗格里的展示模型与组件：整份会话算成视图模型�
   });
   // 做完了、没出事的最后一轮：最后一条正文是结论，带操作栏——窗格里能复制，不能回滚主会话
   const lastUnit = s.units.at(-1);
-  assert.deepEqual([lastUnit.running, !!lastTextItem(lastUnit)], [false, true], '最后一轮有结论');
+  assert.deepEqual([lastUnit.running, !!lastUnit.final], [false, true], '最后一轮有结论');
   const last = draw(ctx, lastUnit);
   assert.ok(last.includes('class="h-acopy"') && !last.includes('data-hg-rewind') && !last.includes('h-resend'), '窗格里的结论能复制、不能回滚主会话，派给它的任务没有重发');
   t.diagnostic(`${SRC_NAME}：子代理形态 ${sub.rows.length} 行、${exp.length} 轮算成视图模型 ${ms.toFixed(1)} 毫秒，逐回合画成 HTML ${drawMs.toFixed(1)} 毫秒`);
@@ -1070,9 +1097,10 @@ T('子代理还在跑、整份过程都在手里：每来一条增量重算一�
 });
 
 // ====================================================================== 按数据源注册：同一组用例各跑一遍
-// 先合成的那份、后本会话真实的那份，换源之前把上一份放掉（两份帧都大，不同时拿在手里）。
+// 先合成的两份、后本会话真实的那份，换源之前把上一份放掉（几份帧都大，不同时拿在手里）。
 let SRC_NAME = '';
-const SOURCES = [{ name: '合成', file: OUT, load: () => probed }];
+const SOURCES = [{ name: '合成', file: OUT, load: () => probed },
+  { name: MANY, file: MANY_OUT, load: () => make(MANY_OUT, null, 'many') }];
 if (fs.existsSync(REAL_TURNS)) SOURCES.push({ name: '本会话', file: REAL_OUT, load: () => make(REAL_OUT, REAL_TURNS) });
 for (const src of SOURCES) {
   describe(src.name + '的超大会话', () => {

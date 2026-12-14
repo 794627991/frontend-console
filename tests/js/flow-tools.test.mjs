@@ -37,14 +37,14 @@ const BASH = (id, status, extra) => tool(id, 'Bash', status || 'success', { comm
   Object.assign({ output: 'ok' }, extra));
 const EDIT = (id, status, extra) => tool(id, 'Edit', status || 'success', { file_path: '/p/a.py', old_string: 'x', new_string: 'y' }, extra);
 const RUNNING = { busy: true, curTurn: 't1' };
-/** 还在跑的回合：用户问、命令与编辑都做完了、回合还没收尾（详情按默认规则该不该在，看 toolOpen）。 */
+/** 还在跑的回合：用户问、命令与编辑都做完了、回合还没收尾。 */
 function runningTurn() {
   return [R('t1', 'turn_header', T0, { state: 'running', origin: 'userInput', startedAt: T0 }),
     R('t1', 'user_input', T0, { text: '看看', files: [], images: 0 }),
     READ(1, 'a.py'), BASH(2), EDIT(3, 'success', { dln: [] })];
 }
 
-test('详情体点开才建；默认开合：做完的回合收着；进行中的回合里只有改动的详情摊开；还在跑的工具不出详情；点过的听用户', async (t) => {
+test('详情体点开才建；默认一律收着：做完的回合收着，进行中的回合里改动的详情也不自动摊开；还在跑的工具不出详情；点过的听用户', async (t) => {
   watchErrors(t);
   const done = world(doneTurn([READ(1, 'a.py'), BASH(2), EDIT(3)]));
   assert.deepEqual([open_(rowHtml(done, toolOf(done.units()[0], 'Bash'))), open_(rowHtml(done, toolOf(done.units()[0], 'Edit')))], [[], []],
@@ -52,8 +52,8 @@ test('详情体点开才建；默认开合：做完的回合收着；进行中�
   const run = world(runningTurn(), RUNNING);
   const u = run.units()[0];
   assert.equal(u.running, true, '前提：回合在跑');
-  assert.deepEqual(open_(rowHtml(run, toolOf(u, 'Edit'))), [' class="fl-tbody diff"'], '进行中的回合里改动的详情摊开');
-  assert.deepEqual([open_(rowHtml(run, toolOf(u, 'Bash'))), open_(rowHtml(run, toolOf(u, 'Read')))], [[], []], '命令、查阅照旧收着');
+  assert.deepEqual(open_(rowHtml(run, toolOf(u, 'Edit'))), [], '进行中的回合里改动的详情也不自动摊开');
+  assert.deepEqual([open_(rowHtml(run, toolOf(u, 'Bash'))), open_(rowHtml(run, toolOf(u, 'Read')))], [[], []], '命令、查阅收着');
   assert.deepEqual(open_(rowHtml(run, { type: 'tool', key: 'x', row: { rowId: 99, tool: 'Edit', status: 'running', input: {} } })), [],
     '工具自己还在跑：不出详情');
   run.vm.mem.tools.set(u.rows.find((r) => r.tool === 'Bash').rowId, true);
@@ -61,7 +61,9 @@ test('详情体点开才建；默认开合：做完的回合收着；进行中�
   assert.deepEqual([open_(rowHtml(run, toolOf(u, 'Bash'))), open_(rowHtml(run, toolOf(u, 'Edit')))],
     [[' class="fl-tbody"'], []], '点过的听用户：命令点开了在、改动点成收起不在');
   // 对照：做完就开（不看回合在不在跑、不看类别、不看点过的）
-  const bad = await mutantOf('harness/flow/work.js', 'const open = toolOpen(vm.mem, row.rowId, row, unit, cfg);', 'const open = !!row.endedAt;');
+  const bad = await mutantOf('harness/flow/work.js', 'const open = toolOpen(vm.mem, row.rowId);', 'const open = !!row.endedAt;');
+  assert.deepEqual(open_(rowHtml(run, toolOf(u, 'Edit'), bad)), [' class="fl-tbody diff"'],
+    '对照自己失效了：换成「做完就开」时进行中的回合里改动的详情摊开了');
   assert.deepEqual([open_(rowHtml(done, toolOf(done.units()[0], 'Bash'), bad)), open_(rowHtml(run, toolOf(u, 'Bash'), bad))],
     [[' class="fl-tbody"'], [' class="fl-tbody"']], '对照自己失效了：只看做完没做完时做完的回合也开、命令也开');
 });
@@ -247,7 +249,6 @@ test('查阅统计组：一行汇总；在跑显示执行中；点开是去重�
 test('输入在投影里被截过（后端只留开头一段、行上带原文行数）：行首的统计——写得准的照原文行数给，算不准的不给；点开先说明只留了开头一段', async (t) => {
   watchErrors(t);
   const CLIPPED = 'x'.repeat(4000) + '…';
-  // 回合还在跑：改动的详情按默认规则摊开，说明在详情体最前头
   const w = world([R('t1', 'turn_header', T0, { state: 'running', origin: 'userInput', startedAt: T0 }),
     R('t1', 'user_input', T0, { text: '看看', files: [], images: 0 }),
     tool(2, 'Write', 'success', { file_path: '/p/big.js', content: CLIPPED }, { output: 'ok', trunc: { content: 300 } }),
@@ -257,6 +258,8 @@ test('输入在投影里被截过（后端只留开头一段、行上带原文�
   const u = w.units()[0];
   const edits = flatOf(u).filter((x) => x.type === 'tool' && x.row.tool === 'Edit');
   const [wr, er, plain] = [toolOf(u, 'Write'), edits[0], edits[1]];
+  assert.equal(rowHtml(w, er).includes('d-cut'), false, '回合在跑、没点开：详情体不建，说明也谈不上');
+  for (const it of [wr, er, plain]) w.vm.mem.tools.set(it.row.rowId, true);
   assert.ok(rowHtml(w, wr).includes('<span class="fl-stat"><i class="add">+300</i><i class="del">-0</i></span>'), '被截过的写文件：照原文行数');
   assert.equal(rowHtml(w, er).includes('fl-stat'), false, '被截过的编辑：增删行数算不准，不给');
   assert.ok(rowHtml(w, plain).includes('<span class="fl-stat"><i class="add">+1</i><i class="del">-1</i></span>'), '没截过的照常给');

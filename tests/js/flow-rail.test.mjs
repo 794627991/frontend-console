@@ -1,5 +1,6 @@
 // 回合导航轨（harness/flow/ 的 railmodel、rail 与展示模型给的刻度）：刻度怎么来（快照带的回合清单 + 之后新到的提问）、
-// 此刻高亮哪一枚、点一枚去哪儿、窗口之外的那一枚怎么等历史、跳过去的落点怎么校准；刻度画出来是什么样。
+// 此刻高亮哪一枚、高亮那枚什么时候滚进可见范围、点一枚去哪儿、窗口之外的那一枚怎么等历史（含取页在途时不被并掉）、
+// 跳过去的落点怎么校准（慢机器上有进展就一直跟）；刻度画出来是什么样。
 // 跳转本身要真实排版与虚拟器，在回归探针里拿超大会话两个数据源逐枚点着验（tests/regression/big_probe.py）。
 // 每条带变异对照。只依赖 Node 内置模块与工程 vendor，不写盘。
 import test from 'node:test';
@@ -16,7 +17,7 @@ install();
 const render = await serverRenderer();
 const { createElement } = await import('react');
 const M = await web('harness/flow/railmodel.js');
-const { convModel } = await web('harness/flow/convmodel.js');
+const { convModel, FILL_PAGE_ROWS } = await web('harness/flow/convmodel.js');
 const { RailTicks } = await web('harness/flow/rail.js');
 const SRC = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/railmodel.js'), 'utf8');
 const SRC_MODEL = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/convmodel.js'), 'utf8');
@@ -36,27 +37,29 @@ async function mutantModel(from, to) {
 
 // ---- 纯逻辑 ----
 
-// 服务端的清单：三个有提问的回合，第一行分别是 11、31、61 行，提问紧跟在头后面
+// 服务端的清单：三个有提问的回合，第一行分别是 11、31、61 行，提问紧跟在头后面；n 是各回合的行数
 const TURNS = [
-  { t: 't1', f: 11, u: 12, x: '看看甲' },
-  { t: 't2', f: 31, u: 32, x: '看看乙\n再来一行' },
-  { t: 't3', f: 61, u: 62, x: '只有附件' },
+  { t: 't1', f: 11, u: 12, x: '看看甲', n: 12 },
+  { t: 't2', f: 31, u: 32, x: '看看乙\n再来一行', n: 240 },
+  { t: 't3', f: 61, u: 62, x: '只有附件', n: 45 },
 ];
 const TICKS = M.railTicks(TURNS);
 
-test('刻度：快照带的回合清单一项一枚，记回合号、第一行、提问行与预览；预览压成一行、太长截到 160', () => {
+test('刻度：快照带的回合清单一项一枚，记回合号、第一行、提问行、预览、行数与按行数分的档；预览压成一行、太长截到 160', () => {
   assert.deepEqual(TICKS, [
-    { key: 't1', at: 11, rowId: 12, text: '看看甲' },
-    { key: 't2', at: 31, rowId: 32, text: '看看乙 再来一行' },
-    { key: 't3', at: 61, rowId: 62, text: '只有附件' },
+    { key: 't1', at: 11, rowId: 12, text: '看看甲', rows: 12, grade: 0 },
+    { key: 't2', at: 31, rowId: 32, text: '看看乙 再来一行', rows: 240, grade: 2 },
+    { key: 't3', at: 61, rowId: 62, text: '只有附件', rows: 45, grade: 1 },
   ]);
+  assert.deepEqual([M.railTicks([{ t: 't9', f: 1, u: 2, x: '' }])[0].rows, M.railTicks([{ t: 't9', f: 1, u: 2, x: '' }])[0].grade], [0, 0],
+    '清单没带行数（子窗格的翻译层给的清单）：按最小的那一档画');
   assert.equal(M.railTicks([{ t: 't9', f: 1, u: 2, x: '字'.repeat(200) }])[0].text, '字'.repeat(160) + '…', '太长的预览截到 160');
   assert.equal(M.railTicks([{ t: 't9', f: 1, u: 2, x: '' }])[0].text, '', '只有附件没有字的提问预览是空的');
   assert.deepEqual([M.railTicks(undefined), M.railTicks(null)], [[], []], '快照没带清单就没有刻度');
 });
 
 test('对照：刻度记的「第一行」写成了提问行', async () => {
-  const bad = await mutant('tickOf(t.t, t.f, t.u, t.x)', 'tickOf(t.t, t.u, t.u, t.x)');
+  const bad = await mutant('tickOf(t.t, t.f, t.u, t.x, t.n)', 'tickOf(t.t, t.u, t.u, t.x, t.n)');
   assert.deepEqual(bad.railTicks(TURNS).map((t) => t.at), [12, 32, 62], '变异体：三个回合的第一行都成了提问行');
 });
 
@@ -70,6 +73,22 @@ test('两份刻度一样不一样：逐项比；引用相同、内容相同都�
     M.sameTicks(TICKS, TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 63, text: '只有附件' }])),     // 提问行不同
     M.sameTicks(TICKS, TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 62, text: '改了' }])),          // 预览不同
   ], [false, false, false]);
+});
+
+test('两份刻度一样不一样（续）：行数只比档位——档内长不换对象，长到换了一档才换', () => {
+  const grown = TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 62, text: '只有附件', rows: 60, grade: 1 }]);
+  assert.equal(M.sameTicks(TICKS, grown), true, '行数变了、档位没变');
+  const up = TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 62, text: '只有附件', rows: 200, grade: 2 }]);
+  assert.equal(M.sameTicks(TICKS, up), false, '换了一档');
+  return mutant('o.text === t.text && o.grade === t.grade;', 'o.text === t.text;').then((bad) => {
+    assert.equal(bad.sameTicks(TICKS, up), true, '对照：档位不比，长到换档也不换对象');
+  });
+});
+
+test('回合多大一枚：行数 200 以上是 2、40 以上是 1、其余 0', async () => {
+  assert.deepEqual([0, 1, 39, 40, 199, 200, 5000].map(M.tickGrade), [0, 0, 0, 1, 1, 2, 2]);
+  const bad = await mutant('return n >= 200 ? 2 : n >= 40 ? 1 : 0;', 'return n >= 40 ? 2 : n >= 1 ? 1 : 0;');
+  assert.deepEqual([1, 40, 199].map(bad.tickGrade), [1, 2, 2], '对照：门槛错了一档');
 });
 
 test('对照：只比枚数', async () => {
@@ -197,6 +216,49 @@ test('对照：目标没挂上也不逼近——干等到放手，停不到目�
   assert.equal(done, true);
 });
 
+test('慢机器上一直有进展就一直跟：逼近的偏差一步比一步小，跟到绝对上限之前不放手', async () => {
+  const st = M.startJump('t2');
+  let d, doneAt = 0;
+  for (let k = 0; k * 200 <= M.JUMP_MAX_MS - 2000; k++) {
+    d = M.jumpStep(st, { mounted: false, rest: 0, seek: 100000 - k * 10, loading: false, now: 100 + k * 200 });
+    if (d.done) { doneAt = 100 + k * 200; break; }
+    assert.equal(d.act, 'seek');
+  }
+  assert.equal(doneAt, 0, '每帧偏差都小一点：一直跟（原先 3 秒就放手，慢机器上它还在逼近的路上）');
+  assert.equal(M.jumpStep(st, { mounted: false, rest: 0, seek: 500, loading: false, now: 100 + M.JUMP_MAX_MS + 1 }).done, true, '绝对上限照旧');
+  // 对照：偏差变小不算进展
+  const bad = await mutant('if (far < st.far || w.loading) { st.since = w.now; st.far = far; return false; }',
+    'if (w.loading) { st.since = w.now; st.far = far; return false; }');
+  const bs = bad.startJump('t2');
+  let at = 0;
+  for (let k = 0; k * 200 <= M.JUMP_MAX_MS - 2000; k++) {
+    if (bad.jumpStep(bs, { mounted: false, rest: 0, seek: 100000 - k * 10, loading: false, now: 100 + k * 200 }).done) { at = 100 + k * 200; break; }
+  }
+  assert.ok(at > 0 && at < 3000, '对照：一直在逼近也只跟到「没进展」的时限（' + at + ' 毫秒）');
+});
+
+test('停着不动才放手：偏差不再变小、也没有页在途，过了时限就停在这儿', async () => {
+  const st = M.startJump('t2');
+  M.jumpStep(st, { mounted: true, rest: 30, loading: false, now: 100 });
+  let d, at = 0;
+  // 偏差一直是 30：最近一次有进展是第 100 毫秒那一帧，从那儿起过了时限才放手（中间还在摆：摆不动多半是被夹住了）
+  for (let i = 1; i <= 16; i++) {
+    d = M.jumpStep(st, { mounted: true, rest: 30, loading: false, now: 100 + i * 100 });
+    if (d.done) { at = 100 + i * 100; break; }
+    assert.equal(d.act, 'place');
+  }
+  assert.deepEqual([at, d.done], [1700, true], '停着不动：从最近一次有进展起过了时限（1500 毫秒）就放手');
+  const wait = M.startJump('t2');
+  for (let i = 0; i <= 30; i++) d = M.jumpStep(wait, { mounted: true, rest: 30, loading: true, now: 100 + i * 200 });
+  assert.equal(d.done, false, '页一直在途（位置还会变）：一直等');
+  // 对照：页在途不算进展
+  const bad = await mutant('if (far < st.far || w.loading) { st.since = w.now; st.far = far; return false; }',
+    'if (far < st.far) { st.since = w.now; st.far = far; return false; }');
+  const bs = bad.startJump('t2');
+  for (let i = 0; i <= 30; i++) d = bad.jumpStep(bs, { mounted: true, rest: 30, loading: true, now: 100 + i * 200 });
+  assert.equal(d.done, true, '对照：页在途也放手');
+});
+
 test('对照：页在途的那几帧也计入「不偏」——更早的页接上来会把位置挪走，它却报落定了', async () => {
   const bad = await mutant('st.calm = w.loading ? 0 : st.calm + 1;', 'st.calm = st.calm + 1;');
   const st = bad.startJump('t2');
@@ -223,9 +285,32 @@ test('时间线交给导轨的能力是个数据源：交出来通知订阅者�
   assert.equal(nav.get(), a);
 });
 
+test('高亮的那一枚要不要滚进来：整枚连两头各留的一点都在可见范围里就不动；上面冒出来对到上沿，下面冒出来贴到下沿', async () => {
+  const E = M.RAIL_EDGE_PX;
+  assert.equal(M.railBring(100, 10, 0, 300), null, '在中间：不动');
+  assert.equal(M.railBring(20, 10, 0, 300), null, '正好贴着上沿留的边：不动');
+  assert.equal(M.railBring(20, 10, 21, 300), 0, '上面冒出来一点：对到上沿（不小于零）');
+  assert.equal(M.railBring(400, 10, 100, 300), 410 + E - 300, '下面冒出来：贴到下沿');
+  assert.equal(M.railBring(400, 10, 410 + E - 300, 300), null, '滚进来之后正好贴着下沿留的边：再问一次不动');
+  assert.equal(M.railBring(1000, 10, 0, 300), 1010 + E - 300, '离得很远：直接滚到它');
+  assert.equal(M.railBring(100, 10, 0, 300, 40), null, '留的边可以给');
+  // 对照一：整枚可见也照样滚（每次都拽，轨等于翻不动）
+  const pull = await mutant('if (top - edge >= scrollTop && top + h + edge <= scrollTop + viewH) return null;\n', '');
+  assert.notEqual(pull.railBring(100, 10, 0, 300), null, '对照：在中间也被拽');
+  // 对照二：上面冒出来也按下沿贴
+  const down = await mutant('if (top - edge < scrollTop) return Math.max(0, top - edge);\n', '');
+  assert.equal(down.railBring(20, 10, 21, 300), 30 + E - 300, '对照：上面冒出来却按下面贴，滚出一个负数');
+});
+
 // ---- 展示模型给的刻度 ----
 
-/** 一场：假 store，记下每一趟取页要取到哪一行。建出来的仓库用完就销毁。 */
+/** 一张可以由测试来结的回执。 */
+const defer = () => { let ok; const promise = new Promise((r) => { ok = r; }); return { promise, resolve: ok }; };
+/** 把一串行的行号整体往后挪 n（手里首行不是第 1 行的会话）。 */
+const shift = (rows, n) => rows.map((x) => Object.assign({}, x, { rowId: x.rowId + n, atSeq: x.atSeq + n }));
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** 一场：假 store。建出来的仓库用完就销毁。 */
 function world(t, rows, turns) {
   const listeners = [];
   const store = {
@@ -305,9 +390,9 @@ test('快照之后新到的提问补一枚刻度：记那个回合在手里从�
   assert.equal(m.ticks.get(), before, '只到了回合头：还没有提问');
   w.add(r('t3', 'user_input', T0, { text: '问问三' }));
   assert.deepEqual(m.ticks.get(), [
-    { key: 't1', at: 1, rowId: 2, text: '问问一' },
-    { key: 't2', at: 4, rowId: 5, text: '问问二' },
-    { key: 't3', at: 7, rowId: 8, text: '问问三' },            // 头是第 7 行、提问是第 8 行
+    { key: 't1', at: 1, rowId: 2, text: '问问一', rows: 0, grade: 0 },
+    { key: 't2', at: 4, rowId: 5, text: '问问二', rows: 0, grade: 0 },
+    { key: 't3', at: 7, rowId: 8, text: '问问三', rows: 2, grade: 0 },     // 头是第 7 行、提问是第 8 行
   ]);
   const three = m.ticks.get();
   w.add(r('t3', 'user_input', T0 + 1, { text: '进行中续话' }));
@@ -319,8 +404,72 @@ test('快照之后新到的提问补一枚刻度：记那个回合在手里从�
   assert.equal(m.ticks.get(), three);
   // 提问先到、头还没到（窗口正好从它开头）：先记提问行
   w.add(r('t5', 'user_input', T0, { text: '问问五' }));
-  assert.deepEqual(m.ticks.get().slice(-1), [{ key: 't5', at: 13, rowId: 13, text: '问问五' }]);
+  assert.deepEqual(m.ticks.get().slice(-1), [{ key: 't5', at: 13, rowId: 13, text: '问问五', rows: 1, grade: 0 }]);
   assert.deepEqual(m.ticks.get().length, 4, '散的提问没有刻度');
+});
+
+test('快照之后新开的回合一直在长：档内长不换对象，长到换了一档才换（行数留在换档那一刻）', (t) => {
+  const r = rowMaker();
+  const w = world(t, twoTurns(r), TWO);
+  const m = w.mk();
+  w.snapshot();
+  w.add(r('t3', 'turn_header', T0, { state: 'running', startedAt: T0 }));
+  w.add(r('t3', 'user_input', T0, { text: '问问三' }));
+  const small = m.ticks.get();
+  for (let i = 0; i < 30; i++) w.add(r('t3', 'assistant_text', T0, { text: '长' }));
+  assert.equal(m.ticks.get(), small, '三十多行：还在最小的一档里，不换对象');
+  for (let i = 0; i < 12; i++) w.add(r('t3', 'assistant_text', T0, { text: '长' }));
+  const up = m.ticks.get();
+  assert.notEqual(up, small, '过了四十行：换了一档');
+  assert.deepEqual([up[2].rows, up[2].grade], [40, 1], '过四十行那一拍换的对象；之后档内再长，刻度不换、行数也不刷新');
+  // 对照：新到提问的刻度不带行数，永远长不成大回合
+  return mutantModel('a.rowId, a.text, (u && u.rows.length) || 0);', 'a.rowId, a.text);').then((Bad) => {
+    const w2 = world(t, twoTurns(rowMaker()), TWO);
+    const m2 = w2.mk(Bad);
+    w2.snapshot();
+    w2.add(rowMaker()('t3', 'user_input', T0, { text: '问问三' }));
+    assert.deepEqual([m2.ticks.get()[2].rows, m2.ticks.get()[2].grade], [0, 0], '对照：行数恒为零');
+  });
+});
+
+test('往前取页在途时又来了「取到某一行为止」的一趟：不并掉——在途的收尾后接着为那一行取；那一行已经在手里就不再取', async (t) => {
+  const calls = [];
+  const wait = {};
+  const w = world(t, shift(twoTurns(rowMaker()), 99), TWO.map((x) => ({ t: x.t, f: x.f + 99, u: x.u + 99, x: x.x })));
+  w.store.loadOlder = (until, page) => { calls.push([until, page]); return until ? Promise.resolve(true) : (wait.p = defer()).promise; };
+  const m = w.mk();
+  const p1 = m.loadOlder();                      // 开头补页那样的一趟：不带「取到哪一行」
+  assert.equal(m.loadOlder(50), p1, '带「取到哪一行」的那一趟拿到的是在途那张回执');
+  m.loadOlder(70);                               // 又排了一行：取更早的那一行，晚的那一行一路取过去顺带就有了
+  assert.deepEqual(calls, [[undefined, undefined]], '在途时不另发起');
+  wait.p.resolve(false);
+  await p1;
+  await settled();
+  assert.deepEqual(calls.slice(1), [[50, FILL_PAGE_ROWS]], '在途的收尾后接着为它取，用大页');
+  await settled();
+  // 在途那趟回来时那一行已经在手里（它取回的页已经越过了）：不为它再取一趟
+  w.store.loadOlder = (until, page) => { calls.push([until, page]); return (wait.p = defer()).promise; };
+  const n0 = calls.length;
+  const p2 = m.loadOlder();
+  m.loadOlder(50);
+  w.store.snap = Object.assign({}, w.store.snap, { rows: twoTurns(rowMaker()) });
+  wait.p.resolve(true);
+  await p2;
+  await settled();
+  assert.equal(calls.length, n0 + 1, '那一行已经在手里：不取');
+  // 对照：在途时把它并掉
+  const Bad = await mutantModel("if (until) want.add(until);\n      return loading;", 'return loading;');
+  const w2 = world(t, shift(twoTurns(rowMaker()), 99), TWO);
+  const seen = [];
+  let hold = null;
+  w2.store.loadOlder = (until, page) => { seen.push(until); return until ? Promise.resolve(true) : (hold = defer()).promise; };
+  const m2 = w2.mk(Bad);
+  const q = m2.loadOlder();
+  m2.loadOlder(50);
+  hold.resolve(false);
+  await q;
+  await settled();
+  assert.deepEqual(seen, [undefined], '对照：那一行没人管了——导轨点了窗口之外的回合恰好赶上开头补页在途，点下去停在别处');
 });
 
 test('对照：压缩续接的总结也补了一枚', async (t) => {
@@ -351,17 +500,35 @@ test('换了一份快照：清单以快照带的为准，之前补的不留', (t
 
 const none = () => {};
 
-test('刻度画出来：几枚就是几个按钮，高亮的那枚带 act、等历史的那枚带 wait，预览与回合号挂在按钮上，翻页钮按溢出显隐', () => {
-  const html = render(createElement(RailTicks, { ticks: TICKS, active: 1, wait: 't1', flip: { up: true, dn: false }, onPick: none, onScroll: none, scrollRef: { current: null } }));
-  assert.equal((html.match(/ class="fl-rail-t(?: act| wait)?"/g) || []).length, 3);
-  assert.ok(html.includes('class="fl-rail-t wait" data-turn="t1" title="看看甲"'), '正在等历史的那一枚');
-  assert.ok(html.includes('class="fl-rail-t act" data-turn="t2" title="看看乙 再来一行"'), '高亮的那一枚');
-  assert.ok(html.includes('class="fl-rail-t" data-turn="t3" title="只有附件"'), '其余的');
-  assert.ok(/class="fl-rail-pg up" title="更早">▲<\/button>/.test(html), '装不下时上面的翻页钮出来');
-  assert.ok(/class="fl-rail-pg dn" title="更近" hidden="">▼<\/button>/.test(html), '下面还有空：下面的翻页钮收着');
+test('刻度画出来：几枚就是几个按钮，带长短的档位、高亮的 act、等历史的 wait，预览与回合号挂在按钮上；全在轨内那一个滚动区里，没有翻页钮', () => {
+  const html = render(createElement(RailTicks, { ticks: TICKS, active: 1, wait: 't1', onPick: none, scrollRef: { current: null } }));
+  assert.equal((html.match(/ class="fl-rail-t d[0-2](?: act| wait)?"/g) || []).length, 3);
+  assert.ok(html.includes('class="fl-rail-t d0 wait" data-turn="t1" title="看看甲"'), '正在等历史的那一枚：档位照行数');
+  assert.ok(html.includes('class="fl-rail-t d2 act" data-turn="t2" title="看看乙 再来一行"'), '高亮的那一枚');
+  assert.ok(html.includes('class="fl-rail-t d1" data-turn="t3" title="只有附件"'), '其余的');
+  assert.equal((html.match(/ class="fl-rail-scroll"/g) || []).length, 1, '刻度都在轨内的那一个滚动区里');
+  assert.equal(html.includes('fl-rail-pg'), false, '没有翻页钮');
   const at = html.indexOf('data-turn="t1"');
   assert.ok(at < html.indexOf('data-turn="t2"') && html.indexOf('data-turn="t2"') < html.indexOf('data-turn="t3"'), '按行序');
-  // 对照：没有刻度时只剩两个翻页钮
-  const empty = render(createElement(RailTicks, { ticks: [], active: -1, wait: '', flip: { up: false, dn: false }, onPick: none, onScroll: none, scrollRef: { current: null } }));
+  const empty = render(createElement(RailTicks, { ticks: [], active: -1, wait: '', onPick: none, scrollRef: { current: null } }));
   assert.equal((empty.match(/ class="fl-rail-t/g) || []).length, 0);
+});
+
+test('导轨的样子与行为钉在源码上：写轨的滚动位置只在高亮换了一枚时、只往可见范围里滚；两头渐隐与排密归外壳的类名；样式没有翻页钮', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/rail.jsx'), 'utf8');
+  assert.ok(src.includes("'fl-rail-t d' + (t.grade || 0)"), '刻度带档位的类名');
+  assert.equal(src.includes('fl-rail-pg'), false, '翻页钮退役');
+  assert.equal((src.match(/sc\.scrollTop = /g) || []).length, 1, '写轨的滚动位置只有这一处');
+  assert.ok(/const to = railBring\(t\.offsetTop, t\.offsetHeight, sc\.scrollTop, sc\.clientHeight\);\s*if \(to !== null\) sc\.scrollTop = to;\s*\}, \[active, count\]\);/.test(src),
+    '只在「高亮换了一枚 / 刻度数变了」时问：用户在轨上翻的时候不拽');
+  for (const c of ['show', 'dense', 'more-up', 'more-dn']) assert.ok(src.includes("classList.toggle('" + c + "',"), '外壳的类名 ' + c);
+  const css = fs.readFileSync(path.join(ROOT, 'web/style/flow.css'), 'utf8');
+  assert.equal(css.includes('.fl-rail-pg'), false, '翻页钮的样式退役');
+  for (const rule of ['.hg-rail.more-up .fl-rail-scroll', '.hg-rail.more-dn .fl-rail-scroll', '.hg-rail.more-up.more-dn .fl-rail-scroll',
+    '.fl-rail-t.d1 i', '.fl-rail-t.d2 i', '.hg-rail.dense .fl-rail-t', '.fl-rail-t.wait i', 'overscroll-behavior: contain'])
+    assert.ok(css.includes(rule), rule);
+  assert.ok(/\.hg-rail\.more-up \.fl-rail-scroll \{\s*-webkit-mask-image: [^;]+;\s*mask-image:/.test(css), '渐隐用蒙版');
+  const base = fs.readFileSync(path.join(ROOT, 'web/style/base.css'), 'utf8');
+  const shell = base.slice(base.indexOf('.hg-rail {'), base.indexOf('.hg-rail {') + 300);
+  assert.ok(/overflow: hidden;\s*\}/.test(shell) && !shell.includes('overflow-y: auto'), '外壳自己不滚：滚的是轨内的刻度区');
 });

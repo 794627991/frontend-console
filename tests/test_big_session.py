@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """超大会话进后端测试面：归约器、协议出口、路由拿一份「连续工作一整天」形态的会话跑一遍。
 
-同一组用例跑两个数据源：
-  synthetic  tests/helpers/big_session.py 合成的（形态照那种会话逐段定的，内容是占位文字）——入库，常跑；
+同一组用例跑三个数据源：
+  synthetic  合成的「一整天」剧本（形态照那种会话逐段定的，内容是占位文字）——入库，常跑；
+  many       合成的「回合多」剧本（上百个回合、规模按真实的长会话量的分档抽）——入库；做完的回合过程收进「已工作」
+             之后全篇还有几十屏，快速翻滚与导轨远跳这类问题只在它身上量得到；
   real       本会话真实的回合清单——只在工程内 .temp 里，不入库；不在就整组明确跳过，不假绿。
-两个源都经真账本、真归约器，再换进程形态重建，走的是同一个检查函数（big_session.check）：
+三个源都经真账本、真归约器，再换进程形态重建，走的是同一个检查函数（big_session.check）：
   · 落盘位置由被测代码自己报，全在工程内 .temp；
   · 出线快照的形态对得上规格（窗口第一行所属的回合没有头、回合被隔成几段又回来、最大的回合上千行……）；
   · 逐字流出了一段的实时路与重建出的投影逐行一致；
@@ -30,7 +32,7 @@ from tests.helpers import big_session as bs
 
 STREAMED = 40                 # 剧本末尾这么多条思考逐字流出
 REAL = os.path.join(ROOT, ".temp", "unify", "verify", "real_turns.json")
-SOURCES = ["synthetic", pytest.param("real", marks=pytest.mark.skipif(
+SOURCES = ["synthetic", "many", pytest.param("real", marks=pytest.mark.skipif(
     not os.path.isfile(REAL),
     reason="本会话的真实数据不在：它只留工程内 .temp\\unify\\verify\\real_turns.json，不入库"))]
 
@@ -41,8 +43,9 @@ def built(request):
     if request.param == "real":
         with open(REAL, encoding="utf-8") as f:
             plan = bs.steps_from_turns(json.load(f)["turns"])
-    b = bs.build(stream_last=STREAMED, plan=plan)
-    b.exact = request.param == "synthetic"
+    b = bs.build(stream_last=STREAMED, plan=plan, script="many" if request.param == "many" else "day")
+    b.source, b.exact = request.param, request.param == "synthetic"
+    b.rules = "many" if request.param == "many" else "day"      # 「回合多」的形态规则对着全量投影量
     try:
         yield b
     finally:
@@ -58,12 +61,12 @@ def _user_turns(rows):
 
 
 def test_the_whole_thing_holds_together(built):
-    assert bs.check(built, exact=built.exact) == []
+    assert bs.check(built, exact=built.exact, script=built.rules) == []
 
 
 def test_synthetic_plan_counts(built):
     if not built.exact:
-        pytest.skip("只对合成数据：逐段照剧本来的，数目要对得上剧本")
+        pytest.skip("只对「一整天」的合成数据：逐段照剧本来的，数目要对得上剧本")
     whole = built.cold.snap["rows"]
     assert (_user_turns(whole), len(whole), len(built.rows)) == (27, 3097, 2823)
     assert built.streamed == STREAMED
@@ -111,7 +114,9 @@ def test_snapshot_carries_the_turn_list_the_rail_needs(built):
     assert (len(head["rows"]), head["turns"]) == (60, turns), "只给尾部一窗的快照带的也是全量的清单"
     assert len(turns) > len([t for t in turns if t["f"] >= head["firstRowId"]]), "窗口之外的回合也在清单里"
     if built.exact:
-        assert len(turns) == 11, "合成数据：全量投影里有提问的回合正好 11 个"
+        assert len(turns) == 11, "「一整天」：全量投影里有提问的回合正好 11 个"
+    elif built.source == "many":
+        assert len(turns) >= 140, "「回合多」：有提问的回合上百个"
     else:
         assert len(turns) >= 40, "本会话：有提问的回合有几十个"
 

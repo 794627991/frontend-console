@@ -70,15 +70,15 @@ def test_l1_boot_without_backend():
     for cid in ("M04", "M04b", "M04c", "M04d", "M04e"):
         r = rows[cid]
         assert r["status"] == "PASS", "%s %s：%s" % (cid, r["status"], r.get("detail"))
-    # 本会话真实的回合清单在的时候，M04e 必须连它一起跑了（用户令：所有测试面都带上这个会话）
+    # 合成的两种剧本都要在场；本会话真实的回合清单在的时候，M04e 必须连它一起跑了（用户令：所有测试面都带上这个会话）
     e = rows["M04e"]["detail"]
     real = os.path.isfile(_load("big_probe.py").REAL_TURNS)
-    assert ("本会话 PASS：" in e) is real, e
+    assert "合成 PASS：" in e and "合成·回合多 PASS：" in e and ("本会话 PASS：" in e) is real, e
     # 实时趟：在场的每个数据源都跑了十六步、都落定；自愈检查跑过之后窗格没被重开；逐字趟每一拍都画上了
     bp = _load("big_probe.py")
     for piece in ("实时趟 16 步、落定 16 步", "自愈检查跑过之后窗格共开过 1 次",
                   "逐字 %s 拍、画上 %s 拍" % (bp.STREAM_ROWS, bp.STREAM_ROWS)):
-        assert e.count(piece) == (2 if real else 1), (piece, e)
+        assert e.count(piece) == (3 if real else 2), (piece, e)
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
@@ -135,7 +135,9 @@ def test_big_session_probe_catches_a_broken_feed_and_judges_each_rule():
     三笔被拿掉的接线；
     剧本与应答的小样本另有用例核（不依赖浏览器）。"""
     bp = _load("big_probe.py")
-    base = bp.probe()
+    # 基线用「回合多」剧本：滚动距离与回合数都得上得去——「从头滚到底不少于一百步」这条硬线是冲着它定的。「一整天」剧本
+    # 做完的回合收进「已工作」之后全篇只剩十几屏、滚动趟二十来步，它的规模另有一条用例钉着
+    base = bp.probe(script="many")
     assert base.get("skip") is None and base["ok"], base["problems"]
     m, sh = base["measured"], base["shape"]
     assert sh["rows"] >= 3000 and (sh["first"], sh["tail"]) == (1, 60), sh
@@ -144,13 +146,30 @@ def test_big_session_probe_catches_a_broken_feed_and_judges_each_rule():
     # 滚到底之后那一步：四个高度上，同一帧里上方一行长高、脚本滚动，脚本滚的量都还在
     done = [one for one in m["race"]["runs"] if not one.get("skipped")]
     assert len(done) >= 2 and all(o["after"] == o["before"] + bp.RACE_SHIFT + bp.RACE_GROW for o in done), m["race"]
-    row = _load("test_l1_boot.py").m04e_big_session(base, with_real=False)
+    row = _load("test_l1_boot.py").m04e_big_session({"many": base}, with_real=False)
     assert (row["id"], row["status"]) == ("M04e", "PASS") and "首屏" in row["detail"], row
+    assert "合成 PASS：" in row["detail"] and "合成·回合多 PASS：" in row["detail"], row["detail"]
     for fault, words, ms in (("first", "时间线没画出来", 3000), ("older", "没取到头", 2000)):
         r = bp.probe(fault=(fault,), page_ms=ms)
         assert r["ok"] is False and any(words in p for p in r["problems"]), (fault, r["problems"])
     _assert_each_rule_catches(bp, base)
     _assert_live_rules_catch(bp, base)
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_a_day_long_session_folds_down_to_a_dozen_screens():
+    """「一整天」剧本收起之后的规模：十几个大回合，做完的回合过程收进「已工作」（用户令「将中间所有执行过程全部收起，
+    只保留已工作和最后的结论」）之后取到头全篇只剩十几屏，从头滚到底二十来步。原先那条变异自检的硬线「不少于一百步」
+    是收起之前对着这一份定的，收起之后它天然不满足——那条硬线挪到「回合多」剧本上（基线换成它的那条用例），这里钉的是
+    这一份在收起态下的真实规模：涨回六十步以上说明做完的回合没收起来，跌到二十步以下说明收起的范围越界、把该留在外面的
+    也收进去了。"""
+    r = _load("big_probe.py").probe()
+    assert r.get("skip") is None and r["ok"], r["problems"]
+    m, sh = r["measured"], r["shape"]
+    assert sh["rows"] >= 3000 and (sh["first"], sh["tail"]) == (1, 60) and m["pages"] >= 10, (sh, m["pages"])
+    sc = m["scroll"]
+    assert sc["bottom"] and 20 <= sc["steps"] < 60, sc
+    assert sc["mounted_max"] * 3 < sh["rows"] and sc["units_max"] < 10, sc
 
 
 def _assert_each_rule_catches(bp, base):
@@ -171,7 +190,7 @@ def _assert_each_rule_catches(bp, base):
     cases = (
         ("首屏投影是", lambda x: x["first"].update(proj=sh["tail"] + 1)),
         ("没停在尾部一窗", lambda x: x["first"].update(rows=0)),
-        ("卡在第 3038 行之前", lambda x: x.update(stuck=3038)),
+        ("卡在第 %s 行之前" % (sh["tail0"] - 1), lambda x: x.update(stuck=sh["tail0"] - 1)),
         ("没取到头：投影第一行是 100", lambda x: x.update(top_row=100)),
         ("没取到头：投影第一行是 1、共 60 行", lambda x: x.update(rows=60)),
         ("没滚到底", lambda x: x["scroll"].update(bottom=False)),
@@ -192,6 +211,17 @@ def _assert_each_rule_catches(bp, base):
         ("不是只有尾部一窗", lambda x: x["rail_first"].update(proj=sh["rows"])),
         ("导轨没出来", lambda x: x["rail"].update(shown=False)),
         ("枚点过去落点不对", lambda x: x["rail"].update(bad=[{"k": 3, "turn": "t", "off": 9, "top": 1}])),
+        # 导轨自己：没有翻页钮、滚动条不露、刻度的长短分档照清单带的行数、刻度多时排密、高亮那枚在可见范围里、
+        # 轨上滚四下都停住、两头渐隐的类名跟着滚动位置走
+        ("导轨自己那一段没跑", lambda x: x.update(rail_scroll=None)),
+        ("导轨上还有", lambda x: x["rail_scroll"].update(pg=2)),
+        ("导轨刻度区的滚动条露着", lambda x: x["rail_scroll"].update(bar="auto")),
+        ("刻度的长短分档与回合清单的行数对不上", lambda x: x["rail_scroll"].update(grades_ok=False)),
+        ("高亮的那一枚不在轨的可见范围里", lambda x: x["rail_scroll"].update(act_in0=False)),
+        ("导轨外壳不带「排密」的类名", lambda x: x["rail_scroll"].update(dense=False)),
+        ("轨里的刻度装不下", lambda x: x["rail_scroll"].update(steps=[])),
+        ("在轨上滚到", lambda x: x["rail_scroll"]["steps"][2].update(got=0)),
+        ("轨滚到", lambda x: x["rail_scroll"]["steps"][1].update(dn=False)),
     )
     # 只有一窗时点的三枚（离窗口最近的、居中的、清单第一问）共用一套判据，各自记在 near / mid / first 里
     fx = m["rail_far"]
@@ -210,7 +240,8 @@ def _assert_each_rule_catches(bp, base):
         (near + "，那个回合没取到手里", lambda x: x["rail_far"]["near"].update(after=10 ** 7)),
         (mid + "：为它取历史的那一趟取到", lambda x: x["rail_far"]["mid"].update(reach=-5)),
         (first + "：为它取历史的那一趟取到", lambda x: x["rail_far"]["first"].update(reach=sh["first"] + 200)),
-        (near + "用了", lambda x: x["rail_far"]["near"].update(ms=bp.MAX_JUMP_MS + 1)),
+        (near + "等历史用了", lambda x: x["rail_far"]["near"].update(wait=10 ** 7)),
+        (near + "校准用了", lambda x: x["rail_far"]["near"].update(cal=bp.MAX_JUMP_MS + 1)),
         (mid + "之后投影第一行是", lambda x: x["rail_far"]["mid"].update(older_after=not x["rail_far"]["mid"]["older_after"])),
     )
     # 子窗格那一趟：打开到画出来、头上写的是谁、轮数全在手里、屏外的不挂、滚到顶、结论、贴底
@@ -238,13 +269,13 @@ def _assert_each_rule_catches(bp, base):
         # 「展开过程」长出来的在按钮上方，滚动位置得跟着挪；点完马上往上翻的量不被按回；滚回底部重新跟着
         ("点开这一趟没跑", lambda x: x.update(press=None)),
         ("点开这一趟起步时没贴着底", lambda x: x["press"]["start"].update(stick=False)),
-        ("视口里没找到可点的贴着底点开过程段的头", lambda x: x["press"]["seg"].update(found=False)),
-        ("贴着底点开过程段的头点开之后那一轮没长高", lambda x: x["press"]["seg"]["open"].update(grew=0)),
-        ("贴着底点开过程段的头点开之后那颗按钮挪了", lambda x: x["press"]["seg"]["open"].update(moved=-83)),
-        ("贴着底点开过程段的头收起之后那颗按钮挪了", lambda x: x["press"]["seg"]["shut"].update(moved=83)),
-        ("贴着底点开过程段的头点开之后还跟着底部", lambda x: x["press"]["seg"]["open"]["after"].update(stick=True)),
-        ("贴着底点开过程段的头点开之后离底", lambda x: x["press"]["seg"]["open"]["after"].update(gap=0)),
-        ("贴着底点开过程段的头、再收起之后底部回到了视口里，却没重新跟着", lambda x: x["press"]["seg"]["shut"]["after"].update(stick=False, gap=30)),
+        ("视口里没找到可点的贴着底点开过程区的头", lambda x: x["press"]["seg"].update(found=False)),
+        ("贴着底点开过程区的头点开之后那一轮没长高", lambda x: x["press"]["seg"]["open"].update(grew=0)),
+        ("贴着底点开过程区的头点开之后那颗按钮挪了", lambda x: x["press"]["seg"]["open"].update(moved=-83)),
+        ("贴着底点开过程区的头收起之后那颗按钮挪了", lambda x: x["press"]["seg"]["shut"].update(moved=83)),
+        ("贴着底点开过程区的头点开之后还跟着底部", lambda x: x["press"]["seg"]["open"]["after"].update(stick=True)),
+        ("贴着底点开过程区的头点开之后离底", lambda x: x["press"]["seg"]["open"]["after"].update(gap=0)),
+        ("贴着底点开过程区的头、再收起之后底部回到了视口里，却没重新跟着", lambda x: x["press"]["seg"]["shut"]["after"].update(stick=False, gap=30)),
         ("视口里没找到可点的贴着底点开思考行", lambda x: x["press"]["think"].update(found=False)),
         ("贴着底点开思考行点开之后那颗按钮挪了", lambda x: x["press"]["think"]["open"].update(moved=-252)),
         ("视口里没找到可点的不贴底点开「展开过程」", lambda x: x["press"]["col"].update(found=False)),
@@ -255,11 +286,28 @@ def _assert_each_rule_catches(bp, base):
         ("不贴底点开「展开过程」点开之后滚动位置挪了", lambda x: x["press"]["col"]["open"].update(above=0)),
         ("视口里没找到可点的不贴底点开思考行", lambda x: x["press"]["think2"].update(found=False)),
         ("不贴底点开思考行点开之后那颗按钮挪了", lambda x: x["press"]["think2"]["open"].update(moved=3)),
+        # 编辑行三步（用户报「任意编辑点击收起，再点击展开，直接跳底」）：贴着底起步的与不贴底起步的各一组
+        ("视口里没找到可点的贴着底点开编辑行、收起、再点开里的编辑行", lambda x: x["press"]["editB"].update(found=False)),
+        ("贴着底点开编辑行、收起、再点开：再点开之后那颗按钮挪了", lambda x: x["press"]["editB"]["again"].update(moved=-2000)),
+        ("贴着底点开编辑行、收起、再点开：收起之后那颗按钮挪了", lambda x: x["press"]["editB"]["shut"].update(moved=120)),
+        ("贴着底点开编辑行、收起、再点开：再点开之后还贴着底跟着走", lambda x: x["press"]["editB"]["again"]["after"].update(stick=True, gap=0)),
+        ("贴着底点开编辑行、收起、再点开：再点开之后离底", lambda x: x["press"]["editB"]["again"]["after"].update(gap=0)),
+        ("贴着底点开编辑行、收起、再点开：收起之后底部回到了视口里，却没重新贴着底",
+         lambda x: x["press"]["editB"]["shut"]["after"].update(stick=False, gap=30)),
+        ("贴着底点开编辑行、收起、再点开：再点开之后那一轮没长高", lambda x: x["press"]["editB"]["again"].update(grew=0)),
+        ("视口里没找到可点的不贴底点开编辑行、收起、再点开里的编辑行", lambda x: x["press"]["editA"].update(found=False)),
+        ("不贴底点开编辑行、收起、再点开：再点开之后还跟着底部（跳底了）", lambda x: x["press"]["editA"]["again"]["after"].update(stick=True)),
+        ("不贴底点开编辑行、收起、再点开：收起之后滚动位置挪了",
+         lambda x: x["press"]["editA"]["shut"]["after"].update(scrollTop=x["press"]["editA"]["shut"]["before"]["scrollTop"] + 900)),
+        ("不贴底点开编辑行、收起、再点开：收起之后那颗按钮挪了", lambda x: x["press"]["editA"]["shut"].update(moved=900)),
         ("往上翻了一屏之后还跟着底部", lambda x: x["press"]["away"].update(stick=True)),
         ("点完马上往上翻那一步没测到", lambda x: x["press"].update(scrolled={"found": False})),
         ("点完马上往上翻：位置只变了", lambda x: x["press"]["scrolled"].update(by=83)),
         ("点完马上往上翻之后还跟着底部", lambda x: x["press"]["scrolled"].update(stick=True)),
         ("点开这一趟滚回底部之后没重新跟着", lambda x: x["press"]["rolled"].update(stick=False)),
+        # 被续话隔开的后面几段「已工作」没有头：收着的时候不占行距
+        ("收起不占行距这一项没测到", lambda x: x["press"].update(blank=None)),
+        ("没有头、收着的那段「已工作」还占着", lambda x: x["press"].update(blank=12)),
     )
     for words, change in cases:
         x = json.loads(json.dumps(m))
@@ -390,6 +438,29 @@ def _assert_live_rules_catch(bp, base):
         ("正文定稿之后离底", lambda x: x["live"]["body"]["done"].update(gap=30)),
         ("正文逐字趟的回合收尾之后会话还是忙的", lambda x: x["live"]["body"]["after"].update(busy=True)),
         ("正文逐字趟的回合收尾之后会话还是闲的、运行指示没收走", lambda x: x["live"]["body"]["after"].update(live=1)),
+        # 回合收尾自动收起：正文流出期间这一层还摊着；收尾之后收起、头写「已工作」、思考行不见、只留结论；点那颗头再点收起；
+        # 这一层的样子照 ZCode（头里只有一枚折叠箭头、底下有分隔线；展开之后没有导线、与结论同缩进）
+        ("回合收尾自动收起这一段没量到", lambda x: x["live"].update(fold=None)),
+        ("正文流出期间结论之前的思考行没量到看得见", lambda x: x["live"]["fold"]["live"].update(think=False)),
+        ("正文流出期间这一层是", lambda x: x["live"]["fold"]["live"].update(hist="fl-hist closed")),
+        ("正文流出期间这一层是", lambda x: x["live"]["fold"]["live"].update(head="已工作")),
+        ("回合收尾之后这一层是", lambda x: x["live"]["fold"]["done"].update(hist="fl-hist bare")),
+        ("回合收尾之后这一层是", lambda x: x["live"]["fold"]["done"].update(head="")),
+        ("回合收尾之后结论之前的思考行还看得见", lambda x: x["live"]["fold"]["done"].update(think=True)),
+        ("回合收尾之后结论没留在外面", lambda x: x["live"]["fold"]["done"].update(final=False)),
+        ("回合收尾之后结论的操作栏里有", lambda x: x["live"]["fold"]["done"].update(buttons=2)),
+        ("点「已工作」的头之后没量到", lambda x: x["live"]["fold"].update(open=None)),
+        ("再点收起之后没量到", lambda x: x["live"]["fold"].update(shut=None)),
+        ("点「已工作」的头之后思考行没回来", lambda x: x["live"]["fold"]["open"].update(think=False)),
+        ("点「已工作」的头之后那颗头挪了", lambda x: x["live"]["fold"]["open"].update(moved=17)),
+        ("再点收起之后思考行还在", lambda x: x["live"]["fold"]["shut"].update(think=True)),
+        ("再点收起之后那颗头挪了", lambda x: x["live"]["fold"]["shut"].update(moved=17)),
+        ("点「已工作」的头之后还跟着底部", lambda x: x["live"]["fold"]["open"].update(stick=True)),
+        ("再点收起之后底部回到了视口里，却没重新跟着", lambda x: x["live"]["fold"]["shut"].update(stick=False)),
+        ("「已工作」的头里有 2 枚图形", lambda x: x["live"]["fold"]["done"]["face"].update(svgs=2)),
+        ("「已工作」的头底下分隔线是 0 像素", lambda x: x["live"]["fold"]["done"]["face"].update(rule=0)),
+        ("点开「已工作」之后展开体左侧的导线是 1 像素", lambda x: x["live"]["fold"]["open"]["face"].update(line=1)),
+        ("点开「已工作」之后里面第一个条目与结论的左边差", lambda x: x["live"]["fold"]["open"]["face"].update(indent=8)),
     )
     # 「快照带的待办清单」那条只在该对的数说首屏那一窗里有清单的时候才判：这里按有的算
     for words, change in live_cases:
@@ -429,10 +500,11 @@ def _full_web_copy(dst):
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
-def test_sub_pane_keeps_its_timeline_while_scrolling_up(tmp_path):
-    """变异自检（沙箱副本）：子代理窗格向上滚会崩的那个缺陷。回合里的代码块做「屏外跳过排版」，多高取决于视口挪到了
-    哪儿，量一次变一次，时间线的重量与重画在同一拍里一层层嵌下去，React 放弃整棵树。副本是与真实页面一样的完整页面：
-    带着那条样式修复时探针全绿；只拿掉它，探针必须报出「滚完之后时间线不在了」与页面异常。"""
+def test_sub_pane_keeps_its_timeline_without_skip_layout_when_scrolling_up(tmp_path):
+    """完整页面副本上把「屏外跳过排版」那条样式拿掉，再让子代理窗格向上滚：时间线还在、滚到顶、滚回底贴着底、页面零异常。
+    那条样式只是减重——占位行的高度量的是布局高度、不随位移变（measure.js 的 heightOf），拿掉它也不会再出现「量一次
+    变一次、重画一层层嵌下去、整棵时间线被放弃」。拿掉它之后正文逐字趟红在「定稿之后离底」上，另有待办，这里只看
+    子窗格那一趟。"""
     _full_web_copy(tmp_path)
     bp = _load("big_probe.py")
     good = bp.probe(root=str(tmp_path))
@@ -441,13 +513,15 @@ def test_sub_pane_keeps_its_timeline_while_scrolling_up(tmp_path):
     with open(css, encoding="utf-8", newline="") as f:
         text = f.read()
     head = '.fl-root :is(.fl-vitem, .fl-vtail) :where(*) {'
-    assert text.count(head) == 1, "样式里那条修复不在了，这个对照失效了"
+    assert text.count(head) == 1, "样式里那条规则不在了，这个用例的前提失效了"
     i = text.index(head)
     with open(css, "w", encoding="utf-8", newline="") as f:
         f.write(text[:i] + text[text.index("}", i) + 1:])
-    bad = bp.probe(root=str(tmp_path))
-    assert bad["ok"] is False and any("时间线不在了" in p for p in bad["problems"]), bad["problems"]
-    assert any(p.startswith("页面异常") for p in bad["problems"]), bad["problems"]
+    bare = bp.probe(root=str(tmp_path))
+    assert bare.get("skip") is None and bare["measured"]["timeline"], bare["problems"]
+    sp = bare["measured"]["subPane"]
+    assert sp["alive"] and sp["top"]["reached"] and sp["stuckBottom"], sp
+    assert bare["exceptions"] == [] and bare["module_errors"] == [], (bare["exceptions"], bare["module_errors"])
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
@@ -1092,9 +1166,64 @@ def test_composer_roots_do_not_push_the_first_timeline_behind_the_leading_fill(t
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_rail_scrolls_on_its_own_on_the_real_page(tmp_path):
+    """变异自检（沙箱副本，用「回合多」剧本——轨里 150 枚刻度装不下，才滚得动）：导轨在自己的滚动区里滚，滚动条不露、
+    没有翻页钮；高亮的那一枚只在冒出可见范围时滚进来（用户报「还有滚动条，但是导轨本身滚动不了！」「向上的箭头也
+    巨丑！」）。副本是与真实页面一样的完整页面：带着这套时探针全绿。改坏——滚动时每次都把高亮那枚拽回刻度区正中
+    （用户报的那一种写法）：探针必须报出「在轨上滚到……轨的滚动位置被改回去了」。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path), script="many")
+    assert good["ok"], good["problems"]
+    rs = good["measured"]["rail_scroll"]
+    assert rs["pg"] == 0 and rs["bar"] == "none" and rs["over"] > 4 and len(rs["steps"]) == 4, rs
+    assert all(abs(s["got"] - s["want"]) <= 1 for s in rs["steps"]), rs["steps"]
+    src = os.path.join(str(tmp_path), "web", "js", "harness", "flow", "rail.js")
+    with open(src, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    old = '    el.classList.toggle("more-dn", sc.scrollTop + sc.clientHeight < sc.scrollHeight - 1);'
+    assert text.count(old) == 1, "对照失效了：这一处不在了"
+    # 直接查页面上高亮的那一枚，不取组件里那个索引：挂在滚动事件上的那个函数是首次渲染时捕获的，那一刻刻度清单还没到，
+    # 索引是 −1——照索引写的话这段变异是死代码，报不报全看那一趟刻度先到还是监听先挂
+    pull = ('\n    const hot = sc.querySelector(".fl-rail-t.act");'
+            '\n    if (hot) sc.scrollTop = hot.offsetTop - sc.clientHeight / 2;')
+    with open(src, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text.replace(old, old + pull))
+    bad = bp.probe(root=str(tmp_path), script="many")
+    missing = [w for w in ("在轨上滚到", "轨的滚动位置被改回去了") if not any(w in p for p in bad["problems"])]
+    assert bad["ok"] is False and not missing, (missing, bad["problems"])
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_far_tick_on_a_slow_backend_waits_then_lands():
+    """慢后端（接口桩的补页每个请求延迟 300 毫秒）下点窗口之外的刻度。用户点名的三件事只在更慢的机器上出，这里钉两样。
+    产品：三枚都落到自己的回合上、为它取历史的那一趟只取到它第一行所在的那一页、等历史的时间不计进校准的账。
+    探针：开头自动补齐没收尾不点——页间隔比稳定窗还长的时候，只看首行号稳多久会在两页之间判成稳了，点下去正赶上一页
+    在途：记到的落地是自动补页的，离窗口最近却不在手里的那一枚会选成最后一轮；那一枚的头到了手里才算落定（贴着底时
+    最后一轮的尾巴本来就在视口里）。两条上限各有对照。"""
+    bp = _load("big_probe.py")
+    slow = bp.probe(older_ms=300)
+    assert slow.get("skip") is None and slow["ok"], slow["problems"]
+    m, sh = slow["measured"], slow["shape"]
+    fx = m["rail_far"]
+    one = fx["near"]
+    # 点的是倒数第二枚（最后一轮的头在手里，不用等历史）；点它那一刻它的头确实不在手里，跳完在
+    assert fx["k"] == len(sh["turns"]) - 2 and one["f"] == sh["turns"][fx["k"]], (fx["k"], sh["turns"])
+    assert one["before"] > one["f"] and one["after"] <= one["f"], one
+    assert all(x["ok"] and x["off"] == 0 for x in (one, fx["mid"], fx["first"])), fx
+    # 确实等过历史（一页 300 毫秒）；到了手里之后很快落定
+    assert one["wait"] >= 300 and one["cal"] < 2000, one
+    assert bp._verdict(sh, m, [], [])["problems"] == [], "对照：没改坏的这一份一条问题都没有"
+    for words, key, val in (("等历史用了", "wait", 10 ** 7), ("校准用了", "cal", bp.MAX_JUMP_MS + 1)):
+        bad = json.loads(json.dumps(m))
+        bad["rail_far"]["near"][key] = val
+        assert any(words in p for p in bp._verdict(sh, bad, [], [])["problems"]), (words, key)
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
 def test_pressing_a_row_keeps_it_where_it_was(tmp_path):
     """变异自检（沙箱副本）：用户点开一颗会改高度的按钮，它留在原处、这一次变化不拽回底部（flow/press.js）。副本是与
-    真实页面一样的完整页面：带着这套时探针全绿。逐个拿掉——按下不记（等于没按过）：探针必须报出贴着底点开过程段的头
+    真实页面一样的完整页面：带着这套时探针全绿。逐个拿掉——按下不记（等于没按过）：探针必须报出贴着底点开过程区的头
     「那颗按钮挪了」「还跟着底部」、不贴底点开「展开过程」「那颗按钮挪了」、点完马上往上翻的量被按回去、逐字趟里点开的
     思考行往上跑了；拿掉「跟着还是撒手」那一句：必须报出「还跟着底部」；贴底的门限放宽到 120 像素：同样必须报出。"""
     _full_web_copy(tmp_path)
@@ -1107,10 +1236,10 @@ def test_pressing_a_row_keeps_it_where_it_was(tmp_path):
     keep = "      if (el) p = Object.assign(startPress(topOf(el), scrollEl.scrollTop, performance.now()), { el });"
     follow = ("      setFollow(followAfterPress(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight, atBottomPx));\n"
               "      if (d.drop) p = null;")
-    stuck = "贴着底点开过程段的头点开之后还跟着底部"
+    stuck = "贴着底点开过程区的头点开之后还跟着底部"
     cases = (
         (keep, keep.replace("if (el) p =", "if (false) p ="),
-         ("贴着底点开过程段的头点开之后那颗按钮挪了", stuck, "不贴底点开「展开过程」点开之后那颗按钮挪了",
+         ("贴着底点开过程区的头点开之后那颗按钮挪了", stuck, "不贴底点开「展开过程」点开之后那颗按钮挪了",
           "点完马上往上翻：位置只变了", "点开思考行之后那一行挪了")),
         (follow, "      if (d.drop) p = null;", (stuck,)),
         ("  return gap <= atBottomPx;", "  return gap <= 120;", (stuck,)),
@@ -1121,4 +1250,48 @@ def test_pressing_a_row_keeps_it_where_it_was(tmp_path):
             fh.write(text.replace(old, new))
         bad = bp.probe(root=str(tmp_path))
         missing = [w for w in words if not any(w in p for p in bad["problems"])]
+        assert bad["ok"] is False and not missing, (i, missing, bad["problems"])
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_history_fold_looks_like_zcode_and_takes_no_room_when_shut(tmp_path):
+    """变异自检（沙箱副本）：回合整体的「已工作」照 ZCode 的样子（用户令「zcode的已工作，前面没有笔状svg图标」
+    「是和最后结论是同缩进的(同级别)，没有前面的指引线」「ZCode 的头下面有分隔线…保持一致，都保持一致」）——头里只有
+    一枚折叠箭头、头底下有分隔线；展开之后不缩进、不带导线；被续话隔开的后面几段没有头，收着的时候不占行距。副本是与
+    真实页面一样的完整页面：带着这套时探针全绿。逐个改坏——头里加回一枚图标、拿掉头底下的分隔线、展开体加上缩进和导线、
+    拿掉「没有头的段收起时不占行距」：探针必须各报出那一句。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    fold, press = good["measured"]["live"]["fold"], good["measured"]["press"]
+    assert fold["done"]["face"] == {"svgs": 1, "rule": 1, "line": 0, "indent": 0}, fold
+    assert fold["open"]["face"]["line"] == 0 and abs(fold["open"]["face"]["indent"]) <= 1, fold
+    assert press["blank"] == 0, press["blank"]
+    paths = {"js": os.path.join(str(tmp_path), "web", "js", "harness", "flow", "turn.js"),
+             "css": os.path.join(str(tmp_path), "web", "style", "flow.css")}
+    texts = {}
+    for kind, p in paths.items():
+        with open(p, encoding="utf-8", newline="") as fh:
+            texts[kind] = fh.read()
+    word = '/* @__PURE__ */ jsx("span", { className: "fl-segword", children: "已工作" }),'
+    body = "html:root .fl-histbody > .fl-histin {\n  min-height: 0;\n  overflow: hidden;\n  margin-top: 20px;\n}"
+    cases = (
+        ("js", word, '/* @__PURE__ */ jsx("i", { dangerouslySetInnerHTML: { __html: "<svg></svg>" } }),\n          ' + word,
+         ("「已工作」的头里有 2 枚图形",)),
+        ("css", "  padding-bottom: 8px;\n  border-bottom: 1px solid var(--fl-border);\n}", "  padding-bottom: 8px;\n}",
+         ("「已工作」的头底下分隔线是 0 像素",)),
+        ("css", body, body[:-1] + "  margin-left: 8px;\n  padding-left: 16px;\n  border-left: 1px solid var(--fl-border);\n}",
+         ("展开体左侧的导线是 1 像素", "里面第一个条目与结论的左边差")),
+        ("css", "html:root .fl-turn > .fl-hist.closed:not(:has(> .fl-seghead)) { margin-top: 0; }\n", "",
+         ("没有头、收着的那段「已工作」还占着",)),
+    )
+    for i, (kind, old, new, words) in enumerate(cases):
+        assert texts[kind].count(old) == 1, "对照失效了：这一处不在了——" + old[:60]
+        with open(paths[kind], "w", encoding="utf-8", newline="") as fh:
+            fh.write(texts[kind].replace(old, new))
+        bad = bp.probe(root=str(tmp_path))
+        missing = [w for w in words if not any(w in p for p in bad["problems"])]
+        with open(paths[kind], "w", encoding="utf-8", newline="") as fh:
+            fh.write(texts[kind])
         assert bad["ok"] is False and not missing, (i, missing, bad["problems"])

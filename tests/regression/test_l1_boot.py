@@ -15,9 +15,9 @@ web/js/regress.js 挂回（名单 = tests/regression/*.py 里 window.X 的取用
         仍失败后要有 #fcBootError 与重试钮（2026-12-03 对抗审计 B）
   M04d  启动壳不许抢在界面可用之前退场（每个静态请求加 300ms 延迟下观测两个
         时刻；2026-12-03 对抗审计 B）
-  M04e  超大会话在新画法的会话流上的表现（big_probe：合成的那份连续工作一整天的
-        会话经接口桩喂给真实页面）：切到首屏、往前取到头、从头滚到底三段的耗时与
-        挂着的行数都有上限，期间 0 异常
+  M04e  超大会话在新画法的会话流上的表现（big_probe：合成的两种剧本——连续工作一整天、
+        回合多——与本会话真实的回合清单，经接口桩喂给真实页面）：切到首屏、往前取到头、
+        从头滚到底三段的耗时与挂着的行数都有上限，期间 0 异常
   M01r  连应用后端（cdp_lib.Page 的 headless 回归页）：回归名单在真实后端下可达，
         惰性状态（_hgFlow / _hgInput）在面板构建后要有值——探针页是空后端，
         验不到这一层
@@ -172,12 +172,13 @@ def _m04e_line(label, r):
                _sub_line(r), _live_line(r), r.get("clock"), r.get("problems")))
 
 
-def m04e_big_session(base=None, with_real=True):
-    """M04e：超大会话在新画法的会话流上的表现（big_probe：连续工作一整天的会话经接口桩喂给真实页面，不依赖应用）。
-    切到首屏、往前取到头、从头滚到底三段的耗时与挂着的行数都有上限，期间 0 异常；导轨在首屏这一拍就照快照带的清单
-    画齐，历史都在手里时逐枚点落点都对，只有尾部一窗时点窗口之外的那一枚先把历史取到那个回合再跳。两个数据源各跑一遍：合成的，
-    与本会话真实的回合清单（只留工程内 .temp，不在就只有合成的那份）。base：合成那一份已经跑过的结果（给了就
-    不再跑）；with_real 为假只要合成的那一份。
+def m04e_big_session(bases=None, with_real=True):
+    """M04e：超大会话在新画法的会话流上的表现（big_probe：合成的两种剧本与本会话真实的回合清单经接口桩喂给真实页面，
+    不依赖应用）。切到首屏、往前取到头、从头滚到底三段的耗时与挂着的行数都有上限，期间 0 异常；导轨在首屏这一拍就照快照带的清单
+    画齐，历史都在手里时逐枚点落点都对，只有尾部一窗时点窗口之外的那一枚先把历史取到那个回合再跳。三个数据源各跑一遍：
+    合成的「一整天」（十几个回合、每个都大）、合成的「回合多」（一百五十个回合、近万行：做完的回合过程收进「已工作」之后
+    全篇还有几十屏），与本会话真实的回合清单（只留工程内 .temp，不在就只有合成的两份）。bases：合成的两份里已经跑过的
+    结果，按剧本名给（{"day": 结果, "many": 结果}），给了的不再跑；with_real 为假不要本会话的那份。
     实时是第四趟：手里只有尾部一窗的时候接口桩一步一步推增量帧（回合起跑、工具与子代理起跑、注册表比投影先说它结束、
     回合收尾、续派、点停止之后后端的中断帧、压缩），会话页跟着记的账逐笔对——最近工具、回合历史、子代理档案、发给
     子代理的消息、待办清单；行跟着档案停，点停止之后消息区里没有游离的行。另量三笔：自愈检查跑过之后子代理窗格没被
@@ -185,11 +186,13 @@ def m04e_big_session(base=None, with_real=True):
     就贴着底、动的只有这一行、每拍从帧进仓库到下一帧开头多久。"""
     name = "超大会话：首屏 / 取到头 / 滚到底 / 实时"
     lines, skips = [], []
-    for label, real in (("合成", None), ("本会话", big_probe.REAL_TURNS)):
+    for label, real, script in (("合成", None, "day"), ("合成·回合多", None, "many"), ("本会话", big_probe.REAL_TURNS, None)):
         if real and not (with_real and os.path.isfile(real)):
             continue
         try:
-            r = base if (base is not None and not real) else big_probe.probe(real=real)
+            r = None if real else (bases or {}).get(script)
+            if r is None:
+                r = big_probe.probe(real=real, script=script)
         except Exception as e:
             return result("M04e", name, "L1", "P1", "SKIP", "%s：探针失败 %r" % (label, e))
         if r.get("skip"):

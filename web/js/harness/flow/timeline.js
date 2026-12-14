@@ -10,6 +10,7 @@ import { FlowCtx, Icon, useNow, useSource } from "./bits.js";
 import { back, turnNode } from "./reading.js";
 import { AT_BOTTOM_PX } from "./follow.js";
 import { RAIL_ACTIVE_PX, jumpStep, startJump } from "./railmodel.js";
+import { Loading } from "./loading.js";
 import { landingStep, startLanding } from "./landing.js";
 import { holdForResize, olderWanted, prependShift } from "./scrolling.js";
 import { Turn } from "./turn.js";
@@ -34,7 +35,7 @@ function Timeline() {
     snapRef.current = snap;
   });
   const minH = scrollEl.clientHeight || MIN_HEIGHT;
-  const sizeOf = sizeEstimate(heights, units, minH);
+  const sizeOf = sizeEstimate(heights, units, minH, vm.mem.est);
   const [start] = useState(() => startOffset(units, heights, vm.mem.read, sizeOf));
   const getScrollElement = useCallback(() => scrollEl, [scrollEl]);
   const getItemKey = useCallback((i) => {
@@ -42,7 +43,7 @@ function Timeline() {
     return u ? u.key : i;
   }, [hist]);
   const estimateSize = useCallback((i) => hist[i] ? sizeOf(hist[i]) : minH, [hist, sizeOf, minH]);
-  const measureElement = useCallback((el, entry) => measureItem(el, entry, heights), [heights]);
+  const measureElement = useCallback((el) => measureItem(el, heights), [heights]);
   const adj = useRef(null);
   const scrollToFn = useCallback((offset, opts, instance) => {
     if (adj.current === null || !opts || opts.adjustments === void 0) return elementScroll(offset, opts, instance);
@@ -78,7 +79,7 @@ function Timeline() {
   const olderBar = snap.older && snap.loading && !land.seeking;
   return /* @__PURE__ */ jsxs("div", { className: land.seeking ? "fl-col fl-waiting" : "fl-col", ref: colRef, children: [
     olderBar ? /* @__PURE__ */ jsx("div", { className: "fl-more loading fl-older", children: "正在加载更早的内容…" }) : null,
-    land.seeking ? /* @__PURE__ */ jsx("div", { className: "fl-loading", children: "正在回到上次读到的地方…" }) : null,
+    land.seeking ? /* @__PURE__ */ jsx(Loading, { text: "正在回到上次读到的地方…" }) : null,
     /* @__PURE__ */ jsx("div", { className: "fl-vlist", ref: vlistRef, style: { height: total }, children: rows.map((v) => {
       const u = hist[v.index];
       if (!u) return null;

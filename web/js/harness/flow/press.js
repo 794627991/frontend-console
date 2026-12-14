@@ -16,13 +16,18 @@ export function startPress(top, scrollTop, now) {
   return { top, until: now + KEEP_MS, at: scrollTop };
 }
 
-/** 布局变了之后问它：按钮此刻离视口顶 topNow、滚动位置在 scrollTop。返回 { move, drop }——
+/** 布局变了之后问它：按钮此刻离视口顶 topNow、滚动位置在 scrollTop、滚动位置最大能到多少（max；不给就是不设上限）。
+ *  返回 { move, drop }——
  *  move：滚动位置该挪多少（按钮被上方长出来的内容推走了就挪回去；没被推是 0）；
  *  drop：这一颗按住的事到此为止。
- *  滚动位置不是按下那一刻 / 上一次问完留下的那个——有人动过——就不替他按：move 是 null、drop 为真。按钮还在偏着就续上期限，
- *  过了期限且已经不偏才撒手（不到一像素的偏不算，那是亚像素的抖动）。 */
-export function pressStep(p, topNow, scrollTop, now) {
-  if (Math.abs(scrollTop - p.at) > 1) return { move: null, drop: true };
+ *  滚动位置不是按下那一刻 / 上一次问完留下的那个——有人动过——就不替他按：move 是 null、drop 为真。只有一种不算人动的：
+ *  上方的内容收回去（收起一个比它下面的内容还高的展开体），总高先缩、滚动位置还停在原处，浏览器把它夹到了底——位置
+ *  正落在最大值上、上一次留下的比最大值还大。按钮是被夹下来的，接着把它按回去（用户报「任意编辑点击收起，在点击展开，
+ *  直接跳底」）。按钮还在偏着就续上期限，过了期限且已经不偏才撒手（不到一像素的偏不算，那是亚像素的抖动）。 */
+export function pressStep(p, topNow, scrollTop, now, max = Infinity) {
+  const moved = Math.abs(scrollTop - p.at) > 1;
+  const clamped = moved && scrollTop >= max - 0.5 && p.at > max + 1;
+  if (moved && !clamped) return { move: null, drop: true };
   const shift = topNow - p.top;
   if (Math.abs(shift) < 1) return { move: 0, drop: now > p.until };
   p.until = now + KEEP_MS;
@@ -48,7 +53,9 @@ export function createPress(scrollEl, setFollow, atBottomPx) {
     pressed() {
       if (!p) return false;
       if (!p.el.isConnected) { p = null; return false; }
-      const d = pressStep(p, topOf(p.el), scrollEl.scrollTop, performance.now());
+      // 滚动位置最大能到多少：内容收缩把位置夹到底时要认得出来（见 pressStep）
+      const max = scrollEl.scrollHeight - scrollEl.clientHeight;
+      const d = pressStep(p, topOf(p.el), scrollEl.scrollTop, performance.now(), max);
       if (d.move == null) {
         // 滚动位置已经有人动过：这一颗不再管，但在不在底上要按现在的位置说——滚动事件要到下一帧才派发，这一刻提交里的
         // 别的收尾还照着旧的跟随状态贴底

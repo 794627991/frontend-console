@@ -5,12 +5,13 @@ import { FlowCtx, useNow, useSource } from "./bits.js";
 import { faceColor } from "./face.js";
 import { durationText } from "./text.js";
 import { subSpanMs, subStateWord } from "./subshape.js";
+import { Loading } from "./loading.js";
 import { Timeline } from "./timeline.js";
 function SubFlow() {
   const { model } = useContext(FlowCtx);
   const snap = useSource(model.view);
   const state = snap.state || {};
-  if (!snap.hasSnap) return /* @__PURE__ */ jsx("div", { className: "fl-loading", children: "正在加载…" });
+  if (!snap.hasSnap) return /* @__PURE__ */ jsx(Loading, {});
   return /* @__PURE__ */ jsxs("div", { className: "fl-sub", children: [
     /* @__PURE__ */ jsx(SubHead, { state, units: snap.units }),
     state.note ? /* @__PURE__ */ jsx("div", { className: "fl-subnote", children: state.note }) : null,

@@ -1,17 +1,17 @@
 // 转译产物：源是同目录的 items.jsx，别手改；改了源跑 node tools/web-build/build.mjs
-import { jsx, jsxs } from "react/jsx-runtime";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timeout } from "../../core/timers.js";
 import { ICO16 } from "../../core/icons.js";
 import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from "../ask-md.js";
-import { renderTeamDirect, renderTeamReply } from "../teamdirect.js";
+import { directCard, replyCard } from "./teamcard.js";
 import { srcText } from "./model.js";
 import { faceColor, FACE_HTML, paintFace, faceStop } from "./face.js";
 import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from "./toolmeta.js";
 import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } from "./text.js";
-import { FlowCtx, Foreign, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from "./bits.js";
+import { FlowCtx, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from "./bits.js";
 import { createStreamMd } from "./mdstream.js";
-import { workOpen } from "./viewmem.js";
+import { histFoldable, histOpen } from "./viewmem.js";
 const FOLD_CHARS = 300;
 const REWIND_ANCHOR = 60;
 const txt = (v) => String(v || "");
@@ -103,7 +103,8 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
   const [wasLive] = useState(streaming);
   useSource(streaming ? model.live : STILL);
   const done = isLast && !unit.running;
-  const shown = workOpen(vm.mem, unit);
+  const foldable = histFoldable(unit, sub);
+  const shown = histOpen(vm.mem, unit, sub);
   const name = txt(row.model).split("[")[0];
   const rewind = done && !sub;
   return /* @__PURE__ */ jsxs(
@@ -134,9 +135,9 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
               dangerouslySetInnerHTML: { __html: ICO16.restore }
             }
           ),
-          unit.workCount > 0 ? (
-            // 同一颗按钮两头的活都干：摊开着就全收起，都收着就全展开。只管它所在的那个回合——正在跑的、
-            // 出过事摊开给人看的回合过程区没有折叠头，别跟着动
+          foldable ? (
+            // 与「已工作」那颗头是同一件事：摊开着就收起，收着就展开。收不起来的回合（出了事、没有结论）
+            // 过程本来就摊着，没有这颗按钮
             /* @__PURE__ */ jsx(
               "button",
               {
@@ -146,7 +147,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
                 title: (shown ? "收起过程" : "展开过程") + "本回合的过程",
                 onClick: (e) => {
                   press(e);
-                  vm.setAll(unit.items.filter((it) => it.type === "work"), !shown);
+                  vm.toggle("hist", unit.key);
                 },
                 children: shown ? "收起过程" : "展开过程"
               }
@@ -241,14 +242,50 @@ function LiveRow({ unit }) {
 const CardRow = memo(function CardRow2({ row }) {
   if (row.mkind === "team_direct") {
     const e = { text: txt(row.text), to: row.to || [], results: row.results || [], nImages: row.n_images || 0, files: row.files || [] };
-    return /* @__PURE__ */ jsx(Foreign, { className: "fl-card", sig: row, rowId: row.rowId, make: (add) => renderTeamDirect(e, add) });
+    return /* @__PURE__ */ jsx(TeamCard, { kind: "direct", row, v: directCard(e) });
   }
   if (row.mkind === "team_reply") {
     const e = { text: txt(row.text), member: row.member || "", msid: row.msid || "" };
-    return /* @__PURE__ */ jsx(Foreign, { className: "fl-card", sig: row, rowId: row.rowId, make: (add) => renderTeamReply(e, add, renderMd, codeBlockEnhance) });
+    return /* @__PURE__ */ jsx(TeamCard, { kind: "reply", row, v: replyCard(e) });
   }
   return /* @__PURE__ */ jsx(MarkRow, { row });
 });
+function TeamCard({ kind, row, v }) {
+  const { vm } = useContext(FlowCtx);
+  const press = usePress();
+  useSource(vm.version);
+  const reply = kind === "reply";
+  const open = vm.mem.fold.has(row.rowId);
+  const html = useMemo(() => reply && !v.empty ? safeMd(v.body) : "", [reply, v.empty, v.body]);
+  return /* @__PURE__ */ jsxs("div", { className: "fl-tcard " + kind + (v.fold ? open ? " longfold open" : " longfold" : ""), "data-row": "r" + row.rowId, children: [
+    /* @__PURE__ */ jsxs("div", { className: "fl-tchead", children: [
+      /* @__PURE__ */ jsx(Icon, { n: reply ? "users" : "send" }),
+      /* @__PURE__ */ jsx("span", { className: "fl-tcwho", children: reply ? v.member : "→ " + v.who }),
+      reply ? /* @__PURE__ */ jsxs(Fragment, { children: [
+        /* @__PURE__ */ jsx("span", { className: "fl-tcstate", children: "答复了用户" }),
+        /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-tcgo", "data-hg-team-go": v.msid, title: "切到这个成员的会话", children: [
+          "查看完整过程",
+          /* @__PURE__ */ jsx(Icon, { n: "arrowRight" })
+        ] })
+      ] }) : /* @__PURE__ */ jsx("span", { className: "fl-tcstate " + v.state, children: v.word })
+    ] }),
+    html ? /* @__PURE__ */ jsx(Markdown, { text: v.body }) : null,
+    !html && (reply || v.body.trim()) ? /* @__PURE__ */ jsx("div", { className: "fl-tcbody", children: reply ? "（这一轮没有文字答复）" : v.body }) : null,
+    v.att ? /* @__PURE__ */ jsx("div", { className: "fl-tcatt", children: v.att }) : null,
+    (v.bad || []).map((b) => /* @__PURE__ */ jsx("div", { className: "fl-tcbad", children: "「" + b.post + "」没送到：" + b.err }, b.post)),
+    v.fold ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {
+      press(e);
+      vm.flip("fold", row.rowId);
+    }, children: open ? "收起 ▴" : "展开 ▾" }) : null
+  ] });
+}
+function safeMd(body) {
+  try {
+    return String(renderMd(body) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
 const Loose = memo(function Loose2({ unit }) {
   return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => /* @__PURE__ */ jsx(CardRow, { row }, row.rowId)) });
 });

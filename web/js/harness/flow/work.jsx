@@ -9,7 +9,7 @@ import { _hCfg, _hToolIcon } from '../base.js';
 import { diffHtmlFor } from './diff.js';
 import { HEAVY_CHARS, icoSvg } from './kit.js';
 import { askAnswers, isAskTool, quietKey, quietSummary, segLive, summaryIcon, toolBrief, workSummary } from './toolmeta.js';
-import { durationText, rowElapsedMs, thinkDuration, thinkLine, thinkWord, toolStatusText } from './text.js';
+import { durationText, rowElapsedMs, sameLineGrew, thinkDuration, thinkLine, thinkWord, toolStatusText } from './text.js';
 import { FlowCtx, Icon, MarkRow, STILL, useNow, usePress, useSource } from './bits.js';
 import { segOpen, toolOpen } from './viewmem.js';
 
@@ -26,8 +26,8 @@ const runningRow = (row) => row.status === 'running' || row.status === 'streamin
 /** 摘要视口此刻显示什么：给出中的思考的最后一个非空行。 */
 export function ThinkSummary({ line, signal, still }) {
   const ref = useRef(null);
-  // 换行的滚动：旧的一行向上出去、新的一行从下面进来。上一行刚滚完不到一个动画的工夫又换行，或者系统设了
-  // 「减少动画」，就直接换——连着滚等于一直在动画里，哪个字都看不清
+  // 换行的滚动：旧的一行向上出去、新的一行从下面进来。上一行刚滚完不到一个动画的工夫又换行、系统设了「减少动画」、
+  // 或者只是同一行接着长（见 text.js 的 sameLineGrew），就直接换——连着滚等于一直在动画里，哪个字都看不清
   const [roll, setRoll] = useState(null);
   const last = useRef({ line: '', at: -Infinity });
   useEffect(() => {
@@ -35,7 +35,7 @@ export function ThinkSummary({ line, signal, still }) {
     const prev = last.current;
     const at = performance.now();
     last.current = { line, at };
-    const animated = prev.line !== '' && !still && at - prev.at >= ROLL_MS;
+    const animated = prev.line !== '' && !still && at - prev.at >= ROLL_MS && !sameLineGrew(prev.line, line);
     setRoll(animated ? { old: prev.line, enter: false } : null);
     if (!animated) return undefined;
     const id = timeout(() => setRoll(null), ROLL_MS + 50, signal);
@@ -230,7 +230,7 @@ export const ToolRow = memo(function ToolRow({ item, unit }) {
   const fail = row.status === 'error';
   const now = useNow(running, signal);
   useSource(running ? model.live : STILL);
-  const open = toolOpen(vm.mem, row.rowId, row, unit, cfg);
+  const open = toolOpen(vm.mem, row.rowId);
   const b = toolBrief(row);
   const state = toolStatusText(row, item.sub) + (running ? ' · ' + durationText(rowElapsedMs(row, now)) : '');
   // 运行中由类别词的扫光表达，图标保持静态（照 ZCode：流式期间工具行多，一直转的图标长期占渲染资源）

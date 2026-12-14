@@ -40,6 +40,24 @@ export function streamingOnly(deltas, tail, rowUnit) {
   return true;
 }
 
+/** 取页在途时排着的那一行：带「取到某一行为止」的那一趟落在在途的补页上，在途的那趟回来之后要为它取。排着两行
+ *  取更早的那一行（晚的那一行一路取过去顺带就有了）；换一份快照作废。 */
+function pendingWant() {
+  let row = 0;
+  return {
+    add(until) { if (until) row = row ? Math.min(row, until) : until; },
+    /** 那一行还没在手里（first 是此刻投影的第一行）才要取：取走并清掉，返回那一行；不用取返回 0。 */
+    due(first) { const w = row; row = 0; return w && first > w ? w : 0; },
+    clear() { row = 0; },
+  };
+}
+
+/** 此刻投影的第一行是第几行（没有行是 0）。 */
+function firstRowOf(store) {
+  const rows = (store.snap && store.snap.rows) || [];
+  return rows[0] ? rows[0].rowId : 0;
+}
+
 /** 展示单元的开头在手里不完整（快照从回合中间截断、没有头；或者从一截分割线开头，它所属的回合还没到）：
  *  要不要再取一页把它补齐。 */
 function leadingTurnCut(units, hasOlder) {
@@ -73,6 +91,7 @@ export function convModel(store, opt) {
   let live = 0;                  // 逐字的拍数
   let hasSnap = false;           // 收到过有内容的快照
   let loading = null;            // 在途的那一趟取页
+  const want = pendingWant();    // 取页在途时排着的那一行（见 loadOlder）
   let compact = null;            // { active, t0 }：上下文正在压缩
   let fillFor = null;            // 开头被截断、正在补齐的那个回合：补到它的头为止
   let filledAt = 0;              // 补齐收工时投影的首行号：同一份开头不反复判（页到达与这一趟收尾各判一回）
@@ -117,13 +136,14 @@ export function convModel(store, opt) {
     view = out;
   }
 
-  // 导轨的刻度 = 快照带来的回合清单 + 之后新到的提问。补上的那一枚记那个回合在手里从哪一行起（它的头一到就认得出）；
+  // 导轨的刻度 = 快照带来的回合清单 + 之后新到的提问。补上的那一枚记那个回合在手里从哪一行起（它的头一到就认得出）、此刻有多少行（长到换了一档刻度才换对象，
+// 见 railmodel 的 sameTicks）；
   // 没变不换对象：订阅接口按引用比，每趟重算都换的话刻度没变也要重画导轨
   function syncTicks(units, sh) {
     const turns = sh ? sh.turns : ((store.snap && store.snap.turns) || []);
     const next = railTicks(turns).concat(fresh.map((a) => {
       const u = units.find((x) => x.key === a.key);
-      return tickOf(a.key, (u && u.rows[0] && u.rows[0].rowId) || a.rowId, a.rowId, a.text);
+      return tickOf(a.key, (u && u.rows[0] && u.rows[0].rowId) || a.rowId, a.rowId, a.text, (u && u.rows.length) || 0);
     }));
     if (!sameTicks(ticks, next)) ticks = next;
   }
@@ -141,12 +161,17 @@ export function convModel(store, opt) {
   }
 
   // 往前取页。单飞在这一层：在途时谁要都是同一张回执。取不到就照旧，下一次滚到顶再取。
-  // until 给了行号就一路取到那一行在手里（导轨点了窗口之外的一个回合）；page 是每页行数（不给用服务端的默认值）
+  // until 给了行号就一路取到那一行在手里（导轨点了窗口之外的一个回合）；page 是每页行数（不给用服务端的默认值）。
+  // 在途的那一趟没带「取到哪一行」、这一趟带了：在途的取回来不一定够，把那一行记下，它一收尾接着为它取，这一趟拿到的
+  // 是在途那张回执——不许把它并掉：导轨点了窗口之外的回合、恰好赶上开头补页在途的话，那一行就永远取不来，点下去停在别处
   function loadOlder(until, page) {
-    if (loading) return loading;
+    if (loading) {
+      if (until) want.add(until);
+      return loading;
+    }
     const snap = store.snap || {};
     // 带了翻译层的视图不往前取：子代理的投影一次全给，更早的页也没有接口（取回来的是主会话的行）
-    if (shape || !snap.older || !(snap.rows || []).length) return Promise.resolve(false);
+    if (shape || !snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }
     const p = store.loadOlder(until, page);
     loading = p;
     publish({ loading: true });
@@ -155,6 +180,9 @@ export function convModel(store, opt) {
       if (loading !== p) return;
       loading = null;
       if (out) publish({ loading: false });
+      // 排着的那一行还没在手里：先为它取（大页），这一趟回来再补开头的头——为它取回的页多半已经越过了那个头
+      const w = want.due(firstRowOf(store));
+      if (w) { loadOlder(w, FILL_PAGE_ROWS); return; }
       if (got) fillLeading();
     };
     p.then(done, () => done(false));
@@ -169,6 +197,7 @@ export function convModel(store, opt) {
       if (!rows.length && out && out.units.length) return;      // 空快照防御，见文件头
       hasSnap = true;
       fresh.length = 0;            // 换了一份快照：清单以它带的为准
+      want.clear();                // 换了一份快照：排着的那一行作废
       // 压缩提示先清：重订阅之后的忙闲与压缩状态由调仓库的一方按快照里的会话状态经 setCompact 再给一遍
       compact = null;
       fillFor = null;             // 换了一份快照：开头截没截断重新判

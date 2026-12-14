@@ -12,19 +12,26 @@ export function segOpen(mem, seg) {
   return v === undefined ? !!seg.open : v;
 }
 
-/** 这个回合的过程现在摊开着没有（结论下面那颗按钮写「展开过程」还是「收起过程」）。 */
-export function workOpen(mem, unit) {
-  for (const it of unit.items || []) if (it.type === 'work' && segOpen(mem, it)) return true;
-  return false;
+/** 这个回合的「已工作」收得起来吗：做完、没出事、有结论，而且结论之前有东西。在跑的回合这层不收（过程摊开
+ *  给人看）；出了事（失败、被停）与没有结论的回合也不收——收起之后这个回合就什么都看不到了。子代理窗格里
+ *  一律不收（sub 给了就是窗格）：那个窗格是专门点开来看它干了什么的，过程就是主体。 */
+export function histFoldable(unit, sub) {
+  return !sub && !unit.running && !unit.abnormal && !!unit.final && unit.histCount > 0;
 }
 
-/** 工具行的详情此刻该不该在：用户点过的听用户的；没点过的，跑着的不出详情，回合做完就收起，只有进行中的
- *  回合里改动的详情默认摊开。提问的记录同理默认收着，想看过什么、答了什么点开看（照 ZCode）。 */
-export function toolOpen(mem, rowId, row, unit, cfg) {
+/** 回合的「已工作」此刻摊开着没有：收不起来的都是摊开的；收得起来的只看用户在它做完之后点没点开过——没点过就
+ *  收着（照 ZCode：回合一结束自动收起，用户拍板「将中间所有执行过程全部收起，只保留已工作和最后的结论」）。
+ *  里面各个过程段的开合各记各的，这一层再展开时它们还是点开过的样子。 */
+export function histOpen(mem, unit, sub) {
+  if (!histFoldable(unit, sub)) return true;
+  return mem.hist.get(unit.key) === true;
+}
+
+/** 工具行的详情此刻该不该在：只有用户点开的才在——点过的听用户的，没点过的一律收着，进行中的回合里改动的详情也不
+ *  自动摊开（用户拍板「编辑不要自动展开」）。提问的记录同理默认收着，想看过什么、答了什么点开看（照 ZCode）。 */
+export function toolOpen(mem, rowId) {
   const v = mem.tools.get(rowId);
-  if (v !== undefined) return v;
-  if (!row.endedAt) return false;
-  return unit.running && cfg.kind === 'diff';
+  return v === undefined ? false : v;
 }
 
 /** 这个会话的视图记忆：读照原来的那几样，写一律经这里（写完通知）。version 是给 useSyncExternalStore 用的
@@ -48,7 +55,7 @@ export function viewMem(sid) {
     mem,
     sid: key,
     version,
-    /** 用户点了一下：开 ↔ 合。过程段与工具详情的开合存在 Map 里（open / tools），值就是开没开。 */
+    /** 用户点了一下：开 ↔ 合。过程段、「已工作」与工具详情的开合存在 Map 里（open / hist / tools），值就是开没开。 */
     toggle(map, id) {
       mem[map].set(id, !mem[map].get(id));
       touch(key);
@@ -57,11 +64,6 @@ export function viewMem(sid) {
      *  在里面就是点开过。 */
     flip(set, id) {
       if (!mem[set].delete(id)) mem[set].add(id);
-      touch(key);
-    },
-    /** 一个回合的过程全展开或全收起（结论下面那颗按钮）。 */
-    setAll(segs, open) {
-      for (const seg of segs) mem.open.set(seg.key, open);
       touch(key);
     },
   };

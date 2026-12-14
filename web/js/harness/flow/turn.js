@@ -1,21 +1,70 @@
 // 转译产物：源是同目录的 turn.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { jsx, jsxs } from "react/jsx-runtime";
-import { memo } from "react";
-import { lastTextItem } from "./model.js";
-import { MarkRow } from "./bits.js";
+import { memo, useContext, useRef } from "react";
+import { durationText, elapsedMs } from "./text.js";
+import { histFoldable, histOpen } from "./viewmem.js";
+import { FlowCtx, Icon, MarkRow, usePress, useSource } from "./bits.js";
 import { AgentRow, CardRow, Loose, LiveRow, SourceHead, TextRow, TodoRow, UserBubble } from "./items.js";
 import { ThinkRow, ToolRow, WorkSeg } from "./work.js";
+const HIST_HEAVY = 12;
 const Turn = memo(function Turn2({ unit, afterLoose }) {
+  const { sub } = useContext(FlowCtx);
   if (unit.loose) return /* @__PURE__ */ jsx(Loose, { unit });
-  const last = lastTextItem(unit);
   return /* @__PURE__ */ jsxs("section", { className: afterLoose ? "fl-turn after-loose" : "fl-turn", "data-turn": unit.key, children: [
     unit.woken ? /* @__PURE__ */ jsx(SourceHead, { unit }) : null,
     unit.user ? /* @__PURE__ */ jsx(UserBubble, { row: unit.user }) : null,
-    unit.items.map((it) => /* @__PURE__ */ jsx(TurnItem, { it, unit, isLast: it === last }, it.key)),
+    placeItems(unit, sub),
     unit.tail.map((row) => /* @__PURE__ */ jsx(MarkRow, { row }, "tail" + row.rowId)),
     unit.running ? /* @__PURE__ */ jsx(LiveRow, { unit }) : null
   ] });
 });
+function placeItems(unit, sub) {
+  const out = [];
+  const foldable = histFoldable(unit, sub);
+  let first = true;
+  for (let i = 0; i < unit.items.length; i++) {
+    const it = unit.items[i];
+    if (!it.hist) {
+      out.push(/* @__PURE__ */ jsx(TurnItem, { it, unit, isLast: it === unit.final }, it.key));
+      continue;
+    }
+    let j = i;
+    while (j < unit.items.length && unit.items[j].hist) j++;
+    out.push(/* @__PURE__ */ jsx(History, { unit, items: unit.items.slice(i, j), head: first }, "hist" + it.key));
+    first = false;
+    i = j - 1;
+  }
+  return out;
+}
+function History({ unit, items, head }) {
+  const { vm, sub } = useContext(FlowCtx);
+  const press = usePress();
+  useSource(vm.version);
+  const foldable = histFoldable(unit, sub);
+  const open = !foldable || histOpen(vm.mem, unit, sub);
+  const ever = useRef(!foldable);
+  if (open) ever.current = true;
+  return /* @__PURE__ */ jsxs("div", { className: "fl-hist" + (foldable ? "" : " bare") + (open ? "" : " closed") + (foldable && unit.histCount > HIST_HEAVY ? " heavy" : ""), "data-fl-hist": head ? unit.key : void 0, children: [
+    head && foldable ? /* @__PURE__ */ jsxs(
+      "button",
+      {
+        type: "button",
+        className: "fl-seghead fl-histhead",
+        "data-fl-histhead": unit.key,
+        onClick: (e) => {
+          press(e);
+          vm.toggle("hist", unit.key);
+        },
+        children: [
+          /* @__PURE__ */ jsx("span", { className: "fl-segword", children: "已工作" }),
+          /* @__PURE__ */ jsx("span", { className: "fl-segdetail", children: durationText(elapsedMs(unit, 0)) }),
+          /* @__PURE__ */ jsx(Icon, { n: "chevD" })
+        ]
+      }
+    ) : null,
+    /* @__PURE__ */ jsx("div", { className: "fl-histbody", children: /* @__PURE__ */ jsx("div", { className: "fl-histin", children: ever.current ? items.map((it) => /* @__PURE__ */ jsx(TurnItem, { it, unit }, it.key)) : null }) })
+  ] });
+}
 function TurnItem({ it, unit, isLast }) {
   if (it.type === "work") return /* @__PURE__ */ jsx(WorkSeg, { seg: it, unit });
   if (it.type === "text") {

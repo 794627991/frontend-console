@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 77,
+   "core": 76,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -89,9 +89,9 @@
   "js/core/drag.js": 8,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 25,
-  "js/core/icons.js": 48,
+  "js/core/icons.js": 47,
   "js/core/poll.js": 1,
-  "js/core/raf.js": 10,
+  "js/core/raf.js": 11,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
@@ -102,7 +102,7 @@
   "js/core/tabs.js": 24,
   "js/core/theme.js": 6,
   "js/core/timers.js": 8,
-  "js/core/util.js": 68,
+  "js/core/util.js": 67,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -163,10 +163,11 @@
   "js/harness/flow/kit.js": 1,
   "js/harness/flow/landing.js": 1,
   "js/harness/flow/ledger.js": 1,
+  "js/harness/flow/loading.js": 3,
   "js/harness/flow/mdstream.js": 2,
   "js/harness/flow/measure.js": 1,
   "js/harness/flow/memory.js": 2,
-  "js/harness/flow/model.js": 5,
+  "js/harness/flow/model.js": 4,
   "js/harness/flow/notelog.js": 1,
   "js/harness/flow/press.js": 1,
   "js/harness/flow/rail.js": 1,
@@ -175,11 +176,12 @@
   "js/harness/flow/scrolling.js": 1,
   "js/harness/flow/subflow.js": 1,
   "js/harness/flow/subshape.js": 2,
-  "js/harness/flow/text.js": 13,
+  "js/harness/flow/teamcard.js": 1,
+  "js/harness/flow/text.js": 14,
   "js/harness/flow/timeline.js": 2,
   "js/harness/flow/toolmeta.js": 4,
   "js/harness/flow/turn.js": 1,
-  "js/harness/flow/viewmem.js": 3,
+  "js/harness/flow/viewmem.js": 4,
   "js/harness/flow/work.js": 1,
   "js/harness/fx.js": 8,
   "js/harness/hgpoll.js": 1,
@@ -198,7 +200,7 @@
   "js/harness/state.js": 18,
   "js/harness/subblk.js": 2,
   "js/harness/subpane.js": 9,
-  "js/harness/teamdirect.js": 5,
+  "js/harness/teamdirect.js": 4,
   "js/harness/teampanel.js": 3,
   "js/harness/teamroster.js": 1,
   "js/harness/tools.js": 2,
@@ -314,7 +316,7 @@
   "js/harness/flow/agentfile.js": 1,
   "js/harness/flow/agtlive.js": 1,
   "js/harness/flow/bits.js": 3,
-  "js/harness/flow/conv.js": 4,
+  "js/harness/flow/conv.js": 5,
   "js/harness/flow/convhost.js": 17,
   "js/harness/flow/convmodel.js": 2,
   "js/harness/flow/diff.js": 1,
@@ -324,6 +326,7 @@
   "js/harness/flow/kit.js": 1,
   "js/harness/flow/landing.js": 0,
   "js/harness/flow/ledger.js": 2,
+  "js/harness/flow/loading.js": 0,
   "js/harness/flow/mdstream.js": 0,
   "js/harness/flow/measure.js": 0,
   "js/harness/flow/memory.js": 0,
@@ -334,12 +337,13 @@
   "js/harness/flow/railmodel.js": 2,
   "js/harness/flow/reading.js": 0,
   "js/harness/flow/scrolling.js": 0,
-  "js/harness/flow/subflow.js": 5,
+  "js/harness/flow/subflow.js": 6,
   "js/harness/flow/subshape.js": 3,
+  "js/harness/flow/teamcard.js": 0,
   "js/harness/flow/text.js": 0,
-  "js/harness/flow/timeline.js": 10,
+  "js/harness/flow/timeline.js": 11,
   "js/harness/flow/toolmeta.js": 2,
-  "js/harness/flow/turn.js": 4,
+  "js/harness/flow/turn.js": 5,
   "js/harness/flow/viewmem.js": 1,
   "js/harness/flow/work.js": 9,
   "js/harness/fx.js": 4,
@@ -352,14 +356,14 @@
   "js/harness/modal.js": 2,
   "js/harness/panel.js": 10,
   "js/harness/registry.js": 3,
-  "js/harness/sessions.js": 16,
+  "js/harness/sessions.js": 17,
   "js/harness/shell.js": 11,
   "js/harness/skills.js": 6,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 1,
   "js/harness/subblk.js": 5,
   "js/harness/subpane.js": 14,
-  "js/harness/teamdirect.js": 2,
+  "js/harness/teamdirect.js": 0,
   "js/harness/teampanel.js": 10,
   "js/harness/teamroster.js": 5,
   "js/harness/tools.js": 1,
@@ -2125,12 +2129,10 @@
   "js/harness/flow/bits.js": {
    "exports": [
     "FlowCtx",
-    "Foreign",
     "Html",
     "Icon",
     "MarkRow",
     "STILL",
-    "mountForeign",
     "useFlow",
     "useNow",
     "usePress",
@@ -2157,6 +2159,9 @@
     "js/harness/flow/bits.js": [
      "FlowCtx",
      "useSource"
+    ],
+    "js/harness/flow/loading.js": [
+     "Loading"
     ],
     "js/harness/flow/rail.js": [
      "Rail"
@@ -2326,7 +2331,6 @@
     ],
     "js/harness/flow/bits.js": [
      "FlowCtx",
-     "Foreign",
      "Html",
      "Icon",
      "MarkRow",
@@ -2347,6 +2351,10 @@
     "js/harness/flow/model.js": [
      "srcText"
     ],
+    "js/harness/flow/teamcard.js": [
+     "directCard",
+     "replyCard"
+    ],
     "js/harness/flow/text.js": [
      "durationText",
      "elapsedMs",
@@ -2365,11 +2373,8 @@
      "todoBrief"
     ],
     "js/harness/flow/viewmem.js": [
-     "workOpen"
-    ],
-    "js/harness/teamdirect.js": [
-     "renderTeamDirect",
-     "renderTeamReply"
+     "histFoldable",
+     "histOpen"
     ]
    }
   },
@@ -2413,6 +2418,12 @@
     ]
    }
   },
+  "js/harness/flow/loading.js": {
+   "exports": [
+    "Loading"
+   ],
+   "imports": {}
+  },
   "js/harness/flow/mdstream.js": {
    "exports": [
     "blockStarts",
@@ -2446,7 +2457,6 @@
    "exports": [
     "buildUnits",
     "isContinued",
-    "lastTextItem",
     "newMemo",
     "noteSummary",
     "srcText",
@@ -2500,8 +2510,10 @@
      "useSource"
     ],
     "js/harness/flow/railmodel.js": [
+     "RAIL_DENSE",
      "RAIL_MIN_TICKS",
      "railActive",
+     "railBring",
      "railTarget",
      "waitStep"
     ]
@@ -2512,16 +2524,21 @@
     "FETCH_TRIES",
     "JUMP_MAX_MS",
     "JUMP_SETTLE_FRAMES",
+    "JUMP_STALL_MS",
     "RAIL_ACTIVE_PX",
+    "RAIL_DENSE",
+    "RAIL_EDGE_PX",
     "RAIL_MIN_TICKS",
     "createNav",
     "jumpStep",
     "newAsk",
     "railActive",
+    "railBring",
     "railTarget",
     "railTicks",
     "sameTicks",
     "startJump",
+    "tickGrade",
     "tickOf",
     "waitStep"
    ],
@@ -2564,6 +2581,9 @@
     "js/harness/flow/face.js": [
      "faceColor"
     ],
+    "js/harness/flow/loading.js": [
+     "Loading"
+    ],
     "js/harness/flow/subshape.js": [
      "subSpanMs",
      "subStateWord"
@@ -2604,6 +2624,16 @@
     ]
    }
   },
+  "js/harness/flow/teamcard.js": {
+   "exports": [
+    "FOLD_CHARS",
+    "FOLD_LINES",
+    "attachText",
+    "directCard",
+    "replyCard"
+   ],
+   "imports": {}
+  },
   "js/harness/flow/text.js": {
    "exports": [
     "PLACEHOLDERS",
@@ -2613,6 +2643,7 @@
     "oneLine",
     "placeholderText",
     "rowElapsedMs",
+    "sameLineGrew",
     "thinkDuration",
     "thinkLine",
     "thinkWord",
@@ -2643,6 +2674,9 @@
     "js/harness/flow/landing.js": [
      "landingStep",
      "startLanding"
+    ],
+    "js/harness/flow/loading.js": [
+     "Loading"
     ],
     "js/harness/flow/measure.js": [
      "applySizes",
@@ -2720,7 +2754,11 @@
    ],
    "imports": {
     "js/harness/flow/bits.js": [
-     "MarkRow"
+     "FlowCtx",
+     "Icon",
+     "MarkRow",
+     "usePress",
+     "useSource"
     ],
     "js/harness/flow/items.js": [
      "AgentRow",
@@ -2732,8 +2770,13 @@
      "TodoRow",
      "UserBubble"
     ],
-    "js/harness/flow/model.js": [
-     "lastTextItem"
+    "js/harness/flow/text.js": [
+     "durationText",
+     "elapsedMs"
+    ],
+    "js/harness/flow/viewmem.js": [
+     "histFoldable",
+     "histOpen"
     ],
     "js/harness/flow/work.js": [
      "ThinkRow",
@@ -2744,10 +2787,11 @@
   },
   "js/harness/flow/viewmem.js": {
    "exports": [
+    "histFoldable",
+    "histOpen",
     "segOpen",
     "toolOpen",
-    "viewMem",
-    "workOpen"
+    "viewMem"
    ],
    "imports": {
     "js/harness/flow/memory.js": [
@@ -2794,6 +2838,7 @@
     "js/harness/flow/text.js": [
      "durationText",
      "rowElapsedMs",
+     "sameLineGrew",
      "thinkDuration",
      "thinkLine",
      "thinkWord",
@@ -3347,6 +3392,9 @@
      "ICO",
      "ICO16"
     ],
+    "js/core/raf.js": [
+     "rafSlot"
+    ],
     "js/core/util.js": [
      "apiPost",
      "esc",
@@ -3719,31 +3767,17 @@
    "exports": [
     "applyPostMention",
     "atMentionable",
-    "attachText",
     "directOutcome",
-    "directView",
     "mayDirect",
     "mentionList",
     "mentionPosts",
     "parseDirect",
-    "renderTeamDirect",
-    "renderTeamReply",
-    "replyView",
     "rosterForget",
     "rosterNames",
     "rosterPosts",
-    "teamRowClick",
-    "teamRowHtml"
+    "teamRowClick"
    ],
-   "imports": {
-    "js/core/icons.js": [
-     "ICO16"
-    ],
-    "js/core/util.js": [
-     "esc",
-     "showBanner"
-    ]
-   }
+   "imports": {}
   },
   "js/harness/teampanel.js": {
    "exports": [

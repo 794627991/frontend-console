@@ -10,14 +10,14 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { timeout } from '../../core/timers.js';
 import { ICO16 } from '../../core/icons.js';
 import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from '../ask-md.js';
-import { renderTeamDirect, renderTeamReply } from '../teamdirect.js';
+import { directCard, replyCard } from './teamcard.js';
 import { srcText } from './model.js';
 import { faceColor, FACE_HTML, paintFace, faceStop } from './face.js';
 import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from './toolmeta.js';
 import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } from './text.js';
-import { FlowCtx, Foreign, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from './bits.js';
+import { FlowCtx, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from './bits.js';
 import { createStreamMd } from './mdstream.js';
-import { workOpen } from './viewmem.js';
+import { histFoldable, histOpen } from './viewmem.js';
 
 const FOLD_CHARS = 300;        // 超过这么多字的用户消息先折叠，点「展开全文」才看全
 const REWIND_ANCHOR = 60;      // 回滚锚点：回复正文的前 60 字（后端按它定位回合）
@@ -131,7 +131,8 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const [wasLive] = useState(streaming);
   useSource(streaming ? model.live : STILL);
   const done = isLast && !unit.running;        // 还在跑的时候这个位置是运行指示
-  const shown = workOpen(vm.mem, unit);        // 本回合的过程现在摊开着
+  const foldable = histFoldable(unit, sub);    // 结论之前有过程、收得进「已工作」
+  const shown = histOpen(vm.mem, unit, sub);   // 本回合的「已工作」此刻摊开着没有
   const name = txt(row.model).split('[')[0];
   // 回滚滚的是主会话：子代理窗格里的结论不带那个入口（类名与锚点都是公共委托认的）
   const rewind = done && !sub;
@@ -147,12 +148,12 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
             <button type="button" data-hg-rewind="" title="回滚到这条回复之前"
                     dangerouslySetInnerHTML={{ __html: ICO16.restore }} />
           )}
-          {unit.workCount > 0 ? (
-            // 同一颗按钮两头的活都干：摊开着就全收起，都收着就全展开。只管它所在的那个回合——正在跑的、
-            // 出过事摊开给人看的回合过程区没有折叠头，别跟着动
+          {foldable ? (
+            // 与「已工作」那颗头是同一件事：摊开着就收起，收着就展开。收不起来的回合（出了事、没有结论）
+            // 过程本来就摊着，没有这颗按钮
             <button type="button" className="wide" data-fl-collapse="1"
                     title={(shown ? '收起过程' : '展开过程') + '本回合的过程'}
-                    onClick={(e) => { press(e); vm.setAll(unit.items.filter((it) => it.type === 'work'), !shown); }}>
+                    onClick={(e) => { press(e); vm.toggle('hist', unit.key); }}>
               {shown ? '收起过程' : '展开过程'}
             </button>
           ) : null}
@@ -271,19 +272,67 @@ export function LiveRow({ unit }) {
   );
 }
 
-/** 回合里不属于 AI 过程的那几行：团队直达与成员答复两张卡（节点是团队那边的函数建的，见 Foreign）、分割线。
- *  它们并进前面最近的那个回合、按原位单独成行，不随过程折叠（见 model.js）。 */
+/** 回合里不属于 AI 过程的那几行：团队直达与成员答复两张卡、分割线。它们并进前面最近的那个回合、按原位单独成行，
+ *  不随过程折叠（见 model.js）。 */
 export const CardRow = memo(function CardRow({ row }) {
   if (row.mkind === 'team_direct') {
+    // 投影行是后端写的，键名跟后端走：图片张数在行上是 n_images——读错名字不会有报错，只是那一行上永远不出「N 张图」；
+    // 两头对不对得上由后端的 tests/test_v4feed.py 拿真投影出来的行对着这里的源码比
     const e = { text: txt(row.text), to: row.to || [], results: row.results || [], nImages: row.n_images || 0, files: row.files || [] };
-    return <Foreign className="fl-card" sig={row} rowId={row.rowId} make={(add) => renderTeamDirect(e, add)} />;
+    return <TeamCard kind="direct" row={row} v={directCard(e)} />;
   }
   if (row.mkind === 'team_reply') {
     const e = { text: txt(row.text), member: row.member || '', msid: row.msid || '' };
-    return <Foreign className="fl-card" sig={row} rowId={row.rowId} make={(add) => renderTeamReply(e, add, renderMd, codeBlockEnhance)} />;
+    return <TeamCard kind="reply" row={row} v={replyCard(e)} />;
   }
   return <MarkRow row={row} />;
 });
+
+/** 团队的一张卡（视图算法见 teamcard.js）。外观与回合里的条目同一套（flow.css 的 .fl-tcard）：一条淡边、圆角、头是
+ *  一行弱色的小字，没有强调色的侧条（用户批注「风格严重不符修改一下风格？现在格格不入！」）；卡与卡上的信息照旧
+ *  （用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）。正文长了的展开记在视图记忆里，与用户气泡的「展开全文」
+ *  同一份。「查看完整过程」沿用公共点击委托认的数据位：切会话那条管线在委托里（main.js），这里不另接。 */
+function TeamCard({ kind, row, v }) {
+  const { vm } = useContext(FlowCtx);
+  const press = usePress();
+  useSource(vm.version);
+  const reply = kind === 'reply';
+  const open = vm.mem.fold.has(row.rowId);
+  // 成员的答复经 Markdown 画出来（与会话流的正文同一套）；画不出来就照纯文本画，卡片不能因为画不出来就没了
+  const html = useMemo(() => (reply && !v.empty ? safeMd(v.body) : ''), [reply, v.empty, v.body]);
+  return (
+    <div className={'fl-tcard ' + kind + (v.fold ? (open ? ' longfold open' : ' longfold') : '')} data-row={'r' + row.rowId}>
+      <div className="fl-tchead">
+        <Icon n={reply ? 'users' : 'send'} />
+        <span className="fl-tcwho">{reply ? v.member : '→ ' + v.who}</span>
+        {reply ? (
+          <>
+            <span className="fl-tcstate">答复了用户</span>
+            <button type="button" className="fl-tcgo" data-hg-team-go={v.msid} title="切到这个成员的会话">查看完整过程<Icon n="arrowRight" /></button>
+          </>
+        ) : <span className={'fl-tcstate ' + v.state}>{v.word}</span>}
+      </div>
+      {html ? <Markdown text={v.body} /> : null}
+      {!html && (reply || v.body.trim()) ? <div className="fl-tcbody">{reply ? '（这一轮没有文字答复）' : v.body}</div> : null}
+      {v.att ? <div className="fl-tcatt">{v.att}</div> : null}
+      {(v.bad || []).map((b) => <div className="fl-tcbad" key={b.post}>{'「' + b.post + '」没送到：' + b.err}</div>)}
+      {v.fold ? (
+        <button type="button" className="fl-fold" data-fl-fold="1" onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>
+          {open ? '收起 ▴' : '展开 ▾'}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** 正文经 Markdown 画出来的 HTML：渲染器抛了、或者画出一片空白，给空串（调用方照纯文本画）。 */
+function safeMd(body) {
+  try {
+    return String(renderMd(body) || '').trim();
+  } catch (_) {
+    return '';
+  }
+}
 
 /** 手里没有回合可并的几行（快照从分割线或两卡开头）：按行序各成一截。 */
 export const Loose = memo(function Loose({ unit }) {

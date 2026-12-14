@@ -16,21 +16,6 @@ const Icon = memo(function Icon2({ n }) {
 const Html = memo(function Html2({ as: Tag = "span", html, ...rest }) {
   return /* @__PURE__ */ jsx(Tag, { ...rest, dangerouslySetInnerHTML: { __html: html || "" } });
 });
-function mountForeign(host, make) {
-  host.replaceChildren();
-  make((n) => host.appendChild(n));
-}
-function Foreign({ as: Tag = "div", className, make, sig, rowId }) {
-  const host = useRef(null);
-  const last = useRef(make);
-  useLayoutEffect(() => {
-    last.current = make;
-  });
-  useEffect(() => {
-    mountForeign(host.current, last.current);
-  }, [sig]);
-  return /* @__PURE__ */ jsx(Tag, { ref: host, className, "data-row": rowId ? "r" + rowId : void 0 });
-}
 function useNow(active, signal) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -71,12 +56,10 @@ const MarkRow = memo(function MarkRow2({ row }) {
 });
 export {
   FlowCtx,
-  Foreign,
   Html,
   Icon,
   MarkRow,
   STILL,
-  mountForeign,
   useFlow,
   useNow,
   usePress,

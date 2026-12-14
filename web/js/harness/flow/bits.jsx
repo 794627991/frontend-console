@@ -1,4 +1,4 @@
-// 会话流组件共用的小件：各组件共读的那几样（上下文）、图标、现成的 HTML 串与现成的节点怎么进 React 树、
+// 会话流组件共用的小件：各组件共读的那几样（上下文）、图标、现成的 HTML 串怎么进 React 树、
 // 跟着时间走的现在时刻、时间线的标记行。
 //
 // 图标库里的一枚是一段 SVG 串。公共的点击委托、样式、导轨都认包着它的 <i> 槽——这里照原样放进
@@ -30,26 +30,6 @@ export const Icon = memo(function Icon({ n }) {
 export const Html = memo(function Html({ as: Tag = 'span', html, ...rest }) {
   return <Tag {...rest} dangerouslySetInnerHTML={{ __html: html || '' }} />;
 });
-
-/** 把 make 出来的节点挂进 host。先清空再挂：同一个壳再挂一回，多半是快照整体替换、行对象换新，而渲染函数
- *  每回都新建节点——只追加的话旧的那份会留下，两张团队卡就成了四张。 */
-export function mountForeign(host, make) {
-  host.replaceChildren();
-  make((n) => host.appendChild(n));
-}
-
-/** 一个现成的节点怎么进树：团队的两张卡是「把节点交给挂载回调」的函数，出的是自己建好的节点。
- *  make 是那个函数，内容签名（sig）变了才重建。卸载时由 React 摘掉节点，挂在节点上的监听随节点丢弃。
- *  as / className 是壳自己的（卡片的那一层就是壳，不另包一层）；rowId 给了壳上带行的记号（找行、对账都认它）。 */
-export function Foreign({ as: Tag = 'div', className, make, sig, rowId }) {
-  const host = useRef(null);
-  const last = useRef(make);
-  useLayoutEffect(() => { last.current = make; });
-  useEffect(() => {
-    mountForeign(host.current, last.current);
-  }, [sig]);
-  return <Tag ref={host} className={className} data-row={rowId ? 'r' + rowId : undefined} />;
-}
 
 /** 现在的时刻。active 为真时每秒跟一走（运行指示的计时、跑着的工具行的耗时）；不用跟时间的组件拿到的是
  *  一个不动的数，不因为时间重画。定时器随销毁信号停。 */

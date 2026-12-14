@@ -30,7 +30,6 @@ stubWeb('harness/v4paint.js', 'export function paintUsage() {}\nexport function 
 stubWeb('harness/ask-md.js', 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
   + 'export const copyText = () => Promise.resolve(true);\nexport const attChipsHtml = () => "";\nexport const renderMd = (s) => s;\n'
   + 'export const mdBlockStarts = () => [];\n');
-stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 
 install();
 const render = await serverRenderer();
@@ -349,29 +348,7 @@ test('回合收尾把在跑的子代理都收掉之后，告诉视图档案换�
   const bad = sweep({ x: { done: false } }, mutant(PANEL, '    if (swept) notifyAgentFiles();', ''));
   assert.deepEqual(bad, { paint: 1, soon: 1, told: 0 }, '变异体：收掉了也没告诉视图——子代理行接着转');
 });
-test('团队卡重建时先清容器：内容签名变了（快照整体替换、行对象换新）再挂，旧的节点不留', async () => {
-  const { mountForeign } = await web('harness/flow/bits.js');
-  const shell = () => ({ kids: [], cleared: 0, replaceChildren() { this.cleared++; this.kids.length = 0; },
-    appendChild(n) { this.kids.push(n); } });
-  const card = (txt) => (give) => give({ txt });           // 每回新建节点，与真的渲染函数一样
-  const ok = shell();
-  mountForeign(ok, card('甲'));
-  mountForeign(ok, card('乙'));
-  assert.deepEqual([ok.kids.map((n) => n.txt), ok.cleared], [['乙'], 2], '后挂的顶掉先挂的');
-  // 对照：挂载逻辑里不先清容器（原先的写法）——签名变了再挂就是两份
-  const bad = await mutantJsx('harness/flow/bits.jsx', '  host.replaceChildren();\n', '');
-  const twice = shell();
-  bad.mountForeign(twice, card('甲'));
-  bad.mountForeign(twice, card('乙'));
-  assert.deepEqual(twice.kids.map((n) => n.txt), ['甲', '乙'], '变异体没改坏：没清容器');
-  // 接线：组件的挂载副作用调的是它，不自己追加
-  const BITS = read('harness/flow/bits.jsx');
-  const call = '    mountForeign(host.current, last.current);\n';
-  assert.equal(BITS.includes(call), true, 'Foreign 的挂载副作用没有走 mountForeign');
-  assert.equal(mutant(BITS, call, '    last.current((n) => host.current.appendChild(n));\n').includes(call), false,
-    '对照自己失效了：组件自己追加的时候，上面那条接线断言应当报');
-  // 修法的后半句：常驻文档流的那一轮（虚拟列表之外、文档流里的最后一轮）跟着快照的代次重挂，与虚拟列表里的行
-  // 同一个约定——快照整体替换、行对象换新时实例不沿用
+test('常驻文档流的那一轮跟着快照的代次重挂，与虚拟列表里的行同一个约定——快照整体替换、行对象换新时实例不沿用', async () => {
   const TL = read('harness/flow/timeline.jsx');
   const tail = "<Turn key={last.key + ':' + snap.epoch} unit={last}\n";
   assert.equal(TL.includes(tail), true, '文档流里的最后一轮没有带随代次变化的 key');

@@ -30,7 +30,6 @@ stubWeb('harness/ask-md.js',
   + '}\n'
   + 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
   + "export function attChipsHtml() { return ''; }\nexport function copyText() { return Promise.resolve(true); }\n");
-stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 stubWeb('harness/fx.js', 'export const _hgCtxKey = (sid) => "ctx:" + sid;\n');
 stubWeb('harness/agentslot.js', [
   'export const lived = [];',
@@ -555,8 +554,9 @@ test('仓库带着翻译层：子代理的帧一路推过去，画面结构与�
   assert.deepEqual(w2.model.get().units.map((x) => x.key), ['s'], '变异体：没有回合，也没有头');
   assert.equal(w2.model.get().units[0].header, null);
   // 对照：子窗格也往前取页
-  const bad2 = await mutant('harness/flow/convmodel.js', 'if (shape || !snap.older || !(snap.rows || []).length) return Promise.resolve(false);',
-    'if (!snap.older || !(snap.rows || []).length) return Promise.resolve(false);');
+  const bad2 = await mutant('harness/flow/convmodel.js',
+    'if (shape || !snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }',
+    'if (!snap.older || !(snap.rows || []).length) { want.clear(); return Promise.resolve(false); }');
   const w3 = subWorld(t, threeRounds(subRow()), RUN, bad2.convModel);
   w3.store.push({ kind: 'snapshot', snap: w3.store.snap });
   assert.equal(await w3.model.loadOlder(), false);

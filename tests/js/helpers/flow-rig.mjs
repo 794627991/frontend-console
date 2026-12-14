@@ -34,8 +34,7 @@ export async function flowRig() {
     + MD_BLOCK_STARTS
     + 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
     + 'export function copyText() { return Promise.resolve(true); }\n');
-  stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
-  stubWeb('harness/agentslot.js', 'export const lived = [];\nexport function setAgentLiveSink(fn) {}\n'
+    stubWeb('harness/agentslot.js', 'export const lived = [];\nexport function setAgentLiveSink(fn) {}\n'
     + 'export function agentLiveTo(pid, txt) { return true; }\n');
   // 裸名 react 要等加载器装好才解析得了，所以在这儿动态取
   const { createElement } = await import('react');

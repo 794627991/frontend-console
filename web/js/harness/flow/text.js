@@ -81,6 +81,13 @@ export function thinkLine(text) {
   return '';
 }
 
+/** 摘要这一拍算不算「换了行」：新的一行是接着上一行往下写的（同一行长了一点）就不算。逐字流出的一整段思考常常没有
+ *  换行符，每一拍都是同一行长了一点；当换行去滚的话，同一句话一直在上下跳（用户报「收起状态的思考打字效果会一直
+ *  重复首行，不停的跳动」）。 */
+export function sameLineGrew(prev, next) {
+  return prev !== '' && next.length > prev.length && next.startsWith(prev);
+}
+
 /** 这一行此刻用了多久：有始有终用行上的，还在跑吃到此刻。 */
 export function rowElapsedMs(row, now) {
   const s = toMs(row.startedAt);

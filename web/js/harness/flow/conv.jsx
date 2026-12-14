@@ -7,6 +7,7 @@ import { FlowCtx, useSource } from './bits.js';
 import { Timeline } from './timeline.js';
 import { Rail } from './rail.js';
 import { SubFlow } from './subflow.js';
+import { Loading } from './loading.js';
 
 /** 会话页建视图时给的上下文（FlowCtx 的值）包上 Provider，下面挂整棵会话流。宿主只 render 这一个组件。 */
 export function FlowApp({ ctx }) {
@@ -27,7 +28,7 @@ export function Conversation() {
     if (first.current) { first.current = false; return; }     // 头一份快照停在哪儿由时间线定
     if (hooks.following()) hooks.scrollBottom(false);
   }, [opened]);
-  if (!snap.hasSnap) return <div className="fl-loading">正在加载…</div>;
+  if (!snap.hasSnap) return <Loading />;
   if (!snap.units.length) return <div className="fl-empty">这个会话还没有消息</div>;
   return <Timeline />;
 }

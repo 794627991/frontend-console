@@ -70,7 +70,11 @@ REAL_TURNS = os.path.join(ROOT, ".temp", "unify", "verify", "real_turns.json")  
 MAX_FIRST_MS = 8000             # 首屏：切过去到时间线画出来
 MAX_TOP_MS = 40000              # 取到头：几十页，每页一个往返
 MAX_TASK_MS = 1000              # 滚动期间最长的一个长任务
-MAX_JUMP_MS = 5000              # 导轨点一枚到落定：窗口之外的那一枚要先取几十页历史（实测最慢 499 毫秒）
+MAX_JUMP_MS = 21000             # 导轨点一枚到落定：窗口之外的那一枚要先取几十页历史（实测最慢 499 毫秒）。产品的校准是
+                                # 「没进展才放手、绝对上限 20 秒」（慢机器上一帧几百毫秒，逼近的路上不许按总时长放手），
+                                # 这里要等得过它，否则产品还在逼近就被判了落点不对
+MAX_PAGE_MS = 2000               # 等历史：一页取页的上限（按页数给）。接口桩是本地内存，一页要两秒已经是整机被拖慢到
+                                # 别的判据都不可信的程度；等页的时间不计进校准的账
 SUB_AGENT = "probeagent0001"      # 子窗格那一趟：这个子代理的代理号（接口桩按它应答，不看有没有这个子代理）
 SUB_TID = "probe-sub-1"          # 它的 tab 键
 SUB_TYPE = "Task"
@@ -285,6 +289,27 @@ _DRIVE = r'''async function (CFG) {
   const cur = () => (window._HG.v4Cur && window._HG.v4Cur.store) || null;
   const firstRow = () => { const s = cur(); return s && s.snap.rows.length ? s.snap.rows[0].rowId : 0; };
   const hasOlder = () => !!(cur() && cur().snap.older);
+  // 取页在途的请求数（等「取页收尾了没有」用）：只认补页接口；包在页面自己改写地址的那一层 fetch 包装外面
+  let olderBusy = 0;
+  const fetch0 = window.fetch;
+  window.fetch = function (input, init) {
+    const hit = String(typeof input === 'string' ? input : (input && input.url) || '').indexOf('/api/harness/v4/older') >= 0;
+    if (hit) olderBusy++;
+    const p = fetch0.call(window, input, init);
+    return hit ? p.then((r) => { olderBusy--; return r; }, (e) => { olderBusy--; throw e; }) : p;
+  };
+  // 等取页收尾、首行号稳住 ms 毫秒：开头那个被截断的回合自动补齐（一页接一页）、上一跳为它取的历史都落定之后才算。
+  // 稳定窗从最近一次变化起算——首行变了、在途的请求数变了都算：后端慢的时候两页之间的空档比稳定窗还长，只看首行号
+  // 稳多久（或者把等在途的时间也计进去）会在两页之间判成稳了，点下去正赶上一页在途
+  const settled0 = async (ms) => {
+    let calmAt = 0, was = firstRow(), busy = olderBusy;
+    for (;;) {
+      const row = firstRow();
+      if (!calmAt || row !== was || olderBusy !== busy) { was = row; busy = olderBusy; calmAt = performance.now(); }
+      if (!olderBusy && performance.now() - calmAt >= ms) return;
+      await sleep(10);
+    }
+  };
   const query = (sel) => host.querySelectorAll('.fl-root ' + sel).length;
   const units = () => query('.fl-vitem') + (host.querySelector('.fl-root .fl-vtail') ? 1 : 0);
   const tasks = [];
@@ -372,6 +397,49 @@ _DRIVE = r'''async function (CFG) {
                 name: projName ? projName.textContent : null, tag: !!around('[data-hg-membertag]'),
                 atts: !!around('.hg-atts'), quote: !!around('.hg-quote') };
 
+  // 导轨自己（判据见 _rail_self_problems）：没有翻页钮；刻度区的滚动条不露；刻度的长短分档照清单带的行数（这里自己
+  // 按「200 行以上最长、40 行以上次之」数一遍，与画出来的比）；刻度多时外壳带排密的类名；高亮那一枚在轨的可见范围里；
+  // 装不下时在轨上滚四下（最上面、三分之一、五分之四、最下面），每一下都停在自己滚到的地方——高亮没换就不许动轨的
+  // 滚动位置（每次提交都把高亮那枚拽回正中的话，轨等于翻不动）；两头渐隐的类名跟着滚动位置走。量完滚回原处
+  const railSelf = async (rail, list) => {
+    const sc = rail && rail.querySelector('.fl-rail-scroll');
+    if (!rail || !sc) return null;
+    const items = Array.from(rail.querySelectorAll('.fl-rail-t'));
+    const count = (gradeDrawn) => {
+      const a = { 0: 0, 1: 0, 2: 0, x: 0 };
+      items.forEach((n, i) => { const g = gradeDrawn(n, i); a[g in a ? g : 'x']++; });
+      return a;
+    };
+    const gradeOf = (n) => (n >= 200 ? 2 : n >= 40 ? 1 : 0);
+    const out = { pg: rail.querySelectorAll('.fl-rail-pg').length, bar: getComputedStyle(sc).scrollbarWidth,
+                  over: sc.scrollHeight - sc.clientHeight, dense: /\bdense\b/.test(rail.className), dense_want: list.length > 60,
+                  grades: count((n) => (/\bd([0-2])\b/.exec(n.className) || [])[1]),
+                  grades_want: count((n, i) => String(gradeOf(((list[i] || {}).n || 0)))) };
+    out.grades_ok = JSON.stringify(out.grades) === JSON.stringify(out.grades_want);
+    const actIn = () => {
+      const a = rail.querySelector('.fl-rail-t.act');
+      if (!a) return null;
+      const r = a.getBoundingClientRect(), box = sc.getBoundingClientRect();
+      return r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5;
+    };
+    out.act_in0 = actIn();
+    out.top0 = Math.round(sc.scrollTop);
+    out.steps = [];
+    if (out.over > 4) {
+      const max = sc.scrollHeight - sc.clientHeight;
+      for (const frac of [0, 0.35, 0.8, 1]) {
+        const want = Math.round(max * frac);
+        sc.scrollTop = want;
+        for (let i = 0; i < 10; i++) await frame();
+        out.steps.push({ want, got: Math.round(sc.scrollTop), up: rail.classList.contains('more-up'), dn: rail.classList.contains('more-dn'),
+                         up_want: want > 1, dn_want: want < max - 1 });
+      }
+      sc.scrollTop = out.top0;
+      await frame();
+    }
+    return out;
+  };
+
   // 导轨：量视口顶是不是那个回合的顶边。每一枚点下去等它落定（连着 8 帧停着不动、位置对）；wait 是最多等多久
   const edge = () => host.getBoundingClientRect().top + host.clientTop;
   const atTop = () => {
@@ -380,9 +448,11 @@ _DRIVE = r'''async function (CFG) {
     }
     return null;
   };
-  const landed = (want, bottom, wait) => new Promise((done) => {
+  // f 是那个回合第一行的行号（不知道就不限）：它的头到了手里才算落定——目标是最后一轮、此刻贴着底时，那一轮的尾巴
+  // 本来就在视口里，只认「视口顶是它」会立刻判成落定。wait 是到手里用了多久、cal 是那之后到落定用了多久（毫秒）
+  const landed = (want, bottom, wait, f) => new Promise((done) => {
     const t0 = performance.now();
-    let calm = 0, was = -1, best = 0;
+    let calm = 0, was = -1, best = 0, got = 0;
     const seen = new Set();
     const step = () => {
       const n = atTop();
@@ -391,12 +461,13 @@ _DRIVE = r'''async function (CFG) {
       was = host.scrollTop;
       seen.add(Math.round(host.scrollTop));
       const gap = Math.round(host.scrollHeight - host.scrollTop - host.clientHeight);
-      const ok = bottom ? gap <= 4 : !!n && n.dataset.turn === want && Math.abs(off) < 1;
+      if (!got && !(f > 0 && firstRow() > f)) got = performance.now();
+      const ok = !!got && (bottom ? gap <= 4 : !!n && n.dataset.turn === want && Math.abs(off) < 1);
       calm = ok && still ? calm + 1 : 0;
       best = Math.max(best, calm);
       if (calm >= 8 || performance.now() - t0 > wait) {
         done({ ok: calm >= 8, turn: n ? n.dataset.turn : null, off, top: Math.round(host.scrollTop), gap,
-               best, spots: seen.size });
+               best, spots: seen.size, wait: got ? Math.round(got - t0) : null, cal: got ? Math.round(performance.now() - got) : null });
         return;
       }
       requestAnimationFrame(step);
@@ -405,12 +476,8 @@ _DRIVE = r'''async function (CFG) {
   });
 
   if (CFG.mode === 'rail') {
-    // 这一趟只验导轨点了窗口之外的那一枚——手里只有尾部一窗。先等开头那个被截断的回合自动补齐落地（首行号稳住一会儿）
-    let calmAt = performance.now(), was = firstRow();
-    while (performance.now() - calmAt < 300) {
-      if (firstRow() !== was) { was = firstRow(); calmAt = performance.now(); }
-      await sleep(10);
-    }
+    // 这一趟只验导轨点了窗口之外的那一枚——手里只有尾部一窗。先等开头那个被截断的回合自动补齐落地
+    await settled0(300);
     const list = Array.from(rail.querySelectorAll('.fl-rail-t'));
     const far = { before: firstRow(), older_before: hasOlder(), k: -1, mismatch: false };
     // 离窗口最近、但不在手里的那一枚：它的回合第一行排在手里第一行之前
@@ -420,20 +487,23 @@ _DRIVE = r'''async function (CFG) {
       if (f && f < far.before && far.k < 0) far.k = i;
     }
     if (far.k >= 0) {
-      // 点第 k 枚，记它落没落准、取到哪儿、用了多久。before 是点它那一刻手里的第一行；reach 是导轨发起的那一趟
-      // （为它取历史的第一趟）落地后的首行——之后自动补齐还会接着往前取，所以不看最后的首行
-      const pick = (name, k) => {
+      // 点第 k 枚，记它落没落准、取到哪儿、用了多久。点之前先等取页收尾（否则记到的是上一跳的落地）。before 是点它那一刻
+      // 手里的第一行；reach 是导轨发起的那一趟（为它取历史的第一趟）落地后的首行——之后自动补齐还会接着往前取，所以
+      // 不看最后的首行。ms 是总耗时，wait 是等到它的头到了手里、cal 是那之后到落定
+      const pick = async (name, k) => {
+        await settled0(300);
         const at = firstRow(), older = hasOlder();
         const lands = [];
         const off = cur().subscribe((ev) => { if (ev && ev.kind === 'older' && ev.snap.rows.length) lands.push(ev.snap.rows[0].rowId); });
         const t1 = performance.now();
         list[k].click();
-        return landed(list[k].dataset.turn, false, CFG.jump).then((r) => {
-          off();
-          far[name] = { k, f: turns()[k].f, before: at, older_before: older, ok: r.ok, turn: r.turn, off: r.off,
-                        ms: Math.round(performance.now() - t1), reach: lands.length ? lands[0] : null, lands,
-                        after: firstRow(), older_after: hasOlder() };
-        });
+        // 那一枚是最后一轮时跳转的结果是贴底（那一轮常驻在文档流里）：落定按贴底判，不按「回合头贴视口顶」
+        const last = list.length - 1;
+        const r = await landed(list[k].dataset.turn, k === last, CFG.jump, turns()[k].f);
+        off();
+        far[name] = { k, f: turns()[k].f, before: at, older_before: older, ok: r.ok, turn: r.turn, off: r.off,
+                      ms: Math.round(performance.now() - t1), wait: r.wait, cal: r.cal,
+                      reach: lands.length ? lands[0] : null, lands, after: firstRow(), older_after: hasOlder() };
       };
       await pick('near', far.k);
       // 居中的那一枚：它前面的回合全没量过，按估高一步不到位，要一步一步逼近
@@ -482,6 +552,7 @@ _DRIVE = r'''async function (CFG) {
     }
   }
   out.rail = { shown, ticks, bad, ms: Math.round(performance.now() - tR), slowest: Math.round(slowest) };
+  out.rail_scroll = await railSelf(rail, turns());
 
   host.scrollTop = 0;
   await frame();
@@ -517,7 +588,9 @@ _DRIVE = r'''async function (CFG) {
   for (let k = 0; k < 4; k++) {
     host.scrollTop = Math.round((host.scrollHeight - host.clientHeight) * (0.3 + 0.1 * k));
     for (let j = 0; j < 8; j++) await frame();
-    const above = Array.from(vlist.querySelectorAll('.fl-vitem')).find((n) => n.getBoundingClientRect().bottom <= edge());
+    // 紧贴视口上方的那一行（挂着的行里底边在视口顶及以上的最后一个）：列表只在视口上下各多挂两轮，取最上面那一行的话，
+    // 往下挪这一下会让视口里的第一行换人、它掉出挂着的范围被收走，量到的就是收走之后的空壳
+    const above = Array.from(vlist.querySelectorAll('.fl-vitem')).filter((n) => n.getBoundingClientRect().bottom <= edge()).pop();
     if (!above) { out.race.runs.push({ skipped: true }); continue; }
     const before = Math.round(host.scrollTop);
     const h0 = Math.round(above.getBoundingClientRect().height);
@@ -739,20 +812,22 @@ _DRIVE_LIVE = r'''async function (CFG) {
   store()._onFrame = function (f) { clock.in = performance.now(); return orig.call(this, f); };
   // 页面里动了哪些地方：每一条带着它落在哪一行（新增、摘掉的节点按它们自己算）。这一行自己动了才算这一拍画上了
   let muts = [], probe = null;
-  const node = (x) => {
+  // 新挂上 / 摘掉的节点可能是一整块容器（deep）：结论之前的过程第一次到的时候，外面那层「已工作」是陪着它一起挂上来的，
+  // 容器自己不带行号——它带的头一行算哪一行，这一处变动就算哪一行
+  const node = (x, deep) => {
     const el = x && x.nodeType === 3 ? x.parentNode : x;
     if (!el || !el.closest) return null;
     const near = el.closest.bind(el);
-    const row = near('[data-row]');
+    const row = near('[data-row]') || (deep && el.nodeType === 1 ? el.querySelector('[data-row]') : null);
     const part = near('.fl-md-part');
-    return { row: row ? row.dataset.row : '', live: !!near('.fl-live'), mine: !!near(mineSel),
+    return { row: row ? row.dataset.row : '', live: !!near('.fl-live'), mine: !!(row && row.matches(mineSel)),
              part: part ? (part.dataset.probePart || '') : '', what: row ? '' : (el.className || el.nodeName) };
   };
   // 被摘掉的节点已经不在文档里、顺着往上找不到它那一行：按这一处变动的目标算
   const where = (m) => {
     const base = node(m.target);
     const one = (x) => {
-      const n = node(x);
+      const n = node(x, true);
       return n && base && !n.row && !n.live ? Object.assign(n, { row: base.row, live: base.live, mine: base.mine, part: n.part || base.part }) : n;
     };
     return [base].concat(Array.from(m.addedNodes || []).map(one), Array.from(m.removedNodes || []).map(one)).filter(Boolean);
@@ -919,11 +994,45 @@ _DRIVE_LIVE = r'''async function (CFG) {
   body.done = { md: host.querySelectorAll(bodySel + ' .fl-md').length, stream: host.querySelectorAll(bodySel + ' .fl-md-stream').length,
                 h: box ? Math.round(box.getBoundingClientRect().height) : -1, chars: chars(), gap: gap(),
                 hgCode: host.querySelectorAll(bodySel + ' .hg-code').length };
+  // 15 回合收尾：回合一结束，结论之前的思考收进「已工作」（用户拍板「zcode在AI回复最后一个消息时，会将中间所有执行
+  //   过程全部收起，只保留已工作和最后的结论」）——量收尾前、收尾后；再点那颗头：思考行回来、头留在原处；再点收起
+  const turnSel = '.fl-turn[data-turn="' + CFG.streamTurn + '"]';
+  const histEl = () => host.querySelector(turnSel + ' > .fl-hist');
+  const hist = () => { const h = histEl(); return h ? h.className : null; };
+  const headWord = () => { const h = histEl() ? histEl().querySelector('.fl-histhead') : null; return h ? h.textContent : ''; };
+  const thinkOn = () => { const t = host.querySelector(turnSel + ' .fl-think'); return !!t && t.getBoundingClientRect().height > 0; };
+  // 这一层的样子照 ZCode：头里只有一枚折叠箭头、没有图标，头底下有分隔线；展开之后里面第一个条目与结论同缩进、
+  // 不带导线（缩进、导线在收着的时候量不出来，展开之后才量）
+  const face = () => {
+    const box = histEl(), h = box ? box.querySelector('.fl-histhead') : null;
+    const fin = host.querySelector(turnSel + ' > .fl-text.can-rewind');
+    const first = box ? box.querySelector('.fl-histbody > .fl-histin > *') : null;
+    const px = (el, prop) => (el ? Math.round(parseFloat(getComputedStyle(el)[prop]) * 10) / 10 : null);
+    return { svgs: h ? h.querySelectorAll('svg').length : null, rule: px(h, 'borderBottomWidth'),
+             line: px(first ? first.parentElement : null, 'borderLeftWidth'),
+             indent: first && fin ? Math.round((first.getBoundingClientRect().left - fin.getBoundingClientRect().left) * 10) / 10 : null };
+  };
+  out.fold = { live: { think: thinkOn(), hist: hist(), head: headWord() } };
   await sStep(16 + n + m, () => HG.busy === false && !host.querySelector('.fl-root .fl-live'));
   mo.disconnect();
   store()._onFrame = orig;
   stream.after = { busy: HG.busy, live: host.querySelectorAll('.fl-root .fl-live').length, gap: gap() };
   body.after = { busy: HG.busy, live: host.querySelectorAll('.fl-root .fl-live').length };
+  out.fold.done = { think: thinkOn(), hist: hist(), head: headWord(), body: !!mdBox(),
+                    final: !!host.querySelector(turnSel + ' > .fl-text.can-rewind'),
+                    buttons: host.querySelectorAll(turnSel + ' > .fl-text > .fl-acts button').length, face: face() };
+  const hh = histEl() ? histEl().querySelector('.fl-histhead') : null;
+  if (hh) {
+    host.scrollTop = host.scrollHeight;
+    await frame(); await frame();
+    const top = hh.getBoundingClientRect().top;
+    hh.click();
+    await sleep(CFG.wait); await frame(); await frame();
+    out.fold.open = { think: thinkOn(), moved: Math.round(hh.getBoundingClientRect().top - top), stick: HG.stickBtm, gap: gap(), face: face() };
+    hh.click();
+    await sleep(CFG.wait); await frame(); await frame();
+    out.fold.shut = { think: thinkOn(), moved: Math.round(hh.getBoundingClientRect().top - top), stick: HG.stickBtm };
+  }
   return out;
 }'''
 
@@ -933,6 +1042,10 @@ _DRIVE_LIVE = r'''async function (CFG) {
 # 的一条思考行、收起；点完马上往上翻，翻走的量不许被按回去。不贴底（往上翻了一屏多）——点结论下面那颗「展开过程」
 # （长出来的在它上方）、收起；摊开过程段，点开里面的思考行、收起。最后滚回底部：重新跟着。点的都是合成的 click（这一条链
 # 只认 click）。排在开窗格的那些趟之前：窗格一开会话面板就窄了。位置读「离视口顶多少像素」，留一位小数。
+# 编辑行另有一组三步的（用户报「任意编辑点击收起，再点击展开，直接跳底！而不是展开编辑的文件」）：贴着底与不贴底
+# 各点开一颗编辑行、收起、再点开，那颗按钮三次都留在原处、不跳底。改动的详情默认收着，点第一次就是展开。
+# 过程区的头有两层：做完的回合收着回合整体的「已工作」（头是 .fl-histhead），里面还有一层过程段的头（.fl-seghead）；
+# 在跑的、出了事的回合只有里面那一层。这里的「头」两层都算，见得到思考行要两层都摊开。
 _DRIVE_PRESS = r'''async function (CFG) {
   const out = {};
   const host = window._hgFlow, HG = window._HG;
@@ -946,8 +1059,25 @@ _DRIVE_PRESS = r'''async function (CFG) {
   const gap = () => r1(host.scrollHeight - host.scrollTop - host.clientHeight);
   const settle = async (ms) => { await sleep(ms == null ? CFG.wait : ms); await frame(); await frame(); };
   const toBottom = async () => { host.scrollTop = host.scrollHeight; await settle(); };
-  // 画得出来的：收着的段里的条目还挂在页面上，可高度是零，不算
-  const seen = (el) => el.getClientRects().length > 0 && !(el.closest('.fl-segin') && el.closest('.fl-seg.closed'));
+  // 画得出来的：收着的「已工作」与过程段里的条目还挂在页面上，可高度是零，不算
+  const hidden = (el, body, box) => !!(el.closest(body) && el.closest(box) && el.closest(box).classList.contains('closed'));
+  const seen = (el) => el.getClientRects().length > 0 && !hidden(el, '.fl-histin', '.fl-hist') && !hidden(el, '.fl-segin', '.fl-seg');
+  // 视口里此刻收着的头一路点开（外层摊开了才见得到里面那层，所以一轮一轮来，点到没有新的为止）；返回点开的那几颗
+  const openShut = async (skip) => {
+    const opened = [];
+    for (let round = 0; round < 3; round++) {
+      let n = 0;
+      for (const h of host.querySelectorAll('.fl-seghead, .fl-histhead')) {
+        if (h === skip || opened.includes(h) || !seen(h)) continue;
+        if (h.closest('.fl-hist, .fl-seg').classList.contains('closed')) { h.click(); opened.push(h); n++; }
+      }
+      if (!n) break;
+      await settle();
+    }
+    await settle();
+    return opened;
+  };
+  const shutAll = async (opened) => { for (const h of opened) if (h.isConnected) h.click(); await settle(); };
   // 视口里从 from 到 to 这一段（各占视口高的比例）画得出来的第一个
   const inView = (sel, from, to) => {
     for (const el of host.querySelectorAll(sel)) {
@@ -957,6 +1087,13 @@ _DRIVE_PRESS = r'''async function (CFG) {
     return null;
   };
   const middle = (sel) => inView(sel, 0.25, 0.75);
+  // 视口里画得出来、离中段最近的那个：先在中段（0.25～0.75）找，没有再放宽到整个视口（上下各留一点，按钮别压在边上）。
+  // 最后一轮高过视口时，头和思考行常常正好落在中段的边线外。判据不看它在视口的哪儿，只看它点开、收起前后挪没挪
+  const nearMiddle = (sel) => middle(sel) || Array.from(host.querySelectorAll(sel))
+    .filter((el) => seen(el) && at(el) > -4 && at(el) < viewH() - 24)
+    .sort((a, b) => Math.abs(at(a) - viewH() / 2) - Math.abs(at(b) - viewH() / 2))[0] || null;
+  // 过程区的头两层都算：做完的回合收着回合整体的「已工作」（.fl-histhead），里面还有一层过程段的头（.fl-seghead）
+  const anyHead = () => nearMiddle('.fl-seghead, .fl-histhead');
   // 按钮所在的那个回合（不在回合里按 0 算）：此刻多高、它的顶离视口顶多远
   const turnH = (el) => { const t = el.closest('[data-turn]'); return t ? r1(t.getBoundingClientRect().height) : 0; };
   const turnTop = (el) => { const t = el.closest('[data-turn]'); return t ? at(t) : 0; };
@@ -972,25 +1109,54 @@ _DRIVE_PRESS = r'''async function (CFG) {
   };
   // 点开、再点一下收起
   const twice = async (el) => (el ? { found: true, open: await click(el), shut: await click(el) } : { found: false });
+  // 点开、收起、再点开
+  const thrice = async (el) => (el ? { found: true, open: await click(el), shut: await click(el), again: await click(el) } : { found: false });
+  // 视口里从 from 到 to 这一段画得出来的第一颗编辑行（类别词是「已编辑」或「已写入」）
+  const editRow = (from, to) => {
+    for (const el of host.querySelectorAll('.fl-trow[data-fl-tool]')) {
+      const t = at(el);
+      if (seen(el) && /^(已编辑|已写入)$/.test((el.querySelector('.fl-tname') || {}).textContent || '') && t > viewH() * from && t < viewH() * to) return el;
+    }
+    return null;
+  };
   // 1 贴着底：点开视口中段的一个过程段的头，再收起
   await toBottom();
   out.start = { stick: HG.stickBtm, gap: gap() };
-  const seg = middle('.fl-seghead');
+  // 被续话隔开的后面几段「已工作」没有头：收着的时候高度是零，上外边距也得是零——不然两段气泡之间凭空宽出一截
+  const blank = Array.from(host.querySelectorAll('.fl-root .fl-hist.closed:not(.bare)')).find((el) => !el.querySelector(':scope > .fl-seghead'));
+  out.blank = blank ? r1(parseFloat(getComputedStyle(blank).marginTop)) : null;
+  const seg = anyHead();
   out.seg = await twice(seg);
-  // 2 贴着底：先摊开那个段（这时已经不贴底了），滚回底部重新贴着，再点开里面的一条思考行、收起；把段收回去
+  // 2 贴着底：先把过程区摊开（那颗头可能是「已工作」，里面那层过程段也一路摊开；这时已经不贴底了），滚回底部重新贴着，
+  //   再点开里面的一条思考行、收起；摊开的都收回去
   let think = null;
   if (seg) {
     seg.click();
     await settle();
+    let inner = await openShut(seg);
     await toBottom();
-    think = middle('.fl-thead');
+    // 摊开之后滚回底部，视口里换了一批收着的头（最后一轮高过视口时它在下面）：再摊一轮、再滚回底部，直到中段见得到
+    // 思考行或者没有新的可摊的
+    for (let i = 0; i < 3 && !nearMiddle('.fl-thead'); i++) {
+      const more = await openShut();
+      if (!more.length) break;
+      inner = inner.concat(more);
+      await toBottom();
+    }
+    think = nearMiddle('.fl-thead');
     out.think = await twice(think);
+    // 2b 贴着底（过程区摊开着，工具行才见得到；滚回底部重新贴着）：点开一颗编辑行、收起、再点开。详情长在按钮下方：
+    //   点开之后不跟着底部、离底是长出来的量；收起之后重新贴着底；再点开之后又不跟着，那颗按钮三次都留在原处
+    //   （最后这一步是用户报「任意编辑点击收起，再点击展开，直接跳底」的那一下）
+    await toBottom();
+    out.editB = await thrice(editRow(0.1, 0.9));
+    await shutAll(inner);
     seg.click();
     await settle();
   } else out.think = { found: false };
   // 3 贴着底：点完马上往上翻（没等它展开完就看别处去了）——翻走的量不许被按回那颗按钮
   await toBottom();
-  const seg2 = middle('.fl-seghead');
+  const seg2 = anyHead();
   if (seg2) {
     const from = host.scrollTop, top0 = at(seg2);
     seg2.click();
@@ -1000,7 +1166,9 @@ _DRIVE_PRESS = r'''async function (CFG) {
     seg2.click();
     await settle();
   } else out.scrolled = { found: false };
-  // 4 不贴底（往上翻了一屏多）：点结论下面那颗「展开过程」——长出来的在它上方；再收起。视口上部没有就一路往上找
+  // 4 不贴底（往上翻了一屏多）：点结论下面那颗「展开过程」——长出来的在它上方；再收起。视口上部没有就一路往上找。
+  //   做完的回合收着的时候只有一行头加结论，找着的这一轮常常比它下面的内容还高：收起的时候滚动位置先被浏览器
+  //   夹到底，「按住」得认出这一种、把按钮按回去（flow/press.js）。按钮到底部有多少像素记下来，看这一趟测到的是哪一种
   await toBottom();
   host.scrollTop = Math.max(0, host.scrollTop - Math.round(viewH() * 1.2));
   await settle();
@@ -1012,17 +1180,14 @@ _DRIVE_PRESS = r'''async function (CFG) {
     col = inView('[data-fl-collapse]', 0.1, 0.7);
     steps++;
   }
+  out.seek = { steps, room: col ? Math.round(host.scrollHeight - host.scrollTop - (col.getBoundingClientRect().top - host.getBoundingClientRect().top)) : null };
   out.col = await twice(col);
-  out.seek = { steps };
-  // 5 不贴底：摊开视口里收着的过程段，点开里面的一条思考行、收起；摊开的段都收回去
-  const opened = [];
-  for (const h of host.querySelectorAll('.fl-seghead')) {
-    if (seen(h) && h.closest('.fl-seg').classList.contains('closed')) { h.click(); opened.push(h); }
-  }
-  await settle();
-  out.think2 = await twice(inView('.fl-thead', 0.1, 0.8));
-  for (const h of opened) h.click();
-  await settle();
+  // 5 不贴底：摊开视口里收着的「已工作」与过程段，点开里面的一条思考行、收起；摊开的都收回去
+  const opened = await openShut();
+  out.think2 = await twice(nearMiddle('.fl-thead'));
+  // 5b 不贴底：历史回合上点开一颗编辑行、收起、再点开——按钮留在原处、始终不跟着底部、滚动位置不动
+  out.editA = await thrice(editRow(0.1, 0.9));
+  await shutAll(opened);
   // 6 滚回底部：重新跟着
   await toBottom();
   out.rolled = { stick: HG.stickBtm, gap: gap() };
@@ -1128,13 +1293,15 @@ _DRIVE_SUB = r'''async function (CFG) {
 }'''
 
 
-def _synth(out, real=None):
-    """让生成器出一份帧（real 给了就是真数据的）。它在子进程里落账本、归约、重建，自己先核过落盘位置都在
-    工程内 .temp；形态规则对不上就非零退出。"""
+def _synth(out, real=None, script=None):
+    """让生成器出一份帧（real 给了就是真数据的；script 是合成剧本的名字，不给用「一整天」）。它在子进程里落账本、
+    归约、重建，自己先核过落盘位置都在工程内 .temp；形态规则对不上就非零退出。"""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", FC_TEST_CHILD="1", PYTHONIOENCODING="utf-8")
     cmd = [sys.executable, os.path.join(ROOT, "tests", "helpers", "big_session.py"), "--out", out]
     if real:
         cmd += ["--real", real]
+    elif script == "many":
+        cmd += ["--script", "many"]
     r = subprocess.run(cmd,
                        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
     if r.returncode != 0:
@@ -1383,7 +1550,7 @@ def _live_world(w):
 
 def _live_cfg(w):
     return {"sid": SID, "limit": MAX_LIVE_MS, "base": w["liveBase"], "agent": LIVE_AGENT, "oldAgent": LIVE_OLD_AGENT,
-            "streamRows": STREAM_ROWS, "bodyRows": BODY_ROWS, "wait": MAX_BODY_WAIT_MS}
+            "streamRows": STREAM_ROWS, "bodyRows": BODY_ROWS, "wait": MAX_BODY_WAIT_MS, "streamTurn": STREAM_TURN}
 
 
 def _live_problems(m, sh):
@@ -1404,7 +1571,8 @@ def _live_problems(m, sh):
       再续派——档案复活成三轮；
       会话在别处被打断（不是用户点的停止）——忙闲落下、在跑的子代理落定、回合头翻成被取消、痕迹行到了、运行指示收走、
       回合历史再记一笔中断（上一回合点过停止也不吞）。
-      逐字趟的四步与每一拍、正文逐字趟的两步与每一拍各有一份判据（_stream_problems、_body_problems），并在这里一起报。"""
+      逐字趟的四步与每一拍、正文逐字趟的两步与每一拍各有一份判据（_stream_problems、_body_problems），回合收尾自动收起
+      一份（_fold_problems），并在这里一起报。"""
     if not m:
         return ["实时趟这一趟没跑"]
     if m.get("noHost"):
@@ -1529,7 +1697,58 @@ def _live_problems(m, sh):
         bad.append("被别处打断之后回合头是「%s」、痕迹行%s" % (s.get("head"), "没到" if s.get("marker") is not True else "到了"))
     if s.get("interrupt") != 2 or s.get("ok") != 1:
         bad.append("被别处打断之后回合历史里中断共 %s 笔、成功 %s 笔，该是两笔、一笔" % (s.get("interrupt"), s.get("ok")))
-    return bad + _stream_problems(m.get("stream")) + _body_problems(m.get("body"))
+    return bad + _stream_problems(m.get("stream")) + _body_problems(m.get("body")) + _fold_problems(m.get("fold"))
+
+
+def _fold_problems(f):
+    """回合收尾自动收起的判据（f 是那一趟报回来的对象；用户拍板「zcode在AI回复最后一个消息时，会将中间所有执行过程
+    全部收起，只保留已工作和最后的结论」），返回问题清单：
+      正文流出期间——这一层还没收（不带 closed）、没有「已工作」的头、结论之前的思考行看得见；
+      回合收尾——收起（带上 closed）、头写「已工作」、思考行不见了、留在外面的只有结论（正文在、带操作栏）；
+      点那颗头——思考行回来、头留在原处；再点收起——思考行又不见、头还在原处；
+      这一层的样子照 ZCode（用户令「zcode的已工作，前面没有笔状svg图标」「没有前面的缩进，是和最后结论是同缩进的
+      (同级别)，没有前面的指引线」「ZCode 的头下面有分隔线…保持一致，都保持一致」）——头里只有一枚折叠箭头、底下有
+      分隔线；点开之后展开体没有导线、里面第一个条目与结论同缩进。"""
+    if not f:
+        return ["回合收尾自动收起这一段没量到"]
+    bad = []
+    live, done = f.get("live") or {}, f.get("done") or {}
+    if live.get("think") is not True:
+        bad.append("正文流出期间结论之前的思考行没量到看得见（%s）" % live.get("think"))
+    if live.get("hist") != "fl-hist bare" or live.get("head"):
+        bad.append("正文流出期间这一层是「%s」、头是「%s」，该是摊着的、没有头" % (live.get("hist"), live.get("head")))
+    if done.get("hist") != "fl-hist closed" or "已工作" not in (done.get("head") or ""):
+        bad.append("回合收尾之后这一层是「%s」、头是「%s」，该收起、头写「已工作」" % (done.get("hist"), done.get("head")))
+    if done.get("think") is not False:
+        bad.append("回合收尾之后结论之前的思考行还看得见（%s）" % done.get("think"))
+    if not done.get("final") or not done.get("body"):
+        bad.append("回合收尾之后结论没留在外面（带操作栏的正文 %s、正文 %s）" % (done.get("final"), done.get("body")))
+    if done.get("buttons") != 3:
+        bad.append("回合收尾之后结论的操作栏里有 %s 颗按钮，该是 3 颗（复制、回滚、展开过程）" % done.get("buttons"))
+    for key, word, back in (("open", "点「已工作」的头之后", True), ("shut", "再点收起之后", False)):
+        one = f.get(key)
+        if not one:
+            bad.append("%s没量到（视口里没找到那颗头）" % word)
+            continue
+        if one.get("think") is not back:
+            bad.append("%s思考行%s" % (word, "没回来" if back else "还在"))
+        if not _num(one.get("moved")) or abs(one["moved"]) > MAX_PRESS_MOVE_PX:
+            bad.append("%s那颗头挪了 %s 像素：该留在原处" % (word, one.get("moved")))
+    face = done.get("face") or {}
+    if face.get("svgs") != 1:
+        bad.append("回合收尾之后「已工作」的头里有 %s 枚图形：该只有一枚折叠箭头、没有图标" % face.get("svgs"))
+    if face.get("rule") != 1:
+        bad.append("回合收尾之后「已工作」的头底下分隔线是 %s 像素：该是 1 像素" % face.get("rule"))
+    face = (f.get("open") or {}).get("face") or {}
+    if face.get("line") != 0:
+        bad.append("点开「已工作」之后展开体左侧的导线是 %s 像素：该没有" % face.get("line"))
+    if not _num(face.get("indent")) or abs(face["indent"]) > 1:
+        bad.append("点开「已工作」之后里面第一个条目与结论的左边差 %s 像素：该同缩进" % face.get("indent"))
+    if (f.get("open") or {}).get("stick") is not False:
+        bad.append("点「已工作」的头之后还跟着底部（用户点开的是这一块，不是底部）")
+    if (f.get("shut") or {}).get("stick") is not True:
+        bad.append("再点收起之后底部回到了视口里，却没重新跟着")
+    return bad
 
 
 def _stream_problems(m):
@@ -1712,8 +1931,9 @@ def _sse(event, obj):
     return ("event:%s\ndata: %s\n\n" % (event, json.dumps(obj, ensure_ascii=False))).encode("utf-8")
 
 
-def _handler(port, root, w, stop, fault):
-    """静态服务：沿用冷启动探针的那个（其余接口一律回 {"ok": false}），加订阅流、补页、注册表三条，与只给实时趟用的两个开关。"""
+def _handler(port, root, w, stop, fault, older_ms=0):
+    """静态服务：沿用冷启动探针的那个（其余接口一律回 {"ok": false}），加订阅流、补页、注册表三条，与只给实时趟用的两个开关。
+    older_ms：补页每个请求先等这么久（模拟慢后端）。"""
     Base = boot_probe._make_handler(port, root=root)
 
     class H(Base):
@@ -1771,6 +1991,8 @@ def _handler(port, root, w, stop, fault):
                 return                     # 页面关了、连接断了：这一条流到此为止
 
         def _older(self, qs):
+            if older_ms:
+                time.sleep(older_ms / 1000.0)
             if "older" in fault:
                 return self._json(b'{"ok": false, "err": "big_probe: injected"}')
             q = dict(urllib.parse.parse_qsl(qs))
@@ -1919,8 +2141,8 @@ def _rail_problems(sh, m):
       首屏这一拍——导轨出来了、刻度照快照带的清单画齐、而手里只有尾部一窗（刻度不靠手里有多少行）；
       取到头之后——每一枚点过去落在它自己的回合上；
       只有一窗的那一趟——点窗口之外的三枚（离窗口最近的、居中的、清单里第一问）：落点对、那个回合取到了手里、
-      为它取历史的那一趟只取到它第一行所在的那一页为止（没多取）、取到哪儿与前头还有没有页对得上、耗时都有上限。
-      三枚各自记在 near / mid / first 里。"""
+      为它取历史的那一趟只取到它第一行所在的那一页为止（没多取）、取到哪儿与前头还有没有页对得上；等历史的时间按页数
+      有上限、到了手里之后的校准另有上限。三枚各自记在 near / mid / first 里。"""
     bad = []
     rf, rl, fx = m.get("rail_first") or {}, m.get("rail") or {}, m.get("rail_far")
     if not rf.get("shown"):
@@ -1958,15 +2180,52 @@ def _rail_problems(sh, m):
         if one.get("after", 0) > one.get("f", 0):
             bad.append("%s，那个回合没取到手里：投影第一行是 %s，它的第一行是第 %s 行" % (name, one.get("after"), one.get("f")))
         # 点它那一刻那个回合还不在手里：为它取历史的那一趟（第一趟）只取到它第一行所在的那一页为止，一页 200 行
+        pages = 0
         if one["before"] > one.get("f", 0):
             pages = -(-(one["before"] - one["f"]) // 200)
             want = max(sh["first"], one["before"] - pages * 200)
             if one.get("reach") != want:
                 bad.append("%s：为它取历史的那一趟取到第 %s 行，该取到第 %s 行为止（没多取）" % (name, one.get("reach"), want))
-        if one.get("ms", 0) > MAX_JUMP_MS:
-            bad.append("%s用了 %s 毫秒，超过上限 %s 毫秒" % (name, one.get("ms"), MAX_JUMP_MS))
+        # 等历史按页数给上限；到了手里之后的校准另有上限（慢后端上等页的时间不该算进校准的账）
+        top = (pages + 1) * MAX_PAGE_MS
+        if one.get("wait") is not None and one["wait"] > top:
+            bad.append("%s等历史用了 %s 毫秒，超过上限 %s 毫秒（%s 页）" % (name, one.get("wait"), top, pages))
+        if one.get("cal") is not None and one["cal"] > MAX_JUMP_MS:
+            bad.append("%s校准用了 %s 毫秒，超过上限 %s 毫秒" % (name, one.get("cal"), MAX_JUMP_MS))
         if one.get("after") is not None and (one.get("after") == sh["first"]) != (not one.get("older_after")):
             bad.append("%s之后投影第一行是 %s、前头%s，两头对不上" % (name, one.get("after"), "还有页" if one.get("older_after") else "没有页了"))
+    bad += _rail_self_problems(m.get("rail_scroll"), m.get("rail") or {})
+    return bad
+
+
+def _rail_self_problems(rs, rl):
+    """导轨自己那一段的判据（rs 是 railSelf 报回来的对象；rl 是逐枚点那一段，取刻度的枚数），返回问题清单：
+    没有翻页钮；刻度区的滚动条不露；刻度的长短分档照清单带的行数；刻度多时外壳带排密的类名；高亮那一枚在轨的可见
+    范围里；刻度装不下时在轨上滚的每一下都停在自己滚到的地方、两头渐隐的类名跟着滚动位置走。"""
+    if not rs:
+        return ["导轨自己那一段没跑（没量到刻度区）"]
+    bad = []
+    if rs.get("pg"):
+        bad.append("导轨上还有 %s 个翻页钮" % rs["pg"])
+    if rs.get("bar") not in (None, "none"):
+        bad.append("导轨刻度区的滚动条露着（scrollbar-width 是 %s）" % rs.get("bar"))
+    if rs.get("grades_ok") is not True:
+        bad.append("刻度的长短分档与回合清单的行数对不上：画出来 %s、照行数该是 %s" % (rs.get("grades"), rs.get("grades_want")))
+    if rs.get("act_in0") is False:
+        bad.append("高亮的那一枚不在轨的可见范围里")
+    if rs.get("dense") != rs.get("dense_want"):
+        bad.append("导轨外壳%s「排密」的类名，刻度有 %s 枚，两头对不上" % ("带" if rs.get("dense") else "不带", rl.get("ticks")))
+    steps = rs.get("steps") or []
+    if (rs.get("over") or 0) > 4 and not steps:
+        bad.append("轨里的刻度装不下（多出 %s 像素），在轨上滚动这一段没验到" % rs["over"])
+    for st in steps:
+        if abs(st.get("got", -1) - st.get("want", -2)) > 1:
+            bad.append("在轨上滚到 %s，停在了 %s：轨的滚动位置被改回去了（轨翻不动）" % (st.get("want"), st.get("got")))
+            break
+        if [st.get("up"), st.get("dn")] != [st.get("up_want"), st.get("dn_want")]:
+            bad.append("轨滚到 %s：两头渐隐的类名是 %s / %s，该是 %s / %s"
+                       % (st.get("want"), st.get("up"), st.get("dn"), st.get("up_want"), st.get("dn_want")))
+            break
     return bad
 
 
@@ -2246,13 +2505,52 @@ def _press_place_problems(one, title, grows_above):
     return bad
 
 
+def _press_edit_problems(one, title, starts_bottom):
+    """点开一颗编辑行、收起、再点开（三步）的判据，返回问题清单。贴着底起步的那一种（starts_bottom）：点开之后不跟着
+    底部、离底是长出来的量，收起之后重新贴着底，再点开之后又不跟着——最后这一步是用户报的那一下（「任意编辑点击收起，
+    再点击展开，直接跳底」）。不贴底起步的那一种：三步都不跟着底部，详情长在按钮下方，滚动位置不动。两种都要求那颗
+    按钮三次都留在原处。"""
+    if not (one or {}).get("found"):
+        return ["视口里没找到可点的%s里的编辑行（这一项没测到）" % title]
+    bad = []
+    openedAt, sh, again = one.get("open") or {}, one.get("shut") or {}, one.get("again") or {}
+    for part, word in ((openedAt, "点开"), (sh, "收起"), (again, "再点开")):
+        moved = part.get("moved")
+        if not _num(moved) or abs(moved) > MAX_PRESS_MOVE_PX:
+            bad.append("%s：%s之后那颗按钮挪了 %s 像素：该留在原处" % (title, word, moved))
+    for part, word in ((openedAt, "点开"), (again, "再点开")):
+        if not _num(part.get("grew")) or part["grew"] <= 0:
+            bad.append("%s：%s之后那一轮没长高（%s 像素）：没长高就量不出按没按住" % (title, word, part.get("grew")))
+    if starts_bottom:
+        for part, word in ((openedAt, "点开之后"), (again, "再点开之后")):
+            if (part.get("after") or {}).get("stick") is not False:
+                bad.append("%s：%s还贴着底跟着走（用户点开的是这一行，不是底部）" % (title, word))
+            gap = (part.get("after") or {}).get("gap")
+            if (not _num(gap)) or abs(gap - (part.get("grew") or 0)) > MAX_PRESS_GAP_PX:
+                bad.append("%s：%s离底 %s 像素：该是长出来的 %s 像素" % (title, word, gap, part.get("grew")))
+        if (sh.get("after") or {}).get("stick") is not True or _press_off_bottom(sh.get("after")):
+            bad.append("%s：收起之后底部回到了视口里，却没重新贴着底" % title)
+    else:
+        for part, word in ((openedAt, "点开之后"), (sh, "收起之后"), (again, "再点开之后")):
+            if (part.get("after") or {}).get("stick") is not False:
+                bad.append("%s：%s还跟着底部（跳底了）" % (title, word))
+            d = (part.get("after") or {}).get("scrollTop", 0) - (part.get("before") or {}).get("scrollTop", 0)
+            if not _num(d) or abs(d) > MAX_PRESS_GAP_PX:
+                bad.append("%s：%s滚动位置挪了 %s 像素：详情长在按钮下方，滚动位置不该动" % (title, word, d))
+    return bad
+
+
 def _press_problems(x):
     """点开那一趟的判据（x 是那一趟报回来的对象），返回问题清单：
       起步贴着底；
-      贴着底点开过程段的头、点开思考行——那颗按钮留在原处；这一次变化不拽回底部（不再跟着，离底就是长出来的量）；
+      贴着底点开过程区的头（回合整体的「已工作」或过程段）、点开思考行——那颗按钮留在原处；这一次变化不拽回底部
+      （不再跟着，离底就是长出来的量）；
       收起——那颗按钮也留在原处，底部回到视口就重新跟着；
       点完马上往上翻——翻走的量还在，没被按回那颗按钮；
-      不贴底点开「展开过程」（长出来的在按钮上方）、点开思考行——留在原处、前后都不跟着底部；
+      不贴底点开「展开过程」（长出来的在按钮上方；它比下面的内容还高的时候，收起那一下滚动位置会被夹到底，也要按回去）、
+      点开思考行——留在原处、前后都不跟着底部；
+      点开一颗编辑行、收起、再点开（贴着底与不贴底各一组）——三次都留在原处；贴着底起步的那一组收起之后重新贴着底、
+      再点开之后又不跟着（用户报「任意编辑点击收起，再点击展开，直接跳底」）；
       滚回底部——重新跟着。"""
     if not x:
         return ["点开这一趟没跑"]
@@ -2262,7 +2560,11 @@ def _press_problems(x):
     startAt = x.get("start") or {}
     if startAt.get("stick") is not True or _press_off_bottom(startAt):
         bad.append("点开这一趟起步时没贴着底（贴底标记 %s、离底 %s 像素）" % (startAt.get("stick"), startAt.get("gap")))
-    for key, title in (("seg", "贴着底点开过程段的头"), ("think", "贴着底点开思考行")):
+    if x.get("blank") is None:
+        bad.append("贴底时没找到被续话隔开、没有头、收着的「已工作」段（收起不占行距这一项没测到）")
+    elif abs(x["blank"]) > 0.01:
+        bad.append("没有头、收着的那段「已工作」还占着 %s 像素的上外边距：收着的时候该是 0" % x["blank"])
+    for key, title in (("seg", "贴着底点开过程区的头"), ("think", "贴着底点开思考行")):
         bad += _press_place_problems(x.get(key), title, False)
         one = x.get(key) or {}
         if not one.get("found"):
@@ -2280,11 +2582,13 @@ def _press_problems(x):
         for part, word in (((x.get(key) or {}).get("open"), "点开之后"), ((x.get(key) or {}).get("shut"), "收起之后")):
             if part is not None and (part.get("after") or {}).get("stick") is not False:
                 bad.append("%s%s还跟着底部" % (title, word))
+    bad += _press_edit_problems(x.get("editB"), "贴着底点开编辑行、收起、再点开", True)
+    bad += _press_edit_problems(x.get("editA"), "不贴底点开编辑行、收起、再点开", False)
     if (x.get("away") or {}).get("stick") is not False:
         bad.append("往上翻了一屏之后还跟着底部")
     sc = x.get("scrolled") or {}
     if not sc.get("found"):
-        bad.append("视口里没找到可点的过程段的头（点完马上往上翻那一步没测到）")
+        bad.append("视口里没找到可点的过程区的头（点完马上往上翻那一步没测到）")
     elif not _num(sc.get("by")) or abs(sc["by"] + PRESS_SCROLL_PX) > MAX_PRESS_GAP_PX:
         bad.append("点完马上往上翻：位置只变了 %s 像素（该往上 %s 像素，不许被按回那颗按钮）" % (sc.get("by"), PRESS_SCROLL_PX))
     elif sc.get("stick") is not False:
@@ -2388,12 +2692,12 @@ def _drive(s, cfg, mode, problems, drive=_DRIVE):
     return json.loads(out) if isinstance(out, str) else out
 
 
-def _run(chrome, work, fault, page_ms, real, root=ROOT):
+def _run(chrome, work, fault, page_ms, real, root=ROOT, script=None, older_ms=0):
     profile = os.path.join(work, "profile")
     os.makedirs(profile)
     clock = {}
     t = time.time()
-    meta = _synth(os.path.join(work, "synth.json"), real)
+    meta = _synth(os.path.join(work, "synth.json"), real, script)
     clock["synth_s"] = round(time.time() - t, 1)
     t = time.time()
     w = _world(os.path.join(work, "synth.json"))
@@ -2403,7 +2707,7 @@ def _run(chrome, work, fault, page_ms, real, root=ROOT):
                      [r["rowId"] for r in w["first_page"]["rows"]])
     stop = threading.Event()
     port, cdp_port = boot_probe._free_port(), boot_probe._free_port()
-    srv = _Server(("127.0.0.1", port), _handler(port, root, w, stop, fault))
+    srv = _Server(("127.0.0.1", port), _handler(port, root, w, stop, fault, older_ms))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     proc = subprocess.Popen(
         [chrome, "--headless=new", "--remote-debugging-port=%d" % cdp_port,
@@ -2493,7 +2797,7 @@ def _run(chrome, work, fault, page_ms, real, root=ROOT):
     out = _verdict(shape, measured, exceptions, module_errors)
     out["problems"] = problems + out["problems"]
     out["ok"] = out["ok"] and not problems
-    out["build"] = {k: meta.get(k) for k in ("reduceMs", "rebuildMs", "steps")}
+    out["build"] = {k: meta.get(k) for k in ("reduceMs", "rebuildMs", "steps", "script")}
     out["clock"] = clock
     return out
 
@@ -2523,21 +2827,23 @@ def _retry(run, reset):
     return out, retries
 
 
-def probe(fault=(), page_ms=None, real=None, root=ROOT):
+def probe(fault=(), page_ms=None, real=None, root=ROOT, script=None, older_ms=0):
     """跑一遍（root：从哪个工程根起页面，变异自检传沙箱副本）。返回
-    {ok, skip, problems, shape, measured, exceptions, module_errors, build, source}。
-    没有 Chrome / Edge 时 ok 为 False、skip 说明原因。测试产生的东西（出好的帧、浏览器配置）都在工程内 .temp，
-    跑完删掉。page_ms：往前取页时一页等多久（不给用 PAGE_LIMIT_MS）。real：真实的回合清单（不给用合成的）。"""
+    {ok, skip, problems, shape, measured, exceptions, module_errors, build, source}（source：real 真实的回合清单、
+    synthetic-day / synthetic-many 两种合成剧本）。没有 Chrome / Edge 时 ok 为 False、skip 说明原因。测试产生的东西
+    （出好的帧、浏览器配置）都在工程内 .temp，跑完删掉。page_ms：往前取页时一页等多久（不给用 PAGE_LIMIT_MS）。
+    real：真实的回合清单（不给用合成的）；script：合成剧本（见 big_session 文件头，不给用「一整天」）；
+    older_ms：接口桩的补页每个请求先等这么久（毫秒，不给不延迟——慢后端的口径）。"""
     chrome = boot_probe._find_chrome()
     if not chrome:
         return {"ok": False, "skip": "未找到 Chrome/Edge", "problems": [], "exceptions": [], "module_errors": []}
     work = tempfile.mkdtemp(prefix="big-probe-", dir=boot_probe.tmp_base())
     try:
         out, retries = _retry(
-            lambda: _run(chrome, work, tuple(fault), page_ms or PAGE_LIMIT_MS, real, root),
+            lambda: _run(chrome, work, tuple(fault), page_ms or PAGE_LIMIT_MS, real, root, script, older_ms),
             lambda: shutil.rmtree(os.path.join(work, "profile"), ignore_errors=True))
         out["retries"] = retries
-        out["source"] = "real" if real else "synthetic"
+        out["source"] = "real" if real else ("synthetic-%s" % (script or "day"))
         return out
     finally:
         shutil.rmtree(work, ignore_errors=True)

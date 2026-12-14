@@ -8,13 +8,18 @@
 形态怎么来的：出线快照保最后 22 个「有字的用户消息行」，从倒数第 22 个起（v4proto.wire_start_row）——窗口第一行
 是用户消息，它所属回合的回合头在它前一行、落在窗口外。所以剧本在那 22 个用户回合之前还排了几个回合，专门被裁掉。
 
+两种合成剧本（build 的 script、命令行的 --script 选）：
+  day   连续工作一整天：十几个回合、每个都大——上面说的那些形态（回合被压缩线和插进来的小回合切成几段又回来、
+        窗口第一行所属的回合没有回合头）都在它身上；默认；
+  many  回合多、数据量大：上百个回合，规模照真实的长会话量的分档抽——做完的回合过程收进「已工作」之后全篇还有
+        几十屏，从头滚到底要上百步。快速翻滚、导轨远跳这类跟滚动距离与回合数走的问题只在它身上量得到。
 用法：
     from tests.helpers import big_session as bs
     built = bs.build()                       # 落账本、归约、换进程形态重建
     bs.wire(built)                           # 出线帧：整份快照、首屏、往前补的各页
     bs.judge(bs.shape(bs.rows(built)))       # 形态断言，返回问题列表（空 = 过）
 真数据走同一条路：bs.steps_from_turns(回合清单) 换掉合成的剧本，其余一样。
-命令行（给前端各测试面出数据）：python tests/helpers/big_session.py --out <文件> [--tail 60] [--real 回合清单]
+命令行（给前端各测试面出数据）：python tests/helpers/big_session.py --out <文件> [--tail 60] [--real 回合清单] [--script many]
   --real 给了就用真数据的回合清单换掉合成的剧本（同一个归约器、同一套出线帧），meta 里记着是哪个源；
   形态规则对不上就非零退出。
 """
@@ -55,6 +60,19 @@ SEGMENTS = [
 BEFORE = [("A", 1, 22, 9, 31), ("P2", 1, 14, 6, 20), ("P3", 1, 30, 12, 44), ("P4", 1, 9, 4, 12), ("P5", 1, 18, 7, 26)]
 # 只带附件、没有字的那条用户消息排在哪一段的第几条（它不算一个用户回合）
 NO_TEXT = ("E", 2)
+
+# 「回合多」剧本。规模档位 (累计占比, (思考条数下限, 上限, 正文下限, 上限, 工具下限, 上限))：近一半回合只有几行，
+# 两成多几十行，近三成上百行——分界照真实的长会话量的（一半的回合不超过十来行，两成的回合上百行）。
+# 压缩：MANY_HUGE 里那几个回合上千行，各自被切成三段——跑一段、压缩、再跑一段、续接总结插进来（只有回合头和一条
+# 上万字的消息）、接着跑完；最后一个回合（MANY_LAST）也是这样切的大回合，尾部与实时那几趟接在它的最后一段后面；
+# 其余每隔 MANY_EVERY 个回合压缩一次，压缩线与续接总结排在那个回合之前
+SCRIPTS = ("day", "many")
+MANY_TURNS = 150
+MANY_SIZE = ((0.42, (0, 2, 0, 2, 0, 3)), (0.66, (3, 9, 2, 6, 3, 12)), (1.0, (15, 70, 5, 28, 12, 90)))
+MANY_HUGE = ((300, 600, 20, 60, 250, 700), (10, 60, 120))     # (上千行的回合的规模范围, 哪几个回合)
+MANY_LAST = (90, 18, 120)           # 最后一个回合的 (思考行数, 正文行数, 工具行数)：切出来的最后一段八十来行，盖过尾部一窗
+MANY_EVERY = 5
+MANY_NO_TEXT = ("T007", 2)            # 只带附件、没有字的那条用户消息排在哪个回合的第几条
 # 各类内容的长度（字符）按分位数给：(累计占比, 长度)。思考、正文、工具输出是那种会话出线快照的实测值；工具输出这张是
 # 截断之前的——投影把超过 8000 的裁到 8000。改文件、写文件、浏览器脚本这几样是入参里那个大字段的量级：过了 4000
 # 这条线的会被截断，行上带着截断标记（那种会话里这样的行有几十条）。
@@ -163,9 +181,11 @@ class _Maker(object):
         self.steps = []            # [(回合号或 None, 事件)]；回合号 None 的事件不属于任何回合
         self.thinks = []           # 定稿事件里带思考的那些步骤的下标（给逐字流出挑）
         self.seen = set()
+        self.no_text = NO_TEXT    # 只带附件、没有字的那条用户消息排在哪一段的第几条
 
-    def play(self):
-        for i, seg in enumerate(BEFORE + SEGMENTS, 1):
+    def play(self, script="day"):
+        self.no_text = NO_TEXT if script == "day" else MANY_NO_TEXT
+        for i, seg in enumerate(BEFORE + SEGMENTS if script == "day" else many_script(), 1):
             if seg[0] == "|":
                 self._compact()
             else:
@@ -188,7 +208,7 @@ class _Maker(object):
         self._emit(turn, "turn_started", {"origin": "userInput", "model": model})
         for u in range(1, users + 1):
             self._wait(400, 9000)
-            self._emit(turn, "user_echo", self._user_text(small, (tag, u) == NO_TEXT))
+            self._emit(turn, "user_echo", self._user_text(small, (tag, u) == self.no_text))
         while thinks or texts or tools:
             thinks, texts, tools = self._message(turn, model, thinks, texts, tools)
         self._wait(20_000, 3_000_000)
@@ -253,9 +273,40 @@ class _Maker(object):
         self._wait(200, 2000)
 
 
-def synthetic(seed=SEED):
-    """合成的剧本。"""
-    return _Maker(seed).play()
+def many_script(seed=SEED):
+    """「回合多」剧本：每回合 (回合号, 用户消息行数, 思考行数, 正文行数, 工具行数)，规模按档位抽（见 MANY_SIZE、MANY_HUGE）。
+    固定种子、逐回合定：改回合数不动前面回合的内容。"""
+    rng = random.Random(seed + 1)
+    out, marks = [], 0
+    huge, where = MANY_HUGE
+    for i in range(1, MANY_TURNS + 1):
+        tag, line = "T%03d" % i, ("|", 0, 0, 0, 0)
+        users = 2 if i % 7 == 0 else 1
+        if i == MANY_TURNS or i in where:
+            # 上千行的回合、最后一个回合：跑一段，压缩，再跑一段，续接总结插进来，用户又续了一句、接着跑完。续话夹在
+            # 过程中间：这一回合的「已工作」被它隔成几段，后面几段没有头（贴底那一趟要量得到收着的后段不占行距）
+            n = MANY_LAST if i == MANY_TURNS else [rng.randint(a, b) for a, b in zip(huge[0::2], huge[1::2])]
+            a, b = [v // 3 for v in n], [(v - v // 3) // 2 for v in n]
+            marks += 1
+            out += [(tag, users, *a), line, (tag, 0, *b), ("m%d" % marks, 1, 0, 0, 0),
+                    (tag, 1, *[v - x - y for v, x, y in zip(n, a, b)])]
+            continue
+        r = rng.random()          # 抽一次再落档：逐档各抽一次的话，越靠后的档越难落到
+        lim = next(v for top, v in MANY_SIZE if r <= top)
+        n = [rng.randint(a, b) for a, b in zip(lim[0::2], lim[1::2])]
+        if not any(n):
+            n[1] = 1              # 一条正文也没有的回合是空回合：至少答一句
+        if i % MANY_EVERY == 0:
+            marks += 1
+            out += [line, ("m%d" % marks, 1, 0, 0, 0), (tag, users, *n)]
+        else:
+            out.append((tag, users, *n))
+    return out
+
+
+def synthetic(seed=SEED, script="day"):
+    """合成的剧本（两种剧本见文件头）。"""
+    return _Maker(seed).play(script)
 
 
 # ---------------------------------------------------------------- 真数据的回合清单 → 同一种剧本
@@ -383,9 +434,9 @@ class Built(object):
         ES.drop_wseq_file(self.sid)
 
 
-def build(seed=SEED, stream_last=0, plan=None):
+def build(seed=SEED, stream_last=0, plan=None, script="day"):
     """把剧本落进真账本，每落一条就归约（实时路）；再换一个进程形态（新账本续号续代）读回持久日志重建
-    （刷新、重启后看到的样子）。会话号带进程号：同一进程里建几份互不相干。
+    （刷新、重启后看到的样子）。会话号带进程号：同一进程里建几份互不相干。plan 给了就不看 script。
 
     实时路必须边落边归约，不能「先落一遍账本记下信封、再拿信封重放」：账本返回的信封就是它保留窗里的那个对象，
     保留窗超过阈值后，每个新回合开跑时会把旧回合的大事件就地折叠。"""
@@ -393,7 +444,7 @@ def build(seed=SEED, stream_last=0, plan=None):
     from src.harness import v4feed as F
     from src.harness import v4rebuild as RB
 
-    plan, streamed = with_stream(synthetic(seed) if plan is None else plan, stream_last)
+    plan, streamed = with_stream(synthetic(seed, script) if plan is None else plan, stream_last)
     sid = "%s-%d" % (SID, os.getpid())
     live_log = SessionEventLog(sid)
     live = F.V4Feed(epoch=live_log.epoch, wseq_base=0)
@@ -563,8 +614,27 @@ EXACT = (
 )
 
 
-def judge(m, exact=False):
-    """形态断言：返回没满足的几条，空列表 = 过。exact 给合成数据用。"""
+# 「回合多」剧本的形态在整份投影上量（它的窗口只有全量的一个零头）。剧本是按规则抽的，这里只卡下界
+MANY_RULES = (
+    ("不少于 170 个回合", lambda m: m["turns"] >= 170),
+    ("不少于 9000 行", lambda m: m["rows"] >= 9000),
+    ("不少于 28 条没有回合号的分割线", lambda m: m["markers"] >= 28),
+    ("至少 28 个两行的小回合", lambda m: m["smallTurns"] >= 28),
+    ("最大的回合不少于 1100 行、被切成 3 段", lambda m: m["maxTurnRows"] >= 1100 and m["maxTurnSegs"] == 3),
+    ("有小回合夹在同一个大回合的两段之间", lambda m: m["smallBetween"]),
+    ("至少 4 个回合被隔开又回来", lambda m: m["splitTurns"] >= 4),
+    ("尾部 60 行只落在一个回合里、没有回合头", lambda m: m["tailTurns"] == 1 and not m["tailHasHead"]),
+    ("有 15000 字以上的思考", lambda m: m["longest"]["think"] >= 15000),
+    ("工具输出长到了上限（8000）；入参超长被截断的工具行不少于 30 条", lambda m: m["longest"]["tool"] >= 8000 and m["truncTools"] >= 30),
+    ("至少 4 种工具", lambda m: m["toolKinds"] >= 4),
+    ("出过错的工具行不少于 5 条", lambda m: m["failedTools"] >= 5),
+)
+
+
+def judge(m, exact=False, script="day"):
+    """形态断言：返回没满足的几条，空列表 = 过。exact 给「一整天」的合成数据用；「回合多」对着全量投影量（MANY_RULES）。"""
+    if script == "many":
+        return [name for name, ok in MANY_RULES if not ok(m)]
     return [name for name, ok in RULES + (EXACT if exact else ()) if not ok(m)]
 
 
@@ -577,10 +647,10 @@ MAX_REDUCE_MS = 20_000         # 边落账本边归约的耗时上限（实测�
 MAX_REBUILD_MS = 10_000        # 换进程形态重建的耗时上限（实测不到一秒）
 
 
-def _check_window(built, exact, say):
+def _check_window(built, exact, say, script="day"):
     rows = built.rows
-    m = shape(rows)
-    for name in judge(m, exact):
+    m = shape(rows) if script != "many" else shape(built.cold.snap["rows"])
+    for name in judge(m, exact, script):
         say("形态：" + name)
     try:
         assert_sandboxed(sandbox_paths(built))
@@ -638,11 +708,11 @@ def _check_pages(built, say):
             say("补页要 %s 行没给对" % (limit or "默认"))
 
 
-def check(built, exact=False):
+def check(built, exact=False, script="day"):
     """把一份构建从头到尾查一遍，返回问题列表（空 = 过）。合成数据与真数据走的是这同一个函数：
-    落盘位置、形态、实时路与重建路一致、窗口从哪起、行完好、首屏与补页、耗时。exact 给合成数据用。"""
+    落盘位置、形态、实时路与重建路一致、窗口从哪起、行完好、首屏与补页、耗时。exact 给「一整天」的合成数据用。"""
     out = []
-    _check_window(built, exact, out.append)
+    _check_window(built, exact, out.append, script)
     _check_pages(built, out.append)
     return out
 
@@ -670,25 +740,26 @@ def compare(live, cold):
 
 
 def main(argv=None):
-    """命令行：python tests/helpers/big_session.py --out <文件> [--real 回合清单]。不写文件就打到标准输出
-    （一份 JSON）。返回 1 是形态规则没对上——各测试面按返回码拦。"""
+    """命令行：python tests/helpers/big_session.py --out <文件> [--real 回合清单] [--script many]。不写文件就打到
+    标准输出（一份 JSON）。返回 1 是形态规则没对上——各测试面按返回码拦。"""
     ap = argparse.ArgumentParser(description="超大会话（合成，或 --real 给的真数据）的出线帧")
     ap.add_argument("--out", help="写到这个文件（UTF-8 的 JSON）")
     ap.add_argument("--tail", type=int, default=TAIL_ROWS, help="首屏给尾部多少行")
     ap.add_argument("--seed", type=int, default=SEED)
+    ap.add_argument("--script", choices=SCRIPTS, default="day", help="合成剧本：day 连续工作一整天（默认）、many 回合多数据量大")
     ap.add_argument("--real", help="真数据的回合清单（只读导出的）：给了就换掉合成的剧本")
     a = ap.parse_args(argv)
     plan = None
     if a.real:
         with open(a.real, encoding="utf-8") as f:
             plan = steps_from_turns(json.load(f)["turns"])
-    built = build(a.seed, plan=plan)
+    built = build(a.seed, plan=plan, script=a.script)
     try:
         assert_sandboxed(sandbox_paths(built))
         data = wire(built, a.tail)
-        m = shape(built.rows)
-        data["meta"] = {"source": "real" if plan else "synthetic", "shape": m,
-                        "problems": judge(m, exact=plan is None), "steps": len(built.plan),
+        m = shape(built.cold.snap["rows"]) if (a.script == "many" and not plan) else shape(built.rows)
+        data["meta"] = {"source": "real" if plan else "synthetic", "script": "real" if plan else a.script, "shape": m,
+                        "problems": judge(m, exact=plan is None, script=a.script), "steps": len(built.plan),
                         "reduceMs": built.reduce_ms, "rebuildMs": built.rebuild_ms}
         text = json.dumps(data, ensure_ascii=False)
         if a.out:

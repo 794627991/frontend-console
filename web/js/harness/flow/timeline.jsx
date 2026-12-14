@@ -16,6 +16,7 @@ import { FlowCtx, Icon, useNow, useSource } from './bits.js';
 import { back, turnNode } from './reading.js';
 import { AT_BOTTOM_PX } from './follow.js';
 import { RAIL_ACTIVE_PX, jumpStep, startJump } from './railmodel.js';
+import { Loading } from './loading.js';
 import { landingStep, startLanding } from './landing.js';
 import { holdForResize, olderWanted, prependShift } from './scrolling.js';
 import { Turn } from './turn.js';
@@ -42,7 +43,7 @@ export function Timeline() {
   useLayoutEffect(() => { histRef.current = hist; snapRef.current = snap; });
   // 没量过的回合按行数估（见 measure.js 的 sizeEstimate）；最小是连视口都还量不出来时的那个底
   const minH = scrollEl.clientHeight || MIN_HEIGHT;
-  const sizeOf = sizeEstimate(heights, units, minH);
+  const sizeOf = sizeEstimate(heights, units, minH, vm.mem.est);
   const [start] = useState(() => startOffset(units, heights, vm.mem.read, sizeOf));
   const getScrollElement = useCallback(() => scrollEl, [scrollEl]);
   // 下面两个在渲染的中途就被虚拟器调用：要用这一趟渲染自己的那一份，序号才与它拿到的个数同源。读上一次提交的
@@ -50,7 +51,7 @@ export function Timeline() {
   const getItemKey = useCallback((i) => { const u = hist[i]; return u ? u.key : i; }, [hist]);
   const estimateSize = useCallback((i) => (hist[i] ? sizeOf(hist[i]) : minH), [hist, sizeOf, minH]);
   // 回合号从节点身上读（见 measure.js），不看序号
-  const measureElement = useCallback((el, entry) => measureItem(el, entry, heights), [heights]);
+  const measureElement = useCallback((el) => measureItem(el, heights), [heights]);
   // 虚拟器因某一行量出新高要补滚动位置时，原先从它自己记的滚动位置补——那个位置只靠滚动事件更新，脚本刚改过位置、
   // 滚动事件还没派发的那一拍它还没跟上，会把刚滚的量盖掉（贴底、导轨跳转的校准、回到读到的地方都撞得上）。
   // 要不要补还是它来问（下面那个函数）；写进来的时候改成从此刻真实的滚动位置补这一次的增量
@@ -88,7 +89,7 @@ export function Timeline() {
   return (
     <div className={land.seeking ? 'fl-col fl-waiting' : 'fl-col'} ref={colRef}>
       {olderBar ? <div className="fl-more loading fl-older">正在加载更早的内容…</div> : null}
-      {land.seeking ? <div className="fl-loading">正在回到上次读到的地方…</div> : null}
+      {land.seeking ? <Loading text="正在回到上次读到的地方…" /> : null}
       <div className="fl-vlist" ref={vlistRef} style={{ height: total }}>
         {rows.map((v) => {
           const u = hist[v.index];
@@ -286,7 +287,7 @@ function useNav(o) {
     let live = true;
     const giveUp = () => { live = false; setJumpKey(null); };
     for (const t of types) flow.addEventListener(t, giveUp, { passive: true });
-    const st = startJump(jumpKey);           // 进度跨帧记着：连着几帧不偏才算落定，太久要放手
+    const st = startJump(jumpKey);           // 进度跨帧记着：连着几帧不偏才算落定，没进展才放手
     raf(function step() {
       if (!live) return;
       const edge = flow.getBoundingClientRect().top + flow.clientTop;
@@ -328,9 +329,10 @@ function useOlder(o) {
 // （字体、图片加载这些不是提交改的，要等它报了才知道）。
 // 观察器的回调里不动界面：在那里重画会挂上新行、新行又被观察，同一帧同一层的目标要通知第二次，浏览器报观察循环
 //
-// 重量出的高度必须不随重量本身变：挂着的回合里面不做屏外跳过排版（flow.css 里挂在页面上的回合那一段）。屏外跳过的东西
-// 多高取决于视口挪到了哪儿，量一次变一次，量与重画（这里的、虚拟器自己挂载时量的那一下）就在同一拍里一层层嵌下去，
-// 直到 React 放弃整棵树
+// 重量出的高度必须不随重量本身变，两头都管：量的是布局高度，不是位移之后的盒子（见 measure.js 的 heightOf——占位行靠位移
+// 排到位，位移之后的盒子在半像素上会来回跳）；挂着的回合里面不做屏外跳过排版（flow.css 里挂在页面上的回合那一段）——
+// 屏外跳过的东西多高取决于视口挪到了哪儿。哪一个没管住都是量一次变一次，量与重画（这里的、虚拟器自己挂载时量的那一下）
+// 在同一拍里一层层嵌下去，直到 React 放弃整棵树
 function useResize(o) {
   const [, force] = useReducer((n) => n + 1, 0);
   const measure = useCallback(() => {

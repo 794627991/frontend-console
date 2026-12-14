@@ -90,12 +90,29 @@ test('滚动位置不是按下那一刻 / 上一次问完留下的：有人动�
   assert.deepEqual(pressStep(p, 100, 499.5, 10), { move: 0, drop: false }, '不到一像素的抖动不算动过');
   // 对照：按下时不记基准（头一次问没有可比的）——别人动过的被当成按钮被推走了
   const old = SRC.replace('return { top, until: now + KEEP_MS, at: scrollTop };', 'return { top, until: now + KEEP_MS, at: null };')
-                 .replace('  if (Math.abs(scrollTop - p.at) > 1) return { move: null, drop: true };',
-                          '  if (p.at != null && Math.abs(scrollTop - p.at) > 1) return { move: null, drop: true };');
+                 .replace('  const moved = Math.abs(scrollTop - p.at) > 1;\n',
+                          '  const moved = p.at != null && Math.abs(scrollTop - p.at) > 1;\n');
   assert.ok(old !== SRC && old.includes('at: null };') && old.includes('p.at != null &&'), '对照的两处都要改到');
   const back = await loadSource(old + '\n// ' + Math.random() + '\n', REL);
   const q = back.startPress(100, 500, 0);
   assert.deepEqual(back.pressStep(q, 380, 520, 10), { move: 280, drop: false }, '对照自己失效了');
+});
+
+test('上方的内容收回去、滚动位置被夹到了底：不算有人动过，按钮被夹下来多少就按回去多少；真滚到底的照旧撒手', async () => {
+  // 不贴底时点开：位置 5931 → 10998（按钮上方长出 5067）。收起：下面的内容只够滚到 6523，位置被夹到 6523；
+  // 按钮被夹下来 592（上方收回去 5067，位置只落了 4475）
+  const p = startPress(147.5, 5931, 0);
+  p.at = 10998;
+  assert.deepEqual(pressStep(p, 147.5 - 592, 6523, 100, 6523), { move: -592, drop: false }, '被夹到底：接着按回去');
+  assert.equal(p.until, 100 + KEEP_MS, '期限续上');
+  const q = startPress(100, 500, 0);
+  assert.deepEqual(pressStep(q, 0, 600, 10, 600), { move: null, drop: true }, '用户自己滚到底（上一次留下的不比最大值大）：撒手');
+  assert.deepEqual(pressStep(q, 100, 520, 10), { move: null, drop: true }, '不给上限：位置变了就是有人动过');
+  // 对照：不认被夹
+  const bad = await mutant('  const clamped = moved && scrollTop >= max - 0.5 && p.at > max + 1;\n', '  const clamped = false;\n');
+  const r = bad.startPress(147.5, 5931, 0);
+  r.at = 10998;
+  assert.deepEqual(bad.pressStep(r, 147.5 - 592, 6523, 100, 6523), { move: null, drop: true }, '对照自己失效了：被夹的也撒手了');
 });
 
 test('这一下之后跟不跟着底部：底部还在视口里（离底不超过容差）才跟', () => {
@@ -173,6 +190,36 @@ test('落到页面上：按住期间有人动了滚动位置——不替他按�
   assert.deepEqual(seen, [], '对照自己失效了：撒手时没按现在的位置说');
 });
 
+test('落到页面上：收起一个比它下面的内容还高的展开体——位置被夹到底，不算有人动过，按回原处、按钮留在原处、不跟着底部', async (t) => {
+  const w = world(t);
+  // 不贴底：内容 1600、位置 300；按钮在页面上离顶 150（离视口顶 100）
+  w.el.content = 1600; w.el.scrollTop = 300;
+  const b = button(150);
+  w.api.press(b);
+  b.top = 2150; w.el.content = 3600;             // 点开：按钮上方长出 2000
+  w.api.pressed();
+  assert.equal(w.top(), 2300, '点开：位置跟着挪');
+  w.el.content = 1600; w.el.scrollTop = w.top();  // 收起：下面的内容只够滚到 1200，位置被夹到底
+  assert.equal(w.top(), 1200, '前提：被夹到了底');
+  b.top = -750;                                  // 按钮被夹下来 900（上方收回去 2000，位置只落了 1100）
+  w.api.pressed();
+  assert.equal(w.top(), 300, '按回原处');
+  assert.deepEqual(w.seen.slice(-1), [false], '离底 900：不跟着底部');
+  // 对照：不认被夹
+  const bad = await mutant('  const clamped = moved && scrollTop >= max - 0.5 && p.at > max + 1;\n', '  const clamped = false;\n');
+  const el = scroller();
+  el.content = 1600; el.scrollTop = 300;
+  const seen = [];
+  const k = bad.createPress(el, (on) => seen.push(on), 4);
+  const c = button(150);
+  k.press(c);
+  c.top = 2150; el.content = 3600;
+  k.pressed();
+  el.content = 1600; el.scrollTop = el.scrollTop;
+  k.pressed();
+  assert.deepEqual([el.scrollTop, seen.slice(-1)[0]], [1200, true], '对照自己失效了：留在底上、被当成贴底');
+});
+
 test('落到页面上：按钮已经不在页面上了就撒手；没按过时问也不出声', (t) => {
   const w = world(t);
   assert.equal(w.api.pressed(), false);
@@ -200,22 +247,38 @@ test('落到页面上：按住至少到期限，过了期限、按钮也不偏�
   assert.equal(w.top(), 600, '撒手之后不动滚动位置');
 });
 
-test('接线：会话页建视图时交给流级能力；七处会改高度的按钮都在改开合之前报一声', () => {
+test('接线：会话页建视图时交给流级能力；九处会改高度的按钮都在改开合之前报一声', () => {
   const host = read('harness/flow/convhost.js');
   assert.match(host, /const press = createPress\(host, follow\.set, AT_BOTTOM_PX\);/);
   assert.match(host, /press: press\.press, pressed: press\.pressed,/);
   const bits = read('harness/flow/bits.jsx');
   assert.match(bits, /export function usePress\(\) \{[\s\S]*?useCallback\(\(e\) => hooks\.press\(e\.currentTarget\), \[hooks\]\)/);
-  const work = read('harness/flow/work.jsx'), items = read('harness/flow/items.jsx');
-  const count = (s) => (s.match(/press\(e\); vm\.(flip|toggle|setAll)\(/g) || []).length;
+  const work = read('harness/flow/work.jsx'), items = read('harness/flow/items.jsx'), turn = read('harness/flow/turn.jsx');
+  const count = (s) => (s.match(/press\(e\); vm\.(flip|toggle)\(/g) || []).length;
   assert.equal(count(work), 4, '思考行、过程段的头、查阅组、工具行');
-  assert.equal(count(items), 3, '超长消息的展开全文、展开 / 收起过程、待办');
-  // 七颗各带自己的记号，记号之后的那次点击先报一声（中间可能隔着别的属性）
-  const both = work + items;
-  const near = (mark) => both.includes(mark) && both.slice(both.indexOf(mark), both.indexOf(mark) + 220).includes('press(e); vm.');
-  for (const m of ['data-fl-think=', 'data-fl-seg=', 'data-fl-group=', 'data-fl-tool=', 'data-fl-fold=', 'data-fl-collapse=', 'data-fl-todo='])
-    assert.ok(near(m), m + ' 那一颗改开合之前没报');
-  assert.equal((work + items).match(/onClick=\{\(\) => vm\.(flip|toggle|setAll)\(/g), null, '还有改开合之前不报的');
+  assert.equal(count(items), 4, '超长消息的展开全文、展开 / 收起过程、待办、团队卡的展开');
+  assert.equal(count(turn), 1, '回合整体「已工作」的头');
+  // 九颗各带自己的记号，记号之后的那次点击先报一声（中间可能隔着别的属性）。同一个记号出现几次就查几次：
+  // 「展开」这个记号用户气泡与团队卡各有一颗，只查头一处的话后一颗漏接了也报不出来
+  const both = work + items + turn;
+  /** 这个记号一共几处、其中几处改开合之前没报一声。 */
+  const quiet = (src, mark) => {
+    let i = -1, n = 0, missed = 0;
+    while ((i = src.indexOf(mark, i + 1)) >= 0) {
+      n++;
+      if (!src.slice(i, i + 220).includes('press(e); vm.')) missed++;
+    }
+    return [n, missed];
+  };
+  for (const m of ['data-fl-think=', 'data-fl-seg=', 'data-fl-group=', 'data-fl-tool=', 'data-fl-collapse=', 'data-fl-todo=', 'data-fl-histhead='])
+    assert.deepEqual(quiet(both, m), [1, 0], m + ' 那一颗');
+  assert.deepEqual(quiet(both, 'data-fl-fold='), [2, 0], '「展开」有两颗：用户气泡的与团队卡的，都报');
+  // 对照：团队卡那颗不报了，查得出来
+  const mute = "onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>\n          {open ? '收起 ▴' : '展开 ▾'}";
+  assert.ok(items.includes(mute), '对照自己失效了：没找到团队卡那颗');
+  const gone = items.replace(mute, mute.replace('{ press(e); vm.flip', '{ vm.flip'));
+  assert.deepEqual(quiet(work + gone + turn, 'data-fl-fold='), [2, 1], '对照：团队卡那颗不报了');
+  assert.equal((work + items + turn).match(/onClick=\{\(\) => vm\.(flip|toggle)\(/g), null, '还有改开合之前不报的');
 });
 
 test('接线：时间线——视图记忆一变就在提交之后按一回（先重量）、逐帧量完再按一回、最后一轮长高的回调里它优先于贴底', () => {

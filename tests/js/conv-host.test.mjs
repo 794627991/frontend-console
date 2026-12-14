@@ -26,7 +26,6 @@ stubWeb('harness/ask-md.js',
   + 'export function attChipsHtml() { return ""; }\nexport function copyText() { return Promise.resolve(true); }\n'
   // 这里不做按块稳定：找顶层块给空的（永远只有还在长的那一块，整段重画）
   + 'export const mdBlockStarts = () => [];\n');
-stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 stubWeb('harness/agentslot.js', 'export const lived = [];\nexport function setAgentLiveSink() {}\n'
   + 'export function agentLiveTo() { return true; }\n');
 stubWeb('harness/fx.js', LOG + 'export const _hgCtxKey = (sid) => "ctx:" + sid;\n');
