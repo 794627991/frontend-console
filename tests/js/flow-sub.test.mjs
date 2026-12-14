@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { MD_BLOCK_STARTS } from './helpers/ask-md-stub.mjs';
 import { install } from './helpers/fake-dom.mjs';
 import { loadSource, projectRoot, stubWeb, web } from './helpers/load-web.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
@@ -22,6 +23,7 @@ stubWeb('harness/ask-md.js',
   "import MarkdownIt from '../../../vendor/markdown-it/dist/markdown-it.min.js';\n"
   + "import { _harnessMdInstance, _hgNormalizeFences } from './base.js';\n"
   + 'window.markdownit = MarkdownIt;\n'
+  + MD_BLOCK_STARTS
   + 'export function renderMd(text) {\n'
   + '  const md = _harnessMdInstance();\n'
   + "  return md ? md.render(_hgNormalizeFences(text || '')) : '<p>' + esc(text) + '</p>';\n"

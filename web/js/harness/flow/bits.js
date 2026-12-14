@@ -1,11 +1,15 @@
 // 转译产物：源是同目录的 bits.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { jsx, jsxs } from "react/jsx-runtime";
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { interval } from "../../core/timers.js";
 import { oneLine } from "./text.js";
 const FlowCtx = createContext(null);
 const useFlow = () => useContext(FlowCtx);
+function usePress() {
+  const { hooks } = useContext(FlowCtx);
+  return useCallback((e) => hooks.press(e.currentTarget), [hooks]);
+}
 const Icon = memo(function Icon2({ n }) {
   return /* @__PURE__ */ jsx("i", { dangerouslySetInnerHTML: { __html: ICO16[n] || "" } });
 });
@@ -75,5 +79,6 @@ export {
   mountForeign,
   useFlow,
   useNow,
+  usePress,
   useSource
 };

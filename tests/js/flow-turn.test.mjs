@@ -328,23 +328,38 @@ test('正文各成一行、不折叠；只有结论带操作栏（复制、回�
   assert.equal(row(texts[1], true, never).includes('>收起过程</button>'), false, '对照自己失效了：不看开合时按钮不换字');
 });
 
-test('回合在跑：结论位置是运行指示、正文不带操作栏；逐字流出中的正文不画、等定稿一次渲染（也不会画成用户气泡）', async (t) => {
+test('回合在跑：结论位置是运行指示、正文不带操作栏；逐字流出中的正文也画——按块稳定（稳定下来的与还在长的各一个容器），不会画成用户气泡', async (t) => {
   watchErrors(t);
-  const w = world([head('running'), ask('看看'), said(1, '在跑时说的话'), said(2, '流出中的一半', { streaming: true })], RUNNING);
+  const FULL = '第一段\n\n第二段\n\n第三段\n\n第四段的一半';
+  const w = world([head('running'), ask('看看'), said(1, '在跑时说的话'), said(2, FULL, { streaming: true })], RUNNING);
   const html = strip(turnHtml(w));
   assert.equal((html.match(/ class="fl-row fl-user"/g) || []).length, 1, '只有开口的那一个气泡');
-  assert.equal(html.includes('流出中的一半'), false, '流出中的正文不画');
-  assert.equal((html.match(/ class="fl-row fl-text/g) || []).length, 1, '在跑时说的那句画成一行正文');
+  assert.equal((html.match(/ class="fl-row fl-text"/g) || []).length, 2, '在跑时说的那句与流出中的正文各是一行正文');
   assert.ok(html.includes('<div class="fl-row fl-text" data-row="r'), '在跑的正文没有操作栏的资格');
+  // 流出中的那一行：外面是按块稳定的那个正文容器，里面装稳定部分的那个容器（这里一个块）、还在长的一个容器；没有操作栏，
+  // 后面就是运行指示。这里一次给的是全文（静态渲染只有第一拍）：最后一块之前的三个段落一次并进稳定部分、合成一个块
+  const at = html.indexOf('<div class="fl-md fl-md-stream">');
+  assert.ok(at > 0, '流出中的正文外面是按块稳定的那个容器');
+  const body = html.slice(at, html.indexOf('<div class="fl-live">', at));
+  assert.equal(body, '<div class="fl-md fl-md-stream"><div class="fl-md-done"><div class="fl-md-part"><p>第一段\n\n第二段\n\n第三段\n\n</p></div></div>'
+    + '<div class="fl-md-part"><p>第四段的一半</p></div></div></div>');
   assert.equal(html.includes('fl-acts"></div><div class="fl-live">'), false);
-  assert.ok(/<\/div><\/div><div class="fl-live">/.test(html), '正文后面就是运行指示');
-  // 定稿后画出来
-  const done = world([head('success'), ask('看看'), said(1, '在跑时说的话'), said(2, '流出中的一半')]);
-  assert.ok(strip(turnHtml(done)).includes('<p>流出中的一半</p>'));
-  // 对照：流出中的也画
-  const bad = await mutantOf('harness/flow/turn.js', 'return it.streaming ? null : /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });',
-    'return /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });');
-  assert.equal(strip(draw(w.ctx, bad.Turn, { unit: w.units()[0] })).includes('流出中的一半'), true, '对照自己失效了：流出中也画了');
+  assert.ok(/<\/div><\/div><\/div><div class="fl-live">/.test(html), '正文后面就是运行指示（没有操作栏）');
+  // 定稿之后整段渲染一次，回到原来那一个容器里：与定格态一样
+  const fin = strip(turnHtml(world([head('success'), ask('看看'), said(1, '在跑时说的话'), said(2, FULL)])));
+  assert.ok(fin.includes('<div class="fl-md"><p>' + FULL + '</p></div>'), '定稿：整段在原来那一个容器里');
+  assert.equal(fin.includes('fl-md-stream'), false, '定稿之后不再按块分容器');
+  // 对照：流出中的不画
+  const none = await mutantOf('harness/flow/turn.js', '    return /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });\n  }\n  if (it.type === "user")',
+    '    return it.streaming ? null : /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });\n  }\n  if (it.type === "user")');
+  assert.equal(strip(draw(w.ctx, none.Turn, { unit: w.units()[0] })).includes('第四段的一半'), false, '对照自己失效了：流出中也画了');
+  // 对照：稳定下来的部分不画（整段都在还在长的那一个容器里）
+  const flat = await mutantOf('harness/flow/items.js',
+    'children: done.map((b) => /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-md-part", html: b.html }, b.key))', 'children: null');
+  const live = w.units()[0].items.find((x) => x.type === 'text' && x.streaming === true);
+  const flatHtml = strip(draw(w.ctx, flat.TextRow, { item: live, unit: w.units()[0], isLast: true }));
+  assert.equal((flatHtml.match(/ class="fl-md-part"/g) || []).length, 1, '对照自己失效了：稳定下来的部分也画成了自己的容器');
+  assert.equal(flatHtml.includes('第一段'), false);
 });
 
 test('子代理窗格里的结论没有回滚、没有复制委托（复制在这里直接做）：回滚滚的是主会话', (t) => {

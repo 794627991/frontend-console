@@ -6,16 +6,17 @@
 // （rtext / ratts / rwa）——发送与回滚要走后端，那条管线只在委托里，这里不另接。
 // 那个委托只挂在会话页的消息区上。子代理窗格不在它底下：窗格里重发、编辑、回滚本来就不该有（它们动的是主会话），
 // 复制在这里直接做。
-import { memo, useContext, useEffect, useMemo, useRef } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { timeout } from '../../core/timers.js';
 import { ICO16 } from '../../core/icons.js';
-import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, renderMd } from '../ask-md.js';
+import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from '../ask-md.js';
 import { renderTeamDirect, renderTeamReply } from '../teamdirect.js';
 import { srcText } from './model.js';
 import { faceColor, FACE_HTML, paintFace, faceStop } from './face.js';
 import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from './toolmeta.js';
 import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } from './text.js';
-import { FlowCtx, Foreign, Html, Icon, MarkRow, useNow, useSource } from './bits.js';
+import { FlowCtx, Foreign, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from './bits.js';
+import { createStreamMd } from './mdstream.js';
 import { workOpen } from './viewmem.js';
 
 const FOLD_CHARS = 300;        // 超过这么多字的用户消息先折叠，点「展开全文」才看全
@@ -36,6 +37,7 @@ function copyHere(btn, text, signal) {
 /** 用户气泡：右对齐，纯文本（用户拍板「忽略用户消息的一切特殊字符，不做显示变化和排版」）。 */
 export const UserBubble = memo(function UserBubble({ row }) {
   const { vm, sub } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const text = txt(row.text);
   const imgs = Array.isArray(row.images) ? row.images : [];
@@ -50,7 +52,7 @@ export const UserBubble = memo(function UserBubble({ row }) {
       {atts ? <Html as="div" className="fl-atts" html={attChipsHtml(imgs, files)} /> : null}
       <div className="fl-bubble">{text}</div>
       {long ? (
-        <button type="button" className="fl-fold" data-fl-fold="1" onClick={() => vm.flip('fold', row.rowId)}>
+        <button type="button" className="fl-fold" data-fl-fold="1" onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>
           {open ? '收起 ▴' : '展开全文 ▾'}
         </button>
       ) : null}
@@ -66,25 +68,62 @@ export const UserBubble = memo(function UserBubble({ row }) {
   );
 });
 
-/** 助手正文：Markdown 渲染出来的一块。代码块的增强与高亮挂在新出来的这一块上（滚到附近才亮）。 */
-const Markdown = memo(function Markdown({ text }) {
+/** 助手正文：Markdown 渲染出来的一块。代码块的增强与高亮挂在画出来之后：滚到附近才亮；刚逐字流出完定稿的那一次
+ *  （eager）在提交里同步做——流出中的时候代码块就带着壳在长，定稿换成整段渲染不许先矮下去一拍再长回来。 */
+const Markdown = memo(function Markdown({ text, eager }) {
   const ref = useRef(null);
   const html = useMemo(() => renderMd(text), [text]);
+  useLayoutEffect(() => {
+    if (eager && ref.current) codeBlockEnhance(ref.current);
+  }, [html, eager]);
   useEffect(() => {
-    if (ref.current) _codeLazyEnhance(ref.current);
-  }, [html]);
+    if (!eager && ref.current) _codeLazyEnhance(ref.current);
+  }, [html, eager]);
   return <div className="fl-md" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+/** 还在长的那一块：每拍换 HTML，换完就把里面的代码块套上壳（只套壳、不高亮——每拍重新高亮一段代码是白花钱，颜色等它
+ *  稳定下来再上）。单独一个组件、位置固定，不与带着记号的稳定块排在一个列表里。 */
+const LiveBlock = memo(function LiveBlock({ html }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => { if (ref.current) codeBlockEnhance(ref.current, true); });
+  return html ? <div className="fl-md-part" ref={ref} dangerouslySetInnerHTML={{ __html: html }} /> : null;
+});
+
+/** 流出中的正文（按块稳定的做法见 mdstream.js）：稳定下来的部分一个容器一个容器地接在前面，画上去就不再动，代码块
+ *  在并进来的时候增强并高亮；还在长的最后一块每拍重画。
+ *  定稿之后换成 Markdown 整段渲染一次，与定格态完全一样。 */
+const MarkdownLive = memo(function MarkdownLive({ text }) {
+  const [step] = useState(() => createStreamMd(mdBlockStarts, renderMd));
+  const { done, live } = step(text);
+  const doneRef = useRef(null);
+  useLayoutEffect(() => { if (doneRef.current) codeBlockEnhance(doneRef.current); });
+  return (
+    // 稳定下来的块装在自己那个容器里、只往里加：还在长的那一个排在它后面、位置才是固定的，每拍换内容的只是它
+    <div className="fl-md fl-md-stream">
+      <div className="fl-md-done" ref={doneRef}>
+        {done.map((b) => <Html key={b.key} as="div" className="fl-md-part" html={b.html} />)}
+      </div>
+      <LiveBlock html={live} />
+    </div>
+  );
 });
 
 /** 助手正文行：结论与夹在工具之间的中间说明都是它，各成一行、不折叠。isLast = 它是这个回合的结论：回合做完
  *  了才有操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）。 */
 export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const { vm, model, sub, signal } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   // 今天是哪天单独订：定格的回合复用上一次装配的结果，不订的话过了午夜它上面的时刻不会改写成「昨天」；
   // 订整个结构快照又会让挂着的结论行跟着每一帧重画
   const dayAt = useSource(model.dayAt);
   const row = item.row;
+  // 流出中订逐字的拍数：行上的文本是就地往后追加的，条目对象的引用不变，不订的话这一行不重画
+  const streaming = item.streaming === true && !!unit.running;
+  // 这一行是不是从流出中定稿来的（只看它第一次画出来的时候）：是的话定稿的那一次代码块同步增强，见 Markdown
+  const [wasLive] = useState(streaming);
+  useSource(streaming ? model.live : STILL);
   const done = isLast && !unit.running;        // 还在跑的时候这个位置是运行指示
   const shown = workOpen(vm.mem, unit);        // 本回合的过程现在摊开着
   const name = txt(row.model).split('[')[0];
@@ -93,7 +132,7 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   return (
     <div className={rewind ? 'fl-row fl-text can-rewind' : 'fl-row fl-text'} data-row={'r' + row.rowId}
          data-rwa={rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : undefined}>
-      <Markdown text={txt(row.text)} />
+      {streaming ? <MarkdownLive text={txt(row.text)} /> : <Markdown text={txt(row.text)} eager={wasLive} />}
       {done ? (
         <div className="fl-acts">
           <button className="h-acopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
@@ -107,7 +146,7 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
             // 出过事摊开给人看的回合过程区没有折叠头，别跟着动
             <button type="button" className="wide" data-fl-collapse="1"
                     title={(shown ? '收起过程' : '展开过程') + '本回合的过程'}
-                    onClick={() => vm.setAll(unit.items.filter((it) => it.type === 'work'), !shown)}>
+                    onClick={(e) => { press(e); vm.setAll(unit.items.filter((it) => it.type === 'work'), !shown); }}>
               {shown ? '收起过程' : '展开过程'}
             </button>
           ) : null}
@@ -168,13 +207,14 @@ export const AgentRow = memo(function AgentRow({ item }) {
  *  做完了几条；点开是整张清单。 */
 export const TodoRow = memo(function TodoRow({ item }) {
   const { vm } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const b = todoBrief(item.row);
   const open = vm.mem.todo.has(item.key);
   const failed = item.row.status === 'error';
   return (
     <div className={'fl-tool fl-todoitem' + (open ? ' open' : '') + (failed ? ' fail' : '')} data-row={item.key}>
-      <button type="button" className="fl-trow" data-fl-todo={item.key} onClick={() => vm.flip('todo', item.key)}>
+      <button type="button" className="fl-trow" data-fl-todo={item.key} onClick={(e) => { press(e); vm.flip('todo', item.key); }}>
         <Icon n="todo" />
         <span className="fl-tname">待办</span>
         <span className="fl-ttext fl-todocur" title={b.current || undefined}>{b.current || '待办'}</span>

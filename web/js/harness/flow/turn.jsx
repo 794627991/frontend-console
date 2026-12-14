@@ -26,8 +26,8 @@ export const Turn = memo(function Turn({ unit, afterLoose }) {
 export function TurnItem({ it, unit, isLast }) {
   if (it.type === 'work') return <WorkSeg seg={it} unit={unit} />;
   if (it.type === 'text') {
-    // 逐字流出中的正文不画，等定稿帧一次渲染（用户拍板「正文逐字 可以不做，直接md整块出吧」）
-    return it.streaming ? null : <TextRow item={it} unit={unit} isLast={isLast} />;
+    // 流出中的正文也画、逐字在长（用户拍板「还是参考zcode逐字打出」：整块出来要干等）：按块稳定的做法见 items.jsx
+    return <TextRow item={it} unit={unit} isLast={isLast} />;
   }
   if (it.type === 'user') return <UserBubble row={it.row} />;
   if (it.type === 'agent') return <AgentRow item={it} />;

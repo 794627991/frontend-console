@@ -4,6 +4,8 @@
 // 所以在这里下载、核对校验值、用 esbuild 打成 ESM 文件写进 vendor。包名、版本、sha512、镜像源、留成裸名的依赖
 // 都登记在 vendor-spec.mjs（那一层只有数据与纯函数，守卫也读它）。同一个 esbuild 版本下重新生成的结果逐字节一致。
 //
+// esbuild 从 esbuild.mjs 取（先用进仓库的那份，再用 npm 装的）；下载与解包那一段进仓库的转译器也用，在 esbuild-vendor.mjs。
+//
 // 打包方式（动之前先读）：
 //  - 入口一律是 ES module：CommonJS 入口会被转译器包成惰性执行的函数，里面的 require 出不来。
 //  - 具名导出是从包的生产版文件里抓 exports.xxx 抓出来的，入口显式转出。
@@ -21,21 +23,22 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { EXTERNAL, OUTS, PKGS, actions, banner, packArgs, packFile } from './vendor-spec.mjs';
+import { loadEsbuild } from './esbuild.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const WORK = path.join(ROOT, '.temp', 'web-vendor-work');
+export const WORK = path.join(ROOT, '.temp', 'web-vendor-work');
 
 /** 解了包的库在 work/node_modules/<包名>（带作用域的占两级）。 */
-function pkgDir(work, name) {
+export function pkgDir(work, name) {
   return path.join(work, 'node_modules', ...name.split('/'));
 }
 
-/** 下载（下过且校验过的不再下）、核对校验值、解包。 */
-function fetchPkg(name, work) {
-  const [ver, want] = PKGS[name];
+/** 下载（下过且校验过的不再下）、核对校验值、解包。table 是下载表（默认是会话流那几个库的）；进仓库的转译器传它自己的那一张。 */
+export function fetchPkg(name, work, table = PKGS) {
+  const [ver, want] = table[name];
   const dir = pkgDir(work, name);
   const stamp = path.join(dir, '.fc-sha512');
   if (fs.existsSync(stamp) && fs.readFileSync(stamp, 'utf8') === want) return;      // 下过、校验过
@@ -82,7 +85,7 @@ const shimPluginFor = (shims) => ({
 
 /** 把一个出口的源文件打成一份 ESM 文本（中间文件都写在 work 里）。 */
 async function emit(o, work) {
-  const esbuild = (await import(pathToFileURL(path.join(ROOT, 'tools', 'js-tooling', 'node_modules', 'esbuild', 'lib', 'main.js')).href)).default;
+  const esbuild = await loadEsbuild();
   const pkg = pkgDir(work, o.pkg);
   const entryDir = path.join(work, 'entry');
   const shims = shimsIn(entryDir);

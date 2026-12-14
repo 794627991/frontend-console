@@ -1,7 +1,9 @@
 // 会话流用到的第三方库进 vendor 的规格：下载表、产物表、留成裸名的依赖、镜像源、npm 的命令行、产物首行，
+// 转译器进仓库的登记，
 // 以及「三张表互相咬合」的检查。
 //
-// 这一层只有数据与纯函数：读它不产生任何副作用、不联网。执行（下载、核对校验值、打包、写 vendor）在 vendor.mjs；
+// 这一层只有数据与纯函数：读它不产生任何副作用、不联网。执行（下载、核对校验值、打包、写 vendor）在 vendor.mjs，
+// 转译器那一份在 esbuild-vendor.mjs；
 // 守卫（tests/helpers/web_build_probe.mjs）与测试只读这一份，不跑下载。
 //
 // 裸名表（bare-names.mjs：页面的 importmap 与测试的模块加载器按它解析）、留成裸名的依赖表（EXTERNAL）、产物里实际
@@ -10,6 +12,8 @@
 //   2. EXTERNAL 每一项的包名在裸名表里有登记——留成一个没人解析的裸名，产物在页面上就加载不了；
 //   3. 每个 vendor 产物里实际留下的裸 import，既在裸名表里、也被留成裸名。
 // 源码里 import 了没登记的裸名由模块分析器报（悬空导入），不归这里。
+
+import { createHash } from 'node:crypto';
 
 export const MIRROR = 'https://registry.npmmirror.com';
 
@@ -114,4 +118,46 @@ export function specProblems(bare, readProduct) {
     }
   }
   return { problems, imports };
+}
+
+/**
+ * 转译器（esbuild）进仓库的登记：拉下代码、没跑 npm install 的开发机也要能转译 .jsx 与生成 vendor，所以把 Windows 64 位
+ * 这一个平台的包与可执行文件原样放进仓库；别的平台照旧用 npm 装的（取法在 esbuild.mjs，下载与核对在 esbuild-vendor.mjs）。
+ *  pkgs     npm 下载表：包名 → 版本、npm 登记的 sha512（与 tools/js-tooling/package-lock.json 是同一组值）；
+ *  files    入库的文件：out 相对 dir，从哪个包（pkg）的哪个文件（src）原样拷来，sha512 是入库这一份的——只由生成脚本回填。
+ * 换版本：先在 tools/js-tooling 下装上新版（package.json 与锁文件跟着变），再改这里的 version 与 pkgs，跑生成脚本。
+ */
+export const ESBUILD = Object.freeze({
+  version: '0.28.2',
+  dir: 'tools/js-tooling/vendor/esbuild',
+  platform: ['win32', 'x64'],
+  binary: 'esbuild.exe',
+  pkgs: Object.freeze({
+    'esbuild': ['0.28.2', 'sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA=='],
+    '@esbuild/win32-x64': ['0.28.2', 'sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=='],
+  }),
+  files: Object.freeze([
+    { out: 'package.json', pkg: 'esbuild', src: 'package.json', sha512: 'sha512-C5dh/X4iSQN3hbeU7m5+ifooQsTaRCkOUgojOZH9YG7AupSZQtr5wGc0IUKkdcKb+wK+/eonAsGvGgGv1/hlhg==' },
+    { out: 'LICENSE.md', pkg: 'esbuild', src: 'LICENSE.md', sha512: 'sha512-oQ9lr3GFGv53nYkl4A1WgBdsYLdqABglgLT15u2KH3GyGBkTT0Aa1apEyikCaWk8KOERe9SHT8f7hVezAfkAxw==' },
+    { out: 'lib/main.js', pkg: 'esbuild', src: 'lib/main.js', sha512: 'sha512-Hs0cFt60eI04AWJaTuyfKoQ7b5fIWIWpJpv8apF8qtKQRyTuLPmq/O/ak4dwU4W4dIVskdfxKk9YWTFB7caVsA==' },
+    { out: 'esbuild.exe', pkg: '@esbuild/win32-x64', src: 'esbuild.exe', sha512: 'sha512-FGb6dkbjZWBS1LH2ZUeWijScrTGpRMAELXJFMbIm6OOG8dhqLRMF39BW5beIsf6VxSpnd60F+C1NymfbcRnjJg==' },
+  ]),
+});
+
+/**
+ * 进仓库的转译器与登记对不对（只读、不联网）：登记的每个文件都在、sha512 与登记一致，下载表里的版本与 ESBUILD.version 相同。
+ * readFile 读一个文件的字节（相对工程根的路径），读不到给 null。问题每条 { kind: 'missing' | 'changed' | 'versionMismatch', file }。
+ */
+export function esbuildProblems(readFile) {
+  const problems = [];
+  for (const f of ESBUILD.files) {
+    const file = ESBUILD.dir + '/' + f.out;
+    const data = readFile(file);
+    if (data === null) { problems.push({ kind: 'missing', file }); continue; }
+    if ('sha512-' + createHash('sha512').update(data).digest('base64') !== f.sha512) problems.push({ kind: 'changed', file });
+  }
+  for (const [name, [ver]] of Object.entries(ESBUILD.pkgs)) {
+    if (ver !== ESBUILD.version) problems.push({ kind: 'versionMismatch', file: name });
+  }
+  return problems;
 }

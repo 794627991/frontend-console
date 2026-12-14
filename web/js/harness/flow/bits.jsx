@@ -3,7 +3,7 @@
 //
 // 图标库里的一枚是一段 SVG 串。公共的点击委托、样式、导轨都认包着它的 <i> 槽——这里照原样放进
 // dangerouslySetInnerHTML，不把 SVG 拆成 JSX：拆了每一枚都要另写一份属性表，图标库换了这里不跟。
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ICO16 } from '../../core/icons.js';
 import { interval } from '../../core/timers.js';
 import { oneLine } from './text.js';
@@ -14,6 +14,12 @@ import { oneLine } from './text.js';
  *  desc }；会话流没有这一项）。 */
 export const FlowCtx = createContext(null);
 export const useFlow = () => useContext(FlowCtx);
+
+/** 用户点了一颗会改高度的按钮：先调它（把那颗按钮交给流级能力按住在原位，见 press.js），再改开合。 */
+export function usePress() {
+  const { hooks } = useContext(FlowCtx);
+  return useCallback((e) => hooks.press(e.currentTarget), [hooks]);
+}
 
 /** 图标库里的一枚，包进固定 16px 的槽（库里没有的名字给空槽，不出 undefined）。 */
 export const Icon = memo(function Icon({ n }) {

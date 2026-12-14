@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """JSX 转译与 vendor 的守卫：.jsx 是源、同目录同名的 .js 是入库的转译产物（tools/web-build/build.mjs），不许手改产物。
 
-看着四样（探针 tests/helpers/web_build_probe.mjs，只读、不写盘）：
+看着五样（探针 tests/helpers/web_build_probe.mjs，只读、不写盘）：
   1. 入库的这一份产物与源一致——改了源没重转、手改了产物、缺产物、源删了产物还在、产物路径上是手写的文件，都拦；
   2. 页面的 importmap（web/index.html）里，裸名清单（tools/web-build/bare-names.mjs）登记的每一条都在、路径相同；
   3. 清单指到的 vendor 文件都在、首行是生成标记；
   4. vendor 的三张表互相咬合（tools/web-build/vendor-spec.mjs）：裸名清单、留成裸名的依赖表、产物里实际留下的裸 import；
-     另看 npm 下载的参数（下载源钉在镜像上）与生成脚本调的就是这组参数。
+     另看 npm 下载的参数（下载源钉在镜像上）与生成脚本调的就是这组参数；
+  5. 进仓库的转译器（tools/js-tooling/vendor/esbuild，登记在 vendor-spec.mjs 的 ESBUILD）：登记的每个文件都在、校验值与登记一致，
+     登记与 tools/js-tooling 的开发依赖、锁文件是同一组值；工程里没有 node_modules 时照样转译得了（另搭一个只带前端源码、转译脚本
+     与这份转译器的沙箱，直接跑命令入口）。
 另在沙箱副本上证明这几样确实报得出、点名得准（副本落工程内 .temp，不就地改真实源码）。
 
 vendor.mjs --check「只比对、不写盘」在沙箱里用替身真跑（探针的 --write-check 模式：不联网、不起 esbuild）。
@@ -55,7 +58,7 @@ def _sandbox(tmp_path):
     web_copy.copy_web(sb, ROOT)
     spec = sb / "tools" / "web-build"
     spec.mkdir(parents=True)
-    for name in ("bare-names.mjs", "vendor-spec.mjs", "vendor.mjs"):
+    for name in ("bare-names.mjs", "vendor-spec.mjs", "vendor.mjs", "esbuild.mjs"):
         shutil.copy2(os.path.join(ROOT, "tools", "web-build", name), spec / name)
     return sb
 
@@ -305,3 +308,72 @@ def test_download_source_is_pinned_to_the_mirror_and_the_script_uses_those_argum
     assert table.count(pin) == 1
     with _changed(t, table.replace(pin, b"")):
         assert "--registry=" not in " ".join(_probe(sb)["pack"]), "对照：参数里去掉镜像"
+
+
+def _copy_vendored_esbuild(dst, reg):
+    """按登记把进仓库的转译器拷进沙箱副本（变异自检从拷齐了的那一份开始改坏）。"""
+    for f in reg["files"]:
+        out = dst / "tools" / "js-tooling" / "vendor" / "esbuild" / f["out"]
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(os.path.join(ROOT, "tools", "js-tooling", "vendor", "esbuild", f["out"]), str(out))
+
+
+def test_vendored_esbuild_matches_the_registry(tmp_path):
+    """进仓库的转译器：登记的四个文件都在、每个的校验值与登记一致，登记的版本与包的校验值跟 tools/js-tooling 的开发依赖和锁文件
+    是同一组值——没跑 npm install 的开发机靠它转译，少一个文件、改一个字节这里都得报。对照：副本里没有它（四个都报缺）、拷齐了不报、
+    改一个字节、删一个文件、登记的版本与下载表对不上，探针必须点名是哪一种、哪个文件。"""
+    rep = _probe(ROOT)
+    assert rep["esbuild"] == {"main": "tools/js-tooling/vendor/esbuild/lib/main.js", "vendored": True}, rep["esbuild"]
+    assert rep["esbuildProblems"] == [], rep["esbuildProblems"]
+    reg = rep["esbuildRegistry"]
+    assert [f["out"] for f in reg["files"]] == ["package.json", "LICENSE.md", "lib/main.js", "esbuild.exe"], reg["files"]
+    tooling = os.path.join(ROOT, "tools", "js-tooling")
+    with open(os.path.join(tooling, "package.json"), encoding="utf-8") as fh:
+        assert json.load(fh)["devDependencies"]["esbuild"] == reg["version"], "登记的版本与开发依赖对不上"
+    with open(os.path.join(tooling, "package-lock.json"), encoding="utf-8") as fh:
+        lock = json.load(fh)["packages"]
+    for name, (ver, sha) in reg["pkgs"].items():
+        got = lock["node_modules/" + name]
+        assert (got["version"], got["integrity"]) == (ver, sha), "登记的 %s 与锁文件对不上：%s" % (name, got)
+    sb = _sandbox(tmp_path)
+    kind = lambda rel: {"kind": rel[0], "file": "tools/js-tooling/vendor/esbuild/" + rel[1]}  # noqa: E731
+    assert _probe(sb)["esbuildProblems"] == [kind(x) for x in [("missing", f["out"]) for f in reg["files"]]], "副本里没有它：四个都该报缺"
+    _copy_vendored_esbuild(sb, reg)
+    assert _probe(sb)["esbuildProblems"] == [], "对照：拷齐了不该报"
+    base = sb / "tools" / "js-tooling" / "vendor" / "esbuild"
+    main, exe = base / "lib" / "main.js", base / "esbuild.exe"
+    data = exe.read_bytes()
+    with _changed(main, main.read_bytes() + b"\n"):
+        assert _probe(sb)["esbuildProblems"] == [kind(("changed", "lib/main.js"))]
+    with _changed(exe, data[:-1] + bytes([data[-1] ^ 1])):
+        assert _probe(sb)["esbuildProblems"] == [kind(("changed", "esbuild.exe"))]
+    with _changed(exe, None):
+        assert _probe(sb)["esbuildProblems"] == [kind(("missing", "esbuild.exe"))]
+    spec = sb / "tools" / "web-build" / "vendor-spec.mjs"
+    table = spec.read_bytes()
+    old = b"  version: '" + reg["version"].encode("ascii") + b"',\n  dir: 'tools/js-tooling/vendor/esbuild',"
+    assert table.count(old) == 1, "这个对照失效了：登记表里找不到版本那一行"
+    with _changed(spec, table.replace(old, old.replace(b"version: '" + reg["version"].encode("ascii") + b"'", b"version: '0.0.0'"))):
+        got = _probe(sb)["esbuildProblems"]
+        assert [(p["kind"], p["file"]) for p in got] == [("versionMismatch", n) for n in ("esbuild", "@esbuild/win32-x64")], got
+    assert _probe(sb)["esbuildProblems"] == [], "都还原了还在报"
+
+
+def test_build_works_without_npm_install(tmp_path):
+    """没跑 npm install 的开发机：工程里没有 tools/js-tooling/node_modules，转译照样做得了。沙箱里搭一个这样的工程（前端源码、
+    转译脚本、进仓库的转译器，不带 node_modules），直接跑命令入口 --check 必须过；拿掉进仓库的可执行文件必须非零退出、报出
+    「找不到转译器」——证明命令入口走的确实是进仓库的那一份，不是本机 node_modules 里的。"""
+    sb = tmp_path / "np"
+    assert _inside(os.path.join(ROOT, ".temp"), sb), "沙箱不在工程内 .temp：%s" % sb
+    web_copy.copy_web(sb, ROOT)
+    scripts = sb / "tools" / "web-build"
+    scripts.mkdir(parents=True)
+    for name in ("build.mjs", "esbuild.mjs", "vendor-spec.mjs"):
+        shutil.copy2(os.path.join(ROOT, "tools", "web-build", name), str(scripts / name))
+    shutil.copytree(os.path.join(ROOT, "tools", "js-tooling", "vendor"), str(sb / "tools" / "js-tooling" / "vendor"))
+    assert not (sb / "tools" / "js-tooling" / "node_modules").exists(), "这个沙箱不该带 node_modules"
+    p = _run(["node", "tools/web-build/build.mjs", "--check"], cwd=str(sb))
+    assert p.returncode == 0 and "个 .jsx" in p.stdout, (p.returncode, p.stdout, p.stderr)
+    os.remove(str(sb / "tools" / "js-tooling" / "vendor" / "esbuild" / "esbuild.exe"))
+    p = _run(["node", "tools/web-build/build.mjs", "--check"], cwd=str(sb))
+    assert p.returncode != 0 and "找不到转译器" in p.stderr, "拿掉进仓库的可执行文件必须报：%s\n%s" % (p.returncode, p.stderr)

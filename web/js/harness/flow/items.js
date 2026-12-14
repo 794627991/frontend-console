@@ -1,15 +1,16 @@
 // 转译产物：源是同目录的 items.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { jsx, jsxs } from "react/jsx-runtime";
-import { memo, useContext, useEffect, useMemo, useRef } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { timeout } from "../../core/timers.js";
 import { ICO16 } from "../../core/icons.js";
-import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, renderMd } from "../ask-md.js";
+import { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBlockStarts, renderMd } from "../ask-md.js";
 import { renderTeamDirect, renderTeamReply } from "../teamdirect.js";
 import { srcText } from "./model.js";
 import { faceColor, FACE_HTML, paintFace, faceStop } from "./face.js";
 import { agentBrief, agentDisplayName, agentKey, agentStateWord, agentStatus, agentText, todoBrief } from "./toolmeta.js";
 import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } from "./text.js";
-import { FlowCtx, Foreign, Html, Icon, MarkRow, useNow, useSource } from "./bits.js";
+import { FlowCtx, Foreign, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from "./bits.js";
+import { createStreamMd } from "./mdstream.js";
 import { workOpen } from "./viewmem.js";
 const FOLD_CHARS = 300;
 const REWIND_ANCHOR = 60;
@@ -27,6 +28,7 @@ function copyHere(btn, text, signal) {
 }
 const UserBubble = memo(function UserBubble2({ row }) {
   const { vm, sub } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const text = txt(row.text);
   const imgs = Array.isArray(row.images) ? row.images : [];
@@ -45,7 +47,10 @@ const UserBubble = memo(function UserBubble2({ row }) {
       children: [
         atts ? /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-atts", html: attChipsHtml(imgs, files) }) : null,
         /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }),
-        long ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: () => vm.flip("fold", row.rowId), children: open ? "收起 ▴" : "展开全文 ▾" }) : null,
+        long ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {
+          press(e);
+          vm.flip("fold", row.rowId);
+        }, children: open ? "收起 ▴" : "展开全文 ▾" }) : null,
         sub ? null : /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [
           /* @__PURE__ */ jsx("button", { className: "h-ucopy", type: "button", title: "复制", dangerouslySetInnerHTML: { __html: ICO16.clipboard } }),
           /* @__PURE__ */ jsx("button", { className: "h-resend", type: "button", title: "重新发送", dangerouslySetInnerHTML: { __html: ICO16.refresh } }),
@@ -55,19 +60,48 @@ const UserBubble = memo(function UserBubble2({ row }) {
     }
   );
 });
-const Markdown = memo(function Markdown2({ text }) {
+const Markdown = memo(function Markdown2({ text, eager }) {
   const ref = useRef(null);
   const html = useMemo(() => renderMd(text), [text]);
+  useLayoutEffect(() => {
+    if (eager && ref.current) codeBlockEnhance(ref.current);
+  }, [html, eager]);
   useEffect(() => {
-    if (ref.current) _codeLazyEnhance(ref.current);
-  }, [html]);
+    if (!eager && ref.current) _codeLazyEnhance(ref.current);
+  }, [html, eager]);
   return /* @__PURE__ */ jsx("div", { className: "fl-md", ref, dangerouslySetInnerHTML: { __html: html } });
+});
+const LiveBlock = memo(function LiveBlock2({ html }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    if (ref.current) codeBlockEnhance(ref.current, true);
+  });
+  return html ? /* @__PURE__ */ jsx("div", { className: "fl-md-part", ref, dangerouslySetInnerHTML: { __html: html } }) : null;
+});
+const MarkdownLive = memo(function MarkdownLive2({ text }) {
+  const [step] = useState(() => createStreamMd(mdBlockStarts, renderMd));
+  const { done, live } = step(text);
+  const doneRef = useRef(null);
+  useLayoutEffect(() => {
+    if (doneRef.current) codeBlockEnhance(doneRef.current);
+  });
+  return (
+    // 稳定下来的块装在自己那个容器里、只往里加：还在长的那一个排在它后面、位置才是固定的，每拍换内容的只是它
+    /* @__PURE__ */ jsxs("div", { className: "fl-md fl-md-stream", children: [
+      /* @__PURE__ */ jsx("div", { className: "fl-md-done", ref: doneRef, children: done.map((b) => /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-md-part", html: b.html }, b.key)) }),
+      /* @__PURE__ */ jsx(LiveBlock, { html: live })
+    ] })
+  );
 });
 const TextRow = memo(function TextRow2({ item, unit, isLast }) {
   const { vm, model, sub, signal } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const dayAt = useSource(model.dayAt);
   const row = item.row;
+  const streaming = item.streaming === true && !!unit.running;
+  const [wasLive] = useState(streaming);
+  useSource(streaming ? model.live : STILL);
   const done = isLast && !unit.running;
   const shown = workOpen(vm.mem, unit);
   const name = txt(row.model).split("[")[0];
@@ -79,7 +113,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
       "data-row": "r" + row.rowId,
       "data-rwa": rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : void 0,
       children: [
-        /* @__PURE__ */ jsx(Markdown, { text: txt(row.text) }),
+        streaming ? /* @__PURE__ */ jsx(MarkdownLive, { text: txt(row.text) }) : /* @__PURE__ */ jsx(Markdown, { text: txt(row.text), eager: wasLive }),
         done ? /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [
           /* @__PURE__ */ jsx(
             "button",
@@ -110,7 +144,10 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
                 className: "wide",
                 "data-fl-collapse": "1",
                 title: (shown ? "收起过程" : "展开过程") + "本回合的过程",
-                onClick: () => vm.setAll(unit.items.filter((it) => it.type === "work"), !shown),
+                onClick: (e) => {
+                  press(e);
+                  vm.setAll(unit.items.filter((it) => it.type === "work"), !shown);
+                },
                 children: shown ? "收起过程" : "展开过程"
               }
             )
@@ -155,12 +192,16 @@ const AgentRow = memo(function AgentRow2({ item }) {
 });
 const TodoRow = memo(function TodoRow2({ item }) {
   const { vm } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const b = todoBrief(item.row);
   const open = vm.mem.todo.has(item.key);
   const failed = item.row.status === "error";
   return /* @__PURE__ */ jsxs("div", { className: "fl-tool fl-todoitem" + (open ? " open" : "") + (failed ? " fail" : ""), "data-row": item.key, children: [
-    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-todo": item.key, onClick: () => vm.flip("todo", item.key), children: [
+    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-todo": item.key, onClick: (e) => {
+      press(e);
+      vm.flip("todo", item.key);
+    }, children: [
       /* @__PURE__ */ jsx(Icon, { n: "todo" }),
       /* @__PURE__ */ jsx("span", { className: "fl-tname", children: "待办" }),
       /* @__PURE__ */ jsx("span", { className: "fl-ttext fl-todocur", title: b.current || void 0, children: b.current || "待办" }),

@@ -16,7 +16,7 @@
  * 画法只有一种：React 组件树（flow/convhost.js）（用户拍板「全落地，不留回退」）。
  */
 import { refreshSidebar } from '../term/sidebar.js';
-import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgRailEl, _hgScrollBottom } from './state.js';
+import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgRailEl } from './state.js';
 import { _HG } from './base.js';
 import { harnessPerm, harnessTitle } from './uistate.js';
 import { _hgAskDismiss, _hgAskDockRestore } from './ask-md.js';
@@ -76,13 +76,8 @@ import { _hgSaveCwd } from './chips.js';
     return Object.assign({}, agentHooks, {
       regSync: function (sid) { try { _hgRegSync(sid); } catch (e) {} },
       openAgent: function (key) { try { _subReopen(key); } catch (e) {} },
-      // 贴底与粘底标志是会话页公共的（main.js 装的 _hgScrollBottom、scroll 监听维护的 stickBtm）；宿主在里头换成
-      // 自己跟着底部走的那一个（flow/follow.js）
-      scrollBottom: _hgScrollBottom,
       // 导轨的容器：宿主自己往里面画刻度
       railEl: (typeof _hgRailEl !== 'undefined') ? _hgRailEl : null,
-      follow: function (on) { _HG.stickBtm = !!on; },
-      following: function () { return _HG.stickBtm !== false; },
       // 档案整份换过之后要重新对一遍「谁已经结束」：注册表的登记口只有会话流的宿主在用
       watchFiles: function (fn) { return setAgentFileSink(fn); },
       // 快照（或往前取到的一页）里带着的派生账：子智能体目录的回放档、待办清单。added 给了就是并进来的那几行

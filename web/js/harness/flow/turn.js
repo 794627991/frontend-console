@@ -19,7 +19,7 @@ const Turn = memo(function Turn2({ unit, afterLoose }) {
 function TurnItem({ it, unit, isLast }) {
   if (it.type === "work") return /* @__PURE__ */ jsx(WorkSeg, { seg: it, unit });
   if (it.type === "text") {
-    return it.streaming ? null : /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });
+    return /* @__PURE__ */ jsx(TextRow, { item: it, unit, isLast });
   }
   if (it.type === "user") return /* @__PURE__ */ jsx(UserBubble, { row: it.row });
   if (it.type === "agent") return /* @__PURE__ */ jsx(AgentRow, { item: it });

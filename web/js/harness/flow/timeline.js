@@ -68,7 +68,7 @@ function Timeline() {
   };
   const land = useLand({ snap, units, model, vm, hooks, virtualizer, scrollEl, histRef, colRef, signal });
   useOlder({ scrollEl, snapRef, model, signal, snap });
-  useResize({ colRef, virtualizer, heights });
+  const resized = useResize({ colRef, virtualizer, heights, hooks, vlistRef });
   useAnchor({ snap, virtualizer, scrollEl, landed: land.landed, hooks, histRef });
   useTail({ el: tailRef, last, heights, hooks, signal });
   useStick({ snap, landed: land.landed, hooks });
@@ -104,6 +104,7 @@ function Timeline() {
       last.key + ":" + snap.epoch
     ) }) : null,
     snap.compact ? /* @__PURE__ */ jsx(CompactRow, { compact: snap.compact }) : null,
+    /* @__PURE__ */ jsx(PressKeeper, { poked: resized }),
     /* @__PURE__ */ jsx(TailStick, {})
   ] });
 }
@@ -112,6 +113,15 @@ function TailStick() {
   useSource(model.live);
   useLayoutEffect(() => {
     if (hooks.following()) hooks.scrollBottom(false);
+  });
+  return null;
+}
+function PressKeeper({ poked }) {
+  const { vm, hooks } = useContext(FlowCtx);
+  useSource(vm.version);
+  useLayoutEffect(() => {
+    poked();
+    hooks.pressed();
   });
   return null;
 }
@@ -333,6 +343,7 @@ function useResize(o) {
         changed = measure();
         if (changed) force();
       });
+      o.hooks.pressed();
       quiet = changed ? 0 : quiet + 1;
       if (quiet < QUIET_FRAMES && performance.now() < until) {
         busy = true;
@@ -357,6 +368,13 @@ function useResize(o) {
     measure();
     wakeRef.current();
   });
+  const poked = () => {
+    if (!measure()) return;
+    const box = o.vlistRef.current;
+    if (box) box.style.height = o.virtualizer.getTotalSize() + "px";
+    wakeRef.current();
+  };
+  return poked;
 }
 function useAnchor(o) {
   const prev = useRef(null);
@@ -388,6 +406,7 @@ function useTail(o) {
       const box = entries[0] && entries[0].borderBoxSize && entries[0].borderBoxSize[0];
       const h = Math.round(box ? box.blockSize : el.getBoundingClientRect().height);
       if (key && h > 0) remember(o.heights, key, h);
+      if (o.hooks.pressed()) return;
       if (o.hooks.following()) o.hooks.scrollBottom(false);
     });
     ro.observe(el);

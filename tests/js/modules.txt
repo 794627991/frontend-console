@@ -80,10 +80,12 @@ js/harness/flow/items.js
 js/harness/flow/kit.js
 js/harness/flow/landing.js
 js/harness/flow/ledger.js
+js/harness/flow/mdstream.js
 js/harness/flow/measure.js
 js/harness/flow/memory.js
 js/harness/flow/model.js
 js/harness/flow/notelog.js
+js/harness/flow/press.js
 js/harness/flow/rail.js
 js/harness/flow/railmodel.js
 js/harness/flow/reading.js

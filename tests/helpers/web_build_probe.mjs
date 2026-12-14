@@ -1,12 +1,14 @@
-// JSX 转译与 vendor 的守卫探针（tests/test_web_build.py 起它）：对一份工程根只读地查四样，结果打成 JSON 给守卫——
+// JSX 转译与 vendor 的守卫探针（tests/test_web_build.py 起它）：对一份工程根只读地查五样，结果打成 JSON 给守卫——
 //   1. .jsx 的转译产物与源一致（tools/web-build/build.mjs 的 compileJsx，不写盘）；
 //   2. 页面的 importmap（web/index.html）里，裸名清单（tools/web-build/bare-names.mjs）登记的每一条都在、路径相同
 //      （importmap 里表外的条目不算：xlsx-engine 那条不走模块加载器）；
 //   3. 清单指到的 vendor 文件都在、首行是生成标记；
 //   4. vendor 的三张表互相咬合（tools/web-build/vendor-spec.mjs 的 specProblems）：裸名表、留成裸名的依赖表、
-//      产物里实际留下的裸 import。另把 npm 下载的参数与生成脚本的源码带出去（下载源钉在镜像上、脚本调的就是这组参数）。
+//      产物里实际留下的裸 import。另把 npm 下载的参数与生成脚本的源码带出去（下载源钉在镜像上、脚本调的就是这组参数）；
+//   5. 进仓库的转译器（vendor-spec.mjs 的 esbuildProblems）：登记的每个文件都在、校验值与登记一致；登记表一并带出去。
 // 裸名清单、vendor 的规格与生成脚本从被查的那一份里取（变异自检在沙箱副本里改它们）；转译器从这个脚本所在的工程里取
-// （沙箱副本里没有 node_modules）。被查的是传进来的那一份，结果里自报它的根。
+// （取法在 tools/web-build/esbuild.mjs：先用进仓库的那份，沙箱副本里既没有它也没有 node_modules）。被查的是传进来的那一份，
+// 结果里自报它的根。
 //
 // 另一个模式做「只比对不写盘」的沙箱实验：node tests/helpers/web_build_probe.mjs --write-check <空目录> [工程根]
 //   在那个目录里搭一个假的工程根与工作目录，下载与打包换成替身（不联网、不起 esbuild），对被查那一份的生成脚本
@@ -70,6 +72,7 @@ if (WRITE_CHECK) {
   }));
 } else {
   const { compileJsx } = await import(pathToFileURL(path.join(HOME, 'tools', 'web-build', 'build.mjs')).href);
+  const { findEsbuild } = await import(pathToFileURL(path.join(HOME, 'tools', 'web-build', 'esbuild.mjs')).href);
   const { BARE } = await fromRoot('tools/web-build/bare-names.mjs');
   const SPEC = await fromRoot('tools/web-build/vendor-spec.mjs');
   const script = fs.readFileSync(path.join(root, 'tools', 'web-build', 'vendor.mjs'), 'utf8');
@@ -109,6 +112,15 @@ if (WRITE_CHECK) {
     specProblems: spec.problems, bareImports: spec.imports,
     pack: SPEC.packArgs('<npm>', '@tanstack/react-virtual', '3.13.23', '<dest>'),
     mirror: SPEC.MIRROR, firstLine: SPEC.banner(SPEC.OUTS[0], '').split('\n')[0],
+    esbuild: (() => {
+      const found = findEsbuild(HOME);
+      return found ? { main: path.relative(HOME, found.main).split(path.sep).join('/'), vendored: found.vendored } : null;
+    })(),
+    esbuildProblems: SPEC.esbuildProblems((rel) => {
+      const f = path.join(root, ...rel.split('/'));
+      return fs.existsSync(f) ? fs.readFileSync(f) : null;
+    }),
+    esbuildRegistry: SPEC.ESBUILD,
     actions: {
       check: SPEC.actions({ write: false, same: false, licMissing: true }),
       write: SPEC.actions({ write: true, same: false, licMissing: true }),

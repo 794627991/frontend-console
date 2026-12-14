@@ -205,13 +205,9 @@ function buildClaudeHarnessTab(opts = {}) {
   // Agent Teams：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
   // 的模板里，布线与登记在 teampanel.js
   teamMount();
-  // （用户实锤「如果我已经在底，所有输出都必须渲染到底」）：粘底跟读。
-  // 旧判据「渲染后量距 >150px=在看历史」有个致命时序：Edit/MultiEdit diff 卡
-  // 生而展开一次 append 数百 px，渲染后量距必超 150——贴底跟读被误判成看
-  // 历史，从此每条增量都不再拽底（用户被甩下，手动滚才能跟上）。改 scroll
-  // 事件维护粘底标志（滞后带防抖：<120 置真 / >150 置假，中间保持）——渲染
-  // 前的贴底状态被记住，渲染后无条件拽底；用户真翻上去（>150）才放权，拉回
-  // 底部（<120）自动恢复跟随。
+  // 粘底标志是会话页公共的（用户实锤「如果我已经在底，所有输出都必须渲染到底」）：建面板时先当作贴着底，之后只由会话流
+  // 跟着底部走的那个状态写（flow/follow.js，经 flow/convhost.js），切会话时复位。别处不许按「离底多远」另判一套——两个
+  // 写入者口径不一，公共标志就跟真实的跟随状态对不上（用户点开一行、跟随撒了手，公共标志却还写着贴着底）
   _HG.stickBtm = true;
   // （用户实锤「F12 没反应」）：WebView2 无 DevTools——页面内诊断
   // 系统。全局环形日志（最近 60 条，时间+标签+消息），顶栏 ⓘ 钮点击弹出。
@@ -238,19 +234,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 顶栏 ⓘ 诊断按钮删除——职能由后端 log 系统取代（启动行打 harness+工具
   // 双版本，流水经 console hook/worker 回传进 backend_log）。_hgDiag 环形
   // 缓冲与版本 fetch 保留（其余埋点/_HG_VER 消费者仍依赖）。
-  // （性能追踪实锤：滚动 handler 同步读 scrollHeight/scrollTop → 419 次
-  // Layout 中 262 次被滚动事件强制同步触发 = 翻页一卡一卡真身）。rAF 合帧：
-  // 读几何挪进 requestAnimationFrame（与渲染同帧合并，多次 scroll 一帧只算一次）
-  let _scrollRaf = 0;
-  _hgFlow.addEventListener('scroll', () => {
-    if (_scrollRaf) return;
-    _scrollRaf = requestAnimationFrame(() => {
-      _scrollRaf = 0;
-      const gap = _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight;
-      if (gap < 120) _HG.stickBtm = true;
-      else if (gap > 150) _HG.stickBtm = false;
-    });
-  });
   // （用户实锤两个现象：①发消息后「工作中」转圈看不见；②切会话不贴底，
   // 底部一片空白、上方的模型名等内容被顶出视口）——同一根因：`.h-grp` 是
   // `content-visibility:auto` + `contain-intrinsic-size:auto 600px`，屏幕外
@@ -264,8 +247,8 @@ function buildClaudeHarnessTab(opts = {}) {
   set__hgScrollBottom((force) => {
     // 用户翻上去看历史时不抢滚动条（用户实测「看之前思考时 AI 一回复
     // 就被拉到最下面」）。force=true（自己发消息、切会话回底）不受限。
-    // 粘底跟读优先——stickBtm（渲染前在底）时无条件拽底，大块渲染
-    // 把底推远也不再误判；仅用户真翻上去（scroll 判 >150 置假）才回旧判据。
+    // 粘底跟读优先——贴着底（会话流的跟随状态说的，见上）时无条件拽底，大块渲染把底推远也不再误判；
+    // 只有用户真翻上去、跟随已经撒手了，才按离底距离判
     if (!force && !_HG.stickBtm &&
         _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight > 150) return;
     _hgFlow.scrollTop = _hgFlow.scrollHeight;

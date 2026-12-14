@@ -3,11 +3,13 @@
 //
 // 渲染走 react-dom/server 的 renderToStaticMarkup：组件挂载之后才做的事（effects、布局效果、订阅）一件都不跑，
 // 量的是「把一份数据画成 HTML」这一件——开合靠视图记忆（viewmem.js）的初值给，点击之后的重画不在这里测。
-// Markdown 在这里用最简单的替身（整段转义包一个 <p>）：真的渲染器由 big-session.test.mjs 带着跑；附件片是真的
-// （ask-md.js 里那一段函数的源码——那个模块的其余部分要真界面，整个加载不了）。
+// Markdown 的渲染在这里用最简单的替身（整段转义包一个 <p>）：真的渲染器由 big-session.test.mjs 带着跑；附件片是真的
+// （ask-md.js 里那一段函数的源码——那个模块的其余部分要真界面，整个加载不了）。流出中的正文要找顶层块（按块
+// 稳定），那一个函数也取真身：取实例与围栏归一化走真的 base.js，Markdown-it 从 vendor 装。
 // 只依赖 Node 内置模块与工程 vendor 里的 React。每个测试文件一个进程，这里装的东西互不影响。
 import fs from 'node:fs';
 import path from 'node:path';
+import { MD_BLOCK_STARTS } from './ask-md-stub.mjs';
 import { install } from './fake-dom.mjs';
 import { loadSource, projectRoot, stubWeb, web } from './load-web.mjs';
 import { serverRenderer } from './react-server.mjs';
@@ -23,8 +25,13 @@ export async function flowRig() {
   const chipsEnd = ask.indexOf('\n  }\n', chipsAt);
   if (chipsAt < 0 || chipsEnd < chipsAt) throw new Error('ask-md.js 里找不到 attChipsHtml');
   stubWeb('harness/ask-md.js',
-    "import { ICO16 } from '../core/icons.js';\nimport { esc } from '../core/util.js';\n" + 'export ' + ask.slice(chipsAt + 2, chipsEnd + 4) + '\n'
+    "import { ICO16 } from '../core/icons.js';\nimport { esc } from '../core/util.js';\n"
+    + "import { _harnessMdInstance, _hgNormalizeFences } from './base.js';\n"
+    + "import MarkdownIt from '../../../vendor/markdown-it/dist/markdown-it.min.js';\n"
+    + 'window.markdownit = MarkdownIt;\n'
+    + 'export ' + ask.slice(chipsAt + 2, chipsEnd + 4) + '\n'
     + 'export function renderMd(s) { return "<p>" + String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</p>"; }\n'
+    + MD_BLOCK_STARTS
     + 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
     + 'export function copyText() { return Promise.resolve(true); }\n');
   stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');

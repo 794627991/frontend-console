@@ -106,7 +106,7 @@ NATIVE_RAF_LEFT = {
     "js/editor/hex-diff.js": 1,
     "js/harness/ai-browser.js": 1,
     "js/harness/chatctl.js": 1,
-    "js/harness/main.js": 6,
+    "js/harness/main.js": 5,
     "js/harness/panel.js": 2,
     "js/harness/sessions.js": 1,
     "js/harness/subpane.js": 1,

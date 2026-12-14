@@ -22,7 +22,8 @@ import { NOTIFY_GRACE_MS, createSubShape, emptyNote, liveLine, watchStep } from 
 import { viewMem } from './viewmem.js';
 import { durationText } from './text.js';
 import { FlowApp } from './conv.js';
-import { createFollow } from './follow.js';
+import { AT_BOTTOM_PX, createFollow } from './follow.js';
+import { createPress } from './press.js';
 
 const TICK_MS = 60000;         // 隔一会儿看一眼日期：过了午夜，做完的回合上的时刻要改写成「昨天」
 const WATCH_MS = 1000;         // 子窗格的看门狗每秒看一眼
@@ -42,10 +43,14 @@ export function mountConversation(store, host, hooks, opt) {
   const ac = new AbortController();
   const signal = ac.signal;
   // 跟着底部走的状态由这一层自己掌握（只认用户输入与位置真的往上挪，见 follow.js），变了写回会话页公共的粘底标志；
-  // 贴底也走它——会话页那个「粘着才滚」的公共函数在跟随还没建立的那一拍不滚。子窗格没有那个标志
+  // 贴底也走它：贴底、跟随、粘底标志这三样入口由这一层给（会话页传进来的入口里没有它们）——会话页那个「粘着才滚」的
+  // 公共函数在跟随还没建立的那一拍不滚。子窗格没有那个标志
   const follow = createFollow(host, sub ? () => {} : (on) => { _HG.stickBtm = on; }, signal);
+  // 用户点开的按钮按在原位（见 press.js）：量尺寸、写滚动位置归它，跟着还是撒手经上面的 follow
+  const press = createPress(host, follow.set, AT_BOTTOM_PX);
   const flowHooks = Object.assign({}, hooks, {
     scrollBottom: follow.toBottom, following: follow.is, follow: follow.set,
+    press: press.press, pressed: press.pressed,
   });
   // 视图一建出来容器里就是「加载中」：上一个的内容不留在这里冒充这一个
   host.replaceChildren();

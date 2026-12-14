@@ -8,17 +8,19 @@
 // 「改了源没重新转译」「手改了产物」「源删了产物还在」三种情况都拦得住。产物路径上已经有一份手写的文件时
 // 不写、报错：同名的源文件要换个名字。
 //
-// 比对那一段是导出的（compileJsx）：守卫在沙箱副本上也调它——副本里没有 node_modules，转译器从这个脚本所在的工程里取。
+// 比对那一段是导出的（compileJsx）：守卫在沙箱副本上也调它——副本里没有 node_modules，转译器从这个脚本所在的工程里取
+// （取法在 esbuild.mjs）。
 //
 // 用法：node tools/web-build/build.mjs            转译全部 .jsx（只写内容变了的）
 //       node tools/web-build/build.mjs --check    只比对，不一致就非零退出
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { loadEsbuild } from './esbuild.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
-const esbuild = (await import(pathToFileURL(path.join(ROOT, 'tools', 'js-tooling', 'node_modules', 'esbuild', 'lib', 'main.js')).href)).default;
+const esbuild = await loadEsbuild();
 const MARK = '// 转译产物：源是同目录的 ';
 const RUN = '，别手改；改了源跑 node tools/web-build/build.mjs\n';
 

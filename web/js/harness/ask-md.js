@@ -7,6 +7,7 @@ import { __newWindow } from '../net/web-panel.js';
 import { DocView } from '../doc/view/index.js';
 import { _codeIO, _hgAskDockEl, _hgFlow, _hgScrollBottom, _hgWrap, isNearBottom, set__codeIO } from './state.js';
 import { _HG, _harnessMdInstance, _hgNormalizeFences } from './base.js';
+import { blockStarts } from './flow/mdstream.js';
 import { refreshSessions } from './sessions.js';
 function askRender(it) {
     if (!it || !it.req_id) return;
@@ -329,8 +330,9 @@ function askRender(it) {
     return lang + ':' + raw.length + ':' + raw.slice(0, 100)
            + ':' + (raw.length > 100 ? raw.slice(-100) : '');
   }
-  function codeBlockEnhance(container) {
-    // markdown-it 产物里的 pre > code：套 ChatGPT 式容器（语言标签+复制钮）
+  function codeBlockEnhance(container, noHl) {
+    // markdown-it 产物里的 pre > code：套 ChatGPT 式容器（语言标签+复制钮）。
+    // noHl：只套壳、不高亮——还在长的代码块每拍都要重画，高亮等它稳定下来再做
     container.querySelectorAll('pre > code').forEach(code => {
       const pre = code.parentElement;
       if (pre.parentElement && pre.parentElement.classList.contains('hg-code')) return;  // 已处理
@@ -349,7 +351,7 @@ function askRender(it) {
       pre.replaceWith(box);
       box.appendChild(head);
       box.appendChild(pre);
-      if (window.hljs && lang && hljs.getLanguage(lang)) {
+      if (!noHl && window.hljs && lang && hljs.getLanguage(lang)) {
         try {
           const k = _hlKey(lang, raw);
           const hit = _hlCache.get(k);
@@ -412,6 +414,12 @@ function askRender(it) {
       return t.innerHTML;
     }
     return '<p>' + esc(text).replace(/\n/g, '<br>') + '</p>';
+  }
+  // 流出中的正文按块稳定（flow/mdstream.js）要找顶层块：用页面那一份 Markdown 实例解析，与 renderMd 同一套归一化。
+  // 没有实例就当作只有一个块
+  function mdBlockStarts(text) {
+    const md = _harnessMdInstance();
+    return md ? blockStarts(md.parse(_hgNormalizeFences(text || ''), {})) : [];
   }
   // （用户实锤「滚动条抽搐」根源之二）：图片尺寸缓存——img 首次装载
   // 后记 src→宽高；重渲（扩段/收缩/切会话整体重建 DOM）时同图立即按
@@ -502,4 +510,4 @@ function askRender(it) {
 
 export { _codeLazyEnhance, _hgAskDismiss, _hgAskDockRestore, askCheckDone, askDone, askPage, askPick };
 export { askRender, askSubmit, attChipsHtml, codeBlockEnhance, copyText, mdBubble, openLightbox };
-export { renderMd };
+export { mdBlockStarts, renderMd };

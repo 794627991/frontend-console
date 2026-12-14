@@ -8,7 +8,7 @@ import { diffHtmlFor } from "./diff.js";
 import { HEAVY_CHARS, icoSvg } from "./kit.js";
 import { askAnswers, isAskTool, quietKey, quietSummary, segLive, summaryIcon, toolBrief, workSummary } from "./toolmeta.js";
 import { durationText, rowElapsedMs, thinkDuration, thinkLine, thinkWord, toolStatusText } from "./text.js";
-import { FlowCtx, Icon, MarkRow, STILL, useNow, useSource } from "./bits.js";
+import { FlowCtx, Icon, MarkRow, STILL, useNow, usePress, useSource } from "./bits.js";
 import { segOpen, toolOpen } from "./viewmem.js";
 const ROLL_MS = 300;
 const STICK_PX = 24;
@@ -55,6 +55,7 @@ function ThinkSummary({ line, signal, still }) {
 }
 const ThinkRow = memo(function ThinkRow2({ item, unit }) {
   const { vm, model, signal, still } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const open = vm.mem.think.has(item.row.rowId);
   const on = item.streaming === true && !!(unit && unit.running);
@@ -67,7 +68,10 @@ const ThinkRow = memo(function ThinkRow2({ item, unit }) {
         type: "button",
         className: "fl-thead",
         "data-fl-think": item.key,
-        onClick: () => vm.flip("think", item.row.rowId),
+        onClick: (e) => {
+          press(e);
+          vm.flip("think", item.row.rowId);
+        },
         children: [
           /* @__PURE__ */ jsx(Icon, { n: "brain" }),
           /* @__PURE__ */ jsx("span", { className: on ? "fl-thword fl-flow" : "fl-thword", children: thinkWord(on) }),
@@ -124,12 +128,16 @@ function segChars(seg) {
 }
 const WorkSeg = memo(function WorkSeg2({ seg, unit }) {
   const { vm, model, signal, still } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const open = segOpen(vm.mem, seg);
   useSource(!open && seg.items.some((it) => it.type === "think" && it.streaming) ? model.live : STILL);
   const h = headState(seg, unit);
   return /* @__PURE__ */ jsxs("div", { className: "fl-seg" + (open ? "" : " closed") + (segChars(seg) > HEAVY_CHARS ? " heavy" : ""), "data-seg": seg.key, children: [
-    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-seghead", "data-fl-seg": seg.key, onClick: () => vm.toggle("open", seg.key), children: [
+    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-seghead", "data-fl-seg": seg.key, onClick: (e) => {
+      press(e);
+      vm.toggle("open", seg.key);
+    }, children: [
       /* @__PURE__ */ jsx("i", { dangerouslySetInnerHTML: { __html: h.icon } }),
       /* @__PURE__ */ jsx("span", { className: h.flow ? "fl-segword fl-flow" : "fl-segword", children: h.word }),
       h.kind === "think" ? /* @__PURE__ */ jsx("span", { className: "fl-segdetail fl-thview", hidden: !h.line, children: h.line ? /* @__PURE__ */ jsx(ThinkSummary, { line: h.line, signal, still }) : null }) : h.kind === "tool" ? /* @__PURE__ */ jsx("span", { className: "fl-segdetail fl-ttext", hidden: !h.text, title: h.title || void 0, children: h.text }) : /* @__PURE__ */ jsx("span", { className: "fl-segdetail", hidden: true }),
@@ -152,6 +160,7 @@ function WorkItem({ it, unit }) {
 }
 const GroupRow = memo(function GroupRow2({ item, unit }) {
   const { vm } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const open = vm.mem.groups.has(item.key);
   const running = item.rows.some((x) => runningRow(x.row));
@@ -165,7 +174,10 @@ const GroupRow = memo(function GroupRow2({ item, unit }) {
     }
   }
   return /* @__PURE__ */ jsxs("div", { className: "fl-qgroup", "data-row": item.key, children: [
-    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-group": item.key, onClick: () => vm.flip("groups", item.key), children: [
+    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-group": item.key, onClick: (e) => {
+      press(e);
+      vm.flip("groups", item.key);
+    }, children: [
       /* @__PURE__ */ jsx(Icon, { n: "search" }),
       /* @__PURE__ */ jsx("span", { className: "fl-tname", children: "查阅" }),
       /* @__PURE__ */ jsx("span", { className: "fl-ttext", children: quietSummary(item.rows) }),
@@ -177,6 +189,7 @@ const GroupRow = memo(function GroupRow2({ item, unit }) {
 });
 const ToolRow = memo(function ToolRow2({ item, unit }) {
   const { vm, model, signal } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const row = item.row;
   const name = row.tool || "";
@@ -189,7 +202,10 @@ const ToolRow = memo(function ToolRow2({ item, unit }) {
   const b = toolBrief(row);
   const state = toolStatusText(row, item.sub) + (running ? " · " + durationText(rowElapsedMs(row, now)) : "");
   return /* @__PURE__ */ jsxs("div", { className: "fl-tool" + (running ? " run" : "") + (fail ? " fail" : ""), "data-row": item.key, children: [
-    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-tool": item.key, onClick: () => vm.toggle("tools", row.rowId), children: [
+    /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-trow", "data-fl-tool": item.key, onClick: (e) => {
+      press(e);
+      vm.toggle("tools", row.rowId);
+    }, children: [
       /* @__PURE__ */ jsx("i", { dangerouslySetInnerHTML: { __html: _hToolIcon(name) } }),
       /* @__PURE__ */ jsx("span", { className: running ? "fl-tname fl-flow" : "fl-tname", children: b.word }),
       b.source ? /* @__PURE__ */ jsx("span", { className: "fl-tsrc", children: b.source }) : null,

@@ -339,8 +339,9 @@ test('回显卡画正文用的是会话流的那一个：与 AI 气泡同一个�
     card.includes('renderTeamReply(e, add, renderMd, codeBlockEnhance)') &&
     // AI 气泡走的也是它——两处是同一套画法，不是各写一份
     ask.includes('function mdBubble(text) {') && ask.includes('b.innerHTML = renderMd(text);') &&
-    // renderMd 只经那一个渲染器实例；实例关着原始 HTML（成员的答复是模型写的，不许它带标签进来）
-    ask.includes('const md = _harnessMdInstance();') &&
+    // renderMd 只经那一个渲染器实例；实例关着原始 HTML（成员的答复是模型写的，不许它带标签进来）。
+    // 连着函数头一起认：别的函数里也有取这个实例的那一行
+    ask.includes("function renderMd(text) {\n    const md = _harnessMdInstance();") &&
     ask.includes("const html = md.render(_hgNormalizeFences(text || ''));") &&
     /window\.markdownit \? window\.markdownit\(\{ html: false, linkify: false, typographer: false, breaks: false \}\)/.test(base) &&
     // 没有渲染器可用时的兜底也得转义

@@ -3,9 +3,9 @@
 //
 // 滚动容器是会话页自己的那一个（在 React 树外面，宿主交在 ctx.scrollEl 上——不从会话页的入口上取：主窗的入口里
 // 有它、子窗格的入口里没有）：粘底标志、贴底都是会话页公共的（hooks.following /
-// hooks.scrollBottom / hooks.follow），这里只管六件事——离顶不远就往前取页；前插之后把读着的位置按住；
-// 切回来回到上次读到的地方；最后一轮长高时跟着贴底；挂着的行变了高度当场重排；给导轨「跳到某个回合」
-// 与「视口在哪个回合」（见 useNav）。
+// hooks.scrollBottom / hooks.follow），这里只管七件事——离顶不远就往前取页；前插之后把读着的位置按住；
+// 切回来回到上次读到的地方；最后一轮长高时跟着贴底；挂着的行变了高度当场重排；用户点开的按钮按在原位
+// （hooks.press / hooks.pressed，见 press.js 与 PressKeeper）；给导轨「跳到某个回合」与「视口在哪个回合」（见 useNav）。
 import { useCallback, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
@@ -75,7 +75,7 @@ export function Timeline() {
   };
   const land = useLand({ snap, units, model, vm, hooks, virtualizer, scrollEl, histRef, colRef, signal });
   useOlder({ scrollEl, snapRef, model, signal, snap });
-  useResize({ colRef, virtualizer, heights });
+  const resized = useResize({ colRef, virtualizer, heights, hooks, vlistRef });
   useAnchor({ snap, virtualizer, scrollEl, landed: land.landed, hooks, histRef });
   useTail({ el: tailRef, last, heights, hooks, signal });
   useStick({ snap, landed: land.landed, hooks });
@@ -108,6 +108,7 @@ export function Timeline() {
         </div>
       ) : null}
       {snap.compact ? <CompactRow compact={snap.compact} /> : null}
+      <PressKeeper poked={resized} />
       <TailStick />
     </div>
   );
@@ -120,6 +121,16 @@ function TailStick() {
   const { model, hooks } = useContext(FlowCtx);
   useSource(model.live);
   useLayoutEffect(() => { if (hooks.following()) hooks.scrollBottom(false); });
+  return null;
+}
+
+// 用户点开的那颗按钮按在原位（见 press.js）：视图记忆一变（点开、收起）就在提交之后按一回。它自己什么都不画，只为了
+// 跟着视图记忆走一趟——时间线订的是结构那一份，点开不重画它，按住的事不能挂在时间线自己的提交后面。先把挂着的行
+// 当场重量（长出来的高度不等帧的渲染步骤里的观察器，列表总高同步就位），再按
+function PressKeeper({ poked }) {
+  const { vm, hooks } = useContext(FlowCtx);
+  useSource(vm.version);
+  useLayoutEffect(() => { poked(); hooks.pressed(); });
   return null;
 }
 
@@ -347,6 +358,8 @@ function useResize(o) {
       watch();
       let changed = 0;
       flushSync(() => { changed = measure(); if (changed) force(); });
+      // 过渡是一帧一帧在长的：长在用户点开的那颗按钮上方时，每一帧都把它按回去（重画完列表总高才是新的，所以放在后面）
+      o.hooks.pressed();
       quiet = changed ? 0 : quiet + 1;
       if (quiet < QUIET_FRAMES && performance.now() < until) { busy = true; raf(tick, o.signal); }
     };
@@ -362,10 +375,20 @@ function useResize(o) {
   }, [o.colRef, o.signal]);
   // 每次提交之后：当场重量，再把逐帧量续上
   useLayoutEffect(() => { measure(); wakeRef.current(); });
+  // 不是时间线的提交改的高度（用户点开一颗按钮：时间线不重画，上面那一下轮不到）从这里叫：当场重量，列表总高同步
+  // 就位——不等重画，按住按钮要挪的滚动位置靠它才夹不到；再把逐帧量续上
+  const poked = () => {
+    if (!measure()) return;
+    const box = o.vlistRef.current;
+    if (box) box.style.height = o.virtualizer.getTotalSize() + 'px';
+    wakeRef.current();
+  };
+  return poked;
 }
 
 // 每次提交之后看两件事，先分清是不是跟着底部走。跟着的时候列表总高一变就重新贴底——包括更早的页接到了的时候
-// （前插也是总高在变）：先按住再贴底会有一拍停在半截。不跟着的时候：更早的页接到了（前插）滚动位置跟着挪，
+// （前插也是总高在变）：先按住再贴底会有一拍停在半截。用户点开了一颗按钮的那一次不算：PressKeeper 在它之前已经把
+// 跟随状态按「底部还在不在视口里」改对了。不跟着的时候：更早的页接到了（前插）滚动位置跟着挪，
 // 读着的那一段不许跳，挪的量只是插进来的那一段（见 scrolling.js 的 prependShift）；没有前插、总高却变了（屏外的
 // 回合量出真高、摊开收起）不动它，
 // 视口上方那部分由虚拟器自己补
@@ -395,7 +418,7 @@ function useAnchor(o) {
 // 最后一轮长高了、又不是提交改的（字体换上、图片到位、过程段展开的高度过渡一帧一帧在长）：粘着底的话当场贴底；
 // 量出来的高度记下。提交改的那两种在提交里就贴了（新行、新回合见 useStick，逐字的一拍见 TailStick），这里兜的是
 // 不经过提交的长高，只能放在尺寸观察器的回调里（帧的渲染步骤、绘制之前）。只改滚动位置、不改任何东西的尺寸，
-// 不会把观察器再触发一次（量挂着的行是另一回事，见 useResize）
+// 不会把观察器再触发一次（量挂着的行是另一回事，见 useResize）。用户点开的那颗按钮还按着的时候不贴：按它（见 press.js）
 function useTail(o) {
   const key = o.last && o.last.key;
   useEffect(() => {
@@ -405,6 +428,7 @@ function useTail(o) {
       const box = entries[0] && entries[0].borderBoxSize && entries[0].borderBoxSize[0];
       const h = Math.round(box ? box.blockSize : el.getBoundingClientRect().height);
       if (key && h > 0) remember(o.heights, key, h);
+      if (o.hooks.pressed()) return;
       if (o.hooks.following()) o.hooks.scrollBottom(false);
     });
     ro.observe(el);

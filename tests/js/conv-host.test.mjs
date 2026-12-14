@@ -23,7 +23,9 @@ stubWeb('core/util.js', LOG + 'export const esc = ' + esc + ';\n'
 stubWeb('harness/ask-md.js',
   'export function renderMd(s) { return "<p>" + String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</p>"; }\n'
   + 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
-  + 'export function attChipsHtml() { return ""; }\nexport function copyText() { return Promise.resolve(true); }\n');
+  + 'export function attChipsHtml() { return ""; }\nexport function copyText() { return Promise.resolve(true); }\n'
+  // 这里不做按块稳定：找顶层块给空的（永远只有还在长的那一块，整段重画）
+  + 'export const mdBlockStarts = () => [];\n');
 stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 stubWeb('harness/agentslot.js', 'export const lived = [];\nexport function setAgentLiveSink() {}\n'
   + 'export function agentLiveTo() { return true; }\n');

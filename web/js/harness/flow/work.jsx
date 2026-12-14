@@ -10,7 +10,7 @@ import { diffHtmlFor } from './diff.js';
 import { HEAVY_CHARS, icoSvg } from './kit.js';
 import { askAnswers, isAskTool, quietKey, quietSummary, segLive, summaryIcon, toolBrief, workSummary } from './toolmeta.js';
 import { durationText, rowElapsedMs, thinkDuration, thinkLine, thinkWord, toolStatusText } from './text.js';
-import { FlowCtx, Icon, MarkRow, STILL, useNow, useSource } from './bits.js';
+import { FlowCtx, Icon, MarkRow, STILL, useNow, usePress, useSource } from './bits.js';
 import { segOpen, toolOpen } from './viewmem.js';
 
 const ROLL_MS = 300;          // 摘要换行的滚动时长
@@ -67,6 +67,7 @@ export function ThinkSummary({ line, signal, still }) {
 /** 思考行：默认收起；头里写「正在思考」或「思考 + 持续了多久」，流出中跟着一行摘要；展开是纯文本的全文。 */
 export const ThinkRow = memo(function ThinkRow({ item, unit }) {
   const { vm, model, signal, still } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const open = vm.mem.think.has(item.row.rowId);
   // 被停的回合里流到一半的思考不再写「正在思考」：回合都停了，这一行不会再有定稿帧，行上的流出记号却还在
@@ -77,7 +78,7 @@ export const ThinkRow = memo(function ThinkRow({ item, unit }) {
   return (
     <div className={open ? 'fl-think open' : 'fl-think'} data-row={item.key}>
       <button type="button" className="fl-thead" data-fl-think={item.key}
-              onClick={() => vm.flip('think', item.row.rowId)}>
+              onClick={(e) => { press(e); vm.flip('think', item.row.rowId); }}>
         <Icon n="brain" />
         <span className={on ? 'fl-thword fl-flow' : 'fl-thword'}>{thinkWord(on)}</span>
         <span className="fl-thdur" hidden={on}>{on ? '' : thinkDuration(item.ms)}</span>
@@ -135,6 +136,7 @@ function segChars(seg) {
 /** 工作段：折叠头 + 摊开的条目。段收着、里面又有正在流出的思考时，头上的摘要跟着每一拍走。 */
 export const WorkSeg = memo(function WorkSeg({ seg, unit }) {
   const { vm, model, signal, still } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const open = segOpen(vm.mem, seg);
   // 摊开的时候头不带摘要（段里思考行自己的头上有），不用跟着逐字重画
@@ -142,7 +144,7 @@ export const WorkSeg = memo(function WorkSeg({ seg, unit }) {
   const h = headState(seg, unit);
   return (
     <div className={'fl-seg' + (open ? '' : ' closed') + (segChars(seg) > HEAVY_CHARS ? ' heavy' : '')} data-seg={seg.key}>
-      <button type="button" className="fl-seghead" data-fl-seg={seg.key} onClick={() => vm.toggle('open', seg.key)}>
+      <button type="button" className="fl-seghead" data-fl-seg={seg.key} onClick={(e) => { press(e); vm.toggle('open', seg.key); }}>
         <i dangerouslySetInnerHTML={{ __html: h.icon }} />
         <span className={h.flow ? 'fl-segword fl-flow' : 'fl-segword'}>{h.word}</span>
         {h.kind === 'think' ? (
@@ -186,6 +188,7 @@ export function WorkItem({ it, unit }) {
 /** 查阅统计组：一行汇总，展开是去重后的各行（同一个目标读了两遍只算一条）。 */
 export const GroupRow = memo(function GroupRow({ item, unit }) {
   const { vm } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const open = vm.mem.groups.has(item.key);
   const running = item.rows.some((x) => runningRow(x.row));
@@ -197,7 +200,7 @@ export const GroupRow = memo(function GroupRow({ item, unit }) {
   }
   return (
     <div className="fl-qgroup" data-row={item.key}>
-      <button type="button" className="fl-trow" data-fl-group={item.key} onClick={() => vm.flip('groups', item.key)}>
+      <button type="button" className="fl-trow" data-fl-group={item.key} onClick={(e) => { press(e); vm.flip('groups', item.key); }}>
         <Icon n="search" />
         <span className="fl-tname">查阅</span>
         <span className="fl-ttext">{quietSummary(item.rows)}</span>
@@ -213,6 +216,7 @@ export const GroupRow = memo(function GroupRow({ item, unit }) {
  *  行上的命令也跟着写全。 */
 export const ToolRow = memo(function ToolRow({ item, unit }) {
   const { vm, model, signal } = useContext(FlowCtx);
+  const press = usePress();
   useSource(vm.version);
   const row = item.row;
   const name = row.tool || '';
@@ -227,7 +231,7 @@ export const ToolRow = memo(function ToolRow({ item, unit }) {
   // 运行中由类别词的扫光表达，图标保持静态（照 ZCode：流式期间工具行多，一直转的图标长期占渲染资源）
   return (
     <div className={'fl-tool' + (running ? ' run' : '') + (fail ? ' fail' : '')} data-row={item.key}>
-      <button type="button" className="fl-trow" data-fl-tool={item.key} onClick={() => vm.toggle('tools', row.rowId)}>
+      <button type="button" className="fl-trow" data-fl-tool={item.key} onClick={(e) => { press(e); vm.toggle('tools', row.rowId); }}>
         <i dangerouslySetInnerHTML={{ __html: _hToolIcon(name) }} />
         <span className={running ? 'fl-tname fl-flow' : 'fl-tname'}>{b.word}</span>
         {b.source ? <span className="fl-tsrc">{b.source}</span> : null}

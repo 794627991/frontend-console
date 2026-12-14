@@ -395,6 +395,14 @@ html:root .fl-md {
 }
 html:root .fl-md > :first-child { margin-top: 0; }
 html:root .fl-md > :last-child { margin-bottom: 0; }
+/* 流出中的正文按块稳定：稳定下来的部分按容器接在前面，画上去就不再动，还在长的最后一块每拍重画。首尾归零落在整段的
+   头尾上——定稿换成整段渲染时这一块的高度、块与块之间的留白都不许变；容器自己不带留白、装稳定部分的那个不生成盒子，
+   相邻块的外边距照常折叠 */
+html:root .fl-md-done { display: contents; }
+html:root .fl-md-done > :first-child > :first-child,
+html:root .fl-md-done:empty + .fl-md-part > :first-child { margin-top: 0; }
+html:root .fl-md-done + .fl-md-part > :last-child,
+html:root .fl-md-done:last-child > :last-child > :last-child { margin-bottom: 0; }
 html:root .fl-md p { margin: 12px 0; }
 html:root .fl-md strong { font-weight: 600; }
 html:root .fl-md h1,

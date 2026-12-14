@@ -34,8 +34,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE_MODULES = os.path.join(ROOT, "tools", "js-tooling", "node_modules")
 HAS_NODE = bool(shutil.which("node"))
 # ESLint 要 node_modules（由用户 npm install，AI 不装）；下面的 node 单元测试只依赖
-# Node 内置模块——原先整条用例也被 node_modules 挡着，没装 eslint 的机器上这些
-# 行为测试一个都不跑（2026-11-30 自审 G-16）
+# Node 内置模块与进仓库的那份转译器（tools/js-tooling/vendor/esbuild），没装 eslint 的机器上照跑
 HAS_NODE_TOOLING = os.path.isdir(NODE_MODULES) and HAS_NODE
 needs_node = pytest.mark.skipif(not HAS_NODE, reason="本机没有 node")
 
@@ -655,6 +654,9 @@ NODE_TEST_FILES = [
     # 会话流的跟随状态（harness/flow/follow.js）：用户往上翻不跟随、翻回底部重新跟随、内容自己变高不算翻上去、
     # 滚轮与按键在滚动发生之前就撒手、贴底、销毁后摘监听。滚动容器与窗口换成假的。带变异对照
     "tests/js/follow.test.mjs",
+    # 用户点开的那颗按钮按在原位（harness/flow/ 的 press.js）：判挪不挪、跟不跟的纯函数，落到页面上的那一层，各处接线；
+    # 公共粘底标志只许跟随状态写。每条带变异对照
+    "tests/js/flow-press.test.mjs",
     # 会话流的测高与前插 / 取页的滚动判定（harness/flow/ 的 measure、scrolling）：高度记在节点自己带的回合号上
     # （往前取页后序号整体后移也不记错）、一批行重量的返回值、头一帧的位置怎么估、前插之后滚动位置只挪插进来的
     # 那一段、哪一行量出新高度要按住视口。带上超长会话的形态（一个回合一万四千像素、首屏从它中间截断）。带变异对照
@@ -712,6 +714,9 @@ NODE_TEST_FILES = [
     # 思考行、过程段的折叠头、用户气泡、正文行与操作栏、待办、子代理条目、被叫醒回合的标题头、分割线、空会话。
     # 每条带变异对照
     "tests/js/flow-turn.test.mjs",
+    # 流出中的正文按块稳定（harness/flow/ 的 mdstream.js）：用 vendor 的 Markdown-it 当解析器与渲染器，拼起来与整段渲染
+    # 一样（各种形态、几种步长、一拍跨几个块、没闭合的围栏、行尾、换了文本）；每条带变异对照
+    "tests/js/flow-md.test.mjs",
     # 会话流的宿主里不碰界面的两段（harness/flow/convhost.js 的 compactPaint 与时间线里的压缩提示行）：压缩开始 /
     # 结束时会话页的公共状态怎么置、「先压缩再切」的接力怎么交出去。时刻与定时器走 node 的 mock.timers，带变异对照
     "tests/js/conv-host.test.mjs",
@@ -748,7 +753,7 @@ def test_node_test_files_match_disk():
 
 @needs_node
 def test_node_unit_tests_pass():
-    """node 单元测试（纯函数）必须全绿。只依赖 Node 内置模块，不需要 node_modules。"""
+    """node 单元测试（纯函数）必须全绿。只依赖 Node 内置模块与进仓库的转译器，不需要 node_modules。"""
     files = NODE_TEST_FILES
     # 一个文件一次：Node 24 的 TAP 输出是扁平的（每条用例一行，不带文件名），
     # 几个文件一起跑分不清哪个文件跑了、哪个没跑

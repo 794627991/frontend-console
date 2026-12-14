@@ -28,7 +28,8 @@ stubWeb('harness/agentslot.js', [
 stubWeb('harness/v4paint.js', 'export function paintUsage() {}\nexport function paintSessionState() {}\n');
 // 子代理条目要的几个：Markdown 与图标在这里用不上，给空的
 stubWeb('harness/ask-md.js', 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
-  + 'export const copyText = () => Promise.resolve(true);\nexport const attChipsHtml = () => "";\nexport const renderMd = (s) => s;\n');
+  + 'export const copyText = () => Promise.resolve(true);\nexport const attChipsHtml = () => "";\nexport const renderMd = (s) => s;\n'
+  + 'export const mdBlockStarts = () => [];\n');
 stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 
 install();
@@ -41,7 +42,7 @@ const { FlowCtx } = await web('harness/flow/bits.js');
 const { AgentRow } = await web('harness/flow/items.js');
 const { agentStatus } = await web('harness/flow/toolmeta.js');
 const { viewMem } = await web('harness/flow/viewmem.js');
-const esbuild = (await import(pathToFileURL(path.join(projectRoot, 'tools', 'js-tooling', 'node_modules', 'esbuild', 'lib', 'main.js')).href)).default;
+const esbuild = await (await import(pathToFileURL(path.join(projectRoot, 'tools', 'web-build', 'esbuild.mjs')).href)).loadEsbuild(projectRoot);
 
 const T0 = 1790000000000;
 const read = (rel) => readWeb(rel).replace(/\r\n/g, '\n');
@@ -52,7 +53,7 @@ async function mutantOf(rel, from, to) {
   return loadSource(bad + '\n// ' + Math.random() + '\n', rel);
 }
 
-/** 同上，改的是 JSX 源：改坏之后走产品用的那个转译器（与 tools/web-build/build.mjs 同一份、同一组参数）。 */
+/** 同上，改的是 JSX 源：改坏之后走产品用的那个转译器（与 tools/web-build/build.mjs 同一个取法、同一组参数）。 */
 async function mutantJsx(rel, from, to) {
   const bad = mutant(read(rel), from, to);
   const { code } = await esbuild.transform(bad, { loader: 'jsx', jsx: 'automatic', format: 'esm', target: 'es2024', charset: 'utf8',
