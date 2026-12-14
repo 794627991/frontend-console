@@ -15,10 +15,10 @@
  *
  * 画法只有一种：React 组件树（flow/convhost.js）（用户拍板「全落地，不留回退」）。
  */
-import { esc } from '../core/util.js';
 import { refreshSidebar } from '../term/sidebar.js';
-import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgFlow, _hgInput, _hgQ, _hgRailEl, _hgScrollBottom, _hgTitleEl } from './state.js';
+import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgRailEl, _hgScrollBottom } from './state.js';
 import { _HG } from './base.js';
+import { harnessPerm, harnessTitle } from './uistate.js';
 import { _hgAskDismiss, _hgAskDockRestore } from './ask-md.js';
 import { setBusy } from './fx.js';
 import { V4Store } from './v4store.js';
@@ -30,7 +30,7 @@ import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registr
 import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen, agentHost, renderSideStatus } from './panel.js';
 import { _peerDesc, renderQueue, showWelcome } from './sessions.js';
 import { renderList } from './chatctl.js';
-import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chips.js';
+import { _hgSaveCwd } from './chips.js';
 
   // 子代理的档案：会话流的宿主把帧里子代理的起跑与终态交过来，落到档案、重画胶囊与侧栏（数据怎么落在
   // flow/agentfile.js，动档案表与窗格的入口由面板那一侧给，见 panel.js 的 agentHost）。子窗格的宿主问档案也走这儿
@@ -156,8 +156,7 @@ import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chip
         try { _hgAskDockRestore(''); } catch (e) {}
         try { showWelcome(); } catch (e) {}
       }
-      if (typeof _hgTitleEl !== 'undefined' && _hgTitleEl) _hgTitleEl.textContent = '新会话';
-      if (typeof _hgCwdEl !== 'undefined' && _hgCwdEl) _hgCwdEl.textContent = '';
+      _HG.title = '新会话'; _HG.hdrCwd = '';
       try { renderList(); } catch (e) {}
       try { renderQueue(); } catch (e) {}
       // 导轨跟着会话走：没有会话就没有刻度
@@ -186,46 +185,27 @@ import { _hgSaveCwd, permChipLabel, projChipLabel, thinkChipLabel } from './chip
       if (_HG.sessions[i] && _HG.sessions[i].sid === sid) { meta = _HG.sessions[i]; break; }
     var title = (meta && meta.title) || '会话';
     try {
-      if (typeof _hgTitleEl !== 'undefined' && _hgTitleEl) _hgTitleEl.textContent = title;
-      if (typeof _hgConn !== 'undefined' && _hgConn) {
-        _hgConn.meta.label = title;
-        _hgConn.meta.cwd = (meta && meta.cwd) || '';
-        var lb = _hgConn.tab && _hgConn.tab.querySelector('.label');
-        if (lb) lb.textContent = title;
-      }
+      if (_hgConn) _hgConn.meta.cwd = (meta && meta.cwd) || '';
+      harnessTitle(title);
       var sm = (meta && meta.model) || (_HG.models && _HG.models.default) || null;
-      if (sm && sm !== _HG.model) {
-        _HG.model = sm;
-        if (typeof _hgQ !== 'undefined' && _hgQ) {
-          var mEl = _hgQ('[data-hg-model]');
-          if (mEl) mEl.innerHTML = esc(sm) + ' ▾';
-        }
-      }
+      if (sm && sm !== _HG.model) _HG.model = sm;
       // （用户实锤「会话首条，不切会话的话工程路径显示不出来」）：
       // 新会话刚建时 _HG.sessions 里还没有这一条（refreshSessions 的异步
       // 往返没回来），meta=null → cwd 被画成空串，必须切走再切回才恢复。
       // ensureSession 手里有后端回的 j.cwd，用 cwdHint 兜住首帧。
       var mcwd = (meta && meta.cwd) || cwdHint || '';
-      if (typeof _hgCwdEl !== 'undefined' && _hgCwdEl)
-        _hgCwdEl.textContent = mcwd;
+      _HG.hdrCwd = mcwd;
       // 项目 chip 跟随会话 cwd（切回历史会话恢复该会话目录；v4 分流短路了
-      // 冷开路此段，不补这段 chip 会停在默认项目）
+      // 冷开路此段，不补这段 chip 会停在默认项目）——它看着界面状态里的 cwd 自己变
       if (mcwd) {
         _HG.cwd = mcwd;
         try { _hgSaveCwd(mcwd); } catch (e) {}
-        try { projChipLabel(); } catch (e) {}
       }
-      // 权限/思考档芯片随会话恢复（不补这段 chip 会显示上一会话的档位值）
+      // 权限/思考档随会话恢复（不补这段会显示上一会话的档位值）
       if (meta) {
-        if (meta.permission && meta.permission !== _HG.perm) {
-          _HG.perm = meta.permission;
-          try { permChipLabel(); } catch (e) {}
-        }
+        if (meta.permission && meta.permission !== _HG.perm) harnessPerm(meta.permission);
         var _st = meta.think || null;
-        if (_st !== _HG.thinkLv) {
-          _HG.thinkLv = _st;
-          try { thinkChipLabel(); } catch (e) {}
-        }
+        if (_st !== _HG.thinkLv) _HG.thinkLv = _st;
       }
       renderList();
       renderQueue();

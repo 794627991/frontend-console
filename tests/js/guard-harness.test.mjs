@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { web } from './helpers/load-web.mjs';
-import { cut, el, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
+import { cut, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
 
 const { guard } = await web('core/guard.js');
 
@@ -17,26 +17,25 @@ function applyModelRig(src) {
   const fns = cut(src, '  const _modelReq = guard();', '\n') + '\n' +
               cut(src, '  function applyModel(m, conn, retry) {', '\n  }\n');
   const fx = fakeFetch();                          // 每一趟 /api/harness/set_model
-  const chip = el('span');
   const HG = { model: '旧模型', sid: 's1', vendor: '', connBySid: {}, ctxWinBy: {}, ctxBadMaxBy: {}, modelBySid: {} };
   const banners = [];
   const overs = [];                                  // 「放不下窗口 → 先压缩再切」弹了几次
   const apply = run(fns, {
-    _HG: HG, guard, fetch: fx.fetch, esc: (s) => String(s),
+    _HG: HG, guard, fetch: fx.fetch,
     showBanner: (t) => banners.push(String(t)),
-    _hgQ: () => chip, _hgOverWindow: (...a) => overs.push(a), _hgDrawCtxRing() {}, _hgCtxPoll() {}, refreshSessions() {},
+    _hgOverWindow: (...a) => overs.push(a), _hgDrawCtxRing() {}, _hgCtxPoll() {}, refreshSessions() {},
     localStorage: { getItem: () => null, setItem() {} },
   }, 'return applyModel;');
-  return { fx, HG, banners, overs, apply: (m) => apply(m, '', false), chip: () => chip.innerHTML, model: () => HG.model,
-    paint: (t) => { chip.innerHTML = t; } };         // 切会话时别处把芯片改成本会话的模型
+  // 模型 chip 看着 _HG.model 画（composer/foot.jsx）：界面上显示的与会话用的是同一个值
+  return { fx, HG, banners, overs, apply: (m) => apply(m, '', false), model: () => HG.model };
 }
 const switched = (model) => ({ ok: true, conn: 'c-' + model, model });
 
-test('切模型：快速连切 A、B，A 的响应迟到——芯片和归属停在 B 上', async () => {
+test('切模型：快速连切 A、B，A 的响应迟到——模型和归属停在 B 上', async () => {
   const r = applyModelRig(readWeb('harness/chatctl.js'));
   r.apply('A'); r.apply('B');
   await r.fx.reply(1, switched('B'));
-  assert.equal(r.chip(), 'B ▾');
+  assert.equal(r.model(), 'B');
   assert.equal(r.HG.connBySid.s1, 'c-B');
   assert.equal(r.HG.modelBySid.s1, 'B');
   await r.fx.reply(0, switched('A'));
@@ -50,7 +49,7 @@ test('切模型：A 失败迟到——不回滚、不弹「切换模型失败」
   r.apply('A'); r.apply('B');
   await r.fx.reply(1, switched('B'));
   await r.fx.fail(0, new Error('网络断了'));
-  assert.equal(r.chip(), 'B ▾', 'A 那趟失败迟到：没有回滚');
+  assert.equal(r.model(), 'B', 'A 那趟失败迟到：没有回滚');
   assert.equal(r.banners.length, 0, 'A 那趟失败迟到：没有弹提示');
 });
 
@@ -58,31 +57,29 @@ test('切模型：B 失败——照常回滚到 A 并提示；被拒且放不下
   const r = applyModelRig(readWeb('harness/chatctl.js'));
   r.apply('A');
   await r.fx.reply(0, switched('A'));
-  assert.equal(r.chip(), 'A ▾');
+  assert.equal(r.model(), 'A');
   r.apply('B');
   await r.fx.reply(1, { ok: false, err: '放不下目标窗口' });
-  assert.equal(r.chip(), 'A ▾', '最新那次失败：回滚到切换前的');
   assert.equal(r.model(), 'A');
   assert.equal(r.banners.some((t) => t.includes('放不下目标窗口')), true, '最新那次失败：照常提示');
   r.apply('C');
   await r.fx.reply(2, { ok: false, over: true, err: '上下文放不下' });
-  assert.equal(r.chip(), 'A ▾', '要先压缩：同样回滚');
+  assert.equal(r.model(), 'A', '要先压缩：同样回滚');
   assert.equal(r.banners.some((t) => t.includes('切换模型失败')), false);
 });
 
-/** 等结果的这会儿切到了别的会话：眼前的芯片、模型、方案都成了乙会话的。 */
+/** 等结果的这会儿切到了别的会话：眼前的模型、方案都成了乙会话的。 */
 function switchedAway(r) {
-  r.HG.sid = 's2'; r.HG.model = '乙会话的模型'; r.HG.vendor = '乙家的'; r.paint('乙会话的模型 ▾');
+  r.HG.sid = 's2'; r.HG.model = '乙会话的模型'; r.HG.vendor = '乙家的';
 }
 
-test('切模型：等结果的这会儿切到了别的会话、这次失败了——眼前会话的芯片与方案不动，只提示一声', async () => {
+test('切模型：等结果的这会儿切到了别的会话、这次失败了——眼前会话的模型与方案不动，只提示一声', async () => {
   const r = applyModelRig(readWeb('harness/chatctl.js'));
   r.apply('A');
   await tick();
   switchedAway(r);
   await r.fx.reply(0, { ok: false, err: '后端拒了' });
-  assert.equal(r.chip(), '乙会话的模型 ▾', '眼前会话的芯片没被回滚成别的会话的模型');
-  assert.equal(r.model(), '乙会话的模型');
+  assert.equal(r.model(), '乙会话的模型', '眼前会话的模型没被回滚成别的会话的');
   assert.equal(r.HG.vendor, '乙家的', '方案也没被改掉');
   assert.deepEqual(r.banners, ['后端拒了（那个会话仍用 旧模型）'], '结果照说，但说清是「那个会话」');
   assert.equal(r.overs.length, 0, '不弹「先压缩再切」——它会去压缩眼前这个会话');
@@ -92,12 +89,12 @@ test('切模型：等结果的这会儿切到了别的会话、这次失败了�
   await tick();
   switchedAway(net);
   await net.fx.fail(0, new Error('网络断了'));
-  assert.equal(net.chip(), '乙会话的模型 ▾', '网络异常那一路同样不动');
+  assert.equal(net.model(), '乙会话的模型', '网络异常那一路同样不动');
   assert.equal(net.HG.vendor, '乙家的');
   assert.deepEqual(net.banners, ['切换模型失败（那个会话仍用 旧模型）']);
 });
 
-test('对照（变异）：切走了会话也回滚——眼前那个会话的芯片与方案被改成别的会话的', async () => {
+test('对照（变异）：切走了会话也回滚——眼前那个会话的模型与方案被改成别的会话的', async () => {
   const src = readWeb('harness/chatctl.js');
   const THEN = "            if (_HG.sid !== msid) {\n" +
     "              showBanner((j.err || '切换模型失败') + '（那个会话仍用 ' + (prev || '默认') + '）', 3500, true);\n" +
@@ -108,7 +105,7 @@ test('对照（变异）：切走了会话也回滚——眼前那个会话的�
   await tick();
   switchedAway(r);
   await r.fx.reply(0, { ok: false, err: '后端拒了' });
-  assert.equal(r.chip(), '旧模型 ▾', '变异体：乙会话的芯片被改成了甲会话的旧模型');
+  assert.equal(r.model(), '旧模型', '变异体：乙会话的模型被改成了甲会话的旧模型');
   assert.equal(r.HG.vendor, '', '变异体：方案也被改掉了——乙会话下一条消息会按错的那家发');
   const o = applyModelRig(mutant(mutant(src, THEN, ''), CATCH, ''));
   o.apply('A');
@@ -208,7 +205,7 @@ const MODEL_CATCH = "        .catch(() => {\n          if (!_modelReq.live(mine)
 const QUEUE_STALE = "        if (!j.ok || !_qSyncReq.live(mine) || _HG.sid !== sid) return;";
 const REG_STALE = "      return (!j || !j.ok || _HG.sid !== sid || !_regSyncReq.live(mine)) ? null : j;";
 
-test('对照（变异）：切模型不认过期——A 的响应迟到把芯片和归属改回 A；A 失败迟到把 B 回滚', async () => {
+test('对照（变异）：切模型不认过期——A 的响应迟到把模型和归属改回 A；A 失败迟到把 B 回滚', async () => {
   const src = readWeb('harness/chatctl.js');
   const a = applyModelRig(mutant(mutant(src, MODEL_THEN, '          if (!j.ok) {'), MODEL_CATCH, '        .catch(() => {'));
   a.apply('A'); a.apply('B');
@@ -221,8 +218,7 @@ test('对照（变异）：切模型不认过期——A 的响应迟到把芯片
   b.apply('A'); b.apply('B');
   await b.fx.reply(1, switched('B'));
   await b.fx.fail(0, new Error('网络断了'));
-  assert.equal(b.chip(), '旧模型 ▾', '变异体：A 那趟失败迟到把芯片回滚到了 A 切换之前的值');
-  assert.equal(b.model(), '旧模型', '变异体：界面显示的模型和会话实际在用的对不上了');
+  assert.equal(b.model(), '旧模型', '变异体：A 那趟失败迟到把会话在用的模型回滚到了 A 切换之前的值');
   assert.equal(b.banners.some((t) => t === '切换模型失败'), true, '变异体：还弹了失败提示');
 });
 

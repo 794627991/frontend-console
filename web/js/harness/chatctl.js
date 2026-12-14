@@ -3,17 +3,18 @@
 import { ICO } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
-import { _hgAskDockEl, _hgConn, _hgCwdEl, _hgFlow, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
-  _hgSearchEl, _hgTitleEl, _hgWrap } from './state.js';
+import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
+  _hgSearchEl, _hgWrap } from './state.js';
 import { _HG, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
+import { harnessTitle } from './uistate.js';
 import { _hgAskDismiss } from './ask-md.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
 import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
 import { _subEnd } from './subpane.js';
-import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderAtts, renderOverlay } from './input-fx.js';
-import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels, projChipLabel } from './chips.js';
+import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
+import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
 import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
@@ -82,24 +83,14 @@ import { guard } from '../core/guard.js';
     }).join('');
     _hgListEl.innerHTML = html || '<div class="hg-list-empty">暂无会话</div>';
     // （用户实锤「完全新开的会话，左上角会话显示不对」）：新会话首条
-    // 消息后端派生标题，侧栏列表已显示真名，而头部/连接 tab 还停在占位
+    // 消息后端派生标题，侧栏列表已显示真名，而顶栏/连接 tab 还停在占位
     // （ensureSession 先写「新会话」，v4PaintHeader 在 sessions 刷新前拿
     // 不到 meta 落「会话」——此后无人回填）。列表每次渲染就地纠偏：当前
-    // 会话标题与头部不同步时，头部+连接 tab 一并刷（v4PaintHeader 标题段
-    // 的等价逻辑，不整头重画避免模型/目录 chip 抖动）
+    // 会话的标题写进顶栏状态，顶栏+连接 tab 跟着换（值没变仓库不通知，
+    // 这里不用自己比）
     try {
       const _cur = (_HG.sessions || []).find(s => s && s.sid === _HG.sid);
-      const _t = _cur && _cur.title;
-      if (_t && typeof _hgTitleEl !== 'undefined' && _hgTitleEl
-          && _hgTitleEl.textContent !== _t) {
-        _hgTitleEl.textContent = _t;
-        if (typeof _hgConn !== 'undefined' && _hgConn) {
-          _hgConn.meta = _hgConn.meta || {};
-          _hgConn.meta.label = _t;
-          const lb = _hgConn.tab && _hgConn.tab.querySelector('.label');
-          if (lb) lb.textContent = _t;
-        }
-      }
+      if (_cur && _cur.title) harnessTitle(_cur.title);
     } catch (_) {}
     // Agent Teams：会话列表变了，标题行的成员 tab 条跟着对（成员的忙闲、
     // 有没有成员）。列表每次重画（10 秒轮询 / 搜索 / 删除）之后都对一次
@@ -111,7 +102,7 @@ import { guard } from '../core/guard.js';
     // 「点新建会话，打开的还是串口控制台Pro，不对」）。发消息时 cwd 为空
     // 即开在默认 ~；chip 回显「选择项目」。切回历史会话仍跟随恢复该会话的
     // 项目；localStorage 的 hg-last-cwd 不动，留给下次启动恢复。
-    if (_HG.cwd) { _HG.cwd = null; projChipLabel(); }
+    if (_HG.cwd) _HG.cwd = null;
   }
   // 模型名和方案名的配对校准（用户实锤「已经指定了模型却不让用」）：
   // 模型 chip 的名字与 _HG.vendor（它属于哪一家）必须成对下发——只带名字不带方案时，
@@ -156,7 +147,7 @@ import { guard } from '../core/guard.js';
       // 而不是卡在报错里让用户手动重选。
       if (j.err && j.err.includes('目录不存在') && _HG.cwd) {
         showBanner('上次的项目目录已不存在：' + _HG.cwd, 3500, true);
-        _HG.cwd = null; _hgSaveCwd(null); projChipLabel();
+        _HG.cwd = null; _hgSaveCwd(null);
         return _hgSessionNew();     // 重试是新的一趟，不经在途标记——此刻在途的就是自己
       }
       // 经指令总线发 open_settings（settings.js 登记处理者）——对话域不直接
@@ -172,8 +163,7 @@ import { guard } from '../core/guard.js';
     // 后端只在唯一命中时才认——它回了方案名就记下，免得下条消息重选）
     _HG.vendor = j.conn || _HG.vendor || '';
     (_HG.connBySid || (_HG.connBySid = {}))[j.sid] = _HG.vendor;
-    _hgTitleEl.textContent = '新会话';
-    _hgCwdEl.textContent = (j.cwd || '').split(/[\\/]/).pop() || '~';
+    harnessTitle('新会话');
     // 把后端回的 cwd 一并传给 v4——此刻 _HG.sessions 还没刷新到本
     // 会话，v4PaintHeader 查不到 meta 会把工程路径画成空白
     V4Main.switch(j.sid, false, j.cwd);
@@ -197,7 +187,7 @@ import { guard } from '../core/guard.js';
     }
     if (atts && atts.length) {
       if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);
-      else { _HG.atts = atts.concat(_HG.atts); renderAtts(); }
+      else _HG.atts = atts.concat(_HG.atts);
     }
   }
   async function dispatch(text, images, files, restoreInput, atts) {
@@ -375,10 +365,7 @@ import { guard } from '../core/guard.js';
     // 历史保留，重试代理不重启。放不下目标窗口时后端回 409 over——先压缩再切
     const prev = _HG.model;
     const mine = _modelReq.claim();
-    const chip = _hgQ('[data-hg-model]');
-    const setChip = (mm) => { chip.innerHTML = esc(mm || '默认') + ' ▾'; };   // 纯值形态（切模型路径不带图标）
     _HG.model = m;
-    setChip(m);
     // 发起时的会话 id：回调返回可能已过了数百毫秒~数秒（后端 kill+revive），
     // 用户可能已切到别的会话，那时读 _HG.sid 会误删新会话的缓存
     const msid = _HG.sid;
@@ -398,7 +385,7 @@ import { guard } from '../core/guard.js';
               showBanner((j.err || '切换模型失败') + '（那个会话仍用 ' + (prev || '默认') + '）', 3500, true);
               return;
             }
-            _HG.model = prev; setChip(prev);   // 回滚：芯片如实反映会话模型
+            _HG.model = prev;   // 回滚：模型 chip 如实反映会话模型（它看这个状态）
             _HG.vendor = prevConn;
             if (j.over) { _hgOverWindow(j, prev, retry); return; }
             showBanner((j.err || '切换模型失败') + '（仍用 ' + (prev || '默认') + '）', 3500, true);
@@ -447,7 +434,7 @@ import { guard } from '../core/guard.js';
         .catch(() => {
           if (!_modelReq.live(mine)) return;     // 之后又切过：这次的结果作废
           if (_HG.sid !== msid) { showBanner('切换模型失败（那个会话仍用 ' + (prev || '默认') + '）', 3000, true); return; }
-          _HG.model = prev; setChip(prev); _HG.vendor = prevConn; showBanner('切换模型失败', 3000, true);
+          _HG.model = prev; _HG.vendor = prevConn; showBanner('切换模型失败', 3000, true);
         });
     } else { _HG.vendor = conn || ''; showBanner('模型 ' + m + ' 将用于新会话', 2200); }
   }

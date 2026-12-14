@@ -29,7 +29,7 @@ stubWeb('harness/ask-md.js',
   + 'export const _codeLazyEnhance = () => {};\nexport const codeBlockEnhance = () => {};\n'
   + "export function attChipsHtml() { return ''; }\nexport function copyText() { return Promise.resolve(true); }\n");
 stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
-stubWeb('harness/fx.js', 'export const acts = [];\nexport const _hgCtxKey = (sid) => "ctx:" + sid;\nexport function actWord(w) { acts.push(w); }\n');
+stubWeb('harness/fx.js', 'export const _hgCtxKey = (sid) => "ctx:" + sid;\n');
 stubWeb('harness/agentslot.js', [
   'export const lived = [];',
   'export let sink = null;',

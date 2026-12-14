@@ -11,7 +11,7 @@
 //     最近调用（最多 20 条、新的在上、失败的那条带 fail 类）
 //   · 脏检查：数据没变不重建列表
 //   · 子页签「工具 / 最近调用」切换
-//   · 输入卡上那颗钮的运行状态：运行中 / 未运行 / 状态未知三态
+//   · 输入卡「MCP」钮的运行状态：运行中 / 未运行 / 状态未知三态，写进界面状态（钮由 React 画）
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -94,13 +94,14 @@ function fakePop() {
   return p;
 }
 
-function setup({ reply, hasPop = true, chips = [] } = {}) {
+function setup({ reply, hasPop = true, wrap = { isConnected: true } } = {}) {
   htmlWrites = 0;
   const calls = { fetch: [], intervals: [], cleared: [] };
   let pop = hasPop ? fakePop() : null;
   const ctx = {
     document: { querySelector: (sel) => (sel === '.hg-pop.mcp' ? pop : null) },
-    ICO16: { plug: '<svg>plug</svg>', plugOff: '<svg>plug-off</svg>' },
+    // 按钮状态写进界面状态（base.js 的 _HG.mcpOn），面板根节点在不在看 _hgWrap（state.js）
+    _HG: {}, _hgWrap: wrap,
     // 与 util.js 的同名实现同口径（& < > " '）——桩放宽会在生产转义更多时假绿
     esc: (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
       .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'),
@@ -127,7 +128,6 @@ function setup({ reply, hasPop = true, chips = [] } = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(CODE, ctx);
-  ctx.__chips = chips;
   return { ctx, calls, pop: () => pop, run: (code) => vm.runInContext(code, ctx) };
 }
 
@@ -295,41 +295,54 @@ test('窄窗口：弹层比输入卡宽时以视口为界，不被推到右边�
   assert.equal(h.pop().style.left, '41px');  // 320 - 279
 });
 
-// ---- 输入卡上那颗钮的运行状态 ----
+// ---- 输入卡「MCP」钮的运行状态 ----
+// 这一拍只写界面状态里的 mcpOn（true 在 / false 不在 / null 还不知道）；钮上的图标、弱化、提示由 composer/foot.jsx
+// 按它画（tests/js/composer.test.mjs 钉着三态各自的样子）。不去页面上找那颗钮：它是 React 挂载之后才有的，
+// 建面板那一刻的刷新找不到。
 
-function chip() { return fakeEl('button'); }
+const STATE_LINE = '_HG.mcpOn = (j && j.ok) ? !!j.backend_url : null;';
 
-test('按钮状态：运行中用插头图标，未运行换断开并弱化', async () => {
+test('按钮状态：后端运行中记成 true，未运行记成 false', async () => {
   let reply = DATA;
-  const c1 = chip(), c2 = chip();
-  const h = setup({ reply: () => reply, chips: [c1, c2] });
-  // mcpStateRefresh 用 document.querySelectorAll 找按钮
-  h.ctx.document.querySelectorAll = (sel) => (sel === '[data-hg-mcp]' ? h.ctx.__chips : []);
+  const h = setup({ reply: () => reply });
+  assert.equal(h.ctx._HG.mcpOn, undefined, '还没刷新过：没有这个状态');
   await h.run('mcpStateRefresh()');
-  assert.equal(c1.innerHTML, '<svg>plug</svg>');
-  assert.ok(!c1.classList.contains('off'));
-  assert.match(c1.title, /后端运行中/);
-  assert.equal(c2.innerHTML, '<svg>plug</svg>');
+  assert.deepEqual([h.ctx._HG.mcpOn, h.calls.fetch], [true, ['/api/ai/mcp_info']]);
   reply = { ok: true, backend_url: '' };
   await h.run('mcpStateRefresh()');
-  assert.equal(c1.innerHTML, '<svg>plug-off</svg>');
-  assert.ok(c1.classList.contains('off'));
-  assert.match(c1.title, /后端未运行/);
+  assert.equal(h.ctx._HG.mcpOn, false, '应答是好的、后端地址空着：未运行');
+  // 两头对接：这里写的键就是组件读的键
+  assert.ok(SRC.includes(STATE_LINE));
+  assert.match(read('web/js/harness/composer/foot.jsx'), /useUi\(store, 'mcpOn'\)/);
 });
 
-test('按钮状态：没取到状态时写「状态未知」，不冒充「未运行」', async () => {
-  const c = chip();
-  const h = setup({ reply: () => { throw new Error('net'); }, chips: [c] });
-  h.ctx.document.querySelectorAll = () => [c];
-  await h.run('mcpStateRefresh()');
-  assert.ok(c.classList.contains('off'));
-  assert.match(c.title, /状态未知/);
-  assert.doesNotMatch(c.title, /未运行/);
+test('按钮状态：没取到状态时记成 null——界面标成弱化、提示写「状态未知」，不冒充「未运行」', async () => {
+  for (const reply of [() => { throw new Error('net'); }, () => ({ ok: false }), () => null]) {
+    const h = setup({ reply });
+    await h.run('mcpStateRefresh()');
+    assert.equal(h.ctx._HG.mcpOn, null, '取不到就是不知道');
+  }
+  // 对照（变异）：取不到状态记成「未运行」
+  const bad = setup({ reply: () => null });
+  assert.ok(CODE.includes(STATE_LINE), '对照的基准串过时了');
+  vm.runInContext(cutFn('async function mcpStateRefresh()').replace(STATE_LINE, STATE_LINE.replace(': null;', ': false;')), bad.ctx);
+  await bad.run('mcpStateRefresh()');
+  assert.equal(bad.ctx._HG.mcpOn, false, '变异体：网络断了也说后端没在跑');
 });
 
-test('按钮状态：harness tab 不在（没有那颗钮）就不发请求', async () => {
-  const h = setup({ reply: () => DATA });
-  h.ctx.document.querySelectorAll = () => [];
+test('按钮状态：harness tab 不在（面板根节点已从页面上摘掉）就不发请求、不动状态', async () => {
+  const h = setup({ reply: () => DATA, wrap: { isConnected: false } });
+  h.ctx._HG.mcpOn = false;
   await h.run('mcpStateRefresh()');
-  assert.equal(h.calls.fetch.length, 0);
+  assert.deepEqual([h.calls.fetch.length, h.ctx._HG.mcpOn], [0, false]);
+  h.ctx._hgWrap = null;
+  await h.run('mcpStateRefresh()');
+  assert.equal(h.calls.fetch.length, 0, '面板还没建出来时也不发');
+  // 对照（变异）：不看面板在不在
+  const bad = setup({ reply: () => DATA, wrap: { isConnected: false } });
+  const guard = 'if (!_hgWrap || !_hgWrap.isConnected) return;';
+  assert.ok(SRC.includes(guard), '对照的基准串过时了');
+  vm.runInContext(cutFn('async function mcpStateRefresh()').replace(guard, ''), bad.ctx);
+  await bad.run('mcpStateRefresh()');
+  assert.equal(bad.calls.fetch.length, 1, '变异体：tab 不在也去问后端');
 });

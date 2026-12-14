@@ -21,6 +21,8 @@ const SUB = read('web/js/harness/subpane.js');
 const CHAT = read('web/js/harness/chatctl.js');
 const SESS = read('web/js/harness/sessions.js');
 const MAIN = read('web/js/harness/main.js');
+const FOOT = read('web/js/harness/composer/foot.jsx');
+const UPPER = read('web/js/harness/composer/upper.jsx');
 const UTIL = read('web/js/core/util.js');
 const { dragable } = await web('core/drag.js');
 const { guard } = await web('core/guard.js');
@@ -428,13 +430,16 @@ test('分屏伪 tab 的四个接缝：常量、伪 tab 判据、宽度档位、t
 });
 
 test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶层只声明', () => {
-  for (const frag of ['<div class="hg-mtabs" data-hg-mtabs style="display:none"></div>',
-                      'data-hg-team title="团队：开" style="display:none"',
-                      '<span class="hg-member-tag" data-hg-membertag style="display:none"></span>']) {
-    assert.ok(MAIN.includes(frag), 'main.js 的模板里找不到：' + frag);
-  }
-  // teamOf 也从这里走：@ 候选下拉要知道当前会话在团队里的位置（见 team-direct.test.mjs）
-  assert.match(MAIN, /import \{ teamMount, teamOf \} from '\.\/teampanel\.js';/);
+  assert.ok(MAIN.includes('<div class="hg-mtabs" data-hg-mtabs style="display:none"></div>'), 'main.js 的模板里找不到成员 tab 条');
+  // 成员说明在输入卡的头里（React 画的）：有没有、写什么看 _HG.memberTag；「回负责人」的点击经 composerMount 交进去
+  assert.match(UPPER, /\{tag \? \(\n\s+<span className="hg-member-tag" data-hg-membertag onClick=\{on\.memberBack\}/);
+  assert.match(MAIN, /\n\s+memberBack: \(\) => teamBack\(\),\n/);
+  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamToggle \} from '\.\/teampanel\.js';/);
+  // 团队开关按钮在底部一行里（React 画的）：有没有、开还是关看 _HG.teamBtn
+  assert.match(FOOT, /\{teamBtn \? \(\n\s+<button className=\{'hg-chip hg-chip-ico' \+ \(teamBtn\.off \? ' off' : ''\)\} data-hg-team title=\{teamBtn\.tip\}/);
+  // teamOf 也从这里走：@ 候选下拉要知道当前会话在团队里的位置（见 team-direct.test.mjs）；
+  // 团队开关的点击经 composerMount 交给那颗钮
+  assert.match(MAIN, /\n\s+team: \(\) => teamToggle\(\),\n/);
   assert.match(MAIN, /\n  teamMount\(\);\n/, '面板 DOM 就位后布线');
   // 顶层只声明：登记伪 tab 重建、布线都在函数里（缩进两格），不在模块顶层。
   // 允许的顶层行：import（含续行）、注释（// 与 /* * */）、const / let / function、
@@ -466,12 +471,9 @@ test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶�
     'if \\(_T\\.vis\\) document\\.removeEventListener\\(\'visibilitychange\', _T\\.vis\\);\\n' +
     '  _T\\.vis = \\(\\) => \\{ if \\(!document\\.hidden && _T\\.sc && _paneShown\\(\\)\\) _poll\\(\\); \\};\\n' +
     '  document\\.addEventListener\\(\'visibilitychange\', _T\\.vis\\);'));
-  // 成员会话不忙时的发送键：样式置灰（harness.css）之外，辅助技术也要听到它不可用
-  assert.match(paint, new RegExp(
-    'const noSend = member && !_HG\\.busy;\\n' +
-    '    _hgSendBtn\\.setAttribute\\(\'aria-disabled\', noSend \\? \'true\' : \'false\'\\);\\n' +
-    '    if \\(noSend\\) _hgSendBtn\\.title = TEAM_MEMBER_NO_SEND;\\n' +
-    '    else if \\(_hgSendBtn\\.title === TEAM_MEMBER_NO_SEND\\) _hgSendBtn\\.title = \'发送（Enter）\';'));
+  // 发送键怎么画（成员会话不忙时置灰，提示与辅助技术那一层）看 _HG.teamMember：组件按它和忙闲派生（composer/foot.jsx）
+  assert.match(paint, /const member = t\.role === 'member';\n  d\.card\.classList\.toggle\('hg-team-member', member\);\n  if \(_hgInput\) _hgInput\.disabled = member;\n  \/\/ [^\n]*\n  \/\/ [^\n]*\n  _HG\.teamMember = member;\n/);
+  assert.ok(!/_hgSendBtn/.test(TEAM), '发送键不再由这里直接改：旧引用会写到已经不在页面上的节点');
   // 看着面板切到同团队的另一个会话：面板跟过去（切到别的团队不跟）
   assert.match(paint, /const follow = !!\(fromSwitch && _T\.reopen && t\.root === _T\.root\);\n  _T\.reopen = false;\n/,
                '先比后更缓存的 root，标记只消费一次');
@@ -481,8 +483,7 @@ test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶�
   const stop = cutFn(TEAM, 'function _stopPoll()');
   assert.match(stop, /_T\.reopen = _paneShown\(\) && _sub\.active === _SUB_TEAM;\n  if \(_T\.reopen\) setTimeout\(\(\) => \{ _T\.reopen = false; \}, 0\);/,
                '清场那一刻正被看着才记；关 tab 那条路没人消费，下一个宏任务作废');
-  // 接口：只导出四个
-  assert.match(TEAM, /export \{ teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND \};\s*$/);
+  assert.match(TEAM, /export \{ teamBack, teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND \};\s*$/);
 });
 
 test('左栏不列成员会话；列表每次重画、切会话之后都刷一次成员 tab 条', () => {
@@ -561,7 +562,8 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
     'dispatch：会话号定下来之后、发请求之前（拿要发的那个会话判）');
   assert.equal(dispatchFn.split('if (sendRefusedByTeam(sid)) return false;').length, 2, '只拦一次');
   assert.match(CHAT, /export \{ send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen \};/);
-  assert.match(TEAM, /const TEAM_MEMBER_NO_SEND = '[^']*负责人[^']*';/);
+  assert.match(TEAM, /import \{ _HG, _hDrawerName, TEAM_MEMBER_NO_SEND \} from '\.\/base\.js';\n/);
+  assert.match(read('web/js/harness/base.js'), /const TEAM_MEMBER_NO_SEND = '[^']*负责人[^']*';/);
 
   // 鼠标这一侧：底栏整排置灰（⋯ 菜单里的「添加附件」「截图标注」也在内），发送键只在不忙时置灰
   const CSS = read('web/style/harness.css');
@@ -572,7 +574,31 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
     assert.ok(grey[0].includes('.hg-input-card.hg-team-member .hg-chip[' + sel + ']'), '置灰清单缺 ' + sel);
   assert.match(CSS, /\.hg-input-card\.hg-team-member \.hg-send:not\(\.stop\) \{ opacity: \.45; pointer-events: none; \}/);
   assert.ok(!/\.hg-input-card\.hg-team-member \.hg-send \{/.test(CSS), '成员干活时的发送键是「停止」，不能置灰');
-  assert.match(MAIN, /_hgSendBtn\.onclick = \(\) => \{ _HG\.busy \? stopGen\(\) : send\(\); \};/);
+  assert.match(MAIN, /composerMount\(_hgWrap, \{\n\s+send: \(\) => \{ _HG\.busy \? stopGen\(\) : send\(\); \},\n/);
+});
+
+test('团队开关按钮怎么画归 _HG.teamBtn：负责人会话上有；自己把团队关了的，切回去也留着；teamMount 不去找那颗钮', () => {
+  const paint = cutFn(TEAM, 'function teamPaint(fromSwitch)');
+  const line = /(_HG\.teamBtn = [^\n]+;)/.exec(paint);
+  assert.ok(line, 'teamPaint 里找不到写 _HG.teamBtn 的那一行');
+  const ON = '开着的提示', OFF = '关着的提示';
+  const derive = new Function('t', 'TEAM_OFF_TIP', 'TEAM_ON_TIP', '_HG', line[1] + '\nreturn _HG.teamBtn;');
+  const o = {};
+  assert.deepEqual(derive({ role: 'lead', off: false }, OFF, ON, o), { off: false, tip: ON }, '负责人会话：有钮，开着');
+  assert.deepEqual(derive({ role: 'lead', off: true }, OFF, ON, o), { off: true, tip: OFF }, '自己关了团队：有钮，弱化');
+  assert.deepEqual(derive({ role: 'member', off: true }, OFF, ON, o), { off: true, tip: OFF }, '关着团队的成员会话：也留着');
+  assert.equal(derive({ role: 'member', off: false }, OFF, ON, o), null, '其余会话：没有这颗钮');
+  // 对照（变异）：谁都画
+  const cond = "t.role === 'lead' || t.off";
+  assert.ok(line[1].includes(cond), '对照的基准串过时了');
+  const all = new Function('t', 'TEAM_OFF_TIP', 'TEAM_ON_TIP', '_HG', line[1].replace(cond, 'true') + '\nreturn _HG.teamBtn;');
+  assert.notEqual(all({ role: 'member', off: false }, OFF, ON, o), null, '变异体：成员会话上也有开关');
+  // teamMount 不再去找那颗钮与成员说明：它们是 React 挂载之后才有的，建面板那一刻还不在（查不到会让整个布线被跳过）
+  const mount = cutFn(TEAM, 'function teamMount()').replace(/\/\/[^\n]*/g, '');
+  assert.ok(!mount.includes("querySelector('[data-hg-team]')") && !/\bd\.btn\b/.test(mount), '还在找团队开关按钮');
+  assert.ok(!/\bd\.tag\b/.test(TEAM), 'teampanel.js 不再直接改成员说明那个节点');
+  assert.match(paint, /_HG\.memberTag = member \? _memberTagHtml\(t\.cur, t\.leadItem\) : '';/);
+  assert.match(mount, /if \(!d\.mtabs \|\| !d\.top \|\| !d\.card\) \{ _T\.dom = null; return; \}/);
 });
 
 test('团队开关：关的时候有成员在干活要先确认，再带 force 重发', () => {

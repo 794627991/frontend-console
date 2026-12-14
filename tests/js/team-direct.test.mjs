@@ -595,7 +595,7 @@ test('真跑：点「查看完整过程」切到成员的会话；点「展开�
 function loadMention(fx) {
   const ctx = { _hgInput: fx.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: fx.el,
     _HG: fx.hg, fetch: (...a) => fx.fetch(...a), rosterPosts: (...a) => fx.rosterPosts(...a), esc,
-    renderOverlay: (t) => fx.calls.push(['overlay', t]), requestAnimationFrame: (fn) => fn(),
+    renderOverlay: (t) => fx.calls.push(['overlay', t]), nextFrame: (fn) => fn(),
     _HG_MENTION_FILES: [] };
   const fns = ['function closeMention() {', 'function updateMention(team) {', 'function renderMention(loading) {',
     'function handleMentionKey(e) {', 'function selectMention(it) {'].map((h) => cutFn(INPUT, h)).join('\n');

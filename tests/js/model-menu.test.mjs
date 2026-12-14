@@ -183,9 +183,11 @@ test('菜单与徽章确实在用这几条判据（不是另写一套）', () =>
 test('变橙的那条线全应用只有一份：圆环、容量卡、胶囊、侧栏详情都调 _hgWarnPct，不再写死 80', () => {
   const fx = read('web/js/harness/fx.js'), pn = read('web/js/harness/panel.js');
   // 四处都带上当前会话的压缩基准（_HG.compactBase）：方案自己设了压缩阈值的，预警线跟着落
-  assert.ok(fx.indexOf("const warnAt = _hgWarnPct(ctxMax, _HG.compactBase);") >= 0);
-  assert.ok(fx.indexOf(": pctBand >= warnAt ? 'var(--neon-orange, #d29922)'") >= 0);
-  assert.ok(fx.indexOf("!noUsed && pctBand >= warnAt") >= 0);
+  // 圆环的那一份在 composer/model.js（圆环是 React 画的）：压缩线由组件从界面状态里取出来交给它
+  const model = read('web/js/harness/composer/model.js'), foot = read('web/js/harness/composer/foot.jsx');
+  assert.ok(model.indexOf("const warnAt = _hgWarnPct(max, base);") >= 0);
+  assert.ok(model.indexOf("warn: full && band >= warnAt,") >= 0);
+  assert.ok(foot.indexOf("const base = useUi(store, 'compactBase');") >= 0 && foot.indexOf("ringView(ring, base)") >= 0);
   assert.ok(fx.indexOf(": pctBand >= _hgWarnPct(max, _HG.compactBase) ? 'var(--neon-orange, #d29922)'") >= 0);
   assert.ok(pn.indexOf("ctxWarn = Math.round(_p) >= _hgWarnPct(mx, _HG.compactBase);") >= 0);
   assert.ok(pn.indexOf("warn = Math.round(_p2) >= _hgWarnPct(mx, _HG.compactBase);") >= 0);

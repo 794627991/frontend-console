@@ -3,8 +3,6 @@
  * 这些是会话页自己的状态，跟消息流怎么画无关，所以单独成一份：消息流的渲染层共用它，换了画法这些
  * 状态的处理不跟着走。只读投影（store 上的快照与增量补丁），不碰消息流的 DOM；压缩怎么提示由
  * 调用方给。 */
-import { esc } from '../core/util.js';
-import { _hgQ } from './state.js';
 import { _HG } from './base.js';
 import { askDone, askRender } from './ask-md.js';
 import { _hgCtxKey, _hgDrawCtxRing, setBusy } from './fx.js';
@@ -54,22 +52,17 @@ export function paintUsage(store, patch, isSub) {
   }
   var _rr = _hgDrawCtxRing;
   if (_rr && _HG.ctxRing) {
-    // 真值锚先于 _rr 取——_hgDrawCtxRing 会把入参
-    // used 无条件写回 _HG.ctxRing，故先取真值再画，备忘只记真值。
     // ctxLive=0（网关不给 assistant usage）时回落上一帧环值
     var _tru = live > 0 ? live : _HG.ctxRing.used;
     // 真值锚同样要过同一阈值：live=0 时取的是上一帧的环值，若那帧已被
     // 累计口径污染过，这里会把坏值一直当锚传下去
     if (!(_tru > 0) || (_bm > 0 && _tru > _bm)) _tru = 0;
-    var base = _tru;
-    // （用户定调）：圆环只画真值 base，不叠 est——估值要下一轮才
-    // 成为 input，CLI 压缩判定也只看真实 input，叠上去会虚高（427K 显示
-    // 成 96%）。est 只在容量卡下方以旁注显示。
-    try { _rr(base, _HG.ctxRing.max); } catch (e) {}
-    // 分母未知时 _rr 走清环分支（ctxRing 变 {0,0}），此时**不能**把真值
-    // 留在 used 里：会形成「圆环空 / 备忘录有值」的分叉，容量卡、下一拍
-    // 真值锚都会拿这个没有分母的值去算，画出假的 100% 红条
-    _HG.ctxRing.used = (_HG.ctxRing.max > 0) ? _tru : 0;
+    // （用户定调）：圆环只画真值，不叠 est——估值要下一轮才成为 input，
+    // CLI 压缩判定也只看真实 input，叠上去会虚高（427K 显示成 96%）。
+    // est 只在容量卡下方以旁注显示。分母未知时它写回的是 { used: 0, max: 0 }：
+    // 真值不留在一个没有分母的环里——容量卡、下一拍真值锚都会拿那个值去算，
+    // 画出假的 100% 红条
+    try { _rr(_tru, _HG.ctxRing.max); } catch (e) {}
   }
 }
 
@@ -110,12 +103,6 @@ export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
     var rq = renderQueue;
     if (rq) { try { rq(); } catch (e) {} }
   }
-  if (patch.model) {
-    _HG.model = patch.model;
-    var q = (typeof _hgQ !== 'undefined') ? _hgQ : null;
-    var chip = q ? q('[data-hg-model]') : null;
-    // 模型名来自投影/转写派生文本，必须转义（同字段 v4main/chatctl 都走 esc）。
-    if (chip) chip.innerHTML = esc(String(patch.model)) + ' ▾';
-  }
+  if (patch.model) _HG.model = patch.model;
   if (typeof patch.compacting === 'boolean' && compaction) compaction(patch.compacting, patch.compactT0);
 }

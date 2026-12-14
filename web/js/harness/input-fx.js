@@ -1,14 +1,18 @@
-// harness input-fx.js：输入卡的 @ 提及下拉、附件条、文件上传与通用弹层 openPop。
+// harness input-fx.js：输入卡的 @ 提及下拉、附件上传与通用弹层 openPop。附件条怎么画归 composer/upper.jsx，
+// 这里只往界面状态里写。
 import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
-import { _hgAttsEl, _hgConn, _hgInput, _hgMentionEl, _hgOverlayEl, _hgWrap } from './state.js';
+import { raf } from '../core/raf.js';
+import { tabSignal } from '../core/tabs.js';
+import { _hgConn, _hgInput, _hgMentionEl, _hgOverlayEl, _hgWrap } from './state.js';
 import { _HARNESS_IMG_EXT, _HG } from './base.js';
-import { openLightbox } from './ask-md.js';
 import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,
   rosterNames, rosterPosts } from './teamdirect.js';
 import { guard } from '../core/guard.js';
   const _HG_MENTION_FILES = [];   // 已引用路径（overlay 高亮用）
   let _hgTeam = null;             // 上一次输入事件带来的团队位置：高亮层标「会被送达的 @ 记号」要用
+  // 等渲染帧走公共件（挂在标签页的销毁信号上）：面板没了那一帧就不排了，不去动已经拆掉的输入框
+  const nextFrame = (fn) => raf(fn, _hgConn ? tabSignal(_hgConn) : undefined);
   function _hgMentionReset() {
     _HG_MENTION_FILES.length = 0;
     _hgTeam = null;               // 换了会话：上个会话的团队位置不能带过来
@@ -110,7 +114,7 @@ import { guard } from '../core/guard.js';
       closeMention();
       renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键
       _hgInput.focus();
-      requestAnimationFrame(() => _hgInput.setSelectionRange(got.caret, got.caret));
+      nextFrame(() => _hgInput.setSelectionRange(got.caret, got.caret));
       return;
     }
     const f = it;
@@ -123,7 +127,7 @@ import { guard } from '../core/guard.js';
     if (!_HG_MENTION_FILES.includes(f.path)) _HG_MENTION_FILES.push(f.path);
     closeMention();
     _hgInput.focus();
-    requestAnimationFrame(() => _hgInput.setSelectionRange(caret, caret));
+    nextFrame(() => _hgInput.setSelectionRange(caret, caret));
     renderOverlay(_hgInput.value);
   }
   /** 这句话里会被送达的 @ 记号在原文里的位置。只有团队开着的负责人的输入框里才标——别处
@@ -160,32 +164,7 @@ import { guard } from '../core/guard.js';
     }
     _hgOverlayEl.innerHTML = html + files(text.slice(at));
   }
-  function _attUrl(a) {
-    // （用户实锤「拖拽进来的图片无法点击预览」）：拖拽附件的 path 是磁盘
-    // 绝对路径（桌面/任意盘），按 basename 查上传目录必 404——按 path 整
-    // 路径回源（后端 harness_file 白名单已扩图片扩展名任意路径）；上传/
-    // 贴图附件同为绝对路径，命中各自白名单。
-    const p = String(a.path || '');
-    return '/api/harness/file?' + (/[\\/]/.test(p)
-      ? 'path=' + encodeURIComponent(p)
-      : 'name=' + encodeURIComponent(p));
-  }
-  function renderAtts() {
-    // 面板未构建时跳过（早期切换竞态；与 closeMention/renderMention 同款）
-    if (!_hgAttsEl) return;
-    if (!_HG.atts.length) { _hgAttsEl.style.display = 'none'; _hgAttsEl.innerHTML = ''; return; }
-    _hgAttsEl.style.display = 'flex';
-    _hgAttsEl.innerHTML = _HG.atts.map((a, i) => {
-      const url = a.isImg ? _attUrl(a) : '';
-      return `<span class="hg-att-chip">` + (a.isImg
-        ? `<img class="hg-att-thumb" src="${esc(url)}" alt="" title="${esc(a.name)}" data-img="${esc(url)}" onerror="this.style.display='none'">`
-        : `<span class="hg-att-ico">${ICO16.file}</span>`) +
-        `<span class="hg-att-name" title="${esc(a.name)}">${esc(a.name)}</span>` +
-        `<button class="hg-att-x" data-i="${i}" title="移除">✕</button></span>`;
-    }).join('');
-    _hgAttsEl.querySelectorAll('[data-img]').forEach(t => t.onclick = () => openLightbox(t.dataset.img));
-  }
-  function clearAtts() { _HG.atts = []; renderAtts(); }
+  function clearAtts() { _HG.atts = []; }   // 整个换一份：界面状态里的数组改内容必须换引用
   // 在途的上传。贴图、选文件之后立刻回车是常事：发送前要等它传完，不然这条消息发出去时
   // 不带这个附件，它留到下一条。几批同时在传时等最后一批传完。
   // 批数与「传完的那一下」放在同一个对象里：有在途就一定带着一个还没完成的等待点——
@@ -220,7 +199,7 @@ import { guard } from '../core/guard.js';
         if (!j.ok) { showBanner(`上传「${f.name}」失败：${j.err}`, 3000, true); continue; }
         const att = {name: j.name, path: j.path, size: j.size, isImg: _HARNESS_IMG_EXT.test(j.name)};
         if (sid0 && _HG.sid !== sid0) (_HG.attsBy[sid0] || (_HG.attsBy[sid0] = [])).push(att);
-        else { _HG.atts.push(att); renderAtts(); }
+        else _HG.atts = _HG.atts.concat(att);   // 同上：不就地 push
       } catch(e) { showBanner(`上传「${f.name}」失败：${e}`, 3000, true); }
     }
   }
@@ -256,5 +235,5 @@ import { guard } from '../core/guard.js';
     return p;
   }
 
-export { _hgMentionReset, clearAtts, closeMention, closePop, handleMentionKey, openPop, renderAtts, renderOverlay };
+export { _hgMentionReset, clearAtts, closeMention, closePop, handleMentionKey, openPop, renderOverlay };
 export { attsUploaded, attsUploading, selectMention, updateMention, uploadFiles };

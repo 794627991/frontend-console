@@ -721,6 +721,18 @@ NODE_TEST_FILES = [
     # 子智能体目录里点一行（harness/subpane.js 的 _subDirRowClick）：有真身的直接回放、幻影档案走解析漏斗、档案
     # 缺了的去重开、在跑的各走各的路、回放档的条目按档上记的真身开。从源码里切出来真跑，每条带变异对照
     "tests/js/sub-dir-click.test.mjs",
+    # 状态仓库（web/js/core/store.js）：改状态只有 set 一个口且是浅合并、哪个键的值没变就不算改（不换快照、不通知）、
+    # 换了就换一份新的而旧快照留着、订阅者抛错不拖垮同批其余的、这一趟通知到谁不随订阅者在回调里的增减而变、认销毁
+    # 信号。直接按 ES 模块加载真的它来测，每条带变异对照
+    "tests/js/core-store.test.mjs",
+    # 顶栏（harness/composer/topbar.jsx）与它盯着的界面状态（harness/base.js 的 _UI、_HG 上受管的字段）：受管字段读写都落到
+    # 仓库、值没变不算改、没受管的字段照旧是普通属性；左块（项目目录、标题）与右块（状态词）画出来是什么样，
+    # data-hg-* 与类名逐个钉住。组件渲染成 HTML 串，每条带变异对照
+    "tests/js/topbar.test.mjs",
+    # 输入卡底部一行里交给 React 画的那些（harness/composer/foot.jsx 的发送 / 停止键）：忙 / 闲 × 是不是成员会话四种样
+    # 子（stop 类、提示、aria-disabled）、图标与 data-hg-*；置灰的样式、槽不占盒子；底部一行里没有活动条（早已看不见，
+    # 随元素与定时器一起删）。接线读源码钉住，每条带变异对照；真实页面上的点击在超大会话探针的实时趟里
+    "tests/js/composer.test.mjs",
 ]
 
 

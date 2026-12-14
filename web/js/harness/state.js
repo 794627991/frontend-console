@@ -11,26 +11,18 @@ let _hgJumpBtm;   // 一键跳底浮动钮
 let _hgRailEl;   // 回合导航轨
 let _hgInput;
 let _hgAskDockEl;   // ask 面板 dock 容器
-let _hgStateEl;
 let _hgCostEl;
-let _hgSendBtn;
-let _hgTitleEl;
-let _hgCwdEl;
-let _hgAttsEl;
 let _hgListEl;
 let _hgSearchEl;
 let _hgFileEl;
 let _hgOverlayEl;
 let _hgMentionEl;
-let _hgActEl;
 let _hgScrollBottom;
 let _codeIO;
 let _hgLeftNearBottom;
 let _hgCtxInFlight;
 let _hgCtxPollPending;   // 在途期间被请求的补跑（applyModel 立即拉取不被吞）
 let queueEl;
-let quoteEl;
-let quoteBodyEl;
 let qDrag;
 let dynEl;              // 动态页伪 tab（_subDynOpen 懒建赋值；未建=null）
 let _dynRaf;
@@ -55,14 +47,11 @@ let _subX;
 // 出现在逗号表达式 / if 条件里时，表达式的值不受影响。
 export function set__codeIO(v) { _codeIO = v; return v; }
 export function set__dynRaf(v) { _dynRaf = v; return v; }
-export function set__hgActEl(v) { _hgActEl = v; return v; }
 export function set__hgAskDockEl(v) { _hgAskDockEl = v; return v; }
-export function set__hgAttsEl(v) { _hgAttsEl = v; return v; }
 export function set__hgConn(v) { _hgConn = v; return v; }
 export function set__hgCostEl(v) { _hgCostEl = v; return v; }
 export function set__hgCtxInFlight(v) { _hgCtxInFlight = v; return v; }
 export function set__hgCtxPollPending(v) { _hgCtxPollPending = v; return v; }
-export function set__hgCwdEl(v) { _hgCwdEl = v; return v; }
 export function set__hgFileEl(v) { _hgFileEl = v; return v; }
 export function set__hgFlow(v) { _hgFlow = v; return v; }
 export function set__hgInput(v) { _hgInput = v; return v; }
@@ -75,9 +64,6 @@ export function set__hgQ(v) { _hgQ = v; return v; }
 export function set__hgRailEl(v) { _hgRailEl = v; return v; }
 export function set__hgScrollBottom(v) { _hgScrollBottom = v; return v; }
 export function set__hgSearchEl(v) { _hgSearchEl = v; return v; }
-export function set__hgSendBtn(v) { _hgSendBtn = v; return v; }
-export function set__hgStateEl(v) { _hgStateEl = v; return v; }
-export function set__hgTitleEl(v) { _hgTitleEl = v; return v; }
 export function set__hgWrap(v) { _hgWrap = v; return v; }
 export function set__subBodyEl(v) { _subBodyEl = v; return v; }
 export function set__subPaneEl(v) { _subPaneEl = v; return v; }
@@ -87,12 +73,9 @@ export function set__subX(v) { _subX = v; return v; }
 export function set_dynEl(v) { dynEl = v; return v; }
 export function set_qDrag(v) { qDrag = v; return v; }
 export function set_queueEl(v) { queueEl = v; return v; }
-export function set_quoteBodyEl(v) { quoteBodyEl = v; return v; }
-export function set_quoteEl(v) { quoteEl = v; return v; }
 
-export { _hgHasHistory, isNearBottom, _codeIO, _dynRaf, _hgActEl, _hgAskDockEl };
-export { _hgAttsEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgCwdEl, _hgFileEl, _hgFlow };
+export { _hgHasHistory, isNearBottom, _codeIO, _dynRaf, _hgAskDockEl };
+export { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgFileEl, _hgFlow };
 export { _hgInput, _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl };
-export { _hgScrollBottom, _hgSearchEl, _hgSendBtn, _hgStateEl, _hgTitleEl, _hgWrap };
+export { _hgScrollBottom, _hgSearchEl, _hgWrap };
 export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl };
-export { quoteBodyEl, quoteEl };

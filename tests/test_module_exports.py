@@ -175,7 +175,7 @@ def test_mcp_popup_functions_are_imported():
     exp = set(r["graph"]["js/harness/mcp-pop.js"]["exports"])
     assert need <= exp, "mcp-pop.js 的导出里缺 %r：%r" % (sorted(need - exp), sorted(exp))
     main = open(os.path.join(WEB, "js", "harness", "main.js"), encoding="utf-8").read()
-    assert "mcpPopOpen(e.currentTarget);" in main and "mcpPopOpen(_hgMoreBtn);" in main
+    assert "mcp: (el) => mcpPopOpen(el)," in main, "交给 composerMount 的那张表里没有 MCP 弹层"
     # 子串断言挡不住回潮：`window.mcpPopOpen(e.currentTarget);` 也包含上面那个子串
     # （2026-12-03 对抗审计 D，M14——HEAD 版钉的是完整语句，改写成子串反而更弱）。
     # 这里显式钉反向；AST 层由 windowExportRef（读 window.<导出名>）拦

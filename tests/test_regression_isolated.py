@@ -447,6 +447,52 @@ def test_conversation_survives_switching_tabs_away_and_back(tmp_path):
     assert said and any(p in said for p in bad["problems"]), bad["problems"]
 
 
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_header_is_painted_by_the_composer_components(tmp_path):
+    """变异自检（沙箱副本）：顶栏的标题、项目目录、状态词是 React 组件画的（composer/topbar.jsx），挂在模板留的两个槽里。
+    副本是与真实页面一样的完整页面：三样都画出来、排在同一行里，标题是兜底的「会话」；把标题那一个节点从组件里拿掉，
+    探针必须报出「顶栏的标题没画出来」。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    h = good["measured"].get("header") or {}
+    assert h["title"]["text"] == "会话" and h["h"] <= bp.MAX_HEADER_PX, h
+    js = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "topbar.js")
+    with open(js, encoding="utf-8", newline="") as f:
+        text = f.read()
+    line = '/* @__PURE__ */ jsx("span", { className: "hg-title", "data-hg-title": true, children: title })'
+    assert text.count(line) == 1, "顶栏组件里标题那一个节点不在了，这个对照失效了"
+    with open(js, "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace(line, "null"))
+    bad = bp.probe(root=str(tmp_path))
+    assert bad["ok"] is False and any("顶栏的标题没画出来" in p for p in bad["problems"]), bad["problems"]
+    assert all(p.startswith("顶栏的标题没画出来") for p in bad["problems"]), bad["problems"]
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_ctx_ring_is_painted_from_the_ui_state(tmp_path):
+    """变异自检（沙箱副本）：输入卡底部一行的上下文圆环是 React 组件画的（composer/foot.jsx），数据是界面状态里的
+    ctxRing。探针的页面给不出会话的窗口，圆环只该有底轨。把底轨那一个节点从组件里拿掉，探针必须报出「里面没有底轨」。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    r = good["measured"].get("ring") or {}
+    assert r.get("there") and r.get("track") and not r.get("pct") and not r.get("warn"), r
+    js = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "foot.js")
+    with open(js, encoding="utf-8", newline="") as f:
+        text = f.read()
+    track = ('/* @__PURE__ */ jsx("circle", { cx: "12", cy: "12", r: "10", fill: "none", '
+             'stroke: "var(--border)", strokeWidth: "3" })')
+    assert text.count(track) == 1, "圆环组件里底轨那一个节点不在了，这个对照失效了"
+    with open(js, "w", encoding="utf-8", newline="") as f:
+        f.write(text.replace(track, "null"))
+    bad = bp.probe(root=str(tmp_path))
+    assert bad["ok"] is False and any("里面没有底轨" in p for p in bad["problems"]), bad["problems"]
+    assert all(p.startswith("上下文圆环画出来了，可里面没有底轨") for p in bad["problems"]), bad["problems"]
+
+
 def test_sub_form_follows_the_subagent_feed_rules():
     """把全量投影翻成子代理形态的那个桩（big_probe._sub_form，探针的子窗格趟喂的就是它），拿一份小样本核规则，
     不依赖浏览器：哪些行不进行流、怎么截断、哪一条开一轮、最后一轮没输出的不进这一份、结论不另补。"""
@@ -786,3 +832,125 @@ def test_boot_failures_sorts_each_kind_of_report():
     assert any(e.startswith("Failed to load module script") for e in mod), mod
     assert not any("flow.css" in e for e in mod), mod
     assert f([{"method": "Page.loadEventFired", "params": {}}]) == ([], [])      # 对照：没有失败的事件两样都空
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_first_screen_is_read_the_moment_the_timeline_appears(tmp_path, monkeypatch):
+    """首屏那一组读数（投影只有尾部一窗）取自时间线刚出现在页面上的那一刻，不靠定时器轮询。变异自检（沙箱副本）：
+    slowpoll 把轮询间隔拉到 SLOW_POLL_MS 毫秒——那时开头被截断的回合早已自动补齐，读数必须仍是观察器取的那一份、仍是
+    尾部一窗；再把观察器拿掉，同一个现场下探针必须报出「首屏的读数不是在时间线出现的那一刻取的」，并且读到的就是
+    「首屏 + 一页」（间隔必须够长：轮询醒来时补页一定已经接上，不能看它恰好醒在补页之前还是之后）。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    slow = bp.probe(fault=("slowpoll",), root=str(tmp_path))
+    assert slow["ok"], slow["problems"]
+    m = slow["measured"]
+    assert m["firstReadBy"] == "mutation", m["firstReadBy"]
+    assert (m["first"]["proj"], m["first"]["from"]) == (slow["shape"]["tail"], slow["shape"]["tail0"]), m["first"]
+    eye = "watching.observe(host, { childList: true, subtree: true });"
+    assert bp._DRIVE.count(eye) == 1, "探针里盯消息区的那一只观察器不在了，这个对照失效了"
+    drive = bp._drive
+    # 首屏那一趟不指定剧本（用探针自己的 _DRIVE）：换成拿掉观察器的那一份；别的趟各自指定了剧本，原样
+    monkeypatch.setattr(bp, "_drive",
+                        lambda s, cfg, mode, problems, d=None: drive(s, cfg, mode, problems,
+                                                                      bp._DRIVE.replace(eye, "") if d is None else d))
+    bad = bp.probe(fault=("slowpoll",), root=str(tmp_path))
+    assert bad["ok"] is False, bad["problems"]
+    assert any("不是在时间线出现的那一刻取的" in p for p in bad["problems"]), bad["problems"]
+    assert any("应该是尾部一窗" in p for p in bad["problems"]), bad["problems"]
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_bottom_row_is_painted_by_the_composer_component(tmp_path):
+    """变异自检（沙箱副本）：输入卡的底部一行整行是 React 组件画的（composer/foot.jsx），挂在模板留的那一个槽里。
+    副本是与真实页面一样的完整页面：⋯、各颗钮、圆环、思考、模型、发送按顺序都是这一行的直接子元素；把模型 chip
+    从组件里拿掉，探针必须报出「模型没画出来」与顺序不对。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    f = good["measured"].get("foot") or {}
+    assert f.get("order") == bp.FOOT_ORDER and f["model"]["text"] == "模型 ▾" and f["think"]["text"] == "默认 ▾", f
+    js = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "foot.js")
+    with open(js, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    chip = '/* @__PURE__ */ jsx("button", { className: "hg-chip", "data-hg-model": true, '
+    assert text.count(chip) == 1, "底部一行组件里模型 chip 不在了，这个对照失效了"
+    with open(js, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text.replace(chip, "null && " + chip))
+    bad = bp.probe(root=str(tmp_path))
+    assert bad["ok"] is False and any("底部一行的模型没画出来" in p for p in bad["problems"]), bad["problems"]
+    assert any("底部一行从左到右是" in p for p in bad["problems"]), bad["problems"]
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_more_menu_opens_and_closes_on_the_real_page(tmp_path):
+    """变异自检（沙箱副本）：⋯ 菜单（输入卡底部一行的窄屏收纳）是 React 组件自己的开合状态。副本是与真实页面一样的
+    完整页面：挤窄之后点 ⋯ 开出七项，再点、点外面、变宽都收起，点「权限」弹层贴着 ⋯。只拿掉「点外面关闭」的那一只
+    监听，探针必须报出那一句；再拿掉「变宽就收起」那一条，必须报出那一句。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    x = good["measured"].get("menu") or {}
+    assert (x.get("opened") or {}).get("items") == bp.MENU_ITEMS, x
+    assert (x.get("pop") or {}).get("there") and x.get("popGone"), x
+    js = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "foot.js")
+    with open(js, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    eye = '    document.addEventListener("click", outside);\n'
+    wide = "if (!narrow) setMoreOpen(false);"
+    assert text.count(eye) == 1 and text.count(wide) == 1, "菜单的关闭逻辑不在了，这个对照失效了"
+    for line, instead, said in ((eye, "", "点了菜单外面之后菜单还开着"),
+                                (wide, wide.replace("if (!narrow)", "if (false)"),
+                                 "菜单开着的时候输入卡变宽了，菜单没收起来")):
+        assert line != instead
+        with open(js, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text.replace(line, instead))
+        bad = bp.probe(root=str(tmp_path))
+        assert bad["ok"] is False and any(said in p for p in bad["problems"]), (said, bad["problems"])
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_composer_upper_is_painted_by_the_composer_components(tmp_path):
+    """变异自检（沙箱副本）：输入卡的头（项目目录 chip、成员说明）、附件条、引用条是 React 组件画的
+    （composer/upper.jsx），挂在模板留的三个槽里。副本是与真实页面一样的完整页面：项目 chip 写着「选择项目 ▾」，
+    成员说明、附件条、引用条不画；把项目 chip 找节点用的名字改掉，探针必须报出「项目 chip 没画出来」。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    u = good["measured"].get("upper") or {}
+    assert (u.get("proj") or {}).get("text") == "选择项目 ▾" and not u.get("tag") and not u.get("atts"), u
+    js = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "upper.js")
+    with open(js, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    chip = '"data-hg-proj": true,'
+    assert text.count(chip) == 1, "输入卡头的组件里项目 chip 不在了，这个对照失效了"
+    with open(js, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text.replace(chip, '"data-hg-proj-x": true,'))
+    bad = bp.probe(root=str(tmp_path))
+    assert bad["ok"] is False and any("项目 chip 没画出来" in p for p in bad["problems"]), bad["problems"]
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_composer_roots_do_not_push_the_first_timeline_behind_the_leading_fill(tmp_path):
+    """变异自检（沙箱副本）：顶栏与输入卡的 React 根初次挂载同步做（composer/host.js 的 flushSync），调度器里没有排在
+    会话流前面的任务。现场要「页面就绪后紧接着切会话、代码还没热」：同一个进程里跑的第二遍起才是（第一遍页面就绪得
+    晚，首屏那段躲开了长任务），所以先空跑一遍再跑被测的两遍。副本带着同步挂载时探针全绿；拿掉同步（交回调度器：
+    与会话流的初次挂载同优先级、排在它前面，长任务之后一个个渲染，会话流的订阅被推到开头那一页补页的回包之后），
+    探针必须报出「首屏投影是 260 行」。"""
+    _full_web_copy(tmp_path)
+    bp = _load("big_probe.py")
+    assert bp.probe(root=str(tmp_path))["ok"], "空跑的那一遍探针自己红了"
+    good = bp.probe(root=str(tmp_path))
+    assert good["ok"], good["problems"]
+    host = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "host.js")
+    with open(host, encoding="utf-8", newline="") as fh:
+        text = fh.read()
+    imp, wrap = "import { flushSync } from 'react-dom';", "flushSync(() => root.render("
+    assert text.count(imp) == 1 and text.count(wrap) == 1 and text.count("root.render(") == 1, "同步挂载不在了，这个对照失效了"
+    with open(host, "w", encoding="utf-8", newline="") as fh:
+        fh.write(text.replace(imp, "const flushSync = (fn) => fn();"))
+    bad = bp.probe(root=str(tmp_path))
+    assert bad["ok"] is False and any("首屏投影是" in p for p in bad["problems"]), bad["problems"]

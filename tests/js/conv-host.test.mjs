@@ -27,8 +27,7 @@ stubWeb('harness/ask-md.js',
 stubWeb('harness/teamdirect.js', 'export const renderTeamDirect = () => {};\nexport const renderTeamReply = () => {};\n');
 stubWeb('harness/agentslot.js', 'export const lived = [];\nexport function setAgentLiveSink() {}\n'
   + 'export function agentLiveTo() { return true; }\n');
-stubWeb('harness/fx.js', LOG + 'export const _hgCtxKey = (sid) => "ctx:" + sid;\n'
-  + 'export function actWord(w) { globalThis.__hostLog.push(["actWord", w]); }\n');
+stubWeb('harness/fx.js', LOG + 'export const _hgCtxKey = (sid) => "ctx:" + sid;\n');
 stubWeb('harness/v4paint.js', 'export const paintSessionState = () => {};\nexport const paintUsage = () => {};\n');
 
 install();
@@ -96,7 +95,7 @@ test('压缩开始：记下哪个会话在压、起点、规模（照存量里�
   assert.equal(m4.calls[0][1], undefined, '对照自己失效了：起点有了');
 });
 
-test('压缩结束：公共状态收起、活动词清掉、弹一句带用时的完成提示，并报给视图收掉提示行；没在压缩时收到结束只报视图', async (t) => {
+test('压缩结束：公共状态收起、弹一句带用时的完成提示，并报给视图收掉提示行；没在压缩时收到结束只报视图', async (t) => {
   const timers = clock(t, T0);
   const m = fresh();
   const on = compactPaint(m, new AbortController().signal);
@@ -104,9 +103,9 @@ test('压缩结束：公共状态收起、活动词清掉、弹一句带用时�
   timers.setTime(T0 + 65000);
   on(false);
   assert.deepEqual([_HG.compacting, _HG.compactSid], [false, null]);
-  assert.deepEqual(log(), [['actWord', null], ['banner', '上下文压缩完成 · 用时 1 分 5 秒', 3000]]);
+  assert.deepEqual(log(), [['banner', '上下文压缩完成 · 用时 1 分 5 秒', 3000]]);
   assert.deepEqual(m.calls, [[true, T0, 0], [false, T0, 0]]);
-  // 没在压缩时又收到结束：不弹提示、不清活动词，只把「没在压缩」报给视图
+  // 没在压缩时又收到结束：不弹提示，只把「没在压缩」报给视图
   log().length = 0;
   on(false);
   assert.deepEqual([log(), m.calls.length], [[], 3]);
@@ -117,7 +116,7 @@ test('压缩结束：公共状态收起、活动词清掉、弹一句带用时�
   on2(true, T0);
   timers.setTime(T0 + 65000);
   on2(false);
-  assert.equal(log()[1][1], '上下文压缩完成', '对照自己失效了：带上了用时');
+  assert.equal(log()[0][1], '上下文压缩完成', '对照自己失效了：带上了用时');
 });
 
 // ---- 「先压缩再切」的接力 ----

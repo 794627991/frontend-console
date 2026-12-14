@@ -1,14 +1,13 @@
-// harness fx.js：活动条、上下文容量环/容量卡、busy 态与输入态派生。
-import { _hgActEl, _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgSendBtn,
-  _hgStateEl, set__hgCtxInFlight, set__hgCtxPollPending } from './state.js';
+// harness fx.js：活动计时、上下文容量环/容量卡、忙闲与输入态派生。
+import { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, set__hgCostEl, set__hgCtxInFlight,
+  set__hgCtxPollPending } from './state.js';
 import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
-import { _hgFmtDur } from './duration.js';
 import { _hgQueueSync, queuePump } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
-  const _ACT_WORDS = ['思考中', '处理中', '分析中', '执行中', '检索中', '推理中'];
+  // 活动计时的起点。胶囊与面板的秒表每拍从它算，这里不走定时器
   function actStart(sinceMs) {
-    if (_HG.activity) {
-      // （用户实锤「bash 执行中计时每 5s 归零」）：活动条已在场时
+    if (_HG.actStart) {
+      // （用户实锤「bash 执行中计时每 5s 归零」）：已经在计时的时候
       // 只接受「更早的事实起点」纠偏（切会话恢复/自愈带 busy_since），
       // 不带起点的重复 setBusy(true)（事件流竞态补亮等）绝不重置计时——
       // 重置起点会让 5s 自愈轮询一碰就归零
@@ -18,37 +17,8 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
     // 计时起点优先用后端的 busy_since——切会话回来/自愈纠偏时
     // 不能从「现在」重新计时（用户实锤：执行中切走再切回，计时被清 0）
     _HG.actStart = sinceMs || Date.now();
-    _actWordIdx = 0;
-    _hgActEl.style.display = 'inline-flex';
-    _hgActEl.innerHTML = `<span class="hg-act-dot"></span><span class="hg-act-word" data-hg-aw>思考中</span><span class="hg-act-t" data-hg-act-t>0s</span>`;
-    _HG.activity = {
-      verb: setInterval(() => {
-        // 压缩等特殊状态（actWord 设的 hg-act-special）词固定不轮换
-        // ——4s 轮换会把「正在压缩上下文…」顶掉，用户实测只显示一瞬。
-        const w = _hgActEl.querySelector('[data-hg-aw]');
-        if (!w || w.classList.contains('hg-act-special')) return;
-        _actWordIdx = (_actWordIdx + 1) % _ACT_WORDS.length;
-        w.textContent = _ACT_WORDS[_actWordIdx];
-      }, 4000),
-      tick: setInterval(() => {
-        const t = _hgActEl.querySelector('[data-hg-act-t]');
-        if (t) t.textContent = _hgFmtDur((Date.now() - _HG.actStart) / 1000);
-      }, 1000),
-    };
   }
-  function actStop() {
-    if (!_HG.activity) return;
-    clearInterval(_HG.activity.verb); clearInterval(_HG.activity.tick);
-    _HG.activity = null;
-    _hgActEl.style.display = 'none';
-  }
-  function actWord(word) {
-    if (!_hgActEl || _hgActEl.style.display === 'none') return;
-    const w = _hgActEl.querySelector('[data-hg-aw]');
-    if (!w) return;
-    if (word) { w.textContent = word; w.classList.add('hg-act-special'); }
-    else { w.textContent = _ACT_WORDS[_actWordIdx]; w.classList.remove('hg-act-special'); }
-  }
+  function actStop() { _HG.actStart = 0; }
   const _HG_CTX_FALLBACK = 256000;
   function _hgCtxKey(sid) { return 'hg-ctx:' + sid; }
   // 记忆落账唯一出口。侧栏胶囊（panel.js）与容量卡详情直接读 hg-ctx，只重画
@@ -192,59 +162,22 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
       _hgCtxSave(sid, showUsed, authWin, effBad, mname || (v && v.model) || '');
     }
   }
-  function _hgDrawCtxRing(used, ctxMax, note) {
-    // 分母未知（applyModel 作废旧分母后等 /ctx）：不画百分比。若退回按名字
-    // 猜的 256K 顶上去，settings 500K 会话的 400K 会画成 100% 红条，且实时链
-    // 会把这个假分母当 ctxRing.max 继续用
-    if (!(ctxMax > 0)) {
-      _hgCostEl.innerHTML =
-        `<svg class="hg-ctx-ring" viewBox="0 0 24 24">` +
-        `<circle cx="12" cy="12" r="10" fill="none" stroke="var(--border)" stroke-width="3"/></svg>`;
-      _hgCostEl.classList.remove('warn');
-      _HG.ctxRing = { used: 0, max: 0 };
-      _hgDynDirty();
-      if (!_hgCostEl._hgCtxCardBound) _hgCtxCardBind();
-      return;
-    }
-    const pct = Math.min(100, used / ctxMax * 100);
-    // 显示取整不能让 99.5% 看起来像 100%——那正是用户
-    // 投诉的「界面满格但 CLI 没压缩」。展示值用 floor，且真满格时才写 100。
-    const pctTxt = Math.floor(pct);
-    // 判色用**同一个**取整值，与胶囊（panel.js 先 round 再比）保持同一档，
-    // 否则 79.6% 会出现「胶囊橙 80%、圆环蓝 80%」的同屏矛盾。
-    const pctBand = Math.round(pct);
-    // viewBox 与 CSS 显示尺寸一致（24），r=10 + stroke 3 → 直径 23 < 24 不裁边；
-    // r 太贴 viewBox 边缘会被缩放裁切，圆环爆掉
-    const VB = 24, R = 10, C = 2 * Math.PI * R;
-    // 分母已知但还没有用量（新会话 / 压缩后 / 判坏清 0）：只画底轨，不渲染
-    // 百分比文本——「0%」会被读成「上下文被清空」，而真实语义是「还没统计」
-    const noUsed = !(used > 0);
-    // 变橙的那条线随窗口档位走（base.js 的 _hgWarnPct），胶囊、侧栏、会话卡同一个口径；
-    // 压缩基准是当前会话那个方案自己的（_HG.compactBase，/ctx 下发）
-    const warnAt = _hgWarnPct(ctxMax, _HG.compactBase);
-    const col = noUsed ? 'var(--accent)'
-              : pctBand >= 95 ? 'var(--neon-red, #e06c75)'
-              : pctBand >= warnAt ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
-    _hgCostEl.innerHTML =
-      `<svg class="hg-ctx-ring" viewBox="0 0 ${VB} ${VB}">` +
-      `<circle cx="${VB / 2}" cy="${VB / 2}" r="${R}" fill="none" stroke="var(--border)" stroke-width="3"/>` +
-      (noUsed ? '' :
-        `<circle cx="${VB / 2}" cy="${VB / 2}" r="${R}" fill="none" stroke="${col}" stroke-width="3"` +
-        ` stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct / 100)}"` +
-        ` stroke-linecap="round" transform="rotate(-90 ${VB / 2} ${VB / 2})"/>`) +
-      `</svg>` +
-      (noUsed ? '' : `<span class="hg-ctx-pct">${pctTxt}%</span>`);
-    // （用户拍板）：悬浮直接弹容量卡（下方 hover 绑定），不用纯文本 title
-    // ——卡片内容是 title 的超集（TPS/子代理/估值明细都在卡内）；
-    // 「已压缩待首轮」类状态由卡片头部「首轮回复后统计」分支承担
-    _hgCostEl.classList.toggle('warn', !noUsed && pctBand >= warnAt);
-    _HG.ctxRing = { used: used, max: ctxMax };
-    _hgDynDirty();   // 面板：上下文行跟随（localStorage 即数据总线，零新轮询）
+  // 圆环的数据：界面按它画环（composer/foot.jsx），面板的上下文行跟着走。分母未知（applyModel 作废旧分母后
+  // 等 /ctx）时两个数都归 0、不画百分比——退回按名字猜的 256K 顶上去，settings 500K 会话的 400K 会画成
+  // 100% 红条，且实时链会把这个假分母当 ctxRing.max 继续用
+  function _hgDrawCtxRing(used, ctxMax) {
+    _HG.ctxRing = ctxMax > 0 ? { used: used, max: ctxMax } : { used: 0, max: 0 };
+    _hgDynDirty();   // 面板：上下文行跟随
+  }
+  // 圆环的节点由组件建：宿主把它交进来（卸载时交回 null）。容量卡的悬浮与定位认这个节点；交回 null 时
+  // 开着的容量卡收掉——它挂在 body 上，不随面板的节点走
+  function ctxRingHost(el) {
+    set__hgCostEl(el);
+    if (!el) { _hgCtxCardClose(); return; }
     _hgCtxCardBind();
   }
   // 悬浮弹容量卡（用户拍板）。进出双向短延迟：快速扫过不闪卡（入
-  // 180ms）、滑向卡片途中不误关（出 260ms）；innerHTML 重画只换子节点不杀
-  // 父监听，绑一次即可
+  // 180ms）、滑向卡片途中不误关（出 260ms）；绑在圆环的节点上，节点交进来时绑一次
   function _hgCtxCardBind() {
     if (_hgCostEl._hgCtxCardBound) return;
     _hgCostEl._hgCtxCardBound = true;
@@ -400,23 +333,16 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
         // （含 settings 级 window）+ 真值锚单调刷新（jsonl usage 可能比
         // ctxLive 新）+ 记忆；空闲期照旧 renderCtxRing 画环落准。
         if (_HG.busy) {
-          if (!_HG.ctxRing) _HG.ctxRing = { used: 0, max: win || _HG_CTX_FALLBACK };
-          if (win && win !== _HG.ctxRing.max) _HG.ctxRing.max = win;
+          const cur = _HG.ctxRing || { used: 0, max: win || _HG_CTX_FALLBACK };
+          const max = (win && win !== cur.max) ? win : cur.max;
           // 坏数据判据用 badMax（模型真实能力），与显示分母解耦——否则
           // settings 500K + 合法 600K 会被写成 120% 并落进记忆。
           // 判断链路仍需要兜底值，但落账只传真权威 j.badMax（0 = 沿用记忆）
           const bad = (j.badMax > 0) ? j.badMax : (win || _HG_CTX_FALLBACK);
-          if (j.used <= bad && j.used > (_HG.ctxRing.used || 0)) {
-            _HG.ctxRing.used = j.used;
-          }
-          _hgCtxSave(sid, _HG.ctxRing.used, win || _HG.ctxRing.max,
-                     j.badMax > 0 ? j.badMax : 0, j.model || '',
-                     j.usedSource || '');
-          // busy 期也要把圆环重画到新真值上：只改 _HG.ctxRing 不重画的话，
-          // DOM 要等下一拍投影状态帧（tps）才更新
-          // ——容量卡/胶囊每拍读内存值已是新数，圆环还停在旧值，同屏矛盾。
-          // 注意：估值（liveToks）不参与，圆环口径与卡/胶囊一致。
-          _hgDrawCtxRing(_HG.ctxRing.used, _HG.ctxRing.max);
+          const used = (j.used <= bad && j.used > (cur.used || 0)) ? j.used : cur.used;
+          _hgCtxSave(sid, used, win || max, j.badMax > 0 ? j.badMax : 0, j.model || '', j.usedSource || '');
+          // busy 期也要把圆环换到新真值上。估值（liveToks）不参与，圆环口径与容量卡、胶囊一致
+          _hgDrawCtxRing(used, max);
           return;
         }
         renderCtxRing({ usage: { input_tokens: j.used },
@@ -531,12 +457,8 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
     _HG.busy = b;
     // 面板尚未构建（页面早期/新会话切换竞态）时只记账面状态，
     // 不做 DOM 操作——实测 newChat→switchTo→setBusy 对 _hgConn.tab 空引用。
-    if (!_hgConn || !_hgConn.tab || !_hgSendBtn) return;
+    if (!_hgConn || !_hgConn.tab) return;
     _hgConn.tab.querySelector('.led').classList.toggle('on', b);
-    _hgSendBtn.classList.toggle('stop', b);
-    _hgSendBtn.title = b ? '停止生成' : '发送（Enter）';
-    _hgSendBtn.setAttribute('aria-label', b ? '停止生成' : '发送');
-    _hgStateEl.textContent = b ? '' : (_HG.alive ? '就绪' : '');
     _hgInputState();   // 输入框提示按运行态/子代理/协作等待派生
     if (b) actStart(sinceMs);
     else {
@@ -550,7 +472,4 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
     _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随
   }
 
-let _actWordIdx = 0;   // 与 main.js 的同名 let（builder 函数局部）互不相干，
-                      // 本文件独立声明
-
-export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, actStop, actWord, setBusy };
+export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, actStop, ctxRingHost, setBusy };

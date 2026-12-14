@@ -10,6 +10,7 @@ import { _HG } from './base.js';
 import { V4Main } from './v4main.js';
 import { _subReset } from './subpane.js';
 import { _hgModalReg } from './modal.js';
+import { composerClose } from './composer/host.js';
 import { buildClaudeHarnessTab } from './main.js';
 ;(function _hgPanelModeInit() {
   // 切换守卫登记在 tab 注册表上，在 switchTab 核心之前调用——此刻
@@ -44,6 +45,8 @@ function _harnessClose(portId) {
   if (V4Main.close) {
     try { V4Main.close(); } catch(_) {}
   }
+  // 顶栏与输入卡里交给 React 的那几块：节点马上要摘掉，根先卸
+  try { composerClose(); } catch (_) {}
   _HG.conn = null; _HG.sid = null;
   // 关 tab 必须关掉本 tab 的弹窗：恢复会话/技能仓库/子代理模型等弹窗是
   // 自建 hg-modal-ov、挂 body 的，不随 wrap 移除——会盖在全窗上，误点
@@ -56,17 +59,15 @@ function _harnessClose(portId) {
   // 负载悬浮卡在可选模块的面板（挂在它自己的 tab 上），harness tab 关闭无需清理它
   _HG.tps = null;
   _HG.ctxRing = null;   // 上下文圆环同属会话口径，随 tab 一起清
-  // 残留态复位必须齐：dirty/busy/activity 沿用上一轮的值时——dirty 漏复位
+  // 残留态复位必须齐：dirty/busy/活动计时沿用上一轮的值时——dirty 漏复位
   // 会与「点 chip 删会话」叠加，重开后第一次点模型 chip 就可能删掉一条会话。
   // tab 即将销毁，这里只需清状态，不用走 setBusy 更新界面。
   _HG.dirty = false; _HG.busy = false;
+  _HG.actStart = 0; _HG.teamMember = false;   // 活动计时与成员置灰同理，不带去下一场
+  _HG.teamBtn = null; _HG.mcpOn = null; _HG.narrow = 0;   // 团队开关按钮、MCP 状态、窄屏档同理
+  _HG.quote = null; _HG.memberTag = '';   // 引用属于输入草稿、成员说明属于刚关掉的那个会话，都不带去下一场
   _HG.agentModels = null;   // 模型缓存随 tab 销毁（重开 tab 重新拉）
   _HG.dyn = null; _HG.todos = null; _HG.agents = null;   // 面板派生态随 tab 销毁
-  // 活动条的两个定时器随 tab 销毁全收
-  if (_HG.activity) {
-    clearInterval(_HG.activity.verb); clearInterval(_HG.activity.tick);
-    _HG.activity = null;
-  }
   _HG.skills = null; _HG.models = null;   // 技能/模型映射下次进 tab 重新拉
   // 分屏窗格档随 tab 销毁全清（_subReset 全局函数）：关 tab 直接销毁时
   // _sub.tabs/dynEl 不清则残留游离 DOM，重开 tab 若无历史会话自动 switchTo

@@ -1,8 +1,8 @@
-// harness chips.js：输入卡顶部 chip（项目路径/权限/思考档位）的取值持久化与渲染。
-import { ICO } from '../core/icons.js';
+// harness chips.js：输入卡顶部项目目录 chip 的取值持久化（上次用的目录、最近用过的几个）、模型表的拉取。
+// chip 怎么画归 composer/upper.jsx（它看着界面状态里的 cwd）；权限 / 思考 / 模型三个 chip 的文案表从这里转出去。
 import { showBanner } from '../core/util.js';
-import { _hgQ, _hgWrap } from './state.js';
 import { _HG } from './base.js';
+import { PERMS, THINKS, THINK_TOK } from './composer/model.js';
 import { dropFreshSession } from './sessions.js';
 import { renderList } from './chatctl.js';
   function fetchModels() {
@@ -22,12 +22,8 @@ import { renderList } from './chatctl.js';
     h.unshift(dir);
     try { localStorage.setItem('hg-cwd-hist', JSON.stringify(h.slice(0, 6))); } catch(_) {}
   }
-  function projChipLabel() {
-    const el = _hgWrap.querySelector('[data-hg-projname]');
-    if (el) el.textContent = _HG.cwd ? (_HG.cwd.split(/[\\/]/).pop() || _HG.cwd) : '选择项目';
-  }
   function setProj(dir) {
-    _HG.cwd = dir; _hgSaveCwd(dir); _hgCwdPush(dir); projChipLabel();
+    _HG.cwd = dir; _hgSaveCwd(dir); _hgCwdPush(dir);
     if (!_HG.dirty) {
       dropFreshSession();
       showBanner('新会话将打开在 ' + dir, 2600);
@@ -35,28 +31,8 @@ import { renderList } from './chatctl.js';
       showBanner('当前会话已有对话，新会话将打开在 ' + dir, 3200);
     }
   }
-  const _HG_PERMS = {auto: '自动执行', confirm: '变更前确认'};
-  const _HG_THINKS = {low: '低', medium: '中', high: '高', max: '最高'};
-  const _HG_THINK_TOK = {low: '4K', medium: '10K', high: '20K', max: '32K'};
-  function permChipLabel() {
-    const b = _hgQ('[data-hg-perm]');
-        if (b) {
-      // SVG 图标（ICO.shield）；确认态显字提醒
-      b.innerHTML = _HG.perm === 'confirm'
-        ? (ICO ? ICO.shield : '') + ' 变更前确认 ▾'
-        : (ICO ? ICO.shield : '');
-      b.classList.toggle('perm-confirm', _HG.perm === 'confirm');
-    }   // （用户定调）权限 chip 图标模式——默认态不显字，非默认显字提醒
-    // 窄屏 chip 被收进「⋯」菜单，橙色提醒转由卡片/菜单承载
-    const card = _hgQ('.hg-input-card');
-    if (card) card.classList.toggle('hg-perm-confirm', _HG.perm === 'confirm');
-    const pv = _hgQ('[data-hg-more-permval]');
-    if (pv) pv.textContent = _HG_PERMS[_HG.perm] || _HG_PERMS.auto;
-  }
-  function thinkChipLabel() {
-    const b = _hgQ('[data-hg-think]'); if (b) b.textContent = (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + ' ▾';
-  }
+  const _HG_PERMS = PERMS, _HG_THINKS = THINKS, _HG_THINK_TOK = THINK_TOK;
 
 // 全盘模块化阶段 3：原 window 挂载 / classic 全局声明的对外表面，改为 ES module 导出
-export { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, _hgSaveCwd, fetchModels, permChipLabel, projChipLabel };
-export { setProj, thinkChipLabel };
+export { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, _hgSaveCwd, fetchModels };
+export { setProj };

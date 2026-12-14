@@ -115,6 +115,8 @@
 .hg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hg-top { display: flex; align-items: center; gap: 8px; padding: 9px 20px;
   border-bottom: 1px solid var(--border); }
+/* 顶栏左、右两块与输入卡的头、附件条、引用条、底部一行是 React 的根挂进来的槽（composer/host.js）：自己不占盒子，里面的东西照旧是所在那一行的直接项目 */
+[data-hg-tophead], [data-hg-topstate], [data-hg-head], [data-hg-attbar], [data-hg-quotebar], [data-hg-foot] { display: contents; }
 .hg-title { font-size: var(--fs-lg); font-weight: 600; color: var(--fg-bright, var(--fg));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
 .hg-cwd { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--accent);
@@ -262,8 +264,6 @@
   overflow-y: auto; max-width: 100%; overflow-x: auto; }
 .h-think-seg-body pre, .h-think-seg-body code { white-space: pre-wrap;
   word-break: break-word; overflow-wrap: anywhere; max-width: 100%; }
-/* 活动词压缩覆盖态（：正在压缩上下文…高亮） */
-.hg-act-word.hg-act-special { color: var(--neon-orange, #d29922); }
 .hg-welcome { margin: auto; text-align: center; color: var(--muted); }
 .hg-welcome-ico { margin-bottom: 26px; }
 .hg-welcome-ico .claude-ico.big { display: inline-block; width: 28px; height: 28px; }
@@ -903,22 +903,6 @@
   background: rgba(255,255,255,.12); color: #fff; font-size: 15px;
   width: 34px; height: 34px; border-radius: 50%; cursor: pointer; }
 .hg-lightbox-x:hover { background: rgba(255,255,255,.22); }
-
-/* ---- 活动指示（源 ActivityIndicator：动词轮换+计时）
-   ：从输入卡上方的独立横栏（带边框+停止钮）收成底部行内小胶囊，
-   与上下文环并排；停止钮删除（右下角圆钮已承担该动作）。
-    与面板状态徽章同语言：运行=绿点脉冲 + 状态词提亮 + 绿色等宽秒表
-   （原 accent 青点青字仅此处独用，与面板「运行绿」语义脱节） ---- */
-.hg-activity { display: flex; align-items: center; gap: 5px; flex-shrink: 0;
-  font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-/* （用户定调「状态唯一面=胶囊」）：底部活动条视觉退役——与胶囊信息
-   完全重复（状态词/秒表/上下文%），双处显示职责错位。元素保留 DOM（actWord
-   特殊词注入/秒表 tick 仍以它为数据源，胶囊与动态页 A 区派生消费），仅隐藏 */
-.hg-card-foot .hg-activity { display: none !important; }
-.hg-act-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--hgd-run);
-  flex-shrink: 0; animation: hg-pulse 1.2s ease-in-out infinite; }
-.hg-act-word { color: var(--fg-bright); font-weight: 600; }
-.hg-act-t { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--hgd-run); }
 
 /* ---- 交互式提问卡片（：mcp__harness__ask_user 的可点选项）----
    模型问用户要选择时，答案不能靠打字——卡片给出选项，点选后提交，

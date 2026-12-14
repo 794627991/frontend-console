@@ -1,0 +1,44 @@
+// 顶栏与输入卡里交给 React 的那几块（顶栏左右、输入卡的头 / 附件条 / 引用条 / 底部一行）的根：面板 DOM 就位后挂
+// （main.js 的 buildClaudeHarnessTab），关面板时卸（shell.js 的 _harnessClose——节点是直接摘掉的，不卸的话根一直
+// 拿着它们）。槽是模板里留的空容器，组件画在槽里面，值都取自界面状态仓库（base.js 的 _UI）。
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { _UI } from '../base.js';
+import { Foot } from './foot.js';
+import { AttBar, Head, QuoteBar } from './upper.js';
+import { TopHead, TopState } from './topbar.js';
+
+// 槽的选择器 → 画在里面的组件、给它的属性（on 是宿主交进来的入口：点了之后做什么归会话页）。
+// 输入卡的头、附件条、引用条、底部一行都拿同一张 on（各取各要的入口，缺了就是改漏了）
+const SLOTS = [
+  ['[data-hg-tophead]', TopHead, () => ({ store: _UI })],
+  ['[data-hg-topstate]', TopState, () => ({ store: _UI })],
+  ['[data-hg-foot]', Foot, (on) => ({ store: _UI, on })],
+  ['[data-hg-head]', Head, (on) => ({ store: _UI, on })],
+  ['[data-hg-attbar]', AttBar, (on) => ({ store: _UI, on })],
+  ['[data-hg-quotebar]', QuoteBar, (on) => ({ store: _UI, on })],
+];
+
+let _roots = [];
+
+export function composerMount(wrap, on = {}) {
+  composerClose();
+  for (const [sel, Comp, props] of SLOTS) {
+    const host = wrap.querySelector(sel);
+    // 槽是模板与这里配套写的：缺了就是改漏了，当场报出来，不悄悄少画一块
+    if (!host) throw new Error('面板模板里没有这个槽：' + sel);
+    const root = createRoot(host);
+    // 初次挂载同步做（flushSync）。交给调度器的话，这几个根和会话流的初次挂载同优先级、又排在它前面：首屏
+    // 那一拍要是撞上别的长任务，长任务结束后它们一个个渲染、每个之间让出一次，会话流的订阅（提交之后才建立）
+    // 就被推到开头那一页补页的回包之后——时间线一出来已经是「首屏 + 一页」。同步挂载让面板的骨架随面板一起出来、
+    // 会话流的内容随后；之后按界面状态重画不经这里（useSyncExternalStore 走的是同步优先级）
+    flushSync(() => root.render(createElement(Comp, props(on))));
+    _roots.push(root);
+  }
+}
+
+export function composerClose() {
+  for (const r of _roots) r.unmount();
+  _roots = [];
+}

@@ -485,8 +485,12 @@ function chatRig(text, atts, opts) {
   const directs = [];                                // 每一次「行首的 @ 是不是直达」都挂起
   const input = { value: text, style: {}, scrollHeight: 60 };
   const overlays = [];                                // 高亮层每次重画时的全文
-  const hg = { sid: o.sid === undefined ? 's1' : o.sid, busy: false, atts: (atts || []).slice(), attsBy: {}, quote: null };
+  const hg = { sid: o.sid === undefined ? 's1' : o.sid, busy: false, attsBy: {}, quote: null };
+  // 附件条看着界面状态里的 atts 画（composer/upper.jsx）：每换一份记下换成了什么——相当于「附件条重画了什么」
   const renders = [];
+  let attsNow = (atts || []).slice();
+  Object.defineProperty(hg, 'atts', { enumerable: true, get: () => attsNow,
+    set: (v) => { attsNow = v; renders.push(v.map((a) => a.name).join(',')); } });
   const src = o.src || CHAT;
   const heads = [src.includes('  function _hgRestoreInput(text, atts, sid) {')
     ? '  function _hgRestoreInput(text, atts, sid) {' : '  function _hgRestoreInput(text, atts) {',
@@ -503,7 +507,7 @@ function chatRig(text, atts, opts) {
     V4Main: { newCmd: () => 'c1', markPending() {} }, endThinking() {}, _hgRollbackTurn() {},
     queuePush: (item) => { queued.push(item); }, refreshSessions() {},
     attsUploading: () => false, attsUploaded: () => Promise.resolve(),
-    clearAtts: () => { hg.atts = []; }, renderAtts: () => { renders.push(hg.atts.map((a) => a.name).join(',')); },
+    clearAtts: () => { hg.atts = []; },
     renderOverlay: (t) => overlays.push(t), teamOf: () => ({ role: o.lead ? 'lead' : 'none' }), TEAM_MEMBER_NO_SEND: 'x',
     mayDirect: () => !!o.direct, quoteHead: () => '', setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
@@ -530,7 +534,7 @@ test('发送：后端拒了建会话——输入框里的话和附件条放回�
   await tick(); await tick();
   assert.equal(r.sends().length, 0, '没有会话：消息没地方发');
   assert.equal(r.input.value, '你好', '话放回输入框');
-  assert.deepEqual(r.renders, ['a.png'], '附件条放回去并重画');
+  assert.deepEqual(r.renders.filter(Boolean), ['a.png'], '附件的数据换成含这张图的一份（附件条看着它画）');
   assert.deepEqual(r.hg.atts, [IMG]);
 });
 
@@ -617,7 +621,7 @@ test('发送：等结果的这会儿切走了会话——附件回到原来那�
   await r.fx.reply(0, { ok: false, err: '会话已经关了' });
   assert.deepEqual(r.hg.atts, [], '眼前这个会话的附件条不多出一张图');
   assert.deepEqual(r.hg.attsBy.s1, [IMG], '回到发起时的那个会话名下：切回去还在');
-  assert.deepEqual(r.renders, [], '没有为它重画眼前的附件条');
+  assert.deepEqual(r.renders.filter(Boolean), [], '没有把图换到眼前这个会话的附件上');
   assert.equal(r.input.value, '带图的话', '文字照旧放回输入框（输入框的文字本来就跟着输入框走）');
 });
 
@@ -628,7 +632,7 @@ test('发送：泵与重发入口说「不用放回」——什么都不动', as
   assert.equal(await p, false);
   assert.equal(r.input.value, '输入框里现成的字');
   assert.deepEqual(r.hg.atts, []);
-  assert.equal(r.renders.length, 0);
+  assert.equal(r.renders.filter(Boolean).length, 0);
 });
 
 test('发送：行首的 @ 等后端判定的这会儿又按了回车——不重复判、不重复发', async () => {
@@ -808,8 +812,8 @@ test('对照（变异）：放回的话不重画高亮层——@ 引用的底色
 
 test('对照（变异）：切走了会话也把附件放回眼前——被这个会话的下一条消息带走', async () => {
   const src = mutant(CHAT,
-    '      if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);\n      else { _HG.atts = atts.concat(_HG.atts); renderAtts(); }',
-    '      _HG.atts = atts.concat(_HG.atts); renderAtts();');
+    '      if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);\n      else _HG.atts = atts.concat(_HG.atts);',
+    '      _HG.atts = atts.concat(_HG.atts);');
   const r = chatRig('带图的话', [IMG], { src, session: () => Promise.resolve('s1') });
   r.send();
   await tick();

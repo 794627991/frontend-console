@@ -161,7 +161,7 @@ function delegate(flowEl, over) {
     queuePush: (q) => { log.queue.push({ text: q.text, images: [...q.images], files: [...q.files] }); },
     dispatch: (text, images, files, again) => { log.resend.push({ text, images: [...images], files: [...files], again }); },
     _hgInput: input,
-    renderOverlay: spy('renderOverlay'), teamOf: () => null, renderAtts: spy('renderAtts'), _hgScrollBottom: spy('scrollBottom'),
+    renderOverlay: spy('renderOverlay'), teamOf: () => null, _hgScrollBottom: spy('scrollBottom'),
     _hgDocLinkOpen: spy('docLinkOpen'), _subReopen: spy('subReopen'), _subReplay: spy('subReplay'), _peerDesc: spy('peerDesc'),
     askPage: spy('askPage'), askPick: spy('askPick'), askSubmit: spy('askSubmit'),
   });

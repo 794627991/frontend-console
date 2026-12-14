@@ -25,8 +25,8 @@ import { _ddConfirm } from '../core/dialog.js';
 import { dragable } from '../core/drag.js';
 import { ICO16 } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
-import { _HG, _hDrawerName } from './base.js';
-import { _hgInput, _hgSendBtn, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
+import { _HG, _hDrawerName, TEAM_MEMBER_NO_SEND } from './base.js';
+import { _hgInput, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
 import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { refreshSessions, switchTo } from './sessions.js';
 import { openTeamRoster, rosterLabel } from './teamroster.js';
@@ -270,8 +270,6 @@ function headText(members, limits) {
 const POLL_MS = 2000;          // 面板在场时的轮询间隔
 const POLL_TIMEOUT_MS = 8000;  // 一次面板请求最多等多久（后端请求看门狗 15 秒才打断）
 const _MODE = '/api/harness/team/mode';
-// 成员会话上拦下一次发送时说的话（chatctl.sendRefusedByTeam）
-const TEAM_MEMBER_NO_SEND = '成员会话只听负责人的，不能在这里发消息；要交代事情请回负责人的会话';
 const TEAM_ON_TIP = '团队：开。这个会话可以派成员、用共享任务板。点一下关闭（有成员在干活会先问你）';
 const TEAM_OFF_TIP = '团队：关。这个会话不派成员、任务板工具停用。点一下开启（任务板保留）';
 
@@ -301,20 +299,14 @@ function teamMount() {
   const d = {
     mtabs: w.querySelector('[data-hg-mtabs]'),
     top: w.querySelector('.hg-top'),
-    btn: w.querySelector('[data-hg-team]'),
-    tag: w.querySelector('[data-hg-membertag]'),
     card: w.querySelector('.hg-input-card')
   };
-  if (!d.mtabs || !d.btn || !d.tag || !d.top || !d.card) { _T.dom = null; return; }
+  if (!d.mtabs || !d.top || !d.card) { _T.dom = null; return; }
   _T.dom = d;
   _T.bootAt = Date.now();
   _T.auto = {};
   _T.autoOff = {};
   d.mtabs.addEventListener('click', _onTabs);
-  d.btn.addEventListener('click', teamToggle);
-  d.tag.addEventListener('click', (e) => {
-    if (e.target.closest('[data-hg-member-back]') && _T.root) switchTo(_T.root);
-  });
   // 页面从后台回来（窗口最小化过、切到别的窗口过）：轮询在不可见时是停的，回来立刻拉一次。
   // 对话页关掉再开时本函数会再跑一遍：先卸上一次挂的，别在 document 上叠着挂
   if (_T.vis) document.removeEventListener('visibilitychange', _T.vis);
@@ -350,22 +342,13 @@ function teamPaint(fromSwitch) {
   const member = t.role === 'member';
   d.card.classList.toggle('hg-team-member', member);
   if (_hgInput) _hgInput.disabled = member;
-  // 发送键：成员会话上它只在成员干活时有用（那时是「停止」，成员可中断）；不忙时是发送，
-  // 样式置灰（harness.css）。键盘走得到它，也让辅助技术听到它不可用——真正拦在
-  // chatctl.sendRefusedByTeam。离开成员会话时把提示还原成发送键自己的
-  if (_hgSendBtn) {
-    const noSend = member && !_HG.busy;
-    _hgSendBtn.setAttribute('aria-disabled', noSend ? 'true' : 'false');
-    if (noSend) _hgSendBtn.title = TEAM_MEMBER_NO_SEND;
-    else if (_hgSendBtn.title === TEAM_MEMBER_NO_SEND) _hgSendBtn.title = '发送（Enter）';
-  }
-  const showBtn = t.role === 'lead' || t.off;
-  d.btn.style.display = showBtn ? '' : 'none';
-  d.btn.classList.toggle('off', t.off);
-  d.btn.title = t.off ? TEAM_OFF_TIP : TEAM_ON_TIP;
-  const tag = member ? _memberTagHtml(t.cur, t.leadItem) : '';
-  if (d.tag._sig !== tag) { d.tag._sig = tag; d.tag.innerHTML = tag; }
-  d.tag.style.display = tag ? '' : 'none';
+  // 发送键按「是不是成员会话、忙不忙」派生（composer/foot.jsx）：成员干活时它是「停止」，照常可用；
+  // 不忙时它是发送、发不出去，置灰并让辅助技术听到。真正拦在 chatctl.sendRefusedByTeam
+  _HG.teamMember = member;
+  // 团队开关按钮怎么画看 _HG.teamBtn（composer/foot.jsx）：负责人会话上有；这个会话自己把团队关了的，切回去也留着
+  _HG.teamBtn = (t.role === 'lead' || t.off) ? { off: !!t.off, tip: t.off ? TEAM_OFF_TIP : TEAM_ON_TIP } : null;
+  // 成员说明怎么画看 _HG.memberTag（composer/upper.jsx）：不是成员会话就是空的
+  _HG.memberTag = member ? _memberTagHtml(t.cur, t.leadItem) : '';
 
   if (follow) { _T.auto[t.root] = true; teamOpen(); return; }
 
@@ -386,6 +369,11 @@ function _onTabs(e) {
 
 /** 输入卡 / 面板头上的团队开关。关的时候有成员在干活，后端回 409 要确认：确认后带
  *  force 再发一次。开关是启动参数，空闲的活进程由后端立刻换新、忙的下一条消息前换。 */
+/** 成员说明上「回负责人」的入口：输入卡头里那颗按钮，点击经 composerMount 交进来。 */
+function teamBack() {
+  if (_T.root) switchTo(_T.root);
+}
+
 async function teamToggle() {
   const sid = _HG.sid;
   if (!sid) { showBanner('先发一条消息，有了会话再切换团队', 2500); return; }
@@ -991,4 +979,4 @@ function _teamStopDrag() {
 function _swallow(e) { e.stopPropagation(); e.preventDefault(); }
 
 // 表面：ES module 导出（导出不上 window）
-export { teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND };
+export { teamBack, teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND };

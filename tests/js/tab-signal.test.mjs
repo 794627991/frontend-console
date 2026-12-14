@@ -268,10 +268,11 @@ function closeChain(what, portId, mutate) {
     fn = bad;
   }
   const calls = [];
+  const order = [];                                        // 先后次序（卸掉 React 根、拆 DOM）
   const conns = { [portId]: { portId } };
   const conn = conns[portId];
-  conn.tab = { remove: () => { calls.push('tab.remove'); } };
-  conn.wrap = { remove: () => { calls.push('wrap.remove'); }, querySelectorAll: () => [] };
+  conn.tab = { remove: () => { calls.push('tab.remove'); order.push('tab.remove'); } };
+  conn.wrap = { remove: () => { calls.push('wrap.remove'); order.push('wrap.remove'); }, querySelectorAll: () => [] };
   const cleared = [];                                    // 清掉的定时器
   const r = registry(SRC, conns);
   const noop = () => {};
@@ -285,10 +286,10 @@ function closeChain(what, portId, mutate) {
     refreshSidebar: noop, refreshGlobalStatus: noop, syncOpenLogs: noop,
     tabClose: (pid) => { passed.tabClose.push(pid); }, treeDecoRefresh: noop,
     _HG: {}, V4Main: {}, _hgModalReg: undefined,
-    _subReset: noop, _hgPanelMode: noop,
+    _subReset: noop, _hgPanelMode: noop, composerClose: () => { order.push('composerClose'); },
   });
   vm.runInContext(fn, r.ctx);
-  return { r, conn, conns, calls, cleared, passed, close: () => r.ctx[name](byConn ? conn : portId) };
+  return { r, conn, conns, calls, order, cleared, passed, close: () => r.ctx[name](byConn ? conn : portId) };
 }
 
 for (const [what, portId] of [['编辑器族', 'edit:a'], ['日志查看器', 'log:a'],
@@ -370,20 +371,23 @@ for (const [what, [fault, unguard]] of Object.entries(FAULTS)) {
   });
 }
 
-test('会话页的关闭链：活动条的两个定时器都清掉，状态不留——回合进行中关标签页，定时器不许空转到下一个标签页', () => {
+test('会话页的关闭链：交给 React 的那几块先卸掉再拆 DOM；活动计时与成员置灰的状态复位——回合进行中关标签页，不带去下一场', () => {
   const w = closeChain('会话页', 'harness:gui');
-  w.r.ctx._HG.activity = { verb: 101, tick: 102 };
+  Object.assign(w.r.ctx._HG, { actStart: 1790000000000, teamMember: true });
   w.close();
-  assert.deepEqual(w.cleared, [101, 102], '两个定时器各清一次');
-  assert.equal(w.r.ctx._HG.activity, null, '状态不留');
-  assert.deepEqual(w.calls, ['tab.remove', 'wrap.remove'], '拆 DOM 照常');
-  // 对照：只置空状态、不清定时器
-  const bad = closeChain('会话页', 'harness:gui', (fn) => fn.replace(
-    '    clearInterval(_HG.activity.verb); clearInterval(_HG.activity.tick);\n', ''));
-  bad.r.ctx._HG.activity = { verb: 101, tick: 102 };
-  bad.close();
-  assert.deepEqual(bad.cleared, [], '变异体：定时器没清');
-  assert.equal(bad.r.ctx._HG.activity, null, '变异体照样置空状态——红的只有定时器那一条');
+  assert.deepEqual(w.order, ['composerClose', 'tab.remove', 'wrap.remove'], '根先卸（节点还要在），再拆 DOM');
+  assert.deepEqual(w.cleared, [], '活动计时不靠定时器：没有要清的');
+  assert.deepEqual([w.r.ctx._HG.actStart, w.r.ctx._HG.teamMember], [0, false], '状态复位');
+  // 对照：不卸 React 根
+  const late = closeChain('会话页', 'harness:gui', (fn) => fn.replace('try { composerClose(); } catch (_) {}\n', ''));
+  late.close();
+  assert.deepEqual(late.order, ['tab.remove', 'wrap.remove'], '变异体：根没卸，一直拿着已经摘掉的节点');
+  // 对照：状态不复位
+  const kept = closeChain('会话页', 'harness:gui',
+    (fn) => fn.replace('  _HG.actStart = 0; _HG.teamMember = false;   // 活动计时与成员置灰同理，不带去下一场\n', ''));
+  Object.assign(kept.r.ctx._HG, { actStart: 1790000000000, teamMember: true });
+  kept.close();
+  assert.deepEqual([kept.r.ctx._HG.actStart, kept.r.ctx._HG.teamMember], [1790000000000, true], '变异体：状态留到了下一场');
 });
 
 test('侧栏的通用关闭入口：编辑器族的标签页不落通用清理，转给完整的关闭链', () => {

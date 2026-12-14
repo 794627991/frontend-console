@@ -11,11 +11,12 @@
 //   - @ 文件引用（触发下拉/键盘选择/高亮 overlay）
 //   - 输入历史（↑ 回溯 ↓ 前进，localStorage 按会话分桶）
 //   - 图片内联预览 + Lightbox
-//   - 活动指示（行内胶囊，动词轮换 + 计时，与上下文环并排）
+//   - 动态胶囊（会话状态词 + 计时，消息区右上角那一枚；用户定调「状态唯一面=胶囊」）
 //   - 单行 ```x``` 折叠成 `x`（normalizeInlineCodeFences）
 // ============================================================
 
 import { ICO16 } from '../core/icons.js';
+import { createStore } from '../core/store.js';
 let _harnessMd = null;
 function _harnessMdInstance() {
   if (_harnessMd === null)
@@ -204,9 +205,35 @@ function _harnessRelTime(ts) {
 const _HARNESS_IMG_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 // ---- 组件状态 ----
-const _HG = {
+// 界面状态仓库：_HG 上受管的那几个字段落在这一份快照里（字段表就是这里的初值），界面按字段盯它、
+// 值变了才重画。受管的字段只放标量，或者改内容就整个换掉的对象、数组（core/store.js 开头说的那条）
+const _UI = createStore({
+  title: '新会话',      // 顶栏的会话标题
+  hdrCwd: '',           // 顶栏显示的会话项目目录（当前会话的；新会话要开在哪个目录是下面的 cwd）
+  busy: false,          // 回合进行中
+  alive: false,         // 会话进程活着
+  teamMember: false,    // 当前会话是团队的成员会话（成员只听负责人的：输入卡置灰、发送键不可用）
+  ctxRing: null,        // 上下文圆环的数据 { used, max }（max = 0 是分母还不知道；null = 还没有这个会话的数）
+  compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。预警线（_hgWarnPct）跟着它走。
+                        // 后端随 /ctx 的 compactPct 下发（fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
+  perm: 'auto',         // 工具执行权限 auto | confirm（新会话参数；经 uistate.js 的 harnessPerm 写）
+  thinkLv: null,        // 思考等级 null | low | medium | high | max（新会话参数）
+  model: null,          // 会话用的模型名（null = 模型表里的默认那个）
+  models: null,         // 模型表（/api/harness/models 的应答；没拉到是 null）
+  mcpOn: null,          // MCP 后端在不在：true 在 / false 不在 / null 还不知道
+  teamBtn: null,        // 输入卡的团队开关按钮：null 不显示；{ off, tip } 是显示（off = 这个会话关着团队，tip = 悬浮提示）
+  narrow: 0,            // 输入卡有多窄：0 宽 / 1 窄（不到 600 像素）/ 2 极窄（不到 300）
+  cwd: null,            // 项目目录（新会话开在哪个目录；null = 默认 ~）。输入卡头的项目 chip 看着它
+  atts: [],             // 没发出去的附件（附件条看着它）。增删一律整个换一份，不就地改
+  quote: null,          // 引用 { who, text }（引用条看着它；null = 没有）
+  memberTag: '',        // 输入卡头的成员说明（HTML 串；空串 = 不是成员会话，不画）
+});
+// _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
+function _uiKey(k) {
+  return { enumerable: true, get() { return _UI.get()[k]; }, set(v) { _UI.set({ [k]: v }); } };
+}
+const _HG = Object.defineProperties({
   conn: null, sid: null, dirty: false,
-  model: null, models: null,
   // 后端权威窗口（/ctx 的 window，含 settings.json 的
   // CLAUDE_CODE_MAX_CONTEXT_TOKENS）——网关实报缺失时前端画环以它为准，
   // 不按模型名里的 [1m] 猜（切过 API 后会残留）。
@@ -223,18 +250,12 @@ const _HG = {
   modelBySid: {},
   skills: null,
   sessions: [],
-  cwd: null,            // 项目目录（新会话 cwd；null=默认 ~）
-  perm: 'auto',         // 权限模式 auto|confirm（新会话 connect 带上）
-  thinkLv: null,        // 思考等级 null|low|medium|high|max
-  busy: false, alive: false,
-  atts: [],
   pop: null,            // 'skill' | 'model' | 'file' | null
   histNav: null,        // 输入历史导航 {history, index, draft, recalled}
   mention: null,        // @ 引用状态 {at, files, sel}
   hold: false,          // 大回合保活旗——后台子代理在飞时后端发 turn_hold，
                         // busy 保持工作中（中间 result 不落 busy），turn_complete 清
-  activity: null,       // 活动指示 {start, verbTimer, tickTimer}
-  actStart: 0,
+  actStart: 0,          // 活动计时的起点（毫秒时间戳；0 = 没有回合在跑）。胶囊与面板的秒表从它算
   queues: {},           // 消息排队 sid -> [{text, images, files}]
   compacting: false,    // 压缩进行中（分割线只插一次，恢复时补「完成」）
   compactT0: 0,         // 压缩开始时刻（动态秒表）
@@ -248,10 +269,7 @@ const _HG = {
                         // = 在模型菜单里为它选的方案，ensureSession 建会话时带上
   onIdle: null,         // 多方案并存：回合结束后要做的一次性动作（「先压缩再切」：压缩回合结束
                         // 后重试切换）。setBusy(false) 取走并执行，只触发一次
-  compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。
-                        // 预警线（_hgWarnPct）跟着它走。后端随 /ctx 的 compactPct 下发
-                        // （fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
-};
+}, Object.fromEntries(Object.keys(_UI.get()).map((k) => [k, _uiKey(k)])));
 
 // <model-pick-rules>
 // 多方案并存（用户令）的两条界面判据，纯函数。tests/js/model-menu.test.mjs 按
@@ -332,6 +350,10 @@ function _hgBadgeNear(used, win, base) {
 }
 // </model-pick-rules>
 
+// 成员会话上发送键的提示（鼠标悬停与辅助技术读的那一句）。成员只听负责人的，输入卡置灰，
+// 真正拦在 chatctl.js 的 sendRefusedByTeam
+const TEAM_MEMBER_NO_SEND = '成员会话只听负责人的，不能在这里发消息；要交代事情请回负责人的会话';
+
 // ---- 抽屉：工具名 → 展示名（用户口径：bash*n read*m grep*x 编辑*y）----
 const _H_DRAWER_NAME = {
   Bash: 'Bash', PowerShell: 'Bash',
@@ -371,6 +393,7 @@ function _hgHistAppend(scope, text) {
   } catch(_) {}
 }
 
-export { _HARNESS_IMG_EXT, _HG, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hDrawerName, _hgAgentModelFor };
+export { _HARNESS_IMG_EXT, _HG, _H_DENIAL, _H_KIND_COLOR, _H_TOOL_CFG, _UI, TEAM_MEMBER_NO_SEND, _hCfg, _hDrawerName,
+  _hgAgentModelFor };
 export { _hToolIcon, _hToolIco, _hToolLabel, _harnessMdInstance, _harnessRelTime, _hgBadgeNear, _hgHistAppend,
   _hgHistRead, _hgModelIsCurrent, _hgNormalizeFences, _hgWarnPct, _hgWinTag };

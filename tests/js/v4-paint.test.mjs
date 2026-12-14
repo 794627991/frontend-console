@@ -1,6 +1,6 @@
 // 会话投影里的会话状态怎么落到会话页（web/js/harness/v4paint.js 的 paintSessionState）：忙闲、hold 旗、提问、
-// 排队、模型名、压缩提示。这些是会话页自己的状态，跟消息流怎么画无关——会话流的宿主（flow/convhost.js）收到
-// 快照与增量的 state.updated 就交给它；子代理窗格那一侧不交（那些说的是主会话）。
+// 排队、模型名、压缩提示。这些是会话页自己的界面状态（_HG 上受管的字段），怎么画归组件；会话流的宿主
+// （flow/convhost.js）收到快照与增量的 state.updated 就交给它；子代理窗格那一侧不交（那些说的是主会话）。
 //
 // 直接按 ES 模块加载真的它；它依赖的那几个会话页模块换成只记调用的替身（load-web.mjs 的 stubWeb）。每条带变异
 // 对照（改坏一处源码再加载，对应断言必须红）。只依赖 Node 内置模块，不写盘。
@@ -13,12 +13,10 @@ import { loadSource, projectRoot, stubWeb, web } from './helpers/load-web.mjs';
 const ROOT = projectRoot;
 const SRC = fs.readFileSync(path.join(ROOT, 'web/js/harness/v4paint.js'), 'utf8').replace(/\r\n/g, '\n');
 const HOST = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/convhost.js'), 'utf8').replace(/\r\n/g, '\n');
-// 替身共用的调用记录：挂在 globalThis 上（替身模块之间不互相 import）
+// 替身共用的调用记录：挂在 globalThis 上（替身模块之间不互相 import）；初始化放在 base.js 的替身里——
+// v4paint.js 一定会加载它
 const LOG = 'globalThis.__paintLog = [];\n';
-stubWeb('core/util.js', 'export const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");\n'
-  + 'export const showBanner = () => {};\n');
-stubWeb('harness/state.js', LOG + 'export const _hgQ = () => globalThis.__chip || null;\n');
-stubWeb('harness/base.js', 'export const _HG = { hold: false };\n');
+stubWeb('harness/base.js', LOG + 'export const _HG = { hold: false };\n');
 stubWeb('harness/ask-md.js', 'export function askRender(a) { globalThis.__paintLog.push(["ask", a]); }\n'
   + 'export function askDone(x) { globalThis.__paintLog.push(["askDone", x]); }\n');
 stubWeb('harness/fx.js', 'export const _hgCtxKey = () => "";\nexport const _hgDrawCtxRing = () => {};\n'
@@ -44,7 +42,6 @@ function fresh(hold) {
   _HG.model = undefined;
   _HG.queues = {};
   _HG.tps = undefined;
-  delete globalThis.__chip;
   return { lastBusy: undefined };
 }
 const paint = (mod, mem, patch, isSnapshot, state, compaction) =>
@@ -113,7 +110,7 @@ test('忙闲：只在变化时下发（快照按整份状态算）；变了才�
   assert.equal(log().length, 2, '变异体：同值也下发了');
 });
 
-test('提问、排队、模型名、压缩提示：各归各的入口', () => {
+test('提问、排队、模型名、压缩提示：各归各的入口', async () => {
   const mem = fresh(false);
   const compactions = [];
   paint(good, mem, { ask: { q: '做吗' }, ask_done: { id: 1 }, queue: [{ text: '等一下' }], model: 'glm<5>',
@@ -125,17 +122,13 @@ test('提问、排队、模型名、压缩提示：各归各的入口', () => {
   const empty = fresh(false);
   paint(good, empty, { ask: null, ask_done: 0, queue: 'not-an-array', compacting: 'yes' }, false, {}, () => compactions.push('x'));
   assert.deepEqual([log(), compactions.length], [[], 1], '空的提问不进卡、空答不收、不是数组的不当队列、不是布尔的压缩不报');
-  // 模型名写进顶栏的 chip 时要转义：它来自投影派生的文本
-  globalThis.__chip = { innerHTML: '' };
+  // 模型名原样落进界面状态：它来自投影派生的文本，转义归画它的组件
   paint(good, empty, { model: 'a<b & c' }, false);
-  assert.equal(globalThis.__chip.innerHTML, 'a&lt;b &amp; c ▾');
-  // 对照：不转义
-  const bad = mutant('if (chip) chip.innerHTML = esc(String(patch.model)) + \' ▾\';', 'if (chip) chip.innerHTML = String(patch.model) + \' ▾\';');
-  return bad.then((m) => {
-    globalThis.__chip = { innerHTML: '' };
-    paint(m, empty, { model: 'a<b' }, false);
-    assert.equal(globalThis.__chip.innerHTML, 'a<b ▾', '对照自己失效了：不转义时原样写进去');
-  });
+  assert.equal(_HG.model, 'a<b & c');
+  // 对照：不落
+  const bad = await mutant('if (patch.model) _HG.model = patch.model;', 'if (patch.model) _HG.model = "模型";');
+  paint(bad, empty, { model: 'a<b' }, false);
+  assert.equal(_HG.model, '模型', '变异体：投影里的模型名没落下来');
 });
 
 test('容量环：子窗格的投影不画环（环是主窗的东西）', () => {
@@ -145,7 +138,7 @@ test('容量环：子窗格的投影不画环（环是主窗的东西）', () =>
   assert.equal(_HG.tps, undefined, '子窗格：一个字都不写');
   good.paintUsage({ snap: { state: {} } }, { tps: { ctxLive: 5 } }, false);
   assert.equal(_HG.tps.ctxLive, 5, '主窗：落到会话页的公共状态上');
-  delete _HG.ctxRing;
+  _HG.ctxRing = null;
 });
 
 test('接线：会话流的宿主把快照与增量的会话状态交给它；子窗格那一侧不交（源码钉住）', () => {

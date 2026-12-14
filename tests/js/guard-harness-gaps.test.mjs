@@ -15,6 +15,7 @@ const CHAT = readWeb('harness/chatctl.js');
 const INPUT = readWeb('harness/input-fx.js');
 const SKILLS = readWeb('harness/skills.js');
 const TD_PURE = cut(readWeb('harness/teamdirect.js'), '// <team-direct>', '// </team-direct>');
+const HDR_FN = cut(readWeb('harness/uistate.js'), 'function harnessTitle(text) {', '\n}\n');
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
@@ -41,12 +42,12 @@ function sessionRig(src) {
   const fx = fakeFetch();
   const banners = [], switched = [], refreshed = [];
   const hg = { sid: null, model: 'm', cwd: 'D:/w', perm: 'auto', thinkLv: '', vendor: '', models: { groups: [] } };
-  const api = run(until(src, '  function _hgConnForModel(m) {',
+  const api = run(HDR_FN + '\n' + until(src, '  function _hgConnForModel(m) {',
     src.includes('restoreInput, atts) {') ? '  async function dispatch(text, images, files, restoreInput, atts) {'
       : '  async function dispatch(text, images, files, restoreInput) {'), {
     _HG: hg, fetch: fx.fetch, fetchModels: async () => {}, showBanner: (...a) => banners.push(a),
-    _hgSaveCwd() {}, projChipLabel() {}, dispatchUi() {},
-    _hgTitleEl: el('span'), _hgCwdEl: el('span'),
+    _hgSaveCwd() {}, dispatchUi() {},
+    _hgConn: null,
     V4Main: { switch: (...a) => switched.push(a) }, refreshSessions: () => refreshed.push(1),
   }, 'return { ensureSession };');
   return { ...api, fx, banners, switched, refreshed, hg,
@@ -66,6 +67,17 @@ test('建会话：请求还没回来又有人来要——共用同一趟，不�
   assert.equal(r.hg.sid, 's1');
   assert.equal(await r.ensureSession(), 's1', '有了会话号：直接给，不再发');
   assert.equal(r.connects().length, 1);
+  assert.equal(r.hg.title, '新会话', '顶栏的标题进了界面状态（之前停在上一场的标题）');
+});
+
+test('对照（变异）：建会话后不写顶栏标题——顶栏停在原来的标题上', async () => {
+  const r = sessionRig(mutant(CHAT, "    harnessTitle('新会话');\n", ''));
+  r.hg.title = '上一场';
+  const p = r.ensureSession();
+  await r.fx.reply(0, OK('s1'));
+  assert.equal(await p, 's1');
+  assert.equal(await r.ensureSession(), 's1');
+  assert.equal(r.hg.title, '上一场', '变异体：没人写顶栏标题');
 });
 
 test('建会话：共用的一趟失败了——来要的都拿到空，下一次来要重新发', async () => {
@@ -126,7 +138,7 @@ function mentionRig(src, value, team) {
     decl(src, /^  const _mentionReq = guard\(\);.*$/m) + '\n' + TD_PURE + '\n' + fns, {
     guard, _hgInput: input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: pop, _HG: hg,
     fetch: fx.fetch, rosterPosts: () => new Promise((res) => { rosters.push(res); }),
-    esc, renderOverlay() {}, requestAnimationFrame: (fn) => fn(),
+    esc, renderOverlay() {}, nextFrame: (fn) => fn(),
   }, 'return { updateMention, renderMention, handleMentionKey, selectMention, closeMention };');
   const type = (v) => { input.value = v; input.selectionStart = v.length; api.updateMention(team); };
   const enter = () => api.handleMentionKey({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault() {} });
@@ -210,7 +222,7 @@ function sendRig(srcInput, srcChat, text) {
     cut(srcChat, '  function sendRefusedByTeam(sid) {', '\n  }\n') + '\n' +
     cut(srcChat, '  async function send() {', '\n  }\n'), {
     _HG: hg, _hgInput: input, fetch: fx.fetch, FileReader, showBanner: (...a) => banners.push(a),
-    renderAtts() {}, renderOverlay() {}, _HARNESS_IMG_EXT: /\.(png|jpg)$/i, ICO16: {},
+    renderOverlay() {}, _HARNESS_IMG_EXT: /\.(png|jpg)$/i, ICO16: {},
     teamOf: () => ({ role: 'none' }), TEAM_MEMBER_NO_SEND: '成员会话不能发',
     mayDirect: () => false, sendDirect: async () => false, setQuote() {},
     HG_SLASH: [], HG_SLASH_DEAD: [], execSlash() {},
@@ -304,8 +316,8 @@ test('附件：传完之前切走了会话——它记到原来那个会话的�
 
 test('对照（变异）：传完的附件不分会话——落进切过去的那个会话的附件条', async () => {
   const bad = mutant(INPUT,
-    '        if (sid0 && _HG.sid !== sid0) (_HG.attsBy[sid0] || (_HG.attsBy[sid0] = [])).push(att);\n        else { _HG.atts.push(att); renderAtts(); }',
-    '        _HG.atts.push(att); renderAtts();');
+    '        if (sid0 && _HG.sid !== sid0) (_HG.attsBy[sid0] || (_HG.attsBy[sid0] = [])).push(att);\n        else _HG.atts = _HG.atts.concat(att);   // 同上：不就地 push',
+    '        _HG.atts = _HG.atts.concat(att);');
   const r = sendRig(bad, CHAT, '');
   r.uploadFiles([pendingFile(r, 'b.png')]);
   r.reads[0]();
@@ -317,7 +329,7 @@ test('对照（变异）：传完的附件不分会话——落进切过去的�
 });
 
 test('接线：发送从输入卡那个模块取「还有没有附件在传」；进附件的几条路照旧调 uploadFiles', () => {
-  assert.ok(CHAT.includes("import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderAtts, renderOverlay } from './input-fx.js';"));
+  assert.ok(CHAT.includes("import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';"));
   assert.ok(INPUT.includes('export { attsUploaded, attsUploading, selectMention, updateMention, uploadFiles };'));
   const MAIN = readWeb('harness/main.js');
   assert.equal(MAIN.split('uploadFiles(').length - 1, 2, '选文件、粘贴两处');

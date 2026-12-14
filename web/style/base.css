@@ -2103,7 +2103,6 @@ html {
 
 /* ---- 代码块容器（源 CodeBlock：标签行+复制按钮同底色无分割线）---- */
 .h-bubble pre { margin: .4em 0; }
-@keyframes hg-pulse { 0%,100% { opacity: .25; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.15); } }
 /* 折叠核心：summed 新代卡收成单行（老快照 done 卡无 summed 不命中，走旧规则） */
 /* ==================== ask 面板 dock 到输入框上方 ==================== */
 /* dock 容器（.hg-input-card 内、absolute 浮层）：别占布局高（用户实锤

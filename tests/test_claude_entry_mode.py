@@ -305,16 +305,18 @@ def test_recent_list_drops_legacy_items_at_every_assignment():
 # ---------------- MCP：迁到 harness 输入卡「技能」旁 ----------------
 
 def test_mcp_button_sits_next_to_the_skill_button():
-    main = _read("web/js/harness/main.js")
-    sk = main.index('<button class="hg-chip hg-chip-ico" data-hg-skill ')
-    mc = main.index('<button class="hg-chip hg-chip-ico" data-hg-mcp ')
-    assert sk < mc < main.index('<span class="hg-flex1"></span>', sk)
+    # 输入卡的底部一行由 React 画：.jsx 是源，同名 .js 是转译产物
+    foot = _read("web/js/harness/composer/foot.jsx")
+    sk = foot.index('<button className="hg-chip hg-chip-ico" data-hg-skill ')
+    mc = foot.index('<button className={\'hg-chip hg-chip-ico\' + (mcpUp ? \'\' : \' off\')} data-hg-mcp ')
+    assert sk < mc < foot.index('<span className="hg-flex1" />', sk)
     # 窄窗口下左侧控件收进「⋯」菜单——MCP 也在里面
-    assert 'data-hg-more-item="mcp"' in main
+    assert "item('mcp', ICO.plug + ' MCP')" in foot
+    main = _read("web/js/harness/main.js")
     # 全盘模块化阶段 3 起 mcpPopOpen 是 harness/mcp-pop.js 的导出，经 import 调用（不再挂 window）
     assert "import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';" in main
-    assert "mcpPopOpen(e.currentTarget);" in main
-    assert "else if (k === 'mcp') mcpPopOpen(_hgMoreBtn);" in main
+    # 点击是组件的事件：点开哪个弹层由 main.js 交给 composerMount 的那张表决定
+    assert "mcp: (el) => mcpPopOpen(el)," in main
     assert "window.mcpPopOpen" not in main
 
 

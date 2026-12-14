@@ -27,8 +27,15 @@
            隔多久。另量回合在跑、一个字还没出的那一段：页面里动的全在运行指示里
   切标签页 实时趟之后、同一页上：切到别的标签页再切回来（会话流是 React 根，切走时不许对它做快照、清空）——切回之后
            内容还在，滚到顶、滚回底列表都跟着换
+  底部一行 输入卡的底部一行整行是 React 画的（判据见 _foot_problems）：各颗钮按顺序都是这一行的直接子元素、排在
+           同一行里、起步时的字对
+  上部     输入卡的头（项目目录 chip、成员说明）、附件条、引用条是 React 画的（判据见 _upper_problems）：项目 chip 写着
+           「选择项目 ▾」，成员说明、附件条、引用条起步时不画
+  ⋯ 菜单  第一趟页面上、子窗格那一趟之前（判据见 _menu_problems）：宽屏时 ⋯ 藏着；把输入卡挤窄 ⋯ 出来、左边的钮
+           藏起来；点它开菜单、再点 / 点外面 / 变宽都收起；点菜单里的「权限」，弹层贴着 ⋯
 
-fault 给了就是变异自检：first（首屏帧给成空的）、older（补页接口一律回失败）——探针必须报 FAIL 并说出原因。
+fault 给了就是变异自检：first（首屏帧给成空的）、older（补页接口一律回失败）——探针必须报 FAIL 并说出原因；
+slowpoll（只把首屏轮询的间隔拉长，页面本身不变）——探针必须照样 PASS：首屏的读数不靠轮询。
 
 落盘只有两处，都在工程内 .temp（boot_probe.tmp_base，要另指位置用 FC_TEST_TMP）：合成器的账本与出的帧——它自己
 核过；headless 浏览器的配置目录——由这里指定，浏览器自己报不出它的目录，与冷启动探针同一个口径。
@@ -90,6 +97,9 @@ RACE_SHIFT = 100                 # 滚到底之后那一步：同一个帧回调
 RACE_GROW = 40                   # 同一步：视口上方挂着的那一行长高多少
 SUB_PUSH_TEXT = "切回这个 tab 之后到的一行"   # 子窗格趟：激活 tab 之后往它的流里推来的一行
 TAB_WAIT_MS = 400                # 切标签页那一趟：切走、切回之后各等这么久再读
+SLOW_POLL_MS = 500               # slowpoll：首屏那段「时间线出来没有」的轮询间隔。要长过「时间线出现 + 开头那一页补页
+                                 # 接上」的最坏时刻——拿掉观察器之后轮询醒来时补页一定已经接上，那条变异自检的对照才确定
+MAX_HEADER_PX = 60               # 顶栏这一行的高度上限（量到的在四十多；撑高说明里面换了行）
 
 # 页面里跑的那一段（切标签页）：记下消息区的样子，切到别的标签页再切回来再记一次；然后滚到顶、滚回底各记一次。
 # 挂着的行、末尾的正文、最上面挂着的那一轮，都是页面自己报的数。
@@ -138,6 +148,94 @@ _DRIVE_TAB = r'''async function (CFG) {
 }'''
 
 
+# 页面里跑的那一段（⋯ 菜单）：输入卡底部一行整行是 React 画的（composer/foot.jsx）。宽屏先记一遍各颗钮看得见看不见；
+# 把输入卡挤窄（卡片自己的宽度观察随之把「有多窄」写进界面状态）再记一遍；然后点 ⋯：开、再点关、开了点外面关、开了点
+# 菜单里的「权限」看弹层贴不贴着 ⋯（模型那一项要先拉模型表，这个页面没有）、窄屏下开着菜单又变宽看它收不收。
+# 点的都是合成的 click（这一条链只认 click）。排在开窗格的那些趟之前：窗格一开会话面板就窄了，起步不再是宽屏。
+_DRIVE_MENU = r'''async function (CFG) {
+  const out = {};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const HG = window._HG;
+  const card = document.querySelector('.hg-input-card');
+  const foot = card && card.querySelector('.hg-card-foot');
+  const more = foot && foot.querySelector('[data-hg-more]');
+  if (!more) { out.skip = '输入卡底部一行里的 ⋯ 没建出来'; return out; }
+  const q = (sel) => foot.querySelector(sel);
+  const shown = (sel) => { const n = q(sel); if (!n) return null; const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const menu = () => q('[data-hg-moremenu]');
+  const opened = () => {
+    const m = menu();
+    if (!m) return { menu: false };
+    const r = m.getBoundingClientRect();
+    return { menu: true, open: more.classList.contains('open'), w: Math.round(r.width), h: Math.round(r.height),
+             items: Array.from(m.querySelectorAll('[data-hg-more-item]')).map((b) => b.getAttribute('data-hg-more-item')),
+             perm: (m.querySelector('[data-hg-more-permval]') || {}).textContent || null,
+             think: (m.querySelector('[data-hg-more-thinkval]') || {}).textContent || null,
+             model: (m.querySelector('[data-hg-more-modelval]') || {}).textContent || null };
+  };
+  const look = () => ({ narrow: HG.narrow, cls: card.className, menu: !!menu(),
+                        more: shown('[data-hg-more]'), att: shown('[data-hg-att]'), think: shown('[data-hg-think]'),
+                        model: shown('[data-hg-model]'), ring: shown('[data-hg-cost]'), send: shown('[data-hg-send]') });
+  const settle = async () => { await frame(); await frame(); await sleep(80); };
+  const until = async (ok) => {
+    const t0 = performance.now();
+    while (performance.now() - t0 < CFG.limit) { if (ok()) return true; await sleep(10); }
+    return false;
+  };
+  out.wide = look();
+  const before = card.style.maxWidth;
+  card.style.maxWidth = '520px';
+  await settle();
+  out.narrow = look();
+  more.click();
+  await settle();
+  out.opened = opened();
+  more.click();
+  await settle();
+  out.closedByMore = opened();
+  more.click();
+  await settle();
+  document.body.click();
+  await settle();
+  out.closedByOutside = opened();
+  more.click();
+  await settle();
+  const item = menu() && menu().querySelector('[data-hg-more-item="perm"]');
+  out.picked = !!item;
+  if (item) {
+    item.click();
+    const there = await until(() => !!document.querySelector('.hg-pop.perm'));
+    const pop = document.querySelector('.hg-pop.perm');
+    const pr = pop ? pop.getBoundingClientRect() : null;
+    const mr = more.getBoundingClientRect();
+    out.pop = { there: there, menu: !!menu(),
+                left: pr ? Math.round(pr.left) : null, top: pr ? Math.round(pr.top) : null,
+                right: pr ? Math.round(pr.right) : null, bottom: pr ? Math.round(pr.bottom) : null,
+                moreLeft: Math.round(mr.left), moreTop: Math.round(mr.top), moreRight: Math.round(mr.right) };
+    // 关掉弹层：点顶栏的空白处（卡片上的点击委托把它当「点了弹层之外」）
+    const top = document.querySelector('.hg-top');
+    if (top) top.click();
+    await settle();
+    out.popGone = !document.querySelector('.hg-pop.perm');
+  }
+  more.click();
+  await settle();
+  out.reopened = opened();
+  card.style.maxWidth = before;
+  await settle();
+  out.widened = look();
+  out.closedByWiden = opened();
+  card.style.maxWidth = '280px';
+  await settle();
+  out.tight = look();
+  card.style.maxWidth = before;
+  await settle();
+  out.restored = look();
+  return out;
+}'''
+
+
 # 页面里跑的那一段：切到会话，量首屏、取到头、点导轨、滚到底，把数报回来。取用 window.switchTo / window._hgFlow /
 # window._HG / window.buildClaudeHarnessTab（都在回归名单里）。空后端的页面上会话面板还没建（消息区是惰性状态），
 # 先把它建出来；滚动容器就是消息区自己（_hgFlow）。分两趟（CFG.mode）：scroll 照旧从头走一遍；rail 只点导轨——
@@ -167,34 +265,84 @@ _DRIVE = r'''async function (CFG) {
       .observe({ entryTypes: ['longtask'] });
   } catch (e) { out.noLongTask = true; }
 
+  // 首屏的读数取自「时间线第一次出现在页面上」的那一刻：盯着消息区的变动，时间线一插进来就同步读。等到定时器
+  // 轮询醒来再读靠不住——开头那个被截断的回合自动补齐的那一页，可能在轮询醒来之前就接上了，首屏慢一点的那一遍
+  // 就会读成「首屏 + 一页」。观察器的回调是微任务，早于任何请求的回包
+  const timelineUp = () => !!(host.querySelector('.fl-root .fl-vlist') && host.querySelector('.fl-root .fl-vtail'));
+  const readFirst = () => {
+    // 初次提交时虚拟行还没排上，页面上挂着的是常驻文档流的最后一轮里的行
+    const ids = Array.from(host.querySelectorAll('.fl-root [data-row]'))
+      .map((el) => Number(el.getAttribute('data-row').slice(1)));
+    return { proj: cur() ? cur().snap.rows.length : 0, from: firstRow(), older: hasOlder(),
+             rows: ids.length, min: ids.length ? Math.min.apply(null, ids) : 0,
+             max: ids.length ? Math.max.apply(null, ids) : 0 };
+  };
+  let firstSeen = null;
+  const watching = new MutationObserver(() => { if (!firstSeen && timelineUp()) firstSeen = readFirst(); });
+  watching.observe(host, { childList: true, subtree: true });
   const t0 = performance.now();
   window.switchTo(CFG.sid);
   while (performance.now() - t0 < CFG.limit) {
-    if (host.querySelector('.fl-root .fl-vlist') && host.querySelector('.fl-root .fl-vtail')) break;
+    if (timelineUp()) break;
     if (host.querySelector('.fl-root .fl-empty')) break;
-    await sleep(4);
+    await sleep(CFG.poll || 4);
   }
+  watching.disconnect();
   out.first_ms = Math.round(performance.now() - t0);
-  out.timeline = !!(host.querySelector('.fl-root .fl-vlist') && host.querySelector('.fl-root .fl-vtail'));
+  out.timeline = timelineUp();
   const firstBox = host.querySelector('.fl-root');
   out.painted = firstBox && firstBox.firstElementChild ? firstBox.firstElementChild.className : '';
   if (!out.timeline) {
     out.status = cur() ? cur().status : 'no store';
     return out;
   }
-  // 这一刻同步读：再晚一点，开头那个被截断的回合自动补齐的那一页就回来了。初次提交时虚拟行还没排上，
-  // 页面上挂着的是常驻文档流的最后一轮里的行
-  const ids0 = Array.from(host.querySelectorAll('.fl-root [data-row]'))
-    .map((el) => Number(el.getAttribute('data-row').slice(1)));
-  out.first = { proj: cur() ? cur().snap.rows.length : 0, from: firstRow(), older: hasOlder(),
-                rows: ids0.length, min: ids0.length ? Math.min.apply(null, ids0) : 0,
-                max: ids0.length ? Math.max.apply(null, ids0) : 0 };
+  // 观察器没赶上（时间线不是插进来的那种出现方式）才退回此刻同步读；是哪一种记在 firstReadBy 里
+  out.first = firstSeen || readFirst();
+  out.firstReadBy = firstSeen ? 'mutation' : 'poll';
   // 导轨在首屏这一拍就画齐了：刻度是快照带的回合清单，不靠手里有多少行（此刻只有尾部一窗，更早的一页都还没取）
   const rail = document.querySelector('[data-hg-rail]');
   const turns = () => (cur() && cur().snap.turns) || [];
   out.rail_first = { shown: !!(rail && rail.classList.contains('show')),
                      ticks: rail ? rail.querySelectorAll('.fl-rail-t').length : 0,
                      list: turns().length, proj: cur() ? cur().snap.rows.length : 0 };
+  // 顶栏（交给 React 画的那两块，判据见 _header_problems）：标题、目录、状态词画没画出来、排在不在一行里
+  const top = document.querySelector('.hg-top');
+  const box = (sel) => {
+    const n = top && top.querySelector(sel);
+    if (!n) return null;
+    const r = n.getBoundingClientRect();
+    return { text: n.textContent, cy: Math.round(r.top + r.height / 2), w: Math.round(r.width) };
+  };
+  out.header = { h: top ? Math.round(top.getBoundingClientRect().height) : 0,
+                 title: box('[data-hg-title]'), cwd: box('[data-hg-cwd]'), state: box('[data-hg-state]') };
+  // 输入卡底部一行的上下文圆环（交给 React 画的，判据见 _ring_problems）：画没画出来、里面有没有底轨
+  const ring = document.querySelector('[data-hg-cost]');
+  out.ring = { there: !!ring, track: !!(ring && ring.querySelector('svg.hg-ctx-ring > circle')),
+               pct: (ring && ring.querySelector('.hg-ctx-pct') || {}).textContent || null,
+               warn: !!(ring && ring.classList.contains('warn')) };
+  // 输入卡的底部一行（整行交给 React 画的，判据见 _foot_problems）：从左到右都是谁、各颗钮排在不在一行里、起步时的字
+  const card = document.querySelector('.hg-input-card');
+  const footEl = card && card.querySelector('.hg-card-foot');
+  const fbtn = (sel) => {
+    const n = card && card.querySelector(sel);
+    if (!n) return null;
+    const r = n.getBoundingClientRect();
+    return { text: n.textContent, title: n.title || '', cy: Math.round(r.top + r.height / 2), w: Math.round(r.width) };
+  };
+  const KINDS = ['more', 'att', 'snip', 'perm', 'skill', 'mcp', 'team', 'cost', 'think', 'model', 'send'];
+  out.foot = { order: footEl ? Array.from(footEl.children).map((n) =>
+                 KINDS.find((k) => n.hasAttribute('data-hg-' + k)) || (n.classList.contains('hg-flex1') ? 'flex' : n.className)) : null,
+               menu: !!(footEl && footEl.querySelector('[data-hg-moremenu]')), team: !!fbtn('[data-hg-team]'),
+               narrow: !!(card && card.classList.contains('hg-narrow')) };
+  KINDS.forEach((k) => { if (k !== 'team') out.foot[k] = fbtn('[data-hg-' + k + ']'); });
+  // 输入卡的上部（交给 React 画的三块，判据见 _upper_problems）：头里的项目 chip 写着什么、成员说明有没有、
+  // 附件条与引用条起步时画没画
+  const around = (sel) => card && card.parentElement.querySelector(sel);
+  const proj = around('[data-hg-proj]');
+  const projName = proj && proj.querySelector('[data-hg-projname]');
+  out.upper = { proj: proj ? { text: proj.textContent.replace(/\s+/g, ' ').trim(), w: Math.round(proj.getBoundingClientRect().width) } : null,
+                name: projName ? projName.textContent : null, tag: !!around('[data-hg-membertag]'),
+                atts: !!around('.hg-atts'), quote: !!around('.hg-quote') };
 
   // 导轨：量视口顶是不是那个回合的顶边。每一枚点下去等它落定（连着 8 帧停着不动、位置对）；wait 是最多等多久
   const edge = () => host.getBoundingClientRect().top + host.clientTop;
@@ -1531,6 +1679,193 @@ def _tab_problems(t):
     return bad
 
 
+def _header_problems(h):
+    """顶栏：标题、项目目录、状态词三样都画出来，排在同一行里，这一行没被撑高。探针的页面没有会话列表，标题走兜底的
+    「会话」；没有起过会话进程，目录与状态词都空着。"""
+    if not isinstance(h, dict):
+        return ["顶栏没有报回结果"]
+    bad = []
+    for name, key in (("标题", "title"), ("项目目录", "cwd"), ("状态词", "state")):
+        if not h.get(key):
+            bad.append("顶栏的%s没画出来" % name)
+    if bad:
+        return bad
+    if h["title"]["text"] != "会话":
+        bad.append("顶栏的标题是 %r：探针页面没有会话列表，应该是「会话」" % h["title"]["text"])
+    if h["cwd"]["text"] or h["state"]["text"]:
+        bad.append("顶栏的目录 %r、状态词 %r：探针页面没有会话，都该是空的" % (h["cwd"]["text"], h["state"]["text"]))
+    mids = [h[k]["cy"] for k in ("title", "cwd", "state")]
+    if max(mids) - min(mids) > 6:
+        bad.append("顶栏的标题、目录、状态词没排在同一行里（各自的竖直中心在 %s 像素）" % mids)
+    if h.get("h", 0) > MAX_HEADER_PX:
+        bad.append("顶栏这一行有 %s 像素高，被撑高了（上限 %s）" % (h.get("h"), MAX_HEADER_PX))
+    return bad
+
+
+def _ring_problems(r):
+    """输入卡底部一行的上下文圆环：画出来、里面有底轨。探针的页面给不出会话的窗口（/ctx 不应答），所以没有百分比、
+    不到预警线。"""
+    if not isinstance(r, dict):
+        return ["上下文圆环没有报回结果"]
+    bad = []
+    if not r.get("there"):
+        bad.append("上下文圆环没画出来")
+    elif not r.get("track"):
+        bad.append("上下文圆环画出来了，可里面没有底轨")
+    if r.get("pct") is not None:
+        bad.append("上下文圆环写了百分比 %r：探针的页面给不出窗口，不该有" % r.get("pct"))
+    if r.get("warn"):
+        bad.append("上下文圆环标成了预警：探针的页面没有用量")
+    return bad
+
+
+FOOT_ORDER = ["more", "att", "snip", "perm", "skill", "mcp", "flex", "cost", "think", "model", "send"]
+# 宽屏时看得见的那几颗：要排在同一行里（⋯ 藏着、圆环在探针的页面上只有底轨，都不算）
+FOOT_ROW = ("att", "snip", "perm", "skill", "mcp", "think", "model", "send")
+MENU_ITEMS = ["att", "snip", "perm", "skill", "mcp", "think", "model"]
+# 挤窄之后：哪颗钮看得见（None = 不要求）。宽屏与窄屏只差左边一排、思考与模型、⋯
+MENU_WIDE = (("⋯", "more", False), ("附件", "att", True), ("思考", "think", True), ("模型", "model", True),
+             ("上下文圆环", "ring", True), ("发送 / 停止", "send", True))
+MENU_NARROW = (("⋯", "more", True), ("附件", "att", False), ("思考", "think", False), ("模型", "model", False),
+               ("上下文圆环", "ring", True), ("发送 / 停止", "send", True))
+
+
+def _foot_problems(f):
+    """输入卡的底部一行（整行交给 React 画的）：⋯、附件、截图、权限、技能、MCP、空档、圆环、思考、模型、发送按这个顺序
+    都是这一行的直接子元素；看得见的那几颗排在同一行里。起步时思考写「默认」、模型写「模型」（探针的页面没有模型表、
+    没选模型）、权限只有图标（自动执行）、发送键提示「发送」（没有回合在跑）；⋯ 平时藏着；菜单没点不开；不是负责人
+    会话就不画团队开关；卡片不窄。"""
+    if not isinstance(f, dict):
+        return ["输入卡的底部一行没有报回结果"]
+    bad = []
+    if f.get("order") != FOOT_ORDER:
+        bad.append("底部一行从左到右是 %s：应该是 %s" % (f.get("order"), FOOT_ORDER))
+    for name, key in (("⋯", "more"), ("附件", "att"), ("截图", "snip"), ("权限", "perm"), ("技能", "skill"),
+                      ("MCP", "mcp"), ("上下文圆环", "cost"), ("思考", "think"), ("模型", "model"), ("发送 / 停止", "send")):
+        if not f.get(key):
+            bad.append("底部一行的%s没画出来" % name)
+    if bad:
+        return bad
+    if f["think"]["text"] != "默认 ▾":
+        bad.append("底部一行的思考 chip 写的是 %r：探针的页面没设思考档，应该是「默认 ▾」" % f["think"]["text"])
+    if f["model"]["text"] != "模型 ▾":
+        bad.append("底部一行的模型 chip 写的是 %r：探针的页面没有模型表、也没选模型，应该是「模型 ▾」"
+                   % f["model"]["text"])
+    if f["perm"]["text"]:
+        bad.append("底部一行的权限 chip 上写了字 %r：自动执行时只有图标" % f["perm"]["text"])
+    if f["send"].get("title") != "发送（Enter）":
+        bad.append("底部一行的发送键提示是 %r：没有回合在跑，应该是「发送（Enter）」" % f["send"].get("title"))
+    mids = [f[k]["cy"] for k in FOOT_ROW]
+    if max(mids) - min(mids) > 6:
+        bad.append("底部一行的钮没排在同一行里（各自的竖直中心在 %s 像素）" % mids)
+    if f["more"].get("w"):
+        bad.append("宽屏下 ⋯ 该是藏着的，可它有 %s 像素宽" % f["more"]["w"])
+    if f.get("menu"):
+        bad.append("⋯ 菜单没点就开着")
+    if f.get("team"):
+        bad.append("团队开关画出来了：探针的页面没有团队")
+    if f.get("narrow"):
+        bad.append("输入卡被标成了窄屏：探针的窗口不窄")
+    return bad
+
+
+def _menu_look_problems(bad, name, got, narrow, cls, want):
+    """⋯ 菜单那一趟里的一次「看一眼」：界面状态里的窄屏档、卡片上的类、各颗钮看得见看不见、菜单没开着。"""
+    got = got or {}
+    if got.get("narrow") != narrow:
+        bad.append("%s：界面状态里的窄屏档是 %r，应该是 %r" % (name, got.get("narrow"), narrow))
+    for c, there in cls:
+        if (c in (got.get("cls") or "")) != there:
+            bad.append("%s：输入卡%s %s 类" % (name, "该带却没带" if there else "不该带", c))
+    for label, key, there in want:
+        if got.get(key) is not there:
+            bad.append("%s：%s%s" % (name, label, "该出来的时候没出来" if there else "该藏起来的时候还看得见"))
+    if got.get("menu"):
+        bad.append("%s：菜单开着" % name)
+
+
+def _menu_problems(x):
+    """⋯ 菜单那一趟（输入卡底部一行的窄屏收纳，整行交给 React 画的）：宽屏时 ⋯ 藏着、别的都看得见；把输入卡挤窄之后
+    ⋯ 出来、左边一排和思考模型藏起来、圆环与发送还在；点 ⋯ 开出七项，带着权限 / 思考 / 模型当前的值；再点一下、点
+    外面都收起；点「权限」那一项，弹层贴着 ⋯（浮在它上方、左缘对齐——拿藏起来的 chip 当锚点会飞到左上角）、菜单收起、
+    点别处弹层关；窄屏下开着菜单又变宽，菜单自己收起；挤到 300 像素以内是另一档；复原之后回到宽屏的样子。"""
+    if not isinstance(x, dict):
+        return ["⋯ 菜单那一趟没有报回结果"]
+    if x.get("skip"):
+        return []
+    bad = []
+    _menu_look_problems(bad, "宽屏时", x.get("wide"), 0, (("hg-narrow", False),), MENU_WIDE)
+    _menu_look_problems(bad, "挤窄之后", x.get("narrow"), 1, (("hg-narrow", True), ("hg-narrow-300", False)), MENU_NARROW)
+    o = x.get("opened") or {}
+    if not o.get("menu"):
+        bad.append("点了 ⋯ 菜单没出来")
+    else:
+        if not o.get("open"):
+            bad.append("菜单开着，⋯ 按钮没标成开着")
+        if not (o.get("w", 0) > 0 and o.get("h", 0) > 0):
+            bad.append("菜单在页面上，可尺寸是 %s×%s" % (o.get("w"), o.get("h")))
+        if o.get("items") != MENU_ITEMS:
+            bad.append("菜单里是 %s：应该是 %s" % (o.get("items"), MENU_ITEMS))
+        for name, key, want in (("权限", "perm", "自动执行"), ("思考", "think", "默认"), ("模型", "model", "模型")):
+            if o.get(key) != want:
+                bad.append("菜单里%s写的是 %r：应该是 %r" % (name, o.get(key), want))
+    for name, key in (("再点一下 ⋯", "closedByMore"), ("点了菜单外面", "closedByOutside")):
+        if (x.get(key) or {}).get("menu"):
+            bad.append("%s之后菜单还开着" % name)
+    p = x.get("pop") or {}
+    if not x.get("picked"):
+        bad.append("菜单里没有「权限」这一项")
+    elif not p.get("there"):
+        bad.append("点了菜单里的「权限」，弹层没出来")
+    else:
+        if p.get("menu"):
+            bad.append("点了菜单项之后菜单还开着")
+        if p.get("left") is None or p.get("left", 0) <= 0 or p.get("top", 0) <= 0:
+            bad.append("弹层落在 (%s, %s)：锚点该是 ⋯ 按钮" % (p.get("left"), p.get("top")))
+        if p.get("left") != p.get("moreLeft"):
+            bad.append("弹层左缘在 %s 像素、⋯ 按钮左缘在 %s 像素：没贴着它" % (p.get("left"), p.get("moreLeft")))
+        gap = (p.get("moreTop") or 0) - (p.get("bottom") or 0)
+        if not 0 < gap <= 14:
+            bad.append("弹层底边离 ⋯ 按钮顶边 %s 像素：应该浮在它上方 6 像素左右" % gap)
+    if x.get("popGone") is False:
+        bad.append("点了弹层外面，弹层还开着")
+    if not (x.get("reopened") or {}).get("menu"):
+        bad.append("窄屏下再点 ⋯ 菜单没出来")
+    w = x.get("widened") or {}
+    if w.get("narrow") != 0:
+        bad.append("输入卡变宽之后界面状态里的窄屏档还是 %r" % w.get("narrow"))
+    if (x.get("closedByWiden") or {}).get("menu"):
+        bad.append("菜单开着的时候输入卡变宽了，菜单没收起来（⋯ 已经藏了，它成了没锚的浮层）")
+    t = x.get("tight") or {}
+    if t.get("narrow") != 2 or "hg-narrow-300" not in (t.get("cls") or ""):
+        bad.append("挤到 300 像素以内：界面状态里的窄屏档是 %r、卡片类是 %r" % (t.get("narrow"), t.get("cls")))
+    if x.get("restored") != x.get("wide"):
+        bad.append("宽度复原之后没回到宽屏的样子：%s → %s" % (x.get("wide"), x.get("restored")))
+    return bad
+
+
+def _upper_problems(u):
+    """输入卡的上部（交给 React 画的三块）：头里项目 chip 画出来、写着「选择项目 ▾」（探针的页面没选过目录）；不是成员
+    会话，成员说明不画；没有附件、没有引用，那两条不画。"""
+    if not isinstance(u, dict):
+        return ["输入卡的上部没有报回结果"]
+    bad = []
+    p = u.get("proj") or {}
+    if not p or not p.get("w"):
+        bad.append("输入卡头的项目 chip 没画出来")
+    elif p.get("text") != "选择项目 ▾":
+        bad.append("输入卡头的项目 chip 写的是 %r：探针的页面没选过目录，应该是「选择项目 ▾」" % p.get("text"))
+    if u.get("name") != "选择项目":
+        bad.append("项目 chip 上写目录名的位置是 %r：应该是「选择项目」" % u.get("name"))
+    if u.get("tag"):
+        bad.append("成员说明画出来了：探针的页面不是成员会话")
+    if u.get("atts"):
+        bad.append("附件条画出来了：探针的页面没有附件")
+    if u.get("quote"):
+        bad.append("引用条画出来了：探针的页面没有引用")
+    return bad
+
+
 def _verdict(shape, m, exceptions, module_errors):
     """把量到的数对成结论：ok = 一条问题都没有。problems 逐条说清是哪一件、量到多少。"""
     bad = []
@@ -1544,6 +1879,9 @@ def _verdict(shape, m, exceptions, module_errors):
     else:
         f = m.get("first") or {}
         sc = m.get("scroll") or {}
+        if m.get("firstReadBy") != "mutation":
+            bad.append("首屏的读数不是在时间线出现的那一刻取的（%s）：补页可能已经接上，这一组数不作数"
+                       % m.get("firstReadBy"))
         if (f.get("proj"), f.get("from"), f.get("older")) != (sh["tail"], tail0, True):
             bad.append("首屏投影是 %s 行、从第 %s 行起、前头%s：应该是尾部一窗（%s 行，从第 %s 行起）"
                        % (f.get("proj"), f.get("from"), "还有" if f.get("older") else "没有了", sh["tail"], tail0))
@@ -1556,6 +1894,10 @@ def _verdict(shape, m, exceptions, module_errors):
             bad.append("没取到头：投影第一行是 %s、共 %s 行（全量 %s 行）" % (m.get("top_row"), m.get("rows"), sh["rows"]))
         bad += _rail_problems(sh, m)
         bad += _race_problems(m.get("race"))
+        bad += _header_problems(m.get("header"))
+        bad += _ring_problems(m.get("ring"))
+        bad += _foot_problems(m.get("foot"))
+        bad += _upper_problems(m.get("upper"))
         if not sc.get("bottom"):
             bad.append("没滚到底（滚了 %s 步）" % sc.get("steps"))
         if sc.get("mounted_max", 0) * 3 >= sh["rows"]:
@@ -1568,6 +1910,7 @@ def _verdict(shape, m, exceptions, module_errors):
     bad += _sub_problems(shape, m.get("subPane")) if m else []
     bad += _live_problems(m.get("live"), shape) if m else []
     bad += _tab_problems(m.get("tabSwitch")) if m else []
+    bad += _menu_problems(m.get("menu")) if m else []
     bad += ["页面异常：%s" % e.get("desc", "")[:160] for e in exceptions]
     bad += ["模块加载失败：%s" % e[:160] for e in module_errors]
     return dict({"ok": not bad, "skip": None, "problems": bad, "exceptions": exceptions,
@@ -1635,10 +1978,18 @@ def _run(chrome, work, fault, page_ms, real, root=ROOT):
             else:
                 clock["ready_s"] = round(time.time() - t, 1)
                 t = time.time()
+                # slowpoll：首屏那段「时间线出来没有」的轮询间隔拉长（变异自检用）——读数必须不靠它
                 cfg = json.dumps({"sid": SID, "limit": LIMIT_MS, "page": page_ms, "jump": MAX_JUMP_MS,
-                     "shift": RACE_SHIFT, "grow": RACE_GROW})
+                     "shift": RACE_SHIFT, "grow": RACE_GROW, "poll": SLOW_POLL_MS if "slowpoll" in fault else 4})
                 measured = _drive(s, cfg, "scroll", problems)
                 clock["drive_s"] = round(time.time() - t, 1)
+                t = time.time()
+                # ⋯ 菜单那一趟接着在同一页上跑（输入卡底部一行的窄屏收纳；它会把输入卡挤窄再复原，不动消息区的滚动位置）。
+                # 必须排在开窗格的那些趟之前：右侧窗格一开，会话面板变窄，输入卡自己就进了窄屏——起步时就不是宽屏了
+                menu_out = _drive(s, json.dumps({"limit": LIMIT_MS}), "menu", problems, _DRIVE_MENU)
+                if isinstance(measured, dict):
+                    measured["menu"] = menu_out
+                clock["drive_menu_s"] = round(time.time() - t, 1)
                 t = time.time()
                 # 子窗格那一趟接着在同一页上跑（主窗已经在底部）：同一个会话按子代理投影的形态开在窗格里
                 sub_out = _drive(s, json.dumps({"tid": SUB_TID, "type": SUB_TYPE, "desc": SUB_DESC,

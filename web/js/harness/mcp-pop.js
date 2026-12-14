@@ -8,6 +8,8 @@
 // ============================================================
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
+import { _HG } from './base.js';
+import { _hgWrap } from './state.js';
 import { openPop } from './input-fx.js';
 let _mcpToolsKey = '', _mcpCallsKey = '';
 let _mcpPopTimer = 0;
@@ -100,24 +102,14 @@ async function refreshMcpInfo() {
   } catch(e) {}
 }
 
-// 输入卡「MCP」钮上的运行状态：图标在「插头 / 断开」之间切。harness tab 不在就
-// 不发请求；周期由 init.js 的轮询区驱动（30 秒一次），
-// harness 建 tab 时也调一次。没取到状态时标成弱化态并在悬浮提示里写「状态未知」
-// ——不冒充「未运行」。
+// 输入卡「MCP」钮上的运行状态：图标在「插头 / 断开」之间切，看界面状态里的 mcpOn（composer/foot.jsx 画）。
+// harness tab 不在就不发请求；周期由 init.js 的轮询区驱动（30 秒一次），harness 建 tab 时也调一次。
+// 没取到状态时记成 null——界面标成弱化态、悬浮提示里写「状态未知」，不冒充「未运行」
 async function mcpStateRefresh() {
-  const chips = document.querySelectorAll('[data-hg-mcp]');
-  if (!chips.length) return;
+  if (!_hgWrap || !_hgWrap.isConnected) return;
   let j = null;
   try { j = await (await fetch('/api/ai/mcp_info')).json(); } catch(_) {}
-  const known = !!(j && j.ok);
-  const on = known && !!j.backend_url;
-  chips.forEach(el => {
-    el.innerHTML = on ? ICO16.plug : ICO16.plugOff;
-    el.classList.toggle('off', !on);
-    el.title = on ? 'MCP：后端运行中。点开看后端地址 / 已注册工具 / 最近调用'
-      : known ? 'MCP：后端未运行。点开看详情'
-      : 'MCP：状态未知（没取到后端状态）。点开看详情';
-  });
+  _HG.mcpOn = (j && j.ok) ? !!j.backend_url : null;
 }
 
 // harness/main.js 静态 import 开弹层；init.js 的轮询区直调 mcpStateRefresh。

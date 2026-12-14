@@ -18,8 +18,7 @@ import { serverRenderer } from './helpers/react-server.mjs';
 
 stubWeb('core/util.js', 'export const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")\n'
   + '  .replace(/>/g, "&gt;").replace(/"/g, "&quot;");\nexport const showBanner = () => {};\n');
-stubWeb('harness/fx.js', 'export const acts = [];\nexport const _hgCtxKey = (sid) => "ctx:" + sid;\n'
-  + 'export function actWord(w) { acts.push(w); }\nexport const setBusy = () => {};\n');
+stubWeb('harness/fx.js', 'export const _hgCtxKey = (sid) => "ctx:" + sid;\nexport const setBusy = () => {};\n');
 stubWeb('harness/agentslot.js', [
   'export const lived = [];',
   'export let sink = null;',

@@ -14,6 +14,7 @@ js/core/seqstate.js
 js/core/shell.js
 js/core/skin.js
 js/core/splitter.js
+js/core/store.js
 js/core/tabs.js
 js/core/theme.js
 js/core/timers.js
@@ -59,6 +60,11 @@ js/harness/ask-md.js
 js/harness/base.js
 js/harness/chatctl.js
 js/harness/chips.js
+js/harness/composer/foot.js
+js/harness/composer/host.js
+js/harness/composer/model.js
+js/harness/composer/topbar.js
+js/harness/composer/upper.js
 js/harness/diffview.js
 js/harness/duration.js
 js/harness/flow/agentfile.js
@@ -112,6 +118,8 @@ js/harness/teampanel.js
 js/harness/teamroster.js
 js/harness/tools.js
 js/harness/turnsource.js
+js/harness/uistate.js
+js/harness/useui.js
 js/harness/v4main.js
 js/harness/v4paint.js
 js/harness/v4proto.js

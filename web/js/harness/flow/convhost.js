@@ -11,7 +11,7 @@ import { interval, timeout } from '../../core/timers.js';
 import { showBanner } from '../../core/util.js';
 import { _HG } from '../base.js';
 import { setAgentLiveSink, agentLiveTo } from '../agentslot.js';
-import { _hgCtxKey, actWord } from '../fx.js';
+import { _hgCtxKey } from '../fx.js';
 import { paintSessionState, paintUsage } from '../v4paint.js';
 import { agentLive } from './agtlive.js';
 import { finalAgents } from './agentfile.js';
@@ -192,7 +192,6 @@ export function compactPaint(model, signal) {
       const used = _HG.compactT0 ? durationText(Date.now() - _HG.compactT0) : '';
       _HG.compacting = false;
       _HG.compactSid = null;
-      actWord(null);
       showBanner('上下文压缩完成 · 用时 ' + used, 3000);
       // 「先压缩再切」的延迟切换别只在忙闲落下的那一刻被取走：忙闲边沿丢一次就永远不再重试，
       // 压缩结束是同一件事的第二个观测点，空闲着就接力（仍忙的留给忙闲去消费）

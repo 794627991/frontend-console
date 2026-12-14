@@ -4,8 +4,8 @@
 import { ICO, ICO16 } from '../core/icons.js';
 import { apiPost, esc, showBanner } from '../core/util.js';
 import { DocView } from '../doc/view/index.js';
-import { _hgCostEl, _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, isNearBottom,
-  qDrag, queueEl, quoteBodyEl, quoteEl, set_qDrag } from './state.js';
+import { _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, isNearBottom,
+  qDrag, queueEl, set_qDrag } from './state.js';
 import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
 import { _hgAskDockRestore } from './ask-md.js';
 import { _hgCtxRestore, setBusy } from './fx.js';
@@ -14,7 +14,7 @@ import { renderSideStatus } from './panel.js';
 import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpane.js';
 import { renderList } from './chatctl.js';
 import { teamPaint } from './teampanel.js';
-import { _hgMentionReset, closeMention, closePop, renderAtts } from './input-fx.js';
+import { _hgMentionReset, closeMention, closePop } from './input-fx.js';
 import { _hgRegSync } from './registry.js';
 import { guard } from '../core/guard.js';
 import { forgetSession } from './flow/memory.js';
@@ -99,16 +99,13 @@ import { forgetSession } from './flow/memory.js';
     _HG.dirty = !!(sid && _hgHasHistory(sid));
     // busy 不能跨会话沿用：靠 events 请求的 .then(setBusy) 纠偏、而 catch
     // 吞掉失败的话，请求失败/非 ok 时 busy 停在 true——发送键恒为 ■、
-    // 活动条恒计时、send() 被拦下。先无条件清掉，真实值由 events 回填。
+    // 胶囊的秒表恒在计时、send() 被拦下。先无条件清掉，真实值由 events 回填。
     setBusy(false);
-    // 面板元素未构建时跳过（早期切换竞态；setBusy 已做同款保护）
-    if (_hgCostEl) _hgCostEl.classList.remove('warn');   // 清文本不清 class 会让空用量环留着橙色警示
     // 未发送的附件随会话暂存/恢复——切走时把当前 atts 归档到旧会话
     // 名下，切回时取回该会话的暂存（无条件清空的话用户贴的图切一圈回来
     // 就没了）。发送成功的清空在 send 尾部（清 attsBy），互不干扰。
     if (prevSid) _HG.attsBy[prevSid] = _HG.atts;
-    _HG.atts = (sid && _HG.attsBy[sid]) || [];
-    renderAtts();
+    _HG.atts = (sid && _HG.attsBy[sid]) || [];   // 附件条看着界面状态里的这一份自己换
     _hgCtxRestore(sid);                // 切回旧会话：恢复该会话上次的上下文用量（result 不重放）
     _hgQueueSeed(sid);                 // durable 队列从服务端账本初始化
     // v4 归一管线：清场与状态账完成后全权接管——store connect 收 snapshot
@@ -212,17 +209,10 @@ import { forgetSession } from './flow/memory.js';
                   try { renderSideStatus(); } catch (_) {} }
     } catch(_) {}
   }
-  function setQuote(_hgQ) {
-    _HG.quote = _hgQ || null;
-    // 页面早期/切换会话时引用条元素尚未构建（实测 newChat→switchTo→
-    // setQuote 抛 Cannot read properties of undefined (reading 'style')）。
-    if (!quoteEl) return;
-    if (!_HG.quote) { quoteEl.style.display = 'none'; return; }
-    const brief = _HG.quote.text.replace(/\s+/g, ' ').trim();
-    quoteBodyEl.textContent = `${_HG.quote.who}：${brief.length > 60 ? brief.slice(0, 59) + '…' : brief}`;
-    quoteBodyEl.title = _HG.quote.text;          // 悬浮看全文
-    quoteEl.style.display = 'flex';
-    _hgInput.focus();
+  // 引用条由组件按界面状态画（composer/upper.jsx 的 QuoteBar）；这里只写状态
+  function setQuote(q) {
+    _HG.quote = q || null;
+    if (_HG.quote && _hgInput) _hgInput.focus();
   }
   function _hgQueueKey() { return _HG.sid || '_new'; }
   // （用户实锤「前台看不到堆积消息」）：队列前后端对账——
