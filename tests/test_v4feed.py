@@ -2442,6 +2442,31 @@ class TestEditLinesFollowTheFile(_HWMTestCase):
             {"old_string": "    second_old = 2", "new_string": "    second_new = 2"}]}
         self.assertEqual(self._line("MultiEdit", inp), [12, 5])
 
+    def test_an_edit_rewritten_by_a_later_one_still_gets_its_start_line(self):
+        """头一处编辑写进去的整段，后来被又一次编辑改掉了（改的是它附近的行）：整段在文件里一次都不出现，
+        但它的第一行还在。起始行就是这段的第一行——按唯一前缀退回，不再整块不给行号
+        （用户实锤「首次 diff 不显示行号」，指的就是这个）。"""
+        lines = list(self.BODY)
+        lines[19:20] = ["    new_head = 1", "    new_tail = 2"]     # 第 20 行扩成两行
+        self._file(lines)
+        first = {"file_path": self.fp, "new_string": "    new_head = 1\n    new_tail = 2"}
+        self.assertEqual(self._line("Edit", first), [20])
+        lines[20] = "    new_tail = 3"                              # 后一次编辑把第二行改掉
+        self._file(lines)
+        self.assertEqual(self._line("Edit", first), [20], "整段对不上，退回首行——行号照样是 20")
+        # 同一个文件里的另一处编辑不受影响
+        lines[4] = "    later = 9"
+        self._file(lines)
+        self.assertEqual([self._line("Edit", first),
+                          self._line("Edit", {"file_path": self.fp, "new_string": "    later = 9"})],
+                         [[20], [5]])
+
+    def test_the_retreat_stops_at_a_prefix_that_is_not_unique(self):
+        """退回也不能编：前缀在文件里对上了好几处，就说不清这一处编辑在哪，照旧给 None。"""
+        self._file(["    dup = 0", "    dup = 0", "    tail = 1"])
+        at = {"file_path": self.fp, "new_string": "    dup = 0\n    gone = 1"}
+        self.assertEqual(self._line("Edit", at), [None])
+
     def test_no_line_for_a_missing_file_blank_text_or_a_repeated_line(self):
         lines = list(self.BODY)
         lines[9] = "    return 2"
@@ -2797,9 +2822,25 @@ class TestSoleLineMatchesTheLineByLineWay(unittest.TestCase):
             if rng.random() < 0.4:
                 i = rng.randrange(len(text) + 1)    # 从全文里截一段，多半命中
                 pat = text[i:i + rng.randrange(0, 5)]
-            want, n = self._by_lines(text, pat.split("\n"))
-            got = TX._sole_line(text, pat.split("\n"))
-            self.assertEqual(got, want if n == 1 else None, (text, pat))
+            parts = pat.split("\n")
+            want, n = self._by_lines(text, parts)
+            got = TX._sole_line(text, parts)
+            if n:
+                self.assertEqual(got, want if n == 1 else None, (text, pat))
+            else:
+                # 整段不在文件里：退回「最先还能唯一找到的那几行」；前缀里有空行就跳过
+                exp = None
+                for k in range(len(parts) - 1, 0, -1):
+                    head = parts[:k]
+                    if not any(head):
+                        continue
+                    ln, hn = self._by_lines(text, head)
+                    if hn == 1:
+                        exp = ln
+                        break
+                    if hn > 1:
+                        break
+                self.assertEqual(got, exp, (text, pat))
             seen[min(n, 2)] += 1
         self.assertEqual([x > 150 for x in seen], [True, True, True], "前提：三种结果都得出现过：%s" % seen)
 

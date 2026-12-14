@@ -440,6 +440,12 @@ function askRender(it) {
       if (k && !_hgImgSizeCache[k]) _hgImgSizeCache[k] = [t.naturalWidth, t.naturalHeight];
     }
   }, true);
+  // 缩略图加载失败（原件已删/路径失效）：藏掉 img，露出垫在下面的相机图标，不出破图框。
+  // 挂在 document 捕获相上，和上面记尺寸的监听成对——节点换了一茬也不用重挂
+  document.addEventListener('error', (e) => {
+    const t = e.target;
+    if (t && t.tagName === 'IMG' && t.classList && t.classList.contains('hg-att-thumb')) t.style.display = 'none';
+  }, true);
   function mdBubble(text) {
     const b = document.createElement('div');
     b.className = 'h-bubble';
@@ -475,7 +481,14 @@ function askRender(it) {
     // （用户实锤「拖 Y:\nfs\1.png 点了无法预览」）：chip 改走 path= 回源——拖入的是原路径
     // （网络盘/桌面/工程目录），不落上传目录，name= 只查 _UPLOAD_DIR 必 404；path= 白名单
     // 三覆盖（上传目录/CLI Temp images/任意存在图片路径）拖路径正中第三条
-      h += `<span class="hg-att-mini" data-img="/api/harness/file?path=${encodeURIComponent(p)}" title="${esc(p)}">${ICO16.camera} ${esc(name)}</span>`;
+    // （用户令「占位没有了，参考 zcode」）：图片不再只给一个相机图标加文件名，直接铺缩略图卡片。
+    // 卡片里只有图；原件已删/路径失效时 img 被下面那条 error 捕获监听藏掉，卡片里露出相机图标，
+    // 不出破图框。文件名留作 title（悬停看），不占版面
+      const url = '/api/harness/file?path=' + encodeURIComponent(p);
+      h += `<span class="hg-att-mini hg-att-pic" data-img="${url}" title="${esc(p)}">`
+        + `<span class="hg-att-thumbw"><span class="hg-att-ico">${ICO16.camera}</span>`
+        + `<img class="hg-att-thumb" src="${url}" alt="" loading="lazy" data-name="${esc(name)}" title="${esc(name)}"></span>`
+        + `</span>`;
     });
     (files || []).forEach(p => { h += `<span class="hg-att-mini">${ICO16.file} ${esc(String(p).split(/[\\/]/).pop())}</span>`; });
     return h;

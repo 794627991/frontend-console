@@ -39,14 +39,14 @@ const UserBubble = memo(function UserBubble2({ row }) {
   return /* @__PURE__ */ jsxs(
     "div",
     {
-      className: long ? open ? "fl-row fl-user longfold open" : "fl-row fl-user longfold" : "fl-row fl-user",
+      className: long ? open ? "fl-row fl-user longfold open" : "fl-row fl-user longfold" : text.trim() || !atts ? "fl-row fl-user" : "fl-row fl-user no-bubble",
       "data-row": "r" + row.rowId,
       "data-turn-hi": String(row.rowId),
       "data-rtext": text,
       "data-ratts": atts ? JSON.stringify({ images: imgs, files }) : void 0,
       children: [
         atts ? /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-atts", html: attChipsHtml(imgs, files) }) : null,
-        /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }),
+        text.trim() ? /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }) : null,
         long ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {
           press(e);
           vm.flip("fold", row.rowId);

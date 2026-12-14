@@ -45,12 +45,18 @@ export const UserBubble = memo(function UserBubble({ row }) {
   const long = text.trim().length > FOLD_CHARS;
   const open = vm.mem.fold.has(row.rowId);
   const atts = imgs.length || files.length;
+  // 一个字都没打、只有附件：附着在空气泡上还留着，操作栏（复制 / 重发 / 编辑）就要照旧可用，
+  // 所以这一类仍标成 fl-user；只是不画气泡本体
   return (
-    <div className={long ? (open ? 'fl-row fl-user longfold open' : 'fl-row fl-user longfold') : 'fl-row fl-user'}
+    <div className={long ? (open ? 'fl-row fl-user longfold open' : 'fl-row fl-user longfold')
+                        : (text.trim() || !atts ? 'fl-row fl-user' : 'fl-row fl-user no-bubble')}
          data-row={'r' + row.rowId} data-turn-hi={String(row.rowId)} data-rtext={text}
          data-ratts={atts ? JSON.stringify({ images: imgs, files }) : undefined}>
       {atts ? <Html as="div" className="fl-atts" html={attChipsHtml(imgs, files)} /> : null}
-      <div className="fl-bubble">{text}</div>
+      {/* 只发图/文件、一个字都没打的消息：不许画一个空气泡（那会是一块空白）。
+          以前这里直接画 text，空串就渲染成一个只剩内边距的空盒子（用户截图标红）。
+          有文字才画气泡；没文字时附件片自己就是这条消息的全部内容 */}
+      {text.trim() ? <div className="fl-bubble">{text}</div> : null}
       {long ? (
         <button type="button" className="fl-fold" data-fl-fold="1" onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}>
           {open ? '收起 ▴' : '展开全文 ▾'}

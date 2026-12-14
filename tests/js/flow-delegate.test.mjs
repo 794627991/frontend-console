@@ -202,8 +202,11 @@ test('用户消息上的复制 / 重新发送 / 编辑后重发、附件图片�
   assert.deepEqual([a.input.value, [...a.HG.atts].map((x) => [x.path, x.isImg])],
     [text, [['D:/docs/a.png', true], ['D:/docs/b.pdf', false]]], '编辑：原文填回输入框，附件挂回（图是图、文件是文件）');
   const chips = [...user.querySelector(':scope > .fl-atts').children];
-  assert.deepEqual([chips.map((c) => c.textContent.trim()), chips.map((c) => c.hasAttribute('data-img'))], [['a.png', 'b.pdf'], [true, false]],
-    '图片片带着地址（点开看大图），文件片不带');
+  // 图片片是缩略图卡片：版面里没有文件名文字（文件名只在 title 上），文件片仍是「图标 文件名」的 pill
+  assert.deepEqual([chips.map((c) => c.classList.contains('hg-att-pic')),
+    chips.map((c) => [c.hasAttribute('data-img'), c.querySelector('.hg-att-thumb') !== null])],
+    [[true, false], [[true, true], [false, false]]],
+    '图片片是带缩略图的卡片（点开看大图），文件片不带');
   a.act(chips[0]);
   assert.deepEqual(a.log.lightbox, ['/api/harness/file?path=D%3A%2Fdocs%2Fa.png'], '点图片片：把它的地址交给大图预览');
   a.act(chips[1]);

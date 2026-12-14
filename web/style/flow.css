@@ -48,6 +48,14 @@ html:root .hg-flow {
   padding: 0;
   gap: 0;
   align-items: stretch;
+  /* 只声明 overflow-y 时，overflow-x 的计算值是 auto——横向溢出（宽度取整、表格最小宽、
+     内容列早 1px 出界之类）就会冒出一条横向滚动条（用户实测「快速拉动纵向滚动条，
+     偶现横向滚动条」）。这里是纯纵向滚动容器，横轴没有滚动意图：显式 clip 裁掉，
+     横条从机制上不可能出现 */
+  overflow-x: clip;
+  /* 竖条常驻占位：内容列的可视宽度恒为「容器宽 − 竖条」，不随内容变高变矮左右跳。
+     （原先只靠 gutter，而 gutter 要在纵向真的可滚时才留位——短会话与长会话的列宽
+     对不齐，滚动条出现/消失还会带动居中列平移） */
   scrollbar-gutter: stable;
 }
 html:root .fl-col {
@@ -157,6 +165,40 @@ html:root .fl-loading {
   font-size: var(--fl-fs);
   align-self: center;
 }
+/* 整条流还没内容时（首份快照在路上 / 空会话），这句话是消息区里唯一的东西：
+   原来按普通块排在左上角、紧贴顶栏，像一块漏进来的残字（用户截图「太丑了」）。
+   落在消息区偏上的视觉中心，淡入一次不闪。加了 respinner 之后另有轮转的小圈 */
+html:root .fl-root > .fl-loading,
+html:root .fl-root > .fl-empty {
+  position: absolute;
+  top: 34%;
+  left: 0;
+  right: 0;
+  margin: 0;
+  text-align: center;
+  align-self: auto;
+  animation: fl-fadein .18s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:root .fl-root > .fl-loading,
+  html:root .fl-root > .fl-empty { animation: none; }
+}
+@keyframes fl-fadein { from { opacity: 0; } to { opacity: 1; } }
+/* 在路上的首份快照：文字上面一个小圈转着，好认出是在等而不是空了 */
+html:root .fl-root > .fl-loading::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0 auto 12px;
+  border: 2px solid var(--fl-border);
+  border-top-color: var(--fl-fg-sub);
+  border-radius: 50%;
+  animation: hg-spin-rot .8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:root .fl-root > .fl-loading::before { animation: none; }
+}
 
 /* ---- 回合 ---- */
 
@@ -252,6 +294,8 @@ html:root .fl-user {
   font-size: var(--fl-fs);
   line-height: 1.5;
 }
+/* 只发图/文件、没打字：没有气泡，附件片自己就是这一条的全部内容。行距收成 0，别让操作栏离附件片老远 */
+html:root .fl-user.no-bubble { gap: 2px; }
 @media (min-width: 700px) {
   html:root .fl-user { max-width: 576px; }
 }
@@ -292,7 +336,8 @@ html:root .fl-atts {
   justify-content: flex-end;
   gap: 8px;
 }
-/* 附件 chip 的结构与交互沿用公共的那一套，这里只对齐配色 */
+/* 附件片：文件片是带图标的 pill；图片片是缩略图卡片（用户令「占位没有了，参考 zcode」——
+   图直接铺出来，不再只给一个相机图标加文件名）。图片片的外形由下面 .hg-att-pic 接管 */
 html:root .fl-atts .hg-att-mini {
   border: 0;
   border-radius: 999px;
@@ -301,8 +346,46 @@ html:root .fl-atts .hg-att-mini {
   font-size: var(--fl-fs);
   font-weight: 500;
   color: var(--fl-fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
 }
 html:root .fl-atts .hg-att-mini:hover { background: var(--fl-chip); }
+/* 图片卡片：内缩一圈、圆角、悬停提亮半档；图以外什么都不占版面（文件名走 title 悬停看）。
+   尺寸由缩略图撑开、封顶 168×168——多图并排、大图也不撑爆消息列 */
+html:root .fl-atts .hg-att-pic {
+  padding: 4px;
+  border-radius: var(--fl-r-xl);
+  background: var(--fl-border-soft);
+  max-width: none;
+  cursor: zoom-in;
+  transition: background .12s;
+}
+html:root .fl-atts .hg-att-pic:hover { background: var(--fl-border); }
+/* 图标垫在缩略图下面：图加载失败就藏掉 img，露出相机图标，不出破图框 */
+html:root .fl-atts .hg-att-thumbw {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 60px;
+  min-height: 60px;
+  border-radius: var(--fl-r-lg);
+  overflow: hidden;
+}
+html:root .fl-atts .hg-att-thumbw .hg-att-ico { position: absolute; color: var(--fl-fg-faint); }
+html:root .fl-atts .hg-att-thumb {
+  position: relative;
+  max-width: 168px;
+  max-height: 168px;
+  min-width: 60px;
+  object-fit: cover;
+  border-radius: var(--fl-r-lg);
+  display: block;
+}
+/* 文件名截断，长路径不把 pill 撑破（图片片里没有这一块） */
+html:root .fl-atts .hg-att-mini > .hg-att-name { overflow: hidden; text-overflow: ellipsis; }
 
 /* 消息上的操作：按钮的类名沿用公共点击委托认的那几个。两种摆法——结论下面的一行常驻（做完的回合才有：
    复制、回滚、收起过程、模型名、时刻）；用户气泡下面的浮层不占位，悬停才浮现 */
@@ -854,8 +937,8 @@ html:root .fl-ask-q > p { margin: 0; }
 html:root .fl-ask-qtext { color: var(--fl-fg); font-weight: 500; font-size: var(--fl-fs); }
 html:root .fl-ask-ans { color: var(--fl-fg-faint); font-size: var(--fl-fs); }
 
-/* 查阅统计组：一行汇总，展开是左导线里的各行；行末的箭头与别的折叠一致 */
-html:root .fl-qgroup > .fl-trow > i:first-child { color: var(--fl-blue); }
+/* 查阅统计组：一行汇总，展开是左导线里的各行；行末的箭头与别的折叠一致。
+   首图标不另上色（跟工具行其它图标一样随行文字走灰白）——用户令「这个图标格格不入，也改成灰白的 svg」 */
 html:root .fl-qgroup > .fl-trow > i:last-child svg {
   color: var(--fl-fg-faint);
   opacity: 0;
@@ -979,11 +1062,12 @@ html:root .fl-live time {
 /* 占位文案：回合刚开始、一个字还没出的时候 */
 html:root .fl-live .fl-ph { color: var(--fl-fg-faint); }
 
-/* 回到最新：贴着输入卡上沿居中的圆钮（位置由公共的滚动监听控制显隐） */
+/* 回到最新：贴着输入卡上沿居中的圆钮（位置由公共的滚动监听控制显隐）。
+   --hg-qpad 是排队浮层给消息流补的那段底部留白：浮层压着这一片，按钮跟着抬上去 */
 html:root .hg-jumpbtm {
   right: auto;
   left: 50%;
-  bottom: 10px;
+  bottom: calc(10px + var(--hg-qpad, 0px));
   width: 28px;
   height: 28px;
   transform: translateX(-50%);

@@ -1133,11 +1133,40 @@ def _sole_line(text, pat):
     """这几行在文件里恰好出现一次时的起始行号（从 1 起）；没出现、出现多次或只是一行空的都不给。
 
     text 是文件全文，pat 是连续的几行：在全文上找这几行连成的串，出现的地方两头都得落在行界上。
-    不切成行再逐行比——那是纯 Python 的一整趟；找子串是一趟 C 的，重放一个大会话时这一步要做上万次。"""
+    不切成行再逐行比——那是纯 Python 的一整趟；找子串是一趟 C 的，重放一个大会话时这一步要做上万次。
+
+    整段找不到时退到前缀：一处编辑写进去的文本，后来可能被**又一次编辑改写**（改的还是那段附近的
+    行），于是整段在现在的文件里一次都不出现。这时候按「最先还能唯一找到的那几行」定起始行——
+    起始行本来就是这段的第一行，前缀没变，行号就是它（用户实锤「首次 diff 不显示行号」：源头是
+    头一次编辑落在后面又被改掉，整段对不上就整块不给行号）。要求仍是唯一出现、落在行界上，
+    找不到唯一前缀才给 None，不编。"""
     if pat == [""]:
         return None
-    needle = "\n".join(pat)
-    size, n = len(text), len(needle)
+    hits, first = _count_at(text, "\n".join(pat))
+    if hits == 1:
+        return text.count("\n", 0, first) + 1
+    if hits > 1:
+        return None                  # 出现多次：说不准在哪一处，不往下退
+    # 整段一次都不出现（写过之后又被又一次编辑改写掉了）：从长到短找唯一前缀。
+    # 前缀里只要有空行就跳过——空串在全文里到处都是，「唯一出现」无从谈起
+    for k in range(len(pat) - 1, 0, -1):
+        head = pat[:k]
+        if not any(head):
+            continue
+        hits, first = _count_at(text, "\n".join(head))
+        if hits == 1:
+            return text.count("\n", 0, first) + 1
+        if hits > 1:
+            return None             # 前缀也对上了好几处：这一段在文件里认不出来了
+    return None
+
+
+def _count_at(text, needle):
+    """needle 在文件里出现几次、第一次落在哪（两头的字符都得是行界）；空串算零次。"""
+    if not needle:
+        return 0, 0
+    size = len(text)
+    n = len(needle)
     at = first = hits = 0
     while True:
         k = text.find(needle, at)
@@ -1146,8 +1175,7 @@ def _sole_line(text, pat):
         end = k + n
         if (k == 0 or text[k - 1] == "\n") and (end == size or text[end] == "\n"):
             hits += 1
-            if hits > 1:
-                return None
-            first = k
+            if hits == 1:
+                first = k
         at = k + 1                   # 挨着一个字符一个字符往后找：相邻两次出现共用一个换行也算两次
-    return text.count("\n", 0, first) + 1 if hits else None
+    return hits, first

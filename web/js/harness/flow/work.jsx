@@ -64,7 +64,10 @@ export function ThinkSummary({ line, signal, still }) {
   );
 }
 
-/** 思考行：默认收起；头里写「正在思考」或「思考 + 持续了多久」，流出中跟着一行摘要；展开是纯文本的全文。 */
+/** 思考行：默认收起；头里写「正在思考」或「思考 + 持续了多久」。
+ *  摘要那一行只在**收起且正在流出**时有：展开之后正文就在下面，头里再挂一截截断的半句，
+ *  看着像「已经展开了却没显示全」（用户实测「已经展开了，不应该显示了吧？zcode 是不显示的」）。
+ *  想完了也不显示——定稿只留类别词与时长。 */
 export const ThinkRow = memo(function ThinkRow({ item, unit }) {
   const { vm, model, signal, still } = useContext(FlowCtx);
   const press = usePress();
@@ -74,7 +77,7 @@ export const ThinkRow = memo(function ThinkRow({ item, unit }) {
   const on = item.streaming === true && !!(unit && unit.running);
   // 正在流出才跟着逐字的拍数走；想完了就不订了
   useSource(on ? model.live : STILL);
-  const line = on ? thinkLine(item.row.text) : '';
+  const line = on && !open ? thinkLine(item.row.text) : '';
   return (
     <div className={open ? 'fl-think open' : 'fl-think'} data-row={item.key}>
       <button type="button" className="fl-thead" data-fl-think={item.key}
@@ -82,9 +85,11 @@ export const ThinkRow = memo(function ThinkRow({ item, unit }) {
         <Icon n="brain" />
         <span className={on ? 'fl-thword fl-flow' : 'fl-thword'}>{thinkWord(on)}</span>
         <span className="fl-thdur" hidden={on}>{on ? '' : thinkDuration(item.ms)}</span>
-        <span className="fl-thview" hidden={!line}>
-          {line ? <ThinkSummary line={line} signal={signal} still={still} /> : null}
-        </span>
+        {line ? (
+          <span className="fl-thview">
+            <ThinkSummary line={line} signal={signal} still={still} />
+          </span>
+        ) : null}
         <Icon n="chevD" />
       </button>
       <ThinkBody open={open} text={txt(item.row.text)} />

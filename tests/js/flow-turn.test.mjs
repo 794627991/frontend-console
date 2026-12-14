@@ -111,19 +111,25 @@ test('思考行：定稿写「思考」加「持续了 N 秒」，摘要不出�
   const item = thinkItem(w);
   const shut = strip(draw(w.ctx, work.ThinkRow, { item }));
   assert.equal(shut, '<div class="fl-think" data-row="r' + item.row.rowId + '"><button type="button" class="fl-thead" data-fl-think="r'
-    + item.row.rowId + '"><span class="fl-thword">思考</span><span class="fl-thdur">持续了 5 秒</span><span class="fl-thview" hidden=""></span>'
+    + item.row.rowId + '"><span class="fl-thword">思考</span><span class="fl-thdur">持续了 5 秒</span>'
     + '</button><div class="fl-thbody" hidden=""></div></div>');
   w.vm.mem.think.add(item.row.rowId);
   const open = strip(draw(w.ctx, work.ThinkRow, { item }));
   assert.ok(open.startsWith('<div class="fl-think open" '), '点开：行标成展开');
+  assert.equal(open.includes('fl-thview'), false, '点开：头里不挂摘要（正文就在下面，再挂一截截断的半句像没显示全）');
   assert.ok(open.endsWith('<div class="fl-thbody">想完了\n第二行</div></div>'), '点开：正文是全文、一个文本节点');
   // 估不出来时长的写「持续了几秒」
   const none = world([head('success'), ask('看看'), think(1, '想', false, { at: 0 })]);
   assert.ok(strip(draw(none.ctx, work.ThinkRow, { item: thinkItem(none) })).includes('<span class="fl-thdur">持续了几秒</span>'));
-  // 对照：定稿也带着摘要
-  const bad = await mutantOf('harness/flow/work.js', 'jsx("span", { className: "fl-thview", hidden: !line,', 'jsx("span", { className: "fl-thview",');
-  const h = strip(draw(w.ctx, bad.ThinkRow, { item }));
-  assert.equal(h.includes('<span class="fl-thview" hidden="">'), false, '对照自己失效了：定稿也出了摘要的视口');
+  // 对照：展开之后头里还挂着摘要（看着像「展开了却没显示全」）。预览这件事只对收起的行有意义，
+  // 而「收起」要有可收的内容：这里用一条**还在流出**的思考，点开它
+  const live = world([head('running'), ask('看看'), think(1, '先想想\n再想想', true)], RUNNING);
+  const liveItem = thinkItem(live);
+  live.vm.mem.think.add(liveItem.row.rowId);
+  const bad = await mutantOf('harness/flow/work.js', 'const line = on && !open ? thinkLine(item.row.text) : "";',
+    'const line = on ? thinkLine(item.row.text) : "";');
+  assert.ok(strip(draw(live.ctx, bad.ThinkRow, { item: liveItem, unit: live.units()[0] })).includes('fl-thview'),
+    '对照自己失效了：展开的流出中思考，头里没挂摘要');
 });
 
 // ---- 过程段的折叠头 ----
@@ -268,8 +274,14 @@ test('带附件的用户消息出附件片，重发用的数据位记着清单�
   watchErrors(t);
   const w = world([head('success'), ask('带附件', { files: ['a.txt'], images: ['i.png'] })]);
   const html = strip(draw(w.ctx, items.UserBubble, { row: w.units()[0].user }));
-  assert.ok(html.includes('<div class="fl-atts"><span class="hg-att-mini" data-img="/api/harness/file?path=i.png" title="i.png"> i.png</span>'
-    + '<span class="hg-att-mini"> a.txt</span></div><div class="fl-bubble">带附件</div>'), '附件片在前、气泡在后；图片片带着看大图用的地址，文件片不带');
+  // 图片片是缩略图卡片（图直接铺出来，文件名走 title），文件片仍是带图标的 pill
+  assert.equal(strip(html).includes('<div class="fl-atts">'
+    + '<span class="hg-att-mini hg-att-pic" data-img="/api/harness/file?path=i.png" title="i.png">'
+    + '<span class="hg-att-thumbw"><span class="hg-att-ico"></span>'
+    + '<img class="hg-att-thumb" src="/api/harness/file?path=i.png" alt="" loading="lazy" data-name="i.png" title="i.png"></span>'
+    + '</span>'
+    + '<span class="hg-att-mini"> a.txt</span></div><div class="fl-bubble">带附件</div>'), true,
+    '附件片在前、气泡在后；图片片是缩略图卡片，文件片不带看图地址');
   assert.ok(html.includes('data-rtext="带附件"'), '发送原文');
   assert.ok(html.includes('data-ratts="{&quot;images&quot;:[&quot;i.png&quot;],&quot;files&quot;:[&quot;a.txt&quot;]}"'), '附件清单（重发时原样带回）');
   assert.deepEqual([...html.matchAll(/<button class="(h-[a-z]+)"/g)].map((m) => m[1]), ['h-ucopy', 'h-resend', 'h-edit'],
@@ -278,6 +290,18 @@ test('带附件的用户消息出附件片，重发用的数据位记着清单�
   const bh = strip(draw(bare.ctx, items.UserBubble, { row: bare.units()[0].user }));
   assert.equal(bh.includes('fl-atts'), false);
   assert.equal(bh.includes('data-ratts'), false, '没有附件就不带数据位');
+  // 只发图/文件、一个字都没打：没有空气泡（那会是一块空白），附件片就是这条的全部内容；
+  // 行上仍标 fl-user（复制/重发/编辑三颗照旧可用），另标 no-bubble 收掉行距
+  const only = world([head('success'), ask('', { images: ['i.png'] })]);
+  const oh = strip(draw(only.ctx, items.UserBubble, { row: only.units()[0].user }));
+  assert.equal(/^<div class="fl-row fl-user no-bubble" /.test(oh), true, '纯附件：行标 no-bubble');
+  assert.equal(oh.includes('fl-bubble'), false, '纯附件：没有气泡');
+  assert.equal(oh.includes('fl-atts'), true, '纯附件：附件片照出');
+  assert.equal(oh.includes('h-resend'), true, '纯附件：操作栏还在');
+  // 对照：没打字也画气泡，就是一块空白
+  const air = await mutantOf('harness/flow/items.js', 'text.trim() ? /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }) : null,', '/* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }),');
+  assert.equal(strip(draw(only.ctx, air.UserBubble, { row: only.units()[0].user })).includes('fl-bubble'), true,
+    '对照自己失效了：纯附件还是画了空气泡');
   const sub = strip(draw(withSub(w.ctx), items.UserBubble, { row: w.units()[0].user }));
   assert.equal(sub.includes('h-ucopy'), false, '子代理窗格里：派给它的任务，没有复制 / 重发 / 编辑');
   assert.ok(sub.includes('<div class="fl-atts">'), '附件片照出');

@@ -60,7 +60,7 @@ const ThinkRow = memo(function ThinkRow2({ item, unit }) {
   const open = vm.mem.think.has(item.row.rowId);
   const on = item.streaming === true && !!(unit && unit.running);
   useSource(on ? model.live : STILL);
-  const line = on ? thinkLine(item.row.text) : "";
+  const line = on && !open ? thinkLine(item.row.text) : "";
   return /* @__PURE__ */ jsxs("div", { className: open ? "fl-think open" : "fl-think", "data-row": item.key, children: [
     /* @__PURE__ */ jsxs(
       "button",
@@ -76,7 +76,7 @@ const ThinkRow = memo(function ThinkRow2({ item, unit }) {
           /* @__PURE__ */ jsx(Icon, { n: "brain" }),
           /* @__PURE__ */ jsx("span", { className: on ? "fl-thword fl-flow" : "fl-thword", children: thinkWord(on) }),
           /* @__PURE__ */ jsx("span", { className: "fl-thdur", hidden: on, children: on ? "" : thinkDuration(item.ms) }),
-          /* @__PURE__ */ jsx("span", { className: "fl-thview", hidden: !line, children: line ? /* @__PURE__ */ jsx(ThinkSummary, { line, signal, still }) : null }),
+          line ? /* @__PURE__ */ jsx("span", { className: "fl-thview", children: /* @__PURE__ */ jsx(ThinkSummary, { line, signal, still }) }) : null,
           /* @__PURE__ */ jsx(Icon, { n: "chevD" })
         ]
       }

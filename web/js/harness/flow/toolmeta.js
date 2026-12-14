@@ -90,12 +90,20 @@ export function isTodoTool(name) {
 }
 
 /** 工具在折叠头的三类里算哪一类：查阅、执行命令、改文件。子代理、待办和没归到这三类里的工具不算——
- *  它们单独成行，还把前后的过程切成两段（照 ZCode：子代理与未归类的工具是分段的边界，统计里也没有）。 */
+ *  它们单独成行，还把前后的过程切成两段（照 ZCode：子代理与未归类的工具是分段的边界，统计里也没有）。
+ *
+ *  **只读的 shell 命令算查阅、不算执行**（用户实锤「zcode 中执行、查阅是同级别的，有查阅也该在头内显示，
+ *  但我们不是」）：`grep` / `sed -n` / `cat` / `git log` 这些看一眼不留痕的命令要数进「已查阅」。
+ *  所以 isQuietTool 必须排在 bash 判据前面——排在后面的话所有 Bash 先被记成 run，只读判定永远轮不到。
+ *  （段里那个查阅统计组是 buildWork 自己按 isQuietTool 分的，所以组头写得出「查阅 N 项」，
+ *  段头汇总却数不到，同一个事实两处说法不一致。）改文件（diff）仍优先：Edit 的输入里带着新内容，
+ *  不是「看一眼」。 */
 export function summaryCategory(name, input) {
   const kind = _hCfg(name || '').kind;
-  if (kind === 'bash') return 'run';
   if (kind === 'diff') return 'change';
-  if (kind === 'file' || kind === 'search' || kind === 'web' || isQuietTool(name, input)) return 'explore';
+  if (isQuietTool(name, input)) return 'explore';
+  if (kind === 'bash') return 'run';
+  if (kind === 'file' || kind === 'search' || kind === 'web') return 'explore';
   return null;
 }
 

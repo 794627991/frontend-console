@@ -420,12 +420,29 @@
 .hg-card-wrap { position: relative; padding: 8px 32px 16px; border-top: 1px solid var(--border); }
 .hg-atts { display: flex; flex-wrap: wrap; gap: 6px; max-width: 820px; margin: 0 auto 8px; }
 /* ---- 消息排队条（参考 ZCode：busy 时继续输入 → 排队）---- */
-/* 排队条在输入卡上方占位（用户定论：悬浮版会向上盖住消息流尾部——多条
-   排队时最后一条消息被挡住看不见），与对话框同宽同列、随队列增减
-   同步推挤输入区，消息流只是变矮（可滚动）不被遮挡 */
-.hg-queue { width: min(820px, 100%); margin: 0 auto 8px;
-  display: flex; flex-direction: column; gap: 6px;
-  max-height: 240px; overflow-y: auto; }
+/* 浮在输入卡上方的一层毛玻璃（用户令「这样抬高不好看，并且占用了 AI 输出窗口大小，
+   参考 zcode，做成毛玻璃状态」）：不进布局——消息流的高度不随队列增减变化。
+   代价是盖住流尾部一条，所以队列非空时由 renderQueue 给消息流补等高的底部留白，
+   最后一条消息能滚出浮层，不被压住。
+
+   高度封顶**三行**（用户令「容器最多只显示 3 行，多了就在容器内翻滚」）：行高与间距写死成
+   --hq-row-h / --hq-gap，容器高度 = 3 行 + 2 个间距 + 上下内边距，多出来的在容器里滚。
+   写死行高是为了让这个封顶是确定的——按字号推的行高会随用户改字号漂，三行就变成四行。 */
+.hg-queue { position: absolute; left: 50%; bottom: calc(100% + 6px);
+  --hq-row-h: 30px;
+  --hq-gap: 4px;
+  transform: translateX(-50%);
+  width: min(820px, calc(100% - 64px));
+  display: flex; flex-direction: column; gap: var(--hq-gap);
+  max-height: calc(3 * var(--hq-row-h) + 2 * var(--hq-gap) + 16px);
+  overflow-y: auto; overflow-x: clip;
+  padding: 8px; border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-panel) 58%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  backdrop-filter: blur(14px) saturate(1.15);
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  box-shadow: 0 8px 28px rgba(0,0,0,.28);
+  z-index: 8; }
 /* ---- 引用消息（：右键消息→引用，微信同款引用条）---- */
 .hg-quote { width: min(820px, 100%); margin: 0 auto 8px; display: flex;
   align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg);
@@ -445,16 +462,26 @@
 .hg-ctx-item { padding: 6px 10px; font-size: var(--fs-base); color: var(--fg);
   border-radius: 6px; cursor: pointer; }
 .hg-ctx-item:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+/* 条目：钉死高度（容器按它算三行封顶），内里是半透明细边，叠在容器那层毛玻璃上——
+   条目自己不铺实底（原先 --bg-card 盖住了底下的模糊）。用户令「容器内的会话透明度太低，没体现毛玻璃」 */
 .hg-q-item { display: flex; align-items: center; gap: 8px; font-size: var(--fs-cap);
-  color: var(--muted); background: var(--bg-card); border: 1px dashed var(--border);
-  border-radius: 10px; padding: 5px 6px 5px 10px; }
+  height: var(--hq-row-h); flex: none;
+  color: var(--muted); background: color-mix(in srgb, var(--bg-card) 34%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  border-radius: 10px; padding: 0 6px 0 10px; }
 .hg-q-grip { flex-shrink: 0; color: var(--border); font-size: var(--fs-base);
   cursor: grab; padding: 0 2px; border-radius: 4px; touch-action: none; }
 .hg-q-grip:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); }
 /* 排队条拖动排序——抓手按住拖；被拖项淡出+虚线框，落点项顶部亮条预告位置 */
-.hg-q-item.dragging { opacity: .45; border-style: solid; border-color: var(--accent); }
+.hg-q-item.dragging { opacity: .45; border-color: var(--accent); }
 .hg-q-item.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
 .hg-q-item.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
+/* 容器内滚动条：跟着毛玻璃一起轻，粗 6px、半透明、不占满宽 */
+.hg-queue::-webkit-scrollbar { width: 6px; }
+.hg-queue::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fg) 22%, transparent);
+  border-radius: 3px; }
+.hg-queue::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--fg) 34%, transparent); }
+.hg-queue::-webkit-scrollbar-track { background: transparent; }
 .hg-q-text { flex: 1; min-width: 0; color: var(--fg); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .hg-q-act { border: none; background: transparent; color: var(--muted); flex-shrink: 0;

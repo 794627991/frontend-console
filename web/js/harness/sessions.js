@@ -17,6 +17,7 @@ import { teamPaint } from './teampanel.js';
 import { _hgMentionReset, closeMention, closePop } from './input-fx.js';
 import { _hgRegSync } from './registry.js';
 import { guard } from '../core/guard.js';
+import { rafSlot } from '../core/raf.js';
 import { forgetSession } from './flow/memory.js';
   // 删会话之后，前端各处按会话号存着的记录一并回收：不回收会随会话总数单调增长，同一个会话号重建时还会
   // 认领到已删的旧记录。会话流的视图记忆（点开过的、读到的位置）也按会话存，一并清。删会话的四个入口都走这里
@@ -186,6 +187,24 @@ import { forgetSession } from './flow/memory.js';
   // 的代次凭据，响应到达时已过期即丢弃。凭据跟着会话页的销毁信号走：建页时
   // _hgSessBind 绑一次，关了面板之后在途的那一拍回来不动界面
   let _sessReqHome = guard();
+  // 排队条量高与回底合成一帧：浮层不进布局，量完 offsetHeight 再补留白 / 回底。
+  // 不给销毁信号——这是常驻的会话页，renderQueue 只在页面活着时被叫
+  // 留白同时写成父容器的 --hg-qpad：贴底居中的「回到最新」钮按它抬高（浮层盖着它）
+  const _qsRoll = rafSlot((roll) => {
+    if (!_hgFlow) return;
+    const qh = (queueEl && queueEl.style.display !== 'none') ? queueEl.offsetHeight : 0;
+    // 留白只为「让最后一条消息能滚出浮层」，且内容本来就放得下时不留——否则那段留白
+    // 直接露在可视区中段，就是一大片空白（用户截图标红）。
+    // 量的是**不含留白**的内容高：scrollHeight 里带着当前写的 paddingBottom，先减掉
+    const cur = parseFloat(_hgFlow.style.paddingBottom) || 0;
+    const natural = _hgFlow.scrollHeight - cur;
+    const pad = qh && natural > _hgFlow.clientHeight - qh ? qh + 8 : 0;
+    if (_hgFlow.style.paddingBottom !== pad + 'px') _hgFlow.style.paddingBottom = pad + 'px';
+    const wrap = _hgFlow.parentElement;
+    if (wrap && wrap.style.getPropertyValue('--hg-qpad') !== qh + 'px')
+      wrap.style.setProperty('--hg-qpad', qh + 'px');
+    if (roll) _hgScrollBottom();
+  });
   function _hgSessBind(signal) { _sessReqHome = guard(signal); }
   async function refreshSessions(live) {
     const req = _sessReqHome;
@@ -250,11 +269,6 @@ import { forgetSession } from './flow/memory.js';
     const lenChanged = queueEl._lastLen !== list.length;
     queueEl.style.display = list.length ? 'flex' : 'none';
     queueEl._lastLen = list.length;
-    // 排队条顶高/收起会改变消息流视口高——在底部跟读时自动回底，
-    // 不用用户手动翻页（用户需求）。翻阅历史中（不在底部）不打扰。
-    if (lenChanged && isNearBottom()) {
-      requestAnimationFrame(() => _hgScrollBottom());
-    }
     queueEl.innerHTML = list.map((it, i) => {
       let t = String(it.text || '').replace(/\s+/g, ' ').trim();
       // 事件路径入列的条目只有 att 附件计数（POST 乐观条目有完整数组）
@@ -269,6 +283,10 @@ import { forgetSession } from './flow/memory.js';
         `<button class="hg-q-act" data-qact="del" data-i="${i}" title="丢弃">${ICO.trash}</button>` +
         `</div>`;
     }).join('');
+    // 排队条浮在输入卡上方、不进布局：消息流不随队列增减变高（用户令「不要占用 AI 输出窗口大小」）。
+    // 代价是盖住流尾部一条，所以给消息流补等高的底部留白，最后一条消息滚得出来。
+    // 高度得等这一轮排版提交后才量得到；队列增减后还要在底部跟读时回底（翻阅历史中不打扰）
+    _qsRoll.ask(lenChanged && isNearBottom());
   }
   function queuePush(it) {
     // 排队输入是服务端 durable 账本——POST /queue 入队

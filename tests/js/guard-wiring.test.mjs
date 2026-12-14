@@ -142,6 +142,8 @@ function sessionsRig(src) {
   const refresh = run(seg, {
     _HG: HG, fetch: fx.fetch, _hgSessConn: () => ({}),
     renderList: () => { rendered++; }, renderSideStatus() {}, guard,
+    // 排队条的合帧量高出在 renderQueue，这段只取 refreshSessions：给个空槽
+    rafSlot: () => ({ ask() {}, cancel() {} }),
   }, 'return refreshSessions;');
   return { refresh, fx, HG, rendered: () => rendered };
 }

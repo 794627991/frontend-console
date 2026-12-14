@@ -200,7 +200,8 @@ test('段里只有一条的不套汇总头（用户拍板「单独的思考不�
     tool('t', a + 3000, 'Read', 'success', { input: { file_path: 'a' } })]);
   assert.deepEqual(kinds(mixed.items), ['work', 'text']);
   assert.deepEqual(kinds(mixed.items[0].items), ['tool', 'think', 'tool']);
-  assert.equal(meta.workSummary(mixed.items[0], mixed), '已查阅 1 项，已执行 1 命令');
+  // 只读的 ls 也算查阅（用户令「执行、查阅同级别，有查阅就该在头内显示」，见 toolmeta.summaryCategory）
+  assert.equal(meta.workSummary(mixed.items[0], mixed), '已查阅 2 项');
   // 进行中的回合也一样：单独流出的思考自己一行
   assert.deepEqual(kinds(items([Object.assign(think('t', a + 1000, '想'), { streaming: true })], 'running')), ['think', 'text']);
 });
@@ -325,7 +326,7 @@ test('被停掉、出过错的回合没有结论：过程摊开给人看，已�
   assert.deepEqual(kinds(u.items), ['work', 'text']);
   assert.deepEqual(kinds(u.items[0].items), ['group'], '两条只读命令并成一个查阅组');
   assert.equal(model.lastTextItem(u), null);
-  assert.equal(meta.workSummary(u.items[0], u), '已停止 · 已执行 2 命令');
+  assert.equal(meta.workSummary(u.items[0], u), '已停止 · 已查阅 2 项', 'ls / git status 是只读的，算查阅');
   const err = model.buildUnits([head('t', 'userInput', 'error', NOW - HOUR), user('t', NOW - HOUR, 'x'),
     think('t', NOW - HOUR + 10, 'y'), think('t', NOW - HOUR + 12, 'y2'), say('t', NOW - HOUR + 20, 'z')], {}, NOW)[0];
   assert.equal(err.abnormal, true);
@@ -344,7 +345,7 @@ test('对照：中断不再算出事，被停的回合过程也收起、折叠�
   const u = bad.buildUnits(rows, {}, NOW)[0];
   assert.equal(u.stopped, false);
   assert.equal(u.abnormal, true, '中断痕迹本身仍算出事');
-  assert.equal(meta.workSummary(u.items[0], u), '已执行 2 命令', '折叠头不再写「已停止」');
+  assert.equal(meta.workSummary(u.items[0], u), '已查阅 2 项', '折叠头不再写「已停止」');
   const noTail = bad.buildUnits(rows.slice(0, 4), {}, NOW)[0];
   assert.equal(noTail.abnormal, false);
 });
@@ -674,8 +675,14 @@ test('折叠头的三类：查阅、执行命令、改文件；子代理、待�
   const cat = (name, input) => meta.summaryCategory(name, input);
   assert.deepEqual([cat('Read', { file_path: 'a' }), cat('Grep', { pattern: 'x' }), cat('WebFetch', { url: 'u' }), cat('TodoRead', {})],
     ['explore', 'explore', 'explore', 'explore']);
+  // 只读的 shell 命令算查阅，不算执行（用户令「zcode 中执行、查阅是同级别的，有查阅也该在头内显示」）；
+  // 段里的查阅统计组本来就按 isQuietTool 分，段头汇总现在与它同一口径
   assert.deepEqual([cat('Bash', { command: 'ls' }), cat('Bash', { command: 'make' }), cat('Edit', {}), cat('Write', {})],
-    ['run', 'run', 'change', 'change'], '只读命令也算命令，与查阅组头的口径一致');
+    ['explore', 'run', 'change', 'change'], '只读命令算查阅，改盘 / 构建类才算执行');
+  assert.deepEqual([cat('Bash', { command: 'grep -rn x src' }), cat('Bash', { command: 'sed -n 1,9p a.py' }),
+    cat('Bash', { command: 'git log --oneline' }), cat('Bash', { command: 'rm -rf x' }),
+    cat('Bash', { command: 'sed -i s/a/b/ x.py' })],
+    ['explore', 'explore', 'explore', 'run', 'run'], '看一眼不留痕的是查阅；带写能力的是执行');
   assert.deepEqual([cat('Task', {}), cat('TodoWrite', { todos: [] }), cat('mcp__harness__ask_user', {}), cat('mcp__x__y', {})],
     [null, null, null, null]);
 });
@@ -782,10 +789,14 @@ test('折叠头的汇总照 ZCode：「已查阅 N 项，已执行 N 命令，�
   const twice = turnWith([['Edit', { file_path: 'p/q.js', old_string: 'a', new_string: 'b' }],
     ['Edit', { file_path: 'p/q.js', old_string: 'b', new_string: 'c' }]]);
   assert.equal(headOf(twice), '已修改 1 文件');
-  // 查阅组里的只读命令也是命令
+  // 只读命令算查阅（用户令「执行、查阅同级别」）：git status 与 Read 一起数进「已查阅」
   const mixed = turnWith([['Read', { file_path: 'a.c' }], ['Bash', { command: 'git status' }]]);
-  assert.equal(headOf(mixed), '已查阅 1 项，已执行 1 命令');
-  assert.equal(meta.summaryIcon(mixed.items[0]), 'terminal');
+  assert.equal(headOf(mixed), '已查阅 2 项');
+  assert.equal(meta.summaryIcon(mixed.items[0]), 'search');
+  // 真正要执行（改盘 / 构建）的仍在「已执行」
+  const ran = turnWith([['Read', { file_path: 'a.c' }], ['Bash', { command: 'make' }]]);
+  assert.equal(headOf(ran), '已查阅 1 项，已执行 1 命令');
+  assert.equal(meta.summaryIcon(ran.items[0]), 'terminal');
   const look = turnWith([['Read', { file_path: 'a.c' }], ['Grep', { pattern: 'x' }]]);
   assert.equal(headOf(look), '已查阅 2 项');
   assert.equal(meta.summaryIcon(look.items[0]), 'search');

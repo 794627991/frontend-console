@@ -40,6 +40,8 @@ function sessRig(src, signal) {
   const api = run(block(src, headOf(src, 'let _sessReqHome = guard();', 'const _sessReq = guard();')), {
     guard, _HG: HG, fetch: fx.fetch, renderList: () => { paints.push(1); },
     _hgSessConn: () => 'conn', renderSideStatus() {},
+    // 排队条的合帧量高出在 renderQueue，这段只取 refreshSessions：给个空槽
+    rafSlot: () => ({ ask() {}, cancel() {} }),
   }, 'return { refresh: refreshSessions, bind: typeof _hgSessBind === "function" ? _hgSessBind : () => {} };');
   if (signal) api.bind(signal);
   return { ...api, fx, HG, paints };

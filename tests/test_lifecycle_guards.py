@@ -108,7 +108,6 @@ NATIVE_RAF_LEFT = {
     "js/harness/chatctl.js": 1,
     "js/harness/main.js": 5,
     "js/harness/panel.js": 2,
-    "js/harness/sessions.js": 1,
     "js/harness/subpane.js": 1,
     "js/harness/teampanel.js": 3,
     "js/net/tftp.js": 3,
