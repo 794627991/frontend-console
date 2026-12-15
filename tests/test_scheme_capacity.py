@@ -30,6 +30,9 @@ class _FakeSession:
         self.live_model = live_model
         self.last_result = last_result
         self.model_origin = model_origin
+        # 压缩换代那一下走真方法：未绑定的 _track_ctx_usage 认的是属性查找
+        self.ctx_reset_at = 0
+        self._note_context_reset = S.HarnessSession._note_context_reset.__get__(self)
 
 
 # ---------------------------------------------------------------- 容量判定
@@ -342,6 +345,8 @@ def test_track_ctx_usage_takes_main_chain_request_input_side():
     assert s.ctx_used_live == 500821
     track(s, {"type": "system", "subtype": "status", "status": "compacting"})
     assert s.ctx_used_live == 0
+    # 换代时刻同时记下：倒扫到的读数行比它早的一律算压缩前的旧值
+    assert s.ctx_reset_at > 0
 
 
 def test_invalidate_ctx_usage_clears_reading_and_report():
@@ -589,3 +594,134 @@ def test_profile_ctx_window_reads_snapshot():
     from src.harness.claude_default import profile_ctx_window
     assert profile_ctx_window("__no_such_profile__") == 0
     assert isinstance(profile_ctx_window(""), int)
+
+
+# ------------------------------------- /ctx 不把压缩前的读数当当前值
+# 用户实测「切到会话a，上下文一直显示86%」：CLI 压缩之后主链在等后台子代理，转写被
+# 子代理的行撑大，压缩边界早被挤出尾部 1MB——倒扫回来的是压缩前的读数。会话进程在
+# 压缩开始时记下 ctx_reset_at，倒扫到的读数行按它自己的时间戳判：早于这一刻的与
+# 撞到边界同样处理（归零、标已压缩）。
+
+def _iso_ms(s):
+    """与 _ts_ms 同一款换算：ISO-8601（Z 结尾）→ epoch 毫秒。"""
+    import datetime
+    return int(datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
+
+
+def _jsonl_home(monkeypatch, tmp_path):
+    """_session_ctx_used 经 expanduser 找转写（隔离管不到的路径，测试自己兜住）：
+    把家目录指进沙箱，转写落在 tmp_path（测试身份下钉在工程内的 .temp）。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    return tmp_path
+
+
+def _write_transcript(tmp_path, sid, rows):
+    """在沙箱家目录下落一份转写。行按 CLI 的紧凑形态序列化——压缩边界的判定是对
+    '"isCompactSummary":true' 的原文匹配，json.dumps 的默认分隔符（": "）会让它
+    永远匹配不上，归零就永远不触发。"""
+    d = os.path.join(str(tmp_path), ".claude", "projects", "proj")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, sid + ".jsonl")
+    with open(p, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, separators=(",", ":")) + "\n")
+    return p
+
+
+def _reading(ts, tokens):
+    """一条主链读数行：已用 = usage 三项之和（input + cache_read + cache_creation）。"""
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"usage": {"input_tokens": 500,
+                                  "cache_read_input_tokens": tokens - 500,
+                                  "cache_creation_input_tokens": 0}}}
+
+
+def _ctx_session(sid, reset_at=0, last_result=None):
+    s = _FakeSession(last_result=last_result)
+    s.session_id = sid
+    s.ctx_reset_at = reset_at
+    return s
+
+
+def test_ctx_scan_home_stays_in_the_sandbox(tmp_path, monkeypatch):
+    """夹具自证：倒扫找转写用的 expanduser 由被测进程（就是本进程）报告——落在
+    沙箱里、不在 C 盘。"""
+    home = _jsonl_home(monkeypatch, tmp_path)
+    got = os.path.realpath(os.path.expanduser("~"))
+    assert os.path.normcase(got) == os.path.normcase(os.path.realpath(str(home))), got
+    assert not os.path.normcase(got).startswith("c:"), got
+
+
+def test_reading_before_the_reset_moment_is_zeroed_as_compacted(tmp_path, monkeypatch):
+    """读数行的时间戳早于 ctx_reset_at → 归零并标已压缩（前端画「上下文已压缩 ·
+    首轮回复后统计」）。剧本就是用户实测的那一种：压缩后主链在等后台子代理，尾部
+    1MB 里只剩压缩前的主链读数与子代理行，压缩边界根本不在里面。"""
+    _jsonl_home(monkeypatch, tmp_path)
+    reset = _iso_ms("2026-12-15T10:05:00Z")
+    _write_transcript(tmp_path, "sess-d9a", [
+        _reading("2026-12-15T10:00:00.000Z", 881000),     # 压缩前最后一条主链读数
+        # 之后转写被子代理的行撑大（880K 级——正是用户看到的那一档）
+        {"type": "assistant", "timestamp": "2026-12-15T10:30:00.000Z", "isSidechain": True,
+         "message": {"usage": {"input_tokens": 999999}}},
+    ])
+    used, _w, compacted = S._session_ctx_used(_ctx_session("sess-d9a", reset_at=reset))
+    assert used == 0 and compacted is True, (used, compacted)
+    # 对照（变异自检）：拿掉时刻判定（reset_at=0，没有 ctx_reset_at 的旧口径）——
+    # 同一份转写就会把压缩前的 881000 当当前值报回去。归零确实来自 ctx_reset_at。
+    used2, _w2, compacted2 = S._session_ctx_used(_ctx_session("sess-d9a"))
+    assert used2 == 881000 and compacted2 is False, (used2, compacted2)
+
+
+def test_reading_after_the_reset_moment_is_taken_as_current(tmp_path, monkeypatch):
+    """压缩之后主链发出的新读数（时间戳晚于 ctx_reset_at）照常取值、不标已压缩。
+    倒扫从尾部开始，先遇新读数就取——它前面的旧读数与压缩边界都轮不到看。"""
+    _jsonl_home(monkeypatch, tmp_path)
+    reset = _iso_ms("2026-12-15T10:05:00Z")
+    _write_transcript(tmp_path, "sess-d9b", [
+        _reading("2026-12-15T10:00:00.000Z", 881000),     # 压缩前的旧读数
+        {"type": "user", "isCompactSummary": True},        # 压缩边界
+        _reading("2026-12-15T11:00:00.000Z", 507821),      # 压缩后的新读数（文件尾部）
+    ])
+    s = _ctx_session("sess-d9b", reset_at=reset,
+                     last_result={"modelUsage": {"m": {"contextWindow": 1_000_000}}})
+    used, window, compacted = S._session_ctx_used(s)
+    assert used == 507821 and compacted is False, (used, compacted)
+    assert window == 1_000_000              # last_result 只贡献窗口，不贡献已用
+    assert s._ctx_used_source == "jsonl"
+
+
+def test_without_a_recorded_moment_only_the_boundary_line_zeroes(tmp_path, monkeypatch):
+    """没记时刻（ctx_reset_at=0：档案里没有这一项的升级前会话、或这个会话从没压缩过）退回旧口径：
+    只有真撞到压缩边界行才归零。从没压缩过的会话文件里只有读数行——读数就是当前值，照取；边界在
+    尾部时归零（旧行为不回归）。升级前压缩过、档案里没记时刻的那一批，在它再次压缩之前也只认
+    边界行——这个窗口只在升级之后开到该会话下一次压缩为止，登记在案。"""
+    _jsonl_home(monkeypatch, tmp_path)
+    _write_transcript(tmp_path, "sess-d9c", [
+        _reading("2026-12-15T10:00:00.000Z", 881000),
+        {"type": "user", "isCompactSummary": True},
+    ])
+    used, _w, compacted = S._session_ctx_used(_ctx_session("sess-d9c"))
+    assert used == 0 and compacted is True, (used, compacted)      # 撞到边界：照旧归零
+    _write_transcript(tmp_path, "sess-d9d", [
+        _reading("2026-12-15T10:00:00.000Z", 881000),
+    ])
+    used2, _w2, compacted2 = S._session_ctx_used(_ctx_session("sess-d9d"))
+    assert used2 == 881000 and compacted2 is False, (used2, compacted2)
+
+
+def test_rows_without_a_readable_timestamp_are_not_judged(tmp_path, monkeypatch):
+    """读数行读不了时间戳（缺失、空串、坏格式——_ts_ms 一律回 0）时不判：不归零也
+    不标已压缩。对照：同一行带上合法且早于时刻的时间戳就归零——「不判」不是
+    「时刻判定没在工作」。"""
+    _jsonl_home(monkeypatch, tmp_path)
+    reset = _iso_ms("2026-12-15T10:05:00Z")
+    for bad in (None, "", "not-a-time"):
+        row = _reading("2026-12-15T10:00:00.000Z", 881000)
+        row["timestamp"] = bad
+        _write_transcript(tmp_path, "sess-d9e", [row])
+        used, _w, compacted = S._session_ctx_used(_ctx_session("sess-d9e", reset_at=reset))
+        assert used == 881000 and compacted is False, (bad, used, compacted)
+    _write_transcript(tmp_path, "sess-d9e", [_reading("2026-12-15T09:00:00.000Z", 881000)])
+    used, _w, compacted = S._session_ctx_used(_ctx_session("sess-d9e", reset_at=reset))
+    assert used == 0 and compacted is True, (used, compacted)

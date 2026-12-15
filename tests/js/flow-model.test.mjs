@@ -296,7 +296,7 @@ test('回合的状态只认头：做完了收起，进行中也收起（照 ZCod
 });
 
 test('对照：进行中的回合过程摊开——正在跑的命令全露在外面，不是一行', async () => {
-  const bad = await mutant('model', 'it.open = unit.abnormal || (!unit.running && !unit.hasText);',
+  const bad = await mutant('model', "it.open = unit.state === 'error' || (!unit.stopped && !unit.running && !unit.hasText);",
     'it.open = unit.abnormal || unit.running || (!unit.running && !unit.hasText);');
   assert.deepEqual(bad.buildUnits(segTurn('running'), {}, NOW)[0].items.filter((it) => it.type === 'work').map((it) => it.open), [true]);
 });
@@ -308,11 +308,12 @@ test('收起之后什么都看不到的回合不收起：只有一段过程、�
 });
 
 test('对照：去掉「没有正文就不收起」，只有工具的回合被收成一行头', async () => {
-  const bad = await mutant('model', 'it.open = unit.abnormal || (!unit.running && !unit.hasText);', 'it.open = unit.abnormal;');
+  const bad = await mutant('model', "it.open = unit.state === 'error' || (!unit.stopped && !unit.running && !unit.hasText);",
+    "it.open = unit.state === 'error';");
   assert.equal(bad.buildUnits(segTurn('success'), {}, NOW)[0].items[0].open, false);
 });
 
-test('被停掉、出过错的回合没有结论：过程摊开给人看，已有的正文各成一行留在过程区外面，折叠头写明「已停止」「执行出错」', () => {
+test('被停掉的回合过程也收起（用户拍板「停止时，会话的全部执行过程都展开了，不要展开」），出错的回合过程摊开；两种都没有结论，已有的正文各成一行留在过程区外面，折叠头写明「已停止」「执行出错」', () => {
   // 中断标记的回合号是空的（后端就这么给）：它并进前面那个回合
   const base = segTurn('cancelled').concat([R('', 'marker', NOW - HOUR + 30, { mkind: 'interrupted', text: '已中断回复' }),
     say('t', NOW - HOUR + 40, '做到一半')]);
@@ -321,7 +322,7 @@ test('被停掉、出过错的回合没有结论：过程摊开给人看，已�
   const u = us[0];
   assert.equal(u.stopped, true);
   assert.equal(u.abnormal, true);
-  assert.equal(u.items[0].open, true);
+  assert.equal(u.items[0].open, false, '被停的回合：过程段收成一行，头上的状态词写明停在那儿');
   assert.equal(u.tail.length, 1, '中断痕迹留在回合尾');
   assert.deepEqual(kinds(u.items), ['work', 'text']);
   assert.deepEqual(kinds(u.items[0].items), ['group'], '两条只读命令并成一个查阅组');
@@ -337,7 +338,16 @@ test('被停掉、出过错的回合没有结论：过程摊开给人看，已�
   assert.equal(meta.workSummary(err.items[0], err), '执行出错 · 思考');
 });
 
-test('对照：中断不再算出事，被停的回合过程也收起、折叠头也不再写「已停止」', async () => {
+test('对照：被停的回合过程也摊开——拿掉判据里「不是被停的」那一条', async () => {
+  const bad = await mutant('model', "it.open = unit.state === 'error' || (!unit.stopped && !unit.running && !unit.hasText);",
+    "it.open = unit.state === 'error' || (!unit.running && !unit.hasText);");
+  const rows = segTurn('cancelled').concat([R('', 'marker', NOW - HOUR + 30, { mkind: 'interrupted', text: '已中断回复' })]);
+  assert.equal(bad.buildUnits(rows, {}, NOW)[0].items[0].open, true, '对照自己失效了：被停的回合过程摊开了');
+  assert.equal(bad.buildUnits(segTurn('success').concat([say('t', NOW - HOUR + 30, '好了')]), {}, NOW)[0].items[0].open, false,
+    '做完有正文的回合照旧收起（对照只动被停的那一格）');
+});
+
+test('对照：中断不再算出事，折叠头也不再写「已停止」', async () => {
   const bad = await mutant('model', "unit.stopped = unit.state === 'cancelled' || unit.tail.some((r) => r.mkind === 'interrupted');",
                      "unit.stopped = unit.state === 'cancelled';");
   const rows = segTurn('success').concat([R('', 'marker', NOW - HOUR + 30, { mkind: 'interrupted', text: '' }),
@@ -1124,6 +1134,30 @@ test('对照：MCP 工具行退回旧写法', async () => {
     ['node_repl · js', undefined]);
   const lie = await mutant('toolmeta', "  const said = String((input || {}).title || '').trim();", "  const said = '';");
   assert.equal(lie.mcpBrief('mcp__node_repl__js', { title: '看页面滚动位置' }).text, 'Js');
+});
+
+test('命令行有描述就写描述，不露整条命令（用户令「执行有一个名？而不是直接暴露的命令」）', () => {
+  const brief = (input, status) => {
+    const b = meta.toolBrief({ tool: 'Bash', input, status });
+    return [b.word, b.text, b.title, b.plain, b.clip];
+  };
+  // 写了描述：行上是描述（普通文字、太长省略，与 MCP 工具的标题同款），命令全文留给悬停与点开的详情体
+  assert.deepEqual(brief({ command: 'git log --oneline -3', description: '看最近三次提交' }),
+    ['已执行', '看最近三次提交', 'git log --oneline -3', true, true]);
+  assert.deepEqual(brief({ command: 'make', description: '编译' }, 'running'), ['正在执行', '编译', 'make', true, true]);
+  // 描述里的换行与连续空白压成一行；太长截到 140 字加省略号
+  assert.equal(brief({ command: 'x', description: '第一行\n第二行   继续' })[1], '第一行 第二行 继续');
+  const long = brief({ command: 'x', description: '很'.repeat(200) })[1];
+  assert.deepEqual([long.length, long.slice(0, 140), long.slice(-1)], [141, '很'.repeat(140), '…']);
+  // 没写、只有空白：照旧写命令，悬停也是命令
+  assert.deepEqual(brief({ command: 'ls -la' }), ['已执行', 'ls -la', 'ls -la', undefined, undefined]);
+  assert.deepEqual(brief({ command: 'ls -la', description: '  \n ' }), ['已执行', 'ls -la', 'ls -la', undefined, undefined]);
+});
+
+test('对照：命令行不认描述，退回只写命令', async () => {
+  const bad = await mutant('toolmeta', "    if (said) return { word, text: said, title: get, plain: true, clip: true };\n", '');
+  const b = bad.toolBrief({ tool: 'Bash', input: { command: 'git log --oneline -3', description: '看最近三次提交' } });
+  assert.deepEqual([b.text, b.title, b.plain], ['git log --oneline -3', 'git log --oneline -3', undefined], '对照自己失效了：描述没被写上行');
 });
 
 test('对照：类别词退回工具名，行首又是「Read」「Bash」', async () => {

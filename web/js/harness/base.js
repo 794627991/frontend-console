@@ -79,10 +79,14 @@ function _hToolLabel(name) {
 // frontmatter）。读的都是 _HG 自身字段——不引 panel（成环）、不引 sessions
 // （同因），类型名保留原文 general-purpose / Task。缓存晚到时不回填已渲染
 // 的行：下一个子代理行起就有（行是短命对象，不值得为此加重排）。
+// 定义文件里写的模型不在该会话方案的模型表里（/agent_models 单列出来，存在 _HG.agentModelsInvalid）：CLI 派
+// 这个子代理时直接拿它去派、不经方案表，上游多半不认识，派出去就失败（用户实测「审计子代理模型不对、
+// 无法使用」）。名字照显示——看得出定义里写的是什么——后面标上「不可用」
 function _hgAgentModelFor(type) {
   const ty = String(type || '').trim();
-  return (_HG.agentModels || {})[ty] ||
-    (/general-purpose|^Task$/i.test(ty) ? _HG.agentModelsGeneric : '') || '';
+  const bad = (_HG.agentModelsInvalid || {})[ty] ? '（不可用）' : '';
+  return ((_HG.agentModels || {})[ty] ||
+    (/general-purpose|^Task$/i.test(ty) ? _HG.agentModelsGeneric : '') || '') + bad;
 }
 function _agentTitle(i) {
   const ty = String(i.subagent_type || i.agent_type || 'Agent');
@@ -213,7 +217,7 @@ const _UI = createStore({
   busy: false,          // 回合进行中
   alive: false,         // 会话进程活着
   teamMember: false,    // 当前会话是团队的成员会话（成员只听负责人的：输入卡置灰、发送键不可用）
-  ctxRing: null,        // 上下文圆环的数据 { used, max }（max = 0 是分母还不知道；null = 还没有这个会话的数）
+  ctxRing: null,        // 上下文圆环的数据 { used, max, live }（max = 0 是分母还不知道；null = 还没有这个会话的数；live = 这个数是实时链给的）
   compactBase: 90,      // 当前面板会话的方案自己设的压缩线（窗口的百分之几；没设 = 90）。预警线（_hgWarnPct）跟着它走。
                         // 后端随 /ctx 的 compactPct 下发（fx.js 的 _hgCtxPoll 写），切会话时先取会话列表里那一项的
   perm: 'auto',         // 工具执行权限 auto | confirm（新会话参数；经 uistate.js 的 harnessPerm 写）
@@ -265,6 +269,7 @@ const _HG = Object.defineProperties({
   compactUsed: 0,       // 压缩开始时的上下文规模（分割线里展示规模用）
   dyn: null,            // 右侧面板派生态 {acts,turns,turnN,turnTools,todoSeen,todoRowId}（_hgDyn 惰建，切会话/关 tab 置 null）
   agentModels: null,    // /agent_models 缓存 {类型: 模型名}（Task 起跑时预显示子代理模型；实跑模型以子代理事件 message.model 覆盖）
+  agentModelsInvalid: null,   // 其中模型名不在该会话方案模型表里的 {类型: 模型名}（定义文件里写错了，派出去会失败）
   connBySid: null,      // 多方案并存：sid → 这个会话选的方案名（'' = 默认方案）。模型菜单给「当前
                         // 用的是哪一家的哪个模型」打标——同名模型可能好几家都有，光比模型名定不了
                         // （上面的 conn 是 SSE 连接对象，与此无关——别再拿 conn 当方案名用）

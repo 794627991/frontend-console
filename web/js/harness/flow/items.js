@@ -160,6 +160,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
     }
   );
 });
+const FACE_HTML_OBJ = { __html: FACE_HTML };
 function Face({ name, status }) {
   const { signal, still } = useContext(FlowCtx);
   const ref = useRef(null);
@@ -171,7 +172,7 @@ function Face({ name, status }) {
     const el = ref.current;
     return () => faceStop(el);
   }, []);
-  return /* @__PURE__ */ jsx("span", { className: "fl-facebox", ref, dangerouslySetInnerHTML: { __html: FACE_HTML } });
+  return /* @__PURE__ */ jsx("span", { className: "fl-facebox", ref, dangerouslySetInnerHTML: FACE_HTML_OBJ });
 }
 const AgentRow = memo(function AgentRow2({ item }) {
   const { vm, agents, hooks } = useContext(FlowCtx);
@@ -270,7 +271,7 @@ function TeamCard({ kind, row, v }) {
       ] }) : /* @__PURE__ */ jsx("span", { className: "fl-tcstate " + v.state, children: v.word })
     ] }),
     html ? /* @__PURE__ */ jsx(Markdown, { text: v.body }) : null,
-    !html && (reply || v.body.trim()) ? /* @__PURE__ */ jsx("div", { className: "fl-tcbody", children: reply ? "（这一轮没有文字答复）" : v.body }) : null,
+    !html && (reply || v.body.trim()) ? /* @__PURE__ */ jsx("div", { className: "fl-tcbody", children: reply && v.empty ? "（这一轮没有文字答复）" : v.body }) : null,
     v.att ? /* @__PURE__ */ jsx("div", { className: "fl-tcatt", children: v.att }) : null,
     (v.bad || []).map((b) => /* @__PURE__ */ jsx("div", { className: "fl-tcbad", children: "「" + b.post + "」没送到：" + b.err }, b.post)),
     v.fold ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {

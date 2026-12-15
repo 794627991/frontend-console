@@ -46,7 +46,7 @@ stubWeb('harness/v4paint.js', [
 install();
 const render = await serverRenderer();
 const { createElement } = await import('react');
-const { createSubShape, liveLine, emptyNote, watchStep, subStateWord, subSpanMs, STREAM_FIELDS } = await web('harness/flow/subshape.js');
+const { createSubShape, liveLine, emptyNote, watchStep, subStateWord, STREAM_FIELDS } = await web('harness/flow/subshape.js');
 const { createNoteLog } = await web('harness/flow/notelog.js');
 const { finalAgents, fileRunning, closeAgent } = await web('harness/flow/agentfile.js');
 const { convModel } = await web('harness/flow/convmodel.js');
@@ -611,19 +611,6 @@ test('窗格头上的状态词', async () => {
   assert.equal(bad2.subStateWord({ done: true, stopped: true }, false), '已完成', '变异体：被叫停的写成了已完成');
 });
 
-test('窗格头上的耗时：从第一轮起跑到最后一轮结束；还在跑的吃到此刻', async (t) => {
-  const w = subWorld(t, threeRounds(subRow()), DONE);
-  w.store.push({ kind: 'snapshot', snap: w.store.snap });
-  assert.equal(subSpanMs(w.model.get().units, false, 0), 130000, '做完了：按最后一轮的结束时刻');
-  const run = subWorld(t, threeRounds(subRow()), RUN);
-  run.store.push({ kind: 'snapshot', snap: run.store.snap });
-  assert.equal(subSpanMs(run.model.get().units, true, T0 + 150000), 150000, '在跑：吃到此刻');
-  assert.equal(subSpanMs([], true, T0 + 150000), 0, '什么都没有');
-  assert.equal(subSpanMs(run.model.get().units, false, T0 + 150000), 150000, '最后一轮还没记下结束时刻的也吃到此刻');
-  const bad = await mutant('harness/flow/subshape.js', "const end = (running || !last.endedAt) ? now : last.endedAt;", "const end = running ? now : last.endedAt;");
-  assert.equal(bad.subSpanMs(run.model.get().units, false, T0 + 150000), 0, '变异体：没记下结束时刻的就算成零');
-});
-
 // ---- 档案链 ----
 
 /** 假的档案入口：档案表是普通的对象，每一样调用都记下来。 */
@@ -975,14 +962,14 @@ function paneCtx(w, sub) {
 const SUBINFO = { agent: 'agent1', type: 'Explore', label: '探查', desc: '去看看那个文件' };
 const draw = (ctx, Ctor, props = {}) => render(createElement(FlowCtx.Provider, { value: ctx }, createElement(Ctor, props)));
 
-test('子窗格画出来：头上一行是类型、短题、状态与耗时、实跑的模型；内容就是会话流；空窗格带着那一句', (t) => {
+test('子窗格画出来：头上一行是类型、短题、状态、实跑的模型，头上不写耗时（用户令「取消头部的时间」）；内容就是会话流；空窗格带着那一句', (t) => {
   const done = subWorld(t, threeRounds(subRow()), DONE);
   done.store.push({ kind: 'snapshot', snap: done.store.snap });
   const html = draw(paneCtx(done, SUBINFO).ctx, SubFlow);
   assert.ok(html.indexOf('class="fl-subhead"') > 0, '有头');
   assert.ok(/class="fl-subty">探查</.test(html), '类型');
   assert.ok(html.includes('去看看那个文件'), '短题');
-  assert.ok(html.includes('已完成 · 2 分 10 秒'), '从起跑到定稿的耗时：' + (html.match(/fl-subst[^>]*>([^<]*)</) || [])[1]);
+  assert.ok(html.includes('<span class="fl-subst">已完成</span>'), '状态词后面不带耗时：' + (html.match(/fl-subst[^>]*>([^<]*)</) || [])[1]);
   assert.ok(/class="fl-submodel">m2</.test(html), '实跑的模型');
   assert.ok(/class="fl-col"/.test(html), '下面是会话流');
   assert.ok(html.includes('第三趟的结论'), '结论在流里');
@@ -990,7 +977,14 @@ test('子窗格画出来：头上一行是类型、短题、状态与耗时、�
   const run = subWorld(t, threeRounds(subRow()), RUN);
   run.store.push({ kind: 'snapshot', snap: run.store.snap });
   const running = draw(paneCtx(run, SUBINFO).ctx, SubFlow);
-  assert.ok(/class="fl-subhead run"/.test(running) && /工作中 · [^<]+/.test(running), '在跑的：状态词后面跟着耗到此刻的耗时');
+  assert.ok(/class="fl-subhead run"/.test(running) && /class="fl-subst fl-flow">工作中</.test(running), '在跑的：只有状态词，没有耗时');
+  // 模型名是合成出来的 <synthetic>（出错的回合 CLI 把行里报的模型名写成这样）：不是模型，不画。
+  // 窗格头的模型名取自最后一个回合的行，所以夹具要改在行上
+  const synthRows = threeRounds(subRow());
+  synthRows[synthRows.length - 1] = Object.assign({}, synthRows[synthRows.length - 1], { model: '<synthetic>' });
+  const synth = subWorld(t, synthRows, { done: true, err: true, final: '' });
+  synth.store.push({ kind: 'snapshot', snap: synth.store.snap });
+  assert.equal(draw(paneCtx(synth, SUBINFO).ctx, SubFlow).includes('fl-submodel'), false, '<synthetic> 不当模型名画');
   const failed = subWorld(t, threeRounds(subRow()), { done: true, err: true, final: '' });
   failed.store.push({ kind: 'snapshot', snap: failed.store.snap });
   assert.ok(/class="fl-subhead fail"/.test(draw(paneCtx(failed, SUBINFO).ctx, SubFlow)) && draw(paneCtx(failed, SUBINFO).ctx, SubFlow).includes('执行失败'));

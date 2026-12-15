@@ -117,7 +117,15 @@ function headState(seg, unit) {
   }
   if (live) {
     const b = toolBrief(live.item.row);
-    return { kind: "tool", icon: _hToolIcon(live.item.row.tool), word: b.word, flow: false, text: b.text || "", title: b.title || "" };
+    return {
+      kind: "tool",
+      icon: _hToolIcon(live.item.row.tool),
+      word: b.word,
+      flow: false,
+      text: b.text || "",
+      title: b.title || "",
+      plain: !!b.plain
+    };
   }
   return { kind: "sum", icon: icoSvg(summaryIcon(seg)), word: workSummary(seg, unit), flow: false };
 }
@@ -140,7 +148,10 @@ const WorkSeg = memo(function WorkSeg2({ seg, unit }) {
     }, children: [
       /* @__PURE__ */ jsx("i", { dangerouslySetInnerHTML: { __html: h.icon } }),
       /* @__PURE__ */ jsx("span", { className: h.flow ? "fl-segword fl-flow" : "fl-segword", children: h.word }),
-      h.kind === "think" ? /* @__PURE__ */ jsx("span", { className: "fl-segdetail fl-thview", hidden: !h.line, children: h.line ? /* @__PURE__ */ jsx(ThinkSummary, { line: h.line, signal, still }) : null }) : h.kind === "tool" ? /* @__PURE__ */ jsx("span", { className: "fl-segdetail fl-ttext", hidden: !h.text, title: h.title || void 0, children: h.text }) : /* @__PURE__ */ jsx("span", { className: "fl-segdetail", hidden: true }),
+      h.kind === "think" ? /* @__PURE__ */ jsx("span", { className: "fl-segdetail fl-thview", hidden: !h.line, children: h.line ? /* @__PURE__ */ jsx(ThinkSummary, { line: h.line, signal, still }) : null }) : h.kind === "tool" ? (
+        // 写的是命令、路径用等宽小字；模型给这条命令写过描述时写的是描述——普通文字的样式（同工具行）
+        /* @__PURE__ */ jsx("span", { className: "fl-segdetail " + (h.plain ? "fl-ttitle" : "fl-ttext"), hidden: !h.text, title: h.title || void 0, children: h.text })
+      ) : /* @__PURE__ */ jsx("span", { className: "fl-segdetail", hidden: true }),
       /* @__PURE__ */ jsx(Icon, { n: "chevD" })
     ] }),
     /* @__PURE__ */ jsx(SegBody, { open, seg, unit })

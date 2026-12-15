@@ -68,7 +68,7 @@ def test_synthetic_plan_counts(built):
     if not built.exact:
         pytest.skip("只对「一整天」的合成数据：逐段照剧本来的，数目要对得上剧本")
     whole = built.cold.snap["rows"]
-    assert (_user_turns(whole), len(whole), len(built.rows)) == (27, 3097, 2823)
+    assert (_user_turns(whole), len(whole), len(built.rows)) == (27, 3103, 2829)
     assert built.streamed == STREAMED
 
 

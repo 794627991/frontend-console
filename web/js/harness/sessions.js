@@ -8,7 +8,7 @@ import { _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, isNearBottom,
   qDrag, queueEl, set_qDrag } from './state.js';
 import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
 import { _hgAskDockRestore } from './ask-md.js';
-import { _hgCtxRestore, setBusy } from './fx.js';
+import { _hgCtxPoll, _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { renderSideStatus } from './panel.js';
 import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpane.js';
@@ -108,6 +108,10 @@ import { forgetSession } from './flow/memory.js';
     if (prevSid) _HG.attsBy[prevSid] = _HG.atts;
     _HG.atts = (sid && _HG.attsBy[sid]) || [];   // 附件条看着界面状态里的这一份自己换
     _hgCtxRestore(sid);                // 切回旧会话：恢复该会话上次的上下文用量（result 不重放）
+    // 恢复的是切走那一刻的记忆，这期间后台压缩过的话它已经过期（用户实测「切到会话a，上下文一直显示86%」）：
+    // 不等下一拍轮询，立刻向后端要一次真值。上面 setBusy(false) 带出的那一次在恢复之前就发出去了，
+    // 面板还没建起来时它还会被挡下
+    try { _hgCtxPoll(); } catch (_) {}
     _hgQueueSeed(sid);                 // durable 队列从服务端账本初始化
     // v4 归一管线：清场与状态账完成后全权接管——store connect 收 snapshot
     // 整建 + delta 增量（新建会话 UI 由 v4Switch(null) 自带）
@@ -177,12 +181,16 @@ import { forgetSession } from './flow/memory.js';
   }
   // 会话流内容的自然高（到最后一行为止，不含滚动容器自己的留白）：从内容列的盒子底量到容器的内容顶。
   // 不量 scrollHeight——滚动容器的 scrollHeight 至少是 clientHeight：内容不满一屏时量到的就是视口高本身，
-  // 判成「放不下」补了留白；补完再量、减掉留白又判成「放得下」清零——每量一次翻一次
+  // 判成「放不下」补了留白；补完再量、减掉留白又判成「放得下」清零——每量一次翻一次。
+  // 盒子的视口坐标随滚动平移，要加回滚动偏移才是到内容顶的距离：内容超一屏又贴底时，不加的话量到的是
+  // 「还看得见多少」，判据跟着自己刚补的留白翻转（补了就判放得下、清掉又判放不下）。留白加在盒子之后，
+  // 不影响盒子底的位置
   function _hgFlowContentHeight() {
     const col = _hgFlow.querySelector('.fl-root > .fl-col');
     if (!col) return 0;
     return col.getBoundingClientRect().bottom - _hgFlow.getBoundingClientRect().top
-      - _hgFlow.clientTop - (parseFloat(getComputedStyle(_hgFlow).paddingTop) || 0);
+      - _hgFlow.clientTop - (parseFloat(getComputedStyle(_hgFlow).paddingTop) || 0)
+      + (_hgFlow.scrollTop || 0);
   }
   // 乱序守卫——10s 轮询/SSE/重命名多触发源并发时，
   // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）：哪一次还作数走 core/guard.js

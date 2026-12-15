@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
-import { cut } from './helpers/async-rig.mjs';
+import { cut, fakeFetch, run, tick } from './helpers/async-rig.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'utf8');
@@ -716,7 +716,8 @@ test('圆环：有用量才画弧与百分比；到预警线整块带 warn 类�
 
 test('接线：圆环的数据只经 _hgDrawCtxRing 整个换；节点由组件画，别处不直接改它；圆环的节点交给容量卡', () => {
   const FX = read('harness/fx.js');
-  assert.match(FX, /function _hgDrawCtxRing\(used, ctxMax\) \{\n    _HG\.ctxRing = ctxMax > 0 \? \{ used: used, max: ctxMax \} : \{ used: 0, max: 0 \};\n    _hgDynDirty\(\);/);
+  // 第三个参数：这个数是不是实时链给的（忙时轮询只升不降，为的是不去动实时链画上去的数）
+  assert.match(FX, /function _hgDrawCtxRing\(used, ctxMax, fromLive\) \{\n    _HG\.ctxRing = ctxMax > 0 \? \{ used: used, max: ctxMax, live: !!fromLive \}\n\s+: \{ used: 0, max: 0, live: !!fromLive \};\n    _hgDynDirty\(\);/);
   assert.ok(!/_HG\.ctxRing\.(used|max) *=[^=]/.test(FX), '就地改 used / max：仓库判它没变，界面不重画');
   assert.match(FX, /import \{[^}]*\bset__hgCostEl\b[^}]*\} from '\.\/state\.js';/, '它要用 set__hgCostEl：漏了导入，页面一挂载圆环那一块就抛错（真出过）');
   // 真跑：节点交进来 → 记下节点、给容量卡绑悬浮；交回 null → 清节点、把开着的容量卡收掉
@@ -742,4 +743,112 @@ test('接线：圆环的数据只经 _hgDrawCtxRing 整个换；节点由组件�
   assert.deepEqual(stuck.log, [['el', null], ['bind']], '变异体：面板卸了，挂在 body 上的容量卡没收');
   assert.ok(!read('harness/v4paint.js').includes('_HG.ctxRing.used = '), '实时链那一头也不就地改');
   assert.ok(!read('harness/sessions.js').includes("classList.remove('warn')"), '切会话时圆环自己按状态重画，不用手动清预警类');
+});
+
+// ---- 圆环数据的来源标记 ----
+
+test('圆环来源标记：_hgDrawCtxRing 的第三个参数落进 ctxRing.live（忙时轮询靠它分清环上的数是谁给的）', () => {
+  const DRAW = cut(read('harness/fx.js'), '  function _hgDrawCtxRing(used, ctxMax, fromLive) {', '\n  }\n');
+  const rig = (src) => {
+    const HG = {};
+    const dirt = [];
+    const f = run(src + '\nreturn _hgDrawCtxRing;', { _HG: HG, _hgDynDirty: () => { dirt.push(1); } });
+    return { HG, dirt, f };
+  };
+  const r = rig(DRAW);
+  r.f(500, 200000, 'x');
+  assert.deepEqual(r.HG.ctxRing, { used: 500, max: 200000, live: true }, '实时链给的数带着标记（真值不拘）');
+  r.f(300, 200000);
+  assert.deepEqual(r.HG.ctxRing, { used: 300, max: 200000, live: false }, '不带标记的：恢复的记忆、5s 轮询画的真值都是这一类');
+  r.f(0, 0, true);
+  assert.deepEqual(r.HG.ctxRing, { used: 0, max: 0, live: true }, '分母未知归 0 时标记照带');
+  assert.equal(r.dirt.length, 3, '每画一次都通知面板跟着重画');
+  // 变异对照：标记恒假——忙时轮询就分不清环上的数是不是实时链的了
+  const bad = DRAW.replace(/!!fromLive/g, 'false');
+  assert.notEqual(bad, DRAW, '变异没有命中');
+  const b = rig(bad);
+  b.f(500, 200000, 'x');
+  assert.equal(b.HG.ctxRing.live, false, '变异体：标记丢了');
+});
+
+test('忙时轮询只对实时链给的数只升不降；不带标记的（恢复的记忆）被后端这一拍的真值直接顶上', async () => {
+  const POLL = () => cut(read('harness/fx.js'), '  function _hgCtxPoll(live) {', '\n  }\n');
+  // 真函数写 _HG.ctxRing：下一拍的 cur 从这里读，替身照做
+  const rig = (src) => {
+    const fx = fakeFetch();
+    const drawn = [];
+    const HG = { sid: 's1', busy: true, ctxRing: null };
+    const poll = run('let _hgCtxInFlight = false, _hgCtxPollPending = false;\n' +
+      'const set__hgCtxInFlight = (v) => { _hgCtxInFlight = v; };\n' +
+      'const set__hgCtxPollPending = (v) => { _hgCtxPollPending = v; };\n' + src, {
+      _HG: HG, fetch: fx.fetch,
+      _hgCtxWinGet: () => 0, _HG_CTX_FALLBACK: 256000,
+      _hgDrawCtxRing(used, max, live) { drawn.push([used, max, !!live]); HG.ctxRing = { used, max, live: !!live }; },
+      _hgCtxSave() {}, _hgCtxKey: (s) => 'hg-ctx:' + s, localStorage: { getItem: () => 'null' },
+      renderCtxRing: () => {},
+    }, 'return _hgCtxPoll;');
+    return { poll, fx, HG, drawn };
+  };
+  const CTX = { ok: true, sid: 's1', used: 100, window: 200000, badMax: 300000 };
+  // 环上的数是实时链给的：真值比它小（后台压缩过、或真值还没涨上去）不许把环拉下来，标记跟着留下
+  const up = rig(POLL());
+  up.HG.ctxRing = { used: 500, max: 200000, live: true };
+  up.poll();
+  await up.fx.reply(0, CTX);
+  await tick();
+  assert.deepEqual(up.drawn[0], [500, 200000, true], '真值更小：不换数，标记留下（下一拍才认得出还是实时链的）');
+  // 同一会话下一拍真值涨上去了：换；换上的已是后端的数，标记摘掉
+  up.poll();
+  await up.fx.reply(1, { ...CTX, used: 700 });
+  await tick();
+  assert.deepEqual(up.drawn[1], [700, 200000, false]);
+  // 环上的数不是实时链给的（切回来时恢复的记忆）：后端真值直接顶上——哪怕更小，
+  // 否则后台压缩过的会话被钉在压缩前的读数上，直到会话停下
+  const mem = rig(POLL());
+  mem.HG.ctxRing = { used: 500, max: 200000, live: false };
+  mem.poll();
+  await mem.fx.reply(0, CTX);
+  await tick();
+  assert.deepEqual(mem.drawn[0], [100, 200000, false]);
+  // 对照（变异）：不认来源标记——恢复的记忆也被「只升不降」钉住
+  const noLive = POLL().replace('const fromLive = !!cur.live;', 'const fromLive = true;');
+  assert.notEqual(noLive, POLL(), '变异一没有命中');
+  const a = rig(noLive);
+  a.HG.ctxRing = { used: 500, max: 200000, live: false };
+  a.poll();
+  await a.fx.reply(0, CTX);
+  await tick();
+  assert.deepEqual(a.drawn[0], [500, 200000, true], '变异体：记忆也被钉在压缩前');
+  // 对照（变异）：只升不降的守卫没了——实时链给的数被更小的真值拉下来
+  const noGuard = POLL().replace('const take = j.used <= bad && (!fromLive || j.used > (cur.used || 0));', 'const take = j.used <= bad;');
+  assert.notEqual(noGuard, POLL(), '变异二没有命中');
+  const g = rig(noGuard);
+  g.HG.ctxRing = { used: 500, max: 200000, live: true };
+  g.poll();
+  await g.fx.reply(0, CTX);
+  await tick();
+  assert.deepEqual(g.drawn[0], [100, 200000, false], '变异体：环被真值拉下来（上下文途中跳变）');
+});
+
+test('接线：v4paint 用实时读数画环时置上来源标记；切回会话在恢复记忆之后立刻向后端要一次真值', () => {
+  const VP = read('harness/v4paint.js');
+  const SESS = read('harness/sessions.js');
+  // 实时链画环的标记只跟「用的数是不是实时读数」走：live=0 时画的是上一帧环值，不是实时链给的
+  const marked = /try \{ _rr\(_tru, _HG\.ctxRing\.max, live > 0\); \} catch \(e\) \{\}/;
+  assert.match(VP, marked);
+  // 变异对照：标记丢了，同一判据必须不成立
+  const badVp = VP.replace('_rr(_tru, _HG.ctxRing.max, live > 0);', '_rr(_tru, _HG.ctxRing.max);');
+  assert.notEqual(badVp, VP, '变异没有命中');
+  assert.doesNotMatch(badVp, marked, '变异体：实时链画环不置标记');
+  // 切回会话：恢复的是切走那一刻的记忆，期间后台压缩过的话它已过期——不等下一拍轮询，
+  // 恢复之后立刻要一次真值（setBusy(false) 带出的那一次发在恢复之前，面板没建起来时还会被挡下）
+  const order = (src) => {
+    const a = src.indexOf('_hgCtxRestore(sid);');
+    const b = src.indexOf('try { _hgCtxPoll(); } catch (_) {}');
+    return a >= 0 && b > a;
+  };
+  assert.ok(order(SESS), '恢复记忆之后立刻向后端要一次真值');
+  const badSess = SESS.replace('    try { _hgCtxPoll(); } catch (_) {}\n', '');
+  assert.notEqual(badSess, SESS, '变异没有命中');
+  assert.ok(!order(badSess), '变异体：切回时不再要真值，环停在过期记忆上');
 });

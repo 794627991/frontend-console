@@ -37,6 +37,9 @@ def _get_or_create(sid):
         s._env_fp = m.get("env_fp") if isinstance(m.get("env_fp"), str) else None
         # 模型来源随元数据恢复（"user" = 用户手选，同方案改配置时不强切）
         s.model_origin = m.get("model_origin") or None
+        # 上下文被整体换过的时刻随元数据恢复——不带它的话，重建出来的对象只认压缩边界行
+        _cra = m.get("ctx_reset_at")
+        s.ctx_reset_at = int(_cra) if isinstance(_cra, int) and _cra > 0 else 0
         # Agent Teams：团队开关与成员身份跨 GC/重启恢复——成员会话被回收后重建的
         # 对象靠 team_root 认回负责人，否则它下次起进程就成了「开了团队的负责人」
         s.team = bool(m.get("team", True))

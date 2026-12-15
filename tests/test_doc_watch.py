@@ -2958,3 +2958,108 @@ def test_the_real_event_loop_drives_the_watch(two_sides, tmp_path, monkeypatch):
     s4._reader_loop()
     assert s4._doc_watch_inst.wait_idle(20)
     assert opens() == [str(doc), str(doc2), str(late2)]
+
+
+# ---------------------------------------------------------------------
+# 9. 不算产出的目录（exclude_dirs）：AI 浏览器的截图不再自动打开
+# ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("via", ["named", "scan", "reply"])
+def test_a_png_in_the_excluded_dir_never_opens(tmp_path, via):
+    """落在排除目录里的 png，三条来路都不开进面板：工具返回里点名的路径、目录扫描
+    （名字在文本里从不出现）、回合兜底（最终回复点名）。AI 要给人看就自己调
+    open_document，那条路不经过文档监视。每条来路都带对照（变异自检：拿掉过滤——
+    不传 exclude_dirs 的旧行为——同一个剧本就开，证明没开是过滤干的）。"""
+    png = _write(tmp_path / "shots" / "shot_1.png")
+
+    def run(**kw):
+        rec = Recorder()
+        w = _watch(tmp_path, rec, **kw)
+        if via == "named":
+            w.on_tool_use("t1", "Bash", ["python shot.py"])
+            w.on_tool_result("t1", "已保存: %s" % png)
+        elif via == "scan":
+            w.on_tool_use("t1", "Bash", ["python shot.py"])
+            w.on_tool_result("t1", "")       # 文本里一个路径都没有：轮到扫目录
+        else:
+            w.on_result_text("截图已保存：%s" % png)
+        assert w.wait_idle()
+        return rec.paths
+
+    shots = str(tmp_path / "shots")
+    assert run(exclude_dirs=[shots]) == [], via
+    assert run() == [png], via
+
+
+def test_resolve_drops_paths_under_the_excluded_dirs(tmp_path):
+    """抽路径一级就挡：绝对写法、相对写法（按会话目录拼出来的）、排除目录的子目录里
+    的文件、大小写不同的写法，都不再成为候选；排除目录不存在时过滤照样工作（字符串
+    前缀判定，不要求目录在盘上）。对照：不排除时同样的写法都解析得出来——挡它们的
+    是排除，不是抽路径本身。"""
+    shots = tmp_path / "shots"
+    absolute = str(shots / "shot.png")
+    w = _watch(tmp_path, Recorder(), exclude_dirs=[str(shots) + os.sep])
+    assert w._resolve(absolute, None) == []                          # 绝对写法
+    assert w._resolve("shots\\shot.png", None) == []                 # 相对写法（按会话目录拼）
+    assert w._resolve("SHOTS\\SUB\\deep.png", None) == []            # 子目录 + 大小写不同
+    assert w._under_excluded(str(shots))                             # 目录本身也算
+    # 目录不存在照样挡（前缀判定，不要求目录在盘上）：ghost 从没建过，它下面的路径
+    # 照样不成为候选
+    wg = _watch(tmp_path, Recorder(), exclude_dirs=[str(tmp_path / "ghost")])
+    assert wg._resolve(str(tmp_path / "ghost" / "x.png"), None) == []
+    elsewhere = _write(tmp_path / "elsewhere" / "keep.png")
+    assert w._resolve(str(elsewhere), None) == [str(elsewhere)]      # 排除目录之外照常
+    w2 = _watch(tmp_path, Recorder())                                # 对照：不排除（旧行为）
+    assert w2._resolve(absolute, None) == [absolute]
+    assert w2._resolve("shots\\shot.png", None) == [str(tmp_path / "shots" / "shot.png")]
+    assert w2._resolve(str(tmp_path / "ghost" / "x.png"), None) != []
+
+
+def test_scan_dir_skips_the_excluded_dir_and_its_subdirectories(tmp_path):
+    """扫目录一级就挡：排除目录整个不进，它下面的文件（含子目录里的）都不算——walk
+    在目录入口就 continue，深层根本到不了。排除目录之外的产物照常找到。对照（变异
+    自检）：一级子目录里那份不排除时扫得出来（挡它的是排除）；更深的那份两边都扫
+    不到（扫描只进一级子目录，另有用例钉着），不参与对照。"""
+    shots = tmp_path / "shots"
+    keep = _write(tmp_path / "out" / "deck.pptx")
+    first = _write(shots / "shot_1.png")
+    _write(shots / "sub" / "shot_2.png")
+    w = _watch(tmp_path, Recorder(), exclude_dirs=[str(shots)])
+    assert _norm(p for p, _m in w._scan(0)) == _norm([keep])
+    w2 = _watch(tmp_path, Recorder())
+    assert set(_norm(p for p, _m in w2._scan(0))) == set(_norm([keep, first]))
+
+
+def test_session_injects_the_ai_browser_screenshot_dir_as_excluded(tmp_path, monkeypatch):
+    """session 注入的排除目录就是 ai_browser._screenshot 的落盘目录：两处源码里的
+    目录名对拍（各散写一份，改了其中一处截图就又开始往面板里弹——对拍就是给这件事
+    上的锁），注入值真的落在数据目录下的那个子目录里，而且喂给监视真的挡得住落在
+    那里的 png。接线本身也要钉住：_doc_watch 构造时确实把 exclude_dirs 传了进去。"""
+    import inspect
+    import re as _re
+    from src import app_state as st_
+    from src.harness import ai_browser as ab
+    pat = _re.compile(r'os\.path\.join\(([\w.]+),\s*"([^"]+)"\)')
+    names = []
+    for fn in (HarnessSession._doc_watch_excluded_dirs, ab._screenshot):
+        m = pat.search(inspect.getsource(fn))
+        assert m and "DATA_DIR" in m.group(1), (fn.__name__, m and m.groups())
+        names.append(m.group(2))
+    assert names[0] == names[1] == "ai_browser", names
+    assert "exclude_dirs=self._doc_watch_excluded_dirs()" in inspect.getsource(HarnessSession._doc_watch)
+    # 注入值由被测函数自己产出：monkeypatch 数据目录到沙箱，调真函数
+    monkeypatch.setattr(st_, "DATA_DIR", str(tmp_path / "data"))
+    injected = HarnessSession._doc_watch_excluded_dirs()
+    assert injected == (os.path.join(st_.DATA_DIR, "ai_browser"),)
+    assert os.path.normcase(injected[0]).startswith(os.path.normcase(str(tmp_path))), injected
+    # 注入值喂给监视：落在那里的 png（回合兜底来路；另两条来路在上面单独钉过）不开
+    rec = Recorder()
+    w = dw.DocWatch(str(tmp_path), OFFICE + IMAGES, IMAGES, rec, exclude_dirs=injected)
+    shot = _write(tmp_path / "data" / "ai_browser" / "shot.png")
+    w.on_result_text("已生成：%s" % shot)
+    assert w.wait_idle() and rec.paths == []
+    # 对照：同一个文件、不排除（旧行为）就开
+    rec2 = Recorder()
+    w2 = dw.DocWatch(str(tmp_path), OFFICE + IMAGES, IMAGES, rec2)
+    w2.on_result_text("已生成：%s" % shot)
+    assert w2.wait_idle() and rec2.paths == [shot]

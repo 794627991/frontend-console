@@ -165,7 +165,10 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   );
 });
 
-/** 子代理的头像：动作只改 SVG 的属性、不重建节点——壳由 React 出（一次），画与停走 face.js。 */
+/** 子代理的头像：动作只改 SVG 的属性、不重建节点——壳由 React 出（一次），画与停走 face.js。
+ *  交给 React 的那个对象必须是同一个引用：它比的是 dangerouslySetInnerHTML 这个对象本身，每次给新的就重写一遍
+ *  innerHTML，把 paintFace 写在 svg 上的机身色与表情抹掉（机身色没有样式表兜底，一抹就是黑的）。 */
+const FACE_HTML_OBJ = { __html: FACE_HTML };
 function Face({ name, status }) {
   const { signal, still } = useContext(FlowCtx);
   const ref = useRef(null);
@@ -178,7 +181,7 @@ function Face({ name, status }) {
     const el = ref.current;
     return () => faceStop(el);
   }, []);
-  return <span className="fl-facebox" ref={ref} dangerouslySetInnerHTML={{ __html: FACE_HTML }} />;
+  return <span className="fl-facebox" ref={ref} dangerouslySetInnerHTML={FACE_HTML_OBJ} />;
 }
 
 /** 子代理条目：单独成行、不折叠。行首是头像，接着是名字（身份色）和这一趟在做什么；点一下打开它的会话窗格。
@@ -313,7 +316,7 @@ function TeamCard({ kind, row, v }) {
         ) : <span className={'fl-tcstate ' + v.state}>{v.word}</span>}
       </div>
       {html ? <Markdown text={v.body} /> : null}
-      {!html && (reply || v.body.trim()) ? <div className="fl-tcbody">{reply ? '（这一轮没有文字答复）' : v.body}</div> : null}
+      {!html && (reply || v.body.trim()) ? <div className="fl-tcbody">{reply && v.empty ? '（这一轮没有文字答复）' : v.body}</div> : null}
       {v.att ? <div className="fl-tcatt">{v.att}</div> : null}
       {(v.bad || []).map((b) => <div className="fl-tcbad" key={b.post}>{'「' + b.post + '」没送到：' + b.err}</div>)}
       {v.fold ? (

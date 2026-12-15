@@ -270,3 +270,81 @@ def test_saving_changes_one_key_of_the_scheme_section_and_leaves_the_rest(panel,
     _two_vendors(panel, zhipu_extra={"harness_roles": ["不是对象"]})
     assert cd.sync_active_profile_subagent() == "智谱"
     assert _sec() == {"subagent_model": "glm-5.4"}
+
+
+# ------------------------------------- /agent_models：表外模型单列进 invalid
+
+
+def _agent_def(name, model):
+    """一个子代理定义文件的最小形态：frontmatter 的 name / model 两个字段。定义文件
+    目录（~/.claude/agents）是用户或别的工具放的，本工具不写它——测试替用户放。"""
+    return "---\nname: %s\nmodel: %s\n---\n正文。\n" % (name, model)
+
+
+def test_agent_models_lists_out_of_table_models_as_invalid(panel, client, monkeypatch):
+    """定义文件里写了方案模型表之外的模型名（也不是 CLI 认的档位别名）：单列进
+    invalid——CLI 拿这个名字直接派、不经方案表，上游多半不认识，派出去就失败，
+    界面要标出来。别名（大小写不敏感）与带窗口后缀的表内名不进。对照（变异自检）：
+    拿掉别名豁免，别名也成了「表外」——豁免确实来自那份名单。"""
+    _two_vendors(panel)
+    _archived("Kimi")        # ?sid= 按那个会话自己的方案（Kimi）算模型表，不落档案就回落默认方案
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    (agents / "broken.md").write_text(_agent_def("broken", "glm-2-old"), encoding="utf-8")
+    (agents / "alias.md").write_text(_agent_def("alias", "sonnet"), encoding="utf-8")
+    (agents / "alias-caps.md").write_text(_agent_def("alias-caps", "Opus"), encoding="utf-8")
+    (agents / "inherit.md").write_text(_agent_def("inherit", "inherit"), encoding="utf-8")
+    (agents / "windowed.md").write_text(_agent_def("windowed", BIG + "[1M]"), encoding="utf-8")
+    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
+    j = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert j["ok"], j
+    assert j["invalid"] == {"broken": "glm-2-old"}, j
+    assert set(j["agents"]) == {"broken", "alias", "alias-caps", "inherit",
+                                "windowed", "fine"}, j["agents"]
+    assert j["agents"]["broken"] == "glm-2-old"     # agents 照旧带原名，前端自己加后缀
+    monkeypatch.setattr(rt, "_AGENT_MODEL_ALIASES", frozenset())
+    j2 = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert j2["invalid"].get("alias") == "sonnet", j2["invalid"]
+
+
+def test_agent_models_invalid_key_is_always_present(panel, client):
+    """没有表外模型时 invalid 照样在返回里（空对象）——前端按键取，键忽有忽无会让
+    判断写成两套。agents 目录整个不存在（没人放过定义文件）也照常回；方案表里存的
+    名字带窗口后缀、定义文件写裸名，same_model 去后缀比得上，同样不进。"""
+    _two_vendors(panel, kimi_extra={"models": [{"id": BIG + "[1M]", "ctx": 1000000}]})
+    j = client.get("/api/harness/agent_models").get_json()
+    assert j["ok"] and j["agents"] == {} and j.get("invalid") == {}, j
+    _archived("Kimi")        # 带窗口后缀的模型表在 Kimi 方案上：带 sid 才按它算
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    (agents / "bare.md").write_text(_agent_def("bare", BIG), encoding="utf-8")
+    j = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert j["invalid"] == {} and j["agents"]["bare"] == BIG, j
+
+
+def test_agent_models_still_flags_out_of_table_models_when_the_generic_lookup_blows_up(panel, client, monkeypatch):
+    """通用子代理那一段算不出来（认会话的方案时抛了，被那一段自己兜住）：表外模型照样列进 invalid。
+    两段各自兜异常，可后一段读的是前一段算出来的方案——那个名字要先置空，前一段抛了后一段才读得到；
+    不然后一段跟着抛、被它自己的兜底吞掉，表外模型静默不标（用户实测「审计子代理模型不对、无法使用」
+    的界面警示就没了）。对照：方案认得出来时只有 broken 进 invalid——两段都跑了，不是碰巧有东西。"""
+    _two_vendors(panel)
+    _archived("Kimi")        # ?sid= 按那个会话自己的方案（Kimi）算模型表
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    (agents / "broken.md").write_text(_agent_def("broken", "glm-2-old"), encoding="utf-8")
+    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
+
+    hits = []
+
+    def boom(sid):
+        hits.append(sid)
+        raise OSError("档案读不了")
+
+    with monkeypatch.context() as m:
+        m.setattr(rt, "_sid_profile", boom)
+        j = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert hits == [SID], "认会话方案的那一步确实被换成了会抛的"
+    assert j["ok"] and j["generic"] == "", j            # 通用子代理那一段确实没算出来
+    assert j["invalid"] == {"broken": "glm-2-old", "fine": "kimi-k2.6"}, j    # 方案未知：模型表当空，非别名都算表外
+    j2 = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert j2["invalid"] == {"broken": "glm-2-old"}, j2    # 对照：方案认得出来时按 Kimi 的模型表算，kimi-k2.6 在表里

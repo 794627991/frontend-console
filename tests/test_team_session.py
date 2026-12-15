@@ -175,6 +175,32 @@ def test_get_or_create_restores_the_team_fields(mem, monkeypatch):
                 LC._sessions.pop(x, None)
 
 
+def test_the_context_reset_moment_is_kept_in_the_archive_and_restored(mem, monkeypatch):
+    """上下文被整体换过的时刻（CLI 压缩开始、超窗续命换代）随档案落盘，重建的对象带着它。只在内存里的话，
+    工具重启、闲置回收之后重建出来的对象就退回「只认压缩边界」的旧口径——压缩边界早被挤出尾部 1MB 的
+    会话，切回去看一眼又是压缩前的旧百分比（用户实测「切到会话a，上下文一直显示86%」）。记下这一刻的
+    同时就落盘。升级前的档案没有这一项：按没发生过认。"""
+    monkeypatch.setattr(LC, "_meta", mem)
+    monkeypatch.setattr(LC, "_meta_load", lambda: None)
+    monkeypatch.setattr(HarnessSession, "_bg_monitor_ensure", lambda self: None)
+    s = HarnessSession("reset-1", cwd=ROOT)
+    s.sync_meta()
+    assert mem["reset-1"]["ctx_reset_at"] == 0, "从没压缩过：档案里记的是 0"
+    s._note_context_reset()
+    assert s.ctx_reset_at > 0 and mem["reset-1"]["ctx_reset_at"] == s.ctx_reset_at, "记时刻的同时落盘"
+    try:
+        with LC._sessions_lock:
+            LC._sessions.pop("reset-1", None)            # 重启 / 闲置回收：内存里的对象没了
+        again = LC._get_or_create("reset-1")
+        assert again is not s and again.ctx_reset_at == s.ctx_reset_at, "重建的对象带着这个时刻"
+        mem["old-1"] = {"sid": "old-1", "cwd": ROOT}
+        assert LC._get_or_create("old-1").ctx_reset_at == 0, "升级前的档案没有这一项：按没发生过认"
+    finally:
+        with LC._sessions_lock:
+            for x in ("reset-1", "old-1"):
+                LC._sessions.pop(x, None)
+
+
 def test_old_meta_without_team_fields_is_a_lead_with_the_team_on(mem, monkeypatch):
     """升级前落的档案没有这几项：按默认（开团队、不是成员）认，不能当成成员。"""
     monkeypatch.setattr(LC, "_meta", mem)

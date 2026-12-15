@@ -420,6 +420,54 @@ def test_t0_watch_continuity():
     ok("两次投影一致", a1["status"] == a2["status"] == "running")
 
 
+def synth_error_row(flag=True, ts="2026-10-19T08:06:00Z"):
+    """API 出错时 CLI 写进转写的合成行（模型名 <synthetic>）。flag=False 是对照用：
+    把标志拿掉，模拟旧行为看到的输入——一条普通纯文本行。"""
+    o = {"type": "assistant", "timestamp": ts,
+         "message": {"model": "<synthetic>", "content": [
+             {"type": "text", "text": "API Error: 429 rate limited"}]}}
+    if flag:
+        o["isApiErrorMessage"] = True
+    return json.dumps(o, ensure_ascii=False)
+
+
+def test_api_error_synthetic_tail_is_err_not_done():
+    """尾探：带 isApiErrorMessage 的合成行按出错定案——它虽是纯文本，却不是结论；
+    拿掉标志就会落进「最后一条纯文本=成功」，失败的子代理被记成完成。
+    判据认的是标志本身：把标志从输入里拿掉，同一组断言必须翻红。"""
+    err_ts = "2026-10-19T08:06:00Z"
+
+    def _err_asserts(lines):
+        co = child_outcome_from_tail(lines)
+        ok("尾探-合成行按出错定案", co["terminal"] and co["status"] == "err", co)
+        ok("尾探-出错正文进summary", co["summary"] == "API Error: 429 rate limited", co)
+        ok("尾探-定稿时刻取行时刻", co["endedAt"] == _ts_ms(err_ts), co)
+
+    # 常见形态：工具轮之后跟一条出错合成行（转写到这里为止，没有 result 行）
+    tail = [
+        json.dumps({"type": "assistant", "timestamp": "2026-10-19T08:00:01Z",
+                    "message": {"content": [
+                        {"type": "tool_use", "id": "ae1", "name": "Grep",
+                         "input": {}}]}}),
+        json.dumps({"type": "user", "timestamp": "2026-10-19T08:00:02Z",
+                    "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": "ae1",
+                         "content": "hit"}]}}),
+        synth_error_row(True, err_ts),
+    ]
+    _err_asserts(tail)
+    # 出错合成行就是转写最后一行（前面什么都没有）：同样按出错定案
+    _err_asserts([synth_error_row(True, err_ts)])
+    # 对照：拿掉标志 = 旧行为的输入——「最后一条纯文本」按成功定案，
+    # 上面的 err 断言必须翻红；不翻红说明判据认的不是这个标志
+    try:
+        _err_asserts(tail[:-1] + [synth_error_row(False, err_ts)])
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("对照未翻红：无标志的合成行也被记成出错，判据不是标志")
+
+
 if __name__ == "__main__":
     test_bg_ack_not_final()
     test_fg_result_final()
@@ -436,5 +484,6 @@ if __name__ == "__main__":
     test_cross_session_resume()
     test_ts_and_skip_rules()
     test_t0_watch_continuity()
+    test_api_error_synthetic_tail_is_err_not_done()
     print("========================================================")
     print("projection tests: %d PASS" % _PASS)

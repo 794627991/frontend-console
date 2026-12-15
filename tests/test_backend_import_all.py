@@ -192,7 +192,7 @@ def test_every_backend_module_really_imports(child):
             "src.res.data_hygiene", "src.res.deps_bootstrap",
             "src.sys.updater", "src.sys.update_server", "src.sys.file_assoc",
             "src.sys.secure_boot", "src.sys.cred_mirror",
-            "src.harness.ai_browser", "src.harness.devtools_cdp", "src.harness.claude_default",
+            "src.harness.ai_browser", "src.harness.ai_browser_refs", "src.harness.proc_tree", "src.harness.devtools_cdp", "src.harness.claude_default",
             "src.harness.claude_conn", "src.harness.claude_sessions",    # mcp_server 在 SKIP（子进程入口）
             "src.harness.version", "src.harness.routes", "src.harness.session",
             "src.harness.skills_repo", "src.harness.snip",
@@ -258,7 +258,7 @@ def test_worker_only_predicate_is_real():
     assert judge(must) == must, sorted(must - judge(must))
     # 反面：包外壳、纯声明、主进程侧模块、别的域——一个都不许算
     host = {"src.harness", "src.lanzi", "src.harness.plugin", "src.lanzi.plugin",
-            "src.harness.ai_browser", "src.harness.devtools_cdp", "src.harness.claude_setup",
+            "src.harness.ai_browser", "src.harness.ai_browser_refs", "src.harness.proc_tree", "src.harness.devtools_cdp", "src.harness.claude_setup",
             "src.harness.claude_conn", "src.harness.claude_sessions", "src.harness.mcp_server",
             "src.harness.skills_repo", "src.harness.snip", "src.harness.version",
             "src.eventlog.store", "src.server", "src.net.downloads", "src.app_state",

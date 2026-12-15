@@ -257,6 +257,15 @@ def child_outcome_from_tail(tail_lines):
                 continue
             has_tool = any(isinstance(x, dict) and x.get("type") == "tool_use"
                            for x in blocks)
+            # API 出错时 CLI 写的合成行（isApiErrorMessage）是纯文本，但不是结论：这一轮失败告终，按出错定案。
+            # 不认它的话下面「纯文本=成功」会把失败的子代理记成完成
+            if o.get("isApiErrorMessage"):
+                out["terminal"] = True
+                out["status"] = "err"
+                out["summary"] = "\n".join(str(x.get("text") or "")
+                                           for x in blocks if isinstance(x, dict))[:200]
+                out["endedAt"] = ts
+                return out
             if has_tool:
                 # 末条 assistant=SubagentHandback 交付（工坊协议：报告交付即终局，
                 # 其后 user(tool_result) 是 CLI 确认回执）——按 generic tool_use

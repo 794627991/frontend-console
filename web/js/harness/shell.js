@@ -68,6 +68,7 @@ function _harnessClose(portId) {
   _HG.quote = null; _HG.memberTag = null;   // 引用属于输入草稿、成员说明属于刚关掉的那个会话，都不带去下一场
   _HG.teamTabs = []; _HG.sideKw = '';   // 成员 tab 条等下一次列表刷新重算；搜索框随页面重建，上一次搜的字不筛下一次的列表
   _HG.agentModels = null;   // 模型缓存随 tab 销毁（重开 tab 重新拉）
+  _HG.agentModelsInvalid = null;
   _HG.dyn = null; _HG.todos = null; _HG.agents = null;   // 面板派生态随 tab 销毁
   _HG.skills = null; _HG.models = null;   // 技能/模型映射下次进 tab 重新拉
   // 分屏窗格档随 tab 销毁全清（_subReset 全局函数）：关 tab 直接销毁时

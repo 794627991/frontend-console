@@ -216,7 +216,8 @@ export function eventLine(e) {
   const who = e.actor === 'lead' ? '负责人' : e.actor === 'system' ? '系统'
     : e.actor === 'user' ? '用户' : (e.actor || '?');
   const what = e.task ? '任务 ' + String(e.task).replace(/^task-/, '#') + ' ' : '';
-  const kind = e.kind in EVENT_KIND ? EVENT_KIND[e.kind] : (e.kind || '');
+  // 自有键才算认得：`in` 连原型链上的也认（kind 是 toString 这类名字时会把函数画出来）
+  const kind = Object.prototype.hasOwnProperty.call(EVENT_KIND, e.kind) ? EVENT_KIND[e.kind] : (e.kind || '');
   const text = e.text || '';
   // 「谁」与后面那一段按空格拼；动作是空的（就位、自动接这类系统事件）时只剩「谁」加
   // 它说的那句话——带任务号的，句子紧跟在任务号后面

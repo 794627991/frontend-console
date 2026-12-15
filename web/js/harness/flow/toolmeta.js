@@ -258,7 +258,13 @@ export function diffStat(name, input, trunc) {
 
 function byCfg(name, inp, cfg, word, trunc) {
   const get = cfg.get ? String(cfg.get(inp) || '') : '';
-  if (cfg.kind === 'bash') return { word, text: oneLine(get, 140), title: get };
+  if (cfg.kind === 'bash') {
+    // 模型给这条命令写过描述的，行上写描述（用户令「执行有一个名？而不是直接暴露的命令」，照 ZCode）：描述是
+    // 普通文字，与类别词同字号同字体，太长省略；命令原文留给悬停提示与点开的详情体。没写描述的照旧写命令
+    const said = oneLine(String((inp && inp.description) || '').trim(), 140);
+    if (said) return { word, text: said, title: get, plain: true, clip: true };
+    return { word, text: oneLine(get, 140), title: get };
+  }
   if (cfg.kind === 'file') return { word, text: baseName(get) || get, title: get };
   if (cfg.kind === 'search') {
     const sec = cfg.sec ? String(cfg.sec(inp) || '') : '';

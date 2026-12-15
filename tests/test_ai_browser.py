@@ -35,6 +35,14 @@ import pytest
 
 import src.harness.ai_browser as ab
 import src.harness.devtools_cdp as cdp
+
+
+def under_sandbox(p):
+    """路径落在测试沙箱里（FC_STATE_DIR 之下）且不在 C 盘——要写盘的用例先过这一道。"""
+    iso = os.environ.get("FC_STATE_DIR") or ""
+    a = os.path.normcase(os.path.realpath(p))
+    b = os.path.normcase(os.path.realpath(iso)) if iso else ""
+    return bool(b) and (a == b or a.startswith(b + os.sep)) and not a.startswith("c:")
 import src.net.downloads as dl
 import src.harness.mcp_server as mcp
 
@@ -128,7 +136,8 @@ def env(monkeypatch):
     with ab._lock:
         ab._state.update(target_id=None, wc_id=None, ts=0.0, gen=0)
     ab._hist_clear()
-    ab._listen_gen[1] = -1
+    ab._live_close()                                   # 常驻会话：每个用例从「没连」起步
+    ab._refs.reset()                                   # 引用表与隔离世界同样从零起步
     with dl._lock:
         dl._records.clear()
     # 下载类用例读写的数据目录：沙箱里专属的子目录。不直接用全局 DATA_DIR 的当前值
@@ -149,18 +158,42 @@ def env(monkeypatch):
         # 默认桩让不关心这层的用例不必逐个登记
         "Page.getFrameTree": {"frameTree": {"frame": {"id": "MAIN", "loaderId": "L"}}},
         "Page.createIsolatedWorld": {"executionContextId": 99},
+        # 键盘焦点探针默认「网页收到了」：不关心这一层的用例不必逐个登记（它只认带回的按键表）
+        "Runtime.evaluate": lambda p: ({"result": {"value": ["Shift"]}}
+                                       if "__fcKeys" in str(p.get("expression", ""))
+                                       else {"result": {"value": None}}),
     }
     e.targets = [{"id": "T1", "type": "webview"}]       # /json/list 桩
     e.load_ok = [True]     # wait_event("Page.loadEventFired") 是否等到
     e.clock = FakeTime()
     monkeypatch.setattr(ab, "time", e.clock)
+    monkeypatch.setattr(ab._refs, "time", e.clock)      # 可操作性引擎的轮询也走假时钟
     monkeypatch.setattr(ab, "_broadcast_to_ai", lambda item: e.sent.append((e.clock.time(), item)))
     # 下载中心（src/net/downloads.py）与 AI 浏览器共用同一套桩：假时钟（否则「等下载结束」
     # 的用例会真等满 60 秒）与同一个帧收集器
     monkeypatch.setattr(dl, "time", e.clock)
     monkeypatch.setattr(dl, "_broadcast_to_ai", lambda item: e.sent.append((e.clock.time(), item)))
-    monkeypatch.setattr(ab, "_listener_start", lambda: None)       # 不起真线程
-    monkeypatch.setattr(ab, "_wait_listen", lambda timeout=3.0: True)   # 同上：不等监听就绪
+    # 等加载完成的信号换成假的：没人 set 时让假时钟走完这段等待（真 Event 会真等到超时）
+    class FakeEvent:
+        def __init__(self):
+            self._set = False
+
+        def set(self):
+            self._set = True
+
+        def clear(self):
+            self._set = False
+
+        def is_set(self):
+            return self._set
+
+        def wait(self, timeout=None):
+            if self._set:
+                return True
+            e.clock.sleep(timeout or 0)
+            return self._set
+
+    monkeypatch.setattr(ab, "_load_evt", FakeEvent())
     e.config = {}     # 空配置起步（AI 浏览器的总开关 2026-12-03 退役，不再往里放键）
     monkeypatch.setattr(ab._st, "_load_config", lambda: dict(e.config))
     # 配置的保存也走内存：下载目录配置（config 的 download_dir）的用例读写闭环，
@@ -182,10 +215,15 @@ def env(monkeypatch):
             e.calls.append((method, dict(params or {}), e.clock.time()))
             r = e.replies.get(method)
             if r is None:
-                return {}
-            if isinstance(r, Exception):
+                res = {}
+            elif isinstance(r, Exception):
                 raise r
-            return r(params) if callable(r) else r
+            else:
+                res = r(params) if callable(r) else r
+            # 导航的回执到了，加载完成的事件跟着到（常驻连接上由 _on_evt 归档并点亮信号）
+            if method == "Page.navigate" and e.load_ok[0] and getattr(self, "on_event", None):
+                self.on_event({"method": "Page.loadEventFired", "params": {}})
+            return res
 
         def wait_event(self, names, timeout=20):
             e.wait_timeouts.append(timeout)
@@ -194,7 +232,39 @@ def env(monkeypatch):
         def collect(self, seconds, on_event, stop=None):
             return "done"
 
+    class FakeLive(FakeSession):
+        """常驻会话的桩：收发与记账同 FakeSession，另有常驻会话才有的接口。"""
+        closed = False
+
+        def __init__(self, port, tid, timeout=3.0, on_event=None):
+            FakeSession.__init__(self, port, tid)
+            self.on_event = on_event
+            self.queue = []              # 用例塞进来的事件，next_event / drain 从这里取
+
+        def __enter__(self):
+            return self
+
+        def close(self):
+            self.closed = True
+
+        def fire(self, method, params=None):
+            self.send(method, params)
+
+        def next_event(self, timeout=0.0):
+            if self.queue:
+                return self.queue.pop(0)
+            e.clock.sleep(max(0.0, timeout))      # 没事件可取：窗口等满（假时钟）
+            return None
+
+        def drain(self):
+            # 取走现有的事件；用例登记的「窗口开始后才到」的事件这时候才进队
+            out, self.queue = self.queue, list(e.later)
+            e.later = []
+            return out
+
+    e.later = []                 # 实时窗口的用例：这些事件算「窗口开始后到达的」
     monkeypatch.setattr(ab._cdp, "CdpSession", FakeSession)
+    monkeypatch.setattr(ab._cdp, "CdpLive", FakeLive)
     monkeypatch.setattr(ab._cdp, "find_cdp", lambda timeout=1.0: 9222)
     monkeypatch.setattr(ab._cdp, "list_targets", lambda port, timeout=3.0: list(e.targets))
     app = flask.Flask("aibr_test")
@@ -229,23 +299,44 @@ def _js(e, mapping):
     m.setdefault(ab._DOM_STATE_INIT_JS, "1")
     m.setdefault(ab._DOM_SNAPSHOT_JS, "1")
     m.setdefault(ab._DOM_OFFSCREEN_JS, json.dumps({"bad": [], "warn": []}))
-    e.replies["Runtime.evaluate"] = lambda p: {
-        "result": {"value": m.get(p["expression"])}} if p["expression"] in m \
-        else {"result": {"value": None}}
+    e.replies["Runtime.evaluate"] = lambda p: (
+        {"result": {"value": ["Shift"]}} if "__fcKeys" in p["expression"] else
+        {"result": {"value": m.get(p["expression"])}} if p["expression"] in m
+        else {"result": {"value": None}})
 
 
-def _elem(x, y, label, ok=True, count=1, in_view=True):
-    return json.dumps({"ok": ok, "count": count, "x": x, "y": y,
-                       "inView": in_view, "label": label})
+def _ready(env, refs=("e1",), x=10, y=20, **probe):
+    """按引用操作的前置：引用表里有这些引用号；页面里找得到它们、而且已经能操作。
+    probe 覆盖「能不能操作」的应答（reason、obstruction、rect…）。"""
+    with ab._refs._lock:
+        for ref in refs:
+            ab._refs._refs[ref] = {"role": "button", "name": "按钮"}
+    prev = env.replies.get("Runtime.evaluate")
+
+    def evaluate(p):
+        expr = str(p.get("expression", ""))
+        if "__fcKeys" in expr:
+            return {"result": {"value": ["Shift"]}}
+        if "__fcRefs" in expr:
+            return {"result": {"objectId": "O-" + expr[-8:], "subtype": "node"}}
+        return prev(p) if callable(prev) else {"result": {"value": None}}
+    env.replies["Runtime.evaluate"] = evaluate
+    if "Runtime.callFunctionOn" not in env.replies:
+        env.replies["Runtime.callFunctionOn"] = lambda p: {"result": {"value": dict(
+            {"actionable": True, "x": x, "y": y, "rect": [x - 10, y - 5, 20, 10]}, **probe)}}
 
 
-_ELEM = lambda sel, idx=0: ab._ELEM_JS % (json.dumps(sel), idx)   # noqa: E731
-_PROBE = lambda sel: "!!document.querySelector(%s)" % json.dumps(sel)   # noqa: E731
 _HIST_JS = lambda can, how: ab._HIST_JS % (can, how)   # noqa: E731
 
 
 def _method(env, name):
     return [p for m, p, _t in env.calls if m == name]
+
+
+def _keys(env):
+    """按过的键。去掉键盘焦点探针那一对 Shift：每次按键 / 输入前都先发它看网页收没收到，不是用例关心的键。"""
+    return [p for m, p, _t in env.calls
+            if m == "Input.dispatchKeyEvent" and p.get("key") != "Shift"]
 
 
 def _sent_methods(env):
@@ -405,7 +496,7 @@ def test_navigate_error_and_slow_load(env):
     env.replies["Page.navigate"] = {"frameId": "F"}
     env.load_ok[0] = False                                     # 没等到 load：不算失败
     r = env.post("/api/ai_browser/navigate", {"url": "https://slow.example"})
-    assert r["ok"] is True and r["loaded"] is False and "20 秒内没等到加载完成" in r["text"]
+    assert r["ok"] is True and r["loaded"] is False and "10 秒内没等到加载完成" in r["text"]
 
 
 def test_navigate_wait_is_clamped(env):
@@ -414,11 +505,12 @@ def test_navigate_wait_is_clamped(env):
     env.attach()
     env.replies["Page.navigate"] = {"frameId": "F"}
     _js(env, {"location.href": "https://x/", "document.title || ''": ""})
-    for given, want in ((30000, 60.0), (0.1, 1.0), (-5, 1.0), ("abc", 20.0), (None, 20.0), (7, 7.0)):
-        env.wait_timeouts.clear()
+    for given, want in ((30000, 60.0), (0.1, 1.0), (-5, 1.0), ("abc", 10.0), (None, 10.0), (7, 7.0)):
         env.load_ok[0] = False
+        t0 = env.clock.time()
         r = env.post("/api/ai_browser/navigate", {"url": "https://x", "timeout": given})
-        assert r["ok"] is True and env.wait_timeouts == [want], (given, env.wait_timeouts)
+        # 等加载的时长看假时钟走了多少（等到 / 等不满都由这一个时长决定）
+        assert r["ok"] is True and abs(env.clock.time() - t0 - want) < 1e-6, (given, env.clock.time() - t0)
     env.load_ok[0] = False
     r = env.post("/api/ai_browser/navigate", {"url": "https://x", "timeout": 30000})
     assert "60 秒内没等到加载完成" in r["text"]               # 文案说的是夹限后的数
@@ -426,134 +518,63 @@ def test_navigate_wait_is_clamped(env):
 
 # ---------- 4. 点击 / 输入 / 按键：真实输入事件序列 ----------
 
-def test_click_selector_moves_then_clicks(env):
-    env.attach()
-    _js(env, {_ELEM("#btn"): _elem(120, 65, "button「搜索」")})
-    r = env.post("/api/ai_browser/click", {"selector": "#btn"})
-    assert r["ok"] and r["label"] == "button「搜索」" and r["text"] == "已点击 button「搜索」"
-    assert r["in_view"] is True
-    mouse = _method(env, "Input.dispatchMouseEvent")
-    assert [(p["type"], p["button"]) for p in mouse] == [
-        ("mouseMoved", "none"), ("mousePressed", "left"), ("mouseReleased", "left")]
-    assert all(p["x"] == 120 and p["y"] == 65 for p in mouse)
-    assert mouse[1]["clickCount"] == 1
-    # 指示帧先于鼠标事件、且间隔 ≥0.3s：前端先把光标移过去（看得见「移过去、再点」）
-    t_op = env.op_times("click")[0]
-    t_mouse = [t for m, _p, t in env.calls if m == "Input.dispatchMouseEvent"][0]
-    assert t_mouse - t_op >= 0.3 - 1e-6
-    assert env.ops()[-1] == {"kind": "ui_action", "action": "ai_browser_op",
-                             "op": "click", "x": 120, "y": 65, "label": "button「搜索」"}
-
-
-def test_click_warns_when_center_outside_viewport(env):
-    env.attach()
-    _js(env, {_ELEM("#big"): _elem(5, 4000, "div「超高」", in_view=False)})
-    r = env.post("/api/ai_browser/click", {"selector": "#big"})
-    assert r["ok"] is True and r["in_view"] is False
-    assert "不在网页可视区内" in r["text"] and "可能没点中" in r["text"]
-    assert len(_method(env, "Input.dispatchMouseEvent")) == 3      # 照点，但把风险说清楚
-
-
-def test_element_lookup_scrolls_instantly_and_judges_the_center(env):
-    # 页面若设了 scroll-behavior:smooth，默认滚动是动画，紧接着取到的是滚动前坐标
-    assert "scrollIntoView({block:'center', inline:'center', behavior: 'instant'})" in ab._ELEM_JS
-    # 对抗复审：提示说的是「中心不在可视区内」，判定就必须看中心点——原先判的是整个
-    # 元素四条边都在视口内，比视口高的大元素（中心明明可点）会被误报
-    assert re.search(r"inView: cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight",
-                     ab._ELEM_JS), "inView 必须判中心点"
-    assert "r.bottom <= innerHeight" not in ab._ELEM_JS and "r.right <= innerWidth" not in ab._ELEM_JS
-    # 字面量只能证明「写成了这样」；这里用 Node 真执行这段脚本，喂三个元素验证判定
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("没有 node：判定逻辑的执行验证跳过（字面量断言已覆盖）")
-    body = (ab._ELEM_JS.replace("document.querySelectorAll(%s)", "document.querySelectorAll(SEL)")
-            .replace("els[%d]", "els[IDX]"))
-    # _ELEM_JS 是一个立即执行的函数；去掉结尾的调用括号，留函数本身反复调
-    assert body.rstrip().endswith("})()")
-    js = (
-        "var SEL = '#x', IDX = 0;\n"
-        "var innerWidth = 1000, innerHeight = 800;\n"
-        "var document = { querySelectorAll: function () { return els; } };\n"
-        "function rect(l, t, r, b) { return { left: l, top: t, width: r - l, height: b - t }; }\n"
-        "function el(r) { return {\n"
-        "  tagName: 'DIV',\n"
-        "  scrollIntoView: function () {}, getBoundingClientRect: function () { return r; },\n"
-        "  getAttribute: function () { return ''; }, innerText: '', textContent: '', value: '', id: '' }; }\n"
-        "var els = [el(rect(100, 100, 300, 200)),      // 完全在视口内\n"
-        "           el(rect(100, -500, 300, 3500)),    // 比视口高：中心 (200,1500) 在视口外\n"
-        "           el(rect(100, -200, 300, 1000))];   // 比视口高：但中心 (200,400) 在视口内\n"
-        "var probe = " + body.rstrip()[:-2] + ";\n"
-        "var out = [];\n"
-        "for (var i = 0; i < 3; i++) { IDX = i; out.push(JSON.parse(probe())); }\n"
-        "process.stdout.write(JSON.stringify(out));\n"
-    )
-    r = subprocess.run([node, "-e", js], capture_output=True, text=True, encoding="utf-8",
-                       input="", timeout=20)
-    assert r.returncode == 0, r.stderr
-    out = json.loads(r.stdout)
-    # 第三个：元素本身没有完整落在视口内（bottom 1000 > 800），但中心可点——不许误报
-    assert [o["inView"] for o in out] == [True, False, True], out
-    assert (out[1]["x"], out[1]["y"]) == (200.0, 1500.0)            # 坐标确实取的是元素中心
-
-
 def test_click_by_coords_and_right_button(env):
     env.attach()
     r = env.post("/api/ai_browser/click", {"x": 10, "y": 20.5, "button": "RIGHT"})
-    assert r["ok"] and r["label"] == "(10, 20.5)" and r["in_view"] is None
+    assert r["ok"] and r["label"] == "(10, 20.5)" and r["x"] == 10 and r["y"] == 20.5
     assert _method(env, "Input.dispatchMouseEvent")[1]["button"] == "right"
 
 
-def test_click_selector_miss_and_bad_args(env):
+def test_click_ref_missing_and_bad_args(env):
     env.attach()
-    _js(env, {_ELEM("#nope"): _elem(0, 0, "", ok=False, count=0)})
-    r = env.post("/api/ai_browser/click", {"selector": "#nope"})
-    assert r["ok"] is False and "没找到元素 #nope" in r["err"]
-    assert _method(env, "Input.dispatchMouseEvent") == []     # 找不到元素绝不乱点
-    assert env.ops() == []
-    r = env.post("/api/ai_browser/click", {})
-    assert r["ok"] is False and "需要 selector" in r["err"]
-    r = env.post("/api/ai_browser/click", {"selector": "#a", "index": "x"})
-    assert r["ok"] is False and "参数错误" in r["err"]
+    # 快照里没有的引用号：不猜着点，报错教模型重新取快照
+    r = env.post("/api/ai_browser/click", {"ref": "e999"})
+    assert r["ok"] is False and "e999" in r["err"] and "browser_snapshot" in r["err"], r
+    # 既没有引用号也没有坐标
+    r = env.post("/api/ai_browser/click", {"ref": " "})
+    assert r["ok"] is False and "ref" in r["err"] and "x" in r["err"], r
+    assert _method(env, "Input.dispatchMouseEvent") == []
 
 
-def test_type_into_selector_clears_then_types(env):
+def test_type_into_ref_focuses_clears_then_types(env):
     env.attach()
-    _js(env, {_ELEM("#inp"): _elem(50, 30, "input「q」")})
-    r = env.post("/api/ai_browser/type", {"selector": "#inp", "text": "hi"})
-    assert r["ok"] and r["text"] == "已向 input「q」 输入：hi"
-    keys = [(p["type"], p["key"], p.get("text"), p["modifiers"])
-            for p in _method(env, "Input.dispatchKeyEvent")]
-    assert keys == [("rawKeyDown", "a", None, 2), ("keyUp", "a", None, 2),      # Ctrl+A
-                    ("rawKeyDown", "Delete", None, 0), ("keyUp", "Delete", None, 0),
-                    ("keyDown", "h", "h", 0), ("keyUp", "h", None, 0),
-                    ("keyDown", "i", "i", 0), ("keyUp", "i", None, 0)]
-    assert len(_method(env, "Input.dispatchMouseEvent")) == 3    # 先点进去聚焦
-    assert [o["op"] for o in env.ops()] == ["click", "type"]
-
-
-def test_type_selector_miss_is_an_error(env):
-    # 对抗审计：显式给了 selector 却没找到，原先悄悄改成输给当前焦点元素
-    # （click 同场景是拒绝的）
-    env.attach()
-    _js(env, {_ELEM("#nope"): _elem(0, 0, "", ok=False, count=0)})
-    r = env.post("/api/ai_browser/type", {"selector": "#nope", "text": "x"})
-    assert r["ok"] is False and "没找到元素 #nope" in r["err"]
-    assert not [m for m in _sent_methods(env) if m.startswith("Input.")]
+    _ready(env)
+    r = env.post("/api/ai_browser/type", {"text": "hi", "ref": "e1"})
+    assert r["ok"] and r["label"] == 'button "按钮"', r
+    # 给了引用：聚焦它（不点击——点击会点开控件自带的弹出层），清空，再整段输入
+    assert _method(env, "Input.dispatchMouseEvent") == []
+    down = [p["key"] for p in _keys(env) if p["type"] != "keyUp"]
+    assert down[:2] == ["a", "Delete"] and "Enter" not in down, down
+    assert [p for p in _method(env, "Input.insertText")] == [{"text": "hi"}]
+    # clear=false：不清空
+    env.calls.clear()
+    env.post("/api/ai_browser/type", {"text": "hi", "ref": "e1", "clear": False})
+    assert [p["key"] for p in _keys(env)] == []
+    # 引用不在快照里：报错，不悄悄改成输给当前焦点元素
+    r = env.post("/api/ai_browser/type", {"text": "hi", "ref": "e999"})
+    assert r["ok"] is False and "e999" in r["err"], r
+    assert [p for p in _method(env, "Input.insertText")] == [{"text": "hi"}]
 
 
 def test_type_without_selector_keeps_content_and_can_press_enter(env):
     env.attach()
     r = env.post("/api/ai_browser/type", {"text": "ok", "enter": True})
     assert r["ok"] and "（回车确认）" in r["text"]
-    keys = [(p["type"], p["key"], p["modifiers"]) for p in _method(env, "Input.dispatchKeyEvent")]
+    # 默认整段即时：正文是一次 insertText，回车照旧是按键；没给 selector：不点、不清空
+    assert [(m, p) for m, p, _t in env.calls if m == "Input.insertText"] == [
+        ("Input.insertText", {"text": "ok"})]
+    keys = [(p["type"], p["key"], p["modifiers"]) for p in _keys(env)]
+    assert keys == [("keyDown", "Enter", 0), ("keyUp", "Enter", 0)]
+    assert _method(env, "Input.dispatchMouseEvent") == []
+    # 对照：传 slow 才逐字键入。逐字路径也带物理键 code（与 _key 同口径；对抗复审指出原先不一致）
+    env.post("/api/ai_browser/type", {"text": "ok", "enter": True, "slow": True})
+    keys = [(p["type"], p["key"], p["modifiers"]) for p in _keys(env)][-6:]
     assert keys == [("keyDown", "o", 0), ("keyUp", "o", 0), ("keyDown", "k", 0),
-                    ("keyUp", "k", 0), ("rawKeyDown", "Enter", 0), ("keyUp", "Enter", 0)]
-    assert _method(env, "Input.dispatchMouseEvent") == []        # 没给 selector：不点、不清空
-    # 逐字路径也带物理键 code（与 _key 同口径；对抗复审指出原先不一致）
-    assert [p["code"] for p in _method(env, "Input.dispatchKeyEvent")] == [
+                    ("keyUp", "k", 0), ("keyDown", "Enter", 0), ("keyUp", "Enter", 0)]
+    assert [p["code"] for p in _keys(env)[-6:]] == [
         "KeyO", "KeyO", "KeyK", "KeyK", "Enter", "Enter"]
-    env.post("/api/ai_browser/type", {"text": "a5,"})
-    assert [p["code"] for p in _method(env, "Input.dispatchKeyEvent")[-6:]] == [
+    env.post("/api/ai_browser/type", {"text": "a5,", "slow": True})
+    assert [p["code"] for p in _keys(env)[-6:]] == [
         "KeyA", "KeyA", "Digit5", "Digit5", "Comma", "Comma"]
 
 
@@ -563,31 +584,35 @@ def test_type_unicode_or_long_uses_insert_text(env):
     env.post("/api/ai_browser/type", {"text": "x" * 200})
     assert [p for p in _method(env, "Input.insertText")] == [
         {"text": "中文"}, {"text": "x" * 200}]
-    assert _method(env, "Input.dispatchKeyEvent") == []
+    assert _keys(env) == []
     assert env.post("/api/ai_browser/type", {"text": ""})["ok"] is False
 
 
 def test_type_newline_becomes_enter(env):
     env.attach()
+    # 默认整段即时：换行处照样是回车（分三段 insertText，中间两次按键）
     env.post("/api/ai_browser/type", {"text": "a\nb"})
-    keys = [(p["type"], p["key"]) for p in _method(env, "Input.dispatchKeyEvent")]
-    assert ("rawKeyDown", "Enter") in keys and keys.count(("keyDown", "a")) == 1
+    assert [p["text"] for m, p, _t in env.calls if m == "Input.insertText"] == ["a", "b"]
+    keys = [(p["type"], p["key"]) for p in _keys(env)]
+    assert keys == [("keyDown", "Enter"), ("keyUp", "Enter")]
+    # 对照：逐字路径（slow）的换行也是回车
+    env.post("/api/ai_browser/type", {"text": "a\nb", "slow": True})
+    keys = [(p["type"], p["key"]) for p in _keys(env)]
+    assert keys.count(("keyDown", "Enter")) == 2 and keys.count(("keyDown", "a")) == 1
 
 
 def test_type_newline_becomes_enter_on_insert_text_path_too(env):
-    # 对抗审计：非 ASCII / 长文本走 Input.insertText，\n 被当文本塞进去——
-    # 工具描述承诺的「\n 表示回车」只在逐字路径兑现了
+    # 非 ASCII / 长文本走 Input.insertText，换行如果只当文本塞进去，工具描述承诺的
+    # 「换行处按回车」就只在逐字路径兑现了
     env.attach()
     env.post("/api/ai_browser/type", {"text": "第一行\n\n第三行"})
+    enter = {"type": "keyDown", "key": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
+             "modifiers": 0, "code": "Enter", "text": "\r", "unmodifiedText": "\r"}
     seq = [(m, p) for m, p, _t in env.calls
-           if m == "Input.insertText" or (m == "Input.dispatchKeyEvent" and p["type"] != "keyUp")]
+           if m == "Input.insertText" or (m == "Input.dispatchKeyEvent" and p["type"] != "keyUp"
+                                          and p["key"] != "Shift")]
     assert seq == [("Input.insertText", {"text": "第一行"}),
-                   ("Input.dispatchKeyEvent", {"type": "rawKeyDown", "key": "Enter",
-                                               "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
-                                               "modifiers": 0, "code": "Enter"}),
-                   ("Input.dispatchKeyEvent", {"type": "rawKeyDown", "key": "Enter",
-                                               "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
-                                               "modifiers": 0, "code": "Enter"}),
+                   ("Input.dispatchKeyEvent", enter), ("Input.dispatchKeyEvent", enter),
                    ("Input.insertText", {"text": "第三行"})]
 
 
@@ -597,7 +622,7 @@ def test_press_key_combos(env):
     env.post("/api/ai_browser/press", {"key": "Shift+Tab"})
     env.post("/api/ai_browser/press", {"key": "x"})
     env.post("/api/ai_browser/press", {"key": " "})
-    k = [p for p in _method(env, "Input.dispatchKeyEvent") if p["type"] != "keyUp"]
+    k = [p for p in _keys(env) if p["type"] != "keyUp"]
     assert k[0] == {"type": "rawKeyDown", "key": "a", "code": "KeyA",
                     "windowsVirtualKeyCode": 65, "nativeVirtualKeyCode": 65, "modifiers": 2}
     assert k[1]["modifiers"] == 8 and k[1]["key"] == "Tab" and "text" not in k[1]
@@ -619,9 +644,9 @@ def test_press_modifier_bits_follow_cdp_spec(env):
                         ("Meta+a", 4), ("Cmd+a", 4), ("Command+a", 4), ("Win+a", 4),
                         ("Shift+Tab", 8), ("Control+Shift+a", 10), ("Alt+Shift+a", 9),
                         ("Ctrl+Alt+Delete", 3), ("Ctrl+Alt+Shift+a", 11)):
-        before = len(_method(env, "Input.dispatchKeyEvent"))
+        before = len(_keys(env))
         assert env.post("/api/ai_browser/press", {"key": combo})["ok"] is True, combo
-        got = [p for p in _method(env, "Input.dispatchKeyEvent")[before:] if p["type"] != "keyUp"]
+        got = [p for p in _keys(env)[before:] if p["type"] != "keyUp"]
         assert [p["modifiers"] for p in got] == [mods], (combo, got)
     assert ab._MODS["alt"] == 1 and ab._MODS["shift"] == 8
 
@@ -631,9 +656,9 @@ def test_press_shift_printable_types_shifted_character(env):
     env.attach()
     for combo, key, text, code in (("Shift+a", "A", "A", "KeyA"), ("Shift+1", "!", "!", "Digit1"),
                                    ("Shift+,", "<", "<", "Comma"), ("Shift+Tab", "Tab", None, None)):
-        before = len(_method(env, "Input.dispatchKeyEvent"))
+        before = len(_keys(env))
         env.post("/api/ai_browser/press", {"key": combo})
-        got = [p for p in _method(env, "Input.dispatchKeyEvent")[before:] if p["type"] != "keyUp"]
+        got = [p for p in _keys(env)[before:] if p["type"] != "keyUp"]
         assert len(got) == 1 and got[0]["key"] == key and got[0]["modifiers"] == 8, combo
         assert got[0].get("text") == text, (combo, got[0])
         if code:
@@ -643,16 +668,16 @@ def test_press_shift_printable_types_shifted_character(env):
 def test_press_function_keys_and_odd_characters(env):
     env.attach()
     for name, vk in (("F1", 112), ("f5", 116), ("F12", 123)):
-        before = len(_method(env, "Input.dispatchKeyEvent"))
+        before = len(_keys(env))
         assert env.post("/api/ai_browser/press", {"key": name})["ok"] is True
-        got = _method(env, "Input.dispatchKeyEvent")[before:]
+        got = _keys(env)[before:]
         assert got[0]["windowsVirtualKeyCode"] == vk and got[0]["code"] == name.upper()
     # 大写后会变长的字符（ß → SS）：不能让 ord() 炸成「未知错误」
-    before = len(_method(env, "Input.dispatchKeyEvent"))
+    before = len(_keys(env))
     for name in ("ß", "Space", "space"):
         r = env.post("/api/ai_browser/press", {"key": name})
         assert r["ok"] is True, (name, r)
-    got = _method(env, "Input.dispatchKeyEvent")[before:]      # 每个按键两个事件：down、up
+    got = _keys(env)[before:]      # 每个按键两个事件：down、up
     # ß：虚拟键码取不到就不给；code 也不能硬拼成 "KeySS"（对抗复审指出）
     assert got[0]["windowsVirtualKeyCode"] == 0 and "code" not in got[0] and got[0]["text"] == "ß"
     assert got[2]["code"] == "Space" and got[4]["code"] == "Space"      # "Space" 与 "space" 都认
@@ -664,9 +689,9 @@ def test_press_key_code_for_digits_and_punctuation(env):
     for combo, code, text in (("5", "Digit5", "5"), ("Shift+5", "Digit5", "%"),
                               (",", "Comma", ","), ("Shift+,", "Comma", "<"),
                               ("?", "Slash", "?"), ("-", "Minus", "-")):
-        before = len(_method(env, "Input.dispatchKeyEvent"))
+        before = len(_keys(env))
         assert env.post("/api/ai_browser/press", {"key": combo})["ok"] is True, combo
-        got = _method(env, "Input.dispatchKeyEvent")[before:]
+        got = _keys(env)[before:]
         assert [p["code"] for p in got] == [code, code] and got[0].get("text") == text, (combo, got)
 
 
@@ -703,9 +728,9 @@ def test_hidden_window_self_wakes_then_still_operates(env):
     env.replies["Page.captureScreenshot"] = {"data": base64.b64encode(png).decode()}
     env.replies["Page.getLayoutMetrics"] = {"cssLayoutViewport":
                                             {"clientWidth": 1024, "clientHeight": 768}}
-    _js(env, {"document.visibilityState": "hidden",
-              _ELEM("#btn"): _elem(10, 20, "按钮")})
-    for path, body in (("click", {"selector": "#btn"}), ("click", {"x": 1, "y": 2}),
+    _js(env, {"document.visibilityState": "hidden"})
+    _ready(env)
+    for path, body in (("click", {"ref": "e1"}), ("click", {"x": 1, "y": 2}),
                        ("type", {"text": "a"}), ("press", {"key": "Enter"}),
                        ("screenshot", {})):
         r = env.post("/api/ai_browser/" + path, body)
@@ -720,21 +745,21 @@ def test_hidden_window_self_wakes_then_still_operates(env):
     assert [p["width"] for p in _method(env, "Emulation.setVisibleSize")] == [1024] * 5
     # 输入照常下发（hidden 不再是拦路虎）
     assert len(_method(env, "Input.dispatchMouseEvent")) >= 3
-    assert [p for p in _method(env, "Input.dispatchKeyEvent") if p["type"] != "keyUp"]
+    assert [p for p in _keys(env) if p["type"] != "keyUp"]
     # 读页面内容的操作不受影响
     _js(env, {"document.visibilityState": "hidden", "document.title": "T"})
     assert env.post("/api/ai_browser/eval", {"expression": "document.title"})["text"] == "T"
     # 窗口可见时：不发任何唤醒命令、文案干净；也不改变别的报错
     env.calls.clear()
-    _js(env, {"document.visibilityState": "visible",
-              _ELEM("#nope"): _elem(0, 0, "", ok=False, count=0)})
+    _js(env, {"document.visibilityState": "visible"})
     r = env.post("/api/ai_browser/press", {"key": "Tab"})
     assert r["text"] == "已按键 Tab", r
     sent = _sent_methods(env)
-    for wake in ("Emulation.setFocusEmulationEnabled", "Page.setWebLifecycleState",
-                 "Emulation.setVisibleSize"):
+    # 可见时不唤醒（按键前的焦点模拟不算唤醒）
+    for wake in ("Page.setWebLifecycleState", "Emulation.setVisibleSize"):
         assert wake not in sent, wake
-    assert "没找到元素" in env.post("/api/ai_browser/click", {"selector": "#nope"})["err"]
+    # 引用不在快照里：不猜着点，报错教模型重新取快照
+    assert "browser_snapshot" in env.post("/api/ai_browser/click", {"ref": "e999"})["err"]
 
 
 def test_screenshot_falls_back_when_first_capture_fails(env):
@@ -858,10 +883,13 @@ def test_unreadable_visibility_still_wakes_and_says_so(env):
     env.replies["Runtime.evaluate"] = cdp.CdpError("页面无响应（Runtime.evaluate 超时 10s）")
     env.replies["Page.getLayoutMetrics"] = {"cssLayoutViewport":
                                             {"clientWidth": 800, "clientHeight": 600}}
-    r = env.post("/api/ai_browser/press", {"key": "Tab"})
+    r = env.post("/api/ai_browser/click", {"x": 1, "y": 2})
     assert r["ok"] is True, r
     sent = _sent_methods(env)
     assert "Emulation.setFocusEmulationEnabled" in sent, "读不到状态也要唤醒"
+    # 页面忙到读不到状态时不发按键（按键可能落错地方）：如实报错，不盲发
+    kp = env.post("/api/ai_browser/press", {"key": "Tab"})
+    assert kp["ok"] is False and "拿不到键盘焦点" in kp["err"], kp
     assert "Page.setWebLifecycleState" in sent
     assert "没读到页面可见性" in r["text"], r
     # 但不能谎称「窗口不可见」——那是没测准的事
@@ -871,10 +899,10 @@ def test_unreadable_visibility_still_wakes_and_says_so(env):
 def test_click_when_clearly_visible_does_not_wake(env):
     # 可见时一条唤醒命令都不该发（省 CDP 往返，也不碰页面）
     env.attach()
-    _js(env, {"document.visibilityState": "visible",
-              _ELEM("#btn"): _elem(10, 20, "按钮")})
-    r = env.post("/api/ai_browser/click", {"selector": "#btn"})
-    assert r["ok"] is True and r["text"] == "已点击 按钮", r
+    _js(env, {"document.visibilityState": "visible"})
+    _ready(env)
+    r = env.post("/api/ai_browser/click", {"ref": "e1"})
+    assert r["ok"] is True and r["text"] == '已点击 button "按钮"', r
     sent = _sent_methods(env)
     for m in ("Emulation.setFocusEmulationEnabled", "Page.setWebLifecycleState",
               "Emulation.setVisibleSize"):
@@ -897,7 +925,7 @@ def test_wake_failures_are_reported_not_swallowed(env):
 def test_wait_fixed_ms_is_capped(env):
     env.attach()
     r = env.post("/api/ai_browser/wait", {"ms": 500})
-    assert r["found"] is True and r["text"] == "已等待 500 ms"
+    assert r["ok"] is True and r["text"] == "已等待 500 毫秒"
     assert abs(env.clock.slept - 0.5) < 1e-6
     env.clock.slept = 0.0
     env.post("/api/ai_browser/wait", {"ms": 999999})          # 上限 10 秒
@@ -906,30 +934,30 @@ def test_wait_fixed_ms_is_capped(env):
     assert env.post("/api/ai_browser/wait", {})["ok"] is False
 
 
-def test_wait_selector_hit_and_timeout(env):
+def test_wait_text_hit_and_timeout(env):
     env.attach()
-    _js(env, {_PROBE("#x"): True})
-    r = env.post("/api/ai_browser/wait", {"selector": "#x"})
-    assert r["found"] is True and "元素已出现" in r["text"]
-    _js(env, {})
+    _js(env, {"(function(){var f=" + ab._refs.WAIT_FN + ";return f(" + json.dumps({"text": "好了"}) + ");})()": True})
+    r = env.post("/api/ai_browser/wait", {"text": "好了"})
+    assert r["ok"] is True and "等到了" in r["text"], r
+    # 等不到：到点就报错，说明等的是什么，教模型去看快照
     t0 = env.clock.time()
-    r = env.post("/api/ai_browser/wait", {"selector": "#y", "timeout": 3})
-    assert r["ok"] is True and r["found"] is False and "3 秒内没等到" in r["text"]
-    assert 3 <= env.clock.time() - t0 < 4
+    r = env.post("/api/ai_browser/wait", {"text": "不存在的话", "timeout": 2})
+    assert r["ok"] is False and "没出现文字" in r["err"] and "browser_snapshot" in r["err"], r
+    assert abs(env.clock.time() - t0 - 2.0) < 1e-6
+    # 什么条件都没给、也没给 ms
+    r = env.post("/api/ai_browser/wait", {})
+    assert r["ok"] is False and "text" in r["err"], r
 
 
 def test_eval_dom_screenshot(env, monkeypatch, tmp_path):
     env.attach()
     monkeypatch.setattr(ab._st, "DATA_DIR", str(tmp_path))    # 项目约定：数据目录只认 DATA_DIR
     _js(env, {"1+1": 2, "location.pathname": "/", "document.title": "T",
-              "document.readyState": "complete",
-              ab._DOM_JS % (json.dumps("div"), 20): json.dumps({
-                  "url": "/", "title": "T", "ready": "complete", "count": 0, "items": []})})
+              "document.readyState": "complete"})
     assert env.post("/api/ai_browser/eval", {"expression": "1+1"})["text"] == "2"
     assert "缺少必填参数" in env.post("/api/ai_browser/eval", {})["err"]
-    r = env.post("/api/ai_browser/dom", {"selector": "div"})
-    assert r["ok"] and r["text"].startswith("页面: T / [complete]\n命中 0 个")
-    assert "缺少必填参数" in env.post("/api/ai_browser/dom", {})["err"]
+    # 按 CSS 选择器列元素的那个端点退役了：读页面一律取快照
+    assert env.post("/api/ai_browser/dom", {"selector": "div"}) is None      # 404：端点没了
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 64
     env.replies["Page.captureScreenshot"] = {"data": base64.b64encode(png).decode()}
     r = env.post("/api/ai_browser/screenshot", {})
@@ -963,32 +991,67 @@ def test_expression_error_is_reported(env):
     assert r["ok"] is False and "表达式异常: ReferenceError" in r["err"]
 
 
+def test_only_a_parse_time_syntax_error_triggers_the_unwrapped_rerun(env):
+    """包装破坏了语法（顶层 await 在全局作用域里解析不过）：解析期就挂了、表达式没执行过，回退到
+    裸表达式重跑一次。运行时异常哪怕文字里带「SyntaxError」（页面脚本 throw new Error("SyntaxError")）
+    不重跑——那种表达式已经执行过，重跑会让带副作用的它执行第二次。"""
+    env.attach()
+    _js(env, {})                                   # 离屏检测的三段脚本走默认桩（无问题）
+    prev = env.replies["Runtime.evaluate"]
+    expr, seen = "await fetch('/x')", []
+
+    def evaluate(p):
+        e = str(p.get("expression", ""))
+        if e == ab._arm(expr):
+            return {"result": {}, "exceptionDetails": {"exception": {
+                "description": "SyntaxError: await is only valid in async functions"}}}
+        if e == expr:
+            seen.append(e)
+            return {"result": {"value": "done"}}
+        return prev(p)
+    env.replies["Runtime.evaluate"] = evaluate
+    r = env.post("/api/ai_browser/eval", {"expression": expr})
+    assert r["ok"] and r["text"] == "done" and seen == [expr], r        # 重跑了裸表达式，且只跑一次
+    expr2 = "throw new Error('SyntaxError: fake')"
+
+    def evaluate2(p):
+        e = str(p.get("expression", ""))
+        if e == ab._arm(expr2):
+            return {"result": {}, "exceptionDetails": {"exception": {"description": "Error: SyntaxError: fake"}}}
+        if e == expr2:
+            seen.append(e)
+            return {"result": {"value": "ran twice"}}
+        return prev(p)
+    env.replies["Runtime.evaluate"] = evaluate2
+    r = env.post("/api/ai_browser/eval", {"expression": expr2})
+    assert r["ok"] is False and "表达式异常: Error: SyntaxError: fake" in r["err"], r
+    assert seen == [expr], seen                                         # 运行时异常：裸表达式一次都没跑
+
+
 def test_every_operation_emits_an_indicator_frame(env):
     # 拍板③（操作可视化）+ 用户主动重开的入口：用户关掉分屏 tab 后，AI 的任何
     # 一步操作都会让「AI 浏览器」tab 重新出现——只有导航/点击才推帧的话，
     # AI 接着只读页面（eval / 截图 / console）时用户就没有入口把视图调回来
     env.attach()
     _js(env, {_HIST_JS("Back", "back"): True, "location.reload()": None,
-              "document.title || ''": "", "location.href": "https://x/",
-              ab._DOM_JS % (json.dumps("a"), 20): json.dumps({
-                  "url": "/", "title": "", "ready": "complete", "count": 0, "items": []})})
+              "document.title || ''": "", "location.href": "https://x/"})
     env.replies["Page.navigate"] = {"frameId": "F"}
     env.replies["Page.captureScreenshot"] = {"data": base64.b64encode(b"\x89PNG" + b"0" * 30).decode()}
     start = len(env.sent)
     for path, body in (("navigate", {"url": "https://x/"}), ("eval", {"expression": "1"}),
-                       ("dom", {"selector": "a"}), ("wait", {"selector": "a"}),
+                       ("wait", {"ms": 1}),
                        ("screenshot", {}), ("console", {}), ("network", {}),
                        ("back", {}), ("forward", {}), ("reload", {}),
                        ("press", {"key": "Enter"}), ("type", {"text": "t"}),
                        ("click", {"x": 1, "y": 2})):
         assert env.post("/api/ai_browser/" + path, body)["ok"] is True, path
     got = [i.get("op") for _t, i in env.sent[start:] if i.get("action") == "ai_browser_op"]
-    for op in ("navigate", "eval", "dom", "wait", "screenshot", "console", "network",
+    for op in ("navigate", "eval", "wait", "screenshot", "console", "network",
                "press", "type", "click"):
         assert op in got, op
     assert got.count("navigate") == 3                    # 导航 + 后退 + 重载
     by_op = {o["op"]: o for o in env.ops()}
-    assert by_op["eval"]["text"] == "1" and by_op["dom"]["text"] == "a" and by_op["wait"]["text"] == "a"
+    assert by_op["eval"]["text"] == "1" and by_op["wait"]["text"] == "1 ms"
     assert by_op["screenshot"]["text"] == "" and by_op["console"]["text"] == ""
     # 指示帧带的是给状态条用的短文案，不是整段脚本
     env.post("/api/ai_browser/eval", {"expression": "第一行();\n第二行();"})
@@ -1043,70 +1106,32 @@ def test_console_history(env):
     assert "（已省略最早 3 条，显示最新 1 条）" in r["text"]
 
 
-def _live_session(listener_gets_it):
-    """实时窗口用的假会话：窗口内来一条 error 事件。listener_gets_it 为真时，
-    常驻监听线程那条会话也收到同一条（CDP 语义：两条会话各收一份事件）。"""
-    class LiveSession:
-        def __init__(self, port, tid):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def send(self, method, params=None, timeout=10):
-            return {}
-
-        def collect(self, seconds, on_event, stop=None):
-            msg = {"method": "Runtime.consoleAPICalled", "params": {
-                "type": "error", "args": [{"value": "once"}]}}
-            if listener_gets_it:
-                ab._on_evt(msg)
-            on_event(msg)
-            return "done"
-    return LiveSession
-
-
 def _once_in_history():
     with ab._hist_lock:
         return sum(1 for it in ab._console_buf if it["text"] == "once"), len(ab._console_buf)
 
 
-def test_console_live_window_writes_history_only_when_listener_is_not_covering(env, monkeypatch):
-    # 对抗审计 + 复审：常驻监听线程与实时窗口的临时会话各收一份同一条事件。
-    #   监听已接上 → 临时会话不写历史（再写统计就翻倍）
-    #   监听没接上（退避重连中）→ 临时会话是唯一的来源，必须写（否则这条就丢了）
-    # 情况一：监听线程已接上当前视图
-    monkeypatch.setattr(ab._cdp, "CdpSession", _live_session(True))
+def test_console_live_window_counts_only_what_arrives_in_it(env):
+    # 事件只有一条来源：常驻连接的接收线程交给 _on_evt 即时归档。实时窗口只数窗口内到达的，
+    # 不再写第二份（从前监听线程与临时会话各收一份，统计会翻倍）
     env.attach()
-    with ab._lock:
-        ab._listen_mark(ab._state["gen"])
     _feed_console_and_net(env)
+    r = env.post("/api/ai_browser/console", {})
+    assert "实时窗口" not in r["text"]
+    once = {"method": "Runtime.consoleAPICalled", "params": {"type": "error", "args": [], "executionContextId": 1}}
+    later = {"method": "Runtime.consoleAPICalled", "params": {"type": "log", "args": [], "executionContextId": 1}}
+    env.later.extend([once, later, {"method": "Page.loadEventFired", "params": {}}])
+    before = _once_in_history()
     r = env.post("/api/ai_browser/console", {"live_seconds": 1})
-    assert "统计: error 2, warn 1" in r["text"]        # 历史那 4 条的统计，没被实时窗口改写
-    assert "实时窗口 1s 收到 1 条" in r["text"] and "[error] once" in r["text"]
-    assert _once_in_history() == (1, 5)                # 只有监听线程写的那一份
-    # 情况二：监听线程没接上——临时会话写历史
-    monkeypatch.setattr(ab._cdp, "CdpSession", _live_session(False))
-    with ab._listen_cv:
-        ab._listen_gen[1] = -1
-    r = env.post("/api/ai_browser/console", {"live_seconds": 1})
-    assert "实时窗口 1s 收到 1 条" in r["text"]
-    assert _once_in_history() == (2, 6)                # 这一份来自临时会话
-    # 再读一次历史：那一条还在（没丢）
-    r = env.post("/api/ai_browser/console", {"tail": 50})
-    assert r["text"].count("[error] once") == 2 and "统计: error 4, warn 1" in r["text"]
+    assert "实时窗口 1s 收到 2 条" in r["text"], r["text"]     # 第三条不是控制台事件
+    assert _once_in_history() == before                       # 归档是接收线程回调的事，窗口自己不写
 
 
-def test_console_tail_and_overflow(env):
+def test_console_rejects_nan_live_seconds(env):
+    """live_seconds 给成 nan：min / max 拦不住它，原先算成上限、干等满 30 秒才回。现在当场报明原因。"""
     env.attach()
-    for i in range(ab._LISTEN_MAX + 25):
-        ab._on_evt({"method": "Runtime.consoleAPICalled", "params": {
-            "type": "log", "args": [{"value": "m%d" % i}]}})
-    assert len(ab._console_buf) == ab._LISTEN_MAX              # 环形：只留最新
-    assert env.post("/api/ai_browser/console", {"tail": 100000})["text"].count("[log] m") == 200
+    r = env.post("/api/ai_browser/console", {"live_seconds": "nan"})
+    assert r["ok"] is False and r["err"] == "live_seconds 不能是 nan", r
 
 
 def test_network_window(env):
@@ -1147,153 +1172,6 @@ def test_console_item_ignores_other_events():
         "level": "warning", "text": "w"}}})["lv"] == "warn"
 
 
-def test_wait_listen_tracks_view_generation():
-    # 不用 env 夹具：它为了不起真线程把 _wait_listen 桩掉了，这里要测真的。
-    # _wait_listen 用的是真实的 Condition 定时等待：只给 0.05s，别拖慢测试
-    try:
-        with ab._lock:
-            ab._state.update(target_id="T9", gen=7)
-        ab._listen_gen[1] = -1
-        assert ab._wait_listen(0.05) is False           # 监听线程还没接上这个视图
-        ab._listen_mark(7)
-        assert ab._wait_listen(0.05) is True
-        with ab._lock:
-            ab._state.update(target_id="T10", gen=8)    # 换了视图：旧的「已接上」不算数
-        assert ab._wait_listen(0.05) is False
-        ab._listen_mark(8)
-        assert ab._wait_listen(0.05) is True
-        with ab._lock:
-            ab._state.update(target_id=None)            # 没有登记：不等
-        assert ab._wait_listen(0.05) is False
-    finally:
-        # 用完复位，别把全局状态漏给别的用例
-        with ab._lock:
-            ab._state.update(target_id=None, gen=0)
-        ab._listen_gen[1] = -1
-
-
-def test_listener_tick_round(monkeypatch):
-    """监听线程的一轮：连上 → 订阅三个域 → 标记「已接上」→ 登记换掉就收手；
-    连接断了要把「已接上」撤掉（下次导航前等重新接上）。"""
-    marked, sent, stop_seen = [], [], []
-
-    class S:
-        def __init__(self, port, tid):
-            assert (port, tid) == (9222, "TL")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def send(self, method, params=None, timeout=10):
-            sent.append(method)
-            return {}
-
-        def collect(self, seconds, on_event, stop=None):
-            stop_seen.append(stop is not None and stop())
-            ab._listen_mark(3)                # 真的标记「已接上」——下面要验证它会被撤掉
-            marked.append(ab._listen_gen[1])
-            return "stopped"
-    monkeypatch.setattr(ab._cdp, "CdpSession", S)
-    monkeypatch.setattr(ab._cdp, "find_cdp", lambda timeout=1.0: 9222)
-    try:
-        with ab._lock:
-            ab._state.update(target_id="TL", gen=3)
-        ab._listen_gen[1] = -1
-        assert ab._listener_tick() is True            # 视图仍是登记中的：需要再来一轮
-        assert sent == ["Runtime.enable", "Log.enable", "Network.enable"]
-        assert stop_seen == [False] and marked == [3]  # 连上时确实标记过（否则下面那条是恒真）
-        assert ab._listen_gen[1] == -1                # 这一轮连接结束：「已接上」被撤掉
-        # 没有登记时什么都不做
-        with ab._lock:
-            ab._state.update(target_id=None)
-        sent.clear()
-        assert ab._listener_tick() is False and sent == []
-    finally:
-        with ab._lock:
-            ab._state.update(target_id=None, gen=0)
-        ab._listen_gen[1] = -1
-
-
-def test_listener_tick_reconnects_with_backoff(monkeypatch):
-    # 登记还在但连不上（壳没了却没收到 detach）：这一轮连不上，但登记还在——下一轮再来
-    class Boom:
-        def __init__(self, *a):
-            raise ConnectionError("连不上")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-    monkeypatch.setattr(ab._cdp, "CdpSession", Boom)
-    monkeypatch.setattr(ab._cdp, "find_cdp", lambda timeout=1.0: 9222)
-    try:
-        with ab._lock:
-            ab._state.update(target_id="TL", gen=1)
-        ab._listen_mark(1)
-        assert ab._listener_tick() is True            # 连不上，但登记还在：下一轮再来
-        assert ab._listen_gen[1] == -1                # 「已接上」不能留着骗 navigate
-    finally:
-        with ab._lock:
-            ab._state.update(target_id=None, gen=0)
-
-
-def test_listener_loop_backoff_sequence_and_wakes_up(monkeypatch):
-    # 监听线程主循环（对抗复审）：连不上时按 0.5 → 1 → 2 → 4 → 5 退避；退避等待必须
-    # 能被 attach / detach 打断——第一版用 time.sleep，叫不醒，新视图最多晚 5 秒
-    # 才被接上，超过 _wait_listen 的等待，首次导航的网络事件会漏
-    class StopLoop(Exception):
-        pass
-
-    def run(wait_results, tick_results):
-        waits, calls = [], []
-
-        def fake_tick():
-            calls.append(1)
-            return next(ticks)                       # True = 这个视图仍是登记中的
-        monkeypatch.setattr(ab, "_listener_tick", fake_tick)
-
-        def fake_wait(timeout=None):
-            if timeout is None:                      # 没有登记时等 attach：直接当被叫醒
-                return True
-            waits.append(timeout)
-            r = next(wait_results)
-            if r == "stop":
-                raise StopLoop()
-            return r                                # True = 退避途中被 attach / detach 叫醒
-        monkeypatch.setattr(ab._wake, "wait", fake_wait)
-        ticks = iter(tick_results)
-        with ab._lock:
-            ab._state.update(target_id="TL", gen=1)
-        with pytest.raises(StopLoop):
-            ab._listener_loop()
-        return waits, calls
-    try:
-        # 一直连不上、没人打断：0.5 → 1 → 2 → 4 → 5（封顶，之后一直是 5）
-        waits, calls = run(iter([False] * 5 + ["stop"]), [True] * 10)
-        assert waits == [0.5, 1.0, 2.0, 4.0, 5.0, 5.0] and len(calls) == 6
-        # 退避途中 attach 来了：退避归零，下一轮从 0.5 重新起
-        waits, calls = run(iter([False, False, True, False, False, "stop"]), [True] * 10)
-        assert waits == [0.5, 1.0, 2.0, 0.5, 1.0, 2.0] and len(calls) == 6
-        # 监听说「不再是登记中的」（登记换掉了）：不退避，立刻去接新的
-        waits, calls = run(iter(["stop"]), [False, True, True, True])
-        assert waits == [0.5] and len(calls) == 2
-    finally:
-        with ab._lock:
-            ab._state.update(target_id=None, gen=0)
-        ab._listen_gen[1] = -1
-
-
-def test_next_backoff_is_capped():
-    seq = [0.5]
-    for _ in range(6):
-        seq.append(ab._next_backoff(seq[-1]))
-    assert seq == [0.5, 1.0, 2.0, 4.0, 5.0, 5.0, 5.0]
-
-
 # ---------- 7. MCP 进程侧 ----------
 
 def test_mcp_browser_tools_delegate_to_backend(monkeypatch):
@@ -1303,14 +1181,14 @@ def test_mcp_browser_tools_delegate_to_backend(monkeypatch):
     u = "http://backend"
     assert mcp.tool_browser_navigate(u, {"url": "https://x", "timeout": 3}) == "T:navigate"
     assert posted[-1][1] == {"url": "https://x", "timeout": 3.0}
-    assert posted[-1][2] == 100                        # HTTP 超时 = 等待上限 + 60，下限 100
-    assert mcp.tool_browser_wait(u, {"selector": "#a", "timeout": 25}) == "T:wait"
-    assert posted[-1][2] == 100
+    assert posted[-1][2] == 263                        # HTTP 超时 = 等待上限 3 秒 + 余量
+    assert mcp.tool_browser_wait(u, {"text": "好了", "timeout": 2}) == "T:wait"
+    assert posted[-1][1] == {"text": "好了", "timeout": 2} and posted[-1][2] == mcp._WAIT_HTTP_TIMEOUT   # 预算最多 10 秒，HTTP 超时另给
     # 对抗复审：AI 把秒当毫秒传——后端自己会夹，但 MCP 的 HTTP 超时按它算，也必须夹
     mcp.tool_browser_navigate(u, {"url": "https://x", "timeout": 30000})
-    assert posted[-1][1] == {"url": "https://x", "timeout": 60.0} and posted[-1][2] == 120
+    assert posted[-1][1] == {"url": "https://x", "timeout": 60.0} and posted[-1][2] == 320
     mcp.tool_browser_navigate(u, {"url": "https://x", "timeout": "abc"})   # 非数字：不传，后端用缺省
-    assert posted[-1][1] == {"url": "https://x"} and posted[-1][2] == 100
+    assert posted[-1][1] == {"url": "https://x"} and posted[-1][2] == 260
     mcp.tool_browser_click(u, {"x": 0, "y": 5.5, "button": "right", "selector": None})
     assert posted[-1][1] == {"x": 0, "y": 5.5, "button": "right"}   # None 不传；0 照传
     mcp.tool_browser_click(u, {})
@@ -1318,7 +1196,7 @@ def test_mcp_browser_tools_delegate_to_backend(monkeypatch):
     mcp.tool_browser_type(u, {"text": "hi", "enter": True})
     assert posted[-1][1] == {"text": "hi", "enter": True}
     mcp.tool_browser_console(u, {"live_seconds": 5, "level": "error"})
-    assert posted[-1][2] == 105 and posted[-1][1] == {"live_seconds": 5, "level": "error"}
+    assert posted[-1][2] == 265 and posted[-1][1] == {"live_seconds": 5, "level": "error"}
     assert mcp.tool_browser_screenshot(u, {"full": True}).startswith("T:screenshot\n用 Read")
     assert mcp.tool_browser_eval(u, {"expression": "1", "max_len": 9}) == "OK T:eval"
     mcp.tool_browser_network(u, {"seconds": 3})
@@ -1328,35 +1206,118 @@ def test_mcp_browser_tools_delegate_to_backend(monkeypatch):
     assert mcp.tool_browser_back(u, {}) == "T:back"
     assert mcp.tool_browser_forward(u, {}) == "T:forward"
     mcp.tool_browser_press(u, {"key": "Control+a"})
-    assert posted[-1][1] == {"key": "Control+a"} and posted[-1][2] == 100
-    mcp.tool_browser_dom(u, {"selector": "a", "limit": 3})
-    assert posted[-1][1] == {"selector": "a", "limit": 3}
+    assert posted[-1][1] == {"key": "Control+a"} and posted[-1][2] == 260
+    mcp.tool_browser_check(u, {"ref": "e3", "checked": False})
+    assert posted[-1][0] == "/api/ai_browser/check" and posted[-1][1] == {"ref": "e3", "checked": False}
+    mcp.tool_browser_drag(u, {"ref": "e1", "to_x": 5, "to_y": 6})
+    assert posted[-1][1] == {"ref": "e1", "to_x": 5, "to_y": 6}
+    mcp.tool_browser_run(u, {"steps": [{"op": "snapshot"}]})
+    assert posted[-1][1] == {"steps": [{"op": "snapshot"}]}
+    mcp.tool_browser_run(u, {"steps": '[{"op": "snapshot"}]'})      # 有的客户端把数组当字符串传
+    assert posted[-1][1] == {"steps": [{"op": "snapshot"}]}
     # 下载记录打的是下载中心（src/net/downloads.py），不在 /api/ai_browser/* 之下
     assert mcp.tool_browser_downloads(u, {"wait": 30}) == "T:list"
     assert posted[-1][0] == "/api/downloads/list"
-    assert posted[-1][1] == {"wait": 30.0} and posted[-1][2] == 100
-    # 13 个工具各打各的 AI 浏览器路由（click 上面故意调了两次，所以按集合比）
+    assert posted[-1][1] == {"wait": 30.0} and posted[-1][2] == 105    # 30 秒预算 + 余量
+    # 各工具各打各的 AI 浏览器路由（click / run 上面故意调了两次，所以按集合比）
     assert set(p for p, _b, _t in posted if p.startswith("/api/ai_browser/")) == set(
         "/api/ai_browser/" + r for r in ("navigate", "click", "type", "press", "wait",
-                                         "screenshot", "eval", "dom", "console", "network",
-                                         "back", "forward", "reload"))
+                                         "screenshot", "eval", "console", "network",
+                                         "check", "drag", "run", "back", "forward", "reload"))
 
 
 def test_mcp_http_timeout_leaves_headroom_over_backend_worst_case(monkeypatch):
-    # MCP 的 HTTP 超时必须盖过后端最坏耗时，否则两个 AI 并发时后一个会在 MCP 层
-    # 报「后端通信失败」，而后端其实把操作做完了。后端最坏 = 等操作锁
-    # _OP_QUEUE_WAIT + 等视图就绪 ATTACH_TIMEOUT + 等监听 3s + Page.navigate 15s
-    # + 等加载 T。原先取 T+30，恰好相等零余量
+    """MCP 的 HTTP 超时必须盖过后端最坏耗时，否则调用方先报「后端通信失败」而后端把操作做完了——
+    回报与副作用错位。后端最坏按「每次 CDP 调用都等满超时」算：等操作锁 _OP_QUEUE_WAIT + 会话重建
+    （SESSION_REBUILD_WORST）+ 这一步自己最多跑多久（RUN_STEP_WORST，截图最长）
+    + 这一步的等待。批量执行多一项：最后一步开始之后预算就不再管它，它自己还能跑 RUN_STEP_WORST。"""
     posted = []
     monkeypatch.setattr(mcp, "_post", lambda url, path, body, timeout=30:
                         posted.append(timeout) or {"ok": True, "text": "T"})
-    worst = ab._OP_QUEUE_WAIT + ab.ATTACH_TIMEOUT + 3.0 + 15.0
-    mcp.tool_browser_navigate("http://b", {"url": "https://x", "timeout": 30000})   # T = 60
-    assert posted[-1] == 120 and posted[-1] > worst + 60.0
-    mcp.tool_browser_wait("http://b", {"selector": "#a", "timeout": 999})            # MCP 夹到 60
-    assert posted[-1] == 120 and posted[-1] > worst + 30.0                           # 后端自己再夹到 30
-    mcp.tool_browser_screenshot("http://b", {})                                    # 后端截图上限 20s
-    assert posted[-1] == 100 and posted[-1] > worst + 20.0
+    rebuild = ab.SESSION_REBUILD_WORST            # 认会话、找调试口、验活、等视图、握手、四个事件域
+    assert rebuild == 41.0        # 1 + 1×2 + 3 + 12 + 3 + 5×4：各项取自调用链上那些函数的缺省超时
+    assert ab.RUN_STEP_WORST >= 166.0     # 截图全链：读可见性 10 + Page.enable 10 + 整页量尺寸 10 + 唤醒链 70
+                                          # + 三段尝试 36 + 量视口 / 改视口 / 还原 30（构成见常量的注释）
+    fixed = ab._OP_QUEUE_WAIT + rebuild + ab.RUN_STEP_WORST            # 不含等待的单步最坏
+    assert fixed + 25.0 <= mcp._AIBR_HTTP_SLACK                         # 余量：常量的构成见它的注释
+    mcp.tool_browser_navigate("http://b", {"url": "https://x", "timeout": 30000})   # 等待 60 秒
+    assert posted[-1] == 320 and posted[-1] >= fixed + 60.0
+    mcp.tool_browser_click("http://b", {"ref": "e1"})                  # 不带等待的单步
+    assert posted[-1] == 260 and posted[-1] >= fixed
+    mcp.tool_browser_screenshot("http://b", {})                         # 截图：RUN_STEP_WORST 就是按它算的
+    assert posted[-1] == 260 and posted[-1] >= fixed
+    mcp.tool_browser_console("http://b", {"live_seconds": 30})         # 实时窗口最多 30 秒
+    assert posted[-1] == 290 and posted[-1] >= fixed + 30.0
+    mcp.tool_browser_wait("http://b", {"text": "x", "timeout": 999})   # 后端夹到 10 秒
+    assert posted[-1] == 90.0 and posted[-1] >= ab._OP_QUEUE_WAIT + rebuild + 10.0
+    # 批量执行：多步的耗时按步数叠加，单步公式盖不住；HTTP 超时按「等锁 + 会话重建 + 总预算 + 最后一步 + 余量」给
+    mcp.tool_browser_run("http://b", {"steps": [{"op": "navigate", "url": "https://x"}] * 20})
+    assert posted[-1] == mcp._RUN_HTTP_TIMEOUT
+    assert posted[-1] >= ab._OP_QUEUE_WAIT + rebuild + ab.RUN_BUDGET + ab.RUN_STEP_WORST + 25.0
+
+def test_mcp_browser_run_brings_back_every_step_and_the_error(monkeypatch):
+    """browser_run 的结果在后端是每步各一段文本的 steps，某步没做成时另有 failed / err——没有 text。
+    MCP 这一层要把它们都交给模型：只回「OK」的话，快照拿不到（批量省往返的核心用途就不成立），某步没做成
+    模型也不知道、还以为全做成了。桩按后端的真实形态给（不带 text）。"""
+    real = {}
+    monkeypatch.setattr(mcp, "_post", lambda *a, **k: dict(real))
+    steps = [{"op": "navigate", "text": "已打开：https://x"},
+             {"op": "snapshot", "text": "按钮「登录」 [e5]"},
+             {"op": "screenshot", "text": "已保存: D:/shot.png (12.0 KB)", "image": "AAAA"}]
+    real.update(ok=True, steps=steps)
+    out = mcp.tool_browser_run("http://b", {"steps": [{"op": "navigate"}, {"op": "snapshot"}, {"op": "screenshot"}]})
+    assert out == ("3 步都做完了：\n[1 navigate]\n已打开：https://x\n\n[2 snapshot]\n按钮「登录」 [e5]\n\n"
+                   "[3 screenshot]\n已保存: D:/shot.png (12.0 KB)"), out
+    assert "AAAA" not in out                                      # 截图步附带的图不进文本
+    real.update(failed=4, err="第 4 步（wait）失败：等了 3 秒没等到「好了」")
+    out = mcp.tool_browser_run("http://b", {"steps": '[{"op": "navigate"}]'})      # 字符串形态的 steps 照收
+    assert out.startswith("失败：第 4 步（wait）失败：等了 3 秒没等到「好了」\n前 3 步已做完：\n[1 navigate]\n"), out
+    assert out.endswith("[3 screenshot]\n已保存: D:/shot.png (12.0 KB)"), out
+    real.update(steps=[{"op": "navigate", "text": "已打开：https://x"}], failed=2,
+                err="第 2 步（snapshot）没做：这次批量执行的时间预算（240 秒）用完了。已完成的步骤都带回来了，"
+                    "剩下的另发一次")
+    out = mcp.tool_browser_run("http://b", {"steps": [{"op": "navigate"}]})
+    assert out == ("失败：第 2 步（snapshot）没做：这次批量执行的时间预算（240 秒）用完了。已完成的步骤都带回来了，"
+                   "剩下的另发一次\n前 1 步已做完：\n[1 navigate]\n已打开：https://x"), out
+    real.update(steps=[], failed=2, err="第 2 步（wait）失败：页面炸了")
+    assert mcp.tool_browser_run("http://b", {"steps": [{"op": "wait"}]}) == "失败：第 2 步（wait）失败：页面炸了"
+    real.update(steps=[{"op": "click"}, "junk"], failed=3, err="第 3 步（drag）失败：页面炸了")
+    out = mcp.tool_browser_run("http://b", {"steps": [{"op": "click"}]})
+    assert out == "失败：第 3 步（drag）失败：页面炸了\n前 1 步已做完：\n[1 click]\n（这一步没有文本结果）", out
+    real.update(steps=[])
+    real.pop("failed")
+    assert mcp.tool_browser_run("http://b", {"steps": [{"op": "wait"}]}) == "一步都没做"
+    # 后端整体拒绝（steps 不是数组、超过 20 步、等锁超时）：与别的工具同一句失败文案
+    real.clear()
+    real.update(ok=False, err="steps 要是非空的数组，每项 {\"op\": 动作名, …参数}")
+    assert mcp.tool_browser_run("http://b", {"steps": "x"}) == "失败：steps 要是非空的数组，每项 {\"op\": 动作名, …参数}"
+
+
+def test_mcp_console_rejects_nan_live_seconds(monkeypatch):
+    """live_seconds 给成 nan：拿它算出的 HTTP 超时也是 nan，调用会以一句「Invalid value NaN」失败，模型看不懂；
+    在调后端之前就拒掉、说明白。解不出数字的照旧交给后端报参数错误（超时按 0 秒的实时窗口算）。"""
+    posted = []
+    monkeypatch.setattr(mcp, "_post", lambda url, path, body, timeout=30:
+                        posted.append(timeout) or {"ok": True, "text": "T"})
+    assert mcp.tool_browser_console("http://b", {"live_seconds": "nan"}) == "失败：live_seconds 不能是 nan"
+    assert mcp.tool_devtools_console("http://b", {"live_seconds": float("nan")}) == "失败：live_seconds 不能是 nan"
+    assert posted == []                                           # 没拿 nan 当超时去调后端
+    mcp.tool_browser_console("http://b", {"live_seconds": "abc"})
+    assert posted == [mcp._AIBR_HTTP_SLACK]
+    mcp.tool_browser_console("http://b", {"live_seconds": 999})
+    assert posted[-1] == mcp._AIBR_HTTP_SLACK + 30                 # 实时窗口后端夹到 30 秒
+    mcp.tool_browser_console("http://b", {})
+    assert posted[-1] == mcp._AIBR_HTTP_SLACK
+
+
+def test_run_docs_name_the_steps_that_actually_wait():
+    """工具描述与技能文档说的「带等待的步骤」要和批量执行真的夹限的那些一致：network 的秒数是「看最近几秒的
+    历史」、不占时间，说成带等待会让模型省着用；漏说 console 会让模型以为它不占时长。"""
+    desc = next(t["description"] for t in mcp._TOOLS if t["name"] == "browser_run")
+    for text in (desc, _skill_text()):
+        said = re.search(r"[:：]([^:：]*?) 这类带等待的步骤", text)
+        assert said, text
+        assert set(re.findall(r"\w+", said.group(1))) == set(ab._RUN_STEP_WAIT), text
 
 
 def test_mcp_failure_text_is_consistent(monkeypatch):
@@ -1366,11 +1327,11 @@ def test_mcp_failure_text_is_consistent(monkeypatch):
     u = "http://b"
     for name, text in (("eval", mcp.tool_browser_eval(u, {"expression": "1"})),
                        ("screenshot", mcp.tool_browser_screenshot(u, {})),
-                       ("click", mcp.tool_browser_click(u, {"selector": "#a"})),
+                       ("click", mcp.tool_browser_click(u, {"ref": "e1"})),
                        ("navigate", mcp.tool_browser_navigate(u, {"url": "https://x"})),
-                       ("dom", mcp.tool_browser_dom(u, {"selector": "a"})),
                        ("console", mcp.tool_browser_console(u, {})),
-                       ("network", mcp.tool_browser_network(u, {}))):
+                       ("network", mcp.tool_browser_network(u, {})),
+                       ("run", mcp.tool_browser_run(u, {"steps": [{"op": "snapshot"}]}))):
         assert text == "失败：视图没有及时就绪", (name, text)
     monkeypatch.setattr(mcp, "_post", lambda *a, **k: {"ok": False})
     assert mcp.tool_browser_press(u, {"key": "Enter"}) == "失败：后端没有说明原因"
@@ -1378,6 +1339,7 @@ def test_mcp_failure_text_is_consistent(monkeypatch):
     for junk in ([1, 2], "oops", None):
         monkeypatch.setattr(mcp, "_post", lambda *a, _j=junk, **k: _j)
         assert mcp.tool_browser_press(u, {"key": "Enter"}) == "失败：后端返回了无法识别的内容（不是 JSON 对象）"
+        assert mcp.tool_browser_run(u, {"steps": [{"op": "snapshot"}]}) == "失败：后端返回了无法识别的内容（不是 JSON 对象）"
 
 
 def test_mcp_devtools_only_goes_through_ai_browser(monkeypatch):
@@ -1397,8 +1359,6 @@ def test_mcp_devtools_only_goes_through_ai_browser(monkeypatch):
     u = "http://backend"
     assert mcp.tool_devtools_eval(u, {"expression": "document.title"}) == "OK BR"
     assert br[-1][0] == "eval"
-    assert mcp.tool_devtools_dom(u, {"selector": "div", "limit": 3}) == "BR"
-    assert br[-1] == ("dom", {"selector": "div", "limit": 3})
     assert mcp.tool_devtools_console(u, {"tail": 5, "live_seconds": 2}) == "BR"
     assert br[-1][0] == "console"
     assert mcp.tool_devtools_network(u, {"seconds": 4.7, "filter": "api"}) == "BR"
@@ -1419,7 +1379,7 @@ def test_mcp_devtools_has_no_target_switch():
 def test_mcp_tool_table():
     names = [t["name"] for t in mcp._TOOLS]
     assert len(names) == len(set(names))
-    assert sum(n.startswith("browser_") for n in names) == 14
+    assert sum(n.startswith("browser_") for n in names) == 20
     for t in mcp._TOOLS:
         if t["name"].startswith("devtools_"):
             # 2026-11-26 用户令：devtools_* 没有 target 开关了，只走 AI 浏览器
@@ -1432,7 +1392,7 @@ def test_mcp_tool_table():
     assert nav["inputSchema"]["required"] == ["url"]
     wait = next(t for t in mcp._TOOLS if t["name"] == "browser_wait")
     assert (wait["inputSchema"]["properties"]["timeout"]["minimum"],
-            wait["inputSchema"]["properties"]["timeout"]["maximum"]) == (1, 30)
+            wait["inputSchema"]["properties"]["timeout"]["maximum"]) == (0.1, 10)
     # 工具描述必须把人往 AI 浏览器上引，且明确「工具界面怎么开」（2026-11-26
     # 用户令：target 参数已删除，唯一通道是 AI 浏览器；工具界面就是那个网页）
     for t in mcp._TOOLS:
@@ -1442,8 +1402,9 @@ def test_mcp_tool_table():
             assert "browser_navigate" in d and "127.0.0.1" in d, t["name"]
             assert 'target="app"' not in d, t["name"]   # 别再把人往直连上引
     # 只读的才允许断连重试；有副作用的（点击/输入/导航/eval）不在列
-    assert {"browser_screenshot", "browser_dom", "browser_console", "browser_network",
+    assert {"browser_screenshot", "browser_console", "browser_network",
             "browser_downloads"} <= mcp._RETRY_SAFE_TOOLS
+    assert "browser_run" not in mcp._RETRY_SAFE_TOOLS            # 里面可能有点击 / 输入，断连不许重发
     # browser_downloads 的 wait 可为 0（不等于「用缺省」）；上限与后端夹限一致
     dl = next(t for t in mcp._TOOLS if t["name"] == "browser_downloads")
     wprop = dl["inputSchema"]["properties"]["wait"]
@@ -1645,6 +1606,15 @@ def test_shell_keeps_guest_frames_while_minimized():
     assert "incrementCapturerCount(" not in sh and "decrementCapturerCount(" not in sh
 
 
+def _assert_mcp_routes_exist_on_the_backend(py, mcp_py):
+    """MCP 调的 19 条 AI 浏览器路由（经 _aibr 的 + 直接 _post 的 run / screenshot），后端都得有。"""
+    routes_py = set(re.findall(r'@ai_browser_bp.route\("/api/ai_browser/([a-z]+)"', py))
+    routes_mcp = set(re.findall(r'_aibr\(url, "([a-z]+)"', mcp_py))
+    routes_mcp |= set(re.findall(r'_post\(url, "/api/ai_browser/([a-z]+)"', mcp_py))
+    assert routes_mcp <= routes_py, ("MCP 调了后端没有的路由", sorted(routes_mcp - routes_py))
+    assert len(routes_mcp) == 19, ("MCP 调的 AI 浏览器路由条数变了", sorted(routes_mcp))
+
+
 def test_cross_component_contract_literals():
     """三端必须对齐的字面量：分区名 / IPC 通道 / SSE 帧 / 路由 / 伪 tab 名。
     没有编译器帮忙，只能靠测试钉住（对抗审计：此前「三处对齐」只是口头约定，
@@ -1693,7 +1663,7 @@ def test_cross_component_contract_literals():
     assert "if (item.kind === 'ui_action') {" in sense
     assert "const h = item.action && _actions.get(item.action);" in sense and "if (h) h(item);" in sense
     assert "if (!item.kind) {" in sense, "无 kind 的帧必须先落感知流，不许再按 action 派发"
-    assert "onUiAction('ai_browser_open', () => { if (AI_BR) AI_BR.open(); });" in fe
+    assert "onUiAction('ai_browser_open', (it) => { if (AI_BR) AI_BR.open(it && it.sid); });" in fe
     assert "onUiAction('ai_browser_op', (it) => { if (AI_BR) AI_BR.op(it); });" in fe
     # 不再挂 window（注释里提到历史写法的不算）
     fe_code = "\n".join(l for l in fe.splitlines() if not l.lstrip().startswith("//"))
@@ -1709,10 +1679,7 @@ def test_cross_component_contract_literals():
     # 壳 POST 的 AI 浏览器路由，后端都得有
     for route in ("/api/ai_browser/attach", "/api/ai_browser/detach"):
         assert route in sh and '@ai_browser_bp.route("%s"' % route in py, route
-    # MCP 调的 13 条 AI 浏览器路由，后端都得有
-    routes_py = set(re.findall(r'@ai_browser_bp.route\("/api/ai_browser/([a-z]+)"', py))
-    routes_mcp = set(re.findall(r'_aibr\(url, "([a-z]+)"', mcp_py))
-    assert routes_mcp <= routes_py and len(routes_mcp) == 13
+    _assert_mcp_routes_exist_on_the_backend(py, mcp_py)
     # ---- 下载中心（2026-11-24 用户令）：独立成 src/net/downloads.py，AI 浏览器与普通
     # 网页标签页的下载共用。下面这些字面量把各端钉在一起 ----
     dls = _read("src", "net", "downloads.py")
@@ -1966,7 +1933,7 @@ def test_frontend_module_guards_from_audit():
     assert re.search(r"_subShow\(\s*AIBR_TID\s*,\s*true", fe) is None, "AI 自动展开不许冒充用户动作"
     # 指示帧到达时舞台不在：先展开（展开请求可能丢在 SSE 断线期间）
     op_body = _function_body(fe, "function op(d) {")
-    assert re.search(r"if \(!_S\.stage\) open\(\);", op_body)
+    assert re.search(r"if \(!_S\.stage\) open\(d\.sid\);", op_body)
     # 取网页视图标识只能等 dom-ready（更早会抛错）：attach 只由 dom-ready / open 触发
     assert re.search(r"wv\.addEventListener\('dom-ready', \(\) => \{", fe)
     assert "addEventListener('did-attach'" not in fe       # 不在更早的事件里取标识
@@ -1990,7 +1957,7 @@ def test_frontend_module_guards_from_audit():
     # 对抗复审 N2：回收计时只在三处重置（转前台 / 转后台 / AI 的每一步操作）。
     # _sync 的触发源包括全应用任意一次界面过渡——在 _sync 末尾无条件续命，等于
     # 应用在用就永远不回收
-    assert len(re.findall(r"_touchReap\(\);", fe)) == 3
+    assert len(re.findall(r"_touchReap\(\);", fe)) == 4    # 别的会话只建后台态舞台时也要起回收（并行会话弹窗那条）
     assert sync_body.count("_touchReap();") == 2
     assert not sync_body.rstrip().endswith("_touchReap();\n}"), "_sync 末尾不许无条件续命"
     assert "_touchReap();" in op_body
@@ -2001,7 +1968,7 @@ def test_frontend_module_guards_from_audit():
     assert re.search(r"addEventListener\('render-process-gone'", fe) and "wv.reload()" in fe
     dom_ready = fe[fe.index("wv.addEventListener('dom-ready'"):][:200]
     assert "_S.crashed = false;" in dom_ready, "dom-ready 必须复位崩溃标志"
-    open_body = _function_body(fe, "function open() {")
+    open_body = _function_body(fe, "function open(sid) {")
     assert "if (_S.stage && _S.crashed) _teardownStage();" in open_body
 
 
@@ -2707,7 +2674,7 @@ def test_mcp_downloads_wait_is_clamped_and_zero_is_sent(monkeypatch):
         (body, timeout)) or {"ok": True, "text": "T"})
     u = "http://backend"
     for arg, want, http in ((None, 0.0, 100), (0, 0.0, 100), ("12", 12.0, 100), (5, 5.0, 100),
-                            (60, 60.0, 120), (999, 60.0, 120), (30000, 60.0, 120),
+                            (60, 60.0, 135), (999, 60.0, 135), (30000, 60.0, 135),
                             ("abc", 0.0, 100), (float("nan"), 0.0, 100), (-3, 0.0, 100)):
         mcp.tool_browser_downloads(u, {} if arg is None else {"wait": arg})
         assert posted[-1] == ({"wait": want}, http), (arg, posted[-1])
@@ -3037,7 +3004,7 @@ elif MODE == "package":
     from src.harness import mcp_server as m
     u = "http://127.0.0.1:9"
     probe("devtools_eval", lambda: m.tool_devtools_eval(u, {"expression": "1"}))
-    probe("devtools_dom", lambda: m.tool_devtools_dom(u, {"selector": "body"}))
+    probe("devtools_console", lambda: m.tool_devtools_console(u, {}))
 else:
     # mcp_server.py 当**脚本**跑：函数所在的模块就是 __main__——Claude Code 登记的
     # 启动方式正是 `python …\src\mcp_server.py`（安装版才是按包导入的 exe --mcp）
@@ -3082,7 +3049,7 @@ def test_cdp_guard_lets_the_registered_entry_through_and_rejects_stray_scripts()
     assert stray["ISO"] == "ok", stray                      # 隔离由子进程自己证明
     for name in ("find_cdp", "CdpSession"):     # find_page_target 已删（零调用方）
         assert stray[name] == "REJECTED", (name, stray)     # 随手写的脚本裸连：第一次就报错
-    for mode, second in (("script", "devtools_screenshot"), ("package", "devtools_dom")):
+    for mode, second in (("script", "devtools_screenshot"), ("package", "devtools_console")):
         got = run(mode)
         assert got["ISO"] == "ok", got
         assert got["devtools_eval"] == "PASSED" and got[second] == "PASSED", (mode, got)
@@ -3271,3 +3238,405 @@ def test_real_ai_browser_skill_syncs_under_its_prefixed_name(tmp_path):
             assert "\nname: fc-ai-browser\n" in f.read()
     finally:
         dt.reset_sync_cache()
+
+
+# ---------- 17. 并行会话的归属：指令帧带发起会话号 ----------
+# AI 浏览器是全工具单例，指令帧是全局广播：前端要靠帧上的 sid 分得出「这次是哪个会话
+# 的 AI 在操作」，否则并行会话一开浏览器就弹到用户正看着的会话上。后端按 MCP 进程报
+# 来的父进程号（X-MCP-Parent）沿进程链认发起会话（proc_tree），认不出时不带。
+
+def _fake_proc_chain(monkeypatch, table, pids):
+    """进程快照与会话表都换假的（不碰真进程表）：链 {进程号: 父进程号}，会话表里
+    每个进程号挂一个 sid-N。proc_tree 的用例在 test_proc_tree.py，这里只搭线。"""
+    import types
+    from src.harness import consts, proc_tree as pt
+    monkeypatch.setattr(pt, "_snapshot_parents", lambda: dict(table))
+    monkeypatch.setattr(consts, "_sessions",
+                        {("sid-%d" % i): types.SimpleNamespace(
+                            _proc=types.SimpleNamespace(pid=p))
+                         for i, p in enumerate(pids)})
+
+
+def _op_call(path, headers):
+    """带请求头打操作端点：直接在请求上下文里调端点函数本体（装饰后的 wrap 与路由
+    注册的是同一个对象），返回 jsonify 的 JSON。走这步的端点选 reload——它无条件
+    推一条 ai_browser_op 帧。"""
+    app = flask.Flask("aibr_sid_test")
+    with app.test_request_context(path, method="POST", json={}, headers=headers):
+        return ab._reload().get_json()
+
+
+def test_operation_frames_carry_the_calling_sessions_sid(env, monkeypatch):
+    """端点带着 X-MCP-Parent 来、链上认得出会话 → 推给前端的 ai_browser_op 帧带
+    sid（前端按它分流：不是当前会话就只建后台舞台，不切页）。"""
+    _fake_proc_chain(monkeypatch, {300: 200, 200: 100, 100: 0}, [100, 4242])
+    ab._caller["sid"] = ""                       # 从干净起步：sid 只来自这次请求
+    assert env.attach()["ok"]
+    rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})
+    assert rv["ok"] is True, rv
+    ops = env.ops()
+    assert ops and ops[-1] == {"kind": "ui_action", "action": "ai_browser_op",
+                               "op": "navigate", "text": "重新加载", "sid": "sid-0"}, ops
+
+
+def test_frames_without_a_recognized_caller_carry_no_sid(env, monkeypatch):
+    """认不出发起会话（没带头 / 空头 / 不是数字 / 链上没有会话）：帧不带 sid——
+    前端照旧（请求可能来自别的工具里的同一个 MCP，不能瞎归属）。对照（变异自检）：
+    把「按请求头认会话」换回不认的旧行为，带头也认不出——上面那条用例的 sid 正是
+    来自这条识别链。"""
+    _fake_proc_chain(monkeypatch, {300: 0}, [4242])
+    ab._caller["sid"] = ""
+    assert env.attach()["ok"]
+    for headers in ({}, {"X-MCP-Parent": ""}, {"X-MCP-Parent": "abc"},
+                    {"X-MCP-Parent": "300"}):
+        env.sent.clear()
+        rv = _op_call("/api/ai_browser/reload", headers)
+        assert rv["ok"] is True, (headers, rv)
+        for _t, frame in env.sent:
+            if frame.get("action") == "ai_browser_op":
+                assert "sid" not in frame, (headers, frame)
+    env.sent.clear()
+    monkeypatch.setattr(ab, "_request_sid", lambda: "")
+    rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})
+    assert rv["ok"] is True, rv
+    for _t, frame in env.sent:
+        if frame.get("action") == "ai_browser_op":
+            assert "sid" not in frame, frame
+
+
+def test_clicking_a_stale_handle_reports_a_gone_node_not_a_crash(env):
+    """节点句柄失效（页面整页跳转 / 刷新过）时点它：报「指向的节点已经不在页面上了」并教模型
+    重新取快照——不是「AI 浏览器操作失败：NameError」。"""
+    assert env.attach()["ok"]
+    _ready(env)
+
+    def blown(p):
+        raise ab._cdp.CdpError('CDP 错误: {"code": -32000, "message": "No node with given id found"}', code="expr")
+    env.replies["Runtime.callFunctionOn"] = blown
+    rv = env.post("/api/ai_browser/click", {"ref": "e1"})
+    assert rv["ok"] is False and "指向的节点已经不在页面上了" in rv["err"], rv
+    assert "NameError" not in rv["err"] and "browser_snapshot" in rv["err"], rv
+
+
+def test_a_page_side_problem_is_reported_as_is_not_as_a_bad_argument(env):
+    """页面那一侧出的问题原话报：页面上建不了隔离环境时就说这件事，不套「参数错误：」
+    ——模型照着「参数错误」去改自己的参数，改什么都没用。"""
+    assert env.attach()["ok"]
+    env.replies["Page.createIsolatedWorld"] = {}        # 拿不到执行上下文号
+    rv = env.post("/api/ai_browser/snapshot", {})
+    assert rv["ok"] is False and rv["err"].startswith("页面上建不了隔离环境"), rv
+
+
+def test_each_operation_carries_its_own_sid_when_two_requests_queue(env, monkeypatch):
+    """两个会话的请求前后脚到、排队等锁：各推各的会话号。认会话那一步要在锁里做——放锁外的话，
+    后到的请求等锁时把它盖掉，先拿锁的那次操作推的帧就记到后到的会话名下。这条等的是真线程
+    排上队，用的真时钟（不是假时钟）。"""
+    import threading
+    _fake_proc_chain(monkeypatch, {300: 200, 200: 100, 100: 0, 400: 500, 500: 600, 600: 0}, [100, 600])
+    ab._caller["sid"] = ""
+    assert env.attach()["ok"]
+    real_session, hold = ab._session, threading.Event()
+    seen = {"n": 0}
+
+    def session():
+        cs = real_session()             # 操作锁串行：这里不会被两个线程同时调到
+        seen["n"] += 1
+        if seen["n"] == 1:              # 先到的那次（会话 sid-0）连上之后停在锁里，等后面的排上队
+            assert hold.wait(5), "先到的请求没被放行"
+        return cs
+    monkeypatch.setattr(ab, "_session", session)
+    out = {}
+
+    def go(key, headers):
+        out[key] = _op_call("/api/ai_browser/reload", headers)
+    ta = threading.Thread(target=go, args=("a", {"X-MCP-Parent": "300"}))
+    tb = threading.Thread(target=go, args=("b", {"X-MCP-Parent": "400"}))
+    ta.start()
+    time.sleep(0.3)                     # 让先到的拿到锁、停在会话连接上
+    tb.start()
+    time.sleep(0.3)                     # 让后到的进端点、排进等锁的队伍
+    hold.set()
+    ta.join(5)
+    tb.join(5)
+    assert out.get("a", {}).get("ok") and out.get("b", {}).get("ok"), out
+    ops = [f for _t, f in env.sent if f.get("action") == "ai_browser_op"]
+    assert [f.get("sid") for f in ops] == ["sid-0", "sid-1"], ops
+    assert ab._caller["sid"] == ""      # 放锁时清掉
+
+
+def test_a_download_status_frame_belongs_to_the_session_that_just_operated(env, monkeypatch):
+    """下载的状态条比触发它的那记点击晚到：那时操作已经放锁（_caller 清空），或者另一个会话的操作正占着锁。
+    帧要记在刚做完那次操作的会话名下，不借此刻正在操作的会话；归属在「开始下载」时定下，之后完成、取消、
+    失败都跟着它；距那次操作太远才开始的不算它的（用户自己在网页里点的下载没有会话可归）。"""
+    _fake_proc_chain(monkeypatch, {300: 200, 200: 100, 100: 0, 400: 500, 500: 600, 600: 0}, [100, 600])
+    assert env.attach()["ok"]
+    ab._caller["sid"] = ab._last_op["sid"] = ""
+    ab._dl_owner.clear()
+    assert _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})["ok"]
+    now = ab.time.time()                # 夹具把被测模块的时钟换成了假的：这边跟它用同一个
+    assert ab._caller["sid"] == "" and ab._last_op["sid"] == "sid-0"     # 放锁之后：正在操作的清空，刚做完的留下
+    assert 0.0 <= now - ab._last_op["at"] < 5.0
+    dl = lambda: [f for _t, f in env.sent if f.get("op") == "download"][-1]
+    # 真实形态：started 事件时记录是进行中、带登记时刻；done 事件时状态已是终态、登记时刻不变
+    rec = {"id": "d1", "source": "ai_browser", "filename": "a.zip", "state": "in_progress",
+           "received": 0, "ts": now + 2}
+    ab._dl_status(rec, "started")
+    assert dl()["sid"] == "sid-0" and dl()["text"] == "开始下载：a.zip"     # 没有别的操作在跑：记在刚做完的那个会话名下
+    ab._caller["sid"] = "sid-1"                          # 另一个会话的操作正占着锁：抢不走
+    assert ab._dl_owner_of(rec) == "sid-0"
+    # 距最近一次 AI 操作太久才开始：用户自己点的（或页面自动开始的），没有会话可归
+    late = dict(rec, id="d2", ts=now + 2 + ab._LAST_OP_WINDOW + 1)
+    ab._dl_status(dict(late, state="interrupted", error="网络断了"), "done")
+    assert "sid" not in dl() and dl()["text"].startswith("下载失败：a.zip"), dl()
+    # 下载登记的时刻早于那次操作放锁（先开始的下载、后有的操作）：也不算它的
+    ab._dl_status(dict(rec, id="d3", ts=now - 30), "started")
+    assert "sid" not in dl(), dl()
+    ab._caller["sid"] = ""
+    # 下载跑了几分钟才完成：那次操作的时刻早已过去，按登记时刻重判会落空——归属在开始时定下，不变
+    ab._last_op["at"] = now - 600
+    assert rec["ts"] - ab._last_op["at"] > ab._LAST_OP_WINDOW
+    ab._dl_status(dict(rec, state="completed", received=10), "done")
+    assert dl()["sid"] == "sid-0" and dl()["text"].startswith("下载完成：a.zip"), dl()
+    assert "d1" not in ab._dl_owner                       # 下载结束即出册
+    # 后端刚重启、还没人操作过：帧不带会话号
+    ab._last_op.update(sid="", at=0.0)
+    ab._dl_status(dict(rec, id="d4"), "started")
+    assert "sid" not in dl() and dl()["text"] == "开始下载：a.zip", dl()
+    # 登记表有上限：长期不结束的下载才被挤掉
+    for i in range(ab._DL_OWNER_MAX + 5):
+        ab._dl_owner_of({"id": "x%d" % i, "ts": 0})
+    assert len(ab._dl_owner) == ab._DL_OWNER_MAX and "d3" not in ab._dl_owner
+    ab._dl_owner.clear()
+
+def _worker_get(query, headers):
+    """在请求上下文里直接调 worker 那条内部通道的路由函数。返回 (状态码, JSON)。"""
+    from src.harness import routes as rt
+    app = flask.Flask("aibr_worker_test")
+    with app.test_request_context("/api/harness/internal/caller_sid?" + query, method="GET",
+                                  headers=headers):
+        rv = rt.api_internal_caller_sid()
+    return (rv[1], rv[0].get_json()) if isinstance(rv, tuple) else (200, rv.get_json())
+
+
+def test_the_worker_side_channel_only_answers_to_the_shared_secret(monkeypatch):
+    """worker 里的内部通道：没注入密钥、没带密钥、密钥不对，一律 403；带对了才按请求带来的
+    父进程链查会话表（会话的进程号随时在换，所以每次现查）。认不出回空串，不是报错。"""
+    import types
+    from src.harness import consts
+    monkeypatch.setattr(consts, "_sessions", {
+        "sid-0": types.SimpleNamespace(_proc=types.SimpleNamespace(pid=100)),
+        "sid-1": types.SimpleNamespace(_proc=types.SimpleNamespace(pid=600))})
+    monkeypatch.delenv("FC_INTERNAL_SECRET", raising=False)
+    assert _worker_get("pids=300,200,100", {})[0] == 403              # 没注入密钥：通道关死
+    monkeypatch.setenv("FC_INTERNAL_SECRET", "s3cr3t")
+    assert _worker_get("pids=300,200,100", {})[0] == 403              # 没带
+    assert _worker_get("pids=300,200,100", {"X-FC-Internal": "wrong"})[0] == 403
+    assert _worker_get("pids=300,200,100", {"X-FC-Internal": "s3cr3t"}) == (200, {"ok": True, "sid": "sid-0"})
+    assert _worker_get("pids=400,500,600", {"X-FC-Internal": "s3cr3t"})[1]["sid"] == "sid-1"
+    assert _worker_get("pids=9,8,7", {"X-FC-Internal": "s3cr3t"}) == (200, {"ok": True, "sid": ""})
+    assert _worker_get("pids=abc,,x", {"X-FC-Internal": "s3cr3t"}) == (200, {"ok": True, "sid": ""})
+
+
+def test_the_sid_is_asked_from_the_worker_when_this_process_has_no_session_table(env, monkeypatch):
+    """双进程形态：浏览器端点在主进程，那里的会话表是空的——认会话要带着父进程链去问 worker。
+    这里在测试进程里起一个真的本机 HTTP 服务扮演 worker：挂的是 harness 蓝图里那条内部通道的
+    真函数，只是处理请求时把会话表换成「worker 那一侧」的（两个进程本来各有一份）；主进程这一侧
+    走真的 urllib 往返。除了进程边界，两头的代码都是真的。"""
+    import threading
+    import types
+    import werkzeug.serving
+    from src.core import capability as cap
+    from src.doc import doc_store
+    from src.harness import consts, routes as rt
+    _fake_proc_chain(monkeypatch, {300: 200, 200: 100, 100: 0}, [4242])     # 主进程视角：表里没有这条链上的会话
+    monkeypatch.setenv("FC_INTERNAL_SECRET", "s3cr3t")                      # 注入 worker 的那把
+    monkeypatch.setattr(doc_store, "_INTERNAL_SECRET", "s3cr3t")            # 主进程自己留的同一把
+    gave = cap.lookup("doc", "doc_store") is None
+    if gave:                                                # 测试进程里没挂过 doc 插件：替它登记这一项
+        cap.provide("doc", "doc_store", doc_store)
+    main_table = consts._sessions
+    worker_table = {"sid-worker": types.SimpleNamespace(_proc=types.SimpleNamespace(pid=100))}
+    worker = flask.Flask("aibr_fake_worker")
+
+    @worker.route("/api/harness/internal/caller_sid")
+    def _channel():
+        consts._sessions = worker_table                 # 这一侧的会话表；处理完换回去
+        try:
+            return rt.api_internal_caller_sid()
+        finally:
+            consts._sessions = main_table
+    srv = werkzeug.serving.make_server("127.0.0.1", 0, worker)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(ab, "_worker_base", lambda: "http://127.0.0.1:%d" % srv.server_port)
+        ab._caller["sid"] = ""
+        assert env.attach()["ok"]
+        rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})
+        assert rv["ok"] is True, rv
+        assert env.ops()[-1] == {"kind": "ui_action", "action": "ai_browser_op", "op": "navigate",
+                                 "text": "重新加载", "sid": "sid-worker"}, env.ops()
+        # 对照一：链上没有会话进程（两个表里都没有）——worker 答空，帧不带会话号
+        rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "777"})
+        assert rv["ok"] is True and "sid" not in env.ops()[-1], env.ops()[-1]
+        # 对照二：worker 不在（单进程排障形态、还没起来）——本进程的表里也没有，帧不带会话号
+        monkeypatch.setattr(ab, "_worker_base", lambda: "")
+        rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})
+        assert rv["ok"] is True and "sid" not in env.ops()[-1], env.ops()[-1]
+    finally:
+        srv.shutdown()
+        if gave:
+            cap.withdraw("doc", "doc_store")
+
+
+def test_the_worker_is_not_asked_when_this_process_knows_the_answer(env, monkeypatch):
+    """单进程排障形态（会话表就在本进程）：本进程认得出，就不去问 worker。"""
+    _fake_proc_chain(monkeypatch, {300: 100, 100: 0}, [100])
+    monkeypatch.setattr(ab, "_sid_from_worker",
+                        lambda chain: (_ for _ in ()).throw(AssertionError("本进程认得出，不该问 worker")))
+    ab._caller["sid"] = ""
+    assert env.attach()["ok"]
+    rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})
+    assert rv["ok"] is True and env.ops()[-1].get("sid") == "sid-0", env.ops()
+
+
+def test_the_worker_base_comes_from_the_port_file(env):
+    """worker 的基址读主进程拉起它时写下的端口档案（数据目录下）；没有 worker、档案坏了，
+    返回空串——不猜端口。"""
+    d, keep = ab._st.DATA_DIR, os.path.join(ab._st.DATA_DIR, "claude_worker.json")
+    assert under_sandbox(d), d
+    os.makedirs(d, exist_ok=True)
+    try:
+        assert ab._worker_base() == ""                              # 没有档案：没有 worker
+        for text, want in (('{"pid": 4321, "port": 8765}', "http://127.0.0.1:8765"),
+                           ('{"pid": 4321, "port": 0}', ""), ("{bad json", ""), ("", "")):
+            with open(keep, "w", encoding="utf-8") as f:
+                f.write(text)
+            assert ab._worker_base() == want, (text, ab._worker_base())
+    finally:
+        if os.path.exists(keep):
+            os.remove(keep)
+
+
+def test_the_open_frame_also_carries_the_sid(env, monkeypatch):
+    """「展开浏览器」的指令帧（ai_browser_open）同样带 sid：前端 open(sid) 按它分流
+    ——发起的不是当前会话就不切页。视图未就绪时 _ensure_target 推它（假时钟等满
+    超时，没人回 attach），帧在超时之前就已经出去了。"""
+    _fake_proc_chain(monkeypatch, {300: 100, 100: 0}, [100])
+    ab._caller["sid"] = ""
+    rv = _op_call("/api/ai_browser/reload", {"X-MCP-Parent": "300"})
+    assert rv["ok"] is False                  # 没人回 attach：等满超时报「没有及时就绪」
+    opens = [f for _t, f in env.sent if f.get("action") == "ai_browser_open"]
+    assert opens and opens[0].get("sid") == "sid-0", env.sent
+
+
+# ---------- 18. MCP 进程的固定开销：探活一分钟一次、上报放后台线程；导航默认等 10 秒 ----------
+
+def test_mcp_report_goes_out_on_a_background_thread(monkeypatch):
+    """每次工具调用后给后端的上报（前端 MCP 状态面板用）放后台线程发：主循环是单线程的，
+    这一趟 HTTP 往返原先排在模型等的结果前面。发不出去就吞掉，不惊动任何人。"""
+    import threading
+    seen, gone = [], threading.Event()
+
+    def post(url, path, body, timeout=30):
+        seen.append((threading.current_thread().name, url, path, body))
+        gone.set()
+        return {"ok": True}
+
+    monkeypatch.setattr(mcp, "_post", post)
+    mcp._report("http://b", "browser_click", {"ref": "e1"}, True)
+    assert gone.wait(5), "上报没有发出去"
+    assert seen == [(seen[0][0], "http://b", "/api/ai/mcp_report",
+                     {"tool": "browser_click", "args": mcp._args_summary({"ref": "e1"}), "ok": True})]
+    assert seen[0][0] != threading.current_thread().name, "上报是在调用它的线程里同步发的"
+    # 发不出去：线程里吞掉，不上抛、不进线程的异常钩子
+    hooks = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: hooks.append(args))
+    was, hit, beat = threading.active_count(), threading.Event(), threading.Event()
+
+    def boom(*a, **k):
+        hit.set()
+        raise OSError("后端断了")
+
+    monkeypatch.setattr(mcp, "_post", boom)
+    mcp._report("http://b", "browser_click", {}, False)
+    assert hit.wait(5)
+    for _ in range(500):                      # 等那条线程收尾（最多 5 秒）再看钩子
+        if threading.active_count() <= was:
+            break
+        beat.wait(0.01)
+    assert threading.active_count() <= was and hooks == []
+    # 对照：拿掉「放后台线程」——线程换成立刻在当前线程里跑的，同一组「不是当前线程」断言翻红
+    class _Now(object):
+        @staticmethod
+        def Thread(target, daemon=False):
+            return type("_T", (), {"start": lambda self: target()})()
+
+    monkeypatch.setattr(mcp, "threading", _Now)
+    monkeypatch.setattr(mcp, "_post", post)
+    seen.clear()
+    mcp._report("http://b", "browser_click", {}, True)
+    assert seen and seen[0][0] == threading.current_thread().name, "对照自己失效了：同步发时也报成了别的线程"
+
+
+def test_mcp_backend_probe_is_skipped_for_a_minute(monkeypatch):
+    """工具调用前的后端探活是一次 HTTP 往返：后端刚探过是活的，一分钟内再调用就不探；
+    超过一分钟才探，探到断了重新发现。这一段在 main() 的闭包里换不了，对照改用源码钉。"""
+    import inspect
+    import threading
+    now, probes, found, sent = [1000.0], [], [], []
+    alive = {"answer": True}
+
+    class Lines(object):
+        """stdin 的替身：每一项是一行请求，或一个在取下一行之前执行的动作（拨时钟、改探活的结果）。"""
+
+        def __init__(self, plan):
+            self.plan = list(plan)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            while self.plan and callable(self.plan[0]):
+                self.plan.pop(0)()
+            if not self.plan:
+                raise StopIteration
+            return self.plan.pop(0)
+
+    def call(n):
+        return json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call",
+                           "params": {"name": "browser_snapshot", "arguments": {}}})
+
+    # 假时钟只认本线程（照 conftest 的 own_sleep）：main() 在这个线程里跑，别的线程照走真时钟
+    real_time, tid = time.time, threading.get_ident()
+    monkeypatch.setattr(mcp.time, "time", lambda: now[0] if threading.get_ident() == tid else real_time())
+    monkeypatch.setattr(mcp, "_send", lambda msg: sent.append(msg))
+    monkeypatch.setattr(mcp, "_alive", lambda url, timeout=1.0: probes.append(url) or alive["answer"])
+    monkeypatch.setattr(mcp, "_ensure_backend", lambda: (found.append(1) or "http://b/%d" % len(found), None))
+    monkeypatch.setattr(mcp, "_dispatch", lambda url, name, args: "T:" + name)
+    monkeypatch.setattr(mcp, "_report", lambda *a, **k: None)
+    monkeypatch.setattr(mcp.sys, "stdin", Lines([
+        call(1),                                     # 没有缓存：发现后端，不探活
+        call(2),                                     # 刚发现过：不探活
+        lambda: now.__setitem__(0, now[0] + 61),     # 过了一分钟
+        call(3),                                     # 探一次，活着：不重新发现
+        lambda: alive.__setitem__("answer", False),  # 再过一分钟，这次探到它断了
+        lambda: now.__setitem__(0, now[0] + 61),
+        call(4),                                     # 重新发现
+        call(5),                                     # 刚发现过：不探活
+    ]))
+    mcp.main()
+    results = [m["result"]["content"][0]["text"] for m in sent]
+    assert results == ["T:browser_snapshot"] * 5
+    assert len(found) == 2 and probes == ["http://b/1", "http://b/1"], (found, probes)
+    # 源码钉：一分钟窗口，出了窗口落到真探活；拿掉窗口这一段钉子必须不成立
+    src = inspect.getsource(mcp.main)
+    pin = "if u and (time.time() - _url_ok_at[0] < 60.0 or _alive(u, timeout=0.8)):"
+    assert pin in src
+    assert pin not in src.replace(" < 60.0 or", ""), "对照自己失效了"
+
+
+def test_browser_navigate_advertises_the_10_second_default_wait():
+    """工具说明里给模型看的默认等待是 10 秒（与后端的缺省一致，见 test_navigate_wait_is_clamped）。"""
+    nav = [t for t in mcp._TOOLS if t["name"] == "browser_navigate"]
+    assert len(nav) == 1
+    assert nav[0]["inputSchema"]["properties"]["timeout"]["default"] == 10

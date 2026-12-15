@@ -46,6 +46,7 @@ try:
 except Exception:
     APP_VERSION = "2.3"
 import json
+import threading
 import time
 import urllib.request
 class DevtoolsError(Exception):
@@ -157,7 +158,10 @@ def _ensure_backend():
 # 进程级 UA 门禁——裸 urllib 默认 UA 会被后端 403（探活走豁免的
 # /api/status 能通、真调用全炸）。统一带自家标记（字面量与 server.
 # _WEBVIEW_UA_MARK 对齐，勿 import server——MCP server 必须轻载快起）
-_SELF_UA = {"User-Agent": "SerialConsoleProWebView/1"}
+# X-MCP-Parent：本进程的父进程号。后端沿着父进程链找是哪个会话的 CLI 拉起了本进程，据此认出
+# 「这次调用是哪个会话的 AI 发起的」（harness/proc_tree.py）——浏览器那组工具的 MCP 配置是用户
+# 登记的全局单例，会话号没法像提问工具那样按会话写进环境里
+_SELF_UA = {"User-Agent": "SerialConsoleProWebView/1", "X-MCP-Parent": str(os.getppid())}
 
 
 def _get(url, path, params=None, timeout=30):
@@ -597,7 +601,18 @@ class _AibrFail(ValueError):
 
 
 _AIBR_WAIT_MAX = 60.0          # 等待上限（秒），与后端 navigate 的夹限一致
-_AIBR_HTTP_SLACK = 60.0        # HTTP 超时 = 等待上限 + 这么多（下限见 _aibr）
+# 单步的 HTTP 超时 = 等待上限 + 这么多。后端一步最坏 = 等操作锁 20s + 会话重建 41s（认发起会话、找调试口、
+# 验活、等视图就绪、握手、四个事件域，见 ai_browser.SESSION_REBUILD_WORST）+ 这一步自己最多跑多久 170s
+# （截图最长，各次 CDP 调用都按超时算，见 ai_browser.RUN_STEP_WORST）+ 余量 29s。按「每次调用都等满超时」
+# 的上界给：少给了就是调用方先放弃报失败、后端把操作做完——回报与副作用错位
+_AIBR_HTTP_SLACK = 260.0
+# browser_run 的 HTTP 超时：后端最坏 = 等操作锁 20s + 会话重建 41s + 批量总预算 240s + 最后一步自己最多 170s
+# + 余量 29s。总预算、会话重建与「最后一步」都在后端（ai_browser.RUN_BUDGET / SESSION_REBUILD_WORST /
+# RUN_STEP_WORST），两边对拍见 test_ai_browser.py
+_RUN_HTTP_TIMEOUT = 500.0
+_WAIT_HTTP_TIMEOUT = 90.0      # browser_wait：等操作锁 20s + 会话重建 41s + 等条件最多 10s + 余量 19s
+# browser_downloads 打的是下载中心，不是 AI 浏览器的操作端点（没有操作锁、没有截图那条链）：后端最坏就是等 wait 秒
+_DOWNLOADS_HTTP_SLACK = 75.0
 
 
 def _clamp_wait(timeout):
@@ -620,14 +635,13 @@ def _aibr(url, path, body=None, timeout=None, http_timeout=None):
     外面的 @_dt_wrap 统一转成「失败：…」。不能在这里拼好字符串就返回：调用方
     还会往上加「OK 」「用 Read 查看」之类，失败时就成了「OK 失败：…」。
     timeout：透传给后端的等待上限（秒，先夹限）；HTTP 超时
-    按它留余量——后端最坏要等操作锁 20s + 视图就绪 12s + 监听接上 3s +
-    Page.navigate 15s + 等加载 timeout，所以取 timeout + 60、下限 100。"""
+    取 timeout + _AIBR_HTTP_SLACK（构成见那个常量）。"""
     b = dict(body or {})
     wait = _clamp_wait(timeout)
     if wait is not None:
         b["timeout"] = wait
     j = _post(url, "/api/ai_browser/" + path, b,
-              timeout=http_timeout or max(100.0, (wait or 0) + _AIBR_HTTP_SLACK))
+              timeout=http_timeout or ((wait or 0) + _AIBR_HTTP_SLACK))
     if not isinstance(j, dict):
         raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
     if not j.get("ok"):
@@ -650,36 +664,126 @@ def _pick(args, *keys):
 _SHOT_HINT = "\n用 Read 工具查看（图像）。截图含页面真实内容，转述时注意敏感信息。"
 
 
+def _report(url, name, args, ok):
+    def go():
+        try:
+            _post(url, "/api/ai/mcp_report", {"tool": name, "args": _args_summary(args), "ok": ok})
+        except Exception:
+            pass
+    threading.Thread(target=go, daemon=True).start()
+
+
+class _WithImage(object):
+    """工具结果：一段文本加一张图（图走 MCP 的图片内容块）。"""
+
+    def __init__(self, text, image_b64, mime="image/png"):
+        self.text, self.image, self.mime = str(text), str(image_b64 or ""), mime
+
+
 @_dt_wrap
 def tool_browser_navigate(url, args):
     return _aibr(url, "navigate", {"url": args.get("url")}, timeout=args.get("timeout"))
 
 
 @_dt_wrap
+def tool_browser_snapshot(url, args):
+    return _aibr(url, "snapshot", {})
+
+
+@_dt_wrap
 def tool_browser_click(url, args):
-    return _aibr(url, "click", _pick(args, "selector", "index", "x", "y", "button"))
+    return _aibr(url, "click", _pick(args, "ref", "x", "y", "button", "double"))
 
 
 @_dt_wrap
 def tool_browser_type(url, args):
     return _aibr(url, "type", dict({"text": args.get("text")},
-                                   **_pick(args, "selector", "clear", "enter")))
+                                   **_pick(args, "ref", "clear", "enter", "slow")))
+
+
+@_dt_wrap
+def tool_browser_hover(url, args):
+    return _aibr(url, "hover", _pick(args, "ref", "x", "y"))
+
+
+@_dt_wrap
+def tool_browser_scroll(url, args):
+    return _aibr(url, "scroll", _pick(args, "ref", "dx", "dy", "x", "y"))
+
+
+@_dt_wrap
+def tool_browser_select(url, args):
+    return _aibr(url, "select", _pick(args, "ref", "value", "label"))
 
 
 @_dt_wrap
 def tool_browser_press(url, args):
-    return _aibr(url, "press", {"key": args.get("key")})
+    return _aibr(url, "press", _pick(args, "key", "ref"))
 
 
 @_dt_wrap
 def tool_browser_wait(url, args):
-    return _aibr(url, "wait", _pick(args, "selector", "ms", "timeout"),
-                 timeout=args.get("timeout"))
+    # 等待的预算是 body 里的 timeout（后端夹到最多 10 秒）；HTTP 超时另给，不跟着调用方传的数走
+    return _aibr(url, "wait", _pick(args, "text", "text_gone", "url", "load", "loaded", "ms", "timeout"),
+                 http_timeout=_WAIT_HTTP_TIMEOUT)
+
+
+@_dt_wrap
+def tool_browser_check(url, args):
+    return _aibr(url, "check", _pick(args, "ref", "checked"))
+
+
+@_dt_wrap
+def tool_browser_drag(url, args):
+    return _aibr(url, "drag", _pick(args, "ref", "to_ref", "to_x", "to_y"))
+
+
+@_dt_wrap
+def tool_browser_run(url, args):
+    # 有的客户端把数组参数当字符串传：能解开的 JSON 照收
+    steps = args.get("steps")
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except ValueError:
+            steps = None
+    # 不走 _aibr：它只取 text，而这一条的结果是每步各一段文本的 steps，某步没做成时另有 failed / err
+    j = _post(url, "/api/ai_browser/run", {"steps": steps}, timeout=_RUN_HTTP_TIMEOUT)
+    if not isinstance(j, dict):
+        raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
+    if not j.get("ok"):
+        raise _AibrFail(j.get("err") or "后端没有说明原因")
+    done = [s for s in (j.get("steps") or []) if isinstance(s, dict)]
+    body = _fmt_run_steps(done)
+    failed = j.get("failed")
+    if failed:
+        # 没做成的那一步在前、原因跟在后面，做完的步骤排在后面：模型先看到卡在哪，再看到已经拿到了什么
+        return "失败：" + str(j.get("err") or ("第 %s 步没有做成" % failed)) + (
+            "\n前 %d 步已做完：\n%s" % (len(done), body) if done else "")
+    return "%d 步都做完了：\n%s" % (len(done), body) if done else "一步都没做"
+
+
+def _fmt_run_steps(steps):
+    """每步一行头「[第几步 动作]」接那一步带回来的文本；只取 text（截图步附带的图不进文本）。"""
+    out = []
+    for i, st in enumerate(steps, 1):
+        text = str(st.get("text") or "").strip()
+        out.append("[%d %s]\n%s" % (i, st.get("op") or "?", text or "（这一步没有文本结果）"))
+    return "\n\n".join(out)
 
 
 @_dt_wrap
 def tool_browser_screenshot(url, args):
-    return _aibr(url, "screenshot", {"full": bool(args.get("full"))}) + _SHOT_HINT
+    # 不走 _aibr：它只交回文本，这里还要响应里的图
+    j = _post(url, "/api/ai_browser/screenshot",
+              {"full": bool(args.get("full")), "attach": True}, timeout=_AIBR_HTTP_SLACK)
+    if not isinstance(j, dict):
+        raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
+    if not j.get("ok"):
+        raise _AibrFail(j.get("err") or "后端没有说明原因")
+    text, img = j.get("text") or "OK", j.get("image")
+    # 图跟着结果回给模型；后端没带回图的（旧后端）才退回「自己读那个文件」
+    return _WithImage(text, img) if img else text + _SHOT_HINT
 
 
 @_dt_wrap
@@ -689,15 +793,22 @@ def tool_browser_eval(url, args):
 
 
 @_dt_wrap
-def tool_browser_dom(url, args):
-    return _aibr(url, "dom", _pick(args, "selector", "limit"))
-
-
-@_dt_wrap
 def tool_browser_console(url, args):
-    live = float(args.get("live_seconds") or 0)
+    live = _live_seconds(args.get("live_seconds"))
     return _aibr(url, "console", _pick(args, "tail", "level", "live_seconds"),
-                 http_timeout=100 + live)
+                 http_timeout=_AIBR_HTTP_SLACK + live)
+
+
+def _live_seconds(raw):
+    """工具参数 live_seconds → 算 HTTP 超时用得上的秒数（0–30）。解不出数字的按 0 算超时（后端会报参数错误）；
+    nan 在这里就拒掉：拿它算出的 HTTP 超时也是 nan，调用会以一句「Invalid value NaN」失败，模型看不懂。"""
+    try:
+        v = float(raw or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if v != v:
+        raise _AibrFail("live_seconds 不能是 nan")
+    return max(0.0, min(30.0, v))
 
 
 @_dt_wrap
@@ -719,7 +830,7 @@ def tool_browser_downloads(url, args):
         wait_s = 0.0
     wait_s = min(_AIBR_WAIT_MAX, max(0.0, wait_s))
     j = _post(url, "/api/downloads/list", {"wait": wait_s},
-              timeout=max(100.0, wait_s + _AIBR_HTTP_SLACK))
+              timeout=max(100.0, wait_s + _DOWNLOADS_HTTP_SLACK))
     if not isinstance(j, dict):
         raise _AibrFail("后端返回了无法识别的内容（不是 JSON 对象）")
     if not j.get("ok"):
@@ -997,7 +1108,6 @@ def tool_browser_reload(url, args):
 
 
 @_dt_wrap
-@_dt_wrap
 def tool_devtools_eval(url, args):
     expr = str(args.get("expression") or "")
     if not expr:
@@ -1007,21 +1117,11 @@ def tool_devtools_eval(url, args):
 
 
 @_dt_wrap
-def tool_devtools_dom(url, args):
-    sel = str(args.get("selector") or "")
-    if not sel:
-        return "失败：缺少必填参数 'selector'"
-    limit = max(1, min(50, int(args.get("limit") or 20)))
-    return _aibr(url, "dom", {"selector": sel, "limit": limit})
-
-
-@_dt_wrap
 def tool_devtools_console(url, args):
     tail = max(1, min(200, int(args.get("tail") or 50)))
     level = args.get("level") or "all"
-    live = max(0, min(30, float(args.get("live_seconds") or 0)))
     return _aibr(url, "console", _pick(args, "tail", "level", "live_seconds"),
-                 http_timeout=45 + live)
+                 http_timeout=_AIBR_HTTP_SLACK + _live_seconds(args.get("live_seconds")))
 
 
 @_dt_wrap
@@ -1352,18 +1452,6 @@ _TOOLS = [
         },
     },
     {
-        "name": "devtools_dom",
-        "description": "DevTools：在 AI 浏览器里按 CSS 选择器查询页面元素（标签/id/class/文本/尺寸/可见性），附页面标题与 readyState。\n\n【唯一通道】所有 CDP 操作都走 AI 浏览器，没有 target 参数了。要操作**工具自己的界面**：先 browser_navigate 到 http://127.0.0.1:<后端端口>/（端口 = endpoint.json 的 port，或 GET /api/ai/mcp_info 的 backend_url），再用 browser_* 操作——工具界面就是那个网页，AI 浏览器能完整打开它。",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "selector": {"type": "string", "description": "CSS 选择器"},
-                "limit": {"type": "integer", "default": 20, "description": "最多列出元素数（≤50）"},
-            },
-            "required": ["selector"],
-        },
-    },
-    {
         "name": "devtools_console",
         "description": "DevTools：读 AI 浏览器网页的 console 历史（含未捕获异常，环形 200 条）。可加 live_seconds 实时订阅窗口。报错定位首选。\n\n【唯一通道】所有 CDP 操作都走 AI 浏览器，没有 target 参数了。要操作**工具自己的界面**：先 browser_navigate 到 http://127.0.0.1:<后端端口>/（端口 = endpoint.json 的 port，或 GET /api/ai/mcp_info 的 backend_url），再用 browser_* 操作——工具界面就是那个网页，AI 浏览器能完整打开它。",
         "inputSchema": {
@@ -1398,51 +1486,91 @@ _TOOLS = [
         "description": "AI 浏览器：打开网址。页面显示在前端控制台 AI 会话右侧的分屏里（用户能看着你操作），第一次调用会自动展开。等加载完成后返回最终网址与标题。",
         "inputSchema": {"type": "object", "properties": {
             "url": {"type": "string", "description": "http/https 网址"},
-            "timeout": {"type": "number", "default": 20, "minimum": 1, "maximum": 60,
+            "timeout": {"type": "number", "default": 10, "minimum": 1, "maximum": 60,
                         "description": "等加载完成的秒数上限（1–60；超时不报错，照常返回）"},
         }, "required": ["url"]},
     },
     {
+        "name": "browser_snapshot",
+        "description": "AI 浏览器：取页面的文本快照——页面里有什么（标题、文字、能操作的东西）按层级列出，能操作的（按钮、链接、输入框、勾选框、下拉框、标签页…）各带一个引用号 [ref=eN]，带当前状态（禁用、已勾选、已展开、当前的值）。了解页面用它，不要靠截图（截图又慢又费）。之后的 browser_click / browser_type / browser_press / browser_hover / browser_scroll / browser_select / browser_check / browser_drag 用 ref 指元素，不用猜 CSS 选择器。页面变了（点了之后、跳转之后）就重新取一份，旧引用会失效。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "browser_click",
-        "description": "AI 浏览器：点击元素。给 CSS 选择器（自动滚动到可见处、取中心点）或 x/y 坐标。真实鼠标事件——用户能在分屏里看到光标移过去并点击。",
+        "description": "AI 浏览器：点击。给快照里的引用号 ref（推荐）：会先等这个元素真的能点——看得见、没禁用、不在动、没被别的东西盖住——最多等 3 秒，好了立刻点，等不到就报错说明卡在哪。报错时别原样重试，先重新 browser_snapshot 看页面现在什么样。画布、地图这类快照里没有节点的界面才给 x/y 坐标（直接发，不等）。",
         "inputSchema": {"type": "object", "properties": {
-            "selector": {"type": "string", "description": "CSS 选择器（与 x/y 二选一）"},
-            "index": {"type": "integer", "default": 0, "description": "选择器匹配到多个时点第几个（从 0 起）"},
-            "x": {"type": "number", "description": "视口内 x 坐标（CSS 像素）"},
+            "ref": {"type": "string", "description": "快照里的引用号（如 e12），推荐"},
+            "x": {"type": "number", "description": "视口内 x 坐标（CSS 像素），没有节点可指时才用"},
             "y": {"type": "number", "description": "视口内 y 坐标（CSS 像素）"},
             "button": {"type": "string", "enum": ["left", "right"], "default": "left"},
+            "double": {"type": "boolean", "default": False, "description": "双击"},
         }},
     },
     {
         "name": "browser_type",
-        "description": "AI 浏览器：输入文本。给 selector 就先点进去聚焦（默认先清空原内容）；不给就输入到当前焦点元素。逐字键入，用户能看到输入过程。",
+        "description": "AI 浏览器：往输入框里输一段文字。给快照里的引用号 ref：光标放进那个输入框（不点开控件自带的弹出层），默认先清空原内容；不给就输给当前有焦点的元素。整段一次输完；文字里的换行处按回车；enter=true 时末尾再按一次回车。slow=true 才逐字键入（用户能看到打字过程，但慢得多）。",
         "inputSchema": {"type": "object", "properties": {
-            "text": {"type": "string", "description": "要输入的文本（\\n 表示回车）"},
-            "selector": {"type": "string", "description": "输入框的 CSS 选择器（可选）"},
-            "clear": {"type": "boolean", "default": True, "description": "输入前是否清空原内容（仅给了 selector 时生效）"},
+            "text": {"type": "string", "description": "要输入的文本（换行处会按回车）"},
+            "ref": {"type": "string", "description": "快照里输入框的引用号（如 e3）"},
+            "clear": {"type": "boolean", "default": True, "description": "输入前是否清空原内容（给了 ref 时生效）"},
             "enter": {"type": "boolean", "default": False, "description": "输完是否按回车"},
+            "slow": {"type": "boolean", "default": False, "description": "逐字键入（演示用；默认整段即时）"},
         }, "required": ["text"]},
     },
     {
+        "name": "browser_hover",
+        "description": "AI 浏览器：把鼠标悬停到元素上（弹出菜单、提示这类）。给快照里的引用号 ref（等它不在动、没被盖住再悬停），或 x/y 坐标。",
+        "inputSchema": {"type": "object", "properties": {
+            "ref": {"type": "string", "description": "快照里的引用号"},
+            "x": {"type": "number", "description": "视口内 x 坐标"},
+            "y": {"type": "number", "description": "视口内 y 坐标"},
+        }},
+    },
+    {
+        "name": "browser_scroll",
+        "description": "AI 浏览器：滚动。给快照里的引用号 ref 就把那个元素滚进视野；否则按 dx、dy 滚（像素，向下、向右为正；都不给时向下 600），落点默认视口中心，可用 x/y 指定。",
+        "inputSchema": {"type": "object", "properties": {
+            "ref": {"type": "string", "description": "快照里要滚进视野的元素的引用号"},
+            "dx": {"type": "number", "description": "横向滚动像素（向右为正）"},
+            "dy": {"type": "number", "description": "纵向滚动像素（向下为正）"},
+            "x": {"type": "number", "description": "滚轮落点的 x 坐标（默认视口中心）"},
+            "y": {"type": "number", "description": "滚轮落点的 y 坐标（默认视口中心）"},
+        }},
+    },
+    {
+        "name": "browser_select",
+        "description": "AI 浏览器：下拉框选一项。给快照里下拉框的引用号 ref，按选项的值 value 或显示的文字 label 选。",
+        "inputSchema": {"type": "object", "properties": {
+            "ref": {"type": "string", "description": "快照里下拉框的引用号"},
+            "value": {"type": "string", "description": "选项的值"},
+            "label": {"type": "string", "description": "选项显示的文字"},
+        }, "required": ["ref"]},
+    },
+    {
         "name": "browser_press",
-        "description": "AI 浏览器：按键。如 Enter、Tab、Escape、ArrowDown、Control+a、Shift+Tab。",
+        "description": "AI 浏览器：按键。如 Enter、Tab、Escape、ArrowDown、Control+a、Shift+Tab。给 ref 就先聚焦那个元素再按（并确认焦点没被抢走）；不给就按给当前有焦点的元素。",
         "inputSchema": {"type": "object", "properties": {
             "key": {"type": "string", "description": "按键或组合键，修饰键在前、加号连接"},
+            "ref": {"type": "string", "description": "快照里元素的引用号（先聚焦它再按）"},
         }, "required": ["key"]},
     },
     {
         "name": "browser_wait",
-        "description": "AI 浏览器：等待。等某元素出现（selector），或固定等若干毫秒（ms）。页面异步加载后用。",
+        "description": "AI 浏览器：等一个条件成立，默认最多等 3 秒（timeout 最多 10）：text（页面上出现这段文字）、text_gone（这段文字消失）、url（网址变成它，带 * 当通配）、load（不再加载中）、loaded（加载完）。页面异步加载、点了之后等结果用它。只给 ms 是固定等待——没有可观察的条件时才用。等不到会报错并说明等的是什么，这时用 browser_snapshot 看页面现在什么样，别干等。",
         "inputSchema": {"type": "object", "properties": {
-            "selector": {"type": "string", "description": "等它出现的 CSS 选择器"},
-            "ms": {"type": "integer", "description": "固定等待的毫秒数（上限 10000）"},
-            "timeout": {"type": "number", "default": 15, "minimum": 1, "maximum": 30,
-                        "description": "等元素出现的秒数上限（1–30）"},
+            "text": {"type": "string", "description": "等页面上出现这段文字"},
+            "text_gone": {"type": "string", "description": "等这段文字从页面上消失"},
+            "url": {"type": "string", "description": "等网址变成它（带 * 当通配）"},
+            "load": {"type": "boolean", "description": "等页面不再加载中"},
+            "loaded": {"type": "boolean", "description": "等页面加载完"},
+            "ms": {"type": "integer", "description": "固定等待的毫秒数（最后手段，上限 10000）"},
+            "timeout": {"type": "number", "default": 3, "minimum": 0.1, "maximum": 10,
+                        "description": "最多等多少秒（默认 3，上限 10）"},
         }},
     },
     {
         "name": "browser_screenshot",
-        "description": "AI 浏览器：截图。保存 PNG 到用户数据目录 ai_browser/ 并返回绝对路径（用 Read 查看）。full=true 截整个页面。截图含页面真实内容，注意敏感信息。",
+        "description": "AI 浏览器：截图，图直接回给你（同时保存 PNG 到用户数据目录 ai_browser/）。只在要看布局、样式，或目标不在快照里（画布、自绘控件）时才截——了解页面内容用 browser_snapshot。full=true 截整个页面。截图含页面真实内容，注意敏感信息。",
         "inputSchema": {"type": "object", "properties": {
             "full": {"type": "boolean", "default": False, "description": "是否截整个页面（含视口外）"},
         }},
@@ -1456,12 +1584,30 @@ _TOOLS = [
         }, "required": ["expression"]},
     },
     {
-        "name": "browser_dom",
-        "description": "AI 浏览器：按 CSS 选择器列出网页元素（标签/id/class/文本/尺寸/可见性），附页面标题。定位元素用。",
+        "name": "browser_check",
+        "description": "AI 浏览器：把勾选框 / 单选 / 开关弄成指定的状态（checked，默认 true=勾上）。已经是那样就不点；点了之后回读状态，没变过去就报错——不会报一个假的成功。",
         "inputSchema": {"type": "object", "properties": {
-            "selector": {"type": "string", "description": "CSS 选择器"},
-            "limit": {"type": "integer", "default": 20, "description": "最多列出元素数（上限 50）"},
-        }, "required": ["selector"]},
+            "ref": {"type": "string", "description": "快照里勾选框的引用号"},
+            "checked": {"type": "boolean", "default": True, "description": "true=勾上，false=取消勾选"},
+        }, "required": ["ref"]},
+    },
+    {
+        "name": "browser_drag",
+        "description": "AI 浏览器：按住一个元素拖到另一个位置。起点给引用号 ref；终点给 to_x / to_y 坐标，或另一个元素的引用号 to_ref。",
+        "inputSchema": {"type": "object", "properties": {
+            "ref": {"type": "string", "description": "快照里拖起点的引用号"},
+            "to_ref": {"type": "string", "description": "终点元素的引用号"},
+            "to_x": {"type": "number", "description": "终点的 x 坐标"},
+            "to_y": {"type": "number", "description": "终点的 y 坐标"},
+        }, "required": ["ref"]},
+    },
+    {
+        "name": "browser_run",
+        "description": "AI 浏览器：一次调用里顺序做完一串步骤，省掉每步一个来回。steps 每项 {\"op\": 动作名, …参数}，动作名就是各 browser_* 工具去掉前缀：navigate(url)、back()、forward()、reload()、snapshot()、click(ref)、type(ref,text)、press(key,ref?)、hover(ref)、scroll(ref 或 dx,dy)、select(ref,value|label)、check(ref,checked?)、drag(ref,to_x,to_y)、wait(text|text_gone|url|load|ms)、eval(expression)、screenshot(full?)、console()、network(seconds?)。某步失败就停，带回已完成的结果和那条报错。一次调用总时长有上限（约 4 分钟）：navigate、wait、console 这类带等待的步骤多时按步数叠加，超了就停在那一步、带回已完成的。适合路径已经确定的时候，例如 [{\"op\":\"navigate\",\"url\":…},{\"op\":\"snapshot\"}]，看完快照再发 [{\"op\":\"click\",\"ref\":\"e5\"},{\"op\":\"wait\",\"text\":\"已保存\"},{\"op\":\"snapshot\"}]。",
+        "inputSchema": {"type": "object", "properties": {
+            "steps": {"type": "array", "maxItems": 20, "items": {"type": "object"},
+                      "description": "步骤数组，每项 {\"op\": 动作名, …参数}，最多 20 步"},
+        }, "required": ["steps"]},
     },
     {
         "name": "browser_console",
@@ -1513,10 +1659,10 @@ _RETRY_SAFE_TOOLS = {
     # 断连重试=副作用二次执行，与其余 devtools_* 只读族不同类
     "observe", "list_ports", "get_buffer", "read_log", "search_log",
     "list_open_logs", "compare_files", "diff_logs", "tftp_status",
-    "devtools_console", "devtools_dom",
+    "devtools_console",
     "devtools_network", "devtools_screenshot",
     # AI 浏览器只读族（eval/click/type/导航类有副作用，不进）
-    "browser_screenshot", "browser_dom",
+    "browser_screenshot", "browser_snapshot",
     "browser_console", "browser_network", "browser_downloads",
     # 文档工具：只读族进白名单。
     # **open_document / show_in_viewer 不进**——重复调用结果虽然一样，但每次
@@ -1572,8 +1718,6 @@ def _dispatch(url, name, args):
         return tool_tftp_set_dir(url, need("root_dir"))
     if name == "devtools_eval":
         return tool_devtools_eval(url, args)
-    if name == "devtools_dom":
-        return tool_devtools_dom(url, args)
     if name == "devtools_console":
         return tool_devtools_console(url, args)
     if name == "devtools_screenshot":
@@ -1583,8 +1727,16 @@ def _dispatch(url, name, args):
     # AI 浏览器
     if name == "browser_navigate":
         return tool_browser_navigate(url, args)
+    if name == "browser_snapshot":
+        return tool_browser_snapshot(url, args)
     if name == "browser_click":
         return tool_browser_click(url, args)
+    if name == "browser_hover":
+        return tool_browser_hover(url, args)
+    if name == "browser_scroll":
+        return tool_browser_scroll(url, args)
+    if name == "browser_select":
+        return tool_browser_select(url, args)
     if name == "browser_type":
         return tool_browser_type(url, args)
     if name == "browser_press":
@@ -1595,8 +1747,12 @@ def _dispatch(url, name, args):
         return tool_browser_screenshot(url, args)
     if name == "browser_eval":
         return tool_browser_eval(url, args)
-    if name == "browser_dom":
-        return tool_browser_dom(url, args)
+    if name == "browser_check":
+        return tool_browser_check(url, args)
+    if name == "browser_drag":
+        return tool_browser_drag(url, args)
+    if name == "browser_run":
+        return tool_browser_run(url, args)
     if name == "browser_console":
         return tool_browser_console(url, args)
     if name == "browser_network":
@@ -1632,7 +1788,12 @@ def _send(msg):
 
 
 def _result(text):
-    """把工具返回的文本包成 MCP content result。"""
+    """把工具返回的文本包成 MCP content result。带图的（_WithImage）图另成一块图片内容。"""
+    if isinstance(text, _WithImage):
+        out = [{"type": "text", "text": text.text}]
+        if text.image:
+            out.append({"type": "image", "data": text.image, "mimeType": text.mime})
+        return {"content": out}
     return {"content": [{"type": "text", "text": str(text)}]}
 
 
@@ -1667,12 +1828,18 @@ def main():
         pass
     # 懒发现后端：第一次工具调用时才 ensure，避免 MCP 启动就阻塞
     _url_cache = [None]
+    _url_ok_at = [0.0]
 
     def get_url():
-        if _url_cache[0] and _alive(_url_cache[0], timeout=0.8):
-            return _url_cache[0]
+        # 探活是一次 HTTP 往返，每次工具调用前都探是固定开销：后端刚探过是活的，一分钟内不再探。
+        # 这期间它真断了，工具本体那一次请求会报出来，缓存随之失效（下面的 URLError 分支）
+        u = _url_cache[0]
+        if u and (time.time() - _url_ok_at[0] < 60.0 or _alive(u, timeout=0.8)):
+            _url_ok_at[0] = time.time()
+            return u
         url, _ = _ensure_backend()
         _url_cache[0] = url
+        _url_ok_at[0] = time.time() if url else 0.0
         return url
 
     for line in sys.stdin:
@@ -1752,12 +1919,10 @@ def main():
                 ok = False
                 _send({"jsonrpc": "2.0", "id": req_id,
                        "result": {"content": [{"type": "text", "text": f"工具执行异常: {e}"}], "isError": True}})
-            # 上报调用记录给后端（前端 MCP 状态面板展示），失败不阻塞
+            # 上报调用记录给后端（前端 MCP 状态面板展示）。放后台线程：主循环是单线程的，这一趟
+            # HTTP 往返原先排在每次工具调用的后面，模型等的结果被它拖住
             if url:
-                try:
-                    _post(url, "/api/ai/mcp_report", {"tool": name, "args": _args_summary(args), "ok": ok})
-                except Exception:
-                    pass
+                _report(url, name, args, ok)
         else:
             _send({"jsonrpc": "2.0", "id": req_id,
                    "error": {"code": -32601, "message": f"method not found: {method}"}})

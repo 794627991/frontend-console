@@ -140,7 +140,7 @@
   "js/harness/agentslot.js": 2,
   "js/harness/ai-browser.js": 1,
   "js/harness/ask-md.js": 8,
-  "js/harness/base.js": 34,
+  "js/harness/base.js": 35,
   "js/harness/chatctl.js": 4,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 1,
@@ -178,7 +178,7 @@
   "js/harness/flow/subflow.js": 1,
   "js/harness/flow/subshape.js": 2,
   "js/harness/flow/teamcard.js": 1,
-  "js/harness/flow/text.js": 14,
+  "js/harness/flow/text.js": 13,
   "js/harness/flow/timeline.js": 2,
   "js/harness/flow/toolmeta.js": 4,
   "js/harness/flow/turn.js": 1,
@@ -304,7 +304,7 @@
   "js/editor/tree-search.js": 4,
   "js/editor/ts-outline.js": 0,
   "js/harness/agentslot.js": 0,
-  "js/harness/ai-browser.js": 5,
+  "js/harness/ai-browser.js": 6,
   "js/harness/ask-md.js": 9,
   "js/harness/base.js": 2,
   "js/harness/chatctl.js": 19,
@@ -341,7 +341,7 @@
   "js/harness/flow/railmodel.js": 2,
   "js/harness/flow/reading.js": 0,
   "js/harness/flow/scrolling.js": 0,
-  "js/harness/flow/subflow.js": 6,
+  "js/harness/flow/subflow.js": 5,
   "js/harness/flow/subshape.js": 3,
   "js/harness/flow/teamcard.js": 0,
   "js/harness/flow/text.js": 0,
@@ -1756,6 +1756,9 @@
     "js/core/shell.js": [
      "shell"
     ],
+    "js/harness/base.js": [
+     "_HG"
+    ],
     "js/harness/main.js": [
      "buildClaudeHarnessTab"
     ],
@@ -2619,7 +2622,6 @@
    "imports": {
     "js/harness/flow/bits.js": [
      "FlowCtx",
-     "useNow",
      "useSource"
     ],
     "js/harness/flow/face.js": [
@@ -2629,11 +2631,7 @@
      "Loading"
     ],
     "js/harness/flow/subshape.js": [
-     "subSpanMs",
      "subStateWord"
-    ],
-    "js/harness/flow/text.js": [
-     "durationText"
     ],
     "js/harness/flow/timeline.js": [
      "Timeline"
@@ -2651,7 +2649,6 @@
     "emptyNote",
     "isOpening",
     "liveLine",
-    "subSpanMs",
     "subStateWord",
     "watchStep"
    ],
@@ -3456,6 +3453,7 @@
      "forgetSession"
     ],
     "js/harness/fx.js": [
+     "_hgCtxPoll",
      "_hgCtxRestore",
      "setBusy"
     ],

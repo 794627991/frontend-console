@@ -202,6 +202,11 @@ def set_internal_secret(secret):
     _INTERNAL_SECRET = str(secret or "")
 
 
+def internal_secret():
+    """主进程自己留着的那一把（调 worker 的内部通道时放进请求头）；没设返回空串。"""
+    return _INTERNAL_SECRET
+
+
 def check_internal_secret(given):
     """worker 侧通道的鉴权。没设密钥（没有 worker）时一律拒。"""
     if not _INTERNAL_SECRET or not isinstance(given, str):

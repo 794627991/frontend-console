@@ -73,6 +73,7 @@
   "/api/harness/ctx": 404,
   "/api/harness/file": 400,
   "/api/harness/files": 200,
+  "/api/harness/internal/caller_sid": 403,
   "/api/harness/models": 200,
   "/api/harness/recoverable": 200,
   "/api/harness/sessions": 200,

@@ -97,8 +97,8 @@ test('过程段此刻摊开着没有：用户点过的听用户的，没点过�
   assert.equal(bad.segOpen(m, seg('a', true)), true, '对照自己失效了：不看点过的时默认摊开就摊');
 });
 
-test('回合的「已工作」收得起来吗、此刻摊开着没有：在跑、出了事、没有结论的收不起来（都摊开）；收得起来的做完后默认收着，点过的听用户；子代理窗格里一律不收', async () => {
-  const done = (extra) => Object.assign({ key: 't1', running: false, abnormal: false, final: {}, histCount: 3 }, extra);
+test('回合的「已工作」收得起来吗、此刻摊开着没有：在跑、失败的、做完却没有结论的收不起来（都摊开）；被停的回合没有结论也收（用户拍板「停止时，会话的全部执行过程都展开了，不要展开」）；收得起来的做完后默认收着，点过的听用户；子代理窗格里一律不收', async () => {
+  const done = (extra) => Object.assign({ key: 't1', running: false, state: 'success', abnormal: false, final: {}, histCount: 3 }, extra);
   const m = mem.sessionMemory(sid());
   assert.equal(vmMod.histFoldable(done()), true, '做完、没出事、有结论、结论之前有东西');
   assert.equal(vmMod.histOpen(m, done()), false, '做完、没点过：收着');
@@ -106,18 +106,27 @@ test('回合的「已工作」收得起来吗、此刻摊开着没有：在跑�
   assert.equal(vmMod.histOpen(m, done()), true, '点开的听用户');
   m.hist.set('t1', false);
   assert.equal(vmMod.histOpen(m, done()), false, '点成收起的');
+  const stopped = done({ state: 'cancelled', stopped: true, abnormal: true, final: null });
+  assert.equal(vmMod.histFoldable(stopped), true, '被停的：没有结论也收得起来');
+  assert.equal(vmMod.histOpen(mem.sessionMemory(sid()), stopped), false, '被停的：默认收着');
   const SUB = { agent: 'a', type: 'Task' };
   assert.equal(vmMod.histFoldable(done(), SUB), false, '子代理窗格里收不起来');
   assert.equal(vmMod.histOpen(m, done(), SUB), true, '窗格里摊开');
-  for (const [label, extra] of [['在跑', { running: true }], ['出了事', { abnormal: true }], ['没有结论', { final: null }],
+  for (const [label, extra] of [['在跑', { running: true }], ['失败的', { state: 'error', abnormal: true }], ['做完却没有结论', { final: null }],
     ['结论之前什么都没有', { histCount: 0 }]]) {
     assert.equal(vmMod.histFoldable(done(extra)), false, label + '：收不起来');
     assert.equal(vmMod.histOpen(mem.sessionMemory(sid()), done(extra)), true, label + '：摊开');
   }
+  assert.equal(vmMod.histFoldable(done({ state: 'error', abnormal: true, stopped: true })), false,
+    '失败的就算带着被停也不收：收起之后出错的行就看不到了');
+  assert.equal(vmMod.histFoldable(done({ final: '' })), false, '交回的是 false，不是别的假值');
   // 对照一：在跑的也算收得起来
-  const live = await badVm("  return !sub && !unit.running && !unit.abnormal && !!unit.final && unit.histCount > 0;\n",
-    "  return !sub && !unit.abnormal && !!unit.final && unit.histCount > 0;\n");
+  const live = await badVm("  return !sub && !unit.running && unit.state !== 'error' && unit.histCount > 0 && (!!unit.final || !!unit.stopped);\n",
+    "  return !sub && unit.state !== 'error' && unit.histCount > 0 && (!!unit.final || !!unit.stopped);\n");
   assert.equal(live.histFoldable(done({ running: true })), true, '对照自己失效了：在跑的也收得起来');
+  // 对照一之二：被停的也不收
+  const stiff = await badVm("&& (!!unit.final || !!unit.stopped);\n", "&& !!unit.final;\n");
+  assert.equal(stiff.histFoldable(stopped), false, '对照自己失效了：被停的收不起来了');
   // 对照二：子代理窗格里也收
   const anyWhere = await badVm("  return !sub && !unit.running", "  return !unit.running");
   assert.equal(anyWhere.histFoldable(done(), SUB), true, '对照自己失效了：窗格里也收得起来');

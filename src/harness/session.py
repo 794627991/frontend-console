@@ -221,6 +221,9 @@ class HarnessSession:
         # 读不了转写时给 _session_ctx_used 兜底、给会话卡的便宜读数用——单次请求
         # 口径，与 jsonl 同源。不取 last_result.usage：那是整回合各次请求的累加值
         self.ctx_used_live = 0
+        # 上下文最近一次被整体换过（CLI 自动压缩开始、超窗续命换代）的时刻，毫秒；0 = 这个进程里没发生过。
+        # 转写里早于这一刻的读数行都是压缩前的（见 _session_ctx_used）
+        self.ctx_reset_at = 0
         # 会话创建时的 API 方案名（前端标注用，不是拦截依据）。切方案会换网关/
         # 模型映射/上下文窗口；None=升级前的旧会话（无标记），新会话起才打标。
         self.scheme = None
@@ -309,7 +312,10 @@ class HarnessSession:
                 # 大回合保活标记随元数据落盘——进程死亡（任务/回传全丢）后，
                 # 重启的新进程据此识别「上一回合的 turn_hold 未收尾」，切回会话/
                 # 重连订阅时补发 turn_complete 解前端挂死
-                "held": bool(self._held)}
+                "held": bool(self._held),
+                # 上下文被整体换过的时刻随档案落盘——只在内存里的话，闲置回收、重启之后重建的对象
+                # 没有它，压缩边界早被挤出转写尾部 1MB 的会话切回去看到的又是压缩前的旧读数
+                "ctx_reset_at": int(getattr(self, "ctx_reset_at", 0) or 0)}
 
     def sync_meta(self):
         with _meta_lock:
@@ -599,6 +605,20 @@ class HarnessSession:
                     pass
                 if pid or self.session_id:
                     _cleanup_peer_reg(pid, self.session_id)
+        # 进程没了，它派出的子代理也都停了。放在启动锁之外——那把锁里不碰投影
+        self._sub_finish_all()
+
+    def _sub_finish_all(self):
+        """进程没了，它派出的子代理随之全部停下，转写里不会再有它们的结论行：还没结稿的子投影当场结稿。
+        计划内的结束（kill_proc）与意外死亡（读线程收尾）都走这里——两处都只认当代进程，不会重复推，
+        也不会把新拉起的进程的子代理结稿。"""
+        try:
+            from . import v4hub
+            n = v4hub.v4_sub_finish_all(self.sid)
+            if n:
+                log.info("会话进程结束，%d 个没结稿的子代理当场结稿 sid=%s", n, self.sid)
+        except Exception:
+            log.warning("子代理结稿失败 sid=%s", self.sid, exc_info=True)
 
     def _doc_env(self, env):
         """给 AI 子进程的环境加上文档运行时与内置技能：PATH 前置 docenv 与资源包
@@ -776,8 +796,17 @@ class HarnessSession:
         if w is None:
             from .doc_watch import DocWatch
             exts, images, opener = self._doc_panel_hook()
-            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener)
+            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener,
+                                                exclude_dirs=self._doc_watch_excluded_dirs())
         return w
+
+    @staticmethod
+    def _doc_watch_excluded_dirs():
+        """文档监视不算产出的目录：AI 浏览器的截图落在数据目录的 `ai_browser` 目录下（ai_browser._screenshot
+        落盘处是同一个目录名，测试对拍），不排掉的话每截一次图都被自动打开（用户令「浏览器截图就不要
+        AI自动打开了」）。"""
+        from src import app_state as _st
+        return (os.path.join(_st.DATA_DIR, "ai_browser"),)
 
     @staticmethod
     def _doc_watch_blocks(o):
@@ -951,6 +980,7 @@ class HarnessSession:
             self.kill_proc(quiet=True)
             if self.session_id:
                 self.lineage = list(getattr(self, "lineage", None) or []) + [self.session_id]
+            self._note_context_reset()      # 换了会话，旧会话的读数不再说明此刻的上下文有多大
             self.session_id = None
             self.title = None           # 让首条真实消息重新定标题
             try:
@@ -1189,7 +1219,8 @@ class HarnessSession:
         if machine:
             # 不画用户气泡，但要留一行：哪个成员、因为什么叫醒了这一回合（前端画成回合头下面
             # 那一句摘要）。长度上限与转写里的系统提示行相同
-            self.emit({"kind": "sysnote", "text": (text or "")[:8000]})
+            # 与转写回放同一口径（transcript._sysnote_of：先去掉首尾空白再截断）
+            self.emit({"kind": "sysnote", "text": (text or "").strip()[:8000]})
         elif renew:
             rounds = sum(1 for _ln in text.splitlines()
                          if _ln.startswith(("用户：", "助手：")))
@@ -2014,7 +2045,7 @@ class HarnessSession:
         typ = o.get("type")
         if typ == "system":
             if o.get("subtype") == "status" and o.get("status") == "compacting":
-                self.ctx_used_live = 0
+                self._note_context_reset()
             return
         if o.get("parent_tool_use_id") or o.get("isSidechain") or o.get("isMeta"):
             return
@@ -2023,6 +2054,20 @@ class HarnessSession:
         v = usage_input_side(m.get("usage") if isinstance(m, dict) else None)
         if v > 0:
             self.ctx_used_live = v
+
+    def _note_context_reset(self):
+        """上下文被整体换过（CLI 自动压缩开始、超窗续命换代）：此前的读数全部过期。
+        记下这一刻——转写里的读数行带着它自己的时间，比这一刻早的都是压缩前的（见 _session_ctx_used）。
+        记下的同时落盘：闲置回收、工具重启之后重建的对象靠档案带着它。"""
+        self.ctx_used_live = 0
+        self.ctx_reset_at = int(time.time() * 1000)
+        sync = getattr(self, "sync_meta", None)     # 只借这一个方法的测试替身不带它
+        if sync is None:
+            return
+        try:
+            sync()
+        except Exception:
+            log.warning("上下文重置时刻落盘失败 sid=%s", self.sid, exc_info=True)
 
     def invalidate_ctx_usage(self):
         """上下文被改写（回退 / 超窗救援裁剪）后调用：网关实报与实时读数一并作废，
@@ -2205,6 +2250,9 @@ class HarnessSession:
             # 晚于新 start() 完成——不校验会把新进程的 alive/busy 打死，下一
             # 次 send 又 revive，多 spawn 一个孤儿进程
             if proc is self._proc:
+                # 进程意外死亡（崩溃、被外部结束）不走 kill_proc：它派出的子代理同样全停了，没结稿的在这里
+                # 结稿。先结稿再宣告进程已死——复活的路径看到「已死」时，子投影已经是终态
+                self._sub_finish_all()
                 self.alive = False
                 with self._busy_lock:      # 置位同步入锁
                     self.busy = False
@@ -2921,6 +2969,19 @@ def _reconcile_model_with_live(s):
     return None
 
 
+def _ts_ms(v):
+    """转写行的时间戳 → epoch 毫秒（CLI 写的是 ISO-8601，Z 结尾）。读不了返回 0——调用方据此不判。"""
+    s = str(v or "").strip()
+    if not s:
+        return 0
+    try:
+        import datetime
+        return int(datetime.datetime.fromisoformat(
+            s.replace("Z", "+00:00")).timestamp() * 1000)
+    except Exception:
+        return 0
+
+
 def _live_ctx_used(s):
     """此刻上下文有多大——实时链记下的最近一次主链请求输入侧（_track_ctx_usage），
     不读转写。会话卡的「窗口快满了」预警（列表 10 秒一轮，读盘的权威值另走
@@ -2934,9 +2995,10 @@ def _live_ctx_used(s):
 
 def _session_ctx_used(s):
     """会话已用上下文 tokens（/ctx 与 set_model 窗口预检共用）。
-    取值顺序：jsonl 尾部倒扫最新非零 usage（跳过子代理行；撞压缩边界
-    归零——/compact 后旧值全部过期）→ 读不到转写时用实时链记下的最近一次
-    主链请求输入侧兜底（_live_ctx_used）。last_result 只贡献窗口
+    取值顺序：jsonl 尾部倒扫最新非零 usage（跳过子代理行；撞压缩边界归零——
+    /compact 后旧值全部过期；进程里记着压缩时刻的，倒扫到的读数行早于它同样
+    归零——尾部 1MB 里找不到边界不等于没压缩过）→ 读不到转写时用实时链记下的
+    最近一次主链请求输入侧兜底（_live_ctx_used）。last_result 只贡献窗口
     （contextWindow）。返回 (used, window, compacted)。"""
     used, window = _live_ctx_used(s), 0
     lr = getattr(s, "last_result", None) or {}
@@ -2955,6 +3017,7 @@ def _session_ctx_used(s):
         break
     found = False
     compacted = False
+    reset_at = int(getattr(s, "ctx_reset_at", 0) or 0)
     if path:
         try:
             with open(path, "rb") as f:
@@ -2981,6 +3044,13 @@ def _session_ctx_used(s):
                 v = (uu.get("input_tokens") or 0) + (uu.get("cache_read_input_tokens") or 0) \
                     + (uu.get("cache_creation_input_tokens") or 0)
                 if isinstance(v, int) and v > 0:
+                    if reset_at and 0 < _ts_ms(o.get("timestamp")) < reset_at:
+                        # 这条读数在最近一次压缩之前。压缩之后主链在等后台子代理的那段时间里，转写照样
+                        # 被子代理的行撑大，压缩边界早被挤出尾部这 1MB——按「撞到边界才归零」就把压缩前
+                        # 的读数当成当前值报回去（用户实测「切到会话a，上下文一直显示86%」）
+                        compacted = True
+                        used = 0
+                        break
                     used = v
                     found = True
                     break

@@ -301,16 +301,6 @@ export function subStateWord(state, running) {
   return state.err ? '执行失败' : '已完成';
 }
 
-/** 窗格头上的耗时：从第一轮起跑到最后一轮结束，还在跑的吃到此刻。没有可算的返回 0。 */
-export function subSpanMs(units, running, now) {
-  const first = units[0];
-  const last = units[units.length - 1];
-  const start = first ? first.startedAt : 0;
-  if (!start || !last) return 0;
-  const end = (running || !last.endedAt) ? now : last.endedAt;
-  return Math.max(0, end - start);
-}
-
 /** 投影零行时窗格里写的那一句。agent 是这个子代理档案的概况 { running }（没有档案就是 null）：还在跑的等转写，
  *  其余的如实说没有。 */
 export function emptyNote(state, agent) {

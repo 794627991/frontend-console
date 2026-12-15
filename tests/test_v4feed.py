@@ -2938,5 +2938,644 @@ class SysNoteKindTests(unittest.TestCase):
         self.assertEqual(self._row_of({"text": 7})["text"], "7")
 
 
+# ---------------------------------------------------------------------------
+# CLI 自己的压缩落分割线；失败的子代理当场结稿、进程结束后收合成终态
+# ---------------------------------------------------------------------------
+
+def _must_red(fn, *a, **kw):
+    """对照运行：把修复点换回旧行为（或拿掉修复的那一步）之后，同一组断言必须
+    翻红——不然说明这条用例根本没有测到目标逻辑。"""
+    try:
+        fn(*a, **kw)
+    except AssertionError:
+        return
+    raise AssertionError("对照未翻红：修复点换掉后断言仍全过，用例没测到目标逻辑")
+
+
+def _compact_events():
+    """主链压缩前后的一段事件：回答、进入压缩中、翻回去（status 回到非压缩值）。"""
+    return [
+        _env(1, "turn_started", turn="t1"),
+        _env(2, "cli_stream", turn="t1", data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "text", "text": "压缩前的回答"}]}}),
+        _env(3, "cli_stream", turn="t1", data={"type": "system", "subtype": "status",
+                                               "status": "compacting"}),
+        _env(4, "cli_stream", turn="t1", data={"type": "system", "subtype": "status",
+                                               "status": "requesting"}),
+    ]
+
+
+def test_compact_flip_back_lands_one_renew_marker(monkeypatch):
+    """CLI 自己的压缩（自动压缩、/compact）在流里只留状态帧，压缩完的摘要是字符串
+    正文的 user 消息、实时归约不落行——状态由「压缩中」翻回去的那一拍必须补一条
+    分割线行（mkind=renew，文案与转写合成共用同一个常量），这段历史才留得住
+    「压缩发生过」的痕迹。同一拍先收状态补丁、后收行；只翻回去一次，不是每拍一条。"""
+    from harness.transcript import COMPACT_MARK_TEXT as MARK
+
+    def _check(f):
+        for ev in _compact_events()[:3]:
+            f.ingest(ev)
+        assert f.snap["state"]["compacting"] is True, "压缩中要先立起来"
+        f.ingest(_compact_events()[3])
+        assert not f.snap["state"].get("compacting"), "翻回去之后压缩状态要清掉"
+        # 翻回去那一拍的出帧：先状态补丁、后分割线行（行序即前端收帧序）
+        ds = f._log[-1][1]
+        assert [d.get("op") for d in ds] == ["state.updated", "row.appended"]
+        assert ds[0]["patch"] == {"compacting": False}
+        mark = ds[1]["row"]
+        assert (mark["kind"], mark["mkind"], mark["text"]) == ("marker", "renew", MARK), \
+            "分割线的文案必须是转写合成共用的那条常量"
+        # 整个投影里只有这一条分割线，且排在压缩前的回答之后
+        assert _markers(f) == [("renew", MARK)]
+        texts = [r["text"] for r in f.snap["rows"] if r["kind"] == "assistant_text"]
+        assert texts == ["压缩前的回答"]
+        # 再来一拍非压缩状态：不是从压缩中翻回去的，不许重复出线
+        f.ingest(_env(5, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "requesting"}))
+        assert _markers(f) == [("renew", MARK)], "同一处压缩边界只落一条分割线"
+
+    f = _mkfeed("e1")
+    _check(f)
+    # 对照：拿掉修复的那一步（翻回去那一拍不再落行），同一组断言必须翻红
+    _orig = F.V4Feed._compact_status_deltas
+
+    def _no_mark(self, status, ts, seq):
+        return [d for d in _orig(self, status, ts, seq)
+                if d.get("op") != "row.appended"]
+
+    monkeypatch.setattr(F.V4Feed, "_compact_status_deltas", _no_mark)
+    _must_red(_check, _mkfeed("e1"))
+
+
+def test_compact_history_rebuild_replays_the_same_marker(monkeypatch):
+    """换代重建（从持久日志原序重放，走的是实时那同一个归约器）之后，压缩分割线
+    要和实时投影逐字一致——刷新、重启看到的历史才一样。重建路少落那条线，
+    两边就对不上。"""
+    import json as _j
+
+    def _both(drop_marker):
+        evs = _compact_events()
+        direct = _mkfeed("e1")
+        for ev in evs:
+            direct.ingest(ev)
+        if drop_marker:
+            # 对照：只让重建这一路拿掉修复——实时路照常出线，
+            # 「重放一致」的断言必须翻红
+            _orig = F.V4Feed._compact_status_deltas
+
+            def _no_mark(self, status, ts, seq):
+                return [d for d in _orig(self, status, ts, seq)
+                        if d.get("op") != "row.appended"]
+
+            monkeypatch.setattr(F.V4Feed, "_compact_status_deltas", _no_mark)
+        rebuilt = H.v4_main_feed(_journal_session("__t_cp_replay__", evs))
+        try:
+            assert _markers(rebuilt) == _markers(direct), "重建路丢了压缩分割线"
+            assert (_j.dumps(rebuilt.snap["rows"], ensure_ascii=False, sort_keys=True)
+                    == _j.dumps(direct.snap["rows"], ensure_ascii=False, sort_keys=True)), \
+                "重放后的投影与实时投影不一致"
+            assert (rebuilt.snap["state"].get("compacting")
+                    == direct.snap["state"].get("compacting"))
+        finally:
+            H.v4_drop_session("__t_cp_replay__")
+
+    _both(False)
+    _must_red(_both, True)
+
+
+def test_subagent_compact_frames_do_not_touch_the_main_projection(monkeypatch):
+    """子代理自己的压缩状态帧（镜像行带 agent_id / parent_tool_use_id）不进主投影：
+    不置压缩状态、不落分割线——主投影混进子代理的内容是红线。主链自己的压缩
+    照常出线，滤的是镜像帧、不是压缩功能本身。"""
+
+    def _check(f):
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_env(2, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "compacting",
+            "agent_id": "ag_x"}))
+        f.ingest(_env(3, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "requesting",
+            "agent_id": "ag_x"}))
+        f.ingest(_env(4, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "compacting",
+            "parent_tool_use_id": "tu9"}))
+        f.ingest(_env(5, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "requesting",
+            "parent_tool_use_id": "tu9"}))
+        assert _markers(f) == [], "子代理的压缩帧在主投影落了分割线"
+        assert not f.snap["state"].get("compacting"), "子代理的压缩帧置了主投影的压缩状态"
+        assert [r["kind"] for r in f.snap["rows"]] == ["turn_header"]
+        # 主链自己的压缩照样走：恰好一条分割线
+        f.ingest(_env(6, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "compacting"}))
+        f.ingest(_env(7, "cli_stream", turn="t1", data={
+            "type": "system", "subtype": "status", "status": "requesting"}))
+        from harness.transcript import COMPACT_MARK_TEXT as MARK
+        assert _markers(f) == [("renew", MARK)]
+
+    _check(_mkfeed("e1"))
+    # 对照：拿掉镜像行的判据，子代理压缩帧就会混进主投影——同一组断言翻红
+    # （判据原是 staticmethod；换成普通函数后经实例访问多绑一个 self，得收两个参数）
+    monkeypatch.setattr(F.V4Feed, "_is_sub_mirror", lambda *a: False)
+    _must_red(_check, _mkfeed("e1"))
+
+
+def test_api_error_synthetic_row_finalizes_and_keeps_the_text(monkeypatch):
+    """API 出错时 CLI 写进转写的是合成行（isApiErrorMessage），不是结论行——
+    子代理投影要当场结稿、记为出错，出错那句正文照旧落成一行（窗格里看得到
+    错在哪）。结稿时刻取合成行自己的 timestamp。"""
+    T0, TERR = "2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z"
+    ERR_TEXT = "API Error: 500, upstream unavailable"
+
+    def _check(f):
+        assert f.feed_jsonl_line({"uuid": "e0", "type": "user", "timestamp": T0,
+                                  "message": {"content": "查一下"}})
+        assert f.feed_jsonl_line({"uuid": "e1", "type": "assistant", "timestamp": T0,
+                                  "message": {"model": "m", "content": [
+                                      {"type": "thinking", "thinking": "干着"}]}})
+        assert not f.snap["state"].get("done"), "前提：子代理还在跑"
+        assert f.feed_jsonl_line({"uuid": "e2", "type": "assistant",
+                                  "isApiErrorMessage": True, "timestamp": TERR,
+                                  "message": {"model": "<synthetic>", "content": [
+                                      {"type": "text", "text": ERR_TEXT}]}}) is True
+        st = f.snap["state"]
+        assert st.get("done") is True and st.get("err") is True, "合成行要当场结稿并记为出错"
+        assert st.get("final") == ERR_TEXT, "结论就是那句出错正文"
+        import datetime as _dt
+        want = int(_dt.datetime.fromisoformat(
+            TERR.replace("Z", "+00:00")).timestamp() * 1000)
+        assert st.get("_doneAt") == want, "结稿时刻取合成行的时刻"
+        # 出错的正文行还在，且就是最后一行
+        assert f.snap["rows"][-1]["kind"] == "assistant_text"
+        assert f.snap["rows"][-1]["text"] == ERR_TEXT
+        # 同一拍的出帧顺序：先结稿的状态补丁、后正文行
+        assert [d.get("op") for d in f._log[-1][1]] == ["state.updated", "row.appended"]
+
+    _check(F.V4Feed(epoch="sub"))
+    # 对照：拿掉修复（合成行只当普通正文、不当场结稿），同一组断言翻红
+    monkeypatch.setattr(F.V4Feed, "_sub_api_error", lambda self, m, ts, ds: None)
+    _must_red(_check, F.V4Feed(epoch="sub"))
+
+
+def test_the_sub_error_row_never_reaches_the_main_projection(monkeypatch):
+    """出错合成行的镜像副本（带 parent_tool_use_id）不进主投影：子窗格落一份、
+    主窗零份——主投影混进子代理内容是红线。"""
+    ERR_TEXT = "API Error: 500, upstream unavailable"
+
+    def _check():
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_env(2, "cli_stream", turn="t1", data={
+            "type": "assistant", "parent_tool_use_id": "tu9",
+            "isApiErrorMessage": True,
+            "message": {"model": "<synthetic>", "content": [
+                {"type": "text", "text": ERR_TEXT}]}}))
+        texts = [r["text"] for r in f.snap["rows"] if r["kind"] == "assistant_text"]
+        assert texts == [], "镜像的出错行混进了主投影"
+        assert _markers(f) == []
+
+    _check()
+    # 对照：拿掉镜像行的判据，镜像行就会落进主投影——同一组断言翻红
+    # （判据原是 staticmethod；换成普通函数后经实例访问多绑一个 self，得收两个参数）
+    monkeypatch.setattr(F.V4Feed, "_is_sub_mirror", lambda *a: False)
+    _must_red(_check)
+
+
+def test_placeholder_synthetic_row_does_not_finalize(monkeypatch):
+    """「No response requested.」这类占位合成行（模型名 <synthetic> 但没有
+    isApiErrorMessage 标志）不当场结稿——判据只认标志，不认模型名或文案；
+    放宽判据会把大半的占位行误记成出错。"""
+    TP = "2026-01-01T00:05:00Z"
+    PLACE = "No response requested."
+
+    def _row(uuid, flag):
+        row = {"uuid": uuid, "type": "assistant", "timestamp": TP,
+               "message": {"model": "<synthetic>", "content": [
+                   {"type": "text", "text": PLACE}]}}
+        if flag:
+            row["isApiErrorMessage"] = True
+        return row
+
+    f = F.V4Feed(epoch="sub")
+    assert f.feed_jsonl_line(_row("p1", False)) is True
+    st = f.snap["state"]
+    assert not st.get("done"), "占位合成行不当场结稿"
+    assert not st.get("err") and not st.get("final")
+    texts = [r["text"] for r in f.snap["rows"] if r["kind"] == "assistant_text"]
+    assert texts == [PLACE], "占位行照常落成一行正文"
+    # 结稿函数是唯一通路，用桩记账：无标志的占位行必须一次都不经过它——
+    # 判据一旦放宽到模型名（调用点改按 model 分派），这个记账就会翻红
+    calls = []
+    _orig = F.V4Feed._sub_api_error
+
+    def _greedy(self, m, ts, ds):
+        calls.append(ts)
+        return _orig(self, m, ts, ds)
+
+    monkeypatch.setattr(F.V4Feed, "_sub_api_error", _greedy)
+    assert f.feed_jsonl_line(_row("p2", False)) is True
+    assert calls == [], "无标志的占位行被送去了结稿"
+    assert not f.snap["state"].get("done")
+    # 对照（数据面）：同一段文案带上标志就当场结稿——证明「不结稿」的断言
+    # 由这个标志驱动；判据若认模型名或文案，上下两组断言必有一组失效
+    assert f.feed_jsonl_line(_row("p3", True)) is True
+    st = f.snap["state"]
+    assert st.get("done") is True and st.get("err") is True
+    assert st.get("final") == PLACE
+
+
+def test_finish_stopped_pushes_the_orphan_final_exactly_once(monkeypatch):
+    """会话进程被结束：还没结稿的子代理投影当场收一条合成结论；已经在转写里
+    结过稿的不动——转写里的真结论不被合成文案顶掉。定稿时刻取「现在」。"""
+    T0 = "2026-01-01T00:00:00Z"
+
+    # 已经结稿的：再推一次返回 False，结论不被覆盖
+    g = F.V4Feed(epoch="sub")
+    g.feed_jsonl_line({"type": "user", "message": {"content": "第一轮"}})
+    g.feed_jsonl_line({"type": "result", "result": "已完成"})
+    assert g.finish_stopped(H.SUB_ORPHAN_FINAL) is False, "已结稿的不重推"
+    assert g.snap["state"].get("final") == "已完成", "已结稿的结论不被合成文案覆盖"
+
+    def _check(f):
+        f.feed_jsonl_line({"uuid": "r0", "type": "user", "timestamp": T0,
+                           "message": {"content": "第一轮"}})
+        f.feed_jsonl_line({"uuid": "r1", "type": "assistant", "timestamp": T0,
+                           "message": {"model": "m", "content": [
+                               {"type": "thinking", "thinking": "干着"}]}})
+        assert not f.snap["state"].get("done"), "前提：子代理还没结稿"
+        now = int(time.time() * 1000)
+        assert f.finish_stopped(H.SUB_ORPHAN_FINAL) is True
+        st = f.snap["state"]
+        assert st.get("done") is True and st.get("err") is True, "合成终态要记为出错"
+        assert st.get("final") == H.SUB_ORPHAN_FINAL, "合成结论一字不差"
+        assert abs(st.get("_doneAt") - now) < 5000, "定稿时刻取现在"
+
+    _check(F.V4Feed(epoch="sub"))
+    # 对照：拿掉修复（结稿整个不发生），同一组断言翻红
+    monkeypatch.setattr(F.V4Feed, "finish_stopped", lambda self, reason: False)
+    _must_red(_check, F.V4Feed(epoch="sub"))
+
+
+def test_a_resume_row_after_the_orphan_final_opens_a_new_round(monkeypatch):
+    """进程重拉之后的续派行晚于合成结论的定稿时刻，照常开新一轮——不然被收尾
+    的代理复活不成。定稿时刻取「现在」是这条的前提：记成别的值，晚到的
+    续派行就开不了轮。"""
+    T0 = "2026-01-01T00:00:00Z"                      # 早于任何真实的「现在」
+    T_EARLIER = "2026-01-01T00:00:30Z"               # 同样早于定稿时刻
+    import datetime as _dt
+    _resume_ms = int(time.time() * 1000) + 5000      # 续派行的时刻：真实的现在之后
+    T_RESUME = _dt.datetime.fromtimestamp(
+        _resume_ms / 1000.0, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    TEXT_RESUME = {"uuid": "n2", "type": "user", "timestamp": T_RESUME,
+                   "message": {"content": "续派第二轮"}}
+    MACHINE_LATER = {"uuid": "n4", "type": "user", "timestamp": T_RESUME,
+                     "message": {"content": [{"type": "text", "text": "<机器注入行>"}]}}
+
+    def _round1(f):
+        f.feed_jsonl_line({"uuid": "n0", "type": "user", "timestamp": T0,
+                           "message": {"content": "第一轮"}})
+        f.feed_jsonl_line({"uuid": "n1", "type": "assistant", "timestamp": T0,
+                           "message": {"model": "m", "content": [
+                               {"type": "thinking", "thinking": "干着"}]}})
+        assert f.finish_stopped(H.SUB_ORPHAN_FINAL) is True
+        assert f.snap["state"].get("done") is True, "前提：合成终态已落"
+
+    def _check(resume_row, want_row):
+        f = F.V4Feed(epoch="sub")
+        _round1(f)
+        assert f.feed_jsonl_line(resume_row) is True
+        assert f.snap["state"].get("done") is False, "晚于合成结论的行要开新一轮"
+        assert f.snap["state"].get("final") == "", "旧结论不顶到新轮"
+        assert "_doneAt" not in f.snap["state"], "定稿时刻要随新轮清掉"
+        if want_row:
+            assert f.snap["rows"][-1]["kind"] == "user_input", "续派行要落成一行"
+
+    # 清单场景：纯文本续派行，时刻晚于定稿时刻
+    _check(TEXT_RESUME, True)
+    # 时刻闸的另一半：早于定稿时刻的行不开新一轮。纯文本行照旧列进时间线（转写里
+    # 确实有这条消息），但代理保持「已结束」——进程被结束之后才读到的、它生前写下的
+    # 最后一行，不许把它翻回「工作中」
+    EARLY_TEXT = {"uuid": "n2e", "type": "user", "timestamp": T_EARLIER,
+                  "message": {"content": "进程被结束之前写进转写、之后才被读到的一行"}}
+
+    def _early_text_stays_finished(f):
+        _round1(f)
+        assert f.feed_jsonl_line(EARLY_TEXT) is True
+        assert f.snap["state"].get("done") is True, "早于定稿时刻的纯文本行不开新一轮"
+        assert f.snap["state"].get("final") == H.SUB_ORPHAN_FINAL, "合成结论不被顶掉"
+        assert f.snap["state"].get("err") is True
+        assert f.snap["rows"][-1]["kind"] == "user_input", "行本身照旧列进时间线"
+
+    _early_text_stays_finished(F.V4Feed(epoch="sub"))
+    # 对照：闸不看时刻（只要带文本就复位）——同一组断言翻红，证明「保持已结束」靠的是时刻闸
+    def _no_gate(self, content, ts, ds):
+        st = self.snap["state"]
+        if not st.get("done") or not F._txt(content).strip():
+            return False
+        st.update(done=False, final="", err=False)
+        st.pop("_doneAt", None)
+        ds.append(F.P.d_state({"done": False, "final": "", "err": False}))
+        return True
+    with monkeypatch.context() as m:
+        m.setattr(F.V4Feed, "_sub_new_round", _no_gate)
+        _must_red(_early_text_stays_finished, F.V4Feed(epoch="sub"))
+    # 机器注入行（不进行流）：早于定稿时刻时这一拍没有任何增量，整行被拒收
+    f2 = F.V4Feed(epoch="sub")
+    _round1(f2)
+    assert f2.feed_jsonl_line({"uuid": "n3", "type": "user", "timestamp": T_EARLIER,
+                               "message": {"content": [
+                                   {"type": "text", "text": "<机器注入行>"}]}}) is False
+    assert f2.snap["state"].get("done") is True, "早于定稿时刻的行不开新一轮"
+    assert f2.snap["state"].get("final") == H.SUB_ORPHAN_FINAL
+    # 同一种行、时刻晚于定稿：照常开新一轮（闸放行的是「晚于」）
+    _check(MACHINE_LATER, False)
+    # 对照一：拿掉修复（结稿整个不发生）——上面全部断言的前提就塌了
+    with monkeypatch.context() as m:
+        m.setattr(F.V4Feed, "finish_stopped", lambda self, reason: False)
+        _must_red(_check, TEXT_RESUME, True)
+    # 对照二：定稿时刻没取「现在」（记到遥远的将来），晚于它的续派行
+    # 就开不了新一轮——同一组断言必须翻红
+    with monkeypatch.context() as m:
+        _real = time.time
+        m.setattr(F.time, "time", lambda: _real() + 10 ** 8)
+        _must_red(_check, MACHINE_LATER, False)
+
+
+def test_v4_sub_finish_all_finishes_only_its_session_running_feeds(monkeypatch):
+    """会话进程被结束（v4hub.v4_sub_finish_all）：该会话还没结稿的子投影各收一条
+    合成结论；已结稿的不动、别的会话不动。没有在跑的（没有投影 / 都已结稿）
+    什么都不推。"""
+    sid = "__t_fin_all__"
+    other_sid = "__t_fin_other__"
+
+    def _scenario():
+        running = F.V4Feed(epoch="sub")
+        running.feed_jsonl_line({"type": "user", "message": {"content": "还在跑"}})
+        finished = F.V4Feed(epoch="sub")
+        finished.feed_jsonl_line({"type": "user", "message": {"content": "第一轮"}})
+        finished.feed_jsonl_line({"type": "result", "result": "已完成"})
+        other = F.V4Feed(epoch="sub")
+        other.feed_jsonl_line({"type": "user", "message": {"content": "别的会话的"}})
+        with H._lock:
+            H._sub_feeds[(sid, "running")] = running
+            H._sub_feeds[(sid, "finished")] = finished
+            H._sub_feeds[(other_sid, "other")] = other
+        try:
+            assert H.v4_sub_finish_all(sid) == 1, "只结稿本会话在跑的那一份"
+            st = running.snap["state"]
+            assert st.get("done") is True and st.get("err") is True
+            assert st.get("final") == H.SUB_ORPHAN_FINAL, "合成结论一字不差"
+            assert finished.snap["state"].get("final") == "已完成", "已结稿的不被覆盖"
+            assert not other.snap["state"].get("done"), "别的会话的投影不动"
+            # 没有在跑的了：什么都不推；没有投影的会话也是零
+            assert H.v4_sub_finish_all(sid) == 0
+            assert H.v4_sub_finish_all("__t_fin_none__") == 0
+            st = running.snap["state"]
+            assert st.get("final") == H.SUB_ORPHAN_FINAL, "空推不改结论"
+        finally:
+            with H._lock:
+                H._sub_feeds.pop((sid, "running"), None)
+                H._sub_feeds.pop((sid, "finished"), None)
+                H._sub_feeds.pop((other_sid, "other"), None)
+
+    _scenario()
+    # 对照：拿掉修复（结稿调用整个不发生），同一组断言翻红
+    monkeypatch.setattr(F.V4Feed, "finish_stopped", lambda self, reason: False)
+    _must_red(_scenario)
+
+
+def test_a_child_feed_rebuilt_from_a_dead_process_is_finished_at_once(tmp_path, monkeypatch):
+    """子投影被回收之后、或工具重启之后，再点开是从转写冷建的：进程结束时推的合成结论只在内存里，
+    重建出来又是「工作中」（用户实测「已经失败的子代理还一直显示工作中」的另一个来路）。冷建时认得出
+    「这个子代理属于已经不在的进程」——会话没有进程，或它最后一行早于当前进程的启动时刻——就当场结稿；
+    当前进程派的、确实还在跑的不动。"""
+    import datetime as _dt
+    import json as _j
+    sid, aid = "__t_cold__", "a1"
+    first, last = "2026-06-01T08:00:00Z", "2026-06-01T08:01:00Z"
+    last_ms = int(_dt.datetime.fromisoformat(last.replace("Z", "+00:00")).timestamp() * 1000)
+    head = {"type": "user", "uuid": "u1", "timestamp": first, "message": {"content": "去查"}}
+    work = {"type": "assistant", "uuid": "u2", "timestamp": last,
+            "message": {"content": [{"type": "text", "text": "正在查"}]}}
+    done = {"type": "result", "uuid": "u9", "timestamp": last, "result": "已完成"}
+
+    def transcript(name, *rest):
+        p = tmp_path / name
+        p.write_text("\n".join(_j.dumps(r) for r in [head, work] + list(rest)) + "\n", encoding="utf-8")
+        return str(p)
+
+    running, finished = transcript("running.jsonl"), transcript("finished.jsonl", done)
+
+    def cold(paths, alive, started):
+        """丢掉在册的那份（模拟被回收），放一个进程状态是 alive / started 的会话，再冷建。"""
+        with H._lock:
+            H._sub_feeds.pop((sid, aid), None)
+        _cst._sessions[sid] = types.SimpleNamespace(sid=sid, alive=alive, _proc_started_ms=started)
+        try:
+            return H.v4_sub_feed(sid, aid, paths)
+        finally:
+            _cst._sessions.pop(sid, None)
+            with H._lock:
+                H._sub_feeds.pop((sid, aid), None)
+
+    def _scenario():
+        st = cold([running], alive=False, started=last_ms + 60_000).snap["state"]
+        assert st.get("done") is True and st.get("final") == H.SUB_ORPHAN_FINAL, "会话没有进程：在跑的子代理冷建即结稿"
+        st = cold([running], alive=True, started=last_ms + 60_000).snap["state"]
+        assert st.get("done") is True and st.get("final") == H.SUB_ORPHAN_FINAL, "当前进程是在它最后一行之后才启动的：上一代派的"
+        st = cold([running], alive=True, started=last_ms - 60_000).snap["state"]
+        assert not st.get("done") and not st.get("final"), "当前进程启动之后才派的、还没结论：确实在跑，不动"
+        assert not cold([running], alive=True, started=last_ms).snap["state"].get("done"), "同一毫秒算本代"
+        st = cold([finished], alive=False, started=0).snap["state"]
+        assert st.get("final") == "已完成" and st.get("err") is not True, "转写里有结论的：真结论原样，冷建不碰"
+        assert cold([running], alive=True, started=0).snap["state"].get("done") is not True, "进程在跑却拿不到启动时刻：没有依据，不动"
+
+    _scenario()
+    # 对照：拿掉冷建处的结稿，「会话没有进程」那一格又是「工作中」
+    monkeypatch.setattr(H, "_finish_if_orphaned", lambda feed, sid: False)
+    _must_red(_scenario)
+
+
+class _SpliceJournal(object):
+    """换代重建（日志不覆盖全程）的账本替身：scan 报「中途才开始记」的形态，
+    journal_plan 因此只从日志里第一次回合开始重放、之前的历史走转写合成。
+    envelope_for 用真实的 make_envelope——信封长什么样只有一处说了算。"""
+
+    def __init__(self, sid, events):
+        self.sid = sid
+        self.epoch = "e1"
+        self.last_seq = max([int(e.get("seq") or 0) for e in events] or [0])
+        self.wseq_hwm = 0
+        self._events = list(events)
+
+    def journal_scan(self):
+        seqs = [int(e.get("seq") or 0) for e in self._events]
+        return {"exists": True, "complete": False, "reason": "partial",
+                "count": len(seqs), "first_seq": seqs[0] if seqs else 0,
+                "last_seq": seqs[-1] if seqs else 0,
+                "head_seq": seqs[0] if seqs else 0, "rewound": False,
+                "events": list(self._events)}
+
+    def envelope_for(self, item, seq=0, turn=None):
+        from src.eventlog.types import make_envelope
+        env = make_envelope(item, self.sid, self.epoch, turn)
+        env["seq"] = seq
+        return env
+
+
+def _splice_session(sid, events):
+    """换代重建的会话替身：session_id 指向假 home 里的转写（真实解析器按它找文件）。"""
+    return types.SimpleNamespace(
+        sid=sid, session_id="cp-splice-claude-uuid", lineage=[], _turn_id="",
+        _held=False, busy=False, busy_since=0, queue_list=lambda: [],
+        log=_SpliceJournal(sid, events))
+
+
+def _write_splice_transcript(home):
+    """真实 CLI jsonl 形态的转写：紧凑分隔符（解析器认 "type":"user" 子串）、
+    每行一个 uuid、压缩边界是一条 isCompactSummary 的 user 行。"""
+    import json as _j
+    proj = os.path.join(home, ".claude", "projects", "proj-x")
+    os.makedirs(proj)
+    rows = [
+        {"type": "user", "uuid": "cp-t1", "timestamp": "2026-06-01T08:00:00Z",
+         "message": {"content": "开场的问题"}},
+        {"type": "assistant", "uuid": "cp-t2", "timestamp": "2026-06-01T08:00:05Z",
+         "message": {"model": "m0", "content": [
+             {"type": "text", "text": "早期的回答"}]}},
+        # /compact 摘要行：解析器把它折成 renew 行（文案 COMPACT_MARK_TEXT）
+        {"type": "user", "uuid": "cp-t3", "isCompactSummary": True,
+         "timestamp": "2026-06-01T08:01:00Z",
+         "message": {"content": "（压缩摘要原文，投影不渲染）"}},
+    ]
+    with open(os.path.join(proj, "cp-splice-claude-uuid.jsonl"), "w",
+              encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(_j.dumps(r, ensure_ascii=False, separators=(",", ":"))
+                          for r in rows) + "\n")
+
+
+def test_compact_line_is_never_doubled_across_the_transcript_and_log_splice(monkeypatch):
+    """换代重建时转写合成与日志重放两路拼接，这处压缩必须**恰好一条**分割线：
+    合成的只管日志第一次回合开始之前的历史（按 upto 截断），从那一次回合起
+    全靠日志重放——同一段历史不会两边各算一遍。两种起点各验一遍：重放起点
+    落在压缩边界之后（分割线来自转写合成）、落在之前（分割线来自日志重放）。"""
+    import datetime as _dt
+    import json as _j
+    import shutil
+    import tempfile
+    from harness.transcript import COMPACT_MARK_TEXT as MARK
+
+    def _ms_of(iso):
+        return int(_dt.datetime.fromisoformat(
+            iso.replace("Z", "+00:00")).timestamp() * 1000)
+
+    T_OPEN, T_ANS, T_CP = ("2026-06-01T08:00:00Z", "2026-06-01T08:00:05Z",
+                           "2026-06-01T08:01:00Z")
+
+    # 场景一：日志文件里留着压缩前的内容与状态翻回的那一拍（前四条），但日志里
+    # 第一次回合开始（seq5）在压缩边界之后——那一段不重放，分割线只能来自合成
+    evs_a = [
+        _env(1, "user_echo", turn="", data={"text": "开场的问题"}, ts=_ms_of(T_OPEN)),
+        _env(2, "cli_stream", turn="", data={"type": "assistant", "message": {
+            "model": "m0", "content": [{"type": "text", "text": "早期的回答"}]}},
+            ts=_ms_of(T_ANS)),
+        _env(3, "cli_stream", turn="", data={"type": "system", "subtype": "status",
+                                             "status": "compacting"},
+             ts=_ms_of(T_CP) - 2000),
+        _env(4, "cli_stream", turn="", data={"type": "system", "subtype": "status",
+                                             "status": "requesting"},
+             ts=_ms_of(T_CP) + 2000),
+        _env(5, "turn_started", turn="t9", ts=_ms_of(T_CP) + 60000),
+        _env(6, "user_echo", turn="t9", data={"text": "压缩后的第一句"},
+             ts=_ms_of(T_CP) + 61000),
+        _env(7, "cli_stream", turn="t9", data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "text", "text": "压缩后的回答"}]}},
+            ts=_ms_of(T_CP) + 62000),
+        _env(8, "turn_complete", turn="t9", data={"duration_ms": 1000},
+             ts=_ms_of(T_CP) + 63000),
+    ]
+    # 场景二（对照）：日志的第一次回合开始早于压缩边界——状态翻回那一拍由日志
+    # 重放出线，转写里的压缩行在分界之后，合成不得再出一条
+    evs_b = [
+        _env(1, "turn_started", turn="t1", ts=_ms_of(T_OPEN) + 5000),
+        _env(2, "user_echo", turn="t1", data={"text": "日志里的提问"},
+             ts=_ms_of(T_OPEN) + 6000),
+        _env(3, "cli_stream", turn="t1", data={"type": "assistant", "message": {
+            "model": "m0", "content": [{"type": "text", "text": "日志里的回答"}]}},
+            ts=_ms_of(T_OPEN) + 7000),
+        _env(4, "cli_stream", turn="t1", data={"type": "system", "subtype": "status",
+                                               "status": "compacting"},
+             ts=_ms_of(T_CP) - 2000),
+        _env(5, "cli_stream", turn="t1", data={"type": "system", "subtype": "status",
+                                               "status": "requesting"},
+             ts=_ms_of(T_CP) + 2000),
+        _env(6, "turn_complete", turn="t1", data={"duration_ms": 2000},
+             ts=_ms_of(T_CP) + 3000),
+    ]
+
+    home = tempfile.mkdtemp(prefix="cp_splice_")
+    assert not os.path.abspath(home).lower().startswith("c:"), home
+    try:
+        _write_splice_transcript(home)
+        real_expand = os.path.expanduser
+
+        def _fake_expand(p):
+            return home if p == "~" else real_expand(p)
+
+        def _rebuild(sid, evs):
+            # 转写真源按 expanduser("~") 找：只在这一步把家指进假 home
+            with monkeypatch.context() as m:
+                m.setattr(os.path, "expanduser", _fake_expand)
+                feed = H.v4_main_feed(_splice_session(sid, evs))
+            H.v4_drop_session(sid)
+            return feed
+
+        def _assert_a():
+            a = _rebuild("__t_cp_splice_a__", evs_a)
+            assert _markers(a) == [("renew", MARK)], "这处压缩的分割线不是恰好一条"
+            # 行序钉死拼接：合成段（回合头+开场+早期回答+分割线）在前，
+            # 日志段（回合头+压缩后消息+回答）在后
+            assert [r["kind"] for r in a.snap["rows"]] == [
+                "turn_header", "user_input", "assistant_text", "marker",
+                "turn_header", "user_input", "assistant_text"]
+            users = [r["text"] for r in a.snap["rows"] if r["kind"] == "user_input"]
+            assert users == ["开场的问题", "压缩后的第一句"], "拼接少了历史段或日志段"
+            texts = [r["text"] for r in a.snap["rows"] if r["kind"] == "assistant_text"]
+            assert texts == ["早期的回答", "压缩后的回答"]
+
+        def _assert_b():
+            b = _rebuild("__t_cp_splice_b__", evs_b)
+            assert _markers(b) == [("renew", MARK)], "重放出线之外合成又出了一条"
+            assert [r["kind"] for r in b.snap["rows"]] == [
+                "turn_header", "user_input", "turn_header", "user_input",
+                "assistant_text", "marker"]
+            users = [r["text"] for r in b.snap["rows"] if r["kind"] == "user_input"]
+            assert users == ["开场的问题", "日志里的提问"]
+
+        _assert_a()
+        _assert_b()
+        # 对照一：拿掉转写合成的压缩线（合成段不再折出 renew 行）——
+        # 场景一的「恰好一条」翻红，证明那条线确由合成出
+        _orig_rows = H.RB._history_rows
+
+        def _no_renew(s, upto, head_events):
+            return [l for l in _orig_rows(s, upto, head_events)
+                    if l.get("role") != "renew"]
+
+        with monkeypatch.context() as m:
+            m.setattr(H.RB, "_history_rows", _no_renew)
+            _must_red(_assert_a)
+        # 对照二：让合成不管 upto（历史不再按分界截断）——对照场景里转写
+        # 合成会把日志已经重放出线的那处压缩再合成一遍，「恰好一条」翻红成两条
+        def _ignore_upto(s, upto, head_events):
+            return _orig_rows(s, None, head_events)
+
+        with monkeypatch.context() as m:
+            m.setattr(H.RB, "_history_rows", _ignore_upto)
+            _must_red(_assert_b)
+    finally:
+        shutil.rmtree(home, True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -606,7 +606,8 @@ RULES = (
 )
 # 合成数据是逐段照剧本生成的，数目要对得上剧本
 EXACT = (
-    ("正好 2823 行", lambda m: m["rows"] == 2823),
+    # 剧本的 6 处压缩各叠着两种机制：工程自己的续命事件一条线，加 CLI 压缩完成（compacting 翻回那一拍）落的一条线
+    ("正好 2829 行", lambda m: m["rows"] == 2829),
     ("正好 28 段", lambda m: m["segments"] == 28),
     ("13 个回合号、12 个回合头、6 条分割线", lambda m: (m["turns"], m["headers"], m["markers"]) == (13, 12, 6)),
     ("窗口里正好 22 个用户回合", lambda m: m["userTurns"] == 22),

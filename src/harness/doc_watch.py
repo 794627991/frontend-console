@@ -46,6 +46,11 @@ stream-json），文档一落盘就由这里发现并打开。AI 主动调 open_
 桌面 / 文档 / 下载，用户自己存的文件会被当成 AI 的产物打开。Office 锁文件、隐藏
 文件、构建输出目录（dist 等）也不算。
 
+**不算产出的目录**（注入的 exclude_dirs）：工程自己的保留目录。AI 浏览器的截图落在数据目录的
+`ai_browser` 目录下，每张都是新文件、工具返回的文本里带着它的路径——不排掉的话每截一次图就被当成
+「这次调用期间落盘的文档」打开（用户令「浏览器截图就不要AI自动打开了」）。落在这些目录下的路径
+从抽路径到扫目录都不成为候选；AI 要给人看就自己调 open_document（那一条路不经过这里）。
+
 候选必须存在、体积在面板上限内。UNC 写法（反斜杠双斜开头的主机共享路径）与设备名不碰。
 **映射的网络盘（盘符形态）照常核实**（用户令「无条件在旁边使用AI文件打开让用户看到」
 ——项目常就放在网络盘上，整个关掉等于那儿永远不自动打开）：只是访问它的那一下放到后台
@@ -411,10 +416,16 @@ _MSYS = re.compile(r"^/([A-Za-z])/(.*)$", re.S)
 _NON_ASCII_HEAD = re.compile(r"^[^\x00-\x7f]+")
 
 
+def _dir_key(d):
+    """目录的比较键：小写、绝对、以分隔符结尾（下面的路径拿它比前缀，目录本身也算在里面）。"""
+    k = os.path.normcase(os.path.abspath(d))
+    return k if k.endswith(os.sep) else k + os.sep
+
+
 class DocWatch:
     """一个会话一个。方法只在会话的事件线程与发消息线程里调，内部有锁。"""
 
-    def __init__(self, cwd, exts, image_exts, opener, now=time.time):
+    def __init__(self, cwd, exts, image_exts, opener, now=time.time, exclude_dirs=()):
         self._cwd = os.path.abspath(cwd or ".")
         self._exts = tuple(sorted(set(exts or ())))
         self._ext_set = frozenset(self._exts)
@@ -454,6 +465,8 @@ class DocWatch:
         self._patterns = _patterns(self._exts) if self._exts else ()
         # 用户主目录：会话目录就是它（新建会话不选项目时是这样）时不扫目录，见 _scan
         self._home = _user_home()
+        # 不算产出的目录（文件头的「不算产出的目录」）：比较键，见 _dir_key
+        self._excluded = tuple(sorted(_dir_key(x) for x in (exclude_dirs or ()) if x))
 
     # ---- 事件入口（HarnessSession 调）----
 
@@ -741,18 +754,26 @@ class DocWatch:
             return []
         # 映射的网络盘照常给出去：去不去 stat、等多久由 _fresh 管（_net_io）
         if os.path.isabs(raw):
-            return [os.path.normpath(raw)]
+            p = os.path.normpath(raw)
+            return [] if self._under_excluded(p) else [p]
         roots = [self._cwd] + list(bases or ())
         out, seen = [], set()
         for b in roots:
             p = os.path.normpath(os.path.join(b, raw))
-            if _net(p):
-                continue                           # 基准目录是 UNC：拼出来的也是，不碰
+            if _net(p) or self._under_excluded(p):
+                continue                           # 基准目录是 UNC：拼出来的也是，不碰；不算产出的目录也不碰
             k = os.path.normcase(p)
             if k not in seen:
                 seen.add(k)
                 out.append(p)
         return out
+
+    def _under_excluded(self, path):
+        """路径落在不算产出的目录之下（目录本身也算）。"""
+        if not self._excluded:
+            return False
+        k = _dir_key(path)
+        return any(k.startswith(x) for x in self._excluded)
 
     def _mtime(self, path):
         """文件存在、是普通文件、体积在面板上限内 → 修改时间；否则 None。"""
@@ -894,6 +915,8 @@ class DocWatch:
                     try:
                         name = e.name
                         if name.startswith("~$"):         # Office 打开文档时放的锁文件
+                            continue
+                        if self._under_excluded(e.path):  # 不算产出的目录与其下的文件
                             continue
                         if e.is_dir(follow_symlinks=False):
                             # 目录联接可能指向网络位置（单次 scandir 的连接超时不受

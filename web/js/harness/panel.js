@@ -317,6 +317,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       .then(j => {
         if (!j || !j.ok) return;
         _HG.agentModels = j.agents || {};
+        _HG.agentModelsInvalid = j.invalid || {};
         // 通用子代理（general-purpose / 无定义文件的 Task）的模型经会话 env 下发，
         // 不在 agents 映射里——单独存，段头「角色 · 模型」用它（用户实锤
         // 段头只有角色名，看不出子代理用的哪个模型）
@@ -328,7 +329,7 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
           const tb = _sub.tabs[t];
           if (!tb.model) {
             const ty = tb.type || ((_HG.agents || {})[t] || {}).type || '';
-            if (ty && _HG.agentModels[ty]) tb.model = _HG.agentModels[ty];
+            if (ty && _HG.agentModels[ty]) tb.model = _hgAgentModelFor(ty);
           }
         }
         renderSideStatus();              // 面板 C 区/详情卡的模型预显示跟随

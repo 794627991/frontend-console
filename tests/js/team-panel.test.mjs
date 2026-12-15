@@ -275,7 +275,7 @@ test('cardView：卡片上的标题、动作、时长、用量', () => {
 
   // 负责人卡：owner 名是 'lead'，没在干活就是空闲
   const lead = M.cardView({ name: 'lead', busy: false }, [{ status: 'in_progress', owner: 'lead', subject: '自己干' }],
-                          now, true, label);
+                          true, label);
   assert.equal(lead.state, 'free');
   assert.equal(lead.title, '自己干');
   assert.equal(lead.act, '空闲');
@@ -369,6 +369,17 @@ test('流水的一行与面板头部的一句话', () => {
   assert.equal(M.eventLine({ kind: 'complete', actor: 'worker#1', task: 'task-3', text: '做完了' }),
                'worker#1 任务 #3 完成了任务：做完了');
   assert.equal(M.eventLine({ kind: 'whatever', actor: 'x' }), 'x whatever', '不认识的种类原样给');
+  // 种类名恰好是对象原型上的键（toString 这类）：只有表里自己登记过的才算认得
+  for (const k of ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.equal(M.eventLine({ kind: k, actor: 'x' }), 'x ' + k, '原型链上的键不算认得：' + k);
+    assert.equal(M.eventLine({ kind: k, actor: 'system', text: '坏了' }), '系统 ' + k + '：坏了', '照不认识的种类办：' + k);
+  }
+  // 对照（变异）：换回 `in`，原型链上的东西被当成动作名画出来
+  const onChain = mutateSrc(PURE, 'Object.prototype.hasOwnProperty.call(EVENT_KIND, e.kind)', 'e.kind in EVENT_KIND');
+  for (const k of ['toString', 'constructor', 'valueOf', 'hasOwnProperty', '__proto__']) {
+    assert.notEqual(load(onChain).eventLine({ kind: k, actor: 'x' }), 'x ' + k, '拿掉自有键判定，' + k + ' 就被认成动作了');
+  }
+  assert.ok(String(load(onChain).eventLine({ kind: 'toString', actor: 'x' })).includes('function toString'));
   assert.equal(M.eventLine(null), '');
   // 岗位就位 / 没就位成：后端给的 text 已经是完整的一句话（「审核」岗已就位），前面不再接动作
   assert.equal(M.eventLine({ kind: 'muster', actor: 'system', text: '「审核」岗已就位' }), '系统 「审核」岗已就位');

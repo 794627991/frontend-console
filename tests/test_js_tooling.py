@@ -750,6 +750,14 @@ NODE_TEST_FILES = [
     # 子（stop 类、提示、aria-disabled）、图标与 data-hg-*；置灰的样式、槽不占盒子；底部一行里没有活动条（早已看不见，
     # 随元素与定时器一起删）。接线读源码钉住，每条带变异对照；真实页面上的点击在超大会话探针的实时趟里
     "tests/js/composer.test.mjs",
+    # AI 浏览器的页面内脚本（src/harness/ai_browser_refs.py 的 *_FN、ai_browser.py 的 _SELECT_FN）：从 Python 源码里切出
+    # 来，在手写的最小假 DOM 上真跑——快照的引用号 / 层级 / 压平 / 不可见跳过 / 状态 / 名字的次序 / 角色推断，可操作性
+    # 检查的各项判定与遮挡描述，按角色加名字重找、聚焦、勾选状态、能不能输、等条件、键盘探针、下拉框选项。每条带变异对照
+    "tests/js/ai-browser-refs.test.mjs",
+    # AI 浏览器按会话分流（用户实测「并行会话开起AI浏览器，在本会话弹出来了」）：别的会话发起的 open / op
+    # 只建后台态的舞台，不切页、不在当前会话的分屏里建面板；当前会话的照旧展开，帧不带会话号（后端认不出
+    # 发起者）的照旧。从真实源码里切出来真跑，带变异对照
+    "tests/js/ai-browser-session.test.mjs",
 ]
 
 

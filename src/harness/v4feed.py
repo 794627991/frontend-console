@@ -37,6 +37,7 @@ import uuid
 
 from . import v4proto as P
 from .bridges import TEAM_NOTE_PREFIX
+from .transcript import COMPACT_MARK_TEXT
 
 log = logging.getLogger(__name__)
 
@@ -1037,6 +1038,35 @@ class V4Feed(object):
         self._turn_rows[turn] = rid
         return d, rid
 
+    def _compact_status_deltas(self, status, ts, seq):
+        """CLI 的压缩状态帧（system/status）→ 状态补丁；压缩完成时另落一条分割线。
+
+        状态进 A 区——每个会话一份投影，天然隔离；前端据它置压缩提示与起点时刻。
+
+        CLI 自己的压缩（自动压缩、/compact）在流里只留下这两帧状态：压缩完的摘要是一条字符串正文的
+        user 消息，不落行。这里不落分割线的话，这一段历史里就没有「压缩发生过」的痕迹——切走再切回、
+        刷新之后重放，都看不到（用户实测「压缩的分割，切会话就看不到」）。换代重建时日志开始之前的那段
+        历史由转写合成，分割线来自转写里的压缩摘要行；从日志重放的这一段靠这里——分界落在回合起点上，
+        同一段历史只走一边，不会出两条。"""
+        ds = []
+        if status == "compacting" and not self.snap["state"].get("compacting"):
+            self.snap["state"]["compacting"] = True
+            self.snap["state"]["compactT0"] = ts or int(ts) or 0
+            # 压缩开始：压缩前的上下文读数作废（下一次请求带来新读数）。
+            # 与 session._track_ctx_usage 同步——后端两处读数同一口径。
+            # 清零后要推一帧：快照里的 tps 是推帧时合并进去的副本，只改
+            # _tps 不推，前端拿到的还是压缩前的读数
+            self._tps["ctxLive"] = 0
+            ds.append(P.d_state({"compacting": True,
+                                 "compactT0": ts or 0}))
+            ds.append(P.d_state({"tps": dict(self._tps)}))
+        elif status != "compacting" and self.snap["state"].get("compacting"):
+            self.snap["state"]["compacting"] = False
+            ds.append(P.d_state({"compacting": False}))
+            d, _ = self._row("", "marker", ts, seq, mkind="renew", text=COMPACT_MARK_TEXT)
+            ds.append(d)
+        return ds
+
     def _reduce_cli(self, data, turn, ts, seq):
         """CLI stream-json 事件 → deltas。"""
         ds = []
@@ -1125,21 +1155,7 @@ class V4Feed(object):
             # 投影天然隔离，前端 bridge 消费置 _HG.compacting/compactT0
             # 并驱动压缩线
             if data.get("subtype") == "status":
-                _st = data.get("status") or ""
-                if _st == "compacting" and not self.snap["state"].get("compacting"):
-                    self.snap["state"]["compacting"] = True
-                    self.snap["state"]["compactT0"] = ts or int(ts) or 0
-                    # 压缩开始：压缩前的上下文读数作废（下一次请求带来新读数）。
-                    # 与 session._track_ctx_usage 同步——后端两处读数同一口径。
-                    # 清零后要推一帧：快照里的 tps 是推帧时合并进去的副本，只改
-                    # _tps 不推，前端拿到的还是压缩前的读数
-                    self._tps["ctxLive"] = 0
-                    ds.append(P.d_state({"compacting": True,
-                                         "compactT0": ts or 0}))
-                    ds.append(P.d_state({"tps": dict(self._tps)}))
-                elif _st != "compacting" and self.snap["state"].get("compacting"):
-                    self.snap["state"]["compacting"] = False
-                    ds.append(P.d_state({"compacting": False}))
+                ds.extend(self._compact_status_deltas(data.get("status") or "", ts, seq))
             m = data.get("message")
             if not isinstance(m, dict):
                 m = {}
@@ -1508,6 +1524,54 @@ class V4Feed(object):
     # ------------------------------------------------------------------
     # 子代理 jsonl 行归约（watcher 增量与 hydrate 共用）
     # ------------------------------------------------------------------
+    def _sub_new_round(self, content, ts, ds):
+        """这条 user 行是不是续派的新一轮的起点：上一轮已结稿、行里带文本（按「没有 tool_result 块」判会漏
+        文本与 tool_result 混合的行）、时刻不早于上一轮定稿（同毫秒续派也算）。是就复位结稿状态——不复位的话
+        续派后的任何重建都会立刻定稿新轮头（「已工作 0s」），后续的行也落进已定稿的轮；
+        快照与看门狗重订阅还会带着旧的 done 和旧结论回放，进行中的新轮被定稿、旧结论顶上来。
+        结稿状态**只在这里复位**：别处再写一处只看 done、不看时刻的，早于定稿时刻的行就会把
+        已经结束的代理翻回进行中（比如进程被结束后才读到的、它生前写下的最后一行）。"""
+        st = self.snap["state"]
+        if not st.get("done") or ts < int(st.get("_doneAt") or 0):
+            return False
+        if not _txt(content).strip():
+            return False
+        st["done"] = False
+        st["final"] = ""
+        st["err"] = False
+        st.pop("_doneAt", None)
+        ds.append(P.d_state({"done": False, "final": "", "err": False}))
+        return True
+
+    def _sub_api_error(self, m, ts, ds):
+        """API 出错时 CLI 写进转写的合成行（isApiErrorMessage）：这一轮到此为止，后面不会有结论行——
+        当场结稿、记为出错（用户实测「已经失败的子代理还一直显示工作中（停不下来）」）。只认这个标志：
+        模型名是 <synthetic> 的行不都是出错，「No response requested.」那种占位行没有它，不算。"""
+        text = _txt(m.get("content")).strip()
+        st = self.snap["state"]
+        st["done"] = True
+        st["_doneAt"] = ts
+        st["final"] = (text or "API 请求出错")[:8000]
+        st["err"] = True
+        ds.append(P.d_state({"done": True, "final": st["final"], "err": True}))
+
+    def finish_stopped(self, reason):
+        """会话的进程结束了，这个子代理还没结稿（转写里没有它的结论行）：推一条合成终态。调用方不持锁
+        （本方法自己拿 self._lock）。定稿时刻取现在：此后才到达的、早于这一刻的 user 行不会被当成续派的新一轮（见
+        _sub_new_round）——进程重拉之后的续派行晚于它，照常复位。"""
+        with self._lock:
+            st = self.snap["state"]
+            if st.get("done"):
+                return False
+            st["done"] = True
+            st["_doneAt"] = int(time.time() * 1000)
+            st["err"] = True
+            st["final"] = reason
+            ds = [P.d_state({"done": True, "final": reason, "err": True})]
+            P.apply_deltas(self.snap, ds, self._ix)
+            self._commit(0, ds)         # 合成的终态不占真实序号
+        return True
+
     def feed_jsonl_line(self, obj, hydrate=False):
         """CLI 转写 jsonl 单行（dict）→ deltas 入子投影。返回是否消费。"""
         if not isinstance(obj, dict):
@@ -1571,19 +1635,12 @@ class V4Feed(object):
                 # 续派的新一轮起点：user 行、**含文本块**（按「无 tool_result
                 # 块」判会漏 text+tool_result 混合块）、且 ts 不早于定稿时刻
                 # （同毫秒续派也算，用 >=）。
-                _prev_done_at = int(self.snap["state"].get("_doneAt") or 0)
-                _is_new_round = False
-                if typ == "user" and self.snap["state"].get("done") \
-                        and ts >= _prev_done_at:
-                    _is_new_round = bool(_txt(content).strip())
-                if _is_new_round:
-                    self.snap["state"]["done"] = False
-                    self.snap["state"]["final"] = ""
-                    self.snap["state"]["err"] = False
-                    self.snap["state"].pop("_doneAt", None)
-                    ds.append(P.d_state({"done": False, "final": "",
-                                         "err": False}))
+                if typ == "user":
+                    self._sub_new_round(content, ts, ds)
                 if typ == "assistant":
+                    # 出错的合成行照样落成一行正文（窗格里看得到错在哪），只是先结稿
+                    if obj.get("isApiErrorMessage"):
+                        self._sub_api_error(m, ts, ds)
                     model = m.get("model") or ""
                     for b in blocks:
                         if not isinstance(b, dict):
@@ -1637,17 +1694,6 @@ class V4Feed(object):
                     # 不进行流（否则 pane 多一轮+结论双份）
                     if t and not t.startswith("<") \
                             and not t.startswith("[handback-send-enforce]"):
-                        # 轮界复位：上一轮 result/handback 已置 state.done/final，
-                        # 续派新轮的 user 行到达=新轮开始，状态必须复位——
-                        # 不复位则快照/看门狗重订阅携陈旧 done+旧 final 回放，
-                        # 前端 _subFinish 把进行中的新轮定稿+旧结论顶上（用户
-                        # 实锤「上一轮结论被当本轮结论，本轮还在跑却显示已工作」）
-                        if self.snap["state"].get("done"):
-                            self.snap["state"]["done"] = False
-                            self.snap["state"]["final"] = ""
-                            self.snap["state"]["err"] = False
-                            ds.append(P.d_state({"done": False, "final": "",
-                                                 "err": False}))
                         d, _ = self._row("s", "user_input", ts, seq, text=t[:1200])
                         ds.append(d)
                     for b in blocks:
@@ -1952,8 +1998,7 @@ class V4Feed(object):
             # 21=V3 窗 20 轮+1（多 1 轮做前端 start>0 归档条判定锚）。
             # tail 出参（用户实测「打开子代理卡顿」）：子 feed 大子会话 21
             # 回合窗仍全量下发，前端渲染完又裁回 220 行＝白干——子 topic 由
-            # routes 传 tail=220（与前端时间线上限 _subTlCap 同值），主流不传
-            # 维持回合窗唯一裁剪。
+            # routes 传 tail=220，主流不传维持回合窗唯一裁剪。
             _w = P.wire_snapshot(self.snap, tail_turns=tail_turns, tail=tail,
                                  since_row=since_row, last_rows=last_rows)
             # 任何裁剪（行数尾窗/回合窗）都不得丢 user_input 轮次锚点（用户

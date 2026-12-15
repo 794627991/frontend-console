@@ -46,7 +46,7 @@
   "run": 293
  },
  "tests/test_ai_browser.py": {
-  "test_cross_component_contract_literals": 270
+  "test_cross_component_contract_literals": 267
  },
  "tests/test_fcpk.py": {
   "main": 213

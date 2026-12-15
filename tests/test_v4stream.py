@@ -486,6 +486,28 @@ def _deltas_handed(rec):
             for frames in rec.batches]
 
 
+def test_reader_finishing_after_an_unexpected_death_also_finishes_the_child_feeds(box, tmp_path, monkeypatch):
+    """进程意外死亡（崩溃、被外部结束）不走 kill_proc：读线程收尾时它派出的子代理同样全停了——没结稿的
+    子投影在这里结稿（用户实测「已经失败的子代理还一直显示工作中」），且在宣告进程已死之前。只认当代
+    读线程：旧进程的残帧收尾（读的过程中进程已经换新）不许把新进程的子代理结稿。"""
+    seen, cur = [], {}
+    monkeypatch.setattr(H, "v4_sub_finish_all", lambda sid, reason=H.SUB_ORPHAN_FINAL:
+                        seen.append((sid, cur["s"].alive)) or 0)
+    rows = _loop_rows()                                    # 没有结果帧：回合进行中进程就死了
+    s, rec = _loop_session(tmp_path, monkeypatch, rows)
+    cur["s"] = s
+    s._reader_loop()
+    assert seen == [("st-loop", True)], "意外死亡：读线程收尾时结稿，结稿在先、宣告进程已死在后"
+    assert ("emit", "exit") in rec.order and s.alive is False
+    # 旧读线程：读到一半进程已经被换新（kill + revive 之后旧线程才排空残帧）——不结稿
+    s2, _rec2 = _loop_session(tmp_path, monkeypatch, rows)
+    cur["s"] = s2
+    s2._proc = types.SimpleNamespace(stdout=_Script(rows, lambda: setattr(s2, "_proc", object())),
+                                    stderr=io.BytesIO(b""), poll=lambda: 0)
+    s2._reader_loop()
+    assert seen == [("st-loop", True)], "旧读线程的残帧收尾：新进程的子代理还在跑，不许结稿"
+
+
 def test_reader_flushes_streamed_frames_before_the_final_frame(box, tmp_path, monkeypatch):
     """定稿帧不许抢在自己的流式帧前面；流式帧不进事件日志；定稿的助手消息带着各块的
     起止毫秒。"""

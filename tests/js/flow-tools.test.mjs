@@ -112,6 +112,20 @@ test('出错的命令：行标红、行尾写「执行失败」、输出那一�
   assert.ok(rowHtml(w, item, bad).includes('<span class="fl-tstate" title="' + 'e'.repeat(600) + '">'), '对照自己失效了：不截时悬停是全文');
 });
 
+test('命令行有描述：行上写描述（普通文字的样式），悬停是命令；点开的详情体里命令照写', async (t) => {
+  watchErrors(t);
+  const w = world(doneTurn([BASH(2, 'success', { input: { command: 'npm test', description: '跑一遍测试' } })]), RUNNING);
+  const item = toolOf(w.units()[0], 'Bash');
+  const html = rowHtml(w, item);
+  assert.ok(html.includes('<span class="fl-ttitle" title="npm test">跑一遍测试</span>'), '行上是描述，悬停是命令');
+  assert.equal(html.includes('>npm test</span>'), false, '行上不露整条命令');
+  w.vm.mem.tools.set(item.row.rowId, true);
+  assert.ok(rowHtml(w, item).includes('<pre class="fl-tout">npm test</pre>'), '点开的详情体里命令照写');
+  // 对照：正文不看「普通文字」的标记，描述按命令的等宽样式画（描述本身认不认的对照在 flow-model 的 toolBrief 用例里）
+  const mono = await mutantOf('harness/flow/work.js', 'b.plain ? b.clip ? "fl-ttitle" : "fl-tsub" : "fl-ttext"', '"fl-ttext"');
+  assert.ok(rowHtml(w, item, mono).includes('<span class="fl-ttext" title="npm test">跑一遍测试</span>'), '对照自己失效了：样式没变回等宽');
+});
+
 test('没归到三类里的工具：详情体是入参（原样）加输出；入参还没到齐当空的，不抛', async (t) => {
   watchErrors(t);
   const MCP = (id, input, extra) => tool(id, 'mcp__serial__send_burst', 'success', input, Object.assign({ output: 'sent' }, extra));

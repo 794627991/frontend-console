@@ -52,7 +52,8 @@ export function paintUsage(store, patch, isSub) {
   }
   var _rr = _hgDrawCtxRing;
   if (_rr && _HG.ctxRing) {
-    // ctxLive=0（网关不给 assistant usage）时回落上一帧环值
+    // ctxLive=0（网关不给 assistant usage）时回落上一帧环值。画的是实时读数就标成实时链给的：
+    // 忙时轮询只升不降，管的就是这个数（见 fx.js 的 _hgCtxPoll）
     var _tru = live > 0 ? live : _HG.ctxRing.used;
     // 真值锚同样要过同一阈值：live=0 时取的是上一帧的环值，若那帧已被
     // 累计口径污染过，这里会把坏值一直当锚传下去
@@ -62,7 +63,7 @@ export function paintUsage(store, patch, isSub) {
     // est 只在容量卡下方以旁注显示。分母未知时它写回的是 { used: 0, max: 0 }：
     // 真值不留在一个没有分母的环里——容量卡、下一拍真值锚都会拿那个值去算，
     // 画出假的 100% 红条
-    try { _rr(_tru, _HG.ctxRing.max); } catch (e) {}
+    try { _rr(_tru, _HG.ctxRing.max, live > 0); } catch (e) {}
   }
 }
 

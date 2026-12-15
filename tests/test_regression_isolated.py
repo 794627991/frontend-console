@@ -739,6 +739,8 @@ def test_live_script_follows_the_feed_rules():
     assert out[6][2]["patch"] == {"busy": False, "held": False}
     # 压缩开始、结束
     assert out[7][0]["patch"]["compacting"] is True and out[7][0]["patch"]["compactT0"] >= t0
+    # 剧本是探针自己拼的补丁，不过产品的出帧函数：产品在压缩结束那一拍还会落一条「上下文已压缩」的
+    # 分界记号（v4feed 的出帧测试管那条），剧本里没有
     assert out[8] == [{"op": "state.updated", "patch": {"compacting": False}}]
     # 再续派一次，然后会话在别处被打断：没人做本地收尾，后端的退出痕迹行到了
     t3 = bp.LIVE_TURNS[2]

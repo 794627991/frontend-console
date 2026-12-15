@@ -194,6 +194,22 @@ test('进行中的段收成一行：工具在跑——头上「正在执行 + �
   const read = mk([tool(1, 'Bash', 'success', { command: 'npm test' }), tool(2, 'Read', 'running', { file_path: '/p/b.py' })]);
   assert.deepEqual(words(segHead(read)[2]), [['fl-segword', '正在读取']], '读文件的词');
   assert.ok(segHead(read)[2].includes('<span class="fl-segdetail fl-ttext" title="/p/b.py">b.py</span>'), '读文件的头里是文件名');
+  // 这条命令模型写过描述：头里跟着的是描述，按普通文字的样式画（同工具行），悬停是命令
+  const said = mk([tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(2, 'Bash', 'running', { command: 'npm test', description: '跑一遍测试' })]);
+  assert.ok(said.includes('<span class="fl-segdetail fl-ttitle" title="npm test">跑一遍测试</span>'), '头里跟着描述，不按命令的等宽样式画');
+});
+
+test('对照：进行中的段头不认「这是普通文字」——描述又按命令的等宽样式画', async (t) => {
+  watchErrors(t);
+  const w = world([head('running'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }),
+    tool(2, 'Bash', 'running', { command: 'npm test', description: '跑一遍测试' })], RUNNING);
+  const su = w.units()[0];
+  const seg = segOf(su);
+  assert.ok(strip(draw(w.ctx, work.WorkSeg, { seg, unit: su })).includes('<span class="fl-segdetail fl-ttitle" title="npm test">跑一遍测试</span>'));
+  const bad = await mutantOf('harness/flow/work.js', '"fl-ttitle" : "fl-ttext"', '"fl-ttext" : "fl-ttext"');
+  assert.ok(strip(draw(w.ctx, bad.WorkSeg, { seg, unit: su })).includes('<span class="fl-segdetail fl-ttext" title="npm test">跑一遍测试</span>'),
+    '对照自己失效了：样式没变回等宽');
 });
 
 test('进行中的段：思考正流出——头上「正在思考 + 此刻想到的那一行」，类别词扫光', (t) => {
@@ -229,21 +245,31 @@ test('做完的段头写这一段的汇总（只列不为零的；修改按去�
   assert.equal(sum(mk('success', [think(1, '先想', false), think(2, '再想', false), said(3, '好')])), '思考');
 });
 
-test('出过事的回合例外：过程摊开给人看，头写「已停止」「执行出错」；被停的回合里流到一半的思考不再写「正在思考」', async (t) => {
+test('被停的回合过程也收起（用户拍板「停止时，会话的全部执行过程都展开了，不要展开」）：收进「已工作」、点开之后头写「已停止」；出错的回合过程摊开给人看、头写「执行出错」；被停的回合里流到一半的思考不再写「正在思考」', async (t) => {
   watchErrors(t);
   const mk = (state, extra) => world([head(state, extra), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), think(2, '想了一半', true),
     R('t', 'marker', T0 + 3000, { mkind: 'interrupted', text: '已中断回复' })]);
   const stopped = mk('cancelled');
   const su = stopped.units()[0];
   const sh = strip(turnHtml(stopped));
-  const [, cls, inner] = segHead(sh);
-  assert.equal(cls, 'fl-seg', '被停的回合：过程摊开（没有 closed）');
-  assert.deepEqual(words(inner), [['fl-segword', '已停止 · 已查阅 1 项']]);
+  assert.ok(sh.includes('<div class="fl-hist closed" data-fl-hist="t"><button type="button" class="fl-seghead fl-histhead" data-fl-histhead="t">'
+    + '<span class="fl-segword">已工作</span>'), '被停的回合：过程收进「已工作」，只有一行头');
+  assert.equal((sh.match(/ class="fl-seg[ "]/g) || []).length, 0, '过程段一个都没摊在外面');
   assert.equal((sh.match(/正在思考/g) || []).length, 0, '流到一半的思考不写正在思考');
-  assert.ok(sh.includes('<span class="fl-thword">思考</span>'), '写定稿的说法');
+  // 点开「已工作」：过程段在里面、自己还收着，头上的状态词写明停在那儿
+  stopped.vm.mem.hist.set('t', true);
+  const opened = strip(turnHtml(stopped));
+  const [, cls, inner] = segHead(opened);
+  assert.equal(cls, 'fl-seg closed', '「已工作」摊开之后过程段自己还是收着的');
+  assert.deepEqual(words(inner), [['fl-segword', '已停止 · 已查阅 1 项']]);
+  // 摊开的过程里，流到一半的那一行写定稿的说法
+  const flat = strip(draw(stopped.ctx, work.WorkSeg, { seg: segOf(su), unit: su }));
+  assert.equal((flat.match(/正在思考/g) || []).length, 0, '流到一半的思考不写正在思考');
+  assert.ok(flat.includes('<span class="fl-segword">已停止 · 已查阅 1 项</span>'),
+    '过程段的头写「已停止」加这一段的汇总（回合不在跑了，就不写正在思考）、不带扫光');
   const tail = su.tail[0];
-  assert.ok(sh.endsWith('<div class="fl-mark stop" data-row="r' + tail.rowId + '" title="已中断回复"><span>已停止</span></div></section>'),
-    '回合尾上有痕迹行（原文留着给悬停看）');
+  assert.ok(opened.endsWith('<div class="fl-mark stop" data-row="r' + tail.rowId + '" title="已中断回复"><span>已停止</span></div></section>'),
+    '回合尾上有痕迹行（原文留着给悬停看）——收着的时候也在');
   const failed = world([head('error'), ask('看看'), tool(1, 'Read', 'success', { file_path: '/p/a.py' }), tool(2, 'Bash', 'error', { command: 'x' })]);
   const fh = strip(turnHtml(failed));
   assert.deepEqual(words(segHead(fh)[2]), [['fl-segword', '执行出错 · 已查阅 1 项，已执行 1 命令']]);

@@ -2058,6 +2058,41 @@ def harness_mcp_list():
     return jsonify({"ok": True, "output": out.strip()})
 
 
+# ---- 内部通道：主进程 → worker ----
+
+# 拉起 worker 时主进程注入本进程环境变量的内部密钥（worker_app._spawn_cmd）；文档域那条反向通道
+# （worker → 主进程，/api/doc/page/bridge）用的是同一把钥匙。名字与比对不借文档域的函数：会话引擎在
+# worker 进程，文档域的模块在 worker 里默认不加载，域间直接导入是守卫不许新增的
+_INTERNAL_SECRET_ENV = "FC_INTERNAL_SECRET"
+
+
+def _internal_ok(given):
+    """主进程 → 本进程的内部通道鉴权：对上面那把密钥（常数时间比较）。
+    没注入、头不对，一律拒。"""
+    import hmac
+    want = os.environ.get(_INTERNAL_SECRET_ENV, "")
+    if not want or not isinstance(given, str):
+        return False
+    try:
+        return hmac.compare_digest(want.encode("utf-8"), given.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+
+
+@harness_bp.route("/internal/caller_sid", methods=["GET"])
+def api_internal_caller_sid():
+    """主进程 → worker 的内部通道：AI 浏览器的操作端点在主进程（视图、截图都在那头），会话表在这个
+    进程里。主进程认「这次操作是哪个会话的 AI 发起的」，本进程的表里查不到时，把 MCP 进程报来的
+    父进程链（?pids=300,200,100）交给这里查。拉起 worker 时注入的密钥鉴权（请求头 X-FC-Internal，
+    与 /api/doc/page/bridge 的反方向通道同一把钥匙）；每次现查——会话的进程号随时在换，不缓存。
+    认不出回空串。"""
+    if not _internal_ok(request.headers.get("X-FC-Internal") or ""):
+        return jsonify({"ok": False, "err": "内部通道拒绝"}), 403
+    from .proc_tree import sid_in_chain
+    pids = [int(x) for x in str(request.args.get("pids") or "").split(",") if x.strip().isdigit()]
+    return jsonify({"ok": True, "sid": sid_in_chain(pids)})
+
+
 # ---- harness_version ----
 
 
@@ -2208,6 +2243,10 @@ def harness_set_subagent_model():
     return jsonify(resp)
 
 
+# 定义文件的 frontmatter 里 CLI 自己认的模型别名（映射到环境里的档位模型、或跟主会话）——不算「不在方案表里」
+_AGENT_MODEL_ALIASES = frozenset(("sonnet", "opus", "haiku", "inherit"))
+
+
 @harness_bp.route("/agent_models")
 def harness_agent_models():
     """子代理类型 → 模型名映射。扫 ~/.claude/agents/*.md 的
@@ -2250,6 +2289,7 @@ def harness_agent_models():
     # 前端，段头「角色 · 模型」用它（用户实锤：段头只有角色名）。
     # prof 的取法与 /subagent_model 相同：带 sid 按那个会话实际注入的方案。
     generic = ""
+    prof_b = None          # 下面两段各自兜异常：第一段抛了，第二段也要有这个名字可读
     try:
         from src.harness import launch_cfg as _lc_g
         _sid_b = str(request.args.get("sid") or "").strip()
@@ -2264,7 +2304,21 @@ def harness_agent_models():
                 str(_lc_g._snapshot_env(prof_b).get("CLAUDE_CODE_SUBAGENT_MODEL") or "").strip()
     except Exception:
         pass
-    return jsonify({"ok": True, "agents": agents, "generic": generic})
+    # 定义文件里写了模型、这个名字却不在该会话方案的模型表里（也不是 CLI 认的档位别名）：CLI 派这个
+    # 子代理时直接拿它去派、不经方案表，上游多半不认识，派出去就失败（用户实测「审计子代理模型不对、
+    # 无法使用」）。单列出来给前端标警示；agents 照旧带原名
+    invalid = {}
+    try:
+        from src.harness import model_table as _mt
+        _ids = [str(x.get("id") or "") for x in _mt.profile_models(prof_b)] if prof_b is not None else []
+        for _n, _m in agents.items():
+            if _m.lower() in _AGENT_MODEL_ALIASES:
+                continue
+            if not any(_mt.same_model(_m, k) for k in _ids):
+                invalid[_n] = _m
+    except Exception:
+        pass
+    return jsonify({"ok": True, "agents": agents, "generic": generic, "invalid": invalid})
 
 
 @harness_bp.route("/skills")

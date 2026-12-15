@@ -510,9 +510,9 @@ test('对话页关掉时侧栏的状态复位：搜索词清掉、成员 tab 条
   assert.ok(!/try \{|_subReset\(|if \(/.test(seg), '这一段只该有赋值：这里要把它切出来真跑');
   // 真跑那几行：把状态摆成「带着上一个会话的东西」，跑完必须都回初值
   const dirtyState = () => ({ dirty: true, busy: true, actStart: 5, teamMember: true, teamBtn: {}, mcpOn: {}, narrow: 2, quote: {}, memberTag: {},
-    teamTabs: [{ sid: 'L' }], sideKw: '旧词', agentModels: {}, dyn: {}, todos: {}, agents: {}, skills: {}, models: {} });
+    teamTabs: [{ sid: 'L' }], sideKw: '旧词', agentModels: {}, agentModelsInvalid: {}, dyn: {}, todos: {}, agents: {}, skills: {}, models: {} });
   const clean = { dirty: false, busy: false, actStart: 0, teamMember: false, teamBtn: null, mcpOn: null, narrow: 0, quote: null, memberTag: null,
-    teamTabs: [], sideKw: '', agentModels: null, dyn: null, todos: null, agents: null, skills: null, models: null };
+    teamTabs: [], sideKw: '', agentModels: null, agentModelsInvalid: null, dyn: null, todos: null, agents: null, skills: null, models: null };
   const HG = dirtyState();
   new Function('_HG', seg)(HG);
   assert.deepEqual(HG, clean, '全部回初值');
@@ -521,6 +521,7 @@ test('对话页关掉时侧栏的状态复位：搜索词清掉、成员 tab 条
     ['搜索词没清', "  _HG.teamTabs = []; _HG.sideKw = '';   // 成员 tab 条等下一次列表刷新重算；搜索框随页面重建，上一次搜的字不筛下一次的列表\n", ''],
     ['成员 tab 条没清', "_HG.teamTabs = []; _HG.sideKw = '';", "_HG.sideKw = '';"],
     ['成员说明复位成空串', '_HG.memberTag = null;', "_HG.memberTag = '';"],
+    ['表外模型的名单没清', "  _HG.agentModelsInvalid = null;\n", ''],
   ]) {
     const g = dirtyState();
     new Function('_HG', spoil(seg, from, to))(g);

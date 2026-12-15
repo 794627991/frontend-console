@@ -41,12 +41,24 @@ const hasNot = (s, needle) => assert.ok(!s.includes(needle), '画出来的卡里
 const between = (s, a, b) => { const i = s.indexOf(a), j = s.indexOf(b); assert.ok(i >= 0 && j > i, a + ' 排在 ' + b + ' 之前'); };
 /** 渲染层的对照：改坏一处 items.jsx 的源码，走产品用的那个转译器（与 tools/web-build/build.mjs 同一个取法、同一组参数）。 */
 const esbuild = await (await import(pathToFileURL(path.join(projectRoot, 'tools', 'web-build', 'esbuild.mjs')).href)).loadEsbuild(projectRoot);
+const transpileItems = async (src) => {
+  const { code } = await esbuild.transform(src,
+    { loader: 'jsx', jsx: 'automatic', format: 'esm', target: 'es2024', charset: 'utf8', sourcefile: 'items.jsx' });
+  return loadSource(code + '\n// ' + Math.random() + '\n', 'harness/flow/items.js');
+};
 const badItems = async (from, to) => {
   const src = fs.readFileSync(path.join(projectRoot, 'web/js/harness/flow/items.jsx'), 'utf8').replace(/\r\n/g, '\n');
   assert.ok(src.includes(from), '变异没有命中：' + from.slice(0, 60));
-  const { code } = await esbuild.transform(src.replace(from, to),
-    { loader: 'jsx', jsx: 'automatic', format: 'esm', target: 'es2024', charset: 'utf8', sourcefile: 'items.jsx' });
-  return loadSource(code + '\n// ' + Math.random() + '\n', 'harness/flow/items.js');
+  return transpileItems(src.replace(from, to));
+};
+/** 一次叠多处变异（「有答复但 Markdown 画不出来」在真源码上现形不了，要拿渲染失败与判据写法一起摆）。 */
+const badItemsAll = async (pairs) => {
+  let src = fs.readFileSync(path.join(projectRoot, 'web/js/harness/flow/items.jsx'), 'utf8').replace(/\r\n/g, '\n');
+  for (const [from, to] of pairs) {
+    assert.ok(src.includes(from), '变异没有命中：' + from.slice(0, 60));
+    src = src.replace(from, to);
+  }
+  return transpileItems(src);
 };
 
 // ---------------------------------------------------------------- 视图算法
@@ -170,6 +182,29 @@ test('回显卡：成员名、「答复了用户」、正文经 Markdown（与�
   const bad = html(w, 'team_reply', noMd);
   hasNot(bad, 'fl-md');
   has(bad, '<div class="fl-tcbody">**PASS**</div>');
+});
+
+test('Markdown 画不出来：有答复的照纯文本画答复原文，不误报「没有文字答复」；真没有的才写那句', async (t) => {
+  watchErrors(t);
+  const w = world(turn(replyRow({ text: '**PASS** 有答复' })));
+  // 「有答复但渲染失败」在真源码上现形不了（替身渲染器永远画得出来）：变异让 safeMd 空手而回——
+  // 渲染器抛错与画出一片空白都归到它给空串这一个口
+  const fail = await badItemsAll([["return String(renderMd(body) || '').trim();", 'throw 0;']]);
+  const s = html(w, 'team_reply', fail);
+  has(s, '<div class="fl-tcbody">**PASS** 有答复</div>', '画不出来照纯文本画成员的答复原文');
+  hasNot(s, '这一轮没有文字答复');
+  hasNot(s, 'fl-md');
+  // 「真没有答复」的（答复是空白）仍然写那一句：渲染失败不动这个判据
+  const none = html(world(turn(replyRow({ text: '  ', member: '', msid: '' }))), 'team_reply', fail);
+  has(none, '<div class="fl-tcbody">（这一轮没有文字答复）</div>');
+  // 对照：判据改回缺陷写法（没画出 Markdown 就算没有答复），渲染失败时有答复的成员被写成固定文案、原文丢了
+  const blind = await badItemsAll([
+    ["return String(renderMd(body) || '').trim();", 'throw 0;'],
+    ["{reply && v.empty ? '（这一轮没有文字答复）' : v.body}", "{!html ? '（这一轮没有文字答复）' : v.body}"],
+  ]);
+  const wrong = html(w, 'team_reply', blind);
+  hasNot(wrong, '**PASS** 有答复');
+  has(wrong, '<div class="fl-tcbody">（这一轮没有文字答复）</div>', '变异体：有答复也被误报成没有');
 });
 
 test('名字、原因、正文、会话号里的标记都成文字：卡上不许带进标签', async (t) => {

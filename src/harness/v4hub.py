@@ -404,6 +404,7 @@ def v4_sub_feed(sid, agent_key, hydrate_paths=None, acquire=False):
                 _hit = p          # 产出过行的候选：整文件已被消费
                 break           # 产出行即权威候选
     if _hit:
+        _finish_if_orphaned(feed, sid)     # 重建出来还「在跑」的，先看派它的进程还在不在
         # 命中文件已整读（用户实测「打开子代理卡顿」）——offset 直推
         # 文件尾，订阅时刻对账（push_paths_once）零重读（每开一次 pane 都
         # 归零全量重读的话是 MB 级转写+逐行解析）。未产出候选不标，
@@ -445,6 +446,47 @@ def v4_drop_sub(sid, agent_key=None):
                     _sub_feeds.pop(k, None)
         else:
             _sub_feeds.pop((sid, agent_key), None)
+
+
+# 会话进程结束时，还没结稿的子代理的合成结论（v4_sub_finish_all）
+SUB_ORPHAN_FINAL = "（会话进程已结束，没有收到这个子代理的结论）"
+
+
+def _finish_if_orphaned(feed, sid):
+    """子投影冷建出来，它还没结稿，而派它的那个进程已经不在了：当场结稿。进程结束时推的合成结论只在
+    内存里——子投影被回收之后、或工具重启之后再点开，是从转写重建的，不补这一下又是「工作中」。
+    属于已经不在的进程：会话眼下没有进程；或转写最后一行早于当前进程的启动时刻（上一代进程派的。
+    同一毫秒算本代：进程先起来才派得出）。当前进程派的、确实还在跑的不动；进程在跑却拿不到启动
+    时刻的也没有依据，不动。返回是否结稿了。"""
+    if feed.snap["state"].get("done"):
+        return False
+    with _sessions_lock:
+        s = _sessions.get(sid)
+    if s is not None and getattr(s, "alive", False):
+        started = int(getattr(s, "_proc_started_ms", 0) or 0)
+        if not started:
+            return False
+        rows = feed.snap["rows"]
+        last = int((rows[-1].get("at") if rows else 0) or 0)
+        if not last or last >= started:
+            return False
+    return bool(feed.finish_stopped(SUB_ORPHAN_FINAL))
+
+
+def v4_sub_finish_all(sid, reason=SUB_ORPHAN_FINAL):
+    """会话的进程结束了：它派出的子代理随之全部停下，转写里不会再有它们的结论行。还没结稿的
+    子投影各推一条合成终态，开着这个窗格的人当场看到它停了（用户实测「已经失败的子代理还一直
+    显示工作中（停不下来）」）。返回结稿了几份。"""
+    n = 0
+    with _lock:
+        feeds = [fd for k, fd in list(_sub_feeds.items()) if k[0] == sid]
+    for fd in feeds:
+        try:
+            if fd.finish_stopped(reason):
+                n += 1
+        except Exception:
+            log.exception("子代理结稿失败 %s", sid)
+    return n
 
 
 def v4_main_has(sid):

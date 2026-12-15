@@ -165,8 +165,11 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
   // 圆环的数据：界面按它画环（composer/foot.jsx），面板的上下文行跟着走。分母未知（applyModel 作废旧分母后
   // 等 /ctx）时两个数都归 0、不画百分比——退回按名字猜的 256K 顶上去，settings 500K 会话的 400K 会画成
   // 100% 红条，且实时链会把这个假分母当 ctxRing.max 继续用
-  function _hgDrawCtxRing(used, ctxMax) {
-    _HG.ctxRing = ctxMax > 0 ? { used: used, max: ctxMax } : { used: 0, max: 0 };
+  // fromLive：这个数是不是实时链给的（投影里的实时读数）。忙时轮询只升不降，为的是不去动实时链画上去的数；
+  // 不是实时链给的数（切回来时恢复的记忆、实时读数清零后的回落）才由轮询的真值顶上
+  function _hgDrawCtxRing(used, ctxMax, fromLive) {
+    _HG.ctxRing = ctxMax > 0 ? { used: used, max: ctxMax, live: !!fromLive }
+                             : { used: 0, max: 0, live: !!fromLive };
     _hgDynDirty();   // 面板：上下文行跟随
   }
   // 圆环的节点由组件建：宿主把它交进来（卸载时交回 null）。容量卡的悬浮与定位认这个节点；交回 null 时
@@ -305,7 +308,7 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
         // 不能继续画压缩前的旧值（用户实测 708K 残留）
         if (!(j.used > 0)) {
           if (j.compacted) {
-            _hgDrawCtxRing(0, cw, '上下文已压缩 · 首轮回复后统计');
+            _hgDrawCtxRing(0, cw);
             // 落账：否则侧栏胶囊/详情仍按记忆显示压缩前的百分比
             _hgCtxSave(sid, 0, cw, j.badMax, j.model || '');
           } else {
@@ -332,6 +335,9 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
         // 律性回落再涨（跳变观感）。busy 只做数据面更新不动画：分母校正
         // （含 settings 级 window）+ 真值锚单调刷新（jsonl usage 可能比
         // ctxLive 新）+ 记忆；空闲期照旧 renderCtxRing 画环落准。
+        // 单调只管实时链画上去的数。环上的数不是实时链给的——切回来时恢复的记忆、实时读数清零后的
+        // 回落——后端这一拍的真值直接顶上：后台压缩过的话它比记忆小（用户实测「切到会话a，上下文一直
+        // 显示86%」），只升不降就把它钉在压缩前
         if (_HG.busy) {
           const cur = _HG.ctxRing || { used: 0, max: win || _HG_CTX_FALLBACK };
           const max = (win && win !== cur.max) ? win : cur.max;
@@ -339,10 +345,13 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
           // settings 500K + 合法 600K 会被写成 120% 并落进记忆。
           // 判断链路仍需要兜底值，但落账只传真权威 j.badMax（0 = 沿用记忆）
           const bad = (j.badMax > 0) ? j.badMax : (win || _HG_CTX_FALLBACK);
-          const used = (j.used <= bad && j.used > (cur.used || 0)) ? j.used : cur.used;
+          const fromLive = !!cur.live;
+          const take = j.used <= bad && (!fromLive || j.used > (cur.used || 0));
+          const used = take ? j.used : cur.used;
           _hgCtxSave(sid, used, win || max, j.badMax > 0 ? j.badMax : 0, j.model || '', j.usedSource || '');
-          // busy 期也要把圆环换到新真值上。估值（liveToks）不参与，圆环口径与容量卡、胶囊一致
-          _hgDrawCtxRing(used, max);
+          // busy 期也要把圆环换到新真值上。估值（liveToks）不参与，圆环口径与容量卡、胶囊一致。
+          // 没换数的时候「实时链给的」这个标记跟着留下，下一拍才认得出环上的数还是实时链的
+          _hgDrawCtxRing(used, max, !take && fromLive);
           return;
         }
         renderCtxRing({ usage: { input_tokens: j.used },

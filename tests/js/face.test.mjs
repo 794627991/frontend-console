@@ -145,3 +145,14 @@ test('卸载时停掉：这张脸别再动了', () => {
     faceStop(faceNode('reviewer', 'done', ctx()));         // 本来就不动的：不出错
   } finally { mock.reset(); }
 });
+
+test('头像交给 React 的对象必须是同一个引用（否则每次重渲染都重写 innerHTML，把 paintFace 写的机身色抹掉、脸变黑）', () => {
+  const src = fs.readFileSync(path.join(projectRoot, 'web/js/harness/flow/items.jsx'), 'utf8').replace(/\r\n/g, '\n');
+  const built = fs.readFileSync(path.join(projectRoot, 'web/js/harness/flow/items.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.ok(src.includes('const FACE_HTML_OBJ = { __html: FACE_HTML };'), '源里：模块级的常量对象');
+  assert.equal((src.match(/dangerouslySetInnerHTML=\{\{ __html: FACE_HTML \}\}/g) || []).length, 0, '源里：不再内联新对象');
+  assert.ok(src.includes('dangerouslySetInnerHTML={FACE_HTML_OBJ}'), '源里：Face 用的是那个常量');
+  assert.ok(built.includes('dangerouslySetInnerHTML: FACE_HTML_OBJ'), '转译产物里：Face 用的是那个常量');
+  assert.equal((built.match(/__html: FACE_HTML\b/g) || []).length, 1, '转译产物里：整个模块只在一处造这个对象');
+  // 真正的行为（重渲染之后 svg 上的机身色还在）要真浏览器里看：这里钉的是写法——写法一改回内联对象就红
+});

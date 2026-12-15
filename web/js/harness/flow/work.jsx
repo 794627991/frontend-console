@@ -119,7 +119,7 @@ function ThinkBody({ open, text }) {
 }
 
 // 段头此刻写什么（照 ZCode：进行中与做完了都是一行，用户拍板「无论是正在进行态，还是定格态，都是一样」）：
-// 进行中跟最新的一条走——正在思考 + 此刻想到的那一行、正在执行 + 命令；做完了是这一段的汇总
+// 进行中跟最新的一条走——正在思考 + 此刻想到的那一行、正在执行 + 命令（模型写过描述的写描述）；做完了是这一段的汇总
 function headState(seg, unit) {
   const live = unit.running ? segLive(seg) : null;
   if (live && live.kind === 'think') {
@@ -127,7 +127,8 @@ function headState(seg, unit) {
   }
   if (live) {
     const b = toolBrief(live.item.row);
-    return { kind: 'tool', icon: _hToolIcon(live.item.row.tool), word: b.word, flow: false, text: b.text || '', title: b.title || '' };
+    return { kind: 'tool', icon: _hToolIcon(live.item.row.tool), word: b.word, flow: false, text: b.text || '', title: b.title || '',
+      plain: !!b.plain };
   }
   return { kind: 'sum', icon: icoSvg(summaryIcon(seg)), word: workSummary(seg, unit), flow: false };
 }
@@ -157,7 +158,8 @@ export const WorkSeg = memo(function WorkSeg({ seg, unit }) {
             {h.line ? <ThinkSummary line={h.line} signal={signal} still={still} /> : null}
           </span>
         ) : h.kind === 'tool' ? (
-          <span className="fl-segdetail fl-ttext" hidden={!h.text} title={h.title || undefined}>{h.text}</span>
+          // 写的是命令、路径用等宽小字；模型给这条命令写过描述时写的是描述——普通文字的样式（同工具行）
+          <span className={'fl-segdetail ' + (h.plain ? 'fl-ttitle' : 'fl-ttext')} hidden={!h.text} title={h.title || undefined}>{h.text}</span>
         ) : (
           <span className="fl-segdetail" hidden />
         )}

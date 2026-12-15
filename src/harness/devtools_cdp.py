@@ -18,9 +18,11 @@ target 列表里（9223 是旧 WebView2 控件形态的遗留端口，仅作回�
   --remote-debugging-port=9222）。端口仅绑
   127.0.0.1。网页 tab 另有 9223（见 web_tabs）。
 """
+import collections
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
 
@@ -468,5 +470,196 @@ def eval_on(cs, js_expression, timeout=10.0, max_len=4000, context_id=None):
     if len(out) > max_len:
         out = out[:max_len] + "\n…（已截断，全长 %d 字符）" % len(out)
     return out
+
+
+class CdpLive(object):
+    """常驻 CDP WS 会话：接收线程常驻，响应按 id 交给等待者，事件进有界队列。
+
+    与 CdpSession 的分工：那边一次一条命令、用完即弃，给 devtools 面板与回归探针
+    这种偶发调用；这边连接跨操作保留——AI 浏览器每个动作都要发好几条命令，每次
+    重新握手、重新 enable 是白花的往返，控制台与网络事件也只有常驻连接才收得全。
+    send 可多线程并发（各等各的 id）；连接断了，所有等待者立刻抛 CdpError。
+    CDP 的响应与事件在同一连接上交错到达，所以任何时刻只能有一个线程在收——
+    就是这里常驻的接收线程，别的线程只等结果。"""
+
+    _EVENT_MAX = 600
+
+    def __init__(self, cdp_port, target_id, timeout=3.0, on_event=None):
+        """on_event(msg)：每条事件到达时在接收线程里被调一次（它抛异常不影响收发）；
+        不传就只能靠 next_event / drain 事后取。"""
+        _guard_caller("CdpLive", cdp_port)
+        self._ws_mod = _load_ws()
+        self._cdp_port = cdp_port
+        self._target_id = target_id
+        self._timeout = timeout
+        self._on_event = on_event
+        self._ws = None
+        self._mid = 0
+        self._pending = {}                   # id → [结果 dict 或 None, CdpError 或 None]
+        self._events = collections.deque(maxlen=self._EVENT_MAX)
+        self._cv = threading.Condition()     # 管 _pending 与 _closed
+        self._ev_cv = threading.Condition()  # 管 _events
+        self._send_lock = threading.Lock()   # websocket-client 的 send 不是线程安全的
+        self._closed = False
+        self._thread = None
+
+    def __enter__(self):
+        ws_mod = self._ws_mod
+        try:
+            self._ws = ws_mod.create_connection(
+                "ws://127.0.0.1:%d/devtools/page/%s" % (self._cdp_port, self._target_id),
+                timeout=self._timeout, suppress_origin=True)
+        except ws_mod.WebSocketBadStatusException as e:
+            raise CdpError("WS 握手被拒 (%s)——页面可能刚刷新（target 已换），"
+                           "直接重试即可" % e)
+        except Exception as e:
+            raise CdpError("WS 连接失败: %r——页面可能刚刷新，直接重试即可" % e)
+        self._thread = threading.Thread(target=self._recv_loop, name="cdp-live", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+    @property
+    def closed(self):
+        with self._cv:
+            return self._closed
+
+    def close(self):
+        with self._cv:
+            self._closed = True
+            self._fail_all()
+            self._cv.notify_all()
+        with self._ev_cv:
+            self._ev_cv.notify_all()
+        try:
+            if self._ws is not None:
+                self._ws.close()
+        except Exception:
+            pass
+
+    def _fail_all(self):
+        # 调用方持有 _cv
+        for mid in self._pending:
+            self._pending[mid] = (None, CdpError("连接已断开——页面可能刚刷新，直接重试即可"))
+
+    def _recv_loop(self):
+        ws_mod = self._ws_mod
+        ws = self._ws
+        while True:
+            try:
+                ws.settimeout(0.5)
+                raw = ws.recv()
+            except ws_mod.WebSocketTimeoutException:
+                with self._cv:
+                    if self._closed:
+                        return
+                continue
+            except Exception:
+                break
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            if msg.get("id") is not None and not msg.get("method"):
+                self._land(msg)
+            elif msg.get("method"):
+                with self._ev_cv:
+                    self._events.append(msg)
+                    self._ev_cv.notify_all()
+                if self._on_event is not None:
+                    try:
+                        self._on_event(msg)
+                    except Exception:
+                        pass
+        with self._cv:
+            if not self._closed:
+                self._closed = True
+                self._fail_all()
+            self._cv.notify_all()
+
+    def _land(self, msg):
+        mid = msg["id"]
+        err = None
+        res = None
+        if msg.get("error"):
+            err = CdpError("CDP 错误: %s" % json.dumps(
+                msg["error"], ensure_ascii=False)[:300], code="expr")
+        else:
+            res = msg.get("result") or {}
+        with self._cv:
+            if mid in self._pending:
+                self._pending[mid] = (res, err)
+            self._cv.notify_all()
+
+    def send(self, method, params=None, timeout=10.0):
+        """同步命令：发 method 等匹配 id 的响应，返回 result dict。
+        超时 / 断连 / 协议错误抛 CdpError（文案与 CdpSession 同口径）。"""
+        with self._send_lock:
+            with self._cv:
+                if self._closed or self._ws is None:
+                    raise CdpError("WS 未连接")
+                self._mid += 1
+                mid = self._mid
+                self._pending[mid] = [None, None]
+            try:
+                self._ws.send(json.dumps({"id": mid, "method": method,
+                                          "params": params or {}}))
+            except Exception as e:
+                with self._cv:
+                    self._pending.pop(mid, None)
+                raise CdpError("WS 发送失败: %r——页面可能刚刷新，直接重试即可" % e)
+        deadline = time.time() + timeout
+        with self._cv:
+            while True:
+                slot = self._pending.get(mid)
+                if slot is not None and (slot[1] is not None or slot[0] is not None):
+                    del self._pending[mid]
+                    if slot[1] is not None:
+                        raise slot[1]
+                    return slot[0]
+                remain = deadline - time.time()
+                if remain <= 0:
+                    # 迟到的响应没人等了：登记一并撤掉，到了直接丢
+                    self._pending.pop(mid, None)
+                    raise CdpError("页面无响应（%s 超时 %.0fs）——可能导航中或忙，"
+                                   "重试或先截图看状态" % (method, timeout))
+                self._cv.wait(remain)
+
+    def fire(self, method, params=None):
+        """只发不等：回执到了没人接，直接丢。给「同一个动作里连着发几条输入事件」用——
+        中间几条的回执没有信息，等它们只是白等；要确认动作已处理，等最后一条（用 send）。"""
+        with self._send_lock:
+            if self._closed or self._ws is None:
+                raise CdpError("WS 未连接")
+            self._mid += 1
+            try:
+                self._ws.send(json.dumps({"id": self._mid, "method": method,
+                                          "params": params or {}}))
+            except Exception as e:
+                raise CdpError("WS 发送失败: %r——页面可能刚刷新，直接重试即可" % e)
+
+    def next_event(self, timeout=0.0):
+        """取一条事件（没有就等，最多 timeout 秒）；队列空且等满返回 None。"""
+        deadline = time.time() + timeout
+        with self._ev_cv:
+            while True:
+                if self._events:
+                    return self._events.popleft()
+                remain = deadline - time.time()
+                if remain <= 0 or self._closed:
+                    return None
+                self._ev_cv.wait(remain)
+
+    def drain(self):
+        """把队列里现有的事件一次取空（不等待）。"""
+        with self._ev_cv:
+            out = list(self._events)
+            self._events.clear()
+            return out
 
 

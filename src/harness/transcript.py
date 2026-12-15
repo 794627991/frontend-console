@@ -31,6 +31,8 @@ def renew_turn_text(rounds):
 # 写的只有保活提示卡（_notice_log_append）；旧会话的审计卡还在里面，回放时照旧
 # 读出（只读兼容，不再有代码产生它们）。
 _NOTICE_LOG_MAX = 512 * 1024
+# 压缩分割线的文案：转写回放与实时流落的是同一句（v4feed 在 CLI 压缩完成时也落这一行）
+COMPACT_MARK_TEXT = "上下文已压缩（/compact 摘要已并入模型记忆）"
 # 旧审计续发消息的句式前缀：只用于回放时跳过那些 user 行（警示卡由本文件回放，出两份
 # 就是双卡）。用户手打「[审计]」开头的普通消息不命中这个更长的前缀，照常出 user 行
 _AUDIT_MSG_PREFIX = "[审计] 本回合检测到:"
@@ -247,7 +249,7 @@ def transcript_for(s):
                     # 摘要已并入模型上下文（续命记忆），UI 只留一行标记不渲染原文。
                     if o.get("isCompactSummary"):
                         lines.append({"role": "renew",
-                                      "text": "上下文已压缩（/compact 摘要已并入模型记忆）",
+                                      "text": COMPACT_MARK_TEXT,
                                       "ts": o.get("timestamp") or ""})
                         continue
                     msg = o.get("message") or {}

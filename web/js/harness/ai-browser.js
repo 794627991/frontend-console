@@ -15,7 +15,10 @@
 // 见 _stageHost。
 //
 // 数据流（对端：后端 src/harness/ai_browser.py、壳 electron/main.js 的 AI 浏览器段）：
-//   后端 ─ui_action: ai_browser_open→ open()：切到 AI 会话页、展开分屏、建舞台；
+//   后端 ─ui_action: ai_browser_open→ open(sid)：切到 AI 会话页、展开分屏、建舞台；
+//     帧上带发起会话的会话号——发起的不是当前会话（并行会话、团队成员的 AI 在用浏览器）
+//     时只建后台态的舞台，不切页、不在别人的分屏里展开（用户实测「并行会话开起AI浏览器，
+//     在本会话弹出来了」）；认不出是谁发起的（帧不带会话号）照旧；
 //   切回这个会话 → subpane._subRestoreForSession 按登记调 restore()：重建面板（切会话
 //   时被清场清掉的那块占位框），舞台还在就对齐回去；
 //   webview dom-ready → fcShell.aiBrowserAttach(wcId) → 壳取 CDP targetId 报后端登记；
@@ -33,6 +36,7 @@
 import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
 import { onUiAction } from '../core/sense.js';
+import { _HG } from './base.js';
 import { _sub, _subActivate, _subShow, _subTabsPaint, _subPseudoOnRebuild } from './subpane.js';
 import { buildClaudeHarnessTab } from './main.js';
 const AIBR_TID = '__aibr__';
@@ -377,12 +381,26 @@ function _saveView() {
     body: JSON.stringify({ aibr_view: v }) }).catch(() => {});
 }
 
-function open() {
+// 这次操作是不是当前会话的 AI 发起的。帧不带会话号（后端认不出）算「是」——照旧处理。当前没有会话
+// （停在欢迎页）时带会话号的都是别的会话的：欢迎页上没有「用户正在对话的 AI」，只建后台舞台、不切页
+function _fromOther(sid) {
+  return !!(sid && sid !== _HG.sid);
+}
+
+function open(sid) {
   if (!(shell.available && shell.has('aiBrowserAttach'))) return;   // 非壳形态
   // 上次网页视图崩溃后自动重载没能救回来（crashed 没被 dom-ready 复位）：节点还在
   // 但已是死的，_ensureStage 见节点在就不重建——先拆掉，给 AI 一个新视图
   if (_S.stage && _S.crashed) _teardownStage();
   _ensureStage();
+  // 别的会话的 AI 在用浏览器：舞台建在后台态（近乎透明、不吃鼠标，操作与截图照常），不切页、
+  // 不在用户正看着的那个会话的分屏里展开（用户实测「并行会话开起AI浏览器，在本会话弹出来了」）
+  if (_fromOther(sid)) {
+    _attach(true);                    // 后端重启过登记表时会再要一次：重新登记是幂等的
+    _queueSync();
+    _touchReap();
+    return;
+  }
   // 用户拍板：AI 一开始操作就自动展开。没停在 AI 会话页就切过去（没有就建）
   try { buildClaudeHarnessTab({}); } catch (_) {}
   // 逐步兜底：面板创建失败不能连累后面的展开与同步（调用方 sense.js 的 SSE
@@ -620,12 +638,16 @@ function _ripple(x, y) {
 function op(d) {
   if (!d) return;
   // 展开请求可能丢在 SSE 断线期间：指示帧来了、舞台却不在，就自己展开
-  if (!_S.stage) open();
+  if (!_S.stage) open(d.sid);
   if (!_S.stage) return;
-  try { _ensurePane(); } catch (e) { console.warn('[ai-browser] 面板创建失败', e); }   // 面板可能被清场（切会话）
+  // 面板（分屏里的占位框、状态条）只建在发起的那个会话上：别的会话发起的操作，不往用户
+  // 正看着的分屏里添一个「AI 浏览器」标签
+  if (!_fromOther(d.sid)) {
+    try { _ensurePane(); } catch (e) { console.warn('[ai-browser] 面板创建失败', e); }   // 面板可能被清场（切会话）
+  }
   const x = Number(d.x), y = Number(d.y);
   if (d.x != null && d.y != null && isFinite(x) && isFinite(y)) {
-    // 光标先平滑移过去：后端发完这条 0.3s 后才发真实鼠标事件（看得见「移过去、再点」）
+    // 光标移到落点；输入事件紧跟着这条帧就发（两者之间没有固定的间隔）
     // 坐标是网页视口坐标（与 fx 层同一坐标系，缩放由 fx 的 transform 统一处理）；
     // scale(--aibr-ik) 把被 fx 缩小掉的箭头大小补回来
     _S.cursor.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(var(--aibr-ik, 1))';
@@ -641,11 +663,15 @@ function op(d) {
   else if (d.op === 'type') msg = '向 ' + label + ' 输入：' + text;
   else if (d.op === 'press') msg = '按键 ' + text;
   else if (d.op === 'eval') msg = '执行脚本：' + text;
-  else if (d.op === 'dom') msg = '查找元素 ' + text;
   else if (d.op === 'screenshot') msg = '截图' + text;
   else if (d.op === 'wait') msg = '等待 ' + text;
   else if (d.op === 'console') msg = '读取控制台';
   else if (d.op === 'network') msg = '查看网络请求' + (text ? '：' + text : '');
+  else if (d.op === 'snapshot') msg = '读取页面结构';
+  else if (d.op === 'hover') msg = '悬停 ' + label;
+  else if (d.op === 'scroll') msg = label ? '滚动到 ' + label : '滚动页面';
+  else if (d.op === 'select') msg = '选择 ' + text;
+  else if (d.op === 'drag') msg = '拖动元素';   // 拖动的帧只带坐标：后端没取起点的名字
   else if (d.op === 'download') msg = text;   // 下载：后端给的是整句（开始 / 完成 / 取消 / 失败）
   _status(msg || '操作中…', true);
   // 后端把离屏检测的警告放在 d.note（eval 成功但元素不可见）或 d.offscreen
@@ -679,7 +705,7 @@ const AI_BR = { open, op, restore, state, reapMs: AIBR_REAP_MS };
 // 后端 src/harness/ai_browser.py 推来的两条指令——
 // 展开分屏 / 操作指示（光标、点击涟漪、状态条）——登记到指令总线
 // （core/sense.js）
-onUiAction('ai_browser_open', () => { if (AI_BR) AI_BR.open(); });
+onUiAction('ai_browser_open', (it) => { if (AI_BR) AI_BR.open(it && it.sid); });
 onUiAction('ai_browser_op', (it) => { if (AI_BR) AI_BR.op(it); });
 
 export { AI_BR };

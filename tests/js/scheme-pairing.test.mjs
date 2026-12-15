@@ -14,6 +14,9 @@
 //   · 子代理段头的模型名取哪一份（base._hgAgentModelFor / _agentTitle）——通用子代理
 //     （没有定义文件的那一类）的模型经会话 env 下发，不在定义文件映射里，是单独一份；
 //     后端一半在 tests/test_subagent_model_panel.py（/agent_models 的 generic）
+//   · 定义文件里写了方案模型表之外模型名的子代理（用户实测「审计子代理模型不对、无法使用」）：
+//     /agent_models 把这类名字单列进 invalid，前端照显示、后面标「（不可用）」；面板拉取时
+//     存下 invalid 并回填已开的标签
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -150,4 +153,69 @@ test('接线：通用子代理的模型由面板数据存进来；预显示经�
   assert.match(pre, /return _hgAgentModelFor\(type\);/);
   assert.match(BASE, /Agent:\s+\{[^\n]*title: _agentTitle,/);
   assert.match(BASE, /Task:\s+\{[^\n]*title: _agentTitle,/);
+});
+
+test('定义文件里写了方案模型表之外模型名的子代理：名字照显示、后面标「（不可用）」', () => {
+  const f = loadWith(MODEL_FOR, '_hgAgentModelFor', {
+    agentModels: { 'code-reviewer': 'kimi-k2.6', 'old-agent': 'sonnet-3.5' },
+    agentModelsInvalid: { 'old-agent': 1 },
+    agentModelsGeneric: 'glm-5.3',
+  });
+  assert.equal(f('code-reviewer'), 'kimi-k2.6', '方案表内的不带标记');
+  assert.equal(f('old-agent'), 'sonnet-3.5（不可用）',
+    '表外的照显示——看得出定义里写的是什么——后面标上「不可用」：CLI 拿它直接去派、不经方案表，派出去多半失败');
+  assert.equal(f('Task'), 'glm-5.3', '通用子代理的模型经会话 env 下发，不在定义文件那套里：不标');
+  assert.equal(f('Explore'), '', '没模型的照旧是空：空名字没处标');
+  const none = loadWith(MODEL_FOR, '_hgAgentModelFor', { agentModels: { a: 'm' } });
+  assert.equal(none('a'), 'm', 'invalid 还没下发（undefined）时谁都不标');
+  // 变异对照：后缀拿掉——表外的名字看不出派不出去
+  const bad = MODEL_FOR.replace("? '（不可用）' : ''", "? '' : ''");
+  assert.notEqual(bad, MODEL_FOR, '变异没有命中');
+  const g = loadWith(bad, '_hgAgentModelFor',
+    { agentModels: { 'old-agent': 'sonnet-3.5' }, agentModelsInvalid: { 'old-agent': 1 } });
+  assert.equal(g('old-agent'), 'sonnet-3.5', '变异体：表外的名字不带标记');
+});
+
+test('接线：面板拉 /agent_models 时存下 invalid；缓存晚到时已开的标签经 _hgAgentModelFor 回填（带标记）', async () => {
+  const FETCH = cutFn(PANEL, 'function _hgAgentModelsFetch()');
+  const mk = (hg, tabs, reply, fetchSrc = FETCH) => {
+    const painted = [];
+    const ctx = { _HG: hg, HgState: { get: () => false, set: () => {} },
+      fetch: () => Promise.resolve({ json: async () => reply }),
+      _sub: { tabs }, renderSideStatus: () => painted.push('side'), _subTabsPaint: () => painted.push('tabs') };
+    vm.runInNewContext(MODEL_FOR + '\n' + fetchSrc + '\nthis.f = _hgAgentModelsFetch;', ctx);
+    return { painted, go: () => ctx.f() };
+  };
+  const REPLY = { ok: true,
+    agents: { 'code-reviewer': 'kimi-k2.6', 'old-agent': 'sonnet-3.5' },
+    invalid: { 'old-agent': 1 }, generic: 'glm-5.3' };
+  const hg = { sid: 's1', agentModels: null, agentModelsInvalid: null, agentModelsGeneric: null };
+  const tabs = { t1: { type: 'old-agent', model: '' }, t2: { type: 'code-reviewer', model: '实跑的模型' } };
+  const r = mk(hg, tabs, REPLY);
+  r.go();
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual([hg.agentModels, hg.agentModelsInvalid, hg.agentModelsGeneric],
+    [{ 'code-reviewer': 'kimi-k2.6', 'old-agent': 'sonnet-3.5' }, { 'old-agent': 1 }, 'glm-5.3'],
+    '三份都存下：invalid 单列（该会话方案模型表之外的名字）');
+  assert.equal(tabs.t1.model, 'sonnet-3.5（不可用）', '缓存晚到：空着的标签回填，表外的带着标记');
+  assert.equal(tabs.t2.model, '实跑的模型', '实跑 model 到达的条目不动，仍以实跑为准');
+  assert.deepEqual(r.painted, ['side', 'tabs'], '面板与已开标签跟着重画');
+  // 变异对照一：invalid 不存——表外的名字看起来可用
+  const noSave = FETCH.replace('_HG.agentModelsInvalid = j.invalid || {};', '_HG.agentModelsInvalid = {};');
+  assert.notEqual(noSave, FETCH, '变异一没有命中');
+  const hg2 = { sid: 's1', agentModels: null, agentModelsInvalid: null, agentModelsGeneric: null };
+  const tabs2 = { t1: { type: 'old-agent', model: '' } };
+  mk(hg2, tabs2, REPLY, noSave).go();
+  await new Promise((res) => setImmediate(res));
+  // 那个空 {} 在 vm 上下文里求值，原型与测试这边不同：按内容比
+  assert.equal(JSON.stringify(hg2.agentModelsInvalid), '{}', '变异体：invalid 丢了');
+  assert.equal(tabs2.t1.model, 'sonnet-3.5', '变异体：回填的名字不带标记');
+  // 变异对照二：回填不走 _hgAgentModelFor——后缀在回填这一步丢了
+  const noFor = FETCH.replace('tb.model = _hgAgentModelFor(ty);', 'tb.model = _HG.agentModels[ty];');
+  assert.notEqual(noFor, FETCH, '变异二没有命中');
+  const hg3 = { sid: 's1', agentModels: null, agentModelsInvalid: null, agentModelsGeneric: null };
+  const tabs3 = { t1: { type: 'old-agent', model: '' } };
+  mk(hg3, tabs3, REPLY, noFor).go();
+  await new Promise((res) => setImmediate(res));
+  assert.equal(tabs3.t1.model, 'sonnet-3.5', '变异体：回填的模型名丢了标记');
 });
