@@ -504,7 +504,7 @@ function chatRig(text, atts, opts) {
     ensureSession: () => o.session(),
     _hgHistAppend: (sid, t) => { hist.push(t); },
     setBusy: (v) => { hg.busy = v; },
-    V4Main: { newCmd: () => 'c1', markPending() {} }, endThinking() {}, _hgRollbackTurn() {},
+    V4Main: { newCmd: () => 'c1', markPending() {} }, _hgRollbackTurn() {},
     queuePush: (item) => { queued.push(item); }, refreshSessions() {},
     attsUploading: () => false, attsUploaded: () => Promise.resolve(),
     clearAtts: () => { hg.atts = []; },

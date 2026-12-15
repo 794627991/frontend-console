@@ -15,6 +15,7 @@ import vm from 'node:vm';
 import { install } from './helpers/minidom.mjs';
 import { flowRig, mutantOf, watchErrors } from './helpers/flow-rig.mjs';
 import { projectRoot } from './helpers/load-web.mjs';
+import { mutant } from './helpers/async-rig.mjs';
 
 const ROOT = projectRoot;
 const MAIN = fs.readFileSync(path.join(ROOT, 'web/js/harness/main.js'), 'utf8').replace(/\r\n/g, '\n');
@@ -142,11 +143,11 @@ function openAll(w) {
 
 // ---- 把委托的源码放进另一个上下文 ----
 
-/** 宿主选择器那两行原样注入（可以在注入前换掉），周边换成记录调用的假实现。 */
+/** 宿主选择器那两行与消息动作那段原样注入（可以在注入前换掉——变异对照用），周边换成记录调用的假实现。 */
 function delegate(flowEl, over) {
   const log = { copy: [], lightbox: [], resend: [], queue: [], banners: [], called: [] };
   const input = { value: '', style: {}, scrollHeight: 40, focus() {} };
-  const HG = { readonly: false, busy: false, sid: 's1', sessions: [], atts: [] };
+  const HG = { busy: false, sid: 's1', sessions: [], atts: [] };
   const spy = (name) => (...a) => { log.called.push([name, a]); };
   const ctx = vm.createContext({
     console, Promise, JSON, Math, String, parseInt,
@@ -168,7 +169,7 @@ function delegate(flowEl, over) {
   });
   const userLine = over && over.MSG_USER ? "const _MSG_USER = '" + over.MSG_USER + "';" : HOST_USER;
   const asstLine = over && over.MSG_ASST ? "const _MSG_ASST = '" + over.MSG_ASST + "';" : HOST_ASST;
-  vm.runInContext([userLine, asstLine, ASST_BODY, ACT, CLICK,
+  vm.runInContext([userLine, asstLine, ASST_BODY, over && over.ACT ? over.ACT : ACT, CLICK,
     'async function rewindOf(e) {\n' + REWIND_SRC + '\n  return [host, anchor];\n}',
     'this.act = _hgMsgAct; this.click = _hgFlowClick; this.rewind = rewindOf;'].join('\n'), ctx);
   const ev = (n) => ({ target: n, stopPropagation() {}, preventDefault() {} });
@@ -220,14 +221,33 @@ test('用户消息上的复制 / 重新发送 / 编辑后重发、附件图片�
   lost.act(byClass(acts, '.h-ucopy'));
   await tick();
   lost.act(byClass(acts, '.h-resend'));
-  assert.deepEqual([lost.log.copy, lost.log.resend], [[''], [{ text: '', images: [], files: [], again: true }]],
-    '变异体：找不到宿主，读不到原文与附件');
+  assert.deepEqual([lost.log.copy, lost.log.resend], [[], [{ text: '', images: [], files: [], again: true }]],
+    '变异体：找不到宿主，复制没有文字可复制（不动）、重发读不到原文与附件');
   // 对照：气泡不带发送原文——复制退化成拿渲染后的文字，重发把一句空话发出去
   const bad = await mutantOf('harness/flow/items.js', '"data-rtext": text,', '"data-rtext": "",');
   const bare = parse(draw(w.ctx, bad.UserBubble, { row: w.units()[0].user }));
   const b = delegate(bare);
   b.act(byClass(bare.querySelector('.fl-user').querySelector(':scope > .fl-acts'), '.h-resend'));
   assert.deepEqual(b.log.resend, [{ text: '', images: ['D:/docs/a.png'], files: ['D:/docs/b.pdf'], again: true }], '对照自己失效了：原文还在');
+});
+
+test('只发了图片的消息：点复制不动——剪贴板不清空，按钮不亮勾', async (t) => {
+  watchErrors(t);
+  const rows = [DONE('t1'), R('t1', 'user_input', T0 + 10, { text: '', images: ['D:/docs/a.png'] })];
+  const box = parse(turnHtml(world(rows)));
+  const user = box.querySelector('.fl-user');
+  const copyBtn = byClass(user.querySelector(':scope > .fl-acts'), '.h-ucopy');
+  assert.deepEqual([user.querySelector('.fl-bubble') === null, user.textContent.trim()], [true, ''],
+    '前提：这一行没有气泡、也没有文字（图片片上只有缩略图，文件名在 title 上）');
+  const a = delegate(box);
+  a.act(copyBtn);
+  await tick();
+  assert.deepEqual([a.log.copy.length, copyBtn.textContent === '✓'], [0, false], '没有文字可复制：不调剪贴板、不亮勾');
+  // 对照：判空拿掉，空串进了剪贴板、按钮亮了勾
+  const bad = delegate(box, { ACT: mutant(ACT, '      if (!ut) return;\n', '') });
+  bad.act(copyBtn);
+  await tick();
+  assert.deepEqual([bad.log.copy, copyBtn.textContent], [[''], '✓'], '变异体：复制了空串');
 });
 
 test('回复上的复制与回滚：委托从会话流的正文行上找到宿主；回滚只认带资格的结论，拿到的锚点是结论的前 60 字', async (t) => {

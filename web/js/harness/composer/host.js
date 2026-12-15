@@ -38,7 +38,13 @@ export function composerMount(wrap, on = {}) {
   }
 }
 
+/** 卸完全部根。哪一个卸的时候抛了，异常照旧往上抛，名单一定清空——面板关了之后名单里还留着卸过的根，
+ *  下次挂载开头会把它们再卸一遍。 */
+function unmountAll(roots) {
+  try { for (const r of roots) r.unmount(); }
+  finally { roots.length = 0; }
+}
+
 export function composerClose() {
-  for (const r of _roots) r.unmount();
-  _roots = [];
+  unmountAll(_roots);
 }

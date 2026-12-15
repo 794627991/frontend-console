@@ -264,7 +264,7 @@ test('续派：有原档的复活原档、并入这一轮（一链一档、不�
 function realHost(deps) {
   const src = cut(readWeb('harness/panel.js'), '  function agentHost() {', '\n  }\n') + '\n'
     + cut(readWeb('harness/registry.js'), '  function _hgAg(key) {', '\n  }\n');
-  const HG = { agents: {}, tidMap: {}, aidKey: {}, rowById: {} };
+  const HG = { agents: {}, tidMap: {}, aidKey: {} };
   const calls = { ensure: [], note: [] };
   const host = run(src, Object.assign({
     _HG: HG, _sub: { tabs: {} },

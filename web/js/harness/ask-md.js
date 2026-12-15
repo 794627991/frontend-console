@@ -239,9 +239,9 @@ function askRender(it) {
     //   追加）；disabled 输入框只是数据载体，CSS `.h-ask.done .h-ask-x
     // { display:none }` 恒隐藏—— 当年「填回输入框保留显示」的注释与
     //   该 CSS 矛盾，以本段为准。
-    // · →（旧代）：展示位=disabled 输入框/底部附注行。 前
-    //   生成的快照恢复时 DOM 原样带回旧形态（本函数不会重跑重造），不做迁移。
-    // 数据源优先 askSubmit 存的 hgExtra（随快照走）；缺失（历史重放老卡片）
+    // · →（旧代）：展示位=disabled 输入框/底部附注行。早先画好的旧代卡
+    //   就是旧形态（本函数不会重画它），不做迁移。
+    // 数据源优先 askSubmit 存的 hgExtra（存在卡的数据位上）；缺失（历史重放老卡片）
     // 时从 answer 串解析「补充：」段兜底。
     let extras = {};
     try { extras = JSON.parse(card.dataset.hgExtra || '{}'); } catch (_) {}
@@ -286,7 +286,7 @@ function askRender(it) {
     });
     const foot = card.querySelector('.h-ask-foot');
     if (foot) foot.innerHTML = `<span class="h-ask-done">✓ 已提交</span>`;
-    // DOM 选中态兜底（answer 两级全空时重建——快照恢复卡收到迟到 ask_done）
+    // DOM 选中态兜底（answer 两级全空时重建——卡收到迟到的 ask_done）
     if (!Object.keys(ans).length) {
       card.querySelectorAll('.h-ask-q').forEach((box, qi) => {
         const on = [...box.querySelectorAll('.h-ask-opt[data-hg-ask-opt].on')]
@@ -346,7 +346,7 @@ function askRender(it) {
       head.innerHTML = `<span>${esc(lang || 'text')}</span>`;
       const cp = document.createElement('button');
       cp.className = 'hg-code-copy'; cp.textContent = '复制'; cp.title = '复制代码';
-      // 点击由 flow 委托处理（——快照恢复后行内绑定失活）
+      // 点击由 flow 委托处理（盒子被整个换掉的时候，行内绑定会跟着丢）
       head.appendChild(cp);
       pre.replaceWith(box);
       box.appendChild(head);

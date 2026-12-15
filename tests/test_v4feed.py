@@ -2828,7 +2828,7 @@ class TestSoleLineMatchesTheLineByLineWay(unittest.TestCase):
             if n:
                 self.assertEqual(got, want if n == 1 else None, (text, pat))
             else:
-                # 整段不在文件里：退回「最先还能唯一找到的那几行」；前缀里有空行就跳过
+                # 整段不在文件里：退回「最先还能唯一找到的那几行」；前缀整段都是空行才跳过
                 exp = None
                 for k in range(len(parts) - 1, 0, -1):
                     head = parts[:k]
@@ -2843,6 +2843,46 @@ class TestSoleLineMatchesTheLineByLineWay(unittest.TestCase):
                 self.assertEqual(got, exp, (text, pat))
             seen[min(n, 2)] += 1
         self.assertEqual([x > 150 for x in seen], [True, True, True], "前提：三种结果都得出现过：%s" % seen)
+
+
+class TestSoleLinePrefixAndBlankLines(unittest.TestCase):
+    """退回前缀时空行的规矩，直接调函数钉行为：夹着空行的前缀照样参与匹配，整段都是空行的才跳过。
+    对拍测试的期望值与实现写的是同一条规则——规矩本身改了它不会红，所以这里另拿两种别的规矩做对照，
+    证明样本认得出规矩之间的差别。"""
+
+    @staticmethod
+    def _by_rule(text, pat, skip):
+        """按「哪些前缀跳过」的另一种规矩算一遍（对照用）。"""
+        from harness import transcript as TX
+        for k in range(len(pat) - 1, 0, -1):
+            head = pat[:k]
+            if skip(head):
+                continue
+            hits, first = TX._count_at(text, "\n".join(head))
+            if hits == 1:
+                return text.count("\n", 0, first) + 1
+            if hits > 1:
+                return None
+        return None
+
+    def test_a_prefix_with_a_blank_line_still_counts(self):
+        from harness import transcript as TX
+        # 写进去的是「a = 1 / 空行 / c = 9」，后来第三行被改掉：整段不在了。前两行「a = 1 / 空行」只在第二处
+        # 出现，起始行是 2；只认不带空行的前缀（第一行「a = 1」）会在文件里对上两处，反而给 None
+        text = "a = 1\na = 1\n\nc = 3\n"
+        pat = ["a = 1", "", "c = 9"]
+        self.assertEqual(TX._sole_line(text, pat), 2)
+        self.assertIsNone(self._by_rule(text, pat, lambda head: "" in head),
+                          "对照：换成「只要含空行就跳过」，这个样本就给 None")
+
+    def test_an_all_blank_prefix_is_skipped(self):
+        from harness import transcript as TX
+        # 前缀「空行 / 空行 / 空行」在文件里对得上开头的三个空行——空行认不出这一处编辑在哪，不给行号
+        text = "\n\n\nc = 3\n"
+        pat = ["", "", "", "c = 9"]
+        self.assertIsNone(TX._sole_line(text, pat))
+        self.assertEqual(self._by_rule(text, pat, lambda head: False), 1,
+                         "对照：空行前缀也拿来定位，会把开头的空行当成这一处")
 
 
 if __name__ == "__main__":

@@ -242,6 +242,15 @@ def _free_port():
         s.close()
 
 
+class _Server(socketserver.ThreadingTCPServer):
+    """探针的桩。监听队列放大（库里默认 5，Windows 上实际装得下十二条在等的连接）：页面加载高峰几十条连接
+    同时到、接连接的线程排在几十个刚起的处理线程后面抢不到解释器锁时，等着的连接一满，后来的就被回绝
+    （页面报 net::ERR_CONNECTION_REFUSED）或握手请求被丢（net::ERR_CONNECTION_TIMED_OUT，等满重传才报）。"""
+
+    request_queue_size = 256
+    daemon_threads = True
+
+
 def _find_chrome():
     for p in CHROME_CANDIDATES:
         if os.path.isfile(p):
@@ -311,7 +320,10 @@ def _boot_failures(events):
 
     模块加载失败有两种报法：模块求值期抛错（进 exceptions），与文件根本没取到。后一种浏览器**不抛异常**——
     入口模块图的某个依赖缺失时整张图链接失败、入口一行都不执行，只在网络层记一条带文件地址的失败。
-    那一条也算模块加载失败，不然探针只能说「没就绪」，说不出是哪个文件没加载上。"""
+    那一条也算模块加载失败，不然探针只能说「没就绪」，说不出是哪个文件没加载上。
+    页面自己打的 console.error / console.assert 也算异常：有的错误是被 catch 住之后报出来的——没抛到顶上，
+    界面照常就绪，只有控制台里留着一条，不看控制台就当没发生。页面正常时不打这两样（空跑是零条），所以全收、
+    不作过滤；console.warn 不收——它是提醒，不是失败。"""
     exceptions, module_errors = [], []
     for ev in events:
         m = ev["method"]
@@ -322,6 +334,14 @@ def _boot_failures(events):
                 "text": d.get("text", ""),
                 "desc": ((d.get("exception") or {}).get("description") or "")[:300],
                 "url": d.get("url", "")})
+        elif m == "Runtime.consoleAPICalled" and p.get("type") in ("error", "assert"):
+            # 参数各有各的给法：原始值在 value 里，对象与错误只有一段描述文字
+            args = p.get("args") or []
+            said = " ".join(str(a.get("value") if "value" in a else
+                                (a.get("description") or a.get("type") or "")) for a in args)
+            frame = ((p.get("stackTrace") or {}).get("callFrames") or [{}])[0]
+            exceptions.append({"text": "console." + p.get("type"), "desc": said[:300],
+                               "url": frame.get("url", "")})
         elif m == "Log.entryAdded":
             e = p.get("entry", {})
             txt = e.get("text", "") or ""
@@ -353,10 +373,9 @@ def probe(timeout_s=10.0, fault=(), delay=0.0, splash=False, root=None):
                 "regress_missing": []}
     port = _free_port()
     cdp_port = _free_port()
-    srv = socketserver.ThreadingTCPServer(
+    srv = _Server(
         ("127.0.0.1", port), _make_handler(port, fault=tuple(fault), delay=delay,
                                            inline_worker=splash, root=root))
-    srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     profile = tempfile.mkdtemp(prefix="reg-profile-", dir=tmp_base())
     proc = None

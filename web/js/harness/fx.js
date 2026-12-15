@@ -472,4 +472,4 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
     _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随
   }
 
-export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, actStop, ctxRingHost, setBusy };
+export { _hgCtxDenomOk, _hgCtxKey, _hgCtxPoll, _hgCtxRestore, _hgDrawCtxRing, ctxRingHost, setBusy };

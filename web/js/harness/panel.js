@@ -267,9 +267,9 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
     if (Object.values(_HG.agents || {})
         .some(a => a && (a.agentId === peer || a.taskId === peer))) return true;
     try {
-      // 历史重建路径 Task 行折叠体生而为空、agentId 只落
-      // dataset.hgSubr（hist.js 写入，不进 textContent）——textContent 扫描
-      // 恒 miss，属性直配（顺带免 textContent 物化）
+      // 档案里没有、退到页面上找：旧消息流的工具行把 agentId 写在 dataset.hgSubr 上，按属性直配（不走 textContent，
+      // 省得把折叠体物化出来）。会话流换成 React 层之后这个属性没人写了，这一支现在恒为 false；按 React 行找的对偶
+      // 做法随右侧面板重做时一起接回来
       return [..._hgFlow.querySelectorAll('.h-tool.agentline[data-hg-subr]')]
         .some(r => r.dataset.hgSubr === peer);
     } catch (_) { return false; }
@@ -525,8 +525,11 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
     const p = navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject();
     p.then(() => showBanner('已复制', 1600)).catch(() => showBanner('复制失败', 2000, true));
   }
-  function _hgJumpRow(tid) {             // 跳消息流工具行（只读操作，不碰快照状态机）
-    const row = _HG.rowById[tid];
+  function _hgJumpRow(tid) {             // 跳到会话流里的那一行（只读操作）
+    // 行的登记表是旧消息流的，随它一起删了：现在点了不做事、也不报错。按 React 行上的 data-row 跳的做法随右侧面板重做
+    const rows = _HG.rowById;
+    if (!rows) return;
+    const row = rows[tid];
     if (!row || !row.isConnected) return;   // 卸载态防御（busy 中切过 tab）
     row.scrollIntoView({ block: 'center', behavior: 'smooth' });
     row.classList.remove('hg-dyn-jump');

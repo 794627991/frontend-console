@@ -182,6 +182,15 @@ import { forgetSession } from './flow/memory.js';
     return `<span class="hg-item-scheme${near ? ' diff' : ''}" title="${esc(tip)}">`
       + `${near ? ' ⇄' : ' '}${esc(lbl)}</span>`;
   }
+  // 会话流内容的自然高（到最后一行为止，不含滚动容器自己的留白）：从内容列的盒子底量到容器的内容顶。
+  // 不量 scrollHeight——滚动容器的 scrollHeight 至少是 clientHeight：内容不满一屏时量到的就是视口高本身，
+  // 判成「放不下」补了留白；补完再量、减掉留白又判成「放得下」清零——每量一次翻一次
+  function _hgFlowContentHeight() {
+    const col = _hgFlow.querySelector('.fl-root > .fl-col');
+    if (!col) return 0;
+    return col.getBoundingClientRect().bottom - _hgFlow.getBoundingClientRect().top
+      - _hgFlow.clientTop - (parseFloat(getComputedStyle(_hgFlow).paddingTop) || 0);
+  }
   // 乱序守卫——10s 轮询/SSE/重命名多触发源并发时，
   // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）：哪一次还作数走 core/guard.js
   // 的代次凭据，响应到达时已过期即丢弃。凭据跟着会话页的销毁信号走：建页时
@@ -194,11 +203,8 @@ import { forgetSession } from './flow/memory.js';
     if (!_hgFlow) return;
     const qh = (queueEl && queueEl.style.display !== 'none') ? queueEl.offsetHeight : 0;
     // 留白只为「让最后一条消息能滚出浮层」，且内容本来就放得下时不留——否则那段留白
-    // 直接露在可视区中段，就是一大片空白（用户截图标红）。
-    // 量的是**不含留白**的内容高：scrollHeight 里带着当前写的 paddingBottom，先减掉
-    const cur = parseFloat(_hgFlow.style.paddingBottom) || 0;
-    const natural = _hgFlow.scrollHeight - cur;
-    const pad = qh && natural > _hgFlow.clientHeight - qh ? qh + 8 : 0;
+    // 直接露在可视区中段，就是一大片空白（用户截图标红）
+    const pad = qh && _hgFlowContentHeight() > _hgFlow.clientHeight - qh ? qh + 8 : 0;
     if (_hgFlow.style.paddingBottom !== pad + 'px') _hgFlow.style.paddingBottom = pad + 'px';
     const wrap = _hgFlow.parentElement;
     if (wrap && wrap.style.getPropertyValue('--hg-qpad') !== qh + 'px')

@@ -307,8 +307,8 @@ function buildClaudeHarnessTab(opts = {}) {
     }
   });
   // ask 面板 dock 委托三件套（dock 在 _hgFlow 外，flow 委托物理收不到
-  // ——队列条 :1030 同款容器自绑；快照恢复 innerHTML 不丢监听器）。
-  // flow 上的原 ask 分支保留作老代卡安全网（老快照 pending 卡迁移后已入 dock，
+  // ——与队列条同一做法：绑在容器自己身上，里面的内容怎么换监听器都在）。
+  // flow 上的原 ask 分支保留作老代卡安全网（老代 pending 卡迁移后已入 dock，
   // 纯老 done 卡仍在 flow）
   if (_hgAskDockEl) {
     _hgAskDockEl.addEventListener('click', (e) => {
@@ -418,8 +418,8 @@ function buildClaudeHarnessTab(opts = {}) {
     _hgJumpBtm.classList.remove('show');
   };
   // 回滚按钮事件委托——按消息文本锚点回滚（每个定下的回合边界
-  // 都可回滚到那里）。按钮 innerHTML 随气泡生成/随快照克隆，直绑 onclick
-  // 会丢（同 h-macts 既有解法），flow 级委托一次永在
+  // 都可回滚到那里）。按钮由 React 层随气泡一起生成、重画时整个换掉，直绑 onclick
+  // 会跟着丢，flow 级委托一次永在
   async function _hgFlowClick2(e) {
     // Agent Teams：直达行上的「展开」、回显行上的「查看完整过程」——同样是委托
     if (teamRowClick(e, switchTo)) return;
@@ -1432,9 +1432,11 @@ function buildClaudeHarnessTab(opts = {}) {
     const uc = e.target.closest('.h-ucopy');
     if (uc) {
       const m = uc.closest(_MSG_USER);
-      // (F6):纯图消息 rtext 为空——取气泡渲染文本(占位文案),不复制空串
+      // 复制的是发送原文（markdown 源）；带原文的气泡之外退回渲染后的文字。两样都没有就不复制——只发了图或
+      // 文件的消息没有可复制的文字，复制空串会把剪贴板清掉，按钮却亮了勾
       const ut = (m?.dataset.rtext || '').trim() ||
                  ((m?.querySelector('.h-bubble, .fl-bubble') || m)?.textContent || '').trim();
+      if (!ut) return;
       Promise.resolve(copyText(ut)).then(okFlag => {
         if (!okFlag) return;   // (F5):复制失败不亮 ✓
         uc.textContent = '✓';

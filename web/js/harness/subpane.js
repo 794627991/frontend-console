@@ -881,7 +881,7 @@ function bindSubResize(el, deps) {
     if (sumEl) sumEl.textContent = _hgExpSumTxt(e.sum);
     if (e.el.dataset.userToggled !== '1') e.el.classList.remove('open');
   }
-  // 冻结当前开口思考段（live 时长=now−t0；主链 endThinking 的窗格对偶）
+  // 冻结当前开口思考段（live 时长=now−t0）
   function _subTlSegFreeze(t) {
     if (!t || !t.tl) return;
     const open = t.tl.querySelector('.h-think-seg:not([data-hg-done])');

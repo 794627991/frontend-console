@@ -899,7 +899,7 @@ _DRIVE_LIVE = r'''async function (CFG) {
   stream.done = { word: word ? word.textContent : '' };
   // 14 正文逐字趟：思考定稿之后正文行也逐字流出（用户拍板「还是参考zcode逐字打出」）。量——每一拍这一行画上了、画面上的字
   //   在长、到达的那一帧贴着底、动的只有这一行、多久；稳定下来的块——容器只往里加、不换，里面的内容不再动；定稿之后整段在
-  //   原来那一个容器里、这一块的高度不变
+  //   原来那一个容器里、这一块的高度不变、贴着底（离底取定稿那一步起这一块每变一次时的最大值，见下面）
   const m = CFG.bodyRows;
   const bodyRow = 'r' + (CFG.base + 18);
   const bodySel = '.fl-text[data-row="' + bodyRow + '"]';
@@ -988,11 +988,25 @@ _DRIVE_LIVE = r'''async function (CFG) {
   const before = placesOf(mdBox(), [':scope > .fl-md-done > .fl-md-part > *', ':scope > .fl-md-part > *']);
   watching = false;
   body.frames = { n: frames.length, max: worst(), slow: frames.filter((x) => x > 50).length };
+  // 定稿那一步起盯着正文这一行：里面每变一次（换成整段、代码块的增强）就在变化刚落地时读一次离底与这一块的高。
+  // 提交之外的长高（懒的那一路增强在下一帧的 IntersectionObserver 回调里）要到再下一帧才被贴底兜回去——只在两帧之后
+  // 读一次的话，读数落在「长了、还没贴回去」的那一帧里还是外面，看帧的相位。盯的是行、不是这一块：定稿时那一块整个换掉了。
+  // 行还没建出来（流出中的条目不画的那种副本上就是这样）时盯宿主：observe 不收空节点，抛了这一趟就断在这一步
+  const settled = [];
+  const moDone = new MutationObserver(() => {
+    const b = mdBox();
+    settled.push({ gap: gap(), h: b ? Math.round(b.getBoundingClientRect().height) : -1 });
+  });
+  moDone.observe(host.querySelector(bodySel) || host, { childList: true, subtree: true, characterData: true, attributes: true });
   await bStep(15 + n + m, () => !!mdBox() && !host.querySelector(bodySel + ' .fl-md-stream'));
+  await frame(); await frame();      // 懒的那一路增强在下一帧，给它留出两帧再收读数
+  moDone.disconnect();
   const box = mdBox();
   body.blocks = { before, after: placesOf(box, [':scope > *']) };
+  body.settled = settled;
   body.done = { md: host.querySelectorAll(bodySel + ' .fl-md').length, stream: host.querySelectorAll(bodySel + ' .fl-md-stream').length,
-                h: box ? Math.round(box.getBoundingClientRect().height) : -1, chars: chars(), gap: gap(),
+                h: box ? Math.round(box.getBoundingClientRect().height) : -1, chars: chars(),
+                gap: Math.max(gap(), Math.max.apply(null, [0].concat(settled.map((x) => x.gap)))),
                 hgCode: host.querySelectorAll(bodySel + ' .hg-code').length };
   // 15 回合收尾：回合一结束，结论之前的思考收进「已工作」（用户拍板「zcode在AI回复最后一个消息时，会将中间所有执行
   //   过程全部收起，只保留已工作和最后的结论」）——量收尾前、收尾后；再点那颗头：思考行回来、头留在原处；再点收起
@@ -2038,11 +2052,9 @@ def _handler(port, root, w, stop, fault, older_ms=0):
     return H
 
 
-class _Server(socketserver.ThreadingTCPServer):
+class _Server(boot_probe._Server):
     """静态服务。页面被收掉时在途的请求（图标之类）写不出去，会报对端关了连接——那不是这里的问题，不打印：
     打出来的是一整屏堆栈，会把真正的失败信息刷掉。别的异常照旧打印。"""
-
-    daemon_threads = True
 
     def handle_error(self, request, client_address):
         if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):

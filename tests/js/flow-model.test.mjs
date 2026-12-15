@@ -955,6 +955,29 @@ test('对照：去掉写能力排除，`find -delete` 被当成查阅藏进折�
   assert.equal(bad.isQuietTool('Bash', { command: 'find . -delete' }), true);
 });
 
+test('查阅判定只有一份口径：子代理窗格那一份（tools.js 的 _hgIsExplore）与会话流的 isQuietTool 对同一批样本逐一相等', async () => {
+  // 两份是各写各的（正则也是照着抄的，不是引用）：会话流的统计组与子代理窗格的实时 / 回放分组要认得同一些命令，
+  // 哪一边改了另一边没跟，分组就对不上。这里拿一批样本逐个对
+  const TOOLS = await web('harness/tools.js');
+  const cmds = ['rg -n UART0_TX driver/', 'cd x && git status', 'git diff', 'grep -rn "a > b" src/', 'find . -name x', 'find . -delete',
+    'ls > out.txt', 'ls 2> err.txt', 'cat a.txt | tee b.txt', 'python -c "print(1)"', 'node -e 1', 'sed -n 1,5p a.py', 'sed -i s/a/b/ f',
+    'git commit -m x', 'git add -A', 'rm -rf build', 'Get-ChildItem src', 'Get-Content a.log', 'Set-Content x y', '   ', ''];
+  const samples = [
+    ...['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoRead', 'LS', 'Edit', 'Write', 'Task', 'TodoWrite', 'Bash', 'PowerShell',
+      'mcp__codegraph__codegraph_explore', 'mcp__harness__ask_user', 'mcp__browser__navigate', '', undefined].map((n) => [n, {}]),
+    ...cmds.map((command) => ['Bash', { command }]),
+    ['PowerShell', { cmd: 'Get-ChildItem src' }], ['Bash', {}], ['Bash', null], ['Bash', { command: null }], [null, null],
+  ];
+  for (const [n, input] of samples) {
+    assert.equal(TOOLS._hgIsExplore(n, input), meta.isQuietTool(n, input), JSON.stringify([n, input]));
+  }
+  // 对照：窗格那一份漏掉一条写能力排除，对拍就报出来
+  const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/tools.js'), 'utf8');
+  const drifted = await loadSource(src.replace('if (_HG_EXP_WRITE_RE.test(cmd)) return false;', ''), 'harness/tools.js');
+  assert.notEqual(drifted._hgIsExplore('Bash', { command: 'find . -delete' }), meta.isQuietTool('Bash', { command: 'find . -delete' }),
+    '对照自己失效了：两边还是相等');
+});
+
 test('统计组头按桶汇总，同一个目标读两遍只算一条', () => {
   const items = [
     { row: { tool: 'Read', input: { file_path: 'a.py' } } },

@@ -119,6 +119,24 @@ def test_web_copy_without_importmap_files_cannot_boot(tmp_path):
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
+def test_boot_probe_counts_a_console_error_as_a_failure(tmp_path):
+    """变异自检：页面自己打的一条 console.error 也算失败——有的错误是被 catch 住之后报出来的，没抛到顶上，
+    界面照常就绪，只有控制台里留着一条。沙箱副本的一个模块末尾追加一条 console.error（不抛异常），
+    冷启动探针必须把它报成异常；没改坏的副本是零条。副本只带入口模块图依赖的文件，入口页引的 vendor 在它上面
+    取不到——ok 另有原因不过，这里只看异常这一项。"""
+    web_copy.copy_web(tmp_path, ROOT)
+    bo = _load("boot_probe.py")
+    base = bo.probe(root=str(tmp_path))
+    assert base["ready"] is True and base["exceptions"] == [], "对照：没改坏的副本就绪、没有异常：%s" % base["exceptions"]
+    with open(tmp_path / "web" / "js" / "sys" / "updater-ui.js", "a", encoding="utf-8") as f:
+        f.write("\nconsole.error('boot_probe: injected console error');\n")
+    bad = bo.probe(root=str(tmp_path))
+    assert bad["ready"] is True, "前提：这一条不抛到顶上，界面照常就绪：%s" % bad.get("last_error")
+    assert len(bad["exceptions"]) == 1, bad["exceptions"]
+    assert "injected console error" in bad["exceptions"][0]["desc"], bad["exceptions"]
+
+
+@pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
 def test_big_session_probe_catches_a_broken_feed_and_judges_each_rule():
     """超大会话探针（M04e 用的 big_probe）的变异自检：
       接口桩给坏两种（首屏帧是空的 / 补页接口一律回失败）——都必须 FAIL 并说出是哪一件；
@@ -829,7 +847,9 @@ def test_streaming_body_follows_the_feed_on_the_real_page(tmp_path):
       流出中的正文条目不画——第一批字符到了之后一个容器都没有、每一拍该动的都没画上；
       永远不切稳定部分——只稳定下来 0 块；
       稳定部分每拍作废重来——动了已经稳定的块；
-      刚定稿的那一次退回懒增强代码块——定稿之后离底留了空隙；
+      刚定稿的那一次退回懒增强代码块——定稿之后离底留了空隙（离底取定稿那一步起这一块每变一次时的最大值：
+      懒的那一路增强在提交之外的下一帧，长高要到再下一帧才被贴底兜回去，只在两帧之后读一次的话，读数落在那一帧里
+      还是外面看帧的相位——整批跑的时候碰到过一次不报）；
       稳定下来的代码块不增强——定稿前后这一块的高度变了；还在长的代码块不套壳——那一拍没带壳。
     副本是与真实页面一样的完整页面。"""
     _full_web_copy(tmp_path)
@@ -1021,7 +1041,8 @@ def test_kill_tree_kills_the_whole_tree_while_the_launcher_is_still_alive(monkey
 
 def test_boot_failures_sorts_each_kind_of_report():
     """探针的归类函数直接喂事件：求值期抛错进异常；依赖文件没取到时浏览器不抛异常，只有网络层带文件
-    地址的一条失败——必须算进模块加载失败；样式表的 404 不算。"""
+    地址的一条失败——必须算进模块加载失败；样式表的 404 不算；页面自己打的 console.error / console.assert
+    也进异常（被 catch 住的错误只有这一条报法），console.warn / console.log 不算。"""
     f = _load("boot_probe.py")._boot_failures
     not_found = "Failed to load resource: the server responded with a status of 404 (File not found)"
     exc, mod = f([
@@ -1033,13 +1054,22 @@ def test_boot_failures_sorts_each_kind_of_report():
                                                           "text": not_found, "url": "http://h/web/style/flow.css?v=reg"}}},
         {"method": "Log.entryAdded", "params": {"entry": {"source": "javascript", "level": "error",
                                                           "text": "Failed to load module script: boom"}}},
+        {"method": "Runtime.consoleAPICalled", "params": {"type": "error", "args": [{"value": "取页失败"},
+            {"type": "object", "description": "Error: boom\n    at loadOlder"}],
+            "stackTrace": {"callFrames": [{"url": "http://h/web/js/harness/convmodel.js", "lineNumber": 120}]}}},
+        {"method": "Runtime.consoleAPICalled", "params": {"type": "assert", "args": [{"type": "object", "description": "Assertion failed"}]}},
+        {"method": "Runtime.consoleAPICalled", "params": {"type": "warning", "args": [{"value": "只是提醒"}]}},
+        {"method": "Runtime.consoleAPICalled", "params": {"type": "log", "args": [{"value": "日志"}]}},
         {"method": "Page.loadEventFired", "params": {}},
     ])
-    assert [e["desc"] for e in exc] == ["Error: boom"]
+    assert [e["desc"] for e in exc] == ["Error: boom", "取页失败 Error: boom\n    at loadOlder", "Assertion failed"]
+    assert [exc[1]["text"], exc[1]["url"]] == ["console.error", "http://h/web/js/harness/convmodel.js"]
+    assert exc[2]["text"] == "console.assert" and exc[2]["url"] == ""
     assert len(mod) == 2 and any("vendor/react/react.js" in e for e in mod), mod
     assert any(e.startswith("Failed to load module script") for e in mod), mod
     assert not any("flow.css" in e for e in mod), mod
     assert f([{"method": "Page.loadEventFired", "params": {}}]) == ([], [])      # 对照：没有失败的事件两样都空
+    assert f([{"method": "Runtime.consoleAPICalled", "params": {"type": "warning", "args": [{"value": "提醒"}]}}]) == ([], [])
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")

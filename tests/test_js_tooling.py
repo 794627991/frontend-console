@@ -550,7 +550,7 @@ NODE_TEST_FILES = [
     # 回来后「等一帧再滚」的那一帧同样认凭据
     "tests/js/guard-doc.test.mjs",
     # 代次凭据的迁移——会话页域（chatctl.js 切模型、sessions.js 排队对账、registry.js 注册表取回、
-    # teampanel.js 面板轮询、readonly.js 只读视图与抽屉）；每处带变异对照
+    # teampanel.js 面板轮询）；每处带变异对照
     "tests/js/guard-harness.test.mjs",
     # 代次凭据的迁移——导航域（editor/nav.js）：跳转历史入栈；目录选择弹层里的「推荐分析」是独立函数
     # _scopeRecommend，直接调用它测「重新推荐在途时又点一次、全部清除、关闭弹层」，关闭那一段从弹层
@@ -642,6 +642,9 @@ NODE_TEST_FILES = [
     # 组件渲染出来的节点）：复制 / 重新发送 / 编辑后重发 / 回滚 / 附件图片靠沿用的类名与数据位接上；会话流自己的
     # 按钮不带旧委托认的类名。委托认的选择器与数据位从源码里读、不手抄。带变异对照
     "tests/js/flow-delegate.test.mjs",
+    # 排队浮层底下的留白（harness/sessions.js 的 _qsRoll）：内容高从内容列的盒子底量、不从 scrollHeight 量，内容
+    # 放得下时不留；从 scrollHeight 量的写法是对照（内容不满一屏时每量一次翻一次）。从源码里切出来跑，带变异对照
+    "tests/js/queue-pad.test.mjs",
     # 会话流的展示模型仓库（harness/flow/convmodel.js）：投影的帧怎么变成展示单元的快照、最后一轮里的逐字追加
     # 不重算、做完的回合迟来的整行只重装那一个回合、开头被截断的回合自动补齐、取页的单飞与状态、空快照防御、
     # 压缩提示与跨天。store 换成假的。带变异对照

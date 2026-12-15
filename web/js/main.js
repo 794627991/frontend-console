@@ -91,7 +91,6 @@ import './harness/state.js';
 import './harness/base.js';
 import './harness/ask-md.js';
 import './harness/subblk.js';
-import './harness/tools.js';
 import './harness/fx.js';
 // v4proto 是浏览器 / Node 双环境模块（tests/test_v4proto.py 以 CJS 直接运行），
 // 接口就是 window.V4P，不转 import / export；v4store 经副作用依赖它

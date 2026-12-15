@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
+import { cut } from './helpers/async-rig.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'utf8');
@@ -407,6 +408,25 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 compose
   assert.equal(IF.split('nextFrame(() => _hgInput.setSelectionRange(').length - 1, 2);
   assert.match(IF, /const nextFrame = \(fn\) => raf\(fn, _hgConn \? tabSignal\(_hgConn\) : undefined\);/);
   assert.match(IF, /import \{ raf \} from '\.\.\/core\/raf\.js';\nimport \{ tabSignal \} from '\.\.\/core\/tabs\.js';/);
+});
+
+test('关面板卸根：哪一个卸的时候抛了，名单照样清空（异常照旧往上抛）', () => {
+  const HOST = read('harness/composer/host.js');
+  const fn = cut(HOST, 'function unmountAll(roots) {', '\n}\n');
+  const unmountAll = new Function(fn + '\nreturn unmountAll;')();
+  const boom = () => { throw new Error('卸过一次的根'); };
+  const went = [];
+  const roots = [{ unmount() { went.push(1); } }, { unmount: boom }, { unmount() { went.push(3); } }];
+  assert.throws(() => unmountAll(roots), /卸过一次的根/);
+  assert.deepEqual([went, roots.length], [[1], 0], '抛了之后的根不再卸；名单清空');
+  // 对照：不放进 finally 的写法——抛了名单就留住了
+  const OLD = fn.replace(/try \{ (for [^\n]+) \}\n\s*finally \{ roots\.length = 0; \}/, '$1\n  roots.length = 0;');
+  assert.notEqual(OLD, fn, '对照没有命中：unmountAll 的写法变了');
+  const oldAll = new Function(OLD + '\nreturn unmountAll;')();
+  const went2 = [];
+  const kept = [{ unmount() { went2.push(1); } }, { unmount: boom }, { unmount() { went2.push(3); } }];
+  assert.throws(() => oldAll(kept), /卸过一次的根/);
+  assert.deepEqual([went2, kept.length], [[1], 3], '变异体：抛了之后名单没清');
 });
 
 // ---- 文案表与转义（model.js） ----
