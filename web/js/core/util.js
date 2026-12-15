@@ -272,16 +272,7 @@ function _hgFadeSb(el) {
     if (!el.isConnected || !anchor.isConnected) return;
     ensureInDom();
     const er = el.getBoundingClientRect(), ar = anchor.getBoundingClientRect();
-    // 锚点自己也是滚动容器时（「挂非滚动的父级锚点」并不总成立——工具卡
-    // 输出框挂在展开的卡体里，卡体限高自己能滚）：条是它的后代，随它的
-    // 内容一起滚；下面按视口差值算出来的位置要再补回它自己的滚动量，
-    // 才是贴着宿主的位置（不然卡体停在没回顶的位置，条钉在高出滚动距离处）
-    const asy = anchor.scrollTop, asx = anchor.scrollLeft;
-    // 只给真能滚的那一轴画条：overflow-x: clip（会话流把横轴 clip 掉）或 hidden 的宿主裁是裁了，
-    // scrollWidth 仍可能大于 clientWidth——画出来的条滚不动、钉在起点，看着像一条消不掉的横线
-    const ecs = getComputedStyle(el);
-    const canY = ecs.overflowY === 'auto' || ecs.overflowY === 'scroll';
-    const canX = ecs.overflowX === 'auto' || ecs.overflowX === 'scroll';
+    const { x: canX, y: canY, asx, asy } = _hgFadeSbAxes(el, anchor);
     // ---- 纵向 ----
     const sh = el.scrollHeight, ch = el.clientHeight;
     if (!canY || sh <= ch + 4) { sb.style.display = 'none'; }
@@ -422,6 +413,18 @@ function _hgFadeSb(el) {
   // dispose 也挂在实例上：全局托管出册、版本重建时要调它（那两处拿不到这里的返回值）
   Object.assign(el._hgFadeSb, { sb, sbh, paint, anchor, dispose });   // ver 已在开头写入
   return dispose;
+}
+
+/** 渐隐条每一拍要用的几个数：宿主哪一轴真能滚（x / y）、锚点自己此刻滚出去了多少（asx / asy）。
+ *  锚点自己也是滚动容器时（「挂非滚动的父级锚点」并不总成立——工具卡输出框挂在展开的卡体里，卡体限高自己能滚）：
+ *  条是它的后代，随它的内容一起滚；按视口差值算出来的位置要再补回它自己的滚动量，才是贴着宿主的位置
+ *  （不然卡体停在没回顶的位置，条钉在高出滚动距离处）。
+ *  只给真能滚的那一轴画条：overflow 为 clip（会话流把横轴 clip 掉）或 hidden 的一轴，内容再宽也滚不动——
+ *  scrollWidth 仍可能大于 clientWidth，画出来的条钉在起点，看着像一条消不掉的横线 */
+function _hgFadeSbAxes(el, anchor) {
+  const ecs = getComputedStyle(el);
+  const can = (v) => v === 'auto' || v === 'scroll';
+  return { x: can(ecs.overflowX), y: can(ecs.overflowY), asx: anchor.scrollLeft, asy: anchor.scrollTop };
 }
 
 // ---- 渐隐滚动条全局托管（用户拍板全站统一）--------------------------------

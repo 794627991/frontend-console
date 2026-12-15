@@ -12,8 +12,8 @@ import { _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { renderSideStatus } from './panel.js';
 import { _subActiveBySidForget, _subReset, _subRestoreForSession } from './subpane.js';
-import { renderList } from './chatctl.js';
 import { teamPaint } from './teampanel.js';
+import { harnessTitle } from './uistate.js';
 import { _hgMentionReset, closeMention, closePop } from './input-fx.js';
 import { _hgRegSync } from './registry.js';
 import { guard } from '../core/guard.js';
@@ -23,7 +23,7 @@ import { forgetSession } from './flow/memory.js';
   // 认领到已删的旧记录。会话流的视图记忆（点开过的、读到的位置）也按会话存，一并清。删会话的四个入口都走这里
   function dropSessionRecords(sid) {
     delete _HG.attsBy[sid];   // 暂存附件随会话清
-    delete _HG.queues[sid];   // 排队草稿随会话清
+    dropQueue(sid);          // 排队草稿随会话清
     // 上下文窗口与坏数据阈值的映射、子代理 tab 的记忆、会话流的视图记忆：同上，一并回收
     if (_HG.ctxWinBy) delete _HG.ctxWinBy[sid];
     if (_HG.ctxBadMaxBy) delete _HG.ctxBadMaxBy[sid];
@@ -134,8 +134,8 @@ import { forgetSession } from './flow/memory.js';
       const j = await (await fetch('/api/harness/queue?sid=' + encodeURIComponent(sid))).json();
       if (!j || !j.ok || _HG.sid !== sid) return;
       const key = _hgQueueKey();
-      _HG.queues[key] = (j.queue || []).map(e =>
-        ({ id: e.id, text: e.text || '', images: e.images || [], files: e.files || [] }));
+      setQueue(key, (j.queue || []).map(e =>
+        ({ id: e.id, text: e.text || '', images: e.images || [], files: e.files || [] })));
       renderQueue();
     } catch(_) {}
   }
@@ -159,28 +159,21 @@ import { forgetSession } from './flow/memory.js';
     if (s && s.conn && !by[sid]) by[sid] = s.conn;
     return by[sid] || '';
   }
-  function _hgSchemeBadge(s) {
-    if (!s) return '';
-    // 优先用后端算好的**实际生效**窗口（活对象内存值 → 上次运行
-    // 方案的快照 → 当前方案），它随切方案/切模型动态更新。
-    // schemeWindow 只作兜底（后端老版本无 ctxWindow 时）。
-    // 多方案并存（用户令）：窗口是每个会话自己的模型的属性，各家
-    // 会话各用各的，没有「当前方案」可比。橙色是有决策价值的预警：
-    // 已用量快到窗口了（后端随列表下发 ctxUsed，只取内存里的便宜读数，
-    // 读不到不预警）。
+  /** 会话卡上的窗口徽章 { lbl, near, tip }：这一项所用模型的上下文窗口（后端随列表下发实际生效的那个；各家各用各的，
+   *  没有全局的「当前方案」可比）；near = 已用量到了预警线（按这一项自己的压缩基准算，读不到已用量不预警）。
+   *  不知道窗口返回 null——不制造无依据的标记。 */
+  function schemeBadge(s) {
+    if (!s) return null;
     const sw = Number(s.ctxWindow) || Number(s.schemeWindow) || 0;
     const used = Number(s.ctxUsed) || 0;
     const lbl = _hgWinTag(sw);
-    // 不知道窗口就不画徽章（不制造无依据的标记）
-    if (!lbl) return '';
-    // 预警线用这一项自己的压缩基准（后端随列表下发：方案设了压缩阈值的，线落在它前面）
+    if (!lbl) return null;
     const near = _hgBadgeNear(used, sw, s.compactPct);
     const tip = near
       ? `本会话的上下文窗口 ${lbl}，已用约 ${_hgWinTag(used)}——快满了：可 /compact 压缩、`
         + "/rescue 裁剪中部大回合，或切一个大窗口的模型"
       : `本会话的上下文窗口 ${lbl}（随当前模型）`;
-    return `<span class="hg-item-scheme${near ? ' diff' : ''}" title="${esc(tip)}">`
-      + `${near ? ' ⇄' : ' '}${esc(lbl)}</span>`;
+    return { lbl, near, tip };
   }
   // 会话流内容的自然高（到最后一行为止，不含滚动容器自己的留白）：从内容列的盒子底量到容器的内容顶。
   // 不量 scrollHeight——滚动容器的 scrollHeight 至少是 clientHeight：内容不满一屏时量到的就是视口高本身，
@@ -228,7 +221,11 @@ import { forgetSession } from './flow/memory.js';
                     const me = j.sessions.find(x => x.sid === _HG.sid);
                     if (me && Number(me.compactPct)) _HG.compactBase = Number(me.compactPct);
                   }
-                  renderList();
+                  // 列表里当前会话的标题回写顶栏：新会话的首条消息之后后端才派生标题，顶栏此刻可能还停在占位上
+                  { const cur0 = (j.sessions || []).find((x) => x.sid === _HG.sid);
+                    if (cur0 && cur0.title) harnessTitle(cur0.title); }
+                  // 成员 tab 条跟着列表对一次（成员的忙闲、有没有成员）
+                  try { teamPaint(); } catch (_) {}
                   // 会话条目里带了在本飞的后台命令（bg_shells），
                   // 轮询刷新后让胶囊/A 区一并跟上（后台命令开始/结束都靠它落到 UI）
                   try { renderSideStatus(); } catch (_) {} }
@@ -240,6 +237,20 @@ import { forgetSession } from './flow/memory.js';
     if (_HG.quote && _hgInput) _hgInput.focus();
   }
   function _hgQueueKey() { return _HG.sid || '_new'; }
+  // 排队的数据在界面状态仓库里（base.js 的 _UI）：改内容一律换引用，仓库才知道变了、画它的才重画。
+  // 账本只经下面三个函数碰：queueOf 读、setQueue / dropQueue 写——别处连那个写法都不许出现
+  //（画排队的靠引用认变化，就地改一条它看不见；守卫在 session-records.test.mjs）
+  /** 某个会话桶里排着的条目（只读）。 */
+  function queueOf(key) { return _HG.queues[key] || []; }
+  function setQueue(key, list) {
+    _HG.queues = Object.assign({}, _HG.queues, { [key]: list });
+  }
+  function dropQueue(key) {
+    if (!(key in _HG.queues)) return;
+    const next = Object.assign({}, _HG.queues);
+    delete next[key];
+    _HG.queues = next;
+  }
   // （用户实锤「前台看不到堆积消息」）：队列前后端对账——
   // input_promoted 事件先摘 UI 条目，泵发送失败回插靠 input_admitted 事件
   // 加回；该事件若因 SSE 丢帧/竞速没到 → 后端队列有条目、前台显示无
@@ -254,24 +265,24 @@ import { forgetSession } from './flow/memory.js';
       .then(j => {
         if (!j.ok || !_qSyncReq.live(mine) || _HG.sid !== sid) return;
         const key = _hgQueueKey();
-        const cur = (_HG.queues[key] || []).map(x => x.id).join(',');
+        const cur = queueOf(key).map(x => x.id).join(',');
         const srv = (j.queue || []).map(e => e.id).join(',');
         if (cur !== srv) {
           // 以服务端为准重建（text/att 完整带回；本地草稿字段如乐观 images
           // 保留——同 id 条目服务端字段优先）
           const prev = {};
-          (_HG.queues[key] || []).forEach(x => { prev[x.id] = x; });
-          _HG.queues[key] = (j.queue || []).map(e => Object.assign(
+          queueOf(key).forEach(x => { prev[x.id] = x; });
+          setQueue(key, (j.queue || []).map(e => Object.assign(
             {}, prev[e.id] || {}, e.text !== undefined ? {
               id: e.id, text: e.text || '',
-              images: e.images || [], files: e.files || [] } : {}));
+              images: e.images || [], files: e.files || [] } : {})));
           renderQueue();
         }
       }).catch(() => {});
   }
   function renderQueue() {
     if (qDrag) return;            // 拖拽中不重建，松手后统一重渲
-    const list = _HG.queues[_hgQueueKey()] || [];
+    const list = queueOf(_hgQueueKey());
     const lenChanged = queueEl._lastLen !== list.length;
     queueEl.style.display = list.length ? 'flex' : 'none';
     queueEl._lastLen = list.length;
@@ -303,8 +314,7 @@ import { forgetSession } from './flow/memory.js';
     // 乐观变更必须定义失败路径）
     if (!it.id) it.id = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const key = _hgQueueKey();
-    const arr = _HG.queues[key] = _HG.queues[key] || [];
-    arr.push(it);
+    setQueue(key, queueOf(key).concat([it]));
     renderQueue();
     showBanner('已排队：当前回复结束后自动发送', 2200);
     apiPost('/api/harness/queue', { sid: _HG.sid, id: it.id, text: it.text || '',
@@ -314,9 +324,8 @@ import { forgetSession } from './flow/memory.js';
         renderQueue();
       } else {
         // 入队失败（会话不在等）：回滚本地条目（banner 已由 apiPost 发）
-        const cur = _HG.queues[key] || [];
-        const i = cur.indexOf(it);
-        if (i >= 0) cur.splice(i, 1);
+        const cur = queueOf(key);
+        if (cur.indexOf(it) >= 0) setQueue(key, cur.filter((x) => x !== it));
         renderQueue();
       }
     });
@@ -335,13 +344,13 @@ import { forgetSession } from './flow/memory.js';
     queueEl.querySelectorAll('.drop-before,.drop-after')
       .forEach(x => x.classList.remove('drop-before', 'drop-after'));
     const key = _hgQueueKey();
-    const list = (_HG.queues[key] || []).slice();
+    const list = queueOf(key).slice();
     if (commit && d.target != null && list.length > 1 && d.i < list.length) {
       const it = list.splice(d.i, 1)[0];
       let to = d.target - (d.target > d.i ? 1 : 0);   // 移除后目标下标左移
       to = Math.max(0, Math.min(list.length, to));
       list.splice(to, 0, it);
-      _HG.queues[key] = list;
+      setQueue(key, list);
       // 新顺序上报服务端账本（后端泵按账本顺序出队；无 id
       // 的乐观条目——POST 未返回——由后续事件对齐，这里只发已有 id 的）
       const ids = list.map(x => x.id).filter(Boolean);
@@ -354,7 +363,7 @@ import { forgetSession } from './flow/memory.js';
           if (res.ok && Array.isArray(res.j.queue)) {
             const byId = {};
             list.forEach(x => { byId[x.id] = x; });
-            _HG.queues[key] = res.j.queue.map(id => byId[id]).filter(Boolean);
+            setQueue(key, res.j.queue.map(id => byId[id]).filter(Boolean));
             renderQueue();
           }
         });
@@ -392,6 +401,6 @@ import { forgetSession } from './flow/memory.js';
     return _peerLabel(to);
   }
 
-export { _AGENT_LABEL, _hgQueueKey, _hgQueueSync };
-export { _hgSchemeBadge, _hgSessBind, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, setQuote };
+export { _AGENT_LABEL, _hgQueueKey, _hgQueueSync, dropQueue, queueOf, setQueue };
+export { _hgSessBind, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, schemeBadge, setQuote };
 export { dropFreshSession, dropSessionRecords, showWelcome, switchTo };

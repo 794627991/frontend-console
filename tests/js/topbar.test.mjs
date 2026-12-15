@@ -16,12 +16,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
+import { EVIL, asText, check, selfCheck } from './helpers/html-check.mjs';
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'utf8');
 const BASE = read('harness/base.js');
 const TOP = read('harness/composer/topbar.js');
 const { _HG, _UI } = await web('harness/base.js');
-const { TopHead, TopState } = await web('harness/composer/topbar.js');
+const { TopHead, TopState, TeamTabs } = await web('harness/composer/topbar.js');
+const { ICO16 } = await web('core/icons.js');
+const TOP_JSX = read('harness/composer/topbar.jsx');
 const { createElement } = await import('react');
 const render = await serverRenderer();
 
@@ -38,7 +41,7 @@ const badTop = (from, to) => loadSource(spoil(TOP, from, to), 'harness/composer/
 function at(state = {}) {
   _UI.set({ title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
     perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
-    cwd: null, atts: [], quote: null, memberTag: '' });
+    cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '' });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
@@ -50,14 +53,18 @@ const START = '<span class="hg-cwd lv-btn" data-hg-cwd="true" title="会话项�
 
 test('受管的字段就是仓库初值里的那几个：每个字段读写都落在仓库这一份快照上', async () => {
   const keys = Object.keys(_UI.get());
-  // 顶栏看前七个；输入卡的底部一行（composer/foot.jsx）看中间七个；输入卡的上部（composer/upper.jsx）看最后四个
+  // 顶栏看前七个；输入卡的底部一行（composer/foot.jsx）看中间七个；输入卡的上部（composer/upper.jsx）看接着的四个；
+  // 最后五个是第 3 块进来的：成员 tab 条（teamTabs）、会话列表（sessions、sid、sideKw）、排队（queues）；
+  // memberTag 原先就有，第 3 块把它从空串改成结构（名字、原型、负责人）
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
-    'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag']);
+    'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
+    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
     ['auto', null, null, null, null, null, 0], '初值');
-  assert.deepEqual([_HG.cwd, _HG.atts, _HG.quote, _HG.memberTag], [null, [], null, ''], '初值');
+  assert.deepEqual([_HG.cwd, _HG.atts, _HG.quote, _HG.memberTag], [null, [], null, null], '初值');
+  assert.deepEqual([_HG.teamTabs, _HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], [], {}, null, ''], '初值');
   at();
   for (const k of keys) {
     _HG[k] = '值-' + k;
@@ -99,15 +106,19 @@ test('值没变不算改：快照还是原来那一份，订阅的不收；变�
 
 test('没受管的字段照旧是普通属性：写了不惊动仓库，也不在仓库里；_HG 上照样能随手加字段', () => {
   at();
-  for (const k of ['sid', 'actStart', 'attsBy', 'pop']) assert.equal(k in _UI.get(), false, k + ' 没受管');
+  for (const k of ['hold', 'actStart', 'attsBy', 'pop']) assert.equal(k in _UI.get(), false, k + ' 没受管');
   const seen = [];
   _UI.subscribe((s) => seen.push(s));
   _HG.pop = 'skill';
-  _HG.sid = 's1';
+  _HG.hold = true;
   _HG.attsBy = {};
   assert.equal(seen.length, 0, '普通属性写了不通知');
   assert.equal(_HG.pop, 'skill');
   assert.deepEqual([_HG.attsBy, 'attsBy' in _UI.get()], [{}, false]);
+  // 对照：受管的 sid 写了要通知（它进了仓库，切会话的界面跟着换）
+  _HG.sid = 's1';
+  assert.equal(seen.length, 1, '受管的字段写了通知');
+  assert.equal(_UI.get().sid, 's1');
   const ks = Object.keys(_HG);
   for (const k of ['title', 'hdrCwd', 'busy', 'alive', 'cwd', 'sid', 'model', 'attsBy']) {
     assert.ok(ks.includes(k), '_HG 的键里有 ' + k);
@@ -165,4 +176,67 @@ test('顶栏右块：会话进程活着、这会儿没有回合在跑才写「�
   at({ alive: false });
   assert.equal(render(createElement(b2.TopState, { store: _UI })), '<span class="hg-top-state" data-hg-state="true">就绪</span>',
     '变异体：进程没起来也写就绪');
+});
+
+// ---- 成员 tab 条（TeamTabs）：值是 teampanel.js 的 teamPaint 算好交进仓库的一列（sid、label、tip、dot、lead、on）----
+
+const TABS = [{ sid: 'L', label: '负责人', tip: '开发', dot: '', lead: true, on: true },
+  { sid: 'M2', label: 'worker#2', tip: '', dot: '', lead: false, on: false },
+  { sid: 'M1', label: 'worker#1', tip: '', dot: 'run', lead: false, on: false }];
+const tabButton = (x, cls, title, dot) => '<button class="' + cls + '" data-hg-mtab="' + x + '" title="' + title + '">'
+  + '<span class="hg-mtab-dot' + dot + '"></span>';
+const PANEL = '<button class="hg-mtab hg-mtab-panel" data-hg-team-panel="true"'
+  + ' title="任务管理：成员、共享任务板、后台任务（任务板只读，成员可中断）">'
+  + '<span class="hg-mtab-ico">' + ICO16.users + '</span><span class="hg-mtab-lbl">任务管理</span></button>';
+const tabs = (mod = TeamTabs) => render(createElement(mod, { store: _UI, on: { teamPick() {}, teamPanel() {} } }));
+
+test('成员 tab 条：一个成员都没有不画；有就一个 tab 一个钮（负责人带标记、当前的高亮、在干活的带点），末尾一颗开任务管理', async () => {
+  for (const empty of [[], null, undefined]) {
+    at({ teamTabs: empty });
+    assert.equal(tabs(), '', '没有 tab：整条不画（槽的显隐归 teampanel.js）');
+  }
+  at({ teamTabs: TABS });
+  const html = tabs();
+  assert.equal(html, tabButton('L', 'hg-mtab lead on', '负责人的会话：开发', '')
+    + '<span class="hg-mtab-lbl">负责人</span></button>'
+    + tabButton('M2', 'hg-mtab', '团队成员的会话：worker#2', '') + '<span class="hg-mtab-lbl">worker#2</span></button>'
+    + tabButton('M1', 'hg-mtab', '团队成员的会话：worker#1', ' run') + '<span class="hg-mtab-lbl">worker#1</span></button>'
+    + PANEL, '负责人 tab 不重复会话标题（完整标题在悬浮提示里）；成员用在板上的名字；圆点只给在干活的');
+  assert.equal(html.split('<button').length - 1, 4, '三个 tab 加一颗面板钮');
+  assert.equal(html.split(' on"').length - 1, 1, '只有当前会话高亮');
+  assert.match(TOP_JSX, /onClick=\{\(\) => \{ if \(!x\.on\) on\.teamPick\(x\.sid\); \}\}/, '点一个成员切过去；点的就是当前这个不动');
+  assert.match(TOP_JSX, /title=\{x\.lead \? '负责人的会话：' \+ \(x\.tip \|\| ''\) : '团队成员的会话：' \+ x\.label\}/);
+  // 点了之后做什么经 composerMount 交进去（main.js 的入口表；team-panel.test.mjs 钉了那一头）
+  assert.match(read('harness/composer/host.js'), /\['\[data-hg-mtabs\]', TeamTabs, \(on\) => \(\{ store: _UI, on \}\)\],/);
+  // 对照（变异）：高亮不看「是不是当前」（点击切会话在浏览器里验，这里钉不住）
+  const b2 = await badTop('(x.on ? " on" : "")', '" on"');
+  assert.equal(tabs(b2.TeamTabs).split(' on"').length - 1, 3, '变异体：成员 tab 也高亮成当前');
+});
+
+test('成员 tab 条：后端来的值（成员名、会话标题）当文本画；现成的 HTML 串只放面板钮上那一枚图标', async () => {
+  // 对照（变异）两处放进 HTML 串：成员名、圆点那一格——判别必须逐处报出来
+  selfCheck(assert);
+  const E = asText(EVIL);
+  const dirty = [{ sid: 'M' + EVIL, label: EVIL, tip: EVIL, dot: '', lead: false, on: false },
+    { sid: 'L', label: '负责人', tip: EVIL, dot: '', lead: true, on: true }];
+  const TAGS = ['button', 'span', 'svg'], ATTRS = ['class', 'data-hg-mtab', 'data-hg-team-panel', 'title'];
+  const strip = (h) => h.replace(/<svg[\s\S]*?<\/svg>/g, '<svg></svg>');
+  at({ teamTabs: dirty });
+  const html = strip(tabs());
+  assert.deepEqual(check(html, TAGS, ATTRS), [], '只有自己拼的标签与属性');
+  assert.ok(html.includes('<button class="hg-mtab" data-hg-mtab="M' + E + '" title="团队成员的会话：' + E + '">'), '会话号与悬浮提示');
+  assert.ok(html.includes('<span class="hg-mtab-lbl">' + E + '</span>'), '成员名');
+  assert.ok(html.includes('title="负责人的会话：' + E + '"'), '负责人的悬浮提示（完整标题）');
+  assert.equal(html.split(E).length - 1, 4, '会话号、成员的悬浮提示、名字、负责人的悬浮提示——每处都在、都是转义后的');
+  assert.deepEqual([...TOP_JSX.matchAll(/dangerouslySetInnerHTML=\{\{ __html: ([^}]+) \}\}/g)].map((m) => m[1]), ['ICO16.users']);
+  // 对照（变异）两处放进 HTML 串：成员名、拼进图标槽
+  for (const [what, from, to] of [
+    ['成员名', '{ className: "hg-mtab-lbl", children: x.label }', '{ className: "hg-mtab-lbl", dangerouslySetInnerHTML: { __html: x.label } }'],
+    ['圆点那一格', '{ className: "hg-mtab-dot" + (x.dot ? " " + x.dot : "") }',
+      '{ className: "hg-mtab-dot" + (x.dot ? " " + x.dot : ""), dangerouslySetInnerHTML: { __html: x.label } }'],
+  ]) {
+    const bad = await badTop(from, to);
+    const out = strip(tabs(bad.TeamTabs));
+    assert.match(check(out, TAGS, ATTRS).join(), /标签 img/, what + '：判别没报');
+  }
 });

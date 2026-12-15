@@ -1,17 +1,21 @@
 // Agent Teams 的前端：标题行成员 tab 条与任务管理面板的视图模型（2026-12-07 用户令
 // 「三角色不要，完全升级成 Agent Teams」）。
 //
-// 做法同 side-memo.test.mjs：按标记从真实的 teampanel.js 里切出纯函数段放进 vm 直接测
-// 行为，每条带变异对照（把源码改回「修好之前的写法」，断言必须红）。接线（分屏伪 tab
-// 的四个接缝、左栏不列成员、切会话即刷、输入卡开关）读源码钉住——这几处只有几行，
-// 真界面上的表现另由浏览器验证。
+// 分三层测，每条带变异对照（把源码改坏一处，断言必须红）：
+//   · 视图模型（teampane/model.js，不 import 别的模块）：整模块放进 vm 直接测行为
+//   · 渲染层（teampane/pane.jsx 的组件）：对着恶意样本渲染成 HTML 串，守「后端来的值一律当文本画」，
+//     外加各块的文字与依赖
+//   · 接线（分屏伪 tab 的四个接缝、轮询、拖动、左栏不列成员、切会话即刷、输入卡开关）：读源码钉住，
+//     能真跑的（轮询、销毁、拖动）真跑——这几处只有几行，真界面上的表现另由浏览器验证
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { web } from './helpers/load-web.mjs';
+import { loadSource, stubWeb, web } from './helpers/load-web.mjs';
+import { serverRenderer } from './helpers/react-server.mjs';
+import { EVIL, asText, check, selfCheck } from './helpers/html-check.mjs';
 import { ev, install, liveDragListeners, Target } from './helpers/fake-dom.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -23,31 +27,26 @@ const SESS = read('web/js/harness/sessions.js');
 const MAIN = read('web/js/harness/main.js');
 const FOOT = read('web/js/harness/composer/foot.jsx');
 const UPPER = read('web/js/harness/composer/upper.jsx');
-const UTIL = read('web/js/core/util.js');
 const { dragable } = await web('core/drag.js');
 const { guard } = await web('core/guard.js');
 
-function cutTag(src, tag) {
-  const a = src.indexOf(`// <${tag}>`);
-  const b = src.indexOf(`// </${tag}>`);
-  assert.ok(a >= 0 && b > a, `源码里找不到标记段 <${tag}>`);
-  return src.slice(a, b);
-}
 /** 变异对照：把 from 换成 to 必须真的换到（没命中就是测试自己失效了）。 */
 const mutateSrc = (src, from, to) => {
   const bad = src.replace(from, to);
   assert.notEqual(bad, src, '变异没有命中：' + String(from).slice(0, 60));
   return bad;
 };
-const PURE = cutTag(TEAM, 'team-panel');
+const PURE = read('web/js/harness/teampane/model.js');
 
 const NAMES = ['teamOf', 'teamTabs', 'hasNewMember', 'shouldAutoOpen', 'memberState', 'ctxPct', 'ctxClass',
   'kt', 'ctxText',
   'fmtClock', 'cardView', 'isUnreviewed', 'filterTasks', 'taskDot', 'reviewMark', 'ownerLabel', 'taskDetail',
-  'eventLine', 'headText', 'TEAM_FILTERS', 'EVENT_KIND'];
+  'eventLine', 'headText', 'TEAM_FILTERS', 'EVENT_KIND',
+  '_hms', '_stamp', '_tline', '_archTitle', '_logSig', 'dayStart', 'cardSig', 'memberSig', 'shellSig', 'mergeOverview'];
 const load = (src) => {
   const ctx = {};
-  vm.runInNewContext(src + '\nthis.M = {' + NAMES.join(', ') + '};', ctx);
+  // 模块的 export 前缀去掉就是一段纯声明（上面钉着它不 import 别的模块）；变异后的源码同样处理
+  vm.runInNewContext(src.replace(/^export /gm, '') + '\nthis.M = {' + NAMES.join(', ') + '};', ctx);
   return ctx.M;
 };
 const M = load(PURE);
@@ -63,8 +62,8 @@ const OFF = { sid: 'O', title: '关了团队', team: false, team_root: '', creat
 const OW = { sid: 'OW', title: 'x', team: true, team_root: 'O', team_name: 'x', created: 5 };
 const LIST = [LEAD, W1, W2, OFF, OW];
 
-test('纯函数段是纯的：不 import、不碰 DOM、不碰模块状态', () => {
-  assert.ok(!/^\s*import\s/m.test(PURE) && !/\bexport\s/.test(PURE), '标记段里不该有 import / export');
+test('视图模型是纯函数：不 import、不碰 DOM、不碰模块状态', () => {
+  assert.ok(!/^\s*import\s/m.test(PURE), '视图模型不 import 别的模块（读它的人不用拖家带口）');
   for (const name of ['document', 'window', '_HG', '_sub', 'localStorage', 'fetch(']) {
     assert.ok(!new RegExp('(^|[^\\w.])' + name.replace(/[.(]/g, '\\$&') + '\\b').test(PURE), '标记段里不该出现 ' + name);
   }
@@ -210,30 +209,30 @@ test('fmtClock：分秒 / 时分秒，负数与脏输入不炸', () => {
 });
 
 test('cardView：成员正在处理用户 @ 它下的指示——标题写那一句，不说「还没有分到任务」', () => {
-  const label = (n) => n, now = 1000000;
+  const label = (n) => n;
   // 用户 @ 成员下的指示不在任务板上（用户：「审核者一直显示还没有分到任务——我明明@了」）
   const v = M.cardView({ name: '审核', busy: true, direct: true, direct_text: '审计一下登录页有没有越权', tool: null },
-                       [], now, false, label);
+                       [], false, label);
   assert.equal(v.state, 'running');
   assert.equal(v.title, '处理用户的直接指示：审计一下登录页有没有越权');
   // 这一句排进了它的收件箱、还没轮到：不算在处理
-  assert.equal(M.cardView({ name: '审核', busy: false, direct: false, direct_text: '排着的那句' }, [], now, false, label).title, '');
+  assert.equal(M.cardView({ name: '审核', busy: false, direct: false, direct_text: '排着的那句' }, [], false, label).title, '');
   // 名下同时有任务：此刻在干的是用户直接下的那一件
   assert.equal(M.cardView({ name: '审核', busy: true, direct: true, direct_text: '看一眼' },
-    [{ id: 'task-1', subject: '名下的任务', status: 'in_progress', owner: '审核' }], now, false, label).title,
+    [{ id: 'task-1', subject: '名下的任务', status: 'in_progress', owner: '审核' }], false, label).title,
     '处理用户的直接指示：看一眼');
   // 摘要没带过来：只有前半句
-  assert.equal(M.cardView({ name: '审核', busy: true, direct: true, direct_text: '' }, [], now, false, label).title,
+  assert.equal(M.cardView({ name: '审核', busy: true, direct: true, direct_text: '' }, [], false, label).title,
     '处理用户的直接指示');
   // 负责人卡不吃这一套
-  assert.equal(M.cardView({ name: 'lead', busy: true, direct: true, direct_text: 'x' }, [], now, true, label).title, '');
+  assert.equal(M.cardView({ name: 'lead', busy: true, direct: true, direct_text: 'x' }, [], true, label).title, '');
 });
 
 test('对照（变异）：成员卡只认任务板——用户 @ 它下的指示，再忙也显示成「还没有分到任务」', () => {
   const bad = load(mutateSrc(PURE,
     "  const direct = !isLead && who.busy && !!who.direct;\n", '  const direct = false;\n'));
   const label = (n) => n;
-  assert.equal(bad.cardView({ name: '审核', busy: true, direct: true, direct_text: '审计一下' }, [], 1, false, label).title, '',
+  assert.equal(bad.cardView({ name: '审核', busy: true, direct: true, direct_text: '审计一下' }, [], false, label).title, '',
     '变异体：标题是空的，卡片上回落成「还没有分到任务」');
 });
 
@@ -246,7 +245,7 @@ test('cardView：卡片上的标题、动作、时长、用量', () => {
     { id: 'task-3', subject: '上次的活', status: 'completed', owner: 'worker#1' },
   ];
   const busy = M.cardView({ name: 'worker#1', busy: true, busy_since: now - 187000, tool: { name: 'Read', brief: 'a.py' },
-                            ctx_used: 82000, ctx_window: 500000 }, tasks, now, false, label);
+                            ctx_used: 82000, ctx_window: 500000 }, tasks, false, label);
   assert.equal(busy.state, 'running');
   assert.equal(busy.title, '提取寄存器（另 1 个）', '第一个在手的任务，其余计数');
   assert.equal(busy.act, '正在 Read：a.py');
@@ -256,7 +255,7 @@ test('cardView：卡片上的标题、动作、时长、用量', () => {
   assert.equal(busy.ctx, '82K / 500K');
 
   const idle = M.cardView({ name: 'worker#1', busy: false, alive: true, ctx_used: 0, ctx_window: 500000 },
-                          tasks, now, false, label);
+                          tasks, false, label);
   assert.equal(idle.state, 'idle');
   assert.equal(idle.spin, false);
   assert.equal(idle.since, 0, '没在干活就没有时长');
@@ -264,15 +263,15 @@ test('cardView：卡片上的标题、动作、时长、用量', () => {
   assert.match(idle.act, /没在干/);
 
   const done = M.cardView({ name: 'worker#1', busy: false, alive: true },
-                          [tasks[2]], now, false, label);
+                          [tasks[2]], false, label);
   assert.equal(done.state, 'free');
   assert.equal(done.title, '上次的活', '手上有过完成的任务：显示最近那件');
-  assert.equal(M.cardView({ name: 'worker#1', busy: false, alive: true }, [], now, false, label).title, '');
+  assert.equal(M.cardView({ name: 'worker#1', busy: false, alive: true }, [], false, label).title, '');
 
   // 工具名经 label 转写；没工具名 = 正在思考
   assert.equal(M.cardView({ name: 'w', busy: true, tool: { name: 'mcp__harness__team_task_update' } },
-                          [], now, false, (n) => '团队工具').act, '正在 团队工具');
-  assert.equal(M.cardView({ name: 'w', busy: true, tool: null }, [], now, false, label).act, '正在思考');
+                          [], false, (n) => '团队工具').act, '正在 团队工具');
+  assert.equal(M.cardView({ name: 'w', busy: true, tool: null }, [], false, label).act, '正在思考');
 
   // 负责人卡：owner 名是 'lead'，没在干活就是空闲
   const lead = M.cardView({ name: 'lead', busy: false }, [{ status: 'in_progress', owner: 'lead', subject: '自己干' }],
@@ -429,12 +428,19 @@ test('分屏伪 tab 的四个接缝：常量、伪 tab 判据、宽度档位、t
   assert.ok(!/[^_]__team__/.test(key), '判据用常量，不手抄 tid');
 });
 
-test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶层只声明', () => {
-  assert.ok(MAIN.includes('<div class="hg-mtabs" data-hg-mtabs style="display:none"></div>'), 'main.js 的模板里找不到成员 tab 条');
+test('输入卡、标题行成员 tab 条的容器、布线都在 main.js；teampanel.js 顶层只声明', () => {
+  assert.ok(MAIN.includes('<div class="hg-mtabs" data-hg-mtabs style="display:none"></div>'), 'main.js 的模板里找不到成员 tab 条的槽');
   // 成员说明在输入卡的头里（React 画的）：有没有、写什么看 _HG.memberTag；「回负责人」的点击经 composerMount 交进去
   assert.match(UPPER, /\{tag \? \(\n\s+<span className="hg-member-tag" data-hg-membertag onClick=\{on\.memberBack\}/);
   assert.match(MAIN, /\n\s+memberBack: \(\) => teamBack\(\),\n/);
-  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamToggle \} from '\.\/teampanel\.js';/);
+  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
+  // 成员 tab 条也是 React 画的（composer/topbar.jsx 的 TeamTabs，订阅界面状态仓库里的 teamTabs）：点 tab 切会话、
+  // 点「任务管理」开面板，都经 composerMount 交进去
+  const TOPBAR = read('web/js/harness/composer/topbar.jsx');
+  assert.match(TOPBAR, /export function TeamTabs\(\{ store, on \}\) \{\n  const tabs = useUi\(store, 'teamTabs'\);/);
+  assert.match(TOPBAR, /onClick=\{\(\) => \{ if \(!x\.on\) on\.teamPick\(x\.sid\); \}\}/, '点 tab：不是当前这个才切');
+  assert.match(TOPBAR, /<button className="hg-mtab hg-mtab-panel" data-hg-team-panel\n\s+title="[^"\n]*" onClick=\{on\.teamPanel\}>/);
+  assert.match(MAIN, /\n\s+teamPick: \(sid\) => switchTo\(sid\),\n\s+teamPanel: \(\) => teamOpen\(\),\n/);
   // 团队开关按钮在底部一行里（React 画的）：有没有、开还是关看 _HG.teamBtn
   assert.match(FOOT, /\{teamBtn \? \(\n\s+<button className=\{'hg-chip hg-chip-ico' \+ \(teamBtn\.off \? ' off' : ''\)\} data-hg-team title=\{teamBtn\.tip\}/);
   // teamOf 也从这里走：@ 候选下拉要知道当前会话在团队里的位置（见 team-direct.test.mjs）；
@@ -453,12 +459,12 @@ test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶�
   assert.match(TEAM, /\n  _subPseudoOnRebuild\(_SUB_TEAM, _restore\);\n/, '登记在 teamMount 里');
   assert.match(TEAM, /onDestroy: _stopPoll/, '切会话清场 / 关 tab 时停轮询');
   assert.match(TEAM, /\n  _sub\.manual = true;/, '在看的面板回合终结不自动收');
-  // 自动展开的判据在纯函数段（shouldAutoOpen，上面有行为与变异对照）；这里只钉接线：
+  // 自动展开的判据在视图模型里（shouldAutoOpen，上面有行为与变异对照）；这里只钉接线：
   // 不在切会话的那一步做，且不再借 subpane 那张「切走那一刻窗格开没开」的表
   const paint = cutFn(TEAM, 'function teamPaint(fromSwitch)');
   assert.match(paint, /if \(!fromSwitch && shouldAutoOpen\(t, _T\.auto, _T\.autoOff, _T\.bootAt\)\) \{\n    _T\.auto\[t\.root\] = true;\n    teamOpen\(\);\n  \}/);
   assert.ok(!/_subUserOpenGet|_subUserOpenBySid/.test(TEAM), '用户切走过一次的会话也要弹得出来：不读侧边那张表');
-  // 「用户关过面板」在面板被销毁那一刻当场记（_stopPoll；来路怎么分、行为见下面那条测试）。
+  // 「用户关过面板」在面板被销毁那一刻当场记（_stopPoll；来路怎么分、行为见渲染层那一条）。
   // 不再用「先记待定、等 teamPaint 结算」：关了页签赶在下一次列表刷新之前切会话的话，
   // 待定标记会被切会话这一步冲掉，用户关过这件事就丢了
   assert.ok(!/_T\.killed/.test(TEAM), '待定标记不在了');
@@ -466,31 +472,41 @@ test('输入卡与标题行的容器、布线都在 main.js；teampanel.js 顶�
                '面板被销毁时当场记：不是切会话清场的来路才算用户关过');
   assert.match(cutFn(TEAM, 'function teamMount()'), /_T\.bootAt = Date\.now\(\);\n  _T\.auto = \{\};\n  _T\.autoOff = \{\};/,
                '加载时刻、两个「弹过没有」在布线时记');
-  // 对话页关掉再开时 teamMount 会再跑：回到前台的监听先卸旧的再挂，不在 document 上叠着挂
+  // 对话页关掉再开时 teamMount 会再跑：回到前台的监听带销毁信号，重建时先作废上一次的，不在 document 上叠着挂
   assert.match(cutFn(TEAM, 'function teamMount()'), new RegExp(
-    'if \\(_T\\.vis\\) document\\.removeEventListener\\(\'visibilitychange\', _T\\.vis\\);\\n' +
-    '  _T\\.vis = \\(\\) => \\{ if \\(!document\\.hidden && _T\\.sc && _paneShown\\(\\)\\) _poll\\(\\); \\};\\n' +
-    '  document\\.addEventListener\\(\'visibilitychange\', _T\\.vis\\);'));
+    'if \\(_T\\.visAc\\) _T\\.visAc\\.abort\\(\\);\\n' +
+    '  _T\\.visAc = new AbortController\\(\\);\\n' +
+    '  document\\.addEventListener\\(\'visibilitychange\', \\(\\) => \\{\\n' +
+    '    if \\(!document\\.hidden && _T\\.sc && _paneShown\\(\\) && _T\\.poll\\) _T\\.poll\\.poke\\(\\);\\n' +
+    '  \\}, \\{ signal: _T\\.visAc\\.signal \\}\\);'),
+    '页面回到前台立刻补一拍，不等下一个两秒；重建时先作废上一次的监听');
   // 发送键怎么画（成员会话不忙时置灰，提示与辅助技术那一层）看 _HG.teamMember：组件按它和忙闲派生（composer/foot.jsx）
-  assert.match(paint, /const member = t\.role === 'member';\n  d\.card\.classList\.toggle\('hg-team-member', member\);\n  if \(_hgInput\) _hgInput\.disabled = member;\n  \/\/ [^\n]*\n  \/\/ [^\n]*\n  _HG\.teamMember = member;\n/);
+  assert.match(paint, /const member = t\.role === 'member';\n/);
+  assert.match(paint, /d\.card\.classList\.toggle\('hg-team-member', member\);\n  if \(_hgInput\) _hgInput\.disabled = member;\n/,
+    '输入卡置灰、输入框禁用');
+  assert.match(paint, /_HG\.teamMember = member;\n/, '成员会话的标记交进界面状态仓库');
   assert.ok(!/_hgSendBtn/.test(TEAM), '发送键不再由这里直接改：旧引用会写到已经不在页面上的节点');
   // 看着面板切到同团队的另一个会话：面板跟过去（切到别的团队不跟）
   assert.match(paint, /const follow = !!\(fromSwitch && _T\.reopen && t\.root === _T\.root\);\n  _T\.reopen = false;\n/,
                '先比后更缓存的 root，标记只消费一次');
-  assert.match(paint, /if \(_T\.root !== t\.root\) _T\.open = \{\};\n  _T\.root = t\.root;/,
+  assert.match(paint, /if \(_T\.root !== t\.root\) teamStore\.set\(\{ open: \{\} \}\);\n  _T\.root = t\.root;/,
                '任务号每块板各自从 task-1 起编：展开状态不带去别的团队');
   assert.match(paint, /if \(follow\) \{ _T\.auto\[t\.root\] = true; teamOpen\(\); return; \}/);
   const stop = cutFn(TEAM, 'function _stopPoll()');
-  assert.match(stop, /_T\.reopen = _paneShown\(\) && _sub\.active === _SUB_TEAM;\n  if \(_T\.reopen\) setTimeout\(\(\) => \{ _T\.reopen = false; \}, 0\);/,
+  assert.match(stop, /_T\.reopen = _paneShown\(\) && _sub\.active === _SUB_TEAM;\n  if \(_T\.reopen\) timeout\(\(\) => \{ _T\.reopen = false; \}, 0\);/,
                '清场那一刻正被看着才记；关 tab 那条路没人消费，下一个宏任务作废');
-  assert.match(TEAM, /export \{ teamBack, teamMount, teamOf, teamOpen, teamPaint, teamToggle, TEAM_MEMBER_NO_SEND \};\s*$/);
+  assert.match(TEAM, /export \{ teamBack, teamMount, teamOf, teamOpen, teamPaint, teamToggle \};\s*$/);
 });
 
-test('左栏不列成员会话；列表每次重画、切会话之后都刷一次成员 tab 条', () => {
-  assert.match(CHAT, /const items = _HG\.sessions\.filter\(s => !s\.team_root && \(!kw/);
-  const list = cutFn(CHAT, 'function renderList()');
-  assert.match(list, /try \{ teamPaint\(\); \} catch \(_\) \{\}\n  \}/, 'renderList 末尾要刷（成员的忙闲、有没有成员）');
-  assert.match(CHAT, /import \{ TEAM_MEMBER_NO_SEND, teamOf, teamPaint \} from '\.\/teampanel\.js';/);
+test('左栏不列成员会话；列表每次刷新、切会话之后都刷一次成员 tab 条', () => {
+  // 过滤只有一处：composer/side-model.js 的 sideGroups（纯函数，行为见 tests/js/side-list.test.mjs）。
+  // 成员会话只出现在标题行的 tab 条上
+  const SIDE = read('web/js/harness/composer/side-model.js');
+  assert.match(SIDE, /const items = \(Array\.isArray\(list\) \? list : \[\]\)\.filter\(\(s\) => !!s && !s\.team_root && \(!k \|\|/,
+    '左栏的过滤条件不在了：成员会话会在左栏和 tab 条各出现一次');
+  assert.ok(!/team_root/.test(CHAT), 'chatctl.js 不再自己过滤列表');
+  const refresh = cutFn(SESS, 'async function refreshSessions(live)');
+  assert.match(refresh, /try \{ teamPaint\(\); \} catch \(_\) \{\}\n/, '列表落地之后要对一次（成员的忙闲、有没有成员）');
   const sw = cutFn(SESS, 'async function switchTo(sid, keepInput)');
   // 排在后面的重建步骤之前（它们万一抛错，这一步已经做过）
   assert.match(sw, /\n    \/\/ Agent Teams[^\n]*\n[\s\S]{0,320}try \{ teamPaint\(true\); \} catch \(_\) \{\}\n/,
@@ -498,12 +514,7 @@ test('左栏不列成员会话；列表每次重画、切会话之后都刷一�
   const at = sw.indexOf('teamPaint(true)');
   assert.ok(at > 0 && at < sw.indexOf('V4Main.switch(sid, keepInput);'), '排在会话内容重建之前');
   assert.match(SESS, /import \{ teamPaint \} from '\.\/teampanel\.js';/);
-  // 左栏不列成员会话：成员会话只出现在标题行的 tab 条上。这是源码存在性检查——真界面上的
-  // 表现另由浏览器验证
-  assert.ok(CHAT.includes("!s.team_root && (!kw"), '左栏的过滤条件不在了：成员会话会在左栏和 tab 条各出现一次');
 });
-
-// ---------------------------------------------------------------- 成员会话上发不出去
 
 test('成员会话上拦下一次发送：按要发的那个会话判，附件清掉、当场说明原因', () => {
   const FN = cutFn(CHAT, 'function sendRefusedByTeam(sid)');
@@ -562,7 +573,7 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
     'dispatch：会话号定下来之后、发请求之前（拿要发的那个会话判）');
   assert.equal(dispatchFn.split('if (sendRefusedByTeam(sid)) return false;').length, 2, '只拦一次');
   assert.match(CHAT, /export \{ send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen \};/);
-  assert.match(TEAM, /import \{ _HG, _hDrawerName, TEAM_MEMBER_NO_SEND \} from '\.\/base\.js';\n/);
+  assert.match(TEAM, /import \{ _HG \} from '\.\/base\.js';\n/, 'teampanel.js（宿主）只从界面状态模块取 _HG');
   assert.match(read('web/js/harness/base.js'), /const TEAM_MEMBER_NO_SEND = '[^']*负责人[^']*';/);
 
   // 鼠标这一侧：底栏整排置灰（⋯ 菜单里的「添加附件」「截图标注」也在内），发送键只在不忙时置灰
@@ -579,26 +590,83 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
 
 test('团队开关按钮怎么画归 _HG.teamBtn：负责人会话上有；自己把团队关了的，切回去也留着；teamMount 不去找那颗钮', () => {
   const paint = cutFn(TEAM, 'function teamPaint(fromSwitch)');
-  const line = /(_HG\.teamBtn = [^\n]+;)/.exec(paint);
-  assert.ok(line, 'teamPaint 里找不到写 _HG.teamBtn 的那一行');
+  const lines = /(const btn = [^\n]+\n\s+const was = _HG\.teamBtn;\n\s+if \([^\n]+_HG\.teamBtn = btn;)/.exec(paint);
+  assert.ok(lines, 'teamPaint 里找不到算团队开关按钮、写 _HG.teamBtn 的那三行');
   const ON = '开着的提示', OFF = '关着的提示';
-  const derive = new Function('t', 'TEAM_OFF_TIP', 'TEAM_ON_TIP', '_HG', line[1] + '\nreturn _HG.teamBtn;');
+  const make = (src) => new Function('t', 'TEAM_OFF_TIP', 'TEAM_ON_TIP', '_HG', src + '\nreturn _HG.teamBtn;');
+  const derive = make(lines[1]);
   const o = {};
-  assert.deepEqual(derive({ role: 'lead', off: false }, OFF, ON, o), { off: false, tip: ON }, '负责人会话：有钮，开着');
+  const first = derive({ role: 'lead', off: false }, OFF, ON, o);
+  assert.deepEqual(first, { off: false, tip: ON }, '负责人会话：有钮，开着');
+  assert.equal(derive({ role: 'lead', off: false }, OFF, ON, o), first,
+    '内容没变：还是原来那个对象（每两秒换一个新对象的话，仓库每拍通知一次，底部那一行与面板的头跟着白重画）');
   assert.deepEqual(derive({ role: 'lead', off: true }, OFF, ON, o), { off: true, tip: OFF }, '自己关了团队：有钮，弱化');
+  assert.notEqual(o.teamBtn, first, '内容变了：换新的');
   assert.deepEqual(derive({ role: 'member', off: true }, OFF, ON, o), { off: true, tip: OFF }, '关着团队的成员会话：也留着');
   assert.equal(derive({ role: 'member', off: false }, OFF, ON, o), null, '其余会话：没有这颗钮');
+  assert.equal(derive({ role: 'member', off: false }, OFF, ON, o), null, '还是没有：不抛');
+  assert.equal(derive({ role: 'lead', off: false }, OFF, ON, o).off, false, '从没有到有');
   // 对照（变异）：谁都画
   const cond = "t.role === 'lead' || t.off";
-  assert.ok(line[1].includes(cond), '对照的基准串过时了');
-  const all = new Function('t', 'TEAM_OFF_TIP', 'TEAM_ON_TIP', '_HG', line[1].replace(cond, 'true') + '\nreturn _HG.teamBtn;');
+  assert.ok(lines[1].includes(cond), '对照的基准串过时了');
+  const all = make(lines[1].replace(cond, 'true'));
   assert.notEqual(all({ role: 'member', off: false }, OFF, ON, o), null, '变异体：成员会话上也有开关');
+  // 对照（变异）：内容没变也每次写（每拍都是新对象）
+  const always = make(mutateSrc(lines[1], /if \([^\n]+_HG\.teamBtn = btn;/, '_HG.teamBtn = btn;'));
+  const o2 = {};
+  const a1 = always({ role: 'lead', off: false }, OFF, ON, o2), a2 = always({ role: 'lead', off: false }, OFF, ON, o2);
+  assert.notEqual(a1, a2, '变异体：内容没变也换了引用');
   // teamMount 不再去找那颗钮与成员说明：它们是 React 挂载之后才有的，建面板那一刻还不在（查不到会让整个布线被跳过）
   const mount = cutFn(TEAM, 'function teamMount()').replace(/\/\/[^\n]*/g, '');
   assert.ok(!mount.includes("querySelector('[data-hg-team]')") && !/\bd\.btn\b/.test(mount), '还在找团队开关按钮');
   assert.ok(!/\bd\.tag\b/.test(TEAM), 'teampanel.js 不再直接改成员说明那个节点');
-  assert.match(paint, /_HG\.memberTag = member \? _memberTagHtml\(t\.cur, t\.leadItem\) : '';/);
+  assert.match(paint, /const tag = member \? \{ name: [^\n]+\n\s+archetype: [^\n]+\n\s+lead: [^\n]+\} : null;/,
+    '成员标记是结构（名字、原型、负责人），怎么画归组件（composer/upper.jsx 的 Head）');
   assert.match(mount, /if \(!d\.mtabs \|\| !d\.top \|\| !d\.card\) \{ _T\.dom = null; return; \}/);
+});
+
+test('teamPaint：成员 tab 条与成员说明交进界面状态仓库——没变不换引用，变了才换', () => {
+  const paint = cutFn(TEAM, 'function teamPaint(fromSwitch)');
+  const args = (fn, HG, T) => new Function('_HG', '_T', '_hgInput', 'teamOf', 'teamTabs', 'shouldAutoOpen', 'teamOpen', 'teamStore',
+    'TEAM_ON_TIP', 'TEAM_OFF_TIP', fn + '\nreturn teamPaint;')(HG, T, null, M.teamOf, M.teamTabs, () => false, () => {}, { set() {} }, '开', '关');
+  const world = () => {
+    const HG = { sid: 'L', sessions: LIST, teamTabs: [], memberTag: null };
+    const T = { dom: { mtabs: { style: {} }, top: { classList: { toggle() {} } }, card: { classList: { toggle() {} } } },
+      root: '', sig: '', auto: {}, autoOff: {}, bootAt: 1e12, reopen: false };
+    return { HG, T, run: args(paint, HG, T) };
+  };
+  const w = world();
+  w.run();
+  const tabs0 = w.HG.teamTabs, tag0 = w.HG.memberTag;
+  assert.deepEqual(plain(tabs0).map((x) => x.sid), ['L', 'M2', 'M1'], '负责人在先、成员按创建先后');
+  assert.deepEqual([tabs0[0].on, tabs0[1].on, tabs0[0].lead], [true, false, true], '当前会话高亮、负责人带标记');
+  assert.equal(tag0, null, '负责人会话上没有「团队成员会话 · …」那条说明');
+  assert.equal(w.HG.teamMember, false);
+  w.run(); w.run();
+  assert.equal(w.HG.teamTabs, tabs0, '没变：不换引用（换了仓库就通知、tab 条就重画）');
+  assert.equal(w.HG.memberTag, tag0);
+  w.HG.sessions = LIST.map((s) => (s.sid === 'M1' ? { ...s, busy: true } : s));
+  w.run();
+  assert.notEqual(w.HG.teamTabs, tabs0, '成员忙闲变了：换');
+  assert.deepEqual(plain(w.HG.teamTabs).map((x) => x.dot), ['', '', 'run']);
+  assert.equal(w.HG.memberTag, null, '还是负责人会话：说明照旧没有');
+  // 切到成员会话：说明换成「是谁的成员」，当前 tab 跟着换，输入卡的成员标记置真
+  w.HG.sid = 'M1';
+  w.run();
+  const tag1 = w.HG.memberTag;
+  assert.deepEqual(tag1, { name: 'worker#1', archetype: '', lead: '开发' }, '成员会话上的说明：是哪个成员、归谁负责');
+  w.run();
+  assert.equal(w.HG.memberTag, tag1, '成员说明没变：不换引用');
+  assert.deepEqual(plain(w.HG.teamTabs).map((x) => x.on), [false, false, true]);
+  assert.equal(w.HG.teamMember, true);
+  assert.deepEqual(w.HG.teamBtn, null, '成员会话（团队开着）：输入卡上没有团队开关');
+  // 对照（变异）：不按签名、每次都换
+  const b = world();
+  const bad = args(mutateSrc(paint, 'if (_T.sig !== sig) {', 'if (true) {'), b.HG, b.T);
+  bad();
+  const b1 = b.HG.teamTabs;
+  bad();
+  assert.notEqual(b.HG.teamTabs, b1, '变异体：没变也换引用');
 });
 
 test('团队开关：关的时候有成员在干活要先确认，再带 force 重发', () => {
@@ -629,67 +697,41 @@ test('团队开关：关的时候有成员在干活要先确认，再带 force �
   assert.match(after, /showBanner\(\(j && j\.err\) \|\|/, '失败要出声');
 });
 
-test('面板：只在看得见的时候轮询；切走会话后迟到的数据丢弃；树没变不重画', () => {
-  const poll = cutFn(TEAM, 'async function _poll()');
-  assert.match(poll, /if \(_HG\.sid !== sid \|\| !_T\.sc\) return;/, '等待期间切走了：这份数据不是当前会话的');
+test('面板：面板可见才轮询、在途不叠、一拍最多等 8 秒、随销毁信号停；面板只读（没有任何写任务板的请求）', () => {
+  assert.match(TEAM, /const POLL_MS = 2000;/);
+  assert.match(TEAM, /const POLL_TIMEOUT_MS = 8000;/);
+  assert.match(TEAM, /import \{ poller \} from '\.\.\/core\/poll\.js';/, '轮询只走公共件');
+  assert.ok(!/_T\.pollReq|_T\.inflight|setInterval\(|clearInterval\(/.test(TEAM), '没有自带的在途标记与定时器');
+  const start = cutFn(TEAM, 'function _startPoll()');
+  assert.match(start, /_T\.poll = poller\(\(live\) => _poll\(live\), \{\n    ms: POLL_MS,\n    immediate: !s\.data \|\| !!s\.errAt,\n    visible: \(\) => _paneShown\(\) && !document\.hidden,\n    maxWait: POLL_TIMEOUT_MS,\n    signal: _T\.ac\.signal,\n  \}\);/,
+    '窗格关着 / 面板不在场 / 页面不可见（窗口最小化、切到后台）都不发请求；手里没数据或上一拍没读到时第一拍立刻发');
+  assert.match(start, /if \(_T\.poll\) \{ _T\.poll\.poke\(\); return; \}/, '已在跑：立刻补一拍（不叠发归轮询器）');
+  const poll = cutFn(TEAM, 'async function _poll(live)');
   assert.match(poll, /\/api\/harness\/team\/overview\?sid=' \+ encodeURIComponent\(sid\)/);
   assert.match(poll, /if \(!j \|\| !j\.ok\) \{ err = \(j && j\.err\) \|\| ''; j = null; \}/,
     '后端给了原因就留着（会话不存在 / 读不出来），面板头上照它说，不一律说「后端没响应」');
-  assert.match(cutFn(TEAM, 'function _render()'), /'读不到任务板：' \+ \(_T\.errText \|\| '后端没响应'\)/);
-  // 迟到的响应不许动新面板：面板被关掉又打开后，旧请求回来时清掉的是新请求的在途标记——
-  // 下一轮又能再发一个。用代次凭据挡：只有最新那一次的结果被采纳
-  assert.match(poll, /const my = _T\.pollReq\.claim\(\);\n  _T\.inflight = true;/);
-  assert.match(poll, /if \(!_T\.pollReq\.live\(my\)\) return;[^\n]*\n  _T\.inflight = false;\n  if \(_HG\.sid !== sid \|\| !_T\.sc\) return;/,
-    '先判「我这一作废了吗」，再清在途标记');
-  assert.match(cutFn(TEAM, 'function _stopPoll()'), /_T\.pollReq\.revoke\(\);/, '面板一销毁，在途的请求全部作废');
-  // 请求带超时：挂住的话在途标记一直不清，面板停在旧数据上直到切会话
-  assert.match(poll, /AbortSignal\.timeout\(POLL_TIMEOUT_MS\)/);
-  assert.match(TEAM, /const POLL_TIMEOUT_MS = 8000;/);
-  const start = cutFn(TEAM, 'function _startPoll()');
-  assert.match(start, /const shown = \(\) => _paneShown\(\) && !document\.hidden;/,
-    '窗格关着 / 面板不在场 / 页面不可见（窗口最小化、切到后台）都不发请求');
-  assert.match(start, /if \(shown\(\)\) _poll\(\)/);
-  assert.match(start, /if \(shown\(\)\) _tick\(\)/);
-  assert.match(cutFn(TEAM, 'function teamMount()'), new RegExp(
-    'if \\(_T\\.vis\\) document\\.removeEventListener\\(\'visibilitychange\', _T\\.vis\\);\\n' +
-    '  _T\\.vis = \\(\\) => \\{ if \\(!document\\.hidden && _T\\.sc && _paneShown\\(\\)\\) _poll\\(\\); \\};\\n' +
-    '  document\\.addEventListener\\(\'visibilitychange\', _T\\.vis\\);'),
-    '页面回到前台立刻拉一次，不等下一个两秒；重建时先卸旧的监听');
-  assert.match(TEAM, /const POLL_MS = 2000;/);
-  const render = cutFn(TEAM, 'function _render()');
-  assert.match(render, /if \(el\.tree\._sig !== sig\) \{/, '板与运行态没变不重画成员树');
-  assert.match(render, /if \(el\.tasksBox\._sig !== tsig\)/);
-  const stop = cutFn(TEAM, 'function _stopPoll()');
-  assert.match(stop, /clearInterval\(_T\.poll\)/);
-  assert.match(stop, /clearInterval\(_T\.tick\)/);
-  assert.match(stop, /_T\.data = null;/, '切会话后不留上一个团队的板');
+  assert.match(poll, /teamStore\.set\(\{ data: j \? mergeOverview\(prev, j\) : null, errAt: j \? 0 : Date\.now\(\), errText: j \? '' : err \}\);/,
+    '读到的、读失败的都落进面板的仓库（怎么画归组件；没变的块沿用上一拍的引用）');
+  assert.match(cutFn(TEAM, 'function _stopPoll()'), /teamStore\.set\(\{ data: null, errAt: 0, errText: '' \}\);/, '清场后不留上一个团队的板');
+  // 「这一拍作废了 / 等待期间切走了就不落」「停了之后旧轮询器不再发」「清场时作废销毁信号」的行为与对照在 tests/js/guard-harness.test.mjs
   // 面板只读：用户在面板上只做切会话 / 中断 / 开关 / 视图四类操作，没有任何写任务板的请求
   // （编队的读写请求在 teamroster.js，面板只把按钮画出来、把点击交出去——见下面「编队入口」一条）
   const writes = [...TEAM.matchAll(/fetch\('([^']+)'/g)].map(m => m[1]);
   assert.deepEqual([...new Set(writes)].sort(), ['/api/harness/interrupt', '/api/harness/team/overview?sid=']);
   assert.match(TEAM, /const _MODE = '\/api\/harness\/team\/mode';/);
   assert.ok(!/team\/call|team\/poll/.test(TEAM), '面板不经工具接口改板');
+  // 中断成员之后刷新走轮询器补一拍（_poll 现在要收轮询器给的 live，不许无参调用）
+  assert.match(cutFn(TEAM, 'async function _stopMember(sid, name)'), /if \(_T\.poll\) _T\.poll\.poke\(\);[^\n]*\n\}/, '中断之后立刻补一拍');
+  assert.ok(!/_poll\(\);/.test(TEAM), '没有无参调用 _poll 的地方（回来之后会在 live() 上抛）');
 });
 
-test('编队入口：面板头上的按钮 → 编队弹窗；按钮文字跟着就位情况走；读写编队的请求都在 teamroster.js', () => {
-  assert.match(TEAM, /import \{ openTeamRoster, rosterLabel \} from '\.\/teamroster\.js';/);
-  assert.match(cutFn(TEAM, 'function _skeleton()'),
-    /<button class="hg-team-switch" data-team-roster title="编队：团队有哪些岗位、各用什么方案与模型"><\/button>/);
-  assert.match(cutFn(TEAM, 'function _refs()'), /roster: q\('\[data-team-roster\]'\),/);
-  assert.match(cutFn(TEAM, 'function _onPane(e)'), /if \(\(x = hit\('\[data-team-roster\]'\)\)\) return openTeamRoster\(\);/,
-    '点按钮就是打开编队弹窗，面板自己不发请求');
-  // 按钮文字：每轮渲染都按 overview 的 posts 算，变了才写 DOM；不挂在开关的判断底下（成员会话上开关是藏着的）
-  const render = cutFn(TEAM, 'function _render()');
-  const labelled = (src) => {
-    const block = src.slice(src.indexOf('if (el.roster) {'), src.indexOf('if (el.sw) {'));
-    return /const label = rosterLabel\(j && j\.posts\);/.test(block) &&
-      /if \(el\.roster\._sig !== label\) \{ el\.roster\._sig = label; el\.roster\.textContent = label; \}/.test(block);
-  };
-  assert.equal(labelled(render), true);
-  // 对照（变异）：读不到任务板（j 为空）时按钮文字不更新
-  assert.equal(labelled(mutateSrc(render, 'rosterLabel(j && j.posts)', 'rosterLabel(j.posts)')), false);
-  // 对照（变异）：每次渲染都重写按钮文字
-  assert.equal(labelled(mutateSrc(render, 'el.roster._sig = label;', 'el.roster._sig = label + Math.random();')), false);
+test('编队入口：面板头上的按钮 → 编队弹窗；读写编队的请求都在 teamroster.js', () => {
+  assert.match(TEAM, /import \{ openTeamRoster \} from '\.\/teamroster\.js';/);
+  assert.match(TEAM, /roster: \(\) => openTeamRoster\(\),/, '点按钮就是打开编队弹窗，面板自己不发请求');
+  const PANE = read('web/js/harness/teampane/pane.jsx');
+  // 按钮对成员也显示（岗位表是全局的，看一眼无妨）；文字每轮渲染都按 overview 的 posts 算（React 只画文字，没有「变了才写 DOM」这一步）。
+  // 读不到任务板（还没有数据）时也照编队算——行为与对照在渲染层那一条
+  assert.match(PANE, /<button className="hg-team-switch" data-team-roster\n\s+title="编队：团队有哪些岗位、各用什么方案与模型" onClick=\{on\.roster\}>\{rosterLabel\(has \? posts : null\)\}<\/button>/);
   // 编队弹窗那一头：只读编队与模型表、只写编队
   const ROSTER = read('web/js/harness/teamroster.js');
   const urls = [...new Set([...ROSTER.matchAll(/fetch\('([^']+)'/g)].map(m => m[1]))].sort();
@@ -701,10 +743,10 @@ test('编队入口：面板头上的按钮 → 编队弹窗；按钮文字跟着
 });
 
 test('拖拽与点击不打架：没挪过 5px 还是点击（不吞），拖过就吞掉紧随的那一次 click；卡片靠点击，所以不做指针捕获', async (t) => {
-  const FN = cutFn(TEAM, 'function _teamDrag(view)');
+  const FN = cutFn(TEAM, 'function _treeDrag(view, signal)');
   const apply = [];
   let prev = null;
-  /** 假宿主全局只有一份：换下一份之前先把上一份还原掉。真跑 _teamDrag，用的是真的拖动器。 */
+  /** 假宿主全局只有一份：换下一份之前先把上一份还原掉。真跑 _treeDrag 配上的拖动器，用的是真的拖动器。 */
   const world = (src = FN, mod = dragable) => {
     if (prev) prev.restore();
     const w = install();
@@ -715,9 +757,10 @@ test('拖拽与点击不打架：没挪过 5px 还是点击（不吞），拖过
     view.captured = [];
     view.setPointerCapture = (id) => { view.captured.push(id); };
     const T = { tx: 10, ty: 20, touched: false };
-    new Function('dragable', '_T', '_apply', '_swallow', 'view', src + '\n_teamDrag(view);')(
-      mod, T, (withTrunks) => apply.push(withTrunks), () => {}, view);
-    return { ...w, view, T, apply };
+    const signal = { aborted: false, addEventListener() {} };
+    new Function('dragable', '_T', '_apply', '_swallow', 'view', 'signal', src + '\ndragable(view, _treeDrag(view, signal));')(
+      mod, T, (withTrunks) => apply.push(withTrunks), () => {}, view, signal);
+    return { ...w, view, T, apply, signal };
   };
   const down = (w, x = 100, y = 100) => w.view.fire('pointerdown', ev({ clientX: x, clientY: y, button: 0, pointerId: 3 }));
   const up = (w) => w.doc.fire('pointerup', ev({}));
@@ -736,7 +779,7 @@ test('拖拽与点击不打架：没挪过 5px 还是点击（不吞），拖过
   assert.deepEqual(w.apply, [false], '拖动中只重画，不重排连线');
   assert.equal(liveDragListeners(w, w.view), 5, '拖动期间：document 上四个、window 失焦一个；没捕获就没有「捕获丢失」那一路');
   up(w);
-  assert.equal(w.view.count('click'), 1, '拖过：吞掉紧随其后的那一次 click（鼠标在卡片上松开时浏览器还会补一次）');
+  assert.equal(w.view.count('click'), 1, '拖过：吞掉紧随其后的那一次 click（鼠标在卡片上松开时浏览器还会补一次 click）');
   // 对照（变异）三处，上面的断言各红一条
   const grabs = world(mutateSrc(FN, '    capture: false,\n', ''));
   down(grabs);
@@ -751,68 +794,52 @@ test('拖拽与点击不打架：没挪过 5px 还是点击（不吞），拖过
   touchy.doc.fire('pointermove', ev({ clientX: 104, clientY: 100 }));
   touchy.flush();
   assert.equal(apply.length, drew + 1, '变异体挪 4 像素就算拖动');
-  // 面板建好时挂上、销毁时解掉
-  assert.match(TEAM, /_T\.unbindDrag = _teamDrag\(view\);/);
+  // 面板建好时挂上：拖动器的解绑函数挂成这一代销毁信号的监听，信号作废即摘
+  assert.match(TEAM, /signal\.addEventListener\('abort', dragable\(view, _treeDrag\(view, signal\)\), \{ once: true \}\);/);
+  assert.match(cutFn(TEAM, 'function _viewMounted(view, tree)'), /view\.addEventListener\('wheel', _onWheel, \{ passive: false, signal \}\);/,
+    '滚轮监听也带销毁信号');
   const stop = cutFn(TEAM, 'function _stopPoll()');
-  assert.ok(stop.includes('_teamStopDrag();'), '面板销毁时把拖动解掉');
+  assert.match(stop, /if \(_T\.ac\) \{ _T\.ac\.abort\(\); _T\.ac = null; \}/, '面板销毁时作废这一代的销毁信号——拖动、滚轮、尺寸观察的监听随之全停');
 });
 
-// ---------------------------------------------------------------- 渲染层：拼进 HTML 的后端值一律转义
 
-const RENDER = cutTag(TEAM, 'team-render');
-/** 渲染段在 vm 里跑。依赖在这里给：真的 esc（从 util.js 原样切出来）、图标替身、工具名
- *  转写、负责人名；纯函数段与渲染段放在同一个上下文里求值。 */
-const loadRender = (renderSrc) => {
-  const escSrc = UTIL.slice(UTIL.indexOf('function esc(s){')).split('\n')[0];
-  assert.match(escSrc, /^function esc\(s\)\{ return String\(s\)\.replace\(\/&\/g,'&amp;'\)/, 'util.js 里找不到 esc');
-  const ctx = {};
-  vm.runInNewContext(PURE + '\n' + escSrc + '\n' +
-    "const ICO16 = { robot: '<svg class=\"ico\"></svg>', users: '<svg class=\"ico\"></svg>' };\n" +
-    "const _hDrawerName = (n) => String(n);\n" +
-    renderSrc + '\nthis.R = { _hms, _tline, _tabsHtml, _memberTagHtml, _cardHtml, _treeHtml, _tasksHtml, _jobsHtml, _logHtml, cardView };' +
-    // 旧一份源码里没有的新函数：有才带上，这样对着旧代码跑时新用例红在它的行为断言上，不红在「函数不存在」
-    (/\bfunction _stamp\(/.test(renderSrc) ? 'this.R._stamp = _stamp;' : '') +
-    (/\bfunction _logSig\(/.test(renderSrc) ? 'this.R._logSig = _logSig;' : ''), ctx);
-  return ctx.R;
-};
-const RAW = '<img src=x onerror=alert(1)>';
-const QUOTE = '" onmouseover="alert(2)';
-const EVIL = RAW + QUOTE + " & '); //</div><script>alert(3)</script>";
-const OWN_TAGS = ['div', 'span', 'button', 'i', 'ul', 'li', 'svg'];
-/** 渲染段自己拼的标签用到的属性名。 */
-const OWN_ATTRS = ['class', 'title', 'style', 'data-sid', 'data-team-name', 'data-team-stop', 'data-team-open',
-  'aria-label', 'data-team-el', 'data-since', 'data-tid', 'data-team-ttgl', 'data-hg-mtab',
-  'data-hg-team-panel', 'data-hg-member-back'];
+// ---------------------------------------------------------------- 渲染层：后端来的值在面板上一律当文本画
+//
+// 面板是 React 组件（teampane/pane.jsx）：成员名、任务标题、汇报、动态文本、命令行……源头是模型输出，
+// 都走文本节点与属性值（React 自己转义）。能绕开转义的口子只有 dangerouslySetInnerHTML——这里守两件事：
+// 那个口子只放图标库给的 SVG；整块面板对着恶意样本画出来，只有自己拼的标签和属性。
+// 组件经 helpers/react-server.mjs 渲染成 HTML 串（挂载之后才做的事一件都不跑，量的是「把一份数据画成 HTML」）。
+// 编队弹窗那一个模块（teamroster.js）顶层要界面，这里换成只带「编队按钮的字」这一个函数的替身
+// （函数体从真文件里原样切出来）。变异对照改的是转译产物 pane.js——.jsx 是源、.js 是产物，
+// 两者是否一致由 tools/web-build 的 --check 守（tests/test_web_build.py）。
+const PANE_JS = read('web/js/harness/teampane/pane.js');
+const PANE_JSX = read('web/js/harness/teampane/pane.jsx');
+stubWeb('harness/teamroster.js', cutFn(read('web/js/harness/teamroster.js'), 'function rosterLabel(posts)') + '\nexport { rosterLabel };\n');
+const { createElement } = await import('react');
+const render = await serverRenderer();
+const { createStore } = await web('core/store.js');
+const { ICO16 } = await web('core/icons.js');
+const PANE = await web('harness/teampane/pane.js');
+/** 改坏一处转译产物再加载；没命中就说明对照自己失效了。 */
+const spoiled = (from, to) => loadSource(mutateSrc(PANE_JS, from, to) + '\n// ' + Math.random() + '\n', 'harness/teampane/pane.js');
 
-/** 按浏览器读 HTML 的方式过一遍，报出「不是自己拼的东西」。文本里少转义一个 <，后端值里的
- *  <img 就成了一个新标签；属性里少转义一个引号，后端值里的 onmouseover 就成了一个新属性；
- *  两种都从标签名 / 属性名上抓。转义之后这些子串只是文字、照样在，所以不能拿子串判。 */
-function problems(html) {
-  const out = [];
-  let i = 0;
-  while (i < html.length) {
-    const lt = html.indexOf('<', i);
-    if (lt < 0) break;
-    if (!/[a-zA-Z/]/.test(html[lt + 1] || '')) { i = lt + 1; continue; }
-    let j = lt + 1, quote = null;
-    for (; j < html.length; j++) {
-      const c = html[j];
-      if (quote) { if (c === quote) quote = null; }
-      else if (c === '"' || c === "'") quote = c;
-      else if (c === '>') break;
-    }
-    if (j >= html.length) out.push('标签没收尾');
-    const inner = html.slice(lt + 1, j);
-    const name = (inner.match(/^\/?([a-zA-Z][a-zA-Z0-9]*)/) || [, ''])[1].toLowerCase();
-    if (!OWN_TAGS.includes(name)) out.push('标签 ' + name);
-    const rest = inner.replace(/^\/?[a-zA-Z][a-zA-Z0-9]*/, '');
-    for (const m of rest.matchAll(/([a-zA-Z_:][-.a-zA-Z0-9_:.]*)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]*))?/g))
-      if (!OWN_ATTRS.includes(m[1].toLowerCase())) out.push('属性 ' + m[1]);
-    i = j + 1;
-  }
-  if (/&(?!(?:amp|lt|gt|quot|#39);)/.test(html)) out.push('没转义的 &');
-  return out;
+/** 摆一块面板画出来。data 是 overview 的应答（null = 还没读到）。 */
+async function draw(mod, data, o = {}) {
+  const store = createStore({ data, errAt: o.errAt || 0, errText: o.errText || '', flt: o.flt || 'all', open: o.open || {} });
+  const clock = createStore({ now: o.now || 0 });
+  const view = createStore({ scale: o.scale || 1, layout: o.layout || 'tree' });
+  const on = {};
+  for (const k of ['switch', 'roster', 'stop', 'open', 'mount', 'unmount', 'treeChanged', 'zoom', 'zoomReset', 'layout']) on[k] = () => {};
+  return render(createElement(mod.TeamPane, { store, clock, view, on }));
 }
+/** 面板自己用到的标签与属性（data-* 是样式、单测找节点用的）。 */
+const OWN_TAGS = ['div', 'span', 'button', 'i', 'ul', 'li', 'svg'];
+const OWN_ATTRS = ['class', 'title', 'style', 'aria-label', 'data-sid', 'data-team-name', 'data-team-stop', 'data-team-open',
+  'data-team-el', 'data-since', 'data-tid', 'data-team-ttgl', 'data-team-view', 'data-team-tree', 'data-team-mcount',
+  'data-team-pct', 'data-team', 'data-team-layout', 'data-team-cnt', 'data-team-tcount', 'data-team-unrev', 'data-team-filters',
+  'data-team-flt', 'data-team-tasks', 'data-team-jcount', 'data-team-jobs', 'data-team-log', 'data-team-lead', 'data-team-live',
+  'data-team-roster', 'data-team-switch'];
+const problems = (html) => check(html, OWN_TAGS, OWN_ATTRS);
 /** 样本里每个走后端来的字符串都是同一段脏串：标签、拆属性的引号、&、闭合标签都有。 */
 const sample = () => ({
   lead: { sid: 'L' + EVIL, name: 'lead', title: EVIL, busy: true, busy_since: EVIL, model: EVIL,
@@ -821,158 +848,98 @@ const sample = () => ({
     tool: { name: 'Edit', brief: EVIL }, ctx_used: 20000, ctx_window: 100000 }],
   archetypes: [{ id: 'worker', title: EVIL, brief: EVIL }],
   board: {
+    rev: 1, seq: 1, summary: { unreviewed: 1 },
     tasks: [{ id: 'task-1' + EVIL, subject: EVIL, description: EVIL, status: 'completed', owner: EVIL,
       archetype: 'reviewer', verdict: EVIL, result: EVIL, created_at: 1, started_at: 2, completed_at: 3,
       reports: [{ text: EVIL, by: EVIL, at: 4 }], blocked_by: [], write_scopes: [EVIL] }],
     events: [{ seq: 1, kind: EVIL, actor: EVIL, task: EVIL, text: EVIL, at: 5 }] },
   bg_shells: [{ desc: EVIL, cmd: EVIL, member: EVIL, t0: 1700000000000 }] });
-const renderAll = (R) => {
-  const j = sample(), task = j.board.tasks[0], now = 1700000000000;
-  // 标题行的成员 tab 条与输入卡上的成员标记条：sid / 名字 / 标题 / 原型都来自会话列表
-  const tabs = [{ sid: 'L' + EVIL, label: EVIL, tip: EVIL, dot: 'run', lead: true },
-    { sid: 'M1' + EVIL, label: EVIL, tip: '', dot: '', lead: false }];
-  return { tree: R._treeHtml(j, now), tasks: R._tasksHtml([task], [task], { [task.id]: true }),
-    jobs: R._jobsHtml(j), log: R._logHtml(j, now), tabs: R._tabsHtml(tabs),
-    tag: R._memberTagHtml({ team_name: EVIL, team_archetype: EVIL, title: EVIL }, { title: EVIL }) };
-};
+/** 画出来、量掉图标（图标库给的 SVG 另有专条），再取出某一类节点里的文字。 */
+async function painted(mod, o) {
+  const html = (await draw(mod, sample(), o)).replace(/<svg[\s\S]*?<\/svg>/g, '<svg></svg>');
+  return { html, texts: (re) => [...html.matchAll(re)].map((m) => m[1]) };
+}
 
-test('渲染层：拼进 HTML 的后端值一律转义——恶意样本画出来只有自己拼的标签和属性、没有裸的原文', () => {
-  assert.ok(!/^\s*import\s/m.test(RENDER) && !/\bexport\s/.test(RENDER), '标记段里不该有 import / export');
-  for (const name of ['document', 'window', '_HG', '_sub', 'localStorage', 'fetch(']) {
-    assert.ok(!new RegExp('(^|[^\\w.])' + name.replace(/[.(]/g, '\\$&') + '\\b').test(RENDER), '标记段里不该出现 ' + name);
-  }
-  // 判别自检：三种少转义都要报，转好了的要放过
-  assert.deepEqual(problems('<div class="a"><span title="&lt;img src=x onerror=alert(1)&gt; &amp; &quot; onmouseover=&quot;x">文本</span><i style="width:9%"></i></div>'), []);
-  assert.match(problems('<div>' + RAW + '</div>').join(), /标签 img/);
-  assert.match(problems('<div title="" onmouseover="alert(2)">x</div>').join(), /属性 onmouseover/);
-  assert.match(problems('<div title=a onmouseover=b>x</div>').join(), /属性 onmouseover/);
-  assert.match(problems('<div>a & b</div>').join(), /没转义的 &/);
-  assert.match(problems('<div></div><script>alert(3)</script>').join(), /标签 script/);
-  const out = renderAll(loadRender(RENDER));
-  for (const [k, html] of Object.entries(out)) {
-    assert.ok(html.length > 80, k + '：样本要真的画出东西来');
-    assert.deepEqual(problems(html), [], k + ' 里出现了不是自己拼的东西');
-    assert.ok(html.includes('&lt;img') && html.includes('&quot;') && html.includes('&amp;'),
-      k + '：转义后的原文要在——样本得真的走到这');
-  }
-  // 占着岗位的成员（样本里的 post 也是脏串）：卡片上只有一枚写死的「岗位」标记，岗位 id 不进 HTML
-  assert.match(out.tree, /<span class="hg-team-seat" title="[^"]+">岗位<\/span>/, '样本里的成员是席位成员：标记要在');
-  // 不过 esc 的那几个插值只能是枚举或数字（由纯函数段收口）——对脏输入也一样
-  const R = loadRender(RENDER), j = sample();
-  const v = R.cardView(j.members[0], j.board.tasks, 1700000000000, false, (n) => String(n));
-  assert.ok(['running', 'idle', 'free', 'gone'].includes(v.state) && typeof v.pct === 'number');
-  // tab 上的小圆点（x.dot）与「是不是负责人」（x.lead）：teamTabs 对脏的会话也只产出枚举
-  const dirty = [{ sid: 'L', title: EVIL, team: true, team_root: '', busy: EVIL, created: 1 },
-    { sid: 'M', title: EVIL, team: true, team_root: 'L', team_name: EVIL, busy: 'x', created: 2 }];
-  const tabbed = M.teamTabs(M.teamOf(dirty, 'L'));
-  assert.equal(tabbed.length, 2, '对照：真的产出了两个 tab');
-  for (const x of tabbed) {
-    assert.ok(['', 'run'].includes(x.dot), '小圆点只能是枚举');
-    assert.equal(typeof x.lead, 'boolean');
-  }
-  assert.ok(!out.tree.includes('&amp;amp;'), '没有哪处被转义两次');
+test('渲染层：后端来的值在面板上一律当文本画——恶意样本画出来只有自己拼的标签和属性、没有裸的原文', async () => {
+  selfCheck(assert);
+  const { html, texts } = await painted(PANE);
+  assert.ok(html.length > 2000, '样本要真的画出东西来');
+  assert.deepEqual(problems(html), [], '面板上出现了不是自己拼的东西');
+  // 样本真的走到了这些位置：名字、模型名（文字与 title）、任务标题、动态、后台命令（title）、会话号与任务号（data 属性）
+  const E = asText(EVIL);
+  assert.deepEqual(texts(/<span class="hg-team-name" title="[^"]*">([^<]*)<\/span>/g), [E, E], '负责人卡与成员卡上的名字');
+  assert.deepEqual([...html.matchAll(/<span class="hg-team-model" title="([^"]*)">([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]),
+    [[asText('模型：' + EVIL), E], [asText('模型：' + EVIL), E]], '模型名完整画出（文字与悬浮提示里各一份）');
+  assert.deepEqual(texts(/<span class="hg-team-tsubj">([^<]*)<\/span>/g), [E], '任务标题');
+  assert.equal(texts(/<span class="hg-team-evtxt">([^<]*)<\/span>/g)[0], asText([EVIL, '任务 ' + EVIL + ' ' + EVIL + '：' + EVIL].join(' ')),
+    '动态的一行：谁、哪个任务、做了什么、说了什么');
+  assert.deepEqual(texts(/<div class="hg-team-job" title="([^"]*)">/g), [E], '后台命令在悬浮提示里');
+  assert.deepEqual(texts(/<div class="hg-team-card [^"]*" data-sid="([^"]*)">/g), [asText('L' + EVIL), asText('M1' + EVIL)]);
+  assert.deepEqual(texts(/<div class="hg-team-task[^"]*" data-tid="([^"]*)">/g), [asText('task-1' + EVIL)]);
+  assert.ok(html.split(E).length - 1 >= 24, '转义后的原文出现的处数：' + (html.split(E).length - 1));
+  assert.ok(!html.includes('&amp;amp;'), '没有哪处被转义两次');
+  assert.ok(html.includes(E + '</span>') && html.includes('>' + E + '<'), '原文是完整的文字，不是被截掉的');
 });
 
-test('渲染层：每一处 esc 都有测试盯着——逐处拿掉，直接包后端值的那一处必须让原文裸露出来', () => {
-  const hits = [...RENDER.matchAll(/\besc\(/g)];
-  assert.ok(hits.length >= 30, '渲染段的转义调用数：' + hits.length);
-  // 这些 esc 包的是本模块自己算出来的串（时刻、时间线、用量、行名、审核标记的文字）：
-  // 对任意脏输入它们的实参也只产出安全串——下面逐个验，所以拿掉 esc 原文也不会裸露
-  const SAFE_ARG = /^\besc\((_hms\(|_stamp\(|_tline\(|v\.ctx\)|r\.k\)|mark\.text\))/;
-  const onlyOwn = (s) => !/[<>"'&]/.test(String(s));
-  const R = loadRender(RENDER), task = sample().board.tasks[0];
-  // 两种时间的写法都走这里（旧一份源码里只有 _hms）
-  for (const name of ['_hms', '_stamp']) {
-    const f = R[name];
-    if (!f) continue;
-    assert.equal(f(EVIL, 1700000000000), '', name + '：脏时间戳不显示');
-    for (const x of [0, '', null, undefined, {}, [EVIL], 'Infinity', '12:30'])
-      assert.equal(f(x, 1700000000000), '', name + '：脏输入 ' + String(x));
+test('渲染层：能绕开转义的只有图标槽——对照（变异）把后端值放进 HTML 串的四处，上面那个判别必须逐处报出来', async () => {
+  const where = [
+    ['成员名', '{ className: "hg-team-name", title: name, children: name }',
+      '{ className: "hg-team-name", title: name, dangerouslySetInnerHTML: { __html: name } }'],
+    ['任务标题', '{ className: "hg-team-tsubj", children: t.subject }',
+      '{ className: "hg-team-tsubj", dangerouslySetInnerHTML: { __html: t.subject } }'],
+    ['动态的一行', '{ className: "hg-team-evtxt", children: x.text }',
+      '{ className: "hg-team-evtxt", dangerouslySetInnerHTML: { __html: x.text } }'],
+    ['拼进图标槽', '{ __html: ICO16.robot }', '{ __html: ICO16.robot + who.model }'],
+  ];
+  for (const [what, from, to] of where) {
+    const bad = await spoiled(from, to);
+    const { html } = await painted(bad);
+    assert.match(problems(html).join(), /标签 img/, what + '：判别没报——这一处没被测到');
+    assert.ok(html.length > 2000, what + '：变异体要还能画出面板（红在判别上，不红在「没画出来」）');
   }
-  assert.equal(R._hms(1700000000000).length, 5, '正常的时刻照常显示');
-  assert.ok(onlyOwn(R._tline({ created_at: EVIL, started_at: EVIL, completed_at: EVIL })));
-  assert.equal(R.cardView({ ctx_used: EVIL, ctx_window: EVIL }, [], 1, false, 'x').ctx, '');
-  assert.deepEqual([...new Set(M.taskDetail(task, [task]).map(r => r.k))], ['说明', '建议原型', '写范围', '结论', '汇报'],
-    '行名是写死的');
-  for (const t of [{ archetype: 'reviewer', status: 'completed', verdict: EVIL }, { status: 'completed', review: EVIL }]) {
-    assert.ok(['', 'pass', 'fail', 'wait', 'done', 'none'].includes(M.reviewMark(t).cls), '审核标记的类名对脏输入也是枚举');
-    assert.ok(onlyOwn(M.reviewMark(t).text), '审核标记的文字对脏输入也是写死的那几句');
+});
+
+test('现成的 HTML 串只放图标：面板里 dangerouslySetInnerHTML 恰好两处、实参都是图标库给的；没有别的拼 HTML 的写法', async () => {
+  const slots = [...PANE_JSX.matchAll(/dangerouslySetInnerHTML=\{\{ __html: ([^}]+) \}\}/g)].map((m) => m[1]);
+  assert.deepEqual(slots, ["ICO16[name] || ''", 'ICO16.robot'], '图标槽：分区的图标、卡片上的机器人');
+  for (const bad of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function(']) {
+    assert.ok(!PANE_JSX.includes(bad), '面板里出现了 ' + bad);
   }
-  const seen = { safe: 0, raw: 0 };
-  hits.forEach((m, k) => {
-    let n = -1;
-    const mutated = RENDER.replace(/\besc\(/g, (x) => { n += 1; return n === k ? 'String(' : x; });
-    assert.notEqual(mutated, RENDER, '变异没有命中');
-    const bad = problems(Object.values(renderAll(loadRender(mutated))).join('\n'));
-    const at = RENDER.slice(m.index, m.index + 24).replace(/\n/g, ' ');
-    if (SAFE_ARG.test(RENDER.slice(m.index))) {
-      assert.deepEqual(bad, [], at + '：这一处的实参应当是安全串');
-      seen.safe += 1;
-    } else {
-      assert.ok(bad.length > 0, at + '：拿掉 esc 后没有原文裸露——这一处没有被测到');
-      seen.raw += 1;
-    }
-  });
-  assert.ok(seen.raw >= 26 && seen.safe >= 5, '直接包后端值的转义：' + seen.raw + ' 处；包安全串的：' + seen.safe + ' 处');
+  assert.equal(PANE_JSX.split('dangerouslySetInnerHTML').length - 1, 2, '多出一处就是一条绕开转义的路');
+  // 图标库给的 SVG 串原样放进去：画出来的四个分区图标与库里逐字相同
+  const html = await draw(PANE, sample());
+  for (const name of ['robot', 'clipboard', 'terminal', 'clock']) {
+    assert.ok(html.includes('<span class="hg-team-sec-ico">' + ICO16[name] + '</span>'), name + '：与图标库里的不一样');
+  }
+  assert.ok(html.includes('<span class="hg-team-ico">' + ICO16.robot + '</span>'), '卡片上的图标');
 });
 
-test('面板被销毁时是谁销毁的，当场分清：用户关页签算「关过」，切会话清场不算', () => {
-  const SRC = cutFn(TEAM, 'function _stopPoll()');
-  const run = (src, resetting, root) => {
-    const T = { root, autoOff: {}, pollReq: guard(), reopen: false, sc: {}, el: {}, poll: 7, tick: 9, ro: null };
-    const mine = T.pollReq.claim();                // 正在途的那一次拉取
-    const ctx = { _T: T, _sub: { resetting, active: '__team__' }, _SUB_TEAM: '__team__',
-      _paneShown: () => true, _teamStopDrag: () => {}, setTimeout: () => {}, clearInterval: () => {} };
-    vm.runInNewContext(src + '\nthis.f = _stopPoll;', ctx);
-    ctx.f();
-    T.revoked = !T.pollReq.live(mine);             // 在途的那一次作废了
-    return T;
-  };
-  assert.deepEqual(run(SRC, false, 'L').autoOff, { L: true }, '用户亲手关页签：这个团队的面板不再自动弹');
-  assert.deepEqual(run(SRC, true, 'L').autoOff, {}, '切会话清场：不算用户关过');
-  assert.deepEqual(run(SRC, false, '').autoOff, {}, '还没有会话：没什么可记的');
-  const t = run(SRC, true, 'L');
-  assert.ok(t.revoked && t.sc === null && t.poll === 0 && t.tick === 0 && t.reopen,
-    '停轮询、卸拖拽、在途请求作废、清场那一刻正被看着——这些照做');
-  // 对照（变异）：来路不分、一律记成用户关过，上面「切会话清场」那条必须红
-  const bad = SRC.replace('if (!_sub.resetting && _T.root)', 'if (_T.root)');
-  assert.notEqual(bad, SRC, '变异没有命中');
-  assert.deepEqual(run(bad, true, 'L').autoOff, { L: true });
-  // 来路是谁：subpane._subReset 在调各伪 tab 的 onDestroy 期间把 _sub.resetting 置真，之后复位
-  assert.match(SUB, /manual: false,\s*\n\s*resetting: false \}/);
-  const reset = cutFn(SUB, 'function _subReset()');
-  const on = reset.indexOf('_sub.resetting = true;'), call = reset.indexOf('tb.onDestroy();');
-  assert.ok(on > 0 && on < call, '置位在调 onDestroy 之前');
-  assert.match(reset, /\} finally \{\n\s*_sub\.resetting = false;\n\s*\}/, '复位放在 finally：onDestroy 抛错也不留着');
+test('面板头：没读到数据时说清楚是哪一种，编队按钮照样在；编队按钮的字照岗位与就位情况算', async () => {
+  const live = (html) => (/<span class="(hg-team-live[^"]*)" data-team-live="true">([^<]*)<\/span>/.exec(html) || []).slice(1, 3);
+  const roster = (html) => (/data-team-roster="true"[^>]*>([^<]*)<\/button>/.exec(html) || [])[1];
+  const a = await draw(PANE, null);
+  assert.deepEqual(live(a), ['hg-team-live', '读取中…'], '还没读到：读取中');
+  assert.equal(roster(a), '编队', '没读到数据：按钮照样能点，只写「编队」');
+  assert.match(a, /<span class="hg-team-lead" data-team-lead="true"><\/span>/, '负责人那一句空着');
+  assert.match(a, /<div class="hg-team-empty">还没有任务。/, '任务板：空状态');
+  assert.match(a, /<div class="hg-team-empty">还没有动态<\/div>/, '动态：空状态');
+  assert.deepEqual(live(await draw(PANE, null, { errAt: 5, errText: '会话不存在' })), ['hg-team-live err', '读不到任务板：会话不存在'],
+    '读失败：后端给的原因照它说');
+  assert.deepEqual(live(await draw(PANE, null, { errAt: 5, errText: '' })), ['hg-team-live err', '读不到任务板：后端没响应'],
+    '读失败、没给原因');
+  const j = sample();
+  const b = await draw(PANE, j);
+  assert.equal(roster(b), '编队', '数据里没有岗位：还是只写「编队」');
+  assert.equal(roster(await draw(PANE, { ...j, posts: [{ id: 'p1' }, { id: 'p2' }] })), '编队 · 2 个岗位');
+  assert.equal(roster(await draw(PANE, { ...j, posts: [{ id: 'p1', member: '审核' }, { id: 'p2' }, null] })), '编队 1/2', '脏项不算岗位');
+  // 对照（变异）：头部那一句不看有没有数据——没读到时不说「读取中」，直接说成员概况（「还没有成员」）
+  const blind = await spoiled(/has \? headText\(members, limits\) : [^}]+/, 'headText(members, limits)');
+  assert.notDeepEqual(live(await draw(blind, null)), ['hg-team-live', '读取中…'], '变异体：没读到数据时头部说的是成员概况');
 });
 
-test('滚轮照常滚动面板，Ctrl / ⌘ + 滚轮才缩放；成员放不下时同步适配，不等 rAF', () => {
-  const wheel = cutFn(TEAM, 'function _onWheel(e)');
-  const gate = wheel.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');
-  assert.ok(gate > 0, '滚轮要先放行');
-  assert.ok(gate < wheel.indexOf('e.preventDefault();'), '放行在拦截之前——否则滚轮还是被吞');
-  assert.match(wheel, /_zoom\(e\.deltaY > 0 \? -0\.1 : 0\.1, e\.clientX, e\.clientY\)/);
-  assert.match(TEAM, /拖拽平移 · Ctrl\+滚轮缩放/);
-  // 对照（变异）：把「先放行后拦截」改成「先拦截后放行」，同一组顺序断言必须抓住它
-  const orderOk = (src) => {
-    const g = src.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');
-    return g > 0 && g < src.indexOf('e.preventDefault();');
-  };
-  assert.ok(orderOk(wheel), '现状：放行在拦截之前');
-  const bad = wheel.replace(/if \(!\(e\.ctrlKey \|\| e\.metaKey\)\) return;\n  e\.preventDefault\(\);/,
-                            'e.preventDefault();\n  if (!(e.ctrlKey || e.metaKey)) return;');
-  assert.notEqual(bad, wheel, '变异要真的命中源码');
-  assert.equal(orderOk(bad), false, '顺序颠倒后上面的断言会红——鼠标停在树上想往下滚面板被变成缩放');
-  const render = cutFn(TEAM, 'function _render()');
-  assert.match(render, /_apply\(\);\n    \/\/[^\n]*\n(?:    \/\/[^\n]*\n)*    _fit\(\);\n    if \(!_T\.touched\) requestAnimationFrame\(\(\) => _fit\(\)\);/,
-               '树重绘后先同步适配一次，rAF 那次只是补充');
-  const fit = cutFn(TEAM, 'function _fit()');
-  assert.match(fit, /_T\.touched\) return;/, '用户动过视图就尊重用户');
-});
-
-test('成员卡与负责人卡上的模型名不截成「前半截 + 省略号」：角色行放得下就一行，放不下的才挪到下一行；「停止」钉在卡片右上角', () => {
-  // 用户标注「显示不全」：模型名原先被限到 72px，十几个字符的型号只剩前半截。样式怎么落地的量不了，
-  // 这里守四条规则（沙箱里对着真实样式表量过：放得下的卡片高度不变，放不下的多一行）
+test('成员卡与负责人卡上的模型名完整画出，不截成「前半截 + 省略号」；「停止」钉在卡片右上角', async () => {
+  // 用户标注「显示不全」：模型名原先被限到 72px，十几个字符的型号只剩前半截。文字是否完整上面渲染层那条量过了；
+  // 样式怎么落地的量不了，这里守四条规则（沙箱里对着真实样式表量过：放得下的卡片高度不变，放不下的多一行）
   const CSS = read('web/style/harness.css');
   const ok = (css) => {
     const body = (sel) => {
@@ -1008,7 +975,7 @@ test('成员树放大后字不虚：卡片树平时不提升为合成层，只�
   const CSS = read('web/style/harness.css');
   const treeRule = (css) => { const m = css.match(/(?:^|\n)\.hg-team-tree \{([^}]*)\}/); return m ? m[1] : ''; };
   const ok = (css, src) => {
-    const drag = cutFn(src, 'function _teamDrag(view)');
+    const drag = cutFn(src, 'function _treeDrag(view, signal)');
     return !/will-change/.test(treeRule(css)) &&
       /(?:^|\n)\.hg-team-view\.dragging \.hg-team-tree \{ will-change: transform; \}/.test(css) &&
       /move\(e\) \{\n      view\.classList\.add\('dragging'\);/.test(drag) &&
@@ -1030,26 +997,69 @@ test('成员树放大后字不虚：卡片树平时不提升为合成层，只�
   }
 });
 
-test('最近动态的时间带日期：今天的只写时分，昨天的写「昨天」，更早的写月-日——跨了天也分得清', () => {
+test('原型标题、任务的时间行、时分、后台任务的签名：各按什么算，脏输入不抛', () => {
+  const arches = [{ id: 'worker', title: '实施' }, { id: 'reviewer', title: '审核' }, null];
+  assert.equal(M._archTitle(arches, 'worker'), '实施', '表里有这个原型：写它的标题');
+  assert.equal(M._archTitle(arches, 'designer'), 'designer', '表里没有：标签就写原型名');
+  assert.equal(M._archTitle(arches, ''), '通用', '没有原型：通用');
+  assert.equal(M._archTitle(null, 'worker'), 'worker', '没有原型表也不抛');
+  assert.equal(M._archTitle(undefined, ''), '通用');
+  assert.equal(M._archTitle([EVIL, { id: 'worker', title: '实施' }], 'worker'), '实施', '表里的脏项跳过');
+  assert.equal(M._archTitle([EVIL], EVIL), EVIL, '脏项对上脏名也不抛');
+  const T0 = new Date(2026, 11, 12, 9, 5).getTime();
+  assert.equal(M._tline({ created_at: T0, started_at: T0 + 60000, completed_at: T0 + 120000 }),
+    '创建 09:05 · 开始 09:06 · 完成 09:07', '三个时刻各写时分');
+  assert.equal(M._tline({ started_at: T0 }), '开始 09:05', '只有开始');
+  assert.equal(M._tline({}), '', '一个都没有就是空');
+  assert.equal(M._tline({ created_at: EVIL, completed_at: T0 }), '完成 09:05', '读不出时刻的那一项不写');
+  assert.equal(M._hms(new Date(2026, 0, 2, 3, 4).getTime()), '03:04', '补零');
+  for (const x of [EVIL, 0, undefined, NaN, Infinity, {}, [EVIL]]) assert.equal(M._hms(x), '', '读不出时刻不显示：' + String(x));
+  // 后台任务的签名按「谁的、什么描述、什么命令、什么时候起的」算：四样任一样了就换
+  const sig = M.shellSig;
+  const shells = [{ member: 'w', desc: '跑测试', cmd: 'pytest', t0: 1 }, { member: 'lead', desc: 'x', cmd: 'y', t0: 2 }];
+  assert.equal(sig(shells), sig(JSON.parse(JSON.stringify(shells))), '同一份内容：签名相同');
+  for (const k of ['member', 'desc', 'cmd', 't0']) {
+    const changed = JSON.parse(JSON.stringify(shells));
+    changed[1][k] = '改了';
+    assert.notEqual(sig(shells), sig(changed), k + ' 变了：签名变');
+  }
+  assert.notEqual(sig(shells), sig(shells.slice(0, 1)), '少了一个：签名变');
+  assert.equal(sig(null), sig([]), '没有就是空');
+  assert.equal(typeof sig([null, EVIL]), 'string', '脏项不抛');
+  // 对照（变异）四处，同一个判据必须逐条报
+  const bad = (from, to) => load(mutateSrc(PURE, from, to));
+  assert.equal(bad("hit ? hit.title : (id || '通用');", "hit ? hit.title : '通用';")._archTitle(arches, 'designer'), '通用',
+    '变异体：表里没有的原型不写原型名');
+  assert.equal(bad("  at('完成', t.completed_at);\n", '')._tline({ completed_at: T0 }), '',
+    '变异体：不写完成时刻');
+  assert.equal(bad('  if (!n || isNaN(d.getTime())) return \'\';\n  const two = (x) => (x < 10 ? \'0\' : \'\') + x;\n  return two(d.getHours())',
+    '  if (isNaN(d.getTime())) return \'\';\n  const two = (x) => (x < 10 ? \'0\' : \'\') + x;\n  return two(d.getHours())')._hms(0), '08:00',
+    '变异体：0 时刻显示成 1970 年那一天的零点');
+  const noCmd = bad('x && x.desc, x && x.cmd, x && x.t0', 'x && x.desc, x && x.t0').shellSig;
+  const cmdMoved = JSON.parse(JSON.stringify(shells));
+  cmdMoved[1].cmd = '改了';
+  assert.equal(noCmd(shells), noCmd(cmdMoved), '变异体：命令变了签名不变');
+});
+
+test('最近动态的时间带日期：今天的只写时分，昨天的写「昨天」，更早的写月-日——跨了天也分得清；过了午夜、板没动也重算', async () => {
   // 用户：「时间没有日期」——原来一律只写时分，今天的和昨晚的挤在一起看不出来
   const CSS = read('web/style/harness.css');
-  const R = loadRender(RENDER);
   const at = (d, h, m) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime();
   const today = new Date(2026, 11, 11);                      // 按本地时间构造：与跑测试的机器在哪个时区无关
   const yesterday = new Date(2026, 11, 10);
   const NOW = at(today, 16, 30);
-  // 画到面板上：混着今天与昨天的几条，各写各的
-  const j = { board: { events: [
+  const j = { board: { seq: 2, events: [
     { seq: 1, kind: 'spawn', actor: 'lead', text: '审核 拉起了成员', at: at(yesterday, 19, 56) },
     { seq: 2, kind: 'direct', actor: 'user', text: '→ 「审核」：审计一下', at: at(today, 16, 20) },
   ] } };
-  const stamps = (html) => [...html.matchAll(/<span class="hg-team-evat">([^<]*)<\/span>/g)].map((m) => m[1]);
-  assert.deepEqual(stamps(R._logHtml(j, NOW)), ['16:20', '昨天 19:56'], '今天的只写时分；昨天的带上「昨天」');
-  assert.deepEqual(stamps(R._logHtml(j, at(new Date(2026, 11, 12), 9, 0))), ['昨天 16:20', '12-10 19:56'],
-    '第二天再看：前天那条写月-日');
-  assert.deepEqual(stamps(R._logHtml(j, at(new Date(2026, 11, 13), 9, 0))), ['12-11 16:20', '12-10 19:56'],
-    '隔了两天：都不写「昨天」');
-  const stamp = (ms, now) => R._stamp(ms, now);
+  // 画到面板上（时钟由调用方摆）：混着今天与昨天的几条，各写各的；最新的一条在上
+  const stamps = async (data, now) => [...(await draw(PANE, data, { now })).matchAll(/<span class="hg-team-evat">([^<]*)<\/span>/g)]
+    .map((m) => m[1]);
+  assert.deepEqual(await stamps(j, NOW), ['16:20', '昨天 19:56'], '今天的只写时分；昨天的带上「昨天」');
+  assert.deepEqual(await stamps(j, at(new Date(2026, 11, 12), 9, 0)), ['昨天 16:20', '12-10 19:56'], '第二天再看：前天那条写月-日');
+  assert.deepEqual(await stamps(j, at(new Date(2026, 11, 13), 9, 0)), ['12-11 16:20', '12-10 19:56'], '隔了两天：都不写「昨天」');
+  assert.deepEqual(await stamps({ board: { seq: 2, events: j.board.events.slice(0, 1) } }, NOW), ['昨天 19:56'], '只有一条');
+  const stamp = (ms, now) => M._stamp(ms, now);
   assert.equal(stamp(at(today, 0, 5), NOW), '00:05', '今天凌晨也算今天');
   assert.equal(stamp(at(yesterday, 23, 50), NOW), '昨天 23:50');
   assert.equal(stamp(new Date(2026, 11, 9, 10, 56).getTime(), NOW), '12-09 10:56', '今年更早的：月-日');
@@ -1061,51 +1071,44 @@ test('最近动态的时间带日期：今天的只写时分，昨天的写「�
   // 过了午夜：同一条从时分翻成「昨天」
   assert.equal(stamp(at(today, 23, 59), at(today, 23, 59)), '23:59');
   assert.equal(stamp(at(today, 23, 59), at(new Date(2026, 11, 12), 0, 1)), '昨天 23:59');
-  // 画到面板上：把 _render 里写最近动态的那几行切出来真跑，时钟拨过午夜。板没动（seq 不变）
-  // 也得重画——不这样的话，工具开着跨过午夜、之后没新动态，昨晚那条一直是「16:20」
-  const crossesMidnight = (renderSrc, teamSrc) => {
-    const fn = cutFn(teamSrc, 'function _render()');
-    const a = fn.indexOf('  // 流水'), b = fn.indexOf('  _tick();', a);
-    if (a < 0 || b < 0) return null;
-    const R2 = loadRender(renderSrc), log = { _sig: '' }, clock = { t: 0 }, seen = [];
-    const run = new Function('el', 'j', 'board', '_logHtml', '_logSig', 'Date',
-      fn.slice(a, b) + '\nreturn el.log.innerHTML;');
-    const draw = (t) => {
-      clock.t = t;
-      return run({ log }, j, { seq: 2 }, (jj, now) => { seen.push(now); return R2._logHtml(jj, now); },
-        R2._logSig, { now: () => clock.t });
-    };
-    const before = at(today, 23, 59), after = at(new Date(2026, 11, 12), 0, 0);
-    const h1 = draw(before), h2 = draw(before), h3 = draw(after), h4 = draw(after);
-    return [seen.length, stamps(h1)[0], stamps(h3)[0], stamps(h3)[1], h3 === h4,
-      seen.every((x) => x === before || x === after)];
-  };
-  // 午夜前画两次只画一次；过了午夜、板没动，再画一次；之后不重画
-  const CROSS = [2, '16:20', '昨天 16:20', '12-10 19:56', true, true];
-  assert.deepEqual(crossesMidnight(RENDER, TEAM), CROSS, '过了午夜、板没动也重画');
+  for (const x of [EVIL, 0, '', null, undefined, {}, [EVIL], 'Infinity', '12:30']) {
+    assert.equal(M._stamp(x, NOW), '', '脏时间戳不显示：' + String(x));
+  }
+  assert.equal(typeof M._stamp(5, EVIL), 'string', '「现在」是脏的也不抛（按真实时刻算）');
   // 签名本身：同一天不变、板动了变、过了午夜变；时刻是脏的也不抛
-  const sig = (seq, now) => R._logSig(seq, now);
-  assert.equal(sig(7, NOW), sig(7, at(today, 9, 0)), '同一天里签名不变：板没动就不重画');
+  const sig = (seq, now) => M._logSig(seq, now);
+  assert.equal(sig(7, NOW), sig(7, at(today, 9, 0)), '同一天里签名不变');
   assert.notEqual(sig(7, NOW), sig(8, NOW), '板上有新动态：签名变');
   assert.notEqual(sig(7, at(today, 23, 59)), sig(7, at(new Date(2026, 11, 12), 0, 0)), '过了午夜：签名变');
   assert.equal(typeof sig(7, undefined), 'string', '时刻是脏的也不抛');
+  // 那几行什么时候重算：组件的依赖是「流水本身」加「板 + 日子」的签名。不这样的话，工具开着跨过午夜、
+  // 之后没新动态，昨晚那条一直是「16:20」。签名里不能带时刻——得是「今天零点」这一个数（同一天里不变）：
+  // 带上秒针的话依赖数组每次都不一样，那就每秒重算一遍
+  assert.match(PANE_JSX, /useMemo\(\(\) => evs\.slice\(-30\)\.reverse\(\)\.map\(\(e\) => \(\{ at: _stamp\(e\.at, today\), text: eventLine\(e\) \}\)\),\n\s+\[evs, _logSig\(board\.seq, today\)\]\);/);
+  // 「今天零点」：就是本地时间的今天零点；同一天里是同一个数，跨过午夜才换；读不出时刻给 0、不抛
+  assert.equal(M.dayStart(NOW), at(today, 0, 0), '就是本地时间的今天零点');
+  assert.equal(M.dayStart(NOW), M.dayStart(at(today, 9, 0)), '同一天里不变');
+  assert.notEqual(M.dayStart(at(today, 23, 59)), M.dayStart(at(new Date(2026, 11, 12), 0, 1)), '跨过午夜就换');
+  for (const x of [EVIL, 0, '', null, undefined, {}, [EVIL], 'Infinity']) {
+    assert.equal(M.dayStart(x), 0, '读不出时刻给 0：' + String(x));
+  }
+  // 对照（变异）：拿时刻本身当键——同一天里每一秒都不一样
+  const bySec = load(mutateSrc(PURE, '  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();\n', '  return n;\n'));
+  assert.notEqual(bySec.dayStart(NOW), bySec.dayStart(at(today, 9, 0)), '变异体：同一天里也每秒一个键');
+  // 对照（变异）：读不出时刻不拦——脏值显示成 1970 年那一天的零点
+  const noGuard = load(mutateSrc(PURE, '  if (!n || isNaN(d.getTime())) return 0;\n', ''));
+  assert.notEqual(noGuard.dayStart(EVIL), 0, '变异体：脏时刻不交回 0');
   // 对照（变异）：签名只看板、不带日子
-  const seqOnly = TEAM.replace('const lsig = _logSig(board.seq, lnow);', 'const lsig = String(board.seq);');
-  assert.notEqual(seqOnly, TEAM, '变异没有命中');
-  assert.deepEqual(crossesMidnight(RENDER, seqOnly), [1, '16:20', '16:20', '昨天 19:56', true, true],
-    '变异体：过了午夜、板没动就不重画，今晚那条到了明天还写时分');
-  // 对照（变异）：签名算出来不带日子
-  const noDay = RENDER.replace(" + '|' + d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate()", '');
-  assert.notEqual(noDay, RENDER, '变异没有命中');
-  assert.deepEqual(crossesMidnight(noDay, TEAM), [1, '16:20', '16:20', '昨天 19:56', true, true], '变异体：签名里没有日子');
+  const noDay = load(mutateSrc(PURE, " + '|' + d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate()", ''));
+  assert.equal(noDay._logSig(7, NOW), noDay._logSig(7, at(new Date(2026, 11, 12), 0, 0)), '变异体：过了午夜签名不变');
   // 对照（变异）：一律只写时分（原来的写法）
-  const back = RENDER.replace('esc(_stamp(e.at, ref))', 'esc(_hms(e.at))');
-  assert.notEqual(back, RENDER, '变异没有命中');
-  assert.deepEqual(stamps(loadRender(back)._logHtml(j, NOW)), ['16:20', '19:56'], '变异体：昨天的也只写时分');
-  // 对照（变异）：不认「昨天」，隔天的直接写月-日
-  const noY = RENDER.replace("  if (days === 1) return '昨天 ' + hm;\n", '');
-  assert.notEqual(noY, RENDER, '变异没有命中');
-  assert.equal(loadRender(noY)._stamp(at(yesterday, 23, 50), NOW), '12-10 23:50');
+  const hmOnly = load(mutateSrc(PURE, "  if (days === 1) return '昨天 ' + hm;\n", ''));
+  assert.equal(hmOnly._stamp(at(yesterday, 23, 50), NOW), '12-10 23:50', '变异体：不认「昨天」');
+  const hmOnly2 = load(mutateSrc(PURE, "  if (days === 0) return hm;\n  if (days === 1) return '昨天 ' + hm;\n", "  return hm;\n"));
+  assert.equal(hmOnly2._stamp(at(yesterday, 23, 50), NOW), '23:50', '变异体：昨天的也只写时分');
+  // 对照（变异）：组件的依赖去掉签名
+  const noSig = mutateSrc(PANE_JSX, '[evs, _logSig(board.seq, today)]', '[evs]');
+  assert.doesNotMatch(noSig, /_logSig\(board\.seq, today\)/, '变异体：依赖里没有签名');
   // 样式：两列、时间列按最宽的一条对齐、时间靠右；空状态独占一行
   const body = (css, sel) => {
     const m = css.match(new RegExp('(?:^|\\n)' + sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ' \\{([^}]*)\\}'));
@@ -1125,6 +1128,296 @@ test('最近动态的时间带日期：今天的只写时分，昨天的写「�
     assert.equal(CSS.split(from).length, 2, what + '：要改的那一处没找到或不唯一（样式写法变了要同步这个用例）');
     assert.equal(laid(CSS.replace(from, to)), false, what + '：判据没报');
   }
+});
+
+test('mergeOverview：轮询每拍回来的都是新对象，没变的块沿用上一拍的引用——成员树不因两秒一拍而重排', () => {
+  const f = M.mergeOverview;
+  const a = { lead: { sid: 'L', busy: true, ctx_used: 10, extra: 1 }, members: [{ sid: 'M1', name: 'w', busy: false }],
+    bg_shells: [{ desc: 'x', cmd: 'y', member: 'w', t0: 1 }], limits: { active: 6 },
+    board: { rev: 3, seq: 7, tasks: [{ id: 'task-1' }], events: [{ seq: 7 }] } };
+  const same = JSON.parse(JSON.stringify(a));
+  assert.equal(f(null, same), same, '没有上一拍：整份用新的');
+  assert.equal(f(a, null), null, '这一拍没读到：不给数据');
+  // 整份都没变：把上一拍原样交回去（仓库按 Object.is 比，换了才通知——盯整份数据的订阅者也不重画）
+  assert.equal(f(a, same), a, '整份都没变：就是上一拍那一份');
+  // 有一块变了：结果是新对象，没变的块沿用上一拍的引用
+  const copy = JSON.parse(JSON.stringify(a));      // 和 a 内容相同、没被动过的那一份
+  const moved = JSON.parse(JSON.stringify(a));
+  moved.limits.active = 7;
+  const m = f(a, moved);
+  assert.notEqual(m, moved, '结果是新对象');
+  assert.notEqual(m, a, '有一块变了：不是上一拍那一份');
+  assert.equal(m.lead, a.lead, '负责人没变：沿用上一拍的引用');
+  assert.equal(m.members, a.members, '成员没变：沿用（树的内容没变，不重算主干、不重新适配）');
+  assert.equal(m.bg_shells, a.bg_shells);
+  assert.equal(m.board, a.board, '任务板没动（修订号、流水序号、头上的汇总都没变）：整块沿用');
+  assert.equal(m.limits, moved.limits, '上限变了：用新的那一份');
+  const wider = { ...a, posts: [] };                // 上一拍多一块
+  assert.equal(f(wider, JSON.parse(JSON.stringify(wider))), wider, '多一块也一样：整份没变就原样交回');
+  assert.equal('posts' in f(wider, copy), false, '上一拍多一块、这一拍没了：不许当成没变（那一块不能跟着上一拍留下来）');
+  // 画得出来的变了才换；画不出来的变了不换
+  same.members[0].busy = true;
+  const m2 = f(a, same);
+  assert.equal(m2.members, same.members, '成员忙闲变了：换');
+  assert.equal(m2.lead, a.lead, '别的块不受牵连');
+  const m3 = f(a, { ...same, lead: { ...a.lead, extra: 2 } });
+  assert.equal(m3.lead, a.lead, '负责人多了一个画不出来的字段：不换');
+  const m4 = f(a, { ...same, lead: { ...a.lead, ctx_used: 11 } });
+  assert.equal(m4.lead.ctx_used, 11, '用量变了：换');
+  const next5 = { ...same, board: { ...a.board, rev: 4, tasks: [{ id: 'task-9' }] } };
+  const m5 = f(a, next5);
+  assert.equal(m5.board.tasks, next5.board.tasks, '修订号动了：任务用新的那一份');
+  assert.notEqual(m5.board.tasks, a.board.tasks, '修订号动了：任务换');
+  assert.equal(m5.board.events, a.board.events, '流水序号没动：动态仍沿用（两块各算各的）');
+  // 任务板头上的汇总变了、修订号与流水序号都没动：也算任务板动了（盯任务板的那一块要重画「几个任务未审核」）
+  const next6 = { ...same, board: { ...same.board, summary: { unreviewed: 2 } } };    // 这一拍回来的都是新对象
+  assert.notEqual(f(a, next6).board, a.board, '头上的汇总变了：任务板整块用新的');
+  assert.equal(f(a, next6).board.tasks, a.board.tasks, '任务板动了、但修订号没动：任务仍沿用上一拍的');
+  assert.equal(f(a, next6).board.events, a.board.events, '流水序号没动：流水仍沿用上一拍的');
+  assert.equal(f(a, next6).board.summary, next6.board.summary, '汇总变了：用新的');
+  // 对照（变异）：不比签名、每块都用新的
+  const any = (from, to) => load(mutateSrc(PURE, from, to)).mergeOverview;
+  assert.notEqual(any("k === 'lead' ? cardSig(prev.lead) === cardSig(next.lead)", "k === 'lead' ? false")(a, copy).lead, a.lead,
+    '变异体：负责人没变也换引用');
+  assert.notEqual(any("k === 'members' ? memberSig(prev.members) === memberSig(next.members)", "k === 'members' ? false")(a, copy).members,
+    a.members, '变异体：成员没变也换引用');
+  assert.notEqual(any("k === 'bg_shells' ? shellSig(prev.bg_shells) === shellSig(next.bg_shells)", "k === 'bg_shells' ? false")(a, copy).bg_shells,
+    a.bg_shells, '变异体：后台任务没变也换引用');
+  assert.notEqual(any('tasks: b0.rev === b1.rev ? b0.tasks : b1.tasks,', 'tasks: b1.tasks,')(a, next6).board.tasks, a.board.tasks,
+    '变异体：修订号没动（只是汇总动了）也把任务换了引用');
+  assert.notEqual(any('  if (same) return prev;\n', '')(a, copy), a, '变异体：整份都没变也不把上一拍交回去');
+  assert.notEqual(any(': sameSmall(prev[k], next[k]);', ': false;')(a, copy).limits, a.limits, '变异体：上限没变也换引用');
+  assert.equal('posts' in any('let same = Object.keys(prev).length === Object.keys(next).length;', 'let same = true;')(wider, copy), true,
+    '变异体：上一拍多一块也算「整份没变」，结果里把那一块带了回来');
+  assert.equal(any("k === 'tasks' || k === 'events' || sameSmall(b0[k], b1[k])", "k === 'tasks' || k === 'events' || true")(a, next6).board, a.board,
+    '变异体：任务板只看修订号与流水序号，头上的汇总变了也当没动');
+  // 对照（变异）：任务板只看修订号、不看内容——反过来，签名把画不出来的也算进去
+  const picky = load(mutateSrc(PURE, "          w.direct ? 1 : 0, w.direct_text, w.model, w.post, w.archetype,",
+    "          w.direct ? 1 : 0, w.direct_text, w.model, w.post, w.archetype, w.extra,"));
+  assert.notEqual(picky.mergeOverview(a, { ...same, lead: { ...a.lead, extra: 2 } }).lead, a.lead, '变异体：画不出来的字段也触发重画');
+  // 签名要盖住读取面：成员卡实际读到的每个字段（cardView / memberState 与 Card 组件里的 who.xxx、m.xxx），cardSig 都要收。
+  // 名字从各自的源码里抽，测试里不另抄一份清单——读取面添了字段忘加进签名、或者签名里删掉一个，这里都红
+  const names = (src, re) => [...new Set([...src.matchAll(re)].map((x) => x[1]))].sort();
+  const pane = read('web/js/harness/teampane/pane.jsx'), cardAt = pane.indexOf('const Card = memo(function Card(');
+  assert.ok(cardAt >= 0, 'pane.jsx 里找不到 Card 组件');
+  const cardSrc = pane.slice(cardAt, pane.indexOf('\n});\n', cardAt));
+  const sigRe = /\bw\.([A-Za-z_$][\w$]*)/g;
+  const reads = names(cutFn(PURE, 'export function cardView(') + cutFn(PURE, 'export function memberState(') + cardSrc,
+    /\b(?:who|m)\.([A-Za-z_$][\w$]*)/g);
+  const sig = names(cutFn(PURE, 'export function cardSig('), sigRe);
+  assert.ok(reads.length >= 10 && sig.length >= 12, '抽字段的名字没抽到东西：' + JSON.stringify({ reads, sig }));
+  for (const field of reads) assert.equal(sig.includes(field), true, '成员卡读了 who.' + field + '，cardSig 没收它：这个字段变了卡片不更新');
+  // 行为：只改读取面里的一个字段，members 就要换引用（盯它的组件才重画）；正在用的工具只换名字、只换说明各算一次
+  const who = { sid: 'M1', name: 'w', title: 't', busy: false, alive: true, busy_since: 0, ctx_used: 10, ctx_window: 100,
+    direct: false, direct_text: '', model: 'm', post: null, archetype: 'worker', tool: { name: 'Read', brief: 'b' } };
+  const bumped = (v) => (v == null ? {} : typeof v === 'boolean' ? !v : typeof v === 'number' ? v + 1
+    : typeof v === 'object' ? { name: v.name + 'x', brief: v.brief + 'x' } : String(v) + 'x');
+  const ov = { lead: { sid: 'L' }, members: [who], bg_shells: [], limits: {}, board: { rev: 1, seq: 1, tasks: [], events: [] } };
+  for (const k of [...reads, 'name', 'brief']) {
+    const one = k === 'name' || k === 'brief' ? { ...who, tool: { ...who.tool, [k]: who.tool[k] + 'x' } } : { ...who, [k]: bumped(who[k]) };
+    const next = { ...ov, members: [one] };
+    assert.equal(f(ov, next).members, next.members, '只改 ' + k + '：members 换引用');
+  }
+  // 对照：从签名里删掉岗位那一项——两道判据都要红
+  const cutPost = mutateSrc(PURE, 'w.model, w.post, w.archetype,', 'w.model, w.archetype,');
+  assert.equal(names(cutFn(cutPost, 'export function cardSig('), sigRe).includes('post'), false, '变异体：签名里还有岗位');
+  assert.equal(load(cutPost).mergeOverview(ov, { ...ov, members: [{ ...who, post: {} }] }).members, ov.members,
+    '对照自己失效了：签名删了岗位，岗位变了却还换引用');
+});
+
+test('useUiPart / useUiPick：只盯一个字段里的一块（交回的就是那一块本身）、或从快照里挑出来的一个值；那一块还没有、快照是空的都不抛', async () => {
+  const { useUiPart, useUiPick } = await web('harness/useui.js');
+  const render = await serverRenderer();
+  const data = { members: ['甲'], board: { tasks: [] }, lead: { title: '开发' } };
+  const full = createStore({ data, errAt: 0 }), none = createStore({ data: null }), empty = createStore({});
+  const Part = ({ store, sub, same }) => {
+    const v = useUiPart(store, 'data', sub);
+    return createElement('i', null, v === undefined ? '无' : v === same ? '同一份' : '别的');
+  };
+  const Pick = ({ store, pick }) => createElement('b', null, String(useUiPick(store, pick)));
+  assert.equal(render(createElement(Part, { store: full, sub: 'members', same: data.members })), '<i>同一份</i>', '交回的就是那一块本身');
+  assert.equal(render(createElement(Part, { store: full, sub: 'members', same: data.lead })), '<i>别的</i>', '不是别的块');
+  for (const store of [none, empty]) {
+    assert.equal(render(createElement(Part, { store, sub: 'members', same: data.members })), '<i>无</i>', '还没有数据：undefined');
+  }
+  assert.equal(render(createElement(Part, { store: full, sub: 'nope', same: data.members })), '<i>无</i>', '没有那一块：undefined');
+  const has = (s) => !!s.data, first = (s) => (s.data && s.data.members && s.data.members[0]) || '';
+  assert.equal(render(createElement(Pick, { store: full, pick: has })), '<b>true</b>');
+  assert.equal(render(createElement(Pick, { store: none, pick: has })), '<b>false</b>');
+  assert.equal(render(createElement(Pick, { store: empty, pick: has })), '<b>false</b>');
+  assert.equal(render(createElement(Pick, { store: full, pick: first })), '<b>甲</b>');
+  assert.equal(render(createElement(Pick, { store: none, pick: first })), '<b></b>');
+});
+
+test('面板各块各订各的：轮询每拍换整份数据，没变的块不重画；卡上的视图对象与任务板的开合回调引用稳住', () => {
+  // 面板里不许再有「盯整份数据」的订阅（data 每拍都是新对象，盯它的组件每拍重画）
+  const whole = (src) => src.includes("useUi(store, 'data')");
+  assert.equal(whole(PANE_JSX), false, '还有组件盯整份数据');
+  const each = [
+    ['头', 'export function TeamPane(', '\n}\n', ["useUiPart(store, 'data', 'lead')", "useUiPart(store, 'data', 'members')",
+      "useUiPart(store, 'data', 'limits')", "useUiPart(store, 'data', 'posts')", "useUiPick(store, (s) => !!s.data)"]],
+    ['成员树', 'const Tree = memo(', 'const TaskRow = memo(', ["useUiPart(store, 'data', 'lead')", "useUiPart(store, 'data', 'members')",
+      "useUiPart(store, 'data', 'board')", "useUiPart(store, 'data', 'archetypes')",
+      'const leadView = useMemo(() => cardView(leadWho, tasks, true, _hDrawerName), [leadWho, tasks]);',
+      'const views = useMemo(() => members.map((m) => cardView(m, tasks, false, _hDrawerName)), [members, tasks]);']],
+    ['任务板', 'const Board = memo(', 'const Jobs = memo(', ["useUiPart(store, 'data', 'board')",
+      'const rows = useMemo(() => filterTasks(all, flt), [all, flt]);', '  }), [store]);']],
+    ['后台任务', 'const Jobs = memo(', 'const Activity = memo(', ["useUiPart(store, 'data', 'bg_shells')"]],
+    ['最近动态', 'const Activity = memo(', 'export function TeamPane(', ["useUiPart(store, 'data', 'board')"]],
+  ];
+  const FROM_DATA = /const (lead|members|tasks|arches|list|board|limits|posts) = \(data && /;
+  const MEMOIZED = ['const Tree = memo(', 'const Board = memo(', 'const Jobs = memo(', 'const Activity = memo('];
+  /** 切出某一块的源码；锚点找不到交回 null（变异体可能把锚点本身改掉了）。 */
+  const seg = (src, from, to) => {
+    const a = src.indexOf(from);
+    if (a < 0) return null;
+    const b = src.indexOf(to, a);
+    return b > a ? src.slice(a, b) : null;
+  };
+  const part = (src, [name, from, to]) => {
+    const s = seg(src, from, to);
+    assert.ok(s, name + '：源码里找不到 ' + from);
+    return s;
+  };
+  // 判据：不盯整份数据；每一块该有的订阅、该稳住的引用都在，没有从整份数据里现取一块的写法；四块各自包着 memo
+  const ok = (src) => !whole(src) &&
+    each.every(([, from, to, wants]) => { const s = seg(src, from, to); return !!s && wants.every((w) => s.includes(w)) && !FROM_DATA.test(s); }) &&
+    MEMOIZED.every((x) => src.includes(x));
+  for (const spec of each) {
+    const src = part(PANE_JSX, spec);
+    for (const want of spec[3]) assert.equal(src.includes(want), true, spec[0] + '：缺 ' + want.slice(0, 60));
+    assert.equal(FROM_DATA.test(src), false, spec[0] + '：还有从整份数据里现取一块的写法');
+  }
+  // 下面四块各自包着 memo：面板的头重画（比如切了会话）不带着它们重画
+  for (const head of MEMOIZED) assert.equal(PANE_JSX.includes(head), true, head + ' 没找到');
+  // 对照（变异）逐条改回去，判据必须报
+  const backs = [
+    ['成员树又盯整份数据', "const lead = useUiPart(store, 'data', 'lead') || NO_WHO;",
+      "const data = useUi(store, 'data'); const lead = (data && data.lead) || {};"],
+    ['卡上的视图对象每次渲染现算', 'const views = useMemo(() => members.map((m) => cardView(m, tasks, false, _hDrawerName)), [members, tasks]);',
+      'const views = members.map((m) => cardView(m, tasks, false, _hDrawerName));'],
+    ['任务板的开合回调每次渲染新建', '  }), [store]);', '  });'],
+    ['最近动态盯整份数据', "const board = useUiPart(store, 'data', 'board') || NO_BOARD;\n  // 时钟只盯",
+      "const data = useUi(store, 'data'); const board = (data && data.board) || NO_BOARD;\n  // 时钟只盯"],
+    ['后台任务不包 memo', 'const Jobs = memo(function Jobs(', 'function Jobs('],
+  ];
+  assert.equal(ok(PANE_JSX), true, '现状：缺一不可');
+  for (const [what, from, to] of backs) {
+    assert.equal(ok(mutateSrc(PANE_JSX, from, to)), false, what + '：判据没报');
+  }
+});
+
+test('面板被销毁时是谁销毁的，当场分清：用户关页签算「关过」，切会话清场不算', async () => {
+  const { teamStore, viewStore } = await web('harness/teampane/store.js');
+  const SRC = cutFn(TEAM, 'function _stopPoll()');
+  const run = (src, resetting, root, active = '__team__') => {
+    const T = { root, autoOff: {}, reopen: false, sc: {}, el: {}, tx: 5, ty: 6, touched: true, unmounted: 0, stopped: 0,
+      poll: { stop() { T.stopped++; } }, ac: new AbortController(), react: { unmount() { T.unmounted++; } } };
+    const ctx = { _T: T, _sub: { resetting, active }, _SUB_TEAM: '__team__', _paneShown: () => true,
+      timeout: (fn) => { T.timers = (T.timers || 0) + 1; return 0; }, teamStore, viewStore };
+    vm.runInNewContext(src + '\nthis.f = _stopPoll;', ctx);
+    teamStore.set({ data: { lead: { sid: 'x' } }, errAt: 9, errText: '旧原因', flt: 'run', open: { 'task-1': true } });
+    viewStore.set({ scale: 1.5, layout: 'flat' });
+    ctx.f();
+    return T;
+  };
+  assert.deepEqual(run(SRC, false, 'L').autoOff, { L: true }, '用户亲手关页签：这个团队的面板不再自动弹');
+  assert.deepEqual(run(SRC, true, 'L').autoOff, {}, '切会话清场：不算用户关过');
+  assert.deepEqual(run(SRC, false, '').autoOff, {}, '还没有会话：没什么可记的');
+  const t = run(SRC, true, 'L');
+  assert.deepEqual([t.stopped, t.poll, t.ac, t.unmounted, t.sc, t.tx, t.ty, t.touched, t.reopen, t.timers],
+    [1, null, null, 1, null, 0, 0, false, true, 1],
+    '停轮询、卸组件、作废这一代的销毁信号、清滚动容器与平移量；清场那一刻正被看着——记下、下一个宏任务作废');
+  assert.equal(Object.keys(t.el).length, 0, '节点引用全清');
+  assert.deepEqual(teamStore.get(), { data: null, errAt: 0, errText: '', flt: 'run', open: { 'task-1': true } },
+    '上一个团队的板与失败原因清掉；筛选与展开是用户摆的，留着');
+  assert.deepEqual(viewStore.get(), { scale: 1, layout: 'tree' }, '缩放与布局回初值');
+  // 面板没开着（看着的是别的伪 tab）：清场不记 reopen、不定时器
+  const u = run(SRC, false, 'L', '__doc__');
+  assert.deepEqual([u.reopen, u.timers, u.autoOff], [false, undefined, { L: true }], '关掉整个对话页：也算用户关过');
+  const v = run(SRC, true, 'L', '__doc__');
+  assert.deepEqual([v.reopen, v.timers, v.autoOff], [false, undefined, {}], '切会话清场、面板本来没开着');
+  // 对照（变异）：来路不分、一律记成用户关过，上面「切会话清场」那条必须红
+  const bad = mutateSrc(SRC, 'if (!_sub.resetting && _T.root)', 'if (_T.root)');
+  assert.deepEqual(run(bad, true, 'L').autoOff, { L: true });
+  // 对照（变异）：清场那一刻是不是正被看着不看伪 tab
+  const bad2 = mutateSrc(SRC, "_T.reopen = _paneShown() && _sub.active === _SUB_TEAM;", '_T.reopen = _paneShown();');
+  assert.equal(run(bad2, true, 'L', '__doc__').reopen, true, '变异体：看着别的伪 tab 也记成「面板正被看着」');
+  // 来路是谁：subpane._subReset 在调各伪 tab 的 onDestroy 期间把 _sub.resetting 置真，之后复位
+  assert.match(SUB, /manual: false,\s*\n\s*resetting: false \}/);
+  const reset = cutFn(SUB, 'function _subReset()');
+  const on = reset.indexOf('_sub.resetting = true;'), call = reset.indexOf('tb.onDestroy();');
+  assert.ok(on > 0 && on < call, '置位在调 onDestroy 之前');
+  assert.match(reset, /\} finally \{\n\s*_sub\.resetting = false;\n\s*\}/, '复位放在 finally：onDestroy 抛错也不留着');
+});
+
+test('滚轮照常滚动面板，Ctrl / ⌘ + 滚轮才缩放；成员放不下时同步适配，不等帧', () => {
+  const wheel = cutFn(TEAM, 'function _onWheel(e)');
+  const gate = wheel.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');
+  assert.ok(gate > 0, '滚轮要先放行');
+  assert.ok(gate < wheel.indexOf('e.preventDefault();'), '放行在拦截之前——否则滚轮还是被吞');
+  assert.match(wheel, /_zoom\(e\.deltaY > 0 \? -0\.1 : 0\.1, e\.clientX, e\.clientY\)/);
+  assert.match(PANE_JSX, /拖拽平移 · Ctrl\+滚轮缩放/, '提示语在成员区的头上');
+  // 对照（变异）：把「先放行后拦截」改成「先拦截后放行」，同一组顺序断言必须抓住它
+  const orderOk = (src) => {
+    const g = src.indexOf('if (!(e.ctrlKey || e.metaKey)) return;');
+    return g > 0 && g < src.indexOf('e.preventDefault();');
+  };
+  assert.ok(orderOk(wheel), '现状：放行在拦截之前');
+  const bad = mutateSrc(wheel, /if \(!\(e\.ctrlKey \|\| e\.metaKey\)\) return;\n  e\.preventDefault\(\);/,
+    'e.preventDefault();\n  if (!(e.ctrlKey || e.metaKey)) return;');
+  assert.equal(orderOk(bad), false, '顺序颠倒后上面的断言会红——鼠标停在树上想往下滚面板被变成缩放');
+  // 树的内容变了（成员多一个、卡上的字变了）：组件在提交之后、绘制之前说一声，宿主当场同步适配一次；
+  // 下一帧那次只是补充（字体换行之类的晚期布局）。不等帧是为了不在两帧之间露出放不下的样子
+  assert.match(PANE_JSX, /useLayoutEffect\(\(\) => \{ on\.treeChanged\(\); \}, \[lead, members\]\);/,
+    '成员树的两大块换了才说（每两秒一拍、内容没变的时候不说）');
+  assert.match(PANE_JSX, /useLayoutEffect\(\(\) => \{ on\.mount\(viewRef\.current, treeRef\.current\); return \(\) => on\.unmount\(\); \}, \[on\]\);/,
+    '节点在提交之后交过去（宿主拿到就挂拖动、量尺寸），卸载时说一声');
+  const changed = cutFn(TEAM, 'function _treeChanged()');
+  assert.match(changed, /_trunks\(\);\n  _fit\(\);\n  if \(!_T\.touched && _T\.ac\) raf\(\(\) => _fit\(\), _T\.ac\.signal\);/,
+    '树变了后先同步适配一次，帧回调那次带销毁信号');
+  const fit = cutFn(TEAM, 'function _fit()');
+  assert.match(fit, /_T\.touched\) return;/, '用户动过视图就尊重用户');
+  assert.match(fit, /viewStore\.get\(\)\.layout !== 'tree' \|\| /, '平铺布局不缩放');
+  const order = [PANE_JSX.indexOf('on.mount(viewRef.current'), PANE_JSX.indexOf('on.treeChanged(); }, [lead, members])')];
+  assert.ok(order.every((x) => x >= 0), '两处都要找得到');
+  assert.deepEqual(order, order.slice().sort(), '先交节点、再说内容变了（后者要量前者交过去的节点）');
+});
+
+test('面板挂着时钟就走、卸了就停：定时器在提交之后才起——渲染期不碰任何东西；盯秒针的只有「干了多久」，最近动态只盯「今天零点」', () => {
+  assert.match(PANE_JSX, /function usePaneClock\(clock\) \{\n  useLayoutEffect\(\(\) => \{\n    const ac = new AbortController\(\);\n    clock\.set\(\{ now: Date\.now\(\) \}\);\n    interval\(\(\) => clock\.set\(\{ now: Date\.now\(\) \}\), 1000, ac\.signal\);\n    return \(\) => ac\.abort\(\);\n  \}, \[clock\]\);\n\}/,
+    '挂上时对一次时刻、之后每秒写一次；卸了（或 clock 换了）就作废——定时器随销毁信号停');
+  assert.ok(!/useState\(/.test(PANE_JSX), '面板里没有「渲染期执行一次」的初始化函数：副作用只在提交之后的回调里');
+  assert.ok(!/setInterval\(|setTimeout\(|requestAnimationFrame\(/.test(PANE_JSX), '没有自带的定时器与帧回调');
+  assert.match(PANE_JSX, /import \{ interval \} from '\.\.\/\.\.\/core\/timers\.js';/);
+  // 盯秒针的只有「干了多久」一处；最近动态只盯时钟上的「今天零点」这一个数（同一天里不变，不跟着每秒重画）；
+  // 卡片、任务行、面板的头两个都不盯，不会被每秒重画
+  const cut = (src, from, to) => {
+    const a = src.indexOf(from), b = src.indexOf(to, a);
+    assert.ok(a >= 0 && b > a, '源码里找不到 ' + from);
+    return src.slice(a, b);
+  };
+  const SEC = "useUi(clock, 'now')", DAY = 'useUiPick(clock, (s) => dayStart(s.now))';
+  const part = (from, to) => cut(PANE_JSX, from, to);
+  const clockWise = (src) => src.includes(SEC) || /useUi[A-Za-z]*\(\s*clock\b/.test(src);
+  assert.equal(clockWise(part('function Elapsed(', 'const Card = memo(')), true, '「干了多久」盯时钟：每一秒改一次文字');
+  assert.equal(part('function Elapsed(', 'const Card = memo(').includes(SEC), true, '而且盯的就是秒针');
+  const quiet = (src) => {
+    const act = cut(src, 'function Activity(', 'export function TeamPane(');
+    return act.includes(DAY) && !act.includes(SEC);
+  };
+  assert.equal(quiet(PANE_JSX), true, '最近动态盯的是「今天零点」，不是秒针');
+  for (const [from, to] of [['const Card = memo(', 'const Tree = memo('], ['const Tree = memo(', 'const TaskRow = memo('],
+    ['const TaskRow = memo(', 'function Board('], ['function Board(', 'function Jobs('], ['function Jobs(', 'function Activity('],
+    ['export function TeamPane(', '\n}\n']]) {
+    assert.equal(clockWise(part(from, to)), false, from + ' 不盯时钟');
+  }
+  // 对照（变异）：最近动态又盯回秒针；或者盯的根本不是时钟（日子永远不换）
+  assert.equal(quiet(mutateSrc(PANE_JSX, DAY, SEC)), false, '变异体：最近动态盯秒针——判据没报');
+  assert.equal(quiet(mutateSrc(PANE_JSX, 'useUiPick(clock, (s) => dayStart(s.now))', 'useUiPick(store, (s) => dayStart(s.now))')), false,
+    '变异体：盯的不是时钟——判据没报');
+  // 时钟那一格变化时，「干了多久」的文字跟着变
+  assert.match(PANE_JSX, /\{since && now \? fmtClock\(\(now - since\) \/ 1000\) : ''\}/);
 });
 
 /** 从函数头切到同一个缩进的右花括号（harness 域里既有文件函数体缩进两格，

@@ -251,9 +251,41 @@ def _handback_rows(s):
     return out
 
 
+def _next_timed(ms_of):
+    """每一行之后最近一条读得出时刻的行的时刻（自己不算；后面没有给 None）。"""
+    out = [None] * len(ms_of)
+    last = None
+    for i in range(len(ms_of) - 1, -1, -1):
+        out[i] = last
+        if ms_of[i]:
+            last = ms_of[i]
+    return out
+
+
+def _guessed_ms(prev_ms, next_ms, upto):
+    """读不出时刻的行按邻居估一个时刻：先跟前一条（转写按时间追加，它排在那一条之后）；
+    前面没有读得出时刻的行就跟后一条。夹在分界两侧的（前一条早于分界、后一条已经进日志）
+    归到后一条——它多半属于日志里那一个回合，重放会画它的真身，合成段再画就是两遍。
+    两边都没有（整份都读不出）给 0：照原先留着。"""
+    if prev_ms is None and next_ms is None:
+        return 0
+    if prev_ms is None or (upto is not None and next_ms is not None and prev_ms < upto <= next_ms):
+        return next_ms
+    return prev_ms
+
+
+def _ms_to_iso(ms):
+    """毫秒 → 转写同款的时刻写法（UTC、毫秒）：估出来的时刻要写回行上，下游一律按行上的 ts 办。"""
+    dt = datetime.datetime.fromtimestamp(ms // 1000, tz=datetime.timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
+
+
 def _history_rows(s, upto, head_events):
     """合成要用的全部历史行，按时刻升序（同一时刻保持原有先后）。只取时刻早于
-    upto 的行；upto 为 None 表示不截断。"""
+    upto 的行；upto 为 None 表示不截断。读不出时刻的行按邻居估（_guessed_ms），
+    估出来的写回行上的 ts——原先它得 0、排在历史最前面：有分界时要么恒被截进合成段
+    （叫醒的回合在日志里的通知行因此画两遍），要么整类不合成（换代之前的历史里
+    没有重放的真身，那一行就丢了）。"""
     from .transcript import transcript_for
     try:
         lines = [l for l in (transcript_for(s) or [])
@@ -268,9 +300,19 @@ def _history_rows(s, upto, head_events):
         _dln_inject(lines)
     except Exception:
         log.exception("v4 重建注入编辑行号失败 sid=%s", s.session_id)
+    ms_of = [_ms(l.get("ts")) for l in lines]
+    after = _next_timed(ms_of)
     rows = []
-    for l in lines:
-        rows.append((_ms(l.get("ts")), 0, l))
+    prev = None                 # 前一条读得出时刻的行的时刻
+    for i, l in enumerate(lines):
+        ms = ms_of[i]
+        if not ms:
+            ms = _guessed_ms(prev, after[i], upto)
+            if ms:
+                l = dict(l, ts=_ms_to_iso(ms))
+        else:
+            prev = ms
+        rows.append((ms, 0, l))
     for r in _team_card_rows(s, head_events):
         rows.append((r["at"], 1, r))
     for at, text in _handback_rows(s):
@@ -360,6 +402,8 @@ class _Synth(object):
         kind = l.get("kind")
         if kind == "team-note":
             self._open(ts, "team_notice")
+            # 实时在这之后发一条系统提示（回合头下面那一句摘要靠它），这里同口径
+            self._emit("sysnote", ts, text=l.get("text") or "")
         elif kind == "task-notification":
             self._open(ts, "backgroundResult")
         # 其余（系统提醒、注入的机器上下文）实时不产行，这里也不产

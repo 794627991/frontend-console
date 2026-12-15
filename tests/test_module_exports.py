@@ -123,21 +123,43 @@ def test_domain_cycles_do_not_grow():
            sorted(map(sorted, DOMAIN_CYCLES_BASELINE - got))))
 
 
+FILE_CYCLE_BASELINE = (
+    frozenset((
+        "js/harness/ask-md.js", "js/harness/chips.js", "js/harness/flow/conv.js", "js/harness/flow/convhost.js",
+        "js/harness/flow/items.js", "js/harness/flow/subflow.js", "js/harness/flow/timeline.js",
+        "js/harness/flow/turn.js", "js/harness/fx.js", "js/harness/panel.js", "js/harness/registry.js",
+        "js/harness/sessions.js", "js/harness/subpane.js", "js/harness/teampanel.js", "js/harness/v4main.js",
+        "js/harness/v4paint.js",
+    )),
+    frozenset(("js/harness/chatctl.js", "js/harness/main.js", "js/harness/shell.js")),
+)
+
+
 def assert_file_cycles_only_harness(r):
     """文件级环基线的判定本体（test_* 版本与元测试共用）。
 
+    文件级环是强连通分量。只在 harness 域里；分几簇、每簇有谁钉在 FILE_CYCLE_BASELINE 里——只许缩小
+    （簇变小、拆开、消失都要回来收紧基线），不许变大、不许把两簇并回去、不许多出新的。
     看整个环的域集合与全部成员。2026-12-03 对抗审计 D：原来只看 `domain`——排序后
     首文件的域——harness 之后的域的文件并进 harness 大环，首文件还是 harness，
     test_module_exports / L0 M10 / check_graph 三处全绿；成员还会被截到 12 个。"""
     cyc = r["fileCycles"]
-    assert len(cyc) == 1, "文件级环应只有 harness 一簇，实际 %d 个：%s" % (
-        len(cyc), json.dumps(cyc, ensure_ascii=False))
-    assert js_graph.cycle_domains(cyc[0]) == {"harness"}, \
-        "文件级环越出 harness：环涉及域 %s，混进来的成员 %s" % (
-            sorted(js_graph.cycle_domains(cyc[0])), js_graph.foreign_cycle_members(cyc[0]))
-    assert cyc[0]["files"] and len(cyc[0]["files"]) == cyc[0]["size"], \
-        "环成员没有完整列出（%d 个 / size %d）" % (len(cyc[0]["files"]), cyc[0]["size"])
-    assert all(f.startswith("js/harness/") for f in cyc[0]["files"]), cyc[0]["files"]
+    for c in cyc:
+        assert js_graph.cycle_domains(c) == {"harness"}, \
+            "文件级环越出 harness：环涉及域 %s，混进来的成员 %s" % (
+                sorted(js_graph.cycle_domains(c)), js_graph.foreign_cycle_members(c))
+        assert c["files"] and len(c["files"]) == c["size"], \
+            "环成员没有完整列出（%d 个 / size %d）" % (len(c["files"]), c["size"])
+        assert all(f.startswith("js/harness/") for f in c["files"]), c["files"]
+    # 簇数与每一簇的大小都要对上基线：少了、变小了是好事——回来把基线收紧；多了、变大了都不行
+    got = sorted((frozenset(c["files"]) for c in cyc), key=len, reverse=True)
+    sizes = [len(x) for x in got]
+    assert sizes == [len(b) for b in FILE_CYCLE_BASELINE], (
+        "文件级环变了：现在是 %s 个文件的一簇，基线是 %s（拆开、变小、消失要回来收紧 FILE_CYCLE_BASELINE；"
+        "多出新的、并回去都不行）：%s" % (sizes, [len(b) for b in FILE_CYCLE_BASELINE],
+                                   json.dumps(sorted(map(sorted, got)), ensure_ascii=False)))
+    for x, b in zip(got, FILE_CYCLE_BASELINE):
+        assert x <= b, "文件级环多出基线之外的成员 %s：%s" % (sorted(x - b), sorted(x))
 
 
 @needs_node
@@ -389,8 +411,27 @@ def test_mutation_new_file_cycle_is_reported(sandbox):
     _append(sandbox, "main.js", "import './tools/loop-a.js';")
     cyc = js_graph.analyze(str(sandbox.parent))["fileCycles"]
     extra = [c for c in cyc if js_graph.cycle_domains(c) != {"harness"}]
-    assert len(cyc) == 2 and len(extra) == 1 and set(extra[0]["files"]) == {
+    assert len(cyc) == len(FILE_CYCLE_BASELINE) + 1 and len(extra) == 1 and set(extra[0]["files"]) == {
         "js/tools/loop-a.js", "js/tools/loop-b.js"}, json.dumps(cyc, ensure_ascii=False)
+
+
+@needs_node
+def test_mutation_two_harness_clusters_merging_back_is_reported(sandbox):
+    """harness 里两簇并回一簇（哪个文件开始回依赖另一簇里的模块就会这样）→ 必须报。
+    现实中的形态：会话清单的模块又开始直接调列表那一头的入口（会话清单 → 会话页的入口 → 侧栏 →
+    删除 / 改名 → 又回到会话清单，一路把两簇之间的文件也兜进来）。"""
+    _append(sandbox, "harness/sessions.js", "import './chatctl.js';")
+    r = js_graph.analyze(str(sandbox.parent))
+    cyc = r["fileCycles"]
+    assert all(js_graph.cycle_domains(c) == {"harness"} for c in cyc), "这个变异不该把环带出 harness"
+    assert len(cyc) == 1, json.dumps(cyc, ensure_ascii=False)[:300]
+    assert {"js/harness/sessions.js", "js/harness/chatctl.js"} <= set(cyc[0]["files"]), "两簇各自的成员没有并到一起"
+    assert len(cyc[0]["files"]) > max(len(b) for b in FILE_CYCLE_BASELINE), "并回去之后应比基线里最大的一簇还大"
+    with pytest.raises(AssertionError, match="文件级环变了"):
+        assert_file_cycles_only_harness(r)
+    # 对照：只看「越出 harness」的两处（L0 M10、check_graph）对这种并回去不报——所以这一条守卫要在这儿
+    _d, _files = _l0()._cycle_extra(r)[1:]
+    assert not _d and not _files
 
 
 @needs_node

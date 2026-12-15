@@ -217,10 +217,11 @@ def test_content_before_any_turn_is_given_a_turn_of_its_own(synthesize):
 # ---- 被叫醒的回合：来源写在回合头上（用户拍板「独立回合，带来源头」） ----
 
 def test_a_team_note_opens_a_team_turn_with_no_user_bubble(synthesize):
+    """没有用户气泡；回合开出来之后跟着一条系统提示——实时叫醒时也发这一条，刷新前后才看得到同一句摘要。"""
     assert synthesize([user(10, "帮我审一下"), note(20, "team-note"),
                        said(25, "审完了", "m1")]) == [
         opened(10, "h1"), echoed(10, "h1", "帮我审一下"), closed(10, "h1", worked=0),
-        opened(20, "h2", "team_notice"),
+        opened(20, "h2", "team_notice"), env("sysnote", 20, "h2", text="[团队] 审核 答复了你的 @"),
         frame(25, "h2", "assistant", [{"type": "text", "text": "审完了"}], model="m1"),
         closed(25, "h2", worked=5000)]
 
@@ -425,6 +426,62 @@ def test_hand_back_rows_are_ordered_with_the_rest(collect, tmp_path):
     rows = collect(tmp_path, lines=[user(15, "问")], handbacks=hb)
     assert [(r["role"], r["text"][-1]) for r in rows] == [
         ("handback", "乙"), ("user", "问"), ("handback", "甲")]
+
+
+def _guessed_mutant(monkeypatch, old, new):
+    """把 _guessed_ms 的源码改坏一处再装回去（对照）：改完必须是「缺陷回来了」。"""
+    import inspect
+    src = inspect.getsource(RB._guessed_ms)
+    assert src.count(old) == 1, src
+    ns = dict(vars(RB))
+    exec(compile(src.replace(old, new), "<mutant>", "exec"), ns)
+    monkeypatch.setattr(RB, "_guessed_ms", ns["_guessed_ms"])
+
+
+def test_a_row_whose_time_cannot_be_read_is_placed_by_its_neighbours(collect, tmp_path, monkeypatch):
+    """转写里读不出时刻的行（timestamp 缺失或坏了）按邻居估一个时刻，之后截断、排序、合成一律按它办。
+    原先它得 0、排在历史最前面：有分界时要么恒被截进合成段（日志与转写并存、它叫醒的回合在日志里，
+    重放再画一遍——同一条摘要两行），要么整类不合成（换代之前的历史没有重放的真身，那一行就丢了）。"""
+    lost = {"role": "sysnote", "text": "[团队] worker#1 完成了任务 task-1"}            # 没有 ts
+    broken = {"role": "user", "text": "没有时刻的用户消息", "ts": "不是时刻"}
+    plain = {"role": "user", "text": "没有时刻的用户消息"}
+    texts = lambda lines, upto: [r["text"] for r in collect(tmp_path, lines=lines, upto=upto)]   # noqa: E731
+    # 夹在分界两侧（前一条早于分界、后一条已经进日志）：归到后一条，不合成——它多半属于日志里那一个回合，重放有真身
+    assert texts([user(5, "更早"), lost, said(12, "它叫醒的回复")], at(10)) == ["更早"]
+    assert texts([user(5, "更早"), plain, said(12, "回复")], at(10)) == ["更早"], "普通行同一规则"
+    assert texts([user(5, "更早"), broken, said(12, "回复")], at(10)) == ["更早"], "时刻坏了的同样"
+    # 前一条已经在日志区间里：跟它，不合成
+    assert texts([user(12, "日志里的回合"), lost, said(15, "回复")], at(10)) == []
+    # 前面没有读得出时刻的行：跟后一条
+    assert texts([lost, said(12, "回复")], at(10)) == []
+    # 换代之前的历史（前后都早于分界）：留着，排在前一条之后——日志里没有它的真身，合成段是唯一的来源
+    assert texts([user(2, "更早"), lost, said(5, "回复"), user(30, "日志之后")], at(10)) == \
+        ["更早", lost["text"], "回复"]
+    assert texts([user(2, "更早"), broken, said(5, "回复")], at(10)) == ["更早", broken["text"], "回复"]
+    # 没有分界（日志不可信、只能靠转写）：都留着，读不出时刻的排在邻居旁边而不是历史最前面
+    assert texts([user(2, "更早"), lost, said(5, "回复")], None) == ["更早", lost["text"], "回复"]
+    assert texts([lost, said(5, "回复")], None) == [lost["text"], "回复"]
+    # 整份都读不出时刻：跟原先一样全留着
+    assert texts([lost, broken], at(10)) == [lost["text"], broken["text"]]
+    # 估出来的时刻写回行上：下游合成按它取时刻（不再是 0）；两条读不出的都跟同一条前一条，保持先后
+    rows = collect(tmp_path, lines=[user(2, "更早"), lost, plain, said(5, "回复")], upto=at(10))
+    assert [RB._ms(r.get("ts")) for r in rows] == [at(2), at(2), at(2), at(5)]
+    assert [r["text"] for r in rows] == ["更早", lost["text"], plain["text"], "回复"]
+    assert [r["text"] for r in collect(tmp_path, lines=[lost, said(5, "回复")], upto=at(10))] == [lost["text"], "回复"] and \
+        [RB._ms(r.get("ts")) for r in collect(tmp_path, lines=[lost, said(5, "回复")], upto=None)] == [at(5), at(5)], \
+        "前面没有读得出时刻的行：估成后一条的时刻"
+    # 时刻读得出的行不走这条路
+    assert texts([user(2, "更早"), {"role": "sysnote", "text": "[团队] worker#3 汇报", "ts": iso(25)}], at(10)) == ["更早"]
+    assert texts([user(2, "更早"), {"role": "sysnote", "text": "[团队] worker#3 汇报", "ts": iso(4)}], at(10)) == \
+        ["更早", "[团队] worker#3 汇报"]
+    # 对照一：夹在分界两侧的不归到后一条（跟前一条）——通知行进了合成段，画两遍的缺陷回来
+    _guessed_mutant(monkeypatch, "prev_ms < upto <= next_ms", "False")
+    assert texts([user(5, "更早"), lost, said(12, "它叫醒的回复")], at(10)) == ["更早", lost["text"]], \
+        "对照自己失效了：拿掉「归到后一条」，夹在分界两侧的通知行照样不合成"
+    # 对照二：换回旧写法（读不出时刻一律得 0）——夹在两侧的被截进合成段，换代之前的那条排到了历史最前面
+    monkeypatch.setattr(RB, "_guessed_ms", lambda prev_ms, next_ms, upto: 0)
+    assert texts([user(5, "更早"), lost, said(12, "它叫醒的回复")], at(10)) == [lost["text"], "更早"]
+    assert texts([user(2, "更早"), lost, said(5, "回复")], at(10)) == [lost["text"], "更早", "回复"]
 
 
 # ---- 分界：日志能重放多少、前面要合成多少 ----

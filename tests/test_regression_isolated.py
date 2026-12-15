@@ -826,8 +826,10 @@ def test_live_books_follow_the_feed_on_the_real_page(tmp_path):
             ("web/js/harness/flow/ledger.js",
              "      && (!(toMs(row.startedAt) || 0) || toMs(row.startedAt) <= local + STOP_START_MS),\n", "",
              "被别处打断之后回合历史里中断共 1 笔"),
-            ("web/js/harness/subpane.js", "    if (tb.conv || (tb.t && tb.t.v4)) return 'live';\n",
-             "    if (tb.t && tb.t.v4) return 'live';\n", "自愈检查跑过之后窗格被重开了"),
+            # 窗格三态的判定与自愈里的「已挂着不重建」是串联的两道：三态判成 live 就不进自愈，进了也被后一道拦下——一起去掉才回到旧行为
+            ("web/js/harness/subpane.js",
+             [("    if (tb.conv) return 'live';\n", ""), ("    if (tb.conv) return tb;", "")], None,
+             "自愈检查跑过之后窗格被重开了"),
             ("web/js/harness/v4main.js", "    _subNotes.put(key, t);\n", "", "窗格关掉再开之后"),
             ("web/js/harness/flow/timeline.js",
              "  useSource(model.live);\n  useLayoutEffect(() => {\n    if (hooks.following()) hooks.scrollBottom(false);\n  });\n",
@@ -835,9 +837,13 @@ def test_live_books_follow_the_feed_on_the_real_page(tmp_path):
         path = os.path.join(str(tmp_path), rel)
         with open(path, encoding="utf-8", newline="") as f:
             text = f.read()
-        assert text.count(a) == 1, "副本里找不到这一处，这个对照失效了：%s" % rel
+        pairs = a if isinstance(a, list) else [(a, b)]
+        changed = text
+        for old, new in pairs:
+            assert changed.count(old) == 1, "副本里找不到这一处，这个对照失效了：%s｜%r" % (rel, old[:60])
+            changed = changed.replace(old, new)
         with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text.replace(a, b))
+            f.write(changed)
         bad = bp.probe(root=str(tmp_path))
         assert bad["ok"] is False and any(words in p for p in bad["problems"]), (rel, bad["problems"])
         with open(path, "w", encoding="utf-8", newline="") as f:

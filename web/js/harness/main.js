@@ -8,13 +8,13 @@ import { DocView, _subDocOpenTids } from '../doc/view/index.js';
 import { HgState } from './hgstate.js';
 import { _hgPollStart } from './hgpoll.js';
 import { _hgAskDockEl, _hgConn, _hgFileEl, _hgFlow, _hgInput,
-  _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
-  _hgScrollBottom, _hgSearchEl, _hgWrap, isNearBottom,
+  _hgJumpBtm, _hgLeftNearBottom, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
+  _hgScrollBottom, _hgWrap, isNearBottom,
   _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl,
   set__codeIO, set__dynRaf, set__hgAskDockEl, set__hgConn,
   set__hgCtxInFlight, set__hgFileEl, set__hgFlow,
-  set__hgInput, set__hgJumpBtm, set__hgLeftNearBottom, set__hgListEl, set__hgMentionEl,
-  set__hgOverlayEl, set__hgQ, set__hgRailEl, set__hgScrollBottom, set__hgSearchEl,
+  set__hgInput, set__hgJumpBtm, set__hgLeftNearBottom, set__hgMentionEl,
+  set__hgOverlayEl, set__hgQ, set__hgRailEl, set__hgScrollBottom,
   set__hgWrap,
   set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
   set_dynEl, set_qDrag, set_queueEl } from './state.js';
@@ -23,27 +23,27 @@ import { _HARNESS_IMG_EXT, _HG, _harnessRelTime, _hgModelIsCurrent,
 import { askCheckDone, askPage, askPick, askSubmit, copyText, openLightbox } from './ask-md.js';
 import { _hgFmtDur } from './duration.js';
 import { _hgCtxPoll, _hgDrawCtxRing, ctxRingHost, setBusy } from './fx.js';
-import { _hgQueueKey, _hgSessBind, _peerDesc, dropFreshSession, dropSessionRecords, qEndDrag, queuePush, refreshSessions,
-  renderQueue, setQuote, showWelcome, switchTo } from './sessions.js';
+import { _hgQueueKey, _hgSessBind, _peerDesc, dropFreshSession, qEndDrag, queueOf, queuePush, refreshSessions,
+  renderQueue, setQuote, setQueue, showWelcome, switchTo } from './sessions.js';
 import { _hgDynCapsulePaint, _subDrop, _subReopen, renderSideStatus } from './panel.js';
 import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _sub,
   _subActivate, _subBindResize, _subDirEnsure, _subDirOpen, _subDirRowClick,
   _subDynEnsure, _subDynOpen, _subIsPseudo, _subReplay,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
 import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
-  handleSlashKey, newChat, renderList, send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
+  handleSlashKey, newChat, send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen } from './chatctl.js';
 import { closePop, handleMentionKey, openPop, renderOverlay,
   selectMention, updateMention, uploadFiles } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels,
   setProj } from './chips.js';
 import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
 import { openSubagentCfg } from './managers.js';
-import { hgConfirm, hgModalTrack, hgPrompt } from './modal.js';
+import { hgModalTrack } from './modal.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
 import { skRepoOpen } from './skills.js';
-import { teamBack, teamMount, teamOf, teamToggle } from './teampanel.js';
+import { teamBack, teamMount, teamOf, teamOpen, teamToggle } from './teampanel.js';
 import { composerMount } from './composer/host.js';
-import { harnessPerm, harnessTitle } from './uistate.js';
+import { harnessPerm } from './uistate.js';
 import { mentionList, teamRowClick } from './teamdirect.js';
 
 // ---- 闭包内赋值的导出：ESM 的 import 绑定只读，跨文件写入经这里提升为
@@ -100,7 +100,7 @@ function buildClaudeHarnessTab(opts = {}) {
           <button class="hg-new-btn" data-hg-new title="新建会话">✚ 新建会话</button>
           <button class="hg-new-btn hg-recover-btn" data-hg-recover title="扫描磁盘上的会话记录，找回列表里消失的会话（异常丢失/误删都可找回）">⟲ 恢复会话</button>
         </div>
-        <div class="hg-search-wrap"><input autocomplete="off" class="hg-search" data-hg-search placeholder="搜索会话" spellcheck="false" name="hg_search"></div>
+        <div class="hg-search-wrap" data-hg-searchwrap></div>
         <div class="hg-sessions" data-hg-sessions></div>
         <button class="hg-prompt-btn" data-hg-subagent-cfg title="子代理模型：会话用 Task 派出去的通用子代理（定义里没写 model 的那一类）用哪个模型——每个 API 方案一份，保存后活着的会话从下条消息起生效">${ICO16.robot} 子代理模型</button>
         <button class="hg-prompt-btn" data-hg-skills-btn title="技能仓库：发现/安装/管理 Claude 技能（skills.sh），支持离线包与中文汉化">${ICO16.puzzle} 技能仓库</button>
@@ -199,7 +199,6 @@ function buildClaudeHarnessTab(opts = {}) {
   set__hgFlow(_hgQ('[data-hg-flow]')), set__hgInput(_hgQ('[data-hg-input]')),
         set__hgAskDockEl(_hgQ('[data-hg-askdock]')),   // ask 面板 dock（输入卡上方）
         set__hgJumpBtm(_hgQ('[data-hg-jumpbtm]')), set__hgRailEl(_hgQ('[data-hg-rail]')),
-        set__hgListEl(_hgQ('[data-hg-sessions]')), set__hgSearchEl(_hgQ('[data-hg-search]')),
         set__hgFileEl(_hgQ('[data-hg-file]')), set__hgOverlayEl(_hgQ('[data-hg-overlay]')),
         set__hgMentionEl(_hgQ('[data-hg-mention]'));
   // Agent Teams：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
@@ -235,9 +234,9 @@ function buildClaudeHarnessTab(opts = {}) {
   // 双版本，流水经 console hook/worker 回传进 backend_log）。_hgDiag 环形
   // 缓冲与版本 fetch 保留（其余埋点/_HG_VER 消费者仍依赖）。
   // （用户实锤两个现象：①发消息后「工作中」转圈看不见；②切会话不贴底，
-  // 底部一片空白、上方的模型名等内容被顶出视口）——同一根因：`.h-grp` 是
-  // `content-visibility:auto` + `contain-intrinsic-size:auto 600px`，屏幕外
-  // 的组先按 600px **估高**。`scrollTop = scrollHeight` 一次写入只能滚到
+  // 底部一片空白、上方的模型名等内容被顶出视口）——同一根因：屏幕外的
+  // 回合先按行数**估高**（没量过的回合没有真高）。
+  // `scrollTop = scrollHeight` 一次写入只能滚到
   // 「估高算出的底部」；物化（估高换真高）发生在随后的渲染帧里，真高往往
   // 远小于 600，真底就比刚才滚到的位置**高出一大截**——于是视口停在内容
   // 下方的空白区，用户看到的正是「不贴底 / 底部空白」。
@@ -350,11 +349,6 @@ function buildClaudeHarnessTab(opts = {}) {
       e.stopPropagation();
       _hgDocLinkOpen(docLink);
       return;
-    }
-    // 子代理行点击 → 重开实时窗格并切到对应 tab（✕ 收起后同一子代理还在跑时的重开入口；窗格已开=切 tab）
-    const subRow = e.target.closest('[data-hg-sub]');
-    if (subRow) {
-      _subReopen(subRow.dataset.hgSub); return;
     }
     // 交互提问卡片：选项点击 / 提交
     // （ZCode 方案）：多题分页翻页——必须排在 done 折叠分支之前，
@@ -471,7 +465,7 @@ function buildClaudeHarnessTab(opts = {}) {
   fetch('/api/harness/models').then(r => r.json())
     .then(j => {
       if (!j || !j.ok) return;
-      _HG.models = j; renderList();
+      _HG.models = j;
       // 预取回来时当前会话若已切入且 model=None（跑的是默认模型），
       // 补显示默认名——switchTo 时 _HG.models 可能还没到，chip 空过一次
       const s = _HG.sessions.find(x => x.sid === _HG.sid);
@@ -583,45 +577,28 @@ function buildClaudeHarnessTab(opts = {}) {
   queueEl.addEventListener('click', (e) => {
     const b = e.target.closest('[data-qact]');
     if (!b) return;
-    const key = _hgQueueKey(), arr = _HG.queues[key] || [];
+    const key = _hgQueueKey(), arr = queueOf(key);
     const i = +b.dataset.i;
     if (i >= arr.length) return;
     // 队列条目操作全部走服务端账本（本地删只是乐观 UI）：对账靠投影状态帧里的
-    // 全量队列（v4paint.js 整份覆盖 _HG.queues）——POST 没成功时账本里条目还在，
+    // 全量队列（v4paint.js 经 setQueue 整份换这一桶）——POST 没成功时账本里条目还在，
     // 之后哪个状态帧带全量队列，它就跟着回到列表里。条目对象显式传参，不按下标
     // 回读：splice 之后再读 arr[i]，读到的是下一条或 undefined（单条队列的删除
     // 空转不发，多条队列误发下一条的 id）（用户实锤「编辑掉的测试1 复活在待发送区
     // 又被发出」）
-    // 删除/编辑没成功时记下这条的指纹（按会话分桶，30 秒有效，最多 20 条），
-    // 意图是等它再出现时补杀。现在没有代码读这份指纹——补杀尚未在投影状态帧
-    // 那条链上重建，删除失败的条目回到列表里时没有人拦
-    const _qKillMark = (it) => {
-      const fp = String((it && it.text) || '').slice(0, 200)
-        .replace(/\s+/g, ' ').trim().slice(0, 80);
-      if (!fp) return;
-      _HG.qKill = _HG.qKill || {};
-      const bag = _HG.qKill[_HG.sid] = _HG.qKill[_HG.sid] || [];
-      bag.push({ fp, at: Date.now() });
-      if (bag.length > 20) bag.shift();
-    };
-    const _qact = (act, it, extra, killFallback) => {
+    const _qact = (act, it, extra) => {
       if (it && it.id) {
-        // 迁移 apiPost 统一写包装（失败 banner 义务化）
         apiPost('/api/harness/queue_act',
                 Object.assign({ sid: _HG.sid, id: it.id, act }, extra || {}),
-                { label: '队列操作失败' }).then(res => {
-          if (killFallback && !res.ok) _qKillMark(it);
-        });
-      } else if (killFallback) {
-        _qKillMark(it);   // 无 id 兜底（id 由 queuePush 同步预生成，常态不达）
+                { label: '队列操作失败' });
       }
     };
     if (b.dataset.qact === 'del') {
-      const it = arr.splice(i, 1)[0]; renderQueue();
-      _qact('del', it, null, true);
+      const it = arr[i]; setQueue(key, arr.filter((_, k) => k !== i)); renderQueue();
+      _qact('del', it);
     } else if (b.dataset.qact === 'edit') {
-      const it = arr.splice(i, 1)[0]; renderQueue();
-      _qact('del', it, null, true);
+      const it = arr[i]; setQueue(key, arr.filter((_, k) => k !== i)); renderQueue();
+      _qact('del', it);
       _hgInput.value = it.text || '';
       renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       if ((it.images || []).length || (it.files || []).length)
@@ -629,8 +606,8 @@ function buildClaudeHarnessTab(opts = {}) {
       _hgInput.focus();
     } else if (b.dataset.qact === 'now') {
       // 立即发送=提到队首+中断当前回合（后端回合终结泵自然先发它）
-      const it = arr.splice(i, 1)[0];
-      arr.unshift(it); renderQueue();
+      const it = arr[i];
+      setQueue(key, [it].concat(arr.filter((_, k) => k !== i))); renderQueue();
       _qact('now', it);   // 显式传条目（旧代码 splice 后回读 arr[i] 发错对象）
       stopGen();               // interrupted → 后端 _turn_end → 800ms 泵发队首
     }
@@ -719,45 +696,7 @@ function buildClaudeHarnessTab(opts = {}) {
       e.preventDefault();
     }, { passive: false });
   }
-  // manual=用户手动打开/重开的窗格——回合终结不自动收起，
-  // 只有 ✕ 手动关；自动弹出的窗格（Task 起跑）保持原行为（回合终结收起）。
-  // 历史子代理回放窗格——数据源是子代理自己的转写（独立 session
-  // jsonl，经子代理自己的投影按代理号取），不是内存事件流；切会话快照
-  // 往返后内容随 DOM 保留，仍可重开重拉（源在转写，永远可重建）
-  // 不可回放结论记忆（agentId 全局唯一作键）——found=false 即转写
-  // 文件不存在（旧会话/被清理/跨会话协作），重拉永远同结果；记入本集后
-  // 再点「回放该子代理过程」直接出示结论不发请求。同 tab 防重由既有
-  // sc.dataset.replayed 承担（fetch 前写入、found=false 不清除即早退），本集
-  // 补 tab 被上限逐出/_subDrop 后重开的场景（新 sc 无标记，否则会重拉）。
-  // 后端已加新版 CLI tasks 转写兜底源，found=false 场景收窄但仍有
-  // （转写被清理等），文案同步改中性不再断言具体原因
-  // force=true：协作段「⧉ 窗格」路径——每次点击强制重拉全量（清防重标记），
-  // 关掉再打开都有数据（用户实锤：途中关掉再开就空了）
-  // cap 删首不再静默——首删插「⬆ 已省略 N 行」提示条占住
-  // 头部，其后每删一条只累进计数（不重复插）；提示条自身占 1 个行名额。
-  // 回放路径 noCap 绕过本函数，语义不变
-  // 元素直挂的必要性只在懒高亮——
-  // _codeLazyEnhance 的 IO observe 的是元素实例，字符串通道（outerHTML→
-  // innerHTML 克隆）进 DOM 的新节点永不被 observe、永不增强。链接拦截不
-  // 构成理由：renderMd 自身就 return t.innerHTML，直绑监听器每次渲染必丢
-  // （与通道无关），窗格链接点击实际由 init.js 的 document 捕获阶段全局
-  // 拦截器兜底。窗格不进快照（无 innerHTML 重建），IO 绑定随元素存活到
-  // tab 关闭
-  // 窗格 md 行工厂——renderMd 内核 + 复用 .h-bubble 全局
-  // 排版规则（p/pre/code/ul），窗格窄列字号由 .hg-sub-msgmd 收敛（.h-msg
-  // 作用域的气泡 padding 不命中本行）；高亮走懒增强——子代理长代码白高亮
-  // 是 CPU 大户，滚到视口才亮
-  // 段头收尾共用（_subClose 常规收尾 + _hgAgentsSweep 中断/退出兜底）
-  // ——定格态 + 补回放入口（agentId 已落档时）：快照恢复后实时档案
-  // （_HG.agents）丢失，段头凭 hgSubr 仍可开回放窗格（转写数据源永远可
-  // 重建）；运行态段头只有 hgSub（live 入口），语义由 .done 类分派。
-  // adopt 先行——切会话往返后 _HG.subBlk 已清而段 DOM
-  // 在（快照恢复），完成信号直达本函数也能定格；aidForce=完成信号自带的
-  // agentId（tool_result 文本提取 / task_notification.task_id），档案缺失时
-  // hgSubr 靠它补上。
-  // 旧窗格的自愈轮询（_subThinkPollTick）：冻住的旧窗格补行数校对重建。会话流的窗格
-  // 不靠它——子代理的思考经子投影的帧逐字到，不用去转写里追字节
-  _HG.subTail = {};        // agentId → 已消费字节 offset
+  _HG.subTail = {};        // agentId → 已消费字节 offset（subpane.js 的 _subTailFeed 追转写尾部时记账）
   // collab 全喂判定：档案 collab 且其派发行确为 SendMessage（peerSent 在档）
   // ——只有 SendMessage 续派才保证「独立会话、本会话无事件流」（轮询是唯一
   // 源，全喂不重复）。被 「宁可误杀」收进 collab 的真实后台代理事件流
@@ -809,25 +748,13 @@ function buildClaudeHarnessTab(opts = {}) {
       _subActivate(t.dataset.hgSubtab);
     }
   };
-  // 窗格重设计：窗格体行内交互全走 body 级事件委托——行是流式动态 append +
-  // cap 删首，逐行直绑不可维护且 innerHTML 重建即丢（主 flow 的坑）。
-  // md 代码块复制钮本在 flow 委托里，但窗格在 flow 外够不着，此处补一条
-  // 同款分支。onclick 覆盖式绑定（闭包随 harness tab 重开重执行）
+  // 窗格体里的点击走容器级委托（onclick 覆盖式绑定，闭包随 harness tab 重开重执行）：目录行、没有子投影可订阅的
+  // 占位窗格里的代码块复制钮。会话流画的窗格自带它的点击处理，不在这里
   if (_subBodyEl) _subBodyEl.onclick = (e) => {
     // 子代理目录行——点行开该代理视图（live 实况/已结束回放）
     const dirRow = e.target.closest('[data-hg-dir]');
     if (dirRow && dirRow.dataset.hgDir) {
       _subDirRowClick(dirRow.dataset.hgDir, dirRow.dataset.hgDirRpl === '1');
-      return;
-    }
-    // 6+：回放长文本行折叠切换（展开 ∨ / 收起 ∧）——纯视觉层
-    const foldTog = e.target.closest('.hg-sub-fold-tog');
-    if (foldTog) {
-      const wrap = foldTog.closest('.hg-sub-fold-wrap');
-      if (wrap) {
-        const opening = wrap.classList.toggle('open');
-        foldTog.textContent = opening ? '收起 ∧' : '展开 ∨';
-      }
       return;
     }
     // md 代码块复制钮（就近取同容器 pre>code 文本）
@@ -839,35 +766,6 @@ function buildClaudeHarnessTab(opts = {}) {
         if (ok) { const orig = cp.textContent; cp.textContent = '✓';
           setTimeout(() => cp.textContent = orig, 1500); }
       });
-      return;
-    }
-    // 窗格回合头（工作中/已工作 X ›）——切时间线体开合（定稿默认
-    // 收起；手动开合记 userToggled，防定稿时把用户正看着的体收走）
-    const stgl = e.target.closest('.h-turn-head[data-hg-subtgl]');
-    if (stgl) {
-      const proc = stgl.closest('.h-grp-proc');
-      const body = proc && proc.querySelector('.h-turn-body');
-      if (body) {
-        body.classList.toggle('closed');
-        stgl.dataset.userToggled = '1';
-      }
-      return;
-    }
-    // 窗格查阅聚组头——子行树开合（组内工具行无 hi，开合即布局态）
-    const sgrp = e.target.closest('.h-tl-grp-head');
-    if (sgrp) {
-      const grpEl = sgrp.closest('.h-tl-grp');
-      if (grpEl) {
-        grpEl.classList.toggle('open');
-        grpEl.dataset.userToggled = '1';
-      }
-      return;
-    }
-    // 窗格工具行头——展开/收起详情（结果文本在折叠体内）
-    const pTool = e.target.closest('.h-tool-head');
-    if (pTool) {
-      const trow = pTool.closest('.h-tool');
-      if (trow) trow.classList.toggle('open');
       return;
     }
   };
@@ -925,46 +823,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // （__docopen__，与动态/目录同级），面板内容在 web/js/doc/view/harness-pane.js
   // 的 _subDocOpenEnsure。胶囊的展开链由 subpane.js 的 _subDynOpen 负责补建它。
 
-  // 组头点击：折叠/展开（localStorage 记忆），不影响选会话
-  _hgListEl.addEventListener('click', (e) => {
-    const grp = e.target.closest('.hg-grp');
-    if (grp) {
-      e.stopPropagation();
-      const key = 'hg-grp:' + grp.dataset.grp + ':closed';
-      const closed = grp.classList.toggle('closed');
-      try { closed ? localStorage.setItem(key, '1') : localStorage.removeItem(key); } catch(_) {}
-      renderList();
-    }
-  });
-  // 相对时间随钟表 tick 且对话中实时刷新（用户实锤：对话进行中
-  // 列表仍定格旧时间——refreshSessions 只在回复结束才拉，60s 只重渲旧数据
-  // 没用）。旧的 60s interval 已收编删除——builder 内
-  // 10s 周期对账已完整覆盖其职责，双周期并存只多打重复请求。
-  _hgListEl.addEventListener('click', async (e) => {
-    const act = e.target.closest('[data-act]');
-    if (act) {
-      e.stopPropagation();
-      const sid = act.dataset.sid;
-      if (act.dataset.act === 'del') {
-        const ok = await hgConfirm('删除会话', '删除后该会话从列表移除（~/.claude 转写保留）。确定删除？');
-        if (!ok) return;
-        await fetch('/api/harness/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sid})});
-        dropSessionRecords(sid);
-        if (_HG.sid === sid) switchTo(null); else refreshSessions();
-      } else if (act.dataset.act === 'rename') {
-        const s = _HG.sessions.find(x => x.sid === sid);
-        const t = await hgPrompt('重命名会话', '会话名称', (s && s.title) || '');
-        if (t === null) return;
-        await fetch('/api/harness/rename', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({sid, title: t})});
-        refreshSessions();
-        if (_HG.sid === sid) harnessTitle(t || '会话');
-      }
-      return;
-    }
-    const item = e.target.closest('.hg-item');
-    if (item && item.dataset.sid) switchTo(item.dataset.sid);
-  });
-  _hgSearchEl.addEventListener('input', renderList);
 
   // ==================== 发送 ====================
   _hgQ('[data-hg-new]').onclick = newChat;
@@ -1014,6 +872,9 @@ function buildClaudeHarnessTab(opts = {}) {
     // 输入卡的头、附件条、引用条
     projPop: (el) => projPopOpen(el),
     memberBack: () => teamBack(),
+    // 标题行的成员 tab 条（composer/topbar.jsx 的 TeamTabs）：点一个成员切过去，末尾那颗开任务管理面板
+    teamPick: (sid) => switchTo(sid),
+    teamPanel: () => teamOpen(),
     attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },
     attPreview: (url) => openLightbox(url),
     quoteClear: () => setQuote(null),

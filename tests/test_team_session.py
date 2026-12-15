@@ -520,7 +520,10 @@ def test_rebuilt_projection_opens_a_sourced_turn_for_each_waking_note(tmp_path, 
     assert [(r["kind"], r["turnId"], r.get("origin")) for r in feed.snap["rows"]] == [
         ("turn_header", "h1", "userInput"), ("user_input", "h1", None),
         ("turn_header", "h2", "backgroundResult"),
-        ("turn_header", "h3", "team_notice"), ("assistant_text", "h3", None)]
+        ("turn_header", "h3", "team_notice"), ("marker", "", None), ("assistant_text", "h3", None)]
+    mark = feed.snap["rows"][4]
+    assert (mark["mkind"], mark["skind"], mark["text"]) == (
+        "sysnote", "team-note", note + "worker#1 完成了任务 task-1"), "团队通知在回放里也留一行：标着 team-note"
 
 
 def test_merge_note_dedups_lines_and_keeps_the_order_of_arrival():
@@ -714,8 +717,8 @@ def test_pump_sends_the_machine_entry_without_any_user_facing_event(mem):
     before = len(kinds(s))
     p = _pumpable(s)
     _pump_once(s)
-    assert p.sent == [("worker#1 完成了任务 task-1", False)], \
-        "一回合只发一条：机器条目 boundary=False（不算用户边界）"
+    assert p.sent == [(S.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1", False)], \
+        "一回合只发一条：机器条目补上团队通知的前缀（send_message 据此不画用户气泡）、boundary=False（不算用户边界）"
     assert [e.get("kind") for e in s.log.store.snapshot()[before:]] == [], \
         "机器条目被泵发时界面上什么都不出现"
     _pump_once(s)
@@ -734,14 +737,14 @@ def test_pump_order_follows_the_ledger_whether_machine_or_user(mem):
     p = _pumpable(s)
     _pump_once(s)
     _pump_once(s)
-    assert p.sent == [("先到的通知", False), ("后到的用户消息", True)]
+    assert p.sent == [(S.TEAM_NOTE_PREFIX + "先到的通知", False), ("后到的用户消息", True)]
     q = _mk("team-2")
     _user(q, "先到的用户消息")
     q.queue_machine("后到的通知")
     p2 = _pumpable(q)
     _pump_once(q)
     _pump_once(q)
-    assert p2.sent == [("先到的用户消息", True), ("后到的通知", False)], \
+    assert p2.sent == [("先到的用户消息", True), (S.TEAM_NOTE_PREFIX + "后到的通知", False)], \
         "账本的先后决定谁先发，与是机器条目还是用户条目无关"
 
 
@@ -751,9 +754,9 @@ def test_failed_machine_entry_goes_back_silently_and_waits(mem):
     before = len(kinds(s))
     p = _pumpable(s, ok=False)
     _pump_until(s, p, 5)
-    assert set(p.sent) == {("worker#1 完成了任务 task-1", False)} and len(p.sent) == 5, \
-        "每次都 boundary=False；重试五次后停"
-    assert _texts(_all(s)) == ["worker#1 完成了任务 task-1"], "发不出去回插，不丢"
+    assert set(p.sent) == {(S.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1", False)} and len(p.sent) == 5, \
+        "每次都带着前缀、boundary=False；重试五次后停"
+    assert _texts(_all(s)) == ["worker#1 完成了任务 task-1"], "发不出去回插账本的仍是正文（不带前缀），不丢"
     assert [e.get("kind") for e in s.log.store.snapshot()[before:]] == [], \
         "机器条目不进队列界面，发失败也不往界面里加"
     assert s.queue_list() == []
@@ -797,8 +800,8 @@ def test_machine_entry_sent_after_a_revive_keeps_boundary_false(mem):
 
     s.revive_if_dead = _revive
     _pump_once(s)
-    assert calls == [False] and p.sent == [("通知", False), ("通知", False)], \
-        "复活后重发的那一次也不算用户边界"
+    assert calls == [False] and p.sent == [(S.TEAM_NOTE_PREFIX + "通知", False)] * 2, \
+        "复活后重发的那一次也带着前缀、不算用户边界"
     assert s._inbox == []
 
 
@@ -877,7 +880,7 @@ def test_after_a_stop_the_pump_never_sends_a_team_note(mem):
     q.queue_machine("worker#1 完成了任务 task-1")
     p2 = _pumpable(q)
     _pump_once(q)
-    assert p2.sent == [("worker#1 完成了任务 task-1", False)], \
+    assert p2.sent == [(S.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1", False)], \
         "对照：没叫停的会话，同一条通知回合一终结就被泵出——这就是「停了又自己起来」"
 
 
@@ -907,7 +910,8 @@ def test_speaking_again_releases_the_held_notes_as_one_entry(mem):
     p = _pumpable(s)
     _pump_once(s)
     _pump_once(s)
-    assert p.sent == [("用户排队的消息", True), (held[0], False)], "这一回合结束时泵把它发出"
+    assert p.sent == [("用户排队的消息", True), (S.TEAM_NOTE_PREFIX + held[0], False)], \
+        "这一回合结束时泵把它发出（账本里是正文，发出时补上前缀）"
 
 
 def test_switching_the_team_off_forgets_the_notes_and_the_stop(mem):
@@ -951,7 +955,7 @@ def test_the_stop_button_halts_the_team_but_send_now_does_not(mem, monkeypatch):
     assert q.interrupt() == (True, None) and q._team_halt is False
     _wait_until(lambda: len(p2.sent) == 1)
     _pump_once(q)
-    assert p2.sent == [("用户排队的消息", True), ("worker#1 完成了任务 task-1", False)], \
+    assert p2.sent == [("用户排队的消息", True), (S.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1", False)], \
         "对照：不叫停时同一条通知照样被泵出——上面「没发出」不是因为泵没跑"
 
 

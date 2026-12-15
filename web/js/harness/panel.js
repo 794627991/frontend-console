@@ -9,8 +9,8 @@ import { _hgCtxDenomOk } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL, _peerDesc } from './sessions.js';
 import { _SUB_DIR, _SUB_DYN, _sub, _subActivate, _subDirOpen, _subDirPaint,
-  _subDirTickStop, _subEnsure, _subOpen, _subReplay, _subShow, _subTabsPaint, _subTid,
-  _subTlFinalize, _subUserOpenMark } from './subpane.js';
+  _subDirTickStop, _subEnsure, _subFinMark, _subReplay, _subShow, _subTabsPaint, _subTid,
+  _subUserOpenMark } from './subpane.js';
 import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.js';
   function _hgDyn() {
     return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, turnTools: 0,
@@ -401,8 +401,8 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       if (!a) { _subResolveOpen(tid); return; }
       const aid = a.taskId || a.agentId || '';
       // （用户硬性要求「无条件能点开任意子代理」）：档案在场但
-      // taskId/agentId 全空时，旧码落到末尾 `_subOpen(tid, ...)` 建一个
-      // **无数据的空窗格**（用户看到白板）。空 id 说明只是「知道有这次
+      // taskId/agentId 全空时不能开窗格——开出来是**无数据的空窗格**（用户
+      // 看到白板）。空 id 说明只是「知道有这次
       // 派发」，真实 id 仍在转写里——和「档案缺失」是同一类问题，必须
       // 走同一条解析漏斗，不能开空壳。
       if (!aid) { _subResolveOpen(tid, a.type, a.desc); return; }
@@ -416,11 +416,9 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       // 时旧码只切换不重建，窗格留的是旧版双通道喂数的乱序残留 DOM（铺底行
       // 与中途增量交错，最后一条 asst=中途文本冒充结论）；重开=全量重铺幂等
       if (a.done && aid) { _subReplay(tid, a.type, _desc, aid, true); return; }
-      // （用户实锤「运行过程中不能点开看」）：运行中重开也走全量
-      // 铺底——旧态只建空脚手架等增量，中途重开=白板（此前事件不重现）。
-      // force 回放 + F3 运行态分支（不定稿/秒表起跑/镜像续流）= 铺底即实况
+      // （用户实锤「运行过程中不能点开看」）：运行中的也是全量重铺——tab 不在时现建，
+      // 窗格自己按子投影补齐此前的事件；与跑完的那条路只差 alive
       if (!a.done && aid) { _subReplay(tid, a.type, _desc, aid, true); return; }
-      _subOpen(tid, a.type, _desc);
     }
     _sub.manual = true;                  // 手动来源——回合终结不自动收起，✕ 才收
     _subShow(undefined, true);
@@ -436,8 +434,6 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       if (tb.sc)
         V4Main.subClose(tb.sc);
     } catch (_) {}
-    // 停窗格秒表（tab 档案拆了 tick 闭包的自愈判据就没了——先停）
-    if (tb.tick) { clearInterval(tb.tick); tb.tick = null; }   // tick 挂 tab
     // 伪 tab 关闭清账——动态页断 dynEl（tick 自愈不复活，重开重建）、
     // 目录停 1s 秒表
     if (tid === _SUB_DYN) set_dynEl(null);
@@ -467,9 +463,9 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
   function _hgAgentsSweep(markErr, forceBg) {     // 回合终结：在跑的子代理统一收尾（防假"运行中"）
     if (!_HG.agents) {
       // DOM 段扫兜底已退役（段不存在）——窗格 tab 键即 id，
-      // 按 tabs 兜底定稿+行卡收口（防永卡「工作中」/秒表不死跑）
+      // 按 tabs 把窗格记成终态（防被当成空壳反复重开）
       for (const t in _sub.tabs) {
-        try { _subTlFinalize(t, { err: !!markErr }); } catch (_) {}
+        try { _subFinMark(t); } catch (_) {}
       }
       return;
     }
@@ -485,10 +481,8 @@ import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.
       if (!a.done && !(a.bg && !markErr && !forceBg)) {
         a.done = true; a.doneAt = Date.now();
         if (markErr) { a.err = true; a.interrupted = true; }
-        // 段头定格已退役（段不存在）——窗格头的收口保留
-        // 窗格时间线同路定稿（已工作 X + 结论上移）——单行任务卡
-        // 的单行态靠档案，窗格头不能永卡「工作中」
-        if (_sub.tabs[_subTid(id)]) _subTlFinalize(id, { err: !!a.err });   // tab 键归一（Sync 后 agents 键=agentId 而 tab 键=首见 tid）
+        // 窗格的 tab 同路记成终态（单行任务卡的单行态靠档案）；tab 键归一（Sync 后 agents 键=agentId 而 tab 键=首见 tid）
+        if (_sub.tabs[_subTid(id)]) _subFinMark(id);
         swept = true;
       }
     }

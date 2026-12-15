@@ -36,6 +36,7 @@ import time
 import uuid
 
 from . import v4proto as P
+from .bridges import TEAM_NOTE_PREFIX
 
 log = logging.getLogger(__name__)
 
@@ -866,12 +867,16 @@ class V4Feed(object):
     def _on_sysnote(self, t, data, turn, ts, seq):
         """系统提示 → marker 行。"""
         ds = []
-        # 系统提示不占位（用户拍板）——skind 标记 task-notification
-        # （后台代理完成通知有摘要信息量，保留），纯注入提示行前端不画
-        text = data.get("text") or data.get("msg") or ""
-        _sk = ("task-notification"
-               if ("<task-notification" in text or "任务通知" in text)
-               else "")
+        # 系统提示不占位（用户拍板）：skind 标出有摘要信息量的两种。团队通知（成员的完成 / 汇报，
+        # [团队] 开头）前端画一行摘要；任务通知不画成行，由前端挂到它叫醒的那个回合的标题上——
+        # 后台任务完成是 CLI 自己起的回合，后端现在不发这一种系统提示事件，挂标题的那一头目前没有输入。
+        # 其余纯注入提示行前端不画
+        text = str(data.get("text") or data.get("msg") or "")
+        _sk = ""
+        if text.lstrip().startswith(TEAM_NOTE_PREFIX):
+            _sk = "team-note"
+        elif "<task-notification" in text or "任务通知" in text:
+            _sk = "task-notification"
         d, _ = self._row("", "marker", ts, seq, mkind=t, text=text,
                          skind=_sk)
         ds.append(d)

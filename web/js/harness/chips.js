@@ -4,10 +4,9 @@ import { showBanner } from '../core/util.js';
 import { _HG } from './base.js';
 import { PERMS, THINKS, THINK_TOK } from './composer/model.js';
 import { dropFreshSession } from './sessions.js';
-import { renderList } from './chatctl.js';
   function fetchModels() {
     return fetch('/api/harness/models').then(r => r.json())
-      .then(j => { if (j && j.ok) { _HG.models = j; renderList(); } return _HG.models; })
+      .then(j => { if (j && j.ok) { _HG.models = j; } return _HG.models; })
       .catch(() => _HG.models || {models: [], default: null});
   }
   function _hgSaveCwd(dir) {

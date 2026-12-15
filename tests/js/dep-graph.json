@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 76,
+   "core": 78,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -48,7 +48,7 @@
    "core": 18,
    "doc": 3,
    "editor": 24,
-   "harness": 31,
+   "harness": 30,
    "net": 7,
    "res": 1,
    "sys": 4,
@@ -88,21 +88,21 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 8,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 25,
+  "js/core/guard.js": 24,
   "js/core/icons.js": 47,
-  "js/core/poll.js": 1,
-  "js/core/raf.js": 11,
+  "js/core/poll.js": 2,
+  "js/core/raf.js": 12,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 1,
+  "js/core/store.js": 2,
   "js/core/tabs.js": 24,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 8,
-  "js/core/util.js": 67,
+  "js/core/timers.js": 10,
+  "js/core/util.js": 65,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -139,16 +139,17 @@
   "js/editor/ts-outline.js": 2,
   "js/harness/agentslot.js": 2,
   "js/harness/ai-browser.js": 1,
-  "js/harness/ask-md.js": 9,
-  "js/harness/base.js": 32,
-  "js/harness/chatctl.js": 7,
+  "js/harness/ask-md.js": 8,
+  "js/harness/base.js": 34,
+  "js/harness/chatctl.js": 4,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 1,
   "js/harness/composer/host.js": 2,
   "js/harness/composer/model.js": 3,
+  "js/harness/composer/side-model.js": 1,
+  "js/harness/composer/side.js": 2,
   "js/harness/composer/topbar.js": 1,
   "js/harness/composer/upper.js": 1,
-  "js/harness/diffview.js": 1,
   "js/harness/duration.js": 3,
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
@@ -190,23 +191,25 @@
   "js/harness/main.js": 6,
   "js/harness/managers.js": 2,
   "js/harness/mcp-pop.js": 3,
-  "js/harness/modal.js": 7,
+  "js/harness/modal.js": 8,
   "js/harness/panel.js": 10,
   "js/harness/registry.js": 5,
-  "js/harness/sessions.js": 12,
+  "js/harness/sessions.js": 14,
   "js/harness/shell.js": 4,
+  "js/harness/sidelist.js": 1,
   "js/harness/skills.js": 2,
   "js/harness/snip.js": 2,
   "js/harness/state.js": 18,
-  "js/harness/subblk.js": 2,
   "js/harness/subpane.js": 9,
   "js/harness/teamdirect.js": 4,
+  "js/harness/teampane/model.js": 2,
+  "js/harness/teampane/pane.js": 1,
+  "js/harness/teampane/store.js": 1,
   "js/harness/teampanel.js": 3,
-  "js/harness/teamroster.js": 1,
-  "js/harness/tools.js": 1,
+  "js/harness/teamroster.js": 2,
   "js/harness/turnsource.js": 1,
-  "js/harness/uistate.js": 3,
-  "js/harness/useui.js": 3,
+  "js/harness/uistate.js": 5,
+  "js/harness/useui.js": 5,
   "js/harness/v4main.js": 6,
   "js/harness/v4paint.js": 1,
   "js/harness/v4proto.js": 2,
@@ -305,13 +308,14 @@
   "js/harness/ask-md.js": 9,
   "js/harness/base.js": 2,
   "js/harness/chatctl.js": 19,
-  "js/harness/chips.js": 5,
+  "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 4,
-  "js/harness/composer/host.js": 4,
+  "js/harness/composer/host.js": 5,
   "js/harness/composer/model.js": 1,
-  "js/harness/composer/topbar.js": 1,
+  "js/harness/composer/side-model.js": 0,
+  "js/harness/composer/side.js": 6,
+  "js/harness/composer/topbar.js": 2,
   "js/harness/composer/upper.js": 3,
-  "js/harness/diffview.js": 1,
   "js/harness/duration.js": 0,
   "js/harness/flow/agentfile.js": 1,
   "js/harness/flow/agtlive.js": 1,
@@ -358,19 +362,21 @@
   "js/harness/registry.js": 3,
   "js/harness/sessions.js": 17,
   "js/harness/shell.js": 11,
+  "js/harness/sidelist.js": 4,
   "js/harness/skills.js": 6,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 1,
-  "js/harness/subblk.js": 5,
-  "js/harness/subpane.js": 14,
+  "js/harness/subpane.js": 13,
   "js/harness/teamdirect.js": 0,
-  "js/harness/teampanel.js": 10,
+  "js/harness/teampane/model.js": 0,
+  "js/harness/teampane/pane.js": 6,
+  "js/harness/teampane/store.js": 1,
+  "js/harness/teampanel.js": 14,
   "js/harness/teamroster.js": 5,
-  "js/harness/tools.js": 1,
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 2,
   "js/harness/useui.js": 0,
-  "js/harness/v4main.js": 16,
+  "js/harness/v4main.js": 15,
   "js/harness/v4paint.js": 5,
   "js/harness/v4proto.js": 0,
   "js/harness/v4store.js": 4,
@@ -382,7 +388,7 @@
   "js/lanzi/robot.js": 1,
   "js/lanzi/style.js": 0,
   "js/lanzi/util.js": 1,
-  "js/main.js": 75,
+  "js/main.js": 74,
   "js/net/downloads.js": 3,
   "js/net/proxy-panel.js": 4,
   "js/net/proxy-usage.js": 2,
@@ -417,7 +423,6 @@
    ],
    "files": [
     "js/harness/ask-md.js",
-    "js/harness/chatctl.js",
     "js/harness/chips.js",
     "js/harness/flow/conv.js",
     "js/harness/flow/convhost.js",
@@ -426,19 +431,29 @@
     "js/harness/flow/timeline.js",
     "js/harness/flow/turn.js",
     "js/harness/fx.js",
-    "js/harness/main.js",
     "js/harness/panel.js",
     "js/harness/registry.js",
     "js/harness/sessions.js",
-    "js/harness/shell.js",
-    "js/harness/subblk.js",
     "js/harness/subpane.js",
     "js/harness/teampanel.js",
     "js/harness/v4main.js",
     "js/harness/v4paint.js"
    ],
    "foreign": [],
-   "size": 20
+   "size": 16
+  },
+  {
+   "domain": "harness",
+   "domains": [
+    "harness"
+   ],
+   "files": [
+    "js/harness/chatctl.js",
+    "js/harness/main.js",
+    "js/harness/shell.js"
+   ],
+   "foreign": [],
+   "size": 3
   }
  ],
  "files": {
@@ -1855,7 +1870,6 @@
     "handleSlashKey",
     "newChat",
     "registerSkillZh",
-    "renderList",
     "send",
     "sendRefusedByTeam",
     "slashMenuUpdate",
@@ -1869,9 +1883,6 @@
     "js/core/guard.js": [
      "guard"
     ],
-    "js/core/icons.js": [
-     "ICO"
-    ],
     "js/core/sense.js": [
      "dispatchUi"
     ],
@@ -1883,8 +1894,8 @@
      "_hgAskDismiss"
     ],
     "js/harness/base.js": [
+     "TEAM_MEMBER_NO_SEND",
      "_HG",
-     "_harnessRelTime",
      "_hgHistAppend",
      "_hgHistRead",
      "_hgWinTag"
@@ -1894,6 +1905,9 @@
      "_HG_THINKS",
      "_hgSaveCwd",
      "fetchModels"
+    ],
+    "js/harness/composer/side.js": [
+     "focusSideSearch"
     ],
     "js/harness/fx.js": [
      "_hgCtxPoll",
@@ -1916,7 +1930,6 @@
      "_hgTurnEnd"
     ],
     "js/harness/sessions.js": [
-     "_hgSchemeBadge",
      "queuePush",
      "refreshSessions",
      "setQuote",
@@ -1927,10 +1940,8 @@
      "_hgConn",
      "_hgFlow",
      "_hgInput",
-     "_hgListEl",
      "_hgQ",
      "_hgScrollBottom",
-     "_hgSearchEl",
      "_hgWrap"
     ],
     "js/harness/subpane.js": [
@@ -1941,9 +1952,7 @@
      "mayDirect"
     ],
     "js/harness/teampanel.js": [
-     "TEAM_MEMBER_NO_SEND",
-     "teamOf",
-     "teamPaint"
+     "teamOf"
     ],
     "js/harness/uistate.js": [
      "harnessTitle"
@@ -1969,9 +1978,6 @@
     ],
     "js/harness/base.js": [
      "_HG"
-    ],
-    "js/harness/chatctl.js": [
-     "renderList"
     ],
     "js/harness/composer/model.js": [
      "PERMS",
@@ -2022,7 +2028,12 @@
     "js/harness/composer/foot.js": [
      "Foot"
     ],
+    "js/harness/composer/side.js": [
+     "SideList",
+     "SideSearch"
+    ],
     "js/harness/composer/topbar.js": [
+     "TeamTabs",
      "TopHead",
      "TopState"
     ],
@@ -2053,12 +2064,56 @@
     ]
    }
   },
+  "js/harness/composer/side-model.js": {
+   "exports": [
+    "closedGrps",
+    "setGrpClosed",
+    "sideGroups"
+   ],
+   "imports": {}
+  },
+  "js/harness/composer/side.js": {
+   "exports": [
+    "SideList",
+    "SideSearch",
+    "focusSideSearch"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO"
+    ],
+    "js/harness/base.js": [
+     "_HG",
+     "_harnessRelTime"
+    ],
+    "js/harness/composer/side-model.js": [
+     "closedGrps",
+     "setGrpClosed",
+     "sideGroups"
+    ],
+    "js/harness/sessions.js": [
+     "schemeBadge",
+     "switchTo"
+    ],
+    "js/harness/sidelist.js": [
+     "sessionDelete",
+     "sessionRename"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
   "js/harness/composer/topbar.js": {
    "exports": [
+    "TeamTabs",
     "TopHead",
     "TopState"
    ],
    "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
     "js/harness/useui.js": [
      "useUi"
     ]
@@ -2082,16 +2137,6 @@
     ],
     "js/harness/useui.js": [
      "useUi"
-    ]
-   }
-  },
-  "js/harness/diffview.js": {
-   "exports": [
-    "diffHtml"
-   ],
-   "imports": {
-    "js/core/util.js": [
-     "esc"
     ]
    }
   },
@@ -2146,7 +2191,9 @@
      "interval"
     ],
     "js/harness/flow/text.js": [
-     "oneLine"
+     "clipChars",
+     "oneLine",
+     "teamNoteLine"
     ]
    }
   },
@@ -2510,7 +2557,6 @@
      "useSource"
     ],
     "js/harness/flow/railmodel.js": [
-     "RAIL_DENSE",
      "RAIL_MIN_TICKS",
      "railActive",
      "railBring",
@@ -2526,7 +2572,6 @@
     "JUMP_SETTLE_FRAMES",
     "JUMP_STALL_MS",
     "RAIL_ACTIVE_PX",
-    "RAIL_DENSE",
     "RAIL_EDGE_PX",
     "RAIL_MIN_TICKS",
     "createNav",
@@ -2538,7 +2583,6 @@
     "railTicks",
     "sameTicks",
     "startJump",
-    "tickGrade",
     "tickOf",
     "waitStep"
    ],
@@ -2638,12 +2682,14 @@
    "exports": [
     "PLACEHOLDERS",
     "baseName",
+    "clipChars",
     "durationText",
     "elapsedMs",
     "oneLine",
     "placeholderText",
     "rowElapsedMs",
     "sameLineGrew",
+    "teamNoteLine",
     "thinkDuration",
     "thinkLine",
     "thinkWord",
@@ -3022,7 +3068,6 @@
      "handleHistoryKey",
      "handleSlashKey",
      "newChat",
-     "renderList",
      "send",
      "sendRefusedByTeam",
      "slashMenuUpdate",
@@ -3072,9 +3117,7 @@
      "mcpStateRefresh"
     ],
     "js/harness/modal.js": [
-     "hgConfirm",
-     "hgModalTrack",
-     "hgPrompt"
+     "hgModalTrack"
     ],
     "js/harness/panel.js": [
      "_hgDynCapsulePaint",
@@ -3087,11 +3130,12 @@
      "_hgSessBind",
      "_peerDesc",
      "dropFreshSession",
-     "dropSessionRecords",
      "qEndDrag",
+     "queueOf",
      "queuePush",
      "refreshSessions",
      "renderQueue",
+     "setQueue",
      "setQuote",
      "showWelcome",
      "switchTo"
@@ -3115,13 +3159,11 @@
      "_hgInput",
      "_hgJumpBtm",
      "_hgLeftNearBottom",
-     "_hgListEl",
      "_hgMentionEl",
      "_hgOverlayEl",
      "_hgQ",
      "_hgRailEl",
      "_hgScrollBottom",
-     "_hgSearchEl",
      "_hgWrap",
      "_subBodyEl",
      "_subPaneEl",
@@ -3142,13 +3184,11 @@
      "set__hgInput",
      "set__hgJumpBtm",
      "set__hgLeftNearBottom",
-     "set__hgListEl",
      "set__hgMentionEl",
      "set__hgOverlayEl",
      "set__hgQ",
      "set__hgRailEl",
      "set__hgScrollBottom",
-     "set__hgSearchEl",
      "set__hgWrap",
      "set__subBodyEl",
      "set__subPaneEl",
@@ -3184,11 +3224,11 @@
      "teamBack",
      "teamMount",
      "teamOf",
+     "teamOpen",
      "teamToggle"
     ],
     "js/harness/uistate.js": [
-     "harnessPerm",
-     "harnessTitle"
+     "harnessPerm"
     ]
    }
   },
@@ -3330,12 +3370,11 @@
      "_subDirPaint",
      "_subDirTickStop",
      "_subEnsure",
-     "_subOpen",
+     "_subFinMark",
      "_subReplay",
      "_subShow",
      "_subTabsPaint",
      "_subTid",
-     "_subTlFinalize",
      "_subUserOpenMark"
     ],
     "js/harness/v4main.js": [
@@ -3369,16 +3408,19 @@
     "_AGENT_LABEL",
     "_hgQueueKey",
     "_hgQueueSync",
-    "_hgSchemeBadge",
     "_hgSessBind",
     "_peerDesc",
     "dropFreshSession",
+    "dropQueue",
     "dropSessionRecords",
     "qEndDrag",
+    "queueOf",
     "queuePump",
     "queuePush",
     "refreshSessions",
     "renderQueue",
+    "schemeBadge",
+    "setQueue",
     "setQuote",
     "showWelcome",
     "switchTo"
@@ -3409,9 +3451,6 @@
      "_HG",
      "_hgBadgeNear",
      "_hgWinTag"
-    ],
-    "js/harness/chatctl.js": [
-     "renderList"
     ],
     "js/harness/flow/memory.js": [
      "forgetSession"
@@ -3448,6 +3487,9 @@
     ],
     "js/harness/teampanel.js": [
      "teamPaint"
+    ],
+    "js/harness/uistate.js": [
+     "harnessTitle"
     ],
     "js/harness/v4main.js": [
      "V4Main"
@@ -3504,6 +3546,29 @@
     ],
     "js/term/sidebar.js": [
      "refreshSidebar"
+    ]
+   }
+  },
+  "js/harness/sidelist.js": {
+   "exports": [
+    "sessionDelete",
+    "sessionRename"
+   ],
+   "imports": {
+    "js/harness/base.js": [
+     "_HG"
+    ],
+    "js/harness/modal.js": [
+     "hgConfirm",
+     "hgPrompt"
+    ],
+    "js/harness/sessions.js": [
+     "dropSessionRecords",
+     "refreshSessions",
+     "switchTo"
+    ],
+    "js/harness/uistate.js": [
+     "harnessTitle"
     ]
    }
   },
@@ -3564,13 +3629,11 @@
     "_hgInput",
     "_hgJumpBtm",
     "_hgLeftNearBottom",
-    "_hgListEl",
     "_hgMentionEl",
     "_hgOverlayEl",
     "_hgQ",
     "_hgRailEl",
     "_hgScrollBottom",
-    "_hgSearchEl",
     "_hgWrap",
     "_subBodyEl",
     "_subPaneEl",
@@ -3593,13 +3656,11 @@
     "set__hgInput",
     "set__hgJumpBtm",
     "set__hgLeftNearBottom",
-    "set__hgListEl",
     "set__hgMentionEl",
     "set__hgOverlayEl",
     "set__hgQ",
     "set__hgRailEl",
     "set__hgScrollBottom",
-    "set__hgSearchEl",
     "set__hgWrap",
     "set__subBodyEl",
     "set__subPaneEl",
@@ -3613,31 +3674,6 @@
    "imports": {
     "js/harness/base.js": [
      "_HG"
-    ]
-   }
-  },
-  "js/harness/subblk.js": {
-   "exports": [
-    "_subToolHeadHtml",
-    "_toolInputBodyHtml"
-   ],
-   "imports": {
-    "js/core/icons.js": [
-     "ICO",
-     "ICO16"
-    ],
-    "js/core/util.js": [
-     "esc"
-    ],
-    "js/harness/ask-md.js": [
-     "renderMd"
-    ],
-    "js/harness/base.js": [
-     "_hToolIco",
-     "_hToolLabel"
-    ],
-    "js/harness/diffview.js": [
-     "diffHtml"
     ]
    }
   },
@@ -3665,11 +3701,10 @@
     "_subDynOpen",
     "_subEnd",
     "_subEnsure",
+    "_subFinMark",
     "_subIsPseudo",
     "_subOpen",
     "_subPanePctKey",
-    "_subPaneScaffold",
-    "_subPaneStick",
     "_subPseudoOnRebuild",
     "_subReplay",
     "_subReset",
@@ -3678,18 +3713,8 @@
     "_subTabsPaint",
     "_subThinkPollTick",
     "_subTid",
-    "_subTlAppendRow",
-    "_subTlAppendTool",
-    "_subTlFinalize",
-    "_subTlFinalizeT",
-    "_subTlHeadPaint",
-    "_subTlSegFreeze",
-    "_subTlTextRow",
-    "_subTlThinkRow",
-    "_subTurnNew",
     "_subUserOpenGet",
-    "_subUserOpenMark",
-    "_subUserQueue"
+    "_subUserOpenMark"
    ],
    "imports": {
     "js/core/drag.js": [
@@ -3706,20 +3731,19 @@
      "_subDocOpenEnsure",
      "_subDocSetActive"
     ],
+    "js/harness/agentslot.js": [
+     "agentLiveTo"
+    ],
     "js/harness/ask-md.js": [
      "mdBubble"
     ],
     "js/harness/base.js": [
      "_HG",
-     "_H_KIND_COLOR",
-     "_H_TOOL_CFG",
-     "_hCfg",
      "_hToolLabel",
      "_harnessRelTime"
     ],
     "js/harness/duration.js": [
-     "_hgFmtDur",
-     "_hgTurnDurTxt"
+     "_hgFmtDur"
     ],
     "js/harness/panel.js": [
      "_hgAgentModelsFetch",
@@ -3743,20 +3767,6 @@
      "_subTabsEl",
      "set_dynEl"
     ],
-    "js/harness/subblk.js": [
-     "_subToolHeadHtml",
-     "_toolInputBodyHtml"
-    ],
-    "js/harness/tools.js": [
-     "_hgBriefDupDesc",
-     "_hgDiffLineMemo",
-     "_hgExpBucket",
-     "_hgExpKey",
-     "_hgExpLiveTxt",
-     "_hgExpSumTxt",
-     "_hgIsExplore",
-     "_subLivePaint"
-    ],
     "js/harness/v4main.js": [
      "V4Main"
     ]
@@ -3778,9 +3788,103 @@
    ],
    "imports": {}
   },
+  "js/harness/teampane/model.js": {
+   "exports": [
+    "EVENT_KIND",
+    "TASK_RANK",
+    "TEAM_FILTERS",
+    "_archTitle",
+    "_hms",
+    "_logSig",
+    "_stamp",
+    "_tline",
+    "byCreated",
+    "cardSig",
+    "cardView",
+    "ctxClass",
+    "ctxPct",
+    "ctxText",
+    "dayStart",
+    "eventLine",
+    "filterTasks",
+    "fmtClock",
+    "hasNewMember",
+    "headText",
+    "isUnreviewed",
+    "kt",
+    "memberSig",
+    "memberState",
+    "mergeOverview",
+    "ownerLabel",
+    "reviewMark",
+    "shellSig",
+    "shouldAutoOpen",
+    "taskDetail",
+    "taskDot",
+    "taskNo",
+    "teamOf",
+    "teamTabs"
+   ],
+   "imports": {}
+  },
+  "js/harness/teampane/pane.js": {
+   "exports": [
+    "TeamPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/timers.js": [
+     "interval"
+    ],
+    "js/harness/base.js": [
+     "_UI",
+     "_hDrawerName"
+    ],
+    "js/harness/teampane/model.js": [
+     "TEAM_FILTERS",
+     "_archTitle",
+     "_hms",
+     "_logSig",
+     "_stamp",
+     "_tline",
+     "cardView",
+     "ctxClass",
+     "dayStart",
+     "eventLine",
+     "filterTasks",
+     "fmtClock",
+     "headText",
+     "ownerLabel",
+     "reviewMark",
+     "taskDetail",
+     "taskDot"
+    ],
+    "js/harness/teamroster.js": [
+     "rosterLabel"
+    ],
+    "js/harness/useui.js": [
+     "useUi",
+     "useUiPart",
+     "useUiPick"
+    ]
+   }
+  },
+  "js/harness/teampane/store.js": {
+   "exports": [
+    "clockStore",
+    "teamStore",
+    "viewStore"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
   "js/harness/teampanel.js": {
    "exports": [
-    "TEAM_MEMBER_NO_SEND",
     "teamBack",
     "teamMount",
     "teamOf",
@@ -3795,20 +3899,20 @@
     "js/core/drag.js": [
      "dragable"
     ],
-    "js/core/guard.js": [
-     "guard"
+    "js/core/poll.js": [
+     "poller"
     ],
-    "js/core/icons.js": [
-     "ICO16"
+    "js/core/raf.js": [
+     "raf"
+    ],
+    "js/core/timers.js": [
+     "timeout"
     ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ],
     "js/harness/base.js": [
-     "TEAM_MEMBER_NO_SEND",
-     "_HG",
-     "_hDrawerName"
+     "_HG"
     ],
     "js/harness/sessions.js": [
      "refreshSessions",
@@ -3828,9 +3932,22 @@
      "_subShow",
      "_subTabsPaint"
     ],
+    "js/harness/teampane/model.js": [
+     "mergeOverview",
+     "shouldAutoOpen",
+     "teamOf",
+     "teamTabs"
+    ],
+    "js/harness/teampane/pane.js": [
+     "TeamPane"
+    ],
+    "js/harness/teampane/store.js": [
+     "clockStore",
+     "teamStore",
+     "viewStore"
+    ],
     "js/harness/teamroster.js": [
-     "openTeamRoster",
-     "rosterLabel"
+     "openTeamRoster"
     ]
    }
   },
@@ -3855,23 +3972,6 @@
     ],
     "js/harness/teamdirect.js": [
      "rosterForget"
-    ]
-   }
-  },
-  "js/harness/tools.js": {
-   "exports": [
-    "_hgBriefDupDesc",
-    "_hgDiffLineMemo",
-    "_hgExpBucket",
-    "_hgExpKey",
-    "_hgExpLiveTxt",
-    "_hgExpSumTxt",
-    "_hgIsExplore",
-    "_subLivePaint"
-   ],
-   "imports": {
-    "js/harness/agentslot.js": [
-     "agentLiveTo"
     ]
    }
   },
@@ -3902,7 +4002,9 @@
   },
   "js/harness/useui.js": {
    "exports": [
-    "useUi"
+    "useUi",
+    "useUiPart",
+    "useUiPick"
    ],
    "imports": {}
   },
@@ -3917,9 +4019,6 @@
     ],
     "js/harness/base.js": [
      "_HG"
-    ],
-    "js/harness/chatctl.js": [
-     "renderList"
     ],
     "js/harness/chips.js": [
      "_hgSaveCwd"
@@ -4009,7 +4108,8 @@
     ],
     "js/harness/sessions.js": [
      "_hgQueueKey",
-     "renderQueue"
+     "renderQueue",
+     "setQueue"
     ]
    }
   },

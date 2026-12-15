@@ -2,14 +2,16 @@
 // _UI）；点了之后做什么由宿主经 on 交进来（弹层怎么开、附件怎么移除、引用怎么取消、大图怎么看）。各挂在模板留的
 // 槽里（样式里 display: contents），自己不占盒子。
 //
-// 项目 chip 与成员说明里的图标是图标库给的 SVG 串，原样放进去（同 foot.jsx）；目录名与成员说明拼进 HTML 之前过转义。
+// 项目 chip 与成员说明里的图标是图标库给的 SVG 串，原样放进去（同 foot.jsx）；项目目录名拼进 HTML 之前过转义，成员说明的
+// 文字按文本节点画。
 // 探针、样式、单测找节点用的 data-hg-* 与类名不随画法变。
 import { ICO16 } from '../../core/icons.js';
 import { useUi } from '../useui.js';
 import { attUrl, escText, projText, quoteView } from './model.js';
 
 /** 头：左边项目目录 chip（新会话开在哪个目录；点开是最近用过的几个与浏览），右边成员说明——切到成员会话时说明
- *  它是谁的成员、给出回负责人的入口（那段内容由 teampanel.js 拼好放在 memberTag 里；不是成员会话就是空的，不画）。 */
+ *  它是谁的成员、给出回负责人的入口（数据是 memberTag { name, archetype, lead }，teampanel.js 的 teamPaint 交进仓库；
+ *  不是成员会话是 null，不画）。整条可点回负责人，里面的按钮只是给它一个样子。 */
 export function Head({ store, on }) {
   const cwd = useUi(store, 'cwd');
   const tag = useUi(store, 'memberTag');
@@ -20,7 +22,12 @@ export function Head({ store, on }) {
         dangerouslySetInnerHTML={{ __html: ICO16.folder + ' <span data-hg-projname>' + escText(projText(cwd)) + '</span> ▾' }} />
       <span className="hg-flex1" />
       {tag ? (
-        <span className="hg-member-tag" data-hg-membertag onClick={on.memberBack} dangerouslySetInnerHTML={{ __html: tag }} />
+        <span className="hg-member-tag" data-hg-membertag onClick={on.memberBack}>
+          <span className="hg-member-ico" dangerouslySetInnerHTML={{ __html: ICO16.robot }} />
+          <span>{'团队成员会话 · ' + tag.name + (tag.archetype ? '（' + tag.archetype + '）' : '') +
+                 (tag.lead ? ' · 负责人「' + tag.lead + '」' : '')}</span>
+          <button className="hg-member-back" data-hg-member-back>回负责人</button>
+        </span>
       ) : null}
     </div>
   );

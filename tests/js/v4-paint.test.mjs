@@ -22,7 +22,8 @@ stubWeb('harness/ask-md.js', 'export function askRender(a) { globalThis.__paintL
 stubWeb('harness/fx.js', 'export const _hgCtxKey = () => "";\nexport const _hgDrawCtxRing = () => {};\n'
   + 'export function setBusy(b) { globalThis.__paintLog.push("busy:" + b); }\n');
 stubWeb('harness/sessions.js', 'export const _hgQueueKey = () => "k1";\n'
-  + 'export function renderQueue() { globalThis.__paintLog.push(["queue"]); }\n');
+  + 'export function renderQueue() { globalThis.__paintLog.push(["queue"]); }\n'
+  + 'export function setQueue(k, v) { globalThis.__paintLog.push(["setQueue", k, v]); }\n');
 stubWeb('harness/panel.js', 'export function _hgInputState() { globalThis.__paintLog.push("input"); }\n');
 const good = await web('harness/v4paint.js');
 const { _HG } = await web('harness/base.js');
@@ -115,8 +116,9 @@ test('提问、排队、模型名、压缩提示：各归各的入口', async ()
   const compactions = [];
   paint(good, mem, { ask: { q: '做吗' }, ask_done: { id: 1 }, queue: [{ text: '等一下' }], model: 'glm<5>',
     compacting: true, compactT0: 123 }, false, {}, (a, t) => compactions.push([a, t]));
-  assert.deepEqual(log(), [['ask', { q: '做吗' }], ['askDone', { id: 1 }], ['queue']], '提问进卡、答了的收卡、排队重画');
-  assert.deepEqual(_HG.queues.k1, [{ text: '等一下' }], '队列按会话键落账');
+  assert.deepEqual(log(), [['ask', { q: '做吗' }], ['askDone', { id: 1 }], ['setQueue', 'k1', [{ text: '等一下' }]], ['queue']],
+    '提问进卡、答了的收卡、排队经会话页的写入口按会话键落账、落完重画');
+  assert.deepEqual(_HG.queues, {}, '排队的内容不直接写到 _HG.queues 上——换引用归会话页的写入口');
   assert.equal(_HG.model, 'glm<5>');
   assert.deepEqual(compactions, [[true, 123]], '压缩的开始与起点交给调用方');
   const empty = fresh(false);

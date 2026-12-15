@@ -1,5 +1,5 @@
   :root {
-  --hg-dur: .3s; --hg-ease: cubic-bezier(.4, 0, .2, 1);   /* 动画统一语言（ZCode motion 同参） */
+  --hg-ease: cubic-bezier(.4, 0, .2, 1);   /* 动画统一语言（ZCode motion 同参） */
     --bg-deep: #070b14;
     --bg: #101724;
     --bg-panel: #141c2e;
@@ -2025,44 +2025,17 @@ html {
   box-shadow: 0 4px 14px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.22);
   transition: transform .15s, box-shadow .15s, filter .15s; }
 /* （主窗口顶栏「📖 只读模式」浮钮已撤——入口唯一化为归档提示点击，别加回） */
-.h-grp { display: flex; flex-direction: column; gap: 8px;
-  /* 组宽限到与用户泡同款 820/88%，组内子项不横向拉伸——AI 泡写
-     width:100% 会拉满组宽，短回复也是一大条（用户实测「我的消息是变长，
-     但是 AI 的不是）。align-items:flex-start 让组内 AI 泡 shrink-to-fit，
-     随文字伸缩 */
-  align-items: flex-start; max-width: min(820px, 100%);
-  /* 回合组级视口裁剪（用户实锤「649 张卡的会话滚动/渲染卡」）——
-     ZCode TUI viewportCulling 的 DOM 对位（opentui 全量布局+绘制期二分
-     裁剪；Chromium 原生同语义）。屏幕外的组跳过布局/绘制/样式计算，
-     元素仍在文档流：滚动条真实比例/导航轨锚点/Ctrl+F/复制全无损；
-     contain-intrinsic-size 的 auto 让浏览器首渲后记忆每组真实高度，
-     滚动条基本不跳。主窗与子窗格的组同用此类，一并受益 */
-  content-visibility: auto;
-  contain-intrinsic-size: auto 600px; }   /* 自适应宽（别 width:100% 拉满组宽） */
-/* 纯思考/工具组（整组无正文）的组尾弱提示 */
-.h-grp-notext { font-size: var(--fs-sm); color: var(--muted); opacity: .7; padding: 0 2px; }
-@keyframes hg-think-blink { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
-@keyframes hg-ph-bounce { 0%,60%,100% { transform: translateY(0); opacity: .5; }
-  30% { transform: translateY(-5px); opacity: 1; } }
-@keyframes hg-enter-kf { from { opacity: 0; transform: translateY(.4em); } to { opacity: 1; transform: translateY(0); } }
-@keyframes hg-flip-kf { from { transform: translateY(.6em); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-@keyframes hg-think-line-in { from { transform: translateY(0.8em); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-@keyframes hg-think-line-out { from { transform: translateY(0); opacity: 1; } to { transform: translateY(-0.8em); opacity: 0; } }
 
-/* 气泡圆润（非对称大圆角、对话朝向小角）、字号 13.5、留白加大，
-   用户气泡 accent 渐变淡光 */
+/* 气泡圆润（非对称大圆角、对话朝向小角）、字号 13.5、留白加大 */
 /* z-index:0 给气泡容器建层叠上下文——尾巴伪元素用 z-index:-1 画在
    泡体之下，缺了这层它会一路逃到根层叠上下文，按绘制顺序落在「块级后代
    背景」之前，被祖先 .hg 的背景（background: var(--bg)）整块盖掉。用户
    实测「气泡尾巴修了吗？现在还是圆的」即此：尖角一直在，只是被盖住了 */
 .h-msg { max-width: 88%; position: relative; z-index: 0; }
 /* （用户实锤「AI回复气泡直接顶到头了」）：100% 长文泡贴死面板右缘，收 92% 留右距（主流 88% 同思路，窗格窄留少一档） */
-/* 窗格 AI 回复自适应气泡——主流 .h-grp 靠 align-items:
-   flex-start 把 AI 泡收缩到内容宽，窗格时间线 .h-tl 无此设定（flex 默认
-   stretch 拉满整行），气泡被拉成通栏矩形=观感「无边框裸文本」。fit-content
-   按内容取宽（max-width:100% 封顶，长文折行不溢出），边框/底色/圆角走
-   .h-msg.asst .h-bubble 全局气泡语言（主题变量，零写死色）；回放长文折叠
-   壳（hg-sub-fold-wrap）同口径收缩 */
+/* 没有子投影可订阅的窗格里的结论气泡按内容取宽（max-width:100% 封顶，长文折行不溢出）：窗格的容器是纵向
+   flex、子项默认拉满整行，不收的话气泡被拉成通栏矩形=观感「无边框裸文本」；边框/底色/圆角走
+   .h-msg.asst .h-bubble 全局气泡语言（主题变量，零写死色） */
 .hg-sub-msgs .h-msg.asst { width: fit-content; }   /* 长路径断行，别溢出卡片 */
 /* /resume 高亮侧栏 */
 .hg-side.flash { animation: hgSideFlash 1.4s ease 1; }
@@ -2090,8 +2063,8 @@ html {
   color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
 
 /* ---- thinking 折叠 ----
-   `.h-think*` 规则已删除：JS 不再创建 `.h-think` 元素，思考正文是
-   `.h-think-seg-body` 的分段条目制（样式见上方 `.h-think-seg*` 那组）。 */
+   思考在会话流里由 React 层画（web/js/harness/flow/，样式在 flow.css）；
+   `.h-think*`、`.h-think-seg*` 两组规则都已删除：JS 不再创建这些元素。 */
 
 /* ---- 代码块容器（源 CodeBlock：标签行+复制按钮同底色无分割线）---- */
 .h-bubble pre { margin: .4em 0; }
@@ -2111,14 +2084,11 @@ html {
 /* 三者均为 hg-prompt-btn 同款胶囊（内容居中）；登录胶囊点击冒泡弹窗 */
 .hg-proxy-side { display: inline-flex; align-items: center; gap: 6px;
   justify-content: center; text-align: center; }
-@keyframes hgPopIn { from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); } }
 @keyframes hgCapsAttn {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
   50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 12%, transparent); }
 }
 @keyframes hg-proc-pulse { 50% { opacity: .35; } }
-@keyframes hg-spin-rot { to { transform: rotate(360deg); } }
 @keyframes hgDynJump {
   0% { outline: 2px solid color-mix(in srgb, var(--accent) 75%, transparent); outline-offset: -2px; }
   55% { outline: 2px solid color-mix(in srgb, var(--accent) 30%, transparent); outline-offset: -2px; }
@@ -2127,45 +2097,6 @@ html {
 
 /* 脉冲补全首尾帧并放缓到 1.6s + ease（无首帧/过快略突兀） */
 @keyframes hgDynPulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
-/* 思考段时间线化——与 .h-tl .h-tool 同款透明处理 + 紫左边框（思考
-   与工具按发生顺序交替；汇总胶囊退役为隐藏容器） */
-/* 思考收起态=直条（用户定调「思考不能带弧线」，直角无弧线端点），
-   点开展开后才有圆角框（底色+边框出现） */
-.h-tl .h-think-seg { background: transparent; border-color: transparent;
-  border-left: 2px solid var(--h-violet, #8957e5); border-radius: 0; }  /* 显式闭合 */
-/* oneclick 终端卡命令单行省略（用户实测「字体被挡住了」）——直挂
-   arg（live 卡形态；hist 卡的 arg 在 .h-tool-head 内已走省略规则）不再
-   pre-wrap 拉满行宽顶着状态徽章/复制钮；窄面板按 flex 收缩降阶（arg 出
-   省略号，shrink:0 元素优先保住，极端时 flex-wrap 换行独占）；收起看摘
-   要（bash 带全文 title）、点开看输出 */
-.h-tool.oneclick > .h-tool-arg { display: inline-block; vertical-align: bottom;
-  max-width: 100%; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; }
-/* 思考体左距加大 + 列表缩进（时间线内卡片内容贴左缘/序号压线） */
-/* 时间线内 padding 过渡要有统一语言（用户实锤：padding 覆写特异性高于
-   基础态的 padding:0，收起态 padding 撑出高度+过渡期裁切）——收起 padding 0
-   /展开恢复原值，与基础态同参 */
-.h-tl .h-think-seg-body { padding: 0 12px 0 16px; }   /* 容器 30px 一层让位 ▸ 即可——head 再叠 30px=双倍缩进 */
-/* 分屏折叠行同款 30px（hg-flow 选择器罩不到 sub-body） */
-.hg-sub-body .h-tl > .h-tool.col, .hg-sub-body .h-tl > .h-tool.oneclick { padding-left: 10px; }   /* 查阅组子树同限 42vh 内滚 */
-
-/* ---- 收起行左色条三类统一（用户实锤：三长不齐 34/25/28，连宽也不齐
-  2/2/3px）：定长 30px × 2px、垂直居中的左色条（::before 定位条，
-  border-left 收起态退位透明但保留占位几何——▸ 盒 12px/图标列 32px
-  基准全不动）。展开态仍走整高边框：展开卡内容多行，定长条会断节。
-  条必须在盒内 left:0（用户实锤「极光玻璃下条直接看不见」）：.h-tool
-  基类自带 overflow:hidden，left:-2px 的外挂条会被裁成隐形；落在
-  2px 透明边框槽内侧，三类同列对齐 ---- */
-/* ① bash/Edit 等工具收起行（含分屏）；err 非 col 行同退位防双线 */
-.hg-flow .h-tl .h-tool.col:not(.open),
-.hg-sub-body .h-tl .h-tool.col:not(.open),
-.hg-flow .h-tl .h-tool.oneclick:not(.open),
-.hg-sub-body .h-tl .h-tool.oneclick:not(.open),
-.hg-flow .h-tl .h-tool.err:not(.open),
-.hg-sub-body .h-tl .h-tool.err:not(.open) {
-  border-left-color: transparent;
-  min-height: 30px;   /* 行不低于条：条不溢出戳邻行 */
-}
 /* 窄窗口下别把内容挤没——留白随宽度自适应 */
 span.nn-hl { border-radius: 3px; padding: 0 2px; }
 span.nn-hl-w { background: color-mix(in srgb, var(--accent, #4a9eff) 16%, transparent);

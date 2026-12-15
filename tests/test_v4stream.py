@@ -706,9 +706,14 @@ def test_a_renewed_turn_reads_the_same_live_and_synthesized(box, monkeypatch):
     live = log.emit({"kind": "renew", "text": text}, turn="t1")
     feed.ingest(live)
     assert (live["turn"], "data" in live) == ("t1", False), "实时：盖着本回合的号、字段在顶层"
-    # 实时路自己发的时候：先开回合、再发续命；事件出口盖的是当前回合的号
+    # 实时路自己发的时候：先开回合、再发续命；事件出口盖的是当前回合的号。续命帧由 _announce_turn_input 发
+    # （send_message 的收尾按消息是哪一种发这一回合开头的事件），两段源码各查各的：send_message 里不许自己发续命帧、
+    # 开回合在调用它之前；它里面确实发
     sent = inspect.getsource(hs.HarnessSession.send_message)
-    assert sent.index('self._turn_start("team_notice" if _machine') < sent.index('self.emit({"kind": "renew"'), "续命帧发出之前回合要先开"
+    opening = inspect.getsource(hs.HarnessSession._announce_turn_input)
+    assert 'self.emit({"kind": "renew"' not in sent, "续命帧只经 _announce_turn_input 发"
+    assert sent.index('self._turn_start("team_notice" if _machine') < sent.index("self._announce_turn_input("), "续命帧发出之前回合要先开"
+    assert 'self.emit({"kind": "renew"' in opening, "_announce_turn_input 里发续命帧"
     assert "self.log.emit(item, turn=self._turn_id)" in inspect.getsource(hs.HarnessSession.emit)
     log.store.journal.close()
     # 合成那一半：转写解析出来只有一个续命回合

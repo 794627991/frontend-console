@@ -5,12 +5,10 @@ import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.js';
 import { _hgWrap, _subBodyEl, _subPaneEl, _subTabsEl, set_dynEl } from './state.js';
-import { _HG, _H_KIND_COLOR, _H_TOOL_CFG, _hCfg, _hToolLabel, _harnessRelTime } from './base.js';
+import { _HG, _hToolLabel, _harnessRelTime } from './base.js';
+import { agentLiveTo } from './agentslot.js';
 import { mdBubble } from './ask-md.js';
-import { _subToolHeadHtml, _toolInputBodyHtml } from './subblk.js';
-import { _hgFmtDur, _hgTurnDurTxt } from './duration.js';
-import { _hgBriefDupDesc, _hgDiffLineMemo, _hgExpBucket, _hgExpKey, _hgExpLiveTxt,
-  _hgExpSumTxt, _hgIsExplore, _subLivePaint } from './tools.js';
+import { _hgFmtDur } from './duration.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL } from './sessions.js';
 import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynClick, _subDrop,
@@ -283,8 +281,7 @@ import { _hgAg } from './registry.js';
       (r.desc ? ' · ' + r.desc : '')).slice(0, 80);
     const sum = String(r.result || '').replace(/\s+/g, ' ').trim().slice(0, 120);
     // result 复述描述（CLI 透传摘要=description）时
-    // 标题与摘要行同文——重复观感，摘要行让位（复用 tools 的
-    // _hgBriefDupDesc，显式两串入参）。
+    // 标题与摘要行同文——重复观感，摘要行让位（_hgBriefDupDesc，显式两串入参）。
     // 已知权衡（记录不改）：120 字截断的前缀判定是启发式，跨界同文可能漏判
     const _dupDesc = !!sum && !!r.desc && _hgBriefDupDesc(r.desc, sum);
     // 运行行时间位是秒表（1s 重绘由 _subDirTick 驱动）；已结束保持相对时间
@@ -442,7 +439,7 @@ import { _hgAg } from './registry.js';
       if (V4Main.subCloseAll)
         V4Main.subCloseAll();
     } catch (_) {}
-    // 先停全部窗格秒表/目录秒表再拆档（防孤儿 interval）
+    // 先停目录秒表再拆档（防孤儿 interval）
     _subDirTickStop();
     // 清场期间置位：伪 tab 的 onDestroy 据此分清「切会话清场」与「用户亲手关页签」
     // （任务管理面板只把后者记成「这个团队的面板用户不想让它自己弹」）
@@ -450,8 +447,7 @@ import { _hgAg } from './registry.js';
     try {
       for (const k in _sub.tabs) {
         const tb = _sub.tabs[k];
-        if (tb && tb.tick) { clearInterval(tb.tick); tb.tick = null; }   // tick 挂 tab
-        // 伪标签（文档面板）必须走 onDestroy：只清 tick 直接丢对象的话，每个
+        // 伪标签（文档面板）必须走 onDestroy：只清档直接丢对象的话，每个
         // 开着的文档被自己的 4 秒轮询闭包钉住，ResizeObserver、pdf.js 文档、
         // xlsx 的 wasm 和 worker 全部存活，还会对已脱离 DOM 的面板自动重载。
         // 手动关单个标签与切会话两条路径都要走这里。
@@ -607,35 +603,34 @@ function bindSubResize(el, deps) {
     const c = (String(name || '?').charCodeAt(0) || 63) % 5;
     return 'h-ava-' + c;
   }
-  // ==================== 窗格时间线（ZCode 子智能体会话模式）====================
-  // 对照 ZCode SubagentSessionSidePane = 完整 SessionPane（readOnly）的产品事实：
-  // 子代理自己的会话用与主会话同款的回合结构呈现——turn-head（工作中 Ns /
-  // 已工作 X · N 思考 · M 工具）+ 时间线（🧠 思考持续了 N 秒 / 工具行 / 查阅
-  // 聚组 / 中间正文气泡按序穿插）+ 根区最终结论。live（SSE/轮询镜像增量）与
-  // replay（转写 fetch 全量）同走一套行工厂，仅定稿时长来源不同（live=档案
-  // t0 秒表；replay=rows 首末行 ts 差——transcript.py 行行带 ts）
+  // 窗格的身份行（头像、类型、模型）：只有拿不到子投影的窗格自己画——有投影的窗格由会话流带头
+  function _subIdline(sc, type, model) {
+    const mdl = String(model || '').split('[')[0].trim();
+    const ty = _AGENT_LABEL[type] || type || '子代理';
+    const idline = document.createElement('div');
+    idline.className = 'hg-sub-grp hg-sub-headline';
+    idline.innerHTML =
+      `<div class="hg-sub-idline">` +
+      `<span class="h-ava ${_hgAvaCls(ty)}">${esc(String(ty).charAt(0).toUpperCase())}</span>` +
+      `<span class="hg-sub-idline-ty">${esc(ty)}</span>` +
+      (mdl ? `<span class="h-mmodel">${esc(mdl)}</span>` : '') +
+      `</div>`;
+    sc.appendChild(idline);
+  }
+  // 结论与短题是不是同一句（互为前缀）：是的话目录行的摘要不再另写一遍
+  function _hgBriefDupDesc(desc, brief) {
+    const ds = String(desc || '').replace(/\s+/g, ' ').trim();
+    const bs = String(brief || '').replace(/\s+/g, ' ').trim();
+    if (!bs || !ds) return false;
+    return bs === ds || ds.indexOf(bs) === 0 || bs.indexOf(ds) === 0;
+  }
+  // ==================== 子代理窗格 ====================
+  // 对照 ZCode SubagentSessionSidePane = 完整 SessionPane（readOnly）的产品事实：子代理自己的会话用与主会话
+  // 同款的结构呈现。窗格里的内容是会话流画的（flow/convhost.js，与主窗同一套），本文件只管 tab、容器和自愈
   function _subTabLabel(type, desc) {
     const d = String(desc || '').trim();
     if (d) return d.slice(0, 14) + (d.length > 14 ? '…' : '');
     return _AGENT_LABEL[type] || type || '子代理';
-  }
-  // （用户实锤「运行中的代理看不到发给它的消息，一次改全」）：live
-  // 来向消息——Task 派发的 prompt / SendMessage 的追加 message。回放侧
-  // 已入线程并暴露化；live 窗格只靠事件镜像流（无 user 行）
-  // ——派发时入队，tab 已开直接插、未开等 _subOpen/task_started 绑 id 后冲
-  function _subUserQueue(key, text) {
-    const t = String(text || '').trim();
-    if (!key || !t) return;
-    _HG.subUserQ = _HG.subUserQ || {};
-    const q = (_HG.subUserQ[key] = _HG.subUserQ[key] || []);
-    if (q.length < 20) q.push(t.slice(0, 1200));
-    _subUserFlush(key);
-  }
-  function _subUserRowEl(text) {
-    const u = document.createElement('div');
-    u.className = 'h-msg user hg-sub-u';
-    u.appendChild(mdBubble(String(text || '').slice(0, 1200)));
-    return u;
   }
   // ==================== 续派归一（SendMessage 必须接回原子代理 tab）====
   // CLI 把 SendMessage 续派包装成新 task id——事件流/档案/段全按包装 id 走，
@@ -661,308 +656,12 @@ function bindSubResize(el, deps) {
     }
     return p;
   }
-  // 一链一档（归链后 done 即整链状态，不链扫描）
-  function _subAgRunning(tid) {
-    const a = _hgAg(tid);
-    return !!(a && !a.done);
-  }
-  function _subUserFlush(key) {
-    const q = _HG.subUserQ;
-    if (!q || !q[key] || !q[key].length) return;
-    const tb = _sub.tabs[key] || _sub.tabs[_subTid(key)];   // 单点解析
-    if (!tb || !tb.t || !tb.t.tl) return;   // 窗格未开——留队等开
-    const texts = q[key];
-    delete q[key];
-    for (const text of texts) _subUserInto(tb, text);
-  }
-  // 来向消息落 tab——轮次模型的「消息N」。非新空工作区（有内容/已定稿）
-  // =旧轮定格（已工作 X）+开新轮，消息气泡插新轮前 → 消息N+已工作N+结论N 时序
-  function _subUserInto(tb, text) {
-    let t = tb.t;
-    // （双源合一，对向：与会话流窗格里来向消息的销账同款，见 flow/notelog.js）：子 feed 的 user 增量
-    // （CLI 包装形文本）可能先到并已建轮插泡——原文队列后到时 60 字包含
-    // 比对命中即跳过，不再二次切轮/插泡（防消息重复+幽灵空轮的反向时序）
-    const _h60 = String(text || '').trim().slice(0, 60);
-    if (_h60 && tb.sc) {
-      const _exs = tb.sc.querySelectorAll('.hg-sub-u');
-      for (let _i = _exs.length - 1; _i >= 0; _i--) {
-        const _ex = (_exs[_i].textContent || '').trim();
-        if (_ex && _ex.indexOf(_h60) >= 0) return;
-      }
-    }
-    // pristine=当前轮无工作行且无结论（气泡在 .h-grp 外
-    // 不计）——连发消息在同一轮内累积，直到有工作事件/定稿才切新轮；
-    // 别拿「轮数<=1」当判据，残块轮会误判
-    const pristine = t && !t.done && t.tl && !t.tl.children.length
-      && !(t.concl && t.concl.children.length);
-    if (!pristine) {
-      if (t && !t.done) _subTlFinalizeT(tb, t, {});
-      t = _subTurnNew(tb);
-    }
-    const ws = t.tl.closest('.h-grp');
-    const u = _subUserRowEl(text);
-    if (ws && ws.parentElement) ws.parentElement.insertBefore(u, ws);
-    else t.tl.appendChild(u);
-  }
-  // tab 头（idline）——多轮模型的固定头部，轮块由 _subTurnNew 纵排其后
-  function _subPaneScaffold(tb, type, model, desc) {
-    const mdl = String(model || '').split('[')[0].trim();
-    const ty = _AGENT_LABEL[type] || type || '子代理';
-    const idline = document.createElement('div');
-    idline.className = 'hg-sub-grp hg-sub-headline';
-    idline.innerHTML =
-      `<div class="hg-sub-idline">` +
-      `<span class="h-ava ${_hgAvaCls(ty)}">${esc(String(ty).charAt(0).toUpperCase())}</span>` +
-      `<span class="hg-sub-idline-ty">${esc(ty)}</span>` +
-      (mdl ? `<span class="h-mmodel">${esc(mdl)}</span>` : '') +
-      `</div>`;
-    tb.sc.appendChild(idline);
-    tb.turns = [];
-    return _subTurnNew(tb, { t0: 0, desc });
-  }
-  // 轮块（消息N+已工作N+结论N 的工作段）——与主会话回合同构的 .h-grp
-  function _subTurnNew(tb, opts) {
-    opts = opts || {};
-    const wrap = document.createElement('div');
-    wrap.className = 'hg-sub-grp hg-sub-turn';
-    wrap.innerHTML =
-      `<div class="h-grp"><div class="h-grp-proc">` +
-      `<button class="h-turn-head" data-hg-subtgl="1"><span class="h-chev">▸</span>` +
-      `<span class="h-turn-label">工作中 0s</span><span class="h-turn-sub"></span></button>` +
-      `<div class="h-turn-body"><div class="h-tl"></div></div>` +
-      `</div><div class="hg-sub-concl"></div></div>`;
-    tb.sc.appendChild(wrap);
-    const t = { el: wrap, sc: tb.sc,   // sc=tab 滚动容器（既有 t.sc 消费方语义不变）
-      head: wrap.querySelector('.h-turn-head'),
-      label: wrap.querySelector('.h-turn-label'),
-      subEl: wrap.querySelector('.h-turn-sub'),
-      body: wrap.querySelector('.h-turn-body'),
-      tl: wrap.querySelector('.h-tl'),
-      concl: wrap.querySelector('.hg-sub-concl'),
-      exp: null, stats: { think: 0, tool: 0 },
-      t0: opts.t0 || 0, done: false, err: false, durTxt: '' };
-    if (opts.desc) t.head.title = String(opts.desc).slice(0, 200);
-    tb.turns.push(t);
-    tb.t = t;
-    return t;
-  }
-  // 轮级定稿（tb+turn 直取，不依赖 tid/active 指针——切轮定格旧轮用）
-  function _subTlFinalizeT(tb, t, opt) {
-    if (!tb || !t || t.done) return;
-    opt = opt || {};
-    _subTlSegFreeze(t);
-    _subTlExpBreak(t);
-    t.done = true;
-    t.err = !!opt.err;
-    const durMs = (opt.durMs > 0) ? opt.durMs
-      : (t.t0 > 0 ? Math.max(0, Date.now() - t.t0) : 0);
-    t.durTxt = durMs > 0 ? _hgTurnDurTxt(durMs) : '';
-    _subTlHeadPaint(t);
-    // 结论上移用记录式（实测「结论=中途文本」的终局修法）：渲染时记末条
-    // 正文（t._lastAsst），定稿直接取；兜底全后代查询——':scope >' 只认
-    // 未折叠直接子级，折叠 wrap 里的末条会误取中途行
-    const last = (t._lastAsst && t._lastAsst.isConnected) ? t._lastAsst
-      : (t.tl ? [...t.tl.querySelectorAll('.h-msg.asst')].pop() : null);
-    if (last && t.concl) t.concl.appendChild(last);
-    if (t.body && t.head && t.head.dataset.userToggled !== '1') t.body.classList.add('closed');
-  }
-  function _subTlThinkRow(raw, durTxt) {
-    const seg = document.createElement('div');
-    seg.className = 'h-think-seg';
-    seg.dataset.raw = String(raw || '');
-    // 思考段默认收着、正文不装（带懒装标记），展开后正文是空的：这个旧画法的窗格里没有装正文的那一段。
-    // 整个窗格随子窗格的管理一起换掉
-    seg.dataset.hgLazy = '1';
-    seg.innerHTML = '<button class="h-think-seg-head"><span class="h-chev">▸</span>' +
-      '<span class="h-think-seg-name"><span style="vertical-align:-2.5px">' + ICO16.brain + '</span> 思考</span>' +
-      `<span class="h-think-seg-t">${esc(durTxt || '')}</span></button>` +
-      '<div class="h-think-seg-body"></div>';
-    return seg;
-  }
-  function _subTlTextRow(text, foldable) {
-    // （用户实测）：长文本（派发 prompt 全文等）默认折叠——阈值
-    // 500 字符或 8 行，折叠态 clip ~8 行高 + 「展开 ∨/收起 ∧」钮（main
-    // body 委托切换 .open）。折叠纯视觉层，行数统计/cap 不受影响；回放内容
-    // 重拉可重建，折叠态不持久化（默认折叠即可）。短行与实时行不受影响。
-    const long = String(text || '').length > 500
-      || (String(text || '').match(/\n/g) || []).length >= 8;
-    if (!foldable || !long) {
-      const d = document.createElement('div');
-      d.className = 'h-msg asst';
-      d.appendChild(mdBubble(text));
-      return d;
-    }
-    const wrap = document.createElement('div');
-    wrap.className = 'hg-sub-fold-wrap folded';
-    const body = document.createElement('div');
-    body.className = 'h-msg asst hg-sub-fold-body';
-    body.appendChild(mdBubble(text));
-    const tog = document.createElement('span');
-    tog.className = 'hg-sub-fold-tog';
-    tog.textContent = '展开 ∨';
-    tog.title = '展开全文 / 收起';
-    wrap.appendChild(body);
-    wrap.appendChild(tog);
-    return wrap;
-  }
-  function _subTlToolRow(name, hint, tuid, input) {
-    const row = document.createElement('div');
-    row.className = 'h-tool col';
-    if (tuid) row.dataset.tuid = tuid;
-    const _cfg0 = _hCfg(name);
-    row.dataset.hgKind = _cfg0.kind || '';   // 结果回点静噪判据（diff 行成功回执不落）
-    row.style.setProperty('--h-accent',
-      _H_KIND_COLOR[(_H_TOOL_CFG[name] || {}).kind] || 'var(--border)');
-    row.innerHTML = _subToolHeadHtml(name, String(hint || '').slice(0, 300), '', {}) +
-      `<div class="h-tool-coll"></div>`;
-    // Edit/MultiEdit/Write 的改动体直接进折叠体——数据源是
-    // tool_use input（old_string/new_string/content，事件流/轮询镜像/回放三路
-    // 同源），渲染复用主流程同厂 _toolInputBodyHtml（diffHtml 删红增绿）。
-    // 不填的话时间线行只有头行摘要，改动本体不可见。非 diff 类工具不填
-    //（结果/输出照旧由结果落折叠体，双源不冲突）
-    if (input) {
-      try {
-        if (_cfg0.kind === 'diff') {
-          const _v = _cfg0.get ? _cfg0.get(input) : '';
-          const _coll = row.querySelector('.h-tool-coll');
-          if (_coll) {
-            _coll.innerHTML = _toolInputBodyHtml(_cfg0, _v);
-            // 用户定调：所有工具卡默认不展开（撤销过「生而展开」的定调）
-          }
-          _hgDiffLineMemo(row, name, input);   // diff 真实行号定位存档（结果点触发）
-        }
-      } catch(_) {}
-    }
-    return row;
-  }
-  function _subPaneStick(sc) {
-    return sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 80;
-  }
-  // 时间线落位（窗格版 _tlPlace）：explore 类 → 当前查阅组；其余 → 断组直挂
-  function _subTlPlace(t, row, name, input) {
-    if (!t || !t.tl) return;
-    if (_hgIsExplore(name, input)) {
-      if (!t.exp || !t.exp.el.isConnected) {
-        _subTlExpBreak(t);
-        const grpEl = document.createElement('div');
-        grpEl.className = 'h-tl-grp';   // 生而收起（主链 _tlPlace 同款）
-        grpEl.innerHTML =
-          `<button class="h-tl-grp-head"><span class="h-chev">▸</span>` +
-          `<span class="h-tl-grp-name"><span style="vertical-align:-2.5px">${ICO16.search}</span> 查阅</span>` +
-          `<span class="h-tl-grp-sum"></span></button>` +
-          `<div class="h-tl-grp-body"></div>`;
-        t.tl.appendChild(grpEl);
-        t.exp = { el: grpEl, sum: { search: 0, list: 0, file: 0 }, keys: {} };
-      }
-      // 同目标重复子行折叠（主链 _tlPlace 同款去重键）
-      const _ek = _hgExpKey(name, input);
-      if (_ek && t.exp.keys[_ek]) return;
-      if (_ek) t.exp.keys[_ek] = 1;
-      const body = t.exp.el.querySelector('.h-tl-grp-body');
-      if (body) body.appendChild(row);
-      t.exp.sum[_hgExpBucket(name, input)]++;
-      const sumEl = t.exp.el.querySelector('.h-tl-grp-sum');
-      if (sumEl) {
-        const live = _hgExpLiveTxt(name, input);
-        sumEl.textContent = live ? '· ' + live : _hgExpSumTxt(t.exp.sum);
-      }
-    } else {
-      _subTlExpBreak(t);
-      t.tl.appendChild(row);
-    }
-  }
-  // 查阅组断组：头部定格桶汇总；未被动过则收起（主链 _tlExpFlush 同语义）
-  function _subTlExpBreak(t) {
-    const e = t && t.exp;
-    if (!e) { if (t) t.exp = null; return; }
-    t.exp = null;
-    if (!e.el || !e.el.isConnected) return;
-    const sumEl = e.el.querySelector('.h-tl-grp-sum');
-    if (sumEl) sumEl.textContent = _hgExpSumTxt(e.sum);
-    if (e.el.dataset.userToggled !== '1') e.el.classList.remove('open');
-  }
-  // 冻结当前开口思考段（live 时长=now−t0）
-  function _subTlSegFreeze(t) {
-    if (!t || !t.tl) return;
-    const open = t.tl.querySelector('.h-think-seg:not([data-hg-done])');
-    if (!open) return;
-    open.dataset.hgDone = '1';
-    const te = open.querySelector('.h-think-seg-t');
-    const t0 = +(open.dataset.t0 || 0);
-    // <3s 不显示——同批到达算出的 0/1 秒是切片噪声不是事实
-    if (te && t0) {
-      const _ms = Date.now() - t0;
-      te.textContent = _ms >= 3000 ? '持续了 ' + _hgTurnDurTxt(_ms) : '持续了一小会';   // 短思考兜底
-    }
-  }
-  function _subTlAppendRow(t, el) {
-    if (!t || !t.tl) return;
-    _subTlSegFreeze(t);
-    _subTlExpBreak(t);
-    t.tl.appendChild(el);
-    _subTlCap(t);
-  }
-  function _subTlAppendTool(t, name, hint, tuid, input) {
-    if (!t || !t.tl) return;
-    _subTlSegFreeze(t);
-    const row = _subTlToolRow(name, hint, tuid, input);   // input 透传（diff 改动体）
-    _subTlPlace(t, row, name, input || null);
-    t.stats.tool++;
-    _subTlCap(t);
-  }
-  // 窗格时间线上限 220 行——live
-  // 长跑子代理（SSE+轮询双源镜像）无界增长会拖垮 DOM/快照。溢出从头删并
-  // 置「⬆ 已省略 N 行」提示条；explore 组整组删除时 t.exp 失联由
-  // _subTlPlace 的 isConnected 判据自愈重建
-  function _subTlCap(t) {
-    if (!t || !t.tl) return;
-    // （用户拍板「必须全有，性能优化参考主窗口」）：v4 轮放宽到 1200
-    // ——子窗格轮组与主窗同享 content-visibility + 懒体（data-hg-lazy），
-    // 离屏轮跳过布局/绘制，成本模型与主窗回合渲染一致；非 v4 轮维持 220 不变。
-    const cap = t.v4 ? 1200 : 220;
-    while (t.tl.children.length > cap) {
-      const first = t.tl.firstElementChild;
-      if (!first) break;
-      if (first.classList.contains('hg-sub-omit')) {
-        first.dataset.omitted = String((+first.dataset.omitted || 0) + 1);
-        // 图标位换 SVG——动态计数走 DOM 构建（textContent 不吃 HTML）
-        first.textContent = '';
-        const _omIco = document.createElement('span');
-        _omIco.style.verticalAlign = '-2.5px';
-        _omIco.innerHTML = ICO16.upload;
-        first.appendChild(_omIco);
-        first.appendChild(document.createTextNode(` 已省略 ${first.dataset.omitted} 行`));
-        const victim = first.nextElementSibling;
-        if (victim) victim.remove(); else first.remove();
-      } else {
-        const om = document.createElement('div');
-        om.className = 'hg-sub-omit';
-        om.dataset.omitted = '1';
-        om.innerHTML = '<span style="vertical-align:-2.5px">' + ICO16.upload + '</span> 已省略 1 行';   // 纯静态串装 SVG 图标
-        t.tl.insertBefore(om, first);
-        first.remove();
-      }
-    }
-  }
-  function _subTlHeadPaint(t) {
-    if (!t || !t.label) return;
-    if (t.done) {
-      t.label.textContent = (t.err ? '已停止' : '已工作') + (t.durTxt ? ' ' + t.durTxt : '');
-    } else {
-      t.label.textContent = '工作中 ' + _hgFmtDur((Date.now() - (t.t0 || Date.now())) / 1000);
-    }
-    if (t.subEl) {
-      const s = t.stats;
-      t.subEl.textContent = (s.think ? `· ${s.think} 思考 ` : '') +
-                           (s.tool ? `· ${s.tool} 工具` : '');
-    }
-  }
-  // 定稿：头「已工作 X」、结论气泡上移根区、体默认收起（尊重手动开合）
-  // 轮自身账（t.t0 起）——续派轮不错用首轮档案的 t0/doneAt
-  function _subTlFinalize(tid, opt) {
+  // 主窗说这个子代理停了（回合收尾时的统一清扫）：tab 记成终态。自愈循环只补没收尾的 tab；切回会话时
+  // 「已完成且不是用户亲手打开」的 tab 也靠它清——没这一笔，档案一时不在的代理它的 tab 会被当成空壳反复重开
+  function _subFinMark(tid) {
     const tb = _sub.tabs[_subTid(tid)];
     if (!tb) return;
-    _subTlFinalizeT(tb, tb.t, opt);
+    tb.fin = true;
   }
   function _subOpen(tid, type, desc, replay, silent) {
     if (!_subPaneEl) return;
@@ -981,7 +680,7 @@ function bindSubResize(el, deps) {
       _sub.tabs[tid] = { label: _subTabLabel(_lbType, _lbDesc), type: _lbType, desc: _lbDesc, sc,
                          run: replay ? false : (!('done' in _ag) || !_ag.done),
                          err: !!_ag.err, replay: !!replay,
-                         model: _ag.model || '', t: null, turns: [], tick: null,
+                         model: _ag.model || '',
                          // silent 建壳=后台自愈（可被自动清理）；
                          // 非 silent=用户主动打开（历史代理也要保留）
                          _userOpened: !silent };
@@ -996,35 +695,20 @@ function bindSubResize(el, deps) {
           // 悬空——silent 分支只隐藏新 sc，残留的旧 sc 无人隐藏，窗格在
           // 下一次 restore 前会堆叠多份内容。
           if (_sub.active === old) _sub.active = null;
-          // 被逐出 tab 的 v4 子 store 同步关（el 随 sc.remove 脱离 DOM，
+          // 被逐出 tab 的子 store 同步关（el 随 sc.remove 脱离 DOM，
           // 此后无人能按 el 匹配到它——不关=EventSource 永久泄漏连接）
           try {
             if (otb && otb.sc)
               V4Main.subClose(otb.sc);
           } catch (_) {}
-          if (otb && otb.tick) { clearInterval(otb.tick); otb.tick = null; }
           _sub.order = _sub.order.filter(x => x !== old);
           if (otb && otb.sc.parentNode) otb.sc.remove();
           delete _sub.tabs[old];
         }
       }
       _subBodyEl.appendChild(sc);
-      // ZCode 时间线脚手架（回放 fetch 会重建；live 即刻起跑秒表）
-      // 脚手架=idline+首轮（多轮模型，续派轮由 _subUserInto/_subTurnNew 追加）
-      _sub.tabs[tid].t = _subPaneScaffold(_sub.tabs[tid], type, _ag.model || '', desc);
-      // 冲 live 来向消息队列（tid 键 + 已绑 agentId 键）
-      _subUserFlush(tid);
-      if (_ag.taskId) _subUserFlush(_ag.taskId);
-      // 定稿收口全由会话流的窗格驱动（V4Main.subOpen 挂进来的那一套，见
-      // flow/convhost.js 的子窗格那一侧），这里不起自己的 tick（曾与定稿打架）。
-      // 即时头画保留：run 态先按档案 t0 画一次头，消除首快照到达前秒表冻结在
-      // 0s 的空窗——秒表跳动由会话流自己接管
-      if (_sub.tabs[tid].run && _ag.t0) {
-        // 档案 t0 才预置——miss 时保持 t0=0 让 _subRebuild 锚到
-        // 首行真实 ts（t0 缺失不编造，编造=秒表虚起算）
-        _sub.tabs[tid].t.t0 = _ag.t0;
-        _subTlHeadPaint(_sub.tabs[tid].t);
-      }
+      // 这里只建容器：内容与定稿都归会话流（调用方接着交给 V4Main.subOpen，见 flow/convhost.js 的子窗格那一侧）；
+      // 没有子投影可订阅的（独立会话的协作代理拿不到真实 id）由 _subReplay 自己放头、占位说明与结论
     }
     // （用户实锤「切回 A 会话后子代理面板每秒自动从左往右轮换」）：
     // 后台自愈路径（_subEnsure/_subThinkPollTick 的补建）不能抢焦点——
@@ -1096,8 +780,8 @@ function bindSubResize(el, deps) {
         if (!tb || tb._userOpened) return false;
         const ag = (_HG.agents || {})[t]
           || (_HG.agents || {})[(_HG.tidMap || {})[t] || ''] || null;
-        // 档案明确 done，或 tab 自身已定稿且不再运行
-        return !!((ag && ag.done) || (tb.t && tb.t.done && !tb.run));
+        // 档案明确 done，或主窗已说过它停了（tab 上的 fin）且不再运行
+        return !!((ag && ag.done) || (tb.fin && !tb.run));
       });
       for (const t of _dead) _subDrop(t);
     } catch (_) {}
@@ -1176,7 +860,7 @@ function bindSubResize(el, deps) {
       tb = _sub.tabs[k];
       if (!tb) return null;
     }
-    if (tb.rpN) return tb;   // 已铺底：follow 已在跑（tick 内），零动作
+    if (tb.conv) return tb;   // 会话流已挂着：健康的窗格不重建（重建=重新取全量投影、视图整个重来）
     const aid = (a && (a.taskId || a.agentId)) || ((_HG.tidMap || {})[tid]) || ((_HG.tidMap || {})[k]) || '';
     if (!aid) return tb;     // agentId 未得：挂起等 task_started 重入
     if (tb._ensAt && Date.now() - tb._ensAt < 3000) return tb;   // 铺底在途防重入
@@ -1201,21 +885,25 @@ function bindSubResize(el, deps) {
     // 无 taskId（连真实 id 都没反查到）才维持占位
     if (a.collab && !a.taskId && !agentId) {
       _subOpen(tid, type, desc, true, silent);
-      const tb0 = _sub.tabs[tid];
-      if (tb0 && tb0.t && !tb0.t.sc.dataset.collabNote) {
-        tb0.t.sc.dataset.collabNote = '1';
+      const sc0 = _sub.tabs[tid] && _sub.tabs[tid].sc;
+      if (sc0 && !sc0.dataset.collabNote) {
+        sc0.dataset.collabNote = '1';
+        // 没有子投影可订阅，窗格里没有会话流带头：身份行、占位说明、结论由这里自己放
+        _subIdline(sc0, type, a.model || '');
         const n0 = document.createElement('div');
         n0.className = 'hg-sub-replay-note';
         n0.textContent = '独立会话协作代理——过程不可回看，仅结论可回看';
-        tb0.t.sc.appendChild(n0);
+        sc0.appendChild(n0);
         if (a.result) {
+          const concl = document.createElement('div');
+          concl.className = 'hg-sub-concl';
           const c0 = document.createElement('div');
           c0.className = 'h-msg asst';
           c0.appendChild(mdBubble(a.result));
-          tb0.t.concl.appendChild(c0);
+          concl.appendChild(c0);
+          sc0.appendChild(concl);
         }
-        tb0.t.done = true; tb0.t.durTxt = '';
-        _subTlHeadPaint(tb0.t);
+        _subFinMark(tid);
       }
       _sub.manual = true;
       return;
@@ -1238,21 +926,13 @@ function bindSubResize(el, deps) {
     _subOpen(tid, type, desc, !_alive, silent);
     const sc = _sub.tabs[tid] && _sub.tabs[tid].sc;
     if (!sc) return;
-    // v4 归一管线：数据=子投影（快照铺底+delta 实时续流），
-    // 渲染=bridge 子引擎（复用本文件 subpane kit，落点只在窗格容器——绝不
-    // 触碰主窗 _histRender/_hgRowAdd，「子代理内容混进主窗」结构性根治）。
-    // 空快照时宿主自己写「这个子代理还没有内容」并重对齐（store.realign）
-    // ——打开必有内容（无条件显示）。
-    {  // 子代理数据=子投影（快照铺底+delta 续流），渲染=会话流（与主窗同一套）
-      sc.dataset.replayed = agentId;
-      V4Main.subOpen(sc, agentId, { tid: tid, type: type, desc: desc });
-      // 会话流画的窗格数据源是它自己的订阅连接：没有旧式 tick、不铺旧底、也不写 t.v4——给 tab
-      // 记上一笔，自愈检查才知道它是健康的（见 _subState）；认不出来的话每几秒当成空壳重开一次，每重开一次都是
-      // 重新取一份全量投影、视图整个重建
-      if (_sub.tabs[tid]) _sub.tabs[tid].conv = true;
-      _sub.manual = true;
-      return;
-    }
+    // 窗格里是会话流（与主窗同一套）：数据=子投影（快照铺底+增量续流），这里只把窗格容器交给它。空快照时它自己写
+    // 「这个子代理还没有内容」并重对齐——打开必有内容
+    V4Main.subOpen(sc, agentId, { tid: tid, type: type, desc: desc });
+    // 给 tab 记上一笔，自愈检查（见 _subState）才知道它是健康的；认不出来的话每几秒当成空壳重开一次，每重开一次都是
+    // 重新取一份全量投影、视图整个重建
+    if (_sub.tabs[tid]) _sub.tabs[tid].conv = true;
+    _sub.manual = true;
   }
   /** 把「激活一个 tab 时必须同步的界面状态」抽出来。
 
@@ -1309,7 +989,7 @@ function bindSubResize(el, deps) {
       const tb = _sub.tabs[t];
       const _pseu = _subIsPseudo(t);   // 伪 tab：无 dot/无 ✕/悬浮只说视图
       // 模型进悬浮 tooltip（用户令「模型名不要在 tab 上显示」——可见角标
-      // 撤除；头部 idline 已有完整模型名）。tokens 进悬浮（CLI 侧计数）
+      // 撤除；窗格头已有完整模型名）。tokens 进悬浮（CLI 侧计数）
       const ag = (_HG.agents || {})[t] || {};
       const mdlFull = tb.model || '';
       const ttip = _pseu ? (tb.desc || tb.label)
@@ -1335,13 +1015,6 @@ function bindSubResize(el, deps) {
     const sc = _sub.tabs[tid] && _sub.tabs[tid].sc;
     if (sc) sc.scrollTop = sc.scrollHeight;
   }
-  function _subCap(sc) { while (sc.children.length > 200) sc.removeChild(sc.firstElementChild); }
-  function _subAppend(sc, html, noCap) {   // 兜底占位路径仍在用（回放主体已改时间线）
-    const d = document.createElement('div');
-    d.innerHTML = html;
-    sc.appendChild(d.firstElementChild || d);
-    if (!noCap) _subCap(sc);
-  }
   function _subTlGate(kind, text) {
     // 环境气泡过滤单点（问题d 根治）：黑名单对齐 transcript.py
     // _subagent_rows_from_jsonl 的协议噪音口径；SSE 摘要与 tail 喂入共用
@@ -1355,21 +1028,8 @@ function bindSubResize(el, deps) {
     return true;
   }
   async function _subTailFeed(aid) {
-    // 转写增量→窗格+摘要（agentId 键；offset 账本 subTail[agentId] 内存化，
-    // 不落段 dataset——切会话清账后首拉全量，已铺底行由查重消化一次性浪费）
+    // 转写增量→主窗里这个子代理那一行的实时摘要（agentId 键；offset 账本 subTail[agentId] 内存化，切会话清账后首拉全量）
     if (!aid) return;
-    // 保险丝（实测：size=0 时账本丢失，无账本 offset=0
-    // 全量重喂=中途行 append 到时间线尾冒充结论）：tab 已有铺底行（rpN>0）
-    // 而账本缺失=账本丢失形态，跳过本轮（正确性优先于实时性——最坏缺增量，
-    // 绝不乱序）；无铺底行=正常首拉全量。账本由铺底成功写（j.size）
-    if (!(aid in _HG.subTail)) {
-      const _tbF = _sub.tabs[_subTid(aid)];
-      // v4 tab 放行——保险丝防的是非 v4 窗格无账本全量重喂乱序；v4
-      // 窗格不消费尾流（尾流只喂主窗行卡实时摘要），且 v4 铺底从不写
-      // subTail 账本（派发即开窗=tab 几乎总早于首次成功拉取，账本
-      // 永缺=保险丝永挡=_subLivePaint 永不执行，主窗卡冻结在初始描述）
-      if (_tbF && (_tbF.rpN || 0) > 0 && !(_tbF.t && _tbF.t.v4)) return;
-    }
     if (_subTailBusy[aid]) return;
     _subTailBusy[aid] = true;
     const sidAt = _HG.sid;
@@ -1401,14 +1061,14 @@ function bindSubResize(el, deps) {
         // 全量重建」；tokens 计数归 SSE 单点——tail+SSE 双计且展示
         // 位以 tokens 为前提、完成时 usage 权威覆写）
         for (const blk of kept) {
-          if (blk.type === 'thinking') _subLivePaint(aid, '思考中…');
+          if (blk.type === 'thinking') agentLiveTo(aid, '思考中…');
           else if (blk.type === 'text') {
-            _subLivePaint(aid, '正文 · ' + String(blk.text).replace(/\s+/g, ' ').trim().slice(0, 60));
+            agentLiveTo(aid, '正文 · ' + String(blk.text).replace(/\s+/g, ' ').trim().slice(0, 60));
           } else {
             const inp = blk.input || {};
             const hint = inp.command || inp.file_path || inp.path || inp.pattern ||
                          inp.query || inp.description || inp.subject || inp.prompt || '';
-            _subLivePaint(aid, (_hToolLabel(blk.name) || '工具') + ' · ' + String(hint).slice(0, 64));
+            agentLiveTo(aid, (_hToolLabel(blk.name) || '工具') + ' · ' + String(hint).slice(0, 64));
             // toolN 计数同归 SSE 单点
           }
         }
@@ -1416,91 +1076,52 @@ function bindSubResize(el, deps) {
     } catch (_) {}
     finally { _subTailBusy[aid] = false; }
   }
+
   // ===== 窗格三态（_subThinkPollTick 自愈判据）=====
-  // final = 已定稿（终稿已收口，无需再动）
-  // shell = 建了壳但从未铺底（无轮对象，或 rpN=0 未拉到转写）
-  // live  = 未定稿且已铺底（tick 活着即健康，tick 死=冻死窗格需自愈）
-  // none  = 无 tab（伪 tab / 已拆除）
+  // final = 主窗说过它停了（回合收尾时的统一清扫），无需再动
+  // live  = 会话流挂着（tab 上的 conv）：健康归它自己的订阅连接，没有可以停死的定时器
+  // shell = 建了 tab、会话流还没挂上（代理号未到，或铺底在途）——只有这一种走自愈
+  // none  = 没有 tab
   function _subState(tb) {
     if (!tb) return 'none';
-    if (tb.t && tb.t.done) return 'final';
-    // v4 pane 的健康源=store 连接（bridge 自带秒表+delta 续流），无
-    // 旧式 tick 可停——按 live 判定且不触发 tick 死自愈（下方 tick 健康条件
-    // 同步放行 v4），4s ensure 重开循环构造性消失。会话流画的窗格（React，tab 上的 conv）
-    // 同理：它没有旧式的时间线对象可查
-    if (tb.conv || (tb.t && tb.t.v4)) return 'live';
-    if (!tb.t) return 'shell';
-    if (!tb.rpN) return 'shell';
-    return 'live';
+    if (tb.fin) return 'final';
+    if (tb.conv) return 'live';
+    return 'shell';
   }
   function _subThinkPollTick() {
     if (!_HG.sid) return;
-    // busy 门槛：busy 或任一代理在跑（协作后台代理跨回合续跑的常态时段）
-    // 冻死窗格自愈（用户实锤「子代理窗格空 12h」根因）：后台 agent
-    // 跨回合时 _subEnd 停 tick（call_ 形态键 _subAgRunning 解析 miss）→
-    // follow 链挂 tick 同死 → 窗格冻在空壳。follow 不依赖 tick 存活——
-    // 全局轮询对所有「未定稿但 tick 已死」的 tab 补行数校对重建（有新才动
-    // DOM）+复活 tick；冻死窗格 2.5s 自愈
+    // 这一刻只管自愈：空壳 tab（建了、会话流还没挂上）交回唯一入口补开——代理号到了就铺，没到等起跑帧重入（内置 3s 节流）。
+    // 挂上会话流的 tab 归它自己的订阅连接管，这里不动；档案不在的保守不动
     for (const t in _sub.tabs) {
-      const tb = _sub.tabs[t];
       if (String(t).indexOf('__') === 0) continue;   // 伪 tab（动态/目录/版本）
-      const st = _subState(tb);
-      // v4 pane 无旧式 tick——live+store 即健康（tick 死自愈只属旧管线）
-      if (st === 'final' || st === 'none'
-          || (st === 'live' && (tb.tick || tb.conv || (tb.t && tb.t.v4)))) continue;
-      try {
-        // 自愈防线走 _subEnsure（唯一入口）；shell（空壳/从未铺底）
-        // 或 tick 死的 live → ensure 管（铺底+复活，内置 3s 节流）；档案
-        // miss 保守不动
-        const aF = _hgAg(t);
-        // （用户重启后仍实锤「结论没出来」——铁证：tab 铺了底但
-        // done=false+结论空，档案早 done。只认「完成信号到达时在场」
-        // 护不到冻死的 live 态 tab——自愈条件 `aF && st !== 'final'`
-        // 必须把「档案已 done 但 tab 冻在 live」形态也管住）：
-        // tab 未定稿且档案在场（任何死活）→ ensure（_subReplay 按档案分诊自然
-        // 定稿+终稿必达，幂等）
-        if (aF && st !== 'final') _subEnsure(t);
-      } catch (_) {}
+      if (_subState(_sub.tabs[t]) !== 'shell' || !_hgAg(t)) continue;
+      try { _subEnsure(t); } catch (_) {}
     }
     // 自愈补建可能新建了 tab 但（silent）没有激活——补完统一认领一次，
     // 优先本会话上次打开的那个子代理。已有效 active 时直接返回，不打扰用户。
     _subRestoreActive();
+    // 转写增量只在忙时、或有代理在跑时去取（协作后台代理跨回合续跑的常态时段也要取）
     if (!_HG.busy && !_hgAgentsRunning()) return;
     const ag = _HG.agents || {};
     for (const k in ag) {
       const a = ag[k];
       if (!a || a.done || (!a.taskId && !a.agentId)) continue;
-      // 喂入键恒 agentId（taskId 归一后；_subFeed/_subResult/_subLivePaint
-      // 内部经 _subTid/_hgAg 解析到 tab/行卡，与档案键空间无关）
+      // 喂入键恒 agentId（与档案的键空间无关）
       _subTailFeed(a.taskId || a.agentId || k);
     }
   }
-  function _subEnd() {                     // 回合终结：全部定格；自动来源收起窗格
+  function _subEnd() {                     // 回合终结：tab 不再是运行中；自动来源收起窗格
     let any = false;
     for (const t in _sub.tabs) {
-      const tb = _sub.tabs[t];
-      tb.run = false; any = true;
-      // 停秒表（代理后台续跑时镜像会复活）；时间线定稿留给
-      // 完成信号（task_notification→_subClose）——回合 result 不等于代理完
-      // collab 豁免——独立会话事件流不经本会话，
-      // 复活链对它不可达（唯一续流源=轮询镜像，无 tick 复活逻辑），
-      // 停了就在 result→notification 窗口内秒表冻结（可达数分钟）
-      if (tb.tick) {
-        const _a = (_HG.agents || {})[t];
-        // 豁免扩链式续派——续派在跑时轮 2 秒表不停
-        if ((_a && !_a.done && _a.collab) || _subAgRunning(t)) continue;
-        clearInterval(tb.tick); tb.tick = null;   // tick 挂 tab
-      }
+      _sub.tabs[t].run = false; any = true;
     }
     if (any) _subTabsPaint();
     // 用户手动打开的窗格不自动收——用户正在围观，收走就是
     // 「弹了出来一会又收回去了」；只有 ✕ 手动关。切会话/关 tab 清空不变。
     if (_subPaneEl && !_sub.manual) _subPaneEl.style.display = 'none';
   }
-
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };
 export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };
-export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subOpen, _subPanePctKey, _subPaneScaffold };
-export { _subPaneStick, _subBindResize, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid, _subTlAppendRow };
-export { _subTlAppendTool, _subTlFinalize, _subTlFinalizeT, _subTlHeadPaint, _subTlSegFreeze, _subTlTextRow, _subTlThinkRow, _subTurnNew };
-export { _subUserOpenMark, _subUserOpenGet, _subUserQueue, _subPseudoOnRebuild };
+export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subFinMark, _subOpen, _subPanePctKey };
+export { _subBindResize, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid };
+export { _subUserOpenMark, _subUserOpenGet, _subPseudoOnRebuild };

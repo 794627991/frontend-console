@@ -226,14 +226,19 @@ const _UI = createStore({
   cwd: null,            // 项目目录（新会话开在哪个目录；null = 默认 ~）。输入卡头的项目 chip 看着它
   atts: [],             // 没发出去的附件（附件条看着它）。增删一律整个换一份，不就地改
   quote: null,          // 引用 { who, text }（引用条看着它；null = 没有）
-  memberTag: '',        // 输入卡头的成员说明（HTML 串；空串 = 不是成员会话，不画）
+  memberTag: null,       // 输入卡头的成员说明 { name, archetype, lead }（成员会话才有；null = 不是成员会话，不画）
+  teamTabs: [],          // 标题行成员 tab 条的各项 { sid, label, tip, dot, lead, on }（teampanel.js 的 teamPaint 写；空数组 = 不画）
+  sessions: [],          // 会话列表（/api/harness/sessions 的应答；refreshSessions 整份换）
+  queues: {},            // 消息排队：会话号（没建会话时是 _new）→ [{ id, text, images, files }]。改内容只经 sessions.js 的 setQueue / dropQueue
+  sid: null,             // 当前会话（没建会话时是 null）。侧栏的高亮、成员 tab 条的「当前是哪个」盯它
+  sideKw: '',            // 侧栏搜索框里的字（composer/side.jsx 写，列表按它筛）
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
 function _uiKey(k) {
   return { enumerable: true, get() { return _UI.get()[k]; }, set(v) { _UI.set({ [k]: v }); } };
 }
 const _HG = Object.defineProperties({
-  conn: null, sid: null, dirty: false,
+  conn: null, dirty: false,
   // 后端权威窗口（/ctx 的 window，含 settings.json 的
   // CLAUDE_CODE_MAX_CONTEXT_TOKENS）——网关实报缺失时前端画环以它为准，
   // 不按模型名里的 [1m] 猜（切过 API 后会残留）。
@@ -249,14 +254,12 @@ const _HG = Object.defineProperties({
   // 陈旧值会把同一模型判成 mismatch 假清 0。按 sid 存
   modelBySid: {},
   skills: null,
-  sessions: [],
   pop: null,            // 'skill' | 'model' | 'file' | null
   histNav: null,        // 输入历史导航 {history, index, draft, recalled}
   mention: null,        // @ 引用状态 {at, files, sel}
   hold: false,          // 大回合保活旗——后台子代理在飞时后端发 turn_hold，
                         // busy 保持工作中（中间 result 不落 busy），turn_complete 清
   actStart: 0,          // 活动计时的起点（毫秒时间戳；0 = 没有回合在跑）。胶囊与面板的秒表从它算
-  queues: {},           // 消息排队 sid -> [{text, images, files}]
   compacting: false,    // 压缩进行中（分割线只插一次，恢复时补「完成」）
   compactT0: 0,         // 压缩开始时刻（动态秒表）
   compactUsed: 0,       // 压缩开始时的上下文规模（分割线里展示规模用）

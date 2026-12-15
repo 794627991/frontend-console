@@ -1179,19 +1179,25 @@ class HarnessSession:
             if not self.title and text and not _machine:
                 self.title = re_title(text)
                 self.sync_meta()
-            # 超窗续命的 [系统] 历史注入不推原文——几十万 token 刷满消息流
-            # （用户定调"后台化"）。改推 renew 分割线事件，前端一行带过。
-            if _machine:
-                pass
-            elif _renew:
-                rounds = sum(1 for _ln in text.splitlines()
-                             if _ln.startswith(("用户：", "助手：")))
-                self.emit({"kind": "renew", "text": renew_turn_text(rounds)})
-            else:
-                self.emit({"kind": "user_echo", "text": text or "",
-                           "images": list(image_paths or []), "files": list(file_paths or []),
-                           "cmd": cmd or ""})   # overlay 对账锚（前端 store reconcile）
+            self._announce_turn_input(text, _machine, _renew, image_paths, file_paths, cmd)
         return True, None
+
+    def _announce_turn_input(self, text, machine, renew, image_paths, file_paths, cmd):
+        """消息已经交给进程：按它是哪一种发这一回合开头的事件。机器续发的（团队通知）不画用户气泡、
+        只留一行；超窗续命的 [系统] 历史注入不推原文——几十万 token 刷满消息流（用户定调"后台化"），
+        改推 renew 分割线事件，前端一行带过；用户的消息照常回显。"""
+        if machine:
+            # 不画用户气泡，但要留一行：哪个成员、因为什么叫醒了这一回合（前端画成回合头下面
+            # 那一句摘要）。长度上限与转写里的系统提示行相同
+            self.emit({"kind": "sysnote", "text": (text or "")[:8000]})
+        elif renew:
+            rounds = sum(1 for _ln in text.splitlines()
+                         if _ln.startswith(("用户：", "助手：")))
+            self.emit({"kind": "renew", "text": renew_turn_text(rounds)})
+        else:
+            self.emit({"kind": "user_echo", "text": text or "",
+                       "images": list(image_paths or []), "files": list(file_paths or []),
+                       "cmd": cmd or ""})   # overlay 对账锚（前端 store reconcile）
 
     def interrupt(self, halt=False):
         """中断当前回复：kill 进程（claude 中断语义无 stdin 通道，杀进程即停），
@@ -1259,8 +1265,9 @@ class HarnessSession:
 
     def queue_machine(self, text, key="team"):
         """机器消息入队（Agent Teams：负责人正忙时成员的完成与汇报）。与用户输入
-        共用账本与泵——回合终结由同一个泵发出；发送时不画气泡、不算用户边界
-        （entry.machine，见 send_message 的 boundary）。账本里已有同 key 的条目
+        共用账本与泵——回合终结由同一个泵发出；发出时泵会给它补上团队通知的
+        前缀，send_message 据此不画用户气泡、不算用户边界（entry.machine，
+        见 send_message 的 boundary）。账本里已有同 key 的条目
         就并进那条：负责人回合结束后一次处理完，不为每条通知各起一个回合。
         用户叫停期间不进账本，并进压着的那一段（team_halt），返回 None。
         返回条目 id。"""
@@ -1463,10 +1470,16 @@ class HarnessSession:
                 # Agent Teams：机器条目（团队通知）对用户不可见——不发 promoted /
                 # admitted / discarded，发送时不算用户边界
                 _mach = bool(e.get("machine"))
+                _txt = e.get("text") or ""
+                if _mach and not _txt.lstrip().startswith(TEAM_NOTE_PREFIX):
+                    # 账本里的通知是正文：入队时不带前缀，几条合并后开头还可能是「更早的已省略」。
+                    # send_message 按前缀认机器消息（不画用户气泡、回合来源记 team_notice，回放也按它认）——
+                    # 不补的话负责人正忙时收到的成员回报会被画成「用户说的」，刷新后回放又不画
+                    _txt = TEAM_NOTE_PREFIX + _txt
                 if not _mach:
                     self.emit({"kind": "input_promoted", "id": e.get("id"),
                                "queue": self._inbox_user_view()})
-                ok, _err = self.send_message(e.get("text") or "",
+                ok, _err = self.send_message(_txt,
                                              e.get("images"), e.get("files"),
                                              boundary=not _mach)
                 if self._closed:
@@ -1481,7 +1494,7 @@ class HarnessSession:
                     try:
                         if self.revive_if_dead():
                             ok, _err = self.send_message(
-                                e.get("text") or "", e.get("images"),
+                                _txt, e.get("images"),
                                 e.get("files"), boundary=not _mach)
                     except Exception:
                         pass

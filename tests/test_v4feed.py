@@ -2885,5 +2885,58 @@ class TestSoleLinePrefixAndBlankLines(unittest.TestCase):
                          "对照：空行前缀也拿来定位，会把开头的空行当成这一处")
 
 
+class SysNoteKindTests(unittest.TestCase):
+    """系统提示 → marker 行：skind 标出有摘要信息量的两种（团队通知、后台任务完成的通知），其余为空。
+    用户拍板「系统提示不占位」——前端只给这两种各画一行摘要，纯注入的提示行不画。"""
+
+    def _row_of(self, data):
+        f = _mkfeed("e1")
+        ds = F.V4Feed._on_sysnote(f, "sysnote", data, "t1", 1000, 1)
+        rows = [d["row"] for d in ds if d.get("op") == "row.appended"]
+        self.assertEqual(len(rows), 1, "一条系统提示只出一行")
+        return rows[0]
+
+    def _skind(self, text):
+        return self._row_of({"text": text})["skind"]
+
+    def test_team_note_is_marked_by_its_prefix(self):
+        """「[团队] 」开头（常量自带一个空格；前面带空白也算）的是团队通知——成员的完成 / 汇报叫醒了这一回合。
+        原文照留，摘要由前端压。"""
+        self.assertEqual(F.TEAM_NOTE_PREFIX, "[团队] ", "前缀常量：后端发出去的就是它拼上正文")
+        for text in ("[团队] worker#1 完成了任务 #3", "  [团队] 审核回报", "[团队] "):
+            r = self._row_of({"text": text})
+            self.assertEqual((r["kind"], r["mkind"], r["skind"]), ("marker", "sysnote", "team-note"), repr(text))
+            self.assertEqual(r["text"], text, "原文不动")
+        self.assertEqual(self._row_of({"msg": "[团队] worker#2 汇报了进展"})["skind"], "team-note",
+                         "文本放在 msg 字段也一样")
+        self.assertEqual(self._skind("[团队] " + "字" * 8000), "team-note", "压到上限长度的通知照常认")
+        self.assertEqual(self._skind("正文里才提到 [团队] 两个字"), "", "不是开头的那个不算")
+        self.assertEqual(self._skind("[团队]"), "", "只有方括号、后面没有那一个空格：不是发出去的形态")
+        self.assertEqual(self._skind("[团队] <task-notification>后台跑完了</task-notification>"), "team-note",
+                         "同时带任务通知的标签：按团队通知算（它是哪个成员、因为什么完成的）")
+        # 对照：判据认的是 bridges 里那一句前缀——换掉它，同一段文本就认不出来了
+        with mock.patch.object(F, "TEAM_NOTE_PREFIX", "[别的]"):
+            self.assertEqual(self._skind("[团队] worker#1 完成了任务 #3"), "")
+            self.assertEqual(self._skind("[别的] 完成了"), "team-note")
+
+    def test_task_notification_is_marked_by_its_tag_or_words(self):
+        for text in ("<task-notification><summary>后台编译跑完</summary></task-notification>",
+                     "后台命令结束的任务通知：退出码 0", "任务通知"):
+            self.assertEqual(self._skind(text), "task-notification", repr(text))
+        self.assertEqual(self._skind("<task-notification" + "x" * 8000), "task-notification", "长文照常认")
+        self.assertEqual(self._skind("<task-notification>…</task-notification>"), "task-notification",
+                         "只有半截标签也算（认的是开头那个）")
+
+    def test_other_notes_carry_no_kind_and_dirty_text_does_not_raise(self):
+        for data in ({"text": "system-reminder：注意上下文"}, {"text": ""}, {}, {"text": None, "msg": None},
+                     {"text": None, "msg": "纯注入的提示"}):
+            r = self._row_of(data)
+            self.assertEqual(r["skind"], "", repr(data))
+            self.assertEqual((r["kind"], r["mkind"]), ("marker", "sysnote"))
+        self.assertEqual(self._row_of({})["text"], "", "没有文本：空串，不是 None")
+        self.assertEqual(self._skind(7), "", "文本不是字符串：不抛")
+        self.assertEqual(self._row_of({"text": 7})["text"], "7")
+
+
 if __name__ == "__main__":
     unittest.main()

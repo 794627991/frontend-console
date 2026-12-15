@@ -6,7 +6,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ICO16 } from '../../core/icons.js';
 import { interval } from '../../core/timers.js';
-import { oneLine } from './text.js';
+import { clipChars, oneLine, teamNoteLine } from './text.js';
 
 /** 会话页建视图时给的那几样，整棵树共用：model（展示模型仓库）、vm（这个会话的视图记忆）、hooks（会话页的
  *  入口：开子代理窗格、贴底、导轨容器）、signal（视图的销毁信号）、still（系统设了「减少动画」）、nav（时间线交给
@@ -52,8 +52,8 @@ export function useSource(src) {
 /** 永远不变的数据源：跟着条件切订阅的时候用它占「不订」的那一头（见跟逐字走的那几行）。 */
 export const STILL = Object.freeze({ get: () => 0, subscribe: () => () => {} });
 
-// 时间线的标记：上下文压缩、用户叫停、模型切换——两侧细线夹图标与文字。名单之外的标记（警示、原始提示、
-// 进程退出）模型那头已经滤掉，走到这儿也不画
+// 时间线的标记：上下文压缩、用户叫停、模型切换、团队通知——两侧细线夹图标与文字。名单之外的标记（警示、原始
+// 提示、进程退出）模型那头已经滤掉，走到这儿也不画
 export const MarkRow = memo(function MarkRow({ row }) {
   const k = row.mkind;
   const raw = String(row.text || '');
@@ -65,9 +65,12 @@ export const MarkRow = memo(function MarkRow({ row }) {
   // 状态头显示已停止，和zcode保持一致」）
   else if (k === 'interrupted') { icon = 'stop'; cls = ' stop'; text = '已停止'; }
   else if (k === 'model_switched') { icon = 'next'; text = '已切换模型' + (raw ? ' · ' + oneLine(raw, 80) : ''); }
+  // 团队通知：叫醒这一回合的是哪个成员的完成 / 汇报。悬浮里是全文，最多 8000 字（与后端事件的截断一致；
+  // 几条合并后最长 3000 字）。截断按字符不按码元（clipChars）：按码元会把跨在边界上的字符切成半个
+  else if (k === 'sysnote' && row.skind === 'team-note') { icon = 'users'; text = teamNoteLine(raw); }
   if (!icon) return null;
   return (
-    <div className={'fl-mark' + cls} data-row={'r' + row.rowId} title={raw.slice(0, 2000)}>
+    <div className={'fl-mark' + cls} data-row={'r' + row.rowId} title={clipChars(raw, 8000)}>
       <Icon n={icon} />
       <span>{text}</span>
     </div>

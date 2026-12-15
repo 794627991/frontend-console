@@ -12,8 +12,6 @@ let _hgRailEl;   // 回合导航轨
 let _hgInput;
 let _hgAskDockEl;   // ask 面板 dock 容器
 let _hgCostEl;
-let _hgListEl;
-let _hgSearchEl;
 let _hgFileEl;
 let _hgOverlayEl;
 let _hgMentionEl;
@@ -57,13 +55,11 @@ export function set__hgFlow(v) { _hgFlow = v; return v; }
 export function set__hgInput(v) { _hgInput = v; return v; }
 export function set__hgJumpBtm(v) { _hgJumpBtm = v; return v; }
 export function set__hgLeftNearBottom(v) { _hgLeftNearBottom = v; return v; }
-export function set__hgListEl(v) { _hgListEl = v; return v; }
 export function set__hgMentionEl(v) { _hgMentionEl = v; return v; }
 export function set__hgOverlayEl(v) { _hgOverlayEl = v; return v; }
 export function set__hgQ(v) { _hgQ = v; return v; }
 export function set__hgRailEl(v) { _hgRailEl = v; return v; }
 export function set__hgScrollBottom(v) { _hgScrollBottom = v; return v; }
-export function set__hgSearchEl(v) { _hgSearchEl = v; return v; }
 export function set__hgWrap(v) { _hgWrap = v; return v; }
 export function set__subBodyEl(v) { _subBodyEl = v; return v; }
 export function set__subPaneEl(v) { _subPaneEl = v; return v; }
@@ -76,6 +72,6 @@ export function set_queueEl(v) { queueEl = v; return v; }
 
 export { _hgHasHistory, isNearBottom, _codeIO, _dynRaf, _hgAskDockEl };
 export { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgFileEl, _hgFlow };
-export { _hgInput, _hgJumpBtm, _hgLeftNearBottom, _hgListEl, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl };
-export { _hgScrollBottom, _hgSearchEl, _hgWrap };
+export { _hgInput, _hgJumpBtm, _hgLeftNearBottom, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl };
+export { _hgScrollBottom, _hgWrap };
 export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl };

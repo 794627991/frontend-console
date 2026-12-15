@@ -18,7 +18,11 @@ function Head({ store, on }) {
       }
     ),
     /* @__PURE__ */ jsx("span", { className: "hg-flex1" }),
-    tag ? /* @__PURE__ */ jsx("span", { className: "hg-member-tag", "data-hg-membertag": true, onClick: on.memberBack, dangerouslySetInnerHTML: { __html: tag } }) : null
+    tag ? /* @__PURE__ */ jsxs("span", { className: "hg-member-tag", "data-hg-membertag": true, onClick: on.memberBack, children: [
+      /* @__PURE__ */ jsx("span", { className: "hg-member-ico", dangerouslySetInnerHTML: { __html: ICO16.robot } }),
+      /* @__PURE__ */ jsx("span", { children: "团队成员会话 · " + tag.name + (tag.archetype ? "（" + tag.archetype + "）" : "") + (tag.lead ? " · 负责人「" + tag.lead + "」" : "") }),
+      /* @__PURE__ */ jsx("button", { className: "hg-member-back", "data-hg-member-back": true, children: "回负责人" })
+    ] }) : null
   ] });
 }
 function AttBar({ store, on }) {

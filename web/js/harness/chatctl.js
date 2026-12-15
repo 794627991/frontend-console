@@ -1,101 +1,25 @@
 // harness chatctl.js：会话列表渲染、发送管线（send/dispatch）、模型切换、
 // 斜杠命令与停止/排队链路。
-import { ICO } from '../core/icons.js';
 import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
-import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgListEl, _hgQ, _hgScrollBottom,
-  _hgSearchEl, _hgWrap } from './state.js';
-import { _HG, _harnessRelTime, _hgHistAppend, _hgHistRead, _hgWinTag } from './base.js';
+import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgQ, _hgScrollBottom,
+  _hgWrap } from './state.js';
+import { _HG, _hgHistAppend, _hgHistRead, _hgWinTag, TEAM_MEMBER_NO_SEND } from './base.js';
+import { focusSideSearch } from './composer/side.js';
 import { harnessTitle } from './uistate.js';
 import { _hgAskDismiss } from './ask-md.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
-import { _hgSchemeBadge, queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
+import { queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
 import { _hgAgentsSweep, _hgTurnEnd } from './panel.js';
 import { _subEnd } from './subpane.js';
 import { attsUploaded, attsUploading, clearAtts, closePop, openPop, renderOverlay } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _hgSaveCwd, fetchModels } from './chips.js';
 import { _hgOpenModelPop } from './main.js';
 import { _ddConfirm } from '../core/dialog.js';
-import { TEAM_MEMBER_NO_SEND, teamOf, teamPaint } from './teampanel.js';
+import { teamOf } from './teampanel.js';
 import { directOutcome, mayDirect } from './teamdirect.js';
 import { guard } from '../core/guard.js';
-  function renderList() {
-    const kw = (_hgSearchEl.value || '').trim().toLowerCase();
-    // Agent Teams：团队成员的会话不列在左栏——它们在标题行的成员 tab 条上
-    const items = _HG.sessions.filter(s => !s.team_root && (!kw || (s.title || '').toLowerCase().includes(kw)
-      || (s.cwd || '').toLowerCase().includes(kw)));
-    // 项目分组视图（用户需求：一个项目多个会话归一组查找）：
-    // 按 cwd basename 分组、组按组内最近活跃排序、组内会话按活跃排序。
-    // 单会话组同样可折叠（用户实锤「单会话不能收缩」）——组头带
-    // chev、点击开合，多会话组额外有计数徽章；开合 localStorage 持久化。
-    const groups = new Map();   // proj -> {items: [], latest: 0, cwd: ''}
-    for (const s of items) {
-      const proj = (s.cwd || '').split(/[\\/]/).pop() || '~';
-      let g = groups.get(proj);
-      if (!g) { g = { items: [], latest: 0, cwd: s.cwd || '' }; groups.set(proj, g); }
-      g.items.push(s);
-      if ((s.last_active || 0) > g.latest) g.latest = s.last_active;
-    }
-    const ordered = [...groups.entries()].sort((a, b) => (b[1].latest || 0) - (a[1].latest || 0));
-    // 折叠态：localStorage hg-grp:<proj>:closed（单会话组同权可折）
-    const html = ordered.map(([proj, g]) => {
-      g.items.sort((a, b) => (b.last_active || 0) - (a.last_active || 0));
-      const multi = g.items.length > 1;
-      const closed = (() => { try { return localStorage.getItem('hg-grp:' + proj + ':closed') === '1'; } catch(_) { return false; } })();
-      const anyBusy = g.items.some(s => s.busy);
-      // 组内有无待回答提问——组折叠时也要能看见（用户可能停在 B 会话）
-      // 当前会话不算——它就摆在眼前，提问卡已渲染，再挂徽章是噪音
-      const anyAsk = g.items.some(s => s.ask_pending && s.sid !== _HG.sid);
-      const hasActive = g.items.some(s => s.sid === _HG.sid);
-      let h = '';
-      // 组头（所有组可折叠；多会话组带计数徽章）
-      h += `<div class="hg-grp${closed ? ' closed' : ''}${hasActive ? ' active-grp' : ''}"
-             data-grp="${esc(proj)}"
-             title="${esc(g.cwd)}">
-              <span class="hg-grp-chev">▸</span>
-              <span class="hg-grp-name">${esc(proj)}</span>
-              <span class="hg-grp-count">${multi ? g.items.length : ''}</span>
-              ${anyBusy ? '<span class="hg-item-busy" title="回复中">●</span>' : ''}
-              ${anyAsk ? '<span class="hg-ask-pend" title="有会话在等你回答">?</span>' : ''}
-              <span class="hg-grp-time">${_harnessRelTime(g.latest)}</span>
-            </div>`;
-      if (!closed) {
-        // 子项统一 grp-child 分层（缩进+左侧竖线）——单会话组也要
-        // 同款层次（用户实锤「单会话没有像多会话有分层效果」）；时间只在
-        // 组头显示（单会话组头时间即该会话活跃时间，不重复出独立时间行）
-        h += g.items.map(s => `
-          <div class="hg-item${s.sid === _HG.sid ? ' active' : ''}${s.busy ? ' running' : ''} grp-child" data-sid="${esc(s.sid)}" title="${esc(s.cwd || '')} · ${esc(s.title || '')}">
-            <div class="hg-item-row">
-              <span class="hg-item-title">${s.busy ? '<span class="hg-item-run" title="回复中"></span>' : ''}${esc(s.title || '新会话')}</span>
-              ${(s.ask_pending && s.sid !== _HG.sid) ? '<span class="hg-ask-pend" title="该会话在等你回答，点击切换过去">待答</span>' : ''}
-              <span class="hg-item-acts">
-                <button class="hg-item-act" data-act="rename" data-sid="${esc(s.sid)}" title="重命名">${ICO.pencil}</button>
-                <button class="hg-item-act del" data-act="del" data-sid="${esc(s.sid)}" title="删除会话">✕</button>
-              </span>
-            </div>
-            <div class="hg-item-row">
-              <span class="hg-item-sub">${s.model ? esc(s.model) : ''}${_hgSchemeBadge(s)}</span>
-            </div>
-          </div>`).join('');
-      }
-      return h;
-    }).join('');
-    _hgListEl.innerHTML = html || '<div class="hg-list-empty">暂无会话</div>';
-    // （用户实锤「完全新开的会话，左上角会话显示不对」）：新会话首条
-    // 消息后端派生标题，侧栏列表已显示真名，而顶栏/连接 tab 还停在占位
-    // （ensureSession 先写「新会话」，v4PaintHeader 在 sessions 刷新前拿
-    // 不到 meta 落「会话」——此后无人回填）。列表每次渲染就地纠偏：当前
-    // 会话的标题写进顶栏状态，顶栏+连接 tab 跟着换（值没变仓库不通知，
-    // 这里不用自己比）
-    try {
-      const _cur = (_HG.sessions || []).find(s => s && s.sid === _HG.sid);
-      if (_cur && _cur.title) harnessTitle(_cur.title);
-    } catch (_) {}
-    // Agent Teams：会话列表变了，标题行的成员 tab 条跟着对（成员的忙闲、
-    // 有没有成员）。列表每次重画（10 秒轮询 / 搜索 / 删除）之后都对一次
-    try { teamPaint(); } catch (_) {}
-  }
   function newChat() {
     switchTo(null);
     // 新建 = 无工程默认状态——上个会话的项目目录不继承（用户实测
@@ -471,7 +395,7 @@ import { guard } from '../core/guard.js';
     } else if (cmd === 'resume') {
       const side = _hgWrap.querySelector('.hg-side');
       if (side) { side.classList.remove('flash'); void side.offsetWidth; side.classList.add('flash'); }
-      _hgSearchEl.focus();
+      focusSideSearch();
       showBanner('点击左侧会话即可切换', 2200);
     } else if (cmd === 'clear') {
       newChat();
@@ -884,5 +808,5 @@ import { guard } from '../core/guard.js';
     return true;
   }
 
-export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh, renderList };
+export { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey, handleSlashKey, newChat, registerSkillZh };
 export { send, sendRefusedByTeam, slashMenuUpdate, slashPick, stopGen };

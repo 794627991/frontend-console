@@ -29,7 +29,6 @@ import { createNoteLog } from './flow/notelog.js';
 import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
 import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen, agentHost, renderSideStatus } from './panel.js';
 import { _peerDesc, renderQueue, showWelcome } from './sessions.js';
-import { renderList } from './chatctl.js';
 import { _hgSaveCwd } from './chips.js';
 
   // 子代理的档案：会话流的宿主把帧里子代理的起跑与终态交过来，落到档案、重画胶囊与侧栏（数据怎么落在
@@ -152,7 +151,6 @@ import { _hgSaveCwd } from './chips.js';
         try { showWelcome(); } catch (e) {}
       }
       _HG.title = '新会话'; _HG.hdrCwd = '';
-      try { renderList(); } catch (e) {}
       try { renderQueue(); } catch (e) {}
       // 导轨跟着会话走：没有会话就没有刻度
       if (typeof _hgRailEl !== 'undefined' && _hgRailEl) _hgRailEl.classList.remove('show');
@@ -202,7 +200,6 @@ import { _hgSaveCwd } from './chips.js';
         var _st = meta.think || null;
         if (_st !== _HG.thinkLv) _HG.thinkLv = _st;
       }
-      renderList();
       renderQueue();
       refreshSidebar();
       if (!keepInput && typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();

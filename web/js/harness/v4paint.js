@@ -6,7 +6,7 @@
 import { _HG } from './base.js';
 import { askDone, askRender } from './ask-md.js';
 import { _hgCtxKey, _hgDrawCtxRing, setBusy } from './fx.js';
-import { _hgQueueKey, renderQueue } from './sessions.js';
+import { _hgQueueKey, renderQueue, setQueue } from './sessions.js';
 import { _hgInputState } from './panel.js';
 
 /** 容量环。子窗格的投影不画环（环是主窗的东西）。 */
@@ -97,9 +97,9 @@ export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
     if (ad) { try { ad(patch.ask_done); } catch (e) {} }
   }
   if (Array.isArray(patch.queue)) {
-    // 队列条真源=_HG.queues[_hgQueueKey()]（按会话分桶，renderQueue 读它）
+    // 队列条真源是排队账本里这个会话的那一桶（按会话分桶；读只经 sessions.js 的 queueOf，renderQueue 读它）
     var qk = _hgQueueKey();
-    _HG.queues[qk] = patch.queue;
+    setQueue(qk, patch.queue);
     var rq = renderQueue;
     if (rq) { try { rq(); } catch (e) {} }
   }

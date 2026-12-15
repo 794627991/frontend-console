@@ -333,7 +333,7 @@ test('回合收尾把在跑的子代理都收掉之后，告诉视图档案换�
   const sweep = (agents, src) => {
     const calls = { paint: 0, soon: 0, told: 0 };
     const f = run(cut(src, '  function _hgAgentsSweep(markErr, forceBg) {', '\n  }\n'), {
-      _HG: { sid: 's1', agents }, _sub: { tabs: {} }, _subTid: (x) => x, _subTlFinalize() {},
+      _HG: { sid: 's1', agents }, _sub: { tabs: {} }, _subTid: (x) => x, _subFinMark() {},
       renderSideStatus: () => { calls.paint++; }, _hgRegSyncSoon: () => { calls.soon++; },
       notifyAgentFiles: () => { calls.told++; },
     }, 'return _hgAgentsSweep;');

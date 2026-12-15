@@ -44,7 +44,7 @@ const badModel = async (from, to) => spoil(MODEL, from, to, 'harness/composer/mo
 /** 受管字段的初值（与 base.js 里 _UI 的初值逐个对得上——tests/js/topbar.test.mjs 钉着那张表）。 */
 const HOME = { title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
   perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
-  cwd: null, atts: [], quote: null, memberTag: '' };
+  cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '' };
 const ON = { send: () => {}, att: () => {}, snip: () => {}, team: () => {}, pop: () => {}, ringEl: () => {}, beforeMore: () => {},
   moreItem: () => {}, projPop: () => {}, memberBack: () => {}, attRemove: () => {}, attPreview: () => {}, quoteClear: () => {} };
 /** 把状态摆成指定的样子（没提到的受管字段回初值），画出来。 */
@@ -285,24 +285,33 @@ test('头：项目目录 chip——没选写「选择项目」，选了写目录
   assert.ok(render(createElement(b2, { store: _UI, on: ON })).includes('<span data-hg-projname>工程<b>目录&x</span>'), '变异体：目录名裸露成标签');
   assert.ok(render(createElement(Head, { store: _UI, on: ON })).includes('<span data-hg-projname>工程&lt;b&gt;目录&amp;x</span>'), '正常版：目录名当文本');
   // 对照：成员说明谁都画 / 成员会话也不画
-  const b3 = (await badUpper('useUi(store, "memberTag")', '"x"')).Head;
+  const b3 = (await badUpper('useUi(store, "memberTag")', '{ name: "x" }')).Head;
   assert.ok(squish(render(createElement(b3, { store: _UI, on: ON }))).includes('data-hg-membertag'), '变异体：普通会话上也画成员说明');
   const b4 = (await badUpper('useUi(store, "memberTag")', '""')).Head;
-  _UI.set(HOME); _HG.memberTag = '成员';
+  _UI.set(HOME); _HG.memberTag = { name: '成员' };
   assert.ok(!render(createElement(b4, { store: _UI, on: ON })).includes('data-hg-membertag'), '变异体：成员会话上不画');
 });
 
-test('成员说明：teampanel.js 拼好的那段原样放进成员标记条（图标与「回负责人」的按钮都在里面）', () => {
-  const tag = ICO16.robot + '<span>团队成员会话 · 甲</span><button class="hg-member-back" data-hg-member-back>回负责人</button>';
-  assert.equal(upper({ memberTag: tag }, Head), HEAD('选择项目') + '<span class="hg-member-tag" data-hg-membertag="true">' + tag + '</span></div>');
-  // 这段 HTML 只来自 teampanel.js 的 _memberTagHtml：里面的会话名都过了它自己的转义
-  const TEAM = read('harness/teampanel.js');
-  const fn = TEAM.slice(TEAM.indexOf('function _memberTagHtml(cur, leadItem) {'), TEAM.indexOf('\n}\n', TEAM.indexOf('function _memberTagHtml(')) + 3);
-  assert.ok(fn.length > 100);
-  const html = new Function('ICO16', 'esc', fn + '\nreturn _memberTagHtml;')(ICO16, (s) => String(s).replace(/</g, '&lt;'))(
-    { team_name: '<甲>', team_archetype: 'worker' }, { title: '负责人<乙>' });
-  assert.ok(!html.includes('<甲>') && !html.includes('<乙>'), '会话名里的尖括号被转义：' + html);
-  assert.ok(html.includes('data-hg-member-back'), '回负责人的入口在');
+test('成员说明：仓库里给的是结构（名字、原型、负责人），组件自己画——图标、文字、「回负责人」的按钮；名字当文本', async () => {
+  const html = upper({ memberTag: { name: '甲<b>', archetype: 'worker', lead: '乙&丙' } }, Head);
+  assert.equal(html, HEAD('选择项目') + '<span class="hg-member-tag" data-hg-membertag="true">'
+    + '<span class="hg-member-ico">' + ICO16.robot + '</span>'
+    + '<span>团队成员会话 · 甲&lt;b&gt;（worker） · 负责人「乙&amp;丙」</span>'
+    + '<button class="hg-member-back" data-hg-member-back="true">回负责人</button></span></div>');
+  assert.ok(!html.includes('<b>'), '会话名里的尖括号没有成为标签');
+  assert.equal(upper({ memberTag: { name: '甲' } }, Head), HEAD('选择项目')
+    + '<span class="hg-member-tag" data-hg-membertag="true"><span class="hg-member-ico">' + ICO16.robot + '</span>'
+    + '<span>团队成员会话 · 甲</span><button class="hg-member-back" data-hg-member-back="true">回负责人</button></span></div>',
+    '没有原型、不是负责人的会话：只写名字');
+  // 对照：文字拼进 HTML 串（会话名里的尖括号成了标签）。变异的是转译产物 upper.js
+  const b1 = (await badUpper('jsx("span", { children: "团队成员会话 · " + tag.name + (tag.archetype ? "（" + tag.archetype + "）" : "")'
+    + ' + (tag.lead ? " · 负责人「" + tag.lead + "」" : "") })',
+    'jsx("span", { dangerouslySetInnerHTML: { __html: "团队成员会话 · " + tag.name } })')).Head;
+  assert.ok(upper({ memberTag: { name: '甲<b>' } }, b1).includes('<span>团队成员会话 · 甲<b></span>'), '变异体：尖括号裸露');
+  // 对照：图标没带
+  const b2 = (await badUpper('jsx("span", { className: "hg-member-ico", dangerouslySetInnerHTML: { __html: ICO16.robot } })',
+    'jsx("span", { className: "hg-member-ico" })')).Head;
+  assert.ok(!upper({ memberTag: { name: '甲' } }, b2).includes('<span class="hg-member-ico">' + ICO16.robot), '变异体：图标槽是空的');
 });
 
 test('附件条：没有附件不画；图片带缩略图（地址走只读路由、按整条路径回源），别的带文件图标；✕ 带序号；名字当文本画', async () => {
@@ -369,7 +378,7 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 compose
     'quoteClear: () => setQuote(null),']) {
     assert.ok(MAIN.includes(wire), 'main.js 的 composerMount 里找不到：' + wire);
   }
-  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamToggle \} from '\.\/teampanel\.js';/);
+  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
   assert.match(read('harness/composer/host.js'),
     /\['\[data-hg-head\]', Head, \(on\) => \(\{ store: _UI, on \}\)\],\n\s+\['\[data-hg-attbar\]', AttBar, \(on\) => \(\{ store: _UI, on \}\)\],\n\s+\['\[data-hg-quotebar\]', QuoteBar, \(on\) => \(\{ store: _UI, on \}\)\],/);
   // 组件不认识会话页的任何模块
@@ -533,8 +542,12 @@ test('接线：点了之后做什么全经 composerMount 交进去——发送�
     'pop: (kind, el) => { if (_HG.pop === kind) { closePop(); return; } popOpens[kind](el); },',
     'if (popOpens[kind]) popOpens[kind](anchor);',
   ]) assert.ok(MAIN.includes(wire), 'main.js 的 composerMount 里找不到：' + wire);
-  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamToggle \} from '\.\/teampanel\.js';/);
-  assert.match(MAIN, /import \{ harnessPerm, harnessTitle \} from '\.\/uistate\.js';/);
+  assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
+  assert.match(MAIN, /import \{ harnessPerm \} from '\.\/uistate\.js';/, 'main.js 只要权限的写入入口');
+  // 标题的换法跟着会话清单走：刷新清单时对上当前会话就换（sessions.js），列表里改名后也换（sidelist.js）
+  for (const rel of ['harness/sessions.js', 'harness/sidelist.js']) {
+    assert.match(read(rel), /import \{ harnessTitle \} from '\.\/uistate\.js';/, rel + ' 从界面状态模块取标题的写法');
+  }
   // 组件只认 on 上交进来的入口：foot.jsx 不 import 会话页的任何模块（弹层、工具函数都不认识）
   assert.ok(!/from '\.\.\/(input-fx|util|chips|mcp-pop|teampanel)\.js'/.test(read('harness/composer/foot.jsx')));
 });

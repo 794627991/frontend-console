@@ -48,6 +48,8 @@ const isDivider = (row) => row.kind === 'marker'
   && (row.mkind === 'renew' || row.mkind === 'interrupted' || row.mkind === 'model_switched');
 const isCard = (row) => row.mkind === 'team_direct' || row.mkind === 'team_reply';
 const isTaskNote = (row) => row.kind === 'marker' && row.mkind === 'sysnote' && row.skind === 'task-notification';
+// 团队通知（成员的完成 / 汇报叫醒了这一回合）：回合头下面的一行摘要，按原位单独成行
+const isTeamNote = (row) => row.kind === 'marker' && row.mkind === 'sysnote' && row.skind === 'team-note';
 /** 压缩续接的总结消息的开头（与后端回放认的是同一句）。 */
 const CONTINUED = /^This session is being continued from a previous conversation/i;
 export function isContinued(row) {
@@ -280,8 +282,8 @@ function assemble(unit, state, now) {
       unit.hasText = true;
       continue;
     }
-    // 压缩续接与两卡按原位单独成行，不随过程折叠，把前后的过程切成两段
-    if (row.kind === 'marker' && (row.mkind === 'renew' || isCard(row))) {
+    // 压缩续接、两卡、团队通知按原位单独成行，不随过程折叠，把前后的过程切成两段
+    if (row.kind === 'marker' && (row.mkind === 'renew' || isCard(row) || isTeamNote(row))) {
       flow.push({ type: isCard(row) ? 'card' : 'mark', key: 'r' + row.rowId, row, solo: true });
       continue;
     }
@@ -378,7 +380,7 @@ export function buildUnits(rows, state, now, memo, stale) {
     if (!tid) {
       if (row.kind === 'marker') {
         if (isTaskNote(row)) { note = row.text || ''; continue; }
-        if (!isCard(row) && !isDivider(row)) continue;
+        if (!isCard(row) && !isDivider(row) && !isTeamNote(row)) continue;
         if (last) {
           last.rows.push(row);
           loose = null;

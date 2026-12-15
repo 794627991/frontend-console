@@ -1,4 +1,4 @@
-// 顶栏与输入卡里交给 React 的那几块（顶栏左右、输入卡的头 / 附件条 / 引用条 / 底部一行）的根：面板 DOM 就位后挂
+// 交给 React 画的那几块（侧栏的搜索框与列表、顶栏三块、输入卡的头 / 附件条 / 引用条 / 底部一行）的根：面板 DOM 就位后挂
 // （main.js 的 buildClaudeHarnessTab），关面板时卸（shell.js 的 _harnessClose——节点是直接摘掉的，不卸的话根一直
 // 拿着它们）。槽是模板里留的空容器，组件画在槽里面，值都取自界面状态仓库（base.js 的 _UI）。
 import { createElement } from 'react';
@@ -7,13 +7,17 @@ import { flushSync } from 'react-dom';
 import { _UI } from '../base.js';
 import { Foot } from './foot.js';
 import { AttBar, Head, QuoteBar } from './upper.js';
-import { TopHead, TopState } from './topbar.js';
+import { SideSearch, SideList } from './side.js';
+import { TeamTabs, TopHead, TopState } from './topbar.js';
 
 // 槽的选择器 → 画在里面的组件、给它的属性（on 是宿主交进来的入口：点了之后做什么归会话页）。
 // 输入卡的头、附件条、引用条、底部一行都拿同一张 on（各取各要的入口，缺了就是改漏了）
 const SLOTS = [
+  ['[data-hg-searchwrap]', SideSearch, () => ({ store: _UI })],
+  ['[data-hg-sessions]', SideList, () => ({ store: _UI })],
   ['[data-hg-tophead]', TopHead, () => ({ store: _UI })],
   ['[data-hg-topstate]', TopState, () => ({ store: _UI })],
+  ['[data-hg-mtabs]', TeamTabs, (on) => ({ store: _UI, on })],
   ['[data-hg-foot]', Foot, (on) => ({ store: _UI, on })],
   ['[data-hg-head]', Head, (on) => ({ store: _UI, on })],
   ['[data-hg-attbar]', AttBar, (on) => ({ store: _UI, on })],

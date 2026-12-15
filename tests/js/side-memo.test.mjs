@@ -120,13 +120,12 @@ function runReset(src, paneDisplay) {
   const calls = [];
   const c = {
     _HG: { sid: 'A' },
-    _sub: { tabs: { __aibr__: { tick: 7 }, t1: {} }, order: ['__aibr__', 't1'], active: '__aibr__', manual: true },
+    _sub: { tabs: { __aibr__: {}, t1: {} }, order: ['__aibr__', 't1'], active: '__aibr__', manual: true },
     _subPaneEl: { style: { display: paneDisplay } }, _subTabsEl: {}, _subBodyEl: {},
     DocView: { beforeReset: (s) => calls.push(['beforeReset', s]) },
     V4Main: { subCloseAll: () => calls.push(['v4close']) },
     _subDirTickStop: () => calls.push(['tickStop']), set_dynEl: () => calls.push(['setDyn']),
     _subUserOpenMark: (s, v) => calls.push(['mark', s, v]),
-    clearInterval: () => calls.push(['clearInterval']),
     _subIsPseudo: isP,
   };
   Object.assign(c, M);
@@ -155,7 +154,9 @@ test('清场前把这个会话的侧边记下来；清场后「切回来恢复�
   assert.equal(a.out.pane, 'none');
   assert.equal(a.out.bodyHtml, '');
   assert.ok(a.calls.some((x) => x[0] === 'beforeReset'));
-  assert.ok(a.calls.some((x) => x[0] === 'clearInterval'));
+  // 清场要停的只有两样：目录秒表、子窗格的订阅连接（tab 上没有秒表——窗格里的内容由会话流画，随订阅一起停）
+  assert.ok(a.calls.some((x) => x[0] === 'tickStop'));
+  assert.ok(a.calls.some((x) => x[0] === 'v4close'));
 
   // 窗格关着切走（用户亲手收的）：记成关着 → 切回来不弹（a638 仍然成立）
   const b = runReset(SUB, 'none');
@@ -167,6 +168,10 @@ test('清场前把这个会话的侧边记下来；清场后「切回来恢复�
   const noMark = SUB.replace('    if (_sid) _subUserOpenMark(_sid, _memo.open);\n', '');
   assert.notEqual(noMark, SUB);
   assert.equal(runReset(noMark, 'flex').calls.some((x) => x[0] === 'mark'), false);
+  // 对照（变异）③：清场不停目录秒表 → 上面那条断言在这一份上报出来
+  const noStop = SUB.replace('    _subDirTickStop();\n    // 清场期间置位', '    // 清场期间置位');
+  assert.notEqual(noStop, SUB);
+  assert.equal(runReset(noStop, 'flex').calls.some((x) => x[0] === 'tickStop'), false);
   // 对照（变异）②：快照不看窗格（恒当关着）
   const blind = SUB.replace("!!(_subPaneEl && _subPaneEl.style.display !== 'none'),\n                                      _subIsPseudo)",
                             'false, _subIsPseudo)');

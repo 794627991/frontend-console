@@ -38,8 +38,9 @@ function sessRig(src, signal) {
   const paints = [];
   const HG = { sid: 's1', sessions: [] };
   const api = run(block(src, headOf(src, 'let _sessReqHome = guard();', 'const _sessReq = guard();')), {
-    guard, _HG: HG, fetch: fx.fetch, renderList: () => { paints.push(1); },
-    _hgSessConn: () => 'conn', renderSideStatus() {},
+    // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：对一次成员 tab 条
+    guard, _HG: HG, fetch: fx.fetch, teamPaint: () => { paints.push(1); }, harnessTitle() {},
+    _hgSessConn: () => 'conn',
     // 排队条的合帧量高出在 renderQueue，这段只取 refreshSessions：给个空槽
     rafSlot: () => ({ ask() {}, cancel() {} }),
   }, 'return { refresh: refreshSessions, bind: typeof _hgSessBind === "function" ? _hgSessBind : () => {} };');
@@ -47,7 +48,7 @@ function sessRig(src, signal) {
   return { ...api, fx, HG, paints };
 }
 
-test('会话列表：面板关了之后在途的那一拍才回来——不落列表、不重画', async () => {
+test('会话列表：面板关了之后在途的那一拍才回来——不落列表、落地后的那一步也不做', async () => {
   const ac = new AbortController();
   const r = sessRig(SESS, ac.signal);
   const p = r.refresh();
@@ -55,7 +56,7 @@ test('会话列表：面板关了之后在途的那一拍才回来——不落�
   await r.fx.reply(0, LIST);
   await p; await tick();
   assert.deepEqual(r.HG.sessions, [], '关了之后回来的列表没有落进状态');
-  assert.equal(r.paints.length, 0, '也没有重画');
+  assert.equal(r.paints.length, 0, '落地后的那一步也没做');
 });
 
 test('会话列表：轮询叫来的那一拍过期了——不动界面；各处自己发起的（不带 live）照常落地', async () => {

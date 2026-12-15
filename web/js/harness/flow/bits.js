@@ -3,7 +3,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ICO16 } from "../../core/icons.js";
 import { interval } from "../../core/timers.js";
-import { oneLine } from "./text.js";
+import { clipChars, oneLine, teamNoteLine } from "./text.js";
 const FlowCtx = createContext(null);
 const useFlow = () => useContext(FlowCtx);
 function usePress() {
@@ -47,9 +47,12 @@ const MarkRow = memo(function MarkRow2({ row }) {
   } else if (k === "model_switched") {
     icon = "next";
     text = "已切换模型" + (raw ? " · " + oneLine(raw, 80) : "");
+  } else if (k === "sysnote" && row.skind === "team-note") {
+    icon = "users";
+    text = teamNoteLine(raw);
   }
   if (!icon) return null;
-  return /* @__PURE__ */ jsxs("div", { className: "fl-mark" + cls, "data-row": "r" + row.rowId, title: raw.slice(0, 2e3), children: [
+  return /* @__PURE__ */ jsxs("div", { className: "fl-mark" + cls, "data-row": "r" + row.rowId, title: clipChars(raw, 8e3), children: [
     /* @__PURE__ */ jsx(Icon, { n: icon }),
     /* @__PURE__ */ jsx("span", { children: text })
   ] });

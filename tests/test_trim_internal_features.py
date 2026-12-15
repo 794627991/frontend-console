@@ -210,7 +210,7 @@ def test_frontend_core_knows_no_optional_module():
                                          "function mountSideExtras(wrap)")),
             ("harness/main.js", hmain, ('<div class="hg-side-extras" data-hg-side-extras></div>',
                                         "mountSideExtras(_hgWrap);")),
-            ("harness/chatctl.js", chatctl, ("function registerSkillZh(map)", "newChat, registerSkillZh, renderList")),
+            ("harness/chatctl.js", chatctl, ("function registerSkillZh(map)", "newChat, registerSkillZh };")),
             ("sys/settings.js", settings, ("export function addFaqItem(text)",
                                            "${_faqItems.map(t => t + '<br>').join('')}"))):
         for m in must:

@@ -119,6 +119,8 @@ test('对照（变异）：切走了会话也回滚——眼前那个会话的�
 
 function queueSyncRig(src) {
   const fns = cut(src, '  const _qSyncReq = guard();', '\n') + '\n' +
+              cut(src, '  function setQueue(key, list) {', '\n  }\n') + '\n' +   // 对账只经它换引用：画排队的组件靠引用认变化
+              cut(src, '  function queueOf(key) {', '}\n') + '\n' +             // 对账读旧账本只经读口
               cut(src, '  function _hgQueueSync() {', '\n  }\n');
   const fx = fakeFetch();
   let rendered = 0;
@@ -136,16 +138,20 @@ function queueSyncRig(src) {
 test('排队对账：连着两次，前一次迟到——队列是后一次对回来的，不重渲', async () => {
   const r = queueSyncRig(readWeb('harness/sessions.js'));
   r.HG.queues.s1 = [{ id: 'a', text: '甲' }];
+  const before = r.HG.queues;
   r.sync(); r.sync();
   await r.fx.reply(1, { ok: true, queue: [{ id: 'b', text: '乙' }] });
   assert.equal(r.queue(), 'b');
   assert.equal(r.rendered(), 1);
+  assert.notEqual(r.HG.queues, before, '对上了不一样的：排队的桶换了一份（引用变了，画它的组件才知道）');
+  const after = r.HG.queues;
   await r.fx.reply(0, { ok: true, queue: [{ id: 'c', text: '丙' }] });
   assert.equal(r.queue(), 'b', '前一次迟到：队列没被改回去');
   assert.equal(r.rendered(), 1, '前一次迟到：没有再重渲');
+  assert.equal(r.HG.queues, after, '前一次迟到：桶也没被换');
 });
 
-test('排队对账：在途时切到别的会话，回来不动；前后一致不重渲', async () => {
+test('排队对账：在途时切到别的会话，回来不动；前后一致不重渲、桶不换', async () => {
   const r = queueSyncRig(readWeb('harness/sessions.js'));
   r.HG.queues.s1 = [{ id: 'a', text: '甲' }];
   r.sync();
@@ -156,9 +162,11 @@ test('排队对账：在途时切到别的会话，回来不动；前后一致�
   assert.equal(r.rendered(), 0);
   r.sync();
   r.HG.queues.s2 = [{ id: 'z', text: '子' }];
+  const same = r.HG.queues;
   await r.fx.reply(1, { ok: true, queue: [{ id: 'z', text: '子' }] });
   assert.equal(r.queue(), 'z');
   assert.equal(r.rendered(), 0, '前后一致：不重渲');
+  assert.equal(r.HG.queues, same, '前后一致：桶不换');
 });
 
 // ---- 子代理注册表取回（harness/registry.js）：同步在途时切会话、或者又同步了一次 ----
@@ -243,95 +251,101 @@ test('对照（变异）：注册表取回不认过期——前一次迟到把�
   assert.equal(older && older.tidMap.旧, '旧', '变异体：被取代的那一次把旧注册表交了出去');
 });
 
-// ---- 团队面板轮询（harness/teampanel.js）：拉取在途时面板被清掉又重建、或者切了会话 ----
+// ---- 任务管理面板的轮询（harness/teampanel.js）：真轮询器（core/poll.js）配 _poll(live)。
+// 在途不叠、停了即作废归轮询器；_poll 只认两样——这一拍还作不作数（live）、等待期间有没有切走会话 ----
 
-function teamPollRig(src) {
-  const fns = cut(src, 'function _stopPoll() {', '\n}\n') + '\n' + cut(src, 'async function _poll() {', '\n}\n');
+const { poller } = await web('core/poll.js');
+const { createStore } = await web('core/store.js');
+const { mergeOverview } = await web('harness/teampane/model.js');
+
+function teamPollRig(t, src) {
+  const fns = cut(src, 'function _stopPoll() {', '\n}\n') + '\n' + cut(src, 'function _startPoll() {', '\n}\n') + '\n' +
+              cut(src, 'async function _poll(live) {', '\n}\n');
   const fx = fakeFetch();                          // 每一次拉取，由测试决定谁先回来
-  const T = { root: 'r1', sc: {}, data: null, errAt: 0, errText: '', inflight: false, autoOff: {} };
-  T.pollReq = guard();
+  const T = { root: 'r1', ac: null, poll: null, react: null, sc: null, el: {}, reopen: false, autoOff: {}, tx: 0, ty: 0, touched: false };
   const HG = { sid: 's1' };
-  let rendered = 0, painted = 0;
+  const teamStore = createStore({ data: null, errAt: 0, errText: '' });
+  const viewStore = createStore({ scale: 1, layout: 'tree' });
+  let painted = 0;
   const api = run(fns, {
-    _T: T, _HG: HG, fetch: fx.fetch, POLL_TIMEOUT_MS: 5000, AbortSignal, _SUB_TEAM: 'team',
-    _render: () => { rendered++; }, teamPaint: () => { painted++; },
-    _paneShown: () => false, _sub: { active: '', resetting: false }, _subPaneEl: null,
-    _teamStopDrag() {}, clearInterval() {}, setTimeout: (fn) => { fn(); return 0; },
-  }, 'return { poll: () => _poll(), stop: () => _stopPoll() };');
-  return { fx, T, HG, rendered: () => rendered, painted: () => painted, poll: () => api.poll(), stop: () => api.stop() };
+    _T: T, _HG: HG, fetch: fx.fetch, POLL_MS: 1e9, POLL_TIMEOUT_MS: 1e9, poller,   // 间隔与超时给得很大：每一拍都由测试叫
+    teamStore, viewStore, mergeOverview, teamPaint: () => { painted++; },
+    _paneShown: () => true, _sub: { active: '', resetting: false }, _subPaneEl: null, _SUB_TEAM: '__team__',
+    document: { hidden: false }, timeout: (fn) => { fn(); return 0; },
+  }, 'return { start: () => { if (!_T.ac) _T.ac = new AbortController(); _startPoll(); }, stop: () => _stopPoll() };');
+  // 清理挂在测试上下文上：断言失败也会清，不然轮询器的定时器留在事件循环里、测试进程不退
+  t.after(() => { try { api.stop(); } catch (_) { /* 清理抛错也不能拦住后面停旧轮询器 */ } if (T.old) T.old.stop(); });
+  return { fx, T, HG, painted: () => painted, start: api.start, stop: api.stop,
+           data: () => teamStore.get().data, errAt: () => teamStore.get().errAt };
 }
 
-test('团队面板：拉取在途时面板被清掉又重建——旧面板那一次回来不碰新面板的状态', async () => {
-  const r = teamPollRig(readWeb('harness/teampanel.js'));
-  r.poll();                                        // 旧面板的一次拉取（在途）
-  r.stop();                                        // 面板被清掉
-  r.T.sc = {};                                     // 新面板
-  r.poll();                                        // 新面板的一次拉取（在途）
+test('任务管理面板：拉取在途时面板被清掉又重建——旧轮询器停了、旧面板那一次回来不碰新面板的状态', async (t) => {
+  const r = teamPollRig(t, readWeb('harness/teampanel.js'));
+  r.start();                                       // 旧面板的一次拉取（在途）
+  const old = r.T.poll, ac = r.T.ac;
+  r.stop();                                        // 面板被清掉：轮询停、这一代的销毁信号作废
+  old.poke();
+  assert.equal(r.fx.queue.length, 1, '清场时停了旧轮询器：之后叫它补拍也不发');
+  assert.equal(ac.signal.aborted, true, '清场时作废这一代的销毁信号：时钟、拖动、滚轮、尺寸观察全挂在它上面');
+  r.start();                                       // 新面板的一次拉取（在途）
   assert.equal(r.fx.queue.length, 2);
   await r.fx.reply(0, { ok: true, tag: '旧面板的数据' });
-  assert.equal(r.T.inflight, true, '旧面板那一次回来：没有把新面板的「在途」标记清掉');
-  assert.equal(r.T.data, null, '旧面板那一次回来：没有往新面板落旧数据');
-  assert.equal(r.rendered(), 0);
-  r.poll();                                        // 新面板那一次还在途：不叠发
-  assert.equal(r.fx.queue.length, 2, '「在途」标记没被清：不叠发');
+  assert.equal(r.data(), null, '旧面板那一次回来：没有往新面板落旧数据');
+  assert.equal(r.painted(), 0);
+  r.start();                                       // 新面板那一次还在途：不叠发
+  assert.equal(r.fx.queue.length, 2, '在途不叠');
   await r.fx.reply(1, { ok: true, tag: '新面板的数据' });
-  assert.equal(r.T.data.tag, '新面板的数据');
-  assert.equal(r.T.inflight, false);
-  assert.equal(r.rendered(), 1);
+  assert.equal(r.data().tag, '新面板的数据');
+  assert.equal(r.painted(), 1);
+  r.stop();
 });
 
-test('团队面板：清场后面板重建了、新面板还没来得及拉——旧面板那一次先回来也不落', async () => {
-  const r = teamPollRig(readWeb('harness/teampanel.js'));
-  r.poll();                                        // 旧面板的一次拉取（在途）
-  r.stop();                                        // 清场
-  r.T.sc = {};                                     // 面板重建了，新面板还没来得及拉
-  await r.fx.reply(0, { ok: true, tag: '旧面板的数据' });
-  assert.equal(r.T.data, null, '清场时已作废：旧面板的数据不落到新面板上');
-  assert.equal(r.rendered(), 0);
-});
-
-test('团队面板：等待期间切到别的会话——这份数据不落；没切走时照常落并重画', async () => {
-  const r = teamPollRig(readWeb('harness/teampanel.js'));
-  r.poll();
+test('任务管理面板：等待期间切到别的会话——这份数据不落；没切走时读失败记下出错时刻、照常重画', async (t) => {
+  const r = teamPollRig(t, readWeb('harness/teampanel.js'));
+  r.start();
   r.HG.sid = 's2';
   await r.fx.reply(0, { ok: true, tag: '上一个会话的' });
-  assert.equal(r.T.data, null, '切走了：不落');
-  assert.equal(r.rendered(), 0);
-  assert.equal(r.T.inflight, false);
-  r.poll();
+  assert.equal(r.data(), null, '切走了：不落');
+  assert.equal(r.painted(), 0);
+  r.start();                                       // 上一拍回来了：立刻补一拍
   await r.fx.fail(1, new Error('网络断了'));
-  assert.equal(r.T.data, null);
-  assert.notEqual(r.T.errAt, 0, '失败：记下出错时刻');
-  assert.equal(r.rendered(), 1, '失败：照常重画（画的是错误态）');
-  r.poll();
+  assert.equal(r.data(), null);
+  assert.notEqual(r.errAt(), 0, '失败：记下出错时刻');
+  assert.equal(r.painted(), 1, '失败：照常重画（画的是错误态）');
+  r.start();
   await r.fx.reply(2, { ok: true, tag: '新的' });
-  assert.equal(r.T.data.tag, '新的');
-  assert.equal(r.T.errAt, 0);
-});
-
-const TEAM_STALE = '  if (!_T.pollReq.live(my)) return;';
-const TEAM_REVOKE = '  _T.pollReq.revoke();';
-
-test('对照（变异）：团队面板不认「面板被重建过」——旧面板那一次回来清掉新面板的在途标记、落下旧数据', async () => {
-  const r = teamPollRig(mutant(readWeb('harness/teampanel.js'), TEAM_STALE, ''));
-  r.poll();
+  assert.equal(r.data().tag, '新的');
+  assert.equal(r.errAt(), 0);
   r.stop();
-  r.T.sc = {};
-  r.poll();
-  await r.fx.reply(0, { ok: true, tag: '旧面板的数据' });
-  assert.equal(r.T.inflight, false, '变异体：新面板那一次还在途，标记却被清了');
-  assert.equal(r.T.data && r.T.data.tag, '旧面板的数据', '变异体：旧数据落到了新面板上');
-  r.poll();
-  assert.equal(r.fx.queue.length, 3, '变异体：标记被清，又叠发了一次');
-  await r.fx.fail(2, new Error('收尾'));
-  await r.fx.fail(1, new Error('收尾'));
 });
 
-test('对照（变异）：清场时不去作废在途的那一次——新面板还没来得及拉，旧面板那一次先回来就把旧数据落上去', async () => {
-  const r = teamPollRig(mutant(readWeb('harness/teampanel.js'), TEAM_REVOKE, ''));
-  r.poll();                                        // 旧面板的一次拉取（在途）
-  r.stop();                                        // 清场
-  r.T.sc = {};                                     // 面板重建了，新面板还没来得及拉
+const TEAM_LIVE = '  if (!live() || _HG.sid !== sid) return;';
+const TEAM_AC = '  if (_T.ac) { _T.ac.abort(); _T.ac = null; }';
+
+test('对照（变异）：面板不认「这一拍已作废」——旧面板那一次回来把旧数据落到新面板上', async (t) => {
+  const r = teamPollRig(t, mutant(readWeb('harness/teampanel.js'), TEAM_LIVE, '  if (_HG.sid !== sid) return;'));
+  r.start();
+  r.stop();
+  r.start();
   await r.fx.reply(0, { ok: true, tag: '旧面板的数据' });
-  assert.equal(r.T.data && r.T.data.tag, '旧面板的数据', '变异体：清场没作废，旧数据落到了新面板上');
+  assert.equal(r.data() && r.data().tag, '旧面板的数据', '变异体：旧数据落到了新面板上');
+  await r.fx.fail(1, new Error('收尾'));
+  r.stop();
+});
+
+test('对照（变异）：面板不认「等待期间切走了」——别的会话的数据落到了眼前', async (t) => {
+  const r = teamPollRig(t, mutant(readWeb('harness/teampanel.js'), TEAM_LIVE, '  if (!live()) return;'));
+  r.start();
+  r.HG.sid = 's2';
+  await r.fx.reply(0, { ok: true, tag: '上一个会话的' });
+  assert.equal(r.data() && r.data().tag, '上一个会话的', '变异体：切走了还落');
+  r.stop();
+});
+
+test('对照（变异）：清场时不作废这一代的销毁信号——轮询、时钟、拖动、尺寸观察挂着的监听都不会停', async (t) => {
+  const r = teamPollRig(t, mutant(readWeb('harness/teampanel.js'), TEAM_AC, '  if (_T.ac) { _T.ac = null; }'));
+  r.start();
+  const ac = r.T.ac;
+  r.stop();
+  assert.equal(ac.signal.aborted, false, '变异体：销毁信号没作废，挂在它上面的监听都还活着');
 });

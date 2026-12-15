@@ -65,7 +65,8 @@ function _harnessClose(portId) {
   _HG.dirty = false; _HG.busy = false;
   _HG.actStart = 0; _HG.teamMember = false;   // 活动计时与成员置灰同理，不带去下一场
   _HG.teamBtn = null; _HG.mcpOn = null; _HG.narrow = 0;   // 团队开关按钮、MCP 状态、窄屏档同理
-  _HG.quote = null; _HG.memberTag = '';   // 引用属于输入草稿、成员说明属于刚关掉的那个会话，都不带去下一场
+  _HG.quote = null; _HG.memberTag = null;   // 引用属于输入草稿、成员说明属于刚关掉的那个会话，都不带去下一场
+  _HG.teamTabs = []; _HG.sideKw = '';   // 成员 tab 条等下一次列表刷新重算；搜索框随页面重建，上一次搜的字不筛下一次的列表
   _HG.agentModels = null;   // 模型缓存随 tab 销毁（重开 tab 重新拉）
   _HG.dyn = null; _HG.todos = null; _HG.agents = null;   // 面板派生态随 tab 销毁
   _HG.skills = null; _HG.models = null;   // 技能/模型映射下次进 tab 重新拉

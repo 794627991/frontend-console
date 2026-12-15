@@ -25,6 +25,7 @@ import io
 import json
 import os
 import sys
+import time
 import types
 
 import pytest
@@ -869,6 +870,21 @@ class _Stdin(object):
         pass
 
 
+class _BrokenStdin(_Stdin):
+    """管道断了的 stdin：写就抛，修好（broken 置回 False）之前一直抛。让真的 send_message 走它的「写失败」分支。"""
+
+    def __init__(self):
+        _Stdin.__init__(self)
+        self.broken = True
+        self.attempts = 0
+
+    def write(self, data):
+        self.attempts += 1
+        if self.broken:
+            raise OSError("broken pipe")
+        _Stdin.write(self, data)
+
+
 def _sendable(boot):
     s = _live(boot)
     stdin = _Stdin()
@@ -878,6 +894,15 @@ def _sendable(boot):
 
 def _kinds(s):
     return [e.get("kind") for e in s.log.store.snapshot()]
+
+
+def _last_turn_at(s):
+    started = [i for i, e in enumerate(s.log.store.snapshot()) if e.get("kind") == "turn_started"]
+    return started[-1]
+
+
+def _last_turn_id(s):
+    return s.log.store.snapshot()[_last_turn_at(s)].get("turn")
 
 
 def _last_turn_origin(s):
@@ -900,6 +925,12 @@ def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, mo
     ks = _kinds(s)
     assert "turn_started" in ks and "user_echo" not in ks
     assert "machine_turn" not in ks, "并回上一回合的标记已随「被叫醒的回合独立成段」退役"
+    # 不画气泡，但要留一行：回合开出来之后跟着一条系统提示，原文是这条通知（前端画成回合头下面的摘要）
+    evs = s.log.store.snapshot()
+    tid = _last_turn_id(s)
+    at = [i for i, e in enumerate(evs) if e.get("kind") == "sysnote" and e.get("turn") == tid]
+    assert [evs[i].get("text") for i in at] == [text], "系统提示一条、盖着刚开的那个回合号、原文是这条通知"
+    assert _last_turn_at(s) < at[0], "回合头在前"
     assert _last_turn_origin(s) == "team_notice"
     assert s.title == "" and boundaries == []
     assert s.busy is True, "机器消息同样占回合（否则并发发送会交叠写管道）"
@@ -909,7 +940,7 @@ def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, mo
 
 
 def test_user_message_still_makes_a_bubble_a_title_and_a_doc_boundary(boot, monkeypatch):
-    """对照：同一条发送路径，用户消息照旧。"""
+    """对照：同一条发送路径，用户消息照旧（也不发系统提示——那一行只给叫醒回合的团队通知）。"""
     _two_vendors(boot)
     s, _stdin = _sendable(boot)
     boundaries = []
@@ -953,6 +984,113 @@ def test_only_the_team_note_is_a_machine_message():
     assert not sm._is_machine_note("[审计] 本回合检测到:直改 300 行")
     assert not sm._is_machine_note("用户手打 [团队] 这不是前缀")
     assert not sm._is_machine_note("[团队]没有那个空格") and not sm._is_machine_note("")
+
+
+def _pumped(s, before, limit=3.0):
+    """泵是回合终结后 800 毫秒才跑的：等到它把排着的那条发出去、开了回合（或超时，让断言去报）。"""
+    deadline = time.time() + limit
+    while time.time() < deadline:
+        if any(e.get("kind") == "turn_started" for e in s.log.store.snapshot()[before:]):
+            break
+        time.sleep(0.01)
+    time.sleep(0.05)        # 让泵的收尾走完
+
+
+def _stdin_text(stdin):
+    return json.loads(b"".join(stdin.chunks).decode("utf-8"))["message"]["content"]
+
+
+def test_a_team_note_queued_while_the_lead_was_busy_is_still_a_team_turn_when_the_pump_sends_it(boot, monkeypatch):
+    """负责人正忙时排进收件箱的团队通知：账本里是正文（不带前缀），回合一终结由泵发出。
+    泵发出之前要补上团队通知的前缀——send_message 只按前缀认机器消息。不补的话成员的
+    回报被画成「用户说的」、回合来源记成用户输入，刷新后回放又不画。"""
+    _two_vendors(boot)
+    s, stdin = _sendable(boot)
+    boundaries = []
+    monkeypatch.setattr(s, "_doc_watch_boundary", lambda: boundaries.append(1))
+    s.busy = True                                   # 负责人正在回复：通知进收件箱排队
+    s.queue_machine("worker#1 完成了任务 task-1")
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], "账本里是正文"
+    s.busy = False                                  # 回合结束
+    before = len(s.log.store.snapshot())
+    s._queue_pump()
+    _pumped(s, before)
+    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
+    evs = s.log.store.snapshot()[before:]
+    watched = ("turn_started", "sysnote", "user_echo")
+    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "sysnote"], \
+        "开了一个回合、跟着一条系统提示；没有用户气泡"
+    assert _last_turn_origin(s) == "team_notice"
+    assert [e.get("text") for e in evs if e.get("kind") == "sysnote"] == [text], "系统提示的原文带着前缀"
+    assert _stdin_text(stdin) == text, "模型看到的也带着前缀"
+    assert s.title == "" and boundaries == [], "不定标题、不算用户回合的边界"
+    assert s._inbox == [], "发出去了就不在账本里"
+    s.busy = False
+    s._turn_end()                                   # 这个回合正式收尾（不收尾的话，下一条会并进它）
+    # 对照：同一段文字不带前缀、走同一条发送路径，是用户消息——上面「不是用户说的」靠的就是那个前缀
+    ok, _ = sm.HarnessSession.send_message(s, "worker#1 完成了任务 task-1")
+    assert ok and _kinds(s).count("user_echo") == 1 and _last_turn_origin(s) == "userInput", \
+        "不带前缀：画用户气泡、开一个来源是用户输入的回合"
+    s.busy = False
+
+
+def test_a_merged_note_that_starts_with_the_omitted_line_gets_the_prefix_too(boot):
+    """几条通知合并后超长，开头是「更早的团队动态已省略」：泵发出时照样补前缀
+    （补不补不能靠「开头像不像一条通知」来判断）。"""
+    _two_vendors(boot)
+    s, stdin = _sendable(boot)
+    s.queue_machine("早到的 " + "甲" * 2000)
+    s.queue_machine("晚到的 " + "乙" * 2000)
+    held = s._inbox_snapshot()[0]
+    assert len(held) == 1 and held[0]["text"].startswith(sm._NOTE_OMITTED), "合并成一条、丢掉了最早的那行"
+    before = len(s.log.store.snapshot())
+    s._queue_pump()
+    _pumped(s, before)
+    text = _stdin_text(stdin)
+    assert text.startswith(sm.TEAM_NOTE_PREFIX + sm._NOTE_OMITTED) and "乙" in text and "甲" not in text
+    assert _last_turn_origin(s) == "team_notice" and "user_echo" not in _kinds(s)
+    s.busy = False
+
+
+def test_a_queued_team_note_whose_send_fails_goes_back_as_plain_text_and_the_next_beat_prefixes_it(boot):
+    """泵发出的那一下写 stdin 失败（管道断）：真的 send_message 回滚占用，泵当场借着「进程还在」
+    再试一次，还是失败——条目回插账本（仍是正文，不带前缀）。管道修好之后下一拍再发，照样补前缀、
+    开的是团队回合。全程走真的 send_message，不用替身。回插的若不是正文（比如带了前缀），下一拍
+    就会补成两个前缀。"""
+    _two_vendors(boot)
+    s, _stdin = _sendable(boot)
+    stdin = _BrokenStdin()
+    s._proc = types.SimpleNamespace(stdin=stdin, poll=lambda: None, pid=4242)
+    s.busy = True
+    eid = s.queue_machine("worker#1 完成了任务 task-1")
+    s.busy = False
+    before = len(s.log.store.snapshot())
+    s._queue_pump()                                   # 第一拍：写出错
+    # 泵是 800 毫秒后才跑的。等它写了两回（当场借着进程还在重试过）并把条目放回账本——账本非空不能当信号：
+    # 条目一入队它就是非空的
+    deadline = time.time() + 3.0
+    while time.time() < deadline and (stdin.attempts < 2 or len(s._inbox) < 1):
+        time.sleep(0.01)
+    time.sleep(0.05)                                  # 让泵的收尾走完
+    assert stdin.attempts == 2, "当场借着进程还在重试了一次"
+    assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], \
+        "没发出去：原条目回插账本，仍是正文"
+    assert s._inbox[0]["id"] == eid, "回插的就是原来那一条"
+    watched = ("turn_started", "sysnote", "user_echo")
+    assert not [e for e in s.log.store.snapshot()[before:] if e.get("kind") in watched], \
+        "失败的那一拍没开回合、没发系统提示"
+    assert s.busy is False, "发送失败回滚占用"
+    stdin.broken = False                              # 管道修好了
+    before = len(s.log.store.snapshot())
+    s._queue_pump()                                   # 下一拍：写出去了
+    _pumped(s, before)
+    text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
+    assert _stdin_text(stdin) == text, "重发的那一下带着前缀（回插的是正文，所以只补一个）"
+    evs = s.log.store.snapshot()[before:]
+    assert [e.get("kind") for e in evs if e.get("kind") in watched] == ["turn_started", "sysnote"]
+    assert _last_turn_origin(s) == "team_notice"
+    assert s._inbox == []
+    s.busy = False
 
 
 # ---------------------------------------------------------------- 子代理模型面板接口

@@ -417,6 +417,83 @@ test('标题头：通知里没带可写的写「后台任务完成」；成员�
   assert.equal(model.noteSummary(''), '');
 });
 
+test('团队通知（成员的完成 / 汇报叫醒了这一回合）：并进这个回合、按原位单独成行，把前后的过程切成两段', () => {
+  // 用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」——它是哪个成员完成了什么，收着过程也要看得出这一回合是谁叫醒的
+  const a = NOW - HOUR;
+  const note = '[团队] worker#1 完成了任务 #3：登录模块改完了';
+  const us = model.buildUnits([head('t', 'team_notice', 'success', a), think('t', a + 10, '先看看它交的'),
+    tool('t', a + 12, 'Read', 'success', { input: { file_path: 'x' }, endedAt: a + 20 }),
+    R('', 'marker', a + 30, { mkind: 'sysnote', text: note, skind: 'team-note' }),
+    think('t', a + 40, '没问题'), tool('t', a + 45, 'Edit', 'success', { input: { file_path: 'y' }, endedAt: a + 50 }),
+    say('t', a + 60, '收到，我接着合')], {}, NOW);
+  assert.deepEqual(us.map((u) => u.key), ['t'], '并进它所在的那个回合，不成散段');
+  assert.deepEqual(kinds(us[0].items), ['work', 'mark', 'work', 'text'], '前一段过程、通知那一行、后一段过程、结论');
+  assert.deepEqual([us[0].items[1].type, us[0].items[1].solo, us[0].items[1].row.skind, us[0].items[1].row.text],
+    ['mark', true, 'team-note', note], '单独成一行：不进过程段、不随过程折叠');
+  assert.deepEqual([us[0].items[0].rows.length, us[0].items[2].rows.length], [2, 2], '前后各一段');
+  assert.ok(rising(us[0].rows.map((r) => r.rowId)), '行序不乱');
+  assert.equal(us[0].final.row.text, '收到，我接着合', '结论仍是最后一条正文，通知不算');
+  // 通知在回合的最前面 / 最后面：同样单独成行，不会多出空的过程段
+  const first = model.buildUnits([head('t', 'team_notice', 'success', a),
+    R('', 'marker', a + 10, { mkind: 'sysnote', text: note, skind: 'team-note' }), say('t', a + 20, '好')], {}, NOW);
+  assert.deepEqual(kinds(first[0].items), ['mark', 'text']);
+  const last = model.buildUnits([head('t', 'team_notice', 'success', a), think('t', a + 10, '想'),
+    R('', 'marker', a + 20, { mkind: 'sysnote', text: note, skind: 'team-note' })], {}, NOW);
+  assert.deepEqual(kinds(last[0].items), ['think', 'mark'], '通知前面只有一条思考：不套汇总头，直接画');
+  // 其余的系统提示（纯注入的）照旧不画；后台任务通知照旧挂到它叫醒的那个回合的标题上
+  const mixed = model.buildUnits([head('t', 'team_notice', 'success', a), user('t', a, 'x'),
+    R('', 'marker', a + 10, { mkind: 'sysnote', text: '纯注入的提示', skind: '' }),
+    R('', 'marker', a + 12, { mkind: 'sysnote', text: note, skind: 'team-note' }),
+    R('', 'marker', a + 14, { mkind: 'sysnote', text: '<task-notification>跑完</task-notification>', skind: 'task-notification' }),
+    head('t3', 'backgroundResult', 'running', a + 1000)], {}, NOW);
+  assert.deepEqual(mixed.map((u) => u.key), ['t', 't3'], '纯注入的不成段');
+  assert.deepEqual(mixed[0].rows.filter((r) => r.mkind === 'sysnote').map((r) => r.skind), ['team-note'], '只有团队通知留成行');
+  assert.equal(mixed[1].note, '<task-notification>跑完</task-notification>', '任务通知不画成行，挂在下一个回合上');
+  assert.equal(mixed[0].note, '', '团队通知不去挂回合的标题');
+});
+
+test('对照：团队通知不成行——两处各坏一处，收起过程就看不到是谁叫醒了这一回合', async () => {
+  const a = NOW - HOUR;
+  const rows = () => [head('t', 'team_notice', 'success', a), think('t', a + 10, '先看看它交的'), tool('t', a + 12, 'Read', 'success', {}),
+    R('', 'marker', a + 30, { mkind: 'sysnote', text: '[团队] worker#1 完成了任务 #3', skind: 'team-note' }),
+    say('t', a + 60, '收到')];
+  const noted = (u) => u.items.some((it) => it.row && it.row.skind === 'team-note');
+  assert.equal(noted(model.buildUnits(rows(), {}, NOW)[0]), true, '现状：那一行在');
+  // 装配时不给它单独成行：行还在单元里，只是落到了「其余标记不画」那条路上
+  const folded = await mutant('model', "(row.mkind === 'renew' || isCard(row) || isTeamNote(row))) {",
+    "(row.mkind === 'renew' || isCard(row))) {");
+  assert.deepEqual(kinds(folded.buildUnits(rows(), {}, NOW)[0].items), ['work', 'text'], '变异体：通知那一行没了');
+  // 分组时就不放行（修好之前的写法）：行根本没进回合
+  const dropped = await mutant('model', "if (!isCard(row) && !isDivider(row) && !isTeamNote(row)) continue;",
+    "if (!isCard(row) && !isDivider(row)) continue;");
+  const u = dropped.buildUnits(rows(), {}, NOW)[0];
+  assert.deepEqual([noted(u), u.rows.some((r) => r.skind === 'team-note')], [false, false], '变异体：通知那一行连回合都没进');
+});
+
+test('团队通知这一行写什么：「团队通知 · 摘要」——摘要是去掉前缀后的第一行，空白压成一行，超过 80 字截断', async () => {
+  assert.equal(text.teamNoteLine('[团队] worker#1 完成了任务 #3\n第二行不写'), '团队通知 · worker#1 完成了任务 #3');
+  assert.equal(text.teamNoteLine('[团队]\n审核：PASS'), '团队通知 · 审核：PASS', '前缀后面直接换行：摘要取下一行的文字');
+  assert.equal(text.teamNoteLine('[团队] \n  '), '团队通知', '前缀后面全是空白：只写「团队通知」');
+  assert.equal(text.teamNoteLine('[团队]   多个   空白\t和制表  '), '团队通知 · 多个 空白 和制表');
+  assert.equal(text.teamNoteLine('  [团队] 前面有空格'), '团队通知 · 前面有空格', '前导空白不算（后端认前缀时也不算）');
+  assert.equal(text.teamNoteLine('[团队] ' + '字'.repeat(85)), '团队通知 · ' + '字'.repeat(80) + '…', '超过 80 字截断');
+  assert.equal(text.teamNoteLine('[团队] ' + '字'.repeat(80)), '团队通知 · ' + '字'.repeat(80), '正好 80 个字不截');
+  assert.equal(text.teamNoteLine('没有前缀的第一行'), '团队通知 · 没有前缀的第一行', '前缀不在（回放的旧数据）：整段当摘要');
+  for (const x of ['', null, undefined, '[团队]', '[团队] \n  ', {}, 7, '[团队] ' + '长'.repeat(8000)]) {
+    assert.equal(typeof text.teamNoteLine(x), 'string', '脏输入与超长的不抛：' + String(x).slice(0, 12));
+  }
+  assert.equal(text.teamNoteLine('[团队] ' + '长'.repeat(8000)).length, '团队通知 · '.length + 81, '压到上限长度的也只写 80 字加省略号');
+  // 画的时候图标与文字：成员组图标、摘要一行，全文在悬浮里
+  assert.match(read('bits.jsx'), /else if \(k === 'sysnote' && row\.skind === 'team-note'\) \{ icon = 'users'; text = teamNoteLine\(raw\); \}/);
+  // 对照（变异）三处
+  const keepPrefix = await mutant('text', "/^\\s*\\[团队\\]\\s*/", "/^\\s*/");
+  assert.equal(keepPrefix.teamNoteLine('[团队] 完成了'), '团队通知 · [团队] 完成了', '变异体：前缀没去掉');
+  const allLines = await mutant('text', ".split(/\\r?\\n/)[0].replace(/\\s+/g, ' ').trim();\n  return '团队通知'", ".replace(/\\s+/g, ' ').trim();\n  return '团队通知'");
+  assert.equal(allLines.teamNoteLine('[团队] 第一行\n第二行'), '团队通知 · 第一行 第二行', '变异体：后面几行也写进来');
+  const noCut = await mutant('text', "sum.length > 80 ? sum.slice(0, 80) + '…' : sum", "sum");
+  assert.equal(noCut.teamNoteLine('[团队] ' + '字'.repeat(85)), '团队通知 · ' + '字'.repeat(85), '变异体：不截断');
+});
+
 test('对照：中断不并进回合，成了回合之间的一条散标记', async () => {
   const bad = await mutant('model', '        if (last) {', "        if (last && row.mkind !== 'interrupted') {");
   const a = NOW - HOUR;
@@ -955,27 +1032,26 @@ test('对照：去掉写能力排除，`find -delete` 被当成查阅藏进折�
   assert.equal(bad.isQuietTool('Bash', { command: 'find . -delete' }), true);
 });
 
-test('查阅判定只有一份口径：子代理窗格那一份（tools.js 的 _hgIsExplore）与会话流的 isQuietTool 对同一批样本逐一相等', async () => {
-  // 两份是各写各的（正则也是照着抄的，不是引用）：会话流的统计组与子代理窗格的实时 / 回放分组要认得同一些命令，
-  // 哪一边改了另一边没跟，分组就对不上。这里拿一批样本逐个对
-  const TOOLS = await web('harness/tools.js');
-  const cmds = ['rg -n UART0_TX driver/', 'cd x && git status', 'git diff', 'grep -rn "a > b" src/', 'find . -name x', 'find . -delete',
-    'ls > out.txt', 'ls 2> err.txt', 'cat a.txt | tee b.txt', 'python -c "print(1)"', 'node -e 1', 'sed -n 1,5p a.py', 'sed -i s/a/b/ f',
-    'git commit -m x', 'git add -A', 'rm -rf build', 'Get-ChildItem src', 'Get-Content a.log', 'Set-Content x y', '   ', ''];
-  const samples = [
-    ...['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoRead', 'LS', 'Edit', 'Write', 'Task', 'TodoWrite', 'Bash', 'PowerShell',
-      'mcp__codegraph__codegraph_explore', 'mcp__harness__ask_user', 'mcp__browser__navigate', '', undefined].map((n) => [n, {}]),
-    ...cmds.map((command) => ['Bash', { command }]),
-    ['PowerShell', { cmd: 'Get-ChildItem src' }], ['Bash', {}], ['Bash', null], ['Bash', { command: null }], [null, null],
-  ];
-  for (const [n, input] of samples) {
-    assert.equal(TOOLS._hgIsExplore(n, input), meta.isQuietTool(n, input), JSON.stringify([n, input]));
-  }
-  // 对照：窗格那一份漏掉一条写能力排除，对拍就报出来
-  const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/tools.js'), 'utf8');
-  const drifted = await loadSource(src.replace('if (_HG_EXP_WRITE_RE.test(cmd)) return false;', ''), 'harness/tools.js');
-  assert.notEqual(drifted._hgIsExplore('Bash', { command: 'find . -delete' }), meta.isQuietTool('Bash', { command: 'find . -delete' }),
-    '对照自己失效了：两边还是相等');
+test('查阅判定只有一份：全前端没有第二个模块自带一份（子代理窗格那一份随旧画法退役）', () => {
+  // 两份各写各的年头里，哪一边改了另一边没跟、分组就对不上。现在只有 flow/toolmeta.js 的 isQuietTool 一份；这里按那两条
+  // 正则（读命令表、写能力表）各取一小截字面，拦的是照着再抄一份
+  const READ_LIT = /sed\\s\+-n\|dir\|type\|select-string/;
+  const WRITE_LIT = /sed\\s+-i\|tee\|mv\|cp\|rm\|mkdir/;
+  const offenders = [];
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) { walk(p); continue; }
+      if (!/\.(js|jsx)$/.test(ent.name)) continue;
+      const src = fs.readFileSync(p, 'utf8');
+      if (READ_LIT.test(src) || WRITE_LIT.test(src)) offenders.push(path.relative(ROOT, p).replace(/\\/g, '/'));
+    }
+  };
+  walk(path.join(ROOT, 'web/js'));
+  assert.deepEqual(offenders, ['web/js/harness/flow/toolmeta.js']);
+  // 对照：判据自己会报——照着抄的那一行放进别的文本，就认出来；不相干的正则不认
+  assert.ok(READ_LIT.test('const r = /sed\\s+-n|dir|type|select-string/;'), '对照自己失效了：抄进来的正则没被认出来');
+  assert.ok(!READ_LIT.test('const r = /isQuiet|readonly/;'), '对照自己失效了：不相干的正则也被认成抄的');
 });
 
 test('统计组头按桶汇总，同一个目标读两遍只算一条', () => {

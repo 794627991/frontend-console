@@ -6,7 +6,8 @@ import { baseName, oneLine } from './text.js';
 // 连续的查阅行压成一个统计组，展开才见各行。shell 命令按「有没有写能力」判，排除清单必须齐——漏一条
 // 就会把 `find -delete`、输出重定向这类改盘的命令藏进折叠里；判不出来的一律不算查阅。重定向那条对引号
 // 里带「>」的搜索词会误判成写命令，方向是保守的（当普通行显示），可以接受。
-// tools.js 的 _hgIsExplore 是同一口径：改一处必须改另一处，否则实时与回放的分组对不上。
+// 这是全前端唯一的一份查阅判定：别的模块要用就 import 这里的，不许照着再写一份
+// （tests/js/flow-model.test.mjs 按那两条正则的字面拦回潮）。
 const SHELL_READ_RE =
   /\b(rg|grep|find|ls|cat|head|tail|wc|stat|pwd|which|readlink|tree|sed\s+-n|dir|type|select-string|get-content|get-childitem|get-location|get-item|gc|gci|sls)\b|(^|[;&]\s*)git\s+(status|log|show|diff)\b/i;
 const SHELL_WRITE_RE =

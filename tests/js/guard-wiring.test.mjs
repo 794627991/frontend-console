@@ -138,14 +138,15 @@ function sessionsRig(src) {
   const seg = cut(src, now ? '  let _sessReqHome = guard();' : '  const _sessReq = guard();', '\n  }\n');
   const fx = fakeFetch();
   const HG = { sid: '', connBySid: {} };
-  let rendered = 0;
+  let painted = 0;
   const refresh = run(seg, {
     _HG: HG, fetch: fx.fetch, _hgSessConn: () => ({}),
-    renderList: () => { rendered++; }, renderSideStatus() {}, guard,
+    // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：对一次成员 tab 条
+    harnessTitle() {}, teamPaint: () => { painted++; }, guard,
     // 排队条的合帧量高出在 renderQueue，这段只取 refreshSessions：给个空槽
     rafSlot: () => ({ ask() {}, cancel() {} }),
   }, 'return refreshSessions;');
-  return { refresh, fx, HG, rendered: () => rendered };
+  return { refresh, fx, HG, painted: () => painted };
 }
 
 const SESSIONS = 'js/harness/sessions.js';
@@ -157,11 +158,13 @@ test('会话列表：轮询与事件并发时，先发后到的旧列表不覆�
   await r.fx.reply(1, { ok: true, sessions: [{ sid: '新' }] });
   await fast;
   assert.equal(r.HG.sessions[0].sid, '新');
-  assert.equal(r.rendered(), 1, '只重画了一次');
+  assert.equal(r.painted(), 1, '落地之后只对了一次成员 tab 条');
+  const landed = r.HG.sessions;
   await r.fx.reply(0, { ok: true, sessions: [{ sid: '旧' }] });
   await slow;
   assert.equal(r.HG.sessions[0].sid, '新', '旧的那趟迟到：列表没被改回去');
-  assert.equal(r.rendered(), 1, '旧的那趟迟到：没有再重画');
+  assert.equal(r.painted(), 1, '旧的那趟迟到：没有再对一次');
+  assert.equal(r.HG.sessions, landed, '旧的那趟迟到：仓库里的那份没被换');
 });
 
 test('会话列表：请求失败什么都不动', async () => {
@@ -170,7 +173,7 @@ test('会话列表：请求失败什么都不动', async () => {
   await r.fx.fail(0, new Error('网络断了'));
   await p;
   assert.equal(r.HG.sessions, undefined);
-  assert.equal(r.rendered(), 0);
+  assert.equal(r.painted(), 0);
 });
 
 // ---- 日志全文搜索（editor/log-viewer.js）：首扫 G 级文件要数秒，换词重搜不能取消请求 ----
@@ -462,7 +465,7 @@ test('对照（变异）：会话列表不认过期——旧列表盖掉新列�
   await r.fx.reply(0, { ok: true, sessions: [{ sid: '旧' }] });
   await slow;
   assert.equal(r.HG.sessions[0].sid, '旧', '变异体：旧的那趟迟到把列表改了回去');
-  assert.equal(r.rendered(), 2, '变异体：多重画了一次');
+  assert.equal(r.painted(), 2, '变异体：多对了一次');
 });
 
 const LOG_STALE = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词、排除框改了串，但没回车';

@@ -17,9 +17,6 @@
  "src/harness/routes.py": {
   "harness_v4_stream": 266
  },
- "src/harness/session.py": {
-  "HarnessSession/send_message": 210
- },
  "src/harness/subagent_projection.py": {
   "project": 323
  },
@@ -64,7 +61,7 @@
   "_tabOverflowInit": 741
  },
  "web/js/core/util.js": {
-  "_hgFadeSb": 205
+  "_hgFadeSb": 201
  },
  "web/js/doc/view/docx.js": {
   "createDocxInstance": 282
@@ -99,7 +96,7 @@
   "_scopeRow": 491
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 1308
+  "buildClaudeHarnessTab": 1169
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

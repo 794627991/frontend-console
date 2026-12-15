@@ -464,8 +464,10 @@ NODE_TEST_FILES = [
     # 点按退格与正负号不看光标；接线段配假输入框真跑
     "tests/js/bit-calc-hex.test.mjs",
     # 2026-12-07 用户令「三角色不要，完全升级成 Agent Teams」：任务管理面板与标题行成员
-    # tab 条的视图模型（纯函数 + 变异对照），分屏伪 tab 的四个接缝、左栏不列成员、
-    # 切会话即刷、团队开关的确认与 force、轮询只在看得见时发；画布的拖或点配真的拖动器真跑
+    # tab 条的视图模型（纯函数 + 变异对照；合并 overview 时没变的块沿用上一拍的引用），
+    # 分屏伪 tab 的四个接缝、左栏不列成员、切会话即刷、团队开关的确认与 force、轮询与
+    # 面板销毁真跑、画布的拖或点配真的拖动器真跑；面板组件对着恶意样本渲染成 HTML 串，
+    # 守「后端来的值一律当文本画」
     "tests/js/team-panel.test.mjs",
     # 团队编队：岗位表编辑器的行视图、保存前的检查、收集（纯函数 + 变异对照），渲染层的
     # 转义逐处盯；读编队 → 编辑 → 保存、取消不写、打字不重画的接线读源码钉住
@@ -474,6 +476,9 @@ NODE_TEST_FILES = [
     # 消息流里的两行（纯函数 + 变异对照）；投影行 → 会话流的卡片 / 消息行 → entries → 渲染、点击委托、
     # 发送分流的次序读源码钉住
     "tests/js/team-direct.test.mjs",
+    # 会话列表侧栏：分组、搜索、折叠的键（纯函数 + 变异对照），列表与搜索框对着样本渲染
+    # （后端来的值当文本画），删除 / 重命名两个动作真跑，点击之后的接线与关对话页时的状态复位钉住
+    "tests/js/side-list.test.mjs",
     # a734 审计整改：子代理模型面板问后端「按哪一家方案算」——还没发消息的新会话按它在
     # 模型菜单里预选的方案（纯函数真跑 + 变异对照；入口接线读源码钉住）
     "tests/js/subagent-panel.test.mjs",
@@ -816,7 +821,7 @@ def test_dead_guards_check_blocks_regression_and_spares_let(tmp_path):
     assert base.returncode == 0, "沙箱基线不该红：" + base.stdout + base.stderr
 
     # 1) 注入两条死守卫：esc（function）+ ICO16（const）
-    target = sb / "web" / "js" / "harness" / "subblk.js"
+    target = sb / "web" / "js" / "harness" / "subpane.js"
     orig = target.read_text(encoding="utf-8")
     target.write_text(
         orig + "\nfunction _dgProbeDead() { return (typeof esc === 'function') && !ICO16; }\n",

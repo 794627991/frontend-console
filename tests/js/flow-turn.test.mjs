@@ -650,7 +650,54 @@ test('分割线：上下文压缩、用户叫停、切换模型各是一行「�
   for (const mkind of ['exit', 'sysnote', 'warn', '以后新加的']) {
     assert.equal(line({ mkind, text: 'x' }), '', mkind + '：不画');
   }
-  // 对照：叫停把原文拼上去 / 名单之外也画
+  // 团队通知（成员的完成 / 汇报叫醒了这一回合）：画一行摘要——图标是 users，文字「团队通知 · 第一行」，悬停里是全文
+  const note = (mod) => line({ mkind: 'sysnote', skind: 'team-note', text: '[团队] worker#1 完成了任务 task-1\n还有下文' }, mod);
+  const { ICO16 } = await web('core/icons.js');
+  const noteHtml = draw(world([]).ctx, bits.MarkRow, { row: R('', 'marker', T0, { mkind: 'sysnote', skind: 'team-note', text: '[团队] x' }) });
+  assert.ok(noteHtml.includes(ICO16.users), '图标是图标库的 users（单色 SVG）');
+  assert.match(note(), /^<div class="fl-mark" data-row="r\d+" title="\[团队\] worker#1 完成了任务 task-1\n还有下文"><span>团队通知 · worker#1 完成了任务 task-1<\/span><\/div>$/,
+    '文字是「团队通知 · 第一行」（前缀去掉）；悬停里是全文');
+  // 悬浮里的全文最多 8000 字（与后端事件的截断一致；几条合并后最长 3000 字）
+  const longNote = line({ mkind: 'sysnote', skind: 'team-note', text: '长'.repeat(9000) });
+  assert.equal(/title="([^"]*)"/.exec(longNote)[1].length, 8000, '悬浮全文截到 8000 字');
+  // skind 不是 team-note 的系统提示行不画（其余纯注入提示行前端不画）
+  assert.equal(line({ mkind: 'sysnote', skind: 'skill-doc', text: '[团队] x' }), '');
+  assert.equal(line({ mkind: 'sysnote', text: '[团队] x' }), '', '没标 skind 的也不画');
+  // 对照：这一种也不画；图标不是 users
+  const gone = await mutantOf('harness/flow/bits.js', 'else if (k === "sysnote" && row.skind === "team-note") {', 'else if (false) {');
+  assert.equal(note(gone), '', '对照自己失效了：团队通知行照样画');
+  const otherIcon = await mutantOf('harness/flow/bits.js', 'row.skind === "team-note") {\n    icon = "users";',
+    'row.skind === "team-note") {\n    icon = "next";');
+  assert.equal(draw(world([]).ctx, otherIcon.MarkRow, { row: R('', 'marker', T0, { mkind: 'sysnote', skind: 'team-note', text: '[团队] x' }) })
+    .includes(ICO16.users), false, '对照自己失效了：图标还是 users');
+  // 悬浮全文的截断按字符算（clipChars），不按码元：边界正好落在一个占两个码元的字符中间时，按码元切会剩
+  // 半个字符（悬空的高代理），悬浮尾部显示成替换符；后端的事件截断按的就是字符，两端同口径
+  const { clipChars } = await web('harness/flow/text.js');
+  const wide = '\u{1F600}';
+  assert.equal(clipChars('a' + wide + 'b', 3), 'a' + wide + 'b', '字符数没超：原样');
+  assert.equal(clipChars('a' + wide + 'b', 2), 'a' + wide, '截到第 2 个字符：那个占两个码元的整个留着');
+  assert.equal(clipChars('a' + wide + 'b', 1), 'a', '截到第 1 个字符：不带上半个');
+  assert.equal(clipChars(null, 5), '');
+  assert.equal(clipChars('ab', 5), 'ab');
+  const isHighSurrogate = (c) => { const u = c.charCodeAt(0); return u >= 0xD800 && u <= 0xDBFF; };
+  const titleOf = (html) => /title="([^"]*)"/.exec(html)[1];
+  const edgeRow = { mkind: 'sysnote', skind: 'team-note', text: 'x'.repeat(7999) + wide + 'y' };    // 8001 个字符、8002 个码元
+  const title = titleOf(line(edgeRow));
+  assert.equal(Array.from(title).length, 8000, '悬浮全文是 8000 个字符');
+  assert.equal(title.endsWith(wide) && !title.includes('y'), true, '第 8000 个字符是那个宽字符，整个留着');
+  assert.equal(isHighSurrogate(title.charAt(title.length - 1)), false, '末尾不是悬空的高代理');
+  assert.equal(title.includes('\uFFFD'), false, '没有替换符');
+  // 对照：换回按码元截——同一个样本在第 8000 个码元处切出半个字符（产物里 esbuild 把 8000 写成 8e3）
+  const unitCut = await mutantOf('harness/flow/bits.js', 'title: clipChars(raw, 8e3)', 'title: raw.slice(0, 8e3)');
+  const badTitle = titleOf(line(edgeRow, unitCut));
+  assert.equal(badTitle.length, 8000, '变异体：按码元截出来 8000 个码元');
+  const tail = badTitle.charAt(badTitle.length - 1);
+  assert.equal(isHighSurrogate(tail) || tail === '\uFFFD', true,
+    '对照自己失效了：按码元截也没有切出半个字符');
+  // 对照：截断不看字符边界（直接按码元取）——clipChars 自己的行为用例
+  const naive = await mutantOf('harness/flow/text.js', 'return chars.length <= n ? s : chars.slice(0, n).join(\'\');',
+    'return s.slice(0, n);');
+  assert.equal(naive.clipChars('a' + wide + 'b', 2), 'a' + wide.charAt(0), '变异体：切出了半个字符');
   const leak = await mutantOf('harness/flow/bits.js', 'text = "已停止";', 'text = "已停止 " + raw;');
   assert.ok(line({ mkind: 'interrupted', text: '已中断回复' }, leak).includes('<span>已停止 已中断回复</span>'), '对照自己失效了：拼了原文');
   const any = await mutantOf('harness/flow/bits.js', 'if (!icon) return null;', 'if (!icon) icon = "next";');
