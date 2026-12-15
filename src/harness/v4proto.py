@@ -328,8 +328,7 @@ def turn_preview(text):
 def turn_index(rows):
     """全量投影里有提问的回合，按行序——导轨画刻度用。前端手里只有尾部一窗，窗口之外的回合只能由服务端给；
     导轨不能把全量行都拉进展示模型（全量在手里时，会话进行中每来一条增量都要过一遍全部的行）。
-    每项：t 回合号、f 这一回合的第一行、u 开口那条提问的行号、x 它的开头（只有附件没有字的提问留空）、
-    n 这一回合在全量里有多少行（导轨按它定刻度的长短）。
+    每项：t 回合号、f 这一回合的第一行、u 开口那条提问的行号、x 它的开头（只有附件没有字的提问留空）。
     与前端的展示模型同一规则：同一个回合号的行算一个回合，中间隔着别的回合也是；没有回合号的行不另起回合；
     一个回合里的第二条提问（进行中续话）不另列。"""
     msgs = {}
@@ -347,9 +346,8 @@ def turn_index(rows):
             continue
         if tid not in at:
             at[tid] = len(out)
-            out.append({"t": tid, "f": r["rowId"], "u": 0, "x": "", "n": 0})
+            out.append({"t": tid, "f": r["rowId"], "u": 0, "x": ""})
         it = out[at[tid]]
-        it["n"] += 1
         if not it["u"] and r.get("kind") == "user_input":
             it["u"] = r["rowId"]
             it["x"] = turn_preview(r.get("text"))

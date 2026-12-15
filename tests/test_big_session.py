@@ -109,6 +109,7 @@ def test_snapshot_carries_the_turn_list_the_rail_needs(built):
     assert all(t["f"] <= t["u"] for t in turns), "提问排在回合第一行的后面或就是它"
     assert all(whole[t["u"] - 1]["kind"] == "user_input" and whole[t["u"] - 1]["turnId"] == t["t"] for t in turns)
     assert all(len(t["x"]) <= 161 and "\n" not in t["x"] for t in turns), "预览压成一行、不超过 160 字（太长加省略号）"
+    assert all(sorted(t) == ["f", "t", "u", "x"] for t in turns), "每项只有四个字段：刻度大小统一，不带行数"
     assert not any(t["x"].startswith("This session is being continued") for t in turns), "续接的总结不是提问"
     head = built.cold.snapshot_wire(tail_turns=0, last_rows=60)
     assert (len(head["rows"]), head["turns"]) == (60, turns), "只给尾部一窗的快照带的也是全量的清单"

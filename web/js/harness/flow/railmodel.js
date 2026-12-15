@@ -2,9 +2,9 @@
 //
 // 用户对导轨只有一个要求（用户拍板「我只有一个要求，跳转准确就行，怎么做你看着办」）：点一枚刻度，那个回合的顶边
 // 落在视口顶上；最后一轮是贴底（用户要求「点导轨点到底部就到底部，点到中间就到中间」）。
-// 刻度一枚挨一枚均匀排，不按像素比例（用户定调「回退最开始的均匀轨最美观」）；长短按回合的行数分三档，整条轨看过去
-// 是起伏的轮廓，一眼看得出哪儿有大回合。装不下时轨自己在轨内滚：不露滚动条、不出翻页钮（用户令「还有滚动条，但是
-// 导轨本身滚动不了！」「向上的箭头也巨丑！」「如果会话太长，导致导轨显示不全，那我希望能滚动翻，但是隐藏滚动条」）。
+// 刻度一枚挨一枚均匀排，不按像素比例（用户定调「回退最开始的均匀轨最美观」）；刻度的大小统一（用户令「太丑了，
+// 还不如开始的一样的大小」）。装不下时轨自己在轨内滚：不露滚动条、不出翻页钮（用户令「还有滚动条，但是导轨本身
+// 滚动不了！」「向上的箭头也巨丑！」「如果会话太长，导致导轨显示不全，那我希望能滚动翻，但是隐藏滚动条」）。
 // 高亮的那一枚只在冒出可见范围时才滚进来：每次提交都把它拽回正中的话，用户在轨上翻一下就被拽回去。
 //
 // 刻度不从页面上找、也不要求全部历史都在手里。页面上只挂着视口附近的回合，照页面找的话屏外的回合没有刻度；
@@ -21,31 +21,22 @@ export const JUMP_STALL_MS = 1500;     // 没进展这么久才放手
 export const JUMP_MAX_MS = 20000;      // 绝对上限：一直有进展也不校准过这么久
 export const FETCH_TRIES = 3;          // 点了窗口之外的那一枚：为它往前取页最多发起这么多次
 export const RAIL_EDGE_PX = 20;        // 高亮的那一枚离刻度区的头尾不到这么多，才把它滚进来（比渐隐的高度大）
-export const RAIL_DENSE = 60;          // 刻度多过这么多枚就排密一点
 
-/** 回合多大一枚：行数不少于 200 是 2、不少于 40 是 1、其余 0（画出来的长短按它分档）。 */
-export function tickGrade(n) {
-  return n >= 200 ? 2 : n >= 40 ? 1 : 0;
+/** 一枚刻度：key 回合号、at 这一回合第一行的行号、rowId 开口那条提问、text 悬停预览。 */
+export function tickOf(key, at, rowId, text) {
+  return { key, at, rowId, text: oneLine(String(text || ''), 160) };
 }
 
-/** 一枚刻度：key 回合号、at 这一回合第一行的行号、rowId 开口那条提问、text 悬停预览、rows 这一回合有多少行、
- *  grade 按行数分档。 */
-export function tickOf(key, at, rowId, text, rows) {
-  const n = rows || 0;
-  return { key, at, rowId, text: oneLine(String(text || ''), 160), rows: n, grade: tickGrade(n) };
-}
-
-/** 快照带来的回合清单（每项 t 回合号、f 第一行、u 提问行、x 预览、n 行数）→ 刻度，按行序。 */
+/** 快照带来的回合清单（每项 t 回合号、f 第一行、u 提问行、x 预览）→ 刻度，按行序。 */
 export function railTicks(turns) {
-  return (turns || []).map((t) => tickOf(t.t, t.f, t.u, t.x, t.n));
+  return (turns || []).map((t) => tickOf(t.t, t.f, t.u, t.x));
 }
 
-/** 两份刻度是不是一样的（逐项比）：订阅接口按引用比，没变就把原来那份还回去。行数只比档位：快照之后新开的回合
- *  会一直长，行数每变一次就重画导轨没有意义，长到换了一档才换。 */
+/** 两份刻度是不是一样的（逐项比）：订阅接口按引用比，没变就把原来那份还回去。 */
 export function sameTicks(a, b) {
   return a === b || (a.length === b.length && a.every((t, i) => {
     const o = b[i];
-    return o.key === t.key && o.at === t.at && o.rowId === t.rowId && o.text === t.text && o.grade === t.grade;
+    return o.key === t.key && o.at === t.at && o.rowId === t.rowId && o.text === t.text;
   }));
 }
 

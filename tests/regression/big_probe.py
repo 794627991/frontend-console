@@ -397,25 +397,25 @@ _DRIVE = r'''async function (CFG) {
                 name: projName ? projName.textContent : null, tag: !!around('[data-hg-membertag]'),
                 atts: !!around('.hg-atts'), quote: !!around('.hg-quote') };
 
-  // 导轨自己（判据见 _rail_self_problems）：没有翻页钮；刻度区的滚动条不露；刻度的长短分档照清单带的行数（这里自己
-  // 按「200 行以上最长、40 行以上次之」数一遍，与画出来的比）；刻度多时外壳带排密的类名；高亮那一枚在轨的可见范围里；
-  // 装不下时在轨上滚四下（最上面、三分之一、五分之四、最下面），每一下都停在自己滚到的地方——高亮没换就不许动轨的
-  // 滚动位置（每次提交都把高亮那枚拽回正中的话，轨等于翻不动）；两头渐隐的类名跟着滚动位置走。量完滚回原处
+  // 导轨自己（判据见 _rail_self_problems）：没有翻页钮；刻度区的滚动条不露（既不露原生条，也不挂全站的渐隐条——锚点上
+  // 不许有 .hg-fade-sb）；刻度大小统一：不带档位类名、画出来一样宽、都一样高、也没有排密的类名；高亮那一枚在轨的可见
+  // 范围里；装不下时在轨上滚四下（最上面、三分之一、五分之四、最下面），每一下都停在自己滚到的地方——高亮没换就不许
+  // 动轨的滚动位置（每次提交都把高亮那枚拽回正中的话，轨等于翻不动）；两头渐隐的类名跟着滚动位置走。量完滚回原处
   const railSelf = async (rail, list) => {
     const sc = rail && rail.querySelector('.fl-rail-scroll');
     if (!rail || !sc) return null;
     const items = Array.from(rail.querySelectorAll('.fl-rail-t'));
-    const count = (gradeDrawn) => {
-      const a = { 0: 0, 1: 0, 2: 0, x: 0 };
-      items.forEach((n, i) => { const g = gradeDrawn(n, i); a[g in a ? g : 'x']++; });
-      return a;
-    };
-    const gradeOf = (n) => (n >= 200 ? 2 : n >= 40 ? 1 : 0);
+    const sizeOf = (n) => { const i = n.querySelector('i'); const r = i ? i.getBoundingClientRect() : null; return r ? [Math.round(r.width), Math.round(r.height)] : null; };
+    const uniq = (a) => Array.from(new Set(a.map((x) => JSON.stringify(x))));
+    // 普通刻度一样大（9/2）；高亮的那一枚照旧略宽（15 像素，按钮内宽约 14）；只有这两种，没有按行数分出来的第三档
+    const plain = items.filter((n) => !n.classList.contains('act')).map(sizeOf).filter(Boolean);
+    const actEl = items.find((n) => n.classList.contains('act'));
     const out = { pg: rail.querySelectorAll('.fl-rail-pg').length, bar: getComputedStyle(sc).scrollbarWidth,
-                  over: sc.scrollHeight - sc.clientHeight, dense: /\bdense\b/.test(rail.className), dense_want: list.length > 60,
-                  grades: count((n) => (/\bd([0-2])\b/.exec(n.className) || [])[1]),
-                  grades_want: count((n, i) => String(gradeOf(((list[i] || {}).n || 0)))) };
-    out.grades_ok = JSON.stringify(out.grades) === JSON.stringify(out.grades_want);
+                  fade: rail.querySelectorAll('.hg-fade-sb').length, fade_host: sc.classList.contains('hg-fade-sb-host') || !!sc._hgFadeSb,
+                  over: sc.scrollHeight - sc.clientHeight, dense: /\bdense\b/.test(rail.className),
+                  graded: items.filter((n) => /\bd[0-2]\b/.test(n.className)).length,
+                  sizes: uniq(plain), act_size: actEl ? sizeOf(actEl) : null };
+    out.sizes_ok = out.sizes.length === 1 && out.sizes[0] === '[9,2]' && (!out.act_size || (out.act_size[0] > 9 && out.act_size[0] <= 15 && out.act_size[1] === 2));
     const actIn = () => {
       const a = rail.querySelector('.fl-rail-t.act');
       if (!a) return null;
@@ -2212,8 +2212,9 @@ def _rail_problems(sh, m):
 
 def _rail_self_problems(rs, rl):
     """导轨自己那一段的判据（rs 是 railSelf 报回来的对象；rl 是逐枚点那一段，取刻度的枚数），返回问题清单：
-    没有翻页钮；刻度区的滚动条不露；刻度的长短分档照清单带的行数；刻度多时外壳带排密的类名；高亮那一枚在轨的可见
-    范围里；刻度装不下时在轨上滚的每一下都停在自己滚到的地方、两头渐隐的类名跟着滚动位置走。"""
+    没有翻页钮；刻度区的滚动条不露（原生条与全站渐隐条都不许有）；刻度大小统一（不带档位类名、一样宽一样高、没有
+    排密的类名）；高亮那一枚在轨的可见范围里；刻度装不下时在轨上滚的每一下都停在自己滚到的地方、两头渐隐的类名
+    跟着滚动位置走。"""
     if not rs:
         return ["导轨自己那一段没跑（没量到刻度区）"]
     bad = []
@@ -2221,12 +2222,16 @@ def _rail_self_problems(rs, rl):
         bad.append("导轨上还有 %s 个翻页钮" % rs["pg"])
     if rs.get("bar") not in (None, "none"):
         bad.append("导轨刻度区的滚动条露着（scrollbar-width 是 %s）" % rs.get("bar"))
-    if rs.get("grades_ok") is not True:
-        bad.append("刻度的长短分档与回合清单的行数对不上：画出来 %s、照行数该是 %s" % (rs.get("grades"), rs.get("grades_want")))
+    if rs.get("fade") or rs.get("fade_host"):
+        bad.append("导轨刻度区挂上了全站的渐隐滚动条（导轨上不该有滚动条：条 %s 条、宿主标记 %s）" % (rs.get("fade"), rs.get("fade_host")))
+    if rs.get("graded"):
+        bad.append("导轨刻度带了档位类名（%s 枚 d0/d1/d2）：刻度大小要统一" % rs.get("graded"))
+    if rs.get("dense"):
+        bad.append("导轨外壳带「排密」的类名：刻度大小要统一，不排密")
+    if rs.get("sizes_ok") is not True:
+        bad.append("刻度画出来的大小不统一：普通刻度 %s、高亮 %s（普通该是 [9,2]，高亮略宽不超过 15）" % (rs.get("sizes"), rs.get("act_size")))
     if rs.get("act_in0") is False:
         bad.append("高亮的那一枚不在轨的可见范围里")
-    if rs.get("dense") != rs.get("dense_want"):
-        bad.append("导轨外壳%s「排密」的类名，刻度有 %s 枚，两头对不上" % ("带" if rs.get("dense") else "不带", rl.get("ticks")))
     steps = rs.get("steps") or []
     if (rs.get("over") or 0) > 4 and not steps:
         bad.append("轨里的刻度装不下（多出 %s 像素），在轨上滚动这一段没验到" % rs["over"])

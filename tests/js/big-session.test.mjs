@@ -122,7 +122,7 @@ const { viewMem, segOpen, histOpen } = await web('harness/flow/viewmem.js');
 const { agentLive } = await web('harness/flow/agtlive.js');
 const { buildUnits, newMemo } = await web('harness/flow/model.js');
 const { toMs } = await web('harness/flow/text.js');
-const { railActive, railTarget, tickGrade } = await web('harness/flow/railmodel.js');
+const { railActive, railTarget } = await web('harness/flow/railmodel.js');
 const { createSubShape } = await web('harness/flow/subshape.js');
 const { renderMd } = await web('harness/ask-md.js');
 
@@ -672,10 +672,10 @@ T('导轨的刻度：快照带的回合清单一项一枚、按行序，窗口�
     assert.deepEqual([rows[x.at - 1].turnId, rows[x.rowId - 1].kind], [x.key, 'user_input'], '行号指的就是投影里的那一行');
     const plain = oneLine(ask.text);
     assert.ok(x.text === plain || (plain.length > 160 && x.text === plain.slice(0, 160) + '…'), '预览是提问压成一行（太长截到 160 加省略号）');
-    const n = rows.filter((r) => r.turnId === x.key).length;          // 这里自己数：这个回合号在全量投影里有多少行
-    assert.deepEqual([x.rows, x.grade], [n, tickGrade(n)], '行数与按它分的档对着全量投影');
+    assert.deepEqual(Object.keys(x).sort(), ['at', 'key', 'rowId', 'text'], '刻度只有四个字段：大小统一，不按回合行数分档');
   }
-  assert.ok(ticks.some((x) => x.grade === 0) && ticks.some((x) => x.grade > 0), '这份会话里大回合与小回合都有：刻度分得出长短');
+  const lens = ticks.map((x) => rows.filter((r) => r.turnId === x.key).length);
+  assert.ok(Math.max(...lens) >= 40 && Math.min(...lens) < 40, '这份会话里大回合与小回合都有：刻度照样一样大（用户令「还不如开始的一样的大小」）');
   const units = m.get().units;
   // 一个回合的开头在不在手里：窗口常常正是从一个回合中间截断的，那个回合的后半截在手里、那一问不在
   const held = (x) => units.some((u) => u.turnId === x.key && u.rows.length && u.rows[0].rowId <= x.at);
@@ -753,8 +753,8 @@ T('会话接着往下走，新的一问补一枚刻度：记那个回合的第�
   add(headRow);
   assert.equal(m.ticks.get(), before, '只到了回合头');
   add(ask);
-  assert.deepEqual(m.ticks.get(), before.concat([{ key: 't-new', at: base + 1, rowId: base + 2, text: '接着做 第二行', rows: 2, grade: 0 }]),
-    '头与提问两行、最小的一档');
+  assert.deepEqual(m.ticks.get(), before.concat([{ key: 't-new', at: base + 1, rowId: base + 2, text: '接着做 第二行' }]),
+    '头与提问两行，补上的刻度与清单里的一样四个字段');
   add(Object.assign({}, ask, { rowId: base + 3, text: '进行中续话' }));
   assert.equal(m.ticks.get().length, before.length + 1, '一个回合里的第二条提问不另列');
 });

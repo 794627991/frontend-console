@@ -113,8 +113,8 @@ html:root .fl-col.fl-waiting > :is(.fl-vlist, .fl-vtail) { visibility: hidden; }
 
 /* ---- 回合导航轨：React 那一层自己画刻度（一回合一枚）。外壳是会话页的 .hg-rail（位置、尺寸、显隐在 base.css 与
    harness.css），这里只管往里面画的东西。刻度自己的类名不带旧导轨的那几个：容器上那条旧的点击委托认不出它们。
-   装不下时轨在自己的滚动区里滚：滚动条不露、两头渐隐（外壳带 more-up / more-dn）；刻度多时排密（外壳带 dense）。
-   长短按回合的行数分三档（d0 / d1 / d2），整条轨是起伏的轮廓 ---- */
+   装不下时轨在自己的滚动区里滚：滚动条不露、两头渐隐（外壳带 more-up / more-dn）；刻度的大小统一（用户令「太丑了，
+   还不如开始的一样的大小」）。 ---- */
 
 html:root .fl-rail-scroll {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
@@ -144,13 +144,10 @@ html:root .fl-rail-t i {
   background: color-mix(in srgb, var(--fg) 22%, transparent);
   transition: width .15s, height .15s, background-color .15s;
 }
-html:root .fl-rail-t.d1 i { width: 13px; }
-html:root .fl-rail-t.d2 i { width: 17px; }
 /* 悬停与等历史是琥珀橙（亮白暗主题不显眼），与高亮的蓝对比 */
-html:root .fl-rail-t:hover i { width: 20px; height: 3px; background: #ffb02e; }
+html:root .fl-rail-t:hover i { width: 17px; height: 3px; background: #ffb02e; }
 html:root .fl-rail-t.wait i { background: #ffb02e; }
-html:root .fl-rail-t.act i { width: 18px; background: var(--accent); }
-html:root .hg-rail.dense .fl-rail-t { height: 7px; padding: 1px 4px; }
+html:root .fl-rail-t.act i { width: 15px; background: var(--accent); }
 /* 顶部的「更早的 N 轮」 */
 html:root .fl-more {
   margin: 16px auto 0;
@@ -340,6 +337,7 @@ html:root .fl-atts {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: flex-end;
   gap: 8px;
 }
 /* 附件片：文件片是带图标的 pill；图片片是缩略图卡片（用户令「占位没有了，参考 zcode」——
@@ -358,36 +356,39 @@ html:root .fl-atts .hg-att-mini {
   max-width: 260px;
 }
 html:root .fl-atts .hg-att-mini:hover { background: var(--fl-chip); }
-/* 图片卡片：内缩一圈、圆角、悬停提亮半档；图以外什么都不占版面（文件名走 title 悬停看）。
-   尺寸由缩略图撑开、封顶 168×168——多图并排、大图也不撑爆消息列 */
+/* 图片本身圆角平铺：外面不套一圈底、不留 padding（用户令「zcode是全匹配的，不太边框！我们显示周围带边框的，不是平铺」）。
+   图以外什么都不占版面（文件名走 title 悬停看） */
 html:root .fl-atts .hg-att-pic {
-  padding: 4px;
+  padding: 0;
   border-radius: var(--fl-r-xl);
-  background: var(--fl-border-soft);
+  background: transparent;
   max-width: none;
+  overflow: hidden;
   cursor: zoom-in;
-  transition: background .12s;
+  transition: filter .12s;
 }
-html:root .fl-atts .hg-att-pic:hover { background: var(--fl-border); }
-/* 图标垫在缩略图下面：图加载失败就藏掉 img，露出相机图标，不出破图框 */
+html:root .fl-atts .hg-att-pic:hover { background: transparent; filter: brightness(1.08); }
+/* 尺寸统一：每张图都占同一个 168×168 的方框、object-fit: cover 裁切（用户令「zcode 都是统一大小」）。
+   原图再大（4K 截图）也只显示这 168 方框，CSS 写死宽高，不会出现超大的图。
+   宽高写死同时顶掉 harness.css 给输入区那张 20×20 小缩略图的 .hg-att-thumb 规则。
+   图标垫在缩略图下面：图加载失败就藏掉 img，露出相机图标，不出破图框 */
 html:root .fl-atts .hg-att-thumbw {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 60px;
-  min-height: 60px;
-  border-radius: var(--fl-r-lg);
+  width: 168px;
+  height: 168px;
+  border-radius: var(--fl-r-xl);
   overflow: hidden;
 }
 html:root .fl-atts .hg-att-thumbw .hg-att-ico { position: absolute; color: var(--fl-fg-faint); }
 html:root .fl-atts .hg-att-thumb {
   position: relative;
-  max-width: 168px;
-  max-height: 168px;
-  min-width: 60px;
+  width: 168px;
+  height: 168px;
   object-fit: cover;
-  border-radius: var(--fl-r-lg);
+  border-radius: var(--fl-r-xl);
   display: block;
 }
 /* 文件名截断，长路径不把 pill 撑破（图片片里没有这一块） */

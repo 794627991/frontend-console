@@ -229,14 +229,17 @@ def _assert_each_rule_catches(bp, base):
         ("不是只有尾部一窗", lambda x: x["rail_first"].update(proj=sh["rows"])),
         ("导轨没出来", lambda x: x["rail"].update(shown=False)),
         ("枚点过去落点不对", lambda x: x["rail"].update(bad=[{"k": 3, "turn": "t", "off": 9, "top": 1}])),
-        # 导轨自己：没有翻页钮、滚动条不露、刻度的长短分档照清单带的行数、刻度多时排密、高亮那枚在可见范围里、
-        # 轨上滚四下都停住、两头渐隐的类名跟着滚动位置走
+        # 导轨自己：没有翻页钮、滚动条不露（原生条与全站渐隐条都不许有）、刻度大小统一（不带档位、不排密、一样大）、
+        # 高亮那枚在可见范围里、轨上滚四下都停住、两头渐隐的类名跟着滚动位置走
         ("导轨自己那一段没跑", lambda x: x.update(rail_scroll=None)),
         ("导轨上还有", lambda x: x["rail_scroll"].update(pg=2)),
         ("导轨刻度区的滚动条露着", lambda x: x["rail_scroll"].update(bar="auto")),
-        ("刻度的长短分档与回合清单的行数对不上", lambda x: x["rail_scroll"].update(grades_ok=False)),
+        ("导轨刻度区挂上了全站的渐隐滚动条", lambda x: x["rail_scroll"].update(fade=2)),
+        ("导轨刻度区挂上了全站的渐隐滚动条", lambda x: x["rail_scroll"].update(fade_host=True)),
+        ("导轨刻度带了档位类名", lambda x: x["rail_scroll"].update(graded=5)),
+        ("导轨外壳带「排密」的类名", lambda x: x["rail_scroll"].update(dense=True)),
+        ("刻度画出来的大小不统一", lambda x: x["rail_scroll"].update(sizes_ok=False)),
         ("高亮的那一枚不在轨的可见范围里", lambda x: x["rail_scroll"].update(act_in0=False)),
-        ("导轨外壳不带「排密」的类名", lambda x: x["rail_scroll"].update(dense=False)),
         ("轨里的刻度装不下", lambda x: x["rail_scroll"].update(steps=[])),
         ("在轨上滚到", lambda x: x["rail_scroll"]["steps"][2].update(got=0)),
         ("轨滚到", lambda x: x["rail_scroll"]["steps"][1].update(dn=False)),

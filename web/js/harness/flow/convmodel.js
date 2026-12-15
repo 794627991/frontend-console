@@ -136,14 +136,13 @@ export function convModel(store, opt) {
     view = out;
   }
 
-  // 导轨的刻度 = 快照带来的回合清单 + 之后新到的提问。补上的那一枚记那个回合在手里从哪一行起（它的头一到就认得出）、此刻有多少行（长到换了一档刻度才换对象，
-// 见 railmodel 的 sameTicks）；
+  // 导轨的刻度 = 快照带来的回合清单 + 之后新到的提问。补上的那一枚记那个回合在手里从哪一行起（它的头一到就认得出）；
   // 没变不换对象：订阅接口按引用比，每趟重算都换的话刻度没变也要重画导轨
   function syncTicks(units, sh) {
     const turns = sh ? sh.turns : ((store.snap && store.snap.turns) || []);
     const next = railTicks(turns).concat(fresh.map((a) => {
       const u = units.find((x) => x.key === a.key);
-      return tickOf(a.key, (u && u.rows[0] && u.rows[0].rowId) || a.rowId, a.rowId, a.text, (u && u.rows.length) || 0);
+      return tickOf(a.key, (u && u.rows[0] && u.rows[0].rowId) || a.rowId, a.rowId, a.text);
     }));
     if (!sameTicks(ticks, next)) ticks = next;
   }

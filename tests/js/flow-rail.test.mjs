@@ -37,29 +37,29 @@ async function mutantModel(from, to) {
 
 // ---- 纯逻辑 ----
 
-// 服务端的清单：三个有提问的回合，第一行分别是 11、31、61 行，提问紧跟在头后面；n 是各回合的行数
+// 服务端的清单：三个有提问的回合，第一行分别是 11、31、61 行，提问紧跟在头后面
 const TURNS = [
-  { t: 't1', f: 11, u: 12, x: '看看甲', n: 12 },
-  { t: 't2', f: 31, u: 32, x: '看看乙\n再来一行', n: 240 },
-  { t: 't3', f: 61, u: 62, x: '只有附件', n: 45 },
+  { t: 't1', f: 11, u: 12, x: '看看甲' },
+  { t: 't2', f: 31, u: 32, x: '看看乙\n再来一行' },
+  { t: 't3', f: 61, u: 62, x: '只有附件' },
 ];
 const TICKS = M.railTicks(TURNS);
 
-test('刻度：快照带的回合清单一项一枚，记回合号、第一行、提问行、预览、行数与按行数分的档；预览压成一行、太长截到 160', () => {
+test('刻度：快照带的回合清单一项一枚，记回合号、第一行、提问行与预览；刻度大小统一、不按回合行数分档；预览压成一行、太长截到 160', () => {
   assert.deepEqual(TICKS, [
-    { key: 't1', at: 11, rowId: 12, text: '看看甲', rows: 12, grade: 0 },
-    { key: 't2', at: 31, rowId: 32, text: '看看乙 再来一行', rows: 240, grade: 2 },
-    { key: 't3', at: 61, rowId: 62, text: '只有附件', rows: 45, grade: 1 },
+    { key: 't1', at: 11, rowId: 12, text: '看看甲' },
+    { key: 't2', at: 31, rowId: 32, text: '看看乙 再来一行' },
+    { key: 't3', at: 61, rowId: 62, text: '只有附件' },
   ]);
-  assert.deepEqual([M.railTicks([{ t: 't9', f: 1, u: 2, x: '' }])[0].rows, M.railTicks([{ t: 't9', f: 1, u: 2, x: '' }])[0].grade], [0, 0],
-    '清单没带行数（子窗格的翻译层给的清单）：按最小的那一档画');
-  assert.equal(M.railTicks([{ t: 't9', f: 1, u: 2, x: '字'.repeat(200) }])[0].text, '字'.repeat(160) + '…', '太长的预览截到 160');
+  assert.equal('grade' in TICKS[0] || 'rows' in TICKS[0], false, '刻度不带档位与行数（用户令「太丑了，还不如开始的一样的大小」）');
+  assert.equal(M.tickOf.length, 4, 'tickOf 收四个参数（key, at, rowId, text）');
+  assert.equal(M.railTicks([{ t: 't9', f: 1, u: 2, x: '字'.repeat(200), n: 999 }])[0].text, '字'.repeat(160) + '…', '太长的预览截到 160');
   assert.equal(M.railTicks([{ t: 't9', f: 1, u: 2, x: '' }])[0].text, '', '只有附件没有字的提问预览是空的');
   assert.deepEqual([M.railTicks(undefined), M.railTicks(null)], [[], []], '快照没带清单就没有刻度');
 });
 
 test('对照：刻度记的「第一行」写成了提问行', async () => {
-  const bad = await mutant('tickOf(t.t, t.f, t.u, t.x, t.n)', 'tickOf(t.t, t.u, t.u, t.x, t.n)');
+  const bad = await mutant('tickOf(t.t, t.f, t.u, t.x)', 'tickOf(t.t, t.u, t.u, t.x)');
   assert.deepEqual(bad.railTicks(TURNS).map((t) => t.at), [12, 32, 62], '变异体：三个回合的第一行都成了提问行');
 });
 
@@ -73,22 +73,6 @@ test('两份刻度一样不一样：逐项比；引用相同、内容相同都�
     M.sameTicks(TICKS, TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 63, text: '只有附件' }])),     // 提问行不同
     M.sameTicks(TICKS, TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 62, text: '改了' }])),          // 预览不同
   ], [false, false, false]);
-});
-
-test('两份刻度一样不一样（续）：行数只比档位——档内长不换对象，长到换了一档才换', () => {
-  const grown = TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 62, text: '只有附件', rows: 60, grade: 1 }]);
-  assert.equal(M.sameTicks(TICKS, grown), true, '行数变了、档位没变');
-  const up = TICKS.slice(0, 2).concat([{ key: 't3', at: 61, rowId: 62, text: '只有附件', rows: 200, grade: 2 }]);
-  assert.equal(M.sameTicks(TICKS, up), false, '换了一档');
-  return mutant('o.text === t.text && o.grade === t.grade;', 'o.text === t.text;').then((bad) => {
-    assert.equal(bad.sameTicks(TICKS, up), true, '对照：档位不比，长到换档也不换对象');
-  });
-});
-
-test('回合多大一枚：行数 200 以上是 2、40 以上是 1、其余 0', async () => {
-  assert.deepEqual([0, 1, 39, 40, 199, 200, 5000].map(M.tickGrade), [0, 0, 0, 1, 1, 2, 2]);
-  const bad = await mutant('return n >= 200 ? 2 : n >= 40 ? 1 : 0;', 'return n >= 40 ? 2 : n >= 1 ? 1 : 0;');
-  assert.deepEqual([1, 40, 199].map(bad.tickGrade), [1, 2, 2], '对照：门槛错了一档');
 });
 
 test('对照：只比枚数', async () => {
@@ -390,9 +374,9 @@ test('快照之后新到的提问补一枚刻度：记那个回合在手里从�
   assert.equal(m.ticks.get(), before, '只到了回合头：还没有提问');
   w.add(r('t3', 'user_input', T0, { text: '问问三' }));
   assert.deepEqual(m.ticks.get(), [
-    { key: 't1', at: 1, rowId: 2, text: '问问一', rows: 0, grade: 0 },
-    { key: 't2', at: 4, rowId: 5, text: '问问二', rows: 0, grade: 0 },
-    { key: 't3', at: 7, rowId: 8, text: '问问三', rows: 2, grade: 0 },     // 头是第 7 行、提问是第 8 行
+    { key: 't1', at: 1, rowId: 2, text: '问问一' },
+    { key: 't2', at: 4, rowId: 5, text: '问问二' },
+    { key: 't3', at: 7, rowId: 8, text: '问问三' },            // 头是第 7 行、提问是第 8 行
   ]);
   const three = m.ticks.get();
   w.add(r('t3', 'user_input', T0 + 1, { text: '进行中续话' }));
@@ -404,11 +388,11 @@ test('快照之后新到的提问补一枚刻度：记那个回合在手里从�
   assert.equal(m.ticks.get(), three);
   // 提问先到、头还没到（窗口正好从它开头）：先记提问行
   w.add(r('t5', 'user_input', T0, { text: '问问五' }));
-  assert.deepEqual(m.ticks.get().slice(-1), [{ key: 't5', at: 13, rowId: 13, text: '问问五', rows: 1, grade: 0 }]);
+  assert.deepEqual(m.ticks.get().slice(-1), [{ key: 't5', at: 13, rowId: 13, text: '问问五' }]);
   assert.deepEqual(m.ticks.get().length, 4, '散的提问没有刻度');
 });
 
-test('快照之后新开的回合一直在长：档内长不换对象，长到换了一档才换（行数留在换档那一刻）', (t) => {
+test('快照之后新开的回合一直在长：刻度不换对象（不分档）', (t) => {
   const r = rowMaker();
   const w = world(t, twoTurns(r), TWO);
   const m = w.mk();
@@ -416,19 +400,15 @@ test('快照之后新开的回合一直在长：档内长不换对象，长到�
   w.add(r('t3', 'turn_header', T0, { state: 'running', startedAt: T0 }));
   w.add(r('t3', 'user_input', T0, { text: '问问三' }));
   const small = m.ticks.get();
-  for (let i = 0; i < 30; i++) w.add(r('t3', 'assistant_text', T0, { text: '长' }));
-  assert.equal(m.ticks.get(), small, '三十多行：还在最小的一档里，不换对象');
-  for (let i = 0; i < 12; i++) w.add(r('t3', 'assistant_text', T0, { text: '长' }));
-  const up = m.ticks.get();
-  assert.notEqual(up, small, '过了四十行：换了一档');
-  assert.deepEqual([up[2].rows, up[2].grade], [40, 1], '过四十行那一拍换的对象；之后档内再长，刻度不换、行数也不刷新');
-  // 对照：新到提问的刻度不带行数，永远长不成大回合
-  return mutantModel('a.rowId, a.text, (u && u.rows.length) || 0);', 'a.rowId, a.text);').then((Bad) => {
+  for (let i = 0; i < 42; i++) w.add(r('t3', 'assistant_text', T0, { text: '长' }));
+  assert.equal(m.ticks.get(), small, '回合一直长：刻度的大小统一，不换对象');
+  // 对照：tickOf 只收四个参数（改坏成多传一个，字段数会多出来）
+  return mutantModel('a.rowId, a.text);', 'a.rowId, a.text, 1);').then((Bad) => {
     const w2 = world(t, twoTurns(rowMaker()), TWO);
     const m2 = w2.mk(Bad);
     w2.snapshot();
     w2.add(rowMaker()('t3', 'user_input', T0, { text: '问问三' }));
-    assert.deepEqual([m2.ticks.get()[2].rows, m2.ticks.get()[2].grade], [0, 0], '对照：行数恒为零');
+    assert.equal(m2.ticks.get()[2].text, '问问三', '变异体：刻度还是照常造出来（行数档位已不在刻度上）');
   });
 });
 
@@ -500,12 +480,13 @@ test('换了一份快照：清单以快照带的为准，之前补的不留', (t
 
 const none = () => {};
 
-test('刻度画出来：几枚就是几个按钮，带长短的档位、高亮的 act、等历史的 wait，预览与回合号挂在按钮上；全在轨内那一个滚动区里，没有翻页钮', () => {
+test('刻度画出来：几枚就是几个按钮，大小统一（不带档位类名）、高亮的 act、等历史的 wait，预览与回合号挂在按钮上；全在轨内那一个滚动区里，没有翻页钮', () => {
   const html = render(createElement(RailTicks, { ticks: TICKS, active: 1, wait: 't1', onPick: none, scrollRef: { current: null } }));
-  assert.equal((html.match(/ class="fl-rail-t d[0-2](?: act| wait)?"/g) || []).length, 3);
-  assert.ok(html.includes('class="fl-rail-t d0 wait" data-turn="t1" title="看看甲"'), '正在等历史的那一枚：档位照行数');
-  assert.ok(html.includes('class="fl-rail-t d2 act" data-turn="t2" title="看看乙 再来一行"'), '高亮的那一枚');
-  assert.ok(html.includes('class="fl-rail-t d1" data-turn="t3" title="只有附件"'), '其余的');
+  assert.equal((html.match(/ class="fl-rail-t(?: act| wait)?"/g) || []).length, 3);
+  assert.equal(/\bd[0-2]\b/.test(html), false, '刻度不带档位类名（大小统一）');
+  assert.ok(html.includes('class="fl-rail-t wait" data-turn="t1" title="看看甲"'), '正在等历史的那一枚');
+  assert.ok(html.includes('class="fl-rail-t act" data-turn="t2" title="看看乙 再来一行"'), '高亮的那一枚');
+  assert.ok(html.includes('class="fl-rail-t" data-turn="t3" title="只有附件"'), '其余的');
   assert.equal((html.match(/ class="fl-rail-scroll"/g) || []).length, 1, '刻度都在轨内的那一个滚动区里');
   assert.equal(html.includes('fl-rail-pg'), false, '没有翻页钮');
   const at = html.indexOf('data-turn="t1"');
@@ -514,19 +495,25 @@ test('刻度画出来：几枚就是几个按钮，带长短的档位、高亮�
   assert.equal((empty.match(/ class="fl-rail-t/g) || []).length, 0);
 });
 
-test('导轨的样子与行为钉在源码上：写轨的滚动位置只在高亮换了一枚时、只往可见范围里滚；两头渐隐与排密归外壳的类名；样式没有翻页钮', () => {
+test('导轨的样子与行为钉在源码上：写轨的滚动位置只在高亮换了一枚时、只往可见范围里滚；两头渐隐归外壳的类名；刻度大小统一、没有翻页钮、刻度区不挂渐隐滚动条', () => {
   const src = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/rail.jsx'), 'utf8');
-  assert.ok(src.includes("'fl-rail-t d' + (t.grade || 0)"), '刻度带档位的类名');
+  assert.equal(src.includes('t.grade'), false, '刻度不带档位（用户令「太丑了，还不如开始的一样的大小」）');
+  assert.equal(src.includes('dense'), false, '刻度多也不排密（大小统一）');
   assert.equal(src.includes('fl-rail-pg'), false, '翻页钮退役');
   assert.equal((src.match(/sc\.scrollTop = /g) || []).length, 1, '写轨的滚动位置只有这一处');
   assert.ok(/const to = railBring\(t\.offsetTop, t\.offsetHeight, sc\.scrollTop, sc\.clientHeight\);\s*if \(to !== null\) sc\.scrollTop = to;\s*\}, \[active, count\]\);/.test(src),
     '只在「高亮换了一枚 / 刻度数变了」时问：用户在轨上翻的时候不拽');
-  for (const c of ['show', 'dense', 'more-up', 'more-dn']) assert.ok(src.includes("classList.toggle('" + c + "',"), '外壳的类名 ' + c);
+  for (const c of ['show', 'more-up', 'more-dn']) assert.ok(src.includes("classList.toggle('" + c + "',"), '外壳的类名 ' + c);
   const css = fs.readFileSync(path.join(ROOT, 'web/style/flow.css'), 'utf8');
   assert.equal(css.includes('.fl-rail-pg'), false, '翻页钮的样式退役');
+  for (const gone of ['.fl-rail-t.d1', '.fl-rail-t.d2', '.hg-rail.dense']) assert.equal(css.includes(gone), false, '分档与排密的样式退役：' + gone);
   for (const rule of ['.hg-rail.more-up .fl-rail-scroll', '.hg-rail.more-dn .fl-rail-scroll', '.hg-rail.more-up.more-dn .fl-rail-scroll',
-    '.fl-rail-t.d1 i', '.fl-rail-t.d2 i', '.hg-rail.dense .fl-rail-t', '.fl-rail-t.wait i', 'overscroll-behavior: contain'])
+    '.fl-rail-t.wait i', 'overscroll-behavior: contain'])
     assert.ok(css.includes(rule), rule);
+  assert.ok(/\.fl-rail-t i \{\s*display: block; width: 9px; height: 2px;/.test(css) && css.includes('.fl-rail-t:hover i { width: 17px; height: 3px;'), '刻度大小回到统一档：9/2、悬停 17/3');
+  assert.ok(css.includes('.fl-rail-t.act i { width: 15px;'), '高亮的那一枚 15 像素');
+  const util = fs.readFileSync(path.join(ROOT, 'web/js/core/util.js'), 'utf8');
+  assert.ok(/const EXCLUDE = '[^']*\.fl-rail-scroll'/.test(util), '全局渐隐滚动条不挂导轨刻度区（轨上不许冒滚动条）');
   assert.ok(/\.hg-rail\.more-up \.fl-rail-scroll \{\s*-webkit-mask-image: [^;]+;\s*mask-image:/.test(css), '渐隐用蒙版');
   const base = fs.readFileSync(path.join(ROOT, 'web/style/base.css'), 'utf8');
   const shell = base.slice(base.indexOf('.hg-rail {'), base.indexOf('.hg-rail {') + 300);

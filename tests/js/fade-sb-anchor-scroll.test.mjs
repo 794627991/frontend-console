@@ -62,7 +62,9 @@ function mount(env) {
   const made = [];
   const ctx = {
     _HG_FADE_SB_VER: env.ver,
-    getComputedStyle: () => ({ position: 'static', zIndex: 'auto' }),
+    getComputedStyle: (n) => (n === host
+      ? { position: 'static', zIndex: 'auto', overflowX: host._ox || 'auto', overflowY: host._oy || 'auto' }
+      : { position: 'static', zIndex: 'auto' }),
     document: { createElement: () => { const n = node(); made.push(n); return n; } },
     setTimeout, clearTimeout, console,
     cleared: [],                       // clearInterval 的记账（拆旧版本实例时用）
@@ -127,6 +129,22 @@ test('横向同理：锚点水平滚了 30，纵向条与横向条都把这段�
   m.host._hgFadeSb.paint();
   assert.equal(m.r(m.sb.style.right), right0 - 30);
   assert.equal(m.r(m.sbh.style.left), left0 + 30);
+});
+
+test('只给真能滚的那一轴画条：横轴 clip 的底座（会话流）溢出也不画横向条；auto 照常画', () => {
+  const m = mount({ ver });
+  m.host._ox = 'clip';
+  m.host.scrollWidth = 1200;
+  m.host._hgFadeSb.paint();
+  assert.equal(m.sbh.style.display, 'none', '横轴 clip 滚不动，画出来的横向条钉在起点（用户实测「条还在」）');
+  m.host._ox = 'auto';
+  m.host._hgFadeSb.paint();
+  assert.equal(m.sbh.style.display, '', '横轴 auto 照常画');
+  m.host._ox = 'auto';
+  m.host._oy = 'clip';
+  m.host.scrollWidth = 788;
+  m.host._hgFadeSb.paint();
+  assert.equal(m.sb.style.display, 'none', '纵轴 clip 同理不画纵向条');
 });
 
 test('锚点一滚就重绘，不等 600ms 的全局循环；卸载时把这条监听摘掉', () => {

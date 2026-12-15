@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { raf, rafSlot } from "../../core/raf.js";
 import { useFlow, useSource } from "./bits.js";
-import { RAIL_DENSE, RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from "./railmodel.js";
+import { RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from "./railmodel.js";
 function Rail({ el }) {
   const { model, nav, scrollEl, signal } = useFlow();
   const api = useSource(nav);
@@ -55,9 +55,8 @@ function Rail({ el }) {
   }, [wait, snap, ticks, api, model]);
   useLayoutEffect(() => {
     el.classList.toggle("show", count >= RAIL_MIN_TICKS);
-    el.classList.toggle("dense", count > RAIL_DENSE);
   }, [el, count]);
-  useEffect(() => () => el.classList.remove("show", "dense", "more-up", "more-dn"), [el]);
+  useEffect(() => () => el.classList.remove("show", "more-up", "more-dn"), [el]);
   useLayoutEffect(() => {
     const sc = scRef.current;
     const t = active >= 0 ? sc && sc.children[active] : null;
@@ -88,7 +87,7 @@ function Rail({ el }) {
   return createPortal(/* @__PURE__ */ jsx(RailTicks, { ticks, active, wait: wait ? wait.key : "", onPick: pick, scrollRef: scRef }), el);
 }
 function RailTicks({ ticks, active, wait, onPick, scrollRef }) {
-  const cls = (t, k) => "fl-rail-t d" + (t.grade || 0) + (k === active ? " act" : t.key === wait ? " wait" : "");
+  const cls = (t, k) => "fl-rail-t" + (k === active ? " act" : t.key === wait ? " wait" : "");
   return /* @__PURE__ */ jsx("div", { className: "fl-rail-scroll", ref: scrollRef, children: ticks.map((t, k) => /* @__PURE__ */ jsx(
     "button",
     {

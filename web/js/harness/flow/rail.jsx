@@ -1,6 +1,6 @@
 // 回合导航轨：会话页左缘的竖向刻度轨，一回合一枚；悬停预览提问、点击跳到那个回合、视口所在的回合高亮。
 // 外壳是会话页自己的那个容器（在 React 树外面，位置与尺寸归会话页的样式），这里只往里面画刻度；外壳上的几个类名
-// 也由这里管：show（有刻度才出）、dense（刻度多，排密）、more-up / more-dn（那一头还有刻度没露出来，样式据此渐隐）。
+// 也由这里管：show（有刻度才出）、more-up / more-dn（那一头还有刻度没露出来，样式据此渐隐）。
 //
 // 刻度是展示模型给的清单（railmodel 文件头）：不要求全部历史都在手里。点窗口之外的那一枚，先把历史取到那个回合在
 // 手里为止，到了再跳；取的过程中那一枚亮着等。跳转与「视口现在在哪个回合」都由时间线提供（上下文里的 nav，时间线
@@ -10,7 +10,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { raf, rafSlot } from '../../core/raf.js';
 import { useFlow, useSource } from './bits.js';
-import { RAIL_DENSE, RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from './railmodel.js';
+import { RAIL_MIN_TICKS, railActive, railBring, railTarget, waitStep } from './railmodel.js';
 
 export function Rail({ el }) {
   const { model, nav, scrollEl, signal } = useFlow();
@@ -56,12 +56,11 @@ export function Rail({ el }) {
     return undefined;
   }, [wait, snap, ticks, api, model]);
 
-  // 显隐与排密归外壳：没有刻度就不出导轨；拆的时候收起来
+  // 显隐归外壳：没有刻度就不出导轨；拆的时候收起来
   useLayoutEffect(() => {
     el.classList.toggle('show', count >= RAIL_MIN_TICKS);
-    el.classList.toggle('dense', count > RAIL_DENSE);
   }, [el, count]);
-  useEffect(() => () => el.classList.remove('show', 'dense', 'more-up', 'more-dn'), [el]);
+  useEffect(() => () => el.classList.remove('show', 'more-up', 'more-dn'), [el]);
 
   // 高亮换了一枚：它冒出刻度区的可见范围才滚进来。只在换了一枚的时候问——用户正在轨上翻的时候高亮没换，
   // 翻到哪儿就停在哪儿（每次提交都拽的话轨等于翻不动）
@@ -103,7 +102,7 @@ export function Rail({ el }) {
 /** 刻度本身：装在轨内的滚动区里（装不下时滚动，滚动条不露）。只管画，不管它挂在哪儿、数据从哪儿来。
  *  wait 是正在等历史的那一枚的回合号：它亮着，告诉用户点上了。 */
 export function RailTicks({ ticks, active, wait, onPick, scrollRef }) {
-  const cls = (t, k) => 'fl-rail-t d' + (t.grade || 0) + (k === active ? ' act' : t.key === wait ? ' wait' : '');
+  const cls = (t, k) => 'fl-rail-t' + (k === active ? ' act' : t.key === wait ? ' wait' : '');
   return (
     <div className="fl-rail-scroll" ref={scrollRef}>
       {ticks.map((t, k) => (

@@ -208,7 +208,7 @@ function showBanner(msg, ms=4000, isErr=false) {
 // 不吃 transition,渐隐只能自绘 DOM 才能做）。面板需 position:relative
 // （CSS 已给六容器配好）。内容不溢出自动隐藏；拖拽锁 sb-drag 防拖出面板
 // 时条闪没；400ms 周期兜底（列表增删不触发 scroll 事件）。返回清理函数
-const _HG_FADE_SB_VER = 15;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
+const _HG_FADE_SB_VER = 16;  // 挂载实例版本：行为变更时递增——旧实例自动拆重建
                              // （页面 JS 半新半旧的第三层是函数实例本身：服务端文件
                              // 再新，页面内存里跑的还是旧函数，旧实例占位新挂载
                              // 永不重入，用户实锤「修了效果一样」——递增版本号
@@ -277,9 +277,14 @@ function _hgFadeSb(el) {
     // 内容一起滚；下面按视口差值算出来的位置要再补回它自己的滚动量，
     // 才是贴着宿主的位置（不然卡体停在没回顶的位置，条钉在高出滚动距离处）
     const asy = anchor.scrollTop, asx = anchor.scrollLeft;
+    // 只给真能滚的那一轴画条：overflow-x: clip（会话流把横轴 clip 掉）或 hidden 的宿主裁是裁了，
+    // scrollWidth 仍可能大于 clientWidth——画出来的条滚不动、钉在起点，看着像一条消不掉的横线
+    const ecs = getComputedStyle(el);
+    const canY = ecs.overflowY === 'auto' || ecs.overflowY === 'scroll';
+    const canX = ecs.overflowX === 'auto' || ecs.overflowX === 'scroll';
     // ---- 纵向 ----
     const sh = el.scrollHeight, ch = el.clientHeight;
-    if (sh <= ch + 4) { sb.style.display = 'none'; }
+    if (!canY || sh <= ch + 4) { sb.style.display = 'none'; }
     else {
       sb.style.display = '';
       // 条相对锚点定位：宿主可视区映射（每拍校准,布局变化自适应）。
@@ -309,7 +314,7 @@ function _hgFadeSb(el) {
     }
     // ---- 横向 ----
     const sw = el.scrollWidth, cw = el.clientWidth;
-    if (sw <= cw + 4) { sbh.style.display = 'none'; return; }
+    if (!canX || sw <= cw + 4) { sbh.style.display = 'none'; return; }
     sbh.style.display = '';
     // 同一处钳位问题：宿主比锚点宽时 er.left - ar.left 为负，钳 0 会把
     // 横向条钉在锚点左缘、落在弹层左边界外的空白里；末尾加上锚点自己的
@@ -429,7 +434,8 @@ function _hgFadeSb(el) {
 // 且鼠标未到」的面板残留（此时它也无从被看见）。pointerover 兜底
 // （纯 hover 未滚场景）。
 (function () {
-  const EXCLUDE = '.xterm-viewport, .hg-fade-sb, .hg-fade-sb-th, .hg-term-sb';
+  // 导轨的刻度区（.fl-rail-scroll）自己规定不露滚动条，不挂渐隐条
+  const EXCLUDE = '.xterm-viewport, .hg-fade-sb, .hg-fade-sb-th, .hg-term-sb, .fl-rail-scroll';
   const _hosts = new Set();
   const tryMount = (n) => {
     // 只放过「已是最新 ver」的——若已有实例直接 return，_hgFadeSb 内部的
