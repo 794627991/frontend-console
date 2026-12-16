@@ -247,7 +247,7 @@ function cutFn(src, head) {
 }
 const CHAIN_FILES = {
   '编辑器族': ['web/js/editor/editor.js', 'function _edCloseNow(conn)', '_edCloseNow', true],
-  '日志查看器': ['web/js/editor/log-viewer.js', 'function closeLogViewer(portId)', 'closeLogViewer'],
+  '日志查看器': ['web/js/editor/log-viewer-ctl.js', 'function closeLogViewer(portId)', 'closeLogViewer'],
   '会话页': ['web/js/harness/shell.js', 'function _harnessClose(portId)', '_harnessClose'],
   '终端与面板': ['web/js/term/sidebar.js', 'function closeConnection(portId)', 'closeConnection'],
 };

@@ -1,4 +1,4 @@
-// 日志查看器（web/js/editor/log-viewer.js）接入生命周期三件套的接线：分隔条走公共封装、
+// 日志查看器（web/js/editor/log-viewer-ctl.js）接入生命周期三件套的接线：分隔条走公共封装、
 // 轮询器挂在标签页的销毁信号上、关闭走统一通知。
 //
 // 接线读源码钉住；两个函数从真实的源码里切出来真跑——分隔条用真的 core/splitter.js
@@ -11,7 +11,8 @@ import path from 'node:path';
 import { projectRoot, web } from './helpers/load-web.mjs';
 import { ev, install, Target } from './helpers/fake-dom.mjs';
 
-const SRC = fs.readFileSync(path.join(projectRoot, 'web/js/editor/log-viewer.js'), 'utf8');
+const SRC = fs.readFileSync(path.join(projectRoot, 'web/js/editor/log-viewer-ctl.js'), 'utf8');
+const VIEWER = fs.readFileSync(path.join(projectRoot, 'web/js/editor/log-viewer.jsx'), 'utf8');
 const { vSplitter } = await web('core/splitter.js');
 
 function cutFn(src, head) {
@@ -69,8 +70,9 @@ function splitWorld(t, opts = {}) {
 test('接线：三样都从公共模块来；关闭走统一通知且在移除 DOM 之前，出册走 removeConn，不再手删监听和定时器', () => {
   // 关闭链「真的先通知、后拆 DOM」另在 tab-signal.test.mjs 里配真的销毁段跑；这里钉的是 import 的来处
   assert.match(SRC, /import \{ vSplitter \} from '\.\.\/core\/splitter\.js';/);
-  assert.match(SRC, /import \{ interval \} from '\.\.\/core\/timers\.js';/);
-  assert.match(SRC, /import \{ _initTabDrag, extendTabKind, registerTabKind, removeConn, runTabDisposed, switchTab,\n  takeTabBack, tabSignal \} from '\.\.\/core\/tabs\.js';/);
+  assert.match(SRC, /import \{ interval, timeout \} from '\.\.\/core\/timers\.js';/);
+  assert.match(SRC, /import \{ removeConn, runTabDisposed, switchTab, takeTabBack, tabSignal \} from '\.\.\/core\/tabs\.js';/);
+  assert.match(VIEWER, /import \{ _initTabDrag, extendTabKind, registerTabKind, switchTab, tabSignal, addTabDisposed \} from '\.\.\/core\/tabs\.js';/);
   assert.ok(CLOSE.indexOf('runTabDisposed(conn)') > 0
     && CLOSE.indexOf('runTabDisposed(conn)') < CLOSE.indexOf('conn.wrap.remove()'),
     '先通知、后移除 DOM：各域的清理要在这个标签页的界面还在的时候做');

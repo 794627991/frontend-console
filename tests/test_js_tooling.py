@@ -401,6 +401,8 @@ def test_regress_lowercase_weak_hit_only_warns(tmp_path):
 # 新增文件忘了登记会永久不跑，见 test_node_test_files_match_disk）
 NODE_TEST_FILES = [
     "tests/js/log-viewer-scroll.test.mjs",
+    # 批 04 React 迁移：日志查看器控制器行为、组件 SSR 结构与 buildLogViewer 装配
+    "tests/js/log-viewer-react.test.mjs",
     # 2026-12-07 用户令「16进制要全16进制」：程序员计算器的整数求值链——裸字面量
     # 按当前模式的主进制解析，位运算语义一并钉住
     "tests/js/bit-calc-radix.test.mjs",

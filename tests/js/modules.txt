@@ -46,6 +46,8 @@ js/editor/file-tree.js
 js/editor/hex-diff.js
 js/editor/hex-viewer.js
 js/editor/highlight.js
+js/editor/log-viewer-ctl.js
+js/editor/log-viewer-pure.js
 js/editor/log-viewer.js
 js/editor/logs-modal.js
 js/editor/monaco-bridge.js

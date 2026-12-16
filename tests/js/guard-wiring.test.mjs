@@ -177,44 +177,44 @@ test('会话列表：请求失败什么都不动', async () => {
   assert.equal(r.painted(), 0);
 });
 
-// ---- 日志全文搜索（editor/log-viewer.js）：首扫 G 级文件要数秒，换词重搜不能取消请求 ----
+// ---- 日志全文搜索（editor/log-viewer-ctl.js）：首扫 G 级文件要数秒，换词重搜不能取消请求 ----
 
 function logSearchRig(src) {
-  const fns = cut(src, 'async function doLogSearch(conn) {', '\n}\n') + '\n' +
-              cut(src, 'function resetLogSearch(conn) {', '\n}\n');
+  const fns = [
+    cut(src, 'function lvSnapshot(ls) {', '\n}\n'),
+    cut(src, 'function lvSync(conn) {', '\n}\n'),
+    cut(src, 'function setSearchCount(conn, text) {', '\n}\n'),
+    cut(src, 'function setSearchCountHtml(conn, html) {', '\n}\n'),
+    cut(src, 'async function doLogSearch(conn) {', '\n}\n'),
+    cut(src, 'function resetLogSearch(conn) {', '\n}\n'),
+  ].join('\n');
   const fx = fakeFetch();
   const ls = { name: 'a.log', searchQ: '', searchExcludeQ: '', searchIdx: 0, curRow: -1,
-    resultData: {}, resWinStart: 0, resWinEnd: 0, searchTotal: 0, resRenderStart: -1, resRenderEnd: -1 };
+    resultData: {}, resWinStart: 0, resWinEnd: 0, searchTotal: 0, resRenderStart: -1, resRenderEnd: -1,
+    searchCountText: '', searchCountHtml: '', resRows: [], resSpacerH: 0, resTop: 0, paneShown: false };
   ls.searchReq = guard(new AbortController().signal);
   const conns = {};
-  // 计数元素：写文字会清掉里面「转圈」的那一段——与真元素一致（helpers 的假元素不清）
-  const count = {
-    _text: [], _html: '',
-    get textContent() { return this._text[this._text.length - 1] || ''; },
-    set textContent(v) { this._text.push(String(v)); this._html = ''; },
-    get innerHTML() { return this._html; },
-    set innerHTML(v) { this._html = String(v); },
-  };
   const conn = { portId: 'p', logState: ls, searchInput: el('input'), searchExclude: el('input'),
-    searchResults: el('div'), searchCount: count };
+    searchResults: el('div') };
+  conn._lvStore = { set(v) { conn._lv = v; } };
   conns.p = conn;
   const jumped = [];
   const api = run(fns, {
-    connections: conns, fetch: fx.fetch,
+    connections: conns, fetch: fx.fetch, esc: (s) => String(s),
     toggleLogSearchPane() {}, resEnsureRange() {}, renderLogResults() {}, renderLogSlice() {},
     jumpToLogRow: (c, row) => { jumped.push(row); }, highlightLogSearchResult() {},
   }, 'return { enter: c => doLogSearch(c), reset: c => resetLogSearch(c) };');
   return {
-    fx, ls, jumped, count: () => conn.searchCount.textContent,
-    spinning: () => /spin/.test(count.innerHTML),       // 「搜索中…」的转圈还在不在
+    fx, ls, jumped, count: () => ls.searchCountText,
+    spinning: () => /spin/.test((conn._lv && conn._lv.searchCountHtml) || ''),
     typing: (word) => { conn.searchInput.value = word; },
     exclude: (s) => { conn.searchExclude.value = s; },
     enter: () => api.enter(conn),
-    reset: () => api.reset(conn),                      // 输入框清空时的复位（真的那个函数）
+    reset: () => api.reset(conn),
   };
 }
 
-const LOGVIEWER = 'js/editor/log-viewer.js';
+const LOGVIEWER = 'js/editor/log-viewer-ctl.js';
 const hits = (total, firstRow) => ({ ok: true, total, lines: [{ row: firstRow }] });
 
 test('日志搜索：连着搜两个词，先发后到的旧结果不覆盖新结果', async () => {
@@ -339,27 +339,29 @@ test('日志搜索：最新那趟失败，照常提示「失败」', async () =>
   assert.equal(r.count(), '失败：Error: 网络断了');
 });
 
-// ---- 日志可视区切片渲染（editor/log-viewer.js）：滚动中一拍接一拍，回载有快有慢 ----
+// ---- 日志可视区切片渲染（editor/log-viewer-ctl.js）：滚动中一拍接一拍，回载有快有慢 ----
 
 function sliceRig(src) {
-  const fn = cut(src, 'async function renderLogSlice(conn) {', '\n}\n');
+  const fn = cut(src, 'function lvSync(conn) {', '\n}\n') + '\n' +
+             cut(src, 'async function renderLogSlice(conn) {', '\n}\n');
   const fx = fakeFetch();                          // 每一拍的回载，由测试决定谁先回来
   const vp = el('div');
   const ac = new AbortController();
   const ls = { name: 'a.log', total: 5000, rows: new Map(), renderedStart: -1, renderedEnd: -1,
-    curRow: -1, searchQ: '' };
+    curRow: -1, searchQ: '', viewRows: [], vpTop: 0 };
   ls.renderReq = guard(ac.signal);
   for (let r = 0; r < 5000; r++) ls.rows.set(r, { text: '第' + r + '行', tag: 'info', ts: 0 });
-  const conn = { logState: ls, vlist: { scrollTop: 0, clientHeight: 180 },
-    vlistInner: { querySelector: () => vp } };
+  const conn = { logState: ls, vlist: { scrollTop: 0, clientHeight: 180 } };
+  conn._lvStore = { set() {} };
   const render = run(fn, {
     HIST_ROW_H: 18, HIST_BUF: 10, HIST_CACHE_MAX: 5000,
     logScrollToRow: (c, st) => Math.floor(st / 18),
     ensureLogRange: (c, s) => new Promise((resolve) => { fx.queue.push({ url: String(s), resolve }); }),
-    hlSearchText: (t) => t, fmtTs: String, esc: String, refreshLogStatus() {},
+    hlSearchText: (t) => t, fmtTs: String, esc: String, refreshLogStatus() {}, startFlash() {},
   }, 'return renderLogSlice;');
+  const rowsHtml = () => (ls.viewRows || []).map((x) => 'data-row="' + x.r + '"').join(' ');
   return {
-    fx, vp, ls, ac,
+    fx, vp, ls, ac, rowsHtml,
     scrollTo: (row) => { conn.vlist.scrollTop = row * 18; },
     render: () => render(conn),
   };
@@ -371,12 +373,12 @@ test('日志可视区：滚动中连续两拍回载，后发先到——界面�
   r.scrollTo(1000); const fast = r.render();
   assert.equal(r.fx.queue.length, 2);
   r.fx.queue[1].resolve(); await fast;
-  assert.match(r.vp.innerHTML, /data-row="1000"/);
-  assert.equal(r.vp.style.top, (1000 * 18) + 'px');
+  assert.match(r.rowsHtml(), /data-row="1000"/);
+  assert.equal(r.ls.vpTop, 1000 * 18);
   r.fx.queue[0].resolve(); await slow;
-  assert.doesNotMatch(r.vp.innerHTML, /data-row="0"/, '前一拍迟到：区间没被换回去');
-  assert.match(r.vp.innerHTML, /data-row="1000"/);
-  assert.equal(r.vp.style.top, (1000 * 18) + 'px', '前一拍迟到：视口没被挪回去');
+  assert.doesNotMatch(r.rowsHtml(), /data-row="0"/, '前一拍迟到：区间没被换回去');
+  assert.match(r.rowsHtml(), /data-row="1000"/);
+  assert.equal(r.ls.vpTop, 1000 * 18, '前一拍迟到：视口没被挪回去');
 });
 
 test('日志可视区：标签页关了之后回载才回来，不渲染', async () => {
@@ -384,20 +386,20 @@ test('日志可视区：标签页关了之后回载才回来，不渲染', async
   r.scrollTo(0); const p = r.render();
   r.ac.abort();                                    // 宿主销毁
   r.fx.queue[0].resolve(); await p;
-  assert.equal(r.vp.innerHTML, '', '宿主销毁之后回来：没渲染');
+  assert.equal(r.rowsHtml(), '', '宿主销毁之后回来：没渲染');
 });
 
 test('日志可视区：一拍回来后再滚照常渲染；区间没变不回载', async () => {
   const r = sliceRig(read(LOGVIEWER));
   r.scrollTo(0); const first = r.render();
   r.fx.queue[0].resolve(); await first;
-  assert.match(r.vp.innerHTML, /data-row="0"/);
+  assert.match(r.rowsHtml(), /data-row="0"/);
   await r.render();                               // 没滚动：区间没变
   assert.equal(r.fx.queue.length, 1, '区间没变：不回载');
   r.scrollTo(2000); const second = r.render();
   assert.equal(r.fx.queue.length, 2);
   r.fx.queue[1].resolve(); await second;
-  assert.match(r.vp.innerHTML, /data-row="2000"/);
+  assert.match(r.rowsHtml(), /data-row="2000"/);
 });
 
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须看得见坏结果 ----
@@ -474,8 +476,8 @@ const LOG_FAIL = '  } catch(e) {\n    // 过期的失败同样什么都不动：
 const LOG_ORDER = '    if (!ls.searchReq.live(mine)) return;\n    // 输入框改了词、排除框改了串，但没回车：结果对不上输入，丢掉。没有别的在途，「搜索中」\n' +
   '    // 摘掉——不摘它就一直转着\n' +
   "    if (conn.searchInput.value.trim() !== myInput\n        || (conn.searchExclude ? conn.searchExclude.value.trim() : '') !== ex) {";
-const LOG_DROP = LOG_ORDER + "\n      ls.searching = false;\n      conn.searchCount.textContent = '';\n      return;\n    }";   // 整个丢弃分支（头 + 体）
-const LOG_DROP_BODY = "      ls.searching = false;\n      conn.searchCount.textContent = '';\n      return;\n    }\n    ls.searching = false;";
+const LOG_DROP = LOG_ORDER + "\n      ls.searching = false;\n      setSearchCount(conn, '');\n      return;\n    }";   // 整个丢弃分支（头 + 体）
+const LOG_DROP_BODY = "      ls.searching = false;\n      setSearchCount(conn, '');\n      return;\n    }\n    ls.searching = false;";
 const LOG_REVOKE = "  ls.searchReq.revoke();\n  ls.searching = false;\n  ls.searchQ = ''; ls.searchExcludeQ";
 
 test('对照（变异）：日志搜索的成功分支不认过期——被换掉的那趟回来时输入恰好等于它的词，旧结果照样落地', async () => {
@@ -512,7 +514,7 @@ test('对照（变异）：日志搜索的失败分支不认过期——旧的�
 
 test('对照（变异）：过期的时候顺手把「搜索中」摘掉——重复回车又发了一趟全量扫描', async () => {
   const r = logSearchRig(mutant(read(LOGVIEWER), LOG_DROP,
-    "    if (!ls.searchReq.live(mine) || conn.searchInput.value.trim() !== myInput) { ls.searching = false; conn.searchCount.textContent = ''; return; }"));
+    "    if (!ls.searchReq.live(mine) || conn.searchInput.value.trim() !== myInput) { ls.searching = false; setSearchCount(conn, ''); return; }"));
   r.typing('甲'); const stale = r.enter();
   r.typing('乙'); const first = r.enter();
   await r.fx.reply(1, hits(0, 0));
@@ -554,8 +556,8 @@ test('对照（变异）：日志可视区不认过期——前一拍迟到把�
   r.scrollTo(0); const slow = r.render();
   r.scrollTo(1000); const fast = r.render();
   r.fx.queue[1].resolve(); await fast;
-  assert.match(r.vp.innerHTML, /data-row="1000"/);
+  assert.match(r.rowsHtml(), /data-row="1000"/);
   r.fx.queue[0].resolve(); await slow;
-  assert.match(r.vp.innerHTML, /data-row="0"/, '变异体：前一拍迟到把区间换回了起点');
-  assert.equal(r.vp.style.top, '0px', '变异体：视口被挪了回去');
+  assert.match(r.rowsHtml(), /data-row="0"/, '变异体：前一拍迟到把区间换回了起点');
+  assert.equal(r.ls.vpTop, 0, '变异体：视口被挪了回去');
 });
