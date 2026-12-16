@@ -51,3 +51,49 @@ export const attUrl = (a) => {
   const p = String((a && a.path) || '');
   return '/api/harness/file?' + (/[\\/]/.test(p) ? 'path=' + encodeURIComponent(p) : 'name=' + encodeURIComponent(p));
 };
+
+/** 排队账本按会话分桶的键：还没建会话（新会话里排的话）落在 _new 这一桶。账本的读写（sessions.js 的 queueOf / setQueue /
+ *  dropQueue）与画它的组件都从这里取，别处不再各写一份这个字面量。 */
+export const queueKey = (sid) => sid || '_new';
+
+/** 排队条目写在条上的字：正文里的空白压成单个空格；带了附件的在后面写「附件×N」（事件路径入列的条目只有 att 计数，
+ *  POST 乐观条目才有完整数组）；超过 60 个字截断。没有字返回空串——画的时候写「（空）」。 */
+export function queueText(it) {
+  let t = String((it && it.text) || '').replace(/\s+/g, ' ').trim();
+  if (!it) return t;
+  const nAt = ((it.images || []).length + (it.files || []).length) || (it.att || 0);
+  if (nAt) t = (t ? t + ' ' : '') + '附件×' + nAt;
+  return t.length > 60 ? t.slice(0, 59) + '…' : t;
+}
+
+/** 拖动排序的落点。rects 是各条目此刻的矩形（按顺序），clientY 是指针的纵坐标：指针在某一条的中线之上，就插到它前面
+ *  （target = 那条的下标，after = false）；过了某条的中线、还没到下一条的中线，就插到它后面（target = 那条的下标 + 1，
+ *  after = true）；全在下面就是末尾（target = 条数）。target 是「插在第几项之前」的下标，被拖的那条还没拿走时算的。 */
+export function dropTarget(rects, clientY) {
+  let target = rects.length;
+  let after = false;
+  for (let k = 0; k < rects.length; k++) {
+    const r = rects[k];
+    if (clientY < r.top + r.height / 2) { target = k; after = false; break; }
+    target = k + 1; after = true;
+  }
+  return { target, after };
+}
+
+/** 松手之后被拖的那条落在哪个下标：从 i 拿走之后，原来排在它后面的目标左移一位；夹在 0 到 n - 1 之间（n 是拿走之前的条数）。 */
+export function dropTo(i, target, n) {
+  const to = target - (target > i ? 1 : 0);
+  return Math.max(0, Math.min(n - 1, to));
+}
+
+/** 这一桶排队此刻的样子：各条目的 id 按顺序连起来。拖动排序按下时记一份、松手时比对，对不上就不提交。比条数严——
+ *  服务端的帧先删一条又补回一条时条数复原，记着的下标却已经指到别的条目上；比引用松——状态帧带全量队列把同一份内容
+ *  重发一遍（换了数组、内容没变）不打断正在进行的拖动。没有 id 的条目（只有服务端下发的条目缺 id 时才会出现）按文字认。 */
+export function queueSig(list) {
+  let s = '';
+  for (let k = 0; k < (list ? list.length : 0); k++) {
+    const it = list[k];
+    s += ((it && it.id) || ('~' + ((it && it.text) || ''))) + '\u0001';
+  }
+  return s;
+}

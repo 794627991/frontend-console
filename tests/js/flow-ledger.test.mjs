@@ -261,14 +261,14 @@ test('续派：有原档的复活原档、并入这一轮（一链一档、不�
 // ---- 接线：会话页交出来的档案入口是齐的 ----
 
 /** 真实的那一份：从 panel.js 切出 agentHost、从 registry.js 切出它用的解析函数，配上会话页的几个入口（只记调用）。 */
-function realHost(deps) {
-  const src = cut(readWeb('harness/panel.js'), '  function agentHost() {', '\n  }\n') + '\n'
+function realHost(deps, panelSrc) {
+  const src = cut(panelSrc || readWeb('harness/panel.js'), '  function agentHost() {', '\n  }\n') + '\n'
     + cut(readWeb('harness/registry.js'), '  function _hgAg(key) {', '\n  }\n');
   const HG = { agents: {}, tidMap: {}, aidKey: {} };
-  const calls = { ensure: [], note: [] };
+  const calls = { ensure: [], note: [], status: 0, capsule: 0 };
   const host = run(src, Object.assign({
     _HG: HG, _sub: { tabs: {} },
-    _hgAgentRowBindAid() {}, renderSideStatus() {}, _hgDynCapsulePaint() {}, _subTabsPaint() {},
+    _hgAgentRowBindAid() {}, renderSideStatus() { calls.status++; }, capsuleDirty() { calls.capsule++; }, _subTabsPaint() {},
     _subEnsure(tid) { calls.ensure.push(tid); },
     // 会话页收下主代理发给子代理的消息（记帐、开着就交给窗格）
     V4Main: { subNote(aid, text) { calls.note.push([aid, text]); } },
@@ -284,11 +284,19 @@ const cutOut = (from, keep) => {
 };
 
 test('会话页交出来的档案入口是齐的：panel.js 的 agentHost 逐个键对得上档案层要的', () => {
-  const { host } = realHost();
+  const { host, calls } = realHost();
   assert.deepEqual(AGENT_ENV.slice().sort(),
     ['bridge', 'byAid', 'chain', 'file', 'now', 'open', 'resolve', 'tabDone', 'userQueue'], '清单本身变了要有意识地改这里');
   for (const k of AGENT_ENV) assert.equal(typeof host[k], 'function', '缺入口：' + k + '——真实页面一帧就抛');
   assert.equal(host.label('Explore'), '探查');
+  // 档案变了之后会话页跟着刷一遍：胶囊与右侧状态行各记一拍（胶囊由组件画，靠这一拍知道要重算）
+  host.paint();
+  assert.deepEqual([calls.capsule, calls.status], [1, 1], 'paint：胶囊一拍、状态行一拍');
+  // 对照：paint 里不记胶囊那一拍——子代理起跑、续派、收尾之后胶囊的状态词与计时要到下一拍轮询才变
+  const mute = realHost(null, cutOut("      paint() { try { capsuleDirty(); } catch (e) {} try { renderSideStatus(); } catch (e) {} },",
+                               "      paint() { try { renderSideStatus(); } catch (e) {} },"));
+  mute.host.paint();
+  assert.deepEqual([mute.calls.capsule, mute.calls.status], [0, 1], '变异体：胶囊没收到那一拍');
   // 对照：少了「此刻」的入口
   const src = cutOut("      now() { return Date.now(); },\n", '');
   const noNow = run(cut(src, '  function agentHost() {', '\n  }\n') + '\n' + cut(readWeb('harness/registry.js'), '  function _hgAg(key) {', '\n  }\n'), { _HG: { agents: {} }, _sub: {} }, 'return agentHost();');

@@ -120,7 +120,7 @@ def g_h1(pg):
     # H1-2 排队：连发两条
     _send(pg, "第一问：只回复数字 1", timeout=30)
     _send(pg, "第二问：只回复数字 2", timeout=30)
-    queued = pg.ev("document.querySelectorAll('.hg-queue-item,[data-hg-queue] .item,.hg-qbar').length")
+    queued = pg.ev("document.querySelectorAll('[data-hg-queue] .hg-q-item').length")
     st2 = _wait_idle(pg, timeout=180, need_asst=True)
     out.append(result("H1-2", "busy 中连发→排队→自动发出", "L3", "P1",
                       "PASS" if st2.get("asst", 0) >= 3 else "CHECK",

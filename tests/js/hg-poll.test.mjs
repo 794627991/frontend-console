@@ -202,10 +202,17 @@ test('接线：建页函数里只起一次、在连接入册之后；四条匿�
   assert.ok(build.indexOf('connections[portId] = _hgConn;') < build.indexOf('_hgPollBoot();'), '连接入册之后才起');
   assert.ok(!/_hgSubTailTick/.test(MAIN), '不再靠一个模块级句柄去清上一份');
   const left = build.match(/[^\n]*setInterval\([^\n]*/g) || [];
-  assert.equal(left.length, 1, '建页函数里只剩一条 setInterval');
-  assert.ok(/_hgDynTick = setInterval\(/.test(left[0]), '剩下的那条是界面计时（只改文字、不发请求）');
-  const before = build.slice(0, build.indexOf('_hgDynTick = setInterval('));
+  assert.equal(left.length, 0, '建页函数里不再有原生的 setInterval（界面计时走 core/timers.js 的 interval）');
+  assert.match(MAIN, /^import \{ interval \} from '\.\.\/core\/timers\.js';$/m);
+  const ui = build.match(/[^\n]*_hgDynTick = interval\([^\n]*/g) || [];
+  assert.equal(ui.length, 1, '建页函数里只剩一条界面计时');
+  const before = build.slice(0, build.indexOf('_hgDynTick = interval('));
   assert.ok(/if \(!_hgDynTick\) \{\s*$/.test(before.slice(-80)), '并且带单例守卫：关一次开一次不叠加');
+  // 那条界面计时只改页面上的文字：回调里不发请求（周期性向后端要数据的全走 hgpoll.js 的 poller）
+  const tickAt = build.indexOf('_hgDynTick = interval(');
+  const tickEnd = build.indexOf('\n  renderSideStatus();', tickAt);
+  assert.ok(tickAt >= 0 && tickEnd > tickAt, '找不到那条界面计时的收尾');
+  assert.ok(!/\bfetch\(/.test(build.slice(tickAt, tickEnd)), '界面计时的回调里不发请求');
 });
 
 test('接线段真跑：_hgPollBoot 把标签页的销毁信号与要做的事原样交给 _hgPollStart', async () => {

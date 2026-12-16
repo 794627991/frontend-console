@@ -10,7 +10,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useReducer, useRef
 import { flushSync } from 'react-dom';
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { raf, rafSlot } from '../../core/raf.js';
-import { applySizes, measureItem, remember, seekTo, sizeEstimate, startOffset } from './measure.js';
+import { applySizes, measureItem, remember, seekTo, sizeEstimate, sizeFor, startOffset } from './measure.js';
 import { durationText } from './text.js';
 import { FlowCtx, Icon, useNow, useSource } from './bits.js';
 import { back, turnNode } from './reading.js';
@@ -50,8 +50,10 @@ export function Timeline() {
   // 那一份的话，前面刚插进更早的回合、序号全变了的那一拍，高度会按错的回合存取
   const getItemKey = useCallback((i) => { const u = hist[i]; return u ? u.key : i; }, [hist]);
   const estimateSize = useCallback((i) => (hist[i] ? sizeOf(hist[i]) : minH), [hist, sizeOf, minH]);
-  // 回合号从节点身上读（见 measure.js），不看序号
-  const measureElement = useCallback((el) => measureItem(el, heights), [heights]);
+  // 回合号从节点身上读（见 measure.js），不看序号。量出来是零的那一下交回虚拟器此刻排的高度（见 sizeFor）：面板
+  // 藏起来的那一拍虚拟器会来问，照实答零它就记下零
+  const measureElement = useCallback((el, _entry, inst) =>
+    sizeFor(el, measureItem(el, heights), inst ? inst.getMeasurements() : null), [heights]);
   // 虚拟器因某一行量出新高要补滚动位置时，原先从它自己记的滚动位置补——那个位置只靠滚动事件更新，脚本刚改过位置、
   // 滚动事件还没派发的那一拍它还没跟上，会把刚滚的量盖掉（贴底、导轨跳转的校准、回到读到的地方都撞得上）。
   // 要不要补还是它来问（下面那个函数）；写进来的时候改成从此刻真实的滚动位置补这一次的增量
@@ -115,9 +117,10 @@ export function Timeline() {
   );
 }
 
-// 逐字的一拍到了、最后一轮里正在流出的行画长了：粘着底的话这一拍提交完就贴底——贴在绘制之前，这一帧画出来的就是
-// 贴着底的；等尺寸观察器报了再贴，贴底落在帧的渲染步骤里，那一帧开头量到的还是没贴的。它自己什么都不画，
-// 只为了跟着逐字的拍数走一趟
+// 时间线每提交一次就贴一回：粘着底的话这一拍提交完就贴底——贴在绘制之前，这一帧画出来的就是贴着底的；等尺寸观察器
+// 报了再贴，贴底落在帧的渲染步骤里，那一帧开头量到的还是没贴的（逐字的一拍到达时离底几十像素）。切回标签页时时间线
+// 因容器尺寸变了重画，也经这里，与列尾尺寸观察器里的那一手互为备份（见 useTail）。它自己什么都不画，订着逐字的拍数
+// 只为跟着它重画
 function TailStick() {
   const { model, hooks } = useContext(FlowCtx);
   useSource(model.live);
@@ -421,6 +424,10 @@ function useAnchor(o) {
 // 量出来的高度记下。提交改的那两种在提交里就贴了（新行、新回合见 useStick，逐字的一拍见 TailStick），这里兜的是
 // 不经过提交的长高，只能放在尺寸观察器的回调里（帧的渲染步骤、绘制之前）。只改滚动位置、不改任何东西的尺寸，
 // 不会把观察器再触发一次（量挂着的行是另一回事，见 useResize）。用户点开的那颗按钮还按着的时候不贴：按它（见 press.js）
+// 面板藏起来（切到别的标签页）再露出来，列尾的尺寸从 0 变回来会再触发一次：跟着底部的贴回去，翻着历史的原地不动。
+// 这一手不靠时间线重画，与重画之后贴底的 TailStick 互为备份（切回来贴底两手里有其一就够；逐字的那一帧只靠 TailStick）。
+// 会话页那边不在切走时记「离底多远」、切回时强贴：藏起来的容器尺寸全是 0，那一刻读到的永远是「贴着底」，
+// 翻着历史的会被拽到底
 function useTail(o) {
   const key = o.last && o.last.key;
   useEffect(() => {

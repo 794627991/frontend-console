@@ -41,7 +41,8 @@ const badTop = (from, to) => loadSource(spoil(TOP, from, to), 'harness/composer/
 function at(state = {}) {
   _UI.set({ title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
     perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
-    cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '' });
+    cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '',
+    askCards: [], askDrafts: {}, subOpen: false, subActive: null, capsuleRev: 0 });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
@@ -55,16 +56,19 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   const keys = Object.keys(_UI.get());
   // 顶栏看前七个；输入卡的底部一行（composer/foot.jsx）看中间七个；输入卡的上部（composer/upper.jsx）看接着的四个；
   // 最后五个是第 3 块进来的：成员 tab 条（teamTabs）、会话列表（sessions、sid、sideKw）、排队（queues）；
-  // memberTag 原先就有，第 3 块把它从空串改成结构（名字、原型、负责人）
+  // memberTag 原先就有，第 3 块把它从空串改成结构（名字、原型、负责人）；
+  // 最后五个是 harness 迁 React 的第一批进来的：提问卡的卡与草稿（askCards、askDrafts）、右侧分屏的开合与激活页
+  // （subOpen、subActive）、胶囊的重画序号（capsuleRev）
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
-    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw']);
+    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'capsuleRev']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
     ['auto', null, null, null, null, null, 0], '初值');
   assert.deepEqual([_HG.cwd, _HG.atts, _HG.quote, _HG.memberTag], [null, [], null, null], '初值');
   assert.deepEqual([_HG.teamTabs, _HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], [], {}, null, ''], '初值');
+  assert.deepEqual([_HG.askCards, _HG.askDrafts, _HG.subOpen, _HG.subActive, _HG.capsuleRev], [[], {}, false, null, 0], '初值');
   at();
   for (const k of keys) {
     _HG[k] = '值-' + k;

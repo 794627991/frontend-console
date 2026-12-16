@@ -7,25 +7,26 @@ import { harnessSnipStart } from './snip.js';
 import { DocView, _subDocOpenTids } from '../doc/view/index.js';
 import { HgState } from './hgstate.js';
 import { _hgPollStart } from './hgpoll.js';
-import { _hgAskDockEl, _hgConn, _hgFileEl, _hgFlow, _hgInput,
-  _hgJumpBtm, _hgLeftNearBottom, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
-  _hgScrollBottom, _hgWrap, isNearBottom,
-  _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl, qDrag, queueEl,
-  set__codeIO, set__dynRaf, set__hgAskDockEl, set__hgConn,
+import { _hgConn, _hgFileEl, _hgFlow, _hgInput,
+  _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
+  _hgWrap,
+  _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl,
+  set__codeIO, set__dynRaf, set__hgConn,
   set__hgCtxInFlight, set__hgFileEl, set__hgFlow,
-  set__hgInput, set__hgJumpBtm, set__hgLeftNearBottom, set__hgMentionEl,
-  set__hgOverlayEl, set__hgQ, set__hgRailEl, set__hgScrollBottom,
+  set__hgInput, set__hgMentionEl,
+  set__hgOverlayEl, set__hgQ, set__hgRailEl,
   set__hgWrap,
   set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
-  set_dynEl, set_qDrag, set_queueEl } from './state.js';
+  set_dynEl } from './state.js';
 import { _HARNESS_IMG_EXT, _HG, _harnessRelTime, _hgModelIsCurrent,
   _hgWinTag } from './base.js';
-import { askCheckDone, askPage, askPick, askSubmit, copyText, openLightbox } from './ask-md.js';
+import { copyText, openLightbox } from './ask-md.js';
+import { askExtra, askPage, askPick, askSubmit } from './ask/host.js';
 import { _hgFmtDur } from './duration.js';
 import { _hgCtxPoll, _hgDrawCtxRing, ctxRingHost, setBusy } from './fx.js';
-import { _hgQueueKey, _hgSessBind, _peerDesc, dropFreshSession, qEndDrag, queueOf, queuePush, refreshSessions,
-  renderQueue, setQuote, setQueue, showWelcome, switchTo } from './sessions.js';
-import { _hgDynCapsulePaint, _subDrop, _subReopen, renderSideStatus } from './panel.js';
+import { _hgQueueKey, _hgSessBind, _peerDesc, dropFreshSession, queueOf, queuePadAfter, queuePush,
+  queueReorder, refreshSessions, setQuote, setQueue, showWelcome, switchTo } from './sessions.js';
+import { _subDrop, _subReopen, capsuleDirty, capsuleView, renderSideStatus } from './panel.js';
 import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _sub,
   _subActivate, _subBindResize, _subDirEnsure, _subDirOpen, _subDirRowClick,
   _subDynEnsure, _subDynOpen, _subIsPseudo, _subReplay,
@@ -44,6 +45,8 @@ import { skRepoOpen } from './skills.js';
 import { teamBack, teamMount, teamOf, teamOpen, teamToggle } from './teampanel.js';
 import { composerMount } from './composer/host.js';
 import { harnessPerm } from './uistate.js';
+import { interval } from '../core/timers.js';
+import { toBottom } from './scrollbtm.js';
 import { mentionList, teamRowClick } from './teamdirect.js';
 
 // ---- 闭包内赋值的导出：ESM 的 import 绑定只读，跨文件写入经这里提升为
@@ -125,22 +128,19 @@ function buildClaudeHarnessTab(opts = {}) {
         <div class="hg-flowwrap">
           <nav class="hg-rail" data-hg-rail aria-label="回合导航（ZCode 同款快速跳转）"></nav>
           <div class="hg-flow" data-hg-flow></div>
-          <button class="hg-jumpbtm" data-hg-jumpbtm title="跳到最新消息" aria-label="跳到最新消息"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v14"/><path d="M5 12l7 7 7-7"/></svg></button>
-          <button class="hg-dyn-capsule" data-hg-dyncaps title="会话动态：点开分屏（动态/目录/打开文件）/ 动态页激活时再点收起（子代理运行中点按直达实况）" style="position:absolute;top:10px;right:14px;z-index:7;display:inline-flex;align-items:center;gap:7px;padding:4px 12px;border-radius:999px;">
-            <span class="hg-caps-dot"></span>
-            <span class="hg-caps-st" data-hg-caps-st>就绪</span>
-            <span class="hg-caps-dur" data-hg-caps-dur></span>
-            <span class="hg-caps-ag" data-hg-caps-ag></span>
-            <span class="hg-caps-ctx" data-hg-caps-ctx></span>
-          </button>
+          <!-- 「回到最新」钮是 React 画的（composer/jumpbtm.jsx），槽在这里 -->
+          <div data-hg-jumpslot></div>
+          <!-- 会话动态胶囊是 React 画的（capsule/capsule.jsx），槽在这里 -->
+          <div data-hg-capslot></div>
         </div>
         <div class="hg-card-wrap">
-          <div class="hg-queue" data-hg-queue style="display:none"></div>
-          <!-- 引用条、附件条是 React 画的（composer/upper.jsx），各挂在一个槽里 -->
+          <!-- 排队条、引用条、附件条是 React 画的（composer/queue.jsx、upper.jsx），各挂在一个槽里 -->
+          <div data-hg-queuebar></div>
           <div data-hg-quotebar></div>
           <div data-hg-attbar></div>
           <div class="hg-input-card">
-            <div class="hg-ask-dock" data-hg-askdock></div>
+            <!-- 提问卡（模型问用户要选择时的那张）是 React 画的（ask/card.jsx），槽在这里 -->
+            <div data-hg-askslot></div>
             <!-- 输入卡的头（项目目录 chip、成员说明）同上 -->
             <div data-hg-head></div>
             <div class="hg-input-stack">
@@ -197,8 +197,7 @@ function buildClaudeHarnessTab(opts = {}) {
 
   set__hgQ((s) => _hgWrap.querySelector(s));
   set__hgFlow(_hgQ('[data-hg-flow]')), set__hgInput(_hgQ('[data-hg-input]')),
-        set__hgAskDockEl(_hgQ('[data-hg-askdock]')),   // ask 面板 dock（输入卡上方）
-        set__hgJumpBtm(_hgQ('[data-hg-jumpbtm]')), set__hgRailEl(_hgQ('[data-hg-rail]')),
+        set__hgRailEl(_hgQ('[data-hg-rail]')),
         set__hgFileEl(_hgQ('[data-hg-file]')), set__hgOverlayEl(_hgQ('[data-hg-overlay]')),
         set__hgMentionEl(_hgQ('[data-hg-mention]'));
   // Agent Teams：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
@@ -233,53 +232,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 顶栏 ⓘ 诊断按钮删除——职能由后端 log 系统取代（启动行打 harness+工具
   // 双版本，流水经 console hook/worker 回传进 backend_log）。_hgDiag 环形
   // 缓冲与版本 fetch 保留（其余埋点/_HG_VER 消费者仍依赖）。
-  // （用户实锤两个现象：①发消息后「工作中」转圈看不见；②切会话不贴底，
-  // 底部一片空白、上方的模型名等内容被顶出视口）——同一根因：屏幕外的
-  // 回合先按行数**估高**（没量过的回合没有真高）。
-  // `scrollTop = scrollHeight` 一次写入只能滚到
-  // 「估高算出的底部」；物化（估高换真高）发生在随后的渲染帧里，真高往往
-  // 远小于 600，真底就比刚才滚到的位置**高出一大截**——于是视口停在内容
-  // 下方的空白区，用户看到的正是「不贴底 / 底部空白」。
-  // 原来只补 1 帧，够不上物化周期。改为高度还在变就继续钉，最多 8 帧
-  //（约 130ms，用户来不及手动滚动）；高度稳定即停，零额外开销。
-  let _hgSbRaf = 0, _hgSbN = 0, _hgSbH = -1;
-  set__hgScrollBottom((force) => {
-    // 用户翻上去看历史时不抢滚动条（用户实测「看之前思考时 AI 一回复
-    // 就被拉到最下面」）。force=true（自己发消息、切会话回底）不受限。
-    // 粘底跟读优先——贴着底（会话流的跟随状态说的，见上）时无条件拽底，大块渲染把底推远也不再误判；
-    // 只有用户真翻上去、跟随已经撒手了，才按离底距离判
-    if (!force && !_HG.stickBtm &&
-        _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight > 150) return;
-    _hgFlow.scrollTop = _hgFlow.scrollHeight;
-    // 布局二次兜底+ 物化追真底（见上）
-    if (_hgSbRaf) cancelAnimationFrame(_hgSbRaf);
-    _hgSbN = 0;
-    _hgSbH = -1;
-    const step = () => {
-      _hgSbRaf = 0;
-      // 重钉途中用户主动往上翻（非 force 场景）→ 立刻让权，绝不拽回
-      if (!force && !_HG.stickBtm &&
-          _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight > 150) return;
-      const h = _hgFlow.scrollHeight;
-      _hgFlow.scrollTop = h;
-      if (h !== _hgSbH) { _hgSbH = h; _hgSbN = 0; }   // 高度还在变：物化未收敛
-      if (++_hgSbN < 8) _hgSbRaf = requestAnimationFrame(step);
-    };
-    _hgSbRaf = requestAnimationFrame(step);
-  });
-
-  // ==================== 交互式提问卡片====================
-  // 模型调 mcp__harness__ask_user → 后端 emit kind:'ask' → 这里渲染成可点选项。
-  // 提交后 POST /ask/answer，后端唤醒阻塞中的 MCP 工具调用，模型拿到选择继续。
-
-  // 卡片的开合与作答状态存在 dataset 与类名里，点击委托按它们认。
-
-  // 每题作答齐备判定：选项选中 or 自由输入有内容（输入也算作答）
-
-  // 点击选项（flow 委托调用）：单选置换、多选切换
-
-  // 用户提交后定稿卡片：显示已选、禁用交互
-
   // ==================== markdown / 代码块 ====================
   // 懒高亮：代码块进视口才增强+高亮（IntersectionObserver 单例，滚到
   // 哪亮到哪；懒抽屉点开时其内容也经此通道——挂在视口内的即刻触发）
@@ -287,57 +239,8 @@ function buildClaudeHarnessTab(opts = {}) {
 
   // ==================== 附件 chip / 图片预览 ====================
 
-  // 提问卡片自由输入——输入即视为该题已作答（放行提交）；回车直接提交
-  _hgFlow.addEventListener('input', (e) => {
-    if (e.target.classList && e.target.classList.contains('h-ask-x')) {
-      // 草稿写回 value attribute——innerHTML 快照才带得走（.value 是
-      // DOM property 不序列化），切会话往返草稿不丢
-      e.target.setAttribute('value', e.target.value);
-      const card = e.target.closest('.h-ask');
-      if (card) askCheckDone(card);
-    }
-  });
-  _hgFlow.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('h-ask-x')) {
-      e.preventDefault();
-      const card = e.target.closest('.h-ask');
-      const sb = card && card.querySelector('.h-ask-submit');
-      if (sb && !sb.disabled) askSubmit(card.dataset.hgAsk);
-    }
-  });
-  // ask 面板 dock 委托三件套（dock 在 _hgFlow 外，flow 委托物理收不到
-  // ——与队列条同一做法：绑在容器自己身上，里面的内容怎么换监听器都在）。
-  // flow 上的原 ask 分支保留作老代卡安全网（老代 pending 卡迁移后已入 dock，
-  // 纯老 done 卡仍在 flow）
-  if (_hgAskDockEl) {
-    _hgAskDockEl.addEventListener('click', (e) => {
-      const aPg = e.target.closest('.h-ask-pgv');
-      if (aPg) { const c = aPg.closest('.h-ask'); if (c) askPage(c, parseInt(aPg.dataset.hgPg || '0', 10)); return; }
-      const aOpt = e.target.closest('.h-ask-opt');
-      if (aOpt) { askPick(aOpt); return; }
-      const aSend = e.target.closest('.h-ask-submit');
-      if (aSend) { askSubmit(aSend.dataset.hgAskSend); return; }
-      const aIgn = e.target.closest('.h-ask-ignore');
-      if (aIgn) { askSubmit(aIgn.dataset.hgAskSend, true); return; }
-    });
-    _hgAskDockEl.addEventListener('input', (e) => {
-      if (e.target.classList && e.target.classList.contains('h-ask-x')) {
-        e.target.setAttribute('value', e.target.value);   // 草稿随 innerHTML 快照走
-        const card = e.target.closest('.h-ask');
-        if (card) askCheckDone(card);
-      }
-    });
-    _hgAskDockEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('h-ask-x')) {
-        e.preventDefault();
-        const card = e.target.closest('.h-ask');
-        const sb = card && card.querySelector('.h-ask-submit');
-        if (sb && !sb.disabled) askSubmit(card.dataset.hgAsk);
-      }
-    });
-  }
   // 消息区的点击委托。会话流是 React 画的：它自己的东西（过程段、工具行、思考行、待办、子代理行、导轨）用自己的事件；
-  // 这里只剩沿用旧类名与数据位的几样——文档路径、子代理行、提问卡、代码块的复制钮、消息上的操作栏（_hgMsgAct）
+  // 这里只剩沿用旧类名与数据位的几样——文档路径、子代理行、代码块的复制钮、消息上的操作栏（_hgMsgAct）
   function _hgFlowClick(e) {
     // 聊天流里的文档路径。必须排在所有分支
     // 之前——否则会被后面的行级点击抢走。
@@ -350,21 +253,6 @@ function buildClaudeHarnessTab(opts = {}) {
       _hgDocLinkOpen(docLink);
       return;
     }
-    // 交互提问卡片：选项点击 / 提交
-    // （ZCode 方案）：多题分页翻页——必须排在 done 折叠分支之前，
-    // 否则展开回看时点翻页会被折叠 toggle 吞掉
-    const aPg = e.target.closest('.h-ask-pgv');
-    if (aPg) { const c = aPg.closest('.h-ask'); if (c) askPage(c, parseInt(aPg.dataset.hgPg || '0', 10)); return; }
-    // 已提交 ask 卡点击开合——折叠态看摘要，点开回看选择情况
-    // （pgr=分页器区域排除：点「1/2」数字不触发折叠）
-    const _aDone = e.target.closest('.h-ask.done');
-    if (_aDone && !e.target.closest('.h-ask-opt') && !e.target.closest('.h-ask-pgr')) { _aDone.classList.toggle('collapsed'); return; }
-    const aOpt = e.target.closest('.h-ask-opt');
-    if (aOpt) { askPick(aOpt); return; }
-    const aSend = e.target.closest('.h-ask-submit');
-    if (aSend) { askSubmit(aSend.dataset.hgAskSend); return; }
-    const aIgn = e.target.closest('.h-ask-ignore');
-    if (aIgn) { askSubmit(aIgn.dataset.hgAskSend, true); return; }
     // 代码块的复制钮：内容取同一容器里 pre > code 的文本
     const cp = e.target.closest('.hg-code-copy');
     if (cp) {
@@ -380,17 +268,6 @@ function buildClaudeHarnessTab(opts = {}) {
   }
   // click 委托绑定（handler 提取为命名函数）
   _hgFlow.addEventListener('click', _hgFlowClick);
-  // 后台回复后切回，焦点不在最新回复：切走 tab 后容器 display:none，滚动位置的读写全部失效——离开时记下是否贴底，
-  // 切回时若贴底强制回底一次（双 rAF 等 display:flex 生效、布局回填后再滚，否则又算出 0 尺寸）。翻历史中切走的不拽底。
-  set__hgLeftNearBottom(false);
-  new MutationObserver(() => {
-    if (_hgWrap.style.display === 'none') {
-      set__hgLeftNearBottom(isNearBottom());
-    } else if (_hgLeftNearBottom) {
-      set__hgLeftNearBottom(false);
-      requestAnimationFrame(() => requestAnimationFrame(() => _hgScrollBottom(true)));
-    }
-  }).observe(_hgWrap, { attributes: true, attributeFilter: ['style'] });
 
   // ==================== 上下文用量环（问题4：替代金额显示）====================
   // 口径：别把 result 事件 usage 的 input+cache_read+cache_creation
@@ -406,11 +283,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 上下文用量的在途标志归零；每 5 秒的拉取与忙闲自愈在 _hgPollBoot
   set__hgCtxInFlight(false);
 
-  // 一键跳底——离底浮现的浮动钮，点击直跳 flow 底（瞬时跳：长距离 smooth 滚动慢且晕）
-  if (_hgJumpBtm) _hgJumpBtm.onclick = () => {
-    _hgFlow.scrollTop = _hgFlow.scrollHeight;
-    _hgJumpBtm.classList.remove('show');
-  };
   // 回滚按钮事件委托——按消息文本锚点回滚（每个定下的回合边界
   // 都可回滚到那里）。按钮由 React 层随气泡一起生成、重画时整个换掉，直绑 onclick
   // 会跟着丢，flow 级委托一次永在
@@ -446,22 +318,6 @@ function buildClaudeHarnessTab(opts = {}) {
   }
   // 同上（async 变更类 handler）
   _hgFlow.addEventListener('click', _hgFlowClick2);
-  // rAF 合帧（同 236 行处追踪实锤——scroll 事件里同步读 scrollHeight
-  // = 强制同步布局；本 handler 原 passive:true 只解掉了 preventDefault 警告，
-  // 几何读仍逐事件同步。合帧后 60Hz 滚动每帧至多 1 次读）
-  let _scrollRaf2 = 0;
-  _hgFlow.addEventListener('scroll', () => {
-    if (_scrollRaf2) return;
-    _scrollRaf2 = requestAnimationFrame(() => {
-      _scrollRaf2 = 0;
-      // 一键跳底钮显隐——离底 >350px 浮现（任何渲染态都要刷新）
-      if (_hgJumpBtm) {
-        const _dj = _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight;
-        _hgJumpBtm.classList.toggle('show', _dj > 350);
-      }
-    });
-  }, { passive: true });
-
   fetch('/api/harness/models').then(r => r.json())
     .then(j => {
       if (!j || !j.ok) return;
@@ -480,8 +336,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // 当前回复执行中继续输入 → 不再被「正在回复中」拦下，而是排进队列：
   // 输入卡上方出现排队条（⠿ 草稿缩略 + ↑立即 / ✎编辑 / 🗑删除），当前
   // 回复结束（result/interrupted → setBusy(false)）自动依序发送。
-  // 队列按 sid 隔离，切会话各看各的。
-  set_queueEl(_hgQ('[data-hg-queue]'));
+  // 队列按 sid 隔离，切会话各看各的。条由组件按界面状态画（composer/queue.jsx 的 QueueBar），
+  // 条目上的动作在下面的 queueAct，经 composerMount 交进去
   // ==================== 引用消息（，微信同款）====================
   // 右键消息气泡 → 「引用」→ 输入卡上方出引用条（只读，✕ 取消）→ 发送时
   // 拼成「[引用 xx 的消息]…[我的问题]…」——引用内容随消息落转写，AI 能
@@ -538,47 +394,9 @@ function buildClaudeHarnessTab(opts = {}) {
       window.addEventListener('resize', close, true);
     }, 0);
   });
-  // 拖动排序状态。拖拽中挂起 renderQueue 重建——重建会把被抓住的
-  // 元素从文档摘下，pointer capture 随之失效，拖到一半掉链子。
-  set_qDrag(null);               // {from, i, after, item}
-  // 排队条拖动排序。用 pointer 事件而非 HTML5 dnd——dnd 在 WebView2
-  // 里要额外处理 drop 目标判定，pointer 直接按行中线算落点更稳。
-  // 抓手是唯一拖动入口（data-i 标在抓手上，不靠 closest 反查，避免点到
-  // 按钮时误判）。
-  queueEl.addEventListener('pointerdown', (e) => {
-    const grip = e.target.closest('.hg-q-grip');
-    if (!grip || e.button !== 0) return;
-    const item = grip.closest('.hg-q-item');
-    if (!item) return;
-    e.preventDefault();
-    set_qDrag({ i: +grip.dataset.i, target: null, item });
-    item.classList.add('dragging');
-    grip.setPointerCapture(e.pointerId);
-  });
-  queueEl.addEventListener('pointermove', (e) => {
-    if (!qDrag) return;
-    const items = Array.from(queueEl.querySelectorAll('.hg-q-item'));
-    let target = items.length;            // 默认落到末尾
-    let after = false;
-    for (let k = 0; k < items.length; k++) {
-      const r = items[k].getBoundingClientRect();
-      if (e.clientY < r.top + r.height / 2) { target = k; after = false; break; }
-      target = k + 1; after = true;
-    }
-    if (target === qDrag.target && after === qDrag.after) return;
-    qDrag.target = target;
-    qDrag.after = after;
-    items.forEach(x => x.classList.remove('drop-before', 'drop-after'));
-    const ref = items[target];
-    if (ref) ref.classList.add(after ? 'drop-after' : 'drop-before');
-  });
-  queueEl.addEventListener('pointerup', () => qEndDrag(true));
-  queueEl.addEventListener('pointercancel', () => qEndDrag(false));
-  queueEl.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-qact]');
-    if (!b) return;
+  // 排队条目上的三个动作（排队条是组件画的，按钮点了经 on.queueAct 交进来；i 是条目在当前这一桶里的下标）
+  function queueAct(act, i) {
     const key = _hgQueueKey(), arr = queueOf(key);
-    const i = +b.dataset.i;
     if (i >= arr.length) return;
     // 队列条目操作全部走服务端账本（本地删只是乐观 UI）：对账靠投影状态帧里的
     // 全量队列（v4paint.js 经 setQueue 整份换这一桶）——POST 没成功时账本里条目还在，
@@ -586,32 +404,27 @@ function buildClaudeHarnessTab(opts = {}) {
     // 回读：splice 之后再读 arr[i]，读到的是下一条或 undefined（单条队列的删除
     // 空转不发，多条队列误发下一条的 id）（用户实锤「编辑掉的测试1 复活在待发送区
     // 又被发出」）
-    const _qact = (act, it, extra) => {
-      if (it && it.id) {
-        apiPost('/api/harness/queue_act',
-                Object.assign({ sid: _HG.sid, id: it.id, act }, extra || {}),
-                { label: '队列操作失败' });
-      }
-    };
-    if (b.dataset.qact === 'del') {
-      const it = arr[i]; setQueue(key, arr.filter((_, k) => k !== i)); renderQueue();
-      _qact('del', it);
-    } else if (b.dataset.qact === 'edit') {
-      const it = arr[i]; setQueue(key, arr.filter((_, k) => k !== i)); renderQueue();
-      _qact('del', it);
+    const it = arr[i];
+    if (it.id) {
+      apiPost('/api/harness/queue_act',
+              Object.assign({ sid: _HG.sid, id: it.id, act }),
+              { label: '队列操作失败' });
+    }
+    if (act === 'del') {
+      setQueue(key, arr.filter((_, k) => k !== i));
+    } else if (act === 'edit') {
+      setQueue(key, arr.filter((_, k) => k !== i));
       _hgInput.value = it.text || '';
       renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
       if ((it.images || []).length || (it.files || []).length)
         showBanner('附件不随草稿返回，请重新添加', 3000, true);
       _hgInput.focus();
-    } else if (b.dataset.qact === 'now') {
+    } else if (act === 'now') {
       // 立即发送=提到队首+中断当前回合（后端回合终结泵自然先发它）
-      const it = arr[i];
-      setQueue(key, [it].concat(arr.filter((_, k) => k !== i))); renderQueue();
-      _qact('now', it);   // 显式传条目（旧代码 splice 后回读 arr[i] 发错对象）
+      setQueue(key, [it].concat(arr.filter((_, k) => k !== i)));
       stopGen();               // interrupted → 后端 _turn_end → 800ms 泵发队首
     }
-  });
+  }
   // ==================== 会话动态（六分区监视器）====================
   // 监视器=纯派生：
   // 不持状态机，一切从 _HG + sessions + localStorage 派生；骨架是分屏伪 tab
@@ -650,7 +463,7 @@ function buildClaudeHarnessTab(opts = {}) {
   // 秒级计时：全局单例 interval（闭包随 tab 重开重执行，直接 setInterval 会
   // 叠加）；仅分屏展开且动态页激活时可见才动，且只改 textContent 不重建 DOM。
   if (!_hgDynTick) {
-    _hgDynTick = setInterval(() => {
+    _hgDynTick = interval(() => {
       // 动态页被重建后 dynEl 失联（detached 节点真值仍为真，渲染进死节点=动态页只见初始态）→ 重联重渲。
       // 每秒一次的廉价扫描。
       try {
@@ -659,13 +472,9 @@ function buildClaudeHarnessTab(opts = {}) {
           if (nd && nd !== dynEl) { set_dynEl(nd); renderSideStatus(); }
         }
       } catch(_) {}
-      // 胶囊计时秒表走字（先于可见性守卫——分屏收起时胶囊仍可见，
-      // 其计时/脉冲必须活着）
-      try { _hgDynCapsulePaint(); } catch(_) {}
-      // 守卫改分屏口径：分屏展开且动态页激活才走字（胶囊 paint 在守卫前
-      // 无条件执行，计时不受影响）；dynEl 并入守卫——动态页未建时不查
-      if (document.hidden || !_subPaneEl || _subPaneEl.style.display !== 'flex'
-          || _sub.active !== _SUB_DYN || !dynEl) return;
+      // 只给动态页里的计时走字：分屏展开且动态页激活才做（胶囊的走字归它自己的组件）；
+      // dynEl 并入守卫——动态页未建时不查
+      if (document.hidden || !_HG.subOpen || _sub.active !== _SUB_DYN || !dynEl) return;
       dynEl.querySelectorAll('[data-t0]').forEach(el => {
         el.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - +(el.dataset.t0 || 0)) / 1000)));
       });
@@ -774,50 +583,47 @@ function buildClaudeHarnessTab(opts = {}) {
   set__subX(_hgQ('[data-hg-subx]'));
   if (_subX) _subX.onclick = () => {
     if (_subPaneEl) _subPaneEl.style.display = 'none';
+    _HG.subOpen = false;
     _sub.manual = false;   // 手动关即退出「回合终结不自动收起」模式
     // 用户亲手收起 = 本会话明确要关着（切回来不得自动弹）
     try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
   };
-  // ==================== 会话动态胶囊绑定（分屏化）====================
-  // 胶囊=分屏唯一开关，四分支状态机：
+  // 胶囊点了（capsule/capsule.jsx 经 on.capsuleClick 交进来）——分屏唯一开关，四分支状态机：
   // ① 有运行中子代理 → 直达最新派发代理的实况 tab（联动保留，_subReopen 内
   //    自带 _subShow+manual=true）；
   // ② 分屏未开 → 开分屏激活「动态」伪 tab（_subDynOpen 懒建）；
   // ③ 动态页激活中再点 → 收分屏（manual 复位，同 ✕ 语义）；
   // ④ 分屏开着但在他 tab（纯自动实况等，动态页未建）→ 切回/补建动态页。
-  // try/catch 兜底：分屏 DOM 缺失等异常不阻断 builder 后续装配
-  try {
-    const _capsBtn = _hgQ('[data-hg-dyncaps]');
-    if (_capsBtn) _capsBtn.onclick = () => {
-      try {
-        const _runTids = Object.keys(_HG.agents || {})
-          .filter(k => !((_HG.agents || {})[k] || {}).done)
-          .sort((a, b) => ((_HG.agents[a].t0 || 0) - (_HG.agents[b].t0 || 0)));
-        // （用户批注「多个子代理时，点一下 全部打开(所有子代理)」）：
-        // 运行中的全部逐个 _subReopen（每个全量铺底+续流），最终激活最新
-        // 派发的（循环内逐次 activate，最后一个胜出）；tab 上限 6 逐出旧照旧
-        // 状态（动态页）也要在场——只建目录/版本会漏状态
-        if (_runTids.length) { for (const t of _runTids) _subReopen(t); _subDirEnsure(); _subDynEnsure(); return; }
-        const _open = _subPaneEl && _subPaneEl.style.display === 'flex';
-        if (!_open) { _subDynOpen(); _subDirEnsure(); return; }
-        if (_sub.active === _SUB_DYN) {
-          _subPaneEl.style.display = 'none';
-          _sub.manual = false;
-          // 胶囊二次点击 = 用户收起，记关闭意图
-          try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
-          return;
-        }
-        // _subActivate 对未注册 tab 静默早退——动态页未建时必须走 _subDynOpen
-        if (!_sub.tabs[_SUB_DYN]) { _subDynOpen(); _subDirEnsure(); return; }
-        _sub.manual = true;
-        _subActivate(_SUB_DYN);
-        _subDirEnsure();
-      } catch(_) {}
-      _hgDynCapsulePaint();              // 兜底路径也收敛视觉态（open/attn 派生）
-    };
-    try { localStorage.removeItem('hg-dyn-caps'); } catch(_) {}   // 清旧面板偏好残留（不再读取，残留本无害）
-    _hgDynCapsulePaint();
-  } catch(_) {}
+  // try/catch 兜底：分屏 DOM 缺失等异常不阻断后面的装配
+  function capsuleClick() {
+    try {
+      const agents = _HG.agents || {};
+      const runTids = Object.keys(agents)
+        .filter(k => !((agents[k] || {}).done))
+        .sort((a, b) => ((agents[a].t0 || 0) - (agents[b].t0 || 0)));
+      // （用户批注「多个子代理时，点一下 全部打开(所有子代理)」）：
+      // 运行中的全部逐个 _subReopen（每个全量铺底+续流），最终激活最新
+      // 派发的（循环内逐次 activate，最后一个胜出）；tab 上限 6 逐出旧照旧
+      // 状态（动态页）也要在场——只建目录/版本会漏状态
+      if (runTids.length) { for (const t of runTids) _subReopen(t); _subDirEnsure(); _subDynEnsure(); return; }
+      if (!_HG.subOpen) { _subDynOpen(); _subDirEnsure(); return; }
+      if (_sub.active === _SUB_DYN) {
+        if (_subPaneEl) _subPaneEl.style.display = 'none';
+        _HG.subOpen = false;
+        _sub.manual = false;
+        // 胶囊二次点击 = 用户收起，记关闭意图
+        try { _subUserOpenMark(_HG.sid, false); } catch (_) {}
+        return;
+      }
+      // _subActivate 对未注册 tab 静默早退——动态页未建时必须走 _subDynOpen
+      if (!_sub.tabs[_SUB_DYN]) { _subDynOpen(); _subDirEnsure(); return; }
+      _sub.manual = true;
+      _subActivate(_SUB_DYN);
+      _subDirEnsure();
+    } catch (_) {}
+    capsuleDirty();                     // 兜底路径也收敛视觉态（展开态 / 提醒脉冲）
+  }
+  try { localStorage.removeItem('hg-dyn-caps'); } catch (_) {}   // 清旧面板偏好残留（不再读取，留着无害）
 
   // 胶囊展开后的「打开文件」是一个**伪 tab**（用户令）
   // （__docopen__，与动态/目录同级），面板内容在 web/js/doc/view/harness-pane.js
@@ -827,9 +633,8 @@ function buildClaudeHarnessTab(opts = {}) {
   // ==================== 发送 ====================
   _hgQ('[data-hg-new]').onclick = newChat;
 
-  // 发送核心从 send() 抽出——排队泵（queuePump）发送队列项走同一
-  // 条路（乐观渲染 + POST + 回滚）。restoreInput=true 时失败把文本放回
-  // 输入框（手动发送场景）；排队项失败只 banner（文本无处可回）。
+  // 发送核心从 send() 抽出（chatctl.js 的 dispatch）：手动发送、编辑重发、内建命令走同一条路。
+  // restoreInput=true 时失败把文本放回输入框；内建命令传 false（文本是固定命令，不用放回）。
   // ==================== 内建斜杠命令====================
   // harness 跑的是 claude -p headless：CLI 的交互式命令（/resume /clear…）
   // 到不了进程。输入 / 开头且命中下表 → 前端本地执行（不排队、不发后端，
@@ -878,6 +683,16 @@ function buildClaudeHarnessTab(opts = {}) {
     attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },
     attPreview: (url) => openLightbox(url),
     quoteClear: () => setQuote(null),
+    // 排队条（composer/queue.jsx 的 QueueBar）：条目上的动作、拖动排序松手、画完之后量高补留白
+    queueAct,
+    queueReorder,
+    queuePad: queuePadAfter,
+    // 提问卡（ask/card.jsx 的 AskDock）：选项、翻页、自由输入落成草稿，提交 / 忽略
+    askPick, askPage, askExtra, askSubmit,
+    // 「回到最新」钮（composer/jumpbtm.jsx 的 JumpBtm）：点了滚到底
+    toBottom,
+    // 会话动态胶囊（capsule/capsule.jsx 的 Capsule）：要样子、点了
+    capsuleView, capsuleClick,
   });
 
   // ---- 键盘链（源 useChatComposerState：命令菜单 → mention → 历史 → Enter）----
@@ -1345,7 +1160,7 @@ function buildClaudeHarnessTab(opts = {}) {
       const named = (p, isImg) => ({ name: String(p).split(/[\\/]/).pop(), path: p, size: 0, isImg });
       _HG.atts = (atts?.images || []).map((p) => named(p, true)).concat((atts?.files || []).map((p) => named(p, false)));
       _hgInput.focus();
-      _hgScrollBottom();
+      toBottom();
     }
   }
 

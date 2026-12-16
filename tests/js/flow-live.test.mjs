@@ -238,7 +238,7 @@ test('点「停止」的本地收尾：消息区是会话流自己的——不�
     const name = (k) => () => { calls.push(k); };
     const stop = run(cut(src, '  async function stopGen() {', '\n  }\n'), {
       _HG: { sid: 's1', grp: null },
-      setBusy: name('busy'), showBanner: name('banner'), _hgAskDismiss: name('ask'), _hgAskDockEl: null,
+      setBusy: name('busy'), showBanner: name('banner'), askSweep: name('ask'),
       _hgAgentsSweep: name('sweep'), _hgTurnEnd: name('turn'), _subEnd: name('subEnd'),
       document: {
         dispatchEvent() {},

@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useReducer, useRef
 import { flushSync } from "react-dom";
 import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
 import { raf, rafSlot } from "../../core/raf.js";
-import { applySizes, measureItem, remember, seekTo, sizeEstimate, startOffset } from "./measure.js";
+import { applySizes, measureItem, remember, seekTo, sizeEstimate, sizeFor, startOffset } from "./measure.js";
 import { durationText } from "./text.js";
 import { FlowCtx, Icon, useNow, useSource } from "./bits.js";
 import { back, turnNode } from "./reading.js";
@@ -43,7 +43,7 @@ function Timeline() {
     return u ? u.key : i;
   }, [hist]);
   const estimateSize = useCallback((i) => hist[i] ? sizeOf(hist[i]) : minH, [hist, sizeOf, minH]);
-  const measureElement = useCallback((el) => measureItem(el, heights), [heights]);
+  const measureElement = useCallback((el, _entry, inst) => sizeFor(el, measureItem(el, heights), inst ? inst.getMeasurements() : null), [heights]);
   const adj = useRef(null);
   const scrollToFn = useCallback((offset, opts, instance) => {
     if (adj.current === null || !opts || opts.adjustments === void 0) return elementScroll(offset, opts, instance);

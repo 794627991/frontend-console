@@ -36,12 +36,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_FILES = 100
 # 拖动器自己就是在 document 上挂 move 的那一个：按处数钉死（它同时只有一次拖动在进行），多一处即红
 DRAG_MOVE_HOMES = {"js/core/drag.js": 1}
-# 手写拖动的存量清单，按文件登记处数，只许减少。登记的这两处都是「按下置标志 + 元素上挂 move +
+# 手写拖动的存量清单，按文件登记处数，只许减少。登记的这一处是「按下置标志 + 元素上挂 move +
 # 指针捕获」：迁到 dragable 要在真实界面上拖过才算数（合成事件测不了指针捕获），还没迁——
-#   js/harness/main.js      排队条目的拖动排序
 #   js/editor/hex-viewer.js 十六进制画布上按住拖选
 # 再有手写拖动不许进这张表，改用 dragable
-HAND_ROLLED_LEFT = {"js/editor/hex-viewer.js": 1, "js/harness/main.js": 1}
+HAND_ROLLED_LEFT = {"js/editor/hex-viewer.js": 1}
 # 不认接收者：带 document. / window. 前缀的、裸调用的、挂在某个元素上的，只要事件名是 move 就算。
 # 注释与字符串里写到的也算（宁多报，写注释换个说法即可）
 MOVE_LISTENER = re.compile(r"\baddEventListener\s*\(\s*['\"](?:mousemove|pointermove|touchmove)['\"]")
@@ -64,7 +63,6 @@ NATIVE_INTERVAL_LEFT = {
     "js/editor/editor.js": 1,
     "js/editor/nav.js": 3,
     "js/harness/fx.js": 1,
-    "js/harness/main.js": 1,
     "js/harness/mcp-pop.js": 1,
     "js/harness/shell.js": 1,
     "js/harness/subpane.js": 1,
@@ -105,8 +103,7 @@ NATIVE_RAF_LEFT = {
     "js/editor/hex-diff.js": 1,
     "js/harness/ai-browser.js": 1,
     "js/harness/chatctl.js": 1,
-    "js/harness/main.js": 5,
-    "js/harness/panel.js": 2,
+    "js/harness/panel.js": 1,
     "js/harness/subpane.js": 1,
     "js/net/tftp.js": 3,
     "js/net/web-panel.js": 5,

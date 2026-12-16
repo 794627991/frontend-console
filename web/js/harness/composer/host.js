@@ -1,17 +1,23 @@
-// 交给 React 画的那几块（侧栏的搜索框与列表、顶栏三块、输入卡的头 / 附件条 / 引用条 / 底部一行）的根：面板 DOM 就位后挂
+// 交给 React 画的那几块（侧栏的搜索框与列表、顶栏三块、消息流的「回到最新」钮、输入卡的提问卡 / 排队条 / 头 / 附件条 /
+// 引用条 / 底部一行）与会话动态胶囊的根：面板 DOM 就位后挂
 // （main.js 的 buildClaudeHarnessTab），关面板时卸（shell.js 的 _harnessClose——节点是直接摘掉的，不卸的话根一直
 // 拿着它们）。槽是模板里留的空容器，组件画在槽里面，值都取自界面状态仓库（base.js 的 _UI）。
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { _UI } from '../base.js';
+import { _hgFlow } from '../state.js';
 import { Foot } from './foot.js';
+import { Capsule } from '../capsule/capsule.js';
+import { JumpBtm } from './jumpbtm.js';
+import { QueueBar } from './queue.js';
 import { AttBar, Head, QuoteBar } from './upper.js';
+import { AskDock } from '../ask/card.js';
 import { SideSearch, SideList } from './side.js';
 import { TeamTabs, TopHead, TopState } from './topbar.js';
 
 // 槽的选择器 → 画在里面的组件、给它的属性（on 是宿主交进来的入口：点了之后做什么归会话页）。
-// 输入卡的头、附件条、引用条、底部一行都拿同一张 on（各取各要的入口，缺了就是改漏了）
+// 消息流的「回到最新」钮与输入卡的提问卡、排队条、头、附件条、引用条、底部一行都拿同一张 on（各取各要的入口，缺了就是改漏了）
 const SLOTS = [
   ['[data-hg-searchwrap]', SideSearch, () => ({ store: _UI })],
   ['[data-hg-sessions]', SideList, () => ({ store: _UI })],
@@ -19,6 +25,11 @@ const SLOTS = [
   ['[data-hg-topstate]', TopState, () => ({ store: _UI })],
   ['[data-hg-mtabs]', TeamTabs, (on) => ({ store: _UI, on })],
   ['[data-hg-foot]', Foot, (on) => ({ store: _UI, on })],
+  ['[data-hg-queuebar]', QueueBar, (on) => ({ store: _UI, on })],
+  ['[data-hg-askslot]', AskDock, (on) => ({ store: _UI, on })],
+  // 这一块不读界面状态：要盯的只有滚动容器的位置，容器交给它自己去听
+  ['[data-hg-jumpslot]', JumpBtm, (on) => ({ flow: _hgFlow, on })],
+  ['[data-hg-capslot]', Capsule, (on) => ({ store: _UI, on })],
   ['[data-hg-head]', Head, (on) => ({ store: _UI, on })],
   ['[data-hg-attbar]', AttBar, (on) => ({ store: _UI, on })],
   ['[data-hg-quotebar]', QuoteBar, (on) => ({ store: _UI, on })],

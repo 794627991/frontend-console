@@ -2,12 +2,12 @@
 // 斜杠命令与停止/排队链路。
 import { esc, showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
-import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgQ, _hgScrollBottom,
-  _hgWrap } from './state.js';
+import { _hgConn, _hgFlow, _hgInput, _hgQ, _hgWrap } from './state.js';
+import { toBottom } from './scrollbtm.js';
 import { _HG, _hgHistAppend, _hgHistRead, _hgWinTag, TEAM_MEMBER_NO_SEND } from './base.js';
 import { focusSideSearch } from './composer/side.js';
 import { harnessTitle } from './uistate.js';
-import { _hgAskDismiss } from './ask-md.js';
+import { askSweep } from './ask/host.js';
 import { _hgCtxPoll, _hgDrawCtxRing, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { queuePush, refreshSessions, setQuote, switchTo } from './sessions.js';
@@ -117,7 +117,7 @@ import { guard } from '../core/guard.js';
   async function dispatch(text, images, files, restoreInput, atts) {
     // 建会话没成（网络失败，或者后端拒了——没装命令行、目录没了……）：send 已经把输入框和附件
     // 条清掉了，这里不放回去（atts 是清掉之前的那些），那一句话和附件就无声丢失。
-    // 泵与重发入口传的 restoreInput 是 false：它们有自己的回队
+    // 内建命令传的 restoreInput 是 false：文本是固定的命令，不用放回输入框
     const undo = () => { if (restoreInput) _hgRestoreInput(text, atts, sid); };
     // 建会话的 catch 必须在下面主 try 之外：并进去的话它的失败会走「发送失败」的收尾
     // （拆一个根本没建过的回合、把空闲态清掉）
@@ -148,12 +148,11 @@ import { guard } from '../core/guard.js';
       const j = await r.json();
       if (j.ok && _v4cmd) V4Main.markPending(_v4cmd);
       if (!j.ok) {
-        dispatch.rej = String(j.err || '');    // 失败原因外显（queuePump 据此判可回队）
+        dispatch.rej = String(j.err || '');    // 失败原因外显：下面按它认「后端正忙」
         // 后端「正在回复」= 后端真忙（前端误判空闲的竞态）——
-        // 同步置 busy 而非清空闲：清空闲会连锁触发泵链把整队消息逐条打进
-        // 拒收丢弃；置 busy 则泵链挂起、排队条目由 queuePump 回队首，真回合
-        // 结束再发。直发（非泵）命中则按排队语义入队，消息不丢。其余失败
-        // 维持原行为（清空闲 + 文本回输入框）
+        // 同步置 busy 而非清空闲（清空闲会把输入框恢复成可发，这一条就丢了）：
+        // 手动发送命中时按排队语义入队，等真回合结束由服务端的泵发出，消息不丢。
+        // 其余失败维持原行为（清空闲 + 文本回输入框）
         if (/正在回复/.test(dispatch.rej)) {
           setBusy(true);
           if (restoreInput) queuePush({ text: text || '', images: images || [], files: files || [] });
@@ -227,7 +226,7 @@ import { guard } from '../core/guard.js';
   function addRow(el) {
     hideWelcome();
     _hgFlow.appendChild(el);
-    _hgScrollBottom();
+    toBottom();
     return el;
   }
   function renderSysCard(title, rows) {
@@ -236,7 +235,6 @@ import { guard } from '../core/guard.js';
     d.innerHTML = '<div class="h-syscard-t">' + esc(title) + '</div>' +
       rows.map(r => '<div class="h-syscard-r"><b>' + esc(r[0]) + '</b><span>' + esc(r[1]) + '</span></div>').join('');
     addRow(d);
-    _hgScrollBottom();
   }
   async function _hgOverWindow(j, prev, retry) {
     // 切到小窗口模型、会话已放不下：问一句要不要先压缩再切（用户令）。
@@ -752,8 +750,7 @@ import { guard } from '../core/guard.js';
       _HG._stopLocalSid = _HG.sid;   // 闸按会话归属，跨会话不误吞
       setBusy(false);
       try { showBanner('中断' + why + '，已本地收尾', 3000); } catch (_) {}
-      try { _hgAskDismiss(_hgAskDockEl && _hgAskDockEl.querySelector('.h-ask:not(.done)'),
-                          '已随会话中断失效'); } catch (_) {}   // 对齐 interrupted 分支（ask 面板不空挂）
+      try { askSweep(); } catch (_) {}   // 对齐 interrupted 分支（没答完的提问卡不空挂）
       try { _hgAgentsSweep(true); } catch (_) {}
       try { _hgTurnEnd('interrupt', 0); } catch (_) {}
       try { _subEnd(); } catch (_) {}

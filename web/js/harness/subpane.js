@@ -459,6 +459,7 @@ import { _hgAg } from './registry.js';
       _sub.resetting = false;
     }
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
+    _HG.subActive = null; _HG.subOpen = false;   // 仓库里的开合与激活页跟着清（胶囊等看那两个字段）
     set_dynEl(null);   // 动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）
     if (_subPaneEl) { _subPaneEl.style.display = 'none'; _subTabsEl.innerHTML = ''; _subBodyEl.innerHTML = ''; }
     // 「切回来要不要恢复」以清场前那一刻的窗格为准（<side-memo>）。写在清场之后：
@@ -595,6 +596,7 @@ function bindSubResize(el, deps) {
     _subPaneEl.style.transition = 'none';
     _hgSubPctApply(_hgSubPctGet(_subPanePctKey(pendingTid)));
     _subPaneEl.style.display = 'flex';
+    _HG.subOpen = true;
     void _subPaneEl.offsetWidth;
     requestAnimationFrame(() => { if (_subPaneEl) _subPaneEl.style.transition = ''; });
   }
@@ -694,7 +696,7 @@ function bindSubResize(el, deps) {
           // 被逐出的正好是当前 active 时清空，否则 active
           // 悬空——silent 分支只隐藏新 sc，残留的旧 sc 无人隐藏，窗格在
           // 下一次 restore 前会堆叠多份内容。
-          if (_sub.active === old) _sub.active = null;
+          if (_sub.active === old) { _sub.active = null; _HG.subActive = null; }
           // 被逐出 tab 的子 store 同步关（el 随 sc.remove 脱离 DOM，
           // 此后无人能按 el 匹配到它——不关=EventSource 永久泄漏连接）
           try {
@@ -827,6 +829,7 @@ function bindSubResize(el, deps) {
       // 用户关着（或从未表达意图）：不弹窗，但仍要认领 active 并同步
       // chrome——否则后续派发/点胶囊打开时 tab 条是空的、宽度错档。
       _sub.active = target;
+      _HG.subActive = target;
       _subSyncChrome(target);
       _subTabsPaint();
       return;
@@ -958,6 +961,7 @@ function bindSubResize(el, deps) {
     if (!_sub.tabs[tid]) return;
     const prevKey = _sub.active ? _subPanePctKey(_sub.active) : '';
     _sub.active = tid;
+    _HG.subActive = tid;
     _subSyncChrome(tid);
     // 「打开文件」等伪 tab 与动态/目录不同档——切过去时要按新
     // 档位重写宽度。_subSyncChrome 里的 _hgSubPctApply 用的是**旧 active**
@@ -1118,7 +1122,7 @@ function bindSubResize(el, deps) {
     if (any) _subTabsPaint();
     // 用户手动打开的窗格不自动收——用户正在围观，收走就是
     // 「弹了出来一会又收回去了」；只有 ✕ 手动关。切会话/关 tab 清空不变。
-    if (_subPaneEl && !_sub.manual) _subPaneEl.style.display = 'none';
+    if (_subPaneEl && !_sub.manual) { _subPaneEl.style.display = 'none'; _HG.subOpen = false; }
   }
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };
 export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };

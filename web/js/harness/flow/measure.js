@@ -87,6 +87,16 @@ export function measureItem(el, heights) {
   return h;
 }
 
+/** 回答虚拟器「这一轮多高」：量到有效高度就是它。量出来是零不是真高度——面板藏起来（切到别的标签页）的那一拍、离屏
+ *  排成收起的时候都会这样——交回虚拟器此刻给这一轮排的高度，这一拍等于没量。照实交零虚拟器会照记：总高当场塌掉这一轮
+ *  那么高，切走再切回，滚动位置没挪、视口里却换成了别的回合。measurements 是虚拟器此刻的排位表（按下标取）。 */
+export function sizeFor(el, h, measurements) {
+  if (h > 0) return h;
+  const i = el && el.dataset ? Number(el.dataset.index) : NaN;
+  const m = measurements && Number.isInteger(i) ? measurements[i] : null;
+  return m ? m.size : 0;
+}
+
 /** 一批占位行逐个重量（给节点，或给 target 是节点的观察记录）：新高度交给虚拟器，notify 给的是它的 resizeItem，
  *  序号与回合号都从节点身上读。返回高度与上次记下的不同的有几行——一行都没变就不必重画。离屏时排成收起、
  *  量出来是零的行跳过。 */

@@ -123,19 +123,21 @@ function queueSyncRig(src) {
               cut(src, '  function queueOf(key) {', '}\n') + '\n' +             // 对账读旧账本只经读口
               cut(src, '  function _hgQueueSync() {', '\n  }\n');
   const fx = fakeFetch();
-  let rendered = 0;
-  const HG = { sid: 's1', queues: {} };
+  // 排队由组件按引用画（订阅界面状态仓库里的那一桶）：「重画」就是「写入口把桶换了一份」，数写入口写了几次
+  let bucket = {}, writes = 0;
+  const HG = { sid: 's1' };
+  Object.defineProperty(HG, 'queues', { get: () => bucket, set(v) { writes++; bucket = v; } });
   const sync = run(fns, {
-    _HG: HG, guard, fetch: fx.fetch, renderQueue: () => { rendered++; },
+    _HG: HG, guard, fetch: fx.fetch,
     _hgQueueKey: () => HG.sid,
   }, 'return _hgQueueSync;');
   return {
-    fx, HG, rendered: () => rendered, sync,
+    fx, HG, rendered: () => writes, sync,
     queue: () => (HG.queues[HG.sid] || []).map((x) => x.id).join(','),
   };
 }
 
-test('排队对账：连着两次，前一次迟到——队列是后一次对回来的，不重渲', async () => {
+test('排队对账：连着两次，前一次迟到——队列是后一次对回来的，不换桶', async () => {
   const r = queueSyncRig(readWeb('harness/sessions.js'));
   r.HG.queues.s1 = [{ id: 'a', text: '甲' }];
   const before = r.HG.queues;
@@ -147,11 +149,11 @@ test('排队对账：连着两次，前一次迟到——队列是后一次对�
   const after = r.HG.queues;
   await r.fx.reply(0, { ok: true, queue: [{ id: 'c', text: '丙' }] });
   assert.equal(r.queue(), 'b', '前一次迟到：队列没被改回去');
-  assert.equal(r.rendered(), 1, '前一次迟到：没有再重渲');
+  assert.equal(r.rendered(), 1, '前一次迟到：没有再换桶');
   assert.equal(r.HG.queues, after, '前一次迟到：桶也没被换');
 });
 
-test('排队对账：在途时切到别的会话，回来不动；前后一致不重渲、桶不换', async () => {
+test('排队对账：在途时切到别的会话，回来不动；前后一致桶不换', async () => {
   const r = queueSyncRig(readWeb('harness/sessions.js'));
   r.HG.queues.s1 = [{ id: 'a', text: '甲' }];
   r.sync();
@@ -165,7 +167,7 @@ test('排队对账：在途时切到别的会话，回来不动；前后一致�
   const same = r.HG.queues;
   await r.fx.reply(1, { ok: true, queue: [{ id: 'z', text: '子' }] });
   assert.equal(r.queue(), 'z');
-  assert.equal(r.rendered(), 0, '前后一致：不重渲');
+  assert.equal(r.rendered(), 0, '前后一致：不换桶');
   assert.equal(r.HG.queues, same, '前后一致：桶不换');
 });
 
@@ -230,14 +232,14 @@ test('对照（变异）：切模型不认过期——A 的响应迟到把模型
   assert.equal(b.banners.some((t) => t === '切换模型失败'), true, '变异体：还弹了失败提示');
 });
 
-test('对照（变异）：排队对账不认过期——前一次迟到把队列改回去、多重渲一次', async () => {
+test('对照（变异）：排队对账不认过期——前一次迟到把队列改回去、多换一次桶', async () => {
   const r = queueSyncRig(mutant(readWeb('harness/sessions.js'), QUEUE_STALE, '        if (!j.ok || _HG.sid !== sid) return;'));
   r.HG.queues.s1 = [{ id: 'a', text: '甲' }];
   r.sync(); r.sync();
   await r.fx.reply(1, { ok: true, queue: [{ id: 'b', text: '乙' }] });
   await r.fx.reply(0, { ok: true, queue: [{ id: 'c', text: '丙' }] });
   assert.equal(r.queue(), 'c', '变异体：前一次迟到把队列改回了它的结果');
-  assert.equal(r.rendered(), 2, '变异体：多重渲了一次');
+  assert.equal(r.rendered(), 2, '变异体：多换了一次桶');
 });
 
 test('对照（变异）：注册表取回不认过期——前一次迟到把旧注册表交了出去', async () => {

@@ -230,10 +230,10 @@ class TestStoppedSubagentCloses(unittest.TestCase):
         先到先占 → 胶囊恒「子代理执行中」。判据必须按「最近事件时刻」
         （doneAt||t0）取最大者定运行态。
         """
-        src = open(os.path.join(ROOT, "web/js/harness/panel.js"),
+        src = open(os.path.join(ROOT, "web/js/harness/capsule/model.js"),
                    encoding="utf-8").read()
-        i = src.index("function _hgRunChains()")
-        seg = src[i:src.index("function _hgPeerLines()")]
+        i = src.index("export function runChains(agents) {")
+        seg = src[i:src.index("export function bgShellsLive(")]
         self.assertNotIn("if (seen.has(cid)) continue", seg,
                          "仍是先到先占判据 → 幽灵档可占住 cid")
         # 判据必须含 sendAt：生产续派是就地复活原档（不改 t0，只写 sendAt），

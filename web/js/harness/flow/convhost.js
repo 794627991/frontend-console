@@ -67,6 +67,8 @@ export function mountConversation(store, host, hooks, opt) {
     ? createSubSide({ store, model, shape, agent: sub.agent, hooks, signal })
     : createMainSide({ store, model, hooks, signal, agents });
   return {
+    // 会话页别处要滚到底经这里（harness/scrollbtm.js 找的就是它）：贴底只有会话流做
+    toBottom: follow.toBottom,
     /** 切走或关库：先量下这个视图读在哪儿（这一刻内容还在页面上，量得到），再拆。 */
     close() {
       vm.mem.read = where(host, host.querySelector('.fl-col'));

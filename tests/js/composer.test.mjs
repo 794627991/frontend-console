@@ -513,7 +513,11 @@ test('接线：底部一行整行是模板里的一个槽，槽里画整行；�
   assert.ok(renders >= 1 && renders === wrapped, 'host.js 里有裸的 root.render：' + renders + ' 个 render、' + wrapped + ' 个包在里面');
   // 槽自己不占盒子；行内的东西照旧是所在那一行的直接项目
   const css = fs.readFileSync(path.join(projectRoot, 'web/style/harness.css'), 'utf8');
-  assert.match(css, /\[data-hg-tophead\], \[data-hg-topstate\], \[data-hg-head\], \[data-hg-attbar\], \[data-hg-quotebar\], \[data-hg-foot\] \{ display: contents; \}/);
+  const slotRule = css.match(/\[data-hg-tophead\][^{}]*\{ display: contents; \}/);
+  assert.ok(slotRule, '样式里找不到「槽自己不占盒子」那条规则');
+  for (const slot of ['tophead', 'topstate', 'head', 'attbar', 'quotebar', 'foot', 'queuebar', 'askslot', 'jumpslot', 'capslot']) {
+    assert.ok(slotRule[0].includes('[data-hg-' + slot + ']'), '槽不在那条规则里：' + slot);
+  }
   assert.match(css, /\.hg-card-foot \{ display: flex; align-items: center; gap: 8px; padding-top: 6px;/);
   for (const rule of ['.hg-more-menu', '.hg-more-item', '.hg-input-card.hg-narrow .hg-card-foot { flex-wrap: nowrap; position: relative; }',
     '.hg-input-card.hg-narrow .hg-more', '.hg-input-card.hg-narrow.hg-perm-confirm .hg-more',

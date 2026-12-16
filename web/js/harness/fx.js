@@ -2,7 +2,7 @@
 import { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, set__hgCostEl, set__hgCtxInFlight,
   set__hgCtxPollPending } from './state.js';
 import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
-import { _hgQueueSync, queuePump } from './sessions.js';
+import { _hgQueueSync } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
   // 活动计时的起点。胶囊与面板的秒表每拍从它算，这里不走定时器
   function actStart(sinceMs) {
@@ -475,7 +475,7 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
       // 重试时若还放不下，由 applyModel 自己提示出路，不再自动循环
       const idle = _HG.onIdle;
       if (idle) { _HG.onIdle = null; setTimeout(idle, 0); }
-      actStop(); queuePump(); _hgCtxPoll();
+      actStop(); _hgCtxPoll();
       try { _hgQueueSync(); } catch (_) {} }   // 回合终结对账队列（promoted/回插事件断档兜底）
 
     _hgDynDirty();   // 面板：状态区运行态徽章/计时跟随

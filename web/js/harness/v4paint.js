@@ -4,9 +4,9 @@
  * 状态的处理不跟着走。只读投影（store 上的快照与增量补丁），不碰消息流的 DOM；压缩怎么提示由
  * 调用方给。 */
 import { _HG } from './base.js';
-import { askDone, askRender } from './ask-md.js';
+import { askFinish, askLand } from './ask/host.js';
 import { _hgCtxKey, _hgDrawCtxRing, setBusy } from './fx.js';
-import { _hgQueueKey, renderQueue, setQueue } from './sessions.js';
+import { _hgQueueKey, refreshSessions, setQueue } from './sessions.js';
 import { _hgInputState } from './panel.js';
 
 /** 容量环。子窗格的投影不画环（环是主窗的东西）。 */
@@ -89,20 +89,21 @@ export function paintSessionState(store, patch, isSnapshot, mem, compaction) {
       if (ph) { try { ph(); } catch (e) {} }
     }
   }
-  if (patch.ask !== undefined) {
-    var ar = askRender;
-    if (ar && patch.ask) { try { ar(patch.ask); } catch (e) {} }
+  if (patch.ask) {
+    // 提问进卡（ask/host.js）。侧栏「待答」徽章的数据在 /sessions，建了卡立刻刷一次列表（否则要等轮询那一拍）
+    var landed = false;
+    try { landed = askLand(patch.ask); } catch (e) {}
+    if (landed) { try { refreshSessions(); } catch (e) {} }
   }
   if (patch.ask_done) {
-    var ad = askDone;
-    if (ad) { try { ad(patch.ask_done); } catch (e) {} }
+    // 答完的那一帧：卡定稿收起。列表照刷——卡不在场（别的窗口答的）时徽章也要立刻消失
+    try { askFinish(patch.ask_done); } catch (e) {}
+    try { refreshSessions(); } catch (e) {}
   }
   if (Array.isArray(patch.queue)) {
-    // 队列条真源是排队账本里这个会话的那一桶（按会话分桶；读只经 sessions.js 的 queueOf，renderQueue 读它）
+    // 队列条真源是排队账本里这个会话的那一桶（按会话分桶；读只经 sessions.js 的 queueOf，画它的组件订阅这一桶）
     var qk = _hgQueueKey();
     setQueue(qk, patch.queue);
-    var rq = renderQueue;
-    if (rq) { try { rq(); } catch (e) {} }
   }
   if (patch.model) _HG.model = patch.model;
   if (typeof patch.compacting === 'boolean' && compaction) compaction(patch.compacting, patch.compactT0);

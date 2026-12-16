@@ -125,9 +125,8 @@ def test_domain_cycles_do_not_grow():
 
 FILE_CYCLE_BASELINE = (
     frozenset((
-        "js/harness/ask-md.js", "js/harness/chips.js", "js/harness/flow/conv.js", "js/harness/flow/convhost.js",
-        "js/harness/flow/items.js", "js/harness/flow/subflow.js", "js/harness/flow/timeline.js",
-        "js/harness/flow/turn.js", "js/harness/fx.js", "js/harness/panel.js", "js/harness/registry.js",
+        "js/harness/chips.js", "js/harness/flow/convhost.js",
+        "js/harness/fx.js", "js/harness/panel.js", "js/harness/registry.js",
         "js/harness/sessions.js", "js/harness/subpane.js", "js/harness/teampanel.js", "js/harness/v4main.js",
         "js/harness/v4paint.js",
     )),

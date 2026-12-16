@@ -26,7 +26,9 @@
            到达的那一帧就贴着底；每一拍动的只有这一行；每一拍从帧进仓库到画完、到下一帧开头各多久、两帧之间最长
            隔多久。另量回合在跑、一个字还没出的那一段：页面里动的全在运行指示里
   切标签页 实时趟之后、同一页上：切到别的标签页再切回来（会话流是 React 根，切走时不许对它做快照、清空）——切回之后
-           内容还在，滚到顶、滚回底列表都跟着换
+           内容还在，贴着底的还贴着底（内容没变的、藏着的时候最后一轮长高的各一组）；翻在历史中间再切走切回，读在哪儿
+           还在哪儿、视口顶还是那个回合、不被拽底（判据见 _tab_problems）；
+           滚到顶、滚回底列表都跟着换
   底部一行 输入卡的底部一行整行是 React 画的（判据见 _foot_problems）：各颗钮按顺序都是这一行的直接子元素、排在
            同一行里、起步时的字对
   上部     输入卡的头（项目目录 chip、成员说明）、附件条、引用条是 React 画的（判据见 _upper_problems）：项目 chip 写着
@@ -125,6 +127,8 @@ RACE_SHIFT = 100                 # 滚到底之后那一步：同一个帧回调
 RACE_GROW = 40                   # 同一步：视口上方挂着的那一行长高多少
 SUB_PUSH_TEXT = "切回这个 tab 之后到的一行"   # 子窗格趟：激活 tab 之后往它的流里推来的一行
 TAB_WAIT_MS = 400                # 切标签页那一趟：切走、切回之后各等这么久再读
+TAB_GROW_PX = 600                # 切标签页那一趟：贴着底切走之后，藏着的时候往最后一轮里塞多高的一块（模拟后台回复还在长）
+MAX_TAB_DRIFT_PX = 4             # 切标签页那一趟：翻在历史中间切走再切回，滚动位置不许挪超过这么多像素
 SLOW_POLL_MS = 500               # slowpoll：首屏那段「时间线出来没有」的轮询间隔。要长过「时间线出现 + 开头那一页补页
                                  # 接上」的最坏时刻——拿掉观察器之后轮询醒来时补页一定已经接上，那条变异自检的对照才确定
 MAX_HEADER_PX = 60               # 顶栏这一行的高度上限（量到的在四十多；撑高说明里面换了行）
@@ -133,8 +137,9 @@ MAX_PRESS_MOVE_PX = 1            # 点开那一趟：用户点的那颗按钮允
 MAX_PRESS_GAP_PX = 3             # 点开那一趟：贴着底点开之后离底该是长出来的量，差这么多像素以内算对
 PRESS_SCROLL_PX = 120            # 点开那一趟：点完马上往上滚这么多（用户翻走了：不许被按回那颗按钮）
 
-# 页面里跑的那一段（切标签页）：记下消息区的样子，切到别的标签页再切回来再记一次；然后滚到顶、滚回底各记一次。
-# 挂着的行、末尾的正文、最上面挂着的那一轮，都是页面自己报的数。
+# 页面里跑的那一段（切标签页）：贴着底记下消息区的样子，切到别的标签页再切回来再记一次；翻到历史中间照样切走切回
+# 一趟；然后滚到顶、滚回底各记一次。挂着的行、末尾的正文、最上面挂着的那一轮、滚动位置、离底多远与列表总高，都是页面
+# 自己报的数。
 _DRIVE_TAB = r'''async function (CFG) {
   const out = {};
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -149,6 +154,8 @@ _DRIVE_TAB = r'''async function (CFG) {
   const area = document.createElement('div');
   area.className = 'term-area';
   area.dataset.portId = 'probe:other';
+  // 加进去时先藏着：可见的话它跟会话面板平分终端区的高度，切走之前的读数就是在压扁到一半的视口上量的
+  area.style.display = 'none';
   wrap.parentNode.appendChild(area);
   const snap = () => {
     const all = host.querySelectorAll('.fl-root [data-row]');
@@ -157,9 +164,12 @@ _DRIVE_TAB = r'''async function (CFG) {
     return { root: !!host.querySelector('.fl-root'), items: host.querySelectorAll('.fl-root .fl-vitem').length,
              rows: host.querySelectorAll('.fl-root [data-row]').length, last: n ? n.getAttribute('data-row') : '',
              first: first ? first.getAttribute('data-key') : '', top: host.scrollTop,
-             gap: host.scrollHeight - host.scrollTop - host.clientHeight };
+             gap: host.scrollHeight - host.scrollTop - host.clientHeight, sh: host.scrollHeight };
   };
   const settle = async () => { await frame(); await frame(); await sleep(CFG.wait); };
+  // 贴着底起步（实时趟收尾之后页面本来就停在底部，这里再按一次：前提由这一趟自己保证，判据才不落空）
+  host.scrollTop = host.scrollHeight;
+  await settle();
   out.before = snap();
   tabs.switchTab('probe:other');
   await settle();
@@ -168,6 +178,31 @@ _DRIVE_TAB = r'''async function (CFG) {
   tabs.switchTab('harness:gui');
   await settle();
   out.after = snap();
+  // 贴着底再切走一趟，藏着的时候最后一轮长高了（后台回复还在继续的样子）：切回来得贴回底。这一组才量得出「切回标签页
+  // 谁负责贴底」——内容没变的那一组，滚动位置是浏览器自己留着的。长在最后一轮上（常驻文档流，不进虚拟列表）
+  const tail = host.querySelector('.fl-root .fl-vtail');
+  const pad = document.createElement('div');
+  pad.style.height = CFG.grow + 'px';
+  tabs.switchTab('probe:other');
+  await settle();
+  if (tail) tail.appendChild(pad);
+  await sleep(CFG.wait);
+  tabs.switchTab('harness:gui');
+  await settle();
+  out.grow = snap();
+  out.grow.grown = out.grow.sh - out.after.sh >= CFG.grow - 4;
+  pad.remove();
+  await settle();
+  // 翻到历史中间再切走切回一趟：读在哪儿，切回来的还在哪儿——不许被拽到底
+  host.scrollTop = Math.max(0, (host.scrollHeight - host.clientHeight) / 2);
+  await settle();
+  out.midBefore = snap();
+  tabs.switchTab('probe:other');
+  await settle();
+  out.midAway = { hidden: getComputedStyle(wrap).display === 'none' };
+  tabs.switchTab('harness:gui');
+  await settle();
+  out.midAfter = snap();
   // 切回之后列表还得是活的：滚到顶再滚回底，挂着的回合要跟着换
   host.scrollTop = 0;
   await settle();
@@ -276,7 +311,8 @@ _DRIVE_MENU = r'''async function (CFG) {
 # 子窗格是另一段（_DRIVE_SUB）：同一页上在头一趟之后跑，入口是会话页的 _subReplay；滚完之后点 tab 条上它自己那一格、
 # 再推来一行——窗格的流不许被停（判据见 _sub_problems）。
 # 实时是另一段（_DRIVE_LIVE）：点导轨那一趟之后、同一页上跑，接口桩一步一步推增量帧，页面每一步等账落定再读。
-# 切标签页是另一段（_DRIVE_TAB）：实时趟之后、同一页上跑，切到别的标签页再切回来，列表还得是活的（判据见 _tab_problems）。
+# 切标签页是另一段（_DRIVE_TAB）：实时趟之后、同一页上跑，贴着底切走切回、翻在历史中间切走切回，列表还得是活的、
+# 滚动位置各归各（判据见 _tab_problems）。
 _DRIVE = r'''async function (CFG) {
   const out = {};
   if (!window._hgFlow && typeof window.buildClaudeHarnessTab === 'function') {
@@ -407,7 +443,11 @@ _DRIVE = r'''async function (CFG) {
     const items = Array.from(rail.querySelectorAll('.fl-rail-t'));
     const sizeOf = (n) => { const i = n.querySelector('i'); const r = i ? i.getBoundingClientRect() : null; return r ? [Math.round(r.width), Math.round(r.height)] : null; };
     const uniq = (a) => Array.from(new Set(a.map((x) => JSON.stringify(x))));
-    // 普通刻度一样大（9/2）；高亮的那一枚照旧略宽（15 像素，按钮内宽约 14）；只有这两种，没有按行数分出来的第三档
+    // 普通刻度一样大（9/2）；高亮的那一枚照旧略宽（15 像素，按钮内宽约 14）；只有这两种，没有按行数分出来的第三档。
+    // 量之前先把刻度上的过渡走完：刻度的宽度带 0.15 秒的过渡，这一段紧跟在逐枚点之后、等落定只等八帧（与过渡的时长
+    // 相当），上一次的高亮偶尔还在往回收的半路上——那时量到的是中间值，不是刻度的大小
+    await Promise.all(rail.getAnimations({ subtree: true })
+      .filter((a) => isFinite(a.effect.getComputedTiming().endTime)).map((a) => a.finished.catch(() => {})));
     const plain = items.filter((n) => !n.classList.contains('act')).map(sizeOf).filter(Boolean);
     const actEl = items.find((n) => n.classList.contains('act'));
     const out = { pg: rail.querySelectorAll('.fl-rail-pg').length, bar: getComputedStyle(sc).scrollbarWidth,
@@ -2299,7 +2339,8 @@ def _sub_problems(sh, m):
 
 
 def _tab_problems(t):
-    """切标签页那一趟：切回之后会话流还在、末尾的内容没变；滚到顶挂着的换成别的回合、滚回底贴着底。"""
+    """切标签页那一趟：切回之后会话流还在、末尾的内容没变；贴着底的切回来还贴着底、翻在历史中间的不被拽到底（见
+    _tab_bottom_problems）；滚到顶挂着的换成别的回合、滚回底贴着底。"""
     if not isinstance(t, dict):
         return ["切标签页那一趟没有报回结果"]
     if t.get("skip"):
@@ -2315,6 +2356,7 @@ def _tab_problems(t):
             bad.append("切回之后末尾的内容变了：%r → %r" % (b.get("last"), a.get("last")))
         if not (t.get("away") or {}).get("hidden"):
             bad.append("切走之后会话面板没被藏起来：切标签页这一步没做成")
+        bad += _tab_bottom_problems(t, b, a)
         top, bottom = t.get("top") or {}, t.get("bottom") or {}
         if not top.get("first") or top.get("first") == a.get("first"):
             bad.append("切回之后滚到顶，最上面挂着的还是切回时那一轮（%s）：列表不响应滚动" % top.get("first"))
@@ -2322,6 +2364,45 @@ def _tab_problems(t):
             bad.append("滚回底之后最上面挂着的还是顶部那一轮（%s）" % bottom.get("first"))
         if bottom.get("gap", 999) > AT_BOTTOM:
             bad.append("滚回底之后离底 %s 像素" % bottom.get("gap"))
+    return bad
+
+
+def _tab_bottom_problems(t, b, a):
+    """切标签页那一趟的滚动位置：贴着底切走的切回来还贴着底（内容没变的一组，以及藏着的时候最后一轮长高的一组）；
+    翻在历史中间切走的切回来还在原处、视口顶还是那个回合、列表总高不变、不被拽到底。
+    b / a 是贴着底那一趟切走之前、切回之后的样子。两个前提（起步贴着底、中间那一趟真翻起来了）不成立时报「判不了」。"""
+    bad = []
+    if b.get("gap", 999) > AT_BOTTOM:
+        bad.append("切走之前会话流就不贴底（离底 %s 像素）：贴底这一条判不了" % b.get("gap"))
+    elif a.get("gap", 999) > AT_BOTTOM:
+        bad.append("贴着底切走再切回，离底 %s 像素：没有贴回去" % a.get("gap"))
+    # 藏着的时候最后一轮长高：这一组要有人把它贴回去（内容没变的那一组滚动位置是浏览器自己留着的，量不出这件事）
+    g = t.get("grow") or {}
+    if not g:
+        bad.append("贴着底切走、藏着的时候最后一轮长高的那一趟没有报回结果")
+    elif not g.get("grown"):
+        bad.append("藏着的时候最后一轮没长成（切回前 %s、长高后 %s）：贴回底这一条判不了" % (a.get("sh"), g.get("sh")))
+    elif g.get("gap", 999) > AT_BOTTOM:
+        bad.append("贴着底切走、藏着的时候最后一轮长高，切回之后离底 %s 像素：没有贴回去" % g.get("gap"))
+    mb, ma = t.get("midBefore") or {}, t.get("midAfter") or {}
+    if not mb or not ma:
+        bad.append("翻在历史中间切走切回的那一趟没有报回结果")
+        return bad
+    if not (t.get("midAway") or {}).get("hidden"):
+        bad.append("翻在历史中间那一趟切走之后会话面板没被藏起来：切标签页这一步没做成")
+    if not mb.get("top") or mb.get("gap", 999) <= AT_BOTTOM:
+        bad.append("翻到历史中间这一步没翻起来（离底 %s 像素）：不被拽底这一条判不了" % mb.get("gap"))
+        return bad
+    if ma.get("gap", 999) <= AT_BOTTOM:
+        bad.append("翻在历史中间切走再切回，被拽到了底（切走时离底 %s 像素）" % mb.get("gap"))
+    if abs((ma.get("top") or 0) - mb.get("top")) > MAX_TAB_DRIFT_PX:
+        bad.append("翻在历史中间切走再切回，滚动位置从 %s 挪到了 %s" % (mb.get("top"), ma.get("top")))
+    # 滚动位置没挪还不够：藏起来的时候列表要是把挂着的行量成了零高度记下，总高当场塌掉、视口顶换成别的回合
+    if ma.get("first") != mb.get("first"):
+        bad.append("翻在历史中间切走再切回，滚动位置没挪、视口顶却从 %s 换成了 %s（列表总高切走时 %s、切回后 %s）"
+                   % (mb.get("first"), ma.get("first"), mb.get("sh"), ma.get("sh")))
+    elif abs((ma.get("sh") or 0) - (mb.get("sh") or 0)) > MAX_TAB_DRIFT_PX:
+        bad.append("翻在历史中间切走再切回，列表总高从 %s 变成了 %s" % (mb.get("sh"), ma.get("sh")))
     return bad
 
 
@@ -2797,7 +2878,8 @@ def _run(chrome, work, fault, page_ms, real, root=ROOT, script=None, older_ms=0)
                     if isinstance(measured, dict):
                         measured["live"] = live_out
                     # 切标签页那一趟接着在这一页上跑（实时趟收尾之后，页面停在底部）
-                    tab_out = _drive(s, json.dumps({"limit": LIMIT_MS, "wait": TAB_WAIT_MS}), "tabSwitch", problems, _DRIVE_TAB)
+                    tab_out = _drive(s, json.dumps({"limit": LIMIT_MS, "wait": TAB_WAIT_MS, "grow": TAB_GROW_PX}),
+                                "tabSwitch", problems, _DRIVE_TAB)
                     if isinstance(measured, dict):
                         measured["tabSwitch"] = tab_out
                 clock["drive_rail_s"] = round(time.time() - t, 1)

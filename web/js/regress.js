@@ -24,6 +24,7 @@ import { tsSearchIn } from './editor/tree-search.js';
 import { _HG } from './harness/base.js';
 import { newChat, send, stopGen } from './harness/chatctl.js';
 import { buildClaudeHarnessTab } from './harness/main.js';
+import { toBottom } from './harness/scrollbtm.js';
 import { switchTo } from './harness/sessions.js';
 import { _hgFlow, _hgInput } from './harness/state.js';
 import { set__hgFlow, set__hgInput } from './harness/state.js';
@@ -62,6 +63,7 @@ const LIVE = [
   'stopGen',
   'switchTab',
   'switchTo',
+  'toBottom',
   'tsSearchIn',
 ];
 // 原来可写（存取器 / 全局 let）的名字：setter 转给定义方的写入口。这些名字是
@@ -101,6 +103,7 @@ const REG = {
   stopGen: () => stopGen,
   switchTab: () => switchTab,
   switchTo: () => switchTo,
+  toBottom: () => toBottom,
   tsSearchIn: () => tsSearchIn,
 };
 

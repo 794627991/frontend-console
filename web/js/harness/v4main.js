@@ -16,10 +16,10 @@
  * 画法只有一种：React 组件树（flow/convhost.js）（用户拍板「全落地，不留回退」）。
  */
 import { refreshSidebar } from '../term/sidebar.js';
-import { _hgAskDockEl, _hgConn, _hgFlow, _hgInput, _hgRailEl } from './state.js';
+import { _hgConn, _hgFlow, _hgInput, _hgRailEl } from './state.js';
 import { _HG } from './base.js';
 import { harnessPerm, harnessTitle } from './uistate.js';
-import { _hgAskDismiss, _hgAskDockRestore } from './ask-md.js';
+import { askClear, askSweep } from './ask/host.js';
 import { setBusy } from './fx.js';
 import { V4Store } from './v4store.js';
 import { mountConversation } from './flow/convhost.js';
@@ -28,7 +28,7 @@ import { actOf, actState, addReplay, settledOf, todosOf, turnResult } from './fl
 import { createNoteLog } from './flow/notelog.js';
 import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
 import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen, agentHost, renderSideStatus } from './panel.js';
-import { _peerDesc, renderQueue, showWelcome } from './sessions.js';
+import { _peerDesc, showWelcome } from './sessions.js';
 import { _hgSaveCwd } from './chips.js';
 
   // 子代理的档案：会话流的宿主把帧里子代理的起跑与终态交过来，落到档案、重画胶囊与侧栏（数据怎么落在
@@ -122,10 +122,7 @@ import { _hgSaveCwd } from './chips.js';
       },
       // 会话结束或被打断（流里的痕迹行到了）：与点「停止」的本地收尾同一套（chatctl.js 的 stopGen）
       turnAbort: function (row) {
-        try {
-          var open = _hgAskDockEl && _hgAskDockEl.querySelector('.h-ask:not(.done)');
-          if (open) _hgAskDismiss(open, row.mkind === 'interrupted' ? '已随会话中断失效' : '已随会话结束失效');
-        } catch (e) {}
+        try { askSweep(); } catch (e) {}   // 没答完的提问卡随会话收走
         try { _hgAgentsSweep(true); } catch (e) {}
         try { setBusy(false); } catch (e) {}
       }
@@ -147,11 +144,10 @@ import { _hgSaveCwd } from './chips.js';
       // typeof 守卫沿全局链可达）
       if (typeof _hgFlow !== 'undefined' && _hgFlow) {
         try { _hgFlow.innerHTML = ''; } catch (e) {}
-        try { _hgAskDockRestore(''); } catch (e) {}
+        try { askClear(); } catch (e) {}
         try { showWelcome(); } catch (e) {}
       }
       _HG.title = '新会话'; _HG.hdrCwd = '';
-      try { renderQueue(); } catch (e) {}
       // 导轨跟着会话走：没有会话就没有刻度
       if (typeof _hgRailEl !== 'undefined' && _hgRailEl) _hgRailEl.classList.remove('show');
       if (typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
@@ -200,7 +196,6 @@ import { _hgSaveCwd } from './chips.js';
         var _st = meta.think || null;
         if (_st !== _HG.thinkLv) _HG.thinkLv = _st;
       }
-      renderQueue();
       refreshSidebar();
       if (!keepInput && typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
     } catch (e) { /* 头部装饰失败不伤管线 */ }

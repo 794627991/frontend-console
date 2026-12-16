@@ -37,12 +37,14 @@ function sessRig(src, signal) {
   const fx = fakeFetch();
   const paints = [];
   const HG = { sid: 's1', sessions: [] };
-  const api = run(block(src, headOf(src, 'let _sessReqHome = guard();', 'const _sessReq = guard();')), {
+  // 只取凭据那一行、绑信号的函数、刷新函数三段（中间隔着排队条画完之后量高的那几个，不归这里）
+  const seg = cut(src, '  ' + headOf(src, 'let _sessReqHome = guard();', 'const _sessReq = guard();'), '\n') + '\n' +
+              cut(src, '  function _hgSessBind(signal) {', '\n') + '\n' +
+              cut(src, '  async function refreshSessions(live) {', '\n  }\n');
+  const api = run(seg, {
     // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：对一次成员 tab 条
     guard, _HG: HG, fetch: fx.fetch, teamPaint: () => { paints.push(1); }, harnessTitle() {},
     _hgSessConn: () => 'conn',
-    // 排队条的合帧量高出在 renderQueue，这段只取 refreshSessions：给个空槽
-    rafSlot: () => ({ ask() {}, cancel() {} }),
   }, 'return { refresh: refreshSessions, bind: typeof _hgSessBind === "function" ? _hgSessBind : () => {} };');
   if (signal) api.bind(signal);
   return { ...api, fx, HG, paints };

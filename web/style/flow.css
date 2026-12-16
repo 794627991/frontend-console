@@ -1181,7 +1181,7 @@ html:root .fl-live time {
 /* 占位文案：回合刚开始、一个字还没出的时候 */
 html:root .fl-live .fl-ph { color: var(--fl-fg-faint); }
 
-/* 回到最新：贴着输入卡上沿居中的圆钮（位置由公共的滚动监听控制显隐）。
+/* 回到最新：贴着输入卡上沿居中的圆钮（离底超过 350 像素浮现，composer/jumpbtm.jsx 按滚动位置控制显隐）。
    --hg-qpad 是排队浮层给消息流补的那段底部留白：浮层压着这一片，按钮跟着抬上去 */
 html:root .hg-jumpbtm {
   right: auto;

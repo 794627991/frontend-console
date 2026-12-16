@@ -1,13 +1,13 @@
 // harness sessions.js：会话切换（switchTo）、会话列表刷新（refreshSessions）、
-// 排队队列的账本同步与渲染。
+// 排队队列的账本（画它的是 composer/queue.jsx，这里只管读、写、对账与排序）。
   // v4 下渲染覆盖度由 store snapshot 整建构造性保证，无需重渲自愈链。
-import { ICO, ICO16 } from '../core/icons.js';
-import { apiPost, esc, showBanner } from '../core/util.js';
+import { ICO16 } from '../core/icons.js';
+import { apiPost, showBanner } from '../core/util.js';
 import { DocView } from '../doc/view/index.js';
-import { _hgFlow, _hgHasHistory, _hgInput, _hgScrollBottom, isNearBottom,
-  qDrag, queueEl, set_qDrag } from './state.js';
+import { _hgFlow, _hgHasHistory, _hgInput, isNearBottom } from './state.js';
+import { toBottom } from './scrollbtm.js';
 import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
-import { _hgAskDockRestore } from './ask-md.js';
+import { askClear, askDropSession } from './ask/host.js';
 import { _hgCtxPoll, _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
 import { renderSideStatus } from './panel.js';
@@ -18,12 +18,15 @@ import { _hgMentionReset, closeMention, closePop } from './input-fx.js';
 import { _hgRegSync } from './registry.js';
 import { guard } from '../core/guard.js';
 import { rafSlot } from '../core/raf.js';
+import { applyQueuePad } from './queuepad.js';
+import { dropTo, queueKey } from './composer/model.js';
 import { forgetSession } from './flow/memory.js';
   // 删会话之后，前端各处按会话号存着的记录一并回收：不回收会随会话总数单调增长，同一个会话号重建时还会
   // 认领到已删的旧记录。会话流的视图记忆（点开过的、读到的位置）也按会话存，一并清。删会话的四个入口都走这里
   function dropSessionRecords(sid) {
     delete _HG.attsBy[sid];   // 暂存附件随会话清
     dropQueue(sid);          // 排队草稿随会话清
+    askDropSession(sid);     // 提问卡的草稿同上
     // 上下文窗口与坏数据阈值的映射、子代理 tab 的记忆、会话流的视图记忆：同上，一并回收
     if (_HG.ctxWinBy) delete _HG.ctxWinBy[sid];
     if (_HG.ctxBadMaxBy) delete _HG.ctxBadMaxBy[sid];
@@ -115,9 +118,9 @@ import { forgetSession } from './flow/memory.js';
     _hgQueueSeed(sid);                 // durable 队列从服务端账本初始化
     // v4 归一管线：清场与状态账完成后全权接管——store connect 收 snapshot
     // 整建 + delta 增量（新建会话 UI 由 v4Switch(null) 自带）
-    // ask dock 是全局单件——切会话必须清空，否则 A 的
-    // 待答卡悬浮在 B 上、提交还带错 sid；切回 A 由 feed state.ask 重建
-    _hgAskDockRestore('');
+    // 提问卡的停靠处是单件——切会话必须清空，否则 A 的待答卡悬浮在 B 上、提交还带错 sid；切回 A 由投影的
+    // 提问帧重建，草稿按会话留着、接得上（ask/host.js）
+    askClear();
     V4Main.switch(sid, keepInput);
     // 切回会话时恢复文档标签记录：beforeReset 存下的「这个会话开过
     // 哪些文档」由这里消费，不消费则切一圈回来文档标签全没了。放在 V4 重建
@@ -133,14 +136,13 @@ import { forgetSession } from './flow/memory.js';
   }
   // 切会话：拉服务端账本初始化本地队列（durable 队列的真源在后端，本地数组只是渲染缓存——事件驱动保持同步）
   async function _hgQueueSeed(sid) {
-    if (!sid) { renderQueue(); return; }
+    if (!sid) return;
     try {
       const j = await (await fetch('/api/harness/queue?sid=' + encodeURIComponent(sid))).json();
       if (!j || !j.ok || _HG.sid !== sid) return;
       const key = _hgQueueKey();
       setQueue(key, (j.queue || []).map(e =>
         ({ id: e.id, text: e.text || '', images: e.images || [], files: e.files || [] })));
-      renderQueue();
     } catch(_) {}
   }
   function showWelcome() {
@@ -179,39 +181,24 @@ import { forgetSession } from './flow/memory.js';
       : `本会话的上下文窗口 ${lbl}（随当前模型）`;
     return { lbl, near, tip };
   }
-  // 会话流内容的自然高（到最后一行为止，不含滚动容器自己的留白）：从内容列的盒子底量到容器的内容顶。
-  // 不量 scrollHeight——滚动容器的 scrollHeight 至少是 clientHeight：内容不满一屏时量到的就是视口高本身，
-  // 判成「放不下」补了留白；补完再量、减掉留白又判成「放得下」清零——每量一次翻一次。
-  // 盒子的视口坐标随滚动平移，要加回滚动偏移才是到内容顶的距离：内容超一屏又贴底时，不加的话量到的是
-  // 「还看得见多少」，判据跟着自己刚补的留白翻转（补了就判放得下、清掉又判放不下）。留白加在盒子之后，
-  // 不影响盒子底的位置
-  function _hgFlowContentHeight() {
-    const col = _hgFlow.querySelector('.fl-root > .fl-col');
-    if (!col) return 0;
-    return col.getBoundingClientRect().bottom - _hgFlow.getBoundingClientRect().top
-      - _hgFlow.clientTop - (parseFloat(getComputedStyle(_hgFlow).paddingTop) || 0)
-      + (_hgFlow.scrollTop || 0);
-  }
   // 乱序守卫——10s 轮询/SSE/重命名多触发源并发时，
   // 迟到响应用旧数据覆盖新数据（busy/标题短暂回退）：哪一次还作数走 core/guard.js
   // 的代次凭据，响应到达时已过期即丢弃。凭据跟着会话页的销毁信号走：建页时
   // _hgSessBind 绑一次，关了面板之后在途的那一拍回来不动界面
   let _sessReqHome = guard();
-  // 排队条量高与回底合成一帧：浮层不进布局，量完 offsetHeight 再补留白 / 回底。
-  // 不给销毁信号——这是常驻的会话页，renderQueue 只在页面活着时被叫
-  // 留白同时写成父容器的 --hg-qpad：贴底居中的「回到最新」钮按它抬高（浮层盖着它）
+  // 排队条（composer/queue.jsx）画完之后交到这里：量浮层的高、补留白、需要时回底，合成一帧（连着来几拍只量一次）。
+  // 不给销毁信号——这是常驻的会话页，交进来的只在页面活着时被叫
+  let _qBar = null;
   const _qsRoll = rafSlot((roll) => {
     if (!_hgFlow) return;
-    const qh = (queueEl && queueEl.style.display !== 'none') ? queueEl.offsetHeight : 0;
-    // 留白只为「让最后一条消息能滚出浮层」，且内容本来就放得下时不留——否则那段留白
-    // 直接露在可视区中段，就是一大片空白（用户截图标红）
-    const pad = qh && _hgFlowContentHeight() > _hgFlow.clientHeight - qh ? qh + 8 : 0;
-    if (_hgFlow.style.paddingBottom !== pad + 'px') _hgFlow.style.paddingBottom = pad + 'px';
-    const wrap = _hgFlow.parentElement;
-    if (wrap && wrap.style.getPropertyValue('--hg-qpad') !== qh + 'px')
-      wrap.style.setProperty('--hg-qpad', qh + 'px');
-    if (roll) _hgScrollBottom();
+    applyQueuePad(_hgFlow, (_qBar && _qBar.isConnected) ? _qBar.offsetHeight : 0);
+    if (roll) toBottom(true);
   });
+  // bar 是组件此刻画出来的容器（队列空了是 null）；lenChanged = 条数变了，这一拍回底的话只在用户贴着底时回
+  function queuePadAfter(bar, lenChanged) {
+    _qBar = bar;
+    _qsRoll.ask(!!(lenChanged && isNearBottom()));
+  }
   function _hgSessBind(signal) { _sessReqHome = guard(signal); }
   async function refreshSessions(live) {
     const req = _sessReqHome;
@@ -244,7 +231,7 @@ import { forgetSession } from './flow/memory.js';
     _HG.quote = q || null;
     if (_HG.quote && _hgInput) _hgInput.focus();
   }
-  function _hgQueueKey() { return _HG.sid || '_new'; }
+  function _hgQueueKey() { return queueKey(_HG.sid); }
   // 排队的数据在界面状态仓库里（base.js 的 _UI）：改内容一律换引用，仓库才知道变了、画它的才重画。
   // 账本只经下面三个函数碰：queueOf 读、setQueue / dropQueue 写——别处连那个写法都不许出现
   //（画排队的靠引用认变化，就地改一条它看不见；守卫在 session-records.test.mjs）
@@ -284,34 +271,8 @@ import { forgetSession } from './flow/memory.js';
             {}, prev[e.id] || {}, e.text !== undefined ? {
               id: e.id, text: e.text || '',
               images: e.images || [], files: e.files || [] } : {})));
-          renderQueue();
         }
       }).catch(() => {});
-  }
-  function renderQueue() {
-    if (qDrag) return;            // 拖拽中不重建，松手后统一重渲
-    const list = queueOf(_hgQueueKey());
-    const lenChanged = queueEl._lastLen !== list.length;
-    queueEl.style.display = list.length ? 'flex' : 'none';
-    queueEl._lastLen = list.length;
-    queueEl.innerHTML = list.map((it, i) => {
-      let t = String(it.text || '').replace(/\s+/g, ' ').trim();
-      // 事件路径入列的条目只有 att 附件计数（POST 乐观条目有完整数组）
-      const nAt = ((it.images || []).length + (it.files || []).length) || (it.att || 0);
-      if (nAt) t = (t ? t + ' ' : '') + '附件×' + nAt;
-      if (t.length > 60) t = t.slice(0, 59) + '…';
-      return `<div class="hg-q-item" data-i="${i}" title="${esc(it.text || '')}">` +
-        `<span class="hg-q-grip" data-i="${i}" title="拖动排序（按住抓手上下拖）">⠿</span>` +
-        `<span class="hg-q-text">${esc(t || '（空）')}</span>` +
-        `<button class="hg-q-act" data-qact="now" data-i="${i}" title="中断当前回复，立即发送这条">↑ 立即</button>` +
-        `<button class="hg-q-act" data-qact="edit" data-i="${i}" title="放回输入框编辑">${ICO.pencil}</button>` +
-        `<button class="hg-q-act" data-qact="del" data-i="${i}" title="丢弃">${ICO.trash}</button>` +
-        `</div>`;
-    }).join('');
-    // 排队条浮在输入卡上方、不进布局：消息流不随队列增减变高（用户令「不要占用 AI 输出窗口大小」）。
-    // 代价是盖住流尾部一条，所以给消息流补等高的底部留白，最后一条消息滚得出来。
-    // 高度得等这一轮排版提交后才量得到；队列增减后还要在底部跟读时回底（翻阅历史中不打扰）
-    _qsRoll.ask(lenChanged && isNearBottom());
   }
   function queuePush(it) {
     // 排队输入是服务端 durable 账本——POST /queue 入队
@@ -323,60 +284,38 @@ import { forgetSession } from './flow/memory.js';
     if (!it.id) it.id = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const key = _hgQueueKey();
     setQueue(key, queueOf(key).concat([it]));
-    renderQueue();
     showBanner('已排队：当前回复结束后自动发送', 2200);
     apiPost('/api/harness/queue', { sid: _HG.sid, id: it.id, text: it.text || '',
                                     images: it.images || [], files: it.files || [] },
             { label: '排队失败' }).then(res => {
-      if (res.ok) {
-        renderQueue();
-      } else {
-        // 入队失败（会话不在等）：回滚本地条目（banner 已由 apiPost 发）
+      // 入队失败（会话不在等）：回滚本地条目（banner 已由 apiPost 发）
+      if (!res.ok) {
         const cur = queueOf(key);
         if (cur.indexOf(it) >= 0) setQueue(key, cur.filter((x) => x !== it));
-        renderQueue();
       }
     });
   }
-  function queuePump() {
-    // 泵在服务端（回合终结 _queue_pump 真发 + input_promoted
-    // 事件通知）——前端只负责把队列条目按服务端事件同步渲染。此函数只剩
-    // setBusy(false) 的调用点，职责是纯重渲
-    renderQueue();
-  }
-  function qEndDrag(commit) {
-    if (!qDrag) return;
-    const d = qDrag;
-    set_qDrag(null);
-    d.item.classList.remove('dragging');
-    queueEl.querySelectorAll('.drop-before,.drop-after')
-      .forEach(x => x.classList.remove('drop-before', 'drop-after'));
+  // 拖动排序松手（排队条经 on.queueReorder 交进来）：i 那一条挪到 target——「插在第几项之前」的下标，
+  // 是被拖的那条还没拿走时算的。新顺序上报服务端账本（后端泵按账本顺序出队；没有 id 的乐观条目——
+  // POST 未返回——由后续事件对齐，这里只发已有 id 的）；响应带落账后的权威 id 序，按它重建这一桶
+  //（「写响应即对账」，收窄排序后被回合终结对账弹回旧序的窗口）；失败 banner 由 apiPost 统一发
+  function queueReorder(i, target) {
     const key = _hgQueueKey();
     const list = queueOf(key).slice();
-    if (commit && d.target != null && list.length > 1 && d.i < list.length) {
-      const it = list.splice(d.i, 1)[0];
-      let to = d.target - (d.target > d.i ? 1 : 0);   // 移除后目标下标左移
-      to = Math.max(0, Math.min(list.length, to));
-      list.splice(to, 0, it);
-      setQueue(key, list);
-      // 新顺序上报服务端账本（后端泵按账本顺序出队；无 id
-      // 的乐观条目——POST 未返回——由后续事件对齐，这里只发已有 id 的）
-      const ids = list.map(x => x.id).filter(Boolean);
-      if (ids.length)
-        // 响应带落账后的权威 id 序——按它重建本地
-        // 缓存，「写响应即对账」，收窄排序后被回合终结对账弹回旧序的窗口；
-        // 失败 banner 由 apiPost 统一发
-        apiPost('/api/harness/queue_act', { sid: _HG.sid, act: 'order', ids },
-                { label: '排序上报失败——发送将按原顺序' }).then(res => {
-          if (res.ok && Array.isArray(res.j.queue)) {
-            const byId = {};
-            list.forEach(x => { byId[x.id] = x; });
-            setQueue(key, res.j.queue.map(id => byId[id]).filter(Boolean));
-            renderQueue();
-          }
-        });
-    }
-    renderQueue();
+    if (target == null || list.length < 2 || i >= list.length) return;
+    const n = list.length;
+    const it = list.splice(i, 1)[0];
+    list.splice(dropTo(i, target, n), 0, it);
+    setQueue(key, list);
+    const ids = list.map(x => x.id).filter(Boolean);
+    if (!ids.length) return;
+    apiPost('/api/harness/queue_act', { sid: _HG.sid, act: 'order', ids },
+            { label: '排序上报失败——发送将按原顺序' }).then(res => {
+      if (!(res.ok && Array.isArray(res.j.queue))) return;
+      const byId = {};
+      list.forEach(x => { byId[x.id] = x; });
+      setQueue(key, res.j.queue.map(id => byId[id]).filter(Boolean));
+    });
   }
   // （用户定调「只轻主力+设计+审核」）：显示名回归朴素，工坊系花名
   // 不进本表。标识符（dev.md/subagent_type/agents 文件名）不动，
@@ -410,5 +349,5 @@ import { forgetSession } from './flow/memory.js';
   }
 
 export { _AGENT_LABEL, _hgQueueKey, _hgQueueSync, dropQueue, queueOf, setQueue };
-export { _hgSessBind, _peerDesc, qEndDrag, queuePump, queuePush, refreshSessions, renderQueue, schemeBadge, setQuote };
+export { _hgSessBind, _peerDesc, queuePadAfter, queuePush, queueReorder, refreshSessions, schemeBadge, setQuote };
 export { dropFreshSession, dropSessionRecords, showWelcome, switchTo };

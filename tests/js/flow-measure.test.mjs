@@ -80,6 +80,38 @@ test('量一个占位行：高度记在它自己带的回合号上，不看序�
   assert.equal(h2.size, 0, '对照：不记的话切走再切回来只能按估高排');
 });
 
+test('回答虚拟器「这一轮多高」：量出来是零（面板藏起来、离屏排成收起）交回它此刻排的高度，不照实交零', async () => {
+  const { measureItem, sizeFor } = measure;
+  const h = new Map();
+  const table = [{ key: 'a', size: 300 }, { key: 'b', size: 572 }, { key: 'c', size: 80 }];
+  // 量到有效高度：就是它（并且记下）
+  const live = row('b', 1, 572);
+  assert.equal(sizeFor(live, measureItem(live, h), table), 572);
+  assert.deepEqual([...h], [['b', 572]]);
+  // 藏起来的那一拍布局高度是零：交回排位表里这一轮的高度，虚拟器算出来「没变」、不重写
+  const hidden = row('b', 1, 0);
+  assert.equal(sizeFor(hidden, measureItem(hidden, h), table), 572);
+  assert.equal(h.get('b'), 572, '零不记');
+  // 没量过的回合在藏起来的那一拍挂上：交回它的估高
+  const fresh = row('c', 2, 0);
+  assert.equal(sizeFor(fresh, measureItem(fresh, h), table), 80);
+  // 排位表里没有这个序号、或者根本没给排位表：交零——虚拟器对排位表里没有的序号什么都不做
+  assert.equal(sizeFor(row('x', 9, 0), 0, table), 0);
+  assert.equal(sizeFor(row('x', 1, 0), 0, null), 0);
+  assert.equal(sizeFor(null, 0, table), 0);
+  // 对照两处：照实交零 / 不看排位表——挂着的这一轮在列表里占的高度就成了零，总高当场塌掉
+  // 变异串带上函数头：「有效高度就返回」这一行这个文件里有两处（另一处在 sizeEstimate 里），不带上下文会改错函数
+  const honest = await mutant('measure', 'measurements) {\n  if (h > 0) return h;\n', 'measurements) {\n  return h;\n');
+  assert.equal(honest.sizeFor(hidden, 0, table), 0, '对照：照实交零');
+  const blind = await mutant('measure', '  return m ? m.size : 0;\n', '  return 0;\n');
+  assert.equal(blind.sizeFor(hidden, 0, table), 0, '对照：不看排位表');
+  assert.equal(blind.sizeFor(fresh, 0, table), 0, '对照：没量过的也不交回估高');
+  // 接线：时间线交给虚拟器的量法经它回答；占位行的量只经这一个口（库自带的那套在面板藏起来的那一拍会照实交零）
+  const tl = read('timeline.jsx');
+  assert.match(tl, /sizeFor\(el, measureItem\(el, heights\), inst \? inst\.getMeasurements\(\) : null\)/);
+  assert.match(tl, /ref=\{virtualizer\.measureElement\}/);
+});
+
 test('量的是布局高度：占位行靠位移排到位，位移之后的盒子在半像素上来回跳——不许被当成高度变了', async () => {
   const { applySizes, measureItem } = measure;
   const h = new Map();

@@ -24,7 +24,7 @@
    "term": 6
   },
   "harness": {
-   "core": 78,
+   "core": 85,
    "doc": 4,
    "net": 2,
    "term": 3
@@ -48,7 +48,7 @@
    "core": 18,
    "doc": 3,
    "editor": 24,
-   "harness": 30,
+   "harness": 31,
    "net": 7,
    "res": 1,
    "sys": 4,
@@ -86,12 +86,12 @@
   "js/core/backend-log.js": 1,
   "js/core/ctx-menu.js": 6,
   "js/core/dialog.js": 11,
-  "js/core/drag.js": 8,
+  "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 24,
-  "js/core/icons.js": 47,
+  "js/core/icons.js": 48,
   "js/core/poll.js": 2,
-  "js/core/raf.js": 12,
+  "js/core/raf.js": 13,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
@@ -101,8 +101,8 @@
   "js/core/store.js": 2,
   "js/core/tabs.js": 24,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 10,
-  "js/core/util.js": 65,
+  "js/core/timers.js": 13,
+  "js/core/util.js": 66,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -139,18 +139,25 @@
   "js/editor/ts-outline.js": 2,
   "js/harness/agentslot.js": 2,
   "js/harness/ai-browser.js": 1,
-  "js/harness/ask-md.js": 8,
-  "js/harness/base.js": 35,
+  "js/harness/ask-md.js": 4,
+  "js/harness/ask/card.js": 1,
+  "js/harness/ask/host.js": 5,
+  "js/harness/ask/model.js": 2,
+  "js/harness/base.js": 38,
+  "js/harness/capsule/capsule.js": 1,
+  "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 1,
   "js/harness/composer/host.js": 2,
-  "js/harness/composer/model.js": 3,
+  "js/harness/composer/jumpbtm.js": 1,
+  "js/harness/composer/model.js": 5,
+  "js/harness/composer/queue.js": 1,
   "js/harness/composer/side-model.js": 1,
   "js/harness/composer/side.js": 2,
   "js/harness/composer/topbar.js": 1,
   "js/harness/composer/upper.js": 1,
-  "js/harness/duration.js": 3,
+  "js/harness/duration.js": 4,
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
   "js/harness/flow/bits.js": 7,
@@ -193,13 +200,15 @@
   "js/harness/mcp-pop.js": 3,
   "js/harness/modal.js": 8,
   "js/harness/panel.js": 10,
+  "js/harness/queuepad.js": 1,
   "js/harness/registry.js": 5,
-  "js/harness/sessions.js": 14,
+  "js/harness/scrollbtm.js": 5,
+  "js/harness/sessions.js": 13,
   "js/harness/shell.js": 4,
   "js/harness/sidelist.js": 1,
   "js/harness/skills.js": 2,
   "js/harness/snip.js": 2,
-  "js/harness/state.js": 18,
+  "js/harness/state.js": 20,
   "js/harness/subpane.js": 9,
   "js/harness/teamdirect.js": 4,
   "js/harness/teampane/model.js": 2,
@@ -209,7 +218,7 @@
   "js/harness/teamroster.js": 2,
   "js/harness/turnsource.js": 1,
   "js/harness/uistate.js": 5,
-  "js/harness/useui.js": 5,
+  "js/harness/useui.js": 8,
   "js/harness/v4main.js": 6,
   "js/harness/v4paint.js": 1,
   "js/harness/v4proto.js": 2,
@@ -305,13 +314,20 @@
   "js/editor/ts-outline.js": 0,
   "js/harness/agentslot.js": 0,
   "js/harness/ai-browser.js": 6,
-  "js/harness/ask-md.js": 9,
+  "js/harness/ask-md.js": 8,
+  "js/harness/ask/card.js": 2,
+  "js/harness/ask/host.js": 6,
+  "js/harness/ask/model.js": 0,
   "js/harness/base.js": 2,
-  "js/harness/chatctl.js": 19,
+  "js/harness/capsule/capsule.js": 2,
+  "js/harness/capsule/model.js": 2,
+  "js/harness/chatctl.js": 20,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 4,
-  "js/harness/composer/host.js": 5,
+  "js/harness/composer/host.js": 10,
+  "js/harness/composer/jumpbtm.js": 1,
   "js/harness/composer/model.js": 1,
+  "js/harness/composer/queue.js": 4,
   "js/harness/composer/side-model.js": 0,
   "js/harness/composer/side.js": 6,
   "js/harness/composer/topbar.js": 2,
@@ -354,13 +370,15 @@
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 0,
   "js/harness/input-fx.js": 8,
-  "js/harness/main.js": 28,
+  "js/harness/main.js": 31,
   "js/harness/managers.js": 5,
   "js/harness/mcp-pop.js": 5,
   "js/harness/modal.js": 2,
-  "js/harness/panel.js": 10,
+  "js/harness/panel.js": 11,
+  "js/harness/queuepad.js": 0,
   "js/harness/registry.js": 3,
-  "js/harness/sessions.js": 17,
+  "js/harness/scrollbtm.js": 1,
+  "js/harness/sessions.js": 20,
   "js/harness/shell.js": 11,
   "js/harness/sidelist.js": 4,
   "js/harness/skills.js": 6,
@@ -394,7 +412,7 @@
   "js/net/proxy-usage.js": 2,
   "js/net/tftp.js": 4,
   "js/net/web-panel.js": 8,
-  "js/regress.js": 18,
+  "js/regress.js": 19,
   "js/res/auto-prepare.js": 2,
   "js/res/resources.js": 3,
   "js/sys/api-connect.js": 3,
@@ -422,14 +440,8 @@
     "harness"
    ],
    "files": [
-    "js/harness/ask-md.js",
     "js/harness/chips.js",
-    "js/harness/flow/conv.js",
     "js/harness/flow/convhost.js",
-    "js/harness/flow/items.js",
-    "js/harness/flow/subflow.js",
-    "js/harness/flow/timeline.js",
-    "js/harness/flow/turn.js",
     "js/harness/fx.js",
     "js/harness/panel.js",
     "js/harness/registry.js",
@@ -440,7 +452,7 @@
     "js/harness/v4paint.js"
    ],
    "foreign": [],
-   "size": 16
+   "size": 10
   },
   {
    "domain": "harness",
@@ -1774,14 +1786,6 @@
   "js/harness/ask-md.js": {
    "exports": [
     "_codeLazyEnhance",
-    "_hgAskDismiss",
-    "_hgAskDockRestore",
-    "askCheckDone",
-    "askDone",
-    "askPage",
-    "askPick",
-    "askRender",
-    "askSubmit",
     "attChipsHtml",
     "codeBlockEnhance",
     "copyText",
@@ -1798,36 +1802,97 @@
      "shell"
     ],
     "js/core/util.js": [
-     "esc",
-     "showBanner"
+     "esc"
     ],
     "js/doc/view/index.js": [
      "DocView"
     ],
     "js/harness/base.js": [
-     "_HG",
      "_harnessMdInstance",
      "_hgNormalizeFences"
     ],
     "js/harness/flow/mdstream.js": [
      "blockStarts"
     ],
-    "js/harness/sessions.js": [
-     "refreshSessions"
-    ],
     "js/harness/state.js": [
      "_codeIO",
-     "_hgAskDockEl",
-     "_hgFlow",
-     "_hgScrollBottom",
      "_hgWrap",
-     "isNearBottom",
      "set__codeIO"
     ],
     "js/net/web-panel.js": [
      "__newWindow"
     ]
    }
+  },
+  "js/harness/ask/card.js": {
+   "exports": [
+    "AskDock"
+   ],
+   "imports": {
+    "js/harness/ask/model.js": [
+     "EMPTY_DRAFT",
+     "askReady",
+     "doneView",
+     "hintText",
+     "optionTexts"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/ask/host.js": {
+   "exports": [
+    "askClear",
+    "askDraftOf",
+    "askDropSession",
+    "askExtra",
+    "askFinish",
+    "askLand",
+    "askPage",
+    "askPick",
+    "askSubmit",
+    "askSweep"
+   ],
+   "imports": {
+    "js/core/timers.js": [
+     "timeout"
+    ],
+    "js/core/util.js": [
+     "showBanner"
+    ],
+    "js/harness/ask/model.js": [
+     "EMPTY_DRAFT",
+     "buildAnswer",
+     "setExtra",
+     "togglePick",
+     "turnPage"
+    ],
+    "js/harness/base.js": [
+     "_UI"
+    ],
+    "js/harness/scrollbtm.js": [
+     "toBottom"
+    ],
+    "js/harness/state.js": [
+     "isNearBottom"
+    ]
+   }
+  },
+  "js/harness/ask/model.js": {
+   "exports": [
+    "EMPTY_DRAFT",
+    "answeredCount",
+    "askReady",
+    "buildAnswer",
+    "doneView",
+    "hintText",
+    "optionTexts",
+    "setExtra",
+    "togglePick",
+    "turnPage"
+   ],
+   "imports": {}
   },
   "js/harness/base.js": {
    "exports": [
@@ -1863,6 +1928,34 @@
     ]
    }
   },
+  "js/harness/capsule/capsule.js": {
+   "exports": [
+    "Capsule"
+   ],
+   "imports": {
+    "js/core/timers.js": [
+     "interval"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/capsule/model.js": {
+   "exports": [
+    "bgShellsLive",
+    "capsuleView",
+    "runChains"
+   ],
+   "imports": {
+    "js/harness/base.js": [
+     "_hgWarnPct"
+    ],
+    "js/harness/duration.js": [
+     "_hgFmtDur"
+    ]
+   }
+  },
   "js/harness/chatctl.js": {
    "exports": [
     "_skillDesc",
@@ -1893,8 +1986,8 @@
      "esc",
      "showBanner"
     ],
-    "js/harness/ask-md.js": [
-     "_hgAskDismiss"
+    "js/harness/ask/host.js": [
+     "askSweep"
     ],
     "js/harness/base.js": [
      "TEAM_MEMBER_NO_SEND",
@@ -1932,6 +2025,9 @@
      "_hgAgentsSweep",
      "_hgTurnEnd"
     ],
+    "js/harness/scrollbtm.js": [
+     "toBottom"
+    ],
     "js/harness/sessions.js": [
      "queuePush",
      "refreshSessions",
@@ -1939,12 +2035,10 @@
      "switchTo"
     ],
     "js/harness/state.js": [
-     "_hgAskDockEl",
      "_hgConn",
      "_hgFlow",
      "_hgInput",
      "_hgQ",
-     "_hgScrollBottom",
      "_hgWrap"
     ],
     "js/harness/subpane.js": [
@@ -2025,11 +2119,23 @@
     "composerMount"
    ],
    "imports": {
+    "js/harness/ask/card.js": [
+     "AskDock"
+    ],
     "js/harness/base.js": [
      "_UI"
     ],
+    "js/harness/capsule/capsule.js": [
+     "Capsule"
+    ],
     "js/harness/composer/foot.js": [
      "Foot"
+    ],
+    "js/harness/composer/jumpbtm.js": [
+     "JumpBtm"
+    ],
+    "js/harness/composer/queue.js": [
+     "QueueBar"
     ],
     "js/harness/composer/side.js": [
      "SideList",
@@ -2044,6 +2150,19 @@
      "AttBar",
      "Head",
      "QuoteBar"
+    ],
+    "js/harness/state.js": [
+     "_hgFlow"
+    ]
+   }
+  },
+  "js/harness/composer/jumpbtm.js": {
+   "exports": [
+    "JumpBtm"
+   ],
+   "imports": {
+    "js/core/raf.js": [
+     "rafSlot"
     ]
    }
   },
@@ -2053,10 +2172,15 @@
     "THINKS",
     "THINK_TOK",
     "attUrl",
+    "dropTarget",
+    "dropTo",
     "escText",
     "modelText",
     "permText",
     "projText",
+    "queueKey",
+    "queueSig",
+    "queueText",
     "quoteView",
     "ringView",
     "thinkText"
@@ -2064,6 +2188,28 @@
    "imports": {
     "js/harness/base.js": [
      "_hgWarnPct"
+    ]
+   }
+  },
+  "js/harness/composer/queue.js": {
+   "exports": [
+    "QueueBar"
+   ],
+   "imports": {
+    "js/core/drag.js": [
+     "dragable"
+    ],
+    "js/core/icons.js": [
+     "ICO"
+    ],
+    "js/harness/composer/model.js": [
+     "dropTarget",
+     "queueKey",
+     "queueSig",
+     "queueText"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
     ]
    }
   },
@@ -2492,6 +2638,7 @@
     "rowHeight",
     "seekTo",
     "sizeEstimate",
+    "sizeFor",
     "startOffset"
    ],
    "imports": {}
@@ -2727,6 +2874,7 @@
      "remember",
      "seekTo",
      "sizeEstimate",
+     "sizeFor",
      "startOffset"
     ],
     "js/harness/flow/railmodel.js": [
@@ -2924,8 +3072,7 @@
      "_hgInputState"
     ],
     "js/harness/sessions.js": [
-     "_hgQueueSync",
-     "queuePump"
+     "_hgQueueSync"
     ],
     "js/harness/state.js": [
      "_hgConn",
@@ -3030,6 +3177,9 @@
      "switchTab",
      "tabSignal"
     ],
+    "js/core/timers.js": [
+     "interval"
+    ],
     "js/core/util.js": [
      "apiPost",
      "connections",
@@ -3043,12 +3193,14 @@
      "_subDocOpenTids"
     ],
     "js/harness/ask-md.js": [
-     "askCheckDone",
-     "askPage",
-     "askPick",
-     "askSubmit",
      "copyText",
      "openLightbox"
+    ],
+    "js/harness/ask/host.js": [
+     "askExtra",
+     "askPage",
+     "askPick",
+     "askSubmit"
     ],
     "js/harness/base.js": [
      "_HARNESS_IMG_EXT",
@@ -3117,21 +3269,25 @@
      "hgModalTrack"
     ],
     "js/harness/panel.js": [
-     "_hgDynCapsulePaint",
      "_subDrop",
      "_subReopen",
+     "capsuleDirty",
+     "capsuleView",
      "renderSideStatus"
+    ],
+    "js/harness/scrollbtm.js": [
+     "toBottom"
     ],
     "js/harness/sessions.js": [
      "_hgQueueKey",
      "_hgSessBind",
      "_peerDesc",
      "dropFreshSession",
-     "qEndDrag",
      "queueOf",
+     "queuePadAfter",
      "queuePush",
+     "queueReorder",
      "refreshSessions",
-     "renderQueue",
      "setQueue",
      "setQuote",
      "showWelcome",
@@ -3149,18 +3305,14 @@
      "harnessSnipStart"
     ],
     "js/harness/state.js": [
-     "_hgAskDockEl",
      "_hgConn",
      "_hgFileEl",
      "_hgFlow",
      "_hgInput",
-     "_hgJumpBtm",
-     "_hgLeftNearBottom",
      "_hgMentionEl",
      "_hgOverlayEl",
      "_hgQ",
      "_hgRailEl",
-     "_hgScrollBottom",
      "_hgWrap",
      "_subBodyEl",
      "_subPaneEl",
@@ -3168,33 +3320,24 @@
      "_subTabsEl",
      "_subX",
      "dynEl",
-     "isNearBottom",
-     "qDrag",
-     "queueEl",
      "set__codeIO",
      "set__dynRaf",
-     "set__hgAskDockEl",
      "set__hgConn",
      "set__hgCtxInFlight",
      "set__hgFileEl",
      "set__hgFlow",
      "set__hgInput",
-     "set__hgJumpBtm",
-     "set__hgLeftNearBottom",
      "set__hgMentionEl",
      "set__hgOverlayEl",
      "set__hgQ",
      "set__hgRailEl",
-     "set__hgScrollBottom",
      "set__hgWrap",
      "set__subBodyEl",
      "set__subPaneEl",
      "set__subRes",
      "set__subTabsEl",
      "set__subX",
-     "set_dynEl",
-     "set_qDrag",
-     "set_queueEl"
+     "set_dynEl"
     ],
     "js/harness/subpane.js": [
      "_SUB_AIBR",
@@ -3305,7 +3448,6 @@
     "_hgAgentsSweep",
     "_hgBgShellsLive",
     "_hgDyn",
-    "_hgDynCapsulePaint",
     "_hgDynClick",
     "_hgDynDirty",
     "_hgInputState",
@@ -3316,6 +3458,8 @@
     "_subReopen",
     "_subResolveOpen",
     "agentHost",
+    "capsuleDirty",
+    "capsuleView",
     "renderSideStatus"
    ],
    "imports": {
@@ -3325,9 +3469,15 @@
     ],
     "js/harness/base.js": [
      "_HG",
+     "_UI",
      "_hgAgentModelFor",
      "_hgWarnPct",
      "_hgWinTag"
+    ],
+    "js/harness/capsule/model.js": [
+     "bgShellsLive",
+     "capsuleView",
+     "runChains"
     ],
     "js/harness/duration.js": [
      "_hgFmtDur"
@@ -3379,6 +3529,14 @@
     ]
    }
   },
+  "js/harness/queuepad.js": {
+   "exports": [
+    "applyQueuePad",
+    "contentHeight",
+    "queuePad"
+   ],
+   "imports": {}
+  },
   "js/harness/registry.js": {
    "exports": [
     "_hgAg",
@@ -3400,6 +3558,16 @@
     ]
    }
   },
+  "js/harness/scrollbtm.js": {
+   "exports": [
+    "toBottom"
+   ],
+   "imports": {
+    "js/harness/base.js": [
+     "_HG"
+    ]
+   }
+  },
   "js/harness/sessions.js": {
    "exports": [
     "_AGENT_LABEL",
@@ -3410,12 +3578,11 @@
     "dropFreshSession",
     "dropQueue",
     "dropSessionRecords",
-    "qEndDrag",
     "queueOf",
-    "queuePump",
+    "queuePadAfter",
     "queuePush",
+    "queueReorder",
     "refreshSessions",
-    "renderQueue",
     "schemeBadge",
     "setQueue",
     "setQuote",
@@ -3427,7 +3594,6 @@
      "guard"
     ],
     "js/core/icons.js": [
-     "ICO",
      "ICO16"
     ],
     "js/core/raf.js": [
@@ -3435,19 +3601,23 @@
     ],
     "js/core/util.js": [
      "apiPost",
-     "esc",
      "showBanner"
     ],
     "js/doc/view/index.js": [
      "DocView"
     ],
-    "js/harness/ask-md.js": [
-     "_hgAskDockRestore"
+    "js/harness/ask/host.js": [
+     "askClear",
+     "askDropSession"
     ],
     "js/harness/base.js": [
      "_HG",
      "_hgBadgeNear",
      "_hgWinTag"
+    ],
+    "js/harness/composer/model.js": [
+     "dropTo",
+     "queueKey"
     ],
     "js/harness/flow/memory.js": [
      "forgetSession"
@@ -3465,18 +3635,20 @@
     "js/harness/panel.js": [
      "renderSideStatus"
     ],
+    "js/harness/queuepad.js": [
+     "applyQueuePad"
+    ],
     "js/harness/registry.js": [
      "_hgRegSync"
+    ],
+    "js/harness/scrollbtm.js": [
+     "toBottom"
     ],
     "js/harness/state.js": [
      "_hgFlow",
      "_hgHasHistory",
      "_hgInput",
-     "_hgScrollBottom",
-     "isNearBottom",
-     "qDrag",
-     "queueEl",
-     "set_qDrag"
+     "isNearBottom"
     ],
     "js/harness/subpane.js": [
      "_subActiveBySidForget",
@@ -3616,7 +3788,6 @@
    "exports": [
     "_codeIO",
     "_dynRaf",
-    "_hgAskDockEl",
     "_hgConn",
     "_hgCostEl",
     "_hgCtxInFlight",
@@ -3625,13 +3796,10 @@
     "_hgFlow",
     "_hgHasHistory",
     "_hgInput",
-    "_hgJumpBtm",
-    "_hgLeftNearBottom",
     "_hgMentionEl",
     "_hgOverlayEl",
     "_hgQ",
     "_hgRailEl",
-    "_hgScrollBottom",
     "_hgWrap",
     "_subBodyEl",
     "_subPaneEl",
@@ -3640,11 +3808,8 @@
     "_subX",
     "dynEl",
     "isNearBottom",
-    "qDrag",
-    "queueEl",
     "set__codeIO",
     "set__dynRaf",
-    "set__hgAskDockEl",
     "set__hgConn",
     "set__hgCostEl",
     "set__hgCtxInFlight",
@@ -3652,22 +3817,17 @@
     "set__hgFileEl",
     "set__hgFlow",
     "set__hgInput",
-    "set__hgJumpBtm",
-    "set__hgLeftNearBottom",
     "set__hgMentionEl",
     "set__hgOverlayEl",
     "set__hgQ",
     "set__hgRailEl",
-    "set__hgScrollBottom",
     "set__hgWrap",
     "set__subBodyEl",
     "set__subPaneEl",
     "set__subRes",
     "set__subTabsEl",
     "set__subX",
-    "set_dynEl",
-    "set_qDrag",
-    "set_queueEl"
+    "set_dynEl"
    ],
    "imports": {
     "js/harness/base.js": [
@@ -4011,9 +4171,9 @@
     "V4Main"
    ],
    "imports": {
-    "js/harness/ask-md.js": [
-     "_hgAskDismiss",
-     "_hgAskDockRestore"
+    "js/harness/ask/host.js": [
+     "askClear",
+     "askSweep"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -4061,11 +4221,9 @@
     ],
     "js/harness/sessions.js": [
      "_peerDesc",
-     "renderQueue",
      "showWelcome"
     ],
     "js/harness/state.js": [
-     "_hgAskDockEl",
      "_hgConn",
      "_hgFlow",
      "_hgInput",
@@ -4089,9 +4247,9 @@
     "paintUsage"
    ],
    "imports": {
-    "js/harness/ask-md.js": [
-     "askDone",
-     "askRender"
+    "js/harness/ask/host.js": [
+     "askFinish",
+     "askLand"
     ],
     "js/harness/base.js": [
      "_HG"
@@ -4106,7 +4264,7 @@
     ],
     "js/harness/sessions.js": [
      "_hgQueueKey",
-     "renderQueue",
+     "refreshSessions",
      "setQueue"
     ]
    }
@@ -4489,6 +4647,9 @@
     ],
     "js/harness/main.js": [
      "buildClaudeHarnessTab"
+    ],
+    "js/harness/scrollbtm.js": [
+     "toBottom"
     ],
     "js/harness/sessions.js": [
      "switchTo"

@@ -135,7 +135,10 @@ test('笔记搜索：最新那趟失败，照常提示「搜索失败」', async
 
 function sessionsRig(src) {
   const now = src.includes('  let _sessReqHome = guard();');   // 凭据建在标签页的销毁信号上之后换了这个名字
-  const seg = cut(src, now ? '  let _sessReqHome = guard();' : '  const _sessReq = guard();', '\n  }\n');
+  // 只取凭据那一行、绑信号的函数、刷新函数三段（中间隔着排队条画完之后量高的那几个，不归这里）
+  const seg = cut(src, now ? '  let _sessReqHome = guard();' : '  const _sessReq = guard();', '\n') + '\n' +
+              cut(src, '  function _hgSessBind(signal) {', '\n') + '\n' +
+              cut(src, '  async function refreshSessions(live) {', '\n  }\n');
   const fx = fakeFetch();
   const HG = { sid: '', connBySid: {} };
   let painted = 0;
@@ -143,8 +146,6 @@ function sessionsRig(src) {
     _HG: HG, fetch: fx.fetch, _hgSessConn: () => ({}),
     // 列表怎么画在 composer/side.jsx（订阅界面状态仓库里的 sessions）；这里数的是落地之后跟着做的事：对一次成员 tab 条
     harnessTitle() {}, teamPaint: () => { painted++; }, guard,
-    // 排队条的合帧量高出在 renderQueue，这段只取 refreshSessions：给个空槽
-    rafSlot: () => ({ ask() {}, cancel() {} }),
   }, 'return refreshSessions;');
   return { refresh, fx, HG, painted: () => painted };
 }

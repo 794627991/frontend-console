@@ -457,7 +457,7 @@ class TestMainReducer(_HWMTestCase):
         self.assertEqual(f.snap["state"]["queue"], [])
 
     def test_ask_state_projection(self):
-        """ask/ask_done → A 区（V3 askRender 挂 dock 形态，非消息行）。"""
+        """ask/ask_done → A 区（提问卡挂在输入卡上方，不成消息行）。"""
         f = self._feed()
         f.ingest(_env(1, "ask", turn="", data={
             "req_id": "r1", "title": "请选择",

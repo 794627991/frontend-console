@@ -23,20 +23,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NODE = shutil.which("node")
 T = 1792979214851
 
-# 从 panel.js 抽出 _hgRunChains 的真实实现体（到下一个函数为止）
+# 从 capsule/model.js 抽出 runChains 的真实实现体（到下一个函数为止；档案由参数交进来，它不读 _HG）
 _RUNCHAIN_JS = r"""
 const fs = require('fs');
 const path = process.argv[1];
 const src = fs.readFileSync(path, 'utf8');
-const i = src.indexOf('function _hgRunChains()');
-const j = src.indexOf('function _hgPeerLines()');
+const i = src.indexOf('export function runChains(agents) {');
+const j = src.indexOf('export function bgShellsLive(');
 if (i < 0 || j < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
-const body = src.slice(i, j);
-const fn = new Function('_HG', body + '; return _hgRunChains;');
+const fn = new Function(src.slice(i, j).replace('export ', '') + '; return runChains;')();
 const cases = JSON.parse(process.argv[2]);
 const out = {};
 for (const name in cases) {
-  out[name] = fn({ agents: cases[name] })().map(a => a.taskId);
+  out[name] = fn(cases[name]).map(a => a.taskId);
 }
 console.log(JSON.stringify(out));
 """
@@ -110,7 +109,7 @@ class TestRunChains(unittest.TestCase):
                                          "doneAt": 0, "t0": T}},
             "all_done": {"a": {"taskId": "A", "done": True, "doneAt": T}},
         }
-        got = _node_eval(_RUNCHAIN_JS, "web/js/harness/panel.js", cases)
+        got = _node_eval(_RUNCHAIN_JS, "web/js/harness/capsule/model.js", cases)
         self.assertEqual(got["live"], [], "幽灵档占住 cid → 胶囊假运行")
         self.assertEqual(got["renew"], ["A"], "续派复活被误判为已结束")
         self.assertEqual(got["renew_ghost"], ["A"], "续派复活被残留 done 档压制")

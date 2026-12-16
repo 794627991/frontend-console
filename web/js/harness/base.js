@@ -236,6 +236,12 @@ const _UI = createStore({
   queues: {},            // 消息排队：会话号（没建会话时是 _new）→ [{ id, text, images, files }]。改内容只经 sessions.js 的 setQueue / dropQueue
   sid: null,             // 当前会话（没建会话时是 null）。侧栏的高亮、成员 tab 条的「当前是哪个」盯它
   sideKw: '',            // 侧栏搜索框里的字（composer/side.jsx 写，列表按它筛）
+  askCards: [],          // 提问卡：当前会话的卡，按来的先后排 [{ reqId, seq, questions, done, submitting, leaving, answer, sent }]
+                        //（切会话清空）。读写在 ask/host.js
+  askDrafts: {},         // 提问卡的草稿，按会话分桶：会话号 → { 请求号: { sel, page, extra } }（切会话不清）。读写在 ask/host.js
+  subOpen: false,        // 右侧分屏开着没（subpane.js、panel.js 的开合处写）。胶囊、动态页的走字守卫看它，不去读节点上的 display
+  subActive: null,       // 右侧分屏里激活的标签号（_subActivate 等处写）。胶囊看它是不是动态页
+  capsuleRev: 0,         // 会话动态胶囊的刷新计数：状态可能变了的地方给它加一（panel.js 的 capsuleDirty），画胶囊的组件盯着它重取
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
 function _uiKey(k) {

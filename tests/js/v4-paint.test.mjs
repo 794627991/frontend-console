@@ -17,13 +17,14 @@ const HOST = fs.readFileSync(path.join(ROOT, 'web/js/harness/flow/convhost.js'),
 // v4paint.js 一定会加载它
 const LOG = 'globalThis.__paintLog = [];\n';
 stubWeb('harness/base.js', LOG + 'export const _HG = { hold: false };\n');
-stubWeb('harness/ask-md.js', 'export function askRender(a) { globalThis.__paintLog.push(["ask", a]); }\n'
-  + 'export function askDone(x) { globalThis.__paintLog.push(["askDone", x]); }\n');
+// 提问卡的状态在 ask/host.js：建没建成卡由它回话（题面里带 no-card 的当没建成）
+stubWeb('harness/ask/host.js', 'export function askLand(a) { globalThis.__paintLog.push(["ask", a]); return !a || a.q !== "no-card"; }\n'
+  + 'export function askFinish(x) { globalThis.__paintLog.push(["askDone", x]); return false; }\n');
 stubWeb('harness/fx.js', 'export const _hgCtxKey = () => "";\nexport const _hgDrawCtxRing = () => {};\n'
   + 'export function setBusy(b) { globalThis.__paintLog.push("busy:" + b); }\n');
 stubWeb('harness/sessions.js', 'export const _hgQueueKey = () => "k1";\n'
-  + 'export function renderQueue() { globalThis.__paintLog.push(["queue"]); }\n'
-  + 'export function setQueue(k, v) { globalThis.__paintLog.push(["setQueue", k, v]); }\n');
+  + 'export function setQueue(k, v) { globalThis.__paintLog.push(["setQueue", k, v]); }\n'
+  + 'export function refreshSessions() { globalThis.__paintLog.push(["refresh"]); }\n');
 stubWeb('harness/panel.js', 'export function _hgInputState() { globalThis.__paintLog.push("input"); }\n');
 const good = await web('harness/v4paint.js');
 const { _HG } = await web('harness/base.js');
@@ -116,11 +117,16 @@ test('提问、排队、模型名、压缩提示：各归各的入口', async ()
   const compactions = [];
   paint(good, mem, { ask: { q: '做吗' }, ask_done: { id: 1 }, queue: [{ text: '等一下' }], model: 'glm<5>',
     compacting: true, compactT0: 123 }, false, {}, (a, t) => compactions.push([a, t]));
-  assert.deepEqual(log(), [['ask', { q: '做吗' }], ['askDone', { id: 1 }], ['setQueue', 'k1', [{ text: '等一下' }]], ['queue']],
-    '提问进卡、答了的收卡、排队经会话页的写入口按会话键落账、落完重画');
+  assert.deepEqual(log(), [['ask', { q: '做吗' }], ['refresh'], ['askDone', { id: 1 }], ['refresh'], ['setQueue', 'k1', [{ text: '等一下' }]]],
+    '提问进卡之后刷一次列表（侧栏的「待答」徽章立刻出现）、答完的那一帧收卡之后照刷（卡不在场徽章也要消失）、'
+    + '排队经会话页的写入口按会话键落账（画它的组件订阅那一桶，不用谁再叫重画）');
   assert.deepEqual(_HG.queues, {}, '排队的内容不直接写到 _HG.queues 上——换引用归会话页的写入口');
   assert.equal(_HG.model, 'glm<5>');
   assert.deepEqual(compactions, [[true, 123]], '压缩的开始与起点交给调用方');
+  // 建卡的说没建成（同一张卡已经在场、或者题面是空的）：不刷列表
+  const again = fresh(false);
+  paint(good, again, { ask: { q: 'no-card' } }, false);
+  assert.deepEqual(log(), [['ask', { q: 'no-card' }]], '没建成卡就不刷列表');
   const empty = fresh(false);
   paint(good, empty, { ask: null, ask_done: 0, queue: 'not-an-array', compacting: 'yes' }, false, {}, () => compactions.push('x'));
   assert.deepEqual([log(), compactions.length], [[], 1], '空的提问不进卡、空答不收、不是数组的不当队列、不是布尔的压缩不报');
@@ -131,6 +137,11 @@ test('提问、排队、模型名、压缩提示：各归各的入口', async ()
   const bad = await mutant('if (patch.model) _HG.model = patch.model;', 'if (patch.model) _HG.model = "模型";');
   paint(bad, empty, { model: 'a<b' }, false);
   assert.equal(_HG.model, '模型', '变异体：投影里的模型名没落下来');
+  // 对照：答完那一帧之后不刷列表——卡不在场（别的窗口答的）时侧栏的「待答」徽章要等到下一拍轮询才消失
+  const quiet = fresh(false);
+  paint(await mutant("    try { askFinish(patch.ask_done); } catch (e) {}\n    try { refreshSessions(); } catch (e) {}\n",
+                     "    try { askFinish(patch.ask_done); } catch (e) {}\n"), quiet, { ask_done: { id: 1 } }, false);
+  assert.deepEqual(log(), [['askDone', { id: 1 }]], '变异体：收卡之后没刷列表');
 });
 
 test('容量环：子窗格的投影不画环（环是主窗的东西）', () => {

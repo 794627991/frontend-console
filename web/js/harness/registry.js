@@ -119,7 +119,7 @@ import { guard } from '../core/guard.js';
   // 同链多档择一：aidKey 记的是**首次** tid（只写一次），反向扫取插入序
   // 最早——只取第一条命中会系统性偏向最旧残留档，反过来把本轮真在跑的
   // 链判成已结束。
-  // 判据与本文件幽灵档清理 / panel._hgRunChains 统一：
+  // 判据与本文件幽灵档清理 / capsule/model.js 的 runChains 统一：
   //   at = max(doneAt, t0, **sendAt**)，平局 done 优先。
   function _regPick(prev, cand) {
     if (!cand) return prev;
@@ -192,7 +192,7 @@ import { guard } from '../core/guard.js';
         if (aid && !modelBy[aid]) modelBy[aid] = a.model;
       }
       // 按 agentId 回填续派的轮次栅栏时间戳。判据
-      // （panel._hgRunChains / 下方清理块）用 max(doneAt,t0,sendAt)，
+      // （capsule/model.js 的 runChains / 下方清理块）用 max(doneAt,t0,sendAt)，
       // 而 _hgRegToLocal 从投影重建时不带 sendAt——一次 Sync 就会把刚
       // 复活的链的栅栏抹掉，随后立刻被上一轮的 done 判成已结束。
       const sendBy = {};
@@ -311,7 +311,7 @@ import { guard } from '../core/guard.js';
       // （用户实锤「子代理明明结束了，胶囊还显示」）：同链幽灵档清理。
       // 实体：live 期残留档（键=tool_use_id、done:false、doneAt:0）与权威档
       // （键=agentId、done:true）共链，两者都在 agents 里 → 胶囊/目录把已结束
-      // 的链当运行中。判据与 _hgRunChains 同源：一链内「最近事件时刻」
+      // 的链当运行中。判据与 runChains 同源：一链内「最近事件时刻」
       // max(doneAt, t0, **sendAt**) 最大的那条是真实状态；它已 done 就删掉
       // 同链其余未完成档。sendAt 必须计入——续派就地复活原档不改 t0，只写
       // sendAt；漏了它会把刚复活的链当上一轮残留删掉。平局 done 优先。

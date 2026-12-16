@@ -714,6 +714,16 @@ NODE_TEST_FILES = [
     # 会话投影里的会话状态怎么落到会话页（harness/v4paint.js）：忙闲、hold 旗、提问、排队、模型名、压缩提示；
     # 子窗格那一侧不交。依赖换成只记调用的替身，每条带变异对照
     "tests/js/v4-paint.test.mjs",
+    # harness 迁 React 的第一批：排队条（composer/queue.jsx 的组件、composer/model.js 的分桶键 / 文案 / 落点 / 松手下标 /
+    # 这一桶的样子、sessions.js 的量高交接与排序提交、main.js 的三个动作、拖动换 core/drag.js 的公共拖动器）；「回到最新」钮
+    # 与回底收口（composer/jumpbtm.jsx、scrollbtm.js 的 toBottom、七个调用方、「最多追 8 帧」退役）；提问卡（ask/model.js 的
+    # 草稿与作答、ask/host.js 的状态流转含收起的 240 毫秒、ask/card.jsx 的画法、组合输入的回车）；会话动态胶囊（capsule/
+    # model.js 的视图模型、capsule/capsule.jsx、capsuleDirty 与 capsuleClick、分屏开合的受管字段、main.js 的界面计时）。
+    # 纯函数与组件按 ES 模块加载真的来测，宿主里碰界面的从源码里切出来真跑，收起的定时器走 node 的 mock.timers。每条带变异对照
+    "tests/js/queue-bar.test.mjs",
+    "tests/js/jump-btm.test.mjs",
+    "tests/js/ask-card.test.mjs",
+    "tests/js/capsule.test.mjs",
     # 会话流里改动类工具的 diff（harness/flow/diff.js）：先裁公共前后缀再逐行比对、超限走锚点切段、大文件只画
     # 开头一段、折叠掉与没画出来的行照推行号、没定位到起始行的不编行号、整份写出大文件与出错的编辑各长什么样。
     # 纯函数，多数条带变异对照

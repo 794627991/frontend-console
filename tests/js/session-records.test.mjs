@@ -23,9 +23,10 @@ function dropRig(src) {
   const fx = fakeFetch();
   const HG = { sid: 's1', attsBy: {}, queues: {}, ctxWinBy: {}, ctxBadMaxBy: {}, modelBySid: {} };
   const items = new Map();
-  const gone = { pads: [], tabs: [], mem: [], went: [] };
+  const gone = { pads: [], tabs: [], mem: [], went: [], asks: [] };
   const two = run(fns, {
     _HG: HG, fetch: fx.fetch, switchTo: (sid) => gone.went.push(sid),
+    askDropSession: (sid) => gone.asks.push(sid),
     V4Main: { forgetPad: (sid) => gone.pads.push(sid) },
     _subActiveBySidForget: (sid) => gone.tabs.push(sid),
     forgetSession: (sid) => gone.mem.push(sid),
@@ -107,8 +108,12 @@ test('没开口的新会话上改设置（权限 / 思考档 / 项目目录）�
   assert.deepEqual([H.attsBy.s1, H.queues.s1, H.ctxWinBy.s1, H.ctxBadMaxBy.s1, H.modelBySid.s1],
     [undefined, undefined, undefined, undefined, undefined], '按会话号存的内存记录都回收了');
   assert.notEqual(H.queues, r.HG0queues, '排队的桶换了引用（画它的才知道变了）');
-  assert.deepEqual([r.gone.pads, r.gone.tabs, r.gone.mem, r.gone.went], [['s1'], ['s1'], ['s1'], [null]],
-    '排着的垫片收回、子代理 tab 的记忆与视图记忆清掉、回到欢迎页');
+  assert.deepEqual([r.gone.pads, r.gone.tabs, r.gone.mem, r.gone.asks, r.gone.went], [['s1'], ['s1'], ['s1'], ['s1'], [null]],
+    '排着的垫片收回、子代理 tab 的记忆与视图记忆清掉、提问卡的草稿回收、回到欢迎页');
+  // 对照：回收时不收提问卡的草稿
+  const bada = dropRig(mutate(flat('harness/sessions.js'), '    askDropSession(sid);     // 提问卡的草稿同上\n', ''));
+  bada.dropSessionRecords('s1');
+  assert.deepEqual(bada.gone.asks, [], '变异体：提问卡的草稿留着');
   assert.deepEqual([...r.items.keys()].sort(), ['hg-open:s2', 'hg_v4snap:s2:main'], '存储里只删这个会话的');
   // 对照：回收时不清排队的草稿
   const badq = dropRig(mutate(flat('harness/sessions.js'), '    dropQueue(sid);          // 排队草稿随会话清\n', ''));
@@ -208,7 +213,7 @@ test('排队账本（_HG.queues）只经 sessions.js 的三个函数碰：queueO
   assert.match(flat('harness/main.js'), /arr = queueOf\(key\);/);
   assert.equal(queueRefs(flat('harness/main.js') + flat('harness/v4paint.js')).length, 0);
   // 对照自检（判定是纯函数，拿样本喂）：十类写法插到函数体外，每一类都要被 strays 报出来
-  const keyLine = "  function _hgQueueKey() { return _HG.sid || '_new'; }\n";
+  const keyLine = "  function _hgQueueKey() { return queueKey(_HG.sid); }\n";
   assert.equal(src.split(keyLine).length, 2, '插样本的位置应恰好一处');
   const bad = [
     ['整份赋值', "  _HG.queues = {};\n"],

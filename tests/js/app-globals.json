@@ -61,6 +61,7 @@
   "stopGen",
   "switchTab",
   "switchTo",
+  "toBottom",
   "tsSearchIn"
  ],
  "exports_leaked_to_window": []
