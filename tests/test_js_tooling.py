@@ -406,6 +406,8 @@ NODE_TEST_FILES = [
     # 2026-12-07 用户令「16进制要全16进制」：程序员计算器的整数求值链——裸字面量
     # 按当前模式的主进制解析，位运算语义一并钉住
     "tests/js/bit-calc-radix.test.mjs",
+    # 批 01 React 迁移：控制器纯函数与行为、组件结构与 buildBitCalcTab 装配
+    "tests/js/bit-calc-react.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",

@@ -796,17 +796,8 @@ class HarnessSession:
         if w is None:
             from .doc_watch import DocWatch
             exts, images, opener = self._doc_panel_hook()
-            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener,
-                                                exclude_dirs=self._doc_watch_excluded_dirs())
+            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener)
         return w
-
-    @staticmethod
-    def _doc_watch_excluded_dirs():
-        """文档监视不算产出的目录：AI 浏览器的截图落在数据目录的 `ai_browser` 目录下（ai_browser._screenshot
-        落盘处是同一个目录名，测试对拍），不排掉的话每截一次图都被自动打开（用户令「浏览器截图就不要
-        AI自动打开了」）。"""
-        from src import app_state as _st
-        return (os.path.join(_st.DATA_DIR, "ai_browser"),)
 
     @staticmethod
     def _doc_watch_blocks(o):

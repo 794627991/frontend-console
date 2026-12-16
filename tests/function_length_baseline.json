@@ -120,8 +120,5 @@
  },
  "web/js/term/terminal-core.js": {
   "buildTerminal": 378
- },
- "web/js/tools/bit-calc.js": {
-  "buildBitCalcTab": 906
  }
 }

@@ -174,5 +174,7 @@ js/term/sidebar.js
 js/term/terminal-core.js
 js/tools/bit-calc-hash.js
 js/tools/bit-calc.js
+js/tools/bitcalc-ctl.js
+js/tools/bitcalc-pure.js
 js/vcs/vcs-git-ops.js
 js/vcs/vcs-panel.js

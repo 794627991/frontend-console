@@ -17,7 +17,7 @@ const { guard } = await web('core/guard.js');
 // 哈希面板模块依赖 core/util.js（顶层碰界面，测试里加载不进来）：换成只给被用到的那两个导出的替身
 stubWeb('core/util.js', `export const esc = (s) => String(s);
 export function showBanner(text) { (globalThis.__banners = globalThis.__banners || []).push(String(text)); }`);
-const { buildHashPanel } = await web('tools/bit-calc-hash.js');
+const { createHashPanel } = await web('tools/bit-calc-hash.js');
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web', rel), 'utf8');
 
@@ -95,29 +95,33 @@ test('代理用量：一次回来后再点下一档，照常换成新档', async
 });
 
 // ---- 程序员计算器 · 文件哈希面板（tools/bit-calc-hash.js）：连着拖两个文件 ----
-// 整个模块直接加载（它顶层不碰界面）；请求是模块里取的全局，用例期间换成可控的假的。
+// 整个模块直接加载（它顶层不碰界面）；请求、文件选择、复制、提示都由 createHashPanel 的 opt 注入，不碰全局。
 
-const REAL_FETCH = globalThis.fetch;
-
-function hashRig(t, build = buildHashPanel) {
+function hashRig(build = createHashPanel) {
   const fx = fakeFetch();
-  const els = {};
-  const q = (sel) => els[sel] || (els[sel] = el());
   const ac = new AbortController();
-  globalThis.fetch = fx.fetch;
-  t.after(() => { globalThis.fetch = REAL_FETCH; });
-  const hash = build({ querySelector: q }, ac.signal);
+  const banners = [];
+  const copied = [];
+  const ctl = build(ac.signal, {
+    fetch: fx.fetch,
+    pick: async () => 'D:/选中的.bin',
+    copy: (v) => copied.push(v),
+    banner: (text) => banners.push(String(text)),
+  });
   return {
-    hash, fx, q, ac,
-    file: q('[data-bc-hash-file]'), rows: q('[data-bc-hash-rows]'), box: q('[data-bc-hash]'),
+    ctl, fx, ac, banners, copied,
+    hash: (p) => ctl.hashFile(p),
+    get file() { return { textContent: ctl.get().file }; },
+    get rows() { const rows = ctl.get().rows || []; return { innerHTML: rows.map((x) => x.name + ':' + x.value).join('\n') }; },
+    get box() { return { style: { borderColor: ctl.get().drag ? 'var(--accent)' : 'var(--border)' } }; },
   };
 }
 
 const HASH = 'js/tools/bit-calc-hash.js';
 const hashed = (digest, size) => ({ ok: true, size, md5: digest, sha1: digest, sha256: digest, sha512: digest, crc32: digest });
 
-test('文件哈希：大文件算着的时候拖进小文件，先发的大文件结果迟到不覆盖小文件', async (t) => {
-  const r = hashRig(t);
+test('文件哈希：大文件算着的时候拖进小文件，先发的大文件结果迟到不覆盖小文件', async () => {
+  const r = hashRig();
   const slow = r.hash('D:/大.bin');
   const fast = r.hash('D:/小.txt');
   await r.fx.reply(1, hashed('小文件的哈希', 2));
@@ -130,8 +134,8 @@ test('文件哈希：大文件算着的时候拖进小文件，先发的大文�
   assert.equal(r.rows.innerHTML.includes('大文件的哈希'), false, '大文件那趟迟到：哈希没被改');
 });
 
-test('文件哈希：先发那趟失败晚到，不把小文件的结果盖成「计算失败」', async (t) => {
-  const r = hashRig(t);
+test('文件哈希：先发那趟失败晚到，不把小文件的结果盖成「计算失败」', async () => {
+  const r = hashRig();
   const slow = r.hash('D:/大.bin');
   const fast = r.hash('D:/小.txt');
   await r.fx.reply(1, hashed('小文件的哈希', 2));
@@ -141,8 +145,8 @@ test('文件哈希：先发那趟失败晚到，不把小文件的结果盖成�
   assert.match(r.file.textContent, /小\.txt/, '大文件那趟失败晚到：文件名没被盖');
 });
 
-test('文件哈希：先发那趟算失败了晚到，不把小文件的结果盖成「计算失败」', async (t) => {
-  const r = hashRig(t);
+test('文件哈希：先发那趟算失败了晚到，不把小文件的结果盖成「计算失败」', async () => {
+  const r = hashRig();
   const slow = r.hash('D:/大.bin');
   const fast = r.hash('D:/小.txt');
   await r.fx.reply(1, hashed('小文件的哈希', 2));
@@ -153,16 +157,16 @@ test('文件哈希：先发那趟算失败了晚到，不把小文件的结果�
   assert.equal(r.rows.innerHTML.includes('小文件的哈希'), true, '大文件那趟算失败晚到：哈希没被清');
 });
 
-test('文件哈希：最新那趟失败，照常提示', async (t) => {
-  const r = hashRig(t);
+test('文件哈希：最新那趟失败，照常提示', async () => {
+  const r = hashRig();
   const p = r.hash('D:/大.bin');
   await r.fx.reply(0, { ok: false, err: '读不了' });
   await p;
   assert.match(r.file.textContent, /计算失败/);
 });
 
-test('文件哈希：一个算完再拖下一个，照常换成下一个', async (t) => {
-  const r = hashRig(t);
+test('文件哈希：一个算完再拖下一个，照常换成下一个', async () => {
+  const r = hashRig();
   const first = r.hash('D:/甲.bin');
   await r.fx.reply(0, hashed('甲的哈希', 1));
   await first;
@@ -175,8 +179,8 @@ test('文件哈希：一个算完再拖下一个，照常换成下一个', async
   assert.equal(r.rows.innerHTML.includes('乙的哈希'), true);
 });
 
-test('文件哈希：标签页关了之后结果才回来，不动界面', async (t) => {
-  const r = hashRig(t);
+test('文件哈希：标签页关了之后结果才回来，不动界面', async () => {
+  const r = hashRig();
   const p = r.hash('D:/大.bin');
   assert.match(r.file.textContent, /计算中/);
   r.ac.abort();                                    // 宿主销毁
@@ -186,49 +190,28 @@ test('文件哈希：标签页关了之后结果才回来，不动界面', async
   assert.equal(r.rows.innerHTML, '', '宿主销毁之后回来：哈希没写');
 });
 
-test('文件哈希面板：打开文件按钮、点值复制、拖入高亮都接在面板上', async (t) => {
-  const r = hashRig(t);
-  // 拖入视觉反馈：三种拖放事件各绑了一个监听
-  assert.equal((r.box.listeners.dragover || []).length, 1);
-  assert.equal((r.box.listeners.dragleave || []).length, 1);
-  assert.equal((r.box.listeners.drop || []).length, 1);
-  const ev = { preventDefault() {}, stopPropagation() {} };
-  r.box.listeners.dragover[0](ev);
+test('文件哈希面板：打开文件、点值复制、拖入高亮都接在控制器上（组件只是画状态）', async () => {
+  const r = hashRig();
+  // 拖入视觉反馈：三个适配后状态变
+  r.ctl.setDrag(true);
   assert.equal(r.box.style.borderColor, 'var(--accent)');
-  r.box.listeners.drop[0](ev);
+  r.ctl.setDrag(false);
   assert.equal(r.box.style.borderColor, 'var(--border)');
 
   // 打开文件：选中之后交给 hashFile 发请求
-  const prevPicker = Object.getOwnPropertyDescriptor(globalThis, 'pywebview');
-  Object.defineProperty(globalThis, 'pywebview', { value: { api: { pick_any: async () => 'D:/选中的.bin' } },
-    configurable: true, writable: true });
-  t.after(() => { prevPicker ? Object.defineProperty(globalThis, 'pywebview', prevPicker) : delete globalThis.pywebview; });
-  r.q('[data-bc-hash-pick]').onclick();
+  r.ctl.pickFile();
   await tick(); await tick(); await tick();
   assert.equal(r.fx.queue.length, 1, '打开文件：发出了计算请求');
   assert.equal(JSON.parse(r.fx.queue[0].body).path, 'D:/选中的.bin');
 
   // 点值复制：写剪贴板并提示
-  const copied = [];
-  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async (s) => { copied.push(s); } } },
-    configurable: true, writable: true });
-  t.after(() => { prevNav ? Object.defineProperty(globalThis, 'navigator', prevNav) : delete globalThis.navigator; });
-  const values = ['md5', 'sha1', 'sha256', 'sha512', 'crc32'].map((k) => {
-    const v = Object.assign(el(), { dataset: { bcHashV: k + '值' } });
-    v.textContent = k + '值';
-    return v;
-  });
-  r.rows.found['[data-bc-hash-v]'] = values;
   await r.fx.reply(0, hashed('结果的哈希', 3));
   await tick();
   assert.match(r.file.textContent, /选中的\.bin （3 B）/);
-  globalThis.__banners = [];
-  values[2].onclick();
-  await tick();
-  assert.deepEqual(copied, ['sha256值']);
-  assert.deepEqual(globalThis.__banners, ['已复制 sha256值…']);
-  delete globalThis.__banners;
+  r.banners.length = 0;
+  r.ctl.copyValue('sha256值');
+  assert.deepEqual(r.copied, ['sha256值']);
+  assert.deepEqual(r.banners, ['已复制 sha256值…']);
 });
 
 // ---- 技能仓库 · 榜单（harness/skills.js）：连点两个标签 ----
@@ -354,7 +337,7 @@ test('技能榜单：中文搜索词的英译还没回来就换了请求——�
 const USAGE_STALE = '      if (!_uReq.live(my)) return;\n      if (j.ok)';
 const USAGE_FAIL = '    } catch (e) {\n      if (!_uReq.live(my)) return;';
 const HASH_STALE = '      if (!req.live(my)) return;\n      if (!j.ok)';
-const HASH_FAIL = '    } catch(e) {\n      if (!req.live(my)) return;';
+const HASH_FAIL = '    } catch (e) {\n      if (!req.live(my)) return;';
 const HASH_SIGNAL = 'const req = guard(signal);';
 const SK_STALE = ')).then(r => {\n      if (!_skReq.live(my)) return;';
 const SK_GO = '  const go = en => {\n    if (!_skReq.live(my)) return;';
@@ -385,9 +368,9 @@ test('对照（变异）：代理用量不认过期——7 日的数据配着「
 
 test('对照（变异）：文件哈希不认过期——大文件的结果盖掉小文件；失败晚到盖成「请求失败」；宿主销毁后照写', async (t) => {
   const src = read(HASH);
-  const badOf = async (from, to) => (await loadSource(mutant(src, from, to), 'tools/bit-calc-hash.js')).buildHashPanel;
+  const badOf = async (from, to) => (await loadSource(mutant(src, from, to), 'tools/bit-calc-hash.js')).createHashPanel;
 
-  const a = hashRig(t, await badOf(HASH_STALE, '      if (!j.ok)'));
+  const a = hashRig(await badOf(HASH_STALE, '      if (!j.ok)'));
   const slow = a.hash('D:/大.bin');
   const fast = a.hash('D:/小.txt');
   await a.fx.reply(1, hashed('小文件的哈希', 2));
@@ -397,7 +380,7 @@ test('对照（变异）：文件哈希不认过期——大文件的结果盖�
   assert.match(a.file.textContent, /大\.bin/, '变异体：大文件那趟迟到把文件名改了回去');
   assert.equal(a.rows.innerHTML.includes('大文件的哈希'), true, '变异体：大文件那趟迟到盖掉了哈希');
 
-  const b = hashRig(t, await badOf(HASH_FAIL, '    } catch(e) {'));
+  const b = hashRig(await badOf(HASH_FAIL, '    } catch (e) {'));
   const slow2 = b.hash('D:/大.bin');
   const fast2 = b.hash('D:/小.txt');
   await b.fx.reply(1, hashed('小文件的哈希', 2));
@@ -406,7 +389,7 @@ test('对照（变异）：文件哈希不认过期——大文件的结果盖�
   await slow2;
   assert.match(b.file.textContent, /请求失败/, '变异体：大文件那趟失败晚到盖成了「请求失败」');
 
-  const c = hashRig(t, await badOf(HASH_SIGNAL, 'const req = guard();'));
+  const c = hashRig(await badOf(HASH_SIGNAL, 'const req = guard();'));
   const p = c.hash('D:/大.bin');
   c.ac.abort();
   await c.fx.reply(0, hashed('大文件的哈希', 1024));

@@ -398,9 +398,12 @@
   `tests/test_doc_live_view.py`。
 - 自动打开的类型：办公文档、图片、md；面板渲染不了的与纯文本类（txt / json）
   **一律不自动打开**。加一种类型先想它属不属于这两类。
-- **AI 浏览器的截图不自动打开**（用户令「浏览器截图就不要AI自动打开了」）：截图落盘的
-  保留目录（数据目录下的 `ai_browser\`）**不算产出**，文档监视不许把它开进面板；AI 要
-  给人看就自己调 `open_document`。守卫 `tests/test_doc_watch.py`。
+- **AI 浏览器的截图不自动打开**（用户令「浏览器截图就不要AI自动打开了」；用户令「应该拦截的
+  是：AI浏览器截图本身生成的png，不被自动打开，而不是依靠白名单文件夹」）：文档监视
+  **按调用认**——发起调用是截图工具（`browser_screenshot` / `devtools_screenshot`，或步骤里带
+  screenshot 的 `browser_run`，带 MCP 前缀也算）时，它输出里点名的路径（无论是
+  `ai_browser\shot_*.png` 还是 CLI 的 `tool-results` blob png）都不算产出、不进回合候选；
+  **不按目录 / 白名单排除**。AI 要给人看就自己调 `open_document`。守卫 `tests/test_doc_watch.py`。
 - 「认哪些扩展名」是几份手写名单：加一种类型几处一起改（名单见《实现说明》）。
   守卫 `tests/test_doc_anchor.py`。
 - **用户主目录及其上级不做目录扫描**：会话目录落在那里时只认工具调用里点名

@@ -11,7 +11,7 @@
 //   <bit-calc-hex>                   纯函数（文本规则），直接调
 //   <bit-calc-float>                 DEC 模式的浮点求值器（接线段要调它——少了它，DEC
 //                                    分支的 ReferenceError 会被 try/catch 吞成「值不动」）
-//   <bc-hex-base> + <bc-hex-wire>   buildBitCalcTab 里的接线，配一个假输入框真跑
+//   控制器（bitcalc-ctl.js 的 createBitCalc）   表达式框接线，配一个假输入框真跑
 // 不是读源码字符串做文本断言（那种断言改错也绿）；文本断言只用来钉住「接线确实
 // 调了纯函数」这类没法在假 DOM 里复现的东西。
 import test from 'node:test';
@@ -20,6 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { web } from './helpers/load-web.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -31,9 +32,10 @@ function cut(src, tag) {
   return src.slice(a, b);
 }
 
-const SRC = read('web/js/tools/bit-calc.js');
+const SRC = read('web/js/tools/bitcalc-pure.js');          // 纯逻辑（从旧 bit-calc.js 拆出来的那一份）
+const CTL = read('web/js/tools/bitcalc-ctl.js');           // 控制器（表达式框规则接线）
+const SRC_JSX = read('web/js/tools/bit-calc.jsx');         // React 组件（转译产物 bit-calc.js 的同名源）
 const PURE = ['bit-calc-int', 'bit-calc-hex', 'bit-calc-float'].map((t) => cut(SRC, t)).join('\n');
-const WIRE = cut(SRC, 'bc-hex-base') + '\n' + cut(SRC, 'bc-hex-wire');
 
 const hex = (v, bits = 32) => '0x' + v.toString(16).toUpperCase().padStart(bits / 4, '0');
 
@@ -317,27 +319,36 @@ test('小数域进寄存器：向零截断后取位宽补码（负数、超宽�
 });
 
 // ---------------------------------------------------------------------------
-// 2. 接线真跑：buildBitCalcTab 里那段 + 假输入框
+// 2. 接线真跑：控制器（bitcalc-ctl.js 的 createBitCalc）+ 假输入框
 // ---------------------------------------------------------------------------
+const { createBitCalc } = await web('tools/bitcalc-ctl.js');
+
+// 全局 rAF 桩在文件级装一次、测完还原：每次 makeCalc 各装各的时，同一用例多次调用会互相覆盖快照，
+// after 钩子按注册顺序执行、先还原的真值又被后一个快照的旧桩盖回去
+const rafQueue = [];
+const hadRaf = Object.prototype.hasOwnProperty.call(globalThis, 'requestAnimationFrame');
+const savedRaf = globalThis.requestAnimationFrame;
+const hadCaf = Object.prototype.hasOwnProperty.call(globalThis, 'cancelAnimationFrame');
+const savedCaf = globalThis.cancelAnimationFrame;
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+globalThis.cancelAnimationFrame = () => {};
+test.after(() => {
+  if (hadRaf) globalThis.requestAnimationFrame = savedRaf; else delete globalThis.requestAnimationFrame;
+  if (hadCaf) globalThis.cancelAnimationFrame = savedCaf; else delete globalThis.cancelAnimationFrame;
+});
+
 function makeCalc(bits = 32) {
   let focused = null;
-  const rendered = [];
-  const hist = [];
-
   // 够用的假元素：value 一变光标到末尾（浏览器就这样），focus / blur 可切换
   const mkEl = () => {
     const el = {
-      _v: '', sel: 0, textContent: '', placeholder: '', innerHTML: '', dataset: {},
-      cls: new Set(), h: {},
-      addEventListener(t, fn) { (this.h[t] ||= []).push(fn); },
-      fire(t, ev = {}) { for (const fn of this.h[t] || []) fn({ preventDefault() {}, ...ev }); },
+      _v: '', sel: 0,
       setSelectionRange(a) { this.sel = a; },
       get selectionStart() { return this.sel; },
       get selectionEnd() { return this.sel; },
       focus() { focused = this; },
-      blur() { if (focused === this) { focused = null; this.fire('blur'); } },
+      blur() { if (focused === this) { focused = null; } },
       setRangeText(txt, a, b) { this.value = this.value.slice(0, a) + txt + this.value.slice(b); this.sel = a + txt.length; },
-      classList: { add: (c) => el.cls.add(c), remove: (c) => el.cls.delete(c), toggle() {} },
     };
     Object.defineProperty(el, 'value', {
       get: () => el._v,
@@ -346,41 +357,35 @@ function makeCalc(bits = 32) {
     return el;
   };
   const exprInp = mkEl();
-  const exprRes = mkEl();
-  const keypad = mkEl();
-  const evalBtn = mkEl();
-  const modeBtns = ['hex', 'dec'].map((m) => ({ dataset: { bcKmode: m }, onclick: null, classList: { toggle() {} } }));
-  const wrap = {
-    querySelector: (sel) => ({ '[data-bc-keypad]': keypad, '[data-bc-act="eval"]': evalBtn })[sel],
-    querySelectorAll: (sel) => (sel === '[data-bc-kmode]' ? modeBtns : []),
+  const posts = [];
+  const ctl = createBitCalc({
+    doc: { get activeElement() { return focused; } },
+    fetch: (url, opt) => { if (opt && opt.method === 'POST') posts.push([url, JSON.parse(opt.body)]); return Promise.resolve({ json: async () => ({}) }); },
+  });
+  if (bits !== 32) ctl.setBits(bits);
+  ctl.attachExpr(exprInp);
+  exprInp.value = bits === 32 ? '0x00000000' : '0x' + '0'.repeat(bits / 4);
+  ctl.syncExprFromValue(true);
+  const key = (k, extra = {}) => {
+    let prevented = false;
+    ctl.onKeydown({ key: k, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, preventDefault() { prevented = true; }, ...extra });
+    return prevented;
   };
-  const ctx = {
-    conn: { bits, value: 0n },
-    exprInp, exprRes, wrap,
-    document: { get activeElement() { return focused; } },
-    rafQueue: [],
-    requestAnimationFrame(fn) { ctx.rafQueue.push(fn); return ctx.rafQueue.length; },
-    histAdd: (expr, res) => hist.push([expr, res]),       // 桩：真实现会 POST /api/theme
-    esc: (s) => String(s),
-    rendered, render: null,
-  };
-  const X = vm.runInNewContext(PURE + '\n' + WIRE + `
-    // 真 render 的末尾就是 syncExprFromValue（位格 / 进制框那部分这里没有）。
-    // 必须定义在脚本里：它调的 syncExprFromValue 只在这里可见
-    render = function () { rendered.push(String(conn.value)); syncExprFromValue(); };
-    render();                                            // buildBitCalcTab 末尾那一次
-    this.X = { doEval, KP_TOK, HEX_KEY, KEYPADS, get mode() { return kpMode; } };`, ctx);
-  const key = (k, extra = {}) => exprInp.fire('keydown', { key: k, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, ...extra });
-  const tap = (k) => keypad.fire('click', { target: { closest: () => ({ dataset: { bcKey: k } }) } });
-  return { X, exprInp, exprRes, conn: ctx.conn, hist, modeBtns, key, tap,
+  const tap = (k) => ctl.tap(k);
+  const modeBtns = ['hex', 'dec'].map((m) => ({ dataset: { bcKmode: m }, onclick: null }));
+  modeBtns[0].onclick = () => ctl.setMode('hex');
+  modeBtns[1].onclick = () => ctl.setMode('dec');
+  return { ctl, exprInp, conn: { get value() { return ctl.get().value; }, get bits() { return ctl.get().bits; } },
+    get hist() { return ctl.get().hist.map((h) => [h.expr, h.res]); }, posts, modeBtns, key, tap,
+    X: { get mode() { return ctl.get().kpMode; }, doEval: () => ctl.doEval() },
     // 浏览器改了框（退格 / 粘贴 / 输入法…）后派发的 input 事件
     input(text, extra = {}) {
       exprInp.value = text;
       if (extra.cursor !== undefined) exprInp.sel = extra.cursor;
-      exprInp.fire('input', { isComposing: false, ...extra });
+      ctl.onInput(Object.assign({}, extra));
     },
-    blur() { focused = null; exprInp.fire('blur'); },
-    flushRaf() { ctx.rafQueue.splice(0).forEach((fn) => fn()); },
+    blur() { focused = null; ctl.onBlur(); },
+    flushRaf() { rafQueue.splice(0).forEach((fn) => fn()); },
   };
 }
 
@@ -534,9 +539,7 @@ test('接线·物理键盘退格：光标在末尾时与点按 ⌫ 同一条路�
   d.exprInp.focus();
   seq(d, ['1', '2', '+', '3']);
   d.exprInp.sel = 3;
-  let prevented = false;
-  d.exprInp.fire('keydown', { key: 'Backspace', ctrlKey: false, metaKey: false, altKey: false, isComposing: false,
-                             preventDefault() { prevented = true; } });
+  const prevented = d.key('Backspace');
   assert.equal(prevented, false, '中间的退格不拦');
   assert.equal(d.exprInp.value, '0x00000012+0x00000003');
   assert.equal(d.conn.value, 0x15n);
@@ -613,6 +616,41 @@ test('接线·输入法组合期间不处理，组合结束那一次才收', () 
   assert.equal(c.conn.value, 0x5n);
 });
 
+test('接线·回车：HEX 与 DEC 两模式都提交并记历史（旧实现是单独的 keydown 监听）', () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  c.exprInp.value = '1+2';
+  assert.equal(c.key('Enter'), true, '拦下默认行为');
+  assert.equal(c.conn.value, 3n);
+  assert.equal(c.ctl.get().res, '= 0x00000003 · 3');
+  assert.deepEqual(c.hist.map((h) => h[0]), ['1+2']);
+  c.ctl.setMode('dec');
+  c.exprInp.value = '1.5+2';
+  assert.equal(c.key('Enter'), true);
+  assert.equal(c.conn.value, 3n, 'DEC 结果 3.5 向零截断进位格 3');
+  assert.equal(c.hist[0][0], '1.5+2');
+  assert.equal(c.posts.length, 2, '两次提交各发一次 POST /api/theme');
+  assert.deepEqual(c.posts[0], ['/api/theme', { calc_history: [{ expr: '1+2', res: '= 0x00000003 · 3' }] }]);
+});
+
+test('接线·IME 组合：React 合成事件只在 nativeEvent.isComposing 上带组合标志', () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  seq(c, ['1', '2']);
+  // React 合成事件的字段形态：事件对象顶层没有 isComposing，只有 nativeEvent.isComposing
+  c.input('12+3');
+  assert.equal(c.conn.value, 0x15n, '非组合的合成事件照常处理（对照）');
+  c.input('12+', { nativeEvent: { isComposing: true } });
+  assert.equal(c.conn.value, 0x15n, '组合中：不动');
+  c.input('0x1234', { nativeEvent: { isComposing: false } });
+  assert.equal(c.conn.value, 0x1234n, '组合结束：收下');
+  c.exprInp.value = '1+2';
+  const prevented = [];
+  c.ctl.onKeydown({ key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, nativeEvent: { isComposing: true }, preventDefault() { prevented.push(1); } });
+  assert.equal(c.conn.value, 0x1234n, '组合中的回车不提交');
+  assert.equal(prevented.length, 0);
+});
+
 test('接线·失焦：合法算式只补齐写法，脏串按值重写', () => {
   const c = makeCalc();
   c.exprInp.focus();
@@ -670,71 +708,70 @@ test('接线·DEC 模式点按键盘照旧按光标插入（这次没动它）',
   assert.equal(c.exprInp.value, '7+', '多字符 token sqrt( 一步删掉');
 });
 
-test('关标签时断开位格的尺寸观察：登记的钩子真的去 disconnect（行为，不看源码长什么样）', () => {
-  // 不断开的话 observer 连同它盯着的整棵位格 DOM、conn 闭包一起留在内存里，开关一次积一份
-  const a = SRC.indexOf('\naddTabDisposed((conn) => {');
-  const b = SRC.indexOf('\n});\n', a);
+test('关标签时卸载 React 根：登记的钩子真的去 unmount（行为，不看源码长什么样）', () => {
+  // 卸载组件即断开位格的 ResizeObserver 与挂在 DOM 上的监听；不卸载的话根连同它盯着的 DOM 留在内存里
+  const a = SRC_JSX.indexOf('\naddTabDisposed((conn) => {');
+  const b = SRC_JSX.indexOf('\n});\n', a);
   assert.ok(a >= 0 && b > a, '模块顶层应有一句 addTabDisposed 登记');
   const hooks = [];
-  new Function('addTabDisposed', SRC.slice(a + 1, b + 4))((fn) => hooks.push(fn));
+  new Function('addTabDisposed', SRC_JSX.slice(a + 1, b + 4))((fn) => hooks.push(fn));
   assert.equal(hooks.length, 1);
   const hook = hooks[0];
   let calls = 0;
-  const conn = { _bcRo: { disconnect() { calls++; } } };
+  const conn = { _bcRoot: { unmount() { calls++; } } };
   hook(conn);
-  assert.equal(calls, 1, '钩子要调到 observer 的 disconnect');
-  assert.equal(conn._bcRo, null, '引用要放掉');
+  assert.equal(calls, 1, '钩子要调到根的 unmount');
+  assert.equal(conn._bcRoot, null, '引用要放掉');
   hook({});
-  hook({ _bcRo: null, hashFile() {} });          // 没有观察器的连接（别的类型的标签）：不抛
-  const dying = { _bcRo: { disconnect() { throw new Error('已经断开'); } } };
-  hook(dying);                                   // disconnect 抛错也不许影响关标签
-  assert.equal(dying._bcRo, null);
-  // 观察器确实创建在 conn 上（创建那一处只能看源码）
-  assert.match(SRC, /conn\._bcRo = new ResizeObserver\(/);
-  assert.match(SRC, /conn\._bcRo\.observe\(grid\);/);
+  hook({ _bcRoot: null, hashFile() {} });        // 没有根（别的类型的标签）：不抛
+  const dying = { _bcRoot: { unmount() { throw new Error('已经断开'); } } };
+  hook(dying);                                   // unmount 抛错也不许影响关标签
+  assert.equal(dying._bcRoot, null);
+  // 根确实挂在 conn 上（创建那一处只能看源码）
+  assert.match(SRC_JSX, /const root = createRoot\(wrap\);/);
+  assert.match(SRC_JSX, /conn\._bcRoot = root;/);
 });
 
 test('接线守卫：提示语、回填、出口这些在假 DOM 里跑不到的', () => {
   // 对外只导出入口：求值函数没有模块外的消费者（测试都是切标记段跑），不扩大模块表面
-  assert.match(SRC, /\nexport \{ buildBitCalcTab \};\s*$/);
-  // 提示语只有 exprPh 一份，打开时按模式设；模板里不再写死一句静态的
-  assert.match(WIRE, /\n  exprInp\.placeholder = exprPh\[kpMode\];\n/);
-  assert.ok(!/data-bc-expr placeholder=/.test(SRC), '模板里不该再有静态提示语');
-  assert.equal((SRC.match(/表达式：如/g) || []).length, 1);
-  // 历史回填后重算
-  const h = SRC.slice(SRC.indexOf("histList.addEventListener('click'"),
-                      SRC.indexOf("  wrap.querySelector('[data-bc-hist-clear]').onclick"));
-  assert.match(h, /_bcHexNorm\(exprInp\.value, conn\.bits\)/);
-  assert.match(h, /\n    liveEval\(\);\n  \}\);\n$/);
-  // 小数域 → 整数域只有 _bcToReg 一个出口
+  assert.match(SRC_JSX, /\nexport \{ buildBitCalcTab \};\s*$/);
+  // 提示语只有 EXPR_PH 一份（控制器里），组件按模式取；组件里不写死静态提示语
+  assert.equal((CTL.match(/表达式：如/g) || []).length, 1);
+  assert.match(SRC_JSX, /placeholder=\{exprPlaceholder\}/);
+  assert.ok(!/data-bc-expr placeholder=/.test(SRC_JSX), '组件里不该有静态提示语');
+  // 历史回填后重算（先按当前位宽规范化，再 liveEval）
+  const h = CTL.slice(CTL.indexOf('const onHistPick = (item) => {'), CTL.indexOf('// 启动拉取历史'));
+  assert.match(h, /_bcHexNorm\(exprEl\.value, st\(\)\.bits\)/);
+  assert.match(h, /\n    liveEval\(\);\n  \};\n/);
+  // 小数域 → 整数域只有 _bcToReg 一个出口：按 =、边打边算、模式切换三处
   assert.equal((SRC.match(/BigInt\(Math\.trunc\(/g) || []).length, 1);
-  assert.match(SRC, /conn\.value = _bcToReg\(v, conn\.bits\);\n        render\(\);/);                       // 按 =
-  assert.match(SRC, /v = _bcToReg\(f, conn\.bits\);/);                                                // 边打边算
-  assert.match(SRC, /else conn\.value = _bcToReg\(f, conn\.bits\);/);                                 // 模式切换
+  assert.equal((CTL.match(/_bcToReg\(/g) || []).length, 3);
   // 旧的「整框规范化后尾接运算符 + 占位」「按光标找数字插负号」不许回潮
-  assert.ok(!/normalizeHexInPlace|normalizeHexText|ZERO_W|hexTokens|currentOperandSpan|lastOperandSpan/.test(SRC));
+  assert.ok(!/normalizeHexInPlace|normalizeHexText|ZERO_W|hexTokens|currentOperandSpan|lastOperandSpan/.test(SRC + CTL + SRC_JSX));
   // 纯函数段不碰 DOM
   assert.ok(!/\bexprInp\b|\bdocument\b|\bconn\b|\brender\b/.test(cut(SRC, 'bit-calc-hex')), 'bit-calc-hex 段应保持纯净');
   // 键盘与点按的运算符分支都走 hexInsert；点按的 ÷ × − << >> 走 HEX_KEY
-  assert.match(WIRE, /if \(\/\[\+\\-\*\/%&\|\^~<>\(\)\]\/\.test\(e\.key\)\) \{ e\.preventDefault\(\); hexInsert\(e\.key\); return; \}/);
-  // 字符集合里必须带 < >：漏了它们，点按键盘的 << >> 就完全无效（写测试时实锤）
-  assert.match(WIRE, /if \(\/\^\[\+\\-\*\/%&\|\^~<>\(\)\]\$\/\.test\(key\)\) hexInsert\(key\);/);
+  assert.match(CTL, /if \(\/\[\+\\-\*\/%&\|\^~<>\(\)\]\/\.test\(e\.key\)\) \{ e\.preventDefault\(\); hexInsert\(e\.key\); return; \}/);
+  // 字符集合里必须带 < >：漏了它们，点按键盘的 << >> 就完全无效
+  assert.match(CTL, /if \(\/\^\[\+\\-\*\/%&\|\^~<>\(\)\]\$\/\.test\(key\)\) hexInsert\(key\);/);
   // 物理键盘退格（光标在末尾）与点按 ⌫ 同一条路
-  assert.match(WIRE, /if \(kpMode === 'hex' && e\.key === 'Backspace'\n        && exprInp\.selectionStart === exprInp\.value\.length && exprInp\.selectionEnd === exprInp\.value\.length\) \{\n      e\.preventDefault\(\);\n      const next = _bcHexBack\(exprInp\.value, conn\.bits\);\n(?:[^\n]*\n)*?[ \t]*hexAfterInput\(\);/);
-  assert.match(WIRE, /const HEX_KEY = \{ '÷': '\/', '×': '\*', '−': '-', '<<': '<', '>>': '>' \};/);
+  assert.match(CTL, /if \(st\(\)\.kpMode === 'hex' && e\.key === 'Backspace'\n\s+&& exprEl\.selectionStart === exprEl\.value\.length && exprEl\.selectionEnd === exprEl\.value\.length\) \{\n\s+e\.preventDefault\(\);\n\s+const next = _bcHexBack\(exprEl\.value, bits\);\n(?:[^\n]*\n)*?\s*hexAfterInput\(\);/);
+  assert.match(CTL, /export const HEX_KEY = \{ '÷': '\/', '×': '\*', '−': '-', '<<': '<', '>>': '>' \};/);
   // 点按 ⌫ / ± 在 HEX 模式不依赖光标
-  const tapBody = WIRE.slice(WIRE.indexOf("keypad.addEventListener('click'"));
-  // （一行一个迭代、写死，别写 `(\s.*)*?`——那种写法在长文本上回溯爆炸，整个文件卡死）
-  assert.match(tapBody, /const next = _bcHexBack\(exprInp\.value, conn\.bits\);\n(?:[^\n]*\n)*?[ \t]*hexAfterInput\(\);/);
-  assert.match(tapBody, /const next = _bcHexFlip\(exprInp\.value, conn\.bits\);/);
+  const tapBody = CTL.slice(CTL.indexOf('const tap = (k) => {'), CTL.indexOf('const onHistPick'));
+  assert.match(tapBody, /const next = _bcHexBack\(exprEl\.value, st\(\)\.bits\);\n(?:[^\n]*\n)*?\s*hexAfterInput\(\);/);
+  assert.match(tapBody, /const next = _bcHexFlip\(exprEl\.value, st\(\)\.bits\);/);
   assert.ok(!tapBody.includes('liveQueue'), '点按键盘同步重算，不等下一帧');
-  // input 事件：组合期间不处理，HEX 模式统一收口到 hexAfterInput
-  assert.match(WIRE, /exprInp\.addEventListener\('input', \(e\) => \{\n    if \(e\.isComposing\) return;/);
-  assert.match(WIRE, /if \(kpMode === 'hex'\) \{ hexAfterInput\(\); return; \}/);
+  // input 事件：组合期间不处理（原生事件看 isComposing，React 合成事件看 nativeEvent），HEX 模式统一收口到 hexAfterInput
+  assert.match(CTL, /const composing = \(e\) => !!\(e && \(e\.isComposing \|\| \(e\.nativeEvent && e\.nativeEvent\.isComposing\)\)\);/);
+  assert.match(CTL, /const onInput = \(e\) => \{\n    if \(composing\(e\)\) return;/);
+  assert.match(CTL, /if \(st\(\)\.kpMode === 'hex'\) \{ hexAfterInput\(\); return; \}/);
+  // 原生 rAF 退役：一帧合帧走 core/raf.js 的 rafSlot
+  assert.ok(!/requestAnimationFrame/.test(CTL + SRC_JSX + 'web/js/tools/bit-calc-hash.js'), '不许再用原生 rAF');
 });
 
 test('提示语里的例子照着敲得出来（文案不许许诺做不到的事）', () => {
-  const m = /hex: '[^']*如 ([^；]+)；/.exec(SRC);
+  const m = /hex: '[^']*如 ([^；]+)；/.exec(CTL);
   assert.ok(m, 'exprPh.hex 里应有一个「如 …；」的例子');
   const keys = [];
   for (const ch of m[1]) {

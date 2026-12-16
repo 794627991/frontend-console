@@ -24,7 +24,7 @@ function cut(src, tag) {
 }
 
 const ctx = {};
-vm.runInNewContext(cut(read('web/js/tools/bit-calc.js'), 'bit-calc-int') +
+vm.runInNewContext(cut(read('web/js/tools/bitcalc-pure.js'), 'bit-calc-int') +
                    '\nthis.E = _bcEvalExpr; this.P = _bcParseNum;', ctx);
 const E = (src, bits, radix) => Number(ctx.E(src, bits || 64, radix));
 const P = (t, radix) => Number(ctx.P(t, radix));

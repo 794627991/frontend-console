@@ -111,7 +111,6 @@ NATIVE_RAF_LEFT = {
     "js/term/replay.js": 3,
     "js/term/search.js": 1,
     "js/term/terminal-core.js": 1,
-    "js/tools/bit-calc.js": 1,
 }
 HOW_TO_FIX_RAF = ("「下一帧再做」走 core/raf.js 的 raf(fn, signal, frames) / rafSlot(fn, signal)，"
                   "挂在标签页上的带上 tabSignal(conn)；浏览器原生的一帧回调不认销毁信号")

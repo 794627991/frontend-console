@@ -46,10 +46,14 @@ stream-json），文档一落盘就由这里发现并打开。AI 主动调 open_
 桌面 / 文档 / 下载，用户自己存的文件会被当成 AI 的产物打开。Office 锁文件、隐藏
 文件、构建输出目录（dist 等）也不算。
 
-**不算产出的目录**（注入的 exclude_dirs）：工程自己的保留目录。AI 浏览器的截图落在数据目录的
-`ai_browser` 目录下，每张都是新文件、工具返回的文本里带着它的路径——不排掉的话每截一次图就被当成
-「这次调用期间落盘的文档」打开（用户令「浏览器截图就不要AI自动打开了」）。落在这些目录下的路径
-从抽路径到扫目录都不成为候选；AI 要给人看就自己调 open_document（那一条路不经过这里）。
+**截图调用不算产出**（用户令「浏览器截图就不要AI自动打开了」「应该拦截的是：AI浏览器截图本身
+生成的 png，不被自动打开，而不是依靠白名单文件夹」）：AI 浏览器截图是工具自己落盘的 png，
+每张都是新文件——工具返回里的「已保存: …shot_*.png」、以及 CLI 把图回给模型时在 tool-results
+下落的那份 blob png（文本里的 `[Image: source: …]`）都会被当成「刚生成的文档」打开。认的是
+**发起调用本身**：`browser_screenshot` / `devtools_screenshot`（带 mcp 前缀也算），以及
+`browser_run` 里带了 screenshot 步骤的——它们的输入与输出里出现的路径只记作「本回合读到过」
+（与只读调用同一路，不进候选、不进回合候选、不扫目录），不写盘调用也要记；AI 要给人看就
+自己调 open_document（那一条路不经过这里）。
 
 候选必须存在、体积在面板上限内。UNC 写法（反斜杠双斜开头的主机共享路径）与设备名不碰。
 **映射的网络盘（盘符形态）照常核实**（用户令「无条件在旁边使用AI文件打开让用户看到」
@@ -89,6 +93,7 @@ src/doc/doc_tools.py 文件头的说明）。纯逻辑、可注入时钟，单�
 """
 import bisect
 import collections
+import json
 import ctypes
 import functools
 import logging
@@ -135,6 +140,8 @@ Cand = collections.namedtuple("Cand", "raw bases")     # bases：相对路径的
 # 这些工具只读不写：输入与输出里出现的路径一律只是「读到过」
 READ_ONLY_TOOLS = frozenset(("Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch",
                              "WebFetch", "TodoRead", "AskUserQuestion"))
+# 截图调用：自己的输出只是截图文件与 CLI 的 blob，不是给用户看的文档（文件头「截图调用不算产出」）
+SCREENSHOT_TOOLS = frozenset(("browser_screenshot", "devtools_screenshot", "browser_run"))
 # Bash 的命令整条都是这些时才算只读：它们只把结果打到标准输出、没有写文件的选项（带选项
 # 会写 / 会执行别的命令的几个另判，见 _read_only_simple）。**拿不准的不列**：python / node /
 # awk / tee / xargs 都算写盘，行为与从前一样。`cd` / `echo` / `sleep` 在列是因为 AI 常拿它们
@@ -163,6 +170,27 @@ _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?", re.I)
 _TIMEOUT_OPTS = frozenset(("--preserve-status", "--foreground", "-v", "--verbose", "-n",
                            "--no-notify"))
+
+
+def is_screenshot_call(name, texts):
+    """这次调用是不是 AI 浏览器的截图（文件头「截图调用不算产出」）。工具名可能带
+    MCP 前缀（mcp__serial-console-pro__browser_screenshot）：取最后一段。browser_run
+    只有步骤里有 screenshot 才算。texts 是 input 那个字典时看它的 steps（字符串经
+    JSON 解，与 mcp_server.tool_browser_run 同口径）。"""
+    short = str(name or "").rsplit("__", 1)[-1]
+    if short not in SCREENSHOT_TOOLS:
+        return False
+    if short != "browser_run":
+        return True
+    steps = texts.get("steps") if isinstance(texts, dict) else None
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except ValueError:
+            return False
+    if not isinstance(steps, list):
+        return False
+    return any(isinstance(st, dict) and str(st.get("op") or "") == "screenshot" for st in steps)
 
 
 def is_read_only_call(name, texts):
@@ -416,16 +444,10 @@ _MSYS = re.compile(r"^/([A-Za-z])/(.*)$", re.S)
 _NON_ASCII_HEAD = re.compile(r"^[^\x00-\x7f]+")
 
 
-def _dir_key(d):
-    """目录的比较键：小写、绝对、以分隔符结尾（下面的路径拿它比前缀，目录本身也算在里面）。"""
-    k = os.path.normcase(os.path.abspath(d))
-    return k if k.endswith(os.sep) else k + os.sep
-
-
 class DocWatch:
     """一个会话一个。方法只在会话的事件线程与发消息线程里调，内部有锁。"""
 
-    def __init__(self, cwd, exts, image_exts, opener, now=time.time, exclude_dirs=()):
+    def __init__(self, cwd, exts, image_exts, opener, now=time.time):
         self._cwd = os.path.abspath(cwd or ".")
         self._exts = tuple(sorted(set(exts or ())))
         self._ext_set = frozenset(self._exts)
@@ -442,6 +464,11 @@ class DocWatch:
         self._turn_office = False      # 本回合已有交付物落盘：之后的次要类型不切走面板
         # 在飞的只读调用（文件头「只读的调用不算产出」）：tool_use_id → 返回时认出它、不看它的输出
         self._ro_ids = collections.OrderedDict()
+        # 在飞的截图调用（文件头「截图调用不算产出」）：tool_use_id 在表里就认、返回时的路径记进 _shot_paths
+        self._shot_ids = collections.OrderedDict()
+        # 截图调用产出的路径：小写键。跨回合留着（截图与回复兜底之间隔着更多调用），
+        # 上限同上、淘汰最旧的
+        self._shot_paths = collections.OrderedDict()
         self._seen_read = collections.OrderedDict()   # 本回合只在只读调用里见过的路径：小写键
         self._mine = collections.OrderedDict()        # 本会话写类调用的输入 / 输出里见过的路径：小写键，跨回合
         # 本回合第一次写盘调用的开始时刻（判不准的调用也算写盘；None：这一回合还没写过盘）。
@@ -465,8 +492,6 @@ class DocWatch:
         self._patterns = _patterns(self._exts) if self._exts else ()
         # 用户主目录：会话目录就是它（新建会话不选项目时是这样）时不扫目录，见 _scan
         self._home = _user_home()
-        # 不算产出的目录（文件头的「不算产出的目录」）：比较键，见 _dir_key
-        self._excluded = tuple(sorted(_dir_key(x) for x in (exclude_dirs or ()) if x))
 
     # ---- 事件入口（HarnessSession 调）----
 
@@ -483,6 +508,13 @@ class DocWatch:
             return
         with self._lock:
             raws = self._extract(_strings(texts))
+            if is_screenshot_call(name, texts):
+                if tool_use_id:
+                    self._shot_ids[tool_use_id] = None
+                    while len(self._shot_ids) > MAX_CALLS:
+                        self._shot_ids.popitem(last=False)
+                self._note_read(raws)
+                return
             if is_read_only_call(name, texts):
                 if tool_use_id:
                     self._ro_ids[tool_use_id] = None
@@ -535,6 +567,10 @@ class DocWatch:
             rest = []
             for tid, text in items:
                 cands = [Cand(r, None) for r in self._extract([text])]
+                if tid and tid in self._shot_ids:
+                    self._shot_ids.pop(tid, None)
+                    self._note_shot([c.raw for c in cands])
+                    continue
                 if tid and tid in self._ro_ids:
                     self._ro_ids.pop(tid, None)
                     self._note_read([c.raw for c in cands])
@@ -602,6 +638,13 @@ class DocWatch:
         for k in self._keys(raws, None):
             self._seen_read[k] = None
         self._trim(self._seen_read)
+
+    def _note_shot(self, raws):
+        """截图调用的输出里出现的路径：记作「截图产物」（调用方持锁）。各层级核实
+        （_fresh 与 _scan）都跳过它们——之后回复点名、扫目录扫到也不开。"""
+        for k in self._keys(raws, None):
+            self._shot_paths[k] = None
+        self._trim(self._shot_paths)
 
     def _note_mine(self, raws, bases):
         """写类调用的输入 / 输出里出现的路径：记作「本会话写过它的名字」（调用方持
@@ -754,26 +797,18 @@ class DocWatch:
             return []
         # 映射的网络盘照常给出去：去不去 stat、等多久由 _fresh 管（_net_io）
         if os.path.isabs(raw):
-            p = os.path.normpath(raw)
-            return [] if self._under_excluded(p) else [p]
+            return [os.path.normpath(raw)]
         roots = [self._cwd] + list(bases or ())
         out, seen = [], set()
         for b in roots:
             p = os.path.normpath(os.path.join(b, raw))
-            if _net(p) or self._under_excluded(p):
-                continue                           # 基准目录是 UNC：拼出来的也是，不碰；不算产出的目录也不碰
+            if _net(p):
+                continue                           # 基准目录是 UNC：拼出来的也是，不碰
             k = os.path.normcase(p)
             if k not in seen:
                 seen.add(k)
                 out.append(p)
         return out
-
-    def _under_excluded(self, path):
-        """路径落在不算产出的目录之下（目录本身也算）。"""
-        if not self._excluded:
-            return False
-        k = _dir_key(path)
-        return any(k.startswith(x) for x in self._excluded)
 
     def _mtime(self, path):
         """文件存在、是普通文件、体积在面板上限内 → 修改时间；否则 None。"""
@@ -791,7 +826,7 @@ class DocWatch:
         for c in cands:
             for p in self._resolve(c.raw, c.bases):
                 k = os.path.normcase(p)
-                if k in seen:
+                if k in seen or k in self._shot_paths:
                     continue
                 seen.add(k)
                 place = _net_place(p)
@@ -916,8 +951,6 @@ class DocWatch:
                         name = e.name
                         if name.startswith("~$"):         # Office 打开文档时放的锁文件
                             continue
-                        if self._under_excluded(e.path):  # 不算产出的目录与其下的文件
-                            continue
                         if e.is_dir(follow_symlinks=False):
                             # 目录联接可能指向网络位置（单次 scandir 的连接超时不受
                             # 预算约束），不进
@@ -939,6 +972,8 @@ class DocWatch:
                             continue
                         m = info.st_mtime
                     except OSError:
+                        continue
+                    if os.path.normcase(os.path.abspath(e.path)) in self._shot_paths:
                         continue
                     if m >= since - MTIME_EPS:
                         out.append((os.path.abspath(e.path), m))

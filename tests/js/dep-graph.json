@@ -68,7 +68,7 @@
    "editor": 3
   },
   "tools": {
-   "core": 5,
+   "core": 6,
    "term": 1
   },
   "vcs": {
@@ -91,7 +91,7 @@
   "js/core/guard.js": 24,
   "js/core/icons.js": 48,
   "js/core/poll.js": 2,
-  "js/core/raf.js": 14,
+  "js/core/raf.js": 15,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
@@ -254,6 +254,8 @@
   "js/term/terminal-core.js": 3,
   "js/tools/bit-calc-hash.js": 1,
   "js/tools/bit-calc.js": 2,
+  "js/tools/bitcalc-ctl.js": 1,
+  "js/tools/bitcalc-pure.js": 1,
   "js/vcs/vcs-git-ops.js": 2,
   "js/vcs/vcs-panel.js": 4
  },
@@ -433,7 +435,9 @@
   "js/term/sidebar.js": 8,
   "js/term/terminal-core.js": 8,
   "js/tools/bit-calc-hash.js": 2,
-  "js/tools/bit-calc.js": 5,
+  "js/tools/bit-calc.js": 6,
+  "js/tools/bitcalc-ctl.js": 2,
+  "js/tools/bitcalc-pure.js": 0,
   "js/vcs/vcs-git-ops.js": 2,
   "js/vcs/vcs-panel.js": 8
  },
@@ -5227,21 +5231,25 @@
   },
   "js/tools/bit-calc-hash.js": {
    "exports": [
-    "buildHashPanel"
+    "HASH_NAMES",
+    "createHashPanel",
+    "dragHandlers",
+    "fmtSize"
    ],
    "imports": {
     "js/core/guard.js": [
      "guard"
     ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ]
    }
   },
   "js/tools/bit-calc.js": {
    "exports": [
-    "buildBitCalcTab"
+    "BitCalcApp",
+    "buildBitCalcTab",
+    "groupsPerRow"
    ],
    "imports": {
     "js/core/icons.js": [
@@ -5256,7 +5264,6 @@
     ],
     "js/core/util.js": [
      "connections",
-     "esc",
      "showBanner",
      "tabs",
      "termArea"
@@ -5265,9 +5272,77 @@
      "refreshSidebar"
     ],
     "js/tools/bit-calc-hash.js": [
-     "buildHashPanel"
+     "createHashPanel",
+     "dragHandlers"
+    ],
+    "js/tools/bitcalc-ctl.js": [
+     "EXPR_PH",
+     "KEYPADS",
+     "KP_SPAN",
+     "createBitCalc",
+     "fmtValue",
+     "tsConvert",
+     "tsReverse"
     ]
    }
+  },
+  "js/tools/bitcalc-ctl.js": {
+   "exports": [
+    "EXPR_PH",
+    "HEX_KEY",
+    "HIST_MAX",
+    "KEYPADS",
+    "KP_SPAN",
+    "KP_TOK",
+    "applyOp",
+    "createBitCalc",
+    "fmtDate",
+    "fmtValue",
+    "histAddItem",
+    "histMerge",
+    "maskOf",
+    "padOf",
+    "parseRadixInput",
+    "relTime",
+    "swapBytes",
+    "tsConvert",
+    "tsReverse"
+   ],
+   "imports": {
+    "js/core/raf.js": [
+     "rafSlot"
+    ],
+    "js/tools/bitcalc-pure.js": [
+     "_bcEvalExpr",
+     "_bcEvalExprF",
+     "_bcHexBack",
+     "_bcHexFlip",
+     "_bcHexInsert",
+     "_bcHexNorm",
+     "_bcHexPush",
+     "_bcParseNum",
+     "_bcParseRadix",
+     "_bcToReg"
+    ]
+   }
+  },
+  "js/tools/bitcalc-pure.js": {
+   "exports": [
+    "_bcEvalExpr",
+    "_bcEvalExprF",
+    "_bcHexBack",
+    "_bcHexFlip",
+    "_bcHexInsert",
+    "_bcHexIsPlain",
+    "_bcHexNorm",
+    "_bcHexPush",
+    "_bcHexTok",
+    "_bcParseNum",
+    "_bcParseRadix",
+    "_bcToReg",
+    "_bcZeroW"
+   ],
+   "imports": {}
   },
   "js/vcs/vcs-git-ops.js": {
    "exports": [

@@ -2961,105 +2961,138 @@ def test_the_real_event_loop_drives_the_watch(two_sides, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------
-# 9. 不算产出的目录（exclude_dirs）：AI 浏览器的截图不再自动打开
+# 9. 截图调用不算产出：AI 浏览器截图生成的 png 不自动打开（按调用认，不按目录认）
 # ---------------------------------------------------------------------
+# 用户令「浏览器截图就不要AI自动打开了」「应该拦截的是：AI浏览器截图本身生成的 png，
+# 不被自动打开，而不是依靠白名单文件夹」。
+# 截图有两份 png 会在工具返回文本里出现路径：工具自己保存的 shot_*.png，以及 CLI 把图
+# 回给模型时在 tool-results 下落的那份 blob png（[Image: source: …]）。发起调用是截图
+# 工具（browser_screenshot / devtools_screenshot / 带 screenshot 步骤的 browser_run，
+# 工具名带不带 MCP 前缀都一样）的，结果里的路径就不算产出；不是截图调用的照常。
+
 
 @pytest.mark.parametrize("via", ["named", "scan", "reply"])
-def test_a_png_in_the_excluded_dir_never_opens(tmp_path, via):
-    """落在排除目录里的 png，三条来路都不开进面板：工具返回里点名的路径、目录扫描
-    （名字在文本里从不出现）、回合兜底（最终回复点名）。AI 要给人看就自己调
-    open_document，那条路不经过文档监视。每条来路都带对照（变异自检：拿掉过滤——
-    不传 exclude_dirs 的旧行为——同一个剧本就开，证明没开是过滤干的）。"""
+def test_a_png_named_by_a_screenshot_call_never_opens(tmp_path, via):
+    """截图调用产出的 png，三条来路都不开进面板：工具返回里点名的路径、目录扫描
+    （返回文本里一个路径都没有）、回合兜底（最终回复点名）。每条来路都带对照（变异
+    自检：同样的剧本换成写盘命令 / 不经过截图调用，同一个文件就开）。"""
     png = _write(tmp_path / "shots" / "shot_1.png")
 
-    def run(**kw):
+    def run(tool, args):
         rec = Recorder()
-        w = _watch(tmp_path, rec, **kw)
+        w = _watch(tmp_path, rec)
         if via == "named":
-            w.on_tool_use("t1", "Bash", ["python shot.py"])
+            w.on_tool_use("t1", tool, args)
             w.on_tool_result("t1", "已保存: %s" % png)
         elif via == "scan":
-            w.on_tool_use("t1", "Bash", ["python shot.py"])
+            w.on_tool_use("t1", tool, args)
             w.on_tool_result("t1", "")       # 文本里一个路径都没有：轮到扫目录
         else:
+            # 回合兜底：截图调用先发生过（返回里点了名），最终回复又点名它
+            w.on_tool_use("t1", tool, args)
+            w.on_tool_result("t1", "已保存: %s" % png)
             w.on_result_text("截图已保存：%s" % png)
         assert w.wait_idle()
         return rec.paths
 
-    shots = str(tmp_path / "shots")
-    assert run(exclude_dirs=[shots]) == [], via
-    assert run() == [png], via
-
-
-def test_resolve_drops_paths_under_the_excluded_dirs(tmp_path):
-    """抽路径一级就挡：绝对写法、相对写法（按会话目录拼出来的）、排除目录的子目录里
-    的文件、大小写不同的写法，都不再成为候选；排除目录不存在时过滤照样工作（字符串
-    前缀判定，不要求目录在盘上）。对照：不排除时同样的写法都解析得出来——挡它们的
-    是排除，不是抽路径本身。"""
-    shots = tmp_path / "shots"
-    absolute = str(shots / "shot.png")
-    w = _watch(tmp_path, Recorder(), exclude_dirs=[str(shots) + os.sep])
-    assert w._resolve(absolute, None) == []                          # 绝对写法
-    assert w._resolve("shots\\shot.png", None) == []                 # 相对写法（按会话目录拼）
-    assert w._resolve("SHOTS\\SUB\\deep.png", None) == []            # 子目录 + 大小写不同
-    assert w._under_excluded(str(shots))                             # 目录本身也算
-    # 目录不存在照样挡（前缀判定，不要求目录在盘上）：ghost 从没建过，它下面的路径
-    # 照样不成为候选
-    wg = _watch(tmp_path, Recorder(), exclude_dirs=[str(tmp_path / "ghost")])
-    assert wg._resolve(str(tmp_path / "ghost" / "x.png"), None) == []
-    elsewhere = _write(tmp_path / "elsewhere" / "keep.png")
-    assert w._resolve(str(elsewhere), None) == [str(elsewhere)]      # 排除目录之外照常
-    w2 = _watch(tmp_path, Recorder())                                # 对照：不排除（旧行为）
-    assert w2._resolve(absolute, None) == [absolute]
-    assert w2._resolve("shots\\shot.png", None) == [str(tmp_path / "shots" / "shot.png")]
-    assert w2._resolve(str(tmp_path / "ghost" / "x.png"), None) != []
-
-
-def test_scan_dir_skips_the_excluded_dir_and_its_subdirectories(tmp_path):
-    """扫目录一级就挡：排除目录整个不进，它下面的文件（含子目录里的）都不算——walk
-    在目录入口就 continue，深层根本到不了。排除目录之外的产物照常找到。对照（变异
-    自检）：一级子目录里那份不排除时扫得出来（挡它的是排除）；更深的那份两边都扫
-    不到（扫描只进一级子目录，另有用例钉着），不参与对照。"""
-    shots = tmp_path / "shots"
-    keep = _write(tmp_path / "out" / "deck.pptx")
-    first = _write(shots / "shot_1.png")
-    _write(shots / "sub" / "shot_2.png")
-    w = _watch(tmp_path, Recorder(), exclude_dirs=[str(shots)])
-    assert _norm(p for p, _m in w._scan(0)) == _norm([keep])
-    w2 = _watch(tmp_path, Recorder())
-    assert set(_norm(p for p, _m in w2._scan(0))) == set(_norm([keep, first]))
-
-
-def test_session_injects_the_ai_browser_screenshot_dir_as_excluded(tmp_path, monkeypatch):
-    """session 注入的排除目录就是 ai_browser._screenshot 的落盘目录：两处源码里的
-    目录名对拍（各散写一份，改了其中一处截图就又开始往面板里弹——对拍就是给这件事
-    上的锁），注入值真的落在数据目录下的那个子目录里，而且喂给监视真的挡得住落在
-    那里的 png。接线本身也要钉住：_doc_watch 构造时确实把 exclude_dirs 传了进去。"""
-    import inspect
-    import re as _re
-    from src import app_state as st_
-    from src.harness import ai_browser as ab
-    pat = _re.compile(r'os\.path\.join\(([\w.]+),\s*"([^"]+)"\)')
-    names = []
-    for fn in (HarnessSession._doc_watch_excluded_dirs, ab._screenshot):
-        m = pat.search(inspect.getsource(fn))
-        assert m and "DATA_DIR" in m.group(1), (fn.__name__, m and m.groups())
-        names.append(m.group(2))
-    assert names[0] == names[1] == "ai_browser", names
-    assert "exclude_dirs=self._doc_watch_excluded_dirs()" in inspect.getsource(HarnessSession._doc_watch)
-    # 注入值由被测函数自己产出：monkeypatch 数据目录到沙箱，调真函数
-    monkeypatch.setattr(st_, "DATA_DIR", str(tmp_path / "data"))
-    injected = HarnessSession._doc_watch_excluded_dirs()
-    assert injected == (os.path.join(st_.DATA_DIR, "ai_browser"),)
-    assert os.path.normcase(injected[0]).startswith(os.path.normcase(str(tmp_path))), injected
-    # 注入值喂给监视：落在那里的 png（回合兜底来路；另两条来路在上面单独钉过）不开
+    assert run("mcp__serial-console-pro__browser_screenshot", {}) == [], via
+    assert run("devtools_screenshot", {}) == [], via
+    assert run("mcp__serial-console-pro__browser_run", {"steps": [{"op": "navigate", "url": "x"},
+                                                                 {"op": "screenshot"}]}) == [], via
+    # 对照：换成会写盘的命令，同一个文件照常开（回复兜底那条对照另起一份没写过盘的监视：
+    # 本会话没写过盘时不扫目录；写盘调用之后回复点名照常开）
     rec = Recorder()
-    w = dw.DocWatch(str(tmp_path), OFFICE + IMAGES, IMAGES, rec, exclude_dirs=injected)
-    shot = _write(tmp_path / "data" / "ai_browser" / "shot.png")
-    w.on_result_text("已生成：%s" % shot)
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("t1", "Bash", {"command": "python shot.py"})
+    if via == "named":
+        w.on_tool_result("t1", "已保存: %s" % png)
+    elif via == "scan":
+        w.on_tool_result("t1", "")
+    else:
+        w.on_tool_result("t1", "")
+        w.on_result_text("截图已保存：%s" % png)
+    assert w.wait_idle() and rec.paths == [png], via
+
+
+def test_the_cli_blob_png_from_a_screenshot_result_never_opens(tmp_path):
+    """实锤场景：截图结果里除了「已保存: …shot_*.png」还有一行 CLI 的
+    `[Image: source: …/tool-results/mcp-serial-console-pro-blob-….png]`（图回给模型时
+    落的那份）。以前按目录排除只挡住了 ai_browser 目录，这一份在 CLI 的项目目录下落着、
+    修改时间就在这次调用期间，被打开的就是它。现在按调用认：截图调用的返回里两条路径
+    都记作截图产物。对照：不是截图调用的返回里带同样一行，照常按候选走。"""
+    shot = _write(tmp_path / "ai_browser" / "shot_20261216_091631_758.png")
+    blob = _write(tmp_path / "tool-results" / "mcp-serial-console-pro-blob-1797383791761-2zd8q7.png")
+    result = "已保存: %s (53.6 KB)\n[Image: source: %s]" % (shot, blob)
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("s1", "mcp__serial-console-pro__browser_screenshot", {})
+    w.on_tool_result("s1", result)
     assert w.wait_idle() and rec.paths == []
-    # 对照：同一个文件、不排除（旧行为）就开
+    # 之后的回复点名那一份 blob / 目录扫描扫到它：仍不开（记的是「截图产物」）
+    w.on_result_text("看这张 %s" % blob)
+    assert w.wait_idle() and rec.paths == []
+    # 对照：非截图调用的返回里带同一行，照常开（blob 与 shot 都在调用期间落盘）
     rec2 = Recorder()
-    w2 = dw.DocWatch(str(tmp_path), OFFICE + IMAGES, IMAGES, rec2)
-    w2.on_result_text("已生成：%s" % shot)
-    assert w2.wait_idle() and rec2.paths == [shot]
+    w2 = _watch(tmp_path, rec2)
+    w2.on_tool_use("b1", "Bash", {"command": "python build.py"})
+    _touch(shot)
+    w2.on_tool_result("b1", result)
+    assert w2.wait_idle() and rec2.paths, '非截图调用照常成为候选'
+
+
+def test_screenshot_paths_do_not_become_candidates_but_a_real_doc_still_opens(tmp_path):
+    """截图调用之后，同一会话里正常写出的文档照常打开（截图调用不设「本回合写过盘」、
+    不影响 _first_write / 回合候选）；截图调用里的某个临时 png 不进回合候选。"""
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("s1", "mcp__serial-console-pro__browser_screenshot", {})
+    shot = _write(tmp_path / "ai_browser" / "shot_2.png")
+    w.on_tool_result("s1", "已保存: %s" % shot)
+    assert w.wait_idle() and rec.paths == []
+    assert w._first_write is None, '截图调用不算写盘'
+    assert not w._turn_paths, '截图调用的路径不进回合候选'
+    w.on_boundary()
+    doc = _write(tmp_path / "out" / "Deck.pptx")
+    w.on_tool_use("b1", "Bash", {"command": "python build.py"})
+    w.on_tool_result("b1", "ok")
+    assert w.wait_idle() and rec.paths == [doc], '正常文档照常开'
+
+
+@pytest.mark.parametrize("name, texts, expected", [
+    ("browser_screenshot", {}, True),
+    ("mcp__serial-console-pro__browser_screenshot", {"full": True}, True),
+    ("devtools_screenshot", {}, True),
+    ("mcp__serial-console-pro__browser_run", {"steps": [{"op": "screenshot"}]}, True),
+    ("browser_run", {"steps": '[{"op":"navigate","url":"x"},{"op":"screenshot"}]'}, True),
+    ("browser_run", {"steps": [{"op": "navigate", "url": "x"}]}, False),
+    ("browser_run", {"steps": "不是 JSON"}, False),
+    ("browser_run", {}, False),
+    ("Bash", {"command": "python shot.py"}, False),
+    ("mcp__serial-console-pro__browser_click", {"ref": "e1"}, False),
+    ("browser_snapshot", {}, False),
+    ("", {}, False),
+])
+def test_which_calls_count_as_screenshots(name, texts, expected):
+    assert dw.is_screenshot_call(name, texts) is expected
+
+
+def test_session_screenshot_call_wiring_end_to_end(tmp_path, monkeypatch):
+    """整链：事件入口 → 监视。截图工具结果里带保存的 png 与 CLI 的 blob，面板不动；
+    对照：普通写盘调用的输出里带文档照常开。"""
+    s, rec = _session(tmp_path, monkeypatch)
+    shot = _write(tmp_path / "ai_browser" / "shot_3.png")
+    blob = _write(tmp_path / "tool-results" / "blob.png")
+    s._doc_watch_tool_use({"message": {"content": [
+        {"type": "tool_use", "id": "s1", "name": "mcp__serial-console-pro__browser_screenshot", "input": {}}]}})
+    s._doc_watch_tool_result({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "s1", "content": [
+            {"type": "text", "text": "已保存: %s (53.6 KB)" % shot},
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "…"}},
+            {"type": "text", "text": "[Image: source: %s]" % blob}]}]}})
+    assert s._doc_watch_inst.wait_idle() and rec.paths == []
+    doc = _write(tmp_path / "out" / "Deck.pptx")
+    s._doc_watch_tool_use({"message": {"content": [
+        {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "python build.py"}}]}})
+    s._doc_watch_tool_result({"message": {"content": [
+        {"type": "tool_result", "tool_use_id": "b1", "content": "ok"}]}})
+    assert s._doc_watch_inst.wait_idle() and rec.paths == [doc]

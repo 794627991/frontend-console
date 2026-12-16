@@ -10,7 +10,7 @@ import { renderCmdPane } from './term/cmd-lib.js';
 import { openDiffPicker } from './editor/diff-viewer.js';
 import { newFileMenuShow, showFilesModal } from './editor/editor.js';
 import { openSettingsPanel } from './sys/settings.js';
-import { buildBitCalcTab } from './tools/bit-calc.js';
+import { buildBitCalcTab } from './tools/bit-calc.js';   // 转译产物（源 bit-calc.jsx）
 import { buildVcsPanelTab } from './vcs/vcs-panel.js';
 import { __newWindow } from './net/web-panel.js';
 import { mcpStateRefresh } from './harness/mcp-pop.js';
