@@ -63,7 +63,7 @@ class SubagentReadModel(object):
         self._meta_dir_sig = None
         self._child = {}         # agentId → {path, mtime, size, outcome}
         self._proj = None        # 缓存投影
-        self._sig = None         # 全文件 stat 签名（未变直接回缓存）
+        self._sig = None         # 缓存签名：文件 stat + liveness + 秒数（未变直接回缓存）
 
     # ---- 主 jsonl 定位（lineage 全链，旧→新） ----
 
@@ -243,24 +243,29 @@ class SubagentReadModel(object):
                                     "outcome": outcome}
                 child_states[aid] = outcome
                 changed = True
-            sig = tuple(sig_parts)
-            if not changed and self._proj is not None and sig == self._sig:
-                return self._proj
-            self._sig = sig
-            # ⑤ liveness（session 活内存；死会话退化为空）
+            # liveness 必须进缓存签名：停止（强杀 CLI）或进程异常退出时主 jsonl 与
+            # 子转写常不再新增行（但转写 mtime 常仍在近 120s 新鲜窗内），只认文件 stat
+            # 的话投影会永远停在旧的 running
             proc_alive = False
             try:
                 p = getattr(s, "_proc", None)
                 proc_alive = bool(p is not None and p.poll() is None)
             except Exception:
                 pass
+            proc_started_ms = int(getattr(s, "_proc_started_ms", 0) or 0)
+            busy = bool(getattr(s, "busy", False))
+            sig = tuple(sig_parts) + (proc_alive, busy, proc_started_ms,
+                                      now_ms // 1000)
+            if not changed and self._proj is not None and sig == self._sig:
+                return self._proj
+            self._sig = sig
+            # ⑤ liveness（session 活内存；死会话退化为空）
             proj = project(self._facts, child_states=child_states,
                            liveness={"proc_alive": proc_alive,
-                                     "busy": bool(getattr(s, "busy", False)),
+                                     "busy": busy,
                                      # 进程代锚点——本代派发的代理
                                      # 静默不判死（守望型实锤误杀）
-                                     "proc_started_ms":
-                                         int(getattr(s, "_proc_started_ms", 0) or 0),
+                                     "proc_started_ms": proc_started_ms,
                                      "now_ms": now_ms,
                                      "child_fresh": child_fresh},
                            external_links=self._meta_links)

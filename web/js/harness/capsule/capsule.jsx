@@ -1,8 +1,9 @@
-// 会话动态胶囊：消息流右上角的那颗——状态词、计时、子代理或后台命令的摘要、上下文百分比；右侧分屏的唯一开关。
+// 会话动态胶囊：消息流右上角的那颗——状态词、子代理或后台命令的摘要、上下文百分比；右侧分屏的唯一开关。
 // 样子每次向宿主要（on.capsuleView：面板把数凑齐、交回视图模型，见 capsule/model.js），这里只管画、只管什么时候重要：
 //   · 仓库里盯着的几个字段变了（忙闲、会话、圆环上的数、分屏开合与激活页）；
 //   · 仓库里的 capsuleRev 变了——宿主各处原先直接重画胶囊的地方，现在改成记一拍（子代理档案变了、压缩开始与结束都走它）；
-//   · 有计时在走的时候每秒一拍（时钟只在那时候起，走 core/timers.js）。
+//   · 子代理或后台命令在跑的时候每秒一拍（摘要轮换、溢出滚动、后台命令的已运行时长；时钟只在那时候起，走 core/timers.js）。
+// 胶囊不画耗时（用户令「这个时间已经不准了，不行去掉吧……胶囊只显示基础状态即可，计时不要了」）。
 // 点击经 on.capsuleClick 交回宿主。挂在模板留的槽里（[data-hg-capslot]）；类名与 data-hg-* 不随画法变。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { interval } from '../../core/timers.js';
@@ -40,7 +41,6 @@ export function Capsule({ store, on }) {
     <button type="button" className={cls} data-hg-dyncaps title={CAPS_TITLE} onClick={() => on.capsuleClick()}>
       <span className="hg-caps-dot"></span>
       <span className="hg-caps-st" data-hg-caps-st>{view.state}</span>
-      <span className="hg-caps-dur" data-hg-caps-dur>{view.dur}</span>
       <span className={'hg-caps-ag' + (scrolling ? ' scroll' : '')} data-hg-caps-ag title={view.ag.title} ref={agEl}>{view.ag.text}</span>
       <span className={'hg-caps-ctx' + (view.ctx.warn ? ' warn' : '')} data-hg-caps-ctx>{view.ctx.text}</span>
     </button>

@@ -37,7 +37,8 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   function _hgDynDirty() { renderSideStatus(); }   // 别名（setBusy/_hgDrawCtxRing 调；function 声明无 TDZ）
   // ==================== 会话动态胶囊（分屏化）====================
   // 胶囊=分屏唯一开关（常驻 harness wrap 内，跨 tab 天然隐藏）：运行态色点 +
-  // 状态词 + 计时 + 运行中子代理数/最新动作摘要 + 上下文%。画它的是组件
+  // 状态词 + 运行中子代理数/最新动作摘要 + 上下文%（不画计时——用户令「这个时间已经不准了，
+  // 不行去掉吧……胶囊只显示基础状态即可，计时不要了」）。画它的是组件
   // （capsule/capsule.jsx），算样子的是纯函数（capsule/model.js）；这里只把数
   // 凑齐交出去（capsuleView），在状态可能变了的时候记一拍（capsuleDirty）。
   // 点击行为四分支在 main.js 的 capsuleClick：子代理运行中直达其实况 tab /
@@ -51,7 +52,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     let mem = null;
     try { if (_HG.sid) mem = JSON.parse(localStorage.getItem('hg-ctx:' + _HG.sid) || 'null'); } catch (_) {}
     return capsuleModel({
-      busy: _HG.busy, alive: _HG.alive, sid: _HG.sid, actStart: _HG.actStart, agents: _HG.agents,
+      busy: _HG.busy, alive: _HG.alive, sid: _HG.sid, agents: _HG.agents,
       sessions: _HG.sessions, compacting: _HG.compacting, compactSid: _HG.compactSid, compactBase: _HG.compactBase,
       ctxLive: _HG.ctxRing,
       ctxMemOk: !!mem && _hgCtxDenomOk(mem, _HG.sid), ctxMemUsed: mem ? mem.used : 0, ctxMemMax: mem ? mem.max : 0,

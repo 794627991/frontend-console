@@ -103,7 +103,7 @@ import { forgetSession } from './flow/memory.js';
     _HG.dirty = !!(sid && _hgHasHistory(sid));
     // busy 不能跨会话沿用：靠 events 请求的 .then(setBusy) 纠偏、而 catch
     // 吞掉失败的话，请求失败/非 ok 时 busy 停在 true——发送键恒为 ■、
-    // 胶囊的秒表恒在计时、send() 被拦下。先无条件清掉，真实值由 events 回填。
+    // 面板的秒表恒在计时、send() 被拦下。先无条件清掉，真实值由 events 回填。
     setBusy(false);
     // 未发送的附件随会话暂存/恢复——切走时把当前 atts 归档到旧会话
     // 名下，切回时取回该会话的暂存（无条件清空的话用户贴的图切一圈回来

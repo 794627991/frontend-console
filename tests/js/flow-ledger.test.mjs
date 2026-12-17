@@ -292,7 +292,7 @@ test('会话页交出来的档案入口是齐的：panel.js 的 agentHost 逐个
   // 档案变了之后会话页跟着刷一遍：胶囊与右侧状态行各记一拍（胶囊由组件画，靠这一拍知道要重算）
   host.paint();
   assert.deepEqual([calls.capsule, calls.status], [1, 1], 'paint：胶囊一拍、状态行一拍');
-  // 对照：paint 里不记胶囊那一拍——子代理起跑、续派、收尾之后胶囊的状态词与计时要到下一拍轮询才变
+  // 对照：paint 里不记胶囊那一拍——子代理起跑、续派、收尾之后胶囊的状态词要到下一拍轮询才变
   const mute = realHost(null, cutOut("      paint() { try { capsuleDirty(); } catch (e) {} try { renderSideStatus(); } catch (e) {} },",
                                "      paint() { try { renderSideStatus(); } catch (e) {} },"));
   mute.host.paint();

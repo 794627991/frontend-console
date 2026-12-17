@@ -785,7 +785,7 @@
 
 /* ----  会话动态胶囊：分屏唯一开关的角部浮标 ----
    胶囊常驻 harness wrap 内（跨 tab 天然隐藏），色板全走 hgd 系列主题变量，
-   零写死色；秒表 tabular-nums。 */
+   零写死色，数字用 tabular-nums。 */
 
 .hg-dyn-capsule {
   /* （用户定调「远不如第一版在右上角好看」）：回到  原位——
@@ -814,28 +814,23 @@
 .hg-dyn-capsule.wait .hg-caps-dot { background: var(--hgd-wait);
   animation: hgDynPulse 1.6s ease-in-out infinite; }
 .hg-dyn-capsule .hg-caps-st { flex: none; font-weight: 600; white-space: nowrap; }
-.hg-dyn-capsule .hg-caps-dur { flex: none; font-family: var(--font-mono);
-  font-size: 11px; color: var(--muted); }
-.hg-dyn-capsule.run .hg-caps-dur { color: var(--hgd-run); }
-.hg-dyn-capsule.wait .hg-caps-dur { color: var(--hgd-wait); }
 .hg-dyn-capsule .hg-caps-ag { flex: 0 1 auto; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
 /* 溢出滚动态（组件量到摘要比胶囊宽时加类）——去省略号让 scrollLeft 生效 */
 .hg-dyn-capsule .hg-caps-ag.scroll { text-overflow: clip; }
 .hg-dyn-capsule .hg-caps-ctx { flex: none; font-family: var(--font-mono);
-  margin-left: 4px;   /* dur 与 ctx 恒有间距，不依赖容器 gap */
+  margin-left: 4px;   /* ag 与 ctx 恒有间距，不依赖容器 gap */
   font-size: 11px; color: var(--accent); }
 .hg-dyn-capsule .hg-caps-ctx.warn { color: var(--h-warn); font-weight: 600; }
-.hg-dyn-capsule .hg-caps-dur:empty, .hg-dyn-capsule .hg-caps-ag:empty,
+.hg-dyn-capsule .hg-caps-ag:empty,
 .hg-dyn-capsule .hg-caps-ctx:empty { display: none; }
 /* ③ 兜底：子代理运行中且窗格未开——胶囊高亮脉冲（绝不静默后台） */
 .hg-dyn-capsule.attn { border-color: var(--accent);
   animation: hgCapsAttn 1.6s ease-in-out infinite; }
 /* （用户定调「保持主题色但不能太单一」）：dot 与状态字收 --accent
-   （跟主题走）；dur 保持 3508 默认 --muted + 3510/3511 run/wait 状态色
-   （--hgd-* 仅此两处在用，勿删变量）、3517 warn 保持 --h-warn——主色+
-   状态色秒表+警示点缀的层次。后置同构覆盖三态 dot 规则；pulse 动画留在
-   原规则不受影响。 */
+   （跟主题走）、warn 保持 --h-warn——主色 + 警示点缀的层次（胶囊不画耗时，
+   原先的 --hgd-* 计时色一并退役）。后置同构覆盖三态 dot 规则；pulse 动画
+   留在原规则不受影响。 */
 .hg-dyn-capsule .hg-caps-dot,
 .hg-dyn-capsule.run .hg-caps-dot,
 .hg-dyn-capsule.wait .hg-caps-dot { background: var(--accent); }

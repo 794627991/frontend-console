@@ -28,21 +28,30 @@ import { guard } from '../core/guard.js';
     // `|| Date.now()` 兜底、SendMessage 档 t0:Date.now()），年龄恒≈0
     var t = Number(e.lastActive || e.t0 || e.doneAt) || 0;
     if (t > 0 && t < 1e12) t = t * 1000;
-    if (!t) return false;
     var _sat = Number(sAt) || 0;
-    if (_sat && t < _sat) return false;      // 上一轮的终态
+    // 有续派栅栏却没有任何时间可判：保守不落定（旧轮的死证不能拿来定新轮）
+    if (_sat && !t) return false;
+    if (t && _sat && t < _sat) return false;      // 上一轮的终态
+    // 确定性死证（后端 deadEvi=true：进程死 / 前代残影 / 回合越界 / CLI 自报）：当场落定，
+    // 不等 30min 失联闸——那是给没有死证标记的旧链路兜底的（没有死证时 interrupted 只是
+    // 转写 mtime 启发式，长思考会被误杀）。用户实锤「已停止的、明显执行失败的，也被计算了
+    // 点击并且打开了」：刚 interrupt / 刚失败的代理在 30min 闸内一直 done=false
+    if (e.deadEvi === true) return true;
+    if (e.deadEvi === false) return false;        // 后端明说本代进程还活着，不是死
+    if (!t) return false;
     return (Date.now() - t) > _REG_STALE_MS;
   }
   function _hgRegToLocal(e, sid, sAt) {
     // 注册表条目 → 前端档案形态。status 四态映射 done/err/interrupted；
     // taskId/agentId 统一=agentId（归一在后端已完成，前端不再反查）
-    // interrupted **只有过了 30min 失联闸**才算 done——无条件落 done
-    // 会把长思考中的代理判成完成（违反用户铁律「后台还在运行无条件同步」）。
+    // interrupted 落定不看 `status !== 'running'`：走 _regInterruptedStale——无条件落 done
+    // 会把长思考中的代理判成完成（违反用户铁律「后台还在运行无条件同步」），有 deadEvi 的
+    // 才当场落定、没有的等 30min 闸。
     // sAt 给了就一并带轮次栅栏（见 _regInterruptedStale 注释）。
     var _intr = e.status === 'interrupted';
-    // interrupted 落定需确定性死证（deadEvi——本代进程活的静默代理
-    // 后端已不判死；老链路无字段时 !false 维持 30min 失联闸行为）
-    var _intrStale = _intr && e.deadEvi !== false && _regInterruptedStale(e, sAt);
+    // interrupted 落定看 _regInterruptedStale：有确定性死证（deadEvi）当场落定；没有死证的
+    // 旧链路仍按 30min 失联闸（那是转写 mtime 启发式，长思考会被误杀）。
+    var _intrStale = _intr && _regInterruptedStale(e, sAt);
     var _done = (e.status === 'running') ? false
       : (_intr ? _intrStale : true);
     return {

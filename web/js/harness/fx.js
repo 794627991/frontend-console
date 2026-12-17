@@ -4,7 +4,7 @@ import { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, set__hgCostEl, s
 import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
 import { _hgQueueSync } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
-  // 活动计时的起点。胶囊与面板的秒表每拍从它算，这里不走定时器
+  // 活动计时的起点。面板的秒表每拍从它算（胶囊不画计时），这里不走定时器
   function actStart(sinceMs) {
     if (_HG.actStart) {
       // （用户实锤「bash 执行中计时每 5s 归零」）：已经在计时的时候

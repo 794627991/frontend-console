@@ -32,7 +32,6 @@ function Capsule({ store, on }) {
   return /* @__PURE__ */ jsxs("button", { type: "button", className: cls, "data-hg-dyncaps": true, title: CAPS_TITLE, onClick: () => on.capsuleClick(), children: [
     /* @__PURE__ */ jsx("span", { className: "hg-caps-dot" }),
     /* @__PURE__ */ jsx("span", { className: "hg-caps-st", "data-hg-caps-st": true, children: view.state }),
-    /* @__PURE__ */ jsx("span", { className: "hg-caps-dur", "data-hg-caps-dur": true, children: view.dur }),
     /* @__PURE__ */ jsx("span", { className: "hg-caps-ag" + (scrolling ? " scroll" : ""), "data-hg-caps-ag": true, title: view.ag.title, ref: agEl, children: view.ag.text }),
     /* @__PURE__ */ jsx("span", { className: "hg-caps-ctx" + (view.ctx.warn ? " warn" : ""), "data-hg-caps-ctx": true, children: view.ctx.text })
   ] });

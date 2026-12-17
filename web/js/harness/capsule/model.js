@@ -1,4 +1,4 @@
-// 会话动态胶囊的视图模型（纯函数）：消息流右上角那颗胶囊此刻写什么——状态词、计时、子代理或后台命令的摘要、上下文百分比，
+// 会话动态胶囊的视图模型（纯函数）：消息流右上角那颗胶囊此刻写什么——状态词、子代理或后台命令的摘要、上下文百分比，
 // 以及四个样子类（运行中 / 展开态 / 提醒脉冲）。数从哪里来归宿主（panel.js 的 capsuleView：界面状态仓库、localStorage 里
 // 这个会话的上下文记忆）；这里只管算。画它的组件在 capsule.jsx。
 //
@@ -53,15 +53,16 @@ const oneLine = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 const secs = (ms) => _hgFmtDur(Math.max(1, Math.round(ms / 1000)));
 
 /** 胶囊此刻的样子。inp 的字段：
- *  busy / alive / sid / actStart / agents / sessions / compacting / compactSid / compactBase   会话页的公共状态
+ *  busy / alive / sid / agents / sessions / compacting / compactSid / compactBase   会话页的公共状态
  *  ctxLive       忙时圆环上的数 { used, max }（实时链每一拍写）：有数时只认它——只读记忆会与圆环对不上；
  *                忙而圆环还没有数的那一拍（回合刚开始）退回记忆
  *  ctxMemOk / ctxMemUsed / ctxMemMax   这个会话记在 localStorage 里的上下文读数，ctxMemOk = 它的分母可溯源
  *  paneOpen      右侧分屏开着
  *  dynActive     分屏里激活的是动态页
  *  labels        子代理类型的显示名表（类型 → 中文名）
- *  返回 { run, state, dur, ag: { text, title }, ctx: { text, warn }, open, attn, ticking }；ticking = 有计时在走，
- *  组件据此每秒来要一次。 */
+ *  返回 { run, state, ag: { text, title }, ctx: { text, warn }, open, attn, ticking }；ticking = 有子代理
+ *  或后台命令在跑（摘要轮换 / 溢出滚动 / 后台命令「已运行」提示要一拍），组件据此每秒来要一次。胶囊不画耗时（用户令「这个时间已经不准了，不行去掉吧……胶囊只显示基础状态即可，
+ *  计时不要了」）：harness 各处各有自己的计时，胶囊只留基础状态。 */
 export function capsuleView(inp, now) {
   const running = runChains(inp.agents);
   const agRun = running.length > 0;
@@ -77,21 +78,6 @@ export function capsuleView(inp, now) {
   else if (!inp.sid) state = '新会话';
   else if (inp.alive) state = '就绪';
   else state = '待命';
-  // 计时与活动条同源：都取回合的起点；子代理取最早起跑的那一个（在全部未完成的档案里取，不去重——同一链的派发档起得早）；
-  // 后台命令取最早那条
-  let dur = '';
-  if (inp.busy) {
-    if (inp.actStart) dur = secs(now - inp.actStart);
-  } else if (agRun) {
-    let t0 = Infinity;
-    for (const k in (inp.agents || {})) {
-      const a = inp.agents[k];
-      if (a && !a.done) { const t = a.t0 || now; if (t < t0) t0 = t; }
-    }
-    dur = secs(now - (isFinite(t0) ? t0 : now));
-  } else if (bgSh) {
-    dur = secs(now - bgSh.t0);
-  }
   // 摘要：有子代理时写运行数加一条动作摘要（多个时按时长轮换，悬浮提示列全量）；没有子代理、有后台命令时让给最新一条命令
   let ag = { text: '', title: '' };
   const label = (a) => inp.labels[a.type] || a.type || '';
@@ -128,11 +114,12 @@ export function capsuleView(inp, now) {
   }
   const paneOpen = !!inp.paneOpen;
   return {
-    run, state, dur, ag, ctx,
+    run, state, ag, ctx,
     // 分屏开着且激活的是动态页：胶囊染边，提示「再点收起」；别的页激活时不染
     open: paneOpen && !!inp.dynActive,
     // 子代理或后台命令在跑、分屏却没开：提醒脉冲——绝不静默在后台跑（用户原话「有后台在执行，但是前端看不到」）
     attn: (agRun || !!bgSh) && !paneOpen,
-    ticking: run,
+    // 胶囊不再画耗时，每秒一拍只为摘要轮换（多条子代理时）与溢出滚动、后台命令的「已运行」提示
+    ticking: agRun || !!bgSh,
   };
 }

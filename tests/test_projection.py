@@ -323,7 +323,7 @@ def test_g4_notify_before_ack():
 
 
 def test_fresh_and_bg_liveness():
-    """RUNNING 1/2：转写新鲜=在跑铁证；bg+进程活=宁跑勿完。"""
+    """RUNNING 1/2：转写新鲜+进程活=在跑铁证；bg+进程活=宁跑勿完。"""
     lines = [
         asst("t11", "Task", {"subagent_type": "Explore", "description": "新鲜",
                              "run_in_background": True}),
@@ -332,7 +332,11 @@ def test_fresh_and_bg_liveness():
     f = collect_main_facts(lines)
     a = project(f, liveness=dict(LV, child_fresh={"exp_fr_0001": True},
                                  proc_alive=False))["agents"]["exp_fr_0001"]
-    ok("转写新鲜优先于进程死", a["status"] == "running", a)
+    ok("进程死时转写新鲜也不豁免：判 interrupted+死证",
+       a["status"] == "interrupted" and a.get("deadEvi") is True, a)
+    a_fr = project(f, liveness=dict(LV, child_fresh={"exp_fr_0001": True},
+                                    proc_alive=True))["agents"]["exp_fr_0001"]
+    ok("进程活且转写新鲜=在跑铁证", a_fr["status"] == "running", a_fr)
     a2 = project(f, liveness=LV)["agents"]["exp_fr_0001"]
     ok("bg进程活宁跑勿完", a2["status"] == "running", a2)
     # 影子对账实锤：进程死后 mid_flight 尾态不可信（历史死代理永停

@@ -418,7 +418,7 @@ const fn = new Function('Date', src.slice(i, j) +
   '; return _regInterruptedStale;')({ now: () => Date.now() });
 const cases = JSON.parse(process.argv[2]);
 const out = {};
-for (const n in cases) out[n] = fn(cases[n]);
+for (const n in cases) { const c = cases[n]; out[n] = (c && c.e !== undefined) ? fn(c.e, c.sAt) : fn(c); }
 console.log(JSON.stringify(out));
 """
         now = 1793169000000
@@ -447,6 +447,29 @@ console.log(JSON.stringify(out));
             "done": {"status": "done", "t0": now - 52 * H},
             # 无任何时间戳 → 不落定（无从判断）
             "no_time": {"status": "interrupted"},
+            # 确定性死证（后端 deadEvi=true）：刚失败/刚被停的子代理当场落定，不等 30min 失联闸
+            # （用户实锤「已停止的、明显执行失败的，也被计算了点击并且打开了」）
+            "dead_just_now": {"status": "interrupted", "deadEvi": True,
+                              "t0": now - 60 * 1000, "lastActive": now - 30000},
+            # 后端明说本代进程还活着（deadEvi=false）：不是死，多久都不落定
+            "dead_false_alive": {"status": "interrupted", "deadEvi": False,
+                                 "t0": now - 52 * H},
+            # 带死证但属于上一轮（时间早于续派栅栏）：栅栏先于死证，不许落定
+            "dead_prev_round": {"e": {"status": "interrupted", "deadEvi": True,
+                                      "t0": now - 60000, "lastActive": now - 60000},
+                                "sAt": now - 30000},
+            # 有续派栅栏却没时间可判：保守不落定（旧轮的死证不能定新轮）
+            "dead_t0_sat": {"e": {"status": "interrupted", "deadEvi": True, "t0": 0},
+                            "sAt": now - 30000},
+            # 无栅栏：死证照样当场落定
+            "dead_t0_nosat": {"e": {"status": "interrupted", "deadEvi": True, "t0": 0},
+                              "sAt": 0},
+            # 有栅栏且死证属于本轮（lastActive 晚于栅栏）：仍当场落定
+            # （变异对照：把 deadEvi===true 改成 return !_sat 本条必须红）
+            "dead_new_round_with_sat": {"e": {"status": "interrupted", "deadEvi": True,
+                                              "lastActive": now - 10000,
+                                              "t0": now - 60000},
+                                        "sAt": now - 30000},
         }
         got = _node_eval(script, "web/js/harness/registry.js", cases)
         self.assertTrue(got["dead_52h"], "52h 死代理未判失联 → 胶囊永久假运行")
@@ -459,6 +482,18 @@ console.log(JSON.stringify(out));
         self.assertFalse(got["running"], "running 被误判")
         self.assertFalse(got["done"], "done 不该进此判据")
         self.assertFalse(got["no_time"], "无时间戳却判失联")
+        self.assertTrue(got["dead_just_now"],
+                        "有确定性死证（deadEvi=true）却被 30min 闸拦住 → 已停止 / 已失败的子代理仍算运行中，胶囊还写它执行中、点击还打开它")
+        self.assertFalse(got["dead_false_alive"],
+                         "deadEvi=false（后端明说本代还活着）却按 30min 闸落定 → 长思考被误杀")
+        self.assertFalse(got["dead_prev_round"],
+                         "续派后上一轮的死证把新轮判死（栅栏没挡在死证之前）")
+        self.assertFalse(got["dead_t0_sat"],
+                         "有续派栅栏却无时间可判时按旧轮死证落定 → 刚续派的新轮被误停")
+        self.assertTrue(got["dead_t0_nosat"],
+                        "无栅栏且有死证却不落定 → 已停止的子代理仍被算运行中")
+        self.assertTrue(got["dead_new_round_with_sat"],
+                        "续派后本轮死证（lastActive 晚于栅栏）被栅栏卡住不落定 → 续派后死掉的代理永久显示运行中")
 
     def test_reg_to_local_uses_gate(self):
         """Sync 侧必须走同一闸，不能 `status !== 'running'` 无条件落 done。"""
@@ -490,6 +525,12 @@ console.log(JSON.stringify(out));
             "done_now": {"status": "done", "t0": now - H,
                          "doneAt": now - H},
             "running": {"status": "running", "t0": now - H},
+            # 带死证的 interrupted 走 _hgRegToLocal 当场落定（不需要 30min 闸）
+            "intr_dead_evi": {"status": "interrupted", "deadEvi": True,
+                              "t0": now - 60 * 1000},
+            # deadEvi=false 明说还活着 → 多久都不落定
+            "intr_dead_evi_false": {"status": "interrupted", "deadEvi": False,
+                                    "t0": now - 52 * H},
         }
         got = _node_eval(script, "web/js/harness/registry.js", cases)
         self.assertFalse(got["intr_fresh"][0],
@@ -498,6 +539,10 @@ console.log(JSON.stringify(out));
         self.assertTrue(got["intr_stale"][2] > 1e11, "失联档 doneAt 量纲不对")
         self.assertTrue(got["done_now"][0], "正常 done 被误改")
         self.assertFalse(got["running"][0], "running 被落定")
+        self.assertTrue(got["intr_dead_evi"][0],
+                        "带 deadEvi=true 的 interrupted 未当场落定 → 已停止的子代理仍算运行中")
+        self.assertFalse(got["intr_dead_evi_false"][0],
+                         "deadEvi=false 却被 30min 闸落定 → 长思考被误杀")
 
 
 class TestSyncSideConsistency(unittest.TestCase):

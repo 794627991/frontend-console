@@ -1,7 +1,7 @@
 // 会话动态胶囊：消息流右上角那颗，React 画、视图模型是纯函数、重画靠事件驱动。
 // 分三层测，每条带变异对照（改坏的那一份用 loadSource 现加载或切出切段用 run 跑，不落盘、不改真实文件，对照必须真的红）：
 //   · capsule/model.js 的纯函数：runChains（子代理一链一档、按最新事件定运行态、平局 done 优先）、bgShellsLive
-//     （在飞的后台命令）、capsuleView（状态词、计时、摘要轮换、上下文百分比、open/attn/ticking）——直接加载逐个钉；
+//     （在飞的后台命令）、capsuleView（状态词、摘要轮换、上下文百分比、open/attn/ticking；不画耗时）——直接加载逐个钉；
 //     固定的 now 传进去，不碰 Date.now()
 //   · 接线：capsuleDirty 给仓库里的 capsuleRev 加一（从 panel.js 切出那段真跑）、renderSideStatus 末尾与
 //     agentHost().paint 都记这一拍、main.js 的 capsuleClick 四分支（切段真跑，替身记调用）、subOpen/subActive
@@ -40,7 +40,7 @@ const NOW = 5000;
 const AG = (over) => Object.assign({ type: 'executor', t0: 1000, done: false }, over);
 /** capsuleView 的输入样板：字段与 panel.js 的 capsuleView 凑的那份一致。 */
 const INP = (over) => Object.assign({
-  busy: false, alive: true, sid: 's1', actStart: 0, agents: {}, sessions: [],
+  busy: false, alive: true, sid: 's1', agents: {}, sessions: [],
   compacting: false, compactSid: null, compactBase: 90,
   ctxLive: null, ctxMemOk: false, ctxMemUsed: 0, ctxMemMax: 0,
   paneOpen: false, dynActive: false, labels: { executor: '执行器' },
@@ -145,19 +145,20 @@ test('capsuleView：状态词的每一种；压缩只认本会话', async () => 
   assert.equal(bad2.capsuleView(INP({ busy: true, agents: { a: AG() } }), NOW).state, '回复中', '变异体：词串了');
 });
 
-test('capsuleView：计时三种来源——回合的起点、子代理最早起跑（未完成的档案里取）、后台命令最早那条', async () => {
-  assert.equal(M.capsuleView(INP({ busy: true, actStart: 4000 }), NOW).dur, '1s');
-  assert.equal(M.capsuleView(INP({ busy: true }), NOW).dur, '', '回合没有起点：不写');
-  assert.equal(M.capsuleView(INP({ agents: { a: AG({ t0: 3000 }) } }), NOW).dur, '2s');
-  assert.equal(M.capsuleView(INP({ agents: { a: AG({ t0: 3000, done: true }), b: AG({ t0: 4500 }) } }), NOW).dur, '1s',
-    '子代理计时在全部未完成的档案里取最早（不去重——同一链的派发档起得早）');
-  assert.equal(M.capsuleView(INP({ sessions: [{ sid: 's1', bg_shells: [{ t0: 4500 }, { t0: 4200 }] }] }), NOW).dur, '1s');
-  assert.equal(M.capsuleView(INP({}), NOW).dur, '', '空着：不写');
-  // 对照：done 的档案也进最早起点——计时被拽早
-  const bad = await badModel('if (a && !a.done) { const t = a.t0 || now; if (t < t0) t0 = t; }',
-    'if (a) { const t = a.t0 || now; if (t < t0) t0 = t; }');
-  assert.equal(bad.capsuleView(INP({ agents: { a: AG({ t0: 3000, done: true }), b: AG({ t0: 4500 }) } }), NOW).dur, '2s',
-    '变异体：done 档把计时拽早了');
+test('capsuleView：胶囊不画耗时（用户令「这个时间已经不准了……只显示基础状态即可，计时不要了」）——什么时候都没有 dur', async () => {
+  for (const [label, over] of [['回合在跑', { busy: true, actStart: 4000 }], ['子代理在跑', { agents: { a: AG({ t0: 3000 }) } }],
+    ['后台命令在跑', { sessions: [{ sid: 's1', bg_shells: [{ t0: 4500 }, { t0: 4200 }] }] }], ['空着', {}]]) {
+    const v = M.capsuleView(INP(over), NOW);
+    assert.equal('dur' in v, false, label + '：视图模型不再产出 dur');
+    assert.equal(typeof v.dur, 'undefined');
+  }
+  // ticking 只管摘要轮换 / 溢出滚动 / 后台命令的「已运行」提示——回合在跑而没子代理没后台命令时不起秒表（原先靠计时起）
+  assert.equal(M.capsuleView(INP({ busy: true }), NOW).ticking, false, '只有回合在跑：不起每秒一拍');
+  assert.equal(M.capsuleView(INP({ agents: { a: AG() } }), NOW).ticking, true, '子代理在跑：摘要要轮换');
+  assert.equal(M.capsuleView(INP({ sessions: [{ sid: 's1', bg_shells: [{ t0: 4500 }] }] }), NOW).ticking, true, '后台命令在跑：提示里有已运行');
+  // 对照：把 dur 加回来——行为断言必须红
+  const bad = await badModel("run, state, ag, ctx,", "run, state, dur: '', ag, ctx,");
+  assert.equal('dur' in bad.capsuleView(INP({ busy: true }), NOW), true, '变异体：dur 被加回来');
 });
 
 test('capsuleView：摘要——运行数加一条按 4 秒轮换的动作、悬浮提示列全量；没有子代理时让给最新的后台命令', async () => {
@@ -204,7 +205,7 @@ test('capsuleView：上下文百分比——忙时读圆环、不忙读记忆、
     '变异体：79.5% 显示成 80%');
 });
 
-test('capsuleView：open 按「分屏开且动态页激活」派生；attn 是「有东西在跑、分屏却没开」；ticking 跟 run', async () => {
+test('capsuleView：open 按「分屏开且动态页激活」派生；attn 是「有东西在跑、分屏却没开」；ticking 跟子代理或后台命令', async () => {
   const v = (over) => M.capsuleView(INP(over), NOW);
   assert.deepEqual([v({ paneOpen: true, dynActive: true }).open, v({ paneOpen: true }).open, v({ dynActive: true }).open],
     [true, false, false]);
@@ -212,7 +213,8 @@ test('capsuleView：open 按「分屏开且动态页激活」派生；attn 是�
   assert.equal(v({ agents: { a: AG() }, paneOpen: true }).attn, false, '分屏开着：不提醒');
   assert.equal(v({ sessions: [{ sid: 's1', bg_shells: [{ t0: 4000 }] }] }).attn, true, '后台命令同样提醒');
   assert.equal(v({ busy: true }).run, true);
-  assert.deepEqual([v({ busy: true }).ticking, v({}).ticking], [true, false], 'ticking = 有计时在走，组件据此每秒来要一次');
+  assert.deepEqual([v({ agents: { a: AG() } }).ticking, v({}).ticking], [true, false], 'ticking = 有子代理或后台命令在跑（摘要轮换 / 已运行提示），组件据此每秒来要一次');
+  assert.equal(v({ busy: true }).ticking, false, '只有回合在跑而没子代理没后台命令：不起拍（胶囊不画耗时了）');
   // 对照：提醒反过来
   const bad = await badModel('attn: (agRun || !!bgSh) && !paneOpen,', 'attn: (agRun || !!bgSh) && paneOpen,');
   assert.equal(bad.capsuleView(INP({ agents: { a: AG() } }), NOW).attn, false, '变异体：该提醒的不提醒');
@@ -364,10 +366,10 @@ test('subOpen / subActive 的写入点对着受管字段，壳外三处读点读
 
 // ---- 组件（capsule.jsx 的转译产物 capsule.js，对着样本渲染成 HTML 串） ----
 
-const VIEW = { run: true, state: '子代理执行中', dur: '2s',
+const VIEW = { run: true, state: '子代理执行中',
   ag: { text: '✦1 正在读文件', title: '· 执行器：正在读文件\n点击打开实况分屏' },
   ctx: { text: '79%', warn: true }, open: false, attn: true, ticking: true };
-const EMPTY_VIEW = { run: false, state: '就绪', dur: '', ag: { text: '', title: '' }, ctx: { text: '', warn: false },
+const EMPTY_VIEW = { run: false, state: '就绪', ag: { text: '', title: '' }, ctx: { text: '', warn: false },
   open: false, attn: false, ticking: false };
 const drawCapsOn = (mod, fields, view) => render(createElement(mod.Capsule, {
   store: createStore(Object.assign({ busy: false, alive: true, sid: 's1', sessions: [], ctxRing: null,
@@ -382,7 +384,7 @@ test('Capsule：类名与数据位、样子类随视图模型；摘要的悬浮�
     '整颗：run 与 attn；悬浮提示是常驻说明');
   assert.match(html, /<span class="hg-caps-dot"><\/span>/);
   assert.match(html, /<span class="hg-caps-st" data-hg-caps-st="true">子代理执行中<\/span>/);
-  assert.match(html, /<span class="hg-caps-dur" data-hg-caps-dur="true">2s<\/span>/);
+  assert.equal(html.includes('hg-caps-dur'), false, '胶囊里没有计时这一段');
   assert.match(html, /<span class="hg-caps-ag" data-hg-caps-ag="true" title="· 执行器：正在读文件\n点击打开实况分屏">✦1 正在读文件<\/span>/,
     '摘要槽：文字与悬浮提示都来自视图模型');
   assert.match(html, /<span class="hg-caps-ctx warn" data-hg-caps-ctx="true">79%<\/span>/, '上下文：带 warn');
@@ -397,7 +399,7 @@ test('Capsule：类名与数据位、样子类随视图模型；摘要的悬浮�
   assert.ok(!drawCapsOn(bad, {}, EMPTY_VIEW).includes('data-hg-caps-ag="true" title="">'), '变异体：空视图的悬浮提示残留常驻说明');
 });
 
-test('Capsule：点击交回宿主（on.capsuleClick）；时钟只在有计时在走时起；组件盯着 capsuleRev', () => {
+test('Capsule：点击交回宿主（on.capsuleClick）；时钟只在 ticking（子代理或后台命令在跑）时起；组件盯着 capsuleRev', () => {
   // 点击与 effect 在服务端渲染里都不跑（工程里也没有真跑 effect 的先例——全仓库测试没有 react-dom/client），
   // 钉源码与转译产物
   assert.ok(CAPS_JSX.includes('onClick={() => on.capsuleClick()}'), '源：点击交回宿主');

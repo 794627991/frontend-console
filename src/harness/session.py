@@ -1882,7 +1882,7 @@ class HarnessSession:
         进程死亡（任务与回传全丢）；重启后新进程内存全空（busy/_held/_turn_id
         均 falsy=后端真相是无回合在跑），事件 store 纯内存也拿不到旧 turn_hold
         ——前端以 resume 重连拿空重放，永远等不到 turn_complete → hold 永久
-        挂死（胶囊计时/排队提示/孤儿 SendMessage 转交线全不消失），后端
+        挂死（排队提示/孤儿 SendMessage 转交线全不消失），后端
         _BG_IDLE_RELEASE 也救不了（新进程 _held=false，monitor 判定不触发）。
         切回会话/重连订阅时对账：后端无回合在跑 且 meta 里上一进程遗留
         held=true → 补发一条真实 turn_complete（落 store，seq 正常递增）并清

@@ -581,32 +581,31 @@ def project(facts, child_states=None, liveness=None, external_links=None):
             if co.get("toolN") and not ent.get("toolN"):
                 ent["toolN"] = co["toolN"]
         # ---- 状态判定链（优先级契约，ZCode runningStatus/endedStatus 对位）----
-        # RUNNING 1：转写新鲜（mtime<120s，CLI 还在写=铁证在跑）——进程死
-        # 也不否决（孤儿 CLI 诚实显示在跑）
-        if ent["status"] == "running" and aid and fresh.get(aid):
+        # 本代判据：t0/lastActive 在进程代锚点之后才算本代（旧链路 proc_start=0 放行）
+        _gen = not proc_start or max(int(ent.get("t0") or 0),
+                                     int(ent.get("lastActive") or 0)) >= proc_start
+        # RUNNING 1：转写新鲜（mtime<120s，CLI 还在写=铁证在跑）——进程死或前代派发都不算
+        if ent["status"] == "running" and aid and proc_alive and _gen and fresh.get(aid):
             continue
-        # RUNNING 1b：尾探 mid_flight——**仅在「转写新鲜或尾行时间新鲜」时
-        # 可信**（用户实锤「活着 12 个」根因：转写尾 [tool_use, tool_result]
-        # 是完成的常见落盘形态，终局 text/result 行 CLI 可不写；进程活≠
-        # 该子代理在跑——mtime 停更的 mid_flight 是历史残影）
+        # RUNNING 1b：尾探 mid_flight——仅在「转写新鲜或尾行时间新鲜」时可信
+        # （终局 text/result 行 CLI 可不写；mtime 停更的 mid_flight 是历史残影）
         if ent["status"] == "running" and co and not co.get("terminal") \
-                and proc_alive \
+                and proc_alive and _gen \
                 and (fresh.get(aid)
                      or (now_ms - int(co.get("lastActive") or 0)) < FRESH_WINDOW_MS):
             ent["lastActive"] = max(ent["lastActive"],
                                     co.get("lastActive") or 0)
             continue
         # RUNNING 2：bg 且无任何终态证据且进程活（宁跑勿完——ACK/未 flush
-        # 窗口；同样要求转写活——转写停更的 bg 是残影，「活着 12 个」实锤
-        # 的另一半：周五 reviewer 转写早停更仍判活）
-        if ent["status"] == "running" and ent.get("bg") and proc_alive \
+        # 窗口；转写停更的 bg 是残影）
+        if ent["status"] == "running" and ent.get("bg") and proc_alive and _gen \
                 and (fresh.get(aid) or not co
                      or (now_ms - int(co.get("lastActive") or 0)) < FRESH_WINDOW_MS):
             continue
         # RUNNING 3：前台无 result 事实且会话 busy（父 tool part pending/
         # running）——同样要求转写活（前台真在跑=转写在写；停更=残影）
         if ent["status"] == "running" and not ent.get("bg") and fg_final is None \
-                and busy and proc_alive \
+                and busy and proc_alive and _gen \
                 and (fresh.get(aid) or not co
                      or (now_ms - int(co.get("lastActive") or 0)) < FRESH_WINDOW_MS):
             continue
@@ -654,8 +653,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
             # 前代派发（跨代残影）不享豁免。
             # deadEvi=本条 interrupted 是确定性死证（进程死/前代/回合越界/
             # CLI 自报）——前端 30min 失联闸只认 deadEvi 采纳落定
-            _cur_gen = bool(proc_alive and proc_start
-                            and int(ent.get("t0") or 0) >= proc_start)
+            _cur_gen = bool(proc_alive and proc_start and _gen)
             _live_gen = _cur_gen and (busy or ent.get("bg"))
             if (aid and not fresh.get(aid) and _la
                     and (now_ms - _la) > STALE_RUN_MS) and not _live_gen:
