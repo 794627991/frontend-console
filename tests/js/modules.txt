@@ -151,9 +151,14 @@ js/lanzi/robot.js
 js/lanzi/style.js
 js/lanzi/util.js
 js/main.js
+js/net/downloads-panel.js
+js/net/downloads-pure.js
 js/net/downloads.js
 js/net/proxy-panel.js
 js/net/proxy-usage.js
+js/net/tftp-ctl.js
+js/net/tftp-panel.js
+js/net/tftp-pure.js
 js/net/tftp.js
 js/net/web-panel.js
 js/regress.js

@@ -410,6 +410,8 @@ NODE_TEST_FILES = [
     "tests/js/bit-calc-radix.test.mjs",
     # 批 01 React 迁移：控制器纯函数与行为、组件结构与 buildBitCalcTab 装配
     "tests/js/bit-calc-react.test.mjs",
+    # 批 05 React 迁移：传输与下载（net/tftp、net/downloads）的纯函数、抓取落仓库与两个组件的 SSR 结构
+    "tests/js/net-react.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",
@@ -590,7 +592,7 @@ NODE_TEST_FILES = [
     # 编辑器带走（nav.js）；每处带变异对照
     "tests/js/guard-editor-gaps.test.mjs",
     # 三处「失败被当成成功 / 用户的东西无声丢失」：命令库加载失败不缓存、没加载成功不许保存、没存上不清输入
-    # （term/cmd-lib.js）；文件服务改端口等起的结果回来再提示、起不来退回原值（net/tftp.js）；后端拒了建会话
+    # （term/cmd-lib.js）；文件服务改端口等起的结果回来再提示、起不来退回原值（net/tftp-ctl.js）；后端拒了建会话
     # 时话与附件放回输入卡、并发失败接在后面、行首 @ 等后端判定的这会儿再按回车不重复发（chatctl.js）；
     # 每处带变异对照
     "tests/js/gaps-failure-handling.test.mjs",

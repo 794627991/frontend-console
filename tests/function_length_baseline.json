@@ -101,14 +101,8 @@
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274
  },
- "web/js/net/downloads.js": {
-  "(匿名)": 248
- },
  "web/js/net/proxy-panel.js": {
   "buildProxyTab": 667
- },
- "web/js/net/tftp.js": {
-  "initTftpResizer": 218
  },
  "web/js/res/auto-prepare.js": {
   "mountAutoPrepare": 210

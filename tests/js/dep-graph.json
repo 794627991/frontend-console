@@ -37,7 +37,7 @@
    "term": 1
   },
   "net": {
-   "core": 15,
+   "core": 23,
    "harness": 1,
    "term": 2
   },
@@ -89,20 +89,20 @@
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 24,
-  "js/core/icons.js": 48,
-  "js/core/poll.js": 2,
-  "js/core/raf.js": 16,
+  "js/core/icons.js": 49,
+  "js/core/poll.js": 4,
+  "js/core/raf.js": 17,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 7,
+  "js/core/store.js": 9,
   "js/core/tabs.js": 25,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 13,
-  "js/core/util.js": 67,
+  "js/core/timers.js": 14,
+  "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -232,9 +232,14 @@
   "js/lanzi/robot.js": 2,
   "js/lanzi/style.js": 2,
   "js/lanzi/util.js": 4,
+  "js/net/downloads-panel.js": 1,
+  "js/net/downloads-pure.js": 2,
   "js/net/downloads.js": 3,
   "js/net/proxy-panel.js": 3,
   "js/net/proxy-usage.js": 2,
+  "js/net/tftp-ctl.js": 1,
+  "js/net/tftp-panel.js": 1,
+  "js/net/tftp-pure.js": 2,
   "js/net/tftp.js": 1,
   "js/net/web-panel.js": 4,
   "js/res/auto-prepare.js": 1,
@@ -413,9 +418,14 @@
   "js/lanzi/style.js": 0,
   "js/lanzi/util.js": 1,
   "js/main.js": 74,
-  "js/net/downloads.js": 3,
+  "js/net/downloads-panel.js": 1,
+  "js/net/downloads-pure.js": 0,
+  "js/net/downloads.js": 7,
   "js/net/proxy-panel.js": 4,
   "js/net/proxy-usage.js": 2,
+  "js/net/tftp-ctl.js": 7,
+  "js/net/tftp-panel.js": 2,
+  "js/net/tftp-pure.js": 1,
   "js/net/tftp.js": 4,
   "js/net/web-panel.js": 8,
   "js/regress.js": 19,
@@ -4616,20 +4626,59 @@
    "exports": [],
    "imports": {}
   },
+  "js/net/downloads-panel.js": {
+   "exports": [
+    "DownloadPanel",
+    "mountDownloadPanel"
+   ],
+   "imports": {
+    "js/net/downloads-pure.js": [
+     "ACT_LABEL",
+     "barClass",
+     "rowActs",
+     "rowPct",
+     "stateText"
+    ]
+   }
+  },
+  "js/net/downloads-pure.js": {
+   "exports": [
+    "ACT_LABEL",
+    "barClass",
+    "fmtBytes",
+    "orderedRows",
+    "rowActs",
+    "rowPct",
+    "stateText"
+   ],
+   "imports": {}
+  },
   "js/net/downloads.js": {
    "exports": [
     "DL"
    ],
    "imports": {
+    "js/core/poll.js": [
+     "poller"
+    ],
     "js/core/sense.js": [
      "onStreamKind"
     ],
     "js/core/shell.js": [
      "shell"
     ],
+    "js/core/store.js": [
+     "createStore"
+    ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
+    ],
+    "js/net/downloads-panel.js": [
+     "mountDownloadPanel"
+    ],
+    "js/net/downloads-pure.js": [
+     "fmtBytes",
+     "orderedRows"
     ]
    }
   },
@@ -4676,23 +4725,125 @@
     ]
    }
   },
-  "js/net/tftp.js": {
-   "exports": [],
+  "js/net/tftp-ctl.js": {
+   "exports": [
+    "__tftpH",
+    "_hfsBackOn",
+    "_hfsRestartChain",
+    "_hfsRestartOn",
+    "_httpFilePort",
+    "_rsApplySaved",
+    "_rsClampPaneH",
+    "_rsDefaultExpandH",
+    "_rsReadSaved",
+    "_rsSaveDraggedH",
+    "_rsSeedFromServer",
+    "_rsSetCollapsed",
+    "_rsUploadSaved",
+    "_tftpInlineDirInput",
+    "_tftpPaneBounds",
+    "_tftpRunning",
+    "finishDirEdit",
+    "finishPortEdit",
+    "initTftpResizer",
+    "onHeadClick",
+    "pickTftpDir",
+    "refreshTftp",
+    "setTftpDir",
+    "startPortEdit",
+    "tftpActive",
+    "tftpDrag",
+    "tftpRunning",
+    "tftpStore",
+    "toggleSec",
+    "toggleTftp"
+   ],
    "imports": {
     "js/core/drag.js": [
      "dragable"
     ],
-    "js/core/icons.js": [
-     "ICO"
+    "js/core/raf.js": [
+     "raf"
+    ],
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/timers.js": [
+     "interval",
+     "timeout"
     ],
     "js/core/util.js": [
      "$",
-     "_fmtSize",
-     "esc",
      "showBanner"
+    ],
+    "js/net/tftp-pure.js": [
+     "fileView",
+     "filesKey",
+     "transferView",
+     "transfersKey"
     ],
     "js/net/web-panel.js": [
      "__webUiIsOwner"
+    ]
+   }
+  },
+  "js/net/tftp-panel.js": {
+   "exports": [
+    "TftpPanel",
+    "mountTftpPanel"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO"
+    ],
+    "js/net/tftp-pure.js": [
+     "portText",
+     "secArrow"
+    ]
+   }
+  },
+  "js/net/tftp-pure.js": {
+   "exports": [
+    "fileView",
+    "filesKey",
+    "fmtSize",
+    "portText",
+    "secArrow",
+    "transferView",
+    "transfersKey"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO"
+    ]
+   }
+  },
+  "js/net/tftp.js": {
+   "exports": [],
+   "imports": {
+    "js/core/poll.js": [
+     "poller"
+    ],
+    "js/core/util.js": [
+     "$"
+    ],
+    "js/net/tftp-ctl.js": [
+     "_tftpInlineDirInput",
+     "finishDirEdit",
+     "finishPortEdit",
+     "initTftpResizer",
+     "onHeadClick",
+     "pickTftpDir",
+     "refreshTftp",
+     "startPortEdit",
+     "tftpActive",
+     "tftpRunning",
+     "tftpStore",
+     "toggleSec",
+     "toggleTftp"
+    ],
+    "js/net/tftp-panel.js": [
+     "mountTftpPanel"
     ]
    }
   },

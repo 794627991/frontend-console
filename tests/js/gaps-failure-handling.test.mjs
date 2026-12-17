@@ -3,7 +3,7 @@
 //
 //   命令库（term/cmd-lib.js）：加载失败一次就把「空」缓存下来——之后往里加一条再保存，是把磁盘上的
 //     整库盖掉。失败不缓存、没加载成功不许保存、没存上不清输入
-//   文件服务改端口（net/tftp.js）：运行中改端口要先停再起，起的结果没回来就提示「已切换」；起不来
+//   文件服务改端口（net/tftp-ctl.js）：运行中改端口要先停再起，起的结果没回来就提示「已切换」；起不来
 //     按原端口把服务起回来——状态刷新之后，界面上的端口不许是没起成的那个
 //   发送（harness/chatctl.js）：后端拒了建会话时输入框里的话和附件不放回去；行首 @ 等后端判定的
 //     这会儿再按回车会把同一句再发一次
@@ -13,7 +13,7 @@ import { web } from './helpers/load-web.mjs';
 import { cut, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
 
 const CMD = readWeb('term/cmd-lib.js');
-const TFTP = readWeb('net/tftp.js');
+const TFTP = readWeb('net/tftp-ctl.js');
 const CHAT = readWeb('harness/chatctl.js');
 
 /** 源码里有这个声明就带上（没有就当它不存在，照旧切出来跑）。 */
@@ -153,16 +153,24 @@ function hfsPiece(src) {
   return src.slice(a, b);
 }
 
+function tftpStoreStub(span) {
+  const st = { portEditing: false };
+  return { st, store: { get: () => st, set: (patch) => {
+    Object.assign(st, patch);
+    if ('httpPort' in patch) span.textContent = ' : ' + patch.httpPort;
+  } } };
+}
 function tftpRig(src) {
   const fx = fakeFetch();
   const banners = [], span = { textContent: ' : 8081', dataset: {} };
+  const { st, store: tftpStore } = tftpStoreStub(span);
   let refreshed = 0;
   const api = run(decl(src, /^let _httpFilePort = .*$/m) + '\n' + hfsPiece(src), {
-    fetch: fx.fetch, showBanner: (...a) => banners.push(a), span,
-    $: () => span, refreshTftp: () => { refreshed++; },
+    fetch: fx.fetch, showBanner: (...a) => banners.push(a), span, tftpStore,
+    refreshTftp: () => { refreshed++; },
   }, 'return { restart: typeof _hfsRestartOn === "function" ? _hfsRestartOn : null, port: () => _httpFilePort,\n' +
-    '  setPort: (n) => { _httpFilePort = n; span.textContent = " : " + n; } };');
-  return { ...api, fx, banners, span, refreshed: () => refreshed };
+    '  setPort: (n) => { _httpFilePort = n; tftpStore.set({ httpPort: n }); } };');
+  return { ...api, fx, banners, span, st, refreshed: () => refreshed };
 }
 
 test('改端口：先停再按新端口起——起得来才提示「已切换」，端口记下、界面跟着刷新', async () => {
@@ -234,17 +242,18 @@ function hfsBackend(busy, poison) {
 
 /** 连「状态刷新时盖写端口显示」那一行一起跑：改完之后界面上显示几，最终由它说了算。 */
 function hfsShowRig(src, backend) {
-  const line = cut(src, "      if (hj.ok && !$('httpFilePort').dataset.editing)", "\n");
+  const line = cut(src, "      if (hj.ok && !tftpStore.get().portEditing)", "\n");
   const span = { textContent: ' : 8081', dataset: {} };
   const banners = [];
+  const { st, store: tftpStore } = tftpStoreStub(span);
   let api;
   api = run(decl(src, /^let _httpFilePort = .*$/m) + '\n' + hfsPiece(src) + '\n' +
     "async function _refreshShow() {\n  const hr = await fetch('/api/httpfile/status');\n  const hj = await hr.json();\n" +
     line + '\n}\n', {
-    fetch: backend.fetch, showBanner: (...a) => banners.push(a), $: () => span, refreshTftp: () => api.show(),
+    fetch: backend.fetch, showBanner: (...a) => banners.push(a), tftpStore, refreshTftp: () => api.show(),
   }, 'return { restart: _hfsRestartOn, port: () => _httpFilePort, show: _refreshShow,\n' +
-    '  setPort: (n) => { _httpFilePort = n; $(\'httpFilePort\').textContent = " : " + n; } };');
-  return { ...api, span, banners };
+    '  setPort: (n) => { _httpFilePort = n; tftpStore.set({ httpPort: n }); } };');
+  return { ...api, span, banners, st };
 }
 
 test('改端口起不来：按原端口把服务起回来——状态刷新之后，界面上的端口与变量对得上', async () => {
@@ -267,27 +276,27 @@ test('改端口起不来时那一格正在编辑——不动它：变量照退�
   const r = hfsShowRig(TFTP, be);
   r.setPort(9090);
   const p = r.restart(9090, 8081);
-  r.span.dataset.editing = '1';                    // 链刚发出请求就点开了：早于它任何一步收尾
+  r.st.portEditing = true;                         // 链刚发出请求就点开了：早于它任何一步收尾
   r.span.textContent = '';                         // 编辑中这一格里装的是输入框，不是数字
   await p;
   await tick();                                   // 状态刷新是另起的一趟：等它走完再看
   assert.equal(r.port(), 8081, '变量照退回');
   assert.deepEqual(be.st.calls, [9090, 8081], '服务照样按原端口起回来');
   assert.equal(r.span.textContent, '', '正在编辑：这一格没被重写');
-  assert.equal(r.span.dataset.editing, '1', '编辑态没被动过');
-  delete r.span.dataset.editing;                   // 编辑结束
+  assert.equal(r.st.portEditing, true, '编辑态没被动过');
+  r.st.portEditing = false;                        // 编辑结束
   await r.show(); await tick();
   assert.equal(r.span.textContent, ' : 8081', '之后的状态刷新把数字摆正');
 });
 
 test('对照（变异）：改端口起不来时不看编辑态——正在输入的那一格被重写', async () => {
-  const bad = mutant(TFTP, "    if (!cell.dataset.editing) cell.textContent = ' : ' + _httpFilePort;",
-    "    cell.textContent = ' : ' + _httpFilePort;");
+  const bad = mutant(TFTP, "    if (!tftpStore.get().portEditing) tftpStore.set({ httpPort: _httpFilePort });",
+    "    tftpStore.set({ httpPort: _httpFilePort });");
   const be = hfsBackend([9090], true);
   const r = hfsShowRig(bad, be);
   r.setPort(9090);
   const p = r.restart(9090, 8081);
-  r.span.dataset.editing = '1';
+  r.st.portEditing = true;
   r.span.textContent = '';
   await p;
   await tick();
@@ -296,21 +305,16 @@ test('对照（变异）：改端口起不来时不看编辑态——正在输�
 
 /** 端口内联编辑的收尾函数，从真实源码里切出来真跑。shown 是进编辑时那一格显示的数字。 */
 function portEditRig(src, value, port, shown) {
-  // 开头认「done」守卫那一行（目录编辑的收尾函数也长这样），结尾切到回车监听之前。
-  // 行尾按源码自己的来：CRLF 的文件里多行标记带 \n 对不上
-  const nl = src.includes('\r\n') ? '\r\n' : '\n';
-  const a = src.indexOf('  const finish = (apply) => {' + nl + '    if (done) return; done = true;');
-  const k = src.indexOf("  input.addEventListener('keydown', ev => {", a);
-  assert.ok(a >= 0 && k > a, '找不到端口内联编辑的收尾函数');
-  const body = src.slice(a, k);
+  const body = cut(src, 'function finishPortEdit(apply, raw) {', '\n}\n');
   const banners = [], calls = [];
-  const span = { textContent: '', dataset: { editing: '1' } };
-  const input = { value };
-  const finish = run('let done = false; const old = ' + JSON.stringify(String(shown)) + ';\n' + body, {
-    span, input, _httpFilePort: port, _tftpRunning: true,
-    showBanner: (...a) => banners.push(a), _hfsRestartOn: (n, back) => calls.push([n, back]),
-  }, 'return finish;');
-  return { finish, span, banners, calls };
+  const span = { textContent: '', dataset: {} };
+  const { st, store: tftpStore } = tftpStoreStub(span);
+  st.portEditing = true; st.portEditOld = String(shown);
+  const api = run('let _httpFilePort = ' + JSON.stringify(port) + '; const _tftpRunning = true;\n' + body, {
+    span, tftpStore, showBanner: (...a) => banners.push(a),
+    _hfsRestartOn: (n, back) => calls.push([n, back]),
+  }, 'return { finish: (apply) => finishPortEdit(apply, ' + JSON.stringify(String(value)) + ') };');
+  return { finish: api.finish, span, banners, calls, st };
 }
 
 test('端口编辑收尾：取消、无效、没改——显示回到变量里的现行端口；改了才切', () => {
@@ -332,7 +336,7 @@ test('端口编辑收尾：取消、无效、没改——显示回到变量里�
   assert.equal(ok.span.textContent, ' : 9090');
   ok.finish(true);
   assert.equal(ok.calls.length, 1, '再收尾一次不作数');
-  assert.equal(ok.span.dataset.editing, undefined, '编辑态清掉');
+  assert.equal(ok.st.portEditing, false, '编辑态清掉');
 });
 
 test('端口编辑期间链失败退回了：原样回车是「再试一次」，不是「没改」', () => {
@@ -342,8 +346,8 @@ test('端口编辑期间链失败退回了：原样回车是「再试一次」�
 });
 
 test('对照（变异）：比的是进编辑时显示的端口——链失败退回后原样回车被当成「没改」，再试一次试不了', () => {
-  const bad = mutant(TFTP, '    if (apply && v && v !== String(_httpFilePort)) {',
-    '    if (apply && v && v !== old) {');
+  const bad = mutant(TFTP, '  if (apply && v && v !== String(_httpFilePort)) {',
+    '  if (apply && v && v !== String(st.portEditOld)) {');
   const again = portEditRig(bad, '9090', 8081, '9090');
   again.finish(true);
   assert.deepEqual(again.calls, [], '变异体：没提交');
@@ -837,7 +841,7 @@ test('对照（变异）：直达判定期间不设防——同一句判了两�
 test('接线：三处的调用点与声明都在', () => {
   assert.ok(CMD.includes("if (!(await addCmdToLib(name, cmd))) return;   // 没存上：输入留着，不用重打"), '新增命令：没存上不清输入');
   assert.ok(CMD.includes('if (!(await saveCmdLib(lib))) return;   // 没存上：编辑框留着，改过的还在里面'), '编辑命令：没存上不关编辑框');
-  assert.ok(TFTP.includes('        if (_tftpRunning) _hfsRestartOn(n, prev);'), '运行中改端口走「停了再起」');
+  assert.ok(TFTP.includes('if (_tftpRunning) _hfsRestartOn(n, prev);'), '运行中改端口走「停了再起」');
   assert.equal(CHAT.split('_hgInput.value = text;').length - 1, 0, '放回输入框只走 _hgRestoreInput 一处');
   assert.equal(CHAT.split('_hgRestoreInput(text, atts, sid)').length - 1, 2, '一处定义、一处调用');
   assert.ok(CHAT.includes('    dispatch(text, images, files, true, atts);'), '发送入口把清掉之前的附件交给派发');
