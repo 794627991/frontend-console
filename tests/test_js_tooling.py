@@ -400,6 +400,8 @@ def test_regress_lowercase_weak_hit_only_warns(tmp_path):
 # node 单元测试文件清单（一个文件一次跑；tests/js/ 磁盘清单必须与它一致——
 # 新增文件忘了登记会永久不跑，见 test_node_test_files_match_disk）
 NODE_TEST_FILES = [
+    # 批 03 React 迁移：侧栏 / 文件树 / 文件操作层 / 日志库弹窗 / 感知面板的装配、组件结构与接线
+    "tests/js/batch3-react.test.mjs",
     "tests/js/log-viewer-scroll.test.mjs",
     # 批 04 React 迁移：日志查看器控制器行为、组件 SSR 结构与 buildLogViewer 装配
     "tests/js/log-viewer-react.test.mjs",

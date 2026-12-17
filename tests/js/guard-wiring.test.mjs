@@ -18,9 +18,30 @@ const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web', rel), 'utf8'
 
 // ---- 日志库列表（editor/logs-modal.js）----
 
+function memStore(init) {
+  // core/store.js 的最小替身：列表状态落在这里，测试只看最后一份快照
+  let state = init || {};
+  return {
+    get: () => state,
+    set(patch) {
+      const d = typeof patch === 'function' ? patch(state) : patch;
+      let next = null;
+      for (const k of Object.keys(d)) {
+        if (Object.is(d[k], state[k])) continue;
+        if (!next) next = Object.assign({}, state);
+        next[k] = d[k];
+      }
+      if (next) state = next;
+      return state;
+    },
+    subscribe: () => () => {},
+  };
+}
+
 function logsRig(src) {
   const decl = cut(src, 'const _logsReq = guard();', '\n') + '\n' +
-               cut(src, '// ---- 闭包内赋值的导出', "let logsDirPath = '';\n");
+               cut(src, "let logsDirPath = '';", '\n') + '\n' +
+               cut(src, 'const _logsStore = createStore(', '\n');
   const fn = cut(src, 'async function loadLogsList() {', '\n}\n');
   const fx = fakeFetch();
   const els = {};
@@ -28,12 +49,12 @@ function logsRig(src) {
     $: (id) => els[id] || (els[id] = el('div')),
     esc: (s) => String(s), showBanner() {}, openLogFile() {}, openReplay() {}, buildLogViewer() {},
     ICO16: { log: 'L', folder: 'F' }, document: { createElement: () => el('div') },
-    fetch: fx.fetch, guard,
-  }, 'return { loadLogsList, dir: () => logsDirPath };');
-  return { api, fx, list: () => els.logsList };
+    fetch: fx.fetch, guard, createStore: memStore,
+  }, 'return { loadLogsList, dir: () => logsDirPath, state: () => _logsStore.get() };');
+  return { api, fx };
 }
 
-const LOGS = 'js/editor/logs-modal.js';
+const LOGS = 'js/editor/logs-modal.jsx';
 
 test('日志库列表：连着切两次排序，先发后到的旧结果不覆盖新结果', async () => {
   const r = logsRig(read(LOGS));
@@ -46,8 +67,8 @@ test('日志库列表：连着切两次排序，先发后到的旧结果不覆�
   await r.fx.reply(0, { ok: true, dir: '/旧', logs: [{ name: 'a.log', mtime: 0, size: 1 }] });
   await slow;
   assert.equal(r.api.dir(), '/新', '旧的那趟迟到：目录没被改回去');
-  assert.deepEqual(r.list().children, [], '旧的那趟迟到：没有往列表里追加条目');
-  assert.ok(!r.list().innerHTML.includes('a.log'), '旧的那趟迟到：列表不是它');
+  assert.deepEqual(r.api.state().logs, [], '旧的那趟迟到：状态没被它改掉');
+
 });
 
 test('日志库列表：旧请求失败晚到，不把新结果盖成「加载失败」', async () => {
@@ -59,7 +80,7 @@ test('日志库列表：旧请求失败晚到，不把新结果盖成「加载�
   await r.fx.fail(0, new Error('网络断了'));
   await slow;
   assert.equal(r.api.dir(), '/新');
-  assert.equal(r.list().innerHTML.includes('加载失败'), false, '旧的那趟失败晚到：不提示');
+  assert.notEqual(r.api.state().status, 'fail', '旧的那趟失败晚到：不提示');
 });
 
 test('日志库列表：最新那趟失败，照常提示「加载失败」', async () => {
@@ -67,7 +88,7 @@ test('日志库列表：最新那趟失败，照常提示「加载失败」', as
   const p = r.api.loadLogsList();
   await r.fx.fail(0, new Error('网络断了'));
   await p;
-  assert.equal(r.list().innerHTML, '加载失败');
+  assert.equal(r.api.state().status, 'fail');
 });
 
 // ---- 笔记全库搜索（editor/notes-nav.js）----
@@ -405,7 +426,7 @@ test('日志可视区：一拍回来后再滚照常渲染；区间没变不回�
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须看得见坏结果 ----
 
 const LOGS_STALE = '    if (!_logsReq.live(my)) return;';
-const LOGS_FAIL = 'if (_logsReq.live(my)) list.innerHTML = \'加载失败\';';
+const LOGS_FAIL = "if (_logsReq.live(my)) _logsStore.set({ status: 'fail', logs: [] });";
 const NOTES_STALE = '  if (!_nnReq.live(my)) return;';
 const NOTES_FAIL = "if (_nnReq.live(my)) res.innerHTML = '<div class=\"nn-search-empty\">搜索失败: '";
 const SESS_STALE = '      if (!_sessReq.live(my)) return;';
@@ -421,16 +442,16 @@ test('对照（变异）：日志库列表不认过期——旧结果盖掉新�
   await a.fx.reply(0, { ok: true, dir: '/旧', logs: [{ name: 'a.log', mtime: 0, size: 1 }] });
   await slow;
   assert.equal(a.api.dir(), '/旧', '变异体：旧的那趟迟到把目录改了回去');
-  assert.equal(a.list().children.length, 1, '变异体：旧的那趟迟到往列表里追加了条目');
+  assert.equal(a.api.state().logs.length, 1, '变异体：旧的那趟迟到把状态改成了它');
 
-  const b = logsRig(mutant(src, LOGS_FAIL, "list.innerHTML = '加载失败';"));
+  const b = logsRig(mutant(src, LOGS_FAIL, "_logsStore.set({ status: 'fail', logs: [] });"));
   const slow2 = b.api.loadLogsList();
   const fast2 = b.api.loadLogsList();
   await b.fx.reply(1, { ok: true, dir: '/新', logs: [] });
   await fast2;
   await b.fx.fail(0, new Error('网络断了'));
   await slow2;
-  assert.equal(b.list().innerHTML, '加载失败', '变异体：旧的那趟失败晚到盖掉了新结果');
+  assert.equal(b.api.state().status, 'fail', '变异体：旧的那趟失败晚到盖掉了新结果');
 });
 
 test('对照（变异）：笔记搜索不认过期——旧结果盖掉新结果；旧请求失败晚到盖成「搜索失败」', async () => {

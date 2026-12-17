@@ -99,7 +99,6 @@ NATIVE_RAF_LEFT = {
     "js/core/tabs.js": 1,
     "js/doc/office-viewer.js": 2,
     "js/doc/view/core.js": 2,
-    "js/editor/file-tree.js": 1,
     "js/editor/hex-diff.js": 1,
     "js/harness/ai-browser.js": 1,
     "js/harness/chatctl.js": 1,

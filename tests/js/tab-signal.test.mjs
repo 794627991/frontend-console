@@ -249,7 +249,7 @@ const CHAIN_FILES = {
   '编辑器族': ['web/js/editor/editor.js', 'function _edCloseNow(conn)', '_edCloseNow', true],
   '日志查看器': ['web/js/editor/log-viewer-ctl.js', 'function closeLogViewer(portId)', 'closeLogViewer'],
   '会话页': ['web/js/harness/shell.js', 'function _harnessClose(portId)', '_harnessClose'],
-  '终端与面板': ['web/js/term/sidebar.js', 'function closeConnection(portId)', 'closeConnection'],
+  '终端与面板': ['web/js/term/sidebar.jsx', 'function closeConnection(portId)', 'closeConnection'],
 };
 
 /** 一条关闭链的真跑环境：销毁段是真的（上面切出的那一段），连接表里放着 conn，它的标签头与

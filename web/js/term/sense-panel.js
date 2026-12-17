@@ -1,48 +1,76 @@
-// ============================================================
-// 感知面板：右侧工具面板「感知」页签——所有连接输出的实时汇总流
-// ------------------------------------------------------------
-// 帧的来源是 core/sense.js 的指令总线（/api/ai/stream），那里只累积
-// 数据（senseLines）；本文件只负责渲染。
-// ============================================================
-import { $, connections, esc } from '../core/util.js';
-import { switchTab } from '../core/tabs.js';
-import { onSenseLine, senseLines } from '../core/sense.js';
-let _senseFilter = 'ALL';
-
+// 转译产物：源是同目录的 sense-panel.jsx，别手改；改了源跑 node tools/web-build/build.mjs
+import { jsx, jsxs } from "react/jsx-runtime";
+import { useLayoutEffect, useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import { connections } from "../core/util.js";
+import { switchTab } from "../core/tabs.js";
+import { onSenseLine, senseLines } from "../core/sense.js";
+import { createStore } from "../core/store.js";
+const MAX_ROWS = 50;
+const _senseStore = createStore({ lines: [], filter: "ALL" });
 function kwClassOf(text) {
   const t = text.toLowerCase();
-  if (/\b(error|fail|panic|fatal|denied|refused|abort|crash|oom|killed)\b/.test(t)) return 'kw-error';
-  if (/\b(warn|warning|deprecated|timeout|retry|overflow)\b/.test(t)) return 'kw-warning';
-  if (/\b(info|notice|starting|started|stopped|detected|ready)\b/.test(t)) return 'kw-info';
-  return '';
+  if (/\b(error|fail|panic|fatal|denied|refused|abort|crash|oom|killed)\b/.test(t)) return "kw-error";
+  if (/\b(warn|warning|deprecated|timeout|retry|overflow)\b/.test(t)) return "kw-warning";
+  if (/\b(info|notice|starting|started|stopped|detected|ready)\b/.test(t)) return "kw-info";
+  return "";
+}
+function Chips() {
+  const { lines, filter } = useSyncExternalStore(_senseStore.subscribe, _senseStore.get, _senseStore.get);
+  const ports = ["ALL", ...new Set(lines.map((l) => l.port))];
+  return ports.map((p) => /* @__PURE__ */ jsx(
+    "span",
+    {
+      className: "chip" + (p === filter ? " active" : ""),
+      "data-port": p,
+      onClick: () => _senseStore.set({ filter: p }),
+      children: p === "ALL" ? "全部" : p
+    },
+    p
+  ));
+}
+function Lines() {
+  const { lines, filter } = useSyncExternalStore(_senseStore.subscribe, _senseStore.get, _senseStore.get);
+  const shown = filter === "ALL" ? lines : lines.filter((l) => l.port === filter);
+  const recent = shown.slice(-MAX_ROWS);
+  useLayoutEffect(() => {
+    const el = document.getElementById("senseList");
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lines, filter]);
+  return recent.map((it, i) => /* @__PURE__ */ jsxs(
+    "div",
+    {
+      className: ("sense-line " + kwClassOf(it.text || "")).trim(),
+      "data-port": it.port,
+      onClick: () => {
+        if (connections[it.port]) switchTab(it.port);
+      },
+      children: [
+        /* @__PURE__ */ jsxs("span", { className: "port-tag", children: [
+          "[",
+          it.port,
+          "]"
+        ] }),
+        (it.text || "").slice(0, 200)
+      ]
+    },
+    i
+  ));
 }
 function renderSense() {
-  const list = $('senseList');
-  const filter = _senseFilter;
-  // 端口筛选 chip
-  const ports = ['ALL', ...new Set(senseLines().map(l => l.port))];
-  const filterEl = $('senseFilter');
-  filterEl.innerHTML = ports.map(p =>
-    `<span class="chip ${p === filter ? 'active' : ''}" data-port="${esc(p)}">${esc(p === 'ALL' ? '全部' : p)}</span>`
-  ).join('');
-  filterEl.querySelectorAll('.chip').forEach(c => c.onclick = () => { _senseFilter = c.dataset.port; renderSense(); });
-  // 行
-  let shown = senseLines();
-  if (filter !== 'ALL') shown = shown.filter(l => l.port === filter);
-  const recent = shown.slice(-50);
-  list.innerHTML = recent.map(it => {
-    const kc = kwClassOf(it.text || '');
-    return `<div class="sense-line ${kc}" data-port="${esc(it.port)}"><span class="port-tag">[${esc(it.port)}]</span>${esc((it.text || '').slice(0, 200))}</div>`;
-  }).join('');
-  list.scrollTop = list.scrollHeight;
-  // 点击行跳转到该串口标签
-  list.querySelectorAll('.sense-line').forEach(el => el.onclick = () => {
-    const pid = el.dataset.port;
-    if (connections[pid]) switchTab(pid);
-  });
+  _senseStore.set({ lines: senseLines().slice() });
 }
-
-// 新行到达即重渲
+function mount() {
+  const f = document.getElementById("senseFilter");
+  const l = document.getElementById("senseList");
+  if (!f || !l) return;
+  createRoot(f).render(/* @__PURE__ */ jsx(Chips, {}));
+  createRoot(l).render(/* @__PURE__ */ jsx(Lines, {}));
+}
+mount();
+renderSense();
 onSenseLine(renderSense);
-
-export { renderSense, kwClassOf };
+export {
+  kwClassOf,
+  renderSense
+};

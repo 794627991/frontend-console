@@ -286,9 +286,9 @@ def test_dropped_file_no_longer_feeds_a_cli_terminal():
 def test_recent_list_drops_legacy_items_at_every_assignment():
     """存量 recent 里可能还有旧的 claude 条目：三处给 _recentList 赋值的地方都过
     _recentDropClaude；点击处理里没有 claude 分支。"""
-    src = _read("web/js/term/sidebar.js")
+    src = _read("web/js/term/sidebar.jsx")
     # 赋值处不算声明（let _recentList = []）
-    assigns = [ln for ln in _code_lines("web/js/term/sidebar.js")
+    assigns = [ln for ln in _code_lines("web/js/term/sidebar.jsx")
                if "_recentList = " in ln and not ln.strip().startswith("let ")]
     assert len(assigns) == 4, assigns
     # removeRecentItem 的 kept 来自已经过滤过的 _recentList，其余三处都显式过滤

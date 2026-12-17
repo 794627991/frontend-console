@@ -143,11 +143,13 @@ test('对照（变异）：大纲不认标签页的销毁信号——关了之�
   assert.ok(r.list().innerHTML.includes('关了之后才回来的条目'), '变异体：不认销毁信号，宿主销毁后照写');
 });
 
-const REV_INNER = '        // 丢弃本次（否则先发慢完成的会把高亮/滚动覆盖回旧的）\n        if (o._mine !== undefined && !_tvRevealReq.live(o._mine)) return false;';
+// 等目录列表时那一处过期判定：连同它外面的两级收尾一起摘掉（只删条件会留下孤立 return false）
+const REV_INNER = '        // 丢弃本次（否则先发慢完成的会把高亮/滚动覆盖回旧的）\n        if (o._mine !== undefined && !_tvRevealReq.live(o._mine)) return false;\n      }\n    }';
+const REV_INNER_OFF = '      }\n    }';
 const REV_FINAL = '  // 落笔前再认一次\n  if (o._mine !== undefined && !_tvRevealReq.live(o._mine)) return false;';
 
 test('对照（变异）：文件树定位不认过期——前一个等到目录列表后把高亮和滚动换回去', async () => {
-  const src = mutant(mutant(readWeb(FILE_TREE), REV_INNER, '        // 丢弃本次'),
+  const src = mutant(mutant(readWeb(FILE_TREE), REV_INNER, REV_INNER_OFF),
                      REV_FINAL, '  // 落笔前');
   const r = revealRig(src);
   r.slow(); const slow = r.reveal('D:\\proj\\a.py', { scroll: true });
@@ -355,7 +357,7 @@ function revealRig(src) {
   };
 }
 
-const FILE_TREE = 'editor/file-tree.js';
+const FILE_TREE = 'editor/file-tree.jsx';
 
 test('文件树定位：前一个还在等目录列表、后一个先到——高亮停在后者，前者等到之后不再落笔', async () => {
   const r = revealRig(readWeb(FILE_TREE));
