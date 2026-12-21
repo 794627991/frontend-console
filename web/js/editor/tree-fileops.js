@@ -152,6 +152,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 function confirmDeleteUI(path) {
+  if (_delResolve) _delSettle(false);
   return new Promise((resolve) => {
     _delResolve = resolve;
     flushSync(() => {

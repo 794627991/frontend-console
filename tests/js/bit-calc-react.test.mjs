@@ -1,4 +1,4 @@
-// 批 01 React 迁移后的自测：控制器（bitcalc-ctl.js）的纯函数与行为、哈希面板控制器、
+// 程序员计算器的自测：控制器（bitcalc-ctl.js）的纯函数与行为、哈希面板控制器、
 // 组件（bit-calc.jsx 转译产物）结构与 buildBitCalcTab 装配。旧的求值器 / HEX 文本规则 /
 // 哈希过期保护用例在 bit-calc-radix.test.mjs、bit-calc-hex.test.mjs、guard-gaps.test.mjs。
 // 只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。

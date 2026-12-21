@@ -89,15 +89,26 @@ def _content_text(c):
 
 # ---- ① 主 jsonl 行 → 有序事实表 ----
 
+def _notify_fact(xml, ts):
+    """task-notification XML → notify 事实（三种落盘形态共用一套字段解析）。"""
+    def _g(k):
+        m = _RE_XML[k].search(xml)
+        return m.group(1).strip() if m else ""
+    return {"kind": "notify", "tid": _g("tid"), "task_id": _g("task_id"),
+            "status": _g("status"), "summary": _g("summary")[:200], "ts": ts}
+
+
 def collect_main_facts(lines):
     """行迭代器 → 事实列表（dict，按出现序）。
 
     五类事实：dispatch / result / notify / send / send_result。
     行门控由 caller 做（子串快筛）；本函数容忍脏行（跳过不炸）。
     跳过：parent_tool_use_id（子代理链内部行）/ isSidechain / isMeta。
+    task-notification 有三种落盘形态，都认：老的 type=user + origin.kind；
+    新的 queue-operation（operation=enqueue，content 即 XML）与 attachment
+    的 queued_command（prompt 即 XML）——只认老形态会让完成通知整个消失。
     """
     facts = []
-    fi = 0
     for line in lines:
         try:
             o = json.loads(line)
@@ -117,17 +128,19 @@ def collect_main_facts(lines):
             xml = _content_text(c) if not isinstance(c, str) else c
             if "<task-notification>" not in str(xml):
                 continue
-            facts.append({
-                "kind": "notify",
-                "tid": (_RE_XML["tid"].search(xml) or [None, ""])[1].strip()
-                if _RE_XML["tid"].search(xml) else "",
-                "task_id": (_RE_XML["task_id"].search(xml).group(1).strip()
-                            if _RE_XML["task_id"].search(xml) else ""),
-                "status": (_RE_XML["status"].search(xml).group(1).strip()
-                           if _RE_XML["status"].search(xml) else ""),
-                "summary": (_RE_XML["summary"].search(xml).group(1).strip()[:200]
-                            if _RE_XML["summary"].search(xml) else ""),
-                "ts": ts})
+            facts.append(_notify_fact(xml, ts))
+            continue
+        if typ == "queue-operation" and o.get("operation") == "enqueue":
+            xml = o.get("content")
+            if isinstance(xml, str) and "<task-notification>" in xml:
+                facts.append(_notify_fact(xml, ts))
+            continue
+        if typ == "attachment":
+            att = o.get("attachment")
+            if isinstance(att, dict) and att.get("type") == "queued_command":
+                xml = att.get("prompt")
+                if isinstance(xml, str) and "<task-notification>" in xml:
+                    facts.append(_notify_fact(xml, ts))
             continue
         if typ not in ("assistant", "user"):
             continue
@@ -358,6 +371,15 @@ def _status_from_notify(st):
     return "done"
 
 
+def _is_cur_gen(ent, proc_start):
+    """本代判据：t0/lastActive 在进程代锚点之后才算本代（旧链路 proc_start=0 放行）。
+    留 1 秒容差：jsonl 时间戳可能是整秒（毫秒位归零），进程启动落在同秒中段时
+    严格比较会把本代派发误判成前代——真在跑的子代理被当场判死。"""
+    if not proc_start:
+        return True
+    return max(int(ent.get("t0") or 0), int(ent.get("lastActive") or 0)) >= proc_start - 1000
+
+
 def project(facts, child_states=None, liveness=None, external_links=None):
     """事实表 → {agents:{key→条目}, tidMap, rev}。
 
@@ -368,7 +390,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
     参数：
       facts            collect_main_facts 产物（主 jsonl 全量事实，有序）
       child_states     {agentId→child_outcome_from_tail 产物}
-      liveness         {proc_alive, busy, now_ms, child_fresh:{agentId→bool}}
+      liveness         {proc_alive, busy, now_ms, proc_started_ms, child_fresh:{agentId→bool}}
       external_links   {tid→agentId}（meta.json toolUseId 父子链接，readmodel 供）
     """
     child_states = child_states or {}
@@ -581,9 +603,7 @@ def project(facts, child_states=None, liveness=None, external_links=None):
             if co.get("toolN") and not ent.get("toolN"):
                 ent["toolN"] = co["toolN"]
         # ---- 状态判定链（优先级契约，ZCode runningStatus/endedStatus 对位）----
-        # 本代判据：t0/lastActive 在进程代锚点之后才算本代（旧链路 proc_start=0 放行）
-        _gen = not proc_start or max(int(ent.get("t0") or 0),
-                                     int(ent.get("lastActive") or 0)) >= proc_start
+        _gen = _is_cur_gen(ent, proc_start)
         # RUNNING 1：转写新鲜（mtime<120s，CLI 还在写=铁证在跑）——进程死或前代派发都不算
         if ent["status"] == "running" and aid and proc_alive and _gen and fresh.get(aid):
             continue

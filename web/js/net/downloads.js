@@ -17,6 +17,7 @@ import { shell } from '../core/shell.js';
 import { showBanner } from '../core/util.js';
 import { onStreamKind } from '../core/sense.js';
 import { poller } from '../core/poll.js';
+import { guard } from '../core/guard.js';
 import { createStore } from '../core/store.js';
 import { mountDownloadPanel } from './downloads-panel.js';
 import { fmtBytes, orderedRows } from './downloads-pure.js';
@@ -34,6 +35,9 @@ let _autoOpened = false;                  // 本轮下载是否已自动弹过�
 
 const dlStore = createStore({ dir: '', rows: [] });
 const sync = () => dlStore.set({ dir, rows: orderedRows(rows) });
+// 列表刷新（对账 / 打开面板 / 清空后的重拉）共用一张凭据：在途的旧响应回来时若
+// 已有一趟更新或用户刚移除/清空，凭据过期就不许再整表覆盖
+const _dlListReq = guard();
 
 const post = async (p, b) => (await fetch(p, { method: 'POST',
   headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) })).json();
@@ -50,15 +54,17 @@ async function _dlAct(id, a) {
     const j = await post('/api/downloads/open', { path: r.path, reveal: a === 'reveal' });
     if (!j || !j.ok) showBanner('打不开：' + ((j && j.err) || ''), 3200, true);
   } else if (a === 'forget') {
+    _dlListReq.revoke();          // 在途的对账若有这一行，回来也不许把它复活
     rows.delete(id);
-    await post('/api/downloads/forget', { id });
     render();
+    await post('/api/downloads/forget', { id });
   }
 }
 
 const ctl = {
   onClose: () => hide(),
   onClear: async () => {
+    _dlListReq.revoke();
     await post('/api/downloads/forget', { all: true });
     await refresh();
   },
@@ -83,7 +89,7 @@ function ensurePanel() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && _shown) hide(); });
   // SSE 万一断了：面板开着且有进行中的下载时每 2 秒全量对一次账
-  poller(() => refresh(), { ms: 2000, immediate: false, visible: () => _shown && busyCount() > 0 });
+  poller((live) => refresh(live), { ms: 2000, immediate: false, visible: () => _shown && busyCount() > 0 });
   return panel;
 }
 
@@ -161,10 +167,15 @@ function toggleFrom(b) {
   if (panel) render();
 }
 
-async function refresh() {
+// live：可选，poller 交进来的一拍是否还作数（在途期间又被别处改过、面板收起了等）。
+// 回来时不作数就不动界面——旧响应不能把用户刚移除/清空的行复活、把进度倒退
+async function refresh(live) {
+  const mine = _dlListReq.claim();
   try {
     const j = await post('/api/downloads/list', {});
     if (!j || !j.ok) return;
+    if (!_dlListReq.live(mine)) return;
+    if (live && !live()) return;
     dir = j.dir || '';
     rows = new Map((j.downloads || []).map((r) => [r.id, r]));
     render();

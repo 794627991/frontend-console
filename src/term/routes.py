@@ -25,7 +25,7 @@ from src.app_state import (
     _ports, _ports_lock,
 )
 from src.term.ansi_utils import classify_line, strip_ansi
-from src.term.base_conn import BaseConnection
+from src.term.base_conn import BaseConnection, _snapshot_all_clients, add_all_client, remove_all_client
 from src.term.serial_conn import SerialPort, list_ports
 from src.term.ssh_conn import SSHConnection, _get_paramiko
 
@@ -544,12 +544,34 @@ def api_clear_buffer():
 
 @term_bp.route("/api/stream")
 def stream():
+    """终端实时流（SSE）。带 port_id = 只推该连接；不带 = 全部连接的合并流
+    （前端终端只开一条 EventSource，按 item.port 分发——每条连接各开一条会
+    撞浏览器同源 HTTP/1.1 的 6 连接上限，4 个 SSH 就占满）。"""
     port_id = request.args.get("port_id")
-    with _ports_lock:
-        p = _ports.get(port_id)
-    if not p:
-        return jsonify({"ok": False, "err": "串口未连接"}), 404
-    q = p.add_client()
+    if port_id:
+        with _ports_lock:
+            p = _ports.get(port_id)
+        if not p:
+            return jsonify({"ok": False, "err": "串口未连接"}), 404
+        q = p.add_client()
+
+        def release():
+            p.remove_client(q)
+    else:
+        q = add_all_client()
+
+        def release():
+            remove_all_client(q)
+
+    released = []
+
+    def release_once():
+        # gen 的 finally 与 Response 关闭回调都可能走到这里：只注销一次
+        if released:
+            return
+        released.append(1)
+        release()
+
     def gen():
         try:
             # 建连握手帧用**普通 data 消息**：前端只挂
@@ -564,9 +586,16 @@ def stream():
                     yield ": ping\n\n"
         finally:
             # 客户端断开时回收队列，避免泄漏（gen 退出 = 连接关闭）
-            p.remove_client(q)
-    return Response(gen(), mimetype="text/event-stream",
+            release_once()
+    resp = Response(gen(), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    # 响应在生成器启动前就被丢弃（WSGI 直接 close）时 finally 不会执行：
+    # 关闭回调兜底注销队列，避免合并流订阅表里残留无消费者的队列
+    try:
+        resp.call_on_close(release_once)
+    except Exception:
+        pass
+    return resp
 
 
 def _q_int(key, default=0, lo=None, hi=None):
@@ -785,7 +814,10 @@ def api_status():
             info[pid] = {
                 "port": p.port, "baud": p.baud, "recording": p.recording,
                 "log_path": p.log_path, "buf_lines": len(p.buf),
-                "clients": len(p.clients), "cmd_history_count": len(p.cmd_history),
+                # 终端前端走全局合并流（_all_clients 里的每条都收全部端口的帧），
+                # per-port 订阅只剩外部调用方——只报 len(p.clients) 会恒为 0
+                "clients": len(p.clients) + len(_snapshot_all_clients()),
+                "cmd_history_count": len(p.cmd_history),
                 "kind": getattr(p, "kind", "serial"),
                 "host": getattr(p, "host", None), "username": getattr(p, "username", None),
             }

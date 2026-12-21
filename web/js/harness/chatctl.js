@@ -350,7 +350,7 @@ import { guard } from '../core/guard.js';
             // 用户实锤「压缩结束后没自动切，又手动切了一次」：自动
             // 重试其实成功了（后端 quiet 重启进程），但前端一声不响——用户看不到
             // 「切好了」，以为没切就又点一次（幂等返回）。这里补一句明确回执
-            if (retry) showBanner('上下文已压缩，已切换到「' + (j.model || m) + '」', 3600);
+            if (retry) showBanner('上下文已压缩，已切换到「' + ((j.conn || conn) ? (j.conn || conn) + '-' : '') + (j.model || m) + '」', 3600);
           }
         })
         .catch(() => {
@@ -358,7 +358,7 @@ import { guard } from '../core/guard.js';
           if (_HG.sid !== msid) { showBanner('切换模型失败（那个会话仍用 ' + (prev || '默认') + '）', 3000, true); return; }
           _HG.model = prev; _HG.vendor = prevConn; showBanner('切换模型失败', 3000, true);
         });
-    } else { _HG.vendor = conn || ''; showBanner('模型 ' + m + ' 将用于新会话', 2200); }
+    } else { _HG.vendor = conn || ''; showBanner('模型 ' + (conn ? conn + '-' : '') + m + ' 将用于新会话', 2200); }
   }
   async function execSlash(raw) {
     const m = raw.match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
@@ -408,7 +408,7 @@ import { guard } from '../core/guard.js';
       const all = [];
       (_HG.models.groups || []).forEach(g => (g.models || []).forEach(m => all.push({id: m.id, conn: g.name})));
       const hits = all.filter(x => x.id.toLowerCase().includes(kw));
-      if (hits.length === 1) { applyModel(hits[0].id, hits[0].conn); showBanner('已切换模型 · ' + hits[0].id, 2400); }
+      if (hits.length === 1) { applyModel(hits[0].id, hits[0].conn); showBanner('已切换模型 · ' + (hits[0].conn ? hits[0].conn + '-' : '') + hits[0].id, 2400); }
       else if (!hits.length) showBanner('没有匹配「' + arg + '」的模型', 3000, true);
       else showBanner('匹配到多个：' + hits.map(x => x.id).join(' / '), 3400, true);
     } else if (cmd === 'status') {

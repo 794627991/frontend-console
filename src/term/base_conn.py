@@ -26,6 +26,12 @@ _flusher_started = False
 _flusher_lock = threading.Lock()
 _live_conns = []          # 弱引用不了（连接无 __weakref__ 顾虑），直接持引用
 _live_conns_lock = threading.Lock()
+# 所有连接共用的 SSE 订阅队列（前端终端只开一条 EventSource，按 item.port 分发）。
+# 每条连接一个 SSE 会被浏览器的同源 HTTP/1.1 连接上限（6 条）卡死：开 4 个 SSH 时
+# 4 条连接流 + 全局 AI 流就占满额度，后续请求全部排队。共用一条流后连接数恒定。
+_all_clients = []
+_all_clients_lock = threading.Lock()
+_CLIENT_Q_MAX = 10000
 
 
 def register_conn(conn):
@@ -115,6 +121,40 @@ def _ensure_flusher():
     threading.Thread(target=_flusher_loop, daemon=True,
                      name="log-flusher").start()
 
+
+
+def _fanout(queues, item):
+    """向一组 SSE 队列投递；队列满时丢最旧一条腾位（不丢客户端）。"""
+    for q in queues:
+        try:
+            q.put_nowait(item)
+        except Exception:
+            try:
+                q.get_nowait()
+                q.put_nowait(item)
+            except Exception:
+                pass
+
+
+def _snapshot_all_clients():
+    with _all_clients_lock:
+        return list(_all_clients)
+
+
+def add_all_client():
+    """登记一条覆盖全部连接的 SSE 订阅（/api/stream 不带 port_id）。"""
+    q = Queue(maxsize=_CLIENT_Q_MAX)
+    with _all_clients_lock:
+        _all_clients.append(q)
+    return q
+
+
+def remove_all_client(q):
+    with _all_clients_lock:
+        try:
+            _all_clients.remove(q)
+        except ValueError:
+            pass
 
 class BaseConnection:
     kind = "serial"  # 子类覆盖
@@ -245,33 +285,16 @@ class BaseConnection:
         ts_ms = int(time.time() * 1000)
         item = {"kind": "raw", "port": self.port_id, "ts": ts_ms, "data": text, "last": last}
         with self.clients_lock:
-            for q in self.clients:
-                try:
-                    q.put_nowait(item)
-                except Exception:
-                    # 队列满：丢最旧一条腾位再塞，保客户端在线不断流
-                    try:
-                        q.get_nowait()
-                        q.put_nowait(item)
-                    except Exception:
-                        pass
+            targets = list(self.clients)
+        _fanout(targets + _snapshot_all_clients(), item)
 
     def _emit_screen_control(self, state):
         """推全屏模式控制事件（enter/exit）。"""
         ts_ms = int(time.time() * 1000)
         item = {"kind": "screenctl", "port": self.port_id, "ts": ts_ms, "state": state}
         with self.clients_lock:
-            dead = []
-            for q in self.clients:
-                try:
-                    q.put_nowait(item)
-                except Exception:
-                    dead.append(q)
-            for q in dead:
-                try:
-                    self.clients.remove(q)
-                except Exception:
-                    pass
+            targets = list(self.clients)
+        _fanout(targets + _snapshot_all_clients(), item)
 
     def _emit_conn_state(self, state, detail=""):
         """推连接状态事件给前端（断连 overlay / 重连提示）。
@@ -281,15 +304,8 @@ class BaseConnection:
         item = {"kind": "connstate", "port": self.port_id, "ts": ts_ms,
                 "state": state, "detail": detail}
         with self.clients_lock:
-            for q in self.clients:
-                try:
-                    q.put_nowait(item)
-                except Exception:
-                    try:
-                        q.get_nowait()
-                        q.put_nowait(item)
-                    except Exception:
-                        pass
+            targets = list(self.clients)
+        _fanout(targets + _snapshot_all_clients(), item)
 
     def reconnect_now(self):
         """外部触发立即重连（前端按 R）：置 kick 事件中断当前退避等待，
@@ -459,7 +475,7 @@ class BaseConnection:
         self.send_raw(payload)
 
     def add_client(self):
-        q = Queue(maxsize=10000)
+        q = Queue(maxsize=_CLIENT_Q_MAX)
         with self.clients_lock:
             self.clients.append(q)
         return q

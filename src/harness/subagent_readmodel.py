@@ -26,6 +26,36 @@ _TAIL_BYTES = 65536        # 子代理转写尾探窗口（覆盖几十行足够
 _FACT_GATE = ('"tool_use"', '"tool_result"', 'task-notification')
 
 
+def _tail_lines(path, size):
+    """读子代理转写尾部**完整行**（至少约 _TAIL_BYTES，超长行整行读入）。
+
+    窗口起点常落在某一行中间：SubagentHandback 交付行单行几十 KB（中文三字节更过
+    64KB），起点半截行解析失败被丢掉，逆序首条 assistant 就没了——尾探判不出终局。
+    起点落在行中间时退到本行行首，把这行整条读进来。"""
+    start = max(0, size - _TAIL_BYTES)
+    try:
+        with open(path, "rb") as f:
+            if start > 0:
+                f.seek(start - 1)
+                if f.read(1) != b"\n":
+                    end = start - 1
+                    step = 65536
+                    start = 0
+                    while end > 0:
+                        lo = max(0, end - step)
+                        f.seek(lo)
+                        nl = f.read(end - lo).rfind(b"\n")
+                        if nl >= 0:
+                            start = lo + nl + 1
+                            break
+                        end = lo
+            f.seek(start)
+            buf = f.read(size - start)
+    except OSError:
+        return None
+    return buf.decode("utf-8", errors="replace").split("\n")
+
+
 def _line_chunks(path, offset):
     """从 offset 起读增量完整行（最后换行边界；半行留下次）。
 
@@ -231,14 +261,10 @@ class SubagentReadModel(object):
                     if cur.get("outcome"):
                         child_states[aid] = cur["outcome"]
                     continue
-                try:
-                    with open(path, "rb") as f:
-                        if size > _TAIL_BYTES:
-                            f.seek(size - _TAIL_BYTES)
-                        tail = f.read().decode("utf-8", errors="replace")
-                except OSError:
+                tail_lines = _tail_lines(path, size)
+                if tail_lines is None:
                     continue
-                outcome = child_outcome_from_tail(tail.split("\n"))
+                outcome = child_outcome_from_tail(tail_lines)
                 self._child[aid] = {"path": path, "size": size,
                                     "outcome": outcome}
                 child_states[aid] = outcome

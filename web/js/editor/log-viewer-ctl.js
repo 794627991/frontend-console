@@ -133,7 +133,7 @@ function onCollapseClick(conn) {
 
 /** 跳到第 N 个匹配（回车触发）。 */
 function onJumpKeyDown(conn, e) {
-  if (!e || e.key !== 'Enter') return;
+  if (!e || e.key !== 'Enter' || (e.nativeEvent && e.nativeEvent.isComposing)) return;
   e.preventDefault();
   const ls = conn.logState;
   const n = parseInt(conn.jumpInput.value, 10);
@@ -176,6 +176,7 @@ function resetLogSearch(conn) {
   ls.resultData = {}; ls.resWinStart = 0; ls.resWinEnd = 0;
   if (ls.resPending) ls.resPending.clear();
   ls.curRow = -1;
+  ls.flashRow = -1;
   ls.resRenderStart = -1; ls.resRenderEnd = -1;
   ls.resRows = []; ls.resSpacerH = 0; ls.resTop = 0; ls.searchCountText = ''; ls.searchCountHtml = '';
   ls.renderedStart = -1; ls.renderedEnd = -1;

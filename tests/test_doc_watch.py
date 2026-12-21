@@ -3015,11 +3015,11 @@ def test_a_png_named_by_a_screenshot_call_never_opens(tmp_path, via):
 
 
 def test_the_cli_blob_png_from_a_screenshot_result_never_opens(tmp_path):
-    """实锤场景：截图结果里除了「已保存: …shot_*.png」还有一行 CLI 的
+    """截图结果里除了「已保存: …shot_*.png」还有一行 CLI 的
     `[Image: source: …/tool-results/mcp-serial-console-pro-blob-….png]`（图回给模型时
-    落的那份）。以前按目录排除只挡住了 ai_browser 目录，这一份在 CLI 的项目目录下落着、
-    修改时间就在这次调用期间，被打开的就是它。现在按调用认：截图调用的返回里两条路径
-    都记作截图产物。对照：不是截图调用的返回里带同样一行，照常按候选走。"""
+    落的那份，在 CLI 的项目目录下、修改时间就在这次调用期间）。按调用认：截图调用的
+    返回里两条路径都记作截图产物，不按目录排除。对照：不是截图调用的返回里带同样
+    一行，照常按候选走。"""
     shot = _write(tmp_path / "ai_browser" / "shot_20261216_091631_758.png")
     blob = _write(tmp_path / "tool-results" / "mcp-serial-console-pro-blob-1797383791761-2zd8q7.png")
     result = "已保存: %s (53.6 KB)\n[Image: source: %s]" % (shot, blob)
@@ -3096,3 +3096,92 @@ def test_session_screenshot_call_wiring_end_to_end(tmp_path, monkeypatch):
     s._doc_watch_tool_result({"message": {"content": [
         {"type": "tool_result", "tool_use_id": "b1", "content": "ok"}]}})
     assert s._doc_watch_inst.wait_idle() and rec.paths == [doc]
+
+def test_scan_dir_skips_registered_screenshot_paths(tmp_path):
+    """_scan_dir 过滤 _shot_paths：截图产物登记之后，同回合里正常写盘触发的目录扫描
+    也不会把它开出来。截图比对照更新（不滤的话必然选中它），变异删掉过滤这行必红。"""
+    other = _write(tmp_path / "shots" / "other.png")
+    shot = _write(tmp_path / "shots" / "shot_scan.png")       # 后写、mtime 较新：未过滤时会被选中
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("s1", "mcp__serial-console-pro__browser_screenshot", {})
+    w.on_tool_result("s1", "已保存: %s" % shot)
+    assert w.wait_idle() and rec.paths == []
+    w._opened.clear()
+    w.on_tool_use("b1", "Bash", {"command": "python build.py"})
+    w.on_tool_result("b1", "")
+    assert w.wait_idle()
+    assert rec.paths == [other], rec.paths
+
+
+def test_scan_dir_filter_removed_would_open_the_shot(tmp_path):
+    """对照（变异自检）：不用过滤直接挑最该开的那个——更新的截图会被选中。"""
+    other = _write(tmp_path / "shots" / "other.png")
+    shot = _write(tmp_path / "shots" / "shot_scan.png")
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    # 走 _scan 但不登记截图身份：证明「不滤 _shot_paths 时 _scan 会给出截图并开它」
+    with w._lock:
+        w._open_best(w._scan(time.time() - 60))
+    assert w.wait_idle() and rec.paths == [shot], rec.paths
+    assert other not in rec.paths
+
+
+def test_mixed_browser_run_only_filters_image_paths(tmp_path):
+    """browser_run 混合步骤（navigate + screenshot）：截图 png 不进候选，页面文本里点名的
+    文档路径照常走。"""
+    shot = _write(tmp_path / "shots" / "mixed.png")
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("r1", "mcp__serial-console-pro__browser_run",
+                  {"steps": [{"op": "navigate", "url": "x"}, {"op": "screenshot"}]})
+    # navigate 步骤的输出点名了一个本机文档路径：不该被这一调用的截图身份一并吞掉
+    doc = _write(tmp_path / "out" / "Report.pdf")
+    w.on_tool_result("r1", "已保存: %s\\n文档在 %s" % (shot, doc))
+    assert w.wait_idle()
+    assert shot not in rec.paths, rec.paths
+    assert doc in rec.paths, rec.paths
+
+def test_screenshot_without_tool_use_id_still_filtered(tmp_path):
+    """截图调用与结果都不带 tool_use_id（旧形态 / 截断）：按到达顺序一一配对，
+    输出的 png 不打开。"""
+    shot = _write(tmp_path / "shots" / "anon.png")
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("", "mcp__serial-console-pro__browser_screenshot", {})
+    w.on_tool_result("", "已保存: %s" % shot)
+    assert w.wait_idle()
+    assert shot not in rec.paths, rec.paths
+
+
+def test_unreturned_anon_screenshot_does_not_swallow_next_round(tmp_path):
+    """无 id 截图调用未返回（截断）→ 下一回合边界清掉配对队列，之后普通无 id 写盘
+    的文档照常打开（不能让残留计数把正常结果当截图产物吞掉）。"""
+    shot = _write(tmp_path / "shots" / "ghost.png")
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("", "mcp__serial-console-pro__browser_screenshot", {})   # 结果永远没来
+    w.on_boundary()
+    doc = _write(tmp_path / "out" / "Deck.pptx")
+    w.on_tool_use("", "Bash", {"command": "python build.py"})
+    w.on_tool_result("", "已保存: %s" % doc)
+    assert w.wait_idle()
+    assert doc in rec.paths and shot not in rec.paths, rec.paths
+
+
+def test_anon_mixed_and_write_pair_in_order(tmp_path):
+    """无 id 混着 混合截图 / 普通写盘 两个调用并行：结果按到达顺序配对——混合截图的
+    png 不打开、它输出里点名的文档照常开；普通写盘结果不当截图产物。"""
+    shot = _write(tmp_path / "shots" / "mixed_anon.png")
+    doc1 = _write(tmp_path / "out" / "Report1.pdf")
+    doc2 = _write(tmp_path / "out" / "Report2.pdf")
+    rec = Recorder()
+    w = _watch(tmp_path, rec)
+    w.on_tool_use("", "mcp__serial-console-pro__browser_run",
+                  {"steps": [{"op": "navigate", "url": "x"}, {"op": "screenshot"}]})
+    w.on_tool_use("", "Bash", {"command": "python build.py"})
+    w.on_tool_result("", "已保存: %s 文档在 %s" % (shot, doc1))
+    assert w.wait_idle() and rec.paths == [doc1], rec.paths
+    w.on_tool_result("", "已保存: %s" % doc2)
+    assert w.wait_idle()
+    assert doc2 in rec.paths and shot not in rec.paths, rec.paths

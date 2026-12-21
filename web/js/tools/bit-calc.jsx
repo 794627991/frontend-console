@@ -1,7 +1,8 @@
 // 程序员计算器（React 渲染层）：位格、四进制框、运算条、表达式框、点按键盘、时间戳/历史双 sheet、文件哈希面板。
 // 状态与行为在 bitcalc-ctl.js（createBitCalc）与 bitcalc-pure.js；这里只负责把状态画出来、把事件交给控制器。
-// 对外只导出 buildBitCalcTab：单例 tab 骨架 + connections 表照旧（编辑器 tab 框架与拖放分发认这层），
-// 内容区挂在 wrap 里的一个根上，关 tab 时经 addTabDisposed 卸载这个根（ResizeObserver 等随组件卸载清掉）。
+// 对外入口是 buildBitCalcTab（单例 tab 骨架 + connections 表照旧，编辑器 tab 框架与拖放分发认这层）；
+// 另导出 BitCalcApp 与 groupsPerRow 供测试/复用。内容区挂在 wrap 里的一个根上，关 tab 时经
+// addTabDisposed 卸载这个根（ResizeObserver 等随组件卸载清掉）。
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ICO16 } from '../core/icons.js';

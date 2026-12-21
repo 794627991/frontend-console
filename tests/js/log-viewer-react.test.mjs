@@ -219,7 +219,44 @@ test('工具栏搜索：展开分栏并推进焦点序号；折叠按钮切显�
   assert.equal(st.paneShown, false, '折叠按钮收起分栏');
 });
 
-test('输入清空复位：作废在途、清空搜索状态与计数', async () => {
+test('输入清空复位：作废在途、迟到响应不再写回，清空搜索状态与计数', async () => {
+  const r = rig();
+  const oldFetch = globalThis.fetch;
+  const oldRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+  let release;   // 挂起的 log_search 响应：清空之后再放行，模拟「清空取消不了请求」
+  globalThis.fetch = (url) => {
+    if (String(url).startsWith('/api/log_search')) {
+      return new Promise((res) => { release = () => res({ json: async () => ({ ok: true, total: 2, lines: [{ row: 5 }, { row: 90 }] }) }); });
+    }
+    return r.fetch(url);
+  };
+  try {
+    await ctl.openLogInViewer(r.conn);
+    await flush();
+    r.conn.logState.searchTotal = 3;                 // 复位前日志里已有上一轮的状态
+    r.conn.logState.searchQ = '旧词';
+    r.conn.logState.resultData = { 0: { row: 1 } };
+    r.conn.searchInput.value = '第';
+    const pending = ctl.doLogSearch(r.conn);         // 在途：fetch 还没回来
+    await flush();
+    assert.ok(release, '搜索请求已发出');
+    r.conn.searchInput.value = '';
+    ctl.onSearchInput(r.conn, '');
+    r.conn.searchInput.value = '第';                  // 清空后又打了同样的词、还没回车
+    release();                                       // 迟到的响应现在回来
+    await pending;
+    await flush();
+    const st = r.conn._lvStore.get();
+    assert.equal(r.conn.logState.searchQ, '', '迟到响应没有把旧词写回');
+    assert.equal(r.conn.logState.searchTotal, 0, '结果计数仍为 0');
+    assert.equal(r.conn.logState.searching, false);
+    assert.equal(st.searchCountText, '');
+    assert.equal(st.resRows.length, 0);
+  } finally { globalThis.fetch = oldFetch; globalThis.requestAnimationFrame = oldRaf; }
+});
+
+test('搜索回车入口：onSearchEnter 用输入框的词发起搜索', async () => {
   const r = rig();
   const oldFetch = globalThis.fetch;
   globalThis.fetch = r.fetch;
@@ -227,17 +264,93 @@ test('输入清空复位：作废在途、清空搜索状态与计数', async ()
     await ctl.openLogInViewer(r.conn);
     await flush();
     r.conn.searchInput.value = '第';
+    ctl.onSearchEnter(r.conn);
+    await flush();
+    assert.equal(r.conn.logState.searchQ, '第');
+    assert.equal(r.conn.logState.searchTotal, 2);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('主视图滚动：onVlistScroll 节流合帧（连续滚动只排一拍），到点重画可视区切片', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = rig();
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = r.fetch;
+  try {
+    await ctl.openLogInViewer(r.conn);
+    await flush();
+    r.vlist.scrollTop = 500;
+    ctl.onVlistScroll(r.conn);
+    assert.ok(r.conn._scrollTimer, '排了一拍');
+    r.vlist.scrollTop = 700;
+    ctl.onVlistScroll(r.conn);
+    assert.ok(r.conn._scrollTimer, '在途时不重复排拍');
+    t.mock.timers.tick(50);
+    await flush();
+    assert.equal(r.conn._scrollTimer, null, '到点跑完清掉');
+    const st = r.conn._lvStore.get();
+    assert.ok(st.viewRows.some((x) => x.r >= 30 && x.r < 50), '按新位置重画了可视区');
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('跳转输入：Enter 越界 / 无结果给提示；合法序号改选中并滚到缩放映射位置；IME 合成态不处理', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const r = rig();
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = r.fetch;
+  try {
+    await ctl.openLogInViewer(r.conn);
+    await flush();
+    globalThis.__lvLog.banners = [];
+    r.conn.jumpInput.value = '1';
+    let prevented = 0;
+    const ent = { key: 'Enter', preventDefault() { prevented++; } };
+    ctl.onJumpKeyDown(r.conn, ent);
+    assert.match(globalThis.__lvLog.banners.at(-1), /请先搜索/);
+    assert.equal(prevented, 1);
+    r.conn.searchInput.value = '第';
     await ctl.doLogSearch(r.conn);
     await flush();
-    r.conn.searchInput.value = '';
-    ctl.onSearchInput(r.conn, '');
+    r.conn.jumpInput.value = '99';
+    ctl.onJumpKeyDown(r.conn, ent);
+    assert.match(globalThis.__lvLog.banners.at(-1), /1 - 2/);
+    // 非 Enter / IME 合成态：什么都不做，也不拦默认行为
+    const other = { key: 'a', preventDefault() { prevented++; } };
+    const before = prevented;
+    ctl.onJumpKeyDown(r.conn, other);
+    ctl.onJumpKeyDown(r.conn, { key: 'Enter', nativeEvent: { isComposing: true }, preventDefault() { prevented++; } });
+    assert.equal(prevented, before);
+    assert.equal(r.conn.logState.searchIdx, 0);
+    // 合法序号 2 → 选中第 2 条（序号 1）并滚到映射出的位置
+    r.conn.jumpInput.value = '2';
+    ctl.onJumpKeyDown(r.conn, ent);
     await flush();
-    const st = r.conn._lvStore.get();
-    assert.equal(r.conn.logState.searchQ, '');
-    assert.equal(r.conn.logState.searchTotal, 0);
-    assert.equal(st.searchCountText, '');
-    assert.equal(st.resRows.length, 0);
+    const ls = r.conn.logState;
+    assert.equal(ls.searchIdx, 1);
+    assert.equal(r.results.scrollTop, 20, '非缩放：命中 1 → scrollTop = 1 × 20');
+    assert.equal(r.conn._lvStore.get().resRows.find((x) => x.i === 1).row, 90);
   } finally { globalThis.fetch = oldFetch; }
+});
+
+test('搜索结果窗口：超限命中走缩放映射，spacer 钳到 RES_MAX_H，窗口起点按缩放序号算', () => {
+  const r = rig();
+  const ls = r.conn.logState;
+  ls.searchTotal = 600000;                         // 600000 × 20 > RES_MAX_H：缩放分支
+  ls.searchQ = 'x';
+  ls.resultData = { 300000: { row: 300000, text: 'hit300000' } };
+  r.results.clientHeight = 200;
+  const scrollTop = ctl.resHitToScroll(r.conn, 300000);
+  r.results.scrollTop = scrollTop;
+  const startHit = ctl.resScrollToHit(r.conn, scrollTop);
+  assert.ok(startHit > 299000 && startHit < 301000, '缩放映射落在目标附近');
+  ctl.renderLogResults(r.conn);
+  const st = r.conn._lvStore.get();
+  assert.equal(st.resSpacerH, 10000000, '占位钳到上限');
+  assert.equal(ls.resRenderStart, startHit - 5, '缩放模式下窗口起点 = 缩放命中 − 5');
+  assert.equal(ls.resRenderEnd, startHit + Math.ceil(200 / 20) + 10, '终点按缩放命中向后取一屏');
+  const mine = st.resRows.find((x) => x.i === 300000);
+  assert.ok(mine && /hit300000/.test(mine.html), '窗口内的命中行被渲染');
+  assert.equal(st.resTop, scrollTop, 'viewport 平移到当前 scrollTop');
 });
 
 // ---- React 组件 SSR ----

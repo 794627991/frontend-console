@@ -24,7 +24,7 @@ const tftpStore = createStore({
 
 function _secOpen(n) { try { return localStorage.getItem('tftpSec_' + n) !== '0'; } catch (e) { return true; } }
 
-async function refreshTftp() {
+async function refreshTftp(live) {
   if (_tftpPollBusy) return;   // 实测：NFS 挂起时 2s 轮询可堆 49 个排队请求
   _tftpPollBusy = true;
   // 4s 超时自断——服务器/网络盘挂死时主动放弃，别占着连接池等
@@ -34,12 +34,14 @@ async function refreshTftp() {
     const r = await fetch('/api/tftp/status', { signal: _ac.signal });
     const j = await r.json();
     if (!j.ok) return;
+    if (live && !live()) return;   // 这一拍已作废（后面又有新的一拍 / 轮询停了）：不动仓库
     _tftpRunning = j.running;
     tftpStore.set({ running: !!j.running });
     // HFS 端口显示（自定义端口后跟随）
     try {
       const hr = await fetch('/api/httpfile/status');
       const hj = await hr.json();
+      if (live && !live()) return;   // 第二个 await 期间拍已作废：后面的写仓库都不做
       if (hj.ok && !tftpStore.get().portEditing) tftpStore.set({ httpPort: hj.port });
     } catch (e) {}
     if (j.root_dir && !tftpStore.get().dirEditing) tftpStore.set({ dirPath: j.root_dir });

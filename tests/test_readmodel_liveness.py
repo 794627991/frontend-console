@@ -4,8 +4,9 @@
 用户实锤「已停止的子代理仍被算进胶囊『子代理执行中』、点胶囊还打开它」：
 停止（强杀 CLI）或进程异常退出时主 jsonl 与子转写常不再新增行，但子转写
 mtime 常落在近 120s 的新鲜窗内；缓存签名必须含 liveness + 秒数，新鲜豁免
-也要限本代。四条用例：进程死（文件不变）、新鲜窗内进程死、静默跨阈值、
-busy 翻假——都断言给出 interrupted + deadEvi=true。
+也要限本代。用例覆盖：进程死（文件不变）、新鲜窗内进程死、静默跨阈值、
+前代新鲜不被新进程复活、busy 翻假、超长交付行尾探、queue-operation 形态的
+完成通知。
 """
 import json
 import os
@@ -239,6 +240,61 @@ class TestRefreshLiveness(unittest.TestCase):
         self.assertEqual(a2.get("status"), "interrupted",
                          "busy 翻假、文件名没变：投影没重算")
         self.assertIs(a2.get("deadEvi"), True)
+
+
+    def test_long_final_line_handback_still_reaches_tail(self):
+        # 交付行（SubagentHandback）单行几十 KB：尾窗起点落在这一行中间时，
+        # 半截行解析失败被丢掉 → 逆序首条 assistant 丢了 → 尾探判不出终局。
+        # 读尾行要退到本行行首整行读入。
+        sub = os.path.join(self.projects, "p1", self.sid, "subagents")
+        os.makedirs(sub)
+        now = int(time.time() * 1000) - 30 * 60 * 1000   # 转写已静默：不走新鲜豁免
+        big = "报" * 30000        # 中文 UTF-8 三字节：一行约 90KB，超过 64KB 尾窗
+        lines = [
+            {"type": "assistant", "agentId": "agentabc12345",
+             "isSidechain": True, "timestamp": now - 1000,
+             "message": {"content": [
+                 {"type": "tool_use", "id": "hb1", "name": "SubagentHandback",
+                  "input": {"message": big}}]}},
+            {"type": "user", "agentId": "agentabc12345",
+             "isSidechain": True, "timestamp": now,
+             "message": {"content": [
+                 {"type": "tool_result", "tool_use_id": "hb1",
+                  "content": "ok"}]}},
+        ]
+        child = os.path.join(sub, "agent-agentabc12345.jsonl")
+        with open(child, "w", encoding="utf-8") as f:
+            for x in lines:
+                f.write(json.dumps(x, ensure_ascii=False) + "\n")
+        old = time.time() - 30 * 60     # 过了新鲜窗，才不会走 RUNNING 1/2 的豁免
+        os.utime(child, (old, old))
+        from src.harness.subagent_readmodel import SubagentReadModel
+        m = SubagentReadModel(self.sid, projects_root=self.projects)
+        p = m.refresh(_Sess(self.sid, True, self.started_ms))
+        a = p["agents"].get("agentabc12345")
+        self.assertIsNotNone(a)
+        self.assertEqual(a.get("status"), "done",
+                         "超长交付行被尾窗截断后丢了终局 → 完成的代理永远 running")
+
+    def test_notify_in_queue_operation_enqueue_resolves_done(self):
+        # 新版落盘形态：task-notification 落在 queue-operation(enqueue) 的 content，
+        # 不是 type=user + origin.kind。同一代理接这条通知后必须落 done。
+        path = os.path.join(self.projects, "p1", self.sid + ".jsonl")
+        with open(path, encoding="utf-8") as f:
+            lines = [json.loads(ln) for ln in f if ln.strip()]
+        xml = ("<task-notification> <task-id>agentabc12345</task-id> "
+               "<tool-use-id>toolu_1</tool-use-id> <status>completed</status> "
+               "<summary>finished</summary> </task-notification>")
+        lines.append({"type": "queue-operation", "operation": "enqueue",
+                      "timestamp": int(time.time() * 1000), "content": xml})
+        _write_jsonl(path, lines)
+        from src.harness.subagent_readmodel import SubagentReadModel
+        m = SubagentReadModel(self.sid, projects_root=self.projects)
+        p = m.refresh(_Sess(self.sid, True, self.started_ms))
+        a = p["agents"].get("agentabc12345")
+        self.assertIsNotNone(a)
+        self.assertEqual(a.get("status"), "done",
+                         "queue-operation 形态的完成通知没被认 → 完成的代理永远 running")
 
 
 if __name__ == "__main__":

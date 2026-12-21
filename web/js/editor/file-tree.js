@@ -1,5 +1,5 @@
 // 转译产物：源是同目录的 file-tree.jsx，别手改；改了源跑 node tools/web-build/build.mjs
-import { jsx, jsxs } from "react/jsx-runtime";
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { $, connections, esc, showBanner } from "../core/util.js";
@@ -62,7 +62,7 @@ function _treeInlineDirInput() {
   };
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Enter") finish(true);
+    if (e.key === "Enter" && !e.isComposing) finish(true);
     else if (e.key === "Escape") finish(false);
   });
   input.addEventListener("blur", () => finish(true));
@@ -84,7 +84,6 @@ const _TV = {
   // path -> fetch 序号（防乱序，v2 的 children 级同款）
   active: "",
   // 当前选中文件行（虚拟化后 class 态必须进数据）
-  rendered: [-1, -1],
   decos: /* @__PURE__ */ new Map(),
   // path -> {open, dirty}（编辑器联动装饰，paint 前现算）
   focus: "",
@@ -397,9 +396,6 @@ function TreeRows({ total }) {
   const ref = useRef(null);
   const ready = !!(host && total);
   const { from, to } = ready ? _tvWindow(host.scrollTop, host.clientHeight, total, _TV.tops || []) : { from: 0, to: 0 };
-  useLayoutEffect(() => {
-    if (ready) _TV.rendered = [from, to];
-  }, [ready, from, to]);
   if (!ready) {
     _tvLastWin = { from: -1, to: -1, sig: "", total: 0 };
     return null;
@@ -508,7 +504,7 @@ function InlineInputBox({ spec }) {
       onChange: (e) => setV(e.target.value),
       onKeyDown: (e) => {
         e.stopPropagation();
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !(e.nativeEvent && e.nativeEvent.isComposing)) {
           e.preventDefault();
           finish(true);
         } else if (e.key === "Escape") {
@@ -565,12 +561,24 @@ function TreePanel({ v }) {
     _tvCrumbsPaint();
   }, [v]);
   if (!total) {
-    return /* @__PURE__ */ jsx("div", { className: "tree-empty", dangerouslySetInnerHTML: {
-      __html: "点击上方「打开文件夹」选择目录，<br>或直接把文件夹拖进窗口"
-    } });
+    return /* @__PURE__ */ jsxs(Fragment, { children: [
+      /* @__PURE__ */ jsx("div", { className: "tree-empty", dangerouslySetInnerHTML: {
+        __html: "点击上方「打开文件夹」选择目录，<br>或直接把文件夹拖进窗口"
+      } }),
+      /* @__PURE__ */ jsx(InlineInput, { spec })
+    ] });
   }
   const baseH = _TV.totalH || (host ? total * _TV.ROW_H : 22 * total);
   const minH = spec ? spec.top + spec.height + 6 : 0;
+  if (spec && spec.flow) {
+    return /* @__PURE__ */ jsxs(Fragment, { children: [
+      /* @__PURE__ */ jsx(InlineInput, { spec }),
+      /* @__PURE__ */ jsx("div", { className: "tree-sizer", style: {
+        height: baseH + "px",
+        minWidth: Math.max(100, Math.round(_TV.wMax)) + "px"
+      }, children: /* @__PURE__ */ jsx(TreeRows, { total }) })
+    ] });
+  }
   return /* @__PURE__ */ jsxs("div", { className: "tree-sizer", style: {
     height: Math.max(baseH, minH) + "px",
     minWidth: Math.max(100, Math.round(_TV.wMax)) + "px"

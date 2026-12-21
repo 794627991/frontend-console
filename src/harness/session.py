@@ -698,14 +698,23 @@ class HarnessSession:
         """会话用的方案已经不在了（被用户删了）→ 回到默认方案，并告诉用户：前端出一条分割线。
         返回被换掉的旧模型名，没换是 None。两处调用：发送前的配置检查（进程活着）、
         revive_if_dead（进程不在了的闲置会话）。"""
+        _old_conn = (self.conn or "").strip()
         try:
             _swapped = _reconcile_model_with_live(self)
         except Exception:
             return None
         if _swapped:
+            try:
+                from .claude_default import active_scheme_name
+                _new_conn = active_scheme_name()
+            except Exception:
+                _new_conn = ""
+            # 分割线写「方案-模型」：回落前后的方案各是哪家都写清楚
+            _old = ("%s-%s" % (_old_conn, _swapped)) if _old_conn else _swapped
+            _new = ("%s-%s" % (_new_conn, self.model)) if _new_conn else self.model
             self.emit({"kind": "model_switched",
                        "text": "%s → %s（这个会话用的方案已被删除，"
-                               "回落默认方案）" % (_swapped, self.model)})
+                               "回落默认方案）" % (_old, _new)})
             try:
                 self.sync_meta()
             except Exception:

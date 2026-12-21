@@ -1,8 +1,8 @@
 // 侧栏（React 渲染层）：已打开列表、最近打开列表、连接弹窗、mini 图标条。
 // 两个列表由 React 画：sidebar.jsx 在连接集合/标题/active 变化时构建一份行快照放进仓库，
 // key 不变时只轻量改行数文本（同旧实现的脏检查）；行类名、data-*、内层 HTML 与旧实现一致
-// （回归用例、样式快照、行数定位都认它们）。title 属性走 React 属性（不再 esc，免得
-// & 显示成 &amp;）。连接弹窗是 index.html 里的静态节点，mini 态切 #sidebar / body 的类，这两块仍是命令式。
+// （回归用例、样式快照、行数定位都认它们）。title 属性走 React 属性：React 原样写入属性值，
+// 再 esc 会把 & 变成 &amp; 显示出来。连接弹窗是 index.html 里的静态节点，mini 态切 #sidebar / body 的类，这两块仍是命令式。
 
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -13,7 +13,7 @@ import { editorStatText, pathTail, removeConn, runTabDisposed, setDefaultTabGrou
   tabClose, tabKindSpec, takeTabBack } from '../core/tabs.js';
 import { openRecent } from '../core/file-open.js';
 import { fileIconHtml } from '../editor/file-icons.js';
-import { buildTerminal, triggerReconnect } from './terminal-core.js';
+import { buildTerminal, triggerReconnect, closeTermStreamIfIdle } from './terminal-core.js';
 import { jumpToBottom } from './history.js';
 import { buildCtxMenu } from '../core/ctx-menu.js';
 import { createStore } from '../core/store.js';
@@ -221,7 +221,6 @@ function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完
   if (conn) {
     // 各域登记的清理 + 作废这个标签页的销毁信号；要在拆 DOM 之前
     runTabDisposed(conn);
-    if (conn.sse) conn.sse.close();
     if (conn._webgl) { try { conn._webgl.dispose(); } catch(e){} }  // 释放 GPU 资源
     if (conn.term) { try { conn.term.dispose(); } catch(e){} }
     // 微批发送的 pending 定时器清理（防关闭后误发）
@@ -243,6 +242,7 @@ function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完
     conn.tab.remove();
     conn.wrap.remove();
     removeConn(conn);
+    closeTermStreamIfIdle(portId);
   }
   // 切换到第一个可用标签（复用全局 sortKeyFn）
   const remaining = Object.keys(connections).sort((a, b) => {
@@ -358,7 +358,7 @@ function _portRow(pid, conn, active) {
     nameHtml: (isDirty ? '*' : '') + esc(conn.meta.label || pid),
     descHtml: ((isEdit || isLog || isHarness || isVcs) ? descText : esc(descText)) +
               (isWeb ? '' : ' · <span class="baud" data-rows>' + rowsText + '</span>'),
-    title: conn.extPath || '',   // React 属性不走 HTML 解码，不能再 esc（否则 & 变 &amp;）
+    title: conn.extPath || '',   // React 属性原样写入文本，不能再 esc（否则 & 变 &amp; 显示出来）
     closeTitle: isLog ? '关闭' : '断开',
     // 关闭去向：log / harness 各自在 tab 注册表登记了关闭函数，编辑器族与版本
     // 面板走注册表的通用关闭（editor.js 登记）；其余类型仍走 closeConnection

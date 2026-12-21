@@ -216,7 +216,7 @@ function LogViewerApp({ conn }) {
             name: "log_search_input",
             ref: inputRef,
             onKeyDown: (e) => {
-              if (e.key === "Enter") onSearchEnter(conn);
+              if (e.key === "Enter" && !(e.nativeEvent && e.nativeEvent.isComposing)) onSearchEnter(conn);
             },
             onInput: (e) => onSearchInput(conn, e.target.value)
           }
@@ -232,7 +232,7 @@ function LogViewerApp({ conn }) {
             name: "log_search_exclude",
             ref: excludeRef,
             onKeyDown: (e) => {
-              if (e.key === "Enter") onSearchEnter(conn);
+              if (e.key === "Enter" && !(e.nativeEvent && e.nativeEvent.isComposing)) onSearchEnter(conn);
             }
           }
         ),

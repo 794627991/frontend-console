@@ -303,5 +303,3 @@ def test_break_shortcut_and_toolbar_wiring():
     assert re.search(r'<button class="lv-btn term-tb-break" title="[^"]*BREAK[^"]*">BREAK</button>', src)
     assert "tb.brk.onclick = () => termSendBreak(portId);" in src
     assert re.search(r"fetch\('/api/break', \{method:'POST'", src)
-    # connectSSE 的函数头单独一行（这批改动曾把它并到第一条语句上）
-    assert "function connectSSE(portId, conn) {\n  conn.sse = new EventSource(" in src

@@ -146,7 +146,7 @@ test('capsuleView：状态词的每一种；压缩只认本会话', async () => 
 });
 
 test('capsuleView：胶囊不画耗时（用户令「这个时间已经不准了……只显示基础状态即可，计时不要了」）——什么时候都没有 dur', async () => {
-  for (const [label, over] of [['回合在跑', { busy: true, actStart: 4000 }], ['子代理在跑', { agents: { a: AG({ t0: 3000 }) } }],
+  for (const [label, over] of [['回合在跑', { busy: true }], ['子代理在跑', { agents: { a: AG({ t0: 3000 }) } }],
     ['后台命令在跑', { sessions: [{ sid: 's1', bg_shells: [{ t0: 4500 }, { t0: 4200 }] }] }], ['空着', {}]]) {
     const v = M.capsuleView(INP(over), NOW);
     assert.equal('dur' in v, false, label + '：视图模型不再产出 dur');

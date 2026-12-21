@@ -1,7 +1,8 @@
 // 日志查看器（React 渲染层）：工具栏、主虚拟列表、查找分栏（搜索结果虚拟列表）、状态条、拖拽遮罩。
 // 状态与行为在 log-viewer-ctl.js（控制器）与 log-viewer-pure.js（纯函数）；这里只负责按仓库快照画出来、
-// 把事件交给控制器。对外仍导出 buildLogViewer / closeLogViewer（tab 骨架、connections 表照旧），
-// 内容区挂在 wrap 里的 React 根上，关 tab 时经 addTabDisposed 卸载这个根。
+// 把事件交给控制器。对外入口是 buildLogViewer / closeLogViewer（tab 骨架、connections 表照旧），
+// 另导出 LogViewerApp 供组件测试；内容区挂在 wrap 里的 React 根上，关 tab 时经 addTabDisposed
+// 卸载这个根。
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ICO16 } from '../core/icons.js';
@@ -221,12 +222,12 @@ export function LogViewerApp({ conn }) {
         <div className="log-search-head">
           <input type="text" className="log-search-input" placeholder="查找关键字…（回车搜索，再按回车跳下一个）"
                  autoComplete="off" name="log_search_input" ref={inputRef}
-                 onKeyDown={(e) => { if (e.key === 'Enter') onSearchEnter(conn); }}
+                 onKeyDown={(e) => { if (e.key === 'Enter' && !(e.nativeEvent && e.nativeEvent.isComposing)) onSearchEnter(conn); }}
                  onInput={(e) => onSearchInput(conn, e.target.value)} />
           <input type="text" className="log-search-exclude" placeholder="排除（多个用 | 分隔，支持正则）"
                  title="命中行含任一排除模式则剔除。多个用 | 分隔，支持正则。例：bsp.err | timeout"
                  autoComplete="off" name="log_search_exclude" ref={excludeRef}
-                 onKeyDown={(e) => { if (e.key === 'Enter') onSearchEnter(conn); }} />
+                 onKeyDown={(e) => { if (e.key === 'Enter' && !(e.nativeEvent && e.nativeEvent.isComposing)) onSearchEnter(conn); }} />
           <button className="btn ghost log-search-btn" onClick={() => doLogSearch(conn)}>查找全部</button>
           <span className="log-search-count" dangerouslySetInnerHTML={{ __html: state.searchCountHtml }}></span>
           <span className="log-jump-goto">

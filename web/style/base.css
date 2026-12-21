@@ -2567,7 +2567,7 @@ html[data-perf] *, html[data-perf] *::before, html[data-perf] *::after {
 .bl-foot { padding: 5px 10px; border-top: 1px solid var(--border);
   font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
 
-/* ---- 下载中心（用户令，web/js/downloads.js）----
+/* ---- 下载中心（用户令，web/js/net/downloads.js）----
    顶栏「下载」钮上的进行中角标 + 与「日志流」同一类的浮层面板 */
 /* 用户令：下载入口在网页标签页工具栏（[data-web="dl"]），
    顶栏不再放下载钮。角标样式对两个入口通用。 */

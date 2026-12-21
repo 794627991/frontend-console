@@ -62,13 +62,16 @@ function TftpPanel({ store, ctl }) {
       el.select();
     }
   }, [st.dirEditing]);
+  const composing = (ev) => !!(ev && ev.nativeEvent && ev.nativeEvent.isComposing);
   const onPortKey = (ev) => {
     ev.stopPropagation();
+    if (composing(ev)) return;
     if (ev.key === "Enter") ctl.finishPortEdit(true, ev.target.value);
     else if (ev.key === "Escape") ctl.finishPortEdit(false, ev.target.value);
   };
   const onDirKey = (ev) => {
     ev.stopPropagation();
+    if (composing(ev)) return;
     if (ev.key === "Enter") ctl.finishDirEdit(true, ev.target.value);
     else if (ev.key === "Escape") ctl.finishDirEdit(false, ev.target.value);
   };

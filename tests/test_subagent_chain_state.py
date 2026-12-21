@@ -355,7 +355,7 @@ const _HG = { tidMap: c.tidMap || {}, aidKey: c.aidKey || {} };
 // 循环体现在自带 `const _sAt0 = ...` 与 `const loc = _hgRegToLocal(...)`，
 // 模板不再重复声明（否则 SyntaxError: Identifier 'loc' has already been declared）
 const fn = new Function('_HG', 'k', 'jAg', 'live', 'sendBy', '_sendAtFor',
-  'agents', '_hgRegToLocal', '_regLiveOf', '_regFence', '_regCid', 'sid',
+  'agents', '_hgRegToLocal', '_regLiveOf', '_regFence', '_regCid', 'sid', '_roundFor',
   helpers + `
   const modelBy = {};
   ${loop}
@@ -364,7 +364,7 @@ const sendBy = c.sendBy || {};
 const _sendAtFor = (k2, e) => sendBy[(e && e.agentId) || k2] || 0;
 const out = fn(_HG, c.key, c.proj, c.live, sendBy, _sendAtFor, {},
   (e, sid2, sAt) => Object.assign({}, e, c.loc0), () => c.__lv || null,
-  () => false, (k2) => k2, 'S');
+  () => false, (k2) => k2, 'S', () => 0);
 console.log(JSON.stringify(out));
 """
         S = T + 100000
@@ -395,6 +395,105 @@ console.log(JSON.stringify(out));
                         "保险② 在 tid 键下失效 → 本地终态被翻回运行中")
 
 
+class TestSyncRoundsCarry(unittest.TestCase):
+    """续派轮次回填（审计 P2-1）：投影还没追上时 Sync 不能把 live 档的续派轮次写回 1，
+    否则下一次 Sync 轮次栅栏失效、上一轮 deadEvi 旧死证把刚续派的新轮判死。
+
+    从 registry.js 抽真实 `_regInterruptedStale` / `_hgRegToLocal` / `_regFence` /
+    `_roundFor` 与 Sync 主路循环体，连续跑两次 Sync（第二次用第一次的产物作 live）。
+    """
+
+    _SCRIPT = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const a0 = src.indexOf('var _REG_STALE_MS');
+const a1 = src.indexOf('function _hgAg(', a0);
+if (a0 < 0 || a1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
+const staleAndLocal = src.slice(a0, a1);
+const f0 = src.indexOf('function _regFence(');
+const f1 = src.indexOf('async function _hgRegSync(', f0);
+if (f0 < 0 || f1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
+const helpers = src.slice(f0, f1);
+const r0 = src.indexOf('const _roundFor = (k) => {');
+const r1 = src.indexOf('const agents = {};', r0);
+if (r0 < 0 || r1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
+const roundForSrc = src.slice(r0, r1);
+const b0 = src.indexOf('const _sAt0 = _sendAtFor(k, jAg[k]);');
+const b1 = src.indexOf('agents[k] = loc;', b0);
+if (b0 < 0 || b1 < 0) { console.log('EXTRACT_FAIL'); process.exit(0); }
+const loop = src.slice(b0, b1 + 'agents[k] = loc;'.length);
+const c = JSON.parse(process.argv[2]);
+const _HG = { tidMap: c.tidMap || {}, aidKey: c.aidKey || {} };
+const fn = new Function('_HG', 'k', 'jAg', 'live', 'sendBy', '_sendAtFor', 'agents', 'sid',
+  'modelBy', 'Date',
+  staleAndLocal + helpers + roundForSrc + `
+  ${loop}
+  return loc;`);
+const sendBy = c.sendBy || {};
+const _sendAtFor = (k2, e) => sendBy[(e && e.agentId) || k2] || 0;
+const runOnce = (live) => fn({ now: () => c.now }, c.key, c.proj, live, sendBy, _sendAtFor,
+  {}, 'S', {}, { now: () => c.now });
+const first = runOnce(c.live);
+const second = runOnce({ [c.key]: first });
+console.log(JSON.stringify({ first: first, second: second }));
+"""
+    def _case(self):
+        S = T + 100000
+        NOW = 1793169000000
+        return {
+            "key": "A",
+            "tidMap": {},
+            "proj": {"A": {"status": "interrupted", "deadEvi": True, "rounds": 1,
+                           "lastActive": NOW - 60000, "t0": NOW - 90000,
+                           "agentId": "A"}},
+            "live": {"A": {"taskId": "A", "agentId": "A", "done": False,
+                           "rounds": 2, "sendAt": S, "t0": NOW - 90000}},
+            "sendBy": {"A": S},
+            "now": NOW,
+        }
+
+    def test_two_syncs_keep_resumed_rounds_and_do_not_kill_new_round(self):
+        got = _node_eval(self._SCRIPT, "web/js/harness/registry.js", self._case())
+        self.assertFalse(got["first"]["done"],
+                         "第一次 Sync（投影 rounds=1 < 本地续派 rounds=2）就落定了")
+        self.assertEqual(got["first"]["rounds"], 2,
+                         "第一次 Sync 把 live 的续派轮次写回 1 → 下次 Sync 栅栏失效")
+        self.assertFalse(got["second"]["done"],
+                         "第二次 Sync（投影仍未追上）把刚续派的新轮判死")
+        self.assertEqual(got["second"]["rounds"], 2)
+
+    def test_mutant_without_rounds_carry_kills_new_round(self):
+        """变异对照：去掉轮次回填，第二次 Sync 就会落定——证明上面断言钉的是这条回填。"""
+        bad = self._SCRIPT
+        import os as _os
+        # 在 .temp 里拷一份去掉回填的 registry.js，指向它跑同一个脚本
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        tmpdir = os.path.join(root, ".temp")
+        os.makedirs(tmpdir, exist_ok=True)
+        with open(os.path.join(root, "web/js/harness/registry.js"), encoding="utf-8") as f:
+            src = f.read()
+        line = "        loc.rounds = Math.max(Number(loc.rounds) || 1, _lvRound);\n"
+        self.assertIn(line, src)
+        mutated = src.replace(line, "")
+        import uuid
+        p = os.path.join(tmpdir, "mut_registry_%s.js" % uuid.uuid4().hex)
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(mutated)
+            r = subprocess.run([NODE, "-e", bad, p, json.dumps(self._case())],
+                               capture_output=True, text=True, timeout=60,
+                               encoding="utf-8", errors="replace")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = json.loads((r.stdout or "").strip().splitlines()[-1])
+            self.assertTrue(got["second"]["done"],
+                            "变异体去掉回填后第二次 Sync 仍未落定——对照失效")
+        finally:
+            try:
+                _os.remove(p)
+            except OSError:
+                pass
+
+
 class TestInterruptedStale(unittest.TestCase):
     """a125（用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）。
 
@@ -418,7 +517,7 @@ const fn = new Function('Date', src.slice(i, j) +
   '; return _regInterruptedStale;')({ now: () => Date.now() });
 const cases = JSON.parse(process.argv[2]);
 const out = {};
-for (const n in cases) { const c = cases[n]; out[n] = (c && c.e !== undefined) ? fn(c.e, c.sAt) : fn(c); }
+for (const n in cases) { const c = cases[n]; out[n] = (c && c.e !== undefined) ? fn(c.e, c.sAt, c.lr) : fn(c); }
 console.log(JSON.stringify(out));
 """
         now = 1793169000000
@@ -470,6 +569,19 @@ console.log(JSON.stringify(out));
                                               "lastActive": now - 10000,
                                               "t0": now - 60000},
                                         "sAt": now - 30000},
+            # 真实时序（续派后本轮判死）：lastActive/doneAt 是续派行的服务端 ts，
+            # 必然早于前端收到帧的 sendAt（sAt）；轮次已到本轮（rounds=2）→ 必须落定，
+            # 不能被 t < sAt 永久挡住
+            "dead_new_round_real_timeline": {
+                "e": {"status": "interrupted", "deadEvi": True, "rounds": 2,
+                      "lastActive": now - 40000, "t0": now - 90000,
+                      "doneAt": now - 40000},
+                "sAt": now - 30000, "lr": 2},
+            # 轮次没追上（投影还是上一轮 rounds=1，本地已续派到第 2 轮）→ 不落定
+            "dead_prev_round_by_rounds": {
+                "e": {"status": "interrupted", "deadEvi": True, "rounds": 1,
+                      "lastActive": now - 40000, "t0": now - 90000},
+                "sAt": now - 30000, "lr": 2},
         }
         got = _node_eval(script, "web/js/harness/registry.js", cases)
         self.assertTrue(got["dead_52h"], "52h 死代理未判失联 → 胶囊永久假运行")
@@ -494,6 +606,10 @@ console.log(JSON.stringify(out));
                         "无栅栏且有死证却不落定 → 已停止的子代理仍被算运行中")
         self.assertTrue(got["dead_new_round_with_sat"],
                         "续派后本轮死证（lastActive 晚于栅栏）被栅栏卡住不落定 → 续派后死掉的代理永久显示运行中")
+        self.assertTrue(got["dead_new_round_real_timeline"],
+                        "真实时序下续派后本轮被判死（lastActive 早于 sAt、轮次已到）却被时间栅栏挡住 → 续派后死掉的代理永久显示运行中")
+        self.assertFalse(got["dead_prev_round_by_rounds"],
+                         "续派后上一轮（rounds 没追上）的死证把新轮判死")
 
     def test_reg_to_local_uses_gate(self):
         """Sync 侧必须走同一闸，不能 `status !== 'running'` 无条件落 done。"""
@@ -608,8 +724,10 @@ console.log(JSON.stringify(out));
         # 主路必须真的把 sAt 传进去
         reg = open(os.path.join(ROOT, "web/js/harness/registry.js"),
                    encoding="utf-8").read()
-        self.assertIn("_hgRegToLocal(jAg[k], sid, _sAt0)", reg,
-                      "Sync 主路未把 sendAt 传给判据")
+        self.assertIn("_hgRegToLocal(jAg[k], sid, _sAt0, _lvRound)", reg,
+                      "Sync 主路未把 sendAt/轮次传给判据")
+        self.assertIn("_lvRound = _roundFor(k)", reg,
+                      "Sync 主路未取本地续派轮次")
 
 
     def test_sparse_pending_finds_send_at(self):

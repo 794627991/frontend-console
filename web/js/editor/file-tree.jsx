@@ -69,7 +69,7 @@ function _treeInlineDirInput() {
   };
   input.addEventListener('keydown', e => {
     e.stopPropagation();
-    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Enter' && !e.isComposing) finish(true);
     else if (e.key === 'Escape') finish(false);
   });
   input.addEventListener('blur', () => finish(true));
@@ -86,7 +86,6 @@ const _TV = {
   idxLower: new Map(),  // path.toLowerCase() -> 真实 path（大小写兜底 O(1)）
   seq: new Map(),       // path -> fetch 序号（防乱序，v2 的 children 级同款）
   active: '',           // 当前选中文件行（虚拟化后 class 态必须进数据）
-  rendered: [-1, -1],
   decos: new Map(),     // path -> {open, dirty}（编辑器联动装饰，paint 前现算）
   focus: '',            // 预留：键盘导航焦点行
   wMax: 0,              // 全树最宽行估算（rebuild 算一次；别改回 paint 每帧
@@ -438,8 +437,7 @@ function _tvScrollToPath(path) {
 }
 
 // 重绘入口：数据已经改好了，让 React 重画。内联编辑中不冲掉 input
-// （否则 editing 锁死）；空态提示是 refreshTree 塞进 host 的兄弟节点，
-// 有行时统一拔除（所有渲染路径必经此处）。
+// （否则 editing 锁死）。
 function _tvPaint() {
   const host = $('treeRoots');
   if (!host) return;
@@ -467,9 +465,6 @@ function TreeRows({ total }) {
   const ref = useRef(null);
   const ready = !!(host && total);
   const { from, to } = ready ? _tvWindow(host.scrollTop, host.clientHeight, total, _TV.tops || []) : { from: 0, to: 0 };
-  useLayoutEffect(() => {
-    if (ready) _TV.rendered = [from, to];
-  }, [ready, from, to]);
   if (!ready) { _tvLastWin = { from: -1, to: -1, sig: '', total: 0 }; return null; }
   // 行内容签名：active / open / 装饰变化要重画；只靠 from/to 判重不够（active 变更不改窗口）
   let sig = from + ':' + to + '|' + _TV.active + '|' + (_TV.decos.size || 0);
@@ -557,7 +552,7 @@ function InlineInputBox({ spec }) {
            onChange={(e) => setV(e.target.value)}
            onKeyDown={(e) => {
              e.stopPropagation();
-             if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+             if (e.key === 'Enter' && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); finish(true); }
              else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
            }}
            onBlur={() => finish(false)}
@@ -594,12 +589,34 @@ function TreePanel({ v }) {
   // 重绘后同步面包屑（命令式覆盖层，操作 #treeCrumbs）
   useLayoutEffect(() => { _tvCrumbsPaint(); }, [v]);
   if (!total) {
-    return <div className="tree-empty" dangerouslySetInnerHTML={{
-      __html: '点击上方「打开文件夹」选择目录，<br>或直接把文件夹拖进窗口' }} />;
+    // 空树也要把内联输入框挂出来：新建文件/文件夹的兜底路径在空树上开输入框，
+    // 不渲染的话输入框不可见、dataset.editing 又卡着 treeInlineInput 永久锁死
+    return (
+      <>
+        <div className="tree-empty" dangerouslySetInnerHTML={{
+          __html: '点击上方「打开文件夹」选择目录，<br>或直接把文件夹拖进窗口' }} />
+        <InlineInput spec={spec} />
+      </>
+    );
   }
   const baseH = _TV.totalH || (host ? total * _TV.ROW_H : 22 * total);
   // 新建在末行下方时输入框落在统计高度之外：把 sizer 撑高一拍，防它落到可视区外
   const minH = spec ? spec.top + spec.height + 6 : 0;
+  // 兜底的流式输入（树顶）：行全是绝对定位，sizer 里的输入框压不到它们上面——
+  // 把输入框放在 sizer 之前独立成行，真正的流式占位把整棵树往下挤开
+  if (spec && spec.flow) {
+    return (
+      <>
+        <InlineInput spec={spec} />
+        <div className="tree-sizer" style={{
+          height: baseH + 'px',
+          minWidth: Math.max(100, Math.round(_TV.wMax)) + 'px',
+        }}>
+          <TreeRows total={total} />
+        </div>
+      </>
+    );
+  }
   return (
     <div className="tree-sizer" style={{
       height: Math.max(baseH, minH) + 'px',

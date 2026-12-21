@@ -19,7 +19,7 @@ document.addEventListener('visibilitychange', () => {
 });
 document.documentElement.toggleAttribute('data-document-hidden', document.hidden);
 
-let connections = {};   // port_id -> conn（含 term/fit/search/xtermWrap/sse 等）
+let connections = {};   // port_id -> conn（含 term/fit/search/xtermWrap 等）
 let activePortId = null;
 
 let aiSse = null;

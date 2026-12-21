@@ -18,7 +18,7 @@
   "harness_v4_stream": 266
  },
  "src/harness/subagent_projection.py": {
-  "project": 321
+  "project": 319
  },
  "src/harness/transcript.py": {
   "transcript_for": 489,
@@ -113,6 +113,6 @@
   "_stRenderTermKeysPane": 263
  },
  "web/js/term/terminal-core.js": {
-  "buildTerminal": 378
+  "buildTerminal": 377
  }
 }

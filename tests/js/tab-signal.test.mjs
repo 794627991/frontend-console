@@ -287,6 +287,7 @@ function closeChain(what, portId, mutate) {
     tabClose: (pid) => { passed.tabClose.push(pid); }, treeDecoRefresh: noop,
     _HG: {}, V4Main: {}, _hgModalReg: undefined,
     _subReset: noop, _hgPanelMode: noop, composerClose: () => { order.push('composerClose'); },
+    closeTermStreamIfIdle: (pid) => { passed.termIdle = (passed.termIdle || []).concat(pid); },
   });
   vm.runInContext(fn, r.ctx);
   return { r, conn, conns, calls, order, cleared, passed, close: () => r.ctx[name](byConn ? conn : portId) };
@@ -304,6 +305,7 @@ for (const [what, portId] of [['编辑器族', 'edit:a'], ['日志查看器', 'l
     assert.equal(w.r.signal(w.conn).aborted, true, '关完：信号已作废');
     assert.deepEqual(w.calls, ['tab.remove', 'wrap.remove'], '标签头与面板各拆一次');
     assert.equal(portId in w.conns, false, '出册了');
+    if (what === '终端与面板') assert.deepEqual(w.passed.termIdle, [portId], '关了终端连接告诉共用流（最后一条才关流）');
     assert.equal(w.r.errors.length, 0);
   });
 

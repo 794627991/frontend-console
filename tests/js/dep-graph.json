@@ -37,7 +37,7 @@
    "term": 1
   },
   "net": {
-   "core": 23,
+   "core": 24,
    "harness": 1,
    "term": 2
   },
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 24,
+  "js/core/guard.js": 25,
   "js/core/icons.js": 49,
   "js/core/poll.js": 4,
   "js/core/raf.js": 17,
@@ -420,7 +420,7 @@
   "js/main.js": 74,
   "js/net/downloads-panel.js": 1,
   "js/net/downloads-pure.js": 0,
-  "js/net/downloads.js": 7,
+  "js/net/downloads.js": 8,
   "js/net/proxy-panel.js": 4,
   "js/net/proxy-usage.js": 2,
   "js/net/tftp-ctl.js": 7,
@@ -4658,6 +4658,9 @@
     "DL"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/core/poll.js": [
      "poller"
     ],
@@ -5339,6 +5342,7 @@
     ],
     "js/term/terminal-core.js": [
      "buildTerminal",
+     "closeTermStreamIfIdle",
      "triggerReconnect"
     ]
    }
@@ -5348,6 +5352,7 @@
     "addTermInit",
     "addTermKeyHook",
     "buildTerminal",
+    "closeTermStreamIfIdle",
     "runTermInit",
     "runTermKeyHooks",
     "termSendRaw",

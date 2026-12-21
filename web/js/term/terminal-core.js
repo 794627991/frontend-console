@@ -162,7 +162,6 @@ function buildTerminal(portId, meta) {
     meta, tab, wrap,
     xtermWrap: wrap.querySelector(`[data-xterm="${portId}"]`),
     term: null, fit: null, search: null,
-    sse: null,
     paused: false,
     autoScroll: true,
     pendingRaw: '',   // 历史加载期间缓冲的实时 raw，loadBuffer 完成后 flush
@@ -694,33 +693,61 @@ function termSendBreak(portId) {
     .catch((e) => showBanner('BREAK 发送失败：' + e, 6000, true));
 }
 
-function connectSSE(portId, conn) {
-  conn.sse = new EventSource('/api/stream?port_id=' + encodeURIComponent(portId));
-  conn.sse.onmessage = (e) => {
+// 全部终端共用一条 SSE（/api/stream 不带 port_id，后端合流、帧里带 item.port 再分发）。
+// 每条终端 / 每条 SSH 各开一条 EventSource 会撞浏览器同源 HTTP/1.1 的 6 连接上限：
+// 开 4 个 SSH 时 4 条终端流 + 全局 AI 流 + harness 流就把额度占满，所有新请求静默排队，
+// 全部 SSH 一起失联——用户实锤「开启 4 个，所有 ssh 都无法使用了」。这一条流连上后
+// 永不按连接数增长，连接数不再受限。
+let _termES = null;
+let _termESRetry = null;
+const _termStreamPorts = new Set();   // 还开着的终端连接（关闭最后一条时才关流）
+function dispatchStreamItem(item) {
+  if (!item || typeof item !== 'object') return;
+  const pid = item.port;
+  const conn = pid ? connections[pid] : null;
+  if (!conn) return;
+  if (item.kind === 'raw') { appendRaw(pid, item.data); return; }
+  if (item.kind === 'screenctl') {
+    if (item.state === 'exit') exitScreen(pid, conn);
+    else if (item.state === 'enter') enterScreen(pid, conn);
+    return;
+  }
+  if (item.kind === 'connstate') handleConnState(pid, conn, item);
+}
+function ensureTermStream() {
+  if (_termES) return _termES;
+  if (_termESRetry) { clearTimeout(_termESRetry); _termESRetry = null; }
+  const es = new EventSource('/api/stream');
+  _termES = es;
+  es.onmessage = (e) => {
     try {
       const item = JSON.parse(e.data);
-      if (item.kind === 'raw') {
-        appendRaw(portId, item.data);
-        return;
-      }
-      if (item.kind === 'screenctl') {
-        if (item.state === 'exit') exitScreen(portId, conn);
-        else if (item.state === 'enter') enterScreen(portId, conn);
-        return;
-      }
-      if (item.kind === 'connstate') {
-        handleConnState(portId, conn, item);
-        return;
-      }
+      if (item && item.type === 'hello') return;
+      dispatchStreamItem(item);
     } catch(err) {}
   };
-  conn.sse.onerror = () => {
-    conn.sse.close();
-    // 重连必须验「身份」而非仅键存在——错误后 2s 窗口内关 tab 再
-    // 重开同 portId（串口快速重连常态）时，旧 conn 会在此被复活挂上第二条
-    // SSE：旧 conn 图被永久钉住 + onmessage 找到新 conn → 终端收到双份数据。
-    setTimeout(() => { if (connections[portId] === conn) connectSSE(portId, conn); }, 2000);
+  es.onerror = () => {
+    es.close();
+    if (_termES !== es) return;
+    _termES = null;
+    if (!_termStreamPorts.size) return;   // 没终端了：不再重连
+    if (_termESRetry) clearTimeout(_termESRetry);
+    _termESRetry = setTimeout(() => { _termESRetry = null; if (_termStreamPorts.size) ensureTermStream(); }, 2000);
   };
+  return es;
+}
+// 一个终端连接关掉了：全部终端都关了才关掉共用流（有别的 tab 类型不算终端）
+function closeTermStreamIfIdle(portId) {
+  _termStreamPorts.delete(portId);
+  if (_termStreamPorts.size) return;
+  if (_termESRetry) { clearTimeout(_termESRetry); _termESRetry = null; }
+  if (_termES) { try { _termES.close(); } catch (_) {} _termES = null; }
+}
+// 每个终端建好时调一次：登记进共用流（流只建一条，按帧里的 port 分发）
+function connectSSE(portId, conn) {
+  void conn;
+  _termStreamPorts.add(portId);
+  ensureTermStream();
 }
 
 // ---- 断连状态处理：down=盖 overlay；retrying=保持盖着显示自动重连节奏；up=撤掉 ----
@@ -764,4 +791,4 @@ function triggerReconnect(portId, conn) {
 // ============================================================
 
 // 终端扩展点：search.js 登记搜索分栏 / 粘贴 / 右键菜单的接线
-export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks };
+export { buildTerminal, termSendRaw, triggerReconnect, addTermInit, addTermKeyHook, runTermInit, runTermKeyHooks, closeTermStreamIfIdle };

@@ -767,7 +767,8 @@ test('接线守卫：提示语、回填、出口这些在假 DOM 里跑不到的
   assert.match(CTL, /const onInput = \(e\) => \{\n    if \(composing\(e\)\) return;/);
   assert.match(CTL, /if \(st\(\)\.kpMode === 'hex'\) \{ hexAfterInput\(\); return; \}/);
   // 原生 rAF 退役：一帧合帧走 core/raf.js 的 rafSlot
-  assert.ok(!/requestAnimationFrame/.test(CTL + SRC_JSX + 'web/js/tools/bit-calc-hash.js'), '不许再用原生 rAF');
+  const hashSrc = read('web/js/tools/bit-calc-hash.js');
+  assert.ok(!/requestAnimationFrame/.test(CTL + SRC_JSX + hashSrc), '不许再用原生 rAF');
 });
 
 test('提示语里的例子照着敲得出来（文案不许许诺做不到的事）', () => {

@@ -31,7 +31,7 @@ import {
 } from "../core/tabs.js";
 import { openRecent } from "../core/file-open.js";
 import { fileIconHtml } from "../editor/file-icons.js";
-import { buildTerminal, triggerReconnect } from "./terminal-core.js";
+import { buildTerminal, triggerReconnect, closeTermStreamIfIdle } from "./terminal-core.js";
 import { jumpToBottom } from "./history.js";
 import { buildCtxMenu } from "../core/ctx-menu.js";
 import { createStore } from "../core/store.js";
@@ -243,7 +243,6 @@ function closeConnection(portId) {
   const conn = connections[portId];
   if (conn) {
     runTabDisposed(conn);
-    if (conn.sse) conn.sse.close();
     if (conn._webgl) {
       try {
         conn._webgl.dispose();
@@ -291,6 +290,7 @@ function closeConnection(portId) {
     conn.tab.remove();
     conn.wrap.remove();
     removeConn(conn);
+    closeTermStreamIfIdle(portId);
   }
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
@@ -378,7 +378,7 @@ function _portRow(pid, conn, active) {
     nameHtml: (isDirty ? "*" : "") + esc(conn.meta.label || pid),
     descHtml: (isEdit || isLog || isHarness || isVcs ? descText : esc(descText)) + (isWeb ? "" : ' · <span class="baud" data-rows>' + rowsText + "</span>"),
     title: conn.extPath || "",
-    // React 属性不走 HTML 解码，不能再 esc（否则 & 变 &amp;）
+    // React 属性原样写入文本，不能再 esc（否则 & 变 &amp; 显示出来）
     closeTitle: isLog ? "关闭" : "断开",
     // 关闭去向：log / harness 各自在 tab 注册表登记了关闭函数，编辑器族与版本
     // 面板走注册表的通用关闭（editor.js 登记）；其余类型仍走 closeConnection

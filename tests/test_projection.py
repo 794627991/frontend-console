@@ -472,11 +472,179 @@ def test_api_error_synthetic_tail_is_err_not_done():
         raise AssertionError("对照未翻红：无标志的合成行也被记成出错，判据不是标志")
 
 
+def notify_queue(tid, task_id, status, summary="", ts="2026-10-19T08:05:00Z"):
+    xml = ("<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>%s</tool-use-id>\n"
+           "<status>%s</status>\n<summary>%s</summary>\n</task-notification>"
+           % (task_id, tid, status, summary))
+    return json.dumps({"type": "queue-operation", "operation": "enqueue",
+                       "timestamp": ts, "sessionId": "s",
+                       "content": xml}, ensure_ascii=False)
+
+
+def notify_attachment(tid, task_id, status, summary="", ts="2026-10-19T08:05:00Z"):
+    xml = ("<task-notification>\n<task-id>%s</task-id>\n<tool-use-id>%s</tool-use-id>\n"
+           "<status>%s</status>\n<summary>%s</summary>\n</task-notification>"
+           % (task_id, tid, status, summary))
+    return json.dumps({"type": "attachment", "timestamp": ts,
+                       "attachment": {"type": "queued_command", "prompt": xml}},
+                      ensure_ascii=False)
+
+
+def test_notify_queue_and_attachment_shapes():
+    """task-notification 的两种新落盘形态也要认：queue-operation(enqueue) 与
+    attachment(queued_command)——只认老的 user+origin.kind 会让完成通知整个
+    消失、代理永远停在 running。"""
+    base = [
+        asst("tN", "Task", {"subagent_type": "Explore", "description": "新形态",
+                            "run_in_background": True}),
+        res("tN", "agentId: exp_new_0001 started"),
+    ]
+    f_old = collect_main_facts(base)
+    ok("新形态-前提：没有通知时保持 running",
+       project(f_old, liveness=LV)["agents"]["exp_new_0001"]["status"]
+       == "running")
+    a_q = project(collect_main_facts(base + [notify_queue(
+        "tN", "exp_new_0001", "completed", "完成")]),
+        liveness=LV)["agents"]["exp_new_0001"]
+    ok("queue-operation形态定终态",
+       a_q["status"] == "done" and a_q["brief"] == "完成", a_q)
+    a_a = project(collect_main_facts(base + [notify_attachment(
+        "tN", "exp_new_0001", "failed", "失败")]),
+        liveness=LV)["agents"]["exp_new_0001"]
+    ok("attachment形态定终态",
+       a_a["status"] == "err" and a_a["brief"] == "失败", a_a)
+    # 对照：没认的旧形态还能兜住（现状回归）
+    a_o = project(collect_main_facts(base + [notify_xml(
+        "tN", "exp_new_0001", "completed", "老形态")]),
+        liveness=LV)["agents"]["exp_new_0001"]
+    ok("老形态照旧定终态", a_o["status"] == "done", a_o)
+    # 变异对照：把 queue/attachment 分支改回不认，同一输入必须停在 running
+    # ——证明上面的 done 确实是新分支认出来的，不是别的链路凑巧
+    import inspect
+    from src.harness import subagent_projection as SP
+    src_mut = inspect.getsource(SP.collect_main_facts)
+    ns = {}
+    exec(compile(src_mut.replace('o.get("operation") == "enqueue"', 'False')
+                 .replace('att.get("type") == "queued_command"', 'False'),
+                 "<mut>", "exec"), {**SP.__dict__}, ns)
+    fm = ns["collect_main_facts"](base + [notify_queue(
+        "tN", "exp_new_0001", "completed", "完成")])
+    am = project(fm, liveness=LV)["agents"]["exp_new_0001"]
+    ok("变异对照：去掉queue识别就停在running",
+       am["status"] == "running", am)
+
+
+def test_proc_started_gen_boundary():
+    """本代判据 _gen 的 1 秒容差：jsonl 时间戳整秒落在进程启动同一秒中段时，
+    仍算本代（真在跑的不被误判停止）；明显早于启动的前代派发算前代。"""
+    lines = [
+        asst("tP", "Task", {"subagent_type": "Explore", "description": "代次",
+                            "run_in_background": True},
+             ts="2026-10-19T08:00:00Z"),
+        res("tP", "agentId: exp_gen_0001 started"),
+    ]
+    t0 = _ts_ms("2026-10-19T08:00:00Z")
+    f = collect_main_facts(lines)
+    # 启动时刻晚于 t0 400ms（同秒中段）：整秒时间戳不构成「前代」证据
+    a_same = project(f, liveness=dict(LV, proc_alive=True, busy=True,
+                                      now_ms=t0 + 1000,
+                                      child_fresh={"exp_gen_0001": True},
+                                      proc_started_ms=t0 + 400)
+                     )["agents"]["exp_gen_0001"]
+    ok("同秒容差内按本代", a_same["status"] == "running", a_same)
+    # 启动时刻晚于 t0 5 秒：前代派发，转写新鲜也不豁免
+    a_old = project(f, liveness=dict(LV, proc_alive=True, busy=True,
+                                     now_ms=t0 + 10000,
+                                     child_fresh={"exp_gen_0001": True},
+                                     proc_started_ms=t0 + 5000)
+                    )["agents"]["exp_gen_0001"]
+    ok("明显早于启动按前代", a_old["status"] == "interrupted"
+       and a_old.get("deadEvi") is True, a_old)
+
+
+def test_cur_gen_uses_gen_with_lastactive():
+    """ENDED 4 的本代豁免看 _gen（含续派轮 lastActive）：前代派发、本代续派、
+    bg 进程活、转写静默超阈值 → 仍按本代豁免保持 running。回退旧式
+    （只比 t0）会把本代续派的代理判死。"""
+    lines = [
+        asst("tQ", "Task", {"subagent_type": "Explore", "description": "续派",
+                            "run_in_background": True},
+             ts="2026-10-19T08:00:00Z"),
+        res("tQ", "Task agentId: exp_cg_0001 (internal ID) started in background",
+            ts="2026-10-19T08:01:00Z"),
+        asst("tR", "SendMessage", {"to": "exp_cg_0001", "message": "第二轮"},
+             ts="2026-10-19T09:30:00Z"),
+        res("tR", '{"resumedAgentId":"exp_cg_0001","success":true}',
+            ts="2026-10-19T09:30:05Z"),
+    ]
+    f = collect_main_facts(lines)
+    proc_start = _ts_ms("2026-10-19T09:00:00Z")
+    now = _ts_ms("2026-10-19T10:30:00Z")
+    lv = dict(LV, proc_alive=True, busy=False, now_ms=now,
+              proc_started_ms=proc_start)
+    stale = {"terminal": False, "status": "", "summary": "", "endedAt": 0,
+             "lastActive": 1}   # 尾探停更：RUNNING 2 的「转写活」不成立
+    a = project(f, liveness=lv,
+                child_states={"exp_cg_0001": stale})["agents"]["exp_cg_0001"]
+    ok("续派到本代按本代豁免", a["status"] == "running", a)
+    # 变异对照：_cur_gen 回退成只比 t0 → 同一输入被判 interrupted
+    # （对实现字面做替换：实现改名/换行会触发「变异未生效」而红，这是有意的脆弱性——
+    #  宁可测试红也不要变异静默失效）
+    import inspect
+    from src.harness import subagent_projection as SP
+    src_mut = inspect.getsource(SP.project).replace(
+        "_cur_gen = bool(proc_alive and proc_start and _gen)",
+        "_cur_gen = bool(proc_alive and proc_start and int(ent.get(\"t0\") or 0) >= proc_start)")
+    assert src_mut != inspect.getsource(SP.project), "变异未生效"
+    ns = {}
+    exec(compile(src_mut, "<mut>", "exec"), {**SP.__dict__}, ns)
+    am = ns["project"](f, liveness=lv,
+                       child_states={"exp_cg_0001": stale})["agents"]["exp_cg_0001"]
+    ok("变异对照：旧式_cur_gen判死", am["status"] == "interrupted", am)
+
+
+def test_running3_requires_gen():
+    """RUNNING 3（前台无 result、busy、进程活）要求本代：前代派发的残影即使
+    转写新鲜也不得被翻回 running（变异去掉 and _gen 就翻回）。"""
+    lines = [
+        asst("tS3", "Task", {"subagent_type": "Explore", "description": "前代前台"},
+             ts="2026-10-19T08:00:00Z"),
+        res("tS3", "Async agent launched successfully. agentId: exp_r3_0001"
+                   " (interim — still running)", ts="2026-10-19T08:00:05Z"),
+    ]
+    f = collect_main_facts(lines)
+    proc_start = _ts_ms("2026-10-19T09:00:00Z")
+    now = _ts_ms("2026-10-19T09:10:00Z")
+    lv = dict(LV, proc_alive=True, busy=True, now_ms=now,
+              proc_started_ms=proc_start)
+    mid = {"terminal": False, "status": "", "summary": "", "endedAt": 0,
+           "lastActive": now}   # 尾探 mid_flight 且尾行新鲜
+    a = project(f, liveness=lv,
+                child_states={"resid_0001": mid},
+                external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
+    ok("前代前台+尾新鲜不翻回running",
+       a and a["status"] == "interrupted" and a.get("deadEvi") is True, a)
+    # 变异对照：去掉 RUNNING 3 的 and _gen → 同一输入停在 running
+    import inspect
+    from src.harness import subagent_projection as SP
+    src_mut = inspect.getsource(SP.project).replace(
+        "and busy and proc_alive and _gen \\",
+        "and busy and proc_alive \\")
+    assert src_mut != inspect.getsource(SP.project), "变异未生效"
+    ns = {}
+    exec(compile(src_mut, "<mut>", "exec"), {**SP.__dict__}, ns)
+    am = ns["project"](f, liveness=lv,
+                       child_states={"resid_0001": mid},
+                       external_links={"tS3": "resid_0001"})["agents"].get("resid_0001")
+    ok("变异对照：去掉_gen翻回running", am["status"] == "running", am)
+
+
 if __name__ == "__main__":
     test_bg_ack_not_final()
     test_fg_result_final()
     test_send_rounds_and_name()
     test_notify_status_map()
+    test_notify_queue_and_attachment_shapes()
     test_lost_and_interrupted()
     test_stale_midflight_not_running()
     test_child_tail_outcome()
@@ -489,5 +657,8 @@ if __name__ == "__main__":
     test_ts_and_skip_rules()
     test_t0_watch_continuity()
     test_api_error_synthetic_tail_is_err_not_done()
+    test_proc_started_gen_boundary()
+    test_cur_gen_uses_gen_with_lastactive()
+    test_running3_requires_gen()
     print("========================================================")
     print("projection tests: %d PASS" % _PASS)

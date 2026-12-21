@@ -909,7 +909,11 @@ def harness_set_model():
         s.revive_if_dead(fresh=True)     # 失败无妨：下次 send 前仍会 revive
     s.scheme = target_conn or s.scheme
     s.sync_meta()
-    s.emit({"kind": "model_switched", "text": s.model or "默认模型"})
+    # 分割线写「方案-模型」：光写模型名不知道是哪家 API 的（同名模型多家都有）
+    _scheme_show = target_conn or active_scheme_name()
+    s.emit({"kind": "model_switched",
+            "text": ("%s-%s" % (_scheme_show, s.model or "默认模型"))
+                    if _scheme_show else (s.model or "默认模型")})
     return jsonify({"ok": True, "model": s.model, "conn": s.conn or "",
                     "window": _session_ctx_window(s)})
 

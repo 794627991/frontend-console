@@ -1,4 +1,4 @@
-// 批 03 React 迁移的自测：五个迁移模块（term/sense-panel、editor/logs-modal、term/sidebar、
+// 侧栏 / 文件树 / 文件操作层 / 日志库弹窗 / 感知面板的自测：五个模块（term/sense-panel、editor/logs-modal、term/sidebar、
 // editor/file-tree、editor/tree-fileops）的转译产物在 node 里的装配、组件结构与事件接线。
 // 宿主（core/util、core/tabs 等）换成只记调用的替身；React 的 jsx-runtime / hooks 换成最小桩，
 // 组件以「展开函数树」的方式直接量输出与 handler——不跑 React 调度。
@@ -34,7 +34,7 @@ const stubBase = LOG + MK + `
 export const connections = (globalThis.__b3Conn = globalThis.__b3Conn || {});
 export const activePortId = null;
 export const termArea = mkEl('termArea');
-export const portList = (globalThis.__b3Els.portList = globalThis.__b3Els.portList || globalThis.__b3Doc.getElementById('portList'));
+export const portList = new Proxy({}, { get: (_t, k) => { const el = globalThis.__b3Els && globalThis.__b3Els.portList; const v = el ? el[k] : undefined; return typeof v === 'function' ? v.bind(el) : v; } });
 export const $ = (id) => (globalThis.__b3Els[id] = globalThis.__b3Els[id] || globalThis.__b3Doc.getElementById(id));
 export function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
@@ -127,26 +127,31 @@ export function senseLines() { return st.lines; }
 `);
 stubWeb('term/replay.js', LOG + `export function openReplay(name) { (globalThis.__b3Log.replay = globalThis.__b3Log.replay || []).push(name); }`);
 stubWeb('editor/log-viewer.js', LOG + `export function buildLogViewer(name) { (globalThis.__b3Log.viewer = globalThis.__b3Log.viewer || []).push(name); }`);
-stubWeb('term/terminal-core.js', LOG + `export function buildTerminal() { return { tab: mkEl(), wrap: mkEl() }; }\nexport function triggerReconnect() {}`);
+stubWeb('term/terminal-core.js', LOG + `export function buildTerminal() { return { tab: mkEl(), wrap: mkEl() }; }\nexport function triggerReconnect() {}\nexport function closeTermStreamIfIdle() {}`);
 stubWeb('term/history.js', LOG + `export function jumpToBottom() {}`);
 stubWeb('editor/file-icons.js', LOG + `export function dirIconHtml() { return '<i-dir>'; }\nexport function fileIconHtml(n) { return '<i>' + n + '</i>'; }`);
 stubWeb('editor/diff-viewer.js', LOG + `export function _diffCtxNameOf(p) { return p; }\nexport function diffPickA() { return ''; }\nexport function diffPickCompare() {}\nexport function diffPickSetA() {}`);
 stubWeb('editor/nav.js', LOG + `export const NavJump = {};`);
 stubWeb('editor/tree-search.js', LOG + `export function tsSearchIn() {}`);
 
-// ---- React 桩：jsx-runtime 产出元素描述；hooks 最小实现（订阅在展开时读当前快照） ----
+// ---- React 桩：jsx-runtime 产出元素描述；hooks 最小实现（订阅在展开时读当前快照，并记下订阅与
+// effect，供 rerender / runEffects 在仓库变化后按新快照重画） ----
 function loadStub(modPath) {
   const mk = 'data:text/javascript,' + encodeURIComponent(
-    'export function jsx(type, props, key) { return { type, props: props || {}, key }; }\n'
+    'export function jsx(type, props, key) { return { type, props: props || {}, key, __seq: (globalThis.__b3Seq = (globalThis.__b3Seq || 0) + 1) }; }\n'
     + 'export const jsxs = jsx;\nexport const Fragment = Symbol("Fragment");');
   const reactStub = 'data:text/javascript,' + encodeURIComponent(
-    'export function useRef(v) { return { current: v }; }\n'
-    + 'export function useState(v) { return [v, () => {}]; }\n'
-    + 'export function useSyncExternalStore(sub, get, gs) { return (gs || get)(); }\n'
-    + 'export function useEffect() {}\nexport function useLayoutEffect() {}\n'
+    'export function useRef(v) { const h = globalThis.__b3H; if (!h) return { current: v };'
+    + ' const i = globalThis.__b3C++; if (!(i in h)) h[i] = { current: v }; return h[i]; }\n'
+    + 'export function useState(v) { const h = globalThis.__b3H; if (!h) return [v, () => {}];'
+    + ' const i = globalThis.__b3C++; if (!(i in h)) h[i] = v; return [h[i], () => {}]; }\n'
+    + 'export function useSyncExternalStore(sub, get, gs) { if (globalThis.__b3Subs) globalThis.__b3Subs.push(sub); return (gs || get)(); }\n'
+    + 'export function useEffect(fn, deps) { if (globalThis.__b3Fx) globalThis.__b3Fx.push([fn, deps]); }\n'
+    + 'export function useLayoutEffect(fn, deps) { if (globalThis.__b3Fx) globalThis.__b3Fx.push([fn, deps]); }\n'
     + 'export function createContext(v) { return { _v: v }; }');
   const rootMod = 'data:text/javascript,' + encodeURIComponent(
-    'export function createRoot(el) { const r = { el, renders: [], unmounted: 0, render(n) { this.renders.push(n); }, unmount() { this.unmounted++; } };'
+    'export function createRoot(el) { const r = { el, renders: [], unmounted: 0, comp: null, props: null, subs: [], fx: [],'
+    + ' render(n) { this.renders.push(n); this.comp = n.type; this.props = n.props; }, unmount() { this.unmounted++; } };'
     + ' (globalThis.__b3Roots = globalThis.__b3Roots || []).push(r); return r; }');
   const src = read(modPath)
     .replace('"react/jsx-runtime"', JSON.stringify(mk))
@@ -155,11 +160,33 @@ function loadStub(modPath) {
   return loadSource(src + '\n// ' + Math.random(), modPath);
 }
 
+/** 按根上记下的组件与 props 重新展开：subs 收本轮订阅，fx 收本轮登记的 effect。
+ *  hook 槽按调用序持久在根上（useRef 的 current 跨重画保留，useState 的初值只取第一次）。 */
+function rerender(root) {
+  globalThis.__b3Subs = [];
+  globalThis.__b3Fx = [];
+  root.hooks = root.hooks || [];
+  globalThis.__b3H = root.hooks;
+  globalThis.__b3C = 0;
+  let out;
+  try { out = expand(root.comp(root.props)); } finally { globalThis.__b3H = undefined; globalThis.__b3C = 0; }
+  root.subs = globalThis.__b3Subs;
+  root.fx = globalThis.__b3Fx;
+  return out;
+}
+function runEffects(root) {
+  for (const [fn] of root.fx) fn();
+}
+
 /** 展开函数组件（jsx 桩只产出元素描述，不跑 React 调度），得到最终宿主元素树。 */
 function expand(node) {
   if (!node || typeof node !== 'object') return node;
   if (Array.isArray(node)) return node.map(expand);
-  if (typeof node.type === 'function') return expand(node.type(node.props));
+  if (typeof node.type === 'function') {
+    const out = expand(node.type(node.props));
+    if (node.key !== undefined && out && typeof out === 'object') out.key = node.key;
+    return out;
+  }
   if (node.props && node.props.children !== undefined) {
     return { ...node, props: { ...node.props, children: expand(node.props.children) } };
   }
@@ -656,5 +683,193 @@ test('文件操作层 · 删除弹窗：确认 true / 取消 false，show 类开
     tree = expand(root.renders[root.renders.length - 1]);
     walk(tree, byId('treeDelClose'))[0].props.onClick();
     assert.equal(await p, false);
+  } finally { r.restore(); }
+});
+
+// ---- 行为断言（桩的订阅与 effect 真的接进仓库：rerender 按新快照重画）----
+
+test('侧栏 · 行为：_sidebarKey 脏检查（key 不变不换快照、只轻量改行数文本；key 变了换新快照）、title 原值', async () => {
+  const r = await loadSidebar();
+  try {
+    const root = r.roots.find(x => x.el.id === 'portList');
+    globalThis.__b3Conn.COM1 = { portId: 'COM1', meta: { kind: 'serial', baud: 115200, label: 'COM1' },
+      term: { buffer: { active: { length: 12 } }, dispose() {} }, tab: { remove() {} }, wrap: { remove() {} } };
+    globalThis.__b3Conn['edit:a.c'] = { portId: 'edit:a.c', meta: { kind: 'editor', label: 'a.c' }, dirty: true, extPath: 'D:\\p\\a&b.c' };
+    r.mod.refreshSidebar();
+    let tree = rerender(root);
+    let items = walk(tree, byClass('port-item'));
+    assert.equal(items.length, 2);
+    const ed = items.find(i => i.props['data-port-id'] === 'edit:a.c');
+    const desc = walk(ed, byClass('desc'))[0];
+    assert.equal(desc.props.title, 'D:\\p\\a&b.c', 'title 是原值（& 不转义）');
+    let fired = 0;
+    assert.equal(typeof root.subs[0], 'function', '组件订阅了仓库');
+    root.subs[0](() => fired++);
+    // key 不变：行数变化只轻量改 DOM 文本（querySelector 拿到的 data-rows span），仓库不通知、快照不换
+    const span = { textContent: '12 行' };
+    globalThis.__b3Els.portList.querySelector = (sel) => (sel.includes('COM1') ? span : null);
+    globalThis.__b3Conn.COM1.term.buffer.active.length = 20;
+    r.mod.refreshSidebar();
+    assert.equal(fired, 0, 'key 不变不换快照');
+    assert.equal(span.textContent, '20 行', '行数文本被轻量更新');
+    tree = rerender(root);
+    assert.ok(JSON.stringify(walk(tree, byClass('port-item'))).includes('12 行'), '快照里仍是旧行数（没重建）');
+    // key 变：重建行快照、通知订阅者，新快照带新行
+    globalThis.__b3Conn['edit:b.c'] = { portId: 'edit:b.c', meta: { kind: 'editor', label: 'b.c' } };
+    r.mod.refreshSidebar();
+    assert.equal(fired, 1, 'key 变则通知');
+    tree = rerender(root);
+    assert.equal(walk(tree, byClass('port-item')).length, 3, '新快照含新行');
+    assert.ok(JSON.stringify(walk(tree, byClass('port-item')).find(i => i.props['data-port-id'] === 'COM1')).includes('20 行'), '新快照行数是新的');
+  } finally { r.restore(); }
+});
+
+test('感知面板 · 行为：mount 初值读现值、新行到达写新数组并通知订阅者、按端口筛选', async () => {
+  globalThis.__b3Roots = [];
+  globalThis.__b3Log = {};
+  setDoc();
+  const sense = globalThis.__b3Sense;
+  sense.lines.length = 0;
+  sense.lines.push({ port: 'COM9', text: 'boot line' });
+  await loadStub('term/sense-panel.js');
+  const chipsRoot = globalThis.__b3Roots.find(x => x.el.id === 'senseFilter');
+  const listRoot = globalThis.__b3Roots.find(x => x.el.id === 'senseList');
+  let tree = rerender(chipsRoot);
+  assert.deepEqual(walk(tree, byClass('chip')).map(c => c.props.children), ['全部', 'COM9'], '初始仓库已有 mount 前的那行');
+  let fired = 0;
+  chipsRoot.subs[0](() => fired++);
+  sense.lines.push({ port: 'COM1', text: 'second' });
+  globalThis.__b3Log.senseSub[0]();
+  assert.equal(fired, 1, '新行到达写新数组（同引用不通知）');
+  tree = rerender(chipsRoot);
+  assert.deepEqual(walk(tree, byClass('chip')).map(c => c.props.children), ['全部', 'COM9', 'COM1']);
+  let rows = walk(rerender(listRoot), byClass('sense-line'));
+  assert.equal(rows.length, 2);
+  // 按端口筛选：点 COM1 chip 后列表只剩 COM1 那一行，chip 的 active 跟着换
+  walk(rerender(chipsRoot), byClass('chip')).find(c => c.props.children === 'COM1').props.onClick();
+  tree = rerender(chipsRoot);
+  assert.equal(walk(tree, byClass('chip')).find(c => c.props.children === 'COM1').props.className, 'chip active');
+  rows = walk(rerender(listRoot), byClass('sense-line'));
+  assert.equal(rows.length, 1, '筛选后只剩 COM1 的行');
+  assert.equal(rows[0].props['data-port'], 'COM1');
+});
+
+test('文件树 · 行为：_tvLastWin 早退复用行元素；active 变才重建；树顶 flow 内联框排到 sizer 前面', async () => {
+  const r = await loadTree();
+  try {
+    await r.mod._tvExpand('D:\\proj');
+    const root = r.roots[0];
+    const rowCount = (t) => walk(t, n => typeof n.props.className === 'string' && n.props.className.includes('tree-row')).length;
+    const rowRef = () => {
+      const hs = root.hooks.filter(h => h && Array.isArray(h.current));
+      assert.equal(hs.length, 1, 'TreeRows 的行引用槽只有一处');
+      return hs[0].current;
+    };
+    let tree = rerender(root);
+    assert.equal(rowCount(tree), 4);
+    const a = rowRef();
+    tree = rerender(root);
+    assert.equal(rowRef(), a, '窗口与签名没变：早退复用上一轮的行元素数组');
+    assert.equal(rowCount(tree), 4);
+    r.mod._TV.active = 'D:\\proj\\a.py';
+    r.mod._tvPaint();
+    tree = rerender(root);
+    assert.notEqual(rowRef(), a, 'active 变：重建行数组');
+    assert.equal(rowCount(tree), 4);
+    // 兜底顶输入（flow）在 sizer 之前独立成行
+    r.mod.treeInlineInput({ flow: true, top: 0, pad: 14, height: 20, placeholder: 'p', initial: '', onDone() {} });
+    const tree2 = expand(rerender(root));
+    const kids = Array.isArray(tree2) ? tree2 : (tree2.props && tree2.props.children);
+    assert.ok(Array.isArray(kids) && kids.length === 2, 'flow 输入与 sizer 并列两个子节点');
+    assert.equal(kids[0].type, 'input', '输入框在前');
+    assert.ok(String(kids[1].props.className).includes('tree-sizer'), 'sizer 在后');
+    r.mod.treeInlineInput(null);
+  } finally { r.restore(); }
+});
+
+test('文件树 · _tvWindow 边界：空树 / 顶部钳 0 / 中间回退 BUF / 到底不越 total', async () => {
+  const r = await loadTree();
+  try {
+    const src = read('editor/file-tree.js');
+    const i = src.indexOf('function _tvWindow(');
+    assert.ok(i > 0, '找到 _tvWindow');
+    const j = src.indexOf('\n}\n', i);
+    const fn = new Function('_TV', src.slice(i, j + 2) + '\nreturn _tvWindow;')(r.mod._TV);
+    const tops = Array.from({ length: 100 }, (_, k) => k * 22);
+    assert.deepEqual(fn(0, 300, 0, tops), { from: 0, to: 0 }, '空树');
+    const top = fn(0, 300, 100, tops);
+    assert.equal(top.from, 0, '顶部不越界（10 − BUF 钳到 0）');
+    assert.equal(top.to, Math.ceil((300 + 12 * 22) / 22), '可见区 + BUF');
+    const mid = fn(50 * 22, 220, 100, tops);
+    assert.equal(mid.from, 50 - 12, '起点回退 BUF 行');
+    assert.equal(mid.to, 50 + 10 + 12, '终点 = 可见底 + BUF');
+    const bot = fn(100 * 22, 300, 100, tops);
+    assert.equal(bot.to, 100, '到底不越 total');
+  } finally { r.restore(); }
+});
+
+test('文件树 · 内联输入行为：spec 每次换 id；Enter / Esc / blur 收尾；IME 合成态不提交；重复收尾只触发一次', async () => {
+  const r = await loadTree();
+  try {
+    const root = r.roots[0];
+    const done = [];
+    const mkSpec = (initial, tag) => ({ top: 10, pad: 20, height: 20, placeholder: 'p', initial, onDone(v) { done.push([tag, v]); } });
+    r.mod.treeInlineInput(mkSpec('abc', 1));
+    let inp = walk(expand(rerender(root)), byTag('input'))[0];
+    const key1 = inp.key;
+    assert.ok(key1 !== undefined, 'input 带 key（spec.id）');
+    r.mod.treeInlineInput(mkSpec('xyz', 2));
+    root.hooks = [];   // key 换了：桩里不模拟 key 重挂载，清 hook 槽让新输入框按新初值挂
+    inp = walk(expand(rerender(root)), byTag('input'))[0];
+    assert.notEqual(inp.key, key1, '每次开输入框换新 id');
+    // IME 合成态 Enter：不提交
+    let prevented = 0;
+    inp.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, stopPropagation() {}, preventDefault() { prevented++; } });
+    assert.equal(done.length, 0, 'IME 合成态不提交');
+    assert.equal(prevented, 0);
+    // 正常 Enter：提交当前值并 preventDefault
+    inp.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, stopPropagation() {}, preventDefault() { prevented++; } });
+    assert.deepEqual(done, [[2, 'xyz']]);
+    assert.equal(prevented, 1);
+    // 关掉后 blur 再来一次：身份守卫拦住，不重复回调
+    inp.props.onBlur();
+    assert.equal(done.length, 1, 'blur 与 Enter 连发只收尾一次');
+    assert.equal(walk(expand(rerender(root)), byTag('input')).length, 0, '收尾后输入框消失');
+    // Esc：取消（onDone 收到 null）
+    r.mod.treeInlineInput(mkSpec('q', 3));
+    root.hooks = [];
+    inp = walk(expand(rerender(root)), byTag('input'))[0];
+    inp.props.onKeyDown({ key: 'Escape', stopPropagation() {}, preventDefault() {} });
+    assert.deepEqual(done.at(-1), [3, null], 'Esc 取消');
+    // blur：视为取消（onDone(null)）
+    r.mod.treeInlineInput(mkSpec('w', 4));
+    root.hooks = [];
+    inp = walk(expand(rerender(root)), byTag('input'))[0];
+    inp.props.onBlur();
+    assert.deepEqual(done.at(-1), [4, null], 'blur 取消');
+  } finally { r.restore(); }
+});
+
+test('文件树 · 面包屑行为：滚出根行后 useLayoutEffect 刷出祖先链、加 has-crumbs；回到根行清掉', async () => {
+  const r = await loadTree();
+  try {
+    await r.mod._tvExpand('D:\\proj');
+    const doc = globalThis.__b3Doc;
+    const root = r.roots[0];
+    const wrap = globalThis.__b3Els.treeScrollWrap = r.roots[0].el;
+    const crumbs = doc.getElementById('treeCrumbs');
+    crumbs.closest = () => wrap;
+    const host = doc.getElementById('treeRoots');
+    host.scrollTop = 60;   // 越过根行（36px），顶部是 src 行
+    rerender(root);
+    runEffects(root);
+    assert.equal(wrap.classList.contains('has-crumbs'), true, '显示面包屑时 wrap 带 has-crumbs');
+    assert.equal(crumbs.hidden, false);
+    assert.ok(crumbs.innerHTML.includes('data-crumb-path="D:\\proj"'), '祖先链含根目录');
+    host.scrollTop = 0;
+    rerender(root);
+    runEffects(root);
+    assert.equal(wrap.classList.contains('has-crumbs'), false, '回到根行就隐藏');
+    assert.equal(crumbs.hidden, true);
   } finally { r.restore(); }
 });

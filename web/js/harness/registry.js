@@ -22,16 +22,26 @@ import { guard } from '../core/guard.js';
   // = 看到的是**上一轮**的终态（续派新轮刚起、投影没追上），不得落定。
   // Sync 的两处写点（_hgRegToLocal 主路 / pending 分支）共用同一个实现，
   // 否则 pending 那一处会把刚复活的链落定。
-  function _regInterruptedStale(e, sAt) {
+  function _regInterruptedStale(e, sAt, lvRound) {
     if (!e || String(e.status || '') !== 'interrupted') return false;
     // 必须取**服务端**时间：本地 a.t0 常是补建时刻（_agentFile 的
     // `|| Date.now()` 兜底、SendMessage 档 t0:Date.now()），年龄恒≈0
     var t = Number(e.lastActive || e.t0 || e.doneAt) || 0;
     if (t > 0 && t < 1e12) t = t * 1000;
     var _sat = Number(sAt) || 0;
-    // 有续派栅栏却没有任何时间可判：保守不落定（旧轮的死证不能拿来定新轮）
-    if (_sat && !t) return false;
-    if (t && _sat && t < _sat) return false;      // 上一轮的终态
+    // 轮次栅栏（首选）：投影报的轮次数还没追上本地续派过的轮次 → 这是上一轮的
+    // 终态，不得落定。不能用时间比：续派后本轮被判死时 lastActive/doneAt 取的是
+    // 「最后一次事件的时刻」（续派行 ts），必然早于前端收到帧时刻 sAt，按时间比
+    // 会把本轮的死证永久挡住。
+    var _pr = Number(e.rounds) || 0;
+    var _lr = Number(lvRound) || 0;
+    if (_lr && _pr) {
+      if (_pr < _lr) return false;
+    } else {
+      // 没拿到轮次（旧调用形态 / 投影无 rounds）：退回时间栅栏
+      if (_sat && !t) return false;
+      if (t && _sat && t < _sat) return false;    // 上一轮的终态
+    }
     // 确定性死证（后端 deadEvi=true：进程死 / 前代残影 / 回合越界 / CLI 自报）：当场落定，
     // 不等 30min 失联闸——那是给没有死证标记的旧链路兜底的（没有死证时 interrupted 只是
     // 转写 mtime 启发式，长思考会被误杀）。用户实锤「已停止的、明显执行失败的，也被计算了
@@ -41,17 +51,17 @@ import { guard } from '../core/guard.js';
     if (!t) return false;
     return (Date.now() - t) > _REG_STALE_MS;
   }
-  function _hgRegToLocal(e, sid, sAt) {
+  function _hgRegToLocal(e, sid, sAt, lvRound) {
     // 注册表条目 → 前端档案形态。status 四态映射 done/err/interrupted；
     // taskId/agentId 统一=agentId（归一在后端已完成，前端不再反查）
     // interrupted 落定不看 `status !== 'running'`：走 _regInterruptedStale——无条件落 done
     // 会把长思考中的代理判成完成（违反用户铁律「后台还在运行无条件同步」），有 deadEvi 的
     // 才当场落定、没有的等 30min 闸。
-    // sAt 给了就一并带轮次栅栏（见 _regInterruptedStale 注释）。
+    // sAt / lvRound 给了就一并带轮次栅栏（见 _regInterruptedStale 注释）。
     var _intr = e.status === 'interrupted';
     // interrupted 落定看 _regInterruptedStale：有确定性死证（deadEvi）当场落定；没有死证的
     // 旧链路仍按 30min 失联闸（那是转写 mtime 启发式，长思考会被误杀）。
-    var _intrStale = _intr && _regInterruptedStale(e, sAt);
+    var _intrStale = _intr && _regInterruptedStale(e, sAt, lvRound);
     var _done = (e.status === 'running') ? false
       : (_intr ? _intrStale : true);
     return {
@@ -226,6 +236,12 @@ import { guard } from '../core/guard.js';
         const cid = lv ? _regCid('', lv) : '';
         return (cid && sendBy[cid]) || 0;
       };
+      // 本地续派过的轮次（同一键归一）：投影条目的 rounds 达不到它 = 看到的
+      // 还是上一轮的终态
+      const _roundFor = (k) => {
+        const lv = _regLiveOf(k, live);
+        return Number(lv && lv.rounds) || 0;
+      };
       const agents = {};
       const jAg = j.agents || {};
       for (const k in jAg) {
@@ -248,7 +264,7 @@ import { guard } from '../core/guard.js';
           // 会被误判完成。
           const _pIntr = jAg[k].status === 'interrupted';
           const _pDone0 = (jAg[k].status === 'running') ? false
-            : (_pIntr ? _regInterruptedStale(jAg[k], _pSAt) : true);
+            : (_pIntr ? _regInterruptedStale(jAg[k], _pSAt, _roundFor(k)) : true);
           agents[_pk] = Object.assign(
             { type: jAg[k].type, desc: jAg[k].desc, t0: jAg[k].t0,
               done: _pMiss ? false : _pDone0,
@@ -257,7 +273,8 @@ import { guard } from '../core/guard.js';
               interrupted: _pMiss ? false : _pIntr,
               sendAt: _pSAt || 0,
               doneAt: (_pMiss || !_pDone0) ? 0 : jAg[k].doneAt,
-              bg: !!jAg[k].bg, sid: sid, reg: true },
+              bg: !!jAg[k].bg, rounds: Math.max(Number(jAg[k].rounds) || 1, _roundFor(k)),
+              sid: sid, reg: true },
             { found: false });
           continue;
         }
@@ -265,7 +282,11 @@ import { guard } from '../core/guard.js';
         // 失联闸必须带轮次栅栏，否则 Sync 侧会把刚续派的链落定（而冷同步
         // 侧因 `if (!a.done)` 跳过，栅栏永无机会纠正＝「谁后到谁赢」）。
         const _sAt0 = _sendAtFor(k, jAg[k]);
-        const loc = _hgRegToLocal(jAg[k], sid, _sAt0);
+        const _lvRound = _roundFor(k);
+        const loc = _hgRegToLocal(jAg[k], sid, _sAt0, _lvRound);
+        // 续派轮次回填：_hgRegToLocal 只取投影的 rounds，投影还没追上时会把
+        // live 档续派过的轮次（如 2）写回 1，下一次 Sync 轮次栅栏就失效了
+        loc.rounds = Math.max(Number(loc.rounds) || 1, _lvRound);
         if (modelBy[k]) loc.model = modelBy[k];
         // 本地已有的「已停止」事实不得被 Sync 抹掉——通知未 flush 时
         // 后端条目仍报 running，整条替换会把 stopped 清成 false，目录/行卡

@@ -412,6 +412,8 @@ def test_an_idle_session_whose_vendor_was_deleted_comes_back_on_the_default_one(
     assert BIG not in " ".join(boot.argv[-1]), "命令行里还带着已删方案的模型名"
     assert s._launch["name"] == "智谱"                   # 启动配置按默认方案算
     assert any(n["kind"] == "model_switched" and "已被删除" in n["text"] for n in notes)
+    msw = [n for n in notes if n["kind"] == "model_switched"][-1]
+    assert msw["text"].startswith("Kimi-" + BIG + " → 智谱-glm-5.3"), msw
 
 
 def test_launch_files_left_by_a_killed_process_are_swept_at_the_next_start(boot):
@@ -529,13 +531,26 @@ def test_switching_to_a_small_window_model_is_blocked(boot, client, monkeypatch,
         assert j["window"] == _win(SMALL)
 
 
-def test_switch_takes_the_session_to_another_vendor(boot, client):
+def test_switch_takes_the_session_to_another_vendor(boot, client, monkeypatch):
     _two_vendors(boot)
     s = _put("glm-5.3")
     body = {"sid": SID, "model": BIG, "conn": "Kimi"}
+    notes = []
+    monkeypatch.setattr(s, "emit", lambda ev: notes.append(ev))
     j = client.post("/api/harness/set_model", json=body).get_json()
     assert j["ok"] and j["model"] == BIG and j["conn"] == "Kimi"
     assert s.model == BIG and s.conn == "Kimi" and s.scheme == "Kimi"
+    # 分割线写「方案-模型」：只写模型名不知道是哪家 API 的
+    ms = [n for n in notes if n.get("kind") == "model_switched"]
+    assert ms and ms[-1]["text"] == "Kimi-" + BIG, ms
+    # 切回默认方案（conn 不给/默认方案名）：分割线也带默认方案名
+    notes.clear()
+    s.conn = "Kimi"
+    j = client.post("/api/harness/set_model",
+                    json={"sid": SID, "model": "glm-5.3"}).get_json()
+    assert j["ok"], j
+    ms = [n for n in notes if n.get("kind") == "model_switched"]
+    assert ms and ms[-1]["text"] == "智谱-glm-5.3", ms
     # 已在用它：幂等（也让「切回当前模型」不被容量预检拦住）
     s.session_id = "sess-1"
     j = client.post("/api/harness/set_model", json=body).get_json()

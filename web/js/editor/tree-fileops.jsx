@@ -98,11 +98,9 @@ import { flushSync } from 'react-dom';
   }
 
   // ---- 删除（统一入口：确认弹窗 + 回收站 + tab 联动）----
-  // 工具自有暗色弹窗（用户实锤：原生 confirm 不可接受）——危险风格
-  // （红色标题图标 + danger 按钮），Enter 确认 / Esc 取消 / 点遮罩取消
-  // 删除确认弹窗是 React 覆盖层：#treeDelModal 本身就是 .modal（id 与 show 类挂在这一层），
-  // 根只渲染里面的 .box。请求进来时把待删路径交给根，等它回调。
-  // Enter 确认 / Esc 取消 / 点遮罩取消；焦点给删除钮。
+  // 工具自有暗色弹窗（用户实锤：原生 confirm 不可接受）：React 覆盖层，#treeDelModal
+  // 本身就是 .modal（id 与 show 类挂在这一层），根只渲染里面的 .box。Enter 确认 /
+  // Esc 取消 / 点遮罩取消；焦点给删除钮。
   let _delResolve = null;
   const _delHost = document.createElement('div');
   _delHost.className = 'modal';
@@ -151,6 +149,7 @@ import { flushSync } from 'react-dom';
     else if (e.key === 'Enter') { e.preventDefault(); _delSettle(true); }
   });
   function confirmDeleteUI(path) {
+    if (_delResolve) _delSettle(false);   // 上一格弹窗还没收尾：先按取消落定，别把它的 Promise 悬着
     return new Promise(resolve => {
       _delResolve = resolve;
       // flushSync：先把 .box 提交进 DOM 再加 show——否则首开时 .modal.show 会先出一个

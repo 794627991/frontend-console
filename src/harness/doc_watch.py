@@ -172,25 +172,59 @@ _TIMEOUT_OPTS = frozenset(("--preserve-status", "--foreground", "-v", "--verbose
                            "--no-notify"))
 
 
+def _steps_of(texts):
+    """从 texts（input 字典 / JSON 字符串 / 步骤列表）里取 browser_run 的 steps。取不到返回 None。"""
+    if isinstance(texts, dict):
+        steps = texts.get("steps")
+    elif isinstance(texts, str):
+        try:
+            obj = json.loads(texts)
+        except ValueError:
+            return None
+        steps = obj.get("steps") if isinstance(obj, dict) else obj
+    elif isinstance(texts, (list, tuple)):
+        steps = texts
+    else:
+        return None
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except ValueError:
+            return None
+    return steps if isinstance(steps, list) else None
+
+
+def _is_screenshot_step(st):
+    return isinstance(st, dict) and str(st.get("op") or "") == "screenshot"
+
+
 def is_screenshot_call(name, texts):
     """这次调用是不是 AI 浏览器的截图（文件头「截图调用不算产出」）。工具名可能带
     MCP 前缀（mcp__serial-console-pro__browser_screenshot）：取最后一段。browser_run
-    只有步骤里有 screenshot 才算。texts 是 input 那个字典时看它的 steps（字符串经
-    JSON 解，与 mcp_server.tool_browser_run 同口径）。"""
+    只有步骤里有 screenshot 才算。texts 可以是 input 那个字典、JSON 字符串、或步骤列表。"""
     short = str(name or "").rsplit("__", 1)[-1]
     if short not in SCREENSHOT_TOOLS:
         return False
     if short != "browser_run":
         return True
-    steps = texts.get("steps") if isinstance(texts, dict) else None
-    if isinstance(steps, str):
-        try:
-            steps = json.loads(steps)
-        except ValueError:
-            return False
-    if not isinstance(steps, list):
+    steps = _steps_of(texts)
+    if not steps:
         return False
-    return any(isinstance(st, dict) and str(st.get("op") or "") == "screenshot" for st in steps)
+    return any(_is_screenshot_step(st) for st in steps)
+
+
+def is_mixed_screenshot_call(name, texts):
+    """browser_run 里既有 screenshot 又有别的步骤：只把截图产物当图片过滤，
+    不能因为带了截图就把整次调用的页面文本里的文档路径全当截图产物。"""
+    short = str(name or "").rsplit("__", 1)[-1]
+    if short != "browser_run":
+        return False
+    steps = _steps_of(texts)
+    if not steps:
+        return False
+    has_shot = any(_is_screenshot_step(st) for st in steps)
+    has_other = any(isinstance(st, dict) and not _is_screenshot_step(st) for st in steps)
+    return has_shot and has_other
 
 
 def is_read_only_call(name, texts):
@@ -466,6 +500,9 @@ class DocWatch:
         self._ro_ids = collections.OrderedDict()
         # 在飞的截图调用（文件头「截图调用不算产出」）：tool_use_id 在表里就认、返回时的路径记进 _shot_paths
         self._shot_ids = collections.OrderedDict()
+        # 无 tool_use_id 的调用：按到达顺序记种类（shot / mixed / ro / write），
+        # 返回也没 id 时从队头配对——截图/混合/只读不落候选，混着别的无 id 调用也不串
+        self._anon_kind = collections.deque()
         # 截图调用产出的路径：小写键。跨回合留着（截图与回复兜底之间隔着更多调用），
         # 上限同上、淘汰最旧的
         self._shot_paths = collections.OrderedDict()
@@ -509,10 +546,15 @@ class DocWatch:
         with self._lock:
             raws = self._extract(_strings(texts))
             if is_screenshot_call(name, texts):
+                mixed = is_mixed_screenshot_call(name, texts)
                 if tool_use_id:
-                    self._shot_ids[tool_use_id] = None
+                    self._shot_ids[tool_use_id] = 'mixed' if mixed else None
                     while len(self._shot_ids) > MAX_CALLS:
                         self._shot_ids.popitem(last=False)
+                else:
+                    self._anon_kind.append('mixed' if mixed else 'shot')
+                    while len(self._anon_kind) > MAX_CALLS:
+                        self._anon_kind.popleft()
                 self._note_read(raws)
                 return
             if is_read_only_call(name, texts):
@@ -520,6 +562,10 @@ class DocWatch:
                     self._ro_ids[tool_use_id] = None
                     while len(self._ro_ids) > MAX_CALLS:
                         self._ro_ids.popitem(last=False)
+                else:
+                    self._anon_kind.append('ro')
+                    while len(self._anon_kind) > MAX_CALLS:
+                        self._anon_kind.popleft()
                 self._note_read(raws)
                 return
             if self._first_write is None:
@@ -537,6 +583,10 @@ class DocWatch:
                 self._calls[tool_use_id] = {"t0": self._now(), "cands": [Cand(r, bases) for r in raws]}
                 while len(self._calls) > MAX_CALLS:
                     self._calls.popitem(last=False)
+            if not tool_use_id:
+                self._anon_kind.append('write')
+                while len(self._anon_kind) > MAX_CALLS:
+                    self._anon_kind.popleft()
             if not raws:
                 return
             self._note_mine(raws, bases)
@@ -568,9 +618,28 @@ class DocWatch:
             for tid, text in items:
                 cands = [Cand(r, None) for r in self._extract([text])]
                 if tid and tid in self._shot_ids:
-                    self._shot_ids.pop(tid, None)
+                    _sv = self._shot_ids.pop(tid, None)
+                    if _sv == 'mixed':
+                        # 混合步骤的 browser_run：只把图片当截图产物，页面文本里的文档照常走
+                        self._note_shot([c.raw for c in cands if self._is_image(c.raw)])
+                        rest.append((None, [c for c in cands if not self._is_image(c.raw)]))
+                        continue
                     self._note_shot([c.raw for c in cands])
                     continue
+                if not tid and self._anon_kind:
+                    _ak = self._anon_kind.popleft()
+                    if _ak == 'shot':
+                        self._note_shot([c.raw for c in cands])
+                        continue
+                    if _ak == 'mixed':
+                        self._note_shot([c.raw for c in cands if self._is_image(c.raw)])
+                        rest.append((None, [c for c in cands if not self._is_image(c.raw)]))
+                        continue
+                    if _ak == 'ro':
+                        self._note_read([c.raw for c in cands])
+                        rest.append((None, []))
+                        continue
+                    # 'write'：落到下面的普通写类分支
                 if tid and tid in self._ro_ids:
                     self._ro_ids.pop(tid, None)
                     self._note_read([c.raw for c in cands])
@@ -695,6 +764,7 @@ class DocWatch:
             self._turn_office = False
             self._first_write = None
             self._seen_read = collections.OrderedDict()
+            self._anon_kind.clear()      # 上一回合没回来的无 id 调用不再与下一回合配对
             self._opened = {}
             self._retries = {}
             self._cased = {}

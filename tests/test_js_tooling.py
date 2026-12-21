@@ -400,18 +400,21 @@ def test_regress_lowercase_weak_hit_only_warns(tmp_path):
 # node 单元测试文件清单（一个文件一次跑；tests/js/ 磁盘清单必须与它一致——
 # 新增文件忘了登记会永久不跑，见 test_node_test_files_match_disk）
 NODE_TEST_FILES = [
-    # 批 03 React 迁移：侧栏 / 文件树 / 文件操作层 / 日志库弹窗 / 感知面板的装配、组件结构与接线
+    # 侧栏 / 文件树 / 文件操作层 / 日志库弹窗 / 感知面板的装配、组件结构与接线
     "tests/js/batch3-react.test.mjs",
     "tests/js/log-viewer-scroll.test.mjs",
-    # 批 04 React 迁移：日志查看器控制器行为、组件 SSR 结构与 buildLogViewer 装配
+    # 日志查看器控制器行为、组件 SSR 结构与 buildLogViewer 装配
     "tests/js/log-viewer-react.test.mjs",
     # 2026-12-07 用户令「16进制要全16进制」：程序员计算器的整数求值链——裸字面量
     # 按当前模式的主进制解析，位运算语义一并钉住
     "tests/js/bit-calc-radix.test.mjs",
-    # 批 01 React 迁移：控制器纯函数与行为、组件结构与 buildBitCalcTab 装配
+    # 程序员计算器控制器纯函数与行为、组件结构与 buildBitCalcTab 装配
     "tests/js/bit-calc-react.test.mjs",
-    # 批 05 React 迁移：传输与下载（net/tftp、net/downloads）的纯函数、抓取落仓库与两个组件的 SSR 结构
+    # 传输与下载（net/tftp、net/downloads）的纯函数、控制器行为、组件 SSR 结构与事件接线
     "tests/js/net-react.test.mjs",
+    # 终端共用 SSE（term/terminal-core.js 的单条 /api/stream 流）：多开连接只建一条、帧按 port 分发、
+    # 断流重连与关连接收尾、旧流迟到错误不动新流（带变异对照）
+    "tests/js/term-stream.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",
