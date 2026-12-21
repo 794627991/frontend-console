@@ -31,7 +31,7 @@ function scroller(o = {}) {
       const next = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
       if (next === top) return;
       top = next;
-      el.dispatchEvent(new Event('scroll'));
+      if (!o.silent) el.dispatchEvent(new Event('scroll'));   // silent：先不派发（复现滚动事件异步到达的那段窗口）
     },
   });
   return el;
@@ -102,11 +102,18 @@ test('对照（变异）：按「离底多远」判翻没翻上去——内容�
   assert.equal(w.f.is(), false, '变异体：跟随丢了');
 });
 
-test('对照（变异）：贴底记下的位置不是能到的最大值——内容再长高时，自己贴底被夹回来的那几个像素被当成翻上去了', async (t) => {
+test('贴底记下的位置是能到的最大值：写位置的那一拍还没派发滚动事件、内容就已长高，也不会被当成翻上去', async (t) => {
+  // 真实浏览器里滚动事件是异步派发的：贴底写位置与事件到达之间内容可能又长高了一截。假容器用 silent
+  // 复现这段窗口（写位置不立刻派发事件，随后 grow 自己派发）。
+  const ok = world(t, { silent: true });
+  ok.f.toBottom();
+  ok.grow(500);                          // 贴底之后内容又长高：位置没挪（滚动事件这时才到）
+  assert.equal(ok.f.is(), true, '贴底记的是能到的最大位置（不是 scrollHeight）：离底变大不算翻上去');
+  // 对照（变异）：记成 scrollHeight——被夹回来的那几个像素被当成了翻上去
   const Bad = await mutant('self = scrollEl.scrollHeight - scrollEl.clientHeight;', 'self = scrollEl.scrollHeight;');
-  const w = world(t, {}, Bad);
+  const w = world(t, { silent: true }, Bad);
   w.f.toBottom();
-  w.grow(500);                          // 贴底之后内容又长高：位置没挪
+  w.grow(500);
   assert.equal(w.f.is(), false, '变异体：自己贴底时被夹回来的那几个像素被当成了翻上去');
 });
 
@@ -172,6 +179,28 @@ test('别处把位置滚到了底（会话页公共的贴底）：读到了就�
   w.el.scrollTop = 300;
   w.el.scrollTop = 900;
   assert.equal(w.f.is(), true);
+});
+
+test('不跟随期间内容长高过、用户自己滚回底部：锚点跟上——再往上挪少量也判出离开了底部', async (t) => {
+  const w = world(t);
+  w.f.toBottom();                        // 贴底：锚点记成 900
+  w.el.scrollTop = 400;                  // 用户往上翻：不跟随
+  assert.equal(w.f.is(), false);
+  w.el.scrollHeight += 400;              // 不跟随的这段时间内容长高了 400（锚点还是 900）
+  w.el.scrollTop = 1300;                 // 用户自己滚回底部（离底 0）：重新跟随
+  assert.equal(w.f.is(), true);
+  w.el.scrollTop = 1200;                 // 再往上挪 100（比长高的 400 小）
+  assert.equal(w.f.is(), false, '滚回底部时锚点已跟上：往上挪一点就算离开底部');
+  // 对照（变异）：贴底分支不补锚点——挪得比长高的量小时跟底关不掉（下一拍新内容把视口拽回底部）
+  const Bad = await mutant('      self = top;\n      set(true);\n', '      set(true);\n');
+  const b = world(t, {}, Bad);
+  b.f.toBottom();
+  b.el.scrollTop = 400;
+  b.el.scrollHeight += 400;
+  b.el.scrollTop = 1300;
+  assert.equal(b.f.is(), true, '前提：用户滚回底部重新跟着');
+  b.el.scrollTop = 1200;
+  assert.equal(b.f.is(), true, '变异体：跟底没关掉（锚点过期）');
 });
 
 test('内容变矮把位置夹回去：贴在底上的不算翻上去', (t) => {

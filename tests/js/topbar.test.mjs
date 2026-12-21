@@ -42,7 +42,7 @@ function at(state = {}) {
   _UI.set({ title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
     perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
     cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '',
-    askCards: [], askDrafts: {}, subOpen: false, subActive: null, capsuleRev: 0,
+    askCards: [], askDrafts: {}, subOpen: false, subActive: null, subTabs: [], capsuleRev: 0,
     pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
     cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null });
   for (const k of Object.keys(state)) _HG[k] = state[k];
@@ -66,7 +66,7 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
-    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'capsuleRev',
+    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
     'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');

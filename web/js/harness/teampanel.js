@@ -32,7 +32,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { _HG } from './base.js';
-import { _hgInput, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
+import { _hgInput, _hgWrap, _subBodyEl } from './state.js';
 import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { refreshSessions, switchTo } from './sessions.js';
 import { openTeamRoster } from './teamroster.js';
@@ -269,7 +269,7 @@ function _ensurePane() {
 function _stopPoll() {
   // 清场那一刻面板正被看着：记下来。只有切会话那条路随后（同一个同步段里）会调
   // teamPaint(true) 来消费它；关 tab 那条路没人消费，下一个宏任务就作废
-  _T.reopen = _paneShown() && _sub.active === _SUB_TEAM;
+  _T.reopen = _paneShown();
   if (_T.reopen) timeout(() => { _T.reopen = false; }, 0);
   // 是谁销毁了面板，在这里就分得清：切会话清场（subpane._subReset，它调 onDestroy 的
   // 期间 _sub.resetting 为真）不算用户关过；其余来路——用户亲手关页签、关掉整个对话页——
@@ -286,8 +286,8 @@ function _stopPoll() {
 }
 
 function _paneShown() {
-  const p = _subPaneEl, sc = _T.sc;
-  return !!(p && sc && sc.isConnected && p.style.display !== 'none' && sc.style.display !== 'none');
+  const sc = _T.sc;
+  return !!(_HG.subOpen && sc && sc.isConnected && _sub.active === _SUB_TEAM);
 }
 
 function _startPoll() {

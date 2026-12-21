@@ -24,7 +24,7 @@ import { setBusy } from './fx.js';
 import { V4Store } from './v4store.js';
 import { mountConversation } from './flow/convhost.js';
 import { closeAgent, fileRunning, resumeAgent } from './flow/agentfile.js';
-import { actOf, actState, addReplay, settledOf, todosOf, turnResult } from './flow/ledger.js';
+import { actOf, actState, addReplay, settledOf, todoRowAt, todosOf, turnResult } from './flow/ledger.js';
 import { createNoteLog } from './flow/notelog.js';
 import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registry.js';
 import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen, agentHost, renderSideStatus } from './panel.js';
@@ -104,14 +104,15 @@ import { showBanner } from '../core/util.js';
           var d = _hgDyn();
           if (!added) d.agentsRpl = [];
           for (var i = 0; i < rows.length; i++) addReplay(d.agentsRpl, rows[i], _peerDesc);
-          // 更早的页里也有清单，可它是更早的那一份：以最后一条为准
-          if (!_HG.todos) _HG.todos = todosOf(rows);
+          // 更早的页里也有清单，可它是更早的那一份：以最后一条为准。清单与它的行号同出同进——
+          // 面板上画的还是之前那份时，行号不许被更早的页换掉
+          if (!_HG.todos) { _HG.todos = todosOf(rows); d.todoRowId = todoRowAt(rows); }
           renderSideStatus();
         } catch (e) { console.error('[flow] 回放档记账出错', e); }
       },
-      // AI 刚更新了待办清单：待办区照这一份重画
-      todoList: function (list) {
-        try { _HG.todos = list; renderSideStatus(); } catch (e) { console.error('[flow] 待办清单记账出错', e); }
+      // AI 刚更新了待办清单：待办区照这一份重画；记下那一行的行号（点了待办要跳回去）
+      todoList: function (list, rowId) {
+        try { _HG.todos = list; _hgDyn().todoRowId = rowId; renderSideStatus(); } catch (e) { console.error('[flow] 待办清单记账出错', e); }
       },
       toolOpened: function (row) {
         try {

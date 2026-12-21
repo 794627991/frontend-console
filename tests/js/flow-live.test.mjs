@@ -39,8 +39,10 @@ const { convModel } = await web('harness/flow/convmodel.js');
 const { agentLive } = await web('harness/flow/agtlive.js');
 const { FlowCtx } = await web('harness/flow/bits.js');
 const { AgentRow } = await web('harness/flow/items.js');
-const { agentStatus } = await web('harness/flow/toolmeta.js');
-const { viewMem } = await web('harness/flow/viewmem.js');
+const { agentStatus, quietKey } = await web('harness/flow/toolmeta.js');
+const { viewMem, histOpen, segOpen } = await web('harness/flow/viewmem.js');
+const { turnNode } = await web('harness/flow/reading.js');
+const { addReplay, todoRowAt, todosOf } = await web('harness/flow/ledger.js');
 const esbuild = await (await import(pathToFileURL(path.join(projectRoot, 'tools', 'web-build', 'esbuild.mjs')).href)).loadEsbuild(projectRoot);
 
 const T0 = 1790000000000;
@@ -72,7 +74,7 @@ function host(t, hooksOver, make) {
     push(ev) { for (const fn of listeners.slice()) fn(ev); },
   };
   const model = convModel(store, { quiet: true, now: () => T0 });
-  const got = { opened: [], closed: [], turns: [], aborts: [], replays: [], todos: [], settled: 0, watch: [], table: {} };
+  const got = { opened: [], closed: [], turns: [], aborts: [], replays: [], todos: [], todoRow: null, settled: 0, watch: [], table: {} };
   const hooks = Object.assign({
     toolOpened: (row) => got.opened.push(row.tid),
     toolClosed: (row) => got.closed.push([row.tid, row.status]),
@@ -81,7 +83,7 @@ function host(t, hooksOver, make) {
     replay: (list, added) => got.replays.push([list.map((r) => r.rowId), added]),
     agentSettled: () => { got.settled++; return got.table; },
     watchFiles: (fn) => { got.watch.push(fn); return () => { got.watch.push('off'); }; },
-    todoList: (list) => got.todos.push(list),
+    todoList: (list, rowId) => { got.todos.push(list); got.todoRow = rowId; },
     agentRunning: () => {}, agentFinal: () => {},
   }, hooksOver || {});
   const ac = new AbortController();
@@ -110,16 +112,22 @@ test('增量里该交出去的：工具起跑与收尾、回合收尾（连同�
     append({ rowId: 9, kind: 'marker', mkind: 'exit', text: '' }),
     append({ rowId: 10, kind: 'marker', mkind: 'interrupted', text: '已中断' }),
   ] });
-  assert.deepEqual([h.got.opened, h.got.closed, h.got.turns, h.got.aborts, h.got.todos, h.got.settled],
+  assert.deepEqual([h.got.opened, h.got.closed, h.got.turns, h.got.aborts, h.got.todos, h.got.todoRow, h.got.settled],
     [['c1'], [['c1', 'error']], [['t2', 'success', true]], ['exit', 'interrupted'],
-     [[{ content: '一件事', status: 'pending' }]], 2],
-    '起跑交一次（整行重发的仍是在跑，不重交）、收尾交一次；AI 更新的待办清单交出去；切模型的痕迹与不是新来的痕迹不交；结束、被打断各收一次场');
+     [[{ content: '一件事', status: 'pending' }]], 6, 2],
+    '起跑交一次（整行重发的仍是在跑，不重交）、收尾交一次；AI 更新的待办清单连同那一行的行号交出去；切模型的痕迹与不是新来的痕迹不交；结束、被打断各收一次场');
   // 对照：待办清单不交——实时回合里 AI 改了清单，待办区还是旧的
   const noTodo = await mutantOf('harness/flow/convhost.js',
-    "      if (row.tool === 'TodoWrite' && row.input && Array.isArray(row.input.todos)) callHook(o.hooks.todoList, row.input.todos);\n", '');
+    "      if (row.tool === 'TodoWrite' && row.input && Array.isArray(row.input.todos)) callHook(o.hooks.todoList, row.input.todos, row.rowId);\n", '');
   const b = host(t, {}, noTodo.createMainSide);
   b.store.push({ kind: 'deltas', deltas: [append({ rowId: 6, kind: 'tool_call', tid: 'c2', tool: 'TodoWrite', status: 'success', input: { todos: [] } })] });
   assert.deepEqual(b.got.todos, [], '变异体：待办清单没交出去');
+  // 对照：清单交了但没带行号——点待办行跳不回那一行
+  const noRow = await mutantOf('harness/flow/convhost.js',
+    'callHook(o.hooks.todoList, row.input.todos, row.rowId);', 'callHook(o.hooks.todoList, row.input.todos);');
+  const c = host(t, {}, noRow.createMainSide);
+  c.store.push({ kind: 'deltas', deltas: [append({ rowId: 6, kind: 'tool_call', tid: 'c2', tool: 'TodoWrite', status: 'success', input: { todos: [] } })] });
+  assert.ok(c.got.todoRow == null, '变异体：行号没交出去');
   // 对照：收场不交——会话被打断了，没人收，还在跑的子代理行照旧在转
   const noAbort = await mutantOf('harness/flow/convhost.js', '      callHook(o.hooks.turnAbort, row);\n', '');
   const a = host(t, {}, noAbort.createMainSide);
@@ -402,9 +410,222 @@ function staleStopWords(override) {
 test('界面上的状态词不再有「已中断」：全前端一处不留（用户拍板「已中断」一并改成「已停止」）', () => {
   assert.deepEqual(staleStopWords(), []);
   // 对照：别处再写一个「已中断」——这条断言必须报
-  const p = path.join(projectRoot, 'web', 'js', 'harness', 'subpane.js');
+  const p = path.join(projectRoot, 'web', 'js', 'harness', 'subpane', 'model.js');
   const one = fs.readFileSync(p, 'utf8').replace("'已停止'", "'已中断'");
   assert.notEqual(one, fs.readFileSync(p, 'utf8'), '变异没有命中');
   const hit = staleStopWords({ [p]: one });
-  assert.deepEqual([hit.length, hit[0].startsWith('harness/subpane.js:')], [1, true], '变异体：' + hit.join());
+  assert.deepEqual([hit.length, hit[0].startsWith('harness/subpane/model.js:')], [1, true], '变异体：' + hit.join());
+});
+// ---- 右侧面板点活动行 / 待办行：会话流的 reveal（convhost.js）----
+
+/** 假节点：记滚动、属性与摘除次数。 */
+function makeNode() {
+  const n = {
+    attrs: {}, removed: 0, scrolls: [], offsetWidth: 10,
+    scrollIntoView(o) { n.scrolls.push(o); },
+    setAttribute(k, v) { n.attrs[k] = v; },
+    removeAttribute(k) { n.removed++; delete n.attrs[k]; },
+  };
+  return n;
+}
+
+/** 把 convhost.js 的 reveal 切出来真跑：假宿主 / 帧队列 / 定时器，视图记忆与三个判定用真函数。
+ *  opt：mounted（回合已挂）· jump（nav.jump 返回什么）· nodes（按 'r5' 键的节点表）· mut([from,to] 变异) */
+function revealRig(opt = {}) {
+  const CV = read('harness/flow/convhost.js');
+  let body = cut(CV, '  function reveal(rowId) {', '\n  }\n');
+  if (opt.mut) body = mutant(body, opt.mut[0], opt.mut[1]);
+  const unit = {
+    key: 'u1', running: false, state: 'success', histCount: 1, final: '答',
+    rows: [{ rowId: 5 }, { rowId: 6 }],
+    items: [
+      { type: 'work', key: 'w1', open: false, rows: [{ rowId: 5 }, { rowId: 6 }], items: [
+        { type: 'group', key: 'g1', open: false, rows: [
+          { row: { rowId: 5, tool: 'Read', input: { file_path: 'a.js' } } },
+          { row: { rowId: 6, tool: 'Read', input: { file_path: 'a.js' } } },
+        ] },
+      ] },
+    ],
+  };
+  const calls = { jump: [], toggles: [], flips: [], clear: [], timeouts: [], rafs: [] };
+  const vm = {
+    mem: { hist: new Map(), open: new Map(), groups: new Set() },
+    toggle(map, id) { calls.toggles.push([map, id]); const m = vm.mem[map]; m.set(id, !m.get(id)); },
+    flip(set, id) { calls.flips.push([set, id]); const s = vm.mem[set]; if (!s.delete(id)) s.add(id); },
+  };
+  const nav = { get: () => ({ jump: (o) => { calls.jump.push(o); return opt.jump !== false; } }) };
+  const nodes = opt.nodes || { r5: makeNode() };
+  const col = opt.mounted ? { querySelectorAll: () => [{ dataset: { turn: 'u1' } }] } : null;
+  const host = {
+    scrollTop: 0,
+    querySelector(sel) {
+      if (sel === '.fl-col') return col;
+      const m = /^\[data-row="r(\d+)"\]$/.exec(sel);
+      return m ? (nodes['r' + m[1]] || null) : null;
+    },
+  };
+  const queue = [];
+  const raf = (fn, sig) => { calls.rafs.push(sig); queue.push(fn); return calls.rafs.length; };
+  let tid = 0;
+  const timeout = (fn, ms, sig) => { calls.timeouts.push({ fn, ms, sig }); return ++tid; };
+  const clearTimeout = (id) => { calls.clear.push(id); };
+  const signal = opt.signal || { aborted: false };
+  const fn = new Function('model', 'sub', 'vm', 'nav', 'host', 'raf', 'timeout', 'clearTimeout', 'signal',
+    'histOpen', 'segOpen', 'turnNode', 'quietKey', body + '\nreturn reveal;')(
+    { get: () => ({ units: [unit] }) }, false, vm, nav, host, raf, timeout, clearTimeout, signal,
+    histOpen, segOpen, turnNode, quietKey);
+  const step = () => { const f = queue.shift(); if (f) f(); };
+  return { fn, calls, vm, nodes, host, queue, step, signal, body };
+}
+
+test('reveal：行不在手里返回 false；行在：逐层摊开已工作 / 过程段 / 查阅组，被同键去重掉的行走代表行；回合没挂就跳过去；稳住四帧后居中闪一下，1.6 秒后摘掉', () => {
+  const r = revealRig({ mounted: false, jump: true });
+  assert.equal(r.fn(999), false, '行不在手里：返回 false（面板据此给提示）');
+  assert.equal(r.fn(0), false, '没有行号：不跳');
+  assert.equal(r.fn('abc'), false);
+  assert.deepEqual([r.queue.length, r.calls.jump.length], [0, 0], '不在手里不排帧、不跳');
+  assert.equal(r.fn(6), true, '行在手里：true');
+  assert.deepEqual(r.calls.toggles, [['hist', 'u1'], ['open', 'w1']], '已工作与过程段各摊开一次');
+  assert.deepEqual(r.calls.flips, [['groups', 'g1']], '查阅组摊开');
+  assert.deepEqual(r.calls.jump, [{ key: 'u1', bottom: false }], '回合没挂：照导轨跳过去');
+  const node = r.nodes.r5;
+  assert.equal(r.calls.rafs.length, 1, '排了一帧');
+  assert.equal(r.calls.rafs[0], r.signal, '排帧带销毁信号');
+  assert.ok(r.calls.rafs.every((s) => s === r.signal), '首帧与续帧都带销毁信号');
+  r.step(); assert.equal(node.scrolls.length, 0, '第 1 帧：还在等滚动停稳');
+  r.step(); assert.equal(node.scrolls.length, 0);
+  r.step(); assert.equal(node.scrolls.length, 0);
+  r.step();
+  assert.deepEqual(node.scrolls, [{ block: 'center', behavior: 'smooth' }], '第 4 帧：滚到视口中央');
+  assert.ok(node.attrs['data-fl-flash'], '打上闪的标记');
+  assert.equal(r.calls.timeouts.length, 1);
+  assert.deepEqual([r.calls.timeouts[0].ms, r.calls.timeouts[0].sig], [1600, r.signal], '摘除定时器挂销毁信号');
+  r.calls.timeouts[0].fn();
+  assert.equal(node.attrs['data-fl-flash'], undefined, '1.6 秒后摘掉属性');
+  assert.equal(r.queue.length, 0, '落地后不再排帧');
+  assert.deepEqual([r.calls.rafs.length, r.calls.rafs.every((s) => s === r.signal)], [4, true], '四帧（首帧 + 三次续帧）每一帧都带销毁信号');
+});
+
+test('reveal：回合已挂在页面上不跳；节点一直不出现等满 180 帧就停；重闪先清旧定时器并先摘属性；不预先关跟底', () => {
+  // 已挂：不调 jump，第一帧就落（jumped 为假不等停稳）
+  const m = revealRig({ mounted: true, jump: true });
+  assert.equal(m.fn(5), true);
+  assert.deepEqual(m.calls.jump, [], '回合已挂：不跳');
+  assert.deepEqual(m.calls.flips, [['groups', 'g1']]);
+  m.step();
+  assert.equal(m.nodes.r5.scrolls.length, 1, '已挂：第一帧就落到');
+  // 不预先关跟底：reveal 不碰 follow（真离开底部时 jump 或滚动事件自己会关）
+  assert.ok(!/follow\.set\(/.test(m.body), 'reveal 不预先动跟底（注释里提到的不算）');
+  // 节点一直不出现：180 帧停手，不闪、不设摘除定时器
+  const dead = revealRig({ mounted: false, nodes: {} });
+  dead.fn(5);
+  let n = 0;
+  while (dead.queue.length && n < 500) { dead.step(); n++; }
+  assert.deepEqual([n, dead.calls.rafs.length, dead.queue.length], [180, 180, 0], '等满 180 帧就停，不再排');
+  assert.equal(dead.calls.timeouts.length, 0, '没落地的没设摘除定时器');
+  assert.ok(dead.calls.rafs.every((s) => s === dead.signal), '180 帧每一帧都带销毁信号');
+  // 对照（变异）：续帧不带销毁信号（首帧带）——销毁后那趟等停稳的循环还会排到 180 帧
+  const noSig = revealRig({ mut: ['if (frames < 180) raf(step, signal);', 'if (frames < 180) raf(step);'] });
+  noSig.fn(5);
+  noSig.step();
+  assert.deepEqual([noSig.calls.rafs.length, noSig.calls.rafs[0], noSig.calls.rafs[1]], [2, noSig.signal, undefined],
+    '变异体：续帧没带信号');
+  // 重闪：同一行连点两次——第二趟先清掉旧的摘除定时器（__flFlashT），并先摘属性再重写
+  const reflash = (mut) => {
+    const g = revealRig(mut ? { mut } : {});
+    g.fn(5); for (let i = 0; i < 4; i++) g.step();
+    const t1 = g.nodes.r5.__flFlashT;
+    g.fn(5); for (let i = 0; i < 4; i++) g.step();
+    return { g, t1 };
+  };
+  const ok = reflash(null);
+  assert.deepEqual([ok.g.calls.clear, ok.g.calls.timeouts.length, ok.g.nodes.r5.removed], [[ok.t1], 2, 2],
+    '旧定时器被清掉、新定时器排上、属性先摘再写各一次');
+  const noClear = reflash(['          if (node.__flFlashT) clearTimeout(node.__flFlashT);\n', '']);
+  assert.deepEqual(noClear.g.calls.clear, [], '变异体：没清旧的摘除定时器（旧的那个到点会把新闪提前摘掉）');
+  const noRemove = reflash(["          node.removeAttribute('data-fl-flash');\n", '']);
+  assert.equal(noRemove.g.nodes.r5.removed, 0, '变异体：属性没先摘——只换值不重启 CSS 动画');
+  // 对照（变异）：回合已挂也硬跳
+  const badJump = revealRig({ mounted: true, mut: ['!(col() && turnNode(col(), unit.key)) && api.jump({ key: unit.key, bottom: false })',
+    'true && api.jump({ key: unit.key, bottom: false })'] });
+  badJump.fn(5);
+  assert.equal(badJump.calls.jump.length, 1, '变异体：已挂也跳');
+  // 对照（变异）：不认查阅组的代表行——去重掉的行在页面上没有节点，一直等不到
+  const badTarget = revealRig({ nodes: { r5: makeNode() }, mut: ['          if (rep && rep.row && rep.row.rowId) target = rep.row.rowId;\n', ''] });
+  badTarget.fn(6);
+  for (let i = 0; i < 180; i++) badTarget.step();
+  assert.deepEqual([badTarget.nodes.r5.scrolls.length, badTarget.calls.timeouts.length, badTarget.queue.length], [0, 0, 0],
+    '变异体：落到被去重掉的 r6 上，页面上没有这个节点');
+  // 对照（变异）：jumped 时不等滚动停稳，第一帧就落
+  const badCalm = revealRig({ mounted: false, mut: ['        if (!jumped || (calm >= 3 && Math.abs(top - lastTop) <= 1)) {', '        if (true) {'] });
+  badCalm.fn(5);
+  badCalm.step();
+  assert.equal(badCalm.nodes.r5.scrolls.length, 1, '变异体：没等滚动停稳就落了（导轨还在校准）');
+});
+
+// ---- v4main 的 replay 钩子：清单与行号同出同进 ----
+
+/** 把 v4main.js 的 replay 钩子切出来真跑：todosOf / todoRowAt 用真函数，派生账写进假仓库。 */
+function replayRig(opt = {}) {
+  const V4 = read('harness/v4main.js');
+  let body = cut(V4, '      replay: function (rows, added) {', '\n      },');
+  if (opt.mut) body = mutant(body, opt.mut[0], opt.mut[1]);
+  const d = { agentsRpl: [], todoRowId: opt.todoRowId === undefined ? null : opt.todoRowId };
+  const HG = { todos: opt.todos === undefined ? null : opt.todos };
+  const calls = { status: 0, rpl: [] };
+  const api = new Function('_hgDyn', '_HG', 'addReplay', '_peerDesc', 'todosOf', 'todoRowAt', 'renderSideStatus',
+    'return {' + body + '\n};')(
+    () => d, HG, (list, row) => { calls.rpl.push(row.rowId); return true; }, () => '', todosOf, todoRowAt,
+    () => { calls.status++; });
+  return { api, d, HG, calls };
+}
+
+test('v4main 的 replay 钩子：清单与它的行号同出同进——往前翻页取到更早的清单不换掉面板上那份的行号', () => {
+  const older = [{ rowId: 30, kind: 'tool_call', tool: 'TodoWrite', input: { todos: [{ content: '旧事', status: 'pending' }] } }];
+  const full = [
+    { rowId: 90, kind: 'tool_call', tool: 'TodoWrite', input: { todos: [{ content: '旧事', status: 'completed' }] } },
+    { rowId: 100, kind: 'tool_call', tool: 'TodoWrite', input: { todos: [{ content: '今日事', status: 'pending' }] } },
+  ];
+  // 快照：没有清单时整份落，清单与行号一起给（取最后一条）
+  const a = replayRig();
+  a.api.replay(full, false);
+  assert.deepEqual([a.HG.todos, a.d.todoRowId], [full[1].input.todos, 100], '快照：清单与行号一起落（最后一条）');
+  // 往前取页（added）：更早的页里也有清单，可它是更早的那一份——面板上画的那份与它的行号都不许被换掉
+  a.api.replay(older, true);
+  assert.deepEqual([a.HG.todos, a.d.todoRowId], [full[1].input.todos, 100], '往前取页：不换掉面板上那份的行号');
+  assert.equal(a.calls.status, 2, '两趟都记了这一拍');
+  // 还没清单时取到一页（added）：照落，同出同进
+  const b = replayRig();
+  b.api.replay(older, true);
+  assert.deepEqual([b.HG.todos, b.d.todoRowId], [older[0].input.todos, 30]);
+  // 对照（变异）：行号无条件跟着每一页重写——翻到更早的页后点待办行跳去旧行或没反应
+  const bad = replayRig({ mut: ['          if (!_HG.todos) { _HG.todos = todosOf(rows); d.todoRowId = todoRowAt(rows); }',
+    '          if (!_HG.todos) _HG.todos = todosOf(rows);\n          d.todoRowId = todoRowAt(rows);'] });
+  bad.api.replay(full, false);
+  bad.api.replay(older, true);
+  assert.deepEqual([bad.HG.todos, bad.d.todoRowId], [full[1].input.todos, 30], '变异体：清单还是那份，行号被更早的页换掉了');
+});
+
+// ---- 面板的跳行入口：行不在手里时给提示 ----
+
+test('panel._hgJumpRow：会话流说那一行不在手里（更早的页还没取回）时给一句横幅；在手里不吭声', () => {
+  const PANEL = read('harness/panel.js');
+  const body = cut(PANEL, '  function _hgJumpRow(rowId) {', '\n  }\n') + '\nreturn _hgJumpRow;';
+  const make = (src, HG, banner) => new Function('_HG', 'showBanner', src)(HG, banner);
+  const seen = [];
+  const banner = (msg, ms) => seen.push([msg, ms]);
+  const hit = [];
+  const HG = { v4Cur: { render: { reveal: (id) => { hit.push(id); return false; } } } };
+  make(body, HG, banner)(42);
+  assert.deepEqual(hit, [42]);
+  assert.deepEqual(seen, [['那一行还没取回来，往上翻一翻再看', 2400]], '行不在手里：给横幅告诉用户');
+  const HG2 = { v4Cur: { render: { reveal: () => true } } };
+  make(body, HG2, banner)(42);
+  assert.deepEqual(seen.length, 1, '跳到了就不弹');
+  for (const [rowId, hg] of [[0, HG], [null, HG], [42, {}], [42, { v4Cur: { render: {} } }]]) make(body, hg, banner)(rowId);
+  assert.deepEqual([seen.length, hit.length], [1, 1], '空号 / 没有会话流 / 没有 reveal：什么都不做，也不弹');
+  // 对照（变异）：不看 reveal 的返回值——行不在手里时点待办行毫无反应、也没人说一声
+  const bad = mutant(body, "    if (!cur.render.reveal(rowId)) showBanner('那一行还没取回来，往上翻一翻再看', 2400);", '    cur.render.reveal(rowId);');
+  make(bad, HG, banner)(42);
+  assert.deepEqual(seen.length, 1, '变异体：没弹横幅');
 });

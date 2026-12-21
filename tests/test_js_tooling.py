@@ -647,6 +647,14 @@ NODE_TEST_FILES = [
     # @ 下拉与输入框衬底的切分）、各弹层与两个模态按界面状态画出来的样子、弹层贴锚点的位置、
     # 打开 / 关闭与点选入口、斜杠菜单的按键；纯函数与切出来的真函数都做变异对照
     "tests/js/pop-layer.test.mjs",
+    # 右侧分屏的 tab 条与壳本体（harness/subpane.js 的 _subTabsView / _subTabsPaint / _subShow / _subRestoreActive、
+    # subpane/tabs.jsx、main.js 的 subTabPick / subTabClose、teampanel.js 的 _paneShown、subpane.js / panel.js 的宿主入口）：
+    # 画序与类名 / 图标 / 悬浮说明、没变不换引用、组件渲染与点击事件、入口与壳本体行为真跑；关键断言带变异对照
+    "tests/js/sub-tabs.test.mjs",
+    # 右侧分屏两页（动态页、子智能体目录）的迁移（harness/subpane/model.js 的纯函数与 subpane/dyn.jsx、
+    # dir.jsx 的渲染）：六个分区与目录行的视图模型（含分区隔离与边界夹具）、类名与 data-hg-* 原样、空态与激活门控、
+    # 分区隔离渲染与秒表门控；关键断言带变异对照
+    "tests/js/subpane-react.test.mjs",
     # 标签栏右上的「全部标签」按钮（core/tabs.js 的 checkOverflow）：两种模式下有标签就显示、数字是
     # 打开的标签数、数字没变不重写内容；它和旁边两个按钮的尺寸同出一条规则（读真实的样式表）
     "tests/js/tab-overflow.test.mjs",

@@ -1,20 +1,29 @@
 // harness subpane.js：右侧分屏窗格——子代理实况/回放 tab、目录/动态等伪 tab、
 // 窗格时间线（ZCode 子智能体会话模式）、分屏拖宽与按会话的侧边记忆。
 import { dragable } from '../core/drag.js';
+import { raf } from '../core/raf.js';
+import { tabSignal } from '../core/tabs.js';
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.js';
-import { _hgWrap, _subBodyEl, _subPaneEl, _subTabsEl, set_dynEl } from './state.js';
-import { _HG, _hToolLabel, _harnessRelTime } from './base.js';
+import { _hgConn, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
+import { _HG, _UI, _hToolLabel } from './base.js';
 import { agentLiveTo } from './agentslot.js';
 import { mdBubble } from './ask-md.js';
-import { _hgFmtDur } from './duration.js';
+import { mountInto } from './pop/modalroot.js';
+import { DynPage } from './subpane/dyn.js';
+import { DirPage } from './subpane/dir.js';
+import { dirRowView, dirRows } from './subpane/model.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL } from './sessions.js';
-import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynClick, _subDrop,
+import { _hgAgentModelsFetch, _hgAgentsRunning, _hgDynOn, _subDrop,
   _subReopen, _subResolveOpen, renderSideStatus } from './panel.js';
 import { _hgAg } from './registry.js';
-  const _sub = { tabs: {}, order: [], active: null, manual: false,
+  const _sub = { tabs: {}, order: [],
+                 // 激活的标签号真值只有一个：界面状态仓库里的 subActive。各处照旧读写 _sub.active，经这两个访问器落到仓库
+                 get active() { return _HG.subActive; },
+                 set active(v) { _HG.subActive = v; },
+                 manual: false,
                  resetting: false };   // _subReset 清场期间为真：伪 tab 的 onDestroy 据此分清
                                        // 「切会话清场」与「用户亲手关页签」（teampanel._stopPoll）
   // sid → 上次激活的子代理 tab。切会话会 _subReset 清空 tabs，用户
@@ -91,10 +100,8 @@ import { _hgAg } from './registry.js';
   // 的 running/ended 两段口径，我们无分页——量级远小于 ZCode 云端）
   const _SUB_DIR = '__dir__';
   // ==================== 会话动态页（分屏化，常驻伪 tab）====================
-  // 六分区骨架是分屏伪 tab __dyn__（同 __dir__ 生命周期：_subReset 清、按需
-  // 重建、6-tab 逐出豁免、无 ✕；渲染序恒在队首）。懒建：
-  // 绑定发生在用户点胶囊时，分屏 DOM 必然在场。sc 上 setAttribute('data-hg-dyn')
-  // 让 main tick 的自愈重绑（querySelector('[data-hg-dyn]')）路径继续成立。
+  // 内容是分屏伪 tab __dyn__（同 __dir__ 生命周期：_subReset 清、按需重建、6-tab 逐出豁免；渲染序恒在队首）。
+  // 懒建：绑定发生在用户点胶囊时，分屏 DOM 必然在场。sc 里挂的是 subpane/dyn.jsx 的 DynPage。
   const _SUB_DYN = '__dyn__';
   // AI 浏览器伪 tab（内容与生命周期在 ai-browser.js；这里只管
   // 档位键 / tab 条画法 / 残留豁免——与其余伪 tab 同款接入点）
@@ -132,64 +139,21 @@ import { _hgAg } from './registry.js';
   _subPseudoOnRebuild(_SUB_DOCOPEN, _subRebuildBuiltin(_SUB_DOCOPEN, () => {
     if (_subDocOpenEnsure) _subDocOpenEnsure();
   }));
-  const _HG_DYN_SKELETON =
-    `<div class="hg-sub-dir-head">会话动态</div>` +
-    `<section class="hg-dyn-sec" data-hg-sec="stat">` +
-      `<div class="hg-dyn-strow">` +
-        `<span class="hg-dyn-dot"></span>` +
-        `<span class="hg-dyn-stlabel" data-hg-d-st>就绪</span>` +
-        `<b class="hg-dyn-dur" data-hg-d-stt></b>` +
-      `</div>` +
-      `<div class="hg-dyn-kv"><span class="k">模型</span><span class="v" data-hg-d-model>—</span></div>` +
-      `<div class="hg-dyn-kv"><span class="k">思考</span><span class="v" data-hg-d-think>默认</span></div>` +
-      `<div class="hg-dyn-kv"><span class="k">权限</span><span class="v" data-hg-d-perm>—</span></div>` +
-      `<div class="hg-dyn-kv"><span class="k">目录</span><span class="v" data-hg-d-cwd>~</span></div>` +
-      `<div class="hg-dyn-kv ctx"><span class="k">上下文</span><span class="v" data-hg-d-ctx>待统计</span></div>` +
-    `</section>` +
-    `<section class="hg-dyn-sec" data-hg-sec="todos" hidden>` +
-      `<div class="hg-dyn-sec-head">进程<span class="hg-dyn-pill" data-hg-d-tdone>0/0</span></div>` +
-      `<div class="hg-dyn-bar"><i data-hg-d-tbar></i></div>` +
-      `<div class="hg-dyn-todos" data-hg-d-tlist></div>` +
-    `</section>` +
-    // （用户需求）：后台命令区——有 run_in_background 的 Bash 在飞
-    // 才显示，每条给摘要+已运行时长
-    `<section class="hg-dyn-sec" data-hg-sec="shells" hidden>` +
-      `<div class="hg-dyn-sec-head">后台命令<span class="hg-dyn-pill" data-hg-d-shn>0</span></div>` +
-      `<div class="hg-dyn-shells" data-hg-d-shlist></div>` +
-    `</section>` +
-    // （用户定调「也删了吧，只保留胶囊点击打开一个途径，有点丑了」）：
-    // 「子代理 · 子代理目录 ›」区不设。子代理的唯一入口
-    // = 胶囊（点了开目录/动态）。
-    `<section class="hg-dyn-sec" data-hg-sec="acts" hidden>` +
-      `<div class="hg-dyn-sec-head">最近工具</div>` +
-      `<div class="hg-dyn-acts" data-hg-d-acts></div>` +
-    `</section>` +
-    `<section class="hg-dyn-sec" data-hg-sec="turns" hidden>` +
-      `<div class="hg-dyn-sec-head">回合历史<span class="hg-dyn-sub" data-hg-d-tsum></span></div>` +
-      `<div class="hg-dyn-turns" data-hg-d-tlist></div>` +
-    `</section>` +
-    `<section class="hg-dyn-sec" data-hg-sec="files" hidden>` +
-      `<div class="hg-dyn-sec-head">当前文件</div>` +
-      `<div class="hg-dyn-files" data-hg-d-flist></div>` +
-    `</section>`;
   function _subDynEnsure() {             // 动态页懒建（不夺焦点）
     if (!_subPaneEl || _sub.tabs[_SUB_DYN]) return;
     const sc = document.createElement('div');
     sc.className = 'hg-sub-msgs hg-dyn-pane'; sc.dataset.tid = _SUB_DYN;
-    sc.setAttribute('data-hg-dyn', '');
-    sc.innerHTML = _HG_DYN_SKELETON;
-    _sub.tabs[_SUB_DYN] = { label: '动态', type: '__dyn__', desc: '会话动态', sc,
-                            run: false, err: false, replay: false, model: '' };
+    sc.setAttribute('data-hg-dyn', '');   // 回归探活（tests/regression/test_l2_harness.py）按它认动态页；产品代码不读它，别删
+    const tb = _sub.tabs[_SUB_DYN] = { label: '动态', type: '__dyn__', desc: '会话动态', sc,
+                                       run: false, err: false, replay: false, model: '' };
     _sub.order.push(_SUB_DYN);
     _subBodyEl.appendChild(sc);
-    sc.onclick = _hgDynClick;          // 覆盖式绑定（伪 tab 重建不叠加）；先绑 dynEl 再渲（首帧不扑空）
-    set_dynEl(sc);
+    // 内容归组件（subpane/dyn.jsx）：卸根的句柄记在 tab 的 onDestroy 上——切会话清场、关 tab 都先调它再拆节点
+    tb.onDestroy = mountInto(sc, DynPage, { store: _UI, on: _hgDynOn, tid: _SUB_DYN });
     // 不夺焦的 tab 必须显式隐藏（_subDirEnsure 口径）——漏设会
     // 与激活 tab 平分 body 高度（空白下半屏）
     if (_sub.active !== _SUB_DYN) sc.style.display = 'none';
-    // 新建伪 tab 后必须重绘 tab 条（与 _subDirEnsure 同口径）：胶囊点击分支
-    // 先跑完 _subReopen×N 与 _subDirEnsure 再调本函数；漏掉这次重绘 →
-    // tab 条停在上一次绘制结果，「状态」看不到。
+    // 新建伪 tab 后必须重绘 tab 条（与 _subDirEnsure 同口径）
     try { if (typeof _subTabsPaint === 'function') _subTabsPaint(); } catch (_) {}
   }
   function _subDynOpen() {               // 动态页伪 tab（懒建；胶囊点击的展开面）
@@ -206,137 +170,36 @@ import { _hgAg } from './registry.js';
     _hgAgentModelsFetch();   // 原 _hgPanelEnterHook 职责随开随拉（点击天然节流）
     _sub.manual = true;                // 用户主动展开——回合终结不自动收（同 _subDirOpen/_subReopen 口径）
   }
-  function _subDirRows() {
-    // （用户拍板「task 不要显示在子智能体目录——点开也无法回放，
-    // 没意义」）：后台任务不进目录（主会话流行卡+悬浮 title 已承载其结果），
-    // 后台任务不混入：task 与子代理是两类（用户需求）
-    // 不限当天（用户需求「不限当天，超 20 默认收起」）——全量进列表，
-    // 渲染层负责折叠
-    const _dayStart = (() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); })();
-    const rows = [];
-    // 运行中 live 档案的同 desc 回放条目滤除——
-    // restore 时序/重建/快照各路差异全部在产出侧一处收口，目录不再双条
-    const _runDescs = new Set();
-    // （用户实锤「sendmessage 后变成 6 个子代理」）：档案级链去重——
-    // 同 agentId/taskId 的多把键（原 tid/包装 tid/agentId 冷档）只留第一份
-    //（续派归并在源头：flow/agentfile.js 的 resumeAgent 并入原档；此处只兜注册表 Sync
-    // 与 live 归并的时序缝隙）。优先保 done=false 的一份：先扫一遍把运行中
-    // 链键收进集合，第二遍产出行时让位
-    const _chainLive = new Set();
-    for (const tid in (_HG.agents || {})) {
-      const a = _HG.agents[tid];
-      if (!a || a.done) continue;
-      const _cid = a.taskId || a.agentId || '';
-      if (_cid) _chainLive.add(_cid);
-    }
-    const _seenIds = new Set();
-    for (const tid in (_HG.agents || {})) {
-      const a = _HG.agents[tid];
-      // （用户实锤「明明有至少一个设计一个审核的，目录啥都没有」）：
-      // collab/Task 有 id 可回放即放行进目录（task_started 回填
-      // a.taskId=真实 agentId、建档即补 desc 原名）；仍无 id 的保持退出
-      //（点开必空的场景不复活）
-      if (!a || a.replay) continue;
-      if ((a.collab || (a.type || '') === 'Task') && !a.taskId && !a.agentId) continue;
-      // 链去重——本档案的链键已有运行中档案在场且本条非运行中=让位；
-      // 双运行中（归并缺失的兜底）也只留先入者
-      {
-        const _cid = a.taskId || a.agentId || '';
-        if (_cid) {
-          if (_chainLive.has(_cid) && a.done) continue;   // 已结束档案让位运行中链
-          if (_seenIds.has(_cid)) continue;               // 双运行中兜底：留先入
-          _seenIds.add(_cid);
-        }
-      }
-      if (!a.done && a.desc) _runDescs.add(a.desc);
-      rows.push(Object.assign({ tid }, a));
-    }
-    for (const a of ((_HG.dyn && _HG.dyn.agentsRpl) || [])) {
-      if (a.desc && _runDescs.has(a.desc)) continue;   // 同名回放条目让位运行中
-      if (a.agentId && _seenIds.has(a.agentId)) continue;   // 同 aid 档案在场，回放档让位
-      // Task/协作回放条目同款放行（有 agentId 可回放即进，同上）
-      if ((a.type || '') === 'Task' && !a.agentId) continue;
-      // rid 补发（与 _dynAgents 同款持久发号——条目点击按 rid 回查存档）
-      if (!a.rid) a.rid = 'rpl' + ((_HG.rplSeq = (_HG.rplSeq || 0) + 1));
-      rows.push(Object.assign({ tid: a.rid, rpl: true }, a));
-    }
-    // 一链一档：本地续派在 sse 镜像归链并入原档（live）/后端 send 归链
-    //（Sync），目录天然一链一行
-    const running = rows.filter(r => !r.done)
-      .sort((x, y) => (x.t0 || 0) - (y.t0 || 0));
-    // （用户需求）：不限当天——已结束全量按时间倒序；>20 条默认只显
-    // 前 20，渲染层给「展开全部」钮（_subDirPaint 消费 _dirExpanded）
-    const ended = rows.filter(r => r.done)
-      .sort((x, y) => (y.doneAt || y.t0 || 0) - (x.doneAt || x.t0 || 0));
-    return { running, ended };
-  }
   let _dirExpanded = false;   // 已结束区折叠态（>20 条时默认收起）
-  function _subDirRowHtml(r) {
-    // 状态三态（对照 StatusIcon）：运行 spinner / 成功 ✓ / 失败 ✗ / 叫停 ⏹
-    const _run = !r.done;
-    const st = _run ? 'run' : (r.interrupted ? 'stop' : (r.err ? 'err' : 'ok'));
-    const stIco = { run: '◐', ok: '✓', err: '✗', stop: '⏹' }[st];
-    const stTxt = { run: '运行中', ok: '已完成', err: '已失败', stop: '已停止' }[st];
-    const title = ((_AGENT_LABEL[r.type] || r.type || '子代理') +
-      (r.desc ? ' · ' + r.desc : '')).slice(0, 80);
-    const sum = String(r.result || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    // result 复述描述（CLI 透传摘要=description）时
-    // 标题与摘要行同文——重复观感，摘要行让位（_hgBriefDupDesc，显式两串入参）。
-    // 已知权衡（记录不改）：120 字截断的前缀判定是启发式，跨界同文可能漏判
-    const _dupDesc = !!sum && !!r.desc && _hgBriefDupDesc(r.desc, sum);
-    // 运行行时间位是秒表（1s 重绘由 _subDirTick 驱动）；已结束保持相对时间
-    const t = _run ? (r.t0 || 0) : (r.doneAt || 0);
-    const timeTxt = _run ? (t ? _hgFmtDur(Math.max(0, (Date.now() - t) / 1000)) : '')
-      : _harnessRelTime(t);
-    return `<button class="hg-sub-dir-row ${st}" data-hg-dir="${esc(r.tid)}"` +
-      ` data-hg-dir-rpl="${r.rpl ? '1' : ''}" title="${esc(title)}">` +
-      `<span class="hg-sub-dir-ico">${stIco}</span>` +
-      `<span class="hg-sub-dir-main"><span class="hg-sub-dir-t1">` +
-      `<span class="hg-sub-dir-title">${esc(title)}</span>` +
-      `<span class="hg-sub-dir-st">${stTxt}${r.bg ? ' · 后台' : ''}${r.collab ? ' · 协作' : ''}${r.rounds > 1 ? ' · 第' + r.rounds + '轮' : ''}</span></span>` +
-      (sum && !_dupDesc ? `<span class="hg-sub-dir-sum">${esc(sum)}${String(r.result || '').trim().length > 120 ? '…' : ''}</span>` : '') +
-      `</span>` +
-      (timeTxt ? `<span class="hg-sub-dir-time">${esc(timeTxt)}</span>` : '') +
-      `</button>`;
-  }
-  let _subDirTick = null;
-  function _subDirTickStop() {
-    if (_subDirTick) { clearInterval(_subDirTick); _subDirTick = null; }
-  }
-  function _subDirPaint() {
-    const tb = _sub.tabs[_SUB_DIR];
-    if (!tb || _sub.active !== _SUB_DIR || !tb.sc) return;
-    const { running, ended } = _subDirRows();
-    // >20 条默认收起（前 20 + 「展开全部」钮）；点击展开/收起
-    const _MAX = 20;
-    const _folded = !_dirExpanded && ended.length > _MAX;
-    const _shown = _folded ? ended.slice(0, _MAX) : ended;
-    tb.sc.innerHTML =
-      `<div class="hg-sub-dir-head">子智能体目录</div>` +
-      `<div class="hg-sub-dir-sec">正在运行 · ${running.length}</div>` +
-      (running.length ? running.map(_subDirRowHtml).join('')
-        : `<div class="hg-sub-dir-empty">没有正在运行的子智能体</div>`) +
-      `<div class="hg-sub-dir-sec">已结束 · ${ended.length}${_folded ? `（显示前 ${_MAX}）` : ''}</div>` +
-      (_shown.length ? _shown.map(_subDirRowHtml).join('')
-        : `<div class="hg-sub-dir-empty">还没有已结束的子智能体</div>`) +
-      (ended.length > _MAX
-        ? `<button class="hg-sub-dir-more" data-hg-dir-toggle="${_folded ? 'open' : 'close'}">` +
-          `${_folded ? `▼ 展开全部（还有 ${ended.length - _MAX} 个）` : `▲ 收起`}</button>` : '');
-    const _tg = tb.sc.querySelector('[data-hg-dir-toggle]');
-    if (_tg) _tg.onclick = () => {
-      _dirExpanded = _tg.dataset.hgDirToggle === 'open';
-      _subDirPaint();
-    };
-    // 有运行行才起 1s 重绘（秒表走字）；目录失活/运行清空自停
-    //（后台任务已退出目录——用户拍板——tick 条件只看子代理）
-    if (running.length && !_subDirTick) {
-      _subDirTick = setInterval(() => {
-        if (_sub.active !== _SUB_DIR) { _subDirTickStop(); return; }
-        if (!_subDirRows().running.length) { _subDirTickStop(); return; }
-        _subDirPaint();
-      }, 1000);
+  // 目录页（subpane/dir.jsx 的 DirPage）的视图模型：行算法在 subpane/model.js；回放档的 rid 补发留在这里（幂等）。
+  // 宿主每拍按 now 现算：正在运行 / 已结束（折叠只显前 20，展开钮翻 _dirExpanded）
+  function dirView(now) {
+    try {
+      const d = _HG.dyn || {};
+      const { running, ended } = dirRows(_HG.agents || {}, d.agentsRpl || [], (a) => {
+        if (!a.rid) a.rid = 'rpl' + ((_HG.rplSeq = (_HG.rplSeq || 0) + 1));
+      });
+      const MAX = 20;
+      const folded = !_dirExpanded && ended.length > MAX;
+      const shown = folded ? ended.slice(0, MAX) : ended;
+      return {
+        running: running.map(r => dirRowView(r, now, _AGENT_LABEL)),
+        endedN: ended.length, max: MAX, folded,
+        shown: shown.map(r => dirRowView(r, now, _AGENT_LABEL)),
+        ticking: running.length > 0,
+      };
+    } catch (e) {
+      // 视图模型抛错：交出异常占位让组件画出来（与动态页分区隔离同口径），一页数据坏了不把 React 根带倒
+      console.error('[hg-sub-dir] 目录视图模型异常', e);
+      return { err: String((e && e.message) || e), ticking: false };
     }
   }
+  // 目录页组件交上来的事件：点一行（分诊归 _subDirRowClick）、展开 / 收起已结束区
+  const _hgDirOn = {
+    view: dirView,
+    dirClick: (tid, isRpl) => _subDirRowClick(tid, isRpl),
+    dirToggle: (open) => { _dirExpanded = !!open; renderSideStatus(); },
+  };
   function _subDirEnsure() {
     // （用户需求）：胶囊/动态页打开时同步把目录 tab 懒建在场（不夺
     // 焦点）——点胶囊不再只看到单个视图，目录列表随手可切。已建时零操作
@@ -346,25 +209,19 @@ import { _hgAg } from './registry.js';
     sc.style.display = 'none';   // 不夺焦的 tab 必须显式隐藏——CSS 层
                                  // .hg-sub-msgs 默认 flex 可见，漏设会与激活
                                  // tab 平分 body 高度（空白下半屏）
-    _sub.tabs[_SUB_DIR] = { label: '目录', type: '__dir__', desc: '子智能体目录', sc,
-                            run: false, err: false, replay: false, model: '' };
+    const tb = _sub.tabs[_SUB_DIR] = { label: '目录', type: '__dir__', desc: '子智能体目录', sc,
+                                       run: false, err: false, replay: false, model: '' };
     _sub.order.push(_SUB_DIR);
     _subBodyEl.appendChild(sc);
-    _subDirPaint();
+    // 内容归组件（subpane/dir.jsx）：卸根的句柄记在 tab 的 onDestroy 上
+    tb.onDestroy = mountInto(sc, DirPage, { store: _UI, on: _hgDirOn, tid: _SUB_DIR });
     _subTabsPaint();
   }
   function _subDirOpen() {
     if (!_subPaneEl) return;
-    if (!_sub.tabs[_SUB_DIR]) {
-      const sc = document.createElement('div');
-      sc.className = 'hg-sub-msgs hg-sub-dir'; sc.dataset.tid = _SUB_DIR;
-      _sub.tabs[_SUB_DIR] = { label: '目录', type: '__dir__', desc: '子智能体目录', sc,
-                              run: false, err: false, replay: false, model: '' };
-      _sub.order.push(_SUB_DIR);
-      _subBodyEl.appendChild(sc);
-    }
+    _subDirEnsure();
     _subShow(_SUB_DIR, true); _subTabsPaint(); _subActivate(_SUB_DIR);
-    _subDirPaint();
+    renderSideStatus();   // 静默的注册表同步不会记拍、目录又已是激活页时不会自己重画：这里补一拍（与 _subDynOpen 同口径）
     _sub.manual = true;   // 目录是用户主动打开的视图——回合结束不自动收（同 _subReplay 口径）
   }
   function _subDirRowClick(tid, isRpl) {
@@ -417,7 +274,7 @@ import { _hgAg } from './registry.js';
     // 读——_sub.tabs 一清、面板一隐藏就什么都读不到了
     const _sid = _HG.sid;
     const _memo = _sid ? _subMemoTake(_sub.active, _sub.order, _sub.manual,
-                                      !!(_subPaneEl && _subPaneEl.style.display !== 'none'),
+                                      _HG.subOpen,
                                       _subIsPseudo)
                        : null;
     // 文档标签要自己记一份「本会话有哪些文档、哪个是激活的」。
@@ -439,8 +296,6 @@ import { _hgAg } from './registry.js';
       if (V4Main.subCloseAll)
         V4Main.subCloseAll();
     } catch (_) {}
-    // 先停目录秒表再拆档（防孤儿 interval）
-    _subDirTickStop();
     // 清场期间置位：伪 tab 的 onDestroy 据此分清「切会话清场」与「用户亲手关页签」
     // （任务管理面板只把后者记成「这个团队的面板用户不想让它自己弹」）
     _sub.resetting = true;
@@ -459,9 +314,9 @@ import { _hgAg } from './registry.js';
       _sub.resetting = false;
     }
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
-    _HG.subActive = null; _HG.subOpen = false;   // 仓库里的开合与激活页跟着清（胶囊等看那两个字段）
-    set_dynEl(null);   // 动态页 sc 随清场销毁——防渲染进游离节点（重开由 _subDynOpen 重建）
-    if (_subPaneEl) { _subPaneEl.style.display = 'none'; _subTabsEl.innerHTML = ''; _subBodyEl.innerHTML = ''; }
+    _HG.subOpen = false;   // 开合跟着清（激活随 _sub.active 写进仓库；胶囊等看这两个字段）
+    if (_subPaneEl) { _subPaneEl.style.display = 'none'; _subBodyEl.innerHTML = ''; }
+    _subTabsPaint();   // 清场把 tab 条清掉（仓库里的快照换成空数组，画它的是 subpane/tabs.jsx）
     // 「切回来要不要恢复」以清场前那一刻的窗格为准（<side-memo>）。写在清场之后：
     // 清场过程中谁都不许再改这个值。上一次切回留下的待认领 tab 一并作废
     if (_sid) _subUserOpenMark(_sid, _memo.open);
@@ -580,7 +435,7 @@ function bindSubResize(el, deps) {
     bindSubResize(el, { pane: _subPaneEl, region: _hgSubRegion, apply: _hgSubPctApply, key: _subPanePctKey });
   }
   function _subShow(pendingTid, userIntent) {
-    if (!_subPaneEl || _subPaneEl.style.display !== 'none') return;
+    if (!_subPaneEl || _HG.subOpen) return;
     // 只有用户动作才记「想让它开着」——自动派发（manual=false 的
     // Task 自动开）不记，否则一次自动派发就把该会话永久钉成「要弹」。
     // 这张表的含义是「切走那一刻窗格开着吗」，由 _subReset 在清场
@@ -598,7 +453,7 @@ function bindSubResize(el, deps) {
     _subPaneEl.style.display = 'flex';
     _HG.subOpen = true;
     void _subPaneEl.offsetWidth;
-    requestAnimationFrame(() => { if (_subPaneEl) _subPaneEl.style.transition = ''; });
+    raf(() => { if (_subPaneEl) _subPaneEl.style.transition = ''; }, _hgConn ? tabSignal(_hgConn) : undefined);
   }
   // 头像的底色按名字定：同一种类型永远是同一色
   function _hgAvaCls(name) {
@@ -618,13 +473,6 @@ function bindSubResize(el, deps) {
       (mdl ? `<span class="h-mmodel">${esc(mdl)}</span>` : '') +
       `</div>`;
     sc.appendChild(idline);
-  }
-  // 结论与短题是不是同一句（互为前缀）：是的话目录行的摘要不再另写一遍
-  function _hgBriefDupDesc(desc, brief) {
-    const ds = String(desc || '').replace(/\s+/g, ' ').trim();
-    const bs = String(brief || '').replace(/\s+/g, ' ').trim();
-    if (!bs || !ds) return false;
-    return bs === ds || ds.indexOf(bs) === 0 || bs.indexOf(ds) === 0;
   }
   // ==================== 子代理窗格 ====================
   // 对照 ZCode SubagentSessionSidePane = 完整 SessionPane（readOnly）的产品事实：子代理自己的会话用与主会话
@@ -696,7 +544,7 @@ function bindSubResize(el, deps) {
           // 被逐出的正好是当前 active 时清空，否则 active
           // 悬空——silent 分支只隐藏新 sc，残留的旧 sc 无人隐藏，窗格在
           // 下一次 restore 前会堆叠多份内容。
-          if (_sub.active === old) { _sub.active = null; _HG.subActive = null; }
+          if (_sub.active === old) _sub.active = null;
           // 被逐出 tab 的子 store 同步关（el 随 sc.remove 脱离 DOM，
           // 此后无人能按 el 匹配到它——不关=EventSource 永久泄漏连接）
           try {
@@ -814,7 +662,7 @@ function bindSubResize(el, deps) {
       //   · false = 用户亲手收起 / 关到最后一个不剩 → 保持关着
       // 本函数是自愈链的认领点（真实代理 tab 由它建出来），周期性被调用：用户在
       // 切回之后关掉窗格，三处关闭入口都记 false，所以不会被这里再弹出来
-      const paneHidden = _subPaneEl && _subPaneEl.style.display === 'none';
+      const paneHidden = !_HG.subOpen;
       const userWants = _subUserOpenGet(_HG.sid) === true;
       if (!paneHidden) {
         // 窗格本来就开着（例如 _subReset 没关）：只需同步状态
@@ -829,7 +677,6 @@ function bindSubResize(el, deps) {
       // 用户关着（或从未表达意图）：不弹窗，但仍要认领 active 并同步
       // chrome——否则后续派发/点胶囊打开时 tab 条是空的、宽度错档。
       _sub.active = target;
-      _HG.subActive = target;
       _subSyncChrome(target);
       _subTabsPaint();
       return;
@@ -961,7 +808,6 @@ function bindSubResize(el, deps) {
     if (!_sub.tabs[tid]) return;
     const prevKey = _sub.active ? _subPanePctKey(_sub.active) : '';
     _sub.active = tid;
-    _HG.subActive = tid;
     _subSyncChrome(tid);
     // 「打开文件」等伪 tab 与动态/目录不同档——切过去时要按新
     // 档位重写宽度。_subSyncChrome 里的 _hgSubPctApply 用的是**旧 active**
@@ -973,47 +819,56 @@ function bindSubResize(el, deps) {
     // 内容（正在运行）在顶部，贴底会直接落到已结束长列表尾
     // 动态页同豁免——状态总览主内容也在顶部（会话状态卡）
     if (!_subIsPseudo(tid)) _subScroll(tid);
-    if (tid === _SUB_DIR) _subDirPaint();   // 目录激活即重绘（数据最新）
     // 文档标签只在激活时做变更轮询（8 个标签 = 每 4 秒
     // 8 次 /api/doc/stat 是浪费）。docview 那边按这个钩子维护 _active。
     try { if (_subDocSetActive) _subDocSetActive(tid); } catch (_) {}
   }
-  function _subTabsPaint() {
-    if (!_subTabsEl) return;
-    // 动态页渲染序恒在队首（order 数组保持插入序不动——_subDrop 的
-    // `_sub.active = _sub.order[0]` 兜底行为不被扰动），目录及其余 tab 照旧
-    // （用户定调）：伪 tab 固定顺序「状态→版本→目录」恒排最前（与创建
-    // 序无关），真实代理 tab 按原 order 跟后
-    // （用户令）：伪 tab 固定序「动态 → 目录 → 打开文件」恒排最前；
-    // 任务管理排在这三个之后、真实代理 tab 之前
+  // tab 条的快照：画序、每一格的类名 / 图标 / 悬浮说明（纯读模块状态与 _HG.agents）
+  function _subTabsView() {
+    // 伪 tab 固定序「动态 → 目录 → 打开文件 → 任务管理」恒排最前，真实代理 tab 按出现序跟在后面；动态页渲染序
+    // 恒在队首（order 数组保持插入序不动——_subDrop 的 `_sub.active = _sub.order[0]` 兜底行为不被扰动）
     const _paint = [_SUB_DYN, _SUB_DIR, _SUB_DOCOPEN, _SUB_TEAM].filter(t => _sub.tabs[t])
       .concat(_sub.order.filter(t => _sub.tabs[t]
         && t !== _SUB_DYN && t !== _SUB_DIR && t !== _SUB_DOCOPEN && t !== _SUB_TEAM));
-    _subTabsEl.innerHTML = _paint.map(t => {
+    return _paint.map(t => {
       const tb = _sub.tabs[t];
-      const _pseu = _subIsPseudo(t);   // 伪 tab：无 dot/无 ✕/悬浮只说视图
-      // 模型进悬浮 tooltip（用户令「模型名不要在 tab 上显示」——可见角标
-      // 撤除；窗格头已有完整模型名）。tokens 进悬浮（CLI 侧计数）
+      const _pseu = _subIsPseudo(t);   // 伪 tab：画图标不画圆点，悬浮只说视图
+      // 模型进悬浮说明（用户令「模型名不要在 tab 上显示」——可见角标撤除；窗格头已有完整模型名）。tokens 也进悬浮
       const ag = (_HG.agents || {})[t] || {};
       const mdlFull = tb.model || '';
-      const ttip = _pseu ? (tb.desc || tb.label)
+      const tip = _pseu ? (tb.desc || tb.label)
         : [tb.desc || tb.label,
            mdlFull ? '模型：' + mdlFull : '模型：主链模型（内置/无定义文件）',
            ag.tokens ? `用量：${ag.tokens} tokens · ${ag.toolN || 0} 次工具` : '']
           .filter(Boolean).join('\n');
-      return `<div class="hg-sub-tab${t === _sub.active ? ' active' : ''}${tb.run ? ' run' : tb.err ? ' err' : ''}${tb.replay ? ' replay' : ''}${t === _SUB_DIR ? ' dir' : t === _SUB_DYN ? ' dyn' : t === _SUB_AIBR ? ' aibr' : t === _SUB_TEAM ? ' team' : ''}"` +
-        ` data-hg-subtab="${esc(t)}" title="${esc(ttip)}">` +
-        (_pseu ? `<span class="hg-sub-dir-tabico">${t === _SUB_DYN ? '◉'
+      return {
+        tid: t, pseudo: _pseu, label: tb.label, replay: !!tb.replay, tip,
+        cls: 'hg-sub-tab' + (tb.run ? ' run' : tb.err ? ' err' : '') + (tb.replay ? ' replay' : '')
+          + (t === _SUB_DIR ? ' dir' : t === _SUB_DYN ? ' dyn' : t === _SUB_AIBR ? ' aibr' : t === _SUB_TEAM ? ' team' : ''),
+        ico: _pseu ? (t === _SUB_DYN ? '◉'
           : t === _SUB_AIBR ? (ICO16.globe || '◈')
           : t === _SUB_TEAM ? (ICO16.users || '◈')
-          : t === _SUB_DOCOPEN ? (ICO16.folderOpen || '＋')
-          : '☰'}</span>` : '<span class="hg-sub-dot"></span>') + esc(tb.label) +
-        (tb.replay ? `<span class="hg-sub-rp">回放</span>` : '') +
-        // 单-tab ✕——hover 才浮现（CSS 控制），运行中的 tab
-        // 提示「任务继续后台跑」防误触焦虑；点击走 _subDrop（tab 条委托分支）
-        // 伪 tab（动态/目录）也可单独关闭——懒建机制保证随时重开
-        `<span class="hg-sub-x2" data-hg-subclose="${esc(t)}" title="${esc(tb.run ? '关闭视图（任务继续在后台跑）' : _pseu ? '关闭（点胶囊/入口随时重开）' : '关闭该 tab')}">✕</span></div>`;
-    }).join('');
+          : t === _SUB_DOCOPEN ? (ICO16.folderOpen || '＋') : '☰') : '',
+        xTip: tb.run ? '关闭视图（任务继续在后台跑）' : _pseu ? '关闭（点胶囊/入口随时重开）' : '关闭该 tab',
+      };
+    });
+  }
+  // 两份快照一样吗（逐格比，长度与顺序都算）：自愈 tick 每 2 秒来一次，没变不通知组件
+  function _subTabsSame(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i], y = b[i];
+      if (x.tid !== y.tid || x.cls !== y.cls || x.ico !== y.ico || x.label !== y.label
+          || x.replay !== y.replay || x.tip !== y.tip || x.xTip !== y.xTip || x.pseudo !== y.pseudo) return false;
+    }
+    return true;
+  }
+  let _subTabsLast = null;
+  function _subTabsPaint() {             // 出快照、没变不写；画它的是 subpane/tabs.jsx（仓库里的 subTabs + subActive）
+    const next = _subTabsView();
+    if (_subTabsSame(_subTabsLast, next)) return;
+    _subTabsLast = next;
+    _HG.subTabs = next;
   }
   function _subScroll(tid) {
     const sc = _sub.tabs[tid] && _sub.tabs[tid].sc;
@@ -1125,7 +980,7 @@ function bindSubResize(el, deps) {
     if (_subPaneEl && !_sub.manual) { _subPaneEl.style.display = 'none'; _HG.subOpen = false; }
   }
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };
-export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirPaint, _subDirRowClick };
-export { _subDirTickStop, _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subFinMark, _subOpen, _subPanePctKey };
+export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirRowClick };
+export { _subDynEnsure, _subDynOpen, _subEnd, _subEnsure, _subFinMark, _subOpen, _subPanePctKey };
 export { _subBindResize, _subReplay, _subReset, _subRestoreForSession, _subShow, _subTabsPaint, _subThinkPollTick, _subTid };
 export { _subUserOpenMark, _subUserOpenGet, _subPseudoOnRebuild };

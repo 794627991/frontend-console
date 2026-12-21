@@ -116,17 +116,17 @@ test('恢复方案：切走时看的是真实代理 tab、这一刻自愈链还�
 
 // ---------------------------------------------------------------- 接线：清场前记下
 /** 配一份假的分屏状态，把真实的 _subReset 函数体放进去跑。 */
-function runReset(src, paneDisplay) {
+function runReset(src, paneOpen) {
   const calls = [];
   const c = {
-    _HG: { sid: 'A' },
+    _HG: { sid: 'A', subOpen: paneOpen },
     _sub: { tabs: { __aibr__: {}, t1: {} }, order: ['__aibr__', 't1'], active: '__aibr__', manual: true },
-    _subPaneEl: { style: { display: paneDisplay } }, _subTabsEl: {}, _subBodyEl: {},
+    _subPaneEl: { style: { display: 'flex' } }, _subTabsEl: {}, _subBodyEl: {},
     DocView: { beforeReset: (s) => calls.push(['beforeReset', s]) },
     V4Main: { subCloseAll: () => calls.push(['v4close']) },
-    _subDirTickStop: () => calls.push(['tickStop']), set_dynEl: () => calls.push(['setDyn']),
     _subUserOpenMark: (s, v) => calls.push(['mark', s, v]),
     _subIsPseudo: isP,
+    _subTabsPaint: () => calls.push(['tabsPaint']),
   };
   Object.assign(c, M);
     vm.runInNewContext('let _subRestorePending = "t9"; let _subActiveBySid = { B: "t8" }; let _subMemoBySid = { B: { open: false } };\n' +
@@ -139,7 +139,7 @@ function runReset(src, paneDisplay) {
 }
 
 test('清场前把这个会话的侧边记下来；清场后「切回来恢复不恢复」以那一刻窗格开没开为准', () => {
-  const a = runReset(SUB, 'flex');
+  const a = runReset(SUB, true);
   // 窗格开着切走：记成开着；伪 tab 也会被记成「上次激活的那个」
   assert.deepEqual(a.out.memoBySid.A, { open: true, active: '__aibr__', manual: true, pseudo: ['__aibr__'] });
   assert.equal(a.out.activeBySid.A, '__aibr__');
@@ -154,12 +154,13 @@ test('清场前把这个会话的侧边记下来；清场后「切回来恢复�
   assert.equal(a.out.pane, 'none');
   assert.equal(a.out.bodyHtml, '');
   assert.ok(a.calls.some((x) => x[0] === 'beforeReset'));
-  // 清场要停的只有两样：目录秒表、子窗格的订阅连接（tab 上没有秒表——窗格里的内容由会话流画，随订阅一起停）
-  assert.ok(a.calls.some((x) => x[0] === 'tickStop'));
+  // 清场要停的只有子窗格的订阅连接（tab 上没有秒表——窗格里的内容由会话流画，随订阅一起停；目录的秒表随组件卸载）
   assert.ok(a.calls.some((x) => x[0] === 'v4close'));
+  // 清场把 tab 条清掉（不是去挖 React 管的节点：仓库里的快照换成空数组）
+  assert.ok(a.calls.some((x) => x[0] === 'tabsPaint'));
 
   // 窗格关着切走（用户亲手收的）：记成关着 → 切回来不弹（a638 仍然成立）
-  const b = runReset(SUB, 'none');
+  const b = runReset(SUB, false);
   assert.equal(b.out.memoBySid.A.open, false);
   assert.deepEqual(b.calls.find((x) => x[0] === 'mark'), ['mark', 'A', false]);
 
@@ -167,16 +168,12 @@ test('清场前把这个会话的侧边记下来；清场后「切回来恢复�
   // 关掉时记的 false），AI 自动展开过的侧边切回来照样不恢复
   const noMark = SUB.replace('    if (_sid) _subUserOpenMark(_sid, _memo.open);\n', '');
   assert.notEqual(noMark, SUB);
-  assert.equal(runReset(noMark, 'flex').calls.some((x) => x[0] === 'mark'), false);
-  // 对照（变异）③：清场不停目录秒表 → 上面那条断言在这一份上报出来
-  const noStop = SUB.replace('    _subDirTickStop();\n    // 清场期间置位', '    // 清场期间置位');
-  assert.notEqual(noStop, SUB);
-  assert.equal(runReset(noStop, 'flex').calls.some((x) => x[0] === 'tickStop'), false);
+  assert.equal(runReset(noMark, true).calls.some((x) => x[0] === 'mark'), false);
   // 对照（变异）②：快照不看窗格（恒当关着）
-  const blind = SUB.replace("!!(_subPaneEl && _subPaneEl.style.display !== 'none'),\n                                      _subIsPseudo)",
-                            'false, _subIsPseudo)');
+  const blind = SUB.replace('                                      _HG.subOpen,\n',
+                            '                                      false,\n');
   assert.notEqual(blind, SUB);
-  assert.equal(runReset(blind, 'flex').out.memoBySid.A.open, false);
+  assert.equal(runReset(blind, true).out.memoBySid.A.open, false);
 });
 
 // ---------------------------------------------------------------- 接线：切回后恢复

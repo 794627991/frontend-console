@@ -157,6 +157,10 @@ js/harness/skills/top.js
 js/harness/snip.js
 js/harness/state.js
 js/harness/subpane.js
+js/harness/subpane/dir.js
+js/harness/subpane/dyn.js
+js/harness/subpane/model.js
+js/harness/subpane/tabs.js
 js/harness/teamdirect.js
 js/harness/teampane/model.js
 js/harness/teampane/pane.js

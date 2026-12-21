@@ -30,8 +30,12 @@ export function createFollow(scrollEl, write, signal, win) {
   };
   const onScroll = () => {
     const top = scrollEl.scrollTop;
-    if (scrollEl.scrollHeight - top - scrollEl.clientHeight <= AT_BOTTOM_PX) set(true);
-    else if (top < self - 1) set(false);
+    if (scrollEl.scrollHeight - top - scrollEl.clientHeight <= AT_BOTTOM_PX) {
+      // 在底上就把锚点跟上：不跟着的这段时间里内容长高过的话，上次贴底记下的位置已经过期——
+      // 用户自己滚回底部这一刻是唯一的补锚点，不补的话之后再往上挪一点判不出「离开了底部」
+      self = top;
+      set(true);
+    } else if (top < self - 1) set(false);
   };
   // 滚轮与按键在滚动真的发生之前就到：等到滚动事件再判的话，新内容正好到达时会被这一层抢先贴底，用户翻不上去
   const onWheel = (e) => { if (e.deltaY < 0) set(false); };

@@ -10,24 +10,22 @@ import { _hgPollStart } from './hgpoll.js';
 import { _hgConn, _hgFileEl, _hgFlow, _hgInput,
   _hgOverlayEl, _hgQ, _hgRailEl,
   _hgWrap,
-  _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl,
-  set__codeIO, set__dynRaf, set__hgConn,
+  _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX,
+  set__codeIO, set__hgConn,
   set__hgCtxInFlight, set__hgFileEl, set__hgFlow,
   set__hgInput,
   set__hgOverlayEl, set__hgQ, set__hgRailEl,
   set__hgWrap,
-  set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
-  set_dynEl } from './state.js';
+  set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX } from './state.js';
 import { _HARNESS_IMG_EXT, _HG, _harnessRelTime } from './base.js';
 import { copyText, openLightbox } from './ask-md.js';
 import { askExtra, askPage, askPick, askSubmit } from './ask/host.js';
-import { _hgFmtDur } from './duration.js';
 import { _hgCtxPoll, _hgDrawCtxRing, ctxRingHost, setBusy } from './fx.js';
 import { _hgQueueKey, _hgSessBind, _peerDesc, dropFreshSession, queueOf, queuePadAfter, queuePush,
   queueReorder, refreshSessions, setQuote, setQueue, showWelcome, switchTo } from './sessions.js';
 import { _subDrop, _subReopen, capsuleDirty, capsuleView, renderSideStatus } from './panel.js';
 import { _SUB_AIBR, _SUB_DIR, _SUB_DYN, _sub,
-  _subActivate, _subBindResize, _subDirEnsure, _subDirOpen, _subDirRowClick,
+  _subActivate, _subBindResize, _subDirEnsure,
   _subDynEnsure, _subDynOpen, _subIsPseudo, _subReplay,
   _subThinkPollTick, _subUserOpenMark } from './subpane.js';
 import { _skillDesc, _skillZhSync, applyModel, dispatch, handleHistoryKey,
@@ -44,7 +42,6 @@ import { skRepoOpen } from './skills.js';
 import { teamBack, teamMount, teamOf, teamOpen, teamToggle } from './teampanel.js';
 import { composerMount } from './composer/host.js';
 import { harnessPerm } from './uistate.js';
-import { interval } from '../core/timers.js';
 import { toBottom } from './scrollbtm.js';
 import { mentionList, teamRowClick } from './teamdirect.js';
 
@@ -52,7 +49,6 @@ import { mentionList, teamRowClick } from './teamdirect.js';
 // 模块顶层的 let（赋值处直接 `X = …`；读走下方 export 的 live binding）
 let _APP_VER;
 let _hgDiag;
-let _hgDynTick;
 let _hgOpenModelPop;
 let harnessAddFilesByPath;
 
@@ -160,6 +156,7 @@ function buildClaudeHarnessTab(opts = {}) {
         <div class="hg-sub-resizer" data-hg-subres title="拖拽调宽"></div>
         <div class="hg-sub-wrap">
           <div class="hg-sub-head">
+            <!-- tab 条的内容归 React 画（composer/host.js 的槽 [data-hg-subtabs]），这里只留空容器 -->
             <div class="hg-sub-tabs" data-hg-subtabs></div>
             <button class="hg-sub-x" data-hg-subx title="收起窗格（手动打开的窗格回合结束不自动收起；收起后点消息流子代理行或面板条目可重开）">✕</button>
           </div>
@@ -427,25 +424,6 @@ function buildClaudeHarnessTab(opts = {}) {
       stopGen();               // interrupted → 后端 _turn_end → 800ms 泵发队首
     }
   }
-  // ==================== 会话动态（六分区监视器）====================
-  // 监视器=纯派生：
-  // 不持状态机，一切从 _HG + sessions + localStorage 派生；骨架是分屏伪 tab
-  // __dyn__，由 subpane.js 的 _subDynOpen / _subDynEnsure 懒建——dynEl 在
-  // _subDynEnsure 里赋值，此处不绑。
-  // 事件驱动 rAF 合并全量重渲；秒表是全局单例 interval 只改 textContent。
-
-  // ---- 派生态与入口 ----
-  set__dynRaf(0);
-
-  // ==================== 运行派生态 ====================
-  // 输入框/面板的「等待类」状态全部派生自已有事实（agents 档案 + 转交线
-  // dataset），不另持状态机——快照往返后从 DOM 即可重建，零序列化负担。
-  // 协作包装判定——CLI 对 SendMessage 委托的独立会话会包装
-  // 成后台 Task（subagent_type 非本工具角色名）。后台 + 非角色类型一律按
-  // 协作对待：不开实况窗格 tab（独立会话事件流不经过本会话，开了必是空白
-  // tab），归面板 C 区协作行。宁可误杀真实后台通用代理的可围观性（罕见，
-  // 主 flow 仍有灰行），不再伪装能点开实况。
-  // （：「重」角标已按用户要求移除，_HEAVY_AGENTS 随之删除）
   // ---- 子代理模型名（起跑预显示；实跑模型由子代理 assistant 事件覆盖）----
   HgState.set('agentModelsTried', false);   // 只拉一次（失败允许重试）
   // 手动重开子代理实时窗格（面板运行中条目 / 消息流子代理行点击入口）
@@ -454,34 +432,6 @@ function buildClaudeHarnessTab(opts = {}) {
   // 摘除一个窗格 tab（协作包装误开/超限让位共用）——内容、
   // 序表、激活态一并清；最后一个 tab 顺带收起窗格
 
-  // 动态页不放子代理区块（用户定调「动态中的子代理协作整个删除」）：详情卡、
-  // 回放按钮、行列表都没有，子代理入口只有胶囊（点了开目录/动态）
-  // 动态页点击委托在 panel.js 的 _hgDynClick（骨架随 subpane.js 的 _subDynEnsure 懒建，sc.onclick 随骨架覆盖式绑定）
-
-  // ---- 渲染（分区独立重建，空区 hidden）----
-  // 分区隔离——任何一区抛异常不得饿死后续区（单 rAF
-  // 回调内顺序执行，首区异常=后面全部保持初始 hidden，「面板只剩 A 区」的
-  // 形态）；异常落 console 带 [hg-dyn] 标记供现场取证
-  // 秒级计时：全局单例 interval（闭包随 tab 重开重执行，直接 setInterval 会
-  // 叠加）；仅分屏展开且动态页激活时可见才动，且只改 textContent 不重建 DOM。
-  if (!_hgDynTick) {
-    _hgDynTick = interval(() => {
-      // 动态页被重建后 dynEl 失联（detached 节点真值仍为真，渲染进死节点=动态页只见初始态）→ 重联重渲。
-      // 每秒一次的廉价扫描。
-      try {
-        if (!dynEl || !dynEl.isConnected) {
-          const nd = document.querySelector('[data-hg-dyn]');
-          if (nd && nd !== dynEl) { set_dynEl(nd); renderSideStatus(); }
-        }
-      } catch(_) {}
-      // 只给动态页里的计时走字：分屏展开且动态页激活才做（胶囊的走字归它自己的组件）；
-      // dynEl 并入守卫——动态页未建时不查
-      if (document.hidden || !_HG.subOpen || _sub.active !== _SUB_DYN || !dynEl) return;
-      dynEl.querySelectorAll('[data-t0]').forEach(el => {
-        el.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - +(el.dataset.t0 || 0)) / 1000)));
-      });
-    }, 1000);
-  }
   renderSideStatus();                    // 闭包（重）执行完先刷一遍（如重开 tab 恢复现场）
 
   // ==================== 子代理实时窗格 ====================
@@ -508,66 +458,9 @@ function buildClaudeHarnessTab(opts = {}) {
     }, { passive: false });
   }
   _HG.subTail = {};        // agentId → 已消费字节 offset（subpane.js 的 _subTailFeed 追转写尾部时记账）
-  // collab 全喂判定：档案 collab 且其派发行确为 SendMessage（peerSent 在档）
-  // ——只有 SendMessage 续派才保证「独立会话、本会话无事件流」（轮询是唯一
-  // 源，全喂不重复）。被 「宁可误杀」收进 collab 的真实后台代理事件流
-  // 照常到达（text/tool 已由 SSE 覆盖），全喂必重复——它们维持 think-only。
-  // 档案缺失（切会话往返）：读建段时落的持久标记 hgFullfeed（peerSent 真实
-  // id 命中才落，随快照携带）。不能看 hgSubr/data-hg-collab
-  // 双证——_subBlkFinish 对所有段落 hgSubr（误杀形态完成瞬间也落），双证
-  // 会被误杀形态攻破致 drain 全量重插
-  // （需求2）：协作段 DOM 兜底轮询——段 dataset 即全部所需（随快照
-  // 携带）：data-hg-collab 标记 + 段头 hgSubr（建段时 peerSent 反查的真实
-  // agentId）。切会话往返（agents 清空）后由此续喂；认回复活秒表（t0 从
-  // 段头「运行中 Ns」还原）。offset 续账在消费点 _subTailFetch 入口统一做
-  //（不依赖轮询节拍，drain 直达也能续对位置防双份插入）
-  // 定格 drain——等在途拉取收敛（定格前 tick 的最后一发）后
-  // 连拉到文件尾无推进为止（≤6 轮防异常循环），随后回填。完成兜底：轮询
-  // 从未插过思考（subTail 无档）时 drain 空转、回填照常全量
-  if (_subTabsEl) _subTabsEl.onclick = (e) => {
-    // 单-tab ✕——✕ 在 [data-hg-subtab] 容器内部，
-    // 分支必须放在激活分支之前并 return（否则点 ✕ 变切 tab）。运行态要在
-    // drop 之前取（drop 后 tab 档案即散）；运行中给去向 toast——任务在后台
-    // 继续，面板子代理区/主 flow 子代理行随时可重开（_subReopen）
-    const xc = e.target.closest('[data-hg-subclose]');
-    if (xc) {
-      e.stopPropagation();
-      const tid = xc.dataset.hgSubclose;
-      const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);
-      _subDrop(tid);
-      if (wasRun) showBanner('已关闭视图——任务继续后台运行，可在面板子代理区重新打开', 3200);
-      return;
-    }
-    const t = e.target.closest('[data-hg-subtab]');
-    if (t) {
-      // 伪 tab（动态/目录/AI 浏览器/文档）点击入口与
-      // _subDynOpen/_subDirOpen 同口径置 manual——分屏若是 Task 自动开的
-      // （manual=false），用户点 tab 条切过来阅读，回合终结不该把整个分屏收走
-      // （6.2.3）：判据改成 _subIsPseudo，不再逐个点名
-      const _tidClicked = t.dataset.hgSubtab;
-      const _isPseuClicked = _subIsPseudo(_tidClicked);
-      if (_isPseuClicked) _sub.manual = true;
-      // （用户令）文档面板的伪 tab 由 docview 懒建——_subActivate
-      // 对未注册的 tid 静默早退。注册表里没有就先让模块建出来。
-      if (_subDocOpenTids && _subDocOpenTids.indexOf(_tidClicked) >= 0
-          && !_sub.tabs[_tidClicked]) {
-        try {
-          if (typeof DocView.openDocOpenTab === 'function') DocView.openDocOpenTab();
-        } catch (_) {}
-        return;
-      }
-      _subActivate(t.dataset.hgSubtab);
-    }
-  };
-  // 窗格体里的点击走容器级委托（onclick 覆盖式绑定，闭包随 harness tab 重开重执行）：目录行、没有子投影可订阅的
-  // 占位窗格里的代码块复制钮。会话流画的窗格自带它的点击处理，不在这里
+  // 窗格体里的点击走容器级委托（onclick 覆盖式绑定，闭包随 harness tab 重开重执行）：没有子投影可订阅的
+  // 占位窗格里的代码块复制钮。会话流画的窗格与目录页的目录行自带它们的点击处理，不在这里
   if (_subBodyEl) _subBodyEl.onclick = (e) => {
-    // 子代理目录行——点行开该代理视图（live 实况/已结束回放）
-    const dirRow = e.target.closest('[data-hg-dir]');
-    if (dirRow && dirRow.dataset.hgDir) {
-      _subDirRowClick(dirRow.dataset.hgDir, dirRow.dataset.hgDirRpl === '1');
-      return;
-    }
     // md 代码块复制钮（就近取同容器 pre>code 文本）
     const cp = e.target.closest('.hg-code-copy');
     if (cp) {
@@ -662,6 +555,22 @@ function buildClaudeHarnessTab(opts = {}) {
     perm: (el) => permPopOpen(el), think: (el) => thinkPopOpen(el), model: (el) => modelPopOpen(el),
     skill: (el) => skillPopOpen(el), mcp: (el) => mcpPopOpen(el),
   };
+  // 右侧分屏的 tab 条（subpane/tabs.jsx 的 SubTabs）：点一格、点格上的 ✕
+  function subTabClose(tid) {
+    const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);   // 运行态要在 drop 之前取（drop 后档案即散）
+    _subDrop(tid);
+    if (wasRun) showBanner('已关闭视图——任务继续后台运行，可在面板子代理区重新打开', 3200);
+  }
+  function subTabPick(tid) {
+    if (_subIsPseudo(tid)) _sub.manual = true;   // 用户点伪 tab 来看：回合终结不该把分屏收走
+    // 文档面板的伪 tab 由 docview 懒建——_subActivate 对未注册的 tid 静默早退
+    if (_subDocOpenTids && _subDocOpenTids.indexOf(tid) >= 0 && !_sub.tabs[tid]) {
+      try { if (typeof DocView.openDocOpenTab === 'function') DocView.openDocOpenTab(); } catch (_) {}
+      return;
+    }
+    _subActivate(tid);
+  }
+
   composerMount(_hgWrap, {
     send: () => { _HG.busy ? stopGen() : send(); },
     ringEl: ctxRingHost,
@@ -682,6 +591,8 @@ function buildClaudeHarnessTab(opts = {}) {
     // 标题行的成员 tab 条（composer/topbar.jsx 的 TeamTabs）：点一个成员切过去，末尾那颗开任务管理面板
     teamPick: (sid) => switchTo(sid),
     teamPanel: () => teamOpen(),
+    // 右侧分屏的 tab 条（subpane/tabs.jsx 的 SubTabs）：点一格切过去、点格上的 ✕ 关掉它
+    subTabPick, subTabClose,
     attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },
     attPreview: (url) => openLightbox(url),
     quoteClear: () => setQuote(null),

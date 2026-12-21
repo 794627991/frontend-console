@@ -233,10 +233,9 @@ test('「等待协作回传」不在胶囊的视图模型里（全前端没有�
   ].map((v) => v.state);
   assert.ok(!states.includes('等待协作回传'), '每一种状态里都没有它：' + states.join(' / '));
   assert.equal(new Set(states).size, states.length, '顺带：八种状态词各不相同');
-  assert.ok(MODEL_SRC.split('\n').filter((l) => l.includes('等待协作回传')).every((l) => l.trim().startsWith('//')),
-    '视图模型里这个词只出现在注释里（说明为什么没有它），不作为状态产出');
+  assert.ok(!MODEL_SRC.includes('等待协作回传'), '视图模型里没有这个词，不作为状态产出');
   assert.ok(!CAPS_JSX.includes('等待协作回传'), '组件里没有这个词');
-  assert.ok(!CAPS_JSX.includes('wait'), '胶囊的样子类里没有 wait（样式表里的规则留着，等转交线重新呈现时在视图模型加回）');
+  assert.ok(!CAPS_JSX.includes('wait'), '胶囊的样子类里没有 wait');
   // 对照：视图模型里塞回这个状态——行为断言必须红
   const bad = await badModel("else state = '待命';", "else state = '等待协作回传';");
   assert.equal(bad.capsuleView(INP({ alive: false }), NOW).state, '等待协作回传', '变异体：待命被换成了等待协作回传');
@@ -255,19 +254,18 @@ test('capsuleDirty：给仓库里的 capsuleRev 加一——原先直接重画�
   assert.deepEqual(dirty(mutant(PANEL, 'capsuleRev + 1', 'capsuleRev + 0')), [{ capsuleRev: 7 }], '对照：加零的变异体没加一');
 });
 
-test('renderSideStatus 的末尾与 agentHost().paint 都记这一拍；直接画胶囊的旧函数退场', () => {
+test('renderSideStatus 记这一拍；agentHost().paint 经它记拍；直接画胶囊的旧函数退场', () => {
   const pin = (src) => {
-    assert.equal((src.match(/try \{ capsuleDirty\(\); \}/g) || []).length, 2, '记拍两处：renderSideStatus 末尾、agentHost().paint');
-    assert.ok(src.includes('try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新'), 'renderSideStatus 末尾的那一拍');
-    assert.ok(src.includes('paint() { try { capsuleDirty(); } catch (e) {} try { renderSideStatus(); } catch (e) {} },'),
-      '子代理帧到达先记拍再刷（renderSideStatus 合帧期间再调会直接返回，这一次不能漏）');
+    assert.equal((src.match(/try \{ capsuleDirty\(\); \}/g) || []).length, 1, '记拍只有一处：renderSideStatus 里（paint 经它）');
+    assert.ok(src.includes('try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新'), 'renderSideStatus 里的那一拍');
+    assert.ok(src.includes('paint() { try { renderSideStatus(); } catch (e) {} },'), '子代理帧到达走 renderSideStatus 记一拍');
     assert.ok(!src.includes('_hgDynCapsulePaint'), '不再直接画胶囊');
   };
   pin(PANEL);
   assert.ok(!MAIN.includes('_hgDynCapsulePaint'), 'main.js 也没有旧画法');
-  // 对照：paint 里的那一拍被拿掉
+  // 对照：renderSideStatus 里的那一拍被拿掉
   let threw = false;
-  try { pin(mutant(PANEL, 'paint() { try { capsuleDirty(); } catch (e) {}', 'paint() {')); } catch (e) { threw = true; }
+  try { pin(mutant(PANEL, '    try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新', '    /* 无 */')); } catch (e) { threw = true; }
   assert.ok(threw, '对照：少了一拍，钉子必须红');
 });
 
@@ -337,31 +335,37 @@ test('capsuleClick ②③：读仓库里的 subOpen 决定开合、不再读节�
 
 // ---- 接线：subOpen / subActive 的写入点与读点（源码钉 + 计数对照） ----
 
-test('subOpen / subActive 的写入点对着受管字段，壳外三处读点读的是字段', () => {
+test('subOpen / subActive 的写入点对着受管字段，壳外两处读点读的是字段', () => {
   const cnt = (src, re) => (src.match(re) || []).length;
   const pin = (sp, pl, mn) => {
     assert.equal(cnt(sp, /_HG\.subOpen = /g), 3, 'subpane 写 3 处：清场 false、_subShow true、回合终结 false');
-    assert.equal(cnt(sp, /_HG\.subActive = /g), 4, 'subpane 写 4 处：清场、逐出、认领、_subActivate');
-    assert.ok(sp.includes('_HG.subActive = null; _HG.subOpen = false;'), '清场：两个字段一起清');
+    assert.equal(cnt(sp, /_HG\.subActive = /g), 1, 'subpane 只在 active 访问器的 setter 里写 subActive');
+    assert.ok(sp.includes('get active() { return _HG.subActive; }'), '读 subActive 的访问器');
+    assert.ok(sp.includes('set active(v) { _HG.subActive = v; }'), '写 subActive 的访问器');
+    assert.ok(sp.includes('_sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;\n    _HG.subOpen = false;'),
+      '清场：开合清掉（激活随 _sub.active 写进仓库）');
     assert.ok(sp.includes('_HG.subOpen = true;'), '开');
-    assert.ok(sp.includes('if (_sub.active === old) { _sub.active = null; _HG.subActive = null; }'), '逐出时清激活');
-    assert.ok(sp.includes('_HG.subActive = target;'), '切回会话后认领激活');
+    assert.ok(sp.includes('if (_sub.active === old) _sub.active = null;'), '逐出时清激活');
+    assert.ok(sp.includes('_sub.active = target;'), '切回会话后认领激活');
     assert.ok(sp.includes("if (_subPaneEl && !_sub.manual) { _subPaneEl.style.display = 'none'; _HG.subOpen = false; }"),
       '回合终结收起（手动常开的除外）');
     assert.equal(cnt(pl, /_HG\.subOpen = /g), 1, 'panel 写 1 处：_subDrop 关到不剩');
-    assert.equal(cnt(pl, /_HG\.subActive = /g), 1, 'panel 写 1 处：_subDrop 换激活');
+    assert.equal(cnt(pl, /_HG\.subActive = /g), 0, 'panel 不直接写 subActive（经 _sub.active 访问器）');
+    assert.ok(pl.includes('_sub.active = _sub.order[0] || null;'), 'panel 换激活走访问器');
     assert.equal(cnt(mn, /_HG\.subOpen = /g), 2, 'main 写 2 处：✕ 与胶囊点击的收起');
     assert.equal(cnt(mn, /_HG\.subActive = /g), 0, 'main 不直接写激活（走 _subActivate）');
     assert.ok(pl.includes('paneOpen: _HG.subOpen, dynActive: _HG.subActive === _SUB_DYN,'), '胶囊的样子读字段');
-    assert.ok(mn.includes('if (document.hidden || !_HG.subOpen || _sub.active !== _SUB_DYN || !dynEl) return;'),
-      '走字守卫读字段');
-    assert.equal(cnt(mn, /!_HG\.subOpen/g), 2, 'main.js 两处守卫读字段（动态页走字、胶囊点击）');
+    assert.equal(cnt(mn, /!_HG\.subOpen/g), 1, 'main.js 守卫读字段（胶囊点击）');
   };
   pin(SUBPANE, PANEL, MAIN);
   // 对照：删掉 _subShow 里的写入行——计数钉必须红
   let threw = false;
   try { pin(mutant(SUBPANE, '    _HG.subOpen = true;\n', '    ;\n'), PANEL, MAIN); } catch (e) { threw = true; }
   assert.ok(threw, '对照：写入点少了一处，钉子必须红');
+  // 对照：setter 不写仓库——访问器那一条必须红
+  let threw2 = false;
+  try { pin(mutant(SUBPANE, 'set active(v) { _HG.subActive = v; }', 'set active(v) {}'), PANEL, MAIN); } catch (e) { threw2 = true; }
+  assert.ok(threw2, '对照：setter 不写仓库，钉子必须红');
 });
 
 // ---- 组件（capsule.jsx 的转译产物 capsule.js，对着样本渲染成 HTML 串） ----
@@ -421,25 +425,16 @@ test('Capsule：点击交回宿主（on.capsuleClick）；时钟只在 ticking�
   assert.ok(threw2, '对照：rev 不在依赖里——宿主记一拍组件不重取，钉子必须红');
 });
 
-test('main.js 的常驻定时器：走 core/timers.js 的 interval、里面不再画胶囊、守卫读 subOpen；原生 setInterval / requestAnimationFrame 归零', () => {
+test('main.js 里没有原生的 setInterval / requestAnimationFrame（界面计时走 core/timers.js 的 interval）', () => {
   const cnt = (src, re) => (src.match(re) || []).length;
   const pin = (src) => {
     assert.equal(cnt(src, /\bsetInterval\s*\(/g), 0, '原生 setInterval：零');
     assert.equal(cnt(src, /\brequestAnimationFrame\s*\(/g), 0, '原生 requestAnimationFrame：零');
-    assert.ok(src.includes('_hgDynTick = interval(() => {'), '走字定时器走 core/timers.js 的 interval');
-    const seg = cut(src, '_hgDynTick = interval(() => {', '}, 1000);');
-    assert.ok(!/capsule/i.test(seg), '常驻定时器里不再画胶囊（胶囊的走字归它自己的组件）');
-    assert.ok(seg.includes('if (document.hidden || !_HG.subOpen || _sub.active !== _SUB_DYN || !dynEl) return;'),
-      '走字守卫：读仓库里的 subOpen');
   };
   pin(MAIN);
-  // 对照一：换回原生 setInterval
+  // 对照：塞回一条原生 setInterval——钉子必须红
   let threw = false;
-  try { pin(mutant(MAIN, '_hgDynTick = interval(() => {', '_hgDynTick = setInterval(() => {')); } catch (e) { threw = true; }
-  assert.ok(threw, '对照一：原生 setInterval 回潮，钉子必须红');
-  // 对照二：定时器里塞回画胶囊
-  let threw2 = false;
-  try { pin(mutant(MAIN, '_hgDynTick = interval(() => {', '_hgDynTick = interval(() => { try { capsuleDirty(); } catch (e) {}')); }
-  catch (e) { threw2 = true; }
-  assert.ok(threw2, '对照二：定时器里画胶囊，钉子必须红');
+  try { pin(mutant(MAIN, '\n  renderSideStatus();', '\n  setInterval(function () {}, 100);\n  renderSideStatus();')); }
+  catch (e) { threw = true; }
+  assert.ok(threw, '对照：原生 setInterval 回潮，钉子必须红');
 });

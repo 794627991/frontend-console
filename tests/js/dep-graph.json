@@ -24,7 +24,7 @@
    "term": 7
   },
   "harness": {
-   "core": 91,
+   "core": 95,
    "doc": 5,
    "net": 2,
    "term": 3
@@ -91,7 +91,7 @@
   "js/core/guard.js": 27,
   "js/core/icons.js": 49,
   "js/core/poll.js": 6,
-  "js/core/raf.js": 17,
+  "js/core/raf.js": 19,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
@@ -99,9 +99,9 @@
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
   "js/core/store.js": 10,
-  "js/core/tabs.js": 27,
+  "js/core/tabs.js": 28,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 17,
+  "js/core/timers.js": 18,
   "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -145,7 +145,7 @@
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 39,
+  "js/harness/base.js": 40,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
@@ -160,7 +160,7 @@
   "js/harness/composer/side.js": 2,
   "js/harness/composer/topbar.js": 1,
   "js/harness/composer/upper.js": 1,
-  "js/harness/duration.js": 4,
+  "js/harness/duration.js": 2,
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
   "js/harness/flow/bits.js": 8,
@@ -192,7 +192,7 @@
   "js/harness/flow/teamcard.js": 1,
   "js/harness/flow/text.js": 13,
   "js/harness/flow/timeline.js": 2,
-  "js/harness/flow/toolmeta.js": 4,
+  "js/harness/flow/toolmeta.js": 5,
   "js/harness/flow/turn.js": 1,
   "js/harness/flow/viewmem.js": 4,
   "js/harness/flow/work.js": 1,
@@ -210,7 +210,7 @@
   "js/harness/pop/layer.js": 1,
   "js/harness/pop/mcp.js": 1,
   "js/harness/pop/mention.js": 1,
-  "js/harness/pop/modalroot.js": 3,
+  "js/harness/pop/modalroot.js": 4,
   "js/harness/pop/model.js": 1,
   "js/harness/pop/perm.js": 1,
   "js/harness/pop/pos.js": 1,
@@ -240,6 +240,10 @@
   "js/harness/snip.js": 2,
   "js/harness/state.js": 20,
   "js/harness/subpane.js": 9,
+  "js/harness/subpane/dir.js": 1,
+  "js/harness/subpane/dyn.js": 1,
+  "js/harness/subpane/model.js": 2,
+  "js/harness/subpane/tabs.js": 1,
   "js/harness/teamdirect.js": 4,
   "js/harness/teampane/model.js": 2,
   "js/harness/teampane/pane.js": 1,
@@ -248,7 +252,7 @@
   "js/harness/teamroster.js": 2,
   "js/harness/turnsource.js": 1,
   "js/harness/uistate.js": 5,
-  "js/harness/useui.js": 25,
+  "js/harness/useui.js": 28,
   "js/harness/v4main.js": 6,
   "js/harness/v4paint.js": 1,
   "js/harness/v4proto.js": 2,
@@ -363,7 +367,7 @@
   "js/harness/chatctl.js": 20,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 4,
-  "js/harness/composer/host.js": 13,
+  "js/harness/composer/host.js": 14,
   "js/harness/composer/jumpbtm.js": 1,
   "js/harness/composer/model.js": 1,
   "js/harness/composer/overlay.js": 2,
@@ -379,7 +383,7 @@
   "js/harness/flow/cardrefs.js": 0,
   "js/harness/flow/cards.js": 5,
   "js/harness/flow/conv.js": 5,
-  "js/harness/flow/convhost.js": 17,
+  "js/harness/flow/convhost.js": 19,
   "js/harness/flow/convmodel.js": 2,
   "js/harness/flow/diff.js": 1,
   "js/harness/flow/face.js": 1,
@@ -412,7 +416,7 @@
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 0,
   "js/harness/input-fx.js": 7,
-  "js/harness/main.js": 31,
+  "js/harness/main.js": 29,
   "js/harness/managers.js": 6,
   "js/harness/mcp-pop.js": 6,
   "js/harness/modal.js": 2,
@@ -451,7 +455,11 @@
   "js/harness/skills/top.js": 2,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 1,
-  "js/harness/subpane.js": 13,
+  "js/harness/subpane.js": 18,
+  "js/harness/subpane/dir.js": 2,
+  "js/harness/subpane/dyn.js": 2,
+  "js/harness/subpane/model.js": 2,
+  "js/harness/subpane/tabs.js": 1,
   "js/harness/teamdirect.js": 0,
   "js/harness/teampane/model.js": 0,
   "js/harness/teampane/pane.js": 6,
@@ -2367,6 +2375,9 @@
     ],
     "js/harness/state.js": [
      "_hgFlow"
+    ],
+    "js/harness/subpane/tabs.js": [
+     "SubTabs"
     ]
    }
   },
@@ -2671,6 +2682,9 @@
     "mountConversation"
    ],
    "imports": {
+    "js/core/raf.js": [
+     "raf"
+    ],
     "js/core/timers.js": [
      "interval",
      "timeout"
@@ -2708,6 +2722,7 @@
      "createNav"
     ],
     "js/harness/flow/reading.js": [
+     "turnNode",
      "where"
     ],
     "js/harness/flow/subshape.js": [
@@ -2720,7 +2735,12 @@
     "js/harness/flow/text.js": [
      "durationText"
     ],
+    "js/harness/flow/toolmeta.js": [
+     "quietKey"
+    ],
     "js/harness/flow/viewmem.js": [
+     "histOpen",
+     "segOpen",
      "viewMem"
     ],
     "js/harness/fx.js": [
@@ -2897,6 +2917,7 @@
     "actState",
     "addReplay",
     "settledOf",
+    "todoRowAt",
     "todosOf",
     "turnResult"
    ],
@@ -3477,9 +3498,6 @@
      "switchTab",
      "tabSignal"
     ],
-    "js/core/timers.js": [
-     "interval"
-    ],
     "js/core/util.js": [
      "apiPost",
      "connections",
@@ -3531,9 +3549,6 @@
     ],
     "js/harness/composer/host.js": [
      "composerMount"
-    ],
-    "js/harness/duration.js": [
-     "_hgFmtDur"
     ],
     "js/harness/fx.js": [
      "_hgCtxPoll",
@@ -3617,9 +3632,7 @@
      "_subRes",
      "_subTabsEl",
      "_subX",
-     "dynEl",
      "set__codeIO",
-     "set__dynRaf",
      "set__hgConn",
      "set__hgCtxInFlight",
      "set__hgFileEl",
@@ -3633,8 +3646,7 @@
      "set__subPaneEl",
      "set__subRes",
      "set__subTabsEl",
-     "set__subX",
-     "set_dynEl"
+     "set__subX"
     ],
     "js/harness/subpane.js": [
      "_SUB_AIBR",
@@ -3644,8 +3656,6 @@
      "_subActivate",
      "_subBindResize",
      "_subDirEnsure",
-     "_subDirOpen",
-     "_subDirRowClick",
      "_subDynEnsure",
      "_subDynOpen",
      "_subIsPseudo",
@@ -3750,11 +3760,9 @@
     "_hgAgentsSweep",
     "_hgBgShellsLive",
     "_hgDyn",
-    "_hgDynClick",
     "_hgDynDirty",
+    "_hgDynOn",
     "_hgInputState",
-    "_hgLocalResendPeer",
-    "_hgPeerLines",
     "_hgTurnEnd",
     "_subDrop",
     "_subReopen",
@@ -3766,23 +3774,17 @@
    ],
    "imports": {
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ],
     "js/harness/base.js": [
      "_HG",
      "_UI",
-     "_hgAgentModelFor",
-     "_hgWarnPct",
-     "_hgWinTag"
+     "_hgAgentModelFor"
     ],
     "js/harness/capsule/model.js": [
      "bgShellsLive",
      "capsuleView",
      "runChains"
-    ],
-    "js/harness/duration.js": [
-     "_hgFmtDur"
     ],
     "js/harness/fx.js": [
      "_hgCtxDenomOk"
@@ -3801,23 +3803,14 @@
      "_peerDesc"
     ],
     "js/harness/state.js": [
-     "_dynRaf",
-     "_hgFlow",
      "_hgInput",
-     "_hgWrap",
-     "_subPaneEl",
-     "dynEl",
-     "set__dynRaf",
-     "set_dynEl"
+     "_subPaneEl"
     ],
     "js/harness/subpane.js": [
-     "_SUB_DIR",
      "_SUB_DYN",
      "_sub",
      "_subActivate",
      "_subDirOpen",
-     "_subDirPaint",
-     "_subDirTickStop",
      "_subEnsure",
      "_subFinMark",
      "_subReplay",
@@ -3825,6 +3818,14 @@
      "_subTabsPaint",
      "_subTid",
      "_subUserOpenMark"
+    ],
+    "js/harness/subpane/model.js": [
+     "actsView",
+     "filesView",
+     "shellsView",
+     "statView",
+     "todosView",
+     "turnsView"
     ],
     "js/harness/v4main.js": [
      "V4Main"
@@ -4476,7 +4477,6 @@
   "js/harness/state.js": {
    "exports": [
     "_codeIO",
-    "_dynRaf",
     "_hgConn",
     "_hgCostEl",
     "_hgCtxInFlight",
@@ -4494,10 +4494,8 @@
     "_subRes",
     "_subTabsEl",
     "_subX",
-    "dynEl",
     "isNearBottom",
     "set__codeIO",
-    "set__dynRaf",
     "set__hgConn",
     "set__hgCostEl",
     "set__hgCtxInFlight",
@@ -4513,8 +4511,7 @@
     "set__subPaneEl",
     "set__subRes",
     "set__subTabsEl",
-    "set__subX",
-    "set_dynEl"
+    "set__subX"
    ],
    "imports": {
     "js/harness/base.js": [
@@ -4539,9 +4536,7 @@
     "_subBindResize",
     "_subDirEnsure",
     "_subDirOpen",
-    "_subDirPaint",
     "_subDirRowClick",
-    "_subDirTickStop",
     "_subDynEnsure",
     "_subDynOpen",
     "_subEnd",
@@ -4568,6 +4563,12 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/raf.js": [
+     "raf"
+    ],
+    "js/core/tabs.js": [
+     "tabSignal"
+    ],
     "js/core/util.js": [
      "esc"
     ],
@@ -4584,20 +4585,20 @@
     ],
     "js/harness/base.js": [
      "_HG",
-     "_hToolLabel",
-     "_harnessRelTime"
-    ],
-    "js/harness/duration.js": [
-     "_hgFmtDur"
+     "_UI",
+     "_hToolLabel"
     ],
     "js/harness/panel.js": [
      "_hgAgentModelsFetch",
      "_hgAgentsRunning",
-     "_hgDynClick",
+     "_hgDynOn",
      "_subDrop",
      "_subReopen",
      "_subResolveOpen",
      "renderSideStatus"
+    ],
+    "js/harness/pop/modalroot.js": [
+     "mountInto"
     ],
     "js/harness/registry.js": [
      "_hgAg"
@@ -4606,14 +4607,85 @@
      "_AGENT_LABEL"
     ],
     "js/harness/state.js": [
+     "_hgConn",
      "_hgWrap",
      "_subBodyEl",
-     "_subPaneEl",
-     "_subTabsEl",
-     "set_dynEl"
+     "_subPaneEl"
+    ],
+    "js/harness/subpane/dir.js": [
+     "DirPage"
+    ],
+    "js/harness/subpane/dyn.js": [
+     "DynPage"
+    ],
+    "js/harness/subpane/model.js": [
+     "dirRowView",
+     "dirRows"
     ],
     "js/harness/v4main.js": [
      "V4Main"
+    ]
+   }
+  },
+  "js/harness/subpane/dir.js": {
+   "exports": [
+    "DirPage"
+   ],
+   "imports": {
+    "js/core/timers.js": [
+     "interval"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/subpane/dyn.js": {
+   "exports": [
+    "DynPage"
+   ],
+   "imports": {
+    "js/core/timers.js": [
+     "interval"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/subpane/model.js": {
+   "exports": [
+    "FILE_TOOLS",
+    "THINK_TXT",
+    "TURN_ICO",
+    "actsView",
+    "briefDupDesc",
+    "dirRowView",
+    "dirRows",
+    "filesView",
+    "shellsView",
+    "statView",
+    "todosView",
+    "turnsView"
+   ],
+   "imports": {
+    "js/harness/base.js": [
+     "_harnessRelTime",
+     "_hgWarnPct",
+     "_hgWinTag"
+    ],
+    "js/harness/duration.js": [
+     "_hgFmtDur"
+    ]
+   }
+  },
+  "js/harness/subpane/tabs.js": {
+   "exports": [
+    "SubTabs"
+   ],
+   "imports": {
+    "js/harness/useui.js": [
+     "useUi"
     ]
    }
   },
@@ -4766,8 +4838,7 @@
     "js/harness/state.js": [
      "_hgInput",
      "_hgWrap",
-     "_subBodyEl",
-     "_subPaneEl"
+     "_subBodyEl"
     ],
     "js/harness/subpane.js": [
      "_SUB_TEAM",
@@ -4892,6 +4963,7 @@
      "actState",
      "addReplay",
      "settledOf",
+     "todoRowAt",
      "todosOf",
      "turnResult"
     ],

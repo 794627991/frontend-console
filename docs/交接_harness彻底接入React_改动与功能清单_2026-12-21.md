@@ -1,6 +1,6 @@
 # harness 彻底接入 React：改动与功能清单
 
-- **日期**：2026-12-21 起。**状态**：进行中（第一块已随 a788 提交推送；第二块未开始）。
+- **日期**：2026-12-21 起。**状态**：进行中（第一块已随 a788、第二块已随 a789 提交推送；第三块未开始）。
 - **需求来源**：用户令「你的工作可以继续推进了，目标是彻底做完harness部分接入react。按照工作流执行」；特殊授权（原话）「针对你的特殊授权：每完成一大块，你可以直接提交+推送，等到全部完成后，我们最后对齐遗留缺陷和问题」。
   方向性指令沿用：「React也用上吧！要搞就搞全套」「现在我们做的是Harness全线接入recat架构统一嘛？能统一的都统一掉」「凡是没用的代码，删！退役的旧代码，一个不留！」
   「性能绝对不能卡，这是终极铁律」「子代理和zcode看齐，也就是和我们主界面保持同步」。
@@ -47,7 +47,7 @@ doc 域）、`flow/face.js`（React 组件调用的渲染 helper）、`shell.js`
 | P33 协作转交线的呈现 | **不恢复，残留全删**（用户纠正「这个是不是旧时代的东西了？按理说应该全部退役了吧？」）：`panel.js` 的 `_hgPeerLines / _hgLocalResendPeer / _hgPeerPending`、输入框「等待协作回传」占位那一支、动态页的 `data-hg-peer-row` 分支与 `_hgDynClick` 的 peer 分支、胶囊视图模型头部那段说明与样式表的 `.wait` 规则；P54（两处恒空查询）并入 | 转交线的产出方是三角色时代的跨会话 relay 协作，已随 Agent Teams 替换三角色退役，`relay.js` 早删了——现在全前端只有读点、没有产出点。SendMessage 续派是同会话给已派子代理再发消息，它的呈现（续派卡、窗格来向消息、子代理投影）本来就是活的、React 化的，不需要转交线；用户此前两次定调「等待啥呢？」「是不是有问题？」。原先写的「从投影 SendMessage 行派生重做」是把这两件事混了 |
 | P34 斜杠命令的结果卡 | 由会话流的 React 根画成本地系统卡（状态驱动，不直接往消息区追加节点）；进不进投影记进第 5 节 | 进投影要给会话流加一种本地行类型、动后端口径；先把「游离的旧画法」消掉 |
 | 同步挂载的那条失效对照（主清单 P61） | 页面骨架换根后处置：现场还在就改写对照，不在就删 | 那条对照等的正是整页换根 |
-| 动态页的自愈链（`set_dynEl` / `data-hg-dyn` / 每秒走字） | 随动态页组件化退役，组件自己计时；重建由伪 tab 的重建登记负责 | 外部每秒来问「动态页在不在、该不该走字」是旧画法的脚手架 |
+| 动态页的自愈链（`set_dynEl` / `data-hg-dyn` / 每秒走字） | 随动态页组件化退役，组件自己计时；重建由伪 tab 的重建登记负责；`data-hg-dyn` 属性保留给 L2 探活（`subpane.js` 已注明「产品代码不读它，别删」） | 外部每秒来问「动态页在不在、该不该走字」是旧画法的脚手架；`data-hg-dyn` 仍被 `tests/regression/test_l2_harness.py` 按它认动态页，删了 L2 探活会红 |
 
 ## 3. 改动与功能清单
 
@@ -116,6 +116,49 @@ doc 域）、`flow/face.js`（React 组件调用的渲染 helper）、`shell.js`
 | F5-修 10 | 回首页的滚动位置恢复挪进 `SkHome` 的 `useLayoutEffect`（仓库字段 `homeAt`，每次回首页换新对象）；`skShowHome` 不再排下一帧（`raf` 的 import 随之删掉） | 审计第 1 轮丙路 P2-2 | 异步回调里回首页时 React 不一定已提交，`raf` 下一帧设 `scrollTop` 会被钳在详情内容的高度里；布局效果在列表提交之后、绘制之前跑，位置一定恢复得准；`homeAt` 每次换新对象让「位置相同也重做」 | `web/js/harness/skills/store.js`、`skills.js`、`skills/home.jsx` | `tests/js/skills-react.test.mjs`（桩链真跑布局效果 + 变异对照）；`tests/js/guard-harness-gaps.test.mjs`（回首页带 `homeAt`、换新对象、变异对照） |
 | F5-修 11 | 编队编辑器「恢复默认」给每一行换新的本地键（整表重挂） | 审计第 1 轮乙路 P3-2 | 同 `_k` 的行组件被复用，交代框的展开态沿用上一个岗位的（改前每次重建 innerHTML 按有无 brief 重算） | `web/js/harness/pop/roster.jsx` | `tests/js/team-roster.test.mjs` 恢复默认换新键 + 变异对照 |
 | F5-修 12 | 技能组件不在模块顶层取用 `ICO16`（`skills/top.jsx`、`home.jsx`、`detail.jsx` 三处顶层常量删掉，改成 JSX 内渲染期取）；`composer/model.js` 容量卡两条「用户令 / 用户定调」标注删掉（原话找不到，不冒充，只讲规则）；`skPackInspect` 的裸 `fetch` 换成 `_skFetch`；`composer/foot.jsx` 一句过时注释改成现在的理由 | 审计第 1 轮丙路 P3-1～P3-3、甲路 P3-1 | 模块顶层不取用别的模块的 const 导出；用户拍板要带原话短语，查不到原话就不冒充；同模块其余请求都走 `_skFetch` 有兜底；注释不能引用已删的机制 | `web/js/harness/skills/top.jsx`、`home.jsx`、`detail.jsx`、`skills.js`、`composer/model.js`、`composer/foot.jsx` | 同文件既有断言；`build.mjs --check` 一致 |
+
+### 第二块　右侧分屏
+
+现状（改之前）：右侧分屏 = `subpane.js` 1132 行（tab 条 / 开合 / 宽度档 / 逐出 / 清场 / 目录页 / 动态页骨架）＋ `panel.js` 708 行（动态页六分区、点击委托、跳行）。调研报告不入库：`.temp/unify/block5/block2_调研_5c.md`、`block2_调研_5d.md`。
+
+#### 阶段 5c-1　清场与数据侧（不换画法）
+
+| 编号 | 改动 | 需求来源 | 为什么这么改 | 怎么改的 | 测试在哪 |
+|---|---|---|---|---|---|
+| F5c1-1 | P33 + P54 协作转交线残留全删 | 用户纠正「这个是不是旧时代的东西了？按理说应该全部退役了吧？」＋清单第 2 节拍板（不恢复、残留全删） | 产出方（三角色时代的跨会话 relay）早随退役删了，全前端只有读点、没有产出点；恒空查询、死分支、死样式留着只会误导。清单之外还清了：`_ROLE_AGENTS / _isCollabWrap`（无调用）、`_hgWrap` 未用导入、`main.js` 两段孤儿注释、`registry.js` 引用 `relay._PEER_STALE_MS` 的注释、`subpane.js` 引用已删 `_dynAgents` 的注释、`fx.js` 的「协作等待」 | `panel.js`（删 `_hgPeerLines / _hgLocalResendPeer / _hgPeerPending / _ROLE_AGENTS / _isCollabWrap`；`_hgInputState` 的 peer 分支；`_dynStat` 的 peerWait 四处；`_hgDynClick` 的五个死分支——`data-hg-copy / data-hg-agdir / data-hg-replay / data-hg-peer-row / data-hg-ag` 全前端没有产出点，只留 `data-hg-proc-tgl / data-hg-actcp / data-hg-act / data-hg-todo` 四支活的；导出表去两名；`_hgWrap / _hgFlow` 导入去掉）；`capsule/model.js` 头三行；`harness.css`（`.wait` 五处）；`main.js`（两段孤儿注释）；`registry.js / fx.js / subpane.js` 三行注释。**防回潮**：`tests/test_roles_removed.py` 的 `BANNED` 加 `_hgPeerPending / _hgPeerLines / _hgLocalResendPeer / data-hg-peer-row` | `tests/test_roles_removed.py`（扫到即红）；`capsule.test.mjs` 那条「等待协作回传」断言消息改口径 |
+| F5c1-2 | P29：删死字段 `todoSeen` 与死计数器 `turnTools`（连同待办的时间列、回合历史的「N 工具」与两截样式） | 清单第 2 节「P29 死字段」＋用户令「凡是没用的代码，删！」 | `todoSeen` 只读不写、时间列永远不出；`turnTools` 从 0 反复清零、全前端没有累加，「N 工具」永不出现（存量缺陷，按死代码删；要让它活是加功能，另议） | `panel.js`（`_hgDyn` 初值去两字段；`_dynTodos` 去 `seen` 与 `hg-proc-ts`；`_hhmm` 删；`_hgTurnEnd` 去 `tools`；`_dynTurns` 去「N 工具」）；`harness.css`（`.hg-proc-ts` 两条、`.hg-dyn-tt2` 一条）；`base.js` 的注释 | 既有 `panel.js` 相关断言（`capsule.test.mjs`、`model-menu.test.mjs`） |
+| F5c1-3 | P32 数据侧：活动项带 `rowId`、待办行号有正式产出点；会话流交出 `reveal(rowId)`；`_hgJumpRow` 变成一行转调；闪行改属性 | 清单第 2 节「P32 修法」 | 旧 `_hgJumpRow` 查已删的 `_HG.rowById`（全前端最后一个读点）→ 点了不做事。就算按 `data-row="r<rowId>"` 找到行，做完的回合默认把过程收进「已工作」、过程段与查阅组还各有一层折叠，行不在 DOM 里；回合不在挂载区还要靠导轨同款跳转，而 `nav` 没从 `mountConversation` 交出来 | `flow/ledger.js`（`actOf` 带 `rowId`；新增 `todoRowAt(rows)`）；`flow/convhost.js`（`todoList` 钩子多交 `row.rowId`；`nav` 变量化；`reveal(rowId)`：逐层摊开 `hist` / `seg` / `groups`（全走视图记忆写口；查阅组里被同键去重掉的行改落到该组第一条）→ 回合没挂就 `nav.jump` → `raf` 等行落定（跳过的等滚动停三帧）再 `scrollIntoView` + `data-fl-flash`（重闪先清旧摘除定时器并先摘属性），`timeout` 1600ms 后摘掉；不预先关跟底（跟底由滚动事件判：`follow.js` 的 `onScroll` 在底上分支把锚点记成此刻的 top，审计第 2 轮 A-P2-1）；不在手里的行返回 false）；`v4main.js`（快照 replay 在还没有清单时把 `_HG.todos = todosOf(rows)` 与 `d.todoRowId = todoRowAt(rows)` 同出同进——往前取页不重写；`todoList(list, rowId)` 写 `todoRowId`）；`panel.js`（`_hgJumpRow(rowId)` 转调 `_HG.v4Cur.render.reveal`，返回 false 时给横幅；`subpane/model.js` 的 `actsView` 带 `rowId`（没有给 null）、`subpane/dyn.jsx` 的 `data-hg-act` 写它）；`harness.css`（`.hg-dyn-jump` 选择器换成 `[data-fl-flash]`） | `flow-ledger.test.mjs`（`actOf` 的夹具与期望加 `rowId`；新增 `todoRowAt` 用例与变异对照）；`reveal` 的真跑用例在 `flow-live.test.mjs`（不在手里 false、三层摊开、查阅组代表行、已挂不跳、未挂跳并等三帧、180 帧停、重闪、销毁信号、不预关跟底；replay 的清单与行号同出同进；`_hgJumpRow` 横幅；关键断言带变异对照） |
+
+**自测时要跟着改的既有锚点**（先记着）：`capsule.test.mjs:239` 的消息（t271）；`flow-ledger.test.mjs:31-32` 的 `deepEqual`（t271）；`model-menu.test.mjs:177 / 195` 的状态卡两行（5c-2 搬 `subpane/model.js` 后改读它）；`flow-live.test.mjs:405-409` 的 `'已停止'` 靶子（5c-3 换文件）；`side-memo.test.mjs` 三处 `_subDirTickStop`（5c-3）；`capsule.test.mjs:356-358` 的走字守卫（5c-2）；`tests/test_lifecycle_guards.py:66 / 101`（5c-3 / 5c-2）。
+
+#### 阶段 5c-2　动态页迁 React（自愈链退役）
+
+| 编号 | 改动 | 需求来源 | 为什么这么改 | 怎么改的 | 测试在哪 |
+|---|---|---|---|---|---|
+| F5c2-1 | 动态页六分区（会话状态 / 进程 / 后台命令 / 最近工具 / 回合历史 / 当前文件）换成组件：`web/js/harness/subpane/model.js`（纯函数视图模型）+ `web/js/harness/subpane/dyn.jsx`（`DynPage`） | 「Harness全线接入react架构统一嘛？能统一的都统一掉」；增量清单「动态页六分区」 | 手写 innerHTML + 一个 9 支的点击委托；六区里五个分支是死的。`_HG.dyn / todos / agents` 不是受管字段（产出方到处就地改、探针直接读形状），**不升受管**——照胶囊的做法：`renderSideStatus()` 每次调就记一拍（`capsuleRev` 计数，零新增字段），组件盯计数、按 `now` 向宿主要整份视图（`_hgDynOn.view`），只在激活时重算；一秒的钟只在有在跑计时时走（`core/timers.js` 的 `interval`，卸载即停）；分区独立 `try/catch`（一区抛只画那区占位） | `subpane/model.js`（`statView / shellsView / todosView / actsView / turnsView / filesView` 与 `THINK_TXT / TURN_ICO / FILE_TOOLS`；只 import `../base.js`、`../duration.js`）；`subpane/dyn.jsx`（`DynPage` + 六个分区组件，行是 button、`.hg-dyn-act` 里是并列的两颗 button 不嵌套）；`panel.js`（删 `_hgDynRender / _sec / _dynShells / _dynStat / _dynTodos / _dynActs / _dynTurns / _dynFiles / _hgDynClick` 与三个常量；新增 `_hgDynStatInput / dynView(now) / _hgDynOn`；`renderSideStatus` 改成只记一拍 + `_hgInputState`）；`subpane.js`（删 `_HG_DYN_SKELETON`；`_subDynEnsure` 改成 `mountInto(sc, DynPage, { store: _UI, on: _hgDynOn, tid: _SUB_DYN })` 并把卸根记 `tb.onDestroy`；`_subReset` 去 `set_dynEl(null)`）；`main.js`（删 `_hgDynTick` 走字定时器段与 `set__dynRaf(0)`、退役注释、相关 import）；`state.js`（`dynEl / _dynRaf` 与两个 setter 退役）；`harness.css`（`.hg-proc-row` 改成 button 的归零；新 `.hg-dyn-actb` 归零） | 新增 `tests/js/subpane-react.test.mjs`（初版视图模型 9 条 + DynPage/DirPage 服务端渲染 3 条 + 接线 1 条 = 13 条；审计整改后加分区隔离与秒表门控真跑，为 17 条；关键断言带变异对照）；`model-menu.test.mjs` 状态卡两行改读 `subpane/model.js`；`capsule.test.mjs` 的走字守卫断言换掉、`!_HG.subOpen` 计数 2→1、定时器那条测试改写；`hg-poll.test.mjs` 去掉 `_hgDynTick` 段；`NATIVE_RAF_LEFT` 收掉 panel.js |
+| F5c2-2 | 自愈链退役：「动态页失联重联 + 每秒走字」的 `_hgDynTick` 整段删；`renderSideStatus` 不再 rAF 合帧；`_dynRaf` 退役 | 清单第 2 节拍板「动态页的自愈链随动态页组件化退役，组件自己计时；重建由伪 tab 的重建登记负责」 | 旧画法每秒重建 innerHTML 才要「失联重联」与「只改 textContent 的走字」两件补丁；组件挂在 sc 里、走字归自己的拍子，两件补丁都没有存在的理由。rAF 合帧原本是防 innerHTML 重建把点击挤落空——React 自己合批 | 同 F5c2-1 的 `main.js / state.js / panel.js`；测试锚点同步同上一行 | 同上 |
+| F5c2-3 | 活动行 / 待办行点击接通 P32（组件 `on.jumpRow(rowId)` → `_hgJumpRow` → 会话流 `reveal(rowId)`） | 清单第 2 节「P32 修法」 | P32 的数据侧在 5c-1 已落；这里把动态页的点击接到新入口（原委托分支随 `_hgDynClick` 退役） | `subpane/dyn.jsx`：活动行 button 的 `onClick={() => on.jumpRow(a.rowId)}`、待办行用视图带的 `todos.rowId`（`_HG.dyn.todoRowId`）→ `on.jumpRow`；`panel.js` 的 `_hgDynOn.jumpRow` 转 `_hgJumpRow` | `subpane-react.test.mjs`（DynPage 渲染里 `data-hg-act="9"` 写的是行号） |
+
+#### 阶段 5c-3　目录页迁 React（列表秒表退役）
+
+| 编号 | 改动 | 需求来源 | 为什么这么改 | 怎么改的 | 测试在哪 |
+|---|---|---|---|---|---|
+| F5c3-1 | 子智能体目录换组件：`subpane/model.js` 加 `briefDupDesc / dirRows / dirRowView`；新 `web/js/harness/subpane/dir.jsx`（`DirPage`） | 「Harness全线接入react架构统一嘛？能统一的都统一掉」 | 目录整页 innerHTML 重建 + 1 秒原生 `setInterval`。行算法抽纯函数、rid 补发留宿主（`_hgRplSeq` 持久发号）；组件自己秒表（只在有运行行时起拍，卸载即停）；折叠态 `_dirExpanded` 留模块内（跨会话的宿主状态）；`_subDirRows / _subDirRowHtml / _subDirTick / _subDirTickStop / _subDirPaint / _hgBriefDupDesc` 删；`_subDirRowClick` 冻结不动（测试按函数头切） | `subpane.js`（新增 `dirView(now)` 与 `_hgDirOn`；`_subDirEnsure` 改成 `mountInto(sc, DirPage, …)` + `onDestroy`；`_subDirOpen` 改走 `_subDirEnsure`；`_subReset` 去 `_subDirTickStop`、`_subActivate` 去 `_subDirPaint`；导出表去 `_subDirPaint / _subDirTickStop`）；`panel.js`（`_subDrop` 去 `_subDirTickStop` 与 `_SUB_DIR` 导入）；`main.js`（`_subBodyEl` 委托的 `[data-hg-dir]` 分支删——行自己接点击；导入去 `_subDirRowClick`） | `subpane-react.test.mjs`（`dirRows` 去重排序发号、`dirRowView` 三态与摘要让位、`DirPage` 渲染 + 变异对照）；`side-memo.test.mjs` 去掉 `_subDirTickStop` 替身 / 两条断言与变异；`flow-live.test.mjs` 的 `'已停止'` 靶子换到 `subpane/model.js`；`NATIVE_INTERVAL_LEFT` 收掉 subpane.js |
+
+#### 阶段 5d-1　壳本体的字段与读点（不碰画法）
+
+| 编号 | 改动 | 需求来源 | 为什么这么改 | 怎么改的 | 测试在哪 |
+|---|---|---|---|---|---|
+| F5d1-1 | `_sub.active` 变成访问器（真值只剩仓库的 `subActive`）：5 处「`_sub.active = x; _HG.subActive = x;`」并成一句；`display` 读点 3 处换读 `_HG.subOpen`（清场记侧边、`_subShow` 早退、`_subRestoreActive` 的 `paneHidden`）；`teampanel._paneShown` 换字段读；`_subShow` 的 rAF 换 `core/raf.js` 的 `raf` + `tabSignal(_hgConn)`；`base.js` 加受管字段 `subTabs: []` | 清单第 2 节「`_sub.active` 改成从受管字段取的访问器，真值只剩 `subActive` 一处」；`AGENTS.md`「等渲染帧只走 `core/raf.js`」 | 每次写激活要记得写两处（漏一处胶囊与壳就对不上）；节点上的 display 与字段成对写，但读的地方仍然在问节点；`_subShow` 的下一帧是最后一个原生 rAF 存量 | `subpane.js`（声明处 `get active() / set active(v)`；4 处写点并句；3 处读点换 `_HG.subOpen`；`_subShow` 的 rAF 换 `raf(…, _hgConn ? tabSignal(_hgConn) : undefined)`，导入 `raf / tabSignal / _hgConn`）；`panel.js`（`_subDrop` 的 active 写点并句）；`teampanel.js`（`_paneShown` 读 `_HG.subOpen && _sub.active === _SUB_TEAM`；导入去 `_subPaneEl`）；`base.js`（`subTabs: []` 与注释） | `capsule.test.mjs` 写点计数与原文钉（subpane `_HG.subActive =` 4→1、panel 1→0；补访问器两条 + setter 不写仓库的变异）；`side-memo.test.mjs` 的 `runReset` 替身换 `_HG.subOpen`、变异 ② 换原文；`topbar.test.mjs` 字段集加 `subTabs`；`NATIVE_RAF_LEFT` 收掉 subpane.js |
+
+#### 阶段 5d-2 / 5d-3　tab 条的数据出口 + 组件 + 撤委托
+
+| 编号 | 改动 | 需求来源 | 为什么这么改 | 怎么改的 | 测试在哪 |
+|---|---|---|---|---|---|
+| F5d2-1 | `_subTabsPaint` 拆成 `_subTabsView`（纯读：画序、类名、图标、悬浮说明、✕ 提示）+ `_subTabsSame`（逐格比）+ `_subTabsPaint`（没变不写、变了写仓库 `subTabs`）；`_subReset` 的 `_subTabsEl.innerHTML = ''` 换成 `_subTabsPaint()`（空快照）；`subpane.js` 的导入表去 `_subTabsEl`（`state.js` 里的声明与导出处留到第三块清） | 清单第 2 节「`_sub.tabs` 保留为模块内状态」、`subTabs` 升受管字段 | 切会话时 React 根还挂着，用 innerHTML 清空就是把 React 管的 DOM 挖掉；自愈 tick 每 2 秒调一次 publish，幂等后只是一次快照比较 | `subpane.js`（三个函数；`_subReset` 那一句；导入表；`_subTabsPaint` 名字保留导出） | `tests/js/sub-tabs.test.mjs`（`_subTabsView` 画序 / 类名 / 提示、`_subTabsPaint` 幂等与空数组，带变异对照） |
+| F5d3-1 | tab 条换成组件 `web/js/harness/subpane/tabs.jsx`（`SubTabs`），挂在 `composer/host.js` 的 `SLOTS` 末尾（`SLOTS` 共 17 项，槽节点是模板里现成的 `[data-hg-subtabs]`）；`main.js` 的 `_subTabsEl.onclick` 委托整段删，换成 `subTabPick / subTabClose` 两个函数挂进 `composerMount` 入口表；模板槽上方加一句注释；`harness.css` 的 `.hg-sub-x2` 补 button 归零（✕ 从 span 改成 button） | 「Harness全线接入react架构统一嘛？能统一的都统一掉」 | tab 条是壳里唯一由 innerHTML 画的一块；不另起根（关闭链 `_harnessClose` 的 `composerClose` 卸全部根，被 `tab-signal.test.mjs` 整切真跑钉着）；外层 `.hg-sub-tab` 保持 div 自己接点击（冷启动探针 `tab.click()` 点的是外层；里面还有 ✕，不能嵌套 button） | `subpane/tabs.jsx`（+ 转译产物）；`composer/host.js`（import + 槽 + 头注释）；`main.js`（删委托、加两个函数、入口表加两项、模板注释） | `sub-tabs.test.mjs`（SubTabs SSR、`subTabPick / subTabClose` 切出来真跑、接线钉、变异对照）；`test_js_tooling.py` 的 `NODE_TEST_FILES` 登记两个新测试 |
+
+**自测时要跟着改的既有锚点**（第二块全部阶段，先记着）：`capsule.test.mjs`（写点计数、走字守卫、定时器那条）；`side-memo.test.mjs`（`runReset` 的替身与变异 ②、`_subDirTickStop` 三处）；`flow-live.test.mjs` 的 `'已停止'` 靶子；`model-menu.test.mjs` 状态卡两行；`hg-poll.test.mjs` 的 `_hgDynTick` 段；`topbar.test.mjs` 字段集；`test_lifecycle_guards.py` 的 `NATIVE_INTERVAL_LEFT`（subpane.js）与 `NATIVE_RAF_LEFT`（panel.js、subpane.js）；`function_length_baseline.json`（`buildClaudeHarnessTab` 删了 tab 条委托后收紧）；四个快照（新增 `subpane/*` 两个组件与 `model.js`，`subpane.js` 少 `_subTabsEl` 多 `raf / tabSignal / _hgConn`，`host.js` 多 `SubTabs`，`teampanel.js` 少 `_subPaneEl`）。
 
 ## 4. 自测、审计、终审的记录
 
@@ -209,7 +252,117 @@ doc 域）、`flow/face.js`（React 组件调用的渲染 helper）、`shell.js`
 
 ### 第二块　右侧分屏
 
-（待填。）
+**口径**：同第一块；「读了被改源码的」清单由 `mklist.py` 重新生成（JS 42 个文件、Python 13 个文件）；只测改动面。
+
+**第 4 步 自测**（2026-12-22，第一轮复跑）：
+
+| 面 | 结果 |
+|---|---|
+| 新测试 `tests/js/sub-tabs.test.mjs`（7 条）+ `tests/js/subpane-react.test.mjs`（13 条） | **20 条全绿**。首跑 4 条红全是测试草稿的期望错（`filesView` 是新的在前；`dirRows` 的回放档夹具要带 `done: true`；服务端渲染里不带值的 `data-*` 属性是 `="true"`；变异串把三元破坏了），改完 20 绿。**事后审计查出**：两份新测试里有 3 处「对照（变异）」实际调的是原函数、不是真变异，其余若干断言只到渲染串没有事件行为——第 5 步审计第 1 轮甲 P2-4 / 乙 P2-3 / 丙 P2-2～P2-4 指出后已改成真变异并补了行为用例（见下） |
+| 39 份读了被改源码的 JS 单测（`runjs.py`）+ 它跳过的 3 份补跑（`mcp-pop / pop-layer / team-roster`） | **623 条全绿**、**68 条全绿**（首跑 1 红：`flow-live.test.mjs` 的「待办清单不交」变异串没跟上 `todoList` 多交的行号 → `t276`）。**事后审计查出**：当时 `flow-ledger` 实际是红的（新增 `todoRowAt` 抢走 `todosOf` 变异串第一处命中，第 1 轮甲 / 丙 P2-1；受影响清单漏了它），已随第 5 步整改修（`t277`） |
+| 12 个读前端源码的 Python 守卫（`test_js_tooling` 排除跑全部单测那条） | 445 条 442 绿 3 红——全是快照过期（`dep-graph.json` / `modules.txt`）→ 刷四个快照（217 模块、域间环 2、文件级环 2；磁盘 218 js、未引用 0；window 属性 12 个、回归页 31 个）→ `test_js_tooling` **18 绿** |
+| 函数长度 / 注释卫生 / 状态层 / ui 契约 / 禁 emoji | 函数长度 1 红（`buildClaudeHarnessTab` 923 → 842，基线收紧）→ 收紧后 11 绿；其余 36 绿 |
+| 工具链静态项 | `build.mjs --check` 一致（52 个 `.jsx`）；`analyze` PASS（217 模块、域间环 2、文件级环 2）；`lint` 0 error（56 条存量 warning）；`regress --check` 一致（30 个名字）；`shell` PASS；`guards --check` PASS |
+| 冷启动探针 `python tests/regression/big_probe.py`（合成数据、真实页面 + headless Chrome） | `ok = True`、`problems = []`；⋯ 菜单 → 权限弹层照旧（弹层左缘 524 = ⋯ 钮左缘 524）；子窗格那趟 `timeline: true`、`inside: "fl-root"`（3074 行、22 轮）；tab 切换趟正常；读数在 `.temp/unify/block5/probe_b2.txt` |
+
+**没跑的**：隔离套件 `tests/test_regression_isolated.py`（终审按段）；全量（终审）；真机（用户验收）。
+
+**第 5 步 审计（第 1 轮）**（2026-12-22，三路子代理白盒对抗；只审不改、不动 git、不跑全量）：正式报告 `docs/审计/工作区_a788后_harness第二块_审计报告_2026-12-22.md`（三路原文与整改台账都在里面）。
+
+| 路 | 范围 | 结论 | 计数 |
+|---|---|---|---|
+| 甲 | P32（揭示 / 跳行）+ 数据侧（`panel.js` 视图模型与入口表、flow 改动、`v4main`） | FAIL（1 条产品 P1） | P0 0 / P1 1 / P2 7 / P3 6 + 存疑 1 |
+| 乙 | 动态页、目录页（组件化 + 状态模型）与 `_subReset` 相关 | PASS | P0 0 / P1 0 / P2 3 / P3 5 |
+| 丙 | 壳本体 5d（访问器、读点换字段、tab 条组件、撤委托）+ 铁律横切 + 测试质量横切 | PASS | P0 0 / P1 0 / P2 5 / P3 6 + 存疑 1 |
+
+三路原始计数相加 P2 15、P3 17；三路互相报了同一条的合并去重后 **P0 = 0、P1 = 1、P2 = 13、P3 = 13**（甲 P2-1 与丙 P2-1 同一条；甲 P2-4 与乙 P2-3 同一条；甲 P3-1 / 乙 P3-2 / 丙 P3-1 三条同是过期注释与死引用；甲 P3-4 与丙 P3-3 同一条；甲 P3-6 与丙 P3-6 同一条）。另有存疑 2 条不进统计（甲 存疑-1、丙 S1）。产品源码有 1 条 P1，按 `AGENTS.md`「工作流」第 5 步必须修完开第 2 轮复审确认。
+
+**处置**（逐条，P2 / P3 不阻塞但照修）：
+
+| 编号 | 等级 | 发现 | 处置 |
+|---|---|---|---|
+| 甲 P1-1 | P1 | 往前取到一页就无条件重写 `todoRowId`：页里没清单时清成 null（点待办行没反应）、页里有更早清单时跳旧行（长会话 + 首屏 `fillLeading` 自动补页必然触发） | `q253`（`v4main.js` 的 replay：`if (!_HG.todos) { _HG.todos = todosOf(rows); d.todoRowId = todoRowAt(rows); }`，清单与行号同出同进）；测试 `t280`（replay 钩子真跑：快照 / added 无清单 / added 有更早清单 / 还没有清单时 added，带变异） |
+| 甲 P2-1 / 丙 P2-1 | P2 | 本块引入的红单测：新增 `todoRowAt` 抢走了 `todosOf` 变异串第一处命中 | `t277` / `t277b`（变异串带上下文）；复核 `flow-ledger.test.mjs` 全绿 |
+| 甲 P2-2 | P2 | `reveal` 零测试（清单写着「自测里补」） | `t280`（切出 `reveal` 真跑：不在手里 false / 三层摊开 / 查阅组代表行 / 已挂不跳 / 未挂跳并等三帧 / 180 帧停 / 重闪 / 销毁信号 / 不预关跟底，7 处变异对照） |
+| 甲 P2-3 | P2 | `todoList` 钩子多交的行号无断言 | `t277`（钩子收两个参、断言 6；加「不带行号」变异） |
+| 甲 P2-4 / 乙 P2-3 | P2 | `subpane-react.test.mjs` 3 处假「对照（变异）」＋ 4 条 `dirRows` 规则改坏照样过 ＋ 若干夹具缺 | `t279` / `t279b`（三处改真 `spoil` 变异；补夹具：busy 无 actStart、70 / 60 / 80 / 120 字截断、运行中按 t0 升序、键序反转的让位、回放 `agentId` 撞 live 档、`filesView` 去重窗口、DynPage SSR 行内次序、`subOpen` 门控；`actsView` 的 `rowId` 改 null） |
+| 甲 P2-5 | P2 | `reveal` 无条件 `follow.set(false)`：贴着底点屏上的行后不再跟底、也不出回底钮 | `q253`（不预先关跟底：真离开底部时 `jump` 或滚动事件自己关）；`t280` 钉子 |
+| 甲 P2-6 | P2 | 查阅组里被同键去重掉的行永远找不到，等满 180 帧静默放弃 | `q253`（落到该组同 `quietKey` 的第一条 `target`）；`t280` 带变异 |
+| 甲 P2-7 | P2 | `_hgJumpRow` 丢弃 `reveal` 返回值：行不在手里点了没提示 | `q253`（返回 false 给横幅「那一行还没取回来，往上翻一翻再看」）；`t280` 带变异 |
+| 甲 P3-1 / 乙 P3-2 / 丙 P3-1 | P3 | 过期注释 / 死引用（panel / registry / shell / base / 样式表 / convhost docstring / ledger 的 `actOf` docstring / `model.js` 头注释） | `q253` 逐处改成现行规则 |
+| 甲 P3-2 | P3 | 1.6 秒内连点不重启动画、第二次还被旧定时器提前摘 | `q253`（`__flFlashT` 清旧定时器 + 先 `removeAttribute` + reflow 再写）；`t280` 带两处变异 |
+| 甲 P3-3 | P3 | `actsView` 缺 rowId 时回落 `a.tid`（一个属性两种语义） | `q253`（回落改 null；组件里判空不跳）；`t279` |
+| 甲 P3-4 / 丙 P3-3 | P3 | `data-hg-dyn` 留着写、清单说随自愈链退役；读它的只有 L2 探活 | `q253`（`subpane.js` 那行注明「回归探活按它认动态页，别删」）；第 2 节拍板表同步 |
+| 甲 P3-5 | P3 | `capsule.test.mjs` 「等待协作回传」断言空转 | `t277`（改成 `!MODEL_SRC.includes(...)`） |
+| 甲 P3-6 / 丙 P3-6 | P3 | 清单 F5c1-3 指着已删的 `_dynActs`；槽数写 19（实为 17）；`sub-tabs` 头注释「每条带变异对照」不实；测试名「壳外三处读点」不实 | `t278` / `t279` 改头注释与测试名；清单随本补丁回写（F5c1-3 / F5d2-1 / F5d3-1） |
+| 乙 P2-1 | P2 | 分区隔离只隔组件本体：视图模型层（`on.view`）与嵌套子组件（`ProcRow / ProcGrp / DirRow`）抛错不经 `guard`，整页渲染失败 | `q253`（`panel.js` 的 `dynView` 每区 `_dynSec`；`subpane.js` 的 `dirView` 整体 try → `{ err, ticking:false }`；组件 `on.view` 包 try；`guard` 改直接调用组件函数（含嵌套行）并把 hook 红线写进注释；`DirPage` 整页 try）；重写 `dyn.jsx / dir.jsx` 并重转译 |
+| 乙 P2-2 | P2 | `_subDirOpen` 在目录已是激活页时不再重绘（静默注册表同步后目录不更新） | `q253`（补 `renderSideStatus()`，与 `_subDynOpen` 同口径） |
+| 乙 P3-1 | P3 | 秒表没带旧 tick 的 `subOpen` 与 `document.hidden` 守卫 | `q253`（两页组件都加回 `useUi(store, 'subOpen')` 门控与 `document.hidden` 判断） |
+| 乙 P3-3 | P3 | 死导入：`subpane.js` 两个、`main.js` 一个 | `q253` 删 |
+| 乙 P3-4 | P3 | `.hg-dyn-el` 挪到复制钮前了（Bash 行耗时不再贴右缘） | `q253`（放回 `actcp` 之后）；`t279` SSR 次序断言 |
+| 乙 P3-5 | P3 | `guard` 把组件函数当普通函数调，日后加 hook 违规 | `q253`（在 `guard` 上方注明红线：「被 guard 直接调的函数不许用 hook」） |
+| 丙 P2-2 | P2 | `_subTabsSame` 8 字段只测 2 个 | `t278`（8 字段逐个改断言不同 + 顺序 / 长度 / 空） |
+| 丙 P2-3 | P2 | `_sub.active` 访问器、`_subShow`、`_paneShown` 只有源码钉没有行为测试 | `t278`（访问器配真 `base.js` 仓库；`_subShow` 切出来真跑早退与 `raf` 信号；`_paneShown` 三条件各带变异） |
+| 丙 P2-4 | P2 | `SubTabs` 点击行为零测试 | `t278`（桩链直接调编译产物：点格交 `subTabPick`；点 ✕ `stopPropagation` 不冒泡，带两处变异；删掉两条钉注释文字 / JSX 正则的接线断言） |
+| 丙 P2-5 | P2 | 三份守卫扫描面有洞（不扫 `.jsx` 源、`web/css` 路径不存在、码点转义不认）——存量 | **未修，记 L2-1**（存量守卫，改扫描面牵动全仓守卫与基线，留给用户定） |
+| 丙 P3-2 | P3 | 两处注释说伪 tab「无 ✕」，实现给每个 tab 都画了 ✕ | `q253` 改注释 |
+| 丙 P3-4 | P3 | `teampanel._stopPoll` 里 `&& _sub.active === _SUB_TEAM` 冗余 | `q253` 去掉（`_paneShown` 已含）；`t277` 同步 |
+| 丙 P3-5 | P3 | 新入口 `subTabPick / subTabClose` 写在超线函数 `buildClaudeHarnessTab` 体内（同 L1-7 类） | **未修，记 L2-2**（等用户与 L1-7 一并定） |
+| 甲 存疑-1 | 存疑 | `reveal` 的滚动落点与导轨校准只差一帧，可能被拽回回合顶 | **未验证，记 L2-3**（需真机） |
+
+**第 1 轮整改后的定点复跑**（改动面）：
+
+- 改过的测试各自单跑全绿：`flow-ledger.test.mjs` 12、`sub-tabs.test.mjs` 12、`subpane-react.test.mjs` 13、`flow-live.test.mjs` 17。
+- 41 份「读了被改源码的」前端单测（`mklist2.py` 重新生成清单）：**697 条 697 绿**。
+- 14 个读前端源码的 Python 守卫（`test_js_tooling` 排除跑全部单测那条）：471 条 471 绿（刷快照之后；先去重 `dep-graph.json / dep-graph-baseline.json / modules.txt` 重算）。
+- 工具链静态项：`build.mjs --check` 一致（52 个 `.jsx`）；`analyze` PASS；`lint` 0 error（56 条存量 warning）；`regress --check` 一致；`shell` PASS；`guards --check` PASS；`test_function_length` 11 绿。
+
+
+**第 5 步 审计 第 2 轮（复审）**（2026-12-22，两路子代理按 `docs/规范/审计规范.md` §7 对账；只审不改）：因第 1 轮有 1 条产品 P1，必须复审确认。报告 `docs/审计/工作区_a788后_harness第二块_审计报告_2026-12-22.md`（两路原文与整改台账都在里面）。
+
+| 路 | 范围 | 对账（第 1 轮条目） | 本轮新发现 | 结论 |
+|---|---|---|---|---|
+| A | 产品·修复审（`q253` 的 12 个产品文件 + 两个重写的 jsx） | 19 条：已修 17、部分修 1（乙 P2-1 产品侧已修、测试没补）、未修 1（丙 P3-5，已记 L2-2）、改成别的问题 0 | P0 0 / P1 0 / P2 2 / P3 1 | PASS |
+| B | 测试·文档·遗留审（`t277～t280b` + 遗留 + 快照） | 15 条：已修 12、部分修 2（乙 P2-3、丙 P2-3）、未修 1（丙 P2-5，已记 L2-1）、改成别的问题 0 | P0 0 / P1 0 / P2 7 / P3 7 | PASS |
+
+两路都没有 P0 / P1 → 按 `AGENTS.md`「工作流」第 5 步不开第 3 轮，整改 P2 / P3 后直接进终审。
+
+**第 2 轮新发现处置**（产品 1 条 + 测试 13 条，均已修）：
+
+| 编号 | 等级 | 发现 | 处置 |
+|---|---|---|---|
+| A-P2-1 | P2（产品） | 甲 P2-5 的修法在一个时序下不成立：用户不跟底期间内容长高、自己滚回底部后 `follow.js` 的锚点 `self` 过期，点行离开底部时跟底关不掉、下一拍新内容拽回底部 | `q254`（`follow.js` 的 `onScroll` 在底上分支 `self = top`）；`t284` / `t284b`（`follow.test.mjs` 补真跑 + 变异；旧「记最大值」对照改 silent 假容器复现滚动事件异步到达） |
+| A-P2-2 / B-P2-1 | P2（测试） | 分区隔离、`_subDirOpen` 补记拍无行为测试 | `t283`（`subpane-react.test.mjs` 补 `_dynSec / dynView / dirView` 真跑、组件 SSR 整页/分区占位、产物 catch 照抛变异）；`t282`（`_subDirOpen` / `_subDynOpen` 真跑） |
+| A-P3-1 / B-P2-3 | P3 / P2（测试） | 秒表门控只有源码钉 | `t283`（桩链真跑两页组件两条 effect 的五态与四道门控变异；删两条 `includes`） |
+| B-P2-2 | P2（测试） | `_hgDynOn / _hgDirOn` 五个入口零覆盖 | `t282`（入口对象真跑各带变异；`_subDirEnsure` 真跑；`_subRestoreActive` 的 `paneHidden` 真跑） |
+| B-P2-4 | P2（测试） | `statView`「当前会话优先」零覆盖 | `t281`（两者都给的夹具 + 四处对调变异） |
+| B-P2-5 | P2（测试） | 目录页回放标记链零覆盖 | `t281`（`dirRowView` 的 `rpl` + 变异；SSR 回放行） |
+| B-P2-6 | P2（测试） | `_subShow` 的 display 成对写断言空转 | `t282`（b 场景改真实收起态 + 删写 display 行的变异） |
+| B-P2-7 | P2（文档） | 乙 P2-3 / 丙 P2-3 写成已处置、各有一半未修 | 已补齐（`t282` / `t283`）；清单 F5c2-1 条数随 `d010` 照实 |
+| B-P3-1 | P3（测试） | `reveal` 续帧销毁信号无人盯 | `t281`（四帧与 180 帧两处 `rafs.every` + 变异） |
+| B-P3-2 | P3（测试） | `_subTabsPaint` 死钉 | `t282` 删掉 |
+| B-P3-3 | P3（测试） | 两处边界防线无夹具（分母 0、`briefDupDesc` 另一边） | `t281` 补夹具 + 变异 |
+| B-P3-4 | P3（文档） | 清单几处数字 / 说法不符 | `d010` 回写 |
+| B-P3-5 / B-P3-6 | P3（测试） | 两处测试注释、`test_js_tooling.py` 登记注释不符 | `t281` 改 |
+| B-P3-7 | P3（测试） | `dirRows` 双运行中留先入没有直接夹具 | `t281` 补夹具 + 变异 |
+
+**第 2 轮整改复跑**：`follow / subpane-react / sub-tabs / flow-live / team-panel` 108 条全绿；follow 相关回归面 10 份 151 条全绿；42 份「读了被改源码的」前端单测 722 条全绿；18 个 Python 守卫 495 条全绿（含 `test_web_build` 52 个 jsx 产物一致）；工具链静态项全过。
+
+
+**第 6 步 终审**（2026-12-22，只这一轮全量；两轮复审都没有 P0 / P1 不再对抗，只跑测试脚本）：全量清单由脚本从磁盘重新生成（`.temp/unify/block5/full2/run_full2.py`：169 个 = 后端 168 + 隔离套件 1；后端 4 批并发 3、隔离套件 31 用例 4 段串行；**不传 `--basetemp`**——默认 `tmp_path` 根在 `tempfile.gettempdir()` 下的工程 `.temp/tmp_<pid>`；输出 `full2/`，总耗时 5087.3 秒）。
+
+| 面 | 结果 | 红的定性 |
+|---|---|---|
+| 后端批 1（42 个文件） | 1361 passed, 2 skipped | — |
+| 后端批 2（42 个文件） | 697 passed, **1 failed** | `test_js_tooling::test_node_unit_tests_pass`：`big-session.test.mjs` 第 22 条（「本会话」源）`PreviewCards` null.length → **L1-8 存量**（产品；逐文件循环在第一个失败文件即停） |
+| 后端批 3（42 个文件） | 702 passed | —（**`test_function_length` 已绿**：`buildClaudeHarnessTab` 842 = 基线 842，**L1-7 转绿**） |
+| 后端批 4（42 个文件） | 1315 passed（+13 subtests） | — |
+| 隔离套件段 1（8 个用例） | 7 passed, **1 failed** | `test_l1_boot_without_backend` 的 M04e「本会话」（`PreviewCards2` null.length）→ 同 **L1-8**；合成、回合多 PASS |
+| 隔离套件段 2（8 个用例） | 6 passed, **2 failed** | `test_sub_pane_keeps_its_stream_after_activating_its_tab`（加载 `turn.js` 连接超时）、`test_ctx_ring_is_painted_from_the_ui_state`（探针 fetch `Failed to fetch`）→ 环境 / 时序噪声：单跑一次 **2 passed**（`full2/rr_iso2.txt`，319 秒） |
+| 隔离套件段 3（8 个用例） | 8 passed | — |
+| 隔离套件段 4（7 个用例） | 6 passed, **1 failed** | `test_composer_roots_do_not_push_the_first_timeline_behind_the_leading_fill`：拿掉 `flushSync` 后 `problems == []` → **P61 存量测试对照失效**（第一块终审同样红；不改脚本，记遗留，等页骨架换根处置） |
+
+**全量合计**：后端 4075 passed / 1 failed / 2 skipped（+13 subtests）；隔离套件 27 passed / 4 failed → 定性后**产品本身的问题只有 L1-8**（存量）；P61 是测试脚本存量；2 条环境噪声单跑绿。终审后主会话没有再改产品代码。
 
 ### 第三块　页面骨架与委托
 
@@ -229,8 +382,21 @@ doc 域）、`flow/face.js`（React 组件调用的渲染 helper）、`shell.js`
 | L1-4 | 隔离套件 `tests/test_regression_isolated.py` 在自测阶段没跑 | 终审按段跑 | 61 分钟级，不整文件跑；终审那一轮按段跑，结果见第 4 节 | 不用定 |
 | L1-5 | `core/timers.js` 的 `timeout` 被提前 `clearTimeout` 时，挂在销毁信号上的 abort 监听要到标签页销毁才清（审计乙路 P3-1） | 审计发现·公共件·不改 | 无功能影响；容量卡悬浮每扫过圆环一轮多留一个不再起作用的监听，一个标签页生命周期内线性累积少量闭包。属公共件既有行为，动它影响全工程定时器用法 | 要不要另立项给 `timeout` 加「清时顺带摘监听」（或改掉返回句柄）——改公共件，本轮不动 |
 | L1-6 | `input-fx.js` 顶层 11～176 行整段残留两格缩进（审计甲路 P3-2，改前就是如此） | 审计发现·排版·不改 | 纯排版、无行为影响；重排是纯空白改动，但会连带改十几处测试锚点 | 不用定；下次改该文件时顺带做 |
-| L1-7 | 终审全量红：`tests/test_function_length.py` 的 `buildClaudeHarnessTab` 927 行 > 基线 923 | 终审发现·产品·本块引入·未修 | q242 在 `_hgNarrowSync` 里加的 `const was` + 两行注释 + `if` 共 4 行把这个超线函数从 923 撑到 927（改超线函数应当把要改的那一段搬成小函数）。第 5 步的 12 个 Python 守卫没含 `test_function_length`，漏到终审判定；按用户令终审之后主会话不改代码 | 由用户定：把 `_hgNarrowSync` 里新加的几行搬出成小函数（或把 `_hgNarrowSync` 本体搬出），再收紧基线 |
-| L1-8 | 终审全量与隔离套件红：`PreviewCards` 的 `visible.length` 在初值为 null 时抛 `TypeError: Cannot read properties of null (reading 'length')`（`web/js/harness/flow/cards.jsx:60`，a787 引入的存量，本块未动 `flow/`） | 终审发现·产品·存量·未修 | `useState(() => settledKnown(cards) || settledCached(cards))` 两者都返回 null 时初值是 null → `if (!visible.length)` 崩。回合一有附件卡片候选且那组还没结论缓存就触发（真页面首帧渲染也会抛错）。本会话数据源带出了卡片候选，`tests/js/big-session.test.mjs`「本会话」源 1 条红、隔离套件 `test_l1_boot_without_backend` 的 M04e「本会话」段 FAIL 都是它；按用户令终审之后主会话不改代码 | 由用户定：初值兜成 `|| []` 或 `if (!visible || !visible.length)`（一行） |
+| L1-7 | 终审全量红：`tests/test_function_length.py` 的 `buildClaudeHarnessTab` 927 行 > 基线 923 | 终审发现·产品·本块引入·未修 | q242 在 `_hgNarrowSync` 里加的 `const was` + 两行注释 + `if` 共 4 行把这个超线函数从 923 撑到 927（改超线函数应当把要改的那一段搬成小函数）。第 5 步的 12 个 Python 守卫没含 `test_function_length`，漏到终审判定；按用户令终审之后主会话不改代码。**第二块已把 `buildClaudeHarnessTab` 缩到 842 行（基线收紧到 842），第二块终审 `test_function_length` 已绿 → 转绿，不用再定** | 已不用定 |
+| L1-8 | 终审全量与隔离套件红：`PreviewCards` 的 `visible.length` 在初值为 null 时抛 `TypeError: Cannot read properties of null (reading 'length')`（`web/js/harness/flow/cards.jsx:60`，a787 引入的存量，本块未动 `flow/`） | 终审发现·产品·存量·未修 | `useState(() => settledKnown(cards) || settledCached(cards))` 两者都返回 null 时初值是 null → `if (!visible.length)` 崩。回合一有附件卡片候选且那组还没结论缓存就触发（真页面首帧渲染也会抛错）。本会话数据源带出了卡片候选，`tests/js/big-session.test.mjs`「本会话」源 1 条红、隔离套件 `test_l1_boot_without_backend` 的 M04e「本会话」段 FAIL 都是它（第二块终审核实仍红：后端 `test_js_tooling::test_node_unit_tests_pass` 的 `big-session`「本会话」与隔离套件 `test_l1_boot_without_backend` 的 M04e 同源两处）；按用户令终审之后主会话不改代码 | 由用户定：初值兜成 `|| []` 或 `if (!visible || !visible.length)`（一行） |
+
+### 第二块（右侧分屏）自测与审计带出来的
+
+| 编号 | 事项 | 类别 | 现状 | 要用户定的是什么 |
+|---|---|---|---|---|
+| L2-1 | 三份守卫扫描面有洞：`tests/helpers/fe_scan.py` 的 `.files()` 只收 `.js`；`test_roles_removed.py` 的 frontend 只扫 `.js / .html`；`test_ui_no_emoji.py` 扫的 `web/css/*.css` 路径不存在；`\u{1F514}` 这类码点转义不认（审计丙路 P2-5，存量，非本块引入） | 审计发现·守卫·存量 | 按现在的扫描面，`.jsx` 源与码点转义里的回潮报不出来；守卫扫的是 `.js` 转译产物，`.jsx` 源改了没重转译时守卫看不到 | 是否立项把三份守卫的扫描面补上（会牵动既有守卫的扫描集合与基线，本块没动） |
+| L2-2 | 新入口 `subTabPick / subTabClose` 写在超线函数 `buildClaudeHarnessTab` 体内（`main.js`），测试靠 `cutFn` 剪源码（审计丙路 P3-5） | 审计发现·产品·与 L1-7 同类 | 函数行数从 923 缩到 842（基线收紧，没有新冒超线函数）；两个函数的依赖全是模块导入，能直接搬到模块级导出 | 与 L1-7 一并定：是否要求把这类新入口搬到模块级、测试直接 import |
+| L2-3 | `reveal` 的居中滚动与导轨校准只差一帧，可能被校准拽回回合顶（审计甲路 存疑-1） | 审计发现·需真机 | 按两个 rAF 回调登记顺序推算：`reveal` 在导轨校准第 5 个安定帧发起平滑滚动，第 6 帧若已动 ≥0.5px 校准会摆回回合顶；Chromium 平滑滚动首帧动不动没验 | 真机过一遍：单回合很长、贴底后点该回合靠后的一条最近工具，看停在行居中还是回合顶 |
+| L2-4 | 第二块的全部界面改动没有真机验证（同 L1-2） | 真机没验 | 动态页六分区、目录页、走字秒表、tab 条（点格 / ✕ / 回放徽章）、重闪、分区隔离实际表现只有单测 / SSR / 冷启动探针覆盖 | 真机上过一遍：P32 点三类行（最近工具最新一条[贴底时]、做完回合里的查阅类工具、待办区任意一行）、目录展开与收起、动态页走字、关 tab 与伪 tab 关法 |
+| L2-5 | 第二块里我做的三个取舍（等对齐） | 待确认 | (a) `reveal` 不预先关跟底：行在屏上照旧跟底，行在最后一屏上半部、居中后离底不到 350px 时跟底会关掉而「回到最新」钮不出现（既有 350px 门限，滚轮上挪一点也如此）；跟底的锚点在「在底上的滚动事件」里跟上（第 2 轮 A-P2-1 修的）；(b) 行不在手里只给横幅「那一行还没取回来，往上翻一翻再看」，不自动取页跳过去（审计甲 P2-7 的 (a) 方案）；(c) `data-hg-dyn` 留着给 L2 探活并加注释（审计甲 P3-4 / 丙 P3-3） | 三条是否认可；要「自动取页跳行」需另做 |
+| L2-6 | `main.js` 有 7 个导入了没用的名字（`ICO / _hgRailEl / _peerDesc / _SUB_AIBR / _SUB_DIR / _subReplay / _HG_THINK_TOK`，基准 a788 里就有；第 2 轮 A 路指出的存量） | 审计发现·存量·不改 | 第三块要换 `main.js` 的模板与委托，动它时把这 7 个顺手清掉（要跑导入与导出守卫） | 不用定 |
+
+注：L1-5（`core/timers.js` 的 `timeout` 被提前 clear 时 abort 监听残留）的面在第二块多了一处——`reveal` 重闪清旧摘除定时器也是提前 clear，不另立项。
 
 ### 之前各块留下的、这一轮继续带着的
 

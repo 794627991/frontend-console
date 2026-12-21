@@ -14,8 +14,8 @@ const RESUMED_IN_OUTPUT = /resumedAgentId["'\s:]+([0-9a-zA-Z_-]{8,64})/;
 const WORK_KINDS = ['tool_call', 'reasoning', 'assistant_text', 'subagent'];
 
 /** 一行刚起跑的工具调用在「最近工具」里长什么样。没有调用号的没法在收尾时对上号，不进，返回 null。
- *  预览：单行类工具（命令、读文件、搜索、抓网页）记它自己取的那个字段，其余记工具配置给的标题。now 是此刻
- *  （毫秒）：活动流从这一刻给它计时。 */
+ *  预览：单行类工具（命令、读文件、搜索、抓网页）记它自己取的那个字段，其余记工具配置给的标题。带行号（rowId）：
+ *  右侧面板点了这条要跳回会话流里的那一行。now 是此刻（毫秒）：活动流从这一刻给它计时。 */
 export function actOf(row, now) {
   if (!row || !row.tid) return null;
   const name = String(row.tool || '');
@@ -24,7 +24,7 @@ export function actOf(row, now) {
   const label = _hToolLabel(name);
   const preview = (cfg.mode === 'one-line' && cfg.get ? String(cfg.get(inp) || '')
     : (typeof cfg.title === 'function' ? cfg.title(inp) : label)) || '';
-  return { tid: row.tid, name, label, preview, kind: cfg.kind, t0: now };
+  return { tid: row.tid, rowId: row.rowId, name, label, preview, kind: cfg.kind, t0: now };
 }
 
 /** 一行工具调用收尾了，「最近工具」里记成哪一种：出错的记 error，被取消的记 stopped，其余 completed。 */
@@ -74,6 +74,18 @@ export function addReplay(list, row, peerDesc) {
   list.push(item);
   if (list.length > REPLAY_MAX) list.shift();
   return true;
+}
+
+/** 最近一次任务清单那一行的行号（最后一条带有清单的 TodoWrite 行）；一条都没有返回 null。
+ *  右侧面板点了待办要跳回会话流里的那一行，靠的就是它。 */
+export function todoRowAt(rows) {
+  let out = null;
+  for (const r of rows || []) {
+    if (r && r.kind === 'tool_call' && r.tool === 'TodoWrite' && r.input && Array.isArray(r.input.todos)) {
+      out = r.rowId;
+    }
+  }
+  return out;
 }
 
 /** 最近一次任务清单：最后一条 TodoWrite 带的那一份；一条都没有返回 null（待办区不画）。 */

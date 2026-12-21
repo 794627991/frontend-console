@@ -1,38 +1,24 @@
 // harness panel.js：右侧状态面板（A 区活动流/回合史/用量）、子代理胶囊与
 // 目录联动、agentModels 缓存。
-import { esc, showBanner } from '../core/util.js';
+import { showBanner } from '../core/util.js';
 import { HgState } from './hgstate.js';
-import { _dynRaf, _hgFlow, _hgInput, _hgWrap, _subPaneEl, dynEl, set__dynRaf, set_dynEl } from './state.js';
-import { _HG, _UI, _hgAgentModelFor, _hgWarnPct, _hgWinTag } from './base.js';
-import { _hgFmtDur } from './duration.js';
+import { _hgInput, _subPaneEl } from './state.js';
+import { _HG, _UI, _hgAgentModelFor } from './base.js';
 import { _hgCtxDenomOk } from './fx.js';
 import { V4Main } from './v4main.js';
 import { _AGENT_LABEL, _peerDesc } from './sessions.js';
-import { _SUB_DIR, _SUB_DYN, _sub, _subActivate, _subDirOpen, _subDirPaint,
-  _subDirTickStop, _subEnsure, _subFinMark, _subReplay, _subShow, _subTabsPaint, _subTid,
+import { _SUB_DYN, _sub, _subActivate, _subDirOpen,
+  _subEnsure, _subFinMark, _subReplay, _subShow, _subTabsPaint, _subTid,
   _subUserOpenMark } from './subpane.js';
+import { actsView, filesView, shellsView, statView, todosView, turnsView } from './subpane/model.js';
 import { _hgAg, _hgRegSync, _hgRegSyncSoon, notifyAgentFiles } from './registry.js';
 import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/model.js';
   function _hgDyn() {
-    return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, turnTools: 0,
-      todoSeen: {}, todoRowId: null, agentsRpl: [] });
+    return _HG.dyn || (_HG.dyn = { acts: [], turns: [], turnN: 0, todoRowId: null, agentsRpl: [] });
   }
   function renderSideStatus() {          // 事件驱动刷新入口（旧名保留：事件流调用点零改动）
-    // 分屏化：dynEl=动态页伪 tab 的 sc，懒建（_subDynOpen）前恒 null——
-    // 守卫只做 rAF 去重，回调内对 dynEl 判空。_hgDynRender 可跳，但目录重绘/
-    // 输入框占位/胶囊刷新必须照跑：动态页全程不开时它们是唯一活着的刷新面
-    //（旧写法 !dynEl 早退会把占位文案冻结、胶囊事件级刷新退化成 1s tick）。
-    if (_dynRaf) return;
-    set__dynRaf(requestAnimationFrame(() => {
-      set__dynRaf(0);
-      if (dynEl) _hgDynRender();
-      // 目录重绘并入同一 rAF——别每个事件同步全量重建目录
-      // innerHTML：事件密集时 mousedown/mouseup 之间行按钮被替换、点击落空；
-      // 异常记 console（不静默吞）
-      try { _subDirPaint(); } catch (e) { console.error('[hg-sub-dir] 目录刷新异常', e); }
-      try { _hgInputState(); } catch(_) {}       // 派生态变化连带输入框提示（自 _hgDynRender 尾部上移：无条件执行）
-      try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新（同上）：胶囊由组件画，这里只记一拍
-    }));
+    try { capsuleDirty(); } catch(_) {}  // 胶囊与视图同源刷新：胶囊、动态页、目录页都盯这一拍
+    try { _hgInputState(); } catch(_) {}
   }
   function _hgDynDirty() { renderSideStatus(); }   // 别名（setBusy/_hgDrawCtxRing 调；function 声明无 TDZ）
   // ==================== 会话动态胶囊（分屏化）====================
@@ -65,16 +51,12 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     _UI.set({ capsuleRev: (_UI.get().capsuleRev + 1) >>> 0 });
   }
   const _hgAgentsRunning = () => runChains(_HG.agents).length > 0;   // 运行中子代理（起了、未收到完成信号）
-  const _ROLE_AGENTS = new Set(['executor', 'coder', 'dev', 'reviewer', 'designer']);
-  function _isCollabWrap(type, bg) {
-    return !!bg && !_ROLE_AGENTS.has(String(type || ''));
-  }
   // （用户需求「有后台在执行，但是前端看不到。至少得知道有几个
   // 后台在执行、运行多久了」）：在飞的后台 Bash（run_in_background）。
   // 真源=后端 _bg_shells，随 /api/harness/sessions 轮询下发到
   // _HG.sessions[i].bg_shells（多会话可见）。
-  // 刷新节拍：只有 main.js 的 10s refreshSessions 这一条路（每秒走字由
-  // _hgDynTick 负责，见下）。启动/结束最坏迟 10s 才落到 UI。
+  // 刷新节拍：只有 main.js 的 10s refreshSessions 这一条路（每秒走字归动态页组件
+  // 自己的钟，见 subpane/dyn.jsx）。启动/结束最坏迟 10s 才落到 UI。
   // 不走 v4 事件投影：那要给 feed 加一种新行类型，而这里只是「胶囊上几个
   // 数字」，内存真源自带 F5/切会话恢复，代价小得多。
   // （注：后端仍会 emit bg_shell_started/done，但当前没有消费者——留着给
@@ -86,44 +68,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   }
   // 当前会话在飞后台命令：最早那条的起点、条数、整份清单（胶囊与动态页共用，算法在 capsule/model.js）
   const _hgBgShellsLive = () => bgShellsLive(_HG.sessions, _HG.sid, Date.now());
-  function _hgPeerLines() {              // 协作转交线（面板/等待/胶囊同源）
-    return [..._hgFlow.querySelectorAll('.h-switch[data-peer]')];
-  }
-  // （用户定调「这个也不应该存在吧？等待啥呢？」）：本会话子代理的
-  // SendMessage 续派复核不是跨会话协作——它的转交线一律不上动态页「子代理/
-  // 协作」区（「协作·等待结论回传」行对它就是假等待）。判定两级：live 用
-  // agents 档案（agentId/taskId 字段，key 是包装 tool_use_id 不可直查）；
-  // 历史重建后 live 档案为空，退化为 DOM 取证——本会话子代理 Task 行的
-  // 折叠体里带「agentId: <id>」回执文本（起的回填事实）
-  function _hgLocalResendPeer(peer) {
-    if (!peer) return false;
-    if (Object.values(_HG.agents || {})
-        .some(a => a && (a.agentId === peer || a.taskId === peer))) return true;
-    try {
-      // 档案里没有、退到页面上找：旧消息流的工具行把 agentId 写在 dataset.hgSubr 上，按属性直配（不走 textContent，
-      // 省得把折叠体物化出来）。会话流换成 React 层之后这个属性没人写了，这一支现在恒为 false；按 React 行找的对偶
-      // 做法随右侧面板重做时一起接回来
-      return [..._hgFlow.querySelectorAll('.h-tool.agentline[data-hg-subr]')]
-        .some(r => r.dataset.hgSubr === peer);
-    } catch (_) { return false; }
-  }
-  function _hgPeerPending() {            // 还有未回传的协作等待（任意一条未定格）
-    // unknown（回合终结复核未检出回传）不算等待——否则输入框/
-    // 面板永久挂「等待协作回传」
-    // stale（>30min 疑似残留）同步排除——与面板 C 区过滤/pill 口径
-    // 统一为「stale/unknown 都不算等待」，防输入框提示与 pill 对同一状态相反
-    // （用户实锤「等待什么的回传？是不是有问题？」）：本会话子代理的
-    // SendMessage 续派（to=自己的 reviewer/子代理 agentId）不是跨会话协作——
-    // 回报走 SubagentHandback 帧数分钟内自回，不该把胶囊/输入框挂进「等待
-    // 协作回传」全局态（实测常驻 26min+）。线照画、回报照定格（历史事实），
-    // 只是不再驱动等待语义。agents 档案 key=包装 tool_use_id，真身在
-    // agentId/taskId 字段，故按字段匹配；档案被清时退化回旧行为（不误杀）。
-    return _hgPeerLines().some(el => {
-      if (el.dataset.done || el.dataset.unknown === '1' || el.dataset.stale === '1') return false;
-      return !_hgLocalResendPeer(el.dataset.peer);
-    });
-  }
-  function _hgInputState() {             // 输入框占位文案：运行态/子代理/协作等待联动
+  function _hgInputState() {             // 输入框占位文案：运行态/子代理联动
     let ph;
     if (_HG.busy && _HG.hold)
       ph = '大回合执行中（后台子代理在跑）——输入将排队，全部完成后自动发送';
@@ -133,8 +78,6 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       ph = '回复执行中——继续输入将排队，结束后自动发送';
     else if (_hgAgentsRunning())
       ph = '子代理后台执行中——现在输入将开启新回合（不影响子代理）';
-    else if (_hgPeerPending())
-      ph = '等待协作回传——现在输入将开启新回合（回传到达将归入其协作段）';
     else
       ph = '给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片';
     if (_hgInput.placeholder !== ph) _hgInput.placeholder = ph;
@@ -268,10 +211,6 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       if (tb.sc)
         V4Main.subClose(tb.sc);
     } catch (_) {}
-    // 伪 tab 关闭清账——动态页断 dynEl（tick 自愈不复活，重开重建）、
-    // 目录停 1s 秒表
-    if (tid === _SUB_DYN) set_dynEl(null);
-    if (tid === _SUB_DIR) _subDirTickStop();
     // （6.2.3）：文档标签的实例必须在这里销毁——sc 一 remove 就没人能
     // 再按它找到实例，渲染器的 ResizeObserver / 变更轮询会永久泄漏。
     if (tb.onDestroy) { try { tb.onDestroy(); } catch (_) {} }
@@ -280,7 +219,6 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     _sub.order = _sub.order.filter(t => t !== tid);
     if (_sub.active === tid) {
       _sub.active = _sub.order[0] || null;
-      _HG.subActive = _sub.active;
       // （用户实锤「子代理 tab 关了窗格不缩回」）：手动切 active 原先
       // 只翻 sc 显示，宽度停在子代理宽档——改走 _subActivate 统一处理
       // （sc 可见性 + tab 重绘 + 宽度按新激活 tab 重新分档：退回动态/目录窄档）
@@ -332,9 +270,8 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   function _hgTurnEnd(st, durMs) {       // 回合记账 ring（≤10）；dur 优先事件值（网关常缺失→本地差值）
     const d = _hgDyn();
     const dur = (durMs > 0) ? durMs : Date.now() - (_HG.actStart || Date.now());
-    d.turns.push({ n: ++d.turnN, dur: Math.max(0, Math.round(dur / 1000)), st, tools: d.turnTools });
+    d.turns.push({ n: ++d.turnN, dur: Math.max(0, Math.round(dur / 1000)), st });
     if (d.turns.length > 10) d.turns.shift();
-    d.turnTools = 0;
     renderSideStatus();
   }
   function _hgActPush(it) {              // 活动流 ring（≤20）；回放路径在调用方排除
@@ -355,308 +292,70 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
     const p = navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject();
     p.then(() => showBanner('已复制', 1600)).catch(() => showBanner('复制失败', 2000, true));
   }
-  function _hgJumpRow(tid) {             // 跳到会话流里的那一行（只读操作）
-    // 行的登记表是旧消息流的，随它一起删了：现在点了不做事、也不报错。按 React 行上的 data-row 跳的做法随右侧面板重做
-    const rows = _HG.rowById;
-    if (!rows) return;
-    const row = rows[tid];
-    if (!row || !row.isConnected) return;   // 卸载态防御（busy 中切过 tab）
-    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    row.classList.remove('hg-dyn-jump');
-    void row.offsetWidth;                // 重启动画
-    row.classList.add('hg-dyn-jump');
-    setTimeout(() => row.classList.remove('hg-dyn-jump'), 1600);
+  function _hgJumpRow(rowId) {           // 跳到会话流里的那一行：摊开折叠、落到、闪一下都在会话流里（flow/convhost.js 的 reveal）
+    const cur = _HG.v4Cur;
+    if (!rowId || !cur || !cur.render || typeof cur.render.reveal !== 'function') return;
+    if (!cur.render.reveal(rowId)) showBanner('那一行还没取回来，往上翻一翻再看', 2400);
   }
-  // （用户定调「动态中的子代理协作整个删除」）：详情卡与「回放该子代理
-  // 过程」按钮一并移除——用户实测「从目录点开是正常状态，动态页点开不显示
-  // 回放」。子代理一律从目录进入（_subDirOpen），不再有这条坏路径。
-  function _hgDynRender() {
-    if (!dynEl) return;
-    for (const fn of [_dynStat, _dynShells, _dynTodos, _dynActs, _dynTurns, _dynFiles]) {
-      try { fn(); }
-      catch (e) {
-        // （C 区整栏消失②）：渲染失败降级为可见占位（区分无数据/
-        // 渲染失败），不再只留 console 标记让整栏凭空蒸发
-        try {
-          console.error('[hg-dyn] 分区渲染异常', fn.name, e);
-          // 错误文本直接上屏——WebView2 用户开不了 console，降级占位
-          // 只说「详见 console」等于没有诊断信息（用户实锤无法反馈根因）
-          // 子代理区已删，原来针对它的降级分支一并移除。
-        } catch(_) {}
-      }
+  // 动态页（subpane/dyn.jsx 的 DynPage）的视图模型与入口：视图模型是纯函数（subpane/model.js），数都从 _HG 与
+  // 胶囊那套账里凑；组件盯仓库里的 capsuleRev（renderSideStatus 每调一次记一拍），每拍带 now 向这里要整份视图
+  function _hgDynStatInput() {
+    let mem = null;
+    try { if (_HG.sid) mem = JSON.parse(localStorage.getItem('hg-ctx:' + _HG.sid) || 'null'); } catch (_) {}
+    return {
+      busy: !!_HG.busy, alive: !!_HG.alive, sid: _HG.sid, sessions: _HG.sessions,
+      compacting: !!_HG.compacting, compactSid: _HG.compactSid, compactBase: _HG.compactBase,
+      actStart: _HG.actStart || 0, ctxLive: _HG.ctxRing,
+      model: _HG.model, thinkLv: _HG.thinkLv, perm: _HG.perm, cwd: _HG.cwd,
+      agents: _HG.agents, turns: (_HG.dyn && _HG.dyn.turns) || [],
+      agRun: _hgAgentsRunning(), bgSh: _hgBgShellsLive(),
+      ctxMem: mem, ctxMemOk: !!mem && _hgCtxDenomOk(mem, _HG.sid),
+    };
+  }
+  // 一区的视图模型抛错只交出这一区的异常占位（{ err }），其余区照出——与组件里一区一份 try 的隔离接成一道
+  function _dynSec(fn) {
+    try { return fn(); } catch (e) {
+      console.error('[hg-dyn] 分区视图模型异常', e);
+      return { err: String((e && e.message) || e) };
     }
-    // _hgInputState/胶囊的刷新上移 renderSideStatus（dynEl 为 null
-    // 时也要执行——原挂这里会被动态页未建短路）
   }
-  function _sec(z) { return dynEl.querySelector(`[data-hg-sec="${z}"]`); }
-  // （用户需求「有后台在执行，但是前端看不到。至少得知道有几个
-  // 后台在执行、运行多久了」）：后台命令分栏。数据=后端 _bg_shells 随
-  // /api/harness/sessions 轮询下发（多会话都在，这里只显示当前会话）。
-  // 计时由 _hgDynTick 的 [data-t0] 每秒走字，与其它运行态元素同款。
-  function _dynShells() {
-    let sec = null;
-    try { sec = _sec('shells'); } catch (_) {}
-    if (!sec) return;
-    const list = _hgBgShells(_HG.sid);
-    sec.hidden = !list.length;
-    if (!list.length) return;
-    const nEl = sec.querySelector('[data-hg-d-shn]');
-    if (nEl) nEl.textContent = String(list.length);
-    const box = sec.querySelector('[data-hg-d-shlist]');
-    if (!box) return;
-    box.innerHTML = list.map(x => {
-      const d = String(x.desc || '').replace(/\s+/g, ' ').trim();
-      const c = String(x.cmd || '').replace(/\s+/g, ' ').trim();
-      const title = d ? ('命令：' + c) : c;
-      const t0 = +(x.t0 || 0) || 0;
-      return `<div class="hg-dyn-sh" title="${esc(title || '')}">` +
-        `<span class="hg-dyn-adot"></span>` +
-        `<span class="hg-dyn-shd">${esc((d || c || '（无描述）').slice(0, 70))}</span>` +
-        `<b class="hg-dyn-el" data-t0="${t0}">` +
-        (t0 ? _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000))) : '') +
-        `</b></div>`;
-    }).join('');
-  }
-  const _THINK_TXT = { low: '低', medium: '中', high: '高', max: '最高' };
-  const _TURN_ICO = { ok: '✓', error: '✗', interrupt: '⏹', exit: '⏻' };
-  const _FILE_TOOLS = ['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
-  const _hhmm = ts => new Date(ts).toTimeString().slice(0, 5);
-  function _dynStat() {                  // A 会话状态：双来源口径——当前会话值(s.*)优先，无会话回退新会话参数(_HG.*)
-    const sec = _sec('stat'); if (!sec) return;
-    const s = _HG.sessions.find(x => x.sid === _HG.sid);
-    const stEl = sec.querySelector('[data-hg-d-st]');
-    const ttEl = sec.querySelector('[data-hg-d-stt]');
-    // 非 busy 的「等待类」状态也算运行态——面板徽章与
-    // 输入框提示同源派生（后台子代理在跑 / 协作回传未到，用户不再误判空闲）
-    const agRun = _hgAgentsRunning(), peerWait = !agRun && _hgPeerPending();
-    const bgSh = _hgBgShellsLive();        // 在飞后台命令
-    sec.classList.toggle('run', !!_HG.busy || agRun || peerWait || !!bgSh);
-    // 纯等待态（非 busy/无子代理、仅协作回传未到）状态点/秒表转「等待蓝」
-    // ——与 C 区协作行/输入框提示同语义（仅类名调整，渲染逻辑零变化）
-    sec.classList.toggle('wait', peerWait && !_HG.busy);
-    let stTxt;
-    // （用户实测「一个会话压缩其他会话胶囊也显示压缩」）：压缩归属门控
-    if (_HG.compacting && _HG.compactSid === _HG.sid) stTxt = '正在压缩上下文';
-    else if (_HG.busy && agRun) stTxt = '子代理执行中';
-    else if (_HG.busy) stTxt = '回复中';
-    else if (agRun) stTxt = '子代理后台执行中';
-    else if (bgSh) stTxt = bgSh.n + ' 个后台命令';
-    else if (peerWait) stTxt = '等待协作回传';
-    else if (!_HG.sid) stTxt = '新会话';
-    else if (_HG.alive) stTxt = '就绪';
-    else stTxt = '待命';
-    stEl.textContent = stTxt;
-    if (_HG.busy && _HG.actStart) {
-      ttEl.dataset.t0 = _HG.actStart;
-      ttEl.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - _HG.actStart) / 1000)));
-    } else if (agRun) {
-      // 非 busy 但子代理在跑（后台 Task）：计最早起跑的代理时长
-      const t0 = Math.min(...Object.values(_HG.agents || {}).filter(a => !a.done).map(a => a.t0 || Date.now()));
-      ttEl.dataset.t0 = t0;
-      ttEl.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000)));
-    } else if (bgSh) {
-      ttEl.dataset.t0 = bgSh.t0;
-      ttEl.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - bgSh.t0) / 1000)));
-    } else if (peerWait) {
-      const t0 = Math.min(..._hgPeerLines().filter(el => !el.dataset.done)
-        .map(el => +(el.dataset.t0 || 0) || Date.now()));
-      ttEl.dataset.t0 = t0;
-      ttEl.textContent = _hgFmtDur(Math.max(1, Math.round((Date.now() - t0) / 1000)));
-    } else {
-      delete ttEl.dataset.t0;
-      const lt = (_HG.dyn && _HG.dyn.turns || []).filter(t => t.st === 'ok').pop();
-      ttEl.textContent = lt ? '最近回合 ' + _hgFmtDur(lt.dur) : '';
-    }
-    const model = (s && s.model) || _HG.model || '';
-    const think = (s && s.think) || _HG.thinkLv || null;
-    const perm = (s && s.permission) || _HG.perm || 'auto';
-    const cwd = (s && s.cwd) || _HG.cwd || '';
-    sec.querySelector('[data-hg-d-model]').textContent = model || '—';
-    sec.querySelector('[data-hg-d-model]').title = model ? '当前会话模型（chip 改的是新会话）' : '';
-    sec.querySelector('[data-hg-d-think]').textContent = think ? (_THINK_TXT[think] || think) : '默认';
-    sec.querySelector('[data-hg-d-perm]').textContent = perm === 'confirm' ? '每次确认' : '自动执行';
-    const cw = sec.querySelector('[data-hg-d-cwd]');
-    cw.textContent = cwd ? cwd.split(/[\\/]/).pop() : '~';
-    cw.title = cwd || '';
-    let ctxTxt = '待统计', warn = false;
-    if (_HG.sid) {
-      try {
-        const v = JSON.parse(localStorage.getItem('hg-ctx:' + _HG.sid) || 'null');
-        // 同胶囊：busy 期取 _HG.ctxRing（实时链同源），空闲取记忆
-        const live = _HG.busy ? (_HG.ctxRing || null) : null;
-        // 同胶囊：非 busy 时分母也要可溯源，否则会显示圆环已经不再显示的旧百分比
-        const memOk = live || _hgCtxDenomOk(v);
-        const base = live ? live.used : (memOk ? (v && v.used) : 0);
-        const mx0 = live ? live.max : (memOk ? (v && v.max) : 0);
-        // 分母未知时不出百分比，口径同胶囊
-        if (base > 0 && mx0 > 0) {
-          const mx = mx0;
-          // （用户定调）：侧栏详情同胶囊——只按真值 base，不叠估值
-          // 显示 floor、判色 round，与胶囊/圆环同档。
-          // 原来 round 后拿它判色，79.6% 会出现「胶囊 79%、详情 80% 亮橙」。
-          const _p2 = Math.min(100, base / mx * 100);
-          ctxTxt = Math.floor(_p2) + '% · ' +
-                   (base / 1000).toFixed(1) + 'K/' + _hgWinTag(mx);
-          warn = Math.round(_p2) >= _hgWarnPct(mx, _HG.compactBase);
-        }
-      } catch(_) {}
-    }
-    const cx = sec.querySelector('[data-hg-d-ctx]');
-    cx.textContent = ctxTxt;
-    cx.closest('.hg-dyn-kv').classList.toggle('warn', warn);
-  }
-  function _dynTodos() {                 // B 进程（ZCode 式重做）：分组清单——进行中 → / 待处理 ○ / 已完成 ✓，两组可折叠
-    const sec = _sec('todos');
+  function dynView(now) {
+    const d = _HG.dyn || {};
     const todos = _HG.todos || [];
-    sec.hidden = !todos.length;
-    if (sec.hidden) return;
-    const d = _hgDyn();
-    let html = '';
-    if (todos.length) {
-      const done = todos.filter(t => t.status === 'completed');
-      const prog = todos.filter(t => t.status === 'in_progress');
-      const pend = todos.filter(t => t.status !== 'completed' && t.status !== 'in_progress');
-      const seen = d.todoSeen || {};
-      // 折叠态：默认「已完成」收（有未完项时）、「待处理」开；点分组头切换
-      if (d.procDoneOpen === undefined)
-        d.procDoneOpen = !(pend.length + prog.length);
-      if (d.procPendOpen === undefined) d.procPendOpen = true;
-      const row = (t, st) => {
-        const txt = (st === 'in_progress' && t.activeForm) ? t.activeForm : t.content;
-        const ts = seen[t.content || ''];
-        return `<div class="hg-proc-row ${st}" data-hg-todo title="${esc(t.content || '')}">` +
-          `<span class="hg-proc-ico">${st === 'completed' ? '✓' : st === 'in_progress' ? '→' : '○'}</span>` +
-          `<span class="hg-proc-tt">${esc(txt || '')}</span>` +
-          (ts ? `<span class="hg-proc-ts">${_hhmm(ts)}</span>` : '') + '</div>';
-      };
-      if (prog.length) html += prog.map(t => row(t, 'in_progress')).join('');
-      if (pend.length) html +=
-        `<button class="hg-proc-grp" data-hg-proc-tgl="pend"><span class="h-chev${d.procPendOpen ? ' open' : ''}">‹</span>` +
-        `<span class="hg-proc-grp-name">待处理 ${pend.length} 项</span></button>` +
-        (d.procPendOpen ? pend.map(t => row(t, 'pending')).join('') : '');
-      if (done.length) html +=
-        `<button class="hg-proc-grp" data-hg-proc-tgl="done"><span class="h-chev${d.procDoneOpen ? ' open' : ''}">‹</span>` +
-        `<span class="hg-proc-grp-name">已完成 ${done.length} 项</span></button>` +
-        (d.procDoneOpen ? done.map(t => row(t, 'completed')).join('') : '');
-    }
-    sec.querySelector('[data-hg-d-tdone]').textContent =
-      todos.length ? todos.filter(t => t.status === 'completed').length + '/' + todos.length : '';
-    sec.querySelector('[data-hg-d-tbar]').style.width =
-      todos.length ? (todos.filter(t => t.status === 'completed').length / todos.length * 100) + '%' : '0%';
-    sec.querySelector('[data-hg-d-tlist]').innerHTML = html;
+    const v = {
+      stat: _dynSec(() => statView(_hgDynStatInput(), now)),
+      shells: _dynSec(() => shellsView(_hgBgShells(_HG.sid), now)),
+      todos: _dynSec(() => {
+        if (todos.length) {
+          // 折叠态第一次出清单时定下来（「已完成」有未完项时收、「待处理」开），之后点的听点击的
+          if (d.procDoneOpen === undefined) d.procDoneOpen = !todos.some(t => t.status !== 'completed');
+          if (d.procPendOpen === undefined) d.procPendOpen = true;
+        }
+        return Object.assign({}, todosView(todos, { done: !!d.procDoneOpen, pend: d.procPendOpen !== false }), { rowId: d.todoRowId });
+      }),
+      acts: _dynSec(() => actsView(d.acts || [], now)),
+      turns: _dynSec(() => turnsView(d.turns || [])),
+      files: _dynSec(() => filesView(d.acts || [])),
+    };
+    v.ticking = !!(v.stat.t0 || (Array.isArray(v.shells) && v.shells.some(x => x.t0))
+      || (Array.isArray(v.acts) && v.acts.some(a => a.t0)));
+    return v;
   }
-  // （用户定调「只保留胶囊点击打开一个途径」）：动态页的子代理区已整块
-  // 移除（骨架与目录入口均已删净）。子代理唯一入口 = 胶囊。
-  function _dynActs() {                  // E 最近工具：ring 20 条倒序，点击跳消息流，Bash 可复制
-    const sec = _sec('acts');
-    const acts = (_HG.dyn && _HG.dyn.acts) || [];
-    sec.hidden = !acts.length;
-    if (!acts.length) return;
-    sec.querySelector('[data-hg-d-acts]').innerHTML = acts.slice().reverse().map(a => {
-      const cls = a.done ? (a.err ? 'fail' : 'done') : 'run';
-      // （用户实锤「最近工具计时每 5s 归零」）：运行中条目重建时
-      // 按 t0 直算当前值——旧码写死「0s」，等 1s tick 才纠正；事件密集时
-      // renderSideStatus 高频重建，每次都闪回 0s（体感=周期性归零）
-      const el = !a.done
-        ? `<b class="hg-dyn-el" data-t0="${a.t0}">${a.t0 ? _hgFmtDur(Math.max(1, Math.round((Date.now() - a.t0) / 1000))) : '0s'}</b>`
-        : `<b class="hg-dyn-el">${a.err ? '失败' : _hgFmtDur(Math.max(1, Math.round((a.doneAt - a.t0) / 1000)))}</b>`;
-      const cp = a.kind === 'bash' && a.preview
-        ? `<button class="hg-dyn-actcp" data-hg-actcp="${esc(a.tid)}" title="复制命令">⧉</button>` : '';
-      return `<div class="hg-dyn-act ${cls}" data-hg-act="${esc(a.tid)}" title="${esc(a.preview || a.label || '')}">` +
-        `<span class="hg-dyn-adot"></span>` +
-        `<span class="hg-dyn-at">${esc(a.label || a.name)}</span>` +
-        `<span class="hg-dyn-desc">${esc(String(a.preview || '').slice(0, 60))}</span>${cp}${el}</div>`;
-    }).join('');
-  }
-  function _dynTurns() {                 // F 回合历史：ring 10 条倒序 + 累计
-    const sec = _sec('turns');
-    const turns = (_HG.dyn && _HG.dyn.turns) || [];
-    sec.hidden = !turns.length;
-    if (!turns.length) return;
-    const sum = turns.reduce((s2, t) => s2 + t.dur, 0);
-    sec.querySelector('[data-hg-d-tsum]').textContent = '累计 ' + _hgFmtDur(sum);
-    sec.querySelector('[data-hg-d-tlist]').innerHTML = turns.slice().reverse().map(t =>
-      `<div class="hg-dyn-turn ${t.st}"><span class="hg-dyn-tk">${_TURN_ICO[t.st] || '·'}</span>` +
-      `<span class="hg-dyn-tn">#${t.n}</span><span class="hg-dyn-td">${_hgFmtDur(t.dur)}</span>` +
-      (t.tools ? `<span class="hg-dyn-tt2">${t.tools} 工具</span>` : '') + '</div>').join('');
-  }
-  function _dynFiles() {                 // G 当前文件：活动流派生最近 3 个文件路径
-    const sec = _sec('files');
-    const acts = (_HG.dyn && _HG.dyn.acts) || [];
-    const files = [];
-    for (let i = acts.length - 1; i >= 0 && files.length < 3; i--) {
-      const a = acts[i];
-      if (_FILE_TOOLS.includes(a.name) && a.preview && !files.includes(a.preview)) files.push(a.preview);
-    }
-    sec.hidden = !files.length;
-    if (!files.length) return;
-    sec.querySelector('[data-hg-d-flist]').innerHTML = files.map(f =>
-      `<div class="hg-dyn-file" title="${esc(f)}">${esc(f.split(/[\\/]/).pop())}</div>`).join('');
-  }
-  // ==================== 动态页点击委托 ====================
-  // 骨架懒建（subpane.js _subDynEnsure），绑定随骨架走：建 sc 时
-  // sc.onclick = _hgDynClick（onclick 覆盖式：伪 tab 重建不叠加）。
-  function _hgDynClick(e) {
-    const cp = e.target.closest('[data-hg-copy]');
-    if (cp) { e.stopPropagation(); _hgCopyText(cp.dataset.hgCopy); return; }
-    // 进程面板分组头折叠开关（已完成/待处理两组，状态存 _HG.dyn）
-    const pt = e.target.closest('[data-hg-proc-tgl]');
-    if (pt) {
-      e.stopPropagation();
-      const d = _hgDyn();
-      d[pt.dataset.hgProcTgl === 'done' ? 'procDoneOpen' : 'procPendOpen']
-        = !(d[pt.dataset.hgProcTgl === 'done' ? 'procDoneOpen' : 'procPendOpen']);
-      renderSideStatus();
-      return;
-    }
-    // 动态页子代理区已整块移除，`data-hg-agdir` 不再产生。这两条分支
-    // 只为防御旧快照/缓存页里残存的节点——点了仍开目录，不会静默无反应。
-    const db = e.target.closest('[data-hg-agdir]');
-    if (db) { e.stopPropagation(); _subDirOpen(); return; }
-    const rb = e.target.closest('[data-hg-replay]');
-    if (rb) { e.stopPropagation(); _subDirOpen(); return; }
-    const acp = e.target.closest('[data-hg-actcp]');
-    if (acp) {
-      e.stopPropagation();
-      const a = ((_HG.dyn || {}).acts || []).find(x => x.tid === acp.dataset.hgActcp);
+  // 动态页组件交上来的事件：复制命令、跳行、进程分组折叠
+  const _hgDynOn = {
+    view: dynView,
+    copy(tid) {
+      const a = ((_HG.dyn || {}).acts || []).find(x => x.tid === tid);
       if (a) _hgCopyText(a.preview || '');
-      return;
-    }
-    if (e.target.closest('[data-hg-act]')) { _hgJumpRow(e.target.closest('[data-hg-act]').dataset.hgAct); return; }
-    if (e.target.closest('[data-hg-todo]')) {
-      const rid = (_HG.dyn || {}).todoRowId;
-      if (rid) _hgJumpRow(rid);
-      return;
-    }
-    // 运行中子代理行点击=重开实时窗格并切 tab（窗格已开
-    // =切 tab）；已完成行保持展开详情卡；协作代理行=跳消息流对应转交线
-    const pr = e.target.closest('[data-hg-peer-row]');
-    if (pr) {
-      const lines = _hgPeerLines();
-      const pend = lines.filter(el => !el.dataset.done);
-      const target = (pend.length ? pend : lines).slice(-1)[0];
-      // 协作段跳转已退役（段不存在）——线隐藏（SendMessage
-      // 协作归一形态）时改开窗格围观（转写全量铺底；miss 走 _subReopen 漏斗）
-      if (target && target.style.display === 'none') {
-        _subReopen(target.dataset.peer);
-        return;
-      }
-      if (target) {
-        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        target.classList.remove('hg-dyn-jump');
-        void target.offsetWidth;
-        target.classList.add('hg-dyn-jump');
-        setTimeout(() => target.classList.remove('hg-dyn-jump'), 1600);
-      } else {
-        showBanner('该协作没有对应的转交线（无消息流记录）', 2400);
-      }
-      return;
-    }
-    // 动态页不再渲染子代理行（区块已删）。这条分支只为兼容主消息流
-    // 上带同名属性的行卡——统一改走目录，不再有「详情卡 + 回放按钮」这套。
-    const ag = e.target.closest('[data-hg-ag]');
-    if (ag) { _subDirOpen(); return; }
-  }
+    },
+    jumpRow(rowId) { _hgJumpRow(rowId); },
+    procToggle(which) {
+      const d = _hgDyn();
+      const k = which === 'done' ? 'procDoneOpen' : 'procPendOpen';
+      d[k] = !d[k];
+      renderSideStatus();
+    },
+  };
 
   // 子代理档案的几个入口：会话流的宿主收到帧，经主接线器交到这里（数据怎么落在 flow/agentfile.js，读档案表、
   // 记键桥、开窗格、停 tab 是这一侧的事）。返回的每一样都自己兜错——帧的处理不许因为档案出事断掉。
@@ -696,12 +395,12 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       // 主代理发给它的消息进它的窗格：交给会话页记上账（窗格开着就立刻显示，没开的等它开了再交）
       userQueue(aid, text) { try { V4Main.subNote(aid, text); } catch (e) {} },
       now() { return Date.now(); },
-      // 胶囊先记一拍：renderSideStatus 合帧期间再调会直接返回，子代理档案到了这一次不能漏
-      paint() { try { capsuleDirty(); } catch (e) {} try { renderSideStatus(); } catch (e) {} },
+      // 状态可能变了：记一拍（胶囊、动态页、目录页都盯这一拍）
+      paint() { try { renderSideStatus(); } catch (e) {} },
       label(type) { return _AGENT_LABEL[type] || type || '子代理'; },
     };
   }
 
 export { _hgActDone, _hgActPush, _hgAgentModelPre, _hgAgentModelsFetch, _hgAgentsRunning, _hgBgShellsLive, _hgAgentsSweep, _hgDyn };
-export { _hgDynClick, _hgDynDirty, _hgInputState, _hgLocalResendPeer, _hgPeerLines, _hgTurnEnd, capsuleDirty, capsuleView };
+export { _hgDynDirty, _hgDynOn, _hgInputState, _hgTurnEnd, capsuleDirty, capsuleView };
 export { _subDrop, _subReopen, _subResolveOpen, agentHost, renderSideStatus };

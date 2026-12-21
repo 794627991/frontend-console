@@ -409,7 +409,7 @@ import { timeout } from '../core/timers.js';
     // 不做 DOM 操作——实测 newChat→switchTo→setBusy 对 _hgConn.tab 空引用。
     if (!_hgConn || !_hgConn.tab) return;
     _hgConn.tab.querySelector('.led').classList.toggle('on', b);
-    _hgInputState();   // 输入框提示按运行态/子代理/协作等待派生
+    _hgInputState();   // 输入框提示按运行态/子代理派生
     if (b) actStart(sinceMs);
     else {
       // 多方案并存：「先压缩再切」——压缩回合结束后重试那次被窗口拦下的切换。只取一次：

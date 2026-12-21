@@ -239,8 +239,10 @@ const _UI = createStore({
   askCards: [],          // 提问卡：当前会话的卡，按来的先后排 [{ reqId, seq, questions, done, submitting, leaving, answer, sent }]
                         //（切会话清空）。读写在 ask/host.js
   askDrafts: {},         // 提问卡的草稿，按会话分桶：会话号 → { 请求号: { sel, page, extra } }（切会话不清）。读写在 ask/host.js
-  subOpen: false,        // 右侧分屏开着没（subpane.js、panel.js 的开合处写）。动态页的走字守卫看它，不去读节点上的 display
+  subOpen: false,        // 右侧分屏开着没（subpane.js、panel.js 的开合处写）。胶囊的样子、任务面板、分屏自己的早退都读它，不去读节点上的 display
   subActive: null,       // 右侧分屏里激活的标签号（_subActivate 等处写）。胶囊看它是不是动态页
+  subTabs: [],           // 右侧分屏 tab 条的快照（subpane.js 的 _subTabsPaint 写）。每项 { tid, pseudo, label, replay, tip, cls, ico, xTip }；
+                         // 内容没变不换引用，画它的是 subpane/tabs.jsx
   capsuleRev: 0,         // 会话动态胶囊的刷新计数：状态可能变了的地方给它加一（panel.js 的 capsuleDirty），画胶囊的组件盯着它重取
   pop: null,            // 开着的弹层是哪一种：null | perm | think | model | skill | mcp | proj | slash（画在 pop/layer.jsx）
   popAnchor: null,      // 弹层贴着哪个节点开：输入卡上的那颗 chip、窄屏的「⋯」钮、输入框（斜杠菜单）。只当句柄用——弹层量它的矩形定位置
@@ -283,7 +285,7 @@ const _HG = Object.defineProperties({
   compacting: false,    // 压缩进行中（分割线只插一次，恢复时补「完成」）
   compactT0: 0,         // 压缩开始时刻（动态秒表）
   compactUsed: 0,       // 压缩开始时的上下文规模（分割线里展示规模用）
-  dyn: null,            // 右侧面板派生态 {acts,turns,turnN,turnTools,todoSeen,todoRowId}（_hgDyn 惰建，切会话/关 tab 置 null）
+  dyn: null,            // 右侧面板派生态 {acts,turns,turnN,todoRowId,agentsRpl,procDoneOpen,procPendOpen}（_hgDyn 惰建，切会话/关 tab 置 null）
   agentModels: null,    // /agent_models 缓存 {类型: 模型名}（Task 起跑时预显示子代理模型；实跑模型以子代理事件 message.model 覆盖）
   agentModelsInvalid: null,   // 其中模型名不在该会话方案模型表里的 {类型: 模型名}（定义文件里写错了，派出去会失败）
   connBySid: null,      // 多方案并存：sid → 这个会话选的方案名（'' = 默认方案）。模型菜单给「当前

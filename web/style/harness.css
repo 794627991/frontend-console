@@ -816,8 +816,6 @@
   background: var(--hgd-done); }
 .hg-dyn-capsule.run .hg-caps-dot { background: var(--hgd-run);
   animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-dyn-capsule.wait .hg-caps-dot { background: var(--hgd-wait);
-  animation: hgDynPulse 1.6s ease-in-out infinite; }
 .hg-dyn-capsule .hg-caps-st { flex: none; font-weight: 600; white-space: nowrap; }
 .hg-dyn-capsule .hg-caps-ag { flex: 0 1 auto; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
@@ -834,11 +832,10 @@
   animation: hgCapsAttn 1.6s ease-in-out infinite; }
 /* （用户定调「保持主题色但不能太单一」）：dot 与状态字收 --accent
    （跟主题走）、warn 保持 --h-warn——主色 + 警示点缀的层次（胶囊不画耗时，
-   原先的 --hgd-* 计时色一并退役）。后置同构覆盖三态 dot 规则；pulse 动画
+   原先的 --hgd-* 计时色一并退役）。后置同构覆盖默认 / run 两态 dot 规则；pulse 动画
    留在原规则不受影响。 */
 .hg-dyn-capsule .hg-caps-dot,
-.hg-dyn-capsule.run .hg-caps-dot,
-.hg-dyn-capsule.wait .hg-caps-dot { background: var(--accent); }
+.hg-dyn-capsule.run .hg-caps-dot { background: var(--accent); }
 .hg-dyn-capsule .hg-caps-st { color: var(--accent); }
 
 /* ---- 分区卡片骨架 ---- */
@@ -874,19 +871,14 @@
   padding-bottom: 8px; margin-bottom: 6px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent); }
 .hg-dyn-strow .hg-dyn-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
-/* 修正既有失配：run/wait 类由 JS 挂在分区(section)上，旧选择器
-   .hg-dyn-strow.run 永不命中——状态点一直是灰的。改为分区作用域，
-   并细分「等待蓝」（仅协作等待、非 busy 时 JS 加 wait 类；wait 规则置于
-   run 之后，同类名并存时 wait 胜出） */
+/* 修正既有失配：run 类由 JS 挂在分区(section)上，旧选择器
+   .hg-dyn-strow.run 永不命中——状态点一直是灰的。改为分区作用域 */
 .hg-dyn-sec.run .hg-dyn-dot { background: var(--hgd-run);
-  animation: hgDynPulse 1.6s ease-in-out infinite; }
-.hg-dyn-sec.wait .hg-dyn-dot { background: var(--hgd-wait);
   animation: hgDynPulse 1.6s ease-in-out infinite; }
 .hg-dyn-stlabel { color: var(--fg-bright); font-weight: 600; }
 .hg-dyn-dur { margin-left: auto; color: var(--muted); font-family: var(--font-mono);
   font-size: 11px; font-weight: 500; }
 .hg-dyn-sec.run .hg-dyn-dur { color: var(--hgd-run); }
-.hg-dyn-sec.wait .hg-dyn-dur { color: var(--hgd-wait); }
 .hg-dyn-kv { display: flex; gap: 8px; font-size: var(--fs-cap); line-height: 1.55;
   align-items: baseline; padding: 1.5px 0; }
 .hg-dyn-kv .k { flex: none; width: 44px; color: var(--muted); }
@@ -924,14 +916,13 @@
    视觉对照 ZCode 截图：状态图标列 16px + 悬挂缩进文本（两行内省略）；
    分组头可折叠（‹ 旋钮），已完成=绿✓灰文、进行中=蓝→亮文、待处理=灰○ */
 .hg-proc-row { display: flex; gap: 7px; align-items: baseline; font-size: var(--fs-cap);
-  line-height: 1.5; padding: 2px 5px 2px 7px; border-radius: 5px; cursor: pointer; }
+  line-height: 1.5; padding: 2px 5px 2px 7px; border-radius: 5px; cursor: pointer;
+  border: 0; background: none; font-family: inherit; color: inherit; text-align: left; width: 100%; appearance: none; }
 .hg-proc-row:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .hg-proc-ico { flex: none; width: 14px; text-align: center; font-weight: 600; }
 .hg-proc-tt { flex: 1; min-width: 0; color: var(--fg);
   overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; word-break: break-word; }
-.hg-proc-ts { flex: none; margin-left: 4px; font-size: var(--fs-2xs);
-  color: var(--muted); font-family: var(--font-mono); align-self: center; }
 .hg-proc-row.completed .hg-proc-ico { color: var(--h-ok); }
 .hg-proc-row.completed .hg-proc-tt { color: var(--muted); }
 .hg-proc-row.in_progress .hg-proc-ico { color: var(--h-run); font-weight: 700; }
@@ -962,6 +953,9 @@
 .hg-dyn-act { display: flex; gap: 6px; font-size: var(--fs-sm); align-items: baseline;
   padding: 2px 5px; border-radius: 5px; cursor: pointer;
   transition: background-color .15s; }
+.hg-dyn-actb { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: baseline;
+  border: 0; background: none; padding: 0; margin: 0; font: inherit; color: inherit;
+  text-align: left; cursor: pointer; appearance: none; }
 .hg-dyn-act:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .hg-dyn-act .hg-dyn-at { flex: none; color: var(--fg); font-weight: 500; }
 .hg-dyn-act .hg-dyn-desc { flex: 1; min-width: 0; color: var(--muted); overflow: hidden;
@@ -984,14 +978,13 @@
 .hg-dyn-turn.exit .hg-dyn-tk { color: var(--muted); }
 .hg-dyn-turn .hg-dyn-tn { color: var(--muted); font-family: var(--font-mono); }
 .hg-dyn-turn .hg-dyn-td { font-family: var(--font-mono); }
-.hg-dyn-turn .hg-dyn-tt2 { margin-left: auto; color: var(--muted); font-size: var(--fs-xs); }
 .hg-dyn-file { font-size: var(--fs-sm); font-family: var(--font-mono); color: var(--fg);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 2px; }
 
 /* ---- 跳转高亮（消息流目标行）用 outline 渐隐：不占布局不盖底色，
-   随行圆角走；别把行背景动画到 transparent——移除类时回跳 bg-card
+   随行圆角走；别把行背景动画到 transparent——移除属性时回跳 bg-card
    会闪一下 ---- */
-.hg-dyn-jump { animation: hgDynJump 1.5s ease-out; }
+[data-fl-flash] { animation: hgDynJump 1.5s ease-out; }
 
 /* 面板/窗格内滚动条收细一档（全局 8px → 6px），与信息密度协调 */
 .hg-dyn-pane::-webkit-scrollbar, .hg-dyn-pane ::-webkit-scrollbar,
@@ -1092,6 +1085,7 @@ body.fc-split-drag .hg-subpane { transition: none; }
 .hg-sub-x2 { flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; margin-right: -5px; border-radius: 4px;
   font-size: 10px; line-height: 1; color: var(--muted); opacity: 0;
+  border: 0; background: none; padding: 0; font-family: inherit; cursor: pointer; appearance: none;
   transition: opacity .12s, background-color .12s, color .12s; }
 .hg-sub-tab:hover .hg-sub-x2 { opacity: .8; }
 .hg-sub-x2:hover { opacity: 1; color: var(--fg-bright);

@@ -24,12 +24,12 @@ const T0 = 1790000000000;
 
 // ---- 最近工具 ----
 
-const call = (tool, input, over) => Object.assign({ kind: 'tool_call', tid: 'c1', tool, status: 'running', input }, over);
+const call = (tool, input, over) => Object.assign({ kind: 'tool_call', tid: 'c1', rowId: 7, tool, status: 'running', input }, over);
 
 test('最近工具：一行刚起跑的工具调用记成一条——命令记全文、读文件记路径、改文件记文件名、MCP 工具记「服务 · 工具」；没有调用号的不记', async () => {
   const one = (tool, input, over) => L.actOf(call(tool, input, over), T0);
   assert.deepEqual(one('Bash', { command: 'npm test 2>&1' }),
-    { tid: 'c1', name: 'Bash', label: 'Bash', preview: 'npm test 2>&1', kind: 'bash', t0: T0 });
+    { tid: 'c1', rowId: 7, name: 'Bash', label: 'Bash', preview: 'npm test 2>&1', kind: 'bash', t0: T0 }, '带着行号（右侧面板点了要跳回这一行）');
   assert.deepEqual([one('PowerShell', { command: 'dir' }).preview, one('PowerShell', { cmd: 'dir' }).preview],
     ['dir', 'dir'], '命令行：command 或 cmd');
   assert.deepEqual([one('Read', { file_path: 'src/a.js' }).preview, one('Read', { file_path: 'src/a.js' }).kind],
@@ -120,8 +120,19 @@ test('待办区读的是最后一次任务清单：最后一条 TodoWrite 带的
   assert.equal(L.todosOf([todo(a), todo(b)]), b, '最后一条的那一份，行上的数组原样给它');
   assert.deepEqual([L.todosOf([todo(a, { tool: 'TodoRead' })]), L.todosOf([]), L.todosOf(null), L.todosOf([todo(undefined)])],
     [null, null, null, null]);
-  const bad = await mutant('ledger', "r.tool === 'TodoWrite' && r.input && Array.isArray(r.input.todos)", "r.tool === 'TodoRead' && r.input && Array.isArray(r.input.todos)");
+  const bad = await mutant('ledger',
+    "    if (r && r.kind === 'tool_call' && r.tool === 'TodoWrite' && r.input && Array.isArray(r.input.todos)) {\n      out = r.input.todos;",
+    "    if (r && r.kind === 'tool_call' && r.tool === 'TodoRead' && r.input && Array.isArray(r.input.todos)) {\n      out = r.input.todos;");
   assert.equal(bad.todosOf([todo(a)]), null, '变异体：清单没记上');
+});
+
+test('待办行号：最后一条带清单的 TodoWrite 行的 rowId；一条都没有就是 null', async () => {
+  assert.equal(L.todoRowAt([todo([{ content: 'a' }], { rowId: 3 }), todo([{ content: 'b' }], { rowId: 8 })]), 8, '最后一次的那一行');
+  assert.deepEqual([L.todoRowAt([todo([{ content: 'a' }], { tool: 'TodoRead', rowId: 3 })]), L.todoRowAt([]),
+    L.todoRowAt(null), L.todoRowAt([todo(undefined, { rowId: 5 })])], [null, null, null, null]);
+  // 对照：行号没取出来——点了待办永远跳不回那一行
+  const bad = await mutant('ledger', "      out = r.rowId;\n", '');
+  assert.equal(bad.todoRowAt([todo([{ content: 'a' }], { rowId: 3 })]), null, '变异体：行号恒空');
 });
 
 // ---- 回合历史 ----
@@ -294,14 +305,13 @@ test('会话页交出来的档案入口是齐的：panel.js 的 agentHost 逐个
     ['bridge', 'byAid', 'chain', 'file', 'now', 'open', 'resolve', 'tabDone', 'userQueue'], '清单本身变了要有意识地改这里');
   for (const k of AGENT_ENV) assert.equal(typeof host[k], 'function', '缺入口：' + k + '——真实页面一帧就抛');
   assert.equal(host.label('Explore'), '探查');
-  // 档案变了之后会话页跟着刷一遍：胶囊与右侧状态行各记一拍（胶囊由组件画，靠这一拍知道要重算）
+  // 档案变了之后会话页跟着刷一遍：经 renderSideStatus 记一拍（它里面调 capsuleDirty；替身里这两个是分开记的）
   host.paint();
-  assert.deepEqual([calls.capsule, calls.status], [1, 1], 'paint：胶囊一拍、状态行一拍');
-  // 对照：paint 里不记胶囊那一拍——子代理起跑、续派、收尾之后胶囊的状态词要到下一拍轮询才变
-  const mute = realHost(null, cutOut("      paint() { try { capsuleDirty(); } catch (e) {} try { renderSideStatus(); } catch (e) {} },",
-                               "      paint() { try { renderSideStatus(); } catch (e) {} },"));
+  assert.deepEqual([calls.capsule, calls.status], [0, 1], 'paint：调 renderSideStatus 记一拍');
+  // 对照：paint 里连 renderSideStatus 都不调——子代理起跑、续派、收尾之后什么都不会刷
+  const mute = realHost(null, cutOut('      paint() { try { renderSideStatus(); } catch (e) {} },', '      paint() {},'));
   mute.host.paint();
-  assert.deepEqual([mute.calls.capsule, mute.calls.status], [0, 1], '变异体：胶囊没收到那一拍');
+  assert.deepEqual([mute.calls.capsule, mute.calls.status], [0, 0], '变异体：一拍没记');
   // 对照：少了「此刻」的入口
   const src = cutOut("      now() { return Date.now(); },\n", '');
   const noNow = run(cut(src, '  function agentHost() {', '\n  }\n') + '\n' + cut(readWeb('harness/registry.js'), '  function _hgAg(key) {', '\n  }\n'), { _HG: { agents: {} }, _sub: {} }, 'return agentHost();');

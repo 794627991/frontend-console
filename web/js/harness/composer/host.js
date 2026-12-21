@@ -1,4 +1,4 @@
-// 交给 React 画的那几块（侧栏的搜索框与列表、顶栏三块、消息流的「回到最新」钮、输入卡的提问卡 / 排队条 / 头 / 附件条 /
+// 交给 React 画的那几块（侧栏的搜索框与列表、顶栏三块、消息流的「回到最新」钮、右侧分屏的 tab 条、输入卡的提问卡 / 排队条 / 头 / 附件条 /
 // 引用条 / 底部一行 / 输入框衬底、@ 引用下拉、弹层）与会话动态胶囊的根：面板 DOM 就位后挂
 // （main.js 的 buildClaudeHarnessTab），关面板时卸（shell.js 的 _harnessClose——节点是直接摘掉的，不卸的话根一直
 // 拿着它们）。槽是模板里留的空容器，组件画在槽里面，值都取自界面状态仓库（base.js 的 _UI）。
@@ -18,6 +18,7 @@ import { PopLayer } from '../pop/layer.js';
 import { AskDock } from '../ask/card.js';
 import { SideSearch, SideList } from './side.js';
 import { TeamTabs, TopHead, TopState } from './topbar.js';
+import { SubTabs } from '../subpane/tabs.js';
 
 // 槽的选择器 → 画在里面的组件、给它的属性（on 是宿主交进来的入口：点了之后做什么归会话页）。
 // 消息流的「回到最新」钮与输入卡的提问卡、排队条、头、附件条、引用条、底部一行都拿同一张 on（各取各要的入口，缺了就是改漏了）
@@ -40,6 +41,8 @@ const SLOTS = [
   ['[data-hg-popslot]', PopLayer, (on) => ({ store: _UI, on })],
   ['[data-hg-mention]', MentionDrop, (on) => ({ store: _UI, on })],
   ['[data-hg-overlay]', InputOverlay, (on) => ({ store: _UI, on })],
+  // 右侧分屏的 tab 条：有哪些 tab、各自的类名与悬浮说明在界面状态里（subTabs），激活的那个看 subActive
+  ['[data-hg-subtabs]', SubTabs, (on) => ({ store: _UI, on })],
 ];
 
 let _roots = [];

@@ -50,7 +50,8 @@ BANNED = (
     ("frontend", ("web/js", "web/index.html", "web/screenshot.html"), (".js", ".html"),
      ("/api/harness/roles", "/api/harness/audit_gate", "openRolesCfg", "_hgRolesFetch",
       "rolesCache", "data-hg-roles-cfg", "data-hg-d-roles", "data-hg-r-designer",
-      "data-hg-r-reviewer")),
+      "data-hg-r-reviewer", "_hgPeerPending", "_hgPeerLines", "_hgLocalResendPeer",
+      "data-hg-peer-row")),
     ("frontend", ("web/style",), (".css",), (".hg-roles",)),
 )
 # 路由字符串只认带引号的（注释里的「GET / POST /roles」是说明，不算）

@@ -504,8 +504,8 @@ test('输入卡、标题行成员 tab 条的容器、布线都在 main.js；team
                '任务号每块板各自从 task-1 起编：展开状态不带去别的团队');
   assert.match(paint, /if \(follow\) \{ _T\.auto\[t\.root\] = true; teamOpen\(\); return; \}/);
   const stop = cutFn(TEAM, 'function _stopPoll()');
-  assert.match(stop, /_T\.reopen = _paneShown\(\) && _sub\.active === _SUB_TEAM;\n  if \(_T\.reopen\) timeout\(\(\) => \{ _T\.reopen = false; \}, 0\);/,
-               '清场那一刻正被看着才记；关 tab 那条路没人消费，下一个宏任务作废');
+  assert.match(stop, /_T\.reopen = _paneShown\(\);\n  if \(_T\.reopen\) timeout\(\(\) => \{ _T\.reopen = false; \}, 0\);/,
+               '清场那一刻正被看着才记（_paneShown 自己看激活页）；关 tab 那条路没人消费，下一个宏任务作废');
   assert.match(TEAM, /export \{ teamBack, teamMount, teamOf, teamOpen, teamPaint, teamToggle \};\s*$/);
 });
 
@@ -1324,7 +1324,7 @@ test('面板被销毁时是谁销毁的，当场分清：用户关页签算「�
   const run = (src, resetting, root, active = '__team__') => {
     const T = { root, autoOff: {}, reopen: false, sc: {}, el: {}, tx: 5, ty: 6, touched: true, unmounted: 0, stopped: 0,
       poll: { stop() { T.stopped++; } }, ac: new AbortController(), react: { unmount() { T.unmounted++; } } };
-    const ctx = { _T: T, _sub: { resetting, active }, _SUB_TEAM: '__team__', _paneShown: () => true,
+    const ctx = { _T: T, _sub: { resetting, active }, _SUB_TEAM: '__team__', _paneShown: () => active === '__team__',
       timeout: (fn) => { T.timers = (T.timers || 0) + 1; return 0; }, teamStore, viewStore };
     vm.runInNewContext(src + '\nthis.f = _stopPoll;', ctx);
     teamStore.set({ data: { lead: { sid: 'x' } }, errAt: 9, errText: '旧原因', flt: 'run', open: { 'task-1': true } });
@@ -1351,9 +1351,9 @@ test('面板被销毁时是谁销毁的，当场分清：用户关页签算「�
   // 对照（变异）：来路不分、一律记成用户关过，上面「切会话清场」那条必须红
   const bad = mutateSrc(SRC, 'if (!_sub.resetting && _T.root)', 'if (_T.root)');
   assert.deepEqual(run(bad, true, 'L').autoOff, { L: true });
-  // 对照（变异）：清场那一刻是不是正被看着不看伪 tab
-  const bad2 = mutateSrc(SRC, "_T.reopen = _paneShown() && _sub.active === _SUB_TEAM;", '_T.reopen = _paneShown();');
-  assert.equal(run(bad2, true, 'L', '__doc__').reopen, true, '变异体：看着别的伪 tab 也记成「面板正被看着」');
+  // 对照（变异）：不看清场那一刻面板是不是正被看着，一律记成 true
+  const bad2 = mutateSrc(SRC, '_T.reopen = _paneShown();', '_T.reopen = true;');
+  assert.equal(run(bad2, true, 'L', '__doc__').reopen, true, '变异体：不看是不是正被看着也记成「面板正被看着」');
   // 来路是谁：subpane._subReset 在调各伪 tab 的 onDestroy 期间把 _sub.resetting 置真，之后复位
   assert.match(SUB, /manual: false,\s*\n\s*resetting: false \}/);
   const reset = cutFn(SUB, 'function _subReset()');

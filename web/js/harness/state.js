@@ -15,8 +15,6 @@ let _hgOverlayEl;
 let _codeIO;
 let _hgCtxInFlight;
 let _hgCtxPollPending;   // 在途期间被请求的补跑（applyModel 立即拉取不被吞）
-let dynEl;              // 动态页伪 tab（_subDynOpen 懒建赋值；未建=null）
-let _dynRaf;
 let _subPaneEl;
 let _subTabsEl;
 let _subBodyEl;
@@ -37,7 +35,6 @@ let _subX;
 // export（live binding）。setter 名 = set_ + 变量名；返回 v——赋值表达式
 // 出现在逗号表达式 / if 条件里时，表达式的值不受影响。
 export function set__codeIO(v) { _codeIO = v; return v; }
-export function set__dynRaf(v) { _dynRaf = v; return v; }
 export function set__hgConn(v) { _hgConn = v; return v; }
 export function set__hgCostEl(v) { _hgCostEl = v; return v; }
 export function set__hgCtxInFlight(v) { _hgCtxInFlight = v; return v; }
@@ -54,10 +51,9 @@ export function set__subPaneEl(v) { _subPaneEl = v; return v; }
 export function set__subRes(v) { _subRes = v; return v; }
 export function set__subTabsEl(v) { _subTabsEl = v; return v; }
 export function set__subX(v) { _subX = v; return v; }
-export function set_dynEl(v) { dynEl = v; return v; }
 
-export { _hgHasHistory, isNearBottom, _codeIO, _dynRaf };
+export { _hgHasHistory, isNearBottom, _codeIO };
 export { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgFileEl, _hgFlow };
 export { _hgInput, _hgOverlayEl, _hgQ, _hgRailEl };
 export { _hgWrap };
-export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl };
+export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX };
