@@ -30,6 +30,7 @@ import { _hgAg, _hgRegSync, notifyAgentFiles, setAgentFileSink } from './registr
 import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen, agentHost, renderSideStatus } from './panel.js';
 import { _peerDesc, showWelcome } from './sessions.js';
 import { _hgSaveCwd } from './chips.js';
+import { DocView } from '../doc/view/index.js';
 
   // 子代理的档案：会话流的宿主把帧里子代理的起跑与终态交过来，落到档案、重画胶囊与侧栏（数据怎么落在
   // flow/agentfile.js，动档案表与窗格的入口由面板那一侧给，见 panel.js 的 agentHost）。子窗格的宿主问档案也走这儿
@@ -67,7 +68,19 @@ import { _hgSaveCwd } from './chips.js';
       catch (e) { return null; }
     },
     // 子投影里对应的那一行到了：主代理之前告知的那条来向消息销账（账见下）
-    noteTaken: function (agent, text) { v4SubNoteTaken(agent, text); }
+    noteTaken: function (agent, text) { v4SubNoteTaken(agent, text); },
+    // 结论下的附件卡片点开了：在右侧分屏开成用户文档标签（与聊天里的文档链接同一个入口）
+    openDoc: function (path) {
+      try {
+        if (!DocView.openInHarness) {
+          console.error('[flow] 文档预览模块未加载，打不开附件：' + path);
+          return;
+        }
+        Promise.resolve(DocView.openInHarness(path, { by: 'user' })).catch(function (e) {
+          console.error('[flow] 打开附件出错', path, e);
+        });
+      } catch (e) { console.error('[flow] 打开附件出错', path, e); }
+    }
   };
 
   // 会话流的宿主只认投影，不认识会话页的其它模块：它要用到的几个入口在这里接上

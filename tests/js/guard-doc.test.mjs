@@ -129,7 +129,8 @@ test('对照（变异）：文档查找不认锚点式的渲染器——表格�
 // ---- 分屏里的文档标签（doc/view/harness-pane.js）：装载在途时给同一个标签换了内容 ----
 
 function docTabRig(src) {
-  const fns = cut(src, 'function _docLoadReq(tb) {', '\n}\n') + '\n' +
+  const fns = cut(src, 'function _pathKey(p) {', '\n}\n') + '\n' +
+              cut(src, 'function _docLoadReq(tb) {', '\n}\n') + '\n' +
               cut(src, 'export async function ensureTab(tid, path, opt) {', '\n}\n').replace(/^export /, '') + '\n' +
               cut(src, 'async function _loadInto(tid, opt) {', '\n}\n');
   const mounts = [];                               // 每一趟装载，由测试决定谁先回来

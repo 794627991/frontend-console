@@ -174,58 +174,11 @@ def _j_reprobe(obs, ctx):
     return ["say 收到的是 %r" % msgs]
 
 
-def _j_panel_hook(obs, ctx):
-    """文档监视的钩子：自动打开认的类型与真源一致（doc_tools.AUTO_OPEN_EXTS——底表
-    doc_anchor.EXT_KIND 减去面板渲染不了的 doc / xls / csv / ppt，再减去纯文本类
-    txt / json）与其中图片的那部分；打开入口可调用，且真的连到了 open_in_panel——
-    不存在的路径被它的路径校验拒掉，说明调用走到了 doc 域的代码里。"""
-    from src.doc import doc_tools as dt
-    from src.doc.doc_anchor import EXT_KIND, KIND_IMAGE, KIND_TEXT
-    d = obs.get("panel_hook") or {}
-    bad = []
-    if d.get("exts") != sorted(dt.AUTO_OPEN_EXTS):
-        bad.append("类型集合不是 doc_tools.AUTO_OPEN_EXTS：%r" % (d.get("exts"),))
-    if sorted(d.get("exts") or ()) != sorted(e for e, k in EXT_KIND.items()
-                                             if e not in dt.PANEL_UNRENDERED and k != KIND_TEXT):
-        bad.append("类型集合与底表对不上（EXT_KIND 减去面板渲染不了的、再减去纯文本类）：%r"
-                   % (d.get("exts"),))
-    if set(d.get("exts") or ()) & {e for e, k in EXT_KIND.items() if k == KIND_TEXT}:
-        bad.append("自动打开认了 txt / json（用户令 2026-12-06：一律不自动打开）：%r" % (d.get("exts"),))
-    if "md" not in (d.get("exts") or ()):
-        bad.append("自动打开不认 md（它是交付物本身）：%r" % (d.get("exts"),))
-    if d.get("images") != sorted(e for e, k in EXT_KIND.items() if k == KIND_IMAGE):
-        bad.append("图片类型集合不对：%r" % (d.get("images"),))
-    if d.get("opener") is not True:
-        bad.append("打开入口不可调用：%r" % (d.get("opener"),))
-    if d.get("rejected") is not True:
-        bad.append("打开入口没有连到 open_in_panel（不存在的路径应被路径校验拒掉）：%r"
-                   % (d.get("rejected"),))
-    return bad
-
-
-def test_panel_hook_judge_goes_red():
-    """判定会报：真实的类型集合过；多认 txt、少认 md、图片缺了、入口不可调、没连到
-    open_in_panel，各报一条。没有观察值时也要报——空结果不能读成「都对」。"""
-    from src.doc import doc_tools as dt
-    real = {"exts": sorted(dt.AUTO_OPEN_EXTS), "images": sorted(dt.AUTO_OPEN_IMAGE_EXTS),
-            "opener": True, "rejected": True}
-    assert _j_panel_hook({"panel_hook": real}, None) == []                       # 对照
-    for patch, word in (({"exts": sorted(dt.AUTO_OPEN_EXTS) + ["txt"]}, "txt / json"),
-                        ({"exts": [e for e in sorted(dt.AUTO_OPEN_EXTS) if e != "md"]}, "md"),
-                        ({"images": []}, "图片类型集合"),
-                        ({"opener": False}, "打开入口不可调用"),
-                        ({"rejected": False}, "没有连到 open_in_panel")):
-        bad = _j_panel_hook({"panel_hook": dict(real, **patch)}, None)
-        assert bad and any(word in b for b in bad), (patch, bad)
-    assert _j_panel_hook({}, None) and _j_panel_hook({"panel_hook": None}, None)
-
-
 JUDGES = collections.OrderedDict((
     ("none", lambda obs, ctx: []),                 # 只看哨兵命中
     ("module_returned", lambda obs, ctx: _all(obs.get(ctx["item"]), is_module=True)),
     ("doc_env_token", lambda obs, ctx: _all(obs.get("doc_env"), token=True, env_token=True, valid=True)),
     ("token_revoked", lambda obs, ctx: _all(obs.get(ctx["item"]), had_token=True, cleared=True, revoked=True)),
-    ("panel_hook", _j_panel_hook),
     ("runtime_dir_inside", _j_runtime_dir),
     ("detect_consistent", _j_detect),
     ("upload_ok", lambda obs, ctx: _all(obs, status=200, ok=True, inside=True)),
@@ -571,33 +524,6 @@ def test_b2_check_goes_red(roles):
             assert _kinds(bad) == {"B2"} and named_points(bad, p2[role2]) == {k2}, (k2, full, _fmt(bad))
 
 
-def test_b2_caller_field_is_not_a_free_pass(roles):
-    """闭包形态的依赖点（登记了 caller = 闭包名）：证据仍然必须是「那个闭包亲自调到了」。
-    把闭包名从调用者里抹掉 → 红；把登记里的 caller 去掉（按缺省认依赖点自己）→ 也红，
-    因为运行期真正调用的是闭包、不是外层函数。caller 只是把「谁调的」写对，不是放水。"""
-    key = ("harness/session.py", "_doc_panel_hook", "src.doc.doc_tools")
-    assert BH.REG[key].get("caller") == "panel_opener"
-    plan = _single_point_plan(key)
-    role = sorted(DEPS[key][1])[0]
-    trig = plan[role][0]["trigger"]
-    entries = plan[role]
-    root_of = {r: roles[r]["_root"] for r in ROLES}
-    good = _b2(roles)
-    assert check_b2(good, plan, root_of=root_of) == []                       # 对照
-    one = next(n for n in entries[0]["points"][0]["names"] if n.endswith(".open_in_panel"))
-    callers = good[role][trig]["callers"][one]
-    assert "panel_opener" in callers and key[1] not in callers, callers     # 前提：调用的是闭包
-    r = copy.deepcopy(good)
-    r[role][trig]["callers"][one] = [c for c in callers if c != "panel_opener"]
-    bad = check_b2(r, plan, root_of=root_of)
-    assert _kinds(bad) == {"B2"} and named_points(bad, entries) == {key}, _fmt(bad)
-    strict = copy.deepcopy(BH.REG)
-    strict[key] = dict(strict[key])
-    strict[key].pop("caller")
-    bad = check_b2(good, plan, reg=strict, root_of=root_of)
-    assert _kinds(bad) == {"B2"} and named_points(bad, entries) == {key}, _fmt(bad)
-
-
 def test_b3_check_goes_red():
     assert check_b3(DEPS) == []                                       # 对照
     key = sorted(DEPS)[0]
@@ -633,19 +559,27 @@ def test_well_formed_check_goes_red():
     bad = check_registry_is_well_formed({("a/b.py", "f", "nowhere.c.d"): dict(
         trigger="t_nope", judge="nope", item=None, why="")})
     assert len(bad) == 3 and _kinds(bad) == {"登记"}, bad
-    # caller：写成依赖点自己的名字、或随便一个名字，都不是「那个函数里嵌套定义的函数」。
-    # 触发器与 caller 一起改就能绕过依赖点的那个洞，堵在这里
-    key = ("harness/session.py", "_doc_panel_hook", "src.doc.doc_tools")
-    assert key in BH.REG and BH.REG[key].get("caller")     # 前提：确有一处登记了 caller
-    for fake in ("_doc_panel_hook", "doc_tools", "open_in_panel"):
+    # caller：写成依赖点自己的名字、或随便一个名字，都不是「那个函数里嵌套定义的函数」——
+    # 不然把触发器与 caller 一起改成随便什么名字，就能绕过那个依赖点（合成一条登记来验）
+    probe = ("harness/session.py", "_queue_pump", "src.doc.doc_tools")
+    good_name = sorted(_nested_funcs(*probe[:2]))[0]
+    base = dict(trigger="t_doc_deps", judge="module_returned", item="res_boot", why="合成")
+    for fake in ("_queue_pump", "doc_tools", "doc_api"):
         reg = dict(BH.REG)
-        reg[key] = dict(BH.REG[key], caller=fake)
+        reg[probe] = dict(base, caller=fake)
         bad = check_registry_is_well_formed(reg)
         assert len(bad) == 1 and "caller %r" % fake in bad[0][1], bad
     good = dict(BH.REG)
-    good[key] = dict(BH.REG[key], caller="panel_opener")
+    good[probe] = dict(base, caller=good_name)
     assert check_registry_is_well_formed(good) == []       # 对照：真是嵌套函数的名字就过
-    assert "panel_opener" in _nested_funcs("harness/session.py", "_doc_panel_hook")
+    # 比对时 caller 同样不是放水：举证的是那个闭包的名字，换成外层函数名必须红
+    plan = {"main": [{"trigger": "t_doc_deps", "points": [{
+        "file": probe[0], "func": probe[1], "target": probe[2], "names": ["x"]}]}]}
+    obs = {"res_boot": {"is_module": True}}
+    rep = lambda who: {"main": {"t_doc_deps": {"callers": {"x": [who]}, "noncallable": [],
+                                               "skipped": [], "obs": obs}}}
+    assert check_b2(rep(good_name), plan, reg=good) == []                   # 对照
+    assert _kinds(check_b2(rep("_queue_pump"), plan, reg=good)) == {"B2"}    # 外层函数调的：不算
 
 
 # ---- 反向自检：内存注入（零副本）----------------------------------------

@@ -18,6 +18,7 @@ import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } fr
 import { FlowCtx, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from './bits.js';
 import { createStreamMd } from './mdstream.js';
 import { histFoldable, histOpen } from './viewmem.js';
+import { PreviewCards } from './cards.js';
 
 const FOLD_CHARS = 300;        // 超过这么多字的用户消息先折叠，点「展开全文」才看全
 const REWIND_ANCHOR = 60;      // 回滚锚点：回复正文的前 60 字（后端按它定位回合）
@@ -140,6 +141,7 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
     <div className={rewind ? 'fl-row fl-text can-rewind' : 'fl-row fl-text'} data-row={'r' + row.rowId}
          data-rwa={rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : undefined}>
       {streaming ? <MarkdownLive text={txt(row.text)} /> : <Markdown text={txt(row.text)} eager={wasLive} />}
+      {item.cards ? <PreviewCards unit={unit} /> : null}
       {done ? (
         <div className="fl-acts">
           <button className="h-acopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}

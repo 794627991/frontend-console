@@ -2,8 +2,7 @@
 // docview / markdown —— Markdown 渲染器（md）
 //
 // 用户令：AI 在工具内产出最多的就是 md（设计文档、审计报告、README），
-// 面板却整类不认（「特别不应该」）。AI 落盘的文档由 harness 的文档监视自动打开
-// （src/harness/doc_watch.py），md 从此在那份名单里。
+// 面板却整类不认（「特别不应该」）。md 从此在面板认的类型名单里。
 //
 // 渲染：vendor/markdown-it（index.html 同步引入，与 editor.js / harness/base.js
 // 同一种取法）。**html 必须是 false**——文档里写的原始 HTML 一律按文字显示。这一层

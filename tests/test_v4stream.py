@@ -443,7 +443,6 @@ def _loop_session(tmp_path, monkeypatch, rows, on_read=None):
     s.live_model, s.last_result, s.scheme = None, None, None
     s._bg_tasks, s._bg_shells, s._bg_tool_desc, s._held = {}, {}, {}, False
     s._init_n, s._turn_id = 0, "t-loop"
-    s._doc_watch_inst = None
     rec = types.SimpleNamespace(emitted=[], batches=[], turns=[], order=[])
 
     def _emit(o):

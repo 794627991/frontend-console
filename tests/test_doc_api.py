@@ -339,8 +339,8 @@ def test_api_open_rejects_unsupported(client, tmp_path):
 
 # ---------------- 文本类（md / txt / json，2026-12-04 用户令）----------------
 # 用户原话：「AI文件无法打开，md 这个是不是特别不应该？」面板读文件走 /api/office/read，
-# 它有一份**独立手写**的扩展名白名单——底表加了类型、这里没跟上的话，面板的自动打开
-# 与手动打开都会停在 400 上。
+# 它有一份**独立手写**的扩展名白名单——底表加了类型、这里没跟上的话，
+# 手动打开会停在 400 上。
 
 @pytest.fixture
 def text_client():
@@ -459,17 +459,13 @@ def _sparse(path, size):
 def test_text_limit_is_one_number_on_both_sides(tmp_path):
     """文本类的上限只有一个来源（doc_store.MAX_TEXT_BYTES）：打开链路的路径校验与面板读
     文件的接口引的是同一个常量。原来读取接口自己写了个 8MB、路径校验只认通用的 100MB——
-    8~100MB 的 txt / md / json 校验通过、触发自动打开，面板再报「读取失败（HTTP 400）」，
+    8~100MB 的 txt / md / json 校验通过，面板再报「读取失败（HTTP 400）」，
     后端那句「请用编辑器打开」也没能带到用户眼前。"""
-    from src.doc import doc_tools as dt
     for name in ("a.txt", "a.json", "a.md"):
         p = _sparse(tmp_path / name, st.MAX_TEXT_BYTES + 1)
         with pytest.raises(st.DocError) as e:
             st.validate_path(str(p))
         assert e.value.code == "too_large" and "编辑器" in e.value.msg
-        # 自动打开的入口（文档监视调的就是它）：在 doc 域就被拦下，带着说明返回，不动面板
-        ok, why = dt.open_in_panel(str(p), sid="sid-t")
-        assert ok is False and "编辑器" in why, name
     # 恰好到上限的放行；别的类型不受这道小上限影响（走通用的 MAX_FILE_BYTES）
     assert st.validate_path(str(_sparse(tmp_path / "edge.txt", st.MAX_TEXT_BYTES)))[1] == "text"
     assert st.validate_path(str(_sparse(tmp_path / "big.docx", st.MAX_TEXT_BYTES + 1)))[1] == "docx"
@@ -692,34 +688,28 @@ def test_api_view_after_report(client):
 
 def test_api_report_view_updates(client):
     client.post("/api/doc/report_view", json={
-        "path": "a.docx", "kind": "docx", "at": "p:9", "selection": {"text": "sel"}, "sid": "S-1"})
+        "path": "a.docx", "kind": "docx", "at": "p:9", "selection": {"text": "sel"}})
     v = st.view_get()
     assert v["path"] == "a.docx" and v["at"] == "p:9"
     assert v["selection"]["text"] == "sel"
-    assert v["sid"] == "S-1"                        # 面板属于哪个会话：与 path 同一次上报写入
-    client.post("/api/doc/report_view", json={"path": "a.docx", "sid": "x" * 900})   # 来自前端的东西，长度有界
-    assert len(st.view_get()["sid"]) == st.MAX_SID_LEN
+    assert "sid" not in v, "视图状态不再带会话号（随文档监视退役）"
 
 
-def test_the_view_session_travels_with_the_path_and_stays_out_of_get_view(client):
-    """视图状态的会话号是「面板里这一份记在哪个会话名下」，与 path 同生同灭：自动打开判
-    「面板里已经是这一份、不动」只对发起打开的那个会话成立，靠的就是它（doc_api 的
-    bridge op=open）。后一次上报不带它就是空串——不许留着上一个会话的号挂在新路径上，
-    那会把别的会话的打开误判成「已经在」。它只给这句判定用，不进 AI 的 get_view。"""
-    client.post("/api/doc/report_view", json={"path": "a.docx", "kind": "docx", "sid": "S-1"})
-    assert st.view_get()["sid"] == "S-1"
+def test_the_view_is_replaced_whole_and_silent_reports_do_not_touch_it(client):
+    """视图状态整份覆写：后一次上报换掉前一次的 path；成功的打开回传（非静默）也写视图状态，
+    静默回传（read / search 取解析结果走的那条）不写。"""
+    client.post("/api/doc/report_view", json={"path": "a.docx", "kind": "docx"})
+    assert st.view_get()["path"] == "a.docx"
     j = client.get("/api/doc/view").get_json()
-    assert j["path"] == "a.docx" and "sid" not in j
+    assert j["path"] == "a.docx"
     client.post("/api/doc/report_view", json={"path": "b.docx", "kind": "docx"})
-    assert st.view_get()["path"] == "b.docx" and st.view_get()["sid"] == ""
-    # 成功的打开回传（非静默）也写视图状态：会话号同样跟着 path 走
-    client.post("/api/doc/report_open", json={"req_id": "", "ok": True, "sid": "S-2",
+    assert st.view_get()["path"] == "b.docx"
+    client.post("/api/doc/report_open", json={"req_id": "", "ok": True,
                                               "document": {"path": "c.docx", "kind": "docx", "revision": "r1"}})
-    assert st.view_get()["path"] == "c.docx" and st.view_get()["sid"] == "S-2"
-    # 静默回传不写视图状态（别的会话的打开走的就是它）：上一步的 path 与会话号原样留着
-    client.post("/api/doc/report_open", json={"req_id": "", "ok": True, "silent": True, "sid": "S-9",
+    assert st.view_get()["path"] == "c.docx"
+    client.post("/api/doc/report_open", json={"req_id": "", "ok": True, "silent": True,
                                               "document": {"path": "d.docx", "kind": "docx", "revision": "r1"}})
-    assert st.view_get()["path"] == "c.docx" and st.view_get()["sid"] == "S-2"
+    assert st.view_get()["path"] == "c.docx"
 
 
 def test_api_stat(client, docx_file):

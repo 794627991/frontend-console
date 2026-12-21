@@ -747,6 +747,8 @@ NODE_TEST_FILES = [
     # 思考行、过程段的折叠头、用户气泡、正文行与操作栏、待办、子代理条目、被叫醒回合的标题头、分割线、空会话。
     # 每条带变异对照
     "tests/js/flow-turn.test.mjs",
+    # 结论下方的附件卡片：抽取与门控、上限与存在性缓存、标记出卡的正文行、画出来的结构
+    "tests/js/flow-cards.test.mjs",
     # 流出中的正文按块稳定（harness/flow/ 的 mdstream.js）：用 vendor 的 Markdown-it 当解析器与渲染器，拼起来与整段渲染
     # 一样（各种形态、几种步长、一拍跨几个块、没闭合的围栏、行尾、换了文本）；每条带变异对照
     "tests/js/flow-md.test.mjs",

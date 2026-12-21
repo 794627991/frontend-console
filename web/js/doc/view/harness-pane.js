@@ -76,7 +76,7 @@ export async function ensureTab(tid, path, opt) {
     // 会把用户正看到的页顶回第 1 页。
     // 只复用**实例的 DOM 仍挂在这个标签里**的情况——否则会留下两个 dv-root
     // （一个 0 尺寸的孤儿 + 一个真的）。
-    const samePath = String(existing.path || '') === String(path || '');
+    const samePath = _pathKey(existing.path) === _pathKey(path);
     const alive = existing.inst && existing.inst.root && existing.inst.root.isConnected
       && existing.sc && existing.sc.contains(existing.inst.root);
     // **复用要求「装载彻底成功」**：`_loaded` 在
@@ -182,8 +182,7 @@ async function _loadInto(tid, opt) {
     tb.sc.innerHTML = '';
     tb.sc.appendChild(host);
     try {
-      // session：视图状态上报要带「面板当前属于哪个会话」，读取函数由宿主交进去
-      const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness', session: sid });
+      const inst = await mount(host, { path: tb.path, kind: kindOfPath(tb.path), host: 'harness' });
       // 装载期间标签被换内容 / 关闭：丢弃这个实例
       if (S.tabs[tid] !== tb || !_docLoadReq(tb).live(mine)) {
         try { inst.destroy(); } catch (_) {}
@@ -293,6 +292,11 @@ export function setActiveDoc(tid) {
 // 对外的三个入口
 // ------------------------------------------------------------------
 
+/** 路径比较键：正反斜杠写法不同的同一个文件不许开成两个用户标签。 */
+function _pathKey(p) {
+  return String(p || '').replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase();
+}
+
 /**
  * 用户点了聊天里的路径：开一个用户文档标签。
  * 同一路径已有标签就激活它，不重复开（每个路径一个）。
@@ -301,6 +305,7 @@ export async function openInHarness(path, opt) {
   opt = opt || {};
   const p = String(path || '');
   if (!p || !kindOfPath(p)) return null;
+  const pk = _pathKey(p);
   _ensureHarnessTab();
   const S = sub();
   if (!S || !S.tabs) return null;
@@ -309,7 +314,7 @@ export async function openInHarness(path, opt) {
   let tid = null;
   for (const t of Object.keys(S.tabs)) {
     const tb = S.tabs[t];
-    if (tb && tb.pseudo && tb.path === p && String(t).indexOf(DOCU_PREFIX) === 0) { tid = t; break; }
+    if (tb && tb.pseudo && _pathKey(tb.path) === pk && String(t).indexOf(DOCU_PREFIX) === 0) { tid = t; break; }
   }
   if (!tid) {
     // 数量上限 8：超出时关掉最久没激活的
@@ -335,7 +340,7 @@ export async function openInHarness(path, opt) {
   if (S.tabs[tid]) S.tabs[tid].lastActive = Date.now();
   // 记住：用户开过这个会话的文档
   const r = _rec();
-  if (!r.user.some(u => u.path === p)) r.user.push({ tid, path: p, at: opt.at || '' });
+  if (!r.user.some(u => _pathKey(u.path) === pk)) r.user.push({ tid, path: p, at: opt.at || '' });
   _markUserOpen(true);
   return inst;
 }
@@ -373,7 +378,7 @@ export async function agentShow(reqId, targets, note, seq) {
   const S = sub();
   const tb = S && S.tabs && S.tabs[DOCA];
   const path = (targets && targets[0] && targets[0].path) || (tb && tb.path) || '';
-  if (!tb || (path && tb.path !== path)) {
+  if (!tb || (path && _pathKey(tb.path) !== _pathKey(path))) {
     await agentOpen(reqId, path, '');
   }
   const tb2 = sub().tabs[DOCA];
@@ -415,7 +420,7 @@ export function beforeReset(s) {
 }
 
 /** 切回会话后调：只重建记录，不渲染；是否展开看这个会话切走时侧边开着吗
- *  （subpane._subReset 写的按 sid 记录；AI 自动打开的文档也算开着，
+ *  （subpane._subReset 写的按 sid 记录；切走时开着的文档标签切回来照开，
  *  用户亲手关的才不弹）。
  *
  *  **不能按「第 i 个用户标签 → __docu<i+1>」重建**：tid 的
@@ -481,7 +486,8 @@ const RECENT_MAX = 12;
 let _recentDocs = [];      // [{path, at, ts}]——本次会话内存内，不落盘
 
 function _docOpenRecentAdd(path) {
-  _recentDocs = _recentDocs.filter(r => r.path !== path);
+  const pk = _pathKey(path);
+  _recentDocs = _recentDocs.filter(r => _pathKey(r.path) !== pk);
   _recentDocs.unshift({ path, ts: Date.now() });
   if (_recentDocs.length > RECENT_MAX) _recentDocs.length = RECENT_MAX;
 }
@@ -667,10 +673,6 @@ async function _openDocPath(path) {
         body: JSON.stringify({
           req_id: '',   // 手动打开：没有等待方，只登记索引
           ok: true,
-          // 这份文档现在显示在哪个会话的面板里：后端用这次回传覆写视图状态（会话号
-          // 与路径一起写）。不带的话会话号被清空，之后约 800ms（下一次防抖上报补回
-          // 之前）后台会话打开同一份同一版会被判成「面板里已经是这一份」而不推
-          sid: sid(),
           document: {
             path: inst.path, kind: inst.kind, title: info.title || '',
             bytes: info.bytes || 0, revision: info.revision || '',
@@ -737,22 +739,6 @@ function _documentOf(inst) {
 export async function onOpenRequest(req) {
   const reqId = req.req_id;
   const path = String(req.path || '');
-  // **不是当前显示的会话**（文档监视的自动打开带 sid，见后端 doc_api._open）：
-  // doc_open 走的是广播；不分来路一律装进**当前会话**的 AI 文档标签的话，
-  // 后台会话、机器人会话落一份文件就把用户正看着的这一页顶掉，切到那个会话时
-  // 反倒什么都没留下。所以只记到它自己那个会话名下（切过去时 restoreForSession
-  // 恢复出来），当前面板不动；内容用后台实例解析后照常回传（后端在等它建索引），
-  // 回传带 silent——不动当前会话的视图状态。AI 主动 open_document 的请求不带
-  // sid，行为不变。
-  // 面板此刻属于哪个会话，只在**发起时**读一次：装载要等一会儿，其间用户切了会话的
-  // 话，回传那一刻读到的已是新会话——这份文档会被记到新会话名下，而新会话的面板里
-  // 并没有它；它自己再打开同一份就被判成「面板里已经是这一份」而不推。
-  const now = sid();
-  const other = !!(req.sid && req.sid !== now);
-  if (other) {
-    const st = _bySid[req.sid] || (_bySid[req.sid] = { agent: null, user: [], activeTid: '' });
-    st.agent = { path, at: req.at || '', reqId };
-  }
   // **缓存命中的打开没有等待方**（后端 doc_store.push_ui，带 `cached: true`）：
   // 索引里已经有了，后端推这一条只是为了让面板真的打开并定位，不等回传。
   // 照常回传的话后端找不到等待的槽位、回一句 404「请求已超时」——每次命中
@@ -760,7 +746,6 @@ export async function onOpenRequest(req) {
   // 当前实例覆盖索引，还把视图状态的位置和选择清空（用户正看的那一页）。
   // 所以只打开、不回传；打不开也没人可报，留一条 warn。
   if (req.cached) {
-    if (other) return;        // 别的会话的：没人等，索引里已有，记下就够了
     try {
       const inst0 = await agentOpen(reqId, path, req.at || '');
       if (inst0 && inst0.ready) await inst0.ready;
@@ -777,8 +762,8 @@ export async function onOpenRequest(req) {
   // 拿解析结果——一律 `agentOpen` 的话，「AI 读一段」会展开分屏、切到 AI
   // 标签、顶掉里面已打开的文档、回传后 report_open 还清空视图的 at/selection。
   // silent 时只把内容装进**已存在**的实例（或后台建一个不激活的），不回传
-  // 任何会改视图状态的东西。别的会话的那份同理。
-  const quiet = !!req.silent || other;
+  // 任何会改视图状态的东西。
+  const quiet = !!req.silent;
   let inst = null;
   let detached = false;      // 后台实例：用完必须销毁
   try {
@@ -793,10 +778,9 @@ export async function onOpenRequest(req) {
     if (inst.ready) await inst.ready;
     // 后端认定的是 rev 那一版、面板里这份实例还是别的版（文件改过了）：先重新装载
     // 再回传。ensureTab 对同一路径只复用实例——不这么做，回传的是旧内容，后端拿它
-    // 当这一版的索引存起来，面板也停在旧版上（「边做边看」每次落盘都走这里）。
-    // 新装的后台实例本来就是磁盘上那一版，这一步对它是空操作；别的会话的那份若
-    // 正好就是当前标签里的这一份（_silentEnsure 直接复用），落后了照样重载——
-    // 那是同一份文件的新版。
+    // 当这一版的索引存起来，面板也停在旧版上（文件在面板外改过、AI 再读它时走这里）。
+    // 新装的后台实例本来就是磁盘上那一版，这一步对它是空操作；若 _silentEnsure
+    // 直接复用了当前标签里的同一份，落后了照样重载——那是同一份文件的新版。
     if (req.revision && inst && typeof inst.syncTo === 'function') {
       await inst.syncTo(req.revision);
     }
@@ -815,9 +799,6 @@ export async function onOpenRequest(req) {
   }
   await _report('report_open', {
     req_id: reqId, ok: true, silent: quiet, document: docInfo,
-    // 面板属于哪个会话：不是 silent 的回传会写视图状态，会话号要跟 path 一起写——
-    // 用发起时读到的那个（见上）
-    sid: now,
   });
 }
 
@@ -832,7 +813,7 @@ export async function onOpenRequest(req) {
 async function _silentEnsure(path) {
   const S = sub();
   const tb = S && S.tabs && S.tabs[DOCA];
-  if (tb && tb.inst && String(tb.path || '') === String(path || '')
+  if (tb && tb.inst && _pathKey(tb.path) === _pathKey(path)
       && tb._ready !== 'failed') {
     return tb.inst;                      // AI 标签里正好是这份、已装好：直接读
   }
@@ -857,7 +838,7 @@ export async function onShowRequest(req) {
   const S = sub();
   const tb = S && S.tabs && S.tabs[DOCA];
   try {
-    if (!tb || tb.path !== path) await agentOpen(reqId, path, list[0] ? list[0].anchor : '');
+    if (!tb || _pathKey(tb.path) !== _pathKey(path)) await agentOpen(reqId, path, list[0] ? list[0].anchor : '');
     const tb2 = sub().tabs[DOCA];
     if (!tb2 || !tb2.inst) throw new Error('文档面板没能打开这份文件');
     if (tb2.inst.ready) await tb2.inst.ready;

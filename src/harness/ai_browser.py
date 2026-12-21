@@ -1597,8 +1597,7 @@ def _screenshot(cs, d):
     data = base64.b64decode(res.get("data", ""))
     if not data:
         raise AiBrowserError("截图没有拿到数据")
-    # 项目约定：数据目录只认 st.DATA_DIR。截图不自动打开（用户令「浏览器截图就不要AI自动打开了」）：
-    # 文档监视按调用认（doc_watch.is_screenshot_call），截图工具输出里的路径与这份落盘文件都不算产出
+    # 项目约定：数据目录只认 st.DATA_DIR。截图只落盘一份，用户要给人看就自己调 open_document
     folder = os.path.join(_st.DATA_DIR, "ai_browser")
     os.makedirs(folder, exist_ok=True)
     fp = os.path.join(folder, time.strftime("shot_%Y%m%d_%H%M%S")

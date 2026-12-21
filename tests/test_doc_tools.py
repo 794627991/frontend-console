@@ -885,6 +885,39 @@ def test_token_helpers_in_worker_mode_go_through_the_bridge(monkeypatch):
     assert ds.get_doc_skills_status() == {}
 
 
+def test_bridge_sends_through_real_urlopen(monkeypatch):
+    """worker 形态走真 _bridge（只桩 backend_url 与 urllib.request.urlopen）：请求打到主进程
+    的内部通道、带内部密钥头；令牌登记拿回主进程的令牌。钉住「_bridge 真能发请求」——
+    它依赖的 urllib.request 被误删时这里就会炸。"""
+    ds.reset_all()
+    monkeypatch.setenv(dt.SECRET_ENV, "k-secret")
+    monkeypatch.setattr(dt, "backend_url", lambda: "http://127.0.0.1:9")
+    seen = []
+
+    class _Resp:
+        def __init__(self, body):
+            self._body = body
+        def read(self):
+            return self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        seen.append((req, timeout))
+        return _Resp(json.dumps({"ok": True, "token": "tok-from-main"}).encode("utf-8"))
+    monkeypatch.setattr(dt.urllib.request, "urlopen", fake_urlopen)
+    assert dt.register_token("s7") == "tok-from-main"
+    req, _ = seen[-1]
+    assert req.full_url == "http://127.0.0.1:9/api/doc/page/bridge"
+    assert req.get_header("X-fc-internal") == "k-secret"
+    assert json.loads(req.data.decode("utf-8")) == {"op": "register", "sid": "s7"}
+    dt.push_sync_status({"synced": ["docx"]})
+    assert json.loads(seen[-1][0].data.decode("utf-8"))["op"] == "sync_status"
+    assert ds._DOC_TOKENS == {}
+
+
 def test_token_registration_failure_is_soft(monkeypatch):
     """主进程没起来：登记失败只返回空串、不抛——会话照常启动，其余环境照常注入。"""
     ds.reset_all()

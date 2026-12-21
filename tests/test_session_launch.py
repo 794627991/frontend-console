@@ -928,12 +928,12 @@ def _last_turn_origin(s):
 
 def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, monkeypatch):
     """团队通知是机器消息：起一个来源为 team_notice 的回合，但不画用户气泡、不定
-    标题、不算用户的回合边界（文档监视的回合状态不清）。消息本身进 stdin（模型
-    看得到）。"""
+    标题、不算用户的回合边界（用户开口才解除叫停、放回压着的团队通知）。消息本身进
+    stdin（模型看得到）。"""
     _two_vendors(boot)
     s, stdin = _sendable(boot)
     boundaries = []
-    monkeypatch.setattr(s, "_doc_watch_boundary", lambda: boundaries.append(1))
+    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
     text = sm.TEAM_NOTE_PREFIX + "worker#1 完成了任务 task-1"
     ok, err = sm.HarnessSession.send_message(s, text, boundary=False)
     assert (ok, err) == (True, None)
@@ -954,12 +954,12 @@ def test_machine_message_starts_a_turn_without_a_user_bubble_or_a_title(boot, mo
     s.busy = False
 
 
-def test_user_message_still_makes_a_bubble_a_title_and_a_doc_boundary(boot, monkeypatch):
+def test_user_message_still_makes_a_bubble_a_title_and_a_user_boundary(boot, monkeypatch):
     """对照：同一条发送路径，用户消息照旧（也不发系统提示——那一行只给叫醒回合的团队通知）。"""
     _two_vendors(boot)
     s, _stdin = _sendable(boot)
     boundaries = []
-    monkeypatch.setattr(s, "_doc_watch_boundary", lambda: boundaries.append(1))
+    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
     ok, _ = sm.HarnessSession.send_message(s, "帮我把登录接口补上")
     assert ok
     ks = _kinds(s)
@@ -1022,7 +1022,7 @@ def test_a_team_note_queued_while_the_lead_was_busy_is_still_a_team_turn_when_th
     _two_vendors(boot)
     s, stdin = _sendable(boot)
     boundaries = []
-    monkeypatch.setattr(s, "_doc_watch_boundary", lambda: boundaries.append(1))
+    monkeypatch.setattr(s, "_team_resume", lambda: boundaries.append(1))
     s.busy = True                                   # 负责人正在回复：通知进收件箱排队
     s.queue_machine("worker#1 完成了任务 task-1")
     assert [e["text"] for e in s._inbox_snapshot()[0]] == ["worker#1 完成了任务 task-1"], "账本里是正文"

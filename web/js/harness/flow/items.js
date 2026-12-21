@@ -12,6 +12,7 @@ import { durationText, elapsedMs, oneLine, placeholderText, timeLabel, toMs } fr
 import { FlowCtx, Html, Icon, MarkRow, STILL, useNow, usePress, useSource } from "./bits.js";
 import { createStreamMd } from "./mdstream.js";
 import { histFoldable, histOpen } from "./viewmem.js";
+import { PreviewCards } from "./cards.js";
 const FOLD_CHARS = 300;
 const REWIND_ANCHOR = 60;
 const txt = (v) => String(v || "");
@@ -115,6 +116,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
       "data-rwa": rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : void 0,
       children: [
         streaming ? /* @__PURE__ */ jsx(MarkdownLive, { text: txt(row.text) }) : /* @__PURE__ */ jsx(Markdown, { text: txt(row.text), eager: wasLive }),
+        item.cards ? /* @__PURE__ */ jsx(PreviewCards, { unit }) : null,
         done ? /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [
           /* @__PURE__ */ jsx(
             "button",

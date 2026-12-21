@@ -24,8 +24,8 @@
    "term": 7
   },
   "harness": {
-   "core": 85,
-   "doc": 4,
+   "core": 86,
+   "doc": 5,
    "net": 2,
    "term": 3
   },
@@ -88,7 +88,7 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 25,
+  "js/core/guard.js": 26,
   "js/core/icons.js": 49,
   "js/core/poll.js": 4,
   "js/core/raf.js": 17,
@@ -113,7 +113,7 @@
   "js/doc/view/esc.js": 4,
   "js/doc/view/hl.js": 6,
   "js/doc/view/image.js": 1,
-  "js/doc/view/index.js": 6,
+  "js/doc/view/index.js": 7,
   "js/doc/view/linkify.js": 2,
   "js/doc/view/markdown.js": 1,
   "js/doc/view/outline.js": 8,
@@ -145,7 +145,7 @@
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 38,
+  "js/harness/base.js": 39,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
@@ -162,7 +162,9 @@
   "js/harness/duration.js": 4,
   "js/harness/flow/agentfile.js": 2,
   "js/harness/flow/agtlive.js": 1,
-  "js/harness/flow/bits.js": 7,
+  "js/harness/flow/bits.js": 8,
+  "js/harness/flow/cardrefs.js": 1,
+  "js/harness/flow/cards.js": 1,
   "js/harness/flow/conv.js": 1,
   "js/harness/flow/convhost.js": 1,
   "js/harness/flow/convmodel.js": 1,
@@ -220,7 +222,7 @@
   "js/harness/teamroster.js": 2,
   "js/harness/turnsource.js": 1,
   "js/harness/uistate.js": 5,
-  "js/harness/useui.js": 8,
+  "js/harness/useui.js": 9,
   "js/harness/v4main.js": 6,
   "js/harness/v4paint.js": 1,
   "js/harness/v4proto.js": 2,
@@ -347,13 +349,15 @@
   "js/harness/flow/agentfile.js": 1,
   "js/harness/flow/agtlive.js": 1,
   "js/harness/flow/bits.js": 3,
+  "js/harness/flow/cardrefs.js": 0,
+  "js/harness/flow/cards.js": 5,
   "js/harness/flow/conv.js": 5,
   "js/harness/flow/convhost.js": 17,
   "js/harness/flow/convmodel.js": 2,
   "js/harness/flow/diff.js": 1,
   "js/harness/flow/face.js": 1,
   "js/harness/flow/follow.js": 1,
-  "js/harness/flow/items.js": 11,
+  "js/harness/flow/items.js": 12,
   "js/harness/flow/kit.js": 1,
   "js/harness/flow/landing.js": 0,
   "js/harness/flow/ledger.js": 2,
@@ -405,7 +409,7 @@
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 2,
   "js/harness/useui.js": 0,
-  "js/harness/v4main.js": 15,
+  "js/harness/v4main.js": 16,
   "js/harness/v4paint.js": 5,
   "js/harness/v4proto.js": 0,
   "js/harness/v4store.js": 4,
@@ -2495,6 +2499,56 @@
     ]
    }
   },
+  "js/harness/flow/cardrefs.js": {
+   "exports": [
+    "MAX_CANDIDATES",
+    "MAX_VISIBLE",
+    "WRITE_TOOLS",
+    "buildCards",
+    "changedFromRows",
+    "cleanCandidate",
+    "extractReferences",
+    "knownExists",
+    "leafOf",
+    "normalizePath",
+    "rememberExists",
+    "resolvePath",
+    "resolveVisibleCards",
+    "settledKnown",
+    "turnText",
+    "typeOf",
+    "visibleKnown"
+   ],
+   "imports": {}
+  },
+  "js/harness/flow/cards.js": {
+   "exports": [
+    "PreviewCards",
+    "openCard"
+   ],
+   "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
+    "js/harness/base.js": [
+     "_UI"
+    ],
+    "js/harness/flow/bits.js": [
+     "FlowCtx",
+     "Icon"
+    ],
+    "js/harness/flow/cardrefs.js": [
+     "buildCards",
+     "changedFromRows",
+     "resolveVisibleCards",
+     "settledKnown",
+     "turnText"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
   "js/harness/flow/conv.js": {
    "exports": [
     "Conversation",
@@ -2683,6 +2737,9 @@
      "useNow",
      "usePress",
      "useSource"
+    ],
+    "js/harness/flow/cards.js": [
+     "PreviewCards"
     ],
     "js/harness/flow/face.js": [
      "FACE_HTML",
@@ -4320,6 +4377,9 @@
     "V4Main"
    ],
    "imports": {
+    "js/doc/view/index.js": [
+     "DocView"
+    ],
     "js/harness/ask/host.js": [
      "askClear",
      "askSweep"

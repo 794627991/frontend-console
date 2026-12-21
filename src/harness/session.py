@@ -14,7 +14,7 @@ from src.harness.claude_conn import _resolve_claude_exe, _trust_workspace
 from .askmcp import _ask_mcp_cfg_path, team_tool_names
 from .bridges import (TOKEN_RULES, LANGUAGE_RULES, RENEW_NOTE_PREFIX, TEAM_NOTE_PREFIX, _bridge_fp,
                       ai_browser_bridge_text,
-                      ask_bridge_text, confirm_bridge_text, doc_bridge_text, team_lead_bridge_text,
+                      ask_bridge_text, confirm_bridge_text, team_lead_bridge_text,
                       team_member_bridge_text)
 from .consts import _sessions, _sessions_lock
 from ..eventlog.log import SessionEventLog
@@ -227,8 +227,6 @@ class HarnessSession:
         # 会话创建时的 API 方案名（前端标注用，不是拦截依据）。切方案会换网关/
         # 模型映射/上下文窗口；None=升级前的旧会话（无标记），新会话起才打标。
         self.scheme = None
-        # 文档监视（AI 生成的文档自动在右侧面板打开）——惰性建，见 _doc_watch
-        self._doc_watch_inst = None
         # ---- Agent Teams（用户拍板「三角色不要，整体换成 Agent Teams」）----
         # team：团队模式开关，会话级、默认开（用户拍板）。只对负责人会话有意义：
         #   开着就带团队工具与负责人版协作约定。机器人会话关。
@@ -454,8 +452,7 @@ class HarnessSession:
                  TOKEN_RULES,
                  self._team_text(),
                  "" if _is_member else ask_bridge_text(),
-                 ai_browser_bridge_text(),   # 常驻功能：每条会话都带（无开关）
-                 doc_bridge_text()]          # 边做边看（用户拍板，常驻）
+                 ai_browser_bridge_text()]   # 常驻功能：每条会话都带（无开关）
         if self.permission == "confirm":
             parts.append(confirm_bridge_text())
         sys_prompt = "\n\n".join(p for p in parts if p)
@@ -522,9 +519,7 @@ class HarnessSession:
             # %TEMP%。这里补一次清理再原样抛出。
             self._launch_files_cleanup()
             raise
-        # 文档监视换新的（旧的先叫停——见 _doc_watch_reset）。close() 叫停过旧监视
-        # （复活后的会话不许再用一个已停的）；回合状态也该随新进程清零
-        self._doc_watch_reset()
+        # 回合状态随新进程清零
         self.alive = True
         self.busy = False
         self._proc_started_ms = int(time.time() * 1000)   # 进程代锚点
@@ -662,14 +657,6 @@ class HarnessSession:
         return env
 
     def close(self):
-        # 文档监视跟着会话关——它的打开线程握着会话对象，不叫停的话整个会话回收
-        # 不掉（线程空闲够久也会自己退，这里是确定的那一条）
-        try:
-            w = getattr(self, "_doc_watch_inst", None)
-            if w is not None:
-                w.close()
-        except Exception:
-            pass
         # 会话关了，网页转 PDF 的令牌跟着作废，它名下的页面一并关掉
         try:
             from src.doc import doc_tools as _dt
@@ -762,107 +749,6 @@ class HarnessSession:
         优先于 settings 默认。上下文窗口判定走这里：实报名才是真正在跑的模型
         （settings 名经网关映射后可能完全不同）。"""
         return self.live_model or self.model or available_models().get("default")
-
-    # ---- 文档监视：AI 生成的文档自动在右侧面板打开（用户拍板）----
-    def _doc_panel_hook(self):
-        """文档监视要的三样东西：(自动打开认的扩展名, 其中图片的扩展名, 打开入口)。
-
-        扩展名取 doc_tools.AUTO_OPEN_EXTS——面板能显示、但一律不自动打开的类型
-        （txt / json，用户拍板「太容易误报」）不在其中，监视从抽路径到扫目录都不会
-        认它们；面板本身照样能显示它们（AI 要给人看就自己调 open_document）。
-
-        跨进程按需导入 doc_tools，**不走能力表**：本模块在 worker、doc 的插件在主
-        进程侧，查表必然落空（同 doc_tools._res_boot 的说明）。doc 域不在时返回
-        空与 None，监视随之整块关闭（harness/doc_watch.py 文件头）。打开入口是下面
-        的闭包 panel_opener——**文档监视**对 doc 域的直接依赖只此一处（会话里另外
-        几处——_doc_env、close、kill_proc——是网页转 PDF 的令牌与环境那一路的）。"""
-        try:
-            from src.doc import doc_tools as dt
-        except ImportError:
-            return (), (), None
-
-        def panel_opener(path):
-            """打开入口：由监视在它的打开线程里调（不在请求上下文内，见 open_in_panel）。"""
-            return dt.open_in_panel(path, sid=self.sid)
-
-        return (tuple(dt.AUTO_OPEN_EXTS), tuple(dt.AUTO_OPEN_IMAGE_EXTS), panel_opener)
-
-    def _doc_watch_reset(self):
-        """进程重新拉起时换一个新监视：旧的先叫停——它的打开线程还握着旧回合的状态，
-        留着不关就是两条线程各自往面板推，「后到的换掉先到的」不再有保证。"""
-        w = getattr(self, "_doc_watch_inst", None)
-        if w is not None:
-            try:
-                w.close()
-            except Exception:
-                _doc_watch_note("旧监视的关闭")
-        self._doc_watch_inst = None
-
-    def _doc_watch(self):
-        """本会话的文档监视，首次事件到达才建（那时才知道 doc 域在不在）。旧实例 /
-        测试构造（__new__ 不跑 __init__）缺属性时惰性补——与 _emit_task_mirror 同款。"""
-        w = getattr(self, "_doc_watch_inst", None)
-        if w is None:
-            from .doc_watch import DocWatch
-            exts, images, opener = self._doc_panel_hook()
-            w = self._doc_watch_inst = DocWatch(self.cwd, exts, images, opener)
-        return w
-
-    @staticmethod
-    def _doc_watch_blocks(o):
-        """事件 message.content 的块列表；legacy 形态（message 为字符串 / 不是对象）
-        → 空列表，与事件循环里的 legacy 防崩同一个口径。"""
-        msg = o.get("message") if isinstance(o, dict) else None
-        blocks = msg.get("content") if isinstance(msg, dict) else None
-        return blocks if isinstance(blocks, list) else []
-
-    def _doc_watch_tool_use(self, o):
-        """assistant 事件里的 tool_use 块交给监视。子代理的事件一样算——文档是谁
-        生成的都要打开（审计那边排除子代理是因为只追主会话的纪律）。"""
-        w = self._doc_watch()
-        for b in self._doc_watch_blocks(o):
-            if not (isinstance(b, dict) and b.get("type") == "tool_use"):
-                continue
-            inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-            # input 整个交给监视抽字符串值：嵌套的也算（MultiEdit 的正文在 edits[] 里，
-            # 只取顶层会整段漏掉）
-            fp = str(inp.get("file_path") or inp.get("notebook_path") or "")
-            w.on_tool_use(str(b.get("id") or ""), str(b.get("name") or ""), inp,
-                          script_dir=os.path.dirname(fp) if fp else None)
-
-    def _doc_watch_tool_result(self, o):
-        """user 事件里的 tool_result 块交给监视（只取其中的文本块）。一个事件一批：
-        并行调用的几个结果同时返回时，会话目录只扫一次。
-        **返回文本为空的块也要交**：Bash 没有输出时 tool_result 的内容就是空串，
-        按内容非空才交的话，这次调用在监视那里永远收不了尾——登记不清、按调用
-        起点的目录扫描不做，那次运行里落的盘只能等回合兜底。"""
-        items = []
-        for b in self._doc_watch_blocks(o):
-            if not (isinstance(b, dict) and b.get("type") == "tool_result"):
-                continue
-            c = b.get("content")
-            if isinstance(c, list):
-                c = "\n".join(str(x.get("text") or "") for x in c
-                              if isinstance(x, dict) and x.get("type") == "text")
-            items.append((str(b.get("tool_use_id") or ""), c if isinstance(c, str) else ""))
-        if items:
-            self._doc_watch().on_tool_results(items)
-
-    def _doc_watch_result(self, o):
-        """result 事件：回合兜底——AI 最终回复里给出的路径，这一回合没打开过的补开。"""
-        t = o.get("result") if isinstance(o, dict) else None
-        if isinstance(t, str) and t:
-            self._doc_watch().on_result_text(t)
-
-    def _doc_watch_boundary(self):
-        """用户消息边界（回合以用户的消息为界）。还没建过监视就不建。
-        自己兜住异常：它排在 stdin 写成功之后，抛了会跳过后面定标题、画面气泡那一段。"""
-        try:
-            w = getattr(self, "_doc_watch_inst", None)
-            if w is not None:
-                w.on_boundary()
-        except Exception:
-            _doc_watch_note("回合边界")
 
     # ---- Agent Teams：会话级「当前在干什么」----
     def _tool_track(self, o):
@@ -1198,12 +1084,9 @@ class HarnessSession:
             # 回合（用户拍板「独立回合，带来源头」）
             self._turn_start("team_notice" if _machine
                              else ("renew" if _renew else "userInput"))
-            # 文档监视的回合同一个边界（回合以用户的消息为界）。机器续发的消息
-            # （boundary=False）不是用户边界，不清——Agent Teams 的团队通知就是
-            # 这样一条
+            # 用户开口了，叫停解除：压着的团队通知放回收件箱，这一回合结束时补投。
+            # 机器续发的消息（boundary=False）不是用户开口——Agent Teams 的团队通知就是这样一条
             if boundary:
-                self._doc_watch_boundary()
-                # 用户开口了，叫停解除：压着的团队通知放回收件箱，这一回合结束时补投
                 self._team_resume()
             # 首条消息定标题（微信式：会话标题=首句）
             if not self.title and text and not _machine:
@@ -2136,13 +2019,6 @@ class HarnessSession:
                         with self._busy_lock:      # 回落同步入锁（sync_meta 锁外）
                             self.busy = False
                     self.last_result = o
-                    # （用户拍板「AI 生成的文档必须在侧边栏打开」）回合兜底——最终
-                    # 回复里给出的路径、后台任务在回合内落盘的产物。中间 result 帧
-                    # （hold 期）也走：多开一次无害，同一版不会重复开
-                    try:
-                        self._doc_watch_result(o)
-                    except Exception:
-                        _doc_watch_note("回合结束")
                     # 回合结束落一次盘——last_active 平时只更新内存，重启工具后
                     # meta 停在旧时刻会话排序/时间倒退（回合粒度写盘，频次可接受；
                     # 每行写则太频）
@@ -2151,12 +2027,6 @@ class HarnessSession:
                     except Exception:
                         pass
                 if typ == "user":
-                    # （用户拍板「AI 生成的文档必须在侧边栏打开」）工具返回是文档
-                    # 落盘的第一时机。只记录不打断：自动打开失败不许影响会话
-                    try:
-                        self._doc_watch_tool_result(o)
-                    except Exception:
-                        _doc_watch_note("工具返回")
                     # Agent Teams：工具返回到达 → 这条调用不再算在跑（面板读数）
                     try:
                         self._tool_track_result(o)
@@ -2172,11 +2042,6 @@ class HarnessSession:
                     if lm and lm != self.live_model:
                         self.live_model = lm
                         self.sync_meta()
-                    # 文档监视——记下这次调用的起点与输入里的候选路径
-                    try:
-                        self._doc_watch_tool_use(o)
-                    except Exception:
-                        _doc_watch_note("工具调用")
                     # Agent Teams：记下这次工具调用（面板上「当前在干什么」）
                     try:
                         self._tool_track(o)
@@ -2552,29 +2417,6 @@ class HarnessSession:
 
     def get_events_after(self, after_seq=0, limit=500):
         return self.log.events_after(after_seq, limit=limit)
-
-
-# ---- 文档监视的接线点（用户拍板「AI 生成的文档必须在侧边栏打开」）----
-# 接线点自己不该抛；真抛了不能一声不吭——自动打开失败本身不打断会话，但监视内部
-# 若有持续性的异常，功能就静默失效、无迹可查。每个接线点在一个时间窗内报前几次
-# （带栈），窗口过了重新计。计数是进程级的（worker 里所有会话共用一份）：只按次数
-# 封顶的话，头一个会话就能把额度用光，之后任何会话的同类异常都永远静默——那正是
-# 这里要防的「静默失效」。
-_DOC_WATCH_ERR_WINDOW = 3600.0        # 时间窗（秒）
-_DOC_WATCH_ERR_MAX = 3                # 一个时间窗内每个接线点最多报几次
-_doc_watch_errs = {}                  # 接线点 → [窗口起点（单调时钟）, 已报次数]
-_doc_watch_now = time.monotonic       # 单独一个名字：用例只换它，不去动全局的 time
-
-
-def _doc_watch_note(where):
-    now = _doc_watch_now()
-    slot = _doc_watch_errs.setdefault(where, [now, 0])
-    if now - slot[0] >= _DOC_WATCH_ERR_WINDOW:
-        slot[0], slot[1] = now, 0
-    slot[1] += 1
-    if slot[1] <= _DOC_WATCH_ERR_MAX:
-        log.warning("文档监视处理%s时出错（本时间窗第 %d 次，一个窗口内最多报 %d 次）",
-                    where, slot[1], _DOC_WATCH_ERR_MAX, exc_info=True)
 
 
 # ---- 上下文用量与窗口口径 ----

@@ -196,24 +196,6 @@ def t_session_doc_chain(st, app, client):
     return out
 
 
-def t_doc_panel_hook(st, app, client):
-    """harness/session.py::_doc_panel_hook：自动打开认的类型与打开入口。
-
-    ``open_in_panel`` 被换成记录器（转调原函数）：钩子返回的闭包 ``panel_opener`` 亲自
-    调到它才有调用者证据。传一个不存在的路径——真实的 open_in_panel 走到路径校验就
-    返回 False，不推前端、不等回传（这个进程里没有页面）。路径取在沙箱里（带进程号，
-    必然不存在）：不去碰机器上任何真实位置，结果也不取决于这台机器有没有哪个盘。"""
-    from src.harness import session as hs
-    s = _stub_session(hs, "role-behavior-panelhook")
-    exts, images, opener = s._doc_panel_hook()
-    nope = os.path.join(st.STATE_DIR, "fc-no-such-dir-%d" % os.getpid(), "x.pptx")
-    res = opener(nope) if callable(opener) else None
-    return {"panel_hook": {"exts": sorted(exts), "images": sorted(images),
-                           "opener": callable(opener),
-                           "rejected": isinstance(res, tuple) and res[0] is False
-                           and "文件不存在" in str(res[1])}}
-
-
 def t_proxy_deps(st, app, client):
     """net/proxy.py::_bili_runtime_dir、_detect_bili_cmd。"""
     from src.net import proxy as px
@@ -367,7 +349,6 @@ def t_data_migrate_rebind(st, app, client):
 TRIGGERS = {
     "t_doc_deps": t_doc_deps,
     "t_session_doc_chain": t_session_doc_chain,
-    "t_doc_panel_hook": t_doc_panel_hook,
     "t_proxy_deps": t_proxy_deps,
     "t_bili_reprobe": t_bili_reprobe,
     "t_harness_upload": t_harness_upload,
@@ -460,22 +441,6 @@ def _x_close(st, app, client):
     s = _stub_session(hs, "role-lack-close", token=LACK_TOKEN)
     s.close()
     return {"token": s._doc_token}
-
-
-def _x_doc_panel_hook(st, app, client):
-    """钩子返回空 → 监视整块关闭。喂三种事件、文本里带着一个受支持类型的路径名：
-    域都在时这不会打开任何东西（那个文件不存在，目录扫描只读沙箱的数据目录），
-    所以对照与降级两种形态调的是同一份代码，差别只在钩子的返回值。"""
-    from src.harness import session as hs
-    s = _stub_session(hs, "role-lack-panelhook")
-    s.cwd = st.STATE_DIR                      # 监视拿它当会话目录（沙箱内）
-    exts, images, opener = s._doc_panel_hook()
-    w = s._doc_watch()
-    w.on_tool_use("b1", "Bash", ["fc-lack-probe.pptx"])
-    w.on_tool_result("b1", "fc-lack-probe.pptx")
-    w.on_result_text("done fc-lack-probe.pptx")
-    return {"exts": list(exts), "images": list(images), "opener": callable(opener),
-            "enabled": w._enabled, "queued": len(w._pending), "thread": w._thread is not None}
 
 
 def _x_bili_runtime_dir(st, app, client):
@@ -619,7 +584,6 @@ CALLERS = {
     ("harness/session.py", "_doc_env"): _x_doc_env,
     ("harness/session.py", "kill_proc"): _x_kill,
     ("harness/session.py", "close"): _x_close,
-    ("harness/session.py", "_doc_panel_hook"): _x_doc_panel_hook,
     ("net/proxy.py", "_bili_runtime_dir"): _x_bili_runtime_dir,
     ("net/proxy.py", "_detect_bili_cmd"): _x_detect,
     ("harness/claude_default.py", "_register_codegraph_mcp"): _x_codegraph,

@@ -520,20 +520,6 @@ def _j_says_refresh_failed(o, ctx):
     return ["应当恰好说一句「压缩引擎检测刷新失败（…No module named…）」，实际 %r" % (msgs,)]
 
 
-def _j_panel_hook_off(o, ctx):
-    """文档监视的钩子在 doc 不在时：类型集合为空、打开入口是 None、监视整块关闭
-    （不建打开线程、不排队）——喂了三种事件也纹丝不动。"""
-    bad = []
-    if o.get("exts") != [] or o.get("images") != []:
-        bad.append("类型集合应当为空，实际 %r / %r" % (o.get("exts", "<没报>"), o.get("images", "<没报>")))
-    if o.get("opener") is not False:
-        bad.append("打开入口应当是 None，实际 %r" % (o.get("opener", "<没报>"),))
-    if o.get("enabled") is not False or o.get("queued") != 0 or o.get("thread") is not False:
-        bad.append("监视应当整块关闭（不建打开线程、不排队），实际 %r"
-                   % {k: o.get(k, "<没报>") for k in ("enabled", "queued", "thread")})
-    return bad
-
-
 LACK_JUDGES = collections.OrderedDict((
     ("returns_none", _j_returns_none),
     ("env_untouched", _j_env_untouched),
@@ -544,7 +530,6 @@ LACK_JUDGES = collections.OrderedDict((
     ("upload_ok", _j_upload_ok),
     ("state_dir_fallback", _j_state_dir_fallback),
     ("says_refresh_failed", _j_says_refresh_failed),
-    ("panel_hook_off", _j_panel_hook_off),
     ("migrate_rebind", _j_migrate_rebind_lack),
 ))
 
@@ -567,14 +552,6 @@ LACK_BAD = collections.OrderedDict((
                             {"ret": r"D:\sb\other"}]),
     ("says_refresh_failed", [{"msgs": []}, {"msgs": ["· 压缩引擎检测已刷新（无需重启工具）"]},
                              {"msgs": ["· 刷新失败", "· 又一句"]}]),
-    ("panel_hook_off", [{"exts": [], "images": [], "opener": True},            # 入口还能调：doc 明明在
-                        {"exts": ["pptx"], "images": [], "opener": False},    # 还拿到了类型
-                        {"exts": [], "images": ["png"], "opener": False},     # 只漏了图片那一组
-                        {"exts": [], "images": [], "opener": False,
-                         "enabled": True, "queued": 0, "thread": False},      # 监视没关
-                        {"exts": [], "images": [], "opener": False,
-                         "enabled": False, "queued": 1, "thread": True},      # 关了却排了队
-                        {"exts": [], "images": [], "opener": False}]),        # 没报监视的状态
     ("migrate_rebind", [{"code": 500, "ok": False, "rebind": []},              # 迁移没成功：主链被打断
                         {"code": 200, "ok": True,
                          "rebind": ["src.harness.meta._META_FILE"]}]),        # 域不在却有补绑

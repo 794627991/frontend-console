@@ -1298,3 +1298,76 @@ html:root .fl-subnote {
   color: var(--fl-fg-sub);
   font-size: 12px;
 }
+
+/* ---- 结论下方的附件卡片（照 ZCode 的 AssistantPreviewCards）：一张淡边的圆角卡，左边类型图标的底板、
+   中间文件名与类型文案、右边「打开」；整卡是一个按钮，点开在右侧文档分屏里开成用户文档标签 ---- */
+html:root .fl-acards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+html:root .fl-acard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  padding: 10px 14px 10px 10px;
+  border: 1px solid var(--fl-border);
+  border-radius: var(--fl-r-xl);
+  background: var(--bg-card);
+  box-shadow: none;
+  color: var(--fl-fg);
+  font-family: inherit;
+  font-weight: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: background .12s;
+}
+html:root .fl-acard:hover { background: color-mix(in srgb, var(--bg-card) 88%, var(--fl-fg) 12%); }
+html:root .fl-acard-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--fl-r-md);
+  background: var(--fl-panel);
+  color: var(--fl-fg-sub);
+}
+html:root .fl-acard-ico i { display: inline-flex; }
+html:root .fl-acard-ico svg { width: 20px; height: 20px; }
+html:root .fl-acard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+html:root .fl-acard-title,
+html:root .fl-acard-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
+}
+html:root .fl-acard-title { font-size: var(--fl-fs); font-weight: 500; color: var(--fl-fg); }
+html:root .fl-acard-sub { font-size: 12px; color: var(--fl-fg-faint); }
+html:root .fl-acard-open {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: var(--fl-r-md);
+  font-size: 12px;
+  color: var(--fl-fg-sub);
+  transition: background .12s;
+}
+html:root .fl-acard:hover .fl-acard-open { background: var(--fl-hover); color: var(--fl-fg); }
+@media (prefers-reduced-motion: reduce) {
+  html:root .fl-acard,
+  html:root .fl-acard-open { transition: none; }
+}

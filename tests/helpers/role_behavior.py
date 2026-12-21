@@ -180,14 +180,6 @@ REG = collections.OrderedDict((
         trigger="t_session_doc_chain", item="close", judge="token_revoked",
         lack=dict(judge="token_kept", why="同 kill_proc"),
         why="同上：会话关闭后令牌必须作废")),
-    (("harness/session.py", "_doc_panel_hook", "src.doc.doc_tools"), dict(
-        trigger="t_doc_panel_hook", item="panel_hook", judge="panel_hook",
-        caller="panel_opener",          # 钩子返回的闭包：打开在监视线程里发生，调用的是它
-        lack=dict(judge="panel_hook_off",
-                  why="try/except ImportError → 返回空类型与 None，监视整块关闭"
-                      "（doc_watch._enabled 为假，不建打开线程）"),
-        why="harness 在 worker、doc 在主进程侧；文档监视要的类型集合与打开入口都从这里拿"
-            "（AI 生成的文档必须在侧边栏打开——2026-12-04 用户令）")),
     (("net/proxy.py", "_bili_runtime_dir", "src.res.res_boot"), dict(
         trigger="t_proxy_deps", item="runtime_dir", judge="runtime_dir_inside",
         lack=dict(judge="empty_string", why="try/except ImportError → 返回空串 = 没有内置运行时"

@@ -35,9 +35,7 @@ export function registerRenderer(kind, factory) {
   RENDERERS[kind] = factory;
 }
 
-/** 渲染器接口：parse / render / goTo / highlight / find / viewState / destroy。
- *  opts.session：() => 当前会话号，宿主交进来的（harness 分屏给的是当前会话），视图状态
- *  上报时带着它——引擎不认识宿主的会话状态。 */
+/** 渲染器接口：parse / render / goTo / highlight / find / viewState / destroy。 */
 export async function mount(container, opts) {
   const path = String(opts.path || '');
   const kind = opts.kind || kindOfPath(path);
@@ -70,8 +68,6 @@ class DocInstance {
     this.path = opts.path;
     this.kind = opts.kind;
     this.host = opts.host || 'main';
-    /** 「这一份记在哪个会话名下」的读取函数，宿主交进来的（见 mount）；没交就不属于任何会话 */
-    this._session = typeof opts.session === 'function' ? opts.session : null;
     this.title = this.path.split(/[\\/]/).pop();
     this.info = { path: this.path, kind: this.kind, title: this.title,
                   bytes: 0, revision: '', units: [], outline: [] };
@@ -434,13 +430,12 @@ class DocInstance {
   /**
    * 把面板里这一份带到后端认定的那一版（rev = `大小:修改时间毫秒`），返回是否重载了。
    *
-   * 「边做边看」的必经之路：文档监视在 AI 每次落盘后都推一次 doc_open，而
-   * harness-pane 的 `ensureTab` 对同一路径**只复用实例**（那是为了让 AI 反复
-   * open_document 同一份时不把用户顶回第 1 页）。没有这一步，改了版的文档在面板里
-   * 还是第一次打开的那一版，onOpenRequest 回传给后端的也是旧内容——后端再拿它
-   * 当这一版的索引存起来，AI 的 read_document 读到的就是旧的。
-   * 轮询（_pollOnce）指望不上：有两轮预热会吞掉刚打开那几秒的新版，图片压根不重载，
-   * 标签不在前台时也不跑。
+   * 文件在面板外被改过、AI 再次打开 / 读取它时走这里：harness-pane 的 `ensureTab`
+   * 对同一路径**只复用实例**（那是为了让 AI 反复 open_document 同一份时不把用户顶回
+   * 第 1 页）。没有这一步，改了版的文档在面板里还是第一次打开的那一版，
+   * onOpenRequest 回传给后端的也是旧内容——后端再拿它当这一版的索引存起来，AI 的
+   * read_document 读到的就是旧的。轮询（_pollOnce）指望不上：有两轮预热会吞掉刚打开
+   * 那几秒的新版，图片压根不重载，标签不在前台时也不跑。
    */
   async syncTo(rev) {
     rev = String(rev || '');
@@ -736,10 +731,10 @@ class DocInstance {
     if (this._destroyed) return;
     // 分屏面板里正激活的那一份被销毁 = 用户把它从面板里关掉了。后端那份「面板正
     // 显示什么」全靠前端上报（_reportView / report_open），关标签没有别的上报——
-    // 不说一声，它就一直以为这份文档还在面板里，文档监视据此判「已经是这一份、
-    // 不推」，之后要把它切回面板时被这句过期的「已经在」挡掉。
-    // 只认分屏面板里的实例：主界面文档标签与后台解析用的离屏实例不是
-    // 自动打开的对象，它们被销毁不代表面板空了
+    // 不说一声，它就一直以为这份文档还在面板里（get_view 与纯位置锚点解析都会指到
+    // 一份用户已经关掉的文档）。
+    // 只认分屏面板里的实例：主界面文档标签与后台解析用的离屏实例不在分屏里，
+    // 它们被销毁不代表面板空了
     const wasShown = this.host === 'harness' && this._active !== false;
     this._destroyed = true;
     clearTimeout(this._viewTimer);
@@ -839,13 +834,6 @@ class DocInstance {
     this._emit('location', { at: this._at, text: txt });
   }
 
-  /** 这一份记在哪个会话名下：宿主创建实例时交进来的读取函数（harness 分屏给的是当前
-   *  会话）。没交（主界面文档标签）、或读不出来 → 空串。后端据此只对「面板就属于发起
-   *  打开的那个会话」判「已经是这一份、不动」，见 doc_api 的 bridge op=open。 */
-  _sessionId() {
-    try { return this._session ? String(this._session() || '') : ''; } catch (_) { return ''; }
-  }
-
   /** 向后端上报「面板正显示哪份文档、在哪」。
    *  `get_view` 要返回「用户看到的」，不是「AI 最后读到哪」——后者只是
    *  `api_doc_read` 顺手写的 view_set，用户在哪只有前端知道，所以这里推给
@@ -858,8 +846,7 @@ class DocInstance {
   _reportView() {
     // 后台解析用的离屏实例（mountDetached）不是「用户在哪」：它不在页面上，却会在
     // 装载流程里走到这里。让它上报，后端那份全局视图状态就被标成一份面板里根本没
-    // 打开的文档——之后要自动打开它时，后端判「面板里已经是这一份、不推」，这份
-    // 文档就真的开不了
+    // 打开的文档——get_view 与纯位置锚点解析都会指到它
     if (this.host === 'detached') return;
     if (this._destroyed || this._active === false) return;
     clearTimeout(this._viewTimer);
@@ -869,11 +856,9 @@ class DocInstance {
       try { st = this.viewState(); } catch (_) { return; }
       if (!st || !st.path) return;
       try {
-        // sid：面板当前属于哪个会话。上报的是「现在是谁的面板」，所以每次上报时现读
         fetch('/api/doc/report_view', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: st.path, kind: st.kind, at: st.at, selection: st.selection,
-            sid: this._sessionId() }),
+          body: JSON.stringify({ path: st.path, kind: st.kind, at: st.at, selection: st.selection }),
         }).catch(() => {});
       } catch (_) {}
     }, 800);

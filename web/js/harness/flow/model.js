@@ -333,6 +333,12 @@ function markHistory(unit) {
   // 结论：做完了、没出事的回合的最后一条正文，带操作栏的就是它。还在跑、出了事或被停的回合没有结论——
   // 它们的正文照原位各成一行，不带操作栏
   unit.final = last >= 0 && hasFinal(unit) ? items[last] : null;
+  // 附件卡片挂在每回合最后一条正文下（用户拍板「每个回合的最后一个 assistant text row 都能出卡片」）：
+  // 回合终态（正常完成或被停；出错不出）时的那一条标上 cards——出什么卡由 cards.jsx 按正文现算
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type === 'text') delete items[i].cards;
+  }
+  if (last >= 0 && !unit.running && unit.state !== 'error') items[last].cards = true;
   unit.histCount = 0;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];

@@ -80,6 +80,8 @@ js/harness/duration.js
 js/harness/flow/agentfile.js
 js/harness/flow/agtlive.js
 js/harness/flow/bits.js
+js/harness/flow/cardrefs.js
+js/harness/flow/cards.js
 js/harness/flow/conv.js
 js/harness/flow/convhost.js
 js/harness/flow/convmodel.js
