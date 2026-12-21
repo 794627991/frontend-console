@@ -216,26 +216,34 @@ class LanzClient:
         self._jar = None           # http.cookiejar.CookieJar
         self._opener = None        # urllib opener（带 cookie 处理）
         self._logged_in = False
-        self._lock = threading.Lock()  # 串行化登录/重登录
+        # _lock 串行化登录/重登录，login() 持它做多次网络 IO（最长约 45s）；
+        # _state_lock 只保护 _jar / _logged_in / _opener 引用的切换（短锁），
+        # cookie_header() 与 logged_in 只拿它，不等登录的网络 IO。
+        self._lock = threading.RLock()
+        self._state_lock = threading.Lock()
 
     @property
     def logged_in(self):
-        return self._logged_in
+        with self._state_lock:
+            return self._logged_in
 
     def _make_opener(self):
         """构造带 cookie 处理、绕过系统代理、禁用 SSL 校验的 opener。"""
-        self._jar = http.cookiejar.CookieJar()
+        jar = http.cookiejar.CookieJar()
         ctx = ssl._create_unverified_context()  # 内网证书 Missing AKI
-        self._opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self._jar),
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(jar),
             urllib.request.ProxyHandler({}),       # 绕过系统代理（公司代理会挂）
             urllib.request.HTTPSHandler(context=ctx))
         # Accept-Encoding: identity 明确要求服务端不压缩。否则部分网关/WAF 会
         # 返回 gzip 正文，urllib 不自动解压 → json.loads 收到二进制乱码 →
         # "响应非 JSON: expecting value: line 1 column 1 (char 0)"（gzip magic \x1f
         # 不是有效 JSON 起始字符，报错位置恰为 char 0）。
-        self._opener.addheaders = [
+        opener.addheaders = [
             ("User-Agent", UA), ("Accept-Encoding", "identity")]
+        with self._state_lock:
+            self._jar = jar
+            self._opener = opener
 
     def _fetch_text(self, url, data=None, extra_headers=None):
         """用 opener 发请求，返回响应文本。网络异常转 LanzNetworkError。
@@ -274,9 +282,10 @@ class LanzClient:
         （不依赖 302 跳转 URL 细节，更可靠）。
         """
         with self._lock:
-            if self._logged_in and not force:
+            if self.logged_in and not force:
                 return
-            self._logged_in = False
+            with self._state_lock:
+                self._logged_in = False
             self._make_opener()
             try:
                 # 1) GET dashboard → opener 自动跟随 302 到 sso 登录页
@@ -325,7 +334,8 @@ class LanzClient:
                 # 3) 最终验证：dashboard API 返回 2001
                 #    （POST 后 opener 已跟随 302 回 dashboard，cookie 已就位）
                 self._request("/dashboard", _login_check=True)
-                self._logged_in = True
+                with self._state_lock:
+                    self._logged_in = True
                 log.info("Lanz 登录成功: %s", self.username)
             except LanzError:
                 raise
@@ -339,6 +349,24 @@ class LanzClient:
             "Swms-Request-Token": make_swms_token(),
             "Referer": LANZ_DASHBOARD,
         }
+
+    def cookie_header(self):
+        """当前会话的 Cookie 头（"k=v; k2=v2"）；未登录 / 无 cookie 给空串。
+
+        给 lanz-v3 网页模型桥接复用本会话用（同一 SSO 账号不能另开会话，会互踢）。
+        只读快照：状态切换由 _state_lock 短锁保护，不拿 login() 那把长锁——登录 /
+        重登进行中（网络 IO 最长约 45s）这里立即返回空串（已置未登录），不阻塞
+        /health、状态接口与桥接请求。"""
+        with self._state_lock:
+            jar = self._jar
+            logged = self._logged_in
+        if jar is None or not logged:
+            return ""
+        try:
+            parts = ["%s=%s" % (ck.name, ck.value) for ck in jar]
+        except Exception:
+            return ""
+        return "; ".join(parts)
 
     def _request(self, path, _login_check=False):
         """GET API_BASE+path，解 JSON，返回 data 字段。
@@ -374,7 +402,8 @@ class LanzClient:
         if code == 2001:
             return d.get("data")
         if code == 3001:
-            self._logged_in = False  # 清标志，login() 不带 force 也能重登
+            with self._state_lock:
+                self._logged_in = False  # 清标志，login() 不带 force 也能重登
             if _login_check:
                 # 登录后立即 3001 = 凭据无效或会话没建立
                 raise LanzAuthError("用户名或密码错误（登录后未授权）")
@@ -431,7 +460,8 @@ class LanzClient:
             raise LanzError("模型负载响应结构异常: %r" % type(d).__name__)
         code = d.get("code")
         if code == 3001:
-            self._logged_in = False
+            with self._state_lock:
+                self._logged_in = False
             raise LanzSessionExpired("会话过期（3001）")
         if code != 2001:
             raise LanzError("模型负载接口返回 code=%s msg=%s"

@@ -25,6 +25,7 @@ ZCode 的做法（它的内置表 resources/config/provider/zcode-builtin.json�
 ——路由由 register() 挂到它的蓝图上，用到的东西都从传进来的模块对象上取。
 """
 import json
+import os
 import re
 import time
 import urllib.error
@@ -137,13 +138,22 @@ def _company(cd):
     return t
 
 
+def _company_more(cd):
+    """可裁剪域登记的其余模板（gateway 模块的 PROVIDERS：如网页版 lanz-v3 的模型
+    桥接——免密钥、走 SSO 登录态）。域名不在就是空表。"""
+    gw = cd._gateway()
+    rows = getattr(gw, "PROVIDERS", None) if gw else None
+    return [dict(p) for p in (rows or ()) if isinstance(p, dict) and p.get("id")]
+
+
 def all_providers(cd=None):
-    """整张表：可裁剪域那一条（有就排第一）+ 内置的。每次给新对象，调用方随便改。"""
+    """整张表：可裁剪域登记的（排前面）+ 内置的。每次给新对象，调用方随便改。"""
     out = []
     if cd is not None:
         c = _company(cd)
         if c:
             out.append(c)
+        out.extend(_company_more(cd))
     out.extend(dict(t) for t in PROVIDERS)
     return out
 
@@ -173,7 +183,20 @@ def find(pid, cd=None):
 
 
 def models_of(t):
-    """这家用到的模型（去重，保持先后）。"""
+    """这家用到的模型（去重，保持先后）。带 models_full 标记的模板（网页版 lanz-v3：
+    档位只覆盖其中几个，models 清单表才是全部可用模型）按清单表全量给出；其余按档位推。"""
+    if t.get("models_full"):
+        out = []
+        for m in (t.get("models") or ()):
+            mid = str(m[0] if isinstance(m, (list, tuple)) else m).strip() if m else ""
+            if mid and mid not in out:
+                out.append(mid)
+        for mid in (str(t.get("flagship") or ""), str(t.get("fast") or "")):
+            mid = mid.strip()
+            if mid and mid not in out:
+                out.append(mid)
+        if out:
+            return out
     out = []
     for m in (t.get("flagship"), t.get("mid"), t.get("fast"), t.get("sub")):
         m = str(m or "").strip()
@@ -238,6 +261,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+# 本机回环（网页模型桥接 /health）：绕过系统代理——用户设了 http_proxy 时
+# urllib 会把 127.0.0.1 也送代理导致连不上；同样不跟随重定向。
+_LOCAL_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
 
 # **验证与列模型的请求必须自称 Claude 客户端**（用户实锤：网关粘贴
 # 正确密钥仍报「密钥不对或没有权限」）。网关按 UA 白名单放行 Anthropic
@@ -256,6 +282,11 @@ def _open(req, timeout):
     if not req.has_header("User-agent"):
         req.add_header("User-Agent", _API_UA)
     return _OPENER.open(req, timeout=timeout)
+
+
+def _local_open(req, timeout):
+    """本机回环请求的口（web_ready 用；测试把它整体换成替身）。"""
+    return _LOCAL_OPENER.open(req, timeout=timeout)
 
 
 def _is_message_reply(raw):
@@ -438,7 +469,51 @@ def _public(t, cur_base):
             "flagship": t.get("flagship") or "", "fast": t.get("fast") or "",
             "ctx": int(t.get("ctx") or 0),
             "note": t.get("note") or "", "recommend": bool(t.get("recommend")),
+            "no_key": bool(t.get("no_key")),
             "current": bool(cur) and cur == str(t["base_url"]).rstrip("/")}
+
+
+def web_ready(cd, t):
+    """免密钥模板（网页版 lanz-v3 桥接）能不能连：返回 (ok, 原因)。
+
+    它不用 API 密钥，用的是可裁剪域的 SSO 登录态 + 本机桥接服务。检查走本机桥接的
+    GET /health（只回运行态与会话有无）；经 _local_open 直连回环地址，不走系统
+    代理、不跟随重定向——不查能力表、不跨域 import：api 能力只在 worker 进程有，
+    而本模块静态可达主进程。返回 ok=False 时一个字不写（与「验证不过不写」同口径）。"""
+    gw = cd._gateway()
+    if not gw:
+        return False, "当前版本不带「%s」所需的模块，无法使用" % t.get("name")
+    base = str(t.get("base_url") or "").rstrip("/")
+    if not base:
+        return False, "「%s」没有配置本机桥接地址" % t.get("name")
+    try:
+        req = urllib.request.Request(base + "/health")
+        with _local_open(req, timeout=5) as r:
+            j = json.loads(r.read(65536).decode("utf-8", "replace") or "{}")
+    except Exception as e:
+        return False, ("网页模型桥接服务没有起来（%s）：请确认本工具正在运行，"
+                       "或查看日志 / 重启后重试" % _short(str(e) or type(e).__name__))
+    if not isinstance(j, dict) or not j.get("running"):
+        return False, "网页模型桥接服务没有就绪：请稍候重试"
+    if not j.get("session_ready"):
+        return False, ("还没有登录账号（或会话已过期）：请先在面板登录 / 刷新，"
+                       "再点连接")
+    return True, ""
+
+
+def web_bridge_token(gw):
+    """桥接入口令牌：读数据目录里那份落盘文件（记录文件名/字段名在 gateway；
+    桥接服务启动时读写同一份）。读不到给空串——connect 据此报错不写。"""
+    try:
+        from src.app_state import DATA_DIR
+        name = str(getattr(gw, "WEB_TOKEN_FILE", "") or "").strip()
+        key = str(getattr(gw, "WEB_TOKEN_KEY", "") or "").strip()
+        if not name or not key:
+            return ""
+        with open(os.path.join(DATA_DIR, name), encoding="utf-8") as f:
+            return str((json.load(f) or {}).get(key) or "").strip()
+    except Exception:
+        return ""
 
 
 def _free_name(base, profiles):
@@ -478,16 +553,32 @@ def register(bp, cd):
         t = find(data.get("id"), cd)
         if not t:
             return cd.jsonify({"ok": False, "err": "没有这家供应商，请刷新页面后重选"}), 404
+        no_key = bool(t.get("no_key"))
         key = str(data.get("key") or "").strip()
-        if not key:
-            return cd.jsonify({"ok": False, "err": "请先粘贴 API 密钥"}), 400
-        if data.get("verify", True):
-            ok, why, detail, _code = verify(t["base_url"], key, t.get("flagship"))
-            if not ok:
-                return cd.jsonify({"ok": False, "why": why, "detail": detail,
-                                   "err": explain(why, t, detail)})
-        name = t["name"]
         verified = bool(data.get("verify", True))
+        if no_key:
+            # 免密钥模板（网页版 lanz-v3 桥接）：不用粘贴密钥，改为要求 SSO 登录态
+            # 与桥接服务就绪——没登录就如实拒绝、一个字不写（与「验证不过不写」同口径）。
+            ok, why = web_ready(cd, t)
+            if not ok:
+                return cd.jsonify({"ok": False, "why": "not_ready", "detail": why,
+                                   "err": why})
+            # 写入的鉴权令牌 = 桥接的入口令牌（方案路由 / 直连都原样带给桥接校验）
+            key = web_bridge_token(cd._gateway())
+            if not key:
+                return cd.jsonify({
+                    "ok": False, "why": "not_ready",
+                    "err": "读不到桥接入口令牌（数据目录的 lanz_web_bridge.json）：请重启本工具后再试"})
+            verified = True
+        else:
+            if not key:
+                return cd.jsonify({"ok": False, "err": "请先粘贴 API 密钥"}), 400
+            if verified:
+                ok, why, detail, _code = verify(t["base_url"], key, t.get("flagship"))
+                if not ok:
+                    return cd.jsonify({"ok": False, "why": why, "detail": detail,
+                                       "err": explain(why, t, detail)})
+        name = t["name"]
         proxy = cd._proxy_mod()
         if proxy.profile_switch_in_flight():
             return cd.jsonify({"ok": False,
@@ -555,7 +646,7 @@ def register(bp, cd):
         if applied:
             cd._last_applied_profile["name"] = name
         notice = ("已有同名的手动方案，没有动它；这次的配置存成了「%s」" % renamed) if renamed else ""
-        if verified:
+        if verified and not no_key:
             # 连上了再核一遍模型清单：清单里一个模板模型都没有时不拦（这个接口不一定准），
             # 只提醒——真不对的话新会话会报「模型不存在」，到高级设置里改。
             # 选了不验证（网络一时不通）就一并跳过：那一下不该再探网

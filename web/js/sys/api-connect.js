@@ -101,8 +101,8 @@ export async function mountConnectWizard(host, opts = {}) {
     <div class="dd-label" style="margin-top:12px;">服务商</div>
     <select id="aiwProvider" class="dd-input" autocomplete="off" style="margin-top:6px;cursor:pointer;"></select>
     <div class="dd-sub" id="aiwNote"></div>
-    <div class="dd-label" style="margin-top:12px;">API 密钥</div>
-    <div class="dd-row" style="margin-top:6px;">
+    <div class="dd-label" id="aiwKeyLbl" style="margin-top:12px;">API 密钥</div>
+    <div class="dd-row" id="aiwKeyWrap" style="margin-top:6px;">
       <input type="password" id="aiwKey" class="dd-input" autocomplete="off" spellcheck="false"
              placeholder="粘贴密钥" style="min-width:0;">
       <button type="button" class="pass-eye" id="aiwEye" title="显示/隐藏密钥" style="width:32px;height:32px;flex-shrink:0;">${eyeSvg(false)}</button>
@@ -120,6 +120,7 @@ export async function mountConnectWizard(host, opts = {}) {
   const q = (s) => host.querySelector(s);
   const sel = q('#aiwProvider'), inp = q('#aiwKey'), eye = q('#aiwEye'), btn = q('#aiwGo');
   const note = q('#aiwNote'), keyLink = q('#aiwKeyLink'), keyRow = q('#aiwKeyRow');
+  const keyLbl = q('#aiwKeyLbl'), keyWrap = q('#aiwKeyWrap');
   const stateEl = q('#aiwState'), nowEl = q('#aiwNow'), skip = q('#aiwSkip'), skipLink = q('#aiwSkipLink');
 
   const optionText = (p) => p.name + (p.recommend ? '（推荐）' : '') + (p.current ? ' · 当前' : '');
@@ -131,16 +132,24 @@ export async function mountConnectWizard(host, opts = {}) {
     const p = pick;
     note.textContent = [p.note, `主力模型 ${p.flagship}，小任务用 ${p.fast}`]
       .filter(Boolean).join('。');
-    keyRow.style.display = p.key_url ? '' : 'none';
+    // 免密钥模板（如网页版模型）：隐藏密钥 label / 输入行 / 去获取链接与跳过验证，
+    // 连接只看 SSO 登录态。只动这几个节点——keyRow 的父元素是整张向导卡宿主，绝不能动。
+    const useKey = !p.no_key;
+    keyLbl.style.display = useKey ? '' : 'none';
+    keyWrap.style.display = useKey ? '' : 'none';
+    keyRow.style.display = (useKey && p.key_url) ? '' : 'none';
+    keyLink.style.display = useKey ? '' : 'none';
     keyLink.href = p.key_url || '#';
+    inp.style.display = useKey ? '' : 'none';
+    eye.style.display = useKey ? '' : 'none';
     const cur = currentNames();
     nowEl.textContent = configured || cur.length
       ? '当前：' + (cur.length ? cur.join('、') + ' 已连接' : '已配置（不是下面这些服务商）')
       : '还没连接';
     // 下拉里的「当前」标记跟着变（连上之后那一家要标出来）
     [...sel.options].forEach(o => {
-      const p = list.find(x => x.id === o.value);
-      if (p) o.textContent = optionText(p);
+      const p2 = list.find(x => x.id === o.value);
+      if (p2) o.textContent = optionText(p2);
     });
   };
   renderMeta();
@@ -172,11 +181,14 @@ export async function mountConnectWizard(host, opts = {}) {
     // 的验证耗时不同，后到的会把先到的覆盖。主按钮已经 disabled，
     // 但回车和「跳过验证」不经过它
     if (busy) return;
-    const key = inp.value.trim();
-    if (!key) { state('请先粘贴密钥', true); inp.focus(); return; }
+    const useKey = !pick.no_key;
+    const key = useKey ? inp.value.trim() : '';
+    if (useKey && !key) { state('请先粘贴密钥', true); inp.focus(); return; }
     busy = true;
     btn.disabled = true;
-    state(verify ? '正在连接：验证密钥，并核对你的账号能用哪些模型（最长约半分钟）…' : '正在保存…');
+    state(useKey
+      ? (verify ? '正在连接：验证密钥，并核对你的账号能用哪些模型（最长约半分钟）…' : '正在保存…')
+      : '正在连接：检查 SSO 登录态与网页模型桥接…');
     try {
       const r = await fetch('/api/claude/providers/connect', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -185,7 +197,7 @@ export async function mountConnectWizard(host, opts = {}) {
       const res = await r.json();
       if (!res.ok) {
         state(res.err || '连接失败', true);
-        skip.style.display = (verify && res.why === 'unreachable') ? '' : 'none';
+        skip.style.display = (useKey && verify && res.why === 'unreachable') ? '' : 'none';
         return;
       }
       inp.value = '';

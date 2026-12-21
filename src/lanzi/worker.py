@@ -101,6 +101,7 @@ class LanzQuotaWorker:
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
+        self._cur_client = None              # 当前登录着的 LanzClient（网页模型桥接复用其会话）
         threading.Thread(target=self._run, daemon=True).start()
 
     def submit_credentials(self, user, pwd):
@@ -114,7 +115,24 @@ class LanzQuotaWorker:
             # 否则账号 A 被锁的 _locked/_login_err 会传给账号 B。
             self._locked = False
             self._login_err = ""
+            self._cur_client = None   # 换账号：旧 client 不再代表当前会话（桥接立即拿不到旧 Cookie）
         self._wake.set()
+
+    def cookie_header(self):
+        """当前登录会话的 Cookie 头（给 lanz-v3 网页模型桥接复用）。
+
+        只读 worker 正在用的那一个 client（同一 SSO 账号绝不另开会话）；未登录 /
+        已登出 / client 还没有会话时给空串——桥接据此回 401 提示先登录。读的是
+        不可变字段引用，不持 worker 的 _lock；client.cookie_header() 只拿
+        LanzClient 的状态短锁读 jar 快照，不等登录/重登的网络 IO，也不碰 opener
+        （urllib opener 非线程安全）。"""
+        client = self._cur_client
+        if client is None:
+            return ""
+        try:
+            return client.cookie_header() or ""
+        except Exception:
+            return ""
 
     def clear_credentials(self):
         with self._lock:
@@ -123,6 +141,7 @@ class LanzQuotaWorker:
             self._locked = False      # 登出必须清锁定态
             self._login_err = ""
             self._cred_epoch += 1
+        self._cur_client = None
         self._wake.set()
 
     def refresh_now(self):
@@ -149,6 +168,7 @@ class LanzQuotaWorker:
                 return False
             self._login_failed = False
             self._locked = False
+            self._cur_client = None   # 强制重登：旧会话作废，桥接立即拿不到旧 Cookie
         self._cur_cred_epoch = (getattr(self, "_cur_cred_epoch", 0) + 1)
         self._wake.set()
         return True

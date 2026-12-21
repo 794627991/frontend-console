@@ -3,7 +3,8 @@
   "user_data": [
     "hiklink_session.json",
     "lanz_credentials.json",
-    "lanz_login_marks.json"
+    "lanz_login_marks.json",
+    "lanz_web_bridge.json"
   ],
   "mirror": [
     "hiklink_session.json",

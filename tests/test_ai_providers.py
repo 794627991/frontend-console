@@ -114,6 +114,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(px, "proxy_intent_active", lambda: False)
     net = _Net()
     monkeypatch.setattr(ap, "_open", net)       # 本模块唯一发请求的口（不跟随重定向的那个）
+    monkeypatch.setattr(ap, "_local_open", net) # 本机回环（桥接 /health）走同一替身
     app = Flask(__name__)
     app.register_blueprint(cd.claude_default_bp)
     app.config["TESTING"] = True
@@ -1308,3 +1309,115 @@ def test_an_entry_made_under_the_old_vendor_id_still_counts(env, monkeypatch):
     # 给界面的模板表不带 was 这个内部字段
     items = env.client.get("/api/claude/providers").get_json()["providers"]
     assert all("was" not in x for x in items)
+
+
+# ---------------------------------------------------------------- 网页版模板（免密钥）
+
+def _web_health(env, ready=True, running=True):
+    """桥接 /health 的假应答：env.net 是 ap._open 的替身，按 URL 规则命中。"""
+    env.net.rules["http://127.0.0.1:17891/health"] = _Resp(200, json.dumps(
+        {"ok": True, "running": running, "session_ready": ready}).encode("utf-8"))
+
+
+def _web_token_file(tmp_path):
+    """在测试数据目录写桥接令牌文件（与 lanzi/api.load_web_bridge_token 同格式）。"""
+    from src.app_state import DATA_DIR
+    from src.lanzi import gateway
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(os.path.join(DATA_DIR, gateway.WEB_TOKEN_FILE), "w", encoding="utf-8") as f:
+        json.dump({gateway.WEB_TOKEN_KEY: "btok-0123456789abcdef0123456789abcdef0123456789"}, f)
+    return "btok-0123456789abcdef0123456789abcdef0123456789"
+
+
+def test_web_template_is_listed_as_no_key(env):
+    """可裁剪域在：模板表里多出网页版那一条，排在公司网关之后；no_key 标出来。"""
+    from src.lanzi import gateway
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    j = env.client.get("/api/claude/providers").get_json()
+    ids = [p["id"] for p in j["providers"]]
+    assert ids[:2] == ["lanzi", "lanz-web"], ids
+    web = next(p for p in j["providers"] if p["id"] == "lanz-web")
+    assert web["no_key"] is True and web["base_url"] == gateway.WEB_BASE_URL
+    assert web["models"] == [m[0] for m in gateway.WEB_PROVIDER["models"]]
+    assert all(not p.get("no_key") for p in j["providers"] if p["id"] != "lanz-web")
+
+
+def test_connect_web_template_uses_sso_and_writes_bridge_token(env):
+    from src.lanzi import gateway
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    _settings(env)
+    _web_health(env, ready=True)
+    token = _web_token_file(env.tmp)
+    r = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"})
+    j = r.get_json()
+    assert j["ok"] is True and j["name"] == "澜智网页版", j
+    e = _read(env.settings)["env"]
+    assert e["ANTHROPIC_BASE_URL"] == gateway.WEB_BASE_URL
+    assert e["ANTHROPIC_AUTH_TOKEN"] == token
+    assert e["ANTHROPIC_MODEL"] == "E-MiniMax-M4"
+    assert e["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "E-MiniMax-M4"
+    assert e["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "Lanz-Medium"
+    assert e["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "E-DeepSeek-V4.1(1214)"
+    assert e["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "512000"
+    p = _read(env.profiles)
+    assert p["active"] == "澜智网页版"
+    prof = p["profiles"][0]
+    assert prof["provider"] == "lanz-web"
+    from src.harness import model_table as mt
+    assert {m["id"] for m in mt.profile_models(prof)} == {m[0] for m in gateway.WEB_PROVIDER["models"]}
+    # 不调 /v1/messages 验证（免密钥：没有密钥可验）
+    assert not [c for c in env.net.calls if c["url"].endswith("/v1/messages")]
+
+
+def test_connect_web_template_refuses_when_not_logged_in_and_writes_nothing(env):
+    from src.lanzi import gateway
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    _settings(env)
+    before = env.settings.read_bytes()
+    _web_health(env, ready=False)
+    j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
+    assert j["ok"] is False and j["why"] == "not_ready" and "登录" in j["err"], j
+    assert _differs(before, env.settings.read_bytes()) is False
+    assert not env.profiles.exists()
+
+
+def test_connect_web_template_refuses_when_bridge_down(env):
+    from src.lanzi import gateway
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    _settings(env)
+    env.net.rules.clear()        # 桥接没起来：/health 请求抛 URLError
+    j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
+    assert j["ok"] is False and j["why"] == "not_ready" and "桥接" in j["err"], j
+    assert not env.profiles.exists()
+    # 桥接在跑但 session_ready=false：提示登录
+    _web_health(env, ready=True, running=False)
+    j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
+    assert j["ok"] is False and "就绪" in j["err"], j
+
+
+def test_web_template_absent_without_the_trimmed_domain(env):
+    _cap.reset()
+    j = env.client.get("/api/claude/providers").get_json()
+    assert not [p for p in j["providers"] if p["id"] == "lanz-web"]
+
+
+def test_connect_web_template_refuses_when_token_file_missing(env):
+    from src.lanzi import gateway
+    from src.app_state import DATA_DIR
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    _settings(env)
+    _web_health(env, ready=True)
+    # 令牌文件不在：不写占位令牌、不写 settings
+    try:
+        os.remove(os.path.join(DATA_DIR, gateway.WEB_TOKEN_FILE))
+    except OSError:
+        pass
+    j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
+    assert j["ok"] is False and j["why"] == "not_ready" and "令牌" in j["err"], j
+    assert not env.profiles.exists()
+
+
+def test_web_base_url_port_matches_bridge_default():
+    """向导模板的地址端口与桥接默认端口同一处事实（改一处会静默失配）。"""
+    from src.lanzi import gateway, webbridge
+    assert gateway.WEB_BASE_URL == "http://127.0.0.1:%d" % webbridge.DEFAULT_PORT

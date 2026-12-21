@@ -46,3 +46,32 @@ PROVIDER = {
     "models": (("Lanz-Auto", 256000), ("Lanz-Medium-V", 500000), ("Lanz-Flash", 256000)),
     "note": "本公司的模型网关（lanzi），用工号开通的那把密钥",
 }
+
+# 网页版 lanz-v3 的模型（用户拍板「我的 sso 已经登录了……这个网页是支持更多的
+# 模型，我希望做一个转发，让我的 API 方案能直接对接上这个网页中的外网模型」）。
+# 它不是网关：网页只认 SSO 会话 Cookie、协议是任务事件流，由本域的 webbridge 在
+# 127.0.0.1:17891 桥接成 Anthropic Messages 兼容端点——这个地址就是向导方案用的
+# base_url。免密钥（no_key）：connect 不要求粘贴密钥、不调 verify，改为要求 SSO
+# 已登录；模型显示名与窗口须与 webmodels.WEB_MODELS 一致（tests 钉着）。
+WEB_BASE_URL = "http://127.0.0.1:17891"
+# 桥接入口令牌落盘在数据目录的这个文件里（字段 WEB_TOKEN_KEY）。ai_providers 的
+# 向导连接时按这两个名字读走写进方案快照的 AUTH_TOKEN——两边同一份声明，别各写
+# 一份字面量。
+WEB_TOKEN_FILE = "lanz_web_bridge.json"
+WEB_TOKEN_KEY = "bridge_token"
+WEB_PROVIDER = {
+    "id": "lanz-web", "name": "澜智网页版", "was": (),
+    "base_url": WEB_BASE_URL,
+    "key_url": "", "no_key": True, "models_full": True,
+    "flagship": "E-MiniMax-M4", "mid": "Lanz-Medium", "fast": "E-DeepSeek-V4.1(1214)",
+    "haiku": "E-DeepSeek-V4.1(1214)",
+    "ctx": 512000,
+    "models": (("E-MiniMax-M4", 512000), ("E-Kimi-K3.1-Pro", 512000),
+               ("E-DeepSeek-V4.1(1214)", 256000), ("Lanz-Medium", 256000)),
+    "note": "澜智网页版 lanz-v3 的模型（E-MiniMax-M4、E-Kimi-K3.1-Pro、"
+            "E-DeepSeek-V4.1(1214)、Lanz-Medium），免密钥、用当前 SSO 登录态；"
+            "外网模型，请注意信息安全",
+}
+# 「连接 AI」向导的完整表：网关那一条（PROVIDER，用 BASE_URL）+ 网页版这条。
+# harness/ai_providers 经能力表取本模块后把 PROVIDERS 并入模板表。
+PROVIDERS = (WEB_PROVIDER,)

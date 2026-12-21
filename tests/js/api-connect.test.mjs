@@ -32,9 +32,13 @@ function fakeEl(name, extra = {}) {
   return e;
 }
 
+// 假 DOM 按真实结构接线：#aiwKeyRow 是挂载宿主（向导卡）的直接子元素，标签与输入行
+// 也是宿主下的根层节点；#aiwKey 在 .dd-row（#aiwKeyWrap）里。不能给每个元素配自造的
+// parentElement——否则「隐藏宿主整卡」的 bug 会被放行。
 function makeHost(list) {
   const els = {};
   const host = {
+    style: { display: '' },
     set innerHTML(_h) { /* 不解析：元素由 querySelector 惰性给 */ },
     querySelector(sel) {
       if (!els[sel]) {
@@ -45,6 +49,16 @@ function makeHost(list) {
       return els[sel];
     },
   };
+  // 真实结构：根层节点（#aiwKeyRow / #aiwKeyLbl / #aiwKeyWrap 等）的父元素是宿主；
+  // #aiwKey 的父元素是 .dd-row（#aiwKeyWrap），#aiwKeyWrap 的兄弟 label 是 #aiwKeyLbl
+  const rootEls = ['#aiwProvider', '#aiwNote', '#aiwKeyLbl', '#aiwKeyWrap', '#aiwKeyRow',
+    '#aiwGo', '#aiwState', '#aiwSkip', '#aiwSkipLink', '#aiwEye', '#aiwKey', '#aiwNow', '#aiwKeyLink'];
+  for (const s of rootEls) host.querySelector(s);
+  for (const s of rootEls) els[s].parentElement = host;
+  const row = els['#aiwKeyWrap'];
+  els['#aiwKey'].parentElement = row;
+  els['#aiwEye'].parentElement = row;
+  row.previousElementSibling = els['#aiwKeyLbl'];
   return { host, el: (s) => host.querySelector(s) };
 }
 
@@ -252,4 +266,70 @@ test('设置页把容器交给 onDone，用户已切走时不再重渲', () => {
   assert.ok(s.includes('onDone: (host) => {') && s.includes('if (host && host.isConnected === false) return;'),
     '连接是异步的：用户切到别的分区后不能被顶回来');
   assert.ok(s.includes("import { mountConnectWizard, nudgeIfNotConnected } from './api-connect.js';"));
+});
+
+// ---- 免密钥模板（网页版 lanz-v3 的模型）----
+
+const WEB_LIST = [
+  { id: 'lanz-web', name: '澜智网页版', no_key: true, flagship: 'E-MiniMax-M4',
+    fast: 'E-DeepSeek-V4.1(1214)', note: '免密钥，用当前 SSO 登录态', models: ['E-MiniMax-M4'] },
+  { id: 'deepseek', name: 'DeepSeek', flagship: 'deepseek-v4-pro', fast: 'deepseek-flash',
+    key_url: 'https://k.example' },
+];
+
+function webWizard() {
+  let d = deferred();
+  const { ctx, log } = boot({ fetchImpl: (u) => (u.endsWith('/providers')
+    ? Promise.resolve(resp(body({ providers: WEB_LIST, default: 'lanz-web' }))) : d.promise) });
+  const { host, el } = makeHost(WEB_LIST);
+  const p = ctx.mountConnectWizard(host, {});
+  return { ctx, log, host, el, next: () => { d = deferred(); }, get d() { return d; }, p };
+}
+
+test('免密钥模板：隐藏密钥框，不填密钥也能连接，请求体 key 为空且 verify=true', async () => {
+  const w = webWizard();
+  await w.p;
+  assert.equal(w.el('#aiwKey').style.display, 'none', '免密钥模板隐藏密钥输入');
+  assert.equal(w.el('#aiwEye').style.display, 'none', '眼睛按钮一起隐藏');
+  assert.equal(w.el('#aiwKeyWrap').style.display, 'none', '密钥所在行隐藏');
+  assert.equal(w.el('#aiwKeyLbl').style.display, 'none', '「API 密钥」标签隐藏');
+  assert.equal(w.el('#aiwKeyRow').style.display, 'none', '去获取链接隐藏');
+  assert.equal(w.host.style.display, '', '宿主（整张向导卡）绝不能被隐藏');
+  assert.equal(w.el('#aiwGo').disabled, false);
+  w.el('#aiwGo').onclick();
+  assert.equal(w.log.fetch.length, 2, '读表 1 次 + 提交 1 次');
+  const sent = JSON.parse(w.log.fetch[1].init.body);
+  assert.equal(sent.id, 'lanz-web');
+  assert.equal(sent.key, '', '免密钥模板不带密钥');
+  assert.equal(sent.verify, true);
+  assert.ok(w.el('#aiwState').textContent.includes('SSO'), w.el('#aiwState').textContent);
+  w.d.res(resp({ ok: true, name: '澜智网页版', verified: true }));
+  await wait();
+  assert.ok(w.el('#aiwState').textContent.startsWith('已连接到「澜智网页版」'), w.el('#aiwState').textContent);
+});
+
+test('免密钥模板：没登录被拒时如实显示后端原因，不给「跳过验证」', async () => {
+  const w = webWizard();
+  await w.p;
+  w.el('#aiwGo').onclick();
+  w.d.res(resp({ ok: false, why: 'not_ready', err: '还没有登录海康 SSO（或会话已过期）' }));
+  await wait();
+  assert.equal(w.el('#aiwState').textContent, '还没有登录海康 SSO（或会话已过期）');
+  assert.equal(w.el('#aiwSkip').style.display, 'none');
+});
+
+test('切回要密钥的模板：密钥框恢复显示，空密钥又会被拦', async () => {
+  const w = webWizard();
+  await w.p;
+  const sel = w.el('#aiwProvider');
+  sel.value = 'deepseek';
+  sel.onchange();
+  assert.equal(w.el('#aiwKey').style.display, '', '要密钥的模板恢复密钥输入');
+  assert.equal(w.el('#aiwEye').style.display, '');
+  assert.equal(w.el('#aiwKeyWrap').style.display, '', '密钥行恢复');
+  assert.equal(w.el('#aiwKeyLbl').style.display, '', '密钥标签恢复');
+  assert.equal(w.host.style.display, '', '宿主始终可见');
+  w.el('#aiwGo').onclick();
+  assert.equal(w.log.fetch.length, 1, '空密钥不发请求');
+  assert.equal(w.el('#aiwState').textContent, '请先粘贴密钥');
 });

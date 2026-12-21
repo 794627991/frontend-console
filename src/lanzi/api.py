@@ -11,7 +11,10 @@ proxy.py / server.py / tray.py 只从这里取东西，不直接碰内部模块�
   - 操作：登录/登出/刷新/强制重登/自动刷新/自动重登
   - 模型负载查询（只读缓存，绝不自己登录）
 """
+import json
 import logging
+import os
+import secrets
 import threading
 import time
 
@@ -97,6 +100,8 @@ def ensure_worker():
         if cred:
             w.submit_credentials(cred["username"], cred["password"])
         _quota = w
+    if os.environ.get("FC_APP_BOOT") == "1":
+        ensure_web_bridge()
     return _quota
 
 
@@ -183,11 +188,136 @@ def shutdown():
     global _quota
     w = _quota
     _quota = None
+    try:
+        stop_web_bridge()
+    except Exception:
+        pass
     if w is not None:
         try:
             w.stop()
         except Exception:
             pass
+
+
+# ---- lanz-v3 网页模型桥接 ----------------------------------------------
+# 本机 loopback 上的 Anthropic Messages 兼容端点（webbridge.WebBridge），方案经它
+# 用 lanz-v3 网页里的外网模型。会话复用额度 worker 的那一个 LanzClient——同一
+# SSO 账号绝不另开会话（会互踢）。桥接和 worker 的生死绑在一起：worker 没起
+# （没凭据）、或登录态掉了，隧道照样在，请求进来按 401 如实提示先登录。
+# 入口令牌持久化在数据目录 lanz_web_bridge.json（字段 bridge_token）：方案快照的
+# AUTH_TOKEN 写的就是它（向导建方案时读走），桥接重启后不变、会话不用跟着换。
+_web_bridge = None
+_web_bridge_lock = threading.Lock()
+
+
+def _bridge_cookie():
+    w = _quota
+    if w is None:
+        return ""
+    try:
+        return w.cookie_header() or ""
+    except Exception:
+        return ""
+
+
+def _bridge_token_file():
+    from src import app_state as _st
+    from src.lanzi import gateway
+    return os.path.join(_st.DATA_DIR, gateway.WEB_TOKEN_FILE)
+
+
+def load_web_bridge_token():
+    """桥接入口令牌（读盘，没有就生成一份写回）；读不出来用进程内随机的一份。"""
+    from src.lanzi import gateway
+    p = _bridge_token_file()
+    tok = ""
+    try:
+        with open(p, encoding="utf-8") as f:
+            tok = str((json.load(f) or {}).get(gateway.WEB_TOKEN_KEY) or "")
+    except (ValueError, OSError):
+        tok = ""
+    if len(tok) >= 32 and tok.isalnum():
+        return tok
+    tok = secrets.token_hex(24)
+    try:
+        import src.app_state as _st
+        tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({gateway.WEB_TOKEN_KEY: tok}, f)
+        _st.replace_retry(tmp, p)
+    except Exception as e:
+        log.warning("桥接令牌没能写入 %s（本次进程内有效）: %s", p, e)
+    return tok
+
+
+def ensure_web_bridge():
+    """起网页模型桥接（幂等，失败只记日志返回 None 不抛）：
+    真应用启动（FC_APP_BOOT=1）由 boot 钩子与 ensure_worker 两路触发；
+    测试/临时实例不会走到这里。"""
+    global _web_bridge
+    from src.lanzi import webbridge
+    with _web_bridge_lock:
+        if _web_bridge is not None and _web_bridge.running:
+            return _web_bridge
+        b = webbridge.WebBridge(_bridge_cookie, token=load_web_bridge_token())
+        try:
+            ok = b.start()
+        except Exception as e:
+            log.warning("网页模型桥接启动异常：%s", e)
+            return None
+        _web_bridge = b
+        if not ok:
+            log.warning("网页模型桥接启动失败：%s", b.status().get("start_error"))
+        return b
+
+
+def web_bridge():
+    """当前桥接实例（可能为 None；不懒建——读路径只读不建）。"""
+    return _web_bridge
+
+
+def stop_web_bridge():
+    global _web_bridge
+    with _web_bridge_lock:
+        b, _web_bridge = _web_bridge, None
+    if b is not None:
+        try:
+            b.stop()
+        except Exception:
+            pass
+
+
+def web_bridge_status():
+    """桥接状态（给 /api/lanzi/status 与 connect 校验用）：不创建服务。"""
+    b = _web_bridge
+    if b is None:
+        return {"running": False, "base_url": "", "port": 0}
+    try:
+        return b.status()
+    except Exception as e:
+        return {"running": False, "base_url": "", "port": 0, "last_error": str(e)}
+
+
+def _web_bridge_boot():
+    """启动后置钩子（worker 进程 / 单进程 FC_APP_BOOT=1，同机器人自恢复的门）：
+    网页模型桥接常驻监听——端口不依赖有没有 SSO 凭据，界面上的「连接 AI」与
+    方案路由随时能找到它。门在函数里自己判，测试/临时实例不起。"""
+    if not os.environ.get("CLAUDE_WORKER_PORT") and \
+            not (os.environ.get("CLAUDE_INLINE") == "1"
+                 and os.environ.get("FC_APP_BOOT") == "1"):
+        return
+    try:
+        ensure_web_bridge()
+    except Exception as e:
+        log.warning("网页模型桥接启动异常：%s", e)
+
+
+def _register_boot_hook():
+    from src.core import registry as _reg
+    _reg.register_boot_hook("lanzi-web-bridge", _web_bridge_boot, delay=1.5)
+
+
+_register_boot_hook()
 
 
 # ---- 模型负载 -------------------------------------------------------
@@ -257,6 +387,11 @@ def status_payload():
     except Exception:
         pass   # 负载异常不拖死 status（面板命脉）
     data["upstream_host"] = state.current_upstream_host()
+    try:
+        data["web_bridge"] = web_bridge_status()
+        data["web_bridge_ready"] = bool(_bridge_cookie())
+    except Exception:
+        pass
     return data
 
 
