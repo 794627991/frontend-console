@@ -6,7 +6,8 @@
 bg ACK 不落终态/notify 权威终态/前台 result 终态/cancel 正则→interrupted/
 lost 映射（证据不足不装 done）/SendMessage 轮次归链+desc 更新/跨会话纯
 续派/wrapper 幻影缺席（无 dispatch 的 task_id 永不成条目）/pending 窗口/
-尾探 mid_flight vs 终局/集合进 collect_main_facts 的磁盘形态集成。
+尾探 mid_flight vs 终局/集合进 collect_main_facts 的磁盘形态集成/本代判据与
+前代派发的确定性死证（分诊函数 _end_unproven 可直接调，带变异对照）。
 """
 import json
 import os
@@ -587,20 +588,104 @@ def test_cur_gen_uses_gen_with_lastactive():
     a = project(f, liveness=lv,
                 child_states={"exp_cg_0001": stale})["agents"]["exp_cg_0001"]
     ok("续派到本代按本代豁免", a["status"] == "running", a)
-    # 变异对照：_cur_gen 回退成只比 t0 → 同一输入被判 interrupted
-    # （对实现字面做替换：实现改名/换行会触发「变异未生效」而红，这是有意的脆弱性——
-    #  宁可测试红也不要变异静默失效）
+    # 变异对照：_cur_gen 回退成只比 t0 → 同一输入被判 interrupted。直接调分诊函数、
+    # 给它 project 走到 ENDED 4 时会给的输入（对实现字面做替换：实现改名会触发「变异未生效」
+    # 而红，这是有意的脆弱性——宁可测试红也不要变异静默失效）
+    from src.harness import subagent_projection as SP
+    ent = {"status": "running", "bg": True, "t0": _ts_ms("2026-10-19T08:00:00Z"),
+           "lastActive": _ts_ms("2026-10-19T09:30:00Z")}
+    gen = SP._is_cur_gen(ent, proc_start)
+    ok("前提：续派晚于进程启动算本代", gen is True, gen)
+    ended = SP._end_unproven(ent, "exp_cg_0001", stale, False, True, True, False,
+                             proc_start, gen, now)
+    ok("本代后台静默不判死", ended is False and ent["status"] == "running", ent)
+    mut = _mutant_end_unproven(
+        "_cur_gen = bool(proc_alive and proc_start and gen)",
+        "_cur_gen = bool(proc_alive and proc_start and "
+        "int(ent.get(\"t0\") or 0) >= proc_start)")
+    ent_m = dict(ent)
+    ended_m = mut(ent_m, "exp_cg_0001", stale, False, True, True, False,
+                  proc_start, gen, now)
+    ok("变异对照：旧式_cur_gen判死", ended_m is True
+       and ent_m["status"] == "interrupted", ent_m)
+
+
+def _mutant_end_unproven(src_from, src_to):
+    """把 _end_unproven 的源码改一处后单独编译出来（变异对照）；没命中就红。"""
     import inspect
     from src.harness import subagent_projection as SP
-    src_mut = inspect.getsource(SP.project).replace(
-        "_cur_gen = bool(proc_alive and proc_start and _gen)",
-        "_cur_gen = bool(proc_alive and proc_start and int(ent.get(\"t0\") or 0) >= proc_start)")
-    assert src_mut != inspect.getsource(SP.project), "变异未生效"
+    origin = inspect.getsource(SP._end_unproven)
+    src_mut = origin.replace(src_from, src_to)
+    assert src_mut != origin, "变异未生效"
     ns = {}
     exec(compile(src_mut, "<mut>", "exec"), {**SP.__dict__}, ns)
-    am = ns["project"](f, liveness=lv,
-                       child_states={"exp_cg_0001": stale})["agents"]["exp_cg_0001"]
-    ok("变异对照：旧式_cur_gen判死", am["status"] == "interrupted", am)
+    return ns["_end_unproven"]
+
+
+def test_prev_gen_foreground_in_flight_is_dead():
+    """前代派发、回执没到、转写刚写过、进程活且回合忙——判 interrupted+死证，不保持 running。
+
+    用户实锤「已停止的、明显执行失败的，也被计算了点击并且打开了」：前台子代理运行中点了
+    停止（或进程崩溃、切模型），紧接着发下一句——下一句还在跑的这段时间里，旧子代理随旧
+    进程死了，但进程活、回合忙、又没有它的 tool_result（前台子代理运行期间主链本就没有），
+    以前落进「派发在途」保持 running，胶囊把它算进执行中。前代派发是确定性死证：它随派它
+    的那个进程死了，这个进程里没人把它起回来。对照组：本代在途（进程启动早于派发）照旧
+    running；进程死、回合空闲、静默超阈各自照旧判死。"""
+    from src.harness import subagent_projection as SP
+    ts0 = "2026-10-19T08:00:00Z"
+    t0 = _ts_ms(ts0)
+    now = t0 + 60 * 1000
+    aid = "exp_p1_0001"
+
+    def _mid(last_ago_ms):
+        return {"terminal": False, "status": "", "summary": "", "endedAt": 0,
+                "lastActive": now - last_ago_ms}
+
+    def _run(bg, last_ago, fresh, alive, start_off, busy):
+        inp = {"subagent_type": "reviewer", "description": "前代"}
+        if bg:
+            inp["run_in_background"] = True
+        lines = [asst("tP1", "Task", inp, ts=ts0)]
+        lv = dict(LV, proc_alive=alive, busy=busy, now_ms=now,
+                  proc_started_ms=t0 + start_off,
+                  child_fresh={aid: True} if fresh else {})
+        return project(collect_main_facts(lines), liveness=lv,
+                       child_states={aid: _mid(last_ago)},
+                       external_links={"tP1": aid})["agents"][aid]
+
+    a = _run(False, 10000, True, True, 30000, True)
+    ok("前代前台·回执未到·转写新鲜·进程活·回合忙 → interrupted+死证",
+       a["status"] == "interrupted" and a.get("deadEvi") is True
+       and a.get("lost") is True, a)
+    ok("前代死证的落定时刻取派发时刻", a.get("doneAt") == t0, a)
+    e = _run(True, 10000, True, True, 30000, True)
+    ok("前代后台·回执未到·转写新鲜·回合忙 → interrupted+死证",
+       e["status"] == "interrupted" and e.get("deadEvi") is True, e)
+    c = _run(False, 10000, True, True, -30000, True)
+    ok("对照·本代在途（进程早于派发启动）保持 running",
+       c["status"] == "running" and "deadEvi" not in c, c)
+    b = _run(False, 10000, True, True, 30000, False)
+    ok("对照·前代前台·回合空闲 → interrupted", b["status"] == "interrupted", b)
+    d = _run(False, 660000, False, True, 30000, True)
+    ok("对照·前代前台·静默超阈 → interrupted", d["status"] == "interrupted", d)
+    g = _run(False, 10000, True, False, 30000, True)
+    ok("对照·进程死 → interrupted", g["status"] == "interrupted", g)
+    # 分诊函数直接调：输入同「前代前台在途」，返回落了终态
+    ent = {"status": "running", "t0": t0, "lastActive": t0, "tids": ["tP1"]}
+    start = t0 + 30000
+    ended = SP._end_unproven(ent, aid, _mid(10000), True, False, True, True,
+                             start, SP._is_cur_gen(ent, start), now)
+    ok("分诊函数：前代在途落终态", ended is True and ent["status"] == "interrupted"
+       and ent.get("deadEvi") is True and ent.get("doneAt") == t0, ent)
+    # 变异对照：去掉前代死证那一条，同一输入就滑回「派发在途」保持 running——
+    # 证明上面的 interrupted 确实是这一条认出来的，不是别的链路凑巧
+    mut = _mutant_end_unproven(
+        "    if proc_start and not gen:\n        return _dead(ent[\"lastActive\"])\n", "")
+    ent_m = {"status": "running", "t0": t0, "lastActive": t0, "tids": ["tP1"]}
+    ended_m = mut(ent_m, aid, _mid(10000), True, False, True, True,
+                  start, SP._is_cur_gen(ent_m, start), now)
+    ok("变异对照：去掉前代死证就停在 running",
+       ended_m is False and ent_m["status"] == "running", ent_m)
 
 
 def test_running3_requires_gen():
@@ -659,6 +744,7 @@ if __name__ == "__main__":
     test_api_error_synthetic_tail_is_err_not_done()
     test_proc_started_gen_boundary()
     test_cur_gen_uses_gen_with_lastactive()
+    test_prev_gen_foreground_in_flight_is_dead()
     test_running3_requires_gen()
     print("========================================================")
     print("projection tests: %d PASS" % _PASS)

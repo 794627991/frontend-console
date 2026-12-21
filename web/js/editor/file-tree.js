@@ -59,11 +59,12 @@ function _treeInlineDirInput() {
       const v = input.value.trim().replace(/^["']|["']$/g, "");
       if (v) addTreeRoot(v);
     }
+    _tvPaint();
   };
   input.addEventListener("keydown", (e) => {
     e.stopPropagation();
     if (e.key === "Enter" && !e.isComposing) finish(true);
-    else if (e.key === "Escape") finish(false);
+    else if (e.key === "Escape" && !e.isComposing) finish(false);
   });
   input.addEventListener("blur", () => finish(true));
 }
@@ -256,7 +257,7 @@ function _tvBump() {
 }
 function treeDecoRefresh() {
   _tvDecosCalc();
-  _tvBump();
+  _tvPaint();
 }
 function treeInvalidate(dirPath) {
   const p = String(dirPath || "");
@@ -380,12 +381,11 @@ function _tvPaint() {
 let _tvLastWin = { from: -1, to: -1, sig: "", total: 0 };
 function TreeRows({ total }) {
   const host = $("treeRoots");
-  const [, force] = useState(0);
   useLayoutEffect(() => {
     if (!host) return;
     let ro = null;
     try {
-      ro = new ResizeObserver(() => force((n) => n + 1));
+      ro = new ResizeObserver(_tvPaint);
       ro.observe(host);
     } catch (_) {
     }
@@ -507,7 +507,7 @@ function InlineInputBox({ spec }) {
         if (e.key === "Enter" && !(e.nativeEvent && e.nativeEvent.isComposing)) {
           e.preventDefault();
           finish(true);
-        } else if (e.key === "Escape") {
+        } else if (e.key === "Escape" && !(e.nativeEvent && e.nativeEvent.isComposing)) {
           e.preventDefault();
           finish(false);
         }

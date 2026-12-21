@@ -13,12 +13,11 @@ Lanz-Medium）。
 
 安全收口（同 server.py / worker_app.py 的口径）：
   · Host 必须 127.0.0.1[:port] / localhost[:port] / [::1][:port]（拦 DNS rebinding）；
-  · 写方法（POST/DELETE…）带 Origin 头时必须同源；
+  · 写方法（POST/DELETE…）带 Origin 头时必须与监听端口同源（scheme 得是 http）；
   · 除 /health 外所有请求必须带入口令牌——本服务用的是用户的 SSO 会话，没有令牌
-    的本机任意网页不能借道消耗账号额度。令牌是本进程启动时随机生成的
-    `bridge_token`：经 `Authorization: Bearer <令牌>` 或 `x-bridge-token` 头校验。
-    重试代理按方案路由时把方案密钥（占位令牌）换下、注入真实令牌；直连时方案
-    密钥本身就是这把令牌。
+    的本机任意网页不能借道消耗账号额度。令牌是数据目录落盘的桥接令牌
+    （gateway.WEB_TOKEN_FILE），方案的密钥就是它；经 `Authorization: Bearer <令牌>`
+    或 `x-bridge-token` 头校验。
 
 路由：
   GET  /v1/models          网页模型清单（OpenAI 兼容形状，给「获取模型」探测）
@@ -26,30 +25,90 @@ Lanz-Medium）。
   POST /v1/messages/count_tokens  粗略估算（不调上游）
   GET  /health             存活与会话有无（唯一免令牌：只回 ok/running/session_ready）
 
-流式说明：不带工具的请求正文边收边发（text_delta 一到就转 Anthropic 增量）；
-带工具的请求要等整轮结束做拒答判定、解析 <tool_call> 文本块，正文缓冲到
-任务结束才下发（首包延迟 = 整轮生成时间；服务端任务创建成功之后才发
-message_start 与 SSE 响应头保活）。任务创建失败（未登录 401 / 上游错误 502 /
-内部错误 500）一律回标准 JSON 错误，不论是否带工具、是否流式。
+流式说明：正文边收边发（text_delta 一到就转 Anthropic 增量），带不带工具一样；
+带工具时 <tool_call> 块解析出一条就立刻转成 tool_use 块。带工具的短正文
+（≤ REFUSAL_MAX_CHARS）先攒着，以便判出拒答时在同一 lanz 会话追问纠正；超长
+或出现工具块即转入实时下发（短回答首包延迟仍等于整轮生成时间，长回答首包在
+头几秒）。攒稿期间客户端收不到任何字节，另起线程定期写一行 SSE 注释探活，
+写失败即停——否则这段时间断开无从感知，还会照常发起追问。
+任务创建失败（未登录 401 / 上游可重试错误 502 / 业务性失败 4xx / 内部错误 500）
+不论是否带工具、是否流式都回标准 JSON 错误；创建成功之后才发 message_start 与
+SSE 响应头，之后的失败以 error 事件收尾。
 """
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 
 from src.lanzi import webmodels as wm
 from src.lanzi import webprompt as wp
 
 log = logging.getLogger("claude_proxy")
 
+
+class _AuditLog:
+    """桥接关键决策的落盘日志：每轮请求的形状与结果、拒答判定、追问的成败与回落原因。
+
+    根 logger 的文件处理器只收 ERROR，拒答与追问全是 info / warning——不落盘的话，
+    「模型罢工、追问没拉回来」这类问题事后无从知道卡在哪一步（续发创建失败？又一条
+    拒答？）。只记元数据与拒答的开头几个字，不记 prompt 与回复正文（那是用户的代码
+    与对话）。路径由创建方注入；不给或写不进去就静默，日志永远不许影响桥接。"""
+
+    MAX_BYTES = 2 * 1024 * 1024
+
+    def __init__(self, path):
+        self._lock = threading.Lock()
+        self._handler = None
+        if not path:
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            h = RotatingFileHandler(path, maxBytes=self.MAX_BYTES, backupCount=2,
+                                    encoding="utf-8")
+            h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+            self._handler = h
+        except Exception:
+            self._handler = None
+
+    def __call__(self, event, **fields):
+        h = self._handler
+        if h is None:
+            return
+        try:
+            with self._lock:
+                h.emit(logging.LogRecord(
+                    "lanz.webbridge.audit", logging.INFO, "", 0,
+                    json.dumps({"event": event, **fields}, ensure_ascii=False), (), None))
+        except Exception:
+            pass
+
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 17891
 MAX_BODY_BYTES = 64 * 1024 * 1024
-_LOCAL_HOST_RE = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$", re.I)
+# 攒稿期间的探活间隔：比客户端与重试代理的空闲超时短得多即可，不必频繁
+KEEPALIVE_SECS = 15
+# 拒绝请求后排空请求体的时限：正常客户端的请求体早就在缓冲区里，一次就读完
+DRAIN_TIMEOUT_SECS = 2
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+
+
+def _split_local_host(value):
+    """Host 头是不是本机的三种写法之一（可带端口）→ (主机名小写, 端口字符串或 None)；不是返回 None。
+    按 str.lower() 比对、不用忽略大小写的正则：Python 正则的 re.I 是全折叠，localhoſt（长 s）
+    也匹配得上 localhost。"""
+    m = re.match(r"^(\[[^\]]*\]|[^:]+)(?::(\d+))?$", str(value or "").strip())
+    if not m:
+        return None
+    host = m.group(1).lower()
+    if host not in _LOCAL_HOSTS:
+        return None
+    return host, m.group(2)
 
 
 def _err_payload(status, message, etype="api_error"):
@@ -58,6 +117,15 @@ def _err_payload(status, message, etype="api_error"):
 
 def _auth_error(message):
     return _err_payload(401, message, "authentication_error")
+
+
+def _err_status(e):
+    """WebError → 回给请求方的 HTTP 状态：可重试的 502；lanz 回的 4xx 照原样
+    （业务性失败重试没用，重试代理只对 429 / 5xx 重试）；其余 500。"""
+    if e.retryable:
+        return 502
+    st = int(getattr(e, "status", 0) or 0)
+    return st if 400 <= st < 500 else 500
 
 
 class _Usage:
@@ -94,11 +162,168 @@ def _flatten_tool_calls(content, tool_calls):
     return "\n".join(p for p in parts if p)
 
 
+class _LiveStream:
+    """流式应答的事件发射器（Anthropic SSE 事件序）。
+
+    · 文本块实时下发；tools_on=True 时短正文（≤ REFUSAL_MAX_CHARS）先攒着，以便
+      整轮判出拒答时丢弃并在同一会话追问；超长或出现工具块即转入实时下发。
+    · 工具块在解析器吐出调用时立即发（start → input_json_delta → stop），发之前
+      关闭已打开的文本块；tools_on=False（tool_choice=none）时把调用还原成正文
+      delta 发进文本块，不产出 tool_use。
+    · 工具块之后只剩空白（模型习惯性收个尾换行）不单独成块：先扣着，等非空白
+      来了再一起发，收尾时丢弃。
+    · stop 置位之后一个字节都不再写：客户端断开（写失败）或宿主作废都走这里。
+    """
+
+    def __init__(self, sse, tools_on):
+        self.sse = sse
+        self.tools_on = bool(tools_on)
+        self.stop = False
+        self.index = 0
+        self.text_open = False
+        self.text_any = False
+        self.pending = []
+        self.pending_len = 0
+        self.buffering = bool(tools_on)
+        self.emitted_any = False
+        self.after_tool = False
+        self.ws_held = ""
+        # 写流的互斥：事件在处理请求的线程里写，攒稿期间的探活在另一条线程里写，写的是同一个
+        # socket——两路各写各的，探活那行注释可能插进一个事件的字节中间，客户端解析出坏事件
+        self._wlock = threading.Lock()
+
+    def event(self, etype, obj):
+        with self._wlock:
+            if self.stop:
+                return
+            try:
+                self.sse.event(etype, obj)
+            except Exception:
+                self.stop = True
+
+    def start(self, model):
+        self.event("message_start", {
+            "type": "message_start",
+            "message": {"id": "msg_" + secrets.token_hex(12), "type": "message",
+                        "role": "assistant", "model": model, "content": [],
+                        "stop_reason": None, "stop_sequence": None,
+                        "usage": {"input_tokens": 0, "output_tokens": 0}}})
+
+    def _open_text(self):
+        if not self.text_open:
+            self.text_open = True
+            self.event("content_block_start", {
+                "type": "content_block_start", "index": self.index,
+                "content_block": {"type": "text", "text": ""}})
+
+    def _close_text(self):
+        if self.text_open:
+            self.text_open = False
+            self.event("content_block_stop", {"type": "content_block_stop",
+                                             "index": self.index})
+            self.index += 1
+
+    def _emit_text(self, delta):
+        if not delta:
+            return
+        if self.after_tool:
+            if not delta.strip():
+                self.ws_held += delta
+                return
+            delta, self.ws_held, self.after_tool = self.ws_held + delta, "", False
+        self.text_any = True
+        self.emitted_any = True
+        self._open_text()
+        self.event("content_block_delta", {
+            "type": "content_block_delta", "index": self.index,
+            "delta": {"type": "text_delta", "text": delta}})
+
+    def flush(self):
+        if self.buffering:
+            self.buffering = False
+            if self.pending:
+                self._emit_text("".join(self.pending))
+            self.pending, self.pending_len = [], 0
+
+    def on_text(self, delta):
+        if not delta:
+            return
+        if self.buffering:
+            self.pending.append(delta)
+            self.pending_len += len(delta)
+            if self.pending_len > wp.REFUSAL_MAX_CHARS:
+                self.flush()
+            return
+        self._emit_text(delta)
+
+    def on_tool_call(self, call):
+        if not self.tools_on:
+            extra = _flatten_tool_calls("", [call])
+            if extra:
+                self._emit_text(("\n" if self.text_any else "") + extra)
+            return
+        self.flush()
+        self._close_text()
+        self.emitted_any = True
+        self.event("content_block_start", {
+            "type": "content_block_start", "index": self.index,
+            "content_block": {"type": "tool_use", "id": call["id"],
+                              "name": call["name"], "input": {}}})
+        self.event("content_block_delta", {
+            "type": "content_block_delta", "index": self.index,
+            "delta": {"type": "input_json_delta",
+                      "partial_json": call["arguments"] or "{}"}})
+        self.event("content_block_stop", {"type": "content_block_stop",
+                                         "index": self.index})
+        self.index += 1
+        self.after_tool, self.ws_held = True, ""
+
+    def keepalive(self):
+        """攒稿期间写一行 SSE 注释探活（见模块说明）；写失败即置 stop。
+        没有 comment 的 writer（测试桩）就不写。"""
+        comment = getattr(self.sse, "comment", None)
+        if comment is None:
+            return
+        with self._wlock:
+            if self.stop:
+                return
+            try:
+                comment()
+            except Exception:
+                self.stop = True
+
+    def discard_pending(self):
+        self.pending, self.pending_len = [], 0
+
+    def finish(self, has_tool_calls, usage):
+        """收尾：flush 剩余缓冲 → 关闭文本块 → message_delta → message_stop。"""
+        self.flush()
+        self._close_text()
+        self.event("message_delta", {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use" if (self.tools_on and has_tool_calls)
+                      else "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": usage.output_tokens,
+                      "input_tokens": usage.input_tokens}})
+        self.event("message_stop", {"type": "message_stop"})
+        self.close()
+
+    def fail(self, message, etype="api_error"):
+        self.event("error", {"type": "error", "error": {"type": etype, "message": message}})
+        self.close()
+
+    def close(self):
+        try:
+            self.sse.close()
+        except Exception:
+            pass
+
+
 class WebBridge:
     """lanz-v3 → Anthropic Messages 桥接服务（只监听本机 loopback）。"""
 
     def __init__(self, get_cookie, host=DEFAULT_HOST, port=DEFAULT_PORT,
-                 opener_factory=None, token=None):
+                 opener_factory=None, token=None, audit_path=None):
         self._get_cookie = get_cookie
         self._host = host
         self._port = port
@@ -110,6 +335,7 @@ class WebBridge:
         self.token = str(token or secrets.token_urlsafe(32))
         self._state = {"started_at": None, "requests": 0, "last_model": None,
                        "last_error": None, "start_error": None}
+        self._audit = _AuditLog(audit_path)
 
     # ---- 生命周期 ----
     @property
@@ -213,26 +439,25 @@ class WebBridge:
                                  system=body.get("system"))
         stream = body.get("stream") is True
         self._note_request(disp_name)
+        self._audit("request", model=disp_name, stream=stream, tools=tools_on,
+                    messages=len(messages), prompt_chars=len(prompt))
 
-        if stream and not tools_on:
-            # 不带工具的流式请求：正文边收边发（真正流式，不等整个任务结束）。
+        if stream:
+            # 流式请求（带不带工具）：正文边收边发；带工具时 <tool_call> 块解析出
+            # 一条就立刻转成 tool_use 块。短正文先攒着以保留拒答追问能力。
             return self._stream_live(send_json, send_sse, cookie, upstream,
-                                     model_req or disp_name, prompt,
+                                     model_req or disp_name, prompt, tools_on,
                                      body.get("reasoning_mode"))
 
-        # 带工具（或非流式）：整轮跑完才能判定拒答、解析 <tool_call>；流式时任务
-        # 创建成功后立即发 message_start 保活（正文到最后一次性下发）。
-        return self._buffered(send_json, send_sse, stream, cookie, upstream,
-                              model_req or disp_name, prompt, tools_on,
-                              body.get("reasoning_mode"))
+        # 非流式：整轮跑完（含拒答追问、<tool_call> 解析）再一次性回 JSON。
+        return self._buffered(send_json, cookie, upstream, model_req or disp_name,
+                              prompt, tools_on, body.get("reasoning_mode"))
 
-    def _buffered(self, send_json, send_sse, stream, cookie, upstream, model, prompt,
+    def _buffered(self, send_json, cookie, upstream, model, prompt,
                   tools_on, reasoning_mode=None):
-        """带工具或非流式：整轮跑完再下发。流式时先建任务——创建失败（未登录 /
-        上游错误 / 内部错误）回标准 JSON 错误（状态码与不带工具一致），成功后才发
-        SSE 响应头与 message_start 保活，正文等任务结束一次性下发。"""
+        """非流式路径：整轮跑完（含拒答追问）再一次性回 JSON。创建任务失败
+        （未登录 401 / 上游错误 502 / 内部错误 500）回标准 JSON 错误。"""
         opener = self._opener_factory()
-        sse = None
         try:
             task = wm.create_task(opener, cookie, prompt, upstream,
                                   reasoning_mode=reasoning_mode)
@@ -241,52 +466,63 @@ class WebBridge:
             return send_json(*_auth_error(str(e)))
         except wm.WebError as e:
             self._note_error(str(e))
-            return send_json(*_err_payload(
-                502 if e.retryable else 500, str(e), "api_error"))
+            return send_json(*_err_payload(_err_status(e), str(e), "api_error"))
         except Exception as e:
             log.exception("Lanz 网页模型桥接创建任务异常")
             self._note_error(str(e))
             return send_json(*_err_payload(500, "桥接内部错误：%s" % e))
         conv_id = task.get("conversation_id")
-        if stream:
-            try:
-                sse = send_sse()
-                self._write_message_start(sse, model, {"input_tokens": 0,
-                                                        "output_tokens": 0})
-            except Exception as e:
-                self._note_error("客户端已断开：%s" % e)
-                if conv_id:
-                    wm.delete_conversation(opener, cookie, conv_id)
-                return None
         usage = _Usage()
         result = {"content": "", "tool_calls": [], "malformed": 0}
+        extra_conv = None      # 追问走了「新建任务」兜底时那个任务的会话，收尾一并删
         err = ""
+        stage = "first"        # 流在读第几轮（first / retry / done）：中途出错时审计据此补一条，事后看得出断在哪一轮
+        why = ""
         try:
             try:
                 content, calls, malformed, u, err = self._consume(
                     opener, cookie, upstream, task, prompt, tools_on, reasoning_mode,
                     conv_id)
+                stage = "done"
                 usage.merge(u)
-                if (tools_on and not err and not calls and wp.is_refusal_text(content)
-                        and conv_id):
-                    log.info("Lanz 网页模型检测到拒答，在同一会话内自动追问纠正")
-                    try:
-                        t2 = wm.create_task(opener, cookie, wp.REFUSAL_RETRY_QUERY, upstream,
-                                            conversation_id=conv_id,
-                                            reasoning_mode=reasoning_mode)
+                self._audit("turn", model=model, prompt_chars=len(prompt), tools=tools_on,
+                            tool_calls=len(calls), malformed=malformed,
+                            content_chars=len(content), err=err or None,
+                            input_tokens=usage.input_tokens,
+                            output_tokens=usage.output_tokens)
+                why = self._retry_reason(
+                    {"content": content, "tool_calls": calls, "malformed": malformed},
+                    None, tools_on, bool(err))
+                if why and conv_id:
+                    query = (wp.FORMAT_RETRY_QUERY if why == "format"
+                             else wp.REFUSAL_RETRY_QUERY)
+                    self._audit("retry_begin", why=why, excerpt=content.strip()[:120])
+                    t2, cerr = self._create_retry_task(
+                        opener, cookie, upstream, conv_id, reasoning_mode, query, prompt)
+                    if not t2:
+                        self._audit("retry_create_failed", why=why, err=cerr)
+                        if cerr.startswith("auth:"):
+                            err = cerr     # 追问时会话失效：按鉴权失败回，不回落成第一轮的拒答正文
+                    else:
+                        if t2.get("fresh"):
+                            extra_conv = t2.get("conversation_id")
+                        stage = "retry"
                         c2, calls2, mal2, u2, err2 = self._consume(
-                            opener, cookie, upstream, t2, wp.REFUSAL_RETRY_QUERY, tools_on,
+                            opener, cookie, upstream, t2, query, tools_on,
                             reasoning_mode, conv_id)
+                        stage = "done"
                         usage.merge(u2)
                         usable = (not err2 and (calls2
                                                 or (c2.strip() and not wp.is_refusal_text(c2))))
+                        self._audit("retry_result", why=why, fresh=bool(t2.get("fresh")),
+                                    tool_calls=len(calls2), content_chars=len(c2),
+                                    err=err2 or None, usable=usable)
                         if usable:
                             content, calls, malformed, err = c2, calls2, mal2, err2
                         else:
-                            log.warning("Lanz 网页模型拒答追问未得到可用结果，保留原始回复")
-                    except wm.WebError as e:
-                        # 追问失败（上游抖动 / 会话过期）不丢第一轮已拿到的回复
-                        log.warning("Lanz 网页模型拒答追问失败，保留原始回复：%s", e)
+                            # 回落成第一轮的回复：事件名与字段同流式路径，事后两条路径对着看
+                            self._audit("retry_fallback", why=why,
+                                        reason=err2 or "又是一条拒答")
                 result = {"content": content, "tool_calls": calls,
                           "malformed": malformed}
             except wm.WebAuthError as e:
@@ -297,44 +533,52 @@ class WebBridge:
                 log.exception("Lanz 网页模型桥接处理异常")
                 err = str(e)
         finally:
-            if conv_id:
-                wm.delete_conversation(opener, cookie, conv_id)
+            # 流没读完就出错的那一轮也留痕（同流式路径的 turn / retry_result）：不然「流断了」
+            # 与「拒答没拉回来」事后对不上账
+            if stage == "first":
+                self._audit("turn", model=model, prompt_chars=len(prompt), tools=tools_on,
+                            err="流没读完：" + (err or "未知错误"))
+            elif stage == "retry":
+                self._audit("retry_result", why=why, fresh=bool(extra_conv),
+                            err="追问的流没读完：" + (err or "未知错误"), usable=False)
+            for cid in (conv_id, extra_conv):
+                if cid:
+                    try:
+                        wm.delete_conversation(opener, cookie, cid)
+                    except Exception:
+                        pass
 
         if err:
-            self._note_error(err)
+            # "auth:" 只是内部分流的记号，不进状态接口
+            self._note_error(err[5:] if err.startswith("auth:") else err)
             if err.startswith("auth:"):
-                return self._fail_pre_or_post(sse, send_json, *_auth_error(err[5:]))
-            return self._fail_pre_or_post(sse, send_json,
-                                          *_err_payload(502, err, "api_error"))
+                return send_json(*_auth_error(err[5:]))
+            # 任务已经建了，上游给出的是错误事件 / 任务未成功：再建一个任务多半还是
+            # 这样，按 422 回——回 502 重试代理会无限重建任务烧额度
+            return send_json(*_err_payload(422, err, "api_error"))
         content = result["content"] if isinstance(result.get("content"), str) else ""
         tool_calls = result.get("tool_calls") or []
         if not content.strip() and not tool_calls:
             msg = ("澜智返回了无法解析的工具调用格式" if result.get("malformed")
                    else "澜智返回了空回复（事件流中断）")
             self._note_error(msg)
-            return self._fail_pre_or_post(sse, send_json, *_err_payload(502, msg))
+            return send_json(*_err_payload(422, msg))
         if not tools_on and tool_calls:
             # tool_choice=none：不得产出 tool_use（协议与承诺），还原成正文
             content = _flatten_tool_calls(content, tool_calls)
             tool_calls = []
         try:
-            if stream:
-                return self._emit_stream(sse, model, content, tool_calls, usage,
-                                         start_sent=True)
             return self._emit_json(send_json, model, content, tool_calls, usage)
-        except (BrokenPipeError, ConnectionResetError):
-            return None
         except Exception as e:
             self._note_error(str(e))
-            return self._fail_pre_or_post(sse, send_json,
-                                          *_err_payload(500, "下发响应失败：%s" % e))
+            return send_json(*_err_payload(500, "下发响应失败：%s" % e))
 
     def _consume(self, opener, cookie, upstream, task, query, tools_on,
                  reasoning_mode, conversation_id):
         """消费一个已创建任务的 stream，返回 (content, tool_calls, malformed, usage,
         err)。"""
         parser = wp.ToolCallStreamParser()
-        usage = {}
+        usage = {"input_tokens": 0, "output_tokens": 0, "cache_read": 0}
         state = {"final": None, "err": None, "saw_text": False}
 
         def on_event(ev):
@@ -347,16 +591,17 @@ class WebBridge:
                     state["saw_text"] = True
                     parser.feed(data)
             elif etype == "usage":
-                usage["input_tokens"] = ev.get("input_tokens") or usage.get("input_tokens", 0)
-                usage["output_tokens"] = ev.get("output_tokens") or usage.get("output_tokens", 0)
-                usage["cache_read"] = ev.get("cache_read") or usage.get("cache_read", 0)
+                # 与流式路径同口径：多次 usage 事件是累加，不是后到的覆盖先到的
+                usage["input_tokens"] += int(ev.get("input_tokens") or 0)
+                usage["output_tokens"] += int(ev.get("output_tokens") or 0)
+                usage["cache_read"] += int(ev.get("cache_read") or 0)
             elif etype == "telemetry_event":
                 detail = ev.get("detail")
                 if (isinstance(detail, dict) and ev.get("event_type") == "turn"
-                        and not usage.get("input_tokens") and not usage.get("output_tokens")):
-                    usage["input_tokens"] = detail.get("input_tokens") or 0
-                    usage["output_tokens"] = detail.get("output_tokens") or 0
-                    usage["cache_read"] = detail.get("cache_read") or 0
+                        and not usage["input_tokens"] and not usage["output_tokens"]):
+                    usage["input_tokens"] = int(detail.get("input_tokens") or 0)
+                    usage["output_tokens"] = int(detail.get("output_tokens") or 0)
+                    usage["cache_read"] = int(detail.get("cache_read") or 0)
             elif etype == "final_answer":
                 state["final"] = ev
                 if ev.get("task_status") and ev.get("task_status") != "success":
@@ -378,15 +623,7 @@ class WebBridge:
         r = parser.finish()
         return r["content"], r["tool_calls"], r["malformed"], usage, state["err"]
 
-    def _write_message_start(self, sse, model, usage):
-        msg_id = "msg_" + secrets.token_hex(12)
-        sse.event("message_start", {
-            "type": "message_start",
-            "message": {"id": msg_id, "type": "message", "role": "assistant",
-                        "model": model, "content": [], "stop_reason": None,
-                        "stop_sequence": None, "usage": usage}})
-
-    def _live_on_event(self, parser, usage, state, stop_flag):
+    def _live_on_event(self, parser, usage, state, live):
         """_stream_live 的 lanz 事件回调：把正文喂给解析器、累计用量、记终止条件。"""
         def on_event(ev):
             etype = ev.get("type")
@@ -397,7 +634,7 @@ class WebBridge:
                 if isinstance(data, str) and data:
                     state["saw_delta"] = True
                     parser.feed(data)
-                    return stop_flag["stop"]
+                    return live.stop
             elif etype == "usage":
                 usage.merge(ev)
             elif etype == "telemetry_event":
@@ -411,10 +648,12 @@ class WebBridge:
                         ev.get("task_status"),
                         "（%s）" % ev["exit_reason"] if ev.get("exit_reason") else "")
                 elif (isinstance(ev.get("data"), str) and ev["data"]
-                        and not state["saw_delta"]):
-                    # 与 _consume 的 saw_text 同口径：按「收到过 text_delta」判，
-                    # 不按解析器是否发出正文（纯 <tool_call> 块不会触发 on_text，
-                    # 按 text_any 判会把 final_answer 再喂一遍 → 调用文本输出两遍）。
+                      and not state["saw_delta"]):
+                    # 与 _consume 的 saw_text 同口径：按「喂过正文」判，喂完就置位——
+                    # 同一个事件流再发 final_answer 不重复喂（否则正文、甚至 tool_use
+                    # 块会出两遍）。纯 <tool_call> 块不触发 on_text，所以不能按
+                    # 解析器是否发过正文判。
+                    state["saw_delta"] = True
                     parser.feed(ev["data"])
             elif etype == "task_done":
                 return True
@@ -422,19 +661,97 @@ class WebBridge:
                 state["err"] = str(ev.get("message") or ev.get("detail")
                                    or ev.get("data") or "澜智返回错误事件")
                 return True
-            return stop_flag["stop"]
+            return live.stop
         return on_event
 
     @staticmethod
-    def _sse_close(sse):
+    def _keepalive_loop(live, stop_evt):
+        """攒稿期间客户端收不到任何字节，断开无从感知——定期写一行 SSE 注释探活：
+        写失败即置 stop，读流在下一个事件后停下，也不再发起追问。"""
+        while not stop_evt.wait(KEEPALIVE_SECS):
+            if live.stop or not live.buffering:
+                return
+            live.keepalive()
+
+    def _live_attempt(self, opener, cookie, task, live, usage, state):
+        """跑一轮 lanz 事件流并把结果喂给 live；返回 (result, err)。
+        err 以 "auth:" 开头表示 SSO 失效。"""
+        parser = wp.ToolCallStreamParser(on_content=live.on_text,
+                                         on_tool_call=live.on_tool_call)
+        on_event = self._live_on_event(parser, usage, state, live)
+        err = ""
+        result = {"content": "", "tool_calls": [], "malformed": 0}
+        hb_stop = threading.Event()
+        hb = threading.Thread(target=self._keepalive_loop, args=(live, hb_stop),
+                              daemon=True, name="lanz-web-keepalive")
         try:
-            sse.close()
-        except Exception:
-            pass
+            if not live.stop:
+                hb.start()
+                wm.stream_task(opener, cookie, task["task_id"], on_event,
+                               should_stop=lambda: live.stop)
+        except wm.WebAuthError as e:
+            err = "auth:" + str(e)
+        except Exception as e:
+            if not isinstance(e, wm.WebError):
+                log.exception("Lanz 网页模型桥接流式处理异常")
+            err = str(e)
+        finally:
+            hb_stop.set()
+            if hb.is_alive():
+                hb.join(timeout=3)
+        try:
+            result = parser.finish()
+        except Exception as e:
+            log.exception("Lanz 网页模型桥接解析异常")
+            err = err or str(e)
+        return result, err
+
+    @staticmethod
+    def _retry_reason(result, live, tools_on, failed):
+        """这一轮要不要追问、按哪种纠正：带工具、没出错、没有可用的工具调用、还没
+        发出任何东西时——正文是拒答话术，或 <tool_call> 块不合规格（模型想调函数
+        却写坏了，不纠正就只剩空回复）。live 给 None 表示非流式（没有「已发声」）。"""
+        if not tools_on or failed or result["tool_calls"]:
+            return ""
+        if live is not None and (live.emitted_any or live.stop):
+            return ""
+        if result["content"].strip() and wp.is_refusal_text(result["content"]):
+            return "refusal"
+        if result["malformed"]:
+            return "format"
+        return ""
+
+    def _create_retry_task(self, opener, cookie, upstream, conv_id, reasoning_mode,
+                           query, prompt):
+        """发起纠正追问的任务：先在同一 lanz 会话里续发（省一次完整 prompt）；续发
+        创建不了（接口不认带会话的建任务、会话已失效）就新建一个任务，把完整
+        prompt 与纠正一并带上。返回 (task, err)，err 以 "auth:" 开头表示 SSO 失效。
+        新建任务的会话不是原会话：在 task["fresh"] 上做记号，调用方收尾时删。"""
+        try:
+            return wm.create_task(opener, cookie, query, upstream,
+                                  conversation_id=conv_id,
+                                  reasoning_mode=reasoning_mode), ""
+        except wm.WebAuthError as e:
+            return None, "auth:" + str(e)
+        except Exception as e:
+            first_err = str(e)[:200]
+        if not prompt:
+            return None, first_err
+        try:
+            task = wm.create_task(opener, cookie, prompt + "\n\n" + query, upstream,
+                                  reasoning_mode=reasoning_mode)
+        except wm.WebAuthError as e:
+            return None, "auth:" + str(e)
+        except Exception as e:
+            return None, first_err + "；新建任务也失败：" + str(e)[:200]
+        task["fresh"] = True
+        return task, ""
 
     def _stream_live(self, send_json, send_sse, cookie, upstream, model, prompt,
-                     reasoning_mode=None):
-        """非工具请求的流式路径：lanz text_delta 一到就转成 Anthropic SSE 增量。
+                     tools_on=False, reasoning_mode=None):
+        """流式路径（带不带工具）：lanz text_delta 一到就转成 Anthropic SSE 增量；
+        带工具时 <tool_call> 块解析出来即转成 tool_use 块。带工具的短正文先攒着，
+        判出拒答或工具调用块不合规格时丢弃并追问纠正一次（首轮未发声时才追问）。
         创建任务失败时仍是标准 JSON 错误（此时没写响应头）；开始下发之后的错误
         按 Anthropic 事件流约定发 error 事件收尾。"""
         opener = self._opener_factory()
@@ -446,145 +763,128 @@ class WebBridge:
             return send_json(*_auth_error(str(e)))
         except wm.WebError as e:
             self._note_error(str(e))
-            return send_json(*_err_payload(
-                502 if e.retryable else 500, str(e), "api_error"))
+            return send_json(*_err_payload(_err_status(e), str(e), "api_error"))
         except Exception as e:
             log.exception("Lanz 网页模型桥接创建任务异常")
             self._note_error(str(e))
             return send_json(*_err_payload(500, "桥接内部错误：%s" % e))
         conv_id = task.get("conversation_id")
-        stop_flag = {"stop": False}
         try:
             sse = send_sse()
         except Exception as e:
             self._note_error(str(e))
-            if conv_id:
-                wm.delete_conversation(opener, cookie, conv_id)
-            return None
-        usage = _Usage()
-        state = {"text_open": False, "text_any": False, "saw_delta": False, "err": None}
-
-        def write_event(etype, obj):
-            if stop_flag["stop"]:
-                return
-            try:
-                sse.event(etype, obj)
-            except Exception:
-                stop_flag["stop"] = True
-
-        try:
-            self._write_message_start(sse, model, {"input_tokens": 0,
-                                                   "output_tokens": 0})
-        except Exception:
-            stop_flag["stop"] = True
-
-        def on_text(delta):
-            if not delta:
-                return
-            state["text_any"] = True
-            if not state["text_open"]:
-                state["text_open"] = True
-                write_event("content_block_start", {
-                    "type": "content_block_start", "index": 0,
-                    "content_block": {"type": "text", "text": ""}})
-            write_event("content_block_delta", {
-                "type": "content_block_delta", "index": 0,
-                "delta": {"type": "text_delta", "text": delta}})
-
-        parser = wp.ToolCallStreamParser(on_text)
-        on_event = self._live_on_event(parser, usage, state, stop_flag)
-        err = ""
-        result = {"content": "", "tool_calls": [], "malformed": 0}
-        try:
-            try:
-                if not stop_flag["stop"]:
-                    wm.stream_task(opener, cookie, task["task_id"], on_event,
-                                   should_stop=lambda: stop_flag["stop"])
-            except wm.WebAuthError as e:
-                err = "auth:" + str(e)
-            except Exception as e:
-                if not isinstance(e, wm.WebError):
-                    log.exception("Lanz 网页模型桥接流式处理异常")
-                err = str(e)
-            try:
-                result = parser.finish()
-            except Exception as e:
-                log.exception("Lanz 网页模型桥接解析异常")
-                err = err or str(e)
-        finally:
+            # 清理会话只捕 WebError：取凭据那一步抛别的（Crypto 内部错误）不许盖掉「响应头没发出去」这个原委
             try:
                 if conv_id:
                     wm.delete_conversation(opener, cookie, conv_id)
             except Exception:
                 pass
+            return None
+        usage = _Usage()
+        live = _LiveStream(sse, tools_on)
+        live.start(model)
+        state = {"saw_delta": False, "err": None, "extra_conv": None}
+        result = {"content": "", "tool_calls": [], "malformed": 0}
+        err = ""
+        try:
+            result, err = self._live_attempt(opener, cookie, task, live, usage, state)
+            self._audit("turn", model=model, prompt_chars=len(prompt), tools=tools_on,
+                        tool_calls=len(result["tool_calls"]),
+                        malformed=result["malformed"],
+                        content_chars=len(result["content"]), emitted=live.emitted_any,
+                        stop=live.stop, err=err or state["err"] or None,
+                        input_tokens=usage.input_tokens,
+                        output_tokens=usage.output_tokens)
+            why = self._retry_reason(result, live, tools_on, bool(err or state["err"]))
+            if why and conv_id:
+                result, err = self._live_refusal_retry(
+                    opener, cookie, upstream, conv_id, reasoning_mode, live, usage, state,
+                    result, why, prompt)
+        finally:
+            for cid in (conv_id, state.get("extra_conv")):
+                if cid:
+                    try:
+                        wm.delete_conversation(opener, cookie, cid)
+                    except Exception:
+                        pass
         if err:
             self._note_error(err[5:] if err.startswith("auth:") else err)
-            if not stop_flag["stop"]:
-                etype = "authentication_error" if err.startswith("auth:") else "api_error"
-                write_event("error", {"type": "error", "error": {
-                    "type": etype, "message": err[5:] if err.startswith("auth:") else err}})
-            self._sse_close(sse)
+            live.fail(err[5:] if err.startswith("auth:") else err,
+                      "authentication_error" if err.startswith("auth:") else "api_error")
             return None
-        if stop_flag["stop"]:
-            self._sse_close(sse)
+        if live.stop:
+            live.close()
             return None
         if state["err"]:
             self._note_error(state["err"])
-            write_event("error", {"type": "error", "error": {
-                "type": "api_error", "message": state["err"]}})
-            self._sse_close(sse)
+            live.fail(state["err"])
             return None
-        # 模型无视提示仍输出 <tool_call> 块（tools_on=False）：解析器把块扣下了，
-        # 还原成正文补发——必须在 content_block_stop 之前作为同一块的 delta 发出，
-        # 且仅工具块（无正文）时也要先开 text 块，否则用户拿到零内容的 end_turn。
-        if not state["text_open"]:
-            if not result["content"].strip() and not result["tool_calls"]:
-                write_event("error", {"type": "error", "error": {
-                    "type": "api_error", "message": "澜智返回了空回复（事件流中断）"}})
-                self._sse_close(sse)
-                return None
-            state["text_open"] = True
-            state["text_any"] = True
-            write_event("content_block_start", {
-                "type": "content_block_start", "index": 0,
-                "content_block": {"type": "text", "text": ""}})
-            tail = (_flatten_tool_calls(result["content"], result["tool_calls"])
-                    if result["tool_calls"] else result["content"])
-            if tail:
-                write_event("content_block_delta", {
-                    "type": "content_block_delta", "index": 0,
-                    "delta": {"type": "text_delta", "text": tail}})
-        elif result["tool_calls"]:
-            # 正文已流出后尾部又出现工具块：追在同一块里
-            extra = _flatten_tool_calls("", result["tool_calls"])
-            if extra:
-                prefix = "\n" if result["content"].strip() else ""
-                write_event("content_block_delta", {
-                    "type": "content_block_delta", "index": 0,
-                    "delta": {"type": "text_delta", "text": prefix + extra}})
-        write_event("content_block_stop", {"type": "content_block_stop", "index": 0})
-        write_event("message_delta", {
-            "type": "message_delta",
-            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-            "usage": {"output_tokens": usage.output_tokens,
-                      "input_tokens": usage.input_tokens}})
-        write_event("message_stop", {"type": "message_stop"})
-        self._sse_close(sse)
+        if result["tool_calls"]:
+            live.finish(True, usage)
+            return None
+        if not live.emitted_any and not result["content"].strip():
+            msg = ("澜智返回了无法解析的工具调用格式" if result["malformed"]
+                   else "澜智返回了空回复（事件流中断）")
+            self._note_error(msg)
+            live.fail(msg)
+            return None
+        live.finish(False, usage)
         return None
 
-    def _fail_pre_or_post(self, sse, send_json, status, payload):
-        """还没写流式响应头 → 标准错误 JSON；已进入 SSE → 发 error 事件收尾。"""
-        if sse is None:
-            return send_json(status, payload)
-        try:
-            sse.event("error", payload)
-            sse.close()
-        except Exception:
-            try:
-                sse.abort()
-            except Exception:
-                pass
-        return None
+    def _live_refusal_retry(self, opener, cookie, upstream, conv_id, reasoning_mode,
+                            live, usage, state, first, why, prompt=None):
+        """带工具流式判出拒答或坏格式的工具调用：丢弃未下发的缓冲，追问一次
+        （why 是 "refusal" 或 "format"，决定纠正话术）。追问得到可用结果（有工具
+        调用或非拒答正文）就下发追问结果；追问期间还什么都没发出去就失败的，把第
+        一轮回复重新下发（追问创建失败也照此办理，不丢第一轮回复）；追问已经发出
+        内容（超长转了实时、或已发出工具块）之后才失败的不回落——发出去的撤不回，
+        再接第一轮回复就是两段拼接，按流中途失败把原因交回去发 error。追问时 SSO
+        失效如实按鉴权失败回，不回落成正常回复。"""
+        query = (wp.FORMAT_RETRY_QUERY if why == "format" else wp.REFUSAL_RETRY_QUERY)
+        live.discard_pending()
+        state["saw_delta"] = False
+        state["err"] = None
+        self._audit("retry_begin", why=why, excerpt=first["content"].strip()[:120])
+        task2, cerr = self._create_retry_task(
+            opener, cookie, upstream, conv_id, reasoning_mode, query, prompt)
+        if not task2:
+            self._audit("retry_create_failed", why=why, err=cerr)
+            if cerr.startswith("auth:"):
+                return first, cerr
+            return self._fallback_first(live, state, first, "")
+        fresh = bool(task2.get("fresh"))
+        if fresh:
+            state["extra_conv"] = task2.get("conversation_id")
+        result2, err2 = self._live_attempt(opener, cookie, task2, live, usage, state)
+        if err2.startswith("auth:"):
+            log.warning("Lanz 网页模型拒答追问时会话失效，按鉴权失败回：%s", err2[5:])
+            return first, err2
+        usable = (not err2 and not state["err"]
+                  and (bool(result2["tool_calls"])
+                       or (bool(result2["content"].strip())
+                           and not wp.is_refusal_text(result2["content"]))))
+        self._audit("retry_result", why=why, fresh=fresh,
+                    tool_calls=len(result2["tool_calls"]),
+                    content_chars=len(result2["content"]), emitted=live.emitted_any,
+                    err=err2 or state["err"] or None, usable=usable)
+        if usable:
+            return result2, err2
+        fail = err2 or state["err"] or ""
+        self._audit("retry_fallback", why=why, reason=fail or "又是一条拒答")
+        return self._fallback_first(live, state, first, fail)
+
+    @staticmethod
+    def _fallback_first(live, state, first, fail):
+        """追问失败后回到第一轮回复。只有追问期间什么都没发出去才行：发出去的
+        撤不回，再接第一轮回复就是两段拼接——这时不回落，把失败原因交回去发 error。"""
+        if live.emitted_any:
+            return first, fail or "澜智追问后未得到完整回复"
+        live.discard_pending()
+        live.buffering = False
+        state["err"] = None
+        if first["content"]:
+            live.on_text(first["content"])
+        return first, ""
 
     # ---- Anthropic 响应 ----
     def _emit_json(self, send_json, model, content, tool_calls, usage):
@@ -608,47 +908,11 @@ class WebBridge:
         }
         return send_json(200, payload)
 
-    def _emit_stream(self, sse, model, content, tool_calls, usage, start_sent=False):
-        """按 Anthropic 事件序下发：message_start → content blocks → delta → stop。"""
-        if not start_sent:
-            self._write_message_start(sse, model, usage.payload())
-        index = 0
-        if content.strip():
-            sse.event("content_block_start", {
-                "type": "content_block_start", "index": index,
-                "content_block": {"type": "text", "text": ""}})
-            sse.event("content_block_delta", {
-                "type": "content_block_delta", "index": index,
-                "delta": {"type": "text_delta", "text": content}})
-            sse.event("content_block_stop", {"type": "content_block_stop",
-                                             "index": index})
-            index += 1
-        for call in tool_calls:
-            sse.event("content_block_start", {
-                "type": "content_block_start", "index": index,
-                "content_block": {"type": "tool_use", "id": call["id"],
-                                  "name": call["name"], "input": {}}})
-            sse.event("content_block_delta", {
-                "type": "content_block_delta", "index": index,
-                "delta": {"type": "input_json_delta",
-                          "partial_json": call["arguments"] or "{}"}})
-            sse.event("content_block_stop", {"type": "content_block_stop",
-                                             "index": index})
-            index += 1
-        sse.event("message_delta", {
-            "type": "message_delta",
-            "delta": {"stop_reason": "tool_use" if tool_calls else "end_turn",
-                      "stop_sequence": None},
-            "usage": {"output_tokens": usage.output_tokens,
-                      "input_tokens": usage.input_tokens}})
-        sse.event("message_stop", {"type": "message_stop"})
-        sse.close()
-        return None
-
 
 def _origin_allowed(headers, host_header, listen_port):
-    """写方法带 Origin 时必须与监听端口同源：本机别的端口也算跨源。
-    Host 不带端口（或 Origin 不带端口）按 scheme 默认端口算，绝不放行。"""
+    """写方法带 Origin 时必须与监听端口同源：本机别的端口也算跨源，scheme 得是
+    http（桥接只监听明文口，https 源不可能是它自己）。Host 不带端口（或 Origin
+    不带端口）按 scheme 默认端口算，绝不放行。"""
     origin = (headers.get("Origin") or "").strip().rstrip("/")
     if not origin:
         return True
@@ -656,14 +920,13 @@ def _origin_allowed(headers, host_header, listen_port):
     if not sp:
         return False
     scheme, host, port = sp.group(1), sp.group(2).lower(), sp.group(3) or ""
-    if host not in ("127.0.0.1", "localhost", "[::1]"):
+    if scheme != "http" or host not in ("127.0.0.1", "localhost"):
         return False
-    oport = int(port) if port else (443 if scheme == "https" else 80)
+    oport = int(port) if port else 80
     if oport != listen_port:
         return False
-    mh = re.match(r"^(\[::1\]|127\.0\.0\.1|localhost)(?::(\d+))?$",
-                  (host_header or "").strip(), re.I)
-    if mh and mh.group(2) and int(mh.group(2)) != listen_port:
+    mh = _split_local_host(host_header)
+    if mh and mh[1] and int(mh[1]) != listen_port:
         return False
     return True
 
@@ -671,6 +934,9 @@ def _origin_allowed(headers, host_header, listen_port):
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "LanzWebBridge/1.0"
+    # 读请求体与空闲连接的超时：没有它，声明了 Content-Length 却不发 body 的连接
+    # 会让处理线程永远挂在 read 上（线程数随半开连接涨，没有上限）
+    timeout = 120
 
     def log_message(self, fmt, *args):
         pass
@@ -681,14 +947,12 @@ class _Handler(BaseHTTPRequestHandler):
         拒绝响应一律带 Connection: close（拒绝后连接状态不可复用）。"""
         bridge = self.server.bridge
         host = (self.headers.get("Host") or "").strip()
-        if not _LOCAL_HOST_RE.match(host):
-            self._send_json(403, {"type": "error", "error": {
-                "type": "permission_error", "message": "forbidden host"}}, close=True)
+        if _split_local_host(host) is None:
+            self._reject(403, "permission_error", "forbidden host")
             return False
         if self.command in ("POST", "PUT", "DELETE", "PATCH") and \
                 not _origin_allowed(self.headers, host, bridge.port):
-            self._send_json(403, {"type": "error", "error": {
-                "type": "permission_error", "message": "forbidden origin"}}, close=True)
+            self._reject(403, "permission_error", "forbidden origin")
             return False
         if not need_token:
             return True
@@ -698,9 +962,39 @@ class _Handler(BaseHTTPRequestHandler):
         if hmac.compare_digest(got.encode("utf-8"), expect.encode("utf-8")) or \
                 hmac.compare_digest(tok.encode("utf-8"), bridge.token.encode("utf-8")):
             return True
-        self._send_json(401, {"type": "error", "error": {
-            "type": "authentication_error", "message": "bad bridge token"}}, close=True)
+        self._reject(401, "authentication_error", "bad bridge token")
         return False
+
+    def _reject(self, status, etype, message):
+        """拒绝请求：先写错误响应，再把请求体读掉，连接随 Connection: close 关闭。
+        少了中间这一步，关连接时接收缓冲区里还留着没读的请求体，内核回的是 RST，
+        客户端在读到 4xx 之前就收到「连接中止」。"""
+        self._send_json(status, {"type": "error", "error": {
+            "type": etype, "message": message}}, close=True)
+        self._drain_body()
+
+    def _drain_body(self, limit=MAX_BODY_BYTES):
+        """排空请求体（有 Content-Length 且不大时读掉）。限时：声明了长度却不发的
+        连接不能把处理线程挂住。"""
+        raw = self.headers.get("Content-Length")
+        try:
+            n = int(raw) if raw is not None else 0
+        except ValueError:
+            return
+        if not 0 < n <= limit:
+            return
+        sock = self.connection
+        try:
+            old = sock.gettimeout()
+            sock.settimeout(DRAIN_TIMEOUT_SECS)
+            self.rfile.read(n)
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                sock.settimeout(old)
+            except (OSError, ValueError):
+                pass
 
     # ---- 响应帮手 ----
     def _send_json(self, status, obj, close=False):
@@ -733,6 +1027,11 @@ class _Handler(BaseHTTPRequestHandler):
                 wfile.write(("event: %s\ndata: %s\n\n" % (etype, payload)).encode("utf-8"))
                 wfile.flush()
 
+            def comment(self):
+                # SSE 注释行：标准解析器一律忽略，用来在攒稿期间探活
+                wfile.write(b": keep-alive\n\n")
+                wfile.flush()
+
             def close(self):
                 try:
                     wfile.flush()
@@ -747,16 +1046,6 @@ class _Handler(BaseHTTPRequestHandler):
                     pass
 
         return _W()
-
-    def _drain_body(self, limit=MAX_BODY_BYTES):
-        """拒绝请求前排空请求体（有 Content-Length 且不大时读掉，省得连接状态错乱）。"""
-        raw = self.headers.get("Content-Length")
-        try:
-            n = int(raw) if raw is not None else 0
-        except ValueError:
-            return
-        if 0 < n <= limit:
-            self.rfile.read(n)
 
     def _read_body(self):
         """读请求体：返回 bytes；非法/过大回 None（已回错误）。chunked 不支持
@@ -797,12 +1086,7 @@ class _Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         bridge = self.server.bridge
         if not self._guard(need_token=True):
-            # 拒绝前把请求体读掉：keep-alive 下残留的请求体会被当成下一轮的请求行，
-            # 连接状态错乱（拒绝后一律关连接兜底）
-            try:
-                self._drain_body()
-            except Exception:
-                pass
+            # 拒绝响应与请求体都已在 _guard 里处理完，这里只管关连接
             self.close_connection = True
             return
         raw = self._read_body()

@@ -12,6 +12,8 @@ import { bindThumbDrag } from '../core/scroll-thumb.js';
 import { _initTabDrag, groupClose, switchTab, tabKindSpec, tabSignal } from '../core/tabs.js';
 import { _termThemeFor, applyFontSettings, termFontSize, uiZoom } from '../core/theme.js';
 import { scheduleKwHighlight } from '../editor/highlight.js';
+import { interval } from '../core/timers.js';
+import { poller } from '../core/poll.js';
 import { jumpToBottom, loadBuffer } from './history.js';
 function _termSbInit(conn) {
   const wrap = conn.xtermWrap;
@@ -383,25 +385,15 @@ function buildTerminal(portId, meta) {
     overlay.querySelector(`[data-screen-esc="${portId}"]`).onclick = () => {
       termSendRaw(portId, [3]);  // Ctrl-C 中断 top
     };
+  }
 
-    // ---- 断连 overlay（类 MobaXterm）：连接掉线时盖在终端上，按 R 立即重连 ----
-    // 后端 connstate 事件驱动（down/retrying/up）；R 键在 overlay 可见时全局生效
-    const disc = document.createElement('div');
-    disc.className = 'disc-overlay';
-    disc.innerHTML = `
-      <div class="disc-box">
-        <div class="disc-icon"><svg width="32" height="32" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.5v3M10.5 2.5v3"/><path d="M4 5.5h8v2a4 4 0 0 1-8 0z"/><path d="M8 11.5v2"/><path d="M2.5 13.5l11-11"/></svg></div>
-        <div class="disc-title">连接已断开</div>
-        <div class="disc-detail" data-disc-detail>—</div>
-        <div class="disc-actions">
-          <button class="disc-retry" data-disc-retry>↻ 重连 (R)</button>
-        </div>
-      </div>
-    `;
-    wrap.querySelector('.output-wrap').appendChild(disc);
-    conn.discOverlay = disc;
+  // ---- 断连 overlay（类 MobaXterm）：连接掉线时盖在终端上，按 R 立即重连 ----
+  // 后端 connstate 事件驱动（down/retrying/up）；R 键在 overlay 可见时全局生效。
+  // 本地终端不重连，平时不建；建连结果还没回来的终端（meta.connecting 在）要盖「正在连接」，
+  // 所以也建——它建成时才有遮罩可用
+  if (meta.kind !== 'shell' || meta.connecting) {
+    conn.discOverlay = _termDiscOverlay(wrap, portId, conn);
     conn.discRetrying = false;   // retrying 状态：显示「自动重连中」但可按 R 提前
-    disc.querySelector('[data-disc-retry]').onclick = () => triggerReconnect(portId, conn);
   }
 
   // 插入 DOM
@@ -425,14 +417,43 @@ function buildTerminal(portId, meta) {
 
   // SSE
   connectSSE(portId, conn);
-
-  // 终端扩展功能的接线（search.js：搜索分栏 / 右键菜单）；时机：SSE 已连
-  // 之后、加载历史缓冲之前
-  runTermInit(conn, portId);
-
-  // 加载历史缓冲（写入 xterm）
-  loadBuffer(portId, conn);
+  _termAfterStream(conn, portId);
+  // 放在收尾之后：收尾抛出时（调用方会撤销这次建连）这里还没挂上任何东西，不用回滚
+  if (meta.connecting) _termConnecting(conn, portId, meta.connecting);
   return conn;
+}
+
+// 断连遮罩的节点。按钮平时是「重连」；建连结果未定期间是「取消」，结果回来再改回（_connectSettled）
+function _termDiscOverlay(wrap, portId, conn) {
+  const disc = document.createElement('div');
+  disc.className = 'disc-overlay';
+  disc.innerHTML = `
+    <div class="disc-box">
+      <div class="disc-icon"><svg width="32" height="32" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.5v3M10.5 2.5v3"/><path d="M4 5.5h8v2a4 4 0 0 1-8 0z"/><path d="M8 11.5v2"/><path d="M2.5 13.5l11-11"/></svg></div>
+      <div class="disc-title">连接已断开</div>
+      <div class="disc-detail" data-disc-detail>—</div>
+      <div class="disc-actions">
+        <button class="disc-retry" data-disc-retry>↻ 重连 (R)</button>
+      </div>
+    </div>
+  `;
+  wrap.querySelector('.output-wrap').appendChild(disc);
+  disc.querySelector('[data-disc-retry]').onclick = () => triggerReconnect(portId, conn);
+  return disc;
+}
+
+// 共用流登记之后的收尾：扩展接线（search.js：搜索分栏 / 右键菜单；时机是 SSE 已连之后、
+// 加载历史缓冲之前）与历史缓冲。这两步抛出时把刚做的流登记撤回——调用方（侧栏的各条建连）
+// 这一趟异常退出，不会把这个连接登记进连接表，之后没有任何入口再替这个 portId 关流：
+// 登记项一直留着，终端全关了流也不关，后端不可达时每 2 秒无限重连
+function _termAfterStream(conn, portId) {
+  try {
+    runTermInit(conn, portId);
+    loadBuffer(portId, conn);
+  } catch (e) {
+    closeTermStreamIfIdle(portId);
+    throw e;
+  }
 }
 
 // ---- 终端扩展点 ----
@@ -647,6 +668,7 @@ function termSendRaw(portId, bytes) {
   // 的话 WebView2 网络栈 + Flask 线程开销叠加，打字明显迟缓。
   // 8ms < 人感知阈值且不影响交互命令（回车后的命令行完整性由设备端解析）。
   let b = connections[portId];
+  if (b && b.connecting) return;   // 还在等建连结果：后端那头还没有这条连接，敲了也发不到
   // （用户实锤：telnet 上回车没反应，Ctrl+C / ls 都正常）：
   // 部分设备的 telnetd 把 PTY 设成 raw/IGNCR，\r（0x0D）原样进缓冲区却不算
   // 换行，命令一直挂着等回车。实测同一台板子：telnet 发 [13] 无反应、发 [10]
@@ -694,18 +716,27 @@ function termSendBreak(portId) {
 }
 
 // 全部终端共用一条 SSE（/api/stream 不带 port_id，后端合流、帧里带 item.port 再分发）。
-// 每条终端 / 每条 SSH 各开一条 EventSource 会撞浏览器同源 HTTP/1.1 的 6 连接上限：
-// 开 4 个 SSH 时 4 条终端流 + 全局 AI 流 + harness 流就把额度占满，所有新请求静默排队，
-// 全部 SSH 一起失联——用户实锤「开启 4 个，所有 ssh 都无法使用了」。这一条流连上后
-// 永不按连接数增长，连接数不再受限。
+// 每条终端 / 每条 SSH 各开一条 EventSource 会撞浏览器同源 HTTP/1.1 的 6 连接上限：额度是
+// 「AI 流 1 条 + harness 流 1～2 条 + 每个终端 1 条」，开到第 3～4 个 SSH 就占满，之后所有
+// 请求静默排队，全部 SSH 一起失联——用户实锤「开启 4 个，所有 ssh 都无法使用了」。这一条
+// 流连上后永不按连接数增长，连接数不再受限。
 let _termES = null;
 let _termESRetry = null;
 const _termStreamPorts = new Set();   // 还开着的终端连接（关闭最后一条时才关流）
+// 这帧是不是别的连接的：端口 ID 跨代复用（关掉后同主机重开拿到同一个 ID），只按 port 找连接
+// 会把旧连接的迟到帧落到新终端上。连接代次由后端在建连时定，随建连响应交给这里
+// （meta.gen）、随每一帧带回；两边都有值而对不上，就不是这一条连接的帧。缺一边无从判断，
+// 照常分发
+function _frameStale(item, conn) {
+  const mine = conn.meta && conn.meta.gen;
+  return !!(item.gen && mine && item.gen !== mine);
+}
 function dispatchStreamItem(item) {
   if (!item || typeof item !== 'object') return;
   const pid = item.port;
   const conn = pid ? connections[pid] : null;
   if (!conn) return;
+  if (_frameStale(item, conn)) return;
   if (item.kind === 'raw') { appendRaw(pid, item.data); return; }
   if (item.kind === 'screenctl') {
     if (item.state === 'exit') exitScreen(pid, conn);
@@ -752,6 +783,12 @@ function connectSSE(portId, conn) {
 
 // ---- 断连状态处理：down=盖 overlay；retrying=保持盖着显示自动重连节奏；up=撤掉 ----
 function handleConnState(portId, conn, item) {
+  if (conn.connecting) {
+    // 建连结果还没回来：只有 up / failed 是结果，别的状态帧不算数（遮罩上写的是「正在连接」）
+    if (item.state === 'up') _connectSettled(conn, portId, {ok: true, msg: item.detail || ''});
+    else if (item.state === 'failed') _connectSettled(conn, portId, {ok: false, err: item.detail || '连接失败'});
+    return;
+  }
   if (!conn.discOverlay) return;   // claude tab 无此 overlay
   const detail = conn.discOverlay.querySelector('[data-disc-detail]');
   if (item.state === 'down') {
@@ -774,10 +811,134 @@ function handleConnState(portId, conn, item) {
   }
 }
 
+// ---- 建连结果未定的终端 --------------------------------------------------------------
+// /api/connect 立即回「连接中」——不让建连占着一条 HTTP 连接（用户拍板「ssh等不能有上限，不能让我
+// 链接阻塞」：浏览器对同一来源只给 6 条，同步等建连时后面的请求根本发不出去）。终端先建出来、
+// 盖上「正在连接」，结果回来再收场。结果有两条来路，谁先到谁结算（_connectSettled 只认第一次）：
+//   · 合并流上的 connstate 帧（state 是 up / failed，带连接代次——旧连接的迟到帧按代次丢）；
+//   · 每三秒查一次 /api/connect/result：流断线期间丢的帧、终端还没登记进连接表时就到了的帧，
+//     都靠它补回来——少了它，建好了的终端会一直停在「正在连接」，到点还被当成超时取消掉。
+// 结束时告诉侧栏一声（conn.onConnectDone，侧栏建终端时挂上）：通知条收口、没建成把终端收掉。
+// cx = { token: 取消令牌, timeoutSec: 最多等多久, detail: 遮罩上的说明 }
+function _termConnecting(conn, portId, cx) {
+  conn.connecting = true;
+  const disc = conn.discOverlay;
+  const signal = tabSignal(conn);
+  const deadline = Date.now() + cx.timeoutSec * 1000;
+  const paint = () => {
+    const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    disc.querySelector('.disc-title').textContent = '正在连接…';
+    const detail = disc.querySelector('[data-disc-detail]');
+    if (detail) detail.textContent = cx.detail + ' · 最多等 ' + left + 's';
+    const btn = disc.querySelector('[data-disc-retry]');
+    btn.textContent = '取消';
+    btn.disabled = false;
+    btn.onclick = () => conn.cancelConnect({ ok: false, err: '已取消' });
+  };
+  // 终端被关掉（销毁信号作废）：告诉后端别建了，再让侧栏把那条转圈的通知收口——界面由关闭链收，
+  // 这里不动遮罩，也不叫侧栏再收一次终端（closed 标记就是给它的这句话）
+  const onAbort = () => {
+    _connectCancel(cx.token);
+    if (conn.connecting) _connectClosed(conn);
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  conn._connectStop = () => {
+    signal.removeEventListener('abort', onAbort);
+    if (conn._connectPoll) { conn._connectPoll.stop(); conn._connectPoll = null; }
+    if (conn._connectTick) { clearInterval(conn._connectTick); conn._connectTick = null; }
+  };
+  // 取消 / 超时：本地立刻收场，不等后端那条建连线程——它可能还卡在握手里，最长两分钟。
+  // 侧栏也走这个入口（通知条上的取消 / 到点）
+  conn.cancelConnect = (outcome) => {
+    if (!conn.connecting) return;
+    _connectCancel(cx.token);
+    _connectSettled(conn, portId, outcome);
+  };
+  disc.classList.add('show');
+  paint();
+  conn._connectTick = interval(() => {
+    if (!conn.connecting) return;
+    if (Date.now() >= deadline) {
+      conn.cancelConnect({ ok: false, timeout: true,
+                           err: '连接超时：超过 ' + cx.timeoutSec + ' 秒还没有连上，已取消' });
+      return;
+    }
+    paint();
+  }, 1000, signal);
+  // 没有连接代次就无从对号查询（老后端的建连响应），只听帧
+  const gen = conn.meta && conn.meta.gen;
+  conn._connectPoll = gen ? poller((live) => _connectRecheck(conn, gen, live), { ms: 3000, signal }) : null;
+}
+
+// 告诉后端这次建连不要了：只认令牌（同一个端口 ID 上可能有别的一代）。建连还在跑就等它建好那一刻
+// 关掉，已经建好就直接关——两条路后端都不会把连接留下
+function _connectCancel(token) {
+  if (!token) return;
+  fetch('/api/connect/cancel', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({conn_token: token})}).catch(() => {});
+}
+
+// 建连结果落定，只认第一次。outcome = { ok, msg | err, silent, timeout }；silent 为真表示这件事用户
+// 已经从通知条得知（点的就是通知条上的取消，或通知条自己到点收口了），侧栏不必再改那条通知、也不必
+// 把连接弹窗重新打开；timeout 为真表示是等到头了自己放弃的
+function _connectSettled(conn, portId, outcome) {
+  if (!conn.connecting) return;
+  conn.connecting = false;
+  if (conn._connectStop) { conn._connectStop(); conn._connectStop = null; }
+  const disc = conn.discOverlay;
+  const btn = disc && disc.querySelector('[data-disc-retry]');
+  if (outcome.ok) {
+    if (disc) {
+      disc.classList.remove('show');
+      btn.textContent = '↻ 重连 (R)';
+      btn.onclick = () => triggerReconnect(portId, conn);   // 从「取消」改回「重连」
+    }
+  } else if (disc) {
+    // 没建成：遮罩上写明原因。侧栏的收尾会把这个终端收掉；万一没人收，留下的也不该是一句「正在连接」
+    disc.classList.add('show');
+    disc.querySelector('.disc-title').textContent = '连接失败';
+    const detail = disc.querySelector('[data-disc-detail]');
+    if (detail) detail.textContent = outcome.err || '';
+    btn.textContent = '关闭';
+    btn.disabled = false;
+    btn.onclick = () => groupClose(portId, conn);
+  }
+  const done = conn.onConnectDone;
+  conn.onConnectDone = null;
+  if (done) done(outcome);
+}
+
+// 等结果的终端被关掉了：只停掉这边的东西、通知侧栏一声（outcome.closed 为真：终端已经在收了，
+// 侧栏只收通知条，不再收终端）。遮罩随终端一起拆，不用改
+function _connectClosed(conn) {
+  if (!conn.connecting) return;
+  conn.connecting = false;
+  if (conn._connectStop) { conn._connectStop(); conn._connectStop = null; }
+  const done = conn.onConnectDone;
+  conn.onConnectDone = null;
+  if (done) done({ ok: false, err: '已取消', closed: true });
+}
+
+// 查一次建连结果（轮询的一拍）：这一拍还作数、终端还在等，才按它结算。这一拍没查到不算数，下一拍再来。
+// 把请求交回给轮询器（返回它的 Promise）：后端挂住时上一拍不回来，轮询器就不发下一拍；不交回的话
+// 它当这一拍已经完事、照样每 3 秒发一个，挂死的请求越堆越多，直到占满浏览器对同一来源的连接
+function _connectRecheck(conn, gen, live) {
+  const pid = conn.portId;
+  return fetch('/api/connect/result?port_id=' + encodeURIComponent(pid) + '&gen=' + encodeURIComponent(gen))
+    .then(r => r.json()).then(j => {
+      if (!live() || !conn.connecting) return;
+      if (!j.ok) { _connectSettled(conn, pid, {ok: false, err: j.err || '查不到这次建连的结果'}); return; }
+      if (j.state === 'pending') return;
+      const r = j.result || {};
+      if (j.state === 'up') _connectSettled(conn, pid, {ok: true, msg: r.msg || ''});
+      else _connectSettled(conn, pid, {ok: false, err: r.err || '连接失败'});
+    }).catch(() => {});
+}
+
 // 按 R / 点按钮触发立即重连（后端中断退避立即重试；结果经 connstate 推回）
 function triggerReconnect(portId, conn) {
   if (!conn) conn = connections[portId];
-  if (!conn) return;
+  if (!conn || conn.connecting) return;   // 还在等建连结果：没有连接可重连
   const btn = conn.discOverlay && conn.discOverlay.querySelector('[data-disc-retry]');
   if (btn) { btn.textContent = '⟳ 重连中...'; btn.disabled = true; setTimeout(() => { btn.disabled = false; btn.textContent = '↻ 重连 (R)'; }, 3000); }
   fetch('/api/reconnect', {method:'POST', headers:{'Content-Type':'application/json'},

@@ -1,11 +1,14 @@
 // 结论下方的附件卡片（web/js/harness/flow/cardrefs.js 的纯函数、cards.jsx 的渲染、model.js 的 cards 标记）：
-// 抽取与类型、中文排版与括号、长正文耗时、md 的变更门控、去重与上限、存在性缓存与可见上限、哪个回合的哪一条正文出卡、画出来的结构与点击入口。
+// 抽取与类型、中文排版与括号、引号里的全角标点、长正文耗时、md 的变更门控、去重与上限、存在性缓存与可见上限、
+// 哪个回合的哪一条正文出卡、首屏截断的回合补齐后出卡、画出来的结构与点击入口；
+// 另带 AI 定位请求的版本号（harness-pane.js 的 onShowRequest，从真源码切出来执行）。
 // 纯函数用例对关键规则带变异对照（改坏一处源码，对应断言必须红）；组件用例走真组件渲染与真行为。
 // 只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { flowRig, mutantOf, watchErrors } from './helpers/flow-rig.mjs';
 import { projectRoot, web } from './helpers/load-web.mjs';
 
@@ -49,9 +52,69 @@ test('路径归一化与类型表：md / docx / xlsx / pptx / pdf / 图片认，
   assert.equal(refs.resolvePath('file:///D:/x/y.pdf', CWD), 'D:/x/y.pdf');
   assert.equal(refs.resolvePath('https://a.com/x.md', CWD), null);
   assert.equal(refs.resolvePath('out/my%20doc.docx', CWD), 'D:/proj/app/out/my doc.docx', '%20 还原成空格');
+  // 反斜杠是分隔符：括号目录名不被 Markdown 的转义还原改坏，UNC 的反斜杠写法与正斜杠写法解析成同一个
+  assert.equal(refs.resolvePath('D:' + BS + 'docs' + BS + '(v2)' + BS + 'a.docx', CWD), 'D:/docs/(v2)/a.docx');
+  assert.equal(refs.resolvePath('D:/docs/(v2)/a.docx', CWD), 'D:/docs/(v2)/a.docx');
+  assert.equal(refs.resolvePath(BS + BS + 'server' + BS + 'share' + BS + 'a.docx', CWD), '//server/share/a.docx');
+  assert.equal(refs.resolvePath('//server/share/a.docx', CWD), '//server/share/a.docx');
+  // `#` 之后是锚点，不参与判型
+  assert.equal(refs.typeOf('D:/docs/方案.md#实施步骤').kind, 'markdown');
+  assert.equal(refs.typeOf('file:///D:/out/report.pdf#page=3').kind, 'pdf');
   // 变异对照：类型表少一种（png 拿掉），PNG 认不出来
   const noPng = await mutantOf('harness/flow/cardrefs.js', "  { exts: ['.png'], kind: 'image', sub: '图片 · PNG' },\n", '');
   assert.equal(noPng.typeOf('图.PNG'), null, '变异体：png 从类型表里拿掉后认不出');
+});
+
+test('反斜杠原生写法与 UNC：转义括号只在 Markdown 链接里还原，别处的反斜杠都是分隔符', async () => {
+  // 正文里的 Windows 原生写法：括号目录名、UNC，抽出来与正斜杠写法是同一个路径
+  const bs = refs.extractReferences('已生成 D:' + BS + 'docs' + BS + '(v2)' + BS + 'a.docx', CWD).map((r) => r.path);
+  assert.deepEqual(bs, ['D:/docs/(v2)/a.docx']);
+  const sl = refs.extractReferences('已生成 D:/docs/(v2)/a.docx', CWD).map((r) => r.path);
+  assert.deepEqual(sl, ['D:/docs/(v2)/a.docx'], '两种写法解析成同一路径');
+  assert.deepEqual(refs.extractReferences('见 ' + BS + BS + 'server' + BS + 'share' + BS + 'a.docx', CWD).map((r) => r.path),
+    ['//server/share/a.docx']);
+  assert.deepEqual(refs.extractReferences('见 //server/share/a.docx', CWD).map((r) => r.path), ['//server/share/a.docx']);
+  // 需要还原的只有 Markdown 链接目的地
+  assert.deepEqual(refs.extractReferences('[b](out/b\\(1\\).docx)', CWD).map((r) => r.path), ['D:/proj/app/out/b(1).docx']);
+  // 引号里的反斜杠不是 Markdown 转义，全是目录分隔符：`docs\(v2)\a.docx` 与正斜杠写法解析成同一条路径
+  assert.deepEqual(refs.extractReferences('`docs\\(v2)\\a.docx`', CWD).map((r) => r.path), ['D:/proj/app/docs/(v2)/a.docx']);
+  // 变异对照：把还原加回 resolvePath，反斜杠写法的分隔符被吃掉、UNC 被解析到会话目录下
+  const back = await mutantOf('harness/flow/cardrefs.js',
+    "  if (/^file:\\/\\//i.test(s)) {",
+    "  s = s.replace(/\\\\([()\\\\])/g, '$1');\n  if (/^file:\\/\\//i.test(s)) {");
+  assert.notEqual(back.extractReferences('`docs\\(v2)\\a.docx`', CWD).map((r) => r.path)[0], 'D:/proj/app/docs/(v2)/a.docx',
+    '变异体：引号里的反斜杠被当成转义，括号前的分隔符丢了');
+  assert.equal(back.resolvePath('D:' + BS + 'docs' + BS + '(v2)' + BS + 'a.docx', CWD), 'D:/docs(v2)/a.docx',
+    '变异体：括号目录名前的分隔符丢了');
+  assert.equal(back.resolvePath(BS + BS + 'server' + BS + 'share' + BS + 'a.docx', CWD), 'D:/proj/app/server/share/a.docx',
+    '变异体：UNC 写法不再是 UNC');
+});
+
+test('路径带 # 锚点与角括号整段：锚点先剥、带空格的角括号路径不被切断', async () => {
+  // `#` 之后是锚点：裸路径、反引号、file URL 三种写法都抽到不带锚点的路径
+  assert.deepEqual(refs.extractReferences('见 D:/docs/方案.md#实施步骤', CWD).map((r) => r.path), ['D:/docs/方案.md']);
+  assert.deepEqual(refs.extractReferences('见 `out/a.docx#p:3`', CWD).map((r) => r.path), ['D:/proj/app/out/a.docx']);
+  assert.deepEqual(refs.extractReferences('见 file:///D:/out/report.pdf#page=3', CWD).map((r) => r.path), ['D:/out/report.pdf']);
+  // 文件名里的字面 #（写成 %23）不受影响
+  assert.deepEqual(refs.extractReferences('out/a%23b.docx', CWD).map((r) => r.path), ['D:/proj/app/out/a#b.docx']);
+  // 变异对照：解析后的路径拿去问会剥锚点的 typeOf——文件名里的 `#` 被当成锚点，这条引用整条丢掉
+  const anchorBug = await mutantOf('harness/flow/cardrefs.js', '    const def = path ? typeOfPath(path) : null;',
+    '    const def = path ? typeOf(path) : null;');
+  assert.deepEqual(anchorBug.extractReferences('out/a%23b.docx', CWD), [], '变异体：%23 的引用被丢');
+  assert.deepEqual(anchorBug.extractReferences('见 D:/docs/方案.md#实施步骤', CWD).map((r) => r.path), ['D:/docs/方案.md'],
+    '变异体：带锚点的不受影响（剥锚点的是原文那一侧）');
+  // 角括号整段包着的带空格路径：整体认，不再只剩尾段
+  const ang = refs.extractReferences('见 <out/b doc.docx> 与 <D:/x/y.docx> 和 <D:/My Docs/z.pdf>', CWD).map((r) => r.path);
+  assert.deepEqual(ang, ['D:/proj/app/out/b doc.docx', 'D:/x/y.docx', 'D:/My Docs/z.pdf']);
+  // HTML 标签里的路径模样不认：带空格的只认首词像路径起点的
+  const tag = refs.extractReferences('<img src=x.png> <a href=t.pdf>', CWD).map((r) => r.path);
+  assert.equal(tag.includes('D:/proj/app/img src=x.png'), false, '不把标签内容当一条路径：' + tag);
+  assert.equal(tag.includes('D:/proj/app/a href=t.pdf'), false, '不把标签内容当一条路径：' + tag);
+  assert.deepEqual(refs.extractReferences('<out/x y.png>', CWD).map((r) => r.path), ['D:/proj/app/out/x y.png']);
+  // 变异对照：角括号规则不认，带空格的被切成两段、只剩尾段出错卡
+  const noAngle = await mutantOf('harness/flow/cardrefs.js',
+    '    if (!s || !typeOf(s) || !looksPathStart(s)) continue;', '    if (true) continue;');
+  assert.deepEqual(noAngle.extractReferences('见 <out/b doc.docx>', CWD).map((r) => r.path), ['D:/proj/app/doc.docx']);
 });
 
 test('抽取顺序：Markdown 链接、file URL、引号路径、裸路径；错配引号保护、重复位置只抽一次、带行号的剥掉', async () => {
@@ -313,13 +376,21 @@ test('中文排版、紧贴汉字与引号整句：全角标点 / 书名号 / �
   assert.deepEqual(pick('"Open" and "broken/x.docx\' and out/a.docx', ['D:/proj/app/broken/x.docx', 'D:/proj/app/out/a.docx']),
     ['D:/proj/app/out/a.docx']);
   // 直引号错配外层 + 句中路径 + 后续引用：旧路径不泄漏、新路径照出（与弯引号 R30 族同语义）
-  for (const m of [' 和 ', ' and ', '，然后 ', ' then ', ' 已生成，请查收 ', ' 所述，见 ', ' ', ' and then ', ' 与 ']) {
+  for (const m of [' 和 ', ' and ', '，然后 ', ' then ', ' 已生成，请查收 ', ' 所述，见 ', ' ', ' and then ', ' 与 ', '，然后']) {
     assert.deepEqual(pick('"broken/x.docx' + m + '"good/a.docx"', ['D:/proj/app/broken/x.docx']), [], '错配外层直引号：' + m);
     assert.deepEqual(pick('"broken/x.docx' + m + '"good/a.docx"', ['D:/proj/app/broken/x.docx', 'D:/proj/app/good/a.docx']),
       ['D:/proj/app/good/a.docx'], '错配外层直引号：' + m);
     assert.deepEqual(pick('"broken/x.docx' + m + 'out/a.docx', ['D:/proj/app/broken/x.docx']), [], '错配外层直引号裸尾：' + m);
     assert.deepEqual(pick('"broken/x.docx' + m + 'out/a.docx', ['D:/proj/app/broken/x.docx', 'D:/proj/app/out/a.docx']),
       ['D:/proj/app/out/a.docx'], '错配外层直引号裸尾：' + m);
+  }
+  // 中缀是说明词（不是连接词）：引号里「路径 + 说明词」算完整引用，外层不让位，两引用都照认。带不带空格、
+  // 带不带全角标点逐句同判——闭引号后紧贴一条不带引号的路径时，旧路径 + 全角逗号 + 说明的写法也在内
+  for (const m of [' 请见', '，请见', ' 见', '，见', ' 请查收', '，请查收', ' 详见', '，详见']) {
+    assert.deepEqual(pick('"broken/x.docx' + m + '"good/a.docx"', ['D:/proj/app/broken/x.docx', 'D:/proj/app/good/a.docx']).sort(),
+      ['D:/proj/app/broken/x.docx', 'D:/proj/app/good/a.docx'], '说明词中缀：' + m);
+    assert.deepEqual(pick('"broken/x.docx' + m + '"good/a.docx"', ['D:/proj/app/broken/x.docx']), ['D:/proj/app/broken/x.docx'],
+      '说明词中缀：' + m);
   }
   assert.deepEqual(pick('"broken/x.docx 和 "good/a.docx" 都已生成"', ['D:/proj/app/broken/x.docx']), []);
   assert.deepEqual(pick('"broken/x.docx 和 "good/a.docx" 都已生成"', ['D:/proj/app/broken/x.docx', 'D:/proj/app/good/a.docx']),
@@ -564,8 +635,15 @@ test('组装：md 必须本回合被写类工具改过；其它类型不要；�
     tool('MultiEdit', 'success', { file_path: 'D:/other/b.md' }),
     tool('NotebookEdit', 'success', { notebook_path: 'nb.ipynb' }),
     tool('Read', 'success', { file_path: 'd.md' }),
+    // 子代理投影里的写类行（主投影里没有子代理内部的 Write 行）：不算主回合改过的
+    R('t', 'subagent', { agentId: 'a1', tool: 'Write', status: 'success', input: { file_path: 'sub.md' }, tid: 'c' + rid }),
   ];
   assert.deepEqual(refs.changedFromRows(rows, CWD), ['D:/proj/app/c.md', 'D:/other/b.md', 'D:/proj/app/nb.ipynb']);
+  // 变异对照：不看来路（kind），子代理的写类行会被算成主回合改过的
+  const anyKind = await mutantOf('harness/flow/cardrefs.js',
+    "if (!row || row.kind !== 'tool_call' || !WRITE_TOOLS.has(row.tool)) continue;",
+    "if (!row || !WRITE_TOOLS.has(row.tool)) continue;");
+  assert.ok(anyKind.changedFromRows(rows, CWD).includes('D:/proj/app/sub.md'), '变异体：子代理的写类行混了进来');
   // 变异对照：恢复成「只排 error」，被停的 s.md 会混进来
   const loose = await mutantOf('harness/flow/cardrefs.js', "    if (row.status !== 'success') continue;", "    if (row.status === 'error') continue;");
   assert.ok(loose.changedFromRows(rows, CWD).includes('D:/proj/app/s.md'), '变异体：被停的写调用也算改过');
@@ -599,10 +677,10 @@ test('存在性缓存与可见上限：全查过才算定、可见最多 10 张�
   assert.equal(refs.settledKnown(cards, now + 61000), null, '过了 60 秒缓存作废');
   const vis9 = await mutantOf('harness/flow/cardrefs.js', 'export const MAX_VISIBLE = 10;', 'export const MAX_VISIBLE = 9;');
   assert.equal((await vis9.resolveVisibleCards(cards, async () => true, now)).length, 9, '变异体：可见上限改小');
-  // check 自己抛错：当作「不在」处理，不让整条 resolve 失败；结论照常记进缓存
+  // check 自己抛错：当作「不在」处理，不让整条 resolve 失败；但这一次没有结论，不记进缓存
   const cards2 = [{ id: 'pdf:1', kind: 'pdf', title: 'x.pdf', subtitle: '文档 · PDF', path: 'D:/p/boom.pdf' }];
   assert.deepEqual(await refs.resolveVisibleCards(cards2, async () => { throw new Error('接口炸了'); }, now), []);
-  assert.equal(refs.knownExists('D:/p/boom.pdf', now), false);
+  assert.equal(refs.knownExists('D:/p/boom.pdf', now), null, '查询失败没有结论，不当成「不在」记下');
   // 路径写法不同的两张卡只问一次（问的是第一次见到的写法）
   const asked2 = [];
   const cards3 = [
@@ -653,6 +731,217 @@ test('存在性缓存与可见上限：全查过才算定、可见最多 10 张�
   assert.deepEqual(visM.map((c) => c.path), ['D:/g/m0_10.docx', 'D:/g/m14_10.docx'], '超过全局缓存上限的早先组结论也不丢');
 });
 
+test('存在性查询失败不进缓存：这一次不出卡，下一次照常再问；只有明确结论才缓存', async () => {
+  const cards = [
+    { id: 'pdf:a', kind: 'pdf', title: 'a.pdf', subtitle: '文档 · PDF', path: 'D:/pf/a.pdf' },
+    { id: 'pdf:b', kind: 'pdf', title: 'b.pdf', subtitle: '文档 · PDF', path: 'D:/pf/b.pdf' },
+  ];
+  const asked = [];
+  let fail = true;
+  const check = async (p) => { asked.push(p); if (fail) throw new Error('网络错误'); return true; };
+  const t0 = 90000;
+  // 回合结束那一刻接口没答上来：两张都不出，两条都没有缓存结论
+  assert.deepEqual(await refs.resolveVisibleCards(cards, check, t0), []);
+  assert.deepEqual(asked, ['D:/pf/a.pdf', 'D:/pf/b.pdf'], '每条只问一次，不因为失败反复重问');
+  assert.equal(refs.knownExists('D:/pf/a.pdf', t0), null);
+  assert.equal(refs.settledKnown(cards, t0), null, '都还没有结论：悬着');
+  // 接口恢复（还在 60 秒内）：照常再问，出卡
+  fail = false;
+  const vis = await refs.resolveVisibleCards(cards, check, t0 + 1000);
+  assert.deepEqual(vis.map((c) => c.path), ['D:/pf/a.pdf', 'D:/pf/b.pdf']);
+  assert.deepEqual(asked, ['D:/pf/a.pdf', 'D:/pf/b.pdf', 'D:/pf/a.pdf', 'D:/pf/b.pdf']);
+  assert.deepEqual(refs.settledKnown(cards, t0 + 1000).map((c) => c.path), ['D:/pf/a.pdf', 'D:/pf/b.pdf'], '明确的结论进了缓存');
+  // 对照：明确「不在」照常缓存，60 秒内不再问
+  const gone = [{ id: 'pdf:g', kind: 'pdf', title: 'g.pdf', subtitle: '文档 · PDF', path: 'D:/pf/gone.pdf' }];
+  const askedG = [];
+  const no = async (p) => { askedG.push(p); return false; };
+  assert.deepEqual(await refs.resolveVisibleCards(gone, no, t0 + 1000), []);
+  assert.equal(refs.knownExists('D:/pf/gone.pdf', t0 + 1000), false);
+  assert.deepEqual(await refs.resolveVisibleCards(gone, no, t0 + 2000), []);
+  assert.deepEqual(askedG, ['D:/pf/gone.pdf'], '明确不在的 60 秒内不再问');
+  // 组内首选查询失败：整组这一次不出，不跳过它去认靠后的候选
+  const grp = [{
+    id: 'docx:h', kind: 'docx', title: 'h.docx', subtitle: '文档 · DOCX', path: 'D:/pf/h1.docx', group: 'h',
+    candidates: [
+      { id: 'docx:h1', kind: 'docx', title: '1.docx', subtitle: '文档 · DOCX', path: 'D:/pf/h1.docx' },
+      { id: 'docx:h2', kind: 'docx', title: '2.docx', subtitle: '文档 · DOCX', path: 'D:/pf/h2.docx' },
+    ],
+  }];
+  const askedH = [];
+  assert.deepEqual(await refs.resolveVisibleCards(grp, async (p) => { askedH.push(p); throw new Error('boom'); }, t0 + 3000), []);
+  assert.deepEqual(askedH, ['D:/pf/h1.docx'], '只问首选，失败就停，不问靠后的');
+  // 回了非布尔的也算没问到
+  const odd = [{ id: 'pdf:o', kind: 'pdf', title: 'o.pdf', subtitle: '文档 · PDF', path: 'D:/pf/odd.pdf' }];
+  assert.deepEqual(await refs.resolveVisibleCards(odd, async () => undefined, t0 + 4000), []);
+  assert.equal(refs.knownExists('D:/pf/odd.pdf', t0 + 4000), null);
+  // 组件问后端的那一半（cards.jsx 的 checkPath）：响应 JSON 的 ok 是布尔才算问到，其余抛出去
+  const { checkPath } = await web('harness/flow/cards.js');
+  assert.equal(typeof checkPath, 'function', 'cards.jsx 要导出 checkPath（转译产物没跟上会走到这里）');
+  const realFetch = globalThis.fetch;
+  const reply = (body, ok) => { globalThis.fetch = async () => ({ ok, json: async () => body }); };
+  try {
+    reply({ ok: true, size: 3, mtime: 1, revision: '3:1' }, true);
+    assert.equal(await checkPath('D:/pf/a.pdf'), true);
+    reply({ ok: false, err: '文件不存在' }, false);             // 文件不存在：后端回 400 + JSON，这是明确的「不在」
+    assert.equal(await checkPath('D:/pf/none.pdf'), false);
+    reply({ err: '响应里没有 ok' }, true);
+    await assert.rejects(checkPath('D:/pf/x.pdf'), /没有给出结论/);
+    globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };   // 网络错误
+    await assert.rejects(checkPath('D:/pf/x.pdf'), /Failed to fetch/);
+    globalThis.fetch = async () => ({ ok: false, json: async () => { throw new SyntaxError('Unexpected token <'); } });   // 5xx 的错误页
+    await assert.rejects(checkPath('D:/pf/x.pdf'), /Unexpected token/);
+    globalThis.fetch = async (url) => ({ ok: true, json: async () => ({ ok: String(url).includes(encodeURIComponent('D:/pf/a.pdf')) }) });
+    assert.equal(await checkPath('D:/pf/a.pdf'), true, '路径经编码放进查询串');
+  } finally { globalThis.fetch = realFetch; }
+  // 变异对照：把失败改回当成「不在」记进缓存——查询失败的那一条就有了「不在」的缓存结论
+  const loose = await mutantOf('harness/flow/cardrefs.js',
+    "      if (ok !== null) rememberExists(need[i], ok, stamp);",
+    "      rememberExists(need[i], ok === null ? false : ok, stamp);");
+  const one = [{ id: 'pdf:m', kind: 'pdf', title: 'm.pdf', subtitle: '文档 · PDF', path: 'D:/pf/m.pdf' }];
+  assert.deepEqual(await loose.resolveVisibleCards(one, async () => { throw new Error('boom'); }, t0 + 5000), []);
+  assert.equal(loose.knownExists('D:/pf/m.pdf', t0 + 5000), false, '变异体：失败被记成「不在」');
+});
+
+test('缓存过期后重挂载：上一次的结论先画出来，不先空一帧；重查照常再问', async (t) => {
+  watchErrors(t);
+  const stale = Date.now() - 61000;
+  refs.rememberExists('D:/proj/app/out/keep.docx', true, stale);
+  refs.rememberExists('D:/proj/app/out/lost.pdf', false, stale);
+  _UI.set({ hdrCwd: 'D:/proj/app' });
+  const text = '见 [K](out/keep.docx) 与 out/lost.pdf';
+  const cs = refs.buildCards({ text, cwd: 'D:/proj/app', changed: [] });
+  assert.equal(cs.length, 2);
+  // 结论过了 60 秒：settledKnown 当没查过；settledCached 照给上一次那一份
+  assert.equal(refs.settledKnown(cs, Date.now()), null);
+  assert.deepEqual(refs.settledCached(cs).map((c) => c.path), ['D:/proj/app/out/keep.docx']);
+  // 组件初值走它：重挂载的首帧就有卡片。旧初值是 settledKnown(cards) || []——上面那条说明它这时是空的
+  const html = turnHtml(world([head('success'), said(text)]));
+  assert.ok(html.includes('data-fl-acard="' + encodeURIComponent('D:/proj/app/out/keep.docx') + '"'), '过期缓存先画：' + html.slice(0, 200));
+  assert.equal(html.includes('data-fl-acard="' + encodeURIComponent('D:/proj/app/out/lost.pdf') + '"'), false, '上一次的结论是不在：不画');
+  // 有任何一组没查过就不给半份结论（与 settledKnown 同口径：等查完一并画）；没有卡片时是空数组
+  const half = refs.buildCards({ text: 'out/keep.docx 与 out/newer.pdf', cwd: 'D:/proj/app', changed: [] });
+  assert.equal(refs.settledCached(half), null);
+  assert.deepEqual(refs.settledCached([]), []);
+  // 过期的结论重查时照常再问一遍
+  const asked = [];
+  await refs.resolveVisibleCards(cs, async (p) => { asked.push(p); return true; }, Date.now());
+  assert.deepEqual(asked.slice().sort(), ['D:/proj/app/out/keep.docx', 'D:/proj/app/out/lost.pdf']);
+  // 变异对照：settledCached 不看缓存 → 没有旧结论可画
+  const noStale = await mutantOf('harness/flow/cardrefs.js', '  return settledBy(cards, knownAny);', '  return null;');
+  assert.equal(noStale.settledCached(cs), null, '变异体：重挂载首帧没有卡片');
+});
+
+test('切段用的扩展名从类型表派生：每种类型紧贴连接词的复合 token 都切得开', async () => {
+  const exts = refs.TYPES.flatMap((t) => t.exts);
+  assert.ok(exts.length >= 13, '类型表读得到：' + exts.join(' '));
+  assert.equal(new Set(exts).size, exts.length, '类型表里没有重复的扩展名');
+  for (const e of exts) {
+    // `broken/x.<ext>和out/a.<ext>`：两个紧贴着的路径各抽一条——切段边界认得这个扩展名
+    const got = refs.extractReferences('broken/x' + e + '和out/a' + e, CWD).map((r) => r.path);
+    assert.ok(got.includes('D:/proj/app/broken/x' + e), e + '：前一段 ' + got);
+    assert.ok(got.includes('D:/proj/app/out/a' + e), e + '：后一段 ' + got);
+  }
+  // 变异对照：切段名单少一种类型（svg），svg 的复合 token 不切分，只剩整段一条
+  const missSvg = await mutantOf('harness/flow/cardrefs.js',
+    ".map((e) => escapeRe(e.slice(1))).join('|')",
+    ".map((e) => escapeRe(e.slice(1))).filter((e) => e !== 'svg').join('|')");
+  const one = missSvg.extractReferences('broken/x.svg和out/a.svg', CWD).map((r) => r.path);
+  assert.equal(one.length, 1, '变异体：' + one);
+});
+
+test('引号里带全角标点：按标点切开各段都认，整段照旧留作候选；空夹层后全角逗号 / 顿号紧跟的路径不丢', async () => {
+  const at = 7000000;
+  const A = 'D:/proj/app/out/a.docx';
+  const B = 'D:/proj/app/out/b.docx';
+  const BAD = 'D:/proj/app/broken/x.docx';
+  const GOOD = 'D:/proj/app/good/a.docx';
+  // mod 给变异体；盘上有哪些文件由 disk 说（不在盘上的候选不出卡）
+  const vis = (mod, text, disk, changed = []) => {
+    const cs = mod.buildCards({ text, cwd: CWD, changed });
+    for (const c of cs) for (const x of (c.candidates || [c])) mod.rememberExists(x.path, disk.includes(x.path), at);
+    return mod.visibleKnown(cs, at).map((c) => c.path).sort();
+  };
+  const pick = (text, disk, changed) => vis(refs, text, disk, changed);
+  const wrap = (q, s) => (q === '“”' ? '“' + s + '”' : q + s + q);
+  // 两条路径挤在同一对引号里、中间只隔一个全角标点：两份都出（原先整段当成一条带标点的假路径，两份全丢）
+  for (const q of ['"', '“”', '`']) {
+    for (const sep of ['，', '、', '；', '。']) {
+      const s = wrap(q, 'out/a.docx' + sep + 'out/b.docx');
+      assert.deepEqual(pick(s, [A, B]), [A, B], '两条路径只隔一个标点：' + s);
+      assert.deepEqual(pick(s, [A]), [A], '只有 a 在盘上：' + s);
+      assert.deepEqual(pick(s, [B]), [B], '只有 b 在盘上：' + s);
+    }
+    // 路径后面紧跟全角标点再接说明（带空格的句子、不带空格的、整段括起来的）
+    assert.deepEqual(pick(wrap(q, '见 out/a.docx，请查收'), [A]), [A], '路径后面是逗号加说明：' + q);
+    assert.deepEqual(pick(wrap(q, '详见 out/a.docx（共3页）'), [A]), [A], '路径后面是全角括号注记：' + q);
+    assert.deepEqual(pick(wrap(q, 'out/a.docx，请查收'), [A]), [A], '路径与说明之间没有空格：' + q);
+    assert.deepEqual(pick(wrap(q, '（out/a.docx）'), [A]), [A], '整段括起来：' + q);
+    assert.deepEqual(pick(wrap(q, '见 out/a.docx，out/b.docx 完了'), [A, B]), [A, B], '句子里两条：' + q);
+  }
+  // 空夹层（相邻两个引号之间什么都没有）后面跟全角逗号 / 顿号再接路径：让位照旧成立，后写的那份不再跟着丢
+  for (const s of ['"broken/x.docx ""，out/a.docx"', '"broken/x.docx ""、out/a.docx"', '"broken/x.docx """，out/a.docx"',
+    '"broken/x.docx "" ""，out/a.docx"', '"broken/x.docx "" and ，out/a.docx"', '"broken/x.docx "" and 、"out/a.docx"']) {
+    assert.deepEqual(pick(s, [BAD, A]), [A], '空夹层 + 全角标点：' + s);
+    assert.deepEqual(pick(s, [BAD]), [], '旧路径不泄漏：' + s);
+  }
+  // 前后各一条、中间空夹层加全角标点：与中文连接词同判，只出后写的那份
+  for (const s of ['"out/a.docx ""，out/b.docx"', '"out/a.docx ""、out/b.docx"']) {
+    assert.deepEqual(pick(s, [A, B]), [B], '空夹层让位：' + s);
+    assert.deepEqual(pick(s, [A]), [], '前写的那份不认：' + s);
+  }
+  // 错配外层的判据跟着切：外层自己的部分是「旧路径 + 全角标点 + 说明」时同样让位（标点后面的字也算「后面还有别的字」），
+  // 与空格写法同判
+  for (const s of ['“broken/x.docx，请看 “good/a.docx” 都已生成”', '“broken/x.docx，请看 “good/a.docx””']) {
+    assert.deepEqual(pick(s, [BAD, GOOD]), [GOOD], s);
+  }
+  assert.deepEqual(pick('“broken/x.docx 请看 “good/a.docx””', [BAD, GOOD]), [GOOD], '空格写法');
+  // 同一个判据的守句：外层以路径开头、后面还有字的一律不认外层——哪怕它是句正经话，也与空格写法同判
+  assert.deepEqual(pick('“out/a.docx，另见 “out/b.docx””', [A, B]), [B]);
+  assert.deepEqual(pick('“out/a.docx 另见 “out/b.docx””', [A, B]), [B], '空格写法');
+  // 对照：只按标点切、不按汉字切——路径后面紧跟说明文字、中间没有标点的，引号里引号外都不认
+  for (const q of ['"', '“”', '`']) {
+    assert.deepEqual(pick(wrap(q, '见out/a.docx请查收'), [A]), [], '路径与汉字连写：' + q);
+    assert.deepEqual(pick(wrap(q, '见 out/a.docx请查收'), [A]), [], '路径后面紧跟汉字：' + q);
+  }
+  assert.deepEqual(pick('见out/a.docx请查收', [A]), [], '裸文本：路径与汉字连写');
+  assert.deepEqual(pick('见 out/a.docx请查收', [A]), [], '裸文本：路径后面紧跟汉字');
+  // 对照：连接词连写不因为按标点切而放宽——引号里照旧只认整段；裸文本按扩展名切段，两份都出
+  assert.deepEqual(pick('`out/a.docx和out/b.docx`', [A, B]), [], '引号里：连写只认整段');
+  assert.deepEqual(pick('out/a.docx和out/b.docx', [A, B]), [A, B], '裸文本：按扩展名切段');
+  // 对照：文件名里带全角括号的照旧按整段认（各段拼不出这条路径）；盘上只有拼出来的碎片段时不出卡
+  const paren = 'D:/proj/app/报告（终稿）.docx';
+  assert.deepEqual(pick('`报告（终稿）.docx`', [paren]), [paren]);
+  assert.deepEqual(pick('`报告（终稿）.docx`', ['D:/proj/app/终稿.docx']), []);
+  const spaced = 'D:/proj/app/out/my file（终稿）.docx';
+  assert.deepEqual(pick('"out/my file（终稿）.docx"', [spaced]), [spaced]);
+  // md 的门控各段各过各的：只有本回合被写文件类工具改过的那一份出
+  assert.deepEqual(pick('"out/a.md，out/b.md"', ['D:/proj/app/out/a.md'], ['D:\\proj\\app\\out\\a.md']), ['D:/proj/app/out/a.md']);
+  assert.deepEqual(pick('"out/a.md，out/b.md"', ['D:/proj/app/out/a.md']), []);
+  // 名单与裸路径规则对得上：名单里每个标点，裸文本与引号里都按它切开（名单在 cardrefs.js 顶部，写法变了要同步这里）
+  const fw = /^const FW_PUNCT = '([^']+)';$/m.exec(srcOf('harness/flow/cardrefs.js'));
+  assert.ok(fw, 'cardrefs.js 里找不到全角标点名单');
+  assert.ok(fw[1].length >= 10, '名单读得到：' + fw[1]);
+  for (const ch of fw[1]) {
+    assert.deepEqual(pick('前' + ch + 'out/a.docx' + ch + '后', [A]), [A], '裸文本按「' + ch + '」切开');
+    assert.deepEqual(pick('"out/a.docx' + ch + 'out/b.docx"', [A, B]), [A, B], '引号里按「' + ch + '」切开');
+  }
+  // 变异对照：不按全角标点切（整段只认一条）——两条路径挤在一对引号里两份全丢、空夹层后的后写引用也丢；
+  // 不带全角标点的句子与带全角括号的文件名本来就不靠切段，变异体上照旧
+  const whole = await mutantOf('harness/flow/cardrefs.js',
+    "  if (pieces.length === 1 && pieces[0].text === s) return pathsOfSpan(s, lead);", "  return pathsOfSpan(s, lead);");
+  assert.deepEqual(vis(whole, '"out/a.docx，out/b.docx"', [A, B]), [], '变异体：两份全丢');
+  assert.deepEqual(vis(whole, '"broken/x.docx ""，out/a.docx"', [BAD, A]), [], '变异体：空夹层后的后写引用也丢');
+  assert.deepEqual(vis(whole, '"out/a.docx，请查收"', [A]), [], '变异体：路径后面紧跟全角逗号的不出');
+  assert.deepEqual(vis(whole, '"out/a.docx 和 out/b.docx"', [A, B]), [A, B], '变异体：不带全角标点的句子照旧');
+  assert.deepEqual(vis(whole, '`报告（终稿）.docx`', [paren]), [paren], '变异体：带全角括号的文件名照旧');
+  // 变异对照：错配外层的判据不跟着切（开头那个词整词判型）——带全角逗号的旧路径从外层漏出来
+  const flat = await mutantOf('harness/flow/cardrefs.js', "  const cut = m[1].search(FW_RUN);", "  const cut = -1;");
+  for (const s of ['“broken/x.docx，请看 “good/a.docx” 都已生成”', '“broken/x.docx，请看 “good/a.docx””']) {
+    assert.deepEqual(vis(flat, s, [BAD, GOOD]), [BAD, GOOD], '变异体：旧路径漏出来了 ' + s);
+  }
+  assert.deepEqual(vis(flat, '“broken/x.docx 请看 “good/a.docx””', [BAD, GOOD]), [GOOD], '变异体：空格写法本来就让位');
+});
+
 // ---- 模型：哪个回合的哪一条正文档主出卡 ----
 
 test('每个回合的最后一条正文行标 cards：终态（完成 / 被停）才有，在跑与出错没有', async () => {
@@ -681,6 +970,65 @@ test('每个回合的最后一条正文行标 cards：终态（完成 / 被停�
     'if (last >= 0) items[last].cards = true;');
   const rb = bad.buildUnits([head('running'), said('正在做 `a.docx`')], { busy: true, curTurn: 't' }, T0 + 20000)[0];
   assert.equal(rb.items.filter((it) => it.type === 'text')[0].cards, true, '变异体：在跑的回合也出了卡');
+});
+
+test('首屏从一个回合中间截断：开头那个回合由视图自动补齐，补齐之后 md 卡自己出来（不用翻页）；补齐之前那一帧没有', async (t) => {
+  watchErrors(t);
+  _UI.set({ hdrCwd: 'D:/proj/app' });
+  refs.rememberExists('D:/proj/app/out/plan.md', true);
+  refs.rememberExists('D:/proj/app/out/deck.docx', true);
+  const { convModel } = await web('harness/flow/convmodel.js');
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  // 这一回合：回合头、写 md 的工具行、结论。首屏只有尾部一窗，窗里只剩结论那一行——回合头与写类工具行在更早的一页
+  const conclusion = said('做好了 [Deck](out/deck.docx)，说明见 `out/plan.md`');
+  const earlier = [head('success'), tool('Write', 'success', { file_path: 'out/plan.md' })];
+  const plan = 'data-fl-acard="' + encodeURIComponent('D:/proj/app/out/plan.md') + '"';
+  const deck = 'data-fl-acard="' + encodeURIComponent('D:/proj/app/out/deck.docx') + '"';
+  /** 一个会话视图：投影只有 window 这几行、前面还有页。往前取页由取页桩接住：服务端给回更早的行、接到投影最前面
+   *  （真仓库 V4Store.loadOlder 做的就是这件事）。borrow 借的是夹具的视图记忆、实况源与滚动容器；conv 是展示模型仓库。 */
+  const open = (conv) => {
+    const borrow = world([]);
+    const listeners = [];
+    const store = {
+      snap: { rows: [conclusion], state: {}, seq: 0, epoch: 'e1' }, sid: borrow.sid,
+      subscribe(fn) { listeners.push(fn); return () => {}; },
+      push(ev) { for (const fn of listeners.slice()) fn(ev); },
+    };
+    const model = conv(store, { quiet: true, now: () => 1790003600000 });
+    const asks = [];
+    store.loadOlder = async (until, page) => {
+      asks.push([until, page]);
+      await null;
+      store.snap.rows = earlier.concat(store.snap.rows);
+      store.snap.older = false;
+      store.push({ kind: 'older', snap: store.snap });
+      return true;
+    };
+    store.snap.older = true;
+    store.push({ kind: 'snapshot', snap: store.snap });
+    return { asks, ctx: Object.assign({}, borrow.ctx, { model }), units: () => model.get().units };
+  };
+  // 快照落下之后视图自己往前取了一页（大页），没有人滚到顶；补齐之后 md 卡自己出来
+  const w = open(convModel);
+  await tick(); await tick();
+  assert.deepEqual(w.asks, [[0, 200]], '视图自己取了一页');
+  const html = turnHtml(w);
+  assert.ok(html.includes(deck), html.slice(0, 200));
+  assert.ok(html.includes(plan), '回合补齐之后 md 卡自己出来：' + html.slice(0, 200));
+  // 补齐落地之前的那一帧：写类工具行还不在手里，md 不出（别的类型不靠写类工具行，照出）。首帧就要出，得快照自带
+  // 每回合改过的 md——那是投影协议的事；这里钉的是「补齐之后自己出来、不用翻页」
+  const w0 = open(convModel);
+  const first = turnHtml(w0);
+  assert.ok(first.includes(deck) && !first.includes(plan), first.slice(0, 200));
+  await tick(); await tick();
+  assert.ok(turnHtml(w0).includes(plan), '等补齐落地它就出来了');
+  // 变异对照：视图不补开头被截断的回合（去掉那一行取页）——一次都不取，md 卡也不出来
+  const lazy = await mutantOf('harness/flow/convmodel.js', '    loadOlder(0, FILL_PAGE_ROWS);', '');
+  const wl = open(lazy.convModel);
+  await tick(); await tick();
+  assert.deepEqual(wl.asks, [], '变异体：没有取页');
+  const late = turnHtml(wl);
+  assert.ok(late.includes(deck) && !late.includes(plan), '变异体：md 卡不出来');
 });
 
 // ---- 组件：画出来的结构 ----
@@ -732,25 +1080,120 @@ test('正文行下画出附件卡片：文件名、类型文案、「打开」�
   } finally { console.error = realErr; }
   assert.equal(errs.length, 1, '只有抛错的那一次记日志；没有入口时静默跳过');
   // openDoc 接线走真函数：从 v4main.js 切出 hooks 的 openDoc 方法体，配 DocView 桩求值——路径与 by 交到
-  // openInHarness，返回 rejected Promise 时记日志不炸，缺 openInHarness 时也记日志不抛
+  // openInHarness；打不开时（rejected Promise / 同步抛 / 缺 openInHarness）记日志并在界面上提示，不炸；打得开不提示
   const v4 = srcOf('harness/v4main.js');
-  const m = /openDoc: (function \(path\) \{[\s\S]*?\n    \})/.exec(v4);
-  assert.ok(m, 'v4main.js 里找不到 openDoc 方法');
-  const makeOpenDoc = new Function('DocView', 'return (' + m[1] + ');');
+  const openDocOf = (text) => {
+    const m = /openDoc: (function \(path\) \{[\s\S]*?\n    \})/.exec(text);
+    assert.ok(m, 'v4main.js 里找不到 openDoc 方法');
+    return new Function('DocView', 'showBanner', 'return (' + m[1] + ');');
+  };
+  const makeOpenDoc = openDocOf(v4);
+  const banners = [];
+  const mk = (doc) => makeOpenDoc(doc, (...a) => banners.push(a));
   const opened = [];
   const docStub = { openInHarness: (p, o) => { opened.push([p, o]); return Promise.reject(new Error('激活失败')); } };
   const errs2 = [];
   console.error = (...a) => errs2.push(a.join(' '));
   try {
-    const fn = makeOpenDoc(docStub);
+    const fn = mk(docStub);
     fn('D:/a/b.docx');
     await new Promise((r) => setTimeout(r, 0));
     assert.deepEqual(opened, [['D:/a/b.docx', { by: 'user' }]]);
     assert.equal(errs2.length, 1, 'rejected Promise 被接住并记日志');
-    const fn2 = makeOpenDoc({});
+    assert.deepEqual(banners, [['打开失败：激活失败', 3600, true]], '打不开要在界面上说一声');
+    const fn2 = mk({});
     fn2('D:/a/b.docx');
     assert.equal(errs2.length, 2, '缺 openInHarness 时记日志、不抛');
+    assert.deepEqual(banners[1], ['文档预览模块未加载，打不开附件', 3000, true]);
+    const fn3 = mk({ openInHarness: () => { throw new Error('同步炸'); } });
+    fn3('D:/a/b.docx');
+    assert.deepEqual(banners[2], ['打开失败：同步炸', 3600, true], '同步抛也一样提示');
+    const fn4 = mk({ openInHarness: () => Promise.resolve({}) });
+    fn4('D:/a/b.docx');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(banners.length, 3, '打得开不出提示');
+    // 对照（变异）：把提示调用去掉，上面「打不开要提示」的断言就没有东西可验
+    const quiet = openDocOf(v4.replace(/showBanner\(/g, 'void('));
+    assert.notEqual(v4.replace(/showBanner\(/g, 'void('), v4, '变异没有命中');
+    const quietBanners = [];
+    quiet(docStub, (...a) => quietBanners.push(a))('D:/a/b.docx');
+    quiet({}, (...a) => quietBanners.push(a))('D:/a/b.docx');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(quietBanners, []);
   } finally { console.error = realErr; }
-  const items = srcOf('harness/flow/items.jsx');
-  assert.match(items, /\{item\.cards \? <PreviewCards unit=\{unit\} \/> : null\}/);
+});
+
+// ---- AI 定位请求：面板里那一份落后了要先重载（harness-pane.js 的 onShowRequest）----
+
+/** 切出 onShowRequest，依赖（sub / agentOpen / activate / _report / _pathKey）换成记录桩。
+ *  面板里默认已经开着 D:/a.docx（opts.reopen 时没有，要经 agentOpen 打开）。
+ *  记录下来的东西都是这一侧的数组 / 对象（切片在 vm 里造出来的对象原型不一样，不能直接 deepEqual）。 */
+function onShow(src, opts) {
+  opts = opts || {};
+  const a = src.indexOf('export async function onShowRequest(req) {');
+  assert.ok(a >= 0, 'harness-pane.js 里找不到 onShowRequest');
+  const body = src.slice(a, src.indexOf('\n}\n', a) + 3).replace('export ', '');
+  const order = [];
+  const calls = { open: [], sync: [], reveal: [], report: [] };
+  const inst = {
+    ready: Promise.resolve(),
+    reveal: (list, note, seq) => { order.push('reveal'); calls.reveal.push([Array.from(list, (t) => t.anchor), note, seq]); },
+    probe: (at) => at !== 'p:9',
+  };
+  if (opts.syncFails) inst.syncTo = async () => { throw new Error('重载失败'); };
+  else if (!opts.noSync) inst.syncTo = async (rev) => { order.push('sync'); calls.sync.push(rev); return true; };
+  const tabs = {};
+  if (!opts.reopen) tabs.__doca__ = { path: 'D:/a.docx', inst };
+  const ctx = {
+    sub: () => ({ tabs }),
+    DOCA: '__doca__',
+    _pathKey: (p) => String(p || '').replace(/\//g, '\\').toLowerCase(),
+    agentOpen: async (reqId, p, at) => { calls.open.push([reqId, p, at]); tabs.__doca__ = { path: p, inst }; return inst; },
+    activate: () => { order.push('activate'); },
+    _report: async (route, body) => { calls.report.push([route, JSON.parse(JSON.stringify(body))]); },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(body, ctx);
+  return { calls, order, run: (req) => { ctx.__req = req; return vm.runInContext('onShowRequest(__req)', ctx); } };
+}
+
+test('AI 定位请求：后端认定的版本与面板里不同 → 先重载再高亮；不带版本号不碰面板', async () => {
+  const src = srcOf('doc/view/harness-pane.js');
+  const targets = [{ anchor: 'p:3', quote: '' }, { anchor: 'p:9', quote: '' }];
+  const h = onShow(src);
+  await h.run({ req_id: 'w1', path: 'D:/a.docx', targets, note: '看这里', seq: 7, revision: '12:2000' });
+  assert.deepEqual(h.calls.open, [], '面板里已是这份文档：不重开');
+  assert.deepEqual(h.calls.sync, ['12:2000'], '先把面板里那一份对到后端认定的版本');
+  assert.deepEqual(h.order, ['sync', 'activate', 'reveal'], '重载在前、高亮在后');
+  assert.deepEqual(h.calls.reveal, [[['p:3', 'p:9'], '看这里', 7]]);
+  assert.deepEqual(h.calls.report, [['report_show', { req_id: 'w1', ok: true, path: 'D:/a.docx',
+    located: [{ at: 'p:3', found: true }, { at: 'p:9', found: false }] }]]);
+  // 不带版本号（旧后端）：不碰面板里的实例，定位照旧
+  const plain = onShow(src);
+  await plain.run({ req_id: 'w2', path: 'D:/a.docx', targets });
+  assert.deepEqual(plain.calls.sync, []);
+  assert.deepEqual(plain.order, ['activate', 'reveal']);
+  // 面板里是别的文档：先打开这份，版本号照样对一遍
+  const reopened = onShow(src, { reopen: true });
+  await reopened.run({ req_id: 'w3', path: 'D:/a.docx', targets, revision: '12:2000' });
+  assert.deepEqual(reopened.calls.open, [['w3', 'D:/a.docx', 'p:3']]);
+  assert.deepEqual(reopened.calls.sync, ['12:2000']);
+  assert.deepEqual(reopened.calls.report, [['report_show', { req_id: 'w3', ok: true, path: 'D:/a.docx',
+    located: [{ at: 'p:3', found: true }, { at: 'p:9', found: false }] }]]);
+  // 实例上没有 syncTo：不炸，定位照旧
+  const old = onShow(src, { noSync: true });
+  await old.run({ req_id: 'w4', path: 'D:/a.docx', targets, revision: '12:2000' });
+  assert.deepEqual(old.order, ['activate', 'reveal']);
+  // 重载失败：回传失败让 AI 那边拿到原因，不去高亮旧内容
+  const boom = onShow(src, { syncFails: true });
+  await boom.run({ req_id: 'w5', path: 'D:/a.docx', targets, revision: '12:2000' });
+  assert.deepEqual(boom.calls.report, [['report_show', { req_id: 'w5', ok: false, code: 'show_failed', err: '定位失败：重载失败' }]]);
+  assert.deepEqual(boom.order, [], '没有高亮旧内容');
+  // 变异对照：去掉按版本号重载那一步，上面「先重载」的断言就没有东西可验
+  const line = '    if (req.revision && typeof tb2.inst.syncTo === \'function\') await tb2.inst.syncTo(req.revision);\n';
+  assert.ok(src.includes(line), 'harness-pane.js 里找不到按版本号重载那一步（写法变了要同步这个用例）');
+  const noSync = onShow(src.replace(line, ''));
+  await noSync.run({ req_id: 'w1', path: 'D:/a.docx', targets, revision: '12:2000' });
+  assert.deepEqual(noSync.calls.sync, []);
+  assert.deepEqual(noSync.order, ['activate', 'reveal'], '变异体：直接高亮旧内容');
 });

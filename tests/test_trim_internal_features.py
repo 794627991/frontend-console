@@ -490,6 +490,92 @@ def test_bot_domain_registers_its_own_restore_hook(monkeypatch):
     assert calls == ["ensure", "ensure"]
 
 
+def test_web_bridge_boot_hook_decides_on_its_own_whether_this_process_runs_it(monkeypatch):
+    """网页模型桥接的启动钩子（延迟 1.5 秒）已登记，并且**自己**判该不该在当前进程跑
+    （同机器人那道门）：测试 / 临时实例（没有 CLAUDE_WORKER_PORT、也没带 FC_APP_BOOT）
+    什么都不做——门一旦回潮，pytest 会在真端口上起服务、往测试数据目录写令牌文件。
+    worker 进程与带 FC_APP_BOOT 的单进程形态才起；起的时候出错只记日志，不许穿出
+    钩子线程。"""
+    from src.core import registry
+    from src.lanzi import api
+
+    hooks = {name: (fn, delay) for name, fn, delay in registry.boot_hooks()}
+    assert hooks.get("lanzi-web-bridge") == (api._web_bridge_boot, 1.5)
+    calls = []
+    monkeypatch.setattr(api, "ensure_web_bridge", lambda: calls.append("ensure"))
+    for env in ({}, {"FC_APP_BOOT": "1"}, {"CLAUDE_INLINE": "1"},
+                {"CLAUDE_WORKER_PORT": "", "FC_APP_BOOT": "1"}):
+        for k in ("FC_APP_BOOT", "CLAUDE_INLINE", "CLAUDE_WORKER_PORT"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        api._web_bridge_boot()
+    assert calls == [], "不该起的进程里起了桥接：%r" % calls
+    # 对照：worker 进程 / 带 FC_APP_BOOT 的单进程形态 → 起
+    for env in ({"CLAUDE_WORKER_PORT": "37777"}, {"CLAUDE_INLINE": "1", "FC_APP_BOOT": "1"}):
+        for k in ("FC_APP_BOOT", "CLAUDE_INLINE", "CLAUDE_WORKER_PORT"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        api._web_bridge_boot()
+    assert calls == ["ensure", "ensure"]
+
+    def _boom():
+        raise RuntimeError("端口起不来")
+
+    monkeypatch.setattr(api, "ensure_web_bridge", _boom)
+    api._web_bridge_boot()                    # 门开着、起桥接抛错：只记日志，不穿出
+
+
+def test_a_bridge_that_failed_to_start_is_not_rebuilt_until_the_retry_window_passes(monkeypatch):
+    """桥接起不来（端口被占等）之后 WEB_BRIDGE_RETRY_SECS 秒内再有人来要（额度面板的每次
+    操作都会走到这里）不重建实例、不重复告警；过了窗口才再试一次。启动时抛异常同样
+    退避，并且不把实例留下来。"""
+    from src.lanzi import api, webbridge
+
+    made, warned = [], []
+
+    class _Fake:
+        def __init__(self, *args, **kw):
+            made.append(kw.get("audit_path"))
+            self.running = False
+
+        def start(self):
+            if kw_start["raise"]:
+                raise OSError("绑定失败")
+            return False
+
+        def status(self):
+            return {"running": False, "start_error": "桥接端口 17891 不可用"}
+
+    kw_start = {"raise": False}
+    monkeypatch.setattr(webbridge, "WebBridge", _Fake)
+    monkeypatch.setattr(api, "_web_bridge", None)
+    monkeypatch.setattr(api, "_web_bridge_retry_at", 0.0)
+    monkeypatch.setattr(api, "load_web_bridge_token", lambda: "t" * 48)
+    monkeypatch.setattr(api.log, "warning", lambda msg, *a: warned.append(msg % a if a else msg))
+
+    b = api.ensure_web_bridge()
+    assert b is not None and len(made) == 1
+    assert warned == ["网页模型桥接启动失败：桥接端口 17891 不可用"], warned
+    for _ in range(3):                        # 窗口内：来几次都不重建、不再告警
+        assert api.ensure_web_bridge() is b
+    assert len(made) == 1 and len(warned) == 1
+    assert api._web_bridge_retry_at > 0, "退避时刻记下了"
+    monkeypatch.setattr(api, "_web_bridge_retry_at", 0.0)   # 等价于窗口已过
+    api.ensure_web_bridge()
+    assert len(made) == 2 and len(warned) == 2, "过了窗口再试一次、再告警一次"
+    # 启动时抛异常：不留实例、同样退避
+    monkeypatch.setattr(api, "_web_bridge", None)
+    monkeypatch.setattr(api, "_web_bridge_retry_at", 0.0)
+    kw_start["raise"] = True
+    assert api.ensure_web_bridge() is None
+    assert api._web_bridge is None
+    assert warned[-1].startswith("网页模型桥接启动异常：") and api._web_bridge_retry_at > 0
+    n = len(made)
+    assert api.ensure_web_bridge() is None and len(made) == n, "抛过异常之后窗口内同样不重建"
+
+
 # ---- 2c. 底座不写死域的数据文件名（各域 data_files.json）----
 
 def test_domain_data_files_come_from_each_domain_manifest(tmp_path, monkeypatch):
@@ -552,6 +638,37 @@ def test_domain_data_files_come_from_each_domain_manifest(tmp_path, monkeypatch)
     os.rmdir(fake / "alpha")
     assert st.domain_data_files("user_data") == ()
     assert st._looks_like_user_data(str(d)) is False
+
+
+def _data_files_no_marker_covers(manifests, markers):
+    """这几栏 data_files.json 里登记的文件名，哪些没有被任何一个内网标识覆盖（标识
+    不分大小写地出现在文件名里就算覆盖）。"""
+    low = [m.lower() for m in markers]
+    names = sorted({n for files in manifests for n in files})
+    return [n for n in names if not any(m in n.lower() for m in low)]
+
+
+def test_every_declared_data_file_is_covered_by_an_internal_marker():
+    """对外版零残留靠 INTERNAL_MARKERS 按字节搜。各域 data_files.json 登记的数据文件
+    （凭据、登录标记、桥接令牌）会被手写进文案（「数据目录的 xxx.json」），每一个都
+    必须被至少一个标识覆盖：清单漏一个，那个文件名就被带进对外版包，而对外版守卫
+    对它正好是盲区——搜的就是这份清单。新增数据文件、没同步标识时这里红。"""
+    from tools import editions
+    import src.app_state as st
+    kinds = ("user_data", "mirror", "credentials")
+    manifests = [st.domain_data_files(k) for k in kinds]
+    declared = {n for files in manifests for n in files}
+    assert {"lanz_credentials.json", "lanz_web_bridge.json", "hiklink_session.json.bak"} <= declared, declared
+    missing = _data_files_no_marker_covers(manifests, editions.INTERNAL_MARKERS)
+    assert missing == [], "这些数据文件名没有对应的内网标识（tools/editions.py 的 INTERNAL_MARKERS）：%s" % missing
+    # 自检（空结果必须证明会报）：清单里多一个没登记标识的文件名
+    assert _data_files_no_marker_covers([["secret_widget.json"], [], []],
+                                        editions.INTERNAL_MARKERS) == ["secret_widget.json"]
+    # 真去掉一个标识，真实清单就报出对应的文件——守卫认得真实工程里的每一个
+    without = tuple(m for m in editions.INTERNAL_MARKERS if m != "lanz_web_bridge")
+    assert _data_files_no_marker_covers(manifests, without) == ["lanz_web_bridge.json"]
+    without = tuple(m for m in editions.INTERNAL_MARKERS if m != "hiklink")
+    assert "hiklink_session.json" in _data_files_no_marker_covers(manifests, without)
 
 
 def test_data_dir_rebind_is_registered_by_the_domain(monkeypatch, tmp_path):

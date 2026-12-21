@@ -486,6 +486,9 @@ def api_doc_show():
         "path": npath, "kind": kind,
         "targets": [{"anchor": x["at"], "quote": x["quote"]} for x in parsed],
         "note": note, "seq": seq,
+        # 这里认定的那一版（与 doc_open 同理）：面板里那份若是别的版（文件在面板外改过），
+        # 前端先重新装载再定位——不带的话高亮的是旧内容
+        "revision": st.revision_of(npath),
     }, st.WAIT_SHOW)
     if not r.get("ok"):
         return _err(r.get("code") or "timeout",

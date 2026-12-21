@@ -287,19 +287,12 @@ def test_route_falls_back_when_the_refusal_carries_no_message(client, monkeypatc
 
 
 # ---------------------------------------------------------------- 前端
-def test_break_shortcut_and_toolbar_wiring():
-    """xterm 的自定义按键处理：返回 false = 吞掉、true = 放行。BREAK 分支必须吞掉
-    （不吞的话 xterm 会把 Pause 当普通字符发给设备），位置在 Ctrl+C 复制之后、
-    各按键扩展之前；按钮与快捷键都走同一个 termSendBreak。"""
+def test_break_toolbar_button_wiring():
+    """工具栏的 BREAK 按钮：与 ^C / ^D 同一个工具栏、同一个类名前缀，点了走 termSendBreak，
+    发的是 /api/break。这一层是静态接线——按钮是模板串里的一行 HTML、处理是一句转调，没有
+    可跑的行为。键盘那一路（Ctrl+Break / Ctrl+Shift+Pause 必须吞掉、排在按键扩展之前）由
+    tests/js/term-wiring.test.mjs 真跑那段按键处理来验，不在这里比对源码字符串。"""
     src = _read("web", "js", "term", "terminal-core.js")
-    a = src.index("conn.term.attachCustomKeyEventHandler(e => {")
-    body = src[a:src.index("\n  });\n", a)]
-    cond = "if (e.ctrlKey && (e.key === 'Break' || e.key === 'Pause' || e.code === 'Pause')) {"
-    assert cond in body
-    assert re.search(re.escape(cond) + r"\s*\n\s*termSendBreak\(portId\);\s*\n\s*return false;\s*\n\s*\}", body)
-    at = body.index(cond)
-    assert body.index("navigator.clipboard.writeText(sel)") < at < body.index("runTermKeyHooks(e, conn)")
-    # 按钮：与 ^C / ^D 同一个工具栏、同一个类名前缀
     assert re.search(r'<button class="lv-btn term-tb-break" title="[^"]*BREAK[^"]*">BREAK</button>', src)
     assert "tb.brk.onclick = () => termSendBreak(portId);" in src
     assert re.search(r"fetch\('/api/break', \{method:'POST'", src)

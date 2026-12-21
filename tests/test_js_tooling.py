@@ -413,8 +413,11 @@ NODE_TEST_FILES = [
     # 传输与下载（net/tftp、net/downloads）的纯函数、控制器行为、组件 SSR 结构与事件接线
     "tests/js/net-react.test.mjs",
     # 终端共用 SSE（term/terminal-core.js 的单条 /api/stream 流）：多开连接只建一条、帧按 port 分发、
-    # 断流重连与关连接收尾、旧流迟到错误不动新流（带变异对照）
+    # 断流重连与关连接收尾、旧流迟到错误不动新流、旧连接的迟到帧按连接代次丢弃（带变异对照）
     "tests/js/term-stream.test.mjs",
+    # 终端域的接线（term/sidebar.jsx 的关闭入口 / 行数回写 / 行快照 / 四条建连，terminal-core.js 的建终端收尾与
+    # xterm 按键处理）：关流登记一定撤销、行数回到原值时文本纠正、目录名转义、连接代次透传、BREAK 吞键（带变异对照）
+    "tests/js/term-wiring.test.mjs",
     # 2026-11-26 Step 2：docview 的纯函数层
     "tests/js/docview-anchor.test.mjs",
     "tests/js/docview-docx-parse.test.mjs",
@@ -781,6 +784,9 @@ NODE_TEST_FILES = [
     # 只建后台态的舞台，不切页、不在当前会话的分屏里建面板；当前会话的照旧展开，帧不带会话号（后端认不出
     # 发起者）的照旧。从真实源码里切出来真跑，带变异对照
     "tests/js/ai-browser-session.test.mjs",
+    # 模型负载悬浮卡（lanzi/loads-tip.js）：悬停出卡收卡；判过「当前上游不支持」后上游切回
+    # lanzi 不刷新页面仍能恢复出卡，结果回来前不闪空卡、移出后迟到结果不画
+    "tests/js/lanzi-loads-tip.test.mjs",
 ]
 
 

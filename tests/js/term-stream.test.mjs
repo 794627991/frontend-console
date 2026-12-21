@@ -9,7 +9,10 @@
 //   · 握手帧（type=hello）吃掉；
 //   · 流断了：还有终端就 2 秒后重连（仍只有一条），没终端就不重连；
 //   · 关掉一个连接不关流，关掉最后一个才关；全关后重开能再建一条；
-//   · 旧连接的错误回调迟到（已换新流）不许把新流清掉——带对照：去掉身份判断，断言必红。
+//   · 旧连接的错误回调迟到（已换新流）不许把新流清掉——带对照：去掉身份判断，断言必红；
+//   · 端口 ID 跨代复用（关掉 h1 后同主机重开，拿到的还是 ssh:h1:22）：旧连接堵在重连里迟到的
+//     状态帧不许落到新终端上——帧里的连接代次与建连时拿到的不符就丢；缺一边无从判断，照常分发
+//     ——带对照：去掉代次判断，迟到的「重连失败」会给新终端盖上遮罩。
 // 只依赖 Node 内置模块，不写盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,6 +20,20 @@ import { cut, mutant, readWeb, run } from './helpers/async-rig.mjs';
 
 const SRC = readWeb('term/terminal-core.js');
 const SEG = cut(SRC, '// 全部终端共用一条 SSE', '\n}\n\n// ---- 断连状态处理');
+// 断连遮罩那一段（handleConnState）：要用它验「新终端有没有被盖上遮罩」时真跑
+const STATE = cut(SRC, 'function handleConnState(portId, conn, item) {', '\n}\n');
+
+/** 断连遮罩的替身：记下每次加进来的类名（show = 盖上）。 */
+function overlay() {
+  const o = { added: [], shown: [], nodes: {} };
+  o.classList = {
+    add: (c) => { o.added.push(c); o.shown.push(c); },
+    remove: (c) => { o.shown = o.shown.filter((x) => x !== c); },
+    contains: (c) => o.shown.includes(c),
+  };
+  o.querySelector = (sel) => (o.nodes[sel] ||= { textContent: '' });
+  return o;
+}
 
 function rig(extra = {}) {
   const made = [];
@@ -30,7 +47,10 @@ function rig(extra = {}) {
   }
   const conns = {};
   const calls = [];
-  const logs = { banner: [] };
+  const logs = { banner: [], pops: [] };
+  const handleConnState = extra.realConnState
+    ? run(STATE, { notifyPop: (...a) => logs.pops.push(a) }, 'return handleConnState;')
+    : (pid, c, it) => calls.push(['connstate', pid, it.state]);
   const api = run(SEG, {
     EventSource: FakeES,
     connections: conns,
@@ -39,13 +59,14 @@ function rig(extra = {}) {
     appendRaw: (pid, d) => calls.push(['raw', pid, d]),
     exitScreen: (pid) => calls.push(['exitScreen', pid]),
     enterScreen: (pid) => calls.push(['enterScreen', pid]),
-    handleConnState: (pid, c, it) => calls.push(['connstate', pid, it.state]),
+    handleConnState,
     notifyPop: (...a) => logs.banner.push(a),
   }, 'return { connectSSE, closeTermStreamIfIdle, dispatchStreamItem };');
-  const add = (pid) => { conns[pid] = { portId: pid }; api.connectSSE(pid, conns[pid]); return conns[pid]; };
+  // meta 是建连响应交给 buildTerminal 的那一份（连接代次在 meta.gen）
+  const add = (pid, meta) => { conns[pid] = { portId: pid, meta }; api.connectSSE(pid, conns[pid]); return conns[pid]; };
   const close = (pid) => { delete conns[pid]; api.closeTermStreamIfIdle(pid); };
   const fireTimers = () => { const list = [...timers.values()]; timers.clear(); list.forEach((t) => t.fn()); };
-  return { api, made, conns, calls, add, close, fireTimers, timers, FakeES };
+  return { api, made, conns, calls, add, close, fireTimers, timers, FakeES, logs };
 }
 
 test('开 4 个 SSH（再多也一样）整页只开一条 EventSource，且不带 port_id', () => {
@@ -174,4 +195,55 @@ test('同一连接重复 connectSSE 幂等；close 一个没登记过的 id 不�
   assert.equal(r.made.length, 1);
   r.api.closeTermStreamIfIdle('ssh:never:22');
   assert.equal(r.made[0].closed, 0, '没登记过的 id 不影响流');
+});
+
+// ---- 端口 ID 跨代复用：旧连接的迟到帧不许落到同 ID 的新终端上 ----
+
+test('关 h1 后同 id 重开，再喂旧连接的 connstate：新 conn 不许 show（代次对不上就丢）', () => {
+  const r = rig({ realConnState: true });
+  r.add('ssh:h1:22', { gen: 'G1' });
+  r.close('ssh:h1:22');
+  const fresh = r.add('ssh:h1:22', { gen: 'G2' });       // 同主机重开：port_id 一样，代次是新的
+  fresh.discOverlay = overlay();
+  const es = r.made[0];
+  // 旧连接的读线程还堵在重连里：醒来后发出「重连失败」
+  es.emit({ kind: 'connstate', port: 'ssh:h1:22', state: 'retrying', detail: '重连失败，6s 后自动重试（按 R 立即重连）', gen: 'G1' });
+  es.emit({ kind: 'connstate', port: 'ssh:h1:22', state: 'down', detail: 'SSH channel EOF', gen: 'G1' });
+  assert.deepEqual(fresh.discOverlay.added, [], '新终端没被盖上断连遮罩');
+  es.emit({ kind: 'raw', port: 'ssh:h1:22', data: '旧连接的尾巴', gen: 'G1' });
+  es.emit({ kind: 'screenctl', port: 'ssh:h1:22', state: 'enter', gen: 'G1' });
+  assert.deepEqual(r.calls, [], '旧连接的 raw / screenctl 也一并不分发');
+  // 新连接自己的帧照常
+  es.emit({ kind: 'raw', port: 'ssh:h1:22', data: '新连接的输出', gen: 'G2' });
+  assert.deepEqual(r.calls, [['raw', 'ssh:h1:22', '新连接的输出']]);
+  es.emit({ kind: 'connstate', port: 'ssh:h1:22', state: 'down', detail: '新连接断了', gen: 'G2' });
+  assert.deepEqual(fresh.discOverlay.added, ['show'], '新连接自己断了才盖遮罩');
+  es.emit({ kind: 'connstate', port: 'ssh:h1:22', state: 'up', detail: '重连成功', gen: 'G2' });
+  assert.deepEqual(fresh.discOverlay.shown, [], '自己的重连成功：撤遮罩');
+  assert.deepEqual(r.logs.pops, [['ssh:h1:22 重连成功', 4000, false, 'ssh']], '只提示这一次重连成功');
+
+  // 对照：去掉代次判断，同一个迟到的「重连失败」就给新终端盖上遮罩
+  const bad = mutant(SEG, '  if (_frameStale(item, conn)) return;\n', '');
+  const conn = { portId: 'ssh:h1:22', meta: { gen: 'G2' }, discOverlay: overlay() };
+  const api2 = run(bad, {
+    connections: { 'ssh:h1:22': conn }, appendRaw() {}, exitScreen() {}, enterScreen() {},
+    handleConnState: run(STATE, { notifyPop() {} }, 'return handleConnState;'), notifyPop() {},
+  }, 'return dispatchStreamItem;');
+  api2({ kind: 'connstate', port: 'ssh:h1:22', state: 'retrying', detail: '重连失败', gen: 'G1' });
+  assert.deepEqual(conn.discOverlay.added, ['show'], '变异体（不比代次）：旧连接的状态帧盖到了新终端上');
+});
+
+test('帧或连接缺代次：无从判断，照常分发', () => {
+  const r = rig();
+  r.add('ssh:old:22');                            // 这条连接建连时没拿到代次
+  r.add('ssh:new:22', { gen: 'G9' });
+  r.api.dispatchStreamItem({ kind: 'raw', port: 'ssh:old:22', data: 'a', gen: 'G1' });
+  r.api.dispatchStreamItem({ kind: 'raw', port: 'ssh:new:22', data: 'b' });     // 帧里没带代次
+  r.api.dispatchStreamItem({ kind: 'raw', port: 'ssh:new:22', data: 'c', gen: 'G9' });
+  r.api.dispatchStreamItem({ kind: 'raw', port: 'ssh:new:22', data: 'd', gen: 'G1' });
+  assert.deepEqual(r.calls, [
+    ['raw', 'ssh:old:22', 'a'],
+    ['raw', 'ssh:new:22', 'b'],
+    ['raw', 'ssh:new:22', 'c'],
+  ], '缺一边的分发，两边都有且对得上的分发，对不上的丢');
 });

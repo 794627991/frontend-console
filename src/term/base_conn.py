@@ -4,10 +4,9 @@ IO 层（打开/读/写/关闭/重连）由子类实现 _io_* 方法。通用层
 环形 buf、SSE 客户端、日志落盘、行切分入 buf、全屏检测、AI 感知挂载点。
 v0.3.0：终端渲染走前端 xterm.js，后端推 raw 字节流 + 切逻辑行入 buf/日志。
 """
-import os, re, time, threading
+import os, queue, re, time, threading, uuid
 from collections import deque
 from datetime import datetime
-from queue import Queue
 
 from src import app_state as _st
 from src.app_state import _next_seq
@@ -27,11 +26,110 @@ _flusher_lock = threading.Lock()
 _live_conns = []          # 弱引用不了（连接无 __weakref__ 顾虑），直接持引用
 _live_conns_lock = threading.Lock()
 # 所有连接共用的 SSE 订阅队列（前端终端只开一条 EventSource，按 item.port 分发）。
-# 每条连接一个 SSE 会被浏览器的同源 HTTP/1.1 连接上限（6 条）卡死：开 4 个 SSH 时
-# 4 条连接流 + 全局 AI 流就占满额度，后续请求全部排队。共用一条流后连接数恒定。
+# 为什么共用：浏览器对同一来源的 HTTP/1.1 只给 6 条连接，额度按「AI 流 1 条 + harness 流
+# 1～2 条 + 每个终端 1 条」来数——开到第 3～4 个 SSH 就占满，之后所有请求静默排队。
+# 共用一条流后终端这一项恒定是 1 条，与开了几个无关。
 _all_clients = []
 _all_clients_lock = threading.Lock()
 _CLIENT_Q_MAX = 10000
+
+
+def _lane_key(item):
+    """帧在订阅队列里的车道：输出按端口一条，控制帧按端口 + 类型一条。"""
+    kind = item.get("kind")
+    return ("raw", item.get("port")) if kind == "raw" else ("ctl", item.get("port"), kind)
+
+
+class _SseQueue:
+    """终端 SSE 的订阅队列：按到达顺序出队、总长有界，满了丢谁由这里定。
+
+    合并流的每条订阅收的是全部连接的帧，「丢最旧」不能不分是谁的：
+      · raw（输出）满时丢最旧的一条，从「队列里占得最多的端口」丢起，并列时丢正往里推的
+        这个端口的——输出风暴只会丢自己的旧输出，安静终端已经排上的帧不动，中途才开始
+        输出的终端也能占到一半；
+      · connstate / screenctl 是状态不是数据，丢一条前端就停在旧状态上（断连遮罩撤不掉），
+        不参与上面的丢弃；只有队列里一条 raw 都没有还是满了，才丢控制帧——覆盖同端口同类型
+        的上一条，本车道没有上一条时丢全局最旧的一条。
+    消费方只用 get / get_nowait / empty，语义同 queue.Queue 的这几个。
+    """
+
+    def __init__(self, maxsize):
+        self._maxsize = maxsize
+        self._cv = threading.Condition()
+        self._head = None          # 双向链表，最旧在头；节点 = [前一个, 后一个, 帧, 车道键]
+        self._tail = None
+        self._size = 0
+        self._lanes = {}           # 车道键 → deque[节点]；车道内次序与链表一致，头就是最旧的
+
+    def put_nowait(self, item):
+        key = _lane_key(item)
+        with self._cv:
+            # 新节点的前驱必须在锁内读：各连接的读线程并发投帧，锁外读到的前驱可能已经不是
+            # 队尾——节点带着过期的前驱入链，之后删它会把别的节点从链表上摘掉
+            e = [self._tail, None, item, key]
+            if self._tail is None:
+                self._head = e
+            else:
+                self._tail[1] = e
+            self._tail = e
+            self._size += 1
+            self._lanes.setdefault(key, deque()).append(e)
+            if self._size > self._maxsize:
+                self._drop(self._victim(key))
+            self._cv.notify()
+
+    def get(self, timeout=None):
+        with self._cv:
+            end = None if timeout is None else time.monotonic() + timeout
+            while self._head is None:
+                if end is None:
+                    self._cv.wait()
+                    continue
+                left = end - time.monotonic()
+                if left <= 0 or not self._cv.wait(left):
+                    raise queue.Empty
+            e = self._head
+            self._drop(e)
+            return e[2]
+
+    def get_nowait(self):
+        return self.get(0)
+
+    def empty(self):
+        with self._cv:
+            return self._head is None
+
+    def qsize(self):
+        with self._cv:
+            return self._size
+
+    def _victim(self, incoming):
+        """该腾出去的节点（调用方持锁）。"""
+        raws = [dq for k, dq in self._lanes.items() if k[0] == "raw"]
+        if incoming[0] == "ctl" and not raws:
+            own = self._lanes[incoming]
+            # 全是控制帧：覆盖同类型的上一条；本车道只有刚来的这一条时丢全局最旧的一条
+            return own[0] if len(own) > 1 else self._head
+        biggest = max(len(dq) for dq in raws)
+        if incoming[0] == "raw" and len(self._lanes[incoming]) == biggest:
+            return self._lanes[incoming][0]    # 并列最大：丢自己的，正往里推的这个端口先让
+        return next(dq for dq in raws if len(dq) == biggest)[0]
+
+    def _drop(self, e):
+        prev, nxt = e[0], e[1]
+        if prev is None:
+            self._head = nxt
+        else:
+            prev[1] = nxt
+        if nxt is None:
+            self._tail = prev
+        else:
+            nxt[0] = prev
+        dq = self._lanes[e[3]]
+        dq.popleft()                            # 车道头必是它自己：车道与链表同序
+        if not dq:
+            del self._lanes[e[3]]
+        self._size -= 1
 
 
 def register_conn(conn):
@@ -124,16 +222,12 @@ def _ensure_flusher():
 
 
 def _fanout(queues, item):
-    """向一组 SSE 队列投递；队列满时丢最旧一条腾位（不丢客户端）。"""
+    """向一组 SSE 队列投递。队列满时丢谁由 _SseQueue 自己定，这里只管投，永不丢订阅者。"""
     for q in queues:
         try:
             q.put_nowait(item)
         except Exception:
-            try:
-                q.get_nowait()
-                q.put_nowait(item)
-            except Exception:
-                pass
+            pass
 
 
 def _snapshot_all_clients():
@@ -141,9 +235,22 @@ def _snapshot_all_clients():
         return list(_all_clients)
 
 
+def conn_state_frame(port_id, gen, state, detail=""):
+    """合并流上的一帧连接状态。字段与 BaseConnection._emit_conn_state 发的一样：前端只有一处
+    按状态分发，分不清也不需要分「这帧是谁发的」。建连还没出连接对象时（建成了、没建成）
+    用它——没有 self 可依附。"""
+    return {"kind": "connstate", "port": port_id, "ts": int(time.time() * 1000),
+            "state": state, "detail": detail, "gen": gen}
+
+
+def push_conn_state(port_id, gen, state, detail=""):
+    """把一帧连接状态只投给合并流的订阅者（不带单连接订阅：没有连接对象，无从取它的订阅表）。"""
+    _fanout(_snapshot_all_clients(), conn_state_frame(port_id, gen, state, detail))
+
+
 def add_all_client():
     """登记一条覆盖全部连接的 SSE 订阅（/api/stream 不带 port_id）。"""
-    q = Queue(maxsize=_CLIENT_Q_MAX)
+    q = _SseQueue(_CLIENT_Q_MAX)
     with _all_clients_lock:
         _all_clients.append(q)
     return q
@@ -158,15 +265,19 @@ def remove_all_client(q):
 
 class BaseConnection:
     kind = "serial"  # 子类覆盖
+    gen = None       # 连接代次；__init__ 里每条连接取一个不重复的值
+    # 判存活的类默认值：绕过 __init__ 造出来的对象没有实例属性，按活的办（与代次缺一边
+    # 照常发同一口径）。真实连接在 __init__ 里置 True、close() 里置 False，轮不到它
+    alive = True
 
-    def __init__(self, port_id):
+    def __init__(self, port_id, gen=None):
         self.port_id = port_id
         self.port = port_id
         self.baud = None
         self.lock = threading.Lock()
         self.buf = deque(maxlen=200000)
         self.buf_lock = threading.Lock()
-        self.clients = []          # SSE Queue 列表
+        self.clients = []          # SSE 队列列表
         self.clients_lock = threading.Lock()
         self.cmd_history = deque(maxlen=200)
         self.recording = True
@@ -174,6 +285,12 @@ class BaseConnection:
         self.log_lock = threading.Lock()
         self.log_path = None
         self.alive = True
+        # 连接代次：端口 ID 关掉后会被同目标的下一次连接原样复用，而合并流只按 ID 路由——
+        # 旧连接的读线程还堵在重连的网络 IO 里时发出来的帧，会落到同 ID 的新终端上。
+        # 这个值随建连响应交给前端、随每一帧带回，前端对不上就丢。建连走接口时由发起方
+        # 先定好传进来：接口在连接建好之前就要把它交给前端（响应里带着），读线程发第一帧
+        # 之前它必须已经是这一个值，所以不能等构造完再改
+        self.gen = gen or uuid.uuid4().hex
         # 全屏应用（top/htop）期间：buf 不追加逐行，但 raw 流照推
         self.screen_mode = False
         self.screen_last = 0.0
@@ -281,9 +398,10 @@ class BaseConnection:
 
     def _push_raw(self, text, last=False):
         """把一段原始字节流（已 decode 为 str）推给本连接所有 SSE 客户端。
-        队列满时丢弃最旧条目腾位（而非移除客户端——客户端仍在消费，只是瞬时积压）。"""
+        队列满时丢谁见 _SseQueue；客户端不会被移除——它仍在消费，只是瞬时积压。"""
         ts_ms = int(time.time() * 1000)
-        item = {"kind": "raw", "port": self.port_id, "ts": ts_ms, "data": text, "last": last}
+        item = {"kind": "raw", "port": self.port_id, "ts": ts_ms, "data": text, "last": last,
+                "gen": self.gen}
         with self.clients_lock:
             targets = list(self.clients)
         _fanout(targets + _snapshot_all_clients(), item)
@@ -291,7 +409,8 @@ class BaseConnection:
     def _emit_screen_control(self, state):
         """推全屏模式控制事件（enter/exit）。"""
         ts_ms = int(time.time() * 1000)
-        item = {"kind": "screenctl", "port": self.port_id, "ts": ts_ms, "state": state}
+        item = {"kind": "screenctl", "port": self.port_id, "ts": ts_ms, "state": state,
+                "gen": self.gen}
         with self.clients_lock:
             targets = list(self.clients)
         _fanout(targets + _snapshot_all_clients(), item)
@@ -299,10 +418,12 @@ class BaseConnection:
     def _emit_conn_state(self, state, detail=""):
         """推连接状态事件给前端（断连 overlay / 重连提示）。
         state: "down"（断连，overlay 盖终端）/ "retrying"（自动重连中）/
-        "up"（重连成功，撤 overlay）。detail 为人类可读原因。"""
-        ts_ms = int(time.time() * 1000)
-        item = {"kind": "connstate", "port": self.port_id, "ts": ts_ms,
-                "state": state, "detail": detail}
+        "up"（重连成功，撤 overlay）。detail 为人类可读原因。
+        已关闭的连接不发：读线程还堵在重连的网络 IO 里时 close() 到达，它醒来后照样走到
+        「重连失败」——这一帧发出去，按端口 ID 路由的合并流会把它交给同 ID 的新终端。"""
+        if not self.alive:
+            return
+        item = conn_state_frame(self.port_id, self.gen, state, detail)
         with self.clients_lock:
             targets = list(self.clients)
         _fanout(targets + _snapshot_all_clients(), item)
@@ -475,7 +596,7 @@ class BaseConnection:
         self.send_raw(payload)
 
     def add_client(self):
-        q = Queue(maxsize=_CLIENT_Q_MAX)
+        q = _SseQueue(_CLIENT_Q_MAX)
         with self.clients_lock:
             self.clients.append(q)
         return q

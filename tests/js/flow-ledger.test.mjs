@@ -224,11 +224,12 @@ const msg = (over) => Object.assign({ kind: 'tool_call', tid: 'toolu_9', tool: '
   input: { to: 'agentabcd1234', message: '  再看一眼\n细节再说  ' } }, over);
 
 test('续派：有原档的复活原档、并入这一轮（一链一档、不改名），没有的建一份协作档；包装的调用号记进键桥，消息进它的窗格', async () => {
-  const f = fakeEnv({ files: { toolu_1: { type: 'Explore', desc: '去看看', t0: 1, done: true, doneAt: 5, err: true, interrupted: true, lost: true, deadEvi: true, taskId: 'agentabcd1234', tids: ['toolu_1'] } } });
+  const f = fakeEnv({ files: { toolu_1: { type: 'Explore', desc: '去看看', t0: 1, done: true, doneAt: 5, err: true, interrupted: true, stopped: true, lost: true, taskId: 'agentabcd1234', tids: ['toolu_1'] } } });
   f.setClock(7000);
   assert.equal(resumeAgent(msg(), f.env), true);
+  // lost 在前端没有读点（后端投影写的 lost: true 是对外形态）：续派不动它，原样留着
   assert.deepEqual(f.files.toolu_1, { type: 'Explore', desc: '去看看', t0: 1, done: false, doneAt: 0, err: false, interrupted: false,
-    lost: false, deadEvi: false, taskId: 'agentabcd1234', tids: ['toolu_1', 'toolu_9'], rounds: 2, sendAt: 7000 }, '名字还是原来的任务名');
+    stopped: false, lost: true, taskId: 'agentabcd1234', tids: ['toolu_1', 'toolu_9'], rounds: 2, sendAt: 7000 }, '名字还是原来的任务名');
   assert.deepEqual([f.calls.bridge, f.calls.queue], [[['toolu_9', 'agentabcd1234']], [['agentabcd1234', '  再看一眼\n细节再说  ']]]);
   // 再续派一轮：轮次再加一，调用号都记着
   resumeAgent(msg({ tid: 'toolu_10' }), f.env);
@@ -256,6 +257,10 @@ test('续派：有原档的复活原档、并入这一轮（一链一档、不�
   const c = fakeEnv();
   bad2.resumeAgent(msg(), c.env);
   assert.deepEqual(c.calls.queue, [], '变异体：消息没进窗格');
+  const bad3 = await mutant('agentfile', "    a.stopped = false;\n", '');
+  const d = fakeEnv({ files: { toolu_1: { type: 'Explore', done: true, stopped: true, taskId: 'agentabcd1234', tids: ['toolu_1'] } } });
+  bad3.resumeAgent(msg(), d.env);
+  assert.equal(d.files.toolu_1.stopped, true, '变异体：上一轮的「已停止」带进了新一轮');
 });
 
 // ---- 接线：会话页交出来的档案入口是齐的 ----

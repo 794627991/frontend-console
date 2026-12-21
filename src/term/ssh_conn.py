@@ -60,8 +60,9 @@ class SSHConnection(BaseConnection):
     含 keepalive + 断线指数退避重连。"""
     kind = "ssh"
 
-    def __init__(self, host, port, username, password=None, key_path=None, port_id=None):
-        super().__init__(port_id or f"ssh:{host}:{port}")
+    def __init__(self, host, port, username, password=None, key_path=None, port_id=None,
+                 gen=None):
+        super().__init__(port_id or f"ssh:{host}:{port}", gen)
         self.host = host
         self.ssh_port = int(port) if port else 22
         self.username = username

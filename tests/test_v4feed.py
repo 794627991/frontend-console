@@ -3386,11 +3386,25 @@ def test_a_child_feed_rebuilt_from_a_dead_process_is_finished_at_once(tmp_path, 
         st = cold([running], alive=True, started=last_ms - 60_000).snap["state"]
         assert not st.get("done") and not st.get("final"), "当前进程启动之后才派的、还没结论：确实在跑，不动"
         assert not cold([running], alive=True, started=last_ms).snap["state"].get("done"), "同一毫秒算本代"
+        # 启动时刻晚于此刻：墙钟回拨到了进程启动之前，锚点落在回拨前的时间轴上，没有依据判上一代
+        st = cold([running], alive=True, started=int(time.time() * 1000) + 3_600_000).snap["state"]
+        assert not st.get("done") and not st.get("final"), "启动时刻晚于此刻（墙钟回拨）：锚点不作数，不结稿"
         st = cold([finished], alive=False, started=0).snap["state"]
         assert st.get("final") == "已完成" and st.get("err") is not True, "转写里有结论的：真结论原样，冷建不碰"
         assert cold([running], alive=True, started=0).snap["state"].get("done") is not True, "进程在跑却拿不到启动时刻：没有依据，不动"
 
     _scenario()
+    # 对照：回拨判定拿掉（启动时刻晚于此刻也当真），回拨那一格又被判成「上一代派的」而结稿
+    import inspect as _insp
+    import textwrap as _tw
+    src = _tw.dedent(_insp.getsource(H._finish_if_orphaned))
+    clock_check = "        if not started or started > int(time.time() * 1000):\n"
+    assert src.count(clock_check) == 1, "变异锚点应当恰好出现一次"
+    ns = dict(H.__dict__)
+    exec(compile(src.replace(clock_check, "        if not started:\n"), "<mutant>", "exec"), ns)
+    monkeypatch.setattr(H, "_finish_if_orphaned", ns["_finish_if_orphaned"])
+    st = cold([running], alive=True, started=int(time.time() * 1000) + 3_600_000).snap["state"]
+    assert st.get("done") is True, "变异体：墙钟回拨后把本代的子代理判成上一代派的"
     # 对照：拿掉冷建处的结稿，「会话没有进程」那一格又是「工作中」
     monkeypatch.setattr(H, "_finish_if_orphaned", lambda feed, sid: False)
     _must_red(_scenario)

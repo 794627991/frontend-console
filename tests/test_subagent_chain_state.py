@@ -550,7 +550,7 @@ console.log(JSON.stringify(out));
             # （用户实锤「已停止的、明显执行失败的，也被计算了点击并且打开了」）
             "dead_just_now": {"status": "interrupted", "deadEvi": True,
                               "t0": now - 60 * 1000, "lastActive": now - 30000},
-            # 后端明说本代进程还活着（deadEvi=false）：不是死，多久都不落定
+            # 预留分支：后端显式给 deadEvi=false（眼下判 interrupted 时一律只给 true）→ 多久都不落定
             "dead_false_alive": {"status": "interrupted", "deadEvi": False,
                                  "t0": now - 52 * H},
             # 带死证但属于上一轮（时间早于续派栅栏）：栅栏先于死证，不许落定
@@ -597,7 +597,7 @@ console.log(JSON.stringify(out));
         self.assertTrue(got["dead_just_now"],
                         "有确定性死证（deadEvi=true）却被 30min 闸拦住 → 已停止 / 已失败的子代理仍算运行中，胶囊还写它执行中、点击还打开它")
         self.assertFalse(got["dead_false_alive"],
-                         "deadEvi=false（后端明说本代还活着）却按 30min 闸落定 → 长思考被误杀")
+                         "deadEvi=false（预留分支）却按 30min 闸落定 → 将来后端明说「不是死」时会被误杀")
         self.assertFalse(got["dead_prev_round"],
                          "续派后上一轮的死证把新轮判死（栅栏没挡在死证之前）")
         self.assertFalse(got["dead_t0_sat"],
@@ -626,7 +626,7 @@ for (const n in cases) {
   const fn = new Function('Date', '_HG', helper +
     '; return _hgRegToLocal;')({ now: () => Date.now() }, { sid: 'S' });
   const r = fn(cases[n], 'S');
-  out[n] = [!!r.done, !!r.interrupted, r.doneAt || 0];
+  out[n] = [!!r.done, !!r.interrupted, r.doneAt || 0, 'deadEvi' in r];
 }
 console.log(JSON.stringify(out));
 """
@@ -644,7 +644,7 @@ console.log(JSON.stringify(out));
             # 带死证的 interrupted 走 _hgRegToLocal 当场落定（不需要 30min 闸）
             "intr_dead_evi": {"status": "interrupted", "deadEvi": True,
                               "t0": now - 60 * 1000},
-            # deadEvi=false 明说还活着 → 多久都不落定
+            # deadEvi=false 是预留分支（后端眼下不显式给 false）→ 多久都不落定
             "intr_dead_evi_false": {"status": "interrupted", "deadEvi": False,
                                     "t0": now - 52 * H},
         }
@@ -657,8 +657,11 @@ console.log(JSON.stringify(out));
         self.assertFalse(got["running"][0], "running 被落定")
         self.assertTrue(got["intr_dead_evi"][0],
                         "带 deadEvi=true 的 interrupted 未当场落定 → 已停止的子代理仍算运行中")
+        # 死证是投影条目上的字段，判据直接读它；本地档案不抄一份——抄了也没人读
+        self.assertFalse(got["intr_dead_evi"][3],
+                         "本地档案写了没人读的 deadEvi")
         self.assertFalse(got["intr_dead_evi_false"][0],
-                         "deadEvi=false 却被 30min 闸落定 → 长思考被误杀")
+                         "deadEvi=false（预留分支）却被 30min 闸落定")
 
 
 class TestSyncSideConsistency(unittest.TestCase):

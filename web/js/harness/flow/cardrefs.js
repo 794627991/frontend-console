@@ -2,8 +2,10 @@
 //
 // 规则（对照 ZCode 的 assistantFileReferences / assistantPreviewCards）：
 //   · 候选从整回合所有助手正文拼起来的文本里抽；顺序是 Markdown 链接 → file:// URL →
-//     引号 / 反引号包着的带后缀路径 → 正文里的裸路径；前面抽过的位置保护起来，后面的
-//     规则不再命中（错配的引号同样保护，不能从里面再捞出一条路径来）。
+//     引号 / 反引号包着的带后缀路径 → 角括号整段包着的路径 → 正文里的裸路径；前面抽过的位置保护起来，
+//     后面的规则不再命中（错配的引号同样保护，不能从里面再捞出一条路径来）。
+//   · 引号里的内容带全角标点（`"out/a.docx，out/b.docx"`）时按标点切开各段各自认，整段照旧留作候选；
+//     裸路径本来就按全角标点切段。只按标点切、不按汉字切（见 pathsFromInner）。
 //   · 类型只有 md / docx / xlsx / pptx / pdf 与图片（用户原话「图片或者文档md，word等等」）；
 //     ZCode 的 html / 视频 / 音频在本仓库文档面板没有打开通路，不出卡。
 //   · md 必须在这一回合被写文件类工具（Write / Edit / MultiEdit / NotebookEdit）改过才出卡
@@ -11,6 +13,12 @@
 //     只认成功终态的，出错 / 被停 / 还没跑完的不算）。
 //   · 按出现位置从正文末尾往前排、按归一化路径去重、候选最多 15 张；存在性校验后可见最多 10 张。
 //   · 相对路径按会话项目目录解析；`~/` 开头的路径不认（那是给用户看的 shell 写法）。
+//   · 路径里的反斜杠是目录分隔符；只有 Markdown 链接目的地里的 `\(` `\)` `\\` 才是转义，只在那条来路还原——
+//     对所有来路还原会把 `D:\资料\(归档)\报告.docx` 的分隔符吃掉、把 `\\server\share` 的 UNC 写法拆掉。
+//   · `#` 之后是锚点（`方案.md#实施步骤`、`report.pdf#page=3`），判型与解析都先剥掉；`%23` 是文件名里的字面 #。
+//   · 存在性结论缓存 60 秒，只记「明确在 / 明确不在」：查询失败（网络错误、非 JSON 的错误页、后端重启窗口）
+//     这一次按不在出卡、不记进缓存——瞬时失败不会把这一回合的卡片锁 60 秒。缓存过期后回合被虚拟列表卸载再
+//     挂载，上一次那份结论先画出来，重查回来再刷新，不先空一帧再回填。
 //   · 边界有歧义时（紧贴汉字「已修改a.md」vs「年度总结2024.docx」、含空格的相对路径、
 //     引号里的整句）同一处给出多个候选，由后续的存在性校验（/api/doc/stat）挑出真正在盘上的
 //     那一个——抽取本身不做猜测性二选一。所有扫描都是线性的（逐字符状态机 / 按段），
@@ -21,7 +29,9 @@ export const MAX_VISIBLE = 10;
 const MAX_CANDS = 1200;     // 单组候选硬上限（头 1160 按长度序、尾 40 最短后缀；实测合法构造最多约 1010，覆盖留有余量）
 export const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
-const TYPES = [
+/** 出卡的类型表。只收文档面板打得开的类型（`EXT_KIND` 里的），否则点了卡片没有反应；
+ *  认哪些扩展名只在这张表里写——切段、判型都从它派生。 */
+export const TYPES = [
   { exts: ['.md'], kind: 'markdown', sub: '文档 · MD' },
   { exts: ['.docx'], kind: 'docx', sub: '文档 · DOCX' },
   { exts: ['.xlsx'], kind: 'xlsx', sub: '表格 · XLSX' },
@@ -46,6 +56,12 @@ const UNC_IN = /\\\\[^\s<>()[\]`"'“”‘’（），。！？；：、【】�
 // 裸路径 token：不含空白、引号、全角标点与常见半角标点；括号留在段内，两端由 stripParens 剥掉
 const BARE_TOKEN_RE = /[^\s"'`“”‘’（），。！？；：、【】《》「」\[\]{}<>|*,;!?…—～]+/gu;
 const TOKEN_RE = /\S+/g;
+// 句子里的全角标点：取的是裸路径 token 分隔符里全角的那一段（两处要一起改）。引号里的内容按空白切词，全角标点
+// 不算空白——`out/a.docx，out/b.docx` 整段只认得出一条带逗号的假路径，两份都丢。只按标点切、不按汉字切：
+// 路径后面紧跟别的字而中间没有标点的（`out/a.docx请查收`）照旧不认
+const FW_PUNCT = '（），。！？；：、【】《》「」…—～';
+const FW_RUN = new RegExp('[' + FW_PUNCT + ']+', 'g');
+const FW_EDGE = new RegExp('^(?:[' + FW_PUNCT + ']+)|(?:[' + FW_PUNCT + ']+)$', 'g');
 const MAX_BARE_LEN = 512;
 const MAX_TOKEN_LEN = 1024;
 const HAN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
@@ -84,13 +100,18 @@ export function cleanCandidate(raw) {
     .replace(/:\d+(?::\d+)?$/, '');
 }
 
-/** 路径认哪种附件（md / docx / xlsx / pptx / pdf / 图片）；认不出返回 null。 */
+/** 已解析的路径认哪种附件（md / docx / xlsx / pptx / pdf / 图片）；认不出返回 null。
+ *  只给解析完的路径用：路径里已经没有锚点，`%23` 还原出来的 `#` 是文件名里的字面字符，不剥。 */
+export function typeOfPath(path) {
+  const low = cleanCandidate(String(path || '')).toLowerCase();
+  return TYPES.find((t) => t.exts.some((e) => low.endsWith(e))) || null;
+}
+
+/** 一段引用原文认哪种附件；认不出返回 null。
+ *  `#` 之后是锚点，判型前先剥——各条抽取规则都是先问它、再交给 resolvePath，在这里剥一次就够。
+ *  解析出来的路径不能再问它（会把 `a#b.docx` 这种文件名判没），用 typeOfPath。 */
 export function typeOf(path) {
-  const low = cleanCandidate(path).toLowerCase();
-  for (const t of TYPES) {
-    if (t.exts.some((e) => low.endsWith(e))) return t;
-  }
-  return null;
+  return typeOfPath(String(path || '').replace(/#.*$/, ''));
 }
 
 /** 路径归一化成正斜杠形态（比较与展示都用它）：合并重复斜杠、消掉 `.` / `..`。 */
@@ -141,7 +162,7 @@ function joinUnderCwd(rel, cwd) {
 export function resolvePath(raw, cwd) {
   let s = String(raw || '').trim().replace(/^<|>$/g, '');
   if (!s) return null;
-  s = s.replace(/\\([()\\])/g, '$1');         // Markdown 链接里的转义括号
+  // Markdown 链接里的转义括号由 scanMarkdownLinks 在调到这里之前还原：这里不还原，反斜杠一律当分隔符
   if (/^file:\/\//i.test(s)) {
     const p = parseFileUrl(s);
     return p ? normalizePath(p) : null;
@@ -264,15 +285,51 @@ function tokensOf(s) {
 
 const isTilde = (r) => /^~[\\/]/.test(r) || /^~[^\\/]+[\\/]/.test(r);
 
+/** 按全角标点把一段内容切开：[{text, at}]（非空的各段；at 相对这段内容的开头）。 */
+function fwPieces(s) {
+  const out = [];
+  let at = 0;
+  for (const m of s.matchAll(FW_RUN)) {
+    if (m.index > at) out.push({ text: s.slice(at, m.index), at });
+    at = m.index + m[0].length;
+  }
+  if (at < s.length) out.push({ text: s.slice(at), at });
+  return out;
+}
+
 /** 引号里的一段内容 → 候选 [{raw, at, g, alt?}]（at 是相对内容开头的偏移；g 是组内子源编号：
- *  同一处引用的不同读法归一组，存在性校验时组里挑第一个在盘上的）。 */
+ *  同一处引用的不同读法归一组，存在性校验时组里挑第一个在盘上的）。
+ *  带全角标点的内容认两路，哪一路是真的由存在性定夺：整段（去掉首尾的标点）照旧认一遍，它在组里最长、排在各段
+ *  前面——文件名里带全角括号的（`报告（终稿）.docx`、`out/my file（终稿）.docx`）只有整段认得出；再按标点切开，
+ *  各段各自认——`"out/a.docx，out/b.docx"` 两份都出、`"，out/a.docx"` 的前导逗号不再粘进路径。 */
 function pathsFromInner(inner) {
   const lead = inner.length - inner.trimStart().length;
   const s = inner.trim();
+  if (!s) return [];
+  const pieces = fwPieces(s);
+  if (pieces.length === 1 && pieces[0].text === s) return pathsOfSpan(s, lead);
+  const core = s.replace(FW_EDGE, '');
+  const out = [];
+  const seen = new Set();
+  const take = (list) => {
+    for (const p of list) {
+      const k = p.at + '\u0000' + p.raw;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(p);
+    }
+  };
+  if (core) take(pathsOfSpan(core, lead + s.indexOf(core)));
+  for (const pc of pieces) take(pathsOfSpan(pc.text, lead + pc.at));
+  return out;
+}
+
+/** 一段内容 → 候选：调用方已把首尾的全角标点剥掉，中间的按空白切词；lead 是它在引号内容里从哪儿起
+ *  （偏移照旧相对引号内容的开头）。 */
+function pathsOfSpan(s, lead) {
   const out = [];
   const seen = new Set();
   let g = 0;                                    // 每组一个子源编号
-  if (!s) return out;
   const push = (raw, at, alt, grp, e) => {
     const r = String(raw || '');
     if (!r || r.length > MAX_BARE_LEN || isTilde(r) || !typeOf(r)) return;
@@ -473,7 +530,11 @@ function digitClosesPath(seg, normals, q) {
 
 /** 文本里的裸路径 token（按空白与标点切开，紧贴汉字的 `和out/a.docx` 也在后缀处切开；带原文起止偏移）：
  *  落单引号句里数引号内先写了几个路径，并定位第一条路径的末尾。 */
-const EXT_END_RE = /\.(?:md|docx|xlsx|pptx|pdf|png|jpe?g|gif|webp|bmp|ico|svg)(?=(?:and|then|or)|[^A-Za-z0-9]|$)/gi;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** 扩展名之后是连接词、非字母数字或串尾就算一段的尽头。扩展名从 TYPES 派生（加一种类型只改那张表）；
+ *  手写一份的话漏了新类型，`a.<新类型>和b.docx` 这种紧贴的复合 token 不切分，静默少一张卡。 */
+const EXT_END_RE = new RegExp('\\.(?:' + TYPES.flatMap((t) => t.exts).map((e) => escapeRe(e.slice(1))).join('|')
+  + ')(?=(?:and|then|or)|[^A-Za-z0-9]|$)', 'gi');
 const CONNECTIVE_HEAD = /^(?:以及|然后|接着|还有|并且|或者|和|与|及|或|and|then|or)/i;
 /** 按扩展名把一串文本切成段：[{at, e}]。`a.md.docx` 是一段（扩展名后跟 `.` 的不切）；
  *  `broken/x.docx和out/a.docx` 是两段。 */
@@ -531,11 +592,17 @@ function outsideOf(inside, a, inner) {
   return x + inside.slice(at);
 }
 
-/** 外层自己的那部分文字以附件路径开头、后面还有别的字（`"broken/x.docx 和 "good/a.docx" 都已生成"`）→ 错配外层。 */
+/** 外层自己的那部分文字以附件路径开头、后面还有别的字（`"broken/x.docx 和 "good/a.docx" 都已生成"`）→ 错配外层。
+ *  开头那个词在全角标点处再切一刀，标点后面的字同样算「后面还有别的字」：`broken/x.docx，请看` 与
+ *  `broken/x.docx 请看` 同判——引号里的内容既然按标点切开认得出这条路径，错配外层的判据就得跟上，
+ *  否则带逗号的旧路径会从外层漏出来。 */
 function outerLeadsPath(outside) {
   const ot = outside.trim();
   const m = /^(\S+)/.exec(ot);
-  return !!(m && typeOf(m[1]) !== null && ot.slice(m[1].length).trim() !== '');
+  if (!m) return false;
+  const cut = m[1].search(FW_RUN);
+  const head = cut < 0 ? m[1] : m[1].slice(0, cut);
+  return typeOf(head) !== null && ot.slice(head.length).trim() !== '';
 }
 
 /** 错配外层让位的二级判据（`misOuterTail` 成立之后）：闭引号后夹着带引号的引号词 / 英寸
@@ -751,6 +818,34 @@ function scanQuoted(text, protectedRanges, add) {
   }
 }
 
+const ANGLE_RE = /<([^<>\n]+)>/g;
+/** 带空白的一串像不像一条路径的起点：首词带分隔符、是硬起点（盘符 / UNC）或自带附件后缀。
+ *  没有空白的一串（`<D:/x/y.docx>`）直接算。 */
+function looksPathStart(s) {
+  if (!/\s/.test(s)) return true;
+  const first = s.split(/\s+/)[0];
+  return /[\\/]/.test(first) || DRIVE_AT.test(first) || UNC_AT.test(first) || typeOf(first) !== null;
+}
+
+/** 角括号整段包着的路径（`<out/b doc.docx>`、`<D:/x/y.docx>`）：先整体认一次并保护起来。
+ *  裸路径规则按空白切段、又把 `<` `>` 当分隔符，带空格的会被切成「out/b」与「doc.docx」两段，只剩尾段出错卡。
+ *  带空格的只认首词像路径起点的，HTML 标签（`<img src=x.png>`）不认。
+ *  Markdown 链接里的 `<…>` 目的地已由 scanMarkdownLinks 认下并保护，这里与保护段重叠的跳过。 */
+function scanAngleBrackets(text, protectedRanges, add) {
+  for (const m of text.matchAll(ANGLE_RE)) {
+    const fullStart = m.index;
+    const fullEnd = fullStart + m[0].length;
+    const inner = m[1];
+    const lead = inner.length - inner.trimStart().length;
+    const s = inner.trim();
+    if (!s || !typeOf(s) || !looksPathStart(s)) continue;
+    if (overlaps(fullStart, fullEnd, protectedRanges)) continue;
+    if (!protect(protectedRanges, fullStart, fullEnd)) continue;
+    const start = fullStart + 1 + lead;
+    add(s, start, start + s.length, false);
+  }
+}
+
 /** Markdown 链接：[文字](href "标题"/'标题')；文件名里成对的括号、转义括号、尖括号包的空格、%XX 编码都认。
  *  每行先预扫一遍括号配对（一行一个栈），再找 `](` 时直接查配对表——线性。 */
 function scanMarkdownLinks(text, protectedRanges, add) {
@@ -789,7 +884,8 @@ function scanMarkdownLinks(text, protectedRanges, add) {
         const at = line.indexOf(raw, i + 2);
         const start = at >= 0 && at < j ? lineStart + at : fullStart;
         if (!protect(protectedRanges, fullStart, fullEnd)) continue;
-        add(raw, start, start + raw.length, false);
+        // 交出去的是还原后的目的地（resolvePath 不再还原转义）；位置仍按原文算，覆盖转义写法
+        add(inner, start, start + raw.length, false);
         continue;
       }
       k++;
@@ -807,7 +903,7 @@ export function extractReferences(content, cwd) {
   const protectedRanges = [];
   const add = (raw, start, end, alt) => {
     const path = resolvePath(raw, cwd);
-    const def = path ? typeOf(path) : null;
+    const def = path ? typeOfPath(path) : null;
     if (!path || !def) return;
     const r = { start, end, kind: def.kind, path, raw: String(raw) };
     if (alt) r.alt = true;
@@ -827,6 +923,7 @@ export function extractReferences(content, cwd) {
   }
 
   scanQuoted(text, protectedRanges, add);
+  scanAngleBrackets(text, protectedRanges, add);
 
   for (const m of text.matchAll(BARE_TOKEN_RE)) {
     const full = String(m[0] || '');
@@ -958,7 +1055,7 @@ export function buildCards({ text, cwd, changed }) {
     for (const it of members) {
       const key = keyOf(it.path);
       if (seen.has(key)) continue;
-      const def = typeOf(it.path);
+      const def = typeOfPath(it.path);
       if (!def) continue;
       seen.add(key);
       cands.push({ id: def.kind + ':' + key, kind: def.kind, title: leafOf(it.path),
@@ -975,11 +1072,14 @@ export function buildCards({ text, cwd, changed }) {
 
 // ---- 存在性缓存：卡片的文件是不是真的在盘上 ----
 // 校验结果按归一化路径缓存一小会儿（同一回合反复渲染不重复打接口）；没查过的返回 null。
+// 只记明确的结论（在 / 不在）：查询失败不记，下一次照常再问。
 
 const EXISTS_TTL = 60000;
 const EXISTS_MAX = 20480;
 const existsMemo = new Map();
 
+/** 记一条明确的存在性结论（ok 必须是布尔）。「没问到」不调这里——当成「不在」记下去，
+ *  一次瞬时失败就会让这一回合的卡片 60 秒内不出、滚走再滚回也不出。 */
 export function rememberExists(path, ok, now) {
   const key = keyOf(path);
   existsMemo.delete(key);          // 重新插到末尾：超上限时先丢最久没写过的
@@ -987,6 +1087,7 @@ export function rememberExists(path, ok, now) {
   while (existsMemo.size > EXISTS_MAX) existsMemo.delete(existsMemo.keys().next().value);
 }
 
+/** 缓存里的结论（60 秒内有效）：true / false，没查过或已过期返回 null。 */
 export function knownExists(path, now) {
   const at = typeof now === 'number' ? now : Date.now();
   const e = existsMemo.get(keyOf(path));
@@ -995,46 +1096,70 @@ export function knownExists(path, now) {
   return e.ok;
 }
 
-/** 组内有结论时挑出可见卡片：每组一张（组内按顺序第一个在盘上的候选），最多 MAX_VISIBLE 张。 */
-export function visibleKnown(cards, now) {
+const knownAny = (path) => {
+  const e = existsMemo.get(keyOf(path));
+  return e ? e.ok : null;
+};
+
+/** 按给定的判定（路径 → true / false / null）挑出可见卡片：每组一张（组内按顺序第一个在盘上的候选），
+ *  最多 MAX_VISIBLE 张。 */
+function pickVisible(cards, knownOf) {
   const out = [];
   for (const c of cards || []) {
     if (!c.candidates) {
-      if (knownExists(c.path, now) !== true) continue;
+      if (knownOf(c.path) !== true) continue;
       out.push(c);
-      if (out.length >= MAX_VISIBLE) break;
-      continue;
+    } else {
+      let hit = null;
+      for (const x of c.candidates) {
+        if (knownOf(x.path) === true) { hit = x; break; }
+      }
+      if (!hit) continue;
+      out.push(Object.assign({ group: c.group }, hit));
     }
-    let hit = null;
-    for (const x of c.candidates) {
-      if (knownExists(x.path, now) === true) { hit = x; break; }
-    }
-    if (!hit) continue;
-    out.push(Object.assign({ group: c.group }, hit));
     if (out.length >= MAX_VISIBLE) break;
   }
   return out;
 }
 
-/** 组内有结论（有一个候选在盘上，或全部候选都不在）时给出可见卡片；还有悬着的组返回 null
+/** 每一组都有结论（有一个候选在盘上，或全部候选都不在）时给出可见卡片；还有悬着的组返回 null
  *  （等查完再一并画，免得先闪一批再被替换）。 */
-export function settledKnown(cards, now) {
+function settledBy(cards, knownOf) {
   const list = cards || [];
   if (!list.length) return [];
   for (const c of list) {
     const ps = c.candidates ? c.candidates.map((x) => x.path) : [c.path];
     for (const p of ps) {
-      const k = knownExists(p, now);
+      const k = knownOf(p);
       if (k === true) break;                       // 前面的候选已确定在盘上：这组定了
       if (k === null) return null;                 // 前面的还没查过：不能跳过它直接用靠后的结论
     }
   }
-  return visibleKnown(list, now);
+  return pickVisible(list, knownOf);
+}
+
+/** 组内有结论时挑出可见卡片；结论取 60 秒内的缓存。
+ *  产品代码不调它——组件初值走 settledKnown（没查完不画半份），可见卡走 resolveVisibleCards；
+ *  导出它是为了能按一份写定的缓存直接取可见卡（测试里把存在性逐条记进去再取）。 */
+export function visibleKnown(cards, now) {
+  return pickVisible(cards, (p) => knownExists(p, now));
+}
+
+export function settledKnown(cards, now) {
+  return settledBy(cards, (p) => knownExists(p, now));
+}
+
+/** 同 settledKnown，但不看结论新不新：缓存里每一组都查过就给出那一份（可能已经过了 60 秒）。
+ *  给组件当初值用——回合被虚拟列表卸载再挂载时缓存多半已过期，先画上一次的结论，
+ *  重挂载后的重查回来再换成新的；不这么做首帧是空的，查完再回填会把滚动位置顶一下。 */
+export function settledCached(cards) {
+  return settledBy(cards, knownAny);
 }
 
 /** 把悬着的组查一遍：每轮只问各组第一个没结论的候选（并行的），组里有一条在盘上就停——
- *  常见情形（每组首选就在盘上）每组只问一次；全不在时才逐轮问完所有候选。
- *  check(path) → 是否存在的 Promise。再给出可见卡片。 */
+ *  常见情形（每组首选就在盘上）每组只问一次；全不在时才逐轮问完所有候选。再给出可见卡片。
+ *  check(path) → 是否存在的 Promise，结果是布尔才算问到；抛错或回了别的算没问到——
+ *  那一条这一次按「不在」出卡，但不记进缓存（下一次还会再问）。 */
 export async function resolveVisibleCards(cards, check, now) {
   const at = typeof now === 'number' ? now : Date.now();
   const local = new Map();                   // 本轮结论另存一份：全局缓存超过上限会淘汰旧条，本轮的不能丢
@@ -1061,27 +1186,12 @@ export async function resolveVisibleCards(cards, check, now) {
     }
     if (!need.length) break;
     const got = await Promise.all(need.map((p) => Promise.resolve()
-      .then(() => check(p)).then((ok) => !!ok, () => false)));
+      .then(() => check(p)).then((ok) => (typeof ok === 'boolean' ? ok : null), () => null)));
     const stamp = typeof now === 'number' ? now : Date.now();
     got.forEach((ok, i) => {
-      local.set(keyOf(need[i]), ok);
-      rememberExists(need[i], ok, stamp);
+      local.set(keyOf(need[i]), ok);          // null：没问到。本轮当作不在，但不进缓存
+      if (ok !== null) rememberExists(need[i], ok, stamp);
     });
   }
-  const out = [];
-  for (const c of cards || []) {
-    if (!c.candidates) {
-      if (get(c.path) !== true) continue;
-      out.push(c);
-    } else {
-      let hit = null;
-      for (const x of c.candidates) {
-        if (get(x.path) === true) { hit = x; break; }
-      }
-      if (!hit) continue;
-      out.push(Object.assign({ group: c.group }, hit));
-    }
-    if (out.length >= MAX_VISIBLE) break;
-  }
-  return out;
+  return pickVisible(cards, get);
 }

@@ -1,4 +1,4 @@
-// 日志查看器的纯逻辑：虚拟列表滚动映射、行文本高亮。组件与控制器（logviewer-ctl.js）与单测共用。
+// 日志查看器的纯逻辑：虚拟列表滚动映射、行文本高亮。组件（log-viewer.jsx）与控制器（log-viewer-ctl.js）与单测共用。
 // 不碰 DOM 结构（只读传入对象的属性）；不依赖 core/util.js（它顶层碰界面）。
 
 export const HIST_ROW_H = 18;
@@ -67,17 +67,35 @@ export function logRowToScroll(conn, row) {
   return Math.floor(row / maxRow * maxScroll);
 }
 
+// 大小写折叠，折叠前后逐码元对应。İ（U+0130）小写成「i + 上方组合点」两个码元：整串 toLowerCase
+// 会让它后面的字符各后移一位，拿折叠串上的位置去切原串就错位。折叠后长度变了的字符只取折叠结果的
+// 首个码元。绝大多数文本折叠前后一样长，走前面的快路径。
+// 已知的边角（不改）：一边是 İ、另一边是用户敲出来的「i + 上方组合点」时，前者折成一个码元、后者是两个，
+// 对不上、这一处不命中。要认得它得把两个码元的序列也归并成一个，归并只在两边都做才对应得上原串的
+// 位置；日志里出现这两种写法互相找的机会太少，不值得为它把「逐码元对应」这条保证变复杂。
+function foldCase(s) {
+  const low = s.toLowerCase();
+  if (low.length === s.length) return low;
+  let out = '';
+  for (const ch of s) {
+    const l = ch.toLowerCase();
+    out += l.length === ch.length ? l : l.charAt(0) + ch.slice(1);
+  }
+  return out;
+}
+
 // 行文本转 HTML：先在原始文本上找命中区间（大小写不敏感），逐段 esc 后拼 mark——
 // 不在 esc 后的文本上匹配，避免用户搜实体片段（如 "lt;"、"amp;"）错切 HTML 实体
 export function hlSearchText(text, q) {
   if (!q) return esc(text);
-  const lowText = (text || '').toLowerCase(), lowQ = q.toLowerCase();
+  const src = text || '';
+  const lowText = foldCase(src), lowQ = foldCase(q);
   if (!lowQ) return esc(text);
   const ranges = [];
   let pos = 0, i;
   while ((i = lowText.indexOf(lowQ, pos)) !== -1) {
-    ranges.push([i, i + q.length]);
-    pos = i + q.length;
+    ranges.push([i, i + lowQ.length]);
+    pos = i + lowQ.length;
   }
   if (!ranges.length) return esc(text);
   let out = '', last = 0;

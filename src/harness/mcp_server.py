@@ -49,6 +49,7 @@ import json
 import threading
 import time
 import urllib.request
+import uuid
 class DevtoolsError(Exception):
     """占位异常类：MCP 进程**不碰 CDP**（用户令，
     全部 CDP 只走 ai_browser），`_call` 也从不抛这个类型。直接 import
@@ -269,9 +270,63 @@ def tool_list_ports(url):
     return "\n".join(out)
 
 
+# ---- 建连工具：发起后等结果 ----
+# /api/connect 立即回「连接中」——不让建连把一条 HTTP 连接占满整个握手期（用户拍板「ssh等不能
+# 有上限，不能让我链接阻塞」）；结果另查 /api/connect/result。connect_serial / connect_ssh 对
+# 调用方仍是同步语义：AI 调完就能接着发命令，所以在这里等到终态再回。
+_CONNECT_WAIT = 130        # 秒：结果最多等多久（后端 SSH 握手各阶段的上限是 120 秒，留足余量）
+_CONNECT_POLL = 0.5        # 秒：查一次结果的间隔
+_CONNECT_HTTP = 15         # 秒：一次建连请求 / 一次结果查询的 HTTP 超时（两个接口都是立即返回的）
+
+
+def _get_status(url, path, params=None, timeout=30):
+    """同 _get，但后端回 4xx / 5xx 时也把响应体里的 JSON 交回调用方，不抛 HTTPError。"""
+    q = "?" + urllib.parse.urlencode(params) if params else ""
+    req = urllib.request.Request(url + path + q, headers=dict(_SELF_UA))
+    try:
+        raw = urllib.request.urlopen(req, timeout=timeout).read()
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+    return json.loads(raw.decode("utf-8"))
+
+
+def _connect_wait_result(url, body):
+    """发起一次建连并等它的结果，返回最终响应体（ok / port_id / err，与同步建连时回的一样）。
+
+    等不到终态就返回或抛出的每一条路（到点、查不到记录、后端通信失败）都取消那次建连：
+    它随后建成了，设备上就多一条没人用的会话，占着连接数上限。"""
+    token = "mcp-" + uuid.uuid4().hex
+    settled = False
+    try:
+        # 发起请求也在 try 里：它超时、断连时后端可能已经受理并起了建连线程，同样要取消
+        j = _post(url, "/api/connect", dict(body, conn_token=token), timeout=_CONNECT_HTTP)
+        if not j.get("ok") or not j.get("pending"):
+            settled = True      # 当场回绝的（参数错 / 同目标正在连接）：后端没有建连可取消
+            return j
+        query = {"port_id": j.get("port_id"), "gen": j.get("gen")}
+        deadline = time.monotonic() + _CONNECT_WAIT
+        while True:
+            r = _get_status(url, "/api/connect/result", query, timeout=_CONNECT_HTTP)
+            if not r.get("ok"):
+                return {"ok": False, "err": "查不到这次建连的结果：%s" % r.get("err", "未知错误")}
+            if r.get("state") != "pending":
+                settled = True
+                return r.get("result") or {"ok": False, "err": "未知错误"}
+            if time.monotonic() >= deadline:
+                return {"ok": False,
+                        "err": "建连超时：等了 %d 秒还没有结果，已取消" % _CONNECT_WAIT}
+            time.sleep(_CONNECT_POLL)
+    finally:
+        if not settled:
+            try:
+                _post(url, "/api/connect/cancel", {"conn_token": token}, timeout=_CONNECT_HTTP)
+            except Exception:
+                pass
+
+
 def tool_connect_serial(url, port, baud=115200):
     """建立串口连接。"""
-    j = _post(url, "/api/connect", {"kind": "serial", "port": port, "baud": baud})
+    j = _connect_wait_result(url, {"kind": "serial", "port": port, "baud": baud})
     if j.get("ok"):
         return f"已连接 {port}@{baud}（port_id={j.get('port_id', port)}）"
     return f"连接失败: {j.get('err', '未知错误')}"
@@ -284,7 +339,7 @@ def tool_connect_ssh(url, host, username, password=None, key_path=None, port=22)
         body["password"] = password
     if key_path:
         body["key_path"] = key_path
-    j = _post(url, "/api/connect", body)
+    j = _connect_wait_result(url, body)
     if j.get("ok"):
         return f"已连接 {username}@{host}:{port}（port_id={j.get('port_id')}）"
     return f"SSH 连接失败: {j.get('err', '未知错误')}"

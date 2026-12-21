@@ -108,6 +108,11 @@ export function renderQuota(els, j, ctl) {
 export function renderLoads(els, j) {
   const { loadsEl } = els;
   if (!loadsEl) return;
+  // lanz-web 方案用的是网页版模型，没有对应的负载数据：说清楚，不画对不上的条
+  if (j.upstream_kind === 'web_bridge') {
+    loadsEl.innerHTML = '<div class="px-sec-title">模型负载<span class="px-rank-ago">网页版不提供</span></div>';
+    return;
+  }
   const loads = j.model_loads;
   if (!loads || !loads.length) {
     loadsEl.innerHTML = (j.model_loads_err && j.lanz_active)

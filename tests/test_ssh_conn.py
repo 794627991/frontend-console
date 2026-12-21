@@ -123,8 +123,23 @@ def test_connect_cancel_requires_token():
     assert r.status_code == 400
 
 
+def _settled(r):
+    """接口回的是「连接中」：等后台那次建连结束，返回它的记录（并把记录从表里摘掉）。"""
+    from src.term import routes as TR
+    gen = r.get_json()["gen"]
+    with TR._connect_jobs_lock:
+        job = TR._connect_jobs.get(gen)
+    assert job is not None and job.done.wait(5), "建连没有结束"
+    with TR._connect_jobs_lock:
+        TR._connect_jobs.pop(gen, None)
+        TR._connect_by_token.pop(job.token, None)
+    return job
+
+
 def test_cancelled_connect_closes_session(monkeypatch):
-    """取消后连接才成功 —— 必须立刻关掉，不能给设备留残会话。"""
+    """取消后连接才成功 —— 必须立刻关掉，不能给设备留残会话。
+
+    接口不等建连：回的是「连接中」，取消的后果要看后台那次建连的终态。"""
     from src import server as S
     from src.term import routes as TR
     created = []
@@ -146,8 +161,11 @@ def test_cancelled_connect_closes_session(monkeypatch):
         r = S.app.test_client().post("/api/connect", json={
             "kind": "ssh", "host": "9.9.9.9", "port": 22,
             "username": "u", "password": "p", "conn_token": tok})
-        assert r.status_code == 499
+        assert r.status_code == 200 and r.get_json()["pending"] is True
+        job = _settled(r)
+        assert job.state == "failed" and job.result == {"ok": False, "err": "已取消"}
         assert created and created[0].closed is True
+        assert "ssh:9.9.9.9:22" not in TR._ports, "被取消的会话不进连接表"
         assert TR._was_cancelled(tok) is False     # 标记已消费
     finally:
         TR._clear_cancelled(tok)
@@ -171,7 +189,9 @@ def test_cancel_mark_cleared_even_when_connect_fails(monkeypatch):
         r = S.app.test_client().post("/api/connect", json={
             "kind": "ssh", "host": "7.7.7.7", "port": 22,
             "username": "u", "password": "p", "conn_token": tok})
-        assert r.status_code == 500
+        assert r.status_code == 200
+        job = _settled(r)
+        assert job.state == "failed" and job.result["ok"] is False and "auth fail" in job.result["err"]
         assert TR._was_cancelled(tok) is False
     finally:
         TR._clear_cancelled(tok)

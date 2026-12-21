@@ -1032,18 +1032,16 @@ def _team_roster_rename_scheme(old, new):
 
 def _clear_stale_subagent_model():
     """切到一个没存过子代理模型的方案：清掉 config.json 里上一方案残留的指定，回落
-    这一家的子代理档位。节不存在就不建空节。返回 (ok, err, cleared)——cleared =
-    原来确实有值被清掉了（空清不算事件，调用方据此静默）。"""
+    这一家的子代理档位。节不存在就不建空节。返回 (ok, err)：清没清到值不是事件，
+    调用方只看失败。"""
     from src.app_state import cfg_commit
-    cleared = []
 
     def _mut(dd):
         r = dd.get(_ROLES_SECTION)
-        if isinstance(r, dict) and r.get(SUBAGENT_MODEL_KEY):
+        if isinstance(r, dict):
             r.pop(SUBAGENT_MODEL_KEY, None)
-            cleared.append(True)
     ok, err = cfg_commit(_mut)
-    return ok, err, bool(cleared)
+    return ok, err
 
 
 def _sync_active_profile_snapshot():
@@ -1277,14 +1275,12 @@ def _apply_profile_locked(d, prof, name):
         except Exception as _e:
             sub_warn = "（子代理模型写回失败：%s——请到子代理模型面板重配）" % _e
     else:
-        ok, err, cleared = _clear_stale_subagent_model()
+        ok, err = _clear_stale_subagent_model()
         if not ok:
             sub_warn = "（残留的子代理模型清除失败：%s——请到子代理模型面板手动清空）" % (
                 err or "config.json 写入失败")
-        elif cleared:
-            sub_warn = ("方案「%s」没存过子代理模型——已清掉上一方案指定的模型，回落本方案的"
-                        "子代理档位" % name)
-        # 空清（config 本无残留）→ 静默：无残留可清不算事件
+        # 清成功与空清一律静默：回落本方案的子代理档位是切方案的正常结果，不是要用户
+        # 动手的事件（用户拍板「这个应该是没必要的吧」）；只有清失败才告警
     warn = sub_warn
     d["active"] = name
     _write_profiles(d)

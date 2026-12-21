@@ -10,6 +10,7 @@ import {
   connections,
   esc,
   hkMatch,
+  notifyPop,
   notifyTask,
   notifyTaskDone,
   portList,
@@ -35,6 +36,7 @@ import { buildTerminal, triggerReconnect, closeTermStreamIfIdle } from "./termin
 import { jumpToBottom } from "./history.js";
 import { buildCtxMenu } from "../core/ctx-menu.js";
 import { createStore } from "../core/store.js";
+import { timeout } from "../core/timers.js";
 let fcSidebarShow;
 async function loadPorts() {
   try {
@@ -74,165 +76,210 @@ async function _recentAdd(item) {
   } catch (e) {
   }
 }
-async function connectPort(port, baud, quiet) {
-  const nid = quiet ? null : notifyTask({ type: "serial", title: `正在连接 ${port}`, detail: `串口 @${baud}` });
-  try {
-    const r = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "serial", port, baud }) });
-    const j = await r.json();
-    if (j.ok) {
-      if (nid) notifyTaskDone(nid, { ok: true, title: `已连接 ${port}`, detail: `串口 @${baud}` });
-      const conn = buildTerminal(port, { kind: "serial", baud, label: port });
-      connections[port] = conn;
-      switchTab(port);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({ type: "serial", key: "serial:" + port, label: `${port} @${baud}`, data: { port, baud } });
-    } else {
-      if (nid) notifyTaskDone(nid, { ok: false, title: `串口连接失败`, detail: j.err || "未知错误", ms: 8e3 });
-    }
-    return j;
-  } catch (e) {
-    if (nid) notifyTaskDone(nid, { ok: false, title: "串口连接请求失败", detail: String(e), ms: 8e3 });
-    return { ok: false, err: "连接请求失败：" + e };
-  }
-}
-async function connectSSH(host, port, username, password, key_path, _quiet) {
-  const CONNECT_TIMEOUT = 120;
-  const connToken = "ct-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+const CONNECT_TIMEOUT = 120;
+const CONNECT_REQUEST_TIMEOUT = 30;
+async function _connectStart(spec) {
+  const token = "ct-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   const ctl = new AbortController();
-  let aborted = false;
-  const onAbort = () => {
-    if (aborted) return;
-    aborted = true;
-    clearTimeout(to);
+  const task = spec.task;
+  const st = { conn: null, byNotice: false, reqTimeout: false };
+  const nid = spec.quiet ? null : notifyTask({
+    type: task.type,
+    title: task.title,
+    detail: task.detail,
+    countdown: CONNECT_TIMEOUT,
+    onCancel: () => {
+      st.byNotice = true;
+      if (st.conn && st.conn.cancelConnect) {
+        st.conn.cancelConnect({ ok: false, err: "已取消", silent: true });
+        return;
+      }
+      try {
+        ctl.abort();
+      } catch (_) {
+      }
+    }
+  });
+  const reqTimer = timeout(() => {
+    st.reqTimeout = true;
     try {
       ctl.abort();
     } catch (_) {
     }
-    fetch("/api/connect/cancel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ conn_token: connToken })
-    }).catch(() => {
-    });
-  };
-  const nid = notifyTask({
-    type: "ssh",
-    title: `正在连接 ${username}@${host}:${port}`,
-    detail: "SSH 握手",
-    countdown: CONNECT_TIMEOUT,
-    onCancel: onAbort
-  });
-  const to = setTimeout(onAbort, CONNECT_TIMEOUT * 1e3);
+  }, CONNECT_REQUEST_TIMEOUT * 1e3);
+  let j = null;
   try {
     const r = await fetch("/api/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kind: "ssh",
-        host,
-        port,
-        username,
-        password,
-        key_path,
-        conn_token: connToken
-      }),
+      body: JSON.stringify(Object.assign({}, spec.body, { conn_token: token })),
       signal: ctl.signal
     });
-    clearTimeout(to);
-    const j = await r.json();
-    if (j.ok) {
-      const port_id = j.port_id;
-      if (nid) notifyTaskDone(nid, { ok: true, title: `已连接 ${username}@${host}:${port}`, detail: "SSH" });
-      const _dup = /#(\d+)$/.exec(port_id);
-      const _lbl = `${username}@${host}` + (_dup ? ` ·${_dup[1]}` : "");
-      const conn = buildTerminal(port_id, { kind: "ssh", label: _lbl, host, user: username });
-      connections[port_id] = conn;
-      switchTab(port_id);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({
-        type: "ssh",
-        key: `ssh:${host}:${port}:${username}`,
-        label: `${username}@${host}:${port}`,
-        data: { host, port, username, password: password || "", key_path: key_path || "" }
-      });
-    } else {
-      if (nid) notifyTaskDone(nid, { ok: false, title: `SSH 连接失败 ${host}:${port}`, detail: j.err || "未知错误", ms: 8e3 });
-    }
-    return j;
+    j = await r.json();
   } catch (e) {
-    clearTimeout(to);
-    if (e && e.name === "AbortError") return { ok: false, err: "已取消" };
-    if (nid) notifyTaskDone(nid, { ok: false, title: `SSH 连接请求失败 ${host}:${port}`, detail: String(e), ms: 8e3 });
-    return { ok: false, err: "SSH 连接请求失败：" + e };
+    fetch("/api/connect/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conn_token: token })
+    }).catch(() => {
+    });
+    if (st.byNotice) return { ok: false, err: "已取消" };
+    const err = st.reqTimeout ? "连接请求 " + CONNECT_REQUEST_TIMEOUT + " 秒没有回话（浏览器的连接额度可能被占满），请重试" : String(e);
+    if (nid) notifyTaskDone(nid, { ok: false, title: task.failTitle, detail: err, ms: 8e3 });
+    return { ok: false, err: task.failTitle + "：" + err };
+  } finally {
+    clearTimeout(reqTimer);
+  }
+  if (!j.ok) {
+    if (nid) notifyTaskDone(nid, { ok: false, title: task.failTitle, detail: j.err || "未知错误", ms: 8e3 });
+    return j;
+  }
+  let conn;
+  try {
+    conn = buildTerminal(j.port_id, Object.assign(spec.meta(j), {
+      gen: j.gen,
+      connecting: { token, timeoutSec: CONNECT_TIMEOUT, detail: task.detail }
+    }));
+  } catch (e) {
+    fetch("/api/connect/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conn_token: token })
+    }).catch(() => {
+    });
+    if (nid) notifyTaskDone(nid, { ok: false, title: task.failTitle, detail: "建终端失败：" + e, ms: 8e3 });
+    return { ok: false, err: "建终端失败：" + e };
+  }
+  connections[j.port_id] = conn;
+  st.conn = conn;
+  conn.onConnectDone = (o) => _connectDone(spec, j, conn, nid, o);
+  switchTab(j.port_id);
+  refreshSidebar();
+  refreshGlobalStatus();
+  return j;
+}
+function _connectDone(spec, j, conn, nid, o) {
+  const task = spec.task;
+  if (o.closed) {
+    if (nid) notifyTaskDone(nid, { ok: false, title: "已取消：" + task.title, detail: "终端已关闭", ms: 2500 });
+    return;
+  }
+  if (o.ok) {
+    if (nid) notifyTaskDone(nid, { ok: true, title: task.okTitle, detail: o.msg || task.detail });
+    _recentAdd(spec.recent(j));
+    if (spec.focus) timeout(() => {
+      if (connections[j.port_id] === conn && conn.term) {
+        try {
+          conn.term.focus();
+        } catch (e) {
+        }
+      }
+    }, 200);
+    return;
+  }
+  const err = o.err || "未知错误";
+  if (!o.silent) {
+    if (nid) notifyTaskDone(nid, {
+      ok: false,
+      title: o.timeout ? "连接超时：" + task.title : task.failTitle,
+      detail: err,
+      ms: 8e3
+    });
+    else if (o.timeout) notifyPop(err, 6e3, true, task.type);
+  }
+  closeConnection(j.port_id);
+  if (spec.quiet && !o.silent && !o.timeout) {
+    const errEl = $("connErr");
+    errEl.textContent = "失败：" + err;
+    errEl.classList.add("show");
+    $("connModal").classList.add("show");
   }
 }
+async function connectPort(port, baud, quiet) {
+  return _connectStart({
+    quiet,
+    body: { kind: "serial", port, baud },
+    task: {
+      type: "serial",
+      title: `正在连接 ${port}`,
+      detail: `串口 @${baud}`,
+      okTitle: `已连接 ${port}`,
+      failTitle: "串口连接失败"
+    },
+    meta: () => ({ kind: "serial", baud, label: port }),
+    recent: () => ({ type: "serial", key: "serial:" + port, label: `${port} @${baud}`, data: { port, baud } })
+  });
+}
+async function connectSSH(host, port, username, password, key_path, _quiet) {
+  return _connectStart({
+    quiet: _quiet,
+    body: { kind: "ssh", host, port, username, password, key_path },
+    task: {
+      type: "ssh",
+      title: `正在连接 ${username}@${host}:${port}`,
+      detail: "SSH 握手",
+      okTitle: `已连接 ${username}@${host}:${port}`,
+      failTitle: `SSH 连接失败 ${host}:${port}`
+    },
+    // 双开实例标签区分（后端序号 #2/#3… 只在多开时出现）
+    meta: (j) => {
+      const _dup = /#(\d+)$/.exec(j.port_id);
+      return { kind: "ssh", label: `${username}@${host}` + (_dup ? ` ·${_dup[1]}` : ""), host, user: username };
+    },
+    // 密码随记录保存（本机工具、用户明确要求保存账号密码），快捷重开免重输
+    recent: () => ({
+      type: "ssh",
+      key: `ssh:${host}:${port}:${username}`,
+      label: `${username}@${host}:${port}`,
+      data: { host, port, username, password: password || "", key_path: key_path || "" }
+    })
+  });
+}
 async function connectTelnet(host, port, quiet) {
-  const nid = quiet ? null : notifyTask({ type: "telnet", title: `正在连接 ${host}:${port}`, detail: "Telnet" });
-  try {
-    const r = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "telnet", host, port }) });
-    const j = await r.json();
-    if (j.ok) {
-      const port_id = j.port_id;
-      if (nid) notifyTaskDone(nid, { ok: true, title: `已连接 ${host}:${port}`, detail: "Telnet" });
-      const conn = buildTerminal(port_id, { kind: "telnet", label: `${host}:${port}`, host });
-      connections[port_id] = conn;
-      switchTab(port_id);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({
-        type: "telnet",
-        key: `telnet:${host}:${port}`,
-        label: `${host}:${port}`,
-        data: { host, port }
-      });
-    } else {
-      if (nid) notifyTaskDone(nid, { ok: false, title: `Telnet 连接失败 ${host}:${port}`, detail: j.err || "未知错误", ms: 8e3 });
-    }
-    return j;
-  } catch (e) {
-    if (nid) notifyTaskDone(nid, { ok: false, title: `Telnet 连接请求失败 ${host}:${port}`, detail: String(e), ms: 8e3 });
-    return { ok: false, err: "Telnet 连接请求失败：" + e };
-  }
+  return _connectStart({
+    quiet,
+    body: { kind: "telnet", host, port },
+    task: {
+      type: "telnet",
+      title: `正在连接 ${host}:${port}`,
+      detail: "Telnet",
+      okTitle: `已连接 ${host}:${port}`,
+      failTitle: `Telnet 连接失败 ${host}:${port}`
+    },
+    meta: () => ({ kind: "telnet", label: `${host}:${port}`, host }),
+    recent: () => ({ type: "telnet", key: `telnet:${host}:${port}`, label: `${host}:${port}`, data: { host, port } })
+  });
 }
 const SHELL_LABEL = { cmd: "命令提示符", powershell: "PowerShell", pwsh: "PowerShell 7", bash: "Git Bash" };
 async function connectShell(shell, cwd, quiet) {
-  const nid = quiet ? null : notifyTask({ type: "shell", title: "正在打开终端", detail: shell });
-  try {
-    const r = await fetch("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "shell", shell, cwd }) });
-    const j = await r.json();
-    if (j.ok) {
-      const port_id = j.port_id;
-      const _dup = /:(\d+)$/.exec(port_id);
+  return _connectStart({
+    quiet,
+    focus: true,
+    body: { kind: "shell", shell, cwd },
+    task: {
+      type: "shell",
+      title: "正在打开终端",
+      detail: SHELL_LABEL[shell] || shell,
+      okTitle: "已打开 " + (SHELL_LABEL[shell] || "终端"),
+      failTitle: "打开终端失败"
+    },
+    meta: (j) => {
+      const _dup = /:(\d+)$/.exec(j.port_id);
       const _name = SHELL_LABEL[shell] || "终端";
-      const _lbl = _name + (_dup && +_dup[1] > 1 ? " ·" + _dup[1] : "");
-      if (nid) notifyTaskDone(nid, { ok: true, title: "已打开 " + _name, detail: j.cwd || "" });
-      const conn = buildTerminal(port_id, { kind: "shell", label: _lbl, shell, cwd: j.cwd || cwd || "" });
-      connections[port_id] = conn;
-      switchTab(port_id);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({
-        type: "shell",
-        key: `shell:${shell}:${cwd || ""}`,
-        label: _name + (cwd ? " · " + cwd : ""),
-        data: { shell, cwd: cwd || "" }
-      });
-      setTimeout(() => {
-        try {
-          conn.term && conn.term.focus();
-        } catch (e) {
-        }
-      }, 200);
-    } else {
-      if (nid) notifyTaskDone(nid, { ok: false, title: "打开终端失败", detail: j.err || "未知错误", ms: 8e3 });
-    }
-    return j;
-  } catch (e) {
-    if (nid) notifyTaskDone(nid, { ok: false, title: "打开终端请求失败", detail: String(e), ms: 8e3 });
-    return { ok: false, err: "打开终端请求失败：" + e };
-  }
+      return {
+        kind: "shell",
+        label: _name + (_dup && +_dup[1] > 1 ? " ·" + _dup[1] : ""),
+        shell,
+        cwd: j.cwd || cwd || ""
+      };
+    },
+    recent: (j) => ({
+      type: "shell",
+      key: `shell:${shell}:${cwd || ""}`,
+      label: (SHELL_LABEL[shell] || "终端") + (cwd ? " · " + cwd : ""),
+      data: { shell, cwd: cwd || "" }
+    })
+  });
 }
 function closeConnection(portId) {
   if (/^(edit|hex|diff|bindiff|web):/.test(portId)) {
@@ -290,8 +337,8 @@ function closeConnection(portId) {
     conn.tab.remove();
     conn.wrap.remove();
     removeConn(conn);
-    closeTermStreamIfIdle(portId);
   }
+  closeTermStreamIfIdle(portId);
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
     return ka[0] !== kb[0] ? ka[0] - kb[0] : ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0;
@@ -335,19 +382,23 @@ function refreshSidebar() {
       rows.push(_portRow(pid, conn, pid === activePortId));
     });
     _portStore.set({ rows });
+    _syncRowTexts(ids);
   } else {
-    ids.forEach((pid) => {
-      const el = portList.querySelector(`.port-item[data-port-id="${CSS.escape(pid)}"] [data-rows]`);
-      if (!el) return;
-      const conn = connections[pid];
-      const isEdit = conn.meta && conn.meta.kind === "editor";
-      const n = isEdit ? editorStatText(conn) : conn.term ? conn.term.buffer.active.length : conn.logState ? conn.logState.total : 0;
-      const t = isEdit ? n : n + " 行";
-      if (el.textContent !== t) el.textContent = t;
-    });
+    _syncRowTexts(ids);
   }
 }
 let _sidebarKey = "";
+function _syncRowTexts(ids) {
+  ids.forEach((pid) => {
+    const el = portList.querySelector(`.port-item[data-port-id="${CSS.escape(pid)}"] [data-rows]`);
+    const conn = connections[pid];
+    if (!el || !conn || !conn.meta) return;
+    const isEdit = conn.meta.kind === "editor";
+    const n = isEdit ? editorStatText(conn) : conn.term ? conn.term.buffer.active.length : conn.logState ? conn.logState.total : 0;
+    const t = isEdit ? n : n + " 行";
+    if (el.textContent !== t) el.textContent = t;
+  });
+}
 function _portRow(pid, conn, active) {
   const isSSH = conn.meta.kind === "ssh";
   const isTelnet = conn.meta.kind === "telnet";
@@ -367,7 +418,8 @@ function _portRow(pid, conn, active) {
     }
   })() : "";
   const edIcon = isEdit && conn.meta.kind === "editor" ? fileIconHtml(conn.meta.label || "", 12) + " 笔记" : conn.meta.kind === "bindiff" ? "<span>" + ICO16.compare + "</span> bin 对比" : isEdit ? conn.meta.kind === "hex" ? "<span>" + ICO16.wrench + "</span> hex" : "<span>" + ICO16.compare + "</span> 对比" : isLog ? "<span>" + ICO16.log + "</span> 日志" : "";
-  const descText = isSSH ? `SSH · ${conn.meta.host || ""}` : isTelnet ? `Telnet · ${conn.meta.host || ""}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ""}${conn.meta.cwd ? " · " + String(conn.meta.cwd).split(/[\\/]/).pop() : ""}` : isEdit || isLog ? conn.extPath ? esc(pathTail(conn.extPath)) : edIcon : isVcs ? "git / svn 工作副本" : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${(conn.meta.cwd || "").split(/[\\\\/]/).pop() || ""}` : isWeb ? webUrlDesc : `${conn.meta.baud || ""} baud`;
+  const cwdTail = esc((conn.meta.cwd || "").split(/[\\\\/]/).pop() || "");
+  const descText = isSSH ? `SSH · ${conn.meta.host || ""}` : isTelnet ? `Telnet · ${conn.meta.host || ""}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ""}${conn.meta.cwd ? " · " + String(conn.meta.cwd).split(/[\\/]/).pop() : ""}` : isEdit || isLog ? conn.extPath ? esc(pathTail(conn.extPath)) : edIcon : isVcs ? "git / svn 工作副本" : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${cwdTail}` : isWeb ? webUrlDesc : `${conn.meta.baud || ""} baud`;
   const rowCount = conn.term ? conn.term.buffer.active.length : conn.logState ? conn.logState.total : isEdit ? editorStatText(conn) : 0;
   const isDirty = isEdit && conn.dirty;
   const rowsText = isEdit ? rowCount : rowCount + " 行";

@@ -14,6 +14,7 @@
   "/api/backend_log/export": 200,
   "/api/buffer": 200,
   "/api/cmd_lib": 200,
+  "/api/connect/result": 400,
   "/api/data_dir": 200,
   "/api/data_dir/usage": 200,
   "/api/deps_status": 200,

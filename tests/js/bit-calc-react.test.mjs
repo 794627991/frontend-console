@@ -126,6 +126,10 @@ test('时间戳换算：秒 / 毫秒 / 0x 识别，反向含 1970 前负秒补�
   assert.equal(r.rows.find((x) => x[0] === 'HEX')[1], '0x6553F100');
   const ms = ctl.tsConvert(String(sec * 1000), now);
   assert.equal(ms.rows.find((x) => x[0] === 'UTC')[1], '2023-11-14 22:13:20', '毫秒按毫秒读');
+  // 带非零毫秒的毫秒时间戳：UTC 行与本地行、与秒级时间戳是同一个写法（到秒为止）
+  const frac = ctl.tsConvert(String(sec * 1000 + 123), now);
+  assert.equal(frac.rows.find((x) => x[0] === 'UTC')[1], '2023-11-14 22:13:20', 'UTC 行不带毫秒、不带 Z');
+  assert.match(frac.rows.find((x) => x[0] === '本地')[1], /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, '与本地行同一格式');
   assert.equal(ctl.tsConvert('0x6553F100', now).rows[1][1], '2023-11-14 22:13:20');
   assert.deepEqual(ctl.tsConvert('', now), { rows: [] });
   assert.match(ctl.tsConvert('abc', now).err, /无法识别/);
@@ -403,6 +407,7 @@ test('buildBitCalcTab：建 tab 骨架、登记 conn 与 hashFile、挂 React �
 });
 
 // ---- 组件事件接线（不跑 React 调度：jsx-runtime 与 hooks 换成最小桩，拿到元素树后直接调 handler）----
+// effect 的桩不是空的：回调记到 globalThis.__bcFx（{kind: 'effect' | 'layout', fn, deps}），由文末的用例显式执行。
 
 function loadTree() {
   const mk = 'data:text/javascript,' + encodeURIComponent(
@@ -410,10 +415,11 @@ function loadTree() {
     + 'export const jsxs = jsx;\nexport const Fragment = Symbol("Fragment");');
   const reactStub = 'data:text/javascript,' + encodeURIComponent(
     'export function useRef(v) { return { current: v }; }\n'
-    + 'export function useState(v) { const set = (n) => { (globalThis.__bcSets = globalThis.__bcSets || []).push(typeof n === "function" ? n(v) : n); };'
-    + ' return [v, set]; }\n'
+    + 'export function useState(v) { let cur = v; const set = (n) => { cur = typeof n === "function" ? n(cur) : n;'
+    + ' (globalThis.__bcSets = globalThis.__bcSets || []).push(cur); }; return [cur, set]; }\n'
     + 'export function useSyncExternalStore(sub, get, getServer) { return (getServer || get)(); }\n'
-    + 'export function useEffect() {}\nexport function useLayoutEffect() {}\n'
+    + 'export function useEffect(fn, deps) { (globalThis.__bcFx = globalThis.__bcFx || []).push({ kind: "effect", fn, deps }); }\n'
+    + 'export function useLayoutEffect(fn, deps) { (globalThis.__bcFx = globalThis.__bcFx || []).push({ kind: "layout", fn, deps }); }\n'
     + 'export function createContext(v) { return { _v: v }; }');
   const src = read('tools/bit-calc.js')
     .replace('"react/jsx-runtime"', JSON.stringify(mk))
@@ -629,4 +635,140 @@ test('DEC 合帧带销毁信号：标签页关闭后排着的那一帧不跑', (
   } finally {
     globalThis.requestAnimationFrame = savedRaf; globalThis.cancelAnimationFrame = savedCaf;
   }
+});
+
+// ---- 组件的 effect（桩把回调记下来，由用例显式执行；元素树里的 ref 指到假元素上算「挂载」）----
+
+/** 「挂载」元素树里的 ref：函数的调一下、对象的填 current。元素由 mkEl 按节点造。 */
+function mount(tree, mkEl) {
+  (function go(node) {
+    if (Array.isArray(node)) { node.forEach(go); return; }
+    if (!node || typeof node !== 'object' || !(node.type && node.props)) return;
+    const ref = node.props.ref;
+    if (ref != null) {
+      const el = mkEl(node);
+      if (typeof ref === 'function') ref(el); else ref.current = el;
+    }
+    go(node.props.children);
+  })(tree);
+}
+const fxOf = (kind) => globalThis.__bcFx.filter((f) => f.kind === kind);
+// 组件登记三处 effect，顺序固定：挂载后接线（effect）、位格测量、进制框同步（都是 layout）
+const FX_SHAPE = [['effect', 1], ['layout', 0], ['layout', null]];
+const fxShape = () => globalThis.__bcFx.map((f) => [f.kind, f.deps ? f.deps.length : null]);
+const noHist = () => ({ get: () => ({ file: '', rows: null, drag: false }), subscribe: () => () => {}, setDrag() {} });
+const plainDoc = () => ({ activeElement: null });
+
+test('组件 effect · 进制框同步：值变了把没在编辑的框同步成当前值，正在敲的那个框不覆盖；失焦后按当前值格式化', async () => {
+  const mod = await loadTree();
+  let focused = null;
+  const c = ctl.createBitCalc({ doc: { get activeElement() { return focused; } },
+    fetch: () => Promise.resolve({ json: async () => ({}) }) });
+  // 组件判「正在编辑」读的是全局 document：与控制器的 doc 指向同一个焦点
+  const prevDoc = globalThis.document;
+  globalThis.document = { get activeElement() { return focused; } };
+  try {
+    const els = {};                                  // 四个进制框：同一个假元素跨重画复用（DOM 节点也是复用的）
+    const draw = () => {
+      globalThis.__bcFx = [];
+      const tree = expand(mod.BitCalcApp({ ctl: c, hashCtl: noHist() }));
+      mount(tree, (n) => {
+        const k = n.props['data-bc-v'];
+        return k ? (els[k] = els[k] || { radix: k, value: n.props.defaultValue }) : {};
+      });
+      return { tree, radix: fxOf('layout')[1] };
+    };
+    const vals = () => Object.fromEntries(Object.values(els).map((e) => [e.radix, e.value]));
+    const ZERO = { 16: '00000000', 10: '0', 8: '0'.repeat(11), 2: '0'.repeat(32) };
+    let d = draw();
+    assert.deepEqual(fxShape(), FX_SHAPE);
+    d.radix.fn();
+    assert.deepEqual(vals(), ZERO, '挂载后四框写成当前值');
+    // 值变了（别处改的）：四框都跟着同步
+    c.setValue(0xABn);
+    d = draw();
+    d.radix.fn();
+    assert.deepEqual(vals(), { 16: '000000AB', 10: '171', 8: '00000000253', 2: '0'.repeat(24) + '10101011' },
+      '值变后四框同步成新的当前值');
+    // 在 HEX 框里敲 ff：值变成 0xFF，正在敲的这个框不被覆盖
+    focused = els[16];
+    walk(d.tree, byData('data-bc-v', 16))[0].props.onInput({ target: { value: 'ff' } });
+    els[16].value = 'ff';                            // 用户敲进去的原文在框里
+    assert.equal(c.get().value, 0xFFn);
+    const FF = { 10: '255', 8: '00000000377', 2: '0'.repeat(24) + '11111111' };
+    d = draw();
+    d.radix.fn();
+    assert.deepEqual(vals(), { 16: 'ff', ...FF }, '正在敲的框保持原文，另外三个框同步成当前值');
+    focused = els[10];                               // 换到 DEC 框里敲：HEX 框不再是正在编辑的，补齐写法
+    d = draw();
+    d.radix.fn();
+    assert.deepEqual(vals(), { 16: '000000FF', ...FF }, '焦点换了框：原来的框按当前值格式化');
+    focused = null;
+    d = draw();
+    d.radix.fn();
+    assert.deepEqual(vals(), { 16: '000000FF', ...FF }, '失焦后四框都是当前值的写法');
+  } finally { globalThis.document = prevDoc; }
+});
+
+test('组件 effect · 挂载：把表达式框交给控制器、按当前值回写、拉历史并合并进来', async () => {
+  const mod = await loadTree();
+  const expr = { _v: '', sel: 0, setSelectionRange(a) { this.sel = a; }, get selectionStart() { return this.sel; },
+    get selectionEnd() { return this.sel; }, focus() {}, setRangeText(t, a, b) { this.value = this.value.slice(0, a) + t + this.value.slice(b); } };
+  Object.defineProperty(expr, 'value', { get: () => expr._v, set: (v) => { v = String(v); if (v !== expr._v) { expr._v = v; expr.sel = v.length; } } });
+  const gets = [];
+  const real = ctl.createBitCalc({ doc: plainDoc(), fetch: (url, o) => {
+    if (!(o && o.method === 'POST')) gets.push(url);
+    return Promise.resolve({ json: async () => ({ calc_history: [{ expr: '1+2', res: '= 0x00000003 · 3' }] }) });
+  } });
+  const seen = [];
+  const c = Object.assign({}, real, { attachExpr(el) { seen.push(el); real.attachExpr(el); } });
+  globalThis.__bcFx = [];
+  const tree = expand(mod.BitCalcApp({ ctl: c, hashCtl: noHist() }));
+  assert.deepEqual(fxShape(), FX_SHAPE);
+  const exprRef = walk(tree, byData('data-bc-expr'))[0].props.ref;
+  assert.deepEqual(seen, [], '挂载之前控制器拿不到表达式框');
+  exprRef.current = expr;                            // 挂载：表达式框落到它的 ref 上
+  fxOf('effect')[0].fn();
+  assert.deepEqual(seen, [expr], '挂载后交给控制器的就是表达式框这个元素');
+  assert.equal(expr.value, '0x00000000', '按当前值回写');
+  assert.deepEqual(gets, ['/api/theme'], '拉历史');
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(real.get().hist, [{ expr: '1+2', res: '= 0x00000003 · 3' }], '远端历史合并进来');
+});
+
+test('组件 effect · 位格测量：挂载时按容器宽度定每行组数，容器尺寸变化时重算，卸载时断开观察器', async () => {
+  const mod = await loadTree();
+  const c = ctl.createBitCalc({ doc: plainDoc(), fetch: () => Promise.resolve({ json: async () => ({}) }) });
+  const made = [];
+  const prevRO = globalThis.ResizeObserver;
+  let grid = { clientWidth: 400 };
+  const draw = () => {
+    globalThis.__bcFx = []; globalThis.__bcSets = [];
+    const tree = expand(mod.BitCalcApp({ ctl: c, hashCtl: noHist() }));
+    const ref = walk(tree, byData('data-bc-bits-grid'))[0].props.ref;
+    if (grid) ref.current = grid;                    // grid 为 null：位格还没挂上
+    return fxOf('layout')[0];
+  };
+  try {
+    globalThis.ResizeObserver = undefined;           // 宿主没有 ResizeObserver
+    assert.equal(draw().fn(), undefined, '没有观察器可用：什么都不建');
+    globalThis.ResizeObserver = class {
+      constructor(cb) { this.cb = cb; made.push(this); }
+      observe(el) { this.el = el; }
+      disconnect() { this.off = true; }
+    };
+    const cleanup = draw().fn();
+    assert.deepEqual([made.length, made[0].el, globalThis.__bcSets], [1, grid, [1]], '建了一个观察器盯住位格区；400px 宽放得下 1 组');
+    grid.clientWidth = 1200;
+    made[0].cb();                                    // 容器变宽
+    assert.equal(globalThis.__bcSets.at(-1), 4, '重算成 4 组');
+    grid.clientWidth = 1300;
+    made[0].cb();
+    assert.equal(globalThis.__bcSets.at(-1), 4, '组数没变还是 4');
+    cleanup();
+    assert.equal(made[0].off, true, '卸载时断开');
+    grid = null;                                     // 位格没挂上（ref 还是空的）
+    assert.equal(draw().fn(), undefined, '位格没挂上：什么都不建');
+    assert.equal(made.length, 1, '没有多建观察器');
+  } finally { globalThis.ResizeObserver = prevRO; }
 });

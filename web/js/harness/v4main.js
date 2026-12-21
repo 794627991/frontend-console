@@ -31,6 +31,7 @@ import { _hgActDone, _hgActPush, _hgAgentsSweep, _hgDyn, _hgTurnEnd, _subReopen,
 import { _peerDesc, showWelcome } from './sessions.js';
 import { _hgSaveCwd } from './chips.js';
 import { DocView } from '../doc/view/index.js';
+import { showBanner } from '../core/util.js';
 
   // 子代理的档案：会话流的宿主把帧里子代理的起跑与终态交过来，落到档案、重画胶囊与侧栏（数据怎么落在
   // flow/agentfile.js，动档案表与窗格的入口由面板那一侧给，见 panel.js 的 agentHost）。子窗格的宿主问档案也走这儿
@@ -69,17 +70,22 @@ import { DocView } from '../doc/view/index.js';
     },
     // 子投影里对应的那一行到了：主代理之前告知的那条来向消息销账（账见下）
     noteTaken: function (agent, text) { v4SubNoteTaken(agent, text); },
-    // 结论下的附件卡片点开了：在右侧分屏开成用户文档标签（与聊天里的文档链接同一个入口）
+    // 结论下的附件卡片点开了：在右侧分屏开成用户文档标签（与聊天里的文档链接同一个入口）。
+    // 打不开要在界面上说一声（同入口的聊天链接、面板手动打开都是这么做的）：只记日志的话点了没反应，
+    // 分不清是没点上还是打不开
     openDoc: function (path) {
+      var fail = function (e) {
+        console.error('[flow] 打开附件出错', path, e);
+        showBanner('打开失败：' + String((e && e.message) || e).slice(0, 100), 3600, true);
+      };
       try {
         if (!DocView.openInHarness) {
           console.error('[flow] 文档预览模块未加载，打不开附件：' + path);
+          showBanner('文档预览模块未加载，打不开附件', 3000, true);
           return;
         }
-        Promise.resolve(DocView.openInHarness(path, { by: 'user' })).catch(function (e) {
-          console.error('[flow] 打开附件出错', path, e);
-        });
-      } catch (e) { console.error('[flow] 打开附件出错', path, e); }
+        Promise.resolve(DocView.openInHarness(path, { by: 'user' })).catch(fail);
+      } catch (e) { fail(e); }
     }
   };
 

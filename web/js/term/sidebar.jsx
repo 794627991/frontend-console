@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ICO16 } from '../core/icons.js';
-import { $, _HK, activePortId, connections, esc, hkMatch, notifyTask, notifyTaskDone,
+import { $, _HK, activePortId, connections, esc, hkMatch, notifyPop, notifyTask, notifyTaskDone,
   portList, set_activePortId, showBanner, sortKeyFn, termArea } from '../core/util.js';
 import { editorStatText, pathTail, removeConn, runTabDisposed, setDefaultTabGroupClose, switchTab,
   tabClose, tabKindSpec, takeTabBack } from '../core/tabs.js';
@@ -17,6 +17,7 @@ import { buildTerminal, triggerReconnect, closeTermStreamIfIdle } from './termin
 import { jumpToBottom } from './history.js';
 import { buildCtxMenu } from '../core/ctx-menu.js';
 import { createStore } from '../core/store.js';
+import { timeout } from '../core/timers.js';
 
 // fcSidebarShow 在下方 IIFE 闭包里赋值，先在模块顶层声明占位（undefined 起步）
 let fcSidebarShow;
@@ -47,8 +48,6 @@ async function loadPorts() {
   } catch(e) {}
 }
 
-// 返回后端 j（{ok, err}）；失败不再右下角弹泡——由连接弹窗内联显示，
-// 成功才由调用方关弹窗。异常统一转 {ok:false, err}。
 async function _recentAdd(item) {
   // 回归测试模式不写用户 config：headless 测试会打开 fixtures/终端，
   // 测试条目不能进锚点 config.json。
@@ -62,116 +61,171 @@ async function _recentAdd(item) {
     renderRecentList();
   } catch(e) {}
 }
-async function connectPort(port, baud, quiet) {
-  // 任务型通知：转圈常驻，结果出来变 ✓/✗（多连接并发时各自一条向上堆叠）。
-  // quiet=true（连接弹窗路径）：弹窗内已有「连接中…」按钮态 + 内联错误，
-  // 通知栈再弹会双份提示（铁律②体验）——静默，失败由弹窗内联展示。
-  const nid = quiet ? null : notifyTask({type:'serial', title:`正在连接 ${port}`, detail:`串口 @${baud}`});
-  try {
-    const r = await fetch('/api/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({kind:'serial', port, baud})});
-    const j = await r.json();
-    if (j.ok) {
-      if (nid) notifyTaskDone(nid, {ok:true, title:`已连接 ${port}`, detail:`串口 @${baud}`});
-      const conn = buildTerminal(port, {kind:'serial', baud, label:port});
-      connections[port] = conn;
-      switchTab(port);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({type:'serial', key:'serial:'+port, label:`${port} @${baud}`, data:{port, baud}});
-    } else {
-      if (nid) notifyTaskDone(nid, {ok:false, title:`串口连接失败`, detail:j.err || '未知错误', ms:8000});
-    }
-    return j;
-  } catch(e) { if (nid) notifyTaskDone(nid, {ok:false, title:'串口连接请求失败', detail:String(e), ms:8000}); return {ok: false, err: '连接请求失败：' + e}; }
-}
 
-async function connectSSH(host, port, username, password, key_path, _quiet) {
-  // 嵌入式设备的 dropbear 可能 15~20 秒才发 SSH banner（实测
-  // 某台 dropbear 设备要 20.2s）。上限 120s，等待过程做成倒计时 + 取消。
-  // 取消用**逐次令牌**——后端按 token 打标记，本次连接结束即作废。
-  // 别按 port_id 打裸标记：会「旧标记杀新连接」「误杀双开的另一条会话」。
-  const CONNECT_TIMEOUT = 120;
-  const connToken = 'ct-' + Date.now().toString(36) + '-' +
-                    Math.random().toString(36).slice(2, 10);
+// 一次建连最多等多久（秒）。嵌入式设备的 dropbear 可能 15~20 秒才发 SSH banner（实测某台要
+// 20.2s），后端的握手超时也是 120s——两边对齐：到点前端就取消那次建连，后端把刚建好的关掉，
+// 不给设备留一条没人用的会话
+const CONNECT_TIMEOUT = 120;
+// 建连请求发出到收到回话的上限（秒）。后端收到请求毫秒级就回；超过这个数说明请求还排在浏览器
+// 里没发出去（同一来源的连接额度被占满），干等没有意义
+const CONNECT_REQUEST_TIMEOUT = 30;
+
+// 一条建连的流程，四种连接共用：请求立即回「连接中」→ 先把终端建出来、盖上遮罩 → 结果回来再收尾。
+// 不等建连的请求（用户拍板「ssh等不能有上限，不能让我链接阻塞」）：浏览器对同一来源只给 6 条
+// 连接，额度里已有 AI 流、harness 流与终端合并流，同步等建连时 3 个以上慢速 SSH 就把余量占满，
+// 后面的建连请求根本发不出去，倒计时却照走。取消用**逐次令牌**——后端按 token 打标记，这次建连
+// 结束即作废；别按 port_id 打裸标记：会「旧标记杀新连接」「误杀双开的另一条会话」。
+// spec = {
+//   body:   /api/connect 的请求体（令牌在这里加），
+//   task:   { type, title, detail, okTitle, failTitle }  通知条与失败提示的文案，
+//   meta:   (j) => buildTerminal 的 meta（端口 ID 与代次之外的部分），
+//   recent: (j) => 最近打开的条目，建成才记，
+//   quiet:  连接弹窗路径：不建通知条（进度与取消在终端的遮罩上），没建成把弹窗重新打开、原因写在
+//           里面——表单里填的还在，改一下就能重试，
+//   focus:  建成后把焦点落到终端上（本地终端：打开即可敲），
+// }
+// 返回接口的响应：{ ok, pending, port_id, gen }，或当场回绝的 { ok: false, err }。
+async function _connectStart(spec) {
+  const token = 'ct-' + Date.now().toString(36) + '-' +
+                Math.random().toString(36).slice(2, 10);
   const ctl = new AbortController();
-  let aborted = false;
-  const onAbort = () => {
-    if (aborted) return;            // 幂等：倒计时到点与点取消可能各触发一次
-    aborted = true;
-    clearTimeout(to);
-    try { ctl.abort(); } catch (_) {}
-    fetch('/api/connect/cancel', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ conn_token: connToken }),
-    }).catch(() => {});
-  };
-  // quiet（连接弹窗确认框）路径同样要有倒计时和取消——手工填表那条路径
-  // 卡 120 秒毫无反馈不行。
-  const nid = notifyTask({
-    type: 'ssh',
-    title: `正在连接 ${username}@${host}:${port}`,
-    detail: 'SSH 握手',
+  const task = spec.task;
+  // 这件事怎么停的：通知条上点了取消或它自己到点（通知条已经收口，这里不再改它）；请求超时
+  const st = { conn: null, byNotice: false, reqTimeout: false };
+  // 任务型通知：转圈常驻，结果出来变 ✓/✗（多连接并发时各自一条向上堆叠）
+  const nid = spec.quiet ? null : notifyTask({
+    type: task.type, title: task.title, detail: task.detail,
     countdown: CONNECT_TIMEOUT,
-    onCancel: onAbort,
+    onCancel: () => {
+      st.byNotice = true;
+      // 终端还没建出来（请求还没回话）：放弃这次请求；建出来了：取消后端那次建连、本地收场
+      if (st.conn && st.conn.cancelConnect) { st.conn.cancelConnect({ok: false, err: '已取消', silent: true}); return; }
+      try { ctl.abort(); } catch (_) {}
+    },
   });
-  const to = setTimeout(onAbort, CONNECT_TIMEOUT * 1000);
+  const reqTimer = timeout(() => {
+    st.reqTimeout = true;
+    try { ctl.abort(); } catch (_) {}
+  }, CONNECT_REQUEST_TIMEOUT * 1000);
+  let j = null;
   try {
     const r = await fetch('/api/connect', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: 'ssh', host, port, username, password, key_path,
-                             conn_token: connToken }),
+      body: JSON.stringify(Object.assign({}, spec.body, {conn_token: token})),
       signal: ctl.signal,
     });
-    clearTimeout(to);
-    const j = await r.json();
-    if (j.ok) {
-      const port_id = j.port_id;
-      if (nid) notifyTaskDone(nid, {ok:true, title:`已连接 ${username}@${host}:${port}`, detail:'SSH'});
-      // 双开实例标签区分（后端序号 #2/#3… 只在多开时出现）
-      const _dup = /#(\d+)$/.exec(port_id);
-      const _lbl = `${username}@${host}` + (_dup ? ` ·${_dup[1]}` : '');
-      const conn = buildTerminal(port_id, {kind:'ssh', label:_lbl, host, user:username});
-      connections[port_id] = conn;
-      switchTab(port_id);
-      refreshSidebar();
-      refreshGlobalStatus();
-      // 密码随记录保存（本机工具、用户明确要求保存账号密码），快捷重开免重输
-      _recentAdd({type:'ssh', key:`ssh:${host}:${port}:${username}`, label:`${username}@${host}:${port}`,
-                  data:{host, port, username, password: password || '', key_path: key_path || ''}});
-    } else {
-      if (nid) notifyTaskDone(nid, {ok:false, title:`SSH 连接失败 ${host}:${port}`, detail:j.err || '未知错误', ms:8000});
-    }
+    j = await r.json();
+  } catch (e) {
+    // 没拿到回话（点了取消、请求超时、网络出错）：后端可能已经收到并起了建连线程——补一次取消。
+    // 不补的话它建成了没人认领：串口被占死，设备上留一条没人用的会话
+    fetch('/api/connect/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({conn_token: token})}).catch(() => {});
+    if (st.byNotice) return {ok: false, err: '已取消'};   // 用户点的就是通知条上的取消，或它到点了：通知条已收口
+    const err = st.reqTimeout
+      ? '连接请求 ' + CONNECT_REQUEST_TIMEOUT + ' 秒没有回话（浏览器的连接额度可能被占满），请重试'
+      : String(e);
+    if (nid) notifyTaskDone(nid, {ok: false, title: task.failTitle, detail: err, ms: 8000});
+    return {ok: false, err: task.failTitle + '：' + err};
+  } finally {
+    clearTimeout(reqTimer);
+  }
+  if (!j.ok) {
+    if (nid) notifyTaskDone(nid, {ok: false, title: task.failTitle, detail: j.err || '未知错误', ms: 8000});
     return j;
-  } catch(e) {
-    clearTimeout(to);
-    // 用户点「取消」或倒计时到点：abort 抛 AbortError，不是连接失败。
-    // 通知已由 notifyTask 的取消/超时路径收口，这里不重复弹。
-    if (e && e.name === 'AbortError') return { ok: false, err: '已取消' };
-    if (nid) notifyTaskDone(nid, {ok:false, title:`SSH 连接请求失败 ${host}:${port}`, detail:String(e), ms:8000});
-    return {ok: false, err: 'SSH 连接请求失败：' + e};
+  }
+  // 「连接中」：先把终端建出来。gen 是这一条连接的代次：端口 ID 关掉重开会复用，共用流靠它不把
+  // 旧连接的迟到帧发给新终端。建终端抛出时它已撤掉共用流的登记，后端那次建连由这里取消——
+  // 不取消的话它建成了没人管，占着设备的会话名额
+  let conn;
+  try {
+    conn = buildTerminal(j.port_id, Object.assign(spec.meta(j), {
+      gen: j.gen,
+      connecting: {token, timeoutSec: CONNECT_TIMEOUT, detail: task.detail},
+    }));
+  } catch (e) {
+    fetch('/api/connect/cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({conn_token: token})}).catch(() => {});
+    if (nid) notifyTaskDone(nid, {ok: false, title: task.failTitle, detail: '建终端失败：' + e, ms: 8000});
+    return {ok: false, err: '建终端失败：' + e};
+  }
+  connections[j.port_id] = conn;
+  st.conn = conn;
+  conn.onConnectDone = (o) => _connectDone(spec, j, conn, nid, o);
+  switchTab(j.port_id);
+  refreshSidebar();
+  refreshGlobalStatus();
+  return j;
+}
+
+// 建连结果回来（终端核心结算后调）。成了：通知条变 ✓、记进最近打开。没建成：把占位的终端收掉，
+// 再看是怎么没成的——通知条已经收口的不重复提示；超时给一条提示（这时用户多半已在别的标签上
+// 干活，不把弹窗拽回来）；其余失败通知条变 ✗，连接弹窗路径把弹窗重新打开、原因写在里面。
+// o.closed 为真是另一回事：等结果的终端被用户关掉了，终端已在收，这里只把转圈的通知条收口
+function _connectDone(spec, j, conn, nid, o) {
+  const task = spec.task;
+  if (o.closed) {
+    if (nid) notifyTaskDone(nid, {ok: false, title: '已取消：' + task.title, detail: '终端已关闭', ms: 2500});
+    return;
+  }
+  if (o.ok) {
+    if (nid) notifyTaskDone(nid, {ok: true, title: task.okTitle, detail: o.msg || task.detail});
+    _recentAdd(spec.recent(j));
+    if (spec.focus) timeout(() => { if (connections[j.port_id] === conn && conn.term) { try { conn.term.focus(); } catch (e) {} } }, 200);
+    return;
+  }
+  const err = o.err || '未知错误';
+  if (!o.silent) {
+    if (nid) notifyTaskDone(nid, {ok: false, title: o.timeout ? '连接超时：' + task.title : task.failTitle,
+                                  detail: err, ms: 8000});
+    // 连接弹窗路径没有通知条：超时只给一条提示——这时用户多半已在别的标签上干活，不把弹窗拽回来
+    else if (o.timeout) notifyPop(err, 6000, true, task.type);
+  }
+  closeConnection(j.port_id);
+  if (spec.quiet && !o.silent && !o.timeout) {
+    const errEl = $('connErr');
+    errEl.textContent = '失败：' + err;
+    errEl.classList.add('show');
+    $('connModal').classList.add('show');
   }
 }
 
+async function connectPort(port, baud, quiet) {
+  return _connectStart({
+    quiet,
+    body: {kind: 'serial', port, baud},
+    task: {type: 'serial', title: `正在连接 ${port}`, detail: `串口 @${baud}`,
+           okTitle: `已连接 ${port}`, failTitle: '串口连接失败'},
+    meta: () => ({kind: 'serial', baud, label: port}),
+    recent: () => ({type: 'serial', key: 'serial:' + port, label: `${port} @${baud}`, data: {port, baud}}),
+  });
+}
+
+async function connectSSH(host, port, username, password, key_path, _quiet) {
+  return _connectStart({
+    quiet: _quiet,
+    body: {kind: 'ssh', host, port, username, password, key_path},
+    task: {type: 'ssh', title: `正在连接 ${username}@${host}:${port}`, detail: 'SSH 握手',
+           okTitle: `已连接 ${username}@${host}:${port}`, failTitle: `SSH 连接失败 ${host}:${port}`},
+    // 双开实例标签区分（后端序号 #2/#3… 只在多开时出现）
+    meta: (j) => {
+      const _dup = /#(\d+)$/.exec(j.port_id);
+      return {kind: 'ssh', label: `${username}@${host}` + (_dup ? ` ·${_dup[1]}` : ''), host, user: username};
+    },
+    // 密码随记录保存（本机工具、用户明确要求保存账号密码），快捷重开免重输
+    recent: () => ({type: 'ssh', key: `ssh:${host}:${port}:${username}`, label: `${username}@${host}:${port}`,
+                    data: {host, port, username, password: password || '', key_path: key_path || ''}}),
+  });
+}
+
 async function connectTelnet(host, port, quiet) {
-  const nid = quiet ? null : notifyTask({type:'telnet', title:`正在连接 ${host}:${port}`, detail:'Telnet'});
-  try {
-    const r = await fetch('/api/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({kind:'telnet', host, port})});
-    const j = await r.json();
-    if (j.ok) {
-      const port_id = j.port_id;
-      if (nid) notifyTaskDone(nid, {ok:true, title:`已连接 ${host}:${port}`, detail:'Telnet'});
-      const conn = buildTerminal(port_id, {kind:'telnet', label:`${host}:${port}`, host});
-      connections[port_id] = conn;
-      switchTab(port_id);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({type:'telnet', key:`telnet:${host}:${port}`, label:`${host}:${port}`,
-                  data:{host, port}});
-    } else {
-      if (nid) notifyTaskDone(nid, {ok:false, title:`Telnet 连接失败 ${host}:${port}`, detail:j.err || '未知错误', ms:8000});
-    }
-    return j;
-  } catch(e) { if (nid) notifyTaskDone(nid, {ok:false, title:`Telnet 连接请求失败 ${host}:${port}`, detail:String(e), ms:8000}); return {ok: false, err: 'Telnet 连接请求失败：' + e}; }
+  return _connectStart({
+    quiet,
+    body: {kind: 'telnet', host, port},
+    task: {type: 'telnet', title: `正在连接 ${host}:${port}`, detail: 'Telnet',
+           okTitle: `已连接 ${host}:${port}`, failTitle: `Telnet 连接失败 ${host}:${port}`},
+    meta: () => ({kind: 'telnet', label: `${host}:${port}`, host}),
+    recent: () => ({type: 'telnet', key: `telnet:${host}:${port}`, label: `${host}:${port}`, data: {host, port}}),
+  });
 }
 
 // 本地终端（用户需求）：起来直接就是可敲命令的 shell 窗口
@@ -179,30 +233,21 @@ async function connectTelnet(host, port, quiet) {
 // 但把常量放前面能消除「先调后定义」的阅读歧义。
 const SHELL_LABEL = { cmd: '命令提示符', powershell: 'PowerShell', pwsh: 'PowerShell 7', bash: 'Git Bash' };
 async function connectShell(shell, cwd, quiet) {
-  const nid = quiet ? null : notifyTask({type:'shell', title:'正在打开终端', detail: shell});
-  try {
-    const r = await fetch('/api/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({kind:'shell', shell, cwd})});
-    const j = await r.json();
-    if (j.ok) {
-      const port_id = j.port_id;
-      const _dup = /:(\d+)$/.exec(port_id);
+  return _connectStart({
+    quiet,
+    focus: true,
+    body: {kind: 'shell', shell, cwd},
+    task: {type: 'shell', title: '正在打开终端', detail: SHELL_LABEL[shell] || shell,
+           okTitle: '已打开 ' + (SHELL_LABEL[shell] || '终端'), failTitle: '打开终端失败'},
+    meta: (j) => {
+      const _dup = /:(\d+)$/.exec(j.port_id);
       const _name = (SHELL_LABEL[shell] || '终端');
-      const _lbl = _name + (_dup && +_dup[1] > 1 ? ' ·' + _dup[1] : '');
-      if (nid) notifyTaskDone(nid, {ok:true, title:'已打开 ' + _name, detail: j.cwd || ''});
-      const conn = buildTerminal(port_id, {kind:'shell', label:_lbl, shell, cwd:j.cwd || cwd || ''});
-      connections[port_id] = conn;
-      switchTab(port_id);
-      refreshSidebar();
-      refreshGlobalStatus();
-      _recentAdd({type:'shell', key:`shell:${shell}:${cwd || ''}`, label:_name + (cwd ? ' · ' + cwd : ''),
-                  data:{shell, cwd: cwd || ''}});
-      // 焦点落到 xterm 上，打开即可敲
-      setTimeout(() => { try { conn.term && conn.term.focus(); } catch(e) {} }, 200);
-    } else {
-      if (nid) notifyTaskDone(nid, {ok:false, title:'打开终端失败', detail:j.err || '未知错误', ms:8000});
-    }
-    return j;
-  } catch(e) { if (nid) notifyTaskDone(nid, {ok:false, title:'打开终端请求失败', detail:String(e), ms:8000}); return {ok: false, err: '打开终端请求失败：' + e}; }
+      return {kind: 'shell', label: _name + (_dup && +_dup[1] > 1 ? ' ·' + _dup[1] : ''),
+              shell, cwd: j.cwd || cwd || ''};   // j.cwd：留空时后端解析成的主目录
+    },
+    recent: (j) => ({type: 'shell', key: `shell:${shell}:${cwd || ''}`,
+                     label: (SHELL_LABEL[shell] || '终端') + (cwd ? ' · ' + cwd : ''), data: {shell, cwd: cwd || ''}}),
+  });
 }
 
 function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完整 dispose——见下
@@ -242,8 +287,10 @@ function closeConnection(portId) {  // 编辑器族/web 直调这里会绕过完
     conn.tab.remove();
     conn.wrap.remove();
     removeConn(conn);
-    closeTermStreamIfIdle(portId);
   }
+  // 共用流的登记按 portId 记，不看连接在不在表里：建终端那一步抛了异常时连接表里没有它，
+  // 流登记却已经做了——放进上面那个 if 的话，这种登记没有任何入口能撤
+  closeTermStreamIfIdle(portId);
   // 切换到第一个可用标签（复用全局 sortKeyFn）
   const remaining = Object.keys(connections).sort((a, b) => {
     const ka = sortKeyFn(a), kb = sortKeyFn(b);
@@ -295,22 +342,30 @@ function refreshSidebar() {
       rows.push(_portRow(pid, conn, pid === activePortId));
     });
     _portStore.set({ rows });
+    _syncRowTexts(ids);
   } else {
-    // 只更新行数（轻量：改 textContent，不重建 React 行）。编辑器 tab 显示字符数
-    ids.forEach(pid => {
-      const el = portList.querySelector(`.port-item[data-port-id="${CSS.escape(pid)}"] [data-rows]`);
-      if (!el) return;
-      const conn = connections[pid];
-      const isEdit = conn.meta && conn.meta.kind === 'editor';
-      const n = isEdit ? editorStatText(conn)
-        : conn.term ? conn.term.buffer.active.length
-        : (conn.logState ? conn.logState.total : 0);
-      const t = isEdit ? n : n + ' 行';
-      if (el.textContent !== t) el.textContent = t;
-    });
+    // 只更新行数（轻量：改 textContent，不重建 React 行）
+    _syncRowTexts(ids);
   }
 }
 let _sidebarKey = '';
+
+/** 把行数文本直接写进 DOM，不重建 React 行：编辑器 tab 显示字符数，其余显示行数。
+ *  快照换新之后也要再写一遍——新快照里的行数与上一份相同（变了又恰好回到原值）时 React 不碰
+ *  那个节点，上一次轻量写进去的旧文本会一直留到下一次轮询。还没画出来的行查不到节点，跳过。 */
+function _syncRowTexts(ids) {
+  ids.forEach(pid => {
+    const el = portList.querySelector(`.port-item[data-port-id="${CSS.escape(pid)}"] [data-rows]`);
+    const conn = connections[pid];
+    if (!el || !conn || !conn.meta) return;
+    const isEdit = conn.meta.kind === 'editor';
+    const n = isEdit ? editorStatText(conn)
+      : conn.term ? conn.term.buffer.active.length
+      : (conn.logState ? conn.logState.total : 0);
+    const t = isEdit ? n : n + ' 行';
+    if (el.textContent !== t) el.textContent = t;
+  });
+}
 
 /** 一行的快照：类名、标题、name/desc 的内层 HTML 与点击去向都在这里定，React 只按快照画。
  *  内层 HTML 沿用既有模板串（含内联 SVG 图标），整段写进 .name / .desc，不多包一层元素。 */
@@ -345,7 +400,9 @@ function _portRow(pid, conn, active) {
   //「打开的文件显示具体路径」）——VSCode OPEN EDITORS 同款信息密度。
   // 相对化由 tree-fileops.js 在 tab 注册表登记（setPathTail），侧栏不
   // 直接依赖文件树
-  const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(pathTail(conn.extPath)) : edIcon) : isVcs ? 'git / svn 工作副本' : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${(conn.meta.cwd || '').split(/[\\\\/]/).pop() || ''}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
+  // descHtml 那边 harness 行不整体转义（带内联图标），目录名只能在这里自己转
+  const cwdTail = esc((conn.meta.cwd || '').split(/[\\\\/]/).pop() || '');
+  const descText = isSSH ? `SSH · ${conn.meta.host || ''}` : isTelnet ? `Telnet · ${conn.meta.host || ''}` : isShell ? `终端 · ${SHELL_LABEL[conn.meta.shell] || conn.meta.shell || ''}${conn.meta.cwd ? ' · ' + String(conn.meta.cwd).split(/[\\/]/).pop() : ''}` : (isEdit || isLog) ? (conn.extPath ? esc(pathTail(conn.extPath)) : edIcon) : isVcs ? 'git / svn 工作副本' : isHarness ? `<span class="claude-ico"></span> Claude 对话 · ${cwdTail}` : isWeb ? webUrlDesc : `${conn.meta.baud || ''} baud`;
   // 字符数 / 行列文本：编辑器族通用，editor.js 在 tab 注册表登记
   const rowCount = conn.term ? conn.term.buffer.active.length : (conn.logState ? conn.logState.total : (isEdit ? editorStatText(conn) : 0));
   // 编辑器类 tab：未保存时名字带 * + dirty 类（led 橙色，与 _edMarkTab 同步）
@@ -500,8 +557,9 @@ document.querySelectorAll('.conn-auth-btn').forEach(btn => {
   };
 });
 
-// 连接流程全程在弹窗内进行：确认→按钮"连接中…"禁用→失败红字显示在弹窗里
-// （SSH 超时要等 ~10s，之前先关弹窗再右下角弹泡，中间像卡死无响应）；成功才关弹窗。
+// 连接流程：确认 → 按钮短暂「连接中…」→ 接口立即回「连接中」，这时就关弹窗，进度、倒计时与取消都在
+// 终端的遮罩上（见 _connectStart）。当场回绝的（没填主机、同目标正在连接）红字留在弹窗里；建连
+// 后来没建成的，_connectDone 把弹窗重新打开、原因写在里面
 $('connConfirm').onclick = async () => {
   const errEl = $('connErr');
   errEl.classList.remove('show'); errEl.textContent = '';

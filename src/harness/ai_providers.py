@@ -503,7 +503,8 @@ def web_ready(cd, t):
 
 def web_bridge_token(gw):
     """桥接入口令牌：读数据目录里那份落盘文件（记录文件名/字段名在 gateway；
-    桥接服务启动时读写同一份）。读不到给空串——connect 据此报错不写。"""
+    桥接服务启动时读写同一份）。读不到、或读到的不合格（gateway.web_token_ok）给
+    空串——connect 据此报错不写：残缺的令牌写进方案，会话的请求会全部 401。"""
     try:
         from src.app_state import DATA_DIR
         name = str(getattr(gw, "WEB_TOKEN_FILE", "") or "").strip()
@@ -511,7 +512,8 @@ def web_bridge_token(gw):
         if not name or not key:
             return ""
         with open(os.path.join(DATA_DIR, name), encoding="utf-8") as f:
-            return str((json.load(f) or {}).get(key) or "").strip()
+            tok = str((json.load(f) or {}).get(key) or "").strip()
+        return tok if gw.web_token_ok(tok) else ""
     except Exception:
         return ""
 
@@ -566,9 +568,12 @@ def register(bp, cd):
             # 写入的鉴权令牌 = 桥接的入口令牌（方案路由 / 直连都原样带给桥接校验）
             key = web_bridge_token(cd._gateway())
             if not key:
+                # 文件名从网关域的声明取：harness 是不被裁剪的域，这里手写文件名会把
+                # 桥接的凭据文件名带进对外版包
                 return cd.jsonify({
                     "ok": False, "why": "not_ready",
-                    "err": "读不到桥接入口令牌（数据目录的 lanz_web_bridge.json）：请重启本工具后再试"})
+                    "err": "读不到桥接入口令牌（数据目录的 %s）：请重启本工具后再试"
+                           % getattr(cd._gateway(), "WEB_TOKEN_FILE", "令牌文件")})
             verified = True
         else:
             if not key:

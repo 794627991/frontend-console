@@ -117,6 +117,9 @@ document.body.addEventListener('dragover', e => { e.preventDefault(); });
 // drop 事件由 pywebview 原生处理（main.py 注册，能拿到 File.pywebviewFullPath 绝对路径），
 // 回调里 evaluate_js 调 openDroppedFile。这里仅 preventDefault（阻止 WebView2 导航到文件）
 // 并隐藏遮罩——preventDefault 不影响 pywebview 的 drop_handler 触发。
+// 别改成前端读文件再经 fetch / pywebview.api 传给后端：都试过，无效或更糟——开着 Claude 会话时
+// WebView2 的出站 IPC 有 10 秒级延迟（拖放卡顿；fetch、pywebview.api、长轮询、Chromium 开关都试过）。
+// 原生链路的延迟稳定在 12 秒上下、弹窗必出，等 WebView2 Runtime 层解决。
 document.body.addEventListener('drop', e => {
   e.preventDefault();
   _hideOverlay();          // capture 阶段已清过，这里兜底（幂等）

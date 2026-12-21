@@ -24,13 +24,13 @@
    "term": 7
   },
   "harness": {
-   "core": 86,
+   "core": 87,
    "doc": 5,
    "net": 2,
    "term": 3
   },
   "lanzi": {
-   "core": 6,
+   "core": 7,
    "editor": 1,
    "harness": 2,
    "sys": 1,
@@ -64,7 +64,7 @@
    "res": 2
   },
   "term": {
-   "core": 31,
+   "core": 34,
    "editor": 3
   },
   "tools": {
@@ -88,9 +88,9 @@
   "js/core/dialog.js": 11,
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
-  "js/core/guard.js": 26,
+  "js/core/guard.js": 27,
   "js/core/icons.js": 49,
-  "js/core/poll.js": 4,
+  "js/core/poll.js": 5,
   "js/core/raf.js": 17,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
@@ -101,8 +101,8 @@
   "js/core/store.js": 9,
   "js/core/tabs.js": 25,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 14,
-  "js/core/util.js": 68,
+  "js/core/timers.js": 16,
+  "js/core/util.js": 69,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -409,13 +409,13 @@
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 2,
   "js/harness/useui.js": 0,
-  "js/harness/v4main.js": 16,
+  "js/harness/v4main.js": 17,
   "js/harness/v4paint.js": 5,
   "js/harness/v4proto.js": 0,
   "js/harness/v4store.js": 4,
   "js/init.js": 16,
   "js/lanzi/bot-button.js": 3,
-  "js/lanzi/loads-tip.js": 1,
+  "js/lanzi/loads-tip.js": 2,
   "js/lanzi/panel.js": 14,
   "js/lanzi/quota.js": 2,
   "js/lanzi/robot.js": 1,
@@ -446,8 +446,8 @@
   "js/term/search.js": 8,
   "js/term/sense-panel.js": 4,
   "js/term/sidebar-resize.js": 1,
-  "js/term/sidebar.js": 9,
-  "js/term/terminal-core.js": 8,
+  "js/term/sidebar.js": 10,
+  "js/term/terminal-core.js": 10,
   "js/tools/bit-calc-hash.js": 2,
   "js/tools/bit-calc.js": 6,
   "js/tools/bitcalc-ctl.js": 2,
@@ -2503,6 +2503,7 @@
    "exports": [
     "MAX_CANDIDATES",
     "MAX_VISIBLE",
+    "TYPES",
     "WRITE_TOOLS",
     "buildCards",
     "changedFromRows",
@@ -2514,9 +2515,11 @@
     "rememberExists",
     "resolvePath",
     "resolveVisibleCards",
+    "settledCached",
     "settledKnown",
     "turnText",
     "typeOf",
+    "typeOfPath",
     "visibleKnown"
    ],
    "imports": {}
@@ -2524,6 +2527,7 @@
   "js/harness/flow/cards.js": {
    "exports": [
     "PreviewCards",
+    "checkPath",
     "openCard"
    ],
    "imports": {
@@ -2541,6 +2545,7 @@
      "buildCards",
      "changedFromRows",
      "resolveVisibleCards",
+     "settledCached",
      "settledKnown",
      "turnText"
     ],
@@ -4377,6 +4382,9 @@
     "V4Main"
    ],
    "imports": {
+    "js/core/util.js": [
+     "showBanner"
+    ],
     "js/doc/view/index.js": [
      "DocView"
     ],
@@ -4578,6 +4586,9 @@
     "hide"
    ],
    "imports": {
+    "js/core/guard.js": [
+     "guard"
+    ],
     "js/lanzi/util.js": [
      "esc"
     ]
@@ -4790,11 +4801,9 @@
   },
   "js/net/tftp-ctl.js": {
    "exports": [
-    "__tftpH",
     "_hfsBackOn",
     "_hfsRestartChain",
     "_hfsRestartOn",
-    "_httpFilePort",
     "_rsApplySaved",
     "_rsClampPaneH",
     "_rsDefaultExpandH",
@@ -4805,7 +4814,6 @@
     "_rsUploadSaved",
     "_tftpInlineDirInput",
     "_tftpPaneBounds",
-    "_tftpRunning",
     "finishDirEdit",
     "finishPortEdit",
     "initTftpResizer",
@@ -5379,6 +5387,9 @@
      "tabKindSpec",
      "takeTabBack"
     ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/core/util.js": [
      "$",
      "_HK",
@@ -5386,6 +5397,7 @@
      "connections",
      "esc",
      "hkMatch",
+     "notifyPop",
      "notifyTask",
      "notifyTaskDone",
      "portList",
@@ -5422,6 +5434,9 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/poll.js": [
+     "poller"
+    ],
     "js/core/raf.js": [
      "raf"
     ],
@@ -5440,6 +5455,9 @@
      "applyFontSettings",
      "termFontSize",
      "uiZoom"
+    ],
+    "js/core/timers.js": [
+     "interval"
     ],
     "js/core/util.js": [
      "activePortId",

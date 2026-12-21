@@ -8,10 +8,9 @@ import { $, showBanner } from '../core/util.js';
 import { __webUiIsOwner } from './web-panel.js';
 import { filesKey, fileView, transfersKey, transferView } from './tftp-pure.js';
 
-let __tftpH;
 let _tftpRunning = false;
 let _httpFilePort = 8081;    // HFS 端口（:8081 span 可点击内联修改）
-let _tftpTransfersKey = '';  // 传输区脏检查 key（含进度，进行中每秒变）
+let _tftpTransfersKey = '';  // 传输区脏检查 key（含进度，进行中每拍都变——0.5 秒一拍）
 let _tftpFilesKey = '';      // 文件区脏检查 key（只在文件集变化时变）
 let _tftpActive = false;     // 有进行中传输（轮询频率切换，不查 DOM)
 let _tftpPollBusy = false;   // 在飞守卫——上个请求没回来不发下一个（防挂起请求堆满连接池）
@@ -19,7 +18,7 @@ let _tftpResizer = null;     // initTftpResizer 的状态（折叠态归它管�
 
 const tftpStore = createStore({
   running: false, httpPort: 8081, dirPath: '选择目录…', dirEditing: false, dirEditOld: '',
-  portEditing: false, portEditOld: '', transfersOpen: true, filesOpen: true, transfers: [], files: [],
+  portEditing: false, portEditOld: '', httpPortPending: false, transfersOpen: true, filesOpen: true, transfers: [], files: [],
 });
 
 function _secOpen(n) { try { return localStorage.getItem('tftpSec_' + n) !== '0'; } catch (e) { return true; } }
@@ -27,11 +26,10 @@ function _secOpen(n) { try { return localStorage.getItem('tftpSec_' + n) !== '0'
 async function refreshTftp(live) {
   if (_tftpPollBusy) return;   // 实测：NFS 挂起时 2s 轮询可堆 49 个排队请求
   _tftpPollBusy = true;
-  // 4s 超时自断——服务器/网络盘挂死时主动放弃，别占着连接池等
-  const _ac = new AbortController();
-  const _tm = timeout(() => _ac.abort(), 4000);
+  // 这一拍的请求共用一个 4s 超时信号——服务器/网络盘挂死时主动放弃，别占着连接池等
+  const _sig = AbortSignal.timeout(REQ_TIMEOUT_MS);
   try {
-    const r = await fetch('/api/tftp/status', { signal: _ac.signal });
+    const r = await fetch('/api/tftp/status', { signal: _sig });
     const j = await r.json();
     if (!j.ok) return;
     if (live && !live()) return;   // 这一拍已作废（后面又有新的一拍 / 轮询停了）：不动仓库
@@ -39,10 +37,14 @@ async function refreshTftp(live) {
     tftpStore.set({ running: !!j.running });
     // HFS 端口显示（自定义端口后跟随）
     try {
-      const hr = await fetch('/api/httpfile/status');
+      const hr = await fetch('/api/httpfile/status', { signal: _sig });
       const hj = await hr.json();
       if (live && !live()) return;   // 第二个 await 期间拍已作废：后面的写仓库都不做
-      if (hj.ok && !tftpStore.get().portEditing) tftpStore.set({ httpPort: hj.port });
+      // 服务在听：它实际在听的端口才是准的（外部启停也会改它）。停着：本地改过、还没生效的
+      // 端口留着——后端报的是上一次用的，拿它盖回来就和点启动真正用的端口对不上。
+      // 改端口的链在途时也不盖：那会儿后端报的是链动手之前的端口，盖回来端口格会先跳回
+      // 旧值、等链收尾才变回去；链自己摆的才是这一格该显示的
+      if (hj.ok && !tftpStore.get().portEditing && !_hfsRestartBusy) { if (hj.running || !tftpStore.get().httpPortPending) tftpStore.set({ httpPort: hj.port }); }
     } catch (e) {}
     if (j.root_dir && !tftpStore.get().dirEditing) tftpStore.set({ dirPath: j.root_dir });
     // 两个独立容器分别脏检查：传输区含进度（bytes 变化必须刷新进度条），
@@ -64,7 +66,6 @@ async function refreshTftp(live) {
       tftpStore.set({ filesOpen: fOpen, files: files.map(fileView) });
     }
   } catch (e) {} finally {
-    clearTimeout(_tm);
     _tftpPollBusy = false;
   }
 }
@@ -126,6 +127,11 @@ function tftpDrag(resizer, pane, deps) {
 let _hfsRestartBusy = false;   // 有一条「停了再起」的链在跑
 let _hfsRestartWant = null;    // 在途时又改的那一次：{ port }
 let _hfsRestartSafe = null;    // 这条链还在跑的期间：服务最后一次确认在听的端口（起失败按它起回来）
+let _hfsStopping = false;      // 停止开关的停止在途：这期间起头的链一出生就作废
+let _hfsChainStop = false;     // 在途的链被停止开关作废：从下一步起不再起 HFS，收尾时把它停掉
+// 控制器里一次性请求的超时（毫秒）：给 fetch 自己的超时信号，到点请求自己断，不用谁去清。
+// 没有它，后端挂死时这条链永远停在「在途」——之后改端口只排队不执行，界面说切了、服务还在原端口
+const REQ_TIMEOUT_MS = 4000;
 async function _hfsRestartOn(port, back) {
   // 任何时刻只跑一条链：两趟的停与起会交错，后端对「已在运行」一律回成功——后到的那趟会被告知
   // 「切换成功」，实际监听的是另一个端口。在途时又改的这一次排着，这条收尾了接着做。
@@ -134,6 +140,7 @@ async function _hfsRestartOn(port, back) {
   if (_hfsRestartBusy) { _hfsRestartWant = { port }; return; }
   _hfsRestartBusy = true;
   _hfsRestartSafe = back;
+  _hfsChainStop = _hfsStopping;
   try {
     await _hfsRestartChain(port);
     while (_hfsRestartWant) {
@@ -145,12 +152,13 @@ async function _hfsRestartOn(port, back) {
 }
 async function _hfsRestartChain(port) {
   try {
-    await fetch('/api/httpfile/stop', {method:'POST'});
-    const r = await fetch('/api/httpfile/start', {method:'POST',
+    await fetch('/api/httpfile/stop', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS)});
+    if (_hfsChainStop) return;   // 等停的这会儿开关要停服务：不起。收尾在 finally
+    const r = await fetch('/api/httpfile/start', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({port})});
     const j = await r.json();
     if (!j || j.ok === false) throw new Error((j && j.msg) || '启动失败');
-    showBanner('HFS 端口已切换为 ' + port);
+    if (!_hfsChainStop) showBanner('HFS 端口已切换为 ' + port);
     _hfsRestartSafe = port;   // 起来了：之后再起失败，按它起回来
   } catch (e) {
     // 排着的那一次才是用户现在要的端口：变量与界面不退回改之前的。服务先按最后一次确认在听的
@@ -161,22 +169,39 @@ async function _hfsRestartChain(port) {
     // 失焦又把它当成一次提交。编辑自己收尾时显示的是变量里的现行值
     if (!tftpStore.get().portEditing) tftpStore.set({ httpPort: _httpFilePort });   // 轮询在途时刷新会被跳过，这里先摆正
     await _hfsBackOn(_hfsRestartSafe, e, stay ? stay.port : 0);
+  } finally {
+    // 被停止开关作废的链自己收尾。开关的停与本链的起会交错——停接口要等服务循环退出，平均
+    // 0.25 秒才回，本链的起完全可能排在它之后；不在最后补一个停，HFS 就被起回来而界面报「已停止」
+    if (_hfsChainStop) {
+      // 服务要停：本地这一格又成了「下次启动才生效」的端口——显示与后端脱钩，摆回本地值
+      if (tftpStore.get().portEditing) tftpStore.set({ httpPortPending: true });
+      else tftpStore.set({ httpPort: _httpFilePort, httpPortPending: true });
+      // 这一个停发不出去也没什么可做的（开关自己的停多半也没发出去、由它报失败）；别让异常
+      // 从这里冒成没人接的 Promise 拒绝
+      await fetch('/api/httpfile/stop', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS)}).catch(() => {});
+    }
+    refreshTftp();
   }
-  refreshTftp();
 }
 // 按 back 把服务起回来。它在改之前就是在用的，起得回来就只剩一条「已退回」的提示（排着下一次
 // 的时候说清楚还要接着切）；起不回来要说清楚服务已经停了
 async function _hfsBackOn(back, why, next) {
-  const reason = why && why.message ? why.message : why;
+  // 停止开关要停服务：不按原端口起回来、也不提示「已退回」——服务由链的收尾停掉，开关自己报「已停止」
+  if (_hfsChainStop) return;
+  // 请求超时断掉的错误没有中文缘由，说清楚是后端没响应
+  const reason = !why ? '' : (why.name === 'TimeoutError' || why.name === 'AbortError')
+    ? '后端没有响应' : (why.message ? why.message : why);
   let lost = '';
   try {
-    const r = await fetch('/api/httpfile/start', {method:'POST',
+    const r = await fetch('/api/httpfile/start', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
       headers:{'Content-Type':'application/json'}, body: JSON.stringify({port: back})});
     const j = await r.json();
     if (!j || j.ok === false) throw new Error((j && j.msg) || '启动失败');
   } catch (e2) {
     lost = '，按端口 ' + back + ' 重起也没起来（' + (e2 && e2.message ? e2.message : e2) + '）：文件服务已停，请重新启动';
   }
+  // 等起回来的这会儿开关要停服务：同上，不说「已退回」
+  if (_hfsChainStop) return;
   showBanner('HFS 端口切换失败：' + reason +
     (lost || (next ? '，先退回 ' + back + '，接着改往 ' + next : '，已退回 ' + back)), 5000, true);
 }
@@ -196,12 +221,15 @@ function finishPortEdit(apply, raw) {
   // 比的是变量里的现行端口，不是进编辑时显示的那个：编辑期间改端口的链可能已经失败退回，
   // 这时原样回车就是「再试一次」
   if (apply && v && v !== String(_httpFilePort)) {
-    const n = parseInt(v, 10);
+    // 只认 1 到 5 位数字。parseInt 太宽：「80.9」「1e3」「90.9.9」会被它静默截成别的合法端口
+    const n = /^\d{1,5}$/.test(v) ? parseInt(v, 10) : NaN;
     if (n >= 1 && n <= 65535) {
       const prev = _httpFilePort;
       _httpFilePort = n;
-      tftpStore.set({ httpPort: n });
-      if (_tftpRunning) _hfsRestartOn(n, prev);  // 运行中改端口：只重启 HFS（TFTP 不受影响）
+      // 停着时改的端口要等下次启动才生效：记一笔，状态刷新才不拿后端上一次用的端口盖回来
+      tftpStore.set({ httpPort: n, httpPortPending: !_tftpRunning });
+      // 链里的失败（退回、提示）都是它自己收的；这里只兜住「不冒成没人接的拒绝」
+      if (_tftpRunning) _hfsRestartOn(n, prev).catch(() => {});  // 运行中改端口：只重启 HFS（TFTP 不受影响）
       else showBanner('HFS 端口已设为 ' + n + '，启动后生效');
       return;
     }
@@ -215,19 +243,33 @@ function finishPortEdit(apply, raw) {
 async function toggleTftp() {
   try {
     if (_tftpRunning) {
-      // 停：两个服务都停
-      await fetch('/api/httpfile/stop', {method:'POST'});
-      await fetch('/api/tftp/stop', {method:'POST'});
-      showBanner('TFTP/HFS 已停止');
+      // 停：两个服务都停。改端口的链是「停 → 起」——它的起要是落在下面的停之后，HFS 会被它
+      // 起回来、这里却报「已停止」。先作废在途的链（它收尾时自己把 HFS 停掉）、丢下排着的
+      // 那一次；停的在途期间起头的链一出生就作废
+      _hfsStopping = true;
+      _hfsChainStop = true;
+      _hfsRestartWant = null;
+      try {
+        await fetch('/api/httpfile/stop', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS)});
+        await fetch('/api/tftp/stop', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS)});
+        showBanner('TFTP/HFS 已停止');
+        // 停着时这一格显示的是下次启动要用的端口：运行中被后端报的实际端口盖过的，摆回本地值
+        if (!tftpStore.get().portEditing && tftpStore.get().httpPortPending) tftpStore.set({ httpPort: _httpFilePort });
+      } finally { _hfsStopping = false; }
     } else {
-      // 起：先 TFTP（定目录），再 HFS（随目录 + 自定义端口）
-      const r1 = await fetch('/api/tftp/start', {method:'POST'});
+      // 起：先 TFTP（定目录），再 HFS（随目录 + 自定义端口）。HFS 用哪个端口在发请求前就定下：
+      // 请求在途的这一会儿用户还能改端口，提示照着后来的值说就对不上真正起来的那个
+      const port = _httpFilePort;
+      const r1 = await fetch('/api/tftp/start', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS)});
       const j1 = await r1.json();
       if (!j1.ok) { showBanner(j1.msg || j1.err || 'TFTP 启动失败', 4000, true); refreshTftp(); return; }
-      const r2 = await fetch('/api/httpfile/start', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({port: _httpFilePort})});
+      const r2 = await fetch('/api/httpfile/start', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({port})});
       const j2 = await r2.json();
-      showBanner(j2.ok ? `TFTP/HFS 已启动（HFS 端口 ${_httpFilePort}）` : (j2.msg || 'HFS 启动失败（TFTP 正常）'), j2.ok ? 3000 : 4000, !j2.ok);
+      // 本地改过的端口这下真用上了：之后的显示照常跟后端走。没起来就不清——下次启动还会试它；
+      // 起的在途时又改了端口也不清——真用上的是刚才那个，后来改的还得等下次启动
+      if (j2.ok && _httpFilePort === port) tftpStore.set({ httpPortPending: false });
+      showBanner(j2.ok ? `TFTP/HFS 已启动（HFS 端口 ${port}）` : (j2.msg || 'HFS 启动失败（TFTP 正常）'), j2.ok ? 3000 : 4000, !j2.ok);
     }
     refreshTftp();
   } catch(e) { showBanner('TFTP/HFS 操作失败', 4000, true); }
@@ -266,7 +308,7 @@ function finishDirEdit(apply, raw) {
 }
 async function setTftpDir(dir) {
   try {
-    const r = await fetch('/api/tftp/set_dir', {method:'POST',
+    const r = await fetch('/api/tftp/set_dir', {method:'POST', signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({root_dir: dir})});
     const j = await r.json();
@@ -317,6 +359,7 @@ function _rsUploadSaved(rs, force) {
       const body = { tftp_pane_collapsed: rs.collapsed };
       if (rs.savedH >= 60) body.tftp_pane_h = rs.savedH;
       fetch('/api/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(REQ_TIMEOUT_MS),
         body: JSON.stringify(body) }).catch(() => {});
     } catch (e) {}
   }, 500);
@@ -370,8 +413,8 @@ function _rsSaveDraggedH(rs) {
 function _rsSeedFromServer(rs) {
   // 主应用每次启动端口随机 → localStorage 按 origin（含端口）隔离 → 跨启动必空，
   // 拖好的高度重启必丢。持久化走服务端 config.json 通道：启动种子（服务端 → 本地），
-  // 拖拽保存（本地 + 去抖上传）
-  fetch('/api/theme').then((r) => r.json()).then((j) => {
+  // 拖拽保存（本地 + 去抖上传）。两个请求都带超时：后端挂死时到点自断，不占着连接
+  fetch('/api/theme', { signal: AbortSignal.timeout(REQ_TIMEOUT_MS) }).then((r) => r.json()).then((j) => {
     const srvH = parseInt(j && j.tftp_pane_h, 10) || 0;
     let curLocal = 0;
     try { curLocal = parseInt(localStorage.getItem('tftpPaneH') || '', 10) || 0; }
@@ -400,10 +443,6 @@ function initTftpResizer(pane, resizer) {
   try { rs.savedH = parseInt(localStorage.getItem('tftpPaneH') || '', 10) || 0; } catch (e) {}
   try { rs.collapsed = localStorage.getItem('tftpPaneCollapsed') === '1'; } catch (e) {}
   _tftpResizer = rs;
-  __tftpH = function () {
-    return { saved: rs.savedH, style: pane.style.height, h: pane.offsetHeight,
-             collapsed: rs.collapsed, bounds: _tftpPaneBounds(pane), innerH: window.innerHeight };
-  };
   _rsSetCollapsed(rs, rs.collapsed, false);   // 启动即套折叠态（如有）
   _rsApplySaved(rs);
   raf(() => _rsApplySaved(rs), undefined, 2);
@@ -452,4 +491,3 @@ export {
   _tftpPaneBounds, _rsApplySaved, _rsSetCollapsed, _rsSaveDraggedH, _rsSeedFromServer, _rsUploadSaved,
   _rsReadSaved, _rsDefaultExpandH, _rsClampPaneH, initTftpResizer, onHeadClick, tftpRunning, tftpActive,
 };
-export { __tftpH, _httpFilePort, _tftpRunning };

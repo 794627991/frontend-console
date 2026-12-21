@@ -56,9 +56,16 @@ PROVIDER = {
 WEB_BASE_URL = "http://127.0.0.1:17891"
 # 桥接入口令牌落盘在数据目录的这个文件里（字段 WEB_TOKEN_KEY）。ai_providers 的
 # 向导连接时按这两个名字读走写进方案快照的 AUTH_TOKEN——两边同一份声明，别各写
-# 一份字面量。
+# 一份字面量；合不合格也只认 web_token_ok 这一份判据。
 WEB_TOKEN_FILE = "lanz_web_bridge.json"
 WEB_TOKEN_KEY = "bridge_token"
+
+
+def web_token_ok(tok):
+    """桥接入口令牌合不合格：至少 32 位、只用字母数字。读写两侧都认它——读走一份残缺的
+    令牌写进方案，会话的请求会全部 401，不如不写、让向导报「读不到」。"""
+    return len(tok) >= 32 and tok.isalnum()
+
 WEB_PROVIDER = {
     "id": "lanz-web", "name": "澜智网页版", "was": (),
     "base_url": WEB_BASE_URL,

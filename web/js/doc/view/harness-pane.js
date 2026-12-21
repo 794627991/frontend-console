@@ -827,6 +827,7 @@ async function _silentEnsure(path) {
 /**
  * 后端 `doc_show`：定位并高亮，回传每个目标是否找到。
  * targets 里的 anchor 已经是规范化后的位置（不带路径）。
+ * 带 revision 时先把面板里那一份对到那一版再定位。
  */
 export async function onShowRequest(req) {
   const reqId = req.req_id;
@@ -842,6 +843,10 @@ export async function onShowRequest(req) {
     const tb2 = sub().tabs[DOCA];
     if (!tb2 || !tb2.inst) throw new Error('文档面板没能打开这份文件');
     if (tb2.inst.ready) await tb2.inst.ready;
+    // 后端认定的是 req.revision 那一版、面板里这份实例还是别的版（文件在面板外改过）：先重新装载
+    // 再定位，与 onOpenRequest 同一条规则。ensureTab 对同一路径只复用实例——不这么做，高亮的是
+    // 旧内容；标签不在前台时轮询重载指望不上，面板会一直停在旧版
+    if (req.revision && typeof tb2.inst.syncTo === 'function') await tb2.inst.syncTo(req.revision);
     activate(DOCA, false);
     // reveal 一次吃全部目标（滚到第一个、高亮全部、显示说明条）
     tb2.inst.reveal(list, req.note || '', req.seq);

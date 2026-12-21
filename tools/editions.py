@@ -63,8 +63,10 @@ INTERNAL_MARKERS = (
     "专栏",
     "内网",                    # 见上：对外版包里这两个字零出现
     "小助手",
-    "lanz_credentials", "lanz_login_marks",
     "lanz.png",
+    # 凭据文件名逐个登记（src/lanzi/data_files.json 的 user_data）：漏一个，手写文件名的
+    # 文案就会把它带进对外版包
+    "lanz_credentials", "lanz_login_marks", "lanz_web_bridge",
     # 内网 IP、真实用户名、内部主机名与工程名——曾在文档串示例、输入框占位、系统提示的
     # 举例里出现（示例一律换成 192.0.2.10 这类文档专用写法），钉着不许回潮
     "gaoyi",

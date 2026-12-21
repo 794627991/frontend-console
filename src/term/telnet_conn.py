@@ -60,8 +60,8 @@ class TelnetConnection(BaseConnection):
     """Telnet 连接（TCP 23 端口为主，端口可自定义）。"""
     kind = "telnet"
 
-    def __init__(self, host, port=23, port_id=None):
-        super().__init__(port_id or f"telnet:{host}:{port}")
+    def __init__(self, host, port=23, port_id=None, gen=None):
+        super().__init__(port_id or f"telnet:{host}:{port}", gen)
         self.host = host
         self.telnet_port = int(port) if port else 23
         # 兼容 api_status 的 p.port/p.baud 字段

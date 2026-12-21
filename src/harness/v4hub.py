@@ -457,14 +457,16 @@ def _finish_if_orphaned(feed, sid):
     内存里——子投影被回收之后、或工具重启之后再点开，是从转写重建的，不补这一下又是「工作中」。
     属于已经不在的进程：会话眼下没有进程；或转写最后一行早于当前进程的启动时刻（上一代进程派的。
     同一毫秒算本代：进程先起来才派得出）。当前进程派的、确实还在跑的不动；进程在跑却拿不到启动
-    时刻的也没有依据，不动。返回是否结稿了。"""
+    时刻的、或启动时刻晚于此刻的（墙钟回拨到了进程启动之前，锚点落在回拨前的时间轴上，回拨后写的
+    行都「早于」它，没有依据判是上一代写的——读模型的代次锚点同此判定）也没有依据，不动。
+    返回是否结稿了。"""
     if feed.snap["state"].get("done"):
         return False
     with _sessions_lock:
         s = _sessions.get(sid)
     if s is not None and getattr(s, "alive", False):
         started = int(getattr(s, "_proc_started_ms", 0) or 0)
-        if not started:
+        if not started or started > int(time.time() * 1000):
             return False
         rows = feed.snap["rows"]
         last = int((rows[-1].get("at") if rows else 0) or 0)

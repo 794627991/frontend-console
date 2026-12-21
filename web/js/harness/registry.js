@@ -5,7 +5,9 @@
   //   ① _hgRegToLocal：投影条目 → 前端档案形态（消费方零改动）
   //   ② _hgRegSync：拉投影重建 _HG.agents（键=agentId）+ _HG.tidMap/_HG.aidKey；
   //      live 期 SSE 按 tid 建档（即时显示），Sync 时经 tidMap 归并
-  //   ③ _hgRegSyncSoon：事件驱动 debounce（SSE 子代理事件后 2s 收敛）
+  //   ③ _hgRegSyncSoon：延后 2s 收敛一次 Sync。唯一的调用方是会话页回合收尾的 sweep
+  //      （panel.js 的 _hgAgentsSweep 同步定格之后）——SSE 子代理事件不驱动它：停止之后
+  //      没有事件驱动的 Sync 兜底，靠的是那一次 sweep 与下一次 Sync
   // 单点解析纪律：键桥接只许走 _hgAg/_subTid/tidMap
   // 三件套——禁止在任何消费点新增 dual-lookup（链扫描/三向反查）。
   // （用户实锤「我已重开，刚开什么都没干，胶囊还有 52h38m」）：
@@ -47,7 +49,9 @@ import { guard } from '../core/guard.js';
     // 转写 mtime 启发式，长思考会被误杀）。用户实锤「已停止的、明显执行失败的，也被计算了
     // 点击并且打开了」：刚 interrupt / 刚失败的代理在 30min 闸内一直 done=false
     if (e.deadEvi === true) return true;
-    if (e.deadEvi === false) return false;        // 后端明说本代进程还活着，不是死
+    // 预留：后端判 interrupted 时眼下只给 deadEvi=true，从不显式给 false，生产路径走不到
+    // 下面这一行。真有了「明说不是死」的后端，它让那条多久都不落定
+    if (e.deadEvi === false) return false;
     if (!t) return false;
     return (Date.now() - t) > _REG_STALE_MS;
   }
@@ -69,7 +73,6 @@ import { guard } from '../core/guard.js';
       desc: e.desc || '',
       t0: e.t0 || 0,
       done: _done,
-      deadEvi: !!e.deadEvi,
       err: e.status === 'err',
       // 注册表条目必须能表达「用户主动停掉」这一**确定性事实**（后端
       // _status_from_notify 已单列 stopped）：整条替换的 Sync 不保留它，
@@ -405,9 +408,9 @@ import { guard } from '../core/guard.js';
   }
   let _regSyncTimer = null;
   function _hgRegSyncSoon(sid) {
-    // 事件驱动 debounce：SSE 子代理事件（task_started/notification/派发/
-    // 续派）后 2s 收敛一次——live 档案（tid 键）即时可用保流畅，注册表
-    //（agentId 键）随 Sync 收编保一致
+    // 延后 2s 收敛一次 Sync（在途的排程合并成一次）。调用方只有会话页回合收尾的 sweep：
+    // 它按事件同步定格之后，让冷查询的权威态跟上来——live 档案（tid 键）即时可用保流畅，
+    // 注册表（agentId 键）随 Sync 收编保一致
     if (_HG.sid !== sid) return;
     if (_regSyncTimer) clearTimeout(_regSyncTimer);
     _regSyncTimer = setTimeout(() => {

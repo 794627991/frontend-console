@@ -94,6 +94,8 @@ class SubagentReadModel(object):
         self._child = {}         # agentId → {path, mtime, size, outcome}
         self._proj = None        # 缓存投影
         self._sig = None         # 缓存签名：文件 stat + liveness + 秒数（未变直接回缓存）
+        self._max_now_ms = 0     # 见过的最大墙钟（毫秒）：墙钟回拨靠它认
+        self._anchor_bad = None  # 锚点不作数的那一代进程的启动时刻（见 _gen_anchor）
 
     # ---- 主 jsonl 定位（lineage 全链，旧→新） ----
 
@@ -160,6 +162,27 @@ class SubagentReadModel(object):
                 out.append(os.path.join(main_dir, c, "subagents",
                                         "agent-" + aid + ".jsonl"))
         return out
+
+    # ---- 进程代锚点（投影据它分本代 / 前代） ----
+
+    def _gen_anchor(self, now_ms, started_ms):
+        """交给投影的进程代锚点（毫秒）；这一代的锚点不作数时给 0（投影按「不判代次」办）。
+
+        代次锚点是进程启动那一刻的墙钟，之后事实的时间戳也是墙钟。墙钟回拨以后，本代才写
+        的派发带着比锚点还早的时间戳，会被投影当成前代——而前代是确定性死证，真在跑的子
+        代理会被判停。回拨看得出来的两种情形：这一拍比这只读模型之前见过的时刻还早 1 秒
+        以上（两次刷新之间回拨了）；进程的启动时刻晚于此刻（回拨到了启动之前）。只作废看
+        得出来的那一代：宁可这一代少判一次前代，也不把在跑的判死；下一代进程的锚点落在
+        回拨后的时间轴上，照常生效。"""
+        if not started_ms:
+            return 0
+        if (self._max_now_ms and now_ms < self._max_now_ms - 1000) \
+                or started_ms > now_ms:
+            self._anchor_bad = started_ms
+            self._max_now_ms = now_ms     # 回拨之后的时间轴从这一拍重新起算
+        elif now_ms > self._max_now_ms:
+            self._max_now_ms = now_ms
+        return 0 if self._anchor_bad == started_ms else started_ms
 
     # ---- refresh（HTTP 线程独占；reader 不碰） ----
 
@@ -278,7 +301,8 @@ class SubagentReadModel(object):
                 proc_alive = bool(p is not None and p.poll() is None)
             except Exception:
                 pass
-            proc_started_ms = int(getattr(s, "_proc_started_ms", 0) or 0)
+            proc_started_ms = self._gen_anchor(
+                now_ms, int(getattr(s, "_proc_started_ms", 0) or 0))
             busy = bool(getattr(s, "busy", False))
             sig = tuple(sig_parts) + (proc_alive, busy, proc_started_ms,
                                       now_ms // 1000)

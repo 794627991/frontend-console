@@ -380,6 +380,60 @@ def _is_cur_gen(ent, proc_start):
     return max(int(ent.get("t0") or 0), int(ent.get("lastActive") or 0)) >= proc_start - 1000
 
 
+def _end_unproven(ent, aid, co, fresh, saw_receipt, proc_alive, busy, proc_start,
+                  gen, now_ms):
+    """证据不足的 running 条目就地分诊（状态判定链的 ENDED 4）；返回有没有落终态。
+
+    轮到它的是前面各条都没接住的条目：没有 notification / 前台 result / 转写终局，
+    也没有「在跑」的证据。这时不装 done，判它是派发在途还是已经死了的残影——判死
+    一律 interrupted + lost + deadEvi（deadEvi 是给前端的确定性死证：前端的失联闸
+    只认它当场落定）。四条按先后，取第一条中的：
+
+    1. 转写静默超过 STALE_RUN_MS 且没有新鲜证据。真在跑的代理转写持续落盘，静默即死；
+       让位于「本代派发 + 进程活 + 在跑（回合忙或后台）」——守望型、长静默工具型代理
+       转写可静默小时级而进程真在跑（用户实锤：切走再切回，实际还在跑的子代理被显示停止）
+    2. 进程死，或前台条目而回合已空闲。CLI 必写完成证据，缺失=中断。后台豁免 busy：
+       父回合空闲是后台代理的正常形态，「busy=False 就判死」是切会话回来误停的根因之一
+    3. 前代派发。代锚点在场、派发早于锚点、本代没续派过——代理随派它的那个进程死了，
+       这个进程里没人把它起回来。与回执、转写新旧都无关：前台子代理运行期间主链本就
+       没有它的 tool_result（回执只在它完成时出现），停止前刚写过的转写也还在新鲜窗内
+    4. 回执已到（ACK 也在内=派发早完成）而转写停更、无 notify / 终局。真实终态证据
+       已被 compact 吞 / CLI 未落盘，诚实显示不装跑
+
+    都不中 = 派发在途（dispatch 后回执未到）或本代在跑，保持 running。
+
+    静默判死的锚点取子转写尾行时刻（co.lastActive），不取 ent.lastActive：后者走到
+    这里时往往仍等于派发时刻（只在 RUNNING 分支才吸收 co 值），拿它比会把「派发已超
+    10 分钟、子转写近 3 分钟没新行（长 Bash / 长思考的静默期）」误判中断；co 缺失时才回落。
+
+    参数：co 是该代理的转写尾探（没有给 None），fresh 是它的转写此刻在不在新鲜窗，
+    saw_receipt 是它的派发回执到没到，proc_start / gen 是进程代锚点与本代判定。
+    """
+    def _dead(done_at):
+        ent["status"] = "interrupted"
+        ent["lost"] = True
+        ent["deadEvi"] = True
+        ent["doneAt"] = done_at
+        return True
+
+    _la = int((co or {}).get("lastActive") or 0) \
+        or int(ent.get("lastActive") or 0)
+    # 静默判死的豁免看代次：派发时刻 t0 ≥ 当前 CLI 进程启动 = 本代代理，生死随本进程，
+    # 进程活即活；前代派发（跨代残影）不享豁免
+    _cur_gen = bool(proc_alive and proc_start and gen)
+    _live_gen = _cur_gen and (busy or ent.get("bg"))
+    if (aid and not fresh and _la
+            and (now_ms - _la) > STALE_RUN_MS) and not _live_gen:
+        return _dead(_la)
+    if not proc_alive or (not busy and not ent.get("bg")):
+        return _dead(ent["lastActive"])
+    if proc_start and not gen:
+        return _dead(ent["lastActive"])
+    if saw_receipt and not _live_gen:
+        return _dead(ent["lastActive"])
+    return False
+
+
 def project(facts, child_states=None, liveness=None, external_links=None):
     """事实表 → {agents:{key→条目}, tidMap, rev}。
 
@@ -650,52 +704,6 @@ def project(facts, child_states=None, liveness=None, external_links=None):
         # （「busy+进程活保持 running 不猜」的兜底会被无证据残影全部命中
         # ——ACK 已到+转写停更+无完成证据=残影，用户实锤「活着 12 个」）
         if ent["status"] == "running":
-            # 跨代残影（用户实锤「断了再起来子代理残留 41m30s 还在运行中，续派后
-            # 目录 ×2=6 个」）：上一进程时代派出、随进程死亡而死的
-            # 代理，在本进程里 proc_alive/busy 都真（新回合在跑），ENDED 4 的
-            # 两道护栏全被绕过=永久 running。补时间维度终审：转写停更超
-            # STALE_RUN_MS 且无新鲜证据=真在跑的代理转写持续落盘，静默即死
-            # ——无论当前进程/会话状态一律判中断。续派（SendMessage resume）
-            # 后转写复写 → fresh/RUNNING 1 先行命中，不受此条影响
-            # 锚点必须取**子转写尾行时刻**（co.lastActive）
-            # 而非 ent.lastActive——后者在 ENDED4 路径上往往仍等于派发时刻
-            # （只在 RUNNING 分支才吸收 co 值），于是「派发已 >10min + 子转写
-            # 近 3min 无新行（长 Bash/pytest/长思考的静默期）」会被误判
-            # interrupted+lost（真实数据：约 13% 的子转写存在 >10min 文件内
-            # 间隔，多为长工具执行，间隔后仍在写）。co 缺失时才回落
-            # ent.lastActive。
-            _la = int((co or {}).get("lastActive") or 0) \
-                or int(ent.get("lastActive") or 0)
-            # 静默判死必须让位于「本代派发+进程活」硬证据（用户实锤：切走再
-            # 切回，实际还在跑的子代理被显示停止）——守望/长静默
-            # 工具型代理转写可静默小时级而进程真在跑。代次判别：派发时刻
-            # t0 ≥ 当前 CLI 进程启动 = 本代代理，生死随本进程，进程活即活。
-            # 前代派发（跨代残影）不享豁免。
-            # deadEvi=本条 interrupted 是确定性死证（进程死/前代/回合越界/
-            # CLI 自报）——前端 30min 失联闸只认 deadEvi 采纳落定
-            _cur_gen = bool(proc_alive and proc_start and _gen)
-            _live_gen = _cur_gen and (busy or ent.get("bg"))
-            if (aid and not fresh.get(aid) and _la
-                    and (now_ms - _la) > STALE_RUN_MS) and not _live_gen:
-                ent["status"] = "interrupted"
-                ent["lost"] = True
-                ent["deadEvi"] = True
-                ent["doneAt"] = _la
-            elif not proc_alive or (not busy and not ent.get("bg")):
-                # 进程死 / 回合越界（前台）：CLI 必写完成证据，缺失=中断。
-                # bg 豁免 busy——父回合空闲是后台代理的正常形态，
-                # 「busy=False 就判死」正是切会话回来误停的根因之一
-                ent["status"] = "interrupted"
-                ent["lost"] = True
-                ent["deadEvi"] = True
-                ent["doneAt"] = ent["lastActive"]
-            elif saw_receipt and not _live_gen:
-                # 回执已到（ACK 也在内=派发早完成）而转写停更、无 notify/
-                # 终局——残影，判 interrupted（真实终态证据已被 compact 吞/
-                # CLI 未落盘，诚实显示不装跑）
-                ent["status"] = "interrupted"
-                ent["lost"] = True
-                ent["deadEvi"] = True
-                ent["doneAt"] = ent["lastActive"]
-            # else：dispatch 后回执未到（派发在途）/ 本代进程活——保持 running
+            _end_unproven(ent, aid, co, fresh.get(aid), saw_receipt, proc_alive,
+                          busy, proc_start, _gen, now_ms)
     return {"agents": ents, "tidMap": tid_map, "rev": len(facts)}

@@ -10,8 +10,9 @@
 // 渲染：_TV 仍是唯一的数据模型（扁平行、索引、展开集、缓存，tree-fileops /
 // tree-search 直接读写它），组件订阅一份「重绘号」按 _TV 画窗口内的行。
 // 虚拟化：行高不恒定（根行 36px，其余 22px），累计高度 _TV.tops 由 _tvTops 算；
-// 窗口求法与原来一致（二分 scrollTop − BUF 行 → 可见底 +BUF 行）。
-// 内联输入框由本文件的 InlineInput 组件渲染在 .tree-sizer 里；删除弹窗在 tree-fileops。
+// 窗口求法：二分 scrollTop − BUF 行 → 可见底 +BUF 行。
+// 内联输入框由本文件的 InlineInput 组件画：流式那一格在 .tree-sizer 之前独占一行（把整棵树往下挤开），
+// 绝对定位那一格落在 .tree-sizer 里；删除弹窗在 tree-fileops。
 // ============================================================
 
 // ---- 添加根（登记 + 刷新）----
@@ -66,11 +67,13 @@ function _treeInlineDirInput() {
     delete host.dataset.editing;
     input.remove();
     if (apply) { const v = input.value.trim().replace(/^["']|["']$/g, ''); if (v) addTreeRoot(v); }
+    _tvPaint();   // 编辑期间被 editing 门挡下的重绘（如装饰刷新）在这里补上
   };
   input.addEventListener('keydown', e => {
     e.stopPropagation();
+    // 合成态的回车 / Esc 是输入法在确认、取消候选，不是给输入框的
     if (e.key === 'Enter' && !e.isComposing) finish(true);
-    else if (e.key === 'Escape') finish(false);
+    else if (e.key === 'Escape' && !e.isComposing) finish(false);
   });
   input.addEventListener('blur', () => finish(true));
 }
@@ -251,9 +254,11 @@ function _tvBump() {
   _treeStore.set({ v: _treeV });
 }
 
+// 编辑器联动装饰的轻刷新：只重算 decos 再重绘，不动 rows / idx。重绘走 _tvPaint——内联编辑中它不重绘
+// （否则输入框盖到别的行上）；装饰已经算进 _TV.decos，编辑结束后的下一次重绘会带上
 function treeDecoRefresh() {
   _tvDecosCalc();
-  _tvBump();
+  _tvPaint();
 }
 
 // 局部失效（文件操作后只重拉受影响目录，保留其余展开态）
@@ -447,17 +452,17 @@ function _tvPaint() {
 
 // ---- 行组件与面板 ----
 // 上一次渲染的窗口与行元素：窗口、行内容签名都没变时原样复用，不重建整窗元素树。
-// 旧 _tvPaint 有「from/to 没变就早退」的脏检查；改成 React 后由这里承担同一件事。
+// 签名里除窗口外还有 active / open / 装饰：这些变了窗口不变，只看 from / to 判不出来
 let _tvLastWin = { from: -1, to: -1, sig: '', total: 0 };
 function TreeRows({ total }) {
   const host = $('treeRoots');
-  // 尺寸变化（sheet 切换、窗口 resize）时重算窗口
-  const [, force] = useState(0);
+  // 容器尺寸变化（sheet 切换、窗口 resize）时走整树的重绘入口，不在这里只重渲行：面包屑跟着
+  // TreePanel 的重绘一起刷，只重渲行的话最坏会多显示一级下级目录，滚一下才恢复
   useLayoutEffect(() => {
     if (!host) return;
     let ro = null;
     try {
-      ro = new ResizeObserver(() => force(n => n + 1));
+      ro = new ResizeObserver(_tvPaint);
       ro.observe(host);
     } catch (_) {}
     return () => { if (ro) ro.disconnect(); };
@@ -552,8 +557,9 @@ function InlineInputBox({ spec }) {
            onChange={(e) => setV(e.target.value)}
            onKeyDown={(e) => {
              e.stopPropagation();
+             // 合成态的回车是输入法在确认候选，合成态的 Esc 是输入法在取消候选：都不是给输入框的
              if (e.key === 'Enter' && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); finish(true); }
-             else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+             else if (e.key === 'Escape' && !(e.nativeEvent && e.nativeEvent.isComposing)) { e.preventDefault(); finish(false); }
            }}
            onBlur={() => finish(false)}
            style={spec.flow

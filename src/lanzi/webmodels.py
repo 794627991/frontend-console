@@ -17,8 +17,11 @@ SSO 过期时 lanz-v3 回 302 跳转 SSO 登录页（或 401/403）：opener 装
 网络层与 quota.LanzClient 同口径：绕过系统代理、禁用 SSL 校验（内网证书缺
 Authority Key Identifier）、Accept-Encoding: identity（否则网关回 gzip）。
 """
+import codecs
+import http.client
 import json
 import logging
+import socket
 import ssl
 import threading
 import urllib.error
@@ -154,6 +157,9 @@ def _request(opener, method, path, cookie_header, body=None, timeout=REQUEST_TIM
                        code="network", retryable=True)
     except (ssl.SSLError, OSError) as e:
         raise WebError("无法连接澜智服务：%s" % e, code="network", retryable=True)
+    except http.client.HTTPException as e:
+        # 状态行畸形 / 响应体不完整：urllib 不包装这类异常，它不是 OSError
+        raise WebError("澜智服务响应不完整：%s" % e, code="network", retryable=True)
 
 
 def _check_body(status, text):
@@ -165,7 +171,11 @@ def _check_body(status, text):
                        status=status, retryable=(status >= 500 or status == 429))
     if body.get("code") != 0:
         msg = body.get("message") or body.get("msg") or ("code=%s" % body.get("code"))
-        raise WebError("澜智接口错误：%s" % msg, status=status)
+        # 业务性失败（内容安全、额度用尽、无权限、模型不可用）重试也是一样的结果：
+        # HTTP 本身是 4xx 就照原状态回，否则按 422——重试代理只对 429 / 5xx 重试，
+        # 回 500 会让会话一直转圈、日志里每隔几秒一条重试
+        st = status if 400 <= status < 500 else 422
+        raise WebError("澜智接口错误：%s" % msg, status=st)
     return body.get("data")
 
 
@@ -181,7 +191,8 @@ def create_task(opener, cookie_header, query, model, conversation_id=None,
                             timeout=timeout)
     data = _check_body(status, text)
     if not isinstance(data, dict) or not data.get("task_id"):
-        raise WebError("澜智创建任务未返回 task_id", status=status)
+        # 上游响应不成形：换一次可能就好了，按可重试回
+        raise WebError("澜智创建任务未返回 task_id", status=502, retryable=True)
     return {"task_id": str(data["task_id"]),
             "conversation_id": data.get("conversation_id") or conversation_id,
             "status": data.get("status")}
@@ -224,6 +235,12 @@ def stream_task(opener, cookie_header, task_id, on_event, should_stop=None,
                        code="network", retryable=True)
     except (ssl.SSLError, OSError) as e:
         raise WebError("无法连接澜智事件流：%s" % e, code="network", retryable=True)
+    except http.client.HTTPException as e:
+        # 状态行畸形 / 响应体不完整：urllib 不包装这类异常，它不是 OSError
+        raise WebError("澜智事件流响应不完整：%s" % e, code="network", retryable=True)
+    # 事件流以原始 UTF-8 下发，一次 read 的边界会切在多字节字符中间：
+    # 按块各自解码会出替换符，必须用增量解码器跨块拼
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
     try:
         buf = ""
         done = False
@@ -231,7 +248,7 @@ def stream_task(opener, cookie_header, task_id, on_event, should_stop=None,
             chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(1024)
             if not chunk:
                 break
-            buf += chunk.decode("utf-8", "replace")
+            buf += dec.decode(chunk)
             while "\n\n" in buf:
                 block, buf = buf.split("\n\n", 1)
                 ev = _parse_sse_block(block)
@@ -246,10 +263,14 @@ def stream_task(opener, cookie_header, task_id, on_event, should_stop=None,
                 if ev.get("type") in ("task_done", "error"):
                     done = True
                     break
+        buf += dec.decode(b"", True)
         if buf.strip() and not done:
             ev = _parse_sse_block(buf)
             if isinstance(ev, dict):
                 on_event(ev)
+    except socket.timeout:
+        raise WebError("澜智事件流读取超时（%d 秒没有收到数据）" % timeout,
+                       code="network", retryable=True)
     finally:
         try:
             resp.close()

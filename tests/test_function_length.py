@@ -7,9 +7,9 @@
 源码文字剪一段出来单独跑（剪出来的片段和真实页面里跑的不是同一份调用关系），改一个
 小功能要在两千行里找上下文。文件可以长——一个大文件里全是小函数没有问题，函数不行。
 
-扫 src、tools、tests 下的 Python（按语法树）与 web/js、electron 下的 JS（调
-tools/js-tooling/fn-length.mjs）。行数 = 函数首行到末行，含注释与空行；函数名带父链，
-同一个外层里同名的加序号。
+扫 src、tools、tests 下的 Python（按语法树）与 web/js、electron 下的 JS 和 JSX 源（调
+tools/js-tooling/fn-length.mjs；写 JSX 的模块量的是 .jsx 源，它的转译产物 .js 不量）。行数 =
+函数首行到末行，含注释与空行；函数名带父链，同一个外层里同名的加序号。
 
 tests/function_length_baseline.json 是超线的存量（{文件: {函数: 行数}}），必须与扫描
 结果一致：新增或变长即红；缩短或拆掉之后要收紧基线——
@@ -314,6 +314,42 @@ def test_js_scan_refuses_to_run_without_the_tool(tmp_path, monkeypatch):
         scan_js(str(tmp_path))
 
 
+def test_js_scan_measures_the_jsx_source_and_skips_its_build_output(tmp_path):
+    """写 JSX 的模块量的是 .jsx 源：同名 .js 是转译产物，注释被剥掉，同一个函数量出来短一大截。
+    带产物标记头的 .js 不量（同一个函数不计两遍）；JSX 属性里的箭头函数也量。"""
+    body = "    x += 1;\n"
+    _put(tmp_path / "web" / "js" / "panel.jsx",
+         "export function Wide({ a }) {\n" + "  // 为什么这么写\n" * 120 + body * 200
+         + "  return <div className=\"x\" onClick={() => a + 1}>{a}</div>;\n}\n"
+         "export const Box = () => (\n  <>\n    {/* 一段说明 */}\n    <i />\n  </>\n);\n")
+    _put(tmp_path / "web" / "js" / "panel.js",
+         "// 转译产物：源是同目录的 panel.jsx，别手改；改了源跑 node tools/web-build/build.mjs\n"
+         "export function Wide({ a }) {\n" + body * 200 + "  return null;\n}\n")
+    found, total, files = scan_js(str(tmp_path))
+    assert files == {"web/js": 2, "electron": 0}, "源与产物各算一个读到的文件"
+    assert list(found) == ["web/js/panel.jsx"], "产物不量：量的只有 .jsx 源"
+    assert found["web/js/panel.jsx"] == {"Wide": 323, "Wide/(匿名)": 1, "Box": 6}
+    assert total == 3
+
+
+def test_the_build_mark_the_scanner_skips_is_the_one_the_builder_writes():
+    """扫描脚本凭首行的产物标记跳过转译产物，标记手写在两处：转译那边改了、扫描这边没跟上，产物就被
+    当成手写源来量（同一个函数计两遍，量的还是剥了注释的那一份）。两处必须逐字相等；提取不到就报，
+    不许因为没读到而碰巧「相等」。"""
+    import re
+
+    def literal(path, name):
+        with open(path, encoding="utf-8-sig") as f:
+            m = re.search(r"^const %s = '(.*)';$" % name, f.read(), re.M)
+        assert m, "%s 里找不到 %s 的定义（写法变了要同步这个用例）" % (os.path.basename(path), name)
+        return m.group(1)
+
+    scanner = literal(JS_TOOL, "BUILD_MARK")
+    builder = literal(os.path.join(ROOT, "tools", "web-build", "build.mjs"), "MARK")
+    assert scanner == builder, (scanner, builder)
+    assert scanner, "标记是空串：空的 startsWith 永远为真，所有 .js 都不被量"
+
+
 def test_diff_and_tighten_report_both_directions():
     base = {"_notes": {"a.py": "为什么暂时不拆"},
             "a.py": {"build": 300, "old": 250}, "gone.py": {"x": 220}}
@@ -367,6 +403,19 @@ def test_guard_fails_on_a_new_or_grown_function_in_a_sandbox(tmp_path, monkeypat
     _write_baseline(_tighten(_load_baseline(), _scan_all()))
     assert _load_baseline() == {"_notes": {}}, "收紧之后基线是空的"
     test_no_function_grows_past_the_limit()                      # 收紧之后回到绿
+
+    # JSX 源里注释撑高的超线函数：报的是 .jsx 源的行数；同名产物自己也超线，但不量、不重复报
+    _put(tmp_path / "web" / "js" / "panel.jsx",
+         "export function Wide({ a }) {\n" + "  // 为什么这么写\n" * 120 + "    x += 1;\n" * 200
+         + "  return <div className=\"x\">{a}</div>;\n}\n")
+    _put(tmp_path / "web" / "js" / "panel.js",
+         "// 转译产物：源是同目录的 panel.jsx，别手改；改了源跑 node tools/web-build/build.mjs\n"
+         "export function Wide({ a }) {\n" + "    x += 1;\n" * 200 + "  return null;\n}\n")
+    # （条目后只对「存量变长了」带括注；新写的函数在标题里说）
+    with pytest.raises(AssertionError, match=r"web/js/panel\.jsx：`Wide` 323 行") as e:
+        test_no_function_grows_past_the_limit()
+    assert "panel.js'" not in str(e.value) and "panel.js：" not in str(e.value), \
+        "产物不量：同一个函数只按 .jsx 源报一次"
 
 
 def test_scan_goes_red_when_a_whole_directory_is_missing(tmp_path, monkeypatch):

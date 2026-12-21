@@ -74,6 +74,12 @@ def validate_cwd(cwd):
     return None
 
 
+def resolve_cwd(cwd):
+    """建连实际用的工作目录：留空 = 用户主目录。API 层与 ShellConnection 共用——建连接口
+    不等终端起来就要把路径告诉前端（侧栏副行显示它），两边各算一遍会差出「留空」这一种。"""
+    return (cwd or "").strip() or os.path.expanduser("~")
+
+
 class ShellConnection(BaseConnection):
     """本地 ConPTY 终端。kind='shell'。
 
@@ -81,8 +87,8 @@ class ShellConnection(BaseConnection):
     """
     kind = "shell"
 
-    def __init__(self, shell="cmd", cwd=None, cols=120, rows=30, port_id=None):
-        super().__init__(port_id or "shell:1")
+    def __init__(self, shell="cmd", cwd=None, cols=120, rows=30, port_id=None, gen=None):
+        super().__init__(port_id or "shell:1", gen)
         self.shell_key, self.shell_name, self._argv = _resolve_shell(shell)
         # cwd 非法不能静默回落 ~——用户会以为路径生效，实际
         # 在 home 里跑命令。抛给 server 转 400 内联红字。
@@ -90,7 +96,7 @@ class ShellConnection(BaseConnection):
         _err = validate_cwd(cwd)
         if _err:
             raise ValueError(_err)
-        self.cwd = (cwd or "").strip() or os.path.expanduser("~")
+        self.cwd = resolve_cwd(cwd)
         self._cols, self._rows = cols, rows
         # 兼容 api_status 的 p.port/p.baud 字段
         self.port = self.shell_name

@@ -360,10 +360,11 @@ class LanzClient:
         with self._state_lock:
             jar = self._jar
             logged = self._logged_in
-        if jar is None or not logged:
-            return ""
+            # 快照在锁内取：CookieJar 迭代期间被 worker 线程写入（上游下发带新名字的
+            # Set-Cookie）会抛 RuntimeError，这一次请求就成了 401
+            snap = list(jar) if (jar is not None and logged) else []
         try:
-            parts = ["%s=%s" % (ck.name, ck.value) for ck in jar]
+            parts = ["%s=%s" % (ck.name, ck.value) for ck in snap]
         except Exception:
             return ""
         return "; ".join(parts)

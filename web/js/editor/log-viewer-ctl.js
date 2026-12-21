@@ -211,14 +211,14 @@ async function openLogInViewer(conn) {
     ls.viewRows = []; ls.vpTop = 0;
     ls.status = `共 ${ls.total.toLocaleString()} 行` + (ls.scaled ? ' · 缩放模式' : '');
     lvSync(conn);
-    renderLogSlice(conn);
-    // 外部传入 gotoLine（大文件跳转降级到此）——滚动到目标行并闪烁标记，
-    // 与已打开去重分支统一走 gotoLogLine
-    if (conn.gotoLine > 0 && conn.gotoLine <= ls.total) {
-      const _ln = conn.gotoLine;
-      conn.gotoLine = 0;
-      gotoLogLine(conn, _ln);
-    }
+    // 外部传入 gotoLine（大文件跳转降级到此）：与已打开去重分支走同一个 gotoLogLine。
+    // 滚动区的内容高度是上面这一拍才交给组件的，提交之前滚动上限是 0，现在写 scrollTop
+    // 会被钳掉、之后再没有人滚——推到下一帧。有行定位时这一拍也不画首屏：画了就是先
+    // 闪一下文件开头再跳走
+    const gotoLine = conn.gotoLine > 0 && conn.gotoLine <= ls.total ? conn.gotoLine : 0;
+    if (gotoLine) conn.gotoLine = 0;
+    else renderLogSlice(conn);
+    if (gotoLine) raf(() => gotoLogLine(conn, gotoLine), tabSignal(conn));
     syncOpenLogs();  // 索引完成，带 total 再同步一次
   } catch(e) { if (connections[conn.portId] === conn) { ls.status = '加载失败：' + e; lvSync(conn); } }
 }

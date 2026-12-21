@@ -30,6 +30,12 @@ from src.harness import claude_default as cd  # noqa: E402
 from src.net import proxy as px  # noqa: E402
 
 DEEPSEEK = next(t for t in ap.PROVIDERS if t["id"] == "deepseek")
+
+
+@pytest.fixture(autouse=True)
+def _isolated(isolation_gate):
+    """本文件写盘（settings.json、方案表、桥接令牌文件，都落 tmp_path）：先过隔离闸门，
+    由被测进程自己报告临时目录与状态目录。"""
 _REAL_SANITIZE = cd._sanitize_prev_profile    # env 夹具会把它换成「不动」；测真函数要先留住
 
 
@@ -399,6 +405,8 @@ def test_models_probe_does_not_pass_a_rejected_key_off_as_a_fetched_list(env):
 # ---------------------------------------------------------------- 连接
 
 def test_connect_configures_everything_and_activates(env):
+    """连接 = 验证后整份配好并激活：settings.json 的 env 换新、方案表多出这一家、上一家
+    残留的子代理模型被清。清成功不带任何告警（回落本方案的子代理档位是正常结果）。"""
     _settings(env)
     cd._write_profiles({"profiles": [{"name": "旧方案", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "t0"}}}], "active": "旧方案"})
     env.net.rules["v1/messages"] = ok_msg()
@@ -407,6 +415,7 @@ def test_connect_configures_everything_and_activates(env):
     assert r.status_code == 200, r.get_json()
     j = r.get_json()
     assert j["ok"] is True and j["name"] == "DeepSeek" and "notice" not in j, j
+    assert j.get("warning") is None, j        # 清掉残留的子代理模型是正常结果：静默
     # settings.json：env 整份换新，用户自己的东西一个不少
     d = _read(env.settings)
     assert d["permissions"] == {"allow": ["mcp__mine"], "defaultMode": "auto"}
@@ -434,6 +443,29 @@ def test_connect_configures_everything_and_activates(env):
     assert cd._last_applied_profile["name"] == "DeepSeek"
     assert ("repoint", DEEPSEEK["base_url"]) in env.calls and "renew" in env.calls
     assert env.net.urls()[0].endswith("/v1/messages")       # 先验证后写
+
+
+def test_connect_warns_only_when_the_stale_subagent_model_cannot_be_cleared(env, monkeypatch):
+    """切到一个没存过子代理模型的方案：清掉上一方案残留的指定，回落本方案的子代理档位。
+    清成功静默——那是切方案的正常结果，不是要用户动手的事件；清失败才告警：不告警的话
+    残留的旧模型名一直顶着，子代理打到不存在的模型，用户却以为切完整了。"""
+    _settings(env)
+    cd._write_profiles({"profiles": [{"name": "旧方案", "settings": {"env": {"ANTHROPIC_AUTH_TOKEN": "t0"}}}],
+                        "active": "旧方案"})
+    env.net.rules["v1/messages"] = ok_msg()
+    env.net.rules["v1/models"] = _Resp(200, json.dumps({"data": [{"id": "deepseek-v4-pro"}]}).encode("utf-8"))
+    monkeypatch.setattr(cd, "_clear_stale_subagent_model", lambda: (False, "config.json 被占用"))
+    j = env.client.post("/api/claude/providers/connect",
+                        json={"id": "deepseek", "key": "sk-new"}).get_json()
+    assert j["ok"] is True, j                                   # 切换本身照常生效
+    assert "清除失败" in (j.get("warning") or ""), j
+    assert "config.json 被占用" in j["warning"] and "手动清空" in j["warning"], j   # 告诉用户去哪收拾
+    # 对照：清成功一律静默；节里本来就没有、什么都没清到（空清）同样静默
+    for cleared in ((True, ""), (True, None)):
+        monkeypatch.setattr(cd, "_clear_stale_subagent_model", lambda cleared=cleared: cleared)
+        j = env.client.post("/api/claude/providers/connect",
+                            json={"id": "deepseek", "key": "sk-new"}).get_json()
+        assert j["ok"] is True and j.get("warning") is None, (cleared, j)
 
 
 def test_connect_clears_a_stale_api_key_left_in_settings(env):
@@ -1319,14 +1351,27 @@ def _web_health(env, ready=True, running=True):
         {"ok": True, "running": running, "session_ready": ready}).encode("utf-8"))
 
 
-def _web_token_file(tmp_path):
-    """在测试数据目录写桥接令牌文件（与 lanzi/api.load_web_bridge_token 同格式）。"""
+def _web_token_file(tmp_path, monkeypatch):
+    """在**本用例自己的**数据目录写桥接令牌文件（与 lanzi/api.load_web_bridge_token 同格式），
+    并把读令牌那段取目录的 app_state.DATA_DIR 一并指过去。不落会话级共享沙箱：那样
+    文件会跨用例残留，-k 挑跑会留文件、靠「最后一个用例删掉」才恢复，后跑的「令牌文件
+    不在」用例就红了。返回令牌。"""
+    from src import app_state as st
+    from src.lanzi import gateway
+    data = tmp_path / "bridge-data"
+    data.mkdir()
+    monkeypatch.setattr(st, "DATA_DIR", str(data))
+    # 只用字母数字：真实的令牌是 token_hex，带连字符的会被 gateway.web_token_ok 判成不合格
+    with open(os.path.join(str(data), gateway.WEB_TOKEN_FILE), "w", encoding="utf-8") as f:
+        json.dump({gateway.WEB_TOKEN_KEY: "btok0123456789abcdef0123456789abcdef0123456789"}, f)
+    return "btok0123456789abcdef0123456789abcdef0123456789"
+
+
+def _web_token_in_shared_sandbox():
+    """会话级共享沙箱里令牌文件的位置（调用时 DATA_DIR 还没被指走）。"""
     from src.app_state import DATA_DIR
     from src.lanzi import gateway
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(os.path.join(DATA_DIR, gateway.WEB_TOKEN_FILE), "w", encoding="utf-8") as f:
-        json.dump({gateway.WEB_TOKEN_KEY: "btok-0123456789abcdef0123456789abcdef0123456789"}, f)
-    return "btok-0123456789abcdef0123456789abcdef0123456789"
+    return os.path.join(DATA_DIR, gateway.WEB_TOKEN_FILE)
 
 
 def test_web_template_is_listed_as_no_key(env):
@@ -1342,12 +1387,16 @@ def test_web_template_is_listed_as_no_key(env):
     assert all(not p.get("no_key") for p in j["providers"] if p["id"] != "lanz-web")
 
 
-def test_connect_web_template_uses_sso_and_writes_bridge_token(env):
+def test_connect_web_template_uses_sso_and_writes_bridge_token(env, monkeypatch):
+    """免密钥模板连接：不验密钥（没有密钥可验），只认 SSO 登录态与桥接就绪；写进方案的
+    AUTH_TOKEN 就是数据目录那份桥接入口令牌。令牌文件落本用例自己的数据目录，不落
+    会话级共享沙箱（那是跨用例的残留源）。"""
     from src.lanzi import gateway
     _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
     _settings(env)
     _web_health(env, ready=True)
-    token = _web_token_file(env.tmp)
+    shared = _web_token_in_shared_sandbox()
+    token = _web_token_file(env.tmp, monkeypatch)
     r = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"})
     j = r.get_json()
     assert j["ok"] is True and j["name"] == "澜智网页版", j
@@ -1367,6 +1416,7 @@ def test_connect_web_template_uses_sso_and_writes_bridge_token(env):
     assert {m["id"] for m in mt.profile_models(prof)} == {m[0] for m in gateway.WEB_PROVIDER["models"]}
     # 不调 /v1/messages 验证（免密钥：没有密钥可验）
     assert not [c for c in env.net.calls if c["url"].endswith("/v1/messages")]
+    assert not os.path.exists(shared), "桥接令牌文件不许写进会话级共享沙箱"
 
 
 def test_connect_web_template_refuses_when_not_logged_in_and_writes_nothing(env):
@@ -1377,6 +1427,23 @@ def test_connect_web_template_refuses_when_not_logged_in_and_writes_nothing(env)
     _web_health(env, ready=False)
     j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
     assert j["ok"] is False and j["why"] == "not_ready" and "登录" in j["err"], j
+    assert _differs(before, env.settings.read_bytes()) is False
+    assert not env.profiles.exists()
+
+
+def test_connect_web_template_refuses_a_truncated_bridge_token_and_writes_nothing(env, monkeypatch):
+    """令牌文件里是一份残缺的令牌（写了一半、被人手改过）：不当成令牌写进方案——那样
+    会话的请求会全部 401；按「读不到」报 not_ready，一个字不写。"""
+    from src.lanzi import gateway
+    _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
+    _settings(env)
+    before = env.settings.read_bytes()
+    _web_health(env, ready=True)
+    _web_token_file(env.tmp, monkeypatch)
+    with open(os.path.join(str(env.tmp / "bridge-data"), gateway.WEB_TOKEN_FILE), "w", encoding="utf-8") as f:
+        json.dump({gateway.WEB_TOKEN_KEY: "too-short"}, f)
+    j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
+    assert j["ok"] is False and j["why"] == "not_ready" and "读不到桥接入口令牌" in j["err"], j
     assert _differs(before, env.settings.read_bytes()) is False
     assert not env.profiles.exists()
 
@@ -1401,19 +1468,27 @@ def test_web_template_absent_without_the_trimmed_domain(env):
     assert not [p for p in j["providers"] if p["id"] == "lanz-web"]
 
 
-def test_connect_web_template_refuses_when_token_file_missing(env):
+def test_connect_web_template_refuses_when_token_file_missing(env, monkeypatch):
+    """令牌文件不在：不写占位令牌、不写 settings。数据目录指到本用例自己的空目录——
+    以前它靠「前一个用例往共享沙箱写了令牌、最后一个用例再删掉」，-k 挑跑会留文件，
+    顺序一变就红；现在单跑也成立。"""
     from src.lanzi import gateway
-    from src.app_state import DATA_DIR
+    from src import app_state as st
     _cap.provide("lanzi", "gateway", gateway, owner="lanzi")
     _settings(env)
     _web_health(env, ready=True)
-    # 令牌文件不在：不写占位令牌、不写 settings
-    try:
-        os.remove(os.path.join(DATA_DIR, gateway.WEB_TOKEN_FILE))
-    except OSError:
-        pass
+    empty = env.tmp / "no-token-data"
+    empty.mkdir()
+    monkeypatch.setattr(st, "DATA_DIR", str(empty))
     j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
     assert j["ok"] is False and j["why"] == "not_ready" and "令牌" in j["err"], j
+    assert gateway.WEB_TOKEN_FILE in j["err"], j             # 文案里的文件名取自网关域的声明
+    assert not env.profiles.exists()
+    assert list(empty.iterdir()) == [], "不许凭空写出令牌文件"
+    # 文件在、但读不出来（不是 JSON）：同样拿不到令牌，如实拒绝
+    (empty / gateway.WEB_TOKEN_FILE).write_text("{not json", encoding="utf-8")
+    j = env.client.post("/api/claude/providers/connect", json={"id": "lanz-web"}).get_json()
+    assert j["ok"] is False and "令牌" in j["err"], j
     assert not env.profiles.exists()
 
 

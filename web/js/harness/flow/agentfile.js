@@ -109,7 +109,10 @@ export function resumeAgent(row, env) {
   if (a) {
     a.rounds = (a.rounds || 1) + 1;
     a.done = false; a.doneAt = 0; a.err = false;
-    a.interrupted = false; a.lost = false; a.deadEvi = false;
+    a.interrupted = false;
+    // 上一轮的「已停止」不带到新一轮：注册表同步对本地「已停止」是单向保留的，留着它，
+    // 新一轮刚起、后端还在报运行中的那一拍就会被压成「已停止 + 已完成」
+    a.stopped = false;
     // 本轮发出的时刻：注册表随后报的终态如果早于它，拿到的是上一轮的，不得据此落定
     a.sendAt = now;
     if (!a.desc && head) a.desc = head;

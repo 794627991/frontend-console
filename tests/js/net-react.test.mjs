@@ -1,15 +1,18 @@
-// 传输与下载（net/tftp.js、net/downloads.js 及各自的 pure 与 .jsx 组件）的测试：
+// 传输与下载（net/tftp.js、net/tftp-ctl.js、net/downloads.js 及各自的 pure 与 .jsx 组件）的测试：
 // 纯函数（fmtSize / transferView / fileView / 脏检查 key；fmtBytes / stateText / rowPct / barClass / rowActs / orderedRows）、
-// 控制器行为（refreshTftp 抓取落仓库与 live 门控、分区折叠记忆、目录/端口编辑、下载中心事件与横幅、对账的 live 门控）、
-// 两个 React 组件的 SSR 结构（类名 / data-* / 文案）与事件接线（IME 合成态不提交）。
-// 改端口串行链在 gaps-failure-handling.test.mjs 覆盖；高度记忆 / 折叠持久化（_rs* 纯函数与
-// _rsApplySaved）在本文件末尾有用例。真机验收留待用户。只依赖 Node 内置模块与工程 vendor 的 React，不写盘。
+// 控制器行为（refreshTftp 抓取落仓库与 live 门控、端口显示口径、分区折叠记忆、目录/端口编辑与端口的严格解析、
+// 合并开关的启停、停止开关作废在途的改端口链、请求超时、选目录、高度记忆 / 折叠持久化的 _rs* 全部函数、标题栏点击；
+// 下载中心事件与横幅、对账的 poller 门控与 live 门控）、
+// 两个 React 组件的 SSR 结构（类名 / data-* / 文案）与事件接线（IME 合成态不提交、窗口失焦不提交）。
+// 改端口串行链本身的成功 / 失败 / 排队 / 退回、端口编辑收尾在 gaps-failure-handling.test.mjs 覆盖，这里不重复。
+// 真机验收留待用户。只依赖 Node 内置模块与工程 vendor 的 React，不写盘。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSource, projectRoot, stubWeb, web } from './helpers/load-web.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
+import { mutant } from './helpers/async-rig.mjs';
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'utf8');
 
@@ -18,8 +21,11 @@ const T = (extra = {}) => ({ addEventListener() {}, removeEventListener() {}, ap
 globalThis.window = globalThis.window || T();
 globalThis.document = globalThis.document || { body: T(), createElement: () => T(), querySelectorAll: () => [], getElementById: () => null };
 stubWeb('core/util.js', `
-export const $ = () => null;
-export const showBanner = (text) => { (globalThis.__netLog.banners = globalThis.__netLog.banners || []).push(String(text)); };
+export const $ = (id) => (globalThis.__netEls || {})[id] || null;
+export const showBanner = (text, ms, err) => {
+  (globalThis.__netLog.banners = globalThis.__netLog.banners || []).push(String(text));
+  (globalThis.__netLog.bannerArgs = globalThis.__netLog.bannerArgs || []).push([text, ms, !!err]);
+};
 `);
 stubWeb('core/poll.js', `
 export function poller(fn, opts) { globalThis.__netPoll = { fn, opts }; return { stop() {}, poke() {} }; }
@@ -35,7 +41,7 @@ export const shell = {
 stubWeb('core/sense.js', `
 export function onStreamKind(kind, fn) { (globalThis.__netLog.streams = globalThis.__netLog.streams || []).push([kind, fn]); }
 `);
-stubWeb('net/web-panel.js', `export function __webUiIsOwner() { return true; }`);
+stubWeb('net/web-panel.js', `export function __webUiIsOwner() { return globalThis.__netOwner !== false; }`);
 globalThis.__netLog = globalThis.__netLog || {};
 globalThis.localStorage = (() => {
   const m = new Map();
@@ -299,8 +305,16 @@ test('TftpPanel · 事件接线：端口/目录内联编辑（Enter/Esc/blur、I
   inp.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, stopPropagation() { stopped++; }, target: { value: '8082' } });
   assert.equal(calls.length, 0, 'IME 合成态不提交');
   assert.equal(stopped, 3, 'stopPropagation 先拦');
+  // blur 按回车算——前提是焦点真的去了页面里别处；窗口整个失去焦点（切到别的程序）时输入框也收到
+  // blur，那不是提交：半截的端口不能就这样写进后端
+  const doc = globalThis.document, hadFocus = doc.hasFocus;
+  doc.hasFocus = () => false;
+  inp.props.onBlur({ target: { value: '8082' } });
+  assert.equal(calls.length, 0, '窗口失焦：不提交');
+  doc.hasFocus = () => true;
   inp.props.onBlur({ target: { value: '8083' } });
   assert.deepEqual(calls.pop(), ['finishPortEdit', true, '8083']);
+  if (hadFocus === undefined) delete doc.hasFocus; else doc.hasFocus = hadFocus;
   // 点端口号进入编辑
   tree = expand(mod.TftpPanel({ store: mk(st0), ctl }));
   const port = walk(tree, byEl('id', 'httpFilePort'))[0];
@@ -318,8 +332,13 @@ test('TftpPanel · 事件接线：端口/目录内联编辑（Enter/Esc/blur、I
   assert.deepEqual(calls.pop(), ['finishDirEdit', false, 'E:/x']);
   inp.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, stopPropagation() {}, target: { value: 'E:/x' } });
   assert.equal(calls.length, 0, '目录 IME 合成态不提交');
+  doc.hasFocus = () => false;
+  inp.props.onBlur({ target: { value: 'E:/half' } });
+  assert.equal(calls.length, 0, '目录：窗口失焦不提交');
+  doc.hasFocus = () => true;
   inp.props.onBlur({ target: { value: 'E:/y' } });
   assert.deepEqual(calls.pop(), ['finishDirEdit', true, 'E:/y']);
+  if (hadFocus === undefined) delete doc.hasFocus; else doc.hasFocus = hadFocus;
   tree = expand(mod.TftpPanel({ store: mk(st0), ctl }));
   walk(tree, byEl('id', 'tftpDirPath'))[0].props.onClick();
   assert.equal(calls.pop()[0], 'pickDir');
@@ -475,14 +494,23 @@ test('downloads 控制器：started 自动弹面板并挂角标；用户关掉�
 });
 
 test('downloads 对账：poller 挂着可见性门控；refresh 在 live() 已作废时不动行与仓库', async () => {
-  const { mod } = await loadDownloads();
-  assert.ok(globalThis.__netPoll, 'ensurePanel 建了 poller');
+  const { mod, btns } = await loadDownloads();
+  const DL = mod.DL;
+  // 对账的 poller 是建面板（ensurePanel）时挂的，发不发看「面板开着且有进行中的下载」。
+  // 面板是控制器模块级的，前一条用例收尾时开着还是收着不定：这里对着一个新按钮 toggle——
+  // 它不是面板当前的基准按钮，必走 show，不靠上一条用例留下的状态
+  DL.toggleFrom(btns[0]);
+  DL.onEvent({ kind: 'download', id: 'd1', event: 'started', state: 'in_progress', filename: 'a', received: 0, total: 10 });
+  assert.ok(globalThis.__netPoll, '面板建出来时挂了对账的 poller');
   assert.equal(globalThis.__netPoll.opts.ms, 2000);
   assert.equal(globalThis.__netPoll.opts.immediate, false);
+  assert.equal(globalThis.__netPoll.opts.visible(), true, '面板开着且有进行中的下载：对账');
+  globalThis.__dlMount.ctl.onClose();
   assert.equal(globalThis.__netPoll.opts.visible(), false, '面板收起时不发');
-  const DL = mod.DL;
+  await flush();                      // 打开面板那一下带出来的全量拉取先落定（它拿到的是空表）
   DL.onEvent({ kind: 'download', id: 'd1', event: 'started', state: 'in_progress', filename: 'a', received: 0, total: 10 });
   DL.onEvent({ kind: 'download', id: 'd2', event: 'started', state: 'in_progress', filename: 'b', received: 0, total: 10 });
+  assert.equal(globalThis.__dlMount.store.get().rows.length, 2, '前提：两条进行中');
   // 对账请求挂起；响应回来时 live 已作废 -> 不许把行覆盖
   const oldFetch = globalThis.fetch;
   let release;
@@ -502,7 +530,7 @@ test('downloads 对账：poller 挂着可见性门控；refresh 在 live() 已�
 });
 
 
-// ---- 审计整改补充：downloads 在途刷新与移除/清空、refreshTftp 第二个 await 的 live 门控、高度记忆 ----
+// ---- downloads 在途刷新与移除/清空、refreshTftp 第二个 await 的 live 门控、高度记忆 ----
 
 test('downloads：对账在途时用户移除一行——迟到的旧响应不许把行复活', async () => {
   const { mod } = await loadDownloads();
@@ -676,4 +704,638 @@ test('tftp.js 入口：三档 poller（0.5s/2s/10s）的可见性门控与 live 
   // 对照：pane 为 null（页面没有该面板）→ 什么都不挂
   const E2 = await loadTftpEntry(null);
   assert.deepEqual([E2.polls.length, E2.mounts.length, E2.refreshed.length], [0, 0, 0], '没有面板节点就什么都不挂');
+});
+
+// ---- TFTP 控制器：合并开关、改端口链与停止的先后、请求超时、端口显示口径、端口解析、选目录、高度记忆 ----
+// 每条用例另起一份控制器（loadCtl）：运行态、端口、链的在途标记都是模块级状态，不与别的用例串
+
+/** 另起一份控制器；给了源码就用它（变异对照、缩短超时）。 */
+const loadCtl = (src) => loadSource((src || read('net/tftp-ctl.js')) + '\n// ' + Math.random(), 'net/tftp-ctl.js');
+const banners = () => globalThis.__netLog.banners || [];
+const resetBanners = () => { globalThis.__netLog = { banners: [], bannerArgs: [] }; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 等一件事收尾：收不了就回报 hung——挂死的实现不许把整条用例挂住。 */
+const settles = (p) => Promise.race([Promise.resolve(p).then(() => 'done', (e) => 'threw: ' + e), sleep(2000).then(() => 'hung')]);
+async function withFetch(fetch, fn) {
+  const old = globalThis.fetch;
+  globalThis.fetch = fetch;
+  try { return await fn(); } finally { globalThis.fetch = old; }
+}
+
+/** 假的后端，照真后端的语义：停=置停；起=端口在 busy 里就起不来（端口留在原值），否则记端口、置运行。
+ *  hold 是 { 接口: 开头几次先扣着 }，扣住的请求到 release() 才真到后端——真后端的停要等服务循环
+ *  退出才回（平均 0.25 秒），用它摆出「停止在途」的那段窗口。请求一发出就算后端处理了，不等被测代码读不读响应体。 */
+function fakeBackend(opts = {}) {
+  const st = { hfs: !!opts.hfs, tftp: !!opts.tftp, port: opts.port || 8081, calls: [] };
+  const held = [];
+  const hold = Object.assign({}, opts.hold || {});
+  const handle = (url, o) => {
+    if (url === '/api/httpfile/stop') { st.calls.push('hfs:stop'); st.hfs = false; return { ok: true }; }
+    if (url === '/api/httpfile/start') {
+      const port = JSON.parse(o.body).port;
+      st.calls.push('hfs:start:' + port);
+      if ((opts.busy || []).includes(port)) return { ok: false, msg: '端口 ' + port + ' 占用' };
+      st.port = port; st.hfs = true;
+      return { ok: true, msg: 'ok' };
+    }
+    if (url === '/api/tftp/stop') { st.calls.push('tftp:stop'); st.tftp = false; return { ok: true }; }
+    if (url === '/api/tftp/start') {
+      st.calls.push('tftp:start');
+      if (opts.tftpFail) return { ok: false, msg: opts.tftpFail };
+      st.tftp = true;
+      return { ok: true };
+    }
+    if (url === '/api/httpfile/status') return { ok: true, port: st.port, running: st.hfs };
+    if (url === '/api/tftp/status') return { ok: true, running: st.tftp, root_dir: 'D:/t', files: [], transfers: [] };
+    if (url === '/api/tftp/set_dir') { st.calls.push('set_dir:' + JSON.parse(o.body).root_dir); return { ok: true }; }
+    return { ok: true };
+  };
+  const fetch = (url, o) => {
+    const u = String(url);
+    if (hold[u] > 0) {
+      hold[u] -= 1;
+      return new Promise((resolve) => held.push(() => resolve({ json: async () => handle(u, o) })));
+    }
+    const payload = handle(u, o);
+    return Promise.resolve({ json: async () => payload });
+  };
+  return { st, fetch, held, release: () => held.shift()(), releaseAll: () => { while (held.length) held.shift()(); } };
+}
+
+test('运行中改端口、紧接着点停止：改端口链的「起」不许落在停止之后——HFS 最后一定是停的，排着的那一次也丢下', async () => {
+  resetBanners();
+  // 失焦提交先起链，链的「停 HFS」还在途（真后端平均 0.25 秒才回）——开关的停止就落在这段窗口里
+  const be = fakeBackend({ hfs: true, tftp: true, hold: { '/api/httpfile/stop': 1 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    assert.equal(C.tftpRunning(), true, '前提：运行中');
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    assert.equal(be.held.length, 1, '链的「停 HFS」已发出、还没到后端');
+    C.tftpStore.set({ portEditing: true, portEditOld: '9090' });
+    C.finishPortEdit(true, '7070');                 // 链在途时又改了一次：排着
+    const stopping = C.toggleTftp();                // 紧接着点停止
+    await flush();
+    assert.deepEqual(be.st.calls, ['hfs:stop', 'tftp:stop'], '开关的两个停照发');
+    assert.equal(C.tftpRunning(), false, '界面：未运行');
+    be.release();                                   // 链的停这会儿才到后端
+    await stopping; await flush(); await flush();
+    assert.equal(be.st.hfs, false, 'HFS 被改端口链重新起回来了：界面说停了，局域网还能下它的目录');
+    assert.ok(!be.st.calls.some((c) => c.startsWith('hfs:start:')), '作废的链与排着的那一次都没起 HFS：' + be.st.calls);
+    assert.equal(be.st.calls.at(-1), 'hfs:stop', '最后一个动 HFS 的请求是停');
+    assert.deepEqual(banners(), ['TFTP/HFS 已停止']);
+    const st = C.tftpStore.get();
+    assert.deepEqual([st.httpPort, st.httpPortPending, st.running], [7070, true, false],
+      '停着时显示的就是下次启动要用的端口，开关是「未运行」');
+  });
+});
+
+test('改端口的「起」已经在途时点停止：起回来之后链自己把 HFS 停掉，也不说「已切换」', async () => {
+  resetBanners();
+  const be = fakeBackend({ hfs: true, tftp: true, hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    await flush();                                  // 链：停已到，起已发出（被扣住）
+    const stopping = C.toggleTftp();
+    await flush();                                  // 开关的停都到了、报了「已停止」
+    be.release();                                   // 起这才到后端：HFS 被起回来
+    await stopping; await flush(); await flush();
+    assert.ok(be.st.calls.includes('hfs:start:9090'), '前提：起确实落在停止之后');
+    assert.equal(be.st.hfs, false, '链收尾时把 HFS 停了');
+    assert.equal(be.st.calls.at(-1), 'hfs:stop');
+    assert.deepEqual(banners(), ['TFTP/HFS 已停止'], '不说「已切换」');
+    assert.deepEqual([C.tftpStore.get().httpPort, C.tftpStore.get().httpPortPending], [9090, true]);
+  });
+});
+
+test('被作废的链、「起」还失败了：不按原端口起回来、不说「切换失败」——端口退回，服务停着', async () => {
+  resetBanners();
+  const be = fakeBackend({ hfs: true, tftp: true, busy: [9090], hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    await flush();
+    const stopping = C.toggleTftp();
+    await flush();
+    be.release();
+    await stopping; await flush(); await flush();
+    assert.ok(!be.st.calls.includes('hfs:start:8081'), '没有按原端口把服务起回来：' + be.st.calls);
+    assert.equal(be.st.hfs, false);
+    assert.deepEqual(banners(), ['TFTP/HFS 已停止']);
+    assert.deepEqual([C.tftpStore.get().httpPort, C.tftpStore.get().httpPortPending], [8081, true],
+      '起不来的端口不留给下次启动');
+  });
+});
+
+test('点停止的在途期间提交了端口：这条链一出生就作废，不会把正在停的 HFS 起回来', async () => {
+  resetBanners();
+  const be = fakeBackend({ hfs: true, tftp: true, hold: { '/api/httpfile/stop': 2 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    const stopping = C.toggleTftp();                // 开关的停被扣住：界面还是「已运行」
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');                 // 这一会儿提交的端口也走链
+    be.releaseAll();
+    await stopping; await flush(); await flush();
+    assert.ok(!be.st.calls.some((c) => c.startsWith('hfs:start:')), '一出生就作废：没起 HFS：' + be.st.calls);
+    assert.equal(be.st.hfs, false);
+    assert.deepEqual(banners(), ['TFTP/HFS 已停止']);
+    assert.deepEqual([C.tftpStore.get().httpPort, C.tftpStore.get().httpPortPending], [9090, true]);
+  });
+});
+
+test('对照（变异）：停止开关不作废在途的改端口链——链的「起」落在停止之后，HFS 被起回来而界面报「已停止」', async () => {
+  resetBanners();
+  const src = mutant(read('net/tftp-ctl.js'), '      _hfsChainStop = true;\n', '');
+  const be = fakeBackend({ hfs: true, tftp: true, hold: { '/api/httpfile/stop': 1 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl(src);
+    await C.refreshTftp();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    const stopping = C.toggleTftp();
+    await flush();
+    be.release();
+    await stopping; await flush(); await flush();
+    assert.equal(be.st.hfs, true, '变异体：HFS 还在 0.0.0.0 上听着');
+    assert.ok(banners().includes('HFS 端口已切换为 9090'), '变异体：还说了「已切换」');
+    assert.equal(C.tftpRunning(), false, '变异体：界面却是「未运行」');
+  });
+});
+
+test('改端口的请求挂死：到点自断、按原端口把服务起回来并说清楚——链不会永久卡在在途', async () => {
+  resetBanners();
+  let first = true, aborted = 0;
+  const be = fakeBackend({ hfs: true, tftp: true });
+  const hang = (url, o) => {
+    if (String(url) === '/api/httpfile/stop' && first) {
+      first = false;
+      return new Promise((_, rej) => o.signal.addEventListener('abort', () => { aborted++; rej(o.signal.reason); }));
+    }
+    return be.fetch(url, o);
+  };
+  await withFetch(hang, async () => {
+    const C = await loadCtl(mutant(read('net/tftp-ctl.js'), 'const REQ_TIMEOUT_MS = 4000;', 'const REQ_TIMEOUT_MS = 30;'));
+    assert.equal(await settles(C._hfsRestartOn(9090, 8081)), 'done', '链收尾了');
+    assert.equal(aborted, 1, '挂死的停请求被超时信号断掉');
+    assert.ok(be.st.calls.includes('hfs:start:8081'), '按原端口把服务起回来');
+    assert.deepEqual(banners(), ['HFS 端口切换失败：后端没有响应，已退回 8081']);
+    assert.deepEqual([C.tftpStore.get().httpPort], [8081], '端口退回原值');
+    banners().length = 0;
+    assert.equal(await settles(C._hfsRestartOn(7070, 8081)), 'done', '链不在途了：再改一次照常走');
+    assert.deepEqual([be.st.port, banners()], [7070, ['HFS 端口已切换为 7070']]);
+  });
+});
+
+test('状态刷新的第二个请求挂死：整拍到点自断，在飞守卫放开——轮询不会永久卡住', async () => {
+  resetBanners();
+  let hang = true;
+  const be = fakeBackend({ hfs: true, tftp: true, port: 9090 });
+  const fetch = (url, o) => {
+    if (String(url) === '/api/httpfile/status' && hang) {
+      return new Promise((_, rej) => o.signal.addEventListener('abort', () => rej(o.signal.reason)));
+    }
+    return be.fetch(url, o);
+  };
+  await withFetch(fetch, async () => {
+    const C = await loadCtl(mutant(read('net/tftp-ctl.js'), 'const REQ_TIMEOUT_MS = 4000;', 'const REQ_TIMEOUT_MS = 30;'));
+    assert.notEqual(await settles(C.refreshTftp()), 'hung', '挂死的这一拍自己收了');
+    assert.equal(C.tftpStore.get().running, true, '第一个请求的结果照常落库');
+    hang = false;
+    assert.equal(await settles(C.refreshTftp()), 'done', '下一拍照常（在飞守卫已放开）');
+    assert.equal(C.tftpStore.get().httpPort, 9090);
+  });
+});
+
+test('停着时改端口：显示留着本地这一格，慢速哨兵不拿后端上一次用的端口盖回来；启动用过后才跟后端走', async () => {
+  resetBanners();
+  const be = fakeBackend();
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    assert.equal(C.tftpStore.get().httpPort, 8081, '停机、本地没改过：显示后端的');
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    await flush();
+    assert.deepEqual([C.tftpStore.get().httpPort, banners().at(-1)], [9090, 'HFS 端口已设为 9090，启动后生效']);
+    await C.refreshTftp();                          // 停机哨兵那一拍：后端仍报 8081
+    assert.equal(C.tftpStore.get().httpPort, 9090, '被后端旧端口盖回来了：显示与点启动真正用的端口对不上');
+    await C.toggleTftp(); await flush();
+    assert.ok(be.st.calls.includes('hfs:start:9090'), '启动用的就是显示的这一格');
+    assert.equal(C.tftpStore.get().httpPortPending, false, '本地改的端口这下真用上了');
+    be.st.port = 8081;                              // 之后服务端口被别处改了
+    await C.refreshTftp();
+    assert.equal(C.tftpStore.get().httpPort, 8081, '没有待生效的本地端口：跟后端走');
+  });
+});
+
+test('端口只认 1 到 5 位数字：「80.9」「1e3」「90.9.9」不静默截成别的合法端口', async () => {
+  resetBanners();
+  const be = fakeBackend({ hfs: true, tftp: true });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();                          // 运行中：有效端口会起链，看请求就知道提没提交
+    for (const bad of ['80.9', '1e3', '90.9.9', '0x1F90', '-1', '+8081', '0', '65536', '８０８１']) {
+      C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+      banners().length = 0;
+      C.finishPortEdit(true, bad);
+      assert.deepEqual(banners(), ['端口号无效（1-65535）'], JSON.stringify(bad));
+    }
+    assert.deepEqual(be.st.calls, [], '无效端口一次都没碰服务');
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, ' 9090 ');
+    await flush();
+    assert.deepEqual([be.st.port, C.tftpStore.get().portEditing], [9090, false], '首尾空白照旧容忍、有效端口照常切');
+  });
+});
+
+test('合并开关：启动先 TFTP 后 HFS；TFTP 起不来就停在那儿、不碰 HFS；HFS 起不来如实说、TFTP 照常', async () => {
+  resetBanners();
+  const ok = fakeBackend();
+  await withFetch(ok.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    assert.equal(C.tftpRunning(), false, '前提：停机');
+    await C.toggleTftp(); await flush();
+    assert.deepEqual(ok.st.calls, ['tftp:start', 'hfs:start:8081']);
+    assert.deepEqual([C.tftpRunning(), C.tftpStore.get().running], [true, true], '收尾刷新：开关亮');
+    assert.deepEqual(globalThis.__netLog.bannerArgs.at(-1), ['TFTP/HFS 已启动（HFS 端口 8081）', 3000, false]);
+  });
+  resetBanners();
+  const noTftp = fakeBackend({ tftpFail: '目录无效' });
+  await withFetch(noTftp.fetch, async () => {
+    const C = await loadCtl();
+    await C.toggleTftp(); await flush();
+    assert.deepEqual(noTftp.st.calls, ['tftp:start'], 'TFTP 没起来就不去起 HFS');
+    assert.deepEqual([banners(), C.tftpRunning()], [['目录无效'], false]);
+    assert.deepEqual(globalThis.__netLog.bannerArgs.at(-1), ['目录无效', 4000, true]);
+  });
+  resetBanners();
+  const noHfs = fakeBackend({ busy: [9090] });
+  await withFetch(noHfs.fetch, async () => {
+    const C = await loadCtl();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');                 // 停着时先把端口改了
+    await C.toggleTftp(); await flush();
+    assert.deepEqual(noHfs.st.calls, ['tftp:start', 'hfs:start:9090']);
+    assert.deepEqual([noHfs.st.tftp, C.tftpRunning()], [true, true], 'TFTP 正常');
+    assert.deepEqual(globalThis.__netLog.bannerArgs.at(-1), ['端口 9090 占用', 4000, true]);
+    assert.deepEqual([C.tftpStore.get().httpPort, C.tftpStore.get().httpPortPending], [9090, true],
+      '没起来的端口不当作「已生效」：下次启动还试它，显示也是它');
+  });
+});
+
+test('点端口号进编辑：输入框里只放数字，这一格读不出来时用变量里的现行端口；已在编辑不重开', async () => {
+  const C = await loadCtl();
+  globalThis.__netEls = { httpFilePort: { textContent: ' : 8081' } };
+  try {
+    let stopped = 0;
+    C.startPortEdit({ stopPropagation() { stopped++; } });
+    assert.deepEqual([stopped, C.tftpStore.get().portEditing, C.tftpStore.get().portEditOld], [1, true, '8081']);
+    C.startPortEdit();
+    assert.equal(C.tftpStore.get().portEditOld, '8081', '已在编辑：不重开、不丢输入');
+    C.finishPortEdit(false);
+    assert.equal(C.tftpStore.get().portEditing, false);
+    C.finishPortEdit(true, '9090');
+    assert.equal(C.tftpStore.get().httpPort, 8081, '不在编辑里：提交不算数');
+    C.startPortEdit();
+    C.finishPortEdit(true, '9090');                 // 停着：改了端口
+    assert.equal(C.tftpStore.get().httpPort, 9090, '进编辑再提交才算改');
+    globalThis.__netEls.httpFilePort.textContent = '';   // 这一格还没重画（或读不出数字）
+    C.startPortEdit();
+    assert.equal(C.tftpStore.get().portEditOld, '9090', '读不出来 → 用变量里的现行端口');
+    C.finishPortEdit(false);
+  } finally { delete globalThis.__netEls; }
+});
+
+test('选目录：原生对话框给了路径就切；取消什么都不做；桥给回数组归一化；桥不可用退回内联输入', async () => {
+  resetBanners();
+  const be = fakeBackend();
+  const C = await loadCtl();
+  const win = globalThis.window;
+  const picks = { api: { pick_dir: async () => 'D:/picked' } };   // 桥的形状：pywebview.api.pick_dir
+  globalThis.window = Object.assign(T(), { pywebview: picks });
+  globalThis.pywebview = picks;
+  try {
+    await withFetch(be.fetch, async () => {
+      await C.pickTftpDir(); await flush();
+      assert.deepEqual([be.st.calls, banners().at(-1), C.tftpStore.get().dirPath],
+        [['set_dir:D:/picked'], 'TFTP 目录已切换: D:/picked', 'D:/t'], '给了路径：切目录并重拉');
+      picks.api.pick_dir = async () => '';
+      be.st.calls.length = 0; banners().length = 0;
+      await C.pickTftpDir(); await flush();
+      assert.deepEqual([be.st.calls, banners(), C.tftpStore.get().dirEditing], [[], [], false], '取消对话框：什么都不做');
+      picks.api.pick_dir = async () => ['D:/arr'];
+      await C.pickTftpDir(); await flush();
+      assert.deepEqual(be.st.calls, ['set_dir:D:/arr'], '桥序列化异常给回数组：取第一个');
+      delete globalThis.window.pywebview;
+      delete globalThis.pywebview;
+      C.tftpStore.set({ dirPath: 'D:/picked' });
+      await C.pickTftpDir();
+      assert.deepEqual([C.tftpStore.get().dirEditing, C.tftpStore.get().dirEditOld], [true, 'D:/picked'], '桥不可用：内联输入');
+      C.finishDirEdit(false);
+    });
+  } finally {
+    globalThis.window = win;
+    delete globalThis.pywebview;
+  }
+});
+
+const mkPane = (h, parentH = 500) => ({ style: {}, offsetHeight: h,
+  classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); } },
+  parentElement: { clientHeight: parentH } });
+
+test('高度记忆 / 折叠持久化：折叠态与拖过的高度落 localStorage 并上传；服务端种子迟到不盖本地', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });       // 上传是 500ms 去抖：拨表，不等真时间
+  globalThis.__netOwner = true;
+  globalThis.localStorage.clear();
+  globalThis.window.innerHeight = 700;
+  const posts = [];
+  let seed = { ok: true, tftp_pane_h: 300, tftp_pane_collapsed: false };
+  await withFetch(async (url, o) => {
+    if (!o || !o.body) return { json: async () => seed };
+    posts.push([String(url), JSON.parse(o.body)]);
+    return { json: async () => ({ ok: true }) };
+  }, async () => {
+    const C = await loadCtl();
+    const rs = { pane: mkPane(200), savedH: 0, dragging: false, collapsed: false, appliedLog: true, uploadTimer: 0 };
+    C._rsSetCollapsed(rs, true);
+    assert.deepEqual([rs.collapsed, rs.pane.classList.contains('collapsed'), rs.pane.style.height, localStorage.getItem('tftpPaneCollapsed')],
+      [true, true, '', '1'], '折叠：类名、高度交还样式、记在 localStorage');
+    t.mock.timers.tick(600);
+    assert.deepEqual(posts.pop(), ['/api/theme', { tftp_pane_collapsed: true }], '折叠态强制上传；没有可存的高度就不带高度');
+    rs.pane.offsetHeight = 40;
+    C._rsSaveDraggedH(rs);
+    assert.deepEqual([rs.collapsed, localStorage.getItem('tftpPaneH'), localStorage.getItem('tftpPaneCollapsed')], [false, null, '0'],
+      '拖完不足 60：不存坏值，折叠照样解开');
+    t.mock.timers.tick(600);
+    assert.equal(posts.length, 0, '坏高度不上传');
+    rs.pane.offsetHeight = 240;
+    C._rsSaveDraggedH(rs);
+    assert.deepEqual([localStorage.getItem('tftpPaneH'), rs.savedH], ['240', 240]);
+    t.mock.timers.tick(600);
+    assert.deepEqual(posts.pop(), ['/api/theme', { tftp_pane_collapsed: false, tftp_pane_h: 240 }]);
+    C._rsSeedFromServer(rs);                           // 迟到的种子：本地已有 240、服务端说 300
+    await flush();
+    assert.deepEqual([rs.savedH, localStorage.getItem('tftpPaneH'), rs.pane.style.height], [240, '240', ''], '本地为准：面板没动');
+    t.mock.timers.tick(600);
+    assert.deepEqual(posts.pop(), ['/api/theme', { tftp_pane_collapsed: false, tftp_pane_h: 240 }], '本地为准：回传对齐');
+    localStorage.removeItem('tftpPaneH');
+    Object.assign(rs, { savedH: 0 });
+    C._rsSeedFromServer(rs);                           // 本地没有：采用服务端的
+    await flush();
+    assert.deepEqual([rs.savedH, localStorage.getItem('tftpPaneH'), rs.pane.style.height], [300, '300', '300px'], '服务端的高度种到本地并套用');
+    localStorage.removeItem('tftpPaneCollapsed');
+    seed = { ok: true, tftp_pane_h: 300, tftp_pane_collapsed: true };
+    C._rsSeedFromServer(rs);                           // 折叠的种子：本地没记过 → 跟服务端
+    await flush();
+    assert.deepEqual([rs.collapsed, rs.pane.classList.contains('collapsed'), rs.pane.style.height, localStorage.getItem('tftpPaneCollapsed')],
+      [true, true, '', '1']);
+    localStorage.setItem('tftpPaneCollapsed', '0');    // 本地要展开，服务端仍说折叠
+    posts.length = 0;
+    C._rsSeedFromServer(rs);
+    await flush();
+    assert.equal(rs.collapsed, true, '本地记过：不再拿服务端的改面板');
+    t.mock.timers.tick(600);
+    assert.deepEqual(posts.pop(), ['/api/theme', { tftp_pane_collapsed: true, tftp_pane_h: 300 }], '回传对齐：传的是面板现状');
+  });
+  globalThis.__netOwner = true;
+});
+
+test('高度记忆的判定：套用前重读 localStorage、默认展开高度、上传的两道门与去抖', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.__netOwner = true;
+  globalThis.localStorage.clear();
+  globalThis.window.innerHeight = 700;
+  const posts = [];
+  await withFetch(async (url, o) => {
+    posts.push([String(url), o && o.body ? JSON.parse(o.body) : null]);
+    return { json: async () => ({ ok: true }) };
+  }, async () => {
+    const C = await loadCtl();
+    const rs = { pane: mkPane(200), savedH: 0, dragging: false, collapsed: false, appliedLog: true, uploadTimer: 0 };
+    localStorage.setItem('tftpPaneH', '240');
+    C._rsReadSaved(rs);
+    assert.equal(rs.savedH, 240, '每次套用前重读：首读撞上存储暂空也不会整页丢记忆');
+    localStorage.setItem('tftpPaneH', 'abc');
+    C._rsReadSaved(rs);
+    assert.equal(rs.savedH, 0, '读不出来当没有');
+    localStorage.clear();
+    assert.equal(C._rsDefaultExpandH({ ...rs, savedH: 240 }), 240, '有记忆用记忆');
+    assert.equal(C._rsDefaultExpandH({ ...rs, savedH: 0 }), 175, '没有记忆：父容器 500 的 35%');
+    assert.equal(C._rsDefaultExpandH({ ...rs, savedH: 0, pane: mkPane(200, 0) }), 300, '父容器不可测：固定值');
+    const up = { ...rs };
+    C._rsUploadSaved(up);
+    t.mock.timers.tick(600);
+    assert.equal(posts.length, 0, '没有可存的高度、也没折叠：不上传');
+    up.savedH = 240;
+    globalThis.__netOwner = false;                   // 第二个 UI
+    C._rsUploadSaved(up);
+    t.mock.timers.tick(600);
+    assert.equal(posts.length, 0, '非 owner 不写 config');
+    globalThis.__netOwner = true;
+    C._rsUploadSaved(up);
+    C._rsUploadSaved(up);
+    t.mock.timers.tick(600);
+    assert.deepEqual(posts, [['/api/theme', { tftp_pane_collapsed: false, tftp_pane_h: 240 }]], '去抖：连着两次只传一次');
+  });
+  globalThis.__netOwner = true;
+});
+
+test('标题栏：点一下折叠 / 展开（展开套回记忆的高度）；点在开关或端口号上不算；没挂过面板时什么都不做', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });   // 面板的慢扫与重套用不占真时间
+  globalThis.__netOwner = true;
+  globalThis.localStorage.clear();
+  localStorage.setItem('tftpPaneH', '240');
+  localStorage.setItem('tftpPaneCollapsed', '0');
+  globalThis.window.innerHeight = 700;
+  const prevRaf = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame];
+  const debug = console.debug;                   // 控制器第一次套用高度会打一行调试日志：别混进测试输出
+  console.debug = () => {};
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    await withFetch(async () => ({ json: async () => ({ ok: true, tftp_pane_h: 240, tftp_pane_collapsed: false }) }), async () => {
+      const C = await loadCtl();
+      const pane = mkPane(240);
+      C.initTftpResizer(pane, T());
+      await flush();
+      assert.equal(pane.style.height, '240px', '启动套上记忆的高度');
+      C.onHeadClick({ target: { closest: (sel) => (sel ? {} : null) } });
+      assert.equal(pane.classList.contains('collapsed'), false, '点在开关 / 端口号上：豁免，不折叠');
+      C.onHeadClick({ target: { closest: () => null } });
+      assert.deepEqual([pane.classList.contains('collapsed'), pane.style.height, localStorage.getItem('tftpPaneCollapsed')],
+        [true, '', '1'], '点标题栏空白：折叠');
+      C.onHeadClick();
+      assert.deepEqual([pane.classList.contains('collapsed'), pane.style.height, localStorage.getItem('tftpPaneCollapsed')],
+        [false, '240px', '0'], '再点：展开并套回记忆的高度');
+      const bare = await loadCtl();                  // 没挂过面板（页面上没有这个节点）
+      bare.onHeadClick({});
+      bare.onHeadClick({ target: { closest: () => null } });
+    });
+  } finally {
+    [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = prevRaf;
+    console.debug = debug;
+  }
+});
+
+// ---- 改端口 / 启动在途时与别的动作交错；一次性请求的超时 ----
+
+test('改端口的链在途时，状态刷新不拿后端报的旧端口盖回端口格', async () => {
+  resetBanners();
+  const run = async (C, be) => {
+    await C.refreshTftp();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    await flush();                                  // 链：停已到，起被扣住
+    assert.deepEqual([be.st.hfs, be.st.port], [false, 8081], '前提：HFS 停着、后端报的还是 8081');
+    await C.refreshTftp();                          // 轮询的一拍落在链在途里
+    return C.tftpStore.get().httpPort;
+  };
+  const be = fakeBackend({ hfs: true, tftp: true, hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    assert.equal(await run(C, be), 9090, '端口格被轮询盖回了链动手之前的端口');
+    be.release();
+    await flush(); await flush();
+    assert.deepEqual([be.st.port, banners().at(-1), C.tftpStore.get().httpPort], [9090, 'HFS 端口已切换为 9090', 9090],
+      '链收尾：后端、提示、端口格是同一个端口');
+  });
+  // 对照：链在途时照盖
+  resetBanners();
+  const be2 = fakeBackend({ hfs: true, tftp: true, hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be2.fetch, async () => {
+    const C = await loadCtl(mutant(read('net/tftp-ctl.js'), 'portEditing && !_hfsRestartBusy) {', 'portEditing) {'));
+    assert.equal(await run(C, be2), 8081, '变异体：轮询把端口格盖回了旧值');
+    be2.releaseAll();
+    await flush(); await flush();
+  });
+});
+
+test('起的在途时又改了端口：提示说的是真正起来的那个端口；后来改的仍等下次启动、停机后显示它', async () => {
+  resetBanners();
+  const be = fakeBackend({ hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be.fetch, async () => {
+    const C = await loadCtl();
+    await C.refreshTftp();
+    const starting = C.toggleTftp();                 // 停机 → 启动
+    await flush();                                   // TFTP 已起，HFS 的起被扣住（发请求那一刻是 8081）
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');                  // 这一会儿改的：服务还没起来，按「启动后生效」记
+    be.release();
+    await starting; await flush();
+    assert.deepEqual(be.st.calls.filter((c) => c.startsWith('hfs:start:')), ['hfs:start:8081'], '真正起来的是发请求那一刻的端口');
+    assert.equal(banners().at(-1), 'TFTP/HFS 已启动（HFS 端口 8081）', '提示不许照着后来的值说');
+    assert.deepEqual([C.tftpStore.get().httpPortPending, C.tftpStore.get().httpPort], [true, 8081],
+      '运行中显示实际在听的端口；后来改的那个没生效，仍记成待生效');
+    await C.toggleTftp(); await flush(); await flush();   // 停机
+    assert.deepEqual([C.tftpStore.get().httpPort, C.tftpStore.get().httpPortPending], [9090, true],
+      '停机后显示的就是下次启动要用的端口');
+    await C.toggleTftp(); await flush();
+    assert.ok(be.st.calls.includes('hfs:start:9090'), '下次启动用的就是显示的这一格');
+  });
+  // 对照：提示照着后来的值说
+  resetBanners();
+  const be2 = fakeBackend({ hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be2.fetch, async () => {
+    const C = await loadCtl(mutant(read('net/tftp-ctl.js'), '（HFS 端口 ${port}）', '（HFS 端口 ${_httpFilePort}）'));
+    await C.refreshTftp();
+    const starting = C.toggleTftp();
+    await flush();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    be2.release();
+    await starting; await flush();
+    assert.equal(banners().at(-1), 'TFTP/HFS 已启动（HFS 端口 9090）', '变异体：说的是后来改的端口，真正起来的是 8081');
+  });
+  // 对照：起来就把「待生效」清掉，不管起的是不是现行端口
+  resetBanners();
+  const be3 = fakeBackend({ hold: { '/api/httpfile/start': 1 } });
+  await withFetch(be3.fetch, async () => {
+    const C = await loadCtl(mutant(read('net/tftp-ctl.js'), 'if (j2.ok && _httpFilePort === port) ', 'if (j2.ok) '));
+    await C.refreshTftp();
+    const starting = C.toggleTftp();
+    await flush();
+    C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+    C.finishPortEdit(true, '9090');
+    be3.release();
+    await starting; await flush(); await flush();
+    await C.toggleTftp(); await flush(); await flush();
+    assert.equal(C.tftpStore.get().httpPort, 8081, '变异体：没生效的端口被当成已生效，停机后显示与下次启动用的端口对不上');
+  });
+});
+
+test('/api/theme 的两个请求都带超时信号：后端挂死时到点自断，不留没人接的拒绝', async () => {
+  globalThis.__netOwner = true;
+  const rs = { pane: mkPane(200), savedH: 240, dragging: false, collapsed: false, appliedLog: true, uploadTimer: 0 };
+  const hanging = (o) => new Promise((_, rej) => {
+    if (o && o.signal) o.signal.addEventListener('abort', () => { globalThis.__themeAborted++; rej(o.signal.reason); });
+  });                                             // 没带信号的请求：永远挂着
+  const rejections = [];
+  const onRej = (e) => rejections.push(e);
+  process.on('unhandledRejection', onRej);
+  try {
+    await withFetch((url, o) => hanging(o), async () => {
+      const C = await loadCtl(mutant(read('net/tftp-ctl.js'), 'const REQ_TIMEOUT_MS = 4000;', 'const REQ_TIMEOUT_MS = 30;'));
+      globalThis.__themeAborted = 0;
+      C._rsSeedFromServer(rs);                     // 启动种子（GET）
+      C._rsUploadSaved(rs);                        // 上传（POST）：500ms 去抖后才发
+      await sleep(700);
+      assert.equal(globalThis.__themeAborted, 2, '两个请求都被超时信号断掉');
+    });
+    await sleep(30);
+    assert.deepEqual(rejections, [], '断掉的请求各有 catch，不冒成没人接的拒绝');
+  } finally { process.off('unhandledRejection', onRej); }
+  // 对照：种子请求不带信号——挂死的那一个永远不断
+  rejections.length = 0;
+  process.on('unhandledRejection', onRej);
+  try {
+    await withFetch((url, o) => hanging(o), async () => {
+      const C = await loadCtl(mutant(
+        mutant(read('net/tftp-ctl.js'), 'const REQ_TIMEOUT_MS = 4000;', 'const REQ_TIMEOUT_MS = 30;'),
+        "fetch('/api/theme', { signal: AbortSignal.timeout(REQ_TIMEOUT_MS) }).then(", "fetch('/api/theme').then("));
+      globalThis.__themeAborted = 0;
+      C._rsSeedFromServer(rs);
+      C._rsUploadSaved(rs);
+      await sleep(700);
+      assert.equal(globalThis.__themeAborted, 1, '变异体：只有上传那一个被断掉，种子的请求还挂着');
+    });
+  } finally { process.off('unhandledRejection', onRej); }
+});
+
+// 「链冒出的异常有人接」的正向断言在这里；对照是手工的（去掉 .catch 后 node --test 报 1 条未处理拒绝、本用例红）：
+// 测试运行器自己也监听未处理拒绝并把它算作当前用例失败，文件内置的对照抓到它时就已经是红的了
+test('改端口的链自己冒出异常：不成为没人接的拒绝，在途标记照样放开', async () => {
+  const rejections = [];
+  const onRej = (e) => rejections.push(e);
+  process.on('unhandledRejection', onRej);
+  try {
+    const be = fakeBackend({ hfs: true, tftp: true });
+    await withFetch(be.fetch, async () => {
+      const C = await loadCtl();
+      await C.refreshTftp();
+      globalThis.__netLog = Object.freeze({});        // 让提示抛：横幅替身往它上面记
+      try {
+        C.tftpStore.set({ portEditing: true, portEditOld: '8081' });
+        C.finishPortEdit(true, '9090');
+        await flush(); await flush();
+        assert.ok(be.st.calls.includes('hfs:start:9090'), '前提：链走到了起');
+      } finally { resetBanners(); }
+      // 在途标记放开了：再改一次照常走链
+      be.st.calls.length = 0;
+      C.tftpStore.set({ portEditing: true, portEditOld: '9090' });
+      C.finishPortEdit(true, '7070');
+      await flush(); await flush();
+      assert.deepEqual([be.st.port, banners().at(-1)], [7070, 'HFS 端口已切换为 7070']);
+    });
+    await sleep(30);
+    assert.deepEqual(rejections, [], '链冒出的异常由提交端口的那一处接住');
+  } finally { process.off('unhandledRejection', onRej); }
 });

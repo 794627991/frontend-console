@@ -167,8 +167,10 @@ function toggleFrom(b) {
   if (panel) render();
 }
 
-// live：可选，poller 交进来的一拍是否还作数（在途期间又被别处改过、面板收起了等）。
-// 回来时不作数就不动界面——旧响应不能把用户刚移除/清空的行复活、把进度倒退
+// live：可选，poller 交进来的「这一拍还作数吗」——它只保证发出去的这一拍过期即弃（在途期间
+// 轮询停了、又轮到新的一拍）；面板收起时它根本不发，走不到这里。回来时不作数就不动界面。
+// 用户刚移除 / 清空的行不复活靠的是另一道：那两处先 _dlListReq.revoke() 作废在途的对账，
+// 响应回来时凭据已过期
 async function refresh(live) {
   const mine = _dlListReq.claim();
   try {

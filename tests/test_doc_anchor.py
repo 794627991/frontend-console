@@ -269,9 +269,14 @@ def test_text_paths_and_anchors():
 #   ⑨ web/js/doc/office-viewer.js 的 _DS_EDIT_EXTS（给不给「全功能编辑」按钮）
 #      与 office_routes.py 的 api_office_ds_config 里认得出类型的扩展名
 # ⑨ 两边不一致 → 前端多一种点了就报错，后端多一种能编辑的文件不给按钮。
+# 最后一处只要求被底表盖住：
+#   ⑩ web/js/harness/flow/cardrefs.js 的 TYPES（结论下的附件卡片出哪些类型）
+# ⑩ 里出现底表没有的类型 → 卡片画得出来、点下去面板打不开（openInHarness 对不认的类型直接返回）。
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _PY = os.path.join(_ROOT, "src", "doc", "doc_anchor.py")
+_DOC_API = os.path.join(_ROOT, "src", "doc", "doc_api.py")
+_CARDREFS_JS = os.path.join(_ROOT, "web", "js", "harness", "flow", "cardrefs.js")
 _ANCHOR_JS = os.path.join(_ROOT, "web", "js", "doc", "view", "anchor.js")
 _LINKIFY_JS = os.path.join(_ROOT, "web", "js", "doc", "view", "linkify.js")
 _OFFICE_ROUTES = os.path.join(_ROOT, "src", "doc", "office_routes.py")
@@ -343,6 +348,18 @@ def _ds_config_doc_types(src):
     raise AssertionError("api_office_ds_config 里认不出 doc_type 那张表（写法变了要同步这个守卫）")
 
 
+def _card_types_exts(src):
+    """cardrefs.js 的 TYPES 里各 `exts: ['.md', …]` 的扩展名（不带点）。认不出就报，不许静默返回空——
+    空集合对任何底表都是子集，等于这一处完全不设防。"""
+    out = set()
+    for m in re.finditer(r"exts:\s*\[([^\]]*)\]", src):
+        names = re.findall(r"'(\.[A-Za-z0-9]+)'", m.group(1))
+        assert names, "TYPES 里有一项 exts 一个名字都没认出来（写法变了要同步这个守卫）：%r" % m.group(0)
+        out.update(n[1:] for n in names)
+    assert out, "cardrefs.js 里找不到 TYPES 的 exts 名单（写法变了要同步这个守卫）"
+    return out
+
+
 def _alternation_names(text):
     """交替名单 `docx|doc|…|jpe?g|…` 里的扩展名；`jpe?g` 这种带可选字符的展开成两个。"""
     assert text, "扩展名交替是空的"
@@ -394,10 +411,21 @@ def test_the_edit_button_list_is_the_backend_editor_list():
     assert not (set(OFFICE_VARIANTS) & (front | back)), "变体只读查看，哪一边都不许认"
 
 
+def test_card_types_can_all_be_opened_in_the_panel():
+    """附件卡片认的每一种类型（⑩）文档面板都要能打开：卡片点下去走的是面板的 openInHarness，
+    它对不认的类型直接返回、什么都不发生。只要求被底表盖住——卡片有意窄于面板（不出 txt / json /
+    csv 与旧二进制格式）。"""
+    exts = _card_types_exts(_read(_CARDREFS_JS))
+    assert exts <= set(EXT_KIND), "卡片认、面板不认的类型：%s" % sorted(exts - set(EXT_KIND))
+    # 名单不是空的、也没被挪走几族：文档五族都在，图片至少一种
+    assert {"md", "docx", "xlsx", "pptx", "pdf"} <= exts, sorted(exts)
+    assert any(EXT_KIND[e] == "image" for e in exts), "图片一种都不在"
+
+
 def test_list_guards_catch_a_name_missing_from_any_single_list(monkeypatch):
-    """守卫自己要证明会报：①～⑧ 任何一处少一种扩展名、或底表多一种而别处没跟上，上面的守卫
-    必须红。在内存里改文本（不碰源码）：每处拿掉一个名字，逐个跑守卫，至少要有一个报；
-    两个守卫各自都得报过——有一个从头到尾没报，它就是空的。"""
+    """守卫自己要证明会报：①～⑩ 任何一处少一种扩展名（⑨ 是一对名单，两边各验）、或底表多一种而别处
+    没跟上、或卡片认了面板不认的类型，上面的守卫必须红。在内存里改文本（不碰源码）：每处拿掉 / 加上
+    一个名字，逐个跑守卫，至少要有一个报；四个守卫各自都得报过——有一个从头到尾没报，它就是空的。"""
     import tests.test_doc_anchor as me
     real = _read
     xlsx_row = '"xlsm": KIND_XLSX, "xltx": KIND_XLSX, "xltm": KIND_XLSX,'
@@ -413,11 +441,23 @@ def test_list_guards_catch_a_name_missing_from_any_single_list(monkeypatch):
          "  xlsm: 'excel', xltx: 'excel', xltm: 'excel',\n", ""),
         ("⑧ 编辑器拒写的名单少 .xlsm", _EDITOR_FILES,
          '".xlsm", ".xltx", ".xltm",', '".xltx", ".xltm",'),
+        ("⑨ 给「全功能编辑」按钮的名单少 csv", _OFFICE_VIEWER_JS,
+         "new Set(['docx', 'doc', 'xlsx', 'xls', 'csv', 'pptx', 'ppt'])",
+         "new Set(['docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt'])"),
+        ("⑨ 后端编辑配置认的类型少 csv", _OFFICE_ROUTES,
+         '"pptx": "slide", "ppt": "slide", "csv": "cell"}.get(ext)',
+         '"pptx": "slide", "ppt": "slide"}.get(ext)'),
         ("底表多一种（xlsb）、别处没跟上", _PY, xlsx_row, xlsx_row + ' "xlsb": KIND_XLSX,'),
+        ("⑩ 附件卡片认了面板不认的类型（xyz）", _CARDREFS_JS,
+         "  { exts: ['.ico'], kind: 'image', sub: '图片 · ICO' },\n",
+         "  { exts: ['.ico', '.xyz'], kind: 'image', sub: '图片 · ICO' },\n"),
     ]
     guards = [me.test_extension_lists_agree_everywhere,
-              me.test_office_kinds_are_covered_by_the_viewer_and_refused_by_the_editor]
-    fired = [set(), set()]
+              me.test_office_kinds_are_covered_by_the_viewer_and_refused_by_the_editor,
+              me.test_card_types_can_all_be_opened_in_the_panel,
+              me.test_the_edit_button_list_is_the_backend_editor_list]
+    edit_btn = {"⑨ 给「全功能编辑」按钮的名单少 csv", "⑨ 后端编辑配置认的类型少 csv"}
+    fired = [set(), set(), set(), set()]
     for label, path, old, new in cases:
         text = real(path)
         assert text.count(old) == 1, "%s：要改的那一处没找到或不唯一（源码写法变了要同步这个用例）" % label
@@ -429,8 +469,12 @@ def test_list_guards_catch_a_name_missing_from_any_single_list(monkeypatch):
                 guard()
             except AssertionError:
                 fired[gi].add(label)
-        assert any(label in f for f in fired), "%s：两个守卫都没报" % label
-    assert len(fired[0]) >= 7 and len(fired[1]) >= 2, fired    # 两个守卫都真的报过
+        assert any(label in f for f in fired), "%s：四个守卫都没报" % label
+    # 四个守卫都真的报过；⑩ 只有卡片那一条守卫读它、⑨ 只有编辑按钮那一条守卫读那两份名单，
+    # 所以这两处都恰好是各自的守卫报的
+    assert len(fired[0]) >= 7 and len(fired[1]) >= 2, fired
+    assert fired[2] == {"⑩ 附件卡片认了面板不认的类型（xyz）"}, fired[2]
+    assert fired[3] == edit_btn, fired[3]
 
 
 def _route_read_exts(src):
@@ -504,6 +548,15 @@ def test_extension_list_extractors_are_not_vacuous():
     for bad in ('_EXT_BIN = set()\n', 'KIND_X = {".exe"}\n', '_EXT_BIN = [".exe"]\n'):
         with pytest.raises(AssertionError):
             _py_set_items(bad)
+    # 附件卡片的类型表：每个 exts 都认出来；空表、有一项是空的、写法变了都要报
+    card = ("const TYPES = [\n  { exts: ['.md'], kind: 'markdown' },\n"
+            "  { exts: ['.jpg', '.jpeg'], kind: 'image' },\n];\n")
+    assert _card_types_exts(card) == {"md", "jpg", "jpeg"}
+    assert _card_types_exts(card) != {"md"}                     # 漏认一项就与完整的对不上
+    for bad in ("const TYPES = [];\n", "const TYPES = [{ exts: [], kind: 'x' }];\n",
+                "const TYPES = [{ exts: MD, kind: 'x' }];\n"):
+        with pytest.raises(AssertionError):
+            _card_types_exts(bad)
     # /api/office/read 的分支白名单：in / not in 都认，并集；漏一种就与完整的对不上
     route = ("def api_office_read():\n    if _ext in ('md', 'pdf'):\n        return 1\n"
              "    if _ext not in ('docx',):\n        return 2\n"
@@ -519,6 +572,199 @@ def test_extension_list_extractors_are_not_vacuous():
     with pytest.raises(AssertionError):
         _js_registered_renderers("registerRenderer(kind, a);\n")
     assert _js_kinds("export const KIND_DOCX = 'docx';\nconst KIND_X = 'x';\n") == {"docx"}
+
+
+# ---------------- AI 不自动打开文档：已退役的那条链路不许回潮 ----------------
+# 用户令「AI不在自动打开任何文档或图片」：文档只在用户点的时候打开（结论下的附件卡片、聊天里的
+# 文档链接），或者 AI 自己调 open_document / show_in_viewer。文件监控那套「回合里出现文档就推到
+# 面板」的链路已经整体删掉——它删得干干净净靠的是当时逐个核对，没有守卫：谁把其中的符号加回来、
+# 给内部桥加一个 op、或在别处再调一次面板入口，都不会有测试红。这里钉住三样：
+#   · 已退役的符号在后端源码、前端模块、壳的主进程、技能说明里一个都不许出现；
+#   · 内部桥（worker → 主进程）只认 register / revoke / sync_status 三个 op；
+#   · 打开用户文档标签的入口 openInHarness 只许那几个「用户点了」的地方调；
+#     后端只许 doc_api.py 一个模块推 doc_open / doc_show。
+# 扫的是源码与技能说明，不读 docs/ 下的文档（守卫只针对源码）。
+
+_RETIRED_SYMBOLS = (
+    "open_in_panel",                      # 旧的「把文档推到面板」入口
+    "AUTO_OPEN_EXTS", "AUTO_OPEN_IMAGE_EXTS", "PANEL_UNRENDERED",   # 它的名单与判据
+    "doc_watch", "_doc_watch",            # 会话事件钩子：回合里出现文档就推
+    "doc_bridge_text",                    # 引导词：要求 AI 边做边看
+    "_doc_panel_hook", "边做边看",
+)
+# 壳的主进程（electron/）在内：内部桥的另一头在那边，它也能把文档推给某个窗口
+_SCAN_DIRS = ("src", "web/js", "electron", "skills")
+_SCAN_EXTS = (".py", ".js", ".jsx", ".mjs", ".css", ".html", ".md", ".nsh", ".json")
+_SCAN_SKIP = {"__pycache__", "node_modules", "vendor", ".temp", ".git"}
+_OPEN_DOC_CALLERS = {
+    "web/js/doc/view/harness-pane.js",    # 定义；面板里点文档链接、手动打开
+    "web/js/doc/view/index.js",           # 对外用法说明（注释）
+    "web/js/harness/main.js",             # 聊天里的文档链接
+    "web/js/harness/v4main.js",           # 结论下的附件卡片
+}
+_DOC_PUSH_RE = re.compile(r"\b(?:push_ui|wait_for)\(\s*([\"'])(doc_(?:open|show))\1")
+
+
+def _source_texts(root, rel_dirs):
+    """[(相对路径, 文本)]：这几个目录下的源码与说明，按路径排好序。目录不在、文件解不出都报，不许
+    静默跳过——跳过等于那个文件不设防。"""
+    out = []
+    for d in rel_dirs:
+        base = os.path.join(root, d)
+        assert os.path.isdir(base), "要扫的目录不在：%s" % d
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(n for n in dirnames if n not in _SCAN_SKIP)
+            for name in sorted(filenames):
+                if not name.lower().endswith(_SCAN_EXTS):
+                    continue
+                p = os.path.join(dirpath, name)
+                with open(p, encoding="utf-8-sig") as f:       # 仓库里有带 BOM 的文件；解不出就抛
+                    out.append((os.path.relpath(p, root).replace("\\", "/"), f.read()))
+    return out
+
+
+def _retired_hits(texts):
+    """{符号: [文件…]}：已退役符号在各文件里的命中。"""
+    out = {}
+    for rel, text in texts:
+        for sym in _RETIRED_SYMBOLS:
+            if sym in text:
+                out.setdefault(sym, []).append(rel)
+    return out
+
+
+def _files_with(texts, needle):
+    """含这段文字的文件（相对路径）。"""
+    return {rel for rel, text in texts if needle in text}
+
+
+def _doc_pushes(texts):
+    """{(文件, action)}：推 doc_open / doc_show 给前端的地方。"""
+    return {(rel, m.group(2)) for rel, text in texts for m in _DOC_PUSH_RE.finditer(text)}
+
+
+def _bridge_ops(src):
+    """api_doc_page_bridge 认的 op（`if op == "register":` 这类字面量比较），按 AST 认。
+    认不出就报，不许静默返回空——空集合对「只许这三个」恒成立，等于不设防。"""
+    import ast
+    fn = next((n for n in ast.walk(ast.parse(src))
+               if isinstance(n, ast.FunctionDef) and n.name == "api_doc_page_bridge"), None)
+    assert fn is not None, "源码里找不到 api_doc_page_bridge"
+    ops = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "op":
+            for comp in node.comparators:
+                if isinstance(comp, ast.Constant) and isinstance(comp.value, str):
+                    ops.add(comp.value)
+    assert ops, "api_doc_page_bridge 里一个 `op == \"…\"` 都没认出来（写法变了要同步这个守卫）"
+    return ops
+
+
+def test_ai_never_opens_documents_on_its_own():
+    texts = _source_texts(_ROOT, _SCAN_DIRS)
+    assert len(texts) > 100, "扫到的文件太少，目录结构变了要同步这个守卫：%d" % len(texts)
+    # 每个要扫的目录都得真扫到文件：目录被挪走、改了名而名单没跟上，扫描面就悄悄小了一块
+    for d in _SCAN_DIRS:
+        assert any(rel.startswith(d + "/") for rel, _text in texts), "这个目录下一个文件都没扫到：%s" % d
+    hits = _retired_hits(texts)
+    assert not hits, "已退役的自动打开链路回潮了：%s" % hits
+    assert _bridge_ops(_read(_DOC_API)) == {"register", "revoke", "sync_status"}
+    assert _files_with(texts, "openInHarness(") == _OPEN_DOC_CALLERS, \
+        "调面板入口 openInHarness 的地方变了（新加的一处得是用户点了才调，并登记进来）"
+    assert _doc_pushes(texts) == {("src/doc/doc_api.py", "doc_open"), ("src/doc/doc_api.py", "doc_show")}, \
+        "推 doc_open / doc_show 的地方变了（只许 doc_api.py 响应 AI 主动调的工具）：%s" % sorted(_doc_pushes(texts))
+
+
+def test_the_no_auto_open_guard_catches_a_comeback():
+    """守卫自己要证明会报：已退役的符号（后端 / 前端 / 壳的主进程 / 技能说明四种落点）、桥多认一个 op、
+    多一处调面板入口的地方、多一处推 doc_open 的地方，逐个塞进内存里的样本，判定都必须认出来；
+    干净的样本必须是空结果。"""
+    bad = [("src/doc/doc_tools.py", "def open_in_panel(path):\n    return path\n"),
+           ("web/js/harness/flow/x.js", "import { doc_watch } from './y.js';\n"),
+           ("web/js/doc/view/y.js", "const t = doc_bridge_text(sid);\n"),
+           ("electron/main.js", "const t = doc_watch(sid);\n"),
+           ("skills/docx-viewer/SKILL.md", "讨论之前先打开，边做边看。\n"),
+           ("src/harness/session.py", "AUTO_OPEN_EXTS = {'.docx'}\nPANEL_UNRENDERED = 1\n")]
+    hits = _retired_hits(bad)
+    assert set(hits) == {"open_in_panel", "doc_watch", "doc_bridge_text", "边做边看",
+                         "AUTO_OPEN_EXTS", "PANEL_UNRENDERED"}, hits
+    assert set(hits["doc_watch"]) == {"electron/main.js", "web/js/harness/flow/x.js"}
+    assert _retired_hits([("a.py", "x = 1\n"), ("b.md", "讨论之前先打开。\n")]) == {}
+    for sym in _RETIRED_SYMBOLS:                      # 每个符号单独塞一个也要认得出（没有哪个是被别的带着才算到的）
+        assert sym in _retired_hits([("x.py", "v = %s\n" % sym)]), sym
+    # 桥：多认一个 op 就与「只许这三个」对不上；一个都没认出来、函数没了要报
+    bridge = ('def api_doc_page_bridge():\n    op = "x"\n    if op == "register":\n        return 1\n'
+              '    if op == "revoke":\n        return 2\n    if op == "sync_status":\n        return 3\n')
+    assert _bridge_ops(bridge) == {"register", "revoke", "sync_status"}
+    assert _bridge_ops(bridge + '    if op == "open":\n        return 4\n') != {"register", "revoke", "sync_status"}
+    for dead in ('def api_doc_page_bridge():\n    return {"op": op}\n',
+                 'def other():\n    if op == "register":\n        return 1\n'):
+        with pytest.raises(AssertionError):
+            _bridge_ops(dead)
+    # 调面板入口的地方 / 推 doc_open 的地方
+    texts = [(p, "openInHarness(path);\n") for p in sorted(_OPEN_DOC_CALLERS)]
+    assert _files_with(texts, "openInHarness(") == _OPEN_DOC_CALLERS
+    texts.append(("web/js/harness/flow/turn.js", "const inst = await openInHarness(p);\n"))
+    assert _files_with(texts, "openInHarness(") != _OPEN_DOC_CALLERS
+    clean = [("src/doc/doc_api.py", 'def f():\n    st.wait_for("doc_show", {}, 1)\n')]
+    assert _doc_pushes(clean) == {("src/doc/doc_api.py", "doc_show")}
+    assert _doc_pushes(clean + [("src/harness/session.py", 'st.push_ui("doc_open", {})\n')]) \
+        == {("src/doc/doc_api.py", "doc_show"), ("src/harness/session.py", "doc_open")}
+
+
+def test_show_request_carries_the_revision_the_backend_settled_on(tmp_path, monkeypatch, isolation_gate):
+    """/api/doc/show 推给前端的 doc_show 载荷带 revision（这里对文件认定的那一版），与 doc_open 同一口径：
+    面板里开着的那份若是别的版（文件在面板外改过），前端据此先重新装载再定位——不带的话高亮的是旧内容。
+    文件改了版，带过去的版本号跟着变。"""
+    from flask import Flask
+    import src.doc.doc_api as api
+    from src.doc import doc_store as st
+    p = tmp_path / "报告.docx"
+    p.write_bytes(b"PK\x03\x04" + b"x" * 200)
+    sent = []
+
+    def fake_wait(action, payload, timeout):
+        sent.append((action, dict(payload), timeout))
+        if action == "doc_open":
+            return {"ok": True, "document": {"path": payload["path"], "kind": payload["kind"],
+                                             "revision": payload["revision"],
+                                             "units": [{"at": "p:1", "text": "正文"}]}}
+        return {"ok": True, "located": [{"at": "p:3", "found": True}]}
+
+    monkeypatch.setattr(st, "wait_for", fake_wait)
+    monkeypatch.setattr(st, "view_get", lambda: {})
+    app = Flask(__name__)
+    app.register_blueprint(api.bp)
+    app.config["TESTING"] = True
+    c = app.test_client()
+    st.reset_all()
+    try:
+        want = st.revision_of(str(p))
+        assert want
+        assert c.post("/api/doc/show", json={"path": str(p), "targets": [{"anchor": "p:3"}]}).get_json()["ok"] is True
+        action, body, timeout = sent[-1]
+        assert (action, timeout) == ("doc_show", st.WAIT_SHOW)
+        assert body["revision"] == want
+        assert body["targets"] == [{"anchor": "p:3", "quote": ""}]
+        # 对照：open 的载荷同口径（面板复用已装好的实例时靠它判断要不要重载）
+        assert c.post("/api/doc/open", json={"path": str(p)}).get_json()["ok"] is True
+        assert (sent[-1][0], sent[-1][1]["revision"]) == ("doc_open", want)
+        # 文件改了版（大小变了）：下一次定位带过去的是新的版本号
+        p.write_bytes(b"PK\x03\x04" + b"y" * 300)
+        assert c.post("/api/doc/show", json={"path": str(p), "targets": [{"anchor": "p:3"}]}).get_json()["ok"] is True
+        new = st.revision_of(str(p))
+        assert new != want and sent[-1][1]["revision"] == new
+    finally:
+        st.reset_all()
+
+
+def test_the_show_timeout_is_not_shorter_than_the_open_one():
+    """定位请求带版本号：面板里那份对不上时先重载再定位，等的不许比打开一份文档少。时限短于打开的，
+    大文档在面板外被改过后的第一次定位就会先拿到「面板没有响应」，而面板其实随后就高亮了
+    （退回 15 秒即红：打开是 30 秒）。"""
+    from src.doc import doc_store as st
+
+    assert st.WAIT_SHOW >= st.WAIT_OPEN, (st.WAIT_SHOW, st.WAIT_OPEN)
 
 
 if __name__ == "__main__":

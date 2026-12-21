@@ -63,6 +63,12 @@ function TftpPanel({ store, ctl }) {
     }
   }, [st.dirEditing]);
   const composing = (ev) => !!(ev && ev.nativeEvent && ev.nativeEvent.isComposing);
+  const blurTo = (commit) => (ev) => {
+    if (!document.hasFocus()) return;
+    commit(ev.target.value);
+  };
+  const onPortBlur = blurTo((v) => ctl.finishPortEdit(true, v));
+  const onDirBlur = blurTo((v) => ctl.finishDirEdit(true, v));
   const onPortKey = (ev) => {
     ev.stopPropagation();
     if (composing(ev)) return;
@@ -99,7 +105,7 @@ function TftpPanel({ store, ctl }) {
                 defaultValue: st.portEditOld,
                 style: PORT_INPUT_STYLE,
                 onKeyDown: onPortKey,
-                onBlur: (e) => ctl.finishPortEdit(true, e.target.value)
+                onBlur: onPortBlur
               }
             ) : portText(st.httpPort)
           }
@@ -137,7 +143,7 @@ function TftpPanel({ store, ctl }) {
               defaultValue: st.dirEditOld,
               style: DIR_INPUT_STYLE,
               onKeyDown: onDirKey,
-              onBlur: (e) => ctl.finishDirEdit(true, e.target.value)
+              onBlur: onDirBlur
             }
           ) : st.dirPath
         }

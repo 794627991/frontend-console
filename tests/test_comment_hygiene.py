@@ -7,7 +7,9 @@
 处置见 docs/规范/代码注释规范.md。
 
 认什么：Python 按 token 认行注释与 docstring（AST 判定，普通字符串字面量不算）；
-JS / CSS / HTML / NSIS 认注释——整行的与行尾的都算，引号里的不算。
+JS / JSX / CSS / HTML / NSIS 认注释——整行的与行尾的都算，引号里的不算。写 JSX 的模块源在 .jsx，
+它的转译产物 .js 里注释已经被剥掉：只扫产物等于这些模块的注释不设防，所以 .jsx 自己扫。
+JSX 的 `{/* … */}` 以 `/*` 起头，按块注释认。
 
 tests/comment_hygiene_baseline.json 是还没梳理的存量（{文件: {类别: 处数}}），必须与
 扫描结果完全对上：新增即红；清掉之后要收紧基线——
@@ -27,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "tests", "comment_hygiene_baseline.json")
 SCAN_DIRS = ("src", "tools", "web", "electron")
 SKIP_DIRS = {"__pycache__", "node_modules", "vendor", ".temp", ".git"}
-EXTS = (".py", ".js", ".mjs", ".css", ".html", ".nsh")
+EXTS = (".py", ".js", ".jsx", ".mjs", ".css", ".html", ".nsh")
 HOW_TO_FIX = ("讲现在的规则，不记改动经过；哪次改的看 git。"
               "细则与对照示例见 docs/规范/代码注释规范.md")
 
@@ -125,7 +127,7 @@ def _comments(path, src):
     ext = os.path.splitext(path)[1].lower()
     if ext == ".py":
         return _py_comments(path, src)
-    if ext in (".js", ".mjs"):
+    if ext in (".js", ".jsx", ".mjs"):
         return _c_like(src, ("//",), "/*", "*/")
     if ext == ".css":
         return _c_like(src, (), "/*", "*/")
@@ -254,7 +256,7 @@ def _kinds(found, rel):
 
 
 def test_scan_catches_every_spelling(tmp_path):
-    """五种文件的注释、每个类别的几种写法，都要抓到，行号落在注释所在的那一行。"""
+    """各扩展名的注释、每个类别的几种写法，都要抓到，行号落在注释所在的那一行。"""
     _put(tmp_path / "src" / "a.py", '''# -*- coding: utf-8 -*-
 """模块说明。开头带版本号：v3.5.36 做了什么。
 
@@ -274,6 +276,14 @@ def f():
     _put(tmp_path / "web" / "style" / "c.css", "/* a452（审计 P1）：… */\n.x{color:red} /* v3.4 */\n")
     _put(tmp_path / "web" / "d.html", "<!-- a244：说明 -->\n<div></div> <!-- 2026-11-24 用户令 -->\n")
     _put(tmp_path / "electron" / "e.nsh", "; 2026-11-23 用户令：保住数据\nName \"x\" ; 行尾 P1-2\n")
+    # jsx：行注释、JSX 花括号里的块注释、行尾注释都认；属性字符串里的不算
+    _put(tmp_path / "web" / "js" / "f.jsx", '''// v4.1.0-a590：说明
+import { jsx } from "react/jsx-runtime";
+export const A = () => (
+  <div>{/* 审计 P1（同日）：JSX 里的注释 */}</div>
+);
+export const B = () => jsx("i", { "data-x": "{/* 不是注释 */}" });  // 行尾：2026-12-08
+''')
     found = scan(str(tmp_path))
     k = _kinds(found, "src/a.py")
     assert k[2] == {"版本号"} and k[4] == {"日期"}
@@ -284,6 +294,8 @@ def f():
         "括号里的「审计」不是轮次开头：只认以轮次开头的"
     assert _kinds(found, "web/d.html") == {1: {"提交号"}, 2: {"日期"}}
     assert _kinds(found, "electron/e.nsh") == {1: {"日期"}, 2: {"内部编号"}}
+    assert _kinds(found, "web/js/f.jsx") == {1: {"版本号", "提交号"}, 4: {"评审轮次"}, 6: {"日期"}}, \
+        "jsx 花括号里的块注释从 /* 起认，属性字符串里的 /* */ 不算注释"
 
 
 def test_scan_spares_what_is_not_provenance(tmp_path):
@@ -310,6 +322,11 @@ const url = "http://x//v3.5";   // 字符串里的 // 不算注释起点
 const re = /["']/;
 // 评审要留给用户看（块首是「评审」但后面不是括号 / 编号）
 ''')
+    _put(tmp_path / "web" / "js" / "ok.jsx", '''// <panel>
+{/* 模块说明：评审要留给用户看 */}
+const url = "http://x//v3.5";
+export const A = ({ p }) => <a href={p} title="a /* b */">{p}</a>;
+''')
     _put(tmp_path / "web" / "ok.html", '<div data-x="<!-- v3.5 -->"></div>\n')
     _put(tmp_path / "electron" / "ok.nsh", 'Name "前端控制台" ; 注释里没有坐标\n'
          'DetailPrint "颜色 #FFFFFF；分号;也算字符串"\n')
@@ -317,16 +334,18 @@ const re = /["']/;
 
 
 def test_the_head_rule_strips_every_comment_sign(tmp_path):
-    """「以轮次开头」要先去掉注释符再判：五种文件的注释符各不相同，漏掉一种，那种文件里
-    以轮次开头的注释就抓不到（真实副本上的变异抓到过 HTML 这种）。"""
+    """「以轮次开头」要先去掉注释符再判：注释符有好几种，漏掉一种，那种文件里以轮次开头的
+    注释就抓不到（真实副本上的变异抓到过 HTML 这种）；jsx 花括号里的块注释从 /* 起认。"""
     _put(tmp_path / "src" / "h.py", "# 审计 P2：说明\nx = 1  # 轻审 R2-2：说明\n")
     _put(tmp_path / "web" / "js" / "h.js", "// 对抗审 P1：说明\n/* 复核（问题一）：说明 */\n")
+    _put(tmp_path / "web" / "js" / "h.jsx", "{/* 对抗审 P1：说明 */}\n// 复核（问题一）：说明\n")
     _put(tmp_path / "web" / "style" / "h.css", "/* 评审 P3：说明 */\n")
     _put(tmp_path / "web" / "h.html", "<!-- 复核 R3：说明 -->\n")
     _put(tmp_path / "electron" / "h.nsh", "; 终审 P1（同日）：说明\n")
     found = scan(str(tmp_path))
     assert _kinds(found, "src/h.py") == {1: {"评审轮次"}, 2: {"评审轮次"}}
     assert _kinds(found, "web/js/h.js") == {1: {"评审轮次"}, 2: {"评审轮次"}}
+    assert _kinds(found, "web/js/h.jsx") == {1: {"评审轮次"}, 2: {"评审轮次"}}
     assert _kinds(found, "web/style/h.css") == {1: {"评审轮次"}}
     assert _kinds(found, "web/h.html") == {1: {"评审轮次"}}
     assert _kinds(found, "electron/h.nsh") == {1: {"评审轮次"}}
@@ -393,6 +412,12 @@ def test_guard_fails_on_a_new_marker_in_a_sandbox(tmp_path, monkeypatch):
         test_no_new_provenance_markers_in_comments()
     assert "web/new.js【日期】1:2026-12-08" in str(e.value), "报错要指出是哪个文件哪一行"
     _put(tmp_path / "web" / "new.js", "// 用户令：讲规则不带日期\n")
+    test_no_new_provenance_markers_in_comments()               # 清掉：绿回来
+    _put(tmp_path / "web" / "new.jsx", "// 2026-12-08 用户令\n")
+    with pytest.raises(AssertionError, match="新增了来历坐标") as e:
+        test_no_new_provenance_markers_in_comments()           # jsx 源同样设防（它的产物里注释已被剥掉）
+    assert "web/new.jsx【日期】1:2026-12-08" in str(e.value)
+    _put(tmp_path / "web" / "new.jsx", "// 用户令：讲规则不带日期\n")
     test_no_new_provenance_markers_in_comments()               # 清掉：绿回来
     _put(tmp_path / "src" / "a.py", "x = 1\n")                  # 存量也清了：基线要收紧
     with pytest.raises(AssertionError, match="基线要收紧"):

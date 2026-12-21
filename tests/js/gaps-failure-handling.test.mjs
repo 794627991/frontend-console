@@ -242,7 +242,7 @@ function hfsBackend(busy, poison) {
 
 /** 连「状态刷新时盖写端口显示」那一行一起跑：改完之后界面上显示几，最终由它说了算。 */
 function hfsShowRig(src, backend) {
-  const line = cut(src, "      if (hj.ok && !tftpStore.get().portEditing)", "\n");
+  const line = cut(src, "      if (hj.ok && !tftpStore.get().portEditing && !_hfsRestartBusy)", "\n");
   const span = { textContent: ' : 8081', dataset: {} };
   const banners = [];
   const { st, store: tftpStore } = tftpStoreStub(span);
@@ -312,7 +312,8 @@ function portEditRig(src, value, port, shown) {
   st.portEditing = true; st.portEditOld = String(shown);
   const api = run('let _httpFilePort = ' + JSON.stringify(port) + '; const _tftpRunning = true;\n' + body, {
     span, tftpStore, showBanner: (...a) => banners.push(a),
-    _hfsRestartOn: (n, back) => calls.push([n, back]),
+    // 真的 _hfsRestartOn 是 async 函数：收尾处直接在它的返回值上接拒绝
+    _hfsRestartOn: (n, back) => { calls.push([n, back]); return Promise.resolve(); },
   }, 'return { finish: (apply) => finishPortEdit(apply, ' + JSON.stringify(String(value)) + ') };');
   return { finish: api.finish, span, banners, calls, st };
 }
@@ -841,7 +842,7 @@ test('对照（变异）：直达判定期间不设防——同一句判了两�
 test('接线：三处的调用点与声明都在', () => {
   assert.ok(CMD.includes("if (!(await addCmdToLib(name, cmd))) return;   // 没存上：输入留着，不用重打"), '新增命令：没存上不清输入');
   assert.ok(CMD.includes('if (!(await saveCmdLib(lib))) return;   // 没存上：编辑框留着，改过的还在里面'), '编辑命令：没存上不关编辑框');
-  assert.ok(TFTP.includes('if (_tftpRunning) _hfsRestartOn(n, prev);'), '运行中改端口走「停了再起」');
+  assert.ok(TFTP.includes('if (_tftpRunning) _hfsRestartOn(n, prev).catch(() => {});'), '运行中改端口走「停了再起」，链冒出的异常有人接');
   assert.equal(CHAT.split('_hgInput.value = text;').length - 1, 0, '放回输入框只走 _hgRestoreInput 一处');
   assert.equal(CHAT.split('_hgRestoreInput(text, atts, sid)').length - 1, 2, '一处定义、一处调用');
   assert.ok(CHAT.includes('    dispatch(text, images, files, true, atts);'), '发送入口把清掉之前的附件交给派发');

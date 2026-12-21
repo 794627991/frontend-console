@@ -236,38 +236,71 @@ def load_web_bridge_token():
             tok = str((json.load(f) or {}).get(gateway.WEB_TOKEN_KEY) or "")
     except (ValueError, OSError):
         tok = ""
-    if len(tok) >= 32 and tok.isalnum():
+    if gateway.web_token_ok(tok):
         return tok
     tok = secrets.token_hex(24)
+    tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
     try:
         import src.app_state as _st
-        tmp = "%s.%d.%d.tmp" % (p, os.getpid(), threading.get_ident())
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({gateway.WEB_TOKEN_KEY: tok}, f)
         _st.replace_retry(tmp, p)
     except Exception as e:
         log.warning("桥接令牌没能写入 %s（本次进程内有效）: %s", p, e)
-    return tok
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return tok
+    # 双实例几乎同时首启时后写的会盖掉先写的：以磁盘为准回读——先启动的进程若
+    # 一直拿着已被盖掉的旧令牌，向导写进方案的却是新令牌，它的请求会全部 401
+    try:
+        with open(p, encoding="utf-8") as f:
+            disk = str((json.load(f) or {}).get(gateway.WEB_TOKEN_KEY) or "")
+    except (ValueError, OSError):
+        disk = ""
+    return disk if gateway.web_token_ok(disk) else tok
+
+
+# 桥接起不来（端口被占等）之后隔多久再试：额度面板的每次操作都会走到这里，
+# 不设间隔就是每次都重建一遍实例、重复告警一遍
+WEB_BRIDGE_RETRY_SECS = 60
+_web_bridge_retry_at = 0.0
+
+
+def _web_bridge_audit_path():
+    """桥接决策日志的位置：数据目录下的 logs/。取不到数据目录就不落——日志不许
+    挡桥接。"""
+    try:
+        import src.app_state as _st
+        return os.path.join(_st.DATA_DIR, "logs", "web_bridge_audit.log")
+    except Exception:
+        return None
 
 
 def ensure_web_bridge():
     """起网页模型桥接（幂等，失败只记日志返回 None 不抛）：
     真应用启动（FC_APP_BOOT=1）由 boot 钩子与 ensure_worker 两路触发；
     测试/临时实例不会走到这里。"""
-    global _web_bridge
+    global _web_bridge, _web_bridge_retry_at
     from src.lanzi import webbridge
     with _web_bridge_lock:
         if _web_bridge is not None and _web_bridge.running:
             return _web_bridge
-        b = webbridge.WebBridge(_bridge_cookie, token=load_web_bridge_token())
+        if time.time() < _web_bridge_retry_at:
+            return _web_bridge
+        b = webbridge.WebBridge(_bridge_cookie, token=load_web_bridge_token(),
+                                audit_path=_web_bridge_audit_path())
         try:
             ok = b.start()
         except Exception as e:
             log.warning("网页模型桥接启动异常：%s", e)
+            _web_bridge_retry_at = time.time() + WEB_BRIDGE_RETRY_SECS
             return None
         _web_bridge = b
         if not ok:
             log.warning("网页模型桥接启动失败：%s", b.status().get("start_error"))
+            _web_bridge_retry_at = time.time() + WEB_BRIDGE_RETRY_SECS
         return b
 
 
@@ -369,14 +402,23 @@ def status_payload():
     if snap["rank"]:
         data["quota_rank"] = snap["rank"]
 
-    # 模型负载：只在「上游是 lanz」且已存凭据时给——不是 lanz 网关（智谱等）
-    # 时这份数据无意义。默认先给 False 再尝试置 True：异常分支被吞时字段
-    # 仍在，前端不会退回「加载中」死等。
+    # 模型负载：只在「上游是 lanz 网关」且已存凭据时给——别的网关（智谱等）这份数据
+    # 无意义；lanz-web 方案用的是网页版模型，平台模型列表里的负载与它对不上，同样不给
+    # （用户定调「可以不提供，因为确实没有对应数据」）。默认先给 False 再尝试置 True：
+    # 异常分支被吞时字段仍在，前端不会退回「加载中」死等。
     data["model_loads_supported"] = False
     data["lanz_active"] = False
+    data["upstream_host"] = ""
+    data["upstream_kind"] = "gateway"
     try:
         data["lanz_active"] = state.is_lanz_upstream()
-        if data["lanz_active"] and cred:
+        upstream_host, upstream_port = state.current_upstream()
+        data["upstream_host"] = upstream_host
+        # lanz-web 方案的上游是本机桥接入口，host 只是一串 127.0.0.1：另给一个种类
+        # 标记，面板据此显示成「澜智网页版（经本机桥接）」
+        web_bridge_up = state.is_lanz_web_host(upstream_host, upstream_port)
+        data["upstream_kind"] = "web_bridge" if web_bridge_up else "gateway"
+        if data["lanz_active"] and cred and not web_bridge_up:
             data["model_loads_supported"] = True
             loads, lerr = get_model_loads()
             if loads or lerr:
@@ -386,7 +428,6 @@ def status_payload():
                 data["model_loads_ts"] = ts
     except Exception:
         pass   # 负载异常不拖死 status（面板命脉）
-    data["upstream_host"] = state.current_upstream_host()
     try:
         data["web_bridge"] = web_bridge_status()
         data["web_bridge_ready"] = bool(_bridge_cookie())

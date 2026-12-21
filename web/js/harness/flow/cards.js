@@ -5,7 +5,7 @@ import { guard } from "../../core/guard.js";
 import { _UI } from "../base.js";
 import { useUi } from "../useui.js";
 import { FlowCtx, Icon } from "./bits.js";
-import { buildCards, changedFromRows, resolveVisibleCards, settledKnown, turnText } from "./cardrefs.js";
+import { buildCards, changedFromRows, resolveVisibleCards, settledCached, settledKnown, turnText } from "./cardrefs.js";
 const CARD_ICONS = {
   markdown: "note",
   docx: "file",
@@ -15,7 +15,10 @@ const CARD_ICONS = {
   image: "eye"
 };
 function checkPath(path) {
-  return fetch("/api/doc/stat?path=" + encodeURIComponent(path)).then((r) => r.json()).then((j) => !!(j && j.ok), () => false);
+  return fetch("/api/doc/stat?path=" + encodeURIComponent(path)).then((r) => r.json()).then((j) => {
+    if (!j || typeof j.ok !== "boolean") throw new Error("存在性查询没有给出结论");
+    return j.ok;
+  });
 }
 function openCard(hooks, path) {
   const fn = hooks && hooks.openDoc;
@@ -36,7 +39,7 @@ const PreviewCards = memo(function PreviewCards2({ unit }) {
   }), [unit.rows, dir]);
   const g = useRef(null);
   if (!g.current) g.current = guard(signal);
-  const [visible, setVisible] = useState(() => settledKnown(cards) || []);
+  const [visible, setVisible] = useState(() => settledKnown(cards) || settledCached(cards));
   useEffect(() => {
     if (!cards.length) {
       setVisible([]);
@@ -77,5 +80,6 @@ const PreviewCards = memo(function PreviewCards2({ unit }) {
 });
 export {
   PreviewCards,
+  checkPath,
   openCard
 };

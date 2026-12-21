@@ -87,8 +87,8 @@ AI 操作的是**你正在用的同一个工具**——你在 GUI 里连的串�
 |------|------|----------|
 | `observe` | **最常用入口**。列出所有已连接串口/SSH + 各连接最近输出 + 前端已打开的日志 | `n`: 每连接取最近 N 行（默认 50） |
 | `list_ports` | 列出系统可用串口 + 已连接列表 | 无 |
-| `connect_serial` | 建立串口连接 | `port`(必填, 如 COM1), `baud`(默认 115200) |
-| `connect_ssh` | 建立 SSH 连接 | `host`(必填), `username`(必填), `password`/`key_path` 二选一, `port`(默认 22) |
+| `connect_serial` | 建立串口连接。等建连出了结果才回（成功 / 失败原因），最长等 130 秒，等不到会取消这次建连 | `port`(必填, 如 COM1), `baud`(默认 115200) |
+| `connect_ssh` | 建立 SSH 连接。同上，最长等 130 秒；同一主机可以开多条 | `host`(必填), `username`(必填), `password`/`key_path` 二选一, `port`(默认 22) |
 | `disconnect` | 断开指定连接 | `port_id`(必填) |
 
 ### ⌨️ 设备交互

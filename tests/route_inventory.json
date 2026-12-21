@@ -66,6 +66,7 @@
   ["/api/cmd_lib", ["POST"], "cmd_lib_save"],
   ["/api/connect", ["POST"], "api_connect"],
   ["/api/connect/cancel", ["POST"], "api_connect_cancel"],
+  ["/api/connect/result", ["GET"], "api_connect_result"],
   ["/api/data_dir", ["GET"], "api_data_dir_get"],
   ["/api/data_dir/check", ["POST"], "api_data_dir_check"],
   ["/api/data_dir/clean", ["POST"], "api_data_dir_clean"],

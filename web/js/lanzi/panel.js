@@ -3,10 +3,10 @@
 // 独立 tab 的理由：额度/登录/机器人跟「代理转发」没有直接关系，
 // 集中到本域后，代理面板只留纯粹转发职责。
 //
-// 生效范围（用户定调）：额度/负载只在**上游 host 是 lanzi 网关**
-// 时才有意义。判据取后端下发的 lanz_active（认上游、不认 base_url——代理
-// 会改 base_url，上游不会）。非 lanzi 网关时额度区显示占位提示，登录与
-// 机器人照常可用。
+// 生效范围（用户定调）：额度/负载只在**上游是 lanzi**时才有意义——网关，或
+// lanz-v3 网页模型的本机桥接入口。判据取后端下发的 lanz_active（认上游的
+// host + 端口、不认 base_url——代理会改 base_url，上游不会）。都不是时额度区
+// 显示占位提示，登录与机器人照常可用。
 //
 // 本文件只做「宿主」：建 tab / 搭 DOM / 轮询调度 / teardown / 事件装配。
 // 具体渲染与动作分在：
@@ -68,6 +68,11 @@ import { bindHover, hide as hideLoadsTip } from './loads-tip.js';
 
 const LANZI_ID = 'lanzi:main';
 const POLL_MS = 3000;
+
+/** 额度区「上游」那一行的人话：lanz-web 方案的上游是本机桥接入口，host 只是一串 127.0.0.1。 */
+function upstreamLabel(j) {
+  return j.upstream_kind === 'web_bridge' ? '上游：澜智网页版（经本机桥接）' : '上游：' + (j.upstream_host || '-');
+}
 
 export function buildLanziTab() {
   // 单例：已开就激活
@@ -208,7 +213,7 @@ export function buildLanziTab() {
       renderQuota(els, j1, {
         conn, userEl, pwdEl, autoEl, autoReloginEl, msg, msgHeld,
       });
-      activeEl.textContent = '上游：' + (j1.upstream_host || '-');
+      activeEl.textContent = upstreamLabel(j1);
 
       const j2 = await fetch('/api/lanzi/bot_status').then(r => r.json()).catch(() => null);
       // j2 失败时**不渲染**：会清空「上一次已知的 manual/app_id」，

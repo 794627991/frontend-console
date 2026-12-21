@@ -113,7 +113,6 @@ function hashRig(build = createHashPanel) {
     hash: (p) => ctl.hashFile(p),
     get file() { return { textContent: ctl.get().file }; },
     get rows() { const rows = ctl.get().rows || []; return { innerHTML: rows.map((x) => x.name + ':' + x.value).join('\n') }; },
-    get box() { return { style: { borderColor: ctl.get().drag ? 'var(--accent)' : 'var(--border)' } }; },
   };
 }
 
@@ -190,13 +189,14 @@ test('文件哈希：标签页关了之后结果才回来，不动界面', async
   assert.equal(r.rows.innerHTML, '', '宿主销毁之后回来：哈希没写');
 });
 
-test('文件哈希面板：打开文件、点值复制、拖入高亮都接在控制器上（组件只是画状态）', async () => {
+test('文件哈希面板：拖入状态、打开文件、点值复制都接在控制器上（组件只是画状态）', async () => {
   const r = hashRig();
-  // 拖入视觉反馈：三个适配后状态变
+  // 拖入视觉反馈的控制器这一半：拖进来状态置真、离开 / 放下置假。
+  // 画成边框色的那一半在 bit-calc-react.test.mjs 的「哈希面板：结果行与拖入高亮态」
   r.ctl.setDrag(true);
-  assert.equal(r.box.style.borderColor, 'var(--accent)');
+  assert.equal(r.ctl.get().drag, true);
   r.ctl.setDrag(false);
-  assert.equal(r.box.style.borderColor, 'var(--border)');
+  assert.equal(r.ctl.get().drag, false);
 
   // 打开文件：选中之后交给 hashFile 发请求
   r.ctl.pickFile();

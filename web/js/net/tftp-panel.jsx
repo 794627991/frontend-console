@@ -61,6 +61,11 @@ export function TftpPanel({ store, ctl }) {
   }, [st.dirEditing]);
 
   const composing = (ev) => !!(ev && ev.nativeEvent && ev.nativeEvent.isComposing);
+  // 失焦算提交，前提是焦点真的去了页面里别的地方。窗口整个失去焦点（切到别的程序）时输入框
+  // 也收到 blur——那不是提交，半截的端口 / 目录不能就这样写进后端；窗口回来时输入框还在，接着写
+  const blurTo = (commit) => (ev) => { if (!document.hasFocus()) return; commit(ev.target.value); };
+  const onPortBlur = blurTo((v) => ctl.finishPortEdit(true, v));
+  const onDirBlur = blurTo((v) => ctl.finishDirEdit(true, v));
   const onPortKey = (ev) => {
     ev.stopPropagation();
     if (composing(ev)) return;
@@ -87,7 +92,7 @@ export function TftpPanel({ store, ctl }) {
           onClick={(e) => ctl.startPortEdit(e)}>
           {st.portEditing
             ? <input ref={portRef} type="text" defaultValue={st.portEditOld} style={PORT_INPUT_STYLE}
-                     onKeyDown={onPortKey} onBlur={(e) => ctl.finishPortEdit(true, e.target.value)} />
+                     onKeyDown={onPortKey} onBlur={onPortBlur} />
             : portText(st.httpPort)}
         </span></span>
         <span className={'tftp-toggle' + (st.running ? ' on' : '')} id="tftpToggle"
@@ -100,7 +105,7 @@ export function TftpPanel({ store, ctl }) {
               onClick={() => { if (!st.dirEditing) ctl.pickDir(); }}>
           {st.dirEditing
             ? <input ref={dirRef} type="text" defaultValue={st.dirEditOld} style={DIR_INPUT_STYLE}
-                     onKeyDown={onDirKey} onBlur={(e) => ctl.finishDirEdit(true, e.target.value)} />
+                     onKeyDown={onDirKey} onBlur={onDirBlur} />
             : st.dirPath}
         </span>
         <button className="btn ghost" id="tftpPickDir" title="选择 TFTP 目录（原生对话框）" onClick={ctl.pickDir}

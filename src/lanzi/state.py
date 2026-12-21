@@ -11,8 +11,8 @@
     _ST["rank"]      模型用量排名
     _ST["loads"]     模型实时负载（20s TTL，额度 600s 一刷太慢）
 
-上游判定（用户定调）：认**上游 host**，不认 base_url。代理会改 base_url，
-但请求真正打到的上游不会变。见 is_lanz_upstream()。
+上游判定（用户定调）：认**上游**（host；本机桥接入口还要看端口），不认 base_url。
+代理会改 base_url，但请求真正打到的上游不会变。见 is_lanz_upstream()。
 """
 import json
 import os
@@ -178,13 +178,38 @@ def is_lanz_host(host):
     return LANZ_HOST_MARK in (host or "").lower()
 
 
-def current_upstream_host():
-    """当前**真正被请求打到**的上游 host。
+def is_lanz_web_host(host, port):
+    """是否 lanz-v3 网页模型桥接的本机入口（gateway.WEB_BASE_URL 的 host + port）。
+
+    桥接把网页版 lanz-v3 的模型翻成 Anthropic Messages 兼容端点、复用同一个额度
+    worker 会话，算 lanzi 上游。只认桥接那一个端口，别的本机端口（如自家重试代理
+    37349）不算。localhost 也认：方案的地址可能写 localhost；桥接只监听 127.0.0.1，
+    本机 localhost 先解析到 IPv6 时其实连不通——那种情况连接阶段就会报错。
+    """
+    try:
+        from src.lanzi import gateway
+        sp = urlsplit(gateway.WEB_BASE_URL)
+        web_host = (sp.hostname or "").lower()
+        web_port = sp.port
+    except Exception:
+        return False
+    if not web_host or not web_port or not port:
+        return False
+    h = (host or "").lower()
+    try:
+        return h in (web_host, "localhost") and int(port) == int(web_port)
+    except (TypeError, ValueError):
+        return False
+
+
+def current_upstream():
+    """当前**真正被请求打到**的上游 (host, port)；拿不到给 ("", 0)。
 
     判定分两支，关键是先确认流量确实还走自家代理：
 
       1. 代理在跑 **且** 当前 base_url 仍指向自家代理入口 → 用 server 上
-         烘死的 upstream_host（运行时真值；代理会改 base_url，但上游不变）
+         烘死的 upstream_host / upstream_port（运行时真值；代理会改 base_url，
+         但上游不变）
       2. 其余情况 → 从 base_url 本身推导（用户在设置页把 base_url 改成
          第三方网关时，流量已绕过本机代理，桥上的 upstream_host 是过期值）
 
@@ -194,7 +219,7 @@ def current_upstream_host():
     """
     _px = _cap.lookup("net", "proxy")     # 代理域不在：无从判断，按「没走自家代理」处理
     if _px is None:
-        return ""
+        return "", 0
     try:
         cur = _px._bmgr.read_current_url()
     except Exception:
@@ -209,27 +234,39 @@ def current_upstream_host():
         try:
             ctl = _px._ctl
             if ctl.running and ctl.server is not None:
-                return (ctl.server.upstream_host or "").lower()
+                srv = ctl.server
+                return (srv.upstream_host or "").lower(), getattr(srv, "upstream_port", None) or 0
         except Exception:
             pass
         try:
-            return _px._upstream_of(_px._direct_url())[0] or ""
+            h, p, _s = _px._upstream_of(_px._direct_url())
+            return h or "", p or 0
         except Exception:
-            return ""
+            return "", 0
     # base_url 已不指向自家代理（用户改成第三方网关）：流量绕过本机代理，
     # 以 base_url 本身的上游为准
     h = host_of_url(cur)
     if h:
-        return h
+        try:
+            sp = urlsplit(cur)
+            p = sp.port or (443 if sp.scheme == "https" else 80)
+        except ValueError:
+            p = 0
+        return h, p
     try:
-        return _px._upstream_of(_px._direct_url())[0] or ""
+        h, p, _s = _px._upstream_of(_px._direct_url())
+        return h or "", p or 0
     except Exception:
-        return ""
+        return "", 0
 
 
 def is_lanz_upstream():
     """「当前是否在用 lanzi API」的唯一判据。
 
     用户定调：不是认 API 名，而是认上游——代理会改 base_url，上游不会。
+    lanz-v3 网页模型桥接（lanzi-web 方案）的本机入口也算同一家：它复用同一个
+    额度 worker 会话，额度照样有效（用户拍板「lanzi-web 也要归到 lanzi」）。
+    面板上的模型负载取自平台 API 的模型列表，与网页模型是否同名没有核实过。
     """
-    return is_lanz_host(current_upstream_host())
+    h, p = current_upstream()
+    return is_lanz_host(h) or is_lanz_web_host(h, p)

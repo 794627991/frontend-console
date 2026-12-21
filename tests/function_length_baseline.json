@@ -18,7 +18,7 @@
   "harness_v4_stream": 266
  },
  "src/harness/subagent_projection.py": {
-  "project": 319
+  "project": 273
  },
  "src/harness/transcript.py": {
   "transcript_for": 489,
@@ -38,9 +38,6 @@
  },
  "src/server.py": {
   "api_theme": 285
- },
- "src/term/routes.py": {
-  "api_connect": 275
  },
  "tests/regression/test_l2_vcs.py": {
   "run": 293
@@ -113,6 +110,6 @@
   "_stRenderTermKeysPane": 263
  },
  "web/js/term/terminal-core.js": {
-  "buildTerminal": 377
+  "buildTerminal": 363
  }
 }

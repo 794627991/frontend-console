@@ -20,7 +20,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { web } from './helpers/load-web.mjs';
+import { loadSource, web } from './helpers/load-web.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -337,7 +337,8 @@ test.after(() => {
   if (hadCaf) globalThis.cancelAnimationFrame = savedCaf; else delete globalThis.cancelAnimationFrame;
 });
 
-function makeCalc(bits = 32) {
+/** 建一个计算器 + 假表达式框。build 是 createBitCalc（对照用例传改坏了的那一份）。 */
+function makeCalc(bits = 32, build = createBitCalc) {
   let focused = null;
   // 够用的假元素：value 一变光标到末尾（浏览器就这样），focus / blur 可切换
   const mkEl = () => {
@@ -358,7 +359,7 @@ function makeCalc(bits = 32) {
   };
   const exprInp = mkEl();
   const posts = [];
-  const ctl = createBitCalc({
+  const ctl = build({
     doc: { get activeElement() { return focused; } },
     fetch: (url, opt) => { if (opt && opt.method === 'POST') posts.push([url, JSON.parse(opt.body)]); return Promise.resolve({ json: async () => ({}) }); },
   });
@@ -616,7 +617,7 @@ test('接线·输入法组合期间不处理，组合结束那一次才收', () 
   assert.equal(c.conn.value, 0x5n);
 });
 
-test('接线·回车：HEX 与 DEC 两模式都提交并记历史（旧实现是单独的 keydown 监听）', () => {
+test('接线·回车：HEX 与 DEC 两模式都提交并记历史', () => {
   const c = makeCalc();
   c.exprInp.focus();
   c.exprInp.value = '1+2';
@@ -706,6 +707,289 @@ test('接线·DEC 模式点按键盘照旧按光标插入（这次没动它）',
   assert.equal(c.exprInp.value, '7+sqrt(');
   c.tap('⌫');
   assert.equal(c.exprInp.value, '7+', '多字符 token sqrt( 一步删掉');
+});
+
+// ---------------------------------------------------------------------------
+// 2b. 切模式不改值：切模式是同一个值的另一种显示，寄存器的值不许动
+// ---------------------------------------------------------------------------
+// 64 位的值超过 2^53 时，写成十进制再读回来要过浮点，精度就没了。下面三个样本切一圈
+// （HEX → DEC → HEX）回来，值都必须还是原来的
+const roundTrip = (build, bits, v) => {
+  const c = makeCalc(bits, build);
+  c.ctl.setValue(v);
+  c.modeBtns[1].onclick();                       // → DEC
+  c.modeBtns[0].onclick();                       // → HEX
+  return c.conn.value;
+};
+// 切模式时「不从框里回读」的判据，两半：框里就是当前值的写法；值被框以外的入口改过而框还没跟上（2c）
+const STALE_JUDGE = 'const keepValue = ctx.exprStale || exprEl.value.trim() === shownIn(prev, st().value);';
+
+test('接线·切模式不改值：0xFFFFFFFFFFFFFFFF 切一圈回来还是它', () => {
+  const c = makeCalc(64);
+  c.ctl.setValue(0xFFFFFFFFFFFFFFFFn);
+  assert.equal(c.exprInp.value, '0xFFFFFFFFFFFFFFFF');
+  c.modeBtns[1].onclick();                       // → DEC
+  assert.equal(c.X.mode, 'dec');
+  assert.equal(c.conn.value, 0xFFFFFFFFFFFFFFFFn, '切到 DEC：值不动');
+  assert.equal(c.exprInp.value, '18446744073709551615', '框换成十进制写法');
+  c.modeBtns[0].onclick();                       // → HEX
+  assert.equal(c.X.mode, 'hex');
+  assert.equal(c.conn.value, 0xFFFFFFFFFFFFFFFFn, '切回 HEX：值还是原来的');
+  assert.equal(c.exprInp.value, '0xFFFFFFFFFFFFFFFF');
+});
+
+test('接线·切模式不改值：0x123456789ABCDEF0 切一圈回来还是它', () => {
+  assert.equal(roundTrip(createBitCalc, 64, 0x123456789ABCDEF0n), 0x123456789ABCDEF0n);
+});
+
+test('接线·切模式不改值：2^63-1 切一圈回来还是它', () => {
+  assert.equal(roundTrip(createBitCalc, 64, (1n << 63n) - 1n), (1n << 63n) - 1n);
+});
+
+test('对照：32 位、以及 64 位 2^53 以内的值切一圈回来本来就不变', () => {
+  const c32 = makeCalc(32);
+  c32.ctl.setValue(0xDEADBEEFn);
+  c32.modeBtns[1].onclick();
+  assert.equal(c32.exprInp.value, '3735928559');
+  c32.modeBtns[0].onclick();
+  assert.deepEqual([c32.conn.value, c32.exprInp.value], [0xDEADBEEFn, '0xDEADBEEF']);
+  assert.equal(roundTrip(createBitCalc, 64, (1n << 53n) - 1n), (1n << 53n) - 1n, '2^53-1：浮点还表示得了');
+});
+
+test('接线·切模式：框里是敲出来的算式（不是值的写法）照旧结算，再换成新模式的写法', () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  seq(c, ['(', '1', 'F', '<', '2', ')', '|', 'F']);
+  assert.equal(c.exprInp.value, '(0x0000001F<<0x00000002)|0x0000000F');
+  c.blur();                                       // 点模式按钮之前先失焦
+  c.modeBtns[1].onclick();                       // → DEC
+  assert.deepEqual([c.conn.value, c.exprInp.value], [0x7fn, '127'], '算式结算成值，框换成十进制写法');
+  c.modeBtns[0].onclick();                       // → HEX
+  assert.deepEqual([c.conn.value, c.exprInp.value], [0x7fn, '0x0000007F']);
+});
+
+test('对照（变异）：去掉「框里就是当前值的写法时不回读」——三个样本切一圈回来都变了', async () => {
+  assert.ok(CTL.includes(STALE_JUDGE), '源码里有「框里就是当前值的写法」这一判');
+  // 变异体：只留「值被框外入口改过」那一半（HEX 模式下它不置位），等于切模式无条件从框里回读
+  const { createBitCalc: bad } = await loadSource(CTL.replace(STALE_JUDGE, 'const keepValue = ctx.exprStale;'), 'tools/bitcalc-ctl.js');
+  const samples = [0xFFFFFFFFFFFFFFFFn, 0x123456789ABCDEF0n, (1n << 63n) - 1n];
+  assert.deepEqual(samples.map((v) => roundTrip(bad, 64, v)), [0n, 0x123456789ABCDF00n, 0x8000000000000000n],
+    '变异体：写成十进制再读回来过了浮点——全 1 变成 0、…DEF0 变成 …DF00、2^63-1 变成 2^63');
+  // 同一把尺量修复后的：都是原值
+  assert.deepEqual(samples.map((v) => roundTrip(createBitCalc, 64, v)), samples);
+});
+
+// ---------------------------------------------------------------------------
+// 2c. DEC 模式下框以外的入口改了值：切回 HEX 听值的
+// ---------------------------------------------------------------------------
+// DEC 模式的框是算式、不跟着值回写。位格 / 运算条 / 进制框改了值之后，框里留的还是旧文本；
+// 切回 HEX 时它没有结算权——用户最近操作的是位格那一侧，那个值要留住
+/** DEC 模式下：框里留一个算式（边打边算出 4），表达式框失焦后用 act 改值，再切回 HEX。
+ *  返回 [act 之后的值, 切回 HEX 后的值, 切回 HEX 后的框]。 */
+const decChangeThenHex = (build, act) => {
+  const c = makeCalc(32, build);
+  c.exprInp.focus();
+  c.modeBtns[1].onclick();                       // → DEC：框是值的十进制写法
+  c.input('3.5*1.2');                            // 框里留一个算式
+  c.flushRaf();
+  assert.equal(c.conn.value, 4n, '前置：算式边打边算出 4');
+  c.blur();                                      // 去点框外的东西之前，表达式框先失焦
+  act(c);
+  const after = c.conn.value;
+  c.modeBtns[0].onclick();                       // → HEX
+  return [after, c.conn.value, c.exprInp.value];
+};
+
+test('接线·DEC 模式下点位格：切回 HEX 听值的，位格改出来的值不被框里的旧算式盖回', () => {
+  assert.deepEqual(decChangeThenHex(createBitCalc, (c) => c.ctl.toggleBit(0)), [5n, 5n, '0x00000005'],
+    '4 翻第 0 位是 5：切回 HEX 还是 5，框换成它的写法');
+  // 框确实是过期的：点位格前后它都是那个算式
+  const c = makeCalc();
+  c.exprInp.focus();
+  c.modeBtns[1].onclick();
+  c.input('3.5*1.2');
+  c.flushRaf();
+  c.blur();
+  c.ctl.toggleBit(0);
+  assert.deepEqual([c.conn.value, c.exprInp.value], [5n, '3.5*1.2'], 'DEC 模式框不回写：框里还是算式');
+});
+
+test('接线·DEC 模式下别的不经框的入口（运算条、进制框、Clear、Swap）改了值，切回 HEX 同样听值的', () => {
+  const cases = [
+    ['运算条 OR 1', (c) => c.ctl.runOp('or', '1', ''), 5n, '0x00000005'],
+    ['进制框输入 2a', (c) => c.ctl.onRadixInput(16, '2a'), 0x2an, '0x0000002A'],
+    ['Clear', (c) => c.ctl.clear(), 0n, '0x00000000'],
+    ['Swap', (c) => c.ctl.swap(), 0x04000000n, '0x04000000'],
+  ];
+  for (const [name, act, want, shown] of cases) {
+    assert.deepEqual(decChangeThenHex(createBitCalc, act), [want, want, shown], name + '：值留住，框换成它的写法');
+  }
+});
+
+test('接线·DEC 模式下切位宽：值被截短后切回 HEX，还是截短后的值', () => {
+  const c = makeCalc(64);
+  c.ctl.setValue(0xFFFFFFFFFFFFFFFFn);
+  c.modeBtns[1].onclick();                       // → DEC：框是 18446744073709551615
+  c.ctl.setBits(32);                             // 位宽 64 → 32：值截成低 32 位
+  assert.equal(c.conn.value, 0xFFFFFFFFn);
+  assert.equal(c.exprInp.value, '18446744073709551615', 'DEC 模式框不回写：还是截短前的写法');
+  c.modeBtns[0].onclick();                       // → HEX
+  assert.deepEqual([c.conn.value, c.exprInp.value], [0xFFFFFFFFn, '0xFFFFFFFF'], '听值的：截短后的值留住');
+});
+
+test('接线·DEC 模式：框里敲了半截算式之后又点位格，切回 HEX 听值的，半截算式丢弃', () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  c.modeBtns[1].onclick();                       // → DEC
+  c.input('7+');                                 // 敲了一半：算不了，值不动
+  c.flushRaf();
+  assert.equal(c.conn.value, 0n);
+  c.blur();
+  c.ctl.toggleBit(0);                            // 点第 0 位：0 → 1
+  c.modeBtns[0].onclick();                       // → HEX
+  assert.deepEqual([c.conn.value, c.exprInp.value], [1n, '0x00000001'], '值留住；框里的 7+ 丢弃，换成值的写法');
+  // 对照：没点位格的话值不动。切回 HEX 之后框照样换成值的写法——HEX 模式框跟随值（失焦的框一律回写），
+  // 所以对算不了的原文，这一条钉的是行为本身；修复点在不经框的入口改值之后不拿过期文本结算，见上面两条
+  const d = makeCalc();
+  d.exprInp.focus();
+  d.modeBtns[1].onclick();
+  d.input('7+');
+  d.flushRaf();
+  d.blur();
+  d.modeBtns[0].onclick();                       // → HEX
+  assert.deepEqual([d.conn.value, d.exprInp.value], [0n, '0x00000000'], '没有位格操作：值不动');
+});
+
+/** DEC 模式：点第 0 位（0 → 1），再回到框里输入 7*6，不放开着的那一拍，直接切回 HEX。返回 [值, 框]。 */
+const bitThenTypeThenHex = (build) => {
+  const c = makeCalc(32, build);
+  c.modeBtns[1].onclick();                       // → DEC
+  c.ctl.toggleBit(0);                            // 点第 0 位：0 → 1
+  c.exprInp.focus();
+  c.input('7*6');                                // 回到框里输入；DEC 走 rAF 合帧，这一拍先不放
+  c.modeBtns[0].onclick();                       // → HEX
+  return [c.conn.value, c.exprInp.value];
+};
+
+test('接线·DEC 模式：点位格之后又回到框里输入，标记清掉，切回 HEX 照旧结算框里的新算式', async () => {
+  assert.deepEqual(bitThenTypeThenHex(createBitCalc), [42n, '0x0000002A'], '结算的是框里的新算式，不是守着位格改出来的 1');
+  // 变异对照：input 不清标记的话，守着的还是位格改出来的 1
+  const needle = "    ctx.exprStale = false;\n    if (st().kpMode === 'hex') { hexAfterInput(); return; }";
+  assert.ok(CTL.includes(needle), '源码里 input 一进来就清标记');
+  const { createBitCalc: bad } = await loadSource(CTL.replace(needle, "    if (st().kpMode === 'hex') { hexAfterInput(); return; }"), 'tools/bitcalc-ctl.js');
+  assert.deepEqual(bitThenTypeThenHex(bad), [1n, '0x00000001'], '变异体：框里的新算式没被结算');
+});
+
+test('接线·DEC 模式：点位格之后点进表达式框、一个字没改又点走，失焦重算跳过，位格改出来的值不被盖回', async () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  c.modeBtns[1].onclick();                       // → DEC
+  c.input('3.5*1.2');                            // 框里留一个算式，边打边算出 4
+  c.flushRaf();
+  c.blur();                                      // 先离开一次：算式结算过，值是 4
+  c.ctl.toggleBit(0);                            // 点第 0 位：4 → 5；框不回写，还是 3.5*1.2
+  c.exprInp.focus();                             // 点进框
+  c.blur();                                      // 一个字没改，又点走
+  assert.deepEqual([c.conn.value, c.exprInp.value], [5n, '3.5*1.2'], '失焦重算跳过：位格改出来的 5 留住，框里的旧算式没被结算');
+  c.modeBtns[0].onclick();                       // → HEX：标记没清，切模式照旧听值的
+  assert.deepEqual([c.conn.value, c.exprInp.value], [5n, '0x00000005'], '失焦不清标记：切模式还是听值的');
+  // 变异对照：失焦重算不跳过的话，框里的 3.5*1.2 结算成 4，把 5 盖回去
+  const needle = "if (st().kpMode !== 'hex') { if (!ctx.exprStale) liveEval(); return; }";
+  assert.ok(CTL.includes(needle), '源码里失焦重算看标记');
+  const { createBitCalc: bad } = await loadSource(CTL.replace(needle, "if (st().kpMode !== 'hex') { liveEval(); return; }"), 'tools/bitcalc-ctl.js');
+  const d = makeCalc(32, bad);
+  d.exprInp.focus();
+  d.modeBtns[1].onclick();
+  d.input('3.5*1.2');
+  d.flushRaf();
+  d.blur();
+  d.ctl.toggleBit(0);
+  assert.equal(d.conn.value, 5n, '前置：变异体上位格照样把值改成 5');
+  d.exprInp.focus();
+  d.blur();
+  assert.equal(d.conn.value, 4n, '变异体：失焦重算把框里的旧算式结算回去，5 被盖成 4');
+});
+
+test('对照：DEC 模式点位格之后在框里改一个字再失焦，失焦重算照旧结算框里的新算式', () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  c.modeBtns[1].onclick();                       // → DEC
+  c.input('3.5*1.2');
+  c.flushRaf();
+  c.blur();
+  c.ctl.toggleBit(0);                            // 4 → 5，框里还是 3.5*1.2
+  c.exprInp.focus();
+  c.input('3.5*1.2+7');                          // 改一个字：input 清标记；DEC 走 rAF 合帧，这一拍先不放
+  assert.equal(c.conn.value, 5n, '前置：还在排队，值没变');
+  c.blur();                                      // 失焦重算同步跑：11.2 落进寄存器是 11
+  assert.deepEqual([c.conn.value, c.exprInp.value], [11n, '3.5*1.2+7'], '结算的是框里的新算式');
+  c.flushRaf();
+  assert.equal(c.conn.value, 11n, '排着的那一拍补跑也是 11');
+});
+
+test('接线·DEC 模式：点位格之后用点按键盘、历史回填往框里放了算不了的东西，切回 HEX 照旧把原文留着', async () => {
+  // 点按键盘与历史回填不走 input 事件，但和敲键一样是把用户的意思放进框里：标记一样清掉
+  const typed = (build) => {
+    const c = makeCalc(32, build);
+    c.modeBtns[1].onclick();                     // → DEC
+    c.ctl.toggleBit(0);                          // 点第 0 位：0 → 1
+    ['7', '+'].forEach(c.tap);                   // 点按键盘：框 07+，算不了，值是 7
+    c.modeBtns[0].onclick();                     // → HEX
+    return [c.conn.value, c.exprInp.value];
+  };
+  const picked = (build) => {
+    const c = makeCalc(32, build);
+    c.modeBtns[1].onclick();                     // → DEC
+    c.ctl.toggleBit(0);                          // 点第 0 位：0 → 1
+    c.ctl.onHistPick({ expr: '0x1F<<2' });       // DEC 求值器不认 <<：原文留着，值不动
+    c.modeBtns[0].onclick();                     // → HEX
+    return [c.conn.value, c.exprInp.value];
+  };
+  assert.deepEqual(typed(createBitCalc), [7n, '07+'], '点按键盘之后：算不了的原文照旧留着');
+  assert.deepEqual(picked(createBitCalc), [1n, '0x1F<<2'], '历史回填之后：回填的原文照旧留着');
+  // 变异对照：点按键盘不清标记的话，切换就丢掉原文去守位格改出来的值
+  const needle = "    ctx.exprStale = false;\n    if (k === 'CE') {";
+  assert.ok(CTL.includes(needle), '源码里点按键盘一进来就清标记');
+  const { createBitCalc: bad } = await loadSource(CTL.replace(needle, "    if (k === 'CE') {"), 'tools/bitcalc-ctl.js');
+  assert.deepEqual(typed(bad), [7n, '0x00000007'], '变异体：框里的 07+ 被换成值的写法');
+});
+
+test('对照（变异）：去掉「值被框外入口改过就不结算框」——改出来的值全被框里的旧算式盖回 4', async () => {
+  assert.ok(CTL.includes(STALE_JUDGE), '源码里有这一判');
+  // 变异体：只留「框里就是当前值的写法」那一半，标记置了也没人读
+  const { createBitCalc: bad } = await loadSource(CTL.replace(STALE_JUDGE,
+    'const keepValue = exprEl.value.trim() === shownIn(prev, st().value);'), 'tools/bitcalc-ctl.js');
+  const acts = [
+    ['位格', (c) => c.ctl.toggleBit(0), 5n],
+    ['运算条', (c) => c.ctl.runOp('or', '1', ''), 5n],
+    ['进制框', (c) => c.ctl.onRadixInput(16, '2a'), 0x2an],
+    ['Clear', (c) => c.ctl.clear(), 0n],
+    ['Swap', (c) => c.ctl.swap(), 0x04000000n],
+  ];
+  for (const [name, act, want] of acts) {
+    assert.deepEqual(decChangeThenHex(bad, act), [want, 4n, '0x00000004'], name + '：框里的 3.5*1.2 结算成 4，把改出来的值盖回去');
+  }
+  // 位宽截短：变异体上框里的 18446744073709551615 过了浮点再截到 32 位，成了 0
+  const m = makeCalc(64, bad);
+  m.ctl.setValue(0xFFFFFFFFFFFFFFFFn);
+  m.modeBtns[1].onclick();
+  m.ctl.setBits(32);
+  m.modeBtns[0].onclick();
+  assert.deepEqual([m.conn.value, m.exprInp.value], [0n, '0x00000000'], '位宽：截短后的 0xFFFFFFFF 被盖成 0');
+});
+
+test('对照：HEX 模式点位格框跟着回写，之后框里敲算式再切到 DEC 照旧结算——「听值的」不掺和 HEX', () => {
+  const c = makeCalc();
+  c.exprInp.focus();
+  seq(c, ['(', '1', 'F', '<', '2', ')']);        // 0x7C；框里是算式
+  c.blur();
+  c.ctl.toggleBit(0);                            // 0x7C → 0x7D
+  assert.deepEqual([c.conn.value, c.exprInp.value], [0x7dn, '0x0000007D'], 'HEX 模式：值改了，框跟着回写成值的写法');
+  c.exprInp.focus();
+  seq(c, ['|', '2']);                            // 框：0x0000007D|0x00000002 = 0x7F
+  c.blur();
+  c.modeBtns[1].onclick();                       // → DEC
+  assert.deepEqual([c.conn.value, c.exprInp.value], [0x7fn, '127'], '框里的算式照旧结算');
 });
 
 test('关标签时卸载 React 根：登记的钩子真的去 unmount（行为，不看源码长什么样）', () => {

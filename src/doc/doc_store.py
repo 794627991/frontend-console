@@ -27,7 +27,10 @@ from .doc_anchor import kind_of_path, EXT_KIND, KIND_MD, KIND_TEXT
 
 # ---------- 限制 ----------
 WAIT_OPEN = 30.0        # 打开文档：等前端回传大纲
-WAIT_SHOW = 15.0        # 定位并高亮
+# 定位并高亮。与 WAIT_OPEN 同口径：文件在面板外被改过时，定位请求带版本号、面板对不上
+# 就先重载再定位，重载要等轮询落地，大文档可能要二十来秒——这两个值要留得住它，
+# 调短了调用方会先拿到「面板没有响应」，而面板其实随后就高亮了
+WAIT_SHOW = 30.0
 MAX_INDEX_DOCS = 16     # 索引缓存的文档数
 MAX_UNITS_BYTES = 8 * 1024 * 1024   # 分页文本总量上限
 MAX_FILE_BYTES = 100 * 1024 * 1024  # 单个文件上限（6.4.2 第 5 步）

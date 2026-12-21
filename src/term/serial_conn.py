@@ -9,8 +9,8 @@ class SerialPort(BaseConnection):
     """物理串口连接。IO 层用 pyserial。"""
     kind = "serial"
 
-    def __init__(self, port, baud, port_id):
-        super().__init__(port_id)
+    def __init__(self, port, baud, port_id, gen=None):
+        super().__init__(port_id, gen)
         self.port = port
         self.baud = baud
         self.ser = None

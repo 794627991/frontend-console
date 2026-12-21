@@ -135,7 +135,8 @@ export function tsConvert(text, now) {
   } catch (_) { return { rows: [] }; }
   const d = new Date(ms);
   if (isNaN(d)) return { err: '超出时间范围' };
-  const utc = d.toISOString().replace('T', ' ').replace('.000Z', '');
+  // 四行都到秒为止：输入的毫秒时间戳带非零毫秒时，toISOString() 的尾巴是「.123Z」
+  const utc = d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
   return { rows: [
     ['本地', fmtDate(d)], ['UTC', utc], ['相对', relTime(d, now)],
     ['HEX', '0x' + Math.floor(ms / 1000).toString(16).toUpperCase()],
@@ -165,6 +166,11 @@ function makeCtx(opt) {
     doc, doFetch, signal: opt.signal, exprEl: null,
     state: { bits: 32, value: 0n, kpMode: 'hex', res: '', resErr: false, hist: [], sheet: 'ts' },
     subs: new Set(),
+    // 框里的文本不再代表寄存器的值：DEC 模式下值被位格 / 运算条 / 进制框这类不经框的入口改过，框没跟着
+    // 回写。读它的两处：切模式（setMode，不拿它结算）与 DEC 模式失焦重算（onBlur，不拿它求值）；框被写回
+    // 值的写法、用户回到框里输入、切完模式，都清掉。
+    // 不进 state：它不参与重画
+    exprStale: false,
   };
   ctx.emit = (patch) => {
     ctx.state = Object.assign({}, ctx.state, patch);
@@ -179,7 +185,7 @@ function makeCtx(opt) {
   ctx.fmt = (v, radix) => fmtValue(v, ctx.state.bits, radix);
   ctx.isExprActive = () => !!ctx.exprEl && doc.activeElement === ctx.exprEl;
   // 表达式框 ↔ 位格 双向同步：HEX 模式下真值改了回写 0x 形态；正在编辑算式（含运算符）时不打断，除非 force。
-  // DEC 科学模式框里是算式，一律不回写
+  // DEC 科学模式框里是算式，一律不回写。回写成功 = 框与值重新对上
   ctx.syncExprFromValue = (force) => {
     const el = ctx.exprEl, state = ctx.state;
     if (!el || state.kpMode === 'dec') return;
@@ -187,6 +193,7 @@ function makeCtx(opt) {
     let text;
     try { text = '0x' + ctx.fmt(state.value, 16); } catch (_) { return; }
     if (el.value !== text) el.value = text;
+    ctx.exprStale = false;
   };
   return ctx;
 }
@@ -195,28 +202,31 @@ function makeCtx(opt) {
 function wireValueOps(ctx) {
   const { emit, syncExprFromValue, MASK } = ctx;
   const render = () => { emit({}); syncExprFromValue(); };
-  const setValue = (v) => { emit({ value: v & MASK() }); syncExprFromValue(); };
+  // 这一组入口都不经表达式框改值。DEC 模式的框是算式、不回写，值改了之后框里的文本就不再代表寄存器的值，
+  // 记一笔（exprStale），切模式时不拿它结算；HEX 模式框跟着回写，没有这件事
+  const valueChanged = () => { if (ctx.state.kpMode === 'dec') ctx.exprStale = true; syncExprFromValue(); };
+  const setValue = (v) => { emit({ value: v & MASK() }); valueChanged(); };
   const setRes = (text, err) => emit({ res: text, resErr: !!err });
-  const setBits = (bits) => { emit({ bits: +bits, value: ctx.state.value & maskOf(+bits) }); syncExprFromValue(); };
+  const setBits = (bits) => { emit({ bits: +bits, value: ctx.state.value & maskOf(+bits) }); valueChanged(); };
   const toggleBit = (idx) => {
     emit({ value: (ctx.state.value ^ (1n << BigInt(idx))) & MASK() });
-    syncExprFromValue();
+    valueChanged();
   };
-  const swap = () => { emit({ value: swapBytes(ctx.state.value, ctx.state.bits) }); syncExprFromValue(); };
-  const clear = () => { emit({ value: 0n }); syncExprFromValue(); };
+  const swap = () => { emit({ value: swapBytes(ctx.state.value, ctx.state.bits) }); valueChanged(); };
+  const clear = () => { emit({ value: 0n }); valueChanged(); };
   const runOp = (op, op2raw, shiftRaw) => {
     if (!ONES.has(op)) return;
     const r = applyOp(op, ctx.state.value, ctx.state.bits, ctx.state.kpMode === 'hex',
       String(op2raw || '').trim().toLowerCase(), String(shiftRaw || '').trim());
     if (r.err) { emit({ res: r.err, resErr: true }); return; }
     emit({ value: r.value, res: '', resErr: false });
-    syncExprFromValue();
+    valueChanged();
   };
   const onRadixInput = (radix, raw) => {
     const v = parseRadixInput(raw, radix);
     if (v === null) return;
     emit({ value: v & MASK() });
-    syncExprFromValue();
+    valueChanged();
   };
   const onRadixBlur = () => render();
   return { render, setValue, setRes, setBits, toggleBit, swap, clear, runOp, onRadixInput, onRadixBlur };
@@ -362,7 +372,7 @@ function wireInteract(ctx, ex) {
     const exprEl = ctx.exprEl;
     if (!exprEl) return;
     if (composing(e)) return;
-    // 旧实现是单独的 keydown 监听：回车提交不挑模式、修饰键也不拦
+    // 回车提交排在修饰键放行之前：两种键盘模式都提交，带 Ctrl / Alt 的回车一样提交
     if (e.key === 'Enter') { e.preventDefault(); doEval(); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const bits = st().bits;
@@ -385,13 +395,17 @@ function wireInteract(ctx, ex) {
   };
   const onInput = (e) => {
     if (composing(e)) return;
+    // 用户回到框里输入了：之后切模式照旧结算框
+    ctx.exprStale = false;
     if (st().kpMode === 'hex') { hexAfterInput(); return; }
     liveQueue();
   };
   const onBlur = () => {
     const exprEl = ctx.exprEl;
     if (!exprEl) return;
-    if (st().kpMode !== 'hex') { liveEval(); return; }
+    // 框里是过期的旧文本（值被位格那一侧改过，用户还没往框里放东西）：失焦重算也听值的，跳过这一拍
+    // （用户拍板「听值的」，同 setMode）。标记不清：之后切模式照旧听值的；用户一旦在框里输入，input 会清
+    if (st().kpMode !== 'hex') { if (!ctx.exprStale) liveEval(); return; }
     const text = exprEl.value;
     if (text.trim()) {
       try { _bcEvalExpr(text, st().bits, 16); }
@@ -402,30 +416,38 @@ function wireInteract(ctx, ex) {
     }
     syncExprFromValue(true);
   };
+  // 切模式是同一个值的另一种显示，寄存器的值不动。下面两种情况框里没有要结算的算式，不从框里回读：
+  // 框里就是当前值的写法（切过来时写的、或回写进去的）——64 位的值写成十进制再读回来要过浮点，
+  // 超过 2^53 就不再是原来的数；值被位格 / 运算条 / 进制框改过而框还没跟上（exprStale）——听值的
+  // （用户拍板「听值的」）：框里过期的旧文本没有结算权，哪怕里面是敲了一半的算式。
+  // 其余（框里是别的算式、还没结算的）才结算；算不了的保留值、不从框里回读，框由下面 HEX 模式的回写换成值的写法
   const setMode = (next) => {
     const exprEl = ctx.exprEl;
     if (!exprEl || next === st().kpMode) return;
     if (next !== 'dec' && next !== 'hex') return;
     const prev = st().kpMode;
+    const shownIn = (mode, v) => (mode === 'dec' ? String(v) : '0x' + ctx.fmt(v, 16));
+    const keepValue = ctx.exprStale || exprEl.value.trim() === shownIn(prev, st().value);
     let ok = true;
     let nv = st().value;
-    if (prev === 'dec') {
+    if (!keepValue && prev === 'dec') {
       try {
         const f = _bcEvalExprF(exprEl.value.trim());
         if (!isFinite(f)) ok = false;
         else nv = _bcToReg(f, st().bits);
       } catch (_) { ok = false; }
-    } else {
+    } else if (!keepValue) {
       try { nv = _bcEvalExpr(exprEl.value.trim(), st().bits, 16) & ctx.MASK(); }
       catch (_) { ok = false; }
     }
     if (ok) nv = nv & ctx.MASK();
     emit({ kpMode: next, value: ok ? nv : st().value, res: '', resErr: false });
     if (ok) {
-      exprEl.value = next === 'dec' ? String(st().value) : '0x' + ctx.fmt(st().value, 16);
+      exprEl.value = shownIn(next, st().value);
       const end = exprEl.value.length;
       exprEl.setSelectionRange(end, end);
     }
+    ctx.exprStale = false;
     syncExprFromValue();
   };
   return { doEval, clearHist, setSheet, onKeydown, onInput, onBlur, setMode };
@@ -440,6 +462,8 @@ function wireTap(ctx, ex, doEval) {
     const exprEl = ctx.exprEl;
     if (!exprEl) return;
     exprEl.focus();
+    // 点按键盘也是往框里输入：从这里起框里的文本代表用户的意思，不再是过期的旧文本
+    ctx.exprStale = false;
     if (k === 'CE') {
       exprEl.value = ''; emit({ res: '', resErr: false });
       if (st().kpMode === 'hex') { emit({ value: 0n }); syncExprFromValue(); }
@@ -505,6 +529,7 @@ function wireHist(ctx, ex) {
     if (!exprEl || !item) return;
     exprEl.value = item.expr;
     exprEl.focus();
+    ctx.exprStale = false;                         // 回填进框的是用户挑的算式，不再是过期的旧文本
     if (st().kpMode === 'hex') {
       const norm = _bcHexNorm(exprEl.value, st().bits);
       if (norm !== exprEl.value) exprEl.value = norm;
