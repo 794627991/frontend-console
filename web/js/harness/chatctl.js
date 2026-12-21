@@ -518,20 +518,11 @@ import { guard } from '../core/guard.js';
     fetch('/api/harness/skill_zh/translate', {method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({items: need.map(s => ({name: s.name, desc: s.desc}))})})
-      .then(r => r.json()).then(j => {
-        if (!j.ok || !j.map) return;
-        _HG.skillZh = Object.assign({}, _HG.skillZh, j.map);
-        // 菜单若开着：热替换各项描述，不用关了重开（openPop 不带 kind 类
-        // 的话 .hg-pop.skill 永远查不到，热替换从未生效）
-        const pop = _hgWrap.querySelector('.hg-pop.skill');
-        if (pop) pop.querySelectorAll('[data-skill]').forEach(el => {
-          const s = (_HG.skills || []).find(x => x.name === el.dataset.skill);
-          if (!s) return;
-          const span = el.querySelector('span');
-          if (span) span.textContent = _skillDesc(s).slice(0, 60);
-        });
-        if (_HG.pop === 'slash') slashMenuUpdate();
-      }).catch(() => {});
+    .then(r => r.json()).then(j => {
+      if (!j.ok || !j.map) return;
+      // 整个换一份：技能弹层与斜杠菜单盯着界面状态里的说明重画
+      _HG.skillZh = Object.assign({}, _HG.skillZh, j.map);
+    }).catch(() => {});
   }
   function slashMenuUpdate() {
     const mm = _hgInput.value.match(/^\/([a-z0-9_-]*)$/i);
@@ -539,24 +530,13 @@ import { guard } from '../core/guard.js';
     const kw = mm[1].toLowerCase();
     const built = HG_SLASH.filter(x => x[0].slice(1).startsWith(kw))
       .map(x => ({ slash: x[0].slice(1), desc: x[1] }));
+    // 技能项右边那句说明（中文说明可能后到）由弹层现算，这里只带技能名和原始说明
     const sk = (_HG.skills || []).filter(s => (s.name || '').toLowerCase().startsWith(kw))
-      .map(s => ({ skill: s.name, desc: _skillDesc(s).slice(0, 70) }));
+      .map(s => ({ skill: s.name, desc: s.desc || '' }));
     const list = built.concat(sk);
     if (!list.length) { if (_HG.pop === 'slash') closePop(); return; }
-    _HG.slashList = list; _HG.slashSel = 0;
-    const html = '<div class="hg-pop-list">' + list.map((x, i) =>
-      `<div class="hg-pop-item${i === 0 ? ' on' : ''}" data-i="${i}"><b>/${esc(x.slash || x.skill)}</b><span>${esc(x.desc || '')}</span></div>`).join('') +
-      '</div><div class="hg-pop-foot">ⓘ 输入内容以搜索命令、技能</div>';
-    const p = openPop('slash', _hgInput, html);
-    // openPop 的 left/bottom 按 card-wrap 坐标系算，而挂载点 .hg-input-stack
-    // 自身是定位元素——照搬会错位（菜单飘进消息区）。这里按 stack 原位
-    // 重定位：与 textarea 同宽、贴其上缘 6px（参考 CLI 的命令面板位置）
-    if (p) {
-      p.style.left = '0';
-      p.style.right = '0';
-      p.style.width = 'auto';
-      p.style.bottom = 'calc(100% + 6px)';
-    }
+    _HG.slash = { list, sel: 0 };
+    openPop('slash', _hgInput);
     // 技能懒加载：首次敲 / 后台拉一次，到了重弹把技能补进菜单
     if (!_HG.skills) {
       _HG.skills = [];
@@ -568,28 +548,22 @@ import { guard } from '../core/guard.js';
       }).catch(() => {});
     }
   }
-  function slashHighlight() {
-    const p = _hgWrap.querySelector('.hg-pop.slash');
-    if (!p) return;
-    const items = p.querySelectorAll('.hg-pop-item');
-    items.forEach((el, i) => el.classList.toggle('on', i === _HG.slashSel));
-    const cur = items[_HG.slashSel];
-    if (cur) cur.scrollIntoView({ block: 'nearest' });
-  }
   function handleSlashKey(e) {
-    if (_HG.pop !== 'slash') return false;
-    const list = _HG.slashList || [];
+    if (_HG.pop !== 'slash' || !_HG.slash) return false;
+    const s = _HG.slash;
+    const list = s.list || [];
     if (!list.length) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const n = list.length;
-      _HG.slashSel = e.key === 'ArrowDown' ? (_HG.slashSel + 1) % n : (_HG.slashSel - 1 + n) % n;
-      slashHighlight();
+      const sel = e.key === 'ArrowDown' ? (s.sel + 1) % n : (s.sel - 1 + n) % n;
+      // 选中项是界面状态里的字段：换个值也是整个换一份，弹层按它重画并把选中的那一项滚到看得见
+      _HG.slash = { ...s, sel };
       return true;
     }
     if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
       e.preventDefault();
-      slashPick(list[_HG.slashSel >= 0 ? _HG.slashSel : 0]);
+      slashPick(list[s.sel >= 0 ? s.sel : 0]);
       return true;
     }
     if (e.key === 'Escape') { e.preventDefault(); closePop(); return true; }

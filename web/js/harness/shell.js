@@ -71,6 +71,8 @@ function _harnessClose(portId) {
   _HG.agentModelsInvalid = null;
   _HG.dyn = null; _HG.todos = null; _HG.agents = null;   // 面板派生态随 tab 销毁
   _HG.skills = null; _HG.models = null;   // 技能/模型映射下次进 tab 重新拉
+  _HG.pop = null; _HG.popAnchor = null; _HG.slash = null;   // 开着的弹层与斜杠菜单随面板走：锚点是旧面板的节点，不带去下一场
+  _HG.mention = null; _HG.overlay = null; _HG.cwdHist = []; _HG.mcpInfo = null; _HG.mcpSheet = 'tools';   // @ 下拉、输入框衬底、目录下拉、MCP 弹层的数据同理
   // 分屏窗格档随 tab 销毁全清（_subReset 全局函数）：关 tab 直接销毁时
   // _sub.tabs/dynEl 不清则残留游离 DOM，重开 tab 若无历史会话自动 switchTo
   // （全新用户/列表拉取失败）就没有自愈入口，胶囊点击会被 stale 档案短路

@@ -10,6 +10,15 @@ import assert from 'node:assert/strict';
 import { web } from './helpers/load-web.mjs';
 import { cut, el, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
 
+// 下拉是组件按界面状态画的（pop/mention.jsx）；这里断言「状态长什么样」——用视图模型照组件的画法拼成串
+const { mentionItems } = await web('harness/composer/model.js');
+const dropHtml = (m) => {
+  if (!m) return '';
+  const rows = mentionItems(m);
+  if (!rows.length) return m.files === null ? '搜索文件…' : '';
+  return rows.filter((r) => !r.head).map((r) => '<b>' + esc(r.name) + '</b>').join('');
+};
+
 const { guard } = await web('core/guard.js');
 const CHAT = readWeb('harness/chatctl.js');
 const INPUT = readWeb('harness/input-fx.js');
@@ -126,7 +135,7 @@ test('建会话：上次的项目目录没了——清记录、重试一次；�
 // ==================== @ 下拉 ====================
 
 function mentionRig(src, value, team) {
-  const heads = ['  function closeMention() {', '  function updateMention(team) {', '  function renderMention(loading) {',
+  const heads = ['  function closeMention() {', '  function updateMention(team) {', '  function renderMention() {',
     '  function handleMentionKey(e) {', '  function selectMention(it) {'];
   const fns = heads.map((h) => cut(src, h, '\n  }\n')).join('\n');
   const fx = fakeFetch();
@@ -154,10 +163,10 @@ test('@ 下拉：同一个 @ 上连着敲——先发的后到，下拉与回车
   r.type('@ab');
   assert.deepEqual(r.files().map((q) => decodeURIComponent(q.url.split('q=')[1])), ['a', 'ab']);
   await r.fx.reply(1, { ok: true, files: [file('ab.js')] });
-  assert.match(r.pop.innerHTML, /<b>ab\.js<\/b>/);
+  assert.match(dropHtml(r.hg.mention), /<b>ab\.js<\/b>/);
   await r.fx.reply(0, { ok: true, files: [file('a.js'), file('ab.js')] });   // 「a」那一趟迟到了
-  assert.match(r.pop.innerHTML, /<b>ab\.js<\/b>/);
-  assert.doesNotMatch(r.pop.innerHTML, /<b>a\.js<\/b>/, '旧查询的结果不许盖回来');
+  assert.match(dropHtml(r.hg.mention), /<b>ab\.js<\/b>/);
+  assert.doesNotMatch(dropHtml(r.hg.mention), /<b>a\.js<\/b>/, '旧查询的结果不许盖回来');
   assert.equal(r.enter(), true);
   assert.equal(r.input.value, 'D:/w/ab.js ', '回车插进去的是后发那一趟的路径');
 });
@@ -168,14 +177,14 @@ test('@ 下拉：@ 挪了位、或者下拉已经关了——旧的那趟回来�
   moved.type('xx @a');
   await moved.fx.reply(1, { ok: true, files: [file('new.js')] });
   await moved.fx.reply(0, { ok: true, files: [file('old.js')] });
-  assert.match(moved.pop.innerHTML, /<b>new\.js<\/b>/);
-  assert.doesNotMatch(moved.pop.innerHTML, /old\.js/);
+  assert.match(dropHtml(moved.hg.mention), /<b>new\.js<\/b>/);
+  assert.doesNotMatch(dropHtml(moved.hg.mention), /old\.js/);
   const shut = mentionRig(INPUT, '@a', null);
   shut.type('@a');
   shut.closeMention();
-  assert.equal(shut.pop.style.display, 'none');
+  assert.equal(shut.hg.mention, null);
   await shut.fx.reply(0, { ok: true, files: [file('a.js')] });
-  assert.equal(shut.pop.style.display, 'none', '下拉关了：迟到的结果不把它重新打开');
+  assert.equal(shut.hg.mention, null, '下拉关了：迟到的结果不把它重新打开');
   assert.equal(shut.hg.mention, null);
 });
 
@@ -189,11 +198,11 @@ test('@ 下拉：岗位那一组同样认这一趟——先发的后到不多出
   r.rosters[1](posts);
   await tick(); await tick();
   await r.fx.reply(1, { ok: true, files: [] });
-  assert.match(r.pop.innerHTML, /@审核/);
-  assert.doesNotMatch(r.pop.innerHTML, /@审视/, '「审核」对不上「审视」');
+  assert.match(dropHtml(r.hg.mention), /@审核/);
+  assert.doesNotMatch(dropHtml(r.hg.mention), /@审视/, '「审核」对不上「审视」');
   r.rosters[0](posts);                               // 「审」那一趟迟到了：它本来能对上两个
   await tick(); await tick();
-  assert.doesNotMatch(r.pop.innerHTML, /@审视/, '旧查询的岗位不许盖回来');
+  assert.doesNotMatch(dropHtml(r.hg.mention), /@审视/, '旧查询的岗位不许盖回来');
 });
 
 // ==================== 附件还在上传时发送 ====================
@@ -360,16 +369,18 @@ function skillRig(src) {
   const fns = ['function _skFetch(url, opts) {', 'function skOpenDetail(key) {', 'function skShowHome() {',
     'function skOpenLocal(name) {', 'function skBodyZhAuto() {'].map((h) => cut(src, h, '\n}\n')).join('\n');
   const body = el('div'), search = Object.assign(el('input'), { blur() {} });
-  const SK = { view: 'home', det: null, detZh: false, homeScroll: 0,
+  const SK = { det: null, homeScroll: 0,
     root: { querySelector: (sel) => ({ '#skBody': body, '#skSearch': search })[sel] } };
+  // 详情视图 / 详情数据 / 失败占位都在界面状态仓库：替身按真值收下，断言读它
+  const ui = { view: 'home', det: null, detErr: null, detWait: null, detZh: false };
+  const SK_UI = { get: () => ui, set(patch) { Object.assign(ui, typeof patch === 'function' ? patch(ui) : patch); } };
   const painted = [];
   const api = run(decl(src, /^const _skDetReq = guard\(\);.*$/m) + '\n' + fns, {
-    guard, SK, fetch: fx.fetch, _skEsc: (s) => String(s),
-    skRenderDetail: () => { painted.push('detail:' + (SK.det ? SK.det.key : '')); body.innerHTML = 'DETAIL ' + (SK.det ? SK.det.key : ''); },
-    skRenderHome: () => { painted.push('home'); body.innerHTML = 'HOME'; },
+    guard, SK, SK_UI, _skAc: null, fetch: fx.fetch,
+    skRenderDetail: () => { painted.push('detail:' + (SK.det ? SK.det.key : '')); if (SK.det) ui.det = Object.assign({}, SK.det); },
     skInstZhPatch: () => {},
   }, 'return { skOpenDetail, skShowHome, skOpenLocal };');
-  return { ...api, fx, body, SK, painted,
+  return { ...api, fx, body, SK, ui, painted,
     // 后台翻译与详情走同一个请求队列：按地址认请求，别用固定下标
     at: (prefix, nth = 0) => fx.queue.map((q, i) => (q.url.startsWith(prefix) ? i : -1)).filter((i) => i >= 0)[nth],
     detail: (key, md) => ({ ok: true, detail: { key, md: md || '正文', name: key } }),
@@ -382,9 +393,9 @@ test('技能详情：连点两个技能——先发的后到，界面上留的�
   r.skOpenDetail('o/r/a');
   r.skOpenDetail('o/r/b');
   await r.fx.reply(r.at(D, 1), r.detail('o/r/b', '乙的正文'));
-  assert.equal(r.body.innerHTML, 'DETAIL o/r/b');
+  assert.equal(r.ui.det.key, 'o/r/b');
   await r.fx.reply(r.at(D, 0), r.detail('o/r/a', '甲的正文'));   // 先点的那个迟到了
-  assert.equal(r.body.innerHTML, 'DETAIL o/r/b', '没被换成先点的那个');
+  assert.equal(r.ui.det.key, 'o/r/b', '没被换成先点的那个');
   assert.equal(r.SK.det.key, 'o/r/b');
   assert.deepEqual(r.painted, ['detail:o/r/b']);
 });
@@ -393,14 +404,15 @@ test('技能详情：等详情的这会儿回了首页——失败的不把首�
   const fail = skillRig(SKILLS);
   fail.skOpenDetail('o/r/a');
   fail.skShowHome();
-  assert.equal(fail.body.innerHTML, 'HOME');
+  assert.equal(fail.ui.view, 'home');
   await fail.fx.reply(fail.at('/api/skills/detail'), { ok: false, err: '网络请求失败' });
-  assert.equal(fail.body.innerHTML, 'HOME', '首页没被盖掉');
+  assert.equal(fail.ui.view, 'home', '首页没被盖掉');
+  assert.equal(fail.ui.detErr, null, '失败占位也没写进来');
   const ok = skillRig(SKILLS);
   ok.skOpenDetail('o/r/a');
   ok.skShowHome();
   await ok.fx.reply(ok.at('/api/skills/detail'), ok.detail('o/r/a'));
-  assert.equal(ok.body.innerHTML, 'HOME');
+  assert.equal(ok.ui.view, 'home');
   assert.equal(ok.translates().length, 0, '人已经回了首页：不去给它后台翻译');
   assert.equal(ok.SK.det, null);
 });
@@ -412,14 +424,21 @@ test('技能详情：本地已安装的技能同一个毛病——连点两个�
   two.skOpenLocal('甲');
   two.skOpenLocal('乙');
   await two.fx.reply(two.at(L, 1), local('乙'));
-  assert.equal(two.body.innerHTML, 'DETAIL local:乙');
+  assert.equal(two.ui.det.key, 'local:乙');
   await two.fx.reply(two.at(L, 0), local('甲'));
-  assert.equal(two.body.innerHTML, 'DETAIL local:乙', '没被换成先点的那个');
+  assert.equal(two.ui.det.key, 'local:乙', '没被换成先点的那个');
   const home = skillRig(SKILLS);
+  home.body.scrollTop = 240;
   home.skOpenLocal('丙');
   home.skShowHome();
+  // 回首页时把点进前的位置交进界面状态（列表挂出来之后由首页组件恢复）；每次回首页换一个新的，位置没变也重做
+  assert.equal(home.ui.homeAt.top, 240, '带着点进详情前的滚动位置');
+  const homeAt = home.ui.homeAt;
+  home.skShowHome();
+  assert.notEqual(home.ui.homeAt, homeAt, '位置没变也换新对象');
   await home.fx.reply(home.at(L), { ok: false, err: '读取失败' });
-  assert.equal(home.body.innerHTML, 'HOME', '首页没被盖掉');
+  assert.equal(home.ui.view, 'home', '首页没被盖掉');
+  assert.equal(home.ui.detErr, null, '失败占位也没写进来');
 });
 
 test('技能详情：装完之后刷新当前这一篇——照常重新拉、重新画', async () => {
@@ -429,7 +448,7 @@ test('技能详情：装完之后刷新当前这一篇——照常重新拉、�
   await r.fx.reply(r.at(D, 0), r.detail('o/r/a', '旧的正文'));
   r.skOpenDetail('o/r/a');
   await r.fx.reply(r.at(D, 1), r.detail('o/r/a', '新的正文'));
-  assert.equal(r.body.innerHTML, 'DETAIL o/r/a');
+  assert.equal(r.ui.det.key, 'o/r/a');
   assert.deepEqual(r.painted, ['detail:o/r/a', 'detail:o/r/a']);
 });
 
@@ -485,10 +504,10 @@ test('对照（变异）：@ 下拉的岗位一路不认凭据——旧查询的
   r.rosters[1](posts);
   await tick(); await tick();
   await r.fx.reply(1, { ok: true, files: [] });
-  assert.doesNotMatch(r.pop.innerHTML, /@审视/);
+  assert.doesNotMatch(dropHtml(r.hg.mention), /@审视/);
   r.rosters[0](posts);
   await tick(); await tick();
-  assert.match(r.pop.innerHTML, /@审视/, '变异体：「审核」对不上的岗位冒了出来');
+  assert.match(dropHtml(r.hg.mention), /@审视/, '变异体：「审核」对不上的岗位冒了出来');
 });
 
 test('对照（变异）：发送不等附件——图还在读盘，消息就发出去了，没带上它', async () => {
@@ -527,7 +546,7 @@ test('对照（变异）：远程详情不认凭据——后点的被先点的�
   r.skOpenDetail('o/r/b');
   await r.fx.reply(r.at(D, 1), r.detail('o/r/b'));
   await r.fx.reply(r.at(D, 0), r.detail('o/r/a'));
-  assert.equal(r.body.innerHTML, 'DETAIL o/r/a', '变异体：留的是先点的那个');
+  assert.equal(r.ui.det.key, 'o/r/a', '变异体：留的是先点的那个');
 });
 
 test('对照（变异）：本地详情不认凭据——后点的被先点的盖掉', async () => {
@@ -538,7 +557,7 @@ test('对照（变异）：本地详情不认凭据——后点的被先点的�
   r.skOpenLocal('乙');
   await r.fx.reply(r.at(L, 1), local('乙'));
   await r.fx.reply(r.at(L, 0), local('甲'));
-  assert.equal(r.body.innerHTML, 'DETAIL local:甲', '变异体：留的是先点的那个');
+  assert.equal(r.ui.det.key, 'local:甲', '变异体：留的是先点的那个');
 });
 
 test('对照（变异）：回首页不作废——迟到的失败把首页盖成「详情拉取失败」', async () => {
@@ -546,5 +565,15 @@ test('对照（变异）：回首页不作废——迟到的失败把首页盖�
   r.skOpenDetail('o/r/a');
   r.skShowHome();
   await r.fx.reply(r.at('/api/skills/detail'), { ok: false, err: '网络请求失败' });
-  assert.match(r.body.innerHTML, /详情拉取失败/, '变异体：首页没了');
+  assert.equal(r.ui.view, 'detail', '变异体：迟到的失败把首页换成了详情视图');
+  assert.equal(r.ui.detErr, '详情拉取失败', '变异体：失败占位写了进来');
+});
+
+test('对照（变异）：回首页不带滚动位置——首页组件无从恢复', () => {
+  const HOME_AT = ', homeAt: { top: SK.homeScroll || 0 }';
+  const r = skillRig(mutant(SKILLS, HOME_AT, ''));
+  r.body.scrollTop = 240;
+  r.skOpenLocal('丙');
+  r.skShowHome();
+  assert.equal(r.ui.homeAt, undefined, '变异体：界面状态里没有滚动位置');
 });

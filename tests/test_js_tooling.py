@@ -639,6 +639,14 @@ NODE_TEST_FILES = [
     # 技能面板的技能库弹层（harness/skills.js）：定时续跑与在途结果认「弹层还开着没」——开着照常续跑、
     # 关了不再往下跑、关了再开或标签页关了之后不写、在途的「已安装」回来不补译；带变异对照
     "tests/js/skills-close.test.mjs",
+    # 技能仓库面板的 React 化（harness/skills/ 的 model.js 与各组件）：视图模型纯函数（首字母色块、
+    # 状态条灯色、卡片角标、话题过滤、详情装配、离线包预览）与组件渲染出来的样子（data-sk-* 与
+    # 类名、markdown 渲染出口上屏、空态与失败占位）；带变异对照
+    "tests/js/skills-react.test.mjs",
+    # 输入卡的弹层（harness/pop/ 与 composer/overlay.jsx）：视图模型（模型菜单、编队规则、容量卡数字、
+    # @ 下拉与输入框衬底的切分）、各弹层与两个模态按界面状态画出来的样子、弹层贴锚点的位置、
+    # 打开 / 关闭与点选入口、斜杠菜单的按键；纯函数与切出来的真函数都做变异对照
+    "tests/js/pop-layer.test.mjs",
     # 标签栏右上的「全部标签」按钮（core/tabs.js 的 checkOverflow）：两种模式下有标签就显示、数字是
     # 打开的标签数、数字没变不重写内容；它和旁边两个按钮的尺寸同出一条规则（读真实的样式表）
     "tests/js/tab-overflow.test.mjs",

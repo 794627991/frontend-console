@@ -220,16 +220,20 @@ function skillsRig(src) {
   const head = src.includes('const _skReq = guard();') ? cut(src, 'const _skReq = guard();', '\n') + '\n' : '';
   const fn = cut(src, 'function skLoadHome() {', '\n}\n');
   const fx = fakeFetch();
-  const SK = { tab: 'trending', q: '', view: 'home', rows: null, loading: false };
+  const SK = { q: '' };
+  // loading / tab 在界面状态仓库：替身按真值收下、断言读它；榜单真身还在 SK.rows（快照口
+  // skRenderHome 是替身，断言不经过它）
+  const state = { tab: 'trending', loading: false };
+  const SK_UI = { get: () => state, set(patch) { Object.assign(state, typeof patch === 'function' ? patch(state) : patch); } };
   const banners = [];
   // _skFetch 自己把响应 json 过、把异常兜成 { ok:false }：假的请求封装照这个口径
   const _skFetch = (url) => new Promise((resolve) => { fx.queue.push({ url, resolve }); });
   // 榜单属于哪一次打开（弹层的销毁信号，关面板即作废）；这里当成一直开着。续跑的定时器不执行
   // ——面板开着照常续跑、关了不续跑由 skills-close.test.mjs 守
-  const load = new Function('SK', '_skFetch', 'skRenderHome', 'skZhPatch', 'showBanner', 'guard', 'timeout',
+  const load = new Function('SK', 'SK_UI', '_skFetch', 'skRenderHome', 'skZhPatch', 'showBanner', 'guard', 'timeout',
     head + 'let _skAc = new AbortController();\nlet _skZhRounds = 0;\n' + fn + '\nreturn skLoadHome;')(
-    SK, _skFetch, () => {}, () => {}, (t) => banners.push(t), guard, () => 0);
-  return { load, SK, fx, banners };
+    SK, SK_UI, _skFetch, () => {}, () => {}, (t) => banners.push(t), guard, () => 0);
+  return { load, SK, state, fx, banners };
 }
 
 const SKILLS = 'js/harness/skills.js';
@@ -237,14 +241,14 @@ const SKILLS = 'js/harness/skills.js';
 test('技能榜单：外网慢的时候连点「趋势」「热门」，先发的趋势榜迟到不覆盖热门榜', async () => {
   const r = skillsRig(read(SKILLS));
   const slow = r.load();                           // 趋势（慢）
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const fast = r.load();                           // 热门（快）
   assert.match(r.fx.queue[0].url, /tab=trending/);
   assert.match(r.fx.queue[1].url, /tab=hot/);
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
   await fast;
   assert.equal(r.SK.rows[0].key, 'hot-1');
-  assert.equal(r.SK.loading, false);
+  assert.equal(r.state.loading, false);
   await r.fx.raw(0, { ok: true, rows: [{ key: 'trending-1' }] });
   await slow;
   assert.equal(r.SK.rows[0].key, 'hot-1', '趋势那趟迟到：榜单没被改回去');
@@ -253,7 +257,7 @@ test('技能榜单：外网慢的时候连点「趋势」「热门」，先发�
 test('技能榜单：先发那趟失败晚到，不把热门榜清成空榜、不弹「榜单拉取失败」', async () => {
   const r = skillsRig(read(SKILLS));
   const slow = r.load();
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const fast = r.load();
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
   await fast;
@@ -267,15 +271,15 @@ test('技能榜单：新的一趟还在途，旧的那趟失败先回来——�
   const r = skillsRig(read(SKILLS));
   r.SK.rows = [{ key: '上一批' }];
   const slow = r.load();
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const fast = r.load();
-  assert.equal(r.SK.loading, true);
+  assert.equal(r.state.loading, true);
   await r.fx.raw(0, { ok: false, err: '网络请求失败' });
   assert.equal(r.SK.rows[0].key, '上一批', '旧的那趟失败：榜单没被清空');
-  assert.equal(r.SK.loading, true, '旧的那趟失败：新的一趟还在途，「加载中」不摘');
+  assert.equal(r.state.loading, true, '旧的那趟失败：新的一趟还在途，「加载中」不摘');
   assert.equal(r.banners.length, 0, '旧的那趟失败：不弹提示');
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
-  assert.equal(r.SK.loading, false);
+  assert.equal(r.state.loading, false);
   assert.equal(r.SK.rows[0].key, 'hot-1');
 });
 
@@ -294,7 +298,7 @@ test('技能榜单：一榜回来后再点下一标签，照常换成下一榜',
   await r.fx.raw(0, { ok: true, rows: [{ key: 'trending-1' }] });
   await first;
   assert.equal(r.SK.rows[0].key, 'trending-1');
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const second = r.load();
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
   await second;
@@ -312,7 +316,7 @@ test('技能榜单：中文搜索词——英译回来后发榜单请求，照�
   assert.match(r.fx.queue[1].url, /q=chinese/);
   await r.fx.raw(1, { ok: true, rows: [{ key: 'a-1' }] });
   assert.equal(r.SK.rows[0].key, 'a-1');
-  assert.equal(r.SK.loading, false);
+  assert.equal(r.state.loading, false);
 });
 
 test('技能榜单：中文搜索词的英译还没回来就换了请求——英译回来后不再往下发', async () => {
@@ -321,7 +325,7 @@ test('技能榜单：中文搜索词的英译还没回来就换了请求——�
   const slow = r.load();                           // 先发英译（慢）
   assert.match(r.fx.queue[0].url, /\/translate/);
   r.SK.q = '';
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const fast = r.load();                           // 换成热门榜（快）
   assert.match(r.fx.queue[1].url, /tab=hot/);
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
@@ -400,7 +404,7 @@ test('对照（变异）：文件哈希不认过期——大文件的结果盖�
 test('对照（变异）：技能榜单不认过期——趋势榜盖掉热门榜；失败晚到清空榜单并弹提示', async () => {
   const r = skillsRig(mutant(read(SKILLS), SK_STALE, ')).then(r => {'));
   const slow = r.load();
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const fast = r.load();
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
   await fast;
@@ -412,7 +416,7 @@ test('对照（变异）：技能榜单不认过期——趋势榜盖掉热门�
 
   const a = skillsRig(mutant(read(SKILLS), SK_STALE, ')).then(r => {'));
   const slow2 = a.load();
-  a.SK.tab = 'hot';
+  a.state.tab = 'hot';
   const fast2 = a.load();
   await a.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
   await fast2;
@@ -426,7 +430,7 @@ test('对照（变异）：技能榜单的英译那一步不认过期——换�
   r.SK.q = '中文';
   const slow = r.load();
   r.SK.q = '';
-  r.SK.tab = 'hot';
+  r.state.tab = 'hot';
   const fast = r.load();
   await r.fx.raw(1, { ok: true, rows: [{ key: 'hot-1' }] });
   await fast;

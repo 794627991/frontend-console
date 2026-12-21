@@ -1,5 +1,5 @@
 // 交给 React 画的那几块（侧栏的搜索框与列表、顶栏三块、消息流的「回到最新」钮、输入卡的提问卡 / 排队条 / 头 / 附件条 /
-// 引用条 / 底部一行）与会话动态胶囊的根：面板 DOM 就位后挂
+// 引用条 / 底部一行 / 输入框衬底、@ 引用下拉、弹层）与会话动态胶囊的根：面板 DOM 就位后挂
 // （main.js 的 buildClaudeHarnessTab），关面板时卸（shell.js 的 _harnessClose——节点是直接摘掉的，不卸的话根一直
 // 拿着它们）。槽是模板里留的空容器，组件画在槽里面，值都取自界面状态仓库（base.js 的 _UI）。
 import { createElement } from 'react';
@@ -12,6 +12,9 @@ import { Capsule } from '../capsule/capsule.js';
 import { JumpBtm } from './jumpbtm.js';
 import { QueueBar } from './queue.js';
 import { AttBar, Head, QuoteBar } from './upper.js';
+import { InputOverlay } from './overlay.js';
+import { MentionDrop } from '../pop/mention.js';
+import { PopLayer } from '../pop/layer.js';
 import { AskDock } from '../ask/card.js';
 import { SideSearch, SideList } from './side.js';
 import { TeamTabs, TopHead, TopState } from './topbar.js';
@@ -33,6 +36,10 @@ const SLOTS = [
   ['[data-hg-head]', Head, (on) => ({ store: _UI, on })],
   ['[data-hg-attbar]', AttBar, (on) => ({ store: _UI, on })],
   ['[data-hg-quotebar]', QuoteBar, (on) => ({ store: _UI, on })],
+  // 弹层、@ 引用下拉、输入框衬底：开没开、开了哪一种贴着谁都在界面状态里（pop / popAnchor / mention / overlay）
+  ['[data-hg-popslot]', PopLayer, (on) => ({ store: _UI, on })],
+  ['[data-hg-mention]', MentionDrop, (on) => ({ store: _UI, on })],
+  ['[data-hg-overlay]', InputOverlay, (on) => ({ store: _UI, on })],
 ];
 
 let _roots = [];

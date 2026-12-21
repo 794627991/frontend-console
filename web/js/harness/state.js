@@ -12,7 +12,6 @@ let _hgInput;
 let _hgCostEl;
 let _hgFileEl;
 let _hgOverlayEl;
-let _hgMentionEl;
 let _codeIO;
 let _hgCtxInFlight;
 let _hgCtxPollPending;   // 在途期间被请求的补跑（applyModel 立即拉取不被吞）
@@ -46,7 +45,6 @@ export function set__hgCtxPollPending(v) { _hgCtxPollPending = v; return v; }
 export function set__hgFileEl(v) { _hgFileEl = v; return v; }
 export function set__hgFlow(v) { _hgFlow = v; return v; }
 export function set__hgInput(v) { _hgInput = v; return v; }
-export function set__hgMentionEl(v) { _hgMentionEl = v; return v; }
 export function set__hgOverlayEl(v) { _hgOverlayEl = v; return v; }
 export function set__hgQ(v) { _hgQ = v; return v; }
 export function set__hgRailEl(v) { _hgRailEl = v; return v; }
@@ -60,6 +58,6 @@ export function set_dynEl(v) { dynEl = v; return v; }
 
 export { _hgHasHistory, isNearBottom, _codeIO, _dynRaf };
 export { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgFileEl, _hgFlow };
-export { _hgInput, _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl };
+export { _hgInput, _hgOverlayEl, _hgQ, _hgRailEl };
 export { _hgWrap };
 export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl };

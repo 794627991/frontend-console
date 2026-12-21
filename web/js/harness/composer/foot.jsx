@@ -91,7 +91,7 @@ export function Foot({ store, on }) {
   // 变宽之后「⋯」被藏起来，菜单开着就成了无锚浮层
   useEffect(() => { if (!narrow) setMoreOpen(false); }, [narrow]);
   const toggleMore = (e) => {
-    e.stopPropagation();                   // 不冒泡：卡片上的点击委托会把它当「点了 chip 之外」
+    e.stopPropagation();                   // 不冒泡：弹层的「点外面关掉」挂在 document 上，不拦会被当成点了别处
     if (!moreOpen) on.beforeMore();
     setMoreOpen(!moreOpen);
   };

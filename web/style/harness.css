@@ -45,7 +45,7 @@
   .hg-pop.mcp .mcp-tool { display: flex; gap: 6px; align-items: baseline; }
   .hg-pop.mcp .mcp-tool .tdesc { margin-left: 0; flex: 1; min-width: 0; }
   .mcp-sheets { display: flex; gap: 4px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
-  .mcp-sheet-tab { font-size: 11px; font-weight: 600; color: var(--muted); padding: 4px 10px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: all 0.2s; }
+  .mcp-sheet-tab { font-size: 11px; font-weight: 600; font-family: inherit; color: var(--muted); padding: 4px 10px; cursor: pointer; border: 0; border-bottom: 2px solid transparent; background: transparent; margin-bottom: -1px; transition: all 0.2s; }
   .mcp-sheet-tab:hover { color: var(--fg); }
   .mcp-sheet-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
   .mcp-sheet-tab .count { font-size: 9px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 0 5px; margin-left: 3px; color: var(--muted); }
@@ -115,11 +115,12 @@
 .hg-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .hg-top { display: flex; align-items: center; gap: 8px; padding: 9px 20px;
   border-bottom: 1px solid var(--border); }
-/* 顶栏左、右两块，消息流的「回到最新」钮与会话动态胶囊，输入卡的提问卡、排队条、头、附件条、引用条、底部一行是 React 的
-   根挂进来的槽（composer/host.js）：自己不占盒子，里面的东西照旧是所在那一行的直接项目（提问卡与排队条浮在输入卡上方，
-   定位的参照照旧是外面的 hg-card-wrap） */
+/* 顶栏左、右两块，消息流的「回到最新」钮与会话动态胶囊，输入卡的提问卡、排队条、头、附件条、引用条、底部一行、输入框衬底、
+   @ 引用下拉、弹层是 React 的根挂进来的槽（composer/host.js）：自己不占盒子，里面的东西照旧是所在那一层的直接项目
+   （提问卡与排队条浮在输入卡上方，弹层挂在卡片外框末尾——定位的参照照旧是外面的 hg-card-wrap） */
 [data-hg-tophead], [data-hg-topstate], [data-hg-head], [data-hg-attbar], [data-hg-quotebar], [data-hg-foot],
-[data-hg-queuebar], [data-hg-askslot], [data-hg-jumpslot], [data-hg-capslot] { display: contents; }
+[data-hg-queuebar], [data-hg-askslot], [data-hg-jumpslot], [data-hg-capslot],
+[data-hg-popslot], [data-hg-mention], [data-hg-overlay] { display: contents; }
 .hg-title { font-size: var(--fs-lg); font-weight: 600; color: var(--fg-bright, var(--fg));
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
 .hg-cwd { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--accent);
@@ -438,15 +439,17 @@
 .hg-send:hover { filter: brightness(1.12); transform: scale(1.06); }
 .hg-send:active { transform: scale(.96); }
 
-/* popover（技能/模型/项目/权限/思考下拉）
-   ：bottom 不再写死——openPop 按锚点实际位置内联计算（贴 anchor 上缘） */
+/* popover（技能/模型/项目/权限/思考/斜杠/MCP 弹层）
+   ：bottom 由 pop/layer.jsx 按锚点实际位置内联写（贴锚点上缘） */
 .hg-pop { position: absolute; z-index: 30;
   min-width: 240px; max-height: 300px; overflow-y: auto; background: var(--bg-card);
   border: 1px solid var(--border); border-radius: 10px; padding: 6px;
   box-shadow: 0 6px 24px rgba(0,0,0,.35); }
 .hg-pop-title { font-size: var(--fs-xs); color: var(--muted); padding: 4px 8px 6px; }
-.hg-pop-item { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px;
-  border-radius: 6px; cursor: pointer; font-size: 12px; color: var(--fg); }
+/* 项是按钮（可点的文字动作用 <button>）：按钮自带的边框、底色、字体、对齐都归零，样子只由这一条规则定 */
+.hg-pop-item { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px;
+  border: 0; border-radius: 6px; background: transparent; appearance: none; cursor: pointer;
+  font-family: inherit; font-size: 12px; line-height: inherit; text-align: left; color: var(--fg); }
 .hg-pop-item:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .hg-pop-item.on b { color: var(--accent); }
 .hg-pop-item b { font-weight: 600; flex-shrink: 0; }
@@ -625,8 +628,10 @@
   min-width: 300px; max-width: 480px; max-height: 260px; overflow-y: auto;
   background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
   padding: 4px; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
-.hg-mention-item { display: flex; flex-direction: column; padding: 6px 10px;
-  border-radius: 6px; cursor: pointer; }
+/* 项是按钮（可点的文字动作用 <button>）：按钮自带的边框、底色、字体、对齐都归零 */
+.hg-mention-item { display: flex; flex-direction: column; width: 100%; padding: 6px 10px;
+  border: 0; border-radius: 6px; background: transparent; appearance: none; cursor: pointer;
+  font-family: inherit; font-size: inherit; line-height: inherit; text-align: left; color: inherit; }
 .hg-mention-item b { font-size: var(--fs-base); color: var(--fg); font-weight: 600; }
 .hg-mention-item span { font-size: var(--fs-xs); color: var(--muted);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -190,7 +190,7 @@ def test_mcp_popup_functions_are_imported():
     两件事用**模块图数据**断言（不是在源码里找子串——注释里写一行也能骗过子串）；
     调用点另查一次源码。"""
     r = _analyze()
-    need = {"mcpPopOpen", "mcpStateRefresh"}
+    need = {"mcpPoll", "mcpPopOpen", "mcpStateRefresh"}
     got = set(r["graph"]["js/harness/main.js"]["imports"].get("js/harness/mcp-pop.js", []))
     assert need <= got, "harness/main.js 从 mcp-pop.js 实际 import 到的是 %r，缺 %r" % (sorted(got), sorted(need - got))
     exp = set(r["graph"]["js/harness/mcp-pop.js"]["exports"])

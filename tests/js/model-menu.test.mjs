@@ -162,9 +162,9 @@ test('窗口标签：按常规档位写（256K / 500K / 1M），各家报的进�
 });
 
 test('菜单与徽章确实在用这几条判据（不是另写一套）', () => {
-  const m = read('web/js/harness/main.js');
-  assert.ok(m.indexOf("_hgModelIsCurrent(groups, g.name, m.id, cur, _HG.vendor || '')") >= 0);
-  assert.ok(m.indexOf('data-conn="${esc(g.name)}"') >= 0);          // 条目带上它属于哪个方案
+  const m = read('web/js/harness/composer/model.js');          // 模型菜单的视图模型（原先拼在 main.js 里）
+  assert.ok(m.indexOf("_hgModelIsCurrent(groups, g.name, m.id, cur, vendor || '')") >= 0);
+  assert.ok(read('web/js/harness/pop/model.jsx').indexOf("attrs={{ 'data-model': m.id, 'data-conn': g.name }}") >= 0);   // 条目带上它属于哪个方案
   const s = read('web/js/harness/sessions.js');
   // 徽章的预警线吃这一项自己的压缩基准（后端随列表下发 compactPct）
   assert.ok(s.indexOf('const near = _hgBadgeNear(used, sw, s.compactPct);') >= 0);
@@ -172,8 +172,8 @@ test('菜单与徽章确实在用这几条判据（不是另写一套）', () =>
   assert.ok(s.indexOf('_HG.schemeWindow) || 0') < 0, '徽章不该再拿「当前方案窗口」来比');
   // 窗口标签全应用只有这一份：会话卡、模型菜单、容量卡、侧栏详情、设置页模型表都调它
   assert.ok(s.indexOf('const lbl = _hgWinTag(sw);') >= 0);
-  assert.ok(m.indexOf('const win = _hgWinTag(m.ctx);') >= 0);
-  assert.ok(read('web/js/harness/fx.js').indexOf('${_hgCtxCardFmt(used)}/${_hgWinTag(max)}') >= 0);
+  assert.ok(m.indexOf('win: _hgWinTag(m.ctx), def: !!m.default,') >= 0);
+  assert.ok(m.indexOf("ctxCardFmt(used) + '/' + _hgWinTag(max)") >= 0);
   assert.ok(read('web/js/harness/panel.js').indexOf("(base / 1000).toFixed(1) + 'K/' + _hgWinTag(mx);") >= 0);
   const pm = read('web/js/sys/profile-models.js');
   assert.ok(pm.indexOf("import { _hgWinTag } from '../harness/base.js';") >= 0);
@@ -183,17 +183,18 @@ test('菜单与徽章确实在用这几条判据（不是另写一套）', () =>
 test('变橙的那条线全应用只有一份：圆环、容量卡、胶囊、侧栏详情都调 _hgWarnPct，不再写死 80', () => {
   const fx = read('web/js/harness/fx.js'), pn = read('web/js/harness/panel.js');
   // 四处都带上当前会话的压缩基准（_HG.compactBase）：方案自己设了压缩阈值的，预警线跟着落
-  // 圆环的那一份在 composer/model.js（圆环是 React 画的）：压缩线由组件从界面状态里取出来交给它
+  // 圆环与容量卡的那两份在 composer/model.js（都是 React 画的）：压缩基准由组件从界面状态里取出来交给它
   // 胶囊的那一份在 capsule/model.js（胶囊是 React 画的）：压缩基准由宿主经视图模型的输入交进来
   const model = read('web/js/harness/composer/model.js'), foot = read('web/js/harness/composer/foot.jsx');
   const cap = read('web/js/harness/capsule/model.js');
   assert.ok(model.indexOf("const warnAt = _hgWarnPct(max, base);") >= 0);
   assert.ok(model.indexOf("warn: full && band >= warnAt,") >= 0);
   assert.ok(foot.indexOf("const base = useUi(store, 'compactBase');") >= 0 && foot.indexOf("ringView(ring, base)") >= 0);
-  assert.ok(fx.indexOf(": pctBand >= _hgWarnPct(max, _HG.compactBase) ? 'var(--neon-orange, #d29922)'") >= 0);
+  assert.ok(model.indexOf(": band >= _hgWarnPct(max, base) ? 'var(--neon-orange, #d29922)'") >= 0);
   assert.ok(cap.indexOf("ctx.warn = Math.round(p) >= _hgWarnPct(max, inp.compactBase);") >= 0);
   assert.ok(pn.indexOf("warn = Math.round(_p2) >= _hgWarnPct(mx, _HG.compactBase);") >= 0);
-  assert.ok(fx.indexOf('>= 80 ?') < 0 && pn.indexOf('>= 80;') < 0 && cap.indexOf('>= 80') < 0, '判色不许再写死八成');
+  assert.ok(fx.indexOf('>= 80 ?') < 0 && pn.indexOf('>= 80;') < 0 && cap.indexOf('>= 80') < 0
+    && model.indexOf('>= 80') < 0, '判色不许再写死八成');
   // 压缩基准的来路只有两条：/ctx 下发（fx.js）与会话列表里当前那一项（切会话、列表刷新）
   assert.ok(fx.indexOf('if (j.compactPct) _HG.compactBase = Number(j.compactPct) || 90;') >= 0);
   assert.equal((fx.match(/_HG\.compactBase = /g) || []).length, 1, 'fx.js 只许在 /ctx 回来时写它');

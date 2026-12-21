@@ -8,18 +8,17 @@ import { DocView, _subDocOpenTids } from '../doc/view/index.js';
 import { HgState } from './hgstate.js';
 import { _hgPollStart } from './hgpoll.js';
 import { _hgConn, _hgFileEl, _hgFlow, _hgInput,
-  _hgMentionEl, _hgOverlayEl, _hgQ, _hgRailEl,
+  _hgOverlayEl, _hgQ, _hgRailEl,
   _hgWrap,
   _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX, dynEl,
   set__codeIO, set__dynRaf, set__hgConn,
   set__hgCtxInFlight, set__hgFileEl, set__hgFlow,
-  set__hgInput, set__hgMentionEl,
+  set__hgInput,
   set__hgOverlayEl, set__hgQ, set__hgRailEl,
   set__hgWrap,
   set__subBodyEl, set__subPaneEl, set__subRes, set__subTabsEl, set__subX,
   set_dynEl } from './state.js';
-import { _HARNESS_IMG_EXT, _HG, _harnessRelTime, _hgModelIsCurrent,
-  _hgWinTag } from './base.js';
+import { _HARNESS_IMG_EXT, _HG, _harnessRelTime } from './base.js';
 import { copyText, openLightbox } from './ask-md.js';
 import { askExtra, askPage, askPick, askSubmit } from './ask/host.js';
 import { _hgFmtDur } from './duration.js';
@@ -37,7 +36,7 @@ import { closePop, handleMentionKey, openPop, renderOverlay,
   selectMention, updateMention, uploadFiles } from './input-fx.js';
 import { _HG_PERMS, _HG_THINKS, _HG_THINK_TOK, _hgCwdHist, fetchModels,
   setProj } from './chips.js';
-import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
+import { mcpPoll, mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';
 import { openSubagentCfg } from './managers.js';
 import { hgModalTrack } from './modal.js';
 import { _harnessClose, hgProxyRefreshState, mountSideExtras } from './shell.js';
@@ -144,14 +143,18 @@ function buildClaudeHarnessTab(opts = {}) {
             <!-- 输入卡的头（项目目录 chip、成员说明）同上 -->
             <div data-hg-head></div>
             <div class="hg-input-stack">
-              <div class="hg-input-overlay" data-hg-overlay aria-hidden="true"></div>
+              <!-- 衬底是 React 画的（composer/overlay.jsx），槽在这里 -->
+              <div data-hg-overlay></div>
               <textarea name="hg_input" class="hg-input" data-hg-input rows="1" placeholder="给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片" spellcheck="false"></textarea>
             </div>
-            <div class="hg-mention-drop" data-hg-mention style="display:none"></div>
+            <!-- @ 引用下拉是 React 画的（pop/mention.jsx），槽在这里：贴着输入区上缘 -->
+            <div data-hg-mention></div>
             <!-- 底部一行整行是 React 画的（composer/foot.jsx），挂在这个槽里 -->
             <div data-hg-foot></div>
           </div>
         </div>
+        <!-- 输入卡上的几种弹层是 React 画的（pop/layer.jsx），槽在卡片外框的末尾：弹层的定位参照是外框，排在最后才盖得住卡片里的东西 -->
+        <div data-hg-popslot></div>
       </div>
       <div class="hg-subpane" data-hg-subpane style="display:none">
         <div class="hg-sub-resizer" data-hg-subres title="拖拽调宽"></div>
@@ -198,8 +201,7 @@ function buildClaudeHarnessTab(opts = {}) {
   set__hgQ((s) => _hgWrap.querySelector(s));
   set__hgFlow(_hgQ('[data-hg-flow]')), set__hgInput(_hgQ('[data-hg-input]')),
         set__hgRailEl(_hgQ('[data-hg-rail]')),
-        set__hgFileEl(_hgQ('[data-hg-file]')), set__hgOverlayEl(_hgQ('[data-hg-overlay]')),
-        set__hgMentionEl(_hgQ('[data-hg-mention]'));
+        set__hgFileEl(_hgQ('[data-hg-file]'));
   // Agent Teams：标题行成员 tab 条、输入卡的团队开关与成员置灰——容器在上面
   // 的模板里，布线与登记在 teampanel.js
   teamMount();
@@ -693,6 +695,16 @@ function buildClaudeHarnessTab(opts = {}) {
     toBottom,
     // 会话动态胶囊（capsule/capsule.jsx 的 Capsule）：要样子、点了
     capsuleView, capsuleClick,
+    // 弹层（pop/layer.jsx 与各内容组件）：点了哪一项、点到哪里不关、技能项右边的说明
+    popPick, popClose: closePop,
+    popKeep: (t) => !!(t && t.closest && (t.closest('.hg-pop') || t.closest('.hg-chip') || t.closest('.hg-proj'))),
+    skillDesc: (s, n) => _skillDesc(s).slice(0, n),
+    // MCP 弹层（pop/mcp.jsx）：数据挂着时自己拉；开着哪个页签记进界面状态
+    mcpPoll, mcpSheet: (k) => { _HG.mcpSheet = k; },
+    // @ 引用下拉（pop/mention.jsx）：点了合并后那张表的第几项
+    mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); },
+    // 输入框的衬底（composer/overlay.jsx）：节点交进来、卸掉时交回 null
+    overlayEl: (el) => set__hgOverlayEl(el),
   });
 
   // ---- 键盘链（源 useChatComposerState：命令菜单 → mention → 历史 → Enter）----
@@ -716,17 +728,12 @@ function buildClaudeHarnessTab(opts = {}) {
 
   // ---- 输入历史（源 useInputHistory：空框 ↑ 回溯、到底恢复 draft）----
 
-  // ---- @ 文件引用（源 useFileMentions：触发/下拉/键盘/插入/高亮）----
-  // 跨会话要清空。它是闭包常量，switchTo/newChat/_harnessClose 都够不到，
-  // 不清空的话：在会话 A 用 @ 引用过文件后切到 cwd 完全不同的会话 B，overlay 的
-  // 路径高亮仍按 A 的路径匹配（串味）。所有切会话/新建入口统一调它。
-  _hgMentionEl.addEventListener('mousedown', (e) => {
-    const it = e.target.closest('.hg-mention-item');
-    if (it && _HG.mention) { e.preventDefault(); selectMention(mentionList(_HG.mention)[+it.dataset.mi]); }
-  });
-  // 高亮 overlay：与 textarea 同字体同 padding 的镜像层，只画 @ 引用路径的
-  // 底色高亮，文字本身透明；textarea 文字正常显示叠在其上（源 renderInputWithMentions，
-  // 原版是透明文字+镜像层，这里反过来更稳——镜像层透明文字+真文字在上）。
+  // ---- @ 文件引用：触发 / 下拉 / 键盘 / 插入 / 高亮都在 input-fx.js，下拉与衬底是 React 画的 ----
+  // 已引用的路径表跨会话要清空。它是 input-fx.js 的闭包常量，switchTo/newChat/_harnessClose 都够不到，
+  // 不清空的话：在会话 A 用 @ 引用过文件后切到 cwd 完全不同的会话 B，衬底的
+  // 路径高亮仍按 A 的路径匹配（串味）。所有切会话/新建入口统一调 _hgMentionReset。
+  // 衬底是输入框的镜像层：同字体同内边距、文字透明，只给 @ 引用过的路径与会被送达的 @岗位名衬底色；输入框的文字
+  // 叠在上面。它的节点经入口表交给这里——输入框滚动时同步衬底的滚动位置
   _hgInput.addEventListener('scroll', () => { _hgOverlayEl.scrollTop = _hgInput.scrollTop; _hgOverlayEl.scrollLeft = _hgInput.scrollLeft; });
 
   // ==================== 附件 ====================
@@ -779,49 +786,20 @@ function buildClaudeHarnessTab(opts = {}) {
       } catch(_) { _HG.skills = []; }
     }
     _skillZhSync();
-    const items = _HG.skills.length
-      ? _HG.skills.map(s => `<div class="hg-pop-item" data-skill="${esc(s.name)}"><b>/${esc(s.name)}</b><span>${esc(_skillDesc(s).slice(0, 60))}</span></div>`).join('')
-      : '<div class="hg-pop-empty">未发现技能（~/.claude/skills 或项目 .claude/skills）</div>';
-    openPop('skill', anchor, `<div class="hg-pop-title">技能</div>${items}`);
+    openPop('skill', anchor);
   }
+
   // MCP（用户令）：MCP 弹层（后端地址 / 已注册工具 / 最近调用）放输入卡
   // 「技能」旁边，与技能、模型
-  // 走同一套弹层。拉取与填充在 mcp-pop.js（mcpPopOpen / refreshMcpInfo）；按钮上的
+  // 走同一套弹层。开在 mcp-pop.js（mcpPopOpen），数据弹层挂着时自己拉；按钮上的
   // 运行状态低频刷新，建 tab 时先刷一次
   try { mcpStateRefresh(); } catch(_) {}
   // 每次打开都重拉——配置方案切换会改 settings.json 的模型映射，
   // 只在 tab 存续期拉一次的话，切方案后模型下拉仍显示旧网关的模型
   // （后端已按 settings.json mtime 失效缓存，这里配合即时拉新）。
-  // 多方案并存（用户令）：菜单按方案分组——任一会话可以切到任一方案的任一
-  // 模型。后端 groups 的每一项是一个方案 {name, active, models: [{id, ctx, default}]}
-  function _hgModelMenu() {
-    const groups = (_HG.models.groups || []).filter(g => (g.models || []).length);
-    const cur = _HG.model || _HG.models.default;
-    // 「当前」的判定在 base.js 的 _hgModelIsCurrent：同名模型好几家都有时靠会话选的方案认
-    const row = (g, m) => {
-      const on = _hgModelIsCurrent(groups, g.name, m.id, cur, _HG.vendor || '');
-      const win = _hgWinTag(m.ctx);
-      return `<div class="hg-pop-item${on ? ' on' : ''}" data-model="${esc(m.id)}" data-conn="${esc(g.name)}"><b>${esc(m.id)}</b>${
-        win ? `<span>${esc(win)} 窗口</span>` : ''}${
-        m.default ? '<span>默认</span>' : ''}</div>`;
-    };
-    if (!groups.length) {
-      // 后端没给分组（没有方案、只有手填的 settings.json）：与原来一样平铺
-      return (_HG.models.models || []).map(m =>
-        `<div class="hg-pop-item${m === cur ? ' on' : ''}" data-model="${esc(m)}"><b>${esc(m)}</b>${
-        m === _HG.models.default ? '<span>默认</span>' : ''}</div>`).join('')
-        || '<div class="hg-pop-empty">读取 settings.json 模型映射失败</div>';
-    }
-    return groups.map(g => {
-      const head = groups.length > 1
-        ? `<div class="hg-pop-group">${esc(g.name)}${g.active ? '<span>默认方案</span>' : ''}</div>` : '';
-      return head + g.models.map(m => row(g, m)).join('');
-    }).join('');
-  }
   async function modelPopOpen(anchor) {
     await fetchModels();
-    const items = _hgModelMenu();
-    openPop('model', anchor, `<div class="hg-pop-title">模型（会话内切换即时生效，上下文保留）</div>${items}`);
+    openPop('model', anchor);
   }
   // 程序化打开（/model 命令、斜杠菜单）——窄屏下 [data-hg-model] 被收进
   // 「⋯」菜单、display:none，`.click()` 弹层会定位到 (0,0)。统一从可用的
@@ -833,67 +811,39 @@ function buildClaudeHarnessTab(opts = {}) {
     if (_HG.pop === 'model') { closePop(); return; }
     modelPopOpen(anchor);
   };
-  _hgWrap.addEventListener('click', async (e) => {
-    // 命令菜单点选（内建命令直接执行，技能插入待补参）
-    const sit = e.target.closest('.hg-pop.slash .hg-pop-item');
-    if (sit) {
-      e.stopPropagation();
-      slashPick((_HG.slashList || [])[+sit.dataset.i]);
-      return;
-    }
-    const si = e.target.closest('[data-skill]');
-    if (si) {
-      _hgInput.value = (_hgInput.value ? _hgInput.value.replace(/\s*$/, ' ') : '') + '/' + si.dataset.skill + ' ';
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
-      closePop(); _hgInput.focus(); return;
-    }
-    // 项目目录下拉（最近目录 + 浏览）
-    const di = e.target.closest('[data-dir]');
-    if (di) {
-      const d = di.dataset.dir;
-      closePop();
-      if (d === '__browse__') {
-        let dir = '';
-        if (window.pywebview && pywebview.api && pywebview.api.pick_dir)
-          dir = await pywebview.api.pick_dir() || '';
-        if (dir) setProj(dir);
-      } else if (d) setProj(d);
-      return;
-    }
-    const pe = e.target.closest('[data-perm]');
-    if (pe) {
-      harnessPerm(pe.dataset.perm || 'auto');
+  // 弹层里点了哪一项（pop/ 下的内容组件经入口表交回来）。权限、思考是新会话参数：会话还没建就丢掉刚建的那个空会话并
+  // 当场说一声，已有对话的说明白要新建会话才生效；模型是会话内切换；技能名往输入框里插「/技能名 」；斜杠菜单交的是
+  // 合并后那张表的下标；项目目录交路径（浏览那一项是约定的记号）
+  function popPick(kind, v, conn) {
+    closePop();
+    if (kind === 'perm') {
+      harnessPerm(v || 'auto');
       if (!_HG.dirty) {
         dropFreshSession();
         showBanner('权限「' + _HG_PERMS[_HG.perm] + '」将用于当前新会话', 2400);
       } else showBanner('当前会话已有对话，权限将在新建会话生效', 2800);
-      closePop(); return;
-    }
-    const tk = e.target.closest('[data-think]');
-    if (tk) {
-      _HG.thinkLv = tk.dataset.think || null;
+    } else if (kind === 'think') {
+      _HG.thinkLv = v || null;
       if (!_HG.dirty) {
         dropFreshSession();
         showBanner('思考等级「' + (_HG.thinkLv ? _HG_THINKS[_HG.thinkLv] : '默认') + '」将用于当前新会话', 2400);
       } else showBanner('当前会话已有对话，思考等级将在新建会话生效', 2800);
-      closePop(); return;
-    }
-    const mi = e.target.closest('[data-model]');
-    if (mi) {
-      // （强需求）：会话内直接换模型——后端 quiet 杀进程 + --resume
-      // 同 session 重启，上下文连续，新模型下次回复即生效；SSE 回
-      // model_switched 事件在消息流里渲染分割线。不再要求新建会话。
-      // 逻辑抽到 applyModel，/model 名 命令复用同一条路
-      // 多方案并存：带上这个模型属于哪个方案（data-conn）
-      applyModel(mi.dataset.model, mi.dataset.conn || '');
-      closePop(); return;
-    }
-    // 修复：.hg-proj 也持有自己的 popover（原豁免只认 .hg-chip，
-    // 点项目选择器 → onclick 刚 openPop → 冒泡到这里又 closePop，
-    // 菜单闪一下就没了，表现为「项目下拉无效」）
-    if (!e.target.closest('.hg-pop') && !e.target.closest('.hg-chip')
-        && !e.target.closest('.hg-proj')) closePop();
-  });
+    } else if (kind === 'model') applyModel(v, conn || '');
+    else if (kind === 'skill') {
+      _hgInput.value = (_hgInput.value ? _hgInput.value.replace(/\s*$/, ' ') : '') + '/' + v + ' ';
+      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
+      _hgInput.focus();
+    } else if (kind === 'slash') slashPick((_HG.slash && _HG.slash.list[v]));
+    else if (kind === 'proj') popPickProj(v);
+  }
+  async function popPickProj(d) {
+    if (d === '__browse__') {
+      let dir = '';
+      if (window.pywebview && pywebview.api && pywebview.api.pick_dir)
+        dir = await pywebview.api.pick_dir() || '';
+      if (dir) setProj(dir);
+    } else if (d) setProj(d);
+  }
 
   // ==================== 项目目录 ====================
   // 参考 ZCode 布局：选择器在输入卡顶部（📁 目录名 ▾），下拉给最近
@@ -904,28 +854,19 @@ function buildClaudeHarnessTab(opts = {}) {
   function projPopOpen(anchor) {
     if (_HG.pop === 'proj') { closePop(); return; }
     const cur = _HG.cwd;
-    const dirs = (cur ? [cur] : []).concat(_hgCwdHist().filter(d => d !== cur));
-    const items = dirs.map(d =>
-      `<div class="hg-pop-item${d === cur ? ' on' : ''}" data-dir="${esc(d)}"><b>${esc(d.split(/[\\/]/).pop() || d)}</b><span>${esc(d)}</span></div>`).join('')
-      || '<div class="hg-pop-empty">还没有选择过项目目录</div>';
-    openPop('proj', anchor,
-      `<div class="hg-pop-title">项目目录（新会话打开在此）</div>${items}` +
-      `<div class="hg-pop-item" data-dir="__browse__"><b>浏览其他目录…</b></div>`);
+    // 整个换一份：下拉列表（pop/proj.jsx）盯着界面状态里的 cwdHist 画
+    _HG.cwdHist = (cur ? [cur] : []).concat(_hgCwdHist().filter(d => d !== cur));
+    openPop('proj', anchor);
   }
 
   // ==================== 权限 / 思考等级（，参考 ZCode）====
   // 权限：auto=工具直接执行（现状）；confirm=写操作前用 ask_user 卡片确认。
   // 思考等级：→ 后端 MAX_THINKING_TOKENS。都是新会话参数（同模型 chip 语义）。
   function permPopOpen(anchor) {
-    const items = Object.keys(_HG_PERMS).map(k =>
-      `<div class="hg-pop-item${k === _HG.perm ? ' on' : ''}" data-perm="${k}"><b>${_HG_PERMS[k]}</b><span>${k === 'auto' ? '工具直接执行' : '写文件/改状态前弹卡片确认'}</span></div>`).join('');
-    openPop('perm', anchor, `<div class="hg-pop-title">权限（对新会话生效）</div>${items}`);
+    openPop('perm', anchor);
   }
   function thinkPopOpen(anchor) {
-    const items = `<div class="hg-pop-item${!_HG.thinkLv ? ' on' : ''}" data-think=""><b>默认</b><span>CLI 自主决定</span></div>` +
-      Object.keys(_HG_THINKS).map(k =>
-        `<div class="hg-pop-item${k === _HG.thinkLv ? ' on' : ''}" data-think="${k}"><b>${_HG_THINKS[k]}</b><span>${_HG_THINK_TOK[k]} tokens</span></div>`).join('');
-    openPop('think', anchor, `<div class="hg-pop-title">思考等级（对新会话生效）</div>${items}`);
+    openPop('think', anchor);
   }
 
   // ==================== 窄屏「⋯」收纳菜单（用户需求）====
@@ -949,7 +890,11 @@ function buildClaudeHarnessTab(opts = {}) {
     if (!_hgInputCard) return;
     const w = _hgInputCard.clientWidth;
     const narrow = w > 0 && w <= _HG_NARROW_W;
+    const was = _HG.narrow;
     _HG.narrow = narrow ? (w <= _HG_NARROW_W2 ? 2 : 1) : 0;
+    // 开着的弹层贴着的那颗钮，要么被收进「⋯」菜单、要么刚从菜单里放出来：档位一变就关掉它（与 ⋯ 菜单「变宽就收」
+    // 同一个做法）；斜杠菜单贴的是输入框，不受影响
+    if (was !== _HG.narrow && _HG.pop && _HG.pop !== 'slash') closePop();
     _hgInputCard.classList.toggle('hg-narrow', narrow);
     _hgInputCard.classList.toggle('hg-narrow-300', _HG.narrow === 2);
   }

@@ -510,9 +510,11 @@ test('对话页关掉时侧栏的状态复位：搜索词清掉、成员 tab 条
   assert.ok(!/try \{|_subReset\(|if \(/.test(seg), '这一段只该有赋值：这里要把它切出来真跑');
   // 真跑那几行：把状态摆成「带着上一个会话的东西」，跑完必须都回初值
   const dirtyState = () => ({ dirty: true, busy: true, actStart: 5, teamMember: true, teamBtn: {}, mcpOn: {}, narrow: 2, quote: {}, memberTag: {},
-    teamTabs: [{ sid: 'L' }], sideKw: '旧词', agentModels: {}, agentModelsInvalid: {}, dyn: {}, todos: {}, agents: {}, skills: {}, models: {} });
+    teamTabs: [{ sid: 'L' }], sideKw: '旧词', agentModels: {}, agentModelsInvalid: {}, dyn: {}, todos: {}, agents: {}, skills: {}, models: {},
+    pop: 'skill', popAnchor: {}, slash: {}, mention: {}, overlay: {}, cwdHist: ['D:/x'], mcpInfo: {}, mcpSheet: 'calls' });
   const clean = { dirty: false, busy: false, actStart: 0, teamMember: false, teamBtn: null, mcpOn: null, narrow: 0, quote: null, memberTag: null,
-    teamTabs: [], sideKw: '', agentModels: null, agentModelsInvalid: null, dyn: null, todos: null, agents: null, skills: null, models: null };
+    teamTabs: [], sideKw: '', agentModels: null, agentModelsInvalid: null, dyn: null, todos: null, agents: null, skills: null, models: null,
+    pop: null, popAnchor: null, slash: null, mention: null, overlay: null, cwdHist: [], mcpInfo: null, mcpSheet: 'tools' };
   const HG = dirtyState();
   new Function('_HG', seg)(HG);
   assert.deepEqual(HG, clean, '全部回初值');
@@ -522,6 +524,11 @@ test('对话页关掉时侧栏的状态复位：搜索词清掉、成员 tab 条
     ['成员 tab 条没清', "_HG.teamTabs = []; _HG.sideKw = '';", "_HG.sideKw = '';"],
     ['成员说明复位成空串', '_HG.memberTag = null;', "_HG.memberTag = '';"],
     ['表外模型的名单没清', "  _HG.agentModelsInvalid = null;\n", ''],
+    ['开着的弹层没清', '  _HG.pop = null; _HG.popAnchor = null; _HG.slash = null;', '  _HG.popAnchor = null; _HG.slash = null;'],
+    ['弹层的锚点没清', '  _HG.pop = null; _HG.popAnchor = null; _HG.slash = null;', '  _HG.pop = null; _HG.slash = null;'],
+    ['目录下拉的数据没清', '_HG.cwdHist = [];', ''],
+    ['@ 下拉没清', '  _HG.mention = null; _HG.overlay = null;', '  _HG.overlay = null;'],
+    ['MCP 弹层的页签没回「工具」', "_HG.mcpSheet = 'tools';", ''],
   ]) {
     const g = dirtyState();
     new Function('_HG', spoil(seg, from, to))(g);

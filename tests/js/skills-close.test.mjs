@@ -21,7 +21,11 @@ function skillWorld(t, src = SKILLS) {
   const fx = fakeFetch();
   const root = el('div');
   root.isConnected = true;
-  const SK = { root, view: 'home', tab: 'top', q: '', topic: '全部', sel: new Set(), rows: null, inst: [] };
+  const SK = { root, q: '', rows: null, inst: [], updates: {} };
+  // 仓库替身：切出的加载 / 翻译函数往里落界面字段（loading 等），按真值收下；「重画」仍认
+  // 落库口 skRenderHome 替身的调用计数（paints）
+  const ui = { view: 'home', tab: 'top', topic: '全部', loading: false };
+  const SK_UI = { get: () => ui, set(patch) { Object.assign(ui, typeof patch === 'function' ? patch(ui) : patch); } };
   const paints = [];
   const api = run([
     cut(src, 'function _skFetch(url, opts) {', '\n}\n'),
@@ -36,8 +40,8 @@ function skillWorld(t, src = SKILLS) {
     cut(src, 'let _skInstZhRun = false, _skInstZhRounds = 0;', '\n'),
     cut(src, 'function skInstZhPatch() {', '\n}\n'),
   ].join('\n'), {
-    SK, guard, timeout, fetch: fx.fetch, AbortController, document: { createElement: () => root },
-    _hgWrap: { appendChild() {} }, showBanner() {}, ICO16: { package: '' },
+    SK, SK_UI, guard, timeout, fetch: fx.fetch, AbortController, document: { createElement: () => root },
+    _hgWrap: { appendChild() {} }, showBanner() {}, ICO16: { package: '' }, _skMount() {},
     skLoadStatus() {}, skRenderHome: () => paints.push('home'),
   }, 'return { skRepoOpen, skRepoClose };');
   return { ...api, c, fx, SK, root, paints,
@@ -202,8 +206,8 @@ test('对照（变异）：关面板不作废信号——关了之后补跑照�
 });
 
 test('对照（变异）：补译入口不看面板还开不开——关了之后在途的那趟回来还接着翻', async (t) => {
-  const src = mutant(SKILLS, "  if (_skInstZhRun || SK.view !== 'home' || !_skLive()) return;",
-                     "  if (_skInstZhRun || SK.view !== 'home') return;");
+  const src = mutant(SKILLS, "  if (_skInstZhRun || SK_UI.get().view !== 'home' || !_skLive()) return;",
+                     "  if (_skInstZhRun || SK_UI.get().view !== 'home') return;");
   const w = skillWorld(t, src);
   w.skRepoOpen();
   w.skRepoClose();

@@ -1,5 +1,6 @@
-// 输入卡这一块的视图模型（纯函数）：界面状态仓库里的数怎么变成看到的样子。组件只管画。
-import { _hgWarnPct } from '../base.js';
+// 输入卡这一块、从它弹出来的弹层与模态、上下文容量卡的视图模型（纯函数）：界面状态仓库里的数怎么变成看到的样子。
+// 组件只管画。
+import { _hgModelIsCurrent, _hgWarnPct, _hgWinTag } from '../base.js';
 
 /** 上下文圆环。ring 是 { used, max }（max = 0 是分母还不知道；null 是还没有这个会话的数），base 是这个会话方案的
  *  压缩线（窗口的百分之几）。有用量才画弧与百分比：显示用 floor——99.5% 不能看起来像 100%，那正是「界面满格但
@@ -21,10 +22,12 @@ export function ringView(ring, base) {
   };
 }
 
-// chip 与弹层共用的文案表（chips.js 以原来的名字转出去）
+// chip 与弹层共用的文案表（chips.js 把它们按这几个名字转出去）
 export const PERMS = { auto: '自动执行', confirm: '变更前确认' };
 export const THINKS = { low: '低', medium: '中', high: '高', max: '最高' };
 export const THINK_TOK = { low: '4K', medium: '10K', high: '20K', max: '32K' };
+// 权限弹层每一项右边的说明
+export const PERM_SUB = { auto: '工具直接执行', confirm: '写文件/改状态前弹卡片确认' };
 
 /** 权限 chip 与菜单里写的字：认不出的档位按默认的「自动执行」写。 */
 export const permText = (perm) => PERMS[perm] || PERMS.auto;
@@ -96,4 +99,147 @@ export function queueSig(list) {
     s += ((it && it.id) || ('~' + ((it && it.text) || ''))) + '\u0001';
   }
   return s;
+}
+
+// ---- 弹层与输入框衬底的视图模型 ----
+
+/** 模型菜单（多方案并存）：后端按方案分组，这里一组一项组头加它的模型；后端没给分组（没有方案、只有手填的 settings.json）
+ *  时平铺成没有名字的一组。每一行 { id, conn, on, win, def }：conn 是它属于哪个方案（平铺时是空串）；on 是「当前在用」——
+ *  同名模型好几家都有，只有会话用的那一家的那一行算（判法是 base.js 的 _hgModelIsCurrent）；win 是窗口标签（读不到是空串）；
+ *  def 是不是默认。groups 是空数组 = 模型表没读到。multi = 不止一个方案（要画组头）。 */
+export function modelMenuView(models, cur, vendor) {
+  const groups = ((models && models.groups) || []).filter((g) => (g.models || []).length);
+  if (!groups.length) {
+    const flat = ((models && models.models) || []).map((m) => ({ id: m, conn: '', on: m === cur, win: '', def: m === models.default }));
+    return { multi: false, groups: flat.length ? [{ name: '', active: false, models: flat }] : [] };
+  }
+  return {
+    multi: groups.length > 1,
+    groups: groups.map((g) => ({
+      name: g.name, active: !!g.active,
+      models: g.models.map((m) => ({
+        id: m.id, conn: g.name,
+        on: _hgModelIsCurrent(groups, g.name, m.id, cur, vendor || ''),
+        win: _hgWinTag(m.ctx), def: !!m.default,
+      })),
+    })),
+  };
+}
+
+/** 输入框衬底的高亮：把这句话切成一段段，标出哪几段要衬底色。files 是 @ 引用过的文件路径——长的先匹配，短的路径先把长的
+ *  切碎就对不上了；marks 是会被送达的「@岗位名」在原文里的位置 [{ start, end }]（由外到内、互不重叠），记号里面不再找
+ *  文件路径。返回 [{ t, k }]：t 是原文的一段，k 是 'file' | 'post' | ''。 */
+export function overlaySegs(text, files, marks) {
+  const sorted = [...(files || [])].sort((a, b) => b.length - a.length);
+  const quote = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = sorted.length ? new RegExp('(' + sorted.map(quote).join('|') + ')', 'g') : null;
+  const push = (seg, k, out) => {
+    if (!seg) return;
+    if (!re) { out.push({ t: seg, k }); return; }
+    seg.split(re).forEach((p) => { if (p) out.push({ t: p, k: sorted.includes(p) ? 'file' : k }); });
+  };
+  const out = [];
+  let at = 0;
+  for (const m of marks || []) {
+    push(text.slice(at, m.start), '', out);
+    out.push({ t: text.slice(m.start, m.end), k: 'post' });
+    at = m.end;
+  }
+  push(text.slice(at), '', out);
+  return out;
+}
+
+/** @ 引用下拉里的行：岗位在前、文件在后；两组都在时各带一行组名，只有一组时不带。项上的 mi 是它在合并后那张表里的下标
+ *  （teamdirect.js 的 mentionList：键盘选中与点选都认它）。组头行只有 head。 */
+export function mentionItems(m) {
+  const posts = (m && m.posts) || [], files = (m && m.files) || [];
+  const both = posts.length > 0 && files.length > 0;
+  const rows = [];
+  if (both) rows.push({ head: '团队角色' });
+  posts.forEach((p, i) => rows.push({ mi: i, name: '@' + p.name, sub: p.seated ? '已就位' : '还没就位，@ 它的时候自动拉起' }));
+  if (both) rows.push({ head: '文件' });
+  files.forEach((f, i) => rows.push({ mi: posts.length + i, name: f.name, sub: f.path }));
+  return rows;
+}
+
+/** MCP 弹层「最近调用」的行：最多 20 条、新的在上；ts 是秒级时间戳，写成时:分:秒。 */
+export function mcpCallRows(calls) {
+  return (calls || []).slice(-20).reverse().map((c) => ({
+    ts: new Date(c.ts * 1000).toTimeString().slice(0, 8), tool: c.tool, args: c.args || '', ok: !!c.ok,
+  }));
+}
+
+/** MCP 弹层的数据：后端在不在、后端地址、已注册的工具、最近调用。接口没给可用数据时返回 null（弹层接着写「检测中…」）。 */
+export function mcpInfoView(j) {
+  if (!j || !j.ok) return null;
+  return {
+    on: !!j.backend_url, url: j.backend_url || '—（endpoint.json 未找到）',
+    tools: j.tools || [], calls: mcpCallRows(j.recent_calls),
+  };
+}
+
+// ---- 模态与容量卡的视图模型 ----
+
+/** 子代理模型模态（多方案并存：每个方案一份子代理模型）。init 是后端 /api/harness/subagent_model 的应答；picked 是入口
+ *  给的方案名（没给时后端按会话算、在 name 里带回）；dfltName 是默认方案的名字；vendors 是全部方案名。
+ *  vendors 只在不止一个方案时才有（面板顶部的「方案」下拉），第一项的值用默认方案的名字而不是空串——入口那里的空串表示
+ *  「按当前会话判」，在别的方案的会话里选它等于没选。curTxt 是「当前」那一句：指定了就说指定的是什么，不在这一家表里的
+ *  如实说实际按哪个派发。 */
+export function subagentView(init, picked, dfltName, vendors) {
+  const scoped = init.is_default === false;
+  const models = init.models || [];
+  const cur = init.chosen || '';
+  const ms = models.slice();
+  if (cur && !ms.includes(cur)) ms.push(cur);   // 配置值不在当前方案表也保留可选项
+  // 留空时会用的（后端 fallback）：方案快照自带的子代理档位；空 = 跟随主会话模型。
+  // 指定了的时候 subagent 就是指定值，不能拿它当「留空后的值」
+  const fb = String(init.fallback || '').trim();
+  const resolved = String(init.subagent || '').trim();
+  const bare = (m) => String(m || '').split('[')[0].trim();
+  const curTxt = cur
+    ? '指定 ' + cur + (resolved && bare(resolved) !== bare(cur) ? '，实际按 ' + resolved + ' 派发' : '')
+    : (fb ? '没指定，用方案自带的 ' + fb : '没指定，跟随主会话模型');
+  const others = (vendors || []).filter((n) => n !== dfltName).map((n) => [n, n]);
+  const list = [[dfltName || '', dfltName ? '默认方案 · ' + dfltName : '默认方案']].concat(others);
+  return {
+    scoped, scopeName: init.name || '', cur,
+    options: [{ id: '', text: '默认（' + (fb || '跟随主会话模型') + '）' }].concat(ms.map((m) => ({ id: m, text: m }))),
+    vendors: list.length > 1 ? list.map(([id, text]) => ({ id, text })) : [],
+    viewing: picked || init.name || dfltName || '',
+    curTxt, defaultModel: init.default_model || '未设置',
+  };
+}
+
+/** 容量卡上的数写成什么样子：百万 / 千带一位小数，不到一千取整。 */
+export const ctxCardFmt = (n) => (n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'
+  : n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(Math.round(n)));
+
+/** 上下文容量卡（仿 ZCode）。只显示 API 实报的真数，不做「消息 / 系统提示词 / MCP 工具」的拆分——系统提示词与内置工具的
+ *  schema 拿不到，估出来的不是量出来的。ring 是 { used, max }（max = 0 是分母还不知道），base 是这个会话方案的
+ *  压缩线，busy 是回合在不在跑，tps 是速度与缓存统计 { last, all, sub, hit, liveToks }。
+ *  百分比与红条只按已进入上下文的 used 算，与圆环、胶囊同口径：生成中的估值要等下一轮请求才变成 input，
+ *  混进分母会让忙碌期恒虚高——它只在下方旁注里给一行。分母未知时不出百分比：回落一个假分母会画出假 100% 红条。
+ *  判色与圆环统一用四舍五入的档；显示用向下取整，99.5% 不能看起来像 100%。 */
+export function ctxCardView(ring, base, busy, tps) {
+  const r = ring || {}, t = tps || {};
+  const est = (busy && t.liveToks) || 0;
+  const used = Math.max(0, r.used || 0);
+  const max = r.max > 0 ? r.max : 0;
+  // 取到两位小数：这个数会原样写进进度条的宽度，除出来的长尾小数没有意义
+  const pct = max > 0 ? Math.min(100, Math.round(used / max * 10000) / 100) : 0;
+  const band = Math.round(pct);
+  const bits = [];
+  if (t.last) bits.push('最近 ' + t.last + ' tok/s');
+  if (t.all) bits.push('累计输出 ' + ctxCardFmt(t.all));
+  if (t.sub) bits.push('子代理 ' + ctxCardFmt(t.sub));
+  return {
+    used, max, pct,
+    head: max > 0 && used > 0 ? ctxCardFmt(used) + '/' + _hgWinTag(max) + '（' + Math.floor(pct) + '%）'
+      : max > 0 ? '首轮回复后统计' : '等待窗口 · 分母将由后端补',
+    barCol: band >= 95 ? 'var(--neon-red, #e06c75)'
+      : band >= _hgWarnPct(max, base) ? 'var(--neon-orange, #d29922)' : 'var(--accent)',
+    hit: t.hit > 0 ? t.hit + '%' : '—',
+    bits: bits.join(' · '),
+    est: est > 0 ? '生成中 +' + ctxCardFmt(est) + '（估值，不计入上方）' : '',
+  };
 }

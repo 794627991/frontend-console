@@ -1,9 +1,13 @@
 // harness fx.js：活动计时、上下文容量环/容量卡、忙闲与输入态派生。
 import { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, set__hgCostEl, set__hgCtxInFlight,
   set__hgCtxPollPending } from './state.js';
-import { _HG, _hgWarnPct, _hgWinTag } from './base.js';
+import { _HG, _UI } from './base.js';
 import { _hgQueueSync } from './sessions.js';
 import { _hgDynDirty, _hgInputState } from './panel.js';
+import { mountInto } from './pop/modalroot.js';
+import { CtxCard } from './pop/ctxcard.js';
+import { tabSignal } from '../core/tabs.js';
+import { timeout } from '../core/timers.js';
   // 活动计时的起点。面板的秒表每拍从它算（胶囊不画计时），这里不走定时器
   function actStart(sinceMs) {
     if (_HG.actStart) {
@@ -180,17 +184,18 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
     _hgCtxCardBind();
   }
   // 悬浮弹容量卡（用户拍板）。进出双向短延迟：快速扫过不闪卡（入
-  // 180ms）、滑向卡片途中不误关（出 260ms）；绑在圆环的节点上，节点交进来时绑一次
+  // 180ms）、滑向卡片途中不误关（出 260ms）；绑在圆环的节点上，节点交进来时绑一次。
+  // 延迟挂在标签页的销毁信号上：面板没了，挂着的那一下不再把卡开出来
   function _hgCtxCardBind() {
     if (_hgCostEl._hgCtxCardBound) return;
     _hgCostEl._hgCtxCardBound = true;
     _hgCostEl.addEventListener('mouseenter', function () {
       clearTimeout(_hgCtxHoverT);
-      _hgCtxHoverT = setTimeout(_hgCtxCardOpen, 180);
+      _hgCtxHoverT = timeout(_hgCtxCardOpen, 180, _hgConn ? tabSignal(_hgConn) : undefined);
     });
     _hgCostEl.addEventListener('mouseleave', function () {
       clearTimeout(_hgCtxHoverT);
-      _hgCtxHoverT = setTimeout(_hgCtxCardClose, 260);
+      _hgCtxHoverT = timeout(_hgCtxCardClose, 260, _hgConn ? tabSignal(_hgConn) : undefined);
     });
   }
   function renderCtxRing(o) {
@@ -369,98 +374,34 @@ import { _hgDynDirty, _hgInputState } from './panel.js';
   // tps.hit（result 帧三输入分量累计）。我们是 CLI 的壳——CLI 内部的基础
   // 系统提示与内置工具 schema 拿不到，所以卡片只显示 API 实报的真数，不做
   // 分类拆分（ZCode 自组 prompt 所以精确；额度区是其订阅限制，自托管网关
-  // 无此概念，不仿）
-  let _hgCtxCardEl = null, _hgCtxCardTimer = null, _hgCtxHoverT = 0;
-  function _hgCtxCardFmt(n) {
-    return n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'
-         : n >= 1000 ? (n / 1000).toFixed(1) + 'K' : String(Math.round(n));
-  }
-  function _hgCtxCardTpl() {
-    const r = _HG.ctxRing || {}, t = _HG.tps || {};
-    const est = (_HG.busy && t.liveToks) || 0;
-    const used = Math.max(0, r.used || 0);
-    // 用户定调：百分比/红条只按 used（已进入上下文的
-    // 真实 input）算，与圆环、侧栏胶囊同口径。est（生成中估值）要等下一
-    // 轮请求才会变成 input，CLI 的压缩判定也只看真实 input——混进分母会
-    // 让忙碌期恒虚高（427.3K 显示成 481.9K=96%，跨过 90% 线而 CLI 不动）。
-    // est 只在下方旁注显示一行，供参考。
-    // 分母未知（max=0，等 /ctx）时不出百分比：回落 256K 会画出假 100% 红条，
-    // 正是圆环/胶囊已经修掉的那种误导，卡片必须同口径
-    const max = (r.max > 0) ? r.max : 0;
-    const pct = max > 0 ? Math.min(100, used / max * 100) : 0;
-    // 判色与圆环统一用 round 档；显示用 floor 防 99.5% 变 100%
-    const pctBand = Math.round(pct);
-    const barCol = pctBand >= 95 ? 'var(--neon-red, #e06c75)'
-                 : pctBand >= _hgWarnPct(max, _HG.compactBase) ? 'var(--neon-orange, #d29922)' : 'var(--accent)';
-    // （用户令）：「消息 / 系统提示词 / MCP 工具」三行拆分不存在——
-    // 系统提示词上万 token，CLI 不暴露，看不到；MCP 工具只数过自己注册的
-    // 2 个 MCP 的 schema（用户机器上挂的其它 MCP 全没算），除以 3 的估算
-    // 不是量出来的，「消息 = 总量 − 前两项」因此也是错的。数据源里没有
-    // 这个拆分，无法精确——只留 API 实报的真数（总量/窗口/缓存命中/速度）。
-    const tpsBits = [];
-    if (t.last) tpsBits.push(`最近 ${t.last} tok/s`);
-    if (t.all) tpsBits.push(`累计输出 ${_hgCtxCardFmt(t.all)}`);
-    if (t.sub) tpsBits.push(`子代理 ${_hgCtxCardFmt(t.sub)}`);
-    // （用户定调）：窗口选择器移除——窗口只走自动链（网关实报→
-    // settings.json→[1M]→兜底），不提供用户选项
-    // 显示条件不能含 est——used=0 而 est>0 时会渲染
-    // 「0.0K/max（0%）」，而圆环此刻按 noUsed 什么百分比都不显示，两处相反。
-    // 分母在、真值还没到时统一说「首轮回复后统计」。
-    return `<div class="hg-ctx-head"><b>上下文容量</b><span>${(max > 0 && used > 0) ?
-        `${_hgCtxCardFmt(used)}/${_hgWinTag(max)}（${Math.floor(pct)}%）` :
-        (max > 0 ? '首轮回复后统计' : '等待窗口 · 分母将由后端补')}</span></div>` +
-      `<div class="hg-ctx-bar"><i style="width:${pct}%;background:${barCol}"></i></div>` +
-      `<div class="hg-ctx-line">缓存命中率 ${t.hit > 0 ? t.hit + '%' : '—'}` +
-        `<span class="hg-ctx-dim">（本会话累计）</span></div>` +
-      (tpsBits.length ? `<div class="hg-ctx-line">${tpsBits.join(' · ')}</div>` : '') +
-      (est > 0 ? `<div class="hg-ctx-dim">生成中 +${_hgCtxCardFmt(est)}（估值，不计入上方）</div>` : '');
-  }
-  function _hgCtxCardPlace() {
-    if (!_hgCtxCardEl) return;
-    const rc = _hgCostEl.getBoundingClientRect();
-    const st = _hgCtxCardEl.style;
-    // 锚定：右缘对齐圆环、卡底在圆环上方（ZCode 同款上浮）；极窄窗右缘钳 8px。
-    // 1s tick 里也重锚——窗口 resize 后圆环挪位，卡片不再悬空
-    st.right = Math.max(8, Math.round(window.innerWidth - rc.right)) + 'px';
-    st.bottom = Math.round(window.innerHeight - rc.top + 10) + 'px';
-  }
-  function _hgCtxCardRender() {
-    if (!_hgCtxCardEl) return;
-    _hgCtxCardEl.innerHTML = _hgCtxCardTpl();
-    _hgCtxCardPlace();
-  }
-  function _hgCtxCardAway(ev) {
-    if (_hgCtxCardEl && !_hgCtxCardEl.contains(ev.target) &&
-        !_hgCostEl.contains(ev.target)) _hgCtxCardClose();
-  }
-  function _hgCtxCardKey(ev) {
-    if (ev.key === 'Escape') _hgCtxCardClose();
-  }
+  // 无此概念，不仿）。怎么画在 pop/ctxcard.jsx（按界面状态里的数自己重画），这里只管开与关
+  let _hgCtxCardEl = null, _hgCtxCardRoot = null, _hgCtxCardAc = null, _hgCtxHoverT = 0;
   function _hgCtxCardClose() {
     clearTimeout(_hgCtxHoverT);
-    if (_hgCtxCardTimer) { clearInterval(_hgCtxCardTimer); _hgCtxCardTimer = null; }
-    document.removeEventListener('mousedown', _hgCtxCardAway);
-    document.removeEventListener('keydown', _hgCtxCardKey);
+    // 监听都挂在卡的销毁信号上：卡体上的悬浮、document 上的点外面与 Esc，一并摘掉
+    if (_hgCtxCardAc) { _hgCtxCardAc.abort(); _hgCtxCardAc = null; }
+    if (_hgCtxCardRoot) { _hgCtxCardRoot.unmount(); _hgCtxCardRoot = null; }
     if (_hgCtxCardEl) { _hgCtxCardEl.remove(); _hgCtxCardEl = null; }
   }
   function _hgCtxCardOpen() {
-    if (_hgCtxCardEl) return;
+    if (_hgCtxCardEl || !_hgCostEl) return;
     const el = document.createElement('div');
     el.className = 'hg-ctx-card';
-    el.innerHTML = _hgCtxCardTpl();
     document.body.appendChild(el);
     _hgCtxCardEl = el;
-    _hgCtxCardPlace();
+    const ac = _hgCtxCardAc = new AbortController();
     // 卡体也是 hover 域——从圆环滑入卡不关（取消关闭延迟），
-    // 离开卡才收（点击别处/Escape 依旧可关，_hgCtxCardAway/_hgCtxCardKey）
-    el.addEventListener('mouseenter', function () { clearTimeout(_hgCtxHoverT); });
-    el.addEventListener('mouseleave', function () {
+    // 离开卡才收（点击别处/Escape 依旧可关）
+    el.addEventListener('mouseleave', () => {
       clearTimeout(_hgCtxHoverT);
-      _hgCtxHoverT = setTimeout(_hgCtxCardClose, 200);
-    });
-    _hgCtxCardTimer = setInterval(_hgCtxCardRender, 1000);  // 开着就活着（实时链）
-    document.addEventListener('mousedown', _hgCtxCardAway);
-    document.addEventListener('keydown', _hgCtxCardKey);
+      _hgCtxHoverT = timeout(_hgCtxCardClose, 200, ac.signal);
+    }, { signal: ac.signal });
+    el.addEventListener('mouseenter', () => clearTimeout(_hgCtxHoverT), { signal: ac.signal });
+    document.addEventListener('mousedown', (ev) => {
+      if (!el.contains(ev.target) && !_hgCostEl.contains(ev.target)) _hgCtxCardClose();
+    }, { signal: ac.signal });
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') _hgCtxCardClose(); }, { signal: ac.signal });
+    _hgCtxCardRoot = mountInto(el, CtxCard, { store: _UI, anchor: _hgCostEl, host: el });
   }
   function setBusy(b, sinceMs) {
     _HG.busy = b;

@@ -749,7 +749,7 @@ test('编队入口：面板头上的按钮 → 编队弹窗；读写编队的请
   assert.deepEqual(urls, ['/api/harness/models', '/api/harness/team/roster']);
   assert.ok(!/team\/call|team\/poll|interrupt/.test(ROSTER), '编队弹窗不碰任务板的工具接口');
   // 子代理模型弹窗的指引：团队成员的模型在编队里配
-  assert.match(read('web/js/harness/managers.js'),
+  assert.match(read('web/js/harness/pop/subagent.jsx'),
     /团队里派出的成员会话不在这里配——按「任务管理 → 编队」里岗位配的方案与模型走，没配的跟负责人。/);
 });
 
@@ -821,11 +821,11 @@ test('拖拽与点击不打架：没挪过 5px 还是点击（不吞），拖过
 // 那个口子只放图标库给的 SVG；整块面板对着恶意样本画出来，只有自己拼的标签和属性。
 // 组件经 helpers/react-server.mjs 渲染成 HTML 串（挂载之后才做的事一件都不跑，量的是「把一份数据画成 HTML」）。
 // 编队弹窗那一个模块（teamroster.js）顶层要界面，这里换成只带「编队按钮的字」这一个函数的替身
-// （函数体从真文件里原样切出来）。变异对照改的是转译产物 pane.js——.jsx 是源、.js 是产物，
+// （函数体从定义它的 roster-model.js 里原样切出来）。变异对照改的是转译产物 pane.js——.jsx 是源、.js 是产物，
 // 两者是否一致由 tools/web-build 的 --check 守（tests/test_web_build.py）。
 const PANE_JS = read('web/js/harness/teampane/pane.js');
 const PANE_JSX = read('web/js/harness/teampane/pane.jsx');
-stubWeb('harness/teamroster.js', cutFn(read('web/js/harness/teamroster.js'), 'function rosterLabel(posts)') + '\nexport { rosterLabel };\n');
+stubWeb('harness/teamroster.js', cutFn(read('web/js/harness/roster-model.js'), 'export function rosterLabel(posts)'));
 const { createElement } = await import('react');
 const render = await serverRenderer();
 const { createStore } = await web('core/store.js');

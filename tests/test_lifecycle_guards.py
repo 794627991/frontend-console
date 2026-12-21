@@ -62,8 +62,6 @@ NATIVE_INTERVAL_LEFT = {
     "js/doc/view/core.js": 1,
     "js/editor/editor.js": 1,
     "js/editor/nav.js": 3,
-    "js/harness/fx.js": 1,
-    "js/harness/mcp-pop.js": 1,
     "js/harness/shell.js": 1,
     "js/harness/subpane.js": 1,
     "js/harness/v4store.js": 1,

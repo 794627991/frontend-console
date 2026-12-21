@@ -24,7 +24,7 @@
    "term": 7
   },
   "harness": {
-   "core": 87,
+   "core": 91,
    "doc": 5,
    "net": 2,
    "term": 3
@@ -90,7 +90,7 @@
   "js/core/file-open.js": 9,
   "js/core/guard.js": 27,
   "js/core/icons.js": 49,
-  "js/core/poll.js": 5,
+  "js/core/poll.js": 6,
   "js/core/raf.js": 17,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
@@ -98,11 +98,11 @@
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 9,
-  "js/core/tabs.js": 25,
+  "js/core/store.js": 10,
+  "js/core/tabs.js": 27,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 16,
-  "js/core/util.js": 69,
+  "js/core/timers.js": 17,
+  "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -153,7 +153,8 @@
   "js/harness/composer/foot.js": 1,
   "js/harness/composer/host.js": 2,
   "js/harness/composer/jumpbtm.js": 1,
-  "js/harness/composer/model.js": 5,
+  "js/harness/composer/model.js": 13,
+  "js/harness/composer/overlay.js": 1,
   "js/harness/composer/queue.js": 1,
   "js/harness/composer/side-model.js": 1,
   "js/harness/composer/side.js": 2,
@@ -202,15 +203,40 @@
   "js/harness/main.js": 6,
   "js/harness/managers.js": 2,
   "js/harness/mcp-pop.js": 3,
-  "js/harness/modal.js": 8,
+  "js/harness/modal.js": 7,
   "js/harness/panel.js": 10,
+  "js/harness/pop/ctxcard.js": 1,
+  "js/harness/pop/items.js": 8,
+  "js/harness/pop/layer.js": 1,
+  "js/harness/pop/mcp.js": 1,
+  "js/harness/pop/mention.js": 1,
+  "js/harness/pop/modalroot.js": 3,
+  "js/harness/pop/model.js": 1,
+  "js/harness/pop/perm.js": 1,
+  "js/harness/pop/pos.js": 1,
+  "js/harness/pop/proj.js": 1,
+  "js/harness/pop/roster-row.js": 1,
+  "js/harness/pop/roster.js": 1,
+  "js/harness/pop/skill.js": 1,
+  "js/harness/pop/slash.js": 1,
+  "js/harness/pop/subagent.js": 1,
+  "js/harness/pop/think.js": 1,
   "js/harness/queuepad.js": 1,
   "js/harness/registry.js": 5,
+  "js/harness/roster-model.js": 3,
   "js/harness/scrollbtm.js": 5,
   "js/harness/sessions.js": 13,
   "js/harness/shell.js": 4,
   "js/harness/sidelist.js": 1,
   "js/harness/skills.js": 2,
+  "js/harness/skills/detail.js": 1,
+  "js/harness/skills/home.js": 1,
+  "js/harness/skills/ico.js": 2,
+  "js/harness/skills/model.js": 4,
+  "js/harness/skills/pack.js": 1,
+  "js/harness/skills/root.js": 1,
+  "js/harness/skills/store.js": 1,
+  "js/harness/skills/top.js": 1,
   "js/harness/snip.js": 2,
   "js/harness/state.js": 20,
   "js/harness/subpane.js": 9,
@@ -222,7 +248,7 @@
   "js/harness/teamroster.js": 2,
   "js/harness/turnsource.js": 1,
   "js/harness/uistate.js": 5,
-  "js/harness/useui.js": 9,
+  "js/harness/useui.js": 25,
   "js/harness/v4main.js": 6,
   "js/harness/v4paint.js": 1,
   "js/harness/v4proto.js": 2,
@@ -337,9 +363,10 @@
   "js/harness/chatctl.js": 20,
   "js/harness/chips.js": 4,
   "js/harness/composer/foot.js": 4,
-  "js/harness/composer/host.js": 10,
+  "js/harness/composer/host.js": 13,
   "js/harness/composer/jumpbtm.js": 1,
   "js/harness/composer/model.js": 1,
+  "js/harness/composer/overlay.js": 2,
   "js/harness/composer/queue.js": 4,
   "js/harness/composer/side-model.js": 0,
   "js/harness/composer/side.js": 6,
@@ -381,22 +408,47 @@
   "js/harness/flow/turn.js": 5,
   "js/harness/flow/viewmem.js": 1,
   "js/harness/flow/work.js": 9,
-  "js/harness/fx.js": 4,
+  "js/harness/fx.js": 8,
   "js/harness/hgpoll.js": 1,
   "js/harness/hgstate.js": 0,
-  "js/harness/input-fx.js": 8,
+  "js/harness/input-fx.js": 7,
   "js/harness/main.js": 31,
-  "js/harness/managers.js": 5,
-  "js/harness/mcp-pop.js": 5,
+  "js/harness/managers.js": 6,
+  "js/harness/mcp-pop.js": 6,
   "js/harness/modal.js": 2,
   "js/harness/panel.js": 11,
+  "js/harness/pop/ctxcard.js": 2,
+  "js/harness/pop/items.js": 0,
+  "js/harness/pop/layer.js": 9,
+  "js/harness/pop/mcp.js": 2,
+  "js/harness/pop/mention.js": 3,
+  "js/harness/pop/modalroot.js": 1,
+  "js/harness/pop/model.js": 3,
+  "js/harness/pop/perm.js": 3,
+  "js/harness/pop/pos.js": 0,
+  "js/harness/pop/proj.js": 2,
+  "js/harness/pop/roster-row.js": 1,
+  "js/harness/pop/roster.js": 3,
+  "js/harness/pop/skill.js": 2,
+  "js/harness/pop/slash.js": 2,
+  "js/harness/pop/subagent.js": 1,
+  "js/harness/pop/think.js": 3,
   "js/harness/queuepad.js": 0,
   "js/harness/registry.js": 3,
+  "js/harness/roster-model.js": 0,
   "js/harness/scrollbtm.js": 1,
   "js/harness/sessions.js": 20,
   "js/harness/shell.js": 11,
   "js/harness/sidelist.js": 4,
-  "js/harness/skills.js": 6,
+  "js/harness/skills.js": 8,
+  "js/harness/skills/detail.js": 4,
+  "js/harness/skills/home.js": 4,
+  "js/harness/skills/ico.js": 0,
+  "js/harness/skills/model.js": 0,
+  "js/harness/skills/pack.js": 2,
+  "js/harness/skills/root.js": 5,
+  "js/harness/skills/store.js": 1,
+  "js/harness/skills/top.js": 2,
   "js/harness/snip.js": 3,
   "js/harness/state.js": 1,
   "js/harness/subpane.js": 13,
@@ -405,7 +457,7 @@
   "js/harness/teampane/pane.js": 6,
   "js/harness/teampane/store.js": 1,
   "js/harness/teampanel.js": 14,
-  "js/harness/teamroster.js": 5,
+  "js/harness/teamroster.js": 6,
   "js/harness/turnsource.js": 0,
   "js/harness/uistate.js": 2,
   "js/harness/useui.js": 0,
@@ -2287,6 +2339,9 @@
     "js/harness/composer/jumpbtm.js": [
      "JumpBtm"
     ],
+    "js/harness/composer/overlay.js": [
+     "InputOverlay"
+    ],
     "js/harness/composer/queue.js": [
      "QueueBar"
     ],
@@ -2303,6 +2358,12 @@
      "AttBar",
      "Head",
      "QuoteBar"
+    ],
+    "js/harness/pop/layer.js": [
+     "PopLayer"
+    ],
+    "js/harness/pop/mention.js": [
+     "MentionDrop"
     ],
     "js/harness/state.js": [
      "_hgFlow"
@@ -2322,13 +2383,21 @@
   "js/harness/composer/model.js": {
    "exports": [
     "PERMS",
+    "PERM_SUB",
     "THINKS",
     "THINK_TOK",
     "attUrl",
+    "ctxCardFmt",
+    "ctxCardView",
     "dropTarget",
     "dropTo",
     "escText",
+    "mcpCallRows",
+    "mcpInfoView",
+    "mentionItems",
+    "modelMenuView",
     "modelText",
+    "overlaySegs",
     "permText",
     "projText",
     "queueKey",
@@ -2336,11 +2405,27 @@
     "queueText",
     "quoteView",
     "ringView",
+    "subagentView",
     "thinkText"
    ],
    "imports": {
     "js/harness/base.js": [
-     "_hgWarnPct"
+     "_hgModelIsCurrent",
+     "_hgWarnPct",
+     "_hgWinTag"
+    ]
+   }
+  },
+  "js/harness/composer/overlay.js": {
+   "exports": [
+    "InputOverlay"
+   ],
+   "imports": {
+    "js/harness/composer/model.js": [
+     "overlaySegs"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
     ]
    }
   },
@@ -3273,14 +3358,25 @@
     "setBusy"
    ],
    "imports": {
+    "js/core/tabs.js": [
+     "tabSignal"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/harness/base.js": [
      "_HG",
-     "_hgWarnPct",
-     "_hgWinTag"
+     "_UI"
     ],
     "js/harness/panel.js": [
      "_hgDynDirty",
      "_hgInputState"
+    ],
+    "js/harness/pop/ctxcard.js": [
+     "CtxCard"
+    ],
+    "js/harness/pop/modalroot.js": [
+     "mountInto"
     ],
     "js/harness/sessions.js": [
      "_hgQueueSync"
@@ -3332,9 +3428,6 @@
     "js/core/guard.js": [
      "guard"
     ],
-    "js/core/icons.js": [
-     "ICO16"
-    ],
     "js/core/raf.js": [
      "raf"
     ],
@@ -3342,7 +3435,6 @@
      "tabSignal"
     ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ],
     "js/harness/base.js": [
@@ -3351,10 +3443,7 @@
     ],
     "js/harness/state.js": [
      "_hgConn",
-     "_hgInput",
-     "_hgMentionEl",
-     "_hgOverlayEl",
-     "_hgWrap"
+     "_hgInput"
     ],
     "js/harness/teamdirect.js": [
      "applyPostMention",
@@ -3416,9 +3505,7 @@
     "js/harness/base.js": [
      "_HARNESS_IMG_EXT",
      "_HG",
-     "_harnessRelTime",
-     "_hgModelIsCurrent",
-     "_hgWinTag"
+     "_harnessRelTime"
     ],
     "js/harness/chatctl.js": [
      "_skillDesc",
@@ -3473,6 +3560,7 @@
      "openSubagentCfg"
     ],
     "js/harness/mcp-pop.js": [
+     "mcpPoll",
      "mcpPopOpen",
      "mcpStateRefresh"
     ],
@@ -3520,7 +3608,6 @@
      "_hgFileEl",
      "_hgFlow",
      "_hgInput",
-     "_hgMentionEl",
      "_hgOverlayEl",
      "_hgQ",
      "_hgRailEl",
@@ -3538,7 +3625,6 @@
      "set__hgFileEl",
      "set__hgFlow",
      "set__hgInput",
-     "set__hgMentionEl",
      "set__hgOverlayEl",
      "set__hgQ",
      "set__hgRailEl",
@@ -3588,19 +3674,20 @@
     "openSubagentCfg"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO",
-     "ICO16"
-    ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ],
     "js/harness/base.js": [
      "_HG"
     ],
-    "js/harness/modal.js": [
-     "hgModalTrack"
+    "js/harness/composer/model.js": [
+     "subagentView"
+    ],
+    "js/harness/pop/modalroot.js": [
+     "openModal"
+    ],
+    "js/harness/pop/subagent.js": [
+     "SubagentCfg"
     ],
     "js/harness/state.js": [
      "_hgWrap"
@@ -3609,24 +3696,28 @@
   },
   "js/harness/mcp-pop.js": {
    "exports": [
+    "mcpPoll",
     "mcpPopOpen",
-    "mcpStateRefresh",
-    "refreshMcpInfo"
+    "mcpStateRefresh"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO16"
+    "js/core/poll.js": [
+     "poller"
     ],
-    "js/core/util.js": [
-     "esc"
+    "js/core/tabs.js": [
+     "tabSignal"
     ],
     "js/harness/base.js": [
      "_HG"
+    ],
+    "js/harness/composer/model.js": [
+     "mcpInfoView"
     ],
     "js/harness/input-fx.js": [
      "openPop"
     ],
     "js/harness/state.js": [
+     "_hgConn",
      "_hgWrap"
     ]
    }
@@ -3740,6 +3831,249 @@
     ]
    }
   },
+  "js/harness/pop/ctxcard.js": {
+   "exports": [
+    "CtxCard"
+   ],
+   "imports": {
+    "js/harness/composer/model.js": [
+     "ctxCardView"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/items.js": {
+   "exports": [
+    "PopEmpty",
+    "PopGroup",
+    "PopItem",
+    "PopTitle"
+   ],
+   "imports": {}
+  },
+  "js/harness/pop/layer.js": {
+   "exports": [
+    "PopLayer"
+   ],
+   "imports": {
+    "js/harness/pop/mcp.js": [
+     "McpPop"
+    ],
+    "js/harness/pop/model.js": [
+     "ModelPop"
+    ],
+    "js/harness/pop/perm.js": [
+     "PermPop"
+    ],
+    "js/harness/pop/pos.js": [
+     "popPos"
+    ],
+    "js/harness/pop/proj.js": [
+     "ProjPop"
+    ],
+    "js/harness/pop/skill.js": [
+     "SkillPop"
+    ],
+    "js/harness/pop/slash.js": [
+     "SlashPop"
+    ],
+    "js/harness/pop/think.js": [
+     "ThinkPop"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/mcp.js": {
+   "exports": [
+    "McpPop"
+   ],
+   "imports": {
+    "js/harness/pop/items.js": [
+     "PopTitle"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/mention.js": {
+   "exports": [
+    "MentionDrop"
+   ],
+   "imports": {
+    "js/harness/composer/model.js": [
+     "mentionItems"
+    ],
+    "js/harness/pop/items.js": [
+     "PopEmpty"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/modalroot.js": {
+   "exports": [
+    "mountInto",
+    "openModal"
+   ],
+   "imports": {
+    "js/harness/modal.js": [
+     "hgModalTrack"
+    ]
+   }
+  },
+  "js/harness/pop/model.js": {
+   "exports": [
+    "ModelPop"
+   ],
+   "imports": {
+    "js/harness/composer/model.js": [
+     "modelMenuView"
+    ],
+    "js/harness/pop/items.js": [
+     "PopEmpty",
+     "PopGroup",
+     "PopItem",
+     "PopTitle"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/perm.js": {
+   "exports": [
+    "PermPop"
+   ],
+   "imports": {
+    "js/harness/composer/model.js": [
+     "PERMS",
+     "PERM_SUB"
+    ],
+    "js/harness/pop/items.js": [
+     "PopItem",
+     "PopTitle"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/pos.js": {
+   "exports": [
+    "popPos"
+   ],
+   "imports": {}
+  },
+  "js/harness/pop/proj.js": {
+   "exports": [
+    "BROWSE",
+    "ProjPop"
+   ],
+   "imports": {
+    "js/harness/pop/items.js": [
+     "PopEmpty",
+     "PopItem",
+     "PopTitle"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/roster-row.js": {
+   "exports": [
+    "RosterRow"
+   ],
+   "imports": {
+    "js/harness/roster-model.js": [
+     "TRIGGERS",
+     "TRIGGER_TIP"
+    ]
+   }
+  },
+  "js/harness/pop/roster.js": {
+   "exports": [
+    "RosterEditor"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/harness/pop/roster-row.js": [
+     "RosterRow"
+    ],
+    "js/harness/roster-model.js": [
+     "ROSTER_MAX",
+     "TRIGGER_TIP",
+     "newPost",
+     "rosterCollect",
+     "rosterRow",
+     "rosterSet"
+    ]
+   }
+  },
+  "js/harness/pop/skill.js": {
+   "exports": [
+    "SkillPop"
+   ],
+   "imports": {
+    "js/harness/pop/items.js": [
+     "PopEmpty",
+     "PopItem",
+     "PopTitle"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/slash.js": {
+   "exports": [
+    "SlashPop"
+   ],
+   "imports": {
+    "js/harness/pop/items.js": [
+     "PopItem"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/pop/subagent.js": {
+   "exports": [
+    "SubagentCfg"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ]
+   }
+  },
+  "js/harness/pop/think.js": {
+   "exports": [
+    "ThinkPop"
+   ],
+   "imports": {
+    "js/harness/composer/model.js": [
+     "THINKS",
+     "THINK_TOK"
+    ],
+    "js/harness/pop/items.js": [
+     "PopItem",
+     "PopTitle"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
   "js/harness/queuepad.js": {
    "exports": [
     "applyQueuePad",
@@ -3768,6 +4102,24 @@
      "renderSideStatus"
     ]
    }
+  },
+  "js/harness/roster-model.js": {
+   "exports": [
+    "FOLLOW",
+    "ROSTER_MAX",
+    "TRIGGERS",
+    "TRIGGER_TIP",
+    "modelsOf",
+    "newPost",
+    "rosterCollect",
+    "rosterInit",
+    "rosterLabel",
+    "rosterProblems",
+    "rosterRow",
+    "rosterSet",
+    "schemeOptions"
+   ],
+   "imports": {}
   },
   "js/harness/scrollbtm.js": {
    "exports": [
@@ -3961,9 +4313,6 @@
     "js/core/guard.js": [
      "guard"
     ],
-    "js/core/icons.js": [
-     "ICO16"
-    ],
     "js/core/timers.js": [
      "timeout"
     ],
@@ -3974,8 +4323,137 @@
     "js/harness/modal.js": [
      "hgModal"
     ],
+    "js/harness/skills/model.js": [
+     "statusView"
+    ],
+    "js/harness/skills/root.js": [
+     "SkRepo"
+    ],
+    "js/harness/skills/store.js": [
+     "SK_UI"
+    ],
     "js/harness/state.js": [
      "_hgWrap"
+    ]
+   }
+  },
+  "js/harness/skills/detail.js": {
+   "exports": [
+    "SkDetail"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/harness/skills/ico.js": [
+     "SkIco"
+    ],
+    "js/harness/skills/model.js": [
+     "detailBody",
+     "detailView"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/skills/home.js": {
+   "exports": [
+    "SkHome"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/harness/skills/ico.js": [
+     "SkIco"
+    ],
+    "js/harness/skills/model.js": [
+     "SK_TABS",
+     "SK_TOPICS",
+     "homeView"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/skills/ico.js": {
+   "exports": [
+    "SkIco"
+   ],
+   "imports": {}
+  },
+  "js/harness/skills/model.js": {
+   "exports": [
+    "SK_TABS",
+    "SK_TOPICS",
+    "detailBody",
+    "detailView",
+    "homeView",
+    "instCardView",
+    "packView",
+    "rowCardView",
+    "skIconView",
+    "statusView"
+   ],
+   "imports": {}
+  },
+  "js/harness/skills/pack.js": {
+   "exports": [
+    "SkPackModal"
+   ],
+   "imports": {
+    "js/harness/skills/model.js": [
+     "packView"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/skills/root.js": {
+   "exports": [
+    "SkRepo"
+   ],
+   "imports": {
+    "js/harness/skills/detail.js": [
+     "SkDetail"
+    ],
+    "js/harness/skills/home.js": [
+     "SkHome"
+    ],
+    "js/harness/skills/pack.js": [
+     "SkPackModal"
+    ],
+    "js/harness/skills/top.js": [
+     "SkTop"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
+    ]
+   }
+  },
+  "js/harness/skills/store.js": {
+   "exports": [
+    "SK_UI"
+   ],
+   "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ]
+   }
+  },
+  "js/harness/skills/top.js": {
+   "exports": [
+    "SkTop"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/harness/useui.js": [
+     "useUi"
     ]
    }
   },
@@ -4007,7 +4485,6 @@
     "_hgFlow",
     "_hgHasHistory",
     "_hgInput",
-    "_hgMentionEl",
     "_hgOverlayEl",
     "_hgQ",
     "_hgRailEl",
@@ -4028,7 +4505,6 @@
     "set__hgFileEl",
     "set__hgFlow",
     "set__hgInput",
-    "set__hgMentionEl",
     "set__hgOverlayEl",
     "set__hgQ",
     "set__hgRailEl",
@@ -4326,15 +4802,20 @@
     "rosterLabel"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO16"
-    ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ],
-    "js/harness/modal.js": [
-     "hgModalTrack"
+    "js/harness/pop/modalroot.js": [
+     "openModal"
+    ],
+    "js/harness/pop/roster.js": [
+     "RosterEditor"
+    ],
+    "js/harness/roster-model.js": [
+     "ROSTER_MAX",
+     "rosterInit",
+     "rosterLabel",
+     "rosterProblems"
     ],
     "js/harness/state.js": [
      "_hgWrap"

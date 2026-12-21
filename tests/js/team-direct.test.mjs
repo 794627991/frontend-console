@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { web } from './helpers/load-web.mjs';
+import { serverRenderer } from './helpers/react-server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 /** 行尾统一成 LF：工作区里有的文件是 CRLF，跨行的 includes 不该看行尾的脸色。 */
@@ -49,6 +51,9 @@ const NAMES = ['mayDirect', 'atMentionable', 'mentionList', 'mentionPosts', 'app
 /** esc 由调用方给：这里给一个够用的（与 core/util.js 的 esc 同样的五个字符）。 */
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+// 下拉与衬底的视图模型（真模块）；文案跟着视图模型走了
+const CMODEL = await web('harness/composer/model.js');
+const CMODEL_SRC = read('web/js/harness/composer/model.js');
 const load = (src) => {
   const ctx = {};
   vm.runInNewContext(src + '\nthis.M = {' + NAMES.join(', ') + '};', ctx);
@@ -173,7 +178,7 @@ test('两张卡的视图算法与画法归会话流那一层：这里不再拼 H
 test('界面文本里没有彩色 emoji（铁律：图标只用 ICO16，其余纯文字与单色字形）', () => {
   const emoji = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/u;
   for (const needle of ['团队角色', '已就位', '还没就位，@ 它的时候自动拉起']) {
-    assert.ok(INPUT.includes(needle), '候选下拉的文案：' + needle);
+    assert.ok(CMODEL_SRC.includes(needle), '候选下拉的文案：' + needle);
     assert.ok(!emoji.test(needle), needle);
   }
   // 卡上的文案在会话流那一层：展开 ▾ / 收起 ▴ / → 是单色文本字形，工程既有风格
@@ -289,16 +294,22 @@ test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位
   assert.ok(INPUT.includes("import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,\n  rosterNames, rosterPosts } from './teamdirect.js';"));
   assert.ok(INPUT.includes("if (team && team.role === 'lead' && atMentionable(before, at)) {"), '成员 / 关了团队的会话不带');
   assert.ok(INPUT.includes("mentionPosts(posts, query, new Set(team.members.map(m => m.team_name)))"), '谁已就位看成员会话');
-  assert.ok(INPUT.includes('if (!_HG.mention || !_mentionReq.live(mine)) return;\n        _HG.mention.posts'), '已经作废的那一次查询，迟到响应丢掉');
-  const html = INPUT.slice(INPUT.indexOf('_hgMentionEl.innerHTML =\n      (posts.length'), INPUT.indexOf('function handleMentionKey'));
-  assert.ok(html.indexOf('>团队角色<') < html.indexOf('>文件<') && html.indexOf('>团队角色<') > 0, '两组都在时各带组名，角色在前');
-  assert.ok(html.includes("item(i, '@' + p.name, p.seated ? '已就位' : '还没就位，@ 它的时候自动拉起')"));
-  assert.ok(html.includes('item(posts.length + i, f.name, f.path)'), '文件的序号接在岗位后面');
+  assert.ok(INPUT.includes('if (!_HG.mention || !_mentionReq.live(mine)) return;\n        _HG.mention = { ..._HG.mention, posts'),
+    '已经作废的那一次查询，迟到响应丢掉；补结果是整个换一份（就地改了仓库判它没变，下拉不重画）');
+  // 下拉怎么排（视图模型）：两组都在时各带组名、角色在前；文件的序号接在岗位后面；谁已就位写在项上
+  const rows = CMODEL.mentionItems({ posts: [{ name: '审核', seated: true }], files: [{ name: 'a.js', path: 'D:/w/a.js' }] });
+  const head = (t) => rows.findIndex((r) => r.head === t);
+  assert.ok(head('团队角色') === 0 && head('团队角色') < head('文件'), '两组都在时各带组名，角色在最前');
+  assert.deepEqual(rows.filter((r) => !r.head).map((r) => [r.mi, r.name, r.sub]),
+    [[0, '@审核', '已就位'], [1, 'a.js', 'D:/w/a.js']], '文件的序号接在岗位后面');
+  assert.equal(CMODEL.mentionItems({ posts: [{ name: '执行', seated: false }], files: [] })[0].sub, '还没就位，@ 它的时候自动拉起');
+  assert.equal(CMODEL.mentionItems({ posts: [{ name: '审核' }], files: [] }).some((r) => r.head), false, '只有一组时不带组名');
   assert.ok(INPUT.includes('const all = m ? mentionList(m) : [];') && INPUT.includes('selectMention(all[m.sel >= 0 ? m.sel : 0]);'),
     '上下键走合并后的那张表');
   assert.ok(INPUT.includes("if (it.kind === 'post') {") && INPUT.includes('const got = applyPostMention(_hgInput.value, m.at, it.name);'));
   assert.ok(MAIN.includes('const team = teamOf(_HG.sessions, _HG.sid);\n    updateMention(team);'), '当前会话在团队里的位置由调用方给');
-  assert.ok(MAIN.includes('selectMention(mentionList(_HG.mention)[+it.dataset.mi]);'), '鼠标点也走合并后的那张表');
+  assert.ok(MAIN.includes('mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); }'),
+    '鼠标点也走合并后的那张表（组件交回下标）');
   assert.ok(!MAIN.includes('selectMention(_HG.mention.files['), '只认 files 的话点岗位会点出 undefined');
 });
 
@@ -444,12 +455,28 @@ function loadMention(fx) {
     _HG: fx.hg, fetch: (...a) => fx.fetch(...a), rosterPosts: (...a) => fx.rosterPosts(...a), esc,
     renderOverlay: (t) => fx.calls.push(['overlay', t]), nextFrame: (fn) => fn(),
     _HG_MENTION_FILES: [] };
-  const fns = ['function closeMention() {', 'function updateMention(team) {', 'function renderMention(loading) {',
+  const fns = ['function closeMention() {', 'function updateMention(team) {', 'function renderMention() {',
     'function handleMentionKey(e) {', 'function selectMention(it) {'].map((h) => cutFn(INPUT, h)).join('\n');
   vm.runInNewContext('let _hgTeam = null;\n' + GUARD + '\nconst _mentionReq = guard();\n' + PURE + '\n' + fns +
     '\nthis.M = { updateMention, renderMention, handleMentionKey, selectMention, closeMention };', ctx);
   return ctx.M;
 }
+/** 把界面状态里的 @ 下拉、输入框衬底画成 HTML 串：直接渲染真的组件（pop/mention.jsx、composer/overlay.jsx），
+ *  去掉最外层那个容器——这里要的是「状态长什么样」，不照组件的画法另拼一份（拼的两处与组件不一致过）。 */
+const { createElement: h } = await import('react');
+const renderUi = await serverRenderer();
+const { MentionDrop } = await web('harness/pop/mention.js');
+const { InputOverlay } = await web('harness/composer/overlay.js');
+const { createStore } = await web('core/store.js');
+const UI_ON = { mentionPick() {}, overlayEl() {} };
+const DROP_OPEN = '<div class="hg-mention-drop">';
+const OVERLAY_OPEN = '<div class="hg-input-overlay" aria-hidden="true">';
+const dropHtml = (fx) => {
+  const html = renderUi(h(MentionDrop, { store: createStore({ mention: fx.hg.mention }), on: UI_ON }));
+  return html ? html.slice(DROP_OPEN.length, -6) : '';
+};
+const overlayHtml = (fx) =>
+  renderUi(h(InputOverlay, { store: createStore({ overlay: fx.hg.overlay }), on: UI_ON })).slice(OVERLAY_OPEN.length, -6);
 const mkInput = (value, caret) => ({ value, style: {}, sel: null,
   selectionStart: caret == null ? value.length : caret,
   focus() { this.focused = true; }, setSelectionRange(a, b) { this.sel = [a, b]; } });
@@ -469,11 +496,11 @@ test('真跑 @ 下拉：团队负责人的输入框里，岗位一组排在文�
   const fx = mkFx('@审', LEAD);
   fx.input.selectionStart = 2;
   fx.M.updateMention(fx.team);
-  assert.equal(fx.el.style.display, 'block');
-  assert.equal(fx.el.innerHTML, '<div class="hg-pop-empty">搜索文件…</div>', '先画 loading');
+  assert.notEqual(fx.hg.mention, null, '下拉开着');
+  assert.equal(dropHtml(fx), '<div class="hg-pop-empty">搜索文件…</div>', '先画 loading');
   await tick(); await tick();
   assert.equal(fx.hg.mention.posts.length, 1);
-  const html = fx.el.innerHTML;
+  const html = dropHtml(fx);
   const a = html.indexOf('>团队角色<'), b = html.indexOf('@审核'), c = html.indexOf('>文件<'), d = html.indexOf('<b>a.js</b>');
   assert.ok(0 <= a && a < b && b < c && c < d, [a, b, c, d].join(','));
   assert.ok(html.includes('<span>已就位</span>'));
@@ -484,8 +511,8 @@ test('真跑 @ 下拉：团队负责人的输入框里，岗位一组排在文�
   const g = mkFx('@执', { role: 'lead', members: [] });
   g.M.updateMention(g.team);
   await tick(); await tick();
-  assert.ok(g.el.innerHTML.includes('<b>@执行</b><span>还没就位，@ 它的时候自动拉起</span>'));
-  assert.ok(!g.el.innerHTML.includes('@审核'), '只列对得上已打的字的');
+  assert.ok(dropHtml(g).includes('<b>@执行</b><span>还没就位，@ 它的时候自动拉起</span>'));
+  assert.ok(!dropHtml(g).includes('@审核'), '只列对得上已打的字的');
 });
 
 test('真跑 @ 下拉：不是团队负责人、或者 @ 不在行首 / 空白后面，就没有岗位这一组', async () => {
@@ -493,38 +520,38 @@ test('真跑 @ 下拉：不是团队负责人、或者 @ 不在行首 / 空白�
     const fx = mkFx('@审', team);
     fx.M.updateMention(team);
     await tick(); await tick();
-    assert.ok(fx.el.innerHTML.includes('<b>a.js</b>') && !fx.el.innerHTML.includes('团队角色'), '只列文件');
+    assert.ok(dropHtml(fx).includes('<b>a.js</b>') && !dropHtml(fx).includes('团队角色'), '只列文件');
     assert.equal(fx.hg.mention.posts, null);
   }
   const mail = mkFx('x@审', LEAD);
   mail.input.selectionStart = 3;
   mail.M.updateMention(mail.team);
   await tick(); await tick();
-  assert.ok(!mail.el.innerHTML.includes('团队角色'), '紧跟在字后面的 @ 不带岗位——哪怕后面打的字对得上岗位名');
-  assert.equal(mail.el.style.display, 'block', '文件那一组照常：对不上的 @ 还是文件引用');
+  assert.ok(!dropHtml(mail).includes('团队角色'), '紧跟在字后面的 @ 不带岗位——哪怕后面打的字对得上岗位名');
+  assert.notEqual(mail.hg.mention, null, '文件那一组照常：对不上的 @ 还是文件引用');
   // 负责人打了一个对不上任何岗位的 @：岗位那一组是空的、先回来——不能因此把下拉关掉，
   // 晚到的文件那一组还要画出来
   const miss = mkFx('@zz', LEAD);
   miss.M.updateMention(miss.team);
   await tick(); await tick();
-  assert.equal(miss.el.style.display, 'block', '下拉没关');
-  assert.ok(miss.el.innerHTML.includes('<b>a.js</b>') && !miss.el.innerHTML.includes('团队角色'));
+  assert.notEqual(miss.hg.mention, null, '下拉没关');
+  assert.ok(dropHtml(miss).includes('<b>a.js</b>') && !dropHtml(miss).includes('团队角色'));
   // 岗位、文件都对不上：关掉
   const none2 = mkFx('@zz', LEAD);
   none2.fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true, files: [] }) });
   none2.M.updateMention(none2.team);
   await tick(); await tick();
-  assert.equal(none2.el.style.display, 'none');
+  assert.equal(none2.hg.mention, null);
   const mid = mkFx('看下 @审 这个', LEAD);
   mid.input.selectionStart = 5;
   mid.M.updateMention(mid.team);
   await tick(); await tick();
-  assert.ok(mid.el.innerHTML.includes('团队角色'), '空白后面的 @ 带');
+  assert.ok(dropHtml(mid).includes('团队角色'), '空白后面的 @ 带');
   // 对照（变异）：门拿掉，成员会话也带岗位
   const ungated = INPUT.replace("if (team && team.role === 'lead' && atMentionable(before, at)) {", 'if (true) {');
   assert.notEqual(ungated, INPUT);
   const bad = mkFx('x@审', { role: 'member', members: [] });
-  const src2 = GUARD + '\nconst _mentionReq = guard();\n' + PURE + '\n' + ['function updateMention(team) {', 'function renderMention(loading) {', 'function closeMention() {']
+  const src2 = GUARD + '\nconst _mentionReq = guard();\n' + PURE + '\n' + ['function updateMention(team) {', 'function renderMention() {', 'function closeMention() {']
     .map((h) => cutFn(ungated, h)).join('\n') + '\nthis.M = { updateMention };';
   const c2 = { _hgInput: bad.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: bad.el,
     _HG: bad.hg, fetch: (...a) => bad.fetch(...a), rosterPosts: (...a) => bad.rosterPosts(...a), esc };
@@ -532,7 +559,7 @@ test('真跑 @ 下拉：不是团队负责人、或者 @ 不在行首 / 空白�
   bad.input.selectionStart = 3;
   c2.M.updateMention({ role: 'member', members: [] });
   await tick(); await tick();
-  assert.ok(bad.el.innerHTML.includes('团队角色'), '变异之后成员会话、字后面的 @ 也带岗位');
+  assert.ok(dropHtml(bad).includes('团队角色'), '变异之后成员会话、字后面的 @ 也带岗位');
 });
 
 test('真跑 @ 下拉：上下键跨着两组走；选中岗位插入「@岗位名 」，选中文件还是老样子', async () => {
@@ -543,10 +570,10 @@ test('真跑 @ 下拉：上下键跨着两组走；选中岗位插入「@岗位�
   const key = (k) => fx.M.handleMentionKey({ key: k, preventDefault() { fx.calls.push(['pd', k]); } });
   assert.equal(key('ArrowDown'), true);
   assert.equal(fx.hg.mention.sel, 0);
-  assert.ok(fx.el.innerHTML.includes('<div class="hg-mention-item sel" data-mi="0"><b>@审核</b>'));
+  assert.ok(dropHtml(fx).includes('<button type="button" class="hg-mention-item sel" data-mi="0"><b>@审核</b>'));
   key('ArrowDown'); key('ArrowDown'); key('ArrowDown');
   assert.equal(fx.hg.mention.sel, 3, '走到文件那一项');
-  assert.ok(fx.el.innerHTML.includes('<div class="hg-mention-item sel" data-mi="3"><b>a.js</b>'));
+  assert.ok(dropHtml(fx).includes('<button type="button" class="hg-mention-item sel" data-mi="3"><b>a.js</b>'));
   key('ArrowDown');
   assert.equal(fx.hg.mention.sel, 0, '到底回头');
   key('ArrowUp');
@@ -557,7 +584,7 @@ test('真跑 @ 下拉：上下键跨着两组走；选中岗位插入「@岗位�
   assert.deepEqual(fx.input.sel, [4, 4]);
   assert.equal(fx.input.focused, true);
   assert.equal(fx.hg.mention, null, '选完就关');
-  assert.equal(fx.el.style.display, 'none');
+  assert.equal(fx.hg.mention, null);
   assert.deepEqual(fx.calls.slice(0, 7), [['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'], ['pd', 'ArrowDown'],
     ['pd', 'ArrowDown'], ['pd', 'ArrowUp'], ['pd', 'ArrowDown']]);
   assert.deepEqual(fx.calls.slice(7), [['overlay', '@审核 ']], '选中岗位不走文件高亮，但高亮层当场重画一次：这个名字标出来');
@@ -578,7 +605,7 @@ test('真跑 @ 下拉：上下键跨着两组走；选中岗位插入「@岗位�
   give(POSTS4);
   await tick(); await tick();
   assert.equal(late.hg.mention, null);
-  assert.equal(late.el.style.display, 'none');
+  assert.equal(late.hg.mention, null);
 });
 
 /** chatctl.js 的发送分流那一段（quoteHead + sendDirect），配假的输入框、附件、请求真跑。 */
@@ -716,7 +743,7 @@ test('parseDirect：空白照后端认——BOM 不是空白，几个控制字�
 function loadOverlay(fx) {
   const src = TD.replace(/^import[^\n]*\n/gm, '').replace(/^export \{[\s\S]*?\};\n/m, '');
   const ctx = { ICO16: {}, esc, showBanner: () => {}, document: mkDoc(), fetch: (...a) => fx.fetch(...a),
-    _hgInput: fx.input, _hgOverlayEl: fx.overlay, _HG_MENTION_FILES: fx.files };
+    _hgInput: fx.input, _hgOverlayEl: fx.overlay, _HG_MENTION_FILES: fx.files, _HG: fx.hg };
   if (fx.clock) ctx.Date = { now: () => fx.clock.at };       // 拨时钟：失败之后多久才重取
   fx.ctx = ctx;
   // 上一次输入事件带来的团队位置：用例要能改它（换了会话 → 空的）
@@ -730,7 +757,7 @@ function loadOverlay(fx) {
 const LEAD2 = { role: 'lead', members: [] };
 const POSTS2 = [{ name: '审核' }, { name: '设计' }];
 function mkOv(value, team, opts = {}) {
-  const fx = { input: mkInput(value), overlay: { innerHTML: '' }, files: opts.files || [], team, fetched: 0, urls: [],
+  const fx = { input: mkInput(value), overlay: { innerHTML: '' }, hg: {}, files: opts.files || [], team, fetched: 0, urls: [],
     posts: opts.posts === undefined ? POSTS2 : opts.posts,
     fetch: (url) => {
       fx.fetched++; fx.urls.push(url);
@@ -747,44 +774,44 @@ test('真跑高亮层：只有会被送达的 @ 记号标色——正文里的�
   const ov = mkOv('@审核 看一下 @设计', LEAD2);
   await ov.M.rosterPosts();                      // 岗位表已在缓存里：每敲一个字都能当场算
   ov.M.renderOverlay(ov.input.value, ov.team);
-  assert.equal(ov.overlay.innerHTML, POST3 + ' 看一下 @设计', '正文原样；正文里的 @设计 不标');
+  assert.equal(overlayHtml(ov), POST3 + ' 看一下 @设计', '正文原样；正文里的 @设计 不标');
   ov.M.renderOverlay('@设计 @审核，接口按 v2 来', ov.team);
-  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@设计</span> <span class="hg-mention-post">@审核</span>，接口按 v2 来',
+  assert.equal(overlayHtml(ov), '<span class="hg-mention-post">@设计</span> <span class="hg-mention-post">@审核</span>，接口按 v2 来',
     '两个目标各标一段，分隔标点不进标色的区间');
   ov.M.renderOverlay('@审核 @审核 看一下', ov.team);
-  assert.deepEqual(marked(ov.overlay.innerHTML), [POST3, POST3], '重复点名两处都标');
+  assert.deepEqual(marked(overlayHtml(ov)), [POST3, POST3], '重复点名两处都标');
   for (const text of ['@ 审核 看一下', '你好 @审核', '@张三 看一下', '@审核2 看看', '看 @src/a.js', '']) {
     ov.M.renderOverlay(text, ov.team);
-    assert.equal(marked(ov.overlay.innerHTML).length, 0, JSON.stringify(text));
-    assert.equal(ov.overlay.innerHTML, '', JSON.stringify(text) + '：没有文件引用时镜像层是空的');
+    assert.equal(marked(overlayHtml(ov)).length, 0, JSON.stringify(text));
+    assert.equal(overlayHtml(ov), '', JSON.stringify(text) + '：没有文件引用时镜像层是空的');
   }
   ov.M.renderOverlay('@设计 @ 执行 看看', ov.team);
-  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@设计</span> @ 执行 看看',
+  assert.equal(overlayHtml(ov), '<span class="hg-mention-post">@设计</span> @ 执行 看看',
     '@ 后面加空格的不是点名：不标，也不打断正文');
   assert.equal(ov.fetched, 1, '算标色不再取岗位表');
   // 省略 team：用上一次输入事件带来的那个；换了会话之后是空的，就不标
   ov.team = null;
   ov.M.renderOverlay('@审核 看一下');
-  assert.equal(ov.overlay.innerHTML, '');
+  assert.equal(overlayHtml(ov), '');
   ov.team = LEAD2;
   ov.M.renderOverlay('@审核 看一下');
-  assert.equal(ov.overlay.innerHTML, POST3 + ' 看一下', '上一次输入事件带来的是负责人：照标');
+  assert.equal(overlayHtml(ov), POST3 + ' 看一下', '上一次输入事件带来的是负责人：照标');
   ov.M._hgMentionReset();                     // 换了会话：团队位置只能靠它来清，用例不替它清
   ov.M.renderOverlay('@审核 看一下');
-  assert.equal(ov.overlay.innerHTML, '', '换了会话：上个会话的团队位置不带过来');
+  assert.equal(overlayHtml(ov), '', '换了会话：上个会话的团队位置不带过来');
   for (const team of [{ role: 'member', members: [] }, { role: 'none', off: true, members: [] }]) {
     ov.M.renderOverlay('@审核 看一下', team);
-    assert.equal(ov.overlay.innerHTML, '', '成员 / 关了团队的会话：那里的 @ 不会送达，不标');
+    assert.equal(overlayHtml(ov), '', '成员 / 关了团队的会话：那里的 @ 不会送达，不标');
   }
 });
 
 test('真跑高亮层：岗位表没取到先不标，取回来输入框还是这一句才补画；用户接着打了就不画', async () => {
   const ov = mkOv('@审核 看一下', LEAD2);
   ov.M.renderOverlay(ov.input.value, ov.team);
-  assert.equal(ov.overlay.innerHTML, '', '没取到岗位表：不猜');
+  assert.equal(overlayHtml(ov), '', '没取到岗位表：不猜');
   assert.deepEqual(ov.urls, ['/api/harness/team/roster'], '去取');
   await tick(); await tick();
-  assert.equal(ov.overlay.innerHTML, POST3 + ' 看一下', '取回来了：同一句补画');
+  assert.equal(overlayHtml(ov), POST3 + ' 看一下', '取回来了：同一句补画');
   assert.deepEqual(plain(ov.M.rosterNames()), ['审核', '设计']);
   // 取到之前用户接着打了：过期的那一次丢掉
   const late = mkOv('@审', LEAD2);
@@ -794,18 +821,18 @@ test('真跑高亮层：岗位表没取到先不标，取回来输入框还是�
   late.input.value = '@审核 看一下登录页';
   give({ json: () => Promise.resolve({ ok: true, posts: POSTS2 }) });
   await tick(); await tick();
-  assert.equal(late.overlay.innerHTML, '', '文本变了：这一次不画（下一次输入会重算）');
+  assert.equal(overlayHtml(late), '', '文本变了：这一次不画（下一次输入会重算）');
   late.M.renderOverlay(late.input.value, late.team);
-  assert.equal(late.overlay.innerHTML, POST3 + ' 看一下登录页', '下一次重画按新的文本算');
+  assert.equal(overlayHtml(late), POST3 + ' 看一下登录页', '下一次重画按新的文本算');
   // 编队改了（弹窗保存之后作废缓存）：名字跟着作废，标色按新编队来
   ov.M.rosterForget();
   assert.equal(ov.M.rosterNames(), null);
   ov.posts = [{ name: '探查' }];
   ov.M.renderOverlay('@审核 看一下', ov.team);
   await tick(); await tick();
-  assert.equal(ov.overlay.innerHTML, '', '审核不在编队里了：不再标');
+  assert.equal(overlayHtml(ov), '', '审核不在编队里了：不再标');
   ov.M.renderOverlay('@探查 看一下', ov.team);
-  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@探查</span> 看一下');
+  assert.equal(overlayHtml(ov), '<span class="hg-mention-post">@探查</span> 看一下');
 });
 
 test('真跑高亮层：岗位表取不到时不会「失败 → 重画 → 再请求」地转下去', async () => {
@@ -820,7 +847,7 @@ test('真跑高亮层：岗位表取不到时不会「失败 → 重画 → 再�
   for (let i = 0; i < 5; i++) ov.M.renderOverlay(ov.input.value, ov.team);
   await tick(); await tick(); await tick();
   assert.equal(tries, 1, '取失败之后的重画不再引出请求');
-  assert.equal(ov.overlay.innerHTML, '', '取不到岗位表：不标色（不猜）');
+  assert.equal(overlayHtml(ov), '', '取不到岗位表：不标色（不猜）');
   ov.input.value = '@设计 看一下';
   for (let i = 0; i < 3; i++) ov.M.renderOverlay(ov.input.value, ov.team);
   await tick(); await tick();
@@ -834,7 +861,7 @@ test('真跑高亮层：岗位表取不到时不会「失败 → 重画 → 再�
   clock.at += 5000;
   ov.M.renderOverlay(ov.input.value, ov.team);
   await tick(); await tick();
-  assert.equal(ov.overlay.innerHTML, '<span class="hg-mention-post">@设计</span> 看一下');
+  assert.equal(overlayHtml(ov), '<span class="hg-mention-post">@设计</span> 看一下');
 });
 
 test('真跑高亮层：取回来了、名字却读不到（缓存被改坏的那种情况）——不补画，也不再取', async () => {
@@ -848,7 +875,7 @@ test('真跑高亮层：取回来了、名字却读不到（缓存被改坏的�
   await tick(); await tick(); await tick();
   assert.equal(ov.fetched, 1, '只取这一次');
   assert.equal(ov.ctx.paints(), 1, '名字读不到：补画那一下不做（做了也只会再去取）');
-  assert.equal(ov.overlay.innerHTML, '');
+  assert.equal(overlayHtml(ov), '');
 });
 
 test('不变量：取岗位表的请求一旦了结，岗位名的同步读法就不再说「没取到」', async () => {
@@ -873,11 +900,11 @@ test('真跑高亮层：与文件引用的底色同在一层，各标各的；�
   const ov = mkOv('@审核 看 D:/w/a.js <b>', LEAD2, { files: ['D:/w/a.js'] });
   await ov.M.rosterPosts();
   ov.M.renderOverlay(ov.input.value, ov.team);
-  assert.equal(ov.overlay.innerHTML, POST3 + ' 看 <span class="hg-mention-hl">D:/w/a.js</span> &lt;b&gt;');
-  assert.equal(marked(ov.overlay.innerHTML).length, 1);
-  assert.equal(linked(ov.overlay.innerHTML).length, 1);
+  assert.equal(overlayHtml(ov), POST3 + ' 看 <span class="hg-mention-hl">D:/w/a.js</span> &lt;b&gt;');
+  assert.equal(marked(overlayHtml(ov)).length, 1);
+  assert.equal(linked(overlayHtml(ov)).length, 1);
   ov.M.renderOverlay('', ov.team);
-  assert.equal(ov.overlay.innerHTML, '', '输入框清空：镜像层清空');
+  assert.equal(overlayHtml(ov), '', '输入框清空：镜像层清空');
 });
 
 test('着色的接线：条件、过期响应、每次重画都带着团队位置、与文件引用是两种颜色', () => {
@@ -889,7 +916,15 @@ test('着色的接线：条件、过期响应、每次重画都带着团队位�
   assert.ok(marks.includes('return parseDirect(text, names).targets;'), '哪些记号会被送达由 parseDirect 说了算');
   const overlay = cutFn(INPUT, 'function renderOverlay(text, team) {');
   assert.ok(overlay.includes('const marks = directMarks(text, team === undefined ? _hgTeam : team);'));
-  assert.ok(overlay.includes('<span class="hg-mention-post">${esc(text.slice(m.start, m.end))}</span>'), '记号照转义');
+  // 记号是组件的文本节点（React 转义）：切片归 overlaySegs，组件只按它输出 span 与文本；
+  // 底色的两个类名查表给（样式表里只有 .hg-mention-hl 与 .hg-mention-post）
+  const OVSRC = read('web/js/harness/composer/overlay.jsx');
+  assert.ok(OVSRC.includes("const SHADE = { file: 'hg-mention-hl', post: 'hg-mention-post' };"), '底色类名查表');
+  assert.ok(OVSRC.includes('className={SHADE[s.k]}>{s.t}</span>'), '记号照转义');
+  assert.ok(HARNESS_CSS.includes('.hg-input-overlay .hg-mention-hl {') && HARNESS_CSS.includes('.hg-input-overlay .hg-mention-post {'),
+    '两个类名样式表里都有');
+  assert.deepEqual(CMODEL.overlaySegs('@审核 看 <b>', [], [{ start: 0, end: 3 }]),
+    [{ t: '@审核', k: 'post' }, { t: ' 看 <b>', k: '' }]);
   assert.ok(INPUT.includes('_hgTeam = team || null;'), '输入事件带来的团队位置记下来');
   const reset = cutFn(INPUT, 'function _hgMentionReset() {');
   assert.ok(reset.includes('_hgTeam = null;'), '换了会话：上个会话的团队位置不带过来（钉的是这个函数里的那一句，模块顶部的声明不算）');

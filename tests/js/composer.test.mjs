@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSource, projectRoot, web } from './helpers/load-web.mjs';
-import { cut, fakeFetch, run, tick } from './helpers/async-rig.mjs';
+import { cut, fakeFetch, mutant, run, tick } from './helpers/async-rig.mjs';
 import { serverRenderer } from './helpers/react-server.mjs';
 
 const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web/js', rel), 'utf8');
@@ -371,11 +371,16 @@ test('文案与地址（model.js）：项目目录 chip 写目录的最后一段
   assert.equal(b3.attUrl({ path: 'D:\\a.png' }), '/api/harness/file?name=D%3A%5Ca.png', '变异体：绝对路径也按文件名查');
 });
 
-test('接线：输入卡上部的三块各挂在一个槽里；点击经 composerMount 交进去；引用 / 清附件 / 回负责人真跑；等渲染帧走公共件', () => {
+test('接线：输入卡上部的三块各挂在一个槽里；点击经 composerMount 交进去（弹层的 8 个入口也接齐）；引用 / 清附件 / 回负责人真跑；等渲染帧走公共件', () => {
   const MAIN = read('harness/main.js');
   for (const wire of ['projPop: (el) => projPopOpen(el),', 'memberBack: () => teamBack(),',
     'attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },', 'attPreview: (url) => openLightbox(url),',
-    'quoteClear: () => setQuote(null),']) {
+    'quoteClear: () => setQuote(null),',
+    // 弹层（pop/layer.jsx 与各内容组件交上来的入口）：点了哪一项、怎么关、点到哪里不关、技能项的说明、
+    // MCP 弹层的数据与页签、@ 下拉、输入框的衬底——少接一个，组件交上来的点击就没人接
+    'popPick, popClose: closePop,', "popKeep: (t) => !!(t && t.closest && (t.closest('.hg-pop')",
+    'skillDesc: (s, n) => _skillDesc(s).slice(0, n),', 'mcpPoll, mcpSheet: (k) => { _HG.mcpSheet = k; },',
+    'mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); },', 'overlayEl: (el) => set__hgOverlayEl(el),']) {
     assert.ok(MAIN.includes(wire), 'main.js 的 composerMount 里找不到：' + wire);
   }
   assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
@@ -449,7 +454,7 @@ test('文案表与 chip 的字：权限两档、思考四档与各自的 token �
   assert.deepEqual([thinkText(null), thinkText('low'), thinkText('max')], ['默认', '低', '最高']);
   assert.deepEqual([modelText('a', { default: 'b' }), modelText(null, { default: 'b' }), modelText(null, null), modelText('', {})],
     ['a', 'b', '模型', '模型']);
-  // 弹层（main.js 的 permPopOpen / thinkPopOpen）用的还是这几张表：chips.js 以原来的名字转出去
+  // 权限、思考弹层（pop/perm.jsx、pop/think.jsx）用的就是这几张表；会话页的横幅文案经 chips.js 以原来的名字取它们
   const CH = read('harness/chips.js');
   assert.match(CH, /import \{ PERMS, THINKS, THINK_TOK \} from '\.\/composer\/model\.js';\n/);
   assert.match(CH, /const _HG_PERMS = PERMS, _HG_THINKS = THINKS, _HG_THINK_TOK = THINK_TOK;/);
@@ -515,7 +520,8 @@ test('接线：底部一行整行是模板里的一个槽，槽里画整行；�
   const css = fs.readFileSync(path.join(projectRoot, 'web/style/harness.css'), 'utf8');
   const slotRule = css.match(/\[data-hg-tophead\][^{}]*\{ display: contents; \}/);
   assert.ok(slotRule, '样式里找不到「槽自己不占盒子」那条规则');
-  for (const slot of ['tophead', 'topstate', 'head', 'attbar', 'quotebar', 'foot', 'queuebar', 'askslot', 'jumpslot', 'capslot']) {
+  for (const slot of ['tophead', 'topstate', 'head', 'attbar', 'quotebar', 'foot', 'queuebar', 'askslot', 'jumpslot', 'capslot',
+    'popslot', 'mention', 'overlay']) {
     assert.ok(slotRule[0].includes('[data-hg-' + slot + ']'), '槽不在那条规则里：' + slot);
   }
   assert.match(css, /\.hg-card-foot \{ display: flex; align-items: center; gap: 8px; padding-top: 6px;/);
@@ -607,7 +613,7 @@ test('窄屏（main.js 的 _hgNarrowSync）：按输入卡的实际宽度记下�
   const mk = () => {
     const card = { clientWidth: 0, cls: new Set() };
     card.classList = { toggle: (k, f) => (f ? card.cls.add(k) : card.cls.delete(k)) };
-    const run = new Function('_hgInputCard', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', fn + '\nreturn _hgNarrowSync;')(card, 600, 300, _HG);
+    const run = new Function('_hgInputCard', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', 'closePop', fn + '\nreturn _hgNarrowSync;')(card, 600, 300, _HG, () => {});
     return { card, run };
   };
   const r = mk();
@@ -620,6 +626,51 @@ test('窄屏（main.js 的 _hgNarrowSync）：按输入卡的实际宽度记下�
   assert.match(MAIN, /if \(window\.ResizeObserver && _hgInputCard\) \{\n\s+try \{ new ResizeObserver\(_hgNarrowSync\)\.observe\(_hgInputCard\); \} catch\(_\) \{\}\n\s+\}/,
     '宽度观察只挂在卡片自己身上（随旧 DOM 一起消失，不在 document 上累积）');
   assert.ok(!/window\.addEventListener\('resize',\s*_hgNarrowSync/.test(MAIN), '窄屏同步不挂 window.resize（那是 document 级监听，tab 反复重建会累积）');
+});
+
+test('窄屏（main.js 的 _hgNarrowSync）：档位一变就关掉开着的弹层——贴着的那颗钮被收进「⋯」菜单或刚放出来；斜杠菜单不关；档位没变不关', () => {
+  const MAIN = read('harness/main.js');
+  const a = MAIN.indexOf('  function _hgNarrowSync() {');
+  assert.ok(a > 0, '_hgNarrowSync 不在了');
+  const fn = MAIN.slice(a, MAIN.indexOf('\n  }\n', a) + 5);
+  const stmt = cut(fn, 'if (was !== _HG.narrow', 'closePop();');
+  const build = (src) => {
+    const card = { clientWidth: 820, cls: new Set() };
+    card.classList = { toggle: (k, f) => (f ? card.cls.add(k) : card.cls.delete(k)) };
+    const closed = [];
+    // 替身照 closePop 的做法：关掉时把 pop 清成 null
+    const run = new Function('_hgInputCard', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', 'closePop', src + '\nreturn _hgNarrowSync;')(
+      card, 600, 300, _HG, () => { closed.push(_HG.pop); _HG.pop = null; });
+    const step = (w, pop) => { card.clientWidth = w; _HG.pop = pop; const n = closed.length; run(); return closed.slice(n); };
+    step(820, null);   // 从最宽一档起步（不依赖上一个用例留下的档位）
+    return step;
+  };
+  const step = build(fn);
+  // 变窄、变到最窄档、从最窄档回来、变宽：档位一变就关
+  assert.deepEqual([step(520, 'perm'), step(300, 'mcp'), step(520, 'skill'), step(820, 'model')],
+    [['perm'], ['mcp'], ['skill'], ['model']]);
+  step(520, null);
+  // 卡片没排版出来（宽度 0）也算换了档位：它藏着，弹层跟着关；没开着弹层就不去关
+  assert.deepEqual([step(400, 'perm'), step(820, null), step(520, null)], [[], [], []]);
+  assert.deepEqual(step(0, 'mcp'), ['mcp']);
+  step(520, null);
+  // 档位没变（同一档里拖宽窄）不关：开着弹层打字、调分屏都不受影响
+  assert.deepEqual([_HG.narrow, step(520, 'perm'), step(400, 'perm'), step(400, 'mcp'), step(520, 'model')],
+    [1, [], [], [], []]);
+  assert.deepEqual([step(300, 'slash'), step(520, 'slash'), step(820, 'slash')], [[], [], []],
+    '斜杠菜单贴的是输入框，不跟着档位关');
+  // 对照（变异）三处：档位变了不关；斜杠菜单也关；档位没变也关——三样里坏了一样就要被认出来
+  for (const [from, to, what] of [[stmt, '', '档位变了不关弹层'],
+                                  [" && _HG.pop !== 'slash'", '', '斜杠菜单也跟着关'],
+                                  ['was !== _HG.narrow && ', '', '档位没变也关']]) {
+    const bad = build(mutant(fn, from, to));
+    const shrink = bad(520, 'perm');
+    bad(300, 'slash');
+    const slashGone = _HG.pop === null;
+    bad(820, null);
+    const same = bad(820, 'perm');
+    assert.ok(!(shrink.length === 1 && !slashGone && same.length === 0), '变异体没被认出来：' + what);
+  }
 });
 
 // ---- 上下文圆环 ----

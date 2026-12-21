@@ -314,20 +314,25 @@ def test_mcp_button_sits_next_to_the_skill_button():
     assert "item('mcp', ICO.plug + ' MCP')" in foot
     main = _read("web/js/harness/main.js")
     # 全盘模块化阶段 3 起 mcpPopOpen 是 harness/mcp-pop.js 的导出，经 import 调用（不再挂 window）
-    assert "import { mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';" in main
+    assert "import { mcpPoll, mcpPopOpen, mcpStateRefresh } from './mcp-pop.js';" in main
     # 点击是组件的事件：点开哪个弹层由 main.js 交给 composerMount 的那张表决定
     assert "mcp: (el) => mcpPopOpen(el)," in main
     assert "window.mcpPopOpen" not in main
 
 
 def test_mcp_popup_renders_from_the_same_source():
-    # 全盘模块化阶段 3（M2）：MCP 弹层自 sense.js 拆到 harness/mcp-pop.js
+    # 弹层的内容是 React 画的（pop/mcp.jsx），数据由 mcp-pop.js 拉（mcpPoll：弹层挂着时轮询；
+    # mcpStateRefresh：输入卡那颗钮的状态）——两处读同一个接口
     sense = _code_lines("web/js/harness/mcp-pop.js")
     joined = "\n".join(sense)
     assert "fetch('/api/ai/mcp_info')" in joined          # 数据源没变
-    for fn in ("function mcpPopHtml()", "function mcpPopOpen(anchor)",
-               "async function refreshMcpInfo()", "async function mcpStateRefresh()"):
+    assert joined.count("fetch('/api/ai/mcp_info')") == 2, '弹层与按钮状态读同一个接口'
+    for fn in ("function mcpPopOpen(anchor)", "function mcpPoll(on)", "async function mcpStateRefresh()"):
         assert fn in joined, fn
+    for gone in ("function mcpPopHtml()", "function refreshMcpInfo(", "setInterval("):
+        assert gone not in joined, gone + ' 已退役'
+    pop = _code_lines("web/js/harness/pop/mcp.jsx")
+    assert any("on.mcpPoll(true)" in ln for ln in pop) and any("on.mcpPoll(false)" in ln for ln in pop), '弹层挂着才拉、卸掉就停'
     # 不再往已删的 Claude 页签的固定 DOM 里填
     for old in ("mcpStatusDot", "mcpStatusText", "mcpBackendUrl", "$('mcpTools')",
                 "$('mcpCalls')", "claude-sheet-tab"):

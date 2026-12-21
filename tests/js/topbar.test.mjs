@@ -42,7 +42,9 @@ function at(state = {}) {
   _UI.set({ title: '新会话', hdrCwd: '', busy: false, alive: false, teamMember: false, ctxRing: null, compactBase: 90,
     perm: 'auto', thinkLv: null, model: null, models: null, mcpOn: null, teamBtn: null, narrow: 0,
     cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '',
-    askCards: [], askDrafts: {}, subOpen: false, subActive: null, capsuleRev: 0 });
+    askCards: [], askDrafts: {}, subOpen: false, subActive: null, capsuleRev: 0,
+    pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
+    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
@@ -58,10 +60,14 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   // 最后五个是第 3 块进来的：成员 tab 条（teamTabs）、会话列表（sessions、sid、sideKw）、排队（queues）；
   // memberTag 原先就有，第 3 块把它从空串改成结构（名字、原型、负责人）；
   // 最后五个是 harness 迁 React 的第一批进来的：提问卡的卡与草稿（askCards、askDrafts）、右侧分屏的开合与激活页
-  // （subOpen、subActive）、胶囊的重画序号（capsuleRev）
+  // （subOpen、subActive）、胶囊的重画序号（capsuleRev）；
+  // 最后十二个是弹层那一批进来的：开着的弹层与锚点（pop、popAnchor）、技能表与中文说明（skills、skillZh）、斜杠菜单
+  // （slash）、@ 引用下拉（mention）、输入框衬底（overlay）、项目目录下拉的目录（cwdHist）、MCP 弹层的数据与页签
+  // （mcpInfo、mcpSheet）、会话选的方案（vendor，模型菜单靠它认「当前在用」）、速度与缓存统计（tps，容量卡看着它）
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
-    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'capsuleRev']);
+    'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'capsuleRev',
+    'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
@@ -69,6 +75,9 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   assert.deepEqual([_HG.cwd, _HG.atts, _HG.quote, _HG.memberTag], [null, [], null, null], '初值');
   assert.deepEqual([_HG.teamTabs, _HG.sessions, _HG.queues, _HG.sid, _HG.sideKw], [[], [], {}, null, ''], '初值');
   assert.deepEqual([_HG.askCards, _HG.askDrafts, _HG.subOpen, _HG.subActive, _HG.capsuleRev], [[], {}, false, null, 0], '初值');
+  assert.deepEqual([_HG.pop, _HG.popAnchor, _HG.skills, _HG.skillZh, _HG.slash, _HG.mention], [null, null, null, {}, null, null], '初值');
+  assert.deepEqual([_HG.overlay, _HG.cwdHist, _HG.mcpInfo, _HG.mcpSheet, _HG.vendor, _HG.tps],
+    [null, [], null, 'tools', '', null], '初值');
   at();
   for (const k of keys) {
     _HG[k] = '值-' + k;
@@ -110,14 +119,14 @@ test('值没变不算改：快照还是原来那一份，订阅的不收；变�
 
 test('没受管的字段照旧是普通属性：写了不惊动仓库，也不在仓库里；_HG 上照样能随手加字段', () => {
   at();
-  for (const k of ['hold', 'actStart', 'attsBy', 'pop']) assert.equal(k in _UI.get(), false, k + ' 没受管');
+  for (const k of ['hold', 'actStart', 'attsBy', 'conn']) assert.equal(k in _UI.get(), false, k + ' 没受管');
   const seen = [];
   _UI.subscribe((s) => seen.push(s));
-  _HG.pop = 'skill';
+  _HG.conn = { id: 'c1' };
   _HG.hold = true;
   _HG.attsBy = {};
   assert.equal(seen.length, 0, '普通属性写了不通知');
-  assert.equal(_HG.pop, 'skill');
+  assert.equal(_HG.conn.id, 'c1');
   assert.deepEqual([_HG.attsBy, 'attsBy' in _UI.get()], [{}, false]);
   // 对照：受管的 sid 写了要通知（它进了仓库，切会话的界面跟着换）
   _HG.sid = 's1';

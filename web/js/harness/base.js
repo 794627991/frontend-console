@@ -242,6 +242,19 @@ const _UI = createStore({
   subOpen: false,        // 右侧分屏开着没（subpane.js、panel.js 的开合处写）。动态页的走字守卫看它，不去读节点上的 display
   subActive: null,       // 右侧分屏里激活的标签号（_subActivate 等处写）。胶囊看它是不是动态页
   capsuleRev: 0,         // 会话动态胶囊的刷新计数：状态可能变了的地方给它加一（panel.js 的 capsuleDirty），画胶囊的组件盯着它重取
+  pop: null,            // 开着的弹层是哪一种：null | perm | think | model | skill | mcp | proj | slash（画在 pop/layer.jsx）
+  popAnchor: null,      // 弹层贴着哪个节点开：输入卡上的那颗 chip、窄屏的「⋯」钮、输入框（斜杠菜单）。只当句柄用——弹层量它的矩形定位置
+  skills: null,         // 技能表（/api/harness/skills 的应答里的 skills；没拉过是 null）
+  skillZh: {},          // 技能的中文说明，键是归一化后的技能名
+  slash: null,          // 斜杠菜单 { list, sel }：输入框里是「/ 加命令前缀」时才有。改选中项、换列表都是整个换一份
+  mention: null,        // @ 引用下拉 { at, query, sel, files, posts }（files 是 null = 文件那一组还没回来）。补结果、改选中项都是整个换一份
+  overlay: null,        // 输入框衬底要画的高亮 { text, files, marks }（画在 composer/overlay.jsx；null = 不画）
+  cwdHist: [],          // 项目目录下拉里的目录（当前的排第一，其后是最近用过的；开下拉时写）
+  mcpInfo: null,        // MCP 弹层的数据 { on, url, tools, calls }（弹层挂着时拉；null = 还没取到）
+  mcpSheet: 'tools',    // MCP 弹层开着哪个页签：tools | calls
+  vendor: '',           // 多方案并存：当前面板会话选的方案名（'' = 默认方案）。新会话还没建时 = 在模型菜单里为它选的方案，
+                        // ensureSession 建会话时带上；模型菜单靠它认「当前在用」的是哪一家
+  tps: null,            // 速度与缓存统计 { last, all, sub, hit, liveToks }（随 result 帧整份换；容量卡看着它）。null = 还没有
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
 function _uiKey(k) {
@@ -263,10 +276,7 @@ const _HG = Object.defineProperties({
   // refreshSessions 与 set_model 的时序并发读到旧值（sync_meta 在 POST 之后），
   // 陈旧值会把同一模型判成 mismatch 假清 0。按 sid 存
   modelBySid: {},
-  skills: null,
-  pop: null,            // 'skill' | 'model' | 'file' | null
   histNav: null,        // 输入历史导航 {history, index, draft, recalled}
-  mention: null,        // @ 引用状态 {at, files, sel}
   hold: false,          // 大回合保活旗——后台子代理在飞时后端发 turn_hold，
                         // busy 保持工作中（中间 result 不落 busy），turn_complete 清
   actStart: 0,          // 活动计时的起点（毫秒时间戳；0 = 没有回合在跑）。面板的秒表从它算（胶囊不画计时）
@@ -279,8 +289,6 @@ const _HG = Object.defineProperties({
   connBySid: null,      // 多方案并存：sid → 这个会话选的方案名（'' = 默认方案）。模型菜单给「当前
                         // 用的是哪一家的哪个模型」打标——同名模型可能好几家都有，光比模型名定不了
                         // （上面的 conn 是 SSE 连接对象，与此无关——别再拿 conn 当方案名用）
-  vendor: '',           // 多方案并存：当前面板会话选的方案名（'' = 默认方案）。新会话还没建时
-                        // = 在模型菜单里为它选的方案，ensureSession 建会话时带上
   onIdle: null,         // 多方案并存：回合结束后要做的一次性动作（「先压缩再切」：压缩回合结束
                         // 后重试切换）。setBusy(false) 取走并执行，只触发一次
 }, Object.fromEntries(Object.keys(_UI.get()).map((k) => [k, _uiKey(k)])));
