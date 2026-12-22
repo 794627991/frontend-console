@@ -18,7 +18,8 @@ from .consts import _SKILL_ZH_FILE, _UPLOAD_DIR, _UPLOAD_MAX, _sessions, _sessio
 from .meta import _meta, _meta_load, _meta_lock, _meta_save, _meta_tombstones
 from .models import available_models
 from .session import HarnessSession, _profile_for_conn, _session_ctx_used, _session_ctx_window
-from .transcript import _dln_inject, _subagent_transcript_candidates, transcript_for
+from .transcript import (_dln_inject, _rewind_mark, _subagent_transcript_candidates,
+                           transcript_for)
 from src.core import capability as _cap
 
 
@@ -323,11 +324,13 @@ def _is_turn_start(L):
     return True
 
 
-def _rewind_jsonl(session_id, turns=1):
+def _rewind_jsonl(session_id, turns=1, drop_out=None):
     """截断转写：回退最后 turns 个回合。返回 (ok, msg)。
 
     回合边界双格式兼容——旧转写按 result 行、新转写按回合起始行
-    （_is_turn_start，见其 docstring）。"""
+    （_is_turn_start，见其 docstring）。drop_out 给了（列表）就追加被丢弃部分起点时刻的
+    毫秒数（见 _rewind_drop_from）——三个回滚模式同一口径，重建时拿它判痕迹归属、丢弃
+    被回滚回合留下的（见 v4rebuild）。"""
     p = _jsonl_path_for(session_id)
     if not p:
         return False, "找不到会话转写文件"
@@ -352,11 +355,13 @@ def _rewind_jsonl(session_id, turns=1):
         keep = lines[:starts[len(starts) - turns]]
     if len(keep) == len(lines):
         return False, "转写尾部没有可丢弃的回合"
+    if drop_out is not None:
+        drop_out.append(_rewind_drop_from(lines, keep))
     return _rewind_write(p, lines, keep, "已回退 %d 个完整回合" % turns)
 
 
-def _rewind_jsonl_ts(session_id, ts):
-    """锚点截断（消息级回滚）：保留到 ts 所属回合结束为止。
+def _rewind_jsonl_ts(session_id, ts, drop_out=None):
+    """锚点截断（消息级回滚）：保留到 ts 所属回合结束为止。drop_out 同 _rewind_jsonl。
     ts 是该 AI 消息事件的 ISO 时间戳（前端从回放行带入 dataset）。
 
     ts 所属回合的结束点 = 其后第一个 result 行（旧转写）或第一个
@@ -401,11 +406,14 @@ def _rewind_jsonl_ts(session_id, ts):
         keep = lines[:cut + 1]
     if len(keep) == len(lines):
         return False, "已在锚点位置，没有可回退的内容"
+    if drop_out is not None:
+        drop_out.append(_rewind_drop_from(lines, keep))
     return _rewind_write(p, lines, keep, "已回滚到指定消息")
 
 
 def _last_content_ms(lines):
-    """保留段里最后一条非痕迹行的 ISO 时刻（从尾往前找，跳过 result 与读不出时刻的行）。"""
+    """保留段里最后一条 user / assistant 行的 ISO 时刻（从尾往前找，跳过 result 与
+    读不出时刻的行）。只作被丢弃部分一行时刻都读不出时的回落（见 _rewind_drop_from）。"""
     for L in reversed(lines):
         try:
             o = json.loads(L)
@@ -418,7 +426,30 @@ def _last_content_ms(lines):
     return ""
 
 
-def _rewind_jsonl_anchor(session_id, anchor, ts="", cut_out=None):
+def _rewind_drop_from(lines, keep):
+    """被丢弃部分第一条读得出时刻的行的毫秒数——这次回滚的被丢弃区间从这里起。新转写
+    （不带 result 行）三个模式的第一行都是下一回合的起始行；旧转写是 result 行之后的
+    第一行，行型不定，但同属被丢弃的那个回合、不晚于它的任何痕迹。保留段末回合的痕迹
+    写在该回合收尾时（被叫停、进程退出），早于下一回合的起始——拿末条正文的时刻当分界
+    会把它们误丢，被叫停的回合回滚后就从「已停止」变回正常完成，所以分界取在这里。
+    被丢弃部分一行时刻都读不出时回落到保留段最后一条 user / assistant 行的时刻（再读不出
+    是 0）——那就是会误丢的分界，现行转写每行带时刻、不触发。"""
+    for L in lines[len(keep):]:
+        try:
+            t = json.loads(L).get("timestamp")
+        except Exception:
+            continue
+        ms = _iso_ms(t)
+        if ms:
+            return ms
+    return _iso_ms(_last_content_ms(keep))
+
+
+# 回滚锚点时刻匹配：投影行 at 与转写 timestamp 的口径差（不同流式首字/落盘）容忍范围
+_ANCHOR_TS_TOL_MS = 60000
+
+
+def _rewind_jsonl_anchor(session_id, anchor, ts="", drop_out=None):
     """文本锚点截断（消息级回滚主路径）：锚点 = 某条 AI 消息正文的前缀
     （前端从气泡带入，实时/回放两路都有文本），保留被点的这条回复及其回合，
     裁掉它之后的全部回合（用户拍板「回滚到这里」的意思——「只不要当前回复之后，
@@ -431,9 +462,9 @@ def _rewind_jsonl_anchor(session_id, anchor, ts="", cut_out=None):
     取最靠前的：靠后那条差得更多自然选不中。
 
     回合结束点双格式——锚点之后的第一个 result 行（旧转写），或
-    第一个回合起始行（新转写，不含；见 _is_turn_start）。cut_out 给了（列表）
-    就追加保留段最后一条非痕迹行的时间（毫秒，读不出是 0），重建时拿它当截断
-    上界丢弃被回滚回合留下的痕迹（见 v4rebuild）。"""
+    第一个回合起始行（新转写，不含；见 _is_turn_start）。drop_out 给了（列表）
+    就追加被丢弃部分起点时刻的毫秒数（见 _rewind_drop_from），重建时拿它判痕迹
+    归属、丢弃被回滚回合留下的（见 v4rebuild）。"""
     p = _jsonl_path_for(session_id)
     if not p:
         return False, "找不到会话转写文件"
@@ -493,8 +524,8 @@ def _rewind_jsonl_anchor(session_id, anchor, ts="", cut_out=None):
     keep = lines[:cut + 1] if keep_incl else lines[:cut]
     if len(keep) == len(lines):
         return False, "锚点之后没有可回退的内容"
-    if cut_out is not None:
-        cut_out.append(_iso_ms(_last_content_ms(keep)))
+    if drop_out is not None:
+        drop_out.append(_rewind_drop_from(lines, keep))
     return _rewind_write(p, lines, keep, "已回滚到指定消息")
 
 
@@ -740,24 +771,27 @@ def harness_rewind():
         s._turn_id = ""
     except Exception:
         pass
-    cut_out = []
+    drop_out = []
     try:
         if anchor:
             # 消息级回滚主路径：文本锚点（气泡正文前缀）+ 被点回复的时刻（同前缀就近）
-            ok, msg = _rewind_jsonl_anchor(s.session_id, anchor, anchor_ts, cut_out)
+            ok, msg = _rewind_jsonl_anchor(s.session_id, anchor, anchor_ts, drop_out)
         elif ts:
             # 时间戳锚点（备用）
-            ok, msg = _rewind_jsonl_ts(s.session_id, ts)
+            ok, msg = _rewind_jsonl_ts(s.session_id, ts, drop_out)
         else:
             try:
                 turns = int(data.get("turns") or 1)
             except Exception:
                 turns = 1
-            ok, msg = _rewind_jsonl(s.session_id, turns)
+            ok, msg = _rewind_jsonl(s.session_id, turns, drop_out)
     except Exception as e:
         ok, msg = False, "转写重写失败：%s" % e
     if not ok:
         return jsonify({"ok": False, "err": msg}), 400
+    # 记下这次被丢弃的时间区间：重建据此判痕迹归属。历代区间都从痕迹文件里来——
+    # 下面一换代，上一条回滚提示行就不在本代日志里了
+    _rewind_mark(s.sid, drop_out[0], int(time.time() * 1000))
     # 日志重写即换代（ZCode logEpoch 语义）——转写被截断，事件流的旧 seq 空间
     # 即刻作废；换代后再 emit 提示行（落在新时代里）。客户端持旧 epoch 重连 →
     # ack(mode=reset) → transcript 重建。
@@ -769,10 +803,10 @@ def harness_rewind():
     except Exception:
         pass
     s.sync_meta()
-    # cut_ms：保留段最后一条非痕迹行的时刻——重建时拿它当截断上界，被回滚回合留下的
-    # 中断/退出痕迹（harness_trace）不再并回保留段把末回合错标成「已停止」
+    # drop_from_ms：这次回滚的丢弃起点——痕迹文件里的区间记录之外的一道（那次记录没写成
+    # 时最新一次回滚仍拦得住），重建时拿它当「从这里往后都被丢弃」的区间
     s.emit({"kind": "raw", "text": "⏪ " + msg + "——发送消息即续上回退后的上下文",
-            "cut_ms": cut_out[0] if cut_out and cut_out[0] else 0})
+            "drop_from_ms": drop_out[0] if drop_out and drop_out[0] else 0})
     return jsonify({"ok": True, "msg": msg, "epoch": s.log.epoch})
 
 # ---- durable 输入账本路由 ----
@@ -2346,8 +2380,6 @@ def harness_set_subagent_model():
 
 # 定义文件的 frontmatter 里 CLI 自己认的模型别名（映射到环境里的档位模型、或跟主会话）——不算「不在方案表里」
 _AGENT_MODEL_ALIASES = frozenset(("sonnet", "opus", "haiku", "inherit"))
-# 回滚锚点时刻匹配：投影行 at 与转写 timestamp 的口径差（不同流式首字/落盘）容忍范围
-_ANCHOR_TS_TOL_MS = 60000
 
 
 def _parse_agent_def(path):

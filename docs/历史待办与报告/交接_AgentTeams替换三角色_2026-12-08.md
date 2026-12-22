@@ -242,7 +242,7 @@ tests/test_team_graph.py            tests/test_team_store.py
 tests/test_team_service.py          tests/test_team_mcp.py
 tests/test_team_routes.py           tests/test_team_session.py
 tests/test_roles_removed.py         tests/js/team-panel.test.mjs
-docs/交接_AgentTeams替换三角色_2026-12-08.md   ← 本文
+docs/历史待办与报告/交接_AgentTeams替换三角色_2026-12-08.md   ← 本文
 ```
 
 **删除 5 个**

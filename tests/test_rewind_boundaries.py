@@ -282,16 +282,88 @@ def test_team_notification_wake_turn_is_removed_when_rolling_back_before_it():
         cleanup()
 
 
-def test_anchor_ts_cut_out_reports_last_content_ms():
-    """截断点：cut_out 收到的就是保留段最后一条 user/assistant 行的时刻（毫秒）。"""
+def test_all_three_modes_report_where_the_dropped_part_begins():
+    """三个回滚模式都带回滚的丢弃起点——被丢弃部分第一行（下一回合的人类消息行）的时刻，
+    三个模式同一口径。重建拿它判痕迹归属：不早于它的 exit / audit 属于被回滚回合。
+    旧格式（带 result 行）取 result 之后第一行的时刻，result 行本身属于保留段。"""
     p, cleanup = _mk(NEW_FMT)
     try:
         cut = []
-        ok, msg = R._rewind_jsonl_anchor("SID", "第二答", "", cut)
+        ok, msg = R._rewind_jsonl("SID", 1, cut)
         assert ok, msg
-        assert cut == [_iso_ms_of("2026-01-01T10:01:20")], cut
-        # 截断点之后确实还有被删掉的行（被截断的第三回合）
+        assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
         assert _kept_texts(p)[-1] == "第二答收尾"
+    finally:
+        cleanup()
+    p, cleanup = _mk(NEW_FMT)
+    try:
+        cut = []
+        ok, msg = R._rewind_jsonl_ts("SID", "2026-01-01T10:02:00", cut)
+        assert ok, msg
+        assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
+        assert _kept_texts(p)[-1] == "第二答收尾"
+    finally:
+        cleanup()
+    p, cleanup = _mk(NEW_FMT)
+    try:
+        cut = []
+        ok, msg = R._rewind_jsonl_anchor("SID", "第二答", drop_out=cut)
+        assert ok, msg
+        assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
+        assert _kept_texts(p)[-1] == "第二答收尾"
+    finally:
+        cleanup()
+    # 不传 drop_out 的调用方照旧（签名向后兼容）
+    p, cleanup = _mk(NEW_FMT)
+    try:
+        ok, msg = R._rewind_jsonl("SID", 1)
+        assert ok and _kept_texts(p)[-1] == "第二答收尾", (ok, msg)
+    finally:
+        cleanup()
+    # 旧格式：保留到倒数第二个 result 行（含），起点取它之后的第一行（第二问）
+    # （旧格式的 ts 模式在两回合转写上是空操作：命中第二个 result 就等于保留全部，不在这里测）
+    for fn, arg in ((R._rewind_jsonl, 1), (R._rewind_jsonl_anchor, "第一答")):
+        p, cleanup = _mk(OLD_FMT)
+        try:
+            cut = []
+            ok, msg = fn("SID", arg, drop_out=cut)
+            assert ok, (fn.__name__, msg)
+            assert cut == [_iso_ms_of("2026-01-01T10:01:00")], (fn.__name__, cut)
+            assert "<result>" in _kept_texts(p) and "第二答" not in _kept_texts(p), (fn.__name__, _kept_texts(p))
+        finally:
+            cleanup()
+
+
+def test_drop_boundary_falls_back_when_the_dropped_part_has_no_timestamp():
+    """被丢弃部分的行一个时刻都读不出：丢弃起点回落到保留段最后一条 user / assistant 行的
+    时刻（再读不出是 0）——不让一行坏数据把截断判据整个关掉。"""
+    no_ts = [_human("第二问", ""), _asst("第二答", ""), _result("")]
+    p, cleanup = _mk(OLD_FMT[:3] + no_ts)
+    try:
+        cut = []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
+        assert ok, msg
+        assert cut == [_iso_ms_of("2026-01-01T10:00:05")], cut          # 第一答
+    finally:
+        cleanup()
+    # 被丢弃部分的第一行读不出、第二行读得出：取读得出的那一行
+    p, cleanup = _mk(OLD_FMT[:3] + [_human("第二问", ""), _asst("第二答", "2026-01-01T10:01:05"),
+                                    _result("2026-01-01T10:01:20")])
+    try:
+        cut = []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
+        assert ok, msg
+        assert cut == [_iso_ms_of("2026-01-01T10:01:05")], cut          # 第二答
+    finally:
+        cleanup()
+    # 保留段也一行时刻都没有：回落到 0——重建那边没有区间可判，等于这次回滚不拦痕迹
+    p, cleanup = _mk([_human("第一问", ""), _asst("第一答", ""), _result(""),
+                      _human("第二问", ""), _asst("第二答", ""), _result("")])
+    try:
+        cut = []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
+        assert ok, msg
+        assert cut == [0], cut
     finally:
         cleanup()
 

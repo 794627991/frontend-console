@@ -37,7 +37,7 @@
   `test_function_length` + `test_comment_hygiene` + `test_no_deep_import` + `test_lifecycle_guards` 39 过。
 - **漏跑了状态层守卫 `tests/test_state_guards.py`**：原实现用自增号挡迟到结果（`_hoverSeq`），
   违反「状态层」铁律，该守卫实测红；已改走 `core/guard.js`，经过见
-  `docs/交接_审计整改_lanz-web桥接与lanzi面板_2026-12-21.md`。
+  `docs/历史待办与报告/交接_审计整改_lanz-web桥接与lanzi面板_2026-12-21.md`。
 - 前端工具链：`analyze` PASS（187 模块）、`lint` 0 错 58 存量警告（无新增）、`guards` 0 处、`shell` PASS。
 - 运行中界面（AI 浏览器，http://127.0.0.1:63059/）实测：注入 mock 让第一次悬停拿到
   `model_loads_supported=false` → 卡不出（`display:none`）；把 mock 改回真实响应、不刷新

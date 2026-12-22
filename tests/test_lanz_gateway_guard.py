@@ -204,6 +204,46 @@ def test_oversized_body_never_reaches_the_gateway(chain):
     assert chain.stats.total_body_refused == 1
     assert chain.stats.snapshot()["total_body_refused"] == 1
     assert chain.stats.total_giveups == 0
+    # 这条请求不带方案：被拦后只进总请求数与历史，不进「各方案的次数」
+    assert chain.stats.snapshot()["routes"] == []
+
+
+def test_guard_runs_before_parsing(chain, monkeypatch):
+    """护栏在解析 model / 摘要之前：被拦的请求一次全量 JSON 解析都不做（几 MB 的体不值得为
+    面板一行摘要解析两遍）；拦下的请求照旧计入总请求数。记账先于写响应由下面那条 spy
+    用例钉住——这条事后读统计，分不出先后。"""
+    _register_guard()
+    calls = {"model": 0, "brief": 0}
+    orig_m, orig_b = core.parse_request_model, core.parse_request_brief
+    monkeypatch.setattr(core, "parse_request_model",
+                        lambda b: calls.__setitem__("model", calls["model"] + 1) or orig_m(b))
+    monkeypatch.setattr(core, "parse_request_brief",
+                        lambda b: calls.__setitem__("brief", calls["brief"] + 1) or orig_b(b))
+    status, _h, text = _call(chain.port, GW_BODY)
+    assert _is_prompt_too_long(status, text)
+    assert calls == {"model": 0, "brief": 0}, calls
+    assert chain.stats.total_requests == 1 and chain.stats.total_body_refused == 1
+    # 对照：放行的请求照旧解析
+    status, _h, text = _call(chain.port, b'{"model":"m"}')
+    assert status == 200 and calls == {"model": 1, "brief": 1}, calls
+
+
+def test_the_refusal_is_booked_before_the_reply_is_written(chain, monkeypatch):
+    """记账先于写响应：客户端读完响应那一刻统计已经落。竞态只有约 1/30 的概率露头，
+    事后读统计钉不住——在写响应的那一刻看：_replay_status 被调时 total_body_refused 已经是 1。"""
+    _register_guard()
+    seen = {}
+    orig = core.RetryProxyHandler._replay_status
+
+    def spy(self, status, headers, body):
+        seen["refused_at_write"] = chain.stats.total_body_refused
+        seen["history_at_write"] = len(chain.stats.req_history)
+        seen["requests_at_write"] = chain.stats.total_requests
+        return orig(self, status, headers, body)
+    monkeypatch.setattr(core.RetryProxyHandler, "_replay_status", spy)
+    status, _h, text = _call(chain.port, GW_BODY)
+    assert _is_prompt_too_long(status, text)
+    assert seen == {"refused_at_write": 1, "history_at_write": 1, "requests_at_write": 1}, seen
 
 
 def test_without_the_capability_the_proxy_behaves_as_before(chain):
@@ -270,6 +310,9 @@ def test_route_requests_are_guarded(chain, monkeypatch):
                              path="/r/%s/v1/messages" % TAG_GW)
     assert _is_prompt_too_long(status, text)
     assert chain.up.hits == 0          # 路由请求的超线体同样到不了上游
+    # 被拦的路由请求照旧计入该方案的次数（面板「各方案的次数」与「总请求」同口径）
+    routes = chain.stats.snapshot()["routes"]
+    assert [(r["tag"], r["name"], r["requests"]) for r in routes] == [(TAG_GW, "网关", 1)], routes
     # 网关的普通 400 经路由入口：原样重放（同上，content-length 被滤）
     chain.up.reply = lambda: (400, b'{"error":"bad request"}')
     status, hdrs, text = _call(chain.port, b'{"model":"m"}',

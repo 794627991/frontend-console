@@ -729,7 +729,7 @@ Claude Code 是在入口按 `querySource` 挡掉的，我们改不了。
 ---
 
 ## 八、数据模型定稿（**已按 DSH 源码校对**，见
-`docs/调研_DSH_AgentTeams_原版深度解读_2026-12-03.md`）
+`docs/调研与取证/调研_DSH_AgentTeams_原版深度解读_2026-12-03.md`）
 
 ```python
 # src/harness/team/types.py

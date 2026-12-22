@@ -65,7 +65,7 @@
 
 **R2-B-4（P3）【已证实】交接文档对 `pendingRig` 的描述与实现口径不符**
 
-- **位置**：`docs/交接_审计整改_终端合流_2026-12-21.md:408`、`docs/审计/审计补丁台账_2026-12-21/rounds/round-1-B-终端.md:14`（「`pendingRig` 接受源码函数」）
+- **位置**：`docs/历史待办与报告/交接_审计整改_终端合流_2026-12-21.md:408`、`docs/审计/审计补丁台账_2026-12-21/rounds/round-1-B-终端.md:14`（「`pendingRig` 接受源码函数」）
 - **依据**：实现是「接受**查询结果回调**」——`tests/js/term-wiring.test.mjs:427` `if (typeof src === 'function') { reply = src; src = CONNECT_SRC; }`，传函数时它当 reply 用，源码仍是 `CONNECT_SRC`。
 - **后果**：读者可能误解夹具签名，无行为后果；夹具能力本身存在且被用例使用。
 - **建议修法**：两处措辞改成「`pendingRig` 接受查询结果函数」。

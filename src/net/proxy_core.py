@@ -821,6 +821,9 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
             if route is None:
                 return
 
+        if self._gate_request_reject(body, route, stats):
+            return
+
         # 请求侧：解析 model 和请求摘要，记录请求简要
         req_model = parse_request_model(body)
         req_brief = parse_request_brief(body)
@@ -831,9 +834,6 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         stats.req_start(self.command, self.path, req_model, req_brief,
                         route=(route.label, route.name) if route is not None else None)
         t0 = time.time()
-        # 发往上游前的请求体护栏（lanzi 网关；能力查不到 = 无护栏，行为如旧）
-        if self._gate_request_reject(body, route, stats, t0, req_brief_t):
-            return
 
         out_headers = {}
         for key in self.headers.keys():
@@ -1116,10 +1116,14 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return False
 
-    def _gate_request_reject(self, body, route, stats, t0, brief):
-        """发往上游前的请求体护栏（lanzi 网关；能力查不到 = 无护栏，行为如旧）。
-        该拦时回给客户端 CLI 认的 prompt-too-long（CLI 会自动压缩后重试），请求
-        一个字节都不发给上游，并记一次失败，返回 True；放行返回 False。"""
+    def _gate_request_reject(self, body, route, stats):
+        """网关的请求体护栏（能力查不到 = 无护栏，行为如旧），在解析 model / 摘要
+        之前调：被拦的请求一个字节都不发往上游，不值得为面板里的一行摘要对几 MB 的
+        请求体做两次全量 JSON 解析。该拦时回给客户端 CLI 认的 prompt-too-long
+        （CLI 会自动压缩后重试），并记一次失败，返回 True；放行返回 False。拦下的请求
+        照旧计入总请求数与该方案的次数（面板「总请求」「拒绝」「各方案的次数」同口径），
+        历史行只记方法与路径。先记账再写响应：与 _give_up 同序——写完响应客户端立刻
+        就能读走，之后才落的统计在它看来还没发生。"""
         gate = _cap.lookup("lanzi", "gateway_guard")
         if gate is None:
             return False
@@ -1133,14 +1137,16 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         payload = json.dumps(alt, ensure_ascii=False).encode("utf-8")
         log.warning("request body %d bytes over gateway guard on %s -- replying "
                     "prompt-too-long for CLI compaction", len(body), self.path)
+        brief = (self.command, short_path(self.path), None, None)
+        stats.req_start(self.command, self.path, None, None,
+                        route=(route.label, route.name) if route is not None else None)
+        stats.req_failed("body_too_large", self.path, 0, status=400, elapsed=0.0, brief=brief)
         self._replay_status(400, [("Content-Type", "application/json"),
                                   ("Content-Length", str(len(payload)))], payload)
-        stats.req_failed("body_too_large", self.path, 0, status=400,
-                         elapsed=time.time() - t0, brief=brief)
         return True
 
     def _rewrite_gateway_400(self, resp, conn, attempt, stats, t0, brief):
-        """lanzi 网关的 400「request body so large」→ CLI 认的 prompt-too-long
+        """网关的 400「request body so large」→ CLI 认的 prompt-too-long
         （能力查不到、或目标不是网关 = 原样透传，行为如旧——host 判定在读体之前，
         非网关上游的 400 一字节都不改道）。只接管小体积的非流式 400：返回 True
         表示已自行响应（体被读掉、统计已记，调用方直接 return）；False 表示不是
@@ -1208,7 +1214,7 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         # req_model/req_brief 由 _forward 透传，用于构造请求级 brief
         # （不回查共享的 last_req_brief，避免并发请求张冠李戴）。
         req_brief_t = (self.command, short_path(self.path), req_model, req_brief)
-        # lanzi 网关的 400 so-large → CLI 认的 prompt-too-long（能力查到才生效；
+        # 网关的 400 so-large → CLI 认的 prompt-too-long（能力查到才生效；
         # 返回 True 时该响应已发完，这里收尾即可）
         if self._rewrite_gateway_400(resp, conn, attempt, stats, t0, req_brief_t):
             self._inflight_done(stats)

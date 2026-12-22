@@ -21,8 +21,9 @@
 从分界往后的回合同实时完全一致。
 
 /rewind 换代另开的日志（rewound）只覆盖换代之后：它之前、被截断后保留的前段历史
-在转写里，也要合成。回滚提示行带着保留段的截断时刻（cutMs），更晚的进程痕迹
-（中断/退出）属于被回滚掉的回合，合成时丢弃，不并回保留段。
+在转写里，也要合成。痕迹文件（中断 / 退出、警示卡）不随回滚截断，回滚时往里记下这次
+被丢弃的时间区间；合成时时刻落在任一被丢弃区间内的痕迹属于被回滚掉的回合，丢弃，
+不并回保留段。区间从被丢弃回合的起始行起，保留段末回合自己的痕迹早于它、照旧留着。
 
 日志不可信时（文件缺条、有残行、没有标记行、没写到账本水位……见 untrusted）整份不用：
 那种缺的事件两边都没有，重放它只会得到一份永久少行的投影。历史全走合成。
@@ -293,11 +294,19 @@ def _ms_to_iso(ms):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
 
 
+def _env_drop_from(env):
+    """回滚提示行带的丢弃起点时刻（毫秒，被丢弃部分第一行的时刻）；没带是 0。提示行
+    只带当次回滚的起点，是痕迹文件里区间记录之外的一道：那次记录没写成时，最新一次
+    回滚仍拦得住。早先的提示行只带 cut_ms（保留段末条内容行的时刻，比丢弃起点略早）
+    ——沿用它的值，行为与当时一致；代价是那些会话保留段末回合自己的痕迹照旧被误丢。"""
+    return int(env.get("drop_from_ms") or env.get("cut_ms") or 0)
+
+
 def _head_raw_rows(head_events):
     """日志开头不重放那一段里的 raw 提示行（/rewind 换代的 ⏪ 行、stdout 上解析不了
     JSON 的行、未被良性过滤的 stderr 行）：它们不属于任何回合，重放段不收、合成段
     也不产——不在这里收进来，回滚之后这条提示就在重建里丢了。带着自己的真实序号
-    （重放段再投递一次不画第二遍）与回滚截断时刻 cut_ms（0 = 没带）。"""
+    （重放段再投递一次不画第二遍）。"""
     out = []
     for env in head_events:
         if env.get("type") != "raw":
@@ -305,18 +314,41 @@ def _head_raw_rows(head_events):
         text = env.get("text") or ""
         if text:
             out.append({"role": "raw", "text": text, "at": int(env.get("ts") or 0),
-                        "seq": int(env.get("seq") or 0),
-                        "cut_ms": int(env.get("cut_ms") or 0)})
+                        "seq": int(env.get("seq") or 0)})
     return out
 
 
-def _rewind_cut_ms(head_events):
-    """换代的回滚提示行带的截断时刻（保留段最后一条非痕迹行的毫秒）；没有回滚是 0。"""
-    cut = 0
+# 只带丢弃起点的提示行：右端取到无穷——它之后的痕迹属于换代后的回合，本来就不进合成段
+_FOREVER = 1 << 62
+# 叫停留下的两条痕迹（退出、中断）由两个线程写，相隔不超过进程退出等待的时长
+_STOP_PAIR_GAP_MS = 5000
+
+
+def _trace_is_dropped(ms, ts, ranges):
+    """这条痕迹属不属于被回滚掉的部分：时刻落在任一被丢弃区间内就是。带毫秒的时刻
+    精确比；秒级的（字符串里没有小数点）同一秒里的先后它自己说不清，按那一秒的最后
+    一毫秒算——区间起点恰好落在这一秒时宁可当被回滚的（留着会把保留段末回合错标成
+    「已停止」），代价是保留段末回合自己写在同一秒里的秒级痕迹也被丢、回滚后变回正常
+    完成。"""
+    if "." not in str(ts or ""):
+        ms += 999
+    return any(a <= ms <= b for a, b in ranges)
+
+
+def _rewind_dropped(s, head_events):
+    """历次回滚被丢弃的时间区间 [(起点毫秒, 回滚时刻毫秒)]：痕迹文件里记的历代区间
+    （见 transcript._rewind_mark），加上回滚提示行带的当次起点。没有回滚是空列表。"""
+    from .transcript import _rewind_marks
+    try:
+        ranges = list(_rewind_marks(s.sid))
+    except Exception:
+        ranges = []
     for env in head_events or ():
         if env.get("type") == "raw":
-            cut = max(cut, int(env.get("cut_ms") or 0))
-    return cut
+            start = _env_drop_from(env)
+            if start:
+                ranges.append((start, _FOREVER))
+    return ranges
 
 
 def _history_rows(s, upto, head_events):
@@ -326,9 +358,17 @@ def _history_rows(s, upto, head_events):
     （叫醒的回合在日志里的通知行因此画两遍），要么整类不合成（换代之前的历史里
     没有重放的真身，那一行就丢了）。
 
-    回滚截断上界（日志头里的回滚提示行带的 cut_ms）：晚于它的进程痕迹（exit/audit）
-    属于被回滚掉的回合，丢弃——不再并回保留段把末回合错标成「已停止」。日志开头段
-    的 raw 提示行本来就落在分界之前，不受 upto 截断（同刻也不丢）。"""
+    历次回滚被丢弃的时间区间（见 _rewind_dropped）：时刻落在任一区间内的进程退出 /
+    中断痕迹（exit）与警示卡（audit）属于被回滚掉的回合，丢弃——不再并回保留段把末
+    回合错标成「已停止」，也不留下指向已不存在回合的卡。区间从被丢弃回合的起始行起、
+    到那次回滚的时刻止；保留段末回合自己的痕迹写在该回合收尾时（被叫停、进程退出、
+    旧审计结算），早于下一回合的起始——拿末条正文的时刻当分界会把它们误丢，被叫停的
+    回合回滚后就从「已停止」变回正常完成。历代区间都从痕迹文件里来，所以两次以上回滚
+    时更早被回滚回合的痕迹也丢得掉（每次回滚都换代另开日志，提示行只能带当次的起点）。
+    日志开头段的 raw 提示行本来就落在分界之前，不受 upto 截断（同刻也不丢）。
+    痕迹文件里早先写入的行是秒级时刻（没有毫秒位）：同一秒里的先后它自己说不清，
+    按那一秒的最后一毫秒算（见 _trace_is_dropped）——区间起点恰好落在这一秒时宁可
+    当被回滚的。"""
     from .transcript import transcript_for
     try:
         lines = [l for l in (transcript_for(s) or [])
@@ -343,7 +383,7 @@ def _history_rows(s, upto, head_events):
         _dln_inject(lines)
     except Exception:
         log.exception("v4 重建注入编辑行号失败 sid=%s", s.session_id)
-    cut_ms = _rewind_cut_ms(head_events)
+    dropped = _rewind_dropped(s, head_events)
     ms_of = [_ms(l.get("ts")) for l in lines]
     after = _next_timed(ms_of)
     rows = []
@@ -356,8 +396,9 @@ def _history_rows(s, upto, head_events):
                 l = dict(l, ts=_ms_to_iso(ms))
         else:
             prev = ms
-        if cut_ms and l.get("role") in ("exit", "audit") and ms > cut_ms:
-            continue            # 被回滚回合的孤儿痕迹
+        if dropped and l.get("role") in ("exit", "audit") \
+                and _trace_is_dropped(ms, l.get("ts"), dropped):
+            continue            # 被回滚回合的痕迹
         rows.append((ms, 0, l, False))
     for r in _team_card_rows(s, head_events):
         rows.append((r["at"], 1, r, False))
@@ -392,6 +433,7 @@ class _Synth(object):
         self.started = 0
         self.last = 0              # 本回合最后一条事件的时刻（估算工时用）
         self.waiting = False       # 本回合有工具调用还没等到结果
+        self._skip_stop_peer = False   # 下一行是与上一行同一次叫停的那条痕迹，已一起合成
 
     def _emit(self, kind, ts, turn=None, seq=0, payload=None, counts=True, **data):
         """counts=False 的事件不算这一回合的工作内容（收口估工时时不看它）。"""
@@ -485,8 +527,32 @@ class _Synth(object):
         self._emit("peer", ts, turn="", name=l.get("name") or "其他会话",
                    text=l.get("text") or "")
 
-    def _exit(self, l, ts):
+    def _stop_peer(self, l, other):
+        """另一条 exit 行是不是同一次叫停留下的那一条：一条是中断痕迹（INTERRUPTED_TEXT）、
+        一条是退出提示，相隔不超过 _STOP_PAIR_GAP_MS。叫停时读线程写退出、中断线程写
+        中断，谁先落盘不定。只看相隔、不看方向——合成的行序不保证按时刻排好。"""
+        if other is None or other.get("role") != "exit":
+            return False
+        return abs(_row_ms(other) - _row_ms(l)) <= _STOP_PAIR_GAP_MS and \
+            (l.get("text") == INTERRUPTED_TEXT) != (other.get("text") == INTERRUPTED_TEXT)
+
+    def _exit(self, l, ts, nxt):
         text = l.get("text") or ""
+        if self._skip_stop_peer:
+            self._skip_stop_peer = False      # 这一对的前一条已经把两条一起合成了
+            return
+        if self._stop_peer(l, nxt):
+            # 同一次叫停的两条痕迹，按实时到达的次序合成：退出提示先到、中断后到，回合由
+            # 中断按已停止收口（归约器把这两条合成一行标记）。落盘顺序反过来也走这一条——
+            # 先按退出把回合关掉的话，后一条找不到开着的回合，被叫停的回合就成了正常完成
+            self._skip_stop_peer = True
+            stop_row = l if text == INTERRUPTED_TEXT else nxt
+            exit_row = nxt if stop_row is l else l
+            self._emit("exit", _row_ms(exit_row), turn="", text=exit_row.get("text") or "")
+            self._emit("interrupted", _row_ms(stop_row), turn="", text=INTERRUPTED_TEXT)
+            if self.turn:
+                self._close(_row_ms(stop_row), stopped=True)
+            return
         if text == INTERRUPTED_TEXT:
             if self.turn:
                 self._emit("interrupted", ts, turn="", text=text)
@@ -530,7 +596,7 @@ class _Synth(object):
         elif role == "peer":
             self._peer(l, ts)
         elif role == "exit":
-            self._exit(l, ts)
+            self._exit(l, ts, nxt)
         elif role == "audit":
             # 后台保活、限流提示不进投影（用户定调「这个不显示」）
             if not (l.get("text") or "").startswith(("[保活", "[限流")):

@@ -484,10 +484,9 @@ function buildClaudeHarnessTab(opts = {}) {
       if (!_HG.sid) { showBanner('当前没有活动会话', 2000, true); return; }
       if (!anchor) { showBanner('这条消息没有回滚锚点', 2400, true); return; }
       btn.disabled = true;
-      const body = { sid: _HG.sid, anchor };
-      const ats = Number(anchorTs) || 0;
       // 被点回复的时刻（流式首字 + 生成时长 = 定稿时刻，与转写 timestamp 同口径）：同前缀的重复回复就近匹配
-      if (ats) body.anchor_ts = ats;
+      const ats = Number(anchorTs) || 0;
+      const body = ats ? { sid: _HG.sid, anchor, anchor_ts: ats } : { sid: _HG.sid, anchor };
       try {
         const r = await fetch('/api/harness/rewind', { method: 'POST',
           headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

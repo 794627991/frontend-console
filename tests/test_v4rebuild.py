@@ -271,6 +271,36 @@ def test_an_interrupted_turn_is_closed_as_stopped(synthesize):
                        env("turn_error", 12, "h1", duration_ms=2000, stopped=True)]
 
 
+def test_the_two_traces_of_a_real_stop_close_the_turn_as_stopped_in_either_order(synthesize):
+    """真实叫停留下两条痕迹（读线程写退出、中断线程写中断，谁先落盘不定）。两种落盘顺序
+    合成出来的事件序列相同，并与实时到达的次序同形：退出提示先、中断后、回合按已停止
+    收口（带 stopped，不带出错位）。"""
+    for pair, exit_at, stop_at in (([exited(13, EXIT_TEXT), exited(14, "已中断回复")], 13, 14),
+                                   ([exited(13, "已中断回复"), exited(14, EXIT_TEXT)], 14, 13)):
+        got = synthesize([user(10, "问"), said(12, "答", "m1")] + pair)
+        assert got == [opened(10, "h1"), echoed(10, "h1", "问"),
+                       frame(12, "h1", "assistant", [{"type": "text", "text": "答"}], model="m1"),
+                       env("exit", exit_at, "", text=EXIT_TEXT),
+                       env("interrupted", stop_at, "", text="已中断回复"),
+                       env("turn_error", 12, "h1", duration_ms=2000, stopped=True)], pair
+    # 判据不看方向：行序与时刻序相反的两条也配（调用方目前排过序，这里钉的是判据本身不依赖它）
+    crossed = synthesize([user(10, "问"), said(12, "答", "m1"), exited(14, EXIT_TEXT),
+                          exited(13, "已中断回复")])
+    assert [e["kind"] for e in crossed] == [
+        "turn_started", "user_echo", "event", "exit", "interrupted", "turn_error"]
+    # 对照：两条相邻的退出提示（都是进程闲置退出留下的）不是同一次叫停，不配——各是一条退出痕迹
+    two = synthesize([user(10, "问"), said(12, "答", "m1"), exited(13, EXIT_TEXT),
+                      exited(14, EXIT_TEXT)])
+    assert [e["kind"] for e in two] == [
+        "turn_started", "user_echo", "event", "turn_complete", "exit", "exit"]
+    # 对照：两条相隔超过配对窗口——不是同一次叫停，各走各的
+    # （退出把回合关成完成，中断只留一条痕迹）
+    far = synthesize([user(10, "问"), said(12, "答", "m1"), exited(13, EXIT_TEXT),
+                      exited(99, "已中断回复")])
+    assert [e["kind"] for e in far] == [
+        "turn_started", "user_echo", "event", "turn_complete", "exit", "interrupted"]
+
+
 def test_an_interrupt_with_no_turn_open_only_leaves_a_trace(synthesize):
     assert synthesize([exited(10, "已中断回复")]) == [
         env("interrupted", 10, "", text="已中断回复")]
@@ -385,11 +415,12 @@ def test_a_team_card_is_its_own_event_with_its_own_seq_and_no_turn(synthesize):
 
 @pytest.fixture
 def collect(monkeypatch):
-    """给定转写行 / 日志开头的卡事件 / hand-back 注入行 → 收集出来的历史行。"""
+    """给定转写行 / 日志开头的卡事件 / hand-back 注入行 / 痕迹文件里记的回滚区间 →
+    收集出来的历史行。"""
     from src.harness import transcript as TX
     from src.harness.team import store as ST
 
-    def run(tmp_path, lines=(), head_events=(), handbacks=(), broken=False, upto=None):
+    def run(tmp_path, lines=(), head_events=(), handbacks=(), broken=False, upto=None, marks=()):
         monkeypatch.setattr(ST, "board_dir", lambda: str(tmp_path / "team"))
         monkeypatch.setattr(TX, "transcript_for",
                             (lambda s: (_ for _ in ()).throw(OSError("读不出来")))
@@ -397,6 +428,7 @@ def collect(monkeypatch):
         monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
         monkeypatch.setattr(RB, "_handback_rows", lambda s: list(handbacks))
         monkeypatch.setattr(TX, "_trace_read", lambda sid: [])
+        monkeypatch.setattr(TX, "_rewind_marks", lambda sid: list(marks))
         s = types.SimpleNamespace(sid="s1", session_id=None,
                                   log=types.SimpleNamespace(epoch="e1"))
         return RB._history_rows(s, upto, list(head_events))
@@ -413,8 +445,9 @@ def _raw(seq, kind, sec, text, **extra):
 
 def test_head_raw_rows_are_collected_before_the_cut_with_their_real_seq(collect, tmp_path):
     """日志开头段的 raw 提示行（⏪ 回滚提示、解析不了的 stdout、stderr 噪音）：合成段收进来，
-    带着真实 seq，按时刻与转写行混排；不带 cut_ms 的一片成了 0。"""
-    cut_env = _raw(3, "raw", 8, "⏪ 已回滚——发送消息即续上回退后的上下文", cut_ms=123456)
+    带着真实 seq，按时刻与转写行混排。行上不带丢弃起点——判据直接读提示行与痕迹文件
+    （见 test_dropped_ranges_come_from_the_trace_file_and_the_latest_hint）。"""
+    cut_env = _raw(3, "raw", 8, "⏪ 已回滚——发送消息即续上回退后的上下文", drop_from_ms=123456)
     plain_env = _raw(4, "raw", 12, "某条解析不了的输出")
     rows = collect(tmp_path, lines=[user(5, "问"), said(6, "答")],
                    head_events=[cut_env, plain_env], upto=at(10))
@@ -423,10 +456,10 @@ def test_head_raw_rows_are_collected_before_the_cut_with_their_real_seq(collect,
         ("user", "问"), ("assistant", "答"), ("raw", "⏪ 已回滚——发送消息即续上回退后的上下文"),
         ("raw", "某条解析不了的输出")]
     raw = [r for r in rows if r["role"] == "raw"][0]
-    assert (raw["seq"], raw["at"], raw["cut_ms"]) == (3, at(8), 123456)
-    # 没带 cut_ms 的行是 0
+    assert (raw["seq"], raw["at"]) == (3, at(8))
+    assert set(raw) == {"role", "text", "at", "seq"}, raw
     rows2 = collect(tmp_path, lines=[user(5, "问")], head_events=[plain_env], upto=None)
-    assert [r for r in rows2 if r["role"] == "raw"][0]["cut_ms"] == 0
+    assert set([r for r in rows2 if r["role"] == "raw"][0]) == {"role", "text", "at", "seq"}
     # 对照：不带分界时两条都收
     assert [r["text"] for r in collect(tmp_path, lines=[], head_events=[cut_env, plain_env], upto=None)] == [
         "⏪ 已回滚——发送消息即续上回退后的上下文", "某条解析不了的输出"]
@@ -440,30 +473,40 @@ def test_the_cut_keeps_head_raw_rows_at_the_same_moment(collect, tmp_path):
     assert [r["text"] for r in rows] == ["早", "同刻的提示"]
 
 
-def test_traces_later_than_the_rewind_cut_are_dropped(collect, tmp_path):
-    """回滚截断上界：晚于 cut_ms 的进程痕迹（exit / audit）属于被回滚掉的回合，丢弃；
-    保留段里的痕迹（早于上界）留着；没有上界（cut_ms=0）不丢。"""
-    lines = [user(10, "问"), said(12, "答", "m1"), exited(15, "会话进程已结束")]
-    audit_keep = {"role": "audit", "text": "保留段里的警示", "ts": iso(11)}
-    audit_drop = {"role": "audit", "text": "被回滚回合的警示", "ts": iso(14)}
-    cut_env = _raw(3, "raw", 20, "⏪ 已回滚", cut_ms=at(12))
-    rows = collect(tmp_path, lines=lines + [audit_keep, audit_drop], head_events=[cut_env], upto=None)
-    assert [r["text"] for r in rows if r["role"] in ("exit", "audit")] == ["保留段里的警示"]
-    # 对照：同一条 exit 没有上界时留着
-    rows2 = collect(tmp_path, lines=lines, head_events=[], upto=None)
-    assert [r["role"] for r in rows2] == ["user", "assistant", "exit"]
-    # 对照二：不带 cut_ms 的 raw 行不当上界
-    rows3 = collect(tmp_path, lines=lines, head_events=[_raw(3, "raw", 20, "⏪ 已回滚")], upto=None)
-    assert [r["role"] for r in rows3] == ["user", "assistant", "exit", "raw"]
+def test_traces_and_cards_are_split_by_where_the_dropped_part_begins(collect, tmp_path):
+    """回滚后痕迹与警示卡按丢弃起点分归属（exit 与 audit 同一把尺）。保留段只剩回合 A；
+    被丢弃的部分从 20 起（回合 B 的起始行）：
+    · A 自己的警示卡（13，结算写在它末条正文之后）与 A 自己的中断痕迹（14）：留；
+    · B 的警示卡（26）与 B 的中断痕迹（25）：丢——不留指向已不存在回合的卡，也不把 A 错标成
+      「已停止」。"""
+    kept = [user(10, "问"), said(12, "答", "m1")]
+    traces = [{"role": "audit", "ts": iso(13), "text": "A 的警示卡"},
+              {"role": "exit", "ts": iso(14), "text": "已中断回复"},
+              {"role": "audit", "ts": iso(26), "text": "B 的警示卡"},
+              {"role": "exit", "ts": iso(25), "text": "已中断回复"}]
+    rows = collect(tmp_path, lines=kept + traces,
+                   head_events=[_raw(3, "raw", 30, "⏪ 已回滚", drop_from_ms=at(20))], upto=None)
+    assert [(r["role"], r["text"]) for r in rows if r["role"] in ("exit", "audit")] == [
+        ("audit", "A 的警示卡"), ("exit", "已中断回复")]
+    # 对照：没有回滚提示行，四条都在
+    rows2 = collect(tmp_path, lines=kept + traces, head_events=[], upto=None)
+    assert len([r for r in rows2 if r["role"] in ("exit", "audit")]) == 4
+    # 对照二：早先只带 cut_ms 的提示行也当丢弃起点用
+    rows3 = collect(tmp_path, lines=kept + traces,
+                    head_events=[_raw(3, "raw", 30, "⏪ 已回滚", cut_ms=at(20))], upto=None)
+    assert len([r for r in rows3 if r["role"] in ("exit", "audit")]) == 2
+    # 对照三：不带丢弃起点的 raw 行不当起点
+    rows4 = collect(tmp_path, lines=kept + traces, head_events=[_raw(3, "raw", 30, "⏪ 已回滚")], upto=None)
+    assert len([r for r in rows4 if r["role"] in ("exit", "audit")]) == 4
 
 
 def test_synthesized_raw_rows_keep_their_own_seq(synthesize):
     """raw 行合成出 raw 事件，带自己的真实 seq（重放段再投递一次不画第二遍）。"""
     raw_env = env("raw", 8, "", text="⏪ 已回滚——发送消息即续上回退后的上下文") | {"seq": 3}
-    cut_env = _raw(3, "raw", 8, "⏪ 已回滚——发送消息即续上回退后的上下文", cut_ms=at(12))
+    cut_env = _raw(3, "raw", 8, "⏪ 已回滚——发送消息即续上回退后的上下文", drop_from_ms=at(12))
     # 夹具不排序：按时刻把 raw 行放前面
     got = synthesize([{"role": "raw", "text": "⏪ 已回滚——发送消息即续上回退后的上下文",
-                       "at": at(8), "seq": 3, "cut_ms": 0},
+                       "at": at(8), "seq": 3},
                       dict(user(10, "问")), dict(said(12, "答", "m1"))], head_events=[cut_env])
     assert got[0] == raw_env | {"epoch": got[0]["epoch"]}, got[0]
     assert got[1:] == [opened(10, "h1"), echoed(10, "h1", "问"),
@@ -471,9 +514,9 @@ def test_synthesized_raw_rows_keep_their_own_seq(synthesize):
                        closed(12, "h1", worked=2000)], got
 
 
-def test_trace_timestamps_carry_milliseconds_so_the_cut_boundary_is_exact(tmp_path, monkeypatch):
-    """痕迹写入带毫秒（与转写 timestamp 同款）：同秒内「保留段末条内容之后」写的 exit
-    不会因秒精度被截回上界之前而漏丢。对照：_ms 对带毫秒的 ISO 读得出精确毫秒。"""
+def test_trace_timestamps_carry_milliseconds(tmp_path, monkeypatch):
+    """痕迹写入带毫秒（与转写 timestamp 同款）：回滚按被丢弃的时间区间判痕迹归属，毫秒
+    才分得出同一秒里谁在区间之前、谁在区间之内。对照：_ms 对带毫秒的 ISO 读得出精确毫秒。"""
     import src.app_state as st
     monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
     from src.harness import transcript as TX
@@ -486,26 +529,161 @@ def test_trace_timestamps_carry_milliseconds_so_the_cut_boundary_is_exact(tmp_pa
     assert ms and ms % 1000 in range(1000) and abs(ms - int(__import__("time").time() * 1000)) < 60000
 
 
-def test_rewind_cut_ms_drops_late_traces_end_to_end(monkeypatch):
-    """真实收集 + 合成：被截断上界丢掉的 exit 行不进合成；保留回合按完成收口（不标已停止）。
-    对照：没有上界时 exit 行在。"""
+def test_rewind_marks_are_recorded_in_the_trace_file_and_read_back(tmp_path, monkeypatch):
+    """回滚记下的被丢弃区间落在痕迹文件里、跟着痕迹走：_trace_read 不把它当痕迹（只认中断 /
+    退出），_rewind_marks 读得出历代区间；别的会话的、不成区间的跳过。"""
+    import src.app_state as st
+    monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
     from src.harness import transcript as TX
-    lines = [user(10, "问"), said(12, "答", "m1"), exited(15, "会话进程已结束")]
-    cut_env = _raw(3, "raw", 8, "⏪ 已回滚", cut_ms=at(12))
+    TX._rewind_mark("s1", 500, 900)
+    TX._rewind_mark("s1", 2000, 2600)
+    TX._rewind_mark("other", 1, 2)
+    TX._rewind_mark("s1", 0, 5)           # 没有起点
+    TX._rewind_mark("s1", 3000, 100)      # 右端早于左端
+    assert TX._rewind_marks("s1") == [(500, 900), (2000, 2600)]
+    assert TX._trace_read("s1") == []
+    assert TX._rewind_marks("nobody") == []
+
+
+EXIT_TEXT = "会话进程已结束（发送消息将自动恢复）"     # 读线程收尾写下的退出痕迹原文
+
+
+def stop_traces(sec, exit_first=True):
+    """真实叫停留下的两条痕迹：读线程写退出、中断线程写中断，谁先落盘不定（先落的时刻早）。"""
+    return ([exited(sec, EXIT_TEXT), exited(sec + 1, "已中断回复")] if exit_first
+            else [exited(sec, "已中断回复"), exited(sec + 1, EXIT_TEXT)])
+
+
+def test_rewind_boundary_keeps_the_kept_turn_s_own_traces_end_to_end(monkeypatch):
+    """真实收集 + 合成。保留段只剩回合 A（问 10、答 12）；被丢弃的部分从 20 起（回合 B）。
+    痕迹用真实叫停的形态：两条（退出、中断），先后不定。
+    · B 被叫停留下的两条（25 / 26）：丢——A 不被错标成「已停止」，按正常完成收口；
+    · A 自己被叫停留下的两条（13 / 14）：留——A 照旧按已停止收口（与实时同形：中断事件
+      加带 stopped 的收尾），不因为回滚了别的回合就变回正常完成；
+    · A 答完后进程闲置退出的提示（15）：留——只多一行提示，A 的状态不变。
+    痕迹去留不改变回合工时。"""
+    from src.harness import transcript as TX
     monkeypatch.setattr(RB, "_handback_rows", lambda s: [])
-    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
     monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
     monkeypatch.setattr(TX, "_trace_read", lambda sid: [])
-    s = types.SimpleNamespace(sid="s1", session_id=None, _turn_id="", busy=False,
-                              log=SessionEventLog("s1"))
-    out = RB.synthesize_history(s, None, [cut_env])
-    kinds = [e["kind"] for e in out]
-    assert kinds == ["raw", "turn_started", "user_echo", "event", "turn_complete"], kinds
-    comp = [e for e in out if e["kind"] == "turn_complete"]
-    assert comp[0]["data"]["duration_ms"] == 2000, comp
-    out2 = RB.synthesize_history(s, None, [])
-    assert "exit" in [e["kind"] for e in out2], [e["kind"] for e in out2]
+    monkeypatch.setattr(TX, "_rewind_marks", lambda sid: [])
+    kept = [user(10, "问"), said(12, "答", "m1")]
+    cut_env = _raw(3, "raw", 30, "⏪ 已回滚", drop_from_ms=at(20))
 
+    def run(lines, head):
+        monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
+        s = types.SimpleNamespace(sid="s1", session_id=None, _turn_id="", busy=False,
+                                  log=SessionEventLog("s1"))
+        out = RB.synthesize_history(s, None, head)
+        return [(e["kind"], (e.get("data") or {}).get("stopped"),
+                 (e.get("data") or {}).get("duration_ms")) for e in out]
+
+    lead = [("turn_started", None, None), ("user_echo", None, None), ("event", None, None)]
+    # 没有痕迹当场收口的回合要到收尾才 turn_complete：⏪ 提示行（回滚那一刻发）排在它前面
+    assert run(kept + stop_traces(25), [cut_env]) == lead + [
+        ("raw", None, None), ("turn_complete", None, 2000)]
+    for exit_first in (True, False):
+        # 工时算到回合末条内容行（答 12），不随痕迹时刻变
+        assert run(kept + stop_traces(13, exit_first), [cut_env]) == lead + [
+            ("exit", None, None), ("interrupted", None, None),
+            ("turn_error", True, 2000), ("raw", None, None)], exit_first
+    assert run(kept + [exited(15, EXIT_TEXT)], [cut_env]) == lead + [
+        ("turn_complete", None, 2000), ("exit", None, None), ("raw", None, None)]
+    # 对照：没有回滚提示行时三种痕迹都在
+    for traces, kind in ((stop_traces(25), "interrupted"), (stop_traces(13), "interrupted"),
+                         ([exited(15, EXIT_TEXT)], "exit")):
+        kinds = [k for k, _, _ in run(kept + traces, [])]
+        assert kind in kinds, kinds
+
+
+def test_traces_of_every_rolled_back_turn_are_dropped_across_rewinds(collect, tmp_path):
+    """每次回滚都换代另开日志，提示行只能带当次的起点；更早被回滚回合的痕迹早于它——
+    历代区间从痕迹文件里来（rewind 记录），落在任一区间内的才丢。head 段只有第二次的
+    提示行（起点 40）；痕迹文件里记着两次回滚 [20, 30] 与 [40, 50]。
+    · A 自己被叫停的两条（13 / 14）：留；
+    · 第一次被回滚回合 B 的两条（25 / 26）：丢——只认提示行的话它早于 40，会漏丢并回；
+    · 第二次被回滚回合 B' 的两条（45 / 46）：丢。"""
+    second = _raw(3, "raw", 60, "⏪ 已回滚", drop_from_ms=at(40))
+    marks = [(at(20), at(30)), (at(40), at(50))]
+    traces = stop_traces(13) + stop_traces(25) + stop_traces(45)
+    kept = [user(10, "问"), said(12, "答", "m1")]
+    rows = collect(tmp_path, lines=kept + traces, head_events=[second], marks=marks, upto=None)
+    assert [r["text"] for r in rows if r["role"] == "exit"] == [
+        EXIT_TEXT, "已中断回复"], [r["text"] for r in rows if r["role"] == "exit"]
+    # 对照：痕迹文件里没有区间记录、只认提示行——B 的两条早于 40，漏丢并回
+    rows2 = collect(tmp_path, lines=kept + traces, head_events=[second], upto=None)
+    assert len([r for r in rows2 if r["role"] == "exit"]) == 4
+
+
+def test_a_kept_turn_between_two_rolled_back_turns_keeps_its_own_traces(collect, tmp_path):
+    """回滚 B → 发 B'（保留）→ 发 C → 回滚 C：单一分界线判不出「[B 起始, B' 起始) 被回滚、
+    [B' 起始, C 起始) 保留、C 起之后被回滚」。按区间判：B 的丢、B' 自己的留、C 的丢。"""
+    third = _raw(3, "raw", 80, "⏪ 已回滚", drop_from_ms=at(60))
+    marks = [(at(20), at(30)), (at(60), at(70))]
+    lines = [user(10, "A 的问"), said(12, "A 的答", "m1"),
+             user(40, "B' 的问"), said(42, "B' 的答", "m2"),
+             exited(25, EXIT_TEXT),                 # B 的
+             exited(43, "已中断回复"),              # B' 自己被叫停
+             exited(65, EXIT_TEXT)]                 # C 的
+    rows = collect(tmp_path, lines=lines, head_events=[third], marks=marks, upto=None)
+    assert [r["text"] for r in rows if r["role"] == "exit"] == ["已中断回复"]
+
+
+def test_dropped_ranges_come_from_the_trace_file_and_the_latest_hint(monkeypatch):
+    """被丢弃区间的两处来源：痕迹文件里的历代记录，加上提示行带的当次起点（只带起点时
+    右端取到无穷——它之后的痕迹属于换代后的回合，本来就不进合成段）。早先只带 cut_ms 的
+    提示行也当起点用；都不带是空列表；读痕迹文件出错不挡住重建。"""
+    from src.harness import transcript as TX
+    s = types.SimpleNamespace(sid="s1")
+    monkeypatch.setattr(TX, "_rewind_marks", lambda sid: [(111, 222)])
+    assert RB._rewind_dropped(s, [_raw(3, "raw", 9, "⏪", drop_from_ms=500)]) == [
+        (111, 222), (500, RB._FOREVER)]
+    assert RB._rewind_dropped(s, [_raw(3, "raw", 9, "⏪", cut_ms=777)]) == [
+        (111, 222), (777, RB._FOREVER)]
+    assert RB._rewind_dropped(s, [_raw(3, "raw", 9, "⏪")]) == [(111, 222)]
+    monkeypatch.setattr(TX, "_rewind_marks", lambda sid: (_ for _ in ()).throw(OSError("读不出来")))
+    assert RB._rewind_dropped(s, [_raw(3, "raw", 9, "⏪", drop_from_ms=500)]) == [(500, RB._FOREVER)]
+
+
+def _sec_iso(sec):
+    """秒级时刻（痕迹文件里早先写入的形态：没有毫秒位）。"""
+    return iso(sec).split(".")[0] + "Z"
+
+
+def test_second_precision_traces_follow_the_boundary_second(collect, tmp_path):
+    """痕迹文件里早先写入的行是秒级时刻：同一秒里的先后它自己说不清，按那一秒的最后一毫秒
+    跟丢弃起点比。被丢弃的部分从 20.300 起（回合 B 的起始行）：
+    · 秒级痕迹写在 20 秒（20.999 ≥ 20.300）：当被回滚的，丢——留着会把保留段末回合错标成
+      「已停止」；
+    · 秒级痕迹写在 12 秒（12.999 < 20.300）：保留段末回合自己的，留；
+    · 带毫秒的精确比：早于起点的留、不晚于起点即丢（同刻的也丢）。"""
+    start = at(20) + 300
+    cut_env = _raw(3, "raw", 30, "⏪ 已回滚", drop_from_ms=start)
+    lines = [user(10, "问"), said(12, "答", "m1"),
+             {"role": "exit", "text": "保留段末回合的中断", "ts": _sec_iso(12)},
+             {"role": "exit", "text": "与起点同秒的被回滚痕迹", "ts": _sec_iso(20)},
+             {"role": "exit", "text": "起点之前", "ts": iso(19)},
+             {"role": "exit", "text": "起点之后", "ts": iso(21)}]
+    kept = [r["text"] for r in collect(tmp_path, lines=lines, head_events=[cut_env], upto=None)
+            if r["role"] == "exit"]
+    assert kept == ["保留段末回合的中断", "起点之前"], kept
+    # 对照：没有回滚提示行，四条痕迹都在
+    rows2 = collect(tmp_path, lines=lines, head_events=[], upto=None)
+    assert len([r for r in rows2 if r["role"] == "exit"]) == 4
+    # 判据本身：区间 [(丢弃起点, 回滚时刻)]，两端都算在内
+    f = RB._trace_is_dropped
+    rng = [(start, at(40))]
+    assert [f(at(12), _sec_iso(12), rng), f(at(20), _sec_iso(20), rng)] == [False, True]
+    assert [f(at(19), iso(19), rng), f(at(21), iso(21), rng)] == [False, True]
+    assert f(start, RB._ms_to_iso(start), rng) is True, "与丢弃起点同刻的也算被回滚的"
+    assert f(at(40), iso(40), rng) is True, "与回滚时刻同刻的也算被回滚的"
+    assert f(at(41), iso(41), rng) is False, "回滚之后留下的痕迹留着"
+    # 落在任一区间内就丢：两段不相交的区间，夹在中间的留着
+    two = [(at(20), at(22)), (at(60), at(70))]
+    assert [f(at(25), iso(25), two), f(at(65), iso(65), two)] == [False, True]
+    # 区间起点落在某一秒的最后一毫秒：那一秒开头的秒级痕迹也算被回滚的；起点在下一秒开头则留着
+    assert f(at(20), _sec_iso(20), [(at(20) + 999, at(40))]) is True
+    assert f(at(20), _sec_iso(20), [(at(21), at(40))]) is False, "起点在下一秒开头：上一秒的秒级痕迹留着"
 
 def test_has_substance_ignores_raw_rows_but_counts_one_with_the_rewind_hint(dummy_feed):
     """合成历史里有 raw 行（解析不了的 stdout / ⏪ 回滚提示）不算实质产出——投影缓存了它们，

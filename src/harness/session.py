@@ -1659,8 +1659,8 @@ class HarnessSession:
     def _bg_shells_sweep(self, now_ms):
         """后台命令表项的超时兜底。唯一正常出表点是结果通知命中 tid；通知缺
         tool-use-id（CLI 收割形态带不带无实证）时条目常驻——bg_busy 拿这张表当
-        闲置回收判据之后，泄漏从「胶囊计数不落」放大成「会话永不回收」（对抗审计
-        P2-1）。真跑超过一天的后台命令也不该再挡回收：一律摘除并照被停口径
+        闲置回收判据之后，泄漏从「胶囊计数不落」放大成「会话永不回收」。真跑超过
+        一天的后台命令也不该再挡回收：一律摘除并照被停口径
         发 bg_shell_done，让胶囊落表。"""
         for tid, info in list((getattr(self, "_bg_shells", None) or {}).items()):
             if now_ms - int(info.get("t0") or 0) > self._BG_SHELL_STALE_S * 1000:

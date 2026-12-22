@@ -714,6 +714,43 @@ def test_rewind_route_drops_the_live_reading(boot, client, monkeypatch):
     assert s.ctx_used_live == 0 and s.last_result is None
 
 
+def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client, monkeypatch, tmp_path):
+    """锚点 / 回合计数 / 时间戳三个回滚模式，路由发出的回滚提示行都带回滚的丢弃起点
+    drop_from_ms（被丢弃部分第一行的时刻）；同一区间同时记进痕迹文件（历代区间从那里来，
+    提示行只带当次）——重建拿它判痕迹归属，丢弃被回滚回合留下的。"""
+    import datetime as _dt
+    from src.harness import transcript as TX
+    monkeypatch.setattr(sm.HarnessSession, "kill_proc", lambda self, quiet=False: None)
+    marks = []
+    monkeypatch.setattr(TX, "_trace_append",
+                        lambda sid, kind, text, extra=None: marks.append((sid, kind, text, extra)))
+    s = _put(BIG, conn="Kimi")
+    root = str(tmp_path)
+    J = lambda o: json.dumps(o, ensure_ascii=False, separators=(",", ":"))   # noqa: E731
+    human = lambda t, ts: J({"type": "user", "timestamp": ts, "message": {"content": t}})   # noqa: E731
+    asst = lambda t, ts: J({"type": "assistant", "timestamp": ts,   # noqa: E731
+                            "message": {"content": [{"type": "text", "text": t}]}})
+    rows = [human("一", "2026-01-01T10:00:00Z"), asst("第一答", "2026-01-01T10:00:05Z"),
+            human("二", "2026-01-01T10:01:00Z"), asst("第二答", "2026-01-01T10:01:05Z"),
+            human("三", "2026-01-01T10:02:00Z"), asst("第三答", "2026-01-01T10:02:05Z")]
+    want = int(_dt.datetime.fromisoformat("2026-01-01T10:02:00+00:00").timestamp() * 1000)   # 「三」那一行
+    for i, body in enumerate(({"anchor": "第二答"}, {"turns": 1}, {"ts": "2026-01-01T10:01:10Z"})):
+        p = os.path.join(root, "cut%d.jsonl" % i)
+        io.open(p, "w", encoding="utf-8").write("\n".join(rows) + "\n")
+        s.session_id = "cut%d" % i
+        monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=p: p)
+        r = client.post("/api/harness/rewind", json=dict(body, sid=SID))
+        assert r.status_code == 200, (body, r.get_json())
+        raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
+        assert raw and raw[-1].get("drop_from_ms") == want, (body, raw)
+        assert "cut_ms" not in raw[-1], (body, raw[-1])
+        # 区间记进了痕迹文件：起点 = 被丢弃部分第一行的时刻，右端是回滚那一刻；三个模式各一条
+        rec = [m for m in marks if m[1] == "rewind"]
+        assert len(rec) == i + 1, marks
+        sid, _, _, extra = rec[-1]
+        assert sid == SID and extra["from"] == want and extra["until"] >= want, rec[-1]
+
+
 def test_switch_rejects_what_is_not_in_the_vendor(boot, client):
     _two_vendors(boot)
     s = _put("glm-5.3")

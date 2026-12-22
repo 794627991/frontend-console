@@ -114,20 +114,22 @@ _IMG_META_RE = re.compile(r"\[Image: [^\]]+\]")
 # 中断/退出痕迹持久化（数据目录/harness_trace.jsonl，警示卡日志同款机制）：
 # 事件账本是内存态、重启即空，exit 行必须落盘，重启后才回放得出「之前中断过」。
 # emit 侧（session.py）落盘，回放侧（transcript_for）读盘
-def _trace_append(sid, kind, text):
+def _trace_append(sid, kind, text, extra=None):
+    """往痕迹文件追加一条；extra 并进记录（回滚的区间记录用）。写不进去不抛：痕迹是回放的
+    辅证，不许它挡住叫停 / 回滚本身。"""
     try:
         from .. import app_state as _st
         from datetime import datetime, timezone
         _now = datetime.now(timezone.utc)
-        # 带毫秒的 ISO（与 CLI 转写 timestamp 同款）：回滚截断上界是毫秒，秒精度在同秒内
-        # 分不清「保留段末条内容之后」还是「之前」，被回滚回合的退出痕迹会漏丢
+        # 带毫秒的 ISO（与 CLI 转写 timestamp 同款）：回滚按被丢弃的时间区间判痕迹归属，
+        # 毫秒才分得出同一秒里谁在区间之前、谁在区间之内（见 v4rebuild._trace_is_dropped）
         _ts = _now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (_now.microsecond // 1000)
         p = os.path.join(_st.STATE_DIR, "harness_trace.jsonl")
+        rec = {"sid": sid, "kind": str(kind or ""), "ts": _ts, "text": str(text or "")[:200]}
+        if extra:
+            rec.update(extra)
         with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"sid": sid, "kind": str(kind or ""),
-                                "ts": _ts,
-                                "text": str(text or "")[:200]},
-                               ensure_ascii=False) + "\n")
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）
             with open(p, "r", encoding="utf-8") as f:
                 lns = f.readlines()
@@ -157,6 +159,38 @@ def _trace_read(sid):
                 if o.get("sid") == sid and o.get("kind") in ("interrupted", "exit"):
                     out.append({"kind": o["kind"], "text": o.get("text") or "",
                                 "ts": o.get("ts") or ""})
+    except Exception:
+        pass
+    return out
+
+
+def _rewind_mark(sid, drop_from_ms, until_ms):
+    """回滚时记下这次被丢弃的时间区间（毫秒）：重建据此判痕迹归属——时刻落在任一被丢弃
+    区间内的中断 / 退出痕迹与警示卡属于被回滚掉的回合。记在痕迹文件里、跟着痕迹走：
+    每次回滚都换代另开日志，提示行只能带当次的起点，历代区间要从这里来。"""
+    _trace_append(sid, "rewind", "", extra={"from": int(drop_from_ms or 0),
+                                            "until": int(until_ms or 0)})
+
+
+def _rewind_marks(sid):
+    """该会话历次回滚记下的被丢弃区间 [(起点毫秒, 回滚时刻毫秒)]；读不出或不成区间的跳过。"""
+    out = []
+    try:
+        from .. import app_state as _st
+        p = os.path.join(_st.STATE_DIR, "harness_trace.jsonl")
+        with open(p, "r", encoding="utf-8") as f:
+            for ln in f:
+                if '"rewind"' not in ln:
+                    continue
+                try:
+                    o = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(o, dict) or o.get("sid") != sid or o.get("kind") != "rewind":
+                    continue
+                a, b = int(o.get("from") or 0), int(o.get("until") or 0)
+                if a and b >= a:
+                    out.append((a, b))
     except Exception:
         pass
     return out

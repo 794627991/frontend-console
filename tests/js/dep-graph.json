@@ -2924,10 +2924,10 @@
   },
   "js/harness/flow/model.js": {
    "exports": [
+    "bgNoteTitle",
     "buildUnits",
     "isContinued",
     "newMemo",
-    "noteSummary",
     "srcText",
     "turnState"
    ],
