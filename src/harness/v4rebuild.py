@@ -59,9 +59,9 @@ def _ms(v):
 
 
 def _row_ms(l):
-    """历史行的时刻：团队卡与 hand-back 注入行带着收集时算好的毫秒数，其余行取
-    转写上的时间戳。"""
-    if l.get("role") in ("team_card", "handback"):
+    """历史行的时刻：团队卡、hand-back 注入行与 raw 提示行带着收集时算好的毫秒数，
+    其余行取转写上的时间戳。"""
+    if l.get("role") in ("team_card", "handback", "raw"):
         return int(l.get("at") or 0)
     return _ms(l.get("ts"))
 
@@ -103,7 +103,12 @@ def journal_plan(s):
     if why:
         log.warning("会话的持久日志不可信（%s），这次重建历史全走转写合成 sid=%s", why, s.sid)
         return [], 0, False
-    if scan.get("complete"):
+    if scan.get("complete") and not scan.get("rewound"):
+        # 换代新开的日志（rewound，/rewind 截断转写后另开的）只覆盖换代之后：它之前
+        # 的历史——截断后保留的前段——在转写里，要从转写合成（见 synthesize_history）。
+        # 当「全程」整份重放的话，回滚之后投影只剩换代后那几条事件，历史全部从
+        # 界面上消失（切会话、重开重建也走同一条路，一样取不回）。rewound 落到
+        # 下面：有换代后的 turn_started 就从它起重放、之前合成；没有就整段合成。
         return events, 0, True
     for i, e in enumerate(events):
         if e.get("type") == "turn_started":
@@ -280,6 +285,20 @@ def _ms_to_iso(ms):
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (ms % 1000)
 
 
+def _head_raw_rows(head_events):
+    """日志开头不重放那一段里的 raw 提示行（/rewind 换代的 ⏪ 行、CLI stderr 良性提示）：
+    它们不属于任何回合，重放段不收、合成段也不产——不在这里收进来，回滚之后这条提示
+    就在重建里丢了。"""
+    out = []
+    for env in head_events:
+        if env.get("type") != "raw":
+            continue
+        text = env.get("text") or ""
+        if text:
+            out.append({"role": "raw", "text": text, "at": int(env.get("ts") or 0)})
+    return out
+
+
 def _history_rows(s, upto, head_events):
     """合成要用的全部历史行，按时刻升序（同一时刻保持原有先后）。只取时刻早于
     upto 的行；upto 为 None 表示不截断。读不出时刻的行按邻居估（_guessed_ms），
@@ -314,6 +333,8 @@ def _history_rows(s, upto, head_events):
             prev = ms
         rows.append((ms, 0, l))
     for r in _team_card_rows(s, head_events):
+        rows.append((r["at"], 1, r))
+    for r in _head_raw_rows(head_events):
         rows.append((r["at"], 1, r))
     for at, text in _handback_rows(s):
         rows.append((at, 2, {"role": "handback", "text": text, "at": at}))
@@ -488,6 +509,8 @@ class _Synth(object):
         elif role == "team_card":
             self._emit(l["kind"], ts, turn="", seq=l.get("seq") or 0,
                        text=l["text"], **l["fields"])
+        elif role == "raw":
+            self._emit("raw", ts, turn="", text=l.get("text") or "")
         elif role == "handback":
             self._handback(l, ts)
 

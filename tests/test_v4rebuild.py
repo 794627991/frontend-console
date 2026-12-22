@@ -595,9 +595,17 @@ def test_the_words_that_open_a_renewed_turn_and_mark_an_interrupt_come_from_one_
         assert hits == ["src/harness/transcript.py"], (word, hits)
 
 
-def test_a_rewound_generation_is_replayed_whole():
-    """回退换代另开的文件从中途起算，但换代之后的全在——换代之前的历史不要了。"""
-    events = [logged(6, "turn_started"), logged(7, "user_echo")]
-    scan = {"exists": True, "complete": True, "rewound": True, "head_seq": 5,
-            "last_seq": 7}
-    assert plan(_Log(events, scan=scan)) == (events, 0, True)
+def test_a_rewound_generation_is_not_the_whole_history():
+    """回退换代另开的文件（rewound）只覆盖换代之后——之前的历史（/rewind 截断转写后保留的前段）
+    要从转写合成，不能当「全程」整份重放：那样回滚之后投影只剩换代后那几条事件，历史全从界面
+    上消失（切会话、重开重建同一条路，一样取不回）。"""
+    scan = {"exists": True, "complete": True, "rewound": True, "head_seq": 5}
+    # 换代之后开了新回合：从那个 turn_started 起重放，之前（含换代后的回滚提示行）交给合成
+    events = [logged(5, "raw"), logged(6, "turn_started"), logged(7, "user_echo")]
+    assert plan(_Log(events, scan=dict(scan, last_seq=7))) == (events, 1, False)
+    # 换代之后还没开新回合（只有回滚提示行）：整段历史走转写合成
+    only_raw = [logged(5, "raw")]
+    assert plan(_Log(only_raw, scan=dict(scan, last_seq=5))) == (only_raw, 1, False)
+    # 对照：日志从头覆盖全程（非 rewound）才整份重放
+    full = [logged(1, "turn_started"), logged(2, "user_echo")]
+    assert plan(_Log(full)) == (full, 0, True)

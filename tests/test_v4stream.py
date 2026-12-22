@@ -342,6 +342,95 @@ def _diff_fields(a, b):
     return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
 
 
+def test_a_rewound_generation_rebuilds_the_kept_history_from_the_transcript(box, monkeypatch):
+    """回滚换代（bump_epoch 另开 rewound 日志，里面只有换代后的提示行）：重建时截断后保留的前段
+    历史要从转写合成回来——不能当「全程」只重放日志，那样历史全从界面上消失（用户实锤）。"""
+    from src.harness import transcript as TX
+    from src.harness.team import store as ST
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [
+        {"role": "user", "ts": "2026-12-22T10:00:00.000Z", "text": "第一问"},
+        {"role": "assistant", "ts": "2026-12-22T10:00:10.000Z", "text": "第一答", "model": "m1"},
+    ])
+    monkeypatch.setattr(TX, "_dln_inject", lambda lines: None)
+    monkeypatch.setattr(ST, "board_dir", lambda: os.path.join(box.root, "team"))
+    _assert_writes_stay_in(box)
+    log = SessionEventLog("st-rw")
+    log.emit({"kind": "turn_started", "origin": "userInput"}, turn="t1")
+    log.emit({"kind": "user_echo", "text": "旧回合"}, turn="t1")
+    log.bump_epoch()
+    log.emit({"kind": "raw", "text": "⏪ 已回滚到指定消息——发送消息即续上回退后的上下文"})
+    log.store.journal.close()
+    # 重启后的形态：新账本续号续代，从盘上的换代日志读——它只有换代之后那一条
+    reborn = SessionEventLog("st-rw")
+    reborn.restore(log.epoch, log.last_seq, log.wseq_hwm)
+    sess = types.SimpleNamespace(sid="st-rw", session_id=None, _turn_id="", busy=False,
+                                 queue_list=lambda self: [], log=reborn)
+    events, head, full = RB.journal_plan(sess)
+    assert full is False and head == len(events), (events, head, full)
+    # 重建（realign / 切会话 / 重开都走这一路）：保留的历史合成回来了，rows 不是空的
+    cold = F.V4Feed(epoch=reborn.epoch, wseq_base=reborn.wseq_hwm)
+    cold.log_store = reborn
+    assert RB.rebuild_main(cold, sess), "重建没有产出（历史全消失的现场）"
+    kinds = [r["kind"] for r in cold.snap["rows"]]
+    assert "user_input" in kinds and "assistant_text" in kinds, kinds
+    texts = [r.get("text") for r in cold.snap["rows"] if r["kind"] == "assistant_text"]
+    assert texts == ["第一答"], texts
+    marks = [r.get("text") or "" for r in cold.snap["rows"] if r["kind"] == "marker"]
+    assert any("⏪" in t for t in marks), marks          # 换代的 ⏪ 提示行也收回来了
+
+
+def test_a_rewound_generation_with_a_new_turn_keeps_both_sides(box, monkeypatch):
+    """回滚之后又开了新回合：转写合成出截断保留的前段，换代日志从新回合的 turn_started 起
+    重放；换代后的 ⏪ 提示行落在重放段之前那段里，也要在——三样都在、顺序对、不重不漏。"""
+    import datetime
+    from src.harness import transcript as TX
+    from src.harness.team import store as ST
+    now = int(time.time() * 1000)
+
+    def iso(ms):
+        return datetime.datetime.fromtimestamp(
+            ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + (
+            "%03dZ" % (ms % 1000))
+
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [
+        {"role": "user", "ts": iso(now - 60_000), "text": "早先的问题"},
+        {"role": "assistant", "ts": iso(now - 50_000), "text": "早先的回答", "model": "m1"},
+    ])
+    monkeypatch.setattr(TX, "_dln_inject", lambda lines: None)
+    monkeypatch.setattr(ST, "board_dir", lambda: os.path.join(box.root, "team"))
+    _assert_writes_stay_in(box)
+    log = SessionEventLog("st-rw2")
+    log.emit({"kind": "turn_started", "origin": "userInput"}, turn="t1")
+    log.emit({"kind": "user_echo", "text": "早先的问题"}, turn="t1")
+    log.bump_epoch()
+    # 提示行的时刻明确早于新回合：分界 upto 取 turn_started 的时刻，同一毫秒里提示行会被
+    # x[0] < upto 截掉——测试不靠时钟碰运气
+    log.emit({"kind": "raw", "text": "⏪ 已回滚到指定消息——发送消息即续上回退后的上下文",
+              "ts": int(time.time() * 1000) - 1000})
+    log.emit({"kind": "turn_started", "origin": "userInput"}, turn="t2")
+    log.emit({"kind": "user_echo", "text": "回滚后的新问题"}, turn="t2")
+    log.store.journal.close()
+    reborn = SessionEventLog("st-rw2")
+    reborn.restore(log.epoch, log.last_seq, log.wseq_hwm)
+    sess = types.SimpleNamespace(sid="st-rw2", session_id=None, _turn_id="", busy=False,
+                                 queue_list=lambda self: [], log=reborn)
+    events, head, full = RB.journal_plan(sess)
+    assert (head, full) == (1, False), (head, full)   # 跳过 ⏪ 行（下标 0），从新回合的 turn_started 起
+    cold = F.V4Feed(epoch=reborn.epoch, wseq_base=reborn.wseq_hwm)
+    cold.log_store = reborn
+    assert RB.rebuild_main(cold, sess)
+    rows = cold.snap["rows"]
+    texts = [r.get("text") or "" for r in rows]
+    assert "早先的问题" in texts and "早先的回答" in texts, texts
+    assert "回滚后的新问题" in texts, texts
+    marks = [i for i, r in enumerate(rows)
+             if r["kind"] == "marker" and "⏪" in (r.get("text") or "")]
+    assert len(marks) == 1, texts
+    # 顺序：合成历史 → ⏪ 行 → 新回合的用户气泡；合成与重放之间不重不漏
+    assert texts.index("早先的回答") < marks[0] < texts.index("回滚后的新问题"), texts
+    assert texts.count("早先的问题") == 1, texts
+
+
 def test_rebuild_from_the_journal_equals_what_was_seen_live(box):
     emit, feed, log = _live(box, "st-live")
     _one_turn(emit, feed)
