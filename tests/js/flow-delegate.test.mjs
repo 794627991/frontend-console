@@ -589,6 +589,9 @@ test('右键回复引用：右键用户气泡或 AI 正文行给得出「引用�
   for (const sel of ['[data-fl-tool]', '[data-fl-think]', '.fl-todoitem', '.fl-arow'])
     assert.equal(of(box.querySelector(sel)), null, '右键 ' + sel + ' 不给引用');
   assert.equal(of(box), null, '右键空白不给');
+  // 旧画法的用户气泡（.h-msg.user）已无产出点：给它一条，右键也给不出引用（选择器只剩 .fl-user）
+  const oldUser = parse('<div class="h-msg user" data-rtext="旧画法的用户气泡"></div>').firstChild;
+  assert.equal(of(oldUser), null, '旧画法 .h-msg.user 不再是用户气泡的宿主');
   // 对照：认宿主的两行不再理会话流的类名——右键哪一行都给不出引用
   const lost = rig({ MSG_USER: '.h-msg.user', MSG_ASST: '.h-msg.asst' });
   assert.deepEqual([lost(user), lost(mdOf[0])], [null, null], '变异体：右键用户气泡、AI 正文都没反应');

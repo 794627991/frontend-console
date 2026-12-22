@@ -779,6 +779,15 @@ function bindSubResize(el, deps) {
     _subOpen(tid, type, desc, !_alive, silent);
     const sc = _sub.tabs[tid] && _sub.tabs[tid].sc;
     if (!sc) return;
+    if (sc.dataset.collabNote === '1') {
+      // 占位窗格升级成实况 / 回放流：占位时手画的身份行、说明与旧结论不随会话流一起留着，
+      // 不清掉就上下堆叠（说明还写着「过程不可回看」）
+      for (const sel of ['.hg-sub-headline', '.hg-sub-replay-note', '.hg-sub-concl']) {
+        const n = sc.querySelector(sel);
+        if (n) n.remove();
+      }
+      delete sc.dataset.collabNote;
+    }
     // 窗格里是会话流（与主窗同一套）：数据=子投影（快照铺底+增量续流），这里只把窗格容器交给它。空快照时它自己写
     // 「这个子代理还没有内容」并重对齐——打开必有内容
     V4Main.subOpen(sc, agentId, { tid: tid, type: type, desc: desc });

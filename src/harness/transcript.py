@@ -4,6 +4,7 @@
 import json
 import os
 import re
+import threading
 import time
 import logging
 log = logging.getLogger(__name__)
@@ -114,27 +115,41 @@ _IMG_META_RE = re.compile(r"\[Image: [^\]]+\]")
 # 中断/退出痕迹持久化（数据目录/harness_trace.jsonl，警示卡日志同款机制）：
 # 事件账本是内存态、重启即空，exit 行必须落盘，重启后才回放得出「之前中断过」。
 # emit 侧（session.py）落盘，回放侧（transcript_for）读盘
+_TRACE_LOCK = threading.Lock()   # 进程内写者互斥：append 与截半整段串行，两线程同时触发不会双截半（跨进程不设防）
+
+
 def _trace_append(sid, kind, text, extra=None):
     """往痕迹文件追加一条；extra 并进记录（回滚的区间记录用）。写不进去不抛：痕迹是回放的
-    辅证，不许它挡住叫停 / 回滚本身。"""
+    辅证，不许它挡住叫停 / 回滚本身。写者互斥在进程内（_TRACE_LOCK）；跨进程不设防。"""
     try:
-        from .. import app_state as _st
-        from datetime import datetime, timezone
-        _now = datetime.now(timezone.utc)
-        # 带毫秒的 ISO（与 CLI 转写 timestamp 同款）：回滚按被丢弃的时间区间判痕迹归属，
-        # 毫秒才分得出同一秒里谁在区间之前、谁在区间之内（见 v4rebuild._trace_is_dropped）
-        _ts = _now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (_now.microsecond // 1000)
-        p = os.path.join(_st.STATE_DIR, "harness_trace.jsonl")
-        rec = {"sid": sid, "kind": str(kind or ""), "ts": _ts, "text": str(text or "")[:200]}
-        if extra:
-            rec.update(extra)
-        with open(p, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）
-            with open(p, "r", encoding="utf-8") as f:
-                lns = f.readlines()
-            with open(p, "w", encoding="utf-8") as f:
-                f.writelines(lns[len(lns) // 2:])
+        with _TRACE_LOCK:
+            from .. import app_state as _st
+            from datetime import datetime, timezone
+            _now = datetime.now(timezone.utc)
+            # 带毫秒的 ISO（与 CLI 转写 timestamp 同款）：回滚按被丢弃的时间区间判痕迹归属，
+            # 毫秒才分得出同一秒里谁在区间之前、谁在区间之内（见 v4rebuild._trace_is_dropped）
+            _ts = _now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (_now.microsecond // 1000)
+            p = os.path.join(_st.STATE_DIR, "harness_trace.jsonl")
+            rec = {"sid": sid, "kind": str(kind or ""), "ts": _ts, "text": str(text or "")[:200]}
+            if extra:
+                rec.update(extra)
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）
+                # 写临时再原子替换：读线程（重建读区间 / 痕迹）不会撞上「先截断再写回」的半份文件
+                with open(p, "r", encoding="utf-8") as f:
+                    lns = f.readlines()
+                tmp = "%s.tmp.%d.%d" % (p, os.getpid(), threading.get_ident())
+                try:
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        f.writelines(lns[len(lns) // 2:])
+                    _st.replace_retry(tmp, p, budget=_st.REPLACE_WAIT)
+                finally:
+                    try:
+                        if os.path.exists(tmp):
+                            os.remove(tmp)
+                    except OSError:
+                        pass
     except Exception:
         pass
 
@@ -168,7 +183,10 @@ def _rewind_mark(sid, drop_from_ms, until_ms):
     """回滚时记下这次被丢弃的时间区间（毫秒）：重建据此判痕迹归属——时刻落在任一被丢弃
     区间内的中断 / 退出痕迹与警示卡属于被回滚掉的回合。记在痕迹文件里、跟着痕迹走：
     每次回滚都换代另开日志，提示行只能带当次的起点，历代区间要从这里来。"""
-    _trace_append(sid, "rewind", "", extra={"from": int(drop_from_ms or 0),
+    from_ms = int(drop_from_ms or 0)
+    if not from_ms:
+        return          # 没有起点不成区间：写侧也不留无效记录（读侧同样跳过旧的 from=0）
+    _trace_append(sid, "rewind", "", extra={"from": from_ms,
                                             "until": int(until_ms or 0)})
 
 
@@ -188,7 +206,11 @@ def _rewind_marks(sid):
                     continue
                 if not isinstance(o, dict) or o.get("sid") != sid or o.get("kind") != "rewind":
                     continue
-                a, b = int(o.get("from") or 0), int(o.get("until") or 0)
+                a, b = o.get("from"), o.get("until")
+                # 类型不对（字符串 / 布尔 / 浮点 / null）的当不成区间跳过：不许一条脏记录
+                # 炸掉函数级 except、把它之后的历代区间一起丢
+                if type(a) is not int or type(b) is not int:
+                    continue
                 if a and b >= a:
                     out.append((a, b))
     except Exception:

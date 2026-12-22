@@ -48,10 +48,10 @@ let _hgDiag;
 let _hgOpenModelPop;
 let harnessAddFilesByPath;
 
-// 消息的宿主与正文容器（右键引用 _hgQuoteOf 按它认行）：旧画法（.h-msg / .h-bubble）和新画法（.fl-*）的类名都列上，
-// 新旧两套画法同屏只会有一套的 DOM，另一套的选择器落空。
+// 消息的宿主与正文容器（右键引用 _hgQuoteOf 按它认行）：用户气泡只有新画法 .fl-user；回复还留着旧画法
+// .h-msg.asst（协作占位的旧结论），两种类名都列上。
 // 新画法的回复宿主上还挂着操作栏（复制、回滚、模型名、时刻），正文只能取正文那一块。
-const _MSG_USER = '.h-msg.user, .fl-user';
+const _MSG_USER = '.fl-user';
 const _MSG_ASST = '.h-msg.asst, .fl-text';
 const _asstBody = (m) => (m && m.querySelector('.h-bubble, .fl-md')) || m;
 // 会话页的周期请求：要做的事散在各模块里，这里把真身交给 hgpoll.js 去排；

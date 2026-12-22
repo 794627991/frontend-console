@@ -250,6 +250,24 @@ def test_bg_shells_stale_entry_swept_and_reported(boot, monkeypatch):
     assert s.bg_busy() is True, "新条目仍在，照样挡回收"
 
 
+def test_bg_shells_sweep_skips_entries_already_removed_by_the_result_notice(boot, monkeypatch):
+    """sweep 快照之后、摘除之前条目已被结果通知正常摘掉：pop 落空时不再补发一条
+    「超过一天没等到结果通知」的 bg_shell_done（否则前端收到两条完成事件）。"""
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp))
+    now_ms = 10 ** 13
+    old = {"t0": now_ms - 25 * 3600 * 1000, "desc": "老任务", "cmd": "ls"}
+
+    class Stale(dict):
+        def pop(self, k=None, default=None):
+            return default          # 模拟另一线程已先把它摘掉
+
+    s._bg_shells = Stale({"old": old})
+    done = []
+    monkeypatch.setattr(s, "emit", lambda o: done.append(o))
+    s._bg_shells_sweep(now_ms)
+    assert done == [], "已正常通知摘除的条目不再补发被摘除事件"
+
+
 def test_idle_reap_spares_sessions_with_background_tasks():
     """闲置回收不杀有后台任务在飞的会话（用户实锤「长后台任务跑不完就被回收杀掉」）：
     busy 只反映主对话，后台命令是 fire-and-forget 不锁 busy——主对话安静超过阈值时
@@ -749,6 +767,22 @@ def test_rewind_route_carries_the_drop_boundary_in_all_three_modes(boot, client,
         assert len(rec) == i + 1, marks
         sid, _, _, extra = rec[-1]
         assert sid == SID and extra["from"] == want and extra["until"] >= want, rec[-1]
+    # 回落：被丢弃部分一行时刻都读不出（保留段有时刻→回落值是保留段末条内容行时刻）；
+    # 回落值只挂当次提示行、不记进痕迹文件——它早于保留段末回合自己的痕迹，记盘后每次重建都会误丢
+    fb = os.path.join(root, "cut_fallback.jsonl")
+    io.open(fb, "w", encoding="utf-8").write("\n".join([
+        human("一", "2026-01-01T10:00:00Z"), asst("第一答", "2026-01-01T10:00:05Z"),
+        J({"type": "user", "message": {"content": "二"}}),
+        J({"type": "assistant", "message": {"content": [{"type": "text", "text": "第二答"}]}}),
+    ]) + "\n")
+    s.session_id = "cut_fallback"
+    monkeypatch.setattr(rt, "_jsonl_path_for", lambda sid, p=fb: p)
+    r = client.post("/api/harness/rewind", json={"anchor": "第一答", "sid": SID})
+    assert r.status_code == 200, r.get_json()
+    raw = [e for e in s.log.store.snapshot() if e.get("type") == "raw"]
+    fallback = int(_dt.datetime.fromisoformat("2026-01-01T10:00:05+00:00").timestamp() * 1000)
+    assert raw[-1].get("drop_from_ms") == fallback, raw[-1]
+    assert len([m for m in marks if m[1] == "rewind"]) == 3, "回落值不进痕迹文件（只挂当次提示行）"
 
 
 def test_switch_rejects_what_is_not_in_the_vendor(boot, client):

@@ -624,6 +624,9 @@ NODE_TEST_FILES = [
     # 并 2 秒后再问，不照着 503 的应答显示「未运行」；请求失败标「状态未知」、正常回答显示未运行；
     # 带变异对照
     "tests/js/proxy-badge.test.mjs",
+    # 代理面板统计卡的失败数口径（net/proxy-panel.js 的 _renderStats）：护栏拒掉的请求
+    # （total_body_refused）不是放弃、不计入失败；带变异对照
+    "tests/js/proxy-panel.test.mjs",
     # 自绘滚动条的拇指拖动（core/scroll-thumb.js，底下是 dragable）：位移按轨道可拖范围换算成
     # 视图滚动量、范围为 0 不动、视图没了不发起、拖完解绑、宿主销毁即解绑、横竖两个方向；
     # 另钉会话页侧栏与终端滚动条接的是它。每条规矩带变异对照

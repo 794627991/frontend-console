@@ -199,7 +199,8 @@ def test_anchor_b_semantics_keeps_clicked_turn():
 
 
 def test_anchor_ts_picks_nearest_same_prefix():
-    """同前缀重复回复：带 ts（ISO 或毫秒）就近取那一条，不带时取最靠后的。"""
+    """同前缀重复回复：带 ts（ISO 或毫秒）就近取那一条，不带时取最靠后的；
+    同刻（与两条 timestamp 的差值相等）取最靠前的。"""
     rows = [
         _human("一", "2026-01-01T10:00:00"),
         _asst("同样的开头后面不同甲", "2026-01-01T10:00:05"),
@@ -224,6 +225,14 @@ def test_anchor_ts_picks_nearest_same_prefix():
         assert _kept_texts(p) == ["U:一", "同样的开头后面不同甲", "U:二", "第二答", "U:三", "同样的开头后面不同乙"], _kept_texts(p)
         # 不改盘的自检：带着一个对不上任何行的 ts 时不存在锚点照样报
         _assert_rejected(*R._rewind_jsonl_anchor("SID", "没有这条回复", 1))
+    finally:
+        cleanup()
+    # 同刻（与两条 timestamp 的差值相等）：取最靠前那条——点靠前那条不会错锚到后面
+    p, cleanup = _mk(rows)
+    try:
+        ok, msg = R._rewind_jsonl_anchor("SID", "同样的开头", "2026-01-01T10:01:05")
+        assert ok, msg
+        assert _kept_texts(p) == ["U:一", "同样的开头后面不同甲"], _kept_texts(p)
     finally:
         cleanup()
 
@@ -288,10 +297,11 @@ def test_all_three_modes_report_where_the_dropped_part_begins():
     旧格式（带 result 行）取 result 之后第一行的时刻，result 行本身属于保留段。"""
     p, cleanup = _mk(NEW_FMT)
     try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, cut)
+        cut, real = [], []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut, drop_real_out=real)
         assert ok, msg
         assert cut == [_iso_ms_of("2026-01-01T10:02:00")], cut          # 第三问
+        assert real == [True], "取自被丢弃部分第一行（不是回落）"
         assert _kept_texts(p)[-1] == "第二答收尾"
     finally:
         cleanup()
@@ -340,30 +350,33 @@ def test_drop_boundary_falls_back_when_the_dropped_part_has_no_timestamp():
     no_ts = [_human("第二问", ""), _asst("第二答", ""), _result("")]
     p, cleanup = _mk(OLD_FMT[:3] + no_ts)
     try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
+        cut, real = [], []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut, drop_real_out=real)
         assert ok, msg
         assert cut == [_iso_ms_of("2026-01-01T10:00:05")], cut          # 第一答
+        assert real == [False], "回落值不是取自被丢弃部分的行"
     finally:
         cleanup()
     # 被丢弃部分的第一行读不出、第二行读得出：取读得出的那一行
     p, cleanup = _mk(OLD_FMT[:3] + [_human("第二问", ""), _asst("第二答", "2026-01-01T10:01:05"),
                                     _result("2026-01-01T10:01:20")])
     try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
+        cut, real = [], []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut, drop_real_out=real)
         assert ok, msg
         assert cut == [_iso_ms_of("2026-01-01T10:01:05")], cut          # 第二答
+        assert real == [True], "第二行读得出时刻，算取自被丢弃部分的行"
     finally:
         cleanup()
     # 保留段也一行时刻都没有：回落到 0——重建那边没有区间可判，等于这次回滚不拦痕迹
     p, cleanup = _mk([_human("第一问", ""), _asst("第一答", ""), _result(""),
                       _human("第二问", ""), _asst("第二答", ""), _result("")])
     try:
-        cut = []
-        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut)
+        cut, real = [], []
+        ok, msg = R._rewind_jsonl("SID", 1, drop_out=cut, drop_real_out=real)
         assert ok, msg
         assert cut == [0], cut
+        assert real == [False], cut
     finally:
         cleanup()
 

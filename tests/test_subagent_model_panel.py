@@ -442,15 +442,80 @@ def test_agent_model_fix_keeps_frontmatter_valid_for_edge_shapes(panel, client):
     (agents / "crlf.md").write_bytes(b"---\r\nname: crlf\r\nmodel: glm-2-old\r\ndescription: d\r\n---\r\nbody\r\n")
     # 3) BOM（_parse_agent_def 用 utf-8-sig 读得出来）
     (agents / "bom.md").write_bytes(("\ufeff---\nname: bom\nmodel: glm-2-old\ndescription: d\n---\n正文\n").encode("utf-8"))
-    for typ in ("last", "crlf", "bom"):
+    # 4) BOM + CRLF 组合
+    (agents / "bomcrlf.md").write_bytes(b"\xef\xbb\xbf---\r\nname: bomcrlf\r\nmodel: glm-2-old\r\ndescription: d\r\n---\r\nbody\r\n")
+    for typ in ("last", "crlf", "bom", "bomcrlf"):
         r = client.post("/api/harness/agent_model_fix", json={"type": typ})
         assert r.status_code == 200 and r.get_json()["ok"], (typ, r.get_json())
     assert (agents / "last.md").read_text(encoding="utf-8") == "---\nname: last\nmodel: inherit\n---\n正文\n"
     assert (agents / "crlf.md").read_bytes() == b"---\r\nname: crlf\r\nmodel: inherit\r\ndescription: d\r\n---\r\nbody\r\n"
     assert (agents / "bom.md").read_text(encoding="utf-8-sig") == "---\nname: bom\nmodel: inherit\ndescription: d\n---\n正文\n"
+    assert (agents / "bom.md").read_bytes().startswith(b"\xef\xbb\xbf"), "原文件带 BOM：写回保留 BOM"
+    assert (agents / "bomcrlf.md").read_bytes() == (
+        b"\xef\xbb\xbf---\r\nname: bomcrlf\r\nmodel: inherit\r\ndescription: d\r\n---\r\nbody\r\n"), "BOM 与 CRLF 同时保留"
     assert client.get("/api/harness/agent_models").get_json()["invalid"] == {}
     # 4) 未知会话：不拿默认方案的表来判，拒绝且不改
     (agents / "u.md").write_text("---\nname: u\nmodel: glm-2-old\n---\n正文\n", encoding="utf-8")
     r = client.post("/api/harness/agent_model_fix", json={"type": "u", "sid": "不存在的会话"})
     assert r.status_code == 404 and "找不到" in r.get_json()["err"], r.get_json()
     assert "glm-2-old" in (agents / "u.md").read_text(encoding="utf-8"), "被拒的一个字都没改"
+
+
+def test_agent_model_fix_takes_the_last_model_line_when_frontmatter_has_several(panel, client):
+    """frontmatter 有多行 model（YAML 重复键通行语义：后值覆盖前值）：显示判定与改写都认最后一行。"""
+    _two_vendors(panel)
+    _archived("Kimi")
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    body = "---\nname: multi\nmodel: glm-5.3\nmodel: glm-2-old\n---\n正文\n"
+    (agents / "multi.md").write_text(body, encoding="utf-8")
+    before = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert before["invalid"] == {"multi": "glm-2-old"}, before
+    r = client.post("/api/harness/agent_model_fix", json={"type": "multi", "sid": SID})
+    assert r.status_code == 200 and r.get_json()["ok"], r.get_json()
+    fixed = (agents / "multi.md").read_text(encoding="utf-8")
+    assert fixed == "---\nname: multi\nmodel: glm-5.3\nmodel: inherit\n---\n正文\n", repr(fixed)
+    after = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert after["invalid"] == {} and after["agents"]["multi"] == "inherit", after
+
+
+def test_agent_model_fix_preserves_bom_and_prunes_old_backups(panel, client):
+    """写回保留原文件的 BOM；同一份定义自动留的写前备份只留最近 5 份（旧 .bak 清掉，手工名不碰）。"""
+    _two_vendors(panel)
+    _archived("Kimi")
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    bom_body = "\ufeff---\nname: bom2\nmodel: glm-2-old\ndescription: d\n---\n正文\n"
+    (agents / "bom2.md").write_bytes(bom_body.encode("utf-8"))
+    for i in range(7):
+        (agents / ("bom2.md.bak-20200101-00000%d" % i)).write_text("old-%d" % i, encoding="utf-8")
+    (agents / "bom2.md.bak-manual").write_text("手工命名的备份", encoding="utf-8")
+    r = client.post("/api/harness/agent_model_fix", json={"type": "bom2", "sid": SID})
+    assert r.status_code == 200 and r.get_json()["ok"], r.get_json()
+    raw = (agents / "bom2.md").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "原文件带 BOM：写回仍带 BOM"
+    assert raw.decode("utf-8-sig") == "---\nname: bom2\nmodel: inherit\ndescription: d\n---\n正文\n"
+    baks = sorted(p.name for p in agents.glob("bom2.md.bak-*"))
+    auto = [n for n in baks if n != "bom2.md.bak-manual"]
+    assert len(auto) == 5, baks       # 7 份旧 + 新 1 = 8 → 留最近 5 份
+    assert "bom2.md.bak-manual" in baks, "手工命名的文件不碰"
+    assert "bom2.md.bak-20200101-000000" not in baks and "bom2.md.bak-20200101-000002" not in baks, baks
+    assert not list(agents.glob("*.tmp*")), "临时文件不残留"
+
+
+def test_agent_bak_path_adds_a_suffix_on_collision(tmp_path, monkeypatch):
+    """备份路径带微秒时间戳；撞上同名文件时换递增后缀（同秒并发不互相覆盖）。"""
+    p = str(tmp_path / "x.md")
+
+    class FakeTime:
+        time = staticmethod(lambda: 1735689600.25)
+        strftime = staticmethod(rt.time.strftime)
+        localtime = staticmethod(rt.time.localtime)
+
+    monkeypatch.setattr(rt, "time", FakeTime)
+    a = rt._agent_bak_path(p)
+    stamp = FakeTime.strftime("%Y%m%d-%H%M%S", FakeTime.localtime(1735689600.25)) + "-250000"
+    assert a == p + ".bak-" + stamp, a
+    open(a, "w", encoding="utf-8").write("old")
+    b = rt._agent_bak_path(p)
+    assert b == a + "-1", b

@@ -166,13 +166,13 @@ function buildProxyTab() {
     if (!snap) { statsEl.innerHTML = '<div class="px-hint" style="grid-column:1/-1;padding:10px 0;">代理未运行，无统计数据</div>'; return; }
     const total = snap.total_requests || 0;
     const succ = snap.total_success || 0;
-    const rate = total ? (succ * 100 / total).toFixed(1) : '100.0';
-    const fails = (snap.total_giveups || 0) + (snap.total_client_gone || 0) + (snap.total_body_refused || 0);
+    const rate = total ? ((total - (snap.total_body_refused || 0)) > 0 ? (succ * 100 / (total - (snap.total_body_refused || 0))).toFixed(1) : '—') : '100.0';   // 分母剔除护栏拒量；全拒没有有效请求
+    const fails = (snap.total_giveups || 0) + (snap.total_client_gone || 0);   // 护栏拒掉的不是放弃（没消耗额度，会压缩重试），不计入
     const up = snap.uptime_seconds || 0;
     const upTxt = up >= 3600 ? `${(up/3600).toFixed(1)}h` : up >= 60 ? `${(up/60).toFixed(0)}m` : `${Math.floor(up)}s`;
     const cards = [
       ['总请求', _pxFnum(total)],
-      ['成功率', rate + '%'],
+      ['成功率', rate === '—' ? rate : rate + '%'],
       ['429/5xx', _pxFnum(snap.total_overloads)],
       ['重试', _pxFnum(snap.total_retries)],
       ['失败', _pxFnum(fails)],

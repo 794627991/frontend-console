@@ -1100,3 +1100,48 @@ test('激活子代理 tab 传的是任务号：这个窗格的流要起、别的
   // 没有开关了：宿主不再交恒真的 on()，调用点的守卫一并摘掉
   assert.ok(!/v4On|on: v4On/.test(M) && !/V4Main\.on\b/.test(S + P), '开关的残留还在');
 });
+
+// ---- 协作占位窗格升级为实况 / 回放流：占位时手画的节点先清掉 ----
+test('占位窗格升级成实况流：清掉占位身份行 / 说明 / 旧结论，再挂会话流（不上下堆叠）', () => {
+  const S = read('harness/subpane.js');
+  const code = cut(S, '  function _subReplay(tid, type, desc, agentId, force, alive, silent) {', '\n  }\n');
+  const mk = (cls) => ({ cls, gone: false, remove() { this.gone = true; } });
+  const placeholders = {
+    '.hg-sub-headline': mk('hg-sub-headline'),
+    '.hg-sub-replay-note': mk('hg-sub-replay-note'),
+    '.hg-sub-concl': mk('hg-sub-concl'),
+  };
+  const sc = {
+    dataset: { collabNote: '1' },
+    querySelector(sel) { return placeholders[sel] || null; },
+  };
+  const opened = [];
+  const deps = (src) => ({
+    nodes: { subPane: {} },
+    _sub: { tabs: { t1: { sc } }, manual: false },
+    _HG: { agents: { t1: { collab: true, taskId: 'agent_x', done: true } } },
+    _subTid: (x) => x, _hgAg: () => ({}), _subOpen() {}, _subResolveOpen() {},
+    _subIdline() {}, _subFinMark() {}, mdBubble: () => '',
+    V4Main: { subOpen: (...a) => opened.push(a) },
+  });
+  const fn = run(code, deps(), 'return _subReplay;');
+  fn('t1', 'Task', '', '', true, true, true);
+  assert.deepEqual(Object.values(placeholders).map((n) => n.gone), [true, true, true], '占位节点全部移除');
+  assert.equal(sc.dataset.collabNote, undefined, '占位标记删掉（升级后不再当占位）');
+  assert.equal(opened.length, 1, '会话流照常挂');
+  assert.deepEqual([opened[0][0], opened[0][1]], [sc, 'agent_x']);
+  // 对照（变异）：不清占位节点——节点还留着就挂会话流（上下堆叠）
+  const bad = mutantSrc(code, 'if (sc.dataset.collabNote === \'1\') {', 'if (false) {');
+  const nodes2 = {
+    '.hg-sub-headline': mk('hg-sub-headline'),
+    '.hg-sub-replay-note': mk('hg-sub-replay-note'),
+    '.hg-sub-concl': mk('hg-sub-concl'),
+  };
+  const sc2 = { dataset: { collabNote: '1' }, querySelector(sel) { return nodes2[sel] || null; } };
+  const d2 = deps();
+  d2._sub.tabs.t1.sc = sc2;
+  const badFn = run(bad, d2, 'return _subReplay;');
+  badFn('t1', 'Task', '', '', true, true, true);
+  assert.deepEqual(Object.values(nodes2).map((n) => n.gone), [false, false, false], '变异体：占位节点还留着');
+  assert.equal(sc2.dataset.collabNote, '1');
+});

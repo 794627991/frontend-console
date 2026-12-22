@@ -8,6 +8,7 @@
 纯内存：历史行直接给到收集那一步，转写不读盘，不依赖真实 session / CLI。账本是真的
 对象（合成出来的事件由它盖章），但不落账。
 """
+import json
 import os
 import sys
 import types
@@ -543,6 +544,46 @@ def test_rewind_marks_are_recorded_in_the_trace_file_and_read_back(tmp_path, mon
     assert TX._rewind_marks("s1") == [(500, 900), (2000, 2600)]
     assert TX._trace_read("s1") == []
     assert TX._rewind_marks("nobody") == []
+    # 写侧不落 from=0 的无效记录（读侧同样跳过旧的 from=0）
+    recs = [json.loads(ln) for ln in open(tmp_path / "harness_trace.jsonl", encoding="utf-8") if ln.strip()]
+    assert [(r.get("from"), r.get("until")) for r in recs
+            if r.get("sid") == "s1" and r.get("kind") == "rewind"] == [
+        (500, 900), (2000, 2600), (3000, 100)], "from=0 的那条没落盘（右端早于左端的照写，读侧跳过）"
+    # 脏记录（类型不对 / 布尔 / 浮点）跳过，不炸掉它之后的历代区间
+    with open(tmp_path / "harness_trace.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"sid": "s2", "kind": "rewind", "from": "abc", "until": 100}) + "\n")
+        fh.write(json.dumps({"sid": "s2", "kind": "rewind", "from": True, "until": 9999999999999}) + "\n")
+        fh.write(json.dumps({"sid": "s2", "kind": "rewind", "from": 1.5, "until": 9999999999999}) + "\n")
+        fh.write(json.dumps({"sid": "s2", "kind": "rewind", "from": 10, "until": 20}) + "\n")
+    assert TX._rewind_marks("s2") == [(10, 20)]
+
+
+def test_trace_file_trim_is_an_atomic_replace(tmp_path, monkeypatch):
+    """痕迹文件超 256KB 截半走「读全量→写临时→replace_retry 原子替换」：读线程不会撞上
+    截断中的半份文件；替换后没有临时文件残留，刚记的一条还在。"""
+    import src.app_state as st
+    monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
+    from src.harness import transcript as TX
+    p = tmp_path / "harness_trace.jsonl"
+    line = json.dumps({"sid": "s1", "kind": "exit", "ts": "t", "text": "x" * 200},
+                      ensure_ascii=False) + "\n"
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(line * 1500)         # 远超 256KB
+    calls = []
+    orig = st.replace_retry
+
+    def spy(src, dst, **kw):
+        calls.append((src, dst))
+        return orig(src, dst, **kw)
+
+    monkeypatch.setattr(st, "replace_retry", spy)
+    TX._trace_append("s1", "exit", "最后一条")
+    assert len(calls) == 1 and calls[0][1] == str(p), calls
+    assert calls[0][0] != str(p) and not os.path.exists(calls[0][0]), "临时文件换名后不在"
+    got = TX._trace_read("s1")
+    assert got and got[-1]["text"] == "最后一条"
+    assert len(got) < 1500, "截半了"
+    assert not list(tmp_path.glob("*.tmp*")), "没有遗留的临时文件"
 
 
 EXIT_TEXT = "会话进程已结束（发送消息将自动恢复）"     # 读线程收尾写下的退出痕迹原文
@@ -651,12 +692,13 @@ def _sec_iso(sec):
 
 
 def test_second_precision_traces_follow_the_boundary_second(collect, tmp_path):
-    """痕迹文件里早先写入的行是秒级时刻：同一秒里的先后它自己说不清，按那一秒的最后一毫秒
-    跟丢弃起点比。被丢弃的部分从 20.300 起（回合 B 的起始行）：
-    · 秒级痕迹写在 20 秒（20.999 ≥ 20.300）：当被回滚的，丢——留着会把保留段末回合错标成
-      「已停止」；
+    """痕迹文件里早先写入的行是秒级时刻：同一秒里的先后它自己说不清，那一秒整段都算模糊带。
+    被丢弃的部分从 20.300 起（回合 B 的起始行）：
+    · 秒级痕迹写在 20 秒（那一秒与 [20.300, 40] 有交叠）：当被回滚的，丢——留着会把保留段
+      末回合错标成「已停止」；
     · 秒级痕迹写在 12 秒（12.999 < 20.300）：保留段末回合自己的，留；
-    · 带毫秒的精确比：早于起点的留、不晚于起点即丢（同刻的也丢）。"""
+    · 带毫秒的精确比：早于起点的留、不晚于起点即丢（同刻的也丢）。
+    · 右端同样放宽：被回滚回合的秒级痕迹与回滚时刻同秒（那一秒越过了右端）也当被回滚的。"""
     start = at(20) + 300
     cut_env = _raw(3, "raw", 30, "⏪ 已回滚", drop_from_ms=start)
     lines = [user(10, "问"), said(12, "答", "m1"),
@@ -684,6 +726,9 @@ def test_second_precision_traces_follow_the_boundary_second(collect, tmp_path):
     # 区间起点落在某一秒的最后一毫秒：那一秒开头的秒级痕迹也算被回滚的；起点在下一秒开头则留着
     assert f(at(20), _sec_iso(20), [(at(20) + 999, at(40))]) is True
     assert f(at(20), _sec_iso(20), [(at(21), at(40))]) is False, "起点在下一秒开头：上一秒的秒级痕迹留着"
+    # 右端对称放宽：秒级痕迹与回滚时刻同秒、整秒跨过右端也算被回滚的；右端在上一秒末则留着
+    assert f(at(20), _sec_iso(20), [(at(10), at(20) + 300)]) is True
+    assert f(at(20), _sec_iso(20), [(at(10), at(19) + 999)]) is False, "区间右端在上一秒末：下一秒的秒级痕迹留着"
 
 def test_has_substance_ignores_raw_rows_but_counts_one_with_the_rewind_hint(dummy_feed):
     """合成历史里有 raw 行（解析不了的 stdout / ⏪ 回滚提示）不算实质产出——投影缓存了它们，

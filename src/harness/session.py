@@ -1664,7 +1664,8 @@ class HarnessSession:
         发 bg_shell_done，让胶囊落表。"""
         for tid, info in list((getattr(self, "_bg_shells", None) or {}).items()):
             if now_ms - int(info.get("t0") or 0) > self._BG_SHELL_STALE_S * 1000:
-                self._bg_shells.pop(tid, None)
+                if self._bg_shells.pop(tid, None) is None:
+                    continue        # 快照之后已被结果通知正常摘除：别再补发一条「被摘除」
                 self.emit({"kind": "bg_shell_done", "tid": tid,
                            "desc": info.get("desc") or "",
                            "cmd": info.get("cmd") or "",

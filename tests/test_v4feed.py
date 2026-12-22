@@ -1963,6 +1963,95 @@ class TestTpsState(_HWMTestCase):
         self.assertEqual(tps["all"], 1200)
         self.assertEqual(tps["sub"], 0)
 
+    def test_a_duplicate_result_frame_for_the_same_turn_is_not_settled_twice(self):
+        """同一回合的同一个结果帧再来一遍（重复 / 补发）不重算：不重复入账 avg 分子分母，
+        也不重复累计 all；新回合开始后清空签名，照常结算。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "答"}]},
+            "timing": {"0": [0, 4000]}}))
+        res = {"type": "result", "duration_ms": 99999,
+               "usage": {"output_tokens": 1200, "input_tokens": 1000,
+                         "cache_read_input_tokens": 100}}
+        f.ingest(_env(3, "cli_stream", data=dict(res)))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["avg"], 300.0, "1200/4s")
+        # 同一帧原样再来一遍：不挡的话生成窗口为 0 → 退回 duration_ms 重算，
+        # avg 变 2400/(4000+99999) ≈ 23.1、all 翻倍
+        f.ingest(_env(4, "cli_stream", data=dict(res)))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["avg"], 300.0, "重复结果帧不重复入账均速")
+        self.assertEqual(tps["all"], 1200, "输出累计不重复")
+        # 新回合开始：清空签名后照常结算
+        f.ingest(_env(5, "turn_started", turn="t2"))
+        f.ingest(_env(6, "cli_stream", turn="t2", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "二"}]},
+            "timing": {"0": [0, 2000]}}))
+        f.ingest(_env(7, "cli_stream", turn="t2", data={
+            "type": "result", "duration_ms": 99999,
+            "usage": {"output_tokens": 200}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["avg"], round(1400 * 1000.0 / 6000, 1), "新回合照常入账")
+        self.assertEqual(tps["all"], 1400)
+
+    def test_hold_results_from_each_wake_up_are_settled(self):
+        """held 期同一大回合可以有多条 result（后台子代理完成后被唤醒的回合，期间没有新的
+        turn_started）：每一条都是不同的帧，账务各自结算——输出照常累计、均速照常入账、估值清零。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "一"}]},
+            "timing": {"0": [0, 4000]}}))
+        f.ingest(_env(3, "turn_hold", data={"n": 1}))
+        f.ingest(_env(4, "cli_stream", data={
+            "type": "result", "duration_ms": 99999,
+            "usage": {"output_tokens": 1200}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["all"], 1200)
+        self.assertEqual(tps["avg"], 300.0, "第一条 result：1200/4s")
+        self.assertEqual(tps["liveToks"], 0, "估值清掉")
+        # 唤醒回合：新 assistant 帧 + 第二条 result（同一个 turn，没有 turn_started）
+        f.ingest(_env(5, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "二"}]},
+            "timing": {"0": [0, 2000]}}))
+        f.ingest(_env(6, "cli_stream", data={
+            "type": "result", "duration_ms": 99999,
+            "usage": {"output_tokens": 200}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["all"], 1400, "唤醒回合的输出照常累计")
+        self.assertEqual(tps["avg"], round(1400 * 1000.0 / 6000, 1), "唤醒回合照常进均速")
+        self.assertEqual(tps["last"], 100.0, "200/2s")
+
+    def test_result_signatures_are_cleared_on_turn_boundaries(self):
+        """复位点 turn_started / turn_error / interrupted 清空签名：同一 turn、同一帧之后
+        再来一次要重新结算（证明清空是活的，不是只靠签名里的 turn 不同）。"""
+        res = {"type": "result", "duration_ms": 99999,
+               "usage": {"output_tokens": 1200}}
+        for tail in ("turn_started", "turn_error", "interrupted"):
+            f = _mkfeed("e1")
+            f.ingest(_env(1, "turn_started"))
+            f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+                "model": "m", "content": [{"type": "text", "text": "答"}]},
+                "timing": {"0": [0, 4000]}}))
+            f.ingest(_env(3, "cli_stream", data=dict(res)))
+            self.assertEqual(f.snap["state"]["tps"]["all"], 1200)
+            f.ingest(_env(4, tail, data={}))
+            f.ingest(_env(5, "cli_stream", data=dict(res)))
+            self.assertEqual(f.snap["state"]["tps"]["all"], 2400, tail)
+
+    def test_a_bad_usage_result_frame_keeps_failing_on_retry(self):
+        """签名登记在账务做完之后：坏 usage 帧结算中途抛异常，回队重试（同一 seq、同一帧）
+        照旧抛同一个错，不被签名挡成静默通过。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        bad = _env(2, "cli_stream", data={"type": "result", "duration_ms": 1000, "usage": "x"})
+        with self.assertRaises(AttributeError):
+            f.ingest(bad)
+        with self.assertRaises(AttributeError):
+            f.ingest(bad)
+        self.assertEqual(f._result_sigs, set(), "坏帧不登记签名（登记在账务做完之后）")
+
     def test_subagent_tokens_accumulate_only(self):
         f = _mkfeed("e1")
         f.ingest(_env(1, "turn_started"))

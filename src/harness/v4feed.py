@@ -191,7 +191,7 @@ _MIN_GEN_MS = 200        # 生成窗口下限：比这短评不出速率（zcode
 _MAX_GEN_MS = 3600000    # 生成窗口上限（1 小时）：超了按不可评分处理
 
 
-def _settle_result_usage(red, data, ms):
+def _settle_result_usage(red, data, ms, turn):
     """result 帧的账务结算：TPS 累计、缓存命中率、估值清零。
 
     抽出来是为了让两个入口共用：正常收口路径，以及 hold 期早退路径
@@ -207,6 +207,13 @@ def _settle_result_usage(red, data, ms):
     请求的回合留下的 67%~100% 假值全部漏网。ctxLive 只认 assistant 帧的
     单次请求口径（_reduce_cli），与 jsonl 真值同源。
     """
+    sig = (turn, json.dumps(data, sort_keys=True, ensure_ascii=False, default=str))
+    seen = getattr(red, "_result_sigs", None)
+    if seen is None:
+        seen = set()
+        red._result_sigs = seen
+    if sig in seen:
+        return      # 同一回合的同一个结果帧再来一遍（重复 / 补发）：不重算；hold 唤醒回合是不同帧，照常结算
     u = data.get("usage") or {}
     ot = int(u.get("output_tokens") or 0)
     if ot > 0:
@@ -220,7 +227,7 @@ def _settle_result_usage(red, data, ms):
         gen = getattr(red, "_turn_gen_ms", 0) or 0
         if not (_MIN_GEN_MS <= gen < _MAX_GEN_MS):
             gen = ms if (isinstance(ms, (int, float)) and _MIN_GEN_MS <= ms < _MAX_GEN_MS) else 0
-        red._turn_gen_ms = 0      # 这一回合的生成窗口已结算：同一回合再有结果帧也不重算
+        red._turn_gen_ms = 0      # 这一回合的生成窗口已结算（同一结果帧重复由 _result_sigs 挡住不重算）
         if gen:
             red._tps["last"] = round(ot * 1000.0 / gen, 1)
             # 会话均速：全会话加权（Σ可评分输出 ÷ Σ生成窗口），不被碎片小段拉偏；
@@ -246,6 +253,7 @@ def _settle_result_usage(red, data, ms):
     # 估值清零（hold 早退路径同样要清）
     red._live_chars = 0
     red._tps["liveToks"] = 0
+    seen.add(sig)       # 账务做完才登记：中途抛异常的坏帧回队重试仍会重新结算 / 照旧抛错，不被签名吞掉
 
 
 class V4Feed(object):
@@ -523,6 +531,7 @@ class V4Feed(object):
         self._tps = {"last": 0, "avg": 0, "toks": 0, "all": 0, "sub": 0,
                      "ctxLive": 0, "liveToks": 0, "hit": 0, "ttft": 0}
         self._turn_gen_ms = 0        # 本回合生成中：各 thinking/text 块的流式区间之和（毫秒）
+        self._result_sigs = set()    # 本回合已结算的结果帧签名（同一帧重复不重算）
         self._all_gen_ms = 0         # 会话累计已评分生成窗口（avg 的分母）
         self._rated_out = 0          # 会话累计已评分输出（avg 的分子）
         self._live_chars = 0         # 本回合实时字符账（估 liveToks）
@@ -631,6 +640,7 @@ class V4Feed(object):
             self._turn_rows[turn] = rid
         self._live_chars = 0       # 新回合实时字符账归零
         self._turn_gen_ms = 0      # 新回合的纯生成窗口从零起算
+        self._result_sigs.clear()      # 新回合：已结算的结果帧签名清零
         # 只清字符账不清估值：上回合被中断/报错（没有 result 帧）时
         # liveToks 留着旧值，新回合若输出不足 32 档不刷新，整回合
         # 旁注都显示上回合的「生成中 +X」。
@@ -677,6 +687,7 @@ class V4Feed(object):
         # 回合旁注串上一回合的「生成中 +X」。
         self._live_chars = 0
         self._turn_gen_ms = 0
+        self._result_sigs.clear()
         self._tps["liveToks"] = 0
         rid = self._turn_rows.get(turn)
         if rid:
@@ -892,6 +903,7 @@ class V4Feed(object):
         # 否则下一回合旁注显示上一回合的「生成中 +X」。
         self._live_chars = 0
         self._turn_gen_ms = 0
+        self._result_sigs.clear()
         self._tps["liveToks"] = 0
         # 清零必须随 state 帧下发（见 turn_started 同条注释）
         ds.append(P.d_state({"tps": dict(self._tps)}))
@@ -1204,7 +1216,7 @@ class V4Feed(object):
                 # 早退只该跳过「组头收口」，账务必须照做：跳过结算的话
                 # 主链回合已结束，容量卡下方仍挂「生成中 +X（估值）」，且
                 # 字符继续累加到旧账。
-                _settle_result_usage(self, data, data.get("duration_ms"))
+                _settle_result_usage(self, data, data.get("duration_ms"), turn)
                 # 清零必须随 state 帧下发：hold 期间容量卡一直挂着上一回合
                 # 的「生成中 +X（估值）」直到下次 assistant 块攒够 32 token
                 # 才发新帧，这里补一帧。
@@ -1222,7 +1234,7 @@ class V4Feed(object):
                 d, _ = self._upsert(rid, **_flds)
                 if d:
                     ds.append(d)
-            _settle_result_usage(self, data, _ms)
+            _settle_result_usage(self, data, _ms, turn)
             ds.append(P.d_state({"tps": dict(self._tps)}))
         return ds
 
