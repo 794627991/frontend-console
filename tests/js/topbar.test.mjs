@@ -44,7 +44,8 @@ function at(state = {}) {
     cwd: null, atts: [], quote: null, memberTag: null, teamTabs: [], sessions: [], queues: {}, sid: null, sideKw: '',
     askCards: [], askDrafts: {}, subOpen: false, subActive: null, subTabs: [], capsuleRev: 0,
     pop: null, popAnchor: null, skills: null, skillZh: {}, slash: null, mention: null, overlay: null,
-    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null });
+    cwdHist: [], mcpInfo: null, mcpSheet: 'tools', vendor: '', tps: null,
+    proxy: { txt: '检测中…', cls: '' }, welcome: false, sysCards: [], ctxMenu: null });
   for (const k of Object.keys(state)) _HG[k] = state[k];
 }
 const head = (store = _UI) => render(createElement(TopHead, { store }));
@@ -67,7 +68,8 @@ test('受管的字段就是仓库初值里的那几个：每个字段读写都�
   assert.deepEqual(keys, ['title', 'hdrCwd', 'busy', 'alive', 'teamMember', 'ctxRing', 'compactBase',
     'perm', 'thinkLv', 'model', 'models', 'mcpOn', 'teamBtn', 'narrow', 'cwd', 'atts', 'quote', 'memberTag',
     'teamTabs', 'sessions', 'queues', 'sid', 'sideKw', 'askCards', 'askDrafts', 'subOpen', 'subActive', 'subTabs', 'capsuleRev',
-    'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps']);
+    'pop', 'popAnchor', 'skills', 'skillZh', 'slash', 'mention', 'overlay', 'cwdHist', 'mcpInfo', 'mcpSheet', 'vendor', 'tps',
+    'proxy', 'welcome', 'sysCards', 'ctxMenu']);
   assert.deepEqual([_HG.title, _HG.hdrCwd, _HG.busy, _HG.alive, _HG.teamMember, _HG.ctxRing, _HG.compactBase],
     ['新会话', '', false, false, false, null, 90], '初值');
   assert.deepEqual([_HG.perm, _HG.thinkLv, _HG.model, _HG.models, _HG.mcpOn, _HG.teamBtn, _HG.narrow],
@@ -219,8 +221,8 @@ test('成员 tab 条：一个成员都没有不画；有就一个 tab 一个钮�
   assert.equal(html.split(' on"').length - 1, 1, '只有当前会话高亮');
   assert.match(TOP_JSX, /onClick=\{\(\) => \{ if \(!x\.on\) on\.teamPick\(x\.sid\); \}\}/, '点一个成员切过去；点的就是当前这个不动');
   assert.match(TOP_JSX, /title=\{x\.lead \? '负责人的会话：' \+ \(x\.tip \|\| ''\) : '团队成员的会话：' \+ x\.label\}/);
-  // 点了之后做什么经 composerMount 交进去（main.js 的入口表；team-panel.test.mjs 钉了那一头）
-  assert.match(read('harness/composer/host.js'), /\['\[data-hg-mtabs\]', TeamTabs, \(on\) => \(\{ store: _UI, on \}\)\],/);
+  // 点了之后做什么经 pageOn 交进去（main.js 的入口表；team-panel.test.mjs 钉了那一头）
+  assert.match(read('harness/page/frame.jsx'), /data-hg-mtabs[^>]*><TeamTabs store=\{store\} on=\{on\} \/><\/div>/);
   // 对照（变异）：高亮不看「是不是当前」（点击切会话在浏览器里验，这里钉不住）
   const b2 = await badTop('(x.on ? " on" : "")', '" on"');
   assert.equal(tabs(b2.TeamTabs).split(' on"').length - 1, 3, '变异体：成员 tab 也高亮成当前');

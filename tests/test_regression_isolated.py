@@ -1184,26 +1184,26 @@ def test_composer_upper_is_painted_by_the_composer_components(tmp_path):
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")
 def test_composer_roots_do_not_push_the_first_timeline_behind_the_leading_fill(tmp_path):
-    """变异自检（沙箱副本）：顶栏与输入卡的 React 根初次挂载同步做（composer/host.js 的 flushSync），调度器里没有排在
-    会话流前面的任务。现场要「页面就绪后紧接着切会话、代码还没热」：同一个进程里跑的第二遍起才是（第一遍页面就绪得
-    晚，首屏那段躲开了长任务），所以先空跑一遍再跑被测的两遍。副本带着同步挂载时探针全绿；拿掉同步（交回调度器：
-    与会话流的初次挂载同优先级、排在它前面，长任务之后一个个渲染，会话流的订阅被推到开头那一页补页的回包之后），
-    探针必须报出「首屏投影是 260 行」。"""
+    """变异自检（沙箱副本）：整页骨架的 React 根初次挂载同步做（page/host.js 的 flushSync）——骨架同步提交，后面
+    的装配才拿得到原生节点（nodes.*；V4Main / _hgNarrowSync / teamMount 等）。先空跑一遍再跑被测的两遍（同一个进程里
+    跑的第二遍起是「页面就绪后紧接着切会话、代码还没热」的现场）。副本带着同步挂载时探针全绿；拿掉同步（交回调度器：
+    pageMount 返回时骨架还没提交，nodes.* 全是 null），后续装配直接抛错——探针必须报出「页面里那一段抛了」或
+    「会话面板没建出来」（不再报旧的「首屏投影是 260 行」：每槽一个根的旧骨架退役后，现场变成整页骨架拿不到节点）。"""
     _full_web_copy(tmp_path)
     bp = _load("big_probe.py")
     idle = bp.probe(root=str(tmp_path))
     assert idle["ok"], "空跑的那一遍探针自己红了：%s" % idle["problems"]
     good = bp.probe(root=str(tmp_path))
     assert good["ok"], good["problems"]
-    host = os.path.join(str(tmp_path), "web", "js", "harness", "composer", "host.js")
+    host = os.path.join(str(tmp_path), "web", "js", "harness", "page", "host.js")
     with open(host, encoding="utf-8", newline="") as fh:
         text = fh.read()
-    imp, wrap = "import { flushSync } from 'react-dom';", "flushSync(() => root.render("
-    assert text.count(imp) == 1 and text.count(wrap) == 1 and text.count("root.render(") == 1, "同步挂载不在了，这个对照失效了"
+    imp, wrap = "import { flushSync } from 'react-dom';", "flushSync(() => _root.render("
+    assert text.count(imp) == 1 and text.count(wrap) == 1 and text.count("_root.render(") == 1, "同步挂载不在了，这个对照失效了"
     with open(host, "w", encoding="utf-8", newline="") as fh:
         fh.write(text.replace(imp, "const flushSync = (fn) => fn();"))
     bad = bp.probe(root=str(tmp_path))
-    assert bad["ok"] is False and any("首屏投影是" in p for p in bad["problems"]), bad["problems"]
+    assert bad["ok"] is False and any(("页面里那一段抛了" in p or "会话面板没建出来" in p) for p in bad["problems"]), bad["problems"]
 
 
 @pytest.mark.skipif(_chrome() is None, reason="未找到 Chrome/Edge，起不了 headless")

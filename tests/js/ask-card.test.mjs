@@ -26,7 +26,7 @@ stubWeb('core/util.js',
 const M = await web('harness/ask/model.js');
 const H = await web('harness/ask/host.js');
 const { _UI, _HG } = await web('harness/base.js');
-const { set__hgFlow } = await web('harness/state.js');
+const { set__hgFlow } = await web('harness/domrefs.js');
 const { createElement } = await import('react');
 const render = await serverRenderer();
 const { createStore } = await web('core/store.js');

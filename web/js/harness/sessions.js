@@ -1,12 +1,12 @@
 // harness sessions.js：会话切换（switchTo）、会话列表刷新（refreshSessions）、
 // 排队队列的账本（画它的是 composer/queue.jsx，这里只管读、写、对账与排序）。
   // v4 下渲染覆盖度由 store snapshot 整建构造性保证，无需重渲自愈链。
-import { ICO16 } from '../core/icons.js';
 import { apiPost, showBanner } from '../core/util.js';
 import { DocView } from '../doc/view/index.js';
-import { _hgFlow, _hgHasHistory, _hgInput, isNearBottom } from './state.js';
+import { _hgHasHistory, isNearBottom } from './state.js';
+import { nodes } from './domrefs.js';
 import { toBottom } from './scrollbtm.js';
-import { _HG, _hgBadgeNear, _hgWinTag } from './base.js';
+import { _HG, _UI, _hgBadgeNear, _hgWinTag } from './base.js';
 import { askClear, askDropSession } from './ask/host.js';
 import { _hgCtxPoll, _hgCtxRestore, setBusy } from './fx.js';
 import { V4Main } from './v4main.js';
@@ -146,12 +146,7 @@ import { forgetSession } from './flow/memory.js';
     } catch(_) {}
   }
   function showWelcome() {
-    _hgFlow.innerHTML = `
-      <div class="hg-welcome">
-        <div class="hg-welcome-ico"><span class="claude-ico big"></span></div>
-        <div class="hg-welcome-title">你好，我是 Claude</div>
-        <div class="hg-welcome-desc">直接输入开始新对话，或从左侧选择历史会话继续。<br>支持 <span style="vertical-align:-2.5px">${ICO16.clip}</span> 附件、@ 文件引用、<span style="vertical-align:-2.5px">${ICO16.zap}</span> 技能、<span style="vertical-align:-2.5px">${ICO16.brain}</span> 模型切换。</div>
-      </div>`;
+    _UI.set({ welcome: true, sysCards: [] });     // 欢迎页与系统卡由 page/welcome.jsx、page/syscards.jsx 按状态画
   }
   // 会话卡上的窗口徽章：显示**上下文窗口容量**，不显示 API 方案名
   //（用户定调：方案名对使用者无意义，还容易误读成「这个会话属于某个 API」）
@@ -190,8 +185,8 @@ import { forgetSession } from './flow/memory.js';
   // 不给销毁信号——这是常驻的会话页，交进来的只在页面活着时被叫
   let _qBar = null;
   const _qsRoll = rafSlot((roll) => {
-    if (!_hgFlow) return;
-    applyQueuePad(_hgFlow, (_qBar && _qBar.isConnected) ? _qBar.offsetHeight : 0);
+    if (!nodes.flow) return;
+    applyQueuePad(nodes.flow, (_qBar && _qBar.isConnected) ? _qBar.offsetHeight : 0);
     if (roll) toBottom(true);
   });
   // bar 是组件此刻画出来的容器（队列空了是 null）；lenChanged = 条数变了，这一拍回底的话只在用户贴着底时回
@@ -229,7 +224,7 @@ import { forgetSession } from './flow/memory.js';
   // 引用条由组件按界面状态画（composer/upper.jsx 的 QuoteBar）；这里只写状态
   function setQuote(q) {
     _HG.quote = q || null;
-    if (_HG.quote && _hgInput) _hgInput.focus();
+    if (_HG.quote && nodes.input) nodes.input.focus();
   }
   function _hgQueueKey() { return queueKey(_HG.sid); }
   // 排队的数据在界面状态仓库里（base.js 的 _UI）：改内容一律换引用，仓库才知道变了、画它的才重画。

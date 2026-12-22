@@ -5,12 +5,11 @@ import { activePortId, connections, set_activePortId, showBanner, sortKeyFn, ter
 import { addSwitchGuard, registerTabKind, removeConn, runTabDisposed, switchTab } from '../core/tabs.js';
 import { refreshSidebar } from '../term/sidebar.js';
 import { _aiPanelSyncBtn } from '../term/replay.js';
-import { buildProxyTab } from '../net/proxy-panel.js';
-import { _HG } from './base.js';
+import { _HG, _UI } from './base.js';
 import { V4Main } from './v4main.js';
 import { _subReset } from './subpane.js';
 import { _hgModalReg } from './modal.js';
-import { composerClose } from './composer/host.js';
+import { pageClose } from './page/host.js';
 import { buildClaudeHarnessTab } from './main.js';
 ;(function _hgPanelModeInit() {
   // 切换守卫登记在 tab 注册表上，在 switchTab 核心之前调用——此刻
@@ -46,7 +45,7 @@ function _harnessClose(portId) {
     try { V4Main.close(); } catch(_) {}
   }
   // 顶栏与输入卡里交给 React 的那几块：节点马上要摘掉，根先卸
-  try { composerClose(); } catch (_) {}
+  try { pageClose(); } catch (_) {}
   _HG.conn = null; _HG.sid = null;
   // 关 tab 必须关掉本 tab 的弹窗：恢复会话/技能仓库/子代理模型等弹窗是
   // 自建 hg-modal-ov、挂 body 的，不随 wrap 移除——会盖在全窗上，误点
@@ -77,6 +76,8 @@ function _harnessClose(portId) {
   // _sub.tabs 不清则残留游离 DOM，重开 tab 若无历史会话自动 switchTo
   // （全新用户/列表拉取失败）就没有自愈入口，胶囊点击会被 stale 档案短路
   // 开出空分屏（__dyn__/__dir__ 同款）
+  // 界面状态里的右键菜单、欢迎页、系统卡与 Proxy 状态同样随面板走：重开面板是新的，不带上一场留下的
+  _UI.set({ ctxMenu: null, welcome: false, sysCards: [], proxy: { txt: '检测中…', cls: '' } });
   try { _subReset(); } catch(_) {}
   _hgConn.tab.remove();
   _hgConn.wrap.remove();
@@ -156,10 +157,7 @@ function hgProxyRefreshState() {
       } else if (j.port_busy) {
         txt = '· 端口被占'; cls = ' err';
       }
-      document.querySelectorAll('[data-hg-proxy-state]').forEach(el => {
-        el.textContent = txt;
-        el.className = 'hg-proxy-state' + cls;
-      });
+      _UI.set({ proxy: { txt, cls } });
     } catch (e) {
       // **失败不能静默**（用户实测：代理一直在跑，徽标却长期显示
       // 「未运行」）：请求超时/后端忙时若保持上一次的值，上一次恰好是
@@ -167,10 +165,7 @@ function hgProxyRefreshState() {
       // 并退避重试。worker 比页面晚就绪（启动时最长几十秒）的那一阵不算
       // 未知——它正在起，标成「启动中」。
       const starting = !!(e && e.status === 503);
-      document.querySelectorAll('[data-hg-proxy-state]').forEach(el => {
-        el.textContent = starting ? '· 启动中' : '· 状态未知';
-        el.className = 'hg-proxy-state off';
-      });
+      _UI.set({ proxy: { txt: starting ? '· 启动中' : '· 状态未知', cls: ' off' } });
       if (window.console) console.warn('[proxy] 状态拉取失败，2s 后重试', e);
       clearTimeout(hgProxyRefreshState._retry);
       hgProxyRefreshState._retry = setTimeout(hgProxyRefreshState, 2000);
@@ -178,10 +173,6 @@ function hgProxyRefreshState() {
   };
   fetchIt();
 }
-document.addEventListener('click', ev => {
-  const btn = ev.target.closest('[data-hg-proxy-btn]');
-  if (btn) buildProxyTab();
-});
 // 事件通知 + 兜底轮询：后端在代理状态变化点广播 SSE 信号，前端收到即拉一次
 // status 同步显示。
 //

@@ -8,7 +8,7 @@
 //   · 函数声明 / class 声明（提升，恒有定义）
 //   · const 变量声明（初始化后恒有定义；求值期 TDZ 时 typeof 是抛错、不是返回
 //     undefined——所以这类守卫从来不可能「返回 false 救场」，删掉是语义透明的）
-// let / var 导出不列（它们可能真的还没赋值，如 DL、_hgFlow）。
+// let / var 导出不列（它们可能真的还没赋值，如 DL、_hgConn）。
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -97,8 +97,8 @@ for (const [file, info] of Object.entries(analyze.graph)) {
       if (a || b) { name = (a ? n.left : n.right).name; form = n.operator + ' undefined'; dead = kind.get(name) !== 'let' && kind.get(name) !== 'var'; }
     } else if (n.type === 'UnaryExpression' && n.operator === '!' && n.argument.type === 'Identifier' && kind.has(n.argument.name)) {
       // 「能进 kind 的都不是 let / var」不成立：state.js 的
-      // 可变状态槽是 `let _hgFlow;` + 文件尾 `export { _hgFlow }` + `set__hgFlow()` 写入口，
-      // 经尾部导出列表进 kind 时 kind 就是 'let'。这类 `!_hgFlow` 是真判空（初始化前
+      // 可变状态槽是 `let _hgConn;` + 文件尾 `export { _hgConn }` + `set__hgConn()` 写入口，
+      // 经尾部导出列表进 kind 时 kind 就是 'let'。这类 `!_hgConn` 是真判空（初始化前
       // 确实是 undefined），删了会从「静默跳过」变成 TypeError。只有 const 才是恒有定义。
       name = n.argument.name; form = '!X'; dead = kind.get(name) === 'const';
     }

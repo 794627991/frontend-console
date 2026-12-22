@@ -28,7 +28,7 @@ function copyHere(btn, text, signal) {
   });
 }
 const UserBubble = memo(function UserBubble2({ row }) {
-  const { vm, sub } = useContext(FlowCtx);
+  const { vm, sub, hooks } = useContext(FlowCtx);
   const press = usePress();
   useSource(vm.version);
   const text = txt(row.text);
@@ -45,23 +45,81 @@ const UserBubble = memo(function UserBubble2({ row }) {
       "data-turn-hi": String(row.rowId),
       "data-rtext": text,
       "data-ratts": atts ? JSON.stringify({ images: imgs, files }) : void 0,
+      onContextMenu: (e) => call(hooks, "quoteMenu", e),
       children: [
-        atts ? /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-atts", html: attChipsHtml(imgs, files) }) : null,
+        atts ? /* @__PURE__ */ jsx(
+          Html,
+          {
+            as: "div",
+            className: "fl-atts",
+            html: attChipsHtml(imgs, files),
+            onClick: (e) => {
+              const img = e.target.closest && e.target.closest("[data-img]");
+              if (img) call(hooks, "openImg", img.dataset.img);
+            }
+          }
+        ) : null,
         text.trim() ? /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }) : null,
         long ? /* @__PURE__ */ jsx("button", { type: "button", className: "fl-fold", "data-fl-fold": "1", onClick: (e) => {
           press(e);
           vm.flip("fold", row.rowId);
         }, children: open ? "收起 ▴" : "展开全文 ▾" }) : null,
         sub ? null : /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [
-          /* @__PURE__ */ jsx("button", { className: "h-ucopy", type: "button", title: "复制", dangerouslySetInnerHTML: { __html: ICO16.clipboard } }),
-          /* @__PURE__ */ jsx("button", { className: "h-resend", type: "button", title: "重新发送", dangerouslySetInnerHTML: { __html: ICO16.refresh } }),
-          /* @__PURE__ */ jsx("button", { className: "h-edit", type: "button", title: "编辑后重发", dangerouslySetInnerHTML: { __html: ICO16.pencil } })
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              className: "h-ucopy",
+              type: "button",
+              title: "复制",
+              dangerouslySetInnerHTML: { __html: ICO16.clipboard },
+              onClick: (e) => call(hooks, "msgCopy", e.currentTarget, text)
+            }
+          ),
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              className: "h-resend",
+              type: "button",
+              title: "重新发送",
+              dangerouslySetInnerHTML: { __html: ICO16.refresh },
+              onClick: () => call(hooks, "msgResend", row)
+            }
+          ),
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              className: "h-edit",
+              type: "button",
+              title: "编辑后重发",
+              dangerouslySetInnerHTML: { __html: ICO16.pencil },
+              onClick: () => call(hooks, "msgEdit", row)
+            }
+          )
         ] })
       ]
     }
   );
 });
+function mdClick(hooks) {
+  return (e) => {
+    const doc = e.target.closest && e.target.closest("[data-doc-open]");
+    if (doc) {
+      e.preventDefault();
+      e.stopPropagation();
+      call(hooks, "openDocLink", doc);
+      return;
+    }
+    const cp = e.target.closest && e.target.closest(".hg-code-copy");
+    if (cp) {
+      e.stopPropagation();
+      const box = cp.closest(".hg-code");
+      const code = box && box.querySelector("pre > code");
+      if (code) call(hooks, "copyCode", cp, code.textContent.replace(/\n$/, ""));
+    }
+  };
+}
 const Markdown = memo(function Markdown2({ text, eager }) {
+  const { hooks } = useContext(FlowCtx);
   const ref = useRef(null);
   const html = useMemo(() => renderMd(text), [text]);
   useLayoutEffect(() => {
@@ -70,7 +128,7 @@ const Markdown = memo(function Markdown2({ text, eager }) {
   useEffect(() => {
     if (!eager && ref.current) _codeLazyEnhance(ref.current);
   }, [html, eager]);
-  return /* @__PURE__ */ jsx("div", { className: "fl-md", ref, dangerouslySetInnerHTML: { __html: html } });
+  return /* @__PURE__ */ jsx("div", { className: "fl-md", ref, onClick: mdClick(hooks), dangerouslySetInnerHTML: { __html: html } });
 });
 const LiveBlock = memo(function LiveBlock2({ html }) {
   const ref = useRef(null);
@@ -80,6 +138,7 @@ const LiveBlock = memo(function LiveBlock2({ html }) {
   return html ? /* @__PURE__ */ jsx("div", { className: "fl-md-part", ref, dangerouslySetInnerHTML: { __html: html } }) : null;
 });
 const MarkdownLive = memo(function MarkdownLive2({ text }) {
+  const { hooks } = useContext(FlowCtx);
   const [step] = useState(() => createStreamMd(mdBlockStarts, renderMd));
   const { done, live } = step(text);
   const doneRef = useRef(null);
@@ -88,14 +147,14 @@ const MarkdownLive = memo(function MarkdownLive2({ text }) {
   });
   return (
     // 稳定下来的块装在自己那个容器里、只往里加：还在长的那一个排在它后面、位置才是固定的，每拍换内容的只是它
-    /* @__PURE__ */ jsxs("div", { className: "fl-md fl-md-stream", children: [
+    /* @__PURE__ */ jsxs("div", { className: "fl-md fl-md-stream", onClick: mdClick(hooks), children: [
       /* @__PURE__ */ jsx("div", { className: "fl-md-done", ref: doneRef, children: done.map((b) => /* @__PURE__ */ jsx(Html, { as: "div", className: "fl-md-part", html: b.html }, b.key)) }),
       /* @__PURE__ */ jsx(LiveBlock, { html: live })
     ] })
   );
 });
 const TextRow = memo(function TextRow2({ item, unit, isLast }) {
-  const { vm, model, sub, signal } = useContext(FlowCtx);
+  const { vm, model, sub, signal, hooks } = useContext(FlowCtx);
   const press = usePress();
   useSource(vm.version);
   const dayAt = useSource(model.dayAt);
@@ -108,12 +167,20 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
   const shown = histOpen(vm.mem, unit, sub);
   const name = txt(row.model).split("[")[0];
   const rewind = done && !sub;
+  const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);
+  const onCopy = sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal) : (e) => {
+    const host = e.currentTarget.closest(".fl-text");
+    const md = host && host.querySelector(".fl-md");
+    const t = (md && md.textContent || txt(row.text)).trim();
+    if (t) call(hooks, "msgCopy", e.currentTarget, t);
+  };
   return /* @__PURE__ */ jsxs(
     "div",
     {
       className: rewind ? "fl-row fl-text can-rewind" : "fl-row fl-text",
       "data-row": "r" + row.rowId,
-      "data-rwa": rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : void 0,
+      "data-rwa": rewind ? rwa : void 0,
+      onContextMenu: (e) => call(hooks, "quoteMenu", e),
       children: [
         streaming ? /* @__PURE__ */ jsx(MarkdownLive, { text: txt(row.text) }) : /* @__PURE__ */ jsx(Markdown, { text: txt(row.text), eager: wasLive }),
         item.cards ? /* @__PURE__ */ jsx(PreviewCards, { unit }) : null,
@@ -125,7 +192,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
               type: "button",
               title: "复制",
               dangerouslySetInnerHTML: { __html: ICO16.clipboard },
-              onClick: sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal) : void 0
+              onClick: onCopy
             }
           ),
           sub ? null : /* @__PURE__ */ jsx(
@@ -134,6 +201,7 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
               type: "button",
               "data-hg-rewind": "",
               title: "回滚到这条回复之前",
+              onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa),
               dangerouslySetInnerHTML: { __html: ICO16.restore }
             }
           ),
@@ -254,7 +322,7 @@ const CardRow = memo(function CardRow2({ row }) {
   return /* @__PURE__ */ jsx(MarkRow, { row });
 });
 function TeamCard({ kind, row, v }) {
-  const { vm } = useContext(FlowCtx);
+  const { vm, hooks } = useContext(FlowCtx);
   const press = usePress();
   useSource(vm.version);
   const reply = kind === "reply";
@@ -266,10 +334,20 @@ function TeamCard({ kind, row, v }) {
       /* @__PURE__ */ jsx("span", { className: "fl-tcwho", children: reply ? v.member : "→ " + v.who }),
       reply ? /* @__PURE__ */ jsxs(Fragment, { children: [
         /* @__PURE__ */ jsx("span", { className: "fl-tcstate", children: "答复了用户" }),
-        /* @__PURE__ */ jsxs("button", { type: "button", className: "fl-tcgo", "data-hg-team-go": v.msid, title: "切到这个成员的会话", children: [
-          "查看完整过程",
-          /* @__PURE__ */ jsx(Icon, { n: "arrowRight" })
-        ] })
+        /* @__PURE__ */ jsxs(
+          "button",
+          {
+            type: "button",
+            className: "fl-tcgo",
+            "data-hg-team-go": v.msid,
+            title: "切到这个成员的会话",
+            onClick: () => call(hooks, "teamGo", v.msid),
+            children: [
+              "查看完整过程",
+              /* @__PURE__ */ jsx(Icon, { n: "arrowRight" })
+            ]
+          }
+        )
       ] }) : /* @__PURE__ */ jsx("span", { className: "fl-tcstate " + v.state, children: v.word })
     ] }),
     html ? /* @__PURE__ */ jsx(Markdown, { text: v.body }) : null,
@@ -292,11 +370,11 @@ function safeMd(body) {
 const Loose = memo(function Loose2({ unit }) {
   return /* @__PURE__ */ jsx("section", { className: "fl-loose", "data-turn": unit.key, children: unit.rows.map((row) => /* @__PURE__ */ jsx(CardRow, { row }, row.rowId)) });
 });
-function call(hooks, name, arg) {
+function call(hooks, name, ...args) {
   const fn = hooks && hooks[name];
   if (!fn) return;
   try {
-    fn(arg);
+    fn(...args);
   } catch (e) {
     console.error("[flow] 钩子出错", e);
   }

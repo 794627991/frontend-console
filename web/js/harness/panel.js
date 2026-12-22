@@ -2,7 +2,7 @@
 // 目录联动、agentModels 缓存。
 import { showBanner } from '../core/util.js';
 import { HgState } from './hgstate.js';
-import { _hgInput, _subPaneEl } from './state.js';
+import { nodes } from './domrefs.js';
 import { _HG, _UI, _hgAgentModelFor } from './base.js';
 import { _hgCtxDenomOk } from './fx.js';
 import { V4Main } from './v4main.js';
@@ -69,6 +69,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
   // 当前会话在飞后台命令：最早那条的起点、条数、整份清单（胶囊与动态页共用，算法在 capsule/model.js）
   const _hgBgShellsLive = () => bgShellsLive(_HG.sessions, _HG.sid, Date.now());
   function _hgInputState() {             // 输入框占位文案：运行态/子代理联动
+    if (!nodes.input) return;              // 面板关了节点表清空（在途的 setBusy 等回调走到这里）：没处写
     let ph;
     if (_HG.busy && _HG.hold)
       ph = '大回合执行中（后台子代理在跑）——输入将排队，全部完成后自动发送';
@@ -80,7 +81,7 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       ph = '子代理后台执行中——现在输入将开启新回合（不影响子代理）';
     else
       ph = '给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片';
-    if (_hgInput.placeholder !== ph) _hgInput.placeholder = ph;
+    if (nodes.input.placeholder !== ph) nodes.input.placeholder = ph;
   }
   function _hgAgentModelsFetch() {
     // 多方案并存：用了别的方案的会话，角色定义随进程注入、不在全局角色目录里——
@@ -225,8 +226,8 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       if (_sub.active) _subActivate(_sub.active);
     }
     _subTabsPaint();
-    if (!_sub.order.length && _subPaneEl) {
-      _subPaneEl.style.display = 'none';
+    if (!_sub.order.length && nodes.subPane) {
+      nodes.subPane.style.display = 'none';
       _HG.subOpen = false;
       // （用户实锤「子代理页我明确都关掉了，切会话还会弹」）：✕ 关到
       // 一个不剩 = 用户明确要它关着。记进按 sid 的意图表，切回来时

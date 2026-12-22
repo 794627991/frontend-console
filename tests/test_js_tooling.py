@@ -803,6 +803,9 @@ NODE_TEST_FILES = [
     # 模型负载悬浮卡（lanzi/loads-tip.js）：悬停出卡收卡；判过「当前上游不支持」后上游切回
     # lanzi 不刷新页面仍能恢复出卡，结果回来前不闪空卡、移出后迟到结果不画
     "tests/js/lanzi-loads-tip.test.mjs",
+    # 会话页骨架（page/frame.jsx）与第三块迁出来的几件（欢迎页 / 系统卡 / 右键引用菜单 / 恢复会话模态）、节点表
+    # domrefs.js、只剩非 DOM 共享状态的 state.js、pageOn.node 分派与右键引用入口、回归页别名、流挂宿主只摘 .fl-root
+    "tests/js/page-shell.test.mjs",
 ]
 
 
@@ -865,7 +868,7 @@ def test_dead_guards_zero_and_check_passes():
 def test_dead_guards_check_blocks_regression_and_spares_let(tmp_path):
     """变异自检（沙箱副本，不碰真实源码）：
     1. 对 function / const 导出写 typeof / ! 守卫 → --check 必须退出 1 并列出两处
-    2. 对 let 导出（如 state.js 的 _hgFlow）写 ! / typeof 判空 → 属于真判空，不误报"""
+    2. 对 let 导出（如 state.js 的 _hgConn）写 ! / typeof 判空 → 属于真判空，不误报"""
     sb = tmp_path / "sb"
     shutil.copytree(os.path.join(ROOT, "web", "js"), sb / "web" / "js")
     shutil.copy2(os.path.join(ROOT, "web", "index.html"), sb / "web" / "index.html")
@@ -885,9 +888,9 @@ def test_dead_guards_check_blocks_regression_and_spares_let(tmp_path):
     hits = {(o["name"], o["form"]) for o in json.loads(r_json.stdout)}
     assert ("esc", "typeof === function") in hits and ("ICO16", "!X") in hits, hits
 
-    # 2) 对照：还原后给 let 导出 _hgFlow 写判空——必须放行（2026-12-03 识别器修正回归）
+    # 2) 对照：还原后给 let 导出 _hgConn 写判空——必须放行（2026-12-03 识别器修正回归）
     target.write_text(
-        orig + "\nfunction _dgProbeLet() { return !_hgFlow || typeof _hgFlow === 'undefined'; }\n",
+        orig + "\nfunction _dgProbeLet() { return !_hgConn || typeof _hgConn === 'undefined'; }\n",
         encoding="utf-8")
     r_let = _node(["tools/js-tooling/run.mjs", "guards", "--check"], env=env)
     assert r_let.returncode == 0, "let 真判空被误报成死守卫：" + r_let.stdout + r_let.stderr

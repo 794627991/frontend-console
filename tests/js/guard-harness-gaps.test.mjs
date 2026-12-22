@@ -145,7 +145,7 @@ function mentionRig(src, value, team) {
   const hg = { mention: null };
   const api = run('const _HG_MENTION_FILES = []; let _hgTeam = null;\n' +
     decl(src, /^  const _mentionReq = guard\(\);.*$/m) + '\n' + TD_PURE + '\n' + fns, {
-    guard, _hgInput: input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: pop, _HG: hg,
+    guard, nodes: { input }, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: pop, _HG: hg,
     fetch: fx.fetch, rosterPosts: () => new Promise((res) => { rosters.push(res); }),
     esc, renderOverlay() {}, nextFrame: (fn) => fn(),
   }, 'return { updateMention, renderMention, handleMentionKey, selectMention, closeMention };');
@@ -169,6 +169,35 @@ test('@ 下拉：同一个 @ 上连着敲——先发的后到，下拉与回车
   assert.doesNotMatch(dropHtml(r.hg.mention), /<b>a\.js<\/b>/, '旧查询的结果不许盖回来');
   assert.equal(r.enter(), true);
   assert.equal(r.input.value, 'D:/w/ab.js ', '回车插进去的是后发那一趟的路径');
+});
+
+test('@ 下拉：输入法合成中的回车不选中候选（React 合成事件读 nativeEvent.isComposing、原生事件读 e.isComposing）；变异退回旧写法要报', async () => {
+  const r = mentionRig(INPUT, '@a', null);
+  r.type('@a');
+  await r.fx.reply(0, { ok: true, files: [file('a.js')] });
+  assert.match(dropHtml(r.hg.mention), /<b>a\.js<\/b>/, '前提：下拉里有候选');
+  const comp = (ev) => {
+    let pd = 0;
+    const out = r.handleMentionKey(Object.assign({ key: 'Enter', shiftKey: false, preventDefault() { pd++; } }, ev));
+    return [out, pd];
+  };
+  assert.deepEqual(comp({ nativeEvent: { isComposing: true } }), [false, 0], '合成中（合成事件形态）：不拦不选');
+  assert.deepEqual(comp({ isComposing: true }), [false, 0], '合成中（原生事件形态）：同样不拦不选');
+  assert.equal(r.input.value, '@a', '输入框没被插进路径');
+  assert.deepEqual(comp({ nativeEvent: { isComposing: false } }), [true, 1], '非合成回车：选中并拦默认');
+  assert.equal(r.input.value, 'D:/w/a.js ');
+  // 对照（变异）：退回只读顶层 isComposing——合成事件形态下把候选选走了
+  const oldBug = mentionRig(mutant(INPUT, '!(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!e.isComposing'), '@a', null);
+  oldBug.type('@a');
+  await oldBug.fx.reply(0, { ok: true, files: [file('a.js')] });
+  assert.equal(oldBug.handleMentionKey({ key: 'Enter', shiftKey: false, nativeEvent: { isComposing: true }, preventDefault() {} }), true,
+    '变异体：只读顶层 isComposing，合成事件形态拦不住');
+  // 对照（变异）：只认 nativeEvent——原生事件形态拦不住
+  const half = mentionRig(mutant(INPUT, '!(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!(e.nativeEvent && e.nativeEvent.isComposing)'), '@a', null);
+  half.type('@a');
+  await half.fx.reply(0, { ok: true, files: [file('a.js')] });
+  assert.equal(half.handleMentionKey({ key: 'Enter', shiftKey: false, isComposing: true, preventDefault() {} }), true,
+    '变异体：只认 nativeEvent，原生形态拦不住');
 });
 
 test('@ 下拉：@ 挪了位、或者下拉已经关了——旧的那趟回来不动', async () => {
@@ -230,7 +259,7 @@ function sendRig(srcInput, srcChat, text) {
   const api = run(uploadPart + '\n' +
     cut(srcChat, '  function sendRefusedByTeam(sid) {', '\n  }\n') + '\n' +
     cut(srcChat, '  async function send() {', '\n  }\n'), {
-    _HG: hg, _hgInput: input, fetch: fx.fetch, FileReader, showBanner: (...a) => banners.push(a),
+    _HG: hg, nodes: { input }, fetch: fx.fetch, FileReader, showBanner: (...a) => banners.push(a),
     renderOverlay() {}, _HARNESS_IMG_EXT: /\.(png|jpg)$/i, ICO16: {},
     teamOf: () => ({ role: 'none' }), TEAM_MEMBER_NO_SEND: '成员会话不能发',
     mayDirect: () => false, sendDirect: async () => false, setQuote() {},

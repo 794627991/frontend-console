@@ -49,7 +49,7 @@ tests/regression/
   打开过弹窗却报 PASS。
 - 新写的回归脚本优先用 `window.<名单里的名字>`；要裸名调某个模块内函数，先把它
   `export`。
-- 取值一律走 getter（live binding）；`_hgFlow` / `_hgInput` 这类惰性状态另配 setter。
+- 取值一律走 getter（live binding）；`_hgFlow` / `_hgInput`（别名到 `web/js/harness/domrefs.js` 的节点表）这类惰性状态另配 setter。
 - 模块里原来用 `window['x']` / 裸全局（如 `connections`）的地方都已不存在——回归
   脚本里也别这么写，用 `window.<回归名单里的名字>`。
 

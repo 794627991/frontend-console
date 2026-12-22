@@ -32,7 +32,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { _HG } from './base.js';
-import { _hgInput, _hgWrap, _subBodyEl } from './state.js';
+import { nodes } from './domrefs.js';
 import { _SUB_TEAM, _sub, _subActivate, _subPseudoOnRebuild, _subShow, _subTabsPaint } from './subpane.js';
 import { refreshSessions, switchTo } from './sessions.js';
 import { openTeamRoster } from './teamroster.js';
@@ -66,7 +66,7 @@ const _T = {
 /** main.js 的 buildClaudeHarnessTab 在面板 DOM 就位后调：记下容器、布线、登记伪 tab 的重建。 */
 function teamMount() {
   _stopPoll();
-  const w = _hgWrap;
+  const w = nodes.wrap;
   if (!w) { _T.dom = null; return; }
   const d = {
     mtabs: w.querySelector('[data-hg-mtabs]'),
@@ -121,7 +121,7 @@ function teamPaint(fromSwitch) {
   d.mtabs.style.display = tabs.length ? '' : 'none';
 
   d.card.classList.toggle('hg-team-member', member);
-  if (_hgInput) _hgInput.disabled = member;
+  if (nodes.input) nodes.input.disabled = member;
   // 发送键按「是不是成员会话、忙不忙」派生（composer/foot.jsx）：成员干活时它是「停止」，照常可用；
   // 不忙时它是发送、发不出去，置灰并让辅助技术听到。真正拦在 chatctl.sendRefusedByTeam
   _HG.teamMember = member;
@@ -144,7 +144,7 @@ function teamPaint(fromSwitch) {
 
 /** 输入卡 / 面板头上的团队开关。关的时候有成员在干活，后端回 409 要确认：确认后带
  *  force 再发一次。开关是启动参数，空闲的活进程由后端立刻换新、忙的下一条消息前换。 */
-/** 成员说明上「回负责人」的入口：输入卡头里那颗按钮，点击经 composerMount 交进来。 */
+/** 成员说明上「回负责人」的入口：输入卡头里那颗按钮，点击经 pageOn 交进来。 */
 function teamBack() {
   if (_T.root) switchTo(_T.root);
 }
@@ -238,7 +238,7 @@ function _restore() {
 }
 
 function _ensurePane() {
-  const sub = _sub, body = _subBodyEl;
+  const sub = _sub, body = nodes.subBody;
   if (!sub || !body) return false;                 // AI 会话页不在
   const old = sub.tabs[_SUB_TEAM];
   if (old && old.sc && old.sc.isConnected) return true;
@@ -257,7 +257,7 @@ function _ensurePane() {
   _T.sc = sc;
   _T.ac = new AbortController();
   const root = createRoot(sc);
-  // 初次挂载同步做（同 composer/host.js）：交给调度器的话，成员树的尺寸要等它渲染完才量得到，适配会晚一拍
+  // 初次挂载同步做（同 page/host.js）：交给调度器的话，成员树的尺寸要等它渲染完才量得到，适配会晚一拍
   flushSync(() => root.render(createElement(TeamPane,
     { store: teamStore, clock: clockStore, view: viewStore, on: PANE_ON })));
   _T.react = root;

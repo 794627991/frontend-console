@@ -1,8 +1,8 @@
 // 会话流组件共用的小件：各组件共读的那几样（上下文）、图标、现成的 HTML 串怎么进 React 树、
 // 跟着时间走的现在时刻、时间线的标记行。
 //
-// 图标库里的一枚是一段 SVG 串。公共的点击委托、样式、导轨都认包着它的 <i> 槽——这里照原样放进
-// dangerouslySetInnerHTML，不把 SVG 拆成 JSX：拆了每一枚都要另写一份属性表，图标库换了这里不跟。
+// 图标库里的一枚是一段 SVG 串。这里照原样放进 dangerouslySetInnerHTML 的 <i> 槽，不把 SVG 拆成 JSX：
+// 拆了每一枚都要另写一份属性表，图标库换了这里不跟。
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ICO16 } from '../../core/icons.js';
 import { interval } from '../../core/timers.js';

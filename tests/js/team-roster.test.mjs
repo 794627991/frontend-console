@@ -34,7 +34,7 @@ const CSS = readRoot('web/style/harness.css');
 // ---- 接线的桩：teamroster.js 的四个依赖换成只记调用的替身（要在第一次加载 teamroster.js 之前登记）----
 const LOG = 'globalThis.__rsLog = globalThis.__rsLog || { banners: [], modal: [], forgets: [] };\n';
 stubWeb('core/util.js', LOG + `export function showBanner(msg, ms, bad) { globalThis.__rsLog.banners.push([String(msg), ms, !!bad]); }`);
-stubWeb('harness/state.js', LOG + `export const _hgWrap = { __hgWrapStub: true };`);
+stubWeb('harness/domrefs.js', LOG + `export const nodes = { wrap: { __hgWrapStub: true } };`);
 stubWeb('harness/teamdirect.js', LOG + `export function rosterForget() { globalThis.__rsLog.forgets.push(1); }`);
 stubWeb('harness/pop/modalroot.js', LOG + `
 export function openModal(host, Content, props, focus) {
@@ -740,7 +740,7 @@ test('接线真跑：先读后写、只碰两个接口、编辑器拿到的 prop
   const m = r.log.modal[0];
   assert.ok(m, '开了编辑器');
   assert.equal(m.Content, POP.RosterEditor, '内容就是 RosterEditor');
-  assert.ok(m.host.__hgWrapStub, '遮罩挂会话页根（_hgWrap）');
+  assert.ok(m.host.__hgWrapStub, '遮罩挂会话页根（nodes.wrap）');
   assert.equal(m.focus, '[data-r="name"]', '焦点放进岗位名那一格');
   assert.deepEqual(m.props.groups, GROUPS);
   assert.deepEqual(m.props.archetypes, ARCHS);

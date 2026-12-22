@@ -8,7 +8,8 @@
 // ============================================================
 import { _HG } from './base.js';
 import { mcpInfoView } from './composer/model.js';
-import { _hgConn, _hgWrap } from './state.js';
+import { _hgConn } from './state.js';
+import { nodes } from './domrefs.js';
 import { openPop } from './input-fx.js';
 import { poller } from '../core/poll.js';
 import { tabSignal } from '../core/tabs.js';
@@ -54,7 +55,7 @@ function mcpPoll(on) {
 // harness tab 不在就不发请求；周期由 init.js 的轮询区驱动（30 秒一次），harness 建 tab 时也调一次。
 // 没取到状态时记成 null——界面标成弱化态、悬浮提示里写「状态未知」，不冒充「未运行」
 async function mcpStateRefresh() {
-  if (!_hgWrap || !_hgWrap.isConnected) return;
+  if (!nodes.wrap || !nodes.wrap.isConnected) return;
   let j = null;
   try { j = await (await fetch('/api/ai/mcp_info')).json(); } catch(_) {}
   _HG.mcpOn = (j && j.ok) ? !!j.backend_url : null;

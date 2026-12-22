@@ -1,7 +1,7 @@
 // harness managers.js：子代理模型弹窗（hgSubagentManager / openSubagentCfg）。弹窗的外壳是模态机制的（pop/modalroot.js），
 // 里面的内容是 React 画的（pop/subagent.jsx）；这里管问后端、保存与提示。
 import { showBanner } from '../core/util.js';
-import { _hgWrap } from './state.js';
+import { nodes } from './domrefs.js';
 import { _HG } from './base.js';
 import { openModal } from './pop/modalroot.js';
 import { SubagentCfg } from './pop/subagent.js';
@@ -55,7 +55,7 @@ import { subagentView } from './composer/model.js';
     } catch(e) { showBanner('保存失败：' + e, 3000, true); }
   }
   function hgSubagentManager(init, picked, dfltName, vendors) {
-    return openModal(_hgWrap, SubagentCfg, { view: subagentView(init, picked, dfltName, vendors) }, '[data-hg-sa-model]');
+    return openModal(nodes.wrap, SubagentCfg, { view: subagentView(init, picked, dfltName, vendors) }, '[data-hg-sa-model]');
   }
 
 export { openSubagentCfg };

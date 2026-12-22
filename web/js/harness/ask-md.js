@@ -5,9 +5,12 @@ import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { __newWindow } from '../net/web-panel.js';
 import { DocView } from '../doc/view/index.js';
-import { _codeIO, _hgWrap, set__codeIO } from './state.js';
+import { nodes } from './domrefs.js';
+
 import { _harnessMdInstance, _hgNormalizeFences } from './base.js';
 import { blockStarts } from './flow/mdstream.js';
+
+let _codeIO = null;   // 代码块懒高亮的 IntersectionObserver（只本模块用；建面板时 resetCodeIO 清掉旧的）
 
   // 高亮缓存池（对照 ZCode shikiHighlighter.ts:56 的指纹 key + 结果
   // 缓存）：key=语言:长度:首100:尾100（不存全文防 key 本身膨胀）；命中直接
@@ -36,7 +39,7 @@ import { blockStarts } from './flow/mdstream.js';
       head.innerHTML = `<span>${esc(lang || 'text')}</span>`;
       const cp = document.createElement('button');
       cp.className = 'hg-code-copy'; cp.textContent = '复制'; cp.title = '复制代码';
-      // 点击由 flow 委托处理（盒子被整个换掉的时候，行内绑定会跟着丢）
+      // 点击由正文容器的 onClick（items.jsx 的 mdClick）与分屏页体的 subBodyClick 接（盒子被整个换掉的时候，行内绑定会跟着丢）
       head.appendChild(cp);
       pre.replaceWith(box);
       box.appendChild(head);
@@ -143,19 +146,24 @@ import { blockStarts } from './flow/mdstream.js';
     codeBlockEnhance(b);
     return b;
   }
+  /** 面板重建时清掉旧的懒高亮观察器（旧的 observer 还记着上一个面板的节点）。 */
+  function resetCodeIO() {
+    if (_codeIO && _codeIO.disconnect) _codeIO.disconnect();
+    _codeIO = null;
+  }
   function _codeLazyEnhance(container) {
     const codes = container.querySelectorAll('pre > code');
     if (!codes.length) return;
     if (typeof IntersectionObserver === 'undefined') { codeBlockEnhance(container); return; }
     if (!_codeIO) {
-      set__codeIO(new IntersectionObserver((ents) => {
+      _codeIO = new IntersectionObserver((ents) => {
         ents.forEach(en => {
           if (!en.isIntersecting) return;
           _codeIO.unobserve(en.target);
           const pre = en.target.parentElement;
           if (pre && pre.isConnected) codeBlockEnhance(pre.parentElement || pre);
         });
-      }, { rootMargin: '200px' }));   // 视口外 200px 提前量，滚动时亮得无感
+      }, { rootMargin: '200px' });   // 视口外 200px 提前量，滚动时亮得无感
     }
     codes.forEach(c => _codeIO.observe(c));
   }
@@ -202,7 +210,7 @@ import { blockStarts } from './flow/mdstream.js';
     ov.addEventListener('keydown', () => {});
     const escFn = (e) => { if (e.key === 'Escape') { ov.remove(); document.removeEventListener('keydown', escFn); } };
     document.addEventListener('keydown', escFn);
-    _hgWrap.appendChild(ov);
+    nodes.wrap.appendChild(ov);
   }
   // （用户实测问题2）：位置键开合记忆（_hgPathKey/_hgSaveOpen/
   // _hgApplyOpen）整体退役——键按 DOM 位置索引链编，跨 DOM 代际（抽屉
@@ -211,5 +219,5 @@ import { blockStarts } from './flow/mdstream.js';
   // 收起；开合在当前 DOM 生命周期内有效，用户意图经快照 dataset（userToggled）
   // 忠实序列化。段体系的 _hgSubSaveOpen 与 sub: 折叠键已随段退役删除
 
-export { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBubble, openLightbox };
+export { _codeLazyEnhance, attChipsHtml, codeBlockEnhance, copyText, mdBubble, openLightbox, resetCodeIO };
 export { mdBlockStarts, renderMd };

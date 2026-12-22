@@ -22,7 +22,7 @@ const SIDE_JS = read('harness/composer/side.js');
 const SIDE_MODEL = read('harness/composer/side-model.js');
 const SIDELIST = read('harness/sidelist.js');
 const SHELL = read('harness/shell.js');
-const HOST = read('harness/composer/host.js');
+const FRAME = read('harness/page/frame.jsx');
 const MAIN = read('harness/main.js');
 const CHAT = read('harness/chatctl.js');
 
@@ -407,8 +407,7 @@ test('接线：点会话卡切过去；点组头折叠（不往外冒）；点�
   assert.match(SIDE_JSX, /import \{ sessionDelete, sessionRename \} from '\.\.\/sidelist\.js';/);
   assert.match(SIDE_JSX, /import \{ schemeBadge, switchTo \} from '\.\.\/sessions\.js';/);
   // 槽在模板里，组件挂在槽里（值都取自界面状态仓库）
-  assert.match(MAIN, /<div class="hg-search-wrap" data-hg-searchwrap><\/div>\n\s+<div class="hg-sessions" data-hg-sessions><\/div>/);
-  assert.match(HOST, /\['\[data-hg-searchwrap\]', SideSearch, \(\) => \(\{ store: _UI \}\)\],\n\s+\['\[data-hg-sessions\]', SideList, \(\) => \(\{ store: _UI \}\)\],/);
+  assert.match(FRAME, /<div className="hg-search-wrap" data-hg-searchwrap><SideSearch store=\{store\} \/><\/div>\n\s+<div className="hg-sessions" data-hg-sessions><SideList store=\{store\} \/><\/div>/);
   // /resume：把焦点放进搜索框。节点是组件挂上时交出来的；面板没挂着就没有这个节点，什么都不做
   assert.match(CHAT, /focusSideSearch\(\);\n\s+showBanner\('点击左侧会话即可切换', 2200\);/);
   // 搜索聚焦只做一件事：有节点就把焦点放进去（有节点时真的调了 focus，在浏览器里验；这里钉的是「只认 searchEl、只调 focus」）

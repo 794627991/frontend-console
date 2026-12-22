@@ -54,8 +54,10 @@ export function mountConversation(store, host, hooks, opt) {
     scrollBottom: follow.toBottom, following: follow.is, follow: follow.set,
     press: press.press, pressed: press.pressed,
   });
-  // 视图一建出来容器里就是「加载中」：上一个的内容不留在这里冒充这一个
-  host.replaceChildren();
+  // 容器里还有页面骨架 React 画的欢迎页与系统卡（page/frame.jsx 的 FlowExtras）：只摘上一次会话流自己挂的
+  // .fl-root——上一个会话的内容不留在这里冒充这一个（新根的「加载中」盖住整个会话流）
+  const prevRoot = host.querySelector('.fl-root');
+  if (prevRoot) prevRoot.remove();
   const el = document.createElement('div');
   el.className = 'fl-root';
   host.appendChild(el);
@@ -133,7 +135,7 @@ export function mountConversation(store, host, hooks, opt) {
       ac.abort();                    // 定时器、帧、监听随销毁信号停
       side.close();
       model.dispose();
-      root.unmount();
+      try { root.unmount(); } finally { el.remove(); }   // 自己那一个 .fl-root 随手摘掉（unmount 抛了也摘；容器里别的东西是页面骨架的，不碰）
     },
     /** 主窗说这个子代理结束了（只有子窗格有；会话流上是 null）。 */
     notify: side.notify,

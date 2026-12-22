@@ -524,8 +524,8 @@ test('正文各成一行、不进过程段（做完后中间说的话随「已�
   assert.ok(chatHtml.includes('data-hg-rewind'), '回滚还在');
   assert.equal(chatHtml.includes('data-rwa="你好呀"'), true, '不到 60 字的锚点是全文');
   // 对照三条：锚点不截 / 在跑也出操作栏 / 不看过程开合
-  const noAnchor = await mutantOf('harness/flow/items.js', '"data-rwa": rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : void 0,',
-    '"data-rwa": rewind ? txt(row.text).trim() : void 0,');
+  const noAnchor = await mutantOf('harness/flow/items.js', 'const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);',
+    'const rwa = txt(row.text).trim();');
   assert.ok(row(texts[1], true, noAnchor).includes('data-rwa="结论' + 'x'.repeat(80) + '"'), '对照自己失效了：不截时锚点是全文');
   const always = await mutantOf('harness/flow/items.js', 'const done = isLast && !unit.running;', 'const done = isLast;');
   const run = world([head('running'), ask('看看'), said(1, '在跑时说的话')], RUNNING);

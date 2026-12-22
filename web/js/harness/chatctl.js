@@ -1,10 +1,10 @@
 // harness chatctl.js：会话列表渲染、发送管线（send/dispatch）、模型切换、
 // 斜杠命令与停止/排队链路。
-import { esc, showBanner } from '../core/util.js';
+import { showBanner } from '../core/util.js';
 import { dispatchUi } from '../core/sense.js';
-import { _hgConn, _hgFlow, _hgInput, _hgQ, _hgWrap } from './state.js';
-import { toBottom } from './scrollbtm.js';
-import { _HG, _hgHistAppend, _hgHistRead, _hgWinTag, TEAM_MEMBER_NO_SEND } from './base.js';
+import { _hgConn } from './state.js';
+import { nodes } from './domrefs.js';
+import { _HG, _UI, _hgHistAppend, _hgHistRead, _hgWinTag, TEAM_MEMBER_NO_SEND } from './base.js';
 import { focusSideSearch } from './composer/side.js';
 import { harnessTitle } from './uistate.js';
 import { askSweep } from './ask/host.js';
@@ -98,16 +98,17 @@ import { guard } from '../core/guard.js';
    *  几条先后回来）就接在后面，别把人家的字盖掉。附件回到发它的那个会话名下（sid 是发起时的
    *  会话）：等结果的这会儿切走了会话，放进眼前的附件条会被这个会话的下一条消息带走 */
   function _hgRestoreInput(text, atts, sid) {
-    if (text) {
-      _hgInput.value = _hgInput.value ? (_hgInput.value + '\n' + text) : text;
+    const inp = nodes.input;      // 发送失败回来时面板可能已经关了（节点表清空）：文字放不回就不放
+    if (text && inp) {
+      inp.value = inp.value ? (inp.value + '\n' + text) : text;
       // 输入卡要真的「回来了」：高度跟着文字走、@ 引用的高亮层重画（发送那一刻都清掉了）。
       // 会话页藏着的时候量不到文字的高度（读到 0）：高度不动，切回去一打字它自己会重算
-      const h = _hgInput.scrollHeight;
+      const h = inp.scrollHeight;
       if (h > 0) {
-        _hgInput.style.height = 'auto';
-        _hgInput.style.height = Math.min(h, 200) + 'px';
+        inp.style.height = 'auto';
+        inp.style.height = Math.min(h, 200) + 'px';
       }
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
+      renderOverlay(inp.value, teamOf(_HG.sessions, _HG.sid));
     }
     if (atts && atts.length) {
       if (sid && sid !== _HG.sid) _HG.attsBy[sid] = atts.concat(_HG.attsBy[sid] || []);
@@ -218,23 +219,11 @@ import { guard } from '../core/guard.js';
     ['/todos', '任务列表（模型回复中会展示任务进度）'],
     ['/export', '导出对话（暂不支持，可在 ~/.claude/projects 找转写）'],
   ];
-  // 斜杠命令的结果卡挂在消息区的末尾——会话流自己是 React 画的，这张卡排在它后面，刷新之后不在
-  function hideWelcome() {
-    const w = _hgFlow.querySelector('.hg-welcome');
-    if (w) w.remove();
-  }
-  function addRow(el) {
-    hideWelcome();
-    _hgFlow.appendChild(el);
-    toBottom();
-    return el;
-  }
+  // 斜杠命令的结果卡：写进界面状态（_UI.sysCards，整份换引用）由 page/syscards.jsx 画在消息区末尾；
+  // 与欢迎页互斥（有卡就不显示欢迎页），刷新之后不在（切会话清空）。回底不在这里做：卡到 React 提交才落 DOM，
+  // 写状态的这一拍滚到底量不到卡的高度——卡落进 DOM 之后由组件经 on.cardsLanded 回底（page/syscards.jsx）
   function renderSysCard(title, rows) {
-    const d = document.createElement('div');
-    d.className = 'h-syscard';
-    d.innerHTML = '<div class="h-syscard-t">' + esc(title) + '</div>' +
-      rows.map(r => '<div class="h-syscard-r"><b>' + esc(r[0]) + '</b><span>' + esc(r[1]) + '</span></div>').join('');
-    addRow(d);
+    _UI.set({ welcome: false, sysCards: _UI.get().sysCards.concat([{ title, rows }]) });
   }
   async function _hgOverWindow(j, prev, retry) {
     // 切到小窗口模型、会话已放不下：问一句要不要先压缩再切（用户令）。
@@ -391,7 +380,7 @@ import { guard } from '../core/guard.js';
         renderSysCard('MCP 服务器（claude mcp list 实时状态）', rows.length ? rows : [['（空）', '没有配置任何 MCP 服务器']]);
       })();
     } else if (cmd === 'resume') {
-      const side = _hgWrap.querySelector('.hg-side');
+      const side = nodes.wrap.querySelector('.hg-side');
       if (side) { side.classList.remove('flash'); void side.offsetWidth; side.classList.add('flash'); }
       focusSideSearch();
       showBanner('点击左侧会话即可切换', 2200);
@@ -525,7 +514,7 @@ import { guard } from '../core/guard.js';
     }).catch(() => {});
   }
   function slashMenuUpdate() {
-    const mm = _hgInput.value.match(/^\/([a-z0-9_-]*)$/i);
+    const mm = nodes.input.value.match(/^\/([a-z0-9_-]*)$/i);
     if (!mm) { if (_HG.pop === 'slash') closePop(); return; }
     const kw = mm[1].toLowerCase();
     const built = HG_SLASH.filter(x => x[0].slice(1).startsWith(kw))
@@ -536,7 +525,7 @@ import { guard } from '../core/guard.js';
     const list = built.concat(sk);
     if (!list.length) { if (_HG.pop === 'slash') closePop(); return; }
     _HG.slash = { list, sel: 0 };
-    openPop('slash', _hgInput);
+    openPop('slash', nodes.input);
     // 技能懒加载：首次敲 / 后台拉一次，到了重弹把技能补进菜单
     if (!_HG.skills) {
       _HG.skills = [];
@@ -561,7 +550,7 @@ import { guard } from '../core/guard.js';
       _HG.slash = { ...s, sel };
       return true;
     }
-    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
+    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing)))) {
       e.preventDefault();
       slashPick(list[s.sel >= 0 ? s.sel : 0]);
       return true;
@@ -572,17 +561,17 @@ import { guard } from '../core/guard.js';
   function slashPick(x) {
     if (!x) return;
     closePop();
-    _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
+    nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');
     if (x.slash) {
       if (x.slash === 'model') {
         if (_hgOpenModelPop) _hgOpenModelPop();
-        else _hgQ('[data-hg-model]').click();
+        else nodes.wrap.querySelector('[data-hg-model]').click();
       }
       else execSlash('/' + x.slash);
     } else {
-      _hgInput.value = '/' + x.skill + ' ';           // 技能：插入待补参（同⚡按钮行为）
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
-      _hgInput.focus();
+      nodes.input.value = '/' + x.skill + ' ';           // 技能：插入待补参（同⚡按钮行为）
+      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      nodes.input.focus();
     }
   }
   /** Agent Teams：成员会话只听负责人的。用户的话有几条路通向一个会话——发送键 / 回车
@@ -629,7 +618,7 @@ import { guard } from '../core/guard.js';
       }
       return false;
     }
-    _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
+    if (nodes.input) { nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay(''); }
     clearAtts();
     if (sid) delete _HG.attsBy[sid];
     if (quote) setQuote(null);
@@ -656,7 +645,8 @@ import { guard } from '../core/guard.js';
         if (_HG.sid !== sid0) return;
       }
     }
-    let text = _hgInput.value.trim();
+    if (!nodes.input) return;      // 等上传的这会儿面板关了：节点表清空，没处可发
+    let text = nodes.input.value.trim();
     if (!text && !_HG.atts.length) return;
     // Agent Teams（用户拍板「@ 就是给该角色发消息」）：行首 @ 的先看是不是直达——排在
     // 拼引用之前（引用另走 prefix）与忙时排队之前（直达不等负责人）。
@@ -667,6 +657,7 @@ import { guard } from '../core/guard.js';
       let direct = false;
       try { direct = await sendDirect(text); } finally { _hgDirectAsking = false; }
       if (direct) return;
+      if (!nodes.input) return;      // 等后端判直达的这会儿面板关了：节点表清空，没处可发
     }
     // （用户实锤「排队消息没带引用，引用条一直堆积」）：引用拼装
     // 上移到发送入口（dispatch 与 busy 排队共用）——只在 dispatch 内拼的
@@ -682,7 +673,7 @@ import { guard } from '../core/guard.js';
       const c0 = text.split(/\s/, 1)[0].toLowerCase();
       // DEAD 表命中也本地执行（拦下 CLI 交互命令，不发后端白耗一轮）
       if (HG_SLASH.some(x => x[0] === c0) || HG_SLASH_DEAD.some(x => x[0] === c0)) {
-        _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
+        nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');
         execSlash(text);
         return;
       }
@@ -694,12 +685,12 @@ import { guard } from '../core/guard.js';
     // 结束后自动发送；排队条上可 ↑立即 / ✎编辑 / 🗑丢弃
     if (_HG.busy) {
       queuePush({ text, images, files });
-      _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
+      nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');
       clearAtts();
       if (_HG.sid) delete _HG.attsBy[_HG.sid];   // 已随消息带走，暂存别再还回来
       return;
     }
-    _hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');
+    nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');
     clearAtts();
     if (_HG.sid) delete _HG.attsBy[_HG.sid];
     dispatch(text, images, files, true, atts);
@@ -748,7 +739,7 @@ import { guard } from '../core/guard.js';
   function handleHistoryKey(e) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return false;
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false;
-    const value = _hgInput.value;
+    const value = nodes.input.value;
     const nav = _HG.histNav;
     const untouched = nav && value === nav.recalled;
     if (e.key === 'ArrowUp') {
@@ -760,21 +751,21 @@ import { guard } from '../core/guard.js';
       const idx = untouched ? nav.index - 1 : history.length - 1;
       const draft = untouched ? nav.draft : value;
       _HG.histNav = { history, index: idx, draft, recalled: history[idx] };
-      _hgInput.value = history[idx];
-      _hgInput.style.height = 'auto'; _hgInput.style.height = Math.min(_hgInput.scrollHeight, 200) + 'px';
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
-      requestAnimationFrame(() => _hgInput.setSelectionRange(_hgInput.value.length, _hgInput.value.length));
+      nodes.input.value = history[idx];
+      nodes.input.style.height = 'auto'; nodes.input.style.height = Math.min(nodes.input.scrollHeight, 200) + 'px';
+      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
+      requestAnimationFrame(() => { if (nodes.input) nodes.input.setSelectionRange(nodes.input.value.length, nodes.input.value.length); });
       return true;
     }
     if (!untouched) return false;
     e.preventDefault();
     if (nav.index >= nav.history.length - 1) {
-      _hgInput.value = nav.draft; _HG.histNav = null;
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
+      nodes.input.value = nav.draft; _HG.histNav = null;
+      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
     } else {
       _HG.histNav = { history: nav.history, index: nav.index + 1, draft: nav.draft, recalled: nav.history[nav.index + 1] };
-      _hgInput.value = _HG.histNav.recalled;
-      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));
+      nodes.input.value = _HG.histNav.recalled;
+      renderOverlay(nodes.input.value, teamOf(_HG.sessions, _HG.sid));
     }
     return true;
   }

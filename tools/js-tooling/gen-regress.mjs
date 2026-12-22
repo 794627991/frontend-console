@@ -33,6 +33,12 @@ const ROOT = process.env.FC_FE_ROOT
 const OUT = path.join(ROOT, 'web', 'js', 'regress.js');
 const CHECK = process.argv.includes('--check');
 
+// 回归脚本取的 window 名里有两个原先是 state.js 的 DOM 引用变量，现在由 domrefs.js 的 nodes 表持有：
+// 名单照旧收这两个名字（脚本不改），取值 / 写值落到 nodes 的属性上
+const NODE_ALIAS = { _hgFlow: 'flow', _hgInput: 'input' };
+const NODE_FILE = 'js/harness/domrefs.js';
+const srcOf = (n) => defs.get(n) || (NODE_ALIAS[n] ? NODE_FILE : undefined);
+
 // 导出名 → 定义它的模块（web/js 相对）
 const defs = new Map();
 for (const [file, info] of Object.entries(analyze.graph)) {
@@ -114,12 +120,12 @@ const missing = new Map();         // 裸名取用了没导出的函数 → [取
 const weakHits = new Map();        // 全小写名字的弱形态命中（没登记进 BARE_IGNORE 的）
 const note = (m, k, where) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(where); };
 const take = (name, file, strong) => {
-  if (!defs.has(name) && !unexported.has(name)) return;
+  if (!defs.has(name) && !unexported.has(name) && !NODE_ALIAS[name]) return;
   if (!strong && !/[A-Z_]/.test(name)) {
     if (!BARE_IGNORE.has(name)) note(weakHits, name, file);
     return;
   }
-  if (defs.has(name)) used.add(name);
+  if (defs.has(name) || NODE_ALIAS[name]) used.add(name);
   else note(missing, name, file);
 };
 const scan = (s, re, file, strong, skip) => {
@@ -141,7 +147,7 @@ for (const file of fs.readdirSync(regDir).sort()) {
   // docstring 写了一句「`window.tabs` 就是带 id 的元素」，tabs 混进了回归名单——
   // 原来这一形态是对整份源码做正则，docstring 与 # 注释都算）
   for (const s of pyStrings(src)) {
-    for (const m of s.matchAll(/\bwindow\.([A-Za-z_$][\w$]*)/g)) if (defs.has(m[1])) used.add(m[1]);
+    for (const m of s.matchAll(/\bwindow\.([A-Za-z_$][\w$]*)/g)) if (defs.has(m[1]) || NODE_ALIAS[m[1]]) used.add(m[1]);
     scan(s, BARE_CALL, file, true);
     scan(s, BARE_TYPE, file, true);
     scan(s, BARE_PROP, file, false, (m, t) => FILE_EXT.test(t.slice(m.index + m[0].length)));
@@ -168,7 +174,7 @@ if (weakHits.size) {
 
 const rel = (f) => './' + path.relative(path.join(ROOT, 'web', 'js'), path.join(ROOT, 'web', f)).split(path.sep).join('/');
 const byFile = new Map();
-for (const n of names) (byFile.get(defs.get(n)) || byFile.set(defs.get(n), []).get(defs.get(n))).push(n);
+for (const n of names) (byFile.get(srcOf(n)) || byFile.set(srcOf(n), []).get(srcOf(n))).push(n);
 const setters = names.filter((n) => defs.has(`set_${n}`));
 
 const L = [];
@@ -185,10 +191,11 @@ L.push('// window.__FC_REGRESSION，main.js 据此动态 import 本文件。正�
 L.push('// 不加载——这是模块导出回到 window 的唯一出口。');
 L.push('//');
 L.push('// 取值一律走 getter：import 进来的是 live binding，{ X } 这种对象字面量会在');
-L.push('// 本文件求值时把值凝固住（_hgFlow 这类随后会被 set_xxx 改写的状态就取不到');
+L.push('// 本文件求值时把值凝固住（随后会被 set_xxx 改写的状态就取不到');
 L.push('// 当前值）。原来是存取器 / 全局 let 的名字再配 setter，写入经定义方的 set_xxx。');
 for (const [f, ns] of [...byFile].sort()) {
-  L.push(`import { ${ns.join(', ')} } from '${rel(f)}';`);
+  const imp = [...new Set(ns.map((n) => (NODE_ALIAS[n] ? 'nodes' : n)))];
+  L.push(`import { ${imp.join(', ')} } from '${rel(f)}';`);
   const st = ns.filter((n) => setters.includes(n)).map((n) => `set_${n}`);
   if (st.length) L.push(`import { ${st.join(', ')} } from '${rel(defs.get(st[0]))}';`);
 }
@@ -204,7 +211,7 @@ L.push('};');
 L.push('');
 L.push('// REG 对象：必须能按名字取到各 import 绑定的当前值——用 getter 映射');
 L.push('const REG = {');
-for (const n of names) L.push(`  ${n}: () => ${n},`);
+for (const n of names) L.push(NODE_ALIAS[n] ? `  ${n}: () => nodes.${NODE_ALIAS[n]},` : `  ${n}: () => ${n},`);
 L.push('};');
 L.push('');
 L.push('for (const name of LIVE) {');

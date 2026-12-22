@@ -41,7 +41,7 @@ function skillWorld(t, src = SKILLS) {
     cut(src, 'function skInstZhPatch() {', '\n}\n'),
   ].join('\n'), {
     SK, SK_UI, guard, timeout, fetch: fx.fetch, AbortController, document: { createElement: () => root },
-    _hgWrap: { appendChild() {} }, showBanner() {}, ICO16: { package: '' }, _skMount() {},
+    nodes: { wrap: { appendChild() {} } }, showBanner() {}, ICO16: { package: '' }, _skMount() {},
     skLoadStatus() {}, skRenderHome: () => paints.push('home'),
   }, 'return { skRepoOpen, skRepoClose };');
   return { ...api, c, fx, SK, root, paints,

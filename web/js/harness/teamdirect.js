@@ -11,7 +11,7 @@
 //     一份（roster.parse_direct），这里只做「以 @ 开头才问」；为了着色把那段切分照着写了
 //     一份，两份由 tests/test_team_direct_parity.py 对拍；
 //   · 负责人会话流里的两张卡（用户直达、成员答复的回显）归会话流那一层画（flow/teamcard.js 的视图算法、
-//     flow/items.jsx 的 CardRow）；这里只留卡片上「查看完整过程」那颗按钮在消息流点击委托里的那一段。
+//     flow/items.jsx 的 CardRow）；卡片上「查看完整过程」那颗按钮的事件也在 CardRow 里（调 hooks.teamGo）。
 //     这两张卡用户点名要留着（用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）：动会话流的
 //     重建、重对齐、归一之前，先保证它们还在。
 //
@@ -155,16 +155,6 @@ function rosterNames() {
   return null;
 }
 
-/** 消息流点击委托里的那一段（main.js 调）：返回 true = 这一击是回显卡上「查看完整过程」那颗按钮，处理完了。
- *  go 是切会话的函数（sessions.js 的 switchTo），由调用方给。正文长了的展开由卡片自己管，不走委托。 */
-function teamRowClick(e, go) {
-  const btn = e.target.closest('[data-hg-team-go]');
-  if (!btn) return false;
-  e.stopPropagation();
-  if (btn.dataset.hgTeamGo && typeof go === 'function') go(btn.dataset.hgTeamGo);
-  return true;
-}
-
 export {
   applyPostMention, atMentionable, directOutcome, mayDirect, mentionList,
-  mentionPosts, parseDirect, rosterForget, rosterNames, rosterPosts, teamRowClick };
+  mentionPosts, parseDirect, rosterForget, rosterNames, rosterPosts };

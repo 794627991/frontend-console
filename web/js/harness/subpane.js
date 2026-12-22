@@ -6,7 +6,8 @@ import { tabSignal } from '../core/tabs.js';
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
 import { DocView, _subDocOpenEnsure, _subDocSetActive } from '../doc/view/index.js';
-import { _hgConn, _hgWrap, _subBodyEl, _subPaneEl } from './state.js';
+import { _hgConn } from './state.js';
+import { nodes } from './domrefs.js';
 import { _HG, _UI, _hToolLabel } from './base.js';
 import { agentLiveTo } from './agentslot.js';
 import { mdBubble } from './ask-md.js';
@@ -140,14 +141,14 @@ import { _hgAg } from './registry.js';
     if (_subDocOpenEnsure) _subDocOpenEnsure();
   }));
   function _subDynEnsure() {             // 动态页懒建（不夺焦点）
-    if (!_subPaneEl || _sub.tabs[_SUB_DYN]) return;
+    if (!nodes.subPane || _sub.tabs[_SUB_DYN]) return;
     const sc = document.createElement('div');
     sc.className = 'hg-sub-msgs hg-dyn-pane'; sc.dataset.tid = _SUB_DYN;
     sc.setAttribute('data-hg-dyn', '');   // 回归探活（tests/regression/test_l2_harness.py）按它认动态页；产品代码不读它，别删
     const tb = _sub.tabs[_SUB_DYN] = { label: '动态', type: '__dyn__', desc: '会话动态', sc,
                                        run: false, err: false, replay: false, model: '' };
     _sub.order.push(_SUB_DYN);
-    _subBodyEl.appendChild(sc);
+    nodes.subBody.appendChild(sc);
     // 内容归组件（subpane/dyn.jsx）：卸根的句柄记在 tab 的 onDestroy 上——切会话清场、关 tab 都先调它再拆节点
     tb.onDestroy = mountInto(sc, DynPage, { store: _UI, on: _hgDynOn, tid: _SUB_DYN });
     // 不夺焦的 tab 必须显式隐藏（_subDirEnsure 口径）——漏设会
@@ -157,7 +158,7 @@ import { _hgAg } from './registry.js';
     try { if (typeof _subTabsPaint === 'function') _subTabsPaint(); } catch (_) {}
   }
   function _subDynOpen() {               // 动态页伪 tab（懒建；胶囊点击的展开面）
-    if (!_subPaneEl) return;
+    if (!nodes.subPane) return;
     // （用户定调「点开胶囊后，状态、版本、目录显示，固定顺序排最前」）：
     // 胶囊展开即两伪 tab 全量在场（_subDirEnsure 头部链式带动态页，
     // 均不夺焦点）
@@ -203,7 +204,7 @@ import { _hgAg } from './registry.js';
   function _subDirEnsure() {
     // （用户需求）：胶囊/动态页打开时同步把目录 tab 懒建在场（不夺
     // 焦点）——点胶囊不再只看到单个视图，目录列表随手可切。已建时零操作
-    if (!_subPaneEl || _sub.tabs[_SUB_DIR]) return;
+    if (!nodes.subPane || _sub.tabs[_SUB_DIR]) return;
     const sc = document.createElement('div');
     sc.className = 'hg-sub-msgs hg-sub-dir'; sc.dataset.tid = _SUB_DIR;
     sc.style.display = 'none';   // 不夺焦的 tab 必须显式隐藏——CSS 层
@@ -212,13 +213,13 @@ import { _hgAg } from './registry.js';
     const tb = _sub.tabs[_SUB_DIR] = { label: '目录', type: '__dir__', desc: '子智能体目录', sc,
                                        run: false, err: false, replay: false, model: '' };
     _sub.order.push(_SUB_DIR);
-    _subBodyEl.appendChild(sc);
+    nodes.subBody.appendChild(sc);
     // 内容归组件（subpane/dir.jsx）：卸根的句柄记在 tab 的 onDestroy 上
     tb.onDestroy = mountInto(sc, DirPage, { store: _UI, on: _hgDirOn, tid: _SUB_DIR });
     _subTabsPaint();
   }
   function _subDirOpen() {
-    if (!_subPaneEl) return;
+    if (!nodes.subPane) return;
     _subDirEnsure();
     _subShow(_SUB_DIR, true); _subTabsPaint(); _subActivate(_SUB_DIR);
     renderSideStatus();   // 静默的注册表同步不会记拍、目录又已是激活页时不会自己重画：这里补一拍（与 _subDynOpen 同口径）
@@ -315,7 +316,7 @@ import { _hgAg } from './registry.js';
     }
     _sub.tabs = {}; _sub.order = []; _sub.active = null; _sub.manual = false;
     _HG.subOpen = false;   // 开合跟着清（激活随 _sub.active 写进仓库；胶囊等看这两个字段）
-    if (_subPaneEl) { _subPaneEl.style.display = 'none'; _subBodyEl.innerHTML = ''; }
+    if (nodes.subPane) { nodes.subPane.style.display = 'none'; nodes.subBody.innerHTML = ''; }
     _subTabsPaint();   // 清场把 tab 条清掉（仓库里的快照换成空数组，画它的是 subpane/tabs.jsx）
     // 「切回来要不要恢复」以清场前那一刻的窗格为准（<side-memo>）。写在清场之后：
     // 清场过程中谁都不许再改这个值。上一次切回留下的待认领 tab 一并作废
@@ -340,7 +341,7 @@ import { _hgAg } from './registry.js';
     return !!(tb && tb.pseudo);
   }
   function _hgSubRegion() {   // 聊天区总宽（px）；wrap 隐藏/未布局时 ≤0
-    const hg = _hgWrap && _hgWrap.querySelector('.hg');
+    const hg = nodes.wrap && nodes.wrap.querySelector('.hg');
     if (!hg) return 0;
     const side = hg.querySelector('.hg-side');
     return hg.clientWidth - ((side && side.offsetWidth) || 0);
@@ -380,7 +381,7 @@ import { _hgAg } from './registry.js';
       : (k === 'hg-subpane-team-pct' ? 44 : 50));
   }
   function _hgSubPctApply(pct, keyOpt) {
-    if (!_subPaneEl) return;
+    if (!nodes.subPane) return;
     const region = _hgSubRegion();
     // wrap 隐藏（后台 tab 收到 Task 派发自动开窗格）时不写死 px——clientWidth
     // 恒 0 会把宽度焊成几十 px，切回 tab 窗格缩成一竖条；保持 CSS 默认 50%
@@ -397,7 +398,7 @@ import { _hgAg } from './registry.js';
       : _k === 'hg-subpane-docopen-pct' ? 460
       : _k === 'hg-subpane-team-pct' ? 760
       : (_k === 'hg-subpane-aibr-pct' || _k === 'hg-subpane-doc-pct') ? 100000 : 620);
-    _subPaneEl.style.width = px + 'px';
+    nodes.subPane.style.width = px + 'px';
   }
 
 // <sub-resize>
@@ -432,10 +433,12 @@ function bindSubResize(el, deps) {
 }
 // </sub-resize>
   function _subBindResize(el) {
-    bindSubResize(el, { pane: _subPaneEl, region: _hgSubRegion, apply: _hgSubPctApply, key: _subPanePctKey });
+    // pane 用的时候现取：骨架挂载时 ref 回调子先于父——分隔条交回来时窗格的 ref 还没跑（nodes.subPane 还是 null），
+    // 按值捕获会让拖动永远拿到空窗格
+    bindSubResize(el, { get pane() { return nodes.subPane; }, region: _hgSubRegion, apply: _hgSubPctApply, key: _subPanePctKey });
   }
   function _subShow(pendingTid, userIntent) {
-    if (!_subPaneEl || _HG.subOpen) return;
+    if (!nodes.subPane || _HG.subOpen) return;
     // 只有用户动作才记「想让它开着」——自动派发（manual=false 的
     // Task 自动开）不记，否则一次自动派发就把该会话永久钉成「要弹」。
     // 这张表的含义是「切走那一刻窗格开着吗」，由 _subReset 在清场
@@ -448,12 +451,12 @@ function bindSubResize(el, deps) {
     // ② 过渡恢复必须等下一帧：reflow 固化首帧布局后同 tick 恢复过渡，随后
     //    _subActivate 的窄档写入即播 50%→30% 收缩动画。
     //    rAF 下一帧恢复，本 tick 内后续写宽全在禁用期，同值写入无动画
-    _subPaneEl.style.transition = 'none';
+    nodes.subPane.style.transition = 'none';
     _hgSubPctApply(_hgSubPctGet(_subPanePctKey(pendingTid)));
-    _subPaneEl.style.display = 'flex';
+    nodes.subPane.style.display = 'flex';
     _HG.subOpen = true;
-    void _subPaneEl.offsetWidth;
-    raf(() => { if (_subPaneEl) _subPaneEl.style.transition = ''; }, _hgConn ? tabSignal(_hgConn) : undefined);
+    void nodes.subPane.offsetWidth;
+    raf(() => { if (nodes.subPane) nodes.subPane.style.transition = ''; }, _hgConn ? tabSignal(_hgConn) : undefined);
   }
   // 头像的底色按名字定：同一种类型永远是同一色
   function _hgAvaCls(name) {
@@ -514,7 +517,7 @@ function bindSubResize(el, deps) {
     tb.fin = true;
   }
   function _subOpen(tid, type, desc, replay, silent) {
-    if (!_subPaneEl) return;
+    if (!nodes.subPane) return;
     tid = _subTid(tid);   // 续派包装 id 归一——命中原 tab 直接激活，绝不另开
     if (!_sub.tabs[tid]) {
       const sc = document.createElement('div');
@@ -556,7 +559,7 @@ function bindSubResize(el, deps) {
           delete _sub.tabs[old];
         }
       }
-      _subBodyEl.appendChild(sc);
+      nodes.subBody.appendChild(sc);
       // 这里只建容器：内容与定稿都归会话流（调用方接着交给 V4Main.subOpen，见 flow/convhost.js 的子窗格那一侧）；
       // 没有子投影可订阅的（独立会话的协作代理拿不到真实 id）由 _subReplay 自己放头、占位说明与结论
     }
@@ -588,7 +591,7 @@ function bindSubResize(el, deps) {
       （用户实锤「切回 A 会话，AI 浏览器没了，侧边框整个没有了」）。 */
   function _subRestoreForSession(sid) {
     const memo = sid ? (_subMemoBySid || {})[sid] : null;
-    if (!memo || !_subPaneEl) return;
+    if (!memo || !nodes.subPane) return;
     if (!_subMemoWants(memo)) return;      // 用户关着的 / 切走时就没开：保持现状
     for (const t of memo.pseudo) {
       if (_sub.tabs[t]) continue;          // 文档标签的壳已被文档那边重建
@@ -720,7 +723,7 @@ function bindSubResize(el, deps) {
     return tb;
   }
   function _subReplay(tid, type, desc, agentId, force, alive, silent) {
-    if (!_subPaneEl) return;
+    if (!nodes.subPane) return;
     const tid0 = tid;     // 归一前键留存——解析漏斗回填档案落在
                           // 包装键，归一键可能无档案，双查防活代理误判死
     tid = _subTid(tid);   // 包装 id/真实 agentId 均归一到原子代理 tab 键
@@ -798,7 +801,7 @@ function bindSubResize(el, deps) {
   */
   function _subSyncChrome(tid) {
     if (!tid || !_sub.tabs[tid]) return;
-    _subBodyEl.querySelectorAll('.hg-sub-msgs').forEach(x =>
+    nodes.subBody.querySelectorAll('.hg-sub-msgs').forEach(x =>
       x.style.display = x.dataset.tid === tid ? '' : 'none');
     _hgSubPctApply(_hgSubPctGet());
     if (V4Main.subFocus) { try { V4Main.subFocus(tid); } catch (_) {} }
@@ -977,7 +980,7 @@ function bindSubResize(el, deps) {
     if (any) _subTabsPaint();
     // 用户手动打开的窗格不自动收——用户正在围观，收走就是
     // 「弹了出来一会又收回去了」；只有 ✕ 手动关。切会话/关 tab 清空不变。
-    if (_subPaneEl && !_sub.manual) { _subPaneEl.style.display = 'none'; _HG.subOpen = false; }
+    if (nodes.subPane && !_sub.manual) { nodes.subPane.style.display = 'none'; _HG.subOpen = false; }
   }
 export { _sub, _SUB_DIR, _SUB_DYN, _SUB_AIBR, _SUB_DOCA, _SUB_DOCU_PREFIX, _SUB_DOCOPEN, _SUB_TEAM, _subIsPseudo };
 export { _hgSubPctApply, _hgSubRegion, _subActivate, _subActiveBySidForget, _subDirEnsure, _subDirOpen, _subDirRowClick };

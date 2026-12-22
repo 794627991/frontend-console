@@ -208,8 +208,9 @@ def test_frontend_core_knows_no_optional_module():
                                     "_sortBuckets.get(pid.slice(0, ci + 1))")),
             ("harness/shell.js", shell, ("export { _harnessClose, addSideExtras, mountSideExtras,",
                                          "function mountSideExtras(wrap)")),
-            ("harness/main.js", hmain, ('<div class="hg-side-extras" data-hg-side-extras></div>',
-                                        "mountSideExtras(_hgWrap);")),
+            ("harness/main.js", hmain, ("mountSideExtras(wrap);",)),
+            ("harness/page/frame.jsx", _web("js", "harness", "page", "frame.jsx"),
+             ('<div className="hg-side-extras" data-hg-side-extras></div>',)),
             ("harness/chatctl.js", chatctl, ("function registerSkillZh(map)", "newChat, registerSkillZh };")),
             ("sys/settings.js", settings, ("export function addFaqItem(text)",
                                            "${_faqItems.map(t => t + '<br>').join('')}"))):

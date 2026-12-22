@@ -61,7 +61,7 @@ function setup({ reply = () => DATA, wrap = { isConnected: true }, visible = 'vi
   const calls = { fetch: [], polls: [], open: [] };
   const ctx = {
     document: { visibilityState: visible },
-    _HG: {}, _hgWrap: wrap, _hgConn: { portId: 'harness:gui' },
+    _HG: {}, nodes: { wrap }, _hgConn: { portId: 'harness:gui' },
     fetch: async (url) => { calls.fetch.push(url); return { json: async () => reply(url) }; },
     openPop: (kind, anchor) => { calls.open.push([kind, anchor]); },
     poller: fakePoller(calls.polls),
@@ -329,12 +329,12 @@ test('按钮状态：harness tab 不在（面板根节点已从页面上摘掉�
   h.ctx._HG.mcpOn = false;
   await h.run('mcpStateRefresh()');
   assert.deepEqual([h.calls.fetch.length, h.ctx._HG.mcpOn], [0, false]);
-  h.ctx._hgWrap = null;
+  h.ctx.nodes.wrap = null;
   await h.run('mcpStateRefresh()');
   assert.equal(h.calls.fetch.length, 0, '面板还没建出来时也不发');
   // 对照（变异）：不看面板在不在
   const bad = setup({ wrap: { isConnected: false } });
-  const guard = 'if (!_hgWrap || !_hgWrap.isConnected) return;';
+  const guard = 'if (!nodes.wrap || !nodes.wrap.isConnected) return;';
   const fn = cutFn('async function mcpStateRefresh()');
   assert.ok(fn.includes(guard), '对照的基准串过时了');
   vm.runInContext(fn.replace(guard, ''), bad.ctx);

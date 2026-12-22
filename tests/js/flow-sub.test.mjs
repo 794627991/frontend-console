@@ -1037,11 +1037,11 @@ test('激活子代理 tab 传的是任务号：这个窗格的流要起、别的
       pause() { this.on = false; }
       close() { this.on = false; }
     }
-    const api = run(src, { V4Store, mountConversation: () => ({ close() {} }), agentHooks: {},
+    const api = run(src, { V4Store, mountConversation: () => ({ close() {} }), agentHooks: {}, allHooks: () => ({}),
       agentFiles: () => ({ label: () => 'X' }), _HG: { sid: 's1' } },
       'return { open: v4SubOpen, focus: v4SubFocus, close: v4SubClose, subs: _subs };');
     const tabs = {};
-    const sync = run(syncSrc, { _subBodyEl: { querySelectorAll: () => [] }, _hgSubPctApply() {}, _hgSubPctGet: () => 0,
+    const sync = run(syncSrc, { nodes: { subBody: { querySelectorAll: () => [] } }, _hgSubPctApply() {}, _hgSubPctGet: () => 0,
       _sub: { tabs }, V4Main: { subFocus: api.focus } }, 'return _subSyncChrome;');
     return { api, sync, tabs, on: (a) => stores['sub:' + a].on };
   }

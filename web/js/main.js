@@ -78,7 +78,7 @@ import './core/a11y.js';
 // @extend-ai/react-xlsx wasm 引擎，由 office-viewer.js 分发过来
 import './doc/office-engine.js';
 // 文档预览引擎：DocView.mount / 分屏文档标签 / 路径可点。
-// ask-md 的 renderMd 与 harness main 的点击委托都要用它
+// ask-md 的 renderMd 与 harness 的正文点击（flowAct.openDocLink → _hgDocLinkOpen）都要用它
 import './doc/view/index.js';
 import './doc/office-viewer.js';
 

@@ -1,5 +1,5 @@
 // harness fx.js：活动计时、上下文容量环/容量卡、忙闲与输入态派生。
-import { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, set__hgCostEl, set__hgCtxInFlight,
+import { _hgConn, _hgCtxInFlight, _hgCtxPollPending, set__hgCtxInFlight,
   set__hgCtxPollPending } from './state.js';
 import { _HG, _UI } from './base.js';
 import { _hgQueueSync } from './sessions.js';
@@ -8,6 +8,8 @@ import { mountInto } from './pop/modalroot.js';
 import { CtxCard } from './pop/ctxcard.js';
 import { tabSignal } from '../core/tabs.js';
 import { timeout } from '../core/timers.js';
+
+let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环，经 ctxRingHost 入口交进来；只本模块用）
   // 活动计时的起点。面板的秒表每拍从它算（胶囊不画计时），这里不走定时器
   function actStart(sinceMs) {
     if (_HG.actStart) {
@@ -179,7 +181,7 @@ import { timeout } from '../core/timers.js';
   // 圆环的节点由组件建：宿主把它交进来（卸载时交回 null）。容量卡的悬浮与定位认这个节点；交回 null 时
   // 开着的容量卡收掉——它挂在 body 上，不随面板的节点走
   function ctxRingHost(el) {
-    set__hgCostEl(el);
+    _hgCostEl = el;
     if (!el) { _hgCtxCardClose(); return; }
     _hgCtxCardBind();
   }

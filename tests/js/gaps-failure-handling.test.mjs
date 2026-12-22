@@ -505,7 +505,7 @@ function chatRig(text, atts, opts) {
     cut(src, src.includes('restoreInput, atts) {') ? '  async function dispatch(text, images, files, restoreInput, atts) {'
       : '  async function dispatch(text, images, files, restoreInput) {', '\n  }\n');
   const api = run(fns, {
-    _HG: hg, _hgInput: input, fetch: fx.fetch, showBanner: (...a) => banners.push(a),
+    _HG: hg, nodes: { input }, fetch: fx.fetch, showBanner: (...a) => banners.push(a),
     ensureSession: () => o.session(),
     _hgHistAppend: (sid, t) => { hist.push(t); },
     setBusy: (v) => { hg.busy = v; },
@@ -610,7 +610,7 @@ test('发送：话放回输入框时会话页正藏着（量不到文字的高�
 });
 
 test('对照（变异）：放回时不管量不量得到文字的高度——藏着的页面里输入框被压成 0', async () => {
-  const src = mutant(CHAT, '      const h = _hgInput.scrollHeight;\n      if (h > 0) {', '      const h = _hgInput.scrollHeight;\n      if (true) {');
+  const src = mutant(CHAT, '      const h = inp.scrollHeight;\n      if (h > 0) {', '      const h = inp.scrollHeight;\n      if (true) {');
   const r = chatRig('藏着的页面', [], Object.assign({ src }, refused));
   r.input.scrollHeight = 0;
   r.send();
@@ -790,8 +790,8 @@ test('对照（变异）：后端拒了建会话不放回——话和附件就�
 });
 
 test('对照（变异）：放回的话直接盖进输入框——并发失败的后一条把前一条盖掉', async () => {
-  const src = mutant(CHAT, "      _hgInput.value = _hgInput.value ? (_hgInput.value + '\\n' + text) : text;",
-    '      _hgInput.value = text;');
+  const src = mutant(CHAT, "      inp.value = inp.value ? (inp.value + '\\n' + text) : text;",
+    '      inp.value = text;');
   const one = onePendingSession();
   const r = chatRig('第一句', [], Object.assign({ src }, one.opts));
   r.send();
@@ -806,7 +806,7 @@ test('对照（变异）：放回的话直接盖进输入框——并发失败�
 
 test('对照（变异）：放回的话不重画高亮层——@ 引用的底色从此消失，直到下一次击键', async () => {
   const src = mutant(CHAT,
-    "      renderOverlay(_hgInput.value, teamOf(_HG.sessions, _HG.sid));\n    }\n    if (atts && atts.length) {",
+    "      renderOverlay(inp.value, teamOf(_HG.sessions, _HG.sid));\n    }\n    if (atts && atts.length) {",
     "    }\n    if (atts && atts.length) {");
   const r = chatRig('看一下 D:/src/a.js', [], { src, session: () => Promise.resolve(null) });
   r.send();
@@ -843,7 +843,7 @@ test('接线：三处的调用点与声明都在', () => {
   assert.ok(CMD.includes("if (!(await addCmdToLib(name, cmd))) return;   // 没存上：输入留着，不用重打"), '新增命令：没存上不清输入');
   assert.ok(CMD.includes('if (!(await saveCmdLib(lib))) return;   // 没存上：编辑框留着，改过的还在里面'), '编辑命令：没存上不关编辑框');
   assert.ok(TFTP.includes('if (_tftpRunning) _hfsRestartOn(n, prev).catch(() => {});'), '运行中改端口走「停了再起」，链冒出的异常有人接');
-  assert.equal(CHAT.split('_hgInput.value = text;').length - 1, 0, '放回输入框只走 _hgRestoreInput 一处');
+  assert.equal(CHAT.split('nodes.input.value = text;').length - 1, 0, '放回输入框只走 _hgRestoreInput 一处');
   assert.equal(CHAT.split('_hgRestoreInput(text, atts, sid)').length - 1, 2, '一处定义、一处调用');
   assert.ok(CHAT.includes('    dispatch(text, images, files, true, atts);'), '发送入口把清掉之前的附件交给派发');
 });

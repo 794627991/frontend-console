@@ -440,13 +440,14 @@ test('分屏伪 tab 的四个接缝：常量、伪 tab 判据、宽度档位、t
 });
 
 test('输入卡、标题行成员 tab 条的容器、布线都在 main.js；teampanel.js 顶层只声明', () => {
-  assert.ok(MAIN.includes('<div class="hg-mtabs" data-hg-mtabs style="display:none"></div>'), 'main.js 的模板里找不到成员 tab 条的槽');
-  // 成员说明在输入卡的头里（React 画的）：有没有、写什么看 _HG.memberTag；「回负责人」的点击经 composerMount 交进去
+  assert.ok(read('web/js/harness/page/frame.jsx').includes('<div className="hg-mtabs" data-hg-mtabs style={{ display: \'none\' }}><TeamTabs store={store} on={on} /></div>'),
+    '骨架（page/frame.jsx）里找不到成员 tab 条的槽');
+  // 成员说明在输入卡的头里（React 画的）：有没有、写什么看 _HG.memberTag；「回负责人」的点击经 pageOn 交进去
   assert.match(UPPER, /\{tag \? \(\n\s+<span className="hg-member-tag" data-hg-membertag onClick=\{on\.memberBack\}/);
   assert.match(MAIN, /\n\s+memberBack: \(\) => teamBack\(\),\n/);
   assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
   // 成员 tab 条也是 React 画的（composer/topbar.jsx 的 TeamTabs，订阅界面状态仓库里的 teamTabs）：点 tab 切会话、
-  // 点「任务管理」开面板，都经 composerMount 交进去
+  // 点「任务管理」开面板，都经 pageOn 交进去
   const TOPBAR = read('web/js/harness/composer/topbar.jsx');
   assert.match(TOPBAR, /export function TeamTabs\(\{ store, on \}\) \{\n  const tabs = useUi\(store, 'teamTabs'\);/);
   assert.match(TOPBAR, /onClick=\{\(\) => \{ if \(!x\.on\) on\.teamPick\(x\.sid\); \}\}/, '点 tab：不是当前这个才切');
@@ -455,7 +456,7 @@ test('输入卡、标题行成员 tab 条的容器、布线都在 main.js；team
   // 团队开关按钮在底部一行里（React 画的）：有没有、开还是关看 _HG.teamBtn
   assert.match(FOOT, /\{teamBtn \? \(\n\s+<button className=\{'hg-chip hg-chip-ico' \+ \(teamBtn\.off \? ' off' : ''\)\} data-hg-team title=\{teamBtn\.tip\}/);
   // teamOf 也从这里走：@ 候选下拉要知道当前会话在团队里的位置（见 team-direct.test.mjs）；
-  // 团队开关的点击经 composerMount 交给那颗钮
+  // 团队开关的点击经 pageOn 交给那颗钮
   assert.match(MAIN, /\n\s+team: \(\) => teamToggle\(\),\n/);
   assert.match(MAIN, /\n  teamMount\(\);\n/, '面板 DOM 就位后布线');
   // 顶层只声明：登记伪 tab 重建、布线都在函数里（缩进两格），不在模块顶层。
@@ -493,7 +494,7 @@ test('输入卡、标题行成员 tab 条的容器、布线都在 main.js；team
     '页面回到前台立刻补一拍，不等下一个两秒；重建时先作废上一次的监听');
   // 发送键怎么画（成员会话不忙时置灰，提示与辅助技术那一层）看 _HG.teamMember：组件按它和忙闲派生（composer/foot.jsx）
   assert.match(paint, /const member = t\.role === 'member';\n/);
-  assert.match(paint, /d\.card\.classList\.toggle\('hg-team-member', member\);\n  if \(_hgInput\) _hgInput\.disabled = member;\n/,
+  assert.match(paint, /d\.card\.classList\.toggle\('hg-team-member', member\);\n  if \(nodes\.input\) nodes\.input\.disabled = member;\n/,
     '输入卡置灰、输入框禁用');
   assert.match(paint, /_HG\.teamMember = member;\n/, '成员会话的标记交进界面状态仓库');
   assert.ok(!/_hgSendBtn/.test(TEAM), '发送键不再由这里直接改：旧引用会写到已经不在页面上的节点');
@@ -573,7 +574,7 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
   assert.equal(refuseFirst(moved), false);
   assert.equal(refuseFirst(sendFn.replace('if (sendRefusedByTeam()) return;', '')), false, '删掉拦截也要报');
 
-  const resend = cutFn(MAIN, 'if (rb) {');
+  const resend = MAIN.slice(MAIN.indexOf('    msgResend(row) {'), MAIN.indexOf('    msgEdit(row) {'));
   assert.equal(refuseFirst(resend), true, '气泡上的重发：不经 send，忙时直接进排队账本，自己要拦');
   assert.equal(refuseFirst(resend.replace('if (sendRefusedByTeam()) return;', '')), false);
   assert.match(MAIN, /import \{[^}]*\bsendRefusedByTeam\b[^}]*\} from '\.\/chatctl\.js';/);
@@ -596,7 +597,7 @@ test('拦在每一条上行路径上：send 入口、重发入口、dispatch 汇
     assert.ok(grey[0].includes('.hg-input-card.hg-team-member .hg-chip[' + sel + ']'), '置灰清单缺 ' + sel);
   assert.match(CSS, /\.hg-input-card\.hg-team-member \.hg-send:not\(\.stop\) \{ opacity: \.45; pointer-events: none; \}/);
   assert.ok(!/\.hg-input-card\.hg-team-member \.hg-send \{/.test(CSS), '成员干活时的发送键是「停止」，不能置灰');
-  assert.match(MAIN, /composerMount\(_hgWrap, \{\n\s+send: \(\) => \{ _HG\.busy \? stopGen\(\) : send\(\); \},\n/);
+  assert.match(MAIN, /const pageOn = \{\n\s+send: \(\) => \{ _HG\.busy \? stopGen\(\) : send\(\); \},\n/);
 });
 
 test('团队开关按钮怎么画归 _HG.teamBtn：负责人会话上有；自己把团队关了的，切回去也留着；teamMount 不去找那颗钮', () => {
@@ -638,8 +639,8 @@ test('团队开关按钮怎么画归 _HG.teamBtn：负责人会话上有；自�
 
 test('teamPaint：成员 tab 条与成员说明交进界面状态仓库——没变不换引用，变了才换', () => {
   const paint = cutFn(TEAM, 'function teamPaint(fromSwitch)');
-  const args = (fn, HG, T) => new Function('_HG', '_T', '_hgInput', 'teamOf', 'teamTabs', 'shouldAutoOpen', 'teamOpen', 'teamStore',
-    'TEAM_ON_TIP', 'TEAM_OFF_TIP', fn + '\nreturn teamPaint;')(HG, T, null, M.teamOf, M.teamTabs, () => false, () => {}, { set() {} }, '开', '关');
+  const args = (fn, HG, T) => new Function('_HG', '_T', 'nodes', 'teamOf', 'teamTabs', 'shouldAutoOpen', 'teamOpen', 'teamStore',
+    'TEAM_ON_TIP', 'TEAM_OFF_TIP', fn + '\nreturn teamPaint;')(HG, T, { input: null }, M.teamOf, M.teamTabs, () => false, () => {}, { set() {} }, '开', '关');
   const world = () => {
     const HG = { sid: 'L', sessions: LIST, teamTabs: [], memberTag: null };
     const T = { dom: { mtabs: { style: {} }, top: { classList: { toggle() {} } }, card: { classList: { toggle() {} } } },

@@ -257,6 +257,12 @@ const _UI = createStore({
   vendor: '',           // 多方案并存：当前面板会话选的方案名（'' = 默认方案）。新会话还没建时 = 在模型菜单里为它选的方案，
                         // ensureSession 建会话时带上；模型菜单靠它认「当前在用」的是哪一家
   tps: null,            // 速度与缓存统计 { last, all, sub, hit, liveToks }（随 result 帧整份换；容量卡看着它）。null = 还没有
+  proxy: { txt: '检测中…', cls: '' },   // 左栏 Proxy 钮的状态文案与样式后缀（.{txt, cls}，cls 带前导空格如 ' on' / ' off' / ' err'；
+                        // shell.js 的 hgProxyRefreshState 写，page/frame.jsx 的 ProxyBtn 画）
+  welcome: false,       // 消息区的欢迎页（没有会话时）：sessions.js 的 showWelcome 写 true，切到会话时清；page/welcome.jsx 画
+  sysCards: [],         // 斜杠命令的本地结果卡（/help、/mcp、/status…）：[{ title, rows }]，整份换引用；chatctl.js 的 renderSysCard 写，
+                        // 切会话 / 新建清空；page/syscards.jsx 画在消息区末尾
+  ctxMenu: null,        // 右键消息的迷你菜单 { x, y, who, text }（null = 没开）：main.js 的 flowAct.quoteMenu 写，page/ctxmenu.jsx 画
 });
 // _HG 上的受管字段：读走仓库的快照，写进仓库——各处照旧写 _HG.字段，值没变不算改
 function _uiKey(k) {

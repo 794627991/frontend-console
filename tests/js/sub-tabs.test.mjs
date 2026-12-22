@@ -13,7 +13,7 @@ import { serverRenderer } from './helpers/react-server.mjs';
 
 const SUB = readWeb('harness/subpane.js').replace(/\r\n/g, '\n');
 const MAIN = readWeb('harness/main.js').replace(/\r\n/g, '\n');
-const HOST = readWeb('harness/composer/host.js').replace(/\r\n/g, '\n');
+const FRAME = readWeb('harness/page/frame.jsx').replace(/\r\n/g, '\n');
 const TAB_JSX = readWeb('harness/subpane/tabs.jsx');
 const { SubTabs } = await web('harness/subpane/tabs.js');
 const { ICO16 } = await web('core/icons.js');
@@ -145,10 +145,10 @@ test('SubTabs 组件：一格一个 .hg-sub-tab，激活的那个看 subActive�
   assert.equal(empty, '', '空快照什么都不画');
 });
 
-test('接线：槽挂在 host.js 的 SLOTS 里、模板容器留着、main.js 的委托删了换两个入口；subpane.js 不再碰 tab 条节点', () => {
-  assert.ok(HOST.includes("import { SubTabs } from '../subpane/tabs.js';"));
-  assert.ok(HOST.includes("['[data-hg-subtabs]', SubTabs, (on) => ({ store: _UI, on })],"));
-  assert.ok(MAIN.includes('data-hg-subtabs'), '模板里留着空容器');
+test('接线：槽在骨架（page/frame.jsx）里画 SubTabs、main.js 的委托删了换两个入口；subpane.js 不再碰 tab 条节点', () => {
+  assert.ok(FRAME.includes("import { SubTabs } from '../subpane/tabs.js';"));
+  assert.ok(FRAME.includes('<div className="hg-sub-tabs" data-hg-subtabs ref={rf.tabs}><SubTabs store={store} on={on} /></div>'),
+    '骨架里留着容器并画 SubTabs');
   assert.ok(!MAIN.includes('_subTabsEl.onclick'), 'tab 条的点击委托退役');
   assert.ok(!MAIN.includes('data-hg-subclose'), '委托里的分支跟着没了');
   assert.ok(MAIN.includes('subTabPick, subTabClose,'));
@@ -297,9 +297,9 @@ function showRig(opt = {}, src = SUB) {
   const HG = { sid: 's', subOpen: !!opt.subOpen };
   const pane = { style: { display: opt.display || 'none' }, offsetWidth: 100 };
   const code = cutFn(src, 'function _subShow(pendingTid, userIntent) {') + '\nreturn _subShow;';
-  const fn = new Function('_subPaneEl', '_HG', '_subUserOpenMark', '_hgSubPctApply', '_hgSubPctGet',
+  const fn = new Function('nodes', '_HG', '_subUserOpenMark', '_hgSubPctApply', '_hgSubPctGet',
     '_subPanePctKey', 'raf', '_hgConn', 'tabSignal', code)(
-    pane, HG, (sid, on) => calls.push(['mark', sid, on]), (pct) => calls.push(['apply', pct]), () => 50,
+    { subPane: pane }, HG, (sid, on) => calls.push(['mark', sid, on]), (pct) => calls.push(['apply', pct]), () => 50,
     (tid) => 'K:' + tid, (cb, sig) => calls.push(['raf', sig]), opt.conn || null, (c) => 'SIG:' + c.id);
   return { calls, HG, pane, fn };
 }
@@ -327,7 +327,7 @@ test('_subShow：早退看仓库里的 subOpen（不读节点 display）；开�
   bad.fn('t1', false);
   assert.deepEqual(bad.calls.find((x) => x[0] === 'raf'), ['raf', undefined], '变异体：没带信号');
   // 对照（变异）：展开时不写节点 display——字段说开了、节点还收着
-  const badDisp = showRig({ subOpen: false }, mutant(SUB, "    _subPaneEl.style.display = 'flex';\n", ''));
+  const badDisp = showRig({ subOpen: false }, mutant(SUB, "    nodes.subPane.style.display = 'flex';\n", ''));
   assert.equal(badDisp.pane.style.display, 'none', '前提：节点收着（拆掉了写 display 的那一行）');
   badDisp.fn('t1', true);
   assert.deepEqual([badDisp.pane.style.display, badDisp.HG.subOpen], ['none', true], '变异体：字段开了、节点没开');
@@ -432,8 +432,8 @@ test('_subDirOpen：路径照旧，末尾补记一拍（目录已是激活页也
   const mk = (src = SUB, pane = { style: {} }) => {
     const logs = [];
     const code = cutFn(src, 'function _subDirOpen() {') + '\nreturn _subDirOpen;';
-    const fn = new Function('_subPaneEl', '_sub', '_SUB_DIR', '_subDirEnsure', '_subShow', '_subTabsPaint', '_subActivate',
-      'renderSideStatus', code)(pane, { active: '__dir__', manual: false }, '__dir__',
+    const fn = new Function('nodes', '_sub', '_SUB_DIR', '_subDirEnsure', '_subShow', '_subTabsPaint', '_subActivate',
+      'renderSideStatus', code)({ subPane: pane }, { active: '__dir__', manual: false }, '__dir__',
       () => logs.push(['ensure']), (t, u) => logs.push(['show', t, u]), () => logs.push(['tabs']), (t) => logs.push(['act', t]),
       () => logs.push(['status']));
     return { fn, logs };
@@ -455,9 +455,9 @@ test('_subDynOpen：路径照旧、末尾记一拍；窗格节点没了早退', 
   const mk = (src = SUB, pane = { style: {} }) => {
     const logs = [];
     const code = cutFn(src, 'function _subDynOpen() {') + '\nreturn _subDynOpen;';
-    const fn = new Function('_subPaneEl', '_sub', '_SUB_DYN', '_subDirEnsure', '_subDynEnsure', '_subDocOpenEnsure', '_subShow',
+    const fn = new Function('nodes', '_sub', '_SUB_DYN', '_subDirEnsure', '_subDynEnsure', '_subDocOpenEnsure', '_subShow',
       '_subTabsPaint', '_subActivate', 'renderSideStatus', '_hgAgentModelsFetch', code)(
-      pane, { active: null, manual: false }, '__dyn__',
+      { subPane: pane }, { active: null, manual: false }, '__dyn__',
       () => logs.push(['dirEnsure']), () => logs.push(['dynEnsure']), () => logs.push(['docEnsure']),
       (t, u) => logs.push(['show', t, u]), () => logs.push(['tabs']), (t) => logs.push(['act', t]),
       () => logs.push(['status']), () => logs.push(['models']));
@@ -481,10 +481,10 @@ test('_subDirEnsure：懒建目录伪 tab（不夺焦：显式隐藏、挂组件
     const logs = [], els = [];
     const sub = { tabs: {}, order: [] };
     const code = cutFn(src, 'function _subDirEnsure() {') + '\nreturn _subDirEnsure;';
-    const fn = new Function('document', '_subPaneEl', '_sub', '_SUB_DIR', '_subBodyEl', 'mountInto', 'DirPage', '_UI', '_hgDirOn',
+    const fn = new Function('document', 'nodes', '_sub', '_SUB_DIR', 'mountInto', 'DirPage', '_UI', '_hgDirOn',
       '_subTabsPaint', code)(
-      { createElement: () => { const e = { dataset: {}, style: {} }; els.push(e); return e; } }, { style: {} }, sub, '__dir__',
-      { appendChild: (n) => logs.push(['append', n.dataset.tid]) },
+      { createElement: () => { const e = { dataset: {}, style: {} }; els.push(e); return e; } },
+      { subPane: { style: {} }, subBody: { appendChild: (n) => logs.push(['append', n.dataset.tid]) } }, sub, '__dir__',
       (sc) => { logs.push(['mount', sc.className]); return () => {}; }, function DirPage() {}, {}, {}, () => logs.push(['tabs']));
     return { fn, logs, sub, els };
   };

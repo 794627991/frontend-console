@@ -275,12 +275,13 @@
   color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 5px;
   font-size: 11px; }
 .hg-quote-x:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); }
-/* 右键消息的迷你菜单（fixed 贴鼠标挂 body，不受滚动/祖先定位影响） */
+/* 右键消息的迷你菜单（fixed 贴鼠标，挂在骨架根下——那条祖先链上没有 transform/filter 之类的包含块） */
 .hg-ctxmenu { position: fixed; z-index: 90; min-width: 120px;
   background: var(--bg-card); border: 1px solid var(--border);
   border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
 .hg-ctx-item { padding: 6px 10px; font-size: var(--fs-base); color: var(--fg);
-  border-radius: 6px; cursor: pointer; }
+  border-radius: 6px; cursor: pointer; display: block; width: 100%; text-align: left;
+  border: none; background: none; font-family: inherit; line-height: inherit; }
 .hg-ctx-item:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 /* 条目：钉死高度（容器按它算三行封顶），内里是半透明细边，叠在容器那层毛玻璃上——
    条目自己不铺实底（原先 --bg-card 盖住了底下的模糊）。用户令「容器内的会话透明度太低，没体现毛玻璃」 */

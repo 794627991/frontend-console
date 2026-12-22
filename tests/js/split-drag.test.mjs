@@ -202,7 +202,7 @@ test('标记段不依赖模块状态：窗格、量宽、写宽度、记忆键�
 });
 
 test('接线：主模块把分隔条交给窗格模块装拖动；拖动器从公共模块来；样式在拖动期间关过渡、保持调宽光标', () => {
-  assert.ok(MAIN.includes('if (_subRes) _subBindResize(_subRes);'), '主模块只负责把分隔条交出去');
+  assert.ok(MAIN.includes("else if (key === 'subRes') { if (el) _subBindResize(el); }"), '主模块只负责把分隔条交出去（骨架的 ref 交回）');
   assert.ok(MAIN.includes("_subActivate, _subBindResize, _subDirEnsure"),
     '_subBindResize 得从 subpane.js import 进来');
   assert.ok(!MAIN.includes("document.addEventListener('mousemove', move)"), '旧的拖动实现（每个 move 直接写宽度）不许还在');
@@ -210,8 +210,8 @@ test('接线：主模块把分隔条交给窗格模块装拖动；拖动器从�
   const at = SUB.indexOf('function _subBindResize(el) {');
   assert.ok(at >= 0);
   const bind = SUB.slice(at, SUB.indexOf('\n  }\n', at));
-  assert.ok(bind.includes('pane: _subPaneEl, region: _hgSubRegion, apply: _hgSubPctApply, key: _subPanePctKey'),
-    '拖动用的四样东西都是窗格模块自己的');
+  assert.ok(bind.includes('get pane() { return nodes.subPane; }, region: _hgSubRegion, apply: _hgSubPctApply, key: _subPanePctKey'),
+    '拖动用的四样东西都是窗格模块自己的；窗格用的时候现取（分隔条的 ref 先于父节点到，绑定时窗格还是空）');
   assert.ok(/export \{[^}]*\b_subBindResize\b[^}]*\}/.test(SUB), '_subBindResize 要导出');
   assert.ok(HCSS.includes('body.fc-split-drag .hg-subpane { transition: none; }'), '拖动期间窗格宽度不过渡');
   assert.ok(HCSS.includes('body.fc-split-drag { cursor: col-resize; user-select: none; }'));
@@ -323,9 +323,11 @@ function mkWired(t, src = SUB, active = null) {
     cutTag(src, 'sub-resize'),
     cutFn(src, 'function _subBindResize(el) {'),
   ].join('\n');
-  const bind = new Function('dragable', '_subPaneEl', '_hgWrap', '_sub', body + '\nreturn _subBindResize;')(
-    dragable, pane, { querySelector: (sel) => (sel === '.hg' ? hg : null) }, sub);
+  const nodes = { subPane: null, wrap: { querySelector: (sel) => (sel === '.hg' ? hg : null) } };
+  const bind = new Function('dragable', 'nodes', '_sub', body + '\nreturn _subBindResize;')(dragable, nodes, sub);
   bind(el);
+  // 骨架挂载时 ref 回调子先于父：分隔条交回来时节点表里的窗格还是空的，绑定之后窗格才到位（与运行时同一个顺序）
+  nodes.subPane = pane;
   return { ...w, el, pane, side, hg, sub, store, cls: w.doc.body.classList };
 }
 const WATCH_AT = ENG.indexOf("document.addEventListener('fc-split-drag', (e) => {");

@@ -214,14 +214,17 @@ test('接线：回底的六个调用方都经 scrollbtm 的 toBottom；旧入口
   assert.equal((ASK.match(/\btoBottom\(/g) || []).length, 2, 'ask/host.js 恰好两处（建卡与收卡）');
   // 队列条数变了且贴着底（sessions.js 的 _qsRoll）
   assert.match(SESSIONS, /if \(roll\) toBottom\(true\);/);
-  // 斜杠命令的系统卡（chatctl.js 的 addRow）——全文件恰好这一处
-  assert.equal((CHAT.match(/\btoBottom\(/g) || []).length, 1, 'chatctl 只有 addRow 一处');
-  assert.match(cut(CHAT, 'function addRow(el) {', '\n  }'), /\btoBottom\(\);/);
-  // 系统卡不再滚第二次：addRow 内部已经滚过
+  // 斜杠命令的系统卡（chatctl.js 的 renderSysCard）：不再自己回底——卡到 React 提交才落 DOM，写状态的这一拍滚不到卡；
+  // 卡落进 DOM 之后由 page/syscards.jsx 的 layout effect 经 on.cardsLanded 回底（入口表转 scrollbtm 的 toBottom；贴底才滚）
+  assert.equal((CHAT.match(/\btoBottom\(/g) || []).length, 0, 'chatctl 不再自己回底');
   const sys = cut(CHAT, 'function renderSysCard(title, rows) {', '\n  }');
-  assert.match(sys, /addRow\(d\);/);
-  assert.ok(!/toBottom/.test(sys), 'renderSysCard 里没有第二次回底');
-  assert.ok(/toBottom/.test(spoilAdd(sys)), '自检：这个查法报得出二次回底');
+  assert.ok(!/\btoBottom\b/.test(sys), 'renderSysCard 不在写状态的同拍回底');
+  const SCARDS = readWeb('harness/page/syscards.js');
+  assert.match(SCARDS, /if \(list && list\.length && on && on\.cardsLanded\) on\.cardsLanded\(\);/,
+    '卡落进 DOM 之后回底：SysCards 的 layout effect 调 on.cardsLanded');
+  assert.doesNotMatch(swap(SCARDS, 'on.cardsLanded();', ''), /on\.cardsLanded\(\)/, '自检：删掉回底调用，钉报得出');
+  assert.match(MAIN, /cardsLanded: \(\) => toBottom\(\),/, '入口表：cardsLanded 转 scrollbtm 的 toBottom');
+  assert.doesNotMatch(swap(MAIN, 'cardsLanded: () => toBottom(),', ''), /cardsLanded: \(\) => toBottom\(\),/, '自检：入口表删掉 cardsLanded，钉报得出');
   // 编辑重发、入口表（main.js 两处）。切回标签页不归会话页强贴：贴不贴由会话流按跟随状态定（flow/timeline.jsx 的
   // useTail）；会话页里「切走时记离底多远、切回时强贴」的那一套零残留——藏起来的容器尺寸全是 0，记下来的永远是贴着底
   assert.deepEqual(gone(MAIN, ['_hgLeftNearBottom', 'set__hgLeftNearBottom', 'isNearBottom', 'MutationObserver']), [],
@@ -229,7 +232,7 @@ test('接线：回底的六个调用方都经 scrollbtm 的 toBottom；旧入口
   assert.deepEqual(gone(MAIN + '\nnew MutationObserver(() => { if (isNearBottom()) raf(() => toBottom(true), null, 2); })'
     + '.observe(_hgWrap);', ['isNearBottom', 'MutationObserver']), ['isNearBottom', 'MutationObserver'],
     '自检：这个查法报得出它回来');
-  assert.match(cut(MAIN, "const eb = e.target.closest('.h-edit');", '\n    }'), /\btoBottom\(\);/, '编辑重发');
+  assert.match(cut(MAIN, '    msgEdit(row) {', '\n    },'), /\btoBottom\(\);/, '编辑重发');
   assert.match(MAIN, /\n    toBottom,\n/, '入口表：「回到最新」钮点了滚到底');
   // 旧的两套回底零残留
   assert.deepEqual(gone(MAIN, ['_hgScrollBottom']), [], 'main.js 不再有旧入口 _hgScrollBottom');
@@ -241,9 +244,4 @@ test('接线：回底的六个调用方都经 scrollbtm 的 toBottom；旧入口
     /if \(isNearBottom\(\)\) toBottom/, '收卡不看贴底：钉没报');
   assert.doesNotMatch(swap(SESSIONS, 'if (roll) toBottom(true);', 'toBottom(true);'),
     /if \(roll\) toBottom/, '队列那一拍不看贴底：钉没报');
-  const noRoll = swap(CHAT, '_hgFlow.appendChild(el);\n    toBottom();', '_hgFlow.appendChild(el);');
-  assert.equal((noRoll.match(/\btoBottom\(/g) || []).length, 0, 'addRow 不回底了：钉没报');
 });
-
-/** 钉子的自检用：往系统卡那段里塞回第二次回底。 */
-const spoilAdd = (sys) => swap(sys, 'addRow(d);', 'addRow(d);\n    toBottom();');

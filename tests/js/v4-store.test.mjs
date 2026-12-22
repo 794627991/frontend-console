@@ -1044,11 +1044,34 @@ test('接线：只有主窗带首屏选项', () => {
   assert.equal(count(M, 'new V4Store('), 2, '主窗一处、子窗一处；子窗不带首屏选项');
 });
 
+test('接线：flowHooks / allHooks 把 main.js 注册的 flowAct 并进会话流的 hooks（退回 agentHooks 的变异要报）', () => {
+  const M = fs.readFileSync(path.join(projectRoot, 'web/js/harness/v4main.js'), 'utf8');
+  assert.ok(M.includes('function allHooks() { return Object.assign({}, agentHooks, _flowExtra || {}); }'),
+    'allHooks = agentHooks + _flowExtra（main.js 注册的 flowAct）');
+  assert.ok(M.includes('function flowHooks() {\n    return Object.assign({}, allHooks(), {'),
+    '主窗的 hooks 并上 allHooks');
+  // 真跑 allHooks：_flowExtra 的九个入口原样并进来，agentHooks 的键不丢
+  const a = M.indexOf('  function allHooks() {');
+  assert.ok(a > 0, 'v4main.js 里找不到 allHooks');
+  const fn = M.slice(a, M.indexOf('\n', a) + 1);
+  const NINE = { msgCopy() {}, msgResend() {}, msgEdit() {}, msgRewind() {}, copyCode() {}, openDocLink() {}, openImg() {}, quoteMenu() {}, teamGo() {} };
+  const run = (extra) => new Function('agentHooks', '_flowExtra', fn + '\nreturn allHooks();')(
+    { agentRunning() {}, agentFinal() {} }, extra);
+  const got = run(NINE);
+  assert.deepEqual(['agentRunning', 'agentFinal', ...Object.keys(NINE)].filter((k) => typeof got[k] === 'function').sort(),
+    ['agentFinal', 'agentRunning', ...Object.keys(NINE)].sort(), '主窗与子窗格的 hooks 都带着 flowAct 的九个入口');
+  assert.deepEqual(Object.keys(run(null)).sort(), ['agentFinal', 'agentRunning'], '没注册时只有 agentHooks');
+  // 对照（变异）：主窗退回 agentHooks——flowAct 的入口一个都递不到组件手里
+  const bad = M.replace('return Object.assign({}, allHooks(), {', 'return Object.assign({}, agentHooks, {');
+  assert.notEqual(bad, M, '变异没有命中');
+  assert.ok(!bad.includes('return Object.assign({}, allHooks(), {'), '自检：变异之后正面断言会报');
+});
+
 test('接线：画法只有 React 一种，没有开关（用户拍板「全落地，不留回退」）', () => {
   const dir = path.join(projectRoot, 'web/js/harness');
   const M = fs.readFileSync(path.join(dir, 'v4main.js'), 'utf8');
   assert.ok(M.includes('render = mountConversation(store, flow, flowHooks());'), '主窗是会话流');
-  assert.ok(M.includes('var render = mountConversation(store, el, agentHooks, { sub: {'), '子窗格是同一套会话流');
+  assert.ok(M.includes('var render = mountConversation(store, el, allHooks(), { sub: {'), '子窗格是同一套会话流');
   assert.equal(M.includes('data-flow'), false, '会话流是唯一画法：样式不再靠根元素上的作用域属性');
   for (const name of ['V4Bridge', 'FlowView', 'flowMode', "localStorage.getItem('hg_flow')", 'railSync', "mode === '1'"]) {
     assert.equal(M.includes(name), false, '接线器里不该再有：' + name);

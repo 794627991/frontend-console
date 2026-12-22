@@ -42,8 +42,8 @@ function sub() { return _sub; }
 
 /**
  * 分屏的主体容器（`[data-hg-subbody]`）。
- * **不能读 `_sub.bodyEl`**——那是个不存在的字段，subpane.js 里的 `_subBodyEl`
- * 是模块内变量，从外面拿不到。唯一可靠的入口是 DOM 属性。
+ * **不能读 `_sub.bodyEl`**——那是个不存在的字段；节点表 domrefs.js 的 `nodes.subBody`
+ * 属于 harness 域（doc 域不 import harness 域的模块）。唯一可靠的入口是 DOM 属性。
  */
 function subBody() {
   try { return document.querySelector('[data-hg-subbody]'); } catch (_) { return null; }

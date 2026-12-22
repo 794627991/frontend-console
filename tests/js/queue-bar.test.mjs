@@ -26,7 +26,7 @@ const QUEUE_JSX = readWeb('harness/composer/queue.jsx').replace(/\r\n/g, '\n');
 const MAIN = readWeb('harness/main.js').replace(/\r\n/g, '\n');
 const SESSIONS = readWeb('harness/sessions.js').replace(/\r\n/g, '\n');
 const STATE = readWeb('harness/state.js').replace(/\r\n/g, '\n');
-const HOST = readWeb('harness/composer/host.js').replace(/\r\n/g, '\n');
+const FRAME = readWeb('harness/page/frame.jsx').replace(/\r\n/g, '\n');
 const MODEL_SRC = readWeb('harness/composer/model.js').replace(/\r\n/g, '\n');
 
 const MODEL = await web('harness/composer/model.js');
@@ -206,7 +206,7 @@ function padRig({ flow = { fake: 'flow' }, near = true, src = PAD_SEG } = {}) {
   };
   const api = run(src, {
     rafSlot,
-    _hgFlow: flow,
+    nodes: { flow },
     applyQueuePad: (f, qh) => st.applies.push([f === flow, qh]),
     toBottom: (force) => st.tos.push(force),
     isNearBottom: () => near,
@@ -283,7 +283,7 @@ test('队列空了交进去的是 null；同一帧里的多拍合成一次、最
   nf.flush();
   assert.deepEqual([nf.st.applies, nf.st.tos], [[], []], '没有会话流：不量也不滚');
   // 对照（变异）：没会话流也照量
-  const m = padRig({ flow: null, src: swap(PAD_SEG, 'if (!_hgFlow) return;', '') });
+  const m = padRig({ flow: null, src: swap(PAD_SEG, 'if (!nodes.flow) return;', '') });
   m.api.queuePadAfter(bar(), true);
   m.flush();
   assert.deepEqual(m.st.applies, [[true, 118]], '变异体：没有会话流也量了（两边都是 null，量了才记得到）');
@@ -301,7 +301,7 @@ function actRig(items, opt = {}) {
     setQueue: (k, list) => { st.queues[k] = list; },
     apiPost: (url, body) => { st.posts.push(Object.assign({ url }, body)); return Promise.resolve({ ok: true, j: {} }); },
     _HG: { sid: opt.sid || 's9', sessions: [] },
-    _hgInput: st.input,
+    nodes: { input: st.input },
     renderOverlay: (v) => st.overlays.push(v),
     teamOf: () => null,
     showBanner: (msg) => st.banners.push(msg),
@@ -339,7 +339,7 @@ test('edit：删本地、原文回填输入框、重画高亮层并聚焦；带�
   quiet.queueAct('edit', 0);
   assert.deepEqual(quiet.st.banners, [], '变异体：带附件也不提示');
   const blank = actRig([{ id: 'a', text: '甲的话' }],
-    { src: swap(ACT_SRC, "_hgInput.value = it.text || '';", "_hgInput.value = '';") });
+    { src: swap(ACT_SRC, "nodes.input.value = it.text || '';", "nodes.input.value = '';") });
   blank.queueAct('edit', 0);
   assert.equal(blank.st.input.value, '', '变异体：输入框没拿到原文');
 });
@@ -569,13 +569,10 @@ test('拖到一半这一桶变了（服务端的帧删了或补了一条、条�
 
 const gone = (src, names) => names.filter((n) => new RegExp('\\b' + n + '\\b').test(src));
 
-test('接线：两个槽在 SLOTS 里、模板有槽、入口表三个入口都在；旧画法与它的寄存处零残留', () => {
-  assert.match(HOST, /\['\[data-hg-queuebar\]', QueueBar, \(on\) => \(\{ store: _UI, on \}\)\]/,
-    '排队条的槽在 composer/host.js 的 SLOTS 里');
-  assert.match(HOST, /\['\[data-hg-jumpslot\]', JumpBtm, \(on\) => \(\{ flow: _hgFlow, on \}\)\]/,
+test('接线：两个槽在骨架（page/frame.jsx）里、入口表三个入口都在；旧画法与它的寄存处零残留', () => {
+  assert.ok(FRAME.includes('<div data-hg-queuebar><QueueBar store={store} on={on} /></div>'), '排队条的槽在骨架里');
+  assert.ok(FRAME.includes('<div data-hg-jumpslot>{flowEl ? <JumpBtm flow={flowEl} on={on} /> : null}</div>'),
     '「回到最新」的槽也在（排队条与回底钮共用这一处接线）');
-  assert.match(MAIN, /<div data-hg-queuebar><\/div>/, '模板里留了槽');
-  assert.match(MAIN, /<div data-hg-jumpslot><\/div>/);
   assert.match(MAIN, /queueAct,\n\s+queueReorder,\n\s+queuePad: queuePadAfter,/, '入口表：动作、排序、量高三口交进去');
   assert.match(SESSIONS, /function _hgQueueKey\(\) \{ return queueKey\(_HG\.sid\); \}/, '_hgQueueKey 走 model.js 的 queueKey');
   // 旧画法零残留（setQueue 本身就是状态写入，组件订阅仓库自己会重画）
@@ -585,7 +582,7 @@ test('接线：两个槽在 SLOTS 里、模板有槽、入口表三个入口都�
   assert.deepEqual(gone(SESSIONS + '\nfunction renderQueue() { var qEndDrag; }', ['renderQueue', 'qEndDrag']),
     ['renderQueue', 'qEndDrag'], '自检：这个查法报得出残留');
   // 对照（变异）三处：钉住的写法改坏，钉必须报
-  assert.doesNotMatch(swap(HOST, "['[data-hg-queuebar]', QueueBar, (on) => ({ store: _UI, on })],", '],'),
+  assert.doesNotMatch(swap(FRAME, '<div data-hg-queuebar><QueueBar store={store} on={on} /></div>', ''),
     /data-hg-queuebar/, 'queuebar 槽没了：钉没报');
   assert.doesNotMatch(swap(MAIN, 'queuePad: queuePadAfter,', 'queuePad: null,'),
     /queuePad: queuePadAfter/, '量高没交进去：钉没报');

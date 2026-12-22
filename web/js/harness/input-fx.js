@@ -3,7 +3,8 @@
 import { showBanner } from '../core/util.js';
 import { raf } from '../core/raf.js';
 import { tabSignal } from '../core/tabs.js';
-import { _hgConn, _hgInput } from './state.js';
+import { _hgConn } from './state.js';
+import { nodes } from './domrefs.js';
 import { _HARNESS_IMG_EXT, _HG } from './base.js';
 import { applyPostMention, atMentionable, mayDirect, mentionList, mentionPosts, parseDirect,
   rosterNames, rosterPosts } from './teamdirect.js';
@@ -26,8 +27,8 @@ import { guard } from '../core/guard.js';
    *  才带岗位候选——成员会话的输入框是禁用的，@ 岗位也只在负责人的输入框里有意义。 */
   function updateMention(team) {
     _hgTeam = team || null;
-    const pos = _hgInput.selectionStart;
-    const before = _hgInput.value.slice(0, pos);
+    const pos = nodes.input.selectionStart;
+    const before = nodes.input.value.slice(0, pos);
     const at = before.lastIndexOf('@');
     if (at === -1) { closeMention(); return; }
     const query = before.slice(at + 1);
@@ -68,7 +69,7 @@ import { guard } from '../core/guard.js';
     const move = (sel) => { _HG.mention = { ...m, sel }; };
     if (e.key === 'ArrowDown') { e.preventDefault(); move(m.sel < all.length - 1 ? m.sel + 1 : 0); return true; }
     if (e.key === 'ArrowUp') { e.preventDefault(); move(m.sel > 0 ? m.sel - 1 : all.length - 1); return true; }
-    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
+    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing)))) {
       e.preventDefault();
       selectMention(all[m.sel >= 0 ? m.sel : 0]);
       return true;
@@ -80,26 +81,26 @@ import { guard } from '../core/guard.js';
     if (!it) return;
     const m = _HG.mention;
     if (it.kind === 'post') {          // Agent Teams：插入「@岗位名 」，不走文件高亮
-      const got = applyPostMention(_hgInput.value, m.at, it.name);
-      _hgInput.value = got.value;
+      const got = applyPostMention(nodes.input.value, m.at, it.name);
+      nodes.input.value = got.value;
       closeMention();
       renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键
-      _hgInput.focus();
-      nextFrame(() => _hgInput.setSelectionRange(got.caret, got.caret));
+      nodes.input.focus();
+      nextFrame(() => nodes.input.setSelectionRange(got.caret, got.caret));
       return;
     }
     const f = it;
-    const before = _hgInput.value.slice(0, m.at);
-    const rest = _hgInput.value.slice(m.at);
+    const before = nodes.input.value.slice(0, m.at);
+    const rest = nodes.input.value.slice(m.at);
     const sp = rest.indexOf(' ');
     const after = sp !== -1 ? rest.slice(sp) : '';
-    _hgInput.value = `${before}${f.path} ${after}`;
+    nodes.input.value = `${before}${f.path} ${after}`;
     const caret = before.length + f.path.length + 1;
     if (!_HG_MENTION_FILES.includes(f.path)) _HG_MENTION_FILES.push(f.path);
     closeMention();
-    _hgInput.focus();
-    nextFrame(() => _hgInput.setSelectionRange(caret, caret));
-    renderOverlay(_hgInput.value);
+    nodes.input.focus();
+    nextFrame(() => nodes.input.setSelectionRange(caret, caret));
+    renderOverlay(nodes.input.value);
   }
   /** 这句话里会被送达的 @ 记号在原文里的位置。只有团队开着的负责人的输入框里才标——别处
    *  @ 岗位不会送达，标了就是骗人。岗位名取缓存的岗位表：取到过就当场算（每敲一个字都要
@@ -111,7 +112,7 @@ import { guard } from '../core/guard.js';
     const names = rosterNames();
     if (!names) {
       rosterPosts().then(() => {
-        if (_hgInput.value === text && rosterNames()) renderOverlay(text, team);
+        if (nodes.input && nodes.input.value === text && rosterNames()) renderOverlay(text, team);
       });
       return [];
     }

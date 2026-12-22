@@ -277,7 +277,7 @@ const fireClick = (src, over = {}) => {
   const dep = {
     _HG: Object.assign({ agents: {}, subOpen: false, sid: 'sA' }, over.HG || {}),
     _sub: Object.assign({ active: null, manual: false, tabs: {} }, over.sub || {}),
-    _subPaneEl: { style: { display: over.pane || 'none' } },
+    nodes: { subPane: { style: { display: over.pane || 'none' } } },
     _subReopen: (tid) => calls.push(['reopen', tid]),
     _subDirEnsure: () => calls.push(['dirEnsure']),
     _subDynEnsure: () => calls.push(['dynEnsure']),
@@ -288,7 +288,7 @@ const fireClick = (src, over = {}) => {
     capsuleDirty: () => calls.push(['dirty']),
   };
   run(cut(src, 'function capsuleClick() {', '\n  }'), dep, 'capsuleClick();');
-  return { calls, HG: dep._HG, sub: dep._sub, pane: dep._subPaneEl };
+  return { calls, HG: dep._HG, sub: dep._sub, pane: dep.nodes.subPane };
 };
 
 test('capsuleClick ①④：有运行中子代理逐个开实况并保证目录页与动态页在场；在别的标签时切回动态页并记一拍', () => {
@@ -322,13 +322,13 @@ test('capsuleClick ②③：读仓库里的 subOpen 决定开合、不再读节�
   assert.deepEqual(r3.calls, [['mark', 'sA', false]], '胶囊二次点击 = 用户收起，记关闭意图；不再有别的动作');
   // 对照一：读回节点上的 display（旧写法）——字段与节点不同步时点不开
   const readNode = mutant(MAIN, 'if (!_HG.subOpen) { _subDynOpen(); _subDirEnsure(); return; }',
-    'if (!_subPaneEl || _subPaneEl.style.display === \'none\') { _subDynOpen(); _subDirEnsure(); return; }');
+    'if (!nodes.subPane || nodes.subPane.style.display === \'none\') { _subDynOpen(); _subDirEnsure(); return; }');
   const rn = fireClick(readNode, { HG: { subOpen: false }, pane: 'block', sub: { active: '__dir__', tabs: { '__dyn__': {} } } });
   assert.deepEqual(rn.calls, [['activate', '__dyn__'], ['dirEnsure'], ['dirty']],
     '变异体：节点说开着，落到「切回动态页」，没有走「开动态页」');
   // 对照二：收起不写 subOpen——胶囊还挂着展开态
-  const noWrite = mutant(MAIN, "        if (_subPaneEl) _subPaneEl.style.display = 'none';\n        _HG.subOpen = false;",
-    "        if (_subPaneEl) _subPaneEl.style.display = 'none';");
+  const noWrite = mutant(MAIN, "        if (nodes.subPane) nodes.subPane.style.display = 'none';\n        _HG.subOpen = false;",
+    "        if (nodes.subPane) nodes.subPane.style.display = 'none';");
   const nw = fireClick(noWrite, { HG: { subOpen: true, sid: 'sA' }, sub: { active: '__dyn__' }, pane: 'flex' });
   assert.equal(nw.HG.subOpen, true, '变异体：subOpen 没写回 false');
 });
@@ -347,7 +347,7 @@ test('subOpen / subActive 的写入点对着受管字段，壳外两处读点读
     assert.ok(sp.includes('_HG.subOpen = true;'), '开');
     assert.ok(sp.includes('if (_sub.active === old) _sub.active = null;'), '逐出时清激活');
     assert.ok(sp.includes('_sub.active = target;'), '切回会话后认领激活');
-    assert.ok(sp.includes("if (_subPaneEl && !_sub.manual) { _subPaneEl.style.display = 'none'; _HG.subOpen = false; }"),
+    assert.ok(sp.includes("if (nodes.subPane && !_sub.manual) { nodes.subPane.style.display = 'none'; _HG.subOpen = false; }"),
       '回合终结收起（手动常开的除外）');
     assert.equal(cnt(pl, /_HG\.subOpen = /g), 1, 'panel 写 1 处：_subDrop 关到不剩');
     assert.equal(cnt(pl, /_HG\.subActive = /g), 0, 'panel 不直接写 subActive（经 _sub.active 访问器）');

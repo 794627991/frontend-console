@@ -16,8 +16,9 @@
  * 画法只有一种：React 组件树（flow/convhost.js）（用户拍板「全落地，不留回退」）。
  */
 import { refreshSidebar } from '../term/sidebar.js';
-import { _hgConn, _hgFlow, _hgInput, _hgRailEl } from './state.js';
-import { _HG } from './base.js';
+import { _hgConn } from './state.js';
+import { nodes } from './domrefs.js';
+import { _HG, _UI } from './base.js';
 import { harnessPerm, harnessTitle } from './uistate.js';
 import { askClear, askSweep } from './ask/host.js';
 import { setBusy } from './fx.js';
@@ -37,6 +38,10 @@ import { showBanner } from '../core/util.js';
   // flow/agentfile.js，动档案表与窗格的入口由面板那一侧给，见 panel.js 的 agentHost）。子窗格的宿主问档案也走这儿
   var _files = null;
   function agentFiles() { return _files || (_files = agentHost()); }
+  // main.js 注册的会话流入口（V4Main.setFlowHooks）：消息上的复制 / 重发 / 编辑 / 回滚、正文链接与代码块复制、右键引用。
+  // 主窗（flowHooks）与子窗格（v4SubOpen）的 hooks 都并上它
+  var _flowExtra = null;
+  function allHooks() { return Object.assign({}, agentHooks, _flowExtra || {}); }
   var agentHooks = {
     agentRunning: function (row) {
       try { if (fileRunning(row, agentFiles())) agentFiles().paint(); } catch (e) { console.error('[flow] 子代理起跑的档案出错', e); }
@@ -91,11 +96,11 @@ import { showBanner } from '../core/util.js';
 
   // 会话流的宿主只认投影，不认识会话页的其它模块：它要用到的几个入口在这里接上
   function flowHooks() {
-    return Object.assign({}, agentHooks, {
+    return Object.assign({}, allHooks(), {
       regSync: function (sid) { try { _hgRegSync(sid); } catch (e) {} },
       openAgent: function (key) { try { _subReopen(key); } catch (e) {} },
       // 导轨的容器：宿主自己往里面画刻度
-      railEl: (typeof _hgRailEl !== 'undefined') ? _hgRailEl : null,
+      railEl: nodes.rail || null,
       // 档案整份换过之后要重新对一遍「谁已经结束」：注册表的登记口只有会话流的宿主在用
       watchFiles: function (fn) { return setAgentFileSink(fn); },
       // 快照（或往前取到的一页）里带着的派生账：子智能体目录的回放档、待办清单。added 给了就是并进来的那几行
@@ -160,23 +165,22 @@ import { showBanner } from '../core/util.js';
     if (!sid) {
       // switchTo(null) 的新建路径在此早退，sessions.js 里清 flow/welcome/
       // 标题/聚焦的 UI 块会被跳过（用户实测「新建会话点不开了」）。新建
-      // 场景 v4 无 store 可建，这里补齐该 UI 块（函数为跨 script 顶层声明，
-      // typeof 守卫沿全局链可达）
-      if (typeof _hgFlow !== 'undefined' && _hgFlow) {
-        try { _hgFlow.innerHTML = ''; } catch (e) {}
+      // 场景 v4 无 store 可建，这里补齐该 UI 块
+      if (nodes.flow) {
         try { askClear(); } catch (e) {}
-        try { showWelcome(); } catch (e) {}
+        try { showWelcome(); } catch (e) {}       // 写状态：流容器里的欢迎页由 React 画（旧内容已被 v4Close 摘掉）
       }
       _HG.title = '新会话'; _HG.hdrCwd = '';
       // 导轨跟着会话走：没有会话就没有刻度
-      if (typeof _hgRailEl !== 'undefined' && _hgRailEl) _hgRailEl.classList.remove('show');
-      if (typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
+      if (nodes.rail) nodes.rail.classList.remove('show');
+      if (nodes.input) nodes.input.focus();
       return;
     }
-    var flow = (typeof _hgFlow !== 'undefined') ? _hgFlow : null;
+    var flow = nodes.flow || null;
     if (!flow) return;
+    _UI.set({ welcome: false, sysCards: [] });   // 进了会话：欢迎页与本地结果卡让位给会话流
     // connect 前先把导轨收起：新视图的时间线挂上之前，容器里不该留着刻度
-    if (typeof _hgRailEl !== 'undefined' && _hgRailEl) _hgRailEl.classList.remove('show');
+    if (nodes.rail) nodes.rail.classList.remove('show');
     var store = new V4Store(sid, 'main', { tail: FIRST_SCREEN_ROWS });
     var render = mountConversation(store, flow, flowHooks());
     _cur = { sid: sid, store: store, render: render };
@@ -217,7 +221,7 @@ import { showBanner } from '../core/util.js';
         if (_st !== _HG.thinkLv) _HG.thinkLv = _st;
       }
       refreshSidebar();
-      if (!keepInput && typeof _hgInput !== 'undefined' && _hgInput) _hgInput.focus();
+      if (!keepInput && nodes.input) nodes.input.focus();
     } catch (e) { /* 头部装饰失败不伤管线 */ }
   }
 
@@ -315,7 +319,7 @@ import { showBanner } from '../core/util.js';
     // 窗格里是同一套会话流（flow/convhost.js）：只把窗格容器交给它；opt 带 tid/type/desc 供档案联动
     var store = new V4Store(sid, 'sub:' + agentKey);
     var type = opt.type || 'Task';
-    var render = mountConversation(store, el, agentHooks, { sub: {
+    var render = mountConversation(store, el, allHooks(), { sub: {
       agent: agentKey, type: type, label: agentFiles().label(type), desc: opt.desc || ''
     } });
     _subs[agentKey] = { store: store, render: render, el: el, tid: opt.tid || '' };
@@ -369,7 +373,9 @@ import { showBanner } from '../core/util.js';
     subNoteTaken: v4SubNoteTaken,
     subFocus: v4SubFocus,
     // 删会话的回收用：那个会话排着的那一回写垫片收回来（垫片键刚被删掉，它到点会写回去）
-    forgetPad: V4Store.forgetPad
+    forgetPad: V4Store.forgetPad,
+    // main.js 注册的会话流入口（见 _flowExtra）
+    setFlowHooks: function (o) { _flowExtra = o || null; }
   };
 
 export { V4Main };

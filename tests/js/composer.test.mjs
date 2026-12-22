@@ -5,7 +5,7 @@
 //
 // 组件经 helpers/react-server.mjs 渲染成 HTML 串；值从界面状态仓库（base.js 的 _UI，经 _HG 上受管的字段写进去）取。
 // 钉的是每一块在每种状态下画出来的样子、探针 / 样式 / 单测找节点用的 data-hg-* 与类名、圆环什么时候只有底轨与
-// 百分比怎么取整。点了之后做什么由宿主经 on 交进来（main.js 的 composerMount），这里钉接线；真实页面上的点击在
+// 百分比怎么取整。点了之后做什么由宿主经 on 交进来（main.js 的 pageOn），这里钉接线；真实页面上的点击在
 // 超大会话探针——实时趟点停止，底部一行那一趟开关 ⋯ 菜单。⋯ 菜单开着时的样子直接渲染菜单组件（MoreMenu）。
 // 每条带变异对照。只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
 import test from 'node:test';
@@ -26,7 +26,7 @@ const { CtxRing, Foot, MoreMenu, SendKey } = await web('harness/composer/foot.js
 const { AttBar, Head, QuoteBar } = await web('harness/composer/upper.js');
 const { PERMS, THINKS, THINK_TOK, attUrl, escText, modelText, permText, projText, quoteView, ringView, thinkText } =
   await web('harness/composer/model.js');
-const { set__hgWrap } = await web('harness/state.js');
+const { nodes } = await web('harness/domrefs.js');
 const { harnessPerm } = await web('harness/uistate.js');
 const { createElement } = await import('react');
 const render = await serverRenderer();
@@ -371,7 +371,7 @@ test('文案与地址（model.js）：项目目录 chip 写目录的最后一段
   assert.equal(b3.attUrl({ path: 'D:\\a.png' }), '/api/harness/file?name=D%3A%5Ca.png', '变异体：绝对路径也按文件名查');
 });
 
-test('接线：输入卡上部的三块各挂在一个槽里；点击经 composerMount 交进去（弹层的 8 个入口也接齐）；引用 / 清附件 / 回负责人真跑；等渲染帧走公共件', () => {
+test('接线：输入卡上部的三块各挂在一个槽里；点击经 pageOn 交进去（弹层的 8 个入口也接齐）；引用 / 清附件 / 回负责人真跑；等渲染帧走公共件', () => {
   const MAIN = read('harness/main.js');
   for (const wire of ['projPop: (el) => projPopOpen(el),', 'memberBack: () => teamBack(),',
     'attRemove: (i) => { _HG.atts = _HG.atts.filter((_, k) => k !== i); },', 'attPreview: (url) => openLightbox(url),',
@@ -380,12 +380,16 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 compose
     // MCP 弹层的数据与页签、@ 下拉、输入框的衬底——少接一个，组件交上来的点击就没人接
     'popPick, popClose: closePop,', "popKeep: (t) => !!(t && t.closest && (t.closest('.hg-pop')",
     'skillDesc: (s, n) => _skillDesc(s).slice(0, n),', 'mcpPoll, mcpSheet: (k) => { _HG.mcpSheet = k; },',
-    'mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); },', 'overlayEl: (el) => set__hgOverlayEl(el),']) {
-    assert.ok(MAIN.includes(wire), 'main.js 的 composerMount 里找不到：' + wire);
+    'mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); },', "overlayEl: (el) => { overlayEl = el; },"]) {
+    assert.ok(MAIN.includes(wire), 'main.js 的 pageOn 里找不到：' + wire);
   }
   assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
-  assert.match(read('harness/composer/host.js'),
-    /\['\[data-hg-head\]', Head, \(on\) => \(\{ store: _UI, on \}\)\],\n\s+\['\[data-hg-attbar\]', AttBar, \(on\) => \(\{ store: _UI, on \}\)\],\n\s+\['\[data-hg-quotebar\]', QuoteBar, \(on\) => \(\{ store: _UI, on \}\)\],/);
+  const FRAME_SLOTS = read('harness/page/frame.jsx');
+  for (const wire of ['<div data-hg-head><Head store={store} on={on} /></div>',
+    '<div data-hg-attbar><AttBar store={store} on={on} /></div>',
+    '<div data-hg-quotebar><QuoteBar store={store} on={on} /></div>']) {
+    assert.ok(FRAME_SLOTS.includes(wire), '骨架（page/frame.jsx）里找不到槽：' + wire);
+  }
   // 组件不认识会话页的任何模块
   assert.ok(!/from '\.\.\/(input-fx|util|chips|mcp-pop|teampanel|ask-md)\.js'/.test(read('harness/composer/upper.jsx')));
   // setQuote：只写状态；有引用才把焦点放回输入框；输入框还没建出来时也不抛
@@ -395,13 +399,13 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 compose
   const fn = SE.slice(a, SE.indexOf('\n  }\n', a) + 5);
   const focus = [];
   const hg = { quote: null };
-  const setQuote = new Function('_HG', '_hgInput', fn + '\nreturn setQuote;')(hg, { focus: () => focus.push(1) });
+  const setQuote = new Function('_HG', 'nodes', fn + '\nreturn setQuote;')(hg, { input: { focus: () => focus.push(1) } });
   const q = { who: '我', text: 'x' };
   setQuote(q);
   assert.deepEqual([hg.quote, focus.length], [q, 1]);
   setQuote(null);
   assert.deepEqual([hg.quote, focus.length], [null, 1], '取消引用不抢焦点');
-  const bare = new Function('_HG', '_hgInput', fn + '\nreturn setQuote;')({ quote: null }, undefined);
+  const bare = new Function('_HG', 'nodes', fn + '\nreturn setQuote;')({ quote: null }, {});
   assert.doesNotThrow(() => bare(q), '输入框还没建出来时设引用');
   // clearAtts：整个换一份
   const IF = read('harness/input-fx.js');
@@ -419,28 +423,30 @@ test('接线：输入卡上部的三块各挂在一个槽里；点击经 compose
   assert.deepEqual(went, ['lead-1']);
   // 等渲染帧：input-fx.js 里原生的一帧回调清零，@ 选完把光标放回去的两处都走公共件、挂在标签页的销毁信号上
   assert.ok(!IF.includes('requestAnimationFrame('), 'input-fx.js 里还有原生的一帧回调');
-  assert.equal(IF.split('nextFrame(() => _hgInput.setSelectionRange(').length - 1, 2);
+  assert.equal(IF.split('nextFrame(() => nodes.input.setSelectionRange(').length - 1, 2);
   assert.match(IF, /const nextFrame = \(fn\) => raf\(fn, _hgConn \? tabSignal\(_hgConn\) : undefined\);/);
   assert.match(IF, /import \{ raf \} from '\.\.\/core\/raf\.js';\nimport \{ tabSignal \} from '\.\.\/core\/tabs\.js';/);
 });
 
-test('关面板卸根：哪一个卸的时候抛了，名单照样清空（异常照旧往上抛）', () => {
-  const HOST = read('harness/composer/host.js');
-  const fn = cut(HOST, 'function unmountAll(roots) {', '\n}\n');
-  const unmountAll = new Function(fn + '\nreturn unmountAll;')();
+test('关面板卸根：卸的时候抛了，根照样不残留（异常照旧往上抛）', () => {
+  const HOST = read('harness/page/host.js');
+  const fn = cut(HOST, 'export function pageClose() {', '\n}\n').replace(/^export /, '');
+  assert.ok(fn.includes('const r = _root;\n  _root = null;\n  r.unmount();'), 'pageClose 的写法变了（先置空再卸）');
+  const boot = (src) => new Function('let _root = null;\n' + src +
+    '\nreturn { set: (r) => { _root = r; }, close: pageClose, get: () => _root };')();
   const boom = () => { throw new Error('卸过一次的根'); };
-  const went = [];
-  const roots = [{ unmount() { went.push(1); } }, { unmount: boom }, { unmount() { went.push(3); } }];
-  assert.throws(() => unmountAll(roots), /卸过一次的根/);
-  assert.deepEqual([went, roots.length], [[1], 0], '抛了之后的根不再卸；名单清空');
-  // 对照：不放进 finally 的写法——抛了名单就留住了
-  const OLD = fn.replace(/try \{ (for [^\n]+) \}\n\s*finally \{ roots\.length = 0; \}/, '$1\n  roots.length = 0;');
-  assert.notEqual(OLD, fn, '对照没有命中：unmountAll 的写法变了');
-  const oldAll = new Function(OLD + '\nreturn unmountAll;')();
-  const went2 = [];
-  const kept = [{ unmount() { went2.push(1); } }, { unmount: boom }, { unmount() { went2.push(3); } }];
-  assert.throws(() => oldAll(kept), /卸过一次的根/);
-  assert.deepEqual([went2, kept.length], [[1], 3], '变异体：抛了之后名单没清');
+  const a = boot(fn);
+  a.set({ unmount: boom });
+  assert.throws(() => a.close(), /卸过一次的根/);
+  assert.equal(a.get(), null, '抛了之后根不残留（下次挂载不会被旧根挡住）');
+  // 对照：先卸再置空的写法——抛了旧根就留在 _root 上
+  const OLD = fn.replace('const r = _root;\n  _root = null;\n  r.unmount();', '_root.unmount();\n  _root = null;');
+  assert.notEqual(OLD, fn, '对照没有命中：pageClose 的写法变了');
+  const b = boot(OLD);
+  const root = { unmount: boom };
+  b.set(root);
+  assert.throws(() => b.close(), /卸过一次的根/);
+  assert.equal(b.get(), root, '变异体：抛了之后旧根还留着');
 });
 
 // ---- 文案表与转义（model.js） ----
@@ -486,15 +492,13 @@ const harnessFiles = (dir) => fs.readdirSync(path.join(projectRoot, 'web/js', di
   const rel = dir + '/' + e.name;
   return e.isDirectory() ? harnessFiles(rel) : (/\.(js|jsx)$/.test(e.name) ? [rel] : []);
 });
-const TEMPLATE = (() => {
-  const m = read('harness/main.js');
-  return m.slice(m.indexOf('_hgWrap.innerHTML = '), m.indexOf('</div>`;'));
-})();
+/** 整页骨架的源码（page/frame.jsx）：整页由 React 组件画（main.js 里不再有 innerHTML 模板）。 */
+const TEMPLATE = read('harness/page/frame.jsx');
 
-test('接线：底部一行整行是模板里的一个槽，槽里画整行；模板里不再有行内的任何节点', () => {
-  assert.match(TEMPLATE, /<div data-hg-foot><\/div>/);
-  for (const slot of ['head', 'attbar', 'quotebar']) {
-    assert.equal(TEMPLATE.split('<div data-hg-' + slot + '></div>').length - 1, 1, '模板里的槽：' + slot);
+test('接线：底部一行整行是骨架里的一个槽，槽里画整行；骨架里不再有行内的任何节点', () => {
+  assert.ok(!read('harness/main.js').includes('_hgWrap.innerHTML'), 'main.js 里还留着整页模板');
+  for (const [slot, comp] of [['head', 'Head'], ['attbar', 'AttBar'], ['quotebar', 'QuoteBar']]) {
+    assert.equal(TEMPLATE.split('<div data-hg-' + slot + '><' + comp + ' store={store} on={on} /></div>').length - 1, 1, '骨架里的槽：' + slot);
   }
   for (const gone of ['data-hg-send', 'data-hg-cost', 'data-hg-more', 'data-hg-perm', 'data-hg-think', 'data-hg-model',
     'data-hg-mcp', 'data-hg-skill', 'data-hg-att', 'data-hg-snip', 'data-hg-team ', 'data-hg-activity', 'hg-card-foot',
@@ -506,16 +510,14 @@ test('接线：底部一行整行是模板里的一个槽，槽里画整行；�
   for (const gone of ['hg-card-head', 'class="hg-atts"', 'class="hg-quote"']) {
     assert.ok(!TEMPLATE.includes(gone), '模板里还留着 ' + gone);
   }
-  assert.match(read('harness/composer/host.js'), /\['\[data-hg-foot\]', Foot, \(on\) => \(\{ store: _UI, on \}\)\]/,
-    '槽里画整行，宿主的入口原样交给它');
-  assert.match(read('harness/composer/host.js'), /import \{ Foot \} from '\.\/foot\.js';/);
-  // 初次挂载同步做：这几个根不能在调度器里排在会话流的初次挂载（和它提交之后才建立的订阅）前面。每个槽的
-  // render 都包在 flushSync 里，一个裸的都不许有（行为上的对照见隔离套件：同进程第二遍的探针现场，拿掉它探针
-  // 报「首屏投影是 260 行」）
-  const HOST = read('harness/composer/host.js');
+  assert.match(TEMPLATE, /<div data-hg-foot><Foot store=\{store\} on=\{on\} \/><\/div>/, '槽里画整行，宿主的入口原样交给它');
+  assert.match(TEMPLATE, /import \{ Foot \} from '\.\.\/composer\/foot\.js';/);
+  // 整棵骨架的初次挂载同步做（page/host.js）：不能在调度器里排在会话流的初次挂载前面——不然 pageMount 返回时
+  // 节点表还没就位、后面的装配拿不到节点（行为上的对照见隔离套件：拿掉 flushSync 探针报「页面里那一段抛了」）
+  const HOST = read('harness/page/host.js');
   assert.match(HOST, /import \{ flushSync \} from 'react-dom';/);
-  const renders = HOST.split('root.render(').length - 1, wrapped = HOST.split('flushSync(() => root.render(').length - 1;
-  assert.ok(renders >= 1 && renders === wrapped, 'host.js 里有裸的 root.render：' + renders + ' 个 render、' + wrapped + ' 个包在里面');
+  const renders = HOST.split('_root.render(').length - 1, wrapped = HOST.split('flushSync(() => _root.render(').length - 1;
+  assert.ok(renders >= 1 && renders === wrapped, 'page/host.js 里有裸的 root.render：' + renders + ' 个 render、' + wrapped + ' 个包在里面');
   // 槽自己不占盒子；行内的东西照旧是所在那一行的直接项目
   const css = fs.readFileSync(path.join(projectRoot, 'web/style/harness.css'), 'utf8');
   const slotRule = css.match(/\[data-hg-tophead\][^{}]*\{ display: contents; \}/);
@@ -538,12 +540,12 @@ test('接线：底部一行整行是模板里的一个槽，槽里画整行；�
   assert.ok(!fs.readFileSync(path.join(projectRoot, 'web/style/base.css'), 'utf8').includes('@keyframes hg-pulse'));
 });
 
-test('接线：点了之后做什么全经 composerMount 交进去——发送、选文件、截图、团队开关、五种弹层、⋯ 菜单', () => {
+test('接线：点了之后做什么全经 pageOn 交进去——发送、选文件、截图、团队开关、五种弹层、⋯ 菜单', () => {
   const MAIN = read('harness/main.js');
   for (const wire of [
     'send: () => { _HG.busy ? stopGen() : send(); },',
     'ringEl: ctxRingHost,',
-    'att: () => _hgFileEl.click(),',
+    'att: () => nodes.file.click(),',
     'snip: () => harnessSnipStart && harnessSnipStart(false),',
     'team: () => teamToggle(),',
     'beforeMore: closePop,',
@@ -551,7 +553,7 @@ test('接线：点了之后做什么全经 composerMount 交进去——发送�
     'skill: (el) => skillPopOpen(el), mcp: (el) => mcpPopOpen(el),',
     'pop: (kind, el) => { if (_HG.pop === kind) { closePop(); return; } popOpens[kind](el); },',
     'if (popOpens[kind]) popOpens[kind](anchor);',
-  ]) assert.ok(MAIN.includes(wire), 'main.js 的 composerMount 里找不到：' + wire);
+  ]) assert.ok(MAIN.includes(wire), 'main.js 的 pageOn 里找不到：' + wire);
   assert.match(MAIN, /import \{ teamBack, teamMount, teamOf, teamOpen, teamToggle \} from '\.\/teampanel\.js';/);
   assert.match(MAIN, /import \{ harnessPerm \} from '\.\/uistate\.js';/, 'main.js 只要权限的写入入口');
   // 标题的换法跟着会话清单走：刷新清单时对上当前会话就换（sessions.js），列表里改名后也换（sidelist.js）
@@ -589,7 +591,7 @@ test('权限的写入口（harnessPerm）：写状态，并把输入卡标成「
   const U = read('harness/uistate.js');
   const card = { cls: new Set() };
   card.classList = { toggle: (k, f) => (f ? card.cls.add(k) : card.cls.delete(k)) };
-  set__hgWrap({ querySelector: (sel) => (sel === '.hg-input-card' ? card : null) });
+  nodes.wrap = { querySelector: (sel) => (sel === '.hg-input-card' ? card : null) };
   harnessPerm('confirm');
   assert.deepEqual([_HG.perm, _UI.get().perm, card.cls.has('hg-perm-confirm')], ['confirm', 'confirm', true]);
   harnessPerm('auto');
@@ -601,7 +603,7 @@ test('权限的写入口（harnessPerm）：写状态，并把输入卡标成「
   const { harnessPerm: noCard } = await loadSource(bad, 'harness/uistate.js');
   noCard('confirm');
   assert.deepEqual([_HG.perm, card.cls.has('hg-perm-confirm')], ['confirm', false], '变异体：窄屏下看不出是「变更前确认」');
-  set__hgWrap(null);
+  nodes.wrap = null;
   assert.doesNotThrow(() => noCard('auto'), '面板不在时也不抛');
 });
 
@@ -613,7 +615,7 @@ test('窄屏（main.js 的 _hgNarrowSync）：按输入卡的实际宽度记下�
   const mk = () => {
     const card = { clientWidth: 0, cls: new Set() };
     card.classList = { toggle: (k, f) => (f ? card.cls.add(k) : card.cls.delete(k)) };
-    const run = new Function('_hgInputCard', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', 'closePop', fn + '\nreturn _hgNarrowSync;')(card, 600, 300, _HG, () => {});
+    const run = new Function('nodes', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', 'closePop', fn + '\nreturn _hgNarrowSync;')({ inputCard: card }, 600, 300, _HG, () => {});
     return { card, run };
   };
   const r = mk();
@@ -623,7 +625,7 @@ test('窄屏（main.js 的 _hgNarrowSync）：按输入卡的实际宽度记下�
     r.run();
     assert.deepEqual([_HG.narrow, [...r.card.cls]], [narrow, cls], '宽 ' + w);
   }
-  assert.match(MAIN, /if \(window\.ResizeObserver && _hgInputCard\) \{\n\s+try \{ new ResizeObserver\(_hgNarrowSync\)\.observe\(_hgInputCard\); \} catch\(_\) \{\}\n\s+\}/,
+  assert.match(MAIN, /if \(window\.ResizeObserver && nodes\.inputCard\) \{\n\s+try \{ new ResizeObserver\(_hgNarrowSync\)\.observe\(nodes\.inputCard\); \} catch\(_\) \{\}\n\s+\}/,
     '宽度观察只挂在卡片自己身上（随旧 DOM 一起消失，不在 document 上累积）');
   assert.ok(!/window\.addEventListener\('resize',\s*_hgNarrowSync/.test(MAIN), '窄屏同步不挂 window.resize（那是 document 级监听，tab 反复重建会累积）');
 });
@@ -639,8 +641,8 @@ test('窄屏（main.js 的 _hgNarrowSync）：档位一变就关掉开着的弹�
     card.classList = { toggle: (k, f) => (f ? card.cls.add(k) : card.cls.delete(k)) };
     const closed = [];
     // 替身照 closePop 的做法：关掉时把 pop 清成 null
-    const run = new Function('_hgInputCard', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', 'closePop', src + '\nreturn _hgNarrowSync;')(
-      card, 600, 300, _HG, () => { closed.push(_HG.pop); _HG.pop = null; });
+    const run = new Function('nodes', '_HG_NARROW_W', '_HG_NARROW_W2', '_HG', 'closePop', src + '\nreturn _hgNarrowSync;')(
+      { inputCard: card }, 600, 300, _HG, () => { closed.push(_HG.pop); _HG.pop = null; });
     const step = (w, pop) => { card.clientWidth = w; _HG.pop = pop; const n = closed.length; run(); return closed.slice(n); };
     step(820, null);   // 从最宽一档起步（不依赖上一个用例留下的档位）
     return step;
@@ -774,28 +776,31 @@ test('接线：圆环的数据只经 _hgDrawCtxRing 整个换；节点由组件�
   // 第三个参数：这个数是不是实时链给的（忙时轮询只升不降，为的是不去动实时链画上去的数）
   assert.match(FX, /function _hgDrawCtxRing\(used, ctxMax, fromLive\) \{\n    _HG\.ctxRing = ctxMax > 0 \? \{ used: used, max: ctxMax, live: !!fromLive \}\n\s+: \{ used: 0, max: 0, live: !!fromLive \};\n    _hgDynDirty\(\);/);
   assert.ok(!/_HG\.ctxRing\.(used|max) *=[^=]/.test(FX), '就地改 used / max：仓库判它没变，界面不重画');
-  assert.match(FX, /import \{[^}]*\bset__hgCostEl\b[^}]*\} from '\.\/state\.js';/, '它要用 set__hgCostEl：漏了导入，页面一挂载圆环那一块就抛错（真出过）');
+  assert.match(FX, /^let _hgCostEl = null;.*容量卡的锚点节点/m, '锚点节点是本模块的局部变量（只本模块用，不走 state.js）');
+  assert.ok(!FX.includes('set__hgCostEl'), '容量卡的锚点不再走 state.js 的 set__hgCostEl');
   // 真跑：节点交进来 → 记下节点、给容量卡绑悬浮；交回 null → 清节点、把开着的容量卡收掉
   const rig = (src) => {
     const a = src.indexOf('function ctxRingHost(el) {');
     assert.ok(a > 0, 'ctxRingHost 不在了');
     const fn = src.slice(a, src.indexOf('\n  }\n', a) + 5);
     const log = [];
-    const host = new Function('set__hgCostEl', '_hgCtxCardBind', '_hgCtxCardClose', fn + '\nreturn ctxRingHost;')(
-      (el) => { log.push(['el', el]); }, () => { log.push(['bind']); }, () => { log.push(['close']); });
-    return { log, host };
+    const api = new Function('_hgCtxCardBind', '_hgCtxCardClose', 'let _hgCostEl = null;\n' + fn +
+      '\nreturn { host: ctxRingHost, el: () => _hgCostEl };')(
+      () => { log.push(['bind']); }, () => { log.push(['close']); });
+    return { log, host: api.host, el: api.el };
   };
   const node = {};
   const good = rig(FX);
   good.host(node);
+  assert.deepEqual([good.el(), good.log], [node, [['bind']]]);
   good.host(null);
-  assert.deepEqual(good.log, [['el', node], ['bind'], ['el', null], ['close']]);
-  const lost = rig(FX.replace('    set__hgCostEl(el);\n', ''));
+  assert.deepEqual([good.el(), good.log], [null, [['bind'], ['close']]]);
+  const lost = rig(FX.replace('    _hgCostEl = el;\n', ''));
   lost.host(node);
-  assert.deepEqual(lost.log, [['bind']], '变异体：节点没记下，容量卡找不到圆环在哪');
+  assert.deepEqual([lost.el(), lost.log], [null, [['bind']]], '变异体：节点没记下，容量卡找不到圆环在哪');
   const stuck = rig(FX.replace('    if (!el) { _hgCtxCardClose(); return; }\n', ''));
   stuck.host(null);
-  assert.deepEqual(stuck.log, [['el', null], ['bind']], '变异体：面板卸了，挂在 body 上的容量卡没收');
+  assert.deepEqual([stuck.el(), stuck.log], [null, [['bind']]], '变异体：面板卸了，挂在 body 上的容量卡没收');
   assert.ok(!read('harness/v4paint.js').includes('_HG.ctxRing.used = '), '实时链那一头也不就地改');
   assert.ok(!read('harness/sessions.js').includes("classList.remove('warn')"), '切会话时圆环自己按状态重画，不用手动清预警类');
 });

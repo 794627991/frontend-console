@@ -1,29 +1,16 @@
 // harness 共享可变状态 + 状态生命周期工具（清场/判史/排空）。
-// DOM/查询类初始化赋值仍在 main.js 的 buildClaudeHarnessTab 内原位执行，
-// 本文件只提供声明、读导出与 set_ 写入口。
-
+// DOM 节点引用不在这里：它们在 domrefs.js（页面骨架的 ref 回调交进来），各处按 nodes.xxx 取。本文件只留非 DOM 的
+// 共享状态与读写入口。
+import { nodes } from './domrefs.js';
 import { _HG } from './base.js';
-let _hgWrap;
 let _hgConn;
-let _hgQ;
-let _hgFlow;
-let _hgRailEl;   // 回合导航轨
-let _hgInput;
-let _hgCostEl;
-let _hgFileEl;
-let _hgOverlayEl;
-let _codeIO;
 let _hgCtxInFlight;
 let _hgCtxPollPending;   // 在途期间被请求的补跑（applyModel 立即拉取不被吞）
-let _subPaneEl;
-let _subTabsEl;
-let _subBodyEl;
-let _subRes;
-let _subX;
 
   // 离底不到这个距离就算「贴着底」：贴着底才自动跟到底部，各处的滚动联动都问它
   function isNearBottom() {
-    return _hgFlow.scrollHeight - _hgFlow.scrollTop - _hgFlow.clientHeight < 120;
+    const f = nodes.flow;   // 面板关了节点表清空：没有会话流就谈不上贴着底（返回 false，不抛）
+    return !!f && f.scrollHeight - f.scrollTop - f.clientHeight < 120;
   }
   function _hgHasHistory(sid) {
     const s = _HG.sessions.find(x => x.sid === sid);
@@ -31,29 +18,9 @@ let _subX;
   }
 
 // ---- 共享可变状态的写入口 ----
-// ESM 的 import 绑定只读，别的文件写入必须经这些函数；读取走上面的
-// export（live binding）。setter 名 = set_ + 变量名；返回 v——赋值表达式
-// 出现在逗号表达式 / if 条件里时，表达式的值不受影响。
-export function set__codeIO(v) { _codeIO = v; return v; }
 export function set__hgConn(v) { _hgConn = v; return v; }
-export function set__hgCostEl(v) { _hgCostEl = v; return v; }
 export function set__hgCtxInFlight(v) { _hgCtxInFlight = v; return v; }
 export function set__hgCtxPollPending(v) { _hgCtxPollPending = v; return v; }
-export function set__hgFileEl(v) { _hgFileEl = v; return v; }
-export function set__hgFlow(v) { _hgFlow = v; return v; }
-export function set__hgInput(v) { _hgInput = v; return v; }
-export function set__hgOverlayEl(v) { _hgOverlayEl = v; return v; }
-export function set__hgQ(v) { _hgQ = v; return v; }
-export function set__hgRailEl(v) { _hgRailEl = v; return v; }
-export function set__hgWrap(v) { _hgWrap = v; return v; }
-export function set__subBodyEl(v) { _subBodyEl = v; return v; }
-export function set__subPaneEl(v) { _subPaneEl = v; return v; }
-export function set__subRes(v) { _subRes = v; return v; }
-export function set__subTabsEl(v) { _subTabsEl = v; return v; }
-export function set__subX(v) { _subX = v; return v; }
 
-export { _hgHasHistory, isNearBottom, _codeIO };
-export { _hgConn, _hgCostEl, _hgCtxInFlight, _hgCtxPollPending, _hgFileEl, _hgFlow };
-export { _hgInput, _hgOverlayEl, _hgQ, _hgRailEl };
-export { _hgWrap };
-export { _subBodyEl, _subPaneEl, _subRes, _subTabsEl, _subX };
+export { _hgHasHistory, isNearBottom };
+export { _hgConn, _hgCtxInFlight, _hgCtxPollPending };

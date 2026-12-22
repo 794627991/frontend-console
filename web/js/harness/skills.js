@@ -8,7 +8,7 @@ import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { esc, showBanner } from '../core/util.js';
-import { _hgWrap } from './state.js';
+import { nodes } from './domrefs.js';
 import { hgModal } from './modal.js';
 import { guard } from '../core/guard.js';
 import { timeout } from '../core/timers.js';
@@ -41,7 +41,7 @@ function _skFetch(url, opts) {
 let _skAc = null;
 function _skLive() { return !!(_skAc && !_skAc.signal.aborted && SK.root && SK.root.isConnected); }
 
-// 面板外壳与 React 根：外壳是普通节点（挂 _hgWrap，.sk-repo 的 show 类管显示），内容由
+// 面板外壳与 React 根：外壳是普通节点（挂 nodes.wrap，.sk-repo 的 show 类管显示），内容由
 // skills/ 下的组件画。关面板只收起、根不卸（面板会反复开）；外壳被摘走重建时旧根连着
 // 游离节点，先卸再挂新的。
 let _skRootR = null;
@@ -49,14 +49,14 @@ function _skMount() {
   if (_skRootR) { _skRootR.unmount(); _skRootR = null; }
   SK.root = document.createElement('div');
   SK.root.className = 'sk-repo';
-  _hgWrap.appendChild(SK.root);
+  nodes.wrap.appendChild(SK.root);
   _skRootR = createRoot(SK.root);
-  // flushSync 同步挂：面板骨架随 .show 那一拍一起出来，不走调度排队（同 composer/host.js 的理由）
+  // flushSync 同步挂：面板骨架随 .show 那一拍一起出来，不走调度排队（同 page/host.js 的理由）
   flushSync(() => _skRootR.render(createElement(SkRepo, { store: SK_UI, on: _skOn })));
 }
 
 function skRepoOpen() {
-  if (!_hgWrap) { showBanner('请先进入 Claude 对话页', 2500, true); return; }
+  if (!nodes.wrap) { showBanner('请先进入 Claude 对话页', 2500, true); return; }
   // isConnected：关 Claude 页会连 root 一起摘走，重开后旧 root 成游离节点，
   // 必须重建（否则 classList 加了也永远不显示）
   if (!SK.root || !SK.root.isConnected) _skMount();

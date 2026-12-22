@@ -285,8 +285,8 @@ function closeChain(what, portId, mutate) {
     switchTab: noop, set_activePortId: noop, termArea: {},
     refreshSidebar: noop, refreshGlobalStatus: noop, syncOpenLogs: noop,
     tabClose: (pid) => { passed.tabClose.push(pid); }, treeDecoRefresh: noop,
-    _HG: {}, V4Main: {}, _hgModalReg: undefined,
-    _subReset: noop, _hgPanelMode: noop, composerClose: () => { order.push('composerClose'); },
+    _HG: {}, _UI: { set: (p) => { passed.uiSets = (passed.uiSets || []).concat([p]); } }, V4Main: {}, _hgModalReg: undefined,
+    _subReset: noop, _hgPanelMode: noop, pageClose: () => { order.push('pageClose'); },
     closeTermStreamIfIdle: (pid) => { passed.termIdle = (passed.termIdle || []).concat(pid); },
   });
   vm.runInContext(fn, r.ctx);
@@ -306,6 +306,9 @@ for (const [what, portId] of [['编辑器族', 'edit:a'], ['日志查看器', 'l
     assert.deepEqual(w.calls, ['tab.remove', 'wrap.remove'], '标签头与面板各拆一次');
     assert.equal(portId in w.conns, false, '出册了');
     if (what === '终端与面板') assert.deepEqual(w.passed.termIdle, [portId], '关了终端连接告诉共用流（最后一条才关流）');
+    if (what === '会话页') assert.deepEqual(JSON.parse(JSON.stringify(w.passed.uiSets)),
+      [{ ctxMenu: null, welcome: false, sysCards: [], proxy: { txt: '检测中…', cls: '' } }],
+      '关闭链里把界面状态里的右键菜单 / 欢迎页 / 系统卡 / Proxy 状态一起复位（重开面板是新的）');
     assert.equal(w.r.errors.length, 0);
   });
 
@@ -377,11 +380,11 @@ test('会话页的关闭链：交给 React 的那几块先卸掉再拆 DOM；活
   const w = closeChain('会话页', 'harness:gui');
   Object.assign(w.r.ctx._HG, { actStart: 1790000000000, teamMember: true });
   w.close();
-  assert.deepEqual(w.order, ['composerClose', 'tab.remove', 'wrap.remove'], '根先卸（节点还要在），再拆 DOM');
+  assert.deepEqual(w.order, ['pageClose', 'tab.remove', 'wrap.remove'], '根先卸（节点还要在），再拆 DOM');
   assert.deepEqual(w.cleared, [], '活动计时不靠定时器：没有要清的');
   assert.deepEqual([w.r.ctx._HG.actStart, w.r.ctx._HG.teamMember], [0, false], '状态复位');
   // 对照：不卸 React 根
-  const late = closeChain('会话页', 'harness:gui', (fn) => fn.replace('try { composerClose(); } catch (_) {}\n', ''));
+  const late = closeChain('会话页', 'harness:gui', (fn) => fn.replace('try { pageClose(); } catch (_) {}\n', ''));
   late.close();
   assert.deepEqual(late.order, ['tab.remove', 'wrap.remove'], '变异体：根没卸，一直拿着已经摘掉的节点');
   // 对照：状态不复位

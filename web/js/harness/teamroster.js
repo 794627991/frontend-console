@@ -9,7 +9,7 @@
 // 规则与视图模型（纯函数）在同目录的 roster-model.js；编辑器是 React 画的（pop/roster.jsx），
 // 模态的外壳在 pop/modalroot.js。本模块顶层只声明、不调用。
 import { showBanner } from '../core/util.js';
-import { _hgWrap } from './state.js';
+import { nodes } from './domrefs.js';
 import { rosterForget } from './teamdirect.js';
 import { ROSTER_MAX, rosterInit, rosterProblems, rosterLabel } from './roster-model.js';
 import { openModal } from './pop/modalroot.js';
@@ -18,7 +18,7 @@ import { RosterEditor } from './pop/roster.js';
 /** 编队编辑器。落定成岗位列表：保存；落定成 null：取消。 */
 function rosterEditor(j, groups) {
   const archetypes = j.archetypes || [];
-  return openModal(_hgWrap, RosterEditor, {
+  return openModal(nodes.wrap, RosterEditor, {
     posts: rosterInit(j.posts, archetypes), defaults: rosterInit(j.defaults, archetypes), groups, archetypes,
     // 保存前在前端先查一遍：有问题当场提示第一条，弹窗不关（交回 false）
     onSave: (posts) => {

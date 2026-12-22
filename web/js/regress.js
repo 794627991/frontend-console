@@ -11,7 +11,7 @@
 // 不加载——这是模块导出回到 window 的唯一出口。
 //
 // 取值一律走 getter：import 进来的是 live binding，{ X } 这种对象字面量会在
-// 本文件求值时把值凝固住（_hgFlow 这类随后会被 set_xxx 改写的状态就取不到
+// 本文件求值时把值凝固住（随后会被 set_xxx 改写的状态就取不到
 // 当前值）。原来是存取器 / 全局 let 的名字再配 setter，写入经定义方的 set_xxx。
 import { switchTab } from './core/tabs.js';
 import { connections } from './core/util.js';
@@ -23,11 +23,11 @@ import { nnBindWikiClick, nnExportMd } from './editor/notes-nav.js';
 import { tsSearchIn } from './editor/tree-search.js';
 import { _HG } from './harness/base.js';
 import { newChat, send, stopGen } from './harness/chatctl.js';
+import { nodes } from './harness/domrefs.js';
+import { set__hgFlow, set__hgInput } from './harness/domrefs.js';
 import { buildClaudeHarnessTab } from './harness/main.js';
 import { toBottom } from './harness/scrollbtm.js';
 import { switchTo } from './harness/sessions.js';
-import { _hgFlow, _hgInput } from './harness/state.js';
-import { set__hgFlow, set__hgInput } from './harness/state.js';
 import { buildProxyTab } from './net/proxy-panel.js';
 import { openSettingsPanel } from './sys/settings.js';
 import { closeConnection } from './term/sidebar.js';
@@ -78,8 +78,8 @@ const REG = {
   NavJump: () => NavJump,
   VCS: () => VCS,
   _HG: () => _HG,
-  _hgFlow: () => _hgFlow,
-  _hgInput: () => _hgInput,
+  _hgFlow: () => nodes.flow,
+  _hgInput: () => nodes.input,
   _vcsActivate: () => _vcsActivate,
   _vcsBranchDialog: () => _vcsBranchDialog,
   _vcsHistClose: () => _vcsHistClose,

@@ -121,7 +121,7 @@ function runReset(src, paneOpen) {
   const c = {
     _HG: { sid: 'A', subOpen: paneOpen },
     _sub: { tabs: { __aibr__: {}, t1: {} }, order: ['__aibr__', 't1'], active: '__aibr__', manual: true },
-    _subPaneEl: { style: { display: 'flex' } }, _subTabsEl: {}, _subBodyEl: {},
+    nodes: { subPane: { style: { display: 'flex' } }, subBody: { innerHTML: '' } },
     DocView: { beforeReset: (s) => calls.push(['beforeReset', s]) },
     V4Main: { subCloseAll: () => calls.push(['v4close']) },
     _subUserOpenMark: (s, v) => calls.push(['mark', s, v]),
@@ -132,7 +132,7 @@ function runReset(src, paneOpen) {
     vm.runInNewContext('let _subRestorePending = "t9"; let _subActiveBySid = { B: "t8" }; let _subMemoBySid = { B: { open: false } };\n' +
                      cutFn(src, 'function _subReset() {') +
                      '\nthis.snapshot = () => ({ tabs: _sub.tabs, order: _sub.order, active: _sub.active, manual: _sub.manual, ' +
-                     'pane: _subPaneEl.style.display, tabsHtml: _subTabsEl.innerHTML, bodyHtml: _subBodyEl.innerHTML, ' +
+                     'pane: nodes.subPane.style.display, bodyHtml: nodes.subBody.innerHTML, ' +
                      'activeBySid: _subActiveBySid, memoBySid: _subMemoBySid, pending: _subRestorePending });\n' +
                      'this.go = () => { _subReset(); return this.snapshot(); };', c);
   return { calls, out: plain(c.go()) };
@@ -182,7 +182,7 @@ function runRestore(src, memo, opt = {}) {
   const calls = [];
   const c = {
     _HG: { sid: 'A' },
-    _subPaneEl: opt.noPane ? null : {},
+    nodes: { subPane: opt.noPane ? null : {} },
     _sub: { tabs: Object.assign({}, opt.tabs), order: (opt.order || []).slice(), active: opt.active || null, manual: false },
     _subMemoBySid: { A: memo },
     _subPseudoRebuild: {

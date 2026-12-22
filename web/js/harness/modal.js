@@ -4,7 +4,7 @@
   // （版本面板）teardown 时调 closeAll() 统一 close——close 会走
   // 正常 resolve(null)，调用方的 .then 拿到「取消」，不会误发写请求。
 import { activePortId, esc } from '../core/util.js';
-import { _hgWrap } from './state.js';
+import { nodes } from './domrefs.js';
   const _hgModalReg = (function () {
     const m = new Map();   // ov -> {close, host}
     return {
@@ -24,17 +24,17 @@ import { _hgWrap } from './state.js';
       }
     };
   })();
-  // 挂载点：harness 已建时挂 _hgWrap（跟随 Claude tab 隐藏/销毁），未建时挂
-  // body——版本面板是独立的主区 tab，它也要用这个弹窗，而 _hgWrap 只有打开
+  // 挂载点：harness 已建时挂 nodes.wrap（跟随 Claude tab 隐藏/销毁），未建时挂
+  // body——版本面板是独立的主区 tab，它也要用这个弹窗，而 nodes.wrap 只有打开
   // Claude 界面才有值
-  // 判据必须是「在文档里且真的可见」：① _hgWrap 在 Claude tab 关闭后是变量里
+  // 判据必须是「在文档里且真的可见」：① nodes.wrap 在 Claude tab 关闭后是变量里
   // 的死引用（已脱离文档），继续挂进去弹窗永远不可见；② .hg-modal-ov 是
   // position:absolute + inset:0，包含块取最近的 positioned 祖先——挂进
-  // display:none 的 _hgWrap（Claude tab 非当前时）尺寸 0×0，用户点
+  // display:none 的 nodes.wrap（Claude tab 非当前时）尺寸 0×0，用户点
   // 「Pull」「纳入版本控制」毫无反应。
   function _hgModalHost() {
     try {
-      const w = (typeof _hgWrap !== 'undefined') ? _hgWrap : null;
+      const w = nodes.wrap;
       if (!w || !document.contains(w)) return document.body;
       // 不能只用 offsetParent !== null 判「可见」——position:fixed 元素的
       // offsetParent 恒为 null，宿主一旦改成 fixed 悬浮形态，harness 内弹窗
@@ -47,7 +47,7 @@ import { _hgWrap } from './state.js';
     return document.body;
   }
   // 弹窗归属：用「创建时的活动 tab」而不是宿主节点。宿主节点在 harness tab
-  // 非当前时恒为 body（_hgWrap 不可见），与版本面板的弹窗撞在一起，关 Claude
+  // 非当前时恒为 body（nodes.wrap 不可见），与版本面板的弹窗撞在一起，关 Claude
   // tab 会把别人的确认框一起收掉。
   function _hgModalOwner() {
     try {
@@ -113,7 +113,7 @@ import { _hgWrap } from './state.js';
       // 弹窗登记到收口表；宿主被拆（tab 关闭）时统一 close——否则弹窗会
       // 盖在全窗上，误点主按钮还会对已销毁的面板发真实写请求（实测
       // POST /api/vcs/add）。
-      // 宿主是 _hgWrap 时也要登记：挂 wrap 的弹窗 DOM 会随 wrap 移除，
+      // 宿主是 nodes.wrap 时也要登记：挂 wrap 的弹窗 DOM 会随 wrap 移除，
       // 不登记则 Promise 永不 resolve——`await hgModal(...)` 的调用链
       // （如技能卸载确认）永久挂起，闭包与调用方状态都不释放。
       try {

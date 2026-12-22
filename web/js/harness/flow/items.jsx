@@ -2,10 +2,8 @@
 // 运行指示，以及并进回合的分割线与团队的两张卡。DOM 是投影的纯函数：开合与展开
 // 从视图记忆读（每个组件自己订阅），点击写回视图记忆。条目的类型在回合那里逐个点名（turn.jsx）。
 //
-// 用户消息上的复制 / 重发 / 编辑、结论上的复制 / 回滚：按钮沿用公共点击委托认的类名（.h-ucopy 等）与数据位
-// （rtext / ratts / rwa）——发送与回滚要走后端，那条管线只在委托里，这里不另接。
-// 那个委托只挂在会话页的消息区上。子代理窗格不在它底下：窗格里重发、编辑、回滚本来就不该有（它们动的是主会话），
-// 复制在这里直接做。
+// 用户消息上的复制 / 重发 / 编辑、结论上的复制 / 回滚、附件大图与正文点击：组件把事件经 hooks 交给会话页（main.js
+// 的 flowAct）；子代理窗格里重发 / 编辑 / 回滚不画（它们动的是主会话），复制就地在按钮上亮一下 ✓。
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { timeout } from '../../core/timers.js';
 import { ICO16 } from '../../core/icons.js';
@@ -26,7 +24,7 @@ const txt = (v) => String(v || '');
 /** 不订实况的那一头：做完的子代理行不跟着实况重画。 */
 const STILL_EMPTY = Object.freeze({ get: () => '', subscribe: () => () => {} });
 
-// 子代理窗格里的复制：亮一下 ✓ 再换回图标，样子与公共委托一样。那一下的定时器随视图的销毁信号停
+// 子代理窗格里的复制：亮一下 ✓ 再换回图标（与宿主的 msgCopy 同一套样子）。那一下的定时器随视图的销毁信号停
 function copyHere(btn, text, signal) {
   copyText(text.trim()).then((ok) => {
     if (!ok) return;
@@ -37,7 +35,7 @@ function copyHere(btn, text, signal) {
 
 /** 用户气泡：右对齐，纯文本（用户拍板「忽略用户消息的一切特殊字符，不做显示变化和排版」）。 */
 export const UserBubble = memo(function UserBubble({ row }) {
-  const { vm, sub } = useContext(FlowCtx);
+  const { vm, sub, hooks } = useContext(FlowCtx);
   const press = usePress();
   useSource(vm.version);
   const text = txt(row.text);
@@ -52,8 +50,10 @@ export const UserBubble = memo(function UserBubble({ row }) {
     <div className={long ? (open ? 'fl-row fl-user longfold open' : 'fl-row fl-user longfold')
                         : (text.trim() || !atts ? 'fl-row fl-user' : 'fl-row fl-user no-bubble')}
          data-row={'r' + row.rowId} data-turn-hi={String(row.rowId)} data-rtext={text}
-         data-ratts={atts ? JSON.stringify({ images: imgs, files }) : undefined}>
-      {atts ? <Html as="div" className="fl-atts" html={attChipsHtml(imgs, files)} /> : null}
+         data-ratts={atts ? JSON.stringify({ images: imgs, files }) : undefined}
+         onContextMenu={(e) => call(hooks, 'quoteMenu', e)}>
+      {atts ? <Html as="div" className="fl-atts" html={attChipsHtml(imgs, files)}
+                    onClick={(e) => { const img = e.target.closest && e.target.closest('[data-img]'); if (img) call(hooks, 'openImg', img.dataset.img); }} /> : null}
       {/* 只发图/文件、一个字都没打的消息：不许画一个空气泡（那会是一块空白）。
           以前这里直接画 text，空串就渲染成一个只剩内边距的空盒子（用户截图标红）。
           有文字才画气泡；没文字时附件片自己就是这条消息的全部内容 */}
@@ -66,18 +66,39 @@ export const UserBubble = memo(function UserBubble({ row }) {
       {/* 子代理窗格里的「用户消息」是派给它的任务，不是这个人在这儿的输入：没有复制、重发、编辑 */}
       {sub ? null : (
         <div className="fl-acts">
-          <button className="h-ucopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }} />
-          <button className="h-resend" type="button" title="重新发送" dangerouslySetInnerHTML={{ __html: ICO16.refresh }} />
-          <button className="h-edit" type="button" title="编辑后重发" dangerouslySetInnerHTML={{ __html: ICO16.pencil }} />
+          <button className="h-ucopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
+                  onClick={(e) => call(hooks, 'msgCopy', e.currentTarget, text)} />
+          <button className="h-resend" type="button" title="重新发送" dangerouslySetInnerHTML={{ __html: ICO16.refresh }}
+                  onClick={() => call(hooks, 'msgResend', row)} />
+          <button className="h-edit" type="button" title="编辑后重发" dangerouslySetInnerHTML={{ __html: ICO16.pencil }}
+                  onClick={() => call(hooks, 'msgEdit', row)} />
         </div>
       )}
     </div>
   );
 });
 
+/** 正文里的两类可点东西（文档路径链接、代码块复制钮）：它们是渲染出来的 HTML 串里的节点，由正文容器的 onClick 接住；
+ *  文档路径必须先判（排在代码块之前）。代码块分支要拦冒泡：分屏页体上还有一层容器级复制（main.js 的 subBodyClick），
+ *  不拦会一下复制两次。 */
+function mdClick(hooks) {
+  return (e) => {
+    const doc = e.target.closest && e.target.closest('[data-doc-open]');
+    if (doc) { e.preventDefault(); e.stopPropagation(); call(hooks, 'openDocLink', doc); return; }
+    const cp = e.target.closest && e.target.closest('.hg-code-copy');
+    if (cp) {
+      e.stopPropagation();
+      const box = cp.closest('.hg-code');
+      const code = box && box.querySelector('pre > code');
+      if (code) call(hooks, 'copyCode', cp, code.textContent.replace(/\n$/, ''));
+    }
+  };
+}
+
 /** 助手正文：Markdown 渲染出来的一块。代码块的增强与高亮挂在画出来之后：滚到附近才亮；刚逐字流出完定稿的那一次
  *  （eager）在提交里同步做——流出中的时候代码块就带着壳在长，定稿换成整段渲染不许先矮下去一拍再长回来。 */
 const Markdown = memo(function Markdown({ text, eager }) {
+  const { hooks } = useContext(FlowCtx);
   const ref = useRef(null);
   const html = useMemo(() => renderMd(text), [text]);
   useLayoutEffect(() => {
@@ -86,7 +107,7 @@ const Markdown = memo(function Markdown({ text, eager }) {
   useEffect(() => {
     if (!eager && ref.current) _codeLazyEnhance(ref.current);
   }, [html, eager]);
-  return <div className="fl-md" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="fl-md" ref={ref} onClick={mdClick(hooks)} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
 /** 还在长的那一块：每拍换 HTML，换完就把里面的代码块套上壳（只套壳、不高亮——每拍重新高亮一段代码是白花钱，颜色等它
@@ -101,13 +122,14 @@ const LiveBlock = memo(function LiveBlock({ html }) {
  *  在并进来的时候增强并高亮；还在长的最后一块每拍重画。
  *  定稿之后换成 Markdown 整段渲染一次，与定格态完全一样。 */
 const MarkdownLive = memo(function MarkdownLive({ text }) {
+  const { hooks } = useContext(FlowCtx);
   const [step] = useState(() => createStreamMd(mdBlockStarts, renderMd));
   const { done, live } = step(text);
   const doneRef = useRef(null);
   useLayoutEffect(() => { if (doneRef.current) codeBlockEnhance(doneRef.current); });
   return (
     // 稳定下来的块装在自己那个容器里、只往里加：还在长的那一个排在它后面、位置才是固定的，每拍换内容的只是它
-    <div className="fl-md fl-md-stream">
+    <div className="fl-md fl-md-stream" onClick={mdClick(hooks)}>
       <div className="fl-md-done" ref={doneRef}>
         {done.map((b) => <Html key={b.key} as="div" className="fl-md-part" html={b.html} />)}
       </div>
@@ -119,7 +141,7 @@ const MarkdownLive = memo(function MarkdownLive({ text }) {
 /** 助手正文行：结论与夹在工具之间的中间说明都是它，各成一行、不折叠。isLast = 它是这个回合的结论：回合做完
  *  了才有操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）。 */
 export const TextRow = memo(function TextRow({ item, unit, isLast }) {
-  const { vm, model, sub, signal } = useContext(FlowCtx);
+  const { vm, model, sub, signal, hooks } = useContext(FlowCtx);
   const press = usePress();
   useSource(vm.version);
   // 今天是哪天单独订：定格的回合复用上一次装配的结果，不订的话过了午夜它上面的时刻不会改写成「昨天」；
@@ -135,19 +157,29 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const foldable = histFoldable(unit, sub);    // 结论之前有过程、收得进「已工作」
   const shown = histOpen(vm.mem, unit, sub);   // 本回合的「已工作」此刻摊开着没有
   const name = txt(row.model).split('[')[0];
-  // 回滚滚的是主会话：子代理窗格里的结论不带那个入口（类名与锚点都是公共委托认的）
+  // 回滚滚的是主会话：子代理窗格里的结论不带那个入口
   const rewind = done && !sub;
+  const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);
+  // 结论上的「复制」：子代理窗格里就地在按钮上亮一下 ✓（copyHere）；主会话里交宿主（渲染后纯文本走剪贴板）
+  const onCopy = sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal)
+    : (e) => {
+      const host = e.currentTarget.closest('.fl-text');
+      const md = host && host.querySelector('.fl-md');
+      const t = ((md && md.textContent) || txt(row.text)).trim();
+      if (t) call(hooks, 'msgCopy', e.currentTarget, t);
+    };
   return (
     <div className={rewind ? 'fl-row fl-text can-rewind' : 'fl-row fl-text'} data-row={'r' + row.rowId}
-         data-rwa={rewind ? txt(row.text).trim().slice(0, REWIND_ANCHOR) : undefined}>
+         data-rwa={rewind ? rwa : undefined} onContextMenu={(e) => call(hooks, 'quoteMenu', e)}>
       {streaming ? <MarkdownLive text={txt(row.text)} /> : <Markdown text={txt(row.text)} eager={wasLive} />}
       {item.cards ? <PreviewCards unit={unit} /> : null}
       {done ? (
         <div className="fl-acts">
           <button className="h-acopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
-                  onClick={sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal) : undefined} />
+                  onClick={onCopy} />
           {sub ? null : (
             <button type="button" data-hg-rewind="" title="回滚到这条回复之前"
+                    onClick={(e) => call(hooks, 'msgRewind', e.currentTarget, rwa)}
                     dangerouslySetInnerHTML={{ __html: ICO16.restore }} />
           )}
           {foldable ? (
@@ -296,9 +328,9 @@ export const CardRow = memo(function CardRow({ row }) {
 /** 团队的一张卡（视图算法见 teamcard.js）。外观与回合里的条目同一套（flow.css 的 .fl-tcard）：一条淡边、圆角、头是
  *  一行弱色的小字，没有强调色的侧条（用户批注「风格严重不符修改一下风格？现在格格不入！」）；卡与卡上的信息照旧
  *  （用户拍板「这个红框内的回来的通知卡我很喜欢，务必保留」）。正文长了的展开记在视图记忆里，与用户气泡的「展开全文」
- *  同一份。「查看完整过程」沿用公共点击委托认的数据位：切会话那条管线在委托里（main.js），这里不另接。 */
+ *  同一份。「查看完整过程」经 hooks.teamGo 交给会话页切到那个成员的会话。 */
 function TeamCard({ kind, row, v }) {
-  const { vm } = useContext(FlowCtx);
+  const { vm, hooks } = useContext(FlowCtx);
   const press = usePress();
   useSource(vm.version);
   const reply = kind === 'reply';
@@ -313,7 +345,8 @@ function TeamCard({ kind, row, v }) {
         {reply ? (
           <>
             <span className="fl-tcstate">答复了用户</span>
-            <button type="button" className="fl-tcgo" data-hg-team-go={v.msid} title="切到这个成员的会话">查看完整过程<Icon n="arrowRight" /></button>
+            <button type="button" className="fl-tcgo" data-hg-team-go={v.msid} title="切到这个成员的会话"
+              onClick={() => call(hooks, 'teamGo', v.msid)}>查看完整过程<Icon n="arrowRight" /></button>
           </>
         ) : <span className={'fl-tcstate ' + v.state}>{v.word}</span>}
       </div>
@@ -349,9 +382,9 @@ export const Loose = memo(function Loose({ unit }) {
 });
 
 // 钩子是外面会话页的入口：它们抛错不许拖垮这一层，报到控制台就够
-function call(hooks, name, arg) {
+function call(hooks, name, ...args) {
   const fn = hooks && hooks[name];
   if (!fn) return;
-  try { fn(arg); }
+  try { fn(...args); }
   catch (e) { console.error('[flow] 钩子出错', e); }
 }

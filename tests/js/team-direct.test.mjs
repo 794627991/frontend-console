@@ -171,7 +171,7 @@ test('两张卡的视图算法与画法归会话流那一层：这里不再拼 H
   for (const needle of ['export function directCard(e) {', 'export function replyCard(e) {', 'export function attachText(n, files) {',
     'export const FOLD_CHARS = 200;', 'export const FOLD_LINES = 6;']) assert.ok(TEAMCARD.includes(needle), 'teamcard.js：' + needle);
   // 对照：拼卡的函数回来了，判据就报
-  const back = mutateSrc(TD, 'function teamRowClick(e, go) {', 'function teamRowHtml() {}\nfunction teamRowClick(e, go) {');
+  const back = mutateSrc(TD, 'function mayDirect(text) {', 'function teamRowHtml() {}\nfunction mayDirect(text) {');
   assert.ok(/function (teamRowHtml)/.test(back));
 });
 
@@ -306,21 +306,19 @@ test('@ 下拉：只有「团队开着的负责人」才带岗位候选，岗位
   assert.equal(CMODEL.mentionItems({ posts: [{ name: '审核' }], files: [] }).some((r) => r.head), false, '只有一组时不带组名');
   assert.ok(INPUT.includes('const all = m ? mentionList(m) : [];') && INPUT.includes('selectMention(all[m.sel >= 0 ? m.sel : 0]);'),
     '上下键走合并后的那张表');
-  assert.ok(INPUT.includes("if (it.kind === 'post') {") && INPUT.includes('const got = applyPostMention(_hgInput.value, m.at, it.name);'));
+  assert.ok(INPUT.includes("if (it.kind === 'post') {") && INPUT.includes('const got = applyPostMention(nodes.input.value, m.at, it.name);'));
   assert.ok(MAIN.includes('const team = teamOf(_HG.sessions, _HG.sid);\n    updateMention(team);'), '当前会话在团队里的位置由调用方给');
   assert.ok(MAIN.includes('mentionPick: (i) => { if (_HG.mention) selectMention(mentionList(_HG.mention)[i]); }'),
     '鼠标点也走合并后的那张表（组件交回下标）');
   assert.ok(!MAIN.includes('selectMention(_HG.mention.files['), '只认 files 的话点岗位会点出 undefined');
 });
 
-test('点击委托：「查看完整过程」切会话——在消息流的委托里，不直绑 onclick；卡的展开归组件自己管', () => {
-  assert.ok(MAIN.includes("import { mentionList, teamRowClick } from './teamdirect.js';"));
-  const fn = MAIN.slice(MAIN.indexOf('async function _hgFlowClick2(e) {'), MAIN.indexOf('async function _hgFlowClick2(e) {') + 300);
-  assert.ok(fn.indexOf('if (teamRowClick(e, switchTo)) return;') > 0 && fn.indexOf('if (teamRowClick(e, switchTo)) return;') < 200);
-  assert.ok(!/\.onclick\s*=/.test(TD), 'innerHTML 随快照恢复时直绑的 onclick 会丢');
-  assert.ok(TD.includes("const btn = e.target.closest('[data-hg-team-go]');"), '委托只认「查看完整过程」那颗按钮');
+test('点击事件：「查看完整过程」切会话——卡上的按钮经 hooks.teamGo 交给宿主（不再有消息流点击委托）；卡的展开归组件自己管', () => {
+  assert.ok(MAIN.includes("import { mentionList } from './teamdirect.js';"));
+  assert.ok(MAIN.includes('teamGo(msid) { if (msid) switchTo(msid); }'), '宿主入口：切到成员的会话');
+  assert.ok(CARD.includes("onClick={() => call(hooks, 'teamGo', v.msid)}"), '卡上的按钮把成员的会话号交给宿主');
+  assert.ok(!/function teamRowClick/.test(TD), 'teamdirect.js 不再有消息流点击委托的那一段');
   assert.ok(!TD.includes('data-hg-team-fold'), '正文长了的展开记在视图记忆里，由卡片组件管，不走委托');
-  assert.ok(TD.includes('go(btn.dataset.hgTeamGo);'), '切到成员的会话');
   assert.ok(CARD.includes("onClick={(e) => { press(e); vm.flip('fold', row.rowId); }}"), '卡上的「展开」走视图记忆（与用户气泡的「展开全文」同一个记法）');
 });
 
@@ -341,7 +339,7 @@ test('发送分流：排在拼引用与忙时排队之前；是不是直达由�
   assert.ok(dir.includes("j.ok === false && j.code !== 'TEAM_DISABLED' && j.code !== 'TEAM_CALLER_UNKNOWN') {"),
     '这个会话此刻用不了团队：照常发');
   assert.ok(dir.includes('return false;') && dir.includes('if (!j.direct) {'), '后端说不是直达：照常发');
-  assert.ok(dir.includes("_hgInput.value = ''; _hgInput.style.height = 'auto'; renderOverlay('');"), '送到了才清输入框');
+  assert.ok(dir.includes("nodes.input.value = ''; nodes.input.style.height = 'auto'; renderOverlay('');"), '送到了才清输入框');
   assert.ok(dir.includes('if (quote) setQuote(null);') && dir.includes('_hgHistAppend(sid, text);'));
   assert.ok(dir.includes('const out = directOutcome(j.results);'), '没送到 / 在排队要提示');
   assert.ok(dir.includes('refreshSessions();'), '可能有岗位是刚被 @ 起来的');
@@ -381,14 +379,9 @@ function loadTd(fx) {
   const src = TD.replace(/^import[^\n]*\n/gm, '').replace(/^export \{[\s\S]*?\};\n/m, '');
   const ctx = { fetch: fx.fetch };
   if (fx.clock) ctx.Date = { now: () => fx.clock.at };       // 拨时钟：缓存过期用
-  vm.runInNewContext(src + '\nthis.M = { teamRowClick, rosterPosts, rosterForget, rosterNames };', ctx);
+  vm.runInNewContext(src + '\nthis.M = { rosterPosts, rosterForget, rosterNames };', ctx);
   return ctx.M;
 }
-const mkBtn = (attrs) => ({ dataset: {}, _attrs: attrs, hasAttribute(n) { return n in this._attrs; } });
-/** 一次点击：target.closest 只认「查看完整过程」那颗按钮的数据位（别的元素上问什么都给 null，与真的 closest 一样）。 */
-const mkEv = (btn) => ({ stopped: false, stopPropagation() { this.stopped = true; },
-  target: { closest: (sel) => (sel === '[data-hg-team-go]' && btn && btn._attrs['data-hg-team-go'] ? btn : null) } });
-
 test('真跑：岗位表取一次用一分钟；编队改了作废它；取不到给空表、过一阵才重取', async () => {
   const urls = [];
   const okFetch = (url) => { urls.push(url); return Promise.resolve({ json: () => Promise.resolve({ ok: true, posts: [{ name: '审核' }] }) }); };
@@ -427,31 +420,9 @@ test('真跑：岗位表取一次用一分钟；编队改了作废它；取不�
   assert.equal(tries, 2, '过一阵照常再取');
 });
 
-test('真跑：点「查看完整过程」切到成员的会话；别的点击不接；卡上的「展开」不归它管', () => {
-  const T = loadTd({ banners: [], fetch: () => Promise.reject(new Error('不发请求')) });
-  const went = [];
-  const go = mkBtn({ 'data-hg-team-go': 1 });
-  go.dataset.hgTeamGo = 'member-1';
-  const hit = mkEv(go);
-  assert.equal(T.teamRowClick(hit, (sid) => went.push(sid)), true);
-  assert.deepEqual(went, ['member-1']);
-  assert.equal(hit.stopped, true, '不让这一击再冒泡到消息流的别的委托');
-  const none = mkEv(null);
-  assert.equal(T.teamRowClick(none, () => went.push('x')), false, '不是卡上那颗按钮的点击');
-  assert.equal(none.stopped, false);
-  const fold = mkBtn({ 'data-hg-team-fold': 1 });
-  assert.equal(T.teamRowClick(mkEv(fold), () => went.push('不该来')), false,
-    '「展开」是卡片组件自己的按钮，委托里没有这一支了');
-  const lost = mkEv(mkBtn({ 'data-hg-team-go': 1 }));
-  lost.target.closest('[data-hg-team-go]').dataset.hgTeamGo = '';
-  assert.equal(T.teamRowClick(lost, () => went.push('不该来')), true);
-  assert.deepEqual(went, ['member-1'], '没有会话号的按钮点了也不切');
-  assert.equal(T.teamRowClick(mkEv(go), null), true, '没给切会话的函数也不崩');
-});
-
 /** input-fx.js 的候选下拉五个函数 + teamdirect 的纯函数段，配假输入框真跑。 */
 function loadMention(fx) {
-  const ctx = { _hgInput: fx.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: fx.el,
+  const ctx = { nodes: { input: fx.input }, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: fx.el,
     _HG: fx.hg, fetch: (...a) => fx.fetch(...a), rosterPosts: (...a) => fx.rosterPosts(...a), esc,
     renderOverlay: (t) => fx.calls.push(['overlay', t]), nextFrame: (fn) => fn(),
     _HG_MENTION_FILES: [] };
@@ -553,7 +524,7 @@ test('真跑 @ 下拉：不是团队负责人、或者 @ 不在行首 / 空白�
   const bad = mkFx('x@审', { role: 'member', members: [] });
   const src2 = GUARD + '\nconst _mentionReq = guard();\n' + PURE + '\n' + ['function updateMention(team) {', 'function renderMention() {', 'function closeMention() {']
     .map((h) => cutFn(ungated, h)).join('\n') + '\nthis.M = { updateMention };';
-  const c2 = { _hgInput: bad.input, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: bad.el,
+  const c2 = { nodes: { input: bad.input }, _hgConn: { meta: { cwd: 'D:/w' } }, _hgMentionEl: bad.el,
     _HG: bad.hg, fetch: (...a) => bad.fetch(...a), rosterPosts: (...a) => bad.rosterPosts(...a), esc };
   vm.runInNewContext(src2, c2);
   bad.input.selectionStart = 3;
@@ -616,7 +587,7 @@ function mkSend(reply) {
     atts: [{ isImg: true, path: 'D:/a.png' }, { isImg: false, path: 'D:/b.txt' }] },
     input: mkInput('  @审核 看一下  '), sent: [] };
   fx.fetch = (url, opt) => { fx.sent.push([url, JSON.parse(opt.body)]); return reply(opt); };
-  const ctx = { _HG: fx.hg, _hgInput: fx.input, directOutcome: M.directOutcome,
+  const ctx = { _HG: fx.hg, nodes: { input: fx.input }, directOutcome: M.directOutcome,
     clearAtts: () => calls.push(['clearAtts']), renderOverlay: (t) => calls.push(['overlay', t]),
     setQuote: (q) => calls.push(['setQuote', q]), _hgHistAppend: (sid, text) => calls.push(['hist', sid, text]),
     showBanner: (t, ms, warn) => calls.push(['banner', t, ms, warn]), refreshSessions: () => calls.push(['refresh']),
@@ -743,7 +714,7 @@ test('parseDirect：空白照后端认——BOM 不是空白，几个控制字�
 function loadOverlay(fx) {
   const src = TD.replace(/^import[^\n]*\n/gm, '').replace(/^export \{[\s\S]*?\};\n/m, '');
   const ctx = { ICO16: {}, esc, showBanner: () => {}, document: mkDoc(), fetch: (...a) => fx.fetch(...a),
-    _hgInput: fx.input, _hgOverlayEl: fx.overlay, _HG_MENTION_FILES: fx.files, _HG: fx.hg };
+    nodes: { input: fx.input, overlay: fx.overlay }, _HG_MENTION_FILES: fx.files, _HG: fx.hg };
   if (fx.clock) ctx.Date = { now: () => fx.clock.at };       // 拨时钟：失败之后多久才重取
   fx.ctx = ctx;
   // 上一次输入事件带来的团队位置：用例要能改它（换了会话 → 空的）
@@ -911,7 +882,7 @@ test('着色的接线：条件、过期响应、每次重画都带着团队位�
   const marks = cutFn(INPUT, 'function directMarks(text, team) {');
   assert.ok(marks.includes("if (!(team && team.role === 'lead') || !mayDirect(text)) return [];"), '成员 / 关了团队的会话不标');
   assert.ok(marks.includes('if (!names) {') &&
-    marks.includes('if (_hgInput.value === text && rosterNames()) renderOverlay(text, team);'),
+    marks.includes('if (nodes.input && nodes.input.value === text && rosterNames()) renderOverlay(text, team);'),
     '岗位表没取到过就去取一次；取回来名字读得到了、输入框里还是这一句才补画（两个条件各防着一圈停不下来的重画）');
   assert.ok(marks.includes('return parseDirect(text, names).targets;'), '哪些记号会被送达由 parseDirect 说了算');
   const overlay = cutFn(INPUT, 'function renderOverlay(text, team) {');
@@ -933,12 +904,12 @@ test('着色的接线：条件、过期响应、每次重画都带着团队位�
     '岗位名的同步读法：刚取失败的那一阵给空数组，没取到过才给 null');
   // 按输入框当前文本重画高亮的调用点都带着当前会话的团队位置；不带的那一处（选中文件后）用上一次输入事件带来的
   const all = MAIN + '\n' + CHAT + '\n' + INPUT;
-  assert.equal((all.match(/renderOverlay\(_hgInput\.value\)/g) || []).length, 1, '不带 team 的调用多了：那里就不标了');
-  assert.equal((all.match(/renderOverlay\(_hgInput\.value, /g) || []).length, 9, 'main.js 四处、chatctl.js 五处');
+  assert.equal((all.match(/renderOverlay\(nodes\.input\.value\)/g) || []).length, 1, '不带 team 的调用多了：那里就不标了');
+  assert.equal((all.match(/renderOverlay\(nodes\.input\.value, /g) || []).length, 8, 'main.js 四处、chatctl.js 四处（_hgRestoreInput 用局部 inp）');
   assert.ok(INPUT.includes("renderOverlay(got.value);        // 选中就是点名成功：当场标出来，不等下一次击键"));
-  const onInput = MAIN.slice(MAIN.indexOf("_hgInput.addEventListener('input', () => {"), MAIN.indexOf("_hgInput.addEventListener('input', () => {") + 420);
+  const onInput = MAIN.slice(MAIN.indexOf('  function inputChanged() {'), MAIN.indexOf('  // ---- 输入历史（源 useInputHistory：空框 ↑ 回溯、到底恢复 draft）----'));
   assert.ok(onInput.indexOf('const team = teamOf(_HG.sessions, _HG.sid);\n    updateMention(team);') > 0 &&
-    onInput.indexOf('updateMention(team);') < onInput.indexOf('renderOverlay(_hgInput.value, team);'), '先记住团队位置，再重画');
+    onInput.indexOf('updateMention(team);') < onInput.indexOf('renderOverlay(nodes.input.value, team);'), '先记住团队位置，再重画');
   // 两种颜色（用户拍板「要标记不同颜色」）：标色用强调色，文件引用用天空色；镜像层文字保持透明
   const post = HARNESS_CSS.slice(HARNESS_CSS.indexOf('.hg-input-overlay .hg-mention-post {'), HARNESS_CSS.indexOf('.hg-input-overlay .hg-mention-post {') + 300);
   const hl = HARNESS_CSS.slice(HARNESS_CSS.indexOf('.hg-input-overlay .hg-mention-hl {'), HARNESS_CSS.indexOf('.hg-input-overlay .hg-mention-hl {') + 140);

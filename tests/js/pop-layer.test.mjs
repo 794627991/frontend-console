@@ -320,7 +320,7 @@ function pickRig(patch) {
   const log = [];
   const input = { value: '帮我看', focus() { log.push(['focus']); } };
   const ctx = {
-    _HG: { dirty: false, perm: 'auto', thinkLv: null, slash: null }, _hgInput: input,
+    _HG: { dirty: false, perm: 'auto', thinkLv: null, slash: null }, nodes: { input },
     _HG_PERMS: { auto: '自动执行', confirm: '变更前确认' }, _HG_THINKS: { low: '低', high: '高' },
     closePop: () => log.push(['closePop']), harnessPerm: (v) => { ctx._HG.perm = v; log.push(['perm', v]); },
     dropFreshSession: () => log.push(['drop']), showBanner: (t) => log.push(['banner', t]),
@@ -376,7 +376,7 @@ test('弹层里点了哪一项：权限、思考、模型、技能、斜杠菜�
   noDrop.ctx.pick('perm', 'confirm');
   assert.deepEqual(noDrop.log, [['closePop'], ['perm', 'confirm'], ['banner', '权限「变更前确认」将用于当前新会话']],
     '变异体：刚建的那个空会话还留着，参数却改了');
-  const glued = pickRig(["_hgInput.value.replace(/\\s*$/, ' ')", '_hgInput.value']);
+  const glued = pickRig(["nodes.input.value.replace(/\\s*$/, ' ')", 'nodes.input.value']);
   glued.ctx.pick('skill', 'review');
   assert.equal(glued.input.value, '帮我看/review ', '变异体：技能名粘在原来的字后面');
 });
@@ -385,7 +385,7 @@ const SLASH = cutFn(CHAT, 'function slashMenuUpdate() {', '  ') + '\n' + cutFn(C
 function slashRig(value, skills, patch) {
   const log = [];
   const ctx = {
-    _HG: { pop: null, skills, slash: null }, _hgInput: { value, style: {} },
+    _HG: { pop: null, skills, slash: null }, nodes: { input: { value, style: {} } },
     HG_SLASH: [['/model', '换模型'], ['/mcp', 'MCP 状态'], ['/help', '内建命令']],
     HG_SLASH_DEAD: [], openPop: (k) => { log.push(['open', k]); ctx._HG.pop = k; },
     closePop: () => { log.push(['close']); ctx._HG.pop = null; },
@@ -393,7 +393,7 @@ function slashRig(value, skills, patch) {
   };
   vm.createContext(ctx);
   vm.runInContext((patch ? mutant(SLASH, patch[0], patch[1]) : SLASH) + '\nthis.api = { slashMenuUpdate, handleSlashKey };', ctx);
-  const key = (k, extra = {}) => { let pd = 0; const r = ctx.api.handleSlashKey({ key: k, shiftKey: false, isComposing: false, preventDefault() { pd++; }, ...extra }); return [r, pd]; };
+  const key = (k, extra = {}) => { let pd = 0; const r = ctx.api.handleSlashKey({ key: k, shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() { pd++; }, ...extra }); return [r, pd]; };
   return { ctx, log, key };
 }
 const SK = [{ name: 'review', desc: 'Review' }, { name: 'mcp-tools', desc: 'MCP' }];
@@ -444,7 +444,7 @@ test('斜杠菜单的键盘：上下键换选中项（整个换一份）、回�
   assert.deepEqual(r.log, [['pick', { skill: 'review' }]]);
   assert.deepEqual(r.key('Tab'), [true, 1]);
   assert.deepEqual(r.key('Enter', { shiftKey: true }), [false, 0], 'Shift+回车不拦');
-  assert.deepEqual(r.key('Enter', { isComposing: true }), [false, 0], '输入法合成中不拦');
+  assert.deepEqual(r.key('Enter', { nativeEvent: { isComposing: true } }), [false, 0], '输入法合成中不拦（isComposing 只在原生事件上）');
   assert.deepEqual(r.key('Escape'), [true, 1]);
   assert.deepEqual(r.log.slice(-1), [['close']]);
   assert.deepEqual(r.key('x'), [false, 0]);
@@ -462,10 +462,10 @@ test('斜杠菜单的键盘：上下键换选中项（整个换一份）、回�
   over.ctx._HG.slash = { list: [{ slash: 'model' }, { skill: 'review' }], sel: 1 };
   over.key('ArrowDown');
   assert.equal(over.ctx._HG.slash.sel, 2, '变异体：越过列表尾巴');
-  const ime = slashRig('/', SK, ['!e.shiftKey && !e.isComposing', '!e.shiftKey']);
+  const ime = slashRig('/', SK, ['!e.shiftKey && !(e.isComposing || (e.nativeEvent && e.nativeEvent.isComposing))', '!e.shiftKey']);
   ime.ctx._HG.pop = 'slash';
   ime.ctx._HG.slash = { list: [{ slash: 'model' }], sel: 0 };
-  assert.deepEqual(ime.key('Enter', { isComposing: true }), [true, 1], '变异体：选字的那一下回车把命令选走了');
+  assert.deepEqual(ime.key('Enter', { nativeEvent: { isComposing: true } }), [true, 1], '变异体：选字的那一下回车把命令选走了');
 });
 
 // ---------------------------------------------------------------- 模态的壳
@@ -720,9 +720,9 @@ function pageDom({ w = 1280, h = 800, ro = true } = {}) {
     restore: () => { for (const [k, v] of saved) { if (v === MISSING) delete g[k]; else g[k] = v; } } };
 }
 
-/** main.js 的 composerMount 里 popKeep 那一行取出来当函数用（点到哪里不算「点外面」的判据归宿主）。 */
+/** main.js 的 pageOn 里 popKeep 那一行取出来当函数用（点到哪里不算「点外面」的判据归宿主）。 */
 const KEEP_LINE = MAIN.split('\n').find((l) => l.includes('popKeep: (t) =>'));
-assert.ok(KEEP_LINE, 'main.js 的 composerMount 里找不到 popKeep');
+assert.ok(KEEP_LINE, 'main.js 的 pageOn 里找不到 popKeep');
 const keepOf = (line) => new Function('return (' + line.trim().replace(/^popKeep: /, '').replace(/,$/, '') + ');')();
 /** 假的点击目标：closest 只认 sel（sel 是 null = 什么都不沾）。 */
 const hit = (sel) => ({ closest: (s) => (s === sel ? {} : null) });
