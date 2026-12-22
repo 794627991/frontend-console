@@ -5,10 +5,15 @@
 // 可以添加模型、指定默认模型；保存走 POST /api/claude/profiles/models（只动这个方案
 // 自己的记录）。改了对新起的会话生效——用着这个方案的会话下次发送时按新配置重启。
 // 模型菜单、切换预检、上下文圆环用的窗口都读这份表。
+//
+// 本文件是控制器与纯函数（<profile-models-rules> 标记段原样保留，单测按标记切出直接跑）；
+// 渲染层在 profile-models-panel.jsx（React），挂到 host 上，状态在每张表自己的仓库里。
 // ============================================================
 
-import { esc, showBanner } from '../core/util.js';
+import { showBanner } from '../core/util.js';
 import { _hgWinTag } from '../harness/base.js';
+import { createStore } from '../core/store.js';
+import { mountProfileModelsPanel } from './profile-models-panel.js';
 
 // <profile-models-rules>
 // 纯函数（不碰 DOM）。tests/js/profile-models.test.mjs 按标记切出这一段直接测行为
@@ -72,104 +77,110 @@ function pmCollect(name, rows) {
 }
 // </profile-models-rules>
 
-function _pmRowHtml(r, i, seq) {
-  return `<div class="pm-row" data-pm-i="${i}">
-    <input autocomplete="off" type="text" class="dd-input pm-id" data-pm-id value="${esc(r.id || '')}"
-           placeholder="模型名（供应商给的 ID）" spellcheck="false">
-    <input autocomplete="off" type="text" class="dd-input pm-ctx" data-pm-ctx data-orig="${esc(_pmOrigStr(r.ctx))}" value="${esc(pmFmtWin(r.ctx))}"
-           placeholder="未设置" spellcheck="false" title="上下文窗口大小：tokens 整数，或 1M / 500K / 256K 这种（1M = 1000000，最大就是 1M）。留空 = 未设置（按保守值算，宁可早压缩）">
-    <label class="pm-dflt" title="这个方案新建会话、没选模型时用它"><input type="radio" name="pm-dflt-${seq}" data-pm-dflt${r.dflt ? ' checked' : ''}><span>默认</span></label>
-    <button class="btn ghost icon-btn" data-pm-del title="从模型表里移除这一行" style="flex-shrink:0;">✕</button>
-  </div>`;
-}
-
-// orig = 窗口框里记的后端原值（data-orig）：没改过的行保存时沿用它
-function _pmRead(host) {
-  return [...host.querySelectorAll('[data-pm-i]')].map(row => {
-    const ctxEl = row.querySelector('[data-pm-ctx]');
-    return {
-      id: row.querySelector('[data-pm-id]').value,
-      ctx: ctxEl.value,
-      orig: ctxEl.dataset.orig || '',
-      dflt: row.querySelector('[data-pm-dflt]').checked,
-    };
-  });
-}
-
 let _pmSeq = 0;
+
+// 仓库里的行：{id, ctx(显示用，pmFmtWin 归过档), orig(后端原值字符串), dflt}
+function _pmSeedRows(p) {
+  const rows = (p.models || []).map(m => ({ id: m.id, ctx: pmFmtWin(m.ctx), orig: _pmOrigStr(m.ctx), dflt: !!m.default }));
+  if (!rows.length) rows.push({ id: '', ctx: '', orig: '', dflt: true });
+  return rows;
+}
 
 // host：方案卡下方那块展开区；p：/api/claude/profiles 里的一个方案 {name, models, default_model}
 // onSaved()：保存成功后的回调（settings.js 重拉方案列表）；onDirty()：用户改了表单（收起时要问）
 function mountProfileModels(host, p, onSaved, onDirty) {
   const seq = ++_pmSeq;
-  const rows = (p.models || []).map(m => ({ id: m.id, ctx: m.ctx, dflt: !!m.default }));
-  if (!rows.length) rows.push({ id: '', ctx: '', dflt: true });
-  host.innerHTML = `<div class="pm-table" data-pm-host>
-    <div class="pm-head"><span>模型</span><span>窗口（tokens）</span><span>默认</span><span></span></div>
-    <div data-pm-rows>${rows.map((r, i) => _pmRowHtml(r, i, seq)).join('')}</div>
-    <div class="pm-acts">
-      <button class="btn ghost" data-pm-add>＋ 添加模型</button>
-      <button class="btn primary" data-pm-save>保存模型表</button>
-      <span class="pm-tip">窗口留空 = 未设置（按保守值，宁可早压缩）。保存后对新起的会话生效。</span>
-    </div>
-  </div>`;
-  const table = host.querySelector('[data-pm-host]');
-  const rowsEl = host.querySelector('[data-pm-rows]');
-  const add = (r) => {
-    const i = rowsEl.querySelectorAll('[data-pm-i]').length;
-    rowsEl.insertAdjacentHTML('beforeend', _pmRowHtml(r || { id: '', ctx: '', dflt: false }, i, seq));
-    rowsEl.lastElementChild.querySelector('[data-pm-id]').focus();
+  if (host.__pmRoot) { try { host.__pmRoot.unmount(); } catch (_) {} host.__pmRoot = null; }
+  host.innerHTML = '';
+  const store = createStore({ seq, rows: _pmSeedRows(p), focus: null, saving: false });
+  let focusN = 0;
+  const focusRow = (idx) => store.set({ focus: { idx, n: ++focusN } });
+  const dirty = () => { if (onDirty) onDirty(); };
+  const ctl = {
+    store,
+    add: () => {
+      const rows = store.get().rows;
+      const next = rows.concat([{ id: '', ctx: '', orig: '', dflt: false }]);
+      store.set({ rows: next });
+      focusRow(next.length - 1);
+      dirty();
+    },
+    edit: (i, field, value) => {
+      const rows = store.get().rows.slice();
+      if (!rows[i]) return;
+      rows[i] = Object.assign({}, rows[i], { [field]: value });
+      store.set({ rows });
+      dirty();
+    },
+    setDflt: (i) => {
+      const rows = store.get().rows.map((r, k) => Object.assign({}, r, { dflt: k === i }));
+      store.set({ rows });
+      dirty();
+    },
+    del: (i) => {
+      const rows = store.get().rows.slice();
+      if (!rows[i]) return;
+      if (rows.length <= 1) {
+        // 最后一行：清空而不是删掉——表里至少得看得见一行；原值一并抹掉（这一行已经不是原来那个模型了）
+        rows[0] = { id: '', ctx: '', orig: '', dflt: rows[0].dflt };
+        store.set({ rows });
+        focusRow(0);
+      } else {
+        const wasDflt = rows[i].dflt;
+        rows.splice(i, 1);
+        if (wasDflt && rows.length) {
+          const nb = Math.min(i, rows.length - 1);
+          rows[nb] = Object.assign({}, rows[nb], { dflt: true });
+        }
+        store.set({ rows });
+      }
+      dirty();
+    },
+    save: async () => {
+      const body = pmCollect(p.name, store.get().rows);
+      if (body.err) {
+        showBanner(body.err, 5000, true);
+        focusRow(body.focus);
+        return;
+      }
+      if (store.get().saving) return;
+      store.set({ saving: true });
+      try {
+        const r = await fetch('/api/claude/profiles/models', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: body.name, models: body.models, default_model: body.default_model }) });
+        const j = await r.json();
+        if (!j.ok) { showBanner('模型表没保存：' + (j.err || ''), 5000, true); store.set({ saving: false }); return; }
+        if (j.warning) showBanner(j.warning, 8000, true);
+        showBanner('「' + p.name + '」的模型表已保存——新起的会话按新设置生效', 4000);
+        // 保存成功后清掉表里的内容并卸载根：设置页接着重渲方案列表，会把展开着的这一份原样插回来，
+        // 空的才按新数据重挂。不清的话窗口框上记的原值还是保存前的数（刚改成 500K 保存，
+        // 记的仍是 1000000）
+        if (host.__pmRoot) { try { host.__pmRoot.unmount(); } catch (_) {} host.__pmRoot = null; }
+        host.innerHTML = '';
+        if (onSaved) onSaved();
+      } catch (e) {
+        showBanner('模型表没保存：' + e, 5000, true);
+        store.set({ saving: false });
+      }
+    },
   };
-  host.querySelector('[data-pm-add]').onclick = () => { add(); if (onDirty) onDirty(); };
-  host.querySelector('[data-pm-save]').onclick = async () => {
-    const body = pmCollect(p.name, _pmRead(host));
-    if (body.err) {
-      showBanner(body.err, 5000, true);
-      const row = host.querySelector('[data-pm-i="' + body.focus + '"]');
-      if (row) (row.querySelector('[data-pm-id]') || row).focus();
-      return;
-    }
-    try {
-      const r = await fetch('/api/claude/profiles/models', { method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: body.name, models: body.models, default_model: body.default_model }) });
-      const j = await r.json();
-      if (!j.ok) { showBanner('模型表没保存：' + (j.err || ''), 5000, true); return; }
-      if (j.warning) showBanner(j.warning, 8000, true);
-      showBanner('「' + p.name + '」的模型表已保存——新起的会话按新设置生效', 4000);
-      // 保存成功后清掉表里的内容：设置页接着重渲方案列表，会把展开着的这一份原样插回来，
-      // 空的才按新数据重挂。不清的话窗口框上记的原值还是保存前的数（刚改成 500K 保存，
-      // 记的仍是 1000000）
-      host.innerHTML = '';
-      if (onSaved) onSaved();
-    } catch (e) { showBanner('模型表没保存：' + e, 5000, true); }
-  };
-  // 监听器挂在这次挂载新建的表上，不挂在 host 上：保存成功后
-  // host.innerHTML 清空、设置页重渲方案列表时又拿**同一个 host** 重挂一次——挂在 host 上
-  // 的话每保存一次就叠一套，点一下「删行」被处理多遍：先删掉的那行已经脱离文档，后面的
-  // 监听器还照着它把「默认」勾给别的行，剩下的行里默认单选钮就空了
-  table.addEventListener('click', (e) => {
-    const del = e.target.closest('[data-pm-del]');
-    if (!del) return;
-    const row = del.closest('[data-pm-i]');
-    const wasDflt = row.querySelector('[data-pm-dflt]').checked;
-    const rowsNow = [...rowsEl.querySelectorAll('[data-pm-i]')];
-    if (rowsNow.length <= 1) {
-      // 最后一行：清空而不是删掉——表里至少得看得见一行
-      row.querySelector('[data-pm-id]').value = '';
-      row.querySelector('[data-pm-ctx]').value = '';
-      delete row.querySelector('[data-pm-ctx]').dataset.orig;   // 这一行已经不是原来那个模型了
-      row.querySelector('[data-pm-id]').focus();
-    } else {
-      const idx = rowsNow.indexOf(row);
-      row.remove();
-      if (wasDflt) (rowsNow[idx + 1] || rowsNow[idx - 1]).querySelector('[data-pm-dflt]').checked = true;
-      rowsNow.filter(x => x.isConnected).forEach((x, i) => { x.dataset.pmI = String(i); });
-    }
-    if (onDirty) onDirty();
-  });
-  table.addEventListener('input', () => { if (onDirty) onDirty(); });
-  table.addEventListener('change', () => { if (onDirty) onDirty(); });
+  host.__pmRoot = mountProfileModelsPanel(host, ctl);
+  // 收起（box 清空 innerHTML）/ 换方案 / 改名 / 删方案时设置页会丢弃或清空这个盒而不经过这里：
+  // 宿主一旦离开页面就卸载根，别让 React 根挂在 detached 节点上
+  if (typeof MutationObserver === 'function' && host.isConnected === true) {
+    const mo = new MutationObserver(() => {
+      if (!host.isConnected || host.hidden) {
+        try { mo.disconnect(); } catch (_) {}
+        const r = host.__pmRoot;
+        host.__pmRoot = null;
+        if (r) { try { r.unmount(); } catch (_) {} }
+      }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    // 收起是 box.hidden=true + 清空 innerHTML（盒还连着页面）：也要把根卸掉，再展开按新数据重挂
+    mo.observe(host, { attributes: true, attributeFilter: ['hidden'] });
+  }
   // 不返回句柄：调用方只经 onSaved / onDirty 两个回调知情，要收起时看 box.dataset.dirty
 }
 

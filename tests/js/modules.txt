@@ -156,7 +156,9 @@ js/main.js
 js/net/downloads-panel.js
 js/net/downloads-pure.js
 js/net/downloads.js
+js/net/proxy-panel-ctl.js
 js/net/proxy-panel.js
+js/net/proxy-pure.js
 js/net/proxy-usage.js
 js/net/tftp-ctl.js
 js/net/tftp-panel.js
@@ -168,7 +170,9 @@ js/net/web-pure.js
 js/regress.js
 js/res/auto-prepare.js
 js/res/resources.js
+js/sys/api-connect-ctl.js
 js/sys/api-connect.js
+js/sys/profile-models-panel.js
 js/sys/profile-models.js
 js/sys/settings.js
 js/sys/updater-ui.js

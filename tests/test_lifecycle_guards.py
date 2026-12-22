@@ -71,7 +71,6 @@ NATIVE_INTERVAL_LEFT = {
     "js/lanzi/bot-button.js": 1,
     "js/lanzi/loads-tip.js": 1,
     "js/lanzi/panel.js": 1,
-    "js/net/proxy-panel.js": 1,
     "js/res/resources.js": 3,
     "js/sys/settings.js": 1,
     "js/sys/updater-ui.js": 2,
