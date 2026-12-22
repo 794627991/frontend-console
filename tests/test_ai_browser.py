@@ -1707,7 +1707,7 @@ def test_cross_component_contract_literals():
     assert "eSession.fromPartition(part).on('will-download'" in setup
     assert "DL_SOURCES[AIBR_PARTITION] = 'ai_browser';" in sh
     assert "DL_SOURCES['persist:webtabs'] = 'webtab';" in sh
-    assert _read("web", "js", "net", "web-panel.js").count("setAttribute('partition', 'persist:webtabs')") == 1
+    assert _read("web", "js", "net", "web-panel-ctl.js").count("setAttribute('partition', 'persist:webtabs')") == 1
     take = _function_body(sh, "function dlTakeOver(item, source) {")
     assert re.search(r"if \(!dlDir\) return;", take), "下载中心没给出可用目录必须不接管"
     assert "item.setSavePath(target)" in take                  # 设了保存路径 = 不弹保存框
@@ -1761,7 +1761,7 @@ def test_cross_component_contract_literals():
     assert "DL = { onEvent, refresh, toggleFrom };" in dljs and "export { DL };" in dljs
     assert "document.getElementById('btnDownloads')" not in dljs, "顶栏入口已退役"
     assert html.count('id="btnDownloads"') == 0, "顶栏下载钮必须已删除"
-    webtab = _read("web", "js", "net", "web-panel.js")
+    webtab = _read("web", "js", "net", "web-panel.jsx")
     assert 'data-web="dl"' in webtab, "下载入口必须在网页标签页工具栏"
     # 位置校验：dl 紧跟在 pw（密码钥匙）之后、read（阅读）之前
     assert re.search(r'data-web="pw".*?data-web="dl".*?data-web="read"',

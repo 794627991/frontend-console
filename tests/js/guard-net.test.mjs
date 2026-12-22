@@ -1,4 +1,4 @@
-// 代次凭据（core/guard.js）的迁移——网页控件这一域：阅读模式取正文（net/web-panel.js）。
+// 代次凭据（core/guard.js）的迁移——网页控件这一域：阅读模式取正文（net/web-panel-ctl.js）。
 //
 // 从真实源码里切出那一段，配上可控的假请求真跑。钉的是「乱序回来」：阅读态下连点后退 / 前进会连着重取
 // 正文，先发的那趟迟到不许覆盖新的；退出阅读之后在途的回来不许写；标签页关了之后回来不许写。
@@ -9,7 +9,7 @@ import { web } from './helpers/load-web.mjs';
 import { cut, el, fakeFetch, mutant, readWeb, run, tick } from './helpers/async-rig.mjs';
 
 const { guard } = await web('core/guard.js');
-const WEB = 'net/web-panel.js';
+const WEB = 'net/web-panel-ctl.js';
 
 function readerRig(src) {
   const fn = cut(src, 'function _webReaderToggle(on, skipRestore, c) {', '\n}\n');
@@ -26,7 +26,7 @@ function readerRig(src) {
     guard, tabSignal: () => ac.signal,
     _webCur: () => c, ICO16: { book: '[书]' }, esc: (s) => String(s).replace(/</g, '&lt;'),
     _webReconcileVis() {}, _webCtl: (cc, m) => { ctl.push(m.act); },
-    _webShortUrl: (u) => u, fetch: fx.fetch,
+    _webSyncUI() {}, webShortUrl: (u) => u, fetch: fx.fetch,
   }, 'return _webReaderToggle;');
   const at = (i) => { c._nav.idx = i; return toggle(true, false, c); };
   return {

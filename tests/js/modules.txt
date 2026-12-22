@@ -162,7 +162,9 @@ js/net/tftp-ctl.js
 js/net/tftp-panel.js
 js/net/tftp-pure.js
 js/net/tftp.js
+js/net/web-panel-ctl.js
 js/net/web-panel.js
+js/net/web-pure.js
 js/regress.js
 js/res/auto-prepare.js
 js/res/resources.js

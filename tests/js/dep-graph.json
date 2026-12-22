@@ -5,8 +5,7 @@
  "domainCycles": [
   [
    "doc",
-   "harness",
-   "net"
+   "harness"
   ],
   [
    "editor",
@@ -37,8 +36,7 @@
    "term": 1
   },
   "net": {
-   "core": 24,
-   "harness": 1,
+   "core": 28,
    "term": 2
   },
   "res": {
@@ -89,19 +87,19 @@
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 26,
-  "js/core/icons.js": 49,
+  "js/core/icons.js": 50,
   "js/core/poll.js": 4,
-  "js/core/raf.js": 17,
+  "js/core/raf.js": 18,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 16,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 9,
+  "js/core/store.js": 10,
   "js/core/tabs.js": 25,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 14,
+  "js/core/timers.js": 15,
   "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -145,7 +143,7 @@
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 39,
+  "js/harness/base.js": 38,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
@@ -243,7 +241,9 @@
   "js/net/tftp-panel.js": 1,
   "js/net/tftp-pure.js": 2,
   "js/net/tftp.js": 1,
+  "js/net/web-panel-ctl.js": 1,
   "js/net/web-panel.js": 4,
+  "js/net/web-pure.js": 1,
   "js/res/auto-prepare.js": 1,
   "js/res/resources.js": 3,
   "js/sys/api-connect.js": 1,
@@ -431,7 +431,9 @@
   "js/net/tftp-panel.js": 2,
   "js/net/tftp-pure.js": 1,
   "js/net/tftp.js": 4,
-  "js/net/web-panel.js": 8,
+  "js/net/web-panel-ctl.js": 11,
+  "js/net/web-panel.js": 2,
+  "js/net/web-pure.js": 0,
   "js/regress.js": 19,
   "js/res/auto-prepare.js": 2,
   "js/res/resources.js": 3,
@@ -4910,10 +4912,11 @@
     ]
    }
   },
-  "js/net/web-panel.js": {
+  "js/net/web-panel-ctl.js": {
    "exports": [
     "__fcDiag",
     "__newWindow",
+    "__webReconcileVis",
     "__webTabDead",
     "__webTabHist",
     "__webTabLoad",
@@ -4921,7 +4924,26 @@
     "__webTabShot",
     "__webTabTitle",
     "__webTabUrl",
-    "__webUiIsOwner"
+    "__webUiIsOwner",
+    "_pwSiteMenu",
+    "_webAct",
+    "_webBindPane",
+    "_webCtl",
+    "_webCtlVisible",
+    "_webCur",
+    "_webFavs",
+    "_webFavsSave",
+    "_webNavigate",
+    "_webReaderReq",
+    "_webReaderToggle",
+    "_webReconcileVis",
+    "_webSessionSave",
+    "_webSnap",
+    "_webSubmitUrl",
+    "buildWebPanelTab",
+    "webApi",
+    "webNormUrl",
+    "webShortUrl"
    ],
    "imports": {
     "js/core/guard.js": [
@@ -4930,17 +4952,28 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/raf.js": [
+     "raf"
+    ],
     "js/core/shell.js": [
      "shell"
+    ],
+    "js/core/store.js": [
+     "createStore"
     ],
     "js/core/tabs.js": [
      "_initTabDrag",
      "addEditorCloseGuard",
      "addSwitchFollow",
      "addSwitchGuard",
+     "addTabDisposed",
      "switchTab",
      "tabClose",
      "tabSignal"
+    ],
+    "js/core/timers.js": [
+     "interval",
+     "timeout"
     ],
     "js/core/util.js": [
      "activePortId",
@@ -4950,16 +4983,94 @@
      "tabs",
      "termArea"
     ],
-    "js/harness/base.js": [
-     "_HG"
-    ],
     "js/net/downloads.js": [
      "DL"
+    ],
+    "js/net/web-pure.js": [
+     "FAVS_MAX",
+     "NOTE_MAX",
+     "applyNote",
+     "clampZoom",
+     "emptySession",
+     "favLabel",
+     "isStarred",
+     "menuPos",
+     "mkNav",
+     "mkUi",
+     "panelLabel",
+     "sanitizeFavs",
+     "sanitizeSession",
+     "siteText",
+     "sugPos",
+     "webHostOf",
+     "webNormUrl",
+     "webShortUrl",
+     "zoomKey"
     ],
     "js/term/sidebar.js": [
      "refreshSidebar"
     ]
    }
+  },
+  "js/net/web-panel.js": {
+   "exports": [
+    "WebPane",
+    "__fcDiag",
+    "__newWindow",
+    "__webTabDead",
+    "__webTabHist",
+    "__webTabLoad",
+    "__webTabNew",
+    "__webTabShot",
+    "__webTabTitle",
+    "__webTabUrl",
+    "__webUiIsOwner",
+    "mountWebPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/net/web-panel-ctl.js": [
+     "__fcDiag",
+     "__newWindow",
+     "__webTabDead",
+     "__webTabHist",
+     "__webTabLoad",
+     "__webTabNew",
+     "__webTabShot",
+     "__webTabTitle",
+     "__webTabUrl",
+     "__webUiIsOwner",
+     "_webAct",
+     "webApi"
+    ]
+   }
+  },
+  "js/net/web-pure.js": {
+   "exports": [
+    "FAVS_MAX",
+    "NOTE_MAX",
+    "applyNote",
+    "clampZoom",
+    "emptySession",
+    "favLabel",
+    "isStarred",
+    "menuPos",
+    "mkNav",
+    "mkUi",
+    "panelLabel",
+    "sanitizeFavs",
+    "sanitizeSession",
+    "siteText",
+    "sugPos",
+    "webHostOf",
+    "webNavTop",
+    "webNormUrl",
+    "webShortUrl",
+    "zoomKey"
+   ],
+   "imports": {}
   },
   "js/regress.js": {
    "exports": [],

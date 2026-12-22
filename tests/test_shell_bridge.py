@@ -130,7 +130,7 @@ def test_call_site_checks_go_red(sandbox):
     """变异自检（2026-12-03 对抗审计 D 的原发现）：两侧完全对齐时，调用点拼错成员名
     原来照样全绿。每一条都必须报，对照组一条都不许报。"""
     assert _bridge(sandbox)["ok"] is True                   # 对照：副本本身是绿的
-    _append(sandbox, "web/js/net/web-panel.js", "\n".join([
+    _append(sandbox, "web/js/net/web-panel-ctl.js", "\n".join([
         "shell.pwSiteListX('https://example.com');",                        # 壳桥没有的成员
         "if (shell.has('pwSiteListY')) console.log(1);",                   # has 的名字 preload 里没有
         "const { has: __destructuredHas } = shell;",                       # 约定只写 shell.xxx
@@ -141,10 +141,10 @@ def test_call_site_checks_go_red(sandbox):
     _append(sandbox, "web/screenshot.html", "<script>window.fcShell && fcShell.snipReadyX();</script>")
     b = _bridge(sandbox)
     got = {(x[0], x[2]) for x in b["unknownUses"]}
-    assert ("js/net/web-panel.js", "pwSiteListX") in got, b["unknownUses"]
-    assert ("js/net/web-panel.js", "winCtlXX") in got, "桥对象别名上的拼错成员没报：%r" % b["unknownUses"]
+    assert ("js/net/web-panel-ctl.js", "pwSiteListX") in got, b["unknownUses"]
+    assert ("js/net/web-panel-ctl.js", "winCtlXX") in got, "桥对象别名上的拼错成员没报：%r" % b["unknownUses"]
     assert not any(x[2] == "localThing" for x in b["unknownUses"]), b["unknownUses"]
     assert [x[2] for x in b["unknownHas"]] == ["pwSiteListY"], b["unknownHas"]
-    assert len(b["oddUses"]) == 1 and b["oddUses"][0][0] == "js/net/web-panel.js", b["oddUses"]
+    assert len(b["oddUses"]) == 1 and b["oddUses"][0][0] == "js/net/web-panel-ctl.js", b["oddUses"]
     assert [x[1] for x in b["screenshotUnknown"]] == ["snipReadyX"], b["screenshotUnknown"]
     assert b["ok"] is False

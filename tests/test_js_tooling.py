@@ -412,6 +412,8 @@ NODE_TEST_FILES = [
     "tests/js/bit-calc-react.test.mjs",
     # 传输与下载（net/tftp、net/downloads）的纯函数、控制器行为、组件 SSR 结构与事件接线
     "tests/js/net-react.test.mjs",
+    # 内置网页（net/web-panel）的纯函数、WebPane 组件 SSR 结构与事件接线、控制器快照/收藏自愈/地址提交
+    "tests/js/web-panel-react.test.mjs",
     # 终端共用 SSE（term/terminal-core.js 的单条 /api/stream 流）：多开连接只建一条、帧按 port 分发、
     # 断流重连与关连接收尾、旧流迟到错误不动新流（带变异对照）
     "tests/js/term-stream.test.mjs",
@@ -572,7 +574,7 @@ NODE_TEST_FILES = [
     # _scopeRecommend，直接调用它测「重新推荐在途时又点一次、全部清除、关闭弹层」，关闭那一段从弹层
     # 函数里切出来真跑；每处带变异对照
     "tests/js/guard-nav.test.mjs",
-    # 代次凭据的迁移——网页控件（net/web-panel.js 阅读模式取正文）：凭据之外叠「阅读态还在不在」，
+    # 代次凭据的迁移——网页控件（net/web-panel-ctl.js 阅读模式取正文）：凭据之外叠「阅读态还在不在」，
     # 并绑标签页的销毁信号（标签页关了之后回来不写）
     "tests/js/guard-net.test.mjs",
     # 代次凭据的迁移——版本面板（vcs/vcs-panel.js）的四套号：提交历史弹窗取数（关窗只作废）、提交详情
