@@ -250,6 +250,47 @@ def _jsonl_path_for(session_id):
     return None
 
 
+def _iso_ms(v):
+    """转写行的 ISO 时刻 → epoch 毫秒；读不出来返回 0。"""
+    import datetime as _dt
+    s = str(v or "").strip()
+    if not s:
+        return 0
+    try:
+        return int(_dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
+    except Exception:
+        return 0
+
+
+def _user_text_of_row(o):
+    """user 行的文本：字符串形态或 text 块数组拼起来。"""
+    c = (o.get("message") or {}).get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "".join(b.get("text", "") for b in c
+                       if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _is_injected_user_text(t):
+    """注入型 user 行（不该当回合起点）：旧版启动提示 [harness] boot …、续命注入、
+    中断/续跑机器标记，以及 <system-reminder> 这类纯注入提示。团队通知（[团队] …）
+    与任务通知（<task-notification>）不在此列——它们是唤醒回合的起点（实时与重建
+    都各开一个带来源头的独立回合，见 session._turn_start / v4rebuild._Synth._sysnote）。"""
+    from .bridges import RENEW_NOTE_PREFIX
+    from .transcript import _NOISE_RE, _sysnote_of
+    s = (t or "").strip()
+    if not s:
+        return False
+    if s.startswith(("[harness] boot ", RENEW_NOTE_PREFIX)):
+        return True
+    if _NOISE_RE.match(s):
+        return True
+    _sn = _sysnote_of(s, "")
+    return bool(_sn and _sn.get("kind") == "system-reminder")
+
+
 def _is_turn_start(L):
     """回合边界行判定（新 CLI 转写）。
 
@@ -258,7 +299,10 @@ def _is_turn_start(L):
     result 为 0）——所以回滚函数不能只靠 result 找边界。
 
     新边界 = **真实人类消息行**：user 型、非 isMeta、content 不含 tool_result
-    块。isMeta 的 user 行是注入上下文（agent-message / system-reminder /
+    块，且文本不是注入型（[harness] boot …、<system-reminder>、续命注入、中断/续跑
+    机器标记——见 _is_injected_user_text）；团队通知与任务通知叫醒的回合也各是一个
+    独立回合（它们开回合），照算边界。
+    isMeta 的 user 行是注入上下文（agent-message / system-reminder /
     [Image:…]），tool_result 的 user 行是工具回填——都不开回合。"""
     if '"type":"user"' not in L:
         return False
@@ -273,6 +317,8 @@ def _is_turn_start(L):
     c = (o.get("message") or {}).get("content")
     if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result"
                                     for b in c):
+        return False
+    if _is_injected_user_text(_user_text_of_row(o)):
         return False
     return True
 
@@ -358,22 +404,48 @@ def _rewind_jsonl_ts(session_id, ts):
     return _rewind_write(p, lines, keep, "已回滚到指定消息")
 
 
-def _rewind_jsonl_anchor(session_id, anchor):
+def _last_content_ms(lines):
+    """保留段里最后一条非痕迹行的 ISO 时刻（从尾往前找，跳过 result 与读不出时刻的行）。"""
+    for L in reversed(lines):
+        try:
+            o = json.loads(L)
+        except Exception:
+            continue
+        if o.get("type") in ("user", "assistant"):
+            t = o.get("timestamp")
+            if t:
+                return str(t)
+    return ""
+
+
+def _rewind_jsonl_anchor(session_id, anchor, ts="", cut_out=None):
     """文本锚点截断（消息级回滚主路径）：锚点 = 某条 AI 消息正文的前缀
-    （前端从气泡带入，实时/回放两路都有文本）。从尾部找首条匹配的
-    assistant 行，「回滚到这条消息所在回合结束」。
+    （前端从气泡带入，实时/回放两路都有文本），保留被点的这条回复及其回合，
+    裁掉它之后的全部回合（用户拍板「回滚到这里」的意思——「只不要当前回复之后，
+    能点回滚的说明当前已经结束的会话了」）。
+
+    ts 给了（被点回复所在行的时刻，ISO 或毫秒）就在多个同前缀的候选里选时刻
+    最近的那一条：同一会话里有两条回复前 60 字相同时不至于滚到更靠后那条。
+    投影行的 at 是流式首字时刻，转写的 timestamp 是定稿落盘时刻——调用方给
+    at + durMs 才是同一口径（见 msgRewind / TextRow）。同刻（差在容差内）的候选
+    取最靠前的：靠后那条差得更多自然选不中。
 
     回合结束点双格式——锚点之后的第一个 result 行（旧转写），或
-    第一个回合起始行（新转写，不含；见 _is_turn_start）。"""
+    第一个回合起始行（新转写，不含；见 _is_turn_start）。cut_out 给了（列表）
+    就追加保留段最后一条非痕迹行的时间（毫秒，读不出是 0），重建时拿它当截断
+    上界丢弃被回滚回合留下的痕迹（见 v4rebuild）。"""
     p = _jsonl_path_for(session_id)
     if not p:
         return False, "找不到会话转写文件"
     a = (anchor or "").strip()[:60]
     if not a:
         return False, "缺少回滚锚点"
+    want_ms = 0
+    if ts not in (None, ""):
+        want_ms = int(ts) if isinstance(ts, (int, float)) else _iso_ms(ts)
     with open(p, "r", encoding="utf-8", errors="replace") as f:
         lines = f.readlines()
-    hit = None
+    hit, hit_gap = None, None
     for i in range(len(lines) - 1, -1, -1):
         if '"type":"assistant"' not in lines[i]:
             continue
@@ -389,9 +461,17 @@ def _rewind_jsonl_anchor(session_id, anchor):
                           if isinstance(b, dict) and b.get("type") == "text")
         else:
             txt = ""
-        if txt.strip().startswith(a):
+        if not txt.strip().startswith(a):
+            continue
+        if not want_ms:
             hit = i
             break
+        gap = abs(_iso_ms(o.get("timestamp")) - want_ms)
+        if hit_gap is None or gap < hit_gap:
+            hit, hit_gap = i, gap
+    if hit is not None and want_ms and hit_gap and hit_gap > _ANCHOR_TS_TOL_MS:
+        # 离得最近的候选也差得远（如带了个对不上转写的时刻）：仍按最近命中，但记一笔方便排查
+        log.info("回滚锚点按时刻就近匹配偏差较大 sid=%s gap=%dms", session_id, hit_gap)
     if hit is None:
         return False, "锚点消息不在会话记录里"
     cut = None
@@ -408,11 +488,13 @@ def _rewind_jsonl_anchor(session_id, anchor):
             break
     if cut is None:
         # 锚点之后既无 result 也无下一回合：锚点就在转写尾部——
-        # 「回滚到它所在回合结束」没有可丢弃的内容
+        # 它已是最后一条消息，没有可丢弃的内容
         return False, "锚点之后没有可回退的内容（它已是最后一条消息）"
     keep = lines[:cut + 1] if keep_incl else lines[:cut]
     if len(keep) == len(lines):
         return False, "锚点之后没有可回退的内容"
+    if cut_out is not None:
+        cut_out.append(_iso_ms(_last_content_ms(keep)))
     return _rewind_write(p, lines, keep, "已回滚到指定消息")
 
 
@@ -646,6 +728,7 @@ def harness_rewind():
         return jsonify({"ok": False, "err": "会话还没有内容可回退"}), 400
     anchor = str(data.get("anchor") or "").strip()
     ts = str(data.get("ts") or "").strip()
+    anchor_ts = data.get("anchor_ts")
     # 进程必须先杀：截断时 CLI 仍在写同一 jsonl 会丢快照后的新行，且
     # Windows 下 CLI 恰持句柄时 os.replace 抛 PermissionError → 路由裸奔
     # 出 500 HTML（违反全路由 JSON 错误形态）。先杀，截断失败也返回 400
@@ -657,10 +740,11 @@ def harness_rewind():
         s._turn_id = ""
     except Exception:
         pass
+    cut_out = []
     try:
         if anchor:
-            # 消息级回滚主路径：文本锚点（气泡正文前缀）
-            ok, msg = _rewind_jsonl_anchor(s.session_id, anchor)
+            # 消息级回滚主路径：文本锚点（气泡正文前缀）+ 被点回复的时刻（同前缀就近）
+            ok, msg = _rewind_jsonl_anchor(s.session_id, anchor, anchor_ts, cut_out)
         elif ts:
             # 时间戳锚点（备用）
             ok, msg = _rewind_jsonl_ts(s.session_id, ts)
@@ -685,7 +769,10 @@ def harness_rewind():
     except Exception:
         pass
     s.sync_meta()
-    s.emit({"kind": "raw", "text": "⏪ " + msg + "——发送消息即续上回退后的上下文"})
+    # cut_ms：保留段最后一条非痕迹行的时刻——重建时拿它当截断上界，被回滚回合留下的
+    # 中断/退出痕迹（harness_trace）不再并回保留段把末回合错标成「已停止」
+    s.emit({"kind": "raw", "text": "⏪ " + msg + "——发送消息即续上回退后的上下文",
+            "cut_ms": cut_out[0] if cut_out and cut_out[0] else 0})
     return jsonify({"ok": True, "msg": msg, "epoch": s.log.epoch})
 
 # ---- durable 输入账本路由 ----
@@ -2184,9 +2271,19 @@ def harness_subagent_model_info():
             if prof else ""
     except Exception:
         models, default_model, resolved, fallback = [], "", "", ""
+    # 定义文件里模型名不在这个方案模型表里的子代理：面板里列出来，给「改成跟随当前模型」
+    # （POST /agent_model_fix）的入口。名字照显示，看得出定义里写的是什么
+    invalid_defs = []
+    try:
+        for _n, (_m, _p) in _agent_defs().items():
+            if _agent_def_model_outside_table(_m, prof):
+                invalid_defs.append({"type": _n, "model": _m})
+    except Exception:
+        invalid_defs = []
     return jsonify({"ok": True, "chosen": chosen, "subagent": resolved, "fallback": fallback,
                     "is_default": bool(_lc.is_default_conn(pname)),
-                    "models": models, "default_model": default_model, "name": pname})
+                    "models": models, "default_model": default_model, "name": pname,
+                    "invalid_defs": invalid_defs})
 
 
 @harness_bp.route("/subagent_model", methods=["POST"])
@@ -2249,6 +2346,86 @@ def harness_set_subagent_model():
 
 # 定义文件的 frontmatter 里 CLI 自己认的模型别名（映射到环境里的档位模型、或跟主会话）——不算「不在方案表里」
 _AGENT_MODEL_ALIASES = frozenset(("sonnet", "opus", "haiku", "inherit"))
+# 回滚锚点时刻匹配：投影行 at 与转写 timestamp 的口径差（不同流式首字/落盘）容忍范围
+_ANCHOR_TS_TOL_MS = 60000
+
+
+def _parse_agent_def(path):
+    """子代理定义文件 frontmatter 的 (name, model)；读不出、不是定义文件、没有 model 行返回 ("", "")。"""
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            head = f.read(4096)
+    except Exception:
+        return "", ""
+    if not head.lstrip().startswith("---"):
+        return "", ""
+    parts = head.split("---")
+    if len(parts) < 3:
+        return "", ""
+    fm = parts[1]
+    m_name = re.search(r"^name:\s*(.+?)\s*$", fm, re.M)
+    m_model = re.search(r"^model:\s*(.+?)\s*$", fm, re.M)
+    if not m_model:
+        return "", ""
+    name = (m_name.group(1) if m_name else "").strip().strip('"\'') \
+        or os.path.splitext(os.path.basename(path))[0]
+    model = m_model.group(1).strip().strip('"\'')
+    return name, model
+
+
+def _frontmatter_bounds(src):
+    """定义文件源码里的 frontmatter：返回 (正文起点, 结束点, frontmatter 文本) 或 None。
+    首行的 --- 与下一行独占的 --- 之间；BOM 不算内容。"""
+    m1 = re.match(r"^\ufeff?---[ \t]*\r?\n", src)
+    if not m1:
+        return None
+    i1 = m1.end()
+    m2 = re.search(r"^---[ \t]*(?:\r?\n|$)", src[i1:], re.M)
+    if not m2:
+        return None
+    return i1, i1 + m2.start(), src[i1:i1 + m2.start()]
+
+
+def _agent_defs():
+    """~/.claude/agents/*.md → {名字: (模型名, 路径)}。按路径排序遍历，同名取靠后的
+    （与原先 dict 覆盖同形，但顺序确定）。"""
+    out = {}
+    try:
+        import glob as _g
+        d = os.path.join(os.path.expanduser("~"), ".claude", "agents")
+        for p in sorted(_g.glob(os.path.join(d, "*.md"))):
+            name, model = _parse_agent_def(p)
+            if name and model:
+                out[name] = (model, p)
+    except Exception:
+        pass
+    return out
+
+
+def _agent_models_profile(sid, name):
+    """定义文件里模型名「在不在方案表里」按哪个方案算：?sid= 按会话、?name= 按指定方案、
+    都不带按默认方案。返回 (认不认得这个方案, 方案)：带 sid 而档案里也没有这个会话时
+    返回 (False, None)——写入口不拿默认方案的模型表来判别的会话。"""
+    from src.harness import launch_cfg as _lc
+    if sid:
+        found, prof = _sid_profile(sid)
+        if not found:
+            return False, None
+        return True, prof
+    if name:
+        prof = _lc.find_profile(name)
+        return (prof is not None), prof
+    return True, _lc.find_profile(_lc.active_name())
+
+
+def _agent_def_model_outside_table(model, prof):
+    """模型名是否「表外」：不是 CLI 认的别名，也不是该方案模型表里的名字（same_model 去窗口后缀比）。
+    模型表取不到（方案未知）时当表空，非别名都算表外（与 /agent_models 一致）。"""
+    if str(model or "").strip().lower() in _AGENT_MODEL_ALIASES:
+        return False
+    from src.harness import model_table as _mt
+    ids = [str(x.get("id") or "") for x in _mt.profile_models(prof)] if prof is not None else []
+    return not any(_mt.same_model(model, k) for k in ids)
 
 
 @harness_bp.route("/agent_models")
@@ -2261,33 +2438,7 @@ def harness_agent_models():
     frontmatter 不同），本接口只管起跑时的预显示。只读、无缓存（目录极小）。
     通用子代理的模型不在这里：它经会话 env 下发（launch_cfg._subagent_override），
     面板数据走 /subagent_model。"""
-    agents = {}
-    try:
-        import glob as _g
-        d = os.path.join(os.path.expanduser("~"), ".claude", "agents")
-        for p in _g.glob(os.path.join(d, "*.md")):
-            try:
-                with open(p, "r", encoding="utf-8", errors="replace") as f:
-                    head = f.read(4096)
-            except Exception:
-                continue
-            if not head.lstrip().startswith("---"):
-                continue
-            parts = head.split("---")
-            if len(parts) < 3:
-                continue
-            fm = parts[1]
-            m_name = re.search(r"^name:\s*(.+?)\s*$", fm, re.M)
-            m_model = re.search(r"^model:\s*(.+?)\s*$", fm, re.M)
-            if not m_model:
-                continue
-            name = (m_name.group(1) if m_name else "").strip().strip('"\'') \
-                or os.path.splitext(os.path.basename(p))[0]
-            model = m_model.group(1).strip().strip('"\'')
-            if name and model:
-                agents[name] = model
-    except Exception:
-        pass
+    agents = {n: m for n, (m, _p) in _agent_defs().items()}
     # 通用子代理（无定义文件的 general-purpose/Task）的模型经会话 env 下发
     # （launch_cfg._subagent_override / 快照档位），定义文件里查不到——单独带给
     # 前端，段头「角色 · 模型」用它（用户实锤：段头只有角色名）。
@@ -2313,16 +2464,85 @@ def harness_agent_models():
     # 无法使用」）。单列出来给前端标警示；agents 照旧带原名
     invalid = {}
     try:
-        from src.harness import model_table as _mt
-        _ids = [str(x.get("id") or "") for x in _mt.profile_models(prof_b)] if prof_b is not None else []
         for _n, _m in agents.items():
-            if _m.lower() in _AGENT_MODEL_ALIASES:
-                continue
-            if not any(_mt.same_model(_m, k) for k in _ids):
+            if _agent_def_model_outside_table(_m, prof_b):
                 invalid[_n] = _m
     except Exception:
         pass
     return jsonify({"ok": True, "agents": agents, "generic": generic, "invalid": invalid})
+
+
+@harness_bp.route("/agent_model_fix", methods=["POST"])
+def harness_agent_model_fix():
+    """把定义文件里表外模型名的子代理改成跟随当前模型（frontmatter 的 model 改成 inherit）。
+
+    body: {type, sid?, name?}——type 是 /agent_models 的键（定义文件的 name）；sid / name
+    与 /agent_models 同口径，用来判这个模型是不是表外。只改 frontmatter 里那一行 model，
+    其余原样；写前在同目录留备份 <文件>.bak-<时间>，写后回读确认。别名与表内模型不改。
+    返回 {ok, type, from, to, file, backup}。"""
+    data = request.get_json(silent=True) or {}
+    typ = str(data.get("type") or "").strip()
+    if not typ:
+        return jsonify({"ok": False, "err": "缺少子代理类型"}), 400
+    hit = _agent_defs().get(typ)
+    if not hit:
+        return jsonify({"ok": False, "err": "找不到定义文件里这个子代理：%s" % typ}), 404
+    model, path = hit
+    _sid_f = str(data.get("sid") or "").strip()
+    _name_f = str(data.get("name") or "").strip()
+    try:
+        known_f, prof_f = _agent_models_profile(_sid_f, _name_f)
+        outside = _agent_def_model_outside_table(model, prof_f) if known_f else False
+    except Exception as e:
+        # 判定不出来就不动手：不能把表内模型或别名也改掉
+        return jsonify({"ok": False, "err": "判定模型是否可用失败，未改动定义文件：%s" % e}), 500
+    if not known_f:
+        return jsonify({"ok": False, "err": "找不到这个会话或方案的模型表，未改动定义文件"}), 404
+    if not outside:
+        return jsonify({"ok": False,
+                        "err": "模型「%s」在这个方案的模型表里（或是 CLI 认的别名），不用改" % model}), 400
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
+            src = f.read()
+    except OSError as e:
+        return jsonify({"ok": False, "err": "读不了定义文件：%s" % e}), 500
+    bounds = _frontmatter_bounds(src)
+    if bounds is None:
+        return jsonify({"ok": False, "err": "定义文件里找不到 frontmatter"}), 400
+    i1, i2, fm = bounds
+    # 只换值那一段（不吃换行）：model 是 frontmatter 末行时闭合 --- 仍独占一行，CRLF 也保留
+    m = re.search(r"^model:[ \t]*([^\r\n]*?)[ \t]*\r?$", fm, re.M)
+    if not m:
+        return jsonify({"ok": False, "err": "定义文件的 frontmatter 里找不到 model 行"}), 400
+    new_fm = fm[:m.start(1)] + "inherit" + fm[m.end(1):]
+    out = src[:i1] + new_fm + src[i2:]
+    bak = path + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+    import shutil as _sh
+    try:
+        _sh.copy2(path, bak)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(out)
+        _st.replace_retry(tmp, path, budget=_st.REPLACE_WAIT)
+    except Exception as e:
+        return jsonify({"ok": False, "err": "改定义文件失败：%s" % e}), 500
+    # 写后回读：用同一套边界解析再验一遍（frontmatter 闭合行仍在、model 行是 inherit、名字没变）；
+    # 不对就把备份盖回去
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
+            back = f.read()
+    except OSError:
+        back = ""
+    bb = _frontmatter_bounds(back)
+    bm = re.search(r"^model:[ \t]*([^\r\n]*?)[ \t]*\r?$", bb[2], re.M) if bb else None
+    check_name, _check_model = _parse_agent_def(path)
+    if bb is None or bm is None or bm.group(1) != "inherit" or check_name != typ:
+        try:
+            _sh.copy2(bak, path)
+        except Exception:
+            pass
+        return jsonify({"ok": False, "err": "写完回读不对，已恢复备份"}), 500
+    return jsonify({"ok": True, "type": typ, "from": model, "to": "inherit", "file": path, "backup": bak})
 
 
 @harness_bp.route("/skills")

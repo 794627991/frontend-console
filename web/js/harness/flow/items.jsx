@@ -50,7 +50,6 @@ export const UserBubble = memo(function UserBubble({ row }) {
     <div className={long ? (open ? 'fl-row fl-user longfold open' : 'fl-row fl-user longfold')
                         : (text.trim() || !atts ? 'fl-row fl-user' : 'fl-row fl-user no-bubble')}
          data-row={'r' + row.rowId} data-turn-hi={String(row.rowId)} data-rtext={text}
-         data-ratts={atts ? JSON.stringify({ images: imgs, files }) : undefined}
          onContextMenu={(e) => call(hooks, 'quoteMenu', e)}>
       {atts ? <Html as="div" className="fl-atts" html={attChipsHtml(imgs, files)}
                     onClick={(e) => { const img = e.target.closest && e.target.closest('[data-img]'); if (img) call(hooks, 'openImg', img.dataset.img); }} /> : null}
@@ -66,11 +65,11 @@ export const UserBubble = memo(function UserBubble({ row }) {
       {/* 子代理窗格里的「用户消息」是派给它的任务，不是这个人在这儿的输入：没有复制、重发、编辑 */}
       {sub ? null : (
         <div className="fl-acts">
-          <button className="h-ucopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
+          <button type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
                   onClick={(e) => call(hooks, 'msgCopy', e.currentTarget, text)} />
-          <button className="h-resend" type="button" title="重新发送" dangerouslySetInnerHTML={{ __html: ICO16.refresh }}
+          <button type="button" title="重新发送" dangerouslySetInnerHTML={{ __html: ICO16.refresh }}
                   onClick={() => call(hooks, 'msgResend', row)} />
-          <button className="h-edit" type="button" title="编辑后重发" dangerouslySetInnerHTML={{ __html: ICO16.pencil }}
+          <button type="button" title="编辑后重发" dangerouslySetInnerHTML={{ __html: ICO16.pencil }}
                   onClick={() => call(hooks, 'msgEdit', row)} />
         </div>
       )}
@@ -139,7 +138,8 @@ const MarkdownLive = memo(function MarkdownLive({ text }) {
 });
 
 /** 助手正文行：结论与夹在工具之间的中间说明都是它，各成一行、不折叠。isLast = 它是这个回合的结论：回合做完
- *  了才有操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）。 */
+ *  了才有操作栏（复制、回滚到这里、展开 / 收起本回合的过程、实跑的模型、完成时刻）。
+ *  回滚只给还有下文的回复：最后一个回合的结论就是最新一条回复，它之后没有可删的回合——不画回滚按钮。 */
 export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const { vm, model, sub, signal, hooks } = useContext(FlowCtx);
   const press = usePress();
@@ -157,8 +157,12 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
   const foldable = histFoldable(unit, sub);    // 结论之前有过程、收得进「已工作」
   const shown = histOpen(vm.mem, unit, sub);   // 本回合的「已工作」此刻摊开着没有
   const name = txt(row.model).split('[')[0];
-  // 回滚滚的是主会话：子代理窗格里的结论不带那个入口
-  const rewind = done && !sub;
+  // 回滚滚的是主会话：子代理窗格里的结论不带那个入口；最新一条回复之后没有可删的回合，也不带
+  const units = model && typeof model.get === 'function' ? (model.get() || {}).units || [] : null;
+  let lastTurn = null;
+  if (units) for (let i = units.length - 1; i >= 0; i--) { if (!units[i].loose) { lastTurn = units[i]; break; } }
+  // 右键引用在子代理窗格也开着（主窗与子窗格同一套 hooks，甩掉成员的话当「我」引用由宿主自己处理）
+  const rewind = done && !sub && !(lastTurn && lastTurn.key === unit.key);
   const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);
   // 结论上的「复制」：子代理窗格里就地在按钮上亮一下 ✓（copyHere）；主会话里交宿主（渲染后纯文本走剪贴板）
   const onCopy = sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal)
@@ -170,18 +174,18 @@ export const TextRow = memo(function TextRow({ item, unit, isLast }) {
     };
   return (
     <div className={rewind ? 'fl-row fl-text can-rewind' : 'fl-row fl-text'} data-row={'r' + row.rowId}
-         data-rwa={rewind ? rwa : undefined} onContextMenu={(e) => call(hooks, 'quoteMenu', e)}>
+         onContextMenu={(e) => call(hooks, 'quoteMenu', e)}>
       {streaming ? <MarkdownLive text={txt(row.text)} /> : <Markdown text={txt(row.text)} eager={wasLive} />}
       {item.cards ? <PreviewCards unit={unit} /> : null}
       {done ? (
         <div className="fl-acts">
           <button className="h-acopy" type="button" title="复制" dangerouslySetInnerHTML={{ __html: ICO16.clipboard }}
                   onClick={onCopy} />
-          {sub ? null : (
-            <button type="button" data-hg-rewind="" title="回滚到这条回复之前"
-                    onClick={(e) => call(hooks, 'msgRewind', e.currentTarget, rwa)}
+          {rewind ? (
+            <button type="button" data-hg-rewind="" title="回滚到这里"
+                    onClick={(e) => call(hooks, 'msgRewind', e.currentTarget, rwa, (row.at || 0) + (Number(row.durMs) || 0))}
                     dangerouslySetInnerHTML={{ __html: ICO16.restore }} />
-          )}
+          ) : null}
           {foldable ? (
             // 与「已工作」那颗头是同一件事：摊开着就收起，收着就展开。收不起来的回合（出了事、没有结论）
             // 过程本来就摊着，没有这颗按钮
@@ -345,7 +349,7 @@ function TeamCard({ kind, row, v }) {
         {reply ? (
           <>
             <span className="fl-tcstate">答复了用户</span>
-            <button type="button" className="fl-tcgo" data-hg-team-go={v.msid} title="切到这个成员的会话"
+            <button type="button" className="fl-tcgo" title="切到这个成员的会话"
               onClick={() => call(hooks, 'teamGo', v.msid)}>查看完整过程<Icon n="arrowRight" /></button>
           </>
         ) : <span className={'fl-tcstate ' + v.state}>{v.word}</span>}

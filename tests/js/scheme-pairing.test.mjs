@@ -177,7 +177,7 @@ test('定义文件里写了方案模型表之外模型名的子代理：名字�
 });
 
 test('接线：面板拉 /agent_models 时存下 invalid；缓存晚到时已开的标签经 _hgAgentModelFor 回填（带标记）', async () => {
-  const FETCH = cutFn(PANEL, 'function _hgAgentModelsFetch()');
+  const FETCH = cutFn(PANEL, 'function _hgAgentModelsFetch(force) {');
   const mk = (hg, tabs, reply, fetchSrc = FETCH) => {
     const painted = [];
     const ctx = { _HG: hg, HgState: { get: () => false, set: () => {} },

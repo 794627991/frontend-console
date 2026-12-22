@@ -593,7 +593,9 @@ def _file_processes(rel):
     dom, modname = parts[0], parts[1][:-3]
     if dom == "harness":
         return {"main"} if ("src.harness." + modname) in _HOST_SIDE else {"worker"}
-    if dom == "net" and modname in ("proxy", "proxy_usage"):
+    if dom == "net" and modname in ("proxy", "proxy_usage", "proxy_core"):
+        # proxy_core 是代理 handler 本体，跑在代理线程（宿主 proxy.py = worker）；
+        # main 进程对它的引用只在 server.py 的 inline 块（不参与进程传播）
         return {"worker"}
     if dom == "lanzi":
         return {"worker"}

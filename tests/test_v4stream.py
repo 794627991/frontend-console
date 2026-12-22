@@ -392,9 +392,13 @@ def test_a_rewound_generation_with_a_new_turn_keeps_both_sides(box, monkeypatch)
             ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + (
             "%03dZ" % (ms % 1000))
 
+    # 转写里还有换代后新回合的行（CLI 落盘的转写）：分界前那段没重放，它们不在合成段里；
+    # 分界后那段由日志重放，同一段不能两边各出一份
     monkeypatch.setattr(TX, "transcript_for", lambda s: [
         {"role": "user", "ts": iso(now - 60_000), "text": "早先的问题"},
         {"role": "assistant", "ts": iso(now - 50_000), "text": "早先的回答", "model": "m1"},
+        {"role": "user", "ts": iso(now + 500), "text": "回滚后的新问题"},
+        {"role": "assistant", "ts": iso(now + 900), "text": "回滚后的回答", "model": "m1"},
     ])
     monkeypatch.setattr(TX, "_dln_inject", lambda lines: None)
     monkeypatch.setattr(ST, "board_dir", lambda: os.path.join(box.root, "team"))
@@ -429,6 +433,9 @@ def test_a_rewound_generation_with_a_new_turn_keeps_both_sides(box, monkeypatch)
     # 顺序：合成历史 → ⏪ 行 → 新回合的用户气泡；合成与重放之间不重不漏
     assert texts.index("早先的回答") < marks[0] < texts.index("回滚后的新问题"), texts
     assert texts.count("早先的问题") == 1, texts
+    assert texts.count("回滚后的新问题") == 1, texts
+    # 分界之后的转写行（换代后的回答）不归合成段：日志这段只记了开启与回声，回答不再重复出一份
+    assert texts.count("回滚后的回答") == 0, texts
 
 
 def test_rebuild_from_the_journal_equals_what_was_seen_live(box):
@@ -692,6 +699,29 @@ def test_reader_adopts_an_untracked_turn(box, tmp_path, monkeypatch):
     s2, rec2 = _loop_session(tmp_path, monkeypatch, _loop_rows(rows))
     s2._reader_loop()
     assert rec2.turns == []
+
+
+def test_reader_emits_task_notification_sysnote_like_the_rebuild(box, tmp_path, monkeypatch):
+    """CLI 注入的后台任务完成通知（<task-notification> 的 user 行）：读线程补发一条 sysnote，
+    文案与重建合成的那一条同口径（_sysnote_of 去首尾空白、截 8000 字）。子代理的 user 行不认。"""
+    tn = "\n<task-notification><summary>子代理 A 完成</summary><result>好了</result></task-notification>\n"
+    rows = _loop_rows([
+        {"type": "user", "message": {"role": "user", "content": tn}},
+        {"type": "user", "parent_tool_use_id": "toolu_sub",
+         "message": {"role": "user", "content": "<task-notification>子代理的</task-notification>"}},
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "<task-notification>块形态</task-notification>"}]}},
+        {"type": "user", "isMeta": True,
+         "message": {"role": "user", "content": "<task-notification>机器上下文走的</task-notification>"}},
+        {"type": "user", "message": {"role": "user", "content": "普通用户消息"}},
+    ])
+    s, rec = _loop_session(tmp_path, monkeypatch, rows)
+    s._reader_loop()
+    got = [(e.get("kind"), e.get("text")) for e in rec.emitted if e.get("kind") == "sysnote"]
+    assert got == [("sysnote", tn.strip()),
+                   ("sysnote", "<task-notification>块形态</task-notification>")], got
+    # 与重建同口径：同一条注入文本经 _sysnote_of 给出的那一条
+    from src.harness.transcript import _sysnote_of
+    assert got[0][1] == _sysnote_of(tn, "")["text"]
 
 
 # ---------------------------------------------------------------- 枢纽

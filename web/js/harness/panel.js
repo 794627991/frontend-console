@@ -83,10 +83,11 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
       ph = '给 Claude 发消息，@ 引用文件，/ 选择技能 · 可直接粘贴图片';
     if (nodes.input.placeholder !== ph) nodes.input.placeholder = ph;
   }
-  function _hgAgentModelsFetch() {
+  function _hgAgentModelsFetch(force) {
     // 多方案并存：用了别的方案的会话，角色定义随进程注入、不在全局角色目录里——
     // 带 sid 按那个会话实际注入的答。换会话后重拉一次（缓存只认拉取时的那个会话）
-    if (HgState.get('agentModelsTried') && HgState.get('agentModelsSid') === _HG.sid) return;
+    // force：定义文件改过之后重拉（不看缓存标记）
+    if (!force && HgState.get('agentModelsTried') && HgState.get('agentModelsSid') === _HG.sid) return;
     HgState.set('agentModelsTried', true);
     HgState.set('agentModelsSid', _HG.sid || '');
     const q = _HG.sid ? ('?sid=' + encodeURIComponent(_HG.sid)) : '';
@@ -101,10 +102,10 @@ import { bgShellsLive, capsuleView as capsuleModel, runChains } from './capsule/
         _HG.agentModelsGeneric = String(j.generic || '').trim();
         // 缓存晚到时回填已开 tab——_subOpen 时缓存未就绪的
         // 条目 model 是空串，不回填则 frontmatter 预显示在 tab 永不出现
-        // （实跑 model 到达的条目不动，仍以实跑为准）
+        // （实跑 model 到达的条目不动，仍以实跑为准）；带「（不可用）」的预显示随名单刷新
         for (const t in _sub.tabs) {
           const tb = _sub.tabs[t];
-          if (!tb.model) {
+          if (!tb.model || /（不可用）$/.test(tb.model)) {
             const ty = tb.type || ((_HG.agents || {})[t] || {}).type || '';
             if (ty && _HG.agentModels[ty]) tb.model = _hgAgentModelFor(ty);
           }

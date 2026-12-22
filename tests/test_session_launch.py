@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.harness import ai_providers as ap  # noqa: E402
 from src.harness import claude_default as cd  # noqa: E402
 from src.harness import launch_cfg as lc  # noqa: E402
+from src.harness import lifecycle as lf  # noqa: E402
 from src.harness import routes as rt  # noqa: E402
 from src.harness import session as sm  # noqa: E402
 from src.net import proxy as px  # noqa: E402
@@ -151,7 +152,8 @@ def boot(tmp_path, monkeypatch):
     monkeypatch.setattr(sm, "_read_live_env", lambda: dict(live))
     ns = types.SimpleNamespace(tmp=tmp_path, home=home, argv=[], live=live,
                                route_calls=[], entry={},
-                               profiles=tmp_path / "profiles.json", sids=())
+                               profiles=tmp_path / "profiles.json", sids=(),
+                               envs=[])
     route_calls, entry = ns.route_calls, ns.entry
 
     def _route_entry(tag, resolver=None, allow_bili=True):
@@ -164,6 +166,7 @@ def boot(tmp_path, monkeypatch):
 
     def _popen(argv, **kw):
         ns.argv.append(list(argv))
+        ns.envs.append(dict(kw.get("env") or {}))
         return _Proc()
 
     monkeypatch.setattr(sm.subprocess, "Popen", _popen)
@@ -201,6 +204,73 @@ def _load(p):
 
 
 # ---------------------------------------------------------------- 启动配置
+
+def test_popen_env_disables_cli_bg_shell_reaping(boot):
+    """CLI 对后台 shell 有「会话闲置+内存吃紧」收割（claude 2.1.332 实测长任务被杀，
+    通知原文写明 stopped because the system is running low on memory）。官方开关只在
+    进程环境里设置才生效——启动 CLI 时注入（用户拍板「注入」）。"""
+    _two_vendors(boot)
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp), model="glm-5.3")
+    s.start()
+    assert boot.envs, "Popen 替身没记到 env"
+    assert boot.envs[-1].get("CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP") == "1"
+
+
+def test_bg_busy_counts_subagents_and_shells(boot):
+    """bg_busy 是闲置回收的「有后台任务在飞」只读口：两张表（后台子代理 _bg_tasks、
+    后台命令 _bg_shells）任一非空即在飞。它不该复用 bg_in_flight——那是机器人等待
+    判定（只认子代理），口径不该被顺手改。"""
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp))
+    assert s.bg_busy() is False
+    s._bg_tasks["t1"] = {"t0": time.time()}
+    assert s.bg_busy() is True, "后台子代理在飞算忙"
+    s._bg_tasks.clear()
+    s._bg_shells["b1"] = {"t0": 0, "desc": "", "cmd": ""}
+    assert s.bg_busy() is True, "后台命令在飞也算忙（它不锁 busy，GC 不看它就会误杀）"
+    assert s.bg_in_flight() is False, "bg_in_flight 的机器人口径不被波及"
+
+
+def test_bg_shells_stale_entry_swept_and_reported(boot, monkeypatch):
+    """后台命令表项超时兜底（对抗审计 P2-1）：结果通知缺 tool-use-id 时条目常驻
+    （反查必落空——后台命令不是子代理，readmodel 没有它的映射），bg_busy 拿这张表
+    当闲置回收判据之后，泄漏从「胶囊计数不落」放大成「会话永不回收」。超一天的
+    条目摘除并照被停口径发 bg_shell_done 让胶囊落表；新条目不动。"""
+    s = sm.HarnessSession(SID, cwd=str(boot.tmp))
+    now_ms = 10 ** 13
+    s._bg_shells = {
+        "old": {"t0": now_ms - 25 * 3600 * 1000, "desc": "老任务", "cmd": "ls"},
+        "fresh": {"t0": now_ms - 60 * 1000, "desc": "新任务", "cmd": "pwd"},
+    }
+    done = []
+    monkeypatch.setattr(s, "emit", lambda o: done.append(o))
+    s._bg_shells_sweep(now_ms)
+    assert list(s._bg_shells) == ["fresh"], "超时条目摘除，新条目不动"
+    assert len(done) == 1 and done[0]["kind"] == "bg_shell_done" and done[0]["tid"] == "old"
+    assert done[0]["stopped"] is True and done[0]["ok"] is False
+    assert s.bg_busy() is True, "新条目仍在，照样挡回收"
+
+
+def test_idle_reap_spares_sessions_with_background_tasks():
+    """闲置回收不杀有后台任务在飞的会话（用户实锤「长后台任务跑不完就被回收杀掉」）：
+    busy 只反映主对话，后台命令是 fire-and-forget 不锁 busy——主对话安静超过阈值时
+    光看 busy 就误杀。三类对照：真闲置的照杀，busy 在跑的不杀，后台在飞的不杀。"""
+    killed = []
+
+    def _sess(**kw):
+        s = types.SimpleNamespace(
+            alive=True, busy=False, bg_busy=lambda: False, last_active=0,
+            kill_proc=lambda: None)
+        s.kill_proc = lambda: killed.append(s)
+        for k, v in kw.items():
+            setattr(s, k, v)
+        return s
+
+    idle = _sess()
+    busy = _sess(busy=True)
+    bg = _sess(bg_busy=lambda: True)
+    lf._idle_reap_sessions([idle, busy, bg], now=time.time() * 1000 + 10 ** 9)
+    assert killed == [idle], "只杀真闲置的；busy 与后台在飞的都留着"
+
 
 def test_launch_plan_follows_the_session_vendor(boot):
     """默认方案的会话：端点以全局 settings.json 现值为准（快照里存的是代理入口，

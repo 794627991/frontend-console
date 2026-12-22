@@ -545,9 +545,11 @@ def test_rebuilt_projection_opens_a_sourced_turn_for_each_waking_note(tmp_path, 
     assert RB.rebuild_main(feed, s), "转写上有历史，重建就该有产出"
     assert [(r["kind"], r["turnId"], r.get("origin")) for r in feed.snap["rows"]] == [
         ("turn_header", "h1", "userInput"), ("user_input", "h1", None),
-        ("turn_header", "h2", "backgroundResult"),
+        ("turn_header", "h2", "backgroundResult"), ("marker", "", None),
         ("turn_header", "h3", "team_notice"), ("marker", "", None), ("assistant_text", "h3", None)]
-    mark = feed.snap["rows"][4]
+    assert (feed.snap["rows"][3]["mkind"], feed.snap["rows"][3]["skind"], feed.snap["rows"][3]["text"]) == (
+        "sysnote", "task-notification", tn), "后台任务完成的通知在回放里也留一行：标着 task-notification"
+    mark = feed.snap["rows"][5]
     assert (mark["mkind"], mark["skind"], mark["text"]) == (
         "sysnote", "team-note", note + "worker#1 完成了任务 task-1"), "团队通知在回放里也留一行：标着 team-note"
 

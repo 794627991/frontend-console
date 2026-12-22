@@ -382,7 +382,13 @@ let _hgCostEl = null;   // 容量卡的锚点节点（输入卡底部的圆环�
     clearTimeout(_hgCtxHoverT);
     // 监听都挂在卡的销毁信号上：卡体上的悬浮、document 上的点外面与 Esc，一并摘掉
     if (_hgCtxCardAc) { _hgCtxCardAc.abort(); _hgCtxCardAc = null; }
-    if (_hgCtxCardRoot) { _hgCtxCardRoot.unmount(); _hgCtxCardRoot = null; }
+    // mountInto 返回的是卸载函数（不是根对象）：按函数调掉，再摘节点——
+    // 卸载抛错也不能挡住后面 el.remove()，否则卡会一直挂在 body 上关不掉
+    if (_hgCtxCardRoot) {
+      const un = _hgCtxCardRoot;
+      _hgCtxCardRoot = null;
+      try { if (typeof un === 'function') un(); else if (typeof un.unmount === 'function') un.unmount(); } catch (_) {}
+    }
     if (_hgCtxCardEl) { _hgCtxCardEl.remove(); _hgCtxCardEl = null; }
   }
   function _hgCtxCardOpen() {

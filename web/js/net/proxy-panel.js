@@ -167,7 +167,7 @@ function buildProxyTab() {
     const total = snap.total_requests || 0;
     const succ = snap.total_success || 0;
     const rate = total ? (succ * 100 / total).toFixed(1) : '100.0';
-    const fails = (snap.total_giveups || 0) + (snap.total_client_gone || 0);
+    const fails = (snap.total_giveups || 0) + (snap.total_client_gone || 0) + (snap.total_body_refused || 0);
     const up = snap.uptime_seconds || 0;
     const upTxt = up >= 3600 ? `${(up/3600).toFixed(1)}h` : up >= 60 ? `${(up/60).toFixed(0)}m` : `${Math.floor(up)}s`;
     const cards = [

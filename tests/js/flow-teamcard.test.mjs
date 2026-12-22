@@ -138,6 +138,7 @@ test('直达卡：头是一行小字（图标、「→ 岗位」、状态词带�
   has(s, '<div class="fl-tcatt">附：2 张图、b.txt</div>');
   hasNot(s, 'fl-tcbad');
   hasNot(s, 'data-hg-team-go');
+  hasNot(s, 'fl-tcgo');
   hasNot(s, 'fl-md');
   hasNot(s, 'longfold');
   // 各岗位状态不一样：逐个写进「谁」，状态那一格留空；没送到的原因逐条
@@ -169,14 +170,14 @@ test('回显卡：成员名、「答复了用户」、正文经 Markdown（与�
   has(s, '<div class="fl-md"><p>**PASS**</p></div>', '正文交给 Markdown 组件（这里的渲染器是替身：整段包一个段落）');
   hasNot(s, 'fl-tcbody');
   hasNot(s, '→ ');
-  has(s, '<button type="button" class="fl-tcgo" data-hg-team-go="member-1" title="切到这个成员的会话">查看完整过程<i><svg');
+  has(s, '<button type="button" class="fl-tcgo" title="切到这个成员的会话">查看完整过程<i><svg');
   between(s, '答复了用户', '查看完整过程');
   // 这一轮没有文字答复：如实说一句，不交给 Markdown；不知道是哪个会话也不崩
   const none = html(world(turn(replyRow({ text: '  ', member: '', msid: '' }))), 'team_reply');
   has(none, '<span class="fl-tcwho">成员</span>');
   has(none, '<div class="fl-tcbody">（这一轮没有文字答复）</div>');
   hasNot(none, 'fl-md');
-  has(none, 'data-hg-team-go=""');
+  has(none, '<button type="button" class="fl-tcgo" title="切到这个成员的会话">查看完整过程<i><svg', '会话号空着：按钮照画（点了 teamGo 带空串，宿主不动）');
   // 对照：回显卡的正文改成纯文本
   const noMd = await badItems('{html ? <Markdown text={v.body} /> : null}', '{html ? <div className="fl-tcbody">{v.body}</div> : null}');
   const bad = html(w, 'team_reply', noMd);
@@ -217,8 +218,8 @@ test('名字、原因、正文、会话号里的标记都成文字：卡上不�
   const r = html(world(turn(replyRow({ member: '<script>', msid: '"><script>', text: '<iframe>' }))), 'team_reply');
   hasNot(r, '<script');
   hasNot(r, '<iframe');
-  has(r, 'data-hg-team-go="&quot;&gt;&lt;script&gt;"');
-  has(r, '&lt;script&gt;');
+  has(r, '<span class="fl-tcwho">&lt;script&gt;</span>');
+  hasNot(r, '<script');
   // Markdown 的产物是渲染器给的：这里的替身自己转义了正文，所以标签成文字
   has(r, '<p>&lt;iframe></p>');
 });

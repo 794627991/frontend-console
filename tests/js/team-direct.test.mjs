@@ -230,7 +230,7 @@ test('卡是会话流 React 树里的节点：不再外包一层外来节点；�
   // 对照：把旧画法的一条规则加回去
   assert.equal(gone(HARNESS_CSS + '\n.h-team-row { width: min(820px, 100%); }\n'), true);
   // 「查看完整过程」仍是公共点击委托认的数据位（切会话那条管线在委托里，卡不另接）
-  assert.ok(CARD.includes('data-hg-team-go={v.msid}'), '按钮上带成员的会话号');
+  assert.ok(CARD.includes("call(hooks, 'teamGo', v.msid)"), '按钮点了经 hooks.teamGo 把成员的会话号交上去');
 });
 
 test('回显卡画正文用的是会话流的那一个 Markdown 组件：与 AI 气泡同一个渲染器，渲染器不认原始 HTML', () => {

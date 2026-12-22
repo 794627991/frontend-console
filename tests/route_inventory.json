@@ -283,6 +283,7 @@
   ["/api/claude/providers/connect", ["POST"], "ai_provider_connect"],
   ["/api/claude/provision", ["POST"], "claude_provision"],
   ["/api/claude/settings_open", ["POST"], "claude_settings_open"],
+  ["/api/harness/agent_model_fix", ["POST"], "harness_agent_model_fix"],
   ["/api/harness/agent_models", ["GET"], "harness_agent_models"],
   ["/api/harness/agents", ["GET"], "harness_agents"],
   ["/api/harness/ask/answer", ["POST"], "harness_ask_answer"],

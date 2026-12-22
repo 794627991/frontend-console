@@ -37,6 +37,7 @@ stubWeb('harness/modal.js', LOG
   + 'export function hgConfirm(...a) { log(["confirm", ...a.slice(0, 2)]); return Promise.resolve(globalThis.__sideConfirm);\n}\n'
   + 'export function hgPrompt(...a) { log(["prompt", ...a]); return Promise.resolve(globalThis.__sidePrompt);\n}\n');
 
+stubWeb('core/util.js', LOG + 'export function showBanner(msg, ms, err) { log(["banner", msg, ms, !!err]); }\n');
 const { createElement } = await import('react');
 const render = await serverRenderer();
 const { createStore } = await web('core/store.js');
@@ -89,8 +90,14 @@ function fakeStorage(t) {
 function fakeFetch(t) {
   const calls = [];
   const real = globalThis.fetch;
-  globalThis.fetch = async (url, init) => { calls.push([url, JSON.parse(init.body), init.method, init.headers['Content-Type']]); };
-  t.after(() => { globalThis.fetch = real; });
+  // 后端回 {ok:true}；用例要模拟失败就把 globalThis.__sideReply 设成 {ok:false, err:…} 或抛错的函数
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, JSON.parse(init.body), init.method, init.headers['Content-Type']]);
+    const rep = globalThis.__sideReply;
+    if (typeof rep === 'function') return rep();
+    return { json: async () => (rep === undefined ? { ok: true } : rep) };
+  };
+  t.after(() => { globalThis.fetch = real; globalThis.__sideReply = undefined; });
   return calls;
 }
 
@@ -452,12 +459,25 @@ test('删除会话：确认了才发请求，再回收本地记录；删的是�
   await m.sessionDelete('me');
   assert.deepEqual(log().slice(-2), [['dropSessionRecords', 'me'], ['refreshSessions']], '变异体：当前会话被删了还停在那一个上');
   // 对照（变异）：没确认也发请求
-  const eager = await loadSource(spoil(SIDELIST, '  if (!ok) return;\n  await fetch(\'/api/harness/delete\'', '  await fetch(\'/api/harness/delete\'')
+  const eager = await loadSource(spoil(SIDELIST, "  if (!ok) return;\n  const j = await _postJson('/api/harness/delete'",
+    "  const j = await _postJson('/api/harness/delete'")
     + '\n// ' + Math.random() + '\n', 'harness/sidelist.js');
   globalThis.__sideConfirm = false;
   calls.length = 0;
   await eager.sessionDelete('s9');
   assert.equal(calls.length, 1, '变异体：点了取消照样删');
+  // 失败：后端回 ok:false 时弹横幅、本地不回收、不刷新；网络抛错同理
+  globalThis.__sideConfirm = true;
+  globalThis.__sideReply = { ok: false, err: '文件占用' };
+  globalThis.__sideLog = [];
+  _HG.sid = 'other';
+  await sessionDelete('s9');
+  assert.deepEqual(log(), [['confirm', '删除会话', '删除后该会话从列表移除（~/.claude 转写保留）。确定删除？'], ['banner', '删除会话失败：文件占用', 3600, true]],
+    '失败：弹横幅、本地什么都不动');
+  globalThis.__sideReply = () => { throw new Error('断网'); };
+  await sessionDelete('s9');
+  assert.deepEqual(log().at(-1), ['banner', '删除会话失败：Error: 断网', 3600, true], '请求没发成：同样弹横幅、本地不动');
+  globalThis.__sideReply = undefined;
 });
 
 test('重命名：预填现在的名字；取消了不动；清空就发空名、当前会话的标题回「会话」；非当前会话不动标题', async (t) => {
@@ -499,6 +519,19 @@ test('重命名：预填现在的名字；取消了不动；清空就发空名�
   globalThis.__sidePrompt = '再改';
   await keep.sessionRename('me');
   assert.equal(_HG.title, '新名', '变异体：改了当前会话的名字，顶栏还是旧的');
+  // 失败：后端回 ok:false 时弹横幅、顶栏不动、不刷新；网络抛错同理
+  _HG.title = '题目';
+  globalThis.__sidePrompt = '改不成';
+  globalThis.__sideReply = { ok: false, err: '写不进去' };
+  globalThis.__sideLog = [];
+  await sessionRename('me');
+  assert.deepEqual(seen().filter((x) => x[0] !== 'prompt'), [['banner', '重命名失败：写不进去', 3600, true]], '失败：只弹横幅');
+  assert.equal(_HG.title, '题目', '失败：顶栏不换');
+  globalThis.__sideReply = () => { throw new Error('断网'); };
+  await sessionRename('me');
+  assert.deepEqual(seen().at(-1), ['banner', '重命名失败：Error: 断网', 3600, true], '请求没发成：同样弹横幅');
+  assert.equal(_HG.title, '题目');
+  globalThis.__sideReply = undefined;
 });
 
 test('对话页关掉时侧栏的状态复位：搜索词清掉、成员 tab 条清掉、成员说明回「没有」', () => {

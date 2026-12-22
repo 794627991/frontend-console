@@ -2,7 +2,7 @@
 // 转译产物）与会话页的两个入口（main.js 的 subTabPick / subTabClose）与接线。
 //   · 数据出口从 subpane.js 源码切函数出来真跑（模块顶层碰界面，不能整模块加载）——画序、类名、图标、悬浮说明、幂等
 //   · 组件经 helpers/react-server.mjs 渲染成 HTML 串；组件的点击行为把 jsx-runtime / useUi 换成桩、直接调组件手动触发
-//   · 入口从 main.js 切出来真跑（替身记调用）
+//   · 入口直接从 main.js 模块导入真跑（subTabPick / subTabClose 已搬到模块级并导出，替身记调用）
 //   · 壳本体其余几条真跑：_sub.active 访问器（配真 base.js 的仓库）、_subShow 的早退与排帧信号、teampanel._paneShown 三条件
 // 关键断言带变异对照。只依赖 Node 内置模块与工程 vendor 里的 React，不写盘。
 import test from 'node:test';
@@ -29,6 +29,14 @@ const cutFn = (src, sig) => {
   const a = src.indexOf(sig);
   assert.ok(a >= 0, '源码里找不到 ' + sig);
   return src.slice(a, src.indexOf('\n  }\n', a) + 5);
+};
+/** 切模块级（顶格）的导出函数：到行首单独的右花括号为止，去掉 export。 */
+const cutTop = (src, sig) => {
+  const a = src.indexOf(sig);
+  assert.ok(a >= 0, '源码里找不到 ' + sig);
+  const b = src.indexOf('\n}\n', a);
+  assert.ok(b > a, sig + ' 的结尾找不到');
+  return src.slice(a, b + 3).replace('export function', 'function');
 };
 
 /** tab 条数据出口的场地：把 _subIsPseudo / _subTabsView / _subTabsSame / _subTabsPaint 从源码切出来放进 new Function 真跑。 */
@@ -162,7 +170,7 @@ test('接线：槽在骨架（page/frame.jsx）里画 SubTabs、main.js 的委�
 function pickRig(src, over = {}) {
   const calls = [];
   const sub = Object.assign({ tabs: {}, order: [], manual: false }, over.sub || {});
-  const code = cutFn(src, 'function subTabClose(tid) {') + '\n' + cutFn(src, 'function subTabPick(tid) {')
+  const code = cutTop(src, 'export function subTabClose(tid) {') + '\n' + cutTop(src, 'export function subTabPick(tid) {')
     + '\nreturn { subTabClose, subTabPick };';
   const api = new Function('_sub', '_subDrop', 'showBanner', '_subIsPseudo', '_subDocOpenTids', 'DocView', '_subActivate', code)(
     sub,
@@ -203,8 +211,8 @@ test('subTabClose：运行中的 tab 关掉给去向提示；不在跑的不给'
   assert.deepEqual(r2.calls, [['drop', 't2']], '不在跑：只关，不提示');
   // 对照（变异）：先 drop 再取运行态——档案已散，提示永远不出
   const bad = pickRig(mutant(MAIN,
-    "    const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);   // 运行态要在 drop 之前取（drop 后档案即散）\n    _subDrop(tid);\n",
-    '    _subDrop(tid);\n    const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);\n'));
+    "  const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);   // 运行态要在 drop 之前取（drop 后档案即散）\n  _subDrop(tid);\n",
+    '  _subDrop(tid);\n  const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);\n'));
   bad.subTabClose('t1');
   assert.equal(bad.calls.some((c) => c[0] === 'banner'), false, '变异体：提示没出');
 });

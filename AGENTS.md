@@ -63,7 +63,7 @@
 ## 生命周期
 - 拖动、随宿主消失的东西、标签页的关闭与出册，各有**唯一的公共写法**（用户拍板「生命周期统一 … 都搞」）。
 - **拖动只走 `web/js/core/drag.js` 的 `dragable`**，不许手写「按下置标志、挂 move」（挂在哪个对象上都算：裸调用等于挂在 window 上，挂在元素上的也一样）；纵向分隔条直接用 `core/splitter.js` 的 `vSplitter`，自绘滚动条的拇指直接用 `core/scroll-thumb.js` 的 `bindThumbDrag`。把手里面还有可点的东西（卡片、按钮）时**必须 `capture: false`**。
-- **随宿主消失的监听与定时器靠销毁信号，不靠各处自己记得清**：监听写 `addEventListener(…, { signal: tabSignal(conn) })`；定时器走 `core/timers.js` 的 `interval` / `timeout`（周期性向后端要数据的见下一条）。**浏览器原生的 setTimeout / setInterval 不认 signal，不许给它传**。
+- **随宿主消失的监听与定时器靠销毁信号，不靠各处自己记得清**：监听写 `addEventListener(…, { signal: tabSignal(conn) })`；定时器走 `core/timers.js` 的 `interval` / `timeout`（周期性向后端要数据的见下一条）。**浏览器原生的 setTimeout / setInterval 不认 signal，不许给它传**。口径：周期定时器与帧回调必须走公共件（守卫拦），**一次性原生 `setTimeout` 不拦**；新写的一次性定时器若挂在会销毁的宿主上，用 `timeout(fn, ms, signal)`（用户拍板「一次性定时器若挂在会销毁的宿主上也用 timeout」）。
 - **等渲染帧只走 `core/raf.js`**，不许直接调 `requestAnimationFrame`（拖动器自己的合帧除外）：下一帧（或隔一帧）做一次用 `raf(fn, signal, frames)`，连续事件合帧用 `rafSlot(fn, signal)` 的 `ask()` / `cancel()`；挂在标签页上的带上 `tabSignal(conn)`。
 - **周期性向后端要数据只走 `core/poll.js` 的 `poller`**，不许自己「`setInterval` + fetch」：可见才发、在途不叠、过期的那一拍不作数、随销毁信号停——这四项由公共件负责，各处不许再各写一套；请求回来时 `live()` 为 false 的那一拍不许动界面。
 - **标签连接出册只走 `core/tabs.js` 的 `removeConn(conn)`**（出册之前一定通知过：各域登记的清理 + 作废销毁信号）；别处不许 `delete connections[…]`。要在拆 DOM 之前就让各域收尾的关闭链，自己先调 `runTabDisposed(conn)`——同一个连接只通知一次。

@@ -34,6 +34,7 @@ Claude Code 重试代理核心（纯核心，Windows/Linux 通吃，无 curses �
     POST /__proxy/shutdown  -> 优雅关闭
 """
 
+import gzip
 import hmac
 import http.client
 import http.server
@@ -48,7 +49,10 @@ import socketserver
 import sys
 import threading
 import time
+import zlib
 from urllib.parse import urlsplit
+
+from src.core import capability as _cap
 
 log = logging.getLogger("claude_proxy_core")
 
@@ -310,6 +314,18 @@ def parse_request_model(body_bytes):
         return None
 
 
+def _decoded_body(resp, raw):
+    """上游错误体 → 文本。声明了 gzip（网关无视 identity 压缩错误响应的场合）
+    就先解开再判；解不开按原文判——匹配不到特征自然不转换，兜底退回透传。"""
+    if (resp.getheader("Content-Encoding") or "").lower() in ("gzip", "x-gzip"):
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            # 坏压缩流抛 zlib.error（不是 OSError 子类），同样按原文判
+            pass
+    return raw.decode("utf-8", "replace")
+
+
 def parse_request_brief(body_bytes):
     """从请求 body 提取人类可读的请求摘要（"请求了什么"）。
     优先级：最后一条 user 消息里的真实文本 > 最后一次工具调用 > system 提示 > None。
@@ -451,8 +467,9 @@ class Stats:
         # 失败统计
         self.total_giveups = 0         # 达到重试上限放弃的请求数
         self.total_client_gone = 0     # 因客户端断开而中止的请求数
+        self.total_body_refused = 0    # 网关请求体护栏主动拒掉的请求数（不是放弃：没消耗额度，CLI 会压缩后重试）
         self.last_fail = None          # (ts, reason, path, attempt, status)
-        # reason ∈ {"max_429", "max_err", "upstream_error", "client_gone"}
+        # reason ∈ {"max_429", "max_err", "upstream_error", "client_gone", "body_too_large"}
         # 按方案路由的请求计数（标签 → 请求数）与最近一次命中的方案名
         self.route_counts = {}
         self.route_names = {}        # 标签 → 方案名（标签是摘要，面板要显示人看得懂的名字）
@@ -488,6 +505,7 @@ class Stats:
                 "in_flight_retries": self.in_flight_retries,
                 "total_giveups": self.total_giveups,
                 "total_client_gone": self.total_client_gone,
+                "total_body_refused": self.total_body_refused,
                 "last_fail": self.last_fail,
                 "routes": [{"tag": t, "name": self.route_names.get(t) or "", "requests": n}
                            for t, n in sorted(self.route_counts.items(), key=lambda kv: -kv[1])],
@@ -545,6 +563,8 @@ class Stats:
         with self._lock:
             if reason == "client_gone":
                 self.total_client_gone += 1
+            elif reason == "body_too_large":
+                self.total_body_refused += 1
             else:
                 self.total_giveups += 1
             if in_tok:
@@ -792,11 +812,7 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         stats = self.server.stats
         self._inflight_counted = False  # 本请求是否已计入在途（遇429/5xx时计一次，
                                          # 终结时配对减，保证 in_flight_retries 准确）
-        content_length = int(self.headers.get("Content-Length", 0))
-        # 请求体必须在任何响应之前读完：拒绝一个路由请求时要是把请求体留在连接里，
-        # keep-alive 的下一轮会把它当成请求行——连接状态错乱，客户端间歇性收到
-        # 「连接被中止」（WinError 10053，实测）
-        body = self.rfile.read(content_length) if content_length else b""
+        body = self._read_body()
 
         # 按方案路由（/r/<标签>/…）：目标逐请求定；回不了目标的已经回了错误响应
         route = None
@@ -815,6 +831,9 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
         stats.req_start(self.command, self.path, req_model, req_brief,
                         route=(route.label, route.name) if route is not None else None)
         t0 = time.time()
+        # 发往上游前的请求体护栏（lanzi 网关；能力查不到 = 无护栏，行为如旧）
+        if self._gate_request_reject(body, route, stats, t0, req_brief_t):
+            return
 
         out_headers = {}
         for key in self.headers.keys():
@@ -1076,11 +1095,124 @@ class RetryProxyHandler(http.server.BaseHTTPRequestHandler):
             # 客户端在熔断回放时已断开，无所谓
             pass
 
+    def _read_body(self):
+        """读请求体。必须在任何响应之前读完：拒绝一个路由请求时要是把请求体留在
+        连接里，keep-alive 的下一轮会把它当成请求行——连接状态错乱，客户端
+        间歇性收到「连接被中止」（WinError 10053，实测）。"""
+        length = int(self.headers.get("Content-Length", 0))
+        return self.rfile.read(length) if length else b""
+
+    def _replay_status(self, status, headers, body):
+        """把一条现成的响应写给客户端（状态行 + 头 + 体）。写失败（客户端已断开）
+        返回 False：响应发不出去无所谓，连接随后关闭，调用方按 client_gone 口径
+        记账——与透传路径写响应时抛 BrokenPipe 的处理一致。"""
+        try:
+            self.send_response(status)
+            for key, val in headers:
+                self.send_header(key, val)
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        except OSError:
+            return False
+
+    def _gate_request_reject(self, body, route, stats, t0, brief):
+        """发往上游前的请求体护栏（lanzi 网关；能力查不到 = 无护栏，行为如旧）。
+        该拦时回给客户端 CLI 认的 prompt-too-long（CLI 会自动压缩后重试），请求
+        一个字节都不发给上游，并记一次失败，返回 True；放行返回 False。"""
+        gate = _cap.lookup("lanzi", "gateway_guard")
+        if gate is None:
+            return False
+        host = route.host if route is not None else getattr(
+            self.server, "upstream_host", "")
+        port = route.port if route is not None else getattr(
+            self.server, "upstream_port", None)
+        alt = gate.request_gate(body, host, port)
+        if alt is None:
+            return False
+        payload = json.dumps(alt, ensure_ascii=False).encode("utf-8")
+        log.warning("request body %d bytes over gateway guard on %s -- replying "
+                    "prompt-too-long for CLI compaction", len(body), self.path)
+        self._replay_status(400, [("Content-Type", "application/json"),
+                                  ("Content-Length", str(len(payload)))], payload)
+        stats.req_failed("body_too_large", self.path, 0, status=400,
+                         elapsed=time.time() - t0, brief=brief)
+        return True
+
+    def _rewrite_gateway_400(self, resp, conn, attempt, stats, t0, brief):
+        """lanzi 网关的 400「request body so large」→ CLI 认的 prompt-too-long
+        （能力查不到、或目标不是网关 = 原样透传，行为如旧——host 判定在读体之前，
+        非网关上游的 400 一字节都不改道）。只接管小体积的非流式 400：返回 True
+        表示已自行响应（体被读掉、统计已记，调用方直接 return）；False 表示不是
+        这一类（网关其他 400 / 流式 / 超大错误体），resp 未动，调用方照旧透传。"""
+        gate = _cap.lookup("lanzi", "gateway_guard")
+        host = getattr(conn, "host", "")
+        port = getattr(conn, "port", None)
+        if gate is None or resp.status != 400 or not gate.intercepts_host(host, port):
+            return False
+        ct = (resp.getheader("Content-Type") or "").lower()
+        if "text/event-stream" in ct:
+            return False
+        cl = resp.getheader("Content-Length")
+        # 上限 1 MB：错误体不该这么大（实测是小 JSON），只是兜住「网关真的回了
+        # 一大段错误页」的极端——再大的就当异常体透传，不读不判
+        if cl is not None and (not cl.isdigit() or int(cl) > 1048576):
+            return False
+        try:
+            raw = resp.read()
+        except (http.client.HTTPException, ConnectionError, OSError) as e:
+            # 错误体传输中断（上游发 400 体中途断开）：与透传路径的 upstream_broke
+            # 同口径记账。不重试——got_response 已置位且 400 不在重试名单
+            log.warning("gateway 400 body read error on %s %s (attempt %d): %s",
+                        self.command, self.path, attempt, e)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            stats.req_failed("upstream_error", self.path, attempt,
+                             status=resp.status, elapsed=time.time() - t0,
+                             brief=brief)
+            return True
+        try:
+            conn.close()
+        except Exception:
+            pass
+        alt = gate.response_gate(400, _decoded_body(resp, raw), host, port)
+        elapsed = time.time() - t0
+        gone = {"status": 400, "elapsed": elapsed, "brief": brief}
+        if alt is None:
+            # 普通 400（参数错、鉴权错……）：体已读，原样重放——头跳逐跳项
+            # （Content-Length 也在其中，被滤掉；体靠连接关闭界定，与透传路径
+            # 一致）；写成功记成功（口径同透传：400 无用量），写失败记 client_gone
+            hdrs = [(k, v) for k, v in resp.getheaders()
+                    if k.lower() not in HOP_BY_HOP]
+            if self._replay_status(400, hdrs, raw):
+                stats.req_success(None, 0, 0, elapsed, brief=brief)
+            else:
+                stats.req_failed("client_gone", self.path, attempt, **gone)
+            return True
+        payload = json.dumps(alt, ensure_ascii=False).encode("utf-8")
+        if self._replay_status(400, [("Content-Type", "application/json"),
+                                     ("Content-Length", str(len(payload)))], payload):
+            log.warning("gateway 400 so-large on %s %s (attempt %d) -- converted "
+                        "to prompt-too-long for CLI compaction",
+                        self.command, self.path, attempt)
+            stats.req_failed("body_too_large", self.path, attempt, status=400,
+                             elapsed=elapsed, brief=brief)
+        else:
+            stats.req_failed("client_gone", self.path, attempt, **gone)
+        return True
+
     def _stream_response(self, resp, conn, stats, t0, attempt=0,
                          req_model=None, req_brief=None):
         # req_model/req_brief 由 _forward 透传，用于构造请求级 brief
         # （不回查共享的 last_req_brief，避免并发请求张冠李戴）。
         req_brief_t = (self.command, short_path(self.path), req_model, req_brief)
+        # lanzi 网关的 400 so-large → CLI 认的 prompt-too-long（能力查到才生效；
+        # 返回 True 时该响应已发完，这里收尾即可）
+        if self._rewrite_gateway_400(resp, conn, attempt, stats, t0, req_brief_t):
+            self._inflight_done(stats)
+            return
         client_gone = False
         upstream_broke = False  # 上游流式中途断开（非客户端断开）：记失败但不回放
         try:

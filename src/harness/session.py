@@ -22,8 +22,8 @@ from ..eventlog.types import new_turn_id
 from .meta import _meta, _meta_load, _meta_lock, _meta_save
 from .models import available_models
 from .team.archetypes import WORKER_PERSONA, disallowed_tools
-from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _tool_summary,
-                        _trace_append, renew_turn_text, re_title)
+from .transcript import (INTERRUPTED_TEXT, TURN_ERROR_BRIEF, _notice_log_append, _sysnote_of,
+                        _tool_summary, _trace_append, renew_turn_text, re_title)
 from src.core import capability as _capability
 
 
@@ -492,6 +492,11 @@ class HarnessSession:
             argv += ["--model", re.sub(r"\[[^\]]+\]$", "", self.model)]
         env = self._doc_env(dict(os.environ))
         env.setdefault("TERM", "dumb")
+        # 关掉 CLI 对后台 shell 的「闲置+内存吃紧」收割（官方开关，CLI 自述只在
+        # 进程环境里设置才生效）——CLI 判闲置只看主对话，后台命令一跑主对话必然
+        # 安静，内存一紧张长任务就被它杀了（用户拍板「注入」）。超时限那档收割
+        # 不归这个开关管，发生时通知里会如实写原因
+        env["CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP"] = "1"
         # 思考等级 → CLI 的 MAX_THINKING_TOKENS（透传到网关/模型侧的 thinking
         # budget；不支持时被忽略，无害）
         if self.think:
@@ -796,6 +801,26 @@ class HarnessSession:
                                              "at": int(time.time() * 1000)}
             if len(self._cur_tools) > 64:     # 防无界增长（返回永远不来的调用）
                 self._cur_tools.pop(next(iter(self._cur_tools)))
+
+    def _note_task_notification(self, o):
+        """<task-notification> 的 user 行 → 一条 sysnote（与转写重建同一判据 transcript._sysnote_of：
+        去掉首尾空白、完整开闭标签对才认、截 8000 字）。实时只发这一种；其余注入行实时不产。"""
+        if o.get("parent_tool_use_id"):
+            return
+        _om = o.get("message")
+        if o.get("isMeta") or (isinstance(_om, dict) and _om.get("isMeta")):
+            return      # 重建侧 isMeta 的纯文本走 skill-doc 弱化行，不算任务通知
+        c = _om.get("content") if isinstance(_om, dict) else None
+        if isinstance(c, str):
+            text = c
+        elif isinstance(c, list):
+            text = "".join(b.get("text", "") for b in c
+                           if isinstance(b, dict) and b.get("type") == "text")
+        else:
+            return
+        _sn = _sysnote_of(text, "")
+        if _sn and _sn.get("kind") == "task-notification":
+            self.emit({"kind": "sysnote", "text": _sn["text"]})
 
     def _tool_track_result(self, o):
         """工具返回到达 → 这条调用不再算在跑。"""
@@ -1629,6 +1654,24 @@ class HarnessSession:
     _BG_PROBE45 = 2700       # 45min：再探——停滞则建议介入
     _BG_PROBE60 = 3600       # 60min：强催——红牌+探活详情，强烈建议催促
     _BG_IDLE_RELEASE = 120   # hold 中且集合已空且进程闲置 >120s：合成收尾（防唤醒回合缺席）
+    _BG_SHELL_STALE_S = 24 * 3600   # 后台命令表项超时：超过一天没等到结果通知就摘除
+
+    def _bg_shells_sweep(self, now_ms):
+        """后台命令表项的超时兜底。唯一正常出表点是结果通知命中 tid；通知缺
+        tool-use-id（CLI 收割形态带不带无实证）时条目常驻——bg_busy 拿这张表当
+        闲置回收判据之后，泄漏从「胶囊计数不落」放大成「会话永不回收」（对抗审计
+        P2-1）。真跑超过一天的后台命令也不该再挡回收：一律摘除并照被停口径
+        发 bg_shell_done，让胶囊落表。"""
+        for tid, info in list((getattr(self, "_bg_shells", None) or {}).items()):
+            if now_ms - int(info.get("t0") or 0) > self._BG_SHELL_STALE_S * 1000:
+                self._bg_shells.pop(tid, None)
+                self.emit({"kind": "bg_shell_done", "tid": tid,
+                           "desc": info.get("desc") or "",
+                           "cmd": info.get("cmd") or "",
+                           "t0": info.get("t0") or 0,
+                           "dur_ms": max(0, now_ms - int(info.get("t0") or 0)),
+                           "ok": False, "stopped": True,
+                           "brief": "超过一天没等到结果通知，已从面板摘除"})
 
     def _bg_alive_probe(self):
         """对内探活：CLI 进程存活 + 子代理转写落盘活跃度。
@@ -1666,6 +1709,13 @@ class HarnessSession:
         """只读：后台子代理是否在飞（机器人等待判定用）。"""
         return bool(self._bg_tasks)
 
+    def bg_busy(self):
+        """只读：后台子代理或后台命令是否有任何一个还在跑。闲置回收（GC）用它：
+        两类后台任务都不锁 busy（子代理锁的是 hold，后台命令是 fire-and-forget），
+        主对话一安静 busy 就落了——只看 busy 会把「后台还在干活」的会话当闲置杀掉，
+        CLI 进程一死后台任务全陪葬（用户实锤「长后台任务跑不完就被回收杀掉」）。"""
+        return bool(self._bg_tasks) or bool(getattr(self, "_bg_shells", None))
+
     def _bg_monitor_ensure(self):
         # 监视线程**常驻不退**，别改成「自退+下次登记拉起」——_bg_mon_started 是
         # 一次性闩锁，线程自退后 ensure 永远早退，第二个含后台任务的回合起三层
@@ -1689,6 +1739,10 @@ class HarnessSession:
                     # 不依赖用户切会话触发
                     try:
                         self.stale_hold_repair()
+                    except Exception:
+                        pass
+                    try:
+                        self._bg_shells_sweep(int(now * 1000))
                     except Exception:
                         pass
                     for tid, info in list(self._bg_tasks.items()):
@@ -2030,6 +2084,13 @@ class HarnessSession:
                     # Agent Teams：工具返回到达 → 这条调用不再算在跑（面板读数）
                     try:
                         self._tool_track_result(o)
+                    except Exception:
+                        pass
+                    # 后台任务完成的通知（CLI 注入的 <task-notification> user 行）：重建时它是
+                    # sysnote 行（transcript._sysnote_of），实时也补发一条同口径的系统提示——
+                    # 被叫醒那一回合的标题才实时就写得出任务摘要
+                    try:
+                        self._note_task_notification(o)
                     except Exception:
                         pass
                 if typ == "assistant":

@@ -227,9 +227,12 @@ def test_a_team_note_opens_a_team_turn_with_no_user_bubble(synthesize):
 
 
 def test_a_task_notification_opens_a_background_turn(synthesize):
+    """后台任务完成的通知：开 backgroundResult 回合，并跟一条 sysnote——摘要挂到叫醒这一回合的标题上，
+    实时（session 读线程）同口径。"""
     got = synthesize([note(10, "task-notification", "<task-notification>好了</task-notification>"),
                       said(15, "后台任务完成了")])
     assert got == [opened(10, "h1", "backgroundResult"),
+                   env("sysnote", 10, "h1", text="<task-notification>好了</task-notification>"),
                    frame(15, "h1", "assistant", [{"type": "text", "text": "后台任务完成了"}]),
                    closed(15, "h1", worked=5000)]
 
@@ -358,6 +361,7 @@ def test_a_hand_back_that_followed_its_wake_up_belongs_to_the_same_turn(synthesi
     got = synthesize([note(10, "task-notification", "<task-notification>好了</task-notification>"),
                       hb, said(30, "收到")])
     assert got == [opened(10, "h1", "backgroundResult"),
+                   env("sysnote", 10, "h1", text="<task-notification>好了</task-notification>"),
                    frame(14, "h1", "user", [{"type": "text", "text": hb["text"]}]),
                    frame(30, "h1", "assistant", [{"type": "text", "text": "收到"}]),
                    closed(30, "h1", worked=20000)]
@@ -392,10 +396,161 @@ def collect(monkeypatch):
                             if broken else (lambda s: [dict(x) for x in lines]))
         monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
         monkeypatch.setattr(RB, "_handback_rows", lambda s: list(handbacks))
+        monkeypatch.setattr(TX, "_trace_read", lambda sid: [])
         s = types.SimpleNamespace(sid="s1", session_id=None,
                                   log=types.SimpleNamespace(epoch="e1"))
         return RB._history_rows(s, upto, list(head_events))
     return run
+
+
+def _raw(seq, kind, sec, text, **extra):
+    """日志里的 raw 提示行信封（kind 形如 raw）。"""
+    o = {"seq": seq, "ts": at(sec), "epoch": "e1", "sid": "s1", "turn": "", "type": "raw",
+         "text": text}
+    o.update(extra)
+    return o
+
+
+def test_head_raw_rows_are_collected_before_the_cut_with_their_real_seq(collect, tmp_path):
+    """日志开头段的 raw 提示行（⏪ 回滚提示、解析不了的 stdout、stderr 噪音）：合成段收进来，
+    带着真实 seq，按时刻与转写行混排；不带 cut_ms 的一片成了 0。"""
+    cut_env = _raw(3, "raw", 8, "⏪ 已回滚——发送消息即续上回退后的上下文", cut_ms=123456)
+    plain_env = _raw(4, "raw", 12, "某条解析不了的输出")
+    rows = collect(tmp_path, lines=[user(5, "问"), said(6, "答")],
+                   head_events=[cut_env, plain_env], upto=at(10))
+    # 两条 raw 都落在分界之前，雨露均沾地进合成段；plain 那条在上面已断言
+    assert [(r["role"], r["text"]) for r in rows] == [
+        ("user", "问"), ("assistant", "答"), ("raw", "⏪ 已回滚——发送消息即续上回退后的上下文"),
+        ("raw", "某条解析不了的输出")]
+    raw = [r for r in rows if r["role"] == "raw"][0]
+    assert (raw["seq"], raw["at"], raw["cut_ms"]) == (3, at(8), 123456)
+    # 没带 cut_ms 的行是 0
+    rows2 = collect(tmp_path, lines=[user(5, "问")], head_events=[plain_env], upto=None)
+    assert [r for r in rows2 if r["role"] == "raw"][0]["cut_ms"] == 0
+    # 对照：不带分界时两条都收
+    assert [r["text"] for r in collect(tmp_path, lines=[], head_events=[cut_env, plain_env], upto=None)] == [
+        "⏪ 已回滚——发送消息即续上回退后的上下文", "某条解析不了的输出"]
+
+
+def test_the_cut_keeps_head_raw_rows_at_the_same_moment(collect, tmp_path):
+    """head 段 raw 行本来就落在分界之前，不参与 upto 截断：和分界同一毫秒也照留。"""
+    env_at_cut = _raw(3, "raw", 10, "同刻的提示")
+    rows = collect(tmp_path, lines=[user(5, "早"), user(10, "同刻的用户行")],
+                   head_events=[env_at_cut], upto=at(10))
+    assert [r["text"] for r in rows] == ["早", "同刻的提示"]
+
+
+def test_traces_later_than_the_rewind_cut_are_dropped(collect, tmp_path):
+    """回滚截断上界：晚于 cut_ms 的进程痕迹（exit / audit）属于被回滚掉的回合，丢弃；
+    保留段里的痕迹（早于上界）留着；没有上界（cut_ms=0）不丢。"""
+    lines = [user(10, "问"), said(12, "答", "m1"), exited(15, "会话进程已结束")]
+    audit_keep = {"role": "audit", "text": "保留段里的警示", "ts": iso(11)}
+    audit_drop = {"role": "audit", "text": "被回滚回合的警示", "ts": iso(14)}
+    cut_env = _raw(3, "raw", 20, "⏪ 已回滚", cut_ms=at(12))
+    rows = collect(tmp_path, lines=lines + [audit_keep, audit_drop], head_events=[cut_env], upto=None)
+    assert [r["text"] for r in rows if r["role"] in ("exit", "audit")] == ["保留段里的警示"]
+    # 对照：同一条 exit 没有上界时留着
+    rows2 = collect(tmp_path, lines=lines, head_events=[], upto=None)
+    assert [r["role"] for r in rows2] == ["user", "assistant", "exit"]
+    # 对照二：不带 cut_ms 的 raw 行不当上界
+    rows3 = collect(tmp_path, lines=lines, head_events=[_raw(3, "raw", 20, "⏪ 已回滚")], upto=None)
+    assert [r["role"] for r in rows3] == ["user", "assistant", "exit", "raw"]
+
+
+def test_synthesized_raw_rows_keep_their_own_seq(synthesize):
+    """raw 行合成出 raw 事件，带自己的真实 seq（重放段再投递一次不画第二遍）。"""
+    raw_env = env("raw", 8, "", text="⏪ 已回滚——发送消息即续上回退后的上下文") | {"seq": 3}
+    cut_env = _raw(3, "raw", 8, "⏪ 已回滚——发送消息即续上回退后的上下文", cut_ms=at(12))
+    # 夹具不排序：按时刻把 raw 行放前面
+    got = synthesize([{"role": "raw", "text": "⏪ 已回滚——发送消息即续上回退后的上下文",
+                       "at": at(8), "seq": 3, "cut_ms": 0},
+                      dict(user(10, "问")), dict(said(12, "答", "m1"))], head_events=[cut_env])
+    assert got[0] == raw_env | {"epoch": got[0]["epoch"]}, got[0]
+    assert got[1:] == [opened(10, "h1"), echoed(10, "h1", "问"),
+                       frame(12, "h1", "assistant", [{"type": "text", "text": "答"}], model="m1"),
+                       closed(12, "h1", worked=2000)], got
+
+
+def test_trace_timestamps_carry_milliseconds_so_the_cut_boundary_is_exact(tmp_path, monkeypatch):
+    """痕迹写入带毫秒（与转写 timestamp 同款）：同秒内「保留段末条内容之后」写的 exit
+    不会因秒精度被截回上界之前而漏丢。对照：_ms 对带毫秒的 ISO 读得出精确毫秒。"""
+    import src.app_state as st
+    monkeypatch.setattr(st, "STATE_DIR", str(tmp_path))
+    from src.harness import transcript as TX
+    TX._trace_append("s1", "exit", "会话进程已结束")
+    got = TX._trace_read("s1")
+    assert len(got) == 1 and got[0]["kind"] == "exit"
+    ts = got[0]["ts"]
+    assert ts.endswith("Z") and len(ts) == len("2026-01-01T10:00:05.123Z"), ts
+    ms = RB._ms(ts)
+    assert ms and ms % 1000 in range(1000) and abs(ms - int(__import__("time").time() * 1000)) < 60000
+
+
+def test_rewind_cut_ms_drops_late_traces_end_to_end(monkeypatch):
+    """真实收集 + 合成：被截断上界丢掉的 exit 行不进合成；保留回合按完成收口（不标已停止）。
+    对照：没有上界时 exit 行在。"""
+    from src.harness import transcript as TX
+    lines = [user(10, "问"), said(12, "答", "m1"), exited(15, "会话进程已结束")]
+    cut_env = _raw(3, "raw", 8, "⏪ 已回滚", cut_ms=at(12))
+    monkeypatch.setattr(RB, "_handback_rows", lambda s: [])
+    monkeypatch.setattr(TX, "transcript_for", lambda s: [dict(x) for x in lines])
+    monkeypatch.setattr(TX, "_dln_inject", lambda ls: None)
+    monkeypatch.setattr(TX, "_trace_read", lambda sid: [])
+    s = types.SimpleNamespace(sid="s1", session_id=None, _turn_id="", busy=False,
+                              log=SessionEventLog("s1"))
+    out = RB.synthesize_history(s, None, [cut_env])
+    kinds = [e["kind"] for e in out]
+    assert kinds == ["raw", "turn_started", "user_echo", "event", "turn_complete"], kinds
+    comp = [e for e in out if e["kind"] == "turn_complete"]
+    assert comp[0]["data"]["duration_ms"] == 2000, comp
+    out2 = RB.synthesize_history(s, None, [])
+    assert "exit" in [e["kind"] for e in out2], [e["kind"] for e in out2]
+
+
+def test_has_substance_ignores_raw_rows_but_counts_one_with_the_rewind_hint(dummy_feed):
+    """合成历史里有 raw 行（解析不了的 stdout / ⏪ 回滚提示）不算实质产出——投影缓存了它们，
+    之后转写落盘的历史就进不来；转写读不出来只剩 raw 行的会话要按零产出重建。"""
+    feed = dummy_feed([{"kind": "marker", "mkind": "raw"}])
+    assert RB.has_substance(feed, False) is False
+    assert RB.has_substance(feed, True) is True, "覆盖全程的重放：raw 行也算"
+    assert RB.has_substance(dummy_feed([{"kind": "marker", "mkind": "team_reply"}]), False) is False
+    assert RB.has_substance(dummy_feed([{"kind": "event"}]), False) is True
+
+
+@pytest.fixture
+def dummy_feed():
+    def make(rows):
+        import threading
+        return types.SimpleNamespace(snap={"rows": rows})
+    return make
+
+
+def test_rewound_plan_edges():
+    """rewound 换代的几种边界：日志不可信时整份不用；日志为空；连续两次回滚（各自换代）；
+    head 段里没有 raw 但有团队卡（照旧从头重放）。"""
+    # rewound 但日志坏了 → 整份不用，全走转写
+    scan = {"exists": True, "complete": False, "reason": "torn", "rewound": True, "last_seq": 7}
+    events = [logged(5, "raw"), logged(6, "turn_started"), logged(7, "user_echo")]
+    assert plan(_Log(events, scan=scan)) == ([], 0, False)
+    # rewound 且水位落后 → 整份不用
+    behind = _Log(events, last_seq=9, scan=dict(PARTIAL, rewound=True, last_seq=7))
+    assert plan(behind) == ([], 0, False)
+    # 老日志 head_seq==0 的 rewound：没有历史要合成，首个事件就是 turn_started → 整份重放
+    assert plan(_Log(events)) == (events, 0, True)
+    # 连续两次回滚：两次的 ⏪ 行都在 head 段，只有第二个 turn_started 起重放
+    two = [logged(5, "raw"), logged(6, "raw"), logged(7, "turn_started"), logged(8, "user_echo")]
+    assert plan(_Log(two, scan={"exists": True, "complete": True, "rewound": True, "head_seq": 6,
+                               "last_seq": 8})) == (two, 2, False)
+    # 换代后只有 raw、之后有 turn_started 在更后面（中间还有一条 raw，如 stdout 噪音）
+    noisy = [logged(5, "raw"), logged(6, "raw"), logged(7, "turn_started")]
+    assert plan(_Log(noisy, scan={"exists": True, "complete": True, "rewound": True, "head_seq": 5,
+                                 "last_seq": 7})) == (noisy, 2, False)
+
+
+def test_a_rewound_log_is_replayed_from_head_seq_even_when_not_marked_rewound():
+    """不是 rewound 的完整日志照旧整份重放（不回退到「从首个 turn_started 起」）。"""
+    events = [logged(1, "raw"), logged(2, "turn_started"), logged(3, "user_echo")]
+    assert plan(_Log(events)) == (events, 0, True)
 
 
 def test_rows_are_ordered_by_time_and_subagent_process_rows_are_left_out(collect, tmp_path):

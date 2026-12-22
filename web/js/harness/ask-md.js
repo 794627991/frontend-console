@@ -1,9 +1,7 @@
 // harness ask-md.js：AI 消息气泡的 markdown 渲染（mdBubble）、代码块增强、Lightbox、附件 chip。
 // 提问卡不在这里（在 ask/ 目录：model.js 视图模型、card.jsx 组件、host.js 状态与提交）。
-import { shell } from '../core/shell.js';
 import { ICO16 } from '../core/icons.js';
 import { esc } from '../core/util.js';
-import { __newWindow } from '../net/web-panel.js';
 import { DocView } from '../doc/view/index.js';
 import { nodes } from './domrefs.js';
 
@@ -80,29 +78,12 @@ let _codeIO = null;   // 代码块懒高亮的 IntersectionObserver（只本模�
       const html = md.render(_hgNormalizeFences(text || ''));
       const t = document.createElement('div');
       t.innerHTML = html;
-      // 文档路径可点。必须在下面拦截 http
-      // 链接之前做——改写后的 <a> 已经没有 href，不会被那条规则误伤。
-      // **就地改 DOM**（linkifyNode），不往返 innerHTML——往返会丢掉已绑的监听。
+      // 文档路径可点（linkifyNode 就地改 DOM）：http(s) 的 <a> 已去 href，不会被全局拦截误伤。
+      // 其余 <a> 的点击由 init.js 在 document 捕获阶段统一拦（http(s) 开网页 tab、其余吞掉），
+      // 这里不另绑监听——返回值是 innerHTML，绑在临时节点上的监听会随节点丢掉。
       try {
         if (DocView && DocView.linkifyNode) DocView.linkifyNode(t);
       } catch (_) {}
-      // 一律拦截就地导航——http(s) 链接转系统浏览器打开（后端
-      // /api/open_url），其余（相对路径/伪协议）只提示。WebView 一旦离开
-      // 应用页面整个工具就被错误页替换且无返回入口（用户实锤）
-      t.querySelectorAll('a[href]').forEach(a => {
-        const href = a.getAttribute('href') || '';
-        a.addEventListener('click', e => {
-          e.preventDefault();
-          if (/^https?:/i.test(href)) {
-            // 壳形态开网页 tab（init.js 全局拦截同款分支）
-            if (shell.available && __newWindow) { __newWindow(href); return; }
-            fetch('/api/open_url', {method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({url: href})}).catch(() => {});
-          }
-        });
-        a.title = /^https?:/i.test(href) ? '在系统浏览器中打开' : '工具内不支持跳转内部链接';
-      });
       _hgImgReserve(t);   // 已知尺寸的图片立即占位（防重渲后图载入高度突跳=抽搐根源之一）
       return t.innerHTML;
     }

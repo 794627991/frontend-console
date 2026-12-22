@@ -81,6 +81,10 @@ function parse(html) {
   return box;
 }
 const byClass = (box, cls) => [...box.children].find((b) => b.classList.contains(cls.slice(1)));
+/** 节点在不在：找得到是 true（find 找不到返回 undefined——不许拿 !== null 判）。 */
+const hasClass = (box, cls) => byClass(box, cls) !== undefined;
+/** 桩版组件画出来的对象树里按 title 找按钮（死类名退役后按可见的 title 认）。 */
+const btnByTitle = (tree, tt) => findIn(tree, (n) => n.type === 'button' && n.props.title === tt)[0];
 const flatOf = (unit) => unit.items.flatMap((it) => (it.type === 'work' ? it.items : [it]));
 
 // ---- 投影行 ----
@@ -136,14 +140,15 @@ function openAll(w) {
 
 // ---- 组件画出来的按钮与数据位 ----
 
-test('用户气泡与结论的按钮、数据位：组件画了复制 / 重发 / 编辑与复制 / 回滚 / 折叠；data-rtext 是发送原文、data-rwa 是前 60 字', async (t) => {
+test('用户气泡与结论的按钮、数据位：组件画了复制 / 重发 / 编辑与复制 / 回滚 / 折叠；data-rtext 是发送原文，回滚按钮带被点回复的时刻', async (t) => {
   watchErrors(t);
-  const w = world(withAtts());
+  // 后面还有一个回合：回滚按钮只给还有下文的回复
+  const w = world(withAtts().concat([DONE('t2'), SAY('t2', 3, '后续')]));
   const box = parse(turnHtml(w));
   const user = box.querySelector('.fl-user');
   const acts = user.querySelector(':scope > .fl-acts');
-  assert.deepEqual([byClass(acts, '.h-ucopy') !== null, byClass(acts, '.h-resend') !== null, byClass(acts, '.h-edit') !== null],
-    [true, true, true], '用户气泡的三颗按钮');
+  assert.deepEqual(['复制', '重新发送', '编辑后重发'].map((tt) => acts.querySelector('button[title="' + tt + '"]') !== null),
+    [true, true, true], '用户气泡的三颗按钮（按 title 认）');
   assert.equal(user.getAttribute('data-rtext'), '看看这张图\n第二行 **粗体**', '气泡带着发送原文（不是渲染后的样子）');
   const chips = [...user.querySelector(':scope > .fl-atts').children];
   // 图片片是缩略图卡片：版面里没有文件名文字（文件名只在 title 上），文件片仍是「图标 文件名」的 pill
@@ -157,32 +162,44 @@ test('用户气泡与结论的按钮、数据位：组件画了复制 / 重发 /
   const [middle, last] = box2.querySelectorAll('.fl-text');
   assert.equal(middle.querySelector(':scope > .fl-acts'), null, '中间说明没有操作栏');
   const acts2 = last.querySelector(':scope > .fl-acts');
-  assert.deepEqual([byClass(acts2, '.h-acopy') !== null, acts2.querySelector('[data-hg-rewind]') !== null,
+  assert.deepEqual([hasClass(acts2, '.h-acopy'), acts2.querySelector('[data-hg-rewind]') !== null,
     acts2.querySelector('[data-fl-collapse]') !== null], [true, true, true], '结论上有复制、回滚、折叠过程');
-  assert.equal(last.getAttribute('data-rwa'), '最终结论。', '回滚锚点是结论的开头');
+  assert.equal(last.hasAttribute('data-rwa'), false, '锚点不再挂在 DOM 上（点按钮时直接交进 msgRewind）');
+
   // 只发了图片的消息：不画空气泡，操作栏照旧可用
   const imgOnly = parse(turnHtml(world([DONE('t1'), R('t1', 'user_input', T0 + 10, { text: '', images: ['D:/docs/a.png'] })])));
   const u2 = imgOnly.querySelector('.fl-user');
   assert.deepEqual([u2.classList.contains('no-bubble'), u2.querySelector('.fl-bubble') === null, u2.textContent.trim(),
-    byClass(u2.querySelector(':scope > .fl-acts'), '.h-ucopy') !== null, u2.getAttribute('data-rtext')],
-    [true, true, '', true, ''], '没有文字：不画气泡，三颗按钮仍在');
-  // 锚点是结论的前 60 字
-  const u = w.units()[0];
-  const lastItem = u.items[u.items.length - 1];
-  const longRows = withAtts().map((row) => (row.kind === 'assistant_text' && row.text === '最终结论。'
+    ['复制', '重新发送', '编辑后重发'].map((tt) => u2.querySelector('button[title="' + tt + '"]') !== null),
+    u2.getAttribute('data-rtext')],
+    [true, true, '', [true, true, true], ''], '没有文字：不画气泡，三颗按钮仍在（按 title 认）');
+  // 自检：按类名认的那套已退役（h-ucopy 删了），拿类名判会全假——所以这里按 title 找
+  assert.equal(hasClass(u2.querySelector(':scope > .fl-acts'), '.h-ucopy'), false, '旧类名不在了（死类名已退役）');
+  // 锚点是结论的前 60 字（用桩版组件点按钮：SSR 出来的节点没有事件处理器）
+  const longRows = withAtts().concat([DONE('t2'), SAY('t2', 3, '后续')]).map((row) => (row.kind === 'assistant_text' && row.text === '最终结论。'
     ? Object.assign({}, row, { text: '长'.repeat(80) + '。' }) : row));
   const lw = world(longRows);
-  lw.vm.mem.hist.set(lw.units()[0].key, true);
-  const long = parse(turnHtml(lw)).querySelectorAll('.fl-text')[1];
-  assert.equal(long.getAttribute('data-rwa'), '长'.repeat(60), '锚点截到 60 字');
+  const lu = lw.units()[0];
+  const lmod = await itemsStub();
+  const lc = compCtx();
+  lc.ctx.model.get = () => ({ units: [lu, { key: 't2', loose: false }] });
+  const lt = lmod.TextRow({ item: lu.final, unit: lu, isLast: true });
+  const lbtn = findIn(lt, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0];
+  assert.ok(lbtn, '结论带回滚按钮');
+  lbtn.props.onClick({ currentTarget: { tag: 'rw' } });
+  assert.deepEqual(lc.log.at(-1), ['msgRewind', { tag: 'rw' }, '长'.repeat(60), T0 + 2002], '回滚交前 60 字与被点回复的时刻');
   // 对照（变异）：气泡不带发送原文
   const bad = await mutantOf('harness/flow/items.js', '"data-rtext": text,', '"data-rtext": "",');
-  const bare = parse(draw(w.ctx, bad.UserBubble, { row: u.user }));
+  const bare = parse(draw(w.ctx, bad.UserBubble, { row: w.units()[0].user }));
   assert.equal(bare.querySelector('.fl-user').getAttribute('data-rtext'), '', '变异体：原文还在，这个查法报不出');
-  // 对照（变异）：结论行不写锚点
-  const noRwa = await mutantOf('harness/flow/items.js', '"data-rwa": rewind ? rwa : void 0,', '"data-rwa": void 0,');
-  const nr = parse(draw(w.ctx, noRwa.TextRow, { item: lastItem, unit: u, isLast: true })).querySelector('.fl-text');
-  assert.equal(nr.hasAttribute('data-rwa'), false, '变异体：回滚按钮还在，但宿主读不到锚点');
+  // 对照（变异）：回滚按钮不交时刻
+  const noTs = await itemsStub(['onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa, (row.at || 0) + (Number(row.durMs) || 0)),',
+    'onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa),']);
+  const nc = compCtx();
+  nc.ctx.model.get = () => ({ units: [lu, { key: 't2', loose: false }] });
+  const nt = noTs.TextRow({ item: lu.final, unit: lu, isLast: true });
+  findIn(nt, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0].props.onClick({ currentTarget: { tag: 'rw' } });
+  assert.deepEqual(nc.log.at(-1), ['msgRewind', { tag: 'rw' }, '长'.repeat(60)], '变异体：没把时刻交出去');
 });
 
 // ---- 宿主入口真跑（flowAct） ----
@@ -257,10 +274,18 @@ test('回滚：忙 / 无会话 / 无锚点各自拦下并提示；成功发 POST
   assert.deepEqual(r.fetchCalls, [['/api/harness/rewind', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ sid: 's1', anchor: '最终结论。' }) }]]);
   assert.deepEqual([r.log.banners.at(-1), r.log.realigned, btn.disabled], ['已回滚', 1, false]);
-  // 失败：如实提示；不重对齐；后端说不行这一支早退（按钮不复位，与旧委托同口径的存量行为）
+  // 带被点回复的时刻：一起发给后端（同前缀的重复回复就近匹配）
+  await r.api.msgRewind(btn, '最终结论。', 1790000002000);
+  assert.equal(r.fetchCalls.at(-1)[1].body, JSON.stringify({ sid: 's1', anchor: '最终结论。', anchor_ts: 1790000002000 }));
+  // 失败：如实提示；不重对齐；按钮复位（失败之后还能再点）
   r.reply = { ok: false, err: '记录对不上' };
+  const before = r.log.realigned;
   await r.api.msgRewind(btn, '锚点');
-  assert.deepEqual([r.log.banners.at(-1), r.log.realigned, btn.disabled], ['回滚失败：记录对不上', 1, true]);
+  assert.deepEqual([r.log.banners.at(-1), r.log.realigned, btn.disabled], ['回滚失败：记录对不上', before, false], '失败也复位按钮、不重对齐');
+  // 失败后能再点一次：把 reply 改回成功，再调一次拿成功结果
+  r.reply = { ok: true, msg: '已回滚' };
+  await r.api.msgRewind(btn, '锚点');
+  assert.deepEqual([r.log.banners.at(-1), btn.disabled], ['已回滚', false]);
   // 网络异常：如实提示，按钮复位
   r.reply = () => { throw new Error('断网了'); };
   await r.api.msgRewind(btn, '锚点');
@@ -414,11 +439,11 @@ test('组件事件真跑（UserBubble）：复制 / 重发 / 编辑 / 右键 / �
   const row = { rowId: 7, text: '看看这张图\n第二行 **粗体**', images: ['D:/docs/a.png'], files: ['D:/docs/b.pdf'] };
   const tree = mod.UserBubble({ row });
   const fakeBtn = { tag: 'ucopy' };
-  btnIn(tree, 'h-ucopy').props.onClick({ currentTarget: fakeBtn });
+  btnByTitle(tree, '复制').props.onClick({ currentTarget: fakeBtn });
   assert.deepEqual(log.at(-1), ['msgCopy', fakeBtn, row.text], '复制：按钮本身与发送原文');
-  btnIn(tree, 'h-resend').props.onClick();
+  btnByTitle(tree, '重新发送').props.onClick();
   assert.deepEqual(log.at(-1), ['msgResend', row], '重发：整行');
-  btnIn(tree, 'h-edit').props.onClick();
+  btnByTitle(tree, '编辑后重发').props.onClick();
   assert.deepEqual(log.at(-1), ['msgEdit', row]);
   tree.props.onContextMenu('EV1');
   assert.deepEqual(log.at(-1), ['quoteMenu', 'EV1'], '右键：事件原样交上去（宿主自己判命中的是哪一行）');
@@ -432,15 +457,15 @@ test('组件事件真跑（UserBubble）：复制 / 重发 / 编辑 / 右键 / �
   // 子代理窗格（sub 非空）：用户消息是派给它的任务行，操作栏整块（复制 / 重发 / 编辑）都不画
   compCtx({ sub: { agent: 'a1' } });
   const st = (await itemsStub()).UserBubble({ row });
-  assert.deepEqual(['h-ucopy', 'h-resend', 'h-edit'].map((c) => btnIn(st, c)), [undefined, undefined, undefined],
+  assert.deepEqual(['复制', '重新发送', '编辑后重发'].map((tt) => btnByTitle(st, tt)), [undefined, undefined, undefined],
     '子窗格里不画用户消息的操作栏');
   // 对照（变异）：复制按钮不交 hooks / 用户气泡右键不交 hooks——同一动作必须报
   const dead = await itemsStub(['onClick: (e) => call(hooks, "msgCopy", e.currentTarget, text)', 'onClick: (e) => {}']);
   const d = compCtx();
-  btnIn(dead.UserBubble({ row }), 'h-ucopy').props.onClick({ currentTarget: fakeBtn });
+  btnByTitle(dead.UserBubble({ row }), '复制').props.onClick({ currentTarget: fakeBtn });
   assert.deepEqual(d.log, [], '变异体：点了复制没交上去');
-  const noCtx = await itemsStub(['      "data-ratts": atts ? JSON.stringify({ images: imgs, files }) : void 0,\n      onContextMenu: (e) => call(hooks, "quoteMenu", e),',
-    '      "data-ratts": atts ? JSON.stringify({ images: imgs, files }) : void 0,']);
+  const noCtx = await itemsStub(['      "data-rtext": text,\n      onContextMenu: (e) => call(hooks, "quoteMenu", e),',
+    '      "data-rtext": text,']);
   assert.equal(noCtx.UserBubble({ row }).props.onContextMenu, undefined, '变异体：用户气泡右键不再交引用菜单');
 });
 
@@ -449,9 +474,11 @@ test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲
   const { log } = compCtx();
   const row = { rowId: 8, text: '最终结论。', model: 'm[1M]', at: 1790000000000 };
   const item = { row, streaming: false };
+  // 后面还有一个回合（model.get().units 给）：回滚按钮只在还有下文的回复上出现
   const unit = { running: false, key: 'u1', items: [], histCount: 0 };
+  globalThis.__fl_ctx.model.get = () => ({ units: [unit, { key: 'u2', loose: false }] });
   const tree = mod.TextRow({ item, unit, isLast: true });
-  assert.equal(tree.props['data-rwa'], '最终结论。');
+  assert.equal(tree.props['data-rwa'], undefined, '锚点不挂在 DOM 上');
   const copy = btnIn(tree, 'h-acopy');
   const mdObj = { textContent: '渲染后的纯文本' };
   const fakeBtn = { tag: 'acopy' };
@@ -460,7 +487,7 @@ test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲
   const rw = findIn(tree, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0];
   const fakeRw = { tag: 'rw' };
   rw.props.onClick({ currentTarget: fakeRw });
-  assert.deepEqual(log.at(-1), ['msgRewind', fakeRw, '最终结论。'], '回滚交按钮与锚点（结论前 60 字）');
+  assert.deepEqual(log.at(-1), ['msgRewind', fakeRw, '最终结论。', 1790000000000], '回滚交按钮、锚点（前 60 字）与时刻');
   tree.props.onContextMenu('EV2');
   assert.deepEqual(log.at(-1), ['quoteMenu', 'EV2']);
   // 正文的根接住文档路径链接：TextRow 里那一个 Markdown 节点 → 它的 onClick → mdClick → openDocLink
@@ -478,6 +505,7 @@ test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲
   assert.deepEqual(log.at(-1), ['teamGo', 'm-1'], '团队卡：把成员的会话号交上去');
   // 子窗格（sub 非空）：结论不画回滚、根上不带锚点
   compCtx({ sub: { agent: 'a1' } });
+  globalThis.__fl_ctx.model.get = () => ({ units: [unit, { key: 'u2', loose: false }] });
   const st = (await itemsStub()).TextRow({ item, unit, isLast: true });
   assert.equal(findIn(st, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0], undefined, '子窗格的结论不画回滚');
   assert.equal(st.props['data-rwa'], undefined);
@@ -488,12 +516,13 @@ test('组件事件真跑（TextRow / Markdown / TeamCard）：结论复制交渲
   const fb1 = { closest: (s) => (s === '.fl-text' ? { querySelector: () => mdObj } : null) };
   btnIn(t1, 'h-acopy').props.onClick({ currentTarget: fb1 });
   assert.deepEqual(r1.log.at(-1), ['msgCopy', fb1, '最终结论。'], '变异体：没取渲染后的纯文本，退回行原文');
-  const noAnchor = await itemsStub(['onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa),',
-    'onClick: (e) => call(hooks, "msgRewind", e.currentTarget, void 0),']);
+  const noAnchor = await itemsStub(['onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa, (row.at || 0) + (Number(row.durMs) || 0)),',
+    'onClick: (e) => call(hooks, "msgRewind", e.currentTarget, void 0, (row.at || 0) + (Number(row.durMs) || 0)),']);
   const r2 = compCtx();
+  globalThis.__fl_ctx.model.get = () => ({ units: [unit, { key: 'u2', loose: false }] });
   const t2 = noAnchor.TextRow({ item, unit, isLast: true });
   findIn(t2, (n) => n.type === 'button' && n.props['data-hg-rewind'] !== undefined)[0].props.onClick({ currentTarget: fb1 });
-  assert.deepEqual(r2.log.at(-1), ['msgRewind', fb1, undefined], '变异体：锚点丢了（宿主会提示「没有回滚锚点」）');
+  assert.deepEqual(r2.log.at(-1), ['msgRewind', fb1, undefined, 1790000000000], '变异体：锚点丢了（宿主会提示「没有回滚锚点」）');
   const deadTc = await itemsStub(['onClick: () => call(hooks, "teamGo", v.msid),', 'onClick: () => {},']);
   const r3 = compCtx();
   const h3 = deadTc.CardRow({ row: tcRow });
@@ -510,7 +539,7 @@ test('组件事件真跑（call 兜错）：钩子抛错时组件事件不上抛
   console.error = (...a) => errs.push(a);
   try {
     const mod = await itemsStub();
-    const btn = btnIn(mod.UserBubble({ row }), 'h-ucopy');
+    const btn = btnByTitle(mod.UserBubble({ row }), '复制');
     assert.doesNotThrow(() => btn.props.onClick({ currentTarget: { tag: 'b' } }), '钩子抛错：组件事件处理器不上抛');
     assert.equal(errs.length, 1, '兜住的错报到 console.error');
     assert.equal(errs[0][0], '[flow] 钩子出错', '带上下文标签');
@@ -522,7 +551,7 @@ test('组件事件真跑（call 兜错）：钩子抛错时组件事件不上抛
     const noCatch = await itemsStub(['  try {\n    fn(...args);\n  } catch (e) {\n    console.error("[flow] 钩子出错", e);\n  }', '  fn(...args);']);
     compCtx();
     globalThis.__fl_ctx.hooks.msgCopy = () => { throw new Error('钩子炸了'); };
-    const btn2 = btnIn(noCatch.UserBubble({ row }), 'h-ucopy');
+    const btn2 = btnByTitle(noCatch.UserBubble({ row }), '复制');
     assert.throws(() => btn2.props.onClick({ currentTarget: { tag: 'b' } }), /钩子炸了/, '变异体：异常从组件事件处理器里冒出去');
   } finally { console.error = origErr; }
   assert.equal(log.length, 0);
@@ -589,9 +618,9 @@ test('接线：组件调的 hooks 名与宿主 flowAct 的方法一一对上；�
   assert.ok(!badDefs.has('msgResend'), '自检：改名之后宿主定义里查不到旧名，对账查得出');
 });
 
-test('旧类名只留在有意沿用的那几颗按钮上：整列里能被认出来的借用节点恰好六个', async (t) => {
+test('旧类名只留在有意沿用的那几颗按钮上：整列里能被认出来的借用节点恰好三个', async (t) => {
   watchErrors(t);
-  const BORROWED = ['.h-ucopy', '.h-resend', '.h-edit', '.h-acopy', '[data-hg-rewind]', '[data-img]'];
+  const BORROWED = ['.h-acopy', '[data-hg-rewind]', '[data-img]'];
   const w = world(rich());
   openAll(w);
   const box = parse(w.units().map((u) => turnHtml(w, (x) => x === u)).join(''));
@@ -605,10 +634,9 @@ test('旧类名只留在有意沿用的那几颗按钮上：整列里能被认�
   };
   walk(box);
   assert.deepEqual([...new Set(found.map((h) => h.sel))].sort(), BORROWED.slice().sort(),
-    '每一类节点都在的这一列里：借用的类名恰好是这六个');
+    '每一类节点都在的这一列里：借用的类名恰好是这三个');
   assert.deepEqual([...new Set(found.map((h) => h.sel + ' @ ' + h.node.className.split(' ')[0]))].sort(),
-    ['.h-acopy @ h-acopy', '.h-edit @ h-edit', '.h-resend @ h-resend', '.h-ucopy @ h-ucopy', '[data-hg-rewind] @ ',
-      '[data-img] @ hg-att-mini'].sort(), '对照没跑偏：六个都真的找到了节点');
+    ['.h-acopy @ h-acopy', '[data-hg-rewind] @ ', '[data-img] @ hg-att-mini'].sort(), '对照没跑偏：三个都真的找到了节点');
   // 对照：会话流借用了一个旧类名——工具行的头上顶着 h-acopy，查法必须认出来
   const bad = await mutantOf('harness/flow/work.js', 'className: "fl-trow", "data-fl-tool": item.key,', 'className: "fl-trow h-acopy", "data-fl-tool": item.key,');
   const u = w.units()[0];

@@ -71,6 +71,18 @@ def _get_or_create(sid):
             pass
         return s
 
+def _idle_reap_sessions(objs, now):
+    """活进程闲置超阈 kill（元数据/缓冲保留）。后台任务（子代理 / 后台命令）在飞的
+    不回收：进程一死它们全陪葬。busy 只反映主对话，后台命令是 fire-and-forget 不锁
+    busy——光看 busy 会把「后台还在干活」的会话当闲置杀掉（用户实锤「长后台任务
+    跑不完就被回收杀掉」）。表泄漏的兜底：进程死亡路径 bg_in_flight_clear 会清表，
+    到不了「进程死了还判在飞」。抽出来是为能直接测（_gc_loop 是死循环）。"""
+    for s in objs:
+        if s.alive and not s.busy and not s.bg_busy() \
+                and (now - s.last_active) > _IDLE_KILL_S * 1000:
+            s.kill_proc()
+
+
 def _gc_loop():
     """闲置回收：活进程闲置超阈 kill（元数据/缓冲保留）。60s 一轮，daemon。
     内存批（用户定调「可点开 ≠ 永久驻留」）：闲置会话的三份重缓冲在此
@@ -92,9 +104,7 @@ def _gc_loop():
             now = int(time.time() * 1000)
             with _sessions_lock:
                 objs = list(_sessions.values())
-            for s in objs:
-                if s.alive and not s.busy and (now - s.last_active) > _IDLE_KILL_S * 1000:
-                    s.kill_proc()
+            _idle_reap_sessions(objs, now)
             # ① v4 feed 闲置回收（订阅者在场/活跃 feed 恒受保护）
             try:
                 from . import v4hub

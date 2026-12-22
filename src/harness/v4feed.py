@@ -187,6 +187,10 @@ def usage_input_side(u):
     return v if v > 0 else 0
 
 
+_MIN_GEN_MS = 200        # 生成窗口下限：比这短评不出速率（zcode 同款判定）
+_MAX_GEN_MS = 3600000    # 生成窗口上限（1 小时）：超了按不可评分处理
+
+
 def _settle_result_usage(red, data, ms):
     """result 帧的账务结算：TPS 累计、缓存命中率、估值清零。
 
@@ -208,8 +212,22 @@ def _settle_result_usage(red, data, ms):
     if ot > 0:
         red._tps["toks"] = ot
         red._tps["all"] += ot
-        if ms:
-            red._tps["last"] = round(ot * 1000.0 / ms, 1)
+        # 速率分母用「纯生成窗口」（参考 zcode：分子 output_tokens 含思考，分母按段累加、
+        # 段间工具等待不计入）。结果帧的 duration_ms 是整轮墙钟，含 Bash 等工具执行与请求间
+        # 等待，拿它当分母会把速率严重低估（实测同一回合 20 / 112 tok/s）。流式帧记下的
+        # thinking / text 块区间由 _assistant_deltas 累进 _turn_gen_ms；没有流式时间（旧日志、
+        # 无定稿帧）才退回结果帧时长，并按 zcode 的 [200ms, 1h) 窗口拒掉不可评分的段
+        gen = getattr(red, "_turn_gen_ms", 0) or 0
+        if not (_MIN_GEN_MS <= gen < _MAX_GEN_MS):
+            gen = ms if (isinstance(ms, (int, float)) and _MIN_GEN_MS <= ms < _MAX_GEN_MS) else 0
+        red._turn_gen_ms = 0      # 这一回合的生成窗口已结算：同一回合再有结果帧也不重算
+        if gen:
+            red._tps["last"] = round(ot * 1000.0 / gen, 1)
+            # 会话均速：全会话加权（Σ可评分输出 ÷ Σ生成窗口），不被碎片小段拉偏；
+            # 不可评分的输出（没有窗口的）既不进分子也不进分母
+            red._rated_out = getattr(red, "_rated_out", 0) + ot
+            red._all_gen_ms = getattr(red, "_all_gen_ms", 0) + gen
+            red._tps["avg"] = round(red._rated_out * 1000.0 / red._all_gen_ms, 1)
     # 缓存命中率累计（只在 result 帧记——assistant 中间帧的 usage 是过程值，
     # 重复入账会虚高）。回合的累计口径在这里恰好是对的：整回合读了多少缓存、
     # 总共进了多少输入——这是 result 帧的累加值唯一正确的用法
@@ -218,6 +236,13 @@ def _settle_result_usage(red, data, ms):
         red._cache_r += int(u.get("cache_read_input_tokens") or 0)
         red._cache_n += fin
         red._tps["hit"] = round(red._cache_r * 100.0 / red._cache_n, 1)
+    # 首字延迟（最近回合）：结果帧自带 ttft_stream_ms（流式首个内容帧），缺了退回 ttft_ms；
+    # 两个都没有就不动（不按 0 显示）
+    _tt = data.get("ttft_stream_ms")
+    if not isinstance(_tt, (int, float)) or _tt < 0:
+        _tt = data.get("ttft_ms")
+    if isinstance(_tt, (int, float)) and _tt >= 0:
+        red._tps["ttft"] = int(_tt)
     # 估值清零（hold 早退路径同样要清）
     red._live_chars = 0
     red._tps["liveToks"] = 0
@@ -490,12 +515,16 @@ class V4Feed(object):
         self._pending_agents = {}      # Task tool_use id -> (sub行, tool行)
         self._exit_marker_row = None   # 最近 exit marker 行（interrupted 合并锚）
         self._turn_rows = {}           # turnId -> turn_header rowId
-        # TPS 账（上下文圆环悬浮展示）。口径：主窗 TPS=本回合
-        # output_tokens/duration_ms（只算产出——total 含输入会虚高到无意义）；
+        # TPS 账（上下文圆环悬浮展示）。口径：last=本回合 output_tokens/[纯生成窗口]（只算产出——
+        # total 含输入会虚高到无意义；纯生成窗口=流式块区间累加，工具等待不计入，无流式时间才
+        # 退回 result 的 duration_ms）；avg=全会话加权均速（Σ输出 ÷ Σ生成窗口）；
         # 子代理 token 不进主窗 TPS（独立进程独立上下文，并行路数不固定，
         # 合并=系统总吞吐而非会话速度），只累计展示
-        self._tps = {"last": 0, "toks": 0, "all": 0, "sub": 0,
-                     "ctxLive": 0, "liveToks": 0, "hit": 0}
+        self._tps = {"last": 0, "avg": 0, "toks": 0, "all": 0, "sub": 0,
+                     "ctxLive": 0, "liveToks": 0, "hit": 0, "ttft": 0}
+        self._turn_gen_ms = 0        # 本回合生成中：各 thinking/text 块的流式区间之和（毫秒）
+        self._all_gen_ms = 0         # 会话累计已评分生成窗口（avg 的分母）
+        self._rated_out = 0          # 会话累计已评分输出（avg 的分子）
         self._live_chars = 0         # 本回合实时字符账（估 liveToks）
         # 缓存命中账（容量卡「缓存命中率」行）——result 帧三输入分量
         # 的会话累计：cache_read / 全部输入。累计口径=「本会话平均」，摊平
@@ -601,6 +630,7 @@ class V4Feed(object):
             ds.append(d)
             self._turn_rows[turn] = rid
         self._live_chars = 0       # 新回合实时字符账归零
+        self._turn_gen_ms = 0      # 新回合的纯生成窗口从零起算
         # 只清字符账不清估值：上回合被中断/报错（没有 result 帧）时
         # liveToks 留着旧值，新回合若输出不足 32 档不刷新，整回合
         # 旁注都显示上回合的「生成中 +X」。
@@ -646,6 +676,7 @@ class V4Feed(object):
         # 报错的回合没有 result 帧，估值账必须在这里清，否则下一
         # 回合旁注串上一回合的「生成中 +X」。
         self._live_chars = 0
+        self._turn_gen_ms = 0
         self._tps["liveToks"] = 0
         rid = self._turn_rows.get(turn)
         if rid:
@@ -860,6 +891,7 @@ class V4Feed(object):
         # 中断的回合没有 result 帧，估值账在这里清，
         # 否则下一回合旁注显示上一回合的「生成中 +X」。
         self._live_chars = 0
+        self._turn_gen_ms = 0
         self._tps["liveToks"] = 0
         # 清零必须随 state 帧下发（见 turn_started 同条注释）
         ds.append(P.d_state({"tps": dict(self._tps)}))
@@ -869,9 +901,9 @@ class V4Feed(object):
         """系统提示 → marker 行。"""
         ds = []
         # 系统提示不占位（用户拍板）：skind 标出有摘要信息量的两种。团队通知（成员的完成 / 汇报，
-        # [团队] 开头）前端画一行摘要；任务通知不画成行，由前端挂到它叫醒的那个回合的标题上——
-        # 后台任务完成是 CLI 自己起的回合，后端现在不发这一种系统提示事件，挂标题的那一头目前没有输入。
-        # 其余纯注入提示行前端不画
+        # [团队] 开头）前端画一行摘要；任务通知（后台任务完成、CLI 注入的 <task-notification> user 行）
+        # 由前端挂到它叫醒的那个回合的标题上——实时（session 读线程 _note_task_notification）与
+        # 重建（v4rebuild 合成）都发这一条。其余纯注入提示行前端不画
         text = str(data.get("text") or data.get("msg") or "")
         _sk = ""
         if text.lstrip().startswith(TEAM_NOTE_PREFIX):
@@ -1200,6 +1232,16 @@ class V4Feed(object):
         起止毫秒，随这条帧落在日志里（HarnessSession._emit_cli）。"""
         ds = []
         timing = timing if isinstance(timing, dict) else {}
+        # 纯生成窗口：这一条消息里逐字流出过的 thinking / text 块区间（工具块不记 timing，
+        # 块与块之间的工具执行也不在其内）——result 结算时当速率分母
+        for _sp in timing.values():
+            if isinstance(_sp, (list, tuple)) and len(_sp) == 2:
+                try:
+                    _a, _b = int(_sp[0]), int(_sp[1])
+                except (TypeError, ValueError):
+                    continue
+                if _b > _a:
+                    self._turn_gen_ms = getattr(self, "_turn_gen_ms", 0) + (_b - _a)
         model = m.get("model") or ""
         hd, _hr = self._ensure_header(turn, ts, seq, model)
         if hd:

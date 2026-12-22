@@ -255,6 +255,48 @@ test('输入框衬底：文件路径与会被送达的 @ 记号各衬一种底�
   assert.match(readWeb('harness/composer/overlay.jsx'), /on\.overlayEl\(el\);\s*return \(\) => on\.overlayEl\(null\);/);
 });
 
+test('子代理模型模态：定义文件里表外模型名的子代理列出来，「改成跟随当前模型」按钮交回 __fix', () => {
+  const view = MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'], chosen: '', default_model: 'k0',
+    invalid_defs: [{ type: 'old-agent', model: 'sonnet-3.5' }, { type: 'broken', model: 'glm-2-old' }] }, '', '智谱', ['智谱']);
+  assert.deepEqual(view.invalidDefs.map((d) => [d.type, d.label]), [['old-agent', 'sonnet-3.5（不可用）'], ['broken', 'glm-2-old（不可用）']]);
+  const html = render(createElement(SubagentCfg, { view, onClose() {} }));
+  assert.ok(html.includes('data-hg-sa-invalid="true"'), '表外名单那一块画出来了');
+  assert.ok(html.includes('<b>old-agent</b><span class="hg-sa-inv-model">sonnet-3.5（不可用）</span>'), '名字照显示，模型带「不可用」');
+  assert.ok(html.includes('data-hg-sa-fix="old-agent"') && html.includes('>改成跟随当前模型</button>'), '每行一颗改成跟随当前模型的按钮');
+  assert.ok(html.includes('写前备份'), '说明写清改了定义文件');
+  // 空名单不给那一块
+  const none = render(createElement(SubagentCfg, { view: MODEL.subagentView({ is_default: true, name: '智谱', models: ['k1'] }, '', '智谱', ['智谱']), onClose() {} }));
+  assert.equal(none.includes('data-hg-sa-invalid'), false, '没有表外子代理时例外不画');
+  // 按钮点了把 { __fix: 类型 } 交回（不是保存也不是换方案）
+  const calls = [];
+  const fake = (type, props, key) => ({ type, props: props || {}, key });
+  const ctx = { jsx: fake, jsxs: fake, useState: (v) => [v, () => {}], ICO16: { robot: '' } };
+  // 组件是 JSX 源（.jsx 编出来、.js 是转译产物）：把转译产物去掉导入与导出放进 vm 真跑
+  const prod = readWeb('harness/pop/subagent.js').replace(/^import .*$/gm, '')
+    .replace(/export \{[\s\S]*?\};?\s*$/, '');
+  vm.runInNewContext(prod + '\nthis.C = SubagentCfg;' + '\n// ' + Math.random(), ctx);
+  const tree = ctx.C({ view, onClose: (v) => calls.push(v) });
+  const findBtn = (n, out = []) => {
+    if (Array.isArray(n)) { for (const c of n) findBtn(c, out); return out; }
+    if (!n || typeof n !== 'object') return out;
+    if (n.type === 'button' && n.props && n.props['data-hg-sa-fix']) out.push(n);
+    for (const c of [].concat(n.props && n.props.children || [])) findBtn(c, out);
+    return out;
+  };
+  const btns = findBtn(tree);
+  assert.deepEqual(btns.map((b) => b.props['data-hg-sa-fix']), ['old-agent', 'broken']);
+  btns[1].props.onClick();
+  assert.equal(JSON.stringify(calls), JSON.stringify([{ __fix: 'broken' }]), '点按钮交回 { __fix: 那个子代理的类型 }');
+  // 接线：managers.js 的 openSubagentCfg 把 __fix 交给 _agentModelFix；后者 POST /agent_model_fix、成功后重拉名单并重开面板
+  const MGR = readWeb('harness/managers.js');
+  assert.match(MGR, /if \(saved && typeof saved\.__fix === 'string'\) return _agentModelFix\(saved\.__fix, vendor\);/);
+  const fix = cutFn(MGR, 'async function _agentModelFix(type, vendor) {', '  ');
+  assert.ok(fix.includes("fetch('/api/harness/agent_model_fix'"), 'POST 新接口');
+  assert.match(fix, /_hgAgentModelsFetch\(true\)/, '改完强制重拉 /agent_models（去掉「不可用」标记）');
+  assert.match(fix, /return openSubagentCfg\(vendor\);/, '改完重开面板刷新名单');
+  assert.match(MGR, /import \{ _hgAgentModelsFetch \} from '\.\/panel\.js';/, '面板重拉的入口从 panel 引进来');
+});
+
 test('子代理模型模态与编队编辑器：画出来的是表单，按钮交回结果', () => {
   const view = MODEL.subagentView({ is_default: false, name: 'Kimi', models: ['k1'], chosen: 'k1', fallback: 'fb', default_model: 'k0' },
     '', '智谱', ['智谱', 'Kimi']);
@@ -1034,4 +1076,59 @@ test('容量卡的悬浮链（fx.js 的 _hgCtxCardBind）：进 180 毫秒开、
     assert.equal(b.calls[at][2], undefined, what + '：变异体');
     assert.equal(b.calls[1 - at][2], 'SIG:c1', what + '：另一处没动（判据分得清两处）');
   }
+});
+
+test('容量卡的关闭（fx.js 的 _hgCtxCardClose）：mountInto 返回的是卸载函数——调掉它、摘掉节点；卸载抛错也不挡摘节点', () => {
+  const CLOSE_RAW = readWeb('harness/fx.js');
+  const eol = CLOSE_RAW.includes('\r\n') ? '\r\n' : '\n';
+  const CLOSE = cutFn(CLOSE_RAW.replace(/\r\n/g, '\n'), 'function _hgCtxCardClose() {', '  ');
+  /** 切出来的函数放进 vm：卸载器、节点、销毁信号全是替身，调用都记下来。 */
+  const rig = (src, root) => {
+    const removed = [], aborted = [], cleared = [];
+    const el = { remove: () => removed.push(1) };
+    const ac = { abort: () => aborted.push(1) };
+    const ctx = {
+      _hgCtxHoverT: 1, clearTimeout: (id) => cleared.push(id),
+      _hgCtxCardAc: ac, _hgCtxCardRoot: root, _hgCtxCardEl: el,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(src + '\nthis.close = _hgCtxCardClose;', ctx);
+    return { ctx, removed, aborted, cleared, close: ctx.close };
+  };
+  // 正常形态：mountInto 返回卸载函数
+  let un = 0;
+  const a = rig(CLOSE, () => { un++; });
+  a.close();
+  assert.deepEqual([un, a.removed.length, a.aborted.length, a.cleared], [1, 1, 1, [1]], '卸载函数调掉、节点摘掉、信号摘掉、延迟清掉');
+  assert.deepEqual([a.ctx._hgCtxCardRoot, a.ctx._hgCtxCardEl, a.ctx._hgCtxCardAc], [null, null, null], '三个引用都清空');
+  // 对象形态（带 unmount 方法的根）也照调
+  let um = 0;
+  const b = rig(CLOSE, { unmount: () => { um++; } });
+  b.close();
+  assert.deepEqual([um, b.removed.length], [1, 1], '对象形态照调 unmount');
+  // 卸载抛错：绝不能挡住 el.remove()，否则卡一直挂在 body 上
+  const c = rig(CLOSE, () => { throw new Error('boom'); });
+  c.close();
+  assert.deepEqual([c.removed.length, c.ctx._hgCtxCardEl], [1, null], '卸载抛错也照摘节点');
+  // 对照（变异）把写回原始写法 _hgCtxCardRoot.unmount()：调的不是函数必抛，节点摘不掉（线上卡关不掉的样子）
+  const nl = '\n';
+  const OLD = [
+    '    if (_hgCtxCardRoot) {',
+    '      const un = _hgCtxCardRoot;',
+    '      _hgCtxCardRoot = null;',
+    "      try { if (typeof un === 'function') un(); else if (typeof un.unmount === 'function') un.unmount(); } catch (_) {}",
+    '    }',
+  ].join(nl);
+  const MUT = '    if (_hgCtxCardRoot) { _hgCtxCardRoot.unmount(); _hgCtxCardRoot = null; }';
+  const m = rig(mutant(CLOSE, OLD, MUT), {});
+  assert.throws(() => m.close(), /unmount is not a function/, '变异体：调 .unmount() 必抛（跨 realm 不按 TypeError 构造器比）');
+  assert.equal(m.removed.length, 0, '变异体：节点摘不掉（这就是线上卡关不掉的样子）');
+});
+
+test('ctxCardView：均速与首字上 bits；没有就不显', () => {
+  const v = MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false,
+    { last: 112, avg: 80.5, ttft: 4433, all: 1200 });
+  assert.equal(v.bits, '最近 112 tok/s · 均速 80.5 tok/s · 首字 4.4s · 累计输出 1.2K');
+  assert.equal(MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, { last: 40 }).bits, '最近 40 tok/s',
+    '没有 avg / ttft 不显');
 });

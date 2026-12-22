@@ -6,6 +6,7 @@ import { _HG } from './base.js';
 import { openModal } from './pop/modalroot.js';
 import { SubagentCfg } from './pop/subagent.js';
 import { subagentView } from './composer/model.js';
+import { _hgAgentModelsFetch } from './panel.js';
   /** 子代理模型面板问后端「按哪一家算」：面板顶部选了方案就按它；否则当前会话所属的
    *  方案；还没发消息的新会话没有会话号，按它在模型菜单里预选的方案（第一条消息发出去
    *  时会话就建在它上面）。都不带的话后端给的是默认方案——面板显示的与保存写进去的就
@@ -35,6 +36,9 @@ import { subagentView } from './composer/model.js';
     const dflt = groups.find(g => g.active);
     const saved = await hgSubagentManager(j, vendor, dflt ? dflt.name : '', groups.map(g => g.name));
     if (saved === null) return;                 // 取消不动
+    // 「改成跟随当前模型」：把定义文件里表外模型名的那个子代理改成 inherit（后端写前备份、写后回读）；
+    // 改完重开面板刷新名单
+    if (saved && typeof saved.__fix === 'string') return _agentModelFix(saved.__fix, vendor);
     // 面板里换了方案就重开一份。按「有没有这个键」判，不按值的真假——切回默认方案时
     // 值是空串，按真假判会当成没换方案，接着把上一家方案的值原样保存一遍
     if (saved && typeof saved.__switch === 'string') return openSubagentCfg(saved.__switch);
@@ -53,6 +57,22 @@ import { subagentView } from './composer/model.js';
         : '已改为不指定——用方案自带的子代理档位，没有就跟随主会话模型；活着的会话从下条消息起生效')
         + (jr.synced ? '；方案「' + jr.synced + '」快照已同步' : ''), 4600);
     } catch(e) { showBanner('保存失败：' + e, 3000, true); }
+  }
+  async function _agentModelFix(type, vendor) {
+    // 与面板打开时同一套方案来源（vendor 面板选的 > _HG.sid 会话 > _HG.vendor 新会话预选）
+    const body = { type };
+    if (vendor) body.name = vendor;
+    else if (_HG.sid) body.sid = _HG.sid;
+    else if (_HG.vendor) body.name = _HG.vendor;
+    try {
+      const r = await fetch('/api/harness/agent_model_fix', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const jr = await r.json();
+      if (!jr || !jr.ok) { showBanner((jr && jr.err) || '改成跟随当前模型失败', 4000, true); return; }
+      showBanner('子代理「' + jr.type + '」的模型已从 ' + jr.from + ' 改成跟随当前模型（inherit）', 4600);
+      try { _hgAgentModelsFetch(true); } catch (_) {}
+    } catch (e) { showBanner('改成跟随当前模型失败：' + e, 3000, true); return; }
+    return openSubagentCfg(vendor);
   }
   function hgSubagentManager(init, picked, dfltName, vendors) {
     return openModal(nodes.wrap, SubagentCfg, { view: subagentView(init, picked, dfltName, vendors) }, '[data-hg-sa-model]');

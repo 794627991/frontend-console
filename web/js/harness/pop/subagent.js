@@ -51,7 +51,25 @@ function SubagentCfg({ view, onClose }) {
         /* @__PURE__ */ jsx("b", { children: view.curTxt }),
         "；方案的默认模型：",
         view.defaultModel
-      ] })
+      ] }),
+      view.invalidDefs && view.invalidDefs.length ? /* @__PURE__ */ jsxs("div", { className: "hg-subagent-invalid", "data-hg-sa-invalid": true, children: [
+        /* @__PURE__ */ jsx("div", { className: "hg-cfg-label", children: "定义文件里模型不可用的子代理" }),
+        view.invalidDefs.map((d) => /* @__PURE__ */ jsxs("div", { className: "hg-sa-inv-row", "data-hg-sa-inv": d.type, children: [
+          /* @__PURE__ */ jsx("b", { children: d.type }),
+          /* @__PURE__ */ jsx("span", { className: "hg-sa-inv-model", children: d.label }),
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              className: "btn",
+              "data-hg-sa-fix": d.type,
+              onClick: () => onClose({ __fix: d.type }),
+              children: "改成跟随当前模型"
+            }
+          )
+        ] }, d.type)),
+        /* @__PURE__ */ jsx("div", { className: "hg-subagent-note", children: "改为跟随当前模型会把这个子代理定义文件里的 model 改成 inherit（写前备份原文件）。" })
+      ] }) : null
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hg-modal-acts", children: [
       /* @__PURE__ */ jsx("button", { type: "button", className: "btn", onClick: () => onClose(null), children: "取消" }),

@@ -343,8 +343,8 @@ test('回合整体的「已工作」：做完、有结论的回合默认收成�
   const headSvg = (turnHtml(w).match(/<button[^>]*data-fl-histhead="t">([\s\S]*?)<\/button>/) || [null, ''])[1].match(/<svg/g) || [];
   assert.equal(headSvg.length, 1, '头里只有一枚折叠箭头，没有图标（用户拍板「zcode的已工作，前面没有笔状svg图标」）');
   assert.deepEqual([shut.includes('中间说明'), shut.includes('已读取'), shut.includes('已编辑')], [false, false, false], '中间说的话与过程都不在外面');
-  assert.ok(shut.includes('<div class="fl-row fl-text can-rewind" data-row="r' + u.final.row.rowId + '" data-rwa="结论"><div class="fl-md"><p>结论</p></div>'),
-    '只留结论在外面，带操作栏');
+  assert.ok(shut.includes('<div class="fl-row fl-text" data-row="r' + u.final.row.rowId + '"><div class="fl-md"><p>结论</p></div>'), '只留结论在外面');
+  assert.equal(shut.includes('data-hg-rewind'), false, '最新一条回复（最后一回合的结论）之后没有可删的回合：不出回滚钮');
   // 点开：中间说的话与过程段都在里面；过程段自己还收着
   w.vm.mem.hist.set('t', true);
   const open = strip(turnHtml(w));
@@ -464,13 +464,11 @@ test('带附件的用户消息出附件片，重发用的数据位记着清单�
     + '<span class="hg-att-mini"> a.txt</span></div><div class="fl-bubble">带附件</div>'), true,
     '附件片在前、气泡在后；图片片是缩略图卡片，文件片不带看图地址');
   assert.ok(html.includes('data-rtext="带附件"'), '发送原文');
-  assert.ok(html.includes('data-ratts="{&quot;images&quot;:[&quot;i.png&quot;],&quot;files&quot;:[&quot;a.txt&quot;]}"'), '附件清单（重发时原样带回）');
-  assert.deepEqual([...html.matchAll(/<button class="(h-[a-z]+)"/g)].map((m) => m[1]), ['h-ucopy', 'h-resend', 'h-edit'],
-    '三颗操作钮沿用公共委托认的类名');
+  assert.deepEqual([...html.matchAll(/<button type="button" title="([^"]+)"/g)].map((m) => m[1]).slice(-3), ['复制', '重新发送', '编辑后重发'],
+    '三颗操作钮：复制 / 重发 / 编辑（按 title 认）');
   const bare = world([head('success'), ask('没有附件')]);
   const bh = strip(draw(bare.ctx, items.UserBubble, { row: bare.units()[0].user }));
   assert.equal(bh.includes('fl-atts'), false);
-  assert.equal(bh.includes('data-ratts'), false, '没有附件就不带数据位');
   // 只发图/文件、一个字都没打：没有空气泡（那会是一块空白），附件片就是这条的全部内容；
   // 行上仍标 fl-user（复制/重发/编辑三颗照旧可用），另标 no-bubble 收掉行距
   const only = world([head('success'), ask('', { images: ['i.png'] })]);
@@ -478,26 +476,29 @@ test('带附件的用户消息出附件片，重发用的数据位记着清单�
   assert.equal(/^<div class="fl-row fl-user no-bubble" /.test(oh), true, '纯附件：行标 no-bubble');
   assert.equal(oh.includes('fl-bubble'), false, '纯附件：没有气泡');
   assert.equal(oh.includes('fl-atts'), true, '纯附件：附件片照出');
-  assert.equal(oh.includes('h-resend'), true, '纯附件：操作栏还在');
+  assert.ok(oh.includes('fl-acts') && oh.includes('title="重新发送"'), '纯附件：操作栏还在');
   // 对照：没打字也画气泡，就是一块空白
   const air = await mutantOf('harness/flow/items.js', 'text.trim() ? /* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }) : null,', '/* @__PURE__ */ jsx("div", { className: "fl-bubble", children: text }),');
   assert.equal(strip(draw(only.ctx, air.UserBubble, { row: only.units()[0].user })).includes('fl-bubble'), true,
     '对照自己失效了：纯附件还是画了空气泡');
   const sub = strip(draw(withSub(w.ctx), items.UserBubble, { row: w.units()[0].user }));
-  assert.equal(sub.includes('h-ucopy'), false, '子代理窗格里：派给它的任务，没有复制 / 重发 / 编辑');
+  assert.equal(strip(sub).includes('fl-acts'), false, '子代理窗格里：派给它的任务，没有复制 / 重发 / 编辑');
   assert.ok(sub.includes('<div class="fl-atts">'), '附件片照出');
   // 对照：子窗格里也出操作钮
   const bad = await mutantOf('harness/flow/items.js', 'sub ? null : /* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [',
     '/* @__PURE__ */ jsxs("div", { className: "fl-acts", children: [');
-  assert.equal(strip(draw(withSub(w.ctx), bad.UserBubble, { row: w.units()[0].user })).includes('h-resend'), true, '对照自己失效了：子窗格里也出了');
+  assert.equal(strip(draw(withSub(w.ctx), bad.UserBubble, { row: w.units()[0].user })).includes('title="重新发送"'), true, '对照自己失效了：子窗格里也出了');
 });
 
 // ---- 正文行与操作栏 ----
 
-test('正文各成一行、不进过程段（做完后中间说的话随「已工作」收起）；只有结论带操作栏（复制、回滚到这条回复之前、展开 / 收起本回合的过程、实跑的模型、完成时刻）', async (t) => {
+test('正文各成一行、不进过程段（做完后中间说的话随「已工作」收起）；只有结论带操作栏（复制、回滚到这里、展开 / 收起本回合的过程、实跑的模型、完成时刻），最新一条回复不出回滚', async (t) => {
   watchErrors(t);
   const w = world([head('success'), ask('看看'), said(1, '中间说明'), tool(2, 'Read', 'success', { file_path: '/p/a.py' }),
-    tool(3, 'Grep', 'success', { pattern: 'x' }), said(4, '结论' + 'x'.repeat(80), { model: 'glm-5[1m]' })]);
+    tool(3, 'Grep', 'success', { pattern: 'x' }), said(4, '结论' + 'x'.repeat(80), { model: 'glm-5[1m]' }),
+    R('t2', 'turn_header', T0 + 30000, { state: 'success', origin: 'userInput', startedAt: T0 + 30000, endedAt: T0 + 31000 }),
+    R('t2', 'user_input', T0 + 30010, { text: '继续', files: [], images: 0 }),
+    R('t2', 'assistant_text', T0 + 30500, { text: '后续结论', model: 'm' })]);
   const u = w.units()[0];
   const texts = u.items.filter((x) => x.type === 'text');
   const row = (item, isLast, mod, unit) => strip(draw(w.ctx, (mod || items).TextRow, { item, unit: unit || u, isLast }));
@@ -505,28 +506,36 @@ test('正文各成一行、不进过程段（做完后中间说的话随「已�
     '中间说明：只有正文');
   const final = row(texts[1], true);
   const acts = '<div class="fl-acts"><button class="h-acopy" type="button" title="复制"></button>'
-    + '<button type="button" data-hg-rewind="" title="回滚到这条回复之前"></button>'
+    + '<button type="button" data-hg-rewind="" title="回滚到这里"></button>'
     + '<button type="button" class="wide" data-fl-collapse="1" title="展开过程本回合的过程">展开过程</button>'
     + '<span class="fl-model">glm-5</span><time>\\d\\d:\\d\\d</time></div></div>';
   assert.match(final, new RegExp('^<div class="fl-row fl-text can-rewind" data-row="r' + texts[1].row.rowId
-    + '" data-rwa="结论x{58}"><div class="fl-md"><p>结论x{80}</p></div>' + acts + '$'),
-    '结论：回滚资格、锚点是前 60 字、复制、回滚、展开过程、实跑的模型（去掉窗口后缀）、完成时刻');
+    + '"><div class="fl-md"><p>结论x{80}</p></div>' + acts + '$'),
+    '结论：回滚资格、复制、回滚、展开过程、实跑的模型（去掉窗口后缀）、完成时刻');
   assert.equal(strip(turnHtml(w)).includes('中间说明'), false, '做完的回合：中间说明收在「已工作」里，留在外面的只有结论');
   w.vm.mem.hist.set('t', true);
   assert.ok(strip(turnHtml(w)).includes('<p>中间说明</p>'), '点开「已工作」：中间说明出来了');
   assert.ok(row(texts[1], true).includes('title="收起过程本回合的过程">收起过程</button>'), '本回合的过程摊开着：按钮换字');
   assert.equal(row(texts[0], false).includes('fl-acts'), false, '中间说明始终没有操作栏');
-  // 纯说话的回合：结论没有「展开过程」那颗按钮，回滚还在
-  const chat = world([head('success'), ask('你好'), said(1, '你好呀')]);
+  // 纯说话的回合：结论没有「展开过程」那颗按钮；它后面还有回合时回滚按钮在
+  const chat = world([head('success'), ask('你好'), said(1, '你好呀'),
+    R('t2', 'turn_header', T0 + 30000, { state: 'success', origin: 'userInput', startedAt: T0 + 30000, endedAt: T0 + 31000 }),
+    R('t2', 'user_input', T0 + 30010, { text: '继续', files: [], images: 0 })]);
   const cu = chat.units()[0];
   const chatHtml = strip(draw(chat.ctx, items.TextRow, { item: itemOf(cu, 'text'), unit: cu, isLast: true }));
   assert.equal(chatHtml.includes('data-fl-collapse'), false, '没有过程就没有那颗按钮');
   assert.ok(chatHtml.includes('data-hg-rewind'), '回滚还在');
-  assert.equal(chatHtml.includes('data-rwa="你好呀"'), true, '不到 60 字的锚点是全文');
-  // 对照三条：锚点不截 / 在跑也出操作栏 / 不看过程开合
-  const noAnchor = await mutantOf('harness/flow/items.js', 'const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);',
-    'const rwa = txt(row.text).trim();');
-  assert.ok(row(texts[1], true, noAnchor).includes('data-rwa="结论' + 'x'.repeat(80) + '"'), '对照自己失效了：不截时锚点是全文');
+  // 最新一条回复（最后一个回合的结论）不出回滚
+  const only = world([head('success'), ask('你好'), said(1, '你好呀')]);
+  const ou = only.units()[0];
+  const onlyHtml = strip(draw(only.ctx, items.TextRow, { item: itemOf(ou, 'text'), unit: ou, isLast: true }));
+  assert.equal(onlyHtml.includes('data-hg-rewind'), false, '最后一回合之后没有可删的：不出回滚');
+  assert.equal(onlyHtml.includes('can-rewind'), false);
+  assert.ok(onlyHtml.includes('h-acopy'), '复制还在');
+  // 对照一条：不看是不是最后一回合——最新回复也出回滚（与「回滚到这里」语义不符）
+  const badLast = await mutantOf('harness/flow/items.js', 'const rewind = done && !sub && !(lastTurn && lastTurn.key === unit.key);',
+    'const rewind = done && !sub;');
+  assert.ok(strip(draw(only.ctx, badLast.TextRow, { item: itemOf(only.units()[0], 'text'), unit: only.units()[0], isLast: true })).includes('data-hg-rewind'), '对照自己失效了：最新回复也出了回滚');
   const always = await mutantOf('harness/flow/items.js', 'const done = isLast && !unit.running;', 'const done = isLast;');
   const run = world([head('running'), ask('看看'), said(1, '在跑时说的话')], RUNNING);
   assert.equal(strip(draw(run.ctx, always.TextRow, { item: itemOf(run.units()[0], 'text'), unit: run.units()[0], isLast: true })).includes('fl-acts'), true,
@@ -653,7 +662,7 @@ test('被叫醒的回合：顶上一行来源头（纯文字、不带图标）�
   assert.equal((html.match(/ class="fl-row fl-user"/g) || []).length, 0, '没有用户气泡');
   const noted = world([head('success', { origin: 'backgroundResult' }), said(1, '好了')]);
   noted.units()[0].note = '<summary>跑完测试了</summary><result>x</result>';
-  assert.ok(strip(turnHtml(noted)).includes('<div class="fl-src" data-row="src"><span>跑完测试了</span></div>'), '写通知里带的标题');
+  assert.ok(strip(turnHtml(noted)).includes('<div class="fl-src" data-row="src"><span>后台任务完成 · 跑完测试了</span></div>'), '写通知的状态词与任务名');
   // 对照：不画来源头
   const bad = await mutantOf('harness/flow/turn.js', 'unit.woken ? /* @__PURE__ */ jsx(SourceHead, { unit }) : null,', 'null,');
   assert.equal(strip(draw(w.ctx, bad.Turn, { unit: w.units()[0] })).includes('fl-src'), false, '对照自己失效了：不画来源头');

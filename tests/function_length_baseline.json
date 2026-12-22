@@ -31,7 +31,7 @@
   "main": 413
  },
  "src/net/proxy_core.py": {
-  "RetryProxyHandler/_forward": 235
+  "RetryProxyHandler/_forward": 234
  },
  "src/res/data_routes.py": {
   "_do_data_dir_migrate": 433
@@ -93,7 +93,7 @@
   "_scopeRow": 491
  },
  "web/js/harness/main.js": {
-  "buildClaudeHarnessTab": 716
+  "buildClaudeHarnessTab": 702
  },
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274

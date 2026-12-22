@@ -320,7 +320,7 @@ test('del：乐观删掉这一条，上报 sid / id / act=del；没有 id 的乐
   assert.deepEqual([noId.st.queues.k1, noId.st.posts], [[], []], 'POST 未回、还没有 id：只删本地，不发');
   // 对照（变异）：上报丢了 act——服务端不知道这是删除
   const noAct = actRig([{ id: 'a', text: '甲' }],
-    { src: swap(ACT_SRC, 'Object.assign({ sid: _HG.sid, id: it.id, act })', 'Object.assign({ sid: _HG.sid, id: it.id })') });
+    { src: swap(ACT_SRC, 'Object.assign({ sid: _HG.sid, id: it.id, act: act === \'edit\' ? \'del\' : act })', 'Object.assign({ sid: _HG.sid, id: it.id })') });
   noAct.queueAct('del', 0);
   assert.equal(noAct.st.posts[0].act, undefined, '变异体：act 没上报');
 });
@@ -369,9 +369,16 @@ test('下标越界什么都不做', () => {
 test('条目对象显式传参、不按下标回读：发出去的是被操作那一条自己的 id（a773 的「编辑掉的条目复活又被发出」）', () => {
   const { st, queueAct } = actRig([{ id: 'a', text: '甲的话' }, { id: 'b', text: '乙的话' }]);
   queueAct('edit', 0);
-  assert.deepEqual(st.posts, [{ url: '/api/harness/queue_act', sid: 's9', id: 'a', act: 'edit' }],
-    '上报的是甲的 id，不是删掉之后顶上来的乙');
+  // 编辑回收在后端是消去（del）——服务端没有 edit 动作，上报 edit 会得到「未知操作」、
+  // 账本里的条目还在，编辑后重发会再泵出原消息（待发送区出现未编辑与编辑过两条）
+  assert.deepEqual(st.posts, [{ url: '/api/harness/queue_act', sid: 's9', id: 'a', act: 'del' }],
+    '上报的是甲的 id 且 act 是 del（不是 edit），不是删掉之后顶上来的乙');
   assert.equal(st.input.value, '甲的话', '回填的也是甲的原文');
+  // 对照（变异）：去掉 edit→del 的改写——服务端收到未知动作 edit
+  const raw = actRig([{ id: 'a', text: '甲的话' }, { id: 'b', text: '乙的话' }],
+    { src: swap(ACT_SRC, "act: act === 'edit' ? 'del' : act", 'act: act') });
+  raw.queueAct('edit', 0);
+  assert.equal(raw.st.posts[0].act, 'edit', '变异体：上报的还是未知动作 edit');
   // 对照（变异）：改回「先 splice 再按下标回读」的旧写法——误发下一条的 id、回填下一条的原文
   const reread = actRig([{ id: 'a', text: '甲的话' }, { id: 'b', text: '乙的话' }],
     { src: swap(ACT_SRC, 'const it = arr[i];', 'let it = arr[i]; arr.splice(i, 1); it = arr[i] || it;') });

@@ -374,10 +374,31 @@ test('中断、模型切换、压缩续接并进前面最近的回合；进程�
   assert.equal(us[0].tail.length, 1, '中断是 t1 尾上的痕迹');
   assert.equal(us[0].rows.some((r) => r.mkind === 'exit' || r.mkind === 'raw'), false, '也没并进回合');
   assert.deepEqual(kinds(us[0].items), ['mark'], '模型切换是 t1 里的一件事：只有这一条，自己成一行');
+  assert.deepEqual([us[0].items[0].solo, us[0].items[0].hist], [true, false],
+    '模型切换按原位单独成行（用户拍板「切模型必须要在外面的」）：不进过程段、也不随「已工作」收起');
   assert.equal(us[0].stopped, true);
   assert.deepEqual(kinds(us[1].items), ['text', 'mark'], '压缩续接排在 t2 的结论后面');
   assert.equal(us[1].items[1].row.mkind, 'renew');
   assert.equal(us[1].final.row.text, 'z', '结论还是最后一条正文');
+});
+
+test('模型切换夹在过程中间：把过程切成两段，自己常显在外层；压缩的分割线对照——照样收进「已工作」', () => {
+  const a = NOW - HOUR;
+  const note = 'lanzi-Lanz-Medium-V';
+  const us = model.buildUnits([head('t', 'userInput', 'cancelled', a), think('t', a + 10, '先看看'),
+    tool('t', a + 12, 'Read', 'success', { input: { file_path: 'x' }, endedAt: a + 20 }),
+    R('', 'marker', a + 30, { mkind: 'model_switched', text: note }),
+    think('t', a + 40, '接着想'), tool('t', a + 45, 'Edit', 'success', { input: { file_path: 'y' }, endedAt: a + 50 }),
+    say('t', a + 60, '好了')], {}, NOW);
+  assert.deepEqual(kinds(us[0].items), ['work', 'mark', 'work', 'text'], '前一段过程、切模型那一行、后一段过程、结论');
+  assert.deepEqual([us[0].items[1].type, us[0].items[1].solo, us[0].items[1].row.text],
+    ['mark', true, note], '单独成一行：不进过程段、不随过程折叠');
+  assert.equal(us[0].items[1].hist, false, '「已工作」收起也常显：不归进折叠层');
+  assert.equal(us[0].histCount, 2, '过程段里只数前后两段过程（各 1 个条目），切模型不算');
+  assert.equal(us[0].final, null, '被停的回合没有结论，正文照原位各成一行');
+  const comp = model.buildUnits([head('c', 'userInput', 'success', a), think('c', a + 10, '想'),
+    R('', 'marker', a + 20, { mkind: 'renew', text: '上下文压缩' }), say('c', a + 30, '答')], {}, NOW)[0];
+  assert.equal(comp.items[1].hist, true, '对照：压缩的分割线收进「已工作」（用户拍板「收拢，展开时才看得见」）');
 });
 
 test('对照：进程退出也当分割线，并进了前面的回合', async () => {
@@ -403,28 +424,69 @@ test('警示不画；后台任务完成的通知不画成行，它叫醒的那�
   assert.equal(us[1].note, note, '通知挂到了它叫醒的那个回合上');
   assert.equal(us[1].woken, true);
   assert.equal(us[0].note, '', '不是下一个回合的不挂');
-  assert.equal(model.srcText(us[1]), '后台编译跑完', '标题就是通知里的那句话');
+  assert.equal(model.srcText(us[1]), '后台任务完成 · 后台编译跑完', '标题带状态词与通知里的任务名');
 });
 
-test('对照：通知不挂到回合上，叫醒的回合没了标题', async () => {
-  const bad = await mutant('model', "if (note) { unit.note = note; note = ''; }", '');
+test('通知夹在还没跑完的回合中间：不喂给旧回合（喂了也显示不出标题头），等真正的新回合再挂', () => {
   const a = NOW - HOUR;
-  const us = bad.buildUnits([head('t1', 'userInput', 'success', a), user('t1', a, 'x'), say('t1', a + 10, 'y'),
-    R('', 'marker', a + 30, { mkind: 'sysnote', text: '<summary>后台编译跑完</summary>', skind: 'task-notification' }),
-    head('t3', 'backgroundResult', 'success', a + 1000), say('t3', a + 1100, '编译通过了')], {}, NOW);
-  assert.equal(us[1].note, '');
-  assert.equal(bad.srcText(us[1]), '后台任务完成');
+  const note = '<task-notification><status>completed</status><summary>Background command "后台解压" completed</summary></task-notification>';
+  const us = model.buildUnits([head('t1', 'userInput', 'running', a), user('t1', a, 'x'), say('t1', a + 10, 'y'),
+    R('', 'marker', a + 20, { mkind: 'sysnote', text: note, skind: 'task-notification' }),
+    say('t1', a + 30, '还在干活'),
+    head('t2', 'backgroundResult', 'success', a + 1000), say('t2', a + 1100, '完成了')], {}, NOW);
+  assert.equal(us[0].note, '', 'busy 回合不消费通知（挂给它标题头显示不出来，note 白丢）');
+  assert.equal(us[1].note, note, '唤醒回合拿到通知');
+  assert.equal(model.srcText(us[1]), '后台任务完成 · 后台解压');
+});
+
+test('对照：通知喂给任何下一个回合（旧行为）——夹在 busy 回合中间时唤醒回合没了标题', async () => {
+  const bad = await mutant('model', "if (note && fresh) { unit.note = note; note = ''; }",
+    "if (note) { unit.note = note; note = ''; }");
+  const a = NOW - HOUR;
+  const us = bad.buildUnits([head('t1', 'userInput', 'running', a), say('t1', a + 10, 'y'),
+    R('', 'marker', a + 20, { mkind: 'sysnote', text: '<summary>后台编译跑完</summary>', skind: 'task-notification' }),
+    say('t1', a + 30, '还在干活'),
+    head('t2', 'backgroundResult', 'success', a + 1000), say('t2', a + 1100, '完成了')], {}, NOW);
+  assert.equal(us[0].note !== '' || us[1].note, true, '变异体：note 挂错地方，唤醒回合拿不到');
+  assert.equal(us[1].note, '', '变异体：唤醒回合没有 note');
+  assert.equal(bad.srcText(us[1]), '后台任务结束', 'note 丢了写中性词，不谎报完成');
 });
 
 test('标题头：通知里没带可写的写「后台任务完成」；成员回报、自动续接写明来历', () => {
   const a = NOW - HOUR;
   const bare = model.buildUnits([head('t', 'backgroundResult', 'success', a + 10), say('t', a + 20, '编译通过')],
     {}, NOW)[0];
-  assert.equal(model.srcText(bare), '后台任务完成');
+  assert.equal(model.srcText(bare), '后台任务结束', 'note 没挂上写中性词（不知道是完成还是被杀）');
   const us = model.buildUnits(script(), {}, NOW);
   assert.equal(model.srcText(us[1]), '成员回报叫醒了这一回合');
-  assert.equal(model.noteSummary('<task-notification><result>只有结果</result></task-notification>'), '只有结果');
-  assert.equal(model.noteSummary(''), '');
+  assert.equal(model.bgNoteTitle('<task-notification><result>只有结果</result></task-notification>'), '后台任务完成 · 只有结果');
+  assert.equal(model.bgNoteTitle(''), '后台任务完成');
+});
+
+test('后台任务通知的标题按状态写（用户拍板「zcode的后台任务完成分割都是有任务名的」；被杀的不许谎报完成）', () => {
+  const shell = (inner) => `<task-notification><task-id>b1</task-id><tool-use-id>c1</tool-use-id>${inner}</task-notification>`;
+  // CLI 真实形态：命令壳的 summary，任务名取引号里的
+  assert.equal(model.bgNoteTitle(shell('<output-file>x</output-file><status>completed</status>'
+    + '<summary>Background command "后台解压两份 SSH 日志" completed (exit code 0)</summary>')),
+  '后台任务完成 · 后台解压两份 SSH 日志');
+  // 被杀两档：超时限 / 内存吃紧——原样谎报「完成」就是撒谎（用户实锤的错误分割）
+  assert.equal(model.bgNoteTitle(shell('<status>killed</status>'
+    + '<summary>Background command "启动接收服务器" was stopped after reaching its background time limit</summary>')),
+  '后台任务被终止 · 启动接收服务器（达到后台时限）');
+  assert.equal(model.bgNoteTitle(shell('<status>killed</status>'
+    + '<summary>Background command "批处理" stopped because the system is running low on memory</summary>')),
+  '后台任务被终止 · 批处理（系统内存吃紧）');
+  // 失败与被停族
+  assert.equal(model.bgNoteTitle(shell('<status>failed</status><summary>编译挂了</summary>')), '后台任务失败 · 编译挂了');
+  assert.equal(model.bgNoteTitle(shell('<status>stopped</status><summary>"跑一半" 被停</summary>')), '后台任务被终止 · 跑一半');
+  // 子代理通知：无引号壳，summary 全文当名字；HTML 实体还原（&amp; 最后还原防二次解转义）
+  assert.equal(model.bgNoteTitle('<task-notification><status>completed</status><summary>编译 &amp; 打包都完了</summary></task-notification>'),
+    '后台任务完成 · 编译 & 打包都完了');
+  // 无 status 标签（旧格式 / 测试构造）：照完成写
+  assert.equal(model.bgNoteTitle('<task-notification><summary>后台编译跑完</summary></task-notification>'),
+    '后台任务完成 · 后台编译跑完');
+  // 什么都没有：至少带状态词（srcText 对空 note 另有兜底，不走这里）
+  assert.equal(model.bgNoteTitle(''), '后台任务完成');
 });
 
 test('团队通知（成员的完成 / 汇报叫醒了这一回合）：并进这个回合、按原位单独成行，把前后的过程切成两段', () => {
@@ -440,6 +502,8 @@ test('团队通知（成员的完成 / 汇报叫醒了这一回合）：并进�
   assert.deepEqual(kinds(us[0].items), ['work', 'mark', 'work', 'text'], '前一段过程、通知那一行、后一段过程、结论');
   assert.deepEqual([us[0].items[1].type, us[0].items[1].solo, us[0].items[1].row.skind, us[0].items[1].row.text],
     ['mark', true, 'team-note', note], '单独成一行：不进过程段、不随过程折叠');
+  assert.equal(us[0].items[1].hist, false, '收着过程也常显一行：不归进「已工作」');
+  assert.equal(us[0].histCount, 2, '过程段里只数前后两段过程（各 1 个条目），通知不算');
   assert.deepEqual([us[0].items[0].rows.length, us[0].items[2].rows.length], [2, 2], '前后各一段');
   assert.ok(rising(us[0].rows.map((r) => r.rowId)), '行序不乱');
   assert.equal(us[0].final.row.text, '收到，我接着合', '结论仍是最后一条正文，通知不算');
@@ -470,8 +534,8 @@ test('对照：团队通知不成行——两处各坏一处，收起过程就�
   const noted = (u) => u.items.some((it) => it.row && it.row.skind === 'team-note');
   assert.equal(noted(model.buildUnits(rows(), {}, NOW)[0]), true, '现状：那一行在');
   // 装配时不给它单独成行：行还在单元里，只是落到了「其余标记不画」那条路上
-  const folded = await mutant('model', "(row.mkind === 'renew' || isCard(row) || isTeamNote(row))) {",
-    "(row.mkind === 'renew' || isCard(row))) {");
+  const folded = await mutant('model', "row.mkind === 'model_switched' || isCard(row) || isTeamNote(row))) {",
+    "row.mkind === 'model_switched' || isCard(row))) {");
   assert.deepEqual(kinds(folded.buildUnits(rows(), {}, NOW)[0].items), ['work', 'text'], '变异体：通知那一行没了');
   // 分组时就不放行（修好之前的写法）：行根本没进回合
   const dropped = await mutant('model', "if (!isCard(row) && !isDivider(row) && !isTeamNote(row)) continue;",
@@ -557,16 +621,16 @@ test('回合的「已工作」里装什么：最后一条正文之前的一切�
   assert.equal(stopped.final, null, '被停的回合没有结论');
   assert.deepEqual(marked(stopped), ['think*', 'text']);
   // 对照一：中间说的话不收
-  const noSay = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card';\n",
-    "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && it.type !== 'text';\n");
+  const noSay = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it);\n",
+    "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it) && it.type !== 'text';\n");
   assert.deepEqual(marked(noSay.buildUnits(rows, {}, NOW)[0]), ['think*', 'text', 'tool*', 'user', 'card', 'tool*', 'text'],
     '对照自己失效了：中间说明没被收进去');
   // 对照二：团队卡也收
-  const withCard = await mutant('model', " && it.type !== 'card';\n", ";\n");
+  const withCard = await mutant('model', "it.type !== 'card' && !staysOut(it);\n", "!staysOut(it);\n");
   assert.equal(marked(withCard.buildUnits(rows, {}, NOW)[0])[4], 'card*', '对照自己失效了：卡被收进去了');
   // 对照三：不看位置，结论之后的过程也收
-  const after = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card';\n",
-    "    it.hist = it.type !== 'user' && it.type !== 'card';\n");
+  const after = await mutant('model', "    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it);\n",
+    "    it.hist = it.type !== 'user' && it.type !== 'card' && !staysOut(it);\n");
   assert.deepEqual(marked(after.buildUnits(rows, {}, NOW)[0]), ['think*', 'text*', 'tool*', 'user', 'card', 'tool*', 'text*'],
     '对照自己失效了：结论本身也被收进去了');
 });

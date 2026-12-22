@@ -201,12 +201,17 @@ export function subagentView(init, picked, dfltName, vendors) {
     : (fb ? '没指定，用方案自带的 ' + fb : '没指定，跟随主会话模型');
   const others = (vendors || []).filter((n) => n !== dfltName).map((n) => [n, n]);
   const list = [[dfltName || '', dfltName ? '默认方案 · ' + dfltName : '默认方案']].concat(others);
+  // 定义文件里表外模型名的子代理（后端单列）：显示「模型（不可用）」与「改成跟随当前模型」按钮
+  const invalidDefs = (init.invalid_defs || []).map((d) => ({
+    type: d.type, model: d.model, label: d.model + '（不可用）',
+  }));
   return {
     scoped, scopeName: init.name || '', cur,
     options: [{ id: '', text: '默认（' + (fb || '跟随主会话模型') + '）' }].concat(ms.map((m) => ({ id: m, text: m }))),
     vendors: list.length > 1 ? list.map(([id, text]) => ({ id, text })) : [],
     viewing: picked || init.name || dfltName || '',
     curTxt, defaultModel: init.default_model || '未设置',
+    invalidDefs,
   };
 }
 
@@ -216,7 +221,9 @@ export const ctxCardFmt = (n) => (n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'
 
 /** 上下文容量卡（仿 ZCode）。只显示 API 实报的真数，不做「消息 / 系统提示词 / MCP 工具」的拆分——系统提示词与内置工具的
  *  schema 拿不到，估出来的不是量出来的。ring 是 { used, max }（max = 0 是分母还不知道），base 是这个会话方案的
- *  压缩线，busy 是回合在不在跑，tps 是速度与缓存统计 { last, all, sub, hit, liveToks }。
+ *  压缩线，busy 是回合在不在跑，tps 是速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft }。
+ *  last 是最近回合速率（output_tokens ÷ 纯生成窗口，工具等待不计入；没有流式时间才退回整轮时长），
+ *  avg 是全会话加权均速，ttft 是最近回合首字延迟毫秒。
  *  百分比与红条只按已进入上下文的 used 算，与圆环、胶囊同口径：生成中的估值要等下一轮请求才变成 input，
  *  混进分母会让忙碌期恒虚高——它只在下方旁注里给一行。分母未知时不出百分比：回落一个假分母会画出假 100% 红条。
  *  判色与圆环统一用四舍五入的档；显示用向下取整，99.5% 不能看起来像 100%。 */
@@ -230,6 +237,8 @@ export function ctxCardView(ring, base, busy, tps) {
   const band = Math.round(pct);
   const bits = [];
   if (t.last) bits.push('最近 ' + t.last + ' tok/s');
+  if (t.avg) bits.push('均速 ' + t.avg + ' tok/s');
+  if (t.ttft > 0) bits.push('首字 ' + (t.ttft / 1000).toFixed(1) + 's');
   if (t.all) bits.push('累计输出 ' + ctxCardFmt(t.all));
   if (t.sub) bits.push('子代理 ' + ctxCardFmt(t.sub));
   return {

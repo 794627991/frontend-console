@@ -14,9 +14,15 @@
 回合起全靠日志。分界落在回合起点上，所以没有哪个回合被劈成两半，也没有哪条
 事件两边各算一遍。日志里一次回合开始都没有时，整段历史都合成。
 
-合成出来的信封不占真实序号（seq=0）：它们是推出来的，不是当时记下来的。合成
+合成出来的信封不占真实序号（seq=0）：它们是推出来的，不是当时记下来的；团队的
+两张卡与日志开头段的 raw 提示行例外——它们带着自己的真实序号，重放段再投递一次
+也不会画第二遍。合成
 的那段历史在细节上只能逼近实时（工时按行时刻估算、没有 CLI 的 usage 读数），
 从分界往后的回合同实时完全一致。
+
+/rewind 换代另开的日志（rewound）只覆盖换代之后：它之前、被截断后保留的前段历史
+在转写里，也要合成。回滚提示行带着保留段的截断时刻（cutMs），更晚的进程痕迹
+（中断/退出）属于被回滚掉的回合，合成时丢弃，不并回保留段。
 
 日志不可信时（文件缺条、有残行、没有标记行、没写到账本水位……见 untrusted）整份不用：
 那种缺的事件两边都没有，重放它只会得到一份永久少行的投影。历史全走合成。
@@ -165,19 +171,21 @@ def has_substance(feed, full):
 
     日志覆盖全程的会话（full）：重放出来的任何行都算——之后也不再需要读转写。
 
-    需要合成历史的会话：团队卡不算。那种会话（新开的负责人会话里直接 @ 成员，
-    转写是空的）重启后只剩这几张卡，投影要是缓存了，之后转写落盘的历史就进
-    不来——按零产出处理，过一会儿重建。"""
+    需要合成历史的会话：团队卡与 raw 提示行不算。团队卡（新开的负责人会话里直接
+    @ 成员，转写是空的）重启后只剩这几张卡；raw 提示行是 /rewind 换代的 ⏪ 行或
+    转写读不出来时只剩的合成行——投影要是缓存了，之后转写落盘的历史就进不来：
+    按零产出处理，过一会儿重建。"""
     if full:
         return bool(feed.snap["rows"])
     for r in feed.snap["rows"]:
-        if not (r.get("kind") == "marker" and r.get("mkind") in _TEAM_MARKS):
-            return True
+        if r.get("kind") == "marker" and r.get("mkind") in _TEAM_MARKS + ("raw",):
+            continue
+        return True
     return False
 
 
 # ---------------------------------------------------------------------------
-# 历史行的收集：转写规范行 + 团队卡记录 + hand-back 注入行
+# 历史行的收集：转写规范行 + 团队卡记录 + 日志开头段的 raw 提示行 + hand-back 注入行
 # ---------------------------------------------------------------------------
 def _team_card_rows(s, head_events):
     """团队两张卡 → 历史行。它们不进 CLI 转写（用户拍板「这个红框内的回来的
@@ -286,17 +294,29 @@ def _ms_to_iso(ms):
 
 
 def _head_raw_rows(head_events):
-    """日志开头不重放那一段里的 raw 提示行（/rewind 换代的 ⏪ 行、CLI stderr 良性提示）：
-    它们不属于任何回合，重放段不收、合成段也不产——不在这里收进来，回滚之后这条提示
-    就在重建里丢了。"""
+    """日志开头不重放那一段里的 raw 提示行（/rewind 换代的 ⏪ 行、stdout 上解析不了
+    JSON 的行、未被良性过滤的 stderr 行）：它们不属于任何回合，重放段不收、合成段
+    也不产——不在这里收进来，回滚之后这条提示就在重建里丢了。带着自己的真实序号
+    （重放段再投递一次不画第二遍）与回滚截断时刻 cut_ms（0 = 没带）。"""
     out = []
     for env in head_events:
         if env.get("type") != "raw":
             continue
         text = env.get("text") or ""
         if text:
-            out.append({"role": "raw", "text": text, "at": int(env.get("ts") or 0)})
+            out.append({"role": "raw", "text": text, "at": int(env.get("ts") or 0),
+                        "seq": int(env.get("seq") or 0),
+                        "cut_ms": int(env.get("cut_ms") or 0)})
     return out
+
+
+def _rewind_cut_ms(head_events):
+    """换代的回滚提示行带的截断时刻（保留段最后一条非痕迹行的毫秒）；没有回滚是 0。"""
+    cut = 0
+    for env in head_events or ():
+        if env.get("type") == "raw":
+            cut = max(cut, int(env.get("cut_ms") or 0))
+    return cut
 
 
 def _history_rows(s, upto, head_events):
@@ -304,7 +324,11 @@ def _history_rows(s, upto, head_events):
     upto 的行；upto 为 None 表示不截断。读不出时刻的行按邻居估（_guessed_ms），
     估出来的写回行上的 ts——原先它得 0、排在历史最前面：有分界时要么恒被截进合成段
     （叫醒的回合在日志里的通知行因此画两遍），要么整类不合成（换代之前的历史里
-    没有重放的真身，那一行就丢了）。"""
+    没有重放的真身，那一行就丢了）。
+
+    回滚截断上界（日志头里的回滚提示行带的 cut_ms）：晚于它的进程痕迹（exit/audit）
+    属于被回滚掉的回合，丢弃——不再并回保留段把末回合错标成「已停止」。日志开头段
+    的 raw 提示行本来就落在分界之前，不受 upto 截断（同刻也不丢）。"""
     from .transcript import transcript_for
     try:
         lines = [l for l in (transcript_for(s) or [])
@@ -319,6 +343,7 @@ def _history_rows(s, upto, head_events):
         _dln_inject(lines)
     except Exception:
         log.exception("v4 重建注入编辑行号失败 sid=%s", s.session_id)
+    cut_ms = _rewind_cut_ms(head_events)
     ms_of = [_ms(l.get("ts")) for l in lines]
     after = _next_timed(ms_of)
     rows = []
@@ -331,15 +356,17 @@ def _history_rows(s, upto, head_events):
                 l = dict(l, ts=_ms_to_iso(ms))
         else:
             prev = ms
-        rows.append((ms, 0, l))
+        if cut_ms and l.get("role") in ("exit", "audit") and ms > cut_ms:
+            continue            # 被回滚回合的孤儿痕迹
+        rows.append((ms, 0, l, False))
     for r in _team_card_rows(s, head_events):
-        rows.append((r["at"], 1, r))
+        rows.append((r["at"], 1, r, False))
     for r in _head_raw_rows(head_events):
-        rows.append((r["at"], 1, r))
+        rows.append((r["at"], 1, r, True))
     for at, text in _handback_rows(s):
-        rows.append((at, 2, {"role": "handback", "text": text, "at": at}))
+        rows.append((at, 2, {"role": "handback", "text": text, "at": at}, False))
     if upto is not None:
-        rows = [x for x in rows if x[0] < upto]
+        rows = [x for x in rows if x[3] or x[0] < upto]
     rows.sort(key=lambda x: (x[0], x[1]))
     return [x[2] for x in rows]
 
@@ -427,6 +454,8 @@ class _Synth(object):
             self._emit("sysnote", ts, text=l.get("text") or "")
         elif kind == "task-notification":
             self._open(ts, "backgroundResult")
+            # 与实时同口径（session 读线程补发）：后台任务完成的摘要挂到叫醒这一回合的标题上
+            self._emit("sysnote", ts, text=l.get("text") or "")
         # 其余（系统提醒、注入的机器上下文）实时不产行，这里也不产
 
     def _renew(self, l, ts):
@@ -510,7 +539,7 @@ class _Synth(object):
             self._emit(l["kind"], ts, turn="", seq=l.get("seq") or 0,
                        text=l["text"], **l["fields"])
         elif role == "raw":
-            self._emit("raw", ts, turn="", text=l.get("text") or "")
+            self._emit("raw", ts, turn="", seq=l.get("seq") or 0, text=l.get("text") or "")
         elif role == "handback":
             self._handback(l, ts)
 

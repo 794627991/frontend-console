@@ -44,7 +44,6 @@ const UserBubble = memo(function UserBubble2({ row }) {
       "data-row": "r" + row.rowId,
       "data-turn-hi": String(row.rowId),
       "data-rtext": text,
-      "data-ratts": atts ? JSON.stringify({ images: imgs, files }) : void 0,
       onContextMenu: (e) => call(hooks, "quoteMenu", e),
       children: [
         atts ? /* @__PURE__ */ jsx(
@@ -68,7 +67,6 @@ const UserBubble = memo(function UserBubble2({ row }) {
           /* @__PURE__ */ jsx(
             "button",
             {
-              className: "h-ucopy",
               type: "button",
               title: "复制",
               dangerouslySetInnerHTML: { __html: ICO16.clipboard },
@@ -78,7 +76,6 @@ const UserBubble = memo(function UserBubble2({ row }) {
           /* @__PURE__ */ jsx(
             "button",
             {
-              className: "h-resend",
               type: "button",
               title: "重新发送",
               dangerouslySetInnerHTML: { __html: ICO16.refresh },
@@ -88,7 +85,6 @@ const UserBubble = memo(function UserBubble2({ row }) {
           /* @__PURE__ */ jsx(
             "button",
             {
-              className: "h-edit",
               type: "button",
               title: "编辑后重发",
               dangerouslySetInnerHTML: { __html: ICO16.pencil },
@@ -166,7 +162,15 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
   const foldable = histFoldable(unit, sub);
   const shown = histOpen(vm.mem, unit, sub);
   const name = txt(row.model).split("[")[0];
-  const rewind = done && !sub;
+  const units = model && typeof model.get === "function" ? (model.get() || {}).units || [] : null;
+  let lastTurn = null;
+  if (units) for (let i = units.length - 1; i >= 0; i--) {
+    if (!units[i].loose) {
+      lastTurn = units[i];
+      break;
+    }
+  }
+  const rewind = done && !sub && !(lastTurn && lastTurn.key === unit.key);
   const rwa = txt(row.text).trim().slice(0, REWIND_ANCHOR);
   const onCopy = sub ? (e) => copyHere(e.currentTarget, txt(row.text), signal) : (e) => {
     const host = e.currentTarget.closest(".fl-text");
@@ -179,7 +183,6 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
     {
       className: rewind ? "fl-row fl-text can-rewind" : "fl-row fl-text",
       "data-row": "r" + row.rowId,
-      "data-rwa": rewind ? rwa : void 0,
       onContextMenu: (e) => call(hooks, "quoteMenu", e),
       children: [
         streaming ? /* @__PURE__ */ jsx(MarkdownLive, { text: txt(row.text) }) : /* @__PURE__ */ jsx(Markdown, { text: txt(row.text), eager: wasLive }),
@@ -195,16 +198,16 @@ const TextRow = memo(function TextRow2({ item, unit, isLast }) {
               onClick: onCopy
             }
           ),
-          sub ? null : /* @__PURE__ */ jsx(
+          rewind ? /* @__PURE__ */ jsx(
             "button",
             {
               type: "button",
               "data-hg-rewind": "",
-              title: "回滚到这条回复之前",
-              onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa),
+              title: "回滚到这里",
+              onClick: (e) => call(hooks, "msgRewind", e.currentTarget, rwa, (row.at || 0) + (Number(row.durMs) || 0)),
               dangerouslySetInnerHTML: { __html: ICO16.restore }
             }
-          ),
+          ) : null,
           foldable ? (
             // 与「已工作」那颗头是同一件事：摊开着就收起，收着就展开。收不起来的回合（出了事、没有结论）
             // 过程本来就摊着，没有这颗按钮
@@ -339,7 +342,6 @@ function TeamCard({ kind, row, v }) {
           {
             type: "button",
             className: "fl-tcgo",
-            "data-hg-team-go": v.msid,
             title: "切到这个成员的会话",
             onClick: () => call(hooks, "teamGo", v.msid),
             children: [

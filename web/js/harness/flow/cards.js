@@ -39,7 +39,7 @@ const PreviewCards = memo(function PreviewCards2({ unit }) {
   }), [unit.rows, dir]);
   const g = useRef(null);
   if (!g.current) g.current = guard(signal);
-  const [visible, setVisible] = useState(() => settledKnown(cards) || settledCached(cards));
+  const [visible, setVisible] = useState(() => settledKnown(cards) || settledCached(cards) || []);
   useEffect(() => {
     if (!cards.length) {
       setVisible([]);
@@ -57,7 +57,7 @@ const PreviewCards = memo(function PreviewCards2({ unit }) {
       if (g.current.live(ticket)) setVisible([]);
     });
   }, [cards]);
-  if (!visible.length) return null;
+  if (!visible || !visible.length) return null;
   return /* @__PURE__ */ jsx("div", { className: "fl-acards", "data-fl-acards": unit.key, children: visible.map((c) => /* @__PURE__ */ jsxs(
     "button",
     {

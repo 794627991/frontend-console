@@ -2091,6 +2091,120 @@ class TestTpsState(_HWMTestCase):
         self.assertEqual(tps["last"], 40.0, "第二回合 800/20s")
         self.assertEqual(tps["toks"], 800)
 
+    def test_rate_uses_generation_window_not_tool_wait(self):
+        """速率分母是纯生成窗口（流式 thinking / text 块区间之和），不是整轮墙钟：
+        工具执行与请求间等待不计入——同回合 1200 输出、4s 生成、30s 墙钟 → 300.0 不是 40.0。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "thinking", "thinking": "想"}]},
+            "timing": {"0": [1000, 3000]}}))
+        f.ingest(_env(3, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "答"}]},
+            "timing": {"0": [8000, 10000]}}))
+        f.ingest(_env(4, "cli_stream", data={
+            "type": "result", "duration_ms": 30000,
+            "usage": {"output_tokens": 1200, "input_tokens": 50000}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["last"], 300.0, "1200/4s（两段各 2s），工具等待 5s 与尾部 20s 不计")
+        self.assertEqual(tps["avg"], 300.0, "均速同口径")
+        self.assertEqual(tps["toks"], 1200)
+        # 对照（变异）：抹掉 timing（无流式时间）退回整轮墙钟 30000ms → 40.0，证明上面不是恒成立
+        g = _mkfeed("e2")
+        g.ingest(_env(1, "turn_started"))
+        g.ingest(_env(2, "cli_stream", data={
+            "type": "result", "duration_ms": 30000,
+            "usage": {"output_tokens": 1200}}))
+        self.assertEqual(g.snap["state"]["tps"]["last"], 40.0, "无流式时间：退回 result 时长")
+
+    def test_generation_window_out_of_range_is_unrated(self):
+        """窗口 < 200ms 或缺失：不评分（last 不变、均速分子分母都不进）；[200ms, 1h) 才评。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "答"}]},
+            "timing": {"0": [1000, 1050]}}))
+        f.ingest(_env(3, "cli_stream", data={
+            "type": "result", "duration_ms": 100,
+            "usage": {"output_tokens": 1200}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["last"], 0, "50ms 窗口与 100ms 时长都不可评分")
+        self.assertEqual(tps["avg"], 0)
+        self.assertEqual(tps["all"], 1200, "总量照记")
+        # 边界：恰好 200ms 评
+        g = _mkfeed("e2")
+        g.ingest(_env(1, "turn_started"))
+        g.ingest(_env(2, "cli_stream", data={"type": "result", "duration_ms": 200,
+                                             "usage": {"output_tokens": 100}}))
+        self.assertEqual(g.snap["state"]["tps"]["last"], 500.0, "100/0.2s")
+
+    def test_avg_is_session_weighted_and_skips_unrated(self):
+        """会话均速 = Σ可评分输出 ÷ Σ生成窗口（加权，不是两回合速率的算术平均）；
+        不可评分的回合输出进 all 不进 avg 分子。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "一"}]},
+            "timing": {"0": [0, 4000]}}))
+        f.ingest(_env(3, "cli_stream", data={
+            "type": "result", "duration_ms": 99999,
+            "usage": {"output_tokens": 1200}}))
+        self.assertEqual(f.snap["state"]["tps"]["last"], 300.0)
+        f.ingest(_env(4, "turn_started", turn="t2"))
+        f.ingest(_env(5, "cli_stream", turn="t2", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "二"}]},
+            "timing": {"0": [0, 2000]}}))
+        f.ingest(_env(6, "cli_stream", turn="t2", data={
+            "type": "result", "duration_ms": 99999,
+            "usage": {"output_tokens": 200}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["last"], 100.0, "200/2s")
+        self.assertEqual(tps["avg"], round(1400 * 1000.0 / 6000, 1), "1400/6s = 233.3，不是 (300+100)/2")
+        # 第三回合：没有任何可评分窗口 → all 照加，avg 不动
+        f.ingest(_env(7, "turn_started", turn="t3"))
+        f.ingest(_env(8, "cli_stream", turn="t3", data={
+            "type": "result", "duration_ms": 50,
+            "usage": {"output_tokens": 500}}))
+        tps = f.snap["state"]["tps"]
+        self.assertEqual(tps["all"], 1900)
+        self.assertEqual(tps["last"], 100.0, "不可评分回合不改上次速率")
+        self.assertEqual(tps["avg"], round(1400 * 1000.0 / 6000, 1), "不可评分输出不进均速分子")
+
+    def test_ttft_prefers_stream_value_and_falls_back(self):
+        """首字延迟取结果帧：ttft_stream_ms 优先，缺了用 ttft_ms，都没有保持上一次的值。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={
+            "type": "result", "duration_ms": 10000, "ttft_ms": 4433, "ttft_stream_ms": 2724,
+            "usage": {"output_tokens": 400}}))
+        self.assertEqual(f.snap["state"]["tps"]["ttft"], 2724)
+        f.ingest(_env(3, "turn_started", turn="t2"))
+        f.ingest(_env(4, "cli_stream", turn="t2", data={
+            "type": "result", "duration_ms": 10000, "ttft_ms": 5000,
+            "usage": {"output_tokens": 400}}))
+        self.assertEqual(f.snap["state"]["tps"]["ttft"], 5000, "无流式首字退回 ttft_ms")
+        f.ingest(_env(5, "turn_started", turn="t3"))
+        f.ingest(_env(6, "cli_stream", turn="t3", data={
+            "type": "result", "duration_ms": 10000,
+            "usage": {"output_tokens": 400}}))
+        self.assertEqual(f.snap["state"]["tps"]["ttft"], 5000, "都没有保持上一次的值")
+
+    def test_generation_window_resets_per_turn(self):
+        """上一回合（被中断、无 result）的生成窗口不带进下一回合：t2 只有 result 时长时
+        按 t2 自己的 30s 算，不混 t1 的 4s。"""
+        f = _mkfeed("e1")
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m", "content": [{"type": "text", "text": "半"}]},
+            "timing": {"0": [0, 4000]}}))
+        f.ingest(_env(3, "interrupted", data={"text": ""}))
+        self.assertEqual(f._turn_gen_ms, 0, "中断清账")
+        f.ingest(_env(4, "turn_started", turn="t2"))
+        f.ingest(_env(5, "cli_stream", turn="t2", data={
+            "type": "result", "duration_ms": 30000,
+            "usage": {"output_tokens": 1200}}))
+        self.assertEqual(f.snap["state"]["tps"]["last"], 40.0, "t2 无流式时间：1200/30s")
+
     def test_cache_hit_rate_accumulates(self):
         """a154：缓存命中率（容量卡行）——result 帧三输入分量的会话累计，
         assistant 中间帧 usage 是过程值不得入账（重复入账会虚高）。"""

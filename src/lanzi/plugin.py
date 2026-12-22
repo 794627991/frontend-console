@@ -15,8 +15,10 @@ from src.core.plugin import Plugin
 #   routes   - lanzi_bp
 #   state    - 凭据与登录态（数据目录迁移时经 app_state 的补绑登记改指新目录）
 #   gateway  - 内网模型网关的缺省值（纯常量：harness 的方案体系、net 的代理兜底取它）
+#   gateway_guard - 网关请求体护栏（纯函数：net 的代理发往网关前 / 网关 400 回来后
+#                   各查一道，把网关的 3 MB 字节死线翻译成 CLI 认的 prompt-too-long）
 # config / menu / quota / sso / worker 为域内私有实现。
-EXPORTS = ("api", "bot", "routes", "state", "gateway")
+EXPORTS = ("api", "bot", "routes", "state", "gateway", "gateway_guard")
 
 PLUGIN = Plugin(
     name="lanzi",
@@ -25,6 +27,6 @@ PLUGIN = Plugin(
     requires=("harness",),
     # 积木 2.0：harness / net 经能力表取机器人、门面与网关缺省值（harness ⇄ lanzi 互相
     # 延迟依赖，那一侧对 lanzi 是可选的：查不到就当机器人没在跑、缺省端点用通用值）
-    provides=("api", "bot", "gateway"),
+    provides=("api", "bot", "gateway", "gateway_guard"),
     process="worker",
 )

@@ -7,13 +7,19 @@ SKIP_DIRS = {"vendor", "node_modules", "__pycache__"}
 
 
 def files(root):
-    """web/js 下的全部 .js（不含 vendor 与点开头的目录），按路径排序。"""
+    """web/js 下的模块源文件（不含 vendor 与点开头的目录），按路径排序。
+
+    `.jsx` 是源、同名 `.js` 是 tools/web-build/build.mjs 的转译产物：有 `.jsx` 的只
+    扫 `.jsx`（转译产物不重复扫，改了源没重转译时守卫看到的仍是源）；其余 `.js` 照扫。"""
     base = os.path.join(root, "web", "js")
     out = []
     for dp, dns, fns in os.walk(base):
         dns[:] = sorted(d for d in dns if d not in SKIP_DIRS and not d.startswith("."))
+        names = set(fns)
         for fn in sorted(fns):
-            if fn.endswith(".js"):
+            if fn.endswith(".jsx"):
+                out.append(os.path.join(dp, fn))
+            elif fn.endswith(".js") and fn[:-3] + ".jsx" not in names:
                 out.append(os.path.join(dp, fn))
     return out
 

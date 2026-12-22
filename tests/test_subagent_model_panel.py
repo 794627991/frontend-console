@@ -348,3 +348,109 @@ def test_agent_models_still_flags_out_of_table_models_when_the_generic_lookup_bl
     assert j["invalid"] == {"broken": "glm-2-old", "fine": "kimi-k2.6"}, j    # 方案未知：模型表当空，非别名都算表外
     j2 = client.get("/api/harness/agent_models?sid=" + SID).get_json()
     assert j2["invalid"] == {"broken": "glm-2-old"}, j2    # 对照：方案认得出来时按 Kimi 的模型表算，kimi-k2.6 在表里
+
+
+# ------------------------------------- /agent_model_fix：定义文件里表外模型改成 inherit
+
+def test_agent_model_fix_rewrites_only_the_model_line_with_a_backup(panel, client):
+    """POST /agent_model_fix：把定义文件 frontmatter 的 model 改成 inherit，其余原样；写前备份；
+    写后回读；改完 /agent_models 的 invalid 里不再有它；/subagent_model 的 invalid_defs 也跟着少一条。"""
+    _two_vendors(panel)
+    _archived("Kimi")
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    body = "---\nname: broken\nmodel: glm-2-old\ndescription: 旧模型\n---\n正文第一行\nmodel: 正文里的不算\n"
+    (agents / "broken.md").write_text(body, encoding="utf-8")
+    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
+    before_models = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert before_models["invalid"] == {"broken": "glm-2-old"}, before_models
+    before_panel = client.get("/api/harness/subagent_model?sid=" + SID).get_json()
+    assert before_panel["invalid_defs"] == [{"type": "broken", "model": "glm-2-old"}], before_panel
+    r = client.post("/api/harness/agent_model_fix", json={"type": "broken", "sid": SID})
+    j = r.get_json()
+    assert r.status_code == 200 and j["ok"], j
+    assert (j["type"], j["from"], j["to"]) == ("broken", "glm-2-old", "inherit"), j
+    text = (agents / "broken.md").read_text(encoding="utf-8")
+    assert "model: inherit\n" in text and "glm-2-old" not in text, text
+    assert "description: 旧模型" in text and "model: 正文里的不算" in text, "frontmatter 其余行与正文原样"
+    baks = list(agents.glob("broken.md.bak-*"))
+    assert len(baks) == 1 and baks[0].read_text(encoding="utf-8") == body, "写前备份原样留着"
+    after = client.get("/api/harness/agent_models?sid=" + SID).get_json()
+    assert after["invalid"] == {}, after
+    assert after["agents"]["broken"] == "inherit", "agents 照读新值"
+    after_panel = client.get("/api/harness/subagent_model?sid=" + SID).get_json()
+    assert after_panel["invalid_defs"] == [], after_panel
+    # 再点一次：已经是 alias（inherit）→ 拒绝，不改
+    r2 = client.post("/api/harness/agent_model_fix", json={"type": "broken", "sid": SID})
+    assert r2.status_code == 400 and "不用改" in r2.get_json()["err"], r2.get_json()
+
+
+def test_agent_model_fix_rejects_in_table_alias_unknown_and_missing(panel, client):
+    """表内模型 / 别名不改；没有这个类型 404；缺 type 400；没有 model 行的文件 400。"""
+    _two_vendors(panel)
+    _archived("Kimi")
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    (agents / "fine.md").write_text(_agent_def("fine", "kimi-k2.6"), encoding="utf-8")
+    (agents / "alias.md").write_text(_agent_def("alias", "sonnet"), encoding="utf-8")
+    (agents / "nomodel.md").write_text("---\nname: nomodel\n---\n正文\n", encoding="utf-8")
+    # 没有 model 行：/agent_models 里本来就不出现，所以「找不到」
+    r = client.post("/api/harness/agent_model_fix", json={"type": "fine", "sid": SID})
+    assert r.status_code == 400 and "不用改" in r.get_json()["err"], r.get_json()
+    r = client.post("/api/harness/agent_model_fix", json={"type": "alias", "sid": SID})
+    assert r.status_code == 400 and "不用改" in r.get_json()["err"], r.get_json()
+    r = client.post("/api/harness/agent_model_fix", json={"type": "ghost", "sid": SID})
+    assert r.status_code == 404 and "找不到" in r.get_json()["err"], r.get_json()
+    r = client.post("/api/harness/agent_model_fix", json={"sid": SID})
+    assert r.status_code == 400 and "缺少" in r.get_json()["err"], r.get_json()
+    assert (agents / "fine.md").read_text(encoding="utf-8") == _agent_def("fine", "kimi-k2.6"), "被拒的一个字都没写"
+    assert not list(agents.glob("*.bak-*")), "被拒的不留备份"
+
+
+def test_agent_model_fix_checks_the_table_of_the_named_vendor(panel, client):
+    """带 ?name= / 带 sid：按那个方案的模型表判表外。同一份定义在 Kimi 下是表外（kimi-k2.6 不在智谱表），
+    在 Kimi 方案下是表内——按被抓的那个方案算。"""
+    _two_vendors(panel)
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    body = _agent_def("k", "kimi-k2.6")
+    (agents / "k.md").write_text(body, encoding="utf-8")
+    # 默认方案（智谱）下 kimi-k2.6 是表外
+    r0 = client.post("/api/harness/agent_model_fix", json={"type": "k", "name": "智谱"})
+    assert r0.status_code == 200 and r0.get_json()["ok"], r0.get_json()
+    # model 是 frontmatter 末行：改完闭合 --- 仍独占一行，frontmatter 合法（不写坏定义文件）
+    fixed = (agents / "k.md").read_text(encoding="utf-8")
+    assert fixed == "---\nname: k\nmodel: inherit\n---\n正文。\n", repr(fixed)
+    # 对照：Kimi 方案下同样的名字是表内 → 拒绝
+    (agents / "k2.md").write_text(_agent_def("k2", "kimi-k2.6"), encoding="utf-8")
+    r = client.post("/api/harness/agent_model_fix", json={"type": "k2", "name": "Kimi"})
+    assert r.status_code == 400 and "不用改" in r.get_json()["err"], r.get_json()
+    (agents / "k2.md").unlink()
+    # /subagent_model 按方案算 invalid_defs：改过的 k 不再是表外
+    assert any(d["type"] == "k" for d in client.get("/api/harness/subagent_model?name=智谱").get_json()["invalid_defs"]) is False
+
+
+def test_agent_model_fix_keeps_frontmatter_valid_for_edge_shapes(panel, client):
+    """几种边界形态：model 是 frontmatter 末行、CRLF、BOM、未知会话（不拿默认方案的模型表判）。
+    改完 frontmatter 闭合行都在、没被黏到值后面；CRLF 保留。"""
+    _two_vendors(panel)
+    agents = panel.home / ".claude" / "agents"
+    agents.mkdir()
+    # 1) model 是末行（无 description）
+    (agents / "last.md").write_text("---\nname: last\nmodel: glm-2-old\n---\n正文\n", encoding="utf-8")
+    # 2) CRLF
+    (agents / "crlf.md").write_bytes(b"---\r\nname: crlf\r\nmodel: glm-2-old\r\ndescription: d\r\n---\r\nbody\r\n")
+    # 3) BOM（_parse_agent_def 用 utf-8-sig 读得出来）
+    (agents / "bom.md").write_bytes(("\ufeff---\nname: bom\nmodel: glm-2-old\ndescription: d\n---\n正文\n").encode("utf-8"))
+    for typ in ("last", "crlf", "bom"):
+        r = client.post("/api/harness/agent_model_fix", json={"type": typ})
+        assert r.status_code == 200 and r.get_json()["ok"], (typ, r.get_json())
+    assert (agents / "last.md").read_text(encoding="utf-8") == "---\nname: last\nmodel: inherit\n---\n正文\n"
+    assert (agents / "crlf.md").read_bytes() == b"---\r\nname: crlf\r\nmodel: inherit\r\ndescription: d\r\n---\r\nbody\r\n"
+    assert (agents / "bom.md").read_text(encoding="utf-8-sig") == "---\nname: bom\nmodel: inherit\ndescription: d\n---\n正文\n"
+    assert client.get("/api/harness/agent_models").get_json()["invalid"] == {}
+    # 4) 未知会话：不拿默认方案的表来判，拒绝且不改
+    (agents / "u.md").write_text("---\nname: u\nmodel: glm-2-old\n---\n正文\n", encoding="utf-8")
+    r = client.post("/api/harness/agent_model_fix", json={"type": "u", "sid": "不存在的会话"})
+    assert r.status_code == 404 and "找不到" in r.get_json()["err"], r.get_json()
+    assert "glm-2-old" in (agents / "u.md").read_text(encoding="utf-8"), "被拒的一个字都没改"

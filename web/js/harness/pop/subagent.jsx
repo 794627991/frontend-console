@@ -31,6 +31,20 @@ export function SubagentCfg({ view, onClose }) {
           </select>
         </label>
         <div className="hg-subagent-note">留空 = 这一家方案自带的子代理档位，没有就跟随主会话模型。当前：<b>{view.curTxt}</b>；方案的默认模型：{view.defaultModel}</div>
+        {view.invalidDefs && view.invalidDefs.length ? (
+          <div className="hg-subagent-invalid" data-hg-sa-invalid>
+            <div className="hg-cfg-label">定义文件里模型不可用的子代理</div>
+            {view.invalidDefs.map((d) => (
+              <div key={d.type} className="hg-sa-inv-row" data-hg-sa-inv={d.type}>
+                <b>{d.type}</b>
+                <span className="hg-sa-inv-model">{d.label}</span>
+                <button type="button" className="btn" data-hg-sa-fix={d.type}
+                  onClick={() => onClose({ __fix: d.type })}>改成跟随当前模型</button>
+              </div>
+            ))}
+            <div className="hg-subagent-note">改为跟随当前模型会把这个子代理定义文件里的 model 改成 inherit（写前备份原文件）。</div>
+          </div>
+        ) : null}
       </div>
       <div className="hg-modal-acts">
         <button type="button" className="btn" onClick={() => onClose(null)}>取消</button>

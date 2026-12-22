@@ -117,11 +117,15 @@ _IMG_META_RE = re.compile(r"\[Image: [^\]]+\]")
 def _trace_append(sid, kind, text):
     try:
         from .. import app_state as _st
+        from datetime import datetime, timezone
+        _now = datetime.now(timezone.utc)
+        # 带毫秒的 ISO（与 CLI 转写 timestamp 同款）：回滚截断上界是毫秒，秒精度在同秒内
+        # 分不清「保留段末条内容之后」还是「之前」，被回滚回合的退出痕迹会漏丢
+        _ts = _now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (_now.microsecond // 1000)
         p = os.path.join(_st.STATE_DIR, "harness_trace.jsonl")
         with open(p, "a", encoding="utf-8") as f:
             f.write(json.dumps({"sid": sid, "kind": str(kind or ""),
-                                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                                    time.gmtime()),
+                                "ts": _ts,
                                 "text": str(text or "")[:200]},
                                ensure_ascii=False) + "\n")
         if os.path.getsize(p) > 262144:   # 256KB 截半保后半（警示卡日志同款）

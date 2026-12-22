@@ -53,7 +53,7 @@ const { convModel } = await web('harness/flow/convmodel.js');
 const { createSubSide, createMainSide } = await web('harness/flow/convhost.js');
 const { FlowCtx } = await web('harness/flow/bits.js');
 const { SubFlow } = await web('harness/flow/subflow.js');
-const { Turn } = await web('harness/flow/turn.js');
+const { Turn, TurnItem } = await web('harness/flow/turn.js');
 const { viewMem } = await web('harness/flow/viewmem.js');
 const { agentLive } = await web('harness/flow/agtlive.js');
 const { _HG } = await web('harness/base.js');
@@ -1000,21 +1000,38 @@ test('子窗格画出来：头上一行是类型、短题、状态、实跑的�
   assert.ok(draw(paneCtx(fresh, SUBINFO).ctx, SubFlow).includes('正在加载'));
 });
 
-test('子窗格里的回合：派给它的任务没有复制、重发、编辑，结论没有回滚；会话流里这些都还在', (t) => {
+test('子窗格里的回合：派给它的任务没有复制、重发、编辑，结论没有回滚；会话流里这些都还在', async (t) => {
   const r = subRow();
-  const rows = [r('user_input', T0, { text: '字'.repeat(400) }), r('assistant_text', T0 + 1000, { text: '结论', model: 'm' })];
+  // 两趟：第一趟有下文才有回滚按钮可比（最新一趟的结论本来就不带）
+  const rows = [r('user_input', T0, { text: '字'.repeat(400) }), r('assistant_text', T0 + 1000, { text: '结论', model: 'm' }),
+    r('user_input', T0 + 5000, { text: '第二趟' }), r('assistant_text', T0 + 6000, { text: '末尾', model: 'm' })];
   const w = subWorld(t, rows, { done: true, final: '', err: false });
-  const unit = w.model.get().units[0];
-  assert.ok(unit, '有这一个回合');
+  const units = w.model.get().units;
+  assert.ok(units.length >= 2, '有这两趟');
+  const unit = units[0];
   const inPane = draw(paneCtx(w, SUBINFO).ctx, Turn, { unit });
   const inFlow = draw(paneCtx(w, null).ctx, Turn, { unit });
-  for (const mark of ['h-resend', 'h-edit', 'h-ucopy', 'data-hg-rewind', 'can-rewind', 'data-rwa=']) {
+  for (const mark of ['data-hg-rewind', 'can-rewind']) {
     assert.equal(inPane.includes(mark), false, '子窗格里不该有：' + mark);
     assert.equal(inFlow.includes(mark), true, '会话流里该有：' + mark);
   }
-  assert.equal((inPane.match(/class="h-acopy"/g) || []).length, 1, '结论上的复制还在');
-  assert.ok(inPane.includes('fl-fold'), '派给它的任务很长：照样折叠');
-  assert.ok(inFlow.includes('fl-acts') && inPane.includes('fl-acts'));
+  assert.equal(inPane.includes('h-acopy'), true, '结论上的复制还在');
+  assert.ok(inPane.includes('title="复制"') && inPane.includes('class="fl-fold"'), '派给它的任务很长：照样折叠');
+  // 用户消息的操作栏：子窗格里整块不画（会话流里三颗在）
+  const ubItem = { type: 'user', key: 'r' + unit.user.rowId, row: unit.user };
+  const ubPane = draw(paneCtx(w, SUBINFO).ctx, TurnItem, { it: ubItem, unit });
+  const ubFlow = draw(paneCtx(w, null).ctx, TurnItem, { it: ubItem, unit });
+  for (const tt of ['复制', '重新发送', '编辑后重发']) {
+    assert.equal(ubPane.includes('title="' + tt + '"'), false, '子窗格里派给它的任务没有：' + tt);
+    assert.equal(ubFlow.includes('title="' + tt + '"'), true, '会话流里该有：' + tt);
+  }
+  // 对照（变异）：不看 sub——子窗格里也出回滚（把 items.js 改坏一处再加载，直接画结论行）
+  const src = read('harness/flow/items.js');
+  const from = 'const rewind = done && !sub && !(lastTurn && lastTurn.key === unit.key);';
+  assert.ok(src.includes(from), '变异没有命中');
+  const bad = await loadSource(src.replace(from, 'const rewind = done && !(lastTurn && lastTurn.key === unit.key);') + '\n// ' + Math.random() + '\n', 'harness/flow/items.js');
+  const mutPane = draw(paneCtx(w, SUBINFO).ctx, bad.TextRow, { item: unit.final, unit, isLast: true });
+  assert.equal(String(mutPane).includes('data-hg-rewind'), true, '变异体：子窗格里也出了回滚');
 });
 
 // ---- 激活 tab 时窗格的流 ----

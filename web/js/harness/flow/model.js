@@ -7,9 +7,9 @@
 //
 // 回合号是空的行：分割线只画三种（用户拍板「分割只有，上下文压缩，或者手动中断」，另加模型切换）。它们说的
 // 都是行序上前面那一段的事，一律并进前面最近的那个回合（用户定调「中断/退出散行全部整合进回合」）：中断是
-// 回合尾上的痕迹；模型切换在过程区里按原位；压缩续接与团队直达、成员答复两卡按原位单独成行、不随过程折叠，
-// 把前后的过程切成两段——回合跑到一半压缩续接是常态，不并进的话同一个回合会被分割线隔成前后两段，画出来
-// 行序就乱了，正在跑的那一段也不在最后。快照从这样的行开头（手里还没有回合可并）才自成一截散段。其余标记行
+// 回合尾上的痕迹；模型切换、压缩续接与团队直达、成员答复两卡按原位单独成行、不随过程折叠，把前后的过程切成
+// 两段——回合跑到一半压缩续接是常态，不并进的话同一个回合会被分割线隔成前后两段，画出来行序就乱了，正在跑
+// 的那一段也不在最后。快照从这样的行开头（手里还没有回合可并）才自成一截散段。其余标记行
 // （警示、原始提示、进程退出）不画。后台任务完成的通知不画成行：它叫醒的那个回合另起一个标题头，标题
 // 就是它（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行会话」）。协作回传的
 // 通知行不画（用户拍板：通知行是冗余通道）。
@@ -282,14 +282,15 @@ function assemble(unit, state, now) {
       unit.hasText = true;
       continue;
     }
-    // 压缩续接、两卡、团队通知按原位单独成行，不随过程折叠，把前后的过程切成两段
-    if (row.kind === 'marker' && (row.mkind === 'renew' || isCard(row) || isTeamNote(row))) {
+    // 压缩续接、两卡、团队通知、模型切换按原位单独成行，不随过程折叠，把前后的过程切成两段（模型切换不进
+    // 过程区、也不随「已工作」收起，常显在外层——用户拍板「切模型必须要在外面的」）
+    if (row.kind === 'marker' && (row.mkind === 'renew' || row.mkind === 'model_switched' || isCard(row) || isTeamNote(row))) {
       flow.push({ type: isCard(row) ? 'card' : 'mark', key: 'r' + row.rowId, row, solo: true });
       continue;
     }
-    // 并进来的两种：中断留到回合尾（收着过程也要看得出这一回合停在那儿），模型切换在过程区里按原位画
+    // 中断留到回合尾（收着过程也要看得出这一回合停在那儿）
     if (row.kind === 'marker' && row.mkind === 'interrupted') { unit.tail.push(row); continue; }
-    if (row.kind === 'marker' && row.mkind !== 'model_switched') continue;
+    if (row.kind === 'marker') continue;
     let seg = flow.length ? flow[flow.length - 1] : null;
     if (!seg || seg.type !== 'work') {
       seg = { type: 'work', key: 'w' + row.rowId, rows: [], items: [], running: false };
@@ -324,6 +325,11 @@ function assemble(unit, state, now) {
 // 回合的「已工作」里装什么（见文件头）：最后一条正文之前的一切，用户续的话与团队的两张卡除外；一条正文都还没有
 // 的时候是全部（照 ZCode）。压缩的分割线也收在里面（用户拍板「收拢，展开时才看得见」）。记号按位置打、不看回合
 // 在不在跑——这一层从回合一开始就在，条目一出来就归进去，回合一结束只是收拢，不用挪窝
+// 团队通知是「谁叫醒了这一回合」的摘要行：收着过程也常显一行，不跟着「已工作」折叠（用户拍板
+// 「这个红框内的回来的通知卡我很喜欢，务必保留」）；模型切换同样常显在外层（用户拍板「切模型必须要在外面的」）；
+// 其余非用户、非卡片的条目照旧归进过程段
+const staysOut = (it) => it.type === 'mark' && it.row
+  && (isTeamNote(it.row) || it.row.mkind === 'model_switched');
 function markHistory(unit) {
   const items = unit.items;
   let last = -1;
@@ -342,7 +348,7 @@ function markHistory(unit) {
   unit.histCount = 0;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
-    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card';
+    it.hist = (last < 0 || i < last) && it.type !== 'user' && it.type !== 'card' && !staysOut(it);
     if (it.hist) unit.histCount++;
   }
 }
@@ -401,12 +407,16 @@ export function buildUnits(rows, state, now, memo, stale) {
       continue;
     }
     let unit = byTurn.get(tid);
-    if (!unit) {
+    const fresh = !unit;
+    if (fresh) {
       unit = newUnit(tid);
       byTurn.set(tid, unit);
       units.push(unit);
     }
-    if (note) { unit.note = note; note = ''; }
+    // 通知只喂给新起的回合（被叫醒的那一个）：夹在还没跑完的回合中间时（busy 期 CLI
+    // 排队注入是常态）不消费——挂给旧回合它 origin 不是唤醒来源、标题头显示不出来，
+    // note 就白白丢了，等真正的新回合来再挂（用户实锤「分割头光秃秃没有任务名」）
+    if (note && fresh) { unit.note = note; note = ''; }
     unit.rows.push(row);
     last = unit;
     loose = null;
@@ -437,17 +447,49 @@ export function buildUnits(rows, state, now, memo, stale) {
   return units;
 }
 
-/** 后台任务完成通知里带的标题：取 <summary>（没有就取 <result>）里的文字压成一行截 80 字。 */
-export function noteSummary(text) {
+/** 通知里 <tag> 的内容：完整开闭标签对才认，HTML 实体还原（照宿主的读法，&amp; 最后还原防二次解转义）。 */
+function tagText(t, tag) {
+  const m = t.match(new RegExp('<' + tag + '>([\\s\\S]*?)</' + tag + '>', 'i'));
+  if (!m) return '';
+  return m[1].trim().replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+// 后台任务通知的状态三态（照宿主的归一）：被停一族算「被终止」，failed/lost 算「失败」，其余一律完成
+const BG_STOPPED = ['stopped', 'cancelled', 'canceled', 'interrupted', 'killed'];
+const BG_FAILED = ['failed', 'lost', 'error'];
+
+/** 后台任务通知 → 标题文案（用户拍板「zcode的后台任务完成分割都是有任务名的」）。CLI 通知形态：
+ *  …<status>killed</status><summary>Background command "任务名" was stopped after reaching its
+ *  background time limit</summary>…——任务名取 summary 引号里的（没有引号壳的子代理通知用全文），
+ *  被终止的带上原因（达到后台时限 / 系统内存吃紧），不区分状态一律写「完成」是撒谎（用户实锤
+ *  「后台任务被回收了，没完成」的分割也写着完成）。摘要都没有时回空串，调用方走兜底文案。 */
+export function bgNoteTitle(text) {
   const t = String(text || '');
-  const m = t.match(/<summary>([\s\S]*?)<\/summary>/i) || t.match(/<result>([\s\S]*?)<\/result>/i);
-  return oneLine(m ? m[1] : '', 80);
+  const st = tagText(t, 'status').toLowerCase();
+  let s = tagText(t, 'summary');
+  if (!s) s = tagText(t, 'result') || tagText(t, 'error');
+  const m = s.match(/"([^"]{1,120})"/);
+  const name = m ? m[1] : oneLine(s, 60);
+  let word = '';
+  let why = '';
+  if (BG_STOPPED.includes(st)) {
+    word = '后台任务被终止';
+    if (/time limit/i.test(s)) why = '达到后台时限';
+    else if (/low on memory/i.test(s)) why = '系统内存吃紧';
+  } else if (BG_FAILED.includes(st)) {
+    word = '后台任务失败';
+  } else {
+    word = '后台任务完成';
+  }
+  return word + (name ? ' · ' + name : '') + (why ? '（' + why + '）' : '');
 }
 
 /** 被叫醒的回合的标题头写什么（用户拍板「后台任务完成后，另起一个标题头，然后AI接着这个标题头进行
- *  会话」）：后台任务完成的就是那个任务——通知里带的，后端给什么写什么，不加别的前缀，通知里没带
- *  可写的就写「后台任务完成」；成员回报与自动续接写明来源。 */
+ *  会话」）：按通知的状态与任务名写（见 bgNoteTitle）；note 没挂上时（极少见：用户消息恰好插在
+ *  通知与唤醒回合之间）写中性的「后台任务结束」——不知道是完成还是被杀，不写完成那个词。
+ *  成员回报与自动续接写明来源。 */
 export function srcText(unit) {
-  if (unit.origin === 'backgroundResult') return (unit.note && noteSummary(unit.note)) || '后台任务完成';
+  if (unit.origin === 'backgroundResult') return (unit.note && bgNoteTitle(unit.note)) || '后台任务结束';
   return turnSourceText(unit.origin);
 }

@@ -47,7 +47,7 @@ export const PreviewCards = memo(function PreviewCards({ unit }) {
   if (!g.current) g.current = guard(signal);
   // 初值：结论齐全（哪怕是过了时效的旧结论）就先画。回合被虚拟列表卸载再挂载时缓存多半已过期，
   // 不先画旧结论的话首帧是空的，下面的 effect 查完再回填会把滚动位置顶一下
-  const [visible, setVisible] = useState(() => settledKnown(cards) || settledCached(cards));
+  const [visible, setVisible] = useState(() => settledKnown(cards) || settledCached(cards) || []);
   useEffect(() => {
     if (!cards.length) { setVisible([]); return; }
     const settled = settledKnown(cards);
@@ -58,7 +58,7 @@ export const PreviewCards = memo(function PreviewCards({ unit }) {
       if (g.current.live(ticket)) setVisible(v);
     }, () => { if (g.current.live(ticket)) setVisible([]); });
   }, [cards]);
-  if (!visible.length) return null;
+  if (!visible || !visible.length) return null;
   return (
     <div className="fl-acards" data-fl-acards={unit.key}>
       {visible.map((c) => (

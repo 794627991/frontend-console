@@ -71,6 +71,22 @@ function _hgPollBoot() {
   });
 }
 
+// 右侧分屏的 tab 条（subpane/tabs.jsx 的 SubTabs）：点一格切过去、点格上的 ✕ 关掉它
+export function subTabClose(tid) {
+  const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);   // 运行态要在 drop 之前取（drop 后档案即散）
+  _subDrop(tid);
+  if (wasRun) showBanner('已关闭视图——任务继续后台运行，可在面板子代理区重新打开', 3200);
+}
+export function subTabPick(tid) {
+  if (_subIsPseudo(tid)) _sub.manual = true;   // 用户点伪 tab 来看：回合终结不该把分屏收走
+  // 文档面板的伪 tab 由 docview 懒建——_subActivate 对未注册的 tid 静默早退
+  if (_subDocOpenTids && _subDocOpenTids.indexOf(tid) >= 0 && !_sub.tabs[tid]) {
+    try { if (typeof DocView.openDocOpenTab === 'function') DocView.openDocOpenTab(); } catch (_) {}
+    return;
+  }
+  _subActivate(tid);
+}
+
 function buildClaudeHarnessTab(opts = {}) {
   for (const pid in connections) {
     const c = connections[pid];
@@ -216,11 +232,11 @@ function buildClaudeHarnessTab(opts = {}) {
     // 之后哪个状态帧带全量队列，它就跟着回到列表里。条目对象显式传参，不按下标
     // 回读：splice 之后再读 arr[i]，读到的是下一条或 undefined（单条队列的删除
     // 空转不发，多条队列误发下一条的 id）（用户实锤「编辑掉的测试1 复活在待发送区
-    // 又被发出」）
+    // 又被发出」）；edit 在后端是消去这一条（URL 没有 edit 动作），上报时按 del 发
     const it = arr[i];
     if (it.id) {
       apiPost('/api/harness/queue_act',
-              Object.assign({ sid: _HG.sid, id: it.id, act }),
+              Object.assign({ sid: _HG.sid, id: it.id, act: act === 'edit' ? 'del' : act }),
               { label: '队列操作失败' });
     }
     if (act === 'del') {
@@ -349,22 +365,6 @@ function buildClaudeHarnessTab(opts = {}) {
     perm: (el) => permPopOpen(el), think: (el) => thinkPopOpen(el), model: (el) => modelPopOpen(el),
     skill: (el) => skillPopOpen(el), mcp: (el) => mcpPopOpen(el),
   };
-  // 右侧分屏的 tab 条（subpane/tabs.jsx 的 SubTabs）：点一格、点格上的 ✕
-  function subTabClose(tid) {
-    const wasRun = !!(_sub.tabs[tid] && _sub.tabs[tid].run);   // 运行态要在 drop 之前取（drop 后档案即散）
-    _subDrop(tid);
-    if (wasRun) showBanner('已关闭视图——任务继续后台运行，可在面板子代理区重新打开', 3200);
-  }
-  function subTabPick(tid) {
-    if (_subIsPseudo(tid)) _sub.manual = true;   // 用户点伪 tab 来看：回合终结不该把分屏收走
-    // 文档面板的伪 tab 由 docview 懒建——_subActivate 对未注册的 tid 静默早退
-    if (_subDocOpenTids && _subDocOpenTids.indexOf(tid) >= 0 && !_sub.tabs[tid]) {
-      try { if (typeof DocView.openDocOpenTab === 'function') DocView.openDocOpenTab(); } catch (_) {}
-      return;
-    }
-    _subActivate(tid);
-  }
-
   let overlayEl = null;   // 输入框衬底的节点（InputOverlay 挂上经 overlayEl 入口交进来、卸掉交回 null）：只本文件用
   // 交给骨架（page/frame.jsx）的入口表：各槽组件的点击 + 骨架自己的按钮 / 输入框 / 节点回调
   const pageOn = {
@@ -479,15 +479,18 @@ function buildClaudeHarnessTab(opts = {}) {
       nodes.input.focus();
       toBottom();
     },
-    async msgRewind(btn, anchor) {
+    async msgRewind(btn, anchor, anchorTs) {
       if (_HG.busy) { showBanner('AI 正在回复，结束后再回滚', 2400, true); return; }
       if (!_HG.sid) { showBanner('当前没有活动会话', 2000, true); return; }
       if (!anchor) { showBanner('这条消息没有回滚锚点', 2400, true); return; }
       btn.disabled = true;
+      const body = { sid: _HG.sid, anchor };
+      const ats = Number(anchorTs) || 0;
+      // 被点回复的时刻（流式首字 + 生成时长 = 定稿时刻，与转写 timestamp 同口径）：同前缀的重复回复就近匹配
+      if (ats) body.anchor_ts = ats;
       try {
         const r = await fetch('/api/harness/rewind', { method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sid: _HG.sid, anchor }) });
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         const j = await r.json();
         if (!j.ok) { showBanner('回滚失败：' + (j.err || '未知'), 3600, true); return; }
         showBanner(j.msg, 3600);
@@ -495,7 +498,7 @@ function buildClaudeHarnessTab(opts = {}) {
         const _c = _HG.v4Cur;
         if (_c && _c.sid === _HG.sid && !_c.store._closed) _c.store.realign();
       } catch (err) { showBanner('回滚失败：' + err, 3000, true); }
-      btn.disabled = false;
+      finally { btn.disabled = false; }
     },
     copyCode(btn, text) {
       Promise.resolve(copyText(text)).then((ok) => {
