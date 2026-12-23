@@ -884,3 +884,234 @@ def test_a_renewed_turn_reads_the_same_live_and_synthesized(box, monkeypatch):
     assert not bad and len(seen) == len(cold) == 2, bad
     assert [r["kind"] for r in seen] == ["turn_header", "marker"] and seen[1]["mkind"] == "renew"
     assert differ({"text": "a"}, {"text": "b"}) == {"text"}, "比对函数失效"
+
+
+# ---------------------------------------------------------------- 实时速率（流式期估算）
+
+def _assistant_final(text, model="m", timing=None, turn="t1"):
+    env = _env(0, "cli_stream", turn=turn, data={"type": "assistant",
+                                      "message": {"model": model,
+                                                  "content": [{"type": "text", "text": text}]}})
+    if timing is not None:
+        env["timing"] = timing
+    return env
+
+
+def _result_env(seq, ot, turn="t1", **extra):
+    data = {"type": "result", "duration_ms": 1000,
+            "usage": {"output_tokens": ot, "input_tokens": 100}}
+    data.update(extra)
+    return _env(seq, "cli_stream", turn=turn, data=data)
+
+
+def _tps(feed):
+    return feed.snap["state"].get("tps", feed._tps)
+
+
+def _ms(model="m", ts=1000):
+    return (dict(MSG_START, message=dict(MSG_START["message"], model=model)), ts)
+
+
+def test_live_rate_is_chars_per_window_over_calibrated_ratio(box):
+    """流式期速率：2 秒滑窗的字符增量 ÷ 跨度 ÷ chars/token（默认 2），跨度不足 200ms 不算。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001)], turn="t1")
+    assert _tps(feed)["live"] == 0 and _tps(feed)["liveAt"] == 0, "还没字符：没有速率"
+    feed.stream([(_text(0, "字" * 500), 1100)], turn="t1")
+    assert _tps(feed)["live"] == 0, "窗口里只有 1 个样本：跨度 0，不够 200ms"
+    feed.stream([(_text(0, "字" * 500), 1200)], turn="t1")
+    assert _tps(feed)["live"] == 0, "跨度 100ms < 200ms：评不出速率"
+    feed.stream([(_text(0, "字" * 500), 1301)], turn="t1")
+    # 样本 (1100,500) (1200,1000) (1301,1500)：增量 1000、跨度 201ms → 4975.1 字/s ÷ 2 = 2487.6
+    assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (2487.6, 1301)
+
+
+def test_live_rate_throttles_then_decays_when_output_stops(box):
+    """节流：值变了也要隔 400ms 才推；停更超过 2 秒归零（「思考中…」），工具执行 / 请求间隙不算速度。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 500), 1100)], turn="t1")
+    feed.stream([(_text(0, "字" * 500), 1200)], turn="t1")
+    feed.stream([(_text(0, "字" * 500), 1301)], turn="t1")
+    assert _tps(feed)["live"] == 2487.6
+    # 1350 又来了 500 字：速率变了（窗口起点变了），但离上次推帧只过 49ms → 不推
+    feed.stream([(_text(0, "字" * 500), 1350)], turn="t1")
+    assert _tps(feed)["live"] == 2487.6 and _tps(feed)["liveAt"] == 1301, "400ms 内不重推"
+    # 1701：过了 400ms，按新窗口算（窗首 (1100,500) 到 (1701,2001)：增量 1501 / 601ms ÷ 2 = 1248.8）
+    feed.stream([(_text(0, "字" * 1), 1701)], turn="t1")
+    assert _tps(feed)["live"] == round((2001 - 500) * 1000.0 / 601 / 2, 1)
+    # 停更 2 秒后来了个 ping：滑窗空转 → 归零，liveAt 也清掉
+    feed.stream([(PING, 3800)], turn="t1")
+    assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (0, 0), "停更超 2 秒：归零"
+
+
+def test_live_rate_steady_stream_refreshes_live_at(box):
+    """恒速流：值不变也要每 400ms 推一帧刷新 liveAt——不刷新的话前端 2 秒时效一到就把正在生成的流
+    显示成「思考中…」。"""
+    feed = F.V4Feed(epoch="e1")
+    # 每 100ms 来 100 字，节拍均匀：每个窗口的速率都是 100 × 1000 / 100 ÷ 2 = 500
+    frames = [(MSG_START, 1000), (_start(0, TEXT0), 1001)] + \
+             [(_text(0, "字" * 100), 1100 + 100 * k) for k in range(30)]
+    for k in range(0, len(frames), 5):
+        feed.stream(frames[k:k + 5], turn="t1")
+    last_ts = 1100 + 100 * 29
+    assert _tps(feed)["live"] == 500.0, "恒速 500 tok/s"
+    # liveAt 跟着刷新：离末帧不超过节流间隔（值从没变过，只刷新 liveAt 的那几拍也推了）
+    assert 0 <= last_ts - _tps(feed)["liveAt"] <= 400, "liveAt 跟着刷新（最后一拍在 400ms 内推过）"
+    # 只进 5 帧 ~500ms 时：liveAt 至少推到序列末尾前 400ms 以内
+    feed2 = F.V4Feed(epoch="e1")
+    feed2.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 100), 1100)], turn="t1")
+    feed2.stream([(_text(0, "字" * 100), 1200)], turn="t1")
+    feed2.stream([(_text(0, "字" * 100), 1301)], turn="t1")
+    assert _tps(feed2)["live"] == round(200 * 1000.0 / 201 / 2, 1) and _tps(feed2)["liveAt"] == 1301
+
+
+def test_live_rate_counts_tool_input_chars(box):
+    """工具入参的 input_json_delta 也算流式字符（校准分子里有它，实时速率不看它是否落行）。"""
+    feed = F.V4Feed(epoch="e1")
+    cb = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}
+    feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 100), 1100)], turn="t1")
+    feed.stream([(_start(1, cb), 1100), (_json(1, "x" * 400), 1200)], turn="t1")
+    feed.stream([(_json(1, "x" * 500), 1301)], turn="t1")
+    # 空入参工具块按定稿同款 json.dumps({}) 记 2 字；样本 (1100,100) (1200,502) (1301,1002)：增量 902
+    assert feed._stream_tools[1]["n"] == 902
+    assert _tps(feed)["live"] == round(902 * 1000.0 / 201 / 2, 1)
+    assert not [r for r in feed.snap["rows"] if r["kind"] == "tool_call"], "工具块不在流式期落行"
+
+
+def test_live_rate_cleared_at_turn_resets(box):
+    """回合开始 / 报错 / 中断 / result 结算都把 live 与 liveAt 清零（并随 state 帧发下去）。"""
+    for tail, data in (("turn_started", {}), ("turn_error", {}), ("interrupted", {})):
+        feed = F.V4Feed(epoch="e1")
+        feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 500), 1100)], turn="t1")
+        feed.stream([(_text(0, "字" * 500), 1200)], turn="t1")
+        feed.stream([(_text(0, "字" * 500), 1301)], turn="t1")
+        assert _tps(feed)["live"] == 2487.6
+        feed.ingest(_env(1, tail, data=data))
+        assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (0, 0), tail
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "turn_started"))
+    feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 500), 1100)], turn="t1")
+    feed.stream([(_text(0, "字" * 500), 1200)], turn="t1")
+    feed.stream([(_text(0, "字" * 500), 1301)], turn="t1")
+    feed.ingest(_env(2, "turn_complete", data={"duration_ms": 5000}))
+    assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (0, 0), "没有 result 直接 complete 也清零"
+    feed.ingest(_result_env(3, 100))
+    assert (_tps(feed)["live"], _tps(feed)["liveAt"]) == (0, 0), "result 结算后清零"
+    # 结算之后再没新字符、再来一个帧也不会有旧速率冒出来
+    feed.stream([(PING, 1400)], turn="t1")
+    assert _tps(feed)["live"] == 0
+
+
+def test_chars_per_token_is_calibrated_after_result_and_smoothed(box):
+    """回合完成后用本回合字符数 ÷ 实报 output_tokens 校准 chars/token（clamp 1..6，0.35 新 + 0.65 旧），
+    下一回合流式就按校准值换算；按模型分桶，换模型用该模型自己的值（没校准过用默认 2）。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "turn_started"))
+    feed.ingest(_assistant_final("字" * 200, model="m1", timing={"0": [0, 1000]}))
+    feed.ingest(_result_env(2, 50))
+    # raw = 200 / 50 = 4 → 0.35 × 4 + 0.65 × 2 = 2.7
+    assert feed._c2t == round(0.35 * 4 + 0.65 * 2, 10)
+    assert feed._c2t_by_model["m1"] == feed._c2t
+    # 下一回合：message_start 带 m1；窗首 (5100,500) 到 (5400,1000)：500 / 300ms ÷ 2.7 = 617.3
+    feed.stream([_ms("m1", 5000), (_start(0, TEXT0), 5001), (_text(0, "字" * 500), 5100)], turn="t2")
+    feed.stream([(_text(0, "字" * 500), 5400)], turn="t2")
+    assert _tps(feed)["live"] == round(500 * 1000.0 / 300 / feed._c2t, 1)
+    # 换模型 m2：没校准过 → 默认 2（隔开 2 秒以上让滑窗清净；500 / 300ms ÷ 2 = 833.3）
+    # 注意 t2 里换模型：message_start 带 m2，_set_turn_model 切到 m2 的桶（未校准 → 默认 2）
+    feed.stream([_ms("m2", 9000), (_start(0, TEXT0), 9001), (_text(0, "字" * 500), 9100)], turn="t2")
+    feed.stream([(_text(0, "字" * 500), 9400)], turn="t2")
+    assert _tps(feed)["live"] == round(500 * 1000.0 / 300 / 2.0, 1), "m2 用默认 2"
+    # 换回 m1：用回它的 2.7（500 / 300ms ÷ 2.7 = 617.3）
+    feed.stream([_ms("m1", 12000), (_start(0, TEXT0), 12001), (_text(0, "字" * 500), 12100)], turn="t2")
+    feed.stream([(_text(0, "字" * 500), 12400)], turn="t2")
+    assert _tps(feed)["live"] == round(500 * 1000.0 / 300 / feed._c2t_by_model["m1"], 1), "m1 用它校准过的值"
+
+
+def test_chars_per_token_calibration_guards(box):
+    """校准门槛：输出或字符不足 40 不校准；比值出 [0.6, 8] 判坏不采（保留原值）。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "turn_started"))
+    feed.ingest(_assistant_final("字" * 200, model="m1", timing={"0": [0, 1000]}))
+    feed.ingest(_result_env(2, 30))                     # 输出不足 40
+    assert feed._c2t == 2.0 and not feed._c2t_by_model
+    feed.ingest(_env(3, "turn_started", turn="t2"))
+    feed.ingest(_assistant_final("字" * 30, model="m1", timing={"0": [0, 1000]}))
+    feed.ingest(_result_env(4, 50))                     # 字符不足 40
+    assert feed._c2t == 2.0
+    feed.ingest(_env(5, "turn_started", turn="t3"))
+    feed.ingest(_assistant_final("字" * 1000, model="m1", timing={"0": [0, 1000]}))
+    feed.ingest(_result_env(6, 50))                     # raw = 20 > 8：判坏
+    assert feed._c2t == 2.0 and not feed._c2t_by_model
+    # 平滑：已校准过的值再校准
+    feed.ingest(_env(7, "turn_started", turn="t4"))
+    feed.ingest(_assistant_final("字" * 200, model="m1", timing={"0": [0, 1000]}, turn="t4"))
+    feed.ingest(_result_env(8, 50, turn="t4"))          # raw=4 → 2.7
+    feed.ingest(_env(9, "turn_started", turn="t5"))
+    feed.ingest(_assistant_final("字" * 200, model="m1", timing={"0": [0, 1000]}, turn="t5"))
+    feed.ingest(_result_env(10, 100, turn="t5"))        # raw=2 → 0.35×2 + 0.65×2.7 = 2.455
+    assert feed._c2t == round(0.35 * 2 + 0.65 * 2.7, 10)
+
+def test_live_rate_survives_wall_clock_rollback(box):
+    """墙钟回拨：一帧的 ts 早于上一样本时滑窗作废、重起基线，节流不卡死（不会钉在旧速率上）。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream([(MSG_START, 1000), (_start(0, TEXT0), 1001), (_text(0, "字" * 100), 1100)], turn="t1")
+    feed.stream([(_text(0, "字" * 100), 1200)], turn="t1")
+    feed.stream([(_text(0, "字" * 100), 1301)], turn="t1")
+    assert _tps(feed)["live"] == round(200 * 1000.0 / 201 / 2, 1) and _tps(feed)["liveAt"] == 1301
+    # 墙钟回拨 1 小时：先来一帧 → 滑窗作废、live 清零，不能留着回拨前旧值
+    back = 1301 - 3600000
+    feed.stream([(_text(0, "字" * 100), back + 100)], turn="t1")
+    assert _tps(feed)["live"] == 0 and _tps(feed)["liveAt"] == 0, "回拨后旧速率要清掉，不能冻结在旧值"
+    # 回拨后再流两帧（跨度 200ms）：速率按新基线算出来并推（节流没被负差值卡死）
+    feed.stream([(_text(0, "字" * 100), back + 200)], turn="t1")
+    feed.stream([(_text(0, "字" * 100), back + 400)], turn="t1")
+    assert _tps(feed)["live"] == round(200 * 1000.0 / 300 / 2, 1) and _tps(feed)["liveAt"] == back + 400
+
+
+def test_stream_tolerates_non_dict_frames_and_skips_whitespace_only_blocks(box):
+    """message_start.message / content_block / delta 不是 dict 时防御不抛；纯空白块不计进滑窗（与校准
+    分子的口径一致）；工具块空入参按定稿同款的 json.dumps({}) 两字符计。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.stream([({"type": "message_start", "message": "legacy"}, 1000),
+                 ({"type": "content_block_start", "index": 0, "content_block": "x"}, 1001),
+                 ({"type": "content_block_delta", "index": 0, "delta": "y"}, 1002),
+                 (_start(0, TEXT0), 1003)], turn="t1")
+    assert _tps(feed)["live"] == 0
+    # 纯空白块：先 500 个空格再来内容 → 内容一到，攒着的空白一并计入（样本 (1300,1099)）
+    feed.stream([(_text(0, " " * 500), 1100), (_text(0, " " * 500), 1200)], turn="t1")
+    assert _tps(feed)["live"] == 0, "纯空白块还没有非空白内容：不计"
+    feed.stream([(_text(0, "字" + " " * 98), 1300)], turn="t1")
+    # 窗口内只有 (1300,1099) 一个样本 → 还评不出；再来一帧 (1501,1100)：增量 1、跨度 201ms → 2.5
+    feed.stream([(_text(0, "字"), 1501)], turn="t1")
+    assert _tps(feed)["live"] == round(1 * 1000.0 / 201 / 2, 1)
+    # 工具块空入参：计 "{}" 两字符
+    feed.stream([(_start(1, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}), 1501)], turn="t1")
+    assert feed._stream_tools[1]["n"] == 2
+
+
+def test_calibration_is_per_turn_and_hold_wake_ups_do_not_recalibrate(box):
+    """同一回合只校准一次（hold 唤醒的多条 result 不二次校准）；新回合先回到默认换算比，
+    message_start 带模型名才切回该模型的桶。"""
+    feed = F.V4Feed(epoch="e1")
+    feed.ingest(_env(1, "turn_started"))
+    feed.ingest(_assistant_final("字" * 100, model="m1", timing={"0": [0, 1000]}))
+    feed.ingest(_env(2, "turn_hold", data={"n": 1}))
+    feed.ingest(_result_env(3, 50))                     # 100 / 50 = 2 → 0.35×2 + 0.65×2 = 2.0
+    assert feed._c2t == 2.0 and feed._c2t_turn == "t1"
+    # 唤醒回合：再出 200 字，第二条 result（output_tokens 是整回合累加）：不再校准
+    feed.ingest(_assistant_final("字" * 200, model="m1", timing={"0": [0, 1000]}))
+    feed.ingest(_result_env(4, 50, duration_ms=2000))
+    assert feed._c2t == 2.0 and feed._c2t_by_model["m1"] == 2.0, "同回合第二条 result 不二次校准"
+    # 新回合真帧不带 model：回到默认值，不用上一回合的桶
+    feed.ingest(_env(5, "turn_started", turn="t2"))
+    assert feed._turn_model == "" and feed._c2t == 2.0
+    # 新回合 t3：assistant 帧带 m1 400 字，result 100 tok → raw=4 → 0.35×4 + 0.65×2.0 = 2.7
+    feed.ingest(_env(6, "turn_started", turn="t3"))
+    feed.ingest(_assistant_final("字" * 400, model="m1", timing={"0": [0, 1000]}, turn="t3"))
+    feed.ingest(_result_env(7, 100, turn="t3"))
+    assert feed._c2t_by_model["m1"] == round(0.35 * 4 + 0.65 * 2.0, 10) == feed._c2t
+    feed.ingest(_env(8, "turn_started", turn="t4"))
+    assert feed._c2t == 2.0, "新回合起手是默认值"
+    feed.stream([_ms("m1", 20000), (_start(0, TEXT0), 20001), (_text(0, "字" * 500), 20100)], turn="t4")
+    feed.stream([(_text(0, "字" * 500), 20400)], turn="t4")
+    assert _tps(feed)["live"] == round(500 * 1000.0 / 300 / feed._c2t_by_model["m1"], 1), "message_start 切到 m1 的桶"

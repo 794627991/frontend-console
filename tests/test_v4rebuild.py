@@ -199,6 +199,30 @@ def test_a_tool_result_that_came_back_as_an_error_is_marked_so(synthesize):
     assert got[2] == resulted(20, "h1", "tu1", "报错", is_error=True)
 
 
+def test_a_successful_write_synthesizes_the_changed_file_hint(synthesize):
+    """写文件类工具成功的合成结果帧带上 tool_use_result.filePath（与实时 CLI 帧同形）：
+    重启后从转写合成的回合头才有变更集；只读 / 失败 / 没有路径的不带。"""
+    got = synthesize([
+        call(10, "Write", "w1", {"file_path": "D:\\proj\\a.md"}, "ok"),
+        call(12, "NotebookEdit", "w2", {"notebook_path": "nb.ipynb"}, "ok"),
+        call(14, "Write", "w3", {"file_path": "D:\\proj\\bad.md"}, "err", err=True),
+        call(16, "Read", "r1", {"file_path": "D:\\proj\\c.md"}, "内容"),
+    ])
+    users = [e for e in got if e["kind"] == "event" and e["data"].get("type") == "user"]
+    assert [e["data"].get("tool_use_result") for e in users] == [
+        {"filePath": "D:\\proj\\a.md"}, {"filePath": "nb.ipynb"}, None, None]
+    # 变异对照：结果帧不带 extra 时 tool_use_result 缺席，合成段回合头就没有变更集
+    orig = RB._Synth._frame
+
+    def plain_frame(self, ts, mtype, content, model="", extra=None):
+        return orig(self, ts, mtype, content, model)
+    import pytest as _pytest
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(RB._Synth, "_frame", plain_frame)
+        bad = synthesize([call(10, "Write", "w1", {"file_path": "D:\\proj\\a.md"}, "ok")])
+    assert all(e["data"].get("tool_use_result") is None for e in bad if e["kind"] == "event"), "变异体：没有 tool_use_result"
+
+
 def test_a_tool_call_with_no_result_gets_no_result_event(synthesize):
     """进程在结果回来之前就被杀了：转写里这一行没有结果。不编一个结果出来。"""
     got = synthesize([user(10, "问"), call(12, "Bash", "tu1", {"command": "sleep 100"}),

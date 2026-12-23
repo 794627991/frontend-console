@@ -23,7 +23,7 @@
    "term": 7
   },
   "harness": {
-   "core": 98,
+   "core": 99,
    "doc": 5,
    "net": 1,
    "term": 3
@@ -99,7 +99,7 @@
   "js/core/store.js": 15,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 21,
+  "js/core/timers.js": 22,
   "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -437,7 +437,7 @@
   "js/harness/page/syscards.js": 0,
   "js/harness/page/welcome.js": 1,
   "js/harness/panel.js": 11,
-  "js/harness/pop/ctxcard.js": 2,
+  "js/harness/pop/ctxcard.js": 3,
   "js/harness/pop/items.js": 0,
   "js/harness/pop/layer.js": 9,
   "js/harness/pop/mcp.js": 2,
@@ -2564,6 +2564,7 @@
    "exports": [
     "MAX_CANDIDATES",
     "MAX_VISIBLE",
+    "TURN_SLACK_MS",
     "TYPES",
     "WRITE_TOOLS",
     "buildCards",
@@ -2578,10 +2579,12 @@
     "resolveVisibleCards",
     "settledCached",
     "settledKnown",
+    "turnGate",
     "turnText",
     "typeOf",
     "typeOfPath",
-    "visibleKnown"
+    "visibleKnown",
+    "winKeyOf"
    ],
    "imports": {}
   },
@@ -3905,6 +3908,9 @@
     "CtxCard"
    ],
    "imports": {
+    "js/core/timers.js": [
+     "interval"
+    ],
     "js/harness/composer/model.js": [
      "ctxCardView"
     ],

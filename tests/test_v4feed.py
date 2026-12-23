@@ -185,6 +185,102 @@ class TestMainReducer(_HWMTestCase):
         self.assertTrue(f.snap["state"]["busy"] is False)
         self.assertEqual(f.snap["seq"], 5)
 
+    def test_changed_files_collected_on_header(self):
+        """写文件类工具成功的结果带 tool_use_result.filePath → 记到回合头的 changedFiles 上：
+        反斜杠归一、大小写去重、失败（is_error）与没有 filePath 的结果不算；正文没提到的文件也记。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started"))
+        f.ingest(_env(2, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m1", "content": [
+                {"type": "text", "text": "写好了"},
+                {"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": "a.md"}},
+            ]}}))
+        f.ingest(_env(3, "cli_stream", data={"type": "user", "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]},
+            "tool_use_result": {"type": "create", "filePath": "D:\\proj\\a.md"}}))
+        hdr = f.snap["rows"][0]
+        self.assertEqual(hdr["kind"], "turn_header")
+        self.assertEqual(hdr["changedFiles"], ["D:/proj/a.md"])
+        # 同一文件换大小写 / 正斜杠再来一次：不重复记
+        f.ingest(_env(4, "cli_stream", data={"type": "assistant", "message": {
+            "model": "m1", "content": [{"type": "tool_use", "id": "e1", "name": "Edit", "input": {}}]}}))
+        f.ingest(_env(5, "cli_stream", data={"type": "user", "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "e1", "content": "ok"}]},
+            "tool_use_result": {"type": "update", "filePath": "d:/PROJ/A.md"}}))
+        self.assertEqual(f.snap["rows"][0]["changedFiles"], ["D:/proj/a.md"])
+        # 失败的结果（is_error）不算；没有 filePath 的（Bash：只有 stdout）不算；filePath 不是字符串不算
+        f.ingest(_env(6, "cli_stream", data={"type": "user", "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "e1", "is_error": True, "content": "err"}]},
+            "tool_use_result": {"filePath": "D:/proj/bad.md"}}))
+        f.ingest(_env(7, "cli_stream", data={"type": "user", "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "x", "content": "stdout"}]},
+            "tool_use_result": {"stdout": "hi", "stderr": ""}}))
+        f.ingest(_env(8, "cli_stream", data={"type": "user", "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "y", "content": "ok"}]},
+            "tool_use_result": {"filePath": 123}}))
+        self.assertEqual(f.snap["rows"][0]["changedFiles"], ["D:/proj/a.md"])
+        # 第二个文件另起一条；子代理镜像帧（parent_tool_use_id）写成功的也记本回合变更集，但不落主投影的行
+        n_before = len(f.snap["rows"])
+        f.ingest(_env(9, "cli_stream", data={"type": "user", "parent_tool_use_id": "pz",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "s1", "content": "ok"}]},
+            "tool_use_result": {"filePath": "D:/proj/sub/c.docx"}}))
+        self.assertEqual(len(f.snap["rows"]), n_before, "子代理镜像帧不落主投影的行")
+        self.assertEqual(f.snap["rows"][0]["changedFiles"], ["D:/proj/a.md", "D:/proj/sub/c.docx"])
+        # 信封没带 turn（收尾后迟到的帧）挂到最近回合头上，不丢
+        f.ingest(_env(10, "turn_complete", data={"duration_ms": 1200}))
+        f.ingest(_env(11, "cli_stream", turn=None, data={"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "late", "content": "ok"}]},
+            "tool_use_result": {"filePath": "D:/proj/late.docx"}}))
+        self.assertEqual(f.snap["rows"][0]["changedFiles"],
+                         ["D:/proj/a.md", "D:/proj/sub/c.docx", "D:/proj/late.docx"])
+        f.ingest(_env(12, "turn_complete", data={"duration_ms": 1200}))
+        self.assertEqual(f.snap["rows"][0]["state"], "success")
+        self.assertEqual(f.snap["rows"][0]["changedFiles"],
+                         ["D:/proj/a.md", "D:/proj/sub/c.docx", "D:/proj/late.docx"])
+
+    def test_changed_files_other_turn_isolated(self):
+        """变更集按回合分开：第二回合的写文件不串到第一回合头上；重放（重建）同样得出来。"""
+        f = self._feed()
+        f.ingest(_env(1, "turn_started", turn="t1"))
+        f.ingest(_env(2, "cli_stream", turn="t1", data={"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]},
+            "tool_use_result": {"filePath": "D:/one.md"}}))
+        f.ingest(_env(3, "turn_complete", turn="t1"))
+        f.ingest(_env(4, "turn_started", turn="t2"))
+        f.ingest(_env(5, "cli_stream", turn="t2", data={"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "w2", "content": "ok"}]},
+            "tool_use_result": {"filePath": "D:/two.md"}}))
+        f.ingest(_env(6, "turn_complete", turn="t2"))
+        hs = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
+        self.assertEqual([h.get("changedFiles") for h in hs], [["D:/one.md"], ["D:/two.md"]])
+        # 重建：同一批事件喂进新 feed 得到同样的变更集
+        g = self._feed()
+        for i in range(1, 7):
+            g.ingest(_env(i, "turn_started" if i in (1, 4) else "turn_complete" if i in (3, 6) else "cli_stream",
+                          turn="t1" if i <= 3 else "t2",
+                          data={} if i in (1, 3, 4, 6) else {"type": "user",
+                              "message": {"content": [{"type": "tool_result", "tool_use_id": "w", "content": "ok"}]},
+                              "tool_use_result": {"filePath": "D:/one.md" if i == 2 else "D:/two.md"}}))
+        hs2 = [r for r in g.snap["rows"] if r["kind"] == "turn_header"]
+        self.assertEqual([h.get("changedFiles") for h in hs2], [["D:/one.md"], ["D:/two.md"]])
+
+    def test_changed_files_lazy_header_keeps_first_path(self):
+        """turn_started 缺失（懒建回合头）且该回合第一帧就是带 tool_use_result 的 user 帧：
+        首条路径并进新建的回合头，不因头未进 snap 而丢。"""
+        f = self._feed()
+        f.ingest(_env(1, "cli_stream", turn="t9", data={"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "w1", "content": "ok"}]},
+            "tool_use_result": {"filePath": "D:/lazy/first.docx"}}))
+        hs = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
+        self.assertEqual(len(hs), 1)
+        self.assertEqual(hs[0]["changedFiles"], ["D:/lazy/first.docx"])
+        # 后续再写一条：照常追加到同一头上
+        f.ingest(_env(2, "cli_stream", turn="t9", data={"type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "w2", "content": "ok"}]},
+            "tool_use_result": {"filePath": "D:/lazy/second.docx"}}))
+        hs = [r for r in f.snap["rows"] if r["kind"] == "turn_header"]
+        self.assertEqual(hs[0]["changedFiles"], ["D:/lazy/first.docx", "D:/lazy/second.docx"])
+
     def test_subagent_rows(self):
         f = self._feed()
         f.ingest(_env(1, "turn_started"))

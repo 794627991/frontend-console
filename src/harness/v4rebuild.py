@@ -446,12 +446,15 @@ class _Synth(object):
         if counts and t and t == self.turn:
             self.last = ts
 
-    def _frame(self, ts, mtype, content, model=""):
-        """一帧 CLI 消息（与 stream-json 的 assistant / user 帧同形）。"""
+    def _frame(self, ts, mtype, content, model="", extra=None):
+        """一帧 CLI 消息（与 stream-json 的 assistant / user 帧同形）。extra 是帧顶层另带的字段。"""
         msg = {"role": mtype, "content": content}
         if model:
             msg["model"] = model
-        self._emit("event", ts, payload={"type": mtype, "message": msg})
+        payload = {"type": mtype, "message": msg}
+        if extra:
+            payload.update(extra)
+        self._emit("event", ts, payload=payload)
 
     def _open(self, ts, origin):
         self._close(ts)
@@ -517,10 +520,18 @@ class _Synth(object):
         if l.get("result") is None:
             self.waiting = True     # 进程没等到结果就没了
             return
-        # 结果晚于调用才到：时刻取下一行的，没有下一行就与调用同刻
+        # 结果晚于调用才到：时刻取下一行的，没有下一行就与调用同刻。
+        # 写文件类工具成功的结果带上 tool_use_result.filePath（与实时 CLI 帧同形）：
+        # 否则合成出来的回合头没有变更集，重启后附件卡片只能靠 mtime 那一路兜。
+        extra = {}
+        if not l.get("err") and (l.get("text") or "") in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            inp = l.get("input") or {}
+            fp = inp.get("file_path") or inp.get("notebook_path") or ""
+            if isinstance(fp, str) and fp.strip():
+                extra["tool_use_result"] = {"filePath": fp}
         self._frame(ts_after if ts_after and ts_after > ts else ts, "user",
                     [{"type": "tool_result", "tool_use_id": l.get("tid") or "",
-                      "content": l["result"], "is_error": bool(l.get("err"))}])
+                      "content": l["result"], "is_error": bool(l.get("err"))}], extra=extra)
         self.waiting = False
 
     def _peer(self, l, ts):

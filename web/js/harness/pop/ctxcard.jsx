@@ -1,7 +1,10 @@
 // 上下文容量卡（仿 ZCode，圆环悬浮时上浮的那一张）：数据全在界面状态里（ctxRing / compactBase / busy / tps），变了自己重画。
 // 画在宿主给的节点里（host，body 上的 .hg-ctx-card——它要能盖住整页，所以不在面板的槽里；开与关在 fx.js）。位置贴着圆环
 //（anchor 是圆环的节点）：右缘对齐圆环、卡底在圆环上方 10 像素、右缘最少离视口边 8；每次重画与窗口缩放时重贴。
-import { Fragment, useLayoutEffect } from 'react';
+// 实时速率有 2 秒时效：卡开着、回合在跑时每 500 毫秒重画一次，停更过期就翻回「思考中…」（走 core/timers.js；
+// 卡卸掉时 effect 清理里停掉）。
+import { Fragment, useEffect, useLayoutEffect, useState } from 'react';
+import { interval } from '../../core/timers.js';
 import { ctxCardView } from '../composer/model.js';
 import { useUi } from '../useui.js';
 
@@ -10,6 +13,15 @@ export function CtxCard({ store, anchor, host }) {
   const base = useUi(store, 'compactBase');
   const busy = useUi(store, 'busy');
   const tps = useUi(store, 'tps');
+  const [, setTick] = useState(0);
+  const live = !!(busy && tps && tps.live > 0 && tps.liveAt > 0);
+  useEffect(() => {
+    if (!live) return undefined;
+    // abort 既停定时器也摘掉 signal 上的监听（signal 在 core/timers.js 里给 interval 挂了一个 abort 监听）
+    const ac = new AbortController();
+    interval(() => setTick((n) => n + 1), 500, ac.signal);
+    return () => ac.abort();
+  }, [live]);
   const v = ctxCardView(ring, base, busy, tps);
   const place = () => {
     if (!host || !anchor) return;

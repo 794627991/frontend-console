@@ -1,6 +1,7 @@
 // 转译产物：源是同目录的 ctxcard.jsx，别手改；改了源跑 node tools/web-build/build.mjs
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import { Fragment as Fragment2, useLayoutEffect } from "react";
+import { Fragment as Fragment2, useEffect, useLayoutEffect, useState } from "react";
+import { interval } from "../../core/timers.js";
 import { ctxCardView } from "../composer/model.js";
 import { useUi } from "../useui.js";
 function CtxCard({ store, anchor, host }) {
@@ -8,6 +9,14 @@ function CtxCard({ store, anchor, host }) {
   const base = useUi(store, "compactBase");
   const busy = useUi(store, "busy");
   const tps = useUi(store, "tps");
+  const [, setTick] = useState(0);
+  const live = !!(busy && tps && tps.live > 0 && tps.liveAt > 0);
+  useEffect(() => {
+    if (!live) return void 0;
+    const ac = new AbortController();
+    interval(() => setTick((n) => n + 1), 500, ac.signal);
+    return () => ac.abort();
+  }, [live]);
   const v = ctxCardView(ring, base, busy, tps);
   const place = () => {
     if (!host || !anchor) return;

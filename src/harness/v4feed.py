@@ -189,6 +189,15 @@ def usage_input_side(u):
 
 _MIN_GEN_MS = 200        # 生成窗口下限：比这短评不出速率（zcode 同款判定）
 _MAX_GEN_MS = 3600000    # 生成窗口上限（1 小时）：超了按不可评分处理
+_RATE_WIN_MS = 2000      # 实时速率滑窗：只看最近 2 秒的字符增量
+_RATE_MIN_SPAN_MS = 200  # 滑窗跨度不足评不出速率（首个字刚出来那一拍）
+_RATE_MIN_TOK = 40       # chars/token 校准门槛：流式字符与输出都够 40 才校准
+_C2T_DEF = 2.0           # 默认每 token 几个字符（中英混合，zcode 同值）——首回合校准前实时速率按它换算
+_C2T_MIN, _C2T_MAX = 1.0, 6.0
+_C2T_ALPHA = 0.35        # 校准平滑：新值占 0.35、旧值占 0.65
+
+
+_RATE_PUSH_MS = 400      # 实时速率推帧节流：稳态 0.4 秒一次（快照每 30ms 合并一次，逐帧推没必要）
 
 
 def _settle_result_usage(red, data, ms, turn):
@@ -235,6 +244,24 @@ def _settle_result_usage(red, data, ms, turn):
             red._rated_out = getattr(red, "_rated_out", 0) + ot
             red._all_gen_ms = getattr(red, "_all_gen_ms", 0) + gen
             red._tps["avg"] = round(red._rated_out * 1000.0 / red._all_gen_ms, 1)
+        # chars/token 校准（参考 zcode）：本回合逐字流出的字符数（正文 + 思考 + 工具入参，_live_chars
+        # 按定稿全文累加、流式期不计，不重不漏）÷ 实报 output_tokens 才是这个模型的真实换算比；
+        # 两个都够 40 才校准（太小的数被一个标点 / 一个工具调用的 JSON 包壳带偏），比值落在 [0.6, 8]
+        # 之外判坏不采（输出几乎全被截断 / 只产出工具块时会出现），按模型记住并平滑，下回合流式就用它。
+        # 同一回合只校准一次：hold 唤醒回合的多条 result 里 output_tokens 是整回合累加值，第二条起的
+        # 字符分子却只剩残余一段，拿它再平滑一次会把口径带偏（参考 zcode 同样按 turn 去重）。
+        key = getattr(red, "_turn_model", "") or ""
+        if key and not (turn and getattr(red, "_c2t_turn", None) == turn):
+            chars = getattr(red, "_live_chars", 0) or 0
+            if ot >= _RATE_MIN_TOK and chars >= _RATE_MIN_TOK:
+                raw = chars / float(ot)
+                if 0.6 <= raw <= 8.0:
+                    cl = max(_C2T_MIN, min(_C2T_MAX, raw))
+                    base = red._c2t_by_model.get(key, _C2T_DEF)
+                    nxt = _C2T_ALPHA * cl + (1.0 - _C2T_ALPHA) * base
+                    red._c2t_by_model[key] = nxt
+                    red._c2t = nxt
+                    red._c2t_turn = turn
     # 缓存命中率累计（只在 result 帧记——assistant 中间帧的 usage 是过程值，
     # 重复入账会虚高）。回合的累计口径在这里恰好是对的：整回合读了多少缓存、
     # 总共进了多少输入——这是 result 帧的累加值唯一正确的用法
@@ -253,7 +280,26 @@ def _settle_result_usage(red, data, ms, turn):
     # 估值清零（hold 早退路径同样要清）
     red._live_chars = 0
     red._tps["liveToks"] = 0
+    red._reset_live_rate()
     seen.add(sig)       # 账务做完才登记：中途抛异常的坏帧回队重试仍会重新结算 / 照旧抛错，不被签名吞掉
+
+
+def _live_rate_of(samples, at, c2t):
+    """滑动窗字符速率 ÷ chars/token → tok/s（参考 zcode 的 windowRate）：窗首样本到当前时刻的
+    字符增量 ÷ 跨度；跨度不足 200ms（首个字刚出来那一拍）、或末样本停更超过 2 秒 → 0。"""
+    if not samples:
+        return 0
+    if at - samples[-1][0] > _RATE_WIN_MS:
+        return 0
+    if at < samples[-1][0]:
+        at = samples[-1][0]       # 时钟回拨：采样时刻不早于末样本
+    span = at - samples[0][0]
+    if span < _RATE_MIN_SPAN_MS:
+        return 0
+    delta = samples[-1][1] - samples[0][1]
+    if delta <= 0:
+        return 0
+    return round(delta * 1000.0 / span / (c2t or _C2T_DEF), 1)
 
 
 class V4Feed(object):
@@ -474,6 +520,10 @@ class V4Feed(object):
         self._row_id = 0
         # 逐字流式（见 stream）：这条助手消息里逐字流出中的块（块序号 → 块）
         self._stream = {}
+        # 流式里工具入参块的累计字符（content_block_start 的 input + input_json_delta 的 partial_json）：
+        # 校准分子要把工具入参算进去（参考 zcode），但工具块在主投影上不占行（见 _STREAM_KINDS），
+        # 所以按块序号单独记；定稿帧到了工具入参按整份 JSON 长度落一次（见 _tool_call_deltas）
+        self._stream_tools = {}
         self._log = []                 # [(wseq, [delta,...]), ...]
         self._seqs = []                # 与 _log 平行的 **wseq** 列表（bisect 游标用）
         # 投递序号（wire seq）与真实事件 seq 分离：
@@ -523,18 +573,24 @@ class V4Feed(object):
         self._pending_agents = {}      # Task tool_use id -> (sub行, tool行)
         self._exit_marker_row = None   # 最近 exit marker 行（interrupted 合并锚）
         self._turn_rows = {}           # turnId -> turn_header rowId
+        self._turn_changed = {}        # turnId -> {"keys": set, "list": [路径]}：本回合写成功的文件
         # TPS 账（上下文圆环悬浮展示）。口径：last=本回合 output_tokens/[纯生成窗口]（只算产出——
         # total 含输入会虚高到无意义；纯生成窗口=流式块区间累加，工具等待不计入，无流式时间才
         # 退回 result 的 duration_ms）；avg=全会话加权均速（Σ输出 ÷ Σ生成窗口）；
         # 子代理 token 不进主窗 TPS（独立进程独立上下文，并行路数不固定，
         # 合并=系统总吞吐而非会话速度），只累计展示
         self._tps = {"last": 0, "avg": 0, "toks": 0, "all": 0, "sub": 0,
-                     "ctxLive": 0, "liveToks": 0, "hit": 0, "ttft": 0}
+                     "ctxLive": 0, "liveToks": 0, "hit": 0, "ttft": 0,
+                     "live": 0, "liveAt": 0}
         self._turn_gen_ms = 0        # 本回合生成中：各 thinking/text 块的流式区间之和（毫秒）
         self._result_sigs = set()    # 本回合已结算的结果帧签名（同一帧重复不重算）
         self._all_gen_ms = 0         # 会话累计已评分生成窗口（avg 的分母）
         self._rated_out = 0          # 会话累计已评分输出（avg 的分子）
         self._live_chars = 0         # 本回合实时字符账（估 liveToks）
+        self._c2t_by_model = {}      # 模型名 → chars/token（各模型字宽不同，分开记）
+        self._c2t = _C2T_DEF         # 当前换算比（本会话最近一次校准后的值，未校准用默认）
+        self._turn_model = ""        # 本回合的模型名（校准按它分桶）
+        self._reset_live_rate()      # 实时速率滑窗与 tps.live / liveAt 归零
         # 缓存命中账（容量卡「缓存命中率」行）——result 帧三输入分量
         # 的会话累计：cache_read / 全部输入。累计口径=「本会话平均」，摊平
         # 首回合必 miss 的单回合抖动
@@ -548,6 +604,57 @@ class V4Feed(object):
         with self._cv:
             self._ver += 1
             self._cv.notify_all()
+
+    # ------------------------------------------------------------------
+    # 实时速率（流式期估算，参考 zcode 的 windowRate + chars/token 校准）
+    # ------------------------------------------------------------------
+    def _reset_live_rate(self):
+        """实时速率账归零：滑窗样本、节流时刻、已推值，以及 tps.live / liveAt。
+        调用方持锁（__init__ 里无锁、单线程）。"""
+        self._rate_samples = []      # [(毫秒, 累计字符)]：只留最近 2 秒
+        self._rate_at = 0            # 上次推实时速率的时刻（节流）
+        self._rate_out = 0           # 上一次推给前端的 live 值（去重）
+        self._tps["live"] = 0
+        self._tps["liveAt"] = 0
+
+    def _rate_add(self, ts, n):
+        """流式来了 n 个字符：往滑窗加一样本，只留最近 2 秒的样本（窗口之前的丢掉）。
+        窗口内只剩一个样本时评不出速率（首个字刚出来），自然回 0「思考中…」。
+        时钟回拨（ts 比上一样本早）：滑窗整段作废、以这一帧重起基线，节流时刻也归零——
+        不然样本钉在同一时刻永远评不出速率，节流差值为负又永远放行不了。"""
+        if self._rate_samples and ts < self._rate_samples[-1][0]:
+            self._rate_samples = []
+            self._rate_at = 0
+            self._rate_out = 0
+        prev = self._rate_samples[-1][1] if self._rate_samples else 0
+        self._rate_samples.append((ts, prev + n))
+        cut = ts - _RATE_WIN_MS
+        while self._rate_samples and self._rate_samples[0][0] < cut:
+            self._rate_samples.pop(0)
+
+    def _set_turn_model(self, model):
+        """本回合模型名：chars/token 按模型分桶，换模型立刻换回该模型的校准值（没校准过用默认）。"""
+        if not model or model == self._turn_model:
+            return
+        self._turn_model = model
+        self._c2t = self._c2t_by_model.get(model, _C2T_DEF)
+
+    def _push_live_rate(self, ts):
+        """按滑窗算此刻的 tok/s，过得了节流才推一帧 tps。返回 delta 或 None。
+        节流：正值之间（含值没变、只是还在流）至少隔 400ms 一帧——同值也要推，`liveAt`
+        不刷新的话前端 2 秒时效一到就把恒速的流显示成「思考中…」。降到 0 与 0 升正不拘。
+        时钟回拨（ts 早于上次推帧）当 0 算：这一拍立刻推、重起节流基线，不被负差值卡住。"""
+        rate = _live_rate_of(self._rate_samples, ts, self._c2t)
+        # 已经降到 0 且前端也是 0：别重复推。正值即使值没变也推（只是刷新 liveAt），受节流管
+        if rate == 0 and self._tps["live"] == 0 and self._rate_out == 0:
+            return None
+        if rate > 0 and self._rate_out > 0 and ts - self._rate_at < _RATE_PUSH_MS:
+            return None
+        self._rate_at = ts
+        self._rate_out = rate
+        self._tps["live"] = rate
+        self._tps["liveAt"] = ts if rate > 0 else 0
+        return P.d_state({"tps": dict(self._tps)})
 
     # ------------------------------------------------------------------
     # 行构造（reducer 内部）
@@ -641,6 +748,10 @@ class V4Feed(object):
         self._live_chars = 0       # 新回合实时字符账归零
         self._turn_gen_ms = 0      # 新回合的纯生成窗口从零起算
         self._result_sigs.clear()      # 新回合：已结算的结果帧签名清零
+        self._turn_model = ""      # 新回合的模型未知（真帧 turn_started 不带 model）：回到默认换算比，
+        self._c2t = _C2T_DEF       # 等 message_start / assistant 帧带模型名再切到该模型的桶
+        self._set_turn_model(data.get("model") or "")
+        self._reset_live_rate()
         # 只清字符账不清估值：上回合被中断/报错（没有 result 帧）时
         # liveToks 留着旧值，新回合若输出不足 32 档不刷新，整回合
         # 旁注都显示上回合的「生成中 +X」。
@@ -666,6 +777,10 @@ class V4Feed(object):
             d, _ = self._upsert(rid, **_flds)
             if d:
                 ds.append(d)
+        # 正常顺序 result 帧已先结算清零；没有 result 直接 complete 的路径（或 result 之后
+        # 迟到的流式帧）不许拿旧滑窗继续算速率。清零要随 state 帧下发
+        self._reset_live_rate()
+        ds.append(P.d_state({"tps": dict(self._tps)}))
         self._held = False
         ds.append(P.d_state({"busy": False, "held": False}))
         return ds
@@ -688,6 +803,7 @@ class V4Feed(object):
         self._live_chars = 0
         self._turn_gen_ms = 0
         self._result_sigs.clear()
+        self._reset_live_rate()
         self._tps["liveToks"] = 0
         rid = self._turn_rows.get(turn)
         if rid:
@@ -904,6 +1020,7 @@ class V4Feed(object):
         self._live_chars = 0
         self._turn_gen_ms = 0
         self._result_sigs.clear()
+        self._reset_live_rate()
         self._tps["liveToks"] = 0
         # 清零必须随 state 帧下发（见 turn_started 同条注释）
         ds.append(P.d_state({"tps": dict(self._tps)}))
@@ -1071,14 +1188,15 @@ class V4Feed(object):
                 return r["rowId"]
         return None
 
-    def _ensure_header(self, turn, ts, seq, model=""):
+    def _ensure_header(self, turn, ts, seq, model="", extra=None):
         """组头懒建（turn_started 缺失兜底）：任何带 turn 的行到达时补建，
-        否则组头永远不出现（「工作组头不出现」红线的构造性防线）。"""
+        否则组头永远不出现（「工作组头不出现」红线的构造性防线）。extra 并入新建行
+        （同一条事件要往头上带字段时用，如变更集首条路径）。"""
         if not turn or turn in self._turn_rows:
             return None, None
         d, rid = self._row(turn, "turn_header", ts, seq,
                            state="running", origin="userInput",
-                           model=model, startedAt=ts)
+                           model=model, startedAt=ts, **(extra or {}))
         self._turn_rows[turn] = rid
         return d, rid
 
@@ -1111,12 +1229,57 @@ class V4Feed(object):
             ds.append(d)
         return ds
 
+    def _changed_file_deltas(self, data, turn, ts, seq):
+        """CLI 的 user 帧上，写文件类工具成功的结果带 tool_use_result.filePath。
+        把本回合写成功的文件路径攒起来挂到回合头的 changedFiles 上——结论附件卡片据此出卡，
+        正文不一定提到这个文件（用户拍板「本轮会话所有创建/修改过的文件的路径可以直接记录下来」）。
+        子代理镜像帧（带主回合 turn 的）写的文件也算本回合改过，但它们照旧不进主投影的行；
+        信封没带 turn（收尾后迟到的后台帧）就挂到当前回合 / 最近一个回合头上。重复路径不重复记；
+        出错的结果（tool_result 块 is_error）不算。"""
+        tr = data.get("tool_use_result")
+        if not isinstance(tr, dict):
+            return []
+        fp = tr.get("filePath")
+        if not isinstance(fp, str) or not fp.strip():
+            return []
+        m = data.get("message")
+        for b in ((m.get("content") if isinstance(m, dict) else None) or []):
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error"):
+                return []
+        if not turn:
+            # 优先用最后建出来的回合头（懒建头也算），而不是可能停在旧回合的 curTurn
+            turn = next(reversed(self._turn_rows), "") or self.snap["state"].get("curTurn") or ""
+            if not turn:
+                return []
+        norm = fp.strip().replace("\\", "/")
+        seen = self._turn_changed.setdefault(turn, {"keys": set(), "list": []})
+        key = norm.lower()
+        if key in seen["keys"]:
+            return []
+        want = seen["list"] + [norm]
+        ds = []
+        rid = self._turn_rows.get(turn)
+        if rid is None:
+            # 回合头懒建：路径直接并进新建行（头还没进 snap，紧接着 upsert 找不到它）
+            hd, rid = self._ensure_header(turn, ts, seq, extra={"changedFiles": list(want)})
+            if hd:
+                seen["keys"].add(key)
+                seen["list"].append(norm)
+                ds.append(hd)
+            return ds
+        d, _ = self._upsert(rid, changedFiles=list(want))
+        if d:
+            seen["keys"].add(key)
+            seen["list"].append(norm)
+            ds.append(d)
+        return ds
+
     def _reduce_cli(self, data, turn, ts, seq):
         """CLI stream-json 事件 → deltas。"""
-        ds = []
-        if self._is_sub_mirror(data):
-            return ds                     # 子代理镜像行：不进主投影（红线）
         typ = data.get("type")
+        ds = self._changed_file_deltas(data, turn, ts, seq) if typ == "user" else []
+        if self._is_sub_mirror(data):
+            return ds                   # 子代理镜像帧不落主投影的行；它写成功的文件仍记在本回合变更集里
         if typ == "assistant":
             m = data.get("message")
             if not isinstance(m, dict):
@@ -1255,6 +1418,7 @@ class V4Feed(object):
                 if _b > _a:
                     self._turn_gen_ms = getattr(self, "_turn_gen_ms", 0) + (_b - _a)
         model = m.get("model") or ""
+        self._set_turn_model(model)
         hd, _hr = self._ensure_header(turn, ts, seq, model)
         if hd:
             ds.append(hd)
@@ -1331,6 +1495,7 @@ class V4Feed(object):
                 if d:
                     ds.append(d)
         self._stream = {}
+        self._stream_tools = {}
         return ds
 
     def stream(self, frames, turn):
@@ -1346,6 +1511,18 @@ class V4Feed(object):
                 if isinstance(ev, dict):
                     self._stream_step(ev, ts)
             ds = self._stream_flush(turn or "")
+            # 实时速率（参考 zcode 的 windowRate + chars/token 校准）：本批有字符进来，或上一帧推的还是
+            # 非零值而窗口已过期，就按滑窗算一次 tok/s 推给前端；停更超 2 秒自然归零（工具执行 / 思考
+            # 停顿 / 下一条请求首字前），所以速率里不含 Bash 之类的等待。没有行变化也要推（思考块
+            # 首字前进度条可能还是空白的，这时就有速率了）
+            last_ts = None
+            for _ev, ts in frames:
+                if last_ts is None or ts > last_ts:
+                    last_ts = ts
+            if last_ts is not None and self._rate_samples:
+                r = self._push_live_rate(last_ts)
+                if r:
+                    ds.append(r)
             if not ds:
                 return
             P.apply_deltas(self.snap, ds, self._ix)
@@ -1357,20 +1534,54 @@ class V4Feed(object):
         idx = ev.get("index")
         if et == "message_start":
             self._stream = {}       # 新的一条助手消息：上一条没等到定稿的块作废
+            self._stream_tools = {}
+            # 流式期拿不到定稿帧的 model，message_start 里通常带着：chars/token 按模型分桶，先切到它
+            # （legacy / 异常帧的 message 可能不是 dict：防御与 _reduce_cli 的 assistant 帧同款）
+            _m = ev.get("message")
+            self._set_turn_model((_m.get("model") if isinstance(_m, dict) else "") or "")
         elif et == "content_block_start":
-            cb = ev.get("content_block") or {}
-            kind = _STREAM_KINDS.get(cb.get("type"))
+            cb = ev.get("content_block")
+            if not isinstance(cb, dict):
+                return
+            bt = cb.get("type")
+            kind = _STREAM_KINDS.get(bt)
             if kind and isinstance(idx, int):
                 self._stream[idx] = {"kind": kind, "buf": "", "rid": None,
-                                     "at": ts, "taken": False}
+                                     "at": ts, "taken": False, "ws": 0}
+            elif bt == "tool_use" and isinstance(idx, int):
+                # 工具入参：start 里可能已经带一部分 input（小入参不走 delta）；按 JSON 串计字符，
+                # 口径与定稿 _tool_call_deltas 的 json.dumps(input or {}) 一致（空入参也算 "{}" 两字）
+                _inp = cb.get("input") if "input" in cb else {}
+                try:
+                    _n = len(json.dumps(_inp or {}, ensure_ascii=False))
+                except Exception:
+                    _n = 0
+                self._stream_tools[idx] = {"n": _n, "at": ts, "name": cb.get("name") or ""}
+                if _n:
+                    self._rate_add(ts, _n)
         elif et == "content_block_delta":
             s = self._stream.get(idx)
-            d = ev.get("delta") or {}
+            d = ev.get("delta")
+            if not isinstance(d, dict):
+                return
             piece = d.get("thinking" if s and s["kind"] == "reasoning" else "text")
             if s is not None and piece:
                 if not s["buf"]:
                     s["at"] = ts      # 行的时刻 = 第一个字的时刻，与读线程记的起点是同一帧
                 s["buf"] += piece
+                # 纯空白块定稿时不落行、不进校准分子（_assistant_deltas 的 strip 判空）：只在块里
+                # 出现过非空白字符时才计它——先来的空白先攒着，等到第一片非空白到来一并补上
+                if piece.strip():
+                    n = len(piece) + s["ws"]
+                    s["ws"] = 0
+                    self._rate_add(ts, n)
+                else:
+                    s["ws"] += len(piece)
+            elif s is None and d.get("type") == "input_json_delta":
+                pj = d.get("partial_json")
+                if idx in self._stream_tools and pj:
+                    self._stream_tools[idx]["n"] += len(pj)
+                    self._rate_add(ts, len(pj))
 
     def _stream_flush(self, turn):
         """把攒下的字符落成增量：块的第一批字符建成行，之后的追加到那一行。
@@ -1405,6 +1616,7 @@ class V4Feed(object):
                 if d:
                     ds.append(d)
         self._stream = {}
+        self._stream_tools = {}
         self._edit_inp = {}       # 回合收口：结果没到的改动不再等
         return ds
 

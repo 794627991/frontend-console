@@ -113,7 +113,7 @@ test('ctxCardView：百分比只按已进入上下文的算；分母未知不出
   const tps = { last: 42, all: 1200, sub: 800, hit: 63, liveToks: 3000 };
   const v = MODEL.ctxCardView({ used: 427300, max: 1000000 }, 90, true, tps);
   assert.deepEqual([v.head, v.pct, v.barCol, v.hit, v.bits, v.est],
-    ['427.3K/1M（42%）', 42.73, 'var(--accent)', '63%', '最近 42 tok/s · 累计输出 1.2K · 子代理 800', '生成中 +3.0K（估值，不计入上方）']);
+    ['427.3K/1M（42%）', 42.73, 'var(--accent)', '63%', '思考中… · 最近 42 tok/s · 累计输出 1.2K · 子代理 800', '生成中 +3.0K（估值，不计入上方）']);
   // 显示用向下取整：99.5% 不能看起来像 100%；判色用四舍五入：95 起红、预警线起橙
   assert.equal(MODEL.ctxCardView({ used: 995000, max: 1000000 }, 90, false, {}).head, '995.0K/1M（99%）');
   assert.equal(MODEL.ctxCardView({ used: 995000, max: 1000000 }, 90, false, {}).barCol, 'var(--neon-red, #e06c75)');
@@ -327,7 +327,7 @@ test('容量卡：三段——用量、命中率、速度；估值只在旁注',
   assert.equal(html, '<div class="hg-ctx-head"><b>上下文容量</b><span>427.3K/1M（42%）</span></div>'
     + '<div class="hg-ctx-bar"><i style="width:42.73%;background:var(--accent)"></i></div>'
     + '<div class="hg-ctx-line">缓存命中率 63%<span class="hg-ctx-dim">（本会话累计）</span></div>'
-    + '<div class="hg-ctx-line">最近 42 tok/s</div><div class="hg-ctx-dim">生成中 +3.0K（估值，不计入上方）</div>');
+    + '<div class="hg-ctx-line">思考中… · 最近 42 tok/s</div><div class="hg-ctx-dim">生成中 +3.0K（估值，不计入上方）</div>');
 });
 
 // ---------------------------------------------------------------- 弹层的开合
@@ -1131,4 +1131,89 @@ test('ctxCardView：均速与首字上 bits；没有就不显', () => {
   assert.equal(v.bits, '最近 112 tok/s · 均速 80.5 tok/s · 首字 4.4s · 累计输出 1.2K');
   assert.equal(MODEL.ctxCardView({ used: 1000, max: 1000000 }, 90, false, { last: 40 }).bits, '最近 40 tok/s',
     '没有 avg / ttft 不显');
+});
+
+test('ctxCardView：流式实时速率——busy 且 2 秒内推过就写「生成中（实时估算）N tok/s」，停更过期或没推过写「思考中…」；不忙不写', async () => {
+  const ring = { used: 1000, max: 1000000 };
+  const tps = { live: 55.5, liveAt: 10000, last: 42 };
+  assert.equal(MODEL.ctxCardView(ring, 90, true, tps, 11000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '1 秒前推的：还在 2 秒时效内');
+  assert.equal(MODEL.ctxCardView(ring, 90, true, tps, 12000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '恰好 2 秒：边界含');
+  assert.equal(MODEL.ctxCardView(ring, 90, true, tps, 12001).bits, '思考中… · 最近 42 tok/s', '停更超 2 秒：过期，回「思考中…」');
+  assert.equal(MODEL.ctxCardView(ring, 90, true, { live: 0, liveAt: 0, last: 42 }, 11000).bits, '思考中… · 最近 42 tok/s', '没推过速率（首字前 / 跨度不足）：思考中');
+  assert.equal(MODEL.ctxCardView(ring, 90, true, { live: 55.5, liveAt: 0, last: 42 }, 11000).bits, '思考中… · 最近 42 tok/s', 'liveAt 为 0：没有时刻不算数');
+  assert.equal(MODEL.ctxCardView(ring, 90, false, tps, 11000).bits, '最近 42 tok/s', '不忙：不写生成中');
+  assert.equal(MODEL.ctxCardView(ring, 90, false, null, 11000).bits, '', '不忙且无历史数：空');
+  // 对照（变异）：不看时效、不看重画时刻直接取 Date.now()（now 参数被忽略）
+  const fresh = 'const fresh = t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS;';
+  assert.equal((await badModel(fresh, 'const fresh = t.live > 0;'))
+    .ctxCardView(ring, 90, true, tps, 12001).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：过期还说生成中');
+  assert.equal((await badModel(fresh, 'const fresh = t.live > 0 && at - t.liveAt <= LIVE_FRESH_MS;'))
+    .ctxCardView(ring, 90, true, { live: 55.5, liveAt: 0, last: 42 }, 1000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：liveAt 为 0 也算数（旧值会一直挂着）');
+  assert.equal((await badModel('  if (busy) {\n', '  if (true) {\n'))
+    .ctxCardView(ring, 90, false, tps, 11000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：不忙也写生成中');
+  const realNow = Date.now();
+  assert.equal((await badModel('const at = now === undefined ? Date.now() : now;', 'const at = Date.now();'))
+    .ctxCardView(ring, 90, true, { live: 55.5, liveAt: realNow, last: 42 }, realNow + 100000).bits, '生成中（实时估算）55.5 tok/s · 最近 42 tok/s', '变异体：不认注入的 now（时效判断跟着真实钟走）');
+});
+
+test('容量卡·时效重画：回合在跑且推送过实时速率时每 500 毫秒重画一次（走 core/timers.js 的 interval，带销毁信号），不忙不排、卸掉即停', async () => {
+  const BASE = 'interval(() => setTick((n) => n + 1), 500, ac.signal);';
+  assert.ok(CARD_SRC.includes(BASE), '对照的基准串过时了');
+  // core/timers.js 换成桩：interval 只记下回调、间隔与信号，不真起定时器
+  const T = 'data:text/javascript,' + encodeURIComponent(
+    'export function interval(fn, ms, signal) { globalThis.__ccIv.push({ fn, ms, signal }); return 1; }\n'
+    + 'export function timeout() { return 0; }');
+  const source = stubLinks(CARD_SRC).replace('"../../core/timers.js"', JSON.stringify(T));
+  const loadCard = (patch) => {
+    globalThis.__ccIv = [];
+    return loadSource(patch ? mutant(source, patch[0], patch[1]) : source,
+      'harness/pop/ctxcard.js').then((m) => m.CtxCard);
+  };
+  const dom = pageDom({ w: 1000, h: 800 });
+  const live = { live: 55.5, liveAt: Date.now(), last: 42 };
+  try {
+    const store = createStore({ ctxRing: { used: 1000, max: 1000000 }, compactBase: null, busy: true, tps: live });
+    const host = { style: {} };
+    const m = mount(await loadCard());
+    const bits = (tree) => tree.props.children[3].props.children;
+    assert.equal(bits(m.render({ store, anchor: null, host })), '生成中（实时估算）55.5 tok/s · 最近 42 tok/s');
+    assert.equal(globalThis.__ccIv.length, 1, '在跑且有实时速率：排一个 interval');
+    assert.equal(globalThis.__ccIv[0].ms, 500, '500 毫秒一拍');
+    assert.ok(globalThis.__ccIv[0].signal && !globalThis.__ccIv[0].signal.aborted, '挂着卡体自己的销毁信号');
+    // 到点调回调：触发重画（这里只验 setTick 不抛；真 React 会重画一次）
+    globalThis.__ccIv[0].fn();
+    globalThis.__ccIv[0].fn();
+    // 不忙：旧 interval 在清理里 abort 掉，也不再排新的
+    store.set({ busy: false });
+    const iv0 = globalThis.__ccIv[0];
+    m.render({ store, anchor: null, host });
+    assert.equal(iv0.signal.aborted, true, '不忙了：旧 interval 的销毁信号作废（core/timers.js 据此 clearInterval）');
+    assert.equal(globalThis.__ccIv.length, 1, '不忙：不排新的 interval');
+    // 没推过实时速率（首字前）：不排
+    store.set({ busy: true, tps: { live: 0, liveAt: 0 } });
+    m.render({ store, anchor: null, host });
+    assert.equal(globalThis.__ccIv.length, 1, '没推过速率：不排');
+    // 卸掉：在排的那一个被 abort
+    const m2 = mount(await loadCard());
+    store.set({ busy: true, tps: { live: 55.5, liveAt: Date.now(), last: 42 } });
+    globalThis.__ccIv = [];
+    m2.render({ store, anchor: null, host });
+    assert.equal(globalThis.__ccIv.length, 1);
+    m2.unmount();
+    assert.equal(globalThis.__ccIv[0].signal.aborted, true, '卸掉：销毁信号作废，定时器停');
+    m.unmount();
+    // 对照（变异）不写清理：卸载后销毁信号不作废，定时器留着
+    const bad = mount(await loadCard(['    return () => ac.abort();\n', '    return undefined;\n']));
+    globalThis.__ccIv = [];
+    bad.render({ store, anchor: null, host });
+    assert.equal(globalThis.__ccIv.length, 1);
+    bad.unmount();
+    assert.equal(globalThis.__ccIv[0].signal.aborted, false, '变异体：卸载不 abort，定时器不停');
+    // 对照（变异）间隔写成 5000：一拍拖太久
+    globalThis.__ccIv = [];
+    const slow = mount(await loadCard([', 500, ac.signal)', ', 5000, ac.signal)']));
+    slow.render({ store, anchor: null, host });
+    assert.equal(globalThis.__ccIv[0].ms, 5000, '变异体：间隔不对');
+    slow.unmount();
+  } finally { dom.restore(); }
 });

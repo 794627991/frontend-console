@@ -62,7 +62,7 @@ import { forgetSession } from './flow/memory.js';
     setQuote(null);                     // 引用属于当前输入草稿，切会话不跨带
     _hgMentionReset();          // @ 引用高亮不跨会话残留
     _HG.histNav = null;   // 输入历史导航不跨会话
-    // tps 里的 liveToks/toks/all/last/hit 都是**本会话**口径，
+    // tps 里的 liveToks/toks/all/last/hit/live/liveAt 都是**本会话**口径，
     // 切换必须清——否则新会话忙碌期旁注取到上一会话的「生成中 +X」，卡内
     // 「本会话累计」也还是别人的数。只在收到 tps patch 时才整体替换是不够的
     // （新会话首帧之前有一段空窗）。

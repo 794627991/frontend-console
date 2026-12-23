@@ -1,5 +1,5 @@
 // 结论下方的附件卡片（web/js/harness/flow/cardrefs.js 的纯函数、cards.jsx 的渲染、model.js 的 cards 标记）：
-// 抽取与类型、中文排版与括号、引号里的全角标点、长正文耗时、md 的变更门控、去重与上限、存在性缓存与可见上限、
+// 抽取与类型、中文排版与括号、引号里的全角标点、长正文耗时、本回合改过的门控（写类工具行 / 变更集 / mtime 落窗）、去重与上限、存在性缓存与可见上限、
 // 哪个回合的哪一条正文出卡、首屏截断的回合补齐后出卡、画出来的结构与点击入口；
 // 另带 AI 定位请求的版本号（harness-pane.js 的 onShowRequest，从真源码切出来执行）。
 // 纯函数用例对关键规则带变异对照（改坏一处源码，对应断言必须红）；组件用例走真组件渲染与真行为。
@@ -477,7 +477,7 @@ test('中文排版、紧贴汉字与引号整句：全角标点 / 书名号 / �
   }
   assert.deepEqual(pick('"out/a.docx', ['D:/proj/app/out/a.docx']), ['D:/proj/app/out/a.docx'], '句首落单开引号紧贴整段路径照认');
   assert.deepEqual(pick('"out/a.docx\'', ['D:/proj/app/out/a.docx']), [], '词后紧贴的收尾引号仍整段保护');
-  assert.deepEqual(pick('"broken/x.md\'', ['D:/proj/app/broken/x.md'], ['broken/x.md']), []);
+  assert.deepEqual(pick('"broken/x.md\'', ['D:/proj/app/broken/x.md']), [], '词后紧贴的收尾引号仍整段保护');
   // 让位后开引号不再配回（变异对照：去掉 yieldedOpen 回退检查，夹层紧贴会泄漏 broken）
   const revived = await mutantOf('harness/flow/cardrefs.js',
     '        if (used.has(ai) || yieldedOpen.has(ai)) continue;',
@@ -619,14 +619,18 @@ test('长正文与嵌套结构不卡：重复引号段、六千段带引号的�
   assert.ok(p3 - p2 < 3000, '三万多条引用的组装耗时 ' + (p3 - p2) + 'ms');
 });
 
-test('组装：md 必须本回合被写类工具改过；其它类型不要；去重、末尾优先、候选上限 15、文件名补全只认会话目录下那份', async () => {
+test('组装：正文引用不论类型都出（不再有 md 门控）；本回合改过的文件直接成卡（正文没提到也出）；去重、末尾优先、候选上限 15', async () => {
   const text = '产出 `a.md` 与 `b.docx`、`c.md`。';
   const none = refs.buildCards({ text, cwd: CWD, changed: [] });
-  assert.deepEqual(none.map((c) => c.title), ['b.docx'], '没有写类工具记录：md 不出、docx 照出');
-  const withChanged = refs.buildCards({ text, cwd: CWD, changed: ['D:\\proj\\app\\a.md', 'D:/proj/app/c.md'] });
-  assert.deepEqual(withChanged.map((c) => c.title), ['c.md', 'b.docx', 'a.md'], '正文末尾提到的排前面；a.md 被改过才出');
-  // 别的目录里的同名 a.md 不算本会话目录下的 a.md
-  assert.deepEqual(refs.buildCards({ text: '改了 `a.md`', cwd: CWD, changed: ['D:/other/a.md'] }), []);
+  assert.deepEqual(none.map((c) => c.title), ['c.md', 'b.docx', 'a.md'], '正文里的引用都出、末尾提到的排前面');
+  // 变更集里正文没提到的文件直接成卡（最近的在前）；正文已出过的去重
+  const withChanged = refs.buildCards({ text, cwd: CWD,
+    changed: ['D:\\proj\\app\\a.md', 'D:/proj/app/notes/结论.docx', 'D:\\out\\报告.pdf'] });
+  assert.deepEqual(withChanged.map((c) => c.title), ['c.md', 'b.docx', 'a.md', '报告.pdf', '结论.docx']);
+  // 变更集里类型认不出的与逃出会话目录的相对路径忽略；空正文也照出变更集里的
+  assert.deepEqual(refs.buildCards({ text: '就是聊聊天', cwd: CWD,
+    changed: ['D:/proj/app/main.py', '../x.md', 'D:/proj/app/ok.docx'] }).map((c) => c.title), ['ok.docx']);
+  assert.deepEqual(refs.buildCards({ text: '', cwd: CWD, changed: ['D:/proj/app/only.pdf'] }).map((c) => c.title), ['only.pdf']);
   // 写类工具行：只认成功终态的（success）；出错、被停、还在跑、子代理的写类行都不算；相对路径按会话目录解析
   const rows = [
     tool('Write', 'success', { file_path: 'c.md' }),
@@ -655,11 +659,15 @@ test('组装：md 必须本回合被写类工具改过；其它类型不要；�
   assert.equal(capped.length, refs.MAX_CANDIDATES);
   assert.equal(capped.length, 15);
   assert.equal(capped[0].title, 'f19.docx', '从末尾往前数');
-  // 变异对照：上限改大 / md 门控去掉 / 逃逸检查去掉
+  // 变更集与正文共用上限：正文已占满时变更集不再加卡；都算在内时最多 15
+  const manyChanged = Array.from({ length: 20 }, (_, i) => `D:/p/g${i}.docx`);
+  assert.equal(refs.buildCards({ text: many, cwd: CWD, changed: manyChanged }).length, 15, '变更集不突破候选上限');
+  const onlyChanged = refs.buildCards({ text: '聊聊天', cwd: CWD, changed: manyChanged });
+  assert.equal(onlyChanged.length, 15);
+  assert.equal(onlyChanged[0].title, 'g19.docx', '变更集里最近的排前面');
+  // 变异对照：上限改大 / 逃逸检查去掉
   const big = await mutantOf('harness/flow/cardrefs.js', 'export const MAX_CANDIDATES = 15;', 'export const MAX_CANDIDATES = 99;');
   assert.equal(big.buildCards({ text: many, cwd: CWD, changed: [] }).length, 20);
-  const ungated = await mutantOf('harness/flow/cardrefs.js', "if (ref.kind === 'markdown') {", "if (ref.kind === 'markdown' && false) {");
-  assert.equal(ungated.buildCards({ text, cwd: CWD, changed: [] }).length, 3);
   const badResolve = await mutantOf('harness/flow/cardrefs.js', "if (al !== bl && !al.startsWith(bl + '/')) return null;", 'if (false) return null;');
   assert.equal(badResolve.resolvePath('../x.md', CWD), 'D:/proj/x.md', '变异体：逃出会话目录也被放行');
 });
@@ -733,6 +741,74 @@ test('存在性缓存与可见上限：全查过才算定、可见最多 10 张�
   assert.deepEqual(visM.map((c) => c.path), ['D:/g/m0_10.docx', 'D:/g/m14_10.docx'], '超过全局缓存上限的早先组结论也不丢');
 });
 
+test('回合门控：本回合改过才出卡——写类工具行 / 变更集 / mtime 落回合窗（±1 秒）三路任一命中；不给门控信息照旧只看存在性', async () => {
+  const at = 910000;
+  const WIN = { from: T0 + 1000, to: T0 + 5000 };
+  const P = (n) => 'D:/proj/app/out/' + n;
+  const cardsOf = (paths) => paths.map((p) => {
+    const def = refs.typeOfPath(p);
+    return { id: def.kind + ':' + p, kind: def.kind, title: refs.leafOf(p), subtitle: def.sub, path: p };
+  });
+  const cs = cardsOf(['a.docx', 'b.docx', 'c.docx', 'd.docx', 'e.docx'].map(P));
+  const mtimeOf = (p) => (p === P('a.docx') ? T0 + 2000 : p === P('b.docx') ? T0 + 5000 + 500
+    : p === P('c.docx') ? T0 + 5000 + refs.TURN_SLACK_MS + 1 : p === P('d.docx') ? T0 + 1000 - refs.TURN_SLACK_MS - 1 : 0);
+  const seed = (mod, cards, win) => { for (const c of cards) mod.rememberExists(c.path, true, at, mtimeOf(c.path), win); };
+  seed(refs, cs, WIN);
+  // 不给 turn：旧行为，在盘上的全出
+  assert.equal(refs.visibleKnown(cs, at).length, 5);
+  // 给 turn：a 在窗内、b 卡在窗尾 + 余量内、c 超出窗 + 余量、d 早于窗 - 余量、e 没有 mtime → 只出 a、b；e 在变更集里也照出
+  const turn = { changed: [P('e.docx')], win: WIN };
+  assert.deepEqual(refs.visibleKnown(cs, at, turn).map((c) => c.title).sort(), ['a.docx', 'b.docx', 'e.docx']);
+  // 变更集里的文件不要求 mtime 落窗（写类工具行证成的也同理，它们本来就不靠 mtime）
+  refs.rememberExists(P('e.docx'), true, at, T0 + 900000, WIN);
+  assert.deepEqual(refs.visibleKnown(cs, at, turn).map((c) => c.title).sort(), ['a.docx', 'b.docx', 'e.docx']);
+  // 没有时间窗（回合末态不明）时 mtime 那一路不生效：只认变更集
+  assert.deepEqual(refs.visibleKnown(cs, at, { changed: [P('e.docx')], win: null }).map((c) => c.title), ['e.docx']);
+  // 有 from 没 to 也当没有时间窗（不是单点窗）
+  assert.equal(refs.turnGate({ changed: [], win: { from: T0 + 1000 } }).win, null, '缺 to 的窗不生效');
+  // 变更集里的路径大小写、反斜杠归一后比对
+  assert.deepEqual(refs.visibleKnown(cardsOf([P('f.docx')]), at, { changed: ['D:\\PROJ\\APP\\out\\F.docx'], win: null }).map((c) => c.title), []);
+  refs.rememberExists(P('f.docx'), true, at, T0 + 900000);
+  assert.deepEqual(refs.visibleKnown(cardsOf([P('f.docx')]), at, { changed: ['D:\\PROJ\\APP\\out\\F.docx'], win: null }).map((c) => c.title), ['f.docx']);
+  // resolveVisibleCards 带 turn：check 回 {ok, mtime}——同一次请求里按上面同一套判
+  const t2 = at + 1;
+  const ask = [];
+  const got = await refs.resolveVisibleCards(cardsOf([P('g.docx'), P('h.docx')]), async (p) => {
+    ask.push(p);
+    return { ok: true, mtime: p.endsWith('g.docx') ? T0 + 3000 : T0 + 800000 };
+  }, t2, { win: WIN });
+  assert.deepEqual(ask.sort(), [P('g.docx'), P('h.docx')]);
+  assert.deepEqual(got.map((c) => c.title), ['g.docx'], 'mtime 落窗的才出');
+  // 跨回合复用缓存：同一路径在另一个时间窗里查过（winKey 不同）→ 视作没查过，要重问 stat；同一时间窗内照常复用
+  const WIN_B = { from: T0 + 60000, to: T0 + 70000 };
+  const cardsB = cardsOf([P('g.docx')]);
+  assert.equal(refs.settledKnown(cardsB, t2, { win: WIN_B }), null, '旧窗口的 mtime 结论不跨窗复用');
+  const askB = [];
+  const gotB = await refs.resolveVisibleCards(cardsB, async (p) => { askB.push(p); return { ok: true, mtime: T0 + 65000 }; }, t2 + 1, { win: WIN_B });
+  assert.deepEqual(askB, [P('g.docx')], '换窗后重新 stat');
+  assert.deepEqual(gotB.map((c) => c.title), ['g.docx']);
+  assert.equal(refs.settledKnown(cardsB, t2 + 2, { win: WIN_B }).length, 1, '同一窗口内复用同一份结论，不再问');
+  // 反向：上一回合窗里查过的旧 mtime 不能被下一回合误用（不重问就误出卡）
+  assert.equal(refs.settledKnown(cardsB, t2 + 3, { win: WIN }), null, '旧窗结论在本窗视作没查过，交给重查');
+  assert.equal(refs.settledCached(cardsB, { win: WIN }), null, 'settledCached 在旧窗下也视作没查过（不画旧 mtime 的卡）');
+  // UNC 路径不做变更集直出（/api/doc/stat 按安全策略拒绝网络路径）
+  assert.deepEqual(refs.buildCards({ text: '聊聊天', cwd: CWD, changed: ['\\\\server\\share\\a.docx', '//server/share/b.docx'] }), []);
+  // 变异对照：窗判据恒真 → 窗外的 c、d 也出（变异体是独立模块实例，缓存要给它自己填一遍）
+  const noWin = await mutantOf('harness/flow/cardrefs.js',
+    "  return rec.mtime >= w.from - TURN_SLACK_MS && rec.mtime <= w.to + TURN_SLACK_MS;", '  return true;');
+  seed(noWin, cs, WIN);
+  assert.equal(noWin.visibleKnown(cs, at, turn).length, 5, '变异体：窗判据去掉后窗外全出');
+  // 变异对照：余量改 0 → 窗尾 + 0.5 秒的 b 不出
+  const tight = await mutantOf('harness/flow/cardrefs.js', 'export const TURN_SLACK_MS = 1000;', 'export const TURN_SLACK_MS = 0;');
+  seed(tight, cs, WIN);
+  assert.deepEqual(tight.visibleKnown(cs, at, turn).map((c) => c.title).sort(), ['a.docx', 'e.docx']);
+  // 变异对照：缓存不复核时间窗 → 换窗后旧 mtime 结论被误用，不算「没查过」（变异体独立实例，缓存自己填）
+  const leak = await mutantOf('harness/flow/cardrefs.js',
+    "  if (gate && gate.win && e.winKey !== winKeyOf(gate.win)) return null;", '');
+  leak.rememberExists(P('g.docx'), true, t2 + 1, T0 + 65000, WIN_B);
+  assert.notEqual(leak.settledKnown(cardsB, t2 + 3, { win: WIN }), null, '变异体：换窗后仍复用旧结论');
+});
+
 test('存在性查询失败不进缓存：这一次不出卡，下一次照常再问；只有明确结论才缓存', async () => {
   const cards = [
     { id: 'pdf:a', kind: 'pdf', title: 'a.pdf', subtitle: '文档 · PDF', path: 'D:/pf/a.pdf' },
@@ -776,16 +852,20 @@ test('存在性查询失败不进缓存：这一次不出卡，下一次照常�
   const odd = [{ id: 'pdf:o', kind: 'pdf', title: 'o.pdf', subtitle: '文档 · PDF', path: 'D:/pf/odd.pdf' }];
   assert.deepEqual(await refs.resolveVisibleCards(odd, async () => undefined, t0 + 4000), []);
   assert.equal(refs.knownExists('D:/pf/odd.pdf', t0 + 4000), null);
-  // 组件问后端的那一半（cards.jsx 的 checkPath）：响应 JSON 的 ok 是布尔才算问到，其余抛出去
+  // 组件问后端的那一半（cards.jsx 的 checkPath）：响应 JSON 的 ok 是布尔才算问到，在时带 mtime（毫秒）；其余抛出去
   const { checkPath } = await web('harness/flow/cards.js');
   assert.equal(typeof checkPath, 'function', 'cards.jsx 要导出 checkPath（转译产物没跟上会走到这里）');
   const realFetch = globalThis.fetch;
   const reply = (body, ok) => { globalThis.fetch = async () => ({ ok, json: async () => body }); };
   try {
+    reply({ ok: true, size: 3, mtime: 1797911699.658, revision: '3:1' }, true);
+    assert.deepEqual(await checkPath('D:/pf/a.pdf'), { ok: true, mtime: 1797911699658 }, 'mtime 秒转毫秒');
     reply({ ok: true, size: 3, mtime: 1, revision: '3:1' }, true);
-    assert.equal(await checkPath('D:/pf/a.pdf'), true);
+    assert.deepEqual(await checkPath('D:/pf/a.pdf'), { ok: true, mtime: 1000 });
     reply({ ok: false, err: '文件不存在' }, false);             // 文件不存在：后端回 400 + JSON，这是明确的「不在」
     assert.equal(await checkPath('D:/pf/none.pdf'), false);
+    reply({ ok: true, size: 3 }, true);                         // 在但没有 mtime：只回布尔
+    assert.equal(await checkPath('D:/pf/a.pdf'), true);
     reply({ err: '响应里没有 ok' }, true);
     await assert.rejects(checkPath('D:/pf/x.pdf'), /没有给出结论/);
     globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };   // 网络错误
@@ -797,8 +877,8 @@ test('存在性查询失败不进缓存：这一次不出卡，下一次照常�
   } finally { globalThis.fetch = realFetch; }
   // 变异对照：把失败改回当成「不在」记进缓存——查询失败的那一条就有了「不在」的缓存结论
   const loose = await mutantOf('harness/flow/cardrefs.js',
-    "      if (ok !== null) rememberExists(need[i], ok, stamp);",
-    "      rememberExists(need[i], ok === null ? false : ok, stamp);");
+    "      if (rec !== null) rememberExists(need[i], rec.ok, stamp, rec.mtime, wkey);",
+    "      rememberExists(need[i], rec === null ? false : rec.ok, stamp, rec && rec.mtime, wkey);");
   const one = [{ id: 'pdf:m', kind: 'pdf', title: 'm.pdf', subtitle: '文档 · PDF', path: 'D:/pf/m.pdf' }];
   assert.deepEqual(await loose.resolveVisibleCards(one, async () => { throw new Error('boom'); }, t0 + 5000), []);
   assert.equal(loose.knownExists('D:/pf/m.pdf', t0 + 5000), false, '变异体：失败被记成「不在」');
@@ -807,8 +887,9 @@ test('存在性查询失败不进缓存：这一次不出卡，下一次照常�
 test('缓存过期后重挂载：上一次的结论先画出来，不先空一帧；重查照常再问', async (t) => {
   watchErrors(t);
   const stale = Date.now() - 61000;
-  refs.rememberExists('D:/proj/app/out/keep.docx', true, stale);
-  refs.rememberExists('D:/proj/app/out/lost.pdf', false, stale);
+  const WIN = { from: T0, to: T0 + 9000 };
+  refs.rememberExists('D:/proj/app/out/keep.docx', true, stale, T0 + 4500, WIN);
+  refs.rememberExists('D:/proj/app/out/lost.pdf', false, stale, null, WIN);
   _UI.set({ hdrCwd: 'D:/proj/app' });
   const text = '见 [K](out/keep.docx) 与 out/lost.pdf';
   const cs = refs.buildCards({ text, cwd: 'D:/proj/app', changed: [] });
@@ -829,7 +910,7 @@ test('缓存过期后重挂载：上一次的结论先画出来，不先空一�
   await refs.resolveVisibleCards(cs, async (p) => { asked.push(p); return true; }, Date.now());
   assert.deepEqual(asked.slice().sort(), ['D:/proj/app/out/keep.docx', 'D:/proj/app/out/lost.pdf']);
   // 变异对照：settledCached 不看缓存 → 没有旧结论可画
-  const noStale = await mutantOf('harness/flow/cardrefs.js', '  return settledBy(cards, knownAny);', '  return null;');
+  const noStale = await mutantOf('harness/flow/cardrefs.js', '  return settledBy(cards, recAny, turnGate(turn));', '  return null;');
   assert.equal(noStale.settledCached(cs), null, '变异体：重挂载首帧没有卡片');
 });
 
@@ -852,8 +933,9 @@ test('初值兜底：结论与缓存都没查过（settledKnown 与 settledCache
   assert.equal(html.includes('fl-acards'), false, '首帧不出卡（还没查过）');
   // 变异对照：两处兜底拿掉，同一份数据渲染就抛
   const src = srcOf('harness/flow/cards.js');
-  const head0 = 'settledKnown(cards) || settledCached(cards) || []';
-  const bad = src.replace(head0, 'settledKnown(cards) || settledCached(cards)')
+  assert.ok(src.includes('settledKnown(cards, void 0, turn) || settledCached(cards, turn) || []'), '初值里的兜底在');
+  const bad = src.replace('settledKnown(cards, void 0, turn) || settledCached(cards, turn) || []',
+    'settledKnown(cards, void 0, turn) || settledCached(cards, turn)')
     .replace('if (!visible || !visible.length) return null;', 'if (!visible.length) return null;');
   assert.notEqual(bad, src, '变异没有命中');
   const base = pathToFileURL(path.join(projectRoot, 'web', 'js', 'harness/flow/cards.js')).href;
@@ -952,9 +1034,10 @@ test('引号里带全角标点：按标点切开各段都认，整段照旧留�
   assert.deepEqual(pick('`报告（终稿）.docx`', ['D:/proj/app/终稿.docx']), []);
   const spaced = 'D:/proj/app/out/my file（终稿）.docx';
   assert.deepEqual(pick('"out/my file（终稿）.docx"', [spaced]), [spaced]);
-  // md 的门控各段各过各的：只有本回合被写文件类工具改过的那一份出
+  // 正文引用不论类型都出（不再有 md 门控）；变更集里正文没提到的也直接成卡
   assert.deepEqual(pick('"out/a.md，out/b.md"', ['D:/proj/app/out/a.md'], ['D:\\proj\\app\\out\\a.md']), ['D:/proj/app/out/a.md']);
-  assert.deepEqual(pick('"out/a.md，out/b.md"', ['D:/proj/app/out/a.md']), []);
+  assert.deepEqual(pick('"out/a.md，out/b.md"', ['D:/proj/app/out/a.md']), ['D:/proj/app/out/a.md'], '正文引用的 md 照出，不再看写类工具');
+  assert.deepEqual(pick('正文没提', ['D:/proj/app/out/a.md'], ['D:/proj/app/out/a.md']), ['D:/proj/app/out/a.md'], '正文没提到、但本回合改过的文件直接成卡');
   // 名单与裸路径规则对得上：名单里每个标点，裸文本与引号里都按它切开（名单在 cardrefs.js 顶部，写法变了要同步这里）
   const fw = /^const FW_PUNCT = '([^']+)';$/m.exec(srcOf('harness/flow/cardrefs.js'));
   assert.ok(fw, 'cardrefs.js 里找不到全角标点名单');
@@ -1013,13 +1096,18 @@ test('每个回合的最后一条正文行标 cards：终态（完成 / 被停�
 test('首屏从一个回合中间截断：开头那个回合由视图自动补齐，补齐之后 md 卡自己出来（不用翻页）；补齐之前那一帧没有', async (t) => {
   watchErrors(t);
   _UI.set({ hdrCwd: 'D:/proj/app' });
-  refs.rememberExists('D:/proj/app/out/plan.md', true);
-  refs.rememberExists('D:/proj/app/out/deck.docx', true);
+  const WIN = { from: T0, to: T0 + 9000 };
+  refs.rememberExists('D:/proj/app/out/plan.md', true, undefined, T0 + 4500, WIN);
+  refs.rememberExists('D:/proj/app/out/deck.docx', true, undefined, T0 + 4500, WIN);
   const { convModel } = await web('harness/flow/convmodel.js');
   const tick = () => new Promise((r) => setTimeout(r, 0));
-  // 这一回合：回合头、写 md 的工具行、结论。首屏只有尾部一窗，窗里只剩结论那一行——回合头与写类工具行在更早的一页
+  // 这一回合：回合头（记着变更集）、写 md 的工具行、结论。首屏只有尾部一窗，窗里只剩结论那一行——回合头与写类工具行在更早的一页
   const conclusion = said('做好了 [Deck](out/deck.docx)，说明见 `out/plan.md`');
-  const earlier = [head('success'), tool('Write', 'success', { file_path: 'out/plan.md' })];
+  const earlier = [
+    R('t', 'turn_header', { state: 'success', origin: 'userInput', startedAt: T0, endedAt: T0 + 9000, activeMs: 9000,
+      changedFiles: ['D:/proj/app/out/deck.docx'] }),
+    tool('Write', 'success', { file_path: 'out/plan.md' }),
+  ];
   const plan = 'data-fl-acard="' + encodeURIComponent('D:/proj/app/out/plan.md') + '"';
   const deck = 'data-fl-acard="' + encodeURIComponent('D:/proj/app/out/deck.docx') + '"';
   /** 一个会话视图：投影只有 window 这几行、前面还有页。往前取页由取页桩接住：服务端给回更早的行、接到投影最前面
@@ -1052,31 +1140,32 @@ test('首屏从一个回合中间截断：开头那个回合由视图自动补�
   assert.deepEqual(w.asks, [[0, 200]], '视图自己取了一页');
   const html = turnHtml(w);
   assert.ok(html.includes(deck), html.slice(0, 200));
-  assert.ok(html.includes(plan), '回合补齐之后 md 卡自己出来：' + html.slice(0, 200));
-  // 补齐落地之前的那一帧：写类工具行还不在手里，md 不出（别的类型不靠写类工具行，照出）。首帧就要出，得快照自带
-  // 每回合改过的 md——那是投影协议的事；这里钉的是「补齐之后自己出来、不用翻页」
+  assert.ok(html.includes(plan), '回合补齐之后两张卡都自己出来（deck 来自回合头变更集、plan 来自写类工具行）：' + html.slice(0, 200));
+  // 补齐落地之前的那一帧：回合头与写类工具行都还不在手里（门控缺变更集与时间窗），两张卡都不出，补齐全之后自己出来
   const w0 = open(convModel);
   const first = turnHtml(w0);
-  assert.ok(first.includes(deck) && !first.includes(plan), first.slice(0, 200));
+  assert.ok(!first.includes(deck) && !first.includes(plan), first.slice(0, 200));
   await tick(); await tick();
-  assert.ok(turnHtml(w0).includes(plan), '等补齐落地它就出来了');
-  // 变异对照：视图不补开头被截断的回合（去掉那一行取页）——一次都不取，md 卡也不出来
+  assert.ok(turnHtml(w0).includes(plan) && turnHtml(w0).includes(deck), '等补齐落地它就出来了');
+  // 变异对照：视图不补开头被截断的回合（去掉那一行取页）——一次都不取，卡也不出来
   const lazy = await mutantOf('harness/flow/convmodel.js', '    loadOlder(0, FILL_PAGE_ROWS);', '');
   const wl = open(lazy.convModel);
   await tick(); await tick();
   assert.deepEqual(wl.asks, [], '变异体：没有取页');
   const late = turnHtml(wl);
-  assert.ok(late.includes(deck) && !late.includes(plan), '变异体：md 卡不出来');
+  assert.ok(!late.includes(deck) && !late.includes(plan), '变异体：卡不出来');
 });
 
 // ---- 组件：画出来的结构 ----
 
-test('正文行下画出附件卡片：文件名、类型文案、「打开」按钮；文件不在盘上的不画；整卡点开走 openDoc', async (t) => {
+test('正文行下画出附件卡片：文件名、类型文案、「打开」按钮；文件不在盘上的不画；门控：本回合改过才出；整卡点开走 openDoc', async (t) => {
   watchErrors(t);
   _UI.set({ hdrCwd: 'D:/proj/app' });
-  refs.rememberExists('D:/proj/app/out/deck.docx', true);
-  refs.rememberExists('D:/proj/app/out/gone.pdf', false);
-  refs.rememberExists('D:/proj/app/out/plan.md', true);
+  // 两张卡都记着在盘上并带 mtime（在回合窗内）；plan.md 由写类工具行证成本回合改过
+  const WIN = { from: T0, to: T0 + 9000 };
+  refs.rememberExists('D:/proj/app/out/deck.docx', true, undefined, T0 + 4500, WIN);
+  refs.rememberExists('D:/proj/app/out/gone.pdf', false, undefined, null, WIN);
+  refs.rememberExists('D:/proj/app/out/plan.md', true, undefined, T0 + 4500, WIN);
   const rows = [head('success'), said('做好了 [Deck](out/deck.docx) 与 out/gone.pdf，另见 `out/plan.md`'), tool('Write', 'success', { file_path: 'out/plan.md' })];
   const w = world(rows);
   const html = turnHtml(w);
@@ -1087,20 +1176,38 @@ test('正文行下画出附件卡片：文件名、类型文案、「打开」�
   assert.ok(cards[1].includes('deck.docx</span>') && cards[1].includes('文档 · DOCX'), cards[1]);
   assert.ok(cards[1].includes('data-fl-acard="' + encodeURIComponent('D:/proj/app/out/deck.docx') + '"'));
   assert.ok(cards[1].includes('title="D:/proj/app/out/deck.docx"'));
+  // 门控：deck.docx 在盘上但 mtime 不在回合窗内、也不在写类工具行与变更集里 → 这一回合不出
+  refs.rememberExists('D:/proj/app/out/deck.docx', true, Date.now(), T0 + 900000, WIN);
+  const gated = turnHtml(w);
+  assert.ok(!gated.includes('data-fl-acard="' + encodeURIComponent('D:/proj/app/out/deck.docx') + '"'), '不在本回合改过的文件不出卡');
+  assert.ok(gated.includes('data-fl-acard="' + encodeURIComponent('D:/proj/app/out/plan.md') + '"'), '写类工具行证成的照出');
+  // 变更集里的（正文没提到、时间窗也过期）照出：回合头 changedFiles
+  const recRows = [
+    R('t', 'turn_header', { state: 'success', origin: 'userInput', startedAt: T0, endedAt: T0 + 9000, activeMs: 9000,
+      changedFiles: ['D:/proj/app/out/deck.docx'] }),
+    said('做好了'),
+  ];
+  const hr = turnHtml(world(recRows));
+  assert.ok(hr.includes('data-fl-acard="' + encodeURIComponent('D:/proj/app/out/deck.docx') + '"'), '变更集里的文件正文没提也出卡：' + hr.slice(0, 300));
   // 没有卡片的两类：缓存说文件都不存在 / 正文没有引用
-  refs.rememberExists('D:/proj/app/out/deck.docx', false);
-  refs.rememberExists('D:/proj/app/out/plan.md', false);
+  refs.rememberExists('D:/proj/app/out/deck.docx', false, Date.now(), null, WIN);
+  refs.rememberExists('D:/proj/app/out/plan.md', false, Date.now(), null, WIN);
   assert.equal(turnHtml(w).includes('fl-acards'), false, '缓存说不存在的都不画');
   const plain = world([head('success'), said('就是聊聊天')]);
   assert.equal(turnHtml(plain).includes('fl-acards'), false, '正文没有文件引用不出卡');
-  // 对照（变异）：把 gone.pdf 记成存在，只剩它一张被画出来——上面「不画不存在的」靠的是缓存结论
-  refs.rememberExists('D:/proj/app/out/gone.pdf', true);
+  // 对照（变异）：把 gone.pdf 记成存在（mtime 落在回合窗内），只剩它一张被画出来——上面「不画不存在的」靠的是缓存结论
+  refs.rememberExists('D:/proj/app/out/gone.pdf', true, Date.now(), T0 + 4500, WIN);
   assert.equal([...turnHtml(w).matchAll(/class="fl-acard"/g)].length, 1, '只画缓存说存在的 gone.pdf（对照，不是产品状态）');
   assert.ok(turnHtml(w).includes('gone.pdf'), '对照：画出来的就是 gone.pdf');
-  refs.rememberExists('D:/proj/app/out/gone.pdf', false);
+  refs.rememberExists('D:/proj/app/out/gone.pdf', false, Date.now(), null, WIN);
+  // 正文引用的旧文件（本回合没改过）在组件门控下不出卡：门控对全部正文引用生效
+  _UI.set({ hdrCwd: 'D:/proj/app' });
+  refs.rememberExists('D:/proj/app/out/old.pdf', true, Date.now(), T0 + 900000, WIN);
+  const oldOnly = world([head('success'), said('参考 [旧稿](out/old.pdf)')]);
+  assert.equal(turnHtml(oldOnly).includes('fl-acards'), false, '本回合没改过的旧文件不出卡');
   // 组件盯的是 hdrCwd：切到另一个会话目录，相对路径跟着换
   _UI.set({ hdrCwd: 'D:/other/dir' });
-  refs.rememberExists('D:/other/dir/out/deck.docx', true);
+  refs.rememberExists('D:/other/dir/out/deck.docx', true, undefined, T0 + 4500, WIN);
   const html2 = turnHtml(world([head('success'), said('见 [Deck](out/deck.docx)')]));
   assert.ok(html2.includes('data-fl-acard="' + encodeURIComponent('D:/other/dir/out/deck.docx') + '"'), '卡片路径按当前会话目录解析');
   _UI.set({ hdrCwd: 'D:/proj/app' });

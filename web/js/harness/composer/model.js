@@ -221,13 +221,16 @@ export const ctxCardFmt = (n) => (n >= 1000000 ? (n / 1000000).toFixed(1) + 'M'
 
 /** 上下文容量卡（仿 ZCode）。只显示 API 实报的真数，不做「消息 / 系统提示词 / MCP 工具」的拆分——系统提示词与内置工具的
  *  schema 拿不到，估出来的不是量出来的。ring 是 { used, max }（max = 0 是分母还不知道），base 是这个会话方案的
- *  压缩线，busy 是回合在不在跑，tps 是速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft }。
+ *  压缩线，busy 是回合在不在跑，tps 是速度与缓存统计 { last, avg, all, sub, hit, liveToks, ttft, live, liveAt }。
  *  last 是最近回合速率（output_tokens ÷ 纯生成窗口，工具等待不计入；没有流式时间才退回整轮时长），
- *  avg 是全会话加权均速，ttft 是最近回合首字延迟毫秒。
+ *  avg 是全会话加权均速，ttft 是最近回合首字延迟毫秒；live 是流式期按滑动窗估算的 tok/s（每秒上下的字数按
+ *  校准过的 chars/token 换算），liveAt 是推这一帧时的时间戳——停更超 2 秒就算过期（工具执行 / 请求间隔里
+ *  不算速度），显示回「思考中…」。now 缺省取 Date.now()（用例注入固定值）。
  *  百分比与红条只按已进入上下文的 used 算，与圆环、胶囊同口径：生成中的估值要等下一轮请求才变成 input，
  *  混进分母会让忙碌期恒虚高——它只在下方旁注里给一行。分母未知时不出百分比：回落一个假分母会画出假 100% 红条。
  *  判色与圆环统一用四舍五入的档；显示用向下取整，99.5% 不能看起来像 100%。 */
-export function ctxCardView(ring, base, busy, tps) {
+const LIVE_FRESH_MS = 2000;
+export function ctxCardView(ring, base, busy, tps, now) {
   const r = ring || {}, t = tps || {};
   const est = (busy && t.liveToks) || 0;
   const used = Math.max(0, r.used || 0);
@@ -236,6 +239,11 @@ export function ctxCardView(ring, base, busy, tps) {
   const pct = max > 0 ? Math.min(100, Math.round(used / max * 10000) / 100) : 0;
   const band = Math.round(pct);
   const bits = [];
+  if (busy) {
+    const at = now === undefined ? Date.now() : now;
+    const fresh = t.live > 0 && t.liveAt > 0 && at - t.liveAt <= LIVE_FRESH_MS;
+    bits.push(fresh ? '生成中（实时估算）' + t.live + ' tok/s' : '思考中…');
+  }
   if (t.last) bits.push('最近 ' + t.last + ' tok/s');
   if (t.avg) bits.push('均速 ' + t.avg + ' tok/s');
   if (t.ttft > 0) bits.push('首字 ' + (t.ttft / 1000).toFixed(1) + 's');

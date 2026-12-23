@@ -8,9 +8,11 @@
 //     裸路径本来就按全角标点切段。只按标点切、不按汉字切（见 pathsFromInner）。
 //   · 类型只有 md / docx / xlsx / pptx / pdf 与图片（用户原话「图片或者文档md，word等等」）；
 //     ZCode 的 html / 视频 / 音频在本仓库文档面板没有打开通路，不出卡。
-//   · md 必须在这一回合被写文件类工具（Write / Edit / MultiEdit / NotebookEdit）改过才出卡
-//     （ZCode 的 changedFilePaths 门控；本仓库没有后端文件变更集，取回合里的写类工具行，
-//     只认成功终态的，出错 / 被停 / 还没跑完的不算）。
+//   · 正文引用不按类型分（任意类型都参与抽取），但所有候选统一过「本回合创建 / 修改过」这道门
+//     （用户拍板「当前回合的会话创建/修改过的才算」）：写类工具行、后端记录的变更集、stat 的
+//     mtime 落回合时间窗三路任一命中才算（见 turnGate / madeInTurn）。本回合改过的文件即使正文
+//     没提到，也直接从变更集成卡（用户拍板「本轮会话所有创建/修改过的文件的路径可以直接记录下来，
+//     会话结束后做成附件」）。
 //   · 按出现位置从正文末尾往前排、按归一化路径去重、候选最多 15 张；存在性校验后可见最多 10 张。
 //   · 相对路径按会话项目目录解析；`~/` 开头的路径不认（那是给用户看的 shell 写法）。
 //   · 路径里的反斜杠是目录分隔符；只有 Markdown 链接目的地里的 `\(` `\)` `\\` 才是转义，只在那条来路还原——
@@ -968,7 +970,8 @@ export function extractReferences(content, cwd) {
 }
 
 /** 本回合被写文件类工具改过的文件（绝对路径，归一化）。只认成功终态的写调用：
- *  出错、被用户停（cancelled）、还在跑（running / streaming_input）的都不算。 */
+ *  出错、被用户停（cancelled）、还在跑（running / streaming_input）的都不算。
+ *  脚本写的文件不在工具输入里，靠后端 stat 的 mtime 落回合窗来判（见 madeInTurn）。 */
 export function changedFromRows(rows, cwd) {
   const out = [];
   for (const row of rows || []) {
@@ -992,46 +995,33 @@ export function turnText(rows) {
     .join('\n\n');
 }
 
-function findChanged(reference, changed, cwd) {
-  const want = keyOf(reference.path);
-  const list = (changed || []).map((p) => {
-    const abs = isAbs(p) ? normalizePath(p) : joinUnderCwd(p, cwd);
-    return abs ? { path: abs, key: keyOf(abs) } : null;
-  }).filter(Boolean);
-  const exact = list.find((c) => c.key === want);
-  if (exact) return exact.path;
-  const cleaned = cleanCandidate(reference.raw);
-  if (cleaned.includes('/') || cleaned.includes('\\') || /^file:/i.test(cleaned)) return null;
-  // 正文只写了文件名（`a.md`）：按会话项目目录补全，必须是本回合改过的那一个；别的目录的同名文件不算
-  const under = joinUnderCwd(cleaned, cwd);
-  if (!under) return null;
-  const hit = list.find((c) => c.key === keyOf(under));
-  return hit ? hit.path : null;
-}
-
 /** 路径末尾的文件名。 */
 export function leafOf(path) {
   const parts = normalizePath(path).replace(/\/+$/, '').split('/').filter(Boolean);
   return parts[parts.length - 1] || String(path || '');
 }
 
+function cardOf(path) {
+  const def = typeOfPath(path);
+  if (!def) return null;
+  const key = keyOf(path);
+  return { id: def.kind + ':' + key, kind: def.kind, title: leafOf(path), subtitle: def.sub, path };
+}
+
 /** 整回合正文 → 候选组（每组一张卡，最多 MAX_CANDIDATES 组；正文末尾提到的排前面）。
  *  同一条引用的不同读法（紧贴汉字的整段/剥前缀、含空格路径的各段）属同一组（组键是它在正文里的结束位置）：
  *  组内按候选串长度降序（更长的路径形态优先），存在性校验时组内挑第一个在盘上的
- *  （见 visibleKnown / resolveVisibleCards）。查看界面拿到的是 path 为组内首选的那张卡的视图。 */
+ *  （见 visibleKnown / resolveVisibleCards）。查看界面拿到的是 path 为组内首选的那张卡的视图。
+ *  `changed`（本回合改过的路径，写类工具行 + 后端记录的变更集）里正文没提到、类型认得出的文件
+ *  直接成卡，排在正文引用之后（最近的在前）——用户拍板「本轮会话所有创建/修改过的文件的路径
+ *  可以直接记录下来，会话结束后做成附件」：结论不逐个点名也要出卡。
+ *  `changed` 只给候选，不在这里做门控：出不出卡由可见阶段按「本回合改过」判（见 turnGate）。 */
 export function buildCards({ text, cwd, changed }) {
   const content = String(text || '');
-  if (!content.trim()) return [];
-  const refs = extractReferences(content, cwd);
+  const refs = content.trim() ? extractReferences(content, cwd) : [];
   const list = [];
   for (const ref of refs) {
-    let path = ref.path;
-    if (ref.kind === 'markdown') {
-      const hit = findChanged(ref, changed, cwd);
-      if (!hit) continue;
-      path = hit;
-    }
-    list.push({ ref, path, len: String(ref.raw).length });
+    list.push({ ref, path: ref.path, len: String(ref.raw).length });
   }
   const groupPos = new Map();
   const buckets = new Map();
@@ -1067,24 +1057,95 @@ export function buildCards({ text, cwd, changed }) {
     cards.push({ id: c0.id, kind: c0.kind, title: c0.title, subtitle: c0.subtitle, path: c0.path,
                  group: g, candidates: cands });
   }
+  // 变更集里正文没提到的：最近的改动排前面；上限与正文共用
+  const extra = [];
+  for (let i = (changed || []).length - 1; i >= 0; i--) {
+    const raw = String(changed[i] || '').trim();
+    if (!raw) continue;
+    const abs = isAbs(raw) ? normalizePath(raw) : joinUnderCwd(raw, cwd);
+    if (!abs) continue;
+    if (/^\/\//.test(abs)) continue;            // UNC 网络路径 /api/doc/stat 按安全策略拒绝，不建卡
+    const key = keyOf(abs);
+    if (seen.has(key)) continue;
+    const c = cardOf(abs);
+    if (!c) continue;
+    seen.add(key);
+    extra.push(c);
+  }
+  for (const c of extra) {
+    if (cards.length >= MAX_CANDIDATES) break;
+    cards.push(c);
+  }
   return cards;
+}
+
+// ---- 回合门控：本回合创建 / 修改过的文件才出卡 ----
+// 判据三路，任一命中即算「本回合改过」：写类工具行成功终态（changedFromRows）、后端从 CLI 结果
+// 里记下的变更集（turn_header.changedFiles）、文件 stat 的 mtime 落在回合时间窗内（脚本改的文件
+// 没有工具清单，只能靠文件系统真值判）。文件系统时钟与事件时钟可能有小幅偏差，窗两端各放一点余量
+// （容差越小，相邻回合末尾改过的文件越不易被误算成下一回合改过；取 1 秒）。
+// 正文引用的旧文件（本回合没改过）同样过这一道门：用户拍板「当前回合的会话创建/修改过的才算」。
+
+export const TURN_SLACK_MS = 1000;
+
+/** 时间窗的规范键：缓存里的 mtime 结论只在同一个时间窗内复用（换了回合要重问 stat）。 */
+export function winKeyOf(win) {
+  if (!win) return null;
+  if (typeof win === 'string') return win;
+  return Number(win.from) + ':' + Number(win.to);
+}
+
+/** 把回合的判据收成查询结构；不传 turn 时返回 null（纯函数取可见卡照旧只看存在性）。
+ *  没有终态时间窗（from / to 缺一个）或没有变更集时对应那一路不生效。 */
+export function turnGate(turn) {
+  if (turn === undefined || turn === null) return null;
+  const keys = new Set();
+  for (const p of (turn.changed || [])) {
+    if (p) keys.add(keyOf(p));
+  }
+  const win = turn.win || {};
+  const from = Number(win.from) > 0 ? Number(win.from) : 0;
+  const to = Number(win.to) > 0 ? Number(win.to) : 0;
+  return { keys, win: (from && to && to >= from) ? { from, to } : null };
+}
+
+function madeInTurn(path, gate, rec) {
+  if (!gate) return true;                       // 不给门控信息时保持旧行为（纯函数取可见卡）
+  if (gate.keys.has(keyOf(path))) return true;
+  const w = gate.win;
+  if (!w || !rec || typeof rec.mtime !== 'number' || !isFinite(rec.mtime)) return false;
+  return rec.mtime >= w.from - TURN_SLACK_MS && rec.mtime <= w.to + TURN_SLACK_MS;
 }
 
 // ---- 存在性缓存：卡片的文件是不是真的在盘上 ----
 // 校验结果按归一化路径缓存一小会儿（同一回合反复渲染不重复打接口）；没查过的返回 null。
-// 只记明确的结论（在 / 不在）：查询失败不记，下一次照常再问。
+// 只记明确的结论（在 / 不在）：查询失败不记，下一次照常再问。mtime 毫秒一起记：窗门控要用它。
+// 条目另记查询时用的时间窗 winKey：带门控的查询只在同一时间窗内复用（同一文件在别的回合被改过，
+// 旧 mtime 结论会让本回合漏卡或误卡），换了时间窗视作没查过、重新 stat。
 
 const EXISTS_TTL = 60000;
 const EXISTS_MAX = 20480;
 const existsMemo = new Map();
 
-/** 记一条明确的存在性结论（ok 必须是布尔）。「没问到」不调这里——当成「不在」记下去，
+/** 记一条明确的存在性结论（ok 必须是布尔；mtimeMs 可选，毫秒；win 可选，写入时用的时间窗
+ *  {from,to} 或它的规范键，不带门控写入为 null）。「没问到」不调这里——当成「不在」记下去，
  *  一次瞬时失败就会让这一回合的卡片 60 秒内不出、滚走再滚回也不出。 */
-export function rememberExists(path, ok, now) {
+export function rememberExists(path, ok, now, mtimeMs, win) {
   const key = keyOf(path);
   existsMemo.delete(key);          // 重新插到末尾：超上限时先丢最久没写过的
-  existsMemo.set(key, { ok: !!ok, at: typeof now === 'number' ? now : Date.now() });
+  const mt = typeof mtimeMs === 'number' && isFinite(mtimeMs) ? mtimeMs : null;
+  existsMemo.set(key, { ok: !!ok, at: typeof now === 'number' ? now : Date.now(),
+                        mtime: ok ? mt : null, winKey: winKeyOf(win) });
   while (existsMemo.size > EXISTS_MAX) existsMemo.delete(existsMemo.keys().next().value);
+}
+
+function recIn(map, key, now, gate) {
+  const e = map.get(key);
+  if (!e) return null;
+  if (now !== undefined && e.at !== undefined && now - e.at > EXISTS_TTL) return null;
+  // 带门控的查询换了时间窗：旧 mtime 结论不跨回合复用
+  if (gate && gate.win && e.winKey !== winKeyOf(gate.win)) return null;
+  return e;
 }
 
 /** 缓存里的结论（60 秒内有效）：true / false，没查过或已过期返回 null。 */
@@ -1096,23 +1157,27 @@ export function knownExists(path, now) {
   return e.ok;
 }
 
-const knownAny = (path) => {
+function recAny(path, gate) {
   const e = existsMemo.get(keyOf(path));
-  return e ? e.ok : null;
-};
+  if (!e) return null;
+  if (gate && gate.win && e.winKey !== winKeyOf(gate.win)) return null;
+  return e;
+}
 
-/** 按给定的判定（路径 → true / false / null）挑出可见卡片：每组一张（组内按顺序第一个在盘上的候选），
- *  最多 MAX_VISIBLE 张。 */
-function pickVisible(cards, knownOf) {
+/** 按给定的判定（路径 → {ok, mtime} | null）挑出可见卡片：每组一张（组内按顺序第一个在盘上且本回合
+ *  改过的候选），最多 MAX_VISIBLE 张。 */
+function pickVisible(cards, recOf, gate) {
   const out = [];
   for (const c of cards || []) {
     if (!c.candidates) {
-      if (knownOf(c.path) !== true) continue;
+      const rec = recOf(c.path, gate);
+      if (!rec || rec.ok !== true || !madeInTurn(c.path, gate, rec)) continue;
       out.push(c);
     } else {
       let hit = null;
       for (const x of c.candidates) {
-        if (knownOf(x.path) === true) { hit = x; break; }
+        const rec = recOf(x.path, gate);
+        if (rec && rec.ok === true && madeInTurn(x.path, gate, rec)) { hit = x; break; }
       }
       if (!hit) continue;
       out.push(Object.assign({ group: c.group }, hit));
@@ -1122,50 +1187,54 @@ function pickVisible(cards, knownOf) {
   return out;
 }
 
-/** 每一组都有结论（有一个候选在盘上，或全部候选都不在）时给出可见卡片；还有悬着的组返回 null
- *  （等查完再一并画，免得先闪一批再被替换）。 */
-function settledBy(cards, knownOf) {
+/** 每一组都有结论（有一个候选在盘上且本回合改过，或全部候选都定了但都不出）时给出可见卡片；
+ *  还有悬着的组返回 null（等查完再一并画，免得先闪一批再被替换）。 */
+function settledBy(cards, recOf, gate) {
   const list = cards || [];
   if (!list.length) return [];
   for (const c of list) {
     const ps = c.candidates ? c.candidates.map((x) => x.path) : [c.path];
     for (const p of ps) {
-      const k = knownOf(p);
-      if (k === true) break;                       // 前面的候选已确定在盘上：这组定了
-      if (k === null) return null;                 // 前面的还没查过：不能跳过它直接用靠后的结论
+      const rec = recOf(p, gate);
+      if (rec === null) return null;                 // 还没查过：不能跳过它直接用靠后的结论
+      if (rec.ok === true && madeInTurn(p, gate, rec)) break;   // 这一组定了
     }
   }
-  return pickVisible(list, knownOf);
+  return pickVisible(list, recOf, gate);
 }
 
 /** 组内有结论时挑出可见卡片；结论取 60 秒内的缓存。
  *  产品代码不调它——组件初值走 settledKnown（没查完不画半份），可见卡走 resolveVisibleCards；
  *  导出它是为了能按一份写定的缓存直接取可见卡（测试里把存在性逐条记进去再取）。 */
-export function visibleKnown(cards, now) {
-  return pickVisible(cards, (p) => knownExists(p, now));
+export function visibleKnown(cards, now, turn) {
+  const at = typeof now === 'number' ? now : Date.now();
+  return pickVisible(cards, (p, g) => recIn(existsMemo, keyOf(p), at, g), turnGate(turn));
 }
 
-export function settledKnown(cards, now) {
-  return settledBy(cards, (p) => knownExists(p, now));
+export function settledKnown(cards, now, turn) {
+  const at = typeof now === 'number' ? now : Date.now();
+  return settledBy(cards, (p, g) => recIn(existsMemo, keyOf(p), at, g), turnGate(turn));
 }
 
 /** 同 settledKnown，但不看结论新不新：缓存里每一组都查过就给出那一份（可能已经过了 60 秒）。
  *  给组件当初值用——回合被虚拟列表卸载再挂载时缓存多半已过期，先画上一次的结论，
  *  重挂载后的重查回来再换成新的；不这么做首帧是空的，查完再回填会把滚动位置顶一下。 */
-export function settledCached(cards) {
-  return settledBy(cards, knownAny);
+export function settledCached(cards, turn) {
+  return settledBy(cards, recAny, turnGate(turn));
 }
 
-/** 把悬着的组查一遍：每轮只问各组第一个没结论的候选（并行的），组里有一条在盘上就停——
+/** 把悬着的组查一遍：每轮只问各组第一个没结论的候选（并行的），组里有一条在盘上且本回合改过就停——
  *  常见情形（每组首选就在盘上）每组只问一次；全不在时才逐轮问完所有候选。再给出可见卡片。
- *  check(path) → 是否存在的 Promise，结果是布尔才算问到；抛错或回了别的算没问到——
- *  那一条这一次按「不在」出卡，但不记进缓存（下一次还会再问）。 */
-export async function resolveVisibleCards(cards, check, now) {
+ *  check(path) → 是否存在的 Promise，结果是布尔，或 {ok, mtime}（mtime 毫秒，可缺）才算问到；
+ *  抛错或回了别的算没问到——那一条这一次按「不在」出卡，但不记进缓存（下一次还会再问）。 */
+export async function resolveVisibleCards(cards, check, now, turn) {
   const at = typeof now === 'number' ? now : Date.now();
+  const gate = turnGate(turn);
+  const wkey = winKeyOf(gate && gate.win);
   const local = new Map();                   // 本轮结论另存一份：全局缓存超过上限会淘汰旧条，本轮的不能丢
   const get = (p) => {
     const k = keyOf(p);
-    return local.has(k) ? local.get(k) : knownExists(p, at);
+    return local.has(k) ? local.get(k) : recIn(existsMemo, k, at, gate);
   };
   const asked = new Set();
   for (;;) {
@@ -1174,9 +1243,9 @@ export async function resolveVisibleCards(cards, check, now) {
       const ps = c.candidates ? c.candidates.map((x) => x.path) : [c.path];
       let unknown = null;
       for (const p of ps) {
-        const k = get(p);
-        if (k === true) break;
-        if (k === null) { unknown = p; break; }
+        const rec = get(p);
+        if (rec === null) { unknown = p; break; }
+        if (rec.ok === true && madeInTurn(p, gate, rec)) break;
       }
       if (unknown === null) continue;
       const key = keyOf(unknown);
@@ -1186,12 +1255,20 @@ export async function resolveVisibleCards(cards, check, now) {
     }
     if (!need.length) break;
     const got = await Promise.all(need.map((p) => Promise.resolve()
-      .then(() => check(p)).then((ok) => (typeof ok === 'boolean' ? ok : null), () => null)));
+      .then(() => check(p)).then(normAnswer, () => null)));
     const stamp = typeof now === 'number' ? now : Date.now();
-    got.forEach((ok, i) => {
-      local.set(keyOf(need[i]), ok);          // null：没问到。本轮当作不在，但不进缓存
-      if (ok !== null) rememberExists(need[i], ok, stamp);
+    got.forEach((rec, i) => {
+      local.set(keyOf(need[i]), rec);          // null：没问到。本轮当作不在，但不进缓存
+      if (rec !== null) rememberExists(need[i], rec.ok, stamp, rec.mtime, wkey);
     });
   }
-  return pickVisible(cards, get);
+  return pickVisible(cards, get, gate);
+}
+
+/** check 的回包：布尔或 {ok, mtime}；其它一律 null（没问到）。 */
+function normAnswer(ans) {
+  if (typeof ans === 'boolean') return { ok: ans, mtime: null };
+  if (!ans || typeof ans !== 'object' || typeof ans.ok !== 'boolean') return null;
+  const m = Number(ans.mtime);
+  return { ok: ans.ok, mtime: ans.ok && isFinite(m) && m > 0 ? m : null };
 }
