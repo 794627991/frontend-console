@@ -1606,6 +1606,40 @@ def test_shell_keeps_guest_frames_while_minimized():
     assert "incrementCapturerCount(" not in sh and "decrementCapturerCount(" not in sh
 
 
+def _check_settings_download_clean_literals():
+    """设置页下载目录配置与「可清理项」文案（拆成独立函数，原测试函数不超长）。"""
+    # 下载目录的配置（用户令：默认跟随数据目录，可手动指定）：设置页有入口，
+    # 保存后让壳立刻重取
+    settings = _read("web", "js", "sys", "settings-data-ctl.js")
+    assert "import { DL } from '../net/downloads.js';" in settings
+    assert "fetch('/api/downloads/config'" in settings and "shell.dlRefresh()" in settings
+    assert "if (DL) DL.refresh();" in settings      # 开着的面板头部目录跟着换
+    assert "window.DL" not in "\n".join(
+        l for l in settings.splitlines() if not l.lstrip().startswith("//"))
+    skel = _read("web", "js", "sys", "settings-panes.jsx")
+    assert 'id="ddDlPath"' in skel and 'id="ddDlApply"' in skel  # 设置页骨架
+    # 下载的删除入口（2026-11-24 用户令）：统一在 设置→数据目录→「可清理项」里，
+    # 且只在那里。后端把下载列进可清理目标；前端确认条对它不显示「按策略清理」
+    # （工具不替用户判断），按天数按钮的文案跟着目标走；不再有单独的「只显示」行
+    settings = _read("web", "js", "sys", "settings-pure.js") + _read("web", "js", "sys", "settings-data-ctl.js")
+
+    def _object(src, head):
+        a = src.index(head)
+        return src[a:src.index("};", a)]
+    assert "row('AI 浏览器下载'" not in settings
+    assert "Object.entries(j.targets || {}).map(([k, u]) =>" in settings
+    assert "downloads: '工具不会自动删除下载的文件" in _object(settings, "const POLICY = {")
+    assert "const NO_POLICY = { logs: true, downloads: true, dlcache: true };" in settings
+    assert "pending === 'logs' ? '删除旧日志' : '删除旧文件'" in settings
+    # 下载与在线安装的安装包缓存都走回收站；警告与成功提示按实际位置如实切换
+    # （本地硬盘能找回 / 网络位置、U 盘不能）
+    pure = _read("web", "js", "sys", "settings-pure.js")
+    assert "if (k === 'downloads' || k === 'dlcache')" in pure and "function dangerFor(k, target)" in pure  # noqa
+    assert "删除的文件会移入回收站，可以找回" in settings
+    assert "不进回收站，删除后无法恢复" in settings
+    assert "项移入回收站（" in settings and "downloads: '全部清空" not in settings
+
+
 def _assert_mcp_routes_exist_on_the_backend(py, mcp_py):
     """MCP 调的 19 条 AI 浏览器路由（经 _aibr 的 + 直接 _post 的 run / screenshot），后端都得有。"""
     routes_py = set(re.findall(r'@ai_browser_bp.route\("/api/ai_browser/([a-z]+)"', py))
@@ -1798,34 +1832,7 @@ def test_cross_component_contract_literals():
     assert '[data-web="dl"] { position: relative; }' in css
     assert ".dl-panel {" in css and ".dl-badge {" in css
     assert "#btnDownloads {" not in css, "顶栏钮的样式必须一起删"
-    # 下载目录的配置（用户令：默认跟随数据目录，可手动指定）：设置页有入口，
-    # 保存后让壳立刻重取
-    settings = _read("web", "js", "sys", "settings.js")
-    assert "import { DL } from '../net/downloads.js';" in settings
-    assert "fetch('/api/downloads/config'" in settings and "shell.dlRefresh()" in settings
-    assert "if (DL) DL.refresh();" in settings      # 开着的面板头部目录跟着换
-    assert "window.DL" not in "\n".join(
-        l for l in settings.splitlines() if not l.lstrip().startswith("//"))
-    assert 'id="ddDlPath"' in settings and 'id="ddDlApply"' in settings
-    # 下载的删除入口（2026-11-24 用户令）：统一在 设置→数据目录→「可清理项」里，
-    # 且只在那里。后端把下载列进可清理目标；前端确认条对它不显示「按策略清理」
-    # （工具不替用户判断），按天数按钮的文案跟着目标走；不再有单独的「只显示」行
-    settings = _read("web", "js", "sys", "settings.js")
-
-    def _object(src, head):
-        a = src.index(head)
-        return src[a:src.index("};", a)]
-    assert "row('AI 浏览器下载'" not in settings
-    assert "Object.entries(j.targets || {}).map(([k, u]) =>" in settings
-    assert "downloads: '工具不会自动删除下载的文件" in _object(settings, "const POLICY = {")
-    assert "const NO_POLICY = { logs: true, downloads: true, dlcache: true };" in settings
-    assert "pending === 'logs' ? '删除旧日志' : '删除旧文件'" in settings
-    # 下载与在线安装的安装包缓存都走回收站；警告与成功提示按实际位置如实切换
-    # （本地硬盘能找回 / 网络位置、U 盘不能）
-    assert "const _danger = (k) => (k === 'downloads' || k === 'dlcache')" in settings
-    assert "删除的文件会移入回收站，可以找回" in settings
-    assert "不进回收站，删除后无法恢复" in settings
-    assert "项移入回收站（" in settings and "downloads: '全部清空" not in settings
+    _check_settings_download_clean_literals()
     hygiene = _read("src", "res", "data_hygiene.py")
     assert '_CLEANABLE = ("uploads", "logs", "idx", "ask", "nav", "downloads", "dlcache")' in hygiene
     assert "if dl_default:" in hygiene and '"trash": _dl_recyclable(dl_dir),' in hygiene
@@ -1833,7 +1840,7 @@ def test_cross_component_contract_literals():
     clean_fn = hygiene[hygiene.index("def manual_clean("):hygiene.index("def cleanup_throttled(")]
     assert "if not st.download_dir_is_default():\n            return 0, 0" in clean_fn
     assert '"download_dir": {"path": dl_dir, "custom": not dl_default,' in hygiene
-    assert "手动指定（工具不提供清理，要删请自己去文件夹）" in settings
+    assert "手动指定（工具不提供清理，要删请自己去文件夹）" in _read("web", "js", "sys", "settings-data-ctl.js")
     # 回收站实现沿用文件树的；积木 2.0 起经能力表取（editor 域登记 file_tree），
     # editor 域不在时查到 None → 不删、更不退回永久删除（_dl_recycle 的 except 接住）
     assert '_recycle_to_trash = _cap.lookup("editor", "file_tree")._recycle_to_trash' in hygiene
@@ -2652,7 +2659,7 @@ def test_settings_install_banner_comes_before_the_panel_check():
     一被接管旧回调就不再触发，能走到这里的都是没人接管的，那行恰好堵住了唯一需要
     横幅的窗口。收尾那一段的行为由 tests/js/guard-settings.test.mjs 测、「被接管后旧回调
     不再触发」由 tests/js/res-follow.test.mjs 测，这里只钉顺序和那行不许回来。"""
-    s = _read("web", "js", "sys", "settings.js")
+    s = _read("web", "js", "sys", "settings-res-ctl.js")
     body = s[s.index("// 先弹横幅，再管界面"):][:3000]
     a = body.index("if (!alive()) {")              # 先判「页面还在不在」
     c = body.index("showBanner(")                  # 弹横幅

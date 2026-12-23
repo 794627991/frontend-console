@@ -238,10 +238,13 @@ test('可点的文字动作都是 button，没有 <a href="#">（会被全局链
 });
 
 test('设置页把容器交给 onDone，用户已切走时不再重渲', () => {
-  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
-  assert.ok(s.includes('onDone: (host) => {') && s.includes('if (host && host.isConnected === false) return;'),
-    '连接是异步的：用户切到别的分区后不能被顶回来');
-  assert.ok(s.includes("import { mountConnectWizard, nudgeIfNotConnected } from './api-connect.js';"));
+  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings-api-ctl.js'), 'utf8');
+  assert.ok(s.includes('onDone: (host) => {') && s.includes('if (host && host.isConnected === false) { apiStore.set({ newMode: false }); return; }'),
+    '连接是异步的：用户切到别的分区后不能被顶回来（只同步仓库的 newMode，不重挂）');
+  assert.ok(s.includes("import { mountConnectWizard } from './api-connect.js';"));
+  // nudgeIfNotConnected 的调用点挪到设置页入口 settings.js（open_settings 登记之后）
+  const en = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
+  assert.ok(en.includes("import { nudgeIfNotConnected } from './api-connect.js';"));
 });
 
 // ---- 免密钥模板（网页版 lanz-v3 的模型）----

@@ -29,7 +29,7 @@ import { buildClaudeHarnessTab } from './harness/main.js';
 import { toBottom } from './harness/scrollbtm.js';
 import { switchTo } from './harness/sessions.js';
 import { buildProxyTab } from './net/proxy-panel-ctl.js';
-import { openSettingsPanel } from './sys/settings.js';
+import { openSettingsPanel } from './sys/settings-ctl.js';
 import { closeConnection } from './term/sidebar.js';
 import { _vcsBranchDialog, _vcsStashDialog, _vcsTagsDialog } from './vcs/vcs-git-ops.js';
 import { VCS, _vcsActivate, _vcsHistClose, _vcsHistOpen, _vcsReload } from './vcs/vcs-panel.js';

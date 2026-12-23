@@ -671,8 +671,8 @@ test('resources.js 确实把这些导出给设置页、自动准备走后端的�
                       '_resDocBusy', '_resAutoChain']) {
     assert.ok(!src.includes(gone), gone + ' 不许回来');
   }
-  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings.js'), 'utf8');
-  // 全盘模块化阶段 3：ResPanel 是 resources.js 的导出，设置页经 import 取用
+  const s = fs.readFileSync(path.join(ROOT, 'web/js/sys/settings-res-ctl.js'), 'utf8');
+  // ResPanel 是 resources.js 的导出，设置页外部依赖分区控制器经 import 取用
   assert.ok(s.includes("import { ResPanel } from '../res/resources.js';"));
   assert.ok(s.includes('ResPanel.follow(ctx.installUi(mode));'));   // 分区重建时接回
   assert.ok(!s.includes('window.ResPanel'));

@@ -26,7 +26,7 @@ function cut(src, tag) {
 }
 
 const ctx = {};
-vm.runInNewContext(cut(read('web/js/sys/settings.js'), 'res-pick-rules') +
+vm.runInNewContext(cut(read('web/js/sys/settings-pure.js'), 'res-pick-rules') +
                    '\nthis.R = RES_PICK_RULES;', ctx);
 const R = ctx.R;
 const barCtx = {};
@@ -154,9 +154,10 @@ test('红条：空列表不出文案、不出按钮', () => {
 });
 
 test('设置页确实在用这份规则（不是另写一套）', () => {
-  const s = read('web/js/sys/settings.js');
+  // 规则在 settings-pure.js（<res-pick-rules> 段），设置页外部依赖分区控制器引用它
+  const s = read('web/js/sys/settings-res-ctl.js');
   assert.ok(s.indexOf('RES_PICK_RULES.defaultPicks(j.items, j.ignored, inPkg)') >= 0);   // 默认勾选
-  assert.ok(s.indexOf('RES_PICK_RULES.kindsFor(picked, (_st && _st.items) || [], mode, inPkg)') >= 0);
+  assert.ok(s.indexOf('RES_PICK_RULES.kindsFor(picked,') >= 0);
   assert.ok(s.indexOf('RES_PICK_RULES.pickable(it, inPkg)') >= 0);
   assert.ok(s.indexOf("/api/resources/status' + (fresh ? '?fresh=1' : ''") >= 0);        // 重新检测
   const r = read('web/js/res/resources.jsx');
@@ -203,15 +204,15 @@ test('红条：busy 但没有别的缺失项（空列表）——只说正在准
 
 // ---- 清单每一行的渲染：已就绪的项不标「从哪儿装」（2026-12-07 用户令）----
 //
-// settings.js 的 paintList 里那个 row。安装包装好的机器上，文档运行时与 qpdf 明明
+// settings-res-ctl.js 的 paintList 里那个 row。安装包装好的机器上，文档运行时与 qpdf 明明
 // 「✓ 已就绪」，后面却跟着「包内不含 随安装包自带，不在这里安装」——那两句说的是从哪儿
 // 装、为什么不能勾，对装好了的项没有意义，看着像出了什么事。缺了才说。
 
 /** 切出 paintList 里的 row，放进提供了它用到的自由变量的上下文里执行。 */
 function rowOf(over) {
-  const src = read('web/js/sys/settings.js');
+  const src = read('web/js/sys/settings-res-ctl.js');
   const a = src.indexOf('    const row = function (it) {');
-  assert.ok(a >= 0, 'settings.js 里找不到 paintList 的 row');
+  assert.ok(a >= 0, 'settings-res-ctl.js 里找不到 paintList 的 row');
   assert.equal(src.indexOf('    const row = function (it) {', a + 1), -1, 'row 不止一处——切到哪个说不准');
   const b = src.indexOf('\n    };\n', a);
   assert.ok(b > a, 'row 没有按预期收尾');

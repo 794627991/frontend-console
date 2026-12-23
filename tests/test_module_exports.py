@@ -233,18 +233,20 @@ def test_mutation_misspelled_member_of_a_known_shape_object_is_reported(sandbox)
     assert {"js/res/resources.js::ResPanel", "js/sys/updater-ui.js::FC_UPDATE"} <= set(ms["known"]), ms["known"]
     assert ms["accessChecked"] >= 50 and not base["problems"].get("memberRefs"), _fmt(base["problems"])
     assert "js/doc/view/index.js::DocView" in ms["open"]
-    settings = sandbox / "js" / "sys" / "settings.js"
+    # 设置页拆分区后：安装/升级调用点分别在 res-ctl 与 misc-ctl 控制器里
+    settings = sandbox / "js" / "sys" / "settings-res-ctl.js"
+    misc = sandbox / "js" / "sys" / "settings-misc-ctl.js"
     _rewrite(settings, "ResPanel.install(Object.assign(", "ResPanel.installX(Object.assign(")
-    _rewrite(settings, "FC_UPDATE.mount($p('upResult'),", "FC_UPDATE.mountX($p('upResult'),")
+    _rewrite(misc, "FC_UPDATE.mount($p('upResult'),", "FC_UPDATE.mountX($p('upResult'),")
     got = {(x[0], x[2]) for x in js_graph.analyze(str(sandbox.parent))["problems"].get("memberRefs", [])}
-    assert {("js/sys/settings.js", "ResPanel.installX"), ("js/sys/settings.js", "FC_UPDATE.mountX")} <= got, got
+    assert {("js/sys/settings-res-ctl.js", "ResPanel.installX"), ("js/sys/settings-misc-ctl.js", "FC_UPDATE.mountX")} <= got, got
     # 对照一：不封闭的对象（分屏方法加载后补）不查——它的最终形状静态看不出
     _append(sandbox, "sys/settings.js", "import { DocView as __DocViewProbe } from '../doc/view/index.js';\n"
                "console.log(typeof __DocViewProbe.noSuchMemberAtAll);")
     p = js_graph.analyze(str(sandbox.parent))["problems"]
     assert not any("DocView.noSuchMemberAtAll" in x[2] for x in p.get("memberRefs", [])), _fmt(p)
     # 对照二：形状已知的对象一旦有人往上面挂成员，就退出检查范围（连同上面的 installX）
-    _append(sandbox, "sys/settings.js", "ResPanel.addedLater = () => 1;")
+    _append(sandbox, "sys/settings-res-ctl.js", "ResPanel.addedLater = () => 1;")
     r = js_graph.analyze(str(sandbox.parent))
     assert "js/res/resources.js::ResPanel" in r["memberShapes"]["open"], r["memberShapes"]["open"]
     assert not any(x[2].startswith("ResPanel.") for x in r["problems"].get("memberRefs", [])), _fmt(r["problems"])
