@@ -1,0 +1,35 @@
+# 【本 fork 已修改】构建产物照旧不入库，只放行 CLI 跑起来要的三样：打包好的 zcode.cjs、
+# 旁边的 provider/（内置 provider 配置；定位 zcode.cjs 时要核对它在）与第三方声明。
+# 上游写的 dist/ 把整个目录忽略掉——本工程改过端点改写表的 zcode.cjs 就进不了仓库，
+# 换一个没有本地构建的检出，落到候选位上的就是没清表的构建。source map 仍忽略。
+**/dist/
+!packages/cli/dist/
+packages/cli/dist/*
+!packages/cli/dist/zcode.cjs
+!packages/cli/dist/provider/
+!packages/cli/dist/THIRD-PARTY-NOTICES.md
+node_modules/
+.DS_Store
+*.log
+coverage/
+.env.turbo/
+.turbo
+.tmp/
+
+# Compiled TypeScript output in src directories
+src/**/*.js
+src/**/*.d.ts
+src/**/*.js.map
+src/**/*.d.ts.map
+
+# Compiled TypeScript output in test directories
+packages/**/tests/**/*.js
+packages/**/tests/**/*.d.ts
+packages/**/tests/**/*.js.map
+packages/**/tests/**/*.d.ts.map
+.VSCodeCounter
+vendor
+!packages/visualize-plugin/skills/visualize/assets/vendor/
+
+# Lowering 的人工可审查契约快照不是 tsc 产物，干净 checkout 也必须可运行测试。
+!packages/dynamic-workflow/tests/lowering/expected/*.js
