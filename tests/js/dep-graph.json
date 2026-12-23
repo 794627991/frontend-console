@@ -5,8 +5,7 @@
  "domainCycles": [
   [
    "doc",
-   "harness",
-   "net"
+   "harness"
   ],
   [
    "editor",
@@ -37,8 +36,7 @@
    "term": 1
   },
   "net": {
-   "core": 24,
-   "harness": 1,
+   "core": 30,
    "term": 2
   },
   "res": {
@@ -57,7 +55,7 @@
    "vcs": 5
   },
   "sys": {
-   "core": 17,
+   "core": 19,
    "editor": 2,
    "harness": 1,
    "net": 1,
@@ -89,20 +87,20 @@
   "js/core/drag.js": 9,
   "js/core/file-open.js": 9,
   "js/core/guard.js": 27,
-  "js/core/icons.js": 50,
-  "js/core/poll.js": 6,
-  "js/core/raf.js": 19,
+  "js/core/icons.js": 51,
+  "js/core/poll.js": 7,
+  "js/core/raf.js": 20,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 15,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 10,
+  "js/core/store.js": 15,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 20,
-  "js/core/util.js": 69,
+  "js/core/timers.js": 21,
+  "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
   "js/doc/office-viewer.js": 2,
@@ -145,7 +143,7 @@
   "js/harness/ask/card.js": 1,
   "js/harness/ask/host.js": 5,
   "js/harness/ask/model.js": 2,
-  "js/harness/base.js": 40,
+  "js/harness/base.js": 39,
   "js/harness/capsule/capsule.js": 1,
   "js/harness/capsule/model.js": 1,
   "js/harness/chatctl.js": 4,
@@ -273,16 +271,22 @@
   "js/net/downloads-panel.js": 1,
   "js/net/downloads-pure.js": 2,
   "js/net/downloads.js": 3,
-  "js/net/proxy-panel.js": 3,
-  "js/net/proxy-usage.js": 2,
+  "js/net/proxy-panel-ctl.js": 2,
+  "js/net/proxy-panel.js": 2,
+  "js/net/proxy-pure.js": 3,
+  "js/net/proxy-usage.js": 3,
   "js/net/tftp-ctl.js": 1,
   "js/net/tftp-panel.js": 1,
   "js/net/tftp-pure.js": 2,
   "js/net/tftp.js": 1,
+  "js/net/web-panel-ctl.js": 1,
   "js/net/web-panel.js": 3,
+  "js/net/web-pure.js": 1,
   "js/res/auto-prepare.js": 1,
   "js/res/resources.js": 3,
+  "js/sys/api-connect-ctl.js": 1,
   "js/sys/api-connect.js": 1,
+  "js/sys/profile-models-panel.js": 1,
   "js/sys/profile-models.js": 1,
   "js/sys/settings.js": 4,
   "js/sys/updater-ui.js": 2,
@@ -497,18 +501,24 @@
   "js/net/downloads-panel.js": 1,
   "js/net/downloads-pure.js": 0,
   "js/net/downloads.js": 8,
-  "js/net/proxy-panel.js": 4,
-  "js/net/proxy-usage.js": 2,
+  "js/net/proxy-panel-ctl.js": 7,
+  "js/net/proxy-panel.js": 3,
+  "js/net/proxy-pure.js": 0,
+  "js/net/proxy-usage.js": 3,
   "js/net/tftp-ctl.js": 7,
   "js/net/tftp-panel.js": 2,
   "js/net/tftp-pure.js": 1,
   "js/net/tftp.js": 4,
-  "js/net/web-panel.js": 8,
+  "js/net/web-panel-ctl.js": 11,
+  "js/net/web-panel.js": 2,
+  "js/net/web-pure.js": 0,
   "js/regress.js": 19,
   "js/res/auto-prepare.js": 2,
   "js/res/resources.js": 3,
-  "js/sys/api-connect.js": 3,
-  "js/sys/profile-models.js": 2,
+  "js/sys/api-connect-ctl.js": 3,
+  "js/sys/api-connect.js": 2,
+  "js/sys/profile-models-panel.js": 0,
+  "js/sys/profile-models.js": 4,
   "js/sys/settings.js": 17,
   "js/sys/updater-ui.js": 4,
   "js/term/analyze.js": 2,
@@ -5342,24 +5352,42 @@
     ]
    }
   },
-  "js/net/proxy-panel.js": {
+  "js/net/proxy-panel-ctl.js": {
    "exports": [
-    "buildProxyTab"
+    "__pxTest",
+    "buildProxyTab",
+    "pxApi"
    ],
    "imports": {
+    "js/core/poll.js": [
+     "poller"
+    ],
+    "js/core/store.js": [
+     "createStore"
+    ],
     "js/core/tabs.js": [
      "_initTabDrag",
+     "addTabDisposed",
      "switchTab",
-     "tabClose"
+     "tabClose",
+     "tabSignal"
     ],
     "js/core/util.js": [
-     "$",
-     "_pxFnum",
-     "_pxTok",
      "connections",
-     "esc",
      "tabs",
      "termArea"
+    ],
+    "js/net/proxy-pure.js": [
+     "HR_CARDS",
+     "RETRY_CFG_TITLE",
+     "biliInstallView",
+     "histAdvance",
+     "hrCfgButton",
+     "hrStatsView",
+     "retryCfgFmt",
+     "routesView",
+     "statsCards",
+     "statusClass"
     ],
     "js/net/proxy-usage.js": [
      "pxUsageInit"
@@ -5369,19 +5397,73 @@
     ]
    }
   },
+  "js/net/proxy-panel.js": {
+   "exports": [
+    "HrModal",
+    "ProxyPane",
+    "RetryModal",
+    "buildProxyTab",
+    "mountProxyPane"
+   ],
+   "imports": {
+    "js/net/proxy-panel-ctl.js": [
+     "buildProxyTab",
+     "pxApi"
+    ],
+    "js/net/proxy-pure.js": [
+     "HR_CARDS",
+     "HR_NOTE",
+     "fnum"
+    ],
+    "js/net/proxy-usage.js": [
+     "pxUsageSetRange",
+     "uStore"
+    ]
+   }
+  },
+  "js/net/proxy-pure.js": {
+   "exports": [
+    "HIST_MAX",
+    "HR_CARDS",
+    "HR_NOTE",
+    "RETRY_CFG_TITLE",
+    "ST_CLS",
+    "biliInstallView",
+    "fnum",
+    "heatColor",
+    "histAdvance",
+    "histRowView",
+    "hrCfgButton",
+    "hrStatsView",
+    "notEntry",
+    "retryCfgFmt",
+    "routesView",
+    "statsCards",
+    "statusClass",
+    "tok",
+    "uColor",
+    "upTxt",
+    "usageMeta",
+    "usageView"
+   ],
+   "imports": {}
+  },
   "js/net/proxy-usage.js": {
    "exports": [
     "pxUsageInit",
-    "pxUsageLoad"
+    "pxUsageLoad",
+    "pxUsageSetRange",
+    "uStore"
    ],
    "imports": {
     "js/core/guard.js": [
      "guard"
     ],
-    "js/core/util.js": [
-     "_pxFnum",
-     "_pxTok",
-     "esc"
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/net/proxy-pure.js": [
+     "usageView"
     ]
    }
   },
@@ -5504,10 +5586,11 @@
     ]
    }
   },
-  "js/net/web-panel.js": {
+  "js/net/web-panel-ctl.js": {
    "exports": [
     "__fcDiag",
     "__newWindow",
+    "__webReconcileVis",
     "__webTabDead",
     "__webTabHist",
     "__webTabLoad",
@@ -5515,7 +5598,26 @@
     "__webTabShot",
     "__webTabTitle",
     "__webTabUrl",
-    "__webUiIsOwner"
+    "__webUiIsOwner",
+    "_pwSiteMenu",
+    "_webAct",
+    "_webBindPane",
+    "_webCtl",
+    "_webCtlVisible",
+    "_webCur",
+    "_webFavs",
+    "_webFavsSave",
+    "_webNavigate",
+    "_webReaderReq",
+    "_webReaderToggle",
+    "_webReconcileVis",
+    "_webSessionSave",
+    "_webSnap",
+    "_webSubmitUrl",
+    "buildWebPanelTab",
+    "webApi",
+    "webNormUrl",
+    "webShortUrl"
    ],
    "imports": {
     "js/core/guard.js": [
@@ -5524,17 +5626,28 @@
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/core/raf.js": [
+     "raf"
+    ],
     "js/core/shell.js": [
      "shell"
+    ],
+    "js/core/store.js": [
+     "createStore"
     ],
     "js/core/tabs.js": [
      "_initTabDrag",
      "addEditorCloseGuard",
      "addSwitchFollow",
      "addSwitchGuard",
+     "addTabDisposed",
      "switchTab",
      "tabClose",
      "tabSignal"
+    ],
+    "js/core/timers.js": [
+     "interval",
+     "timeout"
     ],
     "js/core/util.js": [
      "activePortId",
@@ -5544,16 +5657,94 @@
      "tabs",
      "termArea"
     ],
-    "js/harness/base.js": [
-     "_HG"
-    ],
     "js/net/downloads.js": [
      "DL"
+    ],
+    "js/net/web-pure.js": [
+     "FAVS_MAX",
+     "NOTE_MAX",
+     "applyNote",
+     "clampZoom",
+     "emptySession",
+     "favLabel",
+     "isStarred",
+     "menuPos",
+     "mkNav",
+     "mkUi",
+     "panelLabel",
+     "sanitizeFavs",
+     "sanitizeSession",
+     "siteText",
+     "sugPos",
+     "webHostOf",
+     "webNormUrl",
+     "webShortUrl",
+     "zoomKey"
     ],
     "js/term/sidebar.js": [
      "refreshSidebar"
     ]
    }
+  },
+  "js/net/web-panel.js": {
+   "exports": [
+    "WebPane",
+    "__fcDiag",
+    "__newWindow",
+    "__webTabDead",
+    "__webTabHist",
+    "__webTabLoad",
+    "__webTabNew",
+    "__webTabShot",
+    "__webTabTitle",
+    "__webTabUrl",
+    "__webUiIsOwner",
+    "mountWebPane"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/net/web-panel-ctl.js": [
+     "__fcDiag",
+     "__newWindow",
+     "__webTabDead",
+     "__webTabHist",
+     "__webTabLoad",
+     "__webTabNew",
+     "__webTabShot",
+     "__webTabTitle",
+     "__webTabUrl",
+     "__webUiIsOwner",
+     "_webAct",
+     "webApi"
+    ]
+   }
+  },
+  "js/net/web-pure.js": {
+   "exports": [
+    "FAVS_MAX",
+    "NOTE_MAX",
+    "applyNote",
+    "clampZoom",
+    "emptySession",
+    "favLabel",
+    "isStarred",
+    "menuPos",
+    "mkNav",
+    "mkUi",
+    "panelLabel",
+    "sanitizeFavs",
+    "sanitizeSession",
+    "siteText",
+    "sugPos",
+    "webHostOf",
+    "webNavTop",
+    "webNormUrl",
+    "webShortUrl",
+    "zoomKey"
+   ],
+   "imports": {}
   },
   "js/regress.js": {
    "exports": [],
@@ -5606,7 +5797,7 @@
     "js/harness/sessions.js": [
      "switchTo"
     ],
-    "js/net/proxy-panel.js": [
+    "js/net/proxy-panel-ctl.js": [
      "buildProxyTab"
     ],
     "js/sys/settings.js": [
@@ -5660,26 +5851,60 @@
     ]
    }
   },
+  "js/sys/api-connect-ctl.js": {
+   "exports": [
+    "aiwApi",
+    "fetchProviders",
+    "initWizardState",
+    "mountConnectWizard",
+    "noteText",
+    "nowText",
+    "nudgeIfNotConnected",
+    "optionText"
+   ],
+   "imports": {
+    "js/core/sense.js": [
+     "dispatchUi",
+     "hasUiAction"
+    ],
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/util.js": [
+     "notifyPop",
+     "showBanner"
+    ]
+   }
+  },
   "js/sys/api-connect.js": {
    "exports": [
+    "ConnectWizard",
     "fetchProviders",
     "mountConnectWizard",
+    "mountWizardRoot",
     "nudgeIfNotConnected"
    ],
    "imports": {
     "js/core/icons.js": [
      "ICO16"
     ],
-    "js/core/sense.js": [
-     "dispatchUi",
-     "hasUiAction"
-    ],
-    "js/core/util.js": [
-     "esc",
-     "notifyPop",
-     "showBanner"
+    "js/sys/api-connect-ctl.js": [
+     "aiwApi",
+     "fetchProviders",
+     "mountConnectWizard",
+     "noteText",
+     "nowText",
+     "nudgeIfNotConnected",
+     "optionText"
     ]
    }
+  },
+  "js/sys/profile-models-panel.js": {
+   "exports": [
+    "ProfileModels",
+    "mountProfileModelsPanel"
+   ],
+   "imports": {}
   },
   "js/sys/profile-models.js": {
    "exports": [
@@ -5689,12 +5914,17 @@
     "pmParseWin"
    ],
    "imports": {
+    "js/core/store.js": [
+     "createStore"
+    ],
     "js/core/util.js": [
-     "esc",
      "showBanner"
     ],
     "js/harness/base.js": [
      "_hgWinTag"
+    ],
+    "js/sys/profile-models-panel.js": [
+     "mountProfileModelsPanel"
     ]
    }
   },

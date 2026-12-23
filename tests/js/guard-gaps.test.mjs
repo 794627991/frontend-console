@@ -25,37 +25,41 @@ const read = (rel) => fs.readFileSync(path.join(projectRoot, 'web', rel), 'utf8'
 
 function usageRig(src) {
   const fx = fakeFetch();
-  const els = {};
-  const q = (sel) => els[sel] || (els[sel] = el());
-  const btns = ['7d', '30d'].map((r) => Object.assign(el(), { dataset: { pxURange: r } }));
-  const wrap = { querySelector: q, querySelectorAll: (sel) => (sel === '[data-px-u-range]' ? btns : []) };
   const body = src
-    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];?[ \t]*$/gm, '')
-    .replace(/^export\s*\{[^}]*\};?[ \t]*$/gm, '');
-  const api = new Function('_pxFnum', '_pxTok', 'esc', 'guard', 'fetch',
-    body + '\nreturn { pxUsageInit, pxUsageLoad };')(
-    (n) => String(n), (n) => String(n), (s) => String(s), guard, fx.fetch);
+    .replace(/^import\s*\{[^}]*\}\s*from\s*['"][^'"]+['"];?[ 	]*$/gm, '')
+    .replace(/^export\s*\{[^}]*\};?[ 	]*$/gm, '');
+  // 控制器依赖（guard / createStore / 纯逻辑 usageView / fetch）注入；视图仓库 uStore 是新的（每个 rig 独立）
+  const api = new Function('guard', 'createStore', 'usageView', 'fetch',
+    body + '\nreturn { pxUsageInit, pxUsageLoad, pxUsageSetRange, uStore };')(
+    guard, makeStore, (j, range) => ({ keep: j.keep_days, title: range, cols: (j.items || []) }),
+    fx.fetch);
+  const st = () => api.uStore.get();
   return {
-    fx, btns, api, wrap,
-    title: () => q('[data-px-u-title]'), keep: () => q('[data-px-u-keep]'), chart: () => q('[data-px-u-chart]'),
-    // 标题只跟当前档位走、不取响应：数据换没换要看图表的柱子数
-    cols: () => (q('[data-px-u-chart]').innerHTML.match(/class="px-u-col"/g) || []).length,
+    fx, api,
+    title: () => ({ textContent: st().view ? st().view.title : '' }),
+    keep: () => ({ textContent: st().view ? String(st().view.keep) : '' }),
+    chart: () => ({ innerHTML: st().error || '' }),
+    cols: () => (st().view ? st().view.cols.length : 0),
     payload: (keep, n) => ({ ok: true, keep_days: keep, total: {},
       items: Array.from({ length: n }, (_, i) => ({ key: 'k' + i, label: 'L' + i, models: {} })) }),
   };
+}
+function makeStore(init) {
+  let v = init;
+  return { get: () => v, set: (p) => { v = Object.assign({}, v, p); return v; }, subscribe: () => () => {} };
 }
 
 const USAGE = 'js/net/proxy-usage.js';
 
 test('代理用量：连点「近 7 日」「近 30 日」，先发后到的 7 日数据不覆盖 30 日', async () => {
   const r = usageRig(read(USAGE));
-  r.api.pxUsageInit(r.wrap);                       // 挂载即拉一次（当日）
+  r.api.pxUsageInit();                       // 挂载即拉一次（当日）
   await r.fx.reply(0, r.payload(1, 1));
-  r.btns[0].onclick();                             // 近 7 日（慢）
-  r.btns[1].onclick();                             // 近 30 日（快）
+  r.api.pxUsageSetRange('7d');                             // 近 7 日（慢）
+  r.api.pxUsageSetRange('30d');                             // 近 30 日（快）
   assert.match(r.fx.queue[2].url, /range=30d/);
   await r.fx.reply(2, r.payload(30, 30));
-  assert.match(r.title().textContent, /近 30 日/);
+  assert.equal(r.title().textContent, '30d');
   assert.equal(r.cols(), 30);
   await r.fx.reply(1, r.payload(7, 7));
   assert.equal(r.cols(), 30, '7 日那趟迟到：图表没被换成 7 日的');
@@ -64,10 +68,10 @@ test('代理用量：连点「近 7 日」「近 30 日」，先发后到的 7 �
 
 test('代理用量：先发那趟失败晚到，不把新结果盖成「加载失败」', async () => {
   const r = usageRig(read(USAGE));
-  r.api.pxUsageInit(r.wrap);
+  r.api.pxUsageInit();
   await r.fx.reply(0, r.payload(1, 1));
-  r.btns[0].onclick();
-  r.btns[1].onclick();
+  r.api.pxUsageSetRange('7d');
+  r.api.pxUsageSetRange('30d');
   await r.fx.reply(2, r.payload(30, 30));
   assert.equal(r.chart().innerHTML.includes('加载失败'), false);
   await r.fx.fail(1, new Error('网络断了'));
@@ -76,21 +80,21 @@ test('代理用量：先发那趟失败晚到，不把新结果盖成「加载�
 
 test('代理用量：最新那趟失败，照常提示「加载失败」', async () => {
   const r = usageRig(read(USAGE));
-  r.api.pxUsageInit(r.wrap);
+  r.api.pxUsageInit();
   await r.fx.fail(0, new Error('网络断了'));
   assert.equal(r.chart().innerHTML.includes('加载失败'), true);
 });
 
 test('代理用量：一次回来后再点下一档，照常换成新档', async () => {
   const r = usageRig(read(USAGE));
-  r.api.pxUsageInit(r.wrap);
+  r.api.pxUsageInit();
   await r.fx.reply(0, r.payload(1, 1));
-  r.btns[0].onclick();
+  r.api.pxUsageSetRange('7d');
   await r.fx.reply(1, r.payload(7, 7));
   assert.equal(r.cols(), 7);
-  r.btns[1].onclick();
+  r.api.pxUsageSetRange('30d');
   await r.fx.reply(2, r.payload(30, 30));
-  assert.match(r.title().textContent, /近 30 日/);
+  assert.equal(r.title().textContent, '30d');
   assert.equal(r.cols(), 30);
 });
 
@@ -338,8 +342,8 @@ test('技能榜单：中文搜索词的英译还没回来就换了请求——�
 
 // ---- 对照（变异）：把过期判定拆掉，对应的断言必须看得见坏结果 ----
 
-const USAGE_STALE = '      if (!_uReq.live(my)) return;\n      if (j.ok)';
-const USAGE_FAIL = '    } catch (e) {\n      if (!_uReq.live(my)) return;';
+const USAGE_STALE = '    if (!_uReq.live(my)) return;\n    if (j.ok)';
+const USAGE_FAIL = '  } catch (e) {\n    if (!_uReq.live(my)) return;';
 const HASH_STALE = '      if (!req.live(my)) return;\n      if (!j.ok)';
 const HASH_FAIL = '    } catch (e) {\n      if (!req.live(my)) return;';
 const HASH_SIGNAL = 'const req = guard(signal);';
@@ -348,23 +352,23 @@ const SK_GO = '  const go = en => {\n    if (!_skReq.live(my)) return;';
 
 test('对照（变异）：代理用量不认过期——7 日的数据配着「近 30 日」的标题；先发那趟失败晚到盖成「加载失败」', async () => {
   const src = read(USAGE);
-  const a = usageRig(mutant(src, USAGE_STALE, '      if (j.ok)'));
-  a.api.pxUsageInit(a.wrap);
+  const a = usageRig(mutant(src, USAGE_STALE, '    if (j.ok)'));
+  a.api.pxUsageInit();
   await a.fx.reply(0, a.payload(1, 1));
-  a.btns[0].onclick();
-  a.btns[1].onclick();
+  a.api.pxUsageSetRange('7d');
+  a.api.pxUsageSetRange('30d');
   await a.fx.reply(2, a.payload(30, 30));
   assert.equal(a.cols(), 30);
   await a.fx.reply(1, a.payload(7, 7));
-  assert.match(a.title().textContent, /近 30 日/);
+  assert.equal(a.title().textContent, '30d');
   assert.equal(a.cols(), 7, '变异体：7 日那趟迟到把图表换成了 7 日的');
   assert.equal(a.keep().textContent, '7', '变异体：7 日那趟迟到把数据改了回去');
 
-  const b = usageRig(mutant(src, USAGE_FAIL, '    } catch (e) {'));
-  b.api.pxUsageInit(b.wrap);
+  const b = usageRig(mutant(src, USAGE_FAIL, '  } catch (e) {'));
+  b.api.pxUsageInit();
   await b.fx.reply(0, b.payload(1, 1));
-  b.btns[0].onclick();
-  b.btns[1].onclick();
+  b.api.pxUsageSetRange('7d');
+  b.api.pxUsageSetRange('30d');
   await b.fx.reply(2, b.payload(30, 30));
   await b.fx.fail(1, new Error('网络断了'));
   assert.equal(b.chart().innerHTML.includes('加载失败'), true, '变异体：先发那趟失败晚到盖成了「加载失败」');

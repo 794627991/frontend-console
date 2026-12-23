@@ -28,7 +28,7 @@ import { set__hgFlow, set__hgInput } from './harness/domrefs.js';
 import { buildClaudeHarnessTab } from './harness/main.js';
 import { toBottom } from './harness/scrollbtm.js';
 import { switchTo } from './harness/sessions.js';
-import { buildProxyTab } from './net/proxy-panel.js';
+import { buildProxyTab } from './net/proxy-panel-ctl.js';
 import { openSettingsPanel } from './sys/settings.js';
 import { closeConnection } from './term/sidebar.js';
 import { _vcsBranchDialog, _vcsStashDialog, _vcsTagsDialog } from './vcs/vcs-git-ops.js';

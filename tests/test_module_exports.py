@@ -462,7 +462,9 @@ def test_mutation_foreign_file_joining_the_harness_cycle_is_reported(sandbox):
 
     l0 = _l0()
     got, extra_domains, extra_files = l0._cycle_extra(r)
-    assert not extra_domains and len(extra_files) == 1, (extra_domains, extra_files)
+    # 变异把 net 并进 harness 环：文件级环与它带来的域间环都该被报出
+    assert len(extra_files) == 1 and [sorted(x) for x in extra_domains] == [["doc", "harness", "net"]], \
+        (extra_domains, extra_files)
 
     import check_graph
     real = check_graph._build_graph

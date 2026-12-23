@@ -22,7 +22,7 @@ NODE = shutil.which("node")
 
 # ---- 基线：只许缩小。消掉一组环之后回来把它删掉（守卫会先变红提醒你）----
 # 域间环（域 = web/js 下的一级目录；根目录的文件算 root）
-DOMAIN_CYCLES_BASELINE = {frozenset(("doc", "harness", "net")), frozenset(("editor", "term"))}
+DOMAIN_CYCLES_BASELINE = {frozenset(("doc", "harness")), frozenset(("editor", "term"))}
 # 文件级环只许 harness 域内部那一簇（它本来就是稠密互调的一组）
 FILE_CYCLE_DOMAIN = "harness"
 # L0 M01（纯正则兜底，node 不可用时也跑）认可的全局对象写入名 = 分析器

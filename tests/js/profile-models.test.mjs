@@ -31,6 +31,30 @@ vm.runInNewContext(cut(read('web/js/harness/base.js'), 'model-pick-rules') + '\n
 const R = ctx.R;
 // vm 上下文里造出来的对象原型不同，严格 deepEqual 会失败：比较前做一次 JSON 往返
 const same = (x) => JSON.parse(JSON.stringify(x));
+const CREATE_STORE_SRC = `export function createStore(init) {
+  let state = init || {};
+  const subs = new Set();
+  return {
+    get() { return state; },
+    set(patch) {
+      const delta = typeof patch === 'function' ? patch(state) : patch;
+      let next = null;
+      for (const k of Object.keys(delta)) {
+        if (Object.is(delta[k], state[k])) continue;
+        if (!next) next = Object.assign({}, state);
+        next[k] = delta[k];
+      }
+      if (!next) return state;
+      state = next;
+      return state;
+    },
+    subscribe(fn, signal) {
+      if (signal && signal.aborted) return () => {};
+      subs.add(fn);
+      return () => { subs.delete(fn); };
+    },
+  };
+}`;
 
 test('三个函数都在', () => {
   for (const k of ['pmCollect', 'pmFmtWin', 'pmParseWin']) assert.equal(typeof R[k], 'function', k);
@@ -159,15 +183,16 @@ test('一行都没有：不能提交（方案的模型菜单里得有东西可�
 
 test('设置页确实在用这份规则、保存走方案模型表接口（不是另写一套）', () => {
   const s = read('web/js/sys/profile-models.js');
-  assert.ok(s.indexOf('const body = pmCollect(p.name, _pmRead(host));') >= 0);
+  assert.ok(s.indexOf('const body = pmCollect(p.name, store.get().rows);') >= 0);
   assert.ok(s.indexOf("fetch('/api/claude/profiles/models', { method: 'POST',") >= 0);
   assert.ok(s.indexOf('JSON.stringify({ name: body.name, models: body.models, default_model: body.default_model })') >= 0);
   // 窗口框记着后端的原值：没动的行保存时沿用它（显示的 1M / 256K 是归过档的写法）
-  assert.ok(s.indexOf('data-orig="${esc(_pmOrigStr(r.ctx))}"') >= 0);
-  assert.ok(s.indexOf("orig: ctxEl.dataset.orig || ''") >= 0);
-  assert.ok(s.indexOf('const keep = r.orig != null && r.orig !== \'\' && raw === pmFmtWin(Number(r.orig));') >= 0);
+  const pmx = read('web/js/sys/profile-models-panel.jsx');
+  assert.ok(pmx.indexOf("data-orig={r.orig || ''}") >= 0);
+  assert.ok(s.indexOf('orig: _pmOrigStr(m.ctx)') >= 0);
+  assert.ok(s.indexOf("const keep = r.orig != null && r.orig !== '' && raw === pmFmtWin(Number(r.orig));") >= 0);
   // 保存成功后清掉表内容：设置页重渲时会把展开着的旧表原样插回来，不清的话原值还是保存前的数
-  assert.ok(s.indexOf("host.innerHTML = '';\n      if (onSaved) onSaved();") >= 0, '保存成功后要先清掉表内容再通知设置页');
+  assert.ok(/host\.innerHTML = '';\s*\n\s*if \(onSaved\) onSaved\(\);/.test(s), '保存成功后要先清掉表内容再通知设置页');
   const st = read('web/js/sys/settings.js');
   assert.ok(st.indexOf("import { mountProfileModels } from './profile-models.js';") >= 0);
   assert.ok(st.indexOf('mountProfileModels(box, p,') >= 0);
@@ -175,83 +200,59 @@ test('设置页确实在用这份规则、保存走方案模型表接口（不�
   assert.ok(st.indexOf(">'应用'</button>") < 0, '方案卡的按钮应叫「设为默认」');
 });
 
-// 极简的元素替身：够 mountProfileModels 用——innerHTML 不解析、querySelector 按选择器惰性给
-// 子元素、监听器按事件名记在元素自己身上（与真实 DOM 一样：清空 innerHTML 不会摘掉它们）
-function el() {
-  const kids = new Map();
-  const e = {
-    dataset: {}, value: '', checked: false, hidden: false, isConnected: true, html: '',
-    ls: {}, children: [], focused: 0, parent: null,
-    addEventListener(ev, fn) { (e.ls[ev] = e.ls[ev] || []).push(fn); },
-    fire(ev, target) { for (const fn of e.ls[ev] || []) fn({ target: target || e }); },
-    querySelector(sel) { if (!kids.has(sel)) kids.set(sel, el()); return kids.get(sel); },
-    querySelectorAll(sel) { assert.equal(sel, '[data-pm-i]'); return e.children.slice(); },
-    focus() { e.focused++; },
-    remove() { e.parent.children.splice(e.parent.children.indexOf(e), 1); e.isConnected = false; },
-    insertAdjacentHTML(where) { assert.equal(where, 'beforeend'); const r = el(); r.parent = e; e.children.push(r); },
-    get lastElementChild() { return e.children[e.children.length - 1]; },
-    set innerHTML(h) { e.html = h; kids.clear(); },
-    get innerHTML() { return e.html; },
-  };
-  return e;
-}
-
-test('监听器挂在每次挂载新建的表上：同一个 host 重挂不叠加，删掉默认行后剩下的行里默认不会空', () => {
-  // 对抗审计（2026-12-06）FE-P2：保存成功后 host.innerHTML 清空、设置页重渲时又拿同一个
-  // host 重挂。监听器原先挂在 host 上，每保存一次叠一套——点一下「删行」被处理多遍，
-  // 剩下的行里默认单选钮就空了
-  const src = read('web/js/sys/profile-models.js').replace(/^import .*$/gm, '').replace(/^export \{.*$/gm, '');
+test('仓库驱动的表单：同一 host 重挂先卸载旧根再挂新根，删掉默认行后剩下的行里默认不会空', async () => {
+  // 渲染层换 React 后，表单状态在每张表的仓库里（行 = {id, ctx, orig, dflt}）；控制器只暴露动作，
+  // 监听器挂在 React 根里，不在 host 上——同一个 host 重挂时旧根先卸载，不叠一套监听。
+  const { loadSource } = await import('./helpers/load-web.mjs');
+  const src = read('web/js/sys/profile-models.js');
   assert.ok(src.indexOf('host.addEventListener(') < 0, '监听器不该挂在 host 上');
-  const c = { esc: (s) => String(s == null ? '' : s), showBanner: (m) => assert.fail(m),
-    _hgWinTag: (n) => (n ? String(n) : ''), fetch: async () => { throw new Error('不该联网'); } };
-  vm.runInNewContext(src + '\nthis.mount = mountProfileModels;', c);
-  const host = el();
+  const stub = (code) => JSON.stringify('data:text/javascript,' + encodeURIComponent(code));
+  globalThis.__pmBanners = [];
+  const mod = await loadSource(
+    src.replace("'../core/util.js'", stub('export function showBanner(m){ globalThis.__pmBanners.push(m); }'))
+       .replace("'../harness/base.js'", stub('export function _hgWinTag(n){ n = Number(n)||0; return n >= 1000000 ? Math.round(n/1000000)+"M" : n >= 1000 ? Math.round(n/1000)+"K" : (n ? String(n) : ""); }'))
+       .replace("'../core/store.js'", stub(CREATE_STORE_SRC))
+       .replace("'./profile-models-panel.js'", stub(
+         'export function mountProfileModelsPanel(host, ctl){ const r = { host, ctl, unmounted: 0,'
+         + ' unmount(){ this.unmounted++; } }; host.__ctl = ctl; host.__root = r; return r; }'))
+       + '\n// ' + Math.random(), 'sys/profile-models.js');
+  const host = { innerHTML: '', __pmRoot: null };
   const p = { name: 'A 家', models: [{ id: 'a1', ctx: 1000000, default: true },
                                     { id: 'a2', ctx: 256000 }, { id: 'a3', ctx: 200000 }] };
   let dirty = 0;
-  c.mount(host, p, () => {}, () => { dirty++; });
-  host.innerHTML = '';                       // 保存成功后…
-  c.mount(host, p, () => {}, () => { dirty++; });   // …设置页重渲，拿同一个 host 重挂
-  assert.equal((host.ls.click || []).length, 0, 'host 上不该有监听器');
-  const table = host.querySelector('[data-pm-host]');
-  assert.deepEqual(Object.keys(table.ls).sort(), ['change', 'click', 'input']);
-  assert.equal(table.ls.click.length, 1);
-  const rows = host.querySelector('[data-pm-rows]');
-  // 初始行是按 innerHTML 的字符串渲染的，替身不解析 HTML：照方案的数据把三行摆出来
-  p.models.forEach((m, i) => {
-    const r = el();
-    r.parent = rows;
-    r.dataset.pmI = String(i);
-    r.querySelector('[data-pm-id]').value = m.id;
-    r.querySelector('[data-pm-ctx]').value = String(m.ctx);
-    r.querySelector('[data-pm-ctx]').dataset.orig = String(m.ctx);
-    r.querySelector('[data-pm-dflt]').checked = !!m.default;
-    rows.children.push(r);
-  });
-  assert.equal(rows.children.length, 3);
-  const clickDel = (row) => {                // 点这一行的「删行」按钮
-    const btn = { closest: (sel) => (sel === '[data-pm-del]' ? btn : sel === '[data-pm-i]' ? row : null) };
-    table.fire('click', btn);
-  };
-  // 点第一行（默认那一行）的「删行」：只处理一遍，默认落到下一行
-  const row0 = rows.children[0];
-  clickDel(row0);
-  assert.equal(rows.children.length, 2);
-  assert.equal(row0.isConnected, false);
-  assert.deepEqual(rows.children.filter((r) => r.querySelector('[data-pm-dflt]').checked).map((r) => r.dataset.pmI), ['0']);
-  assert.deepEqual(rows.children.map((r) => r.dataset.pmI), ['0', '1']);
+  mod.mountProfileModels(host, p, () => {}, () => { dirty++; });
+  const ctl = host.__ctl;
+  assert.deepEqual(JSON.parse(JSON.stringify(ctl.store.get().rows)), [
+    { id: 'a1', ctx: '1M', orig: '1000000', dflt: true },
+    { id: 'a2', ctx: '256K', orig: '256000', dflt: false },
+    { id: 'a3', ctx: '200K', orig: '200000', dflt: false },
+  ]);
+  const root1 = host.__pmRoot;
+  host.innerHTML = '';
+  mod.mountProfileModels(host, p, () => {}, () => { dirty++; });
+  assert.equal(root1.unmounted, 1, '重挂先卸载旧根');
+  assert.notEqual(host.__pmRoot, root1, '挂了新根');
+  const c2 = host.__ctl;
+  // 删默认行（第 0 行）：默认落到下一行（原第 1 行 → 新的第 0 行）
+  c2.del(0);
+  assert.deepEqual(JSON.parse(JSON.stringify(c2.store.get().rows.map((r) => [r.id, r.dflt]))), [['a2', true], ['a3', false]]);
   assert.equal(dirty, 1);
-  // 只剩一行时点「删行」：清空而不是删掉，窗口框上记的原值一并抹掉
-  clickDel(rows.children[0]);
-  clickDel(rows.children[0]);
-  assert.equal(rows.children.length, 1);
-  const last = rows.children[0];
-  assert.equal(last.querySelector('[data-pm-id]').value, '');
-  assert.equal(last.querySelector('[data-pm-ctx]').dataset.orig, undefined);
-  assert.equal(last.querySelector('[data-pm-id]').focused, 1);   // 光标放回模型名框
-  table.fire('input');
+  // 只剩一行时删：清空而不是删掉，原值一并抹掉，光标放回模型名框
+  c2.del(0); c2.del(0);
+  assert.deepEqual(JSON.parse(JSON.stringify(c2.store.get().rows)), [{ id: '', ctx: '', orig: '', dflt: true }]);
+  assert.equal(c2.store.get().focus.idx, 0);
+  assert.equal(dirty, 3);
+  // 加行并聚焦新行
+  c2.add();
+  assert.equal(c2.store.get().rows.length, 2);
+  assert.equal(c2.store.get().focus.idx, 1);
   assert.equal(dirty, 4);
+  // 改值：dirty 加一
+  c2.edit(0, 'id', 'b1');
+  assert.equal(c2.store.get().rows[0].id, 'b1');
+  assert.equal(dirty, 5);
 });
+
 
 test('设置页同一时刻只展开一张模型表：点哪张都先把正展开的收起，有未保存的修改先问', async () => {
   // 对抗审计（2026-12-06）FE-P1 / P2：原先点别家的「模型」时旧的那张不收，两张同时开着

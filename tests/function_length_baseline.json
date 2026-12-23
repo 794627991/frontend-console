@@ -98,9 +98,6 @@
  "web/js/lanzi/panel.js": {
   "buildLanziTab": 274
  },
- "web/js/net/proxy-panel.js": {
-  "buildProxyTab": 667
- },
  "web/js/res/auto-prepare.js": {
   "mountAutoPrepare": 210
  },

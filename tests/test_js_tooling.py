@@ -412,6 +412,11 @@ NODE_TEST_FILES = [
     "tests/js/bit-calc-react.test.mjs",
     # 传输与下载（net/tftp、net/downloads）的纯函数、控制器行为、组件 SSR 结构与事件接线
     "tests/js/net-react.test.mjs",
+    # 内置网页（net/web-panel）的纯函数、WebPane 组件 SSR 结构与事件接线、控制器快照/收藏自愈/地址提交
+    "tests/js/web-panel-react.test.mjs",
+    # 代理与方案（net/proxy-*、sys/api-connect*、sys/profile-models*）的纯函数、控制器行为、
+    # 组件 SSR 结构与事件接线、装配（buildProxyTab / mountConnectWizard / mountProfileModels）
+    "tests/js/proxy-react.test.mjs",
     # 终端共用 SSE（term/terminal-core.js 的单条 /api/stream 流）：多开连接只建一条、帧按 port 分发、
     # 断流重连与关连接收尾、旧流迟到错误不动新流、旧连接的迟到帧按连接代次丢弃（带变异对照）
     "tests/js/term-stream.test.mjs",
@@ -575,7 +580,7 @@ NODE_TEST_FILES = [
     # _scopeRecommend，直接调用它测「重新推荐在途时又点一次、全部清除、关闭弹层」，关闭那一段从弹层
     # 函数里切出来真跑；每处带变异对照
     "tests/js/guard-nav.test.mjs",
-    # 代次凭据的迁移——网页控件（net/web-panel.js 阅读模式取正文）：凭据之外叠「阅读态还在不在」，
+    # 代次凭据的迁移——网页控件（net/web-panel-ctl.js 阅读模式取正文）：凭据之外叠「阅读态还在不在」，
     # 并绑标签页的销毁信号（标签页关了之后回来不写）
     "tests/js/guard-net.test.mjs",
     # 代次凭据的迁移——版本面板（vcs/vcs-panel.js）的四套号：提交历史弹窗取数（关窗只作废）、提交详情
@@ -624,8 +629,8 @@ NODE_TEST_FILES = [
     # 并 2 秒后再问，不照着 503 的应答显示「未运行」；请求失败标「状态未知」、正常回答显示未运行；
     # 带变异对照
     "tests/js/proxy-badge.test.mjs",
-    # 代理面板统计卡的失败数口径（net/proxy-panel.js 的 _renderStats）：护栏拒掉的请求
-    # （total_body_refused）不是放弃、不计入失败；带变异对照
+    # 代理面板统计卡的失败数口径（net/proxy-pure.js 的 statsCards）：护栏拒掉的请求
+    # （total_body_refused）不是放弃、不计入失败，成功率分母也剔除；带变异对照
     "tests/js/proxy-panel.test.mjs",
     # 自绘滚动条的拇指拖动（core/scroll-thumb.js，底下是 dragable）：位移按轨道可拖范围换算成
     # 视图滚动量、范围为 0 不动、视图没了不发起、拖完解绑、宿主销毁即解绑、横竖两个方向；
