@@ -68,9 +68,7 @@ NATIVE_INTERVAL_LEFT = {
     "js/lanzi/bot-button.js": 1,
     "js/lanzi/loads-tip.js": 1,
     "js/lanzi/panel.js": 1,
-    "js/res/resources.js": 3,
     "js/sys/settings.js": 1,
-    "js/sys/updater-ui.js": 2,
     "js/term/terminal-core.js": 1,
     "js/vcs/vcs-panel.js": 1,
 }
@@ -95,7 +93,6 @@ NATIVE_RAF_LEFT = {
     "js/editor/hex-diff.js": 1,
     "js/harness/ai-browser.js": 1,
     "js/harness/chatctl.js": 1,
-    "js/sys/updater-ui.js": 1,
     "js/term/replay.js": 3,
     "js/term/search.js": 1,
     "js/term/terminal-core.js": 1,

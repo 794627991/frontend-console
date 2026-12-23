@@ -40,7 +40,7 @@
    "term": 2
   },
   "res": {
-   "core": 4
+   "core": 9
   },
   "root": {
    "core": 18,
@@ -55,7 +55,7 @@
    "vcs": 5
   },
   "sys": {
-   "core": 19,
+   "core": 23,
    "editor": 2,
    "harness": 1,
    "net": 1,
@@ -88,18 +88,18 @@
   "js/core/file-open.js": 9,
   "js/core/guard.js": 27,
   "js/core/icons.js": 51,
-  "js/core/poll.js": 7,
-  "js/core/raf.js": 20,
+  "js/core/poll.js": 9,
+  "js/core/raf.js": 21,
   "js/core/scroll-thumb.js": 2,
   "js/core/sense.js": 14,
   "js/core/seqstate.js": 1,
   "js/core/shell.js": 15,
   "js/core/skin.js": 2,
   "js/core/splitter.js": 3,
-  "js/core/store.js": 15,
+  "js/core/store.js": 18,
   "js/core/tabs.js": 28,
   "js/core/theme.js": 6,
-  "js/core/timers.js": 21,
+  "js/core/timers.js": 24,
   "js/core/util.js": 68,
   "js/core/win-controls.js": 1,
   "js/doc/office-engine.js": 4,
@@ -282,13 +282,18 @@
   "js/net/web-panel-ctl.js": 1,
   "js/net/web-panel.js": 3,
   "js/net/web-pure.js": 1,
+  "js/res/auto-prepare-ctl.js": 1,
+  "js/res/auto-prepare-pure.js": 2,
   "js/res/auto-prepare.js": 1,
+  "js/res/res-pure.js": 2,
+  "js/res/resources-ctl.js": 1,
   "js/res/resources.js": 3,
   "js/sys/api-connect-ctl.js": 1,
   "js/sys/api-connect.js": 1,
   "js/sys/profile-models-panel.js": 1,
   "js/sys/profile-models.js": 1,
   "js/sys/settings.js": 4,
+  "js/sys/updater-ctl.js": 1,
   "js/sys/updater-ui.js": 2,
   "js/term/analyze.js": 3,
   "js/term/cmd-lib.js": 3,
@@ -513,14 +518,19 @@
   "js/net/web-panel.js": 2,
   "js/net/web-pure.js": 0,
   "js/regress.js": 19,
-  "js/res/auto-prepare.js": 2,
+  "js/res/auto-prepare-ctl.js": 4,
+  "js/res/auto-prepare-pure.js": 0,
+  "js/res/auto-prepare.js": 3,
+  "js/res/res-pure.js": 0,
+  "js/res/resources-ctl.js": 6,
   "js/res/resources.js": 3,
   "js/sys/api-connect-ctl.js": 3,
   "js/sys/api-connect.js": 2,
   "js/sys/profile-models-panel.js": 0,
   "js/sys/profile-models.js": 4,
   "js/sys/settings.js": 17,
-  "js/sys/updater-ui.js": 4,
+  "js/sys/updater-ctl.js": 6,
+  "js/sys/updater-ui.js": 3,
   "js/term/analyze.js": 2,
   "js/term/cmd-lib.js": 2,
   "js/term/history.js": 2,
@@ -5820,34 +5830,132 @@
     ]
    }
   },
-  "js/res/auto-prepare.js": {
+  "js/res/auto-prepare-ctl.js": {
    "exports": [
+    "apApi",
     "mountAutoPrepare"
    ],
    "imports": {
-    "js/core/icons.js": [
-     "ICO16"
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
+    "js/res/auto-prepare-pure.js": [
+     "autoModel"
     ],
     "js/res/resources.js": [
      "ResPanel"
     ]
    }
   },
-  "js/res/resources.js": {
+  "js/res/auto-prepare-pure.js": {
    "exports": [
-    "ResPanel"
+    "BTN",
+    "TONE",
+    "autoModel",
+    "explainError",
+    "fmtSize"
+   ],
+   "imports": {}
+  },
+  "js/res/auto-prepare.js": {
+   "exports": [
+    "AutoPrepare",
+    "autoModel",
+    "explainError",
+    "fmtSize",
+    "mountAutoPrepare",
+    "mountAutoPreparePanel"
    ],
    "imports": {
     "js/core/icons.js": [
      "ICO16"
     ],
+    "js/res/auto-prepare-ctl.js": [
+     "apApi",
+     "mountAutoPrepare"
+    ],
+    "js/res/auto-prepare-pure.js": [
+     "BTN",
+     "TONE",
+     "autoModel",
+     "explainError",
+     "fmtSize"
+    ]
+   }
+  },
+  "js/res/res-pure.js": {
+   "exports": [
+    "_resBarModel",
+    "_resMissing",
+    "resGroupItems"
+   ],
+   "imports": {}
+  },
+  "js/res/resources-ctl.js": {
+   "exports": [
+    "_resFollow",
+    "_resOnPoll",
+    "_resPickFile",
+    "_resPrepareAct",
+    "_resRun",
+    "autoStart",
+    "resApi",
+    "resCancel",
+    "resOpenPanel",
+    "resRefresh"
+   ],
+   "imports": {
+    "js/core/poll.js": [
+     "poller"
+    ],
     "js/core/sense.js": [
      "dispatchUi",
      "hasUiAction"
     ],
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/core/util.js": [
      "_notifyDismiss",
      "notifyPop"
+    ],
+    "js/res/res-pure.js": [
+     "_resMissing"
+    ]
+   }
+  },
+  "js/res/resources.js": {
+   "exports": [
+    "ResBar",
+    "ResPanel",
+    "ResPanelModal",
+    "mountResBar",
+    "mountResModal"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/res/res-pure.js": [
+     "_resBarModel",
+     "resGroupItems"
+    ],
+    "js/res/resources-ctl.js": [
+     "_resFollow",
+     "_resOnPoll",
+     "_resPrepareAct",
+     "_resRun",
+     "autoStart",
+     "resApi",
+     "resCancel",
+     "resOpenPanel",
+     "resRefresh"
     ]
    }
   },
@@ -6004,23 +6112,57 @@
     ]
    }
   },
-  "js/sys/updater-ui.js": {
+  "js/sys/updater-ctl.js": {
    "exports": [
-    "FC_UPDATE"
+    "_fcUpdateModal",
+    "autoCheck",
+    "bootAuto",
+    "check",
+    "mount",
+    "state",
+    "updApi"
    ],
    "imports": {
     "js/core/dialog.js": [
      "_ddConfirm"
     ],
-    "js/core/icons.js": [
-     "ICO16"
+    "js/core/poll.js": [
+     "poller"
     ],
     "js/core/shell.js": [
      "shell"
     ],
+    "js/core/store.js": [
+     "createStore"
+    ],
+    "js/core/timers.js": [
+     "timeout"
+    ],
     "js/core/util.js": [
-     "esc",
      "notifyPop"
+    ]
+   }
+  },
+  "js/sys/updater-ui.js": {
+   "exports": [
+    "FC_UPDATE",
+    "mountUpdateModal",
+    "mountUpdateWidget"
+   ],
+   "imports": {
+    "js/core/icons.js": [
+     "ICO16"
+    ],
+    "js/core/raf.js": [
+     "raf"
+    ],
+    "js/sys/updater-ctl.js": [
+     "_fcUpdateModal",
+     "bootAuto",
+     "check",
+     "mount",
+     "state",
+     "updApi"
     ]
    }
   },

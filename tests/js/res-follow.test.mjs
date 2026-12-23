@@ -21,7 +21,9 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const src = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.js'), 'utf8');
+const ctlSrc = fs.readFileSync(path.join(ROOT, 'web/js/res/resources-ctl.js'), 'utf8');
+const jsxSrc = fs.readFileSync(path.join(ROOT, 'web/js/res/resources.jsx'), 'utf8');
+const src = ctlSrc + '\n' + jsxSrc;
 const between = (from, to, name) => {
   const i = src.indexOf(from), j = src.indexOf(to, i + 1);
   assert.ok(i >= 0 && j > i, '源码里找不到标记段 ' + name);
@@ -29,7 +31,7 @@ const between = (from, to, name) => {
 };
 // 三段真实代码：任务收尾与跟随轮询器、发起安装、首启自动准备的发起入口
 const SEGMENT = between('// <res-follow>', '// </res-follow>', '<res-follow>');
-const SEG_RUN = between('  function _resRun(opts) {', '  // ---- 启动钩子 ----', '_resRun');
+const SEG_RUN = between('function _resRun(opts) {', '// ---- 启动钩子 ----', '_resRun');
 const SEG_AUTO = between('// <res-auto>', '// </res-auto>', '<res-auto>');
 
 const flush = () => new Promise((r) => setImmediate(r));
@@ -62,6 +64,15 @@ function mk() {
       ctx.queue.push({ resolve, reject });
     }),
     _safe: (fn, arg) => { try { fn(arg); } catch (e) { ctx.errors.push(e); } },
+    // 假 poller：immediate:false 先等一拍；tick 调一次巡检，同一时刻最多一拍在途（同真 poller 的在途保护）
+    poller: (fn, opts) => {
+      const p = { busy: false, stopped: false, live: true };
+      const tickP = () => { if (p.stopped || p.busy) return; p.busy = true;
+        let cap = null; Promise.resolve(fn((l) => (typeof l === 'function' && (cap = l), p.live))).then(() => { p.busy = false; }); };
+      p.id = nextId++; timers.set(p.id, tickP);
+      ctx.__poller = p;
+      return { stop() { p.live = false; p.stopped = true; timers.delete(p.id); }, poke() { tickP(); } };
+    },
   };
   vm.runInNewContext(SEGMENT + SEG_RUN + SEG_AUTO
                      + '\nthis.follow = _resFollow; this.run = _resRun; this.start = autoStart;'
@@ -140,6 +151,38 @@ test('接管：旧轮询被停掉，它迟到的回应不再触发任何回调',
   await reply(c, end([say(1, 'x')], { ok_done: true }));
   assert.equal(bDone.length, 1);
   assert.equal(c.live(), 0);
+});
+
+test('在途那一拍回来时 live 已为假（未 stop，如看门狗 / 新拍取代旧拍）：不投递日志、不推进游标', async () => {
+  const c = mk(), logs = [], ticks = [];
+  const done = c.follow({ onLog: (m) => logs.push(m), onTick: (s) => ticks.push(s.phase) });
+  assert.ok(done, '返回句柄');
+  c.tick();
+  c.__poller.live = false;                    // 这一拍已过期，但轮询器没停
+  await reply(c, run([say(1, 'x')], { phase: '安装 Pandoc' }));
+  assert.equal(ticks.length, 0, '过期的一拍不投递');
+  assert.deepEqual(logs, []);
+  c.__poller.live = true;                     // 下一拍恢复有效
+  c.tick();
+  await reply(c, run([say(1, 'x'), say(2, 'y')]));
+  assert.deepEqual(logs, ['x', 'y'], '过期那拍没推进游标：恢复后整段投递');
+});
+
+test('stop 之后在途的那一拍回来（live 为假）：不再投递日志，也不再收尾', async () => {
+  const c = mk(), logs = [], dones = [], ticks = [];
+  c.follow({ onLog: (m) => logs.push(m), onTick: (s) => ticks.push(s.phase), onDone: (r) => dones.push(r) });
+  c.tick();
+  const handle = c._resPollStop;                       // 这一路的 stop
+  assert.equal(typeof handle, 'function');
+  handle();                                            // 被停（模拟接管 / 收尾）
+  await reply(c, run([say(1, 'x')], { phase: '安装 Pandoc' }));
+  assert.equal(ticks.length, 0, '过期的一拍不投递');
+  assert.deepEqual(logs, []);
+  const sentN = c.sent.length;
+  c.tick();
+  await settle();
+  assert.equal(c.sent.length, sentN, '停掉之后不再发新拍');
+  assert.deepEqual(dones, [], '已停的轮询不会再把结束回调送出去');
 });
 
 test('后端裁掉了日志头部（最多留 400 条）：只投递新增的，不重放', async () => {
@@ -616,7 +659,7 @@ test('控制接口：动作与资源名原样带给后端', async () => {
 
 test('resources.js 确实把这些导出给设置页、自动准备走后端的计划', () => {
   assert.ok(src.includes('follow: _resFollow'));
-  assert.ok(src.includes('      _resFollow(o);'));          // _resRun 启动成功后跟随
+  assert.ok(src.includes('    _resFollow(o);'));          // _resRun 启动成功后跟随
   assert.ok(src.includes('autoStart: autoStart, prepareAct: _resPrepareAct'));
   assert.ok(src.includes('onPoll: _resOnPoll'));
   assert.ok(src.includes("body: JSON.stringify({ action: 'start', auto: true })"),

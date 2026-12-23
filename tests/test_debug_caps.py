@@ -175,8 +175,8 @@ def test_setup_update_wiring_is_consistent_across_shell_and_frontend():
     up = rd("src", "sys", "updater.py")
     assert '"--fc-install-update"' in up and "'--fc-install-update'" in main
     assert "fc:update-failed" in main and "fc:update-failed" in pre
-    # 全盘模块化阶段 3（M3）：升级界面在 sys/updater-ui.js，经壳桥（core/shell.js）订阅
-    assert "onUpdateFailed" in pre and "shell.onUpdateFailed(" in rd("web", "js", "sys", "updater-ui.js")
+    # 升级界面拆成 sys/updater-ctl.js（控制器，经壳桥 core/shell.js 订阅）与 sys/updater-ui.jsx（React 渲染层）
+    assert "onUpdateFailed" in pre and "shell.onUpdateFailed(" in rd("web", "js", "sys", "updater-ctl.js")
     # 顺序是关键：安装器必须在后端优雅收尾之后才拉起（见 AGENTS.md）
     i = main.index("function runInstallerAndQuit(setup) {")
     body = main[i:main.index("\n}\n", i)]

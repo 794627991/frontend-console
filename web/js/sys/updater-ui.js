@@ -1,210 +1,146 @@
-// ============================================================
-// 在线升级的前端界面
-// ------------------------------------------------------------
-// 「检查 → 提示 → 下载 → 重启以更新」的整套界面。入口应当零导出
-// （只消费、不提供）：入口一提供东西，被提供方就经入口连回所有域。
-// FC_UPDATE 是本模块的导出，设置页经 import 取用（不挂 window）。
-// ============================================================
-// ---- 在线升级 ----
-// 发布与在线升级全部走 electron-builder 的安装包（升级 zip 已退役）。流程：检查 →
-// 只提示有新版，不自动下载 → 用户点「下载更新」（进度、可取消）→ 用户点「重启以
-// 更新」→ 后端做最终校验后请壳去装（壳先优雅收尾、再拉起安装器、然后退出；安装器
-// 静默装回原目录、保留用户数据、自动启动新版）。用户选时机重启：正在跑的 AI 会话和
-// 串口连接不该被一次自动重启打断。设置页「关于与升级」与这里的启动弹窗共用
-// 本模块导出的 FC_UPDATE。
-import { shell } from '../core/shell.js';
-import { ICO16 } from '../core/icons.js';
-import { esc, notifyPop } from '../core/util.js';
-import { _ddConfirm } from '../core/dialog.js';
-
-// ---- 闭包内赋值的导出：不上 window，提升为模块顶层的 let（undefined 起步）
-let FC_UPDATE;
-(function () {
-  const POLL_MS = 700;              // 下载进度的轮询间隔
-  const mounts = [];                // 当前挂载的控件：壳报失败时广播给它们
-  let snoozed = false;              // 用户关过弹窗（= 稍后提醒）：本次运行不再自动弹
-  let listening = false;
-
-  function listen() {
-    if (listening || !shell.available || !shell.has('onUpdateFailed')) return;
-    listening = true;
-    // 壳校验不过安装包，或安装器没拉起来又把应用重启了：工具没退出，照常可用
-    shell.onUpdateFailed((msg) => {
-      notifyPop('在线升级没有装上：' + msg, 8000, true);
-      mounts.slice().forEach((m) => m.fail(String(msg || '壳没有接受升级请求')));
+// 转译产物：源是同目录的 updater-ui.jsx，别手改；改了源跑 node tools/web-build/build.mjs
+import { Fragment, jsx, jsxs } from "react/jsx-runtime";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { ICO16 } from "../core/icons.js";
+import { raf } from "../core/raf.js";
+import {
+  updApi,
+  state,
+  check,
+  mount,
+  _fcUpdateModal,
+  bootAuto
+} from "./updater-ctl.js";
+const mb = (n) => n ? (n / 1048576).toFixed(1) + " MB" : "";
+const pct = (d) => d && d.total ? Math.min(100, Math.round(d.got * 100 / d.total)) : 0;
+function UpdateWidget({ store, ctl }) {
+  const st = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const j = st.j, d = st.dl, has = !!j.has_update;
+  const head = has ? /* @__PURE__ */ jsxs(Fragment, { children: [
+    /* @__PURE__ */ jsxs("div", { style: { marginBottom: 6 }, children: [
+      "发现新版本 ",
+      /* @__PURE__ */ jsxs("b", { children: [
+        "v",
+        j.latest
+      ] }),
+      j.size ? " · " + mb(j.size) : "",
+      j.date ? " · " + j.date : ""
+    ] }),
+    j.notes ? /* @__PURE__ */ jsx("div", { className: "dd-sub", style: { maxHeight: 120, overflow: "auto", whiteSpace: "pre-wrap" }, children: j.notes }) : null
+  ] }) : null;
+  if (d.kind === "download-progress") {
+    const p = pct(d);
+    return /* @__PURE__ */ jsxs(Fragment, { children: [
+      head,
+      /* @__PURE__ */ jsxs("div", { style: { marginTop: 10, display: "flex", alignItems: "center", gap: 10 }, children: [
+        /* @__PURE__ */ jsx("div", { style: { flex: 1, height: 6, borderRadius: 3, background: "var(--dd-bg,rgba(128,128,128,.15))", overflow: "hidden" }, children: /* @__PURE__ */ jsx("div", { style: { height: "100%", width: p + "%", background: "var(--accent,#5b9cff)", transition: "width .2s" } }) }),
+        /* @__PURE__ */ jsxs("span", { style: { fontVariantNumeric: "tabular-nums", fontSize: 12, color: "var(--muted)", minWidth: 120 }, children: [
+          mb(d.got),
+          d.total ? " / " + mb(d.total) : ""
+        ] }),
+        /* @__PURE__ */ jsx("button", { className: "btn ghost", "data-fc-cancel": true, disabled: !!st.cancelling, onClick: () => ctl.cancel(), children: st.cancelling ? "正在取消…" : "取消" })
+      ] })
+    ] });
+  }
+  if (d.kind === "update-downloaded") {
+    return /* @__PURE__ */ jsxs(Fragment, { children: [
+      /* @__PURE__ */ jsxs("div", { style: { marginBottom: 6 }, children: [
+        "安装包已就绪 ",
+        /* @__PURE__ */ jsxs("b", { children: [
+          "v",
+          d.version || j.latest
+        ] }),
+        d.size ? " · " + mb(d.size) : ""
+      ] }),
+      d.err ? /* @__PURE__ */ jsx("div", { style: { color: "var(--neon-orange)", marginBottom: 6 }, children: d.err }) : null,
+      /* @__PURE__ */ jsx("div", { className: "dd-sub", style: { marginBottom: 8 }, children: "重启后打开安装向导：正在运行的 AI 会话和串口连接会被中断； 向导里点「安装」→「完成」（进度可见），装回原目录，完成后新版自动启动，用户数据保留。" }),
+      /* @__PURE__ */ jsxs("button", { className: "btn primary", "data-fc-install": true, disabled: !!st.closing, onClick: () => ctl.install(), children: [
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.upload } }),
+        " ",
+        st.closing ? "正在关闭工具，安装向导马上打开…" : "重启以更新"
+      ] })
+    ] });
+  }
+  return /* @__PURE__ */ jsxs(Fragment, { children: [
+    head,
+    d.err ? /* @__PURE__ */ jsx("div", { style: { color: "var(--neon-orange)", margin: "6px 0" }, children: d.err }) : null,
+    has ? /* @__PURE__ */ jsxs("button", { className: "btn primary", "data-fc-dl": true, style: { marginTop: 8 }, onClick: () => ctl.download(), children: [
+      /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.upload } }),
+      " 下载更新"
+    ] }) : null
+  ] });
+}
+function UpdateModal({ j, onClose }) {
+  const boxRef = useRef(null);
+  const updRef = useRef(null);
+  const closed = useRef(false);
+  const handleRef = useRef(null);
+  useEffect(() => {
+    const el = updRef.current;
+    if (el) handleRef.current = mount(el, j);
+    if (boxRef.current) raf(() => {
+      if (boxRef.current) boxRef.current.classList.add("show");
     });
-  }
-  const getJson = (url, opts) => fetch(url, opts).then((r) => r.json());
-  const state = () => getJson('/api/update/state');
-  const check = () => getJson('/api/update/check', {method: 'POST'});
-  const pct = (d) => (d && d.total ? Math.min(100, Math.round(d.got * 100 / d.total)) : 0);
-  const mb = (n) => (n ? (n / 1048576).toFixed(1) + ' MB' : '');
-  // 清单里的字段（版本、日期、说明）来自发布机，一律转义后再进 innerHTML
-  const T = (s) => esc(String(s == null ? '' : s));
-
-  // 把升级控件渲染进 container。j 是 /api/update/check 的结果（至少要有 has_update、
-  // latest）；opts.onClose 在用户点「稍后」时调用。返回的句柄带 fail(msg)。
-  function mount(container, j, opts) {
-    listen();
-    const m = { j: j || {}, dl: (j && j.downloaded)
-        ? {kind: 'update-downloaded', version: j.latest, size: j.size, err: ''}
-        : {kind: 'update-available', err: ''},
-      timer: null, dead: false };
-    mounts.push(m);
-    const stopPoll = () => { if (m.timer) { clearInterval(m.timer); m.timer = null; } };
-    m.fail = (msg) => { if (m.dead) return; stopPoll(); m.dl = {kind: 'update-available', err: msg}; draw(); };
-
-    function draw() {
-      if (m.dead || !container.isConnected) {   // 容器已经不在页面上：停轮询、摘出广播列表
-        m.dead = true; stopPoll();
-        const i = mounts.indexOf(m); if (i >= 0) mounts.splice(i, 1);
-        return;
-      }
-      const d = m.dl, has = m.j.has_update;
-      const head = (has ? `<div style="margin-bottom:6px;">发现新版本 <b>v${T(m.j.latest)}</b>`
-          + (m.j.size ? ' · ' + mb(m.j.size) : '') + (m.j.date ? ' · ' + T(m.j.date) : '') + '</div>'
-          + (m.j.notes ? `<div class="dd-sub" style="max-height:120px;overflow:auto;white-space:pre-wrap;">${T(m.j.notes)}</div>` : '')
-        : '');
-      if (d.kind === 'download-progress') {
-        const p = pct(d);
-        container.innerHTML = head +
-          `<div style="margin-top:10px;display:flex;align-items:center;gap:10px;">
-             <div style="flex:1;height:6px;border-radius:3px;background:var(--dd-bg,rgba(128,128,128,.15));overflow:hidden;">
-               <div style="height:100%;width:${p}%;background:var(--accent,#5b9cff);transition:width .2s;"></div></div>
-             <span style="font-variant-numeric:tabular-nums;font-size:12px;color:var(--muted);min-width:120px;">${mb(d.got)}${d.total ? ' / ' + mb(d.total) : ''}</span>
-             <button class="btn ghost" data-fc-cancel>取消</button></div>`;
-        container.querySelector('[data-fc-cancel]').onclick = (e) => {
-          // **不 stopPoll**：后端在连接/重试等待/哈希阶段不能立刻响应
-          // 取消，点完就停轮询会让进度条永久冻结在最后一帧、看不到「已取消」。
-          // 按钮先改成「正在取消…」，轮询继续，由后端状态落定后切界面。
-          const b = e.currentTarget;
-          b.disabled = true;
-          b.textContent = '正在取消…';
-          getJson('/api/update/cancel', {method: 'POST'}).catch(() => {});
-        };
-        return;
-      }
-      if (d.kind === 'update-downloaded') {
-        container.innerHTML = `<div style="margin-bottom:6px;">安装包已就绪 <b>v${T(d.version || m.j.latest)}</b>${d.size ? ' · ' + mb(d.size) : ''}</div>`
-          + (d.err ? `<div style="color:var(--neon-orange);margin-bottom:6px;">${T(d.err)}</div>` : '')
-          + `<div class="dd-sub" style="margin-bottom:8px;">重启后打开安装向导：正在运行的 AI 会话和串口连接会被中断；
-             向导里点「安装」→「完成」（进度可见），装回原目录，完成后新版自动启动，用户数据保留。</div>
-             <button class="btn primary" data-fc-install><span>${ICO16.upload}</span> 重启以更新</button>`;
-        container.querySelector('[data-fc-install]').onclick = install;
-        return;
-      }
-      // update-available（或上次失败回到这里）
-      container.innerHTML = head +
-        (d.err ? `<div style="color:var(--neon-orange);margin:6px 0;">${T(d.err)}</div>` : '') +
-        (has ? `<button class="btn primary" data-fc-dl style="margin-top:8px;"><span>${ICO16.upload}</span> 下载更新</button>` : '');
-      const b = container.querySelector('[data-fc-dl]');
-      if (b) b.onclick = startDownload;
-    }
-
-    async function startDownload() {
-      // 先画成「下载中 0%」：后端响应之前按钮就没了，不会重复点
-      m.dl = {kind: 'download-progress', got: 0, total: m.j.size || 0};
-      draw();
+    return () => {
       try {
-        const r = await getJson('/api/update/apply', {method: 'POST'});
-        if (!r.ok) { m.fail(r.err || '下载没能开始'); return; }
-      } catch (e) { m.fail(String(e)); return; }
-      draw();
-      startPoll();
+        if (handleRef.current) handleRef.current.unmount();
+      } catch (_) {
+      }
+    };
+  }, []);
+  const close = () => {
+    if (closed.current) return;
+    closed.current = true;
+    const m = boxRef.current;
+    if (m) {
+      m.classList.remove("show");
+      setTimeout(() => m.remove(), 250);
     }
-
-    // 下载进度轮询（启动弹窗与设置页共用；mount 时若发现「正在下载」也走它）
-    function startPoll() {
-      stopPoll();
-      m.timer = setInterval(async () => {
-        try {
-          const st = await state();
-          if (!st.ok || !st.dl) return;
-          if (st.dl.kind !== 'download-progress') {       // 下完了，或者失败/取消了
-            stopPoll();
-            m.dl = st.dl.kind === 'update-downloaded'
-              ? st.dl : {kind: 'update-available', err: st.dl.err || ''};
-            draw();
-            return;
-          }
-          m.dl = st.dl; draw();
-        } catch (_) { /* 轮询失败：下一轮再看 */ }
-      }, POLL_MS);
-    }
-
-    async function install() {
-      // 确认框的文字按纯文本渲染（_ddConfirm 用 textContent），版本号直接拼
-      const ok = await _ddConfirm('重启以更新',
-        '即将关闭工具并打开安装向导（v' + m.j.latest + '）：正在运行的 AI 会话和串口连接会被中断。\n' +
-        '向导里点「安装」→「完成」即可——装回原目录、用户数据保留，完成后新版自动启动。\n继续？');
-      if (!ok) return;
-      container.innerHTML = '<div class="dd-sub">正在关闭工具，安装向导马上打开…</div>';
+    if (onClose) onClose();
+  };
+  return /* @__PURE__ */ jsx("div", { className: "modal", id: "fcUpdateModal", ref: boxRef, children: /* @__PURE__ */ jsxs("div", { className: "box", style: { maxWidth: 460 }, children: [
+    /* @__PURE__ */ jsxs("div", { className: "head", children: [
+      /* @__PURE__ */ jsxs("strong", { children: [
+        /* @__PURE__ */ jsx("span", { dangerouslySetInnerHTML: { __html: ICO16.star } }),
+        " 发现新版本"
+      ] }),
+      /* @__PURE__ */ jsx("div", { className: "head-actions", children: /* @__PURE__ */ jsx("button", { className: "btn ghost icon-btn", "data-fc-x": true, onClick: close, children: "✕" }) })
+    ] }),
+    /* @__PURE__ */ jsx("div", { "data-fc-upd": true, ref: updRef, style: { padding: "14px 18px 16px", fontSize: 12.5, lineHeight: 1.7, color: "var(--fg)" } }),
+    /* @__PURE__ */ jsx("div", { className: "dd-sub", style: { padding: "0 18px 12px" }, children: "关掉这个窗口 = 稍后提醒；设置 → 关于与升级 里随时可以再找到它" })
+  ] }) });
+}
+function mountUpdateWidget(container, store, ctl) {
+  const root = createRoot(container);
+  flushSync(() => root.render(/* @__PURE__ */ jsx(UpdateWidget, { store, ctl })));
+  return root;
+}
+updApi.mountPane = mountUpdateWidget;
+function mountUpdateModal(j, opts) {
+  const host = document.createElement("div");
+  host.className = "fc-update-modal-host";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onClose = () => {
+    if (opts && opts.onClose) opts.onClose();
+    setTimeout(() => {
       try {
-        const r = await getJson('/api/update/run', {method: 'POST'});
-        if (!r.ok) { m.fail(r.err || '升级没能开始'); return; }
-        // 成功：壳开始收尾，本界面随进程退出
-        // 但壳受理后没有 ack——第二实例被杀、单实例 IPC 异常或被安全软件拦截时，
-        // 界面会永久停在「正在关闭工具」。40 秒没有进展就回落到可重试的界面
-        // （保留「重启以更新」按钮）。
-        if (m._closeT) clearTimeout(m._closeT);
-        m._closeT = setTimeout(() => {
-          if (m.dead) return;
-          m.dl = {kind: 'update-downloaded', version: m.j.latest, size: m.j.size,
-                  err: '升级没有响应（可能被安全软件拦截或进程被杀）——可以再试一次'};
-          draw();
-        }, 40000);
-      } catch (e) { m.fail(String(e)); }
-    }
-
-    // 挂载时先对齐后端的进行中状态：用户在启动弹窗开始下载后关掉它，
-    // 再打开设置页——只认 j.downloaded 的话看不到任何进度/取消入口。
-    (async () => {
-      try {
-        const st = await state();
-        if (st.ok && st.dl && st.dl.kind === 'download-progress') {
-          m.dl = { ...st.dl };
-        } else if (j && j.downloading && !m.dl) {
-          m.dl = {kind: 'download-progress', got: 0, total: m.j.size || 0};
-        }
-      } catch (_) {}
-      draw();
-      if (m.dl.kind === 'download-progress') startPoll();
-    })();
-    return m;
-  }
-
-  function _fcUpdateModal(j) {
-    if (document.getElementById('fcUpdateModal')) return;   // 已在
-    const m = document.createElement('div');
-    m.className = 'modal';
-    m.id = 'fcUpdateModal';
-    m.innerHTML = `
-    <div class="box" style="max-width:460px;">
-      <div class="head"><strong><span>${ICO16.star}</span> 发现新版本</strong>
-        <div class="head-actions"><button class="btn ghost icon-btn" data-fc-x>✕</button></div></div>
-      <div data-fc-upd style="padding:14px 18px 16px;font-size:12.5px;line-height:1.7;color:var(--fg);"></div>
-      <div class="dd-sub" style="padding:0 18px 12px;">关掉这个窗口 = 稍后提醒；设置 → 关于与升级 里随时可以再找到它</div>
-    </div>`;
-    document.body.appendChild(m);
-    requestAnimationFrame(() => m.classList.add('show'));
-    const close = () => { snoozed = true; m.classList.remove('show'); setTimeout(() => m.remove(), 250); };
-    m.querySelector('[data-fc-x]').onclick = close;
-    mount(m.querySelector('[data-fc-upd]'), j);
-  }
-
-  // 启动后检查一次，之后每 30 分钟一次（发布机不开机是常态，失败零打扰）。只有正式
-  // 安装包形态才检查；用户关过弹窗就不再自动弹
-  async function autoCheck() {
-    try {
-      const st = await state();
-      if (!st.ok || !st.url || st.mode !== 'setup') return;
-      const j = await check();
-      if (j.has_update && !snoozed && !document.getElementById('fcUpdateModal')) _fcUpdateModal(j);
-    } catch (_) {}
-  }
-  setTimeout(autoCheck, 6000);
-  setInterval(() => { if (!snoozed) autoCheck(); }, 30 * 60 * 1000);
-  FC_UPDATE = {state, check, mount, _fcUpdateModal};
-})();
-
-export { FC_UPDATE };
+        root.unmount();
+      } catch (_) {
+      }
+      host.remove();
+    }, 300);
+  };
+  flushSync(() => root.render(/* @__PURE__ */ jsx(UpdateModal, { j, onClose })));
+  return root;
+}
+updApi.mountModal = mountUpdateModal;
+bootAuto();
+const FC_UPDATE = { state, check, mount, _fcUpdateModal };
+export {
+  FC_UPDATE,
+  mountUpdateModal,
+  mountUpdateWidget
+};

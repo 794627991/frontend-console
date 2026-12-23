@@ -63,6 +63,31 @@ def _patch_run(fake, guard_root="D:\\fake"):
     vcs._guard = lambda root, need_tool=False: ("git", guard_root, None, True)
 
 
+def _check_merge_first_parent(client):
+    """第 12 组：合并提交按第一父展开（-m --first-parent），不出组合 diff 两列状态。"""
+    _e, g, _c, _sv, _sk, _lim = vcs._log_plan("git", {"limit": 5})
+    # 合并提交 --shortstat 默认不出数，列表的 +增 -删 按第一父展开
+    check("log 带 --diff-merges=first-parent", "--diff-merges=first-parent" in g, str(g))
+    print("== 12. 合并提交按第一父展开（-m --first-parent），不出组合 diff 两列状态 ==")
+    ns12 = "A\tdocs/x.md\nM\tsrc/a.py\n"
+    num12 = "1\t0\tdocs/x.md\n2\t1\tsrc/a.py\n"
+    fake = _Fake([(("--name-status",), (0, ns12, "")),
+                  (("--numstat",), (0, num12, ""))])
+    _patch_run(fake)
+    j = client.post("/api/vcs/commit_files",
+                       json={"root": "D:\fake", "rev": "088752b4"}).get_json()
+    fl = j.get("files") or []
+    check("合并提交清单照常解析", len(fl) == 2, str(j)[:160])
+    check("name-status 调了 -m 与 --first-parent",
+          len(fake.hit("--name-status", "-m", "--first-parent")) == 1, str(fake.calls))
+    check("numstat 调了 -m 与 --first-parent",
+          len(fake.hit("--numstat", "-m", "--first-parent")) == 1, str(fake.calls))
+    # 没加展开时 git 给的是「MM\tpath」两列状态：老正则匹配不上，整份清单为空
+    check("两列状态不会被当成字母 A/M/D 误收",
+          not re.match(r"^([AMD])\t", "MM\tdocs/x.md"))
+
+
+
 def main():
     print("== 1. _git_ref_ok 拦截 ==")
     bad = ["", "-x", "a b", "a..b", "a~1", "a^", "a:b", "a?b", "a*b",
@@ -97,8 +122,6 @@ def main():
           and not vcs._truthy("false") and vcs._truthy(True))
     e, g, c, sv, skip, lim = vcs._log_plan("git", {"limit": 5, "graph": "0"})
     check("graph='0' 不启用", "--graph" not in g, str(g))
-    # 合并提交 --shortstat 默认不出数，列表的 +增 -删 按第一父展开
-    check("log 带 --diff-merges=first-parent", "--diff-merges=first-parent" in g, str(g))
 
     print("== 3. 分支分类（refs/heads 的斜杠名不当事远程）==")
     fmt_out = ("feature/x\x1fabc123\x1forigin/feature/x\x1f[ahead 2]\x1fdo x\n"
@@ -323,25 +346,7 @@ def main():
           and by.get("src/x.py", {}).get("del") == 1, str(by.get("src/x.py")))
     check("svn y.py +1 -0", by.get("src/y.py", {}).get("ins") == 1
           and by.get("src/y.py", {}).get("del") == 0, str(by.get("src/y.py")))
-
-    print("== 12. 合并提交按第一父展开（-m --first-parent），不出组合 diff 两列状态 ==")
-    ns12 = "A\tdocs/x.md\nM\tsrc/a.py\n"
-    num12 = "1\t0\tdocs/x.md\n2\t1\tsrc/a.py\n"
-    fake = _Fake([(("--name-status",), (0, ns12, "")),
-                  (("--numstat",), (0, num12, ""))])
-    _patch_run(fake)
-    j = _client().post("/api/vcs/commit_files",
-                       json={"root": "D:\fake", "rev": "088752b4"}).get_json()
-    fl = j.get("files") or []
-    check("合并提交清单照常解析", len(fl) == 2, str(j)[:160])
-    check("name-status 调了 -m 与 --first-parent",
-          len(fake.hit("--name-status", "-m", "--first-parent")) == 1, str(fake.calls))
-    check("numstat 调了 -m 与 --first-parent",
-          len(fake.hit("--numstat", "-m", "--first-parent")) == 1, str(fake.calls))
-    # 没加展开时 git 给的是「MM\tpath」两列状态：老正则匹配不上，整份清单为空
-    check("两列状态不会被当成字母 A/M/D 误收",
-          not re.match(r"^([AMD])\t", "MM\tdocs/x.md"))
-
+    _check_merge_first_parent(_client())
     print("=" * 56)
     print("通过 %d / 失败 %d" % (len(_PASS), len(_FAIL)))
     for x in _FAIL:

@@ -1009,8 +1009,11 @@ def _web(name):
 
 
 def test_red_bar_button_opens_settings_and_lists_doc_group_separately():
-    """D10：红条的按钮引导到设置页的外部依赖安装；文档工具单独成句（D09）。"""
-    src = _web("res/resources.js")
+    """D10：红条的按钮引导到设置页的外部依赖安装；文档工具单独成句（D09）。
+    红条渲染层在 res/resources.jsx（控制器 res/resources-ctl.js，纯逻辑 res/res-pure.js）。"""
+    src = _web("res/resources-ctl.js")
+    jsx = _web("res/resources.jsx")
+    pure = _web("res/res-pure.js")
     # 全盘模块化阶段 3（M3）：经指令总线发 open_settings（设置页自己登记处理者），
     # 没人登记才退回弹窗——「有人登记才发」与原来的 typeof 守卫同义
     assert "dispatchUi({ action: 'open_settings', section: 'resources' });" in src
@@ -1019,20 +1022,20 @@ def test_red_bar_button_opens_settings_and_lists_doc_group_separately():
     # 不再挂 window（注释里提到历史写法的不算）
     assert "window.openSettingsPanel" not in "\n".join(
         l for l in src.splitlines() if not l.lstrip().startswith("//"))
-    assert ">去安装</button>" in src and ">安装资源包</button>" not in src
-    assert "缺少文档工具：" in src and "m.group === 'doc'" in src
+    assert ">去安装</button>" in jsx and ">安装资源包</button>" not in jsx
+    assert "缺少文档工具：" in pure and "group === 'doc'" in pure
     # 2026-12-05 用户令「所有资源都要自动安装」：前端不再持有自动安装的白名单（原来
     # 不含文档三项——怕 LibreOffice 1.6GB 被悄悄下载）。装哪些由后端的依赖清单定
     # （catalog.AUTO_ORDER，行为在 tests/test_res_prepare.py）；这里只钉「前端没有名单」
     for gone in ("AUTO_KINDS", "DOC_AUTO_KINDS"):
-        assert gone not in src, gone + "：装什么由后端的计划定，前端不列名单"
+        assert gone not in src and gone not in pure and gone not in jsx, gone + "：装什么由后端的计划定，前端不列名单"
 
 
 def test_settings_and_dialog_group_doc_items_under_a_heading():
     s = _web("sys/settings.js")
     assert "it.group === 'doc'" in s and "文档工具" in s
     assert "ds.local_modified" in s and "ds.conflicts" in s and "ds.disabled" in s
-    assert "it.group === 'doc'" in _web("res/resources.js")
+    assert "it.group === 'doc'" in _web("res/res-pure.js")
 
 
 # =====================================================================
@@ -2656,16 +2659,17 @@ def test_frontend_asks_the_backend_to_start_and_holds_no_kind_list():
     哪个形态装哪些，全在后端的计划里（catalog.auto_order：安装包形态不含 pydeps /
     docenv / qpdf，见 tests/test_res_prepare.py）。前端只做两件事：请后端开始这一轮、
     跟随它。行为由 tests/js/res-follow.test.mjs 测，这里钉调用点与「名单不许回来」。"""
-    r = _web("res/resources.js")
+    r = _web("res/resources-ctl.js")
+    jsx = _web("res/resources.jsx")
     for gone in ("AUTO_KINDS", "DOC_AUTO_KINDS", "autoInstallDoc", "_resAutoChain", "_resDocBusy"):
-        assert gone not in r, gone
+        assert gone not in r and gone not in jsx, gone
     boot = r[r.index("function boot()"):][:600]
     assert "return autoStart();" in boot                     # 打开工具时经这一个入口
     auto = r[r.index("function autoStart()"):]
     # 请后端开始，不带任何资源名；带 auto 标记——后端据它识别「这是打开工具时自动发起的、
     # 不是用户点的按钮」，据此过「开关 / 暂停 / 真应用实例」三道门（门只在后端）
     assert "body: JSON.stringify({ action: 'start', auto: true })" in auto
-    assert "var model = _resBarModel(miss, _resAutoBusy);" in r
+    assert "const model = _resBarModel(st.miss, st.busy);" in jsx
     assert "正在自动准备运行环境" in r
     ended = r[r.index("function _resTaskEnded(s, o)"):]
     # 收尾先刷新状态、读不到就补画红条；不再在这里自己接着发起下一轮
