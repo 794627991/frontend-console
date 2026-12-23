@@ -752,6 +752,9 @@ def _log_plan(vcs, data):
     if vcs == "git":
         argv = ["git", "log", "-n", str(limit), "--date=iso-strict",
                 "--decorate=short", "--shortstat",
+                # 合并提交 --shortstat 默认无输出（组合 diff 的统计），
+                # 列表里就少了 +增 -删；按第一父展开（git ≥ 2.31）
+                "--diff-merges=first-parent",
                 "--pretty=format:%H%x1f%h%x1f%an%x1f%ad%x1f%s%x1f%d"]
         if graph:
             # --graph 会插入 ASCII 连线列，解析时按 \x1f 分隔仍成立（列在
@@ -963,12 +966,17 @@ def vcs_commit_files():
         # 多少」）：--numstat 输出「增\t删\t路径」，与 --name-status 合并需
         # 按路径对齐，一次调用同时要两种视图不可行——拆两次只读查询：
         # name-status（状态字母）+ numstat（行数）。
+        # -m --first-parent：合并提交默认走组合 diff（无冲突侧整段省略，
+        # 状态列还带两列字母），界面就显示成「无文件级改动记录」；按第一父
+        # 展开成普通单列状态，与 commit_diff 取 rev~1 的口径一致
         rc, out, e = _run(["git", "-c", "core.quotepath=false", "show",
+                           "-m", "--first-parent",
                            "--name-status", "--no-renames",
                            "--format=", rev], wc, VCS_TIMEOUT_RO)
         if rc != 0:
             return jsonify({"ok": False, "err": e or "git show 失败"}), 500
         rc2, out2, _e2 = _run(["git", "-c", "core.quotepath=false", "show",
+                               "-m", "--first-parent",
                                "--numstat", "--no-renames",
                                "--format=", rev], wc, VCS_TIMEOUT_RO)
         stat = {}
